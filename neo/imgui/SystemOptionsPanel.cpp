@@ -70,7 +70,8 @@ enum optionFlags_t
 	OPTF_INVERT			= BIT( 6 ),		// a float shown as 1 - value ( TAA's strength is its new frame's weight turned round )
 	OPTF_ADVANCED		= BIT( 7 ),		// shown only while the header's Advanced switch is on
 	OPTF_NO_VIEW		= BIT( 8 ),		// nothing to see in the game: a change does not fade the panel ( sound )
-	OPTF_QUARTERS		= BIT( 9 )		// TRACK J ( WP-J32 ): a choice row on a float cvar, its values in quarters ( 6 = 1.5: r_supersample )
+	OPTF_QUARTERS		= BIT( 9 ),		// TRACK J ( WP-J32 ): a choice row on a float cvar, its values in quarters ( 6 = 1.5: r_supersample )
+	OPTF_SUMMARY_LIVE	= BIT( 10 )		// TRACK J ( WP-J32 ): in the header only while its parents hold ( the factor: Yes and SSAA, not TAA )
 };
 
 // a parent condition's mask: one bit for each value the parent may hold, from -1 up ( a fog quality of -1 is Custom )
@@ -342,7 +343,8 @@ static bool RowLocked( const idCVar* cvar )
 RowEnabled
 ========================
 */
-static bool RowEnabled( const optionRow_t& row, const idCVar* cvar, const char** hint )
+// ---- TRACK J ( WP-J32 ): the parents' test on its own, for the header's summary too ( OPTF_SUMMARY_LIVE ) ----
+static bool RowParentsHold( const optionRow_t& row, const char** hint )
 {
 	*hint = NULL;
 	for( int i = 0; i < MAX_PARENTS && row.parentCvar[i] != NULL; i++ )
@@ -353,6 +355,16 @@ static bool RowEnabled( const optionRow_t& row, const idCVar* cvar, const char**
 			*hint = row.parentHint[i];
 			return false;
 		}
+	}
+	return true;
+}
+// ---- END TRACK J ----
+
+static bool RowEnabled( const optionRow_t& row, const idCVar* cvar, const char** hint )
+{
+	if( !RowParentsHold( row, hint ) )		// TRACK J ( WP-J32 ): the loop that stood here, moved
+	{
+		return false;
 	}
 	if( RowLocked( cvar ) )
 	{
@@ -1873,6 +1885,13 @@ static const char* SectionSummary( const optionSection_t& section )
 		{
 			continue;
 		}
+		// ---- TRACK J ( WP-J32 ): a value that does not act now is left out ( the factor under TAA, Off or a retro mode ) ----
+		const char* parentHint;
+		if( ( row.flags & OPTF_SUMMARY_LIVE ) && !RowParentsHold( row, &parentHint ) )
+		{
+			continue;
+		}
+		// ---- END TRACK J ----
 		if( summary[0] != '\0' )
 		{
 			idStr::Append( summary, sizeof( summary ), "  \xC2\xB7  " );		// U+00B7

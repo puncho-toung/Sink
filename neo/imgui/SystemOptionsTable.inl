@@ -248,11 +248,12 @@ static void BuildTable()
 	.Desc( "An even fill light, so that unlit corners are not pure black; the reflections' ambient rides on it. 0 is classic Doom 3 darkness." );
 
 	AddSection( "Anti-Aliasing", 0 );
-	// ---- TRACK J ( WP-J32 ): the owner's three methods; Off is shown by name. The factor's row shows for Yes and SSAA; both
-	// rows take effect at once ( the images are made again at the head of the next frame ) ----
+	// ---- TRACK J ( WP-J32 ): the owner's three methods; Off is shown by name. The factor's row shows for Yes and SSAA, and its
+	// value is in the header only there ( OPTF_SUMMARY_LIVE ); both rows take effect at once ( the images are made again at
+	// the head of the next frame ) ----
 	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Shown( shownAntiAliasing ).Summary( "" )
 	.Desc( "Smooths jagged edges. Yes: supersampling and TAA together, sharper in motion than TAA and as steady. SSAA: supersampling alone, nothing carried between frames: no blur at all, more shimmer than TAA. TAA: averages jittered frames over time, the cheapest. Off is set from the console ( r_antiAliasing 0 )." );
-	Choice( "Supersampling", "r_supersample", choicesSupersample ).Shown( shownSupersample ).Flags( OPTF_QUARTERS ).Summary( "" ).Parent( "r_antiAliasing", SUPERSAMPLE_MODES, NEEDS_SSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	Choice( "Supersampling", "r_supersample", choicesSupersample ).Shown( shownSupersample ).Flags( OPTF_QUARTERS | OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", SUPERSAMPLE_MODES, NEEDS_SSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the graphics card's: with TAA, 2x costs about twice as much as TAA alone and 4x about three times." );
 	// ---- END TRACK J ----
 	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
