@@ -145,6 +145,26 @@ static uint64 OptCountBytes( uint64 count, uint64 width )
 }
 //puncho end
 
+//puncho start - P5 F1: a coplanar group too large for one working set is optimized in pieces ( OptimizeOptList )
+/*
+====================
+OptWorkingSetFits
+
+ReserveOptWorkingSet's own test, for the place that may refuse a piece instead of stopping the compile
+====================
+*/
+static bool OptWorkingSetFits( uint64 bytes )
+{
+	return !( optWorkingSetLive > MAX_OPT_WORKING_SET || bytes > MAX_OPT_WORKING_SET - optWorkingSetLive );
+}
+
+// a piece whose input triangles alone take more than this is cut before it is opened: a quarter of what the cap
+// leaves above the fixed arrays, since the T-junction pass holds the old and the new list at once
+static const uint64	optSplitInputBytes = ( optWorkingSetBase < MAX_OPT_WORKING_SET ) ? ( MAX_OPT_WORKING_SET - optWorkingSetBase ) / 4 : 0;
+static int			c_optSplitGroups;	// groups optimized in pieces, per entity
+static int			c_optSplitPieces;	// the pieces they were optimized in, per entity
+//puncho end
+
 static bool IsTriangleValid( const optVertex_t* v1, const optVertex_t* v2, const optVertex_t* v3 );
 static bool IsTriangleDegenerate( const optVertex_t* v1, const optVertex_t* v2, const optVertex_t* v3 );
 
@@ -715,9 +735,11 @@ static	int LengthSort( const void* a, const void* b )
 AddInteriorEdges
 
 Add all possible edges between the verts
+
+//puncho - P5 F1: with refusable, returns false and changes nothing where the pair table does not fit the working set
 ==================
 */
-static	void AddInteriorEdges( optIsland_t* island )
+static	bool AddInteriorEdges( optIsland_t* island, bool refusable = false )
 {
 	int		c_addedEdges;
 	optVertex_t*	vert, *vert2;
@@ -746,6 +768,12 @@ static	void AddInteriorEdges( optIsland_t* island )
 	uint64 n = c_verts;
 	uint64 numPairs = ( n & 1 ) ? n * ( ( n - 1 ) / 2 ) : ( n / 2 ) * ( n - 1 );
 	uint64 pairBytes = OptCountBytes( numPairs, sizeof( *lengths ) );
+	//puncho start - P5 F1
+	if( refusable && !OptWorkingSetFits( pairBytes ) )
+	{
+		return false;
+	}
+	//puncho end
 	ReserveOptWorkingSet( pairBytes );
 	lengths = ( edgeLength_t* )Mem_Alloc( ( size_t )pairBytes, TAG_TOOLS );
 	//puncho end
@@ -796,6 +824,7 @@ static	void AddInteriorEdges( optIsland_t* island )
 
 	Mem_Free( lengths );
 	ReleaseOptWorkingSet( pairBytes );	//puncho - R1.4
+	return true;	//puncho - P5 F1
 }
 
 
@@ -2230,13 +2259,21 @@ list, including any that were added at crossing points.
 
 Interior and colinear vertexes will be removed, and
 a new triangulation will be created.
+
+//puncho - P5 F1: with refusable, returns false where a pair table does not fit: the first before any work, the
+second ( P5 review F-1 ) after freeing the first pass's triangles
 ====================
 */
-static void OptimizeIsland( optIsland_t* island )
+static bool OptimizeIsland( optIsland_t* island, bool refusable )
 {
 	// add space-filling fake edges so we have a complete
 	// triangulation of a convex hull before optimization
-	AddInteriorEdges( island );
+	//puncho start - P5 F1
+	if( !AddInteriorEdges( island, refusable ) )
+	{
+		return false;
+	}
+	//puncho end
 	DrawEdges( island );
 
 	// determine all the possible triangles, and decide if
@@ -2265,7 +2302,15 @@ static void OptimizeIsland( optIsland_t* island )
 
 	// add new internal edges between the remaining exterior edges
 	// to give us a full triangulation again
-	AddInteriorEdges( island );
+	//puncho start - P5 review F-1: the second pair table may be refused too. The first pass's triangles are still live
+	// here ( the next BuildOptTriangles frees them ), so a piece that fit the first table by less than they hold stopped
+	// the compile; opt->triList is untouched and regeneratedTris still NULL
+	if( !AddInteriorEdges( island, refusable ) )
+	{
+		FreeOptTriangles( island );
+		return false;
+	}
+	//puncho end
 	DrawEdges( island );
 
 	// determine all the possible triangles, and decide if
@@ -2276,6 +2321,7 @@ static void OptimizeIsland( optIsland_t* island )
 
 	// make mapTri_t out of the filled optTri_t
 	RegenerateTriangles( island );
+	return true;	//puncho - P5 F1
 }
 
 /*
@@ -2325,7 +2371,7 @@ static void AddVertexToIsland_r( optVertex_t* vert, optIsland_t* island )
 }
 
 
-static void DontSeparateIslands( optimizeGroup_t* opt )
+static bool DontSeparateIslands( optimizeGroup_t* opt, bool refusable )	//puncho - P5 F1: passes OptimizeIsland's answer on
 {
 	int		i;
 	optIsland_t	island;
@@ -2348,25 +2394,39 @@ static void DontSeparateIslands( optimizeGroup_t* opt )
 		island.edges = &optEdges[i];
 	}
 
-	OptimizeIsland( &island );
+	return OptimizeIsland( &island, refusable );
 }
 
 /*
 ====================
-OptimizeOptList
+OptimizeOptPiece
+
+Optimizes opt->triList as one working set ( stock OptimizeOptList ).
+
+//puncho - P5 F1: with refusable, returns false where the list is too large for one working set: before it is
+opened where its input triangles pass optSplitInputBytes, or at either pair table of AddInteriorEdges ( 24
+bytes a vertex pair ) where that would pass the cap. Nothing of the optimizer is live then and opt->triList
+holds the same surface ( T-junction fixed in the second case ). A list that fits takes the stock path.
 ====================
 */
-static	void OptimizeOptList( optimizeGroup_t* opt )
+static	bool OptimizeOptPiece( optimizeGroup_t* opt, bool refusable )
 {
 	optimizeGroup_t*	oldNext;
 
 	//puncho start - R1.4: include input triangles before T-junction allocations
 	if( optActiveGroup != NULL )
 	{
-		common->Error( "OptimizeOptList: group already open, material '%s', area %d", OptGroupMaterialName( optActiveGroup ), OptGroupArea( optActiveGroup ) );
+		common->Error( "OptimizeOptPiece: group already open, material '%s', area %d", OptGroupMaterialName( optActiveGroup ), OptGroupArea( optActiveGroup ) );
 	}
+	//puncho start - P5 F1
+	uint64 inputBytes = OptCountBytes( ( uint64 )CountTriList( opt->triList ) + ( uint64 )CountTriList( opt->regeneratedTris ), sizeof( mapTri_t ) );
+	if( refusable && inputBytes > optSplitInputBytes )
+	{
+		return false;
+	}
+	//puncho end
 	optActiveGroup = opt;
-	ReserveOptWorkingSet( OptCountBytes( ( uint64 )CountTriList( opt->triList ) + ( uint64 )CountTriList( opt->regeneratedTris ), sizeof( mapTri_t ) ) );
+	ReserveOptWorkingSet( inputBytes );
 	//puncho end
 
 	// fix the t junctions among this single list
@@ -2388,7 +2448,22 @@ static	void OptimizeOptList( optimizeGroup_t* opt )
 	// to reduce the scope of the problem
 	SeparateIslands( opt );
 #else
-	DontSeparateIslands( opt );
+	//puncho start - P5 F1: refused at either pair table ( the second since P5 review F-1 ): close the working set, the caller cuts the list
+	if( !DontSeparateIslands( opt, refusable ) )
+	{
+		FreeTJunctionHash();
+		uint64 refusedBytes = OptCountBytes( CountTriList( opt->triList ), sizeof( mapTri_t ) );
+		ReleaseOptWorkingSet( refusedBytes );
+		if( optWorkingSetLive != optWorkingSetBase )
+		{
+			common->Error( "OPT_WORKING_SET accounting: %llu live, %llu released, fixed %llu bytes; material '%s', area %d",
+						   ( unsigned long long )optWorkingSetLive, ( unsigned long long )refusedBytes, ( unsigned long long )optWorkingSetBase,
+						   OptGroupMaterialName( optActiveGroup ), OptGroupArea( optActiveGroup ) );
+		}
+		optActiveGroup = NULL;
+		return false;
+	}
+	//puncho end
 #endif
 
 	// now free the hash verts
@@ -2411,7 +2486,182 @@ static	void OptimizeOptList( optimizeGroup_t* opt )
 	dmapMaxGroupEdges = Max( dmapMaxGroupEdges, numOptEdges );
 	optActiveGroup = NULL;
 	//puncho end
+	return true;	//puncho - P5 F1
 }
+
+//puncho start - P5 F1
+typedef struct
+{
+	float		key;
+	int			index;
+} optSplitKey_t;
+
+static int OptSplitKeySort( const void* a, const void* b )
+{
+	const optSplitKey_t* ka = ( const optSplitKey_t* )a;
+	const optSplitKey_t* kb = ( const optSplitKey_t* )b;
+	if( ka->key < kb->key )
+	{
+		return -1;
+	}
+	if( ka->key > kb->key )
+	{
+		return 1;
+	}
+	return ka->index - kb->index;
+}
+
+/*
+====================
+OptSplitTriList
+
+Cuts a list of two or more triangles in two non-empty lists, each in the list's order. No triangle is cut: the
+triangles are ordered by the sum of their corners on the map axis the list is longest on, and the list is cut
+at the change of that sum nearest its middle, so a lattice is cut along one of its lines. Where every sum is
+equal the next axis is tried, and a list equal on all three is cut at its middle.
+====================
+*/
+static void OptSplitTriList( mapTri_t* list, mapTri_t* halves[2] )
+{
+	idList<mapTri_t*>		tris;
+	idList<optSplitKey_t>	keys;
+	idList<byte>			side;
+	idBounds				bounds;
+	int						axes[3] = { 0, 1, 2 };
+	int						i, j;
+
+	bounds.Clear();
+	for( mapTri_t* tri = list ; tri ; tri = tri->next )
+	{
+		tris.Append( tri );
+		bounds.AddPoint( tri->v[0].xyz + tri->v[1].xyz + tri->v[2].xyz );
+	}
+	const int n = tris.Num();
+	keys.SetNum( n );
+	side.SetNum( n );
+
+	// longest axis first, the lower axis first among equals
+	const idVec3 size = bounds[1] - bounds[0];
+	for( i = 0 ; i < 3 ; i++ )
+	{
+		for( j = i + 1 ; j < 3 ; j++ )
+		{
+			if( size[axes[j]] > size[axes[i]] )
+			{
+				int t = axes[i];
+				axes[i] = axes[j];
+				axes[j] = t;
+			}
+		}
+	}
+
+	int cut = 0;
+	for( int a = 0 ; a < 3 && cut == 0 ; a++ )
+	{
+		const int axis = axes[a];
+		for( i = 0 ; i < n ; i++ )
+		{
+			keys[i].key = tris[i]->v[0].xyz[axis] + tris[i]->v[1].xyz[axis] + tris[i]->v[2].xyz[axis];
+			keys[i].index = i;
+		}
+		qsort( keys.Ptr(), n, sizeof( optSplitKey_t ), OptSplitKeySort );
+		// the change of key nearest the middle, the upper one of two equally near
+		for( int d = 0 ; d < n && cut == 0 ; d++ )
+		{
+			const int up = n / 2 + d;
+			const int down = n / 2 - d;
+			if( up < n && keys[up - 1].key != keys[up].key )
+			{
+				cut = up;
+			}
+			else if( down >= 1 && keys[down - 1].key != keys[down].key )
+			{
+				cut = down;
+			}
+		}
+	}
+	if( cut == 0 )
+	{
+		for( i = 0 ; i < n ; i++ )
+		{
+			keys[i].index = i;
+		}
+		cut = n / 2;
+	}
+	for( i = 0 ; i < n ; i++ )
+	{
+		side[keys[i].index] = ( i < cut ) ? 0 : 1;
+	}
+
+	mapTri_t** tail[2] = { &halves[0], &halves[1] };
+	for( i = 0 ; i < n ; i++ )
+	{
+		*tail[side[i]] = tris[i];
+		tail[side[i]] = &tris[i]->next;
+	}
+	*tail[0] = NULL;
+	*tail[1] = NULL;
+}
+
+/*
+====================
+OptimizeOptList
+
+A group that fits one working set is optimized whole, as in stock. One that does not ( a flat floor of one
+material over thousands of units: the pair table of AddInteriorEdges grows with the square of its vertexes )
+is cut in two lists of whole triangles, again and again, until every piece fits; each piece is optimized as a
+working set of its own, so the cap holds for every piece, and the pieces' triangles are the group's new list.
+The T-junctions the pieces leave on each other are fixed by OptimizeGroupList's second pass over the area.
+====================
+*/
+static	void OptimizeOptList( optimizeGroup_t* opt )
+{
+	// regeneratedTris is NULL here in every caller; a group that has some cannot be cut. Nor can a discrete group:
+	// FixAreaGroupsTjunctions skips discrete surfaces, so the seams of its pieces would stay open ( P5 review A, N7 )
+	const bool discrete = ( opt->material != NULL && opt->material->IsDiscrete() );
+	if( OptimizeOptPiece( opt, opt->regeneratedTris == NULL && !discrete ) )
+	{
+		return;
+	}
+
+	idList<mapTri_t*>	work;
+	mapTri_t*			done = NULL;
+	mapTri_t**			doneTail = &done;
+	int					pieces = 0;
+	bool				refusedWhole = true;	// refused whole just above: cut it without a second try ( P5 review B, m2 )
+
+	work.Append( opt->triList );
+	while( work.Num() > 0 )
+	{
+		opt->triList = work[work.Num() - 1];
+		work.SetNum( work.Num() - 1 );
+
+		// a single triangle cannot be cut: it stops the compile at the cap, as in stock
+		const bool single = ( opt->triList == NULL || opt->triList->next == NULL );
+		const bool cutUntried = refusedWhole && !single;
+		refusedWhole = false;
+		if( !cutUntried && OptimizeOptPiece( opt, !single ) )
+		{
+			*doneTail = opt->triList;
+			while( *doneTail )
+			{
+				doneTail = &( *doneTail )->next;
+			}
+			pieces++;
+			continue;
+		}
+
+		mapTri_t* halves[2];
+		OptSplitTriList( opt->triList, halves );
+		work.Append( halves[1] );
+		work.Append( halves[0] );
+	}
+	opt->triList = done;
+
+	c_optSplitGroups++;
+	c_optSplitPieces += pieces;
+}
+//puncho end
 
 
 /*
@@ -2497,6 +2747,8 @@ void	OptimizeEntity( uEntity_t* e )
 	c_optFixFills = 0;	//puncho - F6
 	c_optFixFar = 0;	//puncho - Phase 2C P5 F3
 	optFillOutline = NULL;	//puncho - F6: an error inside the final BuildOptTriangles leaves it pointing at freed edges, and the engine's dmap command survives the error
+	c_optSplitGroups = 0;	//puncho - P5 F1
+	c_optSplitPieces = 0;	//puncho - P5 F1
 	for( i = 0 ; i < e->numAreas ; i++ )
 	{
 		OptimizeGroupList( e->areas[i].groups );
@@ -2509,6 +2761,12 @@ void	OptimizeEntity( uEntity_t* e )
 	if( c_optFixFar )	//puncho - Phase 2C P5 F3
 	{
 		common->Printf( "dmap_optFarFix: %i far crossings refused\n", c_optFixFar );
+	}
+	//puncho end
+	//puncho start - P5 F1
+	if( c_optSplitGroups )
+	{
+		common->Printf( "optimize: %i groups too large for one working set optimized in %i pieces\n", c_optSplitGroups, c_optSplitPieces );
 	}
 	//puncho end
 }
