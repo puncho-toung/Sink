@@ -136,6 +136,25 @@ bool NvrhiContext::operator!=( NvrhiContext& other ) const
 static NvrhiContext context;
 static NvrhiContext prevContext;
 
+// ---- TRACK J ( WP-J32 ): an image about to be purged or deleted leaves the units it may still be bound to: the draw
+// state's take _currentRender ( every unit holds a live image, which GetCurrentBindingLayout reads ), the state before
+// takes none, so the next draw makes its binding set again ----
+void R_ForgetBoundImage( idImage* image )
+{
+	for( int i = 0; i < context.imageParms.Num(); i++ )
+	{
+		if( context.imageParms[i] == image )
+		{
+			context.imageParms[i] = globalImages->currentRenderImage;
+		}
+		if( prevContext.imageParms[i] == image )
+		{
+			prevContext.imageParms[i] = NULL;
+		}
+	}
+}
+// ---- END TRACK J ----
+
 
 /*
 ==================

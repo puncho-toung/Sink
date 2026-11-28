@@ -842,12 +842,14 @@ const emptyCommand_t* idRenderSystemLocal::SwapCommandBuffers_FinishCommandBuffe
 	cmd2->commandId = RC_SET_BUFFER;
 	cmd2->buffer = 0;
 
-	// ---- TRACK J ( WP-J32 ): the new frame's supersampling, decided once here: every view it builds is scaled by it
-	// ( RenderScene ), and this first command carries it to the back end, which makes its images at that size before it
-	// draws the frame ----
-	R_SupersampleFrameDecide( superSampleQuarters, superSampleTaa );
-	cmd2->superSampleQuarters = superSampleQuarters;
-	cmd2->superSampleTaa = superSampleTaa;
+	// ---- TRACK J ( WP-J32 ): the new frame's supersampling, decided here and written into this first command, which
+	// carries it to the back end ( it makes its images for it before it draws the frame ). The frame's first RenderScene
+	// decides again where the window or a cvar changed since, and writes the command again, so the views and the command
+	// hold one value. The swap is the frame's still point ( the game thread waited, the back end done ): the notes of
+	// supersampleInfo are copied here ----
+	superSampleFrameHead = cmd2;
+	R_SupersampleFrameDecide();
+	R_SupersampleLatchNotes();
 	// ---- END TRACK J ----
 
 	// the old command buffer can now be rendered, while the new one can

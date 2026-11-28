@@ -452,7 +452,11 @@ void R_SetupProjectionMatrix( viewDef_t* viewDef, bool doJitter )
 	// for motion blurred anti-aliasing
 	float jitterx, jittery;
 
-	if( R_UseTemporalAA() && doJitter && !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
+	// ---- TRACK J ( WP-J32 ): a scaled view jitters where its frame decided TAA runs ( the frame's decision, which its first
+	// command carries to the back end ); every other view as before ----
+	const bool jitterTaa = R_ViewIsScaled( viewDef ) ? tr.superSampleTaa : R_UseTemporalAA();
+	// ---- END TRACK J ----
+	if( jitterTaa && doJitter && !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
 	{
 		idVec2 jitter = backEnd.GetCurrentPixelOffset( viewDef->taaFrameCount );
 		jitterx = jitter.x;

@@ -244,6 +244,9 @@ private:
 	// ---- TRACK J ( WP-J32 ): a scaled view's shrink to its place in the window, after TAA; the window-size frame the
 	// tonemap then reads, or NULL where the pass could not be made ----
 	nvrhi::ITexture*	SupersampleShrink( const viewDef_t* _viewDef );
+	// where the shrink could not run: the view's frame copied to its place in the window by a plain filtered blit, into
+	// _currentRender ( at the window's size; the view's copies went to the scene's copy ), which the tonemap then reads
+	nvrhi::ITexture*	SupersampleBlitDown( const viewDef_t* _viewDef );
 	// ---- END TRACK J ----
 
 	void				DrawScreenSpaceAmbientOcclusion( const viewDef_t* _viewDef );
@@ -460,15 +463,13 @@ private:
 	// ( GL_StartFrame makes it, ClearCaches deletes it with every resize ). After a scaled view's shrink the bloom reads the
 	// shrink's window-size glow mask and depth, and a second fog parms buffer the fog's apply wrote for the view's place
 	// in the window, in place of the scene's ( BloomPass.cpp's BloomMaskTexture and the two beside it ); all are cleared
-	// at the start of every view ----
+	// at the start of every view. BloomPass and VolumetricFogPass, which read and write them, are friends of the class ----
 	SupersampleShrinkPass*			supersamplePass;
-public:
 	bool							ssBloomView;			// this view's bloom runs on the shrink's images
 	nvrhi::ITexture*				ssBloomMask;
 	nvrhi::ITexture*				ssBloomDepth;			// NULL where the shrink wrote no depth
 	nvrhi::BufferHandle				froxelFogParmsWindow;	// volatile, made at the first scaled view with fog
 	bool							froxelFogParmsWindowWritten;	// the fog's apply wrote it in this view
-private:
 	bool							taaResolvedThisView;	// TemporalAAPass resolved this view into _taaResolved
 	// a scaled view copied the screen into the scene's copy ( globalFramebuffers.sceneCopyImage ): until the view's end
 	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )

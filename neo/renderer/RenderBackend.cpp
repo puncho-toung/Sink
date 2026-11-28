@@ -150,32 +150,52 @@ void R_SupersampleFirstCopies( int lastFrame[2], int64 total[2] )
 R_SupersampleFirstCopyWanted
 
 Whether a view makes the first copy of the screen, the one for reflections ( r_useSSR ). Every view at factor 1, as before.
-A view drawn above factor 1 only where it draws a surface whose material reads that copy ( idMaterial::ReadsSceneCopy:
-a portal sky with a _currentRender stage, a reflect2 stage over a bump stage ), or under r_supersampleCopyAlways; a
-copy no surface reads would only cost the render size's bandwidth. Counted for supersampleInfo
+A view drawn above factor 1 only where it draws a surface whose material reads that copy ( viewDef_t::readsSceneCopy,
+set by R_LinkDrawSurfToView from idMaterial::ReadsSceneCopy: a portal sky with a _currentRender stage, a reflect2 stage
+over a bump stage ), or under r_supersampleCopyAlways; a copy no surface reads would only cost the render size's
+bandwidth. Counted for supersampleInfo
 =================
 */
 static bool R_SupersampleFirstCopyWanted( const viewDef_t* viewDef )
 {
-	if( !R_ViewIsScaled( viewDef ) || globalFramebuffers.sceneCopyFBO == NULL )
+	if( !R_ViewIsScaled( viewDef ) )
 	{
 		return true;
 	}
-	bool wanted = r_supersampleCopyAlways.GetBool();
-	for( int i = 0; i < viewDef->numDrawSurfs && !wanted; i++ )
-	{
-		const drawSurf_t* surf = viewDef->drawSurfs[i];
-		wanted = ( surf->material != NULL && surf->material->ReadsSceneCopy() );
-	}
+	const bool wanted = viewDef->readsSceneCopy || r_supersampleCopyAlways.GetBool();
 	ssFirstCopies[ wanted ? 0 : 1 ]++;
 	return wanted;
 }
 
-// where a copy of the screen goes: the scene's copy at the render size in a scaled view, _currentRender otherwise ( the
-// window's size, as before )
-static Framebuffer* R_SupersampleCopyTarget( const viewDef_t* viewDef )
+/*
+=================
+R_SupersampleCopyTarget
+
+Where a copy of the screen goes: in a scaled view the scene's copy at the render size, made at the first copy that needs
+it ( R_SupersampleSceneCopy; NULL where the device could not make it, and the copy then goes to _currentRender as in any
+other view ); _currentRender at the window's size in every other view. sourceBox: the part of the source a view that is
+not scaled copies. In a frame whose scene images are at a render size above the window's, such a view ( a texture subview,
+a capture ) still draws in window pixels from the images' corner, so it copies that corner one for one, as at factor 1;
+where the source is not larger than the target the box is the whole source, as before
+=================
+*/
+static Framebuffer* R_SupersampleCopyTarget( const viewDef_t* viewDef, nvrhi::ITexture* source, idVec4& sourceBox )
 {
-	return ( R_ViewIsScaled( viewDef ) && globalFramebuffers.sceneCopyFBO != NULL ) ? globalFramebuffers.sceneCopyFBO : globalFramebuffers.postProcFBO;
+	if( R_ViewIsScaled( viewDef ) )
+	{
+		Framebuffer* sceneCopy = R_SupersampleSceneCopy();
+		if( sceneCopy != NULL )
+		{
+			return sceneCopy;
+		}
+	}
+	Framebuffer* target = globalFramebuffers.postProcFBO;
+	const nvrhi::TextureDesc& sourceDesc = source->getDesc();
+	if( !R_ViewIsScaled( viewDef ) && ( ( int )sourceDesc.width > target->GetWidth() || ( int )sourceDesc.height > target->GetHeight() ) )
+	{
+		sourceBox = idVec4( 0.0f, 0.0f, Min( 1.0f, target->GetWidth() / ( float )sourceDesc.width ), Min( 1.0f, target->GetHeight() / ( float )sourceDesc.height ) );
+	}
+	return target;
 }
 // ---- END TRACK J ----
 
@@ -584,10 +604,15 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 		);
 
 		// should this be the viewport width / height instead?
-		// ---- TRACK J ( WP-J32 ): the scene's images' size, which the march's pixels address ( the depth's ): the render
-		// size, the window's at factor 1 ----
-		int w, h;
-		R_SupersampleImageSize( false, w, h );
+		// ---- TRACK J ( WP-J32 ): the size of the pixels the march addresses ( the depth's, the copy's ): in a scaled view the
+		// render size; in every other view the window's, as before, a view at factor 1 drawing in window pixels from the
+		// images' corner in any frame ( a texture subview, a capture ) ----
+		int w = renderSystem->GetWidth();
+		int h = renderSystem->GetHeight();
+		if( R_ViewIsScaled( viewDef ) )
+		{
+			R_SupersampleImageSize( false, w, h );
+		}
 		// ---- END TRACK J ----
 
 		ALIGNTYPE16 const idRenderMatrix screenScale(
@@ -6227,7 +6252,8 @@ void idRenderBackend::DrawMotionVectors()
 		return;
 	}
 
-	if( !R_UseTemporalAA() && r_motionBlur.GetInteger() <= 0 )
+	// TRACK J ( WP-J32 ): in a scaled view TAA is what the frame decided ( R_SupersampleViewTaa ), not the cvar of now
+	if( !R_SupersampleViewTaa( viewDef ) && r_motionBlur.GetInteger() <= 0 )
 	{
 		return;
 	}
@@ -6422,7 +6448,8 @@ void idRenderBackend::TemporalAAPass( const viewDef_t* _viewDef )
 		return;
 	}
 
-	if( !R_UseTemporalAA() )
+	// TRACK J ( WP-J32 ): in a scaled view TAA is what the frame decided ( R_SupersampleViewTaa ), not the cvar of now
+	if( !R_SupersampleViewTaa( viewDef ) )
 	{
 		return;
 	}
@@ -6524,10 +6551,14 @@ nvrhi::ITexture* idRenderBackend::SupersampleShrink( const viewDef_t* _viewDef )
 	// the shrink's own GPU timer ( the map rows' gpuSupersample ), named at its close as the tonemap's is
 	renderLog.OpenMainBlock( MRB_SUPERSAMPLE );
 	renderLog.OpenBlock( "Render_SupersampleShrink", colorBlue );
-	supersamplePass->Shrink( commandList, _viewDef, frame, globalImages->glowMaskImage->GetTextureHandle(), globalImages->hierarchicalZbufferImage->GetTextureHandle(), flags );
+	const bool shrunk = supersamplePass->Shrink( commandList, _viewDef, frame, globalImages->glowMaskImage->GetTextureHandle(), globalImages->hierarchicalZbufferImage->GetTextureHandle(), flags );
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( MRB_SUPERSAMPLE );
 	ResetGraphicsStateCache();
+	if( !shrunk )
+	{
+		return NULL;
+	}
 
 	if( bloomView )
 	{
@@ -6536,6 +6567,37 @@ nvrhi::ITexture* idRenderBackend::SupersampleShrink( const viewDef_t* _viewDef )
 		ssBloomDepth = ( flags & SUPERSAMPLE_SHRINK_DEPTH ) ? supersamplePass->GetDepth() : NULL;
 	}
 	return supersamplePass->GetColor();
+}
+
+/*
+==================
+idRenderBackend::SupersampleBlitDown
+
+TRACK J ( WP-J32 ): the fallback where the shrink could not run. The view's frame ( TAA's output, or the scene's frame )
+is copied by a plain filtered blit from its viewport in the render-size image to its place in the window in
+_currentRender, which is the window's size and free at this point ( a scaled view's copies of the screen went to the
+scene's copy ): the picture is whole, softer than the shrink's, and the tonemap reads it there. The bloom is left out of
+the view, since its inputs are the shrink's
+==================
+*/
+nvrhi::ITexture* idRenderBackend::SupersampleBlitDown( const viewDef_t* _viewDef )
+{
+	nvrhi::ITexture* frame = taaResolvedThisView ? globalImages->taaResolvedImage->GetTextureHandle().Get() : globalImages->currentRenderHDRImage->GetTextureHandle().Get();
+	const nvrhi::TextureDesc& frameDesc = frame->getDesc();
+	const idScreenRect& src = _viewDef->viewport;
+	const idScreenRect& dst = _viewDef->windowRect;
+
+	renderLog.OpenBlock( "Render_SupersampleBlitDown", colorBlue );
+	BlitParameters blitParms;
+	blitParms.sourceTexture = frame;
+	blitParms.sourceBox = idVec4( src.x1 / ( float )frameDesc.width, src.y1 / ( float )frameDesc.height,
+								  ( src.x2 - src.x1 + 1 ) / ( float )frameDesc.width, ( src.y2 - src.y1 + 1 ) / ( float )frameDesc.height );
+	blitParms.targetFramebuffer = globalFramebuffers.postProcFBO->GetApiObject();
+	blitParms.targetViewport = nvrhi::Viewport( ( float )dst.x1, ( float )( dst.x2 + 1 ), ( float )dst.y1, ( float )( dst.y2 + 1 ), 0.0f, 1.0f );
+	commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+	renderLog.CloseBlock();
+	ResetGraphicsStateCache();
+	return globalImages->currentRenderImage->GetTextureHandle().Get();
 }
 
 idVec2 idRenderBackend::GetCurrentPixelOffset( int frameIndex ) const
@@ -6847,9 +6909,36 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 
 	resolutionScale.SetCurrentGPUFrameTime( commonLocal.GetRendererGPUMicroseconds() );
 
+	// ---- TRACK J ( WP-J32 ): the frame's first RC_SET_BUFFER carries the supersampling its views were scaled by: the factor,
+	// whether TAA's images take it, and the window size it was capped for. It becomes what the images are made for before
+	// the window's own check below, so that where the window was resized too one remaking makes them for both; where the
+	// window's check made nothing, they are made after it. Either way once in the frame, by the path a window resize takes
+	// ( the caches cleared, the passes made again, TAA's history marked invalid ), before the frame's command list opens.
+	// The GPU is let finish first: the frames in flight still read the old images ----
+	for( const emptyCommand_t* cmd = cmds; cmd != NULL; cmd = ( const emptyCommand_t* )cmd->next )
+	{
+		if( cmd->commandId == RC_SET_BUFFER )
+		{
+			const setBufferCommand_t* frameHead = ( const setBufferCommand_t* )cmd;
+			if( R_SupersampleSetHeld( frameHead->superSampleQuarters, frameHead->superSampleTaa, frameHead->superSampleWindow[0], frameHead->superSampleWindow[1] ) )
+			{
+				deviceManager->GetDevice()->waitForIdle();
+			}
+			break;
+		}
+	}
+	// ---- END TRACK J ----
+
 	// make sure the swapchains and rendertargets have the size requested
 	// by the window system
 	ResizeImages();
+
+	// ---- TRACK J ( WP-J32 ): the frame's supersampling changed and the window's check did not make the images again ----
+	if( R_SupersampleImagesStale() )
+	{
+		Framebuffer::ResizeFramebuffers();
+	}
+	// ---- END TRACK J ----
 
 	if( cmds->commandId == RC_NOP && !cmds->next )
 	{
@@ -6865,28 +6954,6 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	}
 	// ---- END TRACK J ----
 
-	// ---- TRACK J ( WP-J32 ): the frame's first RC_SET_BUFFER carries the supersampling its views were made for. Where it
-	// is not what the images were made for, they are made again by the path a window resize takes ( which clears the
-	// caches, makes the passes again and marks TAA's history invalid ), before the frame's command list opens. The GPU is
-	// let finish first: the frames in flight still read the old images ----
-	for( const emptyCommand_t* cmd = cmds; cmd != NULL; cmd = ( const emptyCommand_t* )cmd->next )
-	{
-		if( cmd->commandId == RC_SET_BUFFER )
-		{
-			const setBufferCommand_t* frameHead = ( const setBufferCommand_t* )cmd;
-			int heldQuarters;
-			bool heldTaa;
-			R_SupersampleHeld( heldQuarters, heldTaa );
-			if( frameHead->superSampleQuarters != heldQuarters || frameHead->superSampleTaa != heldTaa )
-			{
-				deviceManager->GetDevice()->waitForIdle();
-				R_SupersampleSetHeld( frameHead->superSampleQuarters, frameHead->superSampleTaa );
-				Framebuffer::ResizeFramebuffers();
-			}
-			break;
-		}
-	}
-	// ---- END TRACK J ----
 
 	//if( renderSystem->GetStereo3DMode() != STEREO3D_OFF )
 	//{
@@ -7498,10 +7565,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			blitParms.sourceTexture = currentFB->getDesc().colorAttachments[0].texture;
 			// ---- TRACK J ( WP-J32 ): in a scaled view the render-size scene's copy, whole image to whole image, which
 			// _currentRender then binds; _currentRender itself, at the window's size, in every other view ----
-			Framebuffer* copyTarget = R_SupersampleCopyTarget( _viewDef );
+			Framebuffer* copyTarget = R_SupersampleCopyTarget( _viewDef, blitParms.sourceTexture, blitParms.sourceBox );
 			blitParms.targetFramebuffer = copyTarget->GetApiObject(); // _currentRender image
 			blitParms.targetViewport = nvrhi::Viewport( copyTarget->GetWidth(), copyTarget->GetHeight() );
-			ssSceneCopyBound = ( copyTarget == globalFramebuffers.sceneCopyFBO );
+			ssSceneCopyBound = ( copyTarget != globalFramebuffers.postProcFBO );
 			// ---- END TRACK J ----
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 		}
@@ -7670,10 +7737,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			blitParms.sourceTexture = currentFB->getDesc().colorAttachments[0].texture;
 			// ---- TRACK J ( WP-J32 ): in a scaled view the render-size scene's copy, whole image to whole image, which
 			// _currentRender then binds; _currentRender itself, at the window's size, in every other view ----
-			Framebuffer* copyTarget = R_SupersampleCopyTarget( _viewDef );
+			Framebuffer* copyTarget = R_SupersampleCopyTarget( _viewDef, blitParms.sourceTexture, blitParms.sourceBox );
 			blitParms.targetFramebuffer = copyTarget->GetApiObject(); // _currentRender image
 			blitParms.targetViewport = nvrhi::Viewport( copyTarget->GetWidth(), copyTarget->GetHeight() );
-			ssSceneCopyBound = ( copyTarget == globalFramebuffers.sceneCopyFBO );
+			ssSceneCopyBound = ( copyTarget != globalFramebuffers.postProcFBO );
 			// ---- END TRACK J ----
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 		}
@@ -7753,9 +7820,17 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// draws over all three. A view at factor 1 takes the path of before untouched ----
 	const bool scaledView = R_ViewIsScaled( _viewDef );
 	nvrhi::ITexture* shrunkFrame = NULL;
+	bool shrinkFellBack = false;
 	if( scaledView && is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && !_viewDef->targetRender && !_viewDef->isSubview )
 	{
 		shrunkFrame = SupersampleShrink( _viewDef );
+		if( shrunkFrame == NULL )
+		{
+			// the shrink could not run ( a shader, pipeline, image or binding set the device did not make ): a plain
+			// filtered copy to the window's size, so the picture is whole, and no bloom, whose inputs it does not make
+			shrunkFrame = SupersampleBlitDown( _viewDef );
+			shrinkFellBack = true;
+		}
 	}
 	// ---- END TRACK J ----
 
@@ -7778,19 +7853,15 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 		// ---- TRACK G: this view's bloom, if it gets one: WantedForView says no for every view that does not
 		// ( mirrors, remote cameras, other render modes ), and the tonemap draw is then the one without bloom ----
-		toneMapPass->SetBloomPass( ( bloomPass != NULL && BloomPass::WantedForView( _viewDef ) ) ? bloomPass : NULL );
+		toneMapPass->SetBloomPass( ( bloomPass != NULL && BloomPass::WantedForView( _viewDef ) && !shrinkFellBack ) ? bloomPass : NULL );		// TRACK J ( WP-J32 ): shrinkFellBack
 		// ---- END TRACK G ----
 
 		ToneMappingParameters parms;
-		// ---- TRACK J ( WP-J32 ): a scaled view's tonemap and bloom read the shrink's window-size frame, in the view's place
-		// in the window ( TonemapPass, BloomPass: R_ViewWindowRect ) ----
-		if( shrunkFrame != NULL )
+		if( shrunkFrame != NULL )		// TRACK J ( WP-J32 ): a scaled view's window-size frame, in its place in the window ( R_ViewWindowRect )
 		{
 			toneMapPass->SimpleRender( commandList, parms, viewDef, shrunkFrame, globalFramebuffers.ldrFBO->GetApiObject() );
 		}
-		else
-		// ---- END TRACK J ----
-		if( R_UseTemporalAA() )
+		else if( R_UseTemporalAA() )
 		{
 			toneMapPass->SimpleRender( commandList, parms, viewDef, globalImages->taaResolvedImage->GetTextureHandle(), globalFramebuffers.ldrFBO->GetApiObject() );
 		}
@@ -8251,8 +8322,10 @@ void idRenderBackend::PostProcess( const void* data )
 	// film finish ( TonemapPass's FINISH variants at r_useFilmicPostFX 1: today's response in every view that issues this
 	// command, the grain and the dither in the main view ), so ldrImage already holds the finished picture. _smaaBlend
 	// only ever held the pass's input; the CRT pass fills it before it reads it ( SMAA did too: removed, WP-J32 ) ----
-	if( r_renderMode.GetInteger() > 0 )
 	// ---- END TRACK J ----
+	// TRACK J ( WP-J32 ): not for a view its frame drew scaled ( in the Doom 3 mode ): the retro modes read the normals and
+	// the depth at the window's pixel, and the cvar may already say the next frame's mode
+	if( r_renderMode.GetInteger() > 0 && !R_ViewIsScaled( cmd->viewDef ) )
 	{
 		OPTICK_GPU_EVENT( "Render_FilmicPostFX" );
 

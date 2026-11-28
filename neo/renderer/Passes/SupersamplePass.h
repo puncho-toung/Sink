@@ -43,7 +43,11 @@ bloom read in place of the scene's:
 					that lies under each of its texels; level 1 is not read
 
 The pass and its images live while the back end's images are at a render size above the window's: the back end makes
-the pass in GL_StartFrame and ClearCaches deletes it with every resize. Nothing of it exists at factor 1.
+the pass in GL_StartFrame and ClearCaches deletes it with every resize. Nothing of it exists at factor 1. The images are
+cleared at their first use, every level, so a texel the pass never writes ( beyond a cropped view, the depth's level 1 ) is
+zero and in a known state. A view whose bloom wants neither the mask nor the depth runs the colour-only form, which binds
+the frame and the colour alone. Where a shader, a pipeline, an image or a binding set could not be made, Shrink says so
+and the back end draws the view by its fallback ( idRenderBackend::SupersampleBlitDown ).
 
 ================================================================================================
 */
@@ -76,8 +80,8 @@ public:
 	}
 
 	// The view's shrink from frame ( _taaResolved or _currentRenderHDR ), the glow mask and the Hi-Z, all at the render
-	// size, into the images below over the view's place in the window
-	void				Shrink( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* frame, nvrhi::ITexture* mask, nvrhi::ITexture* hiZ, uint32_t flags );
+	// size, into the images below over the view's place in the window ( held inside them ). False where it drew nothing
+	bool				Shrink( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* frame, nvrhi::ITexture* mask, nvrhi::ITexture* hiZ, uint32_t flags );
 
 	nvrhi::ITexture*	GetColor() const
 	{
@@ -96,22 +100,23 @@ private:
 	nvrhi::DeviceHandle				m_Device;
 	bool							m_Valid;
 
-	nvrhi::ShaderHandle				m_GeneralCS;		// any factor: the area-weighted loop
-	nvrhi::ShaderHandle				m_TwoByTwoCS;		// a render size exactly twice the place's: 2 x 2 of equal weight
-	nvrhi::BindingLayoutHandle		m_Layout;
-	nvrhi::ComputePipelineHandle	m_GeneralPipeline;
-	nvrhi::ComputePipelineHandle	m_TwoByTwoPipeline;
+	// [ form ][ outputs ]: form 0 any factor ( the area-weighted loop ), 1 a render size exactly twice the place's ( 2 x 2
+	// of equal weight ); outputs 0 the colour alone, 1 the colour, the mask and the depth
+	nvrhi::ShaderHandle				m_Shaders[2][2];
+	nvrhi::ComputePipelineHandle	m_Pipelines[2][2];
+	nvrhi::BindingLayoutHandle		m_Layouts[2];		// by outputs
+	bool							m_Fresh;			// the images are not cleared yet
 
 	// at the window's size
 	nvrhi::TextureHandle			m_Color;
 	nvrhi::TextureHandle			m_Mask;
 	nvrhi::TextureHandle			m_Depth;			// three levels
 
-	// the set for the inputs it was made for: the frame is one of two images, the mask and the Hi-Z one each
+	// the sets for the inputs they were made for, by outputs: the frame is one of two images, the mask and the Hi-Z one each
 	static const int				MAX_SETS = 2;
-	nvrhi::BindingSetHandle			m_Sets[MAX_SETS];
-	nvrhi::ITexture*				m_SetInputs[MAX_SETS][3];
-	int								m_NextSet;
+	nvrhi::BindingSetHandle			m_Sets[2][MAX_SETS];
+	nvrhi::ITexture*				m_SetInputs[2][MAX_SETS][3];
+	int								m_NextSet[2];
 };
 
 #endif // RENDERER_PASSES_SUPERSAMPLEPASS_H_

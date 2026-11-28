@@ -253,7 +253,7 @@ static void BuildTable()
 	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Shown( shownAntiAliasing ).Summary( "" )
 	.Desc( "Smooths jagged edges. Yes: supersampling and TAA together, sharper in motion than TAA and as steady. SSAA: supersampling alone, nothing carried between frames: no blur at all, more shimmer than TAA. TAA: averages jittered frames over time, the cheapest. Off is set from the console ( r_antiAliasing 0 )." );
 	Choice( "Supersampling", "r_supersample", choicesSupersample ).Shown( shownSupersample ).Flags( OPTF_QUARTERS ).Summary( "" ).Parent( "r_antiAliasing", SUPERSAMPLE_MODES, NEEDS_SSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the GPU's: on this rig's mc_underground start the frame took 2.4 ms with TAA alone, 4.9 ms at 2x and 8.4 ms at 4x." );
+	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the graphics card's: with TAA, 2x costs about twice as much as TAA alone and 4x about three times." );
 	// ---- END TRACK J ----
 	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How much of the past frames a pixel keeps: stronger is smoother and steadier, weaker is sharper in motion and shimmers more. It is 1 less the new frame's weight." );

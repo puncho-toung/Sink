@@ -1458,11 +1458,22 @@ void idRenderWorldLocal::RenderScene( const renderView_t* renderView )
 	// not a capture is drawn at the frame's factor: its viewport is that place scaled edge by edge, so a full-window view
 	// fills the render-size images exactly. The crop stays in window pixels, for the 2D and the captures between views.
 	// Mirror and portal subviews copy this view and follow it ( tr_frontend_subview.cpp ) ----
+	// The frame's factor is decided again at its first RenderScene where the window or a cvar changed since the frame's
+	// commands started, so it is capped for the window size these views are built at; the images are made for that size
+	// and factor. A crop that reaches past that window ( a crop stack of the size before ) is held inside it, so the
+	// scaled viewport never passes the render-size images ----
+	R_SupersampleFrameRefresh();
 	parms->windowRect = parms->viewport;
 	parms->superSample = 1.0f;
+	parms->readsSceneCopy = false;
 	if( tr.superSampleQuarters > 4 && !( parms->renderView.rdflags & RDF_IRRADIANCE ) )
 	{
-		parms->viewport = R_SupersampleRect( parms->windowRect, tr.superSampleQuarters );
+		idScreenRect& windowRect = parms->windowRect;
+		windowRect.x1 = ( short )idMath::ClampInt( 0, tr.superSampleWindow[0] - 1, windowRect.x1 );
+		windowRect.x2 = ( short )idMath::ClampInt( windowRect.x1, tr.superSampleWindow[0] - 1, windowRect.x2 );
+		windowRect.y1 = ( short )idMath::ClampInt( 0, tr.superSampleWindow[1] - 1, windowRect.y1 );
+		windowRect.y2 = ( short )idMath::ClampInt( windowRect.y1, tr.superSampleWindow[1] - 1, windowRect.y2 );
+		parms->viewport = R_SupersampleRect( windowRect, tr.superSampleQuarters );
 		parms->superSample = tr.superSampleQuarters * 0.25f;
 	}
 	// ---- END TRACK J ----

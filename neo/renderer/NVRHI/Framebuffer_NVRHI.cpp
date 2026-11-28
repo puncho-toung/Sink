@@ -94,16 +94,74 @@ void Framebuffer::CheckFramebuffers()
 
 // ---- TRACK J ( WP-J32 ): _ldr's own depth above factor 1 ( ResizeFramebuffers ); none at factor 1 ----
 static nvrhi::TextureHandle ldrDepthTexture;
+
+// The scene's copy of the screen at the render size ( 00-PROPOSAL.md, 2.7 ): a scaled view's copies for reflections and
+// the post process go into it, whole image to whole image, and _currentRender binds it from the copy to the view's end
+// ( idRenderBackend::SetCurrentImage ). An image of the back end's own, outside the image manager's list ( which stays
+// factor 1's ), made at the first copy that needs it, so a map with no reader pays nothing; its texture is purged with
+// the images it is sized by, the object kept until Shutdown so no pointer to it dangles
+static bool R_SupersampleFreeSceneCopy( const bool deleteImage )
+{
+	idImage* image = globalFramebuffers.sceneCopyImage;
+	globalFramebuffers.sceneCopyFBO = NULL;		// deleted with the framebuffer list
+	if( image == NULL )
+	{
+		return false;
+	}
+	R_ForgetBoundImage( image );
+	if( deleteImage )
+	{
+		delete image;
+		globalFramebuffers.sceneCopyImage = NULL;
+	}
+	else
+	{
+		image->PurgeImage();
+	}
+	return true;
+}
+
+Framebuffer* R_SupersampleSceneCopy()
+{
+	if( globalFramebuffers.sceneCopyFBO != NULL )
+	{
+		return globalFramebuffers.sceneCopyFBO;
+	}
+	int quarters;
+	bool taa;
+	R_SupersampleHeld( quarters, taa );
+	if( quarters <= 4 )
+	{
+		return NULL;
+	}
+	if( globalFramebuffers.sceneCopyImage == NULL )
+	{
+		globalFramebuffers.sceneCopyImage = new idImage( "_currentRenderScene" );
+		globalFramebuffers.sceneCopyImage->DeferredPurgeImage();		// made here, never loaded from a file
+	}
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	// _currentRender's form ( R_HDR_RGBA16FImage_ResNative ) at the render size
+	globalFramebuffers.sceneCopyImage->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
+	if( !globalFramebuffers.sceneCopyImage->GetTextureHandle() )
+	{
+		return NULL;
+	}
+	globalFramebuffers.sceneCopyFBO = new Framebuffer( "_sceneCopy",
+			nvrhi::FramebufferDesc()
+			.addColorAttachment( globalFramebuffers.sceneCopyImage->GetTextureHandle() ) );
+	return globalFramebuffers.sceneCopyFBO;
+}
 // ---- END TRACK J ----
 
 void Framebuffer::Shutdown()
 {
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
-	// ---- TRACK J ( WP-J32 ): the scene's copy ( its framebuffer went with the list above ) ----
-	delete globalFramebuffers.sceneCopyImage;
-	globalFramebuffers.sceneCopyImage = NULL;
-	globalFramebuffers.sceneCopyFBO = NULL;
+	// ---- TRACK J ( WP-J32 ): the scene's copy ( its framebuffer went with the list above ); and what the images are made
+	// for, decided again when they are made next ( vid_restart ) ----
+	R_SupersampleFreeSceneCopy( true );
+	R_SupersampleResetHeld();
 	// ---- END TRACK J ----
 }
 
@@ -121,8 +179,11 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 
 	// ---- TRACK J ( WP-J32 ): the images are made again, so TAA's history holds nothing to read: the next frame takes
 	// its new frame whole, as after a camera cut. A window resize, reloadImages, vid_restart and a change of supersampling
-	// all come here ( until now the history stayed marked valid across them ) ----
+	// all come here ( until now the history stayed marked valid across them ). The images are made for what is held; the
+	// scene's copy is made again at its next first copy ----
 	backEnd.prevViewsValid = false;
+	R_SupersampleFreeSceneCopy( false );
+	R_SupersampleImagesMade();
 	// ---- END TRACK J ----
 
 	uint32_t backBufferCount = deviceManager->GetBackBufferCount();
@@ -173,39 +234,6 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 			depthDesc.debugName = "_ldrDepth";
 			ldrDepthTexture = deviceManager->GetDevice()->createTexture( depthDesc );
 			ldrDepth = ldrDepthTexture;
-		}
-	}
-	// ---- END TRACK J ----
-
-	// ---- TRACK J ( WP-J32 ): above factor 1 the scene's copy at the render size and its framebuffer ( 00-PROPOSAL.md, 2.7 ):
-	// a scaled view's copies of the screen for reflections and the post process go into it, whole image to whole image,
-	// and _currentRender binds it from the copy to the view's end, so what refracts or reflects is as fine as the frame.
-	// An image of the back end's own, outside the image manager's list ( which stays the list of factor 1 ), made again
-	// with every resize; none at factor 1 ----
-	globalFramebuffers.sceneCopyFBO = NULL;
-	{
-		int quarters;
-		bool taa;
-		R_SupersampleHeld( quarters, taa );
-		if( quarters > 4 )
-		{
-			int width, height;
-			R_SupersampleImageSize( false, width, height );
-			if( globalFramebuffers.sceneCopyImage == NULL )
-			{
-				globalFramebuffers.sceneCopyImage = new idImage( "_currentRenderScene" );
-				globalFramebuffers.sceneCopyImage->DeferredPurgeImage();		// made here, never loaded from a file
-			}
-			// _currentRender's form ( R_HDR_RGBA16FImage_ResNative ) at the render size
-			globalFramebuffers.sceneCopyImage->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
-			globalFramebuffers.sceneCopyFBO = new Framebuffer( "_sceneCopy",
-					nvrhi::FramebufferDesc()
-					.addColorAttachment( globalFramebuffers.sceneCopyImage->texture ) );
-		}
-		else
-		{
-			delete globalFramebuffers.sceneCopyImage;
-			globalFramebuffers.sceneCopyImage = NULL;
 		}
 	}
 	// ---- END TRACK J ----

@@ -16,6 +16,9 @@
 // SHRINK_2X2 1 is the form for a viewport exactly twice its place on both axes ( every view at 2 an axis ): 2 x 2 render
 // pixels of equal weight, and the depth's level 2 from one texel of the Hi-Z's level 3. SHRINK_2X2 0 is the general loop:
 // at most 3 x 3 render pixels a window pixel at the factors 1 to 2. One thread a window pixel, 16 x 16 a group ( TAA's form ).
+// SHRINK_OUTPUTS 0 writes the colour alone and binds nothing else ( a view whose bloom wants neither the mask nor the
+// depth ); 1 the colour, the mask and the depth as the flags ask. Every value read from the frame is made safe for TAA's
+// curve first ( ShrinkInput ), and a window pixel outside the output images is not written.
 
 #include "vulkan.hlsli"
 
@@ -34,21 +37,26 @@ struct SupersampleShrinkConstants
 };
 VK_PUSH_CONSTANT ConstantBuffer<SupersampleShrinkConstants> g_Shrink : register( b0 );
 
+#ifndef SHRINK_2X2
+	#define SHRINK_2X2 0
+#endif
+#ifndef SHRINK_OUTPUTS
+	#define SHRINK_OUTPUTS 1
+#endif
+
 Texture2D<float4> t_Frame : register( t0 );		// _taaResolved, or _currentRenderHDR where TAA did not run
+VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Color : register( u0 );
+#if SHRINK_OUTPUTS
 Texture2D<float2> t_Mask : register( t1 );		// _glowMask
 Texture2D<float> t_HiZ : register( t2 );		// the Hi-Z, every level
-VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Color : register( u0 );
 VK_IMAGE_FORMAT( "rg16f" ) RWTexture2D<float2> u_Mask : register( u1 );
 VK_IMAGE_FORMAT( "r32f" ) RWTexture2D<float> u_Depth0 : register( u2 );
 VK_IMAGE_FORMAT( "r32f" ) RWTexture2D<float> u_Depth2 : register( u3 );
+#endif
 // *INDENT-ON*
 
 #define SHRINK_MASK		1u
 #define SHRINK_DEPTH	2u
-
-#ifndef SHRINK_2X2
-	#define SHRINK_2X2 0
-#endif
 
 // ---- TAA's PQ curve, copied from taa.cs.hlsl as it stands there ( that file is not edited; the package's tools compare
 // the two texts ). Its functions read g_TemporalAA.pqC and .invPqC, which are this pass's constants of the same names ----
@@ -83,6 +91,20 @@ float3 PQEncode( float3 image )
 #undef g_TemporalAA
 // ---- end of TAA's curve ----
 
+// the frame's value made safe for the curve above, which is TAA's text unchanged: a NaN or a negative to 0, a value above
+// the curve's range ( an infinity among them, which PQEncode would turn into a NaN ) to its top, r_taaMaxRadiance, where
+// PQEncode clips anyway. SSAA alone reads the scene's frame raw, where TAA's own pass would have done the same
+float ShrinkInputChannel( float v )
+{
+	return ( ( asuint( v ) & 0x7FFFFFFFu ) <= 0x7F800000u ) ? clamp( v, 0.0, g_Shrink.pqC ) : 0.0;
+}
+
+float3 ShrinkInput( float3 c )
+{
+	return float3( ShrinkInputChannel( c.r ), ShrinkInputChannel( c.g ), ShrinkInputChannel( c.b ) );
+}
+
+#if SHRINK_OUTPUTS
 // the farther of two depths in the engine's depth convention ( DepthConvention.h: the less as reversed-Z keeps it )
 float ShrinkFarther( float a, float b )
 {
@@ -104,6 +126,7 @@ float ShrinkFarthest( int2 lo, int2 hi )
 	}
 	return farthest;
 }
+#endif
 
 [numthreads( 16, 16, 1 )]
 void main( uint3 globalId : SV_DispatchThreadID )
@@ -116,6 +139,12 @@ void main( uint3 globalId : SV_DispatchThreadID )
 		return;
 	}
 	const int2 dstPixel = dstOrigin + q;
+	uint outWidth, outHeight;
+	u_Color.GetDimensions( outWidth, outHeight );
+	if( any( dstPixel >= int2( outWidth, outHeight ) ) )
+	{
+		return;		// a place in the window past the images ( a window that shrank under the frame )
+	}
 	const int2 srcOrigin = g_Shrink.srcRect.xy;
 	const int2 srcLast = g_Shrink.srcRect.zw - 1;	// the viewport's last pixel, from its corner
 	const float2 s = g_Shrink.scale;
@@ -128,22 +157,26 @@ void main( uint3 globalId : SV_DispatchThreadID )
 	const int3 p10 = int3( srcOrigin + base + int2( 1, 0 ), 0 );
 	const int3 p01 = int3( srcOrigin + base + int2( 0, 1 ), 0 );
 	const int3 p11 = int3( srcOrigin + base + int2( 1, 1 ), 0 );
-	const float3 meanPQ = 0.25 * ( PQEncode( t_Frame.Load( p00 ).rgb ) + PQEncode( t_Frame.Load( p10 ).rgb )
-								   + PQEncode( t_Frame.Load( p01 ).rgb ) + PQEncode( t_Frame.Load( p11 ).rgb ) );
+	const float3 meanPQ = 0.25 * ( PQEncode( ShrinkInput( t_Frame.Load( p00 ).rgb ) ) + PQEncode( ShrinkInput( t_Frame.Load( p10 ).rgb ) )
+								   + PQEncode( ShrinkInput( t_Frame.Load( p01 ).rgb ) ) + PQEncode( ShrinkInput( t_Frame.Load( p11 ).rgb ) ) );
 	u_Color[dstPixel] = float4( PQDecode( meanPQ ), 1.0 );
 
+#if SHRINK_OUTPUTS
 	if( ( flags & SHRINK_MASK ) != 0 )
 	{
-		// the largest red of the four, the first of equals
-		float2 best = t_Mask.Load( p00 );
+		// the largest red of the four, the first of equals; a NaN never wins, as in the general loop
+		const float2 m00 = t_Mask.Load( p00 );
 		const float2 m10 = t_Mask.Load( p10 );
 		const float2 m01 = t_Mask.Load( p01 );
 		const float2 m11 = t_Mask.Load( p11 );
+		float2 best = float2( -1.0, 0.0 );
+		best = ( m00.r > best.r ) ? m00 : best;
 		best = ( m10.r > best.r ) ? m10 : best;
 		best = ( m01.r > best.r ) ? m01 : best;
 		best = ( m11.r > best.r ) ? m11 : best;
-		u_Mask[dstPixel] = best;
+		u_Mask[dstPixel] = max( best, float2( 0.0, 0.0 ) );
 	}
+#endif
 
 	// level 0: the up and left of the four, the pixel nearest the centre at an even factor
 	const int2 nearest = base;
@@ -156,7 +189,9 @@ void main( uint3 globalId : SV_DispatchThreadID )
 
 	float3 sumPQ = float3( 0.0, 0.0, 0.0 );
 	float weightSum = 0.0;
+#if SHRINK_OUTPUTS
 	float2 best = float2( -1.0, 0.0 );
+#endif
 	for( int y = lo.y; y <= hi.y; y++ )
 	{
 		const float wy = min( b.y, float( y + 1 ) ) - max( a.y, float( y ) );
@@ -166,28 +201,33 @@ void main( uint3 globalId : SV_DispatchThreadID )
 			if( w > 0.0 )
 			{
 				const int3 p = int3( srcOrigin + int2( x, y ), 0 );
-				sumPQ += w * PQEncode( t_Frame.Load( p ).rgb );
+				sumPQ += w * PQEncode( ShrinkInput( t_Frame.Load( p ).rgb ) );
 				weightSum += w;
+#if SHRINK_OUTPUTS
 				if( ( flags & SHRINK_MASK ) != 0 )
 				{
 					// the largest red of the footprint, the first of equals
 					const float2 m = t_Mask.Load( p );
 					best = ( m.r > best.r ) ? m : best;
 				}
+#endif
 			}
 		}
 	}
 	u_Color[dstPixel] = float4( PQDecode( sumPQ / max( weightSum, 1e-6 ) ), 1.0 );
 
+#if SHRINK_OUTPUTS
 	if( ( flags & SHRINK_MASK ) != 0 )
 	{
 		u_Mask[dstPixel] = max( best, float2( 0.0, 0.0 ) );
 	}
+#endif
 
 	// level 0: the render pixel that holds the window pixel's centre, the up and left one where the centre is on an edge
 	const int2 nearest = clamp( int2( ceil( ( float2( q ) + 0.5 ) * s ) ) - 1, int2( 0, 0 ), srcLast );
 #endif
 
+#if SHRINK_OUTPUTS
 	if( ( flags & SHRINK_DEPTH ) != 0 )
 	{
 		u_Depth0[dstPixel] = t_HiZ.Load( int3( srcOrigin + nearest, 0 ) );
@@ -226,4 +266,5 @@ void main( uint3 globalId : SV_DispatchThreadID )
 			}
 		}
 	}
+#endif
 }

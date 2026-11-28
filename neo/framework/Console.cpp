@@ -218,7 +218,7 @@ idConsoleLocal::DrawFPS
 ==================
 */
 extern bool R_UseTemporalAA();
-extern void R_SupersampleHeld( int& quarters, bool& taa );		// TRACK J ( WP-J32 )
+extern void R_SupersampleFrameInUse( int& quarters, bool& taa );		// TRACK J ( WP-J32 )
 
 #define	FPS_FRAMES	6
 #define FPS_FRAMES_HISTORY 90
@@ -458,11 +458,12 @@ float idConsoleLocal::DrawFPS( float y )
 
 		// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); r_antiAliasing is 0 none, 1 SSAA, 2 TAA,
 		// 3 Yes ( SSAA + TAA ). The label is what runs, not the value: the TAA part by R_UseTemporalAA, which is false in
-		// the retro modes and at r_useTemporalAA 0 too, the supersampling part by the factor the back end's images are made
-		// for ( after the cap; 1 in the retro modes and under TAA alone ), named as the panel names it, by the pixels ----
+		// the retro modes and at r_useTemporalAA 0 too, the supersampling part and its TAA by the frame being built ( its
+		// factor after the cap; 1 in the retro modes and under TAA alone ), read on this thread, the front end's, named as
+		// the panel names it, by the pixels ----
 		int ssQuarters = 4;
 		bool ssTaa = false;
-		R_SupersampleHeld( ssQuarters, ssTaa );
+		R_SupersampleFrameInUse( ssQuarters, ssTaa );
 		static const char* ssNames[9] = { "", "", "", "", "", "SSAA 1.5x", "SSAA 2x", "SSAA 3x", "SSAA 4x" };
 		const char* ssName = ( ssQuarters > 4 && ssQuarters <= 8 ) ? ssNames[ssQuarters] : NULL;
 #if ID_MSAA
@@ -513,16 +514,13 @@ float idConsoleLocal::DrawFPS( float y )
 		// ---- END TRACK J ----
 
 		const char* aaMode = NULL;
-		// ---- TRACK J ( WP-J32 ): with supersampling the label says the factor ----
 		idStr ssLabel;
-		if( ssName != NULL )
+		if( ssName != NULL )		// TRACK J ( WP-J32 ): with supersampling the label says the factor
 		{
-			ssLabel = R_UseTemporalAA() ? va( "Yes ( %s + TAA )", ssName ) : ssName;
+			ssLabel = ssTaa ? va( "Yes ( %s + TAA )", ssName ) : ssName;
 			aaMode = ssLabel.c_str();
 		}
-		else
-		// ---- END TRACK J ----
-		if( R_UseTemporalAA() )
+		else if( R_UseTemporalAA() )
 		{
 			aaMode = taaValues[ r_antiAliasing.GetInteger() ];
 		}

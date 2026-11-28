@@ -1616,6 +1616,14 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 
 	viewDef->drawSurfs[viewDef->numDrawSurfs] = drawSurf;
 	viewDef->numDrawSurfs++;
+
+	// ---- TRACK J ( WP-J32 ): whether the view draws a reader of the first copy of the screen; a view above factor 1 makes
+	// that copy only then ( RenderBackend.cpp ) ----
+	if( drawSurf->material != NULL && drawSurf->material->ReadsSceneCopy() )
+	{
+		viewDef->readsSceneCopy = true;
+	}
+	// ---- END TRACK J ----
 }
 
 /*
@@ -1672,6 +1680,7 @@ void R_AddModels()
 
 	tr.viewDef->numDrawSurfs = 0;	// clear the ambient surface list
 	tr.viewDef->maxDrawSurfs = 0;	// will be set to INITIAL_DRAWSURFS on R_LinkDrawSurfToView
+	tr.viewDef->readsSceneCopy = false;	// TRACK J ( WP-J32 ): set again by R_LinkDrawSurfToView ( a subview copies its parent's )
 
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{

@@ -862,6 +862,7 @@ struct viewDef_t
 	// parent's view and follow it ----
 	idScreenRect		windowRect;				// the view's place in the window, in window pixels
 	float				superSample;			// the view's factor an axis: 1, or 1.25 to 2 in quarters
+	bool				readsSceneCopy;			// a surface of the view reads the first copy of the screen ( set by R_LinkDrawSurfToView )
 	// ---- END TRACK J ----
 
 	idScreenRect		scissor;
@@ -1058,6 +1059,7 @@ struct setBufferCommand_t
 	// views to the back end, which makes its images at that size at the head of the frame ----
 	int					superSampleQuarters;	// the factor an axis in quarters, the cap applied ( 4: no supersampling )
 	bool				superSampleTaa;			// TAA's images at the render size too ( supersampling with TAA )
+	int					superSampleWindow[2];	// the window's size the factor was capped for and the views were scaled at
 	// ---- END TRACK J ----
 };
 
@@ -1378,10 +1380,15 @@ public:
 	bool					takingEnvprobe;
 	bool					invalidateViewHistory;	// set by InitFromMap, consumed by the next main view ( viewDef_t::invalidateHistory )
 
-	// ---- TRACK J ( WP-J32 ): the frame's supersampling, decided once at its start ( R_SupersampleFrameDecide ); every
-	// view the frame builds is scaled by it and the frame's first command carries it to the back end ----
+	// ---- TRACK J ( WP-J32 ): the frame's supersampling: decided when its commands start ( R_SupersampleFrameDecide ) and
+	// again at its first RenderScene where the window or a cvar changed since ( R_SupersampleFrameRefresh ); every view
+	// the frame builds is scaled by it, and the frame's first command, which it is written into, carries it to the back end.
+	// One value, capped for the window size the views are built at ----
 	int						superSampleQuarters;	// 4: none
 	bool					superSampleTaa;
+	int						superSampleWindow[2];	// the window's size it was decided for
+	int						superSampleRefreshFrame;	// the frame whose first RenderScene checked it
+	setBufferCommand_t*		superSampleFrameHead;	// the first command of the frame being built; NULL outside a frame
 	// ---- END TRACK J ----
 
 	int						frameCount;		// incremented every frame
@@ -1780,18 +1787,32 @@ extern idCVar r_supersampleMaxPixels;
 bool R_UseSupersampling();
 // the factor in quarters lowered a quarter at a time until the render size of a window this size fits the cap
 int R_SupersampleCapQuarters( const int windowWidth, const int windowHeight, const int quarters );
-// the front end, once at the start of a frame: the frame's factor and whether TAA's images take it; prints a line when
-// what is in use changes
-void R_SupersampleFrameDecide( int& quarters, bool& taa );
-// what the back end's images are made for: set where it makes them again, read by every image generator ( start-up,
-// reloadImages and vid_restart run outside a frame's commands )
+// the front end: the frame's factor, whether TAA's images take it and the window size it is capped for, into tr and the
+// frame's first command; prints a line when the factor or the method in use changes. FrameDecide where the frame's
+// commands start; FrameRefresh at each RenderScene, which decides again at the frame's first one where the window or a
+// cvar changed since, so the views and the command carry one value for the size the views are built at
+void R_SupersampleFrameDecide();
+void R_SupersampleFrameRefresh();
+// what the frame being built uses ( tr's ), for the front end's thread ( the console's frame overlay )
+void R_SupersampleFrameInUse( int& quarters, bool& taa );
+// what the back end's images are made for: the factor of the frame it draws, set at the frame's head, and the window size
+// that factor was capped for. Read by every image generator ( start-up, reloadImages and vid_restart run outside a
+// frame's commands ); reset to "not decided" by Framebuffer::Shutdown
 void R_SupersampleHeld( int& quarters, bool& taa );
-void R_SupersampleSetHeld( const int quarters, const bool taa );
-// the size an image generator makes a scene image: the render size; a TAA image the window's where TAA does not take it
+bool R_SupersampleSetHeld( const int quarters, const bool taa, const int windowWidth, const int windowHeight );
+void R_SupersampleResetHeld();
+// Framebuffer::ResizeFramebuffers says the images are made for what is held; the frame's head asks whether they still are
+void R_SupersampleImagesMade();
+bool R_SupersampleImagesStale();
+// the size an image generator makes a scene image: the render size of what is held ( no cap of its own: the held factor
+// was capped for its window size ); the window's at factor 1, and a TAA image the window's where TAA does not take it
 void R_SupersampleImageSize( const bool taaImage, int& width, int& height );
 // TAA runs in this view only where its images are at the view's size ( a frame's commands may name the method before the
 // cvar changed it )
 bool R_SupersampleTaaFits( const viewDef_t* viewDef );
+// whether TAA runs in this view: in a scaled view what its frame decided ( the images' ), in every other view
+// R_UseTemporalAA as before. The back end draws a frame while the cvars may already say the next frame's
+bool R_SupersampleViewTaa( const viewDef_t* viewDef );
 // the number TAA's sharpening is multiplied by in a view of this factor ( a look value )
 float R_SupersampleSharpenScale( const float factor );
 // what the last main view kept on the screen, for supersampleInfo ( the kept sizes' gate ): the light-list tiles, the
@@ -1799,9 +1820,18 @@ float R_SupersampleSharpenScale( const float factor );
 void R_SupersampleNoteTiles( const viewDef_t* viewDef, const int tileSize, const int tilesX, const int tilesY );
 void R_SupersampleNoteCuller( const viewDef_t* viewDef, const int width, const int height );
 void R_SupersampleNoteFog( const viewDef_t* viewDef, const int columnPixels, const int gridWidth, const int gridHeight, const int slices );
+// the notes above are written by the front end's and the back end's threads; the frame's swap, with both still, makes them
+// what supersampleInfo prints
+void R_SupersampleLatchNotes();
 // the first copies of the screen the views above factor 1 made and skipped: the last frame's and all since start-up
 // ( RenderBackend.cpp )
 void R_SupersampleFirstCopies( int lastFrame[2], int64 total[2] );
+// the scene's copy of the screen at the render size and its framebuffer, made at the first copy that needs it and freed
+// with the images it is sized by ( Framebuffer_NVRHI.cpp ); NULL where the device could not make it
+class Framebuffer* R_SupersampleSceneCopy();
+// the back end forgets an image it may still hold as bound ( a texture unit of the draw state and of the state before ),
+// before the image is purged or deleted; the units take _currentRender ( RenderBackend_NVRHI.cpp )
+void R_ForgetBoundImage( idImage* image );
 // ---- END TRACK J ----
 
 bool R_UseHiZ();

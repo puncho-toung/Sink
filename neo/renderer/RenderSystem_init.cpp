@@ -91,7 +91,7 @@ idCVar r_useValidationLayers( "r_useValidationLayers", "1", CVAR_INTEGER | CVAR_
 	idCVar r_antiAliasing( "r_antiAliasing", "3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( SSAA + TAA )", 0, ANTI_ALIASING_SSAA_TAA );
 #endif
 idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "supersampling's factor an axis, 1 to 2 in quarters ( the System Options panel's 2x is 1.5, its 4x 2 ): the scene is drawn at this times the window's size and shrunk after TAA. Acts at r_antiAliasing 1 and 3", 1.0f, 2.0f );
-idCVar r_supersampleMaxPixels( "r_supersampleMaxPixels", "34000000", CVAR_RENDERER | CVAR_INTEGER, "developer: the most render pixels supersampling draws; the factor is lowered a quarter at a time until the render size fits it and 16384 ( or the device's largest texture ) a side", 1.0f, 268435456.0f );
+idCVar r_supersampleMaxPixels( "r_supersampleMaxPixels", "34000000", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most render pixels supersampling draws; the factor is lowered a quarter at a time until the render size fits it and 16384 ( or the device's largest texture ) a side", 1, 1 << 28 );
 // ---- END TRACK J ----
 // RB end
 idCVar r_vidMode( "r_vidMode", "0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER, "fullscreen video mode number" );
@@ -465,20 +465,14 @@ static void R_SupersampleDecide( const int width, const int height, int& asked, 
 	taa = ( quarters > 4 ) && R_UseTemporalAA();
 }
 
-void R_SupersampleFrameDecide( int& quarters, bool& taa )
+// the console line, once each time the factor, the method or the cap's verdict changes ( not when the window's size does
+// alone: a dragged window would print every frame )
+static void R_SupersamplePrintInUse( const int width, const int height, const int asked, const int quarters, const bool taa )
 {
-	const int width = tr.GetWidth();
-	const int height = tr.GetHeight();
-	int asked;
-	R_SupersampleDecide( width, height, asked, quarters, taa );
-
-	// the console line, once each time what is in use changes
 	static int lastAsked = 4;
 	static int lastQuarters = 4;
 	static bool lastTaa = false;
-	static int lastWidth = 0;
-	static int lastHeight = 0;
-	if( asked == lastAsked && quarters == lastQuarters && taa == lastTaa && ( quarters == 4 || ( width == lastWidth && height == lastHeight ) ) )
+	if( asked == lastAsked && quarters == lastQuarters && taa == lastTaa )
 	{
 		return;
 	}
@@ -502,48 +496,152 @@ void R_SupersampleFrameDecide( int& quarters, bool& taa )
 	lastAsked = asked;
 	lastQuarters = quarters;
 	lastTaa = taa;
-	lastWidth = width;
-	lastHeight = height;
 }
 
-// the back end's: what its images are made for. -1 until the first read, which is the images' first generation at
-// start-up: it takes what the first frame will ask, so the first frame finds its images made
+// tr's decision into the frame's first command, where there is one
+static void R_SupersampleWriteFrameHead()
+{
+	setBufferCommand_t* head = tr.superSampleFrameHead;
+	if( head == NULL )
+	{
+		return;
+	}
+	head->superSampleQuarters = tr.superSampleQuarters;
+	head->superSampleTaa = tr.superSampleTaa;
+	head->superSampleWindow[0] = tr.superSampleWindow[0];
+	head->superSampleWindow[1] = tr.superSampleWindow[1];
+}
+
+void R_SupersampleFrameDecide()
+{
+	const int width = tr.GetWidth();
+	const int height = tr.GetHeight();
+	int asked;
+	R_SupersampleDecide( width, height, asked, tr.superSampleQuarters, tr.superSampleTaa );
+	tr.superSampleWindow[0] = width;
+	tr.superSampleWindow[1] = height;
+	R_SupersampleWriteFrameHead();
+	R_SupersamplePrintInUse( width, height, asked, tr.superSampleQuarters, tr.superSampleTaa );
+}
+
+void R_SupersampleFrameRefresh()
+{
+	// once a frame, at its first RenderScene: every view of the frame is then scaled by the same value
+	if( tr.superSampleRefreshFrame == tr.frameCount )
+	{
+		return;
+	}
+	tr.superSampleRefreshFrame = tr.frameCount;
+
+	const int width = tr.GetWidth();
+	const int height = tr.GetHeight();
+	int asked, quarters;
+	bool taa;
+	R_SupersampleDecide( width, height, asked, quarters, taa );
+	if( quarters == tr.superSampleQuarters && taa == tr.superSampleTaa && width == tr.superSampleWindow[0] && height == tr.superSampleWindow[1] )
+	{
+		return;
+	}
+	tr.superSampleQuarters = quarters;
+	tr.superSampleTaa = taa;
+	tr.superSampleWindow[0] = width;
+	tr.superSampleWindow[1] = height;
+	R_SupersampleWriteFrameHead();
+	R_SupersamplePrintInUse( width, height, asked, quarters, taa );
+}
+
+void R_SupersampleFrameInUse( int& quarters, bool& taa )
+{
+	quarters = tr.superSampleQuarters;
+	taa = tr.superSampleTaa;
+}
+
+// the back end's: what its images are made for, and the window size that factor was capped for. -1 until the first read,
+// which is the images' first generation ( start-up, or after Framebuffer::Shutdown ): it takes what a frame would decide
+// now, so the first frame finds its images made
 static int ssHeldQuarters = -1;
 static bool ssHeldTaa = false;
+static int ssHeldWindow[2] = { 0, 0 };
+static bool ssHeldMade = false;		// ResizeFramebuffers made the images for what is held
 
-void R_SupersampleHeld( int& quarters, bool& taa )
+static void R_SupersampleHeldInit()
 {
 	if( ssHeldQuarters < 0 )
 	{
 		int asked;
-		R_SupersampleDecide( tr.GetWidth(), tr.GetHeight(), asked, ssHeldQuarters, ssHeldTaa );
+		ssHeldWindow[0] = tr.GetWidth();
+		ssHeldWindow[1] = tr.GetHeight();
+		R_SupersampleDecide( ssHeldWindow[0], ssHeldWindow[1], asked, ssHeldQuarters, ssHeldTaa );
 	}
+}
+
+void R_SupersampleHeld( int& quarters, bool& taa )
+{
+	R_SupersampleHeldInit();
 	quarters = ssHeldQuarters;
 	taa = ssHeldTaa;
 }
 
-void R_SupersampleSetHeld( const int quarters, const bool taa )
+bool R_SupersampleSetHeld( const int quarters, const bool taa, const int windowWidth, const int windowHeight )
 {
+	R_SupersampleHeldInit();
+	// the window's size matters only to a render size above the window's: at factor 1 every image follows the window
+	const bool sizeMatters = ( quarters > 4 ) && ( windowWidth != ssHeldWindow[0] || windowHeight != ssHeldWindow[1] );
+	if( quarters == ssHeldQuarters && taa == ssHeldTaa && !sizeMatters )
+	{
+		return false;
+	}
 	ssHeldQuarters = quarters;
 	ssHeldTaa = taa;
+	ssHeldWindow[0] = windowWidth;
+	ssHeldWindow[1] = windowHeight;
+	ssHeldMade = false;
+	return true;
+}
+
+void R_SupersampleResetHeld()
+{
+	ssHeldQuarters = -1;
+	ssHeldTaa = false;
+	ssHeldMade = false;
+}
+
+void R_SupersampleImagesMade()
+{
+	ssHeldMade = true;
+}
+
+bool R_SupersampleImagesStale()
+{
+	return !ssHeldMade;
 }
 
 void R_SupersampleImageSize( const bool taaImage, int& width, int& height )
 {
-	width = renderSystem->GetWidth();
-	height = renderSystem->GetHeight();
-
 	int quarters;
 	bool taa;
 	R_SupersampleHeld( quarters, taa );
 	if( quarters <= 4 || ( taaImage && !taa ) )
 	{
+		width = renderSystem->GetWidth();
+		height = renderSystem->GetHeight();
 		return;
 	}
-	// the cap again: a window that grew since the frame decided keeps its images within it
-	quarters = R_SupersampleCapQuarters( width, height, quarters );
-	width = R_SupersampleScale( width, quarters );
-	height = R_SupersampleScale( height, quarters );
+	// the render size of the frame the images are for: its views are scaled from the same window size by the same factor
+	width = R_SupersampleScale( ssHeldWindow[0], quarters );
+	height = R_SupersampleScale( ssHeldWindow[1], quarters );
+}
+
+bool R_SupersampleViewTaa( const viewDef_t* viewDef )
+{
+	if( !R_ViewIsScaled( viewDef ) )
+	{
+		return R_UseTemporalAA();
+	}
+	int quarters;
+	bool taa;
+	R_SupersampleHeld( quarters, taa );
+	return taa;
 }
 
 bool R_SupersampleTaaFits( const viewDef_t* viewDef )
@@ -589,8 +687,9 @@ float R_SupersampleSharpenScale( const float factor )
 
 // ---- TRACK J ( WP-J32 ): what the last main view kept on the screen ( 00-PROPOSAL.md, 2.5 ), for the kept sizes' gate:
 // each note is the last main view's ( no subview, no capture ) that reached it, with the view's own sizes and frame. The
-// front end writes the first two, the back end the fog's; supersampleInfo reads them on the main thread, a reading of
-// a few integers for a person, not a measure a frame depends on ----
+// front end writes the tiles' and the culler's on its thread, the back end the fog's on its own, each into the notes being
+// written; the frame's swap, when neither runs, copies them to the notes supersampleInfo prints ( R_SupersampleLatchNotes ).
+// A few integer stores a view ----
 struct supersampleNoteView_t
 {
 	int		frame;		// tr.frameCount when noted; 0 never
@@ -609,7 +708,13 @@ struct supersampleNotes_t
 	int						fogColumnPixels;
 	int						fogGrid[3];
 };
-static supersampleNotes_t ssNotes;
+static supersampleNotes_t ssNotes;		// being written
+static supersampleNotes_t ssNotesShown;	// as of the last swap
+
+void R_SupersampleLatchNotes()
+{
+	ssNotesShown = ssNotes;
+}
 
 static bool R_SupersampleNoteView( const viewDef_t* viewDef, supersampleNoteView_t& view )
 {
@@ -663,24 +768,28 @@ static void R_SupersamplePrintNoteView( const char* what, const supersampleNoteV
 					view.viewport[0], view.viewport[1], view.window[0], view.window[1] );
 }
 
-CONSOLE_COMMAND( supersampleInfo, "prints supersampling's sizes: the frame's factor and images, and what the last main view kept on the screen ( the light-list tiles, the occlusion culler's buffer, the fog's grid, the reflection's stride ) and the first copies of the screen made and skipped above factor 1", NULL )
+CONSOLE_COMMAND( supersampleInfo, "prints supersampling's sizes: the factor the images are made for, and what the last main view kept on the screen ( the light-list tiles, the occlusion culler's buffer, the fog's grid, the reflection's stride ) and the first copies of the screen made and skipped above factor 1", NULL )
 {
+	// the console runs on the main thread between frames: the back end's held values are its own thread's, the notes the
+	// copy the last swap made
 	int heldQuarters;
 	bool heldTaa;
 	R_SupersampleHeld( heldQuarters, heldTaa );
+	heldQuarters = Max( heldQuarters, 4 );
 	int imageWidth, imageHeight;
 	R_SupersampleImageSize( false, imageWidth, imageHeight );
-	common->Printf( "supersampleInfo: frame factor %g taa images %d images %d %d window %d %d r_antiAliasing %d r_supersample %g\n", tr.superSampleQuarters * 0.25f,
+	common->Printf( "supersampleInfo: frame factor %g taa images %d images %d %d window %d %d r_antiAliasing %d r_supersample %g\n", heldQuarters * 0.25f,
 					heldTaa ? 1 : 0, imageWidth, imageHeight, tr.GetWidth(), tr.GetHeight(), r_antiAliasing.GetInteger(), r_supersample.GetFloat() );
 
-	R_SupersamplePrintNoteView( "tiles", ssNotes.tilesView );
-	common->Printf( "supersampleInfo: tiles size %d count %d %d\n", ssNotes.tileSize, ssNotes.tiles[0], ssNotes.tiles[1] );
-	R_SupersamplePrintNoteView( "culler", ssNotes.cullerView );
-	common->Printf( "supersampleInfo: culler buffer %d %d\n", ssNotes.culler[0], ssNotes.culler[1] );
-	R_SupersamplePrintNoteView( "fog", ssNotes.fogView );
-	common->Printf( "supersampleInfo: fog columns %d grid %d %d %d\n", ssNotes.fogColumnPixels, ssNotes.fogGrid[0], ssNotes.fogGrid[1], ssNotes.fogGrid[2] );
-	// the stride the reflection's march takes in a view of the last noted factor ( RenderBackend.cpp, PrepareStageTexturing )
-	common->Printf( "supersampleInfo: reflection stride %g render pixels ( %g window pixels )\n", r_ssrStride.GetFloat() * ssNotes.tilesView.quarters * 0.25f, r_ssrStride.GetFloat() );
+	const supersampleNotes_t& notes = ssNotesShown;
+	R_SupersamplePrintNoteView( "tiles", notes.tilesView );
+	common->Printf( "supersampleInfo: tiles size %d count %d %d\n", notes.tileSize, notes.tiles[0], notes.tiles[1] );
+	R_SupersamplePrintNoteView( "culler", notes.cullerView );
+	common->Printf( "supersampleInfo: culler buffer %d %d\n", notes.culler[0], notes.culler[1] );
+	R_SupersamplePrintNoteView( "fog", notes.fogView );
+	common->Printf( "supersampleInfo: fog columns %d grid %d %d %d\n", notes.fogColumnPixels, notes.fogGrid[0], notes.fogGrid[1], notes.fogGrid[2] );
+	// the stride the reflection's march takes in a view of the images' factor ( RenderBackend.cpp, PrepareStageTexturing )
+	common->Printf( "supersampleInfo: reflection stride %g render pixels ( %g window pixels )\n", r_ssrStride.GetFloat() * heldQuarters * 0.25f, r_ssrStride.GetFloat() );
 
 	int lastFrame[2];
 	int64 total[2];
@@ -2548,6 +2657,10 @@ void idRenderSystemLocal::Clear()
 	// ---- TRACK J ( WP-J32 ): no supersampling until the first frame decides ----
 	superSampleQuarters = 4;
 	superSampleTaa = false;
+	superSampleWindow[0] = 0;
+	superSampleWindow[1] = 0;
+	superSampleRefreshFrame = -1;
+	superSampleFrameHead = NULL;
 	// ---- END TRACK J ----
 
 	if( unitSquareTriangles != NULL )
