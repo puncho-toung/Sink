@@ -1061,7 +1061,18 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	}
 
 	// calculate reachability
-	reach.Build( mapFile, file );
+	//puncho start - Phase 2C P5 fix F2: a type the game would refuse at load is not written, and the file of an
+	// earlier compile goes with what was made from it (it may be the refused one, and it is not this map's any more)
+	if( !reach.Build( mapFile, file ) )
+	{
+		name.SetFileExtension( aasSettings->fileExtension );
+		fileSystem->RemoveFile( name );
+		RemoveRouterFiles( name );
+		common->Printf( "aas %s refused: %s not written\n", aasSettings->fileExtension.c_str(), name.c_str() );
+		delete mapFile;
+		return AAS_BUILD_REFUSED;
+	}
+	//puncho end - Phase 2C P5 fix F2
 
 	//puncho - TC0
 	if( phaseTimes )
@@ -1163,7 +1174,14 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	file->settings = *aasSettings;
 
 	// calculate reachability
-	reach.Build( mapFile, file );
+	//puncho start - Phase 2C P5 fix F2: as in Build; the file this command read stays as it was
+	if( !reach.Build( mapFile, file ) )
+	{
+		common->Printf( "aas %s refused: %s left as it was\n", aasSettings->fileExtension.c_str(), name.c_str() );
+		delete mapFile;
+		return AAS_BUILD_REFUSED;
+	}
+	//puncho end - Phase 2C P5 fix F2
 
 	// build clusters
 	cluster.Build( file );
@@ -1388,9 +1406,9 @@ bool RunAAS( const idCmdArgs& args ) //puncho - TC1: return before command Error
 				}
 			}
 			//puncho end - R5 speed
-			if( result == AAS_BUILD_WRITE_FAILED || ( useSeeds && result != AAS_BUILD_OK && result != AAS_BUILD_UNUSED ) )	//puncho - R2 router: unused is no failure, as before
+			if( result == AAS_BUILD_WRITE_FAILED || result == AAS_BUILD_REFUSED || ( useSeeds && result != AAS_BUILD_OK && result != AAS_BUILD_UNUSED ) )	//puncho - R2 router: unused is no failure, as before	//puncho - Phase 2C P5 fix F2: refused is one
 			{
-				if( useSeeds )
+				if( useSeeds || result == AAS_BUILD_REFUSED )
 				{
 					common->Printf( "aas %s failed: %s\n", kv->GetValue().c_str(), mapName.c_str() );
 				}
@@ -1482,7 +1500,7 @@ static bool RunAASDir( const idCmdArgs& args ) //puncho - TC1: return before com
 			{
 				settings.FromDict( kv->GetValue(), settingsDict );
 				const aasBuildResult_t result = aas.Build( dirMapName, &settings ); //puncho - TC1
-				if( result == AAS_BUILD_WRITE_FAILED )
+				if( result == AAS_BUILD_WRITE_FAILED || result == AAS_BUILD_REFUSED )	//puncho - Phase 2C P5 fix F2
 				{
 					succeeded = false;
 					break;
@@ -1564,7 +1582,7 @@ static bool RunReach( const idCmdArgs& args ) //puncho - TC1: return before comm
 			i = ParseOptions( args, settings );
 			reachMapName = idStr( "maps/" ) + args.Argv( i );	//puncho - R2 router
 			const aasBuildResult_t result = aas.BuildReachability( reachMapName, &settings ); //puncho - TC1
-			if( result == AAS_BUILD_WRITE_FAILED )
+			if( result == AAS_BUILD_WRITE_FAILED || result == AAS_BUILD_REFUSED )	//puncho - Phase 2C P5 fix F2
 			{
 				succeeded = false;
 				break;

@@ -82,7 +82,8 @@ enum aasBuildResult_t
 	AAS_BUILD_OK,
 	AAS_BUILD_SKIPPED,
 	AAS_BUILD_WRITE_FAILED,
-	AAS_BUILD_UNUSED	//puncho - R2 router: no entity uses the type, no file written (with seeds: the file was removed)
+	AAS_BUILD_UNUSED,	//puncho - R2 router: no entity uses the type, no file written (with seeds: the file was removed)
+	AAS_BUILD_REFUSED	//puncho - Phase 2C P5 fix F2: the reachabilities are more than the game loads (idAASReach::Build); no file written, the command fails
 };
 
 class idAASBuild

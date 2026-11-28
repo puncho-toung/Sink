@@ -467,7 +467,7 @@ struct FlatGraph {
         out.assign(n+1,0);in.assign(n+1,0);for(const auto&e:edges){out[e.from+1]++;in[e.to+1]++;}
         std::partial_sum(out.begin(),out.end(),out.begin());std::partial_sum(in.begin(),in.end(),in.begin());rev.resize(edges.size());auto cur=in;
         for(U i=0;i<edges.size();i++)rev[cur[edges[i].to]++]=i;
-        legacyStart.assign(n+1,0);for(U a=0;a<n;a++){Cap("original degree",degree[a],1u<<10);legacyStart[a+1]=legacyStart[a]+degree[a];}
+        legacyStart.assign(n+1,0);for(U a=0;a<n;a++){Cap("original degree",degree[a],1u<<12);/* MAX_REACH_PER_AREA (neo/aas/AASFile.h), was 1u<<10 */legacyStart[a+1]=legacyStart[a]+degree[a];}
         legacy.resize(legacyStart.back());resolver.resize(legacy.size());heads.resize(n);
         for(U a=0;a<n;a++)for(U j=0;j<degree[a];j++){U i=legacyStart[a]+j;legacy[i]={NONE,j,j+1<degree[a]?&legacy[i+1]:nullptr};resolver[i]=&legacy[i];}
         for(U a=0;a<n;a++)heads[a]=degree[a]?&legacy[legacyStart[a]]:nullptr;
@@ -476,7 +476,7 @@ struct FlatGraph {
     bool Toggle(U a,bool open){Require(a<n&&mutableArea[a],"overlay3: mutation is not a declared singleton; refused before writes");
         if(bool(enabled[a])==open){return false;}Require(revision!=UINT64_MAX,"overlay3: revision overflow before writes");enabled[a]=open;revision++;return true;}
     U Resolve(U a,U ordinal,bool keep,Work&w)const{
-        Cap("selector",ordinal,1023);Require(a<n,"overlay3: invalid source before dereference");
+        Cap("selector",ordinal,4095);/* MAX_REACH_PER_AREA - 1, was 1023 */Require(a<n,"overlay3: invalid source before dereference");
         const LegacyReach*r=nullptr;
         if(keep){Require(ordinal<legacyStart[a+1]-legacyStart[a],"overlay3: invalid selector before dereference");r=resolver[legacyStart[a]+ordinal];w.resolve++;}
         else{r=heads[a];for(U j=0;r&&j<=ordinal;j++,r=r->next){w.resolve++;if(j==ordinal)break;}}
