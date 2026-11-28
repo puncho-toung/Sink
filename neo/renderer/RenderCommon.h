@@ -1780,6 +1780,12 @@ bool R_UsePixelatedLook();
 
 bool R_UseTemporalAA();
 
+// ---- WP-J17 ( timing prototype ): the multisampled count r_msaaProbe asks for ( 1, 2, 4 or 8 ), and true where it is not
+// what the targets were made for ( Framebuffer_NVRHI.cpp ) ----
+extern idCVar r_msaaProbe;
+int R_MsaaProbeWanted();
+bool R_MsaaProbeStale();
+// ---- END WP-J17 ----
 // ---- TRACK J ( WP-J32 ): supersampling ( RenderSystem_init.cpp ) ----
 extern idCVar r_supersample;
 extern idCVar r_supersampleMaxPixels;

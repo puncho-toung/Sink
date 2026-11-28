@@ -361,6 +361,13 @@ struct backEndCounters_t
 	// ---- TRACK J ( WP-J32 ): a scaled main view's shrink ( MRB_SUPERSAMPLE ); 0 in a frame without one ----
 	uint64	gpuSupersampleMicroSec;
 	// ---- END TRACK J ----
+	// ---- WP-J17 ( timing prototype ): the multisampled prepass and the resolve ( 0 in a frame without a multisampled main
+	// view ), and the count the frame's main view drew with ( 1: today's path ) ----
+	uint64	gpuMsaaDepthMicroSec;
+	uint64	gpuMsaaResolveMicroSec;
+	int		c_msaaSamples;
+	int		c_msaaSeeded;			// 1 where its multisampled colour was seeded from the subviews' picture
+	// ---- END WP-J17 ----
 	// ---- TRACK S: shadow cache counters ----
 	// ---- END TRACK S ----
 	// ---- TRACK F: light list counters ----

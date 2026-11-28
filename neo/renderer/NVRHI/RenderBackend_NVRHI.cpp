@@ -223,6 +223,10 @@ void idRenderBackend::Init()
 	volumetricFogPass = nullptr;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	supersamplePass = nullptr;	// TRACK J ( WP-J32 ): GL_StartFrame makes it while the images are above the window's size
+	msaaProbeActive = false;	// WP-J17 ( timing prototype )
+	msaaResolveSamples = 0;
+	msaaProbeLastSamples = 1;
+	msaaProbeLastSeeded = false;
 
 	// X0: the froxel fog parms - a volatile constant buffer, zeroed at the start of every 3D view ( D66 ).
 	// Created here ( not in ClearCaches ): it does not depend on the render size, and the device and
@@ -3248,6 +3252,14 @@ void idRenderBackend::ClearCaches()
 	ssBloomMask = NULL;
 	ssBloomDepth = NULL;
 	// ---- END TRACK J ----
+	// ---- WP-J17 ( timing prototype ): the resolve's set names the targets a resize makes again ----
+	msaaResolveSet = nullptr;
+	msaaResolvePipeline = nullptr;
+	msaaResolveLayout = nullptr;
+	msaaResolveShader = nullptr;
+	msaaResolveSamples = 0;
+	msaaProbeActive = false;
+	// ---- END WP-J17 ----
 
 	currentVertexBuffer = nullptr;
 	currentIndexBuffer = nullptr;
@@ -3413,6 +3425,10 @@ idRenderBackend::idRenderBackend()
 	ssBloomMask = NULL;
 	ssBloomDepth = NULL;
 	froxelFogParmsWindowWritten = false;
+	msaaProbeActive = false;	// WP-J17 ( timing prototype )
+	msaaResolveSamples = 0;
+	msaaProbeLastSamples = 1;
+	msaaProbeLastSeeded = false;
 	taaResolvedThisView = false;
 	ssSceneCopyBound = false;
 	// ---- END TRACK J ----

@@ -95,6 +95,98 @@ void Framebuffer::CheckFramebuffers()
 // ---- TRACK J ( WP-J32 ): _ldr's own depth above factor 1 ( ResizeFramebuffers ); none at factor 1 ----
 static nvrhi::TextureHandle ldrDepthTexture;
 
+// ---- WP-J17 ( timing prototype ): the multisampled targets ( ResizeFramebuffers ), none at r_msaaProbe 1, and the count
+// the cvar asked for when they were last made ( 0 before the first make ) ----
+static nvrhi::TextureHandle msaaProbeColorTexture;
+static nvrhi::TextureHandle msaaProbeDepthTexture;
+static nvrhi::TextureHandle msaaProbeGlowTexture;
+static int msaaProbeAsked = 0;
+
+bool R_MsaaProbeStale()
+{
+	return msaaProbeAsked != 0 && R_MsaaProbeWanted() != msaaProbeAsked;
+}
+
+static void R_MsaaProbeRelease()
+{
+	msaaProbeColorTexture = nullptr;
+	msaaProbeDepthTexture = nullptr;
+	msaaProbeGlowTexture = nullptr;
+	globalFramebuffers.msaaProbeFBO = NULL;		// deleted with the framebuffer list
+	globalFramebuffers.msaaProbeGlowFBO = NULL;
+	globalFramebuffers.msaaProbeColorFBO = NULL;
+	globalFramebuffers.msaaProbeColor = NULL;
+	globalFramebuffers.msaaProbeDepth = NULL;
+	globalFramebuffers.msaaProbeGlowMask = NULL;
+	globalFramebuffers.msaaProbeSamples = 1;
+}
+
+// a multisampled twin of a single-sampled target: its format, size and first state, one level, no UAV
+static nvrhi::TextureHandle R_MsaaProbeTwin( nvrhi::ITexture* single, const int samples, const char* name )
+{
+	if( single == NULL )
+	{
+		return nullptr;
+	}
+	nvrhi::TextureDesc desc = single->getDesc();
+	desc.dimension = nvrhi::TextureDimension::Texture2DMS;
+	desc.sampleCount = samples;
+	desc.sampleQuality = 0;
+	desc.mipLevels = 1;
+	desc.arraySize = 1;
+	desc.isUAV = false;
+	desc.debugName = name;
+	return deviceManager->GetDevice()->createTexture( desc );
+}
+
+// the targets for r_msaaProbe, made after the single-sampled images; not above factor 1 ( the main view then takes today's
+// path ) and not where the device could not make all three
+static void R_MsaaProbeMake()
+{
+	R_MsaaProbeRelease();
+	msaaProbeAsked = R_MsaaProbeWanted();
+	const int samples = msaaProbeAsked;
+	int quarters;
+	bool taa;
+	R_SupersampleHeld( quarters, taa );
+	if( samples <= 1 || quarters > 4 )
+	{
+		return;
+	}
+
+	msaaProbeColorTexture = R_MsaaProbeTwin( globalImages->currentRenderHDRImage->GetTextureHandle(), samples, "_msaaProbeColor" );
+	msaaProbeDepthTexture = R_MsaaProbeTwin( globalImages->currentDepthImage->GetTextureHandle(), samples, "_msaaProbeDepth" );
+	msaaProbeGlowTexture = R_MsaaProbeTwin( globalImages->glowMaskImage->GetTextureHandle(), samples, "_msaaProbeGlowMask" );
+	if( !msaaProbeColorTexture || !msaaProbeDepthTexture || !msaaProbeGlowTexture )
+	{
+		common->Warning( "msaaProbe: the device could not make the %d-sample targets; the main view takes today's path", samples );
+		R_MsaaProbeRelease();
+		return;
+	}
+
+	globalFramebuffers.msaaProbeFBO = new Framebuffer( "_msaaProbe",
+			nvrhi::FramebufferDesc()
+			.addColorAttachment( msaaProbeColorTexture )
+			.setDepthAttachment( msaaProbeDepthTexture ) );
+	globalFramebuffers.msaaProbeColorFBO = new Framebuffer( "_msaaProbeColor",
+			nvrhi::FramebufferDesc()
+			.addColorAttachment( msaaProbeColorTexture ) );
+	if( globalFramebuffers.hdrGlowFBO != NULL )
+	{
+		globalFramebuffers.msaaProbeGlowFBO = new Framebuffer( "_msaaProbeGlow",
+				nvrhi::FramebufferDesc()
+				.addColorAttachment( msaaProbeColorTexture )
+				.addColorAttachment( msaaProbeGlowTexture )
+				.setDepthAttachment( msaaProbeDepthTexture ) );
+	}
+	globalFramebuffers.msaaProbeColor = msaaProbeColorTexture;
+	globalFramebuffers.msaaProbeDepth = msaaProbeDepthTexture;
+	globalFramebuffers.msaaProbeGlowMask = msaaProbeGlowTexture;
+	globalFramebuffers.msaaProbeSamples = samples;
+	common->Printf( "msaaProbe: %d samples, %d x %d\n", samples, msaaProbeColorTexture->getDesc().width, msaaProbeColorTexture->getDesc().height );
+}
+// ---- END WP-J17 ----
+
 // The scene's copy of the screen at the render size ( 00-PROPOSAL.md, 2.7 ): a scaled view's copies for reflections and
 // the post process go into it, whole image to whole image, and _currentRender binds it from the copy to the view's end
 // ( idRenderBackend::SetCurrentImage ). An image of the back end's own, outside the image manager's list ( which stays
@@ -158,6 +250,8 @@ void Framebuffer::Shutdown()
 {
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
+	R_MsaaProbeRelease();			// WP-J17 ( timing prototype )
+	msaaProbeAsked = 0;
 	// ---- TRACK J ( WP-J32 ): the scene's copy ( its framebuffer went with the list above ); and what the images are made
 	// for, decided again when they are made next ( vid_restart ) ----
 	R_SupersampleFreeSceneCopy( true );
@@ -262,6 +356,8 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 				.setDepthAttachment( globalImages->currentDepthImage->texture ) );
 	}
 	// ---- END WP-J21 ----
+
+	R_MsaaProbeMake();		// WP-J17 ( timing prototype ): nothing at r_msaaProbe 1
 
 	globalFramebuffers.postProcFBO = new Framebuffer( "_postProc",
 			nvrhi::FramebufferDesc()

@@ -71,7 +71,9 @@ const char* renderLogMainBlockLabels[] =
 	ASSERT_ENUM_STRING( MRB_DRAW_INTERACTIONS_TRANSLUCENT,	28 ),
 	// ---- END X0 ----
 	ASSERT_ENUM_STRING( MRB_SUPERSAMPLE,					29 ),	// TRACK J ( WP-J32 )
-	ASSERT_ENUM_STRING( MRB_TOTAL,							30 )
+	ASSERT_ENUM_STRING( MRB_MSAA_DEPTH,						30 ),	// WP-J17 ( timing prototype )
+	ASSERT_ENUM_STRING( MRB_MSAA_RESOLVE,					31 ),
+	ASSERT_ENUM_STRING( MRB_TOTAL,							32 )
 };
 
 // ---- X0: frame-level main blocks (renderer upgrade seams) ----
@@ -433,6 +435,16 @@ void idRenderLog::FetchGPUTimers( backEndCounters_t& pc )
 					pc.gpuSupersampleMicroSec = time;
 					break;
 				// ---- END TRACK J ----
+
+				// ---- WP-J17 ( timing prototype ): 0 in a frame without a multisampled main view ----
+				case MRB_MSAA_DEPTH:
+					pc.gpuMsaaDepthMicroSec = time;
+					break;
+
+				case MRB_MSAA_RESOLVE:
+					pc.gpuMsaaResolveMicroSec = time;
+					break;
+				// ---- END WP-J17 ----
 
 				default:
 					break;

@@ -173,6 +173,17 @@ struct globalFramebuffers_t
 	Framebuffer*				sceneCopyFBO;
 	idImage*					sceneCopyImage;
 	// ---- END TRACK J ----
+	// ---- WP-J17 ( timing prototype ): at r_msaaProbe 2, 4 or 8 only, the main view's multisampled colour, depth and glow
+	// mask ( the formats of _currentRenderHDR, _currentDepth and _glowMask at the render size; Framebuffer_NVRHI.cpp holds
+	// them ) and the two framebuffers of them; NULL and 0 at 1 ----
+	Framebuffer*				msaaProbeFBO;		// colour + depth
+	Framebuffer*				msaaProbeGlowFBO;	// colour + glow mask + depth, where _hdrGlow exists
+	Framebuffer*				msaaProbeColorFBO;	// colour alone: the seed's blit target ( a view over subviews' pictures )
+	nvrhi::ITexture*			msaaProbeColor;
+	nvrhi::ITexture*			msaaProbeDepth;
+	nvrhi::ITexture*			msaaProbeGlowMask;
+	int							msaaProbeSamples;	// the count they were made with; 0 or 1: none
+	// ---- END WP-J17 ----
 };
 
 extern globalFramebuffers_t globalFramebuffers;

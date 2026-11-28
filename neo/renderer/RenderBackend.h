@@ -199,7 +199,7 @@ private:
 	void				ResetViewportAndScissorToDefaultCamera( const viewDef_t* _viewDef );
 
 	void				FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs, int numDrawSurfs );
-	void				FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs );
+	void				FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs, bool msaaProbeTimer = false );	// WP-J17: msaaProbeTimer, the multisampled prepass's block
 
 	void				T_BlendLight( const drawSurf_t* drawSurfs, const viewLight_t* vLight );
 	void				BlendLight( const drawSurf_t* drawSurfs, const drawSurf_t* drawSurfs2, const viewLight_t* vLight );
@@ -382,6 +382,8 @@ private:
 public:
 	backEndCounters_t	pc;
 	int					shadowAtlasFailedHighWater;
+	int					msaaProbeLastSamples;		// WP-J17 ( timing prototype ): the count the last main view drew with ( msaaProbeInfo )
+	bool				msaaProbeLastSeeded;		// and whether its multisampled colour was seeded from the subviews' picture
 
 	// surfaces used for code-based drawing
 	drawSurf_t			unitSquareSurface;
@@ -475,6 +477,19 @@ private:
 	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )
 	bool							ssSceneCopyBound;
 	// ---- END TRACK J ----
+	// ---- WP-J17 ( timing prototype, not the package ): at r_msaaProbe 2, 4 or 8 the main view draws its prepass, lit passes
+	// and opaque stages into the multisampled targets ( globalFramebuffers.msaaProbeFBO ); msaaProbeActive is true from its lit
+	// passes to the resolve after its opaque stages, false everywhere else. The resolve's compute objects are made at its
+	// first use and released by ClearCaches ----
+	bool							msaaProbeActive;
+	nvrhi::ShaderHandle				msaaResolveShader;
+	nvrhi::BindingLayoutHandle		msaaResolveLayout;
+	nvrhi::ComputePipelineHandle	msaaResolvePipeline;
+	nvrhi::BindingSetHandle			msaaResolveSet;
+	int								msaaResolveSamples;		// the count the four above were made for
+	bool							MsaaProbeView( const viewDef_t* _viewDef ) const;
+	void							MsaaProbeResolve( const viewDef_t* _viewDef );
+	// ---- END WP-J17 ----
 	// ---- TRACK S: shadow cache members ----
 	nvrhi::ShaderHandle				shadowCacheCopyVS;
 	nvrhi::ShaderHandle				shadowCacheCopyPS;

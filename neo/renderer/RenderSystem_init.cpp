@@ -92,6 +92,18 @@ idCVar r_useValidationLayers( "r_useValidationLayers", "1", CVAR_INTEGER | CVAR_
 #endif
 idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "supersampling's factor an axis, 1 to 2 in quarters ( the System Options panel's 2x is 1.5, its 4x 2 ): the scene is drawn at this times the window's size and shrunk after TAA. Acts at r_antiAliasing 1 and 3", 1.0f, 2.0f );
 idCVar r_supersampleMaxPixels( "r_supersampleMaxPixels", "34000000", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most render pixels supersampling draws; the factor is lowered a quarter at a time until the render size fits it and 16384 ( or the device's largest texture ) a side", 1, 1 << 28 );
+// ---- WP-J17 ( the timing prototype, not the package; picture-2026-11-25/sections/06-antialiasing.md, "MSAA" ): 1 is today's
+// path; 2, 4 or 8 draw the main view's depth prepass, its lit passes and its opaque stages into multisampled targets of that
+// count, resolved after the opaque stages by a weighted compute pass ( idRenderBackend::MsaaProbeResolve ). A change makes
+// the targets again by the resize's path. Not archived, not in a menu ----
+idCVar r_msaaProbe( "r_msaaProbe", "1", CVAR_RENDERER | CVAR_INTEGER, "developer, WP-J17's timing prototype: 1, 2, 4 or 8 samples for the main view's depth prepass, lit passes and opaque stages ( a weighted resolve after the opaque stages; everything after it single-sampled ); 1 is today's path", 1, 8 );
+
+int R_MsaaProbeWanted()
+{
+	const int asked = r_msaaProbe.GetInteger();
+	return ( asked >= 8 ) ? 8 : ( asked >= 4 ) ? 4 : ( asked >= 2 ) ? 2 : 1;
+}
+// ---- END WP-J17 ----
 // ---- END TRACK J ----
 // RB end
 idCVar r_vidMode( "r_vidMode", "0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER, "fullscreen video mode number" );
@@ -798,6 +810,26 @@ CONSOLE_COMMAND( supersampleInfo, "prints supersampling's sizes: the factor the 
 					( long long )total[0], ( long long )total[1] );
 }
 // ---- END TRACK J ----
+
+// ---- WP-J17 ( timing prototype ): what the multisampled targets were made with, read from the textures themselves ----
+CONSOLE_COMMAND( msaaProbeInfo, "WP-J17's timing prototype: the multisampled targets r_msaaProbe made ( count, size, format ) and the count the last main view drew with", NULL )
+{
+	common->Printf( "msaaProbeInfo: r_msaaProbe %d wanted %d made %d lastMainView %d seeded %d\n", r_msaaProbe.GetInteger(), R_MsaaProbeWanted(),
+					Max( globalFramebuffers.msaaProbeSamples, 1 ), backEnd.msaaProbeLastSamples, backEnd.msaaProbeLastSeeded ? 1 : 0 );
+	nvrhi::ITexture* textures[3] = { globalFramebuffers.msaaProbeColor, globalFramebuffers.msaaProbeDepth, globalFramebuffers.msaaProbeGlowMask };
+	const char* names[3] = { "color", "depth", "glow" };
+	for( int i = 0; i < 3; i++ )
+	{
+		if( textures[i] == NULL )
+		{
+			common->Printf( "msaaProbeInfo: %s none\n", names[i] );
+			continue;
+		}
+		const nvrhi::TextureDesc& desc = textures[i]->getDesc();
+		common->Printf( "msaaProbeInfo: %s %d x %d samples %d format %s\n", names[i], desc.width, desc.height, desc.sampleCount, nvrhi::getFormatInfo( desc.format ).name );
+	}
+}
+// ---- END WP-J17 ----
 
 bool R_UseHiZ()
 {
