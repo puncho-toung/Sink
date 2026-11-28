@@ -456,8 +456,10 @@ float idConsoleLocal::DrawFPS( float y )
 		extern idCVar r_antiAliasing;
 
 		// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); r_antiAliasing is 0 none, 1 SSAA, 2 TAA,
-		// 3 Yes ( SSAA + TAA ). What runs is shown: supersampling is not built yet, so 1 reads None and 3 TAA. When it is
-		// built, aaValues[1] and [3] read "SSAA" and taaValues[3] "Yes ( SSAA + TAA )" ----
+		// 3 Yes ( SSAA + TAA ). The label is what runs, not the value: the TAA part by R_UseTemporalAA, which is false in
+		// the retro modes and at r_useTemporalAA 0 too. Supersampling is not built yet, so 1 reads None and 3 TAA. When it
+		// is built, its part of the label must come the same way, from whether supersampling runs in the frame ( its own
+		// test beside R_UseTemporalAA ), not from the value: these tables then become that test's and TAA's ----
 #if ID_MSAA
 		static const int aaNumValues = 6;
 

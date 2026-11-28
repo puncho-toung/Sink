@@ -1169,9 +1169,6 @@ enum bindingLayoutType_t
 
 	BINDING_LAYOUT_BINK_VIDEO,
 
-	// ---- TRACK J ( WP-J32 ): SMAA's two binding layouts removed ( plan row 367 ) ----
-	// ---- END TRACK J ----
-
 	// NVRHI render passes specific
 	BINDING_LAYOUT_MIPMAPGEN,
 

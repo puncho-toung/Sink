@@ -1710,8 +1710,6 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[1].bindings[1].resourceHandle = commonPasses.m_LinearWrapSampler;
 		}
 	}
-	// ---- TRACK J ( WP-J32 ): the binding sets of SMAA's two layouts removed ( plan row 367 ) ----
-	// ---- END TRACK J ----
 	else if( type == BINDING_LAYOUT_POST_PROCESS_CRT )
 	{
 		if( desc[0].bindings.empty() )

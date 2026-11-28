@@ -519,9 +519,6 @@ file(GLOB RENDERER_DXT_INCLUDES renderer/DXT/*.h)
 file(GLOB RENDERER_DXT_SOURCES renderer/DXT/*.cpp)
 
 
-# ---- TRACK J ( WP-J32 ): renderer/SMAA ( SMAA's two lookup tables ) removed with SMAA ( plan row 367 ) ----
-# ---- END TRACK J ----
-
 file(GLOB RENDERER_NVRHI_INCLUDES renderer/NVRHI/*.h)
 file(GLOB RENDERER_NVRHI_SOURCES renderer/NVRHI/*.cpp)
 file(GLOB RENDERER_PASSES_INCLUDES renderer/Passes/*.h)
@@ -878,9 +875,6 @@ source_group("engine\\renderer\\NVRHI" FILES ${RENDERER_NVRHI_SOURCES})
 source_group("engine\\renderer\\Passes" FILES ${RENDERER_PASSES_INCLUDES})
 source_group("engine\\renderer\\Passes" FILES ${RENDERER_PASSES_SOURCES})
 
-# ---- TRACK J ( WP-J32 ): the SMAA source group removed with renderer/SMAA ----
-# ---- END TRACK J ----
-
 source_group("engine\\sys\\win32" FILES ${WIN32_INCLUDES})
 source_group("engine\\sys\\win32" FILES ${WIN32_SOURCES})
 source_group("engine\\sys\\win32\\Resources" FILES ${WIN32_RESOURCES})
@@ -1003,9 +997,7 @@ set(RBDOOM3_INCLUDES
 			${RENDERER_COLOR_INCLUDES}
 			${RENDERER_DXT_INCLUDES}
 			${RENDERER_PASSES_INCLUDES}
-
-			# ---- TRACK J ( WP-J32 ): RENDERER_SMAA_INCLUDES removed with renderer/SMAA ----
-			# ---- END TRACK J ----
+			
 			${IRRXML_INCLUDES}
 			${FRAMEWORK_IMGUI_INCLUDES}
 			${IMGUI_INCLUDES}

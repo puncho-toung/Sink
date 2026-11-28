@@ -37,7 +37,8 @@ static const optionChoice_t choicesOverlay[] =
 
 // ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ). The Method row offers what works now: TAA. Off is the
 // value 0, set from the console: shown, not offered. 1 ( SSAA ) and 3 ( Yes, SSAA + TAA ) are not built yet and run as 0 and
-// 2; they are shown for a config that holds them ( one saved with SMAA holds 1 ). When supersampling is built, the owner's
+// 2; they are shown as what runs, Off and TAA, for a config that holds them ( one saved with SMAA holds 1 ). When
+// supersampling is built, the owner's
 // list goes in choicesAntiAliasing in his order, { ANTI_ALIASING_SSAA_TAA, "Yes" }, { ANTI_ALIASING_SSAA, "SSAA" },
 // { ANTI_ALIASING_TAA, "TAA" } ( the panel's Left / Right step from a value the list does not hold assumes ascending values ),
 // and 1 and 3 leave shownAntiAliasing ----
@@ -57,8 +58,8 @@ static const optionChoice_t choicesAntiAliasing[] =
 static const optionChoice_t shownAntiAliasing[] =
 {
 	{ ANTI_ALIASING_NONE, "Off ( console )" },
-	{ ANTI_ALIASING_SSAA, "Off ( SSAA not built )" },
-	{ ANTI_ALIASING_SSAA_TAA, "TAA ( SSAA not built )" },
+	{ ANTI_ALIASING_SSAA, "Off" },
+	{ ANTI_ALIASING_SSAA_TAA, "TAA" },
 };
 static const int TAA_MODES = V( ANTI_ALIASING_TAA ) | V( ANTI_ALIASING_SSAA_TAA );
 // ---- END TRACK J ----

@@ -34,8 +34,6 @@ If you have questions concerning this license or the applicable additional terms
 #include "imgui.h"
 
 #include "RenderCommon.h"
-// ---- TRACK J ( WP-J32 ): SMAA's two lookup tables ( SMAA/AreaTex.h, SMAA/SearchTex.h ) removed with SMAA ( plan row 367 ) ----
-// ---- END TRACK J ----
 #include "Image_brdfLut.h"
 //#include "Image_blueNoiseVC_1M.h" // 256^2 R8 data
 #include "Image_blueNoiseVC_2.h" // 512^2 RGB8 data
@@ -973,10 +971,6 @@ static void R_CreateGrainImage1( idImage* image, nvrhi::ICommandList* commandLis
 
 	image->GenerateImage( ( byte* )data, GRAIN_SIZE, GRAIN_SIZE, TF_NEAREST, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
 }
-
-// ---- TRACK J ( WP-J32 ): R_CreateSMAAAreaImage and R_CreateSMAASearchImage, which made _smaaArea and _smaaSearch from the
-// lookup tables, removed with SMAA ( plan row 367 ) ----
-// ---- END TRACK J ----
 
 static void R_CreateImGuiFontImage( idImage* image, nvrhi::ICommandList* commandList )
 {

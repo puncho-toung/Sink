@@ -538,9 +538,6 @@ enum
 	BUILTIN_TONEMAP,
 	BUILTIN_HDR_DEBUG,
 
-	// ---- TRACK J ( WP-J32 ): SMAA's three programs removed ( plan row 367 ) ----
-	// ---- END TRACK J ----
-
 	BUILTIN_TAA_MOTION_VECTORS,
 	BUILTIN_TAA_RESOLVE,
 	BUILTIN_TAA_RESOLVE_MSAA_2X,
@@ -1129,9 +1126,6 @@ public:
 	{
 		BindShader_Builtin( BUILTIN_HDR_DEBUG );
 	}
-
-	// ---- TRACK J ( WP-J32 ): the binds of SMAA's three programs removed ( plan row 367 ) ----
-	// ---- END TRACK J ----
 
 	void	BindShader_AmbientOcclusion()
 	{

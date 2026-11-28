@@ -6197,9 +6197,6 @@ void idRenderBackend::DrawMotionVectors()
 	// clear the alpha buffer
 	GL_State( GLS_COLORMASK | GLS_DEPTHMASK );
 
-	// ---- TRACK J ( WP-J32 ): two commented-out lines that cleared SMAA's input image removed with SMAA ----
-	// ---- END TRACK J ----
-
 	// draw only the hands + weapon into the alpha buffer so
 	// we can avoid blurring them
 	GL_State( GLS_COLORMASK | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS | GLS_CULL_TWOSIDED );

@@ -903,15 +903,15 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 		case SYSTEM_FIELD_ANTIALIASING:
 		{
 			// ---- TRACK J ( WP-J32 ): SMAA removed ( plan row 367 ). 0 is set from the console; 1 ( SSAA ) and 3 ( Yes ) are
-			// not built yet and run as 0 and 2. When supersampling is built, 1 reads "SSAA" and 3 "Yes" ----
+			// not built yet and are shown as what runs, Off and TAA. When supersampling is built, 1 reads "SSAA" and 3 "Yes" ----
 #if ID_MSAA
 			static const int numValues = 6;
 			static const char* values[numValues] =
 			{
 				"Off ( console )",
-				"Off ( SSAA not built )",
+				"Off",
 				"TAA",
-				"TAA ( SSAA not built )",
+				"TAA",
 				"MSAA 2X",
 				"MSAA 4X",
 			};
@@ -922,9 +922,9 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 			static const char* values[numValues] =
 			{
 				"Off ( console )",
-				"Off ( SSAA not built )",
+				"Off",
 				"TAA",
-				"TAA ( SSAA not built )",
+				"TAA",
 			};
 
 			compile_time_assert( numValues == ( ANTI_ALIASING_SSAA_TAA + 1 ) );
