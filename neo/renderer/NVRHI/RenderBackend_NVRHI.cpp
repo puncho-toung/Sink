@@ -203,6 +203,7 @@ void idRenderBackend::Init()
 	ssaoPass = nullptr;
 	volumetricFogPass = nullptr;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
+	supersamplePass = nullptr;	// TRACK J ( WP-J32 ): GL_StartFrame makes it while the images are above the window's size
 
 	// X0: the froxel fog parms - a volatile constant buffer, zeroed at the start of every 3D view ( D66 ).
 	// Created here ( not in ClearCaches ): it does not depend on the render size, and the device and
@@ -304,6 +305,7 @@ void idRenderBackend::Shutdown()
 	froxelFogParms.Reset();
 	froxelDummyVolume.Reset();
 	froxelVolume.Reset();
+	froxelFogParmsWindow.Reset();		// TRACK J ( WP-J32 )
 
 	// Unload shaders, delete binding layouts, and unmap memory
 	renderProgManager.Shutdown();
@@ -2804,6 +2806,20 @@ void idRenderBackend::GL_StartFrame()
 	}
 	// ---- END TRACK G ----
 
+	// ---- TRACK J ( WP-J32 ): the shrink lives while the images are at a render size above the window's; at factor 1 it is
+	// never made ----
+	if( !supersamplePass )
+	{
+		int quarters;
+		bool taa;
+		R_SupersampleHeld( quarters, taa );
+		if( quarters > 4 )
+		{
+			supersamplePass = new SupersampleShrinkPass( deviceManager->GetDevice(), renderSystem->GetWidth(), renderSystem->GetHeight() );
+		}
+	}
+	// ---- END TRACK J ----
+
 	if( !taaPass )
 	{
 		TemporalAntiAliasingPass::CreateParameters taaParams;
@@ -3203,6 +3219,17 @@ void idRenderBackend::ClearCaches()
 		taaPass = nullptr;
 	}
 
+	// ---- TRACK J ( WP-J32 ): the shrink's images are the window's size and its sets name the scene's images ----
+	if( supersamplePass )
+	{
+		delete supersamplePass;
+		supersamplePass = nullptr;
+	}
+	ssBloomView = false;
+	ssBloomMask = NULL;
+	ssBloomDepth = NULL;
+	// ---- END TRACK J ----
+
 	currentVertexBuffer = nullptr;
 	currentIndexBuffer = nullptr;
 	currentJointBuffer = nullptr;
@@ -3360,6 +3387,15 @@ idRenderBackend::idRenderBackend()
 	ssaoPass = nullptr;
 	volumetricFogPass = nullptr;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
+	// ---- TRACK J ( WP-J32 ): the shrink, made by GL_StartFrame only while the images are above the window's size; the
+	// bloom's inputs of a scaled view, set after its shrink ----
+	supersamplePass = nullptr;
+	ssBloomView = false;
+	ssBloomMask = NULL;
+	ssBloomDepth = NULL;
+	froxelFogParmsWindowWritten = false;
+	taaResolvedThisView = false;
+	// ---- END TRACK J ----
 	glowGateView = false;		// WP-J21: set for each view where it binds _hdr
 	glowMaskWritten = false;
 	froxelGlowView = false;		// WP-J21: set by the fog's apply

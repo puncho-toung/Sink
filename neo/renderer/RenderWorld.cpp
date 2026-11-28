@@ -1454,6 +1454,19 @@ void idRenderWorldLocal::RenderScene( const renderView_t* renderView )
 		tr.GetCroppedViewport( &parms->viewport );
 	}
 
+	// ---- TRACK J ( WP-J32 ): the view's place in the window is its crop; under a method that supersamples, a view that is
+	// not a capture is drawn at the frame's factor: its viewport is that place scaled edge by edge, so a full-window view
+	// fills the render-size images exactly. The crop stays in window pixels, for the 2D and the captures between views.
+	// Mirror and portal subviews copy this view and follow it ( tr_frontend_subview.cpp ) ----
+	parms->windowRect = parms->viewport;
+	parms->superSample = 1.0f;
+	if( tr.superSampleQuarters > 4 && !( parms->renderView.rdflags & RDF_IRRADIANCE ) )
+	{
+		parms->viewport = R_SupersampleRect( parms->windowRect, tr.superSampleQuarters );
+		parms->superSample = tr.superSampleQuarters * 0.25f;
+	}
+	// ---- END TRACK J ----
+
 	// the scissor bounds may be shrunk in subviews even if
 	// the viewport stays the same
 	// this scissor range is local inside the viewport

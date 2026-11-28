@@ -82,13 +82,16 @@ idCVar r_debugContext( "r_debugContext", "0", CVAR_RENDERER, "Enable various lev
 idCVar r_useValidationLayers( "r_useValidationLayers", "1", CVAR_INTEGER | CVAR_INIT | CVAR_NEW, "1 is just the NVRHI and 2 will turn on additional DX12, VK validation layers" );
 
 // RB: disabled 16x MSAA
-// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); the owner's list: 1 SSAA, 2 TAA ( the default, as
-// before ), 3 Yes ( SSAA + TAA ). Supersampling is not built yet, so 1 runs as 0 and 3 as 2 ----
+// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); the owner's list: 1 SSAA, 2 TAA, 3 Yes ( SSAA + TAA ).
+// The default is Yes at the panel's 2x, r_supersample 1.5 an axis ( the owner's "Yes at 2x", 2026-11-28 ); a config saved
+// with 2 keeps TAA, one saved with SMAA ( 1 ) runs SSAA ----
 #if ID_MSAA
-	idCVar r_antiAliasing( "r_antiAliasing", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA\n 2 = TAA\n 3 = Yes ( SSAA + TAA )\n 4 = MSAA 2x\n 5 = MSAA 4x\n SSAA is not built yet: 1 runs as 0 and 3 as 2", 0, ANTI_ALIASING_MSAA_4X );
+	idCVar r_antiAliasing( "r_antiAliasing", "3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( SSAA + TAA )\n 4 = MSAA 2x\n 5 = MSAA 4x", 0, ANTI_ALIASING_MSAA_4X );
 #else
-	idCVar r_antiAliasing( "r_antiAliasing", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA\n 2 = TAA\n 3 = Yes ( SSAA + TAA )\n SSAA is not built yet: 1 runs as 0 and 3 as 2", 0, ANTI_ALIASING_SSAA_TAA );
+	idCVar r_antiAliasing( "r_antiAliasing", "3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( SSAA + TAA )", 0, ANTI_ALIASING_SSAA_TAA );
 #endif
+idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "supersampling's factor an axis, 1 to 2 in quarters ( the System Options panel's 2x is 1.5, its 4x 2 ): the scene is drawn at this times the window's size and shrunk after TAA. Acts at r_antiAliasing 1 and 3", 1.0f, 2.0f );
+idCVar r_supersampleMaxPixels( "r_supersampleMaxPixels", "34000000", CVAR_RENDERER | CVAR_INTEGER, "developer: the most render pixels supersampling draws; the factor is lowered a quarter at a time until the render size fits it and 16384 ( or the device's largest texture ) a side", 1.0f, 268435456.0f );
 // ---- END TRACK J ----
 // RB end
 idCVar r_vidMode( "r_vidMode", "0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER, "fullscreen video mode number" );
@@ -396,9 +399,7 @@ bool R_UseTemporalAA()
 	switch( r_antiAliasing.GetInteger() )
 	{
 		case ANTI_ALIASING_TAA:
-		// ---- TRACK J ( WP-J32 ): Yes ( SSAA + TAA ) runs TAA as 2 does. The supersampling that 1 and 3 add is the package's
-		// later steps and is not built ( its place in the frame: after TemporalAAPass, RenderBackend.cpp ); until then
-		// 1 ( SSAA ) runs as 0 ----
+		// ---- TRACK J ( WP-J32 ): Yes ( SSAA + TAA ) runs TAA as 2 does, on the render-size images; SSAA ( 1 ) runs none ----
 		case ANTI_ALIASING_SSAA_TAA:
 		// ---- END TRACK J ----
 			return true;
@@ -407,6 +408,184 @@ bool R_UseTemporalAA()
 			return false;
 	}
 }
+
+// ---- TRACK J ( WP-J32 ): supersampling ( supersample-2026-11-27/00-PROPOSAL.md, 2.1, 2.8 and 2.10 ) ----
+
+// the factor r_supersample asks for, in quarters of a pixel an axis, held to 1 ... 2
+static int R_SupersampleAskedQuarters()
+{
+	const float factor = r_supersample.GetFloat();
+	if( !( factor > 1.0f ) )		// a NaN too
+	{
+		return 4;
+	}
+	return idMath::ClampInt( 4, 8, idMath::Ftoi( factor * 4.0f + 0.5f ) );
+}
+
+bool R_UseSupersampling()
+{
+	// the retro modes read the normals and the depth at the LDR picture's pixel: they are never scaled
+	if( r_renderMode.GetInteger() != RENDERMODE_DOOM )
+	{
+		return false;
+	}
+	const int method = r_antiAliasing.GetInteger();
+	return ( method == ANTI_ALIASING_SSAA || method == ANTI_ALIASING_SSAA_TAA ) && R_SupersampleAskedQuarters() > 4;
+}
+
+static int R_SupersampleMaxSide()
+{
+	return ( glConfig.maxTextureSize2D > 0 ) ? Min( 16384, glConfig.maxTextureSize2D ) : 16384;
+}
+
+int R_SupersampleCapQuarters( const int windowWidth, const int windowHeight, const int quarters )
+{
+	const int maxSide = R_SupersampleMaxSide();
+	const int64 maxPixels = Max( r_supersampleMaxPixels.GetInteger(), 1 );
+	int capped = quarters;
+	while( capped > 4 )
+	{
+		const int width = R_SupersampleScale( windowWidth, capped );
+		const int height = R_SupersampleScale( windowHeight, capped );
+		if( width <= maxSide && height <= maxSide && ( int64 )width * ( int64 )height <= maxPixels )
+		{
+			break;
+		}
+		capped--;
+	}
+	return capped;
+}
+
+// what the cvars ask for a window of this size: the factor asked, the factor in use after the cap, and whether TAA's
+// images take it ( Yes; SSAA alone keeps them at the window's size, since nothing reads them )
+static void R_SupersampleDecide( const int width, const int height, int& asked, int& quarters, bool& taa )
+{
+	asked = R_UseSupersampling() ? R_SupersampleAskedQuarters() : 4;
+	quarters = ( width > 0 && height > 0 ) ? R_SupersampleCapQuarters( width, height, asked ) : 4;
+	taa = ( quarters > 4 ) && R_UseTemporalAA();
+}
+
+void R_SupersampleFrameDecide( int& quarters, bool& taa )
+{
+	const int width = tr.GetWidth();
+	const int height = tr.GetHeight();
+	int asked;
+	R_SupersampleDecide( width, height, asked, quarters, taa );
+
+	// the console line, once each time what is in use changes
+	static int lastAsked = 4;
+	static int lastQuarters = 4;
+	static bool lastTaa = false;
+	static int lastWidth = 0;
+	static int lastHeight = 0;
+	if( asked == lastAsked && quarters == lastQuarters && taa == lastTaa && ( quarters == 4 || ( width == lastWidth && height == lastHeight ) ) )
+	{
+		return;
+	}
+	if( asked > quarters )
+	{
+		common->Printf( "Supersampling: r_supersample %g would draw %d x %d for the window's %d x %d, over the cap ( %d a side, %d pixels: r_supersampleMaxPixels ): %g in use\n",
+						asked * 0.25f, R_SupersampleScale( width, asked ), R_SupersampleScale( height, asked ), width, height,
+						R_SupersampleMaxSide(), r_supersampleMaxPixels.GetInteger(), quarters * 0.25f );
+	}
+	if( quarters > 4 )
+	{
+		const float factor = quarters * 0.25f;
+		common->Printf( "Supersampling: %g an axis ( %g times the pixels ), %d x %d for the window's %d x %d, %s\n",
+						factor, factor * factor, R_SupersampleScale( width, quarters ), R_SupersampleScale( height, quarters ), width, height,
+						taa ? "with TAA ( Yes )" : "alone ( SSAA )" );
+	}
+	else if( lastQuarters > 4 )
+	{
+		common->Printf( "Supersampling: off\n" );
+	}
+	lastAsked = asked;
+	lastQuarters = quarters;
+	lastTaa = taa;
+	lastWidth = width;
+	lastHeight = height;
+}
+
+// the back end's: what its images are made for. -1 until the first read, which is the images' first generation at
+// start-up: it takes what the first frame will ask, so the first frame finds its images made
+static int ssHeldQuarters = -1;
+static bool ssHeldTaa = false;
+
+void R_SupersampleHeld( int& quarters, bool& taa )
+{
+	if( ssHeldQuarters < 0 )
+	{
+		int asked;
+		R_SupersampleDecide( tr.GetWidth(), tr.GetHeight(), asked, ssHeldQuarters, ssHeldTaa );
+	}
+	quarters = ssHeldQuarters;
+	taa = ssHeldTaa;
+}
+
+void R_SupersampleSetHeld( const int quarters, const bool taa )
+{
+	ssHeldQuarters = quarters;
+	ssHeldTaa = taa;
+}
+
+void R_SupersampleImageSize( const bool taaImage, int& width, int& height )
+{
+	width = renderSystem->GetWidth();
+	height = renderSystem->GetHeight();
+
+	int quarters;
+	bool taa;
+	R_SupersampleHeld( quarters, taa );
+	if( quarters <= 4 || ( taaImage && !taa ) )
+	{
+		return;
+	}
+	// the cap again: a window that grew since the frame decided keeps its images within it
+	quarters = R_SupersampleCapQuarters( width, height, quarters );
+	width = R_SupersampleScale( width, quarters );
+	height = R_SupersampleScale( height, quarters );
+}
+
+bool R_SupersampleTaaFits( const viewDef_t* viewDef )
+{
+	if( !R_ViewIsScaled( viewDef ) )
+	{
+		return true;
+	}
+	int quarters;
+	bool taa;
+	R_SupersampleHeld( quarters, taa );
+	return taa;
+}
+
+float R_SupersampleSharpenScale( const float factor )
+{
+	// The package's measured first step ( ja-2026-11-28/j32-step0/STATUS.md, table 2 ): the TAA sharpening at which the
+	// shrunk still picture keeps factor 1's detail at r_taaSharpen 0.15 without more swing is 1.9 times at 1.5 an axis
+	// ( mc_underground; alphalabs2 needed 2.7 with 14 % more swing ) and none at 2 ( the 2 x 2 shrink keeps more than factor
+	// 1's detail already ). Straight lines between, from 1 at factor 1. A look value, the director's reading of the
+	// measure: the owner may change it
+	static const float table[3][2] =
+	{
+		{ 1.0f, 1.0f },
+		{ 1.5f, 1.9f },
+		{ 2.0f, 1.0f },
+	};
+	if( !( factor > table[0][0] ) )
+	{
+		return 1.0f;
+	}
+	for( int i = 1; i < 3; i++ )
+	{
+		if( factor <= table[i][0] )
+		{
+			const float t = ( factor - table[i - 1][0] ) / ( table[i][0] - table[i - 1][0] );
+			return table[i - 1][1] + t * ( table[i][1] - table[i - 1][1] );
+		}
+	}
+	return table[2][1];
+}
+// ---- END TRACK J ----
 
 bool R_UseHiZ()
 {
@@ -2263,6 +2442,10 @@ void idRenderSystemLocal::Clear()
 	takingScreenshot = false;
 	takingEnvprobe = false;
 	invalidateViewHistory = false;
+	// ---- TRACK J ( WP-J32 ): no supersampling until the first frame decides ----
+	superSampleQuarters = 4;
+	superSampleTaa = false;
+	// ---- END TRACK J ----
 
 	if( unitSquareTriangles != NULL )
 	{

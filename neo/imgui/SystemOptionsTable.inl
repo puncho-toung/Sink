@@ -35,16 +35,14 @@ static const optionChoice_t choicesOverlay[] =
 	{ 3, "Detailed Timings" },
 };
 
-// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ). The Method row offers what works now: TAA. Off is the
-// value 0, set from the console: shown, not offered. 1 ( SSAA ) and 3 ( Yes, SSAA + TAA ) are not built yet and run as 0 and
-// 2; they are shown as what runs, Off and TAA, for a config that holds them ( one saved with SMAA holds 1 ). When
-// supersampling is built, the owner's
-// list goes in choicesAntiAliasing in his order, { ANTI_ALIASING_SSAA_TAA, "Yes" }, { ANTI_ALIASING_SSAA, "SSAA" },
-// { ANTI_ALIASING_TAA, "TAA" } ( the panel's Left / Right step from a value the list does not hold assumes ascending values ),
-// and 1 and 3 leave shownAntiAliasing ----
+// ---- TRACK J ( WP-J32 ): SMAA removed and supersampling built ( the owner's word, plan row 367 ). The Method row is the
+// owner's list in his order: Yes ( SSAA + TAA, the default ), SSAA, TAA. Off is the value 0, set from the console: shown, not
+// offered ( the panel's Left / Right step takes a list in any order ) ----
 #if ID_MSAA
 static const optionChoice_t choicesAntiAliasing[] =
 {
+	{ ANTI_ALIASING_SSAA_TAA, "Yes" },
+	{ ANTI_ALIASING_SSAA, "SSAA" },
 	{ ANTI_ALIASING_TAA, "TAA" },
 	{ ANTI_ALIASING_MSAA_2X, "MSAA 2x" },
 	{ ANTI_ALIASING_MSAA_4X, "MSAA 4x" },
@@ -52,16 +50,32 @@ static const optionChoice_t choicesAntiAliasing[] =
 #else
 static const optionChoice_t choicesAntiAliasing[] =
 {
+	{ ANTI_ALIASING_SSAA_TAA, "Yes" },
+	{ ANTI_ALIASING_SSAA, "SSAA" },
 	{ ANTI_ALIASING_TAA, "TAA" },
 };
 #endif
 static const optionChoice_t shownAntiAliasing[] =
 {
 	{ ANTI_ALIASING_NONE, "Off ( console )" },
-	{ ANTI_ALIASING_SSAA, "Off" },
-	{ ANTI_ALIASING_SSAA_TAA, "TAA" },
 };
 static const int TAA_MODES = V( ANTI_ALIASING_TAA ) | V( ANTI_ALIASING_SSAA_TAA );
+static const int SUPERSAMPLE_MODES = V( ANTI_ALIASING_SSAA ) | V( ANTI_ALIASING_SSAA_TAA );
+
+// the Supersampling row: r_supersample in quarters an axis ( OPTF_QUARTERS ). The names count pixels ( the owner's
+// ruling of plan row 363 ): 2x is 1.5 an axis, 4x is 2. 1.5x ( 1.25 an axis ) is not offered: the package's measure found it
+// blurrier than TAA alone; other factors are set from the console and shown by name
+static const optionChoice_t choicesSupersample[] =
+{
+	{ 6, "2x" },
+	{ 8, "4x" },
+};
+static const optionChoice_t shownSupersample[] =
+{
+	{ 4, "1x ( console )" },
+	{ 5, "1.5x ( console )" },
+	{ 7, "3x ( console )" },
+};
 // ---- END TRACK J ----
 
 static const optionChoice_t choicesHistoryTaps[] =
@@ -153,7 +167,8 @@ static const optionChoice_t choicesFogQuality[] =
 
 // greyed-out reasons, shared by many rows
 static const char* NEEDS_DOOM3_MODE = "Needs the render mode Doom 3 ( Retro Looks ).";
-static const char* NEEDS_TAA = "Needs TAA.";
+static const char* NEEDS_TAA = "Needs Yes or TAA.";		// TRACK J ( WP-J32 ): Yes runs TAA too
+static const char* NEEDS_SSAA = "Needs Yes or SSAA.";		// TRACK J ( WP-J32 )
 static const char* NEEDS_BLOOM = "Needs Bloom on.";
 // ---- WP-J21, WP-J24: the bloom's gate and its convolution ----
 static const char* NEEDS_FFT = "Needs Fourier Bloom on.";
@@ -233,9 +248,12 @@ static void BuildTable()
 	.Desc( "An even fill light, so that unlit corners are not pure black; the reflections' ambient rides on it. 0 is classic Doom 3 darkness." );
 
 	AddSection( "Anti-Aliasing", 0 );
-	// ---- TRACK J ( WP-J32 ): SMAA removed; the values the list does not offer are shown by name ----
+	// ---- TRACK J ( WP-J32 ): the owner's three methods; Off is shown by name. The factor's row shows for Yes and SSAA; both
+	// rows take effect at once ( the images are made again at the head of the next frame ) ----
 	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Shown( shownAntiAliasing ).Summary( "" )
-	.Desc( "Smooths jagged edges. TAA averages jittered frames over time for steadier edges. Off is set from the console ( r_antiAliasing 0 )." );
+	.Desc( "Smooths jagged edges. Yes: supersampling and TAA together, sharper in motion than TAA and as steady. SSAA: supersampling alone, nothing carried between frames: no blur at all, more shimmer than TAA. TAA: averages jittered frames over time, the cheapest. Off is set from the console ( r_antiAliasing 0 )." );
+	Choice( "Supersampling", "r_supersample", choicesSupersample ).Shown( shownSupersample ).Flags( OPTF_QUARTERS ).Summary( "" ).Parent( "r_antiAliasing", SUPERSAMPLE_MODES, NEEDS_SSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the GPU's: on this rig's mc_underground start the frame took 2.4 ms with TAA alone, 4.9 ms at 2x and 8.4 ms at 4x." );
 	// ---- END TRACK J ----
 	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How much of the past frames a pixel keeps: stronger is smoother and steadier, weaker is sharper in motion and shimmers more. It is 1 less the new frame's weight." );

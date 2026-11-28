@@ -69,7 +69,8 @@ enum optionFlags_t
 	OPTF_NO_REVERT		= BIT( 5 ),		// Revert and Defaults leave it alone ( the display mode, which has its own confirmation )
 	OPTF_INVERT			= BIT( 6 ),		// a float shown as 1 - value ( TAA's strength is its new frame's weight turned round )
 	OPTF_ADVANCED		= BIT( 7 ),		// shown only while the header's Advanced switch is on
-	OPTF_NO_VIEW		= BIT( 8 )		// nothing to see in the game: a change does not fade the panel ( sound )
+	OPTF_NO_VIEW		= BIT( 8 ),		// nothing to see in the game: a change does not fade the panel ( sound )
+	OPTF_QUARTERS		= BIT( 9 )		// TRACK J ( WP-J32 ): a choice row on a float cvar, its values in quarters ( 6 = 1.5: r_supersample )
 };
 
 // a parent condition's mask: one bit for each value the parent may hold, from -1 up ( a fog quality of -1 is Custom )
@@ -423,6 +424,30 @@ static void RowSetInteger( const optionRow_t& row, optionState_t& state, int val
 	state.cvar->SetInteger( value );
 }
 
+// ---- TRACK J ( WP-J32 ): a choice row's value: the cvar's integer, or its float in quarters ( OPTF_QUARTERS ) ----
+static int QuartersOf( const float value )
+{
+	return idMath::Ftoi( idMath::Rint( value * 4.0f ) );
+}
+
+static int ChoiceGet( const optionRow_t& row, const optionState_t& state )
+{
+	return ( row.flags & OPTF_QUARTERS ) ? QuartersOf( state.cvar->GetFloat() ) : state.cvar->GetInteger();
+}
+
+static void ChoiceSet( const optionRow_t& row, optionState_t& state, const int value )
+{
+	if( row.flags & OPTF_QUARTERS )
+	{
+		state.cvar->SetFloat( value * 0.25f );
+	}
+	else
+	{
+		state.cvar->SetInteger( value );
+	}
+}
+// ---- END TRACK J ----
+
 /*
 ========================
 SpecialGet
@@ -536,8 +561,15 @@ static bool RowIsDefault( const optionRow_t& row, const optionState_t& state )
 		case OPTION_FLOAT:
 			return idMath::Fabs( state.cvar->GetFloat() - atof( state.cvar->GetDefaultString() ) ) < 1e-5f;
 		case OPTION_INT:
-		case OPTION_CHOICE:
 			return state.cvar->GetInteger() == atoi( state.cvar->GetDefaultString() );
+		// ---- TRACK J ( WP-J32 ): a choice in quarters compares its quarters ----
+		case OPTION_CHOICE:
+			if( row.flags & OPTF_QUARTERS )
+			{
+				return ChoiceGet( row, state ) == QuartersOf( ( float )atof( state.cvar->GetDefaultString() ) );
+			}
+			return state.cvar->GetInteger() == atoi( state.cvar->GetDefaultString() );
+		// ---- END TRACK J ----
 		case OPTION_TOGGLE:
 			return state.cvar->GetBool() == ( atoi( state.cvar->GetDefaultString() ) != 0 );
 		default:
@@ -705,42 +737,73 @@ static bool RowStep( const optionRow_t& row, optionState_t& state, const int dir
 		}
 		case OPTION_CHOICE:
 		{
-			const int value = state.cvar->GetInteger();
-			int next = -1;
+			// ---- TRACK J ( WP-J32 ): the value through ChoiceGet / ChoiceSet ( a choice in quarters ), and a value the list
+			// does not hold found by value, so a list in any order steps ( the Method row's is the owner's order, 3 1 2 ) ----
+			if( row.numChoices <= 0 )
+			{
+				return false;
+			}
+			const int value = ChoiceGet( row, state );
+			int found = -1;
 			for( int i = 0; i < row.numChoices; i++ )
 			{
 				if( row.choices[i].value == value )
 				{
-					next = i + direction;
+					found = i;
 					break;
 				}
 			}
-			if( next < 0 && ( row.numChoices == 0 || row.choices[0].value != value ) )
+			int next;
+			if( found >= 0 )
 			{
-				// a value the list does not hold ( typed in the console ): the nearest choice in that direction, the list
-				// being in ascending order
-				next = ( direction > 0 ) ? row.numChoices - 1 : 0;
+				// a list does not wrap here: holding Right stops at the last choice
+				next = idMath::ClampInt( 0, row.numChoices - 1, found + direction );
+			}
+			else
+			{
+				// a value the list does not hold ( typed in the console ): Right takes the choice of the least value above
+				// it, Left the greatest below it, and where there is none the list's last or first value by size. On a
+				// list in ascending order that is the step of before
+				int above = -1;
+				int below = -1;
+				int least = 0;
+				int greatest = 0;
 				for( int i = 0; i < row.numChoices; i++ )
 				{
-					if( direction > 0 && row.choices[i].value > value )
+					const int v = row.choices[i].value;
+					if( v > value && ( above < 0 || v < row.choices[above].value ) )
 					{
-						next = i;
-						break;
+						above = i;
 					}
-					if( direction < 0 && row.choices[i].value < value )
+					if( v < value && ( below < 0 || v > row.choices[below].value ) )
 					{
-						next = i;
+						below = i;
+					}
+					if( v < row.choices[least].value )
+					{
+						least = i;
+					}
+					if( v > row.choices[greatest].value )
+					{
+						greatest = i;
 					}
 				}
+				if( direction > 0 )
+				{
+					next = ( above >= 0 ) ? above : greatest;
+				}
+				else
+				{
+					next = ( below >= 0 ) ? below : least;
+				}
 			}
-			// a list does not wrap here: holding Right stops at the last choice
-			next = idMath::ClampInt( 0, row.numChoices - 1, next );
 			if( row.choices[next].value == value )
 			{
 				return false;
 			}
-			state.cvar->SetInteger( row.choices[next].value );
+			ChoiceSet( row, state, row.choices[next].value );
 			return true;
+			// ---- END TRACK J ----
 		}
 		case OPTION_SPECIAL:
 		{
@@ -1376,6 +1439,10 @@ static const char* ChoiceLabel( const optionRow_t& row, const int value )
 			return row.shownChoices[i].label;
 		}
 	}
+	if( row.flags & OPTF_QUARTERS )
+	{
+		return PanelText( "Custom ( %g )", value * 0.25f );
+	}
 	// ---- END TRACK J ----
 	return PanelText( "Custom ( %d )", value );
 }
@@ -1398,7 +1465,7 @@ static const char* RowValueText( const optionRow_t& row, const optionState_t& st
 		case OPTION_TOGGLE:
 			return state.cvar->GetBool() ? "On" : "Off";
 		case OPTION_CHOICE:
-			return ChoiceLabel( row, state.cvar->GetInteger() );
+			return ChoiceLabel( row, ChoiceGet( row, state ) );		// TRACK J ( WP-J32 ): ChoiceGet
 		default:
 			break;
 	}
@@ -1649,7 +1716,7 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 	}
 	else if( row.kind == OPTION_CHOICE )
 	{
-		const int value = state.cvar->GetInteger();
+		const int value = ChoiceGet( row, state );		// TRACK J ( WP-J32 ): ChoiceGet, ChoiceSet below
 		ImGui::SetNextItemWidth( controlWidth );
 		const bool listOpen = ImGui::BeginCombo( "##choice", ChoiceLabel( row, value ), ImGuiComboFlags_HeightLarge );
 		// the combo's own button is the last item until its list is drawn
@@ -1664,7 +1731,7 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 				const bool selected = row.choices[i].value == value;
 				if( ImGui::Selectable( row.choices[i].label, selected ) && !selected )
 				{
-					state.cvar->SetInteger( row.choices[i].value );
+					ChoiceSet( row, state, row.choices[i].value );
 					changed = true;
 				}
 				if( selected )
@@ -1749,7 +1816,7 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 			defaultText = ( defaultValue != 0.0f ) ? "On" : "Off";
 			break;
 		case OPTION_CHOICE:
-			defaultText = ChoiceLabel( row, idMath::Ftoi( defaultValue ) );
+			defaultText = ChoiceLabel( row, ( row.flags & OPTF_QUARTERS ) ? QuartersOf( defaultValue ) : idMath::Ftoi( defaultValue ) );		// TRACK J ( WP-J32 )
 			break;
 		default:
 			break;

@@ -258,11 +258,17 @@ static void R_LdrNativeImage( idImage* image, nvrhi::ICommandList* commandList )
 	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true, false, 1 );
 }
 
+// ---- TRACK J ( WP-J32 ): the scene's images are made at the render size ( R_SupersampleImageSize: the window's at
+// factor 1 ), those of the window's picture at the window's ( _currentRenderLDR, _currentRender, _smaaBlend ). TAA's
+// images are the render size only where TAA runs on it ( Yes ), the window's under SSAA alone, which reads none of them
+// ( supersample-2026-11-27/00-PROPOSAL.md, 2.4 and 2.10 ) ----
 static void R_DepthImage( idImage* image, nvrhi::ICommandList* commandList )
 {
 	uint sampleCount = R_GetMSAASamples();
 
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_DEPTH_STENCIL, nullptr, true, false, sampleCount );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_DEPTH_STENCIL, nullptr, true, false, sampleCount );
 }
 
 // RB begin
@@ -270,12 +276,24 @@ static void R_HDR_RGBA16FImage_ResNative_MSAAOpt( idImage* image, nvrhi::IComman
 {
 	uint sampleCount = R_GetMSAASamples();
 
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true, sampleCount == 1, sampleCount );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true, sampleCount == 1, sampleCount );
 }
 
 static void R_HDR_RG16FImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RG16F, nullptr, true );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RG16F, nullptr, true );
+}
+
+// _taaMotionVectors: R_HDR_RG16FImage_ResNative's, at TAA's size
+static void R_TaaMotionVectorsImage( idImage* image, nvrhi::ICommandList* commandList )
+{
+	int width, height;
+	R_SupersampleImageSize( true, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RG16F, nullptr, true );
 }
 
 static void R_HDR_RGBA16FImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
@@ -283,10 +301,14 @@ static void R_HDR_RGBA16FImage_ResNative( idImage* image, nvrhi::ICommandList* c
 	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
 }
 
+// _taaResolved, _taaFeedback1 and _taaFeedback2: at TAA's size
 static void R_HDR_RGBA16FImage_ResNative_UAV( idImage* image, nvrhi::ICommandList* commandList )
 {
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true, true );
+	int width, height;
+	R_SupersampleImageSize( true, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true, true );
 }
+// ---- END TRACK J ----
 
 static void R_HDR_RGBA16FImage_ResGui( idImage* image, nvrhi::ICommandList* commandList )
 {
@@ -332,17 +354,23 @@ static void R_SMAAImage_ResNative( idImage* image, nvrhi::ICommandList* commandL
 	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true );
 }
 
+// ---- TRACK J ( WP-J32 ): _ao0 and _ao1, _currentNormals and _cszBuffer ( below ) are the scene's: the render size ----
 static void R_AmbientOcclusionImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_LINEAR, TR_CLAMP, TD_R8F, nullptr, true, true );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, TD_R8F, nullptr, true, true );
 }
 
 static void R_GeometryBufferImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
 	uint sampleCount = R_GetMSAASamples();
 
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_LINEAR, TR_CLAMP, TD_RGBA16F, nullptr, true, false, sampleCount );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, TD_RGBA16F, nullptr, true, false, sampleCount );
 }
+// ---- END TRACK J ----
 
 static void R_SSAOImage_ResHalf( idImage* image, nvrhi::ICommandList* commandList )
 {
@@ -351,7 +379,11 @@ static void R_SSAOImage_ResHalf( idImage* image, nvrhi::ICommandList* commandLis
 
 static void R_HierarchicalZBufferImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST_MIPMAP, TR_CLAMP, TD_R32F, nullptr, true, true );
+	// ---- TRACK J ( WP-J32 ): the render size ----
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST_MIPMAP, TR_CLAMP, TD_R32F, nullptr, true, true );
+	// ---- END TRACK J ----
 }
 
 static void R_R8Image_ResNative_Linear( idImage* image, nvrhi::ICommandList* commandList )
@@ -1071,7 +1103,7 @@ void idImageManager::CreateIntrinsicImages()
 	currentRenderHDRImage = globalImages->ImageFromFunction( "_currentRenderHDR", R_HDR_RGBA16FImage_ResNative_MSAAOpt );
 	ldrImage = globalImages->ImageFromFunction( "_currentRenderLDR", R_LdrNativeImage );
 
-	taaMotionVectorsImage = ImageFromFunction( "_taaMotionVectors", R_HDR_RG16FImage_ResNative ); // RB: could be shared with _currentNormals.zw
+	taaMotionVectorsImage = ImageFromFunction( "_taaMotionVectors", R_TaaMotionVectorsImage ); // RB: could be shared with _currentNormals.zw ( WP-J32: TAA's size )
 	taaResolvedImage = ImageFromFunction( "_taaResolved", R_HDR_RGBA16FImage_ResNative_UAV );
 	glowMaskImage = ImageFromFunction( "_glowMask", R_HDR_RG16FImage_ResNative );		// WP-J21
 	taaFeedback1Image = ImageFromFunction( "_taaFeedback1", R_HDR_RGBA16FImage_ResNative_UAV );

@@ -247,12 +247,15 @@ void TonemapPass::Render(
 		state.pipeline = renderPipeline;
 		state.framebuffer = _targetFb;
 		state.bindings = { renderBindingSet };
-		nvrhi::Viewport viewport{ ( float )viewDef->viewport.x1,
-								  ( float )viewDef->viewport.x2 + 1,
-								  ( float )viewDef->viewport.y1,
-								  ( float )viewDef->viewport.y2 + 1,
-								  viewDef->viewport.zmin,
-								  viewDef->viewport.zmax };
+		// ---- TRACK J ( WP-J32 ): the view's place in the window, where a scaled view's shrink put its frame ----
+		const idScreenRect& rect = R_ViewWindowRect( viewDef );
+		nvrhi::Viewport viewport{ ( float )rect.x1,
+								  ( float )rect.x2 + 1,
+								  ( float )rect.y1,
+								  ( float )rect.y2 + 1,
+								  rect.zmin,
+								  rect.zmax };
+		// ---- END TRACK J ----
 		state.viewport.addViewportAndScissorRect( viewport );
 
 		bool enableColorLUT = params.enableColorLUT && colorLutSize > 0;
@@ -466,12 +469,15 @@ void TonemapPass::RenderBloom(
 		state.pipeline = bloomRenderPipeline;
 		state.framebuffer = _targetFb;
 		state.bindings = { bloomBindingSet };
-		nvrhi::Viewport viewport{ ( float )viewDef->viewport.x1,
-								  ( float )viewDef->viewport.x2 + 1,
-								  ( float )viewDef->viewport.y1,
-								  ( float )viewDef->viewport.y2 + 1,
-								  viewDef->viewport.zmin,
-								  viewDef->viewport.zmax };
+		// ---- TRACK J ( WP-J32 ): the view's place in the window, where a scaled view's shrink put its frame ----
+		const idScreenRect& rect = R_ViewWindowRect( viewDef );
+		nvrhi::Viewport viewport{ ( float )rect.x1,
+								  ( float )rect.x2 + 1,
+								  ( float )rect.y1,
+								  ( float )rect.y2 + 1,
+								  rect.zmin,
+								  rect.zmax };
+		// ---- END TRACK J ----
 		state.viewport.addViewportAndScissorRect( viewport );
 
 		bool enableColorLUT = params.enableColorLUT && colorLutSize > 0;
@@ -699,12 +705,15 @@ void TonemapPass::RenderFinish(
 	state.pipeline = draw.pipeline;
 	state.framebuffer = _targetFb;
 	state.bindings = { bindingSet };
-	nvrhi::Viewport viewport{ ( float )viewDef->viewport.x1,
-							  ( float )viewDef->viewport.x2 + 1,
-							  ( float )viewDef->viewport.y1,
-							  ( float )viewDef->viewport.y2 + 1,
-							  viewDef->viewport.zmin,
-							  viewDef->viewport.zmax };
+	// ---- TRACK J ( WP-J32 ): the view's place in the window, where a scaled view's shrink put its frame ----
+	const idScreenRect& rect = R_ViewWindowRect( viewDef );
+	nvrhi::Viewport viewport{ ( float )rect.x1,
+							  ( float )rect.x2 + 1,
+							  ( float )rect.y1,
+							  ( float )rect.y2 + 1,
+							  rect.zmin,
+							  rect.zmax };
+	// ---- END TRACK J ----
 	state.viewport.addViewportAndScissorRect( viewport );
 
 	ToneMappingConstants base = {};

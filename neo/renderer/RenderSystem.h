@@ -93,14 +93,14 @@ enum graphicsGpuType_t
 #define ID_MSAA 0
 
 // ---- TRACK J ( WP-J32 ): SMAA removed at the owner's word ( plan row 367 ); the values are the owner's list's. 1 was SMAA 1x
-// and is SSAA; TAA keeps 2; 3 is "Yes", SSAA and TAA together. Supersampling is not built yet: 1 runs as 0 ( no
-// antialiasing ) and 3 as 2 ( TAA, R_UseTemporalAA ) ----
+// and is SSAA; TAA keeps 2; 3 is "Yes", SSAA and TAA together ( the default ). Supersampling draws the scene at
+// r_supersample times the window's size an axis and shrinks it after TAA ( R_UseSupersampling ) ----
 enum antiAliasingMode_t
 {
 	ANTI_ALIASING_NONE,
-	ANTI_ALIASING_SSAA,			// supersampling alone ( not built yet )
+	ANTI_ALIASING_SSAA,			// supersampling alone: no jitter, no motion vectors, no TAA
 	ANTI_ALIASING_TAA,
-	ANTI_ALIASING_SSAA_TAA,		// "Yes": supersampling and TAA ( not built yet: TAA alone )
+	ANTI_ALIASING_SSAA_TAA,		// "Yes": supersampling and TAA
 
 #if ID_MSAA
 	ANTI_ALIASING_MSAA_2X,
@@ -396,7 +396,9 @@ struct glconfig_t
 	graphicsVendor_t	vendor;
 	graphicsGpuType_t	gpuType;
 
-//	int					maxTextureSize;			// TODO
+	// ---- TRACK J ( WP-J32 ): the device's largest 2D texture side, which caps supersampling's render size ( 0: not known ) ----
+	int					maxTextureSize2D;
+	// ---- END TRACK J ----
 //	int					maxTextureCoords;		// TODO
 //	int					maxTextureImageUnits;	// TODO
 	int					uniformBufferOffsetAlignment;

@@ -92,9 +92,14 @@ void Framebuffer::CheckFramebuffers()
 	//int screenHeight = renderSystem->GetHeight();
 }
 
+// ---- TRACK J ( WP-J32 ): _ldr's own depth above factor 1 ( ResizeFramebuffers ); none at factor 1 ----
+static nvrhi::TextureHandle ldrDepthTexture;
+// ---- END TRACK J ----
+
 void Framebuffer::Shutdown()
 {
 	framebuffers.DeleteContents( true );
+	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
 }
 
 void Framebuffer::ResizeFramebuffers( bool reloadImages )
@@ -108,6 +113,12 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 	{
 		ReloadImages();
 	}
+
+	// ---- TRACK J ( WP-J32 ): the images are made again, so TAA's history holds nothing to read: the next frame takes
+	// its new frame whole, as after a camera cut. A window resize, reloadImages, vid_restart and a change of supersampling
+	// all come here ( until now the history stayed marked valid across them ) ----
+	backEnd.prevViewsValid = false;
+	// ---- END TRACK J ----
 
 	uint32_t backBufferCount = deviceManager->GetBackBufferCount();
 	globalFramebuffers.swapFramebuffers.Resize( backBufferCount );
@@ -137,10 +148,34 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 			nvrhi::FramebufferDesc()
 			.setDepthAttachment( globalImages->shadowAtlasImage->texture ) );
 
+	// ---- TRACK J ( WP-J32 ): above factor 1 the scene's depth is at the render size, and _ldr, at the window's, gets a depth
+	// of its own in the scene depth's format ( the depth convention's clear and test are keyed to the format ). At factor 1
+	// it shares _currentDepth as before. Nothing drawn into _ldr in the Doom 3 mode reads the scene's depth: every view
+	// clears depth first, and the tonemap draws with the depth test off ----
+	ldrDepthTexture = nullptr;
+	nvrhi::ITexture* ldrDepth = globalImages->currentDepthImage->texture;
+	{
+		int quarters;
+		bool taa;
+		R_SupersampleHeld( quarters, taa );
+		if( quarters > 4 && ldrDepth != NULL )
+		{
+			nvrhi::TextureDesc depthDesc = ldrDepth->getDesc();
+			depthDesc.width = renderSystem->GetWidth();
+			depthDesc.height = renderSystem->GetHeight();
+			depthDesc.mipLevels = 1;
+			depthDesc.sampleCount = 1;
+			depthDesc.debugName = "_ldrDepth";
+			ldrDepthTexture = deviceManager->GetDevice()->createTexture( depthDesc );
+			ldrDepth = ldrDepthTexture;
+		}
+	}
+	// ---- END TRACK J ----
+
 	globalFramebuffers.ldrFBO = new Framebuffer( "_ldr",
 			nvrhi::FramebufferDesc()
 			.addColorAttachment( globalImages->ldrImage->texture )
-			.setDepthAttachment( globalImages->currentDepthImage->texture ) );
+			.setDepthAttachment( ldrDepth ) );
 
 	globalFramebuffers.hdrFBO = new Framebuffer( "_hdr",
 			nvrhi::FramebufferDesc()

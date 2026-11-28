@@ -417,6 +417,10 @@ static void R_RemoteRender( const drawSurf_t* surf, textureStage_t* stage )
 	tr.CropRenderSize( stageWidth, stageHeight );
 
 	tr.GetCroppedViewport( &parms->viewport );
+	// ---- TRACK J ( WP-J32 ): a texture subview crops to its texture's own size and is never scaled ----
+	parms->windowRect = parms->viewport;
+	parms->superSample = 1.0f;
+	// ---- END TRACK J ----
 
 	parms->scissor.x1 = 0;
 	parms->scissor.y1 = 0;
@@ -463,6 +467,10 @@ void R_MirrorRender( const drawSurf_t* surf, textureStage_t* stage, idScreenRect
 	tr.CropRenderSize( stage->width, stage->height );
 
 	tr.GetCroppedViewport( &parms->viewport );
+	// ---- TRACK J ( WP-J32 ): a mirror texture crops to its texture's own size and is never scaled ----
+	parms->windowRect = parms->viewport;
+	parms->superSample = 1.0f;
+	// ---- END TRACK J ----
 
 	parms->scissor.x1 = 0;
 	parms->scissor.y1 = 0;
@@ -512,6 +520,10 @@ void R_XrayRender( const drawSurf_t* surf, textureStage_t* stage, idScreenRect s
 	tr.CropRenderSize( stageWidth, stageHeight );
 
 	tr.GetCroppedViewport( &parms->viewport );
+	// ---- TRACK J ( WP-J32 ): the x-ray view crops to its texture's own size and is never scaled ----
+	parms->windowRect = parms->viewport;
+	parms->superSample = 1.0f;
+	// ---- END TRACK J ----
 
 	parms->scissor.x1 = 0;
 	parms->scissor.y1 = 0;

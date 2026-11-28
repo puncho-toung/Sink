@@ -699,21 +699,25 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 		}
 		case SYSTEM_FIELD_ANTIALIASING:
 		{
-			// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ). The list is what works now: TAA. Off
-			// stays the value 0, set from the console, as in the System Options panel. When supersampling is built, the
-			// owner's list goes here in his order: ANTI_ALIASING_SSAA_TAA ( "Yes" ), ANTI_ALIASING_SSAA, ANTI_ALIASING_TAA ----
+			// ---- TRACK J ( WP-J32 ): SMAA removed, supersampling built ( the owner's word, plan row 367 ): the owner's list in
+			// his order, Yes ( SSAA + TAA ), SSAA, TAA. Off stays the value 0, set from the console, as in the System Options
+			// panel; the factor is the panel's row ( r_supersample ) ----
 #if ID_MSAA
-			static const int numValues = 3;
+			static const int numValues = 5;
 			static const int values[numValues] =
 			{
+				ANTI_ALIASING_SSAA_TAA,
+				ANTI_ALIASING_SSAA,
 				ANTI_ALIASING_TAA,
 				ANTI_ALIASING_MSAA_2X,
 				ANTI_ALIASING_MSAA_4X,
 			};
 #else
-			static const int numValues = 1;
+			static const int numValues = 3;
 			static const int values[numValues] =
 			{
+				ANTI_ALIASING_SSAA_TAA,
+				ANTI_ALIASING_SSAA,
 				ANTI_ALIASING_TAA,
 			};
 #endif
@@ -902,16 +906,15 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 
 		case SYSTEM_FIELD_ANTIALIASING:
 		{
-			// ---- TRACK J ( WP-J32 ): SMAA removed ( plan row 367 ). 0 is set from the console; 1 ( SSAA ) and 3 ( Yes ) are
-			// not built yet and are shown as what runs, Off and TAA. When supersampling is built, 1 reads "SSAA" and 3 "Yes" ----
+			// ---- TRACK J ( WP-J32 ): SMAA removed ( plan row 367 ). 0 is set from the console; 1 is SSAA, 3 Yes ( SSAA + TAA ) ----
 #if ID_MSAA
 			static const int numValues = 6;
 			static const char* values[numValues] =
 			{
 				"Off ( console )",
-				"Off",
+				"SSAA",
 				"TAA",
-				"TAA",
+				"Yes",
 				"MSAA 2X",
 				"MSAA 4X",
 			};
@@ -922,9 +925,9 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 			static const char* values[numValues] =
 			{
 				"Off ( console )",
-				"Off",
+				"SSAA",
 				"TAA",
-				"TAA",
+				"Yes",
 			};
 
 			compile_time_assert( numValues == ( ANTI_ALIASING_SSAA_TAA + 1 ) );

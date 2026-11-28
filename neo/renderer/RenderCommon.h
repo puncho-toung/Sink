@@ -855,6 +855,15 @@ struct viewDef_t
 	// of the plane is the visible side
 	idScreenRect		viewport;				// in real pixels and proper Y flip
 
+	// ---- TRACK J ( WP-J32 ): supersampling. A scaled view ( superSample above 1 ) draws its scene into the render-size
+	// images in the viewport above, which is windowRect scaled edge by edge ( R_SupersampleRect ); the shrink after TAA
+	// writes windowRect, where the tonemap, the bloom and the post process then work. Every other view has superSample 1
+	// ( 0 in a cleared view counts as 1 ) and windowRect equal to its viewport. Mirror and portal subviews copy their
+	// parent's view and follow it ----
+	idScreenRect		windowRect;				// the view's place in the window, in window pixels
+	float				superSample;			// the view's factor an axis: 1, or 1.25 to 2 in quarters
+	// ---- END TRACK J ----
+
 	idScreenRect		scissor;
 	// for scissor clipping, local inside renderView viewport
 	// subviews may only be rendering part of the main view
@@ -950,6 +959,39 @@ ID_INLINE idVec3 R_RelativeEye( const viewDef_t* viewDef )
 	return ( idVec3d( viewDef->renderView.vieworg ) - viewDef->renderOrigin ).ToVec3();
 }
 
+// ---- TRACK J ( WP-J32 ): supersampling's sizes ( supersample-2026-11-27/00-PROPOSAL.md, 2.1 and 2.2 ) ----
+// A length in window pixels times the factor, which is held in quarters of a pixel an axis ( 4 = 1, 6 = 1.5, 8 = 2 ),
+// rounded half up. The one rounding the render size, every scaled viewport and every image generator take, so that a
+// full-window view fills the render-size images exactly
+ID_INLINE int R_SupersampleScale( const int x, const int quarters )
+{
+	return ( x * quarters + 2 ) >> 2;
+}
+
+// a rectangle in window pixels scaled edge by edge: its first pixel's scaled edge to the scaled edge past its last pixel
+ID_INLINE idScreenRect R_SupersampleRect( const idScreenRect& rect, const int quarters )
+{
+	idScreenRect scaled = rect;
+	scaled.x1 = ( short )R_SupersampleScale( rect.x1, quarters );
+	scaled.y1 = ( short )R_SupersampleScale( rect.y1, quarters );
+	scaled.x2 = ( short )( R_SupersampleScale( rect.x2 + 1, quarters ) - 1 );
+	scaled.y2 = ( short )( R_SupersampleScale( rect.y2 + 1, quarters ) - 1 );
+	return scaled;
+}
+
+// a view drawn at a render size above its place in the window
+ID_INLINE bool R_ViewIsScaled( const viewDef_t* viewDef )
+{
+	return viewDef->superSample > 1.0f;
+}
+
+// where the view's picture is after the shrink: the place in the window of a scaled view, the viewport of any other
+ID_INLINE const idScreenRect& R_ViewWindowRect( const viewDef_t* viewDef )
+{
+	return R_ViewIsScaled( viewDef ) ? viewDef->windowRect : viewDef->viewport;
+}
+// ---- END TRACK J ----
+
 
 // complex light / surface interactions are broken up into multiple passes of a
 // simple interaction shader
@@ -1005,6 +1047,11 @@ struct setBufferCommand_t
 	renderCommand_t		commandId;
 	renderCommand_t* 	next;
 	int					buffer;
+	// ---- TRACK J ( WP-J32 ): every frame's commands start with one; it carries the front end's decision for the frame's
+	// views to the back end, which makes its images at that size at the head of the frame ----
+	int					superSampleQuarters;	// the factor an axis in quarters, the cap applied ( 4: no supersampling )
+	bool				superSampleTaa;			// TAA's images at the render size too ( supersampling with TAA )
+	// ---- END TRACK J ----
 };
 
 struct drawSurfsCommand_t
@@ -1323,6 +1370,12 @@ public:
 	bool					takingScreenshot;
 	bool					takingEnvprobe;
 	bool					invalidateViewHistory;	// set by InitFromMap, consumed by the next main view ( viewDef_t::invalidateHistory )
+
+	// ---- TRACK J ( WP-J32 ): the frame's supersampling, decided once at its start ( R_SupersampleFrameDecide ); every
+	// view the frame builds is scaled by it and the frame's first command carries it to the back end ----
+	int						superSampleQuarters;	// 4: none
+	bool					superSampleTaa;
+	// ---- END TRACK J ----
 
 	int						frameCount;		// incremented every frame
 	int						viewCount;		// incremented every view (twice a scene if subviewed)
@@ -1712,6 +1765,29 @@ INITIALIZATION
 bool R_UsePixelatedLook();
 
 bool R_UseTemporalAA();
+
+// ---- TRACK J ( WP-J32 ): supersampling ( RenderSystem_init.cpp ) ----
+extern idCVar r_supersample;
+extern idCVar r_supersampleMaxPixels;
+// the method supersamples: r_antiAliasing 1 ( SSAA ) or 3 ( Yes ), the Doom 3 render mode, r_supersample above 1
+bool R_UseSupersampling();
+// the factor in quarters lowered a quarter at a time until the render size of a window this size fits the cap
+int R_SupersampleCapQuarters( const int windowWidth, const int windowHeight, const int quarters );
+// the front end, once at the start of a frame: the frame's factor and whether TAA's images take it; prints a line when
+// what is in use changes
+void R_SupersampleFrameDecide( int& quarters, bool& taa );
+// what the back end's images are made for: set where it makes them again, read by every image generator ( start-up,
+// reloadImages and vid_restart run outside a frame's commands )
+void R_SupersampleHeld( int& quarters, bool& taa );
+void R_SupersampleSetHeld( const int quarters, const bool taa );
+// the size an image generator makes a scene image: the render size; a TAA image the window's where TAA does not take it
+void R_SupersampleImageSize( const bool taaImage, int& width, int& height );
+// TAA runs in this view only where its images are at the view's size ( a frame's commands may name the method before the
+// cvar changed it )
+bool R_SupersampleTaaFits( const viewDef_t* viewDef );
+// the number TAA's sharpening is multiplied by in a view of this factor ( a look value )
+float R_SupersampleSharpenScale( const float factor );
+// ---- END TRACK J ----
 
 bool R_UseHiZ();
 

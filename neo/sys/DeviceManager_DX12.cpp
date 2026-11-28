@@ -279,6 +279,10 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
 
 		// SRS - Set timestamp queries as always available on the DX12 device
 		glConfig.timerQueryAvailable = true;
+
+		// ---- TRACK J ( WP-J32 ): the largest 2D texture side, which caps supersampling's render size ( feature level 11 on ) ----
+		glConfig.maxTextureSize2D = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+		// ---- END TRACK J ----
 	}
 	/*
 		// SRS - Don't center window here for DX12 only, instead use portable initialization in CreateWindowDeviceAndSwapChain() within win_glimp.cpp

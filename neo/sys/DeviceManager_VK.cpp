@@ -1380,6 +1380,10 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	//puncho - R1 close: one property query serves the push-constant limit and the volatile-buffer alignment
 	const auto deviceProperties = m_VulkanPhysicalDevice.getProperties();
 
+	// ---- TRACK J ( WP-J32 ): the largest 2D texture side, which caps supersampling's render size ----
+	glConfig.maxTextureSize2D = ( int )deviceProperties.limits.maxImageDimension2D;
+	// ---- END TRACK J ----
+
 	// SRS - Determine maxPushConstantSize for Vulkan device
 	if( r_vkUsePushConstants.GetBool() )
 	{

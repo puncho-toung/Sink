@@ -218,6 +218,7 @@ idConsoleLocal::DrawFPS
 ==================
 */
 extern bool R_UseTemporalAA();
+extern void R_SupersampleHeld( int& quarters, bool& taa );		// TRACK J ( WP-J32 )
 
 #define	FPS_FRAMES	6
 #define FPS_FRAMES_HISTORY 90
@@ -457,9 +458,13 @@ float idConsoleLocal::DrawFPS( float y )
 
 		// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); r_antiAliasing is 0 none, 1 SSAA, 2 TAA,
 		// 3 Yes ( SSAA + TAA ). The label is what runs, not the value: the TAA part by R_UseTemporalAA, which is false in
-		// the retro modes and at r_useTemporalAA 0 too. Supersampling is not built yet, so 1 reads None and 3 TAA. When it
-		// is built, its part of the label must come the same way, from whether supersampling runs in the frame ( its own
-		// test beside R_UseTemporalAA ), not from the value: these tables then become that test's and TAA's ----
+		// the retro modes and at r_useTemporalAA 0 too, the supersampling part by the factor the back end's images are made
+		// for ( after the cap; 1 in the retro modes and under TAA alone ), named as the panel names it, by the pixels ----
+		int ssQuarters = 4;
+		bool ssTaa = false;
+		R_SupersampleHeld( ssQuarters, ssTaa );
+		static const char* ssNames[9] = { "", "", "", "", "", "SSAA 1.5x", "SSAA 2x", "SSAA 3x", "SSAA 4x" };
+		const char* ssName = ( ssQuarters > 4 && ssQuarters <= 8 ) ? ssNames[ssQuarters] : NULL;
 #if ID_MSAA
 		static const int aaNumValues = 6;
 
@@ -508,6 +513,15 @@ float idConsoleLocal::DrawFPS( float y )
 		// ---- END TRACK J ----
 
 		const char* aaMode = NULL;
+		// ---- TRACK J ( WP-J32 ): with supersampling the label says the factor ----
+		idStr ssLabel;
+		if( ssName != NULL )
+		{
+			ssLabel = R_UseTemporalAA() ? va( "Yes ( %s + TAA )", ssName ) : ssName;
+			aaMode = ssLabel.c_str();
+		}
+		else
+		// ---- END TRACK J ----
 		if( R_UseTemporalAA() )
 		{
 			aaMode = taaValues[ r_antiAliasing.GetInteger() ];

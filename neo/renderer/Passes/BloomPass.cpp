@@ -1432,7 +1432,9 @@ m_GatedDepthSet null.
 */
 bool BloomPass::GateCheckSets( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exposureBuffer, nvrhi::ITexture* depthTexture )
 {
-	nvrhi::ITexture* mask = ( globalImages->glowMaskImage != NULL ) ? globalImages->glowMaskImage->GetTextureHandle().Get() : NULL;
+	// ---- TRACK J ( WP-J32 ): after a scaled view's shrink, the shrink's window-size mask ----
+	nvrhi::ITexture* mask = backEnd.ssBloomView ? backEnd.ssBloomMask : ( globalImages->glowMaskImage != NULL ) ? globalImages->glowMaskImage->GetTextureHandle().Get() : NULL;
+	// ---- END TRACK J ----
 	if( mask == NULL || mask->getDesc().width != ( uint32_t )m_ChainWidth || mask->getDesc().height != ( uint32_t )m_ChainHeight )
 	{
 		return false;
@@ -1562,11 +1564,16 @@ bool BloomPass::FogCheckSet( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exp
 	{
 		return false;
 	}
-	nvrhi::ITexture* hiZ = ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
-	if( hiZ == NULL || hiZ->getDesc().mipLevels < 3 || backEnd.froxelNoGlowVolume == NULL || !backEnd.froxelVolume || !backEnd.froxelFogParms )
+	// ---- TRACK J ( WP-J32 ): after a scaled view's shrink, the shrink's window-size depth ( level 2 the farthest under
+	// each texel ) and the parms the fog's apply wrote for the view's place in the window: this pass's pixel is a window
+	// pixel there ----
+	nvrhi::ITexture* hiZ = backEnd.ssBloomView ? backEnd.ssBloomDepth : ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
+	nvrhi::IBuffer* fogParms = backEnd.ssBloomView ? ( backEnd.froxelFogParmsWindowWritten ? backEnd.froxelFogParmsWindow.Get() : NULL ) : backEnd.froxelFogParms.Get();
+	if( hiZ == NULL || hiZ->getDesc().mipLevels < 3 || backEnd.froxelNoGlowVolume == NULL || !backEnd.froxelVolume || fogParms == NULL )
 	{
 		return false;
 	}
+	// ---- END TRACK J ----
 	if( !m_DownFogPipeline )
 	{
 		nvrhi::GraphicsPipelineDesc psoDesc;
@@ -1584,7 +1591,7 @@ bool BloomPass::FogCheckSet( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exp
 			return false;
 		}
 	}
-	void* key[8] = { m_Wide.Get(), exposureBuffer, hiZ, sourceTexture, backEnd.froxelNoGlowVolume, backEnd.froxelVolume.Get(), backEnd.froxelFogParms.Get(), commonRenderPasses->m_LinearClampSampler.Get() };
+	void* key[8] = { m_Wide.Get(), exposureBuffer, hiZ, sourceTexture, backEnd.froxelNoGlowVolume, backEnd.froxelVolume.Get(), fogParms, commonRenderPasses->m_LinearClampSampler.Get() };	// TRACK J ( WP-J32 ): fogParms
 	if( m_FogSet && memcmp( key, m_FogSetKey, sizeof( key ) ) == 0 )
 	{
 		return true;
@@ -1599,7 +1606,7 @@ bool BloomPass::FogCheckSet( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exp
 		nvrhi::BindingSetItem::Texture_SRV( 3, sourceTexture ),
 		nvrhi::BindingSetItem::Texture_SRV( 4, backEnd.froxelNoGlowVolume ),
 		nvrhi::BindingSetItem::Sampler( 0, commonRenderPasses->m_LinearClampSampler ),
-		nvrhi::BindingSetItem::ConstantBuffer( 1, backEnd.froxelFogParms ),
+		nvrhi::BindingSetItem::ConstantBuffer( 1, fogParms ),		// TRACK J ( WP-J32 ): the view's
 		nvrhi::BindingSetItem::Texture_SRV( 15, backEnd.froxelVolume ),
 		nvrhi::BindingSetItem::Sampler( 5, commonRenderPasses->m_LinearClampSampler )
 	};
@@ -2339,10 +2346,14 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	}
 
 	// 1: the view rectangle, the level count, and the chain for the frame texture's size
-	const int vx = viewDef->viewport.x1;
-	const int vy = viewDef->viewport.y1;
-	const int vw = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
-	const int vh = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	// ---- TRACK J ( WP-J32 ): a scaled view's place in the window, where its shrink put the frame, the mask and the depth;
+	// the chain's pixel kernels stay window pixels ----
+	const idScreenRect& viewRect = R_ViewWindowRect( viewDef );
+	const int vx = viewRect.x1;
+	const int vy = viewRect.y1;
+	const int vw = viewRect.x2 - viewRect.x1 + 1;
+	const int vh = viewRect.y2 - viewRect.y1 + 1;
+	// ---- END TRACK J ----
 
 	int levelW[ BLOOM_MAX_LEVELS ];
 	int levelH[ BLOOM_MAX_LEVELS ];
@@ -2439,7 +2450,8 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	nvrhi::ITexture* depthTexture = NULL;
 	if( ( wantTailDistance || r_bloomViewWeapon.GetInteger() != 1 ) && R_UseHiZ() )
 	{
-		depthTexture = ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
+		// TRACK J ( WP-J32 ): after a scaled view's shrink, the shrink's window-size depth ( level 0 one render pixel a pixel )
+		depthTexture = backEnd.ssBloomView ? backEnd.ssBloomDepth : ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
 		if( depthTexture != NULL && ( depthTexture->getDesc().width != frameDesc.width || depthTexture->getDesc().height != frameDesc.height ) )
 		{
 			depthTexture = NULL;
@@ -2671,7 +2683,8 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	{
 		if( !maskWritten )
 		{
-			commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+			// TRACK J ( WP-J32 ): the mask the gate reads, the shrink's after a scaled view's shrink
+			commandList->clearTextureFloat( backEnd.ssBloomView ? backEnd.ssBloomMask : globalImages->glowMaskImage->GetTextureHandle().Get(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		}
 		BloomGateConstants gateConstants;
 		gateConstants.rect[0] = vx;

@@ -842,6 +842,14 @@ const emptyCommand_t* idRenderSystemLocal::SwapCommandBuffers_FinishCommandBuffe
 	cmd2->commandId = RC_SET_BUFFER;
 	cmd2->buffer = 0;
 
+	// ---- TRACK J ( WP-J32 ): the new frame's supersampling, decided once here: every view it builds is scaled by it
+	// ( RenderScene ), and this first command carries it to the back end, which makes its images at that size before it
+	// draws the frame ----
+	R_SupersampleFrameDecide( superSampleQuarters, superSampleTaa );
+	cmd2->superSampleQuarters = superSampleQuarters;
+	cmd2->superSampleTaa = superSampleTaa;
+	// ---- END TRACK J ----
+
 	// the old command buffer can now be rendered, while the new one can
 	// be built in parallel
 	return commandBufferHead;

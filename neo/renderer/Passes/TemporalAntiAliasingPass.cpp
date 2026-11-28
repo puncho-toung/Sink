@@ -42,6 +42,7 @@ TemporalAntiAliasingPass::TemporalAntiAliasingPass()
 	, m_FrameIndex( 0 )
 	, m_StencilMask( 0 )
 	, m_R2Jitter( 0.0f, 0.0f )
+	, m_HistoryTextureSize( 1.0f, 1.0f )		// TRACK J ( WP-J32 ): set by Init
 	, pcEnabled( false )
 {
 }
@@ -65,6 +66,10 @@ void TemporalAntiAliasingPass::Init(
 	assert( feedback1Desc.isUAV );
 	assert( feedback2Desc.isUAV );
 	assert( resolvedColorDesc.isUAV );
+
+	// ---- TRACK J ( WP-J32 ): the history's read scale comes from the history's own size ----
+	m_HistoryTextureSize = idVec2( float( feedback1Desc.width ), float( feedback1Desc.height ) );
+	// ---- END TRACK J ----
 
 	bool useStencil = false;
 	nvrhi::Format stencilFormat = nvrhi::Format::UNKNOWN;
@@ -218,7 +223,10 @@ void TemporalAntiAliasingPass::TemporalResolve(
 	taaConstants.outputViewOrigin = idVec2( viewportOutput.minX, viewportOutput.minY );
 	taaConstants.outputViewSize = idVec2( viewportOutput.width() + 1, viewportOutput.height() + 1 );
 	taaConstants.inputPixelOffset = GetCurrentPixelOffset( viewDef->taaFrameCount );
-	taaConstants.outputTextureSizeInv = idVec2( 1.0f, 1.0f ) / idVec2( float( renderSystem->GetWidth() ), float( renderSystem->GetHeight() ) );
+	// ---- TRACK J ( WP-J32 ): from the history images' own size, which is the window's at factor 1 ( the number of before )
+	// and the render size under supersampling with TAA ----
+	taaConstants.outputTextureSizeInv = idVec2( 1.0f, 1.0f ) / m_HistoryTextureSize;
+	// ---- END TRACK J ----
 	taaConstants.inputOverOutputViewSize = taaConstants.inputViewSize / taaConstants.outputViewSize;
 	taaConstants.outputOverInputViewSize = taaConstants.outputViewSize / taaConstants.inputViewSize;
 	taaConstants.clampingFactor = params.enableHistoryClamping ? params.clampingFactor : -1.0f;

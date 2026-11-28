@@ -2476,6 +2476,31 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	}
 	commandList->writeBuffer( backEnd.froxelFogParms, &parms, sizeof( parms ) );
 
+	// ---- TRACK J ( WP-J32 ): a scaled view's bloom runs after its shrink, in the view's place in the window, and turns its
+	// pixel into a place in the fog by a second buffer: the same parms with that place's first pixel and size, so a window
+	// pixel finds the screen UV its render pixels have here. Made at the first scaled view with fog, written in each ----
+	if( R_ViewIsScaled( viewDef ) )
+	{
+		if( !backEnd.froxelFogParmsWindow )
+		{
+			nvrhi::BufferDesc windowParmsDesc = backEnd.froxelFogParms->getDesc();
+			windowParmsDesc.debugName = "FroxelFogParmsWindow";
+			backEnd.froxelFogParmsWindow = m_Device->createBuffer( windowParmsDesc );
+		}
+		if( backEnd.froxelFogParmsWindow )
+		{
+			const idScreenRect& windowRect = viewDef->windowRect;
+			froxelFogParms_t windowParms = parms;
+			windowParms.fogParms.z = ( float )windowRect.x1;
+			windowParms.fogParms.w = ( float )windowRect.y1;
+			windowParms.reserved.x = 1.0f / ( windowRect.x2 - windowRect.x1 + 1 );
+			windowParms.reserved.y = 1.0f / ( windowRect.y2 - windowRect.y1 + 1 );
+			commandList->writeBuffer( backEnd.froxelFogParmsWindow, &windowParms, sizeof( windowParms ) );
+			backEnd.froxelFogParmsWindowWritten = true;
+		}
+	}
+	// ---- END TRACK J ----
+
 	// from here on the engine's fog set binds this view's volume in place of the dummy
 	backEnd.froxelVolume = m_Integrated;
 	// WP-J21: and the bloom's level-1 pass reads the never-glowing integral where this view's Render made it
