@@ -46,7 +46,7 @@ idCVar aas_pointReach( "aas_pointReach", "1", CVAR_TOOL | CVAR_BOOL, "1 = a walk
 //puncho - Phase 2C P2.6 fix round A1
 idCVar aas_reachEndClamp( "aas_reachEndClamp", "1", CVAR_TOOL | CVAR_BOOL, "1 = a point or near-point reachability ends at most half way to the far side of the to-area's floor face along its bisector ( a sliver face narrower than 1 unit keeps the end on it ); 0 = always INSIDEUNITS_WALKEND in ( P2.6's files )" );
 #ifndef ID_RETAIL
-idCVar aas_fault( "aas_fault", "0", CVAR_TOOL | CVAR_INTEGER, "tests only, not in a retail build: plants a fault that a check of the AAS compiler must refuse. 1 = with aas_reachCheck 1 one candidate of the pair loop is taken away; 2 = one area of every cluster is left out of the flood's list; 3 = every entry of the area to portal table is one too high; 4 = an error is raised inside the pair loop on a thread that is not the calling thread; 5 = on the calling thread while the other threads run; 6 = as 4, a fatal error; 7 = with aas_reachCheck 1 the check's own copy of one area is changed", 0, 7 );
+idCVar aas_fault( "aas_fault", "0", CVAR_TOOL | CVAR_INTEGER, "tests only, not in a retail build: plants a fault that a check of the AAS compiler must refuse. 1 = with aas_reachCheck 1 one candidate of the pair loop is taken away; 2 = one area of every cluster is left out of the flood's list; 3 = every entry of the area to portal table is one too high; 4 = an error is raised inside the pair loop on a thread that is not the calling thread; 5 = on the calling thread while the other threads run; 6 = as 4, a fatal error; 7 = with aas_reachCheck 1 the check's own copy of one area is changed; 8 = the cap on the reachabilities out of one area is read as 256, so a type with a fuller area is refused", 0, 8 );
 #endif
 
 // Above 0 on a thread while it works in a loop of AAS_ParallelFor: the loop's workers and the thread that started
@@ -2495,7 +2495,19 @@ bool idAASReach::Build( const idMapFile* mapFile, idAASFileLocal* file )
 
 	int numPointReach = 0;	//puncho - Phase 2C P2.6
 	//puncho start - R2 widening: the game refuses a file with an area over the cap (d3xp/ai/AAS_routing.cpp,
-	// CalculateAreaTravelTimes). The file is written all the same; every such area is named here
+	// CalculateAreaTravelTimes).
+	//puncho - Phase 2C P5 fix F2: no such file is written any more. Build returns false for an area over the cap and
+	// for more area travel times than the game allocates (its second refusal, counted here the way it counts them);
+	// the caller writes no file and the command ends with an error
+	int reachCap = MAX_REACH_PER_AREA;
+#ifndef ID_RETAIL
+	if( aas_fault.GetInteger() == 8 )
+	{
+		reachCap = 256;	// tests only
+	}
+#endif
+	int numOverCap = 0;
+	long long totalAreaTravelTimes = 0;
 	for( i = 1; i < file->areas.Num(); i++ )
 	{
 		int numAreaReach = 0;
@@ -2509,9 +2521,22 @@ bool idAASReach::Build( const idMapFile* mapFile, idAASFileLocal* file )
 			}
 		}
 		numReachabilities += numAreaReach;	//puncho - R5 speed: counted here from the lists; AddReachabilityToArea no longer counts
-		if( numAreaReach > MAX_REACH_PER_AREA )
+		if( numAreaReach > reachCap )
 		{
-			common->Warning( "area %d has %d reachabilities, MAX_REACH_PER_AREA is %d: the game will not load this AAS file", i, numAreaReach, MAX_REACH_PER_AREA );
+			if( numOverCap < 16 )
+			{
+				common->Warning( "aas %s: area %d has %d reachabilities, MAX_REACH_PER_AREA is %d", file->GetSettings().fileExtension.c_str(), i, numAreaReach, reachCap );
+			}
+			numOverCap++;
+		}
+		if( file->areas[i].flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) )
+		{
+			int numAreaRevReach = 0;
+			for( const idReachability* areaRevReach = file->areas[i].rev_reach; areaRevReach; areaRevReach = areaRevReach->rev_next )
+			{
+				numAreaRevReach++;
+			}
+			totalAreaTravelTimes += ( long long )numAreaReach * numAreaRevReach;
 		}
 	}
 	//puncho end - R2 widening
@@ -2526,6 +2551,19 @@ bool idAASReach::Build( const idMapFile* mapFile, idAASFileLocal* file )
 	{
 		common->Printf( "%6d near-point reachabilities, %d near contacts refused\n", numStepMade, numStepRefused );
 	}
+
+	//puncho start - Phase 2C P5 fix F2
+	if( numOverCap > 0 )
+	{
+		common->Warning( "aas %s: refused, %d area(s) with more than %d reachabilities: the game cannot load such a file", file->GetSettings().fileExtension.c_str(), numOverCap, reachCap );
+		return false;
+	}
+	if( totalAreaTravelTimes > ( long long )MAX_AREA_TRAVEL_TIMES )
+	{
+		common->Warning( "aas %s: refused, %lld area travel times, MAX_AREA_TRAVEL_TIMES is %d: the game cannot load such a file", file->GetSettings().fileExtension.c_str(), totalAreaTravelTimes, MAX_AREA_TRAVEL_TIMES );
+		return false;
+	}
+	//puncho end - Phase 2C P5 fix F2
 
 	return true;
 }

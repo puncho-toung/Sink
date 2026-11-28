@@ -86,8 +86,14 @@ If you have questions concerning this license or the applicable additional terms
 
 //puncho start - R2 widening: the reachabilities leaving one area. idReachability::number and the routing cache's
 // selector (d3xp/ai/AAS_local.h, idRoutingCache::reachabilities) are 16 bits wide; the cap fills AAS_REACH_BITS of them
-#define AAS_REACH_BITS				10
+//puncho - Phase 2C P5 fix F2: 12 bits, was 10 (the air area over a Voronoi terrain of 8192 x 8192 has 2,571). The game
+// keeps out * in travel times of 2 bytes for an area: 32 MiB for one area at the cap. The AAS compiler writes no file
+// with an area over the cap or with more travel times than MAX_AREA_TRAVEL_TIMES (tools/compilers/aas/AASReach.cpp);
+// the bake program's own copies of the cap are in libs/aasrouterbake/src/rd_native.h and input5.h
+#define AAS_REACH_BITS				12
 #define MAX_REACH_PER_AREA			( 1 << AAS_REACH_BITS )
+// the sum over the reachable areas of ( reachabilities out ) * ( reachabilities in ): the game's table of 16 bit times
+#define MAX_AREA_TRAVEL_TIMES		( INT_MAX / ( int )sizeof( unsigned short ) )
 //puncho end - R2 widening
 #define LEDGE_TRAVELTIME_PANALTY	250		//puncho - R2 router: moved here from d3xp/ai/AAS_routing.cpp; the router map (AASFile_router.cpp) charges the same
 #define MAX_AAS_TREE_DEPTH			128

@@ -214,7 +214,7 @@ void idAASLocal::CalculateAreaTravelTimes()
 	}
 
 	//puncho start - R2 widening
-	if( totalAreaTravelTimes > ( long long )( INT_MAX / sizeof( unsigned short ) ) )
+	if( totalAreaTravelTimes > ( long long )MAX_AREA_TRAVEL_TIMES )	//puncho - Phase 2C P5 fix F2: the number as before, now the one the AAS compiler refuses by
 	{
 		const idStr refusedName = file->GetName();	// as the refusal above
 		Shutdown();

@@ -41,7 +41,7 @@ inline overlay_four::Fixture4 RawMap(uint32_t side) {
   char magic[4]; if (fread(magic, 1, 4, in) != 4 || memcmp(magic, "RTG1", 4)) fail("not a router map");
   overlay_four::Fixture4 f; const U N = u32(), E = u32(); if (N < 2 || N > (1u << 25) || E > (1u << 30)) fail("its sizes");
   f.g.n = N; f.g.edges.resize(E); f.g.degree.assign(N, 0);
-  for (auto& e : f.g.edges) { e.from = u32(); e.to = u32(); e.w = u32(); e.ordinal = u32(); if (e.from >= N || e.to >= N || e.w < 1 || e.ordinal >= 1024) fail("a reach"); f.g.degree[e.from] = std::max(f.g.degree[e.from], e.ordinal + 1); }
+  for (auto& e : f.g.edges) { e.from = u32(); e.to = u32(); e.w = u32(); e.ordinal = u32(); if (e.from >= N || e.to >= N || e.w < 1 || e.ordinal >= 4096) fail("a reach"); /* 4096 = MAX_REACH_PER_AREA (neo/aas/AASFile.h), was 1024 */ f.g.degree[e.from] = std::max(f.g.degree[e.from], e.ordinal + 1); }
   std::vector<U> out(N + 1), inn(N + 1), rev(E); for (U& x : out) x = u32(); for (U& x : inn) x = u32(); for (U& x : rev) x = u32();
   std::vector<uint8_t> canShut(N); f.g.enabled.resize(N); for (U a = 0; a < N; ++a) { f.g.enabled[a] = u8() != 0; canShut[a] = u8() != 0; u8(); }
   std::vector<U> origin(E); for (U& x : origin) x = u32();
