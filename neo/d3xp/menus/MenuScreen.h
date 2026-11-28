@@ -1374,7 +1374,7 @@ public:
 			SYSTEM_FIELD_AMBIENT_BRIGHTNESS,
 			SYSTEM_FIELD_SSAO,
 			SYSTEM_FIELD_BLOOD_REFLECTIONS,
-			SYSTEM_FIELD_FILMIC_POSTFX,
+			SYSTEM_FIELD_FILM_GRAIN,		// WP-J3: r_filmGrain's bar, in place of the r_useFilmicPostFX toggle
 			SYSTEM_FIELD_CRT_POSTFX,
 			// RB end
 			SYSTEM_FIELD_BLOOM_STRENGTH,	// the bloom's two bars: r_bloomGlow and r_bloomGlowTail
@@ -1419,7 +1419,7 @@ public:
 		float originalAmbientBrightness;
 		int originalSSAO;
 		int originalBloodReflections;
-		int originalPostProcessing;
+		float originalFilmGrain;		// WP-J3: r_filmGrain, in place of r_useFilmicPostFX
 		int originalCRTPostFX;
 		// RB end
 		float originalBloomGlow;

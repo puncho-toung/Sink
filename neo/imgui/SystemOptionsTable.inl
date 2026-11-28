@@ -297,8 +297,11 @@ static void BuildTable()
 	.Desc( "As Bloom From: under Emitters and Fog the weapon's own lights and its muzzle flash glow and its lit metal does not; under Everything Bright it gives no glow. Glows: like the world, a halo against the dark. No Glow: none at all." );
 
 	AddSection( "Post Effects", 0 );
-	Toggle( "Filmic Finish", "r_useFilmicPostFX" ).Summary( "Filmic" ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "A fine moving dither that hides banding." );
+	// ---- TRACK J ( WP-J3 ): the grain's bar in place of the Filmic Finish toggle; r_useFilmicPostFX leaves the panel
+	// ( the gates' switch, the console's ), and its 0 greys the bar out ----
+	Slider( "Film Grain", "r_filmGrain", 0.0f, 0.1f, 0.001f, "%.3f" ).Summary( "Grain" ).Parent( "r_useFilmicPostFX", V( 1 ), "Off while r_useFilmicPostFX is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "A fine grain over the picture, as on film, new every moment: strongest in the mid-tones, none in pure black or white, and colours keep their hue. 0 is none; 0.03 by default." );
+	// ---- END TRACK J ----
 	Choice( "CRT Filter", "r_useCRTPostFX", choicesCRT ).Summary( "CRT" )
 	.Desc( "Draws the picture as an old CRT screen: scanlines, glow and colour bleed, in three styles." );
 	Choice( "CRT Curvature", "r_crtCurvature", choicesCRTCurvature ).Parent( "r_useCRTPostFX", V( 1 ) | V( 2 ) | V( 3 ), "Needs a CRT filter." )
@@ -308,7 +311,7 @@ static void BuildTable()
 
 	AddSection( "Retro Looks", 0 );
 	Choice( "Render Mode", "r_renderMode", choicesRenderMode ).Summary( "" )
-	.Desc( "The palettes and resolutions of old machines. Any mode but Doom 3 turns TAA, the bloom and the filmic finish off." );
+	.Desc( "The palettes and resolutions of old machines. Any mode but Doom 3 turns TAA, the bloom and the film grain off." );	// WP-J3: the grain's name
 	Slider( "Retro Dither", "r_retroDitherScale", 0.0f, 1.0f, 0.05f, "%.2f" ).Parent( "r_renderMode", V( 1 ) | V( 2 ) | V( 3 ) | V( 4 ) | V( 5 ) | V( 6 ) | V( 7 ) | V( 8 ), "Needs a retro palette mode." )
 	.Desc( "How strongly the retro palette is dithered: higher hides colour banding with a coarser pattern." );
 	Slider( "PSX Vertex Wobble", "r_psxVertexJitter", 0.0f, 0.75f, 0.05f, "%.2f" ).Parent( "r_renderMode", V( 9 ), "Needs the Sony PSX mode." )

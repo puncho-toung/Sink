@@ -8121,7 +8121,13 @@ void idRenderBackend::PostProcess( const void* data )
 	}
 #endif
 
-	if( r_useFilmicPostFX.GetBool() || r_renderMode.GetInteger() > 0 )
+	// ---- TRACK J ( WP-J3 ): the filmic pass runs for the retro modes alone, as it did there ( it was
+	// r_useFilmicPostFX.GetBool() || r_renderMode.GetInteger() > 0 ). In the Doom 3 mode the view's own tonemap draws the
+	// film finish ( TonemapPass's FINISH variants at r_useFilmicPostFX 1: today's response in every view that issues this
+	// command, the grain and the dither in the main view ), so ldrImage already holds the finished picture. _smaaBlend
+	// only ever held the pass's input; SMAA above and the CRT pass fill it before they read it ----
+	if( r_renderMode.GetInteger() > 0 )
+	// ---- END TRACK J ----
 	{
 		OPTICK_GPU_EVENT( "Render_FilmicPostFX" );
 
@@ -8255,7 +8261,7 @@ void idRenderBackend::PostProcess( const void* data )
 		}
 		else
 		{
-			renderProgManager.BindShader_PostProcess();
+			renderProgManager.BindShader_PostProcess();		// WP-J3: not reached: the block runs for r_renderMode 1 to 9 ( the cvar holds 0 to 9 ), each named above
 		}
 
 		jitterTexScale[1] = r_retroDitherScale.GetFloat();

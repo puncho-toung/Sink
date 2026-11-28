@@ -34,7 +34,8 @@ const static int NUM_SYSTEM_OPTIONS_OPTIONS = 8;
 
 extern idCVar r_graphicsAPI;
 extern idCVar r_antiAliasing;
-extern idCVar r_useFilmicPostFX;
+extern idCVar r_filmGrain;		// WP-J3: the grain's bar in place of r_useFilmicPostFX's toggle
+extern idCVar r_useFilmicPostFX;	// WP-J3: at 0 the grain's bar is greyed out
 extern idCVar r_swapInterval;
 extern idCVar s_volume_dB;
 extern idCVar r_exposure; // RB: use this to control HDR exposure or brightness in LDR mode
@@ -76,6 +77,23 @@ static int BloomTailNotch()
 {
 	return idMath::ClampInt( 0, 100, idMath::Ftoi( ( r_bloomGlowTail.GetFloat() * 100.0f - BLOOM_TAIL_AT_NOTCH_0 ) / BLOOM_TAIL_PER_NOTCH + 0.5f ) );
 }
+
+/*
+========================
+FilmGrainNotch
+
+WP-J3: the grain's bar, r_filmGrain 0 to 0.1 in thousandths, divided by 1000 last as the bloom's notches are, so the
+default 0.03 is notch 30 and a step there and back gives its own float
+========================
+*/
+static int FilmGrainNotch()
+{
+	return idMath::ClampInt( 0, 100, idMath::Ftoi( r_filmGrain.GetFloat() * 1000.0f + 0.5f ) );
+}
+
+// WP-J3: the grain bar's help line, and the one it shows while r_useFilmicPostFX is 0 ( ShowScreen )
+static const char* FILM_GRAIN_HELP = "A fine grain over the picture, as on film: strongest in the mid-tones, none in pure black or white. The lowest notch shows none.";
+static const char* FILM_GRAIN_OFF_HELP = "Off while r_useFilmicPostFX is 0: set it to 1 in the console.";
 
 /*
 ========================
@@ -195,13 +213,17 @@ void idMenuScreen_Shell_SystemOptions::Initialize( idMenuHandler* data )
 	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_LODBIAS );
 	options->AddChild( control );*/
 
+	// ---- WP-J3: the grain's bar in place of the "Filmic Post FX" toggle, as in the System Options panel ( this
+	// screen is the fallback where ImGui is not up ) ----
 	control = new( TAG_SWF ) idMenuWidget_ControlButton();
-	control->SetOptionType( OPTION_SLIDER_TEXT );
-	control->SetLabel( "Filmic Post FX" );
-	control->SetDataSource( &systemData, idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILMIC_POSTFX );
-	control->SetupEvents( DEFAULT_REPEAT_TIME, options->GetChildren().Num() );
-	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILMIC_POSTFX );
+	control->SetOptionType( OPTION_SLIDER_BAR );
+	control->SetLabel( "Film Grain" );
+	control->SetDescription( FILM_GRAIN_HELP );
+	control->SetDataSource( &systemData, idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILM_GRAIN );
+	control->SetupEvents( 2, options->GetChildren().Num() );
+	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILM_GRAIN );
 	options->AddChild( control );
+	// ---- END WP-J3 ----
 
 	control = new( TAG_SWF ) idMenuWidget_ControlButton();
 	control->SetOptionType( OPTION_SLIDER_TEXT );
@@ -327,6 +349,24 @@ void idMenuScreen_Shell_SystemOptions::ShowScreen( const mainMenuTransition_t tr
 {
 
 	systemData.LoadData();
+
+	// ---- WP-J3: the grain's bar greyed out while r_useFilmicPostFX is 0, as the System Options panel's is: its arrows
+	// hidden ( SetDisabled ), its help line saying why, and its steps ignored in AdjustField ( a button's disabled state
+	// would not stop the field's adjust actions, which the widget runs in every state ) ----
+	if( options != NULL )
+	{
+		for( int i = 0; i < options->GetChildren().Num(); i++ )
+		{
+			idMenuWidget& child = options->GetChildByIndex( i );
+			if( child.GetDataSourceFieldIndex() == idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILM_GRAIN )
+			{
+				idMenuWidget_ControlButton& grain = static_cast< idMenuWidget_ControlButton& >( child );	// made as one in Initialize
+				grain.SetDisabled( !r_useFilmicPostFX.GetBool() );
+				grain.SetDescription( r_useFilmicPostFX.GetBool() ? FILM_GRAIN_HELP : FILM_GRAIN_OFF_HELP );
+			}
+		}
+	}
+	// ---- END WP-J3 ----
 
 	idMenuScreen::ShowScreen( transitionType );
 }
@@ -513,7 +553,7 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::LoadData
 	originalAmbientBrightness = r_forceAmbient.GetFloat();
 	originalSSAO = r_useSSAO.GetInteger();
 	originalBloodReflections = r_useSSR.GetInteger();
-	originalPostProcessing = r_useFilmicPostFX.GetInteger();
+	originalFilmGrain = r_filmGrain.GetFloat();		// WP-J3
 	originalCRTPostFX = r_useCRTPostFX.GetInteger();
 	// RB end
 	originalBloomGlow = r_bloomGlow.GetFloat();
@@ -690,11 +730,15 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 			r_renderMode.SetInteger( AdjustOption( r_renderMode.GetInteger(), values, numValues, adjustAmount ) );
 			break;
 		}
-		case SYSTEM_FIELD_FILMIC_POSTFX:
+		case SYSTEM_FIELD_FILM_GRAIN:
 		{
-			static const int numValues = 2;
-			static const int values[numValues] = { 0, 1 };
-			r_useFilmicPostFX.SetInteger( AdjustOption( r_useFilmicPostFX.GetInteger(), values, numValues, adjustAmount ) );
+			// WP-J3: whole notches of 0.001, as FilmGrainNotch reads them; none while the bar is greyed out ( ShowScreen )
+			if( !r_useFilmicPostFX.GetBool() )
+			{
+				break;
+			}
+			const int adjusted = idMath::ClampInt( 0, 100, FilmGrainNotch() + adjustAmount );
+			r_filmGrain.SetFloat( ( float )adjusted / 1000.0f );
 			break;
 		}
 		case SYSTEM_FIELD_CRT_POSTFX:
@@ -910,15 +954,8 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 
 			return values[ r_renderMode.GetInteger() ];
 		}
-		case SYSTEM_FIELD_FILMIC_POSTFX:
-			if( r_useFilmicPostFX.GetInteger() > 0 )
-			{
-				return "#str_swf_enabled";
-			}
-			else
-			{
-				return "#str_swf_disabled";
-			}
+		case SYSTEM_FIELD_FILM_GRAIN:
+			return ( float )FilmGrainNotch();		// WP-J3
 
 		case SYSTEM_FIELD_CRT_POSTFX:
 		{
@@ -1032,7 +1069,7 @@ bool idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::IsDataCh
 		return true;
 	}
 
-	if( originalPostProcessing != r_useFilmicPostFX.GetInteger() )
+	if( originalFilmGrain != r_filmGrain.GetFloat() )	// WP-J3
 	{
 		return true;
 	}

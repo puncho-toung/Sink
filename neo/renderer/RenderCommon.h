@@ -1669,6 +1669,11 @@ extern idCVar r_taaSharpen;
 // ---- END TAA REPAIR ----
 
 extern idCVar r_useFilmicPostFX;
+// ---- WP-J3: the film finish's three parts ( the tonemap's FINISH programs ) ----
+extern idCVar r_filmGrain;
+extern idCVar r_filmicResponse;
+extern idCVar r_outputDither;
+// ---- END WP-J3 ----
 extern idCVar r_useCRTPostFX;
 extern idCVar r_crtCurvature;
 extern idCVar r_crtVignette;

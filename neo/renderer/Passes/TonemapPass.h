@@ -71,6 +71,13 @@ public:
 	void ReleaseBloomSets();
 	// ---- END TRACK G ----
 
+	// ---- TRACK J ( WP-J3 ): true where the draw is a FINISH variant ( today's tone response after the gamma; in the main
+	// view, viewDef_t::isMainView, the grain and the 8-bit dither too ): r_useFilmicPostFX 1, r_renderMode 0 and a view
+	// the filmic pass of before reached, one that is not a subview ( the main view, the portal sky's, a GUI's 3D world, an
+	// envshot face ). Subviews, and every view at r_useFilmicPostFX 0, draw the programs without FINISH as before ----
+	static bool FinishWantedForView( const viewDef_t* viewDef );
+	// ---- END TRACK J ----
+
 private:
 	// the draw; only SimpleRender calls it, after the exposure buffer's one write ( WP-J1 )
 	void Render( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _targetFb, const BloomMix* bloom = NULL );	// TRACK G: with a mix the bloom variant of the pixel shader draws; NULL is the draw without bloom
@@ -83,6 +90,18 @@ private:
 	void InitBloom( nvrhi::IFramebuffer* sampleFramebuffer );
 	void RenderBloom( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _targetFb, const BloomMix* bloom );
 	// ---- END TRACK G ----
+
+	// ---- TRACK J ( WP-J3 ): the FINISH variants, each made at its first draw ( a run with r_useFilmicPostFX 0 makes
+	// neither ); RenderFinish draws the one for a mix when there is one ----
+	enum finishVariant_t
+	{
+		FINISH_PLAIN,		// tonemapping_finish: the draw without bloom, 96 bytes of constants
+		FINISH_BLOOM,		// tonemapping_bloom_finish: with the bloom mix, 144 bytes
+		NUM_FINISH_VARIANTS
+	};
+	void InitFinish( nvrhi::ICommandList* commandList, nvrhi::IFramebuffer* sampleFramebuffer, const finishVariant_t variant );
+	void RenderFinish( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _targetFb, const BloomMix* bloom );
+	// ---- END TRACK J ----
 
 	bool                            isLoaded;
 	idImage*                        colorLut;
@@ -112,6 +131,23 @@ private:
 	bool                            pcEnabledBloom = false;     // true if push constants are used for the bloom variant
 	uint32_t                        numConstantBufferVersions;  // _params' count, kept for the bloom variant's buffer made later
 	// ---- END TRACK G ----
+	// ---- TRACK J ( WP-J3 ): one FINISH variant: its pixel shader, layout, pipeline, constants buffer ( when push
+	// constants are off ) and binding sets, looked up as the plain draw's and the bloom variant's are; the bloom form's
+	// sets go with the chain's serial, in ReleaseBloomSets ----
+	struct finishDraw_t
+	{
+		nvrhi::ShaderHandle             shader;
+		nvrhi::BindingLayoutHandle      bindingLayout;
+		nvrhi::GraphicsPipelineHandle   pipeline;
+		nvrhi::BufferHandle             constantBuffer;
+		idList<nvrhi::BindingSetHandle> bindingSets;
+		idHashIndex                     bindingHash;
+		bool                            pcEnabled = false;      // true if push constants carry the constants
+		bool                            tried = false;          // InitFinish ran: a variant whose pipeline could not be made is not tried again
+	};
+	finishDraw_t                    finishDraws[NUM_FINISH_VARIANTS];
+	nvrhi::TextureHandle            finishPlaceholder;          // t2 in FINISH: a 1 x 1 x 1 RGBA8 3D texture ( 4 bytes ), never read; made with the first FINISH variant
+	// ---- END TRACK J ----
 };
 
 #endif

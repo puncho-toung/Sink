@@ -309,7 +309,12 @@ idCVar r_hdrDebug( "r_hdrDebug", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "sh
 idCVar r_ldrContrastThreshold( "r_ldrContrastThreshold", "1.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 idCVar r_ldrContrastOffset( "r_ldrContrastOffset", "3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 
-idCVar r_useFilmicPostFX( "r_useFilmicPostFX", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "filmic look with film grain" );
+idCVar r_useFilmicPostFX( "r_useFilmicPostFX", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "1: the tonemap ends in the film finish: today's tone response ( r_filmicResponse ) in every view that is not a subview, and in the main view the grain and the dither too ( r_filmGrain, r_outputDither ); 0: the plain tonemap, no finish and no filmic pass ( the identity gates' switch ). The retro render modes draw their own pass either way" );
+// ---- WP-J3: the film finish's three parts, in the tonemap draw ( the FINISH programs ) while r_useFilmicPostFX is 1; the grain and the dither in the main view only ----
+idCVar r_filmGrain( "r_filmGrain", "0.03", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "the film grain's strength: a fine luminance grain, new every game tic, strongest in the mid-tones and none at pure black or white; 0 is none", 0.0f, 0.1f );
+idCVar r_filmicResponse( "r_filmicResponse", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "the tone response at the picture's end: 1 today's response by light ( a dark tone sends the light the old 16-level dither sent ), 2 today's response by code ( the old dither's mean code ), 0 the true values ( for colour work )", 0, 2 );
+idCVar r_outputDither( "r_outputDither", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "an 8-bit dither at the tonemap's write: no banding, every tone's mean kept, pure black and white exact" );
+// ---- END WP-J3 ----
 
 idCVar r_forceAmbient( "r_forceAmbient", "0.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "render additional ambient pass to make the game less dark", 0.0f, 1.0f );
 

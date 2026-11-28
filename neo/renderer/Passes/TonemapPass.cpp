@@ -165,6 +165,24 @@ void TonemapPass::Render(
 	nvrhi::FramebufferHandle _targetFb,
 	const BloomMix* bloom )
 {
+	// ---- TRACK J ( WP-J3 ): at r_useFilmicPostFX 1 and r_renderMode 0 the views the filmic pass of before reached draw a
+	// FINISH variant ( FinishWantedForView ), the bloom form when there is a mix; everything below is then not reached. A
+	// variant that could not be made leaves the draw to the programs below ----
+	if( FinishWantedForView( viewDef ) )
+	{
+		const finishVariant_t variant = ( bloom != NULL ) ? FINISH_BLOOM : FINISH_PLAIN;
+		if( !finishDraws[variant].tried )
+		{
+			InitFinish( commandList, _targetFb, variant );
+		}
+		if( finishDraws[variant].pipeline )
+		{
+			RenderFinish( commandList, params, viewDef, sourceTexture, _targetFb, bloom );
+			return;
+		}
+	}
+	// ---- END TRACK J ----
+
 	// ---- TRACK G: with a mix the bloom variant draws, in its own function; without one everything below is
 	// the path without bloom, untouched. A missing bloom blob or permutation stops the engine as for every
 	// builtin shader; the null pipeline test only guards a null handle from any other cause ----
@@ -366,6 +384,10 @@ void TonemapPass::ReleaseBloomSets()
 {
 	bloomBindingSets.Clear();
 	bloomBindingHash.Clear();
+	// ---- TRACK J ( WP-J3 ): FINISH's bloom form names the chain's level too; its list goes with the same serial ----
+	finishDraws[FINISH_BLOOM].bindingSets.Clear();
+	finishDraws[FINISH_BLOOM].bindingHash.Clear();
+	// ---- END TRACK J ----
 }
 
 /*
@@ -486,6 +508,258 @@ void TonemapPass::RenderBloom(
 }
 
 // ---- END TRACK G ----
+
+// ---- TRACK J ( WP-J3 ): the FINISH variants of the tonemap draw ----
+
+/*
+========================
+TonemapPass::FinishWantedForView
+
+The filmic pass of before ran once for every post-process command, on the picture of the view that issued it: every
+view a RenderScene call draws ( R_RenderPostProcess, after R_RenderView ), which is every view that is not a subview -
+the main view, the portal sky's own view ( captured into _currentRender and drawn by the main view ), a GUI's 3D world,
+an envshot face. RDF_IRRADIANCE captures issue none and are not tonemapped. FINISH draws for exactly those views, so
+each keeps today's tone response; RenderFinish gives the grain and the dither to the main view alone. Subviews
+( mirrors, portals, remote cameras: isSubview ) never had the pass and keep the programs without FINISH. The retro
+modes keep their own pass ( idRenderBackend::PostProcess )
+========================
+*/
+bool TonemapPass::FinishWantedForView( const viewDef_t* viewDef )
+{
+	return r_useFilmicPostFX.GetBool() && r_renderMode.GetInteger() == RENDERMODE_DOOM && viewDef != NULL && !viewDef->isSubview
+		   && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0;
+}
+
+/*
+========================
+TonemapPass::InitFinish
+
+Makes one FINISH variant at its first draw: the plain or the bloom variant's layout with the 3D placeholder at t2,
+its constants as push constants where the plain draw's are pushed and the variant's own size ( 96 or 144 bytes ) is
+within the device's limit, else by a volatile constant buffer ( the bloom variant's rule ), the pixel shader found by
+name, and the pipeline against the framebuffer the draw is given. The placeholder is made with the first variant and
+written once with zeros on this command list, so it is defined, though FINISH never reads it. A missing blob or
+permutation stops the engine as for every builtin shader; a placeholder, buffer, layout, shader or pipeline that
+could not be made from any other cause leaves the draw to the programs without FINISH, and `tried` keeps this from
+running again in every frame
+========================
+*/
+void TonemapPass::InitFinish( nvrhi::ICommandList* commandList, nvrhi::IFramebuffer* sampleFramebuffer, const finishVariant_t variant )
+{
+	finishDraw_t& draw = finishDraws[variant];
+	draw.tried = true;
+
+	const bool withBloom = ( variant == FINISH_BLOOM );
+	const size_t constantsSize = withBloom ? sizeof( ToneMappingBloomFinishConstants ) : sizeof( ToneMappingFinishConstants );
+	draw.pcEnabled = pcEnabledTonemap && constantsSize <= deviceManager->GetMaxPushConstantSize();
+
+	if( !finishPlaceholder )
+	{
+		nvrhi::TextureDesc placeholderDesc;
+		placeholderDesc.dimension = nvrhi::TextureDimension::Texture3D;
+		placeholderDesc.width = 1;
+		placeholderDesc.height = 1;
+		placeholderDesc.depth = 1;
+		placeholderDesc.mipLevels = 1;
+		placeholderDesc.format = nvrhi::Format::RGBA8_UNORM;
+		placeholderDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+		placeholderDesc.keepInitialState = true;
+		placeholderDesc.debugName = "TonemapFinishPlaceholder3D";
+		finishPlaceholder = device->createTexture( placeholderDesc );
+		if( !finishPlaceholder )
+		{
+			return;
+		}
+
+		const uint32_t zeroTexel = 0;
+		commandList->writeTexture( finishPlaceholder, 0, 0, &zeroTexel, sizeof( zeroTexel ), sizeof( zeroTexel ) );
+	}
+
+	nvrhi::BindingLayoutDesc layoutDesc;
+	layoutDesc.visibility = nvrhi::ShaderType::Pixel;
+	if( draw.pcEnabled )
+	{
+		layoutDesc.addItem( nvrhi::BindingLayoutItem::PushConstants( 0, constantsSize ) );
+	}
+	else
+	{
+		layoutDesc.addItem( nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ) );
+
+		nvrhi::BufferDesc constantBufferDesc;
+		constantBufferDesc.byteSize = constantsSize;
+		constantBufferDesc.debugName = withBloom ? "ToneMappingBloomFinishConstants" : "ToneMappingFinishConstants";
+		constantBufferDesc.isConstantBuffer = true;
+		constantBufferDesc.isVolatile = true;
+		constantBufferDesc.maxVersions = numConstantBufferVersions;
+		draw.constantBuffer = device->createBuffer( constantBufferDesc );
+		if( !draw.constantBuffer )
+		{
+			return;
+		}
+	}
+	// the items in the order of the sets RenderFinish makes: the source at bindings[1], the bloom level at bindings[4]
+	layoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) );
+	layoutDesc.addItem( nvrhi::BindingLayoutItem::TypedBuffer_SRV( 1 ) );
+	layoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) );
+	if( withBloom )
+	{
+		layoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) );
+	}
+	layoutDesc.addItem( nvrhi::BindingLayoutItem::Sampler( 0 ) );
+	draw.bindingLayout = device->createBindingLayout( layoutDesc );
+
+	const idList<shaderMacro_t> macros = { { "HISTOGRAM_BINS", "256" }, { "SOURCE_ARRAY", "0" }, { "QUAD_Z", "0" }, { "USE_PUSH_CONSTANTS", draw.pcEnabled ? "1" : "0" } };
+	draw.shader = renderProgManager.GetShader( renderProgManager.FindShader( withBloom ? "builtin/post/tonemapping_bloom_finish" : "builtin/post/tonemapping_finish", SHADER_STAGE_FRAGMENT, "", macros, true, LAYOUT_DRAW_VERT ) );
+	if( !draw.shader || !draw.bindingLayout )
+	{
+		return;		// the program manager has printed why the blob or the permutation is missing
+	}
+
+	auto tonemapShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TONEMAPPING );
+
+	nvrhi::GraphicsPipelineDesc pipelineDesc;
+	pipelineDesc.primType = nvrhi::PrimitiveType::TriangleStrip;
+	pipelineDesc.VS = tonemapShaderInfo.vs;
+	pipelineDesc.PS = draw.shader;
+	pipelineDesc.bindingLayouts = { draw.bindingLayout };
+
+	pipelineDesc.renderState.rasterState.setCullNone();
+	pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
+	pipelineDesc.renderState.depthStencilState.stencilEnable = false;
+
+	draw.pipeline = device->createGraphicsPipeline( pipelineDesc, sampleFramebuffer );
+}
+
+/*
+========================
+TonemapPass::RenderFinish
+
+Draws as Render does, or as RenderBloom does with a mix, with FINISH's 16 bytes after the constants: the base filled
+as Render fills it ( the colour strip's sizes left 0: FINISH has no strip ), the bloom's three float4s as RenderBloom
+fills them, then the grain's strength, the seed, the dither and the response form. The grain and the dither are the
+main view's alone ( 0 in the portal sky's, a GUI world's or an envshot face's own draw: FinishWantedForView ). The seed
+is the view's game time in milliseconds: a new noise every game tic, the same noise for one game time ( g_stopTime, a
+frozen tic )
+========================
+*/
+void TonemapPass::RenderFinish(
+	nvrhi::ICommandList* commandList,
+	const ToneMappingParameters& params,
+	const viewDef_t* viewDef,
+	nvrhi::ITexture* sourceTexture,
+	nvrhi::FramebufferHandle _targetFb,
+	const BloomMix* bloom )
+{
+	finishDraw_t& draw = finishDraws[( bloom != NULL ) ? FINISH_BLOOM : FINISH_PLAIN];
+
+	if( bloom != NULL && bloom->chainSerial != bloomChainSerial )
+	{
+		ReleaseBloomSets();
+		bloomChainSerial = bloom->chainSerial;
+	}
+
+	size_t renderHash = std::hash<nvrhi::ITexture*>()( sourceTexture );
+	nvrhi::BindingSetHandle bindingSet;
+	for( int i = draw.bindingHash.First( renderHash ); i != -1; i = draw.bindingHash.Next( i ) )
+	{
+		nvrhi::BindingSetHandle foundSet = draw.bindingSets[i];
+		if( sourceTexture == foundSet->getDesc()->bindings[1].resourceHandle
+				&& ( bloom == NULL || bloom->texture == foundSet->getDesc()->bindings[4].resourceHandle ) )
+		{
+			bindingSet = foundSet;
+			break;
+		}
+	}
+
+	if( !bindingSet )
+	{
+		nvrhi::BindingSetDesc bindingSetDesc;
+		if( draw.pcEnabled )
+		{
+			bindingSetDesc.addItem( nvrhi::BindingSetItem::PushConstants( 0, ( bloom != NULL ) ? sizeof( ToneMappingBloomFinishConstants ) : sizeof( ToneMappingFinishConstants ) ) );
+		}
+		else
+		{
+			bindingSetDesc.addItem( nvrhi::BindingSetItem::ConstantBuffer( 0, draw.constantBuffer ) );
+		}
+		bindingSetDesc.addItem( nvrhi::BindingSetItem::Texture_SRV( 0, sourceTexture ) );
+		bindingSetDesc.addItem( nvrhi::BindingSetItem::TypedBuffer_SRV( 1, exposureBuffer ) );
+		bindingSetDesc.addItem( nvrhi::BindingSetItem::Texture_SRV( 2, finishPlaceholder ) );
+		if( bloom != NULL )
+		{
+			bindingSetDesc.addItem( nvrhi::BindingSetItem::Texture_SRV( 3, bloom->texture ) );
+		}
+		bindingSetDesc.addItem( nvrhi::BindingSetItem::Sampler( 0, commonPasses->m_LinearClampSampler ) );
+		bindingSet = device->createBindingSet( bindingSetDesc, draw.bindingLayout );
+		draw.bindingSets.Append( bindingSet );
+		draw.bindingHash.Add( renderHash, draw.bindingSets.Num() - 1 );
+	}
+
+	nvrhi::GraphicsState state;
+	state.pipeline = draw.pipeline;
+	state.framebuffer = _targetFb;
+	state.bindings = { bindingSet };
+	nvrhi::Viewport viewport{ ( float )viewDef->viewport.x1,
+							  ( float )viewDef->viewport.x2 + 1,
+							  ( float )viewDef->viewport.y1,
+							  ( float )viewDef->viewport.y2 + 1,
+							  viewDef->viewport.zmin,
+							  viewDef->viewport.zmax };
+	state.viewport.addViewportAndScissorRect( viewport );
+
+	ToneMappingConstants base = {};
+	base.exposureScale = R_ViewExposureScale( viewDef );
+	base.whitePointInvSquared = 1.f / powf( params.whitePoint, 2.f );
+	base.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
+	base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
+	base.sourceSlice = 0;
+
+	ToneMappingFinish finish = {};
+	const float grain = viewDef->isMainView ? r_filmGrain.GetFloat() : 0.0f;
+	finish.grain = ( grain > 0.0f ) ? Min( grain, 0.1f ) : 0.0f;		// a NaN is none
+	finish.seed = ( uint32_t )viewDef->renderView.time[0];
+	finish.dither = ( viewDef->isMainView && r_outputDither.GetBool() ) ? 1 : 0;
+	finish.response = ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() );
+
+	ToneMappingFinishConstants plainConstants = {};
+	ToneMappingBloomFinishConstants bloomConstants = {};
+	const void* constants = &plainConstants;
+	size_t constantsSize = sizeof( plainConstants );
+	if( bloom != NULL )
+	{
+		bloomConstants.bloom.base = base;
+		bloomConstants.bloom.bloomMix = bloom->mix;
+		bloomConstants.bloom.bloomRect = bloom->rect;
+		bloomConstants.bloom.bloomScale = bloom->scale;
+		bloomConstants.finish = finish;
+		constants = &bloomConstants;
+		constantsSize = sizeof( bloomConstants );
+	}
+	else
+	{
+		plainConstants.base = base;
+		plainConstants.finish = finish;
+	}
+
+	if( !draw.pcEnabled )
+	{
+		commandList->writeBuffer( draw.constantBuffer, constants, constantsSize );
+	}
+
+	commandList->setGraphicsState( state );
+
+	if( draw.pcEnabled )
+	{
+		commandList->setPushConstants( constants, constantsSize );
+	}
+
+	nvrhi::DrawArguments args;
+	args.instanceCount = 1;
+	args.vertexCount = 4;
+	commandList->draw( args );
+}
+
+// ---- END TRACK J ----
 
 void TonemapPass::SimpleRender( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _fbHandle )
 {
