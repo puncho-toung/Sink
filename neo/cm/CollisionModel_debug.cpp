@@ -654,6 +654,48 @@ unsigned int idCollisionModelManagerLocal::SelfTestDigest( int count, int seed )
 	return crc;
 }
 
+//puncho start - P2b F2: the pointContents audit's reference: every brush of a model once (stamped with the check
+// count), each tested as PointContentsInNode tests a brush
+static void CM_SelfTestCollectBrushes( cm_node_t* node, unsigned int stamp, idList<const cm_brush_t*>& brushes )
+{
+	for( ; node != NULL; node = node->children[0] )
+	{
+		for( cm_brushRef_t* bref = node->brushes; bref; bref = bref->next )
+		{
+			if( bref->b->checkcount != stamp )
+			{
+				bref->b->checkcount = stamp;
+				brushes.Append( bref->b );
+			}
+		}
+		if( node->planeType == -1 )
+		{
+			break;
+		}
+		CM_SelfTestCollectBrushes( node->children[1], stamp, brushes );
+	}
+}
+
+static bool CM_SelfTestBrushHoldsPoint( const cm_brush_t* b, const idVec3& p )
+{
+	for( int i = 0; i < 3; i++ )
+	{
+		if( p[i] < b->bounds[0][i] || p[i] > b->bounds[1][i] )
+		{
+			return false;
+		}
+	}
+	for( int i = 0; i < b->numPlanes; i++ )
+	{
+		if( b->planes[i].Distance( p ) >= 0.0f )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+//puncho end
+
 bool idCollisionModelManagerLocal::selfTestFullTraversal = false;
 
 void idCollisionModelManagerLocal::SelfTest( int count, int seed )
@@ -668,6 +710,14 @@ void idCollisionModelManagerLocal::SelfTest( int count, int seed )
 	int boundsFailures = 0, pointFailures = 0, contentsFailures = 0, chordFailures = 0;
 	idTraceModel tiny;
 	tiny.SetupBox( 0.01f );
+	//puncho start - P2b F2: the pointContents audit on the contents check's points. A = the leaf's brushes only
+	// (v0001.8), B = PointContents as cm_pointContentsAncestors sets it, the reference = every brush of the world model
+	idList<const cm_brush_t*> worldBrushes;
+	worldBrushes.SetGranularity( 4096 );
+	NextCheckCount();
+	CM_SelfTestCollectBrushes( models[0]->node, checkCount, worldBrushes );
+	int pcChanged = 0, pcWater = 0, pcSolid = 0, pcPlayerClip = 0, pcMonsterClip = 0, pcOther = 0, pcMismatch = 0, pcMiss = 0;
+	//puncho end
 	for( int i = 0; i < count; i++ )
 	{
 		idVec3 origin, pivot, extent, axis;
@@ -728,6 +778,53 @@ void idCollisionModelManagerLocal::SelfTest( int count, int seed )
 		{
 			contentsFailures++;
 		}
+		//puncho start - P2b F2: changed = A != B, by B's class (the first match of water, solid, playerclip, monsterclip);
+		// mismatch = B is neither the contents of a brush that holds the point nor 0 with no such brush; miss = B 0 inside one
+		const int leafOnly = PointContentsInNode( point, PointNode( point, models[0] ) );
+		const int current = PointContents( point, 0 );
+		int held = 0;
+		bool currentHeld = false;
+		for( int j = 0; j < worldBrushes.Num(); j++ )
+		{
+			if( CM_SelfTestBrushHoldsPoint( worldBrushes[j], point ) )
+			{
+				held |= worldBrushes[j]->contents;
+				currentHeld |= ( worldBrushes[j]->contents == current );
+			}
+		}
+		if( leafOnly != current )
+		{
+			pcChanged++;
+			if( current & CONTENTS_WATER )
+			{
+				pcWater++;
+			}
+			else if( current & CONTENTS_SOLID )
+			{
+				pcSolid++;
+			}
+			else if( current & CONTENTS_PLAYERCLIP )
+			{
+				pcPlayerClip++;
+			}
+			else if( current & CONTENTS_MONSTERCLIP )
+			{
+				pcMonsterClip++;
+			}
+			else
+			{
+				pcOther++;
+			}
+		}
+		if( current != 0 ? !currentHeld : held != 0 )
+		{
+			pcMismatch++;
+		}
+		if( current == 0 && held != 0 )
+		{
+			pcMiss++;
+		}
+		//puncho end
 
 		float radius = 1.0f + random.RandomFloat() * 2999.0f;
 		angle = 30.0f + random.RandomFloat() * 140.0f;
@@ -750,6 +847,8 @@ void idCollisionModelManagerLocal::SelfTest( int count, int seed )
 			chordFailures++;
 		}
 	}
+	common->Printf( "cm_selfTest: pointContents samples %d changed %d water %d solid %d playerclip %d monsterclip %d other %d mismatch %d miss %d\n",
+		count, pcChanged, pcWater, pcSolid, pcPlayerClip, pcMonsterClip, pcOther, pcMismatch, pcMiss );	//puncho - P2b F2
 	unsigned int digest = SelfTestDigest( count, seed );
 	checkCount = 0xFFFFFFFFU - count / 2;
 	unsigned int wrapDigest = SelfTestDigest( count, seed );

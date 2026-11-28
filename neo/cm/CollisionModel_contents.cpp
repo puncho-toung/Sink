@@ -465,21 +465,25 @@ cm_node_t* idCollisionModelManagerLocal::PointNode( const idVec3& p, cm_model_t*
 	return node;
 }
 
+//puncho start - P2b F2 (2C-1 M4): a brush that spans a split plane below a node stays linked at that interior node
+// (R_FilterBrushIntoTree), so PointContents also reads the brushes held at each ancestor of the leaf
+idCVar cm_pointContentsAncestors( "cm_pointContentsAncestors", "1", CVAR_SYSTEM | CVAR_BOOL, "1 = PointContents tests the leaf's brushes, then the brushes held at each ancestor node up to the root, and the first non-zero contents wins (a point inside a brush linked at an interior node is not read as empty); 0 = the leaf's brushes only, as in v0001.8" );
+
 /*
 ================
-idCollisionModelManagerLocal::PointContents
+idCollisionModelManagerLocal::PointContentsInNode
+
+  the contents of the first brush linked at the node that holds p, else 0 (v0001.8's PointContents loop)
 ================
 */
-int idCollisionModelManagerLocal::PointContents( const idVec3 p, cmHandle_t model )
+int idCollisionModelManagerLocal::PointContentsInNode( const idVec3& p, const cm_node_t* node )
 {
 	int i;
 	float d;
-	cm_node_t* node;
 	cm_brushRef_t* bref;
 	cm_brush_t* b;
 	idPlane* plane;
 
-	node = idCollisionModelManagerLocal::PointNode( p, idCollisionModelManagerLocal::models[model] );
 	for( bref = node->brushes; bref; bref = bref->next )
 	{
 		b = bref->b;
@@ -516,6 +520,33 @@ int idCollisionModelManagerLocal::PointContents( const idVec3 p, cmHandle_t mode
 	}
 	return 0;
 }
+
+/*
+================
+idCollisionModelManagerLocal::PointContents
+================
+*/
+int idCollisionModelManagerLocal::PointContents( const idVec3 p, cmHandle_t model )
+{
+	// the leaf first: its answer is v0001.8's whenever that is not 0
+	const cm_node_t* node = idCollisionModelManagerLocal::PointNode( p, idCollisionModelManagerLocal::models[model] );
+	int contents = PointContentsInNode( p, node );
+	if( contents != 0 || !cm_pointContentsAncestors.GetBool() )
+	{
+		return contents;
+	}
+	// a brush is linked at most once on a leaf-to-root path, so no brush is tested twice
+	for( node = node->parent; node != NULL; node = node->parent )
+	{
+		contents = PointContentsInNode( p, node );
+		if( contents != 0 )
+		{
+			return contents;
+		}
+	}
+	return 0;
+}
+//puncho end
 
 /*
 ==================
