@@ -9,7 +9,7 @@ Written from a survey of the renderer ( 2026-11-26 ): each row's cvar is read wh
 Left out on purpose: debug, test and comparison cvars; a map's own fog media ( height fog, dust: fog is placed
 volumes, the owner's rule of 2026-11-22 ); black and white points ( the owner keeps today's contrast, 2026-11-26 );
 cvars this tree never reads ( r_useTrilinearFiltering, r_ssrMaxSteps, r_hdrKey ) or that do nothing ( r_gamma and
-r_brightness, a hardware ramp; r_hdrAdaptionRate, fed the time since launch; r_motionBlur, compiled out ).
+r_brightness, a hardware ramp; r_motionBlur, compiled out ). There is no eye adaptation ( WP-J1, the owner's word ).
 
 ===========================================================================
 */
@@ -298,7 +298,7 @@ static void BuildTable()
 
 	AddSection( "Post Effects", 0 );
 	Toggle( "Filmic Finish", "r_useFilmicPostFX" ).Summary( "Filmic" ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "A slight colour fringe toward the screen's edges and a fine moving dither that hides banding." );
+	.Desc( "A fine moving dither that hides banding." );
 	Choice( "CRT Filter", "r_useCRTPostFX", choicesCRT ).Summary( "CRT" )
 	.Desc( "Draws the picture as an old CRT screen: scanlines, glow and colour bleed, in three styles." );
 	Choice( "CRT Curvature", "r_crtCurvature", choicesCRTCurvature ).Parent( "r_useCRTPostFX", V( 1 ) | V( 2 ) | V( 3 ), "Needs a CRT filter." )

@@ -1180,8 +1180,6 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_TAA_RESOLVE,
 
 	BINDING_LAYOUT_TONEMAP,
-	BINDING_LAYOUT_HISTOGRAM,
-	BINDING_LAYOUT_EXPOSURE,
 
 	// X0: the forward light-list pass ( track F ) and the froxel-fog twins ( track V )
 	BINDING_LAYOUT_FORWARD,
@@ -1616,9 +1614,6 @@ extern idCVar r_shadowMapOccluderFacing;
 extern idCVar r_shadowMapRegularDepthBiasScale;
 extern idCVar r_shadowMapSunDepthBiasScale;
 
-extern idCVar r_hdrAdaptionRate;
-extern idCVar r_hdrMinLuminance;
-extern idCVar r_hdrMaxLuminance;
 extern idCVar r_hdrKey;
 extern idCVar r_hdrDebug;
 
@@ -1639,6 +1634,18 @@ extern idCVar r_showLightGrid;				// show Quake 3 style light grid points
 extern idCVar r_useLightGrid;
 
 extern idCVar r_exposure;
+
+// ---- WP-J1: one exposure ( the eye-adaptation routine is removed at the owner's word: "Just the one value for the
+// exposure default, but effects can modify it as a part of their chain" ) ----
+// The adapted luminance the removed routine always settled at, to the bit. The tonemap pass writes it once into its
+// 4-byte exposure buffer, which the tonemap draw and the bloom's first passes read as before, and every fallback
+// field that stood for r_hdrMinLuminance or r_hdrMaxLuminance carries it, so the scale they form is today's
+static const float TONEMAP_ADAPTED_LUMINANCE = 0.5f;
+// The exposure scale a view's tonemap and its bloom take: exp2( r_exposure + s ), where s is the view's
+// renderView_t::exposureStops for the main view and 0 for every other view ( whose picture reaches the screen through
+// the main view's frame ). s is held to -10 ... 4 stops; a NaN or an infinity counts as 0
+float R_ViewExposureScale( const viewDef_t* viewDef );
+// ---- END WP-J1 ----
 
 extern idCVar r_useSSR;
 extern idCVar r_ssrJitter;

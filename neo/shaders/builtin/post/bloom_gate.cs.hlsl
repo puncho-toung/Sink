@@ -35,7 +35,7 @@ struct BloomGateConstants
 {
 	int4	rect;		// xy the view rectangle's origin in the frame, zw its size ( pixels )
 	float4	params;		// x the cap's factor ( 1.002 ); y 1 = write the blocks' slot sums; z the hot level, w the threshold ( exposed, the bias divided out )
-	float4	expo;		// x the exposure scale exp2( r_exposure ), y r_hdrMinLuminance ( the first pass's E ); zw 0
+	float4	expo;		// x the exposure scale exp2( r_exposure + the main view's offset ), y the fallback adapted luminance ( 0.5, WP-J1; the first pass's E ); zw 0
 	float4	slotGain;	// each slot's strength
 	float4	slotBoost;	// each slot's boost in stops ( 0: none )
 };

@@ -34,12 +34,6 @@ struct BloomMix;
 
 struct ToneMappingParameters
 {
-	float histogramLowPercentile = 0.8f;
-	float histogramHighPercentile = 0.95f;
-	float eyeAdaptationSpeedUp = 1.f;
-	float eyeAdaptationSpeedDown = 0.5f;
-	float minAdaptedLuminance = 0.02f;
-	float maxAdaptedLuminance = 0.5f;
 	float exposureBias = -0.5f;
 	float whitePoint = 3.f;
 	bool enableColorLUT = true;
@@ -50,18 +44,13 @@ class TonemapPass
 public:
 	struct CreateParameters
 	{
-		bool isTextureArray = false;
-		uint32_t histogramBins = 256;
 		uint32_t numConstantBufferVersions = 32;
-		nvrhi::IBuffer* exposureBufferOverride = nullptr;
 		idImage* colorLUT = nullptr;
 	};
 
 	TonemapPass();
 
 	void Init( nvrhi::DeviceHandle deviceHandle, CommonRenderPasses* commonPasses, const CreateParameters& params, nvrhi::IFramebuffer* _sampleFramebuffer );
-
-	void Render( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _targetFb, const BloomMix* bloom = NULL );	// TRACK G: with a mix the bloom variant of the pixel shader draws; NULL is the draw without bloom
 
 	void SimpleRender( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _fbHandle );
 
@@ -83,10 +72,11 @@ public:
 	// ---- END TRACK G ----
 
 private:
+	// the draw; only SimpleRender calls it, after the exposure buffer's one write ( WP-J1 )
+	void Render( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _targetFb, const BloomMix* bloom = NULL );	// TRACK G: with a mix the bloom variant of the pixel shader draws; NULL is the draw without bloom
+
+	// WP-J1: fills the exposure buffer with one value; SimpleRender calls it once, with TONEMAP_ADAPTED_LUMINANCE
 	void ResetExposure( nvrhi::ICommandList* commandList, float initialExposure );
-	void ResetHistogram( nvrhi::ICommandList* commandList );
-	void AddFrameToHistogram( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture );
-	void ComputeExposure( nvrhi::ICommandList* commandList, const ToneMappingParameters& params );
 
 	// ---- TRACK G: the bloom variant of the draw, made at the first draw that has a mix ( a run with
 	// r_bloom 0 makes none ) ----
@@ -99,25 +89,14 @@ private:
 	int                             colorLutSize;
 	CommonRenderPasses*             commonPasses;
 	nvrhi::DeviceHandle             device;
-	nvrhi::ShaderHandle             histogramShader;
-	nvrhi::ShaderHandle             exposureShader;
 	nvrhi::ShaderHandle             tonemapShader;
 	nvrhi::BufferHandle             toneMappingCb;
-	nvrhi::BufferHandle             histogramBuffer;
-	nvrhi::BufferHandle             exposureBuffer;
+	nvrhi::BufferHandle             exposureBuffer;				// WP-J1: 4 bytes, written once with TONEMAP_ADAPTED_LUMINANCE; the draw and the bloom read it
 	nvrhi::BindingLayoutHandle      renderBindingLayout;
-	nvrhi::BindingLayoutHandle      histogramBindingLayout;
-	nvrhi::ComputePipelineHandle    histogramPipeline;
-	nvrhi::ComputePipelineHandle    exposurePipeline;
 	nvrhi::GraphicsPipelineHandle   renderPipeline;
-	nvrhi::BindingSetHandle         exposureBindingSet;
-	nvrhi::BindingLayoutHandle	    exposureBindingLayout;
-	idList<nvrhi::BindingSetHandle> histogramBindingSets;
-	idHashIndex                     histogramBindingHash;
 	idList<nvrhi::BindingSetHandle> renderBindingSets;
 	idHashIndex                     renderBindingHash;
-	bool                            pcEnabledHistogram = false;	// true if push constants are used for Histogram
-	bool                            pcEnabledExposure = false;	// true if push constants are used for Exposure
+	bool                            exposureWritten;			// WP-J1: true once SimpleRender has recorded the buffer's one write; a new pass ( vid_restart, a resize, a map load ) writes it again
 	bool                            pcEnabledTonemap = false;	// true if push constants are used for Tonemap
 	// ---- TRACK G: the bloom variant: the pass whose chain is mixed in ( not owned, NULL until the backend
 	// gives one ), its shader, layout, pipeline and 128-byte constants, and its binding sets looked up by the

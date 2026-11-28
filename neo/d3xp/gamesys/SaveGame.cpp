@@ -2417,6 +2417,9 @@ void idRestoreGame::ReadRenderView( renderView_t& view )
 	{
 		ReadFloat( view.shaderParms[ i ] );
 	}
+
+	// WP-J1: not saved; the effect that sets it brings its term back in its next frame
+	view.exposureStops = 0.0f;
 }
 
 /*

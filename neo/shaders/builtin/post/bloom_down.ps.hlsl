@@ -202,7 +202,7 @@ void main(
 #if BLOOM_FIRST_PASS
 	// The exposure factor of the knee, once per pixel: the same factor ConvertToLDR applies to a luminance.
 	// The tonemap shader's own rule for a non-positive adapted luminance, written so that a NaN fails the test
-	// too and takes the fallback, and a floor under it: r_hdrMinLuminance has no range, and an E of Inf times
+	// too and takes the fallback, and a floor under it: the fallback once came from a cvar with no range, and an E of Inf times
 	// a tap of luminance 0 would be a NaN. The factor is held to a finite bound too, since r_exposure has no
 	// enforced range and an infinite factor times a tap of 0 would be a NaN in the knee's weight and in the
 	// glow's share

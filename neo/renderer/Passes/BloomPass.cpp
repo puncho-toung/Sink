@@ -1298,7 +1298,7 @@ struct BloomGateConstants
 {
 	int		rect[4];		// xy the view rectangle's origin in the frame, zw its size
 	idVec4	params;			// x the cap's factor; WP-J27: y 1 = write the blocks' slot sums; z the hot level, w the threshold ( exposed, the bias divided out )
-	idVec4	expo;			// WP-J27: x the exposure scale, y r_hdrMinLuminance ( the first pass's E ); zw 0
+	idVec4	expo;			// WP-J27: x the exposure scale, y the fallback adapted luminance, TONEMAP_ADAPTED_LUMINANCE since WP-J1 ( the first pass's E ); zw 0
 	idVec4	slotGain;		// WP-J27: each style slot's strength
 	idVec4	slotBoost;		// WP-J27: each slot's hot boost in stops ( 0: none )
 };
@@ -2388,7 +2388,9 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	// w0: the level 0 weight that makes the whole tail weigh s: ( 1 - tail ) / ( 1 - tail^N ), and 1 / N where the
 	// tail is 1 ( the geometric sum's limit )
 	const float w0 = ( tail >= 0.9999f ) ? 1.0f / n : ( 1.0f - tail ) / ( 1.0f - powf( tail, n ) );
-	const float exposureScale = ::exp2f( r_exposure.GetFloat() );
+	// ---- TRACK J ( WP-J1 ): the view's one exposure, exp2( r_exposure + the main view's offset ), as its tonemap takes it ----
+	const float exposureScale = R_ViewExposureScale( viewDef );
+	// ---- END TRACK J ----
 
 	// the glow's brightness, and the threshold the first pass reads
 	const float glowGain = BloomCvarFloat( r_bloomGlow, 0.0f, 4.0f, 0.0f );
@@ -2680,7 +2682,9 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 		// above the threshold; the blocks' slot sums where the convolution splits the light
 		const float hotLevel = Max( hotLevelSet / biasGain, firstThreshold * 1.01f );
 		gateConstants.params.Set( BLOOM_GATE_CAP, ( fft && fftConstants.classes[0] > 1 ) ? 1.0f : 0.0f, hotLevel, firstThreshold );
-		gateConstants.expo.Set( exposureScale, r_hdrMinLuminance.GetFloat(), 0.0f, 0.0f );
+		// ---- TRACK J ( WP-J1 ): the fallback for an exposure buffer that holds nothing positive is the one value ----
+		gateConstants.expo.Set( exposureScale, TONEMAP_ADAPTED_LUMINANCE, 0.0f, 0.0f );
+		// ---- END TRACK J ----
 		// each slot's strength, and its boost under the convolution ( the view's, or the source's own )
 		gateConstants.slotGain.Set( 1.0f, 1.0f, 1.0f, 1.0f );
 		// every slot as the view's to start with: a pixel the gate reads with a slot not in this view takes the view's ( R2-F2 )
@@ -2711,7 +2715,9 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	BloomConstants constants;
 	constants.srcRect.Set( ( float )vx, ( float )vy, ( float )vw, ( float )vh );
 	constants.srcInvSize.Set( 1.0f / ( float )frameDesc.width, 1.0f / ( float )frameDesc.height, firstThresholdKnee, firstKnee );
-	constants.exposure.Set( exposureScale, r_hdrMinLuminance.GetFloat(), firstCeiling, firstThreshold );
+	// ---- TRACK J ( WP-J1 ): the fallback is the one value, as the tonemap's ----
+	constants.exposure.Set( exposureScale, TONEMAP_ADAPTED_LUMINANCE, firstCeiling, firstThreshold );
+	// ---- END TRACK J ----
 	constants.tailDepth.Zero();
 	constants.tailDist.Zero();
 	// WP-J27: the gated first pass applies the boost the gate wrote only where the gate wrote one
@@ -2768,7 +2774,9 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 		{
 			BloomConstants fogConstants = constants;
 			fogConstants.srcInvSize.z = firstThresholdKnee;
-			fogConstants.exposure.Set( exposureScale, r_hdrMinLuminance.GetFloat(), firstCeiling, firstThreshold );
+			// ---- TRACK J ( WP-J1 ): the fallback is the one value, as the tonemap's ----
+			fogConstants.exposure.Set( exposureScale, TONEMAP_ADAPTED_LUMINANCE, firstCeiling, firstThreshold );
+			// ---- END TRACK J ----
 			fogConstants.tailDepth.Set( ( float )vx, ( float )vy, 1.0f / ( float )frameDesc.width, 1.0f / ( float )frameDesc.height );
 			fogConstants.tailDist.Set( 1.0f, 0.0f, 0.0f, 0.0f );
 			DrawLevel( commandList, m_DownFogPipeline, m_FogSet, m_Frames[1], levelW[1], levelH[1], fogConstants );

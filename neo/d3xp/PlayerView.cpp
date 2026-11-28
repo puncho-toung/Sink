@@ -476,6 +476,11 @@ void idPlayerView::SingleView( const renderView_t* view, idMenuHandler_HUD* hudM
 	// keeps the previous-frame state for motion vectors and TAA history from this view alone
 	hackedView.rdflags |= RDF_MAINVIEW;
 
+	// WP-J1: the exposure offset of the effects that run this frame, in stops; the sum of their terms, written every
+	// frame, so an effect that stops adding its term is gone from the next. Nothing that reads the picture may add one.
+	// The only term today is the test cvar
+	hackedView.exposureStops = g_testViewExposure.GetFloat();
+
 	// process the frame
 	fxManager->Process( &hackedView );
 

@@ -39,8 +39,7 @@ TonemapPass::TonemapPass()
 	, colorLut( nullptr )
 	, colorLutSize( 0 )
 	, commonPasses( nullptr )
-	, pcEnabledHistogram( false )
-	, pcEnabledExposure( false )
+	, exposureWritten( false )
 	, pcEnabledTonemap( false )
 	// ---- TRACK G: no bloom pass until the backend gives one; the variant's handles wait for the first mix ----
 	, bloomPass( NULL )
@@ -53,30 +52,22 @@ TonemapPass::TonemapPass()
 
 void TonemapPass::Init( nvrhi::DeviceHandle _device, CommonRenderPasses* _commonPasses, const CreateParameters& _params, nvrhi::IFramebuffer* _sampleFramebuffer )
 {
-	assert( _params.histogramBins <= 256 );
-
 	device = _device;
 	commonPasses = _commonPasses;
 
-	auto histogramShaderInfo = ( _params.isTextureArray ) ? renderProgManager.GetProgramInfo( BUILTIN_HISTOGRAM_TEX_ARRAY_CS ) : renderProgManager.GetProgramInfo( BUILTIN_HISTOGRAM_CS );
-	auto exposureShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_EXPOSURE_CS );
 	auto tonemapShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TONEMAPPING );
 
-	histogramShader = histogramShaderInfo.cs;
-	exposureShader = exposureShaderInfo.cs;
 	tonemapShader = tonemapShaderInfo.ps;
 
 	// Determine if push constants can be used
 	size_t pcSize = sizeof( ToneMappingConstants );
-	pcEnabledHistogram = histogramShaderInfo.usesPushConstants;
-	pcEnabledExposure = exposureShaderInfo.usesPushConstants;
 	pcEnabledTonemap = tonemapShaderInfo.usesPushConstants;
 
 	// ---- TRACK G: kept for the bloom variant's volatile buffer, made at the first draw that has a mix ----
 	numConstantBufferVersions = _params.numConstantBufferVersions;
 	// ---- END TRACK G ----
 
-	if( !pcEnabledHistogram || !pcEnabledExposure || !pcEnabledTonemap )
+	if( !pcEnabledTonemap )
 	{
 		nvrhi::BufferDesc constantBufferDesc;
 		constantBufferDesc.byteSize = pcSize;
@@ -87,25 +78,19 @@ void TonemapPass::Init( nvrhi::DeviceHandle _device, CommonRenderPasses* _common
 		toneMappingCb = device->createBuffer( constantBufferDesc );
 	}
 
-	nvrhi::BufferDesc storageBufferDesc;
-	storageBufferDesc.byteSize = sizeof( uint ) * _params.histogramBins;
-	storageBufferDesc.format = nvrhi::Format::R32_UINT;
-	storageBufferDesc.canHaveUAVs = true;
-	storageBufferDesc.debugName = "HistogramBuffer";
-	storageBufferDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
-	storageBufferDesc.keepInitialState = true;
-	storageBufferDesc.canHaveTypedViews = true;
-	histogramBuffer = device->createBuffer( storageBufferDesc );
-
-	if( _params.exposureBufferOverride )
+	// WP-J1: the exposure buffer keeps its form ( a typed R32_UINT buffer the tonemap draw and the bloom's first
+	// passes bind at their exposure slot ), so no blob and no binding changes; it is written once, by ResetExposure's
+	// clear, and read from then on
 	{
-		exposureBuffer = _params.exposureBufferOverride;
-	}
-	else
-	{
+		nvrhi::BufferDesc storageBufferDesc;
 		storageBufferDesc.byteSize = sizeof( uint );
 		storageBufferDesc.format = nvrhi::Format::R32_UINT;
+		storageBufferDesc.canHaveUAVs = true;
 		storageBufferDesc.debugName = "ExposureBuffer";
+		// read as a shader resource in every frame, so it rests in that state; the one clear moves it and puts it back
+		storageBufferDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+		storageBufferDesc.keepInitialState = true;
+		storageBufferDesc.canHaveTypedViews = true;
 		exposureBuffer = device->createBuffer( storageBufferDesc );
 	}
 
@@ -127,89 +112,6 @@ void TonemapPass::Init( nvrhi::DeviceHandle _device, CommonRenderPasses* _common
 		{
 			colorLut = _params.colorLUT;
 		}
-	}
-
-	// histogram pipeline
-	{
-		nvrhi::BindingLayoutDesc histogramLayout;
-		histogramLayout.visibility = nvrhi::ShaderType::Compute;
-		if( pcEnabledHistogram )
-		{
-			histogramLayout.bindings =
-			{
-				nvrhi::BindingLayoutItem::PushConstants( 0, pcSize ),
-				nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
-				nvrhi::BindingLayoutItem::TypedBuffer_UAV( 0 )
-			};
-		}
-		else
-		{
-			histogramLayout.bindings =
-			{
-				nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
-				nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
-				nvrhi::BindingLayoutItem::TypedBuffer_UAV( 0 )
-			};
-		}
-
-		histogramBindingLayout = device->createBindingLayout( histogramLayout );
-
-		nvrhi::ComputePipelineDesc computePipelineDesc;
-		computePipelineDesc.CS = histogramShader;
-		computePipelineDesc.bindingLayouts = { histogramBindingLayout };
-		histogramPipeline = device->createComputePipeline( computePipelineDesc );
-	}
-
-	// exposure pipeline
-	{
-		nvrhi::BindingLayoutDesc layoutDesc;
-		layoutDesc.visibility = nvrhi::ShaderType::Compute;
-		if( pcEnabledExposure )
-		{
-			layoutDesc.bindings =
-			{
-				nvrhi::BindingLayoutItem::PushConstants( 0, pcSize ),
-				nvrhi::BindingLayoutItem::TypedBuffer_SRV( 0 ),
-				nvrhi::BindingLayoutItem::TypedBuffer_UAV( 0 )
-			};
-		}
-		else
-		{
-			// Use volatile constant buffer for exposure
-			layoutDesc.bindings =
-			{
-				nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
-				nvrhi::BindingLayoutItem::TypedBuffer_SRV( 0 ),
-				nvrhi::BindingLayoutItem::TypedBuffer_UAV( 0 )
-			};
-		}
-
-		nvrhi::BindingSetDesc bindingSetDesc;
-		if( pcEnabledExposure )
-		{
-			bindingSetDesc.bindings =
-			{
-				nvrhi::BindingSetItem::PushConstants( 0, pcSize ),
-				nvrhi::BindingSetItem::TypedBuffer_SRV( 0, histogramBuffer ),
-				nvrhi::BindingSetItem::TypedBuffer_UAV( 0, exposureBuffer )
-			};
-		}
-		else
-		{
-			bindingSetDesc.bindings =
-			{
-				nvrhi::BindingSetItem::ConstantBuffer( 0, toneMappingCb ),
-				nvrhi::BindingSetItem::TypedBuffer_SRV( 0, histogramBuffer ),
-				nvrhi::BindingSetItem::TypedBuffer_UAV( 0, exposureBuffer )
-			};
-		}
-		exposureBindingLayout = device->createBindingLayout( layoutDesc );
-		exposureBindingSet = device->createBindingSet( bindingSetDesc, exposureBindingLayout );
-
-		nvrhi::ComputePipelineDesc computePipelineDesc;
-		computePipelineDesc.CS = exposureShader;
-		computePipelineDesc.bindingLayouts = { exposureBindingLayout };
-		exposurePipeline = device->createComputePipeline( computePipelineDesc );
 	}
 
 	{
@@ -338,10 +240,11 @@ void TonemapPass::Render(
 		bool enableColorLUT = params.enableColorLUT && colorLutSize > 0;
 
 		ToneMappingConstants toneMappingConstants = {};
-		toneMappingConstants.exposureScale = ::exp2f( r_exposure.GetFloat() );
+		toneMappingConstants.exposureScale = R_ViewExposureScale( viewDef );	// WP-J1: exp2( r_exposure + the main view's offset )
 		toneMappingConstants.whitePointInvSquared = 1.f / powf( params.whitePoint, 2.f );
-		toneMappingConstants.minAdaptedLuminance = r_hdrMinLuminance.GetFloat();
-		toneMappingConstants.maxAdaptedLuminance = r_hdrMaxLuminance.GetFloat();
+		// WP-J1: the shader's fallback for an exposure buffer that holds nothing positive is the one value too
+		toneMappingConstants.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
+		toneMappingConstants.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 		toneMappingConstants.sourceSlice = 0;
 		toneMappingConstants.colorLUTTextureSize = enableColorLUT ? idVec2( colorLutSize * colorLutSize, colorLutSize ) : idVec2( 0.f, 0.f );
 		toneMappingConstants.colorLUTTextureSizeInv = enableColorLUT ? 1.f / toneMappingConstants.colorLUTTextureSize : idVec2( 0.f, 0.f );
@@ -552,10 +455,10 @@ void TonemapPass::RenderBloom(
 		bool enableColorLUT = params.enableColorLUT && colorLutSize > 0;
 
 		ToneMappingBloomConstants toneMappingBloomConstants = {};
-		toneMappingBloomConstants.base.exposureScale = ::exp2f( r_exposure.GetFloat() );
+		toneMappingBloomConstants.base.exposureScale = R_ViewExposureScale( viewDef );	// WP-J1, as the draw without bloom
 		toneMappingBloomConstants.base.whitePointInvSquared = 1.f / powf( params.whitePoint, 2.f );
-		toneMappingBloomConstants.base.minAdaptedLuminance = r_hdrMinLuminance.GetFloat();
-		toneMappingBloomConstants.base.maxAdaptedLuminance = r_hdrMaxLuminance.GetFloat();
+		toneMappingBloomConstants.base.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;	// WP-J1, as the draw without bloom
+		toneMappingBloomConstants.base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 		toneMappingBloomConstants.base.sourceSlice = 0;
 		toneMappingBloomConstants.base.colorLUTTextureSize = enableColorLUT ? idVec2( colorLutSize * colorLutSize, colorLutSize ) : idVec2( 0.f, 0.f );
 		toneMappingBloomConstants.base.colorLUTTextureSizeInv = enableColorLUT ? 1.f / toneMappingBloomConstants.base.colorLUTTextureSize : idVec2( 0.f, 0.f );
@@ -587,9 +490,16 @@ void TonemapPass::RenderBloom(
 void TonemapPass::SimpleRender( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _fbHandle )
 {
 	commandList->beginMarker( "ToneMapping" );
-	ResetHistogram( commandList );
-	AddFrameToHistogram( commandList, viewDef, sourceTexture );
-	ComputeExposure( commandList, params );
+	// WP-J1: the eye-adaptation routine is removed ( its clear, histogram and kernel ran in every tonemapped view and
+	// settled at TONEMAP_ADAPTED_LUMINANCE ); the buffer is written once, here, and read as it was from then on
+	if( !exposureWritten )
+	{
+		// a new D3D12 buffer is made in the COMMON state whatever its initialState says, and NVRHI would track it as a
+		// shader resource; this one write starts from what the buffer really holds, so its barrier is right on both APIs
+		commandList->beginTrackingBufferState( exposureBuffer, nvrhi::ResourceStates::Common );
+		ResetExposure( commandList, TONEMAP_ADAPTED_LUMINANCE );
+		exposureWritten = true;
+	}
 	// ---- TRACK G: the chain is built between the exposure and the draw, from the very texture the draw reads ----
 	const BloomMix* mix = ( bloomPass != NULL ) ? bloomPass->Render( commandList, viewDef, sourceTexture, exposureBuffer ) : NULL;
 	Render( commandList, params, viewDef, sourceTexture, _fbHandle, mix );
@@ -603,122 +513,26 @@ void TonemapPass::ResetExposure( nvrhi::ICommandList* commandList, float initial
 	commandList->clearBufferUInt( exposureBuffer, uintValue );
 }
 
-void TonemapPass::ResetHistogram( nvrhi::ICommandList* commandList )
+/*
+========================
+R_ViewExposureScale
+
+WP-J1: the one exposure, exp2( r_exposure + s ), that the tonemap draw ( both forms ) and the bloom's first passes of a
+view take. s is the scene's renderView_t::exposureStops in the main view, the offset an effect in the player view sets
+while it runs ( only g_testViewExposure today ), and 0 in every other view. A mirror or portal subview draws into the
+main view's frame and is tonemapped with it; a portal sky, a remote camera or a mirror texture is tonemapped into the
+LDR image and copied into a texture that the main view draws into its own frame. Either way it reaches the screen
+through the main view's tonemap and takes the offset once, with every other pixel. At s = 0 this is exp2f( r_exposure ), the
+scale every view had. s is held to -10 ... 4 stops; a NaN or an infinity counts as 0 ( IsNAN takes both )
+========================
+*/
+float R_ViewExposureScale( const viewDef_t* viewDef )
 {
-	commandList->clearBufferUInt( histogramBuffer, 0 );
-}
-
-void TonemapPass::AddFrameToHistogram( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture )
-{
-	size_t renderHash = std::hash<nvrhi::ITexture*>()( sourceTexture );
-	nvrhi::BindingSetHandle bindingSet;
-	for( int i = histogramBindingHash.First( renderHash ); i != -1; i = histogramBindingHash.Next( i ) )
+	float stops = 0.0f;
+	if( viewDef != NULL && viewDef->isMainView )
 	{
-		nvrhi::BindingSetHandle foundSet = histogramBindingSets[i];
-		if( sourceTexture == foundSet->getDesc()->bindings[1].resourceHandle )
-		{
-			bindingSet = foundSet;
-			break;
-		}
+		stops = viewDef->renderView.exposureStops;
+		stops = IsNAN( stops ) ? 0.0f : idMath::ClampFloat( -10.0f, 4.0f, stops );
 	}
-
-	if( !bindingSet )
-	{
-		nvrhi::BindingSetDesc bindingSetDesc;
-		if( pcEnabledHistogram )
-		{
-			bindingSetDesc.bindings =
-			{
-				nvrhi::BindingSetItem::PushConstants( 0, sizeof( ToneMappingConstants ) ),
-				nvrhi::BindingSetItem::Texture_SRV( 0, sourceTexture ),
-				nvrhi::BindingSetItem::TypedBuffer_UAV( 0, histogramBuffer )
-			};
-		}
-		else
-		{
-			bindingSetDesc.bindings =
-			{
-				nvrhi::BindingSetItem::ConstantBuffer( 0, toneMappingCb ),
-				nvrhi::BindingSetItem::Texture_SRV( 0, sourceTexture ),
-				nvrhi::BindingSetItem::TypedBuffer_UAV( 0, histogramBuffer )
-			};
-		}
-
-		bindingSet = device->createBindingSet( bindingSetDesc, histogramBindingLayout );
-		histogramBindingSets.Append( bindingSet );
-		histogramBindingHash.Add( renderHash, histogramBindingSets.Num() - 1 );
-	}
-
-	nvrhi::ViewportState viewportState;
-	nvrhi::Viewport viewport{ ( float )viewDef->viewport.x1,
-							  ( float )viewDef->viewport.x2,
-							  ( float )viewDef->viewport.y1,
-							  ( float )viewDef->viewport.y2,
-							  viewDef->viewport.zmin,
-							  viewDef->viewport.zmax };
-	viewportState.addViewportAndScissorRect( viewport );
-
-	for( uint viewportIndex = 0; viewportIndex < viewportState.scissorRects.size(); viewportIndex++ )
-	{
-		ToneMappingConstants toneMappingConstants = {};
-		toneMappingConstants.logLuminanceScale = 1.0f / ( r_hdrMinLuminance.GetFloat() - r_hdrMaxLuminance.GetFloat() );
-		toneMappingConstants.logLuminanceBias = -r_hdrMinLuminance.GetFloat() * toneMappingConstants.logLuminanceScale;
-
-		nvrhi::Rect& scissor = viewportState.scissorRects[viewportIndex];
-		toneMappingConstants.viewOrigin = idVec2i( scissor.minX, scissor.minY );
-		toneMappingConstants.viewSize = idVec2i( scissor.maxX - scissor.minX, scissor.maxY - scissor.minY );
-		toneMappingConstants.sourceSlice = 0;
-
-		if( !pcEnabledHistogram )
-		{
-			commandList->writeBuffer( toneMappingCb, &toneMappingConstants, sizeof( toneMappingConstants ) );
-		}
-
-		nvrhi::ComputeState state;
-		state.pipeline = histogramPipeline;
-		state.bindings = { bindingSet };
-		commandList->setComputeState( state );
-
-		if( pcEnabledHistogram )
-		{
-			commandList->setPushConstants( &toneMappingConstants, sizeof( toneMappingConstants ) );
-		}
-
-		idVec2i numGroups = ( toneMappingConstants.viewSize + idVec2i( 15, 15 ) ) / idVec2i( 16, 16 );
-		commandList->dispatch( numGroups.x, numGroups.y, 1 );
-	}
-}
-
-static const float maxLuminance = 4.0f;
-static const float minLuminance = -10.0f;
-
-void TonemapPass::ComputeExposure( nvrhi::ICommandList* commandList, const ToneMappingParameters& params )
-{
-	ToneMappingConstants toneMappingConstants = {};
-	toneMappingConstants.logLuminanceScale = maxLuminance - minLuminance;
-	toneMappingConstants.logLuminanceBias = minLuminance;
-	toneMappingConstants.histogramLowPercentile = Min( 0.99f, Max( 0.f, params.histogramLowPercentile ) );
-	toneMappingConstants.histogramHighPercentile = Min( 1.f, Max( toneMappingConstants.histogramLowPercentile, params.histogramHighPercentile ) );
-	toneMappingConstants.eyeAdaptationSpeedUp = r_hdrAdaptionRate.GetFloat();
-	toneMappingConstants.eyeAdaptationSpeedDown = r_hdrAdaptionRate.GetFloat() / 2.f;
-	toneMappingConstants.minAdaptedLuminance = r_hdrMinLuminance.GetFloat();
-	toneMappingConstants.maxAdaptedLuminance = r_hdrMaxLuminance.GetFloat();
-	toneMappingConstants.frameTime = Sys_Milliseconds() / 1000.0f;
-
-	if( !pcEnabledExposure )
-	{
-		commandList->writeBuffer( toneMappingCb, &toneMappingConstants, sizeof( toneMappingConstants ) );
-	}
-
-	nvrhi::ComputeState state;
-	state.pipeline = exposurePipeline;
-	state.bindings = { exposureBindingSet };
-	commandList->setComputeState( state );
-
-	if( pcEnabledExposure )
-	{
-		commandList->setPushConstants( &toneMappingConstants, sizeof( toneMappingConstants ) );
-	}
-
-	commandList->dispatch( 1 );
+	return ::exp2f( r_exposure.GetFloat() + stops );
 }

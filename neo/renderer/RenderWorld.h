@@ -408,6 +408,11 @@ typedef struct renderView_s
 	float					stereoScreenSeparation;		// projection matrix horizontal offset, positive or negative based on camera eye
 
 	int						rdflags;			// RB: RDF_NOSHADOWS, etc
+
+	// WP-J1: an offset in stops added to r_exposure for this scene, which effects of the player view may set while they
+	// run ( g_testViewExposure only, today ); 0, as every zeroed view has it, is the picture as before. The renderer reads
+	// it in the main view alone ( R_ViewExposureScale ). Not saved: a running effect brings its term back in its next frame
+	float					exposureStops;
 } renderView_t;
 
 

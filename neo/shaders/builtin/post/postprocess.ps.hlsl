@@ -52,7 +52,7 @@ struct PS_OUT
 };
 // *INDENT-ON*
 
-#define USE_CHROMATIC_ABERRATION			1
+#define USE_CHROMATIC_ABERRATION			0	// WP-J1: off, at the owner's word ( "just turn it off completely" ); the code below stays, as the other dead effects here do
 #define Chromatic_Amount					0.075
 
 #define USE_TECHNICOLOR						0		// [0 or 1]
