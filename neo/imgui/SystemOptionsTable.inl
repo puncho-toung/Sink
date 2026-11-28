@@ -35,26 +35,33 @@ static const optionChoice_t choicesOverlay[] =
 	{ 3, "Detailed Timings" },
 };
 
+// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ). The Method row offers what works now: TAA. Off is the
+// value 0, set from the console: shown, not offered. 1 ( SSAA ) and 3 ( Yes, SSAA + TAA ) are not built yet and run as 0 and
+// 2; they are shown for a config that holds them ( one saved with SMAA holds 1 ). When supersampling is built, the owner's
+// list goes in choicesAntiAliasing in his order, { ANTI_ALIASING_SSAA_TAA, "Yes" }, { ANTI_ALIASING_SSAA, "SSAA" },
+// { ANTI_ALIASING_TAA, "TAA" } ( the panel's Left / Right step from a value the list does not hold assumes ascending values ),
+// and 1 and 3 leave shownAntiAliasing ----
 #if ID_MSAA
 static const optionChoice_t choicesAntiAliasing[] =
 {
-	{ ANTI_ALIASING_NONE, "Off" },
-	{ ANTI_ALIASING_SMAA_1X, "SMAA 1x" },
 	{ ANTI_ALIASING_TAA, "TAA" },
-	{ ANTI_ALIASING_TAA_SMAA_1X, "TAA + SMAA 1x" },
 	{ ANTI_ALIASING_MSAA_2X, "MSAA 2x" },
 	{ ANTI_ALIASING_MSAA_4X, "MSAA 4x" },
 };
-static const int TAA_MODES = V( ANTI_ALIASING_TAA ) | V( ANTI_ALIASING_TAA_SMAA_1X );
 #else
 static const optionChoice_t choicesAntiAliasing[] =
 {
-	{ ANTI_ALIASING_NONE, "Off" },
-	{ ANTI_ALIASING_SMAA_1X, "SMAA 1x" },
 	{ ANTI_ALIASING_TAA, "TAA" },
 };
-static const int TAA_MODES = V( ANTI_ALIASING_TAA );
 #endif
+static const optionChoice_t shownAntiAliasing[] =
+{
+	{ ANTI_ALIASING_NONE, "Off ( console )" },
+	{ ANTI_ALIASING_SSAA, "Off ( SSAA not built )" },
+	{ ANTI_ALIASING_SSAA_TAA, "TAA ( SSAA not built )" },
+};
+static const int TAA_MODES = V( ANTI_ALIASING_TAA ) | V( ANTI_ALIASING_SSAA_TAA );
+// ---- END TRACK J ----
 
 static const optionChoice_t choicesHistoryTaps[] =
 {
@@ -225,8 +232,10 @@ static void BuildTable()
 	.Desc( "An even fill light, so that unlit corners are not pure black; the reflections' ambient rides on it. 0 is classic Doom 3 darkness." );
 
 	AddSection( "Anti-Aliasing", 0 );
-	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Summary( "" )
-	.Desc( "Smooths jagged edges. SMAA finds edges in one frame; TAA averages jittered frames over time for steadier edges." );
+	// ---- TRACK J ( WP-J32 ): SMAA removed; the values the list does not offer are shown by name ----
+	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Shown( shownAntiAliasing ).Summary( "" )
+	.Desc( "Smooths jagged edges. TAA averages jittered frames over time for steadier edges. Off is set from the console ( r_antiAliasing 0 )." );
+	// ---- END TRACK J ----
 	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How much of the past frames a pixel keeps: stronger is smoother and steadier, weaker is sharper in motion and shimmers more. It is 1 less the new frame's weight." );
 	Slider( "TAA Sharpening", "r_taaSharpen", 0.0f, 0.5f, 0.01f, "%.2f" ).Summary( "Sharpen" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )

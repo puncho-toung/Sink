@@ -293,7 +293,9 @@ const idList<bindingLayoutType_t, TAG_RENDER> rpMinimalSet1LayoutTypes = { BINDI
 
 const idList<renderParm_t, TAG_RENDER> rpMinimalSet2 = { RENDERPARM_SCREENCORRECTIONFACTOR, RENDERPARM_WINDOWCOORD, RENDERPARM_DIFFUSEMODIFIER, RENDERPARM_JITTERTEXSCALE, RENDERPARM_JITTERTEXOFFSET };
 
-const idList<bindingLayoutType_t, TAG_RENDER> rpMinimalSet2LayoutTypes = { BINDING_LAYOUT_POST_PROCESS_FINAL, BINDING_LAYOUT_POST_PROCESS_CRT, BINDING_LAYOUT_SMAA_EDGE_DETECTION, BINDING_LAYOUT_SMAA_WEIGHT_CALC };
+// ---- TRACK J ( WP-J32 ): SMAA's two binding layouts removed from this list ( SMAA removed, plan row 367 ) ----
+const idList<bindingLayoutType_t, TAG_RENDER> rpMinimalSet2LayoutTypes = { BINDING_LAYOUT_POST_PROCESS_FINAL, BINDING_LAYOUT_POST_PROCESS_CRT };
+// ---- END TRACK J ----
 
 // SRS - Try to limit rpNominalSets to 15 idVec4 entries (15*16 = 240 bytes) to fit within D3D12 root constant limit, otherwise 16 entries is the max for non-Apple Vulkan
 const idList<renderParm_t, TAG_RENDER> rpNominalSet3 = { RENDERPARM_LOCALVIEWORIGIN, RENDERPARM_BUMPMATRIX_S, RENDERPARM_BUMPMATRIX_T, RENDERPARM_SPECULARMATRIX_S, RENDERPARM_SPECULARMATRIX_T, RENDERPARM_VERTEXCOLOR_MODULATE, RENDERPARM_VERTEXCOLOR_ADD, RENDERPARM_MVPMATRIX_X, RENDERPARM_MVPMATRIX_Y, RENDERPARM_MVPMATRIX_Z, RENDERPARM_MVPMATRIX_W, RENDERPARM_MODELMATRIX_X, RENDERPARM_MODELMATRIX_Y, RENDERPARM_MODELMATRIX_Z, RENDERPARM_PROJMATRIX_W, RENDERPARM_PSX_DISTORTIONS };
@@ -536,9 +538,8 @@ enum
 	BUILTIN_TONEMAP,
 	BUILTIN_HDR_DEBUG,
 
-	BUILTIN_SMAA_EDGE_DETECTION,
-	BUILTIN_SMAA_BLENDING_WEIGHT_CALCULATION,
-	BUILTIN_SMAA_NEIGHBORHOOD_BLENDING,
+	// ---- TRACK J ( WP-J32 ): SMAA's three programs removed ( plan row 367 ) ----
+	// ---- END TRACK J ----
 
 	BUILTIN_TAA_MOTION_VECTORS,
 	BUILTIN_TAA_RESOLVE,
@@ -1129,20 +1130,8 @@ public:
 		BindShader_Builtin( BUILTIN_HDR_DEBUG );
 	}
 
-	void	BindShader_SMAA_EdgeDetection()
-	{
-		BindShader_Builtin( BUILTIN_SMAA_EDGE_DETECTION );
-	}
-
-	void	BindShader_SMAA_BlendingWeightCalculation()
-	{
-		BindShader_Builtin( BUILTIN_SMAA_BLENDING_WEIGHT_CALCULATION );
-	}
-
-	void	BindShader_SMAA_NeighborhoodBlending()
-	{
-		BindShader_Builtin( BUILTIN_SMAA_NEIGHBORHOOD_BLENDING );
-	}
+	// ---- TRACK J ( WP-J32 ): the binds of SMAA's three programs removed ( plan row 367 ) ----
+	// ---- END TRACK J ----
 
 	void	BindShader_AmbientOcclusion()
 	{

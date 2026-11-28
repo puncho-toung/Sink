@@ -34,8 +34,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "imgui.h"
 
 #include "RenderCommon.h"
-#include "SMAA/AreaTex.h"
-#include "SMAA/SearchTex.h"
+// ---- TRACK J ( WP-J32 ): SMAA's two lookup tables ( SMAA/AreaTex.h, SMAA/SearchTex.h ) removed with SMAA ( plan row 367 ) ----
+// ---- END TRACK J ----
 #include "Image_brdfLut.h"
 //#include "Image_blueNoiseVC_1M.h" // 256^2 R8 data
 #include "Image_blueNoiseVC_2.h" // 512^2 RGB8 data
@@ -974,55 +974,9 @@ static void R_CreateGrainImage1( idImage* image, nvrhi::ICommandList* commandLis
 	image->GenerateImage( ( byte* )data, GRAIN_SIZE, GRAIN_SIZE, TF_NEAREST, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
 }
 
-static void R_CreateSMAAAreaImage( idImage* image, nvrhi::ICommandList* commandList )
-{
-	static byte	data[AREATEX_HEIGHT][AREATEX_WIDTH][4];
-
-	for( int x = 0; x < AREATEX_WIDTH; x++ )
-	{
-		for( int y = 0; y < AREATEX_HEIGHT; y++ )
-		{
-#if 0
-			data[AREATEX_HEIGHT - y][x][0] = areaTexBytes[ y * AREATEX_PITCH + x * 2 + 0 ];
-			data[AREATEX_HEIGHT - y][x][1] = areaTexBytes[ y * AREATEX_PITCH + x * 2 + 1 ];
-			data[AREATEX_HEIGHT - y][x][2] = 0;
-			data[AREATEX_HEIGHT - y][x][3] = 1;
-#else
-			data[y][x][0] = areaTexBytes[ y * AREATEX_PITCH + x * 2 + 0 ];
-			data[y][x][1] = areaTexBytes[ y * AREATEX_PITCH + x * 2 + 1 ];
-			data[y][x][2] = 0;
-			data[y][x][3] = 1;
-#endif
-		}
-	}
-
-	image->GenerateImage( ( byte* )data, AREATEX_WIDTH, AREATEX_HEIGHT, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, commandList );
-}
-
-static void R_CreateSMAASearchImage( idImage* image, nvrhi::ICommandList* commandList )
-{
-	static byte	data[SEARCHTEX_HEIGHT][SEARCHTEX_WIDTH][4];
-
-	for( int x = 0; x < SEARCHTEX_WIDTH; x++ )
-	{
-		for( int y = 0; y < SEARCHTEX_HEIGHT; y++ )
-		{
-#if 0
-			data[SEARCHTEX_HEIGHT - y][x][0] = searchTexBytes[ y * SEARCHTEX_PITCH + x ];
-			data[SEARCHTEX_HEIGHT - y][x][1] = 0;
-			data[SEARCHTEX_HEIGHT - y][x][2] = 0;
-			data[SEARCHTEX_HEIGHT - y][x][3] = 1;
-#else
-			data[y][x][0] = searchTexBytes[ y * SEARCHTEX_PITCH + x ];
-			data[y][x][1] = 0;
-			data[y][x][2] = 0;
-			data[y][x][3] = 1;
-#endif
-		}
-	}
-
-	image->GenerateImage( ( byte* )data, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_MONO, commandList );
-}
+// ---- TRACK J ( WP-J32 ): R_CreateSMAAAreaImage and R_CreateSMAASearchImage, which made _smaaArea and _smaaSearch from the
+// lookup tables, removed with SMAA ( plan row 367 ) ----
+// ---- END TRACK J ----
 
 static void R_CreateImGuiFontImage( idImage* image, nvrhi::ICommandList* commandList )
 {
@@ -1145,12 +1099,11 @@ void idImageManager::CreateIntrinsicImages()
 
 	grainImage1 = globalImages->ImageFromFunction( "_grain1", R_CreateGrainImage1 );
 
-	smaaInputImage = ImageFromFunction( "_smaaInput", R_SMAAImage_ResNative );
-	smaaAreaImage = globalImages->ImageFromFunction( "_smaaArea", R_CreateSMAAAreaImage );
-	smaaSearchImage = globalImages->ImageFromFunction( "_smaaSearch", R_CreateSMAASearchImage );
-
-	smaaEdgesImage = globalImages->ImageFromFunction( "_smaaEdges", R_SMAAImage_ResNative );
+	// ---- TRACK J ( WP-J32 ): SMAA's _smaaInput, _smaaArea, _smaaSearch and _smaaEdges removed ( plan row 367 ). _smaaBlend
+	// and R_SMAAImage_ResNative, which makes it, stay as they are, the owner's "Only the image": the filmic and CRT passes
+	// copy the LDR picture into it and read it back ----
 	smaaBlendImage = globalImages->ImageFromFunction( "_smaaBlend", R_SMAAImage_ResNative );
+	// ---- END TRACK J ----
 
 	gbufferNormalsRoughnessImage = ImageFromFunction( "_currentNormals", R_GeometryBufferImage_ResNative );
 

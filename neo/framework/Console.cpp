@@ -455,14 +455,18 @@ float idConsoleLocal::DrawFPS( float y )
 
 		extern idCVar r_antiAliasing;
 
+		// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); r_antiAliasing is 0 none, 1 SSAA, 2 TAA,
+		// 3 Yes ( SSAA + TAA ). What runs is shown: supersampling is not built yet, so 1 reads None and 3 TAA. When it is
+		// built, aaValues[1] and [3] read "SSAA" and taaValues[3] "Yes ( SSAA + TAA )" ----
 #if ID_MSAA
-		static const int aaNumValues = 5;
+		static const int aaNumValues = 6;
 
 		static const char* aaValues[aaNumValues] =
 		{
 			"None",
 			"None",
-			"SMAA 1X",
+			"None",
+			"None",
 			"MSAA 2X",
 			"MSAA 4X",
 		};
@@ -470,32 +474,36 @@ float idConsoleLocal::DrawFPS( float y )
 		static const char* taaValues[aaNumValues] =
 		{
 			"None",
+			"None",
 			"TAA",
-			"TAA + SMAA 1X",
+			"TAA",
 			"MSAA 2X",
 			"MSAA 4X",
 		};
 
 		compile_time_assert( aaNumValues == ( ANTI_ALIASING_MSAA_4X + 1 ) );
 #else
-		static const int aaNumValues = 3;
+		static const int aaNumValues = 4;
 
 		static const char* aaValues[aaNumValues] =
 		{
 			"None",
-			"SMAA",
+			"None",
+			"None",
 			"None",
 		};
 
 		static const char* taaValues[aaNumValues] =
 		{
 			"None",
-			"SMAA",
+			"None",
+			"TAA",
 			"TAA",
 		};
 
-		compile_time_assert( aaNumValues == ( ANTI_ALIASING_TAA + 1 ) );
+		compile_time_assert( aaNumValues == ( ANTI_ALIASING_SSAA_TAA + 1 ) );
 #endif
+		// ---- END TRACK J ----
 
 		const char* aaMode = NULL;
 		if( R_UseTemporalAA() )

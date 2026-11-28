@@ -627,11 +627,10 @@ public:
 	idImage*			envprobeDepthImage;
 	idImage*			heatmap5Image;
 	idImage*			heatmap7Image;
-	idImage*			smaaInputImage;
-	idImage*			smaaAreaImage;
-	idImage*			smaaSearchImage;
-	idImage*			smaaEdgesImage;
+	// ---- TRACK J ( WP-J32 ): SMAA's _smaaInput, _smaaArea, _smaaSearch and _smaaEdges removed ( plan row 367 ); _smaaBlend
+	// stays, name and all, the owner's "Only the image": the filmic and CRT passes copy the LDR picture into it ----
 	idImage*			smaaBlendImage;
+	// ---- END TRACK J ----
 	idImage*			gbufferNormalsRoughnessImage;	// cheap G-Buffer replacement, holds normals and surface roughness
 	idImage*			ambientOcclusionImage[2];		// contain AO and bilateral filtering keys
 	idImage*			hierarchicalZbufferImage;		// zbuffer with mip maps to accelerate screen space ray tracing

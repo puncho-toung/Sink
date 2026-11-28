@@ -92,18 +92,22 @@ enum graphicsGpuType_t
 
 #define ID_MSAA 0
 
+// ---- TRACK J ( WP-J32 ): SMAA removed at the owner's word ( plan row 367 ); the values are the owner's list's. 1 was SMAA 1x
+// and is SSAA; TAA keeps 2; 3 is "Yes", SSAA and TAA together. Supersampling is not built yet: 1 runs as 0 ( no
+// antialiasing ) and 3 as 2 ( TAA, R_UseTemporalAA ) ----
 enum antiAliasingMode_t
 {
 	ANTI_ALIASING_NONE,
-	ANTI_ALIASING_SMAA_1X,
+	ANTI_ALIASING_SSAA,			// supersampling alone ( not built yet )
 	ANTI_ALIASING_TAA,
+	ANTI_ALIASING_SSAA_TAA,		// "Yes": supersampling and TAA ( not built yet: TAA alone )
 
 #if ID_MSAA
-	ANTI_ALIASING_TAA_SMAA_1X,
 	ANTI_ALIASING_MSAA_2X,
 	ANTI_ALIASING_MSAA_4X,
 #endif
 };
+// ---- END TRACK J ----
 
 // Map diagnostics are sampled after the frontend job list has completed.
 struct renderMapStats_t

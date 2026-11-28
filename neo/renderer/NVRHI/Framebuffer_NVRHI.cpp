@@ -201,13 +201,9 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 			.addColorAttachment( globalImages->gbufferNormalsRoughnessImage->texture )
 			.setDepthAttachment( globalImages->currentDepthImage->texture ) );
 
-	globalFramebuffers.smaaInputFBO = new Framebuffer( "_smaaInput",
-			nvrhi::FramebufferDesc()
-			.addColorAttachment( globalImages->smaaInputImage->texture ) );
-
-	globalFramebuffers.smaaEdgesFBO = new Framebuffer( "_smaaEdges",
-			nvrhi::FramebufferDesc()
-			.addColorAttachment( globalImages->smaaEdgesImage->texture ) );
+	// ---- TRACK J ( WP-J32 ): SMAA's _smaaInput and _smaaEdges framebuffers removed ( plan row 367 ); _smaaBlend's stays, the
+	// owner's "Only the image": the filmic and CRT passes use it ----
+	// ---- END TRACK J ----
 
 	globalFramebuffers.smaaBlendFBO = new Framebuffer( "_smaaBlend",
 			nvrhi::FramebufferDesc()
@@ -244,9 +240,9 @@ void Framebuffer::ReloadImages()
 	globalImages->taaResolvedImage->Reload( false, backEnd.commandList );
 	globalImages->glowMaskImage->Reload( false, backEnd.commandList );		// WP-J21
 
-	globalImages->smaaInputImage->Reload( false, backEnd.commandList );
-	globalImages->smaaEdgesImage->Reload( false, backEnd.commandList );
+	// ---- TRACK J ( WP-J32 ): _smaaInput's and _smaaEdges' reloads removed with SMAA; _smaaBlend's stays ----
 	globalImages->smaaBlendImage->Reload( false, backEnd.commandList );
+	// ---- END TRACK J ----
 
 	globalImages->shadowAtlasImage->Reload( false, backEnd.commandList );
 	for( int i = 0; i < MAX_SHADOWMAP_RESOLUTIONS; i++ )

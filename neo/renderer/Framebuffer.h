@@ -161,9 +161,10 @@ struct globalFramebuffers_t
 	Framebuffer*				ambientOcclusionFBO[MAX_SSAO_BUFFERS];
 	Framebuffer*				csDepthFBO[MAX_HIERARCHICAL_ZBUFFERS];
 	Framebuffer*				geometryBufferFBO;
-	Framebuffer*				smaaInputFBO;
-	Framebuffer*				smaaEdgesFBO;
+	// ---- TRACK J ( WP-J32 ): SMAA's input and edges framebuffers removed ( plan row 367 ); smaaBlendFBO stays, the
+	// owner's "Only the image": the filmic and CRT passes copy the LDR picture into it ----
 	Framebuffer*				smaaBlendFBO;
+	// ---- END TRACK J ----
 	Framebuffer*				guiRenderTargetFBO;
 	Framebuffer*				accumFBO;
 };

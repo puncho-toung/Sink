@@ -82,11 +82,14 @@ idCVar r_debugContext( "r_debugContext", "0", CVAR_RENDERER, "Enable various lev
 idCVar r_useValidationLayers( "r_useValidationLayers", "1", CVAR_INTEGER | CVAR_INIT | CVAR_NEW, "1 is just the NVRHI and 2 will turn on additional DX12, VK validation layers" );
 
 // RB: disabled 16x MSAA
+// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); the owner's list: 1 SSAA, 2 TAA ( the default, as
+// before ), 3 Yes ( SSAA + TAA ). Supersampling is not built yet, so 1 runs as 0 and 3 as 2 ----
 #if ID_MSAA
-	idCVar r_antiAliasing( "r_antiAliasing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = TAA 1x\n 2 = TAA + SMAA 1x\n 3 = MSAA 2x\n 4 = MSAA 4x\n", 0, ANTI_ALIASING_MSAA_4X );
+	idCVar r_antiAliasing( "r_antiAliasing", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA\n 2 = TAA\n 3 = Yes ( SSAA + TAA )\n 4 = MSAA 2x\n 5 = MSAA 4x\n SSAA is not built yet: 1 runs as 0 and 3 as 2", 0, ANTI_ALIASING_MSAA_4X );
 #else
-	idCVar r_antiAliasing( "r_antiAliasing", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SMAA 1x\n 2 = TAA", 0, ANTI_ALIASING_TAA );
+	idCVar r_antiAliasing( "r_antiAliasing", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA\n 2 = TAA\n 3 = Yes ( SSAA + TAA )\n SSAA is not built yet: 1 runs as 0 and 3 as 2", 0, ANTI_ALIASING_SSAA_TAA );
 #endif
+// ---- END TRACK J ----
 // RB end
 idCVar r_vidMode( "r_vidMode", "0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER, "fullscreen video mode number" );
 idCVar r_displayRefresh( "r_displayRefresh", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NOCHEAT, "optional display refresh rate option for vid mode", 0.0f, 240.0f );
@@ -393,12 +396,12 @@ bool R_UseTemporalAA()
 	switch( r_antiAliasing.GetInteger() )
 	{
 		case ANTI_ALIASING_TAA:
+		// ---- TRACK J ( WP-J32 ): Yes ( SSAA + TAA ) runs TAA as 2 does. The supersampling that 1 and 3 add is the package's
+		// later steps and is not built ( its place in the frame: after TemporalAAPass, RenderBackend.cpp ); until then
+		// 1 ( SSAA ) runs as 0 ----
+		case ANTI_ALIASING_SSAA_TAA:
+		// ---- END TRACK J ----
 			return true;
-
-#if ID_MSAA
-		case ANTI_ALIASING_TAA_SMAA_1X:
-			return true;
-#endif
 
 		default:
 			return false;

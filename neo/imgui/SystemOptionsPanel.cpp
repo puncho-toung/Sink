@@ -109,6 +109,10 @@ struct optionRow_t
 	int						flags;
 	const optionChoice_t*	choices;
 	int						numChoices;
+	// ---- TRACK J ( WP-J32 ): labels for values a choice row shows but does not offer ( r_antiAliasing 0, set from the console ) ----
+	const optionChoice_t*	shownChoices;
+	int						numShownChoices;
+	// ---- END TRACK J ----
 	const char*				parentCvar[MAX_PARENTS];	// the row is greyed out unless each parent's integer value is in its mask
 	int						parentMask[MAX_PARENTS];	// V( value ) bits
 	const char*				parentHint[MAX_PARENTS];	// why it is greyed out
@@ -126,6 +130,15 @@ struct optionRow_t
 		flags |= f;
 		return *this;
 	}
+	// ---- TRACK J ( WP-J32 ) ----
+	template< int N >
+	optionRow_t&	Shown( const optionChoice_t ( &labels )[N] )
+	{
+		shownChoices = labels;
+		numShownChoices = N;
+		return *this;
+	}
+	// ---- END TRACK J ----
 	optionRow_t&	Summary( const char* shortLabel )
 	{
 		flags |= OPTF_SUMMARY;
@@ -1355,6 +1368,15 @@ static const char* ChoiceLabel( const optionRow_t& row, const int value )
 			return row.choices[i].label;
 		}
 	}
+	// ---- TRACK J ( WP-J32 ): a value the row shows but does not offer ----
+	for( int i = 0; i < row.numShownChoices; i++ )
+	{
+		if( row.shownChoices[i].value == value )
+		{
+			return row.shownChoices[i].label;
+		}
+	}
+	// ---- END TRACK J ----
 	return PanelText( "Custom ( %d )", value );
 }
 

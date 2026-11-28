@@ -1169,9 +1169,8 @@ enum bindingLayoutType_t
 
 	BINDING_LAYOUT_BINK_VIDEO,
 
-	// SMAA
-	BINDING_LAYOUT_SMAA_EDGE_DETECTION,
-	BINDING_LAYOUT_SMAA_WEIGHT_CALC,
+	// ---- TRACK J ( WP-J32 ): SMAA's two binding layouts removed ( plan row 367 ) ----
+	// ---- END TRACK J ----
 
 	// NVRHI render passes specific
 	BINDING_LAYOUT_MIPMAPGEN,
@@ -1434,7 +1433,9 @@ extern idCVar r_useValidationLayers;
 extern idCVar r_vidMode;					// video mode number
 extern idCVar r_displayRefresh;				// optional display refresh rate option for vid mode
 extern idCVar r_fullscreen;					// 0 = windowed, 1 = full screen
-extern idCVar r_antiAliasing;				// anti aliasing mode, SMAA, TXAA, MSAA etc.
+// ---- TRACK J ( WP-J32 ): SMAA removed ----
+extern idCVar r_antiAliasing;				// anti aliasing mode: none, SSAA, TAA, Yes ( SSAA + TAA ); antiAliasingMode_t
+// ---- END TRACK J ----
 
 extern idCVar r_znear;						// near Z clip plane
 extern idCVar r_cameraRelative;				// 1 = per-view matrices relative to the eye ( viewDef_t::renderOrigin )
