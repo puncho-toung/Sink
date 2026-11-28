@@ -42,6 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 // 18,160 times in a pass in which the old build evicted 113 times; with 2731 it evicted 95 times
 static idCVar aas_routingCacheKB( "aas_routingCacheKB", "2731", CVAR_GAME | CVAR_INTEGER, "routing cache budget in KB per AAS size class", 1, 1048576 );
 static idCVar aas_saturateTravelTime( "aas_saturateTravelTime", "1", CVAR_GAME | CVAR_BOOL, "saturate routing travel times instead of wrapping" );
+extern idCVar aas_runtimeFixes;	//puncho - 2C-1 F4: aas/AASFile_sample.cpp
 
 unsigned short idAASLocal::ClampTravelTime( int value, bool saturate ) const
 {
@@ -1354,7 +1355,19 @@ bool idAASLocal::RouteToGoalArea( int areaNum, const idVec3 origin, int goalArea
 		}
 		// get the portal routing cache
 		portalCache = GetPortalRoutingCache( goalClusterNum, goalAreaNum, travelFlags );
+		//puncho start - 2C-1 F4: W1, the portal cache never reached this portal (a time of 0): the goal cannot be
+		// reached from here, and the slot's selector 0 would name the area's first reachability as the way
+		if( aas_runtimeFixes.GetBool() && !portalCache->travelTimes[-clusterNum] )
+		{
+			return false;
+		}
 		*reach = GetAreaReachability( areaNum, portalCache->reachabilities[-clusterNum] );
+		// W2: a portal area without that reachability (none at all) has no way to give
+		if( *reach == NULL )
+		{
+			return false;
+		}
+		//puncho end - 2C-1 F4
 		travelTime = portalCache->travelTimes[-clusterNum] + AreaTravelTime( areaNum, origin, ( *reach )->start );
 		return true;
 	}
@@ -1441,6 +1454,13 @@ bool idAASLocal::RouteToGoalArea( int areaNum, const idVec3 origin, int goalArea
 		{
 			// if the next reachability from the portal leads back into the cluster
 			nextr = GetAreaReachability( portal->areaNum, portalCache->reachabilities[portalNum] );
+			//puncho start - 2C-1 F4: W4, the goal portal itself carries selector 0; without a reachability it leads
+			// nowhere, and the direct route above stands
+			if( nextr == NULL )
+			{
+				continue;
+			}
+			//puncho end - 2C-1 F4
 			if( file->GetArea( nextr->toAreaNum ).cluster < 0 || file->GetArea( nextr->toAreaNum ).cluster == clusterNum )
 			{
 				continue;

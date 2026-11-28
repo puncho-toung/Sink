@@ -93,7 +93,7 @@ private:
 	void						MaxTreeDepth_r( int nodeNum, int& depth, int& maxDepth ) const;
 	int							MaxTreeDepth() const;
 	int							AreaContentsTravelFlags( int areaNum ) const;
-	idVec3						AreaReachableGoal( int areaNum ) const;
+	idVec3						AreaReachableGoal( int areaNum, int* airTier = NULL ) const;	//puncho - 2C-1 F5: airTier
 	int							NumReachabilities() const;
 };
 

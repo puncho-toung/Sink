@@ -1319,12 +1319,28 @@ idAASFileLocal::FinishAreas
 void idAASFileLocal::FinishAreas()
 {
 	int i;
+	int airCount[3] = { 0, 0, 0 };	//puncho - 2C-1 F5: the areas without floor faces: kept, mean, nearest
 
 	for( i = 0; i < areas.Num(); i++ )
 	{
-		areas[i].center = AreaReachableGoal( i );
+		//puncho start - 2C-1 F5
+		int airTier = -1;
+		areas[i].center = AreaReachableGoal( i, &airTier );
+		if( airTier >= 0 )
+		{
+			airCount[airTier]++;
+		}
+		//puncho end - 2C-1 F5
 		areas[i].bounds = AreaBounds( i );
 	}
+	//puncho start - 2C-1 F5: only with aas_runtimeFixes 1 and an area without floor faces (never in the compiler's own
+	// FinishAreas, which runs before any reachable flag; the router stage after a compile loads the file and prints it)
+	const int numAir = airCount[0] + airCount[1] + airCount[2];
+	if( numAir > 0 )
+	{
+		common->Printf( "aas %s: air centres %d mean %d nearest %d kept %d\n", name.c_str(), numAir, airCount[1], airCount[2], airCount[0] );
+	}
+	//puncho end - 2C-1 F5
 }
 
 /*

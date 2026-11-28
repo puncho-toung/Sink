@@ -32,6 +32,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "AASFile.h"
 #include "AASFile_local.h"
 
+//puncho start - 2C-1 F4, F5: here, because the game and the tools both build aas/; the game reads it through extern
+idCVar aas_runtimeFixes( "aas_runtimeFixes", "1", CVAR_SYSTEM | CVAR_BOOL, "2C-1 runtime fixes: a route asked from a cluster portal fails when the goal cannot be reached from it; an area without floor faces takes its centre from the reachabilities entering it (read when an AAS file loads). 0 = stock" );
+//puncho end - 2C-1 F4, F5
+
 //===============================================================
 //
 //	Environment Sampling
@@ -107,9 +111,13 @@ idVec3 idAASFileLocal::AreaCenter( int areaNum ) const
 /*
 ============
 idAASFileLocal::AreaReachableGoal
+
+//puncho - 2C-1 F5: airTier, when given, says what an area without floor faces got with aas_runtimeFixes 1: 0 the
+stock point, 1 the mean of the ends of the reachabilities entering it, 2 the entering end nearest that mean; it is
+left as it was for every other area and with aas_runtimeFixes 0
 ============
 */
-idVec3 idAASFileLocal::AreaReachableGoal( int areaNum ) const
+idVec3 idAASFileLocal::AreaReachableGoal( int areaNum, int* airTier ) const
 {
 	int i, faceNum, numFaces;
 	const aasArea_t* area;
@@ -141,6 +149,57 @@ idVec3 idAASFileLocal::AreaReachableGoal( int areaNum ) const
 	{
 		center /= numFaces;
 	}
+	//puncho start - 2C-1 F5: no floor face (open air): the stock trace below starts at ( 0, 0, 1 ), outside the area.
+	// The ends of the reachabilities entering the area lie inside it (a fly reachability ends 0.5 inside): their mean
+	// when the area holds it, else the entering end nearest the mean that the area holds, else the stock point.
+	// LinkReversedReachability has run (ParseAreas); the compiler's FinishAreas comes before any reachable flag
+	else if( aas_runtimeFixes.GetBool() )
+	{
+		const idReachability* reach;
+		int numEnds = 0;
+		for( reach = area->rev_reach; reach; reach = reach->rev_next )
+		{
+			center += reach->end;
+			numEnds++;
+		}
+		if( airTier != NULL )
+		{
+			*airTier = 0;
+		}
+		if( numEnds > 0 )
+		{
+			center /= numEnds;
+			if( PointAreaNum( center ) == areaNum )
+			{
+				if( airTier != NULL )
+				{
+					*airTier = 1;
+				}
+				return center;
+			}
+			const idReachability* nearest = NULL;
+			float nearestDist = 0.0f;
+			for( reach = area->rev_reach; reach; reach = reach->rev_next )
+			{
+				const float dist = ( reach->end - center ).LengthSqr();
+				if( ( nearest == NULL || dist < nearestDist ) && PointAreaNum( reach->end ) == areaNum )
+				{
+					nearest = reach;
+					nearestDist = dist;
+				}
+			}
+			if( nearest != NULL )
+			{
+				if( airTier != NULL )
+				{
+					*airTier = 2;
+				}
+				return nearest->end;
+			}
+			center = vec3_origin;
+		}
+	}
+	//puncho end - 2C-1 F5
 	center[2] += 1.0f;
 	end = center;
 	end[2] -= 1024;
