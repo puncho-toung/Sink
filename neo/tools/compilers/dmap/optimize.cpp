@@ -154,6 +154,12 @@ static const optEdge_t*	optFillOutline;		// set around the final BuildOptTriangl
 static int				c_optFixCrossings;	// endpoint crossings refused, per entity
 static int				c_optFixFills;		// triangles filled by the outline alone, per entity
 //puncho end
+//puncho start - Phase 2C P5 F3: a "crossing" of two disjoint colinear edges at a NEW point ( F6 covers an endpoint only )
+idCVar dmap_optFarFix( "dmap_optFarFix", "1", CVAR_TOOL | CVAR_BOOL, "dmap optimizer: a new crossing point that lies outside one of its two edges by more than dmap_optFarEps is no crossing and splits neither ( needs dmap_optFix 1 ); 0 = as before" );
+idCVar dmap_optFarEps( "dmap_optFarEps", "0.1", CVAR_TOOL | CVAR_FLOAT, "how far past an edge's end a crossing point may fall and still split the edges ( float noise of a real crossing at an end )" );
+idCVar dmap_optFarTrace( "dmap_optFarTrace", "0", CVAR_TOOL | CVAR_BOOL, "print every crossing dmap_optFarFix refuses" );
+static int				c_optFixFar;		// far crossings refused, per entity
+//puncho end
 
 static idRandom orandom;
 
@@ -2014,6 +2020,37 @@ void SplitOriginalEdgesAtCrossings( optimizeGroup_t* opt )
 				}
 			}
 			//puncho end
+			//puncho start - Phase 2C P5 F3: the same invention at a new point. Along a staircase of terrain triangles
+			// that touch only at their corners, the diagonals are one line in 3D but not exactly one line in the
+			// group's float 2D frame, so EdgesCross passes two disjoint diagonals as crossing and EdgeIntersection
+			// divides noise by noise: a point anywhere on edge i's line ( f = 1/3 on pm_AR1raw_x8k ). Queued on the
+			// other diagonal, far outside it, it made a fragment over the diagonals between, and the triangles
+			// beside them were lost. A crossing of two segments lies on both: one that does not is none.
+			else if( dmap_optFix.GetBool() && dmap_optFarFix.GetBool() && splitI && splitJ )
+			{
+				const float farEps = dmap_optFarEps.GetFloat();
+				const optVertex_t* ends[2][2] = { { v1, v2 }, { v3, v4 } };
+				bool outside = false;
+				for( int side = 0 ; side < 2 && !outside ; side++ )
+				{
+					const optVertex_t* a = ends[side][0];
+					const optVertex_t* b = ends[side][1];
+					outside = !VertexBetween( newVert, a, b )
+						  && ( newVert->pv - a->pv ).Length() > farEps && ( newVert->pv - b->pv ).Length() > farEps;
+				}
+				if( outside )
+				{
+					c_optFixFar++;
+					if( dmap_optFarTrace.GetBool() )
+					{
+						common->Printf( "dmap_optFarFix: plane %i: (%s)-(%s) and (%s)-(%s) do not cross at (%s)\n", opt->planeNum,
+										v1->v.xyz.ToString( 3 ), v2->v.xyz.ToString( 3 ), v3->v.xyz.ToString( 3 ), v4->v.xyz.ToString( 3 ), newVert->v.xyz.ToString( 3 ) );
+					}
+					// a point EdgeIntersection has just made stays without edges and is culled with the unused vertexes
+					continue;
+				}
+			}
+			//puncho end
 
 			if( splitI )	//puncho - F6
 			{
@@ -2458,6 +2495,7 @@ void	OptimizeEntity( uEntity_t* e )
 	common->VerbosePrintf( "----- OptimizeEntity -----\n" );
 	c_optFixCrossings = 0;	//puncho - F6
 	c_optFixFills = 0;	//puncho - F6
+	c_optFixFar = 0;	//puncho - Phase 2C P5 F3
 	optFillOutline = NULL;	//puncho - F6: an error inside the final BuildOptTriangles leaves it pointing at freed edges, and the engine's dmap command survives the error
 	for( i = 0 ; i < e->numAreas ; i++ )
 	{
@@ -2467,6 +2505,10 @@ void	OptimizeEntity( uEntity_t* e )
 	if( c_optFixCrossings || c_optFixFills )
 	{
 		common->Printf( "dmap_optFix: %i endpoint crossings refused, %i triangles filled by the outline\n", c_optFixCrossings, c_optFixFills );
+	}
+	if( c_optFixFar )	//puncho - Phase 2C P5 F3
+	{
+		common->Printf( "dmap_optFarFix: %i far crossings refused\n", c_optFixFar );
 	}
 	//puncho end
 }
