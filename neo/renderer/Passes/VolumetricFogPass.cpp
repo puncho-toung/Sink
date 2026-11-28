@@ -117,6 +117,7 @@ static const int FROXEL_PROBE_COLUMNS	= 3;
 static const int FROXEL_PROBE_WAIT		= 3;
 // the engine framebuffer of the sky mask: the mask as colour, the view's depth image as depth
 static const char* const FROXEL_SKYMASK_TARGET = "_fogSkyMask";
+static const char* const FROXEL_SKYMASK_TARGET_MS = "_fogSkyMaskMS";	// TRACK J ( WP-J17 ): a multisampled main view's
 
 // V3: the radical inverse of index in base: the Halton sequence of the jitter ( a base per axis )
 static float FroxelHalton( int index, int base )
@@ -325,6 +326,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_SkyMask( NULL )
 	, m_SkyMaskView( NULL )
 	, m_SkyMaskEmpty( false )
+	, m_SkyMaskMS( NULL )		// TRACK J ( WP-J17 )
 	, m_ProbeWait( 0 )
 	, m_ProbeStaged( false )
 	, m_ProbeHasPixel( false )
@@ -1068,6 +1070,7 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 	ZonesRead();				// V6: once a frame, before any zone of the frame begins
 	m_SkyMask = NULL;
 	m_SkyMaskView = NULL;
+	m_SkyMaskMS = NULL;			// TRACK J ( WP-J17 )
 
 	if( !FroxelHasMedium( viewDef ) )
 	{
@@ -1117,9 +1120,50 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 	}
 	nvrhi::ITexture* mask = targetDesc.colorAttachments[0].texture;
 
+	// ---- TRACK J ( WP-J17 ): a multisampled main view ( backEnd.msaaActive ) has no single-sampled depth yet: its sky
+	// surfaces are drawn into a multisampled mask that shares its multisampled depth, and the backend's depth resolve writes the
+	// mask above from each pixel's nearest sample ( SkyMaskMultisampled, MsaaResolveDepth ). Made at the first such view,
+	// deleted with every framebuffer on a resize ----
+	Framebuffer* drawTarget = target;
+	nvrhi::ITexture* drawMask = mask;
+	if( backEnd.msaaActive && globalFramebuffers.msaaDepth != NULL )
+	{
+		Framebuffer* msTarget = Framebuffer::Find( FROXEL_SKYMASK_TARGET_MS );
+		if( msTarget != NULL && msTarget->GetApiObject()->getDesc().depthAttachment.texture != globalFramebuffers.msaaDepth )
+		{
+			msTarget = NULL;		// another count's: not drawn into, deleted with the list at the next resize
+		}
+		if( msTarget == NULL )
+		{
+			nvrhi::TextureDesc desc = mask->getDesc();
+			desc.dimension = nvrhi::TextureDimension::Texture2DMS;
+			desc.sampleCount = globalFramebuffers.msaaDepth->getDesc().sampleCount;
+			desc.mipLevels = 1;
+			desc.debugName = "Fog/SkyMaskMS";
+			nvrhi::TextureHandle msMask = m_Device->createTexture( desc );
+			if( msMask )
+			{
+				msTarget = new Framebuffer( FROXEL_SKYMASK_TARGET_MS, nvrhi::FramebufferDesc().addColorAttachment( msMask ).setDepthAttachment( globalFramebuffers.msaaDepth ) );
+			}
+		}
+		if( msTarget == NULL )
+		{
+			return;			// no mask: the view gets no fog
+		}
+		drawTarget = msTarget;
+		drawMask = msTarget->GetApiObject()->getDesc().colorAttachments[0].texture;
+	}
+	// ---- END TRACK J ----
+
 	ZoneBegin( commandList, FOG_ZONE_SKY );		// V6: the clear and the draws
 	// cleared only when it holds marks, or when this pass does not know what it holds ( a mask taken over )
-	if( !m_SkyMaskEmpty )
+	if( drawMask != mask )
+	{
+		// TRACK J ( WP-J17 ): the multisampled mask every time; the single-sampled one is written whole by the resolve
+		commandList->clearTextureFloat( drawMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+		m_SkyMaskEmpty = false;
+	}
+	else if( !m_SkyMaskEmpty )
 	{
 		commandList->clearTextureFloat( mask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		m_SkyMaskEmpty = true;
@@ -1137,7 +1181,7 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 		}
 		if( !bound )
 		{
-			target->Bind();
+			drawTarget->Bind();		// TRACK J ( WP-J17 ): the multisampled mask in a multisampled main view
 			backEnd.GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
 			backEnd.GL_Color( 1.0f, 1.0f, 1.0f, 1.0f );
 			backEnd.currentSpace = NULL;
@@ -1166,6 +1210,7 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 	ZoneEnd( commandList, FOG_ZONE_SKY );
 
 	m_SkyMask = mask;
+	m_SkyMaskMS = ( drawMask != mask ) ? drawMask : NULL;		// TRACK J ( WP-J17 )
 	m_SkyMaskView = viewDef;
 }
 
@@ -2088,7 +2133,8 @@ through a texture of one pixel into a staging texture of its own, and the strip 
 */
 void VolumetricFogPass::ProbeStage( nvrhi::ICommandList* commandList, nvrhi::ITexture* color, const viewDef_t* viewDef )
 {
-	if( color->getDesc().format == nvrhi::Format::RGBA16_FLOAT )
+	// TRACK J ( WP-J17 ): a multisampled colour is not copied a pixel at a time; the probe reads its strips alone there
+	if( color->getDesc().format == nvrhi::Format::RGBA16_FLOAT && color->getDesc().sampleCount == 1 )
 	{
 		const int centreX = ( viewDef->viewport.x1 + viewDef->viewport.x2 + 1 ) / 2;
 		const int centreY = ( viewDef->viewport.y1 + viewDef->viewport.y2 + 1 ) / 2;

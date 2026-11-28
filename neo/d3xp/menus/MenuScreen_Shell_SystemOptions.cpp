@@ -699,28 +699,18 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 		}
 		case SYSTEM_FIELD_ANTIALIASING:
 		{
-			// ---- TRACK J ( WP-J32 ): SMAA removed, supersampling built ( the owner's word, plan row 367 ): the owner's list in
-			// his order, Yes ( SSAA + TAA ), SSAA, TAA. Off stays the value 0, set from the console, as in the System Options
-			// panel; the factor is the panel's row ( r_supersample ) ----
-#if ID_MSAA
-			static const int numValues = 5;
+			// ---- TRACK J ( WP-J32 ): SMAA removed, supersampling built ( the owner's word, plan row 367 ). Off stays the value 0, set
+			// from the console, as in the System Options panel ----
+			// ---- TRACK J ( WP-J17 ): the owner's list of 2026-11-28 in his order: Yes ( MSAA + TAA ), MSAA, SSAA, TAA; the counts
+			// are the panel's rows ( r_msaa, r_supersample ) ----
+			static const int numValues = 4;
 			static const int values[numValues] =
 			{
-				ANTI_ALIASING_SSAA_TAA,
-				ANTI_ALIASING_SSAA,
-				ANTI_ALIASING_TAA,
-				ANTI_ALIASING_MSAA_2X,
-				ANTI_ALIASING_MSAA_4X,
-			};
-#else
-			static const int numValues = 3;
-			static const int values[numValues] =
-			{
-				ANTI_ALIASING_SSAA_TAA,
+				ANTI_ALIASING_MSAA_TAA,
+				ANTI_ALIASING_MSAA,
 				ANTI_ALIASING_SSAA,
 				ANTI_ALIASING_TAA,
 			};
-#endif
 			// ---- END TRACK J ----
 
 			r_antiAliasing.SetInteger( AdjustOption( r_antiAliasing.GetInteger(), values, numValues, adjustAmount ) );
@@ -906,32 +896,19 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 
 		case SYSTEM_FIELD_ANTIALIASING:
 		{
-			// ---- TRACK J ( WP-J32 ): SMAA removed ( plan row 367 ). 0 is set from the console; 1 is SSAA, 3 Yes ( SSAA + TAA ) ----
-#if ID_MSAA
-			static const int numValues = 6;
+			// ---- TRACK J ( WP-J32 ): SMAA removed ( plan row 367 ). 0 is set from the console; 1 is SSAA ----
+			// ---- TRACK J ( WP-J17 ): 3 is Yes ( MSAA + TAA ), 4 MSAA alone ----
+			static const int numValues = 5;
 			static const char* values[numValues] =
 			{
 				"Off ( console )",
 				"SSAA",
 				"TAA",
 				"Yes",
-				"MSAA 2X",
-				"MSAA 4X",
+				"MSAA",
 			};
 
-			compile_time_assert( numValues == ( ANTI_ALIASING_MSAA_4X + 1 ) );
-#else
-			static const int numValues = 4;
-			static const char* values[numValues] =
-			{
-				"Off ( console )",
-				"SSAA",
-				"TAA",
-				"Yes",
-			};
-
-			compile_time_assert( numValues == ( ANTI_ALIASING_SSAA_TAA + 1 ) );
-#endif
+			compile_time_assert( numValues == ( ANTI_ALIASING_MSAA + 1 ) );
 			// ---- END TRACK J ----
 
 			return values[ r_antiAliasing.GetInteger() ];

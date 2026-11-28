@@ -1066,6 +1066,47 @@ bool DeviceManager_VK::createDevice()
 						   &imageFormatProperties );
 	m_DeviceParams.enableImageFormatD24S8 = ( ret == vk::Result::eSuccess );
 
+	// ---- TRACK J ( WP-J17 ): the MSAA counts of the main view's multisampled targets: the device's framebuffer and sampled
+	// limits, then each format with the usage NVRHI gives a render target ( attachment, sampled, transfer ). The depth is the
+	// format the scene's depth image takes: D32S8 under reversed depth, D24S8 otherwise where the device has it ----
+	{
+		const vk::PhysicalDeviceLimits limits = m_VulkanPhysicalDevice.getProperties().limits;
+		uint32_t counts = ( uint32_t )( limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts & limits.framebufferStencilSampleCounts
+										& limits.sampledImageColorSampleCounts & limits.sampledImageDepthSampleCounts );
+		const vk::ImageUsageFlags colorUsage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
+		const vk::ImageUsageFlags depthUsage = vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
+#if ID_REVERSED_Z
+		const vk::Format depthFormat = vk::Format::eD32SfloatS8Uint;
+#else
+		const vk::Format depthFormat = m_DeviceParams.enableImageFormatD24S8 ? vk::Format::eD24UnormS8Uint : vk::Format::eD32SfloatS8Uint;
+#endif
+		const struct
+		{
+			vk::Format				format;
+			vk::ImageUsageFlags		usage;
+		} formats[] =
+		{
+			{ vk::Format::eR16G16B16A16Sfloat, colorUsage },	// colour and normals
+			{ depthFormat, depthUsage },
+			{ vk::Format::eR16G16Sfloat, colorUsage },			// the glow mask
+			{ vk::Format::eR8Unorm, colorUsage },				// the fog's sky mask
+		};
+		for( int i = 0; i < ( int )( sizeof( formats ) / sizeof( formats[0] ) ); i++ )
+		{
+			vk::ImageFormatProperties formatProperties;
+			if( m_VulkanPhysicalDevice.getImageFormatProperties( formats[i].format, vk::ImageType::e2D, vk::ImageTiling::eOptimal, formats[i].usage,
+					vk::ImageCreateFlags( 0 ), &formatProperties ) != vk::Result::eSuccess )
+			{
+				counts = 1;
+				break;
+			}
+			counts &= ( uint32_t )formatProperties.sampleCounts;
+		}
+		m_DeviceParams.msaaSampleMask = ( counts & ( 2 | 4 | 8 ) ) | 1;
+		common->Printf( "MSAA: the device makes %s%s%s%s samples for the scene's targets\n", ( counts & 2 ) ? "2 " : "", ( counts & 4 ) ? "4 " : "", ( counts & 8 ) ? "8 " : "", ( ( counts & ( 2 | 4 | 8 ) ) == 0 ) ? "( none above 1 ) " : "" );
+	}
+	// ---- END TRACK J ----
+
 	// SRS/rg3 - Determine which Vulkan surface present modes are supported by device and surface
 	auto surfacePModes = m_VulkanPhysicalDevice.getSurfacePresentModesKHR( m_WindowSurface );
 	enablePModeMailbox = find( surfacePModes.begin(), surfacePModes.end(), vk::PresentModeKHR::eMailbox ) != surfacePModes.end();

@@ -127,6 +127,12 @@ struct DeviceCreationParameters
 	// feature, enabled during device init where the device has it; always so in D3D12 ). The bloom's glow mask, a
 	// second target with its own state, is made only when this is true
 	bool independentBlend = true;
+
+	// ---- TRACK J ( WP-J17 ): the MSAA sample counts the device makes for every format of the main view's multisampled
+	// targets ( colour RGBA16F, depth D32S8 or D24S8, glow mask RG16F, fog sky mask R8 ) as render target and shader resource:
+	// bit N for N samples ( 1 always ). Queried during device init ( Vulkan's image format properties, D3D12's quality levels ) ----
+	uint32_t msaaSampleMask = 1;
+	// ---- END TRACK J ----
 };
 
 struct DefaultMessageCallback : public nvrhi::IMessageCallback
@@ -256,6 +262,11 @@ public:
 	bool GetIndependentBlendSupported() const
 	{
 		return m_DeviceParams.independentBlend;
+	}
+	// TRACK J ( WP-J17 ): bit N set where the device makes N-sample targets of all of MSAA's formats
+	uint32_t GetMsaaSampleMask() const
+	{
+		return m_DeviceParams.msaaSampleMask | 1u;
 	}
 
 	virtual nvrhi::ITexture* GetCurrentBackBuffer() = 0;

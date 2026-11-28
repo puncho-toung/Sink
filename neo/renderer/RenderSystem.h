@@ -90,22 +90,20 @@ enum graphicsGpuType_t
 	GPU_TYPE_OTHER
 };
 
-#define ID_MSAA 0
-
 // ---- TRACK J ( WP-J32 ): SMAA removed at the owner's word ( plan row 367 ); the values are the owner's list's. 1 was SMAA 1x
-// and is SSAA; TAA keeps 2; 3 is "Yes", SSAA and TAA together ( the default ). Supersampling draws the scene at
-// r_supersample times the window's size an axis and shrinks it after TAA ( R_UseSupersampling ) ----
+// and is SSAA; TAA keeps 2. Supersampling draws the scene at r_supersample times the window's size an axis and shrinks it
+// ( R_UseSupersampling ) ----
+// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: MSAA is a method of its own and "Yes" is MSAA + TAA in place of
+// SSAA + TAA; SSAA alone and TAA stay. 3 keeps its name "Yes" and is the default; 4 is MSAA alone. The sample count is
+// r_msaa ( 2, 4, 8 ), read at 3 and 4 only; supersampling acts at 1 only, so the two never run together. ID_MSAA and its
+// dead modes are gone ----
 enum antiAliasingMode_t
 {
 	ANTI_ALIASING_NONE,
 	ANTI_ALIASING_SSAA,			// supersampling alone: no jitter, no motion vectors, no TAA
 	ANTI_ALIASING_TAA,
-	ANTI_ALIASING_SSAA_TAA,		// "Yes": supersampling and TAA
-
-#if ID_MSAA
-	ANTI_ALIASING_MSAA_2X,
-	ANTI_ALIASING_MSAA_4X,
-#endif
+	ANTI_ALIASING_MSAA_TAA,		// "Yes": MSAA and TAA ( WP-J17; until then SSAA and TAA )
+	ANTI_ALIASING_MSAA,			// MSAA alone: no jitter, no motion vectors, no TAA
 };
 // ---- END TRACK J ----
 
@@ -361,13 +359,15 @@ struct backEndCounters_t
 	// ---- TRACK J ( WP-J32 ): a scaled main view's shrink ( MRB_SUPERSAMPLE ); 0 in a frame without one ----
 	uint64	gpuSupersampleMicroSec;
 	// ---- END TRACK J ----
-	// ---- WP-J17 ( timing prototype ): the multisampled prepass and the resolve ( 0 in a frame without a multisampled main
-	// view ), and the count the frame's main view drew with ( 1: today's path ) ----
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's prepass ( MRB_MSAA_DEPTH ), its depth and normals resolve
+	// ( MRB_MSAA_DEPTH_RESOLVE ) and its colour resolve ( MRB_MSAA_RESOLVE ), 0 in a frame without one; the count the frame's
+	// main view drew with ( 1: single-sampled ) ----
 	uint64	gpuMsaaDepthMicroSec;
+	uint64	gpuMsaaDepthResolveMicroSec;
 	uint64	gpuMsaaResolveMicroSec;
 	int		c_msaaSamples;
-	int		c_msaaSeeded;			// 1 where its multisampled colour was seeded from the subviews' picture
-	// ---- END WP-J17 ----
+	int		c_msaaSeeded;			// 1 where its multisampled colour was seeded from an in-place subview's picture
+	// ---- END TRACK J ----
 	// ---- TRACK S: shadow cache counters ----
 	// ---- END TRACK S ----
 	// ---- TRACK F: light list counters ----

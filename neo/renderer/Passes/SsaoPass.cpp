@@ -240,7 +240,10 @@ void SsaoPass::Render(
 		SsaoConstants ssaoConstants = {};
 		ssaoConstants.viewportOrigin = idVec2( viewDef->viewport.x1, viewDef->viewport.y1 );
 		ssaoConstants.viewportSize = idVec2( viewDef->viewport.GetWidth(), viewDef->viewport.GetHeight() );
-		ssaoConstants.pixelOffset = backEnd.GetCurrentPixelOffset( viewDef->taaFrameCount );
+		// ---- TRACK J ( WP-J17 ): the jitter's offset only where the view's projection took it ( the owner's "fold them in",
+		// 2026-11-28: without TAA, SSAO read an offset that was not applied, and the AO moved on a still camera ) ----
+		ssaoConstants.pixelOffset = viewDef->taaJittered ? backEnd.GetCurrentPixelOffset( viewDef->taaFrameCount ) : idVec2( 0.0f, 0.0f );
+		// ---- END TRACK J ----
 
 		// RB: this actually should work but it only works with the old SSAO method ...
 		//ssaoConstants.matClipToView = viewDef->unprojectionToCameraRenderMatrix;

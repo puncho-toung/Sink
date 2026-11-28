@@ -540,9 +540,7 @@ enum
 
 	BUILTIN_TAA_MOTION_VECTORS,
 	BUILTIN_TAA_RESOLVE,
-	BUILTIN_TAA_RESOLVE_MSAA_2X,
-	BUILTIN_TAA_RESOLVE_MSAA_4X,
-	BUILTIN_TAA_RESOLVE_MSAA_8X,
+	// TRACK J ( WP-J17 ): the dead MSAA variants of the TAA resolve removed ( TAA runs on MSAA's resolved picture )
 	BUILTIN_TAA_RESOLVE_SHARPEN,		// TAA REPAIR: the resolve with the sharpening of what is shown ( USE_SHARPEN 1 )
 
 	BUILTIN_AMBIENT_OCCLUSION,
@@ -640,6 +638,11 @@ enum
 	BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_FOG_GLOW,
 	BUILTIN_BINK_GLOW,
 	// ---- END WP-J21 ----
+	// ---- TRACK J ( WP-J17 ): the multisampled depth prepass's alpha-tested stages with alpha to coverage ( USE_ALPHA_TO_COVERAGE 1,
+	// the base's binding layout ) ----
+	BUILTIN_TEXTURE_VERTEXCOLOR_A2C,
+	BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_A2C,
+	// ---- END TRACK J ----
 
 	MAX_BUILTINS
 };
@@ -771,6 +774,18 @@ public:
 	{
 		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED );
 	}
+
+	// ---- TRACK J ( WP-J17 ): the prepass's alpha-tested stages under MSAA ( alpha to coverage ) ----
+	void	BindShader_TextureVertexColorA2C()
+	{
+		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_A2C );
+	}
+
+	void	BindShader_TextureVertexColorSkinnedA2C()
+	{
+		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_A2C );
+	}
+	// ---- END TRACK J ----
 
 	void	BindShader_TextureTexGenVertexColor()
 	{

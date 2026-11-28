@@ -35,32 +35,39 @@ static const optionChoice_t choicesOverlay[] =
 	{ 3, "Detailed Timings" },
 };
 
-// ---- TRACK J ( WP-J32 ): SMAA removed and supersampling built ( the owner's word, plan row 367 ). The Method row is the
-// owner's list in his order: Yes ( SSAA + TAA, the default ), SSAA, TAA. Off is the value 0, set from the console: shown, not
-// offered ( the panel's Left / Right step takes a list in any order ) ----
-#if ID_MSAA
+// ---- TRACK J ( WP-J32 ): SMAA removed and supersampling built ( the owner's word, plan row 367 ). Off is the value 0, set
+// from the console: shown, not offered ( the panel's Left / Right step takes a list in any order ) ----
+// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: the Method row is Yes ( MSAA + TAA, the default ), MSAA, SSAA,
+// TAA; the Samples row ( r_msaa ) for Yes and MSAA, the Supersampling row for SSAA alone ----
 static const optionChoice_t choicesAntiAliasing[] =
 {
-	{ ANTI_ALIASING_SSAA_TAA, "Yes" },
-	{ ANTI_ALIASING_SSAA, "SSAA" },
-	{ ANTI_ALIASING_TAA, "TAA" },
-	{ ANTI_ALIASING_MSAA_2X, "MSAA 2x" },
-	{ ANTI_ALIASING_MSAA_4X, "MSAA 4x" },
-};
-#else
-static const optionChoice_t choicesAntiAliasing[] =
-{
-	{ ANTI_ALIASING_SSAA_TAA, "Yes" },
+	{ ANTI_ALIASING_MSAA_TAA, "Yes" },
+	{ ANTI_ALIASING_MSAA, "MSAA" },
 	{ ANTI_ALIASING_SSAA, "SSAA" },
 	{ ANTI_ALIASING_TAA, "TAA" },
 };
-#endif
 static const optionChoice_t shownAntiAliasing[] =
 {
 	{ ANTI_ALIASING_NONE, "Off ( console )" },
 };
-static const int TAA_MODES = V( ANTI_ALIASING_TAA ) | V( ANTI_ALIASING_SSAA_TAA );
-static const int SUPERSAMPLE_MODES = V( ANTI_ALIASING_SSAA ) | V( ANTI_ALIASING_SSAA_TAA );
+static const int TAA_MODES = V( ANTI_ALIASING_TAA ) | V( ANTI_ALIASING_MSAA_TAA );
+static const int SUPERSAMPLE_MODES = V( ANTI_ALIASING_SSAA );
+static const int MSAA_MODES = V( ANTI_ALIASING_MSAA_TAA ) | V( ANTI_ALIASING_MSAA );
+// the Samples row: r_msaa. A count the graphics card cannot make runs as its largest ( the console says so, msaaInfo shows it )
+static const optionChoice_t choicesMsaa[] =
+{
+	{ 2, "2x" },
+	{ 4, "4x" },
+	{ 8, "8x" },
+};
+static const optionChoice_t shownMsaa[] =
+{
+	{ 3, "2x ( console: 3 )" },
+	{ 5, "4x ( console: 5 )" },
+	{ 6, "4x ( console: 6 )" },
+	{ 7, "4x ( console: 7 )" },
+};
+// ---- END TRACK J ----
 
 // the Supersampling row: r_supersample in quarters an axis ( OPTF_QUARTERS ). The names count pixels ( the owner's
 // ruling of plan row 363 ): 2x is 1.5 an axis, 4x is 2. 1.5x ( 1.25 an axis ) is not offered: the package's measure found it
@@ -168,7 +175,8 @@ static const optionChoice_t choicesFogQuality[] =
 // greyed-out reasons, shared by many rows
 static const char* NEEDS_DOOM3_MODE = "Needs the render mode Doom 3 ( Retro Looks ).";
 static const char* NEEDS_TAA = "Needs Yes or TAA.";		// TRACK J ( WP-J32 ): Yes runs TAA too
-static const char* NEEDS_SSAA = "Needs Yes or SSAA.";		// TRACK J ( WP-J32 )
+static const char* NEEDS_SSAA = "Needs SSAA.";		// TRACK J ( WP-J32; WP-J17: SSAA alone )
+static const char* NEEDS_MSAA = "Needs Yes or MSAA.";		// TRACK J ( WP-J17 )
 static const char* NEEDS_BLOOM = "Needs Bloom on.";
 // ---- WP-J21, WP-J24: the bloom's gate and its convolution ----
 static const char* NEEDS_FFT = "Needs Fourier Bloom on.";
@@ -248,13 +256,16 @@ static void BuildTable()
 	.Desc( "An even fill light, so that unlit corners are not pure black; the reflections' ambient rides on it. 0 is classic Doom 3 darkness." );
 
 	AddSection( "Anti-Aliasing", 0 );
-	// ---- TRACK J ( WP-J32 ): the owner's three methods; Off is shown by name. The factor's row shows for Yes and SSAA, and its
-	// value is in the header only there ( OPTF_SUMMARY_LIVE ); both rows take effect at once ( the images are made again at
-	// the head of the next frame ) ----
+	// ---- TRACK J ( WP-J32 ): Off is shown by name; the factor's value is in the header only where its row acts
+	// ( OPTF_SUMMARY_LIVE ); every row takes effect at once ( the targets are made again at the head of the next frame ) ----
+	// ---- TRACK J ( WP-J17 ): the owner's four methods, Yes ( MSAA + TAA ), MSAA, SSAA, TAA; Samples acts for Yes and MSAA,
+	// Supersampling for SSAA ----
 	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Shown( shownAntiAliasing ).Summary( "" )
-	.Desc( "Smooths jagged edges. Yes: supersampling and TAA together, sharper in motion than TAA and as steady. SSAA: supersampling alone, nothing carried between frames: no blur at all, more shimmer than TAA. TAA: averages jittered frames over time, the cheapest. Off is set from the console ( r_antiAliasing 0 )." );
+	.Desc( "Smooths jagged edges. Yes: MSAA and TAA together, the crisp edges of MSAA with TAA's steadiness in motion. MSAA: several samples at every edge, resolved within the frame: nothing carried between frames, no blur; it smooths the edges of geometry, not the shimmer inside surfaces. SSAA: supersampling alone, the whole scene drawn at more pixels and averaged down. TAA: averages jittered frames over time, the cheapest. Off is set from the console ( r_antiAliasing 0 )." );
+	Choice( "Samples", "r_msaa", choicesMsaa ).Shown( shownMsaa ).Flags( OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", MSAA_MODES, NEEDS_MSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "MSAA's samples a pixel: more give smoother edges and thin lines at more cost to the graphics card. 4x is the default; 8x costs about twice 4x. A count the card cannot make runs as its largest." );
 	Choice( "Supersampling", "r_supersample", choicesSupersample ).Shown( shownSupersample ).Flags( OPTF_QUARTERS | OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", SUPERSAMPLE_MODES, NEEDS_SSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the graphics card's: with TAA, 2x costs about twice as much as TAA alone and 4x about three times." );
+	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the graphics card's: 2x costs about as much as everything else in the frame, 4x more." );
 	// ---- END TRACK J ----
 	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How much of the past frames a pixel keeps: stronger is smoother and steadier, weaker is sharper in motion and shimmers more. It is 1 less the new frame's weight." );

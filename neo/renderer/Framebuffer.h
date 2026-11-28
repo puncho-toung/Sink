@@ -150,7 +150,7 @@ struct globalFramebuffers_t
 	Framebuffer*				shadowAtlasFBO;
 	Framebuffer*				shadowFBO[MAX_SHADOWMAP_RESOLUTIONS][6];
 	Framebuffer*				hdrFBO;
-	Framebuffer*				hdrGlowFBO;		// WP-J21: _hdr with the glow mask as a second target; NULL under MSAA ( the gate is then off )
+	Framebuffer*				hdrGlowFBO;		// WP-J21: _hdr with the glow mask as a second target; NULL without independent blend ( the gate is then off )
 	Framebuffer*				ldrFBO;
 	Framebuffer*				postProcFBO; // HDR16 used by 3D effects like heatHaze
 	Framebuffer*				taaMotionVectorsFBO;
@@ -173,17 +173,26 @@ struct globalFramebuffers_t
 	Framebuffer*				sceneCopyFBO;
 	idImage*					sceneCopyImage;
 	// ---- END TRACK J ----
-	// ---- WP-J17 ( timing prototype ): at r_msaaProbe 2, 4 or 8 only, the main view's multisampled colour, depth and glow
-	// mask ( the formats of _currentRenderHDR, _currentDepth and _glowMask at the render size; Framebuffer_NVRHI.cpp holds
-	// them ) and the two framebuffers of them; NULL and 0 at 1 ----
-	Framebuffer*				msaaProbeFBO;		// colour + depth
-	Framebuffer*				msaaProbeGlowFBO;	// colour + glow mask + depth, where _hdrGlow exists
-	Framebuffer*				msaaProbeColorFBO;	// colour alone: the seed's blit target ( a view over subviews' pictures )
-	nvrhi::ITexture*			msaaProbeColor;
-	nvrhi::ITexture*			msaaProbeDepth;
-	nvrhi::ITexture*			msaaProbeGlowMask;
-	int							msaaProbeSamples;	// the count they were made with; 0 or 1: none
-	// ---- END WP-J17 ----
+	// ---- TRACK J ( WP-J17 ): MSAA, made only while the frame asks for it ( r_antiAliasing 3 or 4, R_MsaaHeldSamples above
+	// 1; never above factor 1 ). The main view draws its prepass, G-buffer normals, lit passes, stages, translucents,
+	// particles and fog lights into multisampled twins of _currentRenderHDR, _currentDepth, _currentNormals and _glowMask
+	// ( their formats at their size; Framebuffer_NVRHI.cpp holds them ) and resolves them into those single-sampled images:
+	// depth and normals after the G-buffer, colour and glow mask before the post process. NULL and 0 at a count of 1 ----
+	Framebuffer*				msaaFBO;			// colour + depth
+	Framebuffer*				msaaGlowFBO;		// colour + glow mask + depth, where _hdrGlow exists
+	Framebuffer*				msaaColorFBO;		// colour alone: the seed's blit target ( an in-place subview's picture )
+	Framebuffer*				msaaGBufferFBO;		// normals + depth: the G-buffer pass
+	Framebuffer*				msaaResolveFBO[4];	// the colour resolve's targets: _currentRenderHDR, + _glowMask ( 1 ), + the reflection copy ( 2 )
+	nvrhi::ITexture*			msaaColor;
+	nvrhi::ITexture*			msaaDepth;
+	nvrhi::ITexture*			msaaNormals;
+	nvrhi::ITexture*			msaaGlowMask;
+	int							msaaSamples;		// the count they were made with; 0 or 1: none
+	// the main view's last resolved frame, written by the colour resolve where a surface reads the reflections' copy of the
+	// screen; the reflection stages of the next multisampled main view read it as _currentRenderHDR's copy ( SetCurrentImage ).
+	// An image of the back end's own, like sceneCopyImage; its texture is made with the targets above
+	idImage*					msaaReflectionImage;
+	// ---- END TRACK J ----
 };
 
 extern globalFramebuffers_t globalFramebuffers;

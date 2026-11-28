@@ -219,6 +219,7 @@ idConsoleLocal::DrawFPS
 */
 extern bool R_UseTemporalAA();
 extern void R_SupersampleFrameInUse( int& quarters, bool& taa );		// TRACK J ( WP-J32 )
+extern int R_MsaaFrameInUse();		// TRACK J ( WP-J17 )
 
 #define	FPS_FRAMES	6
 #define FPS_FRAMES_HISTORY 90
@@ -457,7 +458,7 @@ float idConsoleLocal::DrawFPS( float y )
 		extern idCVar r_antiAliasing;
 
 		// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); r_antiAliasing is 0 none, 1 SSAA, 2 TAA,
-		// 3 Yes ( SSAA + TAA ). The label is what runs, not the value: the TAA part by R_UseTemporalAA, which is false in
+		// 3 Yes ( WP-J17: MSAA + TAA ), 4 MSAA. The label is what runs, not the value: the TAA part by R_UseTemporalAA, which is false in
 		// the retro modes and at r_useTemporalAA 0 too, the supersampling part and its TAA by the frame being built ( its
 		// factor after the cap; 1 in the retro modes and under TAA alone ), read on this thread, the front end's, named as
 		// the panel names it, by the pixels ----
@@ -466,35 +467,11 @@ float idConsoleLocal::DrawFPS( float y )
 		R_SupersampleFrameInUse( ssQuarters, ssTaa );
 		static const char* ssNames[9] = { "", "", "", "", "", "SSAA 1.5x", "SSAA 2x", "SSAA 3x", "SSAA 4x" };
 		const char* ssName = ( ssQuarters > 4 && ssQuarters <= 8 ) ? ssNames[ssQuarters] : NULL;
-#if ID_MSAA
-		static const int aaNumValues = 6;
+		static const int aaNumValues = 5;
 
 		static const char* aaValues[aaNumValues] =
 		{
 			"None",
-			"None",
-			"None",
-			"None",
-			"MSAA 2X",
-			"MSAA 4X",
-		};
-
-		static const char* taaValues[aaNumValues] =
-		{
-			"None",
-			"None",
-			"TAA",
-			"TAA",
-			"MSAA 2X",
-			"MSAA 4X",
-		};
-
-		compile_time_assert( aaNumValues == ( ANTI_ALIASING_MSAA_4X + 1 ) );
-#else
-		static const int aaNumValues = 4;
-
-		static const char* aaValues[aaNumValues] =
-		{
 			"None",
 			"None",
 			"None",
@@ -507,15 +484,23 @@ float idConsoleLocal::DrawFPS( float y )
 			"None",
 			"TAA",
 			"TAA",
+			"None",
 		};
 
-		compile_time_assert( aaNumValues == ( ANTI_ALIASING_SSAA_TAA + 1 ) );
-#endif
+		compile_time_assert( aaNumValues == ( ANTI_ALIASING_MSAA + 1 ) );
 		// ---- END TRACK J ----
 
 		const char* aaMode = NULL;
 		idStr ssLabel;
-		if( ssName != NULL )		// TRACK J ( WP-J32 ): with supersampling the label says the factor
+		// ---- TRACK J ( WP-J17 ): MSAA by the frame being built, its count after the device's fallback, named as the panel names it ----
+		const int msaaSamples = R_MsaaFrameInUse();
+		if( msaaSamples > 1 )
+		{
+			ssLabel = R_UseTemporalAA() ? va( "Yes ( MSAA %dx + TAA )", msaaSamples ) : va( "MSAA %dx", msaaSamples );
+			aaMode = ssLabel.c_str();
+		}
+		// ---- END TRACK J ----
+		else if( ssName != NULL )		// TRACK J ( WP-J32 ): with supersampling the label says the factor
 		{
 			ssLabel = ssTaa ? va( "Yes ( %s + TAA )", ssName ) : ssName;
 			aaMode = ssLabel.c_str();

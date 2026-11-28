@@ -199,7 +199,7 @@ private:
 	void				ResetViewportAndScissorToDefaultCamera( const viewDef_t* _viewDef );
 
 	void				FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs, int numDrawSurfs );
-	void				FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs, bool msaaProbeTimer = false );	// WP-J17: msaaProbeTimer, the multisampled prepass's block
+	void				FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs );
 
 	void				T_BlendLight( const drawSurf_t* drawSurfs, const viewLight_t* vLight );
 	void				BlendLight( const drawSurf_t* drawSurfs, const drawSurf_t* drawSurfs2, const viewLight_t* vLight );
@@ -382,8 +382,13 @@ private:
 public:
 	backEndCounters_t	pc;
 	int					shadowAtlasFailedHighWater;
-	int					msaaProbeLastSamples;		// WP-J17 ( timing prototype ): the count the last main view drew with ( msaaProbeInfo )
-	bool				msaaProbeLastSeeded;		// and whether its multisampled colour was seeded from the subviews' picture
+	// ---- TRACK J ( WP-J17 ): the count the last main view drew with and whether its colour was seeded ( msaaInfo ); and
+	// msaaActive, true from a multisampled main view's prepass to its colour resolve: the passes between draw into the
+	// multisampled targets ( the G-buffer's, the stage loop's glow framebuffer and the fog's sky mask pick theirs by it ) ----
+	int					msaaLastSamples;
+	bool				msaaLastSeeded;
+	bool				msaaActive;
+	// ---- END TRACK J ----
 
 	// surfaces used for code-based drawing
 	drawSurf_t			unitSquareSurface;
@@ -477,19 +482,36 @@ private:
 	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )
 	bool							ssSceneCopyBound;
 	// ---- END TRACK J ----
-	// ---- WP-J17 ( timing prototype, not the package ): at r_msaaProbe 2, 4 or 8 the main view draws its prepass, lit passes
-	// and opaque stages into the multisampled targets ( globalFramebuffers.msaaProbeFBO ); msaaProbeActive is true from its lit
-	// passes to the resolve after its opaque stages, false everywhere else. The resolve's compute objects are made at its
-	// first use and released by ClearCaches ----
-	bool							msaaProbeActive;
-	nvrhi::ShaderHandle				msaaResolveShader;
+	// ---- TRACK J ( WP-J17 ): MSAA ( DrawViewInternal ). The resolves' shaders are found at their first use; their pipelines are
+	// made for the framebuffers they draw into and released by ClearCaches with them. Indexed by the count ( 0: 2, 1: 4, 2: 8 ),
+	// the glow mask's output and the reflections' copy ( the colour ), the fog's sky mask ( the depth ) ----
+	bool							msaaShadersFound;
+	nvrhi::ShaderHandle				msaaResolveVS;
+	nvrhi::ShaderHandle				msaaResolvePS[3][2][2];
+	nvrhi::ShaderHandle				msaaDepthResolvePS[3][2];
 	nvrhi::BindingLayoutHandle		msaaResolveLayout;
-	nvrhi::ComputePipelineHandle	msaaResolvePipeline;
-	nvrhi::BindingSetHandle			msaaResolveSet;
-	int								msaaResolveSamples;		// the count the four above were made for
-	bool							MsaaProbeView( const viewDef_t* _viewDef ) const;
-	void							MsaaProbeResolve( const viewDef_t* _viewDef );
-	// ---- END WP-J17 ----
+	nvrhi::BindingLayoutHandle		msaaDepthResolveLayout;
+	nvrhi::GraphicsPipelineHandle	msaaResolvePipeline[3][2][2];
+	nvrhi::GraphicsPipelineHandle	msaaDepthResolvePipeline[3][2];
+	Framebuffer*					msaaDepthResolveSkyFBO;		// _currentNormals, the fog's single-sampled sky mask, _currentDepth
+	nvrhi::ITexture*				msaaDepthResolveSkyMask;	// the sky mask it was made with
+	// an in-place subview ( a mirror or portal of sort SS_SUBVIEW ) drew its picture into _currentRenderHDR since the last
+	// main view: the next multisampled main view seeds its colour from it
+	bool							msaaSubviewDrew;
+	// the reflection stages' _currentRender is the last resolved frame ( SetCurrentImage ), from the view's first copy of the
+	// screen to its colour resolve; Valid: the image holds one
+	bool							msaaReflectionBound;
+	bool							msaaReflectionValid;
+	bool							msaaMotionMaskDrawn;		// this view's weapon mask went into the multisampled colour
+	bool							MsaaView( const viewDef_t* _viewDef ) const;
+	bool							MsaaFindShaders();
+	void							MsaaClearCaches();
+	void							MsaaResolveDepth( const viewDef_t* _viewDef );
+	void							MsaaResolveColor( const viewDef_t* _viewDef );
+	void							BuildHierarchicalDepth();
+	bool							MotionVectorsWanted() const;
+	void							DrawMotionVectorMask();
+	// ---- END TRACK J ----
 	// ---- TRACK S: shadow cache members ----
 	nvrhi::ShaderHandle				shadowCacheCopyVS;
 	nvrhi::ShaderHandle				shadowCacheCopyPS;

@@ -479,6 +479,43 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
 	}
 	// ---- END TRACK F ----
 
+	// ---- TRACK J ( WP-J17 ): the MSAA counts of the main view's multisampled targets: a count is in where every format has a
+	// quality level at it and takes it as a target and as a shader's read ( the depth's typeless read for its resolve ) ----
+	{
+		const DXGI_FORMAT targetFormats[] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8_UNORM };
+		const DXGI_FORMAT readFormats[] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8_UNORM };
+		uint32_t mask = 1;
+		for( UINT samples = 2; samples <= 8; samples *= 2 )
+		{
+			bool supported = true;
+			for( int i = 0; i < 4 && supported; i++ )
+			{
+				D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels = {};
+				levels.Format = targetFormats[i];
+				levels.SampleCount = samples;
+				supported = SUCCEEDED( m_Device12->CheckFeatureSupport( D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &levels, sizeof( levels ) ) ) && levels.NumQualityLevels > 0;
+
+				D3D12_FEATURE_DATA_FORMAT_SUPPORT formatSupport = {};
+				formatSupport.Format = targetFormats[i];
+				const D3D12_FORMAT_SUPPORT1 target = ( i == 1 ) ? D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL : D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET;
+				supported = supported && SUCCEEDED( m_Device12->CheckFeatureSupport( D3D12_FEATURE_FORMAT_SUPPORT, &formatSupport, sizeof( formatSupport ) ) )
+							&& ( formatSupport.Support1 & target ) != 0;
+
+				D3D12_FEATURE_DATA_FORMAT_SUPPORT readSupport = {};
+				readSupport.Format = readFormats[i];
+				supported = supported && SUCCEEDED( m_Device12->CheckFeatureSupport( D3D12_FEATURE_FORMAT_SUPPORT, &readSupport, sizeof( readSupport ) ) )
+							&& ( readSupport.Support1 & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD ) != 0;
+			}
+			if( supported )
+			{
+				mask |= samples;
+			}
+		}
+		m_DeviceParams.msaaSampleMask = mask;
+		common->Printf( "MSAA: the device makes %s%s%s%s samples for the scene's targets\n", ( mask & 2 ) ? "2 " : "", ( mask & 4 ) ? "4 " : "", ( mask & 8 ) ? "8 " : "", ( ( mask & ( 2 | 4 | 8 ) ) == 0 ) ? "( none above 1 ) " : "" );
+	}
+	// ---- END TRACK J ----
+
 	if( !CreateRenderTargets() )
 	{
 		return false;

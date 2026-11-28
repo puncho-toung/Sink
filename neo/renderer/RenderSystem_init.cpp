@@ -82,28 +82,15 @@ idCVar r_debugContext( "r_debugContext", "0", CVAR_RENDERER, "Enable various lev
 idCVar r_useValidationLayers( "r_useValidationLayers", "1", CVAR_INTEGER | CVAR_INIT | CVAR_NEW, "1 is just the NVRHI and 2 will turn on additional DX12, VK validation layers" );
 
 // RB: disabled 16x MSAA
-// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); the owner's list: 1 SSAA, 2 TAA, 3 Yes ( SSAA + TAA ).
-// The default is Yes at the panel's 2x, r_supersample 1.5 an axis ( the owner's "Yes at 2x", 2026-11-28 ); a config saved
+// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); the owner's list: 1 SSAA, 2 TAA. A config saved
 // with 2 keeps TAA, one saved with SMAA ( 1 ) runs SSAA ----
-#if ID_MSAA
-	idCVar r_antiAliasing( "r_antiAliasing", "3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( SSAA + TAA )\n 4 = MSAA 2x\n 5 = MSAA 4x", 0, ANTI_ALIASING_MSAA_4X );
-#else
-	idCVar r_antiAliasing( "r_antiAliasing", "3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( SSAA + TAA )", 0, ANTI_ALIASING_SSAA_TAA );
-#endif
-idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "supersampling's factor an axis, 1 to 2 in quarters ( the System Options panel's 2x is 1.5, its 4x 2 ): the scene is drawn at this times the window's size and shrunk after TAA. Acts at r_antiAliasing 1 and 3", 1.0f, 2.0f );
+// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: 3 "Yes" is MSAA + TAA ( until now SSAA + TAA ), the default, at
+// r_msaa 4 ( the owner's "4x (over the bound)" ); 4 is MSAA alone. A config saved with 3 now runs MSAA + TAA ----
+idCVar r_antiAliasing( "r_antiAliasing", "3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( MSAA + TAA, r_msaa )\n 4 = MSAA ( alone, r_msaa )", 0, ANTI_ALIASING_MSAA );
+idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "supersampling's factor an axis, 1 to 2 in quarters ( the System Options panel's 2x is 1.5, its 4x 2 ): the scene is drawn at this times the window's size and shrunk before the tonemap. Acts at r_antiAliasing 1 only", 1.0f, 2.0f );
 idCVar r_supersampleMaxPixels( "r_supersampleMaxPixels", "34000000", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most render pixels supersampling draws; the factor is lowered a quarter at a time until the render size fits it and 16384 ( or the device's largest texture ) a side", 1, 1 << 28 );
-// ---- WP-J17 ( the timing prototype, not the package; picture-2026-11-25/sections/06-antialiasing.md, "MSAA" ): 1 is today's
-// path; 2, 4 or 8 draw the main view's depth prepass, its lit passes and its opaque stages into multisampled targets of that
-// count, resolved after the opaque stages by a weighted compute pass ( idRenderBackend::MsaaProbeResolve ). A change makes
-// the targets again by the resize's path. Not archived, not in a menu ----
-idCVar r_msaaProbe( "r_msaaProbe", "1", CVAR_RENDERER | CVAR_INTEGER, "developer, WP-J17's timing prototype: 1, 2, 4 or 8 samples for the main view's depth prepass, lit passes and opaque stages ( a weighted resolve after the opaque stages; everything after it single-sampled ); 1 is today's path", 1, 8 );
-
-int R_MsaaProbeWanted()
-{
-	const int asked = r_msaaProbe.GetInteger();
-	return ( asked >= 8 ) ? 8 : ( asked >= 4 ) ? 4 : ( asked >= 2 ) ? 2 : 1;
-}
-// ---- END WP-J17 ----
+idCVar r_msaa( "r_msaa", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "MSAA's samples a pixel: 2, 4 or 8 ( the System Options panel's Samples ); 3 counts as 2, 5 to 7 as 4. Acts at r_antiAliasing 3 ( Yes: MSAA + TAA ) and 4 ( MSAA alone ); a count the graphics card cannot make falls back to its largest, said once on the console", 2, 8 );
+idCVar r_msaaAlphaToCoverage( "r_msaaAlphaToCoverage", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, WP-J17: under MSAA the depth prepass draws alpha-tested surfaces ( grates, foliage ) with alpha to coverage; 0 cuts them by the alpha test alone, as without MSAA" );
 // ---- END TRACK J ----
 // RB end
 idCVar r_vidMode( "r_vidMode", "0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER, "fullscreen video mode number" );
@@ -411,8 +398,9 @@ bool R_UseTemporalAA()
 	switch( r_antiAliasing.GetInteger() )
 	{
 		case ANTI_ALIASING_TAA:
-		// ---- TRACK J ( WP-J32 ): Yes ( SSAA + TAA ) runs TAA as 2 does, on the render-size images; SSAA ( 1 ) runs none ----
-		case ANTI_ALIASING_SSAA_TAA:
+		// ---- TRACK J ( WP-J17 ): Yes ( MSAA + TAA ) runs TAA as 2 does, on the resolved picture; SSAA ( 1 ) and MSAA alone
+		// ( 4 ) run none ----
+		case ANTI_ALIASING_MSAA_TAA:
 		// ---- END TRACK J ----
 			return true;
 
@@ -441,9 +429,127 @@ bool R_UseSupersampling()
 	{
 		return false;
 	}
-	const int method = r_antiAliasing.GetInteger();
-	return ( method == ANTI_ALIASING_SSAA || method == ANTI_ALIASING_SSAA_TAA ) && R_SupersampleAskedQuarters() > 4;
+	// TRACK J ( WP-J17 ): SSAA alone only; Yes is MSAA + TAA now, and MSAA and supersampling never run together
+	return r_antiAliasing.GetInteger() == ANTI_ALIASING_SSAA && R_SupersampleAskedQuarters() > 4;
 }
+
+// ---- TRACK J ( WP-J17 ): MSAA's count. What the cvars ask for: 1 outside methods 3 and 4 or the Doom 3 render mode ( the
+// retro modes read the depth and the normals at the LDR picture's pixel, as for supersampling ), else r_msaa held to 2, 4 or
+// 8 and lowered to the largest count the device makes for all of the scene's formats ( DeviceManager::GetMsaaSampleMask ) ----
+static int R_MsaaAskedSamples( int* deviceFallback = NULL )
+{
+	if( r_renderMode.GetInteger() != RENDERMODE_DOOM )
+	{
+		return 1;
+	}
+	const int method = r_antiAliasing.GetInteger();
+	if( method != ANTI_ALIASING_MSAA_TAA && method != ANTI_ALIASING_MSAA )
+	{
+		return 1;
+	}
+	const int asked = r_msaa.GetInteger();
+	const int wanted = ( asked >= 8 ) ? 8 : ( asked >= 4 ) ? 4 : 2;
+	const uint32_t supported = ( deviceManager != NULL ) ? deviceManager->GetMsaaSampleMask() : 1u;
+	int samples = wanted;
+	while( samples > 1 && ( supported & samples ) == 0 )
+	{
+		samples >>= 1;
+	}
+	if( deviceFallback != NULL )
+	{
+		*deviceFallback = ( samples != wanted ) ? wanted : 0;
+	}
+	return samples;
+}
+
+// the console line, once each time the count in use or the method changes
+static void R_MsaaPrintInUse( const int samples, const int deviceFallback )
+{
+	static int lastSamples = 1;
+	static int lastFallback = 0;
+	static bool lastTaa = false;
+	const bool taa = ( samples > 1 ) && R_UseTemporalAA();
+	if( samples == lastSamples && deviceFallback == lastFallback && taa == lastTaa )
+	{
+		return;
+	}
+	if( deviceFallback > samples )
+	{
+		common->Printf( "MSAA: r_msaa %d asks %d samples; the graphics card makes at most %d for the scene's formats: %d in use\n",
+						r_msaa.GetInteger(), deviceFallback, Max( samples, 1 ), Max( samples, 1 ) );
+	}
+	if( samples > 1 )
+	{
+		common->Printf( "MSAA: %dx, %s\n", samples, taa ? "with TAA ( Yes )" : "alone" );
+	}
+	else if( lastSamples > 1 )
+	{
+		common->Printf( "MSAA: off\n" );
+	}
+	lastSamples = samples;
+	lastFallback = deviceFallback;
+	lastTaa = taa;
+}
+
+// the frame's count, decided with its supersampling ( R_SupersampleFrameDecide at the swap, again at the frame's first
+// RenderScene ) and written into the frame's first command, which carries it to the back end
+static void R_MsaaFrameDecide()
+{
+	int deviceFallback = 0;
+	tr.msaaSamples = R_MsaaAskedSamples( &deviceFallback );
+	if( tr.superSampleFrameHead != NULL )
+	{
+		tr.superSampleFrameHead->msaaSamples = tr.msaaSamples;
+	}
+	R_MsaaPrintInUse( tr.msaaSamples, deviceFallback );
+}
+
+int R_MsaaFrameInUse()
+{
+	return tr.msaaSamples;
+}
+
+// the back end's: the count its multisampled targets are made for ( the frame's first command's ), and the count they were
+// made with ( Framebuffer::ResizeFramebuffers ). -1 until the first read, which takes what a frame would decide now
+static int msaaHeldSamples = -1;
+static int msaaMadeSamples = 0;
+
+int R_MsaaHeldSamples()
+{
+	if( msaaHeldSamples < 0 )
+	{
+		msaaHeldSamples = R_MsaaAskedSamples();
+	}
+	return msaaHeldSamples;
+}
+
+bool R_MsaaSetHeld( const int samples )
+{
+	R_MsaaHeldSamples();
+	if( samples == msaaHeldSamples )
+	{
+		return false;
+	}
+	msaaHeldSamples = samples;
+	return true;
+}
+
+void R_MsaaTargetsMade( const int samples )
+{
+	msaaMadeSamples = samples;
+}
+
+bool R_MsaaTargetsStale()
+{
+	return R_MsaaHeldSamples() != msaaMadeSamples;
+}
+
+void R_MsaaResetHeld()
+{
+	msaaHeldSamples = -1;
+	msaaMadeSamples = 0;
+}
+// ---- END TRACK J ----
 
 static int R_SupersampleMaxSide()
 {
@@ -534,6 +640,7 @@ void R_SupersampleFrameDecide()
 	tr.superSampleWindow[1] = height;
 	R_SupersampleWriteFrameHead();
 	R_SupersamplePrintInUse( width, height, asked, tr.superSampleQuarters, tr.superSampleTaa );
+	R_MsaaFrameDecide();		// TRACK J ( WP-J17 )
 }
 
 void R_SupersampleFrameRefresh()
@@ -544,6 +651,8 @@ void R_SupersampleFrameRefresh()
 		return;
 	}
 	tr.superSampleRefreshFrame = tr.frameCount;
+
+	R_MsaaFrameDecide();		// TRACK J ( WP-J17 ): MSAA's count too, as the frame's views will draw with it
 
 	const int width = tr.GetWidth();
 	const int height = tr.GetHeight();
@@ -811,25 +920,27 @@ CONSOLE_COMMAND( supersampleInfo, "prints supersampling's sizes: the factor the 
 }
 // ---- END TRACK J ----
 
-// ---- WP-J17 ( timing prototype ): what the multisampled targets were made with, read from the textures themselves ----
-CONSOLE_COMMAND( msaaProbeInfo, "WP-J17's timing prototype: the multisampled targets r_msaaProbe made ( count, size, format ) and the count the last main view drew with", NULL )
+// ---- TRACK J ( WP-J17 ): what MSAA's targets were made with, read from the textures themselves, and what the device makes ----
+CONSOLE_COMMAND( msaaInfo, "MSAA: the count the frame asks for, the count the multisampled targets were made with ( size, format, read from the textures ), the counts the graphics card makes, and the count the last main view drew with", NULL )
 {
-	common->Printf( "msaaProbeInfo: r_msaaProbe %d wanted %d made %d lastMainView %d seeded %d\n", r_msaaProbe.GetInteger(), R_MsaaProbeWanted(),
-					Max( globalFramebuffers.msaaProbeSamples, 1 ), backEnd.msaaProbeLastSamples, backEnd.msaaProbeLastSeeded ? 1 : 0 );
-	nvrhi::ITexture* textures[3] = { globalFramebuffers.msaaProbeColor, globalFramebuffers.msaaProbeDepth, globalFramebuffers.msaaProbeGlowMask };
-	const char* names[3] = { "color", "depth", "glow" };
-	for( int i = 0; i < 3; i++ )
+	const uint32_t mask = ( deviceManager != NULL ) ? deviceManager->GetMsaaSampleMask() : 1u;
+	common->Printf( "msaaInfo: r_antiAliasing %d r_msaa %d frame %d held %d made %d device %s%s%s lastMainView %d seeded %d\n", r_antiAliasing.GetInteger(), r_msaa.GetInteger(),
+					R_MsaaFrameInUse(), R_MsaaHeldSamples(), Max( globalFramebuffers.msaaSamples, 1 ), ( mask & 2 ) ? "2" : "-", ( mask & 4 ) ? "4" : "-", ( mask & 8 ) ? "8" : "-",
+					backEnd.msaaLastSamples, backEnd.msaaLastSeeded ? 1 : 0 );
+	nvrhi::ITexture* textures[4] = { globalFramebuffers.msaaColor, globalFramebuffers.msaaDepth, globalFramebuffers.msaaNormals, globalFramebuffers.msaaGlowMask };
+	const char* names[4] = { "color", "depth", "normals", "glow" };
+	for( int i = 0; i < 4; i++ )
 	{
 		if( textures[i] == NULL )
 		{
-			common->Printf( "msaaProbeInfo: %s none\n", names[i] );
+			common->Printf( "msaaInfo: %s none\n", names[i] );
 			continue;
 		}
 		const nvrhi::TextureDesc& desc = textures[i]->getDesc();
-		common->Printf( "msaaProbeInfo: %s %d x %d samples %d format %s\n", names[i], desc.width, desc.height, desc.sampleCount, nvrhi::getFormatInfo( desc.format ).name );
+		common->Printf( "msaaInfo: %s %d x %d samples %d format %s\n", names[i], desc.width, desc.height, desc.sampleCount, nvrhi::getFormatInfo( desc.format ).name );
 	}
 }
-// ---- END WP-J17 ----
+// ---- END TRACK J ----
 
 bool R_UseHiZ()
 {
@@ -844,23 +955,12 @@ bool R_UseHiZ()
 	return r_useHierarchicalDepthBuffer.GetBool();
 }
 
+// TRACK J ( WP-J17 ): the one place that answers the count: the main view's multisampled targets as the back end made them
+// ( 1 where there are none ). The scene's own images ( _currentDepth, _currentRenderHDR, _currentNormals ) are always
+// single-sampled: under MSAA they hold the resolves
 uint R_GetMSAASamples()
 {
-#if ID_MSAA
-	switch( r_antiAliasing.GetInteger() )
-	{
-		case ANTI_ALIASING_MSAA_2X:
-			return 2;
-
-		case ANTI_ALIASING_MSAA_4X:
-			return 4;
-
-		default:
-			return 1;
-	}
-#else
-	return 1;
-#endif
+	return ( globalFramebuffers.msaaSamples > 1 ) ? ( uint )globalFramebuffers.msaaSamples : 1u;
 }
 
 /*
@@ -949,27 +1049,9 @@ void R_SetNewMode( const bool fullInit )
 			}
 		}
 
-		switch( r_antiAliasing.GetInteger() )
-		{
-#if ID_MSAA
-			case ANTI_ALIASING_MSAA_2X:
-				parms.multiSamples = 2;
-				break;
-			case ANTI_ALIASING_MSAA_4X:
-				parms.multiSamples = 4;
-				break;
-#elif defined( _MSC_VER )			// SRS: #pragma warning is MSVC specific
-#pragma warning( push )
-#pragma warning( disable : 4065 )	// C4065: switch statement contains 'default' but no 'case'
-#endif
-
-			default:
-				parms.multiSamples = 1;
-				break;
-		}
-#if !ID_MSAA && defined( _MSC_VER )
-#pragma warning( pop )
-#endif
+		// TRACK J ( WP-J17 ): the dead MSAA modes' switch is gone; multiSamples was 1 in every live mode, and nothing but two
+		// compares reads it. MSAA draws the scene into targets of its own and resolves them ( Framebuffer::ResizeFramebuffers )
+		parms.multiSamples = 1;
 
 		if( fullInit )
 		{
@@ -2694,6 +2776,7 @@ void idRenderSystemLocal::Clear()
 	superSampleRefreshFrame = -1;
 	superSampleFrameHead = NULL;
 	// ---- END TRACK J ----
+	msaaSamples = 1;		// TRACK J ( WP-J17 ): no MSAA until the first frame decides
 
 	if( unitSquareTriangles != NULL )
 	{

@@ -96,40 +96,14 @@ void TemporalAntiAliasingPass::Init(
 	// determine if push constants can be used (with various cases below)
 	size_t pcSize = sizeof( TemporalAntiAliasingConstants );
 
-	//switch( r_antiAliasing.GetInteger() )
+	// ---- TRACK J ( WP-J17 ): one sample a pixel always: under MSAA TAA runs on the resolved picture; the dead MSAA variants
+	// of before and their switch are gone ----
 	{
-#if ID_MSAA
-	case ANTI_ALIASING_MSAA_2X:
-		{
-			auto taaResolveShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE_MSAA_2X );
-			m_TemporalAntiAliasingCS = taaResolveShaderInfo.cs;
-			pcEnabled = taaResolveShaderInfo.usesPushConstants;
-			break;
-		}
-
-	case ANTI_ALIASING_MSAA_4X:
-		{
-			auto taaResolveShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE_MSAA_4X );
-			m_TemporalAntiAliasingCS = taaResolveShaderInfo.cs;
-			pcEnabled = taaResolveShaderInfo.usesPushConstants;
-			break;
-		}
-#elif defined( _MSC_VER )			// SRS: #pragma warning is MSVC specific
-#pragma warning( push )
-#pragma warning( disable : 4065 )	// C4065: switch statement contains 'default' but no 'case'
-#endif
-
-		//default:
-		{
-			auto taaResolveShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE );
-			m_TemporalAntiAliasingCS = taaResolveShaderInfo.cs;
-			pcEnabled = taaResolveShaderInfo.usesPushConstants;
-			//break;
-		}
+		auto taaResolveShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE );
+		m_TemporalAntiAliasingCS = taaResolveShaderInfo.cs;
+		pcEnabled = taaResolveShaderInfo.usesPushConstants;
 	}
-#if !ID_MSAA && defined( _MSC_VER )
-#pragma warning( pop )
-#endif
+	// ---- END TRACK J ----
 
 	nvrhi::SamplerDesc samplerDesc;
 	samplerDesc.addressU = samplerDesc.addressV = samplerDesc.addressW = nvrhi::SamplerAddressMode::Border;

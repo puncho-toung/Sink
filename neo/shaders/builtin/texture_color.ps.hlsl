@@ -66,8 +66,20 @@ void main( in PS_IN fragment, out PS_OUT result )
 	}
 
 	float4 color = t_BaseColor.Sample( s_Sampler, uv ) * fragment.color;
+#if defined( USE_ALPHA_TO_COVERAGE ) && USE_ALPHA_TO_COVERAGE
+	// ---- TRACK J ( WP-J17 ): the multisampled prepass's alpha-tested stage with alpha to coverage: the alpha's distance from
+	// the test's value in units of its own screen-space change, so the cut-out edge is about a pixel wide whatever the
+	// texture's scale and mip, centred on the edge the plain test cuts. Its alpha then masks the samples written ( the
+	// pipeline's alpha to coverage ), so N samples give N + 1 levels along the edge, and every later pass draws depth-equal
+	// against them. The colour is the prepass's black, as the plain test writes for a stage whose colour is black ----
+	const float coverage = ( color.a - pc.rpAlphaTest.x ) / max( fwidth( color.a ), 1.0 / 256.0 ) + 0.5;
+	clip( coverage );
+	result.color = float4( 0.0, 0.0, 0.0, saturate( coverage ) );
+	// ---- END TRACK J ----
+#else
 	clip( color.a - pc.rpAlphaTest.x );
 	result.color = sRGBAToLinearRGBA( color );
+#endif
 
 #if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
 	// V5: the stage seen through the fog to its own depth, by the blend kind the stage loop set in rpTexGen0Enabled.y

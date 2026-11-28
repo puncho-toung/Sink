@@ -264,7 +264,7 @@ static void R_LdrNativeImage( idImage* image, nvrhi::ICommandList* commandList )
 // ( supersample-2026-11-27/00-PROPOSAL.md, 2.4 and 2.10 ) ----
 static void R_DepthImage( idImage* image, nvrhi::ICommandList* commandList )
 {
-	uint sampleCount = R_GetMSAASamples();
+	const uint sampleCount = 1;		// TRACK J ( WP-J17 ): always single-sampled; MSAA draws into twins of its own and resolves into this
 
 	int width, height;
 	R_SupersampleImageSize( false, width, height );
@@ -274,7 +274,7 @@ static void R_DepthImage( idImage* image, nvrhi::ICommandList* commandList )
 // RB begin
 static void R_HDR_RGBA16FImage_ResNative_MSAAOpt( idImage* image, nvrhi::ICommandList* commandList )
 {
-	uint sampleCount = R_GetMSAASamples();
+	const uint sampleCount = 1;		// TRACK J ( WP-J17 ): always single-sampled; MSAA draws into twins of its own and resolves into this
 
 	int width, height;
 	R_SupersampleImageSize( false, width, height );
@@ -364,7 +364,7 @@ static void R_AmbientOcclusionImage_ResNative( idImage* image, nvrhi::ICommandLi
 
 static void R_GeometryBufferImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
-	uint sampleCount = R_GetMSAASamples();
+	const uint sampleCount = 1;		// TRACK J ( WP-J17 ): always single-sampled; MSAA draws into twins of its own and resolves into this
 
 	int width, height;
 	R_SupersampleImageSize( false, width, height );

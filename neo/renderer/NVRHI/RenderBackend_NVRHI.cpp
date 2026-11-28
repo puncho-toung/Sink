@@ -223,10 +223,13 @@ void idRenderBackend::Init()
 	volumetricFogPass = nullptr;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	supersamplePass = nullptr;	// TRACK J ( WP-J32 ): GL_StartFrame makes it while the images are above the window's size
-	msaaProbeActive = false;	// WP-J17 ( timing prototype )
-	msaaResolveSamples = 0;
-	msaaProbeLastSamples = 1;
-	msaaProbeLastSeeded = false;
+	// ---- TRACK J ( WP-J17 ) ----
+	MsaaClearCaches();
+	msaaLastSamples = 1;
+	msaaLastSeeded = false;
+	msaaSubviewDrew = false;
+	msaaMotionMaskDrawn = false;
+	// ---- END TRACK J ----
 
 	// X0: the froxel fog parms - a volatile constant buffer, zeroed at the start of every 3D view ( D66 ).
 	// Created here ( not in ClearCaches ): it does not depend on the render size, and the device and
@@ -3182,6 +3185,39 @@ void idRenderBackend::CheckCVars()
 
 /*
 =============
+idRenderBackend::MsaaClearCaches
+
+TRACK J ( WP-J17 ): MSAA's resolve objects forgotten ( ClearCaches, Init ): found and made again at their next use
+=============
+*/
+void idRenderBackend::MsaaClearCaches()
+{
+	msaaShadersFound = false;
+	msaaResolveVS = nullptr;
+	for( int c = 0; c < 3; c++ )
+	{
+		for( int i = 0; i < 2; i++ )
+		{
+			for( int j = 0; j < 2; j++ )
+			{
+				msaaResolvePS[c][i][j] = nullptr;
+				msaaResolvePipeline[c][i][j] = nullptr;
+			}
+			msaaDepthResolvePS[c][i] = nullptr;
+			msaaDepthResolvePipeline[c][i] = nullptr;
+		}
+	}
+	msaaResolveLayout = nullptr;
+	msaaDepthResolveLayout = nullptr;
+	msaaDepthResolveSkyFBO = NULL;		// deleted with the framebuffer list
+	msaaDepthResolveSkyMask = NULL;
+	msaaActive = false;
+	msaaReflectionBound = false;
+	msaaReflectionValid = false;
+}
+
+/*
+=============
 idRenderBackend::ClearCaches
 
 Clear cached pipeline data when framebuffers get updated or images are reloaded.
@@ -3252,14 +3288,10 @@ void idRenderBackend::ClearCaches()
 	ssBloomMask = NULL;
 	ssBloomDepth = NULL;
 	// ---- END TRACK J ----
-	// ---- WP-J17 ( timing prototype ): the resolve's set names the targets a resize makes again ----
-	msaaResolveSet = nullptr;
-	msaaResolvePipeline = nullptr;
-	msaaResolveLayout = nullptr;
-	msaaResolveShader = nullptr;
-	msaaResolveSamples = 0;
-	msaaProbeActive = false;
-	// ---- END WP-J17 ----
+	// ---- TRACK J ( WP-J17 ): MSAA's resolves: their pipelines name framebuffers a resize makes again ( the sky's own one is
+	// deleted with the list ); the shaders are found again at the next use, the reflections' copy is made again empty ----
+	MsaaClearCaches();
+	// ---- END TRACK J ----
 
 	currentVertexBuffer = nullptr;
 	currentIndexBuffer = nullptr;
@@ -3425,10 +3457,13 @@ idRenderBackend::idRenderBackend()
 	ssBloomMask = NULL;
 	ssBloomDepth = NULL;
 	froxelFogParmsWindowWritten = false;
-	msaaProbeActive = false;	// WP-J17 ( timing prototype )
-	msaaResolveSamples = 0;
-	msaaProbeLastSamples = 1;
-	msaaProbeLastSeeded = false;
+	// ---- TRACK J ( WP-J17 ) ----
+	MsaaClearCaches();
+	msaaLastSamples = 1;
+	msaaLastSeeded = false;
+	msaaSubviewDrew = false;
+	msaaMotionMaskDrawn = false;
+	// ---- END TRACK J ----
 	taaResolvedThisView = false;
 	ssSceneCopyBound = false;
 	// ---- END TRACK J ----
@@ -3523,6 +3558,13 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 	if( ssSceneCopyBound && image == globalImages->currentRenderImage && globalFramebuffers.sceneCopyImage != NULL )
 	{
 		image = globalFramebuffers.sceneCopyImage;
+	}
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): in a multisampled main view, from its first copy of the screen to its colour resolve,
+	// _currentRender is the last resolved frame ( DrawViewInternal ) ----
+	if( msaaReflectionBound && image == globalImages->currentRenderImage && globalFramebuffers.msaaReflectionImage != NULL )
+	{
+		image = globalFramebuffers.msaaReflectionImage;
 	}
 	// ---- END TRACK J ----
 

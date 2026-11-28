@@ -484,16 +484,20 @@ public:
 		return stats_backend.gpuSupersampleMicroSec;
 	}
 	// ---- END TRACK J ----
-	// ---- WP-J17 ( timing prototype ): the multisampled prepass and the resolve ----
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's prepass, its depth and normals resolve, its colour resolve ----
 	uint64		GetRendererGpuMsaaDepthMicroseconds() const
 	{
 		return stats_backend.gpuMsaaDepthMicroSec;
+	}
+	uint64		GetRendererGpuMsaaDepthResolveMicroseconds() const
+	{
+		return stats_backend.gpuMsaaDepthResolveMicroSec;
 	}
 	uint64		GetRendererGpuMsaaResolveMicroseconds() const
 	{
 		return stats_backend.gpuMsaaResolveMicroSec;
 	}
-	// ---- END WP-J17 ----
+	// ---- END TRACK J ----
 	// ---- TRACK S: counter getters ----
 	// ---- END TRACK S ----
 	// ---- TRACK F: counter getters ----

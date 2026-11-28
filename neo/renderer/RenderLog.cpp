@@ -71,9 +71,10 @@ const char* renderLogMainBlockLabels[] =
 	ASSERT_ENUM_STRING( MRB_DRAW_INTERACTIONS_TRANSLUCENT,	28 ),
 	// ---- END X0 ----
 	ASSERT_ENUM_STRING( MRB_SUPERSAMPLE,					29 ),	// TRACK J ( WP-J32 )
-	ASSERT_ENUM_STRING( MRB_MSAA_DEPTH,						30 ),	// WP-J17 ( timing prototype )
-	ASSERT_ENUM_STRING( MRB_MSAA_RESOLVE,					31 ),
-	ASSERT_ENUM_STRING( MRB_TOTAL,							32 )
+	ASSERT_ENUM_STRING( MRB_MSAA_DEPTH,						30 ),	// TRACK J ( WP-J17 )
+	ASSERT_ENUM_STRING( MRB_MSAA_DEPTH_RESOLVE,				31 ),
+	ASSERT_ENUM_STRING( MRB_MSAA_RESOLVE,					32 ),
+	ASSERT_ENUM_STRING( MRB_TOTAL,							33 )
 };
 
 // ---- X0: frame-level main blocks (renderer upgrade seams) ----
@@ -196,7 +197,7 @@ void idRenderLog::OpenMainBlock( renderLogMainBlock_t block )
 		// exactly as before ( D71 )
 		if( r_logLevel.GetInteger() > 0 )
 		{
-			const uint32 bit = ( uint32 )BIT( block );
+			const uint64 bit = 1ull << block;		// TRACK J ( WP-J17 ): 64 bits
 
 			// a block opened twice in one frame only gets its first pair timed ( the timer slot is
 			// claimed by the first open ); warn once per block, frame-level blocks excepted. The
@@ -246,7 +247,7 @@ void idRenderLog::CloseMainBlock( int _block )
 		// Gated on r_logLevel like the open side ( D71 )
 		if( r_logLevel.GetInteger() > 0 )
 		{
-			const uint32 bit = ( uint32 )BIT( block );
+			const uint64 bit = 1ull << block;		// TRACK J ( WP-J17 ): 64 bits
 
 			// a close of a block that is not open: warn once per block
 			if( !( mainBlocksOpen & bit ) && !( mainBlocksWarned & bit ) )
@@ -290,7 +291,7 @@ void idRenderLog::FetchGPUTimers( backEndCounters_t& pc )
 	{
 		for( int i = 0; i < MRB_TOTAL; i++ )
 		{
-			const uint32 bit = ( uint32 )BIT( i );
+			const uint64 bit = 1ull << i;		// TRACK J ( WP-J17 ): 64 bits
 
 			if( ( mainBlocksOpen & bit ) && !( mainBlocksWarned & bit ) )
 			{
@@ -436,15 +437,19 @@ void idRenderLog::FetchGPUTimers( backEndCounters_t& pc )
 					break;
 				// ---- END TRACK J ----
 
-				// ---- WP-J17 ( timing prototype ): 0 in a frame without a multisampled main view ----
+				// ---- TRACK J ( WP-J17 ): 0 in a frame without a multisampled main view ----
 				case MRB_MSAA_DEPTH:
 					pc.gpuMsaaDepthMicroSec = time;
+					break;
+
+				case MRB_MSAA_DEPTH_RESOLVE:
+					pc.gpuMsaaDepthResolveMicroSec = time;
 					break;
 
 				case MRB_MSAA_RESOLVE:
 					pc.gpuMsaaResolveMicroSec = time;
 					break;
-				// ---- END WP-J17 ----
+				// ---- END TRACK J ----
 
 				default:
 					break;

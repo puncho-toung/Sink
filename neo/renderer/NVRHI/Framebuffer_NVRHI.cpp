@@ -95,34 +95,50 @@ void Framebuffer::CheckFramebuffers()
 // ---- TRACK J ( WP-J32 ): _ldr's own depth above factor 1 ( ResizeFramebuffers ); none at factor 1 ----
 static nvrhi::TextureHandle ldrDepthTexture;
 
-// ---- WP-J17 ( timing prototype ): the multisampled targets ( ResizeFramebuffers ), none at r_msaaProbe 1, and the count
-// the cvar asked for when they were last made ( 0 before the first make ) ----
-static nvrhi::TextureHandle msaaProbeColorTexture;
-static nvrhi::TextureHandle msaaProbeDepthTexture;
-static nvrhi::TextureHandle msaaProbeGlowTexture;
-static int msaaProbeAsked = 0;
+// ---- TRACK J ( WP-J17 ): MSAA's targets ( ResizeFramebuffers ): none at a count of 1 ----
+static nvrhi::TextureHandle msaaColorTexture;
+static nvrhi::TextureHandle msaaDepthTexture;
+static nvrhi::TextureHandle msaaNormalsTexture;
+static nvrhi::TextureHandle msaaGlowTexture;
 
-bool R_MsaaProbeStale()
+// deleteImage: Shutdown's; otherwise the reflection image's texture is purged and the object kept, so no pointer to it dangles
+static void R_MsaaRelease( const bool deleteImage )
 {
-	return msaaProbeAsked != 0 && R_MsaaProbeWanted() != msaaProbeAsked;
-}
-
-static void R_MsaaProbeRelease()
-{
-	msaaProbeColorTexture = nullptr;
-	msaaProbeDepthTexture = nullptr;
-	msaaProbeGlowTexture = nullptr;
-	globalFramebuffers.msaaProbeFBO = NULL;		// deleted with the framebuffer list
-	globalFramebuffers.msaaProbeGlowFBO = NULL;
-	globalFramebuffers.msaaProbeColorFBO = NULL;
-	globalFramebuffers.msaaProbeColor = NULL;
-	globalFramebuffers.msaaProbeDepth = NULL;
-	globalFramebuffers.msaaProbeGlowMask = NULL;
-	globalFramebuffers.msaaProbeSamples = 1;
+	msaaColorTexture = nullptr;
+	msaaDepthTexture = nullptr;
+	msaaNormalsTexture = nullptr;
+	msaaGlowTexture = nullptr;
+	globalFramebuffers.msaaFBO = NULL;		// the framebuffers are deleted with the framebuffer list
+	globalFramebuffers.msaaGlowFBO = NULL;
+	globalFramebuffers.msaaColorFBO = NULL;
+	globalFramebuffers.msaaGBufferFBO = NULL;
+	for( int i = 0; i < 4; i++ )
+	{
+		globalFramebuffers.msaaResolveFBO[i] = NULL;
+	}
+	globalFramebuffers.msaaColor = NULL;
+	globalFramebuffers.msaaDepth = NULL;
+	globalFramebuffers.msaaNormals = NULL;
+	globalFramebuffers.msaaGlowMask = NULL;
+	globalFramebuffers.msaaSamples = 1;
+	idImage* image = globalFramebuffers.msaaReflectionImage;
+	if( image != NULL )
+	{
+		R_ForgetBoundImage( image );
+		if( deleteImage )
+		{
+			delete image;
+			globalFramebuffers.msaaReflectionImage = NULL;
+		}
+		else
+		{
+			image->PurgeImage();
+		}
+	}
 }
 
 // a multisampled twin of a single-sampled target: its format, size and first state, one level, no UAV
-static nvrhi::TextureHandle R_MsaaProbeTwin( nvrhi::ITexture* single, const int samples, const char* name )
+static nvrhi::TextureHandle R_MsaaTwin( nvrhi::ITexture* single, const int samples, const char* name )
 {
 	if( single == NULL )
 	{
@@ -139,13 +155,17 @@ static nvrhi::TextureHandle R_MsaaProbeTwin( nvrhi::ITexture* single, const int 
 	return deviceManager->GetDevice()->createTexture( desc );
 }
 
-// the targets for r_msaaProbe, made after the single-sampled images; not above factor 1 ( the main view then takes today's
-// path ) and not where the device could not make all three
-static void R_MsaaProbeMake()
+// MSAA's targets for the held count, made after the single-sampled images and their framebuffers; never above factor 1
+// ( the methods exclude it: supersampling acts at r_antiAliasing 1, MSAA at 3 and 4 ). The count was already lowered to what
+// the device reports it makes for these formats ( DeviceManager::GetMsaaSampleMask, before anything is allocated ); the twins
+// go through NVRHI's own createTexture, so an allocation that fails anyway comes back empty inside the soft errors, none is
+// made, the main view draws single-sampled and the console says so. The reflections' copy is an idImage ( VMA ), as
+// sceneCopyImage is
+static void R_MsaaMake()
 {
-	R_MsaaProbeRelease();
-	msaaProbeAsked = R_MsaaProbeWanted();
-	const int samples = msaaProbeAsked;
+	R_MsaaRelease( false );
+	const int samples = R_MsaaHeldSamples();
+	R_MsaaTargetsMade( samples );
 	int quarters;
 	bool taa;
 	R_SupersampleHeld( quarters, taa );
@@ -154,38 +174,82 @@ static void R_MsaaProbeMake()
 		return;
 	}
 
-	msaaProbeColorTexture = R_MsaaProbeTwin( globalImages->currentRenderHDRImage->GetTextureHandle(), samples, "_msaaProbeColor" );
-	msaaProbeDepthTexture = R_MsaaProbeTwin( globalImages->currentDepthImage->GetTextureHandle(), samples, "_msaaProbeDepth" );
-	msaaProbeGlowTexture = R_MsaaProbeTwin( globalImages->glowMaskImage->GetTextureHandle(), samples, "_msaaProbeGlowMask" );
-	if( !msaaProbeColorTexture || !msaaProbeDepthTexture || !msaaProbeGlowTexture )
+	DefaultMessageCallback::GetInstance().BeginSoftErrors();
+	msaaColorTexture = R_MsaaTwin( globalImages->currentRenderHDRImage->GetTextureHandle(), samples, "_msaaColor" );
+	msaaDepthTexture = R_MsaaTwin( globalImages->currentDepthImage->GetTextureHandle(), samples, "_msaaDepth" );
+	msaaNormalsTexture = R_MsaaTwin( globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(), samples, "_msaaNormals" );
+	if( globalFramebuffers.hdrGlowFBO != NULL )
 	{
-		common->Warning( "msaaProbe: the device could not make the %d-sample targets; the main view takes today's path", samples );
-		R_MsaaProbeRelease();
+		msaaGlowTexture = R_MsaaTwin( globalImages->glowMaskImage->GetTextureHandle(), samples, "_msaaGlowMask" );
+	}
+	DefaultMessageCallback::GetInstance().EndSoftErrors();
+	if( !msaaColorTexture || !msaaDepthTexture || !msaaNormalsTexture || ( globalFramebuffers.hdrGlowFBO != NULL && !msaaGlowTexture ) )
+	{
+		common->Warning( "MSAA: the graphics card could not make the %d-sample targets; the main view draws single-sampled", samples );
+		R_MsaaRelease( false );
 		return;
 	}
 
-	globalFramebuffers.msaaProbeFBO = new Framebuffer( "_msaaProbe",
+	globalFramebuffers.msaaFBO = new Framebuffer( "_msaa",
 			nvrhi::FramebufferDesc()
-			.addColorAttachment( msaaProbeColorTexture )
-			.setDepthAttachment( msaaProbeDepthTexture ) );
-	globalFramebuffers.msaaProbeColorFBO = new Framebuffer( "_msaaProbeColor",
+			.addColorAttachment( msaaColorTexture )
+			.setDepthAttachment( msaaDepthTexture ) );
+	globalFramebuffers.msaaColorFBO = new Framebuffer( "_msaaColor",
 			nvrhi::FramebufferDesc()
-			.addColorAttachment( msaaProbeColorTexture ) );
-	if( globalFramebuffers.hdrGlowFBO != NULL )
+			.addColorAttachment( msaaColorTexture ) );
+	globalFramebuffers.msaaGBufferFBO = new Framebuffer( "_msaaGBuffer",
+			nvrhi::FramebufferDesc()
+			.addColorAttachment( msaaNormalsTexture )
+			.setDepthAttachment( msaaDepthTexture ) );
+	if( msaaGlowTexture )
 	{
-		globalFramebuffers.msaaProbeGlowFBO = new Framebuffer( "_msaaProbeGlow",
+		globalFramebuffers.msaaGlowFBO = new Framebuffer( "_msaaGlow",
 				nvrhi::FramebufferDesc()
-				.addColorAttachment( msaaProbeColorTexture )
-				.addColorAttachment( msaaProbeGlowTexture )
-				.setDepthAttachment( msaaProbeDepthTexture ) );
+				.addColorAttachment( msaaColorTexture )
+				.addColorAttachment( msaaGlowTexture )
+				.setDepthAttachment( msaaDepthTexture ) );
 	}
-	globalFramebuffers.msaaProbeColor = msaaProbeColorTexture;
-	globalFramebuffers.msaaProbeDepth = msaaProbeDepthTexture;
-	globalFramebuffers.msaaProbeGlowMask = msaaProbeGlowTexture;
-	globalFramebuffers.msaaProbeSamples = samples;
-	common->Printf( "msaaProbe: %d samples, %d x %d\n", samples, msaaProbeColorTexture->getDesc().width, msaaProbeColorTexture->getDesc().height );
+
+	// the reflections' copy: _currentRenderHDR's form at its size
+	if( globalFramebuffers.msaaReflectionImage == NULL )
+	{
+		globalFramebuffers.msaaReflectionImage = new idImage( "_msaaReflection" );
+		globalFramebuffers.msaaReflectionImage->DeferredPurgeImage();		// made here, never loaded from a file
+	}
+	const nvrhi::TextureDesc& hdrDesc = globalImages->currentRenderHDRImage->GetTextureHandle()->getDesc();
+	globalFramebuffers.msaaReflectionImage->GenerateImage( NULL, hdrDesc.width, hdrDesc.height, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
+	nvrhi::ITexture* reflection = globalFramebuffers.msaaReflectionImage->GetTextureHandle();
+
+	// the colour resolve's targets: the frame, the glow mask where it is multisampled, the reflections' copy where it was made
+	for( int i = 0; i < 4; i++ )
+	{
+		const bool glow = ( i & 1 ) != 0;
+		const bool copy = ( i & 2 ) != 0;
+		if( ( glow && !msaaGlowTexture ) || ( copy && reflection == NULL ) )
+		{
+			continue;
+		}
+		nvrhi::FramebufferDesc desc;
+		desc.addColorAttachment( globalImages->currentRenderHDRImage->GetTextureHandle() );
+		if( glow )
+		{
+			desc.addColorAttachment( globalImages->glowMaskImage->GetTextureHandle() );
+		}
+		if( copy )
+		{
+			desc.addColorAttachment( reflection );
+		}
+		globalFramebuffers.msaaResolveFBO[i] = new Framebuffer( va( "_msaaResolve%d", i ), desc );
+	}
+
+	globalFramebuffers.msaaColor = msaaColorTexture;
+	globalFramebuffers.msaaDepth = msaaDepthTexture;
+	globalFramebuffers.msaaNormals = msaaNormalsTexture;
+	globalFramebuffers.msaaGlowMask = msaaGlowTexture;
+	globalFramebuffers.msaaSamples = samples;
+	common->Printf( "MSAA: %d-sample targets, %d x %d\n", samples, msaaColorTexture->getDesc().width, msaaColorTexture->getDesc().height );
 }
-// ---- END WP-J17 ----
+// ---- END TRACK J ----
 
 // The scene's copy of the screen at the render size ( 00-PROPOSAL.md, 2.7 ): a scaled view's copies for reflections and
 // the post process go into it, whole image to whole image, and _currentRender binds it from the copy to the view's end
@@ -250,8 +314,10 @@ void Framebuffer::Shutdown()
 {
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
-	R_MsaaProbeRelease();			// WP-J17 ( timing prototype )
-	msaaProbeAsked = 0;
+	// ---- TRACK J ( WP-J17 ): MSAA's targets and the reflections' copy; the count decided again when they are made next ----
+	R_MsaaRelease( true );
+	R_MsaaResetHeld();
+	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J32 ): the scene's copy ( its framebuffer went with the list above ); and what the images are made
 	// for, decided again when they are made next ( vid_restart ) ----
 	R_SupersampleFreeSceneCopy( true );
@@ -343,9 +409,9 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 			.setDepthAttachment( globalImages->currentDepthImage->texture ) );
 
 	// ---- WP-J21: the frame, the glow mask as a second target and the same depth: bound for the stage loop's calls in a
-	// main view under the bloom's gate, from the first emitting stage on. The mask is one sample; under MSAA the
-	// frame is not, and the gate is off; so too on a device whose pipelines cannot give the mask its own blend state
-	// ( Vulkan's independentBlend ) ----
+	// main view under the bloom's gate, from the first emitting stage on. Not on a device whose pipelines cannot give the
+	// mask its own blend state ( Vulkan's independentBlend ). WP-J17: the frame is always single-sampled; under MSAA the
+	// main view's stage loops draw into the multisampled twin of this one ( _msaaGlow ) and the mask is resolved into it ----
 	globalFramebuffers.hdrGlowFBO = NULL;
 	if( globalImages->currentRenderHDRImage->texture->getDesc().sampleCount == 1 && deviceManager->GetIndependentBlendSupported() )
 	{
@@ -357,7 +423,7 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 	}
 	// ---- END WP-J21 ----
 
-	R_MsaaProbeMake();		// WP-J17 ( timing prototype ): nothing at r_msaaProbe 1
+	R_MsaaMake();		// TRACK J ( WP-J17 ): nothing at a count of 1
 
 	globalFramebuffers.postProcFBO = new Framebuffer( "_postProc",
 			nvrhi::FramebufferDesc()

@@ -864,6 +864,11 @@ struct viewDef_t
 	float				superSample;			// the view's factor an axis: 1, or 1.25 to 2 in quarters
 	bool				readsSceneCopy;			// a surface of the view reads the first copy of the screen ( set by R_LinkDrawSurfToView )
 	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): the view's projection takes TAA's jitter: the frame runs TAA and the view is not a capture
+	// ( R_SetupProjectionMatrix; the offset itself may be 0 at r_taaJitter 0 ). The shadow filter rotates and SSAO reads the
+	// jitter only where this holds, so a view without TAA draws a still picture on a still camera ----
+	bool				taaJittered;
+	// ---- END TRACK J ----
 
 	idScreenRect		scissor;
 	// for scissor clipping, local inside renderView viewport
@@ -1060,6 +1065,9 @@ struct setBufferCommand_t
 	int					superSampleQuarters;	// the factor an axis in quarters, the cap applied ( 4: no supersampling )
 	bool				superSampleTaa;			// TAA's images at the render size too ( supersampling with TAA )
 	int					superSampleWindow[2];	// the window's size the factor was capped for and the views were scaled at
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): MSAA's count for the frame's main view ( 1: none ); the back end makes its targets for it ----
+	int					msaaSamples;
 	// ---- END TRACK J ----
 };
 
@@ -1390,6 +1398,9 @@ public:
 	int						superSampleRefreshFrame;	// the frame whose first RenderScene checked it
 	setBufferCommand_t*		superSampleFrameHead;	// the first command of the frame being built; NULL outside a frame
 	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): the frame's MSAA count, decided with its supersampling ( 1: none ) ----
+	int						msaaSamples;
+	// ---- END TRACK J ----
 
 	int						frameCount;		// incremented every frame
 	int						viewCount;		// incremented every view (twice a scene if subviewed)
@@ -1665,6 +1676,14 @@ extern idCVar r_shadowMapImageSize;
 extern idCVar r_shadowMapJitterScale;
 //extern idCVar r_shadowMapBiasScale;
 extern idCVar r_shadowMapRandomizeJitter;
+// ---- TRACK J ( WP-J17 ): the shadow filter's per-frame rotation ( r_shadowMapRandomizeJitter's frameCount % 64 ) only in a
+// view whose projection takes TAA's jitter: TAA averages the rotation into a smooth penumbra; without TAA it would boil, so
+// the rotation is held still ( the owner's "fold them in", 2026-11-28 ). With TAA running, as before ----
+ID_INLINE bool R_ShadowFilterRotates( const viewDef_t* viewDef )
+{
+	return r_shadowMapRandomizeJitter.GetBool() && viewDef != NULL && viewDef->taaJittered;
+}
+// ---- END TRACK J ----
 extern idCVar r_bakeClearEmptyFaceDepth;		//puncho - concurrency D14
 extern idCVar r_shadowMapSamples;
 extern idCVar r_shadowMapSplits;
@@ -1780,16 +1799,23 @@ bool R_UsePixelatedLook();
 
 bool R_UseTemporalAA();
 
-// ---- WP-J17 ( timing prototype ): the multisampled count r_msaaProbe asks for ( 1, 2, 4 or 8 ), and true where it is not
-// what the targets were made for ( Framebuffer_NVRHI.cpp ) ----
-extern idCVar r_msaaProbe;
-int R_MsaaProbeWanted();
-bool R_MsaaProbeStale();
-// ---- END WP-J17 ----
+// ---- TRACK J ( WP-J17 ): MSAA ( RenderSystem_init.cpp ). The front end decides the frame's count with its supersampling
+// ( 1: none; 2, 4, 8 at r_antiAliasing 3 and 4, lowered to what the device makes ) and writes it into the frame's first
+// command; the back end holds it ( R_MsaaSetHeld ) and makes the main view's multisampled targets for it in
+// Framebuffer::ResizeFramebuffers ( R_MsaaTargetsMade ), again wherever the two differ ( R_MsaaTargetsStale ) ----
+extern idCVar r_msaa;
+extern idCVar r_msaaAlphaToCoverage;
+int R_MsaaFrameInUse();				// the front end's count for the frame being built
+int R_MsaaHeldSamples();			// the back end's: what the targets are to be made for
+bool R_MsaaSetHeld( const int samples );		// true where that changed
+void R_MsaaTargetsMade( const int samples );
+bool R_MsaaTargetsStale();
+void R_MsaaResetHeld();				// Framebuffer::Shutdown: decided again when the targets are made next
+// ---- END TRACK J ----
 // ---- TRACK J ( WP-J32 ): supersampling ( RenderSystem_init.cpp ) ----
 extern idCVar r_supersample;
 extern idCVar r_supersampleMaxPixels;
-// the method supersamples: r_antiAliasing 1 ( SSAA ) or 3 ( Yes ), the Doom 3 render mode, r_supersample above 1
+// the method supersamples: r_antiAliasing 1 ( SSAA; WP-J17: Yes is MSAA + TAA ), the Doom 3 render mode, r_supersample above 1
 bool R_UseSupersampling();
 // the factor in quarters lowered a quarter at a time until the render size of a window this size fits the cap
 int R_SupersampleCapQuarters( const int windowWidth, const int windowHeight, const int quarters );

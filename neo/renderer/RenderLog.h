@@ -73,8 +73,11 @@ enum renderLogMainBlock_t
 	MRB_DRAW_INTERACTIONS_TRANSLUCENT,
 	// ---- END X0 ----
 	MRB_SUPERSAMPLE,		// TRACK J ( WP-J32 ): a scaled main view's shrink to the window's size
-	MRB_MSAA_DEPTH,			// WP-J17 ( timing prototype ): the main view's multisampled depth prepass
-	MRB_MSAA_RESOLVE,		// WP-J17 ( timing prototype ): its weighted resolve and the glow mask's resolve
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's depth prepass, its depth and normals resolve, its colour resolve ----
+	MRB_MSAA_DEPTH,
+	MRB_MSAA_DEPTH_RESOLVE,
+	MRB_MSAA_RESOLVE,
+	// ---- END TRACK J ----
 	MRB_TOTAL,
 
 	MRB_TOTAL_QUERIES = MRB_TOTAL * 2,
@@ -101,10 +104,11 @@ private:
 	uint32							frameParity;
 
 	// ---- X0: main-block verification (renderer upgrade seams) ----
-	uint32							mainBlocksOpen;		// a bit per block open right now
-	uint32							mainBlocksUsed;		// a bit per block opened since the frame began
-	uint32							mainBlocksWarned;	// a bit per block already warned about, never cleared
-	compile_time_assert( MRB_TOTAL <= 32 );
+	// TRACK J ( WP-J17 ): 64 bits, as WP-J17's blocks took the 33rd
+	uint64							mainBlocksOpen;		// a bit per block open right now
+	uint64							mainBlocksUsed;		// a bit per block opened since the frame began
+	uint64							mainBlocksWarned;	// a bit per block already warned about, never cleared
+	compile_time_assert( MRB_TOTAL <= 64 );
 	// ---- END X0 ----
 
 	idStaticList<nvrhi::TimerQueryHandle, MRB_TOTAL* NUM_FRAME_DATA> timerQueries;

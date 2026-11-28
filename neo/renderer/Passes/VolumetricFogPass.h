@@ -87,6 +87,17 @@ public:
 	~VolumetricFogPass();
 
 	void	DrawSkyMask( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// opens no main block
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's sky mask as DrawSkyMask drew it ( NULL in every other view ), and the
+	// single-sampled mask the backend's depth resolve writes from it ----
+	nvrhi::ITexture*	SkyMaskMultisampled( const viewDef_t* viewDef ) const
+	{
+		return ( m_SkyMaskView == viewDef ) ? m_SkyMaskMS : NULL;
+	}
+	nvrhi::ITexture*	SkyMaskSingleSampled( const viewDef_t* viewDef ) const
+	{
+		return ( m_SkyMaskView == viewDef ) ? m_SkyMask : NULL;
+	}
+	// ---- END TRACK J ----
 	void	Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );		// inject, resolve, integrate
 	void	Apply( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );		// the composite
 	void	DebugTools( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// track V's debug overlay, called from DBG_RenderDebugTools
@@ -223,6 +234,7 @@ private:
 	nvrhi::ITexture*				m_SkyMask;
 	const viewDef_t*				m_SkyMaskView;
 	bool							m_SkyMaskEmpty;		// the mask is known to hold no mark: no clear is needed
+	nvrhi::ITexture*				m_SkyMaskMS;		// TRACK J ( WP-J17 ): the multisampled mask of m_SkyMaskView, or NULL
 
 	// the probe ( the console command fogProbe ): three columns of the integrated volume and the centre pixel of the
 	// fogged picture, read back and printed

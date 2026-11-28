@@ -383,6 +383,10 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 	}
 	// ---- END WP-J21 ----
 
+	// ---- TRACK J ( WP-J17 ): alpha to coverage, outside the blend's branch ( the prepass draws unblended ); every other
+	// state keeps it off, so no pipeline of before changes ----
+	renderState.blendState.setAlphaToCoverageEnable( ( stateBits & GLS_ALPHA_TO_COVERAGE ) != 0 );
+	// ---- END TRACK J ----
 
 	auto& depthStencilState = renderState.depthStencilState;
 
