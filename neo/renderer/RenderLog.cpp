@@ -70,7 +70,8 @@ const char* renderLogMainBlockLabels[] =
 	ASSERT_ENUM_STRING( MRB_VOLUMETRICS_APPLY,				27 ),
 	ASSERT_ENUM_STRING( MRB_DRAW_INTERACTIONS_TRANSLUCENT,	28 ),
 	// ---- END X0 ----
-	ASSERT_ENUM_STRING( MRB_TOTAL,							29 )
+	ASSERT_ENUM_STRING( MRB_SUPERSAMPLE,					29 ),	// TRACK J ( WP-J32 )
+	ASSERT_ENUM_STRING( MRB_TOTAL,							30 )
 };
 
 // ---- X0: frame-level main blocks (renderer upgrade seams) ----
@@ -426,6 +427,12 @@ void idRenderLog::FetchGPUTimers( backEndCounters_t& pc )
 					pc.gpuInteractionsTranslucentMicroSec = time;
 					break;
 				// ---- END X0 ----
+
+				// ---- TRACK J ( WP-J32 ): the shrink ( 0 in a frame without a scaled view ) ----
+				case MRB_SUPERSAMPLE:
+					pc.gpuSupersampleMicroSec = time;
+					break;
+				// ---- END TRACK J ----
 
 				default:
 					break;

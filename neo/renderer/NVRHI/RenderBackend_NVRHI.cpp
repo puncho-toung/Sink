@@ -3395,6 +3395,7 @@ idRenderBackend::idRenderBackend()
 	ssBloomDepth = NULL;
 	froxelFogParmsWindowWritten = false;
 	taaResolvedThisView = false;
+	ssSceneCopyBound = false;
 	// ---- END TRACK J ----
 	glowGateView = false;		// WP-J21: set for each view where it binds _hdr
 	glowMaskWritten = false;
@@ -3481,6 +3482,14 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 		// TODO(Stephen): Fix me.
 		image->ActuallyLoadImage( true, commandList );
 	}
+
+	// ---- TRACK J ( WP-J32 ): in a scaled view, after either copy of the screen, _currentRender is the render-size copy
+	// ( 00-PROPOSAL.md, 2.7 ): the one place every bind passes ----
+	if( ssSceneCopyBound && image == globalImages->currentRenderImage && globalFramebuffers.sceneCopyImage != NULL )
+	{
+		image = globalFramebuffers.sceneCopyImage;
+	}
+	// ---- END TRACK J ----
 
 	context.imageParms[context.currentImageParm] = image;
 }

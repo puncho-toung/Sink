@@ -129,6 +129,7 @@ void idMaterial::CommonInit()
 	suppressInSubview = false;
 	refCount = 0;
 	portalSky = false;
+	readsSceneCopy = false;		// TRACK J ( WP-J32 )
 	glowKey = GLOW_KEY_NONE;		// WP-J21
 	fastPathBumpImage = NULL;
 	fastPathDiffuseImage = NULL;
@@ -3522,6 +3523,32 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			pStage->drawStateBits |= GLS_DEPTHFUNC_EQUAL | GLS_DEPTHMASK;
 		}
 	}
+
+	// ---- TRACK J ( WP-J32 ): the mark on the first copy's two kinds of reader ( ReadsSceneCopy ): a portal sky with a
+	// stage that reads _currentRender, which keeps its sort above and so is drawn before the copy for the post process;
+	// and a reflect2 stage over a bump stage, the one stage the back end binds _currentRender for itself
+	// ( PrepareStageTexturing ) ----
+	{
+		bool hasBump = false;
+		bool hasReflect2 = false;
+		bool readsCurrentRender = false;
+		for( i = 0 ; i < numStages ; i++ )
+		{
+			const shaderStage_t* pStage = &pd->parseStages[i];
+			hasBump |= ( pStage->lighting == SL_BUMP );
+			hasReflect2 |= ( pStage->texture.texgen == TG_REFLECT_CUBE2 );
+			readsCurrentRender |= ( pStage->texture.image == globalImages->originalCurrentRenderImage );
+			if( pStage->newStage )
+			{
+				for( int j = 0 ; j < pStage->newStage->numFragmentProgramImages ; j++ )
+				{
+					readsCurrentRender |= ( pStage->newStage->fragmentProgramImages[j] == globalImages->originalCurrentRenderImage );
+				}
+			}
+		}
+		readsSceneCopy = ( hasReflect2 && hasBump ) || ( ( sort == SS_PORTAL_SKY || portalSky ) && readsCurrentRender );
+	}
+	// ---- END TRACK J ----
 
 	// determine if this surface will accept overlays / decals
 

@@ -478,6 +478,12 @@ public:
 		return stats_backend.gpuInteractionsTranslucentMicroSec;
 	}
 	// ---- END X0 ----
+	// ---- TRACK J ( WP-J32 ): the shrink's block ----
+	uint64		GetRendererGpuSupersampleMicroseconds() const
+	{
+		return stats_backend.gpuSupersampleMicroSec;
+	}
+	// ---- END TRACK J ----
 	// ---- TRACK S: counter getters ----
 	// ---- END TRACK S ----
 	// ---- TRACK F: counter getters ----

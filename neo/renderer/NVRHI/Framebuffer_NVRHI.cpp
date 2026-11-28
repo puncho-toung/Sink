@@ -100,6 +100,11 @@ void Framebuffer::Shutdown()
 {
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
+	// ---- TRACK J ( WP-J32 ): the scene's copy ( its framebuffer went with the list above ) ----
+	delete globalFramebuffers.sceneCopyImage;
+	globalFramebuffers.sceneCopyImage = NULL;
+	globalFramebuffers.sceneCopyFBO = NULL;
+	// ---- END TRACK J ----
 }
 
 void Framebuffer::ResizeFramebuffers( bool reloadImages )
@@ -168,6 +173,39 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 			depthDesc.debugName = "_ldrDepth";
 			ldrDepthTexture = deviceManager->GetDevice()->createTexture( depthDesc );
 			ldrDepth = ldrDepthTexture;
+		}
+	}
+	// ---- END TRACK J ----
+
+	// ---- TRACK J ( WP-J32 ): above factor 1 the scene's copy at the render size and its framebuffer ( 00-PROPOSAL.md, 2.7 ):
+	// a scaled view's copies of the screen for reflections and the post process go into it, whole image to whole image,
+	// and _currentRender binds it from the copy to the view's end, so what refracts or reflects is as fine as the frame.
+	// An image of the back end's own, outside the image manager's list ( which stays the list of factor 1 ), made again
+	// with every resize; none at factor 1 ----
+	globalFramebuffers.sceneCopyFBO = NULL;
+	{
+		int quarters;
+		bool taa;
+		R_SupersampleHeld( quarters, taa );
+		if( quarters > 4 )
+		{
+			int width, height;
+			R_SupersampleImageSize( false, width, height );
+			if( globalFramebuffers.sceneCopyImage == NULL )
+			{
+				globalFramebuffers.sceneCopyImage = new idImage( "_currentRenderScene" );
+				globalFramebuffers.sceneCopyImage->DeferredPurgeImage();		// made here, never loaded from a file
+			}
+			// _currentRender's form ( R_HDR_RGBA16FImage_ResNative ) at the render size
+			globalFramebuffers.sceneCopyImage->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
+			globalFramebuffers.sceneCopyFBO = new Framebuffer( "_sceneCopy",
+					nvrhi::FramebufferDesc()
+					.addColorAttachment( globalFramebuffers.sceneCopyImage->texture ) );
+		}
+		else
+		{
+			delete globalFramebuffers.sceneCopyImage;
+			globalFramebuffers.sceneCopyImage = NULL;
 		}
 	}
 	// ---- END TRACK J ----

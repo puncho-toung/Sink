@@ -611,8 +611,12 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 
 	int startTime = Sys_Microseconds();
 
-	int viewWidth = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
-	int viewHeight = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	// ---- TRACK J ( WP-J32 ): the buffer is half the view's place in the window, as at factor 1, not half its render-size
+	// viewport: the culler rasterises in its own pixels from the projection, so its size is only its cost ( 2.5 ) ----
+	const idScreenRect& mocRect = R_ViewWindowRect( viewDef );
+	int viewWidth = mocRect.x2 - mocRect.x1 + 1;
+	int viewHeight = mocRect.y2 - mocRect.y1 + 1;
+	// ---- END TRACK J ----
 
 	// reduce to half res
 	viewWidth = idMath::Floor( viewWidth * 0.5f );
@@ -636,6 +640,7 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 		viewHeight = Max( 16, ( viewHeight + 15 ) & ~15 );
 	}
 	tr.pc.c_mocOccluderTris = tr.pc.c_mocSkippedSize = tr.pc.c_mocSkippedBudget = 0;
+	R_SupersampleNoteCuller( viewDef, viewWidth, viewHeight );		// TRACK J ( WP-J32 ): supersampleInfo
 
 	const float zNear = ( viewDef->renderView.cramZNear ) ? ( r_znear.GetFloat() * 0.25f ) : r_znear.GetFloat();
 

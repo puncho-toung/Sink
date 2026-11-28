@@ -587,6 +587,109 @@ float R_SupersampleSharpenScale( const float factor )
 }
 // ---- END TRACK J ----
 
+// ---- TRACK J ( WP-J32 ): what the last main view kept on the screen ( 00-PROPOSAL.md, 2.5 ), for the kept sizes' gate:
+// each note is the last main view's ( no subview, no capture ) that reached it, with the view's own sizes and frame. The
+// front end writes the first two, the back end the fog's; supersampleInfo reads them on the main thread, a reading of
+// a few integers for a person, not a measure a frame depends on ----
+struct supersampleNoteView_t
+{
+	int		frame;		// tr.frameCount when noted; 0 never
+	int		quarters;
+	int		viewport[2];
+	int		window[2];
+};
+struct supersampleNotes_t
+{
+	supersampleNoteView_t	tilesView;
+	int						tileSize;
+	int						tiles[2];
+	supersampleNoteView_t	cullerView;
+	int						culler[2];
+	supersampleNoteView_t	fogView;
+	int						fogColumnPixels;
+	int						fogGrid[3];
+};
+static supersampleNotes_t ssNotes;
+
+static bool R_SupersampleNoteView( const viewDef_t* viewDef, supersampleNoteView_t& view )
+{
+	if( viewDef == NULL || viewDef->isSubview || ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
+	{
+		return false;
+	}
+	const idScreenRect& windowRect = R_ViewWindowRect( viewDef );
+	view.frame = tr.frameCount;
+	view.quarters = R_ViewSupersampleQuarters( viewDef );
+	view.viewport[0] = viewDef->viewport.GetWidth();
+	view.viewport[1] = viewDef->viewport.GetHeight();
+	view.window[0] = windowRect.GetWidth();
+	view.window[1] = windowRect.GetHeight();
+	return true;
+}
+
+void R_SupersampleNoteTiles( const viewDef_t* viewDef, const int tileSize, const int tilesX, const int tilesY )
+{
+	if( R_SupersampleNoteView( viewDef, ssNotes.tilesView ) )
+	{
+		ssNotes.tileSize = tileSize;
+		ssNotes.tiles[0] = tilesX;
+		ssNotes.tiles[1] = tilesY;
+	}
+}
+
+void R_SupersampleNoteCuller( const viewDef_t* viewDef, const int width, const int height )
+{
+	if( R_SupersampleNoteView( viewDef, ssNotes.cullerView ) )
+	{
+		ssNotes.culler[0] = width;
+		ssNotes.culler[1] = height;
+	}
+}
+
+void R_SupersampleNoteFog( const viewDef_t* viewDef, const int columnPixels, const int gridWidth, const int gridHeight, const int slices )
+{
+	if( R_SupersampleNoteView( viewDef, ssNotes.fogView ) )
+	{
+		ssNotes.fogColumnPixels = columnPixels;
+		ssNotes.fogGrid[0] = gridWidth;
+		ssNotes.fogGrid[1] = gridHeight;
+		ssNotes.fogGrid[2] = slices;
+	}
+}
+
+static void R_SupersamplePrintNoteView( const char* what, const supersampleNoteView_t& view )
+{
+	common->Printf( "supersampleInfo: %s view frame %d factor %g viewport %d %d window %d %d\n", what, view.frame, view.quarters * 0.25f,
+					view.viewport[0], view.viewport[1], view.window[0], view.window[1] );
+}
+
+CONSOLE_COMMAND( supersampleInfo, "prints supersampling's sizes: the frame's factor and images, and what the last main view kept on the screen ( the light-list tiles, the occlusion culler's buffer, the fog's grid, the reflection's stride ) and the first copies of the screen made and skipped above factor 1", NULL )
+{
+	int heldQuarters;
+	bool heldTaa;
+	R_SupersampleHeld( heldQuarters, heldTaa );
+	int imageWidth, imageHeight;
+	R_SupersampleImageSize( false, imageWidth, imageHeight );
+	common->Printf( "supersampleInfo: frame factor %g taa images %d images %d %d window %d %d r_antiAliasing %d r_supersample %g\n", tr.superSampleQuarters * 0.25f,
+					heldTaa ? 1 : 0, imageWidth, imageHeight, tr.GetWidth(), tr.GetHeight(), r_antiAliasing.GetInteger(), r_supersample.GetFloat() );
+
+	R_SupersamplePrintNoteView( "tiles", ssNotes.tilesView );
+	common->Printf( "supersampleInfo: tiles size %d count %d %d\n", ssNotes.tileSize, ssNotes.tiles[0], ssNotes.tiles[1] );
+	R_SupersamplePrintNoteView( "culler", ssNotes.cullerView );
+	common->Printf( "supersampleInfo: culler buffer %d %d\n", ssNotes.culler[0], ssNotes.culler[1] );
+	R_SupersamplePrintNoteView( "fog", ssNotes.fogView );
+	common->Printf( "supersampleInfo: fog columns %d grid %d %d %d\n", ssNotes.fogColumnPixels, ssNotes.fogGrid[0], ssNotes.fogGrid[1], ssNotes.fogGrid[2] );
+	// the stride the reflection's march takes in a view of the last noted factor ( RenderBackend.cpp, PrepareStageTexturing )
+	common->Printf( "supersampleInfo: reflection stride %g render pixels ( %g window pixels )\n", r_ssrStride.GetFloat() * ssNotes.tilesView.quarters * 0.25f, r_ssrStride.GetFloat() );
+
+	int lastFrame[2];
+	int64 total[2];
+	R_SupersampleFirstCopies( lastFrame, total );
+	common->Printf( "supersampleInfo: first copies last frame made %d skipped %d total made %lld skipped %lld\n", lastFrame[0], lastFrame[1],
+					( long long )total[0], ( long long )total[1] );
+}
+// ---- END TRACK J ----
+
 bool R_UseHiZ()
 {
 	// TODO check for driver problems here

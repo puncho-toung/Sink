@@ -470,6 +470,9 @@ public:
 	bool							froxelFogParmsWindowWritten;	// the fog's apply wrote it in this view
 private:
 	bool							taaResolvedThisView;	// TemporalAAPass resolved this view into _taaResolved
+	// a scaled view copied the screen into the scene's copy ( globalFramebuffers.sceneCopyImage ): until the view's end
+	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )
+	bool							ssSceneCopyBound;
 	// ---- END TRACK J ----
 	// ---- TRACK S: shadow cache members ----
 	nvrhi::ShaderHandle				shadowCacheCopyVS;

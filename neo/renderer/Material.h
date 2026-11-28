@@ -987,6 +987,14 @@ public:
 	{
 		return portalSky;
 	};
+	// ---- TRACK J ( WP-J32 ): the material reads the first copy of the screen, the one a view makes for reflections: a
+	// portal sky with a _currentRender stage, or a reflect2 stage over a bump stage. A view drawn above factor 1 makes that
+	// copy only where it draws such a material ( RenderBackend.cpp ) ----
+	bool				ReadsSceneCopy() const
+	{
+		return readsSceneCopy;
+	}
+	// ---- END TRACK J ----
 	// WP-J21: the material's own glow word ( glowKey_t ); each stage's mark is in shaderStage_t::glowMark
 	int					GetGlowKey() const
 	{
@@ -1127,6 +1135,7 @@ private:
 
 	bool				suppressInSubview;
 	bool				portalSky;
+	bool				readsSceneCopy;		// TRACK J ( WP-J32 ): ReadsSceneCopy
 	int					refCount;
 	int					glowKey;			// WP-J21: the material's word, glowKey_t
 };

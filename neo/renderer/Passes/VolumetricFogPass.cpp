@@ -1243,7 +1243,14 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	const int gridSlices = ( quality >= 0 ) ? qualitySlices[ quality ] : idMath::ClampInt( 8, 256, r_volumetricFogSlices.GetInteger() );
 	const int wantedColumnPixels = ( quality >= 0 ) ? qualityColumnPixels[ quality ] : idMath::ClampInt( 4, 64, r_volumetricFogColumnPixels.GetInteger() );
 	int columnPixels = wantedColumnPixels;
-	while( columnPixels < 64 && ( ( ( int )renderDesc.width + columnPixels - 1 ) / columnPixels ) * ( ( ( int )renderDesc.height + columnPixels - 1 ) / columnPixels ) * gridSlices > FROXEL_MAX_CELLS )
+	// ---- TRACK J ( WP-J32 ): in a scaled view the columns keep their size on the screen: chosen, cap and all, for the
+	// window's size ( the images' size at factor 1 ), then times the view's factor, rounded up so the grid is never more
+	// columns than the window's; 12 window pixels are 18 render pixels at 1.5 and the grid is factor 1's ( 2.5 ) ----
+	const int fogQuarters = R_ViewSupersampleQuarters( viewDef );
+	const int capWidth = ( fogQuarters > 4 ) ? renderSystem->GetWidth() : ( int )renderDesc.width;
+	const int capHeight = ( fogQuarters > 4 ) ? renderSystem->GetHeight() : ( int )renderDesc.height;
+	// ---- END TRACK J ----
+	while( columnPixels < 64 && ( ( capWidth + columnPixels - 1 ) / columnPixels ) * ( ( capHeight + columnPixels - 1 ) / columnPixels ) * gridSlices > FROXEL_MAX_CELLS )
 	{
 		columnPixels += 1;		// V5e ( review O2-3 ): a pixel at a time: a finer level never has fewer froxels than a lower one ( F1-4 )
 	}
@@ -1256,6 +1263,12 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 			idLib::Warning( "VolumetricFogPass: %s %d with %d slices is more than %d froxels at this render size, the columns are %d pixels", ( quality >= 0 ) ? "r_volumetricFogQuality's columns" : "r_volumetricFogColumnPixels", wantedColumnPixels, gridSlices, FROXEL_MAX_CELLS, columnPixels );
 		}
 	}
+	// ---- TRACK J ( WP-J32 ): the window's columns times the factor ----
+	if( fogQuarters > 4 )
+	{
+		columnPixels = ( columnPixels * fogQuarters + 3 ) >> 2;
+	}
+	// ---- END TRACK J ----
 	if( !CheckVolumes( ( ( int )renderDesc.width + columnPixels - 1 ) / columnPixels, ( ( int )renderDesc.height + columnPixels - 1 ) / columnPixels, gridSlices ) || !CheckInjectSet() )
 	{
 		return;
@@ -1271,6 +1284,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	const int gridHeight = Min( ( viewHeight + columnPixels - 1 ) / columnPixels, m_GridHeight );
 	m_ViewGridWidth = gridWidth;
 	m_ViewGridHeight = gridHeight;
+	R_SupersampleNoteFog( viewDef, columnPixels, gridWidth, gridHeight, gridSlices );		// TRACK J ( WP-J32 ): supersampleInfo
 	// The kernels fill one column and one row more, where the volumes have them: at the view's last column and row
 	// the lookup's filter also fetches the next froxel, at weight 0, and a froxel that nothing wrote may hold anything
 	const int fillWidth = Min( gridWidth + 1, m_GridWidth );
@@ -2485,6 +2499,9 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		{
 			nvrhi::BufferDesc windowParmsDesc = backEnd.froxelFogParms->getDesc();
 			windowParmsDesc.debugName = "FroxelFogParmsWindow";
+			// the made buffer's desc carries the write access the device gave the volatile buffer; a new volatile buffer
+			// must ask for none ( NVRHI's Sys_Error otherwise, phase B's fog run at 1.5 )
+			windowParmsDesc.cpuAccess = nvrhi::CpuAccessMode::None;
 			backEnd.froxelFogParmsWindow = m_Device->createBuffer( windowParmsDesc );
 		}
 		if( backEnd.froxelFogParmsWindow )

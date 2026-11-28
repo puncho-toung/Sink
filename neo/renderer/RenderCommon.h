@@ -990,6 +990,13 @@ ID_INLINE const idScreenRect& R_ViewWindowRect( const viewDef_t* viewDef )
 {
 	return R_ViewIsScaled( viewDef ) ? viewDef->windowRect : viewDef->viewport;
 }
+
+// the view's factor in quarters of a pixel an axis ( 4 in every view that is not scaled ): the sizes that keep their size
+// on the screen ( 2.5 ) are a window-pixel size times it, so each product is whole
+ID_INLINE int R_ViewSupersampleQuarters( const viewDef_t* viewDef )
+{
+	return R_ViewIsScaled( viewDef ) ? idMath::Ftoi( viewDef->superSample * 4.0f + 0.5f ) : 4;
+}
 // ---- END TRACK J ----
 
 
@@ -1787,6 +1794,14 @@ void R_SupersampleImageSize( const bool taaImage, int& width, int& height );
 bool R_SupersampleTaaFits( const viewDef_t* viewDef );
 // the number TAA's sharpening is multiplied by in a view of this factor ( a look value )
 float R_SupersampleSharpenScale( const float factor );
+// what the last main view kept on the screen, for supersampleInfo ( the kept sizes' gate ): the light-list tiles, the
+// occlusion culler's buffer, the fog's grid; subviews and captures are not noted
+void R_SupersampleNoteTiles( const viewDef_t* viewDef, const int tileSize, const int tilesX, const int tilesY );
+void R_SupersampleNoteCuller( const viewDef_t* viewDef, const int width, const int height );
+void R_SupersampleNoteFog( const viewDef_t* viewDef, const int columnPixels, const int gridWidth, const int gridHeight, const int slices );
+// the first copies of the screen the views above factor 1 made and skipped: the last frame's and all since start-up
+// ( RenderBackend.cpp )
+void R_SupersampleFirstCopies( int lastFrame[2], int64 total[2] );
 // ---- END TRACK J ----
 
 bool R_UseHiZ();

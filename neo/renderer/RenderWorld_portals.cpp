@@ -230,7 +230,10 @@ float R_ProjectedBoundsPixels( const idBounds& bounds, const viewDef_t* view )
 	const float distance = ( bounds.GetCenter() - view->renderView.vieworg ).Length();
 	const float diameter = ( bounds[1] - bounds[0] ).Length();
 	const float denominator = 2.0f * distance * idMath::Tan( DEG2RAD( view->renderView.fov_y * 0.5f ) );
-	return denominator > 0.0f ? diameter * view->viewport.GetHeight() / denominator : idMath::INFINITUM;
+	// ---- TRACK J ( WP-J32 ): pixels of the view's place in the window, so distance culling, the culler's smallest occluder
+	// and model LOD judge an object by its size on the screen at every factor ( 2.5 ); the viewport at factor 1 ----
+	return denominator > 0.0f ? diameter * R_ViewWindowRect( view ).GetHeight() / denominator : idMath::INFINITUM;
+	// ---- END TRACK J ----
 }
 
 float R_VisibilityFade( const idBounds& bounds, float maxDistance, float minPixels, const viewDef_t* view, int& reason )

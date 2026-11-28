@@ -358,6 +358,9 @@ struct backEndCounters_t
 	uint64	gpuVolumetricsApplyMicroSec;
 	uint64	gpuInteractionsTranslucentMicroSec;
 	// ---- END X0 ----
+	// ---- TRACK J ( WP-J32 ): a scaled main view's shrink ( MRB_SUPERSAMPLE ); 0 in a frame without one ----
+	uint64	gpuSupersampleMicroSec;
+	// ---- END TRACK J ----
 	// ---- TRACK S: shadow cache counters ----
 	// ---- END TRACK S ----
 	// ---- TRACK F: light list counters ----

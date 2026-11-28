@@ -72,6 +72,7 @@ enum renderLogMainBlock_t
 	MRB_VOLUMETRICS_APPLY,
 	MRB_DRAW_INTERACTIONS_TRANSLUCENT,
 	// ---- END X0 ----
+	MRB_SUPERSAMPLE,		// TRACK J ( WP-J32 ): a scaled main view's shrink to the window's size
 	MRB_TOTAL,
 
 	MRB_TOTAL_QUERIES = MRB_TOTAL * 2,

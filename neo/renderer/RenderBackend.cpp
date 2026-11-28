@@ -128,6 +128,57 @@ idCVar r_skipInteractionFastPath( "r_skipInteractionFastPath", "1", CVAR_RENDERE
 idCVar r_useLightStencilSelect( "r_useLightStencilSelect", "0", CVAR_RENDERER | CVAR_BOOL, "use stencil select pass" );
 static idCVar r_logCameraCuts( "r_logCameraCuts", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "print a line for every camera cut that drops the motion vectors and the TAA history" );
 
+// ---- TRACK J ( WP-J32 ): supersampling's copies of the screen ( supersample-2026-11-27/00-PROPOSAL.md, 2.7 ) ----
+static idCVar r_supersampleCopyAlways( "r_supersampleCopyAlways", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer: 1 = a view drawn above factor 1 makes the first copy of the screen ( for reflections ) whether or not it draws a surface that reads it, as every view does at factor 1" );
+
+// the first copies of the screen in the views drawn above factor 1: made, and skipped because no surface of the view reads
+// it; this frame's ( counted by the back end ), the last whole frame's and all since start-up ( supersampleInfo )
+static int ssFirstCopies[2];
+static int ssFirstCopiesLastFrame[2];
+static int64 ssFirstCopiesTotal[2];
+
+void R_SupersampleFirstCopies( int lastFrame[2], int64 total[2] )
+{
+	lastFrame[0] = ssFirstCopiesLastFrame[0];
+	lastFrame[1] = ssFirstCopiesLastFrame[1];
+	total[0] = ssFirstCopiesTotal[0];
+	total[1] = ssFirstCopiesTotal[1];
+}
+
+/*
+=================
+R_SupersampleFirstCopyWanted
+
+Whether a view makes the first copy of the screen, the one for reflections ( r_useSSR ). Every view at factor 1, as before.
+A view drawn above factor 1 only where it draws a surface whose material reads that copy ( idMaterial::ReadsSceneCopy:
+a portal sky with a _currentRender stage, a reflect2 stage over a bump stage ), or under r_supersampleCopyAlways; a
+copy no surface reads would only cost the render size's bandwidth. Counted for supersampleInfo
+=================
+*/
+static bool R_SupersampleFirstCopyWanted( const viewDef_t* viewDef )
+{
+	if( !R_ViewIsScaled( viewDef ) || globalFramebuffers.sceneCopyFBO == NULL )
+	{
+		return true;
+	}
+	bool wanted = r_supersampleCopyAlways.GetBool();
+	for( int i = 0; i < viewDef->numDrawSurfs && !wanted; i++ )
+	{
+		const drawSurf_t* surf = viewDef->drawSurfs[i];
+		wanted = ( surf->material != NULL && surf->material->ReadsSceneCopy() );
+	}
+	ssFirstCopies[ wanted ? 0 : 1 ]++;
+	return wanted;
+}
+
+// where a copy of the screen goes: the scene's copy at the render size in a scaled view, _currentRender otherwise ( the
+// window's size, as before )
+static Framebuffer* R_SupersampleCopyTarget( const viewDef_t* viewDef )
+{
+	return ( R_ViewIsScaled( viewDef ) && globalFramebuffers.sceneCopyFBO != NULL ) ? globalFramebuffers.sceneCopyFBO : globalFramebuffers.postProcFBO;
+}
+// ---- END TRACK J ----
+
 extern idCVar stereoRender_swapEyes;
 
 // SRS - flag indicating whether we are drawing a 3d view vs. a 2d-only view (e.g. menu or pda)
@@ -495,6 +546,13 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 		// general SSR parms
 		idVec4 ssrParms;
 		ssrParms.x = r_ssrStride.GetFloat();
+		// ---- TRACK J ( WP-J32 ): the march's stride is in the scene's pixels: in a scaled view the stride times the factor, so a
+		// reflection reaches as far across the screen as at factor 1 ( 2.5 ) ----
+		if( R_ViewIsScaled( viewDef ) )
+		{
+			ssrParms.x *= viewDef->superSample;
+		}
+		// ---- END TRACK J ----
 		ssrParms.y = r_ssrMaxDistance.GetFloat();
 		ssrParms.z = r_ssrZThickness.GetFloat();
 		ssrParms.w = r_ssrJitter.GetFloat();
@@ -6463,9 +6521,12 @@ nvrhi::ITexture* idRenderBackend::SupersampleShrink( const viewDef_t* _viewDef )
 	}
 
 	OPTICK_GPU_EVENT( "Render_SupersampleShrink" );
+	// the shrink's own GPU timer ( the map rows' gpuSupersample ), named at its close as the tonemap's is
+	renderLog.OpenMainBlock( MRB_SUPERSAMPLE );
 	renderLog.OpenBlock( "Render_SupersampleShrink", colorBlue );
 	supersamplePass->Shrink( commandList, _viewDef, frame, globalImages->glowMaskImage->GetTextureHandle(), globalImages->hierarchicalZbufferImage->GetTextureHandle(), flags );
 	renderLog.CloseBlock();
+	renderLog.CloseMainBlock( MRB_SUPERSAMPLE );
 	ResetGraphicsStateCache();
 
 	if( bloomView )
@@ -6794,6 +6855,15 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	{
 		return;
 	}
+
+	// ---- TRACK J ( WP-J32 ): the first copies of the screen the last frame made and skipped above factor 1 ( supersampleInfo ) ----
+	for( int i = 0; i < 2; i++ )
+	{
+		ssFirstCopiesLastFrame[i] = ssFirstCopies[i];
+		ssFirstCopiesTotal[i] += ssFirstCopies[i];
+		ssFirstCopies[i] = 0;
+	}
+	// ---- END TRACK J ----
 
 	// ---- TRACK J ( WP-J32 ): the frame's first RC_SET_BUFFER carries the supersampling its views were made for. Where it
 	// is not what the images were made for, they are made again by the path a window resize takes ( which clears the
@@ -7408,7 +7478,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_SSR );
 	}
-	if( is3D && r_useSSR.GetBool() && R_UseHiZ() )
+	// TRACK J ( WP-J32 ): above factor 1 only where a surface reads it ( R_SupersampleFirstCopyWanted )
+	if( is3D && r_useSSR.GetBool() && R_UseHiZ() && R_SupersampleFirstCopyWanted( _viewDef ) )
 	{
 		OPTICK_GPU_EVENT( "Resolve_Screen4SSR" );
 
@@ -7425,8 +7496,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			BlitParameters blitParms;
 			nvrhi::IFramebuffer* currentFB = ( nvrhi::IFramebuffer* )currentFrameBuffer->GetApiObject();
 			blitParms.sourceTexture = currentFB->getDesc().colorAttachments[0].texture;
-			blitParms.targetFramebuffer = globalFramebuffers.postProcFBO->GetApiObject(); // _currentRender image
-			blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetWidth(), renderSystem->GetHeight() );
+			// ---- TRACK J ( WP-J32 ): in a scaled view the render-size scene's copy, whole image to whole image, which
+			// _currentRender then binds; _currentRender itself, at the window's size, in every other view ----
+			Framebuffer* copyTarget = R_SupersampleCopyTarget( _viewDef );
+			blitParms.targetFramebuffer = copyTarget->GetApiObject(); // _currentRender image
+			blitParms.targetViewport = nvrhi::Viewport( copyTarget->GetWidth(), copyTarget->GetHeight() );
+			ssSceneCopyBound = ( copyTarget == globalFramebuffers.sceneCopyFBO );
+			// ---- END TRACK J ----
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 		}
 		ResetGraphicsStateCache();
@@ -7592,8 +7668,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			BlitParameters blitParms;
 			nvrhi::IFramebuffer* currentFB = ( nvrhi::IFramebuffer* )currentFrameBuffer->GetApiObject();
 			blitParms.sourceTexture = currentFB->getDesc().colorAttachments[0].texture;
-			blitParms.targetFramebuffer = globalFramebuffers.postProcFBO->GetApiObject(); // _currentRender image
-			blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetWidth(), renderSystem->GetHeight() );
+			// ---- TRACK J ( WP-J32 ): in a scaled view the render-size scene's copy, whole image to whole image, which
+			// _currentRender then binds; _currentRender itself, at the window's size, in every other view ----
+			Framebuffer* copyTarget = R_SupersampleCopyTarget( _viewDef );
+			blitParms.targetFramebuffer = copyTarget->GetApiObject(); // _currentRender image
+			blitParms.targetViewport = nvrhi::Viewport( copyTarget->GetWidth(), copyTarget->GetHeight() );
+			ssSceneCopyBound = ( copyTarget == globalFramebuffers.sceneCopyFBO );
+			// ---- END TRACK J ----
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 		}
 		ResetGraphicsStateCache();
@@ -7974,6 +8055,7 @@ void idRenderBackend::DrawView( const void* data, const int stereoEye )
 	// we will need to do a new copyTexSubImage of the screen
 	// when a SS_POST_PROCESS material is used
 	currentRenderCopied = false;
+	ssSceneCopyBound = false;		// TRACK J ( WP-J32 ): _currentRender is the window's until a scaled view copies the screen
 
 	// if there aren't any drawsurfs, do nothing
 	if( !viewDef->numDrawSurfs )
@@ -8021,6 +8103,7 @@ void idRenderBackend::DrawView( const void* data, const int stereoEye )
 
 		DrawViewInternal( cmd->viewDef, stereoEye );
 	}
+	ssSceneCopyBound = false;		// TRACK J ( WP-J32 ): and again at the view's end: the post process and the 2D read the window's
 
 	// RB: Support motion blur in the future again?
 	// It is the worst thing next to depth of field

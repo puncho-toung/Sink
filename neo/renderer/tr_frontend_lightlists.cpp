@@ -1165,6 +1165,17 @@ void R_NumberRecordLights()
 	// a tile is as large as r_zbinTileSize asks, and larger where the view would pass the builder's LL_MAX_TILES
 	// tiles a side ( 8-pixel tiles in a view wider than 4,096 pixels )
 	parms.tileSize = Max( r_zbinTileSize.GetInteger(), ( Max( parms.width, parms.height ) + LL_MAX_TILES - 1 ) / LL_MAX_TILES );
+	// ---- TRACK J ( WP-J32 ): in a scaled view a tile keeps its size on the screen: chosen as above for the view's place in
+	// the window, then times the factor ( 16 window pixels are 24 render pixels at 1.5 ), rounded up so the tile count is
+	// never more than the window's; at r_zbinTileSize 8 or 16 the product is whole and the count is the window's
+	// ( supersample-2026-11-27/00-PROPOSAL.md, 2.5 ). The tiles only cull: the picture is the same at any size ----
+	if( R_ViewIsScaled( viewDef ) )
+	{
+		const int windowTile = Max( r_zbinTileSize.GetInteger(), ( Max( viewDef->windowRect.GetWidth(), viewDef->windowRect.GetHeight() ) + LL_MAX_TILES - 1 ) / LL_MAX_TILES );
+		parms.tileSize = ( windowTile * R_ViewSupersampleQuarters( viewDef ) + 3 ) >> 2;
+	}
+	R_SupersampleNoteTiles( viewDef, parms.tileSize, ( parms.width + parms.tileSize - 1 ) / parms.tileSize, ( parms.height + parms.tileSize - 1 ) / parms.tileSize );
+	// ---- END TRACK J ----
 	parms.numBins = r_zbinCount.GetInteger();
 	parms.binFar = Max( r_zbinFar.GetFloat(), 1.0f );
 	parms.wideDepth = r_zbinWideDepth.GetFloat();

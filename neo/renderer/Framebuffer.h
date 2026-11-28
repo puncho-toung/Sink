@@ -167,6 +167,12 @@ struct globalFramebuffers_t
 	// ---- END TRACK J ----
 	Framebuffer*				guiRenderTargetFBO;
 	Framebuffer*				accumFBO;
+	// ---- TRACK J ( WP-J32 ): above factor 1 only, the scene's copy at the render size and its framebuffer: a scaled view's
+	// two copies of the screen go into it, and _currentRender binds it while the back end's flag says so
+	// ( idRenderBackend::SetCurrentImage ). Not an image of the image manager's list; NULL at factor 1 ----
+	Framebuffer*				sceneCopyFBO;
+	idImage*					sceneCopyImage;
+	// ---- END TRACK J ----
 };
 
 extern globalFramebuffers_t globalFramebuffers;
