@@ -920,6 +920,38 @@ static void CreateMapLights( const idMapFile* dmapFile )
 
 }
 
+//puncho start - Phase 2C 2C-2 (WP2.6)
+idCVar dmap_terrainSelfTest( "dmap_terrainSelfTest", "0", CVAR_TOOL | CVAR_BOOL, "Phase 2C terrain: check every folded tile's brushes against the parse of its own Valve 220 text, bit for bit (TC7); a difference refuses the map" );
+idCVar dmap_terrainWorkers( "dmap_terrainWorkers", "0", CVAR_TOOL | CVAR_INTEGER, "Phase 2C terrain: worker threads of the fold, 0 = the logical cores (at most 16); changes no output", 0.0f, 64.0f );
+
+/*
+================
+Dmap_TerrainReport
+
+After a parse with the fold: the .terrainlog beside the map (save path; dmap only), the fold line, and on a refusal the
+findings, one per line, then ERROR: refused: terrain <n> (TC11), which ends the compile with exit 1 before any output
+================
+*/
+void Dmap_TerrainReport( const idMapFile* mapFile, bool writeLog )
+{
+	const idMapTerrain* terrain = mapFile ? mapFile->GetTerrain() : NULL;
+	if( terrain == NULL )
+	{
+		return;
+	}
+	if( writeLog )
+	{
+		terrain->WriteLog( mapFile->GetName(), mapFile->GetGeometryCRC() );
+	}
+	if( terrain->IsRefused() )
+	{
+		terrain->PrintFindings( false );
+		common->Error( "refused: terrain %d", terrain->GetNumFindings() );
+	}
+	common->Printf( "terrain: %s\n", terrain->GetFoldLine().c_str() );
+}
+//puncho end
+
 /*
 ================
 LoadDMapFile
@@ -938,6 +970,13 @@ bool LoadDMapFile( const char* filename )
 
 	// load and parse the map file into canonical form
 	dmapGlobals.dmapFile = new idMapFile();
+	//puncho start - Phase 2C 2C-2 (WP2.6, TC7): dmap folds; the cm build below gets the folded map
+	terrainFoldSettings_t terrainSettings;
+	terrainSettings.materialTest = CM_TerrainMaterialTest;
+	terrainSettings.selfTest = dmap_terrainSelfTest.GetBool();
+	terrainSettings.numWorkers = dmap_terrainWorkers.GetInteger();
+	dmapGlobals.dmapFile->SetFoldTerrain( true, &terrainSettings );
+	//puncho end
 	if( !dmapGlobals.dmapFile->Parse( filename ) )
 	{
 		delete dmapGlobals.dmapFile;
@@ -945,6 +984,7 @@ bool LoadDMapFile( const char* filename )
 		common->Warning( "Couldn't load map file: '%s'", filename );
 		return false;
 	}
+	Dmap_TerrainReport( dmapGlobals.dmapFile, true );	//puncho - Phase 2C 2C-2 (WP2.6)
 
 	dmapGlobals.mapPlanes.Clear();
 	dmapGlobals.mapPlanes.SetGranularity( 1024 );

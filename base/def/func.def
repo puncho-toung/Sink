@@ -13,6 +13,16 @@ entityDef func_group {
 	"editor_usage"				"Used to group brushes together just for editor convenience.  They are turned into normal brushes by the utilities."
 }
 
+// Phase 2C 2C-2 (TC5): one 1024 x 1024 terrain tile as in-map rows (sinkbroom's terrain node writes them). No primitives;
+// the compilers fold the rows into structural worldspawn brushes; never spawned.
+entityDef func_terrain {
+	"editor_color"				"0.4 0.7 0.3"
+	"editor_mins"				"?"
+	"editor_maxs"				"?"
+	"editor_usage"				"Terrain tile rows (terrain_* keys, written by the editor's terrain node). dmap, runAAS and the collision fallback fold them into worldspawn brushes; the game never spawns it."
+	"dmapOnly"					"1"
+}
+
 entityDef func_decal {
 	"editor_color"			"1 0.5 0"
 	"editor_mins"			"-8 -8 -8"

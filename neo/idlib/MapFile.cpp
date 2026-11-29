@@ -734,6 +734,57 @@ void idMapBrushSide::SetPlanePointsDouble( const double points[3][3] )
 }
 //puncho end
 
+//puncho start - Phase 2C 2C-2 (WP2.2)
+/*
+=================
+idMapBrushSide::SetValve220
+
+The side set-up of idMapBrush::ParseValve220, factored out so the terrain fold (idMapTerrain) builds its sides through the
+code the parser runs: TC7's folded brushes equal ParseValve220( WriteBrushText( ... ) ) bit for bit. The statements and
+their order are the parser's.
+=================
+*/
+void idMapBrushSide::SetValve220( const idVec3 points[3], const double pointsDouble[3][3], const idVec3& sideOrigin, const char* sideMaterial,
+								  const float valve[2][4], const float scale[2] )
+{
+	// backup source points
+	planepts[0] = points[0];
+	planepts[1] = points[1];
+	planepts[2] = points[2];
+
+	idVec3 local[3];
+	local[0] = points[0] - sideOrigin;
+	local[1] = points[1] - sideOrigin;
+	local[2] = points[2] - sideOrigin;
+
+	plane.FromPoints( local[0], local[1], local[2] );
+
+	//puncho - Phase 2C P2.6: an axial side keeps no double points (see ParseValve220's history)
+	if( plane.Type() >= PLANETYPE_TRUEAXIAL )
+	{
+		SetPlanePointsDouble( pointsDouble );	//puncho - Phase 2C P2.4: kept where float does not hold the text's value
+	}
+
+	material = sideMaterial;
+	projection = idMapBrushSide::PROJECTION_VALVE220;
+
+	for( int axis = 0; axis < 2; axis++ )
+	{
+		for( int comp = 0; comp < 4; comp++ )
+		{
+			texValve[axis][comp] = valve[axis][comp];
+		}
+	}
+
+	texScale[0] = scale[0];
+	texScale[1] = scale[1];
+
+	texMat[0] = idVec3( 0.03125f, 0.0f, 0.0f );
+	texMat[1] = idVec3( 0.0f, 0.03125f, 0.0f );
+	origin = sideOrigin;
+}
+//puncho end
+
 /*
 =================
 idMapBrush::ParseValve220
@@ -744,6 +795,8 @@ idMapBrush* idMapBrush::ParseValve220( idLexer& src, const idVec3& origin )
 	float scale[2], rotate;
 	idVec3 planepts[3];
 	double points[3][3];	//puncho - Phase 2C P2.4
+	float valve[2][4];		//puncho - Phase 2C 2C-2 (WP2.2)
+	idStr material;			//puncho - Phase 2C 2C-2 (WP2.2)
 	idToken token;
 	idList<idMapBrushSide*> sides;
 	idMapBrushSide*	side;
@@ -770,25 +823,10 @@ idMapBrush* idMapBrush::ParseValve220( idLexer& src, const idVec3& origin )
 			return NULL;
 		}
 
-		// backup source points
-		side->planepts[0] = planepts[0];
-		side->planepts[1] = planepts[1];
-		side->planepts[2] = planepts[2];
-
-		planepts[0] -= origin;
-		planepts[1] -= origin;
-		planepts[2] -= origin;
-
-		side->plane.FromPoints( planepts[0], planepts[1], planepts[2] );
-
-		//puncho start - Phase 2C P2.6: an axial side keeps no double points (Opus E NOTE 2): idBrushFrame::PlaneFromPoints
-		// returns before it reads a point when the reader's plane is axial: the collision model's and the AAS's is this one,
-		// degeneracies fixed (axial stays axial); dmap's is its plane set's match (an earlier side's within NORMAL_EPSILON)
-		if( side->plane.Type() >= PLANETYPE_TRUEAXIAL )
-		{
-			side->SetPlanePointsDouble( points );	//puncho - Phase 2C P2.4: kept where float does not hold the text's value
-		}
-		//puncho end
+		//puncho - Phase 2C 2C-2 (WP2.2): the points, the plane and the double points are set by SetValve220 below.
+		// Phase 2C P2.6: an axial side keeps no double points (Opus E NOTE 2): idBrushFrame::PlaneFromPoints returns before it
+		// reads a point when the reader's plane is axial: the collision model's and the AAS's is this one, degeneracies fixed
+		// (axial stays axial); dmap's is its plane set's match (an earlier side's within NORMAL_EPSILON)
 
 		// read the material
 		if( !src.ReadTokenOnLine( &token ) )
@@ -836,13 +874,12 @@ idMapBrush* idMapBrush::ParseValve220( idLexer& src, const idVec3& origin )
 		// we have an implicit 'textures/' in the old format
 		if( numberToken.type == TT_NUMBER )
 		{
-			side->material = "textures/" + numberToken + token;
+			material = "textures/" + numberToken + token;
 		}
 		else
 		{
-			side->material = "textures/" + token;
+			material = "textures/" + token;
 		}
-		side->projection = idMapBrushSide::PROJECTION_VALVE220;
 
 		for( int axis = 0; axis < 2; axis++ )
 		{
@@ -850,7 +887,7 @@ idMapBrush* idMapBrush::ParseValve220( idLexer& src, const idVec3& origin )
 
 			for( int comp = 0; comp < 4; comp++ )
 			{
-				side->texValve[axis][comp] = src.ParseFloat();
+				valve[axis][comp] = src.ParseFloat();
 			}
 
 			src.ExpectTokenString( "]" );
@@ -874,12 +911,8 @@ idMapBrush* idMapBrush::ParseValve220( idLexer& src, const idVec3& origin )
 		}
 		*/
 
-		side->texScale[0] = scale[0];
-		side->texScale[1] = scale[1];
-
-		side->texMat[0] = idVec3( 0.03125f, 0.0f, 0.0f );
-		side->texMat[1] = idVec3( 0.0f, 0.03125f, 0.0f );
-		side->origin = origin;
+		//puncho - Phase 2C 2C-2 (WP2.2): the side's set-up, shared with the terrain fold
+		side->SetValve220( planepts, points, origin, material, valve, scale );
 
 		// Q2 allowed override of default flags and values, but we don't any more
 		if( src.ReadTokenOnLine( &token ) )
@@ -1592,6 +1625,9 @@ unsigned int idMapEntity::GetGeometryCRC() const
 		}
 	}
 
+	//puncho - Phase 2C 2C-2 (TC5): a func_terrain's geometry is its rows (0 for every other entity)
+	crc ^= idMapTerrain::RowsCrc( this );
+
 	return crc;
 }
 
@@ -1661,6 +1697,11 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 	name.StripFileExtension(); // RB: there might be .map.map
 	fullName = name;
 	hasPrimitiveData = false;
+	//puncho start - Phase 2C 2C-2 (WP2.3): a parse forgets the last one's fold
+	delete terrain;
+	terrain = NULL;
+	numTerrainEntities = 0;
+	//puncho end
 
 	//puncho start - MP-A5 (K21a): with layers the form served from the highest layer is read, so a mod's .map replaces
 	// a lower layer's .json or glTF; the json > glb > gltf > map order breaks ties inside one layer only
@@ -2029,6 +2070,16 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 		//puncho end
 	}
 
+	//puncho start - Phase 2C 2C-2 (WP2.3, TC7): the fold, for a compiler that asked for it, after every merge, so its brushes come
+	// after every authored and func_group primitive (stock primitive numbers never move). Refused or not, the result stays in
+	// terrain for the caller to report; a refused fold adds nothing. The overrideMaterial pass above does not touch it (SC2.7)
+	if( foldTerrain && numTerrainEntities > 0 )
+	{
+		terrain = new( TAG_IDLIB ) idMapTerrain;
+		terrain->Fold( this, foldSettings );
+	}
+	//puncho end
+
 	hasPrimitiveData = true;
 	return true;
 }
@@ -2105,6 +2156,19 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer )
 		record.line = line;
 
 		const idKeyValue* kv = extraEnt->epairs.FindKey( "name" );
+		//puncho start - Phase 2C 2C-2 (WP2.4, TC5): a patch may neither create nor address a func_terrain, nor set a terrain_*
+		// key: the geometry CRC was taken before the merge, without it
+		if( idStr::Icmp( classname, idMapTerrain::CLASSNAME ) == 0 ||
+				( kv && kv->GetValue().Length() && idMapTerrain::IsTerrainEntity( FindEntity( kv->GetValue().c_str() ) ) ) )
+		{
+			numSkipped++;
+			record.entity = -1;
+			record.result = MAP_PATCH_SKIPPED;
+			patchLog.Append( va( "%s %s:%d: skipped a patch of a func_terrain (%s): terrain rows are geometry", layerName, patch.sourceName.c_str(), line,
+								 kv ? kv->GetValue().c_str() : classname ) );
+			continue;
+		}
+		//puncho end
 		if( kv && kv->GetValue().Length() )
 		{
 			mapEnt = FindEntity( kv->GetValue().c_str() );
@@ -2116,6 +2180,14 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer )
 					const idKeyValue* kv2 = extraEnt->epairs.GetKeyVal( j );
 					const char* key = kv2->GetKey();
 					const char* val = kv2->GetValue();
+
+					//puncho start - Phase 2C 2C-2 (WP2.4)
+					if( idStr::Icmpn( key, "terrain_", 8 ) == 0 )
+					{
+						patchLog.Append( va( "%s %s:%d: skipped key '%s' of '%s': terrain_* keys are not patched", layerName, patch.sourceName.c_str(), line, key, kv->GetValue().c_str() ) );
+						continue;
+					}
+					//puncho end
 
 					if( idStr::Icmp( key, "name" ) != 0 )
 					{
@@ -2147,6 +2219,14 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer )
 
 				// don't grab brushes or polys
 				mapEnt->epairs.Copy( extraEnt->epairs );
+				//puncho start - Phase 2C 2C-2 (WP2.4)
+				for( const idKeyValue* tk = mapEnt->epairs.MatchPrefix( "terrain_" ); tk != NULL; tk = mapEnt->epairs.MatchPrefix( "terrain_" ) )
+				{
+					const idStr key = tk->GetKey();
+					patchLog.Append( va( "%s %s:%d: skipped key '%s' of an appended %s: terrain_* keys are not patched", layerName, patch.sourceName.c_str(), line, key.c_str(), classname ) );
+					mapEnt->epairs.Delete( key );
+				}
+				//puncho end
 				numAppended++;
 				record.entity = entities.Num() - 1;
 				record.result = MAP_PATCH_APPENDED;
@@ -2270,10 +2350,13 @@ bool idMapFile::Write( const char* fileName, const char* ext, bool fromBasePath 
 		fp->WriteFloatString( "Version %d\n", CURRENT_MAP_VERSION );
 	}
 
+	idList<idMapPrimitive*> held;	//puncho - Phase 2C 2C-2 (E8)
+	HoldTerrainPrimitives( held );
 	for( i = 0; i < entities.Num(); i++ )
 	{
 		entities[i]->Write( fp, i, valve220Format );
 	}
+	RestoreTerrainPrimitives( held );
 
 	idLib::fileSystem->CloseFile( fp );
 
@@ -2311,10 +2394,13 @@ bool idMapFile::WriteJSON( const char* fileName, const char* ext, bool fromBaseP
 	fp->WriteFloatString( "\t\"version\": \"%d\",\n", CURRENT_MAP_VERSION );
 	fp->Printf( "\t\"entities\": \n\t[\n" );
 
+	idList<idMapPrimitive*> held;	//puncho - Phase 2C 2C-2 (E8)
+	HoldTerrainPrimitives( held );
 	for( i = 0; i < entities.Num(); i++ )
 	{
 		entities[i]->WriteJSON( fp, i, entities.Num() );
 	}
+	RestoreTerrainPrimitives( held );
 
 	fp->Printf( "\t]\n" );
 	fp->Printf( "}\n" );
@@ -2600,11 +2686,135 @@ void idMapFile::SetGeometryCRC()
 	int i;
 
 	geometryCRC = 0;
+	numTerrainEntities = 0;	//puncho - Phase 2C 2C-2
 	for( i = 0; i < entities.Num(); i++ )
 	{
 		geometryCRC ^= entities[i]->GetGeometryCRC();
+		//puncho - Phase 2C 2C-2
+		if( idMapTerrain::IsTerrainEntity( entities[i] ) )
+		{
+			numTerrainEntities++;
+		}
 	}
+
+	//puncho start - Phase 2C 2C-2 (2C README section 3): the cache identity of a map with terrain takes TERRAIN_FOLD_VERSION
+	// and terrain_xsplit, so a .cm or .aas folded under another rule is refused. Once per map: a map without func_terrain
+	// keeps its CRC
+	if( numTerrainEntities > 0 )
+	{
+		geometryCRC ^= idMapTerrain::FoldIdentityCrc( idMapTerrain::XSplit( this ) );
+	}
+	//puncho end
 }
+
+//puncho start - Phase 2C 2C-2 (WP2.3)
+/*
+===============
+idMapFile::~idMapFile
+===============
+*/
+idMapFile::~idMapFile()
+{
+	entities.DeleteContents( true );
+	delete terrain;
+}
+
+/*
+===============
+idMapFile::SetFoldTerrain
+===============
+*/
+void idMapFile::SetFoldTerrain( bool fold, const terrainFoldSettings_t* settings )
+{
+	foldTerrain = fold;
+	foldSettings.materialTest = settings ? settings->materialTest : NULL;
+	foldSettings.selfTest = settings ? settings->selfTest : false;
+	foldSettings.numWorkers = settings ? settings->numWorkers : 0;
+}
+
+/*
+===============
+idMapFile terrain provenance (TC7)
+===============
+*/
+int idMapFile::GetNumTerrainTiles() const
+{
+	return terrain ? terrain->GetNumTiles() : 0;
+}
+
+const exact::terrain::Tile* idMapFile::GetTerrainTile( int i ) const
+{
+	return terrain ? terrain->GetTile( i ) : NULL;
+}
+
+int idMapFile::GetFirstTerrainPrimitive() const
+{
+	return terrain ? terrain->GetFirstPrimitive() : -1;
+}
+
+const terrainProvenance_t* idMapFile::GetTerrainProvenance( int worldPrimitive ) const
+{
+	return terrain ? terrain->GetProvenance( worldPrimitive ) : NULL;
+}
+
+bool idMapFile::GetTerrainSideRole( int worldPrimitive, int side, int& role, int& flags ) const
+{
+	return terrain ? terrain->GetSideRole( worldPrimitive, side, role, flags ) : false;
+}
+
+/*
+===============
+idMapFile::HoldTerrainPrimitives
+
+E8: the generated brushes are never written into a map. Write and WriteJSON take them out of worldspawn's list for the
+write and put the list back after it
+===============
+*/
+void idMapFile::HoldTerrainPrimitives( idList<idMapPrimitive*>& held )
+{
+	held.Clear();
+	if( terrain == NULL || terrain->GetNumPrimitives() == 0 || entities.Num() == 0 )
+	{
+		return;
+	}
+	idList<idMapPrimitive*, TAG_IDLIB_LIST_MAP>& list = entities[0]->primitives;
+	const int first = terrain->GetFirstPrimitive();
+	const int end = first + terrain->GetNumPrimitives();
+	if( first < 0 || end > list.Num() )
+	{
+		return;
+	}
+	held.SetNum( list.Num() );
+	for( int i = 0; i < list.Num(); i++ )
+	{
+		held[i] = list[i];
+	}
+	int kept = 0;
+	for( int i = 0; i < held.Num(); i++ )
+	{
+		if( i < first || i >= end )
+		{
+			list[kept++] = held[i];
+		}
+	}
+	list.SetNum( kept );
+}
+
+void idMapFile::RestoreTerrainPrimitives( idList<idMapPrimitive*>& held )
+{
+	if( held.Num() == 0 )
+	{
+		return;
+	}
+	idList<idMapPrimitive*, TAG_IDLIB_LIST_MAP>& list = entities[0]->primitives;
+	list.SetNum( held.Num() );
+	for( int i = 0; i < held.Num(); i++ )
+	{
+		list[i] = held[i];
+	}
+	held.Clear();
+}
+//puncho end
 
 //puncho start - content check (P1-A3a, K37)
 /*

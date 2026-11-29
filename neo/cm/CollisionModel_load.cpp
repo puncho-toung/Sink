@@ -4939,6 +4939,84 @@ void idCollisionModelManagerLocal::ListModels()
 idCollisionModelManagerLocal::BuildModels
 ================
 */
+//puncho start - Phase 2C 2C-2 (WP2.6)
+/*
+================
+CM_TerrainMaterialTest
+
+TC4 I7 as amended by CR5.2: a terrain material has caulk's contents exactly (the buried sides are caulk), is neither
+twoSided nor backSided, and is opaque
+================
+*/
+bool CM_TerrainMaterialTest( const char* material )
+{
+	const idMaterial* caulk = declManager->FindMaterial( "textures/common/caulk" );
+	const idMaterial* mat = declManager->FindMaterial( material );
+	return caulk != NULL && mat != NULL && mat->GetContentFlags() == caulk->GetContentFlags() && mat->GetCullType() == CT_FRONT_SIDED &&
+		   mat->Coverage() == MC_OPAQUE;
+}
+
+/*
+================
+CM_FoldedTerrainMap
+
+TC7's collision fallback: the game's map is never folded, so when its .cm is refused and the map has func_terrain tiles,
+the models are built from a private parse with the fold, its map-only helpers stripped as the game strips them (the .cm
+must agree with dmap's). The geometry CRC is the same (taken before the fold). NULL when there is nothing to fold
+(refusal empty) or when the fold fails: then refusal says why and the findings are printed as warnings (review F1: the
+collision is never built without the terrain)
+================
+*/
+static idMapFile* CM_FoldedTerrainMap( const idMapFile* mapFile, idStr& refusal )	//puncho - Phase 2C review F1: refusal
+{
+	refusal.Clear();	//puncho - Phase 2C review F1
+	if( mapFile->GetTerrain() != NULL || mapFile->GetNumTerrainEntities() == 0 )
+	{
+		return NULL;
+	}
+	idMapFile* folded = new( TAG_COLLISION ) idMapFile;
+	terrainFoldSettings_t settings;
+	settings.materialTest = CM_TerrainMaterialTest;
+	settings.selfTest = false;
+	settings.numWorkers = 0;
+	folded->SetFoldTerrain( true, &settings );
+	//puncho start - Phase 2C review F1: the reason, for BuildModels' error
+	if( !folded->Parse( mapFile->GetName() ) )
+	{
+		refusal = "its parse with the fold failed";
+	}
+	else if( folded->GetTerrain() == NULL )
+	{
+		refusal = "the fold made no terrain";
+	}
+	else if( folded->GetTerrain()->IsRefused() )
+	{
+		folded->GetTerrain()->PrintFindings( true );
+		refusal = va( "the fold refused it (findings %d; the first: %s)", folded->GetTerrain()->GetNumFindings(), folded->GetTerrain()->GetFinding( 0 ) );
+	}
+	else if( folded->GetGeometryCRC() != mapFile->GetGeometryCRC() )
+	{
+		refusal = va( "the folded parse's geometry CRC 0x%08x is not the map's 0x%08x", folded->GetGeometryCRC(), mapFile->GetGeometryCRC() );
+	}
+	if( refusal.Length() > 0 )
+	{
+		delete folded;
+		return NULL;
+	}
+	//puncho end
+	for( int i = 1; i < folded->GetNumEntities(); i++ )
+	{
+		idMapEntity* mapEnt = folded->GetEntity( i );
+		if( mapEnt->GetNumPrimitives() > 0 && idDeclEntityDef::IsMapOnlyClass( mapEnt->epairs.GetString( "classname" ) ) )
+		{
+			mapEnt->RemovePrimitiveData();
+		}
+	}
+	common->Printf( "collision: terrain %s\n", folded->GetTerrain()->GetFoldLine().c_str() );
+	return folded;
+}
+//puncho end
+
 bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool ignoreOldCollisionFile )
 {
 	bool written = true; //puncho - TC1: report output status after the normal load diagnostics
@@ -4955,6 +5033,23 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 			return true;
 		}
 
+		//puncho - Phase 2C 2C-2 (WP2.6, TC7): the game's map with terrain builds from a folded private parse
+		idStr foldRefusal;	//puncho - Phase 2C review F1
+		idMapFile* foldedMap = CM_FoldedTerrainMap( mapFile, foldRefusal );
+		//puncho start - Phase 2C review F1: a collision built without the terrain would be written with the map's own
+		// geometry CRC, so every later load would accept the .cm and the player would fall through the terrain until someone
+		// deleted it. So the load stops here, as at the model cap below, and writes nothing; what LoadMapChecked set up (the
+		// model table, the trace model, the hash) is released first, as FreeMap releases a loaded map
+		if( foldRefusal.Length() > 0 )
+		{
+			loaded = true;
+			FreeMap();
+			common->Error( "%s: the collision needs the terrain, and %s. Compile the map with dmap, which writes the .cm", mapFile->GetName(), foldRefusal.c_str() );
+			return false;
+		}
+		//puncho end
+		const idMapFile* sourceMap = foldedMap ? foldedMap : mapFile;
+
 		//puncho - TC0: only actual construction, never the cache-hit load path.
 		const bool phaseTimes = dmap_phaseTimes.GetBool();
 		int phaseStart = phaseTimes ? Sys_Milliseconds() : 0;
@@ -4963,9 +5058,9 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 		LoadProcBSP( mapFile->GetName() );
 
 		// convert brushes and patches to collision data
-		for( i = 0; i < mapFile->GetNumEntities(); i++ )
+		for( i = 0; i < sourceMap->GetNumEntities(); i++ )
 		{
-			mapEnt = mapFile->GetEntity( i );
+			mapEnt = sourceMap->GetEntity( i );
 			//puncho start - R1.3: point entities consume no slot; refuse a real model before storing into the trace slot
 			cm_model_t* model = CollisionModelForMapEntity( mapEnt );
 			if( model == NULL )
@@ -4975,6 +5070,8 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 			if( numModels >= CM_MODEL_MAX_NORMAL )
 			{
 				FreeModel( model );
+				delete foldedMap;	//puncho - Phase 2C review (package F3): the Error below leaves this function, which deletes it after the loop
+				foldedMap = NULL;
 				common->Error( "idCollisionModelManagerLocal::BuildModels: %s: collision model %d refused, %d loaded (CM_MODEL_MAX_NORMAL %d of MAX_CM_MODELS %d)", mapFile->GetName(), numModels + 1, numModels, CM_MODEL_MAX_NORMAL, MAX_CM_MODELS );
 				break;
 			}
@@ -4986,6 +5083,7 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 		// free the proc bsp which is only used for data optimization
 		Mem_Free( procNodes );
 		procNodes = NULL;
+		delete foldedMap;	//puncho - Phase 2C 2C-2
 
 		//puncho - TC0
 		if( phaseTimes )

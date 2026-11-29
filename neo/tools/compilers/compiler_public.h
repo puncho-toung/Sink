@@ -47,6 +47,13 @@ void BakeAcoustics_f( const idCmdArgs& args );	//puncho - SB2-I: bakeAcoustics [
 //puncho - TC1: checked compile entry points return after releasing owned data.
 class idMapFile;
 bool CM_CompileMap( const idMapFile* mapFile );
+//puncho start - Phase 2C 2C-2 (WP2.6): the terrain fold's material rule (TC4 I7, CR5.2: caulk's contents exactly, front-sided,
+// opaque) for idMapFile::SetFoldTerrain; and the compilers' report after a folding parse: the .terrainlog (dmap only), the
+// fold line, and on a refusal the findings, then ERROR: refused: terrain <n> (TC11; exits)
+bool CM_TerrainMaterialTest( const char* material );
+void Dmap_TerrainReport( const idMapFile* mapFile, bool writeLog );
+extern idCVar dmap_terrainWorkers;
+//puncho end
 bool RunAAS( const idCmdArgs& args );
 bool RunRouterMap( const idCmdArgs& args );	//puncho - R2 router
 

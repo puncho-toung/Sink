@@ -881,12 +881,20 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	name.SetFileExtension( "map" );
 
 	mapFile = new idMapFile;
+	//puncho start - Phase 2C 2C-2 (WP2.6, TC7): the AAS reads worldspawn's brushes, so it folds as dmap did
+	terrainFoldSettings_t terrainSettings;
+	terrainSettings.materialTest = CM_TerrainMaterialTest;
+	terrainSettings.selfTest = false;
+	terrainSettings.numWorkers = dmap_terrainWorkers.GetInteger();
+	mapFile->SetFoldTerrain( true, &terrainSettings );
+	//puncho end
 	if( !mapFile->Parse( name ) )
 	{
 		delete mapFile;
 		common->Error( "Couldn't load map file: '%s'", name.c_str() );
 		return AAS_BUILD_SKIPPED;
 	}
+	Dmap_TerrainReport( mapFile, false );	//puncho - Phase 2C 2C-2 (WP2.6)
 
 	//puncho - TC0
 	if( phaseTimes )

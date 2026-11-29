@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __MAPFILE_H__
 #define __MAPFILE_H__
 #include "gltfProperties.h"
+#include "MapTerrain.h"	//puncho - Phase 2C 2C-2 (WP2.3): the terrain fold seam
 
 /*
 ===============================================================================
@@ -159,6 +160,15 @@ public:
 	bool					HasPlanePointsDouble() const;
 	// the map points in double: the kept points when textPrecision is set and the side has them, else planepts widened
 	void					GetPlanePoints( double points[3][3], const bool textPrecision ) const;
+	//puncho end
+
+	//puncho start - Phase 2C 2C-2 (WP2.2): the side set-up of idMapBrush::ParseValve220, which the parser and the terrain fold
+	// (idMapTerrain) both call, so a folded brush equals the parse of its own Valve 220 text bit for bit (TC7). points: the
+	// three points as read (float), pointsDouble: the same as the text rounds to double (P2.4); origin: the entity origin the
+	// parser subtracts before making the plane; material: the full name, "textures/" included; the texture rotate is read
+	// and ignored by the parser, so it is no argument
+	void					SetValve220( const idVec3 points[3], const double pointsDouble[3][3], const idVec3& origin, const char* material,
+										 const float valve[2][4], const float scale[2] );
 	//puncho end
 
 protected:
@@ -496,6 +506,7 @@ protected:
 class idMapEntity
 {
 	friend class			idMapFile;
+	friend class			idMapTerrain;	//puncho - Phase 2C 2C-2: sizes worldspawn's primitive list once for the folded brushes
 
 public:
 	typedef idList<idMapEntity*, TAG_IDLIB_LIST_MAP>  EntityList;
@@ -569,10 +580,7 @@ class idMapFile
 {
 public:
 	idMapFile();
-	~idMapFile()
-	{
-		entities.DeleteContents( true );
-	}
+	~idMapFile();	//puncho - Phase 2C 2C-2: frees the terrain fold too
 
 	// filename does not require an extension
 	// normally this will use a .reg file instead of a .map file if it exists,
@@ -671,6 +679,29 @@ public:
 	}
 	//puncho end
 
+	//puncho start - Phase 2C 2C-2 (WP2.3, TC7): the terrain fold seam. A compiler calls SetFoldTerrain( true ) before Parse: the
+	// end of Parse then folds every func_terrain into worldspawn brushes (idMapTerrain), refused or not; the caller asks
+	// GetTerrain()->IsRefused() and reports. settings may be NULL (no material test, no self-test, workers by core count). The
+	// game never folds; its collision fallback parses a private copy with the fold. A map without func_terrain is untouched
+	void					SetFoldTerrain( bool fold, const terrainFoldSettings_t* settings = NULL );
+	// the fold of the last Parse; NULL unless SetFoldTerrain was set and the map has a func_terrain
+	const idMapTerrain*		GetTerrain() const
+	{
+		return terrain;
+	}
+	// the func_terrain entities the last Parse read (counted at the geometry CRC, before any merge; folded or not)
+	int						GetNumTerrainEntities() const
+	{
+		return numTerrainEntities;
+	}
+	// TC7's provenance accessors (the fold's tiles in entity order; worldspawn primitive numbers)
+	int						GetNumTerrainTiles() const;
+	const exact::terrain::Tile* GetTerrainTile( int i ) const;
+	int						GetFirstTerrainPrimitive() const;
+	const terrainProvenance_t* GetTerrainProvenance( int worldPrimitive ) const;
+	bool					GetTerrainSideRole( int worldPrimitive, int side, int& role, int& flags ) const;
+	//puncho end
+
 protected:
 	int						version;
 	ID_TIME_T					fileTime;
@@ -688,9 +719,19 @@ protected:
 	idList<mapPatchEntity_t>	patchEntities;	// P1-m3: the last merge's records, GetPatchEntities
 	//puncho end
 	idList<unsigned int>	layerEntitiesCRC;	//puncho - content check (P1-A3b, K38): GetLayerEntitiesCRC per layer rank
+	//puncho start - Phase 2C 2C-2 (WP2.3)
+	bool					foldTerrain;
+	terrainFoldSettings_t	foldSettings;
+	idMapTerrain*			terrain;
+	int						numTerrainEntities;
+	//puncho end
 
 private:
 	void					SetGeometryCRC();
+	//puncho start - Phase 2C 2C-2 (E8): Write and WriteJSON leave the generated brushes out of a written map
+	void					HoldTerrainPrimitives( idList<idMapPrimitive*>& held );
+	void					RestoreTerrainPrimitives( idList<idMapPrimitive*>& held );
+	//puncho end
 	bool					LoadLayerSource( idLexer& src, const char* fileName, idList<char>& text );	//puncho - MP-A5 (K41)
 	void					MergePatch( const idMapFile& patch, int layer );						//puncho - MP-A5 (K41, K41b)
 	const char*				GetUniqueEntityName( const char* classname ) const; // RB
@@ -706,6 +747,14 @@ ID_INLINE idMapFile::idMapFile()
 	valve220Format = false;
 	gltfFormat = false;
 	readLayer = -1;		//puncho - MP-A5 (K41)
+	//puncho start - Phase 2C 2C-2 (WP2.3)
+	foldTerrain = false;
+	foldSettings.materialTest = NULL;
+	foldSettings.selfTest = false;
+	foldSettings.numWorkers = 0;
+	terrain = NULL;
+	numTerrainEntities = 0;
+	//puncho end
 }
 
 #endif /* !__MAPFILE_H__ */

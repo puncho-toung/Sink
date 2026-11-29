@@ -68,7 +68,8 @@ static const char* const dressEntityClasses[] = { FUNC_DECAL_CLASSNAME, FUNC_VER
 // classname exactly; the game reads the map graph's three by their entityDef's mapOnlyKind
 // (idMapLandmarks::MapOnlyKind), so DressCheckMapOnlyEntities also takes any class whose def names
 // one of those kinds, a class that inherits one of the three among them
-static const char* const mapReadEntityClasses[] = { "info_landmark", "trigger_transition", "info_landing", "info_lightgrid_hint", NULL };
+// Phase 2C 2C-2: func_terrain's rows are read at the parse (idMapTerrain), not by a dress pass
+static const char* const mapReadEntityClasses[] = { "info_landmark", "trigger_transition", "info_landing", "info_lightgrid_hint", "func_terrain", NULL };
 
 // the mapOnlyKind values the game reads (idMapLandmarks::MapOnlyKind), NULL terminated
 static const char* const mapReadKinds[] = { "landmark", "volume", "landing", NULL };
