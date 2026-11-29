@@ -611,7 +611,7 @@ private:
 	bool							froxelFogLightsTaken;
 	// ---- END TRACK V ----
 	// ---- TRACK T ( WP-T1 ) ----
-	// the volatile buffer holds only per-VIEW values, written once a 3D view that draws soft particles; the per-stage
+	// the volatile buffer holds only per-VIEW values, written once in every 3D view whose depth soft particles may read ( r_softParticles 1, any particle or none ); the per-stage
 	// values ride the spare lanes of the per-draw render parm rpAlphaTest ( y invDistance, z blendRule, w debug )
 	struct softParticleParms_t
 	{

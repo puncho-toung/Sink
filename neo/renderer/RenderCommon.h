@@ -1922,6 +1922,10 @@ ID_INLINE int R_SoftParticleBlendRule( const uint64 stateBits )
 	{
 		return 0;	// alpha *= f
 	}
+	if( ( src == GLS_SRCBLEND_ZERO || src == GLS_SRCBLEND_ONE ) && dst == GLS_DSTBLEND_ONE_MINUS_SRC_COLOR )
+	{
+		return 1;	// rgb *= f: the darkening ( dst x ( 1 - src ) ) and screen ( src + dst x ( 1 - src ) ) smokes, dst at f = 0 ( review Fable F6 )
+	}
 	if( src == GLS_SRCBLEND_ONE && dst == GLS_DSTBLEND_ONE )
 	{
 		return 1;	// rgb *= f
@@ -2013,6 +2017,14 @@ ID_INLINE bool R_SoftParticleNearCullSetup( const viewEntity_t* space, const ren
 	{
 		return false;
 	}
+	// no cull in a multisampled main view: there the pixel shader runs at the pixel centre, and for a partly covered edge
+	// pixel of a thin or edge-on quad that centre lies far outside the quad, where the view depth ( not affine in screen
+	// space ) is extrapolated past every corner, so a quad with all corners in the zero zone can still draw a faint edge
+	// ( reviews O-F3, Fable F4 ). Without MSAA a shaded pixel's centre lies inside its triangle, and the corners bound it
+	if( viewDef->isMainView && !viewDef->isSubview && globalFramebuffers.msaaSamples > 1 )
+	{
+		return false;
+	}
 	if( !R_SoftParticleDepthTarget( viewDef ) || !R_MaterialAllStagesSoft( material ) )
 	{
 		return false;
@@ -2027,20 +2039,16 @@ ID_INLINE bool R_SoftParticleNearCullSetup( const viewEntity_t* space, const ren
 	return true;
 }
 
-// True when no pixel of one particle quad can have a near fade above 0. The view depth is affine over the quad, so inside it
-// lies between the corners' least and greatest depth; a multisampled view runs the pixel shader at the pixel centre, which for
-// a partly covered edge pixel lies up to about half a pixel outside the quad, where the depth is extrapolated by less than the
-// corners' range for any quad a pixel or more across ( review O-F3 ). So the deepest corner plus that range must still be in the
-// zero zone; a quad facing the view ( every corner at one depth ) is tested by its depth alone, as before
+// True when no pixel of one particle quad can have a near fade above 0: the view depth is affine in the model position, so on
+// the quad it lies between the corners' least and greatest depth, and without MSAA every shaded pixel's centre lies on the
+// quad ( R_SoftParticleNearCullSetup refuses multisampled views )
 ID_INLINE bool R_SoftParticleQuadInZeroZone( const idDrawVert* corner, float baseDepth, const idVec3& localForward, float threshold )
 {
 	const float d0 = baseDepth + ( corner[0].xyz * localForward );
 	const float d1 = baseDepth + ( corner[1].xyz * localForward );
 	const float d2 = baseDepth + ( corner[2].xyz * localForward );
 	const float d3 = baseDepth + ( corner[3].xyz * localForward );
-	const float dMax = Max( Max( d0, d1 ), Max( d2, d3 ) );
-	const float dMin = Min( Min( d0, d1 ), Min( d2, d3 ) );
-	return dMax + ( dMax - dMin ) <= threshold;
+	return Max( Max( d0, d1 ), Max( d2, d3 ) ) <= threshold;
 }
 
 // Compacts surviving 4-vertex quads in-place inside [quads, quads + createdVerts); returns kept vert count and increments culledQuads.

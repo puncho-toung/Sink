@@ -246,7 +246,7 @@ void idRenderBackend::Init()
 	froxelFogParms = deviceManager->GetDevice()->createBuffer( fogParmsDesc );
 
 	// ---- TRACK T ( WP-T1 ) ----
-	// written once a 3D view that draws soft particles ( WriteSoftParticleViewParms ): the fog's count
+	// written once in every 3D view whose depth soft particles may read ( WriteSoftParticleViewParms ): the fog's count
 	const int MAX_SOFT_PARTICLE_PARMS_VERSIONS = 256;
 	nvrhi::BufferDesc softParmsDesc;
 	softParmsDesc.byteSize = sizeof( softParticleParms_t );
