@@ -2518,6 +2518,20 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 			R_WriteEXR( filename.c_str(), irradianceAtlas.Ptr(), 3, atlasWidth, atlasHeight, "fs_basepath" );
 
+			// ---- TRACK J ( WP-J28 ) ----
+			// the image cache takes a cached atlas whose recorded source time equals the new file's to the second, so the
+			// next bounce of a small map ( a bounce in a second or two ) reloaded the atlas the bounce before had read and
+			// bounce 3 repeated bounce 2. The cached copy goes, so the reload below reads this bounce's file
+			if( area->lightGrid.irradianceImage != NULL )
+			{
+				idStr cacheName = area->lightGrid.irradianceImage->GetName();
+				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
+				idStr cacheFile;
+				idBinaryImage::GetGeneratedFileName( cacheFile, cacheName.c_str() );
+				fileSystem->RemoveFile( cacheFile.c_str() );
+			}
+			// ---- END TRACK J ----
+
 			tr.lightGridJobs.Clear();
 
 			stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );	//puncho - concurrency TB0
