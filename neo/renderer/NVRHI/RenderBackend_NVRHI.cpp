@@ -246,7 +246,10 @@ void idRenderBackend::Init()
 	froxelFogParms = deviceManager->GetDevice()->createBuffer( fogParmsDesc );
 
 	// ---- TRACK T ( WP-T1 ) ----
-	const int MAX_SOFT_PARTICLE_PARMS_VERSIONS = 4096;
+	// a write only when the 32 bytes differ from the last write ( WriteSoftParticleParms ), but stages that alternate blend
+	// rules or distances write once a draw: 8192 versions ( 2 MB at 256-byte alignment ) hold about 2,700 such draws a frame
+	// over the three frames in flight; GL_EndFrame warns past 2,048 ( review QR4 F9 )
+	const int MAX_SOFT_PARTICLE_PARMS_VERSIONS = 8192;
 	nvrhi::BufferDesc softParmsDesc;
 	softParmsDesc.byteSize = sizeof( softParticleParms_t );
 	softParmsDesc.debugName = "SoftParticleParms";
@@ -2996,10 +2999,10 @@ void idRenderBackend::GL_EndFrame()
 	// ---- END TRACK F ----
 
 	// ---- TRACK T ( WP-T1 ) ----
-	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && softParticleParmsCommits > 1536 && !softParticleParmsWarned )
+	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && softParticleParmsCommits > 2048 && !softParticleParmsWarned )
 	{
 		softParticleParmsWarned = true;
-		common->Warning( "soft particles: SoftParticleParms committed %d times in one frame (ring maxVersions = 4096)", softParticleParmsCommits );
+		common->Warning( "soft particles: SoftParticleParms committed %d times in one frame (ring maxVersions = 8192)", softParticleParmsCommits );
 	}
 	softParticleParmsCommits = 0;
 	// ---- END TRACK T ----

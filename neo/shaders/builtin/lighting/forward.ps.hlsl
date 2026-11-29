@@ -769,7 +769,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.tangent = float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x );
 	llSurface.bitangent = float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y );
 	llSurface.normal = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
-	// the view vector: normalised per vertex and taken into the frame there ( texcoord8 ), normalised again per
+	// the view vector: taken into the frame per vertex ( texcoord8 ), unnormalized ( row 221 ), normalised again per
 	// pixel, as the legacy interaction stages do; and the position in the frame ( texcoord9 )
 	llSurface.positionTS = fragment.texcoord9.xyz;
 	llSurface.viewTS = normalize( fragment.texcoord8.xyz );

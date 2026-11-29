@@ -1935,6 +1935,25 @@ ID_INLINE bool R_SoftParticleDepthTarget( const viewDef_t* viewDef )
 		   && !( viewDef->renderView.rdflags & RDF_IRRADIANCE )
 		   && viewDef->targetRender == NULL && !viewDef->isObliqueProjection;
 }
+// a material that can draw at least one stage soft: translucent, not noSoftParticle, and an ambient stage with no program,
+// no texgen, no cinematic and a blend with a soft rule ( the back end's per-stage test in DrawShaderPasses )
+ID_INLINE bool R_MaterialHasSoftStage( const idMaterial* shader )
+{
+	if( shader == NULL || shader->Coverage() != MC_TRANSLUCENT || shader->NoSoftParticle() )
+	{
+		return false;
+	}
+	for( int i = 0; i < shader->GetNumStages(); i++ )
+	{
+		const shaderStage_t* s = shader->GetStage( i );
+		if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
+			&& s->texture.texgen == TG_EXPLICIT && R_SoftParticleBlendRule( s->drawStateBits ) >= 0 )
+		{
+			return true;
+		}
+	}
+	return false;
+}
 // ---- END TRACK T ----
 
 // ---- TRACK T ( WP-T2 ) ----
@@ -1945,7 +1964,7 @@ ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
 {
 	if( shader == NULL || shader->NoSoftParticle() || shader->GetNumStages() <= 0
 		|| shader->HasGui() || shader->Deform() != DFRM_NONE || shader->ReceivesLighting()
-		|| shader->GetSort() >= SS_POST_PROCESS )
+		|| shader->GetSort() >= SS_POST_PROCESS || shader->Coverage() != MC_TRANSLUCENT )
 	{
 		return false;
 	}
@@ -1953,7 +1972,7 @@ ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
 	{
 		const shaderStage_t* s = shader->GetStage( i );
 		if( s->lighting != SL_AMBIENT || s->newStage != NULL || s->texture.cinematic != NULL
-			|| s->texture.texgen != TG_EXPLICIT || R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
+			|| s->texture.texgen != TG_EXPLICIT || s->stencilStage != NULL || R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
 		{
 			return false;
 		}
@@ -1990,7 +2009,9 @@ ID_INLINE bool R_SoftParticleNearCullSetup( const viewEntity_t* space, const ren
 	const idVec3& fwd = viewDef->renderView.viewaxis[0];
 	outBaseDepth = ( float )( delta.x * fwd.x + delta.y * fwd.y + delta.z * fwd.z );
 	renderEntity->axis.ProjectVector( fwd, outLocalForward );
-	outThreshold = nearStart - 1e-3f;
+	// 0.05 units: the CPU's double-precision depth and the GPU's float clip w differ by up to about 1e-2 at world
+	// coordinates of 1e5 with r_cameraRelative 0; a quad in this band draws with a fade of 0 anyway
+	outThreshold = nearStart - 0.05f;
 	return true;
 }
 

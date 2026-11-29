@@ -1174,7 +1174,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 
 				// ---- TRACK T ( WP-T2 ): the near-camera cull of a .prt surface, per view on its index list: the snapshot's
 				// vertices are shared by every view of the frame, so they are never touched ----
-				if( tri->particleQuads && shaderDeform == DFRM_NONE )
+				if( tri->particleQuads && shaderDeform == DFRM_NONE && tri->staticModelWithJoints == NULL )
 				{
 					float nearBaseDepth = 0.0f, nearThreshold = 0.0f;
 					idVec3 nearLocalForward( vec3_zero );

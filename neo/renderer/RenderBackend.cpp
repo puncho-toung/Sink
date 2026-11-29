@@ -5375,7 +5375,7 @@ bool idRenderBackend::ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, 
 	for( int i = 0; i < numDrawSurfs; i++ )
 	{
 		const drawSurf_t* ds = drawSurfs[i];
-		if( ds->softParticle != 0 && !ds->space->weaponDepthHack && ds->space->modelDepthHack == 0.0f && ds->material != NULL && !ds->material->NoSoftParticle() )
+		if( ds->softParticle != 0 && ds->jointCache == 0 && !ds->space->weaponDepthHack && ds->space->modelDepthHack == 0.0f && ds->material != NULL && R_MaterialHasSoftStage( ds->material ) )
 		{
 			return true;
 		}
@@ -5841,7 +5841,8 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 					{
 						const int softRule = R_SoftParticleBlendRule( stageGLState );
 						const bool depthHack = surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f;
-						const bool softStage = softParticleDepthValid && !depthHack && !shader->NoSoftParticle() && softRule >= 0;
+						const bool softStage = softParticleDepthValid && !depthHack && !shader->NoSoftParticle() && softRule >= 0
+							&& shader->Coverage() == MC_TRANSLUCENT && pStage->texture.texgen == TG_EXPLICIT;
 						const int softDebug = r_softParticlesDebug.GetInteger();
 						if( softStage )
 						{
@@ -8050,7 +8051,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		OPTICK_GPU_EVENT( "SoftParticle_Depth" );
 		renderLog.OpenMainBlock( MRB_SOFT_PARTICLE_DEPTH );
 		renderLog.OpenBlock( "SoftParticle_Depth" );
-		commandList->clearTextureFloat( globalImages->hierarchicalZbufferImage->GetTextureHandle(), nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ), nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
+		// no clear: the blit writes every texel of mip 0 ( _cszBuffer and _currentDepth are both the render size ), and the shader reads mip 0 alone
 		commonPasses.BlitTexture( commandList, globalFramebuffers.csDepthFBO[0]->GetApiObject(), globalImages->currentDepthImage->GetTextureHandle(), &bindingCache );
 		renderLog.CloseBlock();
 		renderLog.CloseMainBlock();
