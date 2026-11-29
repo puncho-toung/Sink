@@ -178,6 +178,39 @@ struct PS_OUT
 	float4 color : SV_Target0;
 };
 // *INDENT-ON*
+// ---- TRACK J ( WP-J8 ) ----
+void shEvaluateL2(float3 d, out float y[9])
+{
+    float x = d.x, yv = d.y, z = d.z;
+    float x2 = x * x, y2 = yv * yv, z2 = z * z;
+
+    y[0] = 1.0 / ( 2.0 * sqrt( 3.1415927 ) );
+    y[1] = -sqrt( 3.0 / ( 4.0 * 3.1415927 ) ) * yv;
+    y[2] = sqrt( 3.0 / ( 4.0 * 3.1415927 ) ) * z;
+    y[3] = -sqrt( 3.0 / ( 4.0 * 3.1415927 ) ) * x;
+    y[4] = sqrt( 15.0 / ( 4.0 * 3.1415927 ) ) * yv * x;
+    y[5] = -sqrt( 15.0 / ( 4.0 * 3.1415927 ) ) * yv * z;
+    y[6] = sqrt( 5.0 / ( 16.0 * 3.1415927 ) ) * (3.0 * z2 - 1.0);
+    y[7] = -sqrt( 15.0 / ( 4.0 * 3.1415927 ) ) * x * z;
+    y[8] = sqrt( 15.0 / ( 16.0 * 3.1415927 ) ) * (x2 - y2);
+}
+
+// c[9] = the stored RGB coefficients (first 9 / L2). Returns irradiance E(n).
+float3 shEvaluateDiffuseL2RGB(float3 c[9], float3 n)
+{
+    float b[9];
+    shEvaluateL2(n, b);
+
+    const float A0 = 3.1415927;              // SphericalHarmonics
+    const float A1 = 3.1415927 * 2.0 / 3.0;
+    const float A2 = 3.1415927 * 1.0 / 4.0;
+
+    float3 r = c[0] * b[0] * A0;
+    r += (c[1] * b[1] + c[2] * b[2] + c[3] * b[3]) * A1;
+    r += (c[4] * b[4] + c[5] * b[5] + c[6] * b[6] + c[7] * b[7] + c[8] * b[8]) * A2;
+    return r;
+}
+// ---- END TRACK J ----
 
 
 
@@ -498,7 +531,22 @@ void main( PS_IN fragment, out PS_OUT result )
 	// energy left for diffuse after specular takes its full (multiscatter) share - replaces kD
     float3 diffuseEnergy = float3(1.0, 1.0, 1.0) - specularScatter;
 
-    float3 diffuseLight = (diffuseEnergy * irradiance * diffuseColor) * ao * (pc.rpDiffuseModifier.xyz * 1.0);
+	// ---- TRACK J ( WP-J8 ) ----
+	const uint ambientFlags = ( uint )( pc.rpWobbleSkyY.w + 0.5 );
+	float3 diffuseAO = float3( ao, ao, ao );
+	[branch]
+	if( ( ambientFlags & 2u ) != 0u )
+	{
+		float3 mbRho = saturate( diffuseColor );
+		float3 mbA = 2.0404 * mbRho - 0.3324;
+		float3 mbB = -4.7951 * mbRho + 0.6417;
+		float3 mbC = 2.7552 * mbRho + 0.6903;
+		float3 mbG = ( ( mbA * ao + mbB ) * ao + mbC ) * ao;
+		float mbMax = max( max( mbG.r, mbG.g ), max( mbG.b, 1e-4 ) );
+		diffuseAO = ao * mbG / mbMax;
+	}
+	float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * diffuseAO * ( pc.rpDiffuseModifier.xyz * 1.0 );
+	// ---- END TRACK J ----
 
 	// large-scale AO folded into diffuse
     if (pc.rpWobbleSkyX.w > 0.0)
@@ -575,6 +623,26 @@ void main( PS_IN fragment, out PS_OUT result )
     float metalnessSignal = saturate((max(max(specularColor.r, specularColor.g), specularColor.b) - 0.04) / 0.96);
     float specVisibility = lerp(specGate, 1.0, metalnessSignal);
 #endif
+	// ---- TRACK J ( WP-J8 ) ----
+	[branch]
+	if( ( ambientFlags & 1u ) != 0u )
+	{
+		float3 probeSh[9];
+		[unroll]
+		for( int shIdx = 0; shIdx < 9; shIdx++ )
+		{
+			probeSh[shIdx] = pc.rpSHIrradiance[shIdx].rgb;
+		}
+		float3 probeIrradiance = max( shEvaluateDiffuseL2RGB( probeSh, globalNormal ) / 3.14159265, 0.0 );
+		float probeIrrLum = dot( probeIrradiance, float3( 0.2126, 0.7152, 0.0722 ) );
+		if( probeIrrLum > 0.0 )
+		{
+			float probeNormRatio = saturate( irradianceLum / max( probeIrrLum, 1e-4 ) );
+			specVisibility = min( specVisibility, probeNormRatio );
+		}
+		// WP-J35 seam: later replaces blended RGB SH with per-probe luminance SH in rpSHIrradiance[0..8].xyz weighted by `blend`.
+	}
+	// ---- END TRACK J ----
 
     float specAO = ComputeSpecularAO(vDotN, ao, roughness);
     float3 specularLight = radiance * specularScatter * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;

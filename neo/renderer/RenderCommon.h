@@ -1755,6 +1755,10 @@ extern idCVar r_showViewEnvprobes;
 extern idCVar r_showLightGrid;				// show Quake 3 style light grid points
 
 extern idCVar r_useLightGrid;
+// ---- TRACK J ( WP-J8 ) ----
+extern idCVar r_probeNormalize;
+extern idCVar r_ambientMultiBounce;
+// ---- END TRACK J ----
 
 extern idCVar r_exposure;
 

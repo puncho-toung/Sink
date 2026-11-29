@@ -222,9 +222,7 @@ struct PS_OUT
 
 
 
-#if USE_LIGHTGRID
-	// no SH helpers in the light-grid variant: its diffuse block samples the lightgrid atlas instead
-#else
+// ---- TRACK J ( WP-J8 ): the SH helpers compile in every variant ( D2 reads them in the grid variant ) ----
 void shEvaluateL2(float3 d, out float y[9])
 {
     float x = d.x, yv = d.y, z = d.z;
@@ -256,7 +254,7 @@ float3 shEvaluateDiffuseL2RGB(float3 c[9], float3 n)
     r += (c[4] * b[4] + c[5] * b[5] + c[6] * b[6] + c[7] * b[7] + c[8] * b[8]) * A2;
     return r;
 }
-#endif
+// ---- END TRACK J ----
 
 // ---- track F ( F3 ): the draw's lane ----
 // rpSurfLights is no member of parm set 9: it is a push-constant range of its own on the two forward layouts ( the
@@ -652,7 +650,22 @@ void main( PS_IN fragment, out PS_OUT result )
 	// energy left for diffuse after specular takes its full (multiscatter) share - replaces kD
     float3 diffuseEnergy = float3(1.0, 1.0, 1.0) - specularScatter;
 
-    float3 diffuseLight = (diffuseEnergy * irradiance * diffuseColor) * ao * (pc.rpDiffuseModifier.xyz * 1.0);
+	// ---- TRACK J ( WP-J8 ) ----
+	const uint ambientFlags = ( uint )( pc.rpWobbleSkyY.w + 0.5 );
+	float3 diffuseAO = float3( ao, ao, ao );
+	[branch]
+	if( ( ambientFlags & 2u ) != 0u )
+	{
+		float3 mbRho = saturate( diffuseColor );
+		float3 mbA = 2.0404 * mbRho - 0.3324;
+		float3 mbB = -4.7951 * mbRho + 0.6417;
+		float3 mbC = 2.7552 * mbRho + 0.6903;
+		float3 mbG = ( ( mbA * ao + mbB ) * ao + mbC ) * ao;
+		float mbMax = max( max( mbG.r, mbG.g ), max( mbG.b, 1e-4 ) );
+		diffuseAO = ao * mbG / mbMax;
+	}
+	float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * diffuseAO * ( pc.rpDiffuseModifier.xyz * 1.0 );
+	// ---- END TRACK J ----
 	
 	// large-scale AO folded into diffuse
     if (pc.rpWobbleSkyX.w > 0.0)
@@ -730,6 +743,28 @@ void main( PS_IN fragment, out PS_OUT result )
     float metalnessSignal = saturate((max(max(specularColor.r, specularColor.g), specularColor.b) - 0.04) / 0.96);
     float specVisibility = lerp(specGate, 1.0, metalnessSignal);
 #endif
+	// ---- TRACK J ( WP-J8 ) ----
+#if USE_LIGHTGRID
+	[branch]
+	if( ( ambientFlags & 1u ) != 0u )
+	{
+		float3 probeSh[9];
+		[unroll]
+		for( int shIdx = 0; shIdx < 9; shIdx++ )
+		{
+			probeSh[shIdx] = pc.rpSHIrradiance[shIdx].rgb;
+		}
+		float3 probeIrradiance = max( shEvaluateDiffuseL2RGB( probeSh, globalNormal ) / 3.14159265, 0.0 );
+		float probeIrrLum = dot( probeIrradiance, float3( 0.2126, 0.7152, 0.0722 ) );
+		if( probeIrrLum > 0.0 )
+		{
+			float probeNormRatio = saturate( irradianceLum / max( probeIrrLum, 1e-4 ) );
+			specVisibility = min( specVisibility, probeNormRatio );
+		}
+		// WP-J35 seam: later replaces blended RGB SH with per-probe luminance SH in rpSHIrradiance[0..8].xyz weighted by `blend`.
+	}
+#endif
+	// ---- END TRACK J ----
 
     float specAO = ComputeSpecularAO(vDotN, ao, roughness);
     float3 specularLight = radiance * specularScatter * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;

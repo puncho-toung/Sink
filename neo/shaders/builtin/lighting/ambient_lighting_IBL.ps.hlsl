@@ -395,7 +395,22 @@ void main( PS_IN fragment, out PS_OUT result )
 	// energy left for diffuse after specular takes its full (multiscatter) share - replaces kD
     float3 diffuseEnergy = float3(1.0, 1.0, 1.0) - specularScatter;
 
-    float3 diffuseLight = (diffuseEnergy * irradiance * diffuseColor) * ao * (pc.rpDiffuseModifier.xyz * 1.0);
+	// ---- TRACK J ( WP-J8 ) ----
+	const uint ambientFlags = ( uint )( pc.rpWobbleSkyY.w + 0.5 );
+	float3 diffuseAO = float3( ao, ao, ao );
+	[branch]
+	if( ( ambientFlags & 2u ) != 0u )
+	{
+		float3 mbRho = saturate( diffuseColor );
+		float3 mbA = 2.0404 * mbRho - 0.3324;
+		float3 mbB = -4.7951 * mbRho + 0.6417;
+		float3 mbC = 2.7552 * mbRho + 0.6903;
+		float3 mbG = ( ( mbA * ao + mbB ) * ao + mbC ) * ao;
+		float mbMax = max( max( mbG.r, mbG.g ), max( mbG.b, 1e-4 ) );
+		diffuseAO = ao * mbG / mbMax;
+	}
+	float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * diffuseAO * ( pc.rpDiffuseModifier.xyz * 1.0 );
+	// ---- END TRACK J ----
 	
 	// large-scale AO folded into diffuse
     if (pc.rpWobbleSkyX.w > 0.0)

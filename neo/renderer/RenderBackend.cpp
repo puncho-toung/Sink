@@ -1463,7 +1463,21 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		probeMaxs[0] = viewDef->probeBoundsRel[1][0];
 		probeMaxs[1] = viewDef->probeBoundsRel[1][1];
 		probeMaxs[2] = viewDef->probeBoundsRel[1][2];
-		probeMaxs[3] = 0.0f;
+		// ---- TRACK J ( WP-J8 ) ----
+		int ambientFlags = 0;
+		if( !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
+		{
+			if( r_probeNormalize.GetBool() )
+			{
+				ambientFlags |= 1;
+			}
+			if( r_ambientMultiBounce.GetBool() )
+			{
+				ambientFlags |= 2;
+			}
+		}
+		probeMaxs[3] = ( float )ambientFlags;
+		// ---- END TRACK J ----
 
 		idVec3 center = viewDef->probeBoundsRel.GetCenter();
 		probeCenter.Set( center.x, center.y, center.z, 1.0f );
@@ -1504,6 +1518,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 
 		// specular cubemap blend weights
 		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, viewDef->radianceImageBlends.ToFloatPtr() );
+		// ---- TRACK J ( WP-J8 ) ----
+		if( ( ambientFlags & 1 ) != 0 )
+		{
+			SetVertexParms( RENDERPARM_SH_IRRADIANCE_0, viewDef->shIrradiance[0].ToFloatPtr(), 9 );
+		}
+		// ---- END TRACK J ----
 
 		if( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD )
 		{
@@ -1582,7 +1602,21 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		probeMaxs[0] = viewDef->probeBoundsRel[1][0];
 		probeMaxs[1] = viewDef->probeBoundsRel[1][1];
 		probeMaxs[2] = viewDef->probeBoundsRel[1][2];
-		probeMaxs[3] = 0.0f;
+		// ---- TRACK J ( WP-J8 ) ----
+		int ambientFlags = 0;
+		if( !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
+		{
+			if( r_probeNormalize.GetBool() )
+			{
+				ambientFlags |= 1;
+			}
+			if( r_ambientMultiBounce.GetBool() )
+			{
+				ambientFlags |= 2;
+			}
+		}
+		probeMaxs[3] = ( float )ambientFlags;
+		// ---- END TRACK J ----
 
 		idVec3 center = viewDef->probeBoundsRel.GetCenter();
 		probeCenter.Set( center.x, center.y, center.z, 1.0f );
