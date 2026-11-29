@@ -1010,11 +1010,8 @@ bool DeviceManager_VK::createDevice()
 						  .setImageCubeArray( true )
 						  .setDualSrcBlend( true )
 						  // WP-J21: the _hdrGlow pipelines give the glow mask its own blend and write mask
-						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend )
-						  // TRACK J ( WP-J17 ): the fog apply's per-sample form under MSAA ( SV_SampleIndex )
-						  .setSampleRateShading( actualDeviceFeatures2.features.sampleRateShading );
+						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend );
 	m_DeviceParams.independentBlend = ( actualDeviceFeatures2.features.independentBlend != VK_FALSE );
-	m_DeviceParams.sampleRateShading = ( actualDeviceFeatures2.features.sampleRateShading != VK_FALSE );		// TRACK J ( WP-J17 )
 
 	auto vulkan12features = vk::PhysicalDeviceVulkan12Features()
 							.setDescriptorIndexing( true )

@@ -34,19 +34,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "VolumetricFogPass.h"
 #include "VolumetricFogPass_cb.h"
-#include <sys/DeviceManager.h>		// TRACK J ( WP-J17 ): whether a shader may run once a sample
 #include "renderer/VolumetricFog.h"		// the take rule and the reach
 
-extern DeviceManager* deviceManager;	// TRACK J ( WP-J17 )
-
-// ---- TRACK J ( WP-J17 ): the fog apply of a multisampled main view a sample at a time ( Apply ), where TAA does not run ( MSAA
-// alone ). Phase B measured it on owed/fogsh with fog over the whole view at 1920 x 1080: at 4x 197 us against 52 a pixel at
-// a time ( 8x: 765 against 218 ); at a silhouette against fog the per-pixel apply fogs every sample to the pixel centre's
-// surface, which undoes MSAA's edge there ( the mean edge error against supersampling 2 x 2: none 16.2, per pixel 15.3, per
-// sample 12.8 ). Under Yes the sample form gains less for the same cost ( 15.3 against 14.4 ), so Yes keeps the pixel form.
-// A form that runs a sample at a time on edge pixels alone is the cheaper follow-up ----
-idCVar r_msaaFogSamples( "r_msaaFogSamples", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer, WP-J17: the fog's apply under MSAA: 2 = once a sample on the multisampled depth where TAA does not run ( MSAA alone ), once a pixel under Yes; 1 = once a sample always ( each sample fogged to its own surface at a silhouette, about four times the apply's cost ); 0 = once a pixel always, on the single-sampled prepass's depth", 0, 2 );
-// ---- END TRACK J ----
 idCVar r_volumetricFog( "r_volumetricFog", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "froxel fog in the main view: 0 = off ( no fog pass: the engine's picture without it ), 1 = on" );
 static idCVar r_volumetricFogColumnPixels( "r_volumetricFogColumnPixels", "12", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the side of a froxel column in pixels; the grid follows the render size, and a grid of too many froxels gets wider columns", 4, 64 );
 // V5: the quality levels of WP-V5. -1 takes r_volumetricFogColumnPixels and r_volumetricFogSlices as set
@@ -325,7 +314,6 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_HistoryMedium( 0.0f )
 	, m_JitterIndex( 0 )
 	, m_ApplyColor( NULL )
-	, m_ApplySamplesFound( false )		// TRACK J ( WP-J17 )
 	, m_RenderedView( NULL )
 	, m_RenderedFogLights( false )
 	, m_BoundsOn( false )
@@ -439,11 +427,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 
 	const idList<shaderMacro_t> noMacros;
 	m_ApplyVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_VERTEX, "", noMacros, true, LAYOUT_DRAW_VERT ) );
-	// ---- TRACK J ( WP-J17 ): the apply's two forms, one a pixel and one a sample ( a multisampled main view, r_msaaFogSamples ) ----
-	const idList<shaderMacro_t> pixelMacros = { { "APPLY_SAMPLES", "0" } };
-	m_ApplyPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "", pixelMacros, true, LAYOUT_DRAW_VERT ) );
-	FindSampleApply();
-	// ---- END TRACK J ----
+	m_ApplyPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "", noMacros, true, LAYOUT_DRAW_VERT ) );
 
 	// the fog set's three items at the registers shaders/froxel_fog.inc.hlsl gives them, the scene depth and the
 	// sky mask
@@ -2421,33 +2405,6 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 
 /*
 ========================
-VolumetricFogPass::FindSampleApply, ForgetSampleApply
-
-TRACK J ( WP-J17 ): the apply's form a sample at a time ( APPLY_SAMPLES 1 ), found where the device runs a shader once a
-sample ( its module declares sample-rate shading ), at the pass's making and again after reloadShaders ( ForgetSampleApply,
-from idRenderBackend::ResetPipelineCache: the Neon review of phase B, 9 ), which drops it and its pipeline
-========================
-*/
-void VolumetricFogPass::FindSampleApply()
-{
-	m_ApplySamplesFound = true;
-	m_ApplyPSSamples = nullptr;
-	if( deviceManager != NULL && deviceManager->GetSampleRateShadingSupported() )
-	{
-		const idList<shaderMacro_t> sampleMacros = { { "APPLY_SAMPLES", "1" } };
-		m_ApplyPSSamples = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "_samples", sampleMacros, true, LAYOUT_DRAW_VERT ) );
-	}
-}
-
-void VolumetricFogPass::ForgetSampleApply()
-{
-	m_ApplySamplesFound = false;
-	m_ApplyPSSamples = nullptr;
-	m_ApplyPipelineSamples = nullptr;
-}
-
-/*
-========================
 VolumetricFogPass::Apply
 
 Fogs the opaque picture of the fog view, in the backend's MRB_VOLUMETRICS_APPLY block: one triangle over the
@@ -2486,35 +2443,18 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		return;
 	}
 
-	// ---- TRACK J ( WP-J17 ): a multisampled main view's colour is fogged a sample at a time on its multisampled depth where
-	// r_msaaFogSamples asks for it, else a pixel at a time on the single-sampled prepass's depth as every view ----
-	const int samplesMode = r_msaaFogSamples.GetInteger();
-	if( !m_ApplySamplesFound && color->getDesc().sampleCount > 1 )
-	{
-		FindSampleApply();		// again after reloadShaders
-	}
-	const bool perSample = color->getDesc().sampleCount > 1 && backEnd.msaaActive && globalFramebuffers.msaaDepth != NULL && m_ApplyPSSamples
-						   && ( samplesMode == 1 || ( samplesMode == 2 && !viewDef->taaJittered ) );
-	if( perSample )
-	{
-		depth = globalFramebuffers.msaaDepth;
-	}
-	// ---- END TRACK J ----
-
 	if( !m_ApplyTarget || m_ApplyColor != color )
 	{
 		m_ApplyTarget = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( color ) );
 		m_ApplyColor = color;
 		m_ApplyPipeline = nullptr;			// a pipeline is made for a framebuffer's formats
-		m_ApplyPipelineSamples = nullptr;	// TRACK J ( WP-J17 )
 	}
-	nvrhi::GraphicsPipelineHandle& applyPipeline = perSample ? m_ApplyPipelineSamples : m_ApplyPipeline;		// TRACK J ( WP-J17 )
-	if( !applyPipeline )
+	if( !m_ApplyPipeline )
 	{
 		nvrhi::GraphicsPipelineDesc psoDesc;
 		psoDesc.bindingLayouts = { m_ApplyLayout };
 		psoDesc.VS = m_ApplyVS;
-		psoDesc.PS = perSample ? m_ApplyPSSamples : m_ApplyPS;		// TRACK J ( WP-J17 )
+		psoDesc.PS = m_ApplyPS;
 		psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
 		psoDesc.renderState.rasterState.setCullNone();
 		psoDesc.renderState.depthStencilState.depthTestEnable = false;
@@ -2527,7 +2467,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::SrcAlpha;
 		psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::Zero;
 		psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
-		applyPipeline = m_Device->createGraphicsPipeline( psoDesc, m_ApplyTarget );
+		m_ApplyPipeline = m_Device->createGraphicsPipeline( psoDesc, m_ApplyTarget );
 	}
 
 	const int viewWidth = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
@@ -2607,7 +2547,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	const nvrhi::Viewport viewport( ( float )viewDef->viewport.x1, ( float )( viewDef->viewport.x2 + 1 ), ( float )viewDef->viewport.y1, ( float )( viewDef->viewport.y2 + 1 ), 0.0f, 1.0f );
 	nvrhi::GraphicsState state;
 	state.indexBuffer = {};					// the fork leaves this one member uninitialized
-	state.pipeline = applyPipeline;		// TRACK J ( WP-J17 ): the form above
+	state.pipeline = m_ApplyPipeline;
 	state.framebuffer = m_ApplyTarget;
 	state.bindings = { bindingSet };
 	state.viewport.addViewport( viewport );

@@ -3601,14 +3601,8 @@ void idRenderBackend::ResetPipelineCache()
 	// ---- TRACK S: the shadow cache's copy pipeline holds the old shaders too ----
 	ShadowCacheClearCaches();
 	// ---- END TRACK S ----
-	// ---- TRACK J ( WP-J17 ): and MSAA's resolve and copy ( reloadShaders; found and made again at their next use ), and the
-	// fog apply's form a sample at a time ( the Neon review of phase B, 9; its form a pixel at a time keeps its pipeline until
-	// the pass is made again, as before ) ----
+	// ---- TRACK J ( WP-J17 ): and MSAA's resolve and copy ( reloadShaders; found and made again at their next use ) ----
 	MsaaClearCaches();
-	if( volumetricFogPass )
-	{
-		volumetricFogPass->ForgetSampleApply();
-	}
 	// ---- END TRACK J ----
 	// ---- TRACK F: and the heatmap's; DBG_LightLists makes them again at its next use ----
 	lightListHeatmapVS = nullptr;
