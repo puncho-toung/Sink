@@ -761,7 +761,11 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 		float3 probeIrradiance = max( shEvaluateDiffuseL2RGB( probeSh, globalNormal ) / 3.14159265, 0.0 );
 		float probeIrrLum = dot( probeIrradiance, float3( 0.2126, 0.7152, 0.0722 ) );
-		if( probeIrrLum > 0.0 )
+		// ---- TRACK J ( WP-J8 ) ----
+		// where every grid tap was skipped the irradiance is 0: that is missing data, not a dark room, so the
+		// reflection is left as the gate above has it
+		if( probeIrrLum > 0.0 && irradianceLum > 0.0 )
+		// ---- END TRACK J ----
 		{
 			float probeNormRatio = saturate( irradianceLum / max( probeIrrLum, 1e-4 ) );
 			specVisibility = min( specVisibility, probeNormRatio );

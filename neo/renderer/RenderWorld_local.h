@@ -122,12 +122,21 @@ private:
 // ---- TRACK J ( WP-J6 ) ----
 ID_INLINE void R_LightGridTileParms( const LightGrid& lightGrid, idVec4& parms )
 {
-	const int border = 2 * lightGrid.imageBorderSize;
-	const int inner = lightGrid.imageSingleProbeSize - border;
+	// ---- TRACK J ( WP-J6 ) ----
+	// a file whose border takes the whole tile ( inner <= 0 ) has no layout worth reading: use the one this engine bakes
+	int size = lightGrid.imageSingleProbeSize;
+	int border = 2 * lightGrid.imageBorderSize;
+	if( size - border <= 0 )
+	{
+		size = LIGHTGRID_IRRADIANCE_SIZE;
+		border = 2 * LIGHTGRID_IRRADIANCE_BORDER_SIZE;
+	}
+	// ---- END TRACK J ----
+	const int inner = size - border;
 	parms[0] = ( float )inner;
-	parms[1] = ( float )lightGrid.imageSingleProbeSize;
+	parms[1] = ( float )size;
 	parms[2] = ( float )border;
-	parms[3] = ( lightGrid.imageSingleProbeSize > 0 ) ? ( float )inner / ( float )lightGrid.imageSingleProbeSize : 0.0f;
+	parms[3] = ( size > 0 ) ? ( float )inner / ( float )size : 0.0f;
 }
 // ---- END TRACK J ----
 // RB end
@@ -472,7 +481,11 @@ public:
 	void					WriteLightGrid( idFile* fp, const LightGrid& lightGrid );
 
 	bool					LoadLightGridFile( const char* name );
-	void					LoadLightGridImages();
+	// ---- TRACK J ( WP-J28 ) ----
+	// forceReload: the bake has just written the atlases, so every image is read from its file again, even one
+	// ImageFromFile found still loaded ( an older atlas of the same name )
+	void					LoadLightGridImages( bool forceReload = false );
+	// ---- END TRACK J ----
 
 	void					ParseLightGridPoints( idLexer* src, idFile* fileOut );
 	void					ReadBinaryLightGridPoints( idFile* file );

@@ -2691,7 +2691,10 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	}
 
 	// RB: TODO remove this
-	if( !fillGbuffer && r_useSSAO.GetBool() && r_ssaoDebug.GetBool() && !forwardTranslucent )		// F4: the glass's call draws no debug quad
+	// ---- TRACK J ( WP-J28 ) ----
+	// the SSAO debug quad never draws in a bake capture: it would draw over the atlas the bake is writing
+	if( !fillGbuffer && r_useSSAO.GetBool() && r_ssaoDebug.GetBool() && !forwardTranslucent && !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )		// F4: the glass's call draws no debug quad
+	// ---- END TRACK J ----
 	{
 		GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS | GLS_CULL_TWOSIDED );
 

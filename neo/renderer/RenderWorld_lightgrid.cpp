@@ -61,6 +61,17 @@ idCVar r_lightGridDirGain( "r_lightGridDirGain", "1.5", CVAR_RENDERER | CVAR_FLO
 // ---- TRACK J ( WP-J28 ) ----
 idCVar r_lightGridBounces( "r_lightGridBounces", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "default number of bounces for bakeLightGrids (overridden by bounce<N>)", 1, 8 );
 // ---- END TRACK J ----
+// ---- TRACK J ( WP-J28 ) ----
+// set when LoadLightGridImages reloads an atlas: the back end drops the binding sets that still hold the old textures
+static bool lightGridImagesReloaded = false;
+
+bool R_TakeLightGridReloadFlag()
+{
+	const bool f = lightGridImagesReloaded;
+	lightGridImagesReloaded = false;
+	return f;
+}
+// ---- END TRACK J ----
 static const int MAX_LIGHTGRID_ATLAS_EDGE = 16384;
 
 static const int MAX_LIGHTGRID_ATLAS_SIZE	= 2048;
@@ -590,7 +601,7 @@ void idRenderWorldLocal::SetupLightGrid()
 	}
 }
 
-void idRenderWorldLocal::LoadLightGridImages()
+void idRenderWorldLocal::LoadLightGridImages( bool forceReload )
 {
 	idScopedLoadSpan gridSpan( SPAN_LIGHTGRID_IMAGES );
 	idLib::Printf( "----- LoadLightGridImages -----\n" );
@@ -616,15 +627,35 @@ void idRenderWorldLocal::LoadLightGridImages()
 			continue;
 		}
 
+		// ---- TRACK J ( WP-J28 ) ----
+		// whether ImageFromFile made the image this call ( see the reload below )
+		bool fromFile = false;
+		// ---- END TRACK J ----
 		if( !area->lightGrid.irradianceImage )
 		{
 			filename.Format( "env/%s/area%i_lightgrid_amb", baseName.c_str(), i );
 			area->lightGrid.irradianceImage = globalImages->ImageFromFile( filename, TF_LINEAR, TR_CLAMP, TD_HDR_LIGHTPROBE, CF_2D );
+			// ---- TRACK J ( WP-J28 ) ----
+			fromFile = true;
+			// ---- END TRACK J ----
 		}
 		else
 		{
 			area->lightGrid.irradianceImage->Reload( true, commandList );
+			// ---- TRACK J ( WP-J28 ) ----
+			lightGridImagesReloaded = true;
+			// ---- END TRACK J ----
 		}
+		// ---- TRACK J ( WP-J28 ) ----
+		// the bake has just written this area's file: ImageFromFile may have returned an older atlas of the same name
+		// still loaded ( which would never be read again ), so reload it from the file too, and the deferred upload
+		// below takes it
+		if( forceReload && area->lightGrid.irradianceImage != NULL && fromFile )
+		{
+			area->lightGrid.irradianceImage->Reload( true, commandList );
+			lightGridImagesReloaded = true;
+		}
+		// ---- END TRACK J ----
 	}
 
 	globalImages->LoadDeferredImages( commandList );
@@ -1035,11 +1066,14 @@ void idRenderWorldLocal::ReadBinaryLightGridPoints( idFile* file )
 
 	int imageProbeSize = 0;
 	file->ReadBig( imageProbeSize );
-	if( imageProbeSize < 0 )
+	// ---- TRACK J ( WP-J6 ) ----
+	// the same floor the text parser gives: a tile this small has no room for its border ( see R_LightGridTileParms )
+	if( imageProbeSize < 8 )
 	{
-		idLib::Error( "ReadBinaryLightGridPoints: bad imageProbeSize %i", imageProbeSize );
+		idLib::Error( "ReadBinaryLightGridPoints: bad single image probe size %i", imageProbeSize );
 		return;
 	}
+	// ---- END TRACK J ----
 
 	int imageBorderSize = 0;
 	file->ReadBig( imageBorderSize );
@@ -1848,20 +1882,25 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 		if( option.IcmpPrefix( "limit" ) == 0 )
 		{
-			option.StripLeading( "limit" );
+			// ---- TRACK J ( WP-J28 ) ----
+			// IcmpPrefix ignores case and StripLeading does not: cut the prefix by length
+			option = option.Right( option.Length() - 5 );
+			// ---- END TRACK J ----
 			limit = atoi( option );
 			limit = Max( 1000, limit );
 		}
 		// ---- TRACK J ( WP-J28 ) ----
 		else if( option.IcmpPrefix( "bounceGain" ) == 0 )
 		{
-			option.StripLeading( "bounceGain" );
+			option = option.Right( option.Length() - 10 );		// the prefix ignores case; StripLeading did not
 			bounceGain = Max( 0.0f, ( float )atof( option ) );
 		}
 		// ---- END TRACK J ----
 		else if( option.IcmpPrefix( "bounce" ) == 0 )
 		{
-			option.StripLeading( "bounce" );
+			// ---- TRACK J ( WP-J28 ) ----
+			option = option.Right( option.Length() - 6 );		// the prefix ignores case; StripLeading did not
+			// ---- END TRACK J ----
 			bounces = atoi( option );
 			// ---- TRACK J ( WP-J28 ) ----
 			bounces = idMath::ClampInt( 1, 8, bounces );
@@ -1870,7 +1909,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		// ---- TRACK J ( WP-J7 ) ----
 		else if( option.IcmpPrefix( "dirGain" ) == 0 )
 		{
-			option.StripLeading( "dirGain" );
+			option = option.Right( option.Length() - 7 );		// the prefix ignores case; StripLeading did not
 			dirGain = Max( 1.0f, ( float )atof( option ) );
 		}
 		// ---- END TRACK J ----
@@ -1896,7 +1935,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		}
 		else if( option.IcmpPrefix( "mt" ) == 0 )
 		{
-			option.StripLeading( "mt" );
+			// ---- TRACK J ( WP-J28 ) ----
+			// IcmpPrefix ignores case and StripLeading does not: cut the prefix by length
+			option = option.Right( option.Length() - 2 );
+			// ---- END TRACK J ----
 			int threads = atoi( option );
 			if( threads > 0 )
 			{
@@ -2607,7 +2649,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			common->Printf( "computed light grid irradiance for area %i in %5.1f seconds\n\n", a, ( end - start ) * 0.001f );
 		}
 
-		tr.primaryWorld->LoadLightGridImages();
+		// ---- TRACK J ( WP-J28 ) ----
+		// the atlases were just written: reload every one of them, not only the ones that are not loaded yet
+		tr.primaryWorld->LoadLightGridImages( true );
+		// ---- END TRACK J ----
 
 		stageTime = R_BakeStage( bake, BAKE_STAGE_RELOAD, stageTime );	//puncho - concurrency TB0
 	}

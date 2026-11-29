@@ -1953,6 +1953,11 @@ class Framebuffer* R_SupersampleSceneCopy();
 // before the image is purged or deleted; the units take _currentRender ( RenderBackend_NVRHI.cpp )
 void R_ForgetBoundImage( idImage* image );
 // ---- END TRACK J ----
+// ---- TRACK J ( WP-J28 ) ----
+// whether a light-grid atlas was reloaded since the last time asked ( RenderWorld_lightgrid.cpp ); the back end drops the
+// binding sets that still hold the old textures ( RenderBackend_NVRHI.cpp )
+bool R_TakeLightGridReloadFlag();
+// ---- END TRACK J ----
 
 bool R_UseHiZ();
 
