@@ -114,7 +114,10 @@ idCVar r_checkBounds( "r_checkBounds", "0", CVAR_RENDERER | CVAR_BOOL, "compare 
 idCVar r_useNodeCommonChildren( "r_useNodeCommonChildren", "1", CVAR_RENDERER | CVAR_BOOL, "stop pushing reference bounds early when possible" );
 idCVar r_useShadowSurfaceScissor( "r_useShadowSurfaceScissor", "1", CVAR_RENDERER | CVAR_BOOL, "scissor shadows by the scissor rect of the interaction surfaces" );
 
-idCVar r_maxAnisotropicFiltering( "r_maxAnisotropicFiltering", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "limit aniso filtering" );
+// the System Options panel's Texture Filtering row ( the owner's word, 2026-11-28 ). Its console name is new: saved configs and
+// profiles hold r_maxAnisotropicFiltering 8, the old default, which reached only the images' own samplers while the lit passes
+// ran at 16; under the old name they would turn the lit passes down to 8. The C++ name stays, so no header changes
+idCVar r_maxAnisotropicFiltering( "r_textureAnisotropy", "16", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "anisotropic filtering of textures, 1 ( off ) to 16: the images' own samplers and the lit passes' common ones" );
 idCVar r_useTrilinearFiltering( "r_useTrilinearFiltering", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Extra quality filtering" );
 // RB: not used anymore
 idCVar r_mocOccluderMinPixels( "r_mocOccluderMinPixels", "0", CVAR_RENDERER | CVAR_FLOAT, "skip occluder surfaces smaller than this projected diameter" );

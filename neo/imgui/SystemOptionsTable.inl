@@ -35,9 +35,11 @@ static const optionChoice_t choicesOverlay[] =
 	{ 3, "Detailed Timings" },
 };
 
-// ---- the owner's word ( 2026-11-28 ): anisotropic filtering in the menu. r_maxAnisotropicFiltering is read where an image's
-// sampler is made; a change makes every loaded image's sampler again at the end of the frame ( idRenderBackend::CheckCVars ),
-// so the row takes effect at once. 16 is the most a graphics card offers ( Vulkan's and D3D12's limit ) ----
+// ---- the owner's word ( 2026-11-28 ): anisotropic filtering in the menu. r_textureAnisotropy ( r_maxAnisotropicFiltering in
+// C++, renamed in the console so a saved old default of 8 does not apply ) is read where an image's sampler is made and by the
+// lit passes' common samplers ( made at 16 before, whatever the cvar said; its default is 16, so the lit picture is the same
+// and the images' own samplers go from 8 to 16 ); a change makes both again at the end of the frame ( idRenderBackend::CheckCVars ), so the
+// row takes effect at once. 16 is the most a graphics card offers ( Vulkan's and D3D12's limit ) ----
 static const optionChoice_t choicesAnisotropy[] =
 {
 	{ 1, "Off" },
@@ -283,8 +285,8 @@ static void BuildTable()
 	Choice( "Supersampling", "r_supersample", choicesSupersample ).Shown( shownSupersample ).Flags( OPTF_QUARTERS | OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", SUPERSAMPLE_MODES, NEEDS_SSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the graphics card's: 2x costs about as much as everything else in the frame, 4x more." );
 	// ---- END TRACK J ----
-	Choice( "Texture Filtering", "r_maxAnisotropicFiltering", choicesAnisotropy )
-	.Desc( "Anisotropic filtering: floors and walls seen at a shallow angle stay sharp into the distance instead of blurring. 8x is the default; 16x is sharper still, at a small cost to the graphics card. It works on textures, which MSAA does not touch, and takes effect at once." );
+	Choice( "Texture Filtering", "r_textureAnisotropy", choicesAnisotropy )
+	.Desc( "Anisotropic filtering: floors and walls seen at a shallow angle stay sharp into the distance instead of blurring. 16x is the default; lower is softer in the distance and a little cheaper for the graphics card. It works on textures, which MSAA does not touch, and takes effect at once." );
 	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How much of the past frames a pixel keeps: stronger is smoother and steadier, weaker is sharper in motion and shimmers more. It is 1 less the new frame's weight." );
 	Slider( "TAA Sharpening", "r_taaSharpen", 0.0f, 0.5f, 0.01f, "%.2f" ).Summary( "Sharpen" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )

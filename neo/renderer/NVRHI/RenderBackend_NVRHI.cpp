@@ -3199,6 +3199,23 @@ void idRenderBackend::CheckCVars()
 		bindingCache.Clear();
 		samplerCache.Clear();
 	}
+
+	// the lit, ambient and shader passes bind the common anisotropic samplers ( made at 16 in CommonRenderPasses::Init ), not
+	// the images' own: they follow the same value, made again whenever theirs differs ( after a change, and after Init made
+	// them again at 16 on a restart ); the binding sets that hold the old ones are dropped
+	const float anisotropy = ( float )idMath::ClampInt( 1, 16, r_maxAnisotropicFiltering.GetInteger() );
+	if( commonPasses.m_AnisotropicWrapSampler && commonPasses.m_AnisotropicWrapSampler->getDesc().maxAnisotropy != anisotropy )
+	{
+		nvrhi::IDevice* device = deviceManager->GetDevice();
+		nvrhi::SamplerDesc wrapDesc = commonPasses.m_AnisotropicWrapSampler->getDesc();
+		commonPasses.m_AnisotropicWrapSampler = device->createSampler( wrapDesc.setMaxAnisotropy( anisotropy ) );
+		if( commonPasses.m_AnisotropicClampEdgeSampler )
+		{
+			nvrhi::SamplerDesc edgeDesc = commonPasses.m_AnisotropicClampEdgeSampler->getDesc();
+			commonPasses.m_AnisotropicClampEdgeSampler = device->createSampler( edgeDesc.setMaxAnisotropy( anisotropy ) );
+		}
+		bindingCache.Clear();
+	}
 }
 
 /*
