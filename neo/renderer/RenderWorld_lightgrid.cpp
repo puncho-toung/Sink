@@ -326,6 +326,19 @@ int LightGrid::CountValidGridPoints() const
 	return validCount;
 }
 
+// ---- TRACK J ( WP-J28 ) ----
+// the rest of a bake switch after its name must be a number; anything else is refused with a warning
+static bool R_BakeSwitchNumber( const idStr& rest, const char* name )
+{
+	if( rest.Length() > 0 && ( idStr::CharIsNumeric( rest[0] ) || rest[0] == '.' ) )
+	{
+		return true;
+	}
+	idLib::Warning( "bakeLightGrids: '%s%s' is not %s<number>; the switch is ignored", name, rest.c_str(), name );
+	return false;
+}
+// ---- END TRACK J ----
+
 // ---- TRACK J ( WP-J7 ) ----
 static bool R_FindValidLightGridOrigin( const idRenderWorld* world, const idVec3& baseOrigin, int wantArea, idVec3& outOrigin )
 {
@@ -481,7 +494,7 @@ void LightGrid::CalculateLightGridPointPositions( const idRenderWorld* world, in
 		}
 	}
 
-	// Pass 3: the readers interpolate a cell's eight corners, so a cell whose centre lies in this area but whose corners
+	// Pass 3: the readers interpolate a cell's eight corners, so a cell part of which lies in this area but whose corners
 	// all failed ( a part of the area thinner than the nudges reach, beside another area, where every outside corner has an
 	// own-area neighbour ) would read no probe and go black. Its dropped corners take today's any-area rule. The test
 	// reads a copy of the validity after pass 2, so the order of the cells does not matter; a corner shared by two such
@@ -494,20 +507,30 @@ void LightGrid::CalculateLightGridPointPositions( const idRenderWorld* world, in
 			validAfter2[p] = lightGridPoints[p].valid ? 1 : 0;
 		}
 
-		const int cells[3] = { Max( 1, lightGridBounds[0] - 1 ), Max( 1, lightGridBounds[1] - 1 ), Max( 1, lightGridBounds[2] - 1 ) };
-		const int span[3] = { lightGridBounds[0] > 1 ? 1 : 0, lightGridBounds[1] > 1 ? 1 : 0, lightGridBounds[2] > 1 ? 1 : 0 };
-		for( int i = 0; i < cells[0]; i++ )
+		// the cells as the readers take them ( forward.ps.hlsl, ambient_lightgrid_IBL.ps.hlsl ): on each axis cell c reads
+		// corners c and c + 1; the half cell before the first plane ( c = -1, the shader clamps v to 0 ) reads corner 0 alone,
+		// and the half cell past the last plane ( c = bounds - 1 ) the last plane alone. A cell is tested at its centre and
+		// at the eight centres of its octants, so a thin part of the area that misses the centre is still found
+		for( int i = -1; i < lightGridBounds[0]; i++ )
 		{
-			for( int j = 0; j < cells[1]; j++ )
+			for( int j = -1; j < lightGridBounds[1]; j++ )
 			{
-				for( int k = 0; k < cells[2]; k++ )
+				for( int k = -1; k < lightGridBounds[2]; k++ )
 				{
+					const int cell[3] = { i, j, k };
+					int lo[3], hi[3];
+					for( int a = 0; a < 3; a++ )
+					{
+						lo[a] = Max( 0, cell[a] );
+						hi[a] = Min( lightGridBounds[a] - 1, cell[a] + 1 );
+					}
+
 					bool anyValid = false;
 					for( int c = 0; c < 8 && !anyValid; c++ )
 					{
-						const int ci = i + ( ( c & 1 ) ? span[0] : 0 );
-						const int cj = j + ( ( c & 2 ) ? span[1] : 0 );
-						const int ck = k + ( ( c & 4 ) ? span[2] : 0 );
+						const int ci = ( c & 1 ) ? hi[0] : lo[0];
+						const int cj = ( c & 2 ) ? hi[1] : lo[1];
+						const int ck = ( c & 4 ) ? hi[2] : lo[2];
 						anyValid = validAfter2[ci * gridStep[0] + cj * gridStep[1] + ck * gridStep[2]] != 0;
 					}
 					if( anyValid )
@@ -515,18 +538,30 @@ void LightGrid::CalculateLightGridPointPositions( const idRenderWorld* world, in
 						continue;
 					}
 
-					const idVec3 centre = lightGridOrigin + idVec3( ( i + 0.5f * span[0] ) * lightGridSize[0], ( j + 0.5f * span[1] ) * lightGridSize[1], ( k + 0.5f * span[2] ) * lightGridSize[2] );
-					if( world->PointInArea( centre ) != area )
+					const idVec3 cellMin = lightGridOrigin + idVec3( i * lightGridSize[0], j * lightGridSize[1], k * lightGridSize[2] );
+					bool inArea = false;
+					for( int s = 0; s < 9 && !inArea; s++ )
+					{
+						// s 0 is the centre, 1..8 the centres of the octants
+						idVec3 f( 0.5f, 0.5f, 0.5f );
+						if( s > 0 )
+						{
+							f.Set( ( ( s - 1 ) & 1 ) ? 0.75f : 0.25f, ( ( s - 1 ) & 2 ) ? 0.75f : 0.25f, ( ( s - 1 ) & 4 ) ? 0.75f : 0.25f );
+						}
+						const idVec3 p = cellMin + idVec3( f.x * lightGridSize[0], f.y * lightGridSize[1], f.z * lightGridSize[2] );
+						inArea = ( world->PointInArea( p ) == area );
+					}
+					if( !inArea )
 					{
 						continue;
 					}
 
-					restoredCells++;
+					bool revived = false;
 					for( int c = 0; c < 8; c++ )
 					{
-						const int ci = i + ( ( c & 1 ) ? span[0] : 0 );
-						const int cj = j + ( ( c & 2 ) ? span[1] : 0 );
-						const int ck = k + ( ( c & 4 ) ? span[2] : 0 );
+						const int ci = ( c & 1 ) ? hi[0] : lo[0];
+						const int cj = ( c & 2 ) ? hi[1] : lo[1];
+						const int ck = ( c & 4 ) ? hi[2] : lo[2];
 						lightGridPoint_t* gridPoint = &lightGridPoints[ci * gridStep[0] + cj * gridStep[1] + ck * gridStep[2]];
 						if( gridPoint->valid )
 						{
@@ -540,7 +575,12 @@ void LightGrid::CalculateLightGridPointPositions( const idRenderWorld* world, in
 							gridPoint->origin = fbOrigin;
 							fallbackCount++;
 							droppedCount--;
+							revived = true;
 						}
+					}
+					if( revived )
+					{
+						restoredCells++;	// cells whose corners are all in solid stay dark, as they were before WP-J7
 					}
 				}
 			}
@@ -1883,34 +1923,44 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		if( option.IcmpPrefix( "limit" ) == 0 )
 		{
 			// ---- TRACK J ( WP-J28 ) ----
-			// IcmpPrefix ignores case and StripLeading does not: cut the prefix by length
+			// IcmpPrefix ignores case and StripLeading does not: cut the prefix by length; a switch whose rest is not a
+			// number ( `limits3` ) is refused with a warning instead of reading 0
 			option = option.Right( option.Length() - 5 );
+			if( R_BakeSwitchNumber( option, "limit" ) )
 			// ---- END TRACK J ----
-			limit = atoi( option );
-			limit = Max( 1000, limit );
+			{
+				limit = atoi( option );
+				limit = Max( 1000, limit );
+			}
 		}
 		// ---- TRACK J ( WP-J28 ) ----
 		else if( option.IcmpPrefix( "bounceGain" ) == 0 )
 		{
 			option = option.Right( option.Length() - 10 );		// the prefix ignores case; StripLeading did not
-			bounceGain = Max( 0.0f, ( float )atof( option ) );
+			if( R_BakeSwitchNumber( option, "bounceGain" ) )
+			{
+				bounceGain = Max( 0.0f, ( float )atof( option ) );
+			}
 		}
 		// ---- END TRACK J ----
 		else if( option.IcmpPrefix( "bounce" ) == 0 )
 		{
 			// ---- TRACK J ( WP-J28 ) ----
 			option = option.Right( option.Length() - 6 );		// the prefix ignores case; StripLeading did not
-			// ---- END TRACK J ----
-			bounces = atoi( option );
-			// ---- TRACK J ( WP-J28 ) ----
-			bounces = idMath::ClampInt( 1, 8, bounces );
+			if( R_BakeSwitchNumber( option, "bounce" ) )		// `bounces3` would read 0 and bake one bounce
+			{
+				bounces = idMath::ClampInt( 1, 8, atoi( option ) );
+			}
 			// ---- END TRACK J ----
 		}
 		// ---- TRACK J ( WP-J7 ) ----
 		else if( option.IcmpPrefix( "dirGain" ) == 0 )
 		{
 			option = option.Right( option.Length() - 7 );		// the prefix ignores case; StripLeading did not
-			dirGain = Max( 1.0f, ( float )atof( option ) );
+			if( R_BakeSwitchNumber( option, "dirGain" ) )
+			{
+				dirGain = Max( 1.0f, ( float )atof( option ) );
+			}
 		}
 		// ---- END TRACK J ----
 		else if( option.IcmpPrefix( "grid" ) == 0 )
