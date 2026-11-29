@@ -325,6 +325,7 @@ extern dmapGlobals_t dmapGlobals;
 extern const idMapBrush* dmapSourceBrush;	//puncho - Phase 2C P2 (S5b): the map brush ParseBrush is turning into buildBrush, else NULL
 extern idCVar dmap_blockSplitFix;	//puncho - Phase 2C P2.5: facebsp.cpp's; LeakFill (ubrush.cpp) acts only with it
 extern idCVar dmap_brushBaseWindings;	//puncho - Phase 2C P2.1: ubrush.cpp's; dmap_visibleHullFix (usurface.cpp) acts only with it
+extern idCVar dmap_groupIndex;	//puncho - Phase 2C wave 2: usurface.cpp's; WriteOutputSurfaces (output.cpp) and DressChunkWorldSurfaces (dress_chunk.cpp) read it too
 
 extern idCVar dmap_maxSurfaceVerts;
 //puncho start - P2b.1.10g: dmap.cpp's; OptimizeGroupList counts its groups and the largest group's tris when
@@ -452,6 +453,7 @@ mapTri_t* CullTrisInOpaqueLeafs( mapTri_t* triList, tree_t* tree );
 void	ClipSidesByTree( uEntity_t* e );
 void	SplitTrisToSurfaces( mapTri_t* triList, tree_t* tree );
 void	PutPrimitivesInAreas( uEntity_t* e );
+void	GroupIndexEnd();	//puncho - Phase 2C wave 2 (dmap_groupIndex): ends the group index PutPrimitivesInAreas begins; ProcessModel calls it after DressAreasPreOptimize
 // clips one tri into the non-opaque areas of e's tree and adds copies of the pieces to the
 // areas' optimize groups; the caller keeps tri. Used for curves, inlined models and the dress passes
 void	AddMapTriToAreas( mapTri_t* tri, uEntity_t* e );

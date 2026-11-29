@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "dmap.h"
 #include "CompilerPhase.h" //puncho - TC0
+#include <vector>	//puncho - Phase 2C wave 2: dmap_groupIndex
 
 //=================================================================================
 
@@ -510,6 +511,122 @@ static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, i
 			common->Error( "Entity %i has surfaces, but no name key", entityNum );
 		}
 	}
+
+	//puncho start - Phase 2C wave 2 (dmap_groupIndex): the walk below starts a surface at each group no surface took yet
+	// and looks at every later group of the area for those of its material and merge group, so it costs about surfaces
+	// x groups: on the 2,048 S2f8 terrain tiles (25,665 surfaces of 433,972 groups in one area) 249 s of a 2,880 s dmap.
+	// Here one pass puts each group no surface took on the chain of its material and merge group, the chains in the
+	// order of their first groups and each in list order: the walk's surfaces, of the same groups in the same order. It
+	// takes every group, so the walk below finds none left. A surface's list grows at its last tri, which is kept, where
+	// MergeTriLists walks the list so far for each group (groups x tris of a surface): the same list in the same order
+	if( dmap_groupIndex.GetBool() )
+	{
+		std::vector<optimizeGroup_t*>	members;		// the groups no surface took yet, in list order
+		for( group = area->groups ; group ; group = group->nextGroup )
+		{
+			if( !group->surfaceEmited )
+			{
+				members.push_back( group );
+			}
+		}
+
+		// a chain a material and merge group: its first and last member, the members linked in list order
+		std::vector<int>	chainFirst, chainLast, nextMember( members.size(), -1 );
+		size_t				numSlots = 16;
+		while( numSlots < 2 * members.size() )
+		{
+			numSlots *= 2;
+		}
+		std::vector<int>	slots( numSlots, -1 );	// the chains by material and merge group, open addressing
+		for( int m = 0 ; m < ( int )members.size() ; m++ )
+		{
+			const optimizeGroup_t* member = members[m];
+			uint64 key = ( uint64 )( uintptr_t )member->material * 0x9E3779B97F4A7C15ULL;
+			key = ( key ^ ( uint64 )( uintptr_t )member->mergeGroup ) * 0xC2B2AE3D27D4EB4FULL;
+			size_t slot = ( size_t )( key >> 32 ) & ( numSlots - 1 );
+			while( slots[slot] >= 0 && !GroupsAreSurfaceCompatible( members[chainFirst[slots[slot]]], member ) )
+			{
+				slot = ( slot + 1 ) & ( numSlots - 1 );
+			}
+			if( slots[slot] < 0 )
+			{
+				slots[slot] = ( int )chainFirst.size();
+				chainFirst.push_back( m );
+				chainLast.push_back( m );
+			}
+			else
+			{
+				nextMember[chainLast[slots[slot]]] = m;
+				chainLast[slots[slot]] = m;
+			}
+		}
+
+		for( size_t c = 0 ; c < chainFirst.size() ; c++ )
+		{
+			group = members[chainFirst[c]];
+			ambient = NULL;
+			mapTri_t*	ambientLast = NULL;	// the last tri of ambient
+
+			for( int m = chainFirst[c] ; m >= 0 ; m = nextMember[m] )
+			{
+				groupStep = members[m];
+
+				// the colour pass flags every group of a merge group, so one surface never mixes;
+				// if one did, the writer would drop the colour of part of it
+				if( groupStep->vertexColor != group->vertexColor )
+				{
+					common->Error( "WriteOutputSurfaces: merge group of '%s' mixes coloured and plain groups", group->material->GetName() );
+				}
+
+				// copy it out to the ambient list
+				copy = CopyTriList( groupStep->triList );
+				if( copy != NULL )	// ambient = MergeTriLists( ambient, copy ), linked at the kept last tri
+				{
+					if( ambientLast == NULL )
+					{
+						ambient = copy;
+					}
+					else
+					{
+						ambientLast->next = copy;
+					}
+					ambientLast = copy;
+					while( ambientLast->next != NULL )
+					{
+						ambientLast = ambientLast->next;
+					}
+				}
+				groupStep->surfaceEmited = true;
+			}
+
+			if( !ambient )
+			{
+				continue;
+			}
+
+			// as the walk below shares and splits them
+			const int		firstSurface = surfaces.Num();
+			int				totalVerts = 0;
+			const mapTri_t*	tris = ambient;
+			while( tris != NULL )
+			{
+				outputSurface_t& surface = surfaces.Alloc();
+				surface.material = ambient->material;
+				surface.tri = ShareMapTriVerts( tris, maxVerts, &tris, group->vertexColor, surface.texCoords );
+				surface.vertexFormat = group->vertexColor ? PROC_VERTEX_FORMAT_COLOR : PROC_VERTEX_FORMAT_BASIC;
+				totalVerts += surface.tri->numVerts;
+			}
+
+			if( surfaces.Num() - firstSurface > 1 )
+			{
+				common->Printf( "%s: surface %i (%s) split into %i parts (%i vertexes)\n", ( entityNum == 0 ) ? va( "_area%i", areaNum ) : name,
+								firstSurface, ambient->material->GetName(), surfaces.Num() - firstSurface, totalVerts );
+			}
+
+			FreeTriList( ambient );
+		}
+	}
+	//puncho end
 
 	for( group = area->groups ; group ; group = group->nextGroup )
 	{

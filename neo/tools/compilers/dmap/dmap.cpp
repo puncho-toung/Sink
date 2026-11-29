@@ -280,6 +280,7 @@ bool ProcessModel( uEntity_t* e, bool floodFillWorld )
 	// generated geometry that must be light carved and optimized like the brushes
 	phaseStart = Sys_Milliseconds();
 	DressAreasPreOptimize( e );
+	GroupIndexEnd();	//puncho - Phase 2C wave 2 (dmap_groupIndex): PutPrimitivesInAreas began it; the decal pass in DressAreasPreOptimize adds its tris through it too
 	DmapPhaseEnd( 9, phaseStart );
 
 	// now build shadow volumes for the lights and split

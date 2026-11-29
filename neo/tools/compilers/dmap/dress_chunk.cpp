@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "dress.h"
+#include <vector>	//puncho - Phase 2C wave 2: dmap_groupIndex
 
 /*
 
@@ -986,6 +987,48 @@ static bool ChunkEligible( const optimizeGroup_t* group )
 	return true;
 }
 
+//puncho start - Phase 2C wave 2 (dmap_groupIndex): DressChunkWorldSurfaces' count of an area's surfaces looks for each
+// group's material and merge group in the list of those it found so far, so it costs groups x surfaces: on the 2,048 S2f8
+// terrain tiles (433,972 groups, 25,665 surfaces in one area) about 26 s of a 2,880 s dmap. This makes the same list in
+// the same order, and the same bounds (the same calls in the same order), with a hash of the two pointers
+static void ChunkAreaSurfaces( const optimizeGroup_t* groups, idList<const optimizeGroup_t*>& surfaces, idBounds& areaBounds )
+{
+	size_t numGroups = 0;
+	for( const optimizeGroup_t* group = groups; group; group = group->nextGroup )
+	{
+		numGroups++;
+	}
+	size_t numSlots = 16;
+	while( numSlots < 2 * numGroups )
+	{
+		numSlots *= 2;
+	}
+	std::vector<int> slots( numSlots, -1 );	// the surfaces by material and merge group, open addressing
+	surfaces.SetGranularity( 1024 );
+	for( const optimizeGroup_t* group = groups; group; group = group->nextGroup )
+	{
+		if( group->triList == NULL )
+		{
+			continue;
+		}
+		idBounds b;
+		BoundTriList( group->triList, b );
+		areaBounds.AddBounds( b );
+		uint64 key = ( uint64 )( uintptr_t )group->material * 0x9E3779B97F4A7C15ULL;
+		key = ( key ^ ( uint64 )( uintptr_t )group->mergeGroup ) * 0xC2B2AE3D27D4EB4FULL;
+		size_t slot = ( size_t )( key >> 32 ) & ( numSlots - 1 );
+		while( slots[slot] >= 0 && !( surfaces[slots[slot]]->material == group->material && surfaces[slots[slot]]->mergeGroup == group->mergeGroup ) )
+		{
+			slot = ( slot + 1 ) & ( numSlots - 1 );
+		}
+		if( slots[slot] < 0 )
+		{
+			slots[slot] = surfaces.Num();
+			surfaces.Append( group );
+		}
+	}
+}
+//puncho end
 /*
 ====================
 DressChunkWorldSurfaces
@@ -1243,12 +1286,20 @@ void DressChunkWorldSurfaces( uEntity_t* e )
 	int worstArea = -1;
 	int worstSurfaces = 0;
 	int worstLights = 0;
+	const bool indexed = dmap_groupIndex.GetBool();	//puncho - Phase 2C wave 2
 	for( int a = 0; a < e->numAreas; a++ )
 	{
 		idList<const optimizeGroup_t*> surfaces;
 		idBounds areaBounds;
 		areaBounds.Clear();
-		for( const optimizeGroup_t* group = e->areas[a].groups; group; group = group->nextGroup )
+		//puncho start - Phase 2C wave 2 (dmap_groupIndex): ChunkAreaSurfaces makes the list and the bounds the walk below
+		// makes, and the walk is skipped
+		if( indexed )
+		{
+			ChunkAreaSurfaces( e->areas[a].groups, surfaces, areaBounds );
+		}
+		//puncho end
+		for( const optimizeGroup_t* group = indexed ? NULL : e->areas[a].groups; group; group = group->nextGroup )	//puncho - Phase 2C wave 2: indexed ? NULL :
 		{
 			if( group->triList == NULL )
 			{

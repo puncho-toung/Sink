@@ -32,10 +32,185 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "dmap.h"
 #include "../../../idlib/MapInline.h"	//puncho - P2b.1.10b: the inline rule the game shares
+#include <vector>	//puncho - Phase 2C wave 2: dmap_groupIndex
 
 
 #define	 TEXTURE_OFFSET_EQUAL_EPSILON	0.005
 #define	 TEXTURE_VECTOR_EQUAL_EPSILON	0.001
+
+//puncho start - Phase 2C wave 2 (dmap_groupIndex): AddTriListToArea walks its area's whole group list for each tri
+// list, and makes a new group only after a walk that found none, so the walks cost about groups x groups / 2: on the
+// 2,048 S2f8 terrain tiles (307,016 groups in one area) 2,363 s of a 2,880 s dmap. From PutPrimitivesInAreas to the
+// end of DressAreasPreOptimize (GroupIndexEnd, dmap.cpp), so for the decal pass's inserts too, each group
+// AddTriListToArea makes also goes on a hash chain of its area, material, plane and merge group. A chain holds its
+// groups newest first, as the area's list does (both only prepend, and nothing else changes the lists or those fields
+// meanwhile: the dress code between only reads them), so the first group of the chain that passes the walk's own
+// tests (stBase and the texture vectors too) is the first group of the area's list that passes them: the walk's group.
+// MergeTriLists walks a group's whole tri list to link a new one at its end, the square of the faces of one plane (flat
+// ground, water); here each entry keeps its group's last tri and the list is linked there. Nothing but this code
+// writes a group's triList or the next of its tris while the index lives, so the kept tri stays the last one. The
+// same groups get the same tri lists in the same order, and the .proc is the same byte for byte. A tri list added
+// after GroupIndexEnd (none is now) takes the walk, as before.
+idCVar dmap_groupIndex( "dmap_groupIndex", "1", CVAR_TOOL | CVAR_BOOL, "PutPrimitivesInAreas and the decal pass find the optimize group of each tri list, WriteOutputSurfaces the groups of each surface and DressChunkWorldSurfaces the surfaces of each area through hash chains that keep the order of the area's group list, and a group's or a surface's tris are linked at a kept last tri, not after a walk: the same groups and tris in the same order, the same .proc byte for byte; 0 = the walks over the whole lists, as before" );
+
+typedef struct
+{
+	optimizeGroup_t*	group;
+	mapTri_t*			lastTri;		// the last tri of the group's triList: AddTriListToIndexedArea links the next list there
+	int					areaNum;
+	unsigned int		hash;			// GroupIndexHash of the group's key
+	int					next;			// the next older entry of the same chain, -1 = none
+} groupIndexEntry_t;
+
+static uEntity_t*						groupIndexEntity;		// the entity PutPrimitivesInAreas and DressAreasPreOptimize are filling, NULL = no index
+static std::vector<groupIndexEntry_t>	groupIndexEntries;		// one a group, oldest first
+static std::vector<int>					groupIndexHeads;		// a power of two of chains, each its newest entry or -1
+
+static unsigned int GroupIndexHash( int areaNum, const idMaterial* material, int planeNum, const void* mergeGroup )
+{
+	uint64 h = ( uint64 )( uintptr_t )material * 0x9E3779B97F4A7C15ULL;
+	h ^= ( uint64 )( uintptr_t )mergeGroup * 0xC2B2AE3D27D4EB4FULL;
+	h ^= ( ( uint64 )( unsigned int )planeNum << 32 ) | ( uint64 )( unsigned int )areaNum;
+	h *= 0xFF51AFD7ED558CCDULL;
+	return ( unsigned int )( h >> 32 );
+}
+
+// a new table of chains: the entries go in oldest first, so each chain again holds its entries newest first
+static void GroupIndexRehash( size_t numHeads )
+{
+	groupIndexHeads.assign( numHeads, -1 );
+	const unsigned int mask = ( unsigned int )numHeads - 1;
+	for( size_t i = 0 ; i < groupIndexEntries.size() ; i++ )
+	{
+		int& head = groupIndexHeads[groupIndexEntries[i].hash & mask];
+		groupIndexEntries[i].next = head;
+		head = ( int )i;
+	}
+}
+
+// on = dmap_groupIndex: the index serves this entity's PutPrimitivesInAreas and DressAreasPreOptimize, else no index
+// and AddTriListToArea walks
+static void GroupIndexBegin( uEntity_t* e, bool on )
+{
+	groupIndexEntity = on ? e : NULL;
+	groupIndexEntries.clear();
+	groupIndexHeads.assign( on ? 1024 : 0, -1 );
+}
+
+// dmap.cpp's ProcessModel calls it after DressAreasPreOptimize, so the decal pass's inserts take the index too
+void GroupIndexEnd()
+{
+	groupIndexEntity = NULL;
+	std::vector<groupIndexEntry_t>().swap( groupIndexEntries );
+	std::vector<int>().swap( groupIndexHeads );
+}
+
+// AddTriListToArea's test of one group, as its walk makes it
+static bool GroupTakesTriList( const optimizeGroup_t* group, const mapTri_t* triList, int planeNum, const textureVectors_t* texVec )
+{
+	int			i, j;
+
+	if( group->material == triList->material
+			&& group->planeNum == planeNum
+			&& group->mergeGroup == triList->mergeGroup
+			&& group->stBase == triList->stBase )
+	{
+		// check the texture vectors
+		for( i = 0 ; i < 2 ; i++ )
+		{
+			for( j = 0 ; j < 3 ; j++ )
+			{
+				if( idMath::Fabs( texVec->v[i][j] - group->texVec.v[i][j] ) > TEXTURE_VECTOR_EQUAL_EPSILON )
+				{
+					break;
+				}
+			}
+			if( j != 3 )
+			{
+				break;
+			}
+			if( idMath::Fabs( texVec->v[i][3] - group->texVec.v[i][3] ) > TEXTURE_OFFSET_EQUAL_EPSILON )
+			{
+				break;
+			}
+		}
+		return ( i == 2 );
+	}
+	return false;
+}
+
+// AddTriListToArea with the index: the group its walk would find, else a new group made as it makes one; the tri list
+// is linked after the group's last tri, which its entry keeps, where MergeTriLists walks the group's list to find it
+static void AddTriListToIndexedArea( uEntity_t* e, mapTri_t* triList, int planeNum, int areaNum, textureVectors_t* texVec, bool brushSide )
+{
+	uArea_t*			area = &e->areas[areaNum];
+	optimizeGroup_t*	group = NULL;
+	int					entryNum = -1;
+	const unsigned int	hash = GroupIndexHash( areaNum, triList->material, planeNum, triList->mergeGroup );
+
+	for( int i = groupIndexHeads[hash & ( unsigned int )( groupIndexHeads.size() - 1 )] ; i >= 0 ; i = groupIndexEntries[i].next )
+	{
+		const groupIndexEntry_t& entry = groupIndexEntries[i];
+		if( entry.hash == hash && entry.areaNum == areaNum && GroupTakesTriList( entry.group, triList, planeNum, texVec ) )
+		{
+			group = entry.group;
+			entryNum = i;
+			break;
+		}
+	}
+
+	if( !group )
+	{
+		group = ( optimizeGroup_t* )Mem_Alloc( sizeof( *group ), TAG_TOOLS );
+		memset( group, 0, sizeof( *group ) );
+		group->planeNum = planeNum;
+		group->mergeGroup = triList->mergeGroup;
+		group->material = triList->material;
+		group->nextGroup = area->groups;
+		group->texVec = *texVec;
+		group->stBase = triList->stBase;	//puncho - camera-relative dmap st
+		area->groups = group;
+
+		if( groupIndexEntries.size() >= groupIndexHeads.size() )
+		{
+			GroupIndexRehash( 2 * groupIndexHeads.size() );
+		}
+		groupIndexEntry_t entry;
+		entry.group = group;
+		entry.lastTri = NULL;
+		entry.areaNum = areaNum;
+		entry.hash = hash;
+		int& head = groupIndexHeads[hash & ( unsigned int )( groupIndexHeads.size() - 1 )];
+		entry.next = head;
+		head = ( int )groupIndexEntries.size();
+		entryNum = head;
+		groupIndexEntries.push_back( entry );
+	}
+
+	if( !brushSide )
+	{
+		group->notBrushSides = true;
+	}
+
+	// group->triList = MergeTriLists( group->triList, triList ) without the walk: a new group's triList is NULL, and an
+	// older group's last tri is the one its entry keeps, as only this function links tris while the index lives
+	groupIndexEntry_t& groupEntry = groupIndexEntries[entryNum];
+	assert( groupEntry.lastTri == NULL ? group->triList == NULL : groupEntry.lastTri->next == NULL );
+	if( groupEntry.lastTri == NULL )
+	{
+		group->triList = triList;
+	}
+	else
+	{
+		groupEntry.lastTri->next = triList;
+	}
+	groupEntry.lastTri = triList;
+	while( groupEntry.lastTri->next != NULL )
+	{
+		groupEntry.lastTri = groupEntry.lastTri->next;
+	}
+}
+//puncho end
 
 /*
 ===============
@@ -56,6 +231,14 @@ static void AddTriListToArea( uEntity_t* e, mapTri_t* triList, int planeNum, int
 	{
 		return;
 	}
+
+	//puncho start - Phase 2C wave 2: dmap_groupIndex
+	if( groupIndexEntity == e )
+	{
+		AddTriListToIndexedArea( e, triList, planeNum, areaNum, texVec, brushSide );
+		return;
+	}
+	//puncho end
 
 	area = &e->areas[areaNum];
 	for( group = area->groups ; group ; group = group->nextGroup )
@@ -941,6 +1124,8 @@ void PutPrimitivesInAreas( uEntity_t* e )
 	e->areas = ( uArea_t* )Mem_Alloc( e->numAreas * sizeof( e->areas[0] ), TAG_TOOLS );
 	memset( e->areas, 0, e->numAreas * sizeof( e->areas[0] ) );
 
+	GroupIndexBegin( e, dmap_groupIndex.GetBool() );	//puncho - Phase 2C wave 2
+
 	// for each primitive, clip it to the non-solid leafs
 	// and divide it into different areas
 	for( prim = e->primitives ; prim ; prim = prim->next )
@@ -1114,6 +1299,8 @@ void PutPrimitivesInAreas( uEntity_t* e )
 		}
 	}
 #endif
+
+	//puncho - Phase 2C wave 2: the index lives on through DressAreasPreOptimize; dmap.cpp calls GroupIndexEnd after it
 }
 
 //============================================================================
