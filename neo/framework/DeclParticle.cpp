@@ -120,11 +120,16 @@ void idDeclParticle::GetStageBounds( idParticleStage* stage )
 		g.random = g.originalRandom = steppingRandom;
 
 		int	maxMsec = stage->particleLife * 1000;
-		for( int inCycleTime = 0 ; inCycleTime < maxMsec ; inCycleTime += 16 )
+		// at most 256 samples a particle: a stage's life of 4 seconds or less is still sampled every 16 msec, as before; a long
+		// one more coarsely, so that its cost stays bounded. 1000 particles at 16 msec over a life of 10000 s were 625 million
+		// samples, about 85 s of a map's load ( Session T, 2026-11-29: decls parsed from text compute their bounds since the
+		// resource-build fix of that day )
+		const int sampleMsec = Max( 16, maxMsec / 256 );
+		for( int inCycleTime = 0 ; inCycleTime < maxMsec ; inCycleTime += sampleMsec )
 		{
 
 			// make sure we get the very last tic, which may make up an extreme edge
-			if( inCycleTime + 16 > maxMsec )
+			if( inCycleTime + sampleMsec > maxMsec )
 			{
 				inCycleTime = maxMsec - 1;
 			}
