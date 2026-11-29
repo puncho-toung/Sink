@@ -1440,7 +1440,10 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// surface is drawn once. viewDef->listsBuilt, never the cvar ( C3 )
 	const bool forwardSurf = useIBL && viewDef->listsBuilt && din->surf->lightList != NULL && din->surf->lightList->run != NULL;
 	// F5 ( review F1-4 ): r_useLightGrid read once for this draw, so the set-up below and the program agree
-	const bool lightGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
+	// ---- TRACK J ( WP-J28 ) ----
+	// a light-grid capture always reads the grid: its bounces 2+ are made of it, and the probes are kept out of it
+	const bool lightGridSurf = din->surf->area != NULL && ( r_useLightGrid.GetBool() || R_LightGridCaptureView( viewDef ) );
+	// ---- END TRACK J ----
 	if( forwardSurf )
 	{
 		float surfLights[4];

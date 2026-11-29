@@ -470,11 +470,77 @@ void LightGrid::CalculateLightGridPointPositions( const idRenderWorld* world, in
 		}
 	}
 
+	// Pass 3: the readers interpolate a cell's eight corners, so a cell whose centre lies in this area but whose corners
+	// all failed ( a part of the area thinner than the nudges reach, beside another area, where every outside corner has an
+	// own-area neighbour ) would read no probe and go black. Its dropped corners take today's any-area rule. The test
+	// reads a copy of the validity after pass 2, so the order of the cells does not matter; a corner shared by two such
+	// cells gets the same origin from either.
+	int restoredCells = 0;
+	{
+		idTempArray<byte> validAfter2( numPoints );
+		for( int p = 0; p < numPoints; p++ )
+		{
+			validAfter2[p] = lightGridPoints[p].valid ? 1 : 0;
+		}
+
+		const int cells[3] = { Max( 1, lightGridBounds[0] - 1 ), Max( 1, lightGridBounds[1] - 1 ), Max( 1, lightGridBounds[2] - 1 ) };
+		const int span[3] = { lightGridBounds[0] > 1 ? 1 : 0, lightGridBounds[1] > 1 ? 1 : 0, lightGridBounds[2] > 1 ? 1 : 0 };
+		for( int i = 0; i < cells[0]; i++ )
+		{
+			for( int j = 0; j < cells[1]; j++ )
+			{
+				for( int k = 0; k < cells[2]; k++ )
+				{
+					bool anyValid = false;
+					for( int c = 0; c < 8 && !anyValid; c++ )
+					{
+						const int ci = i + ( ( c & 1 ) ? span[0] : 0 );
+						const int cj = j + ( ( c & 2 ) ? span[1] : 0 );
+						const int ck = k + ( ( c & 4 ) ? span[2] : 0 );
+						anyValid = validAfter2[ci * gridStep[0] + cj * gridStep[1] + ck * gridStep[2]] != 0;
+					}
+					if( anyValid )
+					{
+						continue;
+					}
+
+					const idVec3 centre = lightGridOrigin + idVec3( ( i + 0.5f * span[0] ) * lightGridSize[0], ( j + 0.5f * span[1] ) * lightGridSize[1], ( k + 0.5f * span[2] ) * lightGridSize[2] );
+					if( world->PointInArea( centre ) != area )
+					{
+						continue;
+					}
+
+					restoredCells++;
+					for( int c = 0; c < 8; c++ )
+					{
+						const int ci = i + ( ( c & 1 ) ? span[0] : 0 );
+						const int cj = j + ( ( c & 2 ) ? span[1] : 0 );
+						const int ck = k + ( ( c & 4 ) ? span[2] : 0 );
+						lightGridPoint_t* gridPoint = &lightGridPoints[ci * gridStep[0] + cj * gridStep[1] + ck * gridStep[2]];
+						if( gridPoint->valid )
+						{
+							continue;	// restored by a cell before this one, or a corner repeated where a bound is 1
+						}
+						const idVec3 baseOrigin = lightGridOrigin + idVec3( ci * lightGridSize[0], cj * lightGridSize[1], ck * lightGridSize[2] );
+						idVec3 fbOrigin;
+						if( R_FindValidLightGridOrigin( world, baseOrigin, -1, fbOrigin ) )
+						{
+							gridPoint->valid = true;
+							gridPoint->origin = fbOrigin;
+							fallbackCount++;
+							droppedCount--;
+						}
+					}
+				}
+			}
+		}
+	}
+
 	if( printToConsole )
 	{
 		const int validCount = ownCount + fallbackCount;
-		idLib::Printf( "area %i: %i of %i grid points valid (own %i, fallback %i, dropped %i, moved %i)\n",
-					   area, validCount, numPoints, ownCount, fallbackCount, droppedCount, movedCount );
+		idLib::Printf( "area %i: %i of %i grid points valid (own %i, fallback %i, dropped %i, moved %i, cells restored %i)\n",
+					   area, validCount, numPoints, ownCount, fallbackCount, droppedCount, movedCount, restoredCells );
 	}
 }
 // ---- END TRACK J ----
