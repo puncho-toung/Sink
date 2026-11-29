@@ -245,6 +245,17 @@ void idRenderBackend::Init()
 	fogParmsDesc.maxVersions = MAX_FROXEL_FOG_PARMS_VERSIONS;
 	froxelFogParms = deviceManager->GetDevice()->createBuffer( fogParmsDesc );
 
+	// ---- TRACK T ( WP-T1 ) ----
+	const int MAX_SOFT_PARTICLE_PARMS_VERSIONS = 4096;
+	nvrhi::BufferDesc softParmsDesc;
+	softParmsDesc.byteSize = sizeof( softParticleParms_t );
+	softParmsDesc.debugName = "SoftParticleParms";
+	softParmsDesc.isConstantBuffer = true;
+	softParmsDesc.isVolatile = true;
+	softParmsDesc.maxVersions = MAX_SOFT_PARTICLE_PARMS_VERSIONS;
+	softParticleParms = deviceManager->GetDevice()->createBuffer( softParmsDesc );
+	// ---- END TRACK T ----
+
 	// Maximum resolution of one tile within tiled shadow map. Resolution must be power of two and
 	// square, since quad-tree for managing tiles will not work correctly otherwise. Furthermore
 	// resolution must be at least 16.
@@ -332,6 +343,10 @@ void idRenderBackend::Shutdown()
 	froxelDummyVolume.Reset();
 	froxelVolume.Reset();
 	froxelFogParmsWindow.Reset();		// TRACK J ( WP-J32 )
+
+	// ---- TRACK T ( WP-T1 ) ----
+	softParticleParms.Reset();
+	// ---- END TRACK T ----
 
 	// Unload shaders, delete binding layouts, and unmap memory
 	renderProgManager.Shutdown();
@@ -2399,6 +2414,56 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
 		};
 	}
+	// ---- TRACK T ( WP-T1 ) ----
+	else if( type == BINDING_LAYOUT_TEXTURE_SOFT || type == BINDING_LAYOUT_TEXTURE_SOFT_FOG )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings = { uniformsBindingSetItem };
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings = { nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ) };
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings = { nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) ) };
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+
+		int softSetIndex = 3;
+		if( type == BINDING_LAYOUT_TEXTURE_SOFT_FOG )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+			};
+			softSetIndex = 4;
+		}
+
+		// written whole every call so _cszBuffer resize / supersample rebuilds are always picked up
+		desc[softSetIndex].bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 2, softParticleParms ),
+			nvrhi::BindingSetItem::Texture_SRV( 16, globalImages->hierarchicalZbufferImage->GetTextureHandle() )
+		};
+	}
+	// ---- END TRACK T ----
 	else if( type == BINDING_LAYOUT_TEXTURE_SKINNED_FOG )
 	{
 		if( desc[0].bindings.empty() )
@@ -2749,6 +2814,11 @@ void idRenderBackend::GL_StartFrame()
 
 	commandList->open();
 
+	// ---- TRACK T ( WP-T1 ) ----
+	softParticleParmsWritten = false;
+	softParticleParmsCommits = 0;
+	// ---- END TRACK T ----
+
 	renderLog.StartFrame( commandList );
 	renderLog.OpenMainBlock( MRB_GPU_TIME );
 
@@ -2924,6 +2994,15 @@ void idRenderBackend::GL_EndFrame()
 	// ---- TRACK F ( F3 ): this frame's commits of the render parms, against their rings ----
 	renderProgManager.CheckFrameCommits();
 	// ---- END TRACK F ----
+
+	// ---- TRACK T ( WP-T1 ) ----
+	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && softParticleParmsCommits > 1536 && !softParticleParmsWarned )
+	{
+		softParticleParmsWarned = true;
+		common->Warning( "soft particles: SoftParticleParms committed %d times in one frame (ring maxVersions = 4096)", softParticleParmsCommits );
+	}
+	softParticleParmsCommits = 0;
+	// ---- END TRACK T ----
 }
 
 /*
@@ -3530,6 +3609,14 @@ idRenderBackend::idRenderBackend()
 	viewHistoryCut = false;
 	froxelFogTranslucent = false;	// TRACK V ( V5 )
 	froxelFogLightsTaken = false;	// TRACK V ( V5 )
+
+	// ---- TRACK T ( WP-T1 ) ----
+	memset( &lastSoftParticleParms, 0, sizeof( lastSoftParticleParms ) );
+	softParticleParmsWritten = false;
+	softParticleParmsCommits = 0;
+	softParticleParmsWarned = false;
+	softParticleDepthValid = false;
+	// ---- END TRACK T ----
 
 	memset( &glConfig, 0, sizeof( glConfig ) );
 

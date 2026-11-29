@@ -1048,6 +1048,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			baseDrawSurf->space = vEntity;
 			baseDrawSurf->scissorRect = vEntity->scissorRect;
 			baseDrawSurf->extraGLState = 0;
+			// ---- TRACK T ( WP-T1 ) ----
+			baseDrawSurf->softParticle = tri->particleQuads ? 1 : 0;
+			// ---- END TRACK T ----
 
 			R_SetupDrawSurfShader( baseDrawSurf, shader, renderEntity );
 

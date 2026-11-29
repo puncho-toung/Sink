@@ -390,6 +390,11 @@ struct backEndCounters_t
 	int		c_shadowAtlasFogOnlyRefused;	// V6 ( row 181 ): lights that light only the fog and that the atlas refused a place ( one side or more )
 	uint64	gpuFogZoneMicroSec[ 6 ];	// V6 ( row 182 ): the fog pass's zones by FOG_ZONE_* ( renderer/Passes/VolumetricFogPass.h ): sky mask, columns, media, inject, resolve, integrate; r_volumetricFogZones 1
 	// ---- END TRACK V ----
+	// ---- TRACK T ( WP-T1 ) ----
+	uint64	gpuSoftParticleDepthMicroSec;
+	int		c_softParticleStages;
+	int		c_softParticleStagesHard;
+	// ---- END TRACK T ----
 	uint64	gpuMicroSec;
 
 	//puncho - cleared and copied with pc; each interval contributes exactly once.

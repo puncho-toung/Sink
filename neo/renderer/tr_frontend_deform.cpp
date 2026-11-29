@@ -1094,6 +1094,9 @@ static drawSurf_t* R_ParticleDeform( drawSurf_t* surf, bool useArea, nvrhi::ICom
 		srfTriangles_t* newTri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *newTri ), FRAME_ALLOC_SURFACE_TRIANGLES );
 		newTri->bounds = stage->bounds;		// just always draw the particles
 		newTri->numVerts = numVerts;
+		// ---- TRACK T ( WP-T1 ) ----
+		newTri->particleQuads = true;
+		// ---- END TRACK T ----
 		newTri->numIndexes = numIndexes;
 		newTri->ambientCache = vertexCache.AllocVertex( newVerts, numVerts, sizeof( idDrawVert ), commandList );
 		newTri->indexCache = vertexCache.AllocIndex( newIndexes, numIndexes, sizeof( triIndex_t ), commandList );
@@ -1107,6 +1110,9 @@ static drawSurf_t* R_ParticleDeform( drawSurf_t* surf, bool useArea, nvrhi::ICom
 		drawSurf->space = surf->space;
 		drawSurf->scissorRect = surf->scissorRect;
 		drawSurf->extraGLState = 0;
+		// ---- TRACK T ( WP-T1 ) ----
+		drawSurf->softParticle = 1;
+		// ---- END TRACK T ----
 
 		R_SetupDrawSurfShader( drawSurf, stage->material, renderEntity );
 

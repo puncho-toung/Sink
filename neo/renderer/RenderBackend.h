@@ -610,6 +610,23 @@ private:
 	// V5: the fog view's apply ran with fog lights its inject took ( D21 ): its FogAllLights leaves them to the froxel fog
 	bool							froxelFogLightsTaken;
 	// ---- END TRACK V ----
+	// ---- TRACK T ( WP-T1 ) ----
+	struct softParticleParms_t
+	{
+		idVec4	softParms;	// x = invDistance, y = blendRule, z = depthZ (P[14]), w = depthW (P[10])
+		idVec4	nearParms;	// x = nearStart, y = invNearLength (0 = off), z = debugMode (0..3), w = 0
+	};
+	compile_time_assert( sizeof( softParticleParms_t ) == 32 );
+
+	nvrhi::BufferHandle				softParticleParms;
+	softParticleParms_t				lastSoftParticleParms;
+	bool							softParticleParmsWritten;
+	int								softParticleParmsCommits;
+	bool							softParticleParmsWarned;
+	bool							softParticleDepthValid;
+	void							WriteSoftParticleParms( const idMaterial* shader, int blendRule, int debugMode );
+	bool							ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const;
+	// ---- END TRACK T ----
 	MipMapGenPass*					hiZGenPass;
 	TonemapPass*					toneMapPass;
 	// ---- TRACK G: the bloom of the main view; made and deleted by the backend's GL_StartFrame and ClearCaches ----

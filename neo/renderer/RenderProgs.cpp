@@ -459,6 +459,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_FOG].pcEnabled = false;
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_SKINNED].pcEnabled = false;
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_SKINNED_FOG].pcEnabled = false;
+		// ---- TRACK T ( WP-T1 ) ----
+		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_SOFT].pcEnabled = false;
+		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_SOFT_FOG].pcEnabled = false;
+		// ---- END TRACK T ----
 	}
 
 	// X0 ( C4, D51 ): the forward shaders are compiled without a USE_PUSH_CONSTANTS axis, so their layouts
@@ -498,6 +502,13 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 							   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 15 ) )				// froxel volume
 							   .addItem( nvrhi::BindingLayoutItem::Sampler( 5 ) );					// volume sampler
 	auto froxelFogLayout = device->createBindingLayout( froxelFogLayoutDesc );
+	// ---- TRACK T ( WP-T1 ) ----
+	auto softParticleLayoutDesc = nvrhi::BindingLayoutDesc()
+								  .setVisibility( nvrhi::ShaderType::Pixel )
+								  .addItem( nvrhi::BindingLayoutItem::VolatileConstantBuffer( 2 ) )	// soft particle parms
+								  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 16 ) );			// scene depth (_cszBuffer mip 0)
+	auto softParticleLayout = device->createBindingLayout( softParticleLayoutDesc );
+	// ---- END TRACK T ----
 
 	bindingLayouts[BINDING_LAYOUT_DEFAULT] = { uniformsLayout( BINDING_LAYOUT_DEFAULT, false ), defaultLayout, samplerOneBindingLayout };
 	bindingLayouts[BINDING_LAYOUT_DEFAULT_SKINNED] = { uniformsLayout( BINDING_LAYOUT_DEFAULT_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
@@ -513,6 +524,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_FOG, false ), defaultLayout, samplerOneBindingLayout, froxelFogLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SKINNED_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SKINNED_FOG, true ), defaultLayout, samplerOneBindingLayout, froxelFogLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXGEN_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXGEN_FOG, false ), defaultLayout, samplerOneBindingLayout, froxelFogLayout };
+	// ---- TRACK T ( WP-T1 ) ----
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_SOFT] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SOFT, false ), defaultLayout, samplerOneBindingLayout, softParticleLayout };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_SOFT_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SOFT_FOG, false ), defaultLayout, samplerOneBindingLayout, froxelFogLayout, softParticleLayout };
+	// ---- END TRACK T ----
 
 	bindingLayouts[BINDING_LAYOUT_LEGACY] = { uniformsLayout( BINDING_LAYOUT_LEGACY, false ), defaultLayout, samplerOneBindingLayout };
 
@@ -1235,6 +1250,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_A2C, "builtin/texture_color", "_a2c", { { "USE_GPU_SKINNING", "0" }, {"USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE ) }, { "USE_ALPHA_TO_COVERAGE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_A2C, "builtin/texture_color", "_skinned_a2c", { { "USE_GPU_SKINNING", "1" }, {"USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_SKINNED ) }, { "USE_ALPHA_TO_COVERAGE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_SKINNED },
 		// ---- END TRACK J ----
+		// ---- TRACK T ( WP-T1 ) ----
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_SOFT, "builtin/texture_color", "_soft", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_SOFT ) }, { "USE_SOFT_PARTICLE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_SOFT },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG, "builtin/texture_color", "_soft_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_SOFT_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SOFT_PARTICLE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_SOFT_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_GLOW, "builtin/texture_color", "_soft_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_SOFT ) }, { "USE_SOFT_PARTICLE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_SOFT },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG_GLOW, "builtin/texture_color", "_soft_fog_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_SOFT_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SOFT_PARTICLE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_SOFT_FOG },
+		// ---- END TRACK T ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 

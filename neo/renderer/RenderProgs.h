@@ -305,7 +305,9 @@ const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet3LayoutTypes = { BINDI
 // SRS - Try to limit rpNominalSets to 15 idVec4 entries (15*16 = 240 bytes) to fit within D3D12 root constant limit, otherwise 16 entries is the max for non-Apple Vulkan
 const idList<renderParm_t, TAG_RENDER> rpNominalSet4 = { RENDERPARM_LOCALVIEWORIGIN, RENDERPARM_VERTEXCOLOR_MODULATE, RENDERPARM_VERTEXCOLOR_ADD, RENDERPARM_COLOR, RENDERPARM_MVPMATRIX_X, RENDERPARM_MVPMATRIX_Y, RENDERPARM_MVPMATRIX_Z, RENDERPARM_MVPMATRIX_W, RENDERPARM_PROJMATRIX_W, RENDERPARM_TEXTUREMATRIX_S, RENDERPARM_TEXTUREMATRIX_T, RENDERPARM_TEXGEN_0_S, RENDERPARM_TEXGEN_0_T, RENDERPARM_TEXGEN_0_ENABLED, RENDERPARM_ALPHA_TEST, RENDERPARM_PSX_DISTORTIONS };
 
-const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet4LayoutTypes = { BINDING_LAYOUT_TEXTURE, BINDING_LAYOUT_TEXTURE_SKINNED, BINDING_LAYOUT_TEXTURE_FOG, BINDING_LAYOUT_TEXTURE_SKINNED_FOG };
+// ---- TRACK T ( WP-T1 ) ----
+const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet4LayoutTypes = { BINDING_LAYOUT_TEXTURE, BINDING_LAYOUT_TEXTURE_SKINNED, BINDING_LAYOUT_TEXTURE_FOG, BINDING_LAYOUT_TEXTURE_SKINNED_FOG, BINDING_LAYOUT_TEXTURE_SOFT, BINDING_LAYOUT_TEXTURE_SOFT_FOG };
+// ---- END TRACK T ----
 
 // SRS - Try to limit rpNominalSets to 15 idVec4 entries (15*16 = 240 bytes) to fit within D3D12 root constant limit, otherwise 16 entries is the max for non-Apple Vulkan
 const idList<renderParm_t, TAG_RENDER> rpNominalSet5 = { RENDERPARM_LOCALVIEWORIGIN, RENDERPARM_VERTEXCOLOR_MODULATE, RENDERPARM_VERTEXCOLOR_ADD, RENDERPARM_COLOR, RENDERPARM_MVPMATRIX_X, RENDERPARM_MVPMATRIX_Y, RENDERPARM_MVPMATRIX_Z, RENDERPARM_MVPMATRIX_W, RENDERPARM_MODELMATRIX_X, RENDERPARM_MODELMATRIX_Y, RENDERPARM_MODELMATRIX_Z, RENDERPARM_PROJMATRIX_W, RENDERPARM_WOBBLESKY_X, RENDERPARM_WOBBLESKY_Y, RENDERPARM_WOBBLESKY_Z, RENDERPARM_PSX_DISTORTIONS };
@@ -644,6 +646,12 @@ enum
 	BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_A2C,
 	// ---- END TRACK J ----
 
+	// ---- TRACK T ( WP-T1 ) ----
+	BUILTIN_TEXTURE_VERTEXCOLOR_SOFT,
+	BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG,
+	BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_GLOW,
+	BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG_GLOW,
+	// ---- END TRACK T ----
 	MAX_BUILTINS
 };
 
@@ -1246,6 +1254,17 @@ public:
 	{
 		BindShader_Builtin( BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_FOG );
 	}
+	// ---- TRACK T ( WP-T1 ) ----
+	void	BindShader_TextureVertexColorSoft()
+	{
+		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_SOFT );
+	}
+
+	void	BindShader_TextureVertexColorSoftFog()
+	{
+		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG );
+	}
+	// ---- END TRACK T ----
 
 	// V5b: the fog twin of a builtin, -1 where it has none. A builtin's program index is its enum value ( the builtins[]
 	// rows keep the enum's order ), so the program bound now is currentIndex
@@ -1332,6 +1351,11 @@ public:
 		{
 			case BINDING_LAYOUT_TEXTURE_FOG:
 				return BINDING_LAYOUT_TEXTURE;
+			// ---- TRACK T ( WP-T1 ) ----
+			case BINDING_LAYOUT_TEXTURE_SOFT:
+			case BINDING_LAYOUT_TEXTURE_SOFT_FOG:
+				return BINDING_LAYOUT_TEXTURE;
+			// ---- END TRACK T ----
 			case BINDING_LAYOUT_TEXTURE_SKINNED_FOG:
 				return BINDING_LAYOUT_TEXTURE_SKINNED;
 			case BINDING_LAYOUT_TEXGEN_FOG:
@@ -1376,6 +1400,12 @@ public:
 				return BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_FOG_GLOW;
 			case BUILTIN_BINK:
 				return BUILTIN_BINK_GLOW;
+			// ---- TRACK T ( WP-T1 ) ----
+			case BUILTIN_TEXTURE_VERTEXCOLOR_SOFT:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_GLOW;
+			case BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG_GLOW;
+			// ---- END TRACK T ----
 			default:
 				return -1;
 		}
@@ -1396,7 +1426,10 @@ public:
 	// a program that writes the glow mask as its second output ( PipelineCache: the second target takes its blend )
 	static bool	IsGlowProgram( int program )
 	{
-		return program >= BUILTIN_TEXTURE_VERTEXCOLOR_GLOW && program <= BUILTIN_BINK_GLOW;
+		// ---- TRACK T ( WP-T1 ) ----
+		return ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_GLOW && program <= BUILTIN_BINK_GLOW )
+			   || ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_GLOW && program <= BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG_GLOW );
+		// ---- END TRACK T ----
 	}
 	// ---- END WP-J21 ----
 

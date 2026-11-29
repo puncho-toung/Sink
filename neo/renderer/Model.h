@@ -75,6 +75,9 @@ struct srfTriangles_t
 	bool						referencedVerts;		// if true the 'verts' are referenced and should not be freed
 	bool						referencedIndexes;		// if true, indexes, silIndexes, mirrorVerts, and silEdges are
 	// pointers into the original surface, and should not be freed
+	// ---- TRACK T ( WP-T1 ) ----
+	bool						particleQuads;			// set by Model_prt / R_ParticleDeform; sits in bool tail padding ( 0 bytes growth )
+	// ---- END TRACK T ----
 
 	int							numVerts;				// number of vertices
 	idDrawVert* 				verts;					// vertices, allocated with special allocator

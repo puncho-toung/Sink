@@ -79,6 +79,9 @@ enum renderLogMainBlock_t
 	MRB_MSAA_RESOLVE,
 	MRB_MSAA_SEED,
 	// ---- END TRACK J ----
+	// ---- TRACK T ( WP-T1 ) ----
+	MRB_SOFT_PARTICLE_DEPTH,
+	// ---- END TRACK T ----
 	MRB_TOTAL,
 
 	MRB_TOTAL_QUERIES = MRB_TOTAL * 2,

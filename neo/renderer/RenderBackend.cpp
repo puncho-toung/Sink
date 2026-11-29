@@ -5339,6 +5339,42 @@ static int FroxelFogBlendKind( const uint64 stateBits )
 }
 // ---- END TRACK V ----
 
+// ---- TRACK T ( WP-T1 ) ----
+idCVar r_softParticles( "r_softParticles", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "fade particle quads against scene depth" );
+idCVar r_softParticlesDistance( "r_softParticlesDistance", "16", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "default soft-particle fade distance in world units", 1.0f, 1024.0f );
+idCVar r_softParticlesDebug( "r_softParticlesDebug", "0", CVAR_RENDERER | CVAR_INTEGER, "0 off, 1 fade factor as grey, 2 soft green / marked hard red", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+
+void idRenderBackend::WriteSoftParticleParms( const idMaterial* shader, int blendRule, int debugMode )
+{
+	const float dist = Max( r_softParticlesDistance.GetFloat(), 1.0f );
+
+	softParticleParms_t parms;
+	parms.softParms.Set( 1.0f / dist, ( float )blendRule, viewDef->projectionMatrix[3 * 4 + 2], viewDef->projectionMatrix[2 * 4 + 2] );
+	parms.nearParms.Set( 0.0f, 0.0f, ( float )debugMode, 0.0f );
+
+	if( !softParticleParmsWritten || memcmp( &parms, &lastSoftParticleParms, sizeof( parms ) ) != 0 )
+	{
+		commandList->writeBuffer( softParticleParms, &parms, sizeof( parms ) );
+		lastSoftParticleParms = parms;
+		softParticleParmsWritten = true;
+		softParticleParmsCommits++;
+	}
+}
+
+bool idRenderBackend::ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const
+{
+	for( int i = 0; i < numDrawSurfs; i++ )
+	{
+		const drawSurf_t* ds = drawSurfs[i];
+		if( ds->softParticle != 0 && !ds->space->weaponDepthHack && ds->space->modelDepthHack == 0.0f && ds->material != NULL )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+// ---- END TRACK T ----
+
 /*
 =====================
 idRenderBackend::DrawShaderPasses
@@ -5709,6 +5745,9 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			}
 			// ---- END TRACK V ----
 
+			// ---- TRACK T ( WP-T1 ) ----
+			bool softDebugActive = false;		// set by a debug-mode bind below; it keeps the glow twin and its mask out
+			// ---- END TRACK T ----
 			if( surf->space->isGuiSurface )
 			{
 				// Force gui surfaces to always be SVC_MODULATE
@@ -5788,6 +5827,59 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				}
 				else
 				{
+					// ---- TRACK T ( WP-T1 ) ----
+					if( surf->softParticle != 0 && r_softParticles.GetBool() )
+					{
+						const int softRule = R_SoftParticleBlendRule( stageGLState );
+						const bool depthHack = surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f;
+						const bool softStage = softParticleDepthValid && !depthHack && softRule >= 0;
+						const int softDebug = r_softParticlesDebug.GetInteger();
+						if( softStage )
+						{
+							pc.c_softParticleStages++;
+						}
+						else
+						{
+							pc.c_softParticleStagesHard++;
+						}
+
+						if( softDebug == 2 )
+						{
+							renderProgManager.BindShader_TextureVertexColorSoft();
+							WriteSoftParticleParms( shader, Max( softRule, 0 ), softStage ? 2 : 3 );
+							stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
+							softDebugActive = true;
+						}
+						else if( softStage && softDebug == 1 )
+						{
+							renderProgManager.BindShader_TextureVertexColorSoft();
+							WriteSoftParticleParms( shader, softRule, 1 );
+							stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
+							softDebugActive = true;
+						}
+						else if( softStage )
+						{
+							if( fogKind >= 0 )
+							{
+								renderProgManager.BindShader_TextureVertexColorSoftFog();
+							}
+							else
+							{
+								renderProgManager.BindShader_TextureVertexColorSoft();
+							}
+							WriteSoftParticleParms( shader, softRule, 0 );
+						}
+						else if( fogKind >= 0 )
+						{
+							renderProgManager.BindShader_TextureVertexColorFog();		// TRACK V ( V5 )
+						}
+						else
+						{
+							renderProgManager.BindShader_TextureVertexColor();
+						}
+					}
+					else
+					// ---- END TRACK T ----
 					if( fogKind >= 0 )
 					{
 						renderProgManager.BindShader_TextureVertexColorFog();		// TRACK V ( V5 )
@@ -5802,7 +5894,7 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			// ---- WP-J21: a stage that passes the bloom's gate draws with its glow twin, which also adds its luminance to the
 			// glow mask, into _hdrGlow; the mask is cleared at the view's first such stage ( a clear ends the render
 			// pass ), and _hdrGlow stays bound to the end of this call. A stage whose program has no twin writes no mask ----
-			if( glowGateView && GlowStagePasses( shader, pStage, surf, stageGLState )
+			if( !softDebugActive && glowGateView && GlowStagePasses( shader, pStage, surf, stageGLState )
 					&& idRenderProgManager::GlowTwin( renderProgManager.CurrentProgram() ) >= 0 )
 			{
 				if( !glowMaskWritten )
@@ -7593,6 +7685,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	froxelFogLightsTaken = false;
 	// ---- END TRACK V ----
 
+	// ---- TRACK T ( WP-T1 ) ----
+	softParticleDepthValid = false;
+	// ---- END TRACK T ----
+
 	// X0 ( D66, B22 ): a binding set that holds a volatile constant buffer which was not written in this command
 	// list is a fatal error at the draw. Every 3D view therefore starts with "fog off"; the fog pass ( V1 )
 	// overwrites it at the apply slot of the one view that has fog.
@@ -7930,10 +8026,29 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_HIZ );
 	}
+	// ---- TRACK T ( WP-T1 ) ----
+	const bool softDepthTarget = R_SoftParticleDepthTarget( _viewDef );
 	if( R_UseHiZ() && is3D )
 	{
 		BuildHierarchicalDepth();
+		if( softDepthTarget )
+		{
+			softParticleDepthValid = true;
+		}
 	}
+	else if( softDepthTarget && r_softParticles.GetBool() && ViewHasSoftParticles( drawSurfs, numDrawSurfs ) )
+	{
+		OPTICK_GPU_EVENT( "SoftParticle_Depth" );
+		renderLog.OpenMainBlock( MRB_SOFT_PARTICLE_DEPTH );
+		renderLog.OpenBlock( "SoftParticle_Depth" );
+		commandList->clearTextureFloat( globalImages->hierarchicalZbufferImage->GetTextureHandle(), nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ), nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
+		commonPasses.BlitTexture( commandList, globalFramebuffers.csDepthFBO[0]->GetApiObject(), globalImages->currentDepthImage->GetTextureHandle(), &bindingCache );
+		renderLog.CloseBlock();
+		renderLog.CloseMainBlock();
+		ResetGraphicsStateCache();
+		softParticleDepthValid = true;
+	}
+	// ---- END TRACK T ----
 
 	//-------------------------------------------------
 	// FIXME, OPTIMIZE: merge this with FillDepthBufferFast like in a light prepass deferred renderer
@@ -8216,6 +8331,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	froxelFogTranslucent = false;
 	// ---- END TRACK V ----
+
+	// ---- TRACK T ( WP-T1 ) ----
+	softParticleDepthValid = false;
+	// ---- END TRACK T ----
 
 	//-------------------------------------------------
 	// use direct light and emissive light contributions to add indirect screen space light

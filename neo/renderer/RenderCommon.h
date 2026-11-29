@@ -100,6 +100,9 @@ struct drawSurf_t
 	const idMaterial* 		material;			// may be NULL for shadow volumes
 	uint64					extraGLState;		// Extra GL state |'d with material->stage[].drawStateBits
 	float					sort;				// material->sort, modified by gui / entity sort offsets
+	// ---- TRACK T ( WP-T1 ) ----
+	byte					softParticle;		// 1 = particle quads ( Model_prt or deform particle ); sits in 4-byte padding after sort
+	// ---- END TRACK T ----
 	const float* 			shaderRegisters;	// evaluated and adjusted for referenceShaders
 	drawSurf_t* 			nextOnLight;		// viewLight chains
 	drawSurf_t** 			linkChain;			// defer linking to lights to a serial section to avoid a mutex
@@ -1259,6 +1262,10 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_DRAW_INTERACTION_FOG,
 	BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG,
 
+	// ---- TRACK T ( WP-T1 ) ----
+	BINDING_LAYOUT_TEXTURE_SOFT,
+	BINDING_LAYOUT_TEXTURE_SOFT_FOG,
+	// ---- END TRACK T ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -1718,6 +1725,12 @@ extern idCVar r_ssaoDebug;
 extern idCVar r_ssaoFiltering;
 extern idCVar r_useHierarchicalDepthBuffer;
 
+// ---- TRACK T ( WP-T1 ) ----
+extern idCVar r_softParticles;
+extern idCVar r_softParticlesDistance;
+extern idCVar r_softParticlesDebug;
+// ---- END TRACK T ----
+
 extern idCVar r_pbrDebug;
 extern idCVar r_showViewEnvprobes;
 extern idCVar r_showLightGrid;				// show Quake 3 style light grid points
@@ -1874,6 +1887,46 @@ void R_ForgetBoundImage( idImage* image );
 // ---- END TRACK J ----
 
 bool R_UseHiZ();
+
+// ---- TRACK T ( WP-T1 ) ----
+ID_INLINE int R_SoftParticleBlendRule( const uint64 stateBits )
+{
+	if( ( stateBits & GLS_BLENDOP_BITS ) != GLS_BLENDOP_ADD )
+	{
+		return -1;
+	}
+	if( ( stateBits & ( GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK ) ) != 0 )
+	{
+		return -1;
+	}
+	const uint64 src = stateBits & GLS_SRCBLEND_BITS;
+	const uint64 dst = stateBits & GLS_DSTBLEND_BITS;
+	if( src == GLS_SRCBLEND_SRC_ALPHA && ( dst == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA || dst == GLS_DSTBLEND_ONE ) )
+	{
+		return 0;	// alpha *= f
+	}
+	if( src == GLS_SRCBLEND_ONE && dst == GLS_DSTBLEND_ONE )
+	{
+		return 1;	// rgb *= f
+	}
+	if( ( src == GLS_SRCBLEND_DST_COLOR && dst == GLS_DSTBLEND_ZERO ) || ( src == GLS_SRCBLEND_ZERO && dst == GLS_DSTBLEND_SRC_COLOR ) )
+	{
+		return 2;	// lerp( 1, rgb, f )
+	}
+	if( src == GLS_SRCBLEND_ONE && dst == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
+	{
+		return 3;	// rgba *= f
+	}
+	return -1;
+}
+
+ID_INLINE bool R_SoftParticleDepthTarget( const viewDef_t* viewDef )
+{
+	return viewDef != NULL && viewDef->viewEntitys != NULL && !viewDef->is2Dgui
+		   && !( viewDef->renderView.rdflags & RDF_IRRADIANCE )
+		   && viewDef->targetRender == NULL && !viewDef->isObliqueProjection;
+}
+// ---- END TRACK T ----
 
 int R_MsaaLastDrawnSamples();			// TRACK J ( WP-J17 ): the count the last main view drew with
 

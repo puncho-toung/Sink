@@ -39,6 +39,16 @@ SamplerState s_Sampler		: register( s0 VK_DESCRIPTOR_SET( 2 ) );
 #define FROXEL_FOG_SET 3
 #include "froxel_fog.inc.hlsl"
 #endif
+// ---- TRACK T ( WP-T1 ) ----
+#if defined( USE_SOFT_PARTICLE ) && USE_SOFT_PARTICLE
+#if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
+#define SOFT_PARTICLE_SET 4
+#else
+#define SOFT_PARTICLE_SET 3
+#endif
+#include "softparticle.inc.hlsl"
+#endif
+// ---- END TRACK T ----
 
 struct PS_IN {
 	float4 position		: SV_POSITION;
@@ -82,6 +92,18 @@ void main( in PS_IN fragment, out PS_OUT result )
 	clip( color.a - pc.rpAlphaTest.x );
 	result.color = sRGBAToLinearRGBA( color );
 #endif
+// ---- TRACK T ( WP-T1 ) ----
+#if defined( USE_SOFT_PARTICLE ) && USE_SOFT_PARTICLE
+	result.color = SoftParticleApply( result.color, fragment.position );
+	if( softParticleParms.nearParms.z >= 0.5 )
+	{
+#if defined( USE_GLOW ) && USE_GLOW
+		result.glow = float4( 0.0, 0.0, 0.0, 0.0 );
+#endif
+		return;
+	}
+#endif
+// ---- END TRACK T ----
 
 #if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
 	// V5: the stage seen through the fog to its own depth, by the blend kind the stage loop set in rpTexGen0Enabled.y

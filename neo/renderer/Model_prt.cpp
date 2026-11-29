@@ -171,6 +171,9 @@ idRenderModel* idRenderModelPrt::InstantiateDynamicModel( const struct renderEnt
 			R_AllocStaticTriSurfVerts( surf->geometry, 4 * count );
 			R_AllocStaticTriSurfIndexes( surf->geometry, 6 * count );
 		}
+		// ---- TRACK T ( WP-T1 ) ----
+		surf->geometry->particleQuads = true;
+		// ---- END TRACK T ----
 
 		int numVerts = 0;
 		idDrawVert* verts = surf->geometry->verts;

@@ -513,6 +513,12 @@ public:
 		return stats_backend.gpuFogZoneMicroSec;
 	}
 	// ---- END TRACK V ----
+	// ---- TRACK T ( WP-T1 ) ----
+	uint64		GetRendererGpuSoftParticleDepthMicroseconds() const
+	{
+		return stats_backend.gpuSoftParticleDepthMicroSec;
+	}
+	// ---- END TRACK T ----
 	// RB end
 
 	// SRS start
