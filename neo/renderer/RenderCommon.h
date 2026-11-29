@@ -651,6 +651,27 @@ struct lightGridShSample_t
 };
 //puncho end
 
+// ---- TRACK J ( WP-J7 ) ----
+static const int LIGHTGRID_COSINE_FACE_SIZE = 32;
+static const int LIGHTGRID_COSINE_BINS = 6 * LIGHTGRID_COSINE_FACE_SIZE * LIGHTGRID_COSINE_FACE_SIZE;
+static const float LIGHTGRID_VALID_FLOOR = 2.44140625e-4f;	// 2^-12 (FP16 0x0C00 = 3072): exact in R11G11B10F & all BC6H modes, sum 7.32e-4 > 1e-4
+
+struct lightGridCosineSample_t
+{
+	float							texelArea;
+	int								face;
+	int								texel;
+	int								bin;
+};
+
+struct lightGridCosineTable_t
+{
+	idVec3							binDirs[LIGHTGRID_COSINE_BINS];
+	lightGridCosineSample_t*		samples;
+	int								numSamples;
+};
+// ---- END TRACK J ----
+
 struct calcLightGridPointParms_t
 {
 	// input
@@ -662,6 +683,12 @@ struct calcLightGridPointParms_t
 	const lightGridShSample_t*		shTable;				// bakeContext_t::shTable
 	int								shTableNum;
 	//puncho end
+
+	// ---- TRACK J ( WP-J7 ) ----
+	const lightGridCosineTable_t*	cosineTable;			// bakeContext_t::cosineTable; NULL with -exactSh
+	float							dirGain;				// 1.0 on non-final bounces; >= 1.0 on last bounce
+	bool							useHarmonics;			// false ( the default ): the tile is the direct cosine sum of the six faces
+	// ---- END TRACK J ----
 
 	int								outWidth;				// LIGHTGRID_IRRADIANCE_SIZE
 	int								outHeight;
@@ -711,6 +738,11 @@ struct bakeContext_t
 	idVec3*							ggxH;					// environment: [( mip - 1 ) * samples + s]; NULL with -exactGgx
 	lightGridShSample_t*			shTable;				// light grid: NULL with -exactSh
 	int								shTableNum;
+	// ---- TRACK J ( WP-J7 ) ----
+	lightGridCosineTable_t*			cosineTable;			// light grid: direct cosine integral table; NULL with -exactSh
+	float							activeDirGain;			// current bounce's D5 gain (1.0 until last bounce)
+	bool							useHarmonics;			// light grid: true makes each tile from the probe's L4 harmonics, as bakes before WP-J7 did
+	// ---- END TRACK J ----
 	int								nonFinitePixels;		// capture pixels the readback set to black because they were not finite ( D17 )
 
 	int								oldJitter;				// r_shadowMapRandomizeJitter

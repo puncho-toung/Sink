@@ -115,7 +115,9 @@ public:
 	void					SetupEntityGridLighting( idRenderEntityLocal* def );
 
 private:
-	void					CalculateLightGridPointPositions( const idRenderWorld* world, int area );
+	// ---- TRACK J ( WP-J7 ) ----
+	void					CalculateLightGridPointPositions( const idRenderWorld* world, int area, bool printToConsole );
+	// ---- END TRACK J ----
 };
 // ---- TRACK J ( WP-J6 ) ----
 ID_INLINE void R_LightGridTileParms( const LightGrid& lightGrid, idVec4& parms )

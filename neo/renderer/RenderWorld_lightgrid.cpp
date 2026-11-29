@@ -55,6 +55,9 @@ static const unsigned int BLGRID_MAGIC = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' <
 idCVar r_bakeStaleGuard( "r_bakeStaleGuard", "1", CVAR_RENDERER | CVAR_BOOL, "reject baked caches for a different map layout" );
 static idCVar r_lightGridBudgetMB( "r_lightGridBudgetMB", "512", CVAR_RENDERER | CVAR_INTEGER, "warn when light grid atlas bytes exceed this map budget; 0 disables" );
 static idCVar r_lightGridAtlasEdgeRule( "r_lightGridAtlasEdgeRule", "1", CVAR_RENDERER | CVAR_BOOL, "coarsen light grids to fit the texture atlas edge limit" );
+// ---- TRACK J ( WP-J7 ) ----
+idCVar r_lightGridDirGain( "r_lightGridDirGain", "1.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bake-time one-sided L1 directional darkening on the last bounce (1 = off, >= 1)", 1.0f, 4.0f );
+// ---- END TRACK J ----
 static const int MAX_LIGHTGRID_ATLAS_EDGE = 16384;
 
 static const int MAX_LIGHTGRID_ATLAS_SIZE	= 2048;
@@ -166,7 +169,9 @@ void LightGrid::SetupLightGrid( const idBounds& bounds, const char* mapName, con
 			//idLib::Printf( "area %i %9u x %" PRIuSIZE " = lightGridSize = (%.2fMB)\n", area, numGridPoints, sizeof( lightGridPoint_t ), ( float )( lightGridPoints.MemoryUsed() ) / ( 1024.0f * 1024.0f ) );
 		}
 
-		CalculateLightGridPointPositions( world, area );
+		// ---- TRACK J ( WP-J7 ) ----
+		CalculateLightGridPointPositions( world, area, printToConsole );
+		// ---- END TRACK J ----
 	}
 }
 
@@ -307,128 +312,165 @@ int LightGrid::CountValidGridPoints() const
 	return validCount;
 }
 
-void LightGrid::CalculateLightGridPointPositions( const idRenderWorld* world, int area )
+// ---- TRACK J ( WP-J7 ) ----
+static bool R_FindValidLightGridOrigin( const idRenderWorld* world, const idVec3& baseOrigin, int wantArea, idVec3& outOrigin )
 {
-	// calculate grid point positions
-	int             gridStep[3];
-	int             pos[3];
-	idVec3          posFloat;
-
-	gridStep[0] = 1;
-	gridStep[1] = lightGridBounds[0];
-	gridStep[2] = lightGridBounds[0] * lightGridBounds[1];
-
-	int invalidCount = 0;
-	int p = 0;
-
-	for( int i = 0; i < lightGridBounds[0]; i += 1 )
+	const int baseArea = world->PointInArea( baseOrigin );
+	if( ( wantArea >= 0 ) ? ( baseArea == wantArea ) : ( baseArea != -1 ) )
 	{
-		for( int j = 0; j < lightGridBounds[1]; j += 1 )
+		outOrigin = baseOrigin;
+		return true;
+	}
+
+	// RB: do what q3map1 did - try to nudge the origin around to find a valid point
+	for( int step = 9; step <= 18; step += 9 )
+	{
+		for( int c = 0; c < 8; c++ )
 		{
-			for( int k = 0; k < lightGridBounds[2]; k += 1 )
+			idVec3 origin = baseOrigin;
+			origin[0] += ( c & 1 ) ? step : -step;
+			origin[1] += ( c & 2 ) ? step : -step;
+			origin[2] += ( c & 4 ) ? step : -step;
+
+			const int testArea = world->PointInArea( origin );
+			if( ( wantArea >= 0 ) ? ( testArea == wantArea ) : ( testArea != -1 ) )
 			{
-				pos[0] = i;
-				pos[1] = j;
-				pos[2] = k;
-
-				posFloat[0] = i * lightGridSize[0];
-				posFloat[1] = j * lightGridSize[1];
-				posFloat[2] = k * lightGridSize[2];
-
-				lightGridPoint_t* gridPoint = &lightGridPoints[ pos[0] * gridStep[0] + pos[1] * gridStep[1] + pos[2] * gridStep[2] ];
-
-				gridPoint->origin = lightGridOrigin + posFloat;
-
-				gridPoint->valid = ( world->PointInArea( gridPoint->origin ) != -1 );
-				if( !gridPoint->valid )
-				{
-					idVec3			origin;
-					idVec3          baseOrigin;
-					int             step;
-					int				c;
-
-					baseOrigin = gridPoint->origin;
-#if 1
-					// RB: do what q3map1 did - try to nudge the origin around to find a valid point
-					for( step = 9; step <= 18; step += 9 )
-					{
-						for( c = 0; c < 8; c++ )
-						{
-							origin = baseOrigin;
-							if( c & 1 )
-							{
-								origin[0] += step;
-							}
-							else
-							{
-								origin[0] -= step;
-							}
-							if( c & 2 )
-							{
-								origin[1] += step;
-							}
-							else
-							{
-								origin[1] -= step;
-							}
-							if( c & 4 )
-							{
-								origin[2] += step;
-							}
-							else
-							{
-								origin[2] -= step;
-							}
-
-							if( world->PointInArea( origin ) != -1 )
-							{
-								// point is not in the void
-								gridPoint->valid = true;
-								gridPoint->origin = origin;
-								break;
-							}
-						}
-
-						// only try the larger step if no corner was valid; this tested the
-						// grid x index i instead, so step 18 ran only for i == 8 and then
-						// overwrote a valid step 9 origin
-						if( c != 8 )
-						{
-							break;
-						}
-					}
-#endif
-
-					/*
-					if( step > 18 )
-					{
-						// can't find a valid point at all
-						for( i = 0; i < 3; i++ )
-						{
-							gridPoint->ambient[i] = 0;
-							gridPoint->directed[i] = 0;
-						}
-						gridPoint->latLong[0] = 0;
-						gridPoint->latLong[1] = 0;
-						return;
-					}
-					*/
-
-					if( !gridPoint->valid )
-					{
-						invalidCount++;
-					}
-				}
-
-				p++;
+				outOrigin = origin;
+				return true;
 			}
 		}
 	}
 
-	//validGridPoints = p - invalidCount;
-
-	idLib::Printf( "area %i: %i of %i grid points in solid or void (%.2f%%)\n", area, invalidCount, lightGridPoints.Num(), ( ( float ) invalidCount / lightGridPoints.Num() ) * 100 );
+	outOrigin = baseOrigin;
+	return false;
 }
+
+void LightGrid::CalculateLightGridPointPositions( const idRenderWorld* world, int area, bool printToConsole )
+{
+	const int gridStep[3] =
+	{
+		1,
+		lightGridBounds[0],
+		lightGridBounds[0] * lightGridBounds[1]
+	};
+	const int numPoints = lightGridPoints.Num();
+	idTempArray<byte> ownValid( numPoints );
+	ownValid.Zero();
+
+	int ownCount = 0;
+	int fallbackCount = 0;
+	int droppedCount = 0;
+	int movedCount = 0;
+
+	// Pass 1: own-area placement (and count own points whose capture origin moved vs the old any-area rule).
+	for( int i = 0; i < lightGridBounds[0]; i++ )
+	{
+		for( int j = 0; j < lightGridBounds[1]; j++ )
+		{
+			for( int k = 0; k < lightGridBounds[2]; k++ )
+			{
+				const int idx = i * gridStep[0] + j * gridStep[1] + k * gridStep[2];
+				lightGridPoint_t* gridPoint = &lightGridPoints[idx];
+				const idVec3 baseOrigin = lightGridOrigin + idVec3( i * lightGridSize[0], j * lightGridSize[1], k * lightGridSize[2] );
+
+				idVec3 ownOrigin;
+				if( R_FindValidLightGridOrigin( world, baseOrigin, area, ownOrigin ) )
+				{
+					ownValid[idx] = 1;
+					gridPoint->valid = true;
+					gridPoint->origin = ownOrigin;
+					ownCount++;
+
+					idVec3 oldOrigin;
+					if( R_FindValidLightGridOrigin( world, baseOrigin, -1, oldOrigin ) && ownOrigin != oldOrigin )
+					{
+						movedCount++;
+					}
+				}
+				else
+				{
+					ownValid[idx] = 0;
+					gridPoint->valid = false;
+					gridPoint->origin = baseOrigin;
+				}
+			}
+		}
+	}
+
+	// Pass 2: order-independent 26-neighbour fallback (reads only immutable Pass-1 ownValid[]).
+	for( int i = 0; i < lightGridBounds[0]; i++ )
+	{
+		for( int j = 0; j < lightGridBounds[1]; j++ )
+		{
+			for( int k = 0; k < lightGridBounds[2]; k++ )
+			{
+				const int idx = i * gridStep[0] + j * gridStep[1] + k * gridStep[2];
+				if( ownValid[idx] )
+				{
+					continue;
+				}
+
+				bool hasOwnNeighbour = false;
+				for( int di = -1; di <= 1 && !hasOwnNeighbour; di++ )
+				{
+					const int ni = i + di;
+					if( ni < 0 || ni >= lightGridBounds[0] )
+					{
+						continue;
+					}
+					for( int dj = -1; dj <= 1 && !hasOwnNeighbour; dj++ )
+					{
+						const int nj = j + dj;
+						if( nj < 0 || nj >= lightGridBounds[1] )
+						{
+							continue;
+						}
+						for( int dk = -1; dk <= 1; dk++ )
+						{
+							if( di == 0 && dj == 0 && dk == 0 )
+							{
+								continue;
+							}
+							const int nk = k + dk;
+							if( nk < 0 || nk >= lightGridBounds[2] )
+							{
+								continue;
+							}
+							if( ownValid[ni * gridStep[0] + nj * gridStep[1] + nk * gridStep[2]] )
+							{
+								hasOwnNeighbour = true;
+								break;
+							}
+						}
+					}
+				}
+
+				lightGridPoint_t* gridPoint = &lightGridPoints[idx];
+				if( !hasOwnNeighbour )
+				{
+					idVec3 fbOrigin;
+					if( R_FindValidLightGridOrigin( world, gridPoint->origin, -1, fbOrigin ) )
+					{
+						gridPoint->valid = true;
+						gridPoint->origin = fbOrigin;
+						fallbackCount++;
+						continue;
+					}
+				}
+
+				droppedCount++;
+			}
+		}
+	}
+
+	if( printToConsole )
+	{
+		const int validCount = ownCount + fallbackCount;
+		idLib::Printf( "area %i: %i of %i grid points valid (own %i, fallback %i, dropped %i, moved %i)\n",
+					   area, validCount, numPoints, ownCount, fallbackCount, droppedCount, movedCount );
+	}
+}
+// ---- END TRACK J ----
 
 void idRenderWorldLocal::SetupLightGrid()
 {
@@ -1104,6 +1146,246 @@ static int R_BuildLightGridShTable( lightGridShSample_t* table )
 	return numSamples;
 }
 
+// ---- TRACK J ( WP-J7 ) ----
+/*
+==================
+R_BuildLightGridCosineTable
+
+The shared table of R_LightGridTileByCosineSum, built once a bake on its thread: the same enumeration of sides, x and
+y as R_BuildLightGridShTable, the same MapXYSToDirection, R_CubeMapTexelHDR16F and CubemapTexelSolidAngle calls, but
+no SH basis - a cosine weighted tile only needs each texel's direction, its face, its texel and its solid angle.
+Every block of block x block texels of a face shares one bin, and a bin's direction is the area weighted mean of its
+texels'. No sample is dropped for a NaN basis ( there is none ); only one whose direction or area is not finite is.
+The caller allocates the table ( LIGHTGRID_SH_TABLE_SAMPLES entries ) and records it in the bake context first
+( RB3-01 ); this fills it and returns how many entries it used.
+==================
+*/
+static int R_BuildLightGridCosineTable( lightGridCosineTable_t* table )
+{
+	const float invDstSize = 1.0f / float( ENVPROBE_CAPTURE_SIZE );
+	const int block = ENVPROBE_CAPTURE_SIZE / LIGHTGRID_COSINE_FACE_SIZE;
+	idTempArray<idVec3> binDirSum( LIGHTGRID_COSINE_BINS );
+	binDirSum.Zero();
+
+	int numSamples = 0;
+	for( int side = 0; side < 6; side++ )
+	{
+		for( int x = 0; x < ENVPROBE_CAPTURE_SIZE; x++ )
+		{
+			const int bx = x / block;
+			for( int y = 0; y < ENVPROBE_CAPTURE_SIZE; y++ )
+			{
+				const int by = y / block;
+				const int bin = ( side * LIGHTGRID_COSINE_FACE_SIZE + by ) * LIGHTGRID_COSINE_FACE_SIZE + bx;
+				const idVec3 dir = MapXYSToDirection( x, y, side, ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
+
+				int axis, texelX, texelY;
+				R_CubeMapTexelHDR16F( dir, ENVPROBE_CAPTURE_SIZE, axis, texelX, texelY );
+
+				// R_SampleCubeMapHDR16F: u = x; v = y;
+				const float uu = 2.0f * ( float( texelX ) * invDstSize ) - 1.0f;
+				const float vv = 2.0f * ( float( texelY ) * invDstSize ) - 1.0f;
+				const float texelArea = CubemapTexelSolidAngle( uu, vv, invDstSize );
+
+				if( IsNAN( dir ) || IsNAN( texelArea ) )
+				{
+					continue;
+				}
+
+				binDirSum[bin] += dir * texelArea;
+
+				lightGridCosineSample_t& s = table->samples[numSamples++];
+				s.texelArea = texelArea;
+				s.face = axis;
+				s.texel = ( texelY * ENVPROBE_CAPTURE_SIZE + texelX ) * 3;
+				s.bin = bin;
+			}
+		}
+	}
+
+	for( int b = 0; b < LIGHTGRID_COSINE_BINS; b++ )
+	{
+		table->binDirs[b] = binDirSum[b];
+		if( table->binDirs[b].LengthSqr() > 0.0f )
+		{
+			table->binDirs[b].Normalize();
+		}
+		else
+		{
+			// there should be none: every bin holds a whole block of texels
+			table->binDirs[b] = idVec3( 0.0f, 0.0f, 1.0f );
+		}
+	}
+
+	assert( numSamples <= LIGHTGRID_SH_TABLE_SAMPLES );
+	table->numSamples = numSamples;
+
+	return numSamples;
+}
+
+/*
+==================
+R_LightGridTileByCosineSum
+
+The tile the default bake writes: the irradiance integral straight off the six captured faces, cosine weighted, with
+no L4 projection in between. Each bin holds the flux of its block of capture texels and one direction, so a texel of
+the tile costs one dot product per bin instead of the 25 basis values and 25 coefficient multiplies of the harmonic
+tile; a bin whose direction faces away is skipped, its cosine weight is 0. D5 ( r_lightGridDirGain, the last bounce
+only ) darkens the side of a direction the light does not come from: the sum's own L1 dipole, evaluated per texel
+and added where it is negative, before the clamp at 0. Every channel ends at or above LIGHTGRID_VALID_FLOOR, so no
+texel of the atlas is a bare zero ( the reader's validity rule ).
+==================
+*/
+static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFloat_t* buffers[6] )
+{
+	idTempArray<idVec3> binFlux( LIGHTGRID_COSINE_BINS );
+	idTempArray<idVec3> localBinDirs( parms->cosineTable == NULL ? LIGHTGRID_COSINE_BINS : 1 );
+	binFlux.Zero();
+
+	const idVec3* binDirs = NULL;
+	if( parms->cosineTable != NULL )
+	{
+		const float* halfToFloat = parms->halfToFloat;
+		const lightGridCosineSample_t* samples = parms->cosineTable->samples;
+		const int numSamples = parms->cosineTable->numSamples;
+		for( int i = 0; i < numSamples; i++ )
+		{
+			const lightGridCosineSample_t& sample = samples[i];
+			const halfFloat_t* texel = &buffers[sample.face][sample.texel];
+
+			idVec3 radiance;
+			if( halfToFloat != NULL )
+			{
+				radiance[0] = Max( 0.0f, halfToFloat[texel[0]] );
+				radiance[1] = Max( 0.0f, halfToFloat[texel[1]] );
+				radiance[2] = Max( 0.0f, halfToFloat[texel[2]] );
+			}
+			else
+			{
+				radiance[0] = Max( 0.0f, F16toF32( texel[0] ) );
+				radiance[1] = Max( 0.0f, F16toF32( texel[1] ) );
+				radiance[2] = Max( 0.0f, F16toF32( texel[2] ) );
+			}
+			binFlux[sample.bin] += radiance * sample.texelArea;
+		}
+		binDirs = parms->cosineTable->binDirs;
+	}
+	else	// bakeLightGrids -exactSh: the same sum, with no table under it
+	{
+		const float invDstSize = 1.0f / float( ENVPROBE_CAPTURE_SIZE );
+		const int block = ENVPROBE_CAPTURE_SIZE / LIGHTGRID_COSINE_FACE_SIZE;
+		localBinDirs.Zero();
+		for( int side = 0; side < 6; side++ )
+		{
+			for( int x = 0; x < ENVPROBE_CAPTURE_SIZE; x++ )
+			{
+				const int bx = x / block;
+				for( int y = 0; y < ENVPROBE_CAPTURE_SIZE; y++ )
+				{
+					const int by = y / block;
+					const int bin = ( side * LIGHTGRID_COSINE_FACE_SIZE + by ) * LIGHTGRID_COSINE_FACE_SIZE + bx;
+					const idVec3 dir = MapXYSToDirection( x, y, side, ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
+
+					float u, v;
+					idVec3 radiance;
+					R_SampleCubeMapHDR16F( dir, ENVPROBE_CAPTURE_SIZE, buffers, &radiance[0], u, v );
+
+					radiance[0] = Max( 0.0f, radiance[0] );
+					radiance[1] = Max( 0.0f, radiance[1] );
+					radiance[2] = Max( 0.0f, radiance[2] );
+
+					// convert from [0 .. size-1] to [-1.0 + invSize .. 1.0 - invSize]
+					const float uu = 2.0f * ( u * invDstSize ) - 1.0f;
+					const float vv = 2.0f * ( v * invDstSize ) - 1.0f;
+					const float texelArea = CubemapTexelSolidAngle( uu, vv, invDstSize );
+
+					binFlux[bin] += radiance * texelArea;
+					localBinDirs[bin] += dir * texelArea;
+				}
+			}
+		}
+		for( int b = 0; b < LIGHTGRID_COSINE_BINS; b++ )
+		{
+			if( localBinDirs[b].LengthSqr() > 0.0f )
+			{
+				localBinDirs[b].Normalize();
+			}
+			else
+			{
+				localBinDirs[b] = idVec3( 0.0f, 0.0f, 1.0f );
+			}
+		}
+		binDirs = localBinDirs.Ptr();
+	}
+
+	// D5: the sum's own L1 dipole per channel; E1( dir )_c = ( dipole[c] * dir ) / ( 2 * PI )
+	const float dirGain = parms->dirGain;
+	const bool applyDirGain = ( dirGain > 1.0f );
+	idVec3 dipole[3] = { vec3_zero, vec3_zero, vec3_zero };
+	if( applyDirGain )
+	{
+		for( int b = 0; b < LIGHTGRID_COSINE_BINS; b++ )
+		{
+			const idVec3& f = binFlux[b];
+			const idVec3& w = binDirs[b];
+			dipole[0] += w * f.x;
+			dipole[1] += w * f.y;
+			dipole[2] += w * f.z;
+		}
+	}
+
+	const float invPi = 1.0f / idMath::PI;
+	const float invTwoPi = 1.0f / ( 2.0f * idMath::PI );
+
+	for( int x = 0; x < parms->outWidth; x++ )
+	{
+		for( int y = 0; y < parms->outHeight; y++ )
+		{
+			idVec2 octCoord = NormalizedOctCoord( x, y, parms->outWidth );
+
+			// convert UV coord to 3D direction
+			idVec3 dir;
+
+			dir.FromOctahedral( octCoord );
+
+			idVec3 irrad( 0.0f, 0.0f, 0.0f );
+			for( int b = 0; b < LIGHTGRID_COSINE_BINS; b++ )
+			{
+				const float ndotl = dir * binDirs[b];
+				if( ndotl > 0.0f )
+				{
+					irrad += binFlux[b] * ndotl;
+				}
+			}
+			irrad *= invPi;
+
+			if( applyDirGain )
+			{
+				for( int c = 0; c < 3; c++ )
+				{
+					const float e1 = ( dipole[c] * dir ) * invTwoPi;
+					if( e1 < 0.0f )
+					{
+						irrad[c] += ( dirGain - 1.0f ) * e1;
+					}
+				}
+			}
+
+			idVec3 outColor;
+			outColor[0] = Max( LIGHTGRID_VALID_FLOOR, irrad.x );
+			outColor[1] = Max( LIGHTGRID_VALID_FLOOR, irrad.y );
+			outColor[2] = Max( LIGHTGRID_VALID_FLOOR, irrad.z );
+
+			//outColor = dir * 0.5 + idVec3( 0.5f, 0.5f, 0.5f );
+
+			parms->outBuffer[( y * parms->outWidth + x ) * 3 + 0] = F32toF16( outColor[0] );
+			parms->outBuffer[( y * parms->outWidth + x ) * 3 + 1] = F32toF16( outColor[1] );
+			parms->outBuffer[( y * parms->outWidth + x ) * 3 + 2] = F32toF16( outColor[2] );
+		}
+	}
+}
+// ---- END TRACK J ----
+
 void CalculateLightGridPointJob( calcLightGridPointParms_t* parms )
 {
 	halfFloat_t*		buffers[6];
@@ -1114,6 +1396,19 @@ void CalculateLightGridPointJob( calcLightGridPointParms_t* parms )
 	{
 		buffers[ i ] = ( halfFloat_t* ) parms->radiance[ i ];
 	}
+
+	// ---- TRACK J ( WP-J7 ) ----
+	// the owner's choice: by default the tile is the direct cosine sum of the six faces, and today's harmonic tile
+	// is only there behind -harmonics. This early return is that else: it leaves the body below exactly where it
+	// was, so both tiles stay easy to bake and compare
+	if( !parms->useHarmonics )
+	{
+		R_LightGridTileByCosineSum( parms, buffers );
+
+		parms->time = Sys_Milliseconds() - start;
+		return;
+	}
+	// ---- END TRACK J ----
 
 	const float invDstSize = 1.0f / float( ENVPROBE_CAPTURE_SIZE );
 	const idVec2i sourceImageSize( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
@@ -1218,6 +1513,21 @@ void CalculateLightGridPointJob( calcLightGridPointParms_t* parms )
 		}
 	}
 
+	// ---- TRACK J ( WP-J7 ) ----
+	// D5 ( r_lightGridDirGain, the last bounce only ): shRadiance with only its L1 band left, which is what the
+	// one-sided darkening evaluates; every other coefficient is zero, zeroed the way shRadiance was above
+	const float dirGain = parms->dirGain;
+	const bool applyDirGain = ( dirGain > 1.0f );
+	SphericalHarmonicsT<idVec3, 4> shL1Radiance;
+	for( int i = 0; i < shSize( 4 ); i++ )
+	{
+		shL1Radiance[i].Zero();
+	}
+	shL1Radiance[1] = shRadiance[1];
+	shL1Radiance[2] = shRadiance[2];
+	shL1Radiance[3] = shRadiance[3];
+	// ---- END TRACK J ----
+
 	for( int x = 0; x < parms->outWidth; x++ )
 	{
 		for( int y = 0; y < parms->outHeight; y++ )
@@ -1236,9 +1546,33 @@ void CalculateLightGridPointJob( calcLightGridPointParms_t* parms )
 
 			idVec3 sampleIrradianceSh = shEvaluateDiffuse<idVec3, 4>( shRadiance, dir ) / idMath::PI;
 
-			outColor[0] = Max( 0.0f, sampleIrradianceSh.x );
-			outColor[1] = Max( 0.0f, sampleIrradianceSh.y );
-			outColor[2] = Max( 0.0f, sampleIrradianceSh.z );
+			// ---- TRACK J ( WP-J7 ) ----
+			// D5: the same evaluation with only the L1 band kept, added where it is dark, before the clamp at 0
+			if( applyDirGain )
+			{
+				const idVec3 e1 = shEvaluateDiffuse<idVec3, 4>( shL1Radiance, dir ) / idMath::PI;
+
+				if( e1.x < 0.0f )
+				{
+					sampleIrradianceSh.x += ( dirGain - 1.0f ) * e1.x;
+				}
+				if( e1.y < 0.0f )
+				{
+					sampleIrradianceSh.y += ( dirGain - 1.0f ) * e1.y;
+				}
+				if( e1.z < 0.0f )
+				{
+					sampleIrradianceSh.z += ( dirGain - 1.0f ) * e1.z;
+				}
+			}
+			// ---- END TRACK J ----
+
+			// ---- TRACK J ( WP-J7 ) ----
+			// the valid floor: no texel of the tile is a bare zero ( the reader's validity rule )
+			outColor[0] = Max( LIGHTGRID_VALID_FLOOR, sampleIrradianceSh.x );
+			outColor[1] = Max( LIGHTGRID_VALID_FLOOR, sampleIrradianceSh.y );
+			outColor[2] = Max( LIGHTGRID_VALID_FLOOR, sampleIrradianceSh.z );
+			// ---- END TRACK J ----
 
 			//outColor = dir * 0.5 + idVec3( 0.5f, 0.5f, 0.5f );
 
@@ -1289,6 +1623,11 @@ static void R_PrepareLightGridJob( calcLightGridPointParms_t* jobParms, const ba
 	jobParms->halfToFloat = bake->halfToFloat;
 	jobParms->shTable = bake->shTable;
 	jobParms->shTableNum = bake->shTableNum;
+	// ---- TRACK J ( WP-J7 ) ----
+	jobParms->cosineTable = bake->cosineTable;
+	jobParms->dirGain = bake->activeDirGain;
+	jobParms->useHarmonics = bake->useHarmonics;
+	// ---- END TRACK J ----
 }
 
 // waits for the batch on this list and frees its faces; the jobs read nothing else the bake's thread frees
@@ -1390,6 +1729,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	int limit = MAX_AREA_LIGHTGRID_POINTS;
 	int bounces = 1;
 	idVec3 gridSize = defaultLightGridSize;
+	// ---- TRACK J ( WP-J7 ) ----
+	float dirGain = Max( 1.0f, r_lightGridDirGain.GetFloat() );
+	// ---- END TRACK J ----
 
 	bool useThreads = true;
 	int numThreads = JOBLIST_PARALLELISM_MAX_CORES;
@@ -1397,6 +1739,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	//puncho - concurrency TB1: each switch runs today's code in place of one of the bake's tables
 	bool exactHalf = false;
 	bool exactSh = false;
+	// ---- TRACK J ( WP-J7 ) ----
+	bool useHarmonics = false;		// -harmonics: today's L4 harmonic tile instead of the direct cosine sum
+	// ---- END TRACK J ----
 	bool noPreviewBlit = false;		// TB3a, opt-in: do not show each capture on the screen
 	bool fastReadback = false;		// TB3a, opt-in: read a probe's six faces with one wait
 	bool exactStream = false;		// TB2: capture the whole area, then run its jobs, as today
@@ -1421,6 +1766,13 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			bounces = atoi( option );
 			bounces = Max( 1, bounces );
 		}
+		// ---- TRACK J ( WP-J7 ) ----
+		else if( option.IcmpPrefix( "dirGain" ) == 0 )
+		{
+			option.StripLeading( "dirGain" );
+			dirGain = Max( 1.0f, ( float )atof( option ) );
+		}
+		// ---- END TRACK J ----
 		else if( option.IcmpPrefix( "grid" ) == 0 )
 		{
 			if( ( i + 5 ) < args.Argc() )
@@ -1458,6 +1810,12 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			exactSh = true;
 		}
+		// ---- TRACK J ( WP-J7 ) ----
+		else if( option.Icmp( "harmonics" ) == 0 )
+		{
+			useHarmonics = true;
+		}
+		// ---- END TRACK J ----
 		else if( option.Icmp( "noPreviewBlit" ) == 0 )
 		{
 			noPreviewBlit = true;
@@ -1483,11 +1841,17 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( "<Switches>\n" );
 		idLib::Printf( " limit[num] : max probes per BSP area (default %i)\n", MAX_AREA_LIGHTGRID_POINTS );
 		idLib::Printf( " bounce[num] : number of bounces or number of light reuse (default 1)\n" );
+		// ---- TRACK J ( WP-J7 ) ----
+		idLib::Printf( " dirGain[num] : one-sided L1 directional darkening on last bounce (default r_lightGridDirGain = %.2f, >= 1)\n", r_lightGridDirGain.GetFloat() );
+		// ---- END TRACK J ----
 		idLib::Printf( " grid( xdim ydim zdim ) : light grid size steps into each direction (default 64 64 128)\n" );
 		idLib::Printf( " mt[num] : number of threads used for baking (default max logical cores)\n" );
 		idLib::Printf( " exactHalf : convert half floats with F16toF32 instead of the bake's table\n" );
 		idLib::Printf( " exactSh : project each probe with today's per-sample loop instead of the bake's SH table\n" );
 		idLib::Printf( "           ( today's whole loop, so its radiance is converted with F16toF32 whatever exactHalf says )\n" );
+		// ---- TRACK J ( WP-J7 ) ----
+		idLib::Printf( " harmonics : make each tile from the probe's L4 harmonics, as bakes before WP-J7 did ( default: the direct cosine sum of the six faces )\n" );
+		// ---- END TRACK J ----
 		idLib::Printf( " noPreviewBlit : do not show each captured face on the screen ( refused on Vulkan )\n" );
 		idLib::Printf( " fastReadback : read a probe's six captured faces with one wait instead of one wait a face\n" );
 		idLib::Printf( " exactStream : capture a whole area before running its jobs instead of batches of %i probes\n", LIGHTGRID_STREAM_BATCH );
@@ -1517,7 +1881,11 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	}
 
 	bakeContext_t* bake = R_BakeBegin( exactHalf );
-	if( !exactSh )
+	// ---- TRACK J ( WP-J7 ) ----
+	// the owner's choice: -harmonics keeps today's SH tile; the default makes the tile straight from the faces
+	bake->useHarmonics = useHarmonics;
+	// ---- END TRACK J ----
+	if( useHarmonics && !exactSh )
 	{
 		//puncho - concurrency RB3-01: recorded in the context before it is filled; a failed allocation is the engine's
 		// recoverable error, after which R_BakeEndAfterError gives back what the bake already holds
@@ -1528,6 +1896,25 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		}
 		bake->shTableNum = R_BuildLightGridShTable( bake->shTable );
 	}
+	// ---- TRACK J ( WP-J7 ) ----
+	if( !useHarmonics && !exactSh )
+	{
+		//puncho - concurrency RB3-01: recorded in the context before it is filled; a failed allocation is the engine's
+		// recoverable error, after which R_BakeEndAfterError gives back what the bake already holds
+		bake->cosineTable = ( lightGridCosineTable_t* )Mem_Alloc( sizeof( lightGridCosineTable_t ), TAG_RENDER );
+		if( bake->cosineTable == NULL )
+		{
+			common->Error( "bakeLightGrids: out of memory for the cosine table" );
+		}
+		memset( bake->cosineTable, 0, sizeof( lightGridCosineTable_t ) );
+		bake->cosineTable->samples = ( lightGridCosineSample_t* )Mem_Alloc( LIGHTGRID_SH_TABLE_SAMPLES * sizeof( lightGridCosineSample_t ), TAG_RENDER );
+		if( bake->cosineTable->samples == NULL )
+		{
+			common->Error( "bakeLightGrids: out of memory for the cosine sample table" );
+		}
+		bake->cosineTable->numSamples = R_BuildLightGridCosineTable( bake->cosineTable );
+	}
+	// ---- END TRACK J ----
 	uint64 stageTime = bake->startMicroSec;
 
 	// TB3a: a probe's six faces read back with one wait; the copy path is R_ReadPixelsRGB16F's RGBA16F one, so any
@@ -1548,6 +1935,17 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 	idLib::Printf( "Using limit = %i\n", limit );
 	idLib::Printf( "Using bounces = %i\n", bounces );
+	// ---- TRACK J ( WP-J7 ) ----
+	if( useHarmonics )
+	{
+		idLib::Printf( "Using tiles = harmonics\n" );
+	}
+	else
+	{
+		idLib::Printf( "Using tiles = direct cosine sum\n" );
+	}
+	idLib::Printf( "Using dirGain = %.3f\n", dirGain );
+	// ---- END TRACK J ----
 	idLib::Printf( "Preferred lightGridSize (%i %i %i)\n", ( int )gridSize[0], ( int )gridSize[1], ( int )gridSize[2] );
 
 	const viewDef_t primary = *tr.primaryView;
@@ -1659,6 +2057,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 	for( int bounce = 0; bounce < bounces; bounce++ )
 	{
+		// ---- TRACK J ( WP-J7 ) ----
+		// D5 is the last bounce's only: an earlier bounce has not seen the room yet
+		bake->activeDirGain = ( bounce == bounces - 1 ) ? dirGain : 1.0f;
+		// ---- END TRACK J ----
 		for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
 		{
 			portalArea_t* area = &tr.primaryWorld->portalAreas[a];

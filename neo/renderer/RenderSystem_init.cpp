@@ -2158,6 +2158,18 @@ void R_BakeEnd( bool printStages )
 	{
 		Mem_Free( bake->shTable );
 	}
+	// ---- TRACK J ( WP-J7 ) ----
+	if( bake->cosineTable != NULL )
+	{
+		if( bake->cosineTable->samples != NULL )
+		{
+			Mem_Free( bake->cosineTable->samples );
+			bake->cosineTable->samples = NULL;
+		}
+		Mem_Free( bake->cosineTable );
+		bake->cosineTable = NULL;
+	}
+	// ---- END TRACK J ----
 	for( int face = 0; face < 6; face++ )
 	{
 		bakeFaceStaging[face] = nullptr;	// TB3a; NVRHI keeps it until the GPU is done with it
