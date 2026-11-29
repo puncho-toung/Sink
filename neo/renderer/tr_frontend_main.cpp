@@ -453,6 +453,10 @@ static void R_SetupSplitFrustums( viewDef_t* viewDef )
 	{
 		tr.viewDef->frustumSplitDistances[i] = idMath::INFINITUM;
 	}
+	// TRACK J ( WP-J17 ): 0 for a frustum the loop below does not make ( the snap then measures the corners )
+	memset( tr.viewDef->frustumSplitRadius, 0, sizeof( tr.viewDef->frustumSplitRadius ) );
+	extern idCVar r_centerX;
+	extern idCVar r_centerY;
 
 	for( int i = 1; i <= ( r_shadowMapSplits.GetInteger() + 1 ) && i < MAX_FRUSTUMS; i++ )
 	{
@@ -472,6 +476,39 @@ static void R_SetupSplitFrustums( viewDef_t* viewDef )
 
 		float projectionMatrix[16];
 		R_SetupProjectionMatrix2( tr.viewDef, zNear, zFar, projectionMatrix );
+
+		// ---- TRACK J ( WP-J17 ): the split's radius about its corners' centre, in view space from the frustum R_SetupProjectionMatrix2
+		// makes ( its tangents, the centre offsets it adds ), in double: the same every frame the view's field of view is ----
+		{
+			const double tx = tan( tr.viewDef->renderView.fov_x * idMath::PI / 360.0 );
+			const double ty = tan( tr.viewDef->renderView.fov_y * idMath::PI / 360.0 );
+			const double ox = 2.0 * tx * ( r_centerX.GetFloat() + tr.viewDef->renderView.stereoScreenSeparation );
+			const double oy = 2.0 * ty * r_centerY.GetFloat();
+			const double distances[2] = { zNear, zFar };
+			double corners[8][3];
+			double centre[3] = { 0.0, 0.0, 0.0 };
+			for( int c = 0; c < 8; c++ )
+			{
+				const double d = distances[c >> 2];
+				corners[c][0] = d;
+				corners[c][1] = d * ( ( ( c & 1 ) ? tx : -tx ) + ox );
+				corners[c][2] = d * ( ( ( c & 2 ) ? ty : -ty ) + oy );
+				for( int k = 0; k < 3; k++ )
+				{
+					centre[k] += corners[c][k] * ( 1.0 / 8.0 );
+				}
+			}
+			double radiusSqr = 0.0;
+			for( int c = 0; c < 8; c++ )
+			{
+				const double dx = corners[c][0] - centre[0];
+				const double dy = corners[c][1] - centre[1];
+				const double dz = corners[c][2] - centre[2];
+				radiusSqr = Max( radiusSqr, dx * dx + dy * dy + dz * dz );
+			}
+			tr.viewDef->frustumSplitRadius[i] = ( float )sqrt( radiusSqr );
+		}
+		// ---- END TRACK J ----
 
 		// setup render matrices for faster culling
 		// NOTE: built from the relative view ( the backend inverts them into cascade corners next

@@ -6,8 +6,21 @@
 #define FROXEL_FOG_SET 0
 #include "froxel_fog.inc.hlsl"
 
+// ---- TRACK J ( WP-J17 ): APPLY_SAMPLES 1 is the per-sample form for a multisampled main view ( r_msaaFogSamples ): it runs once
+// a sample ( SV_SampleIndex ) on the multisampled depth, so at a silhouette against fog each sample takes the fog to its own
+// surface. A sample shows the sky where the pixel's centre does ( the single-sampled mask ) and the sample is at the pixel's
+// farthest depth: the sky stands behind whatever covers part of the pixel ----
+#ifndef APPLY_SAMPLES
+	#define APPLY_SAMPLES 0
+#endif
+// ---- END TRACK J ----
+
 // *INDENT-OFF*
+#if APPLY_SAMPLES
+Texture2DMS<float> t_SceneDepth : register( t0 );	// TRACK J ( WP-J17 ): the multisampled depth
+#else
 Texture2D<float> t_SceneDepth : register( t0 );		// mip 0 of the Hi-Z pyramid; the depth image where the pyramid is off
+#endif
 Texture2D<float> t_SkyMask : register( t1 );		// 1 where the view shows a sky surface
 
 struct PS_IN
@@ -17,6 +30,31 @@ struct PS_IN
 };
 // *INDENT-ON*
 
+#if APPLY_SAMPLES		// TRACK J ( WP-J17 )
+float4 main( PS_IN fragment, uint sampleIndex : SV_SampleIndex ) : SV_Target
+{
+	const int3 pixel = int3( int2( fragment.posClip.xy ), 0 );
+	// the pixel's samples' depths: where they lie on one surface ( within 1 % ) every sample takes the nearest, so all write
+	// the same value as the pass a pixel at a time does and the target keeps its compression; at an edge each its own
+	uint width, height, samples;
+	t_SceneDepth.GetDimensions( width, height, samples );
+	const float own = FroxelFogViewDepth( t_SceneDepth.Load( pixel.xy, sampleIndex ) );
+	float nearest = own;
+	float farthest = own;
+	for( uint s = 0; s < samples; s++ )
+	{
+		const float sampleDepth = FroxelFogViewDepth( t_SceneDepth.Load( pixel.xy, s ) );
+		nearest = min( nearest, sampleDepth );
+		farthest = max( farthest, sampleDepth );
+	}
+	float viewDepth = ( farthest - nearest <= 0.01 * nearest ) ? nearest : own;
+	if( t_SkyMask.Load( pixel ).r > 0.5 && viewDepth >= farthest * 0.999 )
+	{
+		viewDepth = 1e30;
+	}
+	// the fog is looked up at the pixel's centre for every sample ( a froxel column is many pixels wide )
+	const float2 lookupPosition = float2( pixel.xy ) + 0.5;
+#else
 float4 main( PS_IN fragment ) : SV_Target
 {
 	const int3 pixel = int3( int2( fragment.posClip.xy ), 0 );
@@ -28,8 +66,10 @@ float4 main( PS_IN fragment ) : SV_Target
 	{
 		viewDepth = 1e30;
 	}
+	const float2 lookupPosition = fragment.posClip.xy;
+#endif
 
-	const float4 fog = FroxelFogSamplePixel( fragment.posClip.xy, viewDepth );
+	const float4 fog = FroxelFogSamplePixel( lookupPosition, viewDepth );
 
 	// the debug views replace the picture: their alpha, the factor of the destination, is 0
 	if( froxelFogParms.fogParms.y == 1.0 )

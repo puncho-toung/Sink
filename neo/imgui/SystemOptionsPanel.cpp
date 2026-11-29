@@ -115,6 +115,11 @@ struct optionRow_t
 	const optionChoice_t*	shownChoices;
 	int						numShownChoices;
 	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): a choice the machine cannot take is greyed out in the list and stepped over ( Samples' 8x on a
+	// graphics card without it ); NULL: every choice is available ----
+	bool					( *choiceAvailable )( int value );
+	const char*				choiceUnavailableHint;
+	// ---- END TRACK J ----
 	const char*				parentCvar[MAX_PARENTS];	// the row is greyed out unless each parent's integer value is in its mask
 	int						parentMask[MAX_PARENTS];	// V( value ) bits
 	const char*				parentHint[MAX_PARENTS];	// why it is greyed out
@@ -138,6 +143,14 @@ struct optionRow_t
 	{
 		shownChoices = labels;
 		numShownChoices = N;
+		return *this;
+	}
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ) ----
+	optionRow_t&	Available( bool ( *available )( int value ), const char* hint )
+	{
+		choiceAvailable = available;
+		choiceUnavailableHint = hint;
 		return *this;
 	}
 	// ---- END TRACK J ----
@@ -768,8 +781,17 @@ static bool RowStep( const optionRow_t& row, optionState_t& state, const int dir
 			int next;
 			if( found >= 0 )
 			{
-				// a list does not wrap here: holding Right stops at the last choice
-				next = idMath::ClampInt( 0, row.numChoices - 1, found + direction );
+				// a list does not wrap here: holding Right stops at the last choice. TRACK J ( WP-J17 ): a choice that is not
+				// available is stepped over, and where none lies that way the value stays
+				next = found;
+				for( int i = found + direction; i >= 0 && i < row.numChoices; i += direction )
+				{
+					if( row.choiceAvailable == NULL || row.choiceAvailable( row.choices[i].value ) )
+					{
+						next = i;
+						break;
+					}
+				}
 			}
 			else
 			{
@@ -1741,10 +1763,18 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 			for( int i = 0; i < row.numChoices; i++ )
 			{
 				const bool selected = row.choices[i].value == value;
-				if( ImGui::Selectable( row.choices[i].label, selected ) && !selected )
+				// TRACK J ( WP-J17 ): a choice the machine cannot take is shown greyed out, with the reason under the pointer
+				const bool available = row.choiceAvailable == NULL || row.choiceAvailable( row.choices[i].value );
+				ImGui::BeginDisabled( !available );
+				if( ImGui::Selectable( row.choices[i].label, selected ) && !selected && available )
 				{
 					ChoiceSet( row, state, row.choices[i].value );
 					changed = true;
+				}
+				ImGui::EndDisabled();
+				if( !available && row.choiceUnavailableHint != NULL && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+				{
+					ImGui::SetTooltip( "%s", row.choiceUnavailableHint );
 				}
 				if( selected )
 				{

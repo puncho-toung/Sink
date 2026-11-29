@@ -72,8 +72,10 @@ void main( in PS_IN fragment, out PS_OUT result )
 	// texture's scale and mip, centred on the edge the plain test cuts. Its alpha then masks the samples written ( the
 	// pipeline's alpha to coverage ), so N samples give N + 1 levels along the edge, and every later pass draws depth-equal
 	// against them. The colour is the prepass's black, as the plain test writes for a stage whose colour is black ----
+	// an alpha of 0 under a test above 0 covers nothing, as the plain test cuts it, even where the alpha does not change
+	// over the pixel and the test is within half a step of 0 ( a fade's first frames; the Neon review's 5 )
 	const float coverage = ( color.a - pc.rpAlphaTest.x ) / max( fwidth( color.a ), 1.0 / 256.0 ) + 0.5;
-	clip( coverage );
+	clip( ( color.a <= 0.0 && pc.rpAlphaTest.x > 0.0 ) ? -1.0 : coverage );
 	result.color = float4( 0.0, 0.0, 0.0, saturate( coverage ) );
 	// ---- END TRACK J ----
 #else

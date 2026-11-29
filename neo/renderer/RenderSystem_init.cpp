@@ -435,8 +435,13 @@ bool R_UseSupersampling()
 
 // ---- TRACK J ( WP-J17 ): MSAA's count. What the cvars ask for: 1 outside methods 3 and 4 or the Doom 3 render mode ( the
 // retro modes read the depth and the normals at the LDR picture's pixel, as for supersampling ), else r_msaa held to 2, 4 or
-// 8 and lowered to the largest count the device makes for all of the scene's formats ( DeviceManager::GetMsaaSampleMask ) ----
-static int R_MsaaAskedSamples( int* deviceFallback = NULL )
+// 8 and lowered to the largest count the device makes for all of the scene's formats ( DeviceManager::GetMsaaSampleMask ),
+// then, phase B ( the Fable review's 6 ), halved while the multisampled targets at the window's size would pass r_msaaMaxMB:
+// 20 bytes a sample ( RGBA16F colour 8, D32S8 depth counted at 8, RG16F glow mask 4 ); at 1920 x 1080, 4x is 166 MB and
+// 8x 332; at 3840 x 2160 8x would be 1327 MB, over the default's 1024, and runs as 4x ----
+idCVar r_msaaMaxMB( "r_msaaMaxMB", "1024", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most memory MSAA's multisampled targets may take at the window's size, in MB ( 10^6 bytes ); the count is halved until they fit, said once on the console", 64, 65536 );
+
+static int R_MsaaAskedSamples( int* deviceFallback = NULL, int* memoryFallback = NULL )
 {
 	if( r_renderMode.GetInteger() != RENDERMODE_DOOM )
 	{
@@ -459,17 +464,29 @@ static int R_MsaaAskedSamples( int* deviceFallback = NULL )
 	{
 		*deviceFallback = ( samples != wanted ) ? wanted : 0;
 	}
+	const int made = samples;
+	const int64 pixels = ( int64 )Max( tr.GetWidth(), 1 ) * ( int64 )Max( tr.GetHeight(), 1 );
+	const int64 maxBytes = ( int64 )r_msaaMaxMB.GetInteger() * 1000000;
+	while( samples > 1 && pixels * samples * 20 > maxBytes )
+	{
+		samples >>= 1;
+	}
+	if( memoryFallback != NULL )
+	{
+		*memoryFallback = ( samples != made ) ? made : 0;
+	}
 	return samples;
 }
 
 // the console line, once each time the count in use or the method changes
-static void R_MsaaPrintInUse( const int samples, const int deviceFallback )
+static void R_MsaaPrintInUse( const int samples, const int deviceFallback, const int memoryFallback )
 {
 	static int lastSamples = 1;
 	static int lastFallback = 0;
+	static int lastMemory = 0;
 	static bool lastTaa = false;
 	const bool taa = ( samples > 1 ) && R_UseTemporalAA();
-	if( samples == lastSamples && deviceFallback == lastFallback && taa == lastTaa )
+	if( samples == lastSamples && deviceFallback == lastFallback && memoryFallback == lastMemory && taa == lastTaa )
 	{
 		return;
 	}
@@ -477,6 +494,11 @@ static void R_MsaaPrintInUse( const int samples, const int deviceFallback )
 	{
 		common->Printf( "MSAA: r_msaa %d asks %d samples; the graphics card makes at most %d for the scene's formats: %d in use\n",
 						r_msaa.GetInteger(), deviceFallback, Max( samples, 1 ), Max( samples, 1 ) );
+	}
+	if( memoryFallback > samples )
+	{
+		common->Printf( "MSAA: %d samples at %d x %d would take %d MB, over r_msaaMaxMB %d: %d in use\n", memoryFallback, tr.GetWidth(), tr.GetHeight(),
+						( int )( ( int64 )tr.GetWidth() * tr.GetHeight() * memoryFallback * 20 / 1000000 ), r_msaaMaxMB.GetInteger(), Max( samples, 1 ) );
 	}
 	if( samples > 1 )
 	{
@@ -488,6 +510,7 @@ static void R_MsaaPrintInUse( const int samples, const int deviceFallback )
 	}
 	lastSamples = samples;
 	lastFallback = deviceFallback;
+	lastMemory = memoryFallback;
 	lastTaa = taa;
 }
 
@@ -496,12 +519,13 @@ static void R_MsaaPrintInUse( const int samples, const int deviceFallback )
 static void R_MsaaFrameDecide()
 {
 	int deviceFallback = 0;
-	tr.msaaSamples = R_MsaaAskedSamples( &deviceFallback );
+	int memoryFallback = 0;
+	tr.msaaSamples = R_MsaaAskedSamples( &deviceFallback, &memoryFallback );
 	if( tr.superSampleFrameHead != NULL )
 	{
 		tr.superSampleFrameHead->msaaSamples = tr.msaaSamples;
 	}
-	R_MsaaPrintInUse( tr.msaaSamples, deviceFallback );
+	R_MsaaPrintInUse( tr.msaaSamples, deviceFallback, memoryFallback );
 }
 
 int R_MsaaFrameInUse()
@@ -575,7 +599,10 @@ int R_SupersampleCapQuarters( const int windowWidth, const int windowHeight, con
 }
 
 // what the cvars ask for a window of this size: the factor asked, the factor in use after the cap, and whether TAA's
-// images take it ( Yes; SSAA alone keeps them at the window's size, since nothing reads them )
+// images take it ( Yes; SSAA alone keeps them at the window's size, since nothing reads them ). TRACK J ( WP-J17 ): since
+// "Yes" is MSAA + TAA, supersampling acts at r_antiAliasing 1 alone, where R_UseTemporalAA is false, so taa is never true
+// and WP-J32's TAA at the render size ( superSampleTaa, R_SupersampleTaaFits' scaled case ) is unreachable; kept, marked,
+// for the final review to remove with WP-J32's gates ( the Fable review's 10 )
 static void R_SupersampleDecide( const int width, const int height, int& asked, int& quarters, bool& taa )
 {
 	asked = R_UseSupersampling() ? R_SupersampleAskedQuarters() : 4;
@@ -927,9 +954,9 @@ CONSOLE_COMMAND( msaaInfo, "MSAA: the count the frame asks for, the count the mu
 	common->Printf( "msaaInfo: r_antiAliasing %d r_msaa %d frame %d held %d made %d device %s%s%s lastMainView %d seeded %d\n", r_antiAliasing.GetInteger(), r_msaa.GetInteger(),
 					R_MsaaFrameInUse(), R_MsaaHeldSamples(), Max( globalFramebuffers.msaaSamples, 1 ), ( mask & 2 ) ? "2" : "-", ( mask & 4 ) ? "4" : "-", ( mask & 8 ) ? "8" : "-",
 					backEnd.msaaLastSamples, backEnd.msaaLastSeeded ? 1 : 0 );
-	nvrhi::ITexture* textures[4] = { globalFramebuffers.msaaColor, globalFramebuffers.msaaDepth, globalFramebuffers.msaaNormals, globalFramebuffers.msaaGlowMask };
-	const char* names[4] = { "color", "depth", "normals", "glow" };
-	for( int i = 0; i < 4; i++ )
+	nvrhi::ITexture* textures[3] = { globalFramebuffers.msaaColor, globalFramebuffers.msaaDepth, globalFramebuffers.msaaGlowMask };
+	const char* names[3] = { "color", "depth", "glow" };
+	for( int i = 0; i < 3; i++ )
 	{
 		if( textures[i] == NULL )
 		{
@@ -955,12 +982,25 @@ bool R_UseHiZ()
 	return r_useHierarchicalDepthBuffer.GetBool();
 }
 
-// TRACK J ( WP-J17 ): the one place that answers the count: the main view's multisampled targets as the back end made them
-// ( 1 where there are none ). The scene's own images ( _currentDepth, _currentRenderHDR, _currentNormals ) are always
-// single-sampled: under MSAA they hold the resolves
-uint R_GetMSAASamples()
+// TRACK J ( WP-J17 ): the count the last main view drew with ( 1: single-sampled ), for the console's label. The scene's own
+// images ( _currentDepth, _currentRenderHDR, _currentNormals ) are always single-sampled; R_GetMSAASamples, which had no
+// caller left, is gone ( the Fable review's 10 )
+int R_MsaaLastDrawnSamples()
 {
-	return ( globalFramebuffers.msaaSamples > 1 ) ? ( uint )globalFramebuffers.msaaSamples : 1u;
+	return Max( backEnd.msaaLastSamples, 1 );
+}
+
+// TRACK J ( WP-J17 ): whether the graphics card makes this count for every format of the scene's multisampled images
+// ( DeviceManager::GetMsaaSampleMask ): the System Options panel greys out a count it does not
+bool R_MsaaDeviceMakes( int samples )
+{
+	const uint32_t mask = ( deviceManager != NULL ) ? deviceManager->GetMsaaSampleMask() : 1u;
+	uint32_t count = 1;		// the power of two at or below the count, as r_msaa's 3 counts as 2
+	while( count * 2 <= ( uint32_t )Max( samples, 1 ) && count < 8 )
+	{
+		count *= 2;
+	}
+	return ( mask & count ) != 0;
 }
 
 /*

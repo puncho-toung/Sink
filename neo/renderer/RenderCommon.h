@@ -894,6 +894,12 @@ struct viewDef_t
 	// RB begin
 	frustum_t			frustums[MAX_FRUSTUMS];					// positive sides face outward, [4] is the front clip plane; [FRUSTUM_PRIMARY] is absolute, the cascade planes are relative
 	float				frustumSplitDistances[MAX_FRUSTUMS];
+	// ---- TRACK J ( WP-J17 ): each cascade split's radius about the centre of its eight corners, from its near and far and the
+	// view's field of view alone ( R_SetupSplitFrustums ): a cascade snapped without TAA takes its texel size from it, which
+	// turning the camera then does not change ( the reviews' cascade-snap finding: corners through an inverted matrix carry
+	// float noise ) ----
+	float				frustumSplitRadius[MAX_FRUSTUMS];
+	// ---- END TRACK J ----
 	idRenderMatrix		frustumMVPs[MAX_FRUSTUMS];				// relative to renderOrigin ( from worldSpace.modelViewMatrix )
 	float				shadowCascadeFar;						// view-space far of the last sun cascade; beyond it surfaces are lit; frame data, uploaded for the cascade select
 	// RB end
@@ -1509,7 +1515,7 @@ extern idCVar r_vidMode;					// video mode number
 extern idCVar r_displayRefresh;				// optional display refresh rate option for vid mode
 extern idCVar r_fullscreen;					// 0 = windowed, 1 = full screen
 // ---- TRACK J ( WP-J32 ): SMAA removed ----
-extern idCVar r_antiAliasing;				// anti aliasing mode: none, SSAA, TAA, Yes ( SSAA + TAA ); antiAliasingMode_t
+extern idCVar r_antiAliasing;				// anti aliasing mode: none, SSAA, TAA, Yes ( MSAA + TAA ), MSAA; antiAliasingMode_t ( WP-J17 )
 // ---- END TRACK J ----
 
 extern idCVar r_znear;						// near Z clip plane
@@ -1678,10 +1684,11 @@ extern idCVar r_shadowMapJitterScale;
 extern idCVar r_shadowMapRandomizeJitter;
 // ---- TRACK J ( WP-J17 ): the shadow filter's per-frame rotation ( r_shadowMapRandomizeJitter's frameCount % 64 ) only in a
 // view whose projection takes TAA's jitter: TAA averages the rotation into a smooth penumbra; without TAA it would boil, so
-// the rotation is held still ( the owner's "fold them in", 2026-11-28 ). With TAA running, as before ----
+// the rotation is held still ( the owner's "fold them in", 2026-11-28 ). With TAA running, and in every capture ( probe and
+// light-grid bakes, which take no jitter ), as before ( phase B, the Fable review's 9 ) ----
 ID_INLINE bool R_ShadowFilterRotates( const viewDef_t* viewDef )
 {
-	return r_shadowMapRandomizeJitter.GetBool() && viewDef != NULL && viewDef->taaJittered;
+	return r_shadowMapRandomizeJitter.GetBool() && viewDef != NULL && ( viewDef->taaJittered || ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) );
 }
 // ---- END TRACK J ----
 extern idCVar r_bakeClearEmptyFaceDepth;		//puncho - concurrency D14
@@ -1868,7 +1875,7 @@ void R_ForgetBoundImage( idImage* image );
 
 bool R_UseHiZ();
 
-uint R_GetMSAASamples();
+int R_MsaaLastDrawnSamples();			// TRACK J ( WP-J17 ): the count the last main view drew with
 
 void R_SetNewMode( const bool fullInit );
 

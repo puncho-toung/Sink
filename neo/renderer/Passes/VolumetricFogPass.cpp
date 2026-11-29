@@ -34,8 +34,17 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "VolumetricFogPass.h"
 #include "VolumetricFogPass_cb.h"
+#include <sys/DeviceManager.h>		// TRACK J ( WP-J17 ): whether a shader may run once a sample
 #include "renderer/VolumetricFog.h"		// the take rule and the reach
 
+// ---- TRACK J ( WP-J17 ): the fog apply of a multisampled main view a sample at a time ( Apply ), where TAA does not run ( MSAA
+// alone ). Phase B measured it on owed/fogsh with fog over the whole view at 1920 x 1080: at 4x 197 us against 52 a pixel at
+// a time ( 8x: 765 against 218 ); at a silhouette against fog the per-pixel apply fogs every sample to the pixel centre's
+// surface, which undoes MSAA's edge there ( the mean edge error against supersampling 2 x 2: none 16.2, per pixel 15.3, per
+// sample 12.8 ). Under Yes the sample form gains less for the same cost ( 15.3 against 14.4 ), so Yes keeps the pixel form.
+// A form that runs a sample at a time on edge pixels alone is the cheaper follow-up ----
+idCVar r_msaaFogSamples( "r_msaaFogSamples", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer, WP-J17: the fog's apply under MSAA: 2 = once a sample on the multisampled depth where TAA does not run ( MSAA alone ), once a pixel under Yes; 1 = once a sample always ( each sample fogged to its own surface at a silhouette, about four times the apply's cost ); 0 = once a pixel always, on the single-sampled prepass's depth", 0, 2 );
+// ---- END TRACK J ----
 idCVar r_volumetricFog( "r_volumetricFog", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "froxel fog in the main view: 0 = off ( no fog pass: the engine's picture without it ), 1 = on" );
 static idCVar r_volumetricFogColumnPixels( "r_volumetricFogColumnPixels", "12", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the side of a froxel column in pixels; the grid follows the render size, and a grid of too many froxels gets wider columns", 4, 64 );
 // V5: the quality levels of WP-V5. -1 takes r_volumetricFogColumnPixels and r_volumetricFogSlices as set
@@ -117,7 +126,6 @@ static const int FROXEL_PROBE_COLUMNS	= 3;
 static const int FROXEL_PROBE_WAIT		= 3;
 // the engine framebuffer of the sky mask: the mask as colour, the view's depth image as depth
 static const char* const FROXEL_SKYMASK_TARGET = "_fogSkyMask";
-static const char* const FROXEL_SKYMASK_TARGET_MS = "_fogSkyMaskMS";	// TRACK J ( WP-J17 ): a multisampled main view's
 
 // V3: the radical inverse of index in base: the Halton sequence of the jitter ( a base per axis )
 static float FroxelHalton( int index, int base )
@@ -326,7 +334,6 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_SkyMask( NULL )
 	, m_SkyMaskView( NULL )
 	, m_SkyMaskEmpty( false )
-	, m_SkyMaskMS( NULL )		// TRACK J ( WP-J17 )
 	, m_ProbeWait( 0 )
 	, m_ProbeStaged( false )
 	, m_ProbeHasPixel( false )
@@ -429,7 +436,16 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 
 	const idList<shaderMacro_t> noMacros;
 	m_ApplyVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_VERTEX, "", noMacros, true, LAYOUT_DRAW_VERT ) );
-	m_ApplyPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	// ---- TRACK J ( WP-J17 ): the apply's two forms, one a pixel and one a sample ( a multisampled main view, r_msaaFogSamples ) ----
+	const idList<shaderMacro_t> pixelMacros = { { "APPLY_SAMPLES", "0" } };
+	const idList<shaderMacro_t> sampleMacros = { { "APPLY_SAMPLES", "1" } };
+	m_ApplyPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "", pixelMacros, true, LAYOUT_DRAW_VERT ) );
+	extern DeviceManager* deviceManager;
+	if( deviceManager != NULL && deviceManager->GetSampleRateShadingSupported() )		// its module declares sample-rate shading
+	{
+		m_ApplyPSSamples = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "_samples", sampleMacros, true, LAYOUT_DRAW_VERT ) );
+	}
+	// ---- END TRACK J ----
 
 	// the fog set's three items at the registers shaders/froxel_fog.inc.hlsl gives them, the scene depth and the
 	// sky mask
@@ -1070,7 +1086,6 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 	ZonesRead();				// V6: once a frame, before any zone of the frame begins
 	m_SkyMask = NULL;
 	m_SkyMaskView = NULL;
-	m_SkyMaskMS = NULL;			// TRACK J ( WP-J17 )
 
 	if( !FroxelHasMedium( viewDef ) )
 	{
@@ -1120,50 +1135,9 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 	}
 	nvrhi::ITexture* mask = targetDesc.colorAttachments[0].texture;
 
-	// ---- TRACK J ( WP-J17 ): a multisampled main view ( backEnd.msaaActive ) has no single-sampled depth yet: its sky
-	// surfaces are drawn into a multisampled mask that shares its multisampled depth, and the backend's depth resolve writes the
-	// mask above from each pixel's nearest sample ( SkyMaskMultisampled, MsaaResolveDepth ). Made at the first such view,
-	// deleted with every framebuffer on a resize ----
-	Framebuffer* drawTarget = target;
-	nvrhi::ITexture* drawMask = mask;
-	if( backEnd.msaaActive && globalFramebuffers.msaaDepth != NULL )
-	{
-		Framebuffer* msTarget = Framebuffer::Find( FROXEL_SKYMASK_TARGET_MS );
-		if( msTarget != NULL && msTarget->GetApiObject()->getDesc().depthAttachment.texture != globalFramebuffers.msaaDepth )
-		{
-			msTarget = NULL;		// another count's: not drawn into, deleted with the list at the next resize
-		}
-		if( msTarget == NULL )
-		{
-			nvrhi::TextureDesc desc = mask->getDesc();
-			desc.dimension = nvrhi::TextureDimension::Texture2DMS;
-			desc.sampleCount = globalFramebuffers.msaaDepth->getDesc().sampleCount;
-			desc.mipLevels = 1;
-			desc.debugName = "Fog/SkyMaskMS";
-			nvrhi::TextureHandle msMask = m_Device->createTexture( desc );
-			if( msMask )
-			{
-				msTarget = new Framebuffer( FROXEL_SKYMASK_TARGET_MS, nvrhi::FramebufferDesc().addColorAttachment( msMask ).setDepthAttachment( globalFramebuffers.msaaDepth ) );
-			}
-		}
-		if( msTarget == NULL )
-		{
-			return;			// no mask: the view gets no fog
-		}
-		drawTarget = msTarget;
-		drawMask = msTarget->GetApiObject()->getDesc().colorAttachments[0].texture;
-	}
-	// ---- END TRACK J ----
-
 	ZoneBegin( commandList, FOG_ZONE_SKY );		// V6: the clear and the draws
 	// cleared only when it holds marks, or when this pass does not know what it holds ( a mask taken over )
-	if( drawMask != mask )
-	{
-		// TRACK J ( WP-J17 ): the multisampled mask every time; the single-sampled one is written whole by the resolve
-		commandList->clearTextureFloat( drawMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-		m_SkyMaskEmpty = false;
-	}
-	else if( !m_SkyMaskEmpty )
+	if( !m_SkyMaskEmpty )
 	{
 		commandList->clearTextureFloat( mask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		m_SkyMaskEmpty = true;
@@ -1181,7 +1155,7 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 		}
 		if( !bound )
 		{
-			drawTarget->Bind();		// TRACK J ( WP-J17 ): the multisampled mask in a multisampled main view
+			target->Bind();
 			backEnd.GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
 			backEnd.GL_Color( 1.0f, 1.0f, 1.0f, 1.0f );
 			backEnd.currentSpace = NULL;
@@ -1210,7 +1184,6 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 	ZoneEnd( commandList, FOG_ZONE_SKY );
 
 	m_SkyMask = mask;
-	m_SkyMaskMS = ( drawMask != mask ) ? drawMask : NULL;		// TRACK J ( WP-J17 )
 	m_SkyMaskView = viewDef;
 }
 
@@ -2488,18 +2461,31 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		return;
 	}
 
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's colour is fogged a sample at a time on its multisampled depth where
+	// r_msaaFogSamples asks for it, else a pixel at a time on the single-sampled prepass's depth as every view ----
+	const int samplesMode = r_msaaFogSamples.GetInteger();
+	const bool perSample = color->getDesc().sampleCount > 1 && backEnd.msaaActive && globalFramebuffers.msaaDepth != NULL && m_ApplyPSSamples
+						   && ( samplesMode == 1 || ( samplesMode == 2 && !viewDef->taaJittered ) );
+	if( perSample )
+	{
+		depth = globalFramebuffers.msaaDepth;
+	}
+	// ---- END TRACK J ----
+
 	if( !m_ApplyTarget || m_ApplyColor != color )
 	{
 		m_ApplyTarget = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( color ) );
 		m_ApplyColor = color;
 		m_ApplyPipeline = nullptr;			// a pipeline is made for a framebuffer's formats
+		m_ApplyPipelineSamples = nullptr;	// TRACK J ( WP-J17 )
 	}
-	if( !m_ApplyPipeline )
+	nvrhi::GraphicsPipelineHandle& applyPipeline = perSample ? m_ApplyPipelineSamples : m_ApplyPipeline;		// TRACK J ( WP-J17 )
+	if( !applyPipeline )
 	{
 		nvrhi::GraphicsPipelineDesc psoDesc;
 		psoDesc.bindingLayouts = { m_ApplyLayout };
 		psoDesc.VS = m_ApplyVS;
-		psoDesc.PS = m_ApplyPS;
+		psoDesc.PS = perSample ? m_ApplyPSSamples : m_ApplyPS;		// TRACK J ( WP-J17 )
 		psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
 		psoDesc.renderState.rasterState.setCullNone();
 		psoDesc.renderState.depthStencilState.depthTestEnable = false;
@@ -2512,7 +2498,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::SrcAlpha;
 		psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::Zero;
 		psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
-		m_ApplyPipeline = m_Device->createGraphicsPipeline( psoDesc, m_ApplyTarget );
+		applyPipeline = m_Device->createGraphicsPipeline( psoDesc, m_ApplyTarget );
 	}
 
 	const int viewWidth = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
@@ -2592,7 +2578,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	const nvrhi::Viewport viewport( ( float )viewDef->viewport.x1, ( float )( viewDef->viewport.x2 + 1 ), ( float )viewDef->viewport.y1, ( float )( viewDef->viewport.y2 + 1 ), 0.0f, 1.0f );
 	nvrhi::GraphicsState state;
 	state.indexBuffer = {};					// the fork leaves this one member uninitialized
-	state.pipeline = m_ApplyPipeline;
+	state.pipeline = applyPipeline;		// TRACK J ( WP-J17 ): the form above
 	state.framebuffer = m_ApplyTarget;
 	state.bindings = { bindingSet };
 	state.viewport.addViewport( viewport );

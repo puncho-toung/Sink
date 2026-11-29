@@ -13,11 +13,16 @@
 // part of the match. A pixel whose samples show alike ( a surface's inside ) takes the plain mean, so a lamp's radiance, and
 // with it its bloom, is kept exactly there; at an edge the result is below the mean, so a bright edge glows a little less.
 //
-// The alpha is the least of the samples' ( the weapon's mask for the motion vectors: a pixel any of its samples marks is
-// marked ). With RESOLVE_GLOW the glow mask, WP-J21's, comes out of its sample with the largest finite red, both channels
-// whole, as supersampling's shrink keeps it: WP-J27's style slot ( green over red ) is not mixed between two lights. With
-// RESOLVE_COPY the colour goes to a second target too: the reflections' copy of the screen for the next frame.
-// SAMPLE_COUNT 2, 4, 8.
+// Phase B: the matched mean is also held between the samples' least and largest per channel ( near the curve's top its
+// inverse is steep ), and a pixel whose samples are all equal skips it. With RESOLVE_GLOW, a pixel where any sample is in
+// the bloom's glow mask takes the plain mean: the bloom ( bloom_gate.cs.hlsl ) reads the frame's luminance there, and a lamp
+// that covers one sample of four keeps its quarter of the light, so a thin or far light keeps its glow and does not strobe
+// as its coverage changes ( the reviews' sub-pixel lamp finding ); the edge of a lamp is then the plain mean's.
+//
+// The alpha is the samples' mean ( the weapon's mask for the motion vectors is drawn after this resolve, single-sampled,
+// as without MSAA ). With RESOLVE_GLOW the glow mask, WP-J21's, comes out of its sample with the largest finite red, both
+// channels whole, as supersampling's shrink keeps it: WP-J27's style slot ( green over red ) is not mixed between two
+// lights. SAMPLE_COUNT 2, 4, 8.
 
 #include "vulkan.hlsli"
 
@@ -49,11 +54,6 @@ struct PS_OUT
 	float4 color : SV_Target0;
 #if RESOLVE_GLOW
 	float4 glow : SV_Target1;
-	#if RESOLVE_COPY
-		float4 copy : SV_Target2;
-	#endif
-#elif RESOLVE_COPY
-	float4 copy : SV_Target1;
 #endif
 };
 // *INDENT-ON*
@@ -137,7 +137,10 @@ void main( in float4 position : SV_Position, out PS_OUT result )
 
 	float3 colors[SAMPLE_COUNT];
 	float3 mean = float3( 0.0, 0.0, 0.0 );
-	float alpha = 1.0;
+	float3 least = float3( 1e30, 1e30, 1e30 );
+	float3 largest = float3( 0.0, 0.0, 0.0 );
+	float alpha = 0.0;
+	bool alike = true;
 
 	[unroll]
 	for( int s = 0; s < SAMPLE_COUNT; s++ )
@@ -145,12 +148,36 @@ void main( in float4 position : SV_Position, out PS_OUT result )
 		const float4 c = t_Color.Load( pixel, s );
 		colors[s] = ResolveScrub( c.rgb );
 		mean += colors[s];
-		alpha = min( alpha, c.a );
+		least = min( least, colors[s] );
+		largest = max( largest, colors[s] );
+		alpha += c.a;
+		alike = alike && all( colors[s] == colors[0] );
 	}
 	mean *= ( 1.0 / SAMPLE_COUNT );
+	alpha *= ( 1.0 / SAMPLE_COUNT );
 
-	float3 resolved = mean;
-	if( g_Resolve.weightMode > 1.5 )
+#if RESOLVE_GLOW
+	// the sample with the largest finite red, whole; whether any sample is in the mask
+	float4 glow = float4( 0.0, 0.0, 0.0, 0.0 );
+	float glowRed = -1.0;
+	[unroll]
+	for( int s = 0; s < SAMPLE_COUNT; s++ )
+	{
+		const float4 g = t_Glow.Load( pixel, s );
+		const bool finite = ( asuint( g.r ) & 0x7FFFFFFFu ) < 0x7F800000u;
+		if( finite && g.r > glowRed )
+		{
+			glowRed = g.r;
+			glow = g;
+		}
+	}
+	const bool glowing = glowRed > 0.0;
+#else
+	const bool glowing = false;
+#endif
+
+	float3 resolved = alike ? colors[0] : mean;
+	if( g_Resolve.weightMode > 1.5 && !alike && !glowing )
 	{
 		// matched to the tone curve; samples that show alike take the plain mean
 		float3 display[SAMPLE_COUNT];
@@ -171,10 +198,10 @@ void main( in float4 position : SV_Position, out PS_OUT result )
 		}
 		if( spread > ( 1.0 / 1024.0 ) )
 		{
-			resolved = ResolveFromDisplay( displayMean );
+			resolved = clamp( ResolveFromDisplay( displayMean ), least, largest );
 		}
 	}
-	else if( g_Resolve.weightMode > 0.5 )
+	else if( g_Resolve.weightMode > 0.5 && g_Resolve.weightMode < 1.5 && !alike )
 	{
 		// the timing prototype's weight, for comparison
 		float3 sum = float3( 0.0, 0.0, 0.0 );
@@ -190,25 +217,7 @@ void main( in float4 position : SV_Position, out PS_OUT result )
 	}
 
 	result.color = float4( resolved, alpha );
-
 #if RESOLVE_GLOW
-	// the sample with the largest finite red, whole
-	float4 glow = float4( 0.0, 0.0, 0.0, 0.0 );
-	float glowRed = -1.0;
-	[unroll]
-	for( int s = 0; s < SAMPLE_COUNT; s++ )
-	{
-		const float4 g = t_Glow.Load( pixel, s );
-		const bool finite = ( asuint( g.r ) & 0x7FFFFFFFu ) < 0x7F800000u;
-		if( finite && g.r > glowRed )
-		{
-			glowRed = g.r;
-			glow = g;
-		}
-	}
 	result.glow = glow;
-#endif
-#if RESOLVE_COPY
-	result.copy = result.color;
 #endif
 }

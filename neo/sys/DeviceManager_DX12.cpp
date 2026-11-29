@@ -480,15 +480,22 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
 	// ---- END TRACK F ----
 
 	// ---- TRACK J ( WP-J17 ): the MSAA counts of the main view's multisampled targets: a count is in where every format has a
-	// quality level at it and takes it as a target and as a shader's read ( the depth's typeless read for its resolve ) ----
+	// quality level at it and takes it as a target and as a shader's read ( the depth's typeless read ). The depth is the format
+	// the scene's depth image takes, as Vulkan's probe has it: D32S8 under reversed depth, D24S8 otherwise where the device
+	// params ask for it ( phase B: the Neon review's 11; the fog's R8 sky mask is single-sampled since phase B ) ----
 	{
-		const DXGI_FORMAT targetFormats[] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8_UNORM };
-		const DXGI_FORMAT readFormats[] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8_UNORM };
+#if ID_REVERSED_Z
+		const bool depth24 = false;
+#else
+		const bool depth24 = m_DeviceParams.enableImageFormatD24S8;
+#endif
+		const DXGI_FORMAT targetFormats[] = { DXGI_FORMAT_R16G16B16A16_FLOAT, depth24 ? DXGI_FORMAT_D24_UNORM_S8_UINT : DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R16G16_FLOAT };
+		const DXGI_FORMAT readFormats[] = { DXGI_FORMAT_R16G16B16A16_FLOAT, depth24 ? DXGI_FORMAT_R24_UNORM_X8_TYPELESS : DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS, DXGI_FORMAT_R16G16_FLOAT };
 		uint32_t mask = 1;
 		for( UINT samples = 2; samples <= 8; samples *= 2 )
 		{
 			bool supported = true;
-			for( int i = 0; i < 4 && supported; i++ )
+			for( int i = 0; i < 3 && supported; i++ )
 			{
 				D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels = {};
 				levels.Format = targetFormats[i];

@@ -228,7 +228,7 @@ void idRenderBackend::Init()
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
 	msaaSubviewDrew = false;
-	msaaMotionMaskDrawn = false;
+	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
 
 	// X0: the froxel fog parms - a volatile constant buffer, zeroed at the start of every 3D view ( D66 ).
@@ -3198,22 +3198,15 @@ void idRenderBackend::MsaaClearCaches()
 	{
 		for( int i = 0; i < 2; i++ )
 		{
-			for( int j = 0; j < 2; j++ )
-			{
-				msaaResolvePS[c][i][j] = nullptr;
-				msaaResolvePipeline[c][i][j] = nullptr;
-			}
-			msaaDepthResolvePS[c][i] = nullptr;
-			msaaDepthResolvePipeline[c][i] = nullptr;
+			msaaResolvePS[c][i] = nullptr;
+			msaaResolvePipeline[c][i] = nullptr;
+			msaaCopyPS[c][i] = nullptr;
+			msaaCopyPipeline[c][i] = nullptr;
 		}
 	}
 	msaaResolveLayout = nullptr;
-	msaaDepthResolveLayout = nullptr;
-	msaaDepthResolveSkyFBO = NULL;		// deleted with the framebuffer list
-	msaaDepthResolveSkyMask = NULL;
+	msaaCopyTarget = NULL;		// deleted with the framebuffer list
 	msaaActive = false;
-	msaaReflectionBound = false;
-	msaaReflectionValid = false;
 }
 
 /*
@@ -3350,6 +3343,46 @@ void idRenderBackend::DrawFlickerBox()
 
 /*
 =============
+R_DebugClearColor
+
+TRACK J ( WP-J17 ): the colour the frame's debug clear takes ( r_clear, and r_singleArea and r_showOverDraw, which turn it
+on ), false where it is off; SetBuffer clears _hdr and _ldr with it, and a multisampled main view its multisampled colour,
+so the debug colour shows there too ( phase B )
+=============
+*/
+bool R_DebugClearColor( float rgba[4] )
+{
+	if( !( r_clear.GetFloat() || idStr::Length( r_clear.GetString() ) != 1 || r_singleArea.GetBool() || r_showOverDraw.GetBool() ) )
+	{
+		return false;
+	}
+	float c[3];
+	rgba[3] = 1.0f;
+	if( sscanf( r_clear.GetString(), "%f %f %f", &c[0], &c[1], &c[2] ) == 3 )
+	{
+		rgba[0] = c[0];
+		rgba[1] = c[1];
+		rgba[2] = c[2];
+	}
+	else if( r_clear.GetInteger() == 2 )
+	{
+		rgba[0] = rgba[1] = rgba[2] = 0.0f;
+	}
+	else if( r_showOverDraw.GetBool() )
+	{
+		rgba[0] = rgba[1] = rgba[2] = 1.0f;
+	}
+	else
+	{
+		rgba[0] = 0.4f;
+		rgba[1] = 0.0f;
+		rgba[2] = 0.25f;
+	}
+	return true;
+}
+
+/*
+=============
 idRenderBackend::SetBuffer
 =============
 */
@@ -3377,27 +3410,12 @@ void idRenderBackend::SetBuffer( const void* data )
 	// clear screen for debugging
 	// automatically enable this with several other debug tools
 	// that might leave unrendered portions of the screen
-	if( r_clear.GetFloat() || idStr::Length( r_clear.GetString() ) != 1 || r_singleArea.GetBool() || r_showOverDraw.GetBool() )
+	float debugClear[4];
+	if( R_DebugClearColor( debugClear ) )		// TRACK J ( WP-J17 ): the colour chosen as before, by one function
 	{
 		OPTICK_GPU_EVENT( "Render_ClearBuffer" );
 
-		float c[3];
-		if( sscanf( r_clear.GetString(), "%f %f %f", &c[0], &c[1], &c[2] ) == 3 )
-		{
-			GL_Clear( true, false, false, 0, c[0], c[1], c[2], 1.0f, true, true );
-		}
-		else if( r_clear.GetInteger() == 2 )
-		{
-			GL_Clear( true, false, false, 0, 0.0f, 0.0f, 0.0f, 1.0f, true, true );
-		}
-		else if( r_showOverDraw.GetBool() )
-		{
-			GL_Clear( true, false, false, 0, 1.0f, 1.0f, 1.0f, 1.0f, true, true );
-		}
-		else
-		{
-			GL_Clear( true, false, false, 0, 0.4f, 0.0f, 0.25f, 1.0f, true, true );
-		}
+		GL_Clear( true, false, false, 0, debugClear[0], debugClear[1], debugClear[2], debugClear[3], true, true );
 	}
 
 	renderLog.CloseBlock();
@@ -3462,7 +3480,7 @@ idRenderBackend::idRenderBackend()
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
 	msaaSubviewDrew = false;
-	msaaMotionMaskDrawn = false;
+	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
 	taaResolvedThisView = false;
 	ssSceneCopyBound = false;
@@ -3560,13 +3578,6 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 		image = globalFramebuffers.sceneCopyImage;
 	}
 	// ---- END TRACK J ----
-	// ---- TRACK J ( WP-J17 ): in a multisampled main view, from its first copy of the screen to its colour resolve,
-	// _currentRender is the last resolved frame ( DrawViewInternal ) ----
-	if( msaaReflectionBound && image == globalImages->currentRenderImage && globalFramebuffers.msaaReflectionImage != NULL )
-	{
-		image = globalFramebuffers.msaaReflectionImage;
-	}
-	// ---- END TRACK J ----
 
 	context.imageParms[context.currentImageParm] = image;
 }
@@ -3587,6 +3598,9 @@ void idRenderBackend::ResetPipelineCache()
 	// ---- TRACK S: the shadow cache's copy pipeline holds the old shaders too ----
 	ShadowCacheClearCaches();
 	// ---- END TRACK S ----
+	// ---- TRACK J ( WP-J17 ): and MSAA's resolve and copy ( reloadShaders; found and made again at their next use ) ----
+	MsaaClearCaches();
+	// ---- END TRACK J ----
 	// ---- TRACK F: and the heatmap's; DBG_LightLists makes them again at its next use ----
 	lightListHeatmapVS = nullptr;
 	lightListHeatmapPS = nullptr;

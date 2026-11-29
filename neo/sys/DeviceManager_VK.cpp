@@ -1010,8 +1010,11 @@ bool DeviceManager_VK::createDevice()
 						  .setImageCubeArray( true )
 						  .setDualSrcBlend( true )
 						  // WP-J21: the _hdrGlow pipelines give the glow mask its own blend and write mask
-						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend );
+						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend )
+						  // TRACK J ( WP-J17 ): the fog apply's per-sample form under MSAA ( SV_SampleIndex )
+						  .setSampleRateShading( actualDeviceFeatures2.features.sampleRateShading );
 	m_DeviceParams.independentBlend = ( actualDeviceFeatures2.features.independentBlend != VK_FALSE );
+	m_DeviceParams.sampleRateShading = ( actualDeviceFeatures2.features.sampleRateShading != VK_FALSE );		// TRACK J ( WP-J17 )
 
 	auto vulkan12features = vk::PhysicalDeviceVulkan12Features()
 							.setDescriptorIndexing( true )
@@ -1086,10 +1089,9 @@ bool DeviceManager_VK::createDevice()
 			vk::ImageUsageFlags		usage;
 		} formats[] =
 		{
-			{ vk::Format::eR16G16B16A16Sfloat, colorUsage },	// colour and normals
+			{ vk::Format::eR16G16B16A16Sfloat, colorUsage },	// colour
 			{ depthFormat, depthUsage },
-			{ vk::Format::eR16G16Sfloat, colorUsage },			// the glow mask
-			{ vk::Format::eR8Unorm, colorUsage },				// the fog's sky mask
+			{ vk::Format::eR16G16Sfloat, colorUsage },			// the glow mask ( phase B: the normals and the fog's sky mask are single-sampled )
 		};
 		for( int i = 0; i < ( int )( sizeof( formats ) / sizeof( formats[0] ) ); i++ )
 		{

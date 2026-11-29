@@ -473,8 +473,6 @@ static_assert( sizeof( lightDiffConstants_t ) == 32, "laid out as shaders/lightd
 
 static const int LIGHTDIFF_BLOCK = 16;		// shaders/lightdiff.cb.h: LIGHTDIFF_BLOCK
 
-static bool lightDiffSaidMultisampled = false;	// LightDiffPass: said once
-
 /*
 ====================
 idRenderBackend::LightDiffPass
@@ -513,16 +511,9 @@ void idRenderBackend::LightDiffPass( const drawSurf_t* const* drawSurfs, int num
 	}
 	nvrhi::ITexture* color = activeDesc.colorAttachments[0].texture;
 	const nvrhi::TextureDesc& colorDesc = color->getDesc();
-	if( colorDesc.sampleCount != 1 )
-	{
-		// a multisampled target cannot be copied this way
-		if( !lightDiffSaidMultisampled )
-		{
-			lightDiffSaidMultisampled = true;
-			common->Printf( "lightdiff: the view's target is multisampled: no difference view ( the twin mode stays on )\n" );
-		}
-		return;
-	}
+	// TRACK J ( WP-J17 ): a multisampled main view's target ( MSAA ) is resolved into the two pictures, a box resolve, where
+	// any other view's is copied; the difference is drawn into it as into any target ( phase B: until then it was refused )
+	const bool multisampled = colorDesc.sampleCount > 1;
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	const int reducedWidth = ( ( int )colorDesc.width + LIGHTDIFF_BLOCK - 1 ) / LIGHTDIFF_BLOCK;
 	const int reducedHeight = ( ( int )colorDesc.height + LIGHTDIFF_BLOCK - 1 ) / LIGHTDIFF_BLOCK;
@@ -616,7 +607,14 @@ void idRenderBackend::LightDiffPass( const drawSurf_t* const* drawSurfs, int num
 	renderLog.OpenBlock( "Render_LightDiff", colorBlue );
 
 	// 1. the legacy picture
-	commandList->copyTexture( lightDiffImageB, nvrhi::TextureSlice(), color, nvrhi::TextureSlice() );
+	if( multisampled )
+	{
+		commandList->resolveTexture( lightDiffImageB, nvrhi::AllSubresources, color, nvrhi::AllSubresources );		// TRACK J ( WP-J17 )
+	}
+	else
+	{
+		commandList->copyTexture( lightDiffImageB, nvrhi::TextureSlice(), color, nvrhi::TextureSlice() );
+	}
 
 	// 2. the forward picture: the same two passes over the same depth, the loop on and the twins out. The legacy
 	//    pass left its last light's scissor behind
@@ -627,7 +625,14 @@ void idRenderBackend::LightDiffPass( const drawSurf_t* const* drawSurfs, int num
 	ForwardPass( drawSurfs, numDrawSurfs, false );
 	DrawInteractions( viewDef );
 	lightDiffPassA = false;
-	commandList->copyTexture( lightDiffImageA, nvrhi::TextureSlice(), color, nvrhi::TextureSlice() );
+	if( multisampled )
+	{
+		commandList->resolveTexture( lightDiffImageA, nvrhi::AllSubresources, color, nvrhi::AllSubresources );		// TRACK J ( WP-J17 )
+	}
+	else
+	{
+		commandList->copyTexture( lightDiffImageA, nvrhi::TextureSlice(), color, nvrhi::TextureSlice() );
+	}
 
 	nvrhi::BindingSetDesc bindingSetDesc;
 	bindingSetDesc.bindings =

@@ -174,24 +174,19 @@ struct globalFramebuffers_t
 	idImage*					sceneCopyImage;
 	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J17 ): MSAA, made only while the frame asks for it ( r_antiAliasing 3 or 4, R_MsaaHeldSamples above
-	// 1; never above factor 1 ). The main view draws its prepass, G-buffer normals, lit passes, stages, translucents,
-	// particles and fog lights into multisampled twins of _currentRenderHDR, _currentDepth, _currentNormals and _glowMask
-	// ( their formats at their size; Framebuffer_NVRHI.cpp holds them ) and resolves them into those single-sampled images:
-	// depth and normals after the G-buffer, colour and glow mask before the post process. NULL and 0 at a count of 1 ----
+	// 1; never above factor 1 ). The main view draws its prepass, lit passes, stages, translucents, particles, fog apply and
+	// fog lights into multisampled twins of _currentRenderHDR, _currentDepth and _glowMask ( their formats at their size;
+	// Framebuffer_NVRHI.cpp holds them ) and resolves the colour and the glow mask into those single-sampled images before
+	// the post process; _currentDepth and _currentNormals come from a single-sampled prepass and G-buffer pass of their own
+	// ( phase B ). NULL and 0 at a count of 1 ----
 	Framebuffer*				msaaFBO;			// colour + depth
 	Framebuffer*				msaaGlowFBO;		// colour + glow mask + depth, where _hdrGlow exists
 	Framebuffer*				msaaColorFBO;		// colour alone: the seed's blit target ( an in-place subview's picture )
-	Framebuffer*				msaaGBufferFBO;		// normals + depth: the G-buffer pass
-	Framebuffer*				msaaResolveFBO[4];	// the colour resolve's targets: _currentRenderHDR, + _glowMask ( 1 ), + the reflection copy ( 2 )
+	Framebuffer*				msaaResolveFBO[2];	// the colour resolve's targets: _currentRenderHDR, + _glowMask ( 1 )
 	nvrhi::ITexture*			msaaColor;
 	nvrhi::ITexture*			msaaDepth;
-	nvrhi::ITexture*			msaaNormals;
 	nvrhi::ITexture*			msaaGlowMask;
 	int							msaaSamples;		// the count they were made with; 0 or 1: none
-	// the main view's last resolved frame, written by the colour resolve where a surface reads the reflections' copy of the
-	// screen; the reflection stages of the next multisampled main view read it as _currentRenderHDR's copy ( SetCurrentImage ).
-	// An image of the back end's own, like sceneCopyImage; its texture is made with the targets above
-	idImage*					msaaReflectionImage;
 	// ---- END TRACK J ----
 };
 

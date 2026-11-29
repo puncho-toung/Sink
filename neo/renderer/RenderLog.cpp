@@ -72,9 +72,10 @@ const char* renderLogMainBlockLabels[] =
 	// ---- END X0 ----
 	ASSERT_ENUM_STRING( MRB_SUPERSAMPLE,					29 ),	// TRACK J ( WP-J32 )
 	ASSERT_ENUM_STRING( MRB_MSAA_DEPTH,						30 ),	// TRACK J ( WP-J17 )
-	ASSERT_ENUM_STRING( MRB_MSAA_DEPTH_RESOLVE,				31 ),
+	ASSERT_ENUM_STRING( MRB_MSAA_COPY,						31 ),
 	ASSERT_ENUM_STRING( MRB_MSAA_RESOLVE,					32 ),
-	ASSERT_ENUM_STRING( MRB_TOTAL,							33 )
+	ASSERT_ENUM_STRING( MRB_MSAA_SEED,						33 ),
+	ASSERT_ENUM_STRING( MRB_TOTAL,							34 )
 };
 
 // ---- X0: frame-level main blocks (renderer upgrade seams) ----
@@ -442,8 +443,12 @@ void idRenderLog::FetchGPUTimers( backEndCounters_t& pc )
 					pc.gpuMsaaDepthMicroSec = time;
 					break;
 
-				case MRB_MSAA_DEPTH_RESOLVE:
-					pc.gpuMsaaDepthResolveMicroSec = time;
+				case MRB_MSAA_COPY:
+					pc.gpuMsaaCopyMicroSec = time;
+					break;
+
+				case MRB_MSAA_SEED:
+					pc.gpuMsaaSeedMicroSec = time;
 					break;
 
 				case MRB_MSAA_RESOLVE:

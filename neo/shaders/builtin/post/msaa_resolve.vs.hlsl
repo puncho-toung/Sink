@@ -1,5 +1,5 @@
-// msaa_resolve.vs.hlsl - WP-J17, MSAA's resolves ( msaa_resolve.ps.hlsl, the colour; msaa_depth_resolve.ps.hlsl, the depth and
-// the normals ): one triangle over the target from SV_VertexID, no vertex buffer; the pass's viewport and scissor cut it to
+// msaa_resolve.vs.hlsl - WP-J17, MSAA's colour resolve ( msaa_resolve.ps.hlsl ) and the reflection stages' copy
+// ( msaa_copy.ps.hlsl ): one triangle over the target from SV_VertexID, no vertex buffer; the pass's viewport and scissor cut it to
 // the main view's rectangle.
 
 // *INDENT-OFF*

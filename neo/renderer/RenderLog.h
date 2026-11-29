@@ -73,10 +73,11 @@ enum renderLogMainBlock_t
 	MRB_DRAW_INTERACTIONS_TRANSLUCENT,
 	// ---- END X0 ----
 	MRB_SUPERSAMPLE,		// TRACK J ( WP-J32 ): a scaled main view's shrink to the window's size
-	// ---- TRACK J ( WP-J17 ): a multisampled main view's depth prepass, its depth and normals resolve, its colour resolve ----
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's depth prepass, its reflection copy, its colour resolve, its seed ----
 	MRB_MSAA_DEPTH,
-	MRB_MSAA_DEPTH_RESOLVE,
+	MRB_MSAA_COPY,
 	MRB_MSAA_RESOLVE,
+	MRB_MSAA_SEED,
 	// ---- END TRACK J ----
 	MRB_TOTAL,
 

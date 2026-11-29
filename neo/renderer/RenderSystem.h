@@ -359,12 +359,13 @@ struct backEndCounters_t
 	// ---- TRACK J ( WP-J32 ): a scaled main view's shrink ( MRB_SUPERSAMPLE ); 0 in a frame without one ----
 	uint64	gpuSupersampleMicroSec;
 	// ---- END TRACK J ----
-	// ---- TRACK J ( WP-J17 ): a multisampled main view's prepass ( MRB_MSAA_DEPTH ), its depth and normals resolve
-	// ( MRB_MSAA_DEPTH_RESOLVE ) and its colour resolve ( MRB_MSAA_RESOLVE ), 0 in a frame without one; the count the frame's
-	// main view drew with ( 1: single-sampled ) ----
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's prepass ( MRB_MSAA_DEPTH ), its reflection copy ( MRB_MSAA_COPY ),
+	// its colour resolve ( MRB_MSAA_RESOLVE ) and its seed from an in-place subview's picture ( MRB_MSAA_SEED ), 0 in a frame
+	// without one; the count the frame's main view drew with ( 1: single-sampled ) ----
 	uint64	gpuMsaaDepthMicroSec;
-	uint64	gpuMsaaDepthResolveMicroSec;
+	uint64	gpuMsaaCopyMicroSec;
 	uint64	gpuMsaaResolveMicroSec;
+	uint64	gpuMsaaSeedMicroSec;
 	int		c_msaaSamples;
 	int		c_msaaSeeded;			// 1 where its multisampled colour was seeded from an in-place subview's picture
 	// ---- END TRACK J ----

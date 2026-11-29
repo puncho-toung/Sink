@@ -122,6 +122,10 @@ ID_INLINE void idRenderBackend::MarkBackendPass( backendPass_t nextPass )
 idCVar r_drawEyeColor( "r_drawEyeColor", "0", CVAR_RENDERER | CVAR_BOOL, "Draw a colored box, red = left eye, blue = right eye, grey = non-stereo" );
 // ---- TRACK J ( WP-J17 ): the colour resolve's weight, a developer's comparison ( msaa_resolve.ps.hlsl ) ----
 idCVar r_msaaResolve( "r_msaaResolve", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer, WP-J17: MSAA's colour resolve: 2 = matched to the tone curve ( the samples' tonemapped mean, made linear again ), 1 = each sample weighted 1 / ( 1 + E max( r, g, b ) ) ( the timing prototype's ), 0 = the plain mean", 0, 2 );
+// the reflection copy's form: the three cost the same ( phase B, alphalabs2 at 4x: 133, 135 and 132 us; mc_underground 111
+// and 107 for 0 and 1 ): the cost is the graphics card's decompression of the multisampled colour read in the middle of the
+// frame, not the reads. So the plain mean, which keeps the edges' smoothing in the reflections
+idCVar r_msaaCopy( "r_msaaCopy", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer, WP-J17: a multisampled main view's copy of the screen for its reflection stages: 1 = the plain mean of the samples ( the default ); 0 = sample 0, one sample a pixel as without MSAA; 2 = the graphics API's resolve ( a box resolve )", 0, 2 );
 // ---- END TRACK J ----
 idCVar r_motionBlur( "r_motionBlur", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE, "1 - 5, log2 of the number of motion blur samples" );
 idCVar r_forceZPassStencilShadows( "r_forceZPassStencilShadows", "0", CVAR_RENDERER | CVAR_BOOL, "force Z-pass rendering for performance testing" );
@@ -2641,14 +2645,9 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	windowCoordParm[3] = h;
 	renderProgManager.SetUniformValue( RENDERPARM_WINDOWCOORD, windowCoordParm ); // rpWindowCoord
 
-	// ---- TRACK J ( WP-J17 ): a multisampled main view fills the multisampled normals against its multisampled depth; the
-	// depth and normals resolve right after this pass writes the single-sampled pair every reader takes ----
-	Framebuffer* gbufferTarget = ( msaaActive && globalFramebuffers.msaaGBufferFBO != NULL ) ? globalFramebuffers.msaaGBufferFBO : globalFramebuffers.geometryBufferFBO;
-	nvrhi::ITexture* gbufferNormals = ( gbufferTarget == globalFramebuffers.msaaGBufferFBO ) ? globalFramebuffers.msaaNormals : globalImages->gbufferNormalsRoughnessImage->GetTextureHandle().Get();
-	// ---- END TRACK J ----
 	if( fillGbuffer )
 	{
-		commandList->clearTextureFloat( gbufferNormals, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+		commandList->clearTextureFloat( globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 	}
 
 	// RB: TODO remove this
@@ -2693,7 +2692,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 
 	if( fillGbuffer )
 	{
-		gbufferTarget->Bind();		// TRACK J ( WP-J17 ): the multisampled pair in a multisampled main view
+		globalFramebuffers.geometryBufferFBO->Bind();
 
 		GL_Clear( true, false, false, 0, 0.0f, 0.0f, 0.0f, 1.0f );
 	}
@@ -3511,12 +3510,17 @@ void idRenderBackend::SetupShadowMapMatrices( viewLight_t* vLight, int side, idR
 				centre += splitCorners[j];
 			}
 			centre *= 1.0f / 8.0f;
-			float radius = 0.0f;
-			for( int j = 0; j < 8; j++ )
+			// the split's radius from its near, far and the field of view ( viewDef_t::frustumSplitRadius ), the same in every
+			// frame the camera turns in; the light's view is rigid, so it is the radius here too. Measured from the corners only
+			// where the front end made none. Held to an eighth of a unit either way ( phase B, the reviews' cascade-snap finding )
+			float radius = viewDef->frustumSplitRadius[ idMath::ClampInt( 0, MAX_FRUSTUMS - 1, FRUSTUM_CASCADE1 + side ) ];
+			if( !( radius > 0.0f ) )
 			{
-				radius = Max( radius, ( splitCorners[j] - centre ).Length() );
+				for( int j = 0; j < 8; j++ )
+				{
+					radius = Max( radius, ( splitCorners[j] - centre ).Length() );
+				}
 			}
-			// held to an eighth of a unit, so the float noise of the corners does not change the texel's size from frame to frame
 			radius = idMath::Ceil( radius * 8.0f ) / 8.0f;
 			const int res = shadowMapResolutions[ idMath::ClampInt( 0, MAX_SHADOWMAP_RESOLUTIONS - 1, vLight->shadowLOD ) ];
 			if( radius > 0.0f && res > 1 )
@@ -6380,9 +6384,9 @@ bool idRenderBackend::MotionVectorsWanted() const
 idRenderBackend::DrawMotionVectorMask
 
 TRACK J ( WP-J17 ): the hands and the weapon as alpha 0 in the picture, everything else 1, so the motion vectors leave
-them out; into the bound framebuffer. A multisampled main view draws it into its multisampled colour against its own
-depth before the colour resolve ( which keeps the least alpha ), so its samples match the weapon's exactly; every other
-view draws it here, as before, from DrawMotionVectors
+them out; into the bound framebuffer, from DrawMotionVectors, after the post-process stages, as before. A multisampled main
+view draws it there too, into its resolved colour against its single-sampled prepass's depth ( phase B; phase A drew it
+into the multisampled colour before the post-process stages, which could then overwrite it: the reviews' weapon-mask finding )
 ==================
 */
 void idRenderBackend::DrawMotionVectorMask()
@@ -6477,11 +6481,7 @@ void idRenderBackend::DrawMotionVectors()
 	renderLog.OpenMainBlock( MRB_MOTION_VECTORS );
 	renderLog.OpenBlock( "Render_MotionVectors" );
 
-	// TRACK J ( WP-J17 ): a multisampled main view drew it before its colour resolve
-	if( !msaaMotionMaskDrawn )
-	{
-		DrawMotionVectorMask();
-	}
+	DrawMotionVectorMask();
 
 	globalFramebuffers.taaMotionVectorsFBO->Bind();
 
@@ -6751,7 +6751,7 @@ void idRenderBackend::DrawScreenSpaceAmbientOcclusion( const viewDef_t* _viewDef
 		return;
 	}
 
-	// TRACK J ( WP-J17 ): under MSAA too: the depth and the Hi-Z it reads are the single-sampled resolve's
+	// TRACK J ( WP-J17 ): under MSAA too: the depth and the Hi-Z it reads are the single-sampled prepass's
 	if( !r_useSSAO.GetBool() )
 	{
 		return;
@@ -6866,7 +6866,7 @@ void idRenderBackend::DrawScreenSpaceAmbientOcclusion( const viewDef_t* _viewDef
 	jitterTexOffset[0] = 1.0f / globalImages->blueNoiseImage256->GetUploadWidth();
 	jitterTexOffset[1] = 1.0f / globalImages->blueNoiseImage256->GetUploadHeight();
 
-	if( r_shadowMapRandomizeJitter.GetBool() )
+	if( R_ShadowFilterRotates( _viewDef ) )		// TRACK J ( WP-J17 ): the noise moves only where TAA averages it, as the shadow filter's
 	{
 		jitterTexOffset[2] = Sys_Milliseconds() / 1000.0f;
 		jitterTexOffset[3] = tr.frameCount % 64;
@@ -7264,14 +7264,7 @@ bool idRenderBackend::MsaaView( const viewDef_t* _viewDef ) const
 		   && !R_ViewIsScaled( _viewDef ) && r_renderMode.GetInteger() == RENDERMODE_DOOM;
 }
 
-/*
-==================
-idRenderBackend::MsaaFindShaders
-
-TRACK J ( WP-J17 ): the resolves' shaders and binding layouts, found once ( their pipelines are made per framebuffer ); false
-where one is missing, and the view then draws single-sampled
-==================
-*/
+// TRACK J ( WP-J17 ): the push constants of msaa_resolve.ps.hlsl ( the copy is given them too, unread )
 struct msaaResolveConstants_t
 {
 	float		toneExposure;			// the tonemap's exposure over its adapted luminance
@@ -7282,16 +7275,25 @@ struct msaaResolveConstants_t
 	float		pad[3];
 };
 
+// TRACK J ( WP-J17 ): the index of a count in the shader and pipeline tables
 static int R_MsaaCountIndex( const int samples )
 {
 	return ( samples >= 8 ) ? 2 : ( samples >= 4 ) ? 1 : 0;
 }
 
+/*
+==================
+idRenderBackend::MsaaFindShaders
+
+TRACK J ( WP-J17 ): the colour resolve's and the reflection copy's shaders and their binding layout, found once ( their
+pipelines are made per framebuffer ); false where one is missing, and the view then draws single-sampled
+==================
+*/
 bool idRenderBackend::MsaaFindShaders()
 {
 	if( msaaShadersFound )
 	{
-		return msaaResolveLayout != NULL && msaaDepthResolveLayout != NULL;
+		return msaaResolveLayout != NULL;
 	}
 	msaaShadersFound = true;
 
@@ -7301,20 +7303,13 @@ bool idRenderBackend::MsaaFindShaders()
 	bool found = msaaResolveVS != NULL;
 	for( int c = 0; c < 3; c++ )
 	{
-		for( int glow = 0; glow < 2; glow++ )
+		for( int i = 0; i < 2; i++ )
 		{
-			for( int copy = 0; copy < 2; copy++ )
-			{
-				const idList<shaderMacro_t> macros = { { "SAMPLE_COUNT", counts[c] }, { "RESOLVE_GLOW", glow ? "1" : "0" }, { "RESOLVE_COPY", copy ? "1" : "0" } };
-				msaaResolvePS[c][glow][copy] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/msaa_resolve", SHADER_STAGE_FRAGMENT, va( "_%s_%d%d", counts[c], glow, copy ), macros, true, LAYOUT_DRAW_VERT ) );
-				found = found && msaaResolvePS[c][glow][copy] != NULL;
-			}
-		}
-		for( int sky = 0; sky < 2; sky++ )
-		{
-			const idList<shaderMacro_t> macros = { { "SAMPLE_COUNT", counts[c] }, { "RESOLVE_SKY", sky ? "1" : "0" } };
-			msaaDepthResolvePS[c][sky] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/msaa_depth_resolve", SHADER_STAGE_FRAGMENT, va( "_%s_%d", counts[c], sky ), macros, true, LAYOUT_DRAW_VERT ) );
-			found = found && msaaDepthResolvePS[c][sky] != NULL;
+			const idList<shaderMacro_t> macros = { { "SAMPLE_COUNT", counts[c] }, { "RESOLVE_GLOW", i ? "1" : "0" } };
+			msaaResolvePS[c][i] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/msaa_resolve", SHADER_STAGE_FRAGMENT, va( "_%s_%d", counts[c], i ), macros, true, LAYOUT_DRAW_VERT ) );
+			const idList<shaderMacro_t> copyMacros = { { "SAMPLE_COUNT", counts[c] }, { "COPY_MEAN", i ? "1" : "0" } };
+			msaaCopyPS[c][i] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/msaa_copy", SHADER_STAGE_FRAGMENT, va( "_%s_%d", counts[c], i ), copyMacros, true, LAYOUT_DRAW_VERT ) );
+			found = found && msaaResolvePS[c][i] != NULL && msaaCopyPS[c][i] != NULL;
 		}
 	}
 	if( !found )
@@ -7323,6 +7318,7 @@ bool idRenderBackend::MsaaFindShaders()
 		return false;
 	}
 
+	// both draw with it: the copy reads the colour alone and is given the constants all the same
 	nvrhi::BindingLayoutDesc colorLayout;
 	colorLayout.visibility = nvrhi::ShaderType::Pixel;
 	colorLayout.bindings =
@@ -7333,22 +7329,12 @@ bool idRenderBackend::MsaaFindShaders()
 	};
 	msaaResolveLayout = deviceManager->GetDevice()->createBindingLayout( colorLayout );
 
-	nvrhi::BindingLayoutDesc depthLayout;
-	depthLayout.visibility = nvrhi::ShaderType::Pixel;
-	depthLayout.bindings =
-	{
-		nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 2 )
-	};
-	msaaDepthResolveLayout = deviceManager->GetDevice()->createBindingLayout( depthLayout );
-
-	return msaaResolveLayout != NULL && msaaDepthResolveLayout != NULL;
+	return msaaResolveLayout != NULL;
 }
 
 // one triangle over the view's rectangle into a framebuffer, with a resolve's shaders; the pipeline is made at its first use
 static nvrhi::GraphicsPipelineHandle R_MsaaResolvePipeline( nvrhi::GraphicsPipelineHandle& pipeline, nvrhi::IShader* vs, nvrhi::IShader* ps,
-		nvrhi::IBindingLayout* layout, Framebuffer* target, const bool writesDepth )
+		nvrhi::IBindingLayout* layout, Framebuffer* target )
 {
 	if( !pipeline )
 	{
@@ -7359,9 +7345,8 @@ static nvrhi::GraphicsPipelineHandle R_MsaaResolvePipeline( nvrhi::GraphicsPipel
 		desc.primType = nvrhi::PrimitiveType::TriangleList;
 		desc.renderState.rasterState.setCullNone();
 		desc.renderState.rasterState.enableScissor();
-		desc.renderState.depthStencilState.depthTestEnable = writesDepth;
-		desc.renderState.depthStencilState.depthWriteEnable = writesDepth;
-		desc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::Always;
+		desc.renderState.depthStencilState.depthTestEnable = false;
+		desc.renderState.depthStencilState.depthWriteEnable = false;
 		desc.renderState.depthStencilState.stencilEnable = false;
 		for( auto& blendTarget : desc.renderState.blendState.targets )
 		{
@@ -7384,87 +7369,62 @@ static void R_MsaaResolveDraw( nvrhi::ICommandList* commandList, nvrhi::IGraphic
 	state.viewport.addViewport( viewport );
 	state.viewport.addScissorRect( nvrhi::Rect( viewport ) );
 	commandList->setGraphicsState( state );
-	if( constants != NULL )
-	{
-		commandList->setPushConstants( constants, constantsSize );
-	}
+	commandList->setPushConstants( constants, constantsSize );
 	nvrhi::DrawArguments args;
 	args.instanceCount = 1;
 	args.vertexCount = 3;
 	commandList->draw( args );
 }
 
-// whether a multisampled main view's reflection stages read the reflections' copy of the screen: as for a scaled view
-// ( R_SupersampleFirstCopyWanted ), only where a surface of the view reads it
-static bool R_MsaaReflectionCopyWanted( const viewDef_t* viewDef )
-{
-	return r_useSSR.GetBool() && R_UseHiZ() && ( viewDef->readsSceneCopy || r_supersampleCopyAlways.GetBool() );
-}
-
 /*
 ==================
-idRenderBackend::MsaaResolveDepth
+idRenderBackend::MsaaCopyColor
 
-TRACK J ( WP-J17 ): right behind a multisampled main view's G-buffer pass: its multisampled depth and normals into
-_currentDepth and _currentNormals, from each pixel's nearest sample ( msaa_depth_resolve.ps.hlsl ), so every screen-space
-reader after it ( the Hi-Z, SSAO, the fog, the reflections, the motion vectors, TAA, the post process, the debug views ) reads
-one sample a pixel as it does without MSAA, and none needs a second prepass. With the fog's multisampled sky mask
-( DrawSkyMask drew one in this view ) its single-sampled mask too, from the same sample. Timed as MRB_MSAA_DEPTH_RESOLVE
+TRACK J ( WP-J17 ): a multisampled main view's copy of the screen for its reflection stages, where every other view blits
+_currentRenderHDR into _currentRender ( DrawViewInternal, behind the lit passes ): the multisampled colour drawn so far, one
+sample a pixel, into the copy's target ( _currentRender ): r_msaaCopy 1 ( the default ) the samples' plain mean, 0 sample 0,
+2 the graphics API's resolve. The reflections so read the frame they are drawn in, as without MSAA ( phase A read the frame
+before: a lag of one frame in motion, and a stale picture where no reflection was drawn for a while )
 ==================
 */
-void idRenderBackend::MsaaResolveDepth( const viewDef_t* _viewDef )
+void idRenderBackend::MsaaCopyColor( const viewDef_t* _viewDef, Framebuffer* target )
 {
-	OPTICK_GPU_EVENT( "Render_MsaaResolveDepth" );
-	renderLog.OpenMainBlock( MRB_MSAA_DEPTH_RESOLVE );
-	renderLog.OpenBlock( "Render_MsaaResolveDepth", colorBlue );
-
 	const int c = R_MsaaCountIndex( globalFramebuffers.msaaSamples );
-
-	// the fog's sky mask, where this view drew a multisampled one
-	nvrhi::ITexture* skyMaskMS = ( volumetricFogPass != NULL ) ? volumetricFogPass->SkyMaskMultisampled( _viewDef ) : NULL;
-	nvrhi::ITexture* skyMask = ( skyMaskMS != NULL ) ? volumetricFogPass->SkyMaskSingleSampled( _viewDef ) : NULL;
-	Framebuffer* target = globalFramebuffers.geometryBufferFBO;
-	int sky = 0;
-	if( skyMaskMS != NULL && skyMask != NULL )
+	const int mean = ( r_msaaCopy.GetInteger() == 1 ) ? 1 : 0;
+	if( msaaCopyTarget != target )
 	{
-		if( msaaDepthResolveSkyFBO == NULL || msaaDepthResolveSkyMask != skyMask )
+		// made for another framebuffer ( the list was made again since )
+		for( int i = 0; i < 3; i++ )
 		{
-			msaaDepthResolveSkyFBO = new Framebuffer( "_msaaResolveSky",
-					nvrhi::FramebufferDesc()
-					.addColorAttachment( globalImages->gbufferNormalsRoughnessImage->GetTextureHandle() )
-					.addColorAttachment( skyMask )
-					.setDepthAttachment( globalImages->currentDepthImage->GetTextureHandle() ) );
-			msaaDepthResolveSkyMask = skyMask;
-			for( int i = 0; i < 3; i++ )
-			{
-				msaaDepthResolvePipeline[i][1] = nullptr;
-			}
+			msaaCopyPipeline[i][0] = nullptr;
+			msaaCopyPipeline[i][1] = nullptr;
 		}
-		target = msaaDepthResolveSkyFBO;
-		sky = 1;
+		msaaCopyTarget = target;
 	}
-
-	nvrhi::IGraphicsPipeline* pipeline = R_MsaaResolvePipeline( msaaDepthResolvePipeline[c][sky], msaaResolveVS, msaaDepthResolvePS[c][sky], msaaDepthResolveLayout, target, true );
+	nvrhi::IGraphicsPipeline* pipeline = ( r_msaaCopy.GetInteger() == 2 ) ? NULL : R_MsaaResolvePipeline( msaaCopyPipeline[c][mean], msaaResolveVS, msaaCopyPS[c][mean], msaaResolveLayout, target );
 	if( pipeline != NULL )
 	{
+		msaaResolveConstants_t constants;
+		memset( &constants, 0, sizeof( constants ) );
 		nvrhi::BindingSetDesc bindingSetDesc;
 		bindingSetDesc.bindings =
 		{
-			nvrhi::BindingSetItem::Texture_SRV( 0, globalFramebuffers.msaaDepth ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, globalFramebuffers.msaaNormals ),
-			nvrhi::BindingSetItem::Texture_SRV( 2, sky ? skyMaskMS : globalFramebuffers.msaaNormals )		// not read without the sky
+			nvrhi::BindingSetItem::PushConstants( 0, sizeof( msaaResolveConstants_t ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, globalFramebuffers.msaaColor ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, globalFramebuffers.msaaColor )		// not read
 		};
-		nvrhi::BindingSetHandle bindings = bindingCache.GetOrCreateBindingSet( bindingSetDesc, msaaDepthResolveLayout );
-		R_MsaaResolveDraw( commandList, pipeline, target, bindings, _viewDef, NULL, 0 );
+		nvrhi::BindingSetHandle bindings = bindingCache.GetOrCreateBindingSet( bindingSetDesc, msaaResolveLayout );
+		R_MsaaResolveDraw( commandList, pipeline, target, bindings, _viewDef, &constants, sizeof( constants ) );
 		if( concurrencyStats )
 		{
-			pc.passDraws[currentPass]++;		// a direct NVRHI draw goes past DrawElementsWithCounters
+			pc.passDraws[currentPass]++;
 		}
 	}
-
-	renderLog.CloseBlock();
-	renderLog.CloseMainBlock( MRB_MSAA_DEPTH_RESOLVE );
-
+	else
+	{
+		// no pipeline: a box resolve ( _currentRender has _currentRenderHDR's format )
+		commandList->resolveTexture( target->GetApiObject()->getDesc().colorAttachments[0].texture, nvrhi::AllSubresources, globalFramebuffers.msaaColor, nvrhi::AllSubresources );
+	}
 	globalFramebuffers.msaaFBO->Bind();
 	ResetGraphicsStateCache();
 }
@@ -7475,24 +7435,20 @@ idRenderBackend::MsaaResolveColor
 
 TRACK J ( WP-J17 ): the end of a multisampled main view's multisampled part, behind its fog lights and before its post
 process: the colour into _currentRenderHDR matched to the tone curve ( msaa_resolve.ps.hlsl; r_msaaResolve picks another
-weight for comparison ), the glow mask, where the stage loops wrote one, into _glowMask keeping each pixel's brightest
-sample whole, and the colour again into the reflections' copy where a surface of the view reads that copy ( the next
-multisampled main view's reflection stages read it ). The weapon's mask for the motion vectors went into the multisampled
-colour just before ( DrawViewInternal ). _hdr is bound behind it: everything after draws single-sampled. Timed as
-MRB_MSAA_RESOLVE
+weight for comparison ), and the glow mask, where the stage loops wrote one, into _glowMask keeping each pixel's brightest
+sample whole. _hdr is bound behind it: everything after draws single-sampled, the weapon's mask for the motion vectors
+too, against the single-sampled prepass's depth, as in every other view. Timed as MRB_MSAA_RESOLVE
 ==================
 */
 void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 {
 	msaaActive = false;
-	msaaReflectionBound = false;
 
 	const int c = R_MsaaCountIndex( globalFramebuffers.msaaSamples );
 	const int glow = ( glowMaskWritten && globalFramebuffers.msaaGlowMask != NULL && globalFramebuffers.msaaResolveFBO[1] != NULL ) ? 1 : 0;
-	const int copy = ( R_MsaaReflectionCopyWanted( _viewDef ) && globalFramebuffers.msaaResolveFBO[2] != NULL ) ? 1 : 0;
-	Framebuffer* target = globalFramebuffers.msaaResolveFBO[glow | ( copy << 1 )];
+	Framebuffer* target = globalFramebuffers.msaaResolveFBO[glow];
 
-	nvrhi::IGraphicsPipeline* pipeline = ( target != NULL ) ? R_MsaaResolvePipeline( msaaResolvePipeline[c][glow][copy], msaaResolveVS, msaaResolvePS[c][glow][copy], msaaResolveLayout, target, false ) : NULL;
+	nvrhi::IGraphicsPipeline* pipeline = ( target != NULL ) ? R_MsaaResolvePipeline( msaaResolvePipeline[c][glow], msaaResolveVS, msaaResolvePS[c][glow], msaaResolveLayout, target ) : NULL;
 	if( pipeline != NULL )
 	{
 		ToneMappingParameters toneParms;
@@ -7516,10 +7472,6 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 		if( concurrencyStats )
 		{
 			pc.passDraws[currentPass]++;
-		}
-		if( copy )
-		{
-			msaaReflectionValid = true;
 		}
 	}
 	else
@@ -7546,8 +7498,8 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 ==================
 idRenderBackend::BuildHierarchicalDepth
 
-The Hi-Z pyramid from _currentDepth. TRACK J ( WP-J17 ): a function of its own, as a multisampled main view builds it behind
-its depth resolve; every other view right behind its prepass, as before
+The Hi-Z pyramid from _currentDepth, right behind the view's prepass ( TRACK J, WP-J17: a function of its own since phase A;
+a multisampled main view builds it from its single-sampled prepass, as every other view )
 ==================
 */
 void idRenderBackend::BuildHierarchicalDepth()
@@ -7843,16 +7795,16 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_DEPTH );
 	}
-	// ---- TRACK J ( WP-J17 ): a multisampled main view ( MsaaView: r_antiAliasing 3 or 4 ) draws from its prepass to its fog
-	// lights into MSAA's targets ( msaaActive ), cleared here; its colour is seeded from _currentRenderHDR instead where an
-	// in-place subview ( a mirror or portal of sort SS_SUBVIEW ) drew its picture there this frame, which the prepass's subview
-	// surfaces keep under them. Its depth and normals are resolved behind the G-buffer pass for every screen-space reader
-	// ( MsaaResolveDepth ), its colour and glow mask before the post process ( MsaaResolveColor ) ----
+	// ---- TRACK J ( WP-J17 ): a multisampled main view ( MsaaView: r_antiAliasing 3 or 4 ) draws its prepass, and from its lit
+	// passes to its fog lights, into MSAA's targets ( msaaActive ), cleared here. Where an in-place subview ( a mirror or
+	// portal of sort SS_SUBVIEW ) drew its picture into _currentRenderHDR this frame, that picture is seeded into the
+	// multisampled colour inside the subviews' scissors ( MRB_MSAA_SEED ), and the prepass's subview surfaces keep it under
+	// them. Its depth, sky mask, Hi-Z and normals come from a single-sampled prepass of their own ( below ), its colour and
+	// glow mask are resolved before the post process ( MsaaResolveColor ) ----
 	const bool msaaView = MsaaView( _viewDef ) && MsaaFindShaders();
 	msaaActive = false;
-	msaaMotionMaskDrawn = false;
-	msaaReflectionBound = false;
-	const bool msaaSeed = msaaView && msaaSubviewDrew;
+	const bool msaaSeed = msaaView && msaaSubviewDrew && !msaaSubviewRect.IsEmpty();
+	const idScreenRect seedRect = msaaSubviewRect;
 	if( _viewDef->isMainView && is3D )
 	{
 		msaaLastSamples = msaaView ? globalFramebuffers.msaaSamples : 1;
@@ -7860,26 +7812,68 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		pc.c_msaaSamples = msaaLastSamples;
 		pc.c_msaaSeeded = msaaSeed ? 1 : 0;
 		msaaSubviewDrew = false;
+		msaaSubviewRect.Clear();
 	}
-	// an in-place subview leaves its picture in _currentRenderHDR for its parent ( R_GenerateSurfaceSubview )
+	// an in-place subview leaves its picture in _currentRenderHDR for its parent ( R_GenerateSurfaceSubview ), inside its
+	// scissor: the union of those, in window pixels, is what the seed copies
 	if( is3D && _viewDef->isSubview && _viewDef->subviewSurface != NULL && _viewDef->subviewSurface->material != NULL
 			&& _viewDef->subviewSurface->material->GetSort() == SS_SUBVIEW )
 	{
 		msaaSubviewDrew = true;
+		idScreenRect rect = _viewDef->scissor;
+		rect.x1 += _viewDef->viewport.x1;
+		rect.x2 += _viewDef->viewport.x1;
+		rect.y1 += _viewDef->viewport.y1;
+		rect.y2 += _viewDef->viewport.y1;
+		rect.Expand();		// a pixel each way
+		msaaSubviewRect.Union( rect );
 	}
 	if( msaaView )
 	{
 		globalFramebuffers.msaaFBO->Bind();
-		GL_Clear( !msaaSeed, true, true, STENCIL_SHADOW_TEST_VALUE, 0.0f, 0.0f, 0.0f, 0.0f );
+		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else black
+		extern bool R_DebugClearColor( float rgba[4] );
+		float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		R_DebugClearColor( clear );
+		GL_Clear( true, true, true, STENCIL_SHADOW_TEST_VALUE, clear[0], clear[1], clear[2], clear[3] );
 		if( msaaSeed )
 		{
-			commonPasses.BlitTexture( commandList, globalFramebuffers.msaaColorFBO->GetApiObject(), globalImages->currentRenderHDRImage->GetTextureHandle(), &bindingCache );
+			renderLog.OpenMainBlock( MRB_MSAA_SEED );
+			renderLog.OpenBlock( "Render_MsaaSeed", colorBlue );
+			const nvrhi::TextureDesc& colorDesc = globalFramebuffers.msaaColor->getDesc();
+			const int x1 = idMath::ClampInt( 0, colorDesc.width, seedRect.x1 );
+			const int y1 = idMath::ClampInt( 0, colorDesc.height, seedRect.y1 );
+			const int x2 = idMath::ClampInt( x1, colorDesc.width, seedRect.x2 + 1 );
+			const int y2 = idMath::ClampInt( y1, colorDesc.height, seedRect.y2 + 1 );
+			BlitParameters seedParms;
+			seedParms.targetFramebuffer = globalFramebuffers.msaaColorFBO->GetApiObject();
+			seedParms.targetViewport = nvrhi::Viewport( ( float )x1, ( float )x2, ( float )y1, ( float )y2, 0.0f, 1.0f );
+			seedParms.sourceTexture = globalImages->currentRenderHDRImage->GetTextureHandle();
+			seedParms.sourceBox = idVec4( x1 / ( float )colorDesc.width, y1 / ( float )colorDesc.height, ( x2 - x1 ) / ( float )colorDesc.width, ( y2 - y1 ) / ( float )colorDesc.height );
+			seedParms.sampler = BlitSampler::Point;
+			commonPasses.BlitTexture( commandList, seedParms, &bindingCache );
+			renderLog.CloseBlock();
+			renderLog.CloseMainBlock( MRB_MSAA_SEED );
 		}
 		ResetGraphicsStateCache();
 		msaaActive = true;
 	}
 	// ---- END TRACK J ----
 	FillDepthBufferFast( drawSurfs, numDrawSurfs );
+
+	// ---- TRACK J ( WP-J17 ): a multisampled main view draws its prepass a second time, single-sampled into _currentDepth
+	// ( cleared with the view above ), and its fog sky mask, Hi-Z and G-buffer normals from that depth as every other view
+	// does, so every screen-space reader ( SSAO, the fog, the reflections, the motion vectors, TAA, the post process ) reads
+	// the pixel's own centre as without MSAA. Phase B: about a third of the cost of a multisampled G-buffer and its resolve
+	// to one sample a pixel. The multisampled passes resume at the lit passes ----
+	if( msaaView )
+	{
+		msaaActive = false;
+		globalFramebuffers.hdrFBO->Bind();
+		ResetGraphicsStateCache();
+		FillDepthBufferFast( drawSurfs, numDrawSurfs );
+	}
+	// ---- END TRACK J ----
 
 	//puncho - reconcile: account for the renderer upgrade pass.
 	if( concurrencyStats )
@@ -7908,8 +7902,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_HIZ );
 	}
-	// TRACK J ( WP-J17 ): a multisampled main view builds it behind its depth resolve, below
-	if( R_UseHiZ() && is3D && !msaaView )
+	if( R_UseHiZ() && is3D )
 	{
 		BuildHierarchicalDepth();
 	}
@@ -7931,18 +7924,6 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 		AmbientPass( drawSurfs, numDrawSurfs, true );
 	}
-
-	// ---- TRACK J ( WP-J17 ): a multisampled main view's depth and normals resolve, then its Hi-Z from the resolved depth; the
-	// passes up to its lit passes ( SSAO, shadows, the light lists, the fog ) read single-sampled images only ----
-	if( msaaView )
-	{
-		MsaaResolveDepth( _viewDef );
-		if( R_UseHiZ() )
-		{
-			BuildHierarchicalDepth();
-		}
-	}
-	// ---- END TRACK J ----
 
 	//-------------------------------------------------
 	// build hierarchical depth buffer and SSAO render target
@@ -8001,6 +7982,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		globalFramebuffers.msaaFBO->Bind();
 		ResetGraphicsStateCache();
+		msaaActive = true;
 	}
 	// ---- END TRACK J ----
 
@@ -8063,19 +8045,20 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 		if( msaaView )
 		{
-			// ---- TRACK J ( WP-J17 ): no copy of a multisampled frame: the reflection stages read the last resolved frame, which the
-			// colour resolve of the main view before wrote where a surface reads it ( _currentRender binds it, SetCurrentImage ).
-			// The first such frame finds none and reads black ----
-			renderLog.OpenBlock( "Bind the last resolved frame to _currentRender" );
-			if( R_MsaaReflectionCopyWanted( _viewDef ) && globalFramebuffers.msaaReflectionImage != NULL && globalFramebuffers.msaaReflectionImage->GetTextureHandle() )
+			// ---- TRACK J ( WP-J17 ): the multisampled colour drawn so far into _currentRender, one sample a pixel, for this
+			// frame's reflection stages ( MsaaCopyColor; a multisampled view is never scaled, so the target is _currentRender ),
+			// only where a surface of the view reads that copy ( a reflection stage, the portal sky ), as a scaled view's first
+			// copy: reading the multisampled colour in the middle of the frame costs the graphics card a decompression of it ----
+			if( _viewDef->readsSceneCopy || r_supersampleCopyAlways.GetBool() )
 			{
-				if( !msaaReflectionValid )
-				{
-					commandList->clearTextureFloat( globalFramebuffers.msaaReflectionImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-					msaaReflectionValid = true;
-				}
-				msaaReflectionBound = true;
+				renderLog.OpenMainBlock( MRB_MSAA_COPY );
+				renderLog.OpenBlock( "Copy the multisampled colour to _currentRender" );
+				idVec4 sourceBox;
+				MsaaCopyColor( _viewDef, R_SupersampleCopyTarget( _viewDef, globalFramebuffers.msaaColor, sourceBox ) );
+				renderLog.CloseBlock();
+				renderLog.CloseMainBlock( MRB_MSAA_COPY );
 			}
+			renderLog.OpenBlock( "Resolve_Screen4SSR" );		// the block the close below ends
 			// ---- END TRACK J ----
 		}
 		else
@@ -8223,19 +8206,14 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	FogAllLights();
 
-	// ---- TRACK J ( WP-J17 ): a multisampled main view's multisampled part ends here, before its post process: the weapon's mask
-	// for the motion vectors into the multisampled colour against the multisampled depth ( where they run ), then the colour
-	// and glow mask resolve. Everything after draws single-sampled into _hdr, as in every other view ----
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's multisampled part ends here, before its post process: the colour and
+	// glow mask resolve. Everything after draws single-sampled into _hdr, as in every other view, the weapon's mask for the
+	// motion vectors too ( DrawMotionVectors, against the single-sampled prepass's depth ) ----
 	if( msaaView )
 	{
 		OPTICK_GPU_EVENT( "Render_MsaaResolve" );
 		renderLog.OpenMainBlock( MRB_MSAA_RESOLVE );
 		renderLog.OpenBlock( "Render_MsaaResolve", colorBlue );
-		if( MotionVectorsWanted() )
-		{
-			DrawMotionVectorMask();
-			msaaMotionMaskDrawn = true;
-		}
 		MsaaResolveColor( _viewDef );
 		renderLog.CloseBlock();
 		renderLog.CloseMainBlock( MRB_MSAA_RESOLVE );
@@ -8655,7 +8633,6 @@ void idRenderBackend::DrawView( const void* data, const int stereoEye )
 	// when a SS_POST_PROCESS material is used
 	currentRenderCopied = false;
 	ssSceneCopyBound = false;		// TRACK J ( WP-J32 ): _currentRender is the window's until a scaled view copies the screen
-	msaaReflectionBound = false;	// TRACK J ( WP-J17 ): and until a multisampled main view binds the last resolved frame
 
 	// if there aren't any drawsurfs, do nothing
 	if( !viewDef->numDrawSurfs )
@@ -8704,7 +8681,6 @@ void idRenderBackend::DrawView( const void* data, const int stereoEye )
 		DrawViewInternal( cmd->viewDef, stereoEye );
 	}
 	ssSceneCopyBound = false;		// TRACK J ( WP-J32 ): and again at the view's end: the post process and the 2D read the window's
-	msaaReflectionBound = false;	// TRACK J ( WP-J17 )
 	msaaActive = false;
 
 	// RB: Support motion blur in the future again?

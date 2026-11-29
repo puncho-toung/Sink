@@ -53,7 +53,14 @@ static const optionChoice_t shownAntiAliasing[] =
 static const int TAA_MODES = V( ANTI_ALIASING_TAA ) | V( ANTI_ALIASING_MSAA_TAA );
 static const int SUPERSAMPLE_MODES = V( ANTI_ALIASING_SSAA );
 static const int MSAA_MODES = V( ANTI_ALIASING_MSAA_TAA ) | V( ANTI_ALIASING_MSAA );
-// the Samples row: r_msaa. A count the graphics card cannot make runs as its largest ( the console says so, msaaInfo shows it )
+// the Samples row: r_msaa. A count the graphics card cannot make for the scene's formats is greyed out ( phase B ); typed in
+// the console it runs as the card's largest ( the console says so, msaaInfo shows it )
+extern bool R_MsaaDeviceMakes( int samples );
+static bool MsaaCountAvailable( const int value )
+{
+	return R_MsaaDeviceMakes( value );
+}
+static const char* MSAA_COUNT_UNAVAILABLE = "This graphics card cannot make this count for the scene's images.";
 static const optionChoice_t choicesMsaa[] =
 {
 	{ 2, "2x" },
@@ -263,7 +270,8 @@ static void BuildTable()
 	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Shown( shownAntiAliasing ).Summary( "" )
 	.Desc( "Smooths jagged edges. Yes: MSAA and TAA together, the crisp edges of MSAA with TAA's steadiness in motion. MSAA: several samples at every edge, resolved within the frame: nothing carried between frames, no blur; it smooths the edges of geometry, not the shimmer inside surfaces. SSAA: supersampling alone, the whole scene drawn at more pixels and averaged down. TAA: averages jittered frames over time, the cheapest. Off is set from the console ( r_antiAliasing 0 )." );
 	Choice( "Samples", "r_msaa", choicesMsaa ).Shown( shownMsaa ).Flags( OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", MSAA_MODES, NEEDS_MSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "MSAA's samples a pixel: more give smoother edges and thin lines at more cost to the graphics card. 4x is the default; 8x costs about twice 4x. A count the card cannot make runs as its largest." );
+	.Available( MsaaCountAvailable, MSAA_COUNT_UNAVAILABLE )
+	.Desc( "MSAA's samples a pixel: more give smoother edges and thin lines at more cost to the graphics card. 4x is the default; 8x costs about twice 4x. A count the card cannot make is greyed out." );
 	Choice( "Supersampling", "r_supersample", choicesSupersample ).Shown( shownSupersample ).Flags( OPTF_QUARTERS | OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", SUPERSAMPLE_MODES, NEEDS_SSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the graphics card's: 2x costs about as much as everything else in the frame, 4x more." );
 	// ---- END TRACK J ----

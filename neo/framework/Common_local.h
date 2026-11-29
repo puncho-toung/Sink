@@ -489,9 +489,13 @@ public:
 	{
 		return stats_backend.gpuMsaaDepthMicroSec;
 	}
-	uint64		GetRendererGpuMsaaDepthResolveMicroseconds() const
+	uint64		GetRendererGpuMsaaCopyMicroseconds() const
 	{
-		return stats_backend.gpuMsaaDepthResolveMicroSec;
+		return stats_backend.gpuMsaaCopyMicroSec;
+	}
+	uint64		GetRendererGpuMsaaSeedMicroseconds() const
+	{
+		return stats_backend.gpuMsaaSeedMicroSec;
 	}
 	uint64		GetRendererGpuMsaaResolveMicroseconds() const
 	{

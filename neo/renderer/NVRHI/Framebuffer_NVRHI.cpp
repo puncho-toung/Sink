@@ -98,43 +98,24 @@ static nvrhi::TextureHandle ldrDepthTexture;
 // ---- TRACK J ( WP-J17 ): MSAA's targets ( ResizeFramebuffers ): none at a count of 1 ----
 static nvrhi::TextureHandle msaaColorTexture;
 static nvrhi::TextureHandle msaaDepthTexture;
-static nvrhi::TextureHandle msaaNormalsTexture;
 static nvrhi::TextureHandle msaaGlowTexture;
 
-// deleteImage: Shutdown's; otherwise the reflection image's texture is purged and the object kept, so no pointer to it dangles
-static void R_MsaaRelease( const bool deleteImage )
+static void R_MsaaRelease()
 {
 	msaaColorTexture = nullptr;
 	msaaDepthTexture = nullptr;
-	msaaNormalsTexture = nullptr;
 	msaaGlowTexture = nullptr;
 	globalFramebuffers.msaaFBO = NULL;		// the framebuffers are deleted with the framebuffer list
 	globalFramebuffers.msaaGlowFBO = NULL;
 	globalFramebuffers.msaaColorFBO = NULL;
-	globalFramebuffers.msaaGBufferFBO = NULL;
-	for( int i = 0; i < 4; i++ )
+	for( int i = 0; i < 2; i++ )
 	{
 		globalFramebuffers.msaaResolveFBO[i] = NULL;
 	}
 	globalFramebuffers.msaaColor = NULL;
 	globalFramebuffers.msaaDepth = NULL;
-	globalFramebuffers.msaaNormals = NULL;
 	globalFramebuffers.msaaGlowMask = NULL;
 	globalFramebuffers.msaaSamples = 1;
-	idImage* image = globalFramebuffers.msaaReflectionImage;
-	if( image != NULL )
-	{
-		R_ForgetBoundImage( image );
-		if( deleteImage )
-		{
-			delete image;
-			globalFramebuffers.msaaReflectionImage = NULL;
-		}
-		else
-		{
-			image->PurgeImage();
-		}
-	}
 }
 
 // a multisampled twin of a single-sampled target: its format, size and first state, one level, no UAV
@@ -159,11 +140,10 @@ static nvrhi::TextureHandle R_MsaaTwin( nvrhi::ITexture* single, const int sampl
 // ( the methods exclude it: supersampling acts at r_antiAliasing 1, MSAA at 3 and 4 ). The count was already lowered to what
 // the device reports it makes for these formats ( DeviceManager::GetMsaaSampleMask, before anything is allocated ); the twins
 // go through NVRHI's own createTexture, so an allocation that fails anyway comes back empty inside the soft errors, none is
-// made, the main view draws single-sampled and the console says so. The reflections' copy is an idImage ( VMA ), as
-// sceneCopyImage is
+// made, the main view draws single-sampled and the console says so
 static void R_MsaaMake()
 {
-	R_MsaaRelease( false );
+	R_MsaaRelease();
 	const int samples = R_MsaaHeldSamples();
 	R_MsaaTargetsMade( samples );
 	int quarters;
@@ -177,16 +157,15 @@ static void R_MsaaMake()
 	DefaultMessageCallback::GetInstance().BeginSoftErrors();
 	msaaColorTexture = R_MsaaTwin( globalImages->currentRenderHDRImage->GetTextureHandle(), samples, "_msaaColor" );
 	msaaDepthTexture = R_MsaaTwin( globalImages->currentDepthImage->GetTextureHandle(), samples, "_msaaDepth" );
-	msaaNormalsTexture = R_MsaaTwin( globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(), samples, "_msaaNormals" );
 	if( globalFramebuffers.hdrGlowFBO != NULL )
 	{
 		msaaGlowTexture = R_MsaaTwin( globalImages->glowMaskImage->GetTextureHandle(), samples, "_msaaGlowMask" );
 	}
 	DefaultMessageCallback::GetInstance().EndSoftErrors();
-	if( !msaaColorTexture || !msaaDepthTexture || !msaaNormalsTexture || ( globalFramebuffers.hdrGlowFBO != NULL && !msaaGlowTexture ) )
+	if( !msaaColorTexture || !msaaDepthTexture || ( globalFramebuffers.hdrGlowFBO != NULL && !msaaGlowTexture ) )
 	{
 		common->Warning( "MSAA: the graphics card could not make the %d-sample targets; the main view draws single-sampled", samples );
-		R_MsaaRelease( false );
+		R_MsaaRelease();
 		return;
 	}
 
@@ -197,10 +176,6 @@ static void R_MsaaMake()
 	globalFramebuffers.msaaColorFBO = new Framebuffer( "_msaaColor",
 			nvrhi::FramebufferDesc()
 			.addColorAttachment( msaaColorTexture ) );
-	globalFramebuffers.msaaGBufferFBO = new Framebuffer( "_msaaGBuffer",
-			nvrhi::FramebufferDesc()
-			.addColorAttachment( msaaNormalsTexture )
-			.setDepthAttachment( msaaDepthTexture ) );
 	if( msaaGlowTexture )
 	{
 		globalFramebuffers.msaaGlowFBO = new Framebuffer( "_msaaGlow",
@@ -210,41 +185,24 @@ static void R_MsaaMake()
 				.setDepthAttachment( msaaDepthTexture ) );
 	}
 
-	// the reflections' copy: _currentRenderHDR's form at its size
-	if( globalFramebuffers.msaaReflectionImage == NULL )
+	// the colour resolve's targets: the frame, and the frame with the glow mask where that is multisampled
+	for( int i = 0; i < 2; i++ )
 	{
-		globalFramebuffers.msaaReflectionImage = new idImage( "_msaaReflection" );
-		globalFramebuffers.msaaReflectionImage->DeferredPurgeImage();		// made here, never loaded from a file
-	}
-	const nvrhi::TextureDesc& hdrDesc = globalImages->currentRenderHDRImage->GetTextureHandle()->getDesc();
-	globalFramebuffers.msaaReflectionImage->GenerateImage( NULL, hdrDesc.width, hdrDesc.height, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
-	nvrhi::ITexture* reflection = globalFramebuffers.msaaReflectionImage->GetTextureHandle();
-
-	// the colour resolve's targets: the frame, the glow mask where it is multisampled, the reflections' copy where it was made
-	for( int i = 0; i < 4; i++ )
-	{
-		const bool glow = ( i & 1 ) != 0;
-		const bool copy = ( i & 2 ) != 0;
-		if( ( glow && !msaaGlowTexture ) || ( copy && reflection == NULL ) )
+		if( i == 1 && !msaaGlowTexture )
 		{
 			continue;
 		}
 		nvrhi::FramebufferDesc desc;
 		desc.addColorAttachment( globalImages->currentRenderHDRImage->GetTextureHandle() );
-		if( glow )
+		if( i == 1 )
 		{
 			desc.addColorAttachment( globalImages->glowMaskImage->GetTextureHandle() );
-		}
-		if( copy )
-		{
-			desc.addColorAttachment( reflection );
 		}
 		globalFramebuffers.msaaResolveFBO[i] = new Framebuffer( va( "_msaaResolve%d", i ), desc );
 	}
 
 	globalFramebuffers.msaaColor = msaaColorTexture;
 	globalFramebuffers.msaaDepth = msaaDepthTexture;
-	globalFramebuffers.msaaNormals = msaaNormalsTexture;
 	globalFramebuffers.msaaGlowMask = msaaGlowTexture;
 	globalFramebuffers.msaaSamples = samples;
 	common->Printf( "MSAA: %d-sample targets, %d x %d\n", samples, msaaColorTexture->getDesc().width, msaaColorTexture->getDesc().height );
@@ -315,7 +273,7 @@ void Framebuffer::Shutdown()
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
 	// ---- TRACK J ( WP-J17 ): MSAA's targets and the reflections' copy; the count decided again when they are made next ----
-	R_MsaaRelease( true );
+	R_MsaaRelease();
 	R_MsaaResetHeld();
 	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J32 ): the scene's copy ( its framebuffer went with the list above ); and what the images are made

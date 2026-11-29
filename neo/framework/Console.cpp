@@ -219,7 +219,7 @@ idConsoleLocal::DrawFPS
 */
 extern bool R_UseTemporalAA();
 extern void R_SupersampleFrameInUse( int& quarters, bool& taa );		// TRACK J ( WP-J32 )
-extern int R_MsaaFrameInUse();		// TRACK J ( WP-J17 )
+extern int R_MsaaLastDrawnSamples();		// TRACK J ( WP-J17 )
 
 #define	FPS_FRAMES	6
 #define FPS_FRAMES_HISTORY 90
@@ -492,14 +492,14 @@ float idConsoleLocal::DrawFPS( float y )
 
 		const char* aaMode = NULL;
 		idStr ssLabel;
-		// ---- TRACK J ( WP-J17 ): MSAA by the frame being built, its count after the device's fallback, named as the panel names it ----
-		const int msaaSamples = R_MsaaFrameInUse();
-		if( msaaSamples > 1 )
+		// TRACK J ( WP-J17 ): MSAA by the count the last main view drew with ( 1 where it drew single-sampled, as when the targets
+		// could not be made ), named as the panel names it
+		const int msaaSamples = R_MsaaLastDrawnSamples();
+		if( msaaSamples > 1 )		// TRACK J ( WP-J17 )
 		{
 			ssLabel = R_UseTemporalAA() ? va( "Yes ( MSAA %dx + TAA )", msaaSamples ) : va( "MSAA %dx", msaaSamples );
 			aaMode = ssLabel.c_str();
 		}
-		// ---- END TRACK J ----
 		else if( ssName != NULL )		// TRACK J ( WP-J32 ): with supersampling the label says the factor
 		{
 			ssLabel = ssTaa ? va( "Yes ( %s + TAA )", ssName ) : ssName;

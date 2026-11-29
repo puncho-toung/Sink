@@ -325,8 +325,9 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 			mapRowsFile->Printf( ",gpuSupersample" );
 			// TRACK J ( WP-J17 ): the blocks MSAA's timing reads beside the ones above ( the G-buffer's normals, the Hi-Z, SSAO,
 			// the legacy lit passes, the stage passes, which hold the nested fog apply and lit translucents, the fog lights ),
-			// a multisampled main view's prepass, its colour resolve, its depth and normals resolve, and its sample count
-			mapRowsFile->Printf( ",gpuGbuffer,gpuHiZ,gpuSSAO,gpuInter,gpuStages,gpuFogLights,gpuMsaaDepth,gpuMsaaResolve,msaaSamples,msaaSeed,gpuMsaaDepthResolve" );
+			// a multisampled main view's prepass, its colour resolve, its sample count, whether it was seeded, its reflection copy
+			// and its seed ( phase B; until then the last column was the depth and normals resolve )
+			mapRowsFile->Printf( ",gpuGbuffer,gpuHiZ,gpuSSAO,gpuInter,gpuStages,gpuFogLights,gpuMsaaDepth,gpuMsaaResolve,msaaSamples,msaaSeed,gpuMsaaCopy,gpuMsaaSeed" );
 			mapRowsFile->Printf( "\n" );
 			//puncho end
 			mapRowsFlushTime = Sys_Milliseconds();
@@ -507,8 +508,11 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 							   ( unsigned long long )GetRendererGpuInteractionsMicroseconds(), ( unsigned long long )GetRendererGpuShaderPassMicroseconds(),
 							   ( unsigned long long )GetRendererGpuFogAllLightsMicroseconds(), ( unsigned long long )GetRendererGpuMsaaDepthMicroseconds(),
 							   ( unsigned long long )GetRendererGpuMsaaResolveMicroseconds(), stats_backend.c_msaaSamples, stats_backend.c_msaaSeeded );
-	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuMsaaDepthResolveMicroseconds() );
-	assert( length < ( int )sizeof( row ) - 1 );		// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu", ( unsigned long long )GetRendererGpuMsaaCopyMicroseconds(),
+							   ( unsigned long long )GetRendererGpuMsaaSeedMicroseconds() );
+	// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21; WP-J32's one and
+	// WP-J17's fourteen ( phase B ) at most 15 x 21: about 4.4 KB of the 8 KB
+	assert( length < ( int )sizeof( row ) - 1 );
 	row[length++] = '\n';
 	if( mapRowsUsed + length > ( int )sizeof( mapRowsBuffer ) )
 	{

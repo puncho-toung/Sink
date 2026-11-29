@@ -483,30 +483,25 @@ private:
 	bool							ssSceneCopyBound;
 	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J17 ): MSAA ( DrawViewInternal ). The resolves' shaders are found at their first use; their pipelines are
-	// made for the framebuffers they draw into and released by ClearCaches with them. Indexed by the count ( 0: 2, 1: 4, 2: 8 ),
-	// the glow mask's output and the reflections' copy ( the colour ), the fog's sky mask ( the depth ) ----
+	// made for the framebuffers they draw into and released by ClearCaches with them. Indexed by the count ( 0: 2, 1: 4, 2: 8 )
+	// and, for the colour, the glow mask's output; the copy is the reflection stages' screen copy ( MsaaCopyColor ) ----
 	bool							msaaShadersFound;
 	nvrhi::ShaderHandle				msaaResolveVS;
-	nvrhi::ShaderHandle				msaaResolvePS[3][2][2];
-	nvrhi::ShaderHandle				msaaDepthResolvePS[3][2];
+	nvrhi::ShaderHandle				msaaResolvePS[3][2];
+	nvrhi::ShaderHandle				msaaCopyPS[3][2];			// [count][r_msaaCopy: 0 sample 0, 1 the plain mean]
 	nvrhi::BindingLayoutHandle		msaaResolveLayout;
-	nvrhi::BindingLayoutHandle		msaaDepthResolveLayout;
-	nvrhi::GraphicsPipelineHandle	msaaResolvePipeline[3][2][2];
-	nvrhi::GraphicsPipelineHandle	msaaDepthResolvePipeline[3][2];
-	Framebuffer*					msaaDepthResolveSkyFBO;		// _currentNormals, the fog's single-sampled sky mask, _currentDepth
-	nvrhi::ITexture*				msaaDepthResolveSkyMask;	// the sky mask it was made with
+	nvrhi::GraphicsPipelineHandle	msaaResolvePipeline[3][2];
+	nvrhi::GraphicsPipelineHandle	msaaCopyPipeline[3][2];
+	Framebuffer*					msaaCopyTarget;				// the framebuffer msaaCopyPipeline was made for
 	// an in-place subview ( a mirror or portal of sort SS_SUBVIEW ) drew its picture into _currentRenderHDR since the last
-	// main view: the next multisampled main view seeds its colour from it
+	// main view: the next multisampled main view seeds its colour from it, inside msaaSubviewRect ( window pixels, the union
+	// of the subviews' scissors )
 	bool							msaaSubviewDrew;
-	// the reflection stages' _currentRender is the last resolved frame ( SetCurrentImage ), from the view's first copy of the
-	// screen to its colour resolve; Valid: the image holds one
-	bool							msaaReflectionBound;
-	bool							msaaReflectionValid;
-	bool							msaaMotionMaskDrawn;		// this view's weapon mask went into the multisampled colour
+	idScreenRect					msaaSubviewRect;
 	bool							MsaaView( const viewDef_t* _viewDef ) const;
 	bool							MsaaFindShaders();
 	void							MsaaClearCaches();
-	void							MsaaResolveDepth( const viewDef_t* _viewDef );
+	void							MsaaCopyColor( const viewDef_t* _viewDef, Framebuffer* target );
 	void							MsaaResolveColor( const viewDef_t* _viewDef );
 	void							BuildHierarchicalDepth();
 	bool							MotionVectorsWanted() const;
