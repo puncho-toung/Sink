@@ -53,6 +53,14 @@ idCVar aas_leafSliverFix( "aas_leafSliverFix", "1", CVAR_TOOL | CVAR_BOOL, "1 = 
 #define LEAF_SLIVER_DEPTH				1.0f
 //puncho end
 
+//puncho start - Phase 2C melt index (P5 fix/README.md B M2: MeltFlood was 67.7 % of an AAS create at four cell-eq)
+idCVar aas_meltIndex( "aas_meltIndex", "1", CVAR_TOOL | CVAR_BOOL, "MeltPortals' flood runs over a record of each leaf node's portals (in the order of its list, with the winding bounds kept) and looks at the portals of a node with many through a grid of their bounds: the same windings, byte for byte; 0 = the flood over the linked portal lists, as before" );
+
+#define MELT_GRID_MIN_PORTALS			64		// a record with fewer portals has no grid
+#define MELT_GRID_MARGIN				1.0f	// a portal's bounds in the grid: its winding's, grown by this
+#define MELT_GRID_MAX_CELLS				128		// grid cells a side
+//puncho end
+
 //puncho start - Phase 2C P2.2
 /*
 ============
@@ -102,6 +110,7 @@ idBrushBSPPortal::idBrushBSPPortal()
 	nodes[0] = nodes[1] = NULL;
 	next[0] = next[1] = NULL;
 	faceNum = 0;
+	meltSlot[0] = meltSlot[1] = -1;	//puncho - Phase 2C melt index
 	flags = 0;
 }
 
@@ -296,6 +305,7 @@ idBrushBSPNode::idBrushBSPNode()
 	areaNum = 0;
 	occupied = 0;
 	mergedInto = NULL;	//puncho - Phase 2C P2.2
+	meltNode = NULL;	//puncho - Phase 2C melt index
 }
 
 /*
@@ -758,6 +768,9 @@ idBrushBSP::idBrushBSP()
 	numSliverFragments = 0;	//puncho - Phase 2C P2.3
 	brushMapContents = 0;
 	brushMap = NULL;
+	meltIndexed = false;	//puncho - Phase 2C melt index
+	meltFlood = 0;	//puncho - Phase 2C melt index
+	meltVertices = NULL;	//puncho - Phase 2C melt index
 }
 
 /*
@@ -2836,6 +2849,526 @@ void idBrushBSP::MeltFlood( idBrushBSPNode* node, int skipContents, idBounds& bo
 	}
 }
 
+//puncho start - Phase 2C melt index
+/*
+============
+idBrushBSPMeltNode
+
+  A leaf node's record for one MeltPortals: its portals in the order of its list, each with the record of the node at the
+  other side, whether that node's contents are skipped, and the winding's bounds (exact: MeltPortalChanged puts the new
+  bounds in when a winding gets points); the number of the last flood that entered it. A record of MELT_GRID_MIN_PORTALS
+  portals or more gets a grid over the node in x and y that lists for each cell the portals whose bounds, grown by
+  MELT_GRID_MARGIN, reach it: Query gives, in the list's order, every portal whose grown bounds touch a bounds, a superset of
+  those whose winding bounds do. When a winding grows past its grown bounds the grid is dropped and made again when needed.
+============
+*/
+class idBrushBSPMeltNode
+{
+public:
+	struct entry_t
+	{
+		idBrushBSPPortal* 	portal;
+		idBrushBSPMeltNode* other;
+		idBrushBSPNode* 	otherNode;
+		idBounds			bounds;
+		bool				skip;
+	};
+	idList<entry_t>			entries;
+	bool					built;
+	int						flood;
+	// the grid, when the record has one
+	bool					gridded;
+	idList<idBounds>		gridBounds;
+	idList<int>				cellFirst;
+	idList<int>				cellEntries;
+	idList<int>				stamp;
+	idBounds				area;
+	int						cellsX, cellsY, query;
+	float					invCellX, invCellY;
+
+	idBrushBSPMeltNode()
+	{
+		built = false;
+		flood = 0;
+		gridded = false;
+		cellsX = cellsY = query = 0;
+		invCellX = invCellY = 0.0f;
+	}
+	// monotone in each bound, so two bounds that touch in x and in y share a cell
+	void					CellRange( const idBounds& b, int& x0, int& x1, int& y0, int& y1 ) const
+	{
+		x0 = idMath::ClampInt( 0, cellsX - 1, ( int )idMath::Floor( ( b[0][0] - area[0][0] ) * invCellX ) );
+		x1 = idMath::ClampInt( 0, cellsX - 1, ( int )idMath::Floor( ( b[1][0] - area[0][0] ) * invCellX ) );
+		y0 = idMath::ClampInt( 0, cellsY - 1, ( int )idMath::Floor( ( b[0][1] - area[0][1] ) * invCellY ) );
+		y1 = idMath::ClampInt( 0, cellsY - 1, ( int )idMath::Floor( ( b[1][1] - area[0][1] ) * invCellY ) );
+	}
+	void					BuildGrid()
+	{
+		int x0, x1, y0, y1;
+
+		const int num = entries.Num();
+		gridBounds.SetNum( num );
+		area.Clear();
+		for( int i = 0; i < num; i++ )
+		{
+			gridBounds[i] = entries[i].bounds;
+			gridBounds[i].ExpandSelf( MELT_GRID_MARGIN );
+			area += gridBounds[i];
+		}
+		const int side = idMath::ClampInt( 1, MELT_GRID_MAX_CELLS, ( int )idMath::Sqrt( num * 0.5f ) );
+		cellsX = cellsY = side;
+		invCellX = cellsX / Max( area[1][0] - area[0][0], 1.0f );
+		invCellY = cellsY / Max( area[1][1] - area[0][1], 1.0f );
+		const int numCells = cellsX * cellsY;
+		cellFirst.SetNum( numCells + 1 );
+		memset( cellFirst.Ptr(), 0, cellFirst.Num() * sizeof( int ) );
+		for( int i = 0; i < num; i++ )
+		{
+			CellRange( gridBounds[i], x0, x1, y0, y1 );
+			for( int y = y0; y <= y1; y++ )
+			{
+				for( int x = x0; x <= x1; x++ )
+				{
+					cellFirst[y * cellsX + x + 1]++;
+				}
+			}
+		}
+		for( int c = 0; c < numCells; c++ )
+		{
+			cellFirst[c + 1] += cellFirst[c];
+		}
+		cellEntries.SetNum( cellFirst[numCells] );
+		stamp.SetNum( numCells );	// the fill cursors first, the query stamps after
+		memcpy( stamp.Ptr(), cellFirst.Ptr(), numCells * sizeof( int ) );
+		for( int i = 0; i < num; i++ )
+		{
+			CellRange( gridBounds[i], x0, x1, y0, y1 );
+			for( int y = y0; y <= y1; y++ )
+			{
+				for( int x = x0; x <= x1; x++ )
+				{
+					cellEntries[stamp[y * cellsX + x]++] = i;
+				}
+			}
+		}
+		stamp.SetNum( num );
+		memset( stamp.Ptr(), 0, num * sizeof( int ) );
+		query = 0;
+		gridded = true;
+	}
+	// appends to out, ascending, every entry whose grown bounds touch b
+	void					Query( const idBounds& b, idList<int>& out )
+	{
+		int x0, x1, y0, y1;
+
+		if( !area.IntersectsBounds( b ) )
+		{
+			return;
+		}
+		if( ++query == 0 )
+		{
+			memset( stamp.Ptr(), 0, stamp.Num() * sizeof( int ) );
+			query = 1;
+		}
+		const int first = out.Num();
+		CellRange( b, x0, x1, y0, y1 );
+		for( int y = y0; y <= y1; y++ )
+		{
+			for( int x = x0; x <= x1; x++ )
+			{
+				const int c = y * cellsX + x;
+				for( int k = cellFirst[c]; k < cellFirst[c + 1]; k++ )
+				{
+					const int i = cellEntries[k];
+					if( stamp[i] != query && gridBounds[i].IntersectsBounds( b ) )
+					{
+						stamp[i] = query;
+						out.Append( i );
+					}
+				}
+			}
+		}
+		std::sort( out.Ptr() + first, out.Ptr() + out.Num() );
+	}
+};
+
+/*
+============
+idBrushBSPMeltVertices
+
+  idVectorSet<idVec3, 3> as MeltLeafNodePortals uses it (Init, FindVector, Num, operator[]): a vertex is added when no vertex
+  of the set lies within epsilon of it in every axis among those whose box key, masked as idHashIndex masks it (32^3 boxes
+  of the bounds given to Init), is one of the eight keys idVectorSet::FindVector searches; those are exactly the vertices its
+  chains reach, so the same vertices are added in the same order (MeltPortals reads nothing else: the index FindVector
+  returns is dropped). The candidates come from a hash of whole-unit cells of the vertices, the cells from floor( x - 0.2 )
+  to floor( x + 0.2 ) on each axis holding every vertex within 0.1; both tables are allocated once and emptied by a stamp.
+============
+*/
+class idBrushBSPMeltVertices
+{
+public:
+	idList<idVec3>			vertices;
+	idList<int>				boxKey;			// per vertex, its key in idVectorSet's hash, masked
+	idList<int>				chain;			// per vertex, the next vertex in its unit cell's bucket
+	idList<int>				bucket;			// the first vertex of a unit cell bucket, valid where bucketStamp is stamp
+	idList<int>				bucketStamp;
+	int						boxMask;		// idHashIndex's hashMask for boxHashSize^3
+	int						stamp;
+	int						boxHashSize;
+	idVec3					mins, maxs;
+	float					boxInvSize[3];
+	float					boxHalfSize[3];
+
+	idBrushBSPMeltVertices()
+	{
+		stamp = 0;
+		boxHashSize = 0;
+		boxMask = 0;
+	}
+	int						Num() const
+	{
+		return vertices.Num();
+	}
+	const idVec3& 			operator[]( const int index ) const
+	{
+		return vertices[index];
+	}
+	void					Init( const idVec3& mins, const idVec3& maxs, const int boxHashSize, const int initialSize )
+	{
+		vertices.AssureSize( initialSize );
+		vertices.SetNum( 0 );
+		boxMask = boxHashSize * boxHashSize * boxHashSize - 1;	// idHashIndex: a power of two, the mask is size - 1
+		if( bucket.Num() == 0 )
+		{
+			bucket.SetNum( 1 << 16 );
+			bucketStamp.SetNum( 1 << 16 );
+			memset( bucketStamp.Ptr(), 0, bucketStamp.Num() * sizeof( int ) );
+			stamp = 0;
+		}
+		if( ++stamp == 0 )
+		{
+			memset( bucketStamp.Ptr(), 0, bucketStamp.Num() * sizeof( int ) );
+			stamp = 1;
+		}
+		this->mins = mins;
+		this->maxs = maxs;
+		this->boxHashSize = boxHashSize;
+		for( int i = 0; i < 3; i++ )
+		{
+			const float boxSize = ( maxs[i] - mins[i] ) / ( float ) boxHashSize;
+			boxInvSize[i] = 1.0f / boxSize;
+			boxHalfSize[i] = boxSize * 0.5f;
+		}
+	}
+	static int				CellKey( const int x, const int y, const int z )
+	{
+		return ( x * 73856093 ) ^ ( y * 19349663 ) ^ ( z * 83492791 );
+	}
+	// a vertex within epsilon of v whose masked box key is one of keys[8], or -1
+	int						Near( const idVec3& v, const float epsilon, const int keys[8] ) const
+	{
+		int lo[3], hi[3];
+
+		for( int k = 0; k < 3; k++ )
+		{
+			lo[k] = ( int )idMath::Floor( v[k] - 0.2f );
+			hi[k] = ( int )idMath::Floor( v[k] + 0.2f );
+		}
+		const int mask = bucket.Num() - 1;
+		for( int x = lo[0]; x <= hi[0]; x++ )
+		{
+			for( int y = lo[1]; y <= hi[1]; y++ )
+			{
+				for( int z = lo[2]; z <= hi[2]; z++ )
+				{
+					const int h = CellKey( x, y, z ) & mask;
+					if( bucketStamp[h] != stamp )
+					{
+						continue;
+					}
+					for( int j = bucket[h]; j >= 0; j = chain[j] )
+					{
+						const idVec3& lv = vertices[j];
+						int k;
+						for( k = 0; k < 3; k++ )
+						{
+							if( idMath::Fabs( lv[k] - v[k] ) > epsilon )
+							{
+								break;
+							}
+						}
+						if( k < 3 )
+						{
+							continue;
+						}
+						for( k = 0; k < 8; k++ )
+						{
+							if( keys[k] == boxKey[j] )
+							{
+								return j;
+							}
+						}
+					}
+				}
+			}
+		}
+		return -1;
+	}
+	int						FindVector( const idVec3& v, const float epsilon )
+	{
+		int i, j, hashKey, partialHashKey[3], keys[8];
+
+		assert( epsilon <= 0.1f );	// the unit cells searched by Near hold every vertex within 0.1
+		for( i = 0; i < 3; i++ )
+		{
+			assert( epsilon <= boxHalfSize[i] );
+			partialHashKey[i] = ( int )( ( v[i] - mins[i] - boxHalfSize[i] ) * boxInvSize[i] );
+		}
+		// the eight boxes idVectorSet::FindVector searches, masked as idHashIndex::First masks them
+		for( i = 0; i < ( 1 << 3 ); i++ )
+		{
+			hashKey = 0;
+			for( j = 0; j < 3; j++ )
+			{
+				hashKey *= boxHashSize;
+				hashKey += partialHashKey[j] + ( ( i >> j ) & 1 );
+			}
+			keys[i] = hashKey & boxMask;
+		}
+		const int found = Near( v, epsilon, keys );
+		if( found >= 0 )
+		{
+			return found;
+		}
+
+		// the box key idVectorSet gives the new vertex (idHashIndex::Add masks it)
+		hashKey = 0;
+		for( i = 0; i < 3; i++ )
+		{
+			hashKey *= boxHashSize;
+			hashKey += ( int )( ( v[i] - mins[i] ) * boxInvSize[i] );
+		}
+		const int index = vertices.Num();
+		const int h = CellKey( ( int )idMath::Floor( v[0] ), ( int )idMath::Floor( v[1] ), ( int )idMath::Floor( v[2] ) ) & ( bucket.Num() - 1 );
+		if( chain.Num() <= index )
+		{
+			chain.SetNum( index + 1 );
+			boxKey.SetNum( index + 1 );
+		}
+		chain[index] = ( bucketStamp[h] == stamp ) ? bucket[h] : -1;
+		boxKey[index] = hashKey & boxMask;
+		bucket[h] = index;
+		bucketStamp[h] = stamp;
+		vertices.Append( v );
+		return index;
+	}
+};
+
+/*
+============
+idBrushBSP::MeltRecord
+
+  the node's record for this MeltPortals, made empty when first asked for
+============
+*/
+idBrushBSPMeltNode* idBrushBSP::MeltRecord( idBrushBSPNode* node )
+{
+	if( !node->meltNode )
+	{
+		node->meltNode = new idBrushBSPMeltNode;
+		meltNodes.Append( node );
+	}
+	return node->meltNode;
+}
+
+/*
+============
+idBrushBSP::MeltBuildRecord
+============
+*/
+void idBrushBSP::MeltBuildRecord( idBrushBSPNode* node, idBrushBSPMeltNode* record, int skipContents )
+{
+	int s;
+
+	record->entries.SetNum( 0 );
+	for( idBrushBSPPortal* p = node->portals; p; p = p->next[s] )
+	{
+		s = ( p->nodes[1] == node );
+		idBrushBSPMeltNode::entry_t e;
+		e.portal = p;
+		e.other = MeltRecord( p->nodes[!s] );
+		e.otherNode = p->nodes[!s];
+		e.skip = ( p->nodes[!s]->contents & skipContents ) != 0;
+		p->winding->GetBounds( e.bounds );
+		p->meltSlot[s] = record->entries.Num();
+		record->entries.Append( e );
+	}
+	record->built = true;
+	if( record->entries.Num() >= MELT_GRID_MIN_PORTALS )
+	{
+		record->BuildGrid();
+	}
+}
+
+/*
+============
+idBrushBSP::MeltPortalChanged
+
+  a portal's winding got points: its bounds in the records of its nodes, and their grids if it grew out of its grown bounds
+============
+*/
+void idBrushBSP::MeltPortalChanged( idBrushBSPPortal* portal )
+{
+	idBounds b;
+
+	portal->winding->GetBounds( b );
+	for( int k = 0; k < 2; k++ )
+	{
+		idBrushBSPMeltNode* record = portal->nodes[k]->meltNode;
+		if( !record || !record->built )
+		{
+			continue;	// a record built later reads the winding then
+		}
+		const int slot = portal->meltSlot[k];
+		record->entries[slot].bounds = b;
+		if( record->gridded )
+		{
+			const idBounds& g = record->gridBounds[slot];
+			if( b[0][0] < g[0][0] || b[0][1] < g[0][1] || b[0][2] < g[0][2] || b[1][0] > g[1][0] || b[1][1] > g[1][1] || b[1][2] > g[1][2] )
+			{
+				record->BuildGrid();
+			}
+		}
+	}
+}
+
+/*
+============
+idBrushBSP::FreeMeltRecords
+============
+*/
+void idBrushBSP::FreeMeltRecords()
+{
+	for( int i = 0; i < meltNodes.Num(); i++ )
+	{
+		delete meltNodes[i]->meltNode;
+		meltNodes[i]->meltNode = NULL;
+	}
+	meltNodes.Clear();
+	meltCandidates.Clear();
+	meltFrames.Clear();
+	meltFrameNodes.Clear();
+	delete meltVertices;
+	meltVertices = NULL;
+}
+
+/*
+============
+idBrushBSP::MeltFloodIndexed
+
+  MeltFlood's flood over the records: the same nodes in the same order, the same vertices in the same order. On entering a
+  node, the points in the bounds of its portals to nodes the flood has not entered; then the way on through the first portal,
+  in the list's order, to a node not entered, not skipped, whose winding bounds touch the bounds. A gridded record looks only at
+  the entries Query gives (in the list's order; the others' winding bounds miss the bounds, so MeltFlood takes neither a vertex
+  nor a way from them). A frame is three ints in meltFrames: the first of its entries in meltCandidates (-1 when the record has
+  no grid), the next it looks at (an entry, or a place in meltCandidates), the end; its record is in meltFrameNodes.
+============
+*/
+void idBrushBSP::MeltFloodIndexed( idBrushBSPNode* node, int skipContents, const idBounds& bounds, idBrushBSPMeltVertices& vertexList )
+{
+	meltFrames.SetNum( 0 );
+	meltFrameNodes.SetNum( 0 );
+	meltCandidates.SetNum( 0 );
+	if( ++meltFlood == 0 )
+	{
+		for( int i = 0; i < meltNodes.Num(); i++ )
+		{
+			meltNodes[i]->meltNode->flood = 0;
+		}
+		meltFlood = 1;
+	}
+	const int flood = meltFlood;
+
+	idBrushBSPMeltNode* record = MeltRecord( node );
+	bool enter = true;
+	while( true )
+	{
+		if( enter )
+		{
+			enter = false;
+			if( !record->built )
+			{
+				MeltBuildRecord( node, record, skipContents );
+			}
+			record->flood = flood;
+			int first = -1, end = record->entries.Num();
+			if( record->gridded )
+			{
+				first = meltCandidates.Num();
+				record->Query( bounds, meltCandidates );
+				end = meltCandidates.Num();
+			}
+			for( int k = ( first < 0 ) ? 0 : first; k < end; k++ )
+			{
+				const idBrushBSPMeltNode::entry_t& e = record->entries[( first < 0 ) ? k : meltCandidates[k]];
+				if( e.other->flood == flood || !bounds.IntersectsBounds( e.bounds ) )
+				{
+					continue;	// a node entered; or no point of this winding is in the bounds
+				}
+				const idWinding* w = e.portal->GetWinding();
+				for( int i = 0; i < w->GetNumPoints(); i++ )
+				{
+					if( bounds.ContainsPoint( ( *w )[i].ToVec3() ) )
+					{
+						vertexList.FindVector( ( *w )[i].ToVec3(), VERTEX_MELT_EPSILON );
+					}
+				}
+			}
+			meltFrames.Append( first );
+			meltFrames.Append( ( first < 0 ) ? 0 : first );
+			meltFrames.Append( end );
+			meltFrameNodes.Append( record );
+		}
+
+		// the way on from the node on top
+		const int f = meltFrames.Num() - 3;
+		record = meltFrameNodes[meltFrameNodes.Num() - 1];
+		idBrushBSPMeltNode* next = NULL;
+		const bool gridded = meltFrames[f] >= 0;
+		while( meltFrames[f + 1] < meltFrames[f + 2] )
+		{
+			const int at = meltFrames[f + 1]++;
+			const idBrushBSPMeltNode::entry_t& e = record->entries[gridded ? meltCandidates[at] : at];
+			if( e.other->flood == flood || e.skip || !bounds.IntersectsBounds( e.bounds ) )
+			{
+				continue;
+			}
+			next = e.other;
+			node = e.otherNode;
+			break;
+		}
+		if( next )
+		{
+			record = next;
+			enter = true;
+			continue;
+		}
+
+		// this node is done: a grid's entries are the last ones in meltCandidates
+		if( gridded )
+		{
+			meltCandidates.SetNum( meltFrames[f] );
+		}
+		meltFrames.SetNum( f );
+		meltFrameNodes.SetNum( meltFrameNodes.Num() - 1 );
+		if( meltFrames.Num() == 0 )
+		{
+			break;
+		}
+	}
+}
+//puncho end
+
 /*
 ============
 idBrushBSP::MeltLeafNodePortals
@@ -2866,6 +3399,31 @@ void idBrushBSP::MeltLeafNodePortals( idBrushBSPNode* node, int skipContents, id
 
 		p1->winding->GetBounds( bounds );
 		bounds.ExpandSelf( 2 * VERTEX_MELT_HASH_SIZE * VERTEX_MELT_EPSILON );
+		//puncho start - Phase 2C melt index: the flood over the records marks them with its number, so nothing is cleared,
+		// and its vertex set keeps its table
+		const int insertedBefore = numInsertedPoints;
+		if( meltIndexed )
+		{
+			if( !meltVertices )
+			{
+				meltVertices = new idBrushBSPMeltVertices;
+			}
+			meltVertices->Init( bounds[0], bounds[1], VERTEX_MELT_HASH_SIZE, 128 );
+			MeltFloodIndexed( node, skipContents, bounds, *meltVertices );
+			for( i = 0; i < meltVertices->Num(); i++ )
+			{
+				if( p1->winding->InsertPointIfOnEdge( ( *meltVertices )[i], p1->plane, 0.1f ) )
+				{
+					numInsertedPoints++;
+				}
+			}
+			if( numInsertedPoints != insertedBefore )
+			{
+				MeltPortalChanged( p1 );
+			}
+			continue;
+		}
+		//puncho end
 		vertexList.Init( bounds[0], bounds[1], VERTEX_MELT_HASH_SIZE, 128 );
 
 		// get all vertices to be considered
@@ -2967,7 +3525,9 @@ void idBrushBSP::MeltPortals( int skipContents )
 	numInsertedPoints = 0;
 	common->Printf( "[Melt Portals]\n" );
 	RemoveColinearPoints_r( root, skipContents );
+	meltIndexed = aas_meltIndex.GetBool();	//puncho - Phase 2C melt index
 	MeltPortals_r( root, skipContents, vertexList );
+	FreeMeltRecords();	//puncho - Phase 2C melt index
 	root->RemoveFlagRecurse( NODE_DONE );
 	common->Printf( "\r%6d points inserted\n", numInsertedPoints );
 }

@@ -76,6 +76,10 @@ public:
 };
 
 
+//puncho - Phase 2C 2C-6 WP6.4: an internal node the air split made of a leaf node (set after its Split, so its pieces do
+// not inherit it); several branches share such a node, StoreFile's size estimate counts it from its own parent only
+#define NODE_AIRSPLIT		BIT(29)
+
 //puncho - TC1: skipped types keep their old behavior; only output failure fails a command.
 enum aasBuildResult_t
 {
@@ -149,6 +153,9 @@ private:	// merging
 	bool					MergeWithAdjacentLeafNodes( idBrushBSP& bsp, idBrushBSPNode* node );
 	void					MergeLeafNodes_r( idBrushBSP& bsp, idBrushBSPNode* node );
 	void					MergeLeafNodes( idBrushBSP& bsp );
+
+private:	// air split (Phase 2C 2C-6 WP6.4, AASBuild_air.cpp)
+	void					AirSplit( idBrushBSP& bsp );
 
 private:	// storing file
 	void					SetupHash();

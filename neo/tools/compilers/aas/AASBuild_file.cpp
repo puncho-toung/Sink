@@ -478,6 +478,12 @@ void idAASBuild::GetSizeEstimate_r( idBrushBSPNode* parent, idBrushBSPNode* node
 	}
 	else
 	{
+		//puncho - Phase 2C 2C-6 WP6.4: an air split node is shared by every branch that pointed at the leaf node it was;
+		// its pieces are counted once, from the branch it hangs under
+		if( ( node->GetFlags() & NODE_AIRSPLIT ) && node->GetParent() != parent )
+		{
+			return;
+		}
 		size.numNodes++;
 	}
 

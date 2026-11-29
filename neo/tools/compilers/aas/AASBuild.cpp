@@ -1042,6 +1042,10 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	// merge leaf nodes
 	MergeLeafNodes( bsp );
 
+	//puncho - Phase 2C 2C-6 WP6.4: cut the air leaf nodes with more distinct neighbours than a fly type may reach
+	// (aas_airSplit; 0, or no such leaf node, leaves the tree as it is)
+	AirSplit( bsp );
+
 	// merge portals where possible
 	bsp.MergePortals( AREACONTENTS_SOLID );
 

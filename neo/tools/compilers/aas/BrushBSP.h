@@ -40,6 +40,8 @@ If you have questions concerning this license or the applicable additional terms
 class idBrushBSP;
 class idBrushBSPNode;
 class idBrushBSPPortal;
+class idBrushBSPMeltNode;	//puncho - Phase 2C melt index
+class idBrushBSPMeltVertices;	//puncho - Phase 2C melt index
 
 
 //===============================================================
@@ -106,6 +108,7 @@ private:
 	idBrushBSPPortal* 		next[2];		// next portal in list for both nodes
 	int						flags;			// portal flags
 	int						faceNum;		// number of the face created for this portal
+	int						meltSlot[2];	//puncho - Phase 2C melt index: its place in the melt record of either node
 };
 
 
@@ -201,6 +204,7 @@ private:
 	int						areaNum;		// number of the area created for this node
 	int						occupied;		// true when portal is occupied
 	idBrushBSPNode* 		mergedInto;		//puncho - Phase 2C P2.2: the leaf node this leaf node was merged into
+	idBrushBSPMeltNode*		meltNode;		//puncho - Phase 2C melt index: the node's record while MeltPortals runs
 };
 
 
@@ -270,6 +274,15 @@ private:
 	int						brushMapContents;
 	idBrushMap* 			brushMap;
 	idList<idBrushBSPNode*>	mergedLeafNodes;	//puncho - Phase 2C P2.2: leaf nodes merged away, kept until RemoveMergedLeafNodes
+	//puncho start - Phase 2C melt index (aas_meltIndex): kept from flood to flood, so a flood allocates nothing once they grew
+	bool					meltIndexed;		// this MeltPortals runs the indexed flood
+	int						meltFlood;			// the number of the flood under way (a record it entered holds it)
+	idList<idBrushBSPNode*>	meltNodes;			// the leaf nodes that have a record in this MeltPortals
+	idList<int>				meltCandidates;		// per gridded record on the flood's way, the entries it looks at
+	idList<int>				meltFrames;			// the flood's way, see MeltFloodIndexed
+	idList<idBrushBSPMeltNode*> meltFrameNodes;	// the record of each node on the way
+	idBrushBSPMeltVertices*	meltVertices;		// the flood's vertex set, its table kept for the whole MeltPortals
+	//puncho end
 
 	bool	( *BrushChopAllowed )( idBrush* b1, idBrush* b2 );
 	bool	( *BrushMergeAllowed )( idBrush* b1, idBrush* b2 );
@@ -308,6 +321,13 @@ private:
 	void					RemoveColinearPoints_r( idBrushBSPNode* node, int skipContents );
 	void					MeltFlood( idBrushBSPNode* node, int skipContents, idBounds& bounds, idVectorSet<idVec3, 3>& vertexList );	//puncho - R2 widening: was MeltFlood_r; it no longer calls itself
 	void					MeltLeafNodePortals( idBrushBSPNode* node, int skipContents, idVectorSet<idVec3, 3>& vertexList );
+	//puncho start - Phase 2C melt index
+	idBrushBSPMeltNode*		MeltRecord( idBrushBSPNode* node );
+	void					MeltBuildRecord( idBrushBSPNode* node, idBrushBSPMeltNode* record, int skipContents );
+	void					MeltFloodIndexed( idBrushBSPNode* node, int skipContents, const idBounds& bounds, idBrushBSPMeltVertices& vertexList );
+	void					MeltPortalChanged( idBrushBSPPortal* portal );
+	void					FreeMeltRecords();
+	//puncho end
 	void					MeltPortals_r( idBrushBSPNode* node, int skipContents, idVectorSet<idVec3, 3>& vertexList );
 };
 

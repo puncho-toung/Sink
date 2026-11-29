@@ -2280,6 +2280,217 @@ static void Cmd_AASRoute_f( const idCmdArgs& args )
 }
 //puncho end - R2 widening
 
+//puncho start - Phase 2C 2C-8 WP8.1: aasPick (plans/map-graph/phase2c/stages/2C-8/00-PLAN.md, SC8.1)
+/*
+==================
+AASPickSteps
+
+  the steps of idAASFileLocal::PointReachableAreaNum (aas/AASFile_sample.cpp) as written there, through idAAS's calls, naming
+  the step that answered: DIRECT (the point's own area), UP (the trace up out of solid; it reads area 0's flags, as the stock
+  line does, so it never answers on a compiled file), DOWN (the trace down), BOX<i> (the i-th of the twelve growing boxes) or
+  NONE. aasPick checks that its answer is the real call's
+==================
+*/
+static int AASPickSteps( const idAAS* aas, const idVec3& origin, const idBounds& searchBounds, const int areaFlags, const char*& branch, int& boxNum )
+{
+	const int excludeTravelFlags = TFL_INVALID;	// idAASLocal::PointReachableAreaNum's
+	int areaList[32], areaNum;
+	idVec3 start, end, pointList[32];
+	aasTrace_t trace;
+
+	start = origin;
+	trace.areas = areaList;
+	trace.points = pointList;
+	trace.maxAreas = sizeof( areaList ) / sizeof( int );
+	trace.getOutOfSolid = true;
+	boxNum = 0;
+
+	areaNum = aas->PointAreaNum( start );
+	if( areaNum )
+	{
+		if( ( aas->AreaFlags( areaNum ) & areaFlags ) && ( ( aas->AreaTravelFlags( areaNum ) & excludeTravelFlags ) == 0 ) )
+		{
+			branch = "DIRECT";
+			return areaNum;
+		}
+	}
+	else
+	{
+		end = start;
+		end[2] += 32.0f;
+		aas->Trace( trace, start, end );
+		if( trace.numAreas >= 1 )
+		{
+			if( ( aas->AreaFlags( 0 ) & areaFlags ) && ( ( aas->AreaTravelFlags( 0 ) & excludeTravelFlags ) == 0 ) )
+			{
+				branch = "UP";
+				return areaList[0];
+			}
+			start = pointList[0];
+			start[2] += 1.0f;
+		}
+	}
+
+	end = start;
+	end[2] -= 32.0f;
+	aas->Trace( trace, start, end );
+	if( trace.lastAreaNum )
+	{
+		if( ( aas->AreaFlags( trace.lastAreaNum ) & areaFlags ) && ( ( aas->AreaTravelFlags( trace.lastAreaNum ) & excludeTravelFlags ) == 0 ) )
+		{
+			branch = "DOWN";
+			return trace.lastAreaNum;
+		}
+	}
+
+	for( int i = 1; i <= 12; i++ )
+	{
+		const float frac = i * ( 1.0f / 12.0f );
+		idBounds bounds;
+		bounds[0] = origin + searchBounds[0] * frac;
+		bounds[1] = origin + searchBounds[1] * frac;
+		areaNum = aas->BoundsReachableAreaNum( bounds, areaFlags );
+		if( areaNum && ( aas->AreaFlags( areaNum ) & areaFlags ) && ( ( aas->AreaTravelFlags( areaNum ) & excludeTravelFlags ) == 0 ) )
+		{
+			branch = "BOX";
+			boxNum = i;
+			return areaNum;
+		}
+	}
+	branch = "NONE";
+	return 0;
+}
+
+/*
+==================
+Cmd_AASPick_f
+
+  aasPick <AAS name or number> <in.csv> <out.csv>
+
+  For each row id,x,y,z,bminx,bminy,bminz,bmaxx,bmaxy,bmaxz,flags of in.csv (a header line starting with "id" is skipped):
+  the AAS's own PointReachableAreaNum( point, bounds, flags ) and PushPointIntoAreaNum of the point into the answer, written
+  as id,area,branch,qx,qy,qz (floats %.9g) to out.csv in the save path. The branch comes from AASPickSteps; a row where it
+  does not give the real call's area ends the command with that row's id. The offline replica of the 2C-8 kit
+  (kit/aasfloors, `aasfloors pick --points`) must give the same rows (gate G8.1). A cheat; nothing runs per tic
+==================
+*/
+static void Cmd_AASPick_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk() )
+	{
+		return;
+	}
+	if( args.Argc() != 4 )
+	{
+		gameLocal.Printf( "usage: aasPick <AAS name or number> <in.csv> <out.csv>\n" );
+		return;
+	}
+	const char* which = args.Argv( 1 );
+	idAAS* aas = ( which[0] >= '0' && which[0] <= '9' ) ? gameLocal.GetAAS( atoi( which ) ) : gameLocal.GetAAS( which );
+	if( !aas )
+	{
+		gameLocal.Printf( "aasPick: no AAS %s loaded\n", which );
+		return;
+	}
+	void* buffer = NULL;
+	const int length = fileSystem->ReadFile( args.Argv( 2 ), &buffer );
+	if( length < 0 || !buffer )
+	{
+		gameLocal.Printf( "aasPick: cannot read %s\n", args.Argv( 2 ) );
+		return;
+	}
+	idFile* out = fileSystem->OpenFileWrite( args.Argv( 3 ) );
+	if( !out )
+	{
+		fileSystem->FreeFile( buffer );
+		gameLocal.Printf( "aasPick: cannot write %s\n", args.Argv( 3 ) );
+		return;
+	}
+	out->Printf( "id,area,branch,qx,qy,qz\n" );
+	const char* text = static_cast<const char*>( buffer );
+	int rows = 0, mismatch = 0;
+	idStr line, mismatchId;
+	for( int at = 0; at < length && !mismatch; )
+	{
+		int end = at;
+		while( end < length && text[end] != '\n' )
+		{
+			end++;
+		}
+		line.Clear();
+		line.Append( text + at, end - at );
+		at = end + 1;
+		line.StripTrailing( '\r' );
+		if( line.IsEmpty() || line.Icmpn( "id", 2 ) == 0 )
+		{
+			continue;
+		}
+		// id, then ten numbers: the point, the bounds, the flags
+		const int comma = line.Find( ',' );
+		if( comma <= 0 )
+		{
+			continue;
+		}
+		const idStr id = line.Left( comma );
+		float v[9];
+		int flags = 0;
+		const char* p = line.c_str() + comma + 1;
+		char* stop = NULL;
+		bool ok = true;
+		for( int k = 0; k < 9 && ok; k++ )
+		{
+			v[k] = strtof( p, &stop );
+			ok = ( stop != p && *stop == ',' );
+			p = stop + 1;
+		}
+		if( ok )
+		{
+			flags = strtol( p, &stop, 10 );
+			ok = ( stop != p );
+		}
+		if( !ok )
+		{
+			gameLocal.Printf( "aasPick: row %s does not have eleven fields\n", id.c_str() );
+			continue;
+		}
+		const idVec3 origin( v[0], v[1], v[2] );
+		const idBounds bounds( idVec3( v[3], v[4], v[5] ), idVec3( v[6], v[7], v[8] ) );
+		const char* branch = "NONE";
+		int boxNum = 0;
+		const int stepsArea = AASPickSteps( aas, origin, bounds, flags, branch, boxNum );
+		const int area = aas->PointReachableAreaNum( origin, bounds, flags );
+		if( area != stepsArea )
+		{
+			mismatch = 1;
+			mismatchId = id;
+			break;
+		}
+		idVec3 q = origin;
+		if( area )
+		{
+			aas->PushPointIntoAreaNum( area, q );
+		}
+		if( boxNum )
+		{
+			out->Printf( "%s,%d,BOX%d,%.9g,%.9g,%.9g\n", id.c_str(), area, boxNum, q.x, q.y, q.z );
+		}
+		else
+		{
+			out->Printf( "%s,%d,%s,%.9g,%.9g,%.9g\n", id.c_str(), area, branch, q.x, q.y, q.z );
+		}
+		rows++;
+	}
+	fileSystem->CloseFile( out );
+	fileSystem->FreeFile( buffer );
+	if( mismatch )
+	{
+		gameLocal.Printf( "aasPick: ERROR the stock steps and PointReachableAreaNum differ at row %s; stopped after %d rows\n", mismatchId.c_str(), rows );
+		return;
+	}
+	gameLocal.Printf( "aasPick: %d rows written to %s\n", rows, args.Argv( 3 ) );
+}
+//puncho end - Phase 2C 2C-8 WP8.1
+
 /*
 ==================
 Cmd_TestDamage_f
@@ -6267,6 +6478,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "listAnims",				Cmd_ListAnims_f,			CMD_FL_GAME,				"lists all animations" );
 	cmdSystem->AddCommand( "aasStats",				Cmd_AASStats_f,				CMD_FL_GAME,				"shows AAS stats" );
 	cmdSystem->AddCommand( "aasRoute",				Cmd_AASRoute_f,				CMD_FL_GAME,				"prints the route between two AAS areas hop by hop: aasRoute <from> <to> [travel flags]" );	//puncho - R2 widening
+	cmdSystem->AddCommand( "aasPick",				Cmd_AASPick_f,				CMD_FL_GAME,				"the AAS area a point picks and the point pushed into it, for a file of points: aasPick <AAS> <in.csv> <out.csv>" );	//puncho - Phase 2C 2C-8 WP8.1
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );
 	cmdSystem->AddCommand( "saveSelected",			Cmd_SaveSelected_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"saves the selected entity to the .map file" );
