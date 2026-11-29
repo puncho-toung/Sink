@@ -2759,23 +2759,12 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 
 	if( viewDef->renderView.rdflags & RDF_IRRADIANCE )
 	{
-		// RB: don't let artist run into a trap when baking multibounce lightgrids
-
-		// use default value of r_lightScale 3
-		const float lightScale = 3;
-		const idVec4 lightColor = colorWhite * lightScale;
-
-		// apply the world-global overbright and the 2x factor for specular
-		diffuseColor = lightColor;
-		specularColor = lightColor;// * 2.0f;
-
-		// loose 5% with every bounce like in DDGI
-		const float energyConservation = 0.95f;
-
-		//ambientColor.Set( energyConservation, energyConservation, energyConservation, 1.0f );
-		float a = r_forceAmbient.GetFloat();
-
-		ambientColor.Set( a, a, a, 1 );
+		// ---- TRACK J ( WP-J28 ) ----
+		const float bounceGain = ( tr.bake != NULL ) ? tr.bake->bounceGain : 1.0f;
+		diffuseColor = colorWhite;
+		specularColor = vec4_zero;
+		ambientColor.Set( bounceGain, bounceGain, bounceGain, 1.0f );
+		// ---- END TRACK J ----
 	}
 	else
 	{
@@ -5616,6 +5605,14 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			{
 				continue;
 			}
+
+			// ---- TRACK J ( WP-J28 ) ----
+			// a light-grid capture draws no probe reflection ( WP-J28: a bounce returns only what the surface's colour sends )
+			if( pStage->texture.texgen == TG_REFLECT_CUBE2 && R_LightGridCaptureView( viewDef ) )
+			{
+				continue;
+			}
+			// ---- END TRACK J ----
 
 			uint64 stageGLState = surfGLState;
 			if( ( surfGLState & GLS_OVERRIDE ) == 0 )

@@ -603,6 +603,13 @@ static void R_FindClosestEnvironmentProbes()
 		return;
 	}
 
+	// ---- TRACK J ( WP-J28 ) ----
+	if( R_LightGridCaptureView( tr.viewDef ) )
+	{
+		return;
+	}
+	// ---- END TRACK J ----
+
 	const int probeCapacity = tr.primaryWorld->envprobeDefs.Num();
 	RenderEnvprobeLocal** viewEnvprobes = ( RenderEnvprobeLocal** )R_FrameAlloc( probeCapacity * sizeof( viewEnvprobes[0] ) );
 	int numViewEnvprobes = 0;

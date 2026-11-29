@@ -1944,6 +1944,9 @@ bakeContext_t* R_BakeBegin( bool exactHalf )
 	bake->oldAddLights = r_useParallelAddLights.GetInteger();
 	bake->oldSwapInterval = r_swapInterval.GetInteger();
 	bake->oldTakingEnvprobe = tr.takingEnvprobe;
+	// ---- TRACK J ( WP-J28 ) ----
+	bake->bounceGain = 1.0f;
+	// ---- END TRACK J ----
 
 	// RB3-01: the context is published before anything is changed or allocated, so that from here on an error finds
 	// every saved value and every allocation in it ( R_BakeEndAfterError, or the next R_BakeBegin )

@@ -58,6 +58,9 @@ static idCVar r_lightGridAtlasEdgeRule( "r_lightGridAtlasEdgeRule", "1", CVAR_RE
 // ---- TRACK J ( WP-J7 ) ----
 idCVar r_lightGridDirGain( "r_lightGridDirGain", "1.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bake-time one-sided L1 directional darkening on the last bounce (1 = off, >= 1)", 1.0f, 4.0f );
 // ---- END TRACK J ----
+// ---- TRACK J ( WP-J28 ) ----
+idCVar r_lightGridBounces( "r_lightGridBounces", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "default number of bounces for bakeLightGrids (overridden by bounce<N>)", 1, 8 );
+// ---- END TRACK J ----
 static const int MAX_LIGHTGRID_ATLAS_EDGE = 16384;
 
 static const int MAX_LIGHTGRID_ATLAS_SIZE	= 2048;
@@ -1727,7 +1730,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	int				captureSize;
 
 	int limit = MAX_AREA_LIGHTGRID_POINTS;
-	int bounces = 1;
+	// ---- TRACK J ( WP-J28 ) ----
+	int bounces = Max( 1, r_lightGridBounces.GetInteger() );
+	float bounceGain = 1.0f;
+	// ---- END TRACK J ----
 	idVec3 gridSize = defaultLightGridSize;
 	// ---- TRACK J ( WP-J7 ) ----
 	float dirGain = Max( 1.0f, r_lightGridDirGain.GetFloat() );
@@ -1760,6 +1766,13 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			limit = atoi( option );
 			limit = Max( 1000, limit );
 		}
+		// ---- TRACK J ( WP-J28 ) ----
+		else if( option.IcmpPrefix( "bounceGain" ) == 0 )
+		{
+			option.StripLeading( "bounceGain" );
+			bounceGain = Max( 0.0f, ( float )atof( option ) );
+		}
+		// ---- END TRACK J ----
 		else if( option.IcmpPrefix( "bounce" ) == 0 )
 		{
 			option.StripLeading( "bounce" );
@@ -1787,9 +1800,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				gridSize[1] = atoi( args.Argv( i++ ) );
 				gridSize[2] = atoi( args.Argv( i++ ) );
 
-				// skip )
-				i++;
+				// ---- TRACK J ( WP-J28 ) ----
+				// i now points at ')'; the for-loop's i++ advances to the next switch.
 				continue;
+				// ---- END TRACK J ----
 			}
 		}
 		else if( option.IcmpPrefix( "mt" ) == 0 )
@@ -1840,7 +1854,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( "USAGE: bakeLightGrids [<switches>...]\n\n" );
 		idLib::Printf( "<Switches>\n" );
 		idLib::Printf( " limit[num] : max probes per BSP area (default %i)\n", MAX_AREA_LIGHTGRID_POINTS );
-		idLib::Printf( " bounce[num] : number of bounces or number of light reuse (default 1)\n" );
+		// ---- TRACK J ( WP-J28 ) ----
+		idLib::Printf( " bounce[num] : number of bounces (default r_lightGridBounces = %i)\n", r_lightGridBounces.GetInteger() );
+		idLib::Printf( " bounceGain[num] : diffuse bounce return multiplier for bounces 2+ (default 1.0)\n" );
+		// ---- END TRACK J ----
 		// ---- TRACK J ( WP-J7 ) ----
 		idLib::Printf( " dirGain[num] : one-sided L1 directional darkening on last bounce (default r_lightGridDirGain = %.2f, >= 1)\n", r_lightGridDirGain.GetFloat() );
 		// ---- END TRACK J ----
@@ -1881,6 +1898,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	}
 
 	bakeContext_t* bake = R_BakeBegin( exactHalf );
+	// ---- TRACK J ( WP-J28 ) ----
+	bake->bounceGain = bounceGain;
+	bake->lightGridCapture = true;
+	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J7 ) ----
 	// the owner's choice: -harmonics keeps today's SH tile; the default makes the tile straight from the faces
 	bake->useHarmonics = useHarmonics;
@@ -1935,6 +1956,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 	idLib::Printf( "Using limit = %i\n", limit );
 	idLib::Printf( "Using bounces = %i\n", bounces );
+	// ---- TRACK J ( WP-J28 ) ----
+	idLib::Printf( "Using bounceGain = %.3f\n", bounceGain );
+	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J7 ) ----
 	if( useHarmonics )
 	{
@@ -2055,6 +2079,13 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	idLib::Printf( "Processing %i light probes in %i areas for %i bounces\n", totalProcessedProbes, totalProcessedAreas, bounces );
 	//common->Printf( "ETA %5.1f minutes\n\n", ( totalEnd - totalStart ) / ( 1000.0f * 60 ) );
 
+	// ---- TRACK J ( WP-J28 ) ----
+	idList<idList<halfFloat_t>, TAG_RENDER> prevBounceAtlases;
+	if( bounces > 1 )
+	{
+		prevBounceAtlases.SetNum( tr.primaryWorld->NumAreas() );
+	}
+	// ---- END TRACK J ----
 	for( int bounce = 0; bounce < bounces; bounce++ )
 	{
 		// ---- TRACK J ( WP-J7 ) ----
@@ -2400,6 +2431,65 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				tr.lightGridJobs[ j ] = NULL;	//puncho - concurrency RA2-01: R_FreeLightGridJobs skips it if an error follows
 			}
 
+			// ---- TRACK J ( WP-J28 ) ----
+			if( bounces > 1 )
+			{
+				const int totalHalfs = atlasWidth * atlasHeight * 3;
+				if( bounce > 0 && prevBounceAtlases[a].Num() == totalHalfs )
+				{
+					const halfFloat_t* prev = prevBounceAtlases[a].Ptr();
+					const float* halfToFloat = bake->halfToFloat;
+					const int border = area->lightGrid.imageBorderSize;
+					const int innerEnd = LIGHTGRID_IRRADIANCE_SIZE - border;
+					double sumAbsDiff = 0.0;
+					int64 channelCount = 0;
+
+					for( int i = 0; i < area->lightGrid.lightGridBounds[0]; i++ )
+					{
+						for( int j = 0; j < area->lightGrid.lightGridBounds[1]; j++ )
+						{
+							for( int k = 0; k < area->lightGrid.lightGridBounds[2]; k++ )
+							{
+								const lightGridPoint_t& pt = area->lightGrid.lightGridPoints[i * gridStep[0] + j * gridStep[1] + k * gridStep[2]];
+								if( !pt.valid )
+								{
+									continue;
+								}
+								const int tileX = ( i * gridStep[0] + k * gridStep[1] ) * LIGHTGRID_IRRADIANCE_SIZE;
+								const int tileY = j * LIGHTGRID_IRRADIANCE_SIZE;
+								for( int x = border; x < innerEnd; x++ )
+								{
+									for( int y = border; y < innerEnd; y++ )
+									{
+										const int base = ( ( tileY + y ) * atlasWidth + ( tileX + x ) ) * 3;
+										for( int c = 0; c < 3; c++ )
+										{
+											const float curV = ( halfToFloat != NULL ) ? halfToFloat[irradianceAtlas[base + c]] : F16toF32( irradianceAtlas[base + c] );
+											const float prvV = ( halfToFloat != NULL ) ? halfToFloat[prev[base + c]] : F16toF32( prev[base + c] );
+											sumAbsDiff += idMath::Fabs( curV - prvV );
+											channelCount++;
+										}
+									}
+								}
+							}
+						}
+					}
+
+					common->Printf( "bounce %i area %i: mean abs change %.6f (%lld interior channels)\n",
+									bounce + 1, a, ( channelCount > 0 ) ? ( sumAbsDiff / ( double )channelCount ) : 0.0, ( long long )channelCount );
+				}
+
+				if( bounce + 1 < bounces )
+				{
+					prevBounceAtlases[a].SetNum( totalHalfs );
+					memcpy( prevBounceAtlases[a].Ptr(), irradianceAtlas.Ptr(), totalHalfs * sizeof( halfFloat_t ) );
+				}
+				else
+				{
+					prevBounceAtlases[a].Clear();
+				}
+			}
+			// ---- END TRACK J ----
 			filename.Format( "env/%s/area%i_lightgrid_amb.exr", baseName.c_str(), a );
 			R_BakeImageName( filename );
 

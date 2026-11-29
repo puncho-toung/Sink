@@ -765,6 +765,10 @@ struct bakeContext_t
 
 	uint64							startMicroSec;
 	bakeStageStats_t				stats;
+	// ---- TRACK J ( WP-J28 ) ----
+	float							bounceGain;				// capture AmbientPass multiplier ( default 1.0 )
+	bool							lightGridCapture;		// true while bakeLightGrids captures; false in every other bake
+	// ---- END TRACK J ----
 };
 //puncho end
 
@@ -1550,6 +1554,15 @@ private:
 };
 
 extern idRenderSystemLocal	tr;
+
+// ---- TRACK J ( WP-J28 ) ----
+// a capture view of bakeLightGrids: the probes and their reflections stay out of the grid's bounces
+ID_INLINE bool R_LightGridCaptureView( const viewDef_t* viewDef )
+{
+	return tr.bake != NULL && tr.bake->lightGridCapture && viewDef != NULL && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0;
+}
+// ---- END TRACK J ----
+
 extern idRenderBackend		backEnd;
 extern glconfig_t			glConfig;		// outside of TR since it shouldn't be cleared during ref re-init
 
