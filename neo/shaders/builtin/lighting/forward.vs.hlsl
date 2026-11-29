@@ -176,7 +176,8 @@ void main( VS_IN vertex, out VS_OUT result )
 
 	//# calculate normalized vector to viewer in R1
 	// the view vector in the relative frame; texcoord8 below takes it into the vertex frame
-	float4 toEye = normalize( pc.rpLocalViewOrigin - modelPosition );
+	// row 221 ( Session T ): unnormalized, so the vector interpolates linearly; the pixel shader normalizes it
+	float4 toEye = pc.rpLocalViewOrigin - modelPosition;
 
 	float3 toEyeWorld;
 	toEyeWorld.x = dot3( toEye, pc.rpModelMatrixX );
