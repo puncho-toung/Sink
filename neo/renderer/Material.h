@@ -915,6 +915,16 @@ public:
 	{
 		return polygonOffset;
 	}
+	// ---- TRACK T ( WP-T2 ) ----
+	float				GetSoftParticleDistance() const
+	{
+		return softParticleDistance;
+	}
+	bool				NoSoftParticle() const
+	{
+		return noSoftParticle;
+	}
+	// ---- END TRACK T ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1138,6 +1148,10 @@ private:
 	bool				readsSceneCopy;		// TRACK J ( WP-J32 ): ReadsSceneCopy
 	int					refCount;
 	int					glowKey;			// WP-J21: the material's word, glowKey_t
+	// ---- TRACK T ( WP-T2 ) ----
+	float				softParticleDistance;	// > 0 overrides r_softParticlesDistance; 0 = use cvar
+	bool				noSoftParticle;			// true = always draw hard
+	// ---- END TRACK T ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

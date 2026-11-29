@@ -247,6 +247,9 @@ struct performanceCounters_t
 	int		c_fogRecords;				// V6: light records built only because the fog's reach was above 0 ( RLF_CLUSTERED clear, or every record with the lists off ), over the frame's views
 	int		c_fogIdleViews;				// V6 ( V6h ): fog views that built nothing for the fog: no fog light taken, no other medium set
 	// ---- END TRACK V ----
+	// ---- TRACK T ( WP-T2 ) ----
+	int		c_softParticleQuadsCulled;	// summed over the frame's views
+	// ---- END TRACK T ----
 	uint64	usFindView;
 	uint64	usAddLights;
 	uint64	usAddModels;		// track F ( F7a ): R_AddModels, its jobs and the merge, summed over the frame's views

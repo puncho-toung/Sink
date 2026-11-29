@@ -131,6 +131,10 @@ void idMaterial::CommonInit()
 	portalSky = false;
 	readsSceneCopy = false;		// TRACK J ( WP-J32 )
 	glowKey = GLOW_KEY_NONE;		// WP-J21
+	// ---- TRACK T ( WP-T2 ) ----
+	softParticleDistance = 0.0f;
+	noSoftParticle = false;
+	// ---- END TRACK T ----
 	fastPathBumpImage = NULL;
 	fastPathDiffuseImage = NULL;
 	fastPathSpecularImage = NULL;
@@ -2711,6 +2715,41 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- END WP-J21 ----
+		// ---- TRACK T ( WP-T2 ) ----
+		else if( !token.Icmp( "noSoftParticle" ) )
+		{
+			noSoftParticle = true;
+			continue;
+		}
+		else if( !token.Icmp( "softParticle" ) )
+		{
+			if( src.ReadTokenOnLine( &token ) )
+			{
+				if( token.type == TT_NUMBER )
+				{
+					const float d = token.GetFloatValue();
+					if( d > 0.0f )
+					{
+						softParticleDistance = d;
+					}
+					else
+					{
+						src.Warning( "softParticle expects a positive distance" );
+					}
+				}
+				else
+				{
+					src.UnreadToken( &token );
+					src.Warning( "softParticle expects a positive distance" );
+				}
+			}
+			else
+			{
+				src.Warning( "softParticle expects a positive distance" );
+			}
+			continue;
+		}
+		// ---- END TRACK T ----
 		// noSelfShadow
 		else if( !token.Icmp( "noSelfShadow" ) )
 		{

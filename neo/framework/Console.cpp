@@ -399,6 +399,15 @@ float idConsoleLocal::DrawFPS( float y )
 		// ---- END TRACK F ----
 		// ---- TRACK V: extra stats rows ----
 		// ---- END TRACK V ----
+		// ---- TRACK T ( WP-T2 ) ----
+		const bool softHudShown = cvarSystem->GetCVarBool( "r_softParticles" )
+								  && ( commonLocal.stats_backend.c_softParticleStages + commonLocal.stats_backend.c_softParticleStagesHard + commonLocal.stats_frontend.c_softParticleQuadsCulled > 0
+									   || commonLocal.GetRendererGpuSoftParticleDepthMicroseconds() > 0 );
+		if( softHudShown )
+		{
+			statsWindowHeight += 20;
+		}
+		// ---- END TRACK T ----
 
 		//puncho start - ai-harness (plans/ai-harness/00-PLAN.md §2.5): the host's AI census of the last tic, read in
 		// place with no copy and no lock because the game thread is idle or has just finished when this draws (on the
@@ -822,6 +831,16 @@ float idConsoleLocal::DrawFPS( float y )
 								( unsigned long long )zone[4], ( unsigned long long )zone[5], ( long long )other );
 		}
 		// ---- END TRACK V ----
+		// ---- TRACK T ( WP-T2 ) ----
+		if( softHudShown )
+		{
+			const int softStages = commonLocal.stats_backend.c_softParticleStages;
+			const int hardStages = commonLocal.stats_backend.c_softParticleStagesHard;
+			ImGui::TextColored( colorLtGrey, "SOFTPARTICLES: stages:%i soft:%i hard:%i culled:%i depth:%llu us",
+								softStages + hardStages, softStages, hardStages, commonLocal.stats_frontend.c_softParticleQuadsCulled,
+								( unsigned long long )commonLocal.GetRendererGpuSoftParticleDepthMicroseconds() );
+		}
+		// ---- END TRACK T ----
 		ImGui::TextColored( frameBusyTime > maxTime || rendererGPUTime > maxTime ? colorRed : colorWhite, "Total:   %5lld us   Total:        %5lld us", frameBusyTime, rendererGPUTime );
 		ImGui::TextColored( colorWhite,														"Idle:    %5lld us   Idle:         %5lld us", frameIdleTime, rendererGPUIdleTime );
 		// SRS - Show CPU and GPU overall usage statistics

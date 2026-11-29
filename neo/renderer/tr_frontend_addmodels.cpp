@@ -386,6 +386,83 @@ public:
 };
 // ---- END TRACK F ----
 
+// ---- TRACK T ( WP-T2 ) ----
+/*
+===================
+R_SoftParticleQuadNear
+
+True when all four corners of one particle quad sit nearer to the eye, along the view's forward axis, than
+threshold: every pixel of it then fades to exactly 0, so drawing it changes nothing.
+===================
+*/
+static ID_INLINE bool R_SoftParticleQuadNear( const idDrawVert* corner, float baseDepth, const idVec3& localForward, float threshold )
+{
+	const float d0 = baseDepth + ( corner[0].xyz * localForward );
+	const float d1 = baseDepth + ( corner[1].xyz * localForward );
+	const float d2 = baseDepth + ( corner[2].xyz * localForward );
+	const float d3 = baseDepth + ( corner[3].xyz * localForward );
+	return d0 <= threshold && d1 <= threshold && d2 <= threshold && d3 <= threshold;
+}
+
+/*
+===================
+R_SoftParticleCullNearIndexes
+
+A .prt snapshot is built once per frame by the first view that reaches it, and every later view of the frame
+draws the very same vertices ( R_EntityDefDynamicModel hands back the cached model while
+def->dynamicModelFrameCount == tr.frameCount ). So the near-camera cull must not touch the snapshot: it drops
+whole quads from THIS view's index list instead. Model_prt lays a particle system out as vertices 4q..4q+3
+with indexes 6q..6q+5, so the kept quads' six indexes are copied, in order, into this frame's index memory.
+When nothing goes the surface keeps its own cached index list; when everything goes it is left with no indexes,
+which DrawShaderPasses skips. Returns the number of culled quads.
+===================
+*/
+static int R_SoftParticleCullNearIndexes( drawSurf_t* ds, const srfTriangles_t* tri, float baseDepth, const idVec3& localForward, float threshold )
+{
+	if( ( tri->numVerts & 3 ) != 0 || tri->numIndexes != ( tri->numVerts >> 2 ) * 6 )
+	{
+		return 0;	// not the plain quad layout Model_prt builds; draw it whole
+	}
+	const int numQuads = tri->numVerts >> 2;
+
+	int culledQuads = 0;
+	for( int q = 0; q < numQuads; q++ )
+	{
+		if( R_SoftParticleQuadNear( tri->verts + q * 4, baseDepth, localForward, threshold ) )
+		{
+			culledQuads++;
+		}
+	}
+	if( culledQuads == 0 )
+	{
+		return 0;	// nothing goes, so no scratch and no index copy
+	}
+
+	const int keptQuads = numQuads - culledQuads;
+	if( keptQuads == 0 )
+	{
+		ds->numIndexes = 0;		// "some deforms may disable themselves by setting numIndexes = 0"
+		return culledQuads;
+	}
+
+	idTempArray< triIndex_t > keptIndexes( keptQuads * 6 );
+	int kept = 0;
+	for( int q = 0; q < numQuads; q++ )
+	{
+		if( R_SoftParticleQuadNear( tri->verts + q * 4, baseDepth, localForward, threshold ) )
+		{
+			continue;
+		}
+		memcpy( keptIndexes.Ptr() + kept * 6, tri->indexes + q * 6, 6 * sizeof( triIndex_t ) );
+		kept++;
+	}
+
+	ds->indexCache = vertexCache.AllocIndex( keptIndexes.Ptr(), keptQuads * 6 );
+	ds->numIndexes = keptQuads * 6;
+	return culledQuads;
+}
+// ---- END TRACK T ----
+
 /*
 ===================
 R_AddSingleModel
@@ -1095,6 +1172,23 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				baseDrawSurf->ambientCache = tri->ambientCache;
 				baseDrawSurf->indexCache = tri->indexCache;
 
+				// ---- TRACK T ( WP-T2 ): the near-camera cull of a .prt surface, per view on its index list: the snapshot's
+				// vertices are shared by every view of the frame, so they are never touched ----
+				if( tri->particleQuads && shaderDeform == DFRM_NONE )
+				{
+					float nearBaseDepth = 0.0f, nearThreshold = 0.0f;
+					idVec3 nearLocalForward( vec3_zero );
+					if( R_SoftParticleNearCullSetup( vEntity, renderEntity, viewDef, shader, nearBaseDepth, nearLocalForward, nearThreshold ) )
+					{
+						const int culled = R_SoftParticleCullNearIndexes( baseDrawSurf, tri, nearBaseDepth, nearLocalForward, nearThreshold );
+						if( culled > 0 )
+						{
+							tr.softParticleQuadsCulled.Add( culled );
+						}
+					}
+				}
+				// ---- END TRACK T ----
+
 				baseDrawSurf->linkChain = NULL;		// link to the view
 				baseLinked = true;
 				baseDrawSurf->nextOnLight = vEntity->drawSurfs;
@@ -1660,6 +1754,10 @@ void R_AddModels()
 	// any light that intersects the view (for shadows).
 	//-------------------------------------------------
 
+	// ---- TRACK T ( WP-T2 ) ----
+	tr.softParticleQuadsCulled.SetValue( 0 );
+	// ---- END TRACK T ----
+
 	if( r_useParallelAddModels.GetBool() )
 	{
 		for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
@@ -1676,6 +1774,11 @@ void R_AddModels()
 			R_AddSingleModel( vEntity );
 		}
 	}
+
+	// ---- TRACK T ( WP-T2 ) ----
+	tr.pc.c_softParticleQuadsCulled += tr.softParticleQuadsCulled.GetValue();
+	tr.softParticleQuadsCulled.SetValue( 0 );
+	// ---- END TRACK T ----
 
 	//-------------------------------------------------
 	// Move the draw surfs to the view.

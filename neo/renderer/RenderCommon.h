@@ -1447,6 +1447,10 @@ public:
 	bool					drawSurfClampWarned;
 	performanceCounters_t	pc;					// performance counters
 
+	// ---- TRACK T ( WP-T2 ) ----
+	idSysInterlockedInteger	softParticleQuadsCulled;	// written by R_AddSingleModel jobs, folded into pc in R_AddModels
+	// ---- END TRACK T ----
+
 	viewEntity_t			identitySpace;		// can use if we don't know viewDef->worldSpace is valid
 
 	idScreenRect			renderCrops[MAX_RENDER_CROPS];
@@ -1730,6 +1734,11 @@ extern idCVar r_softParticles;
 extern idCVar r_softParticlesDistance;
 extern idCVar r_softParticlesDebug;
 // ---- END TRACK T ----
+// ---- TRACK T ( WP-T2 ) ----
+extern idCVar r_softParticlesNearStart;
+extern idCVar r_softParticlesNearLength;
+extern idCVar r_softParticlesNearCull;
+// ---- END TRACK T ----
 
 extern idCVar r_pbrDebug;
 extern idCVar r_showViewEnvprobes;
@@ -1925,6 +1934,88 @@ ID_INLINE bool R_SoftParticleDepthTarget( const viewDef_t* viewDef )
 	return viewDef != NULL && viewDef->viewEntitys != NULL && !viewDef->is2Dgui
 		   && !( viewDef->renderView.rdflags & RDF_IRRADIANCE )
 		   && viewDef->targetRender == NULL && !viewDef->isObliqueProjection;
+}
+// ---- END TRACK T ----
+
+// ---- TRACK T ( WP-T2 ) ----
+// True when every stage of the material can take the soft-particle fade, so a whole surface of it may be culled
+// against the near-camera zero zone. Mirrors what the back end's stage loop accepts ( WP-T1 ) plus the material's
+// own "noSoftParticle" opt-out.
+ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
+{
+	if( shader == NULL || shader->NoSoftParticle() || shader->GetNumStages() <= 0
+		|| shader->HasGui() || shader->Deform() != DFRM_NONE || shader->ReceivesLighting()
+		|| shader->GetSort() >= SS_POST_PROCESS )
+	{
+		return false;
+	}
+	for( int i = 0; i < shader->GetNumStages(); i++ )
+	{
+		const shaderStage_t* s = shader->GetStage( i );
+		if( s->lighting != SL_AMBIENT || s->newStage != NULL || s->texture.cinematic != NULL
+			|| s->texture.texgen != TG_EXPLICIT || R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// Decides whether the near-camera cull applies to this surface, and hands back the numbers it needs: the entity's
+// depth along the view's forward axis, the forward axis in entity space, and the depth under which a quad is fully
+// faded out. It takes the VIEW ENTITY because that is what the back end's hardness test reads ( weaponDepthHack /
+// modelDepthHack ), so a culled surface is always one that would have drawn with a zero fade.
+ID_INLINE bool R_SoftParticleNearCullSetup( const viewEntity_t* space, const renderEntity_t* renderEntity, const viewDef_t* viewDef,
+											const idMaterial* material, float& outBaseDepth, idVec3& outLocalForward, float& outThreshold )
+{
+	if( !r_softParticles.GetBool() || !r_softParticlesNearCull.GetBool() || r_softParticlesDebug.GetInteger() != 0 )
+	{
+		return false;	// the debug views draw every quad, culled or not
+	}
+	const float nearStart = r_softParticlesNearStart.GetFloat();
+	const float nearLen = r_softParticlesNearLength.GetFloat();
+	if( nearLen <= 0.0f || nearStart <= 1e-3f )
+	{
+		return false;
+	}
+	if( space == NULL || space->weaponDepthHack || space->modelDepthHack != 0.0f || space->isGuiSurface )
+	{
+		return false;
+	}
+	if( !R_SoftParticleDepthTarget( viewDef ) || !R_MaterialAllStagesSoft( material ) )
+	{
+		return false;
+	}
+	const idVec3d delta = idVec3d( renderEntity->origin ) - idVec3d( viewDef->renderView.vieworg );
+	const idVec3& fwd = viewDef->renderView.viewaxis[0];
+	outBaseDepth = ( float )( delta.x * fwd.x + delta.y * fwd.y + delta.z * fwd.z );
+	renderEntity->axis.ProjectVector( fwd, outLocalForward );
+	outThreshold = nearStart - 1e-3f;
+	return true;
+}
+
+// Compacts surviving 4-vertex quads in-place inside [quads, quads + createdVerts); returns kept vert count and increments culledQuads.
+ID_INLINE int R_SoftParticleCullNearQuads( idDrawVert* quads, int createdVerts, float baseDepth, const idVec3& localForward, float threshold, int& culledQuads )
+{
+	int kept = 0;
+	for( int q = 0; q + 3 < createdVerts; q += 4 )
+	{
+		const float d0 = baseDepth + ( quads[q + 0].xyz * localForward );
+		const float d1 = baseDepth + ( quads[q + 1].xyz * localForward );
+		const float d2 = baseDepth + ( quads[q + 2].xyz * localForward );
+		const float d3 = baseDepth + ( quads[q + 3].xyz * localForward );
+		if( d0 <= threshold && d1 <= threshold && d2 <= threshold && d3 <= threshold )
+		{
+			culledQuads++;
+			continue;
+		}
+		if( kept != q )
+		{
+			memcpy( quads + kept, quads + q, 4 * sizeof( idDrawVert ) );
+		}
+		kept += 4;
+	}
+	return kept;
 }
 // ---- END TRACK T ----
 

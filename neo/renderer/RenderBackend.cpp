@@ -5343,14 +5343,23 @@ static int FroxelFogBlendKind( const uint64 stateBits )
 idCVar r_softParticles( "r_softParticles", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "fade particle quads against scene depth" );
 idCVar r_softParticlesDistance( "r_softParticlesDistance", "16", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "default soft-particle fade distance in world units", 1.0f, 1024.0f );
 idCVar r_softParticlesDebug( "r_softParticlesDebug", "0", CVAR_RENDERER | CVAR_INTEGER, "0 off, 1 fade factor as grey, 2 soft green / marked hard red", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+// ---- TRACK T ( WP-T2 ) ----
+idCVar r_softParticlesNearStart( "r_softParticlesNearStart", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "near-camera fade start distance in world units", 0.0f, 64.0f );
+idCVar r_softParticlesNearLength( "r_softParticlesNearLength", "24", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "near-camera fade length in world units; 0 disables near fade", 0.0f, 128.0f );
+idCVar r_softParticlesNearCull( "r_softParticlesNearCull", "1", CVAR_RENDERER | CVAR_BOOL, "CPU-cull particle quads wholly nearer than r_softParticlesNearStart" );
+// ---- END TRACK T ----
 
 void idRenderBackend::WriteSoftParticleParms( const idMaterial* shader, int blendRule, int debugMode )
 {
-	const float dist = Max( r_softParticlesDistance.GetFloat(), 1.0f );
+	const float matDist = ( shader != NULL ) ? shader->GetSoftParticleDistance() : 0.0f;
+	const float dist = ( matDist > 0.0f ) ? matDist : Max( r_softParticlesDistance.GetFloat(), 1.0f );
 
 	softParticleParms_t parms;
 	parms.softParms.Set( 1.0f / dist, ( float )blendRule, viewDef->projectionMatrix[3 * 4 + 2], viewDef->projectionMatrix[2 * 4 + 2] );
-	parms.nearParms.Set( 0.0f, 0.0f, ( float )debugMode, 0.0f );
+	const float nearStart = Max( r_softParticlesNearStart.GetFloat(), 0.0f );
+	const float nearLen = r_softParticlesNearLength.GetFloat();
+	const float invNear = ( nearLen > 0.0f ) ? ( 1.0f / nearLen ) : 0.0f;
+	parms.nearParms.Set( nearStart, invNear, ( float )debugMode, 0.0f );
 
 	if( !softParticleParmsWritten || memcmp( &parms, &lastSoftParticleParms, sizeof( parms ) ) != 0 )
 	{
@@ -5366,7 +5375,7 @@ bool idRenderBackend::ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, 
 	for( int i = 0; i < numDrawSurfs; i++ )
 	{
 		const drawSurf_t* ds = drawSurfs[i];
-		if( ds->softParticle != 0 && !ds->space->weaponDepthHack && ds->space->modelDepthHack == 0.0f && ds->material != NULL )
+		if( ds->softParticle != 0 && !ds->space->weaponDepthHack && ds->space->modelDepthHack == 0.0f && ds->material != NULL && !ds->material->NoSoftParticle() )
 		{
 			return true;
 		}
@@ -5832,7 +5841,7 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 					{
 						const int softRule = R_SoftParticleBlendRule( stageGLState );
 						const bool depthHack = surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f;
-						const bool softStage = softParticleDepthValid && !depthHack && softRule >= 0;
+						const bool softStage = softParticleDepthValid && !depthHack && !shader->NoSoftParticle() && softRule >= 0;
 						const int softDebug = r_softParticlesDebug.GetInteger();
 						if( softStage )
 						{
