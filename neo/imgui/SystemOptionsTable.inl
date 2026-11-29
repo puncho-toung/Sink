@@ -35,6 +35,18 @@ static const optionChoice_t choicesOverlay[] =
 	{ 3, "Detailed Timings" },
 };
 
+// ---- the owner's word ( 2026-11-28 ): anisotropic filtering in the menu. r_maxAnisotropicFiltering is read where an image's
+// sampler is made; a change makes every loaded image's sampler again at the end of the frame ( idRenderBackend::CheckCVars ),
+// so the row takes effect at once. 16 is the most a graphics card offers ( Vulkan's and D3D12's limit ) ----
+static const optionChoice_t choicesAnisotropy[] =
+{
+	{ 1, "Off" },
+	{ 2, "2x" },
+	{ 4, "4x" },
+	{ 8, "8x" },
+	{ 16, "16x" },
+};
+
 // ---- TRACK J ( WP-J32 ): SMAA removed and supersampling built ( the owner's word, plan row 367 ). Off is the value 0, set
 // from the console: shown, not offered ( the panel's Left / Right step takes a list in any order ) ----
 // ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: the Method row is Yes ( MSAA + TAA, the default ), MSAA, SSAA,
@@ -271,6 +283,8 @@ static void BuildTable()
 	Choice( "Supersampling", "r_supersample", choicesSupersample ).Shown( shownSupersample ).Flags( OPTF_QUARTERS | OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", SUPERSAMPLE_MODES, NEEDS_SSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the graphics card's: 2x costs about as much as everything else in the frame, 4x more." );
 	// ---- END TRACK J ----
+	Choice( "Texture Filtering", "r_maxAnisotropicFiltering", choicesAnisotropy )
+	.Desc( "Anisotropic filtering: floors and walls seen at a shallow angle stay sharp into the distance instead of blurring. 8x is the default; 16x is sharper still, at a small cost to the graphics card. It works on textures, which MSAA does not touch, and takes effect at once." );
 	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How much of the past frames a pixel keeps: stronger is smoother and steadier, weaker is sharper in motion and shimmers more. It is 1 less the new frame's weight." );
 	Slider( "TAA Sharpening", "r_taaSharpen", 0.0f, 0.5f, 0.01f, "%.2f" ).Summary( "Sharpen" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )

@@ -188,7 +188,7 @@ void idImage::CreateSampler()
 	{
 		case TF_DEFAULT:
 			samplerDesc.setAllFilters( true )
-			.setMaxAnisotropy( r_maxAnisotropicFiltering.GetInteger() );
+			.setMaxAnisotropy( idMath::ClampInt( 1, 16, r_maxAnisotropicFiltering.GetInteger() ) );	// 16: Vulkan's and D3D12's limit; 0 or a typed 32 is not a valid sampler
 			break;
 
 		case TF_LINEAR:

@@ -3181,6 +3181,24 @@ void idRenderBackend::CheckCVars()
 		// clear caches because PSX rendering will use nearest texture filtering instead of linear
 		ClearCaches();
 	}
+
+	// anisotropic filtering ( the System Options panel's Texture Filtering row, the owner's word 2026-11-28 ): read where an
+	// image's sampler is made ( idImage::CreateSampler ), so a change makes every loaded image's sampler again, and the
+	// binding sets and cached samplers that hold the old ones are dropped ( the GPU keeps what frames in flight still use )
+	if( r_maxAnisotropicFiltering.IsModified() )
+	{
+		r_maxAnisotropicFiltering.ClearModified();
+		for( int i = 0; i < globalImages->images.Num(); i++ )
+		{
+			idImage* image = globalImages->images[i];
+			if( image != NULL && image->IsLoaded() )
+			{
+				image->CreateSampler();
+			}
+		}
+		bindingCache.Clear();
+		samplerCache.Clear();
+	}
 }
 
 /*
