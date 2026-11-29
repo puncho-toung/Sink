@@ -384,10 +384,14 @@ void LightGrid::CalculateLightGridPointPositions( const idRenderWorld* world, in
 					gridPoint->origin = ownOrigin;
 					ownCount++;
 
-					idVec3 oldOrigin;
-					if( R_FindValidLightGridOrigin( world, baseOrigin, -1, oldOrigin ) && ownOrigin != oldOrigin )
+					// the any-area search only feeds the console report's moved count, so it runs only with that report
+					if( printToConsole )
 					{
-						movedCount++;
+						idVec3 oldOrigin;
+						if( R_FindValidLightGridOrigin( world, baseOrigin, -1, oldOrigin ) && ownOrigin != oldOrigin )
+						{
+							movedCount++;
+						}
 					}
 				}
 				else
@@ -867,6 +871,14 @@ void idRenderWorldLocal::ParseLightGridPoints( idLexer* src, idFile* fileOut )
 		return;
 	}
 
+	// ---- TRACK J ( WP-J6 ) ----
+	if( imageProbeSize != LIGHTGRID_IRRADIANCE_SIZE || imageBorderSize != LIGHTGRID_IRRADIANCE_BORDER_SIZE )
+	{
+		common->Warning( "light grid area %i: tile %i border %i is not the layout this engine bakes and reads ( %i, %i ); its probes will be read wrong",
+						 areaIndex, imageProbeSize, imageBorderSize, LIGHTGRID_IRRADIANCE_SIZE, LIGHTGRID_IRRADIANCE_BORDER_SIZE );
+	}
+	// ---- END TRACK J ----
+
 	if( fileOut != NULL )
 	{
 		// write out the type so the binary reader knows what to instantiate
@@ -970,6 +982,14 @@ void idRenderWorldLocal::ReadBinaryLightGridPoints( idFile* file )
 		idLib::Error( "ReadBinaryLightGridPoints: bad imageBorderSize %i", imageBorderSize );
 		return;
 	}
+
+	// ---- TRACK J ( WP-J6 ) ----
+	if( imageProbeSize != LIGHTGRID_IRRADIANCE_SIZE || imageBorderSize != LIGHTGRID_IRRADIANCE_BORDER_SIZE )
+	{
+		common->Warning( "light grid area %i: tile %i border %i is not the layout this engine bakes and reads ( %i, %i ); its probes will be read wrong",
+						 areaIndex, imageProbeSize, imageBorderSize, LIGHTGRID_IRRADIANCE_SIZE, LIGHTGRID_IRRADIANCE_BORDER_SIZE );
+	}
+	// ---- END TRACK J ----
 
 	portalArea_t* area = &portalAreas[areaIndex];
 	area->lightGrid.area = areaIndex;
@@ -1731,7 +1751,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 	int limit = MAX_AREA_LIGHTGRID_POINTS;
 	// ---- TRACK J ( WP-J28 ) ----
-	int bounces = Max( 1, r_lightGridBounces.GetInteger() );
+	int bounces = idMath::ClampInt( 1, 8, r_lightGridBounces.GetInteger() );
 	float bounceGain = 1.0f;
 	// ---- END TRACK J ----
 	idVec3 gridSize = defaultLightGridSize;
@@ -1777,7 +1797,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			option.StripLeading( "bounce" );
 			bounces = atoi( option );
-			bounces = Max( 1, bounces );
+			// ---- TRACK J ( WP-J28 ) ----
+			bounces = idMath::ClampInt( 1, 8, bounces );
+			// ---- END TRACK J ----
 		}
 		// ---- TRACK J ( WP-J7 ) ----
 		else if( option.IcmpPrefix( "dirGain" ) == 0 )
@@ -2475,8 +2497,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 						}
 					}
 
-					common->Printf( "bounce %i area %i: mean abs change %.6f (%lld interior channels)\n",
-									bounce + 1, a, ( channelCount > 0 ) ? ( sumAbsDiff / ( double )channelCount ) : 0.0, ( long long )channelCount );
+					common->Printf( "bounce %i area %i: mean abs change %.6f (%lld interior channels)%s\n",
+									bounce + 1, a, ( channelCount > 0 ) ? ( sumAbsDiff / ( double )channelCount ) : 0.0, ( long long )channelCount,
+									( bounce == bounces - 1 && dirGain > 1.0f ) ? va( " ( includes D5 at dirGain %.2f )", dirGain ) : "" );
 				}
 
 				if( bounce + 1 < bounces )

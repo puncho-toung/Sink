@@ -81,8 +81,6 @@ int3 GetBaseGridCoord( float3 origin )
 
 void main( PS_IN fragment, out PS_OUT result )
 {
-	const int LIGHTGRID_IRRADIANCE_SIZE	= 32;
-
 	float3 globalPosition = fragment.texcoord0.xyz;
 	float3 globalNormal = normalize( fragment.texcoord1 );
 
@@ -112,10 +110,14 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// offset by one pixel border bleed size for linear filtering
 #if 1
-	// pc.rpScreenCorrectionFactor.x = probeSize - borderSize, e.g. ( 18 - 2 ) = 16
-	// pc.rpScreenCorrectionFactor.y = probeSize including border, e.g = 18
-	// pc.rpScreenCorrectionFactor.z = borderSize e.g = 2
-	// pc.rpScreenCorrectionFactor.w = probeSize factor accounting account offset border, e.g = ( 16 / 18 ) = 0.8888
+	// ---- TRACK J ( WP-J6 ) ----
+	// pc.rpScreenCorrectionFactor.x = interior texels of each tile ( 12 )
+	// pc.rpScreenCorrectionFactor.y = tile size including borders ( 16 )
+	// pc.rpScreenCorrectionFactor.z = both borders together ( 4 )
+	// pc.rpScreenCorrectionFactor.w = interior over size ( 0.75 )
+	// all from R_LightGridTileParms; octahedral -1 .. +1 lands on texel positions 2 .. 14 of each
+	// tile, which is the bake's interior ( RenderWorld_envprobes.cpp NormalizedOctCoord )
+	// ---- END TRACK J ----
 	float2 octCoordNormalizedToTextureDimensions = normalizedOctCoordZeroOne * pc.rpScreenCorrectionFactor.w;
 
 	float2 probeTopLeftPosition;

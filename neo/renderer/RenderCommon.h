@@ -1559,7 +1559,7 @@ extern idRenderSystemLocal	tr;
 // a capture view of bakeLightGrids: the probes and their reflections stay out of the grid's bounces
 ID_INLINE bool R_LightGridCaptureView( const viewDef_t* viewDef )
 {
-	return tr.bake != NULL && tr.bake->lightGridCapture && viewDef != NULL && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0;
+	return viewDef != NULL && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 && tr.bake != NULL && tr.bake->lightGridCapture;
 }
 // ---- END TRACK J ----
 

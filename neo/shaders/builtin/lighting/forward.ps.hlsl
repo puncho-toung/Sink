@@ -588,11 +588,16 @@ void main( PS_IN fragment, out PS_OUT result )
 
 		// offset by one pixel border bleed size for linear filtering
 #if 1
-		// pc.rpScreenCorrectionFactor.w = probeSize factor accounting account offset border, e.g = ( 16 / 18 ) = 0.8888
+		// ---- TRACK J ( WP-J6 ) ----
+		// pc.rpScreenCorrectionFactor.x = interior texels of each tile ( 12 )
+		// pc.rpScreenCorrectionFactor.y = tile size including borders ( 16 )
+		// pc.rpScreenCorrectionFactor.z = both borders together ( 4 )
+		// pc.rpScreenCorrectionFactor.w = interior over size ( 0.75 )
+		// all from R_LightGridTileParms; octahedral -1 .. +1 lands on texel positions 2 .. 14 of each
+		// tile, which is the bake's interior ( RenderWorld_envprobes.cpp NormalizedOctCoord )
+		// ---- END TRACK J ----
 		float2 octCoordNormalizedToTextureDimensions = ( normalizedOctCoordZeroOne + atlasOffset ) * pc.rpScreenCorrectionFactor.w;
 
-		// skip by default 2 pixels for each grid cell and offset the start position by (1,1)
-		// pc.rpScreenCorrectionFactor.z = borderSize e.g = 2
 		float2 probeTopLeftPosition;
 		probeTopLeftPosition.x = ( gridCoord2[0] * gridStep[0] + gridCoord2[2] * gridStep[1] ) * pc.rpScreenCorrectionFactor.z + pc.rpScreenCorrectionFactor.z * 0.5;
 		probeTopLeftPosition.y = ( gridCoord2[1] ) * pc.rpScreenCorrectionFactor.z + pc.rpScreenCorrectionFactor.z * 0.5;
