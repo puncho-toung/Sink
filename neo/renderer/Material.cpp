@@ -2730,12 +2730,21 @@ void idMaterial::ParseMaterial( idLexer& src )
 					const float d = token.GetFloatValue();
 					if( d > 0.0f )
 					{
-						softParticleDistance = d;
+						// at least 1, the cvar's own minimum: the shader divides by the distance, so a tiny one
+						// would make 1 / D overflow
+						softParticleDistance = Max( d, 1.0f );
 					}
 					else
 					{
 						src.Warning( "softParticle expects a positive distance" );
 					}
+				}
+				else if( token.type == TT_PUNCTUATION && token == "-" )
+				{
+					// the lexer hands the sign back as punctuation: read the number after it and drop it too, so
+					// the outer loop does not warn twice more, once for the "-" and once for the digits
+					src.ReadTokenOnLine( &token );
+					src.Warning( "softParticle expects a positive distance" );
 				}
 				else
 				{

@@ -5349,25 +5349,27 @@ idCVar r_softParticlesNearLength( "r_softParticlesNearLength", "24", CVAR_RENDER
 idCVar r_softParticlesNearCull( "r_softParticlesNearCull", "1", CVAR_RENDERER | CVAR_BOOL, "CPU-cull particle quads wholly nearer than r_softParticlesNearStart" );
 // ---- END TRACK T ----
 
-void idRenderBackend::WriteSoftParticleParms( const idMaterial* shader, int blendRule, int debugMode )
+// Writes the view's soft-particle constants once: the depth decode from this view's projection and the near fade from
+// the cvars as this view's front end read them ( viewDef_t::softParticles* ). Called where the view's depth becomes
+// valid ( DrawViewInternal ), before any stage binds the soft program.
+void idRenderBackend::WriteSoftParticleViewParms()
 {
-	const float matDist = ( shader != NULL ) ? shader->GetSoftParticleDistance() : 0.0f;
-	const float dist = ( matDist > 0.0f ) ? matDist : Max( r_softParticlesDistance.GetFloat(), 1.0f );
-
 	softParticleParms_t parms;
-	parms.softParms.Set( 1.0f / dist, ( float )blendRule, viewDef->projectionMatrix[3 * 4 + 2], viewDef->projectionMatrix[2 * 4 + 2] );
-	const float nearStart = Max( r_softParticlesNearStart.GetFloat(), 0.0f );
-	const float nearLen = r_softParticlesNearLength.GetFloat();
-	const float invNear = ( nearLen > 0.0f ) ? ( 1.0f / nearLen ) : 0.0f;
-	parms.nearParms.Set( nearStart, invNear, ( float )debugMode, 0.0f );
+	parms.viewParms.Set( viewDef->projectionMatrix[3 * 4 + 2], viewDef->projectionMatrix[2 * 4 + 2],
+		viewDef->softParticlesNearStart, viewDef->softParticlesNearLength > 0.0f ? 1.0f / viewDef->softParticlesNearLength : 0.0f );
+	commandList->writeBuffer( softParticleParms, &parms, sizeof( parms ) );
+}
 
-	if( !softParticleParmsWritten || memcmp( &parms, &lastSoftParticleParms, sizeof( parms ) ) != 0 )
-	{
-		commandList->writeBuffer( softParticleParms, &parms, sizeof( parms ) );
-		lastSoftParticleParms = parms;
-		softParticleParmsWritten = true;
-		softParticleParmsCommits++;
-	}
+// The per-stage values ride the spare lanes of rpAlphaTest ( y invDistance, z blendRule, w debug; .x stays the alpha
+// test value, 0 for these stages ), so the volatile buffer is not touched per draw ( the second review wave: a write
+// per soft draw whose blend rule or distance differed from the last could exhaust the ring on Vulkan ).
+void idRenderBackend::SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode )
+{
+	const float matDist = shader->GetSoftParticleDistance();
+	const float dist = ( matDist > 0.0f ) ? Max( matDist, 1.0f ) : viewDef->softParticlesDistance;
+	const idVec4 stageParms( 0.0f, 1.0f / dist, ( float )blendRule, ( float )debugMode );
+	renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, stageParms.ToFloatPtr() );
+	softParticleStageParmsSet = true;
 }
 
 bool idRenderBackend::ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const
@@ -5375,7 +5377,8 @@ bool idRenderBackend::ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, 
 	for( int i = 0; i < numDrawSurfs; i++ )
 	{
 		const drawSurf_t* ds = drawSurfs[i];
-		if( ds->softParticle != 0 && ds->jointCache == 0 && !ds->space->weaponDepthHack && ds->space->modelDepthHack == 0.0f && ds->material != NULL && R_MaterialHasSoftStage( ds->material ) )
+		if( ds->softParticle != 0 && ds->jointCache == 0 && ds->numIndexes > 0 && !ds->space->weaponDepthHack && ds->space->modelDepthHack == 0.0f
+			&& !ds->space->isGuiSurface && ds->material != NULL && ds->material->GetSort() < SS_POST_PROCESS && R_MaterialHasSoftStage( ds->material ) )
 		{
 			return true;
 		}
@@ -5837,13 +5840,13 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				else
 				{
 					// ---- TRACK T ( WP-T1 ) ----
-					if( surf->softParticle != 0 && r_softParticles.GetBool() )
+					if( surf->softParticle != 0 && viewDef->softParticles )
 					{
 						const int softRule = R_SoftParticleBlendRule( stageGLState );
 						const bool depthHack = surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f;
 						const bool softStage = softParticleDepthValid && !depthHack && !shader->NoSoftParticle() && softRule >= 0
 							&& shader->Coverage() == MC_TRANSLUCENT && pStage->texture.texgen == TG_EXPLICIT;
-						const int softDebug = r_softParticlesDebug.GetInteger();
+						const int softDebug = viewDef->softParticlesDebug;
 						if( softStage )
 						{
 							pc.c_softParticleStages++;
@@ -5853,18 +5856,21 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 							pc.c_softParticleStagesHard++;
 						}
 
-						if( softDebug == 2 )
+						// debug 2 acts only where the soft program would really bind ( valid depth, explicit texgen ): the
+						// program rebinds over PrepareStageTexturing's choices otherwise ( probe captures, portals, cube
+						// texgen ), so elsewhere the stage takes the normal path below
+						if( softDebug == 2 && softParticleDepthValid && pStage->texture.texgen == TG_EXPLICIT )
 						{
 							renderProgManager.BindShader_TextureVertexColorSoft();
-							WriteSoftParticleParms( shader, Max( softRule, 0 ), softStage ? 2 : 3 );
-							stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
+							SetSoftParticleStageParms( shader, Max( softRule, 0 ), softStage ? 2 : 3 );
+							stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS | GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK | GLS_ALPHAMASK ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
 							softDebugActive = true;
 						}
 						else if( softStage && softDebug == 1 )
 						{
 							renderProgManager.BindShader_TextureVertexColorSoft();
-							WriteSoftParticleParms( shader, softRule, 1 );
-							stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
+							SetSoftParticleStageParms( shader, softRule, 1 );
+							stageGLState = ( stageGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS | GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK | GLS_ALPHAMASK ) ) | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO;
 							softDebugActive = true;
 						}
 						else if( softStage )
@@ -5877,7 +5883,7 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 							{
 								renderProgManager.BindShader_TextureVertexColorSoft();
 							}
-							WriteSoftParticleParms( shader, softRule, 0 );
+							SetSoftParticleStageParms( shader, softRule, 0 );
 						}
 						else if( fogKind >= 0 )
 						{
@@ -5981,6 +5987,14 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 	{
 		( ( msaaActive && globalFramebuffers.msaaFBO != NULL ) ? globalFramebuffers.msaaFBO : globalFramebuffers.hdrFBO )->Bind();
 	}
+
+	// ---- TRACK T ( WP-T1 ): the soft stages' lanes of rpAlphaTest back to zero, as every other pass leaves it ----
+	if( softParticleStageParmsSet )
+	{
+		renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, vec4_zero.ToFloatPtr() );
+		softParticleStageParmsSet = false;
+	}
+	// ---- END TRACK T ----
 
 	renderLog.CloseBlock();
 	return i;
@@ -8041,12 +8055,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	if( R_UseHiZ() && is3D )
 	{
 		BuildHierarchicalDepth();
-		if( softDepthTarget )
+		if( softDepthTarget && _viewDef->softParticles )
 		{
 			softParticleDepthValid = true;
+			WriteSoftParticleViewParms();
 		}
 	}
-	else if( softDepthTarget && r_softParticles.GetBool() && ViewHasSoftParticles( drawSurfs, numDrawSurfs ) )
+	else if( softDepthTarget && _viewDef->softParticles && ViewHasSoftParticles( drawSurfs, numDrawSurfs ) )
 	{
 		OPTICK_GPU_EVENT( "SoftParticle_Depth" );
 		renderLog.OpenMainBlock( MRB_SOFT_PARTICLE_DEPTH );
@@ -8057,6 +8072,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		renderLog.CloseMainBlock();
 		ResetGraphicsStateCache();
 		softParticleDepthValid = true;
+		WriteSoftParticleViewParms();
 	}
 	// ---- END TRACK T ----
 

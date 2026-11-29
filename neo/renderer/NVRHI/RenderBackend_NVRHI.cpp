@@ -246,10 +246,8 @@ void idRenderBackend::Init()
 	froxelFogParms = deviceManager->GetDevice()->createBuffer( fogParmsDesc );
 
 	// ---- TRACK T ( WP-T1 ) ----
-	// a write only when the 32 bytes differ from the last write ( WriteSoftParticleParms ), but stages that alternate blend
-	// rules or distances write once a draw: 8192 versions ( 2 MB at 256-byte alignment ) hold about 2,700 such draws a frame
-	// over the three frames in flight; GL_EndFrame warns past 2,048 ( review QR4 F9 )
-	const int MAX_SOFT_PARTICLE_PARMS_VERSIONS = 8192;
+	// written once a 3D view that draws soft particles ( WriteSoftParticleViewParms ): the fog's count
+	const int MAX_SOFT_PARTICLE_PARMS_VERSIONS = 256;
 	nvrhi::BufferDesc softParmsDesc;
 	softParmsDesc.byteSize = sizeof( softParticleParms_t );
 	softParmsDesc.debugName = "SoftParticleParms";
@@ -257,6 +255,9 @@ void idRenderBackend::Init()
 	softParmsDesc.isVolatile = true;
 	softParmsDesc.maxVersions = MAX_SOFT_PARTICLE_PARMS_VERSIONS;
 	softParticleParms = deviceManager->GetDevice()->createBuffer( softParmsDesc );
+	// the constructor's zeroing does not survive a backend restart: Init runs again on a re-init
+	softParticleDepthValid = false;
+	softParticleStageParmsSet = false;
 	// ---- END TRACK T ----
 
 	// Maximum resolution of one tile within tiled shadow map. Resolution must be power of two and
@@ -2817,11 +2818,6 @@ void idRenderBackend::GL_StartFrame()
 
 	commandList->open();
 
-	// ---- TRACK T ( WP-T1 ) ----
-	softParticleParmsWritten = false;
-	softParticleParmsCommits = 0;
-	// ---- END TRACK T ----
-
 	renderLog.StartFrame( commandList );
 	renderLog.OpenMainBlock( MRB_GPU_TIME );
 
@@ -2997,15 +2993,6 @@ void idRenderBackend::GL_EndFrame()
 	// ---- TRACK F ( F3 ): this frame's commits of the render parms, against their rings ----
 	renderProgManager.CheckFrameCommits();
 	// ---- END TRACK F ----
-
-	// ---- TRACK T ( WP-T1 ) ----
-	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && softParticleParmsCommits > 2048 && !softParticleParmsWarned )
-	{
-		softParticleParmsWarned = true;
-		common->Warning( "soft particles: SoftParticleParms committed %d times in one frame (ring maxVersions = 8192)", softParticleParmsCommits );
-	}
-	softParticleParmsCommits = 0;
-	// ---- END TRACK T ----
 }
 
 /*
@@ -3614,11 +3601,8 @@ idRenderBackend::idRenderBackend()
 	froxelFogLightsTaken = false;	// TRACK V ( V5 )
 
 	// ---- TRACK T ( WP-T1 ) ----
-	memset( &lastSoftParticleParms, 0, sizeof( lastSoftParticleParms ) );
-	softParticleParmsWritten = false;
-	softParticleParmsCommits = 0;
-	softParticleParmsWarned = false;
 	softParticleDepthValid = false;
+	softParticleStageParmsSet = false;
 	// ---- END TRACK T ----
 
 	memset( &glConfig, 0, sizeof( glConfig ) );

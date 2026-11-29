@@ -611,20 +611,19 @@ private:
 	bool							froxelFogLightsTaken;
 	// ---- END TRACK V ----
 	// ---- TRACK T ( WP-T1 ) ----
+	// the volatile buffer holds only per-VIEW values, written once a 3D view that draws soft particles; the per-stage
+	// values ride the spare lanes of the per-draw render parm rpAlphaTest ( y invDistance, z blendRule, w debug )
 	struct softParticleParms_t
 	{
-		idVec4	softParms;	// x = invDistance, y = blendRule, z = depthZ (P[14]), w = depthW (P[10])
-		idVec4	nearParms;	// x = nearStart, y = invNearLength (0 = off), z = debugMode (0..3), w = 0
+		idVec4	viewParms;	// x = depthZ (P[14]), y = depthW (P[10]), z = nearStart, w = invNearLength (0 = off)
 	};
-	compile_time_assert( sizeof( softParticleParms_t ) == 32 );
+	compile_time_assert( sizeof( softParticleParms_t ) == 16 );
 
 	nvrhi::BufferHandle				softParticleParms;
-	softParticleParms_t				lastSoftParticleParms;
-	bool							softParticleParmsWritten;
-	int								softParticleParmsCommits;
-	bool							softParticleParmsWarned;
 	bool							softParticleDepthValid;
-	void							WriteSoftParticleParms( const idMaterial* shader, int blendRule, int debugMode );
+	bool							softParticleStageParmsSet;	// a stage set rpAlphaTest's soft lanes this DrawShaderPasses; reset before it returns
+	void							WriteSoftParticleViewParms();
+	void							SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode );
 	bool							ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const;
 	// ---- END TRACK T ----
 	MipMapGenPass*					hiZGenPass;

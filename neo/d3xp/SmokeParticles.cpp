@@ -431,6 +431,7 @@ bool idSmokeParticles::UpdateRenderEntity( renderEntity_s* renderEntity, const r
 		}
 		int	quads = count * stage->NumQuadsPerParticle();
 		srfTriangles_t* tri = renderEntity->hModel->AllocSurfaceTriangles( quads * 4, quads * 6 );
+		tri->particleQuads = true;	// TRACK T ( WP-T2 ): the same quads as a .prt stage's, drawn soft and culled near the eye
 		tri->numIndexes = quads * 6;
 		tri->numVerts = quads * 4;
 

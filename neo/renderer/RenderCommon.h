@@ -853,6 +853,14 @@ struct viewDef_t
 	bool				invalidateHistory;		// first main view after a map load: the backend drops previous-frame state
 
 	bool                isObliqueProjection;    // true if this view has an oblique projection
+	// ---- TRACK T ( WP-T1 ): the soft-particle cvars as this view's front end read them; the back end and the cull read
+	// these, never the cvars, so a console change lands on both in the same frame ----
+	bool				softParticles;			// r_softParticles
+	int					softParticlesDebug;		// r_softParticlesDebug
+	float				softParticlesDistance;	// r_softParticlesDistance, at least 1
+	float				softParticlesNearStart;	// r_softParticlesNearStart, at least 0
+	float				softParticlesNearLength;	// r_softParticlesNearLength ( 0: no near fade )
+	// ---- END TRACK T ----
 	int					numClipPlanes;			// mirrors will often use a single clip plane
 	idPlane				clipPlanes[MAX_CLIP_PLANES];		// in world space, the positive side
 	// of the plane is the visible side
@@ -1959,7 +1967,8 @@ ID_INLINE bool R_MaterialHasSoftStage( const idMaterial* shader )
 // ---- TRACK T ( WP-T2 ) ----
 // True when every stage of the material can take the soft-particle fade, so a whole surface of it may be culled
 // against the near-camera zero zone. Mirrors what the back end's stage loop accepts ( WP-T1 ) plus the material's
-// own "noSoftParticle" opt-out.
+// own "noSoftParticle" opt-out. A stage that passes the glow gate is left out too: culling the surface would change
+// the bloom gate's state ( the view's first glow stage clears the glow mask, and the style slots depend on it ).
 ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
 {
 	if( shader == NULL || shader->NoSoftParticle() || shader->GetNumStages() <= 0
@@ -1972,7 +1981,8 @@ ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
 	{
 		const shaderStage_t* s = shader->GetStage( i );
 		if( s->lighting != SL_AMBIENT || s->newStage != NULL || s->texture.cinematic != NULL
-			|| s->texture.texgen != TG_EXPLICIT || s->stencilStage != NULL || R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
+			|| s->texture.texgen != TG_EXPLICIT || s->stencilStage != NULL || s->glowMark != GLOW_MARK_NONE
+			|| R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
 		{
 			return false;
 		}
@@ -1987,12 +1997,14 @@ ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
 ID_INLINE bool R_SoftParticleNearCullSetup( const viewEntity_t* space, const renderEntity_t* renderEntity, const viewDef_t* viewDef,
 											const idMaterial* material, float& outBaseDepth, idVec3& outLocalForward, float& outThreshold )
 {
-	if( !r_softParticles.GetBool() || !r_softParticlesNearCull.GetBool() || r_softParticlesDebug.GetInteger() != 0 )
+	if( viewDef == NULL || !viewDef->softParticles || !r_softParticlesNearCull.GetBool() || viewDef->softParticlesDebug != 0 )
 	{
 		return false;	// the debug views draw every quad, culled or not
 	}
-	const float nearStart = r_softParticlesNearStart.GetFloat();
-	const float nearLen = r_softParticlesNearLength.GetFloat();
+	// the view's own copies, not the cvars: with com_smp the front end of frame N + 1 runs beside the back end of
+	// frame N, and the cull and the fade must read the same numbers ( R_RenderView set them for this view )
+	const float nearStart = viewDef->softParticlesNearStart;
+	const float nearLen = viewDef->softParticlesNearLength;
 	if( nearLen <= 0.0f || nearStart <= 1e-3f )
 	{
 		return false;
@@ -2015,17 +2027,29 @@ ID_INLINE bool R_SoftParticleNearCullSetup( const viewEntity_t* space, const ren
 	return true;
 }
 
+// True when no pixel of one particle quad can have a near fade above 0. The view depth is affine over the quad, so inside it
+// lies between the corners' least and greatest depth; a multisampled view runs the pixel shader at the pixel centre, which for
+// a partly covered edge pixel lies up to about half a pixel outside the quad, where the depth is extrapolated by less than the
+// corners' range for any quad a pixel or more across ( review O-F3 ). So the deepest corner plus that range must still be in the
+// zero zone; a quad facing the view ( every corner at one depth ) is tested by its depth alone, as before
+ID_INLINE bool R_SoftParticleQuadInZeroZone( const idDrawVert* corner, float baseDepth, const idVec3& localForward, float threshold )
+{
+	const float d0 = baseDepth + ( corner[0].xyz * localForward );
+	const float d1 = baseDepth + ( corner[1].xyz * localForward );
+	const float d2 = baseDepth + ( corner[2].xyz * localForward );
+	const float d3 = baseDepth + ( corner[3].xyz * localForward );
+	const float dMax = Max( Max( d0, d1 ), Max( d2, d3 ) );
+	const float dMin = Min( Min( d0, d1 ), Min( d2, d3 ) );
+	return dMax + ( dMax - dMin ) <= threshold;
+}
+
 // Compacts surviving 4-vertex quads in-place inside [quads, quads + createdVerts); returns kept vert count and increments culledQuads.
 ID_INLINE int R_SoftParticleCullNearQuads( idDrawVert* quads, int createdVerts, float baseDepth, const idVec3& localForward, float threshold, int& culledQuads )
 {
 	int kept = 0;
 	for( int q = 0; q + 3 < createdVerts; q += 4 )
 	{
-		const float d0 = baseDepth + ( quads[q + 0].xyz * localForward );
-		const float d1 = baseDepth + ( quads[q + 1].xyz * localForward );
-		const float d2 = baseDepth + ( quads[q + 2].xyz * localForward );
-		const float d3 = baseDepth + ( quads[q + 3].xyz * localForward );
-		if( d0 <= threshold && d1 <= threshold && d2 <= threshold && d3 <= threshold )
+		if( R_SoftParticleQuadInZeroZone( quads + q, baseDepth, localForward, threshold ) )
 		{
 			culledQuads++;
 			continue;

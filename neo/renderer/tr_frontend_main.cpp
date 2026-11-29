@@ -1009,6 +1009,14 @@ void R_RenderView( viewDef_t* parms )
 
 	tr.viewDef = parms;
 
+	// ---- TRACK T ( WP-T1 ) ----
+	parms->softParticles = r_softParticles.GetBool();
+	parms->softParticlesDebug = r_softParticlesDebug.GetInteger();
+	parms->softParticlesDistance = Max( r_softParticlesDistance.GetFloat(), 1.0f );
+	parms->softParticlesNearStart = Max( r_softParticlesNearStart.GetFloat(), 0.0f );
+	parms->softParticlesNearLength = Max( r_softParticlesNearLength.GetFloat(), 0.0f );
+	// ---- END TRACK T ----
+
 	// X0 ( S35 ): subviews and GUI worlds are copies of their parent's viewDef, so what the tracks hang on a view is cleared per view
 	parms->shadowCacheView = NULL;
 	parms->lightListView = NULL;

@@ -95,7 +95,7 @@ void main( in PS_IN fragment, out PS_OUT result )
 // ---- TRACK T ( WP-T1 ) ----
 #if defined( USE_SOFT_PARTICLE ) && USE_SOFT_PARTICLE
 	result.color = SoftParticleApply( result.color, fragment.position );
-	if( softParticleParms.nearParms.z >= 0.5 )
+	if( pc.rpAlphaTest.w >= 0.5 )
 	{
 #if defined( USE_GLOW ) && USE_GLOW
 		result.glow = float4( 0.0, 0.0, 0.0, 0.0 );

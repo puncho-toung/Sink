@@ -389,23 +389,6 @@ public:
 // ---- TRACK T ( WP-T2 ) ----
 /*
 ===================
-R_SoftParticleQuadNear
-
-True when all four corners of one particle quad sit nearer to the eye, along the view's forward axis, than
-threshold: every pixel of it then fades to exactly 0, so drawing it changes nothing.
-===================
-*/
-static ID_INLINE bool R_SoftParticleQuadNear( const idDrawVert* corner, float baseDepth, const idVec3& localForward, float threshold )
-{
-	const float d0 = baseDepth + ( corner[0].xyz * localForward );
-	const float d1 = baseDepth + ( corner[1].xyz * localForward );
-	const float d2 = baseDepth + ( corner[2].xyz * localForward );
-	const float d3 = baseDepth + ( corner[3].xyz * localForward );
-	return d0 <= threshold && d1 <= threshold && d2 <= threshold && d3 <= threshold;
-}
-
-/*
-===================
 R_SoftParticleCullNearIndexes
 
 A .prt snapshot is built once per frame by the first view that reaches it, and every later view of the frame
@@ -423,19 +406,35 @@ static int R_SoftParticleCullNearIndexes( drawSurf_t* ds, const srfTriangles_t* 
 	{
 		return 0;	// not the plain quad layout Model_prt builds; draw it whole
 	}
+	// Early out on the surface's bounds: no point of it is nearer than the bounds' corner nearest along the view's
+	// forward axis, and a surface that starts beyond the threshold keeps every quad. This is the common case for every
+	// emitter that is not at the eye, and it costs three multiplies
+	if( tri->bounds.IsCleared() )
+	{
+		return 0;
+	}
+	float nearestDepth = baseDepth;
+	for( int i = 0; i < 3; i++ )
+	{
+		nearestDepth += Min( tri->bounds[0][i] * localForward[i], tri->bounds[1][i] * localForward[i] );
+	}
+	if( nearestDepth > threshold )
+	{
+		return 0;
+	}
 	const int numQuads = tri->numVerts >> 2;
 
 	int culledQuads = 0;
 	for( int q = 0; q < numQuads; q++ )
 	{
-		if( R_SoftParticleQuadNear( tri->verts + q * 4, baseDepth, localForward, threshold ) )
+		if( R_SoftParticleQuadInZeroZone( tri->verts + q * 4, baseDepth, localForward, threshold ) )
 		{
 			culledQuads++;
 		}
 	}
 	if( culledQuads == 0 )
 	{
-		return 0;	// nothing goes, so no scratch and no index copy
+		return 0;	// nothing goes, so no index block and no index copy
 	}
 
 	const int keptQuads = numQuads - culledQuads;
@@ -445,19 +444,24 @@ static int R_SoftParticleCullNearIndexes( drawSurf_t* ds, const srfTriangles_t* 
 		return culledQuads;
 	}
 
-	idTempArray< triIndex_t > keptIndexes( keptQuads * 6 );
+	// The kept indexes go straight into this frame's index memory: reserve the block with a NULL source ( which
+	// uploads nothing and leaves the block mapped, as idGuiModel::BeginFrame does ) and write it through the map.
+	// A private scratch array would be read past its end: idIndexBuffer::Update copies the length rounded up to 16
+	// bytes ( idBufferObject::UpdateSpan ), so keptQuads * 6 indexes is up to 14 bytes too few
+	const vertCacheHandle_t handle = vertexCache.AllocIndex( NULL, keptQuads * 6 );
+	triIndex_t* dst = ( triIndex_t* )vertexCache.MappedIndexBuffer( handle );
 	int kept = 0;
 	for( int q = 0; q < numQuads; q++ )
 	{
-		if( R_SoftParticleQuadNear( tri->verts + q * 4, baseDepth, localForward, threshold ) )
+		if( R_SoftParticleQuadInZeroZone( tri->verts + q * 4, baseDepth, localForward, threshold ) )
 		{
 			continue;
 		}
-		memcpy( keptIndexes.Ptr() + kept * 6, tri->indexes + q * 6, 6 * sizeof( triIndex_t ) );
+		memcpy( dst + kept * 6, tri->indexes + q * 6, 6 * sizeof( triIndex_t ) );
 		kept++;
 	}
 
-	ds->indexCache = vertexCache.AllocIndex( keptIndexes.Ptr(), keptQuads * 6 );
+	ds->indexCache = handle;
 	ds->numIndexes = keptQuads * 6;
 	return culledQuads;
 }
