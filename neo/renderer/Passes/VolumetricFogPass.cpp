@@ -37,6 +37,8 @@ If you have questions concerning this license or the applicable additional terms
 #include <sys/DeviceManager.h>		// TRACK J ( WP-J17 ): whether a shader may run once a sample
 #include "renderer/VolumetricFog.h"		// the take rule and the reach
 
+extern DeviceManager* deviceManager;	// TRACK J ( WP-J17 )
+
 // ---- TRACK J ( WP-J17 ): the fog apply of a multisampled main view a sample at a time ( Apply ), where TAA does not run ( MSAA
 // alone ). Phase B measured it on owed/fogsh with fog over the whole view at 1920 x 1080: at 4x 197 us against 52 a pixel at
 // a time ( 8x: 765 against 218 ); at a silhouette against fog the per-pixel apply fogs every sample to the pixel centre's
@@ -323,6 +325,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_HistoryMedium( 0.0f )
 	, m_JitterIndex( 0 )
 	, m_ApplyColor( NULL )
+	, m_ApplySamplesFound( false )		// TRACK J ( WP-J17 )
 	, m_RenderedView( NULL )
 	, m_RenderedFogLights( false )
 	, m_BoundsOn( false )
@@ -438,13 +441,8 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	m_ApplyVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_VERTEX, "", noMacros, true, LAYOUT_DRAW_VERT ) );
 	// ---- TRACK J ( WP-J17 ): the apply's two forms, one a pixel and one a sample ( a multisampled main view, r_msaaFogSamples ) ----
 	const idList<shaderMacro_t> pixelMacros = { { "APPLY_SAMPLES", "0" } };
-	const idList<shaderMacro_t> sampleMacros = { { "APPLY_SAMPLES", "1" } };
 	m_ApplyPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "", pixelMacros, true, LAYOUT_DRAW_VERT ) );
-	extern DeviceManager* deviceManager;
-	if( deviceManager != NULL && deviceManager->GetSampleRateShadingSupported() )		// its module declares sample-rate shading
-	{
-		m_ApplyPSSamples = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "_samples", sampleMacros, true, LAYOUT_DRAW_VERT ) );
-	}
+	FindSampleApply();
 	// ---- END TRACK J ----
 
 	// the fog set's three items at the registers shaders/froxel_fog.inc.hlsl gives them, the scene depth and the
@@ -2423,6 +2421,33 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 
 /*
 ========================
+VolumetricFogPass::FindSampleApply, ForgetSampleApply
+
+TRACK J ( WP-J17 ): the apply's form a sample at a time ( APPLY_SAMPLES 1 ), found where the device runs a shader once a
+sample ( its module declares sample-rate shading ), at the pass's making and again after reloadShaders ( ForgetSampleApply,
+from idRenderBackend::ResetPipelineCache: the Neon review of phase B, 9 ), which drops it and its pipeline
+========================
+*/
+void VolumetricFogPass::FindSampleApply()
+{
+	m_ApplySamplesFound = true;
+	m_ApplyPSSamples = nullptr;
+	if( deviceManager != NULL && deviceManager->GetSampleRateShadingSupported() )
+	{
+		const idList<shaderMacro_t> sampleMacros = { { "APPLY_SAMPLES", "1" } };
+		m_ApplyPSSamples = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "_samples", sampleMacros, true, LAYOUT_DRAW_VERT ) );
+	}
+}
+
+void VolumetricFogPass::ForgetSampleApply()
+{
+	m_ApplySamplesFound = false;
+	m_ApplyPSSamples = nullptr;
+	m_ApplyPipelineSamples = nullptr;
+}
+
+/*
+========================
 VolumetricFogPass::Apply
 
 Fogs the opaque picture of the fog view, in the backend's MRB_VOLUMETRICS_APPLY block: one triangle over the
@@ -2464,6 +2489,10 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	// ---- TRACK J ( WP-J17 ): a multisampled main view's colour is fogged a sample at a time on its multisampled depth where
 	// r_msaaFogSamples asks for it, else a pixel at a time on the single-sampled prepass's depth as every view ----
 	const int samplesMode = r_msaaFogSamples.GetInteger();
+	if( !m_ApplySamplesFound && color->getDesc().sampleCount > 1 )
+	{
+		FindSampleApply();		// again after reloadShaders
+	}
 	const bool perSample = color->getDesc().sampleCount > 1 && backEnd.msaaActive && globalFramebuffers.msaaDepth != NULL && m_ApplyPSSamples
 						   && ( samplesMode == 1 || ( samplesMode == 2 && !viewDef->taaJittered ) );
 	if( perSample )

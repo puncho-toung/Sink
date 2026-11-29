@@ -91,8 +91,10 @@ public:
 	void	Apply( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );		// the composite
 	void	DebugTools( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// track V's debug overlay, called from DBG_RenderDebugTools
 	bool	ProbeStageTranslucent( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// V5: a probe's centre pixel behind the translucents; true where it copied
+	void	ForgetSampleApply();	// TRACK J ( WP-J17 ): reloadShaders; the apply a sample at a time is found and made again at its next use
 
 private:
+	void	FindSampleApply();		// TRACK J ( WP-J17 )
 	struct kernel_t
 	{
 		nvrhi::ShaderHandle				shader;
@@ -209,6 +211,7 @@ private:
 	nvrhi::GraphicsPipelineHandle	m_ApplyPipeline;
 	nvrhi::ShaderHandle				m_ApplyPSSamples;			// TRACK J ( WP-J17 ): the apply a sample at a time
 	nvrhi::GraphicsPipelineHandle	m_ApplyPipelineSamples;		// TRACK J ( WP-J17 )
+	bool							m_ApplySamplesFound;		// TRACK J ( WP-J17 ): m_ApplyPSSamples was looked for ( FindSampleApply )
 
 	const viewDef_t*				m_RenderedView;		// the view Render() filled the volumes for: its apply alone may read them
 	bool							m_RenderedFogLights;	// V5: and whether its inject took fog lights

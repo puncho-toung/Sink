@@ -438,21 +438,22 @@ bool R_UseSupersampling()
 // 8 and lowered to the largest count the device makes for all of the scene's formats ( DeviceManager::GetMsaaSampleMask ),
 // then, phase B ( the Fable review's 6 ), halved while the multisampled targets at the window's size would pass r_msaaMaxMB:
 // 20 bytes a sample ( RGBA16F colour 8, D32S8 depth counted at 8, RG16F glow mask 4 ); at 1920 x 1080, 4x is 166 MB and
-// 8x 332; at 3840 x 2160 8x would be 1327 MB, over the default's 1024, and runs as 4x ----
-idCVar r_msaaMaxMB( "r_msaaMaxMB", "1024", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most memory MSAA's multisampled targets may take at the window's size, in MB ( 10^6 bytes ); the count is halved until they fit, said once on the console", 64, 65536 );
+// 8x 332; at 3840 x 2160 8x would be 1327 MB, over the default's 1024, and runs as 4x. The halving takes only counts the device
+// makes and stops at the least of them ( the reviews of phase B, Fable 6 and Neon 5 ): the two MSAA methods always draw
+// multisampled, and a cap below the least count's size, which only a developer sets, is said on the console ----
+idCVar r_msaaMaxMB( "r_msaaMaxMB", "1024", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most memory MSAA's multisampled targets may take at the window's size, in MB ( 10^6 bytes ); the count is halved until they fit, to the least count the graphics card makes, said once on the console", 64, 65536 );
 
-static int R_MsaaAskedSamples( int* deviceFallback = NULL, int* memoryFallback = NULL )
+// the targets' megabytes at the window's size for a count ( 20 bytes a sample )
+static int R_MsaaTargetMB( const int samples )
 {
-	if( r_renderMode.GetInteger() != RENDERMODE_DOOM )
-	{
-		return 1;
-	}
-	const int method = r_antiAliasing.GetInteger();
-	if( method != ANTI_ALIASING_MSAA_TAA && method != ANTI_ALIASING_MSAA )
-	{
-		return 1;
-	}
-	const int asked = r_msaa.GetInteger();
+	return ( int )( ( int64 )Max( tr.GetWidth(), 1 ) * ( int64 )Max( tr.GetHeight(), 1 ) * samples * 20 / 1000000 );
+}
+
+// the count r_msaa at a value runs as, on this device at the window's size: held to 2, 4 or 8, lowered to the largest count
+// the device makes ( deviceFallback: the held count where it lowered it, else 0 ), then halved for r_msaaMaxMB to counts the
+// device makes, not below the least of them ( memoryFallback: the device's count where the cap halved it, else 0 )
+static int R_MsaaCountFor( const int asked, int* deviceFallback, int* memoryFallback )
+{
 	const int wanted = ( asked >= 8 ) ? 8 : ( asked >= 4 ) ? 4 : 2;
 	const uint32_t supported = ( deviceManager != NULL ) ? deviceManager->GetMsaaSampleMask() : 1u;
 	int samples = wanted;
@@ -465,17 +466,44 @@ static int R_MsaaAskedSamples( int* deviceFallback = NULL, int* memoryFallback =
 		*deviceFallback = ( samples != wanted ) ? wanted : 0;
 	}
 	const int made = samples;
+	int least = made;		// the least count above 1 the device makes
+	for( int s = 2; s < made; s <<= 1 )
+	{
+		if( ( supported & s ) != 0 )
+		{
+			least = s;
+			break;
+		}
+	}
 	const int64 pixels = ( int64 )Max( tr.GetWidth(), 1 ) * ( int64 )Max( tr.GetHeight(), 1 );
 	const int64 maxBytes = ( int64 )r_msaaMaxMB.GetInteger() * 1000000;
-	while( samples > 1 && pixels * samples * 20 > maxBytes )
+	while( samples > least && pixels * samples * 20 > maxBytes )
 	{
-		samples >>= 1;
+		do
+		{
+			samples >>= 1;
+		}
+		while( samples > least && ( supported & samples ) == 0 );
 	}
 	if( memoryFallback != NULL )
 	{
 		*memoryFallback = ( samples != made ) ? made : 0;
 	}
 	return samples;
+}
+
+static int R_MsaaAskedSamples( int* deviceFallback = NULL, int* memoryFallback = NULL )
+{
+	if( r_renderMode.GetInteger() != RENDERMODE_DOOM )
+	{
+		return 1;
+	}
+	const int method = r_antiAliasing.GetInteger();
+	if( method != ANTI_ALIASING_MSAA_TAA && method != ANTI_ALIASING_MSAA )
+	{
+		return 1;
+	}
+	return R_MsaaCountFor( r_msaa.GetInteger(), deviceFallback, memoryFallback );
 }
 
 // the console line, once each time the count in use or the method changes
@@ -485,20 +513,28 @@ static void R_MsaaPrintInUse( const int samples, const int deviceFallback, const
 	static int lastFallback = 0;
 	static int lastMemory = 0;
 	static bool lastTaa = false;
+	static bool lastOver = false;
 	const bool taa = ( samples > 1 ) && R_UseTemporalAA();
-	if( samples == lastSamples && deviceFallback == lastFallback && memoryFallback == lastMemory && taa == lastTaa )
+	// the cap halved the count to the least the device makes and that still passes it: said again when that changes, also
+	// where the count stays ( a cap lowered below the least count's size )
+	const bool stillOver = memoryFallback > 0
+						   && ( int64 )Max( tr.GetWidth(), 1 ) * ( int64 )Max( tr.GetHeight(), 1 ) * samples * 20 > ( int64 )r_msaaMaxMB.GetInteger() * 1000000;
+	if( samples == lastSamples && deviceFallback == lastFallback && memoryFallback == lastMemory && taa == lastTaa && stillOver == lastOver )
 	{
 		return;
 	}
-	if( deviceFallback > samples )
+	if( deviceFallback > 0 )
 	{
+		// the device's count is the one the memory cap halved where it did ( the Neon review of phase B, 6 )
+		const int made = ( memoryFallback > 0 ) ? memoryFallback : samples;
 		common->Printf( "MSAA: r_msaa %d asks %d samples; the graphics card makes at most %d for the scene's formats: %d in use\n",
-						r_msaa.GetInteger(), deviceFallback, Max( samples, 1 ), Max( samples, 1 ) );
+						r_msaa.GetInteger(), deviceFallback, Max( made, 1 ), Max( samples, 1 ) );
 	}
-	if( memoryFallback > samples )
+	if( memoryFallback > 0 )
 	{
-		common->Printf( "MSAA: %d samples at %d x %d would take %d MB, over r_msaaMaxMB %d: %d in use\n", memoryFallback, tr.GetWidth(), tr.GetHeight(),
-						( int )( ( int64 )tr.GetWidth() * tr.GetHeight() * memoryFallback * 20 / 1000000 ), r_msaaMaxMB.GetInteger(), Max( samples, 1 ) );
+		common->Printf( "MSAA: %d samples at %d x %d would take %d MB, over r_msaaMaxMB %d: %d in use%s\n", memoryFallback, tr.GetWidth(), tr.GetHeight(),
+						R_MsaaTargetMB( memoryFallback ), r_msaaMaxMB.GetInteger(), Max( samples, 1 ),
+						stillOver ? va( ", the least the graphics card makes, at %d MB over the cap too", R_MsaaTargetMB( samples ) ) : "" );
 	}
 	if( samples > 1 )
 	{
@@ -512,6 +548,7 @@ static void R_MsaaPrintInUse( const int samples, const int deviceFallback, const
 	lastFallback = deviceFallback;
 	lastMemory = memoryFallback;
 	lastTaa = taa;
+	lastOver = stillOver;
 }
 
 // the frame's count, decided with its supersampling ( R_SupersampleFrameDecide at the swap, again at the frame's first
@@ -1001,6 +1038,25 @@ bool R_MsaaDeviceMakes( int samples )
 		count *= 2;
 	}
 	return ( mask & count ) != 0;
+}
+
+// TRACK J ( WP-J17 ): why the System Options panel greys out a count of its Samples row, NULL where r_msaa at that value runs
+// at it: the graphics card does not make it ( R_MsaaDeviceMakes ), or r_msaaMaxMB halves it at the window's size, as 8x at
+// 3840 x 2160 at the default cap ( the reviews of phase B, Fable 6 and Neon 5 )
+const char* R_MsaaCountUnavailable( int samples )
+{
+	if( !R_MsaaDeviceMakes( samples ) )
+	{
+		return "This graphics card cannot make this count for the scene's images.";
+	}
+	int memoryFallback = 0;
+	const int runs = R_MsaaCountFor( samples, NULL, &memoryFallback );
+	if( memoryFallback > 0 )
+	{
+		return va( "At %d x %d this count's images would take %d MB, over the memory cap r_msaaMaxMB ( %d MB ): it would run as %dx.",
+				   tr.GetWidth(), tr.GetHeight(), R_MsaaTargetMB( memoryFallback ), r_msaaMaxMB.GetInteger(), runs );
+	}
+	return NULL;
 }
 
 /*

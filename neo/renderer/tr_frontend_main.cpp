@@ -32,6 +32,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "RenderCommon.h"
 
+// TRACK J ( WP-J17 ): the projection's centre offsets ( GLMatrix.cpp ), for the cascades' split radius ( R_SetupSplitFrustums )
+extern idCVar r_centerX;
+extern idCVar r_centerY;
+
 /*
 ==========================================================================================
 
@@ -455,8 +459,6 @@ static void R_SetupSplitFrustums( viewDef_t* viewDef )
 	}
 	// TRACK J ( WP-J17 ): 0 for a frustum the loop below does not make ( the snap then measures the corners )
 	memset( tr.viewDef->frustumSplitRadius, 0, sizeof( tr.viewDef->frustumSplitRadius ) );
-	extern idCVar r_centerX;
-	extern idCVar r_centerY;
 
 	for( int i = 1; i <= ( r_shadowMapSplits.GetInteger() + 1 ) && i < MAX_FRUSTUMS; i++ )
 	{

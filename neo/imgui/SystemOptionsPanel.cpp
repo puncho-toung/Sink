@@ -115,10 +115,10 @@ struct optionRow_t
 	const optionChoice_t*	shownChoices;
 	int						numShownChoices;
 	// ---- END TRACK J ----
-	// ---- TRACK J ( WP-J17 ): a choice the machine cannot take is greyed out in the list and stepped over ( Samples' 8x on a
-	// graphics card without it ); NULL: every choice is available ----
-	bool					( *choiceAvailable )( int value );
-	const char*				choiceUnavailableHint;
+	// ---- TRACK J ( WP-J17 ): a choice the machine cannot take is greyed out in the list, with the reason this returns for it
+	// under the pointer, and never stepped to ( Samples' 8x on a graphics card without it, or where the memory cap halves it );
+	// it returns NULL for a choice that is available. NULL: every choice is available ----
+	const char*				( *choiceUnavailable )( int value );
 	// ---- END TRACK J ----
 	const char*				parentCvar[MAX_PARENTS];	// the row is greyed out unless each parent's integer value is in its mask
 	int						parentMask[MAX_PARENTS];	// V( value ) bits
@@ -147,11 +147,14 @@ struct optionRow_t
 	}
 	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J17 ) ----
-	optionRow_t&	Available( bool ( *available )( int value ), const char* hint )
+	optionRow_t&	Available( const char* ( *unavailable )( int value ) )
 	{
-		choiceAvailable = available;
-		choiceUnavailableHint = hint;
+		choiceUnavailable = unavailable;
 		return *this;
+	}
+	bool			ChoiceAvailable( const int value ) const
+	{
+		return choiceUnavailable == NULL || choiceUnavailable( value ) == NULL;
 	}
 	// ---- END TRACK J ----
 	optionRow_t&	Summary( const char* shortLabel )
@@ -786,7 +789,7 @@ static bool RowStep( const optionRow_t& row, optionState_t& state, const int dir
 				next = found;
 				for( int i = found + direction; i >= 0 && i < row.numChoices; i += direction )
 				{
-					if( row.choiceAvailable == NULL || row.choiceAvailable( row.choices[i].value ) )
+					if( row.ChoiceAvailable( row.choices[i].value ) )
 					{
 						next = i;
 						break;
@@ -797,14 +800,19 @@ static bool RowStep( const optionRow_t& row, optionState_t& state, const int dir
 			{
 				// a value the list does not hold ( typed in the console ): Right takes the choice of the least value above
 				// it, Left the greatest below it, and where there is none the list's last or first value by size. On a
-				// list in ascending order that is the step of before
+				// list in ascending order that is the step of before. TRACK J ( WP-J17 ): of the available choices only
+				// ( the Neon review of phase B, 5: r_msaa 6 and Right took a greyed 8x ); where none is, the value stays
 				int above = -1;
 				int below = -1;
-				int least = 0;
-				int greatest = 0;
+				int least = -1;
+				int greatest = -1;
 				for( int i = 0; i < row.numChoices; i++ )
 				{
 					const int v = row.choices[i].value;
+					if( !row.ChoiceAvailable( v ) )
+					{
+						continue;
+					}
 					if( v > value && ( above < 0 || v < row.choices[above].value ) )
 					{
 						above = i;
@@ -813,14 +821,18 @@ static bool RowStep( const optionRow_t& row, optionState_t& state, const int dir
 					{
 						below = i;
 					}
-					if( v < row.choices[least].value )
+					if( least < 0 || v < row.choices[least].value )
 					{
 						least = i;
 					}
-					if( v > row.choices[greatest].value )
+					if( greatest < 0 || v > row.choices[greatest].value )
 					{
 						greatest = i;
 					}
+				}
+				if( least < 0 )
+				{
+					return false;
 				}
 				if( direction > 0 )
 				{
@@ -1764,7 +1776,8 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 			{
 				const bool selected = row.choices[i].value == value;
 				// TRACK J ( WP-J17 ): a choice the machine cannot take is shown greyed out, with the reason under the pointer
-				const bool available = row.choiceAvailable == NULL || row.choiceAvailable( row.choices[i].value );
+				const char* unavailable = ( row.choiceUnavailable != NULL ) ? row.choiceUnavailable( row.choices[i].value ) : NULL;
+				const bool available = unavailable == NULL;
 				ImGui::BeginDisabled( !available );
 				if( ImGui::Selectable( row.choices[i].label, selected ) && !selected && available )
 				{
@@ -1772,9 +1785,9 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 					changed = true;
 				}
 				ImGui::EndDisabled();
-				if( !available && row.choiceUnavailableHint != NULL && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+				if( !available && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
 				{
-					ImGui::SetTooltip( "%s", row.choiceUnavailableHint );
+					ImGui::SetTooltip( "%s", unavailable );
 				}
 				if( selected )
 				{

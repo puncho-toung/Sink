@@ -206,6 +206,10 @@ static Framebuffer* R_SupersampleCopyTarget( const viewDef_t* viewDef, nvrhi::IT
 }
 // ---- END TRACK J ----
 
+// TRACK J ( WP-J17 ): the frame's debug clear colour ( r_clear, r_singleArea, r_showOverDraw; RenderBackend_NVRHI.cpp ), for
+// MSAA's clear of its multisampled colour
+extern bool R_DebugClearColor( float rgba[4] );
+
 extern idCVar stereoRender_swapEyes;
 
 // SRS - flag indicating whether we are drawing a 3d view vs. a 2d-only view (e.g. menu or pda)
@@ -926,7 +930,7 @@ void idRenderBackend::FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs
 			currentSpace = drawSurf->space;
 		}
 
-		uint64 surfGLState = 0;
+		uint64 surfGLState = depthFillMask;		// TRACK J ( WP-J17 ): 0 but in a multisampled main view's single-sampled prepass
 
 		// set polygon offset if necessary
 		if( shader->TestMaterialFlag( MF_POLYGONOFFSET ) )
@@ -1166,7 +1170,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 
 	// draw all the subview surfaces, which will already be at the start of the sorted list,
 	// with the general purpose path
-	GL_State( GLS_DEFAULT );
+	GL_State( GLS_DEFAULT | depthFillMask );		// TRACK J ( WP-J17 ): the mask is 0 but in a multisampled main view's single-sampled prepass
 
 	int	surfNum;
 	for( surfNum = 0; surfNum < numDrawSurfs; surfNum++ )
@@ -1190,7 +1194,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 
 	// draw all the opaque surfaces and build up a list of perforated surfaces that
 	// we will defer drawing until all opaque surfaces are done
-	GL_State( GLS_DEFAULT );
+	GL_State( GLS_DEFAULT | depthFillMask );		// TRACK J ( WP-J17 )
 
 	// continue checking past the subview surfaces
 	for( ; surfNum < numDrawSurfs; surfNum++ )
@@ -7332,11 +7336,13 @@ bool idRenderBackend::MsaaFindShaders()
 	return msaaResolveLayout != NULL;
 }
 
-// one triangle over the view's rectangle into a framebuffer, with a resolve's shaders; the pipeline is made at its first use
-static nvrhi::GraphicsPipelineHandle R_MsaaResolvePipeline( nvrhi::GraphicsPipelineHandle& pipeline, nvrhi::IShader* vs, nvrhi::IShader* ps,
-		nvrhi::IBindingLayout* layout, Framebuffer* target )
+// one triangle over the view's rectangle into a framebuffer, with a resolve's shaders; the pipeline is made at its first use.
+// Where the device does not make it, failed is set and it is not asked for again until the caches are cleared
+// ( MsaaClearCaches ); the caller's plain resolve then takes its place, said once for each such failure
+static nvrhi::GraphicsPipelineHandle R_MsaaResolvePipeline( nvrhi::GraphicsPipelineHandle& pipeline, bool& failed, nvrhi::IShader* vs, nvrhi::IShader* ps,
+		nvrhi::IBindingLayout* layout, Framebuffer* target, const char* what )
 {
-	if( !pipeline )
+	if( !pipeline && !failed )
 	{
 		nvrhi::GraphicsPipelineDesc desc;
 		desc.bindingLayouts = { layout };
@@ -7353,6 +7359,11 @@ static nvrhi::GraphicsPipelineHandle R_MsaaResolvePipeline( nvrhi::GraphicsPipel
 			blendTarget.disableBlend();
 		}
 		pipeline = deviceManager->GetDevice()->createGraphicsPipeline( desc, target->GetApiObject() );
+		if( !pipeline )
+		{
+			failed = true;
+			common->Warning( "MSAA: the %s's pipeline could not be made; a plain resolve takes its place", what );
+		}
 	}
 	return pipeline;
 }
@@ -7398,10 +7409,12 @@ void idRenderBackend::MsaaCopyColor( const viewDef_t* _viewDef, Framebuffer* tar
 		{
 			msaaCopyPipeline[i][0] = nullptr;
 			msaaCopyPipeline[i][1] = nullptr;
+			msaaCopyPipelineFailed[i][0] = false;
+			msaaCopyPipelineFailed[i][1] = false;
 		}
 		msaaCopyTarget = target;
 	}
-	nvrhi::IGraphicsPipeline* pipeline = ( r_msaaCopy.GetInteger() == 2 ) ? NULL : R_MsaaResolvePipeline( msaaCopyPipeline[c][mean], msaaResolveVS, msaaCopyPS[c][mean], msaaResolveLayout, target );
+	nvrhi::IGraphicsPipeline* pipeline = ( r_msaaCopy.GetInteger() == 2 ) ? NULL : R_MsaaResolvePipeline( msaaCopyPipeline[c][mean], msaaCopyPipelineFailed[c][mean], msaaResolveVS, msaaCopyPS[c][mean], msaaResolveLayout, target, "reflection copy" );
 	if( pipeline != NULL )
 	{
 		msaaResolveConstants_t constants;
@@ -7448,7 +7461,7 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 	const int glow = ( glowMaskWritten && globalFramebuffers.msaaGlowMask != NULL && globalFramebuffers.msaaResolveFBO[1] != NULL ) ? 1 : 0;
 	Framebuffer* target = globalFramebuffers.msaaResolveFBO[glow];
 
-	nvrhi::IGraphicsPipeline* pipeline = ( target != NULL ) ? R_MsaaResolvePipeline( msaaResolvePipeline[c][glow], msaaResolveVS, msaaResolvePS[c][glow], msaaResolveLayout, target ) : NULL;
+	nvrhi::IGraphicsPipeline* pipeline = ( target != NULL ) ? R_MsaaResolvePipeline( msaaResolvePipeline[c][glow], msaaResolvePipelineFailed[c][glow], msaaResolveVS, msaaResolvePS[c][glow], msaaResolveLayout, target, "colour resolve" ) : NULL;
 	if( pipeline != NULL )
 	{
 		ToneMappingParameters toneParms;
@@ -7476,12 +7489,12 @@ void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 	}
 	else
 	{
-		// no pipeline: a box resolve, so the picture is whole ( said once )
+		// no pipeline ( said by R_MsaaResolvePipeline where it failed ) or no target: a box resolve, so the picture is whole
 		static bool warned = false;
-		if( !warned )
+		if( target == NULL && !warned )
 		{
 			warned = true;
-			common->Warning( "MSAA: the colour resolve's pipeline could not be made; a plain resolve takes its place" );
+			common->Warning( "MSAA: the colour resolve's framebuffer is missing; a plain resolve takes its place" );
 		}
 		commandList->resolveTexture( globalImages->currentRenderHDRImage->GetTextureHandle(), nvrhi::AllSubresources, globalFramebuffers.msaaColor, nvrhi::AllSubresources );
 		if( glowMaskWritten && globalFramebuffers.msaaGlowMask != NULL )
@@ -7803,8 +7816,19 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// glow mask are resolved before the post process ( MsaaResolveColor ) ----
 	const bool msaaView = MsaaView( _viewDef ) && MsaaFindShaders();
 	msaaActive = false;
-	const bool msaaSeed = msaaView && msaaSubviewDrew && !msaaSubviewRect.IsEmpty();
-	const idScreenRect seedRect = msaaSubviewRect;
+	// the seed's rectangle in the multisampled colour's pixels, held to the image, the ends exclusive; a rectangle with
+	// nothing in it seeds nothing, since BlitTexture takes a viewport of 0 x 0 for the whole framebuffer ( the Neon review of
+	// phase B, 1 )
+	int seedX1 = 0, seedY1 = 0, seedX2 = 0, seedY2 = 0;
+	if( msaaView && msaaSubviewDrew && !msaaSubviewRect.IsEmpty() )
+	{
+		const nvrhi::TextureDesc& colorDesc = globalFramebuffers.msaaColor->getDesc();
+		seedX1 = idMath::ClampInt( 0, colorDesc.width, msaaSubviewRect.x1 );
+		seedY1 = idMath::ClampInt( 0, colorDesc.height, msaaSubviewRect.y1 );
+		seedX2 = idMath::ClampInt( seedX1, colorDesc.width, msaaSubviewRect.x2 + 1 );
+		seedY2 = idMath::ClampInt( seedY1, colorDesc.height, msaaSubviewRect.y2 + 1 );
+	}
+	const bool msaaSeed = seedX2 > seedX1 && seedY2 > seedY1;
 	if( _viewDef->isMainView && is3D )
 	{
 		msaaLastSamples = msaaView ? globalFramebuffers.msaaSamples : 1;
@@ -7815,16 +7839,21 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		msaaSubviewRect.Clear();
 	}
 	// an in-place subview leaves its picture in _currentRenderHDR for its parent ( R_GenerateSurfaceSubview ), inside its
-	// scissor: the union of those, in window pixels, is what the seed copies
+	// scissor: the union of those, in window pixels, is what the seed copies. Only a subview of a main view that draws
+	// multisampled counts: one inside a remote camera's or the portal sky's view is drawn over by that view, and must not
+	// make the next main view seed _currentRenderHDR's old rows ( the Neon review of phase B, 1 ). The scissor counts y
+	// from the bottom, as OpenGL did, and the window's rows the subview drew into, which the seed copies, from the top:
+	// they are turned over as ResetViewportAndScissorToDefaultCamera turns them ( both reviews of phase B, 1 )
 	if( is3D && _viewDef->isSubview && _viewDef->subviewSurface != NULL && _viewDef->subviewSurface->material != NULL
-			&& _viewDef->subviewSurface->material->GetSort() == SS_SUBVIEW )
+			&& _viewDef->subviewSurface->material->GetSort() == SS_SUBVIEW
+			&& _viewDef->superView != NULL && MsaaView( _viewDef->superView ) )
 	{
 		msaaSubviewDrew = true;
-		idScreenRect rect = _viewDef->scissor;
-		rect.x1 += _viewDef->viewport.x1;
-		rect.x2 += _viewDef->viewport.x1;
-		rect.y1 += _viewDef->viewport.y1;
-		rect.y2 += _viewDef->viewport.y1;
+		idScreenRect rect;
+		rect.x1 = _viewDef->viewport.x1 + _viewDef->scissor.x1;
+		rect.x2 = _viewDef->viewport.x1 + _viewDef->scissor.x2;
+		rect.y1 = _viewDef->viewport.y2 - _viewDef->scissor.y2;
+		rect.y2 = _viewDef->viewport.y2 - _viewDef->scissor.y1;
 		rect.Expand();		// a pixel each way
 		msaaSubviewRect.Union( rect );
 	}
@@ -7832,7 +7861,6 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		globalFramebuffers.msaaFBO->Bind();
 		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else black
-		extern bool R_DebugClearColor( float rgba[4] );
 		float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 		R_DebugClearColor( clear );
 		GL_Clear( true, true, true, STENCIL_SHADOW_TEST_VALUE, clear[0], clear[1], clear[2], clear[3] );
@@ -7841,15 +7869,11 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			renderLog.OpenMainBlock( MRB_MSAA_SEED );
 			renderLog.OpenBlock( "Render_MsaaSeed", colorBlue );
 			const nvrhi::TextureDesc& colorDesc = globalFramebuffers.msaaColor->getDesc();
-			const int x1 = idMath::ClampInt( 0, colorDesc.width, seedRect.x1 );
-			const int y1 = idMath::ClampInt( 0, colorDesc.height, seedRect.y1 );
-			const int x2 = idMath::ClampInt( x1, colorDesc.width, seedRect.x2 + 1 );
-			const int y2 = idMath::ClampInt( y1, colorDesc.height, seedRect.y2 + 1 );
 			BlitParameters seedParms;
 			seedParms.targetFramebuffer = globalFramebuffers.msaaColorFBO->GetApiObject();
-			seedParms.targetViewport = nvrhi::Viewport( ( float )x1, ( float )x2, ( float )y1, ( float )y2, 0.0f, 1.0f );
+			seedParms.targetViewport = nvrhi::Viewport( ( float )seedX1, ( float )seedX2, ( float )seedY1, ( float )seedY2, 0.0f, 1.0f );
 			seedParms.sourceTexture = globalImages->currentRenderHDRImage->GetTextureHandle();
-			seedParms.sourceBox = idVec4( x1 / ( float )colorDesc.width, y1 / ( float )colorDesc.height, ( x2 - x1 ) / ( float )colorDesc.width, ( y2 - y1 ) / ( float )colorDesc.height );
+			seedParms.sourceBox = idVec4( seedX1 / ( float )colorDesc.width, seedY1 / ( float )colorDesc.height, ( seedX2 - seedX1 ) / ( float )colorDesc.width, ( seedY2 - seedY1 ) / ( float )colorDesc.height );
 			seedParms.sampler = BlitSampler::Point;
 			commonPasses.BlitTexture( commandList, seedParms, &bindingCache );
 			renderLog.CloseBlock();
@@ -7865,13 +7889,17 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// ( cleared with the view above ), and its fog sky mask, Hi-Z and G-buffer normals from that depth as every other view
 	// does, so every screen-space reader ( SSAO, the fog, the reflections, the motion vectors, TAA, the post process ) reads
 	// the pixel's own centre as without MSAA. Phase B: about a third of the cost of a multisampled G-buffer and its resolve
-	// to one sample a pixel. The multisampled passes resume at the lit passes ----
+	// to one sample a pixel. The multisampled passes resume at the lit passes. It writes depth alone ( depthFillMask ): its
+	// colour, black and the subview surfaces' modulation of _currentRenderHDR, is read by nothing before the colour resolve
+	// overwrites the view's _currentRenderHDR ( both reviews of phase B, 4 / 5 ) ----
 	if( msaaView )
 	{
 		msaaActive = false;
 		globalFramebuffers.hdrFBO->Bind();
 		ResetGraphicsStateCache();
+		depthFillMask = GLS_COLORMASK | GLS_ALPHAMASK;
 		FillDepthBufferFast( drawSurfs, numDrawSurfs );
+		depthFillMask = 0;
 	}
 	// ---- END TRACK J ----
 
@@ -8053,12 +8081,11 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			{
 				renderLog.OpenMainBlock( MRB_MSAA_COPY );
 				renderLog.OpenBlock( "Copy the multisampled colour to _currentRender" );
-				idVec4 sourceBox;
-				MsaaCopyColor( _viewDef, R_SupersampleCopyTarget( _viewDef, globalFramebuffers.msaaColor, sourceBox ) );
+				MsaaCopyColor( _viewDef, globalFramebuffers.postProcFBO );
 				renderLog.CloseBlock();
 				renderLog.CloseMainBlock( MRB_MSAA_COPY );
 			}
-			renderLog.OpenBlock( "Resolve_Screen4SSR" );		// the block the close below ends
+			ResetGraphicsStateCache();
 			// ---- END TRACK J ----
 		}
 		else
@@ -8076,10 +8103,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			ssSceneCopyBound = ( copyTarget != globalFramebuffers.postProcFBO );
 			// ---- END TRACK J ----
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
-		}
-		ResetGraphicsStateCache();
+			ResetGraphicsStateCache();
 
-		renderLog.CloseBlock();
+			renderLog.CloseBlock();
+		}
 	}
 
 	//-------------------------------------------------

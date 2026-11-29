@@ -272,7 +272,7 @@ void Framebuffer::Shutdown()
 {
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
-	// ---- TRACK J ( WP-J17 ): MSAA's targets and the reflections' copy; the count decided again when they are made next ----
+	// ---- TRACK J ( WP-J17 ): MSAA's targets; the count decided again when they are made next ----
 	R_MsaaRelease();
 	R_MsaaResetHeld();
 	// ---- END TRACK J ----

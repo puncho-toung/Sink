@@ -511,7 +511,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu", ( unsigned long long )GetRendererGpuMsaaCopyMicroseconds(),
 							   ( unsigned long long )GetRendererGpuMsaaSeedMicroseconds() );
 	// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21; WP-J32's one and
-	// WP-J17's fourteen ( phase B ) at most 15 x 21: about 4.4 KB of the 8 KB
+	// WP-J17's twelve ( phase B ) at most 13 x 21: about 4.4 KB of the 8 KB
 	assert( length < ( int )sizeof( row ) - 1 );
 	row[length++] = '\n';
 	if( mapRowsUsed + length > ( int )sizeof( mapRowsBuffer ) )

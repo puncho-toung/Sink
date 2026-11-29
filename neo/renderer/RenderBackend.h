@@ -492,7 +492,15 @@ private:
 	nvrhi::BindingLayoutHandle		msaaResolveLayout;
 	nvrhi::GraphicsPipelineHandle	msaaResolvePipeline[3][2];
 	nvrhi::GraphicsPipelineHandle	msaaCopyPipeline[3][2];
+	// a pipeline the device would not make is not asked for again until the caches are cleared ( a resize, a count change,
+	// reloadShaders ), and its plain resolve's line is printed once for each such failure ( the Fable review of phase B, 7 )
+	bool							msaaResolvePipelineFailed[3][2];
+	bool							msaaCopyPipelineFailed[3][2];
 	Framebuffer*					msaaCopyTarget;				// the framebuffer msaaCopyPipeline was made for
+	// GLS_COLORMASK | GLS_ALPHAMASK while a multisampled main view's single-sampled prepass draws ( it is kept for its depth
+	// alone: the colour resolve overwrites the view's _currentRenderHDR before anything reads it ), else 0; the depth fill's
+	// draws take it into their state ( FillDepthBufferFast, FillDepthBufferGeneric )
+	uint64							depthFillMask;
 	// an in-place subview ( a mirror or portal of sort SS_SUBVIEW ) drew its picture into _currentRenderHDR since the last
 	// main view: the next multisampled main view seeds its colour from it, inside msaaSubviewRect ( window pixels, the union
 	// of the subviews' scissors )

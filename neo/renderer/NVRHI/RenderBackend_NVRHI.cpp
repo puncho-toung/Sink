@@ -3200,13 +3200,16 @@ void idRenderBackend::MsaaClearCaches()
 		{
 			msaaResolvePS[c][i] = nullptr;
 			msaaResolvePipeline[c][i] = nullptr;
+			msaaResolvePipelineFailed[c][i] = false;
 			msaaCopyPS[c][i] = nullptr;
 			msaaCopyPipeline[c][i] = nullptr;
+			msaaCopyPipelineFailed[c][i] = false;
 		}
 	}
 	msaaResolveLayout = nullptr;
 	msaaCopyTarget = NULL;		// deleted with the framebuffer list
 	msaaActive = false;
+	depthFillMask = 0;
 }
 
 /*
@@ -3281,8 +3284,8 @@ void idRenderBackend::ClearCaches()
 	ssBloomMask = NULL;
 	ssBloomDepth = NULL;
 	// ---- END TRACK J ----
-	// ---- TRACK J ( WP-J17 ): MSAA's resolves: their pipelines name framebuffers a resize makes again ( the sky's own one is
-	// deleted with the list ); the shaders are found again at the next use, the reflections' copy is made again empty ----
+	// ---- TRACK J ( WP-J17 ): MSAA's resolve and copy: their pipelines name framebuffers a resize makes again; the shaders
+	// are found and the pipelines made again at their next use ----
 	MsaaClearCaches();
 	// ---- END TRACK J ----
 
@@ -3598,8 +3601,14 @@ void idRenderBackend::ResetPipelineCache()
 	// ---- TRACK S: the shadow cache's copy pipeline holds the old shaders too ----
 	ShadowCacheClearCaches();
 	// ---- END TRACK S ----
-	// ---- TRACK J ( WP-J17 ): and MSAA's resolve and copy ( reloadShaders; found and made again at their next use ) ----
+	// ---- TRACK J ( WP-J17 ): and MSAA's resolve and copy ( reloadShaders; found and made again at their next use ), and the
+	// fog apply's form a sample at a time ( the Neon review of phase B, 9; its form a pixel at a time keeps its pipeline until
+	// the pass is made again, as before ) ----
 	MsaaClearCaches();
+	if( volumetricFogPass )
+	{
+		volumetricFogPass->ForgetSampleApply();
+	}
 	// ---- END TRACK J ----
 	// ---- TRACK F: and the heatmap's; DBG_LightLists makes them again at its next use ----
 	lightListHeatmapVS = nullptr;
