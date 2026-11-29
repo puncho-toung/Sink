@@ -1345,12 +1345,11 @@ void idRenderBackend::DBG_ShowLightGrid()
 		renderProgManager.SetUniformValue( RENDERPARM_JITTERTEXOFFSET, lightGridBounds.ToFloatPtr() );
 
 		// individual probe sizes on the atlas image
+		// ---- TRACK J ( WP-J6 ) ----
 		idVec4 probeSize;
-		probeSize[0] = area->lightGrid.imageSingleProbeSize - area->lightGrid.imageBorderSize;
-		probeSize[1] = area->lightGrid.imageSingleProbeSize;
-		probeSize[2] = area->lightGrid.imageBorderSize;
-		probeSize[3] = float( area->lightGrid.imageSingleProbeSize - area->lightGrid.imageBorderSize ) / area->lightGrid.imageSingleProbeSize;
+		R_LightGridTileParms( area->lightGrid, probeSize );
 		renderProgManager.SetUniformValue( RENDERPARM_SCREENCORRECTIONFACTOR, probeSize.ToFloatPtr() ); // rpScreenCorrectionFactor
+		// ---- END TRACK J ----
 
 		for( int i = 0; i < area->lightGrid.lightGridPoints.Num(); i++ )
 		{

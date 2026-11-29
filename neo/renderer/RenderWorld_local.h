@@ -117,6 +117,17 @@ public:
 private:
 	void					CalculateLightGridPointPositions( const idRenderWorld* world, int area );
 };
+// ---- TRACK J ( WP-J6 ) ----
+ID_INLINE void R_LightGridTileParms( const LightGrid& lightGrid, idVec4& parms )
+{
+	const int border = 2 * lightGrid.imageBorderSize;
+	const int inner = lightGrid.imageSingleProbeSize - border;
+	parms[0] = ( float )inner;
+	parms[1] = ( float )lightGrid.imageSingleProbeSize;
+	parms[2] = ( float )border;
+	parms[3] = ( lightGrid.imageSingleProbeSize > 0 ) ? ( float )inner / ( float )lightGrid.imageSingleProbeSize : 0.0f;
+}
+// ---- END TRACK J ----
 // RB end
 
 typedef struct portalArea_s

@@ -635,8 +635,10 @@ struct calcEnvprobeParms_t
 
 #define STORE_LIGHTGRID_SHDATA 0
 
-static const int LIGHTGRID_IRRADIANCE_BORDER_SIZE = 2;	// one pixel border all around the octahedron so 2 on each side
-static const int LIGHTGRID_IRRADIANCE_SIZE = 14 + LIGHTGRID_IRRADIANCE_BORDER_SIZE;
+// ---- TRACK J ( WP-J6 ) ----
+static const int LIGHTGRID_IRRADIANCE_BORDER_SIZE = 2;	// 2 texels of border on each side (4 per axis), 12 interior texels per 16x16 tile
+static const int LIGHTGRID_IRRADIANCE_SIZE = 12 + 2 * LIGHTGRID_IRRADIANCE_BORDER_SIZE;
+// ---- END TRACK J ----
 
 //puncho start - concurrency TB1c: one source texel of the light-grid job's SH projection, everything the job
 // computes before it reads radiance, from the functions it calls; only valid texels, in its ( side, x, y ) order

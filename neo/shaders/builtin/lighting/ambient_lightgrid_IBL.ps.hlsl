@@ -427,7 +427,9 @@ void main( PS_IN fragment, out PS_OUT result )
 			{
 				factor *= frac[ j ];
 
-				gridCoord2[ j ] += 1;
+				// ---- TRACK J ( WP-J6 ) ----
+				gridCoord2[ j ] = min( gridCoord2[ j ] + 1, lightGridBounds[ j ] - 1 );
+				// ---- END TRACK J ----
 			}
 			else
 			{
@@ -578,9 +580,14 @@ void main( PS_IN fragment, out PS_OUT result )
     float3 specularLight = radiance * specularScatter * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
 
 	// Marmoset Horizon Fade trick
+    // ---- TRACK J ( WP-J6 ) ----
+    float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+    float lenNg = length( rawNg );
+    float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
     const half horizonFade = 1.3;
-    half horiz = saturate( 1.0 + horizonFade * dot3(reflectionVector, globalNormal)); // signed dot
+    half horiz = saturate( 1.0 + horizonFade * min( dot3( reflectionVector, globalNormal ), dot3( reflectionVector, Ng ) ) );
     horiz *= horiz;
+    // ---- END TRACK J ----
 	//horiz = clamp( horiz, 0.0, 1.0 );
 
 	//float3 lightColor = sRGBToLinearRGB( pc.rpAmbientColor.rgb );

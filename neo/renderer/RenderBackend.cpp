@@ -1496,12 +1496,11 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		renderProgManager.SetUniformValue( RENDERPARM_JITTERTEXOFFSET, lightGridBounds.ToFloatPtr() );
 
 		// individual probe sizes on the atlas image
+		// ---- TRACK J ( WP-J6 ) ----
 		idVec4 probeSize;
-		probeSize[0] = lightGrid.imageSingleProbeSize - lightGrid.imageBorderSize;
-		probeSize[1] = lightGrid.imageSingleProbeSize;
-		probeSize[2] = lightGrid.imageBorderSize;
-		probeSize[3] = float( lightGrid.imageSingleProbeSize - lightGrid.imageBorderSize ) / lightGrid.imageSingleProbeSize;
+		R_LightGridTileParms( lightGrid, probeSize );
 		renderProgManager.SetUniformValue( RENDERPARM_SCREENCORRECTIONFACTOR, probeSize.ToFloatPtr() ); // rpScreenCorrectionFactor
+		// ---- END TRACK J ----
 
 		// specular cubemap blend weights
 		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, viewDef->radianceImageBlends.ToFloatPtr() );

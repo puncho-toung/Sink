@@ -639,8 +639,10 @@ idVec2 NormalizedOctCoord( int x, int y, const int probeWithBorderSide )
 
 	const int margin = 2;
 
-	// RB: FIXME - margin * 2 is wrong but looks better
-	// figure out why
+	// ---- TRACK J ( WP-J6 ) ----
+	// the tile is 2 texels of border on each side ( 4 per axis ) round 12 interior texels: octahedral -1 .. +1 spans
+	// texel positions 2 .. 14; R_LightGridTileParms tells the readers this layout ( until WP-J6 they read 14 texels from 1 )
+	// ---- END TRACK J ----
 	int probeSideLength = Max( 2, probeWithBorderSide - ( margin * 2 ) );
 
 	idVec2 octFragCoord = idVec2( ( x - margin ) % probeWithBorderSide, ( y - margin ) % probeWithBorderSide );
