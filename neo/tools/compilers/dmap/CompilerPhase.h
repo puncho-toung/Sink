@@ -26,6 +26,7 @@ enum compilerPhase_t
 	DP_ACOUSTIC_PROBES,
 	DP_ACOUSTIC_WRITE,
 	DP_ACOUSTIC_BAKE,
+	DP_PORTAL_CHECK,	//puncho - Phase 2C 2C-7 K1/K2: the unsealed-visportal check and the portal summary (portalcheck.cpp)
 	DP_COUNT
 };
 

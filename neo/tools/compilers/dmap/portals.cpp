@@ -823,7 +823,7 @@ static	int		c_areaFloods;
 FindSideForPortal
 =================
 */
-static side_t*	FindSideForPortal( uPortal_t* p )
+static side_t*	FindSideForPortal( uPortal_t* p, const uBrush_t** brushOut = NULL )	//puncho - Phase 2C 2C-7 K1: brushOut names the side's brush
 {
 	int		i, j, k;
 	node_t*	node;
@@ -877,6 +877,10 @@ static side_t*	FindSideForPortal( uPortal_t* p )
 					delete s2->visibleHull;
 					s2->visibleHull = NULL;
 				}
+				if( brushOut )
+				{
+					*brushOut = orig;	//puncho - Phase 2C 2C-7 K1
+				}
 				return s;
 			}
 		}
@@ -885,7 +889,8 @@ static side_t*	FindSideForPortal( uPortal_t* p )
 }
 
 // RB: extra function to avoid many allocations
-static bool	CheckTrianglesForPortal( uPortal_t* p )
+//puncho - Phase 2C 2C-7 K1: returns the first portal triangle on the portal's plane (was true), NULL for none (was false)
+static const mapTri_t*	CheckTrianglesForPortal( uPortal_t* p )
 {
 	int			i;
 	node_t*		node;
@@ -907,11 +912,11 @@ static bool	CheckTrianglesForPortal( uPortal_t* p )
 				continue;
 			}
 
-			return true;
+			return tri;
 		}
 	}
 
-	return false;
+	return NULL;
 }
 
 static bool	FindTrianglesForPortal( uPortal_t* p, idList<mapTri_t*>& tris )
@@ -1002,16 +1007,29 @@ void FloodAreaLeafs( node_t* node )
 		}
 
 		// can't flood through an area portal
-		if( FindSideForPortal( p ) )
+		//puncho start - Phase 2C 2C-7 K1: the world's flood records each refusal once, from the portal's front leaf (s == 0)
+		const uBrush_t* refusingBrush = NULL;
+		const side_t* refusingSide = FindSideForPortal( p, &refusingBrush );
+		if( refusingSide )
 		{
+			if( dmapPortalRecording && s == 0 )
+			{
+				PortalCheckRecord( p, refusingSide, refusingBrush, NULL );
+			}
 			continue;
 		}
 
 		// RB: check area portal triangles as well
-		if( CheckTrianglesForPortal( p ) )
+		const mapTri_t* refusingTri = CheckTrianglesForPortal( p );
+		if( refusingTri )
 		{
+			if( dmapPortalRecording && s == 0 )
+			{
+				PortalCheckRecord( p, NULL, NULL, refusingTri );
+			}
 			continue;
 		}
+		//puncho end
 
 		// what FloodAreas_r did when it was entered for the leaf behind the portal
 		if( other->area != -1 )
@@ -1304,7 +1322,14 @@ void FloodAreas( uEntity_t* e )
 
 	// flood fill from non-opaque areas
 	c_areas = 0;
+	//puncho start - Phase 2C 2C-7 K1: the world's flood records the portals a visportal refused, for PortalCheck
+	if( e == &dmapGlobals.uEntities[0] )
+	{
+		PortalCheckBegin();
+	}
 	FindAreas_r( e->tree->headnode );
+	dmapPortalRecording = false;
+	//puncho end
 
 	if( e == &dmapGlobals.uEntities[0] )
 	{
@@ -1319,6 +1344,7 @@ void FloodAreas( uEntity_t* e )
 	if( e == &dmapGlobals.uEntities[0] )
 	{
 		interAreaPortals.Clear();
+		interAreaPortals.SetGranularity( 1024 );	//puncho - Phase 2C 2C-7: a step of 16 copied the 1,336-byte records once every 16 (5.6 s at 20,400 iaps)
 		FindInterAreaPortals_r( e->tree->headnode );
 	}
 }

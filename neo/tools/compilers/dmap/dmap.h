@@ -415,6 +415,19 @@ bool Portal_Passable( uPortal_t*  p );
 
 //=============================================================================
 
+//puncho start - Phase 2C 2C-7 K1/K2: portalcheck.cpp, the unsealed-visportal check and the portal summary
+// FloodAreas begins the record for the world entity; the area flood records every portal a visportal refused
+// (once, from the portal's front leaf); ProcessModel calls PortalCheck right after FloodAreas, which reports and
+// frees the record. Nothing here changes the tree, the areas or the inter-area portals.
+extern bool dmapPortalRecording;
+void PortalCheckBegin();
+void PortalCheckRecord( uPortal_t* p, const side_t* side, const uBrush_t* brush, const mapTri_t* tri );
+void PortalCheck( uEntity_t* e );
+void PortalCheckStaleFiles();
+//puncho end
+
+//=============================================================================
+
 // glfile.cpp -- write a debug file to be viewd with glview.exe
 
 idVec4 PickDebugColor( int area );

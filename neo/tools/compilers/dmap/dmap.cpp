@@ -52,7 +52,8 @@ int dmapMaxGroupEdges;
 static const char* dmapPhaseNames[] = { "load", "facebsp", "portals", "filter", "flood", "fillOutside", "clipSides", "floodAreas", "putPrimitives", "dressPre", "prelight", "optimize", "dressPost", "tjunc", "dressPostTj", "write", "cm",
 	//puncho - TC0: keep the existing columns above in their original order.
 	"writeSurfaces", "writeFormat", "writeFile", "cmBuild", "cmWrite", "aasLoad", "aasBrushes", "aasExpand", "aasBsp", "aasSubdivide", "aasStore", "aasReach", "aasCluster", "aasOptimize", "aasWrite",
-	"acousticMesh", "acousticProbes", "acousticWrite", "acousticBake" //puncho - SB1a (R-SB1a-6)
+	"acousticMesh", "acousticProbes", "acousticWrite", "acousticBake", //puncho - SB1a (R-SB1a-6)
+	"portalCheck" //puncho - Phase 2C 2C-7 K1/K2
 };
 static int dmapPhaseMS[sizeof( dmapPhaseNames ) / sizeof( dmapPhaseNames[0] )];
 static_assert( sizeof( dmapPhaseNames ) / sizeof( dmapPhaseNames[0] ) == DP_COUNT, "compiler phase names must match slots" ); //puncho - TC0
@@ -269,6 +270,15 @@ bool ProcessModel( uEntity_t* e, bool floodFillWorld )
 	phaseStart = Sys_Milliseconds();
 	FloodAreas( e );
 	DmapPhaseEnd( 7, phaseStart );
+
+	//puncho start - Phase 2C 2C-7 K1/K2: bypassed visportals and the area/portal summary, for the world (FloodAreas recorded the refusals)
+	if( e == &dmapGlobals.uEntities[0] )
+	{
+		phaseStart = Sys_Milliseconds();
+		PortalCheck( e );
+		DmapPhaseEnd( DP_PORTAL_CHECK, phaseStart );
+	}
+	//puncho end
 
 	// we now have a BSP tree with solid and non-solid leafs marked with areas
 	// all primitives will now be clipped into this, throwing away
@@ -752,6 +762,7 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	// delete any old line leak files
 	idStr::snPrintf( path, sizeof( path ), "%s.lin", dmapGlobals.mapFileBase );
 	fileSystem->RemoveFile( path );
+	PortalCheckStaleFiles();	//puncho - Phase 2C 2C-7 K1: and the visportal point files of the last compile
 
 	// delete any old generated binary proc files
 	idStr generated = va( "generated/%s.bproc", dmapGlobals.mapFileBase );
