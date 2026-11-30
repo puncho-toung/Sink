@@ -166,9 +166,11 @@ struct PS_IN
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
 	float4 texcoord3	: TEXCOORD3_centroid;
-	float4 texcoord4	: TEXCOORD4_centroid;
-	float4 texcoord5	: TEXCOORD5_centroid;
-	float4 texcoord6	: TEXCOORD6_centroid;
+	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
+	centroid float4 texcoord4	: TEXCOORD4_centroid;
+	centroid float4 texcoord5	: TEXCOORD5_centroid;
+	centroid float4 texcoord6	: TEXCOORD6_centroid;
+	// ---- END MS ----
 	float4 texcoord7	: TEXCOORD7_centroid;
 	float4 color		: COLOR0;
 };
@@ -382,7 +384,7 @@ void main( PS_IN fragment, out PS_OUT result )
     
     float3 irradiance = max(shEvaluateDiffuseL2RGB(sh, globalNormal) / 3.14159265, 0.0);
     
-    float2 envBRDF = t_BrdfLut.Sample(s_LinearClamp, float2(max(vDotN, 0.0), roughness)).rg;
+    float2 envBRDF = t_BrdfLut.SampleLevel(s_LinearClamp, float2(max(vDotN, 0.0), roughness), 0).rg;	// MS ( S-b1 C1 ): one mip, no derivative
 
 	// multiple-scattering energy compensation - Fdez-Aguera
     float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;

@@ -54,13 +54,17 @@ SamplerState 			s_Lighting : register( s1 VK_DESCRIPTOR_SET( 3 ) ); // for sampl
 struct PS_IN
 {
 	float4 position		: SV_Position;
-	float4 texcoord0	: TEXCOORD0_centroid;
+	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
+	centroid float4 texcoord0	: TEXCOORD0_centroid;
+	// ---- END MS ----
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
 	float4 texcoord3	: TEXCOORD3_centroid;
 	float4 texcoord4	: TEXCOORD4_centroid;
 	float4 texcoord5	: TEXCOORD5_centroid;
-	float4 texcoord6	: TEXCOORD6_centroid;
+	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
+	centroid float4 texcoord6	: TEXCOORD6_centroid;
+	// ---- END MS ----
 	float4 color		: COLOR0;
 };
 
