@@ -115,6 +115,10 @@ enum loadSpan_t
 
 bool ValidDiagnosticName( const char* name );
 
+//puncho - Optick capture commands ( OptickCapture.cpp ): optickStart, optickStop, optickCapture, com_optickCaptureOnMap
+void OptickCapture_Frame( const bool mapSpawned, const bool pauseGame );
+void OptickCapture_Shutdown();
+
 extern idCVar com_engineHz;
 extern float com_engineHz_latched;
 extern const int64 com_engineHz_numerator;

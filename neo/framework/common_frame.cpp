@@ -1217,6 +1217,9 @@ void idCommonLocal::Frame()
 #endif
 		// RB end
 
+		//puncho - Optick capture commands: a capture starts, stops and is saved here, with the game thread and the job threads idle
+		OptickCapture_Frame( mapSpawned, pauseGame );
+
 		//--------------------------------------------
 		// wait for the GPU to finish drawing
 		//

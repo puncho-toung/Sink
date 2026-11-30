@@ -241,6 +241,8 @@ void idCommonLocal::Quit()
 	// don't try to shutdown if we are in a recursive error
 	if( !com_errorEntered )
 	{
+		//puncho - Optick capture commands: a capture still open is saved before the systems go
+		OptickCapture_Shutdown();
 		Shutdown();
 	}
 	Sys_Quit();
