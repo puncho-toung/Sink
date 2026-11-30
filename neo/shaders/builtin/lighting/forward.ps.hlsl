@@ -951,6 +951,28 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 	llSurface.rr = llRoughness * llRoughness;
 	llSurface.rrrr = llSurface.rr * llSurface.rr;
+	// ---- MS ( A2 ) ----
+#if USE_SHADING_EXT
+	llSurface.aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+	llSurface.ax = 0.0;
+	llSurface.ay = 0.0;
+	llSurface.tPlain = float3( 1.0, 0.0, 0.0 );
+	llSurface.bPlain = float3( 0.0, 1.0, 0.0 );
+	llSurface.lambdaVPlain = 0.0;
+	llSurface.tShadowed = float3( 1.0, 0.0, 0.0 );
+	llSurface.bShadowed = float3( 0.0, 1.0, 0.0 );
+	llSurface.lambdaVShadowed = 0.0;
+	[branch]
+	if( llSurface.aniso != 0.0 )
+	{
+		AnisoRoughness( llSurface.rr, llSurface.aniso, llSurface.ax, llSurface.ay );
+		AnisoFrameTS( llSurface.nPlain, llSurface.tPlain, llSurface.bPlain );
+		llSurface.lambdaVPlain = length( float3( llSurface.ax * dot( llSurface.tPlain, llSurface.viewTS ), llSurface.ay * dot( llSurface.bPlain, llSurface.viewTS ), llSurface.vdotNPlain ) );
+		AnisoFrameTS( llSurface.nShadowed, llSurface.tShadowed, llSurface.bShadowed );
+		llSurface.lambdaVShadowed = length( float3( llSurface.ax * dot( llSurface.tShadowed, llSurface.viewTS ), llSurface.ay * dot( llSurface.bShadowed, llSurface.viewTS ), llSurface.vdotNShadowed ) );
+	}
+#endif
+	// ---- END MS ----
 	// ---- MS ( S-a F3 ) ----
 	llSurface.energy = 1.0 + llSurface.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0 );
 	// ---- END MS ----

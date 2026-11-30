@@ -329,6 +329,47 @@ float ApplySpecularAA( float r, float kernel )
 	return sqrt( sqrt( saturate( r2 * r2 + kernel ) ) );
 }
 // ---- END MS ----
+// ---- MS ( A2 ) ----
+void AnisoRoughness( float alpha, float a, out float ax, out float ay )
+{
+	const float minAlpha = 0.002025;
+	const float aniso = clamp( a, -1.0, 1.0 );
+	ax = clamp( alpha * ( 1.0 + aniso ), minAlpha, 1.0 );
+	ay = clamp( alpha * ( 1.0 - aniso ), minAlpha, 1.0 );
+}
+
+void AnisoFrameTS( float3 N, out float3 T, out float3 B )
+{
+	const float3 t0 = ( abs( N.x ) > 0.999 ) ? float3( 0.0, 1.0, 0.0 ) : float3( 1.0, 0.0, 0.0 );
+	const float3 tProj = t0 - N * dot( N, t0 );
+	const float  l2 = dot( tProj, tProj );
+	T = ( l2 > 1e-8 ) ? ( tProj * rsqrt( l2 ) ) : float3( 1.0, 0.0, 0.0 );
+	B = cross( N, T );
+}
+
+float Distribution_GGX_Aniso( float NdotH, float TdotH, float BdotH, float ax, float ay )
+{
+	const float a2 = ax * ay;
+	const float3 v = float3( ay * TdotH, ax * BdotH, a2 * NdotH );
+	const float w2 = a2 / max( dot( v, v ), 1e-12 );
+	return a2 * w2 * w2 * ( 1.0 / PI );
+}
+
+float Visibility_SmithGGXAniso( float NdotV, float NdotL, float TdotV, float BdotV, float TdotL, float BdotL, float ax, float ay )
+{
+	const float lv = NdotL * length( float3( ax * TdotV, ay * BdotV, NdotV ) );
+	const float ll = NdotV * length( float3( ax * TdotL, ay * BdotL, NdotL ) );
+	return 0.5 / max( lv + ll, 1e-4 );
+}
+
+// Forward-loop form with view-side length hoisted once per pixel into LL_SURFACE
+float Visibility_SmithGGXAnisoPreV( float NdotV, float NdotL, float lambdaV, float TdotL, float BdotL, float ax, float ay )
+{
+	const float lv = NdotL * lambdaV;
+	const float ll = NdotV * length( float3( ax * TdotL, ay * BdotL, NdotL ) );
+	return 0.5 / max( lv + ll, 1e-4 );
+}
+// ---- END MS ----
 #endif
 // ---- END MS ----
 

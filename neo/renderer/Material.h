@@ -925,6 +925,12 @@ public:
 		return noSoftParticle;
 	}
 	// ---- END TRACK T ----
+	// ---- MS ( A2 ) ----
+	float				GetAnisotropy() const
+	{
+		return anisotropy;
+	}
+	// ---- END MS ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1152,6 +1158,9 @@ private:
 	float				softParticleDistance;	// > 0 overrides r_softParticlesDistance; 0 = use cvar
 	bool				noSoftParticle;			// true = always draw hard
 	// ---- END TRACK T ----
+	// ---- MS ( A2 ) ----
+	float				anisotropy;			// -1 .. 1; > 0 stretches highlight along U ( T ), < 0 along V ( B )
+	// ---- END MS ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

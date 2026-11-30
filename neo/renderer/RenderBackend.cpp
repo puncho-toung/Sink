@@ -275,6 +275,11 @@ static const float zero[4] = { 0, 0, 0, 0 };
 static const float one[4] = { 1, 1, 1, 1 };
 static const float negOne[4] = { -1, -1, -1, -1 };
 
+// ---- MS ( A2 ) ----
+// latched once per view in DrawViewInternal, so a mid-frame cvar flip never mixes _ext bindings with rpShading.z bit 4
+static bool shadingAnisoView = false;
+// ---- END MS ----
+
 /*
 ================
 RB_SetVertexColorParms
@@ -1427,7 +1432,11 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		RB_SetVertexColorParms( din->vertexColor );
 
 		SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, din->diffuseColor.ToFloatPtr() );
-		SetFragmentParm( RENDERPARM_SPECULARMODIFIER, din->specularColor.ToFloatPtr() );
+		// ---- MS ( A2 ) ----
+		idVec4 specMod = din->specularColor;
+		specMod[3] = ( !specularIsBlack && din->surf != NULL && din->surf->material != NULL ) ? din->surf->material->GetAnisotropy() : 0.0f;
+		SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
+		// ---- END MS ----
 	}
 
 	const textureUsage_t specUsage = din->specularImage->GetUsage();
@@ -1980,8 +1989,9 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		}
 	}
 	// ---- END TRACK F ----
-	// ---- MS ( S-b1 EXT ) ----
-	if( shadingExtView && ( useIBL || setInteractionShader ) )
+	// ---- MS ( A2 ) ----
+	const bool drawAniso = shadingAnisoView && !useFastPath && din->surf != NULL && din->surf->material != NULL && din->surf->material->GetAnisotropy() != 0.0f;
+	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso ) )
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 	}
@@ -2029,7 +2039,11 @@ static void RB_SetupForFastPathInteractions( const idVec4& diffuseColor, const i
 	RB_SetVertexColorParms( SVC_IGNORE );
 
 	SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, diffuseColor.ToFloatPtr() );
-	SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specularColor.ToFloatPtr() );
+	// ---- MS ( A2 ) ----
+	idVec4 specMod = specularColor;
+	specMod[3] = 0.0f;
+	SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
+	// ---- END MS ----
 }
 
 /*
@@ -8012,6 +8026,16 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		const float metalRamp = idMath::ClampFloat( 0.0f, 0.3f, r_legacyMetalRamp.GetFloat() );
 		// ---- END MS ----
 
+		// ---- MS ( A2 ) ----
+		shadingAnisoView = r_anisotropicSpecular.GetBool();
+		if( shadingAnisoView )
+		{
+			switchBits |= 4;
+		}
+		// ---- END MS ----
+
+		// Note: bit 4 ( A2 ) does NOT force shadingExtView for the whole view; A2 selects _ext per draw
+		// when shadingAnisoView is true and the material has anisotropy != 0.
 		shadingExtView = r_shadingExtForce.GetBool()
 			|| ( diffuseModel != 0 )
 			|| ( idMath::Fabs( contrastScale - 1.0f ) > 1e-5f )

@@ -366,6 +366,9 @@ idCVar r_legacyMetalRamp( "r_legacyMetalRamp", "0", CVAR_RENDERER | CVAR_FLOAT |
 // ---- MS ( T1 ) ----
 idCVar r_specularAA( "r_specularAA", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "T1: isotropic shading-normal specular antialiasing ( Tokuyoshi NDF filter )" );
 // ---- END MS ----
+// ---- MS ( A2 ) ----
+idCVar r_anisotropicSpecular( "r_anisotropicSpecular", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "A2: anisotropic GGX highlights and bent probe reflections for materials with the anisotropy keyword" );
+// ---- END MS ----
 // ---- MS ( S-b1 EXT ) ----
 idCVar r_shadingExtForce( "r_shadingExtForce", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, MS: force the USE_SHADING_EXT lit shader set even when every shading cvar is at its today value" );
 // ---- END MS ----

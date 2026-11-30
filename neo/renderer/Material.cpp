@@ -135,6 +135,9 @@ void idMaterial::CommonInit()
 	softParticleDistance = 0.0f;
 	noSoftParticle = false;
 	// ---- END TRACK T ----
+	// ---- MS ( A2 ) ----
+	anisotropy = 0.0f;
+	// ---- END MS ----
 	fastPathBumpImage = NULL;
 	fastPathDiffuseImage = NULL;
 	fastPathSpecularImage = NULL;
@@ -2915,6 +2918,58 @@ void idMaterial::ParseMaterial( idLexer& src )
 			}
 			continue;
 		}
+		// ---- MS ( A2 ) ----
+		else if( !token.Icmp( "anisotropy" ) )
+		{
+			float sign = 1.0f;
+			bool haveNumber = false;
+			if( src.ReadTokenOnLine( &token ) )
+			{
+				if( token.type == TT_PUNCTUATION && ( token == "-" || token == "+" ) )
+				{
+					sign = ( token == "-" ) ? -1.0f : 1.0f;
+					if( src.ReadTokenOnLine( &token ) )
+					{
+						if( token.type == TT_NUMBER )
+						{
+							haveNumber = true;
+						}
+						else
+						{
+							src.UnreadToken( &token );
+						}
+					}
+				}
+				else if( token.type == TT_NUMBER )
+				{
+					haveNumber = true;
+				}
+				else
+				{
+					src.UnreadToken( &token );
+				}
+			}
+			if( !haveNumber )
+			{
+				common->Warning( "material '%s': anisotropy expects a number in -1 .. 1", GetName() );
+			}
+			else
+			{
+				const float val = sign * token.GetFloatValue();
+				float clamped = 0.0f;
+				if( val == val )
+				{
+					clamped = idMath::ClampFloat( -1.0f, 1.0f, val );
+				}
+				if( !( val >= -1.0f && val <= 1.0f ) )
+				{
+					common->Warning( "material '%s': anisotropy %g clamped to -1 .. 1", GetName(), val );
+				}
+				anisotropy = clamped;
+			}
+			continue;
+		}
+		// ---- END MS ----
 		// lightFallofImage <imageprogram>
 		// specifies the image to use for the third axis of projected
 		// light volumes
@@ -4205,6 +4260,12 @@ void idMaterial::SetFastPathImages()
 	{
 		return;
 	}
+	// ---- MS ( A2 ) ----
+	if( anisotropy != 0.0f )
+	{
+		return;
+	}
+	// ---- END MS ----
 
 	// go through the individual surface stages
 	//

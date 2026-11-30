@@ -693,6 +693,28 @@ void main( PS_IN fragment, out PS_OUT result )
     float rr = roughness * roughness;
     float rrrr = rr * rr;
 
+	// ---- MS ( A2 ) ----
+#if USE_SHADING_EXT
+	float D;
+	float Vis;
+	const float aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+	[branch]
+	if( aniso != 0.0 )
+	{
+		float ax, ay;
+		float3 anisoT, anisoB;
+		AnisoRoughness( rr, aniso, ax, ay );
+		AnisoFrameTS( localNormal, anisoT, anisoB );
+		D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), ax, ay );
+		Vis = Visibility_SmithGGXAniso( vdotN, ldotN, dot3( anisoT, viewVector ), dot3( anisoB, viewVector ), dot3( anisoT, lightVector ), dot3( anisoB, lightVector ), ax, ay );
+	}
+	else
+	{
+		float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
+		D = rrrr / (PI * D_denom * D_denom);
+		Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
+	}
+#else
 	// Disney/GGX normal distribution
     float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
     float D = rrrr / (PI * D_denom * D_denom);
@@ -700,6 +722,8 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// Hammon visibility
     float Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
+#endif
+	// ---- END MS ----
 	
 	// Schlick Fresnel at the micro-facet (use vdotH, not vdotN)
     float3 F = Fresnel_Schlick(specularColor, vdotH);

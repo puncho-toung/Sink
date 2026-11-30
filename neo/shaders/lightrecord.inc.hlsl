@@ -51,6 +51,17 @@ struct LL_SURFACE
 	// ---- MS ( S1 ) ----
 #if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
 	float	roughness;
+	// ---- MS ( A2 ) ----
+	float	aniso;
+	float	ax;
+	float	ay;
+	float3	tPlain;
+	float3	bPlain;
+	float	lambdaVPlain;
+	float3	tShadowed;
+	float3	bShadowed;
+	float	lambdaVShadowed;
+	// ---- END MS ----
 #endif
 	// ---- END MS ----
 	float3	diffuseStage;			// the surface's stage colours: the legacy modifiers without the light's colour
@@ -313,9 +324,31 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	const float3 diffuseModifier = L.color.rgb * s.diffuseStage;
 	const float3 specularModifier = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? float3( 0.0, 0.0, 0.0 ) : L.color.rgb * s.specularStage;
 
+	// ---- MS ( A2 ) ----
+#if USE_SHADING_EXT
+	float D;
+	float Vis;
+	[branch]
+	if( s.aniso != 0.0 )
+	{
+		const float3 anisoT = shadowBody ? s.tShadowed : s.tPlain;
+		const float3 anisoB = shadowBody ? s.bShadowed : s.bPlain;
+		const float lambdaV = shadowBody ? s.lambdaVShadowed : s.lambdaVPlain;
+		D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), s.ax, s.ay );
+		Vis = Visibility_SmithGGXAnisoPreV( vdotN, ldotN, lambdaV, dot( anisoT, lightVector ), dot( anisoB, lightVector ), s.ax, s.ay );
+	}
+	else
+	{
+		const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
+		D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
+		Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
+	}
+#else
 	const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
 	const float D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
 	const float Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
+#endif
+	// ---- END MS ----
 	const float3 F = Fresnel_Schlick( s.specularColor, vdotH );
 #if KENNY_PBR
 	float3 specularLight = D * Vis * F * ldotN * PI * specularModifier;
