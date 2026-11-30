@@ -350,7 +350,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 specularColor;
 	float roughness;
 
+	// ---- MS ( S4 ) ----
+#if USE_SHADING_EXT
+	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
+#else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
+#endif
+	// ---- END MS ----
 #else
 	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
 

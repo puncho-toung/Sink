@@ -144,7 +144,13 @@ float EstimateLegacyRoughness( float3 specMapSRGB )
 // Kennedith98 begin
 // takes a gamma-space specular texture
 // outputs F0 color and roughness for PBR
+// ---- MS ( S4 ) ----
+#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
+void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness, float metalRamp )
+#else
 void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness )
+#endif
+// ---- END MS ----
 {
 	// desaturate specular
 	//float specLum = max( specMap.r, max( specMap.g, specMap.b ) );
@@ -173,7 +179,14 @@ void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness )
 #if 1
 	// RB: try to distinct between dielectrics and metal materials
 	float glossiness = saturate( 1.0 - roughness );
+// ---- MS ( S4 ) ----
+#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
+	const float metalW = clamp( metalRamp, 0.0, 0.3 );
+	float metallic = ( metalW > 0.0 ) ? smoothstep( 0.7 - metalW, 0.7 + metalW, glossiness ) : step( 0.7, glossiness );
+#else
 	float metallic = step( 0.7, glossiness );
+#endif
+// ---- END MS ----
 
 	float3 glossColor = Linear3( specMap.rgb );
 	F0 = lerp( F0, glossColor, metallic );
@@ -302,6 +315,20 @@ float DiffuseModelFactor( int model, float value, float NdotL, float NdotV, floa
 	}
 	return 1.0;
 }
+// ---- MS ( T1 ) ----
+float SpecularAAKernel( float3 n )
+{
+	const float3 du = ddx( n );
+	const float3 dv = ddy( n );
+	return min( 2.0 * 0.15915494 * ( dot( du, du ) + dot( dv, dv ) ), 0.18 );
+}
+
+float ApplySpecularAA( float r, float kernel )
+{
+	const float r2 = r * r;
+	return sqrt( sqrt( saturate( r2 * r2 + kernel ) ) );
+}
+// ---- END MS ----
 #endif
 // ---- END MS ----
 

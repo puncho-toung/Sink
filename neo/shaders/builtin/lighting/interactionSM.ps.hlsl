@@ -157,6 +157,17 @@ void main( PS_IN fragment, out PS_OUT result )
 	// RB end
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	const bool specAAOn = ( uint( pc.rpShading.z ) & 8u ) != 0u;
+	float xSpecAdd = 0.0;
+	[branch]
+	if( specAAOn )
+	{
+		xSpecAdd = SpecularAAKernel( localNormal );
+	}
+#endif
+	// ---- END MS ----
 
 	// traditional very dark Lambert light model used in Doom 3, causes problems with deep normal maps
 	// float ldotN = saturate( dot3( localNormal, lightVector ) );
@@ -220,6 +231,20 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	float lambert = ldotN;
 #endif
+	// ---- MS ( S2 ) ----
+#if USE_SHADING_EXT
+	float facingGate = 1.0;
+	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
+	{
+		facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		if( facingGate <= 0.0 )
+		{
+			result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+			return;
+		}
+	}
+#endif
+	// ---- END MS ----
 	// ---- MS ( S-a F1 ) ----
 	// Every implicit-derivative read ( normal, emitter fwidth, falloff, projection, baseColor, specular )
 	// ran above; BlueNoise uses SampleLevel( 0 ). Leave early before shadow setup, taps, and BRDF.
@@ -577,6 +602,14 @@ void main( PS_IN fragment, out PS_OUT result )
 #if USE_PBR
 	// RB: roughness 0 somehow is not shiny so we clamp it
 	float roughness = max( 0.045, specMapSRGB.r );
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#endif
+	// ---- END MS ----
 	const float metallic = specMapSRGB.g;
 
 	// the vast majority of real-world materials (anything not metal or gems) have F(0)
@@ -597,9 +630,33 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 specularColor;
 	float roughness;
 
+	// ---- MS ( S4 ) ----
+#if USE_SHADING_EXT
+	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
+#else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
+#endif
+	// ---- END MS ----
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#endif
+	// ---- END MS ----
+#else
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
 #else
 	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+#endif
+	// ---- END MS ----
 
 	float3 diffuseColor = diffuseMap;
 	float3 specularColor = specMapSRGB.rgb; // RB: should be linear but it looks too flat
@@ -677,6 +734,21 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float nhLit = saturate( dot3( halfAngleVector, N_lit ) );
 		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, nvLit, dot3( lightVector, viewVector ), ldotH, nhLit, roughness );
 	}
+#endif
+	// ---- END MS ----
+
+	// ---- MS ( S3 ) ----
+#if USE_SHADING_EXT && USE_PBR
+	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( pc.rpSpecularModifier.rgb > 0.0 ) )
+	{
+		diffuseLight *= saturate( 1.0 - F );
+	}
+#endif
+	// ---- END MS ----
+	// ---- MS ( S2 ) ----
+#if USE_SHADING_EXT
+	diffuseLight *= facingGate;
+	specularLight *= facingGate;
 #endif
 	// ---- END MS ----
 

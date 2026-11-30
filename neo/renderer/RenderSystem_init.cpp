@@ -354,6 +354,18 @@ idCVar r_normalContrastScale( "r_normalContrastScale", "1", CVAR_RENDERER | CVAR
 idCVar r_horizonBendStrength( "r_horizonBendStrength", "2.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal strength on shadow-mapped lights ( 0 = off, 2.5 = today )", 0.0f, 5.0f );
 idCVar r_horizonBendOffset( "r_horizonBendOffset", "0.15", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal N.L threshold on shadow-mapped lights ( 0.15 = today )", 0.0f, 0.5f );
 // ---- END MS ----
+// ---- MS ( S2 ) ----
+idCVar r_lightFacingGate( "r_lightFacingGate", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S2: fade direct diffuse and specular out within 7 deg past geometric terminator ( N_geo.L < 0 )" );
+// ---- END MS ----
+// ---- MS ( S3 ) ----
+idCVar r_diffuseSpecularShare( "r_diffuseSpecularShare", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S3: direct PBR diffuse yields to highlight by ( 1 - F ) for Lambert, Oren-Nayar and Minnaert" );
+// ---- END MS ----
+// ---- MS ( S4 ) ----
+idCVar r_legacyMetalRamp( "r_legacyMetalRamp", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "S4: Doom 3 specular-map metal threshold smoothstep half-width ( 0 = hard step, up to 0.3 )", 0.0f, 0.3f );
+// ---- END MS ----
+// ---- MS ( T1 ) ----
+idCVar r_specularAA( "r_specularAA", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "T1: isotropic shading-normal specular antialiasing ( Tokuyoshi NDF filter )" );
+// ---- END MS ----
 // ---- MS ( S-b1 EXT ) ----
 idCVar r_shadingExtForce( "r_shadingExtForce", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, MS: force the USE_SHADING_EXT lit shader set even when every shading cvar is at its today value" );
 // ---- END MS ----

@@ -398,6 +398,18 @@ void main( PS_IN fragment, out PS_OUT result )
     globalNormal.z = dot3(localNormal, fragment.texcoord6);
     globalNormal = normalize(globalNormal);
 
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	const bool specAAOn = ( uint( pc.rpShading.z ) & 8u ) != 0u;
+	float xSpecAdd = 0.0;
+	[branch]
+	if( specAAOn )
+	{
+		xSpecAdd = SpecularAAKernel( globalNormal );
+	}
+#endif
+	// ---- END MS ----
+
 	float3 reflectionVector = globalNormal * dot3( globalView, globalNormal );
 	reflectionVector = normalize( ( reflectionVector * 2.0f ) - globalView );
 
@@ -433,7 +445,17 @@ void main( PS_IN fragment, out PS_OUT result )
 
 #if USE_PBR
 	const float metallic = specMapSRGB.g;
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	float roughness = specMapSRGB.r;
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#else
 	const float roughness = specMapSRGB.r;
+#endif
+	// ---- END MS ----
 	const float glossiness = 1.0 - roughness;
 	float ao = specMapSRGB.b;
 
@@ -467,9 +489,33 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 specularColor;
 	float roughness;
 
+	// ---- MS ( S4 ) ----
+#if USE_SHADING_EXT
+	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
+#else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
+#endif
+	// ---- END MS ----
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#endif
+	// ---- END MS ----
+#else
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
 #else
 	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+#endif
+	// ---- END MS ----
 
 	float3 diffuseColor = diffuseMap;
 	float3 specularColor = specMap.rgb;
@@ -863,7 +909,17 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.vdotNShadowed = clamp( dot( llSurface.viewTS, llSurface.nShadowed ), 0.0, 1.0 );
 	// the interaction shaders' material ( their roughness is not the ambient term's under USE_PBR )
 #if USE_PBR
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	float llRoughness = max( 0.045, specMapSRGB.r );
+	if( specAAOn )
+	{
+		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
+	}
+#else
 	const float llRoughness = max( 0.045, specMapSRGB.r );
+#endif
+	// ---- END MS ----
 	const float llMetallic = specMapSRGB.g;
 	llSurface.diffuseColor = diffuseMap * ( 1.0 - llMetallic );
 	llSurface.diffuseNoSpecular = diffuseMap;
@@ -872,7 +928,21 @@ void main( PS_IN fragment, out PS_OUT result )
 	float llRoughness;
 	llSurface.diffuseColor = diffuseMap;
 	llSurface.diffuseNoSpecular = diffuseMap;
+	// ---- MS ( S4 ) ----
+#if USE_SHADING_EXT
+	PBRFromSpecmap( specMapSRGB.rgb, llSurface.specularColor, llRoughness, pc.rpShadingTune.z );
+#else
 	PBRFromSpecmap( specMapSRGB.rgb, llSurface.specularColor, llRoughness );
+#endif
+	// ---- END MS ----
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	if( specAAOn )
+	{
+		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
+	}
+#endif
+	// ---- END MS ----
 #endif
 	// ---- MS ( S1 ) ----
 #if USE_SHADING_EXT

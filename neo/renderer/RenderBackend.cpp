@@ -7990,13 +7990,35 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		const float bendOffset = idMath::ClampFloat( 0.0f, 0.5f, r_horizonBendOffset.GetFloat() );
 		// ---- END MS ----
 		int switchBits = 0;
-		float metalRamp = 0.0f;
+		// ---- MS ( S2 ) ----
+		if( r_lightFacingGate.GetBool() )
+		{
+			switchBits |= 1;
+		}
+		// ---- END MS ----
+		// ---- MS ( S3 ) ----
+		if( r_diffuseSpecularShare.GetBool() )
+		{
+			switchBits |= 2;
+		}
+		// ---- END MS ----
+		// ---- MS ( T1 ) ----
+		if( r_specularAA.GetBool() )
+		{
+			switchBits |= 8;
+		}
+		// ---- END MS ----
+		// ---- MS ( S4 ) ----
+		const float metalRamp = idMath::ClampFloat( 0.0f, 0.3f, r_legacyMetalRamp.GetFloat() );
+		// ---- END MS ----
 
 		shadingExtView = r_shadingExtForce.GetBool()
 			|| ( diffuseModel != 0 )
 			|| ( idMath::Fabs( contrastScale - 1.0f ) > 1e-5f )
 			|| ( idMath::Fabs( bendStrength - 2.5f ) > 1e-5f )
-			|| ( idMath::Fabs( bendOffset - 0.15f ) > 1e-5f );
+			|| ( idMath::Fabs( bendOffset - 0.15f ) > 1e-5f )
+			|| ( ( switchBits & ( 1 | 2 | 8 ) ) != 0 )
+			|| ( metalRamp > 0.0f );
 
 		const float shading[4] = { ( float )diffuseModel, modelValue, ( float )switchBits, contrastScale };
 		const float shadingTune[4] = { bendStrength, bendOffset, metalRamp, 8.0f };

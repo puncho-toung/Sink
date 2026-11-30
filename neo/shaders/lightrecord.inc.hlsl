@@ -212,6 +212,19 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		ldotN = saturate( dot( n, lightVector ) );
 	}
 	// ---- END MS ----
+	// ---- MS ( S2 ) ----
+#if USE_SHADING_EXT
+	float facingGate = 1.0;
+	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
+	{
+		facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		if( facingGate <= 0.0 )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
+	}
+#endif
+	// ---- END MS ----
 	if( ldotN <= 0.0 )
 	{
 		return float3( 0.0, 0.0, 0.0 );
@@ -332,6 +345,20 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 #else
 	const float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;
+#endif
+	// ---- END MS ----
+	// ---- MS ( S3 ) ----
+#if USE_SHADING_EXT && USE_PBR
+	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && ( ( L.flags & RLF_NOSPECULAR ) == 0 ) )
+	{
+		diffuseLight *= saturate( 1.0 - F );
+	}
+#endif
+	// ---- END MS ----
+	// ---- MS ( S2 ) ----
+#if USE_SHADING_EXT
+	diffuseLight *= facingGate;
+	specularLight *= facingGate;
 #endif
 	// ---- END MS ----
 

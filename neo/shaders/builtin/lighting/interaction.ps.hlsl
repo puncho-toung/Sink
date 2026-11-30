@@ -122,6 +122,17 @@ void main( PS_IN fragment, out PS_OUT result )
 	// RB end
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	const bool specAAOn = ( uint( pc.rpShading.z ) & 8u ) != 0u;
+	float xSpecAdd = 0.0;
+	[branch]
+	if( specAAOn )
+	{
+		xSpecAdd = SpecularAAKernel( localNormal );
+	}
+#endif
+	// ---- END MS ----
 	
 	// View-dependent normal contrast
 	// ---- MS ( S-b2 BUMP ) ----
@@ -177,6 +188,14 @@ void main( PS_IN fragment, out PS_OUT result )
 #if USE_PBR
 	// RB: roughness 0 somehow is not shiny so we clamp it
 	float roughness = max( 0.045, specMapSRGB.r );
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#endif
+	// ---- END MS ----
 	const float metallic = specMapSRGB.g;
 
 	// the vast majority of real-world materials (anything not metal or gems) have F(0)
@@ -197,9 +216,33 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 specularColor;
 	float roughness;
 
+	// ---- MS ( S4 ) ----
+#if USE_SHADING_EXT
+	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
+#else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
+#endif
+	// ---- END MS ----
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#endif
+	// ---- END MS ----
+#else
+	// ---- MS ( T1 ) ----
+#if USE_SHADING_EXT
+	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
 #else
 	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+#endif
+	// ---- END MS ----
 
 	float3 diffuseColor = diffuseMap;
 	float3 specularColor = specMapSRGB.rgb; // RB: should be linear but it looks too flat
@@ -261,6 +304,25 @@ void main( PS_IN fragment, out PS_OUT result )
 	if( diffuseModel > 0 )
 	{
 		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, vdotN, dot3( lightVector, viewVector ), ldotH, hdotN, roughness );
+	}
+#endif
+	// ---- END MS ----
+
+	// ---- MS ( S3 ) ----
+#if USE_SHADING_EXT && USE_PBR
+	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( pc.rpSpecularModifier.rgb > 0.0 ) )
+	{
+		diffuseLight *= saturate( 1.0 - F );
+	}
+#endif
+	// ---- END MS ----
+	// ---- MS ( S2 ) ----
+#if USE_SHADING_EXT
+	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
+	{
+		const float facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		diffuseLight *= facingGate;
+		specularLight *= facingGate;
 	}
 #endif
 	// ---- END MS ----

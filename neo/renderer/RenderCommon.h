@@ -1821,6 +1821,18 @@ extern idCVar r_normalContrastScale;
 extern idCVar r_horizonBendStrength;
 extern idCVar r_horizonBendOffset;
 // ---- END MS ----
+// ---- MS ( S2 ) ----
+extern idCVar r_lightFacingGate;
+// ---- END MS ----
+// ---- MS ( S3 ) ----
+extern idCVar r_diffuseSpecularShare;
+// ---- END MS ----
+// ---- MS ( S4 ) ----
+extern idCVar r_legacyMetalRamp;
+// ---- END MS ----
+// ---- MS ( T1 ) ----
+extern idCVar r_specularAA;
+// ---- END MS ----
 
 extern idCVar r_exposure;
 
