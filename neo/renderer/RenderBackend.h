@@ -627,7 +627,8 @@ private:
 	bool							ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const;
 	// ---- END TRACK T ----
 	// ---- MS ( S-b1 EXT ) ----
-	bool							shadingExtView;		// set once per view in DrawViewInternal ( R_ViewUsesShadingExt )
+	bool							shadingExtView;		// set once per view in DrawViewInternal ( the per-view shading block ): the _ext twins
+	bool							shadingDefView;		// 2026-11-30: exactly the ruled defaults: the _def rows ( never with shadingExtView )
 	// ---- END MS ----
 	MipMapGenPass*					hiZGenPass;
 	TonemapPass*					toneMapPass;

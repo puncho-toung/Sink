@@ -123,7 +123,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
 	// ---- MS ( T1 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	const bool specAAOn = ( uint( pc.rpShading.z ) & 8u ) != 0u;
 	float xSpecAdd = 0.0;
 	[branch]
@@ -136,7 +136,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	
 	// View-dependent normal contrast
 	// ---- MS ( S-b2 BUMP ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
 	const float vdContrastMax = 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w;
 #else
@@ -174,8 +174,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 
 
-	// ---- MS ( S1 ) ----
-#if USE_SHADING_EXT
+	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
+#if MS_LIVE || MS_DEF
 	const float3 hvRaw = lightVector + viewVector;
 	const float hvLen2 = dot( hvRaw, hvRaw );
 	float3 halfAngleVector = ( hvLen2 > 1e-8 ) ? ( hvRaw * rsqrt( hvLen2 ) ) : localNormal;
@@ -189,7 +189,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// RB: roughness 0 somehow is not shiny so we clamp it
 	float roughness = max( 0.045, specMapSRGB.r );
 	// ---- MS ( T1 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
@@ -217,14 +217,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	float roughness;
 
 	// ---- MS ( S4 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
 #else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
 #endif
 	// ---- END MS ----
 	// ---- MS ( T1 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
@@ -233,7 +233,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 #else
 	// ---- MS ( T1 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
 	if( specAAOn )
 	{
@@ -269,7 +269,7 @@ void main( PS_IN fragment, out PS_OUT result )
     float rrrr = rr * rr;
 
 	// ---- MS ( A2 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	float D;
 	float Vis;
 	const float aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
@@ -322,7 +322,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	//float3 diffuseColor = mix( diffuseMap, F0, metal ) * pc.rpDiffuseModifier.xyz;
 	float3 diffuseLight = diffuseColor * lambert * ( pc.rpDiffuseModifier.xyz );
 	// ---- MS ( S1 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	const int diffuseModel = int( pc.rpShading.x + 0.5 );
 	[branch]
 	if( diffuseModel > 0 )
@@ -333,17 +333,30 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 
 	// ---- MS ( S3 ) ----
-#if USE_SHADING_EXT && USE_PBR
+#if MS_LIVE && USE_PBR
 	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( pc.rpSpecularModifier.rgb > 0.0 ) )
+	{
+		diffuseLight *= saturate( 1.0 - F );
+	}
+#elif MS_DEF && USE_PBR
+	// the _def rows: S3 on by ruling, the diffuse model Lambert
+	if( any( pc.rpSpecularModifier.rgb > 0.0 ) )
 	{
 		diffuseLight *= saturate( 1.0 - F );
 	}
 #endif
 	// ---- END MS ----
 	// ---- MS ( S2 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
 	{
+		const float facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		diffuseLight *= facingGate;
+		specularLight *= facingGate;
+	}
+#elif MS_DEF
+	{
+		// the _def rows: S2 on by ruling
 		const float facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
 		diffuseLight *= facingGate;
 		specularLight *= facingGate;

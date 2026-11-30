@@ -145,7 +145,7 @@ float EstimateLegacyRoughness( float3 specMapSRGB )
 // takes a gamma-space specular texture
 // outputs F0 color and roughness for PBR
 // ---- MS ( S4 ) ----
-#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
+#if MS_LIVE
 void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness, float metalRamp )
 #else
 void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness )
@@ -180,7 +180,7 @@ void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness )
 	// RB: try to distinct between dielectrics and metal materials
 	float glossiness = saturate( 1.0 - roughness );
 // ---- MS ( S4 ) ----
-#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
+#if MS_LIVE
 	const float metalW = clamp( metalRamp, 0.0, 0.3 );
 	float metallic = ( metalW > 0.0 ) ? smoothstep( 0.7 - metalW, 0.7 + metalW, glossiness ) : step( 0.7, glossiness );
 #else
@@ -251,7 +251,7 @@ float IsotropicNDFFiltering( float3 normal, float roughness2 )
 }
 
 // ---- MS ( S1 ) ----
-#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
+#if MS_LIVE
 float Pow5( float x )
 {
 	const float x2 = x * x;
@@ -371,7 +371,7 @@ float Visibility_SmithGGXAnisoPreV( float NdotV, float NdotL, float lambdaV, flo
 }
 // ---- END MS ----
 // ---- MS ( A2b ) ----
-#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
+#if MS_LIVE
 void AnisoFrameWS( float3 N, float3 rawT, float3 rawB, out float3 T, out float3 B )
 {
 	const float3 tProj = rawT - N * dot( N, rawT );

@@ -249,7 +249,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- MS ( T1; review fix ) ----
 	// the forward pass's kernel from the same normal ( the decoded one, before the contrast ), so a surface's probe
 	// reflection widens alike on both paths ( Opus review 4, Neon review 5 ); above every exit, in uniform flow
-#if USE_SHADING_EXT
+#if MS_LIVE
 	const bool specAAOn = ( uint( pc.rpShading.z ) & 8u ) != 0u;
 	float xSpecAdd = 0.0;
 	[branch]
@@ -268,7 +268,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// View-dependent normal contrast
 	// ---- MS ( S-b2 BUMP ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
 	const float vdContrastMax = 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w;
 #else
@@ -332,7 +332,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #if USE_PBR
 	const float metallic = specMapSRGB.g;
 	// ---- MS ( T1; review fix ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	float roughness = specMapSRGB.r;
 	if( specAAOn )
 	{
@@ -376,14 +376,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	float roughness;
 
 	// ---- MS ( S4 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
 #else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
 #endif
 	// ---- END MS ----
 	// ---- MS ( T1; review fix ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
@@ -392,7 +392,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 #else
 	// ---- MS ( T1; review fix ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
 	if( specAAOn )
 	{
@@ -626,7 +626,7 @@ void main( PS_IN fragment, out PS_OUT result )
     // parallax-correct march, per-probe reprojection, visibility-weighted blend
 	// Gated on probe validity (rpWobbleSkyX.w == 1)
 	// ---- MS ( A2b ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	float3 reflRay = reflectionVector;
 	const float anisoAmb = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
 	[branch]

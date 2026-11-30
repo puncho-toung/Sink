@@ -3614,6 +3614,7 @@ idRenderBackend::idRenderBackend()
 	// ---- END TRACK T ----
 	// ---- MS ( S-b1 EXT ) ----
 	shadingExtView = false;
+	shadingDefView = false;
 	// ---- END MS ----
 
 	memset( &glConfig, 0, sizeof( glConfig ) );

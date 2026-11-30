@@ -176,13 +176,13 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	const float3 n = shadowBody ? s.nShadowed : s.nPlain;
 	const float vdotN = shadowBody ? s.vdotNShadowed : s.vdotNPlain;
 	// ---- MS ( S-b2 BEND ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	float3 N_lit = n;
 #endif
 	float ldotN;
 	if( shadowBody )
 	{
-#if USE_SHADING_EXT
+#if MS_LIVE
 		const float horizonBlendStrength = pc.rpShadingTune.x;
 		const float horizonBlendOffset = pc.rpShadingTune.y;
 		const float NbL = dot( n, lightVector );
@@ -213,7 +213,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 	// ---- END MS ----
 	// ---- MS ( S2 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	float facingGate = 1.0;
 	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
 	{
@@ -222,6 +222,14 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		{
 			return float3( 0.0, 0.0, 0.0 );
 		}
+	}
+#elif MS_DEF
+	// the _def rows: S2 on by ruling. The exit here; the factor is formed again at the end from lightVector, which stays
+	// alive anyway, so no value is carried across the shadow taps
+	// written as "not above 0" so that a NaN light vector leaves here too, as the _ext arm's saturate( NaN ) = 0 does
+	if( !( 1.0 + pc.rpShadingTune.w * lightVector.z > 0.0 ) )
+	{
+		return float3( 0.0, 0.0, 0.0 );
 	}
 #endif
 	// ---- END MS ----
@@ -268,8 +276,8 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// ---- MS ( S-a F1 ) ----
 	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi ) : 1.0;
 	// ---- END MS ----
-	// ---- MS ( S1 ) ----
-#if USE_SHADING_EXT
+	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
+#if MS_LIVE || MS_DEF
 	const float3 hvRaw = lightVector + s.viewTS;
 	const float hvLen2 = dot( hvRaw, hvRaw );
 	const float3 halfAngleVector = ( hvLen2 > 1e-8 ) ? ( hvRaw * rsqrt( hvLen2 ) ) : n;
@@ -314,7 +322,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	const float3 specularModifier = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? float3( 0.0, 0.0, 0.0 ) : L.color.rgb * s.specularStage;
 
 	// ---- MS ( A2 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	float D;
 	float Vis;
 	// the draw's anisotropy is uniform: read here, it stays out of the per-pixel record
@@ -361,7 +369,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// specular modifier, so there a metallic PBR material is brighter here by 1 / ( 1 - metal ) ( review O1-2 of F4 )
 	const float3 diffuseColor = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? s.diffuseNoSpecular : s.diffuseColor;
 	// ---- MS ( S1 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;
 	const int diffuseModel = int( pc.rpShading.x + 0.5 );
 	[branch]
@@ -371,23 +379,37 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		const float nhLit = saturate( dot( halfAngleVector, N_lit ) );
 		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, nvLit, dot( lightVector, s.viewTS ), vdotH, nhLit, sqrt( s.rr ) );
 	}
+#elif MS_DEF
+	float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;		// S2 and S3 scale it below
 #else
 	const float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;
 #endif
 	// ---- END MS ----
 	// ---- MS ( S3 ) ----
-#if USE_SHADING_EXT && USE_PBR
+#if MS_LIVE && USE_PBR
 	// as the per-light shaders: only where a highlight is drawn ( a nospecular light's modifier is 0 above )
 	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( specularModifier > 0.0 ) )
+	{
+		diffuseLight *= saturate( 1.0 - F );
+	}
+#elif MS_DEF && USE_PBR
+	// the _def rows: S3 on by ruling, the diffuse model Lambert
+	if( any( specularModifier > 0.0 ) )
 	{
 		diffuseLight *= saturate( 1.0 - F );
 	}
 #endif
 	// ---- END MS ----
 	// ---- MS ( S2 ) ----
-#if USE_SHADING_EXT
+#if MS_LIVE
 	diffuseLight *= facingGate;
 	specularLight *= facingGate;
+#elif MS_DEF
+	{
+		const float facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		diffuseLight *= facingGate;
+		specularLight *= facingGate;
+	}
 #endif
 	// ---- END MS ----
 

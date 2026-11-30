@@ -29,6 +29,21 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "vulkan.hlsli"
 
+// ---- MS ( the shading sets, 2026-11-30 ): USE_SHADING_EXT 1 = every option live behind a uniform switch ( the _ext rows ),
+// 2 = the ruled defaults ( S2, S3 ) as constants and no other option's code ( the _def rows ); undefined = today's code ----
+#if defined( USE_SHADING_EXT ) && ( USE_SHADING_EXT == 1 )
+	#define MS_LIVE 1
+#else
+	#define MS_LIVE 0
+#endif
+#if defined( USE_SHADING_EXT ) && ( USE_SHADING_EXT == 2 )
+	#define MS_DEF 1
+#else
+	#define MS_DEF 0
+#endif
+// ---- END MS ----
+
+
 // *INDENT-OFF*
 /* SRS - Disable global renderparms and use reduced-size constant buffer / push constant subsets
 cbuffer globals : register( b0 VK_DESCRIPTOR_SET( 0 ) )

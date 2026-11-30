@@ -1995,6 +1995,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 	}
+	else if( ( useIBL || setInteractionShader ) && shadingDefView )
+	{
+		// the ruled defaults ( 2026-11-30 ): the _def row, which holds no other option's code; an ambient program has none
+		// and keeps its plain row, as it holds no S2 or S3
+		renderProgManager.BindShader_ShadingDefTwin();
+	}
 	// ---- END MS ----
 
 	// texture 0 will be the per-surface bump map
@@ -8038,13 +8044,18 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 		// Note: bit 4 ( A2 ) does NOT force shadingExtView for the whole view; A2 selects _ext per draw
 		// when shadingAnisoView is true and the material has anisotropy != 0.
-		shadingExtView = r_shadingExtForce.GetBool()
-			|| ( diffuseModel != 0 )
-			|| ( idMath::Fabs( contrastScale - 1.0f ) > 1e-5f )
-			|| ( idMath::Fabs( bendStrength - 2.5f ) > 1e-5f )
-			|| ( idMath::Fabs( bendOffset - 0.15f ) > 1e-5f )
-			|| ( ( switchBits & ( 1 | 2 | 8 ) ) != 0 )
-			|| ( metalRamp > 0.0f );
+		// Three sets ( 2026-11-30, the Fable consult B ): every other option at today's value and S2 and S3 both on, the ruled
+		// defaults, take the _def rows ( today's code plus S2 and S3 as constants, no other option's code or registers ); both
+		// off take today's plain rows; any other state, or r_shadingExtForce, takes the _ext twins with every option live
+		const bool othersToday = ( diffuseModel == 0 )
+			&& ( idMath::Fabs( contrastScale - 1.0f ) <= 1e-5f )
+			&& ( idMath::Fabs( bendStrength - 2.5f ) <= 1e-5f )
+			&& ( idMath::Fabs( bendOffset - 0.15f ) <= 1e-5f )
+			&& ( ( switchBits & 8 ) == 0 )
+			&& ( metalRamp <= 0.0f );
+		const int s2s3 = switchBits & ( 1 | 2 );
+		shadingDefView = !r_shadingExtForce.GetBool() && othersToday && ( s2s3 == ( 1 | 2 ) );
+		shadingExtView = r_shadingExtForce.GetBool() || !othersToday || ( s2s3 != 0 && !shadingDefView );
 
 		const float shading[4] = { ( float )diffuseModel, modelValue, ( float )switchBits, contrastScale };
 		const float shadingTune[4] = { bendStrength, bendOffset, metalRamp, 8.0f };
