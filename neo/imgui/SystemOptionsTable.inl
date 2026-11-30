@@ -411,8 +411,20 @@ static void BuildTable()
 	.Desc( "Strength of the rough retro-reflection term in the Chan diffuse model: 1 is the paper's full term, 0 turns it off." );
 	Toggle( "Energy-Normalised", "r_diffuseBurleyRenorm" ).Parent( "r_diffuseModel", V( 4 ), NEEDS_BURLEY ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Switches Burley from Disney's 2012 form to Frostbite's energy-renormalised form, which is about 30 percent darker on fully rough surfaces." );
+	// ---- MS ( P1 ) ----
+	Toggle( "Unlit Side Stays Dark", "r_lightFacingGate" )
+	.Desc( "Fades direct light out within 7 degrees past a surface's back-facing edge so bumps on the unlit side do not catch lights behind them." );
+	Toggle( "Diffuse Yields to Highlights", "r_diffuseSpecularShare" )
+	.Desc( "On PBR surfaces, direct diffuse gives up the Fresnel share taken by the specular highlight, matching the ambient path ( skipped for Chan, Burley and nospecular lights )." );
+	Toggle( "Highlight Antialiasing", "r_specularAA" )
+	.Desc( "Widens specular roughness where the shading normal turns steeply across a pixel, reducing highlight shimmer on bumpy surfaces; acts on highlights only ( texture colour shimmer is untouched ) and is best judged in MSAA mode while moving." );
+	// ---- END MS ----
 	Toggle( "Light Grid Ambient", "r_useLightGrid" )
 	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );
+	// ---- MS ( P1 ) ----
+	Slider( "Doom 3 Metal Blend", "r_legacyMetalRamp", 0.0f, 0.3f, 0.01f, "%.2f" )
+	.Desc( "Softens the Doom 3 specular-map metal threshold into a smooth ramp of this half-width so surfaces do not flip sharply across mips; 0 is today's hard step." );
+	// ---- END MS ----
 	Slider( "View-Dependent Bump Contrast", "r_normalContrastScale", 0.0f, 2.0f, 0.05f, "%.2f" )
 	.Desc( "Scales how much bump contrast changes from head-on to grazing ( not a plain bump strength ): 1 is today, 0 removes the view dependence ( a flat 1 ), 2 doubles it ( flatter head-on, stronger at grazing )." );
 	Slider( "Horizon Bend Strength", "r_horizonBendStrength", 0.0f, 5.0f, 0.1f, "%.1f" )
