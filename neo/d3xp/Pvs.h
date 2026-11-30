@@ -105,27 +105,13 @@ private:
 	byte* 				areaPVS;
 	// current PVS for a specific source possibly taking portal states (open/closed) into account
 	mutable pvsCurrent_t currentPVS[MAX_CURRENT_PVS];
-	// used to create PVS
-	int					portalVisBytes;
-	int					portalVisLongs; // DG: Note: these are really ints now..
 	int					areaVisBytes;
 	int					areaVisLongs;   // DG: Note: these are really ints now..
-	struct pvsPortal_s* pvsPortals;
-	struct pvsArea_s* 	pvsAreas;
+	//puncho - Phase 2C 2C-7 K3: the build keeps its own data (PVS_Build in Pvs.cpp); portalVisBytes, portalVisLongs, pvsPortals and pvsAreas were here
 
 private:
 	int					GetPortalCount() const;
-	void				CreatePVSData();
-	void				DestroyPVSData();
-	void				CopyPortalPVSToMightSee() const;
-	void				FloodFrontPortalPVS_r( struct pvsPortal_s* portal, int areaNum ) const;
-	void				FrontPortalPVS() const;
-	struct pvsStack_s* 	FloodPassagePVS_r( struct pvsPortal_s* source, const struct pvsPortal_s* portal, struct pvsStack_s* prevStack ) const;
-	void				PassagePVS() const;
-	void				AddPassageBoundaries( const idWinding& source, const idWinding& pass, bool flipClip, idPlane* bounds, int& numBounds, int maxBounds ) const;
-	void				CreatePassages() const;
-	void				DestroyPassages() const;
-	int					AreaPVSFromPortalPVS() const;
+	//puncho - Phase 2C 2C-7 K3: the build functions are file functions of Pvs.cpp (PVS_Build)
 	void				GetConnectedAreas( int srcArea, bool* connectedAreas ) const;
 	pvsHandle_t			AllocCurrentPVS( unsigned int h ) const;
 };
