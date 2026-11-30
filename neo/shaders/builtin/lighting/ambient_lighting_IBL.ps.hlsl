@@ -251,8 +251,15 @@ void main( PS_IN fragment, out PS_OUT result )
     float3 globalView = normalize(pc.rpGlobalEyePos.xyz - globalPosition);
 
 	// View-dependent normal contrast 
+	// ---- MS ( S-b2 BUMP ) ----
+#if USE_SHADING_EXT
+	const float vdContrastMin = 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w;
+	const float vdContrastMax = 1.0 + ( 1.4 - 1.0 ) * pc.rpShading.w;
+#else
     const float vdContrastMin = 1.0;
     const float vdContrastMax = 1.4;
+#endif
+	// ---- END MS ----
 	{
 		
         float3 globalNormalPre;

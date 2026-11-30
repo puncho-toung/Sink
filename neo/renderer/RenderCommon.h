@@ -1807,6 +1807,20 @@ extern idCVar r_useLightGrid;
 extern idCVar r_probeNormalize;
 extern idCVar r_ambientMultiBounce;
 // ---- END TRACK J ----
+// ---- MS ( S1 ) ----
+extern idCVar r_diffuseModel;
+extern idCVar r_diffuseOrenNayarScale;
+extern idCVar r_diffuseMinnaertK;
+extern idCVar r_diffuseChanRetro;
+extern idCVar r_diffuseBurleyRenorm;
+// ---- END MS ----
+// ---- MS ( S-b2 BUMP ) ----
+extern idCVar r_normalContrastScale;
+// ---- END MS ----
+// ---- MS ( S-b2 BEND ) ----
+extern idCVar r_horizonBendStrength;
+extern idCVar r_horizonBendOffset;
+// ---- END MS ----
 
 extern idCVar r_exposure;
 

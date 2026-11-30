@@ -162,8 +162,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	// float ldotN = saturate( dot3( localNormal, lightVector ) );
 
 	// View-dependent normal contrast
+	// ---- MS ( S-b2 BUMP ) ----
+#if USE_SHADING_EXT
+	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
+	const float vdContrastMax = 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w;
+#else
     const float vdContrastMin = 0.8; // contrast head-on  (1.0 = no change, <1 flattens, >1 amplifies)
     const float vdContrastMax = 1.0; // contrast at grazing
+#endif
+	// ---- END MS ----
 {
         float NdotV = saturate(viewVector.z);
         float grazing = 1.0 - NdotV; // 0 head-on, 1 grazing
@@ -173,14 +180,24 @@ void main( PS_IN fragment, out PS_OUT result )
     }
 	
 	// Horizon-bent normal to tame stylistic deep normal premature shadowing
+	// ---- MS ( S-b2 BEND ) ----
+#if USE_SHADING_EXT
+	const float horizonBlendStrength = pc.rpShadingTune.x;
+	const float horizonBlendOffset = pc.rpShadingTune.y;
+#else
     const float horizonBlendStrength = 2.5;
     const float horizonBlendOffset = 0.15;
+#endif
 
     float NbL = dot3(localNormal, lightVector);
     float NgL = lightVector.z;
 
     float3 N_lit = localNormal;
+#if USE_SHADING_EXT
+    if ((horizonBlendStrength > 0.0) && (NbL < horizonBlendOffset) && (NgL > 0.0))
+#else
     if ((NbL < horizonBlendOffset) && (NgL > 0.0))
+#endif
     {
         float blend = saturate(
         (horizonBlendOffset - NbL) * horizonBlendStrength
@@ -188,6 +205,7 @@ void main( PS_IN fragment, out PS_OUT result )
     );
         N_lit = normalize(lerp(localNormal, float3(0.0, 0.0, 1.0), blend));
     }
+	// ---- END MS ----
 
     float ldotN = saturate(dot3(N_lit, lightVector));
 	//puncho end
@@ -545,7 +563,15 @@ void main( PS_IN fragment, out PS_OUT result )
 		shadow = 1.0;
 	}
 
+	// ---- MS ( S1 ) ----
+#if USE_SHADING_EXT
+	const float3 hvRaw = lightVector + viewVector;
+	const float hvLen2 = dot( hvRaw, hvRaw );
+	float3 halfAngleVector = ( hvLen2 > 1e-8 ) ? ( hvRaw * rsqrt( hvLen2 ) ) : localNormal;
+#else
 	float3 halfAngleVector = normalize( lightVector + viewVector );
+#endif
+	// ---- END MS ----
 	float hdotN = clamp( dot3( halfAngleVector, localNormal ), 0.0, 1.0 );
 
 #if USE_PBR
@@ -641,6 +667,18 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	//float3 diffuseColor = mix( diffuseMap, F0, metal ) * pc.rpDiffuseModifier.xyz;
 	float3 diffuseLight = diffuseColor * lambert * ( pc.rpDiffuseModifier.xyz );
+	// ---- MS ( S1 ) ----
+#if USE_SHADING_EXT
+	const int diffuseModel = int( pc.rpShading.x + 0.5 );
+	[branch]
+	if( diffuseModel > 0 )
+	{
+		const float nvLit = saturate( dot3( viewVector, N_lit ) );
+		const float nhLit = saturate( dot3( halfAngleVector, N_lit ) );
+		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, nvLit, dot3( lightVector, viewVector ), ldotH, nhLit, roughness );
+	}
+#endif
+	// ---- END MS ----
 
 	float3 color = ( diffuseLight + specularLight ) * lightColor * fragment.color.rgb * shadow;
 

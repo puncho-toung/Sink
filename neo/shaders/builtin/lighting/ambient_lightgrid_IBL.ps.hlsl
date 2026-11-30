@@ -254,8 +254,15 @@ void main( PS_IN fragment, out PS_OUT result )
 
 
 	// View-dependent normal contrast
+	// ---- MS ( S-b2 BUMP ) ----
+#if USE_SHADING_EXT
+	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
+	const float vdContrastMax = 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w;
+#else
     const float vdContrastMin = 0.8;
     const float vdContrastMax = 1.2;
+#endif
+	// ---- END MS ----
 	{
         float3 globalNormalPre;
         globalNormalPre.x = dot3(localNormal, fragment.texcoord4);

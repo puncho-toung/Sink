@@ -340,6 +340,20 @@ idCVar r_useLightGrid( "r_useLightGrid", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_N
 idCVar r_probeNormalize( "r_probeNormalize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "D2: scale probe specular reflections down by local light-grid irradiance over the view probes' SH irradiance (never brightens); 0 = off" );
 idCVar r_ambientMultiBounce( "r_ambientMultiBounce", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "D3: colour ambient occlusion by surface albedo using Jimenez multi-bounce fit clamped below scalar AO (never brightens); 0 = off" );
 // ---- END TRACK J ----
+// ---- MS ( S1 ) ----
+idCVar r_diffuseModel( "r_diffuseModel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "direct diffuse BRDF: 0 = Lambert, 1 = Oren-Nayar, 2 = Minnaert, 3 = Chan, 4 = Burley", 0, 4 );
+idCVar r_diffuseOrenNayarScale( "r_diffuseOrenNayarScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Oren-Nayar roughness scale ( 0 = Lambert, 1 = standard, up to 2 )", 0.0f, 2.0f );
+idCVar r_diffuseMinnaertK( "r_diffuseMinnaertK", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Minnaert limb-darkening exponent ( 1 = Lambert, 1 .. 2 )", 1.0f, 2.0f );
+idCVar r_diffuseChanRetro( "r_diffuseChanRetro", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Chan diffuse retro-reflection weight ( 0 .. 1; 1 = paper )", 0.0f, 1.0f );
+idCVar r_diffuseBurleyRenorm( "r_diffuseBurleyRenorm", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Burley diffuse: 0 = Disney 2012, 1 = Frostbite energy-renormalised" );
+// ---- END MS ----
+// ---- MS ( S-b2 BUMP ) ----
+idCVar r_normalContrastScale( "r_normalContrastScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "scales view-dependent bump contrast distance from 1 ( 0 = flat 1, 1 = today, 2 = doubled )", 0.0f, 2.0f );
+// ---- END MS ----
+// ---- MS ( S-b2 BEND ) ----
+idCVar r_horizonBendStrength( "r_horizonBendStrength", "2.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal strength on shadow-mapped lights ( 0 = off, 2.5 = today )", 0.0f, 5.0f );
+idCVar r_horizonBendOffset( "r_horizonBendOffset", "0.15", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal N.L threshold on shadow-mapped lights ( 0.15 = today )", 0.0f, 0.5f );
+// ---- END MS ----
 // ---- MS ( S-b1 EXT ) ----
 idCVar r_shadingExtForce( "r_shadingExtForce", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, MS: force the USE_SHADING_EXT lit shader set even when every shading cvar is at its today value" );
 // ---- END MS ----

@@ -48,6 +48,11 @@ struct LL_SURFACE
 	float3	specularColor;
 	float	rr;						// roughness^2
 	float	rrrr;
+	// ---- MS ( S1 ) ----
+#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
+	float	roughness;
+#endif
+	// ---- END MS ----
 	float3	diffuseStage;			// the surface's stage colours: the legacy modifiers without the light's colour
 	float3	specularStage;
 	float3	vertexColor;
@@ -170,9 +175,25 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// the body's normal; the shadow-map body bends it towards the vertex normal near the horizon, for ldotN only
 	const float3 n = shadowBody ? s.nShadowed : s.nPlain;
 	const float vdotN = shadowBody ? s.vdotNShadowed : s.vdotNPlain;
+	// ---- MS ( S-b2 BEND ) ----
+#if USE_SHADING_EXT
+	float3 N_lit = n;
+#endif
 	float ldotN;
 	if( shadowBody )
 	{
+#if USE_SHADING_EXT
+		const float horizonBlendStrength = pc.rpShadingTune.x;
+		const float horizonBlendOffset = pc.rpShadingTune.y;
+		const float NbL = dot( n, lightVector );
+		const float NgL = lightVector.z;
+		if( ( horizonBlendStrength > 0.0 ) && ( NbL < horizonBlendOffset ) && ( NgL > 0.0 ) )
+		{
+			const float blend = saturate( ( horizonBlendOffset - NbL ) * horizonBlendStrength / max( NgL, 0.001 ) );
+			N_lit = normalize( lerp( n, float3( 0.0, 0.0, 1.0 ), blend ) );
+		}
+		ldotN = saturate( dot( N_lit, lightVector ) );
+#else
 		const float horizonBlendStrength = 2.5;
 		const float horizonBlendOffset = 0.15;
 		const float NbL = dot( n, lightVector );
@@ -184,11 +205,13 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			N_lit = normalize( lerp( n, float3( 0.0, 0.0, 1.0 ), blend ) );
 		}
 		ldotN = saturate( dot( N_lit, lightVector ) );
+#endif
 	}
 	else
 	{
 		ldotN = saturate( dot( n, lightVector ) );
 	}
+	// ---- END MS ----
 	if( ldotN <= 0.0 )
 	{
 		return float3( 0.0, 0.0, 0.0 );
@@ -232,7 +255,15 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// ---- MS ( S-a F1 ) ----
 	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi ) : 1.0;
 	// ---- END MS ----
+	// ---- MS ( S1 ) ----
+#if USE_SHADING_EXT
+	const float3 hvRaw = lightVector + s.viewTS;
+	const float hvLen2 = dot( hvRaw, hvRaw );
+	const float3 halfAngleVector = ( hvLen2 > 1e-8 ) ? ( hvRaw * rsqrt( hvLen2 ) ) : n;
+#else
 	const float3 halfAngleVector = normalize( lightVector + s.viewTS );
+#endif
+	// ---- END MS ----
 	const float hdotN = clamp( dot( halfAngleVector, n ), 0.0, 1.0 );
 	const float vdotH = clamp( dot( s.viewTS, halfAngleVector ), 0.0, 1.0 );
 
@@ -288,7 +319,21 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// the default ( r_skipInteractionFastPath 1 ): its fast path keeps the PBR image and program and zeroes the
 	// specular modifier, so there a metallic PBR material is brighter here by 1 / ( 1 - metal ) ( review O1-2 of F4 )
 	const float3 diffuseColor = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? s.diffuseNoSpecular : s.diffuseColor;
+	// ---- MS ( S1 ) ----
+#if USE_SHADING_EXT
+	float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;
+	const int diffuseModel = int( pc.rpShading.x + 0.5 );
+	[branch]
+	if( diffuseModel > 0 )
+	{
+		const float nvLit = saturate( dot( s.viewTS, N_lit ) );
+		const float nhLit = saturate( dot( halfAngleVector, N_lit ) );
+		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, nvLit, dot( lightVector, s.viewTS ), vdotH, nhLit, s.roughness );
+	}
+#else
 	const float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;
+#endif
+	// ---- END MS ----
 
 	return ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow;
 }

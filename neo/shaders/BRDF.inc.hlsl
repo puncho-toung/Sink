@@ -237,6 +237,74 @@ float IsotropicNDFFiltering( float3 normal, float roughness2 )
 	return filteredRoughness2;
 }
 
+// ---- MS ( S1 ) ----
+#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
+float Pow5( float x )
+{
+	const float x2 = x * x;
+	return x2 * x2 * x;
+}
+
+float DiffuseModelFactor( int model, float value, float NdotL, float NdotV, float LdotV, float LdotH, float NdotH, float r )
+{
+	const float nl = saturate( NdotL );
+	const float nv = saturate( NdotV );
+	const float lv = clamp( LdotV, -1.0, 1.0 );
+	const float lh = saturate( LdotH );
+	const float nh = saturate( NdotH );
+	const float rough = saturate( r );
+
+	if( model == 1 )
+	{
+		// Oren-Nayar ( Fujii 2012 )
+		const float sigma = saturate( rough * max( value, 0.0 ) );
+		const float s = lv - nl * nv;
+		const float t = ( s <= 0.0 ) ? 1.0 : max( max( nl, nv ), 1e-4 );
+		const float denom = PI + ( PI * 0.5 - 2.0 / 3.0 ) * sigma;
+		const float g = PI * ( 1.0 + sigma * ( s / t ) ) / denom;
+		return clamp( g, 0.0, 4.0 );
+	}
+	else if( model == 2 )
+	{
+		// Minnaert ( 1941 ); k floored at 1.0 ( the rim rule )
+		const float k = max( value, 1.0 );
+		if( k <= 1.0 )
+		{
+			return 1.0;
+		}
+		return clamp( pow( max( nl * nv, 1e-6 ), k - 1.0 ), 0.0, 4.0 );
+	}
+	else if( model == 3 )
+	{
+		// Chan ( 2018, COD:WWII course notes eqs. 2, 64-69, Listing 1 )
+		const float alpha = rough * rough;
+		const float a2 = clamp( alpha * alpha, 1e-6, 1.0 );
+		const float gamma = saturate( log2( 2.0 / a2 - 1.0 ) / 18.0 );
+		const float f0 = lh + Pow5( 1.0 - lh );
+		const float f1 = ( 1.0 - 0.75 * Pow5( 1.0 - nl ) ) * ( 1.0 - 0.75 * Pow5( 1.0 - nv ) );
+		const float t = saturate( 2.2 * gamma - 0.5 );
+		const float fd = lerp( f0, f1, t );
+		const float fb = ( ( 34.5 * gamma - 59.0 ) * gamma + 24.5 ) * lh * exp2( -max( 73.2 * gamma - 21.2, 8.9 ) * sqrt( nh ) );
+		const float g = fd + clamp( value, 0.0, 1.0 ) * fb;
+		return clamp( g, 0.0, 4.0 );
+	}
+	else if( model == 4 )
+	{
+		// Burley ( Disney 2012 ) and Frostbite renormalised ( Lagarde & de Rousiers 2014 )
+		const bool renorm = ( value > 0.5 );
+		const float fd90 = ( renorm ? ( 0.5 * rough ) : 0.5 ) + 2.0 * rough * lh * lh;
+		float g = ( 1.0 + ( fd90 - 1.0 ) * Pow5( 1.0 - nl ) ) * ( 1.0 + ( fd90 - 1.0 ) * Pow5( 1.0 - nv ) );
+		if( renorm )
+		{
+			g *= 1.0 + ( 1.0 / 1.51 - 1.0 ) * rough;
+		}
+		return clamp( g, 0.0, 4.0 );
+	}
+	return 1.0;
+}
+#endif
+// ---- END MS ----
+
 // Environment BRDF approximations
 // see s2013_pbs_black_ops_2_notes.pdf
 /*

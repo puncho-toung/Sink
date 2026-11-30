@@ -135,21 +135,6 @@ idCVar r_skipInteractionFastPath( "r_skipInteractionFastPath", "1", CVAR_RENDERE
 idCVar r_useLightStencilSelect( "r_useLightStencilSelect", "0", CVAR_RENDERER | CVAR_BOOL, "use stencil select pass" );
 static idCVar r_logCameraCuts( "r_logCameraCuts", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "print a line for every camera cut that drops the motion vectors and the TAA history" );
 
-// ---- MS ( S-b1 EXT ) ----
-static bool R_ViewUsesShadingExt()
-{
-	if( r_shadingExtForce.GetBool() )
-	{
-		return true;
-	}
-	// S-b2 / S-c cvars plug in here ( plan 2.3 ):
-	// r_diffuseModel != 0, r_normalContrastScale != 1, r_horizonBendStrength != 2.5,
-	// r_horizonBendOffset != 0.15, r_lightFacingGate, r_diffuseSpecularShare,
-	// r_legacyMetalRamp > 0, r_specularAA
-	return false;
-}
-// ---- END MS ----
-
 // ---- TRACK J ( WP-J32 ): supersampling's copies of the screen ( supersample-2026-11-27/00-PROPOSAL.md, 2.7 ) ----
 static idCVar r_supersampleCopyAlways( "r_supersampleCopyAlways", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer: 1 = a view drawn above factor 1 makes the first copy of the screen ( for reflections ) whether or not it draws a surface that reads it, as every view does at factor 1" );
 
@@ -7976,11 +7961,47 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		windowCoordParm[3] = h;
 		SetFragmentParm( RENDERPARM_WINDOWCOORD, windowCoordParm ); // rpWindowCoord
 		// ---- MS ( S-b1 EXT ) ----
-		shadingExtView = R_ViewUsesShadingExt();
-		const float shadingParm[4] = { 0.0f, 0.0f, 0.0f, 1.0f };			// model=0 (Lambert), value=0, bits=0, bumpContrastScale=1
-		const float shadingTuneParm[4] = { 2.5f, 0.15f, 0.0f, 8.0f };		// horizonStrength=2.5, horizonOffset=0.15, metalRamp=0, facingGateSteepness=8
-		SetFragmentParm( RENDERPARM_SHADING, shadingParm );
-		SetFragmentParm( RENDERPARM_SHADING_TUNE, shadingTuneParm );
+		// ---- MS ( S1 ) ----
+		const int diffuseModel = idMath::ClampInt( 0, 4, r_diffuseModel.GetInteger() );
+		float modelValue = 0.0f;
+		switch( diffuseModel )
+		{
+			case 1:
+				modelValue = idMath::ClampFloat( 0.0f, 2.0f, r_diffuseOrenNayarScale.GetFloat() );
+				break;
+			case 2:
+				modelValue = idMath::ClampFloat( 1.0f, 2.0f, r_diffuseMinnaertK.GetFloat() );
+				break;
+			case 3:
+				modelValue = idMath::ClampFloat( 0.0f, 1.0f, r_diffuseChanRetro.GetFloat() );
+				break;
+			case 4:
+				modelValue = r_diffuseBurleyRenorm.GetBool() ? 1.0f : 0.0f;
+				break;
+			default:
+				break;
+		}
+		// ---- END MS ----
+		// ---- MS ( S-b2 BUMP ) ----
+		const float contrastScale = idMath::ClampFloat( 0.0f, 2.0f, r_normalContrastScale.GetFloat() );
+		// ---- END MS ----
+		// ---- MS ( S-b2 BEND ) ----
+		const float bendStrength = idMath::ClampFloat( 0.0f, 5.0f, r_horizonBendStrength.GetFloat() );
+		const float bendOffset = idMath::ClampFloat( 0.0f, 0.5f, r_horizonBendOffset.GetFloat() );
+		// ---- END MS ----
+		int switchBits = 0;
+		float metalRamp = 0.0f;
+
+		shadingExtView = r_shadingExtForce.GetBool()
+			|| ( diffuseModel != 0 )
+			|| ( idMath::Fabs( contrastScale - 1.0f ) > 1e-5f )
+			|| ( idMath::Fabs( bendStrength - 2.5f ) > 1e-5f )
+			|| ( idMath::Fabs( bendOffset - 0.15f ) > 1e-5f );
+
+		const float shading[4] = { ( float )diffuseModel, modelValue, ( float )switchBits, contrastScale };
+		const float shadingTune[4] = { bendStrength, bendOffset, metalRamp, 8.0f };
+		SetFragmentParm( RENDERPARM_SHADING, shading );
+		SetFragmentParm( RENDERPARM_SHADING_TUNE, shadingTune );
 		// ---- END MS ----
 	}
 

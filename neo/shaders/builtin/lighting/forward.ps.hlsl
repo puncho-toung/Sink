@@ -358,13 +358,25 @@ void main( PS_IN fragment, out PS_OUT result )
     float3 globalView = normalize(pc.rpGlobalEyePos.xyz - globalPosition);
 
 	// View-dependent normal contrast
+	// ---- MS ( S-b2 BUMP ) ----
 #if USE_LIGHTGRID
+#if USE_SHADING_EXT
+	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
+	const float vdContrastMax = 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w;
+#else
     const float vdContrastMin = 0.8;
     const float vdContrastMax = 1.2;
+#endif
+#else
+#if USE_SHADING_EXT
+	const float vdContrastMin = 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w;
+	const float vdContrastMax = 1.0 + ( 1.4 - 1.0 ) * pc.rpShading.w;
 #else
     const float vdContrastMin = 1.0;
     const float vdContrastMax = 1.4;
 #endif
+#endif
+	// ---- END MS ----
 	{
 		
         float3 globalNormalPre;
@@ -832,10 +844,20 @@ void main( PS_IN fragment, out PS_OUT result )
 	// grazing, against the vertex normal
 	const float llGrazing = 1.0 - saturate( llSurface.viewTS.z );
 	float3 llNormal = llLocalNormal;
+	// ---- MS ( S-b2 BUMP ) ----
+#if USE_SHADING_EXT
+	llNormal.xy *= lerp( 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w, 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w, llGrazing );
+#else
 	llNormal.xy *= lerp( 0.8, 1.2, llGrazing );
+#endif
 	llSurface.nPlain = normalize( llNormal );
 	llNormal = llLocalNormal;
+#if USE_SHADING_EXT
+	llNormal.xy *= lerp( 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w, 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w, llGrazing );
+#else
 	llNormal.xy *= lerp( 0.8, 1.0, llGrazing );
+#endif
+	// ---- END MS ----
 	llSurface.nShadowed = normalize( llNormal );
 	llSurface.vdotNPlain = clamp( dot( llSurface.viewTS, llSurface.nPlain ), 0.0, 1.0 );
 	llSurface.vdotNShadowed = clamp( dot( llSurface.viewTS, llSurface.nShadowed ), 0.0, 1.0 );
@@ -852,6 +874,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.diffuseNoSpecular = diffuseMap;
 	PBRFromSpecmap( specMapSRGB.rgb, llSurface.specularColor, llRoughness );
 #endif
+	// ---- MS ( S1 ) ----
+#if USE_SHADING_EXT
+	llSurface.roughness = llRoughness;
+#endif
+	// ---- END MS ----
 	llSurface.rr = llRoughness * llRoughness;
 	llSurface.rrrr = llSurface.rr * llSurface.rr;
 	// ---- MS ( S-a F3 ) ----
