@@ -328,6 +328,10 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 			// a multisampled main view's prepass, its colour resolve, its sample count, whether it was seeded, its reflection copy
 			// and its seed ( phase B; until then the last column was the depth and normals resolve )
 			mapRowsFile->Printf( ",gpuGbuffer,gpuHiZ,gpuSSAO,gpuInter,gpuStages,gpuFogLights,gpuMsaaDepth,gpuMsaaResolve,msaaSamples,msaaSeed,gpuMsaaCopy,gpuMsaaSeed" );
+			// ---- MS ( S-0 ) ----
+			// the translucent per-light interactions ( MRB_DRAW_INTERACTIONS_TRANSLUCENT ); the opaque ones are gpuInter above
+			mapRowsFile->Printf( ",gpuInteractT" );
+			// ---- END MS ----
 			mapRowsFile->Printf( "\n" );
 			//puncho end
 			mapRowsFlushTime = Sys_Milliseconds();
@@ -510,8 +514,11 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 							   ( unsigned long long )GetRendererGpuMsaaResolveMicroseconds(), stats_backend.c_msaaSamples, stats_backend.c_msaaSeeded );
 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu", ( unsigned long long )GetRendererGpuMsaaCopyMicroseconds(),
 							   ( unsigned long long )GetRendererGpuMsaaSeedMicroseconds() );
+	// ---- MS ( S-0 ) ----
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuInteractionsTranslucentMicroseconds() );
+	// ---- END MS ----
 	// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21; WP-J32's one and
-	// WP-J17's twelve ( phase B ) at most 13 x 21: about 4.4 KB of the 8 KB
+	// WP-J17's twelve ( phase B ) at most 13 x 21: about 4.4 KB of the 8 KB ( MS S-0's one column: 21 more )
 	assert( length < ( int )sizeof( row ) - 1 );
 	row[length++] = '\n';
 	if( mapRowsUsed + length > ( int )sizeof( mapRowsBuffer ) )
