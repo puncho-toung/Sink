@@ -465,6 +465,241 @@ byte* R_MipMap( const byte* in, int width, int height )
 	return out;
 }
 
+// ---- MS ( M1 ) ----
+static const float* R_GetSRGBToLinearTable_M1()
+{
+	struct srgbTable_t
+	{
+		float v[256];
+		srgbTable_t()
+		{
+			for( int i = 0; i < 256; i++ )
+			{
+				const double c = ( double )i / 255.0;
+				v[i] = ( float )( ( c <= 0.04045 ) ? ( c / 12.92 ) : pow( ( c + 0.055 ) / 1.055, 2.4 ) );
+			}
+		}
+	};
+	static const srgbTable_t table;
+	return table.v;
+}
+
+static ID_INLINE byte R_LinearToSRGBByte_M1( float lin )
+{
+	if( lin <= 0.0f )
+	{
+		return 0;
+	}
+	if( lin >= 1.0f )
+	{
+		return 255;
+	}
+	const float s = ( lin <= 0.0031308f ) ? ( lin * 12.92f ) : ( 1.055f * powf( lin, 1.0f / 2.4f ) - 0.055f );
+	return ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( s * 255.0f + 0.5f ) );
+}
+
+static const float* R_GetRoughPow4Table_M1()
+{
+	struct roughPow4Table_t
+	{
+		float v[256];
+		roughPow4Table_t()
+		{
+			for( int i = 0; i < 256; i++ )
+			{
+				const double r = ( double )i / 255.0;
+				const double r2 = r * r;
+				v[i] = ( float )( r2 * r2 );
+			}
+		}
+	};
+	static const roughPow4Table_t table;
+	return table.v;
+}
+
+byte* R_MipMap_M1( const byte* in, int width, int height )
+{
+	if( width < 1 || height < 1 || ( width + height == 2 ) )
+	{
+		return NULL;
+	}
+
+	const int row = width * 4;
+	const int newWidth = Max( 1, width >> 1 );
+	const int newHeight = Max( 1, height >> 1 );
+	byte* out = ( byte* )R_StaticAlloc( newWidth * newHeight * 4, TAG_IMAGE );
+	byte* out_p = out;
+
+	if( height == 1 )
+	{
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p0 = in + j * 8;
+			const byte* p1 = p0 + 4;
+			out_p[0] = ( byte )( ( p0[0] + p1[0] + 1 ) >> 1 );
+			out_p[1] = ( byte )( ( p0[1] + p1[1] + 1 ) >> 1 );
+			out_p[2] = ( byte )( ( p0[2] + p1[2] + 1 ) >> 1 );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+	if( width == 1 )
+	{
+		for( int i = 0; i < newHeight; i++, out_p += 4 )
+		{
+			const byte* p0 = in + ( i * 2 ) * 4;
+			const byte* p1 = p0 + 4;
+			out_p[0] = ( byte )( ( p0[0] + p1[0] + 1 ) >> 1 );
+			out_p[1] = ( byte )( ( p0[1] + p1[1] + 1 ) >> 1 );
+			out_p[2] = ( byte )( ( p0[2] + p1[2] + 1 ) >> 1 );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+
+	for( int i = 0; i < newHeight; i++ )
+	{
+		const byte* row0 = in + ( i * 2 ) * row;
+		const byte* row1 = row0 + row;
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p00 = row0 + j * 8;
+			const byte* p10 = p00 + 4;
+			const byte* p01 = row1 + j * 8;
+			const byte* p11 = p01 + 4;
+			out_p[0] = ( byte )( ( p00[0] + p10[0] + p01[0] + p11[0] + 2 ) >> 2 );
+			out_p[1] = ( byte )( ( p00[1] + p10[1] + p01[1] + p11[1] + 2 ) >> 2 );
+			out_p[2] = ( byte )( ( p00[2] + p10[2] + p01[2] + p11[2] + 2 ) >> 2 );
+			out_p[3] = ( byte )( ( p00[3] + p10[3] + p01[3] + p11[3] + 2 ) >> 2 );
+		}
+	}
+	return out;
+}
+
+byte* R_MipMapWithGamma_M1( const byte* in, int width, int height )
+{
+	if( width < 1 || height < 1 || ( width + height == 2 ) )
+	{
+		return NULL;
+	}
+
+	const float* s2l = R_GetSRGBToLinearTable_M1();
+	const int row = width * 4;
+	const int newWidth = Max( 1, width >> 1 );
+	const int newHeight = Max( 1, height >> 1 );
+	byte* out = ( byte* )R_StaticAlloc( newWidth * newHeight * 4, TAG_IMAGE );
+	byte* out_p = out;
+
+	if( height == 1 )
+	{
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p0 = in + j * 8;
+			const byte* p1 = p0 + 4;
+			out_p[0] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[0]] + s2l[p1[0]] ) );
+			out_p[1] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[1]] + s2l[p1[1]] ) );
+			out_p[2] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[2]] + s2l[p1[2]] ) );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+	if( width == 1 )
+	{
+		for( int i = 0; i < newHeight; i++, out_p += 4 )
+		{
+			const byte* p0 = in + ( i * 2 ) * 4;
+			const byte* p1 = p0 + 4;
+			out_p[0] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[0]] + s2l[p1[0]] ) );
+			out_p[1] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[1]] + s2l[p1[1]] ) );
+			out_p[2] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[2]] + s2l[p1[2]] ) );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+
+	for( int i = 0; i < newHeight; i++ )
+	{
+		const byte* row0 = in + ( i * 2 ) * row;
+		const byte* row1 = row0 + row;
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p00 = row0 + j * 8;
+			const byte* p10 = p00 + 4;
+			const byte* p01 = row1 + j * 8;
+			const byte* p11 = p01 + 4;
+			out_p[0] = R_LinearToSRGBByte_M1( 0.25f * ( s2l[p00[0]] + s2l[p10[0]] + s2l[p01[0]] + s2l[p11[0]] ) );
+			out_p[1] = R_LinearToSRGBByte_M1( 0.25f * ( s2l[p00[1]] + s2l[p10[1]] + s2l[p01[1]] + s2l[p11[1]] ) );
+			out_p[2] = R_LinearToSRGBByte_M1( 0.25f * ( s2l[p00[2]] + s2l[p10[2]] + s2l[p01[2]] + s2l[p11[2]] ) );
+			out_p[3] = ( byte )( ( p00[3] + p10[3] + p01[3] + p11[3] + 2 ) >> 2 );
+		}
+	}
+	return out;
+}
+
+byte* R_MipMapRMAO_M1( const byte* in, int width, int height )
+{
+	if( width < 1 || height < 1 || ( width + height == 2 ) )
+	{
+		return NULL;
+	}
+
+	const float* r4 = R_GetRoughPow4Table_M1();
+	const int row = width * 4;
+	const int newWidth = Max( 1, width >> 1 );
+	const int newHeight = Max( 1, height >> 1 );
+	byte* out = ( byte* )R_StaticAlloc( newWidth * newHeight * 4, TAG_IMAGE );
+	byte* out_p = out;
+
+	if( height == 1 )
+	{
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p0 = in + j * 8;
+			const byte* p1 = p0 + 4;
+			const float avgR4 = 0.5f * ( r4[p0[0]] + r4[p1[0]] );
+			out_p[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( sqrtf( sqrtf( avgR4 ) ) * 255.0f + 0.5f ) );
+			out_p[1] = ( byte )( ( p0[1] + p1[1] + 1 ) >> 1 );
+			out_p[2] = ( byte )( ( p0[2] + p1[2] + 1 ) >> 1 );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+	if( width == 1 )
+	{
+		for( int i = 0; i < newHeight; i++, out_p += 4 )
+		{
+			const byte* p0 = in + ( i * 2 ) * 4;
+			const byte* p1 = p0 + 4;
+			const float avgR4 = 0.5f * ( r4[p0[0]] + r4[p1[0]] );
+			out_p[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( sqrtf( sqrtf( avgR4 ) ) * 255.0f + 0.5f ) );
+			out_p[1] = ( byte )( ( p0[1] + p1[1] + 1 ) >> 1 );
+			out_p[2] = ( byte )( ( p0[2] + p1[2] + 1 ) >> 1 );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+
+	for( int i = 0; i < newHeight; i++ )
+	{
+		const byte* row0 = in + ( i * 2 ) * row;
+		const byte* row1 = row0 + row;
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p00 = row0 + j * 8;
+			const byte* p10 = p00 + 4;
+			const byte* p01 = row1 + j * 8;
+			const byte* p11 = p01 + 4;
+			const float avgR4 = 0.25f * ( r4[p00[0]] + r4[p10[0]] + r4[p01[0]] + r4[p11[0]] );
+			out_p[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( sqrtf( sqrtf( avgR4 ) ) * 255.0f + 0.5f ) );
+			out_p[1] = ( byte )( ( p00[1] + p10[1] + p01[1] + p11[1] + 2 ) >> 2 );
+			out_p[2] = ( byte )( ( p00[2] + p10[2] + p01[2] + p11[2] + 2 ) >> 2 );
+			out_p[3] = ( byte )( ( p00[3] + p10[3] + p01[3] + p11[3] + 2 ) >> 2 );
+		}
+	}
+	return out;
+}
+// ---- END MS ----
+
 // RB begin
 byte* R_MipMapR11G11B10F( const byte* in, int width, int height )
 {

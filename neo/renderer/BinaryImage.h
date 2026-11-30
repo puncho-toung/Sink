@@ -52,7 +52,9 @@ public:
 		imgName = _name;
 	}
 
-	void				Load2DFromMemory( int width, int height, const byte* pic_const, int numLevels, textureFormat_t& textureFormat, textureColor_t& colorFormat, bool gammaMips );
+	// ---- MS ( M-rgba ) ----
+	void				Load2DFromMemory( int width, int height, const byte* pic_const, int numLevels, textureFormat_t& textureFormat, textureColor_t& colorFormat, bool gammaMips, textureUsage_t usage = TD_DEFAULT, textureRepeat_t repeat = TR_REPEAT, byte coverageThreshold = 0, bool useMipFilter = false );
+	// ---- END MS ----
 	void				Load2DAtlasMipchainFromMemory( int width, int height, const byte* pic_const, int numLevels, textureFormat_t& textureFormat, textureColor_t& colorFormat );
 	void				LoadCubeFromMemory( int width, const byte* pics[6], int numLevels, textureFormat_t& textureFormat, bool gammaMips );
 	void				LoadCubeMipchainFromMemory( int width, const byte* const* faceMips, int numLevels, textureFormat_t& textureFormat );
@@ -137,6 +139,9 @@ private:
 
 private:
 	void				MakeGeneratedFileName( idStr& gfn );
+	// ---- MS ( M-rgba ) ----
+	void				Load2DFromMemory_M1( int width, int height, const byte* pic_const, int numLevels, textureFormat_t& textureFormat, textureColor_t& colorFormat, bool gammaMips, textureUsage_t usage, textureRepeat_t repeat, byte coverageThreshold );
+	// ---- END MS ----
 };
 
 #endif // __BINARYIMAGE_H__

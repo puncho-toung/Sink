@@ -308,7 +308,9 @@ ID_INLINE void idImage::DeriveOpts()
 			{
 				temp_width >>= 1;
 				temp_height >>= 1;
-				if( ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 || opts.format == FMT_BC6H || opts.format == FMT_ETC1_RGB8_OES ) &&
+				// ---- MS ( M2 ) ----
+				if( !opts.mipFilter && ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 || opts.format == FMT_BC6H || opts.format == FMT_ETC1_RGB8_OES ) &&
+				// ---- END MS ----
 						( ( temp_width & 0x3 ) != 0 || ( temp_height & 0x3 ) != 0 ) )
 				{
 					break;
@@ -354,6 +356,9 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 	opts.samples = sampleCount;
 	opts.isRenderTarget = isRenderTarget;
 	opts.isUAV = isUAV;
+	// ---- MS ( M-name ) ----
+	opts.mipFilter = false;
+	// ---- END MS ----
 
 	// RB
 	if( cubeFiles == CF_2D_PACKED_MIPCHAIN )
@@ -378,7 +383,9 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 		}
 		else
 		{
-			im.Load2DFromMemory( width, height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips );
+			// ---- MS ( M-rgba ) ----
+			im.Load2DFromMemory( width, height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, usage, repeat, 0, false );
+			// ---- END MS ----
 		}
 
 		// don't show binarize info for generated images
@@ -523,7 +530,7 @@ GetGeneratedName
 name contains GetName() upon entry
 ===============
 */
-void idImage::GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube )
+void idImage::GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter, byte _coverageThreshold )
 {
 	idStrStatic< 64 > extension;
 
@@ -531,6 +538,16 @@ void idImage::GetGeneratedName( idStr& _name, const textureUsage_t& _usage, cons
 	_name.StripFileExtension();
 
 	_name += va( "#__%02d%02d", ( int )_usage, ( int )_cube );
+	// ---- MS ( M-name ) ----
+	if( _mipFilter != 0 )
+	{
+		_name += va( "_m%d", _mipFilter );
+		if( _usage == TD_COVERAGE && _coverageThreshold != 0 )
+		{
+			_name += va( "_c%02x", ( unsigned int )_coverageThreshold );
+		}
+	}
+	// ---- END MS ----
 	if( extension.Length() > 0 )
 	{
 		_name.SetFileExtension( extension );
@@ -639,11 +656,18 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 	// RB end
 
+	// ---- MS ( M-name ) ----
+	const bool useMipFilter = R_UseMipFilterFor2D( usage, cubeFiles, filter );
+	opts.mipFilter = useMipFilter;
+	// ---- END MS ----
+
 	// Figure out opts.colorFormat and opts.format so we can make sure the binary image is up to date
 	DeriveOpts();
 
 	idStrStatic< MAX_OSPATH > generatedName = GetName();
-	GetGeneratedName( generatedName, usage, cubeFiles );
+	// ---- MS ( M-name ) ----
+	GetGeneratedName( generatedName, usage, cubeFiles, useMipFilter ? 1 : 0, ( useMipFilter && usage == TD_COVERAGE ) ? opts.coverageThreshold : 0 );
+	// ---- END MS ----
 
 	//if( generatedName.Find( "textures/base_floor/a_stairs_d02", false ) >= 0 )
 	//{
@@ -654,6 +678,18 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	// RB: try to load the .bimage and skip if sourceFileTime is newer
 	idBinaryImage im( generatedName );
 	binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+
+	// ---- MS ( M-name ) ----
+	const bool hasSource = ( sourceFileTime != FILE_NOT_FOUND_TIMESTAMP && sourceFileTime != 0 );
+	if( useMipFilter && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && !hasSource )
+	{
+		idStrStatic< MAX_OSPATH > fallbackName = GetName();
+		GetGeneratedName( fallbackName, usage, cubeFiles );
+		generatedName = fallbackName;
+		im.SetName( generatedName );
+		binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+	}
+	// ---- END MS ----
 
 	// BFHACK, do not want to tweak on buildgame so catch these images here
 	if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && fileSystem->UsingResourceFiles() )
@@ -886,7 +922,9 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 					commonLocal.LoadPacifierBinarizeProgressTotal( opts.width * opts.height );
 				}
 
-				im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips );
+				// ---- MS ( M-rgba ) ----
+				im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, usage, repeat, opts.coverageThreshold, useMipFilter );
+				// ---- END MS ----
 			}
 			commonLocal.LoadPacifierBinarizeEnd();
 
@@ -1208,8 +1246,18 @@ void idImage::Reload( bool force, nvrhi::ICommandList* commandList )
 		return;
 	}
 
+	// ---- MS ( M-name ) ----
+	const bool wantMipFilter = ( imgName.Length() > 0 && imgName[0] != '_' ) && R_UseMipFilterFor2D( usage, cubeFiles, filter );
+	const bool mipFilterChanged = isLoaded && ( opts.mipFilter != wantMipFilter );
+	if( mipFilterChanged )
+	{
+		opts.format = FMT_NONE;
+		opts.numLevels = 0;
+	}
+	// ---- END MS ----
+
 	// check file times
-	if( !force )
+	if( !force && !mipFilterChanged )
 	{
 		ID_TIME_T current;
 		if( cubeFiles == CF_NATIVE || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE || cubeFiles == CF_PANORAMA )

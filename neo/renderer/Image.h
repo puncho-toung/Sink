@@ -165,6 +165,10 @@ public:
 	bool				readback;		// 360 specific - cpu reads back from this texture, so allocate with cached memory
 	bool				isRenderTarget;
 	bool				isUAV;
+	// ---- MS ( M-name ) ----
+	byte				coverageThreshold;	// M3: quantised constant alphaTest threshold (0 = off / expression)
+	bool				mipFilter;			// true when resolved under image_mipFilter != 0
+	// ---- END MS ----
 };
 
 /*
@@ -174,6 +178,9 @@ idImageOpts::idImageOpts
 */
 ID_INLINE idImageOpts::idImageOpts()
 {
+	// ---- MS ( M3 ) ----
+	memset( this, 0, sizeof( *this ) );
+	// ---- END MS ----
 	format			= FMT_NONE;
 	colorFormat		= CFM_DEFAULT;
 	samples			= 1;
@@ -268,6 +275,18 @@ typedef enum
 typedef void ( *ImageGeneratorFunction )( idImage* image, nvrhi::ICommandList* commandList );
 
 #include "BinaryImage.h"
+
+// ---- MS ( M-name ) ----
+extern idCVar image_mipFilter;
+
+ID_INLINE bool R_UseMipFilterFor2D( textureUsage_t usage, cubeFiles_t cubeFiles, textureFilter_t filter )
+{
+	return ( image_mipFilter.GetInteger() != 0 )
+		   && ( cubeFiles == CF_2D )
+		   && ( filter != TF_LINEAR && filter != TF_NEAREST )
+		   && ( usage != TD_FONT && usage != TD_HDR_LIGHTPROBE && usage != TD_HDRI );
+}
+// ---- END MS ----
 
 #define	MAX_IMAGE_NAME	256
 
@@ -406,7 +425,9 @@ public:
 		return generatorFunction != NULL;
 	}
 
-	static void	GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube );
+	// ---- MS ( M-name ) ----
+	static void	GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter = 0, byte _coverageThreshold = 0 );
+	// ---- END MS ----
 
 	// used by callback functions to specify the actual data
 	// data goes from the bottom to the top line of the image, as OpenGL expects it
@@ -694,6 +715,11 @@ byte* R_MipMapWithAlphaSpecularity( const byte* in, int width, int height );
 byte* R_MipMapWithGamma( const byte* in, int width, int height );
 byte* R_MipMap( const byte* in, int width, int height );
 byte* R_MipMapR11G11B10F( const byte* in, int width, int height );
+// ---- MS ( M1 ) ----
+byte* R_MipMap_M1( const byte* in, int width, int height );
+byte* R_MipMapWithGamma_M1( const byte* in, int width, int height );
+byte* R_MipMapRMAO_M1( const byte* in, int width, int height );
+// ---- END MS ----
 
 // these operate in-place on the provided pixels
 void R_BlendOverTexture( byte* data, int pixelCount, const byte blend[4] );
