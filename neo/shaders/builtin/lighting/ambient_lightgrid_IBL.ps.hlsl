@@ -584,19 +584,38 @@ void main( PS_IN fragment, out PS_OUT result )
 
     // parallax-correct march, per-probe reprojection, visibility-weighted blend
 	// Gated on probe validity (rpWobbleSkyX.w == 1)
-    float3 reflDir = reflectionVector;
+	// ---- MS ( A2b ) ----
+#if USE_SHADING_EXT
+	float3 reflRay = reflectionVector;
+	const float anisoAmb = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+	[branch]
+	if( anisoAmb != 0.0 )
+	{
+		float3 anisoT, anisoB;
+		AnisoFrameWS( globalNormal,
+			float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x ),
+			float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y ),
+			anisoT, anisoB );
+		reflRay = AnisoBentReflection( globalNormal, anisoT, anisoB, globalView, roughness, anisoAmb );
+	}
+	#define MS_REFL_RAY reflRay
+#else
+	#define MS_REFL_RAY reflectionVector
+#endif
+	// ---- END MS ----
+    float3 reflDir = MS_REFL_RAY;
     float reflOcclusion = 1.0;
     float3 blend = pc.rpLocalLightOrigin.xyz; // barycentric weights from the frontend
-    float3 dir1 = reflectionVector;
-    float3 dir2 = reflectionVector;
-    float3 dir3 = reflectionVector;
+    float3 dir1 = MS_REFL_RAY;
+    float3 dir2 = MS_REFL_RAY;
+    float3 dir3 = MS_REFL_RAY;
 
     if (pc.rpWobbleSkyX.w > 0.0)
     {
         float probeFarDist = length(pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz);
         float reflHitDist;
 		// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
-        reflDir = ParallaxCorrectAndOcclude(fragment.texcoord7.xyz, reflectionVector,
+        reflDir = ParallaxCorrectAndOcclude(fragment.texcoord7.xyz, MS_REFL_RAY,
 											 pc.rpTexGen0S.xyz, probeFarDist, roughness, reflOcclusion, reflHitDist);
 
 		// distant reflected geometry blurs with roughness (optional)
@@ -604,7 +623,8 @@ void main( PS_IN fragment, out PS_OUT result )
 
 		// The march walked along reflectionVector from the fragment, so hitPos sits on that ray. re-project it into each probe. On a miss,
 		// reflHitDist == probeFarDist and this becomes correct finite-distance parallax.
-        float3 hitPos = fragment.texcoord7.xyz + reflectionVector * reflHitDist;
+        float3 hitPos = fragment.texcoord7.xyz + MS_REFL_RAY * reflHitDist;
+#undef MS_REFL_RAY
         dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0S.xyz ) : reflDir;
         dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0T.xyz ) : reflDir;
         dir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0Q.xyz ) : reflDir;

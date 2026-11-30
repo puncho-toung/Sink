@@ -416,6 +416,10 @@ static void BuildTable()
 	.Desc( "Fades direct light out within 7 degrees past a surface's back-facing edge so bumps on the unlit side do not catch lights behind them." );
 	Toggle( "Diffuse Yields to Highlights", "r_diffuseSpecularShare" )
 	.Desc( "On PBR surfaces, direct diffuse gives up the Fresnel share taken by the specular highlight, matching the ambient path ( skipped for Chan, Burley and nospecular lights )." );
+	// ---- MS ( P1 ) ----
+	Toggle( "Anisotropic Highlights", "r_anisotropicSpecular" )
+	.Desc( "Stretches highlights and probe reflections across the grain on brushed metal, hair and other materials with the anisotropy keyword." );
+	// ---- END MS ----
 	Toggle( "Highlight Antialiasing", "r_specularAA" )
 	.Desc( "Widens specular roughness where the shading normal turns steeply across a pixel, reducing highlight shimmer on bumpy surfaces; acts on highlights only ( texture colour shimmer is untouched ) and is best judged in MSAA mode while moving." );
 	// ---- END MS ----

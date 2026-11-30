@@ -370,6 +370,47 @@ float Visibility_SmithGGXAnisoPreV( float NdotV, float NdotL, float lambdaV, flo
 	return 0.5 / max( lv + ll, 1e-4 );
 }
 // ---- END MS ----
+// ---- MS ( A2b ) ----
+#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
+void AnisoFrameWS( float3 N, float3 rawT, float3 rawB, out float3 T, out float3 B )
+{
+	const float3 tProj = rawT - N * dot( N, rawT );
+	const float  tLen2 = dot( tProj, tProj );
+	if( tLen2 > 1e-8 )
+	{
+		T = tProj * rsqrt( tLen2 );
+		const float3 bProj = rawB - N * dot( N, rawB ) - T * dot( T, rawB );
+		const float  bLen2 = dot( bProj, bProj );
+		B = ( bLen2 > 1e-8 ) ? ( bProj * rsqrt( bLen2 ) ) : cross( N, T );
+	}
+	else
+	{
+		const float3 bProj = rawB - N * dot( N, rawB );
+		const float  bLen2 = dot( bProj, bProj );
+		if( bLen2 > 1e-8 )
+		{
+			B = bProj * rsqrt( bLen2 );
+			T = cross( B, N );
+		}
+		else
+		{
+			const float3 up = ( abs( N.z ) < 0.999 ) ? float3( 0.0, 0.0, 1.0 ) : float3( 1.0, 0.0, 0.0 );
+			T = normalize( cross( up, N ) );
+			B = cross( N, T );
+		}
+	}
+}
+
+float3 AnisoBentReflection( float3 N, float3 T, float3 B, float3 V, float roughness, float a )
+{
+	const float3 grooves = ( a >= 0.0 ) ? B : T;
+	const float3 aN = cross( cross( grooves, V ), grooves );
+	const float3 Nb = N + ( aN - N ) * ( abs( a ) * saturate( 5.0 * roughness ) );
+	const float  l2 = dot( Nb, Nb );
+	return ( l2 > 1e-6 ) ? reflect( -V, Nb * rsqrt( l2 ) ) : reflect( -V, N );
+}
+#endif
+// ---- END MS ----
 #endif
 // ---- END MS ----
 
