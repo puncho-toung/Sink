@@ -117,6 +117,7 @@ bool ValidDiagnosticName( const char* name );
 
 //puncho - Optick capture commands ( OptickCapture.cpp ): optickStart, optickStop, optickCapture, com_optickCaptureOnMap
 void OptickCapture_Frame( const bool mapSpawned, const bool pauseGame );
+void OptickCapture_MapLoaded();
 void OptickCapture_Shutdown();
 
 extern idCVar com_engineHz;

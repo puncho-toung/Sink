@@ -16,9 +16,15 @@ A capture is written to <fs_savepath>/<game>/optick/<name>.opt; without a name i
 the engine's own events on every thread, their tags and the GPU events. It holds no context switches, system calls
 or sampled call stacks: Optick's Linux tracer runs sudo, which a console command must not do.
 
-Optick changes state at the main loop's OPTICK_FRAME, so a start or a stop asked for here takes effect at the top of
-the next frame; the file is written one frame after the stop, on the main thread, with the capture already off.
-OptickCapture_Frame runs at the top of idCommonLocal::Frame, where the game thread and the job threads are idle.
+Optick has one pending state and changes it at the main loop's OPTICK_FRAME. A start or a stop asked for here is
+therefore asked unforced and takes effect at the top of the next frame, with no event open; a capture's length counts
+from the frame it is seen running. The file is written at the first hook after the stop took effect, on the main thread.
+OptickCapture_Frame runs at the top of idCommonLocal::Frame, where the game thread and the job threads are idle. The
+save has to stay there: Optick frees a finished worker thread's event buffers in the save, and a worker that runs
+between the stop and the save still writes to them.
+
+A viewer connected at the same time drives the same pending state. A capture the viewer ends, takes or holds is given
+up here with a line in the console; nothing of it is saved.
 
 ===========================================================================
 */
@@ -35,20 +41,29 @@ idCVar com_optickCaptureOnMapDelay( "com_optickCaptureOnMapDelay", "3", CVAR_SYS
 // the longest capture: Optick keeps every event in memory until the save ( measured on game/mc_underground: 1,100 events
 // and 27 KB a frame, so 300 seconds are 0.5 GB at 60 frames a second and 4 GB at 500 ); a capture left open ends here too
 static const double OPTICK_CAPTURE_MAX_SECONDS = 300.0;
-// Optick copies the path into 512 characters and may add 26 of its own
-static const int OPTICK_CAPTURE_MAX_PATH = 480;
+// the longest delay a command takes
+static const double OPTICK_CAPTURE_MAX_DELAY = 3600.0;
+// hooks a start or a stop may take to show in Optick before the capture is given up ( it shows at the next one unless a
+// viewer's message replaced it, or the frames come from a window's timer and not from the main loop )
+static const int OPTICK_CAPTURE_WAIT_FRAMES = 120;
 
 enum optickCaptureState_t
 {
 	OCS_IDLE,
 	OCS_WAITING,		// a start is due at optickStartTime
+	OCS_STARTING,		// the start is asked of Optick; the capture runs from the next OPTICK_FRAME
 	OCS_RUNNING,		// capturing; stops by itself at optickStopTime
-	OCS_STOPPING		// the stop is asked for; Optick ends the capture at the next OPTICK_FRAME, then the file is written
+	OCS_STOPPING		// the stop is asked of Optick; once the capture is off the file is written
 };
 
 static optickCaptureState_t	optickState = OCS_IDLE;
 static idStr				optickName;
-static idStr				optickPath;
+static idStr				optickRelPath;			// optick/<name>.opt, under fs_savepath
+static idFile* 				optickFile;				// open from the capture's start to the end of its save
+static uint64				optickBytes;			// written by the save
+static bool					optickSaveDone;			// Optick handed over the save's last chunk
+static bool					optickStopAsked;		// optickStop came before the capture was seen running
+static int					optickWaitFrames;		// hooks spent in OCS_STARTING or OCS_STOPPING
 static double				optickSeconds;			// the asked length; 0 = until optickStop
 static uint64				optickStartTime;		// Sys_Microseconds
 static uint64				optickStopTime;			// Sys_Microseconds; the asked length's end, or the longest capture's
@@ -58,9 +73,10 @@ static int					optickFirstFrame;
 static int					optickLastFrame;
 
 // com_optickCaptureOnMap
-static idStr				optickMapSeen;			// the loaded map whose play time is being counted
-static uint64				optickMapPlayTime;		// microseconds of play since that map loaded
-static bool					optickMapDone;			// that map's capture was started
+static int					optickMapLoads;			// counted by OptickCapture_MapLoaded
+static int					optickMapLoadSeen;		// the load whose play time is being counted
+static uint64				optickMapPlayTime;		// microseconds of play since that load
+static bool					optickMapDone;			// that load's capture was started
 static uint64				optickLastFrameTime;
 
 /*
@@ -97,6 +113,39 @@ static void OptickCapture_DefaultName( idStr& name )
 
 /*
 ========================
+OptickCapture_Settle
+
+Puts Optick's pending state back to its idle one and clears its save callback. With Optick idle this changes nothing
+else; it takes back a start that Optick has not acted on.
+========================
+*/
+static void OptickCapture_Settle()
+{
+	Optick::SaveCapture( ( Optick::CaptureSaveChunkCb )NULL, false );
+}
+
+/*
+========================
+OptickCapture_Abandon
+
+The capture is given up: its file, still empty, is removed.
+========================
+*/
+static void OptickCapture_Abandon( const char* why )
+{
+	if( optickFile != NULL )
+	{
+		const idStr path = optickFile->GetFullPath();
+		fileSystem->CloseFile( optickFile );
+		optickFile = NULL;
+		remove( path.c_str() );
+	}
+	common->Printf( "optick: %s %s\n", optickName.c_str(), why );
+	optickState = OCS_IDLE;
+}
+
+/*
+========================
 OptickCapture_Schedule
 
 seconds 0 = until optickStop
@@ -125,16 +174,10 @@ static bool OptickCapture_Schedule( const char* name, const double seconds, cons
 		OptickCapture_DefaultName( plain );
 	}
 
-	const idStr path = fileSystem->RelativePathToOSPath( va( "optick/%s.opt", plain.c_str() ), "fs_savepath" );
-	if( path.Length() > OPTICK_CAPTURE_MAX_PATH )
-	{
-		common->Printf( "optick: the path is longer than %d characters: %s\n", OPTICK_CAPTURE_MAX_PATH, path.c_str() );
-		return false;
-	}
-
 	optickName = plain;
-	optickPath = path;
+	optickRelPath = va( "optick/%s.opt", plain.c_str() );
 	optickSeconds = seconds;
+	optickStopAsked = false;
 	optickStartTime = Sys_Microseconds() + ( uint64 )( delay * 1000000.0 );
 	optickState = OCS_WAITING;
 	return true;
@@ -143,34 +186,32 @@ static bool OptickCapture_Schedule( const char* name, const double seconds, cons
 /*
 ========================
 OptickCapture_Begin
+
+Opens the file first: a capture that cannot be saved does not start.
 ========================
 */
-static void OptickCapture_Begin( const uint64 now )
+static void OptickCapture_Begin()
 {
+	optickFile = fileSystem->OpenFileWrite( optickRelPath.c_str(), "fs_savepath" );
+	if( optickFile == NULL )
+	{
+		common->Printf( "optick: cannot write %s; %s is not started\n", optickRelPath.c_str(), optickName.c_str() );
+		optickState = OCS_IDLE;
+		return;
+	}
+
 	// the engine's events, their tags and the GPU events; none of the tracer's bits ( see the file's head )
 	const Optick::Mode::Type mode = ( Optick::Mode::Type )( Optick::Mode::INSTRUMENTATION | Optick::Mode::TAGS | Optick::Mode::GPU );
 
 	// not forced: Optick switches the threads on at the next OPTICK_FRAME
 	if( !Optick::StartCapture( mode, 1000, false ) )
 	{
-		common->Printf( "optick: another capture is running ( the viewer's ); %s is not started\n", optickName.c_str() );
-		optickState = OCS_IDLE;
+		OptickCapture_Abandon( "is not started: another capture is running ( the viewer's )" );
 		return;
 	}
 
-	optickState = OCS_RUNNING;
-	optickBeganTime = now;
-	optickStopTime = now + ( uint64 )( ( ( optickSeconds > 0.0 ) ? optickSeconds : OPTICK_CAPTURE_MAX_SECONDS ) * 1000000.0 );
-	optickFirstFrame = idLib::frameNumber;
-
-	if( optickSeconds > 0.0 )
-	{
-		common->Printf( "optick: capturing %s for %.2f seconds\n", optickName.c_str(), optickSeconds );
-	}
-	else
-	{
-		common->Printf( "optick: capturing %s until optickStop ( %.0f seconds at most )\n", optickName.c_str(), OPTICK_CAPTURE_MAX_SECONDS );
-	}
+	optickState = OCS_STARTING;
+	optickWaitFrames = 0;
 }
 
 /*
@@ -181,10 +222,35 @@ OptickCapture_RequestStop
 static void OptickCapture_RequestStop( const uint64 now )
 {
 	// not forced: Optick switches the threads off at the next OPTICK_FRAME, with no event open
-	Optick::StopCapture( false );
+	if( !Optick::StopCapture( false ) )
+	{
+		OptickCapture_Abandon( "was ended from outside ( the viewer ); nothing is saved" );
+		return;
+	}
 	optickState = OCS_STOPPING;
+	optickWaitFrames = 0;
 	optickEndedTime = now;
 	optickLastFrame = idLib::frameNumber;
+}
+
+/*
+========================
+OptickCapture_WriteChunk
+
+Optick's save callback: the file's header, the compressed chunks, then a NULL chunk that ends the save.
+========================
+*/
+static void OptickCapture_WriteChunk( const char* data, size_t size )
+{
+	if( data == NULL )
+	{
+		optickSaveDone = true;
+	}
+	else if( optickFile != NULL && size > 0 )
+	{
+		optickFile->Write( data, ( int )size );
+		optickBytes += size;
+	}
 }
 
 /*
@@ -211,29 +277,40 @@ static void OptickCapture_Save()
 		Optick::AttachSummary( summaryCvars[i], cvarSystem->GetCVarString( summaryCvars[i] ) );
 	}
 
-	fileSystem->CreateOSPath( optickPath.c_str() );
-	Optick::SaveCapture( optickPath.c_str(), true );
+	optickBytes = 0;
+	optickSaveDone = false;
+	Optick::SaveCapture( OptickCapture_WriteChunk, true );
 
-	long bytes = -1;
-	FILE* f = fopen( optickPath.c_str(), "rb" );
-	if( f != NULL )
+	if( !optickSaveDone )
 	{
-		fseek( f, 0, SEEK_END );
-		bytes = ftell( f );
-		fclose( f );
+		// Optick had nothing of this capture left to write ( a viewer took its data in the same update ). Its save callback
+		// must not stay set: whatever Optick sends through it outside a save throws in Optick's compressor. Optick is
+		// idle after the forced save above, so this only clears the callback.
+		OptickCapture_Settle();
+		OptickCapture_Abandon( "was taken by the viewer; nothing is saved" );
+		return;
 	}
 
-	if( bytes > 0 )
-	{
-		common->Printf( "optick: saved %s ( %d frames, %.2f seconds, %.1f MB )\n", optickPath.c_str(), optickLastFrame - optickFirstFrame,
-						( optickEndedTime - optickBeganTime ) * 0.000001, bytes / ( 1024.0 * 1024.0 ) );
-	}
-	else
-	{
-		common->Printf( "optick: nothing was written to %s\n", optickPath.c_str() );
-	}
+	const idStr path = optickFile->GetFullPath();
+	fileSystem->CloseFile( optickFile );
+	optickFile = NULL;
 
+	common->Printf( "optick: saved %s ( %d frames, %.2f seconds, %.1f MB )\n", path.c_str(), optickLastFrame - optickFirstFrame,
+					( optickEndedTime - optickBeganTime ) * 0.000001, optickBytes / ( 1024.0 * 1024.0 ) );
 	optickState = OCS_IDLE;
+}
+
+/*
+========================
+OptickCapture_MapLoaded
+
+A map has finished loading ( idCommonLocal::ExecuteMapChange ). A load blocks inside one frame, so the frame hook
+cannot see it by itself.
+========================
+*/
+void OptickCapture_MapLoaded()
+{
+	optickMapLoads++;
 }
 
 /*
@@ -250,17 +327,12 @@ void OptickCapture_Frame( const bool mapSpawned, const bool pauseGame )
 	optickLastFrameTime = now;
 
 	// the launch setting: one capture a map load, once the map has been in play for the delay
-	if( !mapSpawned )
+	if( mapSpawned && com_optickCaptureOnMap.GetFloat() > 0.0f )
 	{
-		optickMapSeen.Clear();
-	}
-	else if( com_optickCaptureOnMap.GetFloat() > 0.0f )
-	{
-		const char* map = commonLocal.GetCurrentMapName();
-		if( optickMapSeen.Icmp( map ) != 0 )
+		if( optickMapLoadSeen != optickMapLoads )
 		{
-			// a map has just loaded; this frame's time holds the load, so the count starts with the next
-			optickMapSeen = map;
+			// a map has loaded since the last hook; this frame's time holds the load, so the count starts with the next
+			optickMapLoadSeen = optickMapLoads;
 			optickMapPlayTime = 0;
 			optickMapDone = false;
 		}
@@ -283,17 +355,43 @@ void OptickCapture_Frame( const bool mapSpawned, const bool pauseGame )
 		case OCS_WAITING:
 			if( now >= optickStartTime )
 			{
-				OptickCapture_Begin( now );
+				OptickCapture_Begin();
+			}
+			break;
+
+		case OCS_STARTING:
+			if( Optick::IsActive() )
+			{
+				// the length counts from here: a map load in the frame of the start has passed
+				optickState = OCS_RUNNING;
+				optickBeganTime = now;
+				optickStopTime = now + ( uint64 )( ( ( optickSeconds > 0.0 ) ? optickSeconds : OPTICK_CAPTURE_MAX_SECONDS ) * 1000000.0 );
+				optickFirstFrame = idLib::frameNumber;
+				if( optickSeconds > 0.0 )
+				{
+					common->Printf( "optick: capturing %s for %.2f seconds\n", optickName.c_str(), optickSeconds );
+				}
+				else
+				{
+					common->Printf( "optick: capturing %s until optickStop ( %.0f seconds at most )\n", optickName.c_str(), OPTICK_CAPTURE_MAX_SECONDS );
+				}
+				if( optickStopAsked )
+				{
+					OptickCapture_RequestStop( now );
+				}
+			}
+			else if( ++optickWaitFrames > OPTICK_CAPTURE_WAIT_FRAMES )
+			{
+				// the start is taken back, so it cannot begin later with nothing here to end it
+				OptickCapture_Settle();
+				OptickCapture_Abandon( "did not start ( is a viewer driving Optick? )" );
 			}
 			break;
 
 		case OCS_RUNNING:
 			if( !Optick::IsActive() )
 			{
-				// ended from outside ( the viewer took the capture's data ): nothing is left to save, and a save
-				// now would leave Optick's file open with its save callback set
-				common->Printf( "optick: %s was ended from outside ( the viewer ); nothing is saved\n", optickName.c_str() );
-				optickState = OCS_IDLE;
+				OptickCapture_Abandon( "was ended from outside ( the viewer ); nothing is saved" );
 			}
 			else if( now >= optickStopTime )
 			{
@@ -310,6 +408,15 @@ void OptickCapture_Frame( const bool mapSpawned, const bool pauseGame )
 			{
 				OptickCapture_Save();
 			}
+			else if( ++optickWaitFrames > OPTICK_CAPTURE_WAIT_FRAMES )
+			{
+				OptickCapture_Abandon( "did not stop: a viewer holds the capture; nothing is saved" );
+			}
+			else
+			{
+				// ask again: a viewer's message may have replaced the first request
+				Optick::StopCapture( false );
+			}
 			break;
 
 		default:
@@ -321,12 +428,25 @@ void OptickCapture_Frame( const bool mapSpawned, const bool pauseGame )
 ========================
 OptickCapture_Shutdown
 
-The engine is quitting. A capture still open is stopped here and saved; Optick drops the events left open.
+The engine is quitting. A capture still open is stopped here and saved; Optick drops the events left open. Not from
+another thread ( a signal's handler quits on the thread that took the signal ): the other threads are still running.
 ========================
 */
 void OptickCapture_Shutdown()
 {
-	if( optickState == OCS_RUNNING || optickState == OCS_STOPPING )
+	if( optickState == OCS_IDLE || optickState == OCS_WAITING || !idLib::IsMainThread() )
+	{
+		return;
+	}
+
+	if( optickState == OCS_STARTING )
+	{
+		OptickCapture_Settle();
+		OptickCapture_Abandon( "had not started at quit; nothing is saved" );
+		return;
+	}
+
+	if( Optick::IsActive() )
 	{
 		if( optickState == OCS_RUNNING )
 		{
@@ -334,9 +454,15 @@ void OptickCapture_Shutdown()
 			optickLastFrame = idLib::frameNumber;
 		}
 		Optick::StopCapture( true );
-		OptickCapture_Save();
 	}
-	optickState = OCS_IDLE;
+	else if( optickState == OCS_RUNNING )
+	{
+		OptickCapture_Abandon( "was ended from outside ( the viewer ); nothing is saved" );
+		return;
+	}
+
+	// running and stopped just now, or stopping with the stop already in effect
+	OptickCapture_Save();
 }
 
 CONSOLE_COMMAND( optickStart, "starts an Optick capture that runs until optickStop, 300 seconds at most: optickStart [name]", NULL )
@@ -362,6 +488,11 @@ CONSOLE_COMMAND( optickStop, "stops the Optick capture and saves it to optick/<n
 			optickState = OCS_IDLE;
 			break;
 
+		case OCS_STARTING:
+			// Optick cannot take a start back: the capture stops in the frame it is seen running
+			optickStopAsked = true;
+			break;
+
 		case OCS_RUNNING:
 			OptickCapture_RequestStop( Sys_Microseconds() );
 			break;
@@ -379,11 +510,11 @@ CONSOLE_COMMAND( optickCapture, "captures with Optick for a set time: optickCapt
 {
 	const double seconds = atof( args.Argv( 1 ) );
 	const double delay = atof( args.Argv( 3 ) );
-	if( args.Argc() < 2 || args.Argc() > 4 || !( seconds > 0.0 ) || !( delay >= 0.0 ) )
+	if( args.Argc() < 2 || args.Argc() > 4 || !( seconds > 0.0 ) || !( delay >= 0.0 && delay <= OPTICK_CAPTURE_MAX_DELAY ) )
 	{
 		common->Printf( "usage: optickCapture <seconds> [name] [delaySeconds]\n" );
 		common->Printf( "  saves optick/<name>.opt in the save folder; no name = <map>-<date>-<time>; at most %.0f seconds\n", OPTICK_CAPTURE_MAX_SECONDS );
-		common->Printf( "  a name with a - in it goes in quotes\n" );
+		common->Printf( "  a name with a - in it goes in quotes; a delay of at most %.0f seconds\n", OPTICK_CAPTURE_MAX_DELAY );
 		return;
 	}
 	if( seconds > OPTICK_CAPTURE_MAX_SECONDS )
@@ -402,6 +533,10 @@ CONSOLE_COMMAND( optickCapture, "captures with Optick for a set time: optickCapt
 static void OptickCapture_NotBuilt( const char* what )
 {
 	common->Printf( "%s: this build has no Optick; configure the engine with -DOPTICK=ON\n", what );
+}
+
+void OptickCapture_MapLoaded()
+{
 }
 
 void OptickCapture_Frame( const bool, const bool )
