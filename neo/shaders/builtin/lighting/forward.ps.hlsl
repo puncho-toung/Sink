@@ -850,17 +850,21 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	llSurface.rr = llRoughness * llRoughness;
 	llSurface.rrrr = llSurface.rr * llSurface.rr;
-	llSurface.energyPlain = 1.0 + llSurface.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, llSurface.vdotNPlain ), 1e-3 ) - 1.0 );
-	llSurface.energyShadowed = 1.0 + llSurface.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, llSurface.vdotNShadowed ), 1e-3 ) - 1.0 );
+	// ---- MS ( S-a F3 ) ----
+	llSurface.energy = 1.0 + llSurface.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0 );
+	// ---- END MS ----
 	// the ambient pass's modifiers hold the surface's stage colours times r_lightScale, which a record's colour holds too
 	llSurface.diffuseStage = pc.rpDiffuseModifier.xyz * pc.rpForwardView.z;
 	llSurface.specularStage = pc.rpSpecularModifier.xyz * pc.rpForwardView.z;
 	llSurface.vertexColor = fragment.color.rgb;
 	// The shadow filter's set-up, once per pixel. interactionSM.ps.hlsl's BlueNoise: the shadow disk's rotation, from
 	// the pixel alone. Its frac( x ) is written x - floor( x ) here: main has a local variable named frac
-	const float llNoise = t_Jitter.Sample( s_PointWrap, fragment.position.xy * pc.rpShadowFilter.z ).r + c_goldenRatioConjugate * pc.rpShadowFilter.w;
-	llSurface.vogelPhi = llNoise - floor( llNoise );
-	llSurface.vogelSqrtSamples = sqrt( pc.rpShadowFilter.x );
+	const float llNoise = t_Jitter.SampleLevel( s_PointWrap, fragment.position.xy * pc.rpShadowFilter.z, 0 ).r + c_goldenRatioConjugate * pc.rpShadowFilter.w;
+	// ---- MS ( S-a F2 ) ----
+	const float llVogelPhi = llNoise - floor( llNoise );
+	sincos( llVogelPhi, llSurface.vogelSinPhi, llSurface.vogelCosPhi );
+	llSurface.vogelInvSqrtSamples = rsqrt( max( pc.rpShadowFilter.x, 1.0 ) );
+	// ---- END MS ----
 	llSurface.viewDepth = llViewZ;								// F4: the sun's cascade, chosen on the depth the bins use
 	if( pc.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
 	{

@@ -79,15 +79,13 @@ float ComputeSpecularAO( float vDotN, float ao, float roughness )
 
 // Analytic directional albedo of the GGX lobe (Karis/Lazarov env-BRDF fit).
 // Used for multiscatter compensation in the direct path, where no DFG LUT is bound.
+// ---- MS ( S-a F3 ) ----
+// Exact algebraic reduction of the Karis/Lazarov sum AB.x + AB.y ( the +/-1.04*a004 terms cancel ).
 float EnvBRDFEnergyApprox( float roughness, float vdotN )
 {
-	const float4 c0 = float4( -1.0, -0.0275, -0.572, 0.022 );
-	const float4 c1 = float4(  1.0,  0.0425,  1.04, -0.04 );
-	float4 r = roughness * c0 + c1;
-	float a004 = min( r.x * r.x, exp2( -9.28 * vdotN ) ) * r.x + r.y;
-	float2 AB = float2( -1.04, 1.04 ) * a004 + r.zw;
-	return AB.x + AB.y;
+	return 1.0 - 0.55 * roughness;
 }
+// ---- END MS ----
 
 // Visibility term G( l, v, h )
 // Very similar to Marmoset Toolbag 2 and gives almost the same results as Smith GGX

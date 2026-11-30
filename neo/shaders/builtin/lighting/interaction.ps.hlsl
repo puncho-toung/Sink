@@ -143,6 +143,13 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	float lambert = ldotN;
 #endif
+	// ---- MS ( S-a F1 ) ----
+	if( emEarlyOut || lambert <= 0.0 )
+	{
+		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+		return;
+	}
+	// ---- END MS ----
 
 
 	float3 halfAngleVector = normalize( lightVector + viewVector );

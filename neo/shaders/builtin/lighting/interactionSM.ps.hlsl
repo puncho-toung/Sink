@@ -33,6 +33,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderParmSet11.inc.hlsl"
 #include "BRDF.inc.hlsl"
 #include "emitter.inc.hlsl"
+// ---- MS ( S-a F2 ) ----
+#include "vogel.inc.hlsl"
+// ---- END MS ----
 
 
 // *INDENT-OFF*
@@ -86,7 +89,9 @@ float BlueNoise( float2 n, float x )
 {
 	float2 uv = n.xy * pc.rpJitterTexOffset.xy;
 
-	float noise = t_Jitter.Sample( s_Jitter, uv ).r;
+	// ---- MS ( S-a F1 ) ----
+	float noise = t_Jitter.SampleLevel( s_Jitter, uv, 0 ).r;
+	// ---- END MS ----
 
 	noise = frac( noise + c_goldenRatioConjugate * pc.rpJitterTexOffset.w * x );
 
@@ -94,19 +99,6 @@ float BlueNoise( float2 n, float x )
 	//noise = noise * 2.0 - 0.5;
 
 	return noise;
-}
-
-float2 VogelDiskSample( float sampleIndex, float samplesCount, float phi )
-{
-	float goldenAngle = 2.4f;
-
-	float r = sqrt( sampleIndex + 0.5f ) / sqrt( samplesCount );
-	float theta = sampleIndex * goldenAngle + phi;
-
-	float sine = sin( theta );
-	float cosine = cos( theta );
-
-	return float2( r * cosine, r * sine );
 }
 
 void main( PS_IN fragment, out PS_OUT result )
@@ -206,6 +198,15 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	float lambert = ldotN;
 #endif
+	// ---- MS ( S-a F1 ) ----
+	// Every implicit-derivative read ( normal, emitter fwidth, falloff, projection, baseColor, specular )
+	// ran above; BlueNoise uses SampleLevel( 0 ). Leave early before shadow setup, taps, and BRDF.
+	if( emEarlyOut || lambert <= 0.0 )
+	{
+		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+		return;
+	}
+	// ---- END MS ----
 
 
 	//
@@ -451,40 +452,33 @@ void main( PS_IN fragment, out PS_OUT result )
 	float shadow = 0.0;
 
 	float numSamples = pc.rpJitterTexScale.w;
-	float stepSize = 1.0 / numSamples;
 
-	float vogelPhi = BlueNoise( fragment.position.xy, 1.0 );
 	//float vogelPhi = InterleavedGradientNoiseAnim( fragment.position.xy, pc.rpJitterTexOffset.w );
 
-	//puncho start - every sample that takes screen derivatives is behind us, so a pixel the emitter
-	// cannot reach leaves before the taps and the BRDF
-	if( emEarlyOut )
+	// ---- MS ( S-a F2 ) ----
+	if( !beyondCascades )
 	{
-		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
-		return;
-	}
-	//puncho end
-
-	float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
-	for( float si = 0.0; si < numSamples && !beyondCascades; si += 1.0 )
-	{
-		float2 jitter = VogelDiskSample( si, numSamples, vogelPhi );
-
+		float vogelPhi = BlueNoise( fragment.position.xy, 1.0 );
+		const uint sampleCount = min( uint( numSamples ), 64u );
+		const float invSqrtSamples = rsqrt( max( float( sampleCount ), 1.0 ) );
+		float vogelSinPhi, vogelCosPhi;
+		sincos( vogelPhi, vogelSinPhi, vogelCosPhi );
+		float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
+		for( uint si = 0u; si < sampleCount; ++si )
+		{
+			float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
 #if USE_SHADOW_ATLAS
-		// [0 .. 1] -> rectangle in atlas transform
-		float2 shadowTexcoordAtlas = shadowTexcoord.xy * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
-
-		float2 shadowTexcoordJittered = shadowTexcoordAtlas + jitter * shadowTexelSize;
-
-		shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
+			float2 shadowTexcoordAtlas = shadowTexcoord.xy * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
+			float2 shadowTexcoordJittered = shadowTexcoordAtlas + jitter * shadowTexelSize;
+			shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
 #else
-		float3 shadowTexcoordJittered = float3( shadowTexcoord.xy + jitter * shadowTexelSize, shadowTexcoord.w );
-
-		shadow += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+			float3 shadowTexcoordJittered = float3( shadowTexcoord.xy + jitter * shadowTexelSize, shadowTexcoord.w );
+			shadow += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
 #endif
+		}
+		shadow *= ( 1.0 / max( float( sampleCount ), 1.0 ) );
 	}
-
-	shadow *= stepSize;
+	// ---- END MS ----
 #endif
 
 #else

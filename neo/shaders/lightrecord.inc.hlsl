@@ -21,6 +21,9 @@
 #define LIGHTRECORD_INC_HLSL
 
 #include "lightrecord_core.inc.hlsl"
+// ---- MS ( S-a F2 ) ----
+#include "vogel.inc.hlsl"
+// ---- END MS ----
 
 // what a light needs of the pixel, set up once in main and not once per light
 struct LL_SURFACE
@@ -37,8 +40,9 @@ struct LL_SURFACE
 	float3	nShadowed;				// and after the contrast of interactionSM.ps.hlsl
 	float	vdotNPlain;
 	float	vdotNShadowed;
-	float3	energyPlain;			// each body's energy compensation ( it depends on the body's vdotN )
-	float3	energyShadowed;
+	// ---- MS ( S-a F3 ) ----
+	float3	energy;					// multiscatter energy compensation ( independent of vdotN )
+	// ---- END MS ----
 	float3	diffuseColor;			// the interaction shaders' material
 	float3	diffuseNoSpecular;		// its diffuse colour under a light with nospecular ( see LL_EvaluateRecord )
 	float3	specularColor;
@@ -47,41 +51,40 @@ struct LL_SURFACE
 	float3	diffuseStage;			// the surface's stage colours: the legacy modifiers without the light's colour
 	float3	specularStage;
 	float3	vertexColor;
-	float	vogelPhi;				// the rotation of the shadow filter's disk at this pixel
-	float	vogelSqrtSamples;		// the square root of the filter's sample count
+	// ---- MS ( S-a F2 ) ----
+	float	vogelInvSqrtSamples;	// rsqrt( max( numSamples, 1.0 ) ), once per pixel
+	float	vogelSinPhi;			// sin/cos of the shadow filter disk rotation at this pixel
+	float	vogelCosPhi;
+	// ---- END MS ----
 	float	viewDepth;				// F4: the distance along the view axis ( the vertex stage's clip w ), which picks the sun's cascade
 };
 
-// interactionSM.ps.hlsl's VogelDiskSample with the square root of the sample count coming in formed
-// ( LL_SURFACE::vogelSqrtSamples: once per pixel, not once per tap ): the same expression as that file's, the root of
-// the same value and the same division. That the taps come out equal to the bit is the compiler's to keep
-float2 LL_VogelDiskSample( float sampleIndex, float sqrtSamplesCount, float phi )
+// ---- MS ( S-a F1 ) ----
+// R_BuildShadowRows guarantees every row of a light carries the same shadowBody state ( >= 0 or -2 vs -1 ).
+bool LL_RecordShadowBody( int shadowRow )
 {
-	float goldenAngle = 2.4f;
-
-	float r = sqrt( sampleIndex + 0.5f ) / sqrtSamplesCount;
-	float theta = sampleIndex * goldenAngle + phi;
-
-	float sine = sin( theta );
-	float cosine = cos( theta );
-
-	return float2( r * cosine, r * sine );
+	if( shadowRow < 0 )
+	{
+		return false;
+	}
+	const float z0 = t_ShadowRows[ uint( shadowRow ) ].atlasRect.z;
+	return ( z0 >= 0.0 || z0 < -1.5 );
 }
+// ---- END MS ----
 
 // One record's shadow at a point: the legacy pass's lookup of the atlas ( interactionSM.ps.hlsl's atlas branch ) from
-// the record's rows. Returns the lit share, 1 where the light is unshadowed at the point; shadowBody says whether the
-// light is on the shadow-map body. shadowRow and flags are the record's; P is the point in the relative frame;
+// the record's rows. Returns the lit share, 1 where the light is unshadowed at the point; whether the light is on the
+// shadow-map body is LL_RecordShadowBody's. shadowRow and flags are the record's; P is the point in the relative frame;
 // toLight the direction itself ( origin - point ), which picks a point light's face; viewDepth the point's distance
-// along the view axis, which picks the sun's cascade; vogelPhi and vogelSqrtSamples are the filter's set-up at the
-// pixel ( LL_SURFACE ). A function of its own so that a pass without a surface can take a light's shadow alone ( not
-// the froxel inject, which cannot include this file )
-float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelPhi, float vogelSqrtSamples, out bool shadowBody )
+// along the view axis, which picks the sun's cascade; vogelInvSqrtSamples, vogelSinPhi and vogelCosPhi are the filter's
+// set-up at the pixel ( LL_SURFACE ). A function of its own so that a pass without a surface can take a light's shadow
+// alone ( not the froxel inject, which cannot include this file )
+float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi )
 {
 	// the shadow rows: one for a projected light, six for a point light, one per cascade for the sun. A row without a
 	// place leaves the light unshadowed there; a light none of whose maps has a place is on the plain body, as the
 	// legacy pass binds the plain program then
 	float shadow = 1.0;
-	shadowBody = false;
 	if( shadowRow >= 0 )
 	{
 		uint row = uint( shadowRow );
@@ -110,22 +113,23 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 		const shadowRow_t R = t_ShadowRows[ row ];
 		// The body follows the LIGHT, as the legacy pass binds its program per light: -2 marks a row whose own face
 		// or cascade was not drawn while the light's maps have places. The shadow-map body then, unshadowed
-		shadowBody = ( R.atlasRect.z >= 0.0 || R.atlasRect.z < -1.5 );
 		if( R.atlasRect.z >= 0.0 && !beyondCascades )
 		{
 			// the receiver's depth times the legacy pass's bias scale, the sun's or every other light's
 			const float3 shadowCoord = LL_ShadowRowCoord( R, P, parallel ? pc.rpShadowBias.x : pc.rpShadowBias.y );
 			const float receiver = shadowCoord.z;
 			const float2 shadowTexcoordAtlas = shadowCoord.xy;
-			const float numSamples = pc.rpShadowFilter.x;
-			const float stepSize = 1.0 / numSamples;
+			// ---- MS ( S-a F2 ) ----
+			const uint sampleCount = min( uint( pc.rpShadowFilter.x ), 64u );
+			const float stepSize = 1.0 / max( float( sampleCount ), 1.0 );
 			shadow = 0.0;
-			for( float si = 0.0; si < numSamples; si += 1.0 )
+			for( uint si = 0u; si < sampleCount; ++si )
 			{
-				const float2 jitter = LL_VogelDiskSample( si, vogelSqrtSamples, vogelPhi );
+				const float2 jitter = VogelDiskOffset( si, vogelInvSqrtSamples, vogelSinPhi, vogelCosPhi );
 				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * pc.rpShadowFilter.y, receiver );
 			}
 			shadow *= stepSize;
+			// ---- END MS ----
 			// the fade of a light on its last shadow LOD: a row's w, but a sun's rows hold their cascade's far end
 			// there, and the sun's fade comes in rpShadowBias.w ( the legacy pass's rpJitterTexScale.z )
 			shadow = saturate( max( shadow, parallel ? pc.rpShadowBias.w : R.atlasRect.w ) );
@@ -153,6 +157,43 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		return float3( 0.0, 0.0, 0.0 );
 	}
 	const recordLight_t L = t_LightRecords[ r ];
+
+	// ---- MS ( S-a F1 ) ----
+	// the light vector in the vertex frame: interaction.vs.hlsl's frame . ( origin - position ), interpolated. The
+	// frame is linear in the pixel and the origin is one for the draw, so frame . origin interpolates as the product
+	// does; frame . position was formed per vertex. Normalised per pixel, as the legacy pixel stage does
+	const float3 toLight = L.originInvRadiusSq.xyz - s.position;		// the direction itself, for the shadow face
+	const float3 lightOrigin = L.originInvRadiusSq.xyz;
+	const float3 lightVector = normalize( float3( dot( s.tangent, lightOrigin ), dot( s.bitangent, lightOrigin ), dot( s.normal, lightOrigin ) ) - s.positionTS );
+
+	const bool shadowBody = LL_RecordShadowBody( L.shadowRow );
+	// the body's normal; the shadow-map body bends it towards the vertex normal near the horizon, for ldotN only
+	const float3 n = shadowBody ? s.nShadowed : s.nPlain;
+	const float vdotN = shadowBody ? s.vdotNShadowed : s.vdotNPlain;
+	float ldotN;
+	if( shadowBody )
+	{
+		const float horizonBlendStrength = 2.5;
+		const float horizonBlendOffset = 0.15;
+		const float NbL = dot( n, lightVector );
+		const float NgL = lightVector.z;
+		float3 N_lit = n;
+		if( ( NbL < horizonBlendOffset ) && ( NgL > 0.0 ) )
+		{
+			const float blend = saturate( ( horizonBlendOffset - NbL ) * horizonBlendStrength / max( NgL, 0.001 ) );
+			N_lit = normalize( lerp( n, float3( 0.0, 0.0, 1.0 ), blend ) );
+		}
+		ldotN = saturate( dot( N_lit, lightVector ) );
+	}
+	else
+	{
+		ldotN = saturate( dot( n, lightVector ) );
+	}
+	if( ldotN <= 0.0 )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+	// ---- END MS ----
 
 	//puncho start - reconcile: emitter in place of the math light. The interaction shaders' call, the same
 	// interpolants: texcoord2 = ( falloff S, 0.5, 0, 1 ) and texcoord3 = ( S, T, 0, Q ), from the same planes ( an
@@ -188,39 +229,9 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 	//puncho end
 
-	// the light vector in the vertex frame: interaction.vs.hlsl's frame . ( origin - position ), interpolated. The
-	// frame is linear in the pixel and the origin is one for the draw, so frame . origin interpolates as the product
-	// does; frame . position was formed per vertex. Normalised per pixel, as the legacy pixel stage does
-	const float3 toLight = L.originInvRadiusSq.xyz - s.position;		// the direction itself, for the shadow face
-	const float3 lightOrigin = L.originInvRadiusSq.xyz;
-	const float3 lightVector = normalize( float3( dot( s.tangent, lightOrigin ), dot( s.bitangent, lightOrigin ), dot( s.normal, lightOrigin ) ) - s.positionTS );
-
-	// the light's shadow at the pixel and, with it, the body the light is on ( LL_RecordShadow )
-	bool shadowBody;
-	const float shadow = LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelPhi, s.vogelSqrtSamples, shadowBody );
-
-	// the body's normal; the shadow-map body bends it towards the vertex normal near the horizon, for ldotN only
-	const float3 n = shadowBody ? s.nShadowed : s.nPlain;
-	const float vdotN = shadowBody ? s.vdotNShadowed : s.vdotNPlain;
-	float ldotN;
-	if( shadowBody )
-	{
-		const float horizonBlendStrength = 2.5;
-		const float horizonBlendOffset = 0.15;
-		const float NbL = dot( n, lightVector );
-		const float NgL = lightVector.z;
-		float3 N_lit = n;
-		if( ( NbL < horizonBlendOffset ) && ( NgL > 0.0 ) )
-		{
-			const float blend = saturate( ( horizonBlendOffset - NbL ) * horizonBlendStrength / max( NgL, 0.001 ) );
-			N_lit = normalize( lerp( n, float3( 0.0, 0.0, 1.0 ), blend ) );
-		}
-		ldotN = saturate( dot( N_lit, lightVector ) );
-	}
-	else
-	{
-		ldotN = saturate( dot( n, lightVector ) );
-	}
+	// ---- MS ( S-a F1 ) ----
+	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi ) : 1.0;
+	// ---- END MS ----
 	const float3 halfAngleVector = normalize( lightVector + s.viewTS );
 	const float hdotN = clamp( dot( halfAngleVector, n ), 0.0, 1.0 );
 	const float vdotH = clamp( dot( s.viewTS, halfAngleVector ), 0.0, 1.0 );
@@ -267,7 +278,9 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #else
 	float3 specularLight = D * Vis * F * ldotN * specularModifier;
 #endif
-	specularLight *= shadowBody ? s.energyShadowed : s.energyPlain;
+	// ---- MS ( S-a F3 ) ----
+	specularLight *= s.energy;
+	// ---- END MS ----
 	// A light with nospecular: the legacy pass skips the surface's specular stage for it, draws the interaction with
 	// the black image as its specular map and so, that image's usage not being a PBR one, with the program that is
 	// NOT PBR, whose diffuse colour is the base colour with no metal share taken out. Kept, so that the two passes
