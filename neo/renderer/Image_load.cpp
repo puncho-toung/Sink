@@ -689,6 +689,28 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		im.SetName( generatedName );
 		binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
 	}
+	// review fix ( Neon fix check 2 ): a mode-1 file of a block-compressed picture whose levels hold fewer blocks than the
+	// GPU's ( a base not a multiple of 4, written before the fix of Neon's review 1 ) would be read past its end at the
+	// upload; with a source at hand it is stale and built again. Mode 0 and the shipped fallback are not checked
+	if( useMipFilter && hasSource && binaryFileTime != FILE_NOT_FOUND_TIMESTAMP )
+	{
+		const bimageFile_t& m1Header = im.GetFileHeader();
+		const textureFormat_t m1Format = ( textureFormat_t )m1Header.format;
+		if( m1Format == FMT_DXT1 || m1Format == FMT_DXT5 || m1Format == FMT_BC6H || m1Format == FMT_BC7 )
+		{
+			for( int i = 0; i < im.NumImages(); i++ )
+			{
+				const bimageImage_t& m1Level = im.GetImageHeader( i );
+				const int gpuWidth = Max( 1, ( ( m1Header.width + 3 ) & ~3 ) >> m1Level.level );
+				const int gpuHeight = Max( 1, ( ( m1Header.height + 3 ) & ~3 ) >> m1Level.level );
+				if( ( m1Level.width + 3 ) / 4 < ( gpuWidth + 3 ) / 4 || ( m1Level.height + 3 ) / 4 < ( gpuHeight + 3 ) / 4 )
+				{
+					binaryFileTime = FILE_NOT_FOUND_TIMESTAMP;
+					break;
+				}
+			}
+		}
+	}
 	// ---- END MS ----
 
 	// BFHACK, do not want to tweak on buildgame so catch these images here

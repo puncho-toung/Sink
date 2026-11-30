@@ -244,6 +244,19 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
+	// ---- MS ( T1; review fix ) ----
+	// the forward pass's kernel from the same normal ( the decoded one, before the contrast ), so a surface's probe
+	// reflection widens alike on both paths ( Opus review 4, Neon review 5 ); above every exit, in uniform flow
+#if USE_SHADING_EXT
+	const bool specAAOn = ( uint( pc.rpShading.z ) & 8u ) != 0u;
+	float xSpecAdd = 0.0;
+	[branch]
+	if( specAAOn )
+	{
+		xSpecAdd = SpecularAAKernel( localNormal );
+	}
+#endif
+	// ---- END MS ----
 
 	// globalPosition, rpGlobalEyePos and the probe parms (rpWobbleSky*, rpTexGen0*) are relative
 	// to the render origin (eye-centred world axes)
@@ -316,7 +329,17 @@ void main( PS_IN fragment, out PS_OUT result )
 
 #if USE_PBR
 	const float metallic = specMapSRGB.g;
+	// ---- MS ( T1; review fix ) ----
+#if USE_SHADING_EXT
+	float roughness = specMapSRGB.r;
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#else
 	const float roughness = specMapSRGB.r;
+#endif
+	// ---- END MS ----
 	const float glossiness = 1.0 - roughness;
 	float ao = specMapSRGB.b;
 
@@ -357,8 +380,26 @@ void main( PS_IN fragment, out PS_OUT result )
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
 #endif
 	// ---- END MS ----
+	// ---- MS ( T1; review fix ) ----
+#if USE_SHADING_EXT
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#endif
+	// ---- END MS ----
+#else
+	// ---- MS ( T1; review fix ) ----
+#if USE_SHADING_EXT
+	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
 #else
 	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+#endif
+	// ---- END MS ----
 
 	float3 diffuseColor = diffuseMap;
 	float3 specularColor = specMap.rgb;

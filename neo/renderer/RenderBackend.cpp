@@ -2142,7 +2142,9 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			continue;
 		}
 
-		if( surfaceShader->GetFastPathBumpImage() )
+		// MS A2 ( review fix ): an anisotropic material goes with the complex surfaces, as the draw below never takes it by the
+		// fast path; ahead of them it would reset the modifiers the fast-path draws after it rely on ( Neon fix check 1 )
+		if( surfaceShader->GetFastPathBumpImage() && surfaceShader->GetAnisotropy() == 0.0f )
 		{
 			allSurfaces.Append( walk );
 		}
@@ -2509,8 +2511,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 				// RB end
 			}
 
-			// check for the fast path
-			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() )
+			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry )
+			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f )
 			{
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
@@ -2968,8 +2970,8 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		inter.diffuseColor[0] = inter.diffuseColor[1] = inter.diffuseColor[2] = inter.diffuseColor[3] = 1;
 		inter.specularColor[0] = inter.specularColor[1] = inter.specularColor[2] = inter.specularColor[3] = 0;
 
-		// check for the fast path
-		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() )
+		// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry )
+		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceMaterial->GetAnisotropy() == 0.0f )
 		{
 			renderLog.OpenBlock( surfaceMaterial->GetName(), colorMdGrey );
 

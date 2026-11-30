@@ -4272,11 +4272,10 @@ void idMaterial::SetFastPathImages()
 	{
 		return;
 	}
-	// ---- MS ( A2 ) ----
-	if( anisotropy != 0.0f )
-	{
-		return;
-	}
+	// ---- MS ( A2; review fix ) ----
+	// An anisotropic material keeps its fast-path images: the forward pass's light lists take only materials that
+	// have them ( R_LightListTakePair ). The legacy fast path, which has no per-draw anisotropy, skips it at its two
+	// draw sites in RenderBackend.cpp instead ( Neon review 2 )
 	// ---- END MS ----
 
 	// go through the individual surface stages

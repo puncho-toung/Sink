@@ -719,6 +719,19 @@ static float R_CoverageAtScale_M1( const int hist[256], int numTexels, byte thre
 	return ( float )pass / ( float )numTexels;
 }
 
+// the scaled level is made binary ( 255 kept, 0 dropped ). A margin was not enough: the DXT1 fast encoder stores the
+// alpha in green and insets a block's endpoints, so a bar of 132 in a block holding 0 and 196 decoded to 127 and failed
+// the test again ( measured on the test grate, 2026-11-30 ); a two-value block encodes exactly, and the sampler's
+// bilinear filtering of the binary mip still gives the alpha test and alpha-to-coverage a smooth edge
+static void R_BinarizeCoverage_M1( byte* pic, int numTexels, byte threshold, float scale )
+{
+	for( int i = 0; i < numTexels; i++ )
+	{
+		const int scaled = idMath::ClampInt( 0, 255, idMath::Ftoi( ( float )pic[i * 4 + 3] * scale + 0.5f ) );
+		pic[i * 4 + 3] = ( scaled >= ( int )threshold ) ? 255 : 0;
+	}
+}
+
 void R_ScaleAlphaForCoverage_M1( byte* pic, int width, int height, byte threshold, float targetCoverage )
 {
 	const int numTexels = width * height;
@@ -737,6 +750,8 @@ void R_ScaleAlphaForCoverage_M1( byte* pic, int width, int height, byte threshol
 	const float covAt1 = R_CoverageAtScale_M1( hist, numTexels, threshold, 1.0f );
 	if( covAt1 == targetCoverage )
 	{
+		// review fix ( Neon 4 ): the level is made binary here too, or the encoder's inset can drop a kept texel
+		R_BinarizeCoverage_M1( pic, numTexels, threshold, 1.0f );
 		return;
 	}
 
@@ -801,15 +816,7 @@ void R_ScaleAlphaForCoverage_M1( byte* pic, int width, int height, byte threshol
 		bestScale = ( errLo < errHi || ( errLo == errHi && fabsf( lo - 1.0f ) <= fabsf( hi - 1.0f ) ) ) ? lo : hi;
 	}
 
-	// the scaled level is made binary ( 255 kept, 0 dropped ). A margin was not enough: the DXT1 fast encoder stores the
-	// alpha in green and insets a block's endpoints, so a bar of 132 in a block holding 0 and 196 decoded to 127 and failed
-	// the test again ( measured on the test grate, 2026-11-30 ); a two-value block encodes exactly, and the sampler's
-	// bilinear filtering of the binary mip still gives the alpha test and alpha-to-coverage a smooth edge
-	for( int i = 0; i < numTexels; i++ )
-	{
-		const int scaled = idMath::ClampInt( 0, 255, idMath::Ftoi( ( float )pic[i * 4 + 3] * bestScale + 0.5f ) );
-		pic[i * 4 + 3] = ( scaled >= ( int )threshold ) ? 255 : 0;
-	}
+	R_BinarizeCoverage_M1( pic, numTexels, threshold, bestScale );
 }
 // ---- END MS ----
 
@@ -931,6 +938,32 @@ byte* R_MipMapKaiser_M1( const byte* src, int srcWidth, int srcHeight, int dstWi
 	idTempArray<float> xWeights( dstWidth * maxTapsX );
 	R_BuildKaiserTaps_M4( srcWidth, dstWidth, xTaps, xWeights );
 
+	// review fix ( Opus 2 ): each horizontal tap's wrapped or clamped source column, found once here and not per row in
+	// the innermost loop; the sums below are taken in the same order, so the output is unchanged
+	idTempArray<int> xIndex( dstWidth * maxTapsX );
+	for( int dx = 0; dx < dstWidth; dx++ )
+	{
+		const kaiserAxisTap_t& xt = xTaps[dx];
+		for( int k = 0; k < xt.count; k++ )
+		{
+			const int ix = xt.start + k;
+			int sx;
+			if( wrap )
+			{
+				sx = ix % srcWidth;
+				if( sx < 0 )
+				{
+					sx += srcWidth;
+				}
+			}
+			else
+			{
+				sx = idMath::ClampInt( 0, srcWidth - 1, ix );
+			}
+			xIndex[xt.weightOffset + k] = sx * 4;
+		}
+	}
+
 	idTempArray<kaiserAxisTap_t> yTaps( dstHeight );
 	idTempArray<float> yWeights( dstHeight * maxTapsY );
 	const int ringRows = R_BuildKaiserTaps_M4( srcHeight, dstHeight, yTaps, yWeights );
@@ -992,28 +1025,16 @@ byte* R_MipMapKaiser_M1( const byte* src, int srcWidth, int srcHeight, int dstWi
 				{
 					const kaiserAxisTap_t& xt = xTaps[dx];
 					const float* xw = &xWeights[xt.weightOffset];
+					const int* xi = &xIndex[xt.weightOffset];
 					float r0 = 0.0f, r1 = 0.0f, r2 = 0.0f, r3 = 0.0f;
 					for( int k = 0; k < xt.count; k++ )
 					{
-						const int ix = xt.start + k;
-						int sx;
-						if( wrap )
-						{
-							sx = ix % srcWidth;
-							if( sx < 0 )
-							{
-								sx += srcWidth;
-							}
-						}
-						else
-						{
-							sx = idMath::ClampInt( 0, srcWidth - 1, ix );
-						}
+						const float* p = linRow + xi[k];
 						const float w = xw[k];
-						r0 += linRow[sx * 4 + 0] * w;
-						r1 += linRow[sx * 4 + 1] * w;
-						r2 += linRow[sx * 4 + 2] * w;
-						r3 += linRow[sx * 4 + 3] * w;
+						r0 += p[0] * w;
+						r1 += p[1] * w;
+						r2 += p[2] * w;
+						r3 += p[3] * w;
 					}
 					dstRow[dx * 4 + 0] = r0;
 					dstRow[dx * 4 + 1] = r1;

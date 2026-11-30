@@ -48,21 +48,10 @@ struct LL_SURFACE
 	float3	specularColor;
 	float	rr;						// roughness^2
 	float	rrrr;
-	// ---- MS ( S1 ) ----
-#if defined( USE_SHADING_EXT ) && USE_SHADING_EXT
-	float	roughness;
-	// ---- MS ( A2 ) ----
-	float	aniso;
-	float	ax;
-	float	ay;
-	float3	tPlain;
-	float3	bPlain;
-	float	lambdaVPlain;
-	float3	tShadowed;
-	float3	bShadowed;
-	float	lambdaVShadowed;
-	// ---- END MS ----
-#endif
+	// ---- MS ( S1, A2; review fix ) ----
+	// No field of the _ext programs: S1's roughness is sqrt( rr ) and A2's frame is formed per light from the
+	// constant buffer and the body's normal, inside their own branches, so the default path carries no extra
+	// register across the light loop ( Opus review 1, Neon review 2 )
 	// ---- END MS ----
 	float3	diffuseStage;			// the surface's stage colours: the legacy modifiers without the light's colour
 	float3	specularStage;
@@ -328,14 +317,20 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #if USE_SHADING_EXT
 	float D;
 	float Vis;
+	// the draw's anisotropy is uniform: read here, it stays out of the per-pixel record
+	const float aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
 	[branch]
-	if( s.aniso != 0.0 )
+	if( aniso != 0.0 )
 	{
-		const float3 anisoT = shadowBody ? s.tShadowed : s.tPlain;
-		const float3 anisoB = shadowBody ? s.bShadowed : s.bPlain;
-		const float lambdaV = shadowBody ? s.lambdaVShadowed : s.lambdaVPlain;
-		D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), s.ax, s.ay );
-		Vis = Visibility_SmithGGXAnisoPreV( vdotN, ldotN, lambdaV, dot( anisoT, lightVector ), dot( anisoB, lightVector ), s.ax, s.ay );
+		float ax;
+		float ay;
+		AnisoRoughness( s.rr, aniso, ax, ay );
+		float3 anisoT;
+		float3 anisoB;
+		AnisoFrameTS( n, anisoT, anisoB );				// the body's normal, as the per-light shaders' bump normal
+		const float lambdaV = length( float3( ax * dot( anisoT, s.viewTS ), ay * dot( anisoB, s.viewTS ), vdotN ) );
+		D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), ax, ay );
+		Vis = Visibility_SmithGGXAnisoPreV( vdotN, ldotN, lambdaV, dot( anisoT, lightVector ), dot( anisoB, lightVector ), ax, ay );
 	}
 	else
 	{
@@ -374,7 +369,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	{
 		const float nvLit = saturate( dot( s.viewTS, N_lit ) );
 		const float nhLit = saturate( dot( halfAngleVector, N_lit ) );
-		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, nvLit, dot( lightVector, s.viewTS ), vdotH, nhLit, s.roughness );
+		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, nvLit, dot( lightVector, s.viewTS ), vdotH, nhLit, sqrt( s.rr ) );
 	}
 #else
 	const float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;
@@ -382,7 +377,8 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// ---- END MS ----
 	// ---- MS ( S3 ) ----
 #if USE_SHADING_EXT && USE_PBR
-	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && ( ( L.flags & RLF_NOSPECULAR ) == 0 ) )
+	// as the per-light shaders: only where a highlight is drawn ( a nospecular light's modifier is 0 above )
+	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( specularModifier > 0.0 ) )
 	{
 		diffuseLight *= saturate( 1.0 - F );
 	}

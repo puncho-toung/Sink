@@ -150,12 +150,24 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 		const byte* dxtPic = levelPic;
 		int dxtWidth = 0;
 		int dxtHeight = 0;
+		int imgWidth = scaledWidth;					// the level's size as stored and uploaded
+		int imgHeight = scaledHeight;
 		if( textureFormat == FMT_DXT5 || textureFormat == FMT_DXT1 || textureFormat == FMT_BC6H || textureFormat == FMT_BC7 )
 		{
-			if( ( scaledWidth & 3 ) || ( scaledHeight & 3 ) )
+			// review fix ( Neon 1 ): AllocImage rounds a block-compressed base up to whole blocks and the GPU's levels
+			// halve that, so a base that is not a multiple of 4 ( 50 x 50: the GPU's level 2 is 13 x 13, four blocks a
+			// side, while 50 halves to 12, three ) would give a level with fewer blocks than the GPU's and the upload
+			// would read past it. Levels past the base are stored at least at the GPU level's size, the extra texels
+			// copies of the edge; the base's block count always matches
+			if( level > 0 )
 			{
-				dxtWidth = ( scaledWidth + 3 ) & ~3;
-				dxtHeight = ( scaledHeight + 3 ) & ~3;
+				imgWidth = Max( scaledWidth, Max( 1, ( ( width + 3 ) & ~3 ) >> level ) );
+				imgHeight = Max( scaledHeight, Max( 1, ( ( height + 3 ) & ~3 ) >> level ) );
+			}
+			dxtWidth = ( imgWidth + 3 ) & ~3;
+			dxtHeight = ( imgHeight + 3 ) & ~3;
+			if( dxtWidth != scaledWidth || dxtHeight != scaledHeight )
+			{
 				byte* padBuf = ( byte* )Mem_Alloc( dxtWidth * 4 * dxtHeight, TAG_IMAGE );
 				for( int y = 0; y < dxtHeight; y++ )
 				{
@@ -174,18 +186,13 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 				}
 				dxtPic = padBuf;
 			}
-			else
-			{
-				dxtWidth = scaledWidth;
-				dxtHeight = scaledHeight;
-			}
 		}
 		// ---- END MS ----
 
 		img.level = level;
 		img.destZ = 0;
-		img.width = scaledWidth;
-		img.height = scaledHeight;
+		img.width = imgWidth;
+		img.height = imgHeight;
 
 		if( textureFormat == FMT_DXT1 )
 		{
@@ -251,6 +258,8 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 		{
 #if !defined(USE_INTRINSICS_SSE) && !defined(USE_INTRINSICS_NEON)
 			fileData.format = textureFormat = FMT_R11G11B10F;
+			img.width = scaledWidth;				// not block-compressed after all: stored at its own size
+			img.height = scaledHeight;
 			img.Alloc( scaledWidth * scaledHeight * 4 );
 			memcpy( img.data, levelPic, img.dataSize );
 #else

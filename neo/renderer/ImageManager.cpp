@@ -459,7 +459,10 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 				continue;
 			}
 			// ---- MS ( M3 ) ----
-			if( image_mipFilter.GetInteger() != 0 && usage == TD_COVERAGE && image->opts.coverageThreshold != coverageThreshold )
+			// keyed by the threshold in both modes ( review fix, Neon 3 and Opus 3 ): a live flip to mode 1 and
+			// reloadImages then rebuild each material's own coverage. Mode 0's file and pictures are unchanged ( its name
+			// holds no threshold ); a picture used at two thresholds is loaded twice
+			if( usage == TD_COVERAGE && image->opts.coverageThreshold != coverageThreshold )
 			{
 				continue;
 			}
@@ -906,7 +909,8 @@ void idImageManager::Preload( const idPreloadManifest& manifest, const bool& map
 
 		// count
 		// ---- MS ( M3 ) ----
-		const bool skipCoveragePreload = ( image_mipFilter.GetInteger() != 0 );
+		// in both modes ( review fix ): a preload carries no threshold, so the material's own request makes the image
+		const bool skipCoveragePreload = true;
 		// ---- END MS ----
 		int numPreload = 0;
 		for( int i = 0; i < manifest.NumResources(); i++ )

@@ -2128,18 +2128,25 @@ static bool AnyRowChanged( const int flags )
 ========================
 RestartNotice
 
-The labels of the changed rows that wait for a restart, or NULL
+The labels of the changed rows that wait for a restart or a map load, or NULL;
+anyRestart says whether one of them waits for a restart ( MS review fix: the
+first map-load row, "Sharper Texture Mips", was announced as a restart )
 ========================
 */
-static const char* RestartNotice()
+static const char* RestartNotice( bool& anyRestart )
 {
 	static char notice[256];
 	notice[0] = '\0';
+	anyRestart = false;
 	for( int i = 0; i < rows.Num(); i++ )
 	{
 		if( ( rows[i].flags & ( OPTF_RESTART | OPTF_MAP_RELOAD ) ) == 0 || !RowIsChanged( states[i] ) )
 		{
 			continue;
+		}
+		if( rows[i].flags & OPTF_RESTART )
+		{
+			anyRestart = true;
 		}
 		if( notice[0] != '\0' )
 		{
@@ -2231,7 +2238,8 @@ static void DrawFooter( const float s )
 	const char* hints = panel.padInUse ?
 						"A  select   \xC2\xB7   \xE2\x86\x90 \xE2\x86\x92  adjust   \xC2\xB7   X  default   \xC2\xB7   Y  hold to preview   \xC2\xB7   LB RB  sections   \xC2\xB7   B  close" :
 						"\xE2\x86\x91\xE2\x86\x93  move   \xC2\xB7   \xE2\x86\x90\xE2\x86\x92  adjust   \xC2\xB7   Enter  type a value   \xC2\xB7   Del  default   \xC2\xB7   PgUp PgDn  sections   \xC2\xB7   Esc  close";
-	const char* notice = RestartNotice();
+	bool noticeRestart = false;
+	const char* notice = RestartNotice( noticeRestart );
 
 	const char* labels[4] = { "Hold to Preview", "Defaults", "Revert", "Close" };
 	float buttonsWidth = 0.0f;
@@ -2248,7 +2256,7 @@ static void DrawFooter( const float s )
 	ImGui::PushTextWrapPos( ImGui::GetWindowContentRegionMax().x - buttonsWidth - 20.0f * s );
 	if( notice != NULL )
 	{
-		ImGui::TextColored( colorWarning, "\xE2\x9A\xA0  Waits for a restart: %s", notice );	// U+26A0
+		ImGui::TextColored( colorWarning, "\xE2\x9A\xA0  Waits for a %s: %s", noticeRestart ? "restart" : "map load", notice );	// U+26A0
 	}
 	else
 	{
