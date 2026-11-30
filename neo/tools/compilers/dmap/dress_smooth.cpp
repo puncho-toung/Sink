@@ -241,7 +241,7 @@ static bool SmoothTriInput( const mapTri_t* tri, const idVec3& planeNormal, floa
 	}
 	out.cosAngle = cosAngle;
 	out.smooth = true;
-	out.hard = 0;	// creases are the terrain package's (2C-4b)
+	out.hard = DressTerrainHardEdges( out.p );	// the terrain's creases (2C-4b; 0 without terrain or dmap_terrainShade 0)
 	return true;
 }
 

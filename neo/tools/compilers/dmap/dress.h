@@ -109,6 +109,17 @@ static const char* const FUNC_VERTEXCOLOR_CLASSNAME = "func_vertexcolor";
 // cvar dmap_colorGen 0 turns it off
 void	DressColorPostTjunction( uEntity_t* e );
 void	DressColorReset();
+// the terrain's painted blends and creases (dress_terrain.cpp, Phase 2C 2C-4b), world only:
+// DressAreasPreOptimize marks the groups of a coloured terrain material (a tile's material that
+// reads vertex colour) whose blends vary with optimizeGroup_t::keepVerts, so the optimizer keeps
+// their vertices; DressAreasPostTjunction, after the colour generators, writes each cap vertex's
+// blend as its colour (dress_terrain_core.h, S4.2); the smoothing pass takes the creases as hard
+// edges (DressTerrainHardEdges: bit k = the edge from corner k to k + 1, positions on the 1/32
+// grid). The cvar dmap_terrainShade 0 turns it off
+void	DressTerrainPreOptimize( uEntity_t* e );
+void	DressTerrainPostTjunction( uEntity_t* e );
+uint8_t	DressTerrainHardEdges( const int64_t p[3][3] );
+void	DressTerrainReset();
 
 // the numbers of a dmap keyword's argument text (dmapKeyword_t::args: the lexer's tokens
 // joined by single spaces, so "-0.5" arrives as "- 0.5"; parentheses around a vector are

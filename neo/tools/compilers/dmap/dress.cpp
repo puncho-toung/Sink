@@ -204,6 +204,7 @@ void DressBeginCompile()
 {
 	DressSmoothReset();
 	DressColorReset();
+	DressTerrainReset();
 }
 
 /*
@@ -226,6 +227,9 @@ void DressAreasPreOptimize( uEntity_t* e )
 	DressCheckMaterialKeywords( e );
 
 	DressDecalsPreOptimize( e );
+
+	// Phase 2C 2C-4b: the terrain groups whose blends vary keep their vertices (reads tris, sets keepVerts only)
+	DressTerrainPreOptimize( e );
 
 	DressCheckMapOnlyEntities();
 }
@@ -265,6 +269,8 @@ void DressAreasPostTjunction( uEntity_t* e )
 	// like the world. The colours read the smoothed normals, so smoothing goes first
 	DressSmoothPostTjunction( e );
 	DressColorPostTjunction( e );
+	// Phase 2C 2C-4b, world only: the terrain caps' painted blends, over the generators' colours
+	DressTerrainPostTjunction( e );
 
 	if( dmapGlobals.entityNum != 0 )
 	{

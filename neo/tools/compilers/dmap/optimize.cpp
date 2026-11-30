@@ -2715,6 +2715,11 @@ void	OptimizeGroupList( optimizeGroup_t* groupList )
 			dmapOptimizeGroups++;
 			dmapMaxGroupTris = Max( dmapMaxGroupTris, CountTriList( group->triList ) );
 		}
+		// Phase 2C 2C-4b: a terrain group whose blends vary keeps its vertices (the stock noOptimize path, one group)
+		if( group->keepVerts )
+		{
+			continue;
+		}
 		OptimizeOptList( group );
 	}
 	c_edge = CountGroupListTris( groupList );
