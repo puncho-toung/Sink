@@ -164,7 +164,9 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 		return;
 	}
 
-	SCOPED_PROFILE_EVENT( renderEntity->hModel == NULL ? "Unknown Model" : renderEntity->hModel->Name() );
+	//puncho - a fixed name: the profiler makes one description a call site, so a model's or a material's name passed here
+	// labelled every later one with the first's
+	SCOPED_PROFILE_EVENT( "R_RenderSingleModel" );
 
 	// calculate the znear for testing whether or not the view is inside a shadow projection
 	const float znear = ( viewDef->renderView.cramZNear ) ? ( r_znear.GetFloat() * 0.25f ) : r_znear.GetFloat();
@@ -356,7 +358,9 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 			shader = tr.primaryRenderView.globalMaterial;
 		}
 
-		SCOPED_PROFILE_EVENT( shader->GetName() );
+		//puncho - a fixed name: the profiler makes one description a call site, so a model's or a material's name passed here
+		// labelled every later one with the first's
+		SCOPED_PROFILE_EVENT( "R_RenderSingleModel_Surface" );
 
 		// debugging tool to make sure we have the correct pre-calculated bounds
 		if( r_checkBounds.GetBool() )
