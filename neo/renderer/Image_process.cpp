@@ -465,6 +465,596 @@ byte* R_MipMap( const byte* in, int width, int height )
 	return out;
 }
 
+// ---- MS ( M1 ) ----
+static const float* R_GetSRGBToLinearTable_M1()
+{
+	struct srgbTable_t
+	{
+		float v[256];
+		srgbTable_t()
+		{
+			for( int i = 0; i < 256; i++ )
+			{
+				const double c = ( double )i / 255.0;
+				v[i] = ( float )( ( c <= 0.04045 ) ? ( c / 12.92 ) : pow( ( c + 0.055 ) / 1.055, 2.4 ) );
+			}
+		}
+	};
+	static const srgbTable_t table;
+	return table.v;
+}
+
+static ID_INLINE byte R_LinearToSRGBByte_M1( float lin )
+{
+	if( lin <= 0.0f )
+	{
+		return 0;
+	}
+	if( lin >= 1.0f )
+	{
+		return 255;
+	}
+	const float s = ( lin <= 0.0031308f ) ? ( lin * 12.92f ) : ( 1.055f * powf( lin, 1.0f / 2.4f ) - 0.055f );
+	return ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( s * 255.0f + 0.5f ) );
+}
+
+static const float* R_GetRoughPow4Table_M1()
+{
+	struct roughPow4Table_t
+	{
+		float v[256];
+		roughPow4Table_t()
+		{
+			for( int i = 0; i < 256; i++ )
+			{
+				const double r = ( double )i / 255.0;
+				const double r2 = r * r;
+				v[i] = ( float )( r2 * r2 );
+			}
+		}
+	};
+	static const roughPow4Table_t table;
+	return table.v;
+}
+
+byte* R_MipMap_M1( const byte* in, int width, int height )
+{
+	if( width < 1 || height < 1 || ( width + height == 2 ) )
+	{
+		return NULL;
+	}
+
+	const int row = width * 4;
+	const int newWidth = Max( 1, width >> 1 );
+	const int newHeight = Max( 1, height >> 1 );
+	byte* out = ( byte* )R_StaticAlloc( newWidth * newHeight * 4, TAG_IMAGE );
+	byte* out_p = out;
+
+	if( height == 1 )
+	{
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p0 = in + j * 8;
+			const byte* p1 = p0 + 4;
+			out_p[0] = ( byte )( ( p0[0] + p1[0] + 1 ) >> 1 );
+			out_p[1] = ( byte )( ( p0[1] + p1[1] + 1 ) >> 1 );
+			out_p[2] = ( byte )( ( p0[2] + p1[2] + 1 ) >> 1 );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+	if( width == 1 )
+	{
+		for( int i = 0; i < newHeight; i++, out_p += 4 )
+		{
+			const byte* p0 = in + ( i * 2 ) * 4;
+			const byte* p1 = p0 + 4;
+			out_p[0] = ( byte )( ( p0[0] + p1[0] + 1 ) >> 1 );
+			out_p[1] = ( byte )( ( p0[1] + p1[1] + 1 ) >> 1 );
+			out_p[2] = ( byte )( ( p0[2] + p1[2] + 1 ) >> 1 );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+
+	for( int i = 0; i < newHeight; i++ )
+	{
+		const byte* row0 = in + ( i * 2 ) * row;
+		const byte* row1 = row0 + row;
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p00 = row0 + j * 8;
+			const byte* p10 = p00 + 4;
+			const byte* p01 = row1 + j * 8;
+			const byte* p11 = p01 + 4;
+			out_p[0] = ( byte )( ( p00[0] + p10[0] + p01[0] + p11[0] + 2 ) >> 2 );
+			out_p[1] = ( byte )( ( p00[1] + p10[1] + p01[1] + p11[1] + 2 ) >> 2 );
+			out_p[2] = ( byte )( ( p00[2] + p10[2] + p01[2] + p11[2] + 2 ) >> 2 );
+			out_p[3] = ( byte )( ( p00[3] + p10[3] + p01[3] + p11[3] + 2 ) >> 2 );
+		}
+	}
+	return out;
+}
+
+byte* R_MipMapWithGamma_M1( const byte* in, int width, int height )
+{
+	if( width < 1 || height < 1 || ( width + height == 2 ) )
+	{
+		return NULL;
+	}
+
+	const float* s2l = R_GetSRGBToLinearTable_M1();
+	const int row = width * 4;
+	const int newWidth = Max( 1, width >> 1 );
+	const int newHeight = Max( 1, height >> 1 );
+	byte* out = ( byte* )R_StaticAlloc( newWidth * newHeight * 4, TAG_IMAGE );
+	byte* out_p = out;
+
+	if( height == 1 )
+	{
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p0 = in + j * 8;
+			const byte* p1 = p0 + 4;
+			out_p[0] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[0]] + s2l[p1[0]] ) );
+			out_p[1] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[1]] + s2l[p1[1]] ) );
+			out_p[2] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[2]] + s2l[p1[2]] ) );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+	if( width == 1 )
+	{
+		for( int i = 0; i < newHeight; i++, out_p += 4 )
+		{
+			const byte* p0 = in + ( i * 2 ) * 4;
+			const byte* p1 = p0 + 4;
+			out_p[0] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[0]] + s2l[p1[0]] ) );
+			out_p[1] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[1]] + s2l[p1[1]] ) );
+			out_p[2] = R_LinearToSRGBByte_M1( 0.5f * ( s2l[p0[2]] + s2l[p1[2]] ) );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+
+	for( int i = 0; i < newHeight; i++ )
+	{
+		const byte* row0 = in + ( i * 2 ) * row;
+		const byte* row1 = row0 + row;
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p00 = row0 + j * 8;
+			const byte* p10 = p00 + 4;
+			const byte* p01 = row1 + j * 8;
+			const byte* p11 = p01 + 4;
+			out_p[0] = R_LinearToSRGBByte_M1( 0.25f * ( s2l[p00[0]] + s2l[p10[0]] + s2l[p01[0]] + s2l[p11[0]] ) );
+			out_p[1] = R_LinearToSRGBByte_M1( 0.25f * ( s2l[p00[1]] + s2l[p10[1]] + s2l[p01[1]] + s2l[p11[1]] ) );
+			out_p[2] = R_LinearToSRGBByte_M1( 0.25f * ( s2l[p00[2]] + s2l[p10[2]] + s2l[p01[2]] + s2l[p11[2]] ) );
+			out_p[3] = ( byte )( ( p00[3] + p10[3] + p01[3] + p11[3] + 2 ) >> 2 );
+		}
+	}
+	return out;
+}
+
+byte* R_MipMapRMAO_M1( const byte* in, int width, int height )
+{
+	if( width < 1 || height < 1 || ( width + height == 2 ) )
+	{
+		return NULL;
+	}
+
+	const float* r4 = R_GetRoughPow4Table_M1();
+	const int row = width * 4;
+	const int newWidth = Max( 1, width >> 1 );
+	const int newHeight = Max( 1, height >> 1 );
+	byte* out = ( byte* )R_StaticAlloc( newWidth * newHeight * 4, TAG_IMAGE );
+	byte* out_p = out;
+
+	if( height == 1 )
+	{
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p0 = in + j * 8;
+			const byte* p1 = p0 + 4;
+			const float avgR4 = 0.5f * ( r4[p0[0]] + r4[p1[0]] );
+			out_p[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( sqrtf( sqrtf( avgR4 ) ) * 255.0f + 0.5f ) );
+			out_p[1] = ( byte )( ( p0[1] + p1[1] + 1 ) >> 1 );
+			out_p[2] = ( byte )( ( p0[2] + p1[2] + 1 ) >> 1 );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+	if( width == 1 )
+	{
+		for( int i = 0; i < newHeight; i++, out_p += 4 )
+		{
+			const byte* p0 = in + ( i * 2 ) * 4;
+			const byte* p1 = p0 + 4;
+			const float avgR4 = 0.5f * ( r4[p0[0]] + r4[p1[0]] );
+			out_p[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( sqrtf( sqrtf( avgR4 ) ) * 255.0f + 0.5f ) );
+			out_p[1] = ( byte )( ( p0[1] + p1[1] + 1 ) >> 1 );
+			out_p[2] = ( byte )( ( p0[2] + p1[2] + 1 ) >> 1 );
+			out_p[3] = ( byte )( ( p0[3] + p1[3] + 1 ) >> 1 );
+		}
+		return out;
+	}
+
+	for( int i = 0; i < newHeight; i++ )
+	{
+		const byte* row0 = in + ( i * 2 ) * row;
+		const byte* row1 = row0 + row;
+		for( int j = 0; j < newWidth; j++, out_p += 4 )
+		{
+			const byte* p00 = row0 + j * 8;
+			const byte* p10 = p00 + 4;
+			const byte* p01 = row1 + j * 8;
+			const byte* p11 = p01 + 4;
+			const float avgR4 = 0.25f * ( r4[p00[0]] + r4[p10[0]] + r4[p01[0]] + r4[p11[0]] );
+			out_p[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( sqrtf( sqrtf( avgR4 ) ) * 255.0f + 0.5f ) );
+			out_p[1] = ( byte )( ( p00[1] + p10[1] + p01[1] + p11[1] + 2 ) >> 2 );
+			out_p[2] = ( byte )( ( p00[2] + p10[2] + p01[2] + p11[2] + 2 ) >> 2 );
+			out_p[3] = ( byte )( ( p00[3] + p10[3] + p01[3] + p11[3] + 2 ) >> 2 );
+		}
+	}
+	return out;
+}
+// ---- END MS ----
+
+// ---- MS ( M3 ) ----
+static float R_CoverageAtScale_M1( const int hist[256], int numTexels, byte threshold, float scale )
+{
+	int pass = 0;
+	for( int a = 0; a < 256; a++ )
+	{
+		if( hist[a] == 0 )
+		{
+			continue;
+		}
+		const int scaled = idMath::ClampInt( 0, 255, idMath::Ftoi( ( float )a * scale + 0.5f ) );
+		if( scaled >= ( int )threshold )
+		{
+			pass += hist[a];
+		}
+	}
+	return ( float )pass / ( float )numTexels;
+}
+
+void R_ScaleAlphaForCoverage_M1( byte* pic, int width, int height, byte threshold, float targetCoverage )
+{
+	const int numTexels = width * height;
+	if( pic == NULL || numTexels <= 0 || threshold == 0 || targetCoverage <= 0.0f || targetCoverage >= 1.0f )
+	{
+		return;
+	}
+
+	int hist[256];
+	memset( hist, 0, sizeof( hist ) );
+	for( int i = 0; i < numTexels; i++ )
+	{
+		hist[ pic[i * 4 + 3] ]++;
+	}
+
+	const float covAt1 = R_CoverageAtScale_M1( hist, numTexels, threshold, 1.0f );
+	if( covAt1 == targetCoverage )
+	{
+		return;
+	}
+
+	float lo, hi;
+	if( covAt1 < targetCoverage )
+	{
+		lo = 1.0f;
+		hi = 4.0f;
+		for( int iter = 0; iter < 16; iter++ )
+		{
+			const float mid = 0.5f * ( lo + hi );
+			const float cov = R_CoverageAtScale_M1( hist, numTexels, threshold, mid );
+			if( cov < targetCoverage )
+			{
+				lo = mid;
+			}
+			else
+			{
+				hi = mid;
+			}
+		}
+	}
+	else
+	{
+		lo = 0.0f;
+		hi = 1.0f;
+		for( int iter = 0; iter < 16; iter++ )
+		{
+			const float mid = 0.5f * ( lo + hi );
+			const float cov = R_CoverageAtScale_M1( hist, numTexels, threshold, mid );
+			if( cov <= targetCoverage )
+			{
+				lo = mid;
+			}
+			else
+			{
+				hi = mid;
+			}
+		}
+	}
+
+	// director 2026-11-30 ( measured on the test grate, fence and leaves ): a thin grate's small mip holds a few alpha values,
+	// so its coverage jumps ( the grate at 128 x 128: 0.44 with its bars or 0.06 without, the target 0.23 ). "The closer one"
+	// chose 0.06 and the bars vanished, the fault M3 exists to cure. So: the least coverage at or above the target, as long as
+	// it is at most twice the target; when none is ( a mip whose texels all hold one averaged value: none or all pass ), the
+	// closer one, as the design had it
+	const float covLo = R_CoverageAtScale_M1( hist, numTexels, threshold, lo );
+	const float covHi = R_CoverageAtScale_M1( hist, numTexels, threshold, hi );
+	float bestScale;
+	if( covLo >= targetCoverage && covLo <= 2.0f * targetCoverage )
+	{
+		bestScale = lo;
+	}
+	else if( covHi >= targetCoverage && covHi <= 2.0f * targetCoverage )
+	{
+		bestScale = hi;
+	}
+	else
+	{
+		const float errLo = fabsf( covLo - targetCoverage );
+		const float errHi = fabsf( covHi - targetCoverage );
+		bestScale = ( errLo < errHi || ( errLo == errHi && fabsf( lo - 1.0f ) <= fabsf( hi - 1.0f ) ) ) ? lo : hi;
+	}
+
+	// the scaled level is made binary ( 255 kept, 0 dropped ). A margin was not enough: the DXT1 fast encoder stores the
+	// alpha in green and insets a block's endpoints, so a bar of 132 in a block holding 0 and 196 decoded to 127 and failed
+	// the test again ( measured on the test grate, 2026-11-30 ); a two-value block encodes exactly, and the sampler's
+	// bilinear filtering of the binary mip still gives the alpha test and alpha-to-coverage a smooth edge
+	for( int i = 0; i < numTexels; i++ )
+	{
+		const int scaled = idMath::ClampInt( 0, 255, idMath::Ftoi( ( float )pic[i * 4 + 3] * bestScale + 0.5f ) );
+		pic[i * 4 + 3] = ( scaled >= ( int )threshold ) ? 255 : 0;
+	}
+}
+// ---- END MS ----
+
+// ---- MS ( M4 ) ----
+static const double KAISER_RADIUS_M4 = 3.0;
+static const double KAISER_BETA_M4 = 13.0;
+
+static double R_BesselI0_M4( double x )
+{
+	const double halfX = 0.5 * x;
+	const double halfX2 = halfX * halfX;
+	double sum = 1.0;
+	double term = 1.0;
+	for( int k = 1; k <= 32; k++ )
+	{
+		term *= halfX2 / ( ( double )k * ( double )k );
+		sum += term;
+		if( term < 1e-12 * sum )
+		{
+			break;
+		}
+	}
+	return sum;
+}
+
+struct kaiserAxisTap_t
+{
+	int		start;
+	int		count;
+	int		weightOffset;
+};
+
+static int R_BuildKaiserTaps_M4( int srcDim, int dstDim, idTempArray<kaiserAxisTap_t>& taps, idTempArray<float>& weights )
+{
+	if( dstDim == srcDim )
+	{
+		for( int d = 0; d < dstDim; d++ )
+		{
+			taps[d].start = d;
+			taps[d].count = 1;
+			taps[d].weightOffset = d;
+			weights[d] = 1.0f;
+		}
+		return 1;
+	}
+
+	const double scale = ( double )srcDim / ( double )dstDim;
+	const double support = KAISER_RADIUS_M4 * scale;
+	const double invI0Beta = 1.0 / R_BesselI0_M4( KAISER_BETA_M4 );
+	const double pi = 3.14159265358979323846;
+
+	int cursor = 0;
+	int maxCount = 1;
+	for( int d = 0; d < dstDim; d++ )
+	{
+		const double center = ( ( double )d + 0.5 ) * scale;
+		const int iStart = ( int )ceil( center - support - 0.5 );
+		const int iEnd = ( int )floor( center + support - 0.5 );
+		const int count = Max( 1, iEnd - iStart + 1 );
+
+		taps[d].start = iStart;
+		taps[d].count = count;
+		taps[d].weightOffset = cursor;
+		if( count > maxCount )
+		{
+			maxCount = count;
+		}
+
+		double wSum = 0.0;
+		for( int t = 0; t < count; t++ )
+		{
+			const int s = iStart + t;
+			const double u = ( ( ( double )s + 0.5 ) - center ) / scale;
+			double k = 0.0;
+			const double au = fabs( u );
+			if( au < KAISER_RADIUS_M4 )
+			{
+				const double sinc = ( au < 1e-12 ) ? 1.0 : ( sin( pi * u ) / ( pi * u ) );
+				const double r = u / KAISER_RADIUS_M4;
+				const double arg = KAISER_BETA_M4 * sqrt( Max( 0.0, 1.0 - r * r ) );
+				k = sinc * R_BesselI0_M4( arg ) * invI0Beta;
+			}
+			weights[cursor + t] = ( float )k;
+			wSum += k;
+		}
+		if( fabs( wSum ) > 1e-12 )
+		{
+			const float invSum = ( float )( 1.0 / wSum );
+			for( int t = 0; t < count; t++ )
+			{
+				weights[cursor + t] *= invSum;
+			}
+		}
+		else
+		{
+			weights[cursor] = 1.0f;
+			for( int t = 1; t < count; t++ )
+			{
+				weights[cursor + t] = 0.0f;
+			}
+		}
+		cursor += count;
+	}
+	return maxCount;
+}
+
+byte* R_MipMapKaiser_M1( const byte* src, int srcWidth, int srcHeight, int dstWidth, int dstHeight, textureRepeat_t repeat )
+{
+	if( src == NULL || srcWidth < 1 || srcHeight < 1 || dstWidth < 1 || dstHeight < 1 )
+	{
+		return NULL;
+	}
+
+	const bool wrap = ( repeat == TR_REPEAT );
+	const int maxTapsX = ( dstWidth == srcWidth ) ? 1 : ( ( int )ceil( 2.0 * KAISER_RADIUS_M4 * ( ( double )srcWidth / ( double )dstWidth ) ) + 2 );
+	const int maxTapsY = ( dstHeight == srcHeight ) ? 1 : ( ( int )ceil( 2.0 * KAISER_RADIUS_M4 * ( ( double )srcHeight / ( double )dstHeight ) ) + 2 );
+
+	idTempArray<kaiserAxisTap_t> xTaps( dstWidth );
+	idTempArray<float> xWeights( dstWidth * maxTapsX );
+	R_BuildKaiserTaps_M4( srcWidth, dstWidth, xTaps, xWeights );
+
+	idTempArray<kaiserAxisTap_t> yTaps( dstHeight );
+	idTempArray<float> yWeights( dstHeight * maxTapsY );
+	const int ringRows = R_BuildKaiserTaps_M4( srcHeight, dstHeight, yTaps, yWeights );
+
+	idTempArray<float> srcRowLinear( srcWidth * 4 );
+	idTempArray<float> rowCache( ringRows * dstWidth * 4 );
+	idTempArray<int> rowTag( ringRows );
+	for( int r = 0; r < ringRows; r++ )
+	{
+		rowTag[r] = -1;
+	}
+
+	const float* s2l = R_GetSRGBToLinearTable_M1();
+	const float inv255 = 1.0f / 255.0f;
+	byte* out = ( byte* )R_StaticAlloc( dstWidth * dstHeight * 4, TAG_IMAGE );
+
+	for( int dy = 0; dy < dstHeight; dy++ )
+	{
+		const kaiserAxisTap_t& yt = yTaps[dy];
+		const float* yw = &yWeights[yt.weightOffset];
+
+		// Ensure all horizontally filtered source rows needed by dy are in rowCache
+		for( int t = 0; t < yt.count; t++ )
+		{
+			const int iy = yt.start + t;
+			int slot = iy % ringRows;
+			if( slot < 0 )
+			{
+				slot += ringRows;
+			}
+			int sy;
+			if( wrap )
+			{
+				sy = iy % srcHeight;
+				if( sy < 0 )
+				{
+					sy += srcHeight;
+				}
+			}
+			else
+			{
+				sy = idMath::ClampInt( 0, srcHeight - 1, iy );
+			}
+
+			if( rowTag[slot] != sy )
+			{
+				const byte* srcRow = src + sy * srcWidth * 4;
+				float* linRow = srcRowLinear.Ptr();
+				for( int sx = 0; sx < srcWidth; sx++ )
+				{
+					linRow[sx * 4 + 0] = s2l[ srcRow[sx * 4 + 0] ];
+					linRow[sx * 4 + 1] = s2l[ srcRow[sx * 4 + 1] ];
+					linRow[sx * 4 + 2] = s2l[ srcRow[sx * 4 + 2] ];
+					linRow[sx * 4 + 3] = ( float )srcRow[sx * 4 + 3] * inv255;
+				}
+
+				float* dstRow = rowCache.Ptr() + slot * dstWidth * 4;
+				for( int dx = 0; dx < dstWidth; dx++ )
+				{
+					const kaiserAxisTap_t& xt = xTaps[dx];
+					const float* xw = &xWeights[xt.weightOffset];
+					float r0 = 0.0f, r1 = 0.0f, r2 = 0.0f, r3 = 0.0f;
+					for( int k = 0; k < xt.count; k++ )
+					{
+						const int ix = xt.start + k;
+						int sx;
+						if( wrap )
+						{
+							sx = ix % srcWidth;
+							if( sx < 0 )
+							{
+								sx += srcWidth;
+							}
+						}
+						else
+						{
+							sx = idMath::ClampInt( 0, srcWidth - 1, ix );
+						}
+						const float w = xw[k];
+						r0 += linRow[sx * 4 + 0] * w;
+						r1 += linRow[sx * 4 + 1] * w;
+						r2 += linRow[sx * 4 + 2] * w;
+						r3 += linRow[sx * 4 + 3] * w;
+					}
+					dstRow[dx * 4 + 0] = r0;
+					dstRow[dx * 4 + 1] = r1;
+					dstRow[dx * 4 + 2] = r2;
+					dstRow[dx * 4 + 3] = r3;
+				}
+				rowTag[slot] = sy;
+			}
+		}
+
+		// Vertical pass into final sRGB RGBA byte row
+		byte* outRow = out + dy * dstWidth * 4;
+		for( int dx = 0; dx < dstWidth; dx++ )
+		{
+			float r0 = 0.0f, r1 = 0.0f, r2 = 0.0f, r3 = 0.0f;
+			for( int t = 0; t < yt.count; t++ )
+			{
+				const int iy = yt.start + t;
+				int slot = iy % ringRows;
+				if( slot < 0 )
+				{
+					slot += ringRows;
+				}
+				const float* cached = rowCache.Ptr() + ( slot * dstWidth + dx ) * 4;
+				const float w = yw[t];
+				r0 += cached[0] * w;
+				r1 += cached[1] * w;
+				r2 += cached[2] * w;
+				r3 += cached[3] * w;
+			}
+			outRow[dx * 4 + 0] = R_LinearToSRGBByte_M1( r0 );
+			outRow[dx * 4 + 1] = R_LinearToSRGBByte_M1( r1 );
+			outRow[dx * 4 + 2] = R_LinearToSRGBByte_M1( r2 );
+			outRow[dx * 4 + 3] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, r3 ) * 255.0f + 0.5f ) );
+		}
+	}
+
+	return out;
+}
+// ---- END MS ----
+
 // RB begin
 byte* R_MipMapR11G11B10F( const byte* in, int width, int height )
 {

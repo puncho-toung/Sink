@@ -47,14 +47,24 @@ If you have questions concerning this license or the applicable additional terms
 #include "../libs/mesa/format_r11g11b10f.h"
 
 idCVar image_highQualityCompression( "image_highQualityCompression", "0", CVAR_BOOL, "Use high quality (slow) compression" );
+// ---- MS ( M-name ) ----
+idCVar image_mipFilter( "image_mipFilter", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "0 = today's mips byte for byte, 1 = RGBA-first rounded/sRGB/RMAO mips to 1x1 with coverage and Kaiser (needs reloadImages)", 0, 1 );
+// ---- END MS ----
 
 /*
 ========================
 idBinaryImage::Load2DFromMemory
 ========================
 */
-void idBinaryImage::Load2DFromMemory( int width, int height, const byte* pic_const, int numLevels, textureFormat_t& textureFormat, textureColor_t& colorFormat, bool gammaMips )
+void idBinaryImage::Load2DFromMemory( int width, int height, const byte* pic_const, int numLevels, textureFormat_t& textureFormat, textureColor_t& colorFormat, bool gammaMips, textureUsage_t usage, textureRepeat_t repeat, byte coverageThreshold, bool useMipFilter )
 {
+	// ---- MS ( M-rgba ) ----
+	if( useMipFilter )
+	{
+		Load2DFromMemory_M1( width, height, pic_const, numLevels, textureFormat, colorFormat, gammaMips, usage, repeat, coverageThreshold );
+		return;
+	}
+	// ---- END MS ----
 	fileData.textureType = DTT_2D;
 	fileData.format = textureFormat;
 	fileData.colorFormat = colorFormat;
@@ -219,18 +229,20 @@ void idBinaryImage::Load2DFromMemory( int width, int height, const byte* pic_con
 			img.Alloc( dxtWidth * dxtHeight );
 			idDxtEncoder dxt;
 
+			// ---- MS ( M2 ) ----
 			if( image_highQualityCompression.GetBool() )
 			{
-				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC6HQ", width, width ) );
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC6HQ", width, height ) );
 
-				dxt.CompressImageR11G11B10_BC6HQ( dxtPic, img.data, dxtWidth, dxtWidth );
+				dxt.CompressImageR11G11B10_BC6HQ( dxtPic, img.data, dxtWidth, dxtHeight );
 			}
 			else
 			{
-				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC6Fast", width, width ) );
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC6Fast", width, height ) );
 
 				dxt.CompressImageR11G11B10_BC6Fast( dxtPic, img.data, dxtWidth, dxtHeight );
 			}
+			// ---- END MS ----
 #endif
 		}
 		else if( textureFormat == FMT_LUM8 || textureFormat == FMT_INT8 )
@@ -558,18 +570,20 @@ void idBinaryImage::Load2DAtlasMipchainFromMemory( int width, int height, const 
 			img.Alloc( dxtWidth * dxtHeight );
 			idDxtEncoder dxt;
 
+			// ---- MS ( M2 ) ----
 			if( image_highQualityCompression.GetBool() )
 			{
-				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC6HQ", width, width ) );
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC6HQ", width, height ) );
 
 				dxt.CompressImageR11G11B10_BC6HQ( dxtPic, img.data, dxtWidth, dxtHeight );
 			}
 			else
 			{
-				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC6Fast", width, width ) );
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC6Fast", width, height ) );
 
 				dxt.CompressImageR11G11B10_BC6Fast( dxtPic, img.data, dxtWidth, dxtHeight );
 			}
+			// ---- END MS ----
 #endif
 		}
 		else if( textureFormat == FMT_LUM8 || textureFormat == FMT_INT8 )
@@ -1063,7 +1077,9 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 		else if( ( textureFormat_t )fileData.format == FMT_DXT1 || ( textureFormat_t )fileData.format == FMT_DXT5 || ( textureFormat_t )fileData.format == FMT_BC6H || ( textureFormat_t )fileData.format == FMT_BC7 )
 		{
 			int rowPitch = GetRowPitch( ( textureFormat_t )fileData.format, img.width );
-			int mipRows = ( ( ( ( fileData.height + 3 ) & ~3 ) >> img.level ) + 3 ) / 4;
+			// ---- MS ( M2 ) ----
+			int mipRows = ( Max( 1, Max( img.height, ( ( fileData.height + 3 ) & ~3 ) >> img.level ) ) + 3 ) / 4;
+			// ---- END MS ----
 			img.Alloc( Max( img.dataSize, rowPitch * mipRows ) );
 		}
 		else

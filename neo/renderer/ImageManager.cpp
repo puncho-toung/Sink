@@ -397,8 +397,10 @@ Finds or loads the given image, always returning a valid image pointer.
 Loading of the image may be deferred for dynamic loading.
 ==============
 */
+// ---- MS ( M3 ) ----
 idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filter,
-		textureRepeat_t repeat, textureUsage_t usage, cubeFiles_t cubeMap, int cubeMapSize )
+		textureRepeat_t repeat, textureUsage_t usage, cubeFiles_t cubeMap, int cubeMapSize, byte coverageThreshold )
+// ---- END MS ----
 {
 	DeclMediaLookup();
 
@@ -456,6 +458,12 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 				// If an image is used differently then we need 2 copies of it because usage affects the way it's compressed and swizzled
 				continue;
 			}
+			// ---- MS ( M3 ) ----
+			if( image_mipFilter.GetInteger() != 0 && usage == TD_COVERAGE && image->opts.coverageThreshold != coverageThreshold )
+			{
+				continue;
+			}
+			// ---- END MS ----
 
 			image->usage = usage;
 			image->levelLoadReferenced = true;
@@ -480,6 +488,9 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 	image->usage = usage;
 	image->filter = filter;
 	image->repeat = repeat;
+	// ---- MS ( M3 ) ----
+	image->opts.coverageThreshold = ( usage == TD_COVERAGE ) ? coverageThreshold : 0;
+	// ---- END MS ----
 
 	image->levelLoadReferenced = true;
 
@@ -894,11 +905,15 @@ void idImageManager::Preload( const idPreloadManifest& manifest, const bool& map
 		//fileSystem->StartPreload( preloadImageFiles );
 
 		// count
+		// ---- MS ( M3 ) ----
+		const bool skipCoveragePreload = ( image_mipFilter.GetInteger() != 0 );
+		// ---- END MS ----
 		int numPreload = 0;
 		for( int i = 0; i < manifest.NumResources(); i++ )
 		{
 			const preloadEntry_s& p = manifest.GetPreloadByIndex( i );
-			if( p.resType == PRELOAD_IMAGE && !ExcludePreloadImage( p.resourceName ) )
+			if( p.resType == PRELOAD_IMAGE && !ExcludePreloadImage( p.resourceName )
+					&& !( skipCoveragePreload && ( textureUsage_t )p.imgData.usage == TD_COVERAGE ) )
 			{
 				numPreload++;
 			}
@@ -910,7 +925,8 @@ void idImageManager::Preload( const idPreloadManifest& manifest, const bool& map
 		for( int i = 0; i < manifest.NumResources(); i++ )
 		{
 			const preloadEntry_s& p = manifest.GetPreloadByIndex( i );
-			if( p.resType == PRELOAD_IMAGE && !ExcludePreloadImage( p.resourceName ) )
+			if( p.resType == PRELOAD_IMAGE && !ExcludePreloadImage( p.resourceName )
+					&& !( skipCoveragePreload && ( textureUsage_t )p.imgData.usage == TD_COVERAGE ) )
 			{
 				globalImages->ImageFromFile( p.resourceName, ( textureFilter_t )p.imgData.filter, ( textureRepeat_t )p.imgData.repeat, ( textureUsage_t )p.imgData.usage, ( cubeFiles_t )p.imgData.cubeMap );
 				numLoaded++;

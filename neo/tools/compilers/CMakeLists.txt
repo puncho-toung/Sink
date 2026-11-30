@@ -83,6 +83,7 @@ set(MC_RENDERER_INCLUDES
 	)
 set(MC_RENDERER_SOURCES
 	../../renderer/BinaryImage.cpp
+	../../renderer/BinaryImage_M1.cpp
 	../../renderer/Color/ColorSpace.cpp
 	../../renderer/DXT/DXTEncoder.cpp
 	../../renderer/DXT/DXTEncoder_SSE2.cpp
