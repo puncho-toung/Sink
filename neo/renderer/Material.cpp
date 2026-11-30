@@ -2345,7 +2345,19 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		// now load the image with all the parms we parsed for the coverage stage
 		if( imageName[0] )
 		{
-			coverageTS->image = globalImages->ImageFromFile( imageName, tf, trp, TD_COVERAGE, cubeMap, cubeMapSize );
+			// ---- MS ( M3 ) ----
+			byte coverageThreshold = 0;
+			const int alphaReg = newCoverageStage->alphaTestRegister;
+			if( alphaReg >= EXP_REG_NUM_PREDEFINED && alphaReg < numRegisters && !pd->registerIsTemporary[ alphaReg ] )
+			{
+				const float threshVal = pd->shaderRegisters[ alphaReg ];
+				if( threshVal > 0.0f )
+				{
+					coverageThreshold = ( byte )idMath::ClampInt( 1, 255, idMath::Ftoi( threshVal * 255.0f + 0.5f ) );
+				}
+			}
+			coverageTS->image = globalImages->ImageFromFile( imageName, tf, trp, TD_COVERAGE, cubeMap, cubeMapSize, coverageThreshold );
+			// ---- END MS ----
 			if( !coverageTS->image )
 			{
 				coverageTS->image = globalImages->defaultImage;

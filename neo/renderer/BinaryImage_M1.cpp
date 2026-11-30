@@ -65,8 +65,35 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 
 	common->LoadPacifierBinarizeInfo( va( "(%d x %d)", width, height ) );
 
+	// ---- MS ( M3 ) ----
+	const bool doCoverageScale = ( usage == TD_COVERAGE && coverageThreshold != 0 );
+	float targetCoverage = 0.0f;
+	if( doCoverageScale )
+	{
+		const int numTexels = width * height;
+		int passCount = 0;
+		for( int i = 0; i < numTexels; i++ )
+		{
+			if( pic_const[i * 4 + 3] >= coverageThreshold )
+			{
+				passCount++;
+			}
+		}
+		targetCoverage = ( numTexels > 0 ) ? ( ( float )passCount / ( float )numTexels ) : 0.0f;
+	}
+	// ---- END MS ----
+
+	// ---- MS ( M4 ) ----
+	const bool useKaiser = gammaMips
+						   && ( textureFormat != FMT_R11G11B10F && textureFormat != FMT_BC6H )
+						   && ( usage == TD_DIFFUSE || usage == TD_SPECULAR || usage == TD_DEFAULT );
+	const byte* rgbaRing[4] = { pic_const, NULL, NULL, NULL };
+	int ringW[4] = { width, 0, 0, 0 };
+	int ringH[4] = { height, 0, 0, 0 };
+	bool ringOwned[4] = { false, false, false, false };
+	// ---- END MS ----
+
 	const byte* curPic = pic_const;
-	bool curOwned = false;
 	int scaledWidth = width;
 	int scaledHeight = height;
 	const bool hq = image_highQualityCompression.GetBool();
@@ -82,15 +109,22 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 
 		byte* levelBuf = NULL;
 		const byte* levelPic = curPic;
-		if( needConvert )
+		const bool scaleThisLevel = doCoverageScale && ( level > 0 );
+		if( needConvert || scaleThisLevel )
 		{
 			levelBuf = ( byte* )Mem_Alloc( scaledWidth * scaledHeight * 4, TAG_TEMP );
 			memcpy( levelBuf, curPic, scaledWidth * scaledHeight * 4 );
+			// ---- MS ( M3 ) ----
+			if( scaleThisLevel )
+			{
+				R_ScaleAlphaForCoverage_M1( levelBuf, scaledWidth, scaledHeight, coverageThreshold, targetCoverage );
+			}
+			// ---- END MS ----
 			if( colorFormat == CFM_YCOCG_DXT5 )
 			{
 				idColorSpace::ConvertRGBToCoCg_Y( levelBuf, levelBuf, scaledWidth, scaledHeight );
 			}
-			else if( colorFormat == CFM_NORMAL_DXT5 )
+			else if( colorFormat == CFM_NORMAL_DXT5 && !hq )
 			{
 				for( int i = 0; i < scaledWidth * scaledHeight; i++ )
 				{
@@ -292,39 +326,70 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 
 		if( level + 1 < images.Num() )
 		{
-			// ---- MS ( M1 ) ----
+			const int nextLevel = level + 1;
+			const int nextWidth = Max( 1, scaledWidth >> 1 );
+			const int nextHeight = Max( 1, scaledHeight >> 1 );
 			byte* shrunk = NULL;
-			if( textureFormat == FMT_R11G11B10F || textureFormat == FMT_BC6H )
+			// ---- MS ( M4 ) ----
+			if( useKaiser )
 			{
-				shrunk = R_MipMapR11G11B10F( curPic, scaledWidth, scaledHeight );
-			}
-			else if( usage == TD_SPECULAR_PBR_RMAO || usage == TD_SPECULAR_PBR_RMAOD )
-			{
-				shrunk = R_MipMapRMAO_M1( curPic, scaledWidth, scaledHeight );
-			}
-			else if( gammaMips )
-			{
-				shrunk = R_MipMapWithGamma_M1( curPic, scaledWidth, scaledHeight );
+				const int srcSlot = ( nextLevel <= 4 ) ? 0 : ( nextLevel & 3 );
+				shrunk = R_MipMapKaiser_M1( rgbaRing[srcSlot], ringW[srcSlot], ringH[srcSlot], nextWidth, nextHeight, repeat );
+				const int dstSlot = nextLevel & 3;
+				if( ringOwned[dstSlot] )
+				{
+					Mem_Free( ( void* )rgbaRing[dstSlot] );
+				}
+				rgbaRing[dstSlot] = shrunk;
+				ringW[dstSlot] = nextWidth;
+				ringH[dstSlot] = nextHeight;
+				ringOwned[dstSlot] = true;
+				curPic = shrunk;
 			}
 			else
-			{
-				shrunk = R_MipMap_M1( curPic, scaledWidth, scaledHeight );
-			}
 			// ---- END MS ----
-			if( curOwned )
 			{
-				Mem_Free( ( void* )curPic );
+				// ---- MS ( M1 ) ----
+				if( textureFormat == FMT_R11G11B10F || textureFormat == FMT_BC6H )
+				{
+					shrunk = R_MipMapR11G11B10F( curPic, scaledWidth, scaledHeight );
+				}
+				else if( usage == TD_SPECULAR_PBR_RMAO || usage == TD_SPECULAR_PBR_RMAOD )
+				{
+					shrunk = R_MipMapRMAO_M1( curPic, scaledWidth, scaledHeight );
+				}
+				else if( gammaMips )
+				{
+					shrunk = R_MipMapWithGamma_M1( curPic, scaledWidth, scaledHeight );
+				}
+				else
+				{
+					shrunk = R_MipMap_M1( curPic, scaledWidth, scaledHeight );
+				}
+				// ---- END MS ----
+				if( ringOwned[0] )
+				{
+					Mem_Free( ( void* )rgbaRing[0] );
+				}
+				rgbaRing[0] = shrunk;
+				ringW[0] = nextWidth;
+				ringH[0] = nextHeight;
+				ringOwned[0] = true;
+				curPic = shrunk;
 			}
-			curPic = shrunk;
-			curOwned = true;
-			scaledWidth = Max( 1, scaledWidth >> 1 );
-			scaledHeight = Max( 1, scaledHeight >> 1 );
+			scaledWidth = nextWidth;
+			scaledHeight = nextHeight;
 		}
 	}
 
-	if( curOwned )
+	// ---- MS ( M4 ) ----
+	for( int s = 0; s < 4; s++ )
 	{
-		Mem_Free( ( void* )curPic );
+		if( ringOwned[s] )
+		{
+			Mem_Free( ( void* )rgbaRing[s] );
+		}
 	}
+	// ---- END MS ----
 }
 // ---- END MS ----

@@ -571,8 +571,10 @@ public:
 	// If the load fails for any reason, the image will be filled in with the default
 	// grid pattern.
 	// Will automatically execute image programs if needed.
+	// ---- MS ( M3 ) ----
 	idImage* 			ImageFromFile( const char* name,
-									   textureFilter_t filter, textureRepeat_t repeat, textureUsage_t usage, cubeFiles_t cubeMap = CF_2D, int cubeMapSize = 0 );
+									   textureFilter_t filter, textureRepeat_t repeat, textureUsage_t usage, cubeFiles_t cubeMap = CF_2D, int cubeMapSize = 0, byte coverageThreshold = 0 );
+	// ---- END MS ----
 
 	// look for a loaded image, whatever the parameters
 	idImage* 			GetImage( const char* name ) const;
@@ -719,6 +721,12 @@ byte* R_MipMapR11G11B10F( const byte* in, int width, int height );
 byte* R_MipMap_M1( const byte* in, int width, int height );
 byte* R_MipMapWithGamma_M1( const byte* in, int width, int height );
 byte* R_MipMapRMAO_M1( const byte* in, int width, int height );
+// ---- END MS ----
+// ---- MS ( M3 ) ----
+void R_ScaleAlphaForCoverage_M1( byte* pic, int width, int height, byte threshold, float targetCoverage );
+// ---- END MS ----
+// ---- MS ( M4 ) ----
+byte* R_MipMapKaiser_M1( const byte* src, int srcWidth, int srcHeight, int dstWidth, int dstHeight, textureRepeat_t repeat );
 // ---- END MS ----
 
 // these operate in-place on the provided pixels
