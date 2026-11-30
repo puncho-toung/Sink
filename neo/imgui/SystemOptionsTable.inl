@@ -229,6 +229,20 @@ static const optionChoice_t choicesBloomShape[] =
 // ---- END WP-J21, WP-J24 ----
 static const char* NEEDS_SHADOWS = "Needs Shadows on.";
 static const char* NEEDS_FOG = "Needs Volumetric Fog on.";
+// ---- MS ( P1 ) ----
+static const optionChoice_t choicesDiffuseModel[] =
+{
+	{ 0, "Lambert" },
+	{ 1, "Oren-Nayar" },
+	{ 2, "Minnaert" },
+	{ 3, "Chan" },
+	{ 4, "Burley" },
+};
+static const char* NEEDS_OREN_NAYAR = "Needs the Oren-Nayar diffuse model.";
+static const char* NEEDS_MINNAERT = "Needs the Minnaert diffuse model.";
+static const char* NEEDS_CHAN = "Needs the Chan diffuse model.";
+static const char* NEEDS_BURLEY = "Needs the Burley diffuse model.";
+// ---- END MS ----
 
 /*
 ========================
@@ -384,6 +398,28 @@ static void BuildTable()
 	//
 	// right column
 	//
+
+	// ---- MS ( P1 ) ----
+	AddSection( "Lighting & Shading", 1 );
+	Choice( "Diffuse Model", "r_diffuseModel", choicesDiffuseModel ).Summary( "" )
+	.Desc( "How direct lights shade matte surfaces ( ambient stays Lambert; see Brightness & Ambient, Shadows, Ambient Occlusion, Reflections and Volumetric Fog for the rest of the pipeline ). Lambert is classic Doom 3. Oren-Nayar flattens rough stone and cloth and lifts edges lit from the camera's side. Minnaert darkens lit edges. Chan and Burley add rough retro-reflection ( brighter at edges facing a camera-side light ) and darken smooth grazing surfaces." );
+	Slider( "Rough Surface Flattening", "r_diffuseOrenNayarScale", 0.0f, 2.0f, 0.05f, "%.2f" ).Parent( "r_diffuseModel", V( 1 ), NEEDS_OREN_NAYAR ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "How strongly roughness flattens diffuse shading under Oren-Nayar: 0 equals Lambert, 1 is standard, 2 doubles the roughness weight." );
+	Slider( "Edge Darkening ( k )", "r_diffuseMinnaertK", 1.0f, 2.0f, 0.05f, "%.2f" ).Parent( "r_diffuseModel", V( 2 ), NEEDS_MINNAERT ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "Darkens the edges of lit shapes under Minnaert: 1 equals Lambert, higher deepens the limb darkening." );
+	Slider( "Retro-Reflection", "r_diffuseChanRetro", 0.0f, 1.0f, 0.05f, "%.2f" ).Parent( "r_diffuseModel", V( 3 ), NEEDS_CHAN ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "Strength of the rough retro-reflection term in the Chan diffuse model: 1 is the paper's full term, 0 turns it off." );
+	Toggle( "Energy-Normalised", "r_diffuseBurleyRenorm" ).Parent( "r_diffuseModel", V( 4 ), NEEDS_BURLEY ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "Switches Burley from Disney's 2012 form to Frostbite's energy-renormalised form, which is about 30 percent darker on fully rough surfaces." );
+	Toggle( "Light Grid Ambient", "r_useLightGrid" )
+	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );
+	Slider( "View-Dependent Bump Contrast", "r_normalContrastScale", 0.0f, 2.0f, 0.05f, "%.2f" )
+	.Desc( "Scales how much bump contrast changes from head-on to grazing ( not a plain bump strength ): 1 is today, 0 removes the view dependence ( a flat 1 ), 2 doubles it ( flatter head-on, stronger at grazing )." );
+	Slider( "Horizon Bend Strength", "r_horizonBendStrength", 0.0f, 5.0f, 0.1f, "%.1f" )
+	.Desc( "Bends steep bump normals toward the surface normal near a light's horizon to soften premature self-shadowing; acts on lights with a shadow map only. 0 turns it off; 2.5 is today." );
+	Slider( "Horizon Bend Offset", "r_horizonBendOffset", 0.0f, 0.5f, 0.01f, "%.2f" )
+	.Desc( "How far above the light's horizon the normal bend begins on shadow-mapped lights: higher starts bending earlier; 0.15 is today." );
+	// ---- END MS ----
 
 	AddSection( "Shadows", 1 );
 	Choice( "Shadows", "r_skipShadows", choicesShadows ).Summary( "" )
