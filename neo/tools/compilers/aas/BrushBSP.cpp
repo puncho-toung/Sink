@@ -61,6 +61,17 @@ idCVar aas_meltIndex( "aas_meltIndex", "1", CVAR_TOOL | CVAR_BOOL, "MeltPortals'
 #define MELT_GRID_MAX_CELLS				128		// grid cells a side
 //puncho end
 
+//puncho start - Phase 2C wave 2 (aas_mergeIndex). After MergeLeafNodes several branches of the tree share one leaf node (the
+// air leaf of a terrain map: hundreds), and MergePortals_r ran MergeLeafNodePortals on it once a branch; every run after the
+// first finds nothing to merge (its three passes leave no pair to merge, and a neighbour's run changes only the neighbour's
+// own portals to solid leaf nodes and merges no portal of this node), but costs the passes' pairs again. The first run on
+// a node with thousands of portals is quadratic as well: each merge starts its pass over from the head of the list.
+// MergeLeafNodePortalsIndexed makes the same merges in the same order through groups of the list (see there).
+idCVar aas_mergeIndex( "aas_mergeIndex", "1", CVAR_TOOL | CVAR_BOOL, "MergePortals merges the portals of a leaf node once, also when several branches of the tree share it, and those of a node with many portals through groups by neighbour and by plane: the same portals, byte for byte; 0 = once a branch, over the linked list, as before" );
+
+#define MERGE_INDEX_MIN_PORTALS			32		// a leaf node with fewer portals goes through MergeLeafNodePortals
+//puncho end
+
 //puncho start - Phase 2C P2.2
 /*
 ============
@@ -771,6 +782,7 @@ idBrushBSP::idBrushBSP()
 	meltIndexed = false;	//puncho - Phase 2C melt index
 	meltFlood = 0;	//puncho - Phase 2C melt index
 	meltVertices = NULL;	//puncho - Phase 2C melt index
+	mergeIndexed = false;	//puncho - Phase 2C wave 2
 }
 
 /*
@@ -2445,6 +2457,236 @@ void idBrushBSP::MergeLeafNodePortals( idBrushBSPNode* node, int skipContents )
 	}
 }
 
+//puncho start - Phase 2C wave 2 (aas_mergeIndex)
+/*
+============
+idBrushBSP::MergeGroups
+
+The groups of mergeList[0 .. count) (its NULL entries left out, and with skipOnly also every portal without the skip
+contents behind it): by the node on the other side, or by plane pair (planeNum & ~1). A group's portals are linked in list
+order through mergeNext from its first portal; mergeFlags of a first portal holds the group's size, with bit 30 when one
+of them has no skip contents behind it, and -1 for every other portal. Returns the number of groups.
+============
+*/
+int idBrushBSP::MergeGroups( const idBrushBSPNode* node, int count, bool byPlane, bool skipOnly, int skipContents )
+{
+	int size = 16;
+	while( size < count * 2 )
+	{
+		size <<= 1;
+	}
+	mergeTable.AssureSize( size );
+	mergeKeys.AssureSize( size );
+	for( int i = 0; i < size; i++ )
+	{
+		mergeTable[i] = -1;
+	}
+	mergeNext.AssureSize( count );
+	mergeLast.AssureSize( count );
+	mergeFlags.AssureSize( count );
+
+	int groups = 0;
+	for( int i = 0; i < count; i++ )
+	{
+		mergeFlags[i] = -1;
+		const idBrushBSPPortal* p = mergeList[i];
+		if( !p )
+		{
+			continue;
+		}
+		const int s = ( p->nodes[1] == node );
+		const bool skip = ( p->nodes[!s]->contents & skipContents ) != 0;
+		if( skipOnly && !skip )
+		{
+			continue;
+		}
+		const uintptr_t key = byPlane ? ( uintptr_t )( p->planeNum & ~1 ) : ( uintptr_t )p->nodes[!s];
+		const uint64 h = ( uint64 )key * 0x9E3779B97F4A7C15ULL;
+		int slot = ( int )( h >> 32 ) & ( size - 1 );
+		while( mergeTable[slot] >= 0 && mergeKeys[slot] != key )
+		{
+			slot = ( slot + 1 ) & ( size - 1 );
+		}
+		mergeNext[i] = -1;
+		const int noSkip = skip ? 0 : ( 1 << 30 );
+		if( mergeTable[slot] < 0 )
+		{
+			mergeTable[slot] = i;
+			mergeKeys[slot] = key;
+			mergeLast[i] = i;
+			mergeFlags[i] = 1 | noSkip;
+			groups++;
+		}
+		else
+		{
+			const int first = mergeTable[slot];
+			mergeNext[mergeLast[first]] = i;
+			mergeLast[first] = i;
+			mergeFlags[first] = ( mergeFlags[first] + 1 ) | noSkip;
+		}
+	}
+	return groups;
+}
+
+/*
+============
+idBrushBSP::MergeGroupInto
+
+The first portal of a group takes the windings of the others, in list order, as MergeLeafNodePortals' first and second
+passes do, and the others are removed.
+============
+*/
+void idBrushBSP::MergeGroupInto( int first )
+{
+	idBrushBSPPortal* p1 = mergeList[first];
+	for( int j = mergeNext[first]; j >= 0; j = mergeNext[j] )
+	{
+		idBrushBSPPortal* p2 = mergeList[j];
+
+		// add the winding of p2 to the winding of p1
+		p1->winding->AddToConvexHull( p2->winding, p1->plane.Normal() );
+
+		// delete p2
+		p2->RemoveFromNode( p2->nodes[0] );
+		p2->RemoveFromNode( p2->nodes[1] );
+		delete p2;
+		mergeList[j] = NULL;
+
+		numMergedPortals++;
+	}
+}
+
+/*
+============
+idBrushBSP::MergeLeafNodePortalsIndexed
+
+MergeLeafNodePortals' three passes over groups of the node's portals; the same merges in the same order within each group,
+so the same windings byte for byte (a merge changes only its own group, and the groups' merges do not depend on each
+other's order):
+  pass 1: the linked pass starts over from the head of the list after each merge, so it always merges into the first
+          portal that has a later one with its neighbour, the first such later one; a merge never gives an earlier portal
+          a partner. So each group by neighbour: its first portal takes the others, in list order.
+  pass 2: a plane pair (planeNum & ~1) whose portals all have the skip contents behind them, two at least: its first
+          portal is the first one the linked pass finds eligible, and it takes every other one, in list order. A plane
+          with one portal of other contents never merges.
+  pass 3: per plane pair, over its portals with the skip contents behind them: the linked pass tries each portal with the
+          later ones of its plane and starts over after a merge; within one group that is the first mergeable pair in
+          list order each time, as here (other groups' pairs are not tested together with this one's).
+A node with few portals, or with a portal to itself, goes through MergeLeafNodePortals.
+============
+*/
+void idBrushBSP::MergeLeafNodePortalsIndexed( idBrushBSPNode* node, int skipContents )
+{
+	int s;
+	idBrushBSPPortal* p;
+
+	mergeList.SetNum( 0 );
+	for( p = node->GetPortals(); p; p = p->Next( s ) )
+	{
+		s = ( p->GetNode( 1 ) == node );
+		if( p->nodes[0] == p->nodes[1] )
+		{
+			MergeLeafNodePortals( node, skipContents );
+			return;
+		}
+		mergeList.Append( p );
+	}
+	const int count = mergeList.Num();
+	if( count < MERGE_INDEX_MIN_PORTALS )
+	{
+		MergeLeafNodePortals( node, skipContents );
+		return;
+	}
+
+	// pass 1: merge all portals that seperate the same leaf nodes
+	MergeGroups( node, count, false, false, skipContents );
+	for( int i = 0; i < count; i++ )
+	{
+		if( mergeFlags[i] >= 2 )
+		{
+			MergeGroupInto( i );
+		}
+	}
+
+	// pass 2: merge all portals in the same plane if they all have the skip contents at the other side
+	MergeGroups( node, count, true, false, skipContents );
+	for( int i = 0; i < count; i++ )
+	{
+		if( mergeFlags[i] >= 2 && !( mergeFlags[i] & ( 1 << 30 ) ) )
+		{
+			MergeGroupInto( i );
+		}
+	}
+
+	// pass 3: try to merge portals in the same plane that have the skip contents at the other side
+	MergeGroups( node, count, true, true, skipContents );
+	for( int i = 0; i < count; i++ )
+	{
+		if( mergeFlags[i] < 2 )
+		{
+			continue;
+		}
+		mergeGroup.SetNum( 0 );
+		for( int j = i; j >= 0; j = mergeNext[j] )
+		{
+			mergeGroup.Append( j );
+		}
+		bool merged = true;
+		while( merged )
+		{
+			merged = false;
+			for( int a = 0; a < mergeGroup.Num() && !merged; a++ )
+			{
+				idBrushBSPPortal* p1 = mergeList[mergeGroup[a]];
+				if( !p1 )
+				{
+					continue;
+				}
+				for( int b = a + 1; b < mergeGroup.Num(); b++ )
+				{
+					idBrushBSPPortal* p2 = mergeList[mergeGroup[b]];
+					if( !p2 )
+					{
+						continue;
+					}
+
+					// try to merge the two portal windings
+					idWinding* newWinding;
+					if( p2->planeNum == p1->planeNum )
+					{
+						newWinding = p1->winding->TryMerge( *p2->winding, p1->plane.Normal() );
+					}
+					else
+					{
+						idWinding* reverse = p2->winding->Reverse();
+						newWinding = p1->winding->TryMerge( *reverse, p1->plane.Normal() );
+						delete reverse;
+					}
+
+					// if successfully merged
+					if( newWinding )
+					{
+						// replace the winding of the first portal
+						delete p1->winding;
+						p1->winding = newWinding;
+
+						// delete p2
+						p2->RemoveFromNode( p2->nodes[0] );
+						p2->RemoveFromNode( p2->nodes[1] );
+						delete p2;
+						mergeList[mergeGroup[b]] = NULL;
+
+						numMergedPortals++;
+						merged = true;
+						break;
+					}
+				}
+			}
+		}
+	}
+}
+//puncho end
+
 /*
 ============
 idBrushBSP::MergePortals_r
@@ -2465,6 +2707,19 @@ void idBrushBSP::MergePortals_r( idBrushBSPNode* node, int skipContents )
 
 	if( !node->children[0] && !node->children[1] )
 	{
+		//puncho start - Phase 2C wave 2 (aas_mergeIndex): a leaf node shared by several branches is merged on the first
+		// visit only, marked as MeltLeafNodePortals marks its nodes; MergePortals clears the mark
+		if( mergeIndexed )
+		{
+			if( node->GetFlags() & NODE_DONE )
+			{
+				return;
+			}
+			node->SetFlag( NODE_DONE );
+			MergeLeafNodePortalsIndexed( node, skipContents );
+			return;
+		}
+		//puncho end
 		MergeLeafNodePortals( node, skipContents );
 		return;
 	}
@@ -2483,7 +2738,14 @@ void idBrushBSP::MergePortals( int skipContents )
 	numMergedPortals = 0;
 	common->Printf( "[Merge Portals]\n" );
 	SetPortalPlanes();
+	mergeIndexed = aas_mergeIndex.GetBool();	//puncho - Phase 2C wave 2
 	MergePortals_r( root, skipContents );
+	//puncho start - Phase 2C wave 2 (aas_mergeIndex): no mark is left for the passes after this one
+	if( mergeIndexed )
+	{
+		root->RemoveFlagRecurse( NODE_DONE );
+	}
+	//puncho end
 	common->Printf( "%6d portals merged\n", numMergedPortals );
 }
 
@@ -3060,9 +3322,11 @@ public:
 			boxHalfSize[i] = boxSize * 0.5f;
 		}
 	}
-	static int				CellKey( const int x, const int y, const int z )
+	// unsigned: the products wrap by the standard (a signed overflow is undefined for GCC and clang); the low bits the
+	// callers mask are those of the two's complement products, as before
+	static unsigned int		CellKey( const int x, const int y, const int z )
 	{
-		return ( x * 73856093 ) ^ ( y * 19349663 ) ^ ( z * 83492791 );
+		return ( ( unsigned int )x * 73856093u ) ^ ( ( unsigned int )y * 19349663u ) ^ ( ( unsigned int )z * 83492791u );
 	}
 	// a vertex within epsilon of v whose masked box key is one of keys[8], or -1
 	int						Near( const idVec3& v, const float epsilon, const int keys[8] ) const
@@ -3081,7 +3345,7 @@ public:
 			{
 				for( int z = lo[2]; z <= hi[2]; z++ )
 				{
-					const int h = CellKey( x, y, z ) & mask;
+					const int h = ( int )( CellKey( x, y, z ) & ( unsigned int )mask );
 					if( bucketStamp[h] != stamp )
 					{
 						continue;
@@ -3149,7 +3413,7 @@ public:
 			hashKey += ( int )( ( v[i] - mins[i] ) * boxInvSize[i] );
 		}
 		const int index = vertices.Num();
-		const int h = CellKey( ( int )idMath::Floor( v[0] ), ( int )idMath::Floor( v[1] ), ( int )idMath::Floor( v[2] ) ) & ( bucket.Num() - 1 );
+		const int h = ( int )( CellKey( ( int )idMath::Floor( v[0] ), ( int )idMath::Floor( v[1] ), ( int )idMath::Floor( v[2] ) ) & ( unsigned int )( bucket.Num() - 1 ) );
 		if( chain.Num() <= index )
 		{
 			chain.SetNum( index + 1 );

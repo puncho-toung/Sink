@@ -283,6 +283,16 @@ private:
 	idList<idBrushBSPMeltNode*> meltFrameNodes;	// the record of each node on the way
 	idBrushBSPMeltVertices*	meltVertices;		// the flood's vertex set, its table kept for the whole MeltPortals
 	//puncho end
+	//puncho start - Phase 2C wave 2 (aas_mergeIndex): kept from node to node, so a merge allocates nothing once they grew
+	bool					mergeIndexed;		// this MergePortals merges a shared leaf node once, through MergeLeafNodePortalsIndexed
+	idList<idBrushBSPPortal*> mergeList;		// the node's portals in the order of its list; NULL once merged away
+	idList<int>				mergeTable;			// open addressing: index in mergeList of a group's first portal, -1 empty
+	idList<uintptr_t>		mergeKeys;			// the key of each table slot (the neighbour node, or the plane pair)
+	idList<int>				mergeNext;			// per portal, the next portal of its group in list order, -1 last
+	idList<int>				mergeLast;			// per group's first portal, the group's last portal
+	idList<int>				mergeFlags;			// per group's first portal: the group's size, and bit 30 when a portal has no skip contents behind it
+	idList<int>				mergeGroup;			// the mergeList indexes of one group, in list order
+	//puncho end
 
 	bool	( *BrushChopAllowed )( idBrush* b1, idBrush* b2 );
 	bool	( *BrushMergeAllowed )( idBrush* b1, idBrush* b2 );
@@ -316,6 +326,9 @@ private:
 	void					SetPortalPlanes();
 	void					MergePortals_r( idBrushBSPNode* node, int skipContents );
 	void					MergeLeafNodePortals( idBrushBSPNode* node, int skipContents );
+	void					MergeLeafNodePortalsIndexed( idBrushBSPNode* node, int skipContents );	//puncho - Phase 2C wave 2
+	int						MergeGroups( const idBrushBSPNode* node, int count, bool byPlane, bool skipOnly, int skipContents );	//puncho - Phase 2C wave 2
+	void					MergeGroupInto( int first );	//puncho - Phase 2C wave 2
 	void					UpdateTreeAfterMerge_r( idBrushBSPNode* node, const idBounds& bounds, idBrushBSPNode* oldNode, idBrushBSPNode* newNode );
 	void					RemoveLeafNodeColinearPoints( idBrushBSPNode* node );
 	void					RemoveColinearPoints_r( idBrushBSPNode* node, int skipContents );

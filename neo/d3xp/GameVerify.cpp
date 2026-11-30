@@ -52,6 +52,14 @@ walkTics <n> [forward|right] [at <tic>] [stop] [every] [<capture>]
 	n = 0 walks nowhere: the end of tic <tic> is the whole walk, so "walkTics 0 at 300 stop name"
 	freezes the game at tic 300 and captures it.
 
+	//puncho - Phase 2C 2C-5 (SC5.3), two more words, for bodies moving over brushwork:
+	push <speed>	on each walked tic the player's horizontal velocity is set to <speed> u/s along the walk
+					direction (its vertical velocity is kept) and physics moves it: no origin is set, so
+					use it without noclip. "push 0" holds the player while the tics run.
+	track <entity>	after each walked tic's pose line, a line "track <tic> <entity> <hex x y z> ( x y z )
+					v ( vx vy vz )" with that entity's physics origin and linear velocity, or "track <tic>
+					<entity> none" while no entity has the name. The pose line itself is unchanged.
+
 	The captures are inserted at the head of the command buffer by the game thread and run at the
 	start of the next frame, before the next tic, so each sees its tic. That holds with
 	com_fixedTic 1 (one tic per frame) and no "wait" pending in the buffer: a pending wait holds
@@ -82,6 +90,9 @@ struct verifyWalk_t
 	bool		stop;					// set g_stopTime 1 at the end of the last tic
 	bool		every;					// capture every walked tic, not only the last
 	char		capture[MAX_OSPATH];	// capture name without extension, empty for none
+	bool		push;					//puncho - Phase 2C 2C-5: set the velocity and let physics move the player
+	float		pushSpeed;				//puncho - Phase 2C 2C-5: horizontal speed of a push, u/s
+	char		track[MAX_OSPATH];		//puncho - Phase 2C 2C-5: entity whose origin follows each pose line, empty for none
 };
 
 static verifyWalk_t verifyWalk;
@@ -506,6 +517,31 @@ static void GameVerify_PrintPose()
 					  GameVerify_FloatBits( b.x ), GameVerify_FloatBits( b.y ), GameVerify_FloatBits( b.z ), b.x, b.y, b.z );
 }
 
+//puncho start - Phase 2C 2C-5 (SC5.3)
+/*
+==================
+GameVerify_PrintTrack
+
+One line for the current framenum after the pose line: the named entity's physics origin (hex and decimals) and
+linear velocity.
+==================
+*/
+static void GameVerify_PrintTrack( const char* name )
+{
+	const idEntity* ent = gameLocal.FindEntity( name );
+	if( ent == NULL )
+	{
+		gameLocal.Printf( "track %i %s none\n", gameLocal.framenum, name );
+		return;
+	}
+	const idVec3 p = ent->GetPhysics()->GetOrigin();
+	const idVec3 v = ent->GetPhysics()->GetLinearVelocity();
+	gameLocal.Printf( "track %i %s %08x %08x %08x ( %.3f %.3f %.3f ) v ( %.3f %.3f %.3f )\n", gameLocal.framenum, name,
+					  GameVerify_FloatBits( p.x ), GameVerify_FloatBits( p.y ), GameVerify_FloatBits( p.z ), p.x, p.y, p.z,
+					  v.x, v.y, v.z );
+}
+//puncho end
+
 /*
 ==================
 GameVerify_BeginTic
@@ -563,6 +599,17 @@ void GameVerify_BeginTic()
 		// armed after the walk's first tic had passed on this map
 		return;
 	}
+
+	//puncho start - Phase 2C 2C-5 (SC5.3): a push sets the horizontal velocity, the tic's physics moves the player
+	if( w.push )
+	{
+		idVec3 velocity = player->GetPhysics()->GetLinearVelocity();
+		velocity.x = w.dir.x * w.pushSpeed;
+		velocity.y = w.dir.y * w.pushSpeed;
+		player->GetPhysics()->SetLinearVelocity( velocity );
+		return;
+	}
+	//puncho end
 
 	// absolute from the start, not accumulated, so the steps cannot drift
 	player->SetOrigin( w.start + w.dir * ( float )step );
@@ -625,6 +672,11 @@ void GameVerify_EndTic()
 	}
 
 	GameVerify_PrintPose();
+	//puncho - Phase 2C 2C-5 (SC5.3): the tracked entity's line follows the pose line
+	if( w.track[0] != '\0' )
+	{
+		GameVerify_PrintTrack( w.track );
+	}
 
 	if( w.capture[0] != '\0' && ( w.every || step == w.tics ) )
 	{
@@ -878,6 +930,19 @@ CONSOLE_COMMAND( walkTics, "walks the player 1 unit per game tic: walkTics <n> [
 			i++;
 			w.startTic = atoi( args.Argv( i ) );
 		}
+		//puncho start - Phase 2C 2C-5 (SC5.3)
+		else if( idStr::Icmp( arg, "push" ) == 0 && i + 1 < args.Argc() )
+		{
+			i++;
+			w.push = true;
+			w.pushSpeed = ( float )atof( args.Argv( i ) );
+		}
+		else if( idStr::Icmp( arg, "track" ) == 0 && i + 1 < args.Argc() )
+		{
+			i++;
+			idStr::Copynz( w.track, args.Argv( i ), sizeof( w.track ) );
+		}
+		//puncho end
 		else if( w.capture[0] == '\0' )
 		{
 			idStr::Copynz( w.capture, arg, sizeof( w.capture ) );
@@ -906,4 +971,173 @@ CONSOLE_COMMAND( walkTics, "walks the player 1 unit per game tic: walkTics <n> [
 
 	gameLocal.Printf( "walkTics: %i tics %s, start tic %i, stop %i, capture '%s'%s, armed at tic %i\n", w.tics,
 					  w.right ? "right" : "forward", w.startTic, w.stop ? 1 : 0, w.capture, w.every ? " every tic" : "", gameLocal.framenum );
+	//puncho - Phase 2C 2C-5 (SC5.3): a second line only for the new words, so a walk without them prints as before
+	if( w.push || w.track[0] != '\0' )
+	{
+		gameLocal.Printf( "walkTics: push %i speed %.3f track '%s'\n", w.push ? 1 : 0, w.pushSpeed, w.track );
+	}
 }
+
+//puncho start - Phase 2C 2C-5 (SC5.3)
+/*
+==================
+cmTraceFile
+
+cmTraceFile <rows.csv> <out.csv>: each row "id,cfg,family,trm,mask,sx,sy,sz,ex,ey,ez" (a header line first; trm point,
+player, monster or crate) is translated through the world collision model (model 0) as one
+idCollisionModelManager::Translation, and Contacts() is asked at the end position along the motion with depth
+2 * CM_CLIP_EPSILON (at most 8). One line a row in <out.csv>: "id,hit,fraction,endx,endy,endz,nx,ny,nz,dist,type,contents,
+ncontacts" and each contact's normal, every float as a C99 hex float (%a). Paths are relative to the game folder: the rows
+are read where ReadFile finds them (the save path first), the results written under fs_savepath. No tic runs, no game
+state changes: the same rows give the same file at any tic.
+==================
+*/
+static const char* GameVerify_CsvField( char*& cursor )
+{
+	char* start = cursor;
+	while( *cursor != '\0' && *cursor != ',' )
+	{
+		cursor++;
+	}
+	if( *cursor == ',' )
+	{
+		*cursor++ = '\0';
+	}
+	return start;
+}
+
+CONSOLE_COMMAND( cmTraceFile, "traces the rows of a csv file through the world collision model: cmTraceFile <rows.csv> <out.csv>", NULL )
+{
+	if( args.Argc() != 3 )
+	{
+		gameLocal.Printf( "usage: cmTraceFile <rows.csv> <out.csv>\n" );
+		return;
+	}
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	if( collisionModelManager->GetNumModels() <= 0 )
+	{
+		gameLocal.Printf( "cmTraceFile: no collision map is loaded\n" );
+		return;
+	}
+
+	char* buffer = NULL;
+	const int length = fileSystem->ReadFile( args.Argv( 1 ), ( void** )&buffer );
+	if( length < 0 || buffer == NULL )
+	{
+		gameLocal.Printf( "cmTraceFile: cannot read %s\n", args.Argv( 1 ) );
+		return;
+	}
+	idFile* out = fileSystem->OpenFileWrite( args.Argv( 2 ) );
+	if( out == NULL )
+	{
+		fileSystem->FreeFile( buffer );
+		gameLocal.Printf( "cmTraceFile: cannot write %s\n", args.Argv( 2 ) );
+		return;
+	}
+
+	out->Printf( "id,hit,fraction,endx,endy,endz,nx,ny,nz,dist,type,contents,ncontacts" );
+	for( int i = 0; i < 8; i++ )
+	{
+		out->Printf( ",c%inx,c%iny,c%inz", i, i, i );
+	}
+	out->Printf( "\n" );
+
+	const idTraceModel trmPlayer( idBounds( idVec3( -16.0f, -16.0f, 0.0f ), idVec3( 16.0f, 16.0f, 74.0f ) ) );
+	const idTraceModel trmMonster( idBounds( idVec3( -24.0f, -24.0f, 0.0f ), idVec3( 24.0f, 24.0f, 72.0f ) ) );
+	const idTraceModel trmCrate( idBounds( idVec3( -16.0f, -16.0f, -16.0f ), idVec3( 16.0f, 16.0f, 16.0f ) ) );
+
+	int rows = 0, hits = 0, bad = 0;
+	bool header = true;
+	char* line = buffer;
+	while( *line != '\0' )
+	{
+		char* next = line;
+		while( *next != '\0' && *next != '\n' )
+		{
+			next++;
+		}
+		if( *next == '\n' )
+		{
+			*next++ = '\0';
+		}
+		const int len = idStr::Length( line );
+		if( len > 0 && line[len - 1] == '\r' )
+		{
+			line[len - 1] = '\0';
+		}
+		if( header || line[0] == '\0' )
+		{
+			header = false;
+			line = next;
+			continue;
+		}
+
+		char* cursor = line;
+		const char* fields[11];
+		for( int f = 0; f < 11; f++ )
+		{
+			fields[f] = GameVerify_CsvField( cursor );
+		}
+		const idTraceModel* trm = NULL;
+		bool known = true;
+		if( idStr::Cmp( fields[3], "player" ) == 0 )
+		{
+			trm = &trmPlayer;
+		}
+		else if( idStr::Cmp( fields[3], "monster" ) == 0 )
+		{
+			trm = &trmMonster;
+		}
+		else if( idStr::Cmp( fields[3], "crate" ) == 0 )
+		{
+			trm = &trmCrate;
+		}
+		else if( idStr::Cmp( fields[3], "point" ) != 0 )
+		{
+			known = false;
+		}
+		if( !known || fields[10][0] == '\0' )
+		{
+			bad++;
+			line = next;
+			continue;
+		}
+		const int mask = atoi( fields[4] );
+		const idVec3 start( ( float )atof( fields[5] ), ( float )atof( fields[6] ), ( float )atof( fields[7] ) );
+		const idVec3 end( ( float )atof( fields[8] ), ( float )atof( fields[9] ), ( float )atof( fields[10] ) );
+
+		trace_t trace;
+		collisionModelManager->Translation( &trace, start, end, trm, mat3_identity, mask, 0, vec3_origin, mat3_identity );
+		const bool hit = trace.fraction < 1.0f;
+		hits += hit ? 1 : 0;
+
+		contactInfo_t contacts[8];
+		int numContacts = 0;
+		idVec3 dir = end - start;
+		if( dir.Normalize() > 0.0f )
+		{
+			numContacts = collisionModelManager->Contacts( contacts, 8, trace.endpos, idVec6( dir.x, dir.y, dir.z, 0.0f, 0.0f, 0.0f ),
+						  2.0f * CM_CLIP_EPSILON, trm, mat3_identity, mask, 0, vec3_origin, mat3_identity );
+		}
+		const idVec3 normal = hit ? trace.c.normal : vec3_origin;
+		out->Printf( "%s,%i,%a,%a,%a,%a,%a,%a,%a,%a,%i,%i,%i", fields[0], hit ? 1 : 0, ( double )trace.fraction,
+					 ( double )trace.endpos.x, ( double )trace.endpos.y, ( double )trace.endpos.z,
+					 ( double )normal.x, ( double )normal.y, ( double )normal.z, ( double )( hit ? trace.c.dist : 0.0f ),
+					 hit ? ( int )trace.c.type : 0, hit ? trace.c.contents : 0, numContacts );
+		for( int c = 0; c < numContacts; c++ )
+		{
+			out->Printf( ",%a,%a,%a", ( double )contacts[c].normal.x, ( double )contacts[c].normal.y, ( double )contacts[c].normal.z );
+		}
+		out->Printf( "\n" );
+		rows++;
+		line = next;
+	}
+
+	fileSystem->CloseFile( out );
+	fileSystem->FreeFile( buffer );
+	gameLocal.Printf( "cmTraceFile: %i rows, %i hit, %i refused -> %s\n", rows, hits, bad, args.Argv( 2 ) );
+}
+//puncho end

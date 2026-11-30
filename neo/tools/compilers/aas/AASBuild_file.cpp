@@ -414,6 +414,14 @@ int idAASBuild::StoreTree_r( idBrushBSPNode* node )
 		return 0;
 	}
 
+	//puncho - Phase 2C 2C-6 (F7): an air split node is shared by every branch that pointed at the leaf node it was; it is
+	// stored on the first visit and later visits get the same node number (a shared subtree: point and trace descents read
+	// the same children)
+	if( node->GetFlags() & NODE_AIRSTORED )
+	{
+		return node->GetAreaNum();
+	}
+
 	aasNode.planeNum = file->planeList.FindPlane( node->GetPlane(), AAS_PLANE_NORMAL_EPSILON, AAS_PLANE_DIST_EPSILON );
 	aasNode.children[0] = aasNode.children[1] = 0;
 	nodeNum = file->nodes.Num();
@@ -428,7 +436,14 @@ int idAASBuild::StoreTree_r( idBrushBSPNode* node )
 	if( !child0 && !child1 )
 	{
 		file->nodes.SetNum( file->nodes.Num() - 1 );
-		return 0;
+		nodeNum = 0;
+	}
+
+	//puncho - Phase 2C 2C-6 (F7): an internal node holds no area, so its area number keeps what this visit returned
+	if( node->GetFlags() & NODE_AIRSPLIT )
+	{
+		node->SetFlag( NODE_AIRSTORED );
+		node->SetAreaNum( nodeNum );
 	}
 
 	return nodeNum;

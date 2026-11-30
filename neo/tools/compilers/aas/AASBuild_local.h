@@ -79,6 +79,8 @@ public:
 //puncho - Phase 2C 2C-6 WP6.4: an internal node the air split made of a leaf node (set after its Split, so its pieces do
 // not inherit it); several branches share such a node, StoreFile's size estimate counts it from its own parent only
 #define NODE_AIRSPLIT		BIT(29)
+//puncho - Phase 2C 2C-6 (F7): StoreTree_r stored this air split node; its area number holds the node number it returned
+#define NODE_AIRSTORED		BIT(28)
 
 //puncho - TC1: skipped types keep their old behavior; only output failure fails a command.
 enum aasBuildResult_t
