@@ -355,10 +355,10 @@ idCVar r_horizonBendStrength( "r_horizonBendStrength", "2.5", CVAR_RENDERER | CV
 idCVar r_horizonBendOffset( "r_horizonBendOffset", "0.15", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal N.L threshold on shadow-mapped lights ( 0.15 = today )", 0.0f, 0.5f );
 // ---- END MS ----
 // ---- MS ( S2 ) ----
-idCVar r_lightFacingGate( "r_lightFacingGate", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S2: fade direct diffuse and specular out within 7 deg past geometric terminator ( N_geo.L < 0 )" );
+idCVar r_lightFacingGate( "r_lightFacingGate", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S2: fade direct diffuse and specular out within 7 deg past geometric terminator ( N_geo.L < 0 )" );
 // ---- END MS ----
 // ---- MS ( S3 ) ----
-idCVar r_diffuseSpecularShare( "r_diffuseSpecularShare", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S3: direct PBR diffuse yields to highlight by ( 1 - F ) for Lambert, Oren-Nayar and Minnaert" );
+idCVar r_diffuseSpecularShare( "r_diffuseSpecularShare", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S3: direct PBR diffuse yields to highlight by ( 1 - F ) for Lambert, Oren-Nayar and Minnaert" );
 // ---- END MS ----
 // ---- MS ( S4 ) ----
 idCVar r_legacyMetalRamp( "r_legacyMetalRamp", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "S4: Doom 3 specular-map metal threshold smoothstep half-width ( 0 = hard step, up to 0.3 )", 0.0f, 0.3f );
