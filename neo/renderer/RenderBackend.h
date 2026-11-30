@@ -626,6 +626,9 @@ private:
 	void							SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode );
 	bool							ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const;
 	// ---- END TRACK T ----
+	// ---- MS ( S-b1 EXT ) ----
+	bool							shadingExtView;		// set once per view in DrawViewInternal ( R_ViewUsesShadingExt )
+	// ---- END MS ----
 	MipMapGenPass*					hiZGenPass;
 	TonemapPass*					toneMapPass;
 	// ---- TRACK G: the bloom of the main view; made and deleted by the backend's GL_StartFrame and ClearCaches ----

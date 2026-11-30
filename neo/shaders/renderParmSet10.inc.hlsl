@@ -66,6 +66,10 @@ struct renderParmSet10_t
     float4 rpUser0; // texture light: 0; emitter: (mode 8+, ids, spot cotH cotV | omni/sun ry rz)
     float4 rpUser1; // emitter: (k, inner, squareness, penumbra)
     float4 rpUser2; // emitter: (patternStrength, patternScale, patternPhase, energyClamp)
+	// ---- MS ( S-b1 EXT ) ----
+	float4 rpShading;			// x = diffuse model (0..4), y = model value, z = switch bits (1 S2, 2 S3, 4 A2, 8 T1), w = bump contrast scale
+	float4 rpShadingTune;		// x = horizon bend strength, y = horizon bend offset, z = S4 metal ramp half-width, w = S2 facing gate steepness
+	// ---- END MS ----
 };
 
 #if USE_PUSH_CONSTANTS

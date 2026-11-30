@@ -3612,6 +3612,9 @@ idRenderBackend::idRenderBackend()
 	softParticleDepthValid = false;
 	softParticleStageParmsSet = false;
 	// ---- END TRACK T ----
+	// ---- MS ( S-b1 EXT ) ----
+	shadingExtView = false;
+	// ---- END MS ----
 
 	memset( &glConfig, 0, sizeof( glConfig ) );
 

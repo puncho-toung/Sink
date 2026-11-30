@@ -89,6 +89,10 @@ struct renderParmSet9_t
 	float4 rpShadowBias;		// S: sun bias scale, regular bias scale; F4: the sun's rows ( its cascades ), the sun's fade
 	float4 rpShadowFilter;		// S: sample count, texel step ( jitter scale / atlas size ), noise scale, frame index
 	float4 rpForwardView;		// F: x, y = the view's top-left pixel in the target, z = 1 / r_lightScale, w = 1: the light loop adds nothing
+	// ---- MS ( S-b1 EXT ) ----
+	float4 rpShading;			// x = diffuse model (0..4), y = model value, z = switch bits (1 S2, 2 S3, 4 A2, 8 T1), w = bump contrast scale
+	float4 rpShadingTune;		// x = horizon bend strength, y = horizon bend offset, z = S4 metal ramp half-width, w = S2 facing gate steepness
+	// ---- END MS ----
 };
 
 #if USE_PUSH_CONSTANTS

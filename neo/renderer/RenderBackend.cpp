@@ -135,6 +135,21 @@ idCVar r_skipInteractionFastPath( "r_skipInteractionFastPath", "1", CVAR_RENDERE
 idCVar r_useLightStencilSelect( "r_useLightStencilSelect", "0", CVAR_RENDERER | CVAR_BOOL, "use stencil select pass" );
 static idCVar r_logCameraCuts( "r_logCameraCuts", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "print a line for every camera cut that drops the motion vectors and the TAA history" );
 
+// ---- MS ( S-b1 EXT ) ----
+static bool R_ViewUsesShadingExt()
+{
+	if( r_shadingExtForce.GetBool() )
+	{
+		return true;
+	}
+	// S-b2 / S-c cvars plug in here ( plan 2.3 ):
+	// r_diffuseModel != 0, r_normalContrastScale != 1, r_horizonBendStrength != 2.5,
+	// r_horizonBendOffset != 0.15, r_lightFacingGate, r_diffuseSpecularShare,
+	// r_legacyMetalRamp > 0, r_specularAA
+	return false;
+}
+// ---- END MS ----
+
 // ---- TRACK J ( WP-J32 ): supersampling's copies of the screen ( supersample-2026-11-27/00-PROPOSAL.md, 2.7 ) ----
 static idCVar r_supersampleCopyAlways( "r_supersampleCopyAlways", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer: 1 = a view drawn above factor 1 makes the first copy of the screen ( for reflections ) whether or not it draws a surface that reads it, as every view does at factor 1" );
 
@@ -1980,6 +1995,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		}
 	}
 	// ---- END TRACK F ----
+	// ---- MS ( S-b1 EXT ) ----
+	if( shadingExtView && ( useIBL || setInteractionShader ) )
+	{
+		renderProgManager.BindShader_ShadingExtTwin();
+	}
+	// ---- END MS ----
 
 	// texture 0 will be the per-surface bump map
 	GL_SelectTexture( INTERACTION_TEXUNIT_BUMP );
@@ -7954,6 +7975,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		windowCoordParm[2] = w;
 		windowCoordParm[3] = h;
 		SetFragmentParm( RENDERPARM_WINDOWCOORD, windowCoordParm ); // rpWindowCoord
+		// ---- MS ( S-b1 EXT ) ----
+		shadingExtView = R_ViewUsesShadingExt();
+		const float shadingParm[4] = { 0.0f, 0.0f, 0.0f, 1.0f };			// model=0 (Lambert), value=0, bits=0, bumpContrastScale=1
+		const float shadingTuneParm[4] = { 2.5f, 0.15f, 0.0f, 8.0f };		// horizonStrength=2.5, horizonOffset=0.15, metalRamp=0, facingGateSteepness=8
+		SetFragmentParm( RENDERPARM_SHADING, shadingParm );
+		SetFragmentParm( RENDERPARM_SHADING_TUNE, shadingTuneParm );
+		// ---- END MS ----
 	}
 
 	//-------------------------------------------------
