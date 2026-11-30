@@ -420,6 +420,10 @@ static void BuildTable()
 	Toggle( "Anisotropic Highlights", "r_anisotropicSpecular" )
 	.Desc( "Stretches highlights and probe reflections across the grain on brushed metal, hair and other materials with the anisotropy keyword." );
 	// ---- END MS ----
+	// ---- MS ( P1, lane M ) ----
+	Toggle( "Sharper Texture Mips", "image_mipFilter" ).Flags( OPTF_MAP_RELOAD )
+	.Desc( "Builds the smaller copies of textures that have a source picture with correct colour, no darkening with distance, chains down to 1 x 1, fences and leaves that keep their holes and wires, and a crisper filter. Shipped textures without a source keep their shipped copies. Takes effect for textures loaded afterwards; the console's reloadImages applies it now." );
+	// ---- END MS ----
 	Toggle( "Highlight Antialiasing", "r_specularAA" )
 	.Desc( "Widens specular roughness where the shading normal turns steeply across a pixel, reducing highlight shimmer on bumpy surfaces; acts on highlights only ( texture colour shimmer is untouched ) and is best judged in MSAA mode while moving." );
 	// ---- END MS ----
