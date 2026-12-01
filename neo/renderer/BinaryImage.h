@@ -63,15 +63,17 @@ public:
 	ID_TIME_T			LoadFromGeneratedFile( ID_TIME_T sourceFileTime );
 	ID_TIME_T			WriteGeneratedFile( ID_TIME_T sourceFileTime );
 
-	const bimageFile_t& GetFileHeader()
+	// ---- TRACK J ( WP-J12 ) ----
+	const bimageFile_t& GetFileHeader() const		// const, so R_NormalVarianceBaseCRC can read a const base
 	{
 		return fileData;
 	}
 
-	int					NumImages()
+	int					NumImages() const
 	{
 		return images.Num();
 	}
+	// ---- END TRACK J ----
 	const bimageImage_t& 	GetImageHeader( int i ) const
 	{
 		return images[i];
@@ -81,6 +83,15 @@ public:
 		return images[i].data;
 	}
 	static void			GetGeneratedFileName( idStr& gfn, const char* imageName );
+
+	// ---- TRACK J ( WP-J12 ) ----
+#if !defined( DMAP )
+	// NormalVariance.cpp: this image becomes src ( a 2D DXT5 CFM_NORMAL_DXT5 chain of more than one level ) with the
+	// normal variance each level k >= 1 lost written into its colour blocks' red endpoints; every other bit, header and
+	// size as src's; colour format CFM_NORMAL_DXT5_NV. False, and this image left as it was, when src is not such a chain
+	bool				DeriveNormalVarianceFrom( const idBinaryImage& src );
+#endif
+	// ---- END TRACK J ----
 
 private:
 	idStr				imgName;			// game path, including extension (except for cube maps), may be an image program

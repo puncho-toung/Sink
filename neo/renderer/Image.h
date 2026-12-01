@@ -136,6 +136,9 @@ enum textureColor_t
 	CFM_NORMAL_DXT5,		// XY format and use the fast DXT5 compressor
 	CFM_YCOCG_DXT5,			// convert RGBA to CoCg_Y format
 	CFM_GREEN_ALPHA,		// Copy the alpha channel to green
+	// ---- TRACK J ( WP-J12 ) ----
+	CFM_NORMAL_DXT5_NV,		// a CFM_NORMAL_DXT5 side file ( _nv ) whose red endpoints hold the normal variance its mips lost
+	// ---- END TRACK J ----
 };
 
 /*
@@ -287,6 +290,10 @@ ID_INLINE bool R_UseMipFilterFor2D( textureUsage_t usage, cubeFiles_t cubeFiles,
 		   && ( usage != TD_FONT && usage != TD_HDR_LIGHTPROBE && usage != TD_HDRI );
 }
 // ---- END MS ----
+
+// ---- TRACK J ( WP-J12 ) ----
+extern idCVar image_normalVariance;		// NormalVariance.cpp, the engine's only: rbdmap neither defines nor reads it
+// ---- END TRACK J ----
 
 #define	MAX_IMAGE_NAME	256
 
