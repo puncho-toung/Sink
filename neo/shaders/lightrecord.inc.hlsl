@@ -180,11 +180,6 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// frame is linear in the pixel and the origin is one for the draw, so frame . origin interpolates as the product
 	// does; frame . position was formed per vertex. Normalised per pixel, as the legacy pixel stage does
 	const float3 toLight = L.originInvRadiusSq.xyz - s.position;		// the direction itself, for the shadow face
-	// ---- TRACK J ( WP-J10 ): the lamp's radius ( the record's color.w holds it over 3, 0 = a point ) widens the highlight, Karis's D
-	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only; at radius 0 lampK is 0 and alpha' is alpha
-	// bit for bit ( interaction.ps.hlsl and interactionSM.ps.hlsl take the same from rpLocalLightOrigin.w )
-	const float lampK = L.color.w * rsqrt( max( dot( toLight, toLight ), 1e-6 ) );	// color.w holds R / 3
-	// ---- END TRACK J ----
 	const float3 lightOrigin = L.originInvRadiusSq.xyz;
 	const float3 lightVector = normalize( float3( dot( s.tangent, lightOrigin ), dot( s.bitangent, lightOrigin ), dot( s.normal, lightOrigin ) ) - s.positionTS );
 
@@ -291,6 +286,11 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	//puncho end
 
 	// ---- MS ( S-a F1 ) ----
+	// ---- TRACK J ( WP-J10 ): the lamp's radius ( the record's color.w holds it over 3, 0 = a point ) widens the highlight, Karis's D
+	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only. Formed here, after the early-outs and before
+	// the taps, so one scalar crosses them, not toLight ( interaction.ps.hlsl and interactionSM.ps.hlsl take the same )
+	const float lampK = L.color.w * rsqrt( max( dot( toLight, toLight ), 1e-6 ) );
+	// ---- END TRACK J ----
 	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir.w ) : 1.0;
 	// ---- END MS ----
 	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
@@ -386,16 +386,19 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		else
 		// ---- END TRACK J ----
 		{
-			const float lampAlpha = min( s.rr + lampK, 1.0 );				// TRACK J ( WP-J10 )
-			const float lampAlpha2 = lampAlpha * lampAlpha;
+			// TRACK J ( WP-J10 ): alpha'^2 as s.rrrr plus the lamp's add, so with no lamp it is s.rrrr itself, as the driver folds it
+			const float lampAdd = min( lampK, max( 1.0 - s.rr, 0.0 ) );
+			const float lampAlpha2 = s.rrrr + lampAdd * ( 2.0 * s.rr + lampAdd );
 			const float D_denom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
 			D = shadowBody ? lampAlpha2 / ( PI * D_denom * D_denom ) : lampAlpha2 / ( 3.14159f * D_denom * D_denom );
 		}
 		Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
 	}
 #else
-	const float lampAlpha = min( s.rr + lampK, 1.0 );					// TRACK J ( WP-J10 )
-	const float lampAlpha2 = lampAlpha * lampAlpha;
+	// TRACK J ( WP-J10 ): alpha'^2 = ( alpha + add )^2 written as s.rrrr plus the add's part, so with no lamp it is s.rrrr itself,
+	// which the driver may have simplified ( roughness = sqrt( sqrt( x ) ) gives rrrr = x; BRDF.inc.hlsl's note of 2026-12-01 )
+	const float lampAdd = min( lampK, max( 1.0 - s.rr, 0.0 ) );
+	const float lampAlpha2 = s.rrrr + lampAdd * ( 2.0 * s.rr + lampAdd );
 	const float D_denom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
 	const float D = shadowBody ? lampAlpha2 / ( PI * D_denom * D_denom ) : lampAlpha2 / ( 3.14159f * D_denom * D_denom );
 	const float Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );

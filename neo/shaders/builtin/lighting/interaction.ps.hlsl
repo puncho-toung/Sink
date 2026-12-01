@@ -302,11 +302,13 @@ void main( PS_IN fragment, out PS_OUT result )
     float rr = roughness * roughness;
     float rrrr = rr * rr;
 	// ---- TRACK J ( WP-J10 ): the lamp's radius ( rpLocalLightOrigin.w holds it over 3, 0 = a point ) widens the highlight, Karis's D
-	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only; at radius 0 lampK is 0 and alpha' is
-	// alpha bit for bit. The distance is the tangent-space light vector's length, in the model's units ( a scaled model differs from the forward loop )
+	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only; at radius 0 lampK is 0 and D is today's
+	// bit for bit. The distance is the tangent-space light vector's length, in the model's units ( a scaled model differs from the forward loop )
 	const float lampK = pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord0.xyz, fragment.texcoord0.xyz ), 1e-6 ) );	// w holds R / 3
-	const float lampAlpha = min( rr + lampK, 1.0 );
-	const float lampAlpha2 = lampAlpha * lampAlpha;
+	// alpha'^2 as rrrr plus the add's part, so with no lamp it is rrrr itself, as the driver may have simplified it
+	// ( roughness = sqrt( sqrt( x ) ) gives rrrr = x; BRDF.inc.hlsl's note of 2026-12-01 )
+	const float lampAdd = min( lampK, max( 1.0 - rr, 0.0 ) );
+	const float lampAlpha2 = rrrr + lampAdd * ( 2.0 * rr + lampAdd );
 	// ---- END TRACK J ----
 
 	// ---- MS ( A2 ) ----

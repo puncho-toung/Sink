@@ -50,9 +50,9 @@ idCVar r_useParallelAddLights( "r_useParallelAddLights", "1", CVAR_RENDERER | CV
 
 // ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness ( 01-lights.md B1, as cut by plan row 391 ) ----
 idCVar r_lightKeys( "r_lightKeys", "1", CVAR_RENDERER | CVAR_INTEGER, "1 = the lights' lamp_radius and shadow_softness keys apply; 0 = they are ignored ( today's light )", 0, 1 );
-idCVar r_lampRadiusForce( "r_lampRadiusForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light but a parallel one this lamp_radius ( 0 to 256 units ); -1 = each light's own key" );
-idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light but a parallel one this shadow_softness ( 0.4 to 8 ); 0 = every light's key absent ( the softness from its lamp_radius ); -1 = each light's own key" );
-idCVar r_lightKeysLog( "r_lightKeysLog", "0", CVAR_RENDERER | CVAR_BOOL, "test: print every shadowed light's picked and drawn shadow map size, the filter's step and the lamp's radius, once per view" );
+idCVar r_lampRadiusForce( "r_lampRadiusForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light this lamp_radius ( 0 to 256 units ), but a parallel, ambient, fog or blend light; -1 = each light's own key" );
+idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light this shadow_softness ( 0.4 to 8 ), but a parallel, ambient, fog or blend light; 0 = every light's key absent ( the softness from its lamp_radius ); -1 = each light's own key" );
+idCVar r_lightKeysLog( "r_lightKeysLog", "0", CVAR_RENDERER | CVAR_BOOL, "test: print every shadowed light's picked and drawn shadow map size, the filter's step and the lamp's radius, once per view ( the lights are then added serially; the shadow cache's atlas plan may still lower a level under pressure, after this )" );
 
 /*
 ====================
@@ -125,6 +125,12 @@ static float R_LightShadowSoftness( const idRenderLightLocal* light, const float
 	if( R_LightUsesEmitterPath( parms.emitter ) )
 	{
 		dRef = parms.emitter.start + parms.emitter.size;
+		if( parms.emitter.shape == EM_SPOT )
+		{
+			// an emitter spot's map is its cone's frustum ( RenderWorld_defs.cpp, tanHalfH and tanHalfV ); target, right and up
+			// are zero on an emitter
+			tanHalf = Max( parms.emitter.tanHalfH, parms.emitter.tanHalfV );
+		}
 	}
 	const float denom = Max( r_shadowMapJitterScale.GetFloat(), 0.01f ) * 2.0f * Max( tanHalf, 0.01f ) * Max( dRef, 1.0f );
 	return idMath::ClampFloat( 0.4f, 8.0f, lampRadius * float( shadowMapResolutions[ pickedLod ] ) / denom );
@@ -831,8 +837,8 @@ static void R_AddSingleLight( viewLight_t* vLight )
 				float stepScale = 1.0f;
 				lod = R_LightSoftnessLevel( softness, picked, stepScale );
 				vLight->SetShadowStepScale( stepScale );
-				// the test log: only when the lights are added serially ( common->Printf is not for the frontend's jobs )
-				if( r_lightKeysLog.GetBool() && !r_useParallelAddLights.GetBool() )
+				// the test log ( R_AddLights then adds the lights serially: common->Printf is not for the frontend's jobs )
+				if( r_lightKeysLog.GetBool() )
 				{
 					common->Printf( "lightKeys: light %d at %s softness %.3f picked %d ( %d ) drawn %d ( %d ) step %.4f ( %.3f texels ) lamp %.2f\n",
 									light->index, light->parms.origin.ToString( 0 ), softness, picked, shadowMapResolutions[ picked ], lod,
@@ -1203,7 +1209,7 @@ void R_AddLights()
 	// check each light individually, possibly in parallel
 	//-------------------------------------------------
 
-	if( r_useParallelAddLights.GetBool() )
+	if( r_useParallelAddLights.GetBool() && !r_lightKeysLog.GetBool() )		// TRACK J ( WP-J10 ): the test log prints from R_AddSingleLight, so serially
 	{
 		for( viewLight_t* vLight = tr.viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 		{

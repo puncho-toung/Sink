@@ -123,6 +123,11 @@ public:
 	int			volumetricMode;	// spawnarg "volumetric": 0 = automatic, 1 = always, 2 = never
 	bool		emitGlow;		// WP-J21: spawnarg "emit_glow", 1 by default: 0 = the light's fog and its visual model give no bloom glow ( the Bloom tab, every light )
 	LightBloom	bloom;			// WP-J27: the bloom_* keys ( the Bloom tab, every light )
+	// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness ----
+	float		lampRadius;			// spawnarg "lamp_radius", 0 to 256 units, 0 = a point ( deleted when 0 )
+	bool		shadowSoftnessOwn;	// spawnarg "shadow_softness" is on the light; without it the softness follows lamp_radius
+	float		shadowSoftness;		// spawnarg "shadow_softness", 0.4 to 8, 1 = today's edge; written only where shadowSoftnessOwn
+	// ---- END TRACK J ----
 
 	emitterData_t	emitter;			// the emitter and emit_* keys; disabled on a texture light
 	bool		autoRange;			// emit_auto_range, read by the editors only

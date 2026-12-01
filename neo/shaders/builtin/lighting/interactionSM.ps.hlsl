@@ -293,6 +293,16 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 
 
+	// ---- TRACK J ( WP-J10 ): the lamp's term for the highlight below ( rpLocalLightOrigin.w holds its radius over 3, 0 = a
+	// point ), one scalar formed before the shadow taps from the world vector to the light ( texcoord8, as the forward loop's
+	// distance ); a sun has no lamp ( R_LightTakesKeys ), and its program reads no texcoord8
+#if LIGHT_PARALLEL
+	const float lampK = 0.0;
+#else
+	const float lampK = pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord8.xyz, fragment.texcoord8.xyz ), 1e-6 ) );
+#endif
+	// ---- END TRACK J ----
+
 	//
 	// shadow mapping
 	//
@@ -735,12 +745,12 @@ void main( PS_IN fragment, out PS_OUT result )
 
     float rr = roughness * roughness;
     float rrrr = rr * rr;
-	// ---- TRACK J ( WP-J10 ): the lamp's radius ( rpLocalLightOrigin.w holds it over 3, 0 = a point ) widens the highlight, Karis's D
-	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only; at radius 0 lampK is 0 and alpha' is
-	// alpha bit for bit. The distance is the world vector to the light's origin ( texcoord8, interactionSM.vs.hlsl ), as the forward loop's
-	const float lampK = pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord8.xyz, fragment.texcoord8.xyz ), 1e-6 ) );	// w holds R / 3
-	const float lampAlpha = min( rr + lampK, 1.0 );
-	const float lampAlpha2 = lampAlpha * lampAlpha;
+	// ---- TRACK J ( WP-J10 ): the lamp's radius widens the highlight, Karis's D modification: alpha' = min( alpha + radius /
+	// ( 3 distance ), 1 ), in D only; lampK is formed before the shadow taps ( above ). At radius 0 D is today's bit for bit
+	// alpha'^2 as rrrr plus the add's part, so with no lamp it is rrrr itself, as the driver may have simplified it
+	// ( roughness = sqrt( sqrt( x ) ) gives rrrr = x; BRDF.inc.hlsl's note of 2026-12-01 )
+	const float lampAdd = min( lampK, max( 1.0 - rr, 0.0 ) );
+	const float lampAlpha2 = rrrr + lampAdd * ( 2.0 * rr + lampAdd );
 	// ---- END TRACK J ----
 
 	// ---- MS ( A2 ) ----

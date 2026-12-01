@@ -84,6 +84,7 @@ viewLight_t* R_SetLightDefViewLight( idRenderLightLocal* light )
 	vLight->lightDef = light;
 	vLight->noSpecular = light->parms.noSpecular;	//puncho - E-R4-3 (L-D1): the back end reads this copy
 	vLight->cullFade = 1.0f;
+	vLight->SetShadowStepScale( 1.0f );		// TRACK J ( WP-J10 ): today's step until R_AddSingleLight reads the light's keys
 
 	// the scissorRect will be expanded as the light bounds is accepted into visible portal chains
 	// and the scissor will be reduced in R_AddSingleLight based on the screen space projection

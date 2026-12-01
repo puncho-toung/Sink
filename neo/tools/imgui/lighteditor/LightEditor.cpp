@@ -976,6 +976,9 @@ void LightInfo::Defaults()
 	fogAlbedo = 0.0f;
 	fogEmission = 1.0f;
 	fogEdge = 0.0f;
+	lampRadius = 0.0f;			// WP-J10: the lamp's size and the shadow's softness
+	shadowSoftnessOwn = false;
+	shadowSoftness = 1.0f;
 	volumetricMode = 0;
 	emitGlow = true;			// WP-J21
 	bloom.Defaults();			// WP-J27
@@ -1007,6 +1010,9 @@ void LightInfo::RestoreKept( const LightInfo& kept )
 	fogAlbedo = kept.fogAlbedo;
 	fogEmission = kept.fogEmission;
 	fogEdge = kept.fogEdge;
+	lampRadius = kept.lampRadius;				// WP-J10: and the lamp's size and the shadow's softness
+	shadowSoftnessOwn = kept.shadowSoftnessOwn;
+	shadowSoftness = kept.shadowSoftness;
 	volumetricMode = kept.volumetricMode;
 	emitGlow = kept.emitGlow;	// WP-J21: and the emitter's switch with them
 	bloom = kept.bloom;			// WP-J27: and the light's own bloom
@@ -1059,6 +1065,29 @@ void LightInfo::DefaultSun()
 	ApplyEmitterShapeDefaults( *this, kept );
 }
 
+// ---- TRACK J ( WP-J10 ): a light-shape key as a float, or false where it is absent, empty ( a script's setKey writes ""
+// rather than deleting ), not a number, NaN or infinite ( strtof reads "nan" and "inf" as those, and idMath::ClampFloat
+// passes a NaN through ).
+// The editor's own copy of the reader idLight::ParseLightShapeKeys uses ( d3xp/Light.cpp ), so a light reads the same here as in the game
+static bool LightShapeKeyFloat( const idDict* d, const char* key, float& value )
+{
+	const idKeyValue* kv = d->FindKey( key );
+	if( kv == NULL || kv->GetValue().IsEmpty() )
+	{
+		return false;
+	}
+	const char* text = kv->GetValue().c_str();
+	char* end = NULL;
+	const float read = strtof( text, &end );
+	if( end == text || IEEE_FLT_IS_NAN( read ) || IEEE_FLT_IS_INF( read ) )
+	{
+		return false;
+	}
+	value = read;
+	return true;
+}
+// ---- END TRACK J ----
+
 void LightInfo::FromDict( const idDict* e )
 {
 	if( e->GetVector( "light_origin", "", origin ) )
@@ -1092,6 +1121,15 @@ void LightInfo::FromDict( const idDict* e )
 	fogAlbedo = idMath::ClampFloat( 0.0f, 1.0f, e->GetFloat( "fog_albedo", "0" ) );
 	fogEmission = idMath::ClampFloat( 0.0f, 8.0f, e->GetFloat( "fog_emission", "1" ) );
 	fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, e->GetFloat( "fog_edge", "0" ) );
+	// ---- TRACK J ( WP-J10 ): read as idLight::ParseLightShapeKeys reads them ( d3xp/Light.cpp ): a lamp_radius that is not a
+	// number reads 0; a shadow_softness of 0 or less, empty or not a number is no key at all, which is a state of its own,
+	// because without the key the softness follows the lamp's radius ( 1 when that is 0 )
+	float lampRead = 0.0f;
+	lampRadius = LightShapeKeyFloat( e, "lamp_radius", lampRead ) ? idMath::ClampFloat( 0.0f, 256.0f, lampRead ) : 0.0f;
+	float softnessRead = 1.0f;
+	shadowSoftnessOwn = LightShapeKeyFloat( e, "shadow_softness", softnessRead ) && softnessRead > 0.0f;
+	shadowSoftness = shadowSoftnessOwn ? idMath::ClampFloat( 0.4f, 8.0f, softnessRead ) : 1.0f;
+	// ---- END TRACK J ----
 	volumetricMode = idMath::ClampInt( 0, 2, e->GetInt( "volumetric", 0 ) );
 	emitGlow = e->GetBool( LIGHT_EMIT_GLOW_KEY, "1" );		// WP-J21: as idGameEdit::ParseSpawnArgsToRenderLight reads it
 	bloom.FromDict( e );									// WP-J27: as idLight::ParseBloomStyle reads them, every shape's keys
@@ -1414,6 +1452,8 @@ void LightInfo::ToDict( idDict* e )
 	e->Set( "fog_albedo", ( fogAlbedo > 0.0f ) ? idStr( fogAlbedo ).c_str() : DELETE_VAL );
 	e->Set( "fog_emission", ( fogEmission != 1.0f ) ? idStr( fogEmission ).c_str() : DELETE_VAL );
 	e->Set( "fog_edge", ( fogEdge > 0.0f ) ? idStr( fogEdge ).c_str() : DELETE_VAL );
+	e->Set( "lamp_radius", ( lampRadius > 0.0f ) ? idStr( lampRadius ).c_str() : DELETE_VAL );		// WP-J10
+	e->Set( "shadow_softness", shadowSoftnessOwn ? idStr( shadowSoftness ).c_str() : DELETE_VAL );
 	if( volumetricMode == 1 || volumetricMode == 2 )
 	{
 		e->SetInt( "volumetric", volumetricMode );
@@ -3689,6 +3729,30 @@ void LightEditor::Draw()
 		// X0: the mapper's override of the lighting path ( track F ); Auto writes no key
 		static const char* forwardPathOptions[] = { "Auto", "Forward list", "Legacy" };
 		changes |= ImGui::Combo( "Lighting path", &cur.forwardMode, forwardPathOptions, IM_ARRAYSIZE( forwardPathOptions ) );
+
+		// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness, on every light but a sun, an ambient, a fog and a
+		// blend light, where the renderer ignores both keys ( R_LightTakesKeys, tr_frontend_addlights.cpp )
+		const idMaterial* shapeMaterial = ( cur.emitter.enabled || cur.strTexture.Length() == 0 ) ? NULL : declManager->FindMaterial( cur.strTexture, false );	// as LightIsFogLight: an emitter has no light material
+		const bool shapeKeysIgnored = shapeMaterial != NULL && ( shapeMaterial->IsAmbientLight() || shapeMaterial->IsFogLight() || shapeMaterial->IsBlendLight() );
+		if( !shapeKeysIgnored && cur.lightType != LIGHT_SUN )
+		{
+			ImGui::SeparatorText( "Shape of the light" );
+
+			changes |= LightBloomSlider( "Lamp radius", cur.lampRadius, 0.0f, 256.0f, 0.0f, "%.1f units",
+										 "The lamp's size: widens the highlight and softens the shadow. 0 = a point" );
+
+			changes |= ImGui::Checkbox( "Own shadow softness", &cur.shadowSoftnessOwn );
+			if( cur.shadowSoftnessOwn )
+			{
+				changes |= LightBloomSlider( "Shadow softness", cur.shadowSoftness, 0.4f, 8.0f, 1.0f, "%.2f",
+											 "1 = the usual edge, 2 = twice as soft. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail" );
+			}
+			else
+			{
+				ImGui::TextDisabled( "Softness follows the lamp radius" );
+			}
+		}
+		// ---- END TRACK J ----
 
 		// V7 ( row 51 ): the light in the froxel fog, the key volumetric; a fog light's own choice is its Fog tab's "Drawn by"
 		if( !LightIsFogLight( cur ) )
@@ -7538,6 +7602,79 @@ static void SelfTestFogKeys( LightSelfTest& test )
 	// ---- END WP-J27 ----
 }
 
+// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness ( lamp_radius and shadow_softness ): round trips, a
+// default that writes no key, an explicit 1 that is a key of its own, the clamps and values that are not numbers, and a
+// type switch that keeps them, all as idLight::ParseLightShapeKeys reads them ( d3xp/Light.cpp )
+static void SelfTestLightShapeKeys( LightSelfTest& test )
+{
+	LightInfo first;
+	LightInfo second;
+	idDict written;
+
+	idDict lamp;
+	lamp.Set( "classname", "light" );
+	lamp.Set( "light_radius", "128 128 128" );
+	lamp.Set( "texture", "lights/squarelight1" );
+	lamp.Set( "lamp_radius", "24" );
+	lamp.Set( "shadow_softness", "2" );
+	const bool lampSame = SelfTestRoundTrip( lamp, first, second, written );
+	test.Check( lampSame && first.lampRadius == 24.0f && first.shadowSoftnessOwn && first.shadowSoftness == 2.0f
+				&& idStr::Cmp( written.GetString( "lamp_radius" ), "24" ) == 0 && idStr::Cmp( written.GetString( "shadow_softness" ), "2" ) == 0
+				&& second.lampRadius == first.lampRadius && second.shadowSoftnessOwn == first.shadowSoftnessOwn
+				&& second.shadowSoftness == first.shadowSoftness,
+				"WP-J10 LS-01: lamp_radius and shadow_softness round trip: parse, write, parse again gives the same fields" );
+
+	idDict point = lamp;
+	point.Set( "lamp_radius", "0" );
+	point.Delete( "shadow_softness" );
+	const bool pointSame = SelfTestRoundTrip( point, first, second, written );
+	test.Check( pointSame && first.lampRadius == 0.0f && !first.shadowSoftnessOwn && SelfTestDeletes( written, "lamp_radius" )
+				&& SelfTestDeletes( written, "shadow_softness" ),
+				"WP-J10 LS-02: a 0 lamp and no shadow_softness write no key and delete a stale one" );
+
+	idDict explicitOne = lamp;
+	explicitOne.Set( "lamp_radius", "32" );
+	explicitOne.Set( "shadow_softness", "1" );
+	const bool explicitSame = SelfTestRoundTrip( explicitOne, first, second, written );
+	test.Check( explicitSame && first.lampRadius == 32.0f && first.shadowSoftnessOwn && first.shadowSoftness == 1.0f
+				&& idStr::Cmp( written.GetString( "lamp_radius" ), "32" ) == 0 && idStr::Cmp( written.GetString( "shadow_softness" ), "1" ) == 0,
+				"WP-J10 LS-03: an explicit shadow_softness 1 is a key of its own, unlike no key at all" );
+
+	// a value above the range clamps, and a negative, a nan or an empty value reads as no key: 0
+	static const char* const radiusValues[] = { "500", "-4", "nan", "", "inf" };
+	static const float radiusRead[] = { 256.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	// a value outside 0.4 to 8 clamps, and 0, a nan, an empty value or text is no key at all, which leaves the softness at 1
+	static const char* const softnessValues[] = { "0.1", "16", "0", "nan", "", "abc" };
+	static const bool softnessOwn[] = { true, true, false, false, false, false };
+	static const float softnessRead[] = { 0.4f, 8.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+	static const int numRadiusValues = sizeof( radiusValues ) / sizeof( radiusValues[ 0 ] );
+	static const int numSoftnessValues = sizeof( softnessValues ) / sizeof( softnessValues[ 0 ] );
+	bool junkOK = true;
+	for( int i = 0; i < numRadiusValues; i++ )
+	{
+		idDict junk = lamp;
+		junk.Set( "lamp_radius", radiusValues[ i ] );
+		junk.Delete( "shadow_softness" );
+		first.FromDict( &junk );
+		junkOK &= first.lampRadius == radiusRead[ i ];
+	}
+	for( int i = 0; i < numSoftnessValues; i++ )
+	{
+		idDict junk = lamp;
+		junk.Delete( "lamp_radius" );
+		junk.Set( "shadow_softness", softnessValues[ i ] );
+		first.FromDict( &junk );
+		junkOK &= first.shadowSoftnessOwn == softnessOwn[ i ] && first.shadowSoftness == softnessRead[ i ];
+	}
+	test.Check( junkOK, "WP-J10 LS-04: lamp_radius clamps to 256 and reads 0 for a negative, a nan, an inf or an empty value; shadow_softness clamps to 0.4 and 8 and is no key for 0, a nan, an empty value or text" );
+
+	first.FromDict( &lamp );
+	first.DefaultProjected();
+	test.Check( first.lampRadius == 24.0f && first.shadowSoftnessOwn && first.shadowSoftness == 2.0f,
+				"WP-J10 LS-05: a type switch keeps the lamp's radius and the shadow's softness" );
+}
+// ---- END TRACK J ----
+
 #endif // !ID_RETAIL
 
 } //namespace ImGuiTools
@@ -7562,6 +7699,7 @@ CONSOLE_COMMAND( le_selfTest, "checks the easy-mode light geometry contracts and
 	//puncho end
 	ImGuiTools::SelfTestOpenMode( test );
 	ImGuiTools::SelfTestFogKeys( test );		// V7
+	ImGuiTools::SelfTestLightShapeKeys( test );		// WP-J10: lamp_radius and shadow_softness
 
 	common->Printf( "le_selfTest: %d checks, %d passed, %d failed\n", test.run, test.run - test.failed, test.failed );
 }
