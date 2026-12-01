@@ -31,6 +31,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 #include "DXT/DXTCodec.h"
 #include "NormalVariance.h"
+#include <atomic>					// WP-J12c, review fix F3: the temporary files' sequence
+#if !defined( _WIN32 )
+	#include <unistd.h>				// getpid
+#endif
 
 /*
 ================================================================================================
@@ -1056,15 +1060,82 @@ bool R_NormalVarianceWriteBase( idFile* file, const idBinaryImage& image, ID_TIM
 
 /*
 ========================
+R_NormalVarianceTemporaryName
+
+review fix F3: <generated file>.<pid>.<sequence>.tmp, a process-wide atomic counter making the sequence, so no two
+writers ( two engines on one farm, two loads in one engine ) share a temporary file: with one shared name the second
+open truncated the first writer's file, which the first then renamed over the base
+========================
+*/
+static std::atomic<unsigned int> nvTemporarySequence( 0 );
+
+void R_NormalVarianceTemporaryName( idStr& temporaryName, const char* binaryFileName )
+{
+#if defined( _WIN32 )
+	const unsigned int pid = ( unsigned int )GetCurrentProcessId();
+#else
+	const unsigned int pid = ( unsigned int )getpid();
+#endif
+	const unsigned int sequence = nvTemporarySequence.fetch_add( 1, std::memory_order_relaxed );
+	temporaryName.Format( "%s.%u.%u.tmp", binaryFileName, pid, sequence );
+}
+
+/*
+========================
+R_NormalVarianceIsTemporaryOf
+========================
+*/
+bool R_NormalVarianceIsTemporaryOf( const char* temporaryName, const char* binaryFileName )
+{
+	const int baseLength = idStr::Length( binaryFileName );
+	const int length = idStr::Length( temporaryName );
+	return ( baseLength > 0 ) && ( length > baseLength + 4 ) && ( idStr::Cmpn( temporaryName, binaryFileName, baseLength ) == 0 )
+		   && ( temporaryName[baseLength] == '.' ) && ( idStr::Cmp( temporaryName + length - 4, ".tmp" ) == 0 );
+}
+
+/*
+========================
+R_NormalVarianceUnlinkTemporary
+
+review fix F8: a temporary file removed by its own full path, as idFile_WriteBuffer::Abort removes one, never by the
+relative name RemoveFile takes, which deletes under every search root and clears the layer sets. Only a name ending in
+.tmp is removed
+========================
+*/
+#if defined( _WIN32 )
+wchar_t* MakeWindowsLongPathW( const char* utf8Path );		// win_main.cpp ( the engine ), tools/compilers/main.cpp ( rbdmap )
+#endif
+
+static void R_NormalVarianceUnlinkTemporary( const idStr& fullPath )
+{
+	if( fullPath.Length() < 5 || idStr::Cmp( fullPath.c_str() + fullPath.Length() - 4, ".tmp" ) != 0 )
+	{
+		return;
+	}
+#if defined( _WIN32 )
+	wchar_t* widePath = MakeWindowsLongPathW( fullPath );
+	if( widePath != NULL )
+	{
+		DeleteFileW( widePath );
+		free( widePath );
+	}
+#else
+	remove( fullPath.c_str() );
+#endif
+}
+
+/*
+========================
 R_NormalVarianceOpenTemporary
 ========================
 */
 idFile* R_NormalVarianceOpenTemporary( const char* generatedName )
 {
-	idStr fileName;
-	idBinaryImage::GetGeneratedFileName( fileName, generatedName );
-	fileName += ".tmp";
-	return fileSystem->OpenFileWrite( fileName, "fs_basepath" );
+	idStr binaryFileName;
+	idBinaryImage::GetGeneratedFileName( binaryFileName, generatedName );
+	idStr temporaryName;
+	R_NormalVarianceTemporaryName( temporaryName, binaryFileName );
+	return fileSystem->OpenFileWrite( temporaryName, "fs_basepath" );
 }
 
 /*
@@ -1073,9 +1144,10 @@ idBinaryImage::WritePackedGeneratedFile
 
 the director's decision 5 ( review 1 ): never the truncating, unchecked WriteGeneratedFile over the only copy of a base.
 The temporary file is written through idFile_WriteBuffer ( Close checks the last flush; Abort closes and removes the
-file ), then renamed over the base ( POSIX rename, MoveFileEx MOVEFILE_REPLACE_EXISTING on Windows ): a reader, the
-prefetch worker or another engine on the farm sees the old base or the new one, and an engine killed while writing
-leaves the old base and a stale temporary file the next write truncates
+file ), then renamed over the base ( POSIX rename, MoveFileExW MOVEFILE_REPLACE_EXISTING on Windows ): a reader or
+another engine on the farm sees the old base or the new one. An engine killed while writing leaves the old base and its
+own temporary file ( review fix F3: its name is the process's, so no later write reuses it; normalVarianceProbe loaded
+counts such files )
 ========================
 */
 ID_TIME_T idBinaryImage::WritePackedGeneratedFile( ID_TIME_T sourceFileTime, idFile* temporary )
@@ -1084,15 +1156,22 @@ ID_TIME_T idBinaryImage::WritePackedGeneratedFile( ID_TIME_T sourceFileTime, idF
 	{
 		return FILE_NOT_FOUND_TIMESTAMP;
 	}
-	const idStr temporaryName = temporary->GetName();
-	idFile_WriteBuffer file;
-	file.Init( temporary );		// it owns the temporary file from here: Close or Abort closes it
-
 	idStr binaryFileName;
 	MakeGeneratedFileName( binaryFileName );
-	if( images.Num() < 2 || temporaryName.Icmp( binaryFileName + ".tmp" ) != 0 )
+	const idStr temporaryName = temporary->GetName();
+	const idStr temporaryPath = temporary->GetFullPath();
+	// review fix F3: nothing is written, renamed or removed unless the file is this base's own temporary file
+	if( !R_NormalVarianceIsTemporaryOf( temporaryName, binaryFileName ) )
 	{
-		file.Abort();			// not a packed base ( PackNormalVarianceFrom failed ), or another base's temporary file
+		idLib::Warning( "WritePackedGeneratedFile: '%s' is not a temporary file of '%s': closed and left as it is", temporaryName.c_str(), binaryFileName.c_str() );
+		fileSystem->CloseFile( temporary );
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	idFile_WriteBuffer file;
+	file.Init( temporary );		// it owns the temporary file from here: Close or Abort closes it
+	if( images.Num() < 2 )
+	{
+		file.Abort();			// not a packed base ( PackNormalVarianceFrom failed )
 		return FILE_NOT_FOUND_TIMESTAMP;
 	}
 
@@ -1110,8 +1189,33 @@ ID_TIME_T idBinaryImage::WritePackedGeneratedFile( ID_TIME_T sourceFileTime, idF
 	}
 	if( written == FILE_NOT_FOUND_TIMESTAMP || !fileSystem->RenameFile( temporaryName, binaryFileName, "fs_basepath" ) )
 	{
-		fileSystem->RemoveFile( temporaryName );
+		R_NormalVarianceUnlinkTemporary( temporaryPath );		// review fix F8
 		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	return written;
+}
+
+/*
+========================
+R_NormalVarianceWriteConversion
+========================
+*/
+ID_TIME_T R_NormalVarianceWriteConversion( idBinaryImage& im, idBinaryImage& packed, bool packedBaked, ID_TIME_T sourceFileTime, idFile* temporary )
+{
+	if( !packedBaked )
+	{
+		if( temporary != NULL )
+		{
+			const idStr temporaryPath = temporary->GetFullPath();
+			fileSystem->CloseFile( temporary );
+			R_NormalVarianceUnlinkTemporary( temporaryPath );
+		}
+		return im.WriteGeneratedFile( sourceFileTime );
+	}
+	const ID_TIME_T written = packed.WritePackedGeneratedFile( sourceFileTime, temporary );
+	if( written != FILE_NOT_FOUND_TIMESTAMP )
+	{
+		R_NormalVarianceRemoveSideFile( packed.GetName() );
 	}
 	return written;
 }
@@ -1122,14 +1226,18 @@ R_NormalVarianceLoadBaseFrom
 
 The trailer is read with the file LoadFromGeneratedFile read the levels from, at the position it left: the levels'
 end. A loaded level's dataSize is the GPU's, not the file's, so the levels' end is taken as the encoders write it, and
-the file's position after the read says whether its own sizes are those
+the file's position after the read says whether its own sizes are those. Review fix F6: the chain's CRC only with
+verifyCrc; without it a whole trailer ( both magics, a version above 0, the exact length ) is taken as it reads.
+Review fix F7: a whole trailer whose CRC fails, or whose version is not above 0, marks the base damaged
 ========================
 */
-bool R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile )
+bool R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile, bool verifyCrc )
 {
 	baseFile.packVersion = 0;
 	baseFile.levelsWhole = false;
 	baseFile.cut = false;
+	baseFile.crcChecked = false;
+	baseFile.damaged = false;
 	baseFile.length = file->Length();
 	baseFile.fullPath = file->GetFullPath();
 	if( !image.LoadFromGeneratedFile( file, sourceFileTime ) )
@@ -1164,9 +1272,24 @@ bool R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T
 	memcpy( &crc, trailer + 8, 4 );
 	idSwap::Big( version );
 	idSwap::Big( crc );
-	if( version > 0 && crc == R_NormalVarianceBaseCRC( image ) )
+	if( version <= 0 )
+	{
+		baseFile.damaged = true;
+		return true;
+	}
+	if( !verifyCrc )
 	{
 		baseFile.packVersion = version;
+		return true;
+	}
+	baseFile.crcChecked = true;
+	if( crc == R_NormalVarianceBaseCRC( image ) )
+	{
+		baseFile.packVersion = version;
+	}
+	else
+	{
+		baseFile.damaged = true;
 	}
 	return true;
 }
@@ -1176,7 +1299,7 @@ bool R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T
 R_NormalVarianceLoadBase
 ========================
 */
-ID_TIME_T R_NormalVarianceLoadBase( idBinaryImage& image, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile )
+ID_TIME_T R_NormalVarianceLoadBase( idBinaryImage& image, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile, bool verifyCrc )
 {
 	idStr fileName;
 	idBinaryImage::GetGeneratedFileName( fileName, image.GetName() );
@@ -1186,11 +1309,31 @@ ID_TIME_T R_NormalVarianceLoadBase( idBinaryImage& image, ID_TIME_T sourceFileTi
 		baseFile = nvBaseFile_t();
 		return FILE_NOT_FOUND_TIMESTAMP;
 	}
-	if( !R_NormalVarianceLoadBaseFrom( image, file, sourceFileTime, baseFile ) )
+	if( !R_NormalVarianceLoadBaseFrom( image, file, sourceFileTime, baseFile, verifyCrc ) )
 	{
 		return FILE_NOT_FOUND_TIMESTAMP;
 	}
 	return file->Timestamp();
+}
+
+/*
+========================
+R_NormalVarianceBaseStale
+========================
+*/
+bool R_NormalVarianceBaseStale( const nvBaseFile_t& baseFile, bool hasSource )
+{
+	return hasSource && ( baseFile.cut || baseFile.damaged );
+}
+
+/*
+========================
+R_NormalVarianceBaseMayPack
+========================
+*/
+bool R_NormalVarianceBaseMayPack( const nvBaseFile_t& baseFile )
+{
+	return baseFile.levelsWhole && !baseFile.cut && !baseFile.damaged && baseFile.packVersion < NORMAL_VARIANCE_PACK_VERSION;
 }
 
 /*
@@ -2044,8 +2187,8 @@ static bool R_NVTestSameBlocks( const idBinaryImage& a, const idBinaryImage& b )
 }
 
 // a memory file's bytes read back as a base, with lengthChange bytes off ( < 0 ) or on ( > 0 ) its end and the byte at
-// flip ( >= 0 ) flipped, or the trailer's version set to version ( > 0 )
-static bool R_NVTestReadBack( const idFile_Memory& written, int lengthChange, int flip, int version, idBinaryImage& image, nvBaseFile_t& baseFile )
+// flip ( >= 0 ) flipped, or the trailer's version set to version ( >= 0 ); the trailer's CRC checked with verifyCrc
+static bool R_NVTestReadBack( const idFile_Memory& written, int lengthChange, int flip, int version, bool verifyCrc, idBinaryImage& image, nvBaseFile_t& baseFile )
 {
 	const int length = written.Length() + lengthChange;
 	idTempArray<byte> bytes( Max( length, 1 ) );
@@ -2055,14 +2198,14 @@ static bool R_NVTestReadBack( const idFile_Memory& written, int lengthChange, in
 	{
 		bytes[flip] ^= 0x10;
 	}
-	if( version > 0 && length >= NORMAL_VARIANCE_TRAILER_BYTES )
+	if( version >= 0 && length >= NORMAL_VARIANCE_TRAILER_BYTES )
 	{
 		int bigVersion = version;
 		idSwap::Big( bigVersion );
 		memcpy( bytes.Ptr() + length - NORMAL_VARIANCE_TRAILER_BYTES + 4, &bigVersion, 4 );
 	}
 	idFile_Memory reader( "nvselftest_readback", ( const char* )bytes.Ptr(), length );
-	return R_NormalVarianceLoadBaseFrom( image, &reader, FILE_NOT_FOUND_TIMESTAMP, baseFile );
+	return R_NormalVarianceLoadBaseFrom( image, &reader, FILE_NOT_FOUND_TIMESTAMP, baseFile, verifyCrc );
 }
 
 static int R_NVTestPacked( int& checks )
@@ -2104,9 +2247,10 @@ static int R_NVTestPacked( int& checks )
 		const bool plainWritten = R_NormalVarianceWriteBase( &plainFile, base, sourceTime, false );
 		idBinaryImage plainLoaded( "nvselftest_pack" );
 		nvBaseFile_t plainState;
-		const bool plainRead = R_NVTestReadBack( plainFile, 0, -1, 0, plainLoaded, plainState );
+		const bool plainRead = R_NVTestReadBack( plainFile, 0, -1, -1, true, plainLoaded, plainState );
 		checks++;
-		if( !plainWritten || !plainRead || plainState.packVersion != 0 || !plainState.levelsWhole || plainState.cut )
+		if( !plainWritten || !plainRead || plainState.packVersion != 0 || !plainState.levelsWhole || plainState.cut || plainState.damaged
+				|| R_NormalVarianceBaseStale( plainState, true ) || ( eligible && !R_NormalVarianceBaseMayPack( plainState ) ) )
 		{
 			failed++;
 			notes += va( " the plain file reads back as version %d, whole %d, cut %d;", plainState.packVersion, plainState.levelsWhole ? 1 : 0, plainState.cut ? 1 : 0 );
@@ -2163,9 +2307,9 @@ static int R_NVTestPacked( int& checks )
 		// read back: packed, whole, the same blocks; derived again, itself
 		idBinaryImage readBack( "nvselftest_pack" );
 		nvBaseFile_t state;
-		const bool read = R_NVTestReadBack( converted, 0, -1, 0, readBack, state );
+		const bool read = R_NVTestReadBack( converted, 0, -1, -1, true, readBack, state );
 		checks++;
-		if( !read || state.packVersion != NORMAL_VARIANCE_PACK_VERSION || !state.levelsWhole || state.cut || !R_NVTestSameBlocks( readBack, packed )
+		if( !read || state.packVersion != NORMAL_VARIANCE_PACK_VERSION || !state.levelsWhole || state.cut || !state.crcChecked || state.damaged || R_NormalVarianceBaseMayPack( state ) || !R_NVTestSameBlocks( readBack, packed )
 				|| readBack.GetFileHeader().colorFormat != CFM_NORMAL_DXT5 || readBack.GetFileHeader().sourceFileTime != sourceTime )
 		{
 			failed++;
@@ -2209,41 +2353,192 @@ static int R_NVTestPacked( int& checks )
 			}
 		}
 
-		// cut, damaged and overlong files read as plain; a cut level as cut too; a later version as it is
+		// cut, damaged and overlong files read as plain; a cut level as cut too; a later version as it is. Review fix F7:
+		// with the CRC checked, a whole trailer whose CRC fails, or whose version is 0, marks the base damaged: built again
+		// with a source, used as it is without, never packed over. Review fix F6: without the CRC, a whole trailer is
+		// taken as it reads ( damage inside the levels is not seen there, only with the setting on )
+		const int levelByte = ( int )sizeof( bimageFile_t ) + 20 + 5;
+		const int crcByte = converted.Length() - 6;
+		const int laterVersion = NORMAL_VARIANCE_PACK_VERSION + 1;
 		struct
 		{
 			const char*	what;
 			int			lengthChange;
 			int			flip;
 			int			version;
-			int			packVersion;
+			int			packVersion;		// with the CRC checked
+			bool		damaged;
+			int			packVersionUnchecked;
+			bool		damagedUnchecked;
 			bool		cut;
 		} damaged[] =
 		{
-			{ "cut by 1 in the trailer",			-1,										-1,									0,	0,							false },
-			{ "cut to the levels' end",				-NORMAL_VARIANCE_TRAILER_BYTES,			-1,									0,	0,							false },
-			{ "cut by 1 in the last level",			-NORMAL_VARIANCE_TRAILER_BYTES - 1,		-1,									0,	0,							true },
-			{ "a byte flipped in level 0",			0,										( int )sizeof( bimageFile_t ) + 20 + 5,	0,	0,				false },
-			{ "a byte flipped in the trailer CRC",	0,										converted.Length() - 6,				0,	0,							false },
-			{ "1 byte overlong",					1,										-1,									0,	0,							false },
-			{ "a later bake's version",				0,										-1,									NORMAL_VARIANCE_PACK_VERSION + 1,	NORMAL_VARIANCE_PACK_VERSION + 1,	false },
+			{ "cut by 1 in the trailer",			-1,										-1,			-1,				0,				false,	0,				false,	false },
+			{ "cut to the levels' end",				-NORMAL_VARIANCE_TRAILER_BYTES,			-1,			-1,				0,				false,	0,				false,	false },
+			{ "cut by 1 in the last level",			-NORMAL_VARIANCE_TRAILER_BYTES - 1,		-1,			-1,				0,				false,	0,				false,	true },
+			{ "a byte flipped in level 0",			0,										levelByte,	-1,				0,				true,	1,				false,	false },
+			{ "a byte flipped in the trailer CRC",	0,										crcByte,	-1,				0,				true,	1,				false,	false },
+			{ "the trailer's version 0",			0,										-1,			0,				0,				true,	0,				true,	false },
+			{ "1 byte overlong",					1,										-1,			-1,				0,				false,	0,				false,	false },
+			{ "a later bake's version",				0,										-1,			laterVersion,	laterVersion,	false,	laterVersion,	false,	false },
 		};
 		for( const auto& d : damaged )
 		{
 			idBinaryImage cut( "nvselftest_pack" );
 			nvBaseFile_t cutState;
-			R_NVTestReadBack( converted, d.lengthChange, d.flip, d.version, cut, cutState );
-			checks++;
-			if( cutState.packVersion != d.packVersion || cutState.cut != d.cut )
+			R_NVTestReadBack( converted, d.lengthChange, d.flip, d.version, true, cut, cutState );
+			idBinaryImage unchecked( "nvselftest_pack" );
+			nvBaseFile_t uncheckedState;
+			R_NVTestReadBack( converted, d.lengthChange, d.flip, d.version, false, unchecked, uncheckedState );
+			checks += 2;
+			// the load's decisions on it: built again with a source ( cut or damaged ), packed in place only when neither
+			const bool stale = d.cut || d.damaged;
+			if( cutState.packVersion != d.packVersion || cutState.damaged != d.damaged || cutState.cut != d.cut || R_NormalVarianceBaseStale( cutState, true ) != stale
+					|| R_NormalVarianceBaseStale( cutState, false ) || ( stale && R_NormalVarianceBaseMayPack( cutState ) ) )
 			{
 				failed++;
-				notes += va( " %s: version %d, cut %d;", d.what, cutState.packVersion, cutState.cut ? 1 : 0 );
+				notes += va( " %s, CRC checked: version %d, damaged %d, cut %d;", d.what, cutState.packVersion, cutState.damaged ? 1 : 0, cutState.cut ? 1 : 0 );
+			}
+			if( uncheckedState.packVersion != d.packVersionUnchecked || uncheckedState.damaged != d.damagedUnchecked || uncheckedState.cut != d.cut || uncheckedState.crcChecked )
+			{
+				failed++;
+				notes += va( " %s, CRC unchecked: version %d, damaged %d, cut %d;", d.what, uncheckedState.packVersion, uncheckedState.damaged ? 1 : 0, uncheckedState.cut ? 1 : 0 );
 			}
 		}
 
-		common->Printf( "  %s %-44s %d levels, %d bytes: the two paths' files equal, the side file's blocks, idempotent, exported as the plain one, cut / damaged / overlong read as plain%s\n",
+		common->Printf( "  %s %-44s %d levels, %d bytes: the two paths' files equal, the side file's blocks, idempotent, exported as the plain one, cut / damaged / overlong read as plain, damaged built again%s\n",
 						( failed != failedBefore ) ? "FAIL" : "ok  ", label.c_str(), base.NumImages(), converted.Length(), notes.c_str() );
 	}
+	return failed;
+}
+
+/*
+========================
+R_NVTestConversionWrite
+
+Review fix F1: a conversion whose packed write fails after the bake writes nothing, never the unchecked
+WriteGeneratedFile, so its load uploads the packed image from memory. The write fails as a full disk would: a temporary
+file whose every write is refused ( Abort then warns that it could not remove it: it never existed ). Review fix F3: the
+temporary files' names, and a file that is not the base's own temporary file is closed with nothing written
+========================
+*/
+class nvTestRefusingFile_t : public idFile
+{
+public:
+	nvTestRefusingFile_t( const char* fileName ) : name( fileName ) { }
+
+	virtual const char*	GetName() const
+	{
+		return name.c_str();
+	}
+	virtual const char*	GetFullPath() const
+	{
+		return "";
+	}
+	virtual int			Write( const void* buffer, int len )
+	{
+		writes++;
+		return 0;
+	}
+	virtual int			Length() const
+	{
+		return 0;
+	}
+	virtual ID_TIME_T	Timestamp() const
+	{
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	virtual int			Tell() const
+	{
+		return 0;
+	}
+	virtual bool		FlushChecked()
+	{
+		return false;
+	}
+
+	static int			writes;
+
+private:
+	idStr				name;
+};
+
+int nvTestRefusingFile_t::writes = 0;
+
+static int R_NVTestConversionWrite( int& checks )
+{
+	int failed = 0;
+	idStr notes;
+	const char* generatedName = "nvselftest_conversion#__0300";
+	idStr binaryFileName;
+	idBinaryImage::GetGeneratedFileName( binaryFileName, generatedName );
+	idStr otherFileName;
+	idBinaryImage::GetGeneratedFileName( otherFileName, "nvselftest_conversion#__0300_m1" );
+
+	// the names: a new one each call, each its own base's and no other's
+	idStr first;
+	idStr second;
+	R_NormalVarianceTemporaryName( first, binaryFileName );
+	R_NormalVarianceTemporaryName( second, binaryFileName );
+	idStr otherName;
+	R_NormalVarianceTemporaryName( otherName, otherFileName );
+	checks++;
+	if( first.Cmp( second ) == 0 || !R_NormalVarianceIsTemporaryOf( first, binaryFileName ) || !R_NormalVarianceIsTemporaryOf( second, binaryFileName )
+			|| R_NormalVarianceIsTemporaryOf( first, otherFileName ) || R_NormalVarianceIsTemporaryOf( otherName, binaryFileName )
+			|| R_NormalVarianceIsTemporaryOf( binaryFileName, binaryFileName ) || R_NormalVarianceIsTemporaryOf( va( "%s.1.2.bimage", binaryFileName.c_str() ), binaryFileName ) )
+	{
+		failed++;
+		notes += va( " temporary names wrong ( %s, %s );", first.c_str(), second.c_str() );
+	}
+
+	if( fileSystem->ReadFile( binaryFileName, NULL, NULL ) >= 0 )
+	{
+		common->Printf( "  FAIL conversion write: %s exists before the test\n", binaryFileName.c_str() );
+		checks++;
+		return failed + 1;
+	}
+	idTempArray<byte> picture( 64 * 64 * 4 );
+	unsigned int seed = 4242u;
+	for( int i = 0; i < 64 * 64; i++ )
+	{
+		seed = seed * 1664525u + 1013904223u;
+		picture[i * 4 + 0] = ( byte )( 64 + ( ( seed >> 8 ) & 127 ) );
+		picture[i * 4 + 1] = ( byte )( 64 + ( ( seed >> 16 ) & 127 ) );
+		picture[i * 4 + 2] = 255;
+		picture[i * 4 + 3] = 255;
+	}
+	idBinaryImage im( generatedName );
+	R_NVTestMakeBase( im, picture.Ptr(), 64, 64, false );
+	idBinaryImage packed( "" );
+	const bool baked = packed.PackNormalVarianceFrom( im );
+
+	// another base's temporary file: closed, nothing written
+	common->Printf( "  ( two warnings follow: another base's temporary file refused; then the refused temporary file, which never existed, cannot be removed )\n" );
+	nvTestRefusingFile_t::writes = 0;
+	const ID_TIME_T wrongFile = packed.WritePackedGeneratedFile( ( ID_TIME_T )1, new( TAG_IDFILE ) nvTestRefusingFile_t( otherName ) );
+	checks++;
+	if( wrongFile != FILE_NOT_FOUND_TIMESTAMP || nvTestRefusingFile_t::writes != 0 )
+	{
+		failed++;
+		notes += va( " another base's temporary file was written to ( %d writes );", nvTestRefusingFile_t::writes );
+	}
+
+	// the base's own temporary file, refusing every write: nothing written anywhere, the plain base included
+	nvTestRefusingFile_t::writes = 0;
+	const ID_TIME_T written = R_NormalVarianceWriteConversion( im, packed, baked, ( ID_TIME_T )1, new( TAG_IDFILE ) nvTestRefusingFile_t( first ) );
+	const bool plainWritten = ( fileSystem->ReadFile( binaryFileName, NULL, NULL ) >= 0 );
+	if( plainWritten )
+	{
+		fileSystem->RemoveFile( binaryFileName );		// the test's own file, in case the fallback came back
+	}
+	checks++;
+	if( !baked || written != FILE_NOT_FOUND_TIMESTAMP || nvTestRefusingFile_t::writes == 0 || plainWritten )
+	{
+		failed++;
+		notes += va( " a failed packed write returned %d, %d writes tried, a base %s written;", ( int )( written != FILE_NOT_FOUND_TIMESTAMP ), nvTestRefusingFile_t::writes, plainWritten ? "WAS" : "not" );
+	}
+	common->Printf( "  %s conversion write: temporary names unique and checked; another base's temporary file left unwritten; a packed write that fails writes nothing, no plain base%s\n",
+					failed ? "FAIL" : "ok  ", notes.c_str() );
 	return failed;
 }
 
@@ -2309,6 +2604,7 @@ static void R_NormalVarianceSelfTest()
 
 	// WP-J12c: the packed base
 	failed += R_NVTestPacked( checks );
+	failed += R_NVTestConversionWrite( checks );		// review fixes F1, F3
 
 	// the bake's cost: 1024 x 1024, 2048 x 2048 and ( fix F4 ) 4096 x 4096 noise maps in both modes, the pyramid against
 	// the proportional scan ( the scan was the only way before the review fix ), with the blocks the two write
@@ -2407,7 +2703,7 @@ static bool R_NormalVarianceLoadSideFor( const idImage* image, idBinaryImage& si
 		{
 			side.SetName( generatedName );
 			nvBaseFile_t baseFile;
-			if( R_NormalVarianceLoadBase( side, FILE_NOT_FOUND_TIMESTAMP, baseFile ) != FILE_NOT_FOUND_TIMESTAMP && baseFile.packVersion > 0 )
+			if( R_NormalVarianceLoadBase( side, FILE_NOT_FOUND_TIMESTAMP, baseFile, true ) != FILE_NOT_FOUND_TIMESTAMP && baseFile.packVersion > 0 )
 			{
 				return true;
 			}
@@ -2462,6 +2758,9 @@ static void R_NormalVarianceLoadedCensus()
 	int bumps = 0;
 	int fromSide = 0;
 	int fromPacked = 0;		// WP-J12c
+	int packedUnchecked = 0;	// review fix F6: their trailer's CRC not checked ( loaded with the setting off )
+	int packOwed = 0;		// review fix F2: converted plain where packing may not write, packed at the next level load
+	int packFailed = 0;		// review fix F4: a pack in place failed this session
 	int fromBase = 0;
 	int wanted = 0;
 	int other = 0;
@@ -2491,11 +2790,14 @@ static void R_NormalVarianceLoadedCensus()
 			other++;
 			continue;
 		}
+		packOwed += image->NormalVariancePackOwed() ? 1 : 0;		// review fixes F2, F4: in any state
+		packFailed += image->NormalVariancePackFailed() ? 1 : 0;
 		if( opts.colorFormat == CFM_NORMAL_DXT5_NV || image->NormalVariancePacked() )
 		{
 			if( image->NormalVariancePacked() )
 			{
 				fromPacked++;		// WP-J12c: in the setting's state either way
+				packedUnchecked += image->NormalVariancePackedChecked() ? 0 : 1;
 			}
 			else
 			{
@@ -2567,8 +2869,13 @@ static void R_NormalVarianceLoadedCensus()
 			listed++;
 		}
 	}
-	common->Printf( "normalVarianceProbe loaded: image_normalVariance %d; %d normal maps loaded: %d packed, %d from their side files, %d plain ( %d waiting for a side file the backend may not make ), %d not chains the bake takes, %d intrinsic\n",
-					on ? 1 : 0, bumps, fromPacked, fromSide, fromBase, wanted, other, intrinsic );
+	// review fix F3: a temporary file of a packed base left by an engine killed while writing it ( each process names its
+	// own, so none is written again )
+	idFileList* temporaries = fileSystem->ListFilesTree( "generated/images", ".tmp", false, false );
+	const int temporaryFiles = temporaries->GetList().Num();
+	fileSystem->FreeFileList( temporaries );
+	common->Printf( "normalVarianceProbe loaded: image_normalVariance %d; %d normal maps loaded: %d packed ( %d with the trailer's CRC unchecked ), %d from their side files, %d plain ( %d waiting for a side file the backend may not make ), %d owed a pack at the next level load, %d whose pack in place failed this session, %d not chains the bake takes, %d intrinsic; %d temporary files under generated/images\n",
+					on ? 1 : 0, bumps, fromPacked, packedUnchecked, fromSide, fromBase, wanted, packOwed, packFailed, other, intrinsic, temporaryFiles );
 	if( listed > 0 )
 	{
 		common->Printf( "  not in the setting's state:%s\n", examples.c_str() );
@@ -2610,6 +2917,7 @@ struct nvPackedCompare_t
 	int		blocksDiffer;
 	int		plainEligible;	// plain chains the bake takes
 	int		cut;			// ending inside their levels
+	int		damaged;		// review fix F7: a whole trailer whose CRC fails
 	int		orphans;		// packed bases whose _nv2 side file is still on disk
 };
 
@@ -2618,12 +2926,13 @@ static void R_NormalVarianceComparePackedBase( idStr generatedName, nvPackedComp
 	generatedName.StripFileExtension();		// .bimage
 	idBinaryImage base( generatedName );
 	nvBaseFile_t baseFile;
-	if( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile ) == FILE_NOT_FOUND_TIMESTAMP )
+	if( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile, true ) == FILE_NOT_FOUND_TIMESTAMP )
 	{
 		return;
 	}
 	stats.bases++;
 	stats.cut += baseFile.cut ? 1 : 0;
+	stats.damaged += baseFile.damaged ? 1 : 0;
 	if( baseFile.packVersion == 0 )
 	{
 		stats.plainEligible += R_NormalVarianceEligible( base ) ? 1 : 0;
@@ -2641,12 +2950,10 @@ static void R_NormalVarianceComparePackedBase( idStr generatedName, nvPackedComp
 		return;
 	}
 	idBinaryImage again( "" );
-	int blocks = 0;
-	if( !again.PackNormalVarianceFrom( base ) || again.NumImages() != base.NumImages() )
-	{
-		blocks = 1;
-	}
-	for( int i = 0; blocks == 0 && i < base.NumImages(); i++ )
+	// review fix F9: the differing blocks of every level are counted, not those of the first level that differs
+	const bool derived = again.PackNormalVarianceFrom( base ) && again.NumImages() == base.NumImages();
+	int blocks = derived ? 0 : 1;
+	for( int i = 0; derived && i < base.NumImages(); i++ )
 	{
 		const int levelBlocks = R_NormalVarianceBlockBytes( base.GetImageHeader( i ) ) / 16;
 		const byte* a = base.GetImageData( i );
@@ -2726,7 +3033,8 @@ static void R_NormalVarianceCompareSideFiles()
 		idBinaryImage base( baseName );
 		idBinaryImage onDisk( sideName );
 		nvBaseFile_t baseFile;		// WP-J12c
-		if( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile ) == FILE_NOT_FOUND_TIMESTAMP )
+		// the trailer's magic tells a packed base here ( no CRC: the packed bases' own pass checks it )
+		if( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile, false ) == FILE_NOT_FOUND_TIMESTAMP )
 		{
 			noBase++;
 			continue;
@@ -2811,8 +3119,8 @@ static void R_NormalVarianceCompareSideFiles()
 	common->Printf( "normalVarianceProbe compare: %d " NORMAL_VARIANCE_SIDE_SUFFIX " side files with a plain base ( %d without a base, %d whose base is packed ): %d keyed to their base by this build's key, %d stale; of the keyed, %d refused, %d differ from this build's derivation in %d of %d blocks: %d in red by up to %d steps, %d in blue by up to %d steps, %d blocks in other bits; keys %.1f ms, derivations %.1f ms in all; %d WP-J12 _nv files left alone\n",
 					sideFiles, noBase, orphanSideFiles, keyed, stale, refused, filesDiffer, blocksDiffer, blocks, redBlocks, worstStep, blueBlocks, worstBlueStep, otherBits, keyUs / 1000.0, deriveUs / 1000.0, oldSideFiles );
 	// WP-J12c
-	common->Printf( "normalVarianceProbe compare: %d normal-map bases: %d packed ( %d derived again to the same bytes, %d differ in %d blocks, %d of a later bake not derived; %d with their " NORMAL_VARIANCE_SIDE_SUFFIX " side file still on disk ), %d plain chains the bake takes, %d cut short inside their levels\n",
-					packedStats.bases, packedStats.packed, packedStats.equal, packedStats.differ, packedStats.blocksDiffer, packedStats.laterBake, packedStats.orphans, packedStats.plainEligible, packedStats.cut );
+	common->Printf( "normalVarianceProbe compare: %d normal-map bases: %d packed ( %d derived again to the same bytes, %d differ in %d blocks, %d of a later bake not derived; %d with their " NORMAL_VARIANCE_SIDE_SUFFIX " side file still on disk ), %d plain chains the bake takes, %d cut short inside their levels, %d damaged ( a whole trailer whose CRC fails )\n",
+					packedStats.bases, packedStats.packed, packedStats.equal, packedStats.differ, packedStats.blocksDiffer, packedStats.laterBake, packedStats.orphans, packedStats.plainEligible, packedStats.cut, packedStats.damaged );
 }
 
 /*
@@ -2863,7 +3171,7 @@ CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> 
 		generatedName = imageName;
 		idImage::GetGeneratedName( generatedName, TD_BUMP, CF_2D, mode );
 		base.SetName( generatedName );
-		found = ( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile ) != FILE_NOT_FOUND_TIMESTAMP );
+		found = ( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile, true ) != FILE_NOT_FOUND_TIMESTAMP );
 	}
 	if( !found )
 	{
@@ -2877,7 +3185,7 @@ CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> 
 	const uint64 t1 = Sys_Microseconds();
 	common->Printf( "normalVarianceProbe %s: %d x %d, %d levels, format %d, colour format %d, key %08x ( %.2f ms )\n", generatedName.c_str(), header.width, header.height, header.numLevels, header.format, header.colorFormat, key, ( t1 - t0 ) / 1000.0 );
 	// WP-J12c: the base's own state, from its trailer and its length
-	common->Printf( "  base: %s, %d bytes ( %s )\n", ( baseFile.packVersion > 0 ) ? va( "packed by bake version %d ( this build's %d ), its trailer's CRC the chain's", baseFile.packVersion, NORMAL_VARIANCE_PACK_VERSION ) : "plain ( no whole trailer )",
+	common->Printf( "  base: %s, %d bytes ( %s )\n", ( baseFile.packVersion > 0 ) ? va( "packed by bake version %d ( this build's %d ), its trailer's CRC the chain's", baseFile.packVersion, NORMAL_VARIANCE_PACK_VERSION ) : ( baseFile.damaged ? "DAMAGED ( a whole trailer whose CRC fails )" : "plain ( no whole trailer )" ),
 					baseFile.length, baseFile.cut ? "CUT SHORT inside its levels" : ( baseFile.levelsWhole ? "its levels as the encoders size them" : "its levels not as the encoders size them" ) );
 	if( !R_NormalVarianceEligible( base ) )
 	{

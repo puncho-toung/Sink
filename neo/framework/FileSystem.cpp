@@ -696,7 +696,9 @@ idFileHandle idFileSystemLocal::OpenOSFile( const char* fileName, fsMode_t mode 
 	else if( mode == FS_READ )
 	{
 		dwAccess = GENERIC_READ;
-		dwShare = FILE_SHARE_READ;
+		// TRACK J ( WP-J12c ), review fix F4: and delete, so a file another reader holds open can still be renamed over
+		// ( a packed normal map's base ). Untested: owed to the Windows computer
+		dwShare = FILE_SHARE_READ | FILE_SHARE_DELETE;
 		dwCreate = OPEN_EXISTING;
 		dwFlags = FILE_ATTRIBUTE_NORMAL;
 	}
@@ -2147,6 +2149,7 @@ idFileSystemLocal::RemoveFile
 void idFileSystemLocal::RemoveFile( const char* relativePath )
 {
 	idStr OSPath;
+	bool removed = false;		// TRACK J ( WP-J12c ), review fix F2
 
 	if( fs_basepath.GetString()[0] )
 	{
@@ -2157,11 +2160,11 @@ void idFileSystemLocal::RemoveFile( const char* relativePath )
 		wchar_t* wPath = MakeWindowsLongPathW( OSPath );
 		if( wPath )
 		{
-			DeleteFileW( wPath );
+			removed |= ( DeleteFileW( wPath ) != 0 );
 			free( wPath );
 		}
 #else
-		remove( OSPath );
+		removed |= ( remove( OSPath ) == 0 );
 #endif
 		// RB end
 	}
@@ -2173,16 +2176,18 @@ void idFileSystemLocal::RemoveFile( const char* relativePath )
 	wchar_t* wPath = MakeWindowsLongPathW( OSPath );
 	if( wPath )
 	{
-		DeleteFileW( wPath );
+		removed |= ( DeleteFileW( wPath ) != 0 );
 		free( wPath );
 	}
 #else
-	remove( OSPath );
+	removed |= ( remove( OSPath ) == 0 );
 #endif
 	// RB end
 
 	//puncho start - P1-M2: the write layer's loose set still holds the removed path
-	if( layerNames.Num() > 1 )
+	// TRACK J ( WP-J12c ), review fix F2: only when a file was removed ( a normal map's pack removes its side file, which
+	// mostly does not exist )
+	if( removed && layerNames.Num() > 1 )
 	{
 		ClearLayerSets();
 	}
@@ -2422,12 +2427,18 @@ bool idFileSystemLocal::RenameFile( const char* relativePath, const char* newNam
 	// this gives atomic-delete-on-rename, like POSIX rename()
 	// There is a MoveFileTransacted() on vista and above, not sure if that means there
 	// is a race condition inside MoveFileEx...
-	const bool success = ( MoveFileEx( oldOSPath.c_str(), newOSPath.c_str(), MOVEFILE_REPLACE_EXISTING ) != 0 );
+	// TRACK J ( WP-J12c ), review fix F4: the wide call on the long-path forms, as OpenOSFile and RemoveFile use, so a UTF-8
+	// or longer than MAX_PATH path renames too. Untested: owed to the Windows computer
+	wchar_t* wOldPath = MakeWindowsLongPathW( oldOSPath );
+	wchar_t* wNewPath = MakeWindowsLongPathW( newOSPath );
+	const bool success = ( wOldPath != NULL ) && ( wNewPath != NULL ) && ( MoveFileExW( wOldPath, wNewPath, MOVEFILE_REPLACE_EXISTING ) != 0 );
+	const int err = success ? 0 : ( int )GetLastError();
+	free( wOldPath );
+	free( wNewPath );
 
 	if( !success )
 	{
-		const int err = GetLastError();
-		idLib::Warning( "RenameFile( %s, %s ) error %i", newOSPath.c_str(), oldOSPath.c_str(), err );
+		idLib::Warning( "RenameFile( %s, %s ) error %i", oldOSPath.c_str(), newOSPath.c_str(), err );
 	}
 #else
 	const bool success = ( rename( oldOSPath.c_str(), newOSPath.c_str() ) == 0 );
@@ -2435,7 +2446,7 @@ bool idFileSystemLocal::RenameFile( const char* relativePath, const char* newNam
 	if( !success )
 	{
 		const int err = errno;
-		idLib::Warning( "rename( %s, %s ) error %s", newOSPath.c_str(), oldOSPath.c_str(), strerror( errno ) );
+		idLib::Warning( "rename( %s, %s ) error %s", oldOSPath.c_str(), newOSPath.c_str(), strerror( err ) );
 	}
 #endif
 	// RB end

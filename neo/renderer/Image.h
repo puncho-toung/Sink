@@ -427,6 +427,23 @@ public:
 	{
 		return normalVariancePacked;
 	}
+	// review fix F6: that packed base's trailer CRC was checked ( a load with the setting on ); unchecked ones are purged at
+	// the next level load after the setting turns on, and checked then
+	bool		NormalVariancePackedChecked() const
+	{
+		return normalVariancePackedChecked;
+	}
+	// review fix F2: converted plain on a load that may not write a packed base ( no command list, or the backend's first
+	// bind ); the next level load packs it in place, with the setting on or off
+	bool		NormalVariancePackOwed() const
+	{
+		return normalVariancePackOwed;
+	}
+	// review fix F4: a pack in place failed this session; the image takes its side file from then on
+	bool		NormalVariancePackFailed() const
+	{
+		return normalVariancePackFailed;
+	}
 	// ---- END TRACK J ----
 
 	bool				IsLoaded() const;
@@ -543,6 +560,9 @@ private:
 	bool				normalVarianceOn = false;		// image_normalVariance at its last upload
 	bool				normalVarianceWanted = false;	// that upload took the base: the backend found no matching side file
 	bool				normalVariancePacked = false;	// WP-J12c: that upload took a packed base ( plain, side file, packed )
+	bool				normalVariancePackedChecked = false;	// review fix F6: and its trailer's CRC was checked
+	bool				normalVariancePackOwed = false;		// review fix F2: converted plain where packing may not write
+	bool				normalVariancePackFailed = false;	// review fix F4: a pack in place failed this session
 	bool				reloadAtLevelLoad = false;		// purged by BeginLevelLoad for a setting, loaded again by LoadLevelImages
 	// ---- END TRACK J ----
 	bool				defaulted;				// true if the default image was generated because a file couldn't be loaded

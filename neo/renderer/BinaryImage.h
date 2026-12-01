@@ -97,9 +97,10 @@ public:
 	// CFM_NORMAL_DXT5 ) and level sizes, with red and blue as DeriveNormalVarianceFrom writes them. False as it
 	bool				PackNormalVarianceFrom( const idBinaryImage& src );
 	// WP-J12c, NormalVariance.cpp: this packed base written over its generated file under fs_basepath, never under
-	// fs_savepath: into temporary ( R_NormalVarianceOpenTemporary's <name>.bimage.tmp beside it, which this call owns and
-	// closes ) with every write checked, then renamed over it, so the file is either the old one or the whole new one.
-	// On any failure the temporary file is removed and the old file left as it was. Returns the written file's time,
+	// fs_savepath: into temporary ( R_NormalVarianceOpenTemporary's <name>.bimage.<pid>.<sequence>.tmp beside it, which
+	// this call owns and closes ) with every write checked, then renamed over it, so the file is either the old one or the
+	// whole new one. On any failure the temporary file is removed by its own path and the old file left as it was; a file
+	// that is not this base's temporary file is closed and left alone. Returns the written file's time,
 	// FILE_NOT_FOUND_TIMESTAMP on failure or when temporary is NULL
 	ID_TIME_T			WritePackedGeneratedFile( ID_TIME_T sourceFileTime, idFile* temporary );
 	// ---- END TRACK J ----

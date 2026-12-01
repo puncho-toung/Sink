@@ -80,21 +80,33 @@ void	R_NormalVarianceSideName( idStr& sideName, const char* generatedName );
 // what a normal map's generated file holds, as R_NormalVarianceLoadBase read it
 struct nvBaseFile_t
 {
-	int		packVersion;	// the trailer's bake version; 0 when there is none, or it is cut, damaged or not this chain's
+	int		packVersion;	// the trailer's bake version; 0 when there is none, or it is cut or damaged, or with the CRC
+							// checked not this chain's
 	bool	levelsWhole;	// every level holds the bytes the encoders write ( ( w + 3 ) / 4 * ( h + 3 ) / 4 * 16 ), nothing missing
 	bool	cut;			// the file ends inside its levels: LoadFromGeneratedFile accepts a short last read
+	bool	crcChecked;		// review fix F6: the trailer's CRC was checked against the chain ( verifyCrc )
+	bool	damaged;		// review fix F7: a whole trailer whose CRC fails ( crcChecked ), or whose version is not above 0
 	int		length;			// the file's length
 	idStr	fullPath;		// the file's own path ( idFile::GetFullPath ): an OS path for a loose file, the relative
 							// name for a pack's entry or a file the prefetch store served
 
-	nvBaseFile_t() : packVersion( 0 ), levelsWhole( false ), cut( false ), length( 0 ) { }
+	nvBaseFile_t() : packVersion( 0 ), levelsWhole( false ), cut( false ), crcChecked( false ), damaged( false ), length( 0 ) { }
 };
 
 // a generated file into image through LoadFromGeneratedFile, then, for a 2D DXT5 CFM_NORMAL_DXT5 chain, its trailer and
 // its length read from the same file ( baseFile ). The other images' state is left at its defaults. Returns the file's
-// time, FILE_NOT_FOUND_TIMESTAMP as LoadFromGeneratedFile does
-ID_TIME_T	R_NormalVarianceLoadBase( idBinaryImage& image, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile );
-bool		R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile );
+// time, FILE_NOT_FOUND_TIMESTAMP as LoadFromGeneratedFile does. Review fix F6: the trailer's CRC-32 over the whole chain
+// only with verifyCrc ( an engine load with a command list and the setting on, and the probe ); without it a whole
+// trailer is taken by its magics, version and length
+ID_TIME_T	R_NormalVarianceLoadBase( idBinaryImage& image, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile, bool verifyCrc );
+bool		R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile, bool verifyCrc );
+
+// review fix F7: a base a load builds again from its source: cut inside its levels, or damaged. Without a source it is
+// used as it is ( and a damaged one takes its side file with the setting on )
+bool		R_NormalVarianceBaseStale( const nvBaseFile_t& baseFile, bool hasSource );
+// the file's part of the test for packing in place: whole levels as the encoders size them, not cut, not damaged ( never
+// packed over: review fix F7 ), and no trailer of this bake or a later one
+bool		R_NormalVarianceBaseMayPack( const nvBaseFile_t& baseFile );
 
 // a generated file's bytes as WriteGeneratedFile lays them out, each level's dataSize the encoders' block bytes ( not a
 // loaded image's GPU-padded size ), and with trailer the packed base's trailer after its last level. Every write is
@@ -102,9 +114,20 @@ bool		R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_
 bool		R_NormalVarianceWriteBase( idFile* file, const idBinaryImage& image, ID_TIME_T sourceFileTime, bool trailer );
 
 // the temporary file a packed base is written to before it is renamed over the base ( idBinaryImage::
-// WritePackedGeneratedFile ): <generated file>.tmp under fs_basepath, opened for writing ( which no .bimage listing
-// matches ); NULL when it cannot be opened ( a folder that cannot be written )
+// WritePackedGeneratedFile ): review fix F3, <generated file>.<pid>.<sequence>.tmp under fs_basepath, opened for writing
+// ( which no .bimage listing matches ); NULL when it cannot be opened ( a folder that cannot be written )
 idFile*		R_NormalVarianceOpenTemporary( const char* generatedName );
+// that name, a new one each call ( a process-wide atomic sequence ), for the generated file binaryFileName
+void		R_NormalVarianceTemporaryName( idStr& temporaryName, const char* binaryFileName );
+// true when temporaryName is a temporary file of binaryFileName's: it begins with binaryFileName and a dot and ends in .tmp
+bool		R_NormalVarianceIsTemporaryOf( const char* temporaryName, const char* binaryFileName );
+
+// review fix F1: a conversion's write, the bake and the write kept apart. With packedBaked, packed ( PackNormalVarianceFrom
+// of im ) through the checked writer into temporary ( R_NormalVarianceOpenTemporary's ) and its orphan _nv2 removed; when
+// that fails nothing on disk changes, never the unchecked WriteGeneratedFile, and the caller uploads packed from memory.
+// Without packedBaked, im through WriteGeneratedFile as before ( temporary NULL ). Returns the written file's time,
+// FILE_NOT_FOUND_TIMESTAMP when nothing was written
+ID_TIME_T	R_NormalVarianceWriteConversion( idBinaryImage& im, idBinaryImage& packed, bool packedBaked, ID_TIME_T sourceFileTime, idFile* temporary );
 
 // blockBytes of BC3 blocks with red and blue cleared in both colour endpoints, as the encoders leave them: what
 // DecompressNormalMapDXT5 needs of a packed base, which it would read with red as a rotation and blue as a scale ( a
