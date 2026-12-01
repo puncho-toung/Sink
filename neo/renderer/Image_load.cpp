@@ -566,6 +566,51 @@ uint64 R_GetImageLoadBytes()
 
 // ---- TRACK J ( WP-J12 ) ----
 #if !defined( DMAP )
+/*
+===============
+R_NormalVarianceSideFileWhole
+
+fix check G4: a side file is whole when its length is exactly its header and every level's header and dataSize, read
+from the file itself. LoadFromGeneratedFile accepts a short last read, so a file cut inside its last level ( a crash, or
+a full disk before G2 ) would upload whatever the buffer held; such a file, or one with bytes after its last level, is a
+miss. The file is left at its start for LoadFromGeneratedFile
+===============
+*/
+static bool R_NormalVarianceSideFileWhole( idFile* file )
+{
+	const int length = file->Length();
+	bimageFile_t header;
+	if( length < ( int )sizeof( header ) || file->Read( &header, sizeof( header ) ) != ( int )sizeof( header ) )
+	{
+		return false;
+	}
+	int numLevels = header.numLevels;
+	int textureType = header.textureType;
+	idSwap::Big( numLevels );
+	idSwap::Big( textureType );
+	if( textureType != DTT_2D || numLevels < 1 || numLevels > MAX_TEXTURE_LEVELS )
+	{
+		return false;
+	}
+	int64 expected = sizeof( header );
+	for( int i = 0; i < numLevels; i++ )
+	{
+		bimageImage_t level;
+		if( file->Read( &level, sizeof( level ) ) != ( int )sizeof( level ) )
+		{
+			return false;
+		}
+		int dataSize = level.dataSize;
+		idSwap::Big( dataSize );
+		expected += ( int64 )sizeof( level ) + dataSize;
+		if( dataSize <= 0 || expected > length || file->Seek( dataSize, FS_SEEK_CUR ) != 0 )
+		{
+			return false;
+		}
+	}
+	return ( expected == length ) && ( file->Seek( 0, FS_SEEK_SET ) == 0 );
+}
+
 enum nvSideFile_t
 {
 	NVS_BASE,		// not a chain the bake takes, or the bake failed: upload the base
@@ -604,11 +649,16 @@ static nvSideFile_t R_LoadNormalVarianceSideFile( const idBinaryImage& base, con
 	// one walk of the search paths ( review fix F5 ): the file found, read with the base's key
 	const char* reason = "side file not found";
 	bool staleInSavePath = false;
+	const idStr savePathFile = fileSystem->RelativePathToOSPath( fileName, "fs_savepath" );
 	{
 		idFileLocal file( fileSystem->OpenFileRead( fileName ) );
 		if( file != NULL )
 		{
-			if( nv.LoadFromGeneratedFile( file, ( ID_TIME_T )key ) )
+			if( !R_NormalVarianceSideFileWhole( file ) )
+			{
+				reason = "side file cut short or overlong";		// fix check G4: a crash or a full disk mid-write
+			}
+			else if( nv.LoadFromGeneratedFile( file, ( ID_TIME_T )key ) )
 			{
 				// the key again here: LoadFromGeneratedFile skips its own comparison in production mode
 				const bimageFile_t& baseHeader = base.GetFileHeader();
@@ -633,7 +683,6 @@ static nvSideFile_t R_LoadNormalVarianceSideFile( const idBinaryImage& base, con
 			{
 				reason = "base changed";		// a file of another key ( its base was rebuilt ), or a damaged one
 			}
-			const idStr savePathFile = fileSystem->RelativePathToOSPath( fileName, "fs_savepath" );
 			staleInSavePath = ( savePathFile.Icmp( file->GetFullPath() ) == 0 );
 		}
 	}
@@ -649,16 +698,30 @@ static nvSideFile_t R_LoadNormalVarianceSideFile( const idBinaryImage& base, con
 	const bool derived = nv.DeriveNormalVarianceFrom( base );
 	if( derived )
 	{
-		const char* first = staleInSavePath ? "fs_savepath" : "fs_basepath";
-		const char* second = staleInSavePath ? "fs_basepath" : "fs_savepath";
-		if( !nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, first ) && !nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, second ) )
+		bool saved;
+		if( staleInSavePath )
+		{
+			// fix check G3: fs_savepath is read first, so a copy under fs_basepath is read only once the stale one there
+			// is gone; a write that opened it and then failed has removed it ( G2 ), one that could not open it has not
+			saved = nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, "fs_savepath" );
+			if( !saved )
+			{
+				idFileLocal stale( fileSystem->OpenExplicitFileRead( savePathFile ) );
+				saved = ( stale == NULL ) && nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, "fs_basepath" );
+			}
+		}
+		else
+		{
+			saved = nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, "fs_basepath" ) || nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, "fs_savepath" );
+		}
+		if( !saved )
 		{
 			// only the main thread gets here
 			static bool warned = false;
 			if( !warned )
 			{
 				warned = true;
-				idLib::Warning( "image_normalVariance: cannot write side files under fs_basepath or fs_savepath ( first '%s' ): each load derives them again", fileName.c_str() );
+				idLib::Warning( "image_normalVariance: cannot write side files where loads read them ( fs_basepath, fs_savepath; first '%s' ): each load derives them again", fileName.c_str() );
 			}
 		}
 	}

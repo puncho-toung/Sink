@@ -678,44 +678,53 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 idBinaryImage::WriteGeneratedFileUnder
 
 review fix ( F3 ): WriteGeneratedFile's layout ( BinaryImage.cpp ) under a chosen base path, each write and the final
-flush checked, so a full disk or a path that cannot be written reports false instead of a short file
+flush checked, so a full disk or a path that cannot be written reports false. fix check ( G2 ): through
+idFile_WriteBuffer, whose Close checks the last flush and whose Abort ( on any failure ) closes and removes the file it
+was given, so a failed write leaves no cut-off file behind to be read or to shadow a good one
 ========================
 */
 bool idBinaryImage::WriteGeneratedFileUnder( ID_TIME_T sourceFileTime, const char* basePath )
 {
 	idStr binaryFileName;
 	MakeGeneratedFileName( binaryFileName );
-	idFileLocal file( fileSystem->OpenFileWrite( binaryFileName, basePath ) );
-	if( file == NULL )
+	idFile* destination = fileSystem->OpenFileWrite( binaryFileName, basePath );
+	if( destination == NULL )
 	{
 		return false;
 	}
+	idFile_WriteBuffer file;
+	file.Init( destination );		// it owns the file from here: Close or Abort closes it
 
 	fileData.headerMagic = BIMAGE_MAGIC;
 	fileData.sourceFileTime = sourceFileTime;
 
 	size_t written = 0;
 	size_t expected = sizeof( fileData.sourceFileTime ) + 7 * sizeof( int );
-	written += file->WriteBig( fileData.sourceFileTime );
-	written += file->WriteBig( fileData.headerMagic );
-	written += file->WriteBig( fileData.textureType );
-	written += file->WriteBig( fileData.format );
-	written += file->WriteBig( fileData.colorFormat );
-	written += file->WriteBig( fileData.width );
-	written += file->WriteBig( fileData.height );
-	written += file->WriteBig( fileData.numLevels );
+	written += file.WriteBig( fileData.sourceFileTime );
+	written += file.WriteBig( fileData.headerMagic );
+	written += file.WriteBig( fileData.textureType );
+	written += file.WriteBig( fileData.format );
+	written += file.WriteBig( fileData.colorFormat );
+	written += file.WriteBig( fileData.width );
+	written += file.WriteBig( fileData.height );
+	written += file.WriteBig( fileData.numLevels );
 	for( int i = 0; i < images.Num(); i++ )
 	{
 		const idBinaryImageData& img = images[i];
 		expected += 5 * sizeof( int ) + img.dataSize;
-		written += file->WriteBig( img.level );
-		written += file->WriteBig( img.destZ );
-		written += file->WriteBig( img.width );
-		written += file->WriteBig( img.height );
-		written += file->WriteBig( img.dataSize );
-		written += file->Write( img.data, img.dataSize );
+		written += file.WriteBig( img.level );
+		written += file.WriteBig( img.destZ );
+		written += file.WriteBig( img.width );
+		written += file.WriteBig( img.height );
+		written += file.WriteBig( img.dataSize );
+		written += file.Write( img.data, img.dataSize );
 	}
-	return ( written == expected ) && file->FlushChecked();
+	if( written != expected )
+	{
+		file.Abort();
+		return false;
+	}
+	return file.Close();
 }
 
 /*

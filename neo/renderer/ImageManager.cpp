@@ -854,13 +854,14 @@ void idImageManager::BeginLevelLoad()
 
 		// ---- TRACK J ( WP-J12 ): review fix F2 ----
 		// loaded under an image_mipFilter or image_normalVariance since changed, or waiting for its normal-variance side
-		// file ( F1 ): purged whatever its grace, and loaded again by LoadLevelImages when it would have been kept, on the
-		// main thread, where the side file can be made
+		// file ( F1 ): purged whatever its grace. An image referenced outside a level load is loaded again by the next
+		// LoadLevelImages, on the main thread, where the side file can be made; a level-only one only when the next map
+		// references it, in the level load proper ( fix check G1: not the whole previous level, before the loading screen )
 		bool purgedForSettings = false;
 #if !defined( DMAP )
 		if( image->PrepareSettingsReload() )
 		{
-			image->reloadAtLevelLoad = !( grace == 0 && !image->referencedOutsideLevelLoad );
+			image->reloadAtLevelLoad = image->referencedOutsideLevelLoad;
 			image->PurgeImage();
 			purgedForSettings = true;
 			settingsPurged++;
@@ -1002,6 +1003,7 @@ int idImageManager::LoadLevelImages( bool pacifier )
 	}
 
 	int	loadCount = 0;
+	int settingsReloads = 0;		// TRACK J ( WP-J12 )
 	for( int i = 0 ; i < images.Num() ; i++ )
 	{
 		idImage* image = images[ i ];
@@ -1020,6 +1022,7 @@ int idImageManager::LoadLevelImages( bool pacifier )
 		if( ( image->levelLoadReferenced || image->reloadAtLevelLoad ) && !image->IsLoaded() )
 		{
 			loadCount++;
+			settingsReloads += image->reloadAtLevelLoad ? 1 : 0;
 			image->ActuallyLoadImage( false, commandList );
 		}
 		image->reloadAtLevelLoad = false;
@@ -1027,6 +1030,13 @@ int idImageManager::LoadLevelImages( bool pacifier )
 	}
 
 	globalImages->LoadDeferredImages( commandList );
+
+	// ---- TRACK J ( WP-J12 ) ----
+	if( settingsReloads > 0 )
+	{
+		common->Printf( "idImageManager::LoadLevelImages( %s ): %d images purged for a changed image_mipFilter or image_normalVariance loaded again\n", pacifier ? "level" : "loading screen", settingsReloads );
+	}
+	// ---- END TRACK J ----
 
 	commandList->close();
 
