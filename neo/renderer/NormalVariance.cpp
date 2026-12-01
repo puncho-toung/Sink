@@ -77,7 +77,7 @@ idCVar image_normalVariance( "image_normalVariance", "0", CVAR_RENDERER | CVAR_B
 // ---- TRACK J ( WP-J12b ) ----
 // live, per view ( RenderBackend.cpp: rpShading.z bit 32, set only beside image_normalVariance's bit 16 ); no ARCHIVE, the
 // System Options panel keeps its own lines ( the director's decision 7 )
-idCVar r_normalVarianceAniso( "r_normalVarianceAniso", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12b: 1 = with image_normalVariance on, the direct lights' highlights take the distant widening shaped by the direction of the bumps the mips lost ( the normal map's blue ): ridged or brushed surfaces keep a long highlight across their ridges at a distance. Live" );
+idCVar r_normalVarianceAniso( "r_normalVarianceAniso", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12b: 1 = with image_normalVariance on, the direct lights' highlights take the distant widening shaped by the direction of the bumps the mips lost ( the normal map's blue ): ridged or brushed surfaces keep a long highlight across their ridges at a distance. Live" );
 // ---- END TRACK J ( WP-J12b ) ----
 #endif
 
