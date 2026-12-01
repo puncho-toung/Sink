@@ -317,7 +317,7 @@ static void BuildTable()
 	// ---- END MS ----
 	// ---- TRACK J ( WP-J12 ) ----
 	Toggle( "Distant Bump Roughness", "image_normalVariance" ).Flags( OPTF_MAP_RELOAD )
-	.Desc( "Bakes the bumpiness that the smaller copies of a normal map lose into the normal map itself ( a side file beside each one, made the first time it loads ) and widens distant bumpy highlights by it, so far surfaces stop sparkling or reading as polished. Works together with Highlight Antialiasing under one shared limit. Takes effect at the next map load; the console's reloadImages applies it now." );
+	.Desc( "Bakes the bumpiness that the smaller copies of a normal map lose into the normal map itself ( your own textures carry it inside, written when the texture is converted; shipped textures get a side file beside each one, made the first time it loads ) and widens distant bumpy highlights by it, so far surfaces stop sparkling or reading as polished. Works together with Highlight Antialiasing under one shared limit. Textures that already carry it switch at once; the others take it at the next map load, or now with the console's reloadImages." );
 	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J12b ) ----
 	Toggle( "Stretched Distant Highlights", "r_normalVarianceAniso" ).Parent( "image_normalVariance", V( 1 ), NEEDS_NORMAL_VARIANCE )
