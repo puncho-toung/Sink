@@ -347,10 +347,16 @@ float NormalVarianceKernel( float bumpRed )
 // kernel under the one cap. Only the highlight's D takes the pair; everything else keeps the round roughness
 #define NORMAL_VARIANCE_ANISO_MAX	0.85				// | a | held below 1: the narrow axis keeps 15 % of k ( no hairline highlight )
 #define NORMAL_VARIANCE_ANISO_EPS	( 0.18 / 64.0 )		// below this difference of the two axes a pixel takes the round path
+// BC3 keeps a normal's y ( green: 6-bit endpoints, 4 steps a block ) coarser than its x ( alpha: 8-bit, 8 steps ), so the
+// decoded level 0 of a round bump spreads more in y and the bake reads it as a = -0.17 to -0.20 ( the round egg-crate of
+// ms/ms_grooves, the builder's finding 2, 2026-12-01 ). A dead zone keeps such bumps round; past it a ramps to 1 again
+#define NORMAL_VARIANCE_ANISO_DEADZONE	0.25
 
 float NormalVarianceAniso( float bumpBlue )
 {
-	return clamp( ( bumpBlue * 255.0 - 123.0 ) / 123.0, -NORMAL_VARIANCE_ANISO_MAX, NORMAL_VARIANCE_ANISO_MAX );
+	const float a = clamp( ( bumpBlue * 255.0 - 123.0 ) / 123.0, -1.0, 1.0 );
+	const float m = saturate( ( abs( a ) - NORMAL_VARIANCE_ANISO_DEADZONE ) / ( 1.0 - NORMAL_VARIANCE_ANISO_DEADZONE ) );
+	return ( a < 0.0 ) ? -min( m, NORMAL_VARIANCE_ANISO_MAX ) : min( m, NORMAL_VARIANCE_ANISO_MAX );
 }
 
 // the two axes' widening in GGX's alpha squared: kT1 is T1's kernel ( 0 when T1 is off ). True where they differ by more
