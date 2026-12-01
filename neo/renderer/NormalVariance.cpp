@@ -1089,8 +1089,20 @@ bool R_NormalVarianceIsTemporaryOf( const char* temporaryName, const char* binar
 {
 	const int baseLength = idStr::Length( binaryFileName );
 	const int length = idStr::Length( temporaryName );
-	return ( baseLength > 0 ) && ( length > baseLength + 4 ) && ( idStr::Cmpn( temporaryName, binaryFileName, baseLength ) == 0 )
-		   && ( temporaryName[baseLength] == '.' ) && ( idStr::Cmp( temporaryName + length - 4, ".tmp" ) == 0 );
+	if( baseLength <= 0 || length <= baseLength + 5 || idStr::Cmpn( temporaryName, binaryFileName, baseLength ) != 0
+			|| temporaryName[baseLength] != '.' || idStr::Cmp( temporaryName + length - 4, ".tmp" ) != 0 )
+	{
+		return false;
+	}
+	// fix check 4: at least one character that is not a dot between <base>. and .tmp ( <base>..tmp is not one )
+	for( int i = baseLength + 1; i < length - 4; i++ )
+	{
+		if( temporaryName[i] != '.' )
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -1206,9 +1218,16 @@ ID_TIME_T R_NormalVarianceWriteConversion( idBinaryImage& im, idBinaryImage& pac
 	{
 		if( temporary != NULL )
 		{
+			// fix check 4: removed only when it is this base's own temporary file, as WritePackedGeneratedFile checks
+			idStr binaryFileName;
+			idBinaryImage::GetGeneratedFileName( binaryFileName, im.GetName() );
+			const bool own = R_NormalVarianceIsTemporaryOf( temporary->GetName(), binaryFileName );
 			const idStr temporaryPath = temporary->GetFullPath();
 			fileSystem->CloseFile( temporary );
-			R_NormalVarianceUnlinkTemporary( temporaryPath );
+			if( own )
+			{
+				R_NormalVarianceUnlinkTemporary( temporaryPath );
+			}
 		}
 		return im.WriteGeneratedFile( sourceFileTime );
 	}
@@ -2485,7 +2504,9 @@ static int R_NVTestConversionWrite( int& checks )
 	checks++;
 	if( first.Cmp( second ) == 0 || !R_NormalVarianceIsTemporaryOf( first, binaryFileName ) || !R_NormalVarianceIsTemporaryOf( second, binaryFileName )
 			|| R_NormalVarianceIsTemporaryOf( first, otherFileName ) || R_NormalVarianceIsTemporaryOf( otherName, binaryFileName )
-			|| R_NormalVarianceIsTemporaryOf( binaryFileName, binaryFileName ) || R_NormalVarianceIsTemporaryOf( va( "%s.1.2.bimage", binaryFileName.c_str() ), binaryFileName ) )
+			|| R_NormalVarianceIsTemporaryOf( binaryFileName, binaryFileName ) || R_NormalVarianceIsTemporaryOf( va( "%s.1.2.bimage", binaryFileName.c_str() ), binaryFileName )
+			|| R_NormalVarianceIsTemporaryOf( va( "%s..tmp", binaryFileName.c_str() ), binaryFileName ) || R_NormalVarianceIsTemporaryOf( va( "%s...tmp", binaryFileName.c_str() ), binaryFileName )
+			|| !R_NormalVarianceIsTemporaryOf( va( "%s.x.tmp", binaryFileName.c_str() ), binaryFileName ) )
 	{
 		failed++;
 		notes += va( " temporary names wrong ( %s, %s );", first.c_str(), second.c_str() );
@@ -2935,7 +2956,8 @@ static void R_NormalVarianceComparePackedBase( idStr generatedName, nvPackedComp
 	stats.damaged += baseFile.damaged ? 1 : 0;
 	if( baseFile.packVersion == 0 )
 	{
-		stats.plainEligible += R_NormalVarianceEligible( base ) ? 1 : 0;
+		// fix check 3: a cut or damaged base is counted as that, not also as a plain chain
+		stats.plainEligible += ( !baseFile.cut && !baseFile.damaged && R_NormalVarianceEligible( base ) ) ? 1 : 0;
 		return;
 	}
 	stats.packed++;
@@ -3033,8 +3055,9 @@ static void R_NormalVarianceCompareSideFiles()
 		idBinaryImage base( baseName );
 		idBinaryImage onDisk( sideName );
 		nvBaseFile_t baseFile;		// WP-J12c
-		// the trailer's magic tells a packed base here ( no CRC: the packed bases' own pass checks it )
-		if( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile, false ) == FILE_NOT_FOUND_TIMESTAMP )
+		// with the CRC ( fix check 3 ): a damaged base reads as plain, so its side file, which the load uses, is checked
+		// against it and not counted as an orphan
+		if( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile, true ) == FILE_NOT_FOUND_TIMESTAMP )
 		{
 			noBase++;
 			continue;

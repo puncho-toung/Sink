@@ -696,9 +696,7 @@ idFileHandle idFileSystemLocal::OpenOSFile( const char* fileName, fsMode_t mode 
 	else if( mode == FS_READ )
 	{
 		dwAccess = GENERIC_READ;
-		// TRACK J ( WP-J12c ), review fix F4: and delete, so a file another reader holds open can still be renamed over
-		// ( a packed normal map's base ). Untested: owed to the Windows computer
-		dwShare = FILE_SHARE_READ | FILE_SHARE_DELETE;
+		dwShare = FILE_SHARE_READ;
 		dwCreate = OPEN_EXISTING;
 		dwFlags = FILE_ATTRIBUTE_NORMAL;
 	}
@@ -2428,7 +2426,9 @@ bool idFileSystemLocal::RenameFile( const char* relativePath, const char* newNam
 	// There is a MoveFileTransacted() on vista and above, not sure if that means there
 	// is a race condition inside MoveFileEx...
 	// TRACK J ( WP-J12c ), review fix F4: the wide call on the long-path forms, as OpenOSFile and RemoveFile use, so a UTF-8
-	// or longer than MAX_PATH path renames too. Untested: owed to the Windows computer
+	// or longer than MAX_PATH path renames too. Untested: owed to the Windows computer. This legacy rename fails while any
+	// process holds the target open ( on NTFS whatever that handle shares, fix check 1 ), so on Windows a normal map's
+	// pack in place degrades to its side file for the session while another process reads its base
 	wchar_t* wOldPath = MakeWindowsLongPathW( oldOSPath );
 	wchar_t* wNewPath = MakeWindowsLongPathW( newOSPath );
 	const bool success = ( wOldPath != NULL ) && ( wNewPath != NULL ) && ( MoveFileExW( wOldPath, wNewPath, MOVEFILE_REPLACE_EXISTING ) != 0 );

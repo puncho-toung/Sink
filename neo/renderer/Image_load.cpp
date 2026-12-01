@@ -36,6 +36,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../framework/Common_local.h"
 #include "RenderCommon.h"
 #include "NormalVariance.h"		// TRACK J ( WP-J12 )
+#include "../framework/Prefetch.h"	// TRACK J ( WP-J12c ), fix check 2: prefetchServing
 #include <atomic>
 #if !defined( _WIN32 )
 	#include <sys/stat.h>			// TRACK J ( WP-J12c ), review fix F10: the exact name of a base on disk
@@ -765,6 +766,26 @@ static bool R_NormalVarianceBaseIsLoose( const nvBaseFile_t& baseFile, const cha
 
 /*
 ===============
+R_NormalVarianceBaseFromStore
+
+WP-J12c, fix check 2: true when the base may have come from the prefetch store: the store is serving and the file
+carries only its relative name. That is no lasting reason not to pack it ( the next load reads the loose file ), so a
+pack owed stays for it. A pack's entry, which also carries its relative name, keeps it for one load more at most
+===============
+*/
+static bool R_NormalVarianceBaseFromStore( const nvBaseFile_t& baseFile, const char* generatedName )
+{
+	if( !prefetchServing )
+	{
+		return false;
+	}
+	idStr fileName;
+	idBinaryImage::GetGeneratedFileName( fileName, generatedName );
+	return ( fileName.Cmp( baseFile.fullPath ) == 0 );
+}
+
+/*
+===============
 R_PackNormalVarianceInPlace
 
 WP-J12c, the director's decision 6.2: a plain own base packed into packed and written over its file
@@ -1335,9 +1356,11 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				sideFile = R_LoadNormalVarianceSideFile( im, generatedName, nv, !fromBackEnd, showPacifier );
 			}
 		}
-		// review fix F2: a main-thread load settles a pack owed, packed or not ( a base it may not pack, one under
-		// fs_savepath say, is not purged again for it ); the backend's first bind leaves it for the next level load
-		if( !fromBackEnd || normalVariancePacked )
+		// review fix F2: a main-thread load settles a pack owed, packed or not ( a base it may not pack for a lasting
+		// reason, under fs_savepath, in a pack, found by case folding, without a source, ineligible, or after a failed
+		// pack, is not purged again for it ); the backend's first bind leaves it for the next level load, and so does
+		// ( fix check 2 ) a load whose base the prefetch store served
+		if( normalVariancePacked || ( !fromBackEnd && !R_NormalVarianceBaseFromStore( baseFile, generatedName ) ) )
 		{
 			normalVariancePackOwed = false;
 		}
