@@ -303,6 +303,10 @@ static void BuildTable()
 	// ---- END TRACK J ----
 	Choice( "Texture Filtering", "r_textureAnisotropy", choicesAnisotropy )
 	.Desc( "Anisotropic filtering: floors and walls seen at a shallow angle stay sharp into the distance instead of blurring. 16x is the default; lower is softer in the distance and a little cheaper for the graphics card. It works on textures, which MSAA does not touch, and takes effect at once." );
+	// ---- MS ( P1, lane M ): moved here from Lighting & Shading with the highlight rows ( the owner, 2026-12-01 ) ----
+	Toggle( "Sharper Texture Mips", "image_mipFilter" ).Flags( OPTF_MAP_RELOAD )
+	.Desc( "Builds the smaller copies of textures that have a source picture with correct colour, no darkening with distance, chains down to 1 x 1, fences and leaves that keep their holes and wires, and a crisper filter. Shipped textures without a source keep their shipped copies. Takes effect for textures loaded afterwards; the console's reloadImages applies it now." );
+	// ---- END MS ----
 	// ---- MS ( P1 ): the highlight rows, moved here from Lighting & Shading ( the owner, 2026-12-01: "under the AA tab instead
 	// of being lumped with the shading models" ) ----
 	Toggle( "Highlight Antialiasing", "r_specularAA" )
@@ -437,10 +441,6 @@ static void BuildTable()
 	.Desc( "Fades direct light out within 7 degrees past a surface's back-facing edge so bumps on the unlit side do not catch lights behind them." );
 	Toggle( "Diffuse Yields to Highlights", "r_diffuseSpecularShare" )
 	.Desc( "On PBR surfaces, direct diffuse gives up the Fresnel share taken by the specular highlight, matching the ambient path ( skipped for Chan, Burley and nospecular lights )." );
-	// ---- MS ( P1, lane M ) ----
-	Toggle( "Sharper Texture Mips", "image_mipFilter" ).Flags( OPTF_MAP_RELOAD )
-	.Desc( "Builds the smaller copies of textures that have a source picture with correct colour, no darkening with distance, chains down to 1 x 1, fences and leaves that keep their holes and wires, and a crisper filter. Shipped textures without a source keep their shipped copies. Takes effect for textures loaded afterwards; the console's reloadImages applies it now." );
-	// ---- END MS ----
 	// ---- END MS ----
 	Toggle( "Light Grid Ambient", "r_useLightGrid" )
 	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );
