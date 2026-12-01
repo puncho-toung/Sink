@@ -62,6 +62,11 @@ WP-J12's to the bit. The side file is named _nv2, so WP-J12's _nv files are neit
 */
 
 idCVar image_normalVariance( "image_normalVariance", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12: 1 = normal maps load from an _nv2 side file ( made at their first load ) whose red channel holds the bumpiness each smaller mip lost and whose blue its direction, and the lit shaders widen distant highlights by it ( takes effect at the next map load or with reloadImages )" );
+// ---- TRACK J ( WP-J12b ) ----
+// live, per view ( RenderBackend.cpp: rpShading.z bit 32, set only beside image_normalVariance's bit 16 ); no ARCHIVE, the
+// System Options panel keeps its own lines ( the director's decision 7 )
+idCVar r_normalVarianceAniso( "r_normalVarianceAniso", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12b: 1 = with image_normalVariance on, the direct lights' highlights take the distant widening shaped by the direction of the bumps the mips lost ( the side file's blue ): ridged or brushed surfaces keep a long highlight across their ridges at a distance. Live" );
+// ---- END TRACK J ( WP-J12b ) ----
 
 static const double NV_CAP = 0.18;		// NORMAL_VARIANCE_CAP, in double for the bake
 

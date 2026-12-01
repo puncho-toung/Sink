@@ -243,6 +243,7 @@ static const char* NEEDS_MINNAERT = "Needs the Minnaert diffuse model.";
 static const char* NEEDS_CHAN = "Needs the Chan diffuse model.";
 static const char* NEEDS_BURLEY = "Needs the Burley diffuse model.";
 static const char* NEEDS_SPECAA = "Needs Highlight Antialiasing on.";		// MS ( T1 strength )
+static const char* NEEDS_NORMAL_VARIANCE = "Needs Distant Bump Roughness on.";		// TRACK J ( WP-J12b )
 // ---- END MS ----
 
 /*
@@ -435,6 +436,10 @@ static void BuildTable()
 	// ---- TRACK J ( WP-J12 ) ----
 	Toggle( "Distant Bump Roughness", "image_normalVariance" ).Flags( OPTF_MAP_RELOAD )
 	.Desc( "Bakes the bumpiness that the smaller copies of a normal map lose into the normal map itself ( a side file beside each one, made the first time it loads ) and widens distant bumpy highlights by it, so far surfaces stop sparkling or reading as polished. Works together with Highlight Antialiasing under one shared limit. Takes effect at the next map load; the console's reloadImages applies it now." );
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J12b ) ----
+	Toggle( "Stretched Distant Highlights", "r_normalVarianceAniso" ).Parent( "image_normalVariance", V( 1 ), NEEDS_NORMAL_VARIANCE )
+	.Desc( "Shapes the same distant widening by the direction of the bumps, so ridged, grooved or brushed metal keeps a long highlight across its ridges at a distance instead of a round blur. Costs a little more shading on such surfaces." );
 	// ---- END TRACK J ----
 	Toggle( "Light Grid Ambient", "r_useLightGrid" )
 	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );

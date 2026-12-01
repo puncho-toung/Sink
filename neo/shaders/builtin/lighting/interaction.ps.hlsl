@@ -134,12 +134,21 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
 	}
+	// WP-J12b: the stretched pair's widening, wx along the tangent and wy along the bitangent, decided once per pixel
+	bool nvStretched = false;
+	float nvWideX = 0.0;
+	float nvWideY = 0.0;
 #if !USE_NORMAL_FMT_RGB8
 	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free; the test is the
 	// decode's own, as this program's permutations may define USE_NORMAL_FMT_RGB8 as 0 ), added to T1's in GGX's alpha
 	// squared under the one cap
 	if( nvOn )
 	{
+		// WP-J12b: with bit 32 ( set only beside bit 16 ), its direction from blue of the same sample
+		if( ( shadingSwitches & 32u ) != 0u )
+		{
+			nvStretched = NormalVarianceAxes( xSpecAdd, bumpMap.x, bumpMap.z, nvWideX, nvWideY );
+		}
 		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 	}
 #endif
@@ -291,14 +300,42 @@ void main( PS_IN fragment, out PS_OUT result )
 		float ax, ay;
 		float3 anisoT, anisoB;
 		AnisoRoughness( rr, aniso, ax, ay );
+		// ---- TRACK J ( WP-J12b ) ----
+		[branch]
+		if( nvStretched )
+		{
+			// the material's pair on the stretched one: each axis's alpha times ( 1 +- the material's anisotropy ), A2's
+			// visibility kept, so where the two axes agree this is the line above
+			float alphaX, alphaY, unused;
+			NormalVarianceAlphas( rrrr, xSpecAdd, nvWideX, nvWideY, alphaX, alphaY );
+			AnisoRoughness( alphaX, aniso, ax, unused );
+			AnisoRoughness( alphaY, aniso, unused, ay );
+		}
+		// ---- END TRACK J ----
 		AnisoFrameTS( localNormal, anisoT, anisoB );
 		D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), ax, ay );
 		Vis = Visibility_SmithGGXAniso( vdotN, ldotN, dot3( anisoT, viewVector ), dot3( anisoB, viewVector ), dot3( anisoT, lightVector ), dot3( anisoB, lightVector ), ax, ay );
 	}
 	else
 	{
-		float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
-		D = rrrr / (3.14159f * D_denom * D_denom);
+		// ---- TRACK J ( WP-J12b ) ----
+		[branch]
+		if( nvStretched )
+		{
+			// D from the stretched pair in A2's frame; the visibility stays the round one ( below ), so the step at the
+			// switch is D's alone
+			float alphaX, alphaY;
+			float3 anisoT, anisoB;
+			NormalVarianceAlphas( rrrr, xSpecAdd, nvWideX, nvWideY, alphaX, alphaY );
+			AnisoFrameTS( localNormal, anisoT, anisoB );
+			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), alphaX, alphaY );
+		}
+		else
+		// ---- END TRACK J ----
+		{
+			float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
+			D = rrrr / (3.14159f * D_denom * D_denom);
+		}
 		Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
 	}
 #else

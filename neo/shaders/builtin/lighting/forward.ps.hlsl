@@ -412,11 +412,21 @@ void main( PS_IN fragment, out PS_OUT result )
 		// every path widens a surface's roughness by the same kernel ( Opus review 4, Neon review 5 )
 		xSpecAdd = SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w );
 	}
+	// WP-J12b: the stretched pair's widening, wx along the tangent and wy along the bitangent, decided once per pixel for
+	// the light loop ( the ambient and probe terms here stay round )
+	bool nvStretched = false;
+	float nvWideX = 0.0;
+	float nvWideY = 0.0;
 #if !defined(USE_NORMAL_FMT_RGB8)
 	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free ), added to T1's in
 	// GGX's alpha squared under the one cap
 	if( nvOn )
 	{
+		// WP-J12b: with bit 32 ( set only beside bit 16 ), its direction from blue of the same sample
+		if( ( shadingSwitches & 32u ) != 0u )
+		{
+			nvStretched = NormalVarianceAxes( xSpecAdd, bumpMap.x, bumpMap.z, nvWideX, nvWideY );
+		}
 		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 	}
 #endif
@@ -979,6 +989,17 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	llSurface.rr = llRoughness * llRoughness;
 	llSurface.rrrr = llSurface.rr * llSurface.rr;
+	// ---- TRACK J ( WP-J12b ) ----
+#if MS_LIVE
+	// the stretched pair of GGX alphas for every light of the loop, before A2's; equal ( 0, 0 ) is the round path
+	llSurface.nvAlphaX = 0.0;
+	llSurface.nvAlphaY = 0.0;
+	if( nvStretched )
+	{
+		NormalVarianceAlphas( llSurface.rrrr, xSpecAdd, nvWideX, nvWideY, llSurface.nvAlphaX, llSurface.nvAlphaY );
+	}
+#endif
+	// ---- END TRACK J ----
 	// ---- MS ( S1, A2; review fix ) ----
 	// S1's roughness and A2's frame are formed per light in LL_EvaluateRecord, inside their branches
 	// ---- END MS ----

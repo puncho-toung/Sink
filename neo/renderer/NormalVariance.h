@@ -45,6 +45,9 @@ class idBinaryImage;
 // holds e = sqrt( 2 sigma^2 / cap ), and the shaders add cap * e * e
 #define NORMAL_VARIANCE_CAP		0.18f
 
+// WP-J12b: the stretched highlights' switch, read per view by the backend ( rpShading.z bit 32 )
+extern idCVar r_normalVarianceAniso;
+
 // true when base is a chain the bake takes: 2D, DXT5, CFM_NORMAL_DXT5, more than one level, every level whole
 bool	R_NormalVarianceEligible( const idBinaryImage& base );
 

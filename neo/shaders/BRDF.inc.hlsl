@@ -340,6 +340,43 @@ float NormalVarianceKernel( float bumpRed )
 	return 0.18 * bumpRed * bumpRed;
 }
 // ---- END TRACK J ----
+// ---- TRACK J ( WP-J12b, "Stretched Distant Highlights" ) ----
+// the same widening shaped by the direction of the bumps the mip lost: the _nv2 side file's blue holds a in [-1, 1]
+// ( + along the map's x, the tangent; - along y; the bake's 5-bit 15, which the GPU expands to 123 / 255, is 0 ), and
+// J12's k = 0.18 e^2 is split into k ( 1 + a ) along the tangent and k ( 1 - a ) along the bitangent, each added to T1's
+// kernel under the one cap. Only the highlight's D takes the pair; everything else keeps the round roughness
+#define NORMAL_VARIANCE_ANISO_MAX	0.85				// | a | held below 1: the narrow axis keeps 15 % of k ( no hairline highlight )
+#define NORMAL_VARIANCE_ANISO_EPS	( 0.18 / 64.0 )		// below this difference of the two axes a pixel takes the round path
+
+float NormalVarianceAniso( float bumpBlue )
+{
+	return clamp( ( bumpBlue * 255.0 - 123.0 ) / 123.0, -NORMAL_VARIANCE_ANISO_MAX, NORMAL_VARIANCE_ANISO_MAX );
+}
+
+// the two axes' widening in GGX's alpha squared: kT1 is T1's kernel ( 0 when T1 is off ). True where they differ by more
+// than NORMAL_VARIANCE_ANISO_EPS: the pixel is stretched. Its products are formed apart from NormalVarianceKernel's
+// ( e e, not ( 0.18 e ) e ), so the round path's code keeps the form and the bits it has without this switch
+bool NormalVarianceAxes( float kT1, float bumpRed, float bumpBlue, out float wx, out float wy )
+{
+	const float a = NormalVarianceAniso( bumpBlue );
+	const float ee = bumpRed * bumpRed;
+	wx = min( kT1 + ee * ( 0.18 * ( 1.0 + a ) ), 0.18 );
+	wy = min( kT1 + ee * ( 0.18 * ( 1.0 - a ) ), 0.18 );
+	return abs( wx - wy ) > NORMAL_VARIANCE_ANISO_EPS;
+}
+
+// the stretched pair of GGX alphas, alpha = sqrt( min( alpha0^2 + w, 1 ) ) per axis as ApplySpecularAA widens the round one.
+// alpha0^2, the material's before any widening, is taken from the round pair's own values: ApplySpecularAA makes
+// rrrr = alpha0^2 + xSpecAdd ( saturated ), so alpha0^2 + w = rrrr + ( w - xSpecAdd ). Not from the material's roughness
+// itself: a use of that value keeps the driver from simplifying the round path's rr = roughness^2 as it does today,
+// and the round path's pictures would change by a rounding step ( found on ms_grooves, 2026-12-01 ). Differs from the
+// direct form only where ApplySpecularAA's saturate held alpha0^2 + xSpecAdd at 1, a roughness above 0.95
+void NormalVarianceAlphas( float rrrr, float xSpecAdd, float wx, float wy, out float alphaX, out float alphaY )
+{
+	alphaX = sqrt( clamp( rrrr + ( wx - xSpecAdd ), 0.0, 1.0 ) );
+	alphaY = sqrt( clamp( rrrr + ( wy - xSpecAdd ), 0.0, 1.0 ) );
+}
+// ---- END TRACK J ( WP-J12b ) ----
 // ---- MS ( A2 ) ----
 void AnisoRoughness( float alpha, float a, out float ax, out float ay )
 {

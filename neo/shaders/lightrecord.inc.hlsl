@@ -53,6 +53,14 @@ struct LL_SURFACE
 	// constant buffer and the body's normal, inside their own branches, so the default path carries no extra
 	// register across the light loop ( Opus review 1, Neon review 2 )
 	// ---- END MS ----
+	// ---- TRACK J ( WP-J12b ) ----
+#if MS_LIVE
+	// the _ext programs only: the stretched pair of GGX alphas ( along the tangent, along the bitangent; before A2's ),
+	// decided once per pixel; equal is the round path. It varies per pixel, so it crosses the loop here
+	float	nvAlphaX;
+	float	nvAlphaY;
+#endif
+	// ---- END TRACK J ----
 	float3	diffuseStage;			// the surface's stage colours: the legacy modifiers without the light's colour
 	float3	specularStage;
 	float3	vertexColor;
@@ -327,12 +335,25 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	float Vis;
 	// the draw's anisotropy is uniform: read here, it stays out of the per-pixel record
 	const float aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+	// WP-J12b: the stretched pair, decided per pixel ( LL_SURFACE )
+	const bool nvStretched = ( s.nvAlphaX != s.nvAlphaY );
 	[branch]
 	if( aniso != 0.0 )
 	{
 		float ax;
 		float ay;
 		AnisoRoughness( s.rr, aniso, ax, ay );
+		// ---- TRACK J ( WP-J12b ) ----
+		[branch]
+		if( nvStretched )
+		{
+			// the material's pair on the stretched one: each axis's alpha times ( 1 +- the material's anisotropy ), A2's
+			// visibility kept, so where the two axes agree this is the line above
+			float unused;
+			AnisoRoughness( s.nvAlphaX, aniso, ax, unused );
+			AnisoRoughness( s.nvAlphaY, aniso, unused, ay );
+		}
+		// ---- END TRACK J ----
 		float3 anisoT;
 		float3 anisoB;
 		AnisoFrameTS( n, anisoT, anisoB );				// the body's normal, as the per-light shaders' bump normal
@@ -342,8 +363,23 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 	else
 	{
-		const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
-		D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
+		// ---- TRACK J ( WP-J12b ) ----
+		[branch]
+		if( nvStretched )
+		{
+			// D from the stretched pair in A2's frame on the body's normal; the visibility stays the round one ( below ),
+			// so the step at the switch is D's alone
+			float3 anisoT;
+			float3 anisoB;
+			AnisoFrameTS( n, anisoT, anisoB );
+			D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), s.nvAlphaX, s.nvAlphaY );
+		}
+		else
+		// ---- END TRACK J ----
+		{
+			const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
+			D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
+		}
 		Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
 	}
 #else

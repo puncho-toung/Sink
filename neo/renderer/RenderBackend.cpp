@@ -45,6 +45,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "VolumetricFog.h"		// TRACK V ( V5 ): R_FroxelFogTookFogLight ( FogAllLights )
 #include "Passes/VolumetricFogPass_cb.h"		//puncho - reconcile: keep X0's per-view "fog off" write
+#include "NormalVariance.h"		// TRACK J ( WP-J12b ): r_normalVarianceAniso
 
 idCVar r_useNewSsaoPass( "r_useNewSSAOPass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "use the new SSAO pass from Donut" );
 
@@ -8037,6 +8038,12 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		if( nvOn )
 		{
 			switchBits |= 16;
+			// WP-J12b: the widening shaped by the bumps' direction ( the side files' blue ), only beside bit 16, so the
+			// view is on the _ext twins already ( othersToday below )
+			if( r_normalVarianceAniso.GetBool() )
+			{
+				switchBits |= 32;
+			}
 		}
 		// ---- END TRACK J ----
 		// ---- MS ( S4 ) ----
