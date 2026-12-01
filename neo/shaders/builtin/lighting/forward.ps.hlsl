@@ -430,6 +430,17 @@ void main( PS_IN fragment, out PS_OUT result )
 		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 	}
 #endif
+#elif MS_DEF
+	// the _def rows ( 2026-12-01 ): Distant Bump Roughness on by ruling in its stretched mode ( the _ext arm's bits 16 and
+	// 32 ), T1 off ( its kernel 0 ): the same widening and the same stretched pair for the light loop, with no switch read
+	bool nvStretched = false;
+	float nvWideX = 0.0;
+	float nvWideY = 0.0;
+	float xSpecAdd = 0.0;
+#if !defined(USE_NORMAL_FMT_RGB8)
+	nvStretched = NormalVarianceAxes( 0.0, bumpMap.x, bumpMap.z, nvWideX, nvWideY );
+	xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );
+#endif
 #endif
 	// ---- END MS / TRACK J ----
 
@@ -475,6 +486,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );		// the _def rows: J12 on by ruling
 #else
 	const float roughness = specMapSRGB.r;
 #endif
@@ -525,6 +538,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
 #endif
 	// ---- END MS ----
 #else
@@ -535,6 +550,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( EstimateLegacyRoughness( specMapSRGB.rgb ), xSpecAdd );		// the _def rows: J12 on
 #else
 	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
 #endif
@@ -959,6 +976,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
 	}
+#elif MS_DEF
+	const float llRoughness = ApplySpecularAA( max( 0.045, specMapSRGB.r ), xSpecAdd );		// the _def rows: J12 on by ruling
 #else
 	const float llRoughness = max( 0.045, specMapSRGB.r );
 #endif
@@ -984,13 +1003,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
 	}
+#elif MS_DEF
+	llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );		// the _def rows: J12 on by ruling
 #endif
 	// ---- END MS ----
 #endif
 	llSurface.rr = llRoughness * llRoughness;
 	llSurface.rrrr = llSurface.rr * llSurface.rr;
 	// ---- TRACK J ( WP-J12b ) ----
-#if MS_LIVE
+#if MS_LIVE || MS_DEF
 	// the stretched pair of GGX alphas for every light of the loop, before A2's, faded in from the round alpha ( fix F1, F2 );
 	// an equal pair ( 0, 0, or both the round alpha ) is the round path
 	llSurface.nvAlphaX = 0.0;

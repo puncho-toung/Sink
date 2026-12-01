@@ -1413,6 +1413,17 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_INTERACTION_SKINNED_FOG_DEF, "builtin/lighting/interaction", "_skinned_fog_def", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG },
 		{ BUILTIN_PBR_INTERACTION_FOG_DEF, "builtin/lighting/interaction", "_PBR_fog_def", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_FOG },
 		{ BUILTIN_PBR_INTERACTION_SKINNED_FOG_DEF, "builtin/lighting/interaction", "_skinned_PBR_fog_def", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG },
+		// ---- TRACK J ( WP-J12, the owner's defaults of 2026-12-01 ): the ambient programs' _def rows, made from their _ext
+		// rows as make_def_set.py made the others: Distant Bump Roughness's round widening as a constant ----
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_DEF, "builtin/lighting/ambient_lighting_IBL", "_def", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL ) }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_SKINNED_DEF, "builtin/lighting/ambient_lighting_IBL", "_skinned_def", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED ) }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_PBR_DEF, "builtin/lighting/ambient_lighting_IBL", "_PBR_def", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL ) }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_PBR_SKINNED_DEF, "builtin/lighting/ambient_lighting_IBL", "_PBR_skinned_def", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED ) }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_DEF, "builtin/lighting/ambient_lightgrid_IBL", "_def", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL ) }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_SKINNED_DEF, "builtin/lighting/ambient_lightgrid_IBL", "_skinned_def", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED ) }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_DEF, "builtin/lighting/ambient_lightgrid_IBL", "_PBR_def", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL ) }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_DEF, "builtin/lighting/ambient_lightgrid_IBL", "_PBR_skinned_def", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED ) }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED },
+		// ---- END TRACK J ----
 		// ---- END MS ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
@@ -1561,7 +1572,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	// ---- MS ( S-b1 EXT ): the twin table, from the rows' names: a row whose suffix ends in "_ext" is the twin of the earlier
 	// row with the same name and the suffix without it. Fails at start-up on an unmatched or doubled twin, a twin whose binding
 	// layout or skinning differs from its base row's, or a count other than the 76 rows above. A skinned twin uses joints ----
-	// The _def rows ( 2026-11-30 ) are matched the same way into shadingDefTwin: suffix "_def", 68 rows, each base row one
+	// The _def rows ( 2026-11-30 ) are matched the same way into shadingDefTwin: suffix "_def", 76 rows ( the ambient 8 since
+	// 2026-12-01 ), each base row one
 	// that has an _ext twin too
 	for( int i = 0; i < MAX_BUILTINS; i++ )
 	{
@@ -1621,9 +1633,9 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 			shadingDefTwinCount++;
 		}
 	}
-	if( shadingExtTwinCount != 76 || shadingDefTwinCount != 68 )
+	if( shadingExtTwinCount != 76 || shadingDefTwinCount != 76 )
 	{
-		common->FatalError( "builtins[]: %d USE_SHADING_EXT twins and %d _def rows, 76 and 68 expected", shadingExtTwinCount, shadingDefTwinCount );
+		common->FatalError( "builtins[]: %d USE_SHADING_EXT twins and %d _def rows, 76 and 76 expected", shadingExtTwinCount, shadingDefTwinCount );
 	}
 	// ---- END MS ----
 

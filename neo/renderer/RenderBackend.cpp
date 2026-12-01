@@ -1998,8 +1998,8 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 	else if( ( useIBL || setInteractionShader ) && shadingDefView )
 	{
-		// the ruled defaults ( 2026-11-30 ): the _def row, which holds no other option's code; an ambient program has none
-		// and keeps its plain row, as it holds no S2 or S3
+		// the ruled defaults ( 2026-11-30, J12 since 2026-12-01 ): the _def row, which holds no other option's code. The
+		// ambient programs have theirs too since J12 ( its round widening ); interactionAmbient has none and keeps its row
 		renderProgManager.BindShader_ShadingDefTwin();
 	}
 	// ---- END MS ----
@@ -8032,14 +8032,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		}
 		// ---- END MS ----
 		// ---- TRACK J ( WP-J12 ) ----
-		// the normal maps' baked variance ( their _nv side files' red ) widens roughness, in the _ext twins only, added to
-		// T1's under the one 0.18 cap
+		// the normal maps' baked variance ( red of a packed base or of its _nv2 side file ) widens roughness, added to T1's
+		// under the one 0.18 cap: a constant of the _def rows, a switch of the _ext twins ( the three sets below )
 		const bool nvOn = image_normalVariance.GetBool();
 		if( nvOn )
 		{
 			switchBits |= 16;
-			// WP-J12b: the widening shaped by the bumps' direction ( the side files' blue ), only beside bit 16, so the
-			// view is on the _ext twins already ( othersToday below )
+			// WP-J12b: the widening shaped by the bumps' direction ( blue ), only beside bit 16
 			if( r_normalVarianceAniso.GetBool() )
 			{
 				switchBits |= 32;
@@ -8058,21 +8057,24 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		}
 		// ---- END MS ----
 
-		// Note: bit 4 ( A2 ) does NOT force shadingExtView for the whole view; A2 selects _ext per draw
-		// when shadingAnisoView is true and the material has anisotropy != 0.
-		// Three sets ( 2026-11-30, the Fable consult B ): every other option at today's value and S2 and S3 both on, the ruled
-		// defaults, take the _def rows ( today's code plus S2 and S3 as constants, no other option's code or registers ); both
-		// off take today's plain rows; any other state, or r_shadingExtForce, takes the _ext twins with every option live
-		const bool othersToday = ( diffuseModel == 0 )
+		// The three sets ( 2026-11-30, the Fable consult B; J12 added 2026-12-01 ). The ruled defaults are: S2 and S3 on,
+		// Distant Bump Roughness ( J12 ) on in its stretched mode ( J12b ), T1 off, the Lambert diffuse model, bump contrast 1,
+		// horizon bend 2.5 at 0.15, no metal ramp.
+		// - exactly the ruled defaults: the _def rows ( the on options as constants, no other option's code or registers );
+		// - S2, S3 and J12 off, everything else as ruled: today's plain rows;
+		// - any other state, or r_shadingExtForce: the _ext twins with every option live.
+		// Bit 4 ( A2 ) is per draw, not per view: an anisotropic material's draw takes _ext in DrawSingleInteraction
+		const bool othersAsRuled = ( diffuseModel == 0 )
 			&& ( idMath::Fabs( contrastScale - 1.0f ) <= 1e-5f )
 			&& ( idMath::Fabs( bendStrength - 2.5f ) <= 1e-5f )
 			&& ( idMath::Fabs( bendOffset - 0.15f ) <= 1e-5f )
 			&& ( ( switchBits & 8 ) == 0 )
-			&& !nvOn					// TRACK J ( WP-J12 ): J12 lives in the _ext twins only
 			&& ( metalRamp <= 0.0f );
-		const int s2s3 = switchBits & ( 1 | 2 );
-		shadingDefView = !r_shadingExtForce.GetBool() && othersToday && ( s2s3 == ( 1 | 2 ) );
-		shadingExtView = r_shadingExtForce.GetBool() || !othersToday || ( s2s3 != 0 && !shadingDefView );
+		const int ruledOnBits = 1 | 2 | 16 | 32;			// S2, S3, J12, J12b
+		const bool atRuledDefaults = othersAsRuled && ( switchBits & ruledOnBits ) == ruledOnBits;
+		const bool atToday = othersAsRuled && ( switchBits & ruledOnBits ) == 0;
+		shadingDefView = !r_shadingExtForce.GetBool() && atRuledDefaults;
+		shadingExtView = r_shadingExtForce.GetBool() || !( atRuledDefaults || atToday );
 
 		const float shading[4] = { ( float )diffuseModel, modelValue, ( float )switchBits, contrastScale };
 		// w: T1's filter variance, Tokuyoshi's 1 / ( 2 pi ) times r_specularAAStrength ( 2026-11-30 ); S2's steepness, which held

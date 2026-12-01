@@ -30,7 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "vulkan.hlsli"
 
 // ---- MS ( the shading sets, 2026-11-30 ): USE_SHADING_EXT 1 = every option live behind a uniform switch ( the _ext rows ),
-// 2 = the ruled defaults ( S2, S3 ) as constants and no other option's code ( the _def rows ); undefined = today's code ----
+// 2 = the ruled defaults ( S2, S3; since 2026-12-01 J12 in its stretched mode J12b ) as constants and no other option's code
+// ( the _def rows ); undefined = today's code ----
 #if defined( USE_SHADING_EXT ) && ( USE_SHADING_EXT == 1 )
 	#define MS_LIVE 1
 #else

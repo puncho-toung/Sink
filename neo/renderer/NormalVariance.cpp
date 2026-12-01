@@ -73,7 +73,9 @@ setting on, so a packed map needs no reload when it flips.
 */
 
 #if !defined( DMAP )
-idCVar image_normalVariance( "image_normalVariance", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12: 1 = the lit shaders widen distant highlights by the bumpiness each smaller mip of a normal map lost ( red ) and its direction ( blue ): baked into the normal map's own generated file when it is converted from its source ( WP-J12c ), or for a normal map without a source into an _nv2 side file made at its first load ( takes effect at the next map load or with reloadImages )" );
+// on by default since 2026-12-01 ( the owner: "Distant Bump Roughness: on by default" ), in its stretched mode
+// ( r_normalVarianceAniso 1 ); the lit shaders' _def rows carry it as constants ( RenderBackend.cpp, the per-view latch )
+idCVar image_normalVariance( "image_normalVariance", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12: 1 = the lit shaders widen distant highlights by the bumpiness each smaller mip of a normal map lost ( red ) and its direction ( blue ): baked into the normal map's own generated file when it is converted from its source ( WP-J12c ), or for a normal map without a source into an _nv2 side file made at its first load ( takes effect at the next map load or with reloadImages )" );
 // ---- TRACK J ( WP-J12b ) ----
 // live, per view ( RenderBackend.cpp: rpShading.z bit 32, set only beside image_normalVariance's bit 16 ); no ARCHIVE, the
 // System Options panel keeps its own lines ( the director's decision 7 )

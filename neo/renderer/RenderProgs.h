@@ -737,7 +737,9 @@ enum
 	BUILTIN_PBR_INTERACTION_FOG_EXT,
 	BUILTIN_PBR_INTERACTION_SKINNED_FOG_EXT,
 	// ---- MS ( the _def rows, 2026-11-30 ): today's code plus S2 and S3 as constants ( USE_SHADING_EXT 2 ), for the
-	// ruled defaults; one per _EXT row less the 8 ambient ones ( they hold no S2 or S3 ). ShadingDefTwin maps a base row ----
+	// ruled defaults; one per _EXT row less the 8 ambient ones ( they hold no S2 or S3 ). ShadingDefTwin maps a base row.
+	// Since 2026-12-01 they hold Distant Bump Roughness ( J12, stretched: J12b ) as constants too, and the 8 ambient rows
+	// follow them below, for its round widening of the ambient and probe roughness ----
 	BUILTIN_INTERACTION_DEF,
 	BUILTIN_INTERACTION_SKINNED_DEF,
 	BUILTIN_PBR_INTERACTION_DEF,
@@ -806,6 +808,17 @@ enum
 	BUILTIN_INTERACTION_SKINNED_FOG_DEF,
 	BUILTIN_PBR_INTERACTION_FOG_DEF,
 	BUILTIN_PBR_INTERACTION_SKINNED_FOG_DEF,
+	// ---- TRACK J ( WP-J12, the owner's defaults of 2026-12-01 ): the ambient programs' _def rows, appended last so every
+	// index above stays as it is; builtins[] has their rows in the same order ----
+	BUILTIN_AMBIENT_LIGHTING_IBL_DEF,
+	BUILTIN_AMBIENT_LIGHTING_IBL_SKINNED_DEF,
+	BUILTIN_AMBIENT_LIGHTING_IBL_PBR_DEF,
+	BUILTIN_AMBIENT_LIGHTING_IBL_PBR_SKINNED_DEF,
+	BUILTIN_AMBIENT_LIGHTGRID_IBL_DEF,
+	BUILTIN_AMBIENT_LIGHTGRID_IBL_SKINNED_DEF,
+	BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_DEF,
+	BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_DEF,
+	// ---- END TRACK J ----
 	// ---- END MS ----
 	MAX_BUILTINS
 };
@@ -1606,7 +1619,8 @@ public:
 	}
 
 	// ---- MS ( the _def rows, 2026-11-30 ): the ruled defaults' row of a builtin program ( today's code plus S2 and S3 as
-	// constants ), -1 when it has none ( the ambient programs, which hold no S2 or S3, and every program without a twin ) ----
+	// constants, and since 2026-12-01 J12 with J12b; the ambient programs' rows J12's round widening ), -1 when it has none
+	// ( every program without an _ext twin ) ----
 	int		ShadingDefTwin( int builtin ) const
 	{
 		return ( builtin >= 0 && builtin < MAX_BUILTINS ) ? shadingDefTwin[builtin] : -1;

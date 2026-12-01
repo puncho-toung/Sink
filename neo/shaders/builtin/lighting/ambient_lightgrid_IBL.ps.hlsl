@@ -268,6 +268,14 @@ void main( PS_IN fragment, out PS_OUT result )
 		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 	}
 #endif
+#elif MS_DEF
+	// the _def rows ( 2026-12-01 ): Distant Bump Roughness on by ruling ( the _ext arm's bit 16 ), T1 off ( its kernel 0 ):
+	// the same round widening of the ambient and probe roughness, with no switch read ( the stretched mode shapes the direct
+	// lights' highlights only )
+	float xSpecAdd = 0.0;
+#if !defined(USE_NORMAL_FMT_RGB8)
+	xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );
+#endif
 #endif
 	// ---- END MS / TRACK J ----
 
@@ -349,6 +357,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );		// the _def rows: J12 on by ruling
 #else
 	const float roughness = specMapSRGB.r;
 #endif
@@ -399,6 +409,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
 #endif
 	// ---- END MS ----
 #else
@@ -409,6 +421,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( EstimateLegacyRoughness( specMapSRGB.rgb ), xSpecAdd );		// the _def rows: J12 on
 #else
 	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
 #endif

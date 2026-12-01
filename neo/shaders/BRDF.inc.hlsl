@@ -324,7 +324,11 @@ float SpecularAAKernel( float3 n, float sigma2 )
 	const float3 dv = ddy( n );
 	return min( 2.0 * sigma2 * ( dot( du, du ) + dot( dv, dv ) ), 0.18 );
 }
-
+#endif
+// ---- the _def rows too ( 2026-12-01 ): Distant Bump Roughness ( J12 ) in its stretched mode ( J12b ) is a ruled default,
+// so they widen roughness by ApplySpecularAA and form the stretched pair's D in A2's frame; A2's other functions go unused
+// there and leave no code ----
+#if MS_LIVE || MS_DEF
 float ApplySpecularAA( float r, float kernel )
 {
 	const float r2 = r * r;

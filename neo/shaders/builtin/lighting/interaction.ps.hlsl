@@ -152,9 +152,20 @@ void main( PS_IN fragment, out PS_OUT result )
 		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 	}
 #endif
+#elif MS_DEF
+	// the _def rows ( 2026-12-01 ): Distant Bump Roughness on by ruling in its stretched mode ( the _ext arm's bits 16 and
+	// 32 ), T1 off ( its kernel 0 ): the same widening and the same stretched pair, with no switch read
+	bool nvStretched = false;
+	float nvWideX = 0.0;
+	float nvWideY = 0.0;
+	float xSpecAdd = 0.0;
+#if !USE_NORMAL_FMT_RGB8
+	nvStretched = NormalVarianceAxes( 0.0, bumpMap.x, bumpMap.z, nvWideX, nvWideY );
+	xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );
+#endif
 #endif
 	// ---- END MS / TRACK J ----
-	
+
 	// View-dependent normal contrast
 	// ---- MS ( S-b2 BUMP ) ----
 #if MS_LIVE
@@ -215,6 +226,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
 #endif
 	// ---- END MS ----
 	const float metallic = specMapSRGB.g;
@@ -250,6 +263,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
 #endif
 	// ---- END MS ----
 #else
@@ -260,6 +275,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( EstimateLegacyRoughness( specMapSRGB.rgb ), xSpecAdd );		// the _def rows: J12 on
 #else
 	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
 #endif
@@ -347,6 +364,31 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 		Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
 	}
+#elif MS_DEF
+	// the _def rows ( 2026-12-01 ): the _ext arm with no anisotropic material ( such a draw binds the _ext twin ): J12b's
+	// stretched pair, faded in from the round one, where the pixel's two axes split, the round lines elsewhere
+	float D;
+	float nvAlphaX = 0.0;
+	float nvAlphaY = 0.0;
+	[branch]
+	if( nvStretched )
+	{
+		NormalVarianceAlphas( rrrr, xSpecAdd, nvWideX, nvWideY, nvAlphaX, nvAlphaY );
+	}
+	const bool nvAniso = ( nvAlphaX != nvAlphaY );
+	[branch]
+	if( nvAniso )
+	{
+		float3 anisoT, anisoB;
+		AnisoFrameTS( localNormal, anisoT, anisoB );
+		D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), nvAlphaX, nvAlphaY );
+	}
+	else
+	{
+		float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
+		D = rrrr / (3.14159f * D_denom * D_denom);
+	}
+	float Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
 #else
 	// Disney/GGX NDF
     float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
