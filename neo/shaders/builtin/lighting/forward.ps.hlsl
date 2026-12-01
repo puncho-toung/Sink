@@ -991,7 +991,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.rrrr = llSurface.rr * llSurface.rr;
 	// ---- TRACK J ( WP-J12b ) ----
 #if MS_LIVE
-	// the stretched pair of GGX alphas for every light of the loop, before A2's; equal ( 0, 0 ) is the round path
+	// the stretched pair of GGX alphas for every light of the loop, before A2's, faded in from the round alpha ( fix F1, F2 );
+	// an equal pair ( 0, 0, or both the round alpha ) is the round path
 	llSurface.nvAlphaX = 0.0;
 	llSurface.nvAlphaY = 0.0;
 	if( nvStretched )

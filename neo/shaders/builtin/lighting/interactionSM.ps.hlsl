@@ -728,6 +728,18 @@ void main( PS_IN fragment, out PS_OUT result )
 	float D;
 	float Vis;
 	const float aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+	// ---- TRACK J ( WP-J12b; fix F1, F2 ) ----
+	// the stretched pair, faded in from the round one ( NormalVarianceAlphas ): where the two alphas are equal the pixel
+	// takes the round lines below
+	float nvAlphaX = 0.0;
+	float nvAlphaY = 0.0;
+	[branch]
+	if( nvStretched )
+	{
+		NormalVarianceAlphas( rrrr, xSpecAdd, nvWideX, nvWideY, nvAlphaX, nvAlphaY );
+	}
+	const bool nvAniso = ( nvAlphaX != nvAlphaY );
+	// ---- END TRACK J ----
 	[branch]
 	if( aniso != 0.0 )
 	{
@@ -736,14 +748,13 @@ void main( PS_IN fragment, out PS_OUT result )
 		AnisoRoughness( rr, aniso, ax, ay );
 		// ---- TRACK J ( WP-J12b ) ----
 		[branch]
-		if( nvStretched )
+		if( nvAniso )
 		{
 			// the material's pair on the stretched one: each axis's alpha times ( 1 +- the material's anisotropy ), A2's
 			// visibility kept, so where the two axes agree this is the line above
-			float alphaX, alphaY, unused;
-			NormalVarianceAlphas( rrrr, xSpecAdd, nvWideX, nvWideY, alphaX, alphaY );
-			AnisoRoughness( alphaX, aniso, ax, unused );
-			AnisoRoughness( alphaY, aniso, unused, ay );
+			float unused;
+			AnisoRoughness( nvAlphaX, aniso, ax, unused );
+			AnisoRoughness( nvAlphaY, aniso, unused, ay );
 		}
 		// ---- END TRACK J ----
 		AnisoFrameTS( localNormal, anisoT, anisoB );
@@ -754,15 +765,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		// ---- TRACK J ( WP-J12b ) ----
 		[branch]
-		if( nvStretched )
+		if( nvAniso )
 		{
-			// D from the stretched pair in A2's frame; the visibility stays the round one ( below ), so the step at the
-			// switch is D's alone
-			float alphaX, alphaY;
+			// D from the stretched pair in A2's frame; the visibility stays the round one ( below ), and the pair starts
+			// from the round alpha, so D has no step where a pixel enters this branch
 			float3 anisoT, anisoB;
-			NormalVarianceAlphas( rrrr, xSpecAdd, nvWideX, nvWideY, alphaX, alphaY );
 			AnisoFrameTS( localNormal, anisoT, anisoB );
-			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), alphaX, alphaY );
+			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), nvAlphaX, nvAlphaY );
 		}
 		else
 		// ---- END TRACK J ----

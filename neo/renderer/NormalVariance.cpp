@@ -68,6 +68,8 @@ idCVar image_normalVariance( "image_normalVariance", "0", CVAR_RENDERER | CVAR_B
 idCVar r_normalVarianceAniso( "r_normalVarianceAniso", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12b: 1 = with image_normalVariance on, the direct lights' highlights take the distant widening shaped by the direction of the bumps the mips lost ( the side file's blue ): ridged or brushed surfaces keep a long highlight across their ridges at a distance. Live" );
 // ---- END TRACK J ( WP-J12b ) ----
 
+extern idCVar image_highQualityCompression;		// BinaryImage.cpp: the encoder Load2DFromMemory takes ( the self-test, fix F5 )
+
 static const double NV_CAP = 0.18;		// NORMAL_VARIANCE_CAP, in double for the bake
 
 // ---- TRACK J ( WP-J12b ) ----
@@ -425,8 +427,9 @@ static double* R_NormalVarianceLevel1Sums( const byte* blocks0, int w0, int h0 )
 {
 	const int w1 = w0 >> 1;
 	const int h1 = h0 >> 1;
-	double* sums = ( double* )Mem_ClearedAlloc( ( int )sizeof( double ) * NV_SUMS * w1 * h1, TAG_TEMP );
-	byte* rows = ( byte* )Mem_Alloc( w0 * 4 * 4, TAG_TEMP );
+	// fix F3: every size in size_t ( 40 bytes a level-1 texel overflows int at 16384 x 16384 )
+	double* sums = ( double* )Mem_ClearedAlloc( sizeof( double ) * NV_SUMS * ( size_t )w1 * ( size_t )h1, TAG_TEMP );
+	byte* rows = ( byte* )Mem_Alloc( ( size_t )w0 * 4 * 4, TAG_TEMP );
 	const nvNormalTable_t& table = R_NormalVarianceTable();
 	idDxtDecoder decoder;
 	for( int by = 0; by < h0 / 4; by++ )
@@ -494,22 +497,8 @@ static void R_NormalVarianceFold( double* sums, int& w, int& h )
 	h = nh;
 }
 
-/*
-========================
-R_NormalVarianceFromSums
-
-e, k and a of every texel of a level from its sums, count level-0 texels under each, 3 floats a texel in texelOut ( as
-R_NormalVarianceLevel )
-========================
-*/
-static void R_NormalVarianceFromSums( const double* sums, int wk, int hk, double count, float* texelOut )
-{
-	for( int t = 0; t < wk * hk; t++ )
-	{
-		float* out = texelOut + ( size_t )t * 3;
-		R_NormalVarianceTexel( sums + ( size_t )t * NV_SUMS, count, out[0], out[1], out[2] );
-	}
-}
+// fix F4: R_NormalVarianceFromSums is gone; the pyramid patches each level's blocks straight from its sums
+// ( DeriveNormalVarianceFrom ), with no buffer of the level's texels
 
 // the self-test's switch: the proportional scan for every size, to time it and compare the pyramid with it. Only the
 // main thread derives ( Image_load.cpp ), and the self-test runs there
@@ -779,19 +768,21 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 		sumsW = w0 >> 1;
 		sumsH = h0 >> 1;
 		baseBytes = ( int64 )sizeof( double ) * NV_SUMS * sumsW * sumsH;
-		nvDerivePeakBytes = baseBytes + w0 * 4 * 4;		// level 1's sums and a row of blocks decoded
+		nvDerivePeakBytes = baseBytes + ( int64 )w0 * 4 * 4;		// level 1's sums and a row of blocks decoded
 	}
 	else
 	{
-		rgba0 = ( byte* )Mem_Alloc( pitch0 * rows0 * 4, TAG_TEMP );
+		// fix F3: every size in size_t
+		rgba0 = ( byte* )Mem_Alloc( ( size_t )pitch0 * ( size_t )rows0 * 4, TAG_TEMP );
 		idDxtDecoder decoder;
 		decoder.DecompressImageDXT5( src.images[0].data, rgba0, pitch0, rows0 );
-		colSum = ( double* )Mem_Alloc( ( int )sizeof( double ) * NV_SUMS * w0, TAG_TEMP );
+		colSum = ( double* )Mem_Alloc( sizeof( double ) * NV_SUMS * ( size_t )w0, TAG_TEMP );
 		baseBytes = ( int64 )pitch0 * rows0 * 4 + ( int64 )sizeof( double ) * NV_SUMS * w0;
 		nvDerivePeakBytes = baseBytes;
 	}
 	// ---- end review fix ----
-	// e, k and a of every texel of a level ( R_NormalVarianceTexel ), 3 floats a texel
+	// the proportional scan's e, k and a of every texel of a level ( R_NormalVarianceTexel ), 3 floats a texel; the
+	// pyramid needs none ( fix F4 )
 	float* texels = NULL;
 	int texelCapacity = 0;
 
@@ -836,16 +827,7 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 		// texels copies of the edge, so they take the edge's variance below
 		const int wk = Min( from.width, Max( 1, w0 >> level ) );
 		const int hk = Min( from.height, Max( 1, h0 >> level ) );
-		if( wk * hk > texelCapacity )
-		{
-			if( texels != NULL )
-			{
-				Mem_Free( texels );
-			}
-			texelCapacity = wk * hk;
-			texels = ( float* )Mem_Alloc( texelCapacity * 3 * ( int )sizeof( float ), TAG_TEMP );
-			nvDerivePeakBytes = Max( nvDerivePeakBytes, baseBytes + ( int64 )texelCapacity * 3 * ( int64 )sizeof( float ) );
-		}
+		double count = 0.0;		// the pyramid's level-0 texels under a texel
 		if( pyramid )
 		{
 			if( level > 1 )
@@ -853,10 +835,20 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 				R_NormalVarianceFold( sums, sumsW, sumsH );
 			}
 			assert( sumsW == wk && sumsH == hk );
-			R_NormalVarianceFromSums( sums, wk, hk, ( double )( w0 / wk ) * ( double )( h0 / hk ), texels );
+			count = ( double )( w0 / wk ) * ( double )( h0 / hk );
 		}
 		else
 		{
+			if( wk * hk > texelCapacity )
+			{
+				if( texels != NULL )
+				{
+					Mem_Free( texels );
+				}
+				texelCapacity = wk * hk;
+				texels = ( float* )Mem_Alloc( ( size_t )texelCapacity * 3 * sizeof( float ), TAG_TEMP );		// fix F3
+				nvDerivePeakBytes = Max( nvDerivePeakBytes, baseBytes + ( int64 )texelCapacity * 3 * ( int64 )sizeof( float ) );
+			}
 			R_NormalVarianceLevel( rgba0, pitch0, w0, h0, wk, hk, texels, colSum );
 		}
 
@@ -878,10 +870,23 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 						weights[i] = 0.0f;
 						continue;
 					}
-					const float* texel = texels + ( Min( y, hk - 1 ) * wk + Min( x, wk - 1 ) ) * 3;
-					targets[i] = 31.0f * texel[0];
-					blueTargets[i] = ( float )NV_BLUE_NEUTRAL * ( 1.0f + texel[2] );
-					weights[i] = texel[1];
+					// the texel's e, k and a: from the pyramid's sums at once ( fix F4: each texel of a level lies in one
+					// block, so it is formed once, by the same function and so to the same bits ), or from the scan's level
+					const size_t t = ( size_t )Min( y, hk - 1 ) * wk + Min( x, wk - 1 );
+					float e, k, a;
+					if( pyramid )
+					{
+						R_NormalVarianceTexel( sums + t * NV_SUMS, count, e, k, a );
+					}
+					else
+					{
+						e = texels[t * 3 + 0];
+						k = texels[t * 3 + 1];
+						a = texels[t * 3 + 2];
+					}
+					targets[i] = 31.0f * e;
+					blueTargets[i] = ( float )NV_BLUE_NEUTRAL * ( 1.0f + a );
+					weights[i] = k;
 				}
 				byte* block = to.data + ( by * blocksWide + bx ) * 16;
 				R_NormalVariancePatchBlock( block, targets );
@@ -1735,6 +1740,14 @@ R_NormalVarianceSelfTest
 static void R_NormalVarianceSelfTest()
 {
 	common->Printf( "normalVarianceProbe self-test ( per case: levels, the worst errors in 5-bit steps of red and of blue, then per level k >= 1 size:largest 2s2/blocks with red/weighted mean |a| )\n" );
+	// fix F5: the recorded J12 checksums are of bases made by the fast normal-map encoder; image_highQualityCompression
+	// picks the other one in Load2DFromMemory, so it is held at 0 while the test makes its bases, and put back after
+	const bool highQualityCompression = image_highQualityCompression.GetBool();
+	if( highQualityCompression )
+	{
+		common->Printf( "  image_highQualityCompression is 1: held at 0 for the self-test\n" );
+		image_highQualityCompression.SetBool( false );
+	}
 	int failed = 0;
 	int checks = 0;
 	for( int mode = 0; mode < 2; mode++ )
@@ -1779,12 +1792,12 @@ static void R_NormalVarianceSelfTest()
 						mismatches ? "FAIL" : "ok  ", mismatches, ( t2 - t1 ) / 1000.0, ( t1 - t0 ) / 1000.0 );
 	}
 
-	// the bake's cost: 1024 x 1024 and 2048 x 2048 noise maps in both modes, the pyramid against the proportional scan
-	// ( the scan was the only way before the review fix ), with the blocks the two write differently. WP-J12b: every bit
-	// but blue's against the WP-J12 bake's ( recorded from 8034cc72 ), blue against the scan within one step, and the
-	// bake's temporary memory at its peak
-	const uint32 timingJ12NotBlue[2][2] = { { 0xc1464ecdu, 0xb46a23f0u }, { 0xb6aa3212u, 0xabbf0a28u } };
-	for( int sizeIndex = 0; sizeIndex < 2; sizeIndex++ )
+	// the bake's cost: 1024 x 1024, 2048 x 2048 and ( fix F4 ) 4096 x 4096 noise maps in both modes, the pyramid against
+	// the proportional scan ( the scan was the only way before the review fix ), with the blocks the two write
+	// differently. WP-J12b: every bit but blue's against the WP-J12 bake's ( recorded from 8034cc72; none for 4096 x 4096 ),
+	// blue against the scan within one step, and the bake's temporary memory at its peak
+	const uint32 timingJ12NotBlue[3][2] = { { 0xc1464ecdu, 0xb46a23f0u }, { 0xb6aa3212u, 0xabbf0a28u }, { 0u, 0u } };
+	for( int sizeIndex = 0; sizeIndex < 3; sizeIndex++ )
 	{
 		const int size = 1024 << sizeIndex;
 		idTempArray<byte> picture( size * size * 4 );
@@ -1828,16 +1841,23 @@ static void R_NormalVarianceSelfTest()
 				sideBytes += nv.GetImageHeader( i ).dataSize;
 			}
 			const uint32 nvNotBlue = derived ? R_NVTestNotBlueCRC( nv ) : 0;
-			const bool ok = derived && scanned && key != 0 && notBlue == 0 && worstBlue <= 9 && nvNotBlue == timingJ12NotBlue[sizeIndex][mode];
+			const uint32 j12NotBlue = timingJ12NotBlue[sizeIndex][mode];
+			const bool ok = derived && scanned && key != 0 && notBlue == 0 && worstBlue <= 9 && ( j12NotBlue == 0 || nvNotBlue == j12NotBlue );
 			checks++;
 			if( !ok )
 			{
 				failed++;
 			}
-			common->Printf( "  %s timing %dx%d m%d: %d levels, key %.1f ms, derive %.1f ms ( the proportional scan %.1f ms ); against the scan %d blocks differ outside blue ( by up to %d steps of red ), %d in blue ( a texel by up to %d of 255 ); every bit but blue's %s the J12 bake's; peak temporary memory %.1f MB ( the scan %.1f MB ), the side image %.1f MB\n",
+			common->Printf( "  %s timing %dx%d m%d: %d levels, key %.1f ms, derive %.1f ms ( the proportional scan %.1f ms ); against the scan %d blocks differ outside blue ( by up to %d steps of red ), %d in blue ( a texel by up to %d of 255 ); every bit but blue's %s; peak temporary memory %.1f MB ( the scan %.1f MB ), the side image %.1f MB\n",
 							ok ? "ok  " : "FAIL", size, size, mode, base.NumImages(), ( t1 - t0 ) / 1000.0, ( t2 - t1 ) / 1000.0, ( t3 - t2 ) / 1000.0, notBlue, redStep, blueBlocks, worstBlue,
-							( nvNotBlue == timingJ12NotBlue[sizeIndex][mode] ) ? "equal to" : "DIFFER from", pyramidPeak / ( 1024.0 * 1024.0 ), scanPeak / ( 1024.0 * 1024.0 ), sideBytes / ( 1024.0 * 1024.0 ) );
+							( j12NotBlue == 0 ) ? "not recorded from J12" : ( ( nvNotBlue == j12NotBlue ) ? "equal to the J12 bake's" : "DIFFER from the J12 bake's" ),
+							pyramidPeak / ( 1024.0 * 1024.0 ), scanPeak / ( 1024.0 * 1024.0 ), sideBytes / ( 1024.0 * 1024.0 ) );
 		}
+	}
+
+	if( highQualityCompression )
+	{
+		image_highQualityCompression.SetBool( true );		// fix F5: put back
 	}
 
 	if( failed == 0 )

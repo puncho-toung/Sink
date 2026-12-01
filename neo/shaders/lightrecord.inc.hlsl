@@ -56,7 +56,8 @@ struct LL_SURFACE
 	// ---- TRACK J ( WP-J12b ) ----
 #if MS_LIVE
 	// the _ext programs only: the stretched pair of GGX alphas ( along the tangent, along the bitangent; before A2's ),
-	// decided once per pixel; equal is the round path. It varies per pixel, so it crosses the loop here
+	// decided once per pixel and faded in from the round alpha ( fix F1 ); equal is the round path. It varies per pixel,
+	// so it crosses the loop here
 	float	nvAlphaX;
 	float	nvAlphaY;
 #endif
@@ -367,8 +368,8 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		[branch]
 		if( nvStretched )
 		{
-			// D from the stretched pair in A2's frame on the body's normal; the visibility stays the round one ( below ),
-			// so the step at the switch is D's alone
+			// D from the stretched pair in A2's frame on the body's normal; the visibility stays the round one ( below ), and
+			// the pair starts from the round alpha ( fix F1 ), so D has no step where a pixel enters this branch
 			float3 anisoT;
 			float3 anisoB;
 			AnisoFrameTS( n, anisoT, anisoB );
