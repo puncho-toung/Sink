@@ -48,7 +48,7 @@ If you have questions concerning this license or the applicable additional terms
 
 idCVar image_highQualityCompression( "image_highQualityCompression", "0", CVAR_BOOL, "Use high quality (slow) compression" );
 // ---- MS ( M-name ) ----
-idCVar image_mipFilter( "image_mipFilter", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "0 = today's mips byte for byte, 1 = RGBA-first rounded/sRGB/RMAO mips to 1x1 with coverage and Kaiser (needs reloadImages)", 0, 1 );
+idCVar image_mipFilter( "image_mipFilter", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "0 = today's mips byte for byte, 1 = RGBA-first rounded/sRGB/RMAO mips to 1x1 with coverage and Kaiser (needs reloadImages); images named with a leading '_', the engine's own generated or placeholder ones, keep mode 0", 0, 1 );
 // ---- END MS ----
 
 /*

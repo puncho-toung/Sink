@@ -51,6 +51,13 @@ class idFile;
 #if !defined( DMAP )
 // WP-J12b: the stretched highlights' switch, read per view by the backend ( rpShading.z bit 32 )
 extern idCVar r_normalVarianceAniso;
+
+// the reviews of 2026-12-01 ( Neon 1 ): a bake on the load pacifier, for a caller that shows it ( the main thread at a
+// level load ): Begin before the bake ( its size on the pacifier, the bar from 0 ), Step as the bake's nvBakeProgressFn_t,
+// End after the bake ( one log line: the steps, the share reached, the time ). Main thread only
+void	R_NormalVariancePacifierBegin( int width, int height );
+void	R_NormalVariancePacifierStep( int level, int numLevels, float done );
+void	R_NormalVariancePacifierEnd( const char* name );
 #endif
 
 // true when base is a chain the bake takes: 2D, DXT5, CFM_NORMAL_DXT5, more than one level, every level whole

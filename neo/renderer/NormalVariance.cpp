@@ -82,6 +82,43 @@ idCVar image_normalVariance( "image_normalVariance", "1", CVAR_RENDERER | CVAR_B
 // takes the _ext twins, whose registers cost about 0.1 ms a frame on the retail views; round is in the _def rows
 idCVar r_normalVarianceAniso( "r_normalVarianceAniso", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12b: 1 = with image_normalVariance on, the direct lights' highlights take the distant widening shaped by the direction of the bumps the mips lost ( the normal map's blue ): ridged or brushed surfaces keep a long highlight across their ridges at a distance. Live" );
 // ---- END TRACK J ( WP-J12b ) ----
+
+/*
+========================
+R_NormalVariancePacifierBegin, R_NormalVariancePacifierStep, R_NormalVariancePacifierEnd
+
+the reviews of 2026-12-01 ( Neon 1 ): the load pacifier fed by a bake that its caller shows ( the main thread at a
+level load: a side file's derivation, a pack in place, a conversion's pack; never the backend's first bind or another
+thread, J-c's F1 ). Begin puts the bake's size on the pacifier and starts its bar again, Step is the bake's
+nvBakeProgressFn_t, End prints one line after the bake, so a log shows the pacifier was fed. Main thread only, as the
+pacifier is
+========================
+*/
+static int		nvPacifierSteps = 0;
+static float	nvPacifierDone = 0.0f;
+static uint64	nvPacifierStart = 0;
+
+void R_NormalVariancePacifierBegin( int width, int height )
+{
+	nvPacifierSteps = 0;
+	nvPacifierDone = 0.0f;
+	nvPacifierStart = Sys_Microseconds();
+	common->LoadPacifierBinarizeInfo( va( "(%d x %d) - normal variance", width, height ) );
+	common->LoadPacifierBinarizeProgress( 0.0f );
+}
+
+void R_NormalVariancePacifierStep( int level, int numLevels, float done )
+{
+	nvPacifierSteps++;
+	nvPacifierDone = done;
+	common->LoadPacifierBinarizeMiplevel( level, numLevels );
+	common->LoadPacifierBinarizeProgress( done );
+}
+
+void R_NormalVariancePacifierEnd( const char* name )
+{
+	common->Printf( "  normal variance bake on the load pacifier: %s, %d progress steps to %.0f %%, %.1f ms\n", name, nvPacifierSteps, nvPacifierDone * 100.0f, ( Sys_Microseconds() - nvPacifierStart ) / 1000.0 );
+}
 #endif
 
 extern idCVar image_highQualityCompression;		// BinaryImage.cpp: the encoder Load2DFromMemory takes ( the self-test, fix F5 )
@@ -376,21 +413,68 @@ static ID_INLINE void R_NormalVarianceTexel( const double* s, double count, floa
 
 /*
 ========================
+nvBakeTicker_t
+
+the reviews of 2026-12-01 ( Neon 1 ): the bake's progress in texels, the level-0 texels its sums read and the texels of
+the blocks it patches, handed to the caller's nvBakeProgressFn_t about once a row of blocks. With no function it only
+skips, so a bake no pacifier shows ( the backend's first bind, another thread, rbdmap, the probe ) runs as before
+========================
+*/
+struct nvBakeTicker_t
+{
+	nvBakeProgressFn_t	fn = NULL;
+	int					numLevels = 0;
+	double				total = 1.0;
+	double				done = 0.0;
+
+	void Step( int level, double texels )
+	{
+		if( fn != NULL )
+		{
+			done += texels;
+			fn( level, numLevels, ( float )Min( done / total, 1.0 ) );
+		}
+	}
+};
+
+/*
+========================
+R_NormalVarianceScanRows
+
+the level-0 rows R_NormalVarianceLevel reads for a level hk texels high: each texel's footprint, which overlap where
+h0 is not a multiple of hk
+========================
+*/
+static int64 R_NormalVarianceScanRows( int h0, int hk )
+{
+	int64 rows = 0;
+	for( int y = 0; y < hk; y++ )
+	{
+		const int y0 = ( int )( ( ( int64 )y * h0 ) / hk );
+		const int y1 = Max( y0 + 1, ( int )( ( ( int64 )( y + 1 ) * h0 + hk - 1 ) / hk ) );
+		rows += y1 - y0;
+	}
+	return rows;
+}
+
+/*
+========================
 R_NormalVarianceLevel
 
 e, k and a ( R_NormalVarianceTexel ) of every texel of a level of logical size wk x hk, 3 floats a texel in texelOut:
 the level-0 unit normals averaged over the texel's footprint, in proportion for any size ( exactly 2^k x 2^k for a power
 of two; a side of 1 texel takes its whole axis ). rgba0 is level 0 decoded, pitch0 texels a row; colSum holds
-NV_SUMS * w0 doubles
+NV_SUMS * w0 doubles. ticker counts the level-0 texels read, a texel row of the level at a time
 ========================
 */
-static void R_NormalVarianceLevel( const byte* rgba0, int pitch0, int w0, int h0, int wk, int hk, float* texelOut, double* colSum )
+static void R_NormalVarianceLevel( const byte* rgba0, int pitch0, int w0, int h0, int wk, int hk, float* texelOut, double* colSum, nvBakeTicker_t& ticker, int level )
 {
 	const nvNormalTable_t& table = R_NormalVarianceTable();
 	for( int y = 0; y < hk; y++ )
 	{
 		const int y0 = ( int )( ( ( int64 )y * h0 ) / hk );
 		const int y1 = Max( y0 + 1, ( int )( ( ( int64 )( y + 1 ) * h0 + hk - 1 ) / hk ) );
+		ticker.Step( level, ( double )( y1 - y0 ) * w0 );
 
 		memset( colSum, 0, sizeof( double ) * NV_SUMS * w0 );
 		for( int row = y0; row < y1; row++ )
@@ -439,7 +523,7 @@ four normals of a texel add in double without rounding ( floats of exponents wit
 proportional scan's to the bit
 ========================
 */
-static double* R_NormalVarianceLevel1Sums( const byte* blocks0, int w0, int h0 )
+static double* R_NormalVarianceLevel1Sums( const byte* blocks0, int w0, int h0, nvBakeTicker_t& ticker )
 {
 	const int w1 = w0 >> 1;
 	const int h1 = h0 >> 1;
@@ -450,6 +534,7 @@ static double* R_NormalVarianceLevel1Sums( const byte* blocks0, int w0, int h0 )
 	idDxtDecoder decoder;
 	for( int by = 0; by < h0 / 4; by++ )
 	{
+		ticker.Step( 1, 4.0 * w0 );		// the reviews of 2026-12-01: a row of blocks of level 0, for level 1's sums
 		decoder.DecompressImageDXT5( blocks0 + ( size_t )by * ( w0 / 4 ) * 16, rows, w0, 4 );
 		for( int row = 0; row < 4; row++ )
 		{
@@ -750,7 +835,7 @@ static void R_NormalVariancePatchBlue( byte* block, const float* targets, const 
 idBinaryImage::DeriveNormalVarianceFrom
 ========================
 */
-bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
+bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src, nvBakeProgressFn_t progress )
 {
 	if( &src == this || !R_NormalVarianceEligible( src ) )
 	{
@@ -772,6 +857,26 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 		pyramid = ( src.images[level].width >= Max( 1, w0 >> level ) && src.images[level].height >= Max( 1, h0 >> level ) );
 	}
 
+	// ---- the reviews of 2026-12-01 ( Neon 1 ): the progress the caller asked for, in texels: level 0 read once ( the
+	// pyramid's level-1 sums, or the scan's decode ), the scan's footprints of each level, and every level's patched blocks
+	nvBakeTicker_t ticker;
+	ticker.fn = progress;
+	ticker.numLevels = numLevels;
+	if( progress != NULL )
+	{
+		double total = ( double )w0 * h0;
+		for( int level = 1; level < numLevels; level++ )
+		{
+			total += 16.0 * ( ( src.images[level].width + 3 ) / 4 ) * ( ( src.images[level].height + 3 ) / 4 );
+			if( !pyramid )
+			{
+				total += ( double )R_NormalVarianceScanRows( h0, Min( src.images[level].height, Max( 1, h0 >> level ) ) ) * w0;
+			}
+		}
+		ticker.total = Max( total, 1.0 );
+	}
+	// ---- end ----
+
 	byte* rgba0 = NULL;
 	double* colSum = NULL;
 	double* sums = NULL;
@@ -780,7 +885,7 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 	int64 baseBytes = 0;		// WP-J12b: the bake's temporary memory beside the per-level texels, for the self-test
 	if( pyramid )
 	{
-		sums = R_NormalVarianceLevel1Sums( src.images[0].data, w0, h0 );
+		sums = R_NormalVarianceLevel1Sums( src.images[0].data, w0, h0, ticker );
 		sumsW = w0 >> 1;
 		sumsH = h0 >> 1;
 		baseBytes = ( int64 )sizeof( double ) * NV_SUMS * sumsW * sumsH;
@@ -792,6 +897,7 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 		rgba0 = ( byte* )Mem_Alloc( ( size_t )pitch0 * ( size_t )rows0 * 4, TAG_TEMP );
 		idDxtDecoder decoder;
 		decoder.DecompressImageDXT5( src.images[0].data, rgba0, pitch0, rows0 );
+		ticker.Step( 1, ( double )w0 * h0 );		// the reviews of 2026-12-01: level 0 decoded whole
 		colSum = ( double* )Mem_Alloc( sizeof( double ) * NV_SUMS * ( size_t )w0, TAG_TEMP );
 		baseBytes = ( int64 )pitch0 * rows0 * 4 + ( int64 )sizeof( double ) * NV_SUMS * w0;
 		nvDerivePeakBytes = baseBytes;
@@ -865,7 +971,7 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 				texels = ( float* )Mem_Alloc( ( size_t )texelCapacity * 3 * sizeof( float ), TAG_TEMP );		// fix F3
 				nvDerivePeakBytes = Max( nvDerivePeakBytes, baseBytes + ( int64 )texelCapacity * 3 * ( int64 )sizeof( float ) );
 			}
-			R_NormalVarianceLevel( rgba0, pitch0, w0, h0, wk, hk, texels, colSum );
+			R_NormalVarianceLevel( rgba0, pitch0, w0, h0, wk, hk, texels, colSum, ticker, level + 1 );
 		}
 
 		float targets[16];
@@ -873,6 +979,7 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 		float weights[16];
 		for( int by = 0; by < blocksHigh; by++ )
 		{
+			ticker.Step( level + 1, 16.0 * blocksWide );		// the reviews of 2026-12-01: a row of blocks patched
 			for( int bx = 0; bx < blocksWide; bx++ )
 			{
 				for( int i = 0; i < 16; i++ )
@@ -1000,9 +1107,9 @@ static const byte nvTrailerTail[4] = { 'J', '1', '2', 'C' };
 idBinaryImage::PackNormalVarianceFrom
 ========================
 */
-bool idBinaryImage::PackNormalVarianceFrom( const idBinaryImage& src )
+bool idBinaryImage::PackNormalVarianceFrom( const idBinaryImage& src, nvBakeProgressFn_t progress )
 {
-	if( !DeriveNormalVarianceFrom( src ) )
+	if( !DeriveNormalVarianceFrom( src, progress ) )
 	{
 		return false;
 	}
@@ -1628,6 +1735,31 @@ static uint32 R_NVTestNotBlueCRC( const idBinaryImage& image )
 		}
 	}
 	return crc ^ 0xFFFFFFFFu;
+}
+
+/*
+========================
+R_NVTestIdentical
+
+the reviews of 2026-12-01: two images of the same levels, sizes, colour format and bytes
+========================
+*/
+static bool R_NVTestIdentical( const idBinaryImage& a, const idBinaryImage& b )
+{
+	if( a.NumImages() != b.NumImages() || a.GetFileHeader().colorFormat != b.GetFileHeader().colorFormat )
+	{
+		return false;
+	}
+	for( int i = 0; i < a.NumImages(); i++ )
+	{
+		const bimageImage_t& ha = a.GetImageHeader( i );
+		const bimageImage_t& hb = b.GetImageHeader( i );
+		if( ha.width != hb.width || ha.height != hb.height || ha.dataSize != hb.dataSize || memcmp( a.GetImageData( i ), b.GetImageData( i ), ha.dataSize ) != 0 )
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 /*
@@ -2690,6 +2822,50 @@ static void R_NormalVarianceSelfTest()
 							ok ? "ok  " : "FAIL", size, size, mode, base.NumImages(), ( t1 - t0 ) / 1000.0, ( t2 - t1 ) / 1000.0, ( t3 - t2 ) / 1000.0, notBlue, redStep, blueBlocks, worstBlue,
 							( j12NotBlue == 0 ) ? "not recorded from J12" : ( ( nvNotBlue == j12NotBlue ) ? "equal to the J12 bake's" : "DIFFER from the J12 bake's" ),
 							pyramidPeak / ( 1024.0 * 1024.0 ), scanPeak / ( 1024.0 * 1024.0 ), sideBytes / ( 1024.0 * 1024.0 ) );
+
+			// the reviews of 2026-12-01 ( Neon 1 ): the same bakes feeding the load pacifier's progress, as a first load's
+			// bakes do ( outside a level load the pacifier draws nothing, so this is the calls' own cost ): the same blocks,
+			// the progress at 100 %, and the time against the plain bake, the best of three each, the two alternated
+			double plainBest = 1.0e30;
+			double fedBest = 1.0e30;
+			bool fedSame = derived;
+			bool fedFull = true;
+			int fedSteps = 0;
+			for( int rep = 0; rep < 3; rep++ )
+			{
+				idBinaryImage plain( "nvselftest_timing_plain" );
+				const uint64 a0 = Sys_Microseconds();
+				plain.DeriveNormalVarianceFrom( base );
+				const uint64 a1 = Sys_Microseconds();
+				idBinaryImage fed( "nvselftest_timing_fed" );
+				R_NormalVariancePacifierBegin( size, size );
+				const uint64 a2 = Sys_Microseconds();
+				fed.DeriveNormalVarianceFrom( base, R_NormalVariancePacifierStep );
+				const uint64 a3 = Sys_Microseconds();
+				plainBest = Min( plainBest, ( a1 - a0 ) / 1000.0 );
+				fedBest = Min( fedBest, ( a3 - a2 ) / 1000.0 );
+				fedSame = fedSame && R_NVTestIdentical( plain, nv ) && R_NVTestIdentical( fed, nv );
+				fedFull = fedFull && ( nvPacifierDone == 1.0f );
+				fedSteps = nvPacifierSteps;
+			}
+			idBinaryImage fedScan( "nvselftest_timing_fedscan" );
+			nvTestProportionalOnly = true;
+			R_NormalVariancePacifierBegin( size, size );
+			fedScan.DeriveNormalVarianceFrom( base, R_NormalVariancePacifierStep );
+			nvTestProportionalOnly = false;
+			const bool scanSame = scanned && R_NVTestIdentical( fedScan, scan );
+			const bool scanFull = ( nvPacifierDone == 1.0f );
+			const int scanSteps = nvPacifierSteps;
+			common->LoadPacifierBinarizeEnd();
+			const bool fedOk = fedSame && fedFull && scanSame && scanFull;
+			checks++;
+			if( !fedOk )
+			{
+				failed++;
+			}
+			common->Printf( "  %s pacifier %dx%d m%d: fed to the load pacifier the blocks %s, %d steps to %s ( the scan: %d steps to %s, its blocks %s ); derive %.1f ms against %.1f ms without, the best of three ( %+.1f %% )\n",
+							fedOk ? "ok  " : "FAIL", size, size, mode, fedSame ? "equal" : "DIFFER", fedSteps, fedFull ? "100 %" : "LESS THAN 100 %", scanSteps, scanFull ? "100 %" : "LESS THAN 100 %",
+							scanSame ? "equal" : "DIFFER", fedBest, plainBest, 100.0 * ( fedBest - plainBest ) / Max( plainBest, 1.0e-3 ) );
 		}
 	}
 

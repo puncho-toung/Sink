@@ -30,6 +30,13 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "BinaryImageData.h"
 
+// ---- TRACK J ( the reviews of 2026-12-01, Neon 1 ) ----
+// the normal-variance bake's progress, for a caller that shows the load pacifier: called on the bake's own thread about
+// once a row of blocks, with the level being made ( 1-based ), the level count and the share of the bake done ( 0 to 1 ).
+// The bake calls nothing when it is NULL and never reaches the pacifier itself
+typedef void ( *nvBakeProgressFn_t )( int level, int numLevels, float done );
+// ---- END TRACK J ----
+
 /*
 ================================================
 idBinaryImage is used by the idImage class for constructing mipmapped
@@ -88,14 +95,14 @@ public:
 	// NormalVariance.cpp ( WP-J12c: in the engine and in rbdmap ): this image becomes src ( a 2D DXT5 CFM_NORMAL_DXT5 chain of
 	// more than one level ) with the normal variance each level k >= 1 lost written into its colour blocks' red endpoints;
 	// every other bit, header and size as src's; colour format CFM_NORMAL_DXT5_NV. False, and this image left as it was,
-	// when src is not such a chain
-	bool				DeriveNormalVarianceFrom( const idBinaryImage& src );
+	// when src is not such a chain. progress ( the reviews of 2026-12-01 ): see nvBakeProgressFn_t
+	bool				DeriveNormalVarianceFrom( const idBinaryImage& src, nvBakeProgressFn_t progress = NULL );
 	// NormalVariance.cpp: WriteGeneratedFile's file under basePath ( "fs_basepath" or "fs_savepath" ), every write and the
 	// final flush checked: false when the file cannot be opened or comes up short
 	bool				WriteGeneratedFileUnder( ID_TIME_T sourceFileTime, const char* basePath );
 	// WP-J12c, NormalVariance.cpp: this image becomes src packed, a base: src's name, header ( colour format
 	// CFM_NORMAL_DXT5 ) and level sizes, with red and blue as DeriveNormalVarianceFrom writes them. False as it
-	bool				PackNormalVarianceFrom( const idBinaryImage& src );
+	bool				PackNormalVarianceFrom( const idBinaryImage& src, nvBakeProgressFn_t progress = NULL );
 	// WP-J12c, NormalVariance.cpp: this packed base written over its generated file under fs_basepath, never under
 	// fs_savepath: into temporary ( R_NormalVarianceOpenTemporary's <name>.bimage.<pid>.<sequence>.tmp beside it, which
 	// this call owns and closes ) with every write checked, then renamed over it, so the file is either the old one or the

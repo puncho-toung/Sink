@@ -699,8 +699,13 @@ static nvSideFile_t R_LoadNormalVarianceSideFile( const idBinaryImage& base, con
 	if( showPacifier )
 	{
 		commonLocal.LoadPacifierBinarizeFilename( sideName.c_str(), va( "binarize: normal variance, %s ( key %08x )", reason, key ) );
+		R_NormalVariancePacifierBegin( base.GetFileHeader().width, base.GetFileHeader().height );		// the reviews of 2026-12-01
 	}
-	const bool derived = nv.DeriveNormalVarianceFrom( base );
+	const bool derived = nv.DeriveNormalVarianceFrom( base, showPacifier ? R_NormalVariancePacifierStep : NULL );
+	if( showPacifier )
+	{
+		R_NormalVariancePacifierEnd( sideName.c_str() );
+	}
 	if( derived )
 	{
 		bool saved;
@@ -805,9 +810,14 @@ static bool R_PackNormalVarianceInPlace( const idBinaryImage& base, const char* 
 	if( showPacifier )
 	{
 		commonLocal.LoadPacifierBinarizeFilename( generatedName, "binarize: normal variance packed into its base" );
+		R_NormalVariancePacifierBegin( base.GetFileHeader().width, base.GetFileHeader().height );		// the reviews of 2026-12-01
 	}
 	// a failed bake leaves packed empty, and the write then removes the temporary file
-	packed.PackNormalVarianceFrom( base );
+	packed.PackNormalVarianceFrom( base, showPacifier ? R_NormalVariancePacifierStep : NULL );
+	if( showPacifier )
+	{
+		R_NormalVariancePacifierEnd( generatedName );
+	}
 	const bool written = ( packed.WritePackedGeneratedFile( base.GetFileHeader().sourceFileTime, temporary ) != FILE_NOT_FOUND_TIMESTAMP );
 	if( written )
 	{
@@ -823,9 +833,11 @@ static bool R_PackNormalVarianceInPlace( const idBinaryImage& base, const char* 
 // ---- END TRACK J ----
 
 // ---- MS ( M-name ): one rule for the load and for PrepareSettingsReload's test ( 2026-12-01 ) ----
-// whether an image takes image_mipFilter's mode-1 chain. A name that starts with '_' is the engine's own ( a render
-// target, a scratch image, or a placeholder such as the decl manager's _emptyName for a material with no image, which no
-// file holds and is defaulted ) and never does. The load took mode 1 for _emptyName while the test did not, so with
+// whether an image takes image_mipFilter's mode-1 chain. A leading '_' is reserved for the engine's own generated or
+// placeholder images ( a render target, a scratch image, or a placeholder such as the decl manager's _emptyName for a
+// material with no image, which no file holds and is defaulted; ImageFromFile's lookup treats such names as built in
+// too ): they never take mode 1, even where a file of that name exists, so a texture of a mod or map must not begin
+// with '_' ( the reviews of 2026-12-01, Neon 4 ). The load took mode 1 for _emptyName while the test did not, so with
 // image_mipFilter 1 on by default it was purged at the second level load of every session
 static bool R_ImageTakesMipFilter( const idStr& name, textureUsage_t usage, cubeFiles_t cubeFiles, textureFilter_t filter )
 {
@@ -1279,7 +1291,21 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			{
 				if( mayWritePacked )
 				{
+#if !defined( DMAP )
+					// the reviews of 2026-12-01 ( Neon 1 ): the bake on this conversion's pacifier, where the load shows it
+					const bool bakePacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning() && R_NormalVarianceEligible( im );
+					if( bakePacifier )
+					{
+						R_NormalVariancePacifierBegin( im.GetFileHeader().width, im.GetFileHeader().height );
+					}
+					packedBaked = packed.PackNormalVarianceFrom( im, bakePacifier ? R_NormalVariancePacifierStep : NULL );
+					if( bakePacifier )
+					{
+						R_NormalVariancePacifierEnd( generatedName.c_str() );
+					}
+#else
 					packedBaked = packed.PackNormalVarianceFrom( im );
+#endif
 				}
 #if !defined( DMAP )
 				else if( R_NormalVarianceEligible( im ) )

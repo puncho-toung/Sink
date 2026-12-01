@@ -4272,8 +4272,37 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 
 	int	totalStart = Sys_Milliseconds();
 
-	for( int f = 0; f < files->GetList().Num(); f++ )
+	// ---- TRACK J ( the reviews of 2026-12-01, Neon 3 ): one picture a texture ----
+	// a picture with a source has a mode-0 file ( foo#__0200 ) and, since image_mipFilter 1, a mode-1 one ( foo#__0200_m1;
+	// a coverage map one at each threshold, foo#__1000_m1_cXX ), and all of them write the same _tb/foo.png. Their level 0,
+	// the only one exported, is the same source picture encoded alike ( mode 1 changes the smaller levels: the farm's
+	// exports in both modes agree byte for byte on every picture whose two files are of one use ), but only the file of
+	// the current image_mipFilter is kept up to date with its source by the loads, so that one is exported: the current
+	// mode's files first, then the others, each picture name written once. A file the format test below refuses writes
+	// nothing and leaves its name to a sibling
+	const bool exportMode1 = ( image_mipFilter.GetInteger() != 0 );
+	idList<int> exportOrder;
+	for( int pass = 0; pass < 2; pass++ )
 	{
+		for( int f = 0; f < files->GetList().Num(); f++ )
+		{
+			const char* hash = strchr( files->GetList()[ f ].c_str(), '#' );
+			const bool fileMode1 = ( hash != NULL && idStr::FindText( hash, "_m1", false ) != -1 );
+			if( ( fileMode1 == exportMode1 ) == ( pass == 0 ) )
+			{
+				exportOrder.Append( f );
+			}
+		}
+	}
+	idStrList exportedNames;
+	idHashIndex exportedHash;
+	int otherModeSkipped = 0;		// another mode's copy of a picture written
+	int sameModeSkipped = 0;		// another file of a picture written in this mode: another use, or another coverage threshold
+	// ---- END TRACK J ----
+
+	for( int o = 0; o < exportOrder.Num(); o++ )
+	{
+		const int f = exportOrder[ o ];		// TRACK J ( Neon 3 )
 		idStr imageName = files->GetList()[ f ];
 
 		progressBar.Increment( true );
@@ -4311,6 +4340,33 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 		const int generatedSuffix = imageName.Find( '#' );
 		if( generatedSuffix >= 0 && idStr::FindText( imageName.c_str() + generatedSuffix, "_nv", false ) != -1 )
 		{
+			continue;
+		}
+		// the reviews of 2026-12-01 ( Neon 3 ): the picture's name, written once
+		idStr exportStem = imageName;
+		exportStem.StripLeadingOnce( "generated/images/" );
+		const int exportStemEnd = exportStem.Find( '#' );
+		if( exportStemEnd >= 0 )
+		{
+			exportStem.CapLength( exportStemEnd );
+		}
+		const int exportStemHash = idStr::IHash( exportStem.c_str() );
+		bool exportedAlready = false;
+		for( int e = exportedHash.First( exportStemHash ); e != -1 && !exportedAlready; e = exportedHash.Next( e ) )
+		{
+			exportedAlready = ( exportedNames[ e ].Icmp( exportStem ) == 0 );
+		}
+		if( exportedAlready )
+		{
+			const bool fileMode1 = ( generatedSuffix >= 0 && idStr::FindText( imageName.c_str() + generatedSuffix, "_m1", false ) != -1 );
+			if( fileMode1 == exportMode1 )
+			{
+				sameModeSkipped++;
+			}
+			else
+			{
+				otherModeSkipped++;
+			}
 			continue;
 		}
 		// ---- END TRACK J ----
@@ -4465,6 +4521,7 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 						R_WriteTGA( exportName, rgba.Ptr(), img.width, img.height, false, "fs_basepath" );
 					}
 				}
+				exportedHash.Add( exportStemHash, exportedNames.Append( exportStem ) );		// TRACK J ( Neon 3 )
 			}
 		}
 
@@ -4476,6 +4533,8 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 
 	common->Printf( "----------------------------\n" );
 	common->Printf( "Exported and decompressed %d images in %5.1f minutes.\n", totalImagesCount, ( totalEnd - totalStart ) / ( 1000.0f * 60 ) );
+	// TRACK J ( the reviews of 2026-12-01, Neon 3 )
+	common->Printf( "%d pictures written ( image_mipFilter %d's files first ); skipped as a picture written already: %d files of the other mode, %d of the same mode ( another use or coverage threshold )\n", exportedNames.Num(), exportMode1 ? 1 : 0, otherModeSkipped, sameModeSkipped );
 }
 
 
