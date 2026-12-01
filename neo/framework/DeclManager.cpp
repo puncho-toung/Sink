@@ -4303,6 +4303,16 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 			continue;
 		}
 
+		// ---- TRACK J ( WP-J12 ) ----
+		// a normal map's _nv side file ( foo#__0300_nv ) is derived from its base, which is exported: both would write
+		// the same _tb picture, the side file's through the plain DXT5 branch
+		const int generatedSuffix = imageName.Find( '#' );
+		if( generatedSuffix >= 0 && idStr::FindText( imageName.c_str() + generatedSuffix, "_nv", false ) != -1 )
+		{
+			continue;
+		}
+		// ---- END TRACK J ----
+
 #if 0
 		// only export decals for testing
 		if( idStr::Icmpn( imageName, "generated/images/textures/decals/", 33 ) != 0 )

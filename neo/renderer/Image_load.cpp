@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../framework/Common_local.h"
 #include "RenderCommon.h"
+#include "NormalVariance.h"		// TRACK J ( WP-J12 )
 #include <atomic>
 
 /*
@@ -563,6 +564,77 @@ uint64 R_GetImageLoadBytes()
 	return imageLoadBytes.load( std::memory_order_relaxed );
 }
 
+// ---- TRACK J ( WP-J12 ) ----
+#if !defined( DMAP )
+/*
+===============
+R_LoadNormalVarianceSideFile
+
+The base's _nv side file into nv. Its name is the base's resolved generated name with _nv ( mode 0 and mode 1's
+shipped fallback share #__0300_nv; mode 1 with a source has #__0300_m1_nv ), its key the base's CRC where a generated
+file keeps its source time, and its header and every level's size are checked against the base's. On a miss it is
+derived from the base and written ( under the binarize pacifier when showPacifier ). False when the base is not a chain
+the bake takes: the caller uploads the base
+===============
+*/
+static bool R_LoadNormalVarianceSideFile( const idBinaryImage& base, const char* generatedName, idBinaryImage& nv, bool showPacifier )
+{
+	if( !R_NormalVarianceEligible( base ) )
+	{
+		return false;
+	}
+	const uint32 key = R_NormalVarianceBaseCRC( base );
+	idStr sideName;
+	R_NormalVarianceSideName( sideName, generatedName );
+	nv.SetName( sideName );
+
+	const char* reason = "side file not found";
+	if( nv.LoadFromGeneratedFile( ( ID_TIME_T )key ) != FILE_NOT_FOUND_TIMESTAMP )
+	{
+		// the key again here: LoadFromGeneratedFile skips its own comparison in production mode
+		const bimageFile_t& baseHeader = base.GetFileHeader();
+		const bimageFile_t& nvHeader = nv.GetFileHeader();
+		bool matches = ( nvHeader.sourceFileTime == ( ID_TIME_T )key && nvHeader.textureType == baseHeader.textureType && nvHeader.format == FMT_DXT5
+						 && nvHeader.colorFormat == CFM_NORMAL_DXT5_NV && nvHeader.width == baseHeader.width && nvHeader.height == baseHeader.height
+						 && nvHeader.numLevels == baseHeader.numLevels && nv.NumImages() == base.NumImages() );
+		for( int i = 0; matches && i < base.NumImages(); i++ )
+		{
+			const bimageImage_t& baseLevel = base.GetImageHeader( i );
+			const bimageImage_t& nvLevel = nv.GetImageHeader( i );
+			matches = ( nvLevel.level == baseLevel.level && nvLevel.destZ == baseLevel.destZ && nvLevel.width == baseLevel.width
+						&& nvLevel.height == baseLevel.height && nvLevel.dataSize == baseLevel.dataSize );
+		}
+		if( matches )
+		{
+			return true;
+		}
+		reason = "side file does not match its base";
+	}
+	else
+	{
+		idStr fileName;
+		idBinaryImage::GetGeneratedFileName( fileName, sideName );
+		if( fileSystem->ReadFile( fileName, NULL ) >= 0 )
+		{
+			reason = "base changed";		// a file of another key: its base was rebuilt
+		}
+	}
+
+	if( showPacifier )
+	{
+		commonLocal.LoadPacifierBinarizeFilename( sideName.c_str(), va( "binarize: normal variance, %s ( key %08x )", reason, key ) );
+	}
+	const bool derived = nv.DeriveNormalVarianceFrom( base );
+	if( derived )
+	{
+		nv.WriteGeneratedFile( ( ID_TIME_T )key );		// a base path not writable keeps the derived image for this load
+	}
+	commonLocal.LoadPacifierBinarizeEnd();
+	return derived;
+}
+#endif
+// ---- END TRACK J ----
+
 /*
 ===============
 ActuallyLoadImage
@@ -660,6 +732,14 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	const bool useMipFilter = R_UseMipFilterFor2D( usage, cubeFiles, filter );
 	opts.mipFilter = useMipFilter;
 	// ---- END MS ----
+
+	// ---- TRACK J ( WP-J12 ) ----
+	// a reload of a normal map last uploaded from its _nv side file: the base file is what the checks below compare
+	if( opts.colorFormat == CFM_NORMAL_DXT5_NV )
+	{
+		opts.colorFormat = CFM_NORMAL_DXT5;
+	}
+	// ---- END TRACK J ----
 
 	// Figure out opts.colorFormat and opts.format so we can make sure the binary image is up to date
 	DeriveOpts();
@@ -962,6 +1042,19 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	{
 		return;
 	}
+
+	// ---- TRACK J ( WP-J12 ) ----
+	// with image_normalVariance on, a normal map's levels carry the bumpiness they lost: its _nv side file is uploaded
+	// in place of the base it was derived from ( same header, sizes, x and y ); on any failure the base as it is
+	idBinaryImage nv( "" );
+	const bool useNormalVariance = image_normalVariance.GetBool() && usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_DXT5
+								   && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 && R_LoadNormalVarianceSideFile( im, generatedName, nv, !globalImages->cacheImages );
+	if( useNormalVariance )
+	{
+		opts.colorFormat = CFM_NORMAL_DXT5_NV;
+	}
+	const idBinaryImage& upload = useNormalVariance ? nv : im;
+	// ---- END TRACK J ----
 #endif
 
 	AllocImage();
@@ -969,13 +1062,15 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 #if defined( USE_NVRHI ) && !defined( DMAP )
 	commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
 
-	for( int i = 0; i < im.NumImages(); i++ )
+	// ---- TRACK J ( WP-J12 ) ----
+	for( int i = 0; i < upload.NumImages(); i++ )
 	{
-		const bimageImage_t& img = im.GetImageHeader( i );
-		const byte* pic = im.GetImageData( i );
+		const bimageImage_t& img = upload.GetImageHeader( i );
+		const byte* pic = upload.GetImageData( i );
 
 		commandList->writeTexture( texture, img.destZ, img.level, pic, GetRowPitch( opts.format, img.width ) );
 	}
+	// ---- END TRACK J ----
 	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 	commandList->commitBarriers();
 #else
@@ -1278,8 +1373,20 @@ void idImage::Reload( bool force, nvrhi::ICommandList* commandList )
 	}
 	// ---- END MS ----
 
+	// ---- TRACK J ( WP-J12 ) ----
+	// a normal map loaded under the other image_normalVariance: from its side file with the cvar now 0, or from its base
+	// with the cvar now 1 ( ActuallyLoadImage turns CFM_NORMAL_DXT5_NV back to CFM_NORMAL_DXT5 for the base's checks )
+#if !defined( DMAP )
+	const bool nvChanged = isLoaded && usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_DXT5 && opts.numLevels > 1
+						   && ( opts.colorFormat == CFM_NORMAL_DXT5 || opts.colorFormat == CFM_NORMAL_DXT5_NV )
+						   && ( ( opts.colorFormat == CFM_NORMAL_DXT5_NV ) != image_normalVariance.GetBool() );
+#else
+	const bool nvChanged = false;
+#endif
+	// ---- END TRACK J ----
+
 	// check file times
-	if( !force && !mipFilterChanged )
+	if( !force && !mipFilterChanged && !nvChanged )
 	{
 		ID_TIME_T current;
 		if( cubeFiles == CF_NATIVE || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE || cubeFiles == CF_PANORAMA )
