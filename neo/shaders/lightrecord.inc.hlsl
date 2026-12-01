@@ -54,10 +54,10 @@ struct LL_SURFACE
 	// register across the light loop ( Opus review 1, Neon review 2 )
 	// ---- END MS ----
 	// ---- TRACK J ( WP-J12b ) ----
-#if MS_LIVE || MS_DEF
-	// the _ext programs and, since J12b became a ruled default ( 2026-12-01 ), the _def ones: the stretched pair of GGX
-	// alphas ( along the tangent, along the bitangent; before A2's ), decided once per pixel and faded in from the round
-	// alpha ( fix F1 ); equal is the round path. It varies per pixel, so it crosses the loop here
+#if MS_LIVE
+	// the _ext programs only: the stretched pair of GGX alphas ( along the tangent, along the bitangent; before A2's ),
+	// decided once per pixel and faded in from the round alpha ( fix F1 ); equal is the round path. It varies per pixel,
+	// so it crosses the loop here
 	float	nvAlphaX;
 	float	nvAlphaY;
 #endif
@@ -383,24 +383,6 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		}
 		Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
 	}
-#elif MS_DEF
-	// the _def rows ( 2026-12-01 ): the _ext arm with no anisotropic material ( such a draw binds the _ext twin ): J12b's
-	// stretched pair ( LL_SURFACE ) where the pixel's two axes split, the round lines elsewhere
-	float D;
-	[branch]
-	if( s.nvAlphaX != s.nvAlphaY )
-	{
-		float3 anisoT;
-		float3 anisoB;
-		AnisoFrameTS( n, anisoT, anisoB );
-		D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), s.nvAlphaX, s.nvAlphaY );
-	}
-	else
-	{
-		const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
-		D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
-	}
-	const float Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
 #else
 	const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
 	const float D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );

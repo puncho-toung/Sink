@@ -8033,12 +8033,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// ---- END MS ----
 		// ---- TRACK J ( WP-J12 ) ----
 		// the normal maps' baked variance ( red of a packed base or of its _nv2 side file ) widens roughness, added to T1's
-		// under the one 0.18 cap: a constant of the _def rows, a switch of the _ext twins ( the three sets below )
+		// under the one 0.18 cap: round, a constant of the _def rows, a switch of the _ext twins ( the three sets below )
 		const bool nvOn = image_normalVariance.GetBool();
 		if( nvOn )
 		{
 			switchBits |= 16;
-			// WP-J12b: the widening shaped by the bumps' direction ( blue ), only beside bit 16
+			// WP-J12b: the widening shaped by the bumps' direction ( blue ), only beside bit 16; an option of the _ext twins
+			// alone ( its registers would cost the _def rows about 0.1 ms a frame, 2026-12-01 )
 			if( r_normalVarianceAniso.GetBool() )
 			{
 				switchBits |= 32;
@@ -8058,11 +8059,11 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// ---- END MS ----
 
 		// The three sets ( 2026-11-30, the Fable consult B; J12 added 2026-12-01 ). The ruled defaults are: S2 and S3 on,
-		// Distant Bump Roughness ( J12 ) on in its stretched mode ( J12b ), T1 off, the Lambert diffuse model, bump contrast 1,
-		// horizon bend 2.5 at 0.15, no metal ramp.
+		// Distant Bump Roughness ( J12 ) on and round ( its stretched mode J12b off ), T1 off, the Lambert diffuse model, bump
+		// contrast 1, horizon bend 2.5 at 0.15, no metal ramp.
 		// - exactly the ruled defaults: the _def rows ( the on options as constants, no other option's code or registers );
 		// - S2, S3 and J12 off, everything else as ruled: today's plain rows;
-		// - any other state, or r_shadingExtForce: the _ext twins with every option live.
+		// - any other state ( the stretched mode among them ), or r_shadingExtForce: the _ext twins with every option live.
 		// Bit 4 ( A2 ) is per draw, not per view: an anisotropic material's draw takes _ext in DrawSingleInteraction
 		const bool othersAsRuled = ( diffuseModel == 0 )
 			&& ( idMath::Fabs( contrastScale - 1.0f ) <= 1e-5f )
@@ -8070,9 +8071,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			&& ( idMath::Fabs( bendOffset - 0.15f ) <= 1e-5f )
 			&& ( ( switchBits & 8 ) == 0 )
 			&& ( metalRamp <= 0.0f );
-		const int ruledOnBits = 1 | 2 | 16 | 32;			// S2, S3, J12, J12b
-		const bool atRuledDefaults = othersAsRuled && ( switchBits & ruledOnBits ) == ruledOnBits;
-		const bool atToday = othersAsRuled && ( switchBits & ruledOnBits ) == 0;
+		const int ruledBits = 1 | 2 | 16 | 32;			// S2, S3, J12, J12b
+		const int ruledOnBits = 1 | 2 | 16;				// the ruled defaults: S2, S3 and J12 on, J12b off
+		const bool atRuledDefaults = othersAsRuled && ( switchBits & ruledBits ) == ruledOnBits;
+		const bool atToday = othersAsRuled && ( switchBits & ruledBits ) == 0;
 		shadingDefView = !r_shadingExtForce.GetBool() && atRuledDefaults;
 		shadingExtView = r_shadingExtForce.GetBool() || !( atRuledDefaults || atToday );
 

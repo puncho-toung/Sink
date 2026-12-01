@@ -822,6 +822,17 @@ static bool R_PackNormalVarianceInPlace( const idBinaryImage& base, const char* 
 #endif
 // ---- END TRACK J ----
 
+// ---- MS ( M-name ): one rule for the load and for PrepareSettingsReload's test ( 2026-12-01 ) ----
+// whether an image takes image_mipFilter's mode-1 chain. A name that starts with '_' is the engine's own ( a render
+// target, a scratch image, or a placeholder such as the decl manager's _emptyName for a material with no image, which no
+// file holds and is defaulted ) and never does. The load took mode 1 for _emptyName while the test did not, so with
+// image_mipFilter 1 on by default it was purged at the second level load of every session
+static bool R_ImageTakesMipFilter( const idStr& name, textureUsage_t usage, cubeFiles_t cubeFiles, textureFilter_t filter )
+{
+	return ( name.Length() > 0 && name[0] != '_' ) && R_UseMipFilterFor2D( usage, cubeFiles, filter );
+}
+// ---- END MS ----
+
 /*
 ===============
 ActuallyLoadImage
@@ -916,7 +927,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	// RB end
 
 	// ---- MS ( M-name ) ----
-	const bool useMipFilter = R_UseMipFilterFor2D( usage, cubeFiles, filter );
+	const bool useMipFilter = R_ImageTakesMipFilter( imgName, usage, cubeFiles, filter );
 	opts.mipFilter = useMipFilter;
 	// ---- END MS ----
 
@@ -1691,7 +1702,7 @@ bool idImage::PrepareSettingsReload()
 	}
 
 	// ---- MS ( M-name ) ----
-	const bool wantMipFilter = ( imgName.Length() > 0 && imgName[0] != '_' ) && R_UseMipFilterFor2D( usage, cubeFiles, filter );
+	const bool wantMipFilter = R_ImageTakesMipFilter( imgName, usage, cubeFiles, filter );
 	const bool mipFilterChanged = ( opts.mipFilter != wantMipFilter );
 	// ---- END MS ----
 

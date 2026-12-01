@@ -73,13 +73,14 @@ setting on, so a packed map needs no reload when it flips.
 */
 
 #if !defined( DMAP )
-// on by default since 2026-12-01 ( the owner: "Distant Bump Roughness: on by default" ), in its stretched mode
-// ( r_normalVarianceAniso 1 ); the lit shaders' _def rows carry it as constants ( RenderBackend.cpp, the per-view latch )
+// on by default since 2026-12-01 ( the owner: "Distant Bump Roughness: on by default" ), round: the lit shaders' _def rows
+// carry its round widening as constants ( RenderBackend.cpp, the per-view latch ); the stretched mode is an option
 idCVar image_normalVariance( "image_normalVariance", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12: 1 = the lit shaders widen distant highlights by the bumpiness each smaller mip of a normal map lost ( red ) and its direction ( blue ): baked into the normal map's own generated file when it is converted from its source ( WP-J12c ), or for a normal map without a source into an _nv2 side file made at its first load ( takes effect at the next map load or with reloadImages )" );
 // ---- TRACK J ( WP-J12b ) ----
 // live, per view ( RenderBackend.cpp: rpShading.z bit 32, set only beside image_normalVariance's bit 16 ); no ARCHIVE, the
-// System Options panel keeps its own lines ( the director's decision 7 )
-idCVar r_normalVarianceAniso( "r_normalVarianceAniso", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12b: 1 = with image_normalVariance on, the direct lights' highlights take the distant widening shaped by the direction of the bumps the mips lost ( the normal map's blue ): ridged or brushed surfaces keep a long highlight across their ridges at a distance. Live" );
+// System Options panel keeps its own lines ( the director's decision 7 ). Off by default since 2026-12-01: on, the view
+// takes the _ext twins, whose registers cost about 0.1 ms a frame on the retail views; round is in the _def rows
+idCVar r_normalVarianceAniso( "r_normalVarianceAniso", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12b: 1 = with image_normalVariance on, the direct lights' highlights take the distant widening shaped by the direction of the bumps the mips lost ( the normal map's blue ): ridged or brushed surfaces keep a long highlight across their ridges at a distance. Live" );
 // ---- END TRACK J ( WP-J12b ) ----
 #endif
 

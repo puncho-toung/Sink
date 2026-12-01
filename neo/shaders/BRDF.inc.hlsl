@@ -325,9 +325,8 @@ float SpecularAAKernel( float3 n, float sigma2 )
 	return min( 2.0 * sigma2 * ( dot( du, du ) + dot( dv, dv ) ), 0.18 );
 }
 #endif
-// ---- the _def rows too ( 2026-12-01 ): Distant Bump Roughness ( J12 ) in its stretched mode ( J12b ) is a ruled default,
-// so they widen roughness by ApplySpecularAA and form the stretched pair's D in A2's frame; A2's other functions go unused
-// there and leave no code ----
+// ---- the _def rows too ( 2026-12-01 ): Distant Bump Roughness ( J12 ), round, is a ruled default, so they widen roughness
+// by ApplySpecularAA and NormalVarianceKernel; its stretched mode ( J12b ) and A2 stay in the _ext twins ----
 #if MS_LIVE || MS_DEF
 float ApplySpecularAA( float r, float kernel )
 {
@@ -344,6 +343,8 @@ float NormalVarianceKernel( float bumpRed )
 	return 0.18 * bumpRed * bumpRed;
 }
 // ---- END TRACK J ----
+#endif
+#if MS_LIVE
 // ---- TRACK J ( WP-J12b, "Stretched Distant Highlights" ) ----
 // the same widening shaped by the direction of the bumps the mip lost: the _nv2 side file's blue holds a in [-1, 1]
 // ( + along the map's x, the tangent; - along y; the bake's 5-bit 15, which the GPU expands to 123 / 255, is 0 ), and

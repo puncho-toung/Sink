@@ -738,7 +738,7 @@ enum
 	BUILTIN_PBR_INTERACTION_SKINNED_FOG_EXT,
 	// ---- MS ( the _def rows, 2026-11-30 ): today's code plus S2 and S3 as constants ( USE_SHADING_EXT 2 ), for the
 	// ruled defaults; one per _EXT row less the 8 ambient ones ( they hold no S2 or S3 ). ShadingDefTwin maps a base row.
-	// Since 2026-12-01 they hold Distant Bump Roughness ( J12, stretched: J12b ) as constants too, and the 8 ambient rows
+	// Since 2026-12-01 they hold Distant Bump Roughness's round widening ( J12 ) as a constant too, and the 8 ambient rows
 	// follow them below, for its round widening of the ambient and probe roughness ----
 	BUILTIN_INTERACTION_DEF,
 	BUILTIN_INTERACTION_SKINNED_DEF,
@@ -1619,7 +1619,7 @@ public:
 	}
 
 	// ---- MS ( the _def rows, 2026-11-30 ): the ruled defaults' row of a builtin program ( today's code plus S2 and S3 as
-	// constants, and since 2026-12-01 J12 with J12b; the ambient programs' rows J12's round widening ), -1 when it has none
+	// constants, and since 2026-12-01 J12's round widening; the ambient programs' rows that alone ), -1 when it has none
 	// ( every program without an _ext twin ) ----
 	int		ShadingDefTwin( int builtin ) const
 	{
