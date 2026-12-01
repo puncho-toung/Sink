@@ -422,6 +422,11 @@ public:
 	{
 		return normalVarianceWanted;
 	}
+	// WP-J12c: uploaded from a packed base, whose red and blue the shaders read only with the setting on: no reload either way
+	bool		NormalVariancePacked() const
+	{
+		return normalVariancePacked;
+	}
 	// ---- END TRACK J ----
 
 	bool				IsLoaded() const;
@@ -537,6 +542,7 @@ private:
 	// ---- TRACK J ( WP-J12 ) ----
 	bool				normalVarianceOn = false;		// image_normalVariance at its last upload
 	bool				normalVarianceWanted = false;	// that upload took the base: the backend found no matching side file
+	bool				normalVariancePacked = false;	// WP-J12c: that upload took a packed base ( plain, side file, packed )
 	bool				reloadAtLevelLoad = false;		// purged by BeginLevelLoad for a setting, loaded again by LoadLevelImages
 	// ---- END TRACK J ----
 	bool				defaulted;				// true if the default image was generated because a file couldn't be loaded

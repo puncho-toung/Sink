@@ -112,6 +112,9 @@ idFile*		R_NormalVarianceOpenTemporary( const char* generatedName );
 // base's blocks are unchanged by it
 void		R_NormalVarianceClearRedBlue( byte* blocks, int blockBytes );
 
+// the _nv2 side file of the base generatedName names, removed under fs_basepath and fs_savepath ( never inside a pack ):
+// called once its base is packed, never at a later load ( the director's decision 7 )
+void		R_NormalVarianceRemoveSideFile( const char* generatedName );
 // ---- end WP-J12c ----
 
 #endif // __NORMALVARIANCE_H__
