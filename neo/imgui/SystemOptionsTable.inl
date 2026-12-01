@@ -429,7 +429,7 @@ static void BuildTable()
 	.Desc( "Widens specular roughness where the shading normal turns steeply across a pixel, reducing highlight shimmer on bumpy surfaces; acts on highlights only ( texture colour shimmer is untouched ) and is best judged in MSAA mode while moving." );
 	// ---- MS ( T1 strength, 2026-11-30 ) ----
 	Slider( "Highlight Antialiasing Strength", "r_specularAAStrength", 0.25f, 2.0f, 0.05f, "%.2f" ).Parent( "r_specularAA", V( 1 ), NEEDS_SPECAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "How much Highlight Antialiasing widens a highlight for a given turn of the bump across a pixel: 1 is the standard filter, higher calms the shimmer of bumpy surfaces further and dulls their highlights more, lower keeps more glint. The widening stays capped, so even at 2 bumpy surfaces keep a highlight." );
+	.Desc( "How much Highlight Antialiasing widens a highlight for a given turn of the bump across a pixel: 1 is the standard filter; higher calms the sparkle of bumpy surfaces further and spreads their finest glints into a broader sheen ( their average brightness stays about the same ), lower keeps more glint and more sparkle. The widening stays capped, so even at 2 bumpy surfaces keep a highlight." );
 	// ---- END MS ----
 	// ---- END MS ----
 	Toggle( "Light Grid Ambient", "r_useLightGrid" )
