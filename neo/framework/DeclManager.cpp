@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 	#include "../renderer/DXT/DXTCodec.h"
 	#include "../renderer/Color/ColorSpace.h"
 	#include "../renderer/CmdlineProgressbar.h"
+	#include "../renderer/NormalVariance.h"		// TRACK J ( WP-J12c ): R_NormalVarianceClearRedBlue
 #endif
 
 /*
@@ -4387,7 +4388,17 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 
 					if( imgHeader.colorFormat == CFM_NORMAL_DXT5 )
 					{
-						dxt.DecompressNormalMapDXT5( data, rgba.Ptr(), dxtWidth, dxtHeight );
+						// ---- TRACK J ( WP-J12c ) ----
+						// DecompressNormalMapDXT5 reads red as a rotation and blue as a scale, and a packed base's level 0
+						// holds red 0 and blue 15 ( a scale of 16 ): a copy of its blocks with red and blue cleared in both
+						// endpoints, as the encoders leave them, so a packed and a plain base export alike and a plain one
+						// exports the same bytes as before
+						const int blockBytes = ( dxtWidth / 4 ) * ( dxtHeight / 4 ) * 16;
+						idTempArray<byte> plain( blockBytes );
+						memcpy( plain.Ptr(), data, blockBytes );
+						R_NormalVarianceClearRedBlue( plain.Ptr(), blockBytes );
+						dxt.DecompressNormalMapDXT5( plain.Ptr(), rgba.Ptr(), dxtWidth, dxtHeight );
+						// ---- END TRACK J ----
 
 						for( int i = 0; i < ( dxtWidth * dxtHeight ); i++ )
 						{

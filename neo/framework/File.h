@@ -175,7 +175,9 @@ private:
 	bool					FlushBuffer() const;
 	int						WriteThrough( const void* buffer, int len ) const;
 	void					Unlink();
-	static idFile_WriteBuffer* liveWriters;
+	// TRACK J ( WP-J12c ): one list a thread, as a writer lives and dies on the thread that made it: the engine's normal
+	// maps pack and write on the thread that converts them ( the game thread and the backend's first bind at once )
+	static thread_local idFile_WriteBuffer* liveWriters;
 	idFile_WriteBuffer*	previous;
 	idFile_WriteBuffer*	next;
 	static const int		BUFFER_SIZE = 1024 * 1024;

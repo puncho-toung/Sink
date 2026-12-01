@@ -87,6 +87,9 @@ set(MC_RENDERER_SOURCES
 	../../renderer/Color/ColorSpace.cpp
 	../../renderer/DXT/DXTEncoder.cpp
 	../../renderer/DXT/DXTEncoder_SSE2.cpp
+	# TRACK J ( WP-J12c ): the normal maps rbdmap converts are packed as the engine's are ( the bake and its decoder )
+	../../renderer/DXT/DXTDecoder.cpp
+	../../renderer/NormalVariance.cpp
 	# the emitter block's parse, shared with the game ( map.cpp's light parse calls EM_ParseFromDict )
 	../../renderer/Emitter.cpp
 	../../renderer/GLMatrix.cpp

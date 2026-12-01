@@ -58,15 +58,24 @@ red's are, each texel weighted by its widening; 15 is neutral ( the GPU expands 
 as a = 0 ), 0 and 30 the ends. Level 0 stores 15, so the sampler's blend of level 0 into level 1 stays neutral. Red is
 WP-J12's to the bit. The side file is named _nv2, so WP-J12's _nv files are neither read nor overwritten.
 
+WP-J12c ( "pack it into the textures at conversion time, keep side files only for retail" ): a normal map converted
+from its source picture, by the engine or by rbdmap, is packed: the same bake written into its own generated file, which
+keeps its name, header ( CFM_NORMAL_DXT5 ), source time and the encoders' level sizes, with a 16-byte trailer after its
+last level ( NormalVariance.h ). An own base converted before this build is packed in place at its first load with the
+setting on. A base without a source ( retail ) keeps its _nv2 side file. The shaders read red and blue only with the
+setting on, so a packed map needs no reload when it flips.
+
 ================================================================================================
 */
 
-idCVar image_normalVariance( "image_normalVariance", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12: 1 = normal maps load from an _nv2 side file ( made at their first load ) whose red channel holds the bumpiness each smaller mip lost and whose blue its direction, and the lit shaders widen distant highlights by it ( takes effect at the next map load or with reloadImages )" );
+#if !defined( DMAP )
+idCVar image_normalVariance( "image_normalVariance", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12: 1 = the lit shaders widen distant highlights by the bumpiness each smaller mip of a normal map lost ( red ) and its direction ( blue ): baked into the normal map's own generated file when it is converted from its source ( WP-J12c ), or for a normal map without a source into an _nv2 side file made at its first load ( takes effect at the next map load or with reloadImages )" );
 // ---- TRACK J ( WP-J12b ) ----
 // live, per view ( RenderBackend.cpp: rpShading.z bit 32, set only beside image_normalVariance's bit 16 ); no ARCHIVE, the
 // System Options panel keeps its own lines ( the director's decision 7 )
-idCVar r_normalVarianceAniso( "r_normalVarianceAniso", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12b: 1 = with image_normalVariance on, the direct lights' highlights take the distant widening shaped by the direction of the bumps the mips lost ( the side file's blue ): ridged or brushed surfaces keep a long highlight across their ridges at a distance. Live" );
+idCVar r_normalVarianceAniso( "r_normalVarianceAniso", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12b: 1 = with image_normalVariance on, the direct lights' highlights take the distant widening shaped by the direction of the bumps the mips lost ( the normal map's blue ): ridged or brushed surfaces keep a long highlight across their ridges at a distance. Live" );
 // ---- END TRACK J ( WP-J12b ) ----
+#endif
 
 extern idCVar image_highQualityCompression;		// BinaryImage.cpp: the encoder Load2DFromMemory takes ( the self-test, fix F5 )
 
@@ -88,9 +97,9 @@ static const int NV_BLUE_MAX = 30;
 // too flat for its direction to matter, and is not ranked
 static const double NV_CENSUS_FLOOR = 0.005;
 
-// the bake's temporary memory at its peak in the last derivation, for the self-test's report ( only the main thread
-// derives )
-static int64 nvDerivePeakBytes = 0;
+// the bake's temporary memory at its peak in the last derivation, for the self-test's report. WP-J12c: one a thread, as a
+// conversion packs on whatever thread runs it ( the game thread and the backend's first bind at once )
+static thread_local int64 nvDerivePeakBytes = 0;
 // ---- END TRACK J ( WP-J12b ) ----
 
 /*
@@ -500,9 +509,9 @@ static void R_NormalVarianceFold( double* sums, int& w, int& h )
 // fix F4: R_NormalVarianceFromSums is gone; the pyramid patches each level's blocks straight from its sums
 // ( DeriveNormalVarianceFrom ), with no buffer of the level's texels
 
-// the self-test's switch: the proportional scan for every size, to time it and compare the pyramid with it. Only the
-// main thread derives ( Image_load.cpp ), and the self-test runs there
-static bool nvTestProportionalOnly = false;
+// the self-test's switch: the proportional scan for every size, to time it and compare the pyramid with it. WP-J12c: one
+// a thread, so a conversion on another thread never takes the self-test's setting ( the self-test runs on the main thread )
+static thread_local bool nvTestProportionalOnly = false;
 
 /*
 ========================
@@ -968,6 +977,239 @@ bool idBinaryImage::WriteGeneratedFileUnder( ID_TIME_T sourceFileTime, const cha
 	return file.Close();
 }
 
+/*
+================================================================================================
+
+	WP-J12c: the packed base
+
+================================================================================================
+*/
+
+static const byte nvTrailerHead[4] = { 'N', 'V', 'P', 'K' };
+static const byte nvTrailerTail[4] = { 'J', '1', '2', 'C' };
+
+/*
+========================
+idBinaryImage::PackNormalVarianceFrom
+========================
+*/
+bool idBinaryImage::PackNormalVarianceFrom( const idBinaryImage& src )
+{
+	if( !DeriveNormalVarianceFrom( src ) )
+	{
+		return false;
+	}
+	// a base, not a side file: src's name and colour format ( CFM_NORMAL_DXT5, as R_NormalVarianceEligible demands ), so
+	// every build's load and staleness check takes it as the base it is. The level sizes stay src's: a loaded base's are
+	// the GPU's, which the upload reads; R_NormalVarianceWriteBase writes the encoders'
+	imgName = src.imgName;
+	fileData.colorFormat = src.fileData.colorFormat;
+	return true;
+}
+
+/*
+========================
+R_NormalVarianceWriteBase
+========================
+*/
+bool R_NormalVarianceWriteBase( idFile* file, const idBinaryImage& image, ID_TIME_T sourceFileTime, bool trailer )
+{
+	const bimageFile_t& header = image.GetFileHeader();
+	const int magic = ( int )BIMAGE_MAGIC;
+
+	size_t written = 0;
+	size_t expected = sizeof( sourceFileTime ) + 7 * sizeof( int );
+	written += file->WriteBig( sourceFileTime );
+	written += file->WriteBig( magic );
+	written += file->WriteBig( header.textureType );
+	written += file->WriteBig( header.format );
+	written += file->WriteBig( header.colorFormat );
+	written += file->WriteBig( header.width );
+	written += file->WriteBig( header.height );
+	written += file->WriteBig( header.numLevels );
+	for( int i = 0; i < image.NumImages(); i++ )
+	{
+		const bimageImage_t& img = image.GetImageHeader( i );
+		// the encoders' size ( BinaryImage.cpp, BinaryImage_M1.cpp ), not a loaded level's GPU-padded one, whose tail is not
+		// the file's: a base packed in place is then the same file as the same source converted and packed
+		const int bytes = R_NormalVarianceBlockBytes( img );
+		expected += 5 * sizeof( int ) + bytes;
+		written += file->WriteBig( img.level );
+		written += file->WriteBig( img.destZ );
+		written += file->WriteBig( img.width );
+		written += file->WriteBig( img.height );
+		written += file->WriteBig( bytes );
+		written += file->Write( image.GetImageData( i ), bytes );
+	}
+	if( trailer )
+	{
+		const int version = NORMAL_VARIANCE_PACK_VERSION;
+		const uint32 crc = R_NormalVarianceBaseCRC( image );
+		expected += NORMAL_VARIANCE_TRAILER_BYTES;
+		written += file->Write( nvTrailerHead, sizeof( nvTrailerHead ) );
+		written += file->WriteBig( version );
+		written += file->WriteBig( crc );
+		written += file->Write( nvTrailerTail, sizeof( nvTrailerTail ) );
+	}
+	return written == expected;
+}
+
+/*
+========================
+R_NormalVarianceOpenTemporary
+========================
+*/
+idFile* R_NormalVarianceOpenTemporary( const char* generatedName )
+{
+	idStr fileName;
+	idBinaryImage::GetGeneratedFileName( fileName, generatedName );
+	fileName += ".tmp";
+	return fileSystem->OpenFileWrite( fileName, "fs_basepath" );
+}
+
+/*
+========================
+idBinaryImage::WritePackedGeneratedFile
+
+the director's decision 5 ( review 1 ): never the truncating, unchecked WriteGeneratedFile over the only copy of a base.
+The temporary file is written through idFile_WriteBuffer ( Close checks the last flush; Abort closes and removes the
+file ), then renamed over the base ( POSIX rename, MoveFileEx MOVEFILE_REPLACE_EXISTING on Windows ): a reader, the
+prefetch worker or another engine on the farm sees the old base or the new one, and an engine killed while writing
+leaves the old base and a stale temporary file the next write truncates
+========================
+*/
+ID_TIME_T idBinaryImage::WritePackedGeneratedFile( ID_TIME_T sourceFileTime, idFile* temporary )
+{
+	if( temporary == NULL )
+	{
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	const idStr temporaryName = temporary->GetName();
+	idFile_WriteBuffer file;
+	file.Init( temporary );		// it owns the temporary file from here: Close or Abort closes it
+
+	idStr binaryFileName;
+	MakeGeneratedFileName( binaryFileName );
+	if( images.Num() < 2 || temporaryName.Icmp( binaryFileName + ".tmp" ) != 0 )
+	{
+		file.Abort();			// not a packed base ( PackNormalVarianceFrom failed ), or another base's temporary file
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+
+	fileData.headerMagic = BIMAGE_MAGIC;
+	fileData.sourceFileTime = sourceFileTime;
+	if( !R_NormalVarianceWriteBase( &file, *this, sourceFileTime, true ) )
+	{
+		file.Abort();
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	const ID_TIME_T written = file.Timestamp();		// drains the buffer; a failed flush fails Close below too
+	if( !file.Close() )
+	{
+		return FILE_NOT_FOUND_TIMESTAMP;			// Close aborted: the temporary file is removed
+	}
+	if( written == FILE_NOT_FOUND_TIMESTAMP || !fileSystem->RenameFile( temporaryName, binaryFileName, "fs_basepath" ) )
+	{
+		fileSystem->RemoveFile( temporaryName );
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	return written;
+}
+
+/*
+========================
+R_NormalVarianceLoadBaseFrom
+
+The trailer is read with the file LoadFromGeneratedFile read the levels from, at the position it left: the levels'
+end. A loaded level's dataSize is the GPU's, not the file's, so the levels' end is taken as the encoders write it, and
+the file's position after the read says whether its own sizes are those
+========================
+*/
+bool R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile )
+{
+	baseFile.packVersion = 0;
+	baseFile.levelsWhole = false;
+	baseFile.cut = false;
+	baseFile.length = file->Length();
+	baseFile.fullPath = file->GetFullPath();
+	if( !image.LoadFromGeneratedFile( file, sourceFileTime ) )
+	{
+		return false;
+	}
+	const bimageFile_t& header = image.GetFileHeader();
+	if( header.textureType != DTT_2D || header.format != FMT_DXT5 || header.colorFormat != CFM_NORMAL_DXT5 || image.NumImages() < 1 )
+	{
+		return true;
+	}
+	int64 levelsEnd = sizeof( bimageFile_t );
+	for( int i = 0; i < image.NumImages(); i++ )
+	{
+		levelsEnd += sizeof( bimageImage_t ) + R_NormalVarianceBlockBytes( image.GetImageHeader( i ) );
+	}
+	const int64 length = baseFile.length;
+	baseFile.cut = ( length < levelsEnd );
+	baseFile.levelsWhole = !baseFile.cut && ( file->Tell() == levelsEnd );
+	if( !baseFile.levelsWhole || length != levelsEnd + NORMAL_VARIANCE_TRAILER_BYTES )
+	{
+		return true;			// no trailer, or a cut or overlong one: plain ( the director's decision 2 )
+	}
+	byte trailer[NORMAL_VARIANCE_TRAILER_BYTES];
+	if( file->Read( trailer, sizeof( trailer ) ) != ( int )sizeof( trailer ) || memcmp( trailer, nvTrailerHead, 4 ) != 0 || memcmp( trailer + 12, nvTrailerTail, 4 ) != 0 )
+	{
+		return true;
+	}
+	int version;
+	uint32 crc;
+	memcpy( &version, trailer + 4, 4 );
+	memcpy( &crc, trailer + 8, 4 );
+	idSwap::Big( version );
+	idSwap::Big( crc );
+	if( version > 0 && crc == R_NormalVarianceBaseCRC( image ) )
+	{
+		baseFile.packVersion = version;
+	}
+	return true;
+}
+
+/*
+========================
+R_NormalVarianceLoadBase
+========================
+*/
+ID_TIME_T R_NormalVarianceLoadBase( idBinaryImage& image, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile )
+{
+	idStr fileName;
+	idBinaryImage::GetGeneratedFileName( fileName, image.GetName() );
+	idFileLocal file( fileSystem->OpenFileRead( fileName ) );
+	if( file == NULL )
+	{
+		baseFile = nvBaseFile_t();
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	if( !R_NormalVarianceLoadBaseFrom( image, file, sourceFileTime, baseFile ) )
+	{
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	return file->Timestamp();
+}
+
+/*
+========================
+R_NormalVarianceClearRedBlue
+========================
+*/
+void R_NormalVarianceClearRedBlue( byte* blocks, int blockBytes )
+{
+	for( int b = 0; b + 16 <= blockBytes; b += 16 )
+	{
+		blocks[b + 8] &= 0xE0;		// colour 0, low byte: blue is its low 5 bits
+		blocks[b + 9] &= 0x07;		// colour 0, high byte: red is its high 5 bits
+		blocks[b + 10] &= 0xE0;		// colour 1
+		blocks[b + 11] &= 0x07;
+	}
+}
+
+#if !defined( DMAP )
 /*
 ================================================================================================
 
@@ -2288,3 +2530,4 @@ CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> 
 		common->Printf( "  %5d   %4d x %-4d  %6d  %8d  %8.5f  %8.5f     %6.3f  %+6.3f    %6.3f\n", i, stats.width, stats.height, stats.blocks, stats.redBlocks, stats.mean2s2, stats.max2s2, stats.meanAbsA, stats.meanA, stats.shareStretched );
 	}
 }
+#endif // !defined( DMAP ): the probe

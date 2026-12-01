@@ -85,15 +85,23 @@ public:
 	static void			GetGeneratedFileName( idStr& gfn, const char* imageName );
 
 	// ---- TRACK J ( WP-J12 ) ----
-#if !defined( DMAP )
-	// NormalVariance.cpp: this image becomes src ( a 2D DXT5 CFM_NORMAL_DXT5 chain of more than one level ) with the
-	// normal variance each level k >= 1 lost written into its colour blocks' red endpoints; every other bit, header and
-	// size as src's; colour format CFM_NORMAL_DXT5_NV. False, and this image left as it was, when src is not such a chain
+	// NormalVariance.cpp ( WP-J12c: in the engine and in rbdmap ): this image becomes src ( a 2D DXT5 CFM_NORMAL_DXT5 chain of
+	// more than one level ) with the normal variance each level k >= 1 lost written into its colour blocks' red endpoints;
+	// every other bit, header and size as src's; colour format CFM_NORMAL_DXT5_NV. False, and this image left as it was,
+	// when src is not such a chain
 	bool				DeriveNormalVarianceFrom( const idBinaryImage& src );
 	// NormalVariance.cpp: WriteGeneratedFile's file under basePath ( "fs_basepath" or "fs_savepath" ), every write and the
 	// final flush checked: false when the file cannot be opened or comes up short
 	bool				WriteGeneratedFileUnder( ID_TIME_T sourceFileTime, const char* basePath );
-#endif
+	// WP-J12c, NormalVariance.cpp: this image becomes src packed, a base: src's name, header ( colour format
+	// CFM_NORMAL_DXT5 ) and level sizes, with red and blue as DeriveNormalVarianceFrom writes them. False as it
+	bool				PackNormalVarianceFrom( const idBinaryImage& src );
+	// WP-J12c, NormalVariance.cpp: this packed base written over its generated file under fs_basepath, never under
+	// fs_savepath: into temporary ( R_NormalVarianceOpenTemporary's <name>.bimage.tmp beside it, which this call owns and
+	// closes ) with every write checked, then renamed over it, so the file is either the old one or the whole new one.
+	// On any failure the temporary file is removed and the old file left as it was. Returns the written file's time,
+	// FILE_NOT_FOUND_TIMESTAMP on failure or when temporary is NULL
+	ID_TIME_T			WritePackedGeneratedFile( ID_TIME_T sourceFileTime, idFile* temporary );
 	// ---- END TRACK J ----
 
 private:

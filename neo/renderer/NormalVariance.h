@@ -33,20 +33,25 @@ If you have questions concerning this license or the applicable additional terms
 
 	TRACK J ( WP-J12, WP-J12b ): normal variance in the normal map's red channel, its direction in blue ( NormalVariance.cpp )
 
-The engine's only: rbdmap builds Image_load.cpp but not NormalVariance.cpp or the DXT decoder, so every caller sits
-under #if !defined( DMAP ).
+WP-J12c: both the engine and rbdmap build NormalVariance.cpp and the DXT decoder, so a normal map that either converts
+is packed: red and blue written into its own generated file, which keeps its name, its header and the encoders' level
+sizes, with a trailer after its last level. The console command, its census and self-test and the two cvars are the
+engine's only ( #if !defined( DMAP ) ).
 
 ================================================================================================
 */
 
 class idBinaryImage;
+class idFile;
 
 // the widening's cap in GGX's alpha squared ( Tokuyoshi's 0.18, as the shaders' SpecularAAKernel ): a side file's red
 // holds e = sqrt( 2 sigma^2 / cap ), and the shaders add cap * e * e
 #define NORMAL_VARIANCE_CAP		0.18f
 
+#if !defined( DMAP )
 // WP-J12b: the stretched highlights' switch, read per view by the backend ( rpShading.z bit 32 )
 extern idCVar r_normalVarianceAniso;
+#endif
 
 // true when base is a chain the bake takes: 2D, DXT5, CFM_NORMAL_DXT5, more than one level, every level whole
 bool	R_NormalVarianceEligible( const idBinaryImage& base );
@@ -61,5 +66,52 @@ uint32	R_NormalVarianceBaseCRC( const idBinaryImage& base );
 // the anisotropy: a build of either kind neither reads nor overwrites the other's files ( the director's decision 5 )
 #define NORMAL_VARIANCE_SIDE_SUFFIX	"_nv2"
 void	R_NormalVarianceSideName( idStr& sideName, const char* generatedName );
+
+// ---- WP-J12c: the packed base ----
+// the bake's version, written in a packed base's trailer: a build re-derives in place a base packed by a lower version,
+// never one of a higher version ( the director's decision 2 )
+#define NORMAL_VARIANCE_PACK_VERSION	1
+
+// a packed base's trailer, 16 bytes after its last level: "NVPK", the bake's version and the CRC-32 of the packed chain
+// ( R_NormalVarianceBaseCRC ), both big-endian like the rest of the file, then "J12C". Older builds, rbdmap and TbLitLib
+// read exactly numLevels levels and never the end of the file
+#define NORMAL_VARIANCE_TRAILER_BYTES	16
+
+// what a normal map's generated file holds, as R_NormalVarianceLoadBase read it
+struct nvBaseFile_t
+{
+	int		packVersion;	// the trailer's bake version; 0 when there is none, or it is cut, damaged or not this chain's
+	bool	levelsWhole;	// every level holds the bytes the encoders write ( ( w + 3 ) / 4 * ( h + 3 ) / 4 * 16 ), nothing missing
+	bool	cut;			// the file ends inside its levels: LoadFromGeneratedFile accepts a short last read
+	int		length;			// the file's length
+	idStr	fullPath;		// the file's own path ( idFile::GetFullPath ): an OS path for a loose file, the relative
+							// name for a pack's entry or a file the prefetch store served
+
+	nvBaseFile_t() : packVersion( 0 ), levelsWhole( false ), cut( false ), length( 0 ) { }
+};
+
+// a generated file into image through LoadFromGeneratedFile, then, for a 2D DXT5 CFM_NORMAL_DXT5 chain, its trailer and
+// its length read from the same file ( baseFile ). The other images' state is left at its defaults. Returns the file's
+// time, FILE_NOT_FOUND_TIMESTAMP as LoadFromGeneratedFile does
+ID_TIME_T	R_NormalVarianceLoadBase( idBinaryImage& image, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile );
+bool		R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T sourceFileTime, nvBaseFile_t& baseFile );
+
+// a generated file's bytes as WriteGeneratedFile lays them out, each level's dataSize the encoders' block bytes ( not a
+// loaded image's GPU-padded size ), and with trailer the packed base's trailer after its last level. Every write is
+// checked: false when the file came up short
+bool		R_NormalVarianceWriteBase( idFile* file, const idBinaryImage& image, ID_TIME_T sourceFileTime, bool trailer );
+
+// the temporary file a packed base is written to before it is renamed over the base ( idBinaryImage::
+// WritePackedGeneratedFile ): <generated file>.tmp under fs_basepath, opened for writing ( which no .bimage listing
+// matches ); NULL when it cannot be opened ( a folder that cannot be written )
+idFile*		R_NormalVarianceOpenTemporary( const char* generatedName );
+
+// blockBytes of BC3 blocks with red and blue cleared in both colour endpoints, as the encoders leave them: what
+// DecompressNormalMapDXT5 needs of a packed base, which it would read with red as a rotation and blue as a scale ( a
+// packed level 0's blue 15 is a scale of 16 ). The TrenchBroom exporter decodes a copy of level 0 so cleared; a plain
+// base's blocks are unchanged by it
+void		R_NormalVarianceClearRedBlue( byte* blocks, int blockBytes );
+
+// ---- end WP-J12c ----
 
 #endif // __NORMALVARIANCE_H__

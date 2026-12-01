@@ -858,6 +858,10 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	// RB: try to load the .bimage and skip if sourceFileTime is newer
 	idBinaryImage im( generatedName );
 	binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+	// ---- TRACK J ( WP-J12c ) ----
+	idBinaryImage packed( "" );			// a conversion's packed base
+	bool convertedPacked = false;
+	// ---- END TRACK J ----
 
 	// ---- MS ( M-name ) ----
 	const bool hasSource = ( sourceFileTime != FILE_NOT_FOUND_TIMESTAMP && sourceFileTime != 0 );
@@ -1128,13 +1132,36 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, usage, repeat, opts.coverageThreshold, useMipFilter );
 				// ---- END MS ----
 			}
+			// ---- TRACK J ( WP-J12c ) ----
+			// the director's decision 3: a normal map is packed at its conversion, with Distant Bump Roughness on or off, in
+			// the engine and in rbdmap, on whatever thread converts it, inside this conversion's pacifier bracket.
+			// PackNormalVarianceFrom takes only 2D DXT5 CFM_NORMAL_DXT5 chains of more than one level, either mode, either
+			// encoder
+			if( usage == TD_BUMP )
+			{
+				convertedPacked = packed.PackNormalVarianceFrom( im );
+			}
+			// ---- END TRACK J ----
 			commonLocal.LoadPacifierBinarizeEnd();
 
 			Mem_Free( pic );
 		}
 
 		// RB: write the compressed .bimage which contains the optimized GPU format
-		binaryFileTime = im.WriteGeneratedFile( sourceFileTime );
+		// ---- TRACK J ( WP-J12c ) ----
+		// a packed normal map through the checked writer ( a temporary file renamed over the base, never under fs_savepath );
+		// when that fails, the plain base as before
+		binaryFileTime = FILE_NOT_FOUND_TIMESTAMP;
+		if( convertedPacked )
+		{
+			binaryFileTime = packed.WritePackedGeneratedFile( sourceFileTime, R_NormalVarianceOpenTemporary( generatedName ) );
+			convertedPacked = ( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP );
+		}
+		if( !convertedPacked )
+		{
+			binaryFileTime = im.WriteGeneratedFile( sourceFileTime );
+		}
+		// ---- END TRACK J ----
 	}
 
 #if !defined( DMAP )
@@ -1152,10 +1179,11 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	normalVarianceOn = image_normalVariance.GetBool();
 	normalVarianceWanted = false;
 	nvSideFile_t sideFile = NVS_BASE;
+	const idBinaryImage& base = convertedPacked ? packed : im;		// WP-J12c: a conversion's packed base is the base
 	if( normalVarianceOn && usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_DXT5 && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
 	{
 		const bool showPacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning();
-		sideFile = R_LoadNormalVarianceSideFile( im, generatedName, nv, !fromBackEnd, showPacifier );
+		sideFile = R_LoadNormalVarianceSideFile( base, generatedName, nv, !fromBackEnd, showPacifier );
 	}
 	const bool useNormalVariance = ( sideFile == NVS_SIDE );
 	normalVarianceWanted = ( sideFile == NVS_WANTED );
@@ -1163,7 +1191,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	{
 		opts.colorFormat = CFM_NORMAL_DXT5_NV;
 	}
-	const idBinaryImage& upload = useNormalVariance ? nv : im;
+	const idBinaryImage& upload = useNormalVariance ? nv : base;
 	// ---- END TRACK J ----
 #endif
 
