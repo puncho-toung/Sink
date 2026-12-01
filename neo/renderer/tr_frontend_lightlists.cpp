@@ -919,7 +919,8 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 		else
 		{
 			const float lightScale = viewLightScale * vLight->cullFade;
-			rec.color.Set( lightScale * regs[ reg[0] ], lightScale * regs[ reg[1] ], lightScale * regs[ reg[2] ], 0.0f );
+			// TRACK J ( WP-J10 ): w = the lamp's radius over 3 ( Karis's R / 3; 0 = a point, today ), read by the forward loop's highlight
+			rec.color.Set( lightScale * regs[ reg[0] ], lightScale * regs[ reg[1] ], lightScale * regs[ reg[2] ], vLight->lampRadius * ( 1.0f / 3.0f ) );
 		}
 	}
 	else
@@ -927,7 +928,8 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 		stageNum = 0;															// no live stage: a black record
 	}
 	// no cone term: the projection planes shape a projected light, so scale 0 and bias 1 on every record
-	rec.spotDir.Set( 0.0f, 0.0f, 0.0f, 1.0f );
+	// TRACK J ( WP-J10 ): w = the shadow filter's step as a share of today's ( 1 = today ), read by the forward loop's taps
+	rec.spotDir.Set( 0.0f, 0.0f, 0.0f, vLight->ShadowStepScale() );
 	rec.shadowRow = -1;
 	const int spectrum = shader->Spectrum();
 	rec.channelMask = ( spectrum > 0 ) ? ( 1u << Min( spectrum + 1, 31 ) ) : 1u;

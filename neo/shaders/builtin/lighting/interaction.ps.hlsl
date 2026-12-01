@@ -301,6 +301,13 @@ void main( PS_IN fragment, out PS_OUT result )
 
     float rr = roughness * roughness;
     float rrrr = rr * rr;
+	// ---- TRACK J ( WP-J10 ): the lamp's radius ( rpLocalLightOrigin.w holds it over 3, 0 = a point ) widens the highlight, Karis's D
+	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only; at radius 0 lampK is 0 and alpha' is
+	// alpha bit for bit. The distance is the tangent-space light vector's length, in the model's units ( a scaled model differs from the forward loop )
+	const float lampK = pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord0.xyz, fragment.texcoord0.xyz ), 1e-6 ) );	// w holds R / 3
+	const float lampAlpha = min( rr + lampK, 1.0 );
+	const float lampAlpha2 = lampAlpha * lampAlpha;
+	// ---- END TRACK J ----
 
 	// ---- MS ( A2 ) ----
 #if MS_LIVE
@@ -337,7 +344,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 		// ---- END TRACK J ----
 		AnisoFrameTS( localNormal, anisoT, anisoB );
-		D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), ax, ay );
+		D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), min( ax + lampK, 1.0 ), min( ay + lampK, 1.0 ) );	// TRACK J ( WP-J10 ): D only
 		Vis = Visibility_SmithGGXAniso( vdotN, ldotN, dot3( anisoT, viewVector ), dot3( anisoB, viewVector ), dot3( anisoT, lightVector ), dot3( anisoB, lightVector ), ax, ay );
 	}
 	else
@@ -350,20 +357,20 @@ void main( PS_IN fragment, out PS_OUT result )
 			// from the round alpha, so D has no step where a pixel enters this branch
 			float3 anisoT, anisoB;
 			AnisoFrameTS( localNormal, anisoT, anisoB );
-			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), nvAlphaX, nvAlphaY );
+			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), min( nvAlphaX + lampK, 1.0 ), min( nvAlphaY + lampK, 1.0 ) );	// TRACK J ( WP-J10 )
 		}
 		else
 		// ---- END TRACK J ----
 		{
-			float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
-			D = rrrr / (3.14159f * D_denom * D_denom);
+			float D_denom = (hdotN * hdotN) * (lampAlpha2 - 1.0) + 1.0;
+			D = lampAlpha2 / (3.14159f * D_denom * D_denom);
 		}
 		Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
 	}
 #else
 	// Disney/GGX NDF
-    float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
-    float D = rrrr / (3.14159f * D_denom * D_denom);
+    float D_denom = (hdotN * hdotN) * (lampAlpha2 - 1.0) + 1.0;
+    float D = lampAlpha2 / (3.14159f * D_denom * D_denom);
 
 	// Hammon height-correlated Smith G2 approximation
     float Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);

@@ -74,6 +74,41 @@ END_CLASS
 CLASS_SCHEMA_KEYS( idLight, LIGHT_SCHEMA )	//puncho - P2b.2.5b: the FGD's rows and the row checks (Schema.h)
 
 
+// ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness ----
+
+// a light-shape key as a float, or false where it is absent, empty ( a script's setKey writes "" rather than deleting ), not a
+// number or a NaN ( atof reads "nan" as one, and idMath::ClampFloat passes it through ). Read by ParseSpawnArgsToRenderLight
+// and idLight::RestoreRenderLight alike
+static bool LightShapeKeyFloat( const idDict* args, const char* key, float& value )
+{
+	const idKeyValue* kv = args->FindKey( key );
+	if( kv == NULL || kv->GetValue().IsEmpty() )
+	{
+		return false;
+	}
+	const char* text = kv->GetValue().c_str();
+	char* end = NULL;
+	const float read = strtof( text, &end );
+	if( end == text || IEEE_FLT_IS_NAN( read ) || IEEE_FLT_IS_INF( read ) )
+	{
+		return false;
+	}
+	value = read;
+	return true;
+}
+
+// lamp_radius: 0 to 256 units, 0 = a point ( absent or not a number reads 0 ). shadow_softness: 0.4 to 8, 1 = today's edge;
+// 0 = absent ( from lamp_radius, or 1 when that is 0 ), also for a value of 0 or less or not a number. 0.4 is the softest
+// step the renderer takes below 1 ( one texel of the light's map ), so the key has no dead band
+static void ParseLightShapeKeys( const idDict* args, renderLight_t* renderLight )
+{
+	float radius = 0.0f;
+	renderLight->lampRadius = LightShapeKeyFloat( args, "lamp_radius", radius ) ? idMath::ClampFloat( 0.0f, 256.0f, radius ) : 0.0f;
+	float softness = 0.0f;
+	renderLight->shadowSoftness = ( LightShapeKeyFloat( args, "shadow_softness", softness ) && softness > 0.0f ) ? idMath::ClampFloat( 0.4f, 8.0f, softness ) : 0.0f;
+}
+// ---- END TRACK J ----
+
 /*
 ================
 idGameEdit::ParseSpawnArgsToRenderLight
@@ -220,6 +255,7 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	renderLight->fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, args->GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight->fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, args->GetFloat( "fog_edge", "0" ) );
 	renderLight->noGlow = !args->GetBool( "emit_glow", "1" );		// WP-J21: the emitter's switch ( glowPad stays as the memset left it )
+	ParseLightShapeKeys( args, renderLight );							// TRACK J ( WP-J10 ): lamp_radius and shadow_softness, emitter and texture lights alike
 	//puncho start - an emitter reads neither parallel ( the emitter branch sets it from the shape, and the
 	// emitter parse reads the key when it needs it ) nor texture, whose material is fixed below: a light
 	// that kept its texture key would otherwise load that material and its images for nothing ( G0
@@ -631,6 +667,7 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	renderLight.fogAlbedo = idMath::ClampFloat( 0.0f, 1.0f, spawnArgs.GetFloat( "fog_albedo", "0" ) );
 	renderLight.fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, spawnArgs.GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight.fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, spawnArgs.GetFloat( "fog_edge", "0" ) );
+	ParseLightShapeKeys( &spawnArgs, &renderLight );		// TRACK J ( WP-J10 ): the same for lamp_radius and shadow_softness
 	// WP-J21: the same for emit_glow, on the light and its visual model ( idEntity::Restore read the model's entity without it;
 	// SetLightLevel below presents both )
 	renderLight.noGlow = !spawnArgs.GetBool( "emit_glow", "1" );

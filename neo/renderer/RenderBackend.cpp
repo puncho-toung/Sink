@@ -2223,7 +2223,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			SetFragmentParm( RENDERPARM_SCREENCORRECTIONFACTOR, screenCorrectionParm ); // rpScreenCorrectionFactor
 
 			float jitterTexScale[4];
-			jitterTexScale[0] = r_shadowMapJitterScale.GetFloat() * jitterSampleScale;	// TODO shadow buffer size fraction shadowMapSize / maxShadowMapSize
+			// TRACK J ( WP-J10 ): times the light's step share ( 1 = today ); interactionSM's taps take x as their step
+			jitterTexScale[0] = r_shadowMapJitterScale.GetFloat() * jitterSampleScale * vLight->ShadowStepScale();	// TODO shadow buffer size fraction shadowMapSize / maxShadowMapSize
 			jitterTexScale[1] = vLight->imageSize.x / float( r_shadowMapAtlasSize.GetInteger() );
 			jitterTexScale[2] = vLight->shadowFadeOut;
 			jitterTexScale[3] = shadowMapSamples;
@@ -2253,8 +2254,9 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			SetFragmentParm( RENDERPARM_SCREENCORRECTIONFACTOR, screenCorrectionParm ); // rpScreenCorrectionFactor
 
 			float jitterTexScale[4];
-			jitterTexScale[0] = r_shadowMapJitterScale.GetFloat() * jitterSampleScale;	// TODO shadow buffer size fraction shadowMapSize / maxShadowMapSize
-			jitterTexScale[1] = r_shadowMapJitterScale.GetFloat() * jitterSampleScale;
+			// TRACK J ( WP-J10 ): times the light's step share, as above
+			jitterTexScale[0] = r_shadowMapJitterScale.GetFloat() * jitterSampleScale * vLight->ShadowStepScale();	// TODO shadow buffer size fraction shadowMapSize / maxShadowMapSize
+			jitterTexScale[1] = r_shadowMapJitterScale.GetFloat() * jitterSampleScale * vLight->ShadowStepScale();
 			jitterTexScale[2] = vLight->shadowFadeOut;
 			jitterTexScale[3] = shadowMapSamples;
 			SetFragmentParm( RENDERPARM_JITTERTEXSCALE, jitterTexScale ); // rpJitterTexScale
@@ -2440,6 +2442,10 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 				idVec4 localLightOrigin( 0.0f );
 				idVec4 localViewOrigin( 1.0f );
 				R_GlobalPointToLocal( surf->space->modelMatrixRel, vLight->globalLightOrigin, localLightOrigin.ToVec3() );
+				// TRACK J ( WP-J10 ): w = the lamp's radius over 3 ( Karis's R / 3; 0 = a point, today ); interaction.vs.hlsl and
+				// interactionSM.vs.hlsl take only dot3 of the vector built from it, their pixel stages read it for the highlight.
+				// interactionAmbient.vs.hlsl normalizes that vector with its w: an ambient light's lampRadius is 0 ( R_LightLampRadius )
+				localLightOrigin.w = vLight->lampRadius * ( 1.0f / 3.0f );
 				localViewOrigin.ToVec3() = surf->space->localViewOrigin;
 
 				// set the local light/view origin

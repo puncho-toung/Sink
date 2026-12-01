@@ -93,7 +93,7 @@ bool LL_RecordShadowBody( int shadowRow )
 // along the view axis, which picks the sun's cascade; vogelInvSqrtSamples, vogelSinPhi and vogelCosPhi are the filter's
 // set-up at the pixel ( LL_SURFACE ). A function of its own so that a pass without a surface can take a light's shadow
 // alone ( not the froxel inject, which cannot include this file )
-float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi )
+float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float stepScale )
 {
 	// the shadow rows: one for a projected light, six for a point light, one per cascade for the sun. A row without a
 	// place leaves the light unshadowed there; a light none of whose maps has a place is on the plain body, as the
@@ -136,11 +136,14 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 			// ---- MS ( S-a F2 ) ----
 			const uint sampleCount = min( uint( pc.rpShadowFilter.x ), 64u );
 			const float stepSize = 1.0 / max( float( sampleCount ), 1.0 );
+			// TRACK J ( WP-J10 ): the light's step share ( the record's spotDir.w, 1 = today, 0.4 to 1 ): the taps never spread
+			// wider than today's; a softness above 1 is a smaller map, picked on the CPU
+			const float filterStep = pc.rpShadowFilter.y * stepScale;
 			shadow = 0.0;
 			for( uint si = 0u; si < sampleCount; ++si )
 			{
 				const float2 jitter = VogelDiskOffset( si, vogelInvSqrtSamples, vogelSinPhi, vogelCosPhi );
-				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * pc.rpShadowFilter.y, receiver );
+				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
 			}
 			shadow *= stepSize;
 			// ---- END MS ----
@@ -177,6 +180,11 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// frame is linear in the pixel and the origin is one for the draw, so frame . origin interpolates as the product
 	// does; frame . position was formed per vertex. Normalised per pixel, as the legacy pixel stage does
 	const float3 toLight = L.originInvRadiusSq.xyz - s.position;		// the direction itself, for the shadow face
+	// ---- TRACK J ( WP-J10 ): the lamp's radius ( the record's color.w holds it over 3, 0 = a point ) widens the highlight, Karis's D
+	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only; at radius 0 lampK is 0 and alpha' is alpha
+	// bit for bit ( interaction.ps.hlsl and interactionSM.ps.hlsl take the same from rpLocalLightOrigin.w )
+	const float lampK = L.color.w * rsqrt( max( dot( toLight, toLight ), 1e-6 ) );	// color.w holds R / 3
+	// ---- END TRACK J ----
 	const float3 lightOrigin = L.originInvRadiusSq.xyz;
 	const float3 lightVector = normalize( float3( dot( s.tangent, lightOrigin ), dot( s.bitangent, lightOrigin ), dot( s.normal, lightOrigin ) ) - s.positionTS );
 
@@ -283,7 +291,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	//puncho end
 
 	// ---- MS ( S-a F1 ) ----
-	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi ) : 1.0;
+	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir.w ) : 1.0;
 	// ---- END MS ----
 	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
 #if MS_LIVE || MS_DEF
@@ -359,7 +367,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		float3 anisoB;
 		AnisoFrameTS( n, anisoT, anisoB );				// the body's normal, as the per-light shaders' bump normal
 		const float lambdaV = length( float3( ax * dot( anisoT, s.viewTS ), ay * dot( anisoB, s.viewTS ), vdotN ) );
-		D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), ax, ay );
+		D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), min( ax + lampK, 1.0 ), min( ay + lampK, 1.0 ) );	// TRACK J ( WP-J10 ): D only
 		Vis = Visibility_SmithGGXAnisoPreV( vdotN, ldotN, lambdaV, dot( anisoT, lightVector ), dot( anisoB, lightVector ), ax, ay );
 	}
 	else
@@ -373,19 +381,23 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			float3 anisoT;
 			float3 anisoB;
 			AnisoFrameTS( n, anisoT, anisoB );
-			D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), s.nvAlphaX, s.nvAlphaY );
+			D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), min( s.nvAlphaX + lampK, 1.0 ), min( s.nvAlphaY + lampK, 1.0 ) );	// TRACK J ( WP-J10 )
 		}
 		else
 		// ---- END TRACK J ----
 		{
-			const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
-			D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
+			const float lampAlpha = min( s.rr + lampK, 1.0 );				// TRACK J ( WP-J10 )
+			const float lampAlpha2 = lampAlpha * lampAlpha;
+			const float D_denom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
+			D = shadowBody ? lampAlpha2 / ( PI * D_denom * D_denom ) : lampAlpha2 / ( 3.14159f * D_denom * D_denom );
 		}
 		Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
 	}
 #else
-	const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
-	const float D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
+	const float lampAlpha = min( s.rr + lampK, 1.0 );					// TRACK J ( WP-J10 )
+	const float lampAlpha2 = lampAlpha * lampAlpha;
+	const float D_denom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
+	const float D = shadowBody ? lampAlpha2 / ( PI * D_denom * D_denom ) : lampAlpha2 / ( 3.14159f * D_denom * D_denom );
 	const float Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
 #endif
 	// ---- END MS ----

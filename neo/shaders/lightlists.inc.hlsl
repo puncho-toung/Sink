@@ -9,8 +9,8 @@
 struct recordLight_t			// 192 bytes, the relative frame ( everything minus the view's render origin )
 {
 	float4	originInvRadiusSq;	// xyz = the shading origin, w = 1 / r^2 of the binning sphere
-	float4	color;				// rgb = the light stage's colour x r_lightScale x cullFade, w = spot scale ( 0 )
-	float4	spotDir;			// w = spot bias ( 1 )
+	float4	color;				// rgb = the light stage's colour x r_lightScale x cullFade, w = the lamp's radius over 3 ( WP-J10: 0 = a point; a fog light's record holds its fog distance here )
+	float4	spotDir;			// xyz unread; w = the shadow filter's step share ( WP-J10: 1 = today, 0.4 to 1 )
 	int		shadowRow;			// the first of the light's shadow rows; -1 = none
 	uint	channelMask;
 	uint	flags;				// RLF_*

@@ -455,6 +455,9 @@ struct viewLight_t
 	idVec2i					imageAtlasOffset[6];
 	// RB end
 	idRenderMatrix			inverseBaseLightProject;	// the matrix for deforming the 'zeroOneCubeModel' to exactly cover the light volume in world space ( relative )
+	// ---- TRACK J ( WP-J10 ): in the 4-byte hole before the pointers ( the struct keeps its 1264 bytes ) ----
+	float					lampRadius;					// the lamp's radius the shaders take ( R_AddSingleLight: renderLight_t::lampRadius; 0 under r_lightKeys 0 and on parallel, ambient, fog and blend lights )
+	// ---- END TRACK J ----
 	const idMaterial* 		lightShader;				// light shader used by backend
 	const float*				shaderRegisters;			// shader registers used by backend
 	idImage* 				falloffImage;				// falloff image used by backend
@@ -478,6 +481,17 @@ struct viewLight_t
 	bool		fogRelevant;		// F/V: set by R_NumberRecordLights only while r_volumetricFog is on
 	bool		isPrimarySun;		// copied from idRenderLightLocal::isPrimarySun ( D73 )
 	// ---- END X0 ----
+	// ---- TRACK J ( WP-J10 ): in the 2-byte hole after the bools ( the struct keeps its 1264 bytes ) ----
+	uint16		shadowStepCode;		// the shadow filter's step as a share of today's r_shadowMapJitterScale texels, x 65535 ( 65535 = 1 = today; 0.4 to 1 ): ShadowStepScale(); a softness above 1 is in shadowLOD, pushed to a smaller map
+	float		ShadowStepScale() const
+	{
+		return float( shadowStepCode ) / 65535.0f;		// a division, so that 65535 gives exactly 1 ( today's step, bit for bit )
+	}
+	void		SetShadowStepScale( const float scale )
+	{
+		shadowStepCode = ( uint16 )idMath::ClampInt( 0, 65535, idMath::Ftoi( scale * 65535.0f + 0.5f ) );
+	}
+	// ---- END TRACK J ----
 	// ---- TRACK S: shadow cache fields ( S2, S3 ) ----
 	const byte* 	shadowCasterBits;		// S2: one byte ( SCB_* ) per surface of globalShadows, in chain order; NULL = every surface reaches every side
 	int				numShadowCasterBits;	// the length of that chain when the decide pass walked it
