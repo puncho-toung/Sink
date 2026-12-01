@@ -365,6 +365,7 @@ idCVar r_legacyMetalRamp( "r_legacyMetalRamp", "0", CVAR_RENDERER | CVAR_FLOAT |
 // ---- END MS ----
 // ---- MS ( T1 ) ----
 idCVar r_specularAA( "r_specularAA", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "T1: isotropic shading-normal specular antialiasing ( Tokuyoshi NDF filter )" );
+idCVar r_specularAAStrength( "r_specularAAStrength", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "T1's strength: scales the filter's screen-space variance ( 1 = Tokuyoshi's 1 / 2pi ); higher smooths bumpy highlights more and dulls them more", 0.25f, 2.0f );
 // ---- END MS ----
 // ---- MS ( A2 ) ----
 idCVar r_anisotropicSpecular( "r_anisotropicSpecular", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "A2: anisotropic GGX highlights and bent probe reflections for materials with the anisotropy keyword" );

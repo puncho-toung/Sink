@@ -228,7 +228,7 @@ enum renderParm_t
 	// ---- END TRACK F ----
 	// ---- MS ( S-b1 EXT ) ----
 	RENDERPARM_SHADING,			// rpShading: x = diffuse model, y = the model's value, z = switch bits ( 1 S2, 2 S3, 4 A2, 8 T1 ), w = bump contrast scale ( sets 9, 10, 11 )
-	RENDERPARM_SHADING_TUNE,	// rpShadingTune: x = horizon bend strength, y = horizon bend offset, z = S4's ramp half-width, w = S2's gate steepness ( sets 9, 10, 11 )
+	RENDERPARM_SHADING_TUNE,	// rpShadingTune: x = horizon bend strength, y = horizon bend offset, z = S4's ramp half-width, w = T1's filter variance, 0.159 x r_specularAAStrength ( sets 9, 10, 11 )
 	// ---- END MS ----
 
 	RENDERPARM_TOTAL,

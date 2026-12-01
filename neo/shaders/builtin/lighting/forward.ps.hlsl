@@ -407,7 +407,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		// the decoded tangent-space normal before the contrast, as the per-light and ambient shaders take it, so
 		// every path widens a surface's roughness by the same kernel ( Opus review 4, Neon review 5 )
-		xSpecAdd = SpecularAAKernel( llLocalNormal );
+		xSpecAdd = SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w );
 	}
 #endif
 	// ---- END MS ----

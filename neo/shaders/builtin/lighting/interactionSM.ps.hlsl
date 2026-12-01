@@ -164,7 +164,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( specAAOn )
 	{
-		xSpecAdd = SpecularAAKernel( localNormal );
+		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
 	}
 #endif
 	// ---- END MS ----
@@ -236,7 +236,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float facingGate = 1.0;
 	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
 	{
-		facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
 		if( facingGate <= 0.0 )
 		{
 			result.color = float4( 0.0, 0.0, 0.0, 1.0 );
@@ -247,7 +247,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// the _def rows: S2 on by ruling. The exit here, before the shadow taps; the factor is formed again at the end from
 	// lightVector, which stays alive anyway, so no value is carried across the taps
 	// written as "not above 0" so that a NaN light vector leaves here too, as the _ext arm's saturate( NaN ) = 0 does
-	if( !( 1.0 + pc.rpShadingTune.w * lightVector.z > 0.0 ) )
+	if( !( 1.0 + MS_FACING_STEEPNESS * lightVector.z > 0.0 ) )
 	{
 		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
 		return;
@@ -790,7 +790,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	specularLight *= facingGate;
 #elif MS_DEF
 	{
-		const float facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		const float facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
 		diffuseLight *= facingGate;
 		specularLight *= facingGate;
 	}

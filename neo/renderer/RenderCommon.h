@@ -1832,6 +1832,7 @@ extern idCVar r_legacyMetalRamp;
 // ---- END MS ----
 // ---- MS ( T1 ) ----
 extern idCVar r_specularAA;
+extern idCVar r_specularAAStrength;
 // ---- END MS ----
 // ---- MS ( A2 ) ----
 extern idCVar r_anisotropicSpecular;

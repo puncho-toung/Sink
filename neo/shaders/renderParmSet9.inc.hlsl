@@ -91,7 +91,7 @@ struct renderParmSet9_t
 	float4 rpForwardView;		// F: x, y = the view's top-left pixel in the target, z = 1 / r_lightScale, w = 1: the light loop adds nothing
 	// ---- MS ( S-b1 EXT ) ----
 	float4 rpShading;			// x = diffuse model (0..4), y = model value, z = switch bits (1 S2, 2 S3, 4 A2, 8 T1), w = bump contrast scale
-	float4 rpShadingTune;		// x = horizon bend strength, y = horizon bend offset, z = S4 metal ramp half-width, w = S2 facing gate steepness
+	float4 rpShadingTune;		// x = horizon bend strength, y = horizon bend offset, z = S4 metal ramp half-width, w = T1's filter variance ( 0.159 x r_specularAAStrength; S2's steepness is MS_FACING_STEEPNESS )
 	// ---- END MS ----
 };
 

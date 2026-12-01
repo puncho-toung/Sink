@@ -217,7 +217,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	float facingGate = 1.0;
 	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
 	{
-		facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
 		if( facingGate <= 0.0 )
 		{
 			return float3( 0.0, 0.0, 0.0 );
@@ -227,7 +227,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// the _def rows: S2 on by ruling. The exit here; the factor is formed again at the end from lightVector, which stays
 	// alive anyway, so no value is carried across the shadow taps
 	// written as "not above 0" so that a NaN light vector leaves here too, as the _ext arm's saturate( NaN ) = 0 does
-	if( !( 1.0 + pc.rpShadingTune.w * lightVector.z > 0.0 ) )
+	if( !( 1.0 + MS_FACING_STEEPNESS * lightVector.z > 0.0 ) )
 	{
 		return float3( 0.0, 0.0, 0.0 );
 	}
@@ -406,7 +406,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	specularLight *= facingGate;
 #elif MS_DEF
 	{
-		const float facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		const float facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
 		diffuseLight *= facingGate;
 		specularLight *= facingGate;
 	}

@@ -316,11 +316,13 @@ float DiffuseModelFactor( int model, float value, float NdotL, float NdotV, floa
 	return 1.0;
 }
 // ---- MS ( T1 ) ----
-float SpecularAAKernel( float3 n )
+// sigma2: the filter's screen-space variance, 1 / ( 2 pi ) = 0.15915494 at strength 1 ( Tokuyoshi's ), times
+// r_specularAAStrength ( rpShadingTune.w, 2026-11-30 ); the widening stays capped at 0.18
+float SpecularAAKernel( float3 n, float sigma2 )
 {
 	const float3 du = ddx( n );
 	const float3 dv = ddy( n );
-	return min( 2.0 * 0.15915494 * ( dot( du, du ) + dot( dv, dv ) ), 0.18 );
+	return min( 2.0 * sigma2 * ( dot( du, du ) + dot( dv, dv ) ), 0.18 );
 }
 
 float ApplySpecularAA( float r, float kernel )

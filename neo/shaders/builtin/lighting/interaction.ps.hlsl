@@ -129,7 +129,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( specAAOn )
 	{
-		xSpecAdd = SpecularAAKernel( localNormal );
+		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
 	}
 #endif
 	// ---- END MS ----
@@ -350,14 +350,14 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
 	{
-		const float facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		const float facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
 		diffuseLight *= facingGate;
 		specularLight *= facingGate;
 	}
 #elif MS_DEF
 	{
 		// the _def rows: S2 on by ruling
-		const float facingGate = saturate( 1.0 + pc.rpShadingTune.w * lightVector.z );
+		const float facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
 		diffuseLight *= facingGate;
 		specularLight *= facingGate;
 	}

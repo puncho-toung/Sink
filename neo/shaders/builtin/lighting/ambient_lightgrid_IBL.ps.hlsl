@@ -255,7 +255,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( specAAOn )
 	{
-		xSpecAdd = SpecularAAKernel( localNormal );
+		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
 	}
 #endif
 	// ---- END MS ----

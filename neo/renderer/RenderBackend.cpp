@@ -8058,7 +8058,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		shadingExtView = r_shadingExtForce.GetBool() || !othersToday || ( s2s3 != 0 && !shadingDefView );
 
 		const float shading[4] = { ( float )diffuseModel, modelValue, ( float )switchBits, contrastScale };
-		const float shadingTune[4] = { bendStrength, bendOffset, metalRamp, 8.0f };
+		// w: T1's filter variance, Tokuyoshi's 1 / ( 2 pi ) times r_specularAAStrength ( 2026-11-30 ); S2's steepness, which held
+		// this lane, is the shaders' constant MS_FACING_STEEPNESS ( 8 )
+		const float specAAStrength = idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() );
+		const float shadingTune[4] = { bendStrength, bendOffset, metalRamp, 0.15915494f * specAAStrength };
 		SetFragmentParm( RENDERPARM_SHADING, shading );
 		SetFragmentParm( RENDERPARM_SHADING_TUNE, shadingTune );
 		// ---- END MS ----

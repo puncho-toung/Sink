@@ -41,6 +41,9 @@ If you have questions concerning this license or the applicable additional terms
 #else
 	#define MS_DEF 0
 #endif
+// S2's slope: the facing gate is saturate( 1 + 8 L.z ), fading direct light out within about 7 degrees past the
+// geometric terminator; a constant since 2026-11-30, when its parameter lane went to T1's strength
+#define MS_FACING_STEEPNESS 8.0
 // ---- END MS ----
 
 
