@@ -432,6 +432,10 @@ static void BuildTable()
 	.Desc( "How much Highlight Antialiasing widens a highlight for a given turn of the bump across a pixel: 1 is the standard filter; higher calms the sparkle of bumpy surfaces further and spreads their finest glints into a broader sheen ( their average brightness stays about the same ), lower keeps more glint and more sparkle. The widening stays capped, so even at 2 bumpy surfaces keep a highlight." );
 	// ---- END MS ----
 	// ---- END MS ----
+	// ---- TRACK J ( WP-J12 ) ----
+	Toggle( "Distant Bump Roughness", "image_normalVariance" ).Flags( OPTF_MAP_RELOAD )
+	.Desc( "Bakes the bumpiness that the smaller copies of a normal map lose into the normal map itself ( a side file beside each one, made the first time it loads ) and widens distant bumpy highlights by it, so far surfaces stop sparkling or reading as polished. Works together with Highlight Antialiasing under one shared limit. Takes effect at the next map load; the console's reloadImages applies it now." );
+	// ---- END TRACK J ----
 	Toggle( "Light Grid Ambient", "r_useLightGrid" )
 	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );
 	// ---- MS ( P1 ) ----

@@ -398,19 +398,30 @@ void main( PS_IN fragment, out PS_OUT result )
     globalNormal.z = dot3(localNormal, fragment.texcoord6);
     globalNormal = normalize(globalNormal);
 
-	// ---- MS ( T1 ) ----
+	// ---- MS ( T1 ) + TRACK J ( WP-J12 ) ----
 #if MS_LIVE
-	const bool specAAOn = ( uint( pc.rpShading.z ) & 8u ) != 0u;
+	const uint shadingSwitches = uint( pc.rpShading.z );
+	const bool t1On = ( shadingSwitches & 8u ) != 0u;
+	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
+	const bool specAAOn = t1On || nvOn;
 	float xSpecAdd = 0.0;
 	[branch]
-	if( specAAOn )
+	if( t1On )
 	{
 		// the decoded tangent-space normal before the contrast, as the per-light and ambient shaders take it, so
 		// every path widens a surface's roughness by the same kernel ( Opus review 4, Neon review 5 )
 		xSpecAdd = SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w );
 	}
+#if !defined(USE_NORMAL_FMT_RGB8)
+	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free ), added to T1's in
+	// GGX's alpha squared under the one cap
+	if( nvOn )
+	{
+		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+	}
 #endif
-	// ---- END MS ----
+#endif
+	// ---- END MS / TRACK J ----
 
 	float3 reflectionVector = globalNormal * dot3( globalView, globalNormal );
 	reflectionVector = normalize( ( reflectionVector * 2.0f ) - globalView );

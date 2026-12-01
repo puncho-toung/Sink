@@ -246,19 +246,30 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
-	// ---- MS ( T1; review fix ) ----
+	// ---- MS ( T1; review fix ) + TRACK J ( WP-J12 ) ----
 	// the forward pass's kernel from the same normal ( the decoded one, before the contrast ), so a surface's probe
 	// reflection widens alike on both paths ( Opus review 4, Neon review 5 ); above every exit, in uniform flow
 #if MS_LIVE
-	const bool specAAOn = ( uint( pc.rpShading.z ) & 8u ) != 0u;
+	const uint shadingSwitches = uint( pc.rpShading.z );
+	const bool t1On = ( shadingSwitches & 8u ) != 0u;
+	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
+	const bool specAAOn = t1On || nvOn;
 	float xSpecAdd = 0.0;
 	[branch]
-	if( specAAOn )
+	if( t1On )
 	{
 		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
 	}
+#if !defined(USE_NORMAL_FMT_RGB8)
+	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free ), added to T1's in
+	// GGX's alpha squared under the one cap
+	if( nvOn )
+	{
+		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+	}
 #endif
-	// ---- END MS ----
+#endif
+	// ---- END MS / TRACK J ----
 
 	// globalPosition, rpGlobalEyePos, the probe parms (rpWobbleSky*, rpTexGen0*) and the grid origin
 	// (rpGlobalLightOrigin) are relative to the render origin (eye-centred world axes)

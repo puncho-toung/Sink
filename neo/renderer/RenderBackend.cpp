@@ -8030,6 +8030,15 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			switchBits |= 8;
 		}
 		// ---- END MS ----
+		// ---- TRACK J ( WP-J12 ) ----
+		// the normal maps' baked variance ( their _nv side files' red ) widens roughness, in the _ext twins only, added to
+		// T1's under the one 0.18 cap
+		const bool nvOn = image_normalVariance.GetBool();
+		if( nvOn )
+		{
+			switchBits |= 16;
+		}
+		// ---- END TRACK J ----
 		// ---- MS ( S4 ) ----
 		const float metalRamp = idMath::ClampFloat( 0.0f, 0.3f, r_legacyMetalRamp.GetFloat() );
 		// ---- END MS ----
@@ -8052,6 +8061,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			&& ( idMath::Fabs( bendStrength - 2.5f ) <= 1e-5f )
 			&& ( idMath::Fabs( bendOffset - 0.15f ) <= 1e-5f )
 			&& ( ( switchBits & 8 ) == 0 )
+			&& !nvOn					// TRACK J ( WP-J12 ): J12 lives in the _ext twins only
 			&& ( metalRamp <= 0.0f );
 		const int s2s3 = switchBits & ( 1 | 2 );
 		shadingDefView = !r_shadingExtForce.GetBool() && othersToday && ( s2s3 == ( 1 | 2 ) );

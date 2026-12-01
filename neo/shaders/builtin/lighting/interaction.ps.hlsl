@@ -122,17 +122,29 @@ void main( PS_IN fragment, out PS_OUT result )
 	// RB end
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
-	// ---- MS ( T1 ) ----
+	// ---- MS ( T1 ) + TRACK J ( WP-J12 ) ----
 #if MS_LIVE
-	const bool specAAOn = ( uint( pc.rpShading.z ) & 8u ) != 0u;
+	const uint shadingSwitches = uint( pc.rpShading.z );
+	const bool t1On = ( shadingSwitches & 8u ) != 0u;
+	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
+	const bool specAAOn = t1On || nvOn;
 	float xSpecAdd = 0.0;
 	[branch]
-	if( specAAOn )
+	if( t1On )
 	{
 		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
 	}
+#if !USE_NORMAL_FMT_RGB8
+	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free; the test is the
+	// decode's own, as this program's permutations may define USE_NORMAL_FMT_RGB8 as 0 ), added to T1's in GGX's alpha
+	// squared under the one cap
+	if( nvOn )
+	{
+		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+	}
 #endif
-	// ---- END MS ----
+#endif
+	// ---- END MS / TRACK J ----
 	
 	// View-dependent normal contrast
 	// ---- MS ( S-b2 BUMP ) ----

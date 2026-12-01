@@ -331,6 +331,15 @@ float ApplySpecularAA( float r, float kernel )
 	return sqrt( sqrt( saturate( r2 * r2 + kernel ) ) );
 }
 // ---- END MS ----
+// ---- TRACK J ( WP-J12 ) ----
+// the widening in GGX's alpha squared that a normal map's mip lost: its _nv side file's red holds
+// e = sqrt( 2 sigma^2 / 0.18 ) ( NormalVariance.cpp ), 0 at level 0, in every base file and in _flat. The shaders add it
+// to T1's kernel under the one 0.18 cap ( the owner's JC-1, 2026-11-30 )
+float NormalVarianceKernel( float bumpRed )
+{
+	return 0.18 * bumpRed * bumpRed;
+}
+// ---- END TRACK J ----
 // ---- MS ( A2 ) ----
 void AnisoRoughness( float alpha, float a, out float ax, out float ay )
 {
