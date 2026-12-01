@@ -415,6 +415,15 @@ public:
 		return usage;
 	}
 
+	// ---- TRACK J ( WP-J12 ) ----
+	// its base was uploaded on the backend's first bind, which never bakes: the next level load, or reloadImages, makes
+	// its _nv side file on the main thread ( normalVarianceProbe loaded counts these )
+	bool		NormalVarianceWanted() const
+	{
+		return normalVarianceWanted;
+	}
+	// ---- END TRACK J ----
+
 	bool				IsLoaded() const;
 
 	// Creates a sampler for this texture to use in the shader.
@@ -502,6 +511,13 @@ private:
 	void				AllocImage();
 	void				SetSamplerState( textureFilter_t tf, textureRepeat_t tr );
 
+	// ---- TRACK J ( WP-J12 ) ----
+	// true when the loaded image no longer matches image_mipFilter or image_normalVariance, or waits for its normal-variance
+	// side file; a changed mip filter also clears the format and level count the next load derives. idImage::Reload and
+	// idImageManager::BeginLevelLoad reload such an image
+	bool				PrepareSettingsReload();
+	// ---- END TRACK J ----
+
 	// parameters that define this image
 	idStr					imgName;			// game path, including extension (except for cube maps), may be an image program
 	cubeFiles_t				cubeFiles;			// If this is a cube map, and if so, what kind
@@ -518,6 +534,11 @@ private:
 	bool				referencedOutsideLevelLoad;
 	bool				levelLoadReferenced;	// for determining if it needs to be purged
 	int					lastUseLoad = 0;
+	// ---- TRACK J ( WP-J12 ) ----
+	bool				normalVarianceOn = false;		// image_normalVariance at its last upload
+	bool				normalVarianceWanted = false;	// that upload took the base: the backend found no matching side file
+	bool				reloadAtLevelLoad = false;		// purged by BeginLevelLoad for a setting, loaded again by LoadLevelImages
+	// ---- END TRACK J ----
 	bool				defaulted;				// true if the default image was generated because a file couldn't be loaded
 	ID_TIME_T			sourceFileTime;			// the most recent of all images used in creation, for reloadImages command
 	ID_TIME_T			binaryFileTime;			// the time stamp of the binary file

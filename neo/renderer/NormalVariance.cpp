@@ -60,12 +60,25 @@ static const double NV_CAP = 0.18;		// NORMAL_VARIANCE_CAP, in double for the ba
 
 /*
 ========================
-nvNormalTable_t
+R_NormalVarianceDecode
 
 The lit shaders' decode of one texel ( forward.ps.hlsl and the four other lit programs ): xy = ( alpha, green ) / 255 - 0.5,
-z = sqrt( abs( dot( xy, xy ) - 0.25 ) ), then normalised; for every alpha and green byte, once
+z = sqrt( abs( dot( xy, xy ) - 0.25 ) ), then normalised
 ========================
 */
+static ID_INLINE void R_NormalVarianceDecode( int a, int g, float* out )
+{
+	const float x = ( float )a / 255.0f - 0.5f;
+	const float y = ( float )g / 255.0f - 0.5f;
+	const float z = sqrtf( fabsf( x * x + y * y - 0.25f ) );
+	const float invLength = 1.0f / sqrtf( x * x + y * y + z * z );	// never 0: z > 0 or x^2 + y^2 >= 0.25
+	out[0] = x * invLength;
+	out[1] = y * invLength;
+	out[2] = z * invLength;
+}
+
+// every alpha and green byte decoded once ( 768 KB, built at the first bake ): a lookup is about three times faster than
+// the decode ( 3.5 ms against 10.6 ms for a 1024 x 1024 level 0 on this rig, the same bits )
 struct nvNormalTable_t
 {
 	float	n[256 * 256][3];
@@ -76,14 +89,7 @@ struct nvNormalTable_t
 		{
 			for( int g = 0; g < 256; g++ )
 			{
-				const float x = ( float )a / 255.0f - 0.5f;
-				const float y = ( float )g / 255.0f - 0.5f;
-				const float z = sqrtf( fabsf( x * x + y * y - 0.25f ) );
-				const float invLength = 1.0f / sqrtf( x * x + y * y + z * z );	// never 0: z > 0 or x^2 + y^2 >= 0.25
-				float* out = n[a * 256 + g];
-				out[0] = x * invLength;
-				out[1] = y * invLength;
-				out[2] = z * invLength;
+				R_NormalVarianceDecode( a, g, n[a * 256 + g] );
 			}
 		}
 	}
@@ -164,6 +170,61 @@ bool R_NormalVarianceEligible( const idBinaryImage& base )
 
 /*
 ========================
+R_NormalVarianceCRC32
+
+idLib's CRC-32 ( CRC32_UpdateChecksum: reflected, polynomial 0xEDB88320, the same running value in and out ), eight
+bytes a step by slicing-by-8: the same result as the byte loop, so the keys of side files written before stay valid
+( the self-test and normalVarianceProbe compare check both )
+========================
+*/
+struct nvCrcTables_t
+{
+	uint32	t[8][256];
+
+	nvCrcTables_t()
+	{
+		for( uint32 i = 0; i < 256; i++ )
+		{
+			uint32 c = i;
+			for( int k = 0; k < 8; k++ )
+			{
+				c = ( c & 1u ) ? ( 0xEDB88320u ^ ( c >> 1 ) ) : ( c >> 1 );
+			}
+			t[0][i] = c;
+		}
+		for( uint32 i = 0; i < 256; i++ )
+		{
+			for( int s = 1; s < 8; s++ )
+			{
+				t[s][i] = ( t[s - 1][i] >> 8 ) ^ t[0][t[s - 1][i] & 0xFFu];
+			}
+		}
+	}
+};
+
+static uint32 R_NormalVarianceCRC32( uint32 crc, const void* data, int length )
+{
+	static const nvCrcTables_t tables;		// built once, safely ( C++11 )
+	const byte* p = ( const byte* )data;
+	while( length >= 8 )
+	{
+		// assembled byte by byte, so the order is the byte loop's on any host
+		const uint32 lo = crc ^ ( ( uint32 )p[0] | ( ( uint32 )p[1] << 8 ) | ( ( uint32 )p[2] << 16 ) | ( ( uint32 )p[3] << 24 ) );
+		const uint32 hi = ( uint32 )p[4] | ( ( uint32 )p[5] << 8 ) | ( ( uint32 )p[6] << 16 ) | ( ( uint32 )p[7] << 24 );
+		crc = tables.t[7][lo & 0xFFu] ^ tables.t[6][( lo >> 8 ) & 0xFFu] ^ tables.t[5][( lo >> 16 ) & 0xFFu] ^ tables.t[4][lo >> 24]
+			  ^ tables.t[3][hi & 0xFFu] ^ tables.t[2][( hi >> 8 ) & 0xFFu] ^ tables.t[1][( hi >> 16 ) & 0xFFu] ^ tables.t[0][hi >> 24];
+		p += 8;
+		length -= 8;
+	}
+	while( length-- > 0 )
+	{
+		crc = tables.t[0][( crc ^ *p++ ) & 0xFFu] ^ ( crc >> 8 );
+	}
+	return crc;
+}
+
+/*
+========================
 R_NormalVarianceBaseCRC
 ========================
 */
@@ -172,24 +233,23 @@ uint32 R_NormalVarianceBaseCRC( const idBinaryImage& base )
 	const bimageFile_t& header = base.GetFileHeader();
 	const bool blockFormat = ( header.format == FMT_DXT5 );
 
-	unsigned int crc;
-	CRC32_InitChecksum( crc );
+	uint32 crc = 0xFFFFFFFFu;		// CRC32_InitChecksum
 	const int headerFields[6] = { header.textureType, header.format, header.colorFormat, header.width, header.height, header.numLevels };
-	CRC32_UpdateChecksum( crc, headerFields, sizeof( headerFields ) );
+	crc = R_NormalVarianceCRC32( crc, headerFields, sizeof( headerFields ) );
 	for( int i = 0; i < base.NumImages(); i++ )
 	{
 		const bimageImage_t& img = base.GetImageHeader( i );
 		// a DXT5 level's block bytes, not its dataSize: the tail a load adds is not the file's ( above )
 		const int bytes = blockFormat ? Min( img.dataSize, R_NormalVarianceBlockBytes( img ) ) : img.dataSize;
 		const int levelFields[5] = { img.level, img.destZ, img.width, img.height, bytes };
-		CRC32_UpdateChecksum( crc, levelFields, sizeof( levelFields ) );
+		crc = R_NormalVarianceCRC32( crc, levelFields, sizeof( levelFields ) );
 		if( bytes > 0 && base.GetImageData( i ) != NULL )
 		{
-			CRC32_UpdateChecksum( crc, base.GetImageData( i ), bytes );
+			crc = R_NormalVarianceCRC32( crc, base.GetImageData( i ), bytes );
 		}
 	}
-	CRC32_FinishChecksum( crc );
-	return ( crc != 0 ) ? ( uint32 )crc : 1u;
+	crc ^= 0xFFFFFFFFu;				// CRC32_FinishChecksum
+	return ( crc != 0 ) ? crc : 1u;
 }
 
 /*
@@ -260,6 +320,107 @@ static void R_NormalVarianceLevel( const byte* rgba0, int pitch0, int w0, int h0
 		}
 	}
 }
+
+/*
+========================
+R_NormalVarianceLevel1Sums
+
+The pyramid's start, for power-of-two sizes of at least 4 x 4 ( the footprints nest ): level 1's sums of the level-0 unit
+normals under each texel, in one pass over level 0, decoded a row of blocks at a time ( no whole decode is kept ). The
+four normals of a texel add in double without rounding ( floats of exponents within a few bits ), so level 1 equals the
+proportional scan's to the bit
+========================
+*/
+static double* R_NormalVarianceLevel1Sums( const byte* blocks0, int w0, int h0 )
+{
+	const int w1 = w0 >> 1;
+	const int h1 = h0 >> 1;
+	double* sums = ( double* )Mem_ClearedAlloc( ( int )sizeof( double ) * 3 * w1 * h1, TAG_TEMP );
+	byte* rows = ( byte* )Mem_Alloc( w0 * 4 * 4, TAG_TEMP );
+	const nvNormalTable_t& table = R_NormalVarianceTable();
+	idDxtDecoder decoder;
+	for( int by = 0; by < h0 / 4; by++ )
+	{
+		decoder.DecompressImageDXT5( blocks0 + ( size_t )by * ( w0 / 4 ) * 16, rows, w0, 4 );
+		for( int row = 0; row < 4; row++ )
+		{
+			double* out = sums + ( size_t )( by * 2 + ( row >> 1 ) ) * w1 * 3;
+			const byte* texel = rows + row * w0 * 4;
+			for( int x = 0; x < w0; x++, texel += 4 )
+			{
+				const float* n = table.n[texel[3] * 256 + texel[1]];
+				double* sum = out + ( x >> 1 ) * 3;
+				sum[0] += n[0];
+				sum[1] += n[1];
+				sum[2] += n[2];
+			}
+		}
+	}
+	Mem_Free( rows );
+	return sums;
+}
+
+/*
+========================
+R_NormalVarianceFold
+
+the next level's sums from this level's, in place: 2 x 2 children a texel, 2 x 1 or 1 x 2 once a side is 1 ( a parent's
+index is never above its first child's, so nothing is overwritten before it is read )
+========================
+*/
+static void R_NormalVarianceFold( double* sums, int& w, int& h )
+{
+	const int nw = Max( 1, w >> 1 );
+	const int nh = Max( 1, h >> 1 );
+	const int fx = w / nw;
+	const int fy = h / nh;
+	for( int y = 0; y < nh; y++ )
+	{
+		for( int x = 0; x < nw; x++ )
+		{
+			double s0 = 0.0;
+			double s1 = 0.0;
+			double s2 = 0.0;
+			for( int j = 0; j < fy; j++ )
+			{
+				const double* child = sums + ( ( size_t )( y * fy + j ) * w + x * fx ) * 3;
+				for( int i = 0; i < fx; i++, child += 3 )
+				{
+					s0 += child[0];
+					s1 += child[1];
+					s2 += child[2];
+				}
+			}
+			double* parent = sums + ( ( size_t )y * nw + x ) * 3;
+			parent[0] = s0;
+			parent[1] = s1;
+			parent[2] = s2;
+		}
+	}
+	w = nw;
+	h = nh;
+}
+
+/*
+========================
+R_NormalVarianceFromSums
+
+e of every texel of a level from its sums, count level-0 texels under each ( as R_NormalVarianceLevel )
+========================
+*/
+static void R_NormalVarianceFromSums( const double* sums, int wk, int hk, double count, float* eOut )
+{
+	for( int t = 0; t < wk * hk; t++ )
+	{
+		const double* s = sums + ( size_t )t * 3;
+		const double r = sqrt( s[0] * s[0] + s[1] * s[1] + s[2] * s[2] ) / count;
+		eOut[t] = ( float )sqrt( R_NormalVarianceFromLength( r ) / NV_CAP );
+	}
+}
+
+// the self-test's switch: the proportional scan for every size, to time it and compare the pyramid with it. Only the
+// main thread derives ( Image_load.cpp ), and the self-test runs there
+static bool nvTestProportionalOnly = false;
 
 /*
 ========================
@@ -380,11 +541,34 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 	const int pitch0 = ( w0 + 3 ) & ~3;
 	const int rows0 = ( h0 + 3 ) & ~3;
 
-	byte* rgba0 = ( byte* )Mem_Alloc( pitch0 * rows0 * 4, TAG_TEMP );
-	idDxtDecoder decoder;
-	decoder.DecompressImageDXT5( src.images[0].data, rgba0, pitch0, rows0 );
+	// ---- review fix ( F4 ): power-of-two sizes of at least 4 x 4 whose stored levels hold their logical size, every
+	// chain the engine makes from such a picture in either mode, take the pyramid: level 0 read once for level 1's sums,
+	// then each level's sums folded from the one before. Other sizes keep the proportional scan, level 0 read a level
+	bool pyramid = !nvTestProportionalOnly && idMath::IsPowerOfTwo( w0 ) && idMath::IsPowerOfTwo( h0 ) && w0 >= 4 && h0 >= 4;
+	for( int level = 1; pyramid && level < numLevels; level++ )
+	{
+		pyramid = ( src.images[level].width >= Max( 1, w0 >> level ) && src.images[level].height >= Max( 1, h0 >> level ) );
+	}
 
-	double* colSum = ( double* )Mem_Alloc( ( int )sizeof( double ) * 3 * w0, TAG_TEMP );
+	byte* rgba0 = NULL;
+	double* colSum = NULL;
+	double* sums = NULL;
+	int sumsW = 0;
+	int sumsH = 0;
+	if( pyramid )
+	{
+		sums = R_NormalVarianceLevel1Sums( src.images[0].data, w0, h0 );
+		sumsW = w0 >> 1;
+		sumsH = h0 >> 1;
+	}
+	else
+	{
+		rgba0 = ( byte* )Mem_Alloc( pitch0 * rows0 * 4, TAG_TEMP );
+		idDxtDecoder decoder;
+		decoder.DecompressImageDXT5( src.images[0].data, rgba0, pitch0, rows0 );
+		colSum = ( double* )Mem_Alloc( ( int )sizeof( double ) * 3 * w0, TAG_TEMP );
+	}
+	// ---- end review fix ----
 	float* eLevel = NULL;
 	int eCapacity = 0;
 
@@ -435,7 +619,19 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 			eCapacity = wk * hk;
 			eLevel = ( float* )Mem_Alloc( eCapacity * ( int )sizeof( float ), TAG_TEMP );
 		}
-		R_NormalVarianceLevel( rgba0, pitch0, w0, h0, wk, hk, eLevel, colSum );
+		if( pyramid )
+		{
+			if( level > 1 )
+			{
+				R_NormalVarianceFold( sums, sumsW, sumsH );
+			}
+			assert( sumsW == wk && sumsH == hk );
+			R_NormalVarianceFromSums( sums, wk, hk, ( double )( w0 / wk ) * ( double )( h0 / hk ), eLevel );
+		}
+		else
+		{
+			R_NormalVarianceLevel( rgba0, pitch0, w0, h0, wk, hk, eLevel, colSum );
+		}
 
 		float targets[16];
 		for( int by = 0; by < blocksHigh; by++ )
@@ -462,9 +658,64 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 	{
 		Mem_Free( eLevel );
 	}
-	Mem_Free( colSum );
-	Mem_Free( rgba0 );
+	if( sums != NULL )
+	{
+		Mem_Free( sums );
+	}
+	if( colSum != NULL )
+	{
+		Mem_Free( colSum );
+	}
+	if( rgba0 != NULL )
+	{
+		Mem_Free( rgba0 );
+	}
 	return true;
+}
+
+/*
+========================
+idBinaryImage::WriteGeneratedFileUnder
+
+review fix ( F3 ): WriteGeneratedFile's layout ( BinaryImage.cpp ) under a chosen base path, each write and the final
+flush checked, so a full disk or a path that cannot be written reports false instead of a short file
+========================
+*/
+bool idBinaryImage::WriteGeneratedFileUnder( ID_TIME_T sourceFileTime, const char* basePath )
+{
+	idStr binaryFileName;
+	MakeGeneratedFileName( binaryFileName );
+	idFileLocal file( fileSystem->OpenFileWrite( binaryFileName, basePath ) );
+	if( file == NULL )
+	{
+		return false;
+	}
+
+	fileData.headerMagic = BIMAGE_MAGIC;
+	fileData.sourceFileTime = sourceFileTime;
+
+	size_t written = 0;
+	size_t expected = sizeof( fileData.sourceFileTime ) + 7 * sizeof( int );
+	written += file->WriteBig( fileData.sourceFileTime );
+	written += file->WriteBig( fileData.headerMagic );
+	written += file->WriteBig( fileData.textureType );
+	written += file->WriteBig( fileData.format );
+	written += file->WriteBig( fileData.colorFormat );
+	written += file->WriteBig( fileData.width );
+	written += file->WriteBig( fileData.height );
+	written += file->WriteBig( fileData.numLevels );
+	for( int i = 0; i < images.Num(); i++ )
+	{
+		const idBinaryImageData& img = images[i];
+		expected += 5 * sizeof( int ) + img.dataSize;
+		written += file->WriteBig( img.level );
+		written += file->WriteBig( img.destZ );
+		written += file->WriteBig( img.width );
+		written += file->WriteBig( img.height );
+		written += file->WriteBig( img.dataSize );
+		written += file->Write( img.data, img.dataSize );
+	}
+	return ( written == expected ) && file->FlushChecked();
 }
 
 /*
@@ -841,6 +1092,29 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 		notes += " not repeatable;";
 	}
 
+	// review fix ( F4 ): the proportional scan gives the same bytes ( for these sizes every footprint's sum is exact, so the
+	// pyramid's other order of additions cannot round differently )
+	nvTestProportionalOnly = true;
+	idBinaryImage scan( "nvselftest_scan" );
+	scan.DeriveNormalVarianceFrom( base );
+	nvTestProportionalOnly = false;
+	int scanBlocks = 0;
+	for( int i = 0; i < nv.NumImages() && i < scan.NumImages(); i++ )
+	{
+		const bimageImage_t& level = nv.GetImageHeader( i );
+		const int blocks = ( ( level.width + 3 ) / 4 ) * ( ( level.height + 3 ) / 4 );
+		for( int b = 0; b < blocks; b++ )
+		{
+			scanBlocks += ( memcmp( nv.GetImageData( i ) + b * 16, scan.GetImageData( i ) + b * 16, 16 ) != 0 ) ? 1 : 0;
+		}
+	}
+	checks++;
+	if( scanBlocks != 0 || scan.NumImages() != nv.NumImages() )
+	{
+		failed++;
+		notes += va( " %d blocks differ from the proportional scan;", scanBlocks );
+	}
+
 	// what the probe prints: the largest 2 sigma^2 and the blocks with red, per level
 	idStr levels;
 	for( int i = 1; i < nv.NumImages(); i++ )
@@ -885,11 +1159,53 @@ static void R_NormalVarianceSelfTest()
 		failed += R_NVTestCase( va( "noise 50x50 %s", m ), NVT_NOISE, 50, 50, mode1, 32, 223, checks );
 		failed += R_NVTestCase( va( "noise 512x64 %s", m ), NVT_NOISE, 512, 64, mode1, 32, 223, checks );
 		failed += R_NVTestCase( va( "noise 24x96 %s", m ), NVT_NOISE, 24, 96, mode1, 0, 255, checks );
+		// review fix ( F4 ): the pyramid's smallest and thinnest power-of-two chains, and one the scan keeps
+		failed += R_NVTestCase( va( "noise 4x4 %s", m ), NVT_NOISE, 4, 4, mode1, 0, 255, checks );
+		failed += R_NVTestCase( va( "noise 8x8 %s", m ), NVT_NOISE, 8, 8, mode1, 0, 255, checks );
+		failed += R_NVTestCase( va( "noise 4x256 %s", m ), NVT_NOISE, 4, 256, mode1, 32, 223, checks );
+		failed += R_NVTestCase( va( "noise 256x4 %s", m ), NVT_NOISE, 256, 4, mode1, 32, 223, checks );
+		failed += R_NVTestCase( va( "noise 2x2 %s", m ), NVT_NOISE, 2, 2, mode1, 0, 255, checks );
 	}
 
-	// the bake's cost on one 1024 x 1024 map ( mode 0, 9 levels )
+	// review fix ( F1 ): the key's slicing-by-8 CRC-32 equals idLib's byte loop, at every length and alignment
 	{
-		const int size = 1024;
+		idTempArray<byte> data( 1 << 20 );
+		unsigned int seed = 777u;
+		for( unsigned int t = 0; t < data.Num(); t++ )
+		{
+			seed = seed * 1664525u + 1013904223u;
+			data[t] = ( byte )( seed >> 24 );
+		}
+		int mismatches = 0;
+		for( int offset = 0; offset < 8; offset++ )
+		{
+			for( int length = 0; length <= 80; length++ )
+			{
+				unsigned int reference;
+				CRC32_InitChecksum( reference );
+				CRC32_UpdateChecksum( reference, data.Ptr() + offset, length );
+				mismatches += ( R_NormalVarianceCRC32( 0xFFFFFFFFu, data.Ptr() + offset, length ) != reference ) ? 1 : 0;
+			}
+		}
+		unsigned int reference;
+		CRC32_InitChecksum( reference );
+		const uint64 t0 = Sys_Microseconds();
+		CRC32_UpdateChecksum( reference, data.Ptr() + 3, data.Num() - 3 );
+		const uint64 t1 = Sys_Microseconds();
+		const uint32 sliced = R_NormalVarianceCRC32( 0xFFFFFFFFu, data.Ptr() + 3, data.Num() - 3 );
+		const uint64 t2 = Sys_Microseconds();
+		mismatches += ( sliced != reference ) ? 1 : 0;
+		checks++;
+		failed += ( mismatches != 0 ) ? 1 : 0;
+		common->Printf( "  %s key CRC-32: slicing-by-8 against idLib's byte loop, 648 lengths and alignments and 1 MB: %d differ; 1 MB in %.2f ms against %.2f ms\n",
+						mismatches ? "FAIL" : "ok  ", mismatches, ( t2 - t1 ) / 1000.0, ( t1 - t0 ) / 1000.0 );
+	}
+
+	// the bake's cost: 1024 x 1024 and 2048 x 2048 noise maps in both modes, the pyramid against the proportional scan
+	// ( the scan was the only way before the review fix ), with the blocks the two write differently
+	for( int sizeIndex = 0; sizeIndex < 2; sizeIndex++ )
+	{
+		const int size = 1024 << sizeIndex;
 		idTempArray<byte> picture( size * size * 4 );
 		unsigned int seed = 12345u;
 		for( int t = 0; t < size * size; t++ )
@@ -900,20 +1216,46 @@ static void R_NormalVarianceSelfTest()
 			picture[t * 4 + 2] = 255;
 			picture[t * 4 + 3] = 255;
 		}
-		idBinaryImage base( "nvselftest_timing" );
-		R_NVTestMakeBase( base, picture.Ptr(), size, size, false );
-		idBinaryImage nv( "nvselftest_timing_nv" );
-		const uint64 t0 = Sys_Microseconds();
-		const uint32 key = R_NormalVarianceBaseCRC( base );
-		const uint64 t1 = Sys_Microseconds();
-		const bool derived = nv.DeriveNormalVarianceFrom( base );
-		const uint64 t2 = Sys_Microseconds();
-		checks++;
-		if( !derived || key == 0 )
+		for( int mode = 0; mode < 2; mode++ )
 		{
-			failed++;
+			idBinaryImage base( "nvselftest_timing" );
+			R_NVTestMakeBase( base, picture.Ptr(), size, size, mode == 1 );
+			idBinaryImage nv( "nvselftest_timing_nv" );
+			idBinaryImage scan( "nvselftest_timing_scan" );
+			const uint64 t0 = Sys_Microseconds();
+			const uint32 key = R_NormalVarianceBaseCRC( base );
+			const uint64 t1 = Sys_Microseconds();
+			const bool derived = nv.DeriveNormalVarianceFrom( base );
+			const uint64 t2 = Sys_Microseconds();
+			nvTestProportionalOnly = true;
+			const bool scanned = scan.DeriveNormalVarianceFrom( base );
+			nvTestProportionalOnly = false;
+			const uint64 t3 = Sys_Microseconds();
+			int differ = 0;
+			int worstStep = 0;
+			for( int i = 0; derived && scanned && i < nv.NumImages(); i++ )
+			{
+				const bimageImage_t& level = nv.GetImageHeader( i );
+				const int blocks = ( ( level.width + 3 ) / 4 ) * ( ( level.height + 3 ) / 4 );
+				const byte* a = nv.GetImageData( i );
+				const byte* b = scan.GetImageData( i );
+				for( int k = 0; k < blocks; k++ )
+				{
+					if( memcmp( a + k * 16, b + k * 16, 16 ) != 0 )
+					{
+						differ++;
+						worstStep = Max( worstStep, Max( idMath::Abs( ( a[k * 16 + 9] >> 3 ) - ( b[k * 16 + 9] >> 3 ) ), idMath::Abs( ( a[k * 16 + 11] >> 3 ) - ( b[k * 16 + 11] >> 3 ) ) ) );
+					}
+				}
+			}
+			checks++;
+			if( !derived || !scanned || key == 0 )
+			{
+				failed++;
+			}
+			common->Printf( "  %s timing %dx%d m%d: %d levels, key %.1f ms, derive %.1f ms ( the proportional scan %.1f ms ); %d blocks differ from the scan, by up to %d steps\n",
+							( derived && scanned ) ? "ok  " : "FAIL", size, size, mode, base.NumImages(), ( t1 - t0 ) / 1000.0, ( t2 - t1 ) / 1000.0, ( t3 - t2 ) / 1000.0, differ, worstStep );
 		}
-		common->Printf( "  %s timing 1024x1024 m0: %d levels, key %.1f ms, derive %.1f ms\n", derived ? "ok  " : "FAIL", base.NumImages(), ( t1 - t0 ) / 1000.0, ( t2 - t1 ) / 1000.0 );
 	}
 
 	if( failed == 0 )
@@ -928,27 +1270,233 @@ static void R_NormalVarianceSelfTest()
 
 /*
 ========================
+R_NormalVarianceLoadedCensus
+
+normalVarianceProbe loaded: the loaded normal maps by state, so a check can see a changed setting reach them all
+========================
+*/
+static void R_NormalVarianceLoadedCensus()
+{
+	const bool on = image_normalVariance.GetBool();
+	int bumps = 0;
+	int fromSide = 0;
+	int fromBase = 0;
+	int wanted = 0;
+	int other = 0;
+	int intrinsic = 0;
+	idStr examples;
+	int listed = 0;
+	for( int i = 0; i < globalImages->images.Num(); i++ )
+	{
+		const idImage* image = globalImages->images[i];
+		if( image == NULL || !image->IsLoaded() || image->GetUsage() != TD_BUMP )
+		{
+			continue;
+		}
+		bumps++;
+		if( image->GetName()[0] == '_' )
+		{
+			intrinsic++;		// _flat and the like: made by a generator, red 0, never baked
+			continue;
+		}
+		const idImageOpts& opts = image->GetOpts();
+		if( opts.textureType != DTT_2D || opts.format != FMT_DXT5 || opts.numLevels < 2 || ( opts.colorFormat != CFM_NORMAL_DXT5 && opts.colorFormat != CFM_NORMAL_DXT5_NV ) )
+		{
+			other++;
+			continue;
+		}
+		if( opts.colorFormat == CFM_NORMAL_DXT5_NV )
+		{
+			fromSide++;
+			if( !on && listed < 8 )
+			{
+				examples += va( " %s", image->GetName() );
+				listed++;
+			}
+			continue;
+		}
+		fromBase++;
+		wanted += image->NormalVarianceWanted() ? 1 : 0;
+		if( on && listed < 8 )
+		{
+			examples += va( " %s", image->GetName() );
+			listed++;
+		}
+	}
+	common->Printf( "normalVarianceProbe loaded: image_normalVariance %d; %d normal maps loaded: %d from their side files, %d from their bases ( %d waiting for a side file the backend may not make ), %d not chains the bake takes, %d intrinsic\n",
+					on ? 1 : 0, bumps, fromSide, fromBase, wanted, other, intrinsic );
+	if( listed > 0 )
+	{
+		common->Printf( "  not in the setting's state:%s\n", examples.c_str() );
+	}
+}
+
+/*
+========================
+R_NormalVarianceCompareSideFiles
+
+normalVarianceProbe compare: every _nv side file the search paths list under generated/, against its base: is its key
+the base's key as this build computes it, and does this build derive the same blocks ( how many differ, and by how many
+5-bit steps of red; every bit but red's must be the same )
+========================
+*/
+static void R_NormalVarianceCompareSideFiles()
+{
+	idFileList* files = fileSystem->ListFilesTree( "generated", ".bimage", true, true );
+	int sideFiles = 0;
+	int noBase = 0;
+	int keyed = 0;
+	int stale = 0;
+	int refused = 0;
+	int filesDiffer = 0;
+	int blocks = 0;
+	int blocksDiffer = 0;
+	int otherBits = 0;
+	int worstStep = 0;
+	int printed = 0;
+	uint64 deriveUs = 0;
+	uint64 keyUs = 0;
+	for( int f = 0; f < files->GetList().Num(); f++ )
+	{
+		idStr sideName = files->GetList()[f];
+		const int generatedSuffix = sideName.Find( '#' );
+		if( generatedSuffix < 0 || idStr::FindText( sideName.c_str() + generatedSuffix, "_nv", false ) == -1 || !sideName.StripLeadingOnce( "generated/images/" ) )
+		{
+			continue;
+		}
+		sideName.StripFileExtension();		// .bimage
+		idStr baseName = sideName;
+		idStr extension;
+		baseName.ExtractFileExtension( extension );
+		baseName.StripFileExtension();
+		if( !baseName.StripTrailingOnce( "_nv" ) )
+		{
+			continue;
+		}
+		if( extension.Length() > 0 )
+		{
+			baseName.SetFileExtension( extension );
+		}
+
+		idBinaryImage base( baseName );
+		idBinaryImage onDisk( sideName );
+		if( base.LoadFromGeneratedFile( FILE_NOT_FOUND_TIMESTAMP ) == FILE_NOT_FOUND_TIMESTAMP )
+		{
+			noBase++;
+			continue;
+		}
+		if( onDisk.LoadFromGeneratedFile( FILE_NOT_FOUND_TIMESTAMP ) == FILE_NOT_FOUND_TIMESTAMP )
+		{
+			continue;
+		}
+		sideFiles++;
+		const uint64 t0 = Sys_Microseconds();
+		const uint32 key = R_NormalVarianceBaseCRC( base );
+		const uint64 t1 = Sys_Microseconds();
+		idBinaryImage nv( sideName );
+		const bool derived = nv.DeriveNormalVarianceFrom( base );
+		const uint64 t2 = Sys_Microseconds();
+		keyUs += t1 - t0;
+		deriveUs += t2 - t1;
+		if( onDisk.GetFileHeader().sourceFileTime != ( ID_TIME_T )key )
+		{
+			stale++;		// its base changed since: a load would derive it again
+			continue;
+		}
+		keyed++;
+		if( !derived || nv.NumImages() != onDisk.NumImages() )
+		{
+			refused++;
+			continue;
+		}
+		int fileBlocks = 0;
+		int fileWorst = 0;
+		for( int i = 0; i < nv.NumImages(); i++ )
+		{
+			const bimageImage_t& level = nv.GetImageHeader( i );
+			const int levelBlocks = ( ( level.width + 3 ) / 4 ) * ( ( level.height + 3 ) / 4 );
+			if( onDisk.GetImageHeader( i ).dataSize < levelBlocks * 16 )
+			{
+				fileBlocks += levelBlocks;
+				continue;
+			}
+			const byte* a = nv.GetImageData( i );
+			const byte* b = onDisk.GetImageData( i );
+			for( int k = 0; k < levelBlocks; k++, a += 16, b += 16 )
+			{
+				blocks++;
+				if( memcmp( a, b, 16 ) == 0 )
+				{
+					continue;
+				}
+				fileBlocks++;
+				const int step = Max( idMath::Abs( ( a[9] >> 3 ) - ( b[9] >> 3 ) ), idMath::Abs( ( a[11] >> 3 ) - ( b[11] >> 3 ) ) );
+				fileWorst = Max( fileWorst, step );
+				if( memcmp( a, b, 9 ) != 0 || ( a[9] & 0x07 ) != ( b[9] & 0x07 ) || a[10] != b[10] || ( a[11] & 0x07 ) != ( b[11] & 0x07 ) || memcmp( a + 12, b + 12, 4 ) != 0 )
+				{
+					otherBits++;
+				}
+			}
+		}
+		if( fileBlocks > 0 )
+		{
+			filesDiffer++;
+			blocksDiffer += fileBlocks;
+			worstStep = Max( worstStep, fileWorst );
+			if( printed++ < 20 )
+			{
+				common->Printf( "  %s: %d blocks differ, by up to %d steps\n", sideName.c_str(), fileBlocks, fileWorst );
+			}
+		}
+	}
+	fileSystem->FreeFileList( files );
+	common->Printf( "normalVarianceProbe compare: %d side files with a base ( %d without ): %d keyed to their base by this build's key, %d stale; of the keyed, %d refused, %d differ from this build's derivation in %d of %d blocks, by up to %d steps of red, %d blocks in other bits; keys %.1f ms, derivations %.1f ms in all\n",
+					sideFiles, noBase, keyed, stale, refused, filesDiffer, blocksDiffer, blocks, worstStep, otherBits, keyUs / 1000.0, deriveUs / 1000.0 );
+}
+
+/*
+========================
 normalVarianceProbe
 
 normalVarianceProbe <normal map>: the image's base file as a 2D TD_BUMP image resolves it ( mode 1's name first when
 image_mipFilter is set, then mode 0's, the shipped fallback ), its key, the state of its _nv side file, and per level the
-blocks with red and the mean and largest 2 sigma^2 the bake gives it. Without a name: the self-test
+blocks with red and the mean and largest 2 sigma^2 the bake gives it. normalVarianceProbe loaded: the loaded normal maps
+by state. normalVarianceProbe compare: the side files on disk against this build. Without an argument: the self-test
 ========================
 */
-CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> prints per mip level the mean and largest 2 sigma^2 the bake gives it and the blocks it patches, and its _nv side file's state; without a name it runs the bake's self-test", NULL )
+CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> prints per mip level the mean and largest 2 sigma^2 the bake gives it and the blocks it patches, and its _nv side file's state; 'loaded' counts the loaded normal maps by state, 'compare' checks every side file on disk against this build; without an argument it runs the bake's self-test", NULL )
 {
 	if( args.Argc() < 2 )
 	{
 		R_NormalVarianceSelfTest();
 		return;
 	}
+	if( idStr::Icmp( args.Argv( 1 ), "loaded" ) == 0 )
+	{
+		R_NormalVarianceLoadedCensus();
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "compare" ) == 0 )
+	{
+		R_NormalVarianceCompareSideFiles();
+		return;
+	}
+
+	// review fix ( F6 ): the name as ImageFromFile takes it, so a path copied from a material finds its file
+	idStr imageName = args.Argv( 1 );
+	const char* imageFormats[] = { ".tga", ".jpg", ".png", ".exr", ".hdr" };
+	for( const char* extension : imageFormats )
+	{
+		imageName.Replace( extension, "" );
+	}
+	imageName.BackSlashesToSlashes();
 
 	idBinaryImage base( "" );
 	idStr generatedName;
 	bool found = false;
 	for( int mode = ( image_mipFilter.GetInteger() != 0 ) ? 1 : 0; mode >= 0 && !found; mode-- )
 	{
-		generatedName = args.Argv( 1 );
+		generatedName = imageName;
 		idImage::GetGeneratedName( generatedName, TD_BUMP, CF_2D, mode );
 		base.SetName( generatedName );
 		found = ( base.LoadFromGeneratedFile( FILE_NOT_FOUND_TIMESTAMP ) != FILE_NOT_FOUND_TIMESTAMP );

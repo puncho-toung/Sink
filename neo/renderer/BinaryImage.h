@@ -90,6 +90,9 @@ public:
 	// normal variance each level k >= 1 lost written into its colour blocks' red endpoints; every other bit, header and
 	// size as src's; colour format CFM_NORMAL_DXT5_NV. False, and this image left as it was, when src is not such a chain
 	bool				DeriveNormalVarianceFrom( const idBinaryImage& src );
+	// NormalVariance.cpp: WriteGeneratedFile's file under basePath ( "fs_basepath" or "fs_savepath" ), every write and the
+	// final flush checked: false when the file cannot be opened or comes up short
+	bool				WriteGeneratedFileUnder( ID_TIME_T sourceFileTime, const char* basePath );
 #endif
 	// ---- END TRACK J ----
 

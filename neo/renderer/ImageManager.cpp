@@ -840,6 +840,7 @@ void idImageManager::BeginLevelLoad()
 	imageLevelLoadCount++;
 	const int grace = common->LevelKeepGrace();
 	insideLevelLoad = true;
+	int settingsPurged = 0;		// TRACK J ( WP-J12 )
 
 	for( int i = 0 ; i < images.Num() ; i++ )
 	{
@@ -851,7 +852,23 @@ void idImageManager::BeginLevelLoad()
 			continue;
 		}
 
-		if( grace == 0 && !image->referencedOutsideLevelLoad && image->IsLoaded() )
+		// ---- TRACK J ( WP-J12 ): review fix F2 ----
+		// loaded under an image_mipFilter or image_normalVariance since changed, or waiting for its normal-variance side
+		// file ( F1 ): purged whatever its grace, and loaded again by LoadLevelImages when it would have been kept, on the
+		// main thread, where the side file can be made
+		bool purgedForSettings = false;
+#if !defined( DMAP )
+		if( image->PrepareSettingsReload() )
+		{
+			image->reloadAtLevelLoad = !( grace == 0 && !image->referencedOutsideLevelLoad );
+			image->PurgeImage();
+			purgedForSettings = true;
+			settingsPurged++;
+		}
+#endif
+		// ---- END TRACK J ----
+
+		if( !purgedForSettings && grace == 0 && !image->referencedOutsideLevelLoad && image->IsLoaded() )
 		{
 			image->PurgeImage();
 			//idLib::Printf( "purging %s\n", image->GetName() );
@@ -863,6 +880,13 @@ void idImageManager::BeginLevelLoad()
 
 		image->levelLoadReferenced = false;
 	}
+
+	// ---- TRACK J ( WP-J12 ) ----
+	if( settingsPurged > 0 )
+	{
+		common->Printf( "idImageManager::BeginLevelLoad: %d images loaded under a changed image_mipFilter or image_normalVariance purged\n", settingsPurged );
+	}
+	// ---- END TRACK J ----
 }
 
 
@@ -992,11 +1016,14 @@ int idImageManager::LoadLevelImages( bool pacifier )
 			continue;
 		}
 
-		if( image->levelLoadReferenced && !image->IsLoaded() )
+		// ---- TRACK J ( WP-J12 ): review fix F2, and the images BeginLevelLoad purged for a setting that it would have kept ----
+		if( ( image->levelLoadReferenced || image->reloadAtLevelLoad ) && !image->IsLoaded() )
 		{
 			loadCount++;
 			image->ActuallyLoadImage( false, commandList );
 		}
+		image->reloadAtLevelLoad = false;
+		// ---- END TRACK J ----
 	}
 
 	globalImages->LoadDeferredImages( commandList );

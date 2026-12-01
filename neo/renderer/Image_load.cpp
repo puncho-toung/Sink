@@ -566,58 +566,80 @@ uint64 R_GetImageLoadBytes()
 
 // ---- TRACK J ( WP-J12 ) ----
 #if !defined( DMAP )
+enum nvSideFile_t
+{
+	NVS_BASE,		// not a chain the bake takes, or the bake failed: upload the base
+	NVS_SIDE,		// nv holds the side file, read or made here: upload it
+	NVS_WANTED		// the backend's first bind found no matching side file and may not make one: upload the base, mark it
+};
+
 /*
 ===============
 R_LoadNormalVarianceSideFile
 
 The base's _nv side file into nv. Its name is the base's resolved generated name with _nv ( mode 0 and mode 1's
 shipped fallback share #__0300_nv; mode 1 with a source has #__0300_m1_nv ), its key the base's CRC where a generated
-file keeps its source time, and its header and every level's size are checked against the base's. On a miss it is
-derived from the base and written ( under the binarize pacifier when showPacifier ). False when the base is not a chain
-the bake takes: the caller uploads the base
+file keeps its source time, and its header and every level's size are checked against the base's.
+
+On a miss it is derived from the base and written, only when mayBake: the backend's first bind ( SetCurrentImage, on
+the render thread while the game thread runs ) never derives, writes or calls the pacifier ( review fix F1 ). It is
+written under fs_basepath, else under fs_savepath, which reads search first ( F3 ); a side file found stale under
+fs_savepath is written there first, so the new one is the one read. When neither can be written the derived file
+still serves this load, with one warning a session
 ===============
 */
-static bool R_LoadNormalVarianceSideFile( const idBinaryImage& base, const char* generatedName, idBinaryImage& nv, bool showPacifier )
+static nvSideFile_t R_LoadNormalVarianceSideFile( const idBinaryImage& base, const char* generatedName, idBinaryImage& nv, bool mayBake, bool showPacifier )
 {
 	if( !R_NormalVarianceEligible( base ) )
 	{
-		return false;
+		return NVS_BASE;
 	}
 	const uint32 key = R_NormalVarianceBaseCRC( base );
 	idStr sideName;
 	R_NormalVarianceSideName( sideName, generatedName );
 	nv.SetName( sideName );
+	idStr fileName;
+	idBinaryImage::GetGeneratedFileName( fileName, sideName );
 
+	// one walk of the search paths ( review fix F5 ): the file found, read with the base's key
 	const char* reason = "side file not found";
-	if( nv.LoadFromGeneratedFile( ( ID_TIME_T )key ) != FILE_NOT_FOUND_TIMESTAMP )
+	bool staleInSavePath = false;
 	{
-		// the key again here: LoadFromGeneratedFile skips its own comparison in production mode
-		const bimageFile_t& baseHeader = base.GetFileHeader();
-		const bimageFile_t& nvHeader = nv.GetFileHeader();
-		bool matches = ( nvHeader.sourceFileTime == ( ID_TIME_T )key && nvHeader.textureType == baseHeader.textureType && nvHeader.format == FMT_DXT5
-						 && nvHeader.colorFormat == CFM_NORMAL_DXT5_NV && nvHeader.width == baseHeader.width && nvHeader.height == baseHeader.height
-						 && nvHeader.numLevels == baseHeader.numLevels && nv.NumImages() == base.NumImages() );
-		for( int i = 0; matches && i < base.NumImages(); i++ )
+		idFileLocal file( fileSystem->OpenFileRead( fileName ) );
+		if( file != NULL )
 		{
-			const bimageImage_t& baseLevel = base.GetImageHeader( i );
-			const bimageImage_t& nvLevel = nv.GetImageHeader( i );
-			matches = ( nvLevel.level == baseLevel.level && nvLevel.destZ == baseLevel.destZ && nvLevel.width == baseLevel.width
-						&& nvLevel.height == baseLevel.height && nvLevel.dataSize == baseLevel.dataSize );
+			if( nv.LoadFromGeneratedFile( file, ( ID_TIME_T )key ) )
+			{
+				// the key again here: LoadFromGeneratedFile skips its own comparison in production mode
+				const bimageFile_t& baseHeader = base.GetFileHeader();
+				const bimageFile_t& nvHeader = nv.GetFileHeader();
+				bool matches = ( nvHeader.sourceFileTime == ( ID_TIME_T )key && nvHeader.textureType == baseHeader.textureType && nvHeader.format == FMT_DXT5
+								 && nvHeader.colorFormat == CFM_NORMAL_DXT5_NV && nvHeader.width == baseHeader.width && nvHeader.height == baseHeader.height
+								 && nvHeader.numLevels == baseHeader.numLevels && nv.NumImages() == base.NumImages() );
+				for( int i = 0; matches && i < base.NumImages(); i++ )
+				{
+					const bimageImage_t& baseLevel = base.GetImageHeader( i );
+					const bimageImage_t& nvLevel = nv.GetImageHeader( i );
+					matches = ( nvLevel.level == baseLevel.level && nvLevel.destZ == baseLevel.destZ && nvLevel.width == baseLevel.width
+								&& nvLevel.height == baseLevel.height && nvLevel.dataSize == baseLevel.dataSize );
+				}
+				if( matches )
+				{
+					return NVS_SIDE;
+				}
+				reason = "side file does not match its base";
+			}
+			else
+			{
+				reason = "base changed";		// a file of another key ( its base was rebuilt ), or a damaged one
+			}
+			const idStr savePathFile = fileSystem->RelativePathToOSPath( fileName, "fs_savepath" );
+			staleInSavePath = ( savePathFile.Icmp( file->GetFullPath() ) == 0 );
 		}
-		if( matches )
-		{
-			return true;
-		}
-		reason = "side file does not match its base";
 	}
-	else
+	if( !mayBake )
 	{
-		idStr fileName;
-		idBinaryImage::GetGeneratedFileName( fileName, sideName );
-		if( fileSystem->ReadFile( fileName, NULL ) >= 0 )
-		{
-			reason = "base changed";		// a file of another key: its base was rebuilt
-		}
+		return NVS_WANTED;
 	}
 
 	if( showPacifier )
@@ -627,10 +649,24 @@ static bool R_LoadNormalVarianceSideFile( const idBinaryImage& base, const char*
 	const bool derived = nv.DeriveNormalVarianceFrom( base );
 	if( derived )
 	{
-		nv.WriteGeneratedFile( ( ID_TIME_T )key );		// a base path not writable keeps the derived image for this load
+		const char* first = staleInSavePath ? "fs_savepath" : "fs_basepath";
+		const char* second = staleInSavePath ? "fs_basepath" : "fs_savepath";
+		if( !nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, first ) && !nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, second ) )
+		{
+			// only the main thread gets here
+			static bool warned = false;
+			if( !warned )
+			{
+				warned = true;
+				idLib::Warning( "image_normalVariance: cannot write side files under fs_basepath or fs_savepath ( first '%s' ): each load derives them again", fileName.c_str() );
+			}
+		}
 	}
-	commonLocal.LoadPacifierBinarizeEnd();
-	return derived;
+	if( showPacifier )
+	{
+		commonLocal.LoadPacifierBinarizeEnd();
+	}
+	return derived ? NVS_SIDE : NVS_BASE;
 }
 #endif
 // ---- END TRACK J ----
@@ -1045,10 +1081,20 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 
 	// ---- TRACK J ( WP-J12 ) ----
 	// with image_normalVariance on, a normal map's levels carry the bumpiness they lost: its _nv side file is uploaded
-	// in place of the base it was derived from ( same header, sizes, x and y ); on any failure the base as it is
+	// in place of the base it was derived from ( same header, sizes, x and y ); on any failure the base as it is. The
+	// backend's first bind only reads a matching side file ( review fix F1 ): with none it uploads the base and marks the
+	// image, and the next level load or reloadImages loads it again on the main thread, which makes the file
 	idBinaryImage nv( "" );
-	const bool useNormalVariance = image_normalVariance.GetBool() && usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_DXT5
-								   && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 && R_LoadNormalVarianceSideFile( im, generatedName, nv, !globalImages->cacheImages );
+	normalVarianceOn = image_normalVariance.GetBool();
+	normalVarianceWanted = false;
+	nvSideFile_t sideFile = NVS_BASE;
+	if( normalVarianceOn && usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_DXT5 && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
+	{
+		const bool showPacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning();
+		sideFile = R_LoadNormalVarianceSideFile( im, generatedName, nv, !fromBackEnd, showPacifier );
+	}
+	const bool useNormalVariance = ( sideFile == NVS_SIDE );
+	normalVarianceWanted = ( sideFile == NVS_WANTED );
 	if( useNormalVariance )
 	{
 		opts.colorFormat = CFM_NORMAL_DXT5_NV;
@@ -1350,6 +1396,47 @@ void idImage::Print() const
 
 /*
 ===============
+idImage::PrepareSettingsReload
+
+TRACK J ( WP-J12 ), review fix F2: true when the loaded image no longer matches the settings it was loaded under, so
+reloadImages and the next level load reload it whatever its file times, its grace or referencedOutsideLevelLoad:
+- image_mipFilter ( the mips package's test, moved here from Reload ); a change also clears the format and level count
+  the next load derives again;
+- image_normalVariance, for a normal map the bake takes: loaded under the other value, or loaded from its base on the
+  backend's first bind, which may not make its side file ( F1 ). Under DMAP only the first
+===============
+*/
+bool idImage::PrepareSettingsReload()
+{
+	if( !isLoaded )
+	{
+		return false;
+	}
+
+	// ---- MS ( M-name ) ----
+	const bool wantMipFilter = ( imgName.Length() > 0 && imgName[0] != '_' ) && R_UseMipFilterFor2D( usage, cubeFiles, filter );
+	const bool mipFilterChanged = ( opts.mipFilter != wantMipFilter );
+	// ---- END MS ----
+
+#if !defined( DMAP )
+	const bool on = image_normalVariance.GetBool();
+	const bool nvChanged = usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_DXT5 && opts.numLevels > 1
+						   && ( opts.colorFormat == CFM_NORMAL_DXT5 || opts.colorFormat == CFM_NORMAL_DXT5_NV )
+						   && ( normalVarianceOn != on || ( on && normalVarianceWanted ) );
+#else
+	const bool nvChanged = false;
+#endif
+
+	if( mipFilterChanged )
+	{
+		opts.format = FMT_NONE;
+		opts.numLevels = 0;
+	}
+	return mipFilterChanged || nvChanged;
+}
+
+/*
+===============
 idImage::Reload
 ===============
 */
@@ -1363,30 +1450,13 @@ void idImage::Reload( bool force, nvrhi::ICommandList* commandList )
 		return;
 	}
 
-	// ---- MS ( M-name ) ----
-	const bool wantMipFilter = ( imgName.Length() > 0 && imgName[0] != '_' ) && R_UseMipFilterFor2D( usage, cubeFiles, filter );
-	const bool mipFilterChanged = isLoaded && ( opts.mipFilter != wantMipFilter );
-	if( mipFilterChanged )
-	{
-		opts.format = FMT_NONE;
-		opts.numLevels = 0;
-	}
-	// ---- END MS ----
-
-	// ---- TRACK J ( WP-J12 ) ----
-	// a normal map loaded under the other image_normalVariance: from its side file with the cvar now 0, or from its base
-	// with the cvar now 1 ( ActuallyLoadImage turns CFM_NORMAL_DXT5_NV back to CFM_NORMAL_DXT5 for the base's checks )
-#if !defined( DMAP )
-	const bool nvChanged = isLoaded && usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_DXT5 && opts.numLevels > 1
-						   && ( opts.colorFormat == CFM_NORMAL_DXT5 || opts.colorFormat == CFM_NORMAL_DXT5_NV )
-						   && ( ( opts.colorFormat == CFM_NORMAL_DXT5_NV ) != image_normalVariance.GetBool() );
-#else
-	const bool nvChanged = false;
-#endif
+	// ---- TRACK J ( WP-J12 ): review fix F2, the mips package's test and J12's in one predicate, shared with
+	// idImageManager::BeginLevelLoad ----
+	const bool settingsChanged = PrepareSettingsReload();
 	// ---- END TRACK J ----
 
 	// check file times
-	if( !force && !mipFilterChanged && !nvChanged )
+	if( !force && !settingsChanged )
 	{
 		ID_TIME_T current;
 		if( cubeFiles == CF_NATIVE || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE || cubeFiles == CF_PANORAMA )
