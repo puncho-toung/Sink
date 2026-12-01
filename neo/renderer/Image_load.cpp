@@ -622,8 +622,9 @@ enum nvSideFile_t
 ===============
 R_LoadNormalVarianceSideFile
 
-The base's _nv side file into nv. Its name is the base's resolved generated name with _nv ( mode 0 and mode 1's
-shipped fallback share #__0300_nv; mode 1 with a source has #__0300_m1_nv ), its key the base's CRC where a generated
+The base's _nv2 side file into nv ( WP-J12b: _nv2, so WP-J12's _nv files are neither read nor overwritten ). Its name
+is the base's resolved generated name with _nv2 ( mode 0 and mode 1's shipped fallback share #__0300_nv2; mode 1 with a
+source has #__0300_m1_nv2; R_NormalVarianceSideName ), its key the base's CRC where a generated
 file keeps its source time, and its header and every level's size are checked against the base's.
 
 On a miss it is derived from the base and written, only when mayBake: the backend's first bind ( SetCurrentImage, on
@@ -833,7 +834,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	// ---- END MS ----
 
 	// ---- TRACK J ( WP-J12 ) ----
-	// a reload of a normal map last uploaded from its _nv side file: the base file is what the checks below compare
+	// a reload of a normal map last uploaded from its _nv2 side file: the base file is what the checks below compare
 	if( opts.colorFormat == CFM_NORMAL_DXT5_NV )
 	{
 		opts.colorFormat = CFM_NORMAL_DXT5;
@@ -1143,7 +1144,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 
 	// ---- TRACK J ( WP-J12 ) ----
-	// with image_normalVariance on, a normal map's levels carry the bumpiness they lost: its _nv side file is uploaded
+	// with image_normalVariance on, a normal map's levels carry the bumpiness they lost: its _nv2 side file is uploaded
 	// in place of the base it was derived from ( same header, sizes, x and y ); on any failure the base as it is. The
 	// backend's first bind only reads a matching side file ( review fix F1 ): with none it uploads the base and marks the
 	// image, and the next level load or reloadImages loads it again on the main thread, which makes the file

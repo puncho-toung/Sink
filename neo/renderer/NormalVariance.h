@@ -31,7 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 /*
 ================================================================================================
 
-	TRACK J ( WP-J12 ): normal variance in the normal map's red channel ( NormalVariance.cpp )
+	TRACK J ( WP-J12, WP-J12b ): normal variance in the normal map's red channel, its direction in blue ( NormalVariance.cpp )
 
 The engine's only: rbdmap builds Image_load.cpp but not NormalVariance.cpp or the DXT decoder, so every caller sits
 under #if !defined( DMAP ).
@@ -53,8 +53,10 @@ bool	R_NormalVarianceEligible( const idBinaryImage& base );
 // bytes, and those bytes ). Never 0, which LoadFromGeneratedFile would take as "no time to compare"
 uint32	R_NormalVarianceBaseCRC( const idBinaryImage& base );
 
-// the side file's generated name: the base's resolved generated name with _nv before any extension
-// ( foo#__0300 -> foo#__0300_nv, foo#__0300_m1 -> foo#__0300_m1_nv )
+// the side file's generated name: the base's resolved generated name with _nv2 before any extension
+// ( foo#__0300 -> foo#__0300_nv2, foo#__0300_m1 -> foo#__0300_m1_nv2 ). WP-J12b: _nv2, not WP-J12's _nv, as blue now holds
+// the anisotropy: a build of either kind neither reads nor overwrites the other's files ( the director's decision 5 )
+#define NORMAL_VARIANCE_SIDE_SUFFIX	"_nv2"
 void	R_NormalVarianceSideName( idStr& sideName, const char* generatedName );
 
 #endif // __NORMALVARIANCE_H__

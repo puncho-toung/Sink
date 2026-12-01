@@ -4305,7 +4305,8 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 
 		// ---- TRACK J ( WP-J12 ) ----
 		// a normal map's _nv side file ( foo#__0300_nv ) is derived from its base, which is exported: both would write
-		// the same _tb picture, the side file's through the plain DXT5 branch
+		// the same _tb picture, the side file's through the plain DXT5 branch. WP-J12b's _nv2 files ( foo#__0300_nv2 ) too:
+		// the search below is for "_nv" anywhere after the '#', not for the whole suffix
 		const int generatedSuffix = imageName.Find( '#' );
 		if( generatedSuffix >= 0 && idStr::FindText( imageName.c_str() + generatedSuffix, "_nv", false ) != -1 )
 		{

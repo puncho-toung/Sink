@@ -51,12 +51,40 @@ decodes in four-colour mode, each channel apart, so x and y decode as before. Th
 four-colour reader, DecompressImageDXT5, never DecompressNormalMapDXT5 ( which reads red as a rotation ). The result
 is a side file beside the base ( Image_load.cpp ), never the base itself.
 
+WP-J12b ( "Stretched Distant Highlights", 2026-12-01 ): blue holds the direction of the same lost spread, a in [-1, 1]
+( +1: the spread lies along the map's x, the tangent; -1: along y ), from the variances of the level-0 unit normals' x
+and y over each texel's footprint ( R_NormalVarianceTexel ). Its two 5-bit endpoints are fitted under green's indices as
+red's are, each texel weighted by its widening; 15 is neutral ( the GPU expands it to 123 / 255, which the shaders read
+as a = 0 ), 0 and 30 the ends. Level 0 stores 15, so the sampler's blend of level 0 into level 1 stays neutral. Red is
+WP-J12's to the bit. The side file is named _nv2, so WP-J12's _nv files are neither read nor overwritten.
+
 ================================================================================================
 */
 
-idCVar image_normalVariance( "image_normalVariance", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12: 1 = normal maps load from an _nv side file ( made at their first load ) whose red channel holds the bumpiness each smaller mip lost, and the lit shaders widen distant highlights by it ( takes effect at the next map load or with reloadImages )" );
+idCVar image_normalVariance( "image_normalVariance", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-J12: 1 = normal maps load from an _nv2 side file ( made at their first load ) whose red channel holds the bumpiness each smaller mip lost and whose blue its direction, and the lit shaders widen distant highlights by it ( takes effect at the next map load or with reloadImages )" );
 
 static const double NV_CAP = 0.18;		// NORMAL_VARIANCE_CAP, in double for the bake
+
+// ---- TRACK J ( WP-J12b ) ----
+// the sums the bake carries per texel: x, y and z of the level-0 unit normals ( WP-J12, red ), then x^2 and y^2 ( blue )
+static const int NV_SUMS = 5;
+
+// a footprint whose mean normal lies within about 6 degrees of the surface ( 1 - m^2 < 0.01 along an axis ) divides that
+// axis's variance by at most 100 ( R_NormalVarianceTexel )
+static const double NV_TILT_FLOOR = 0.01;
+
+// blue's 5-bit encoding of a: b = 15 ( 1 + a ), 15 neutral, the ends 0 and 30 ( 31 would decode past +1 )
+static const int NV_BLUE_NEUTRAL = 15;
+static const int NV_BLUE_MAX = 30;
+
+// the census's floor ( normalVarianceProbe loaded ): a normal map whose mean 2 sigma^2 at levels 2 to 4 is below it is
+// too flat for its direction to matter, and is not ranked
+static const double NV_CENSUS_FLOOR = 0.005;
+
+// the bake's temporary memory at its peak in the last derivation, for the self-test's report ( only the main thread
+// derives )
+static int64 nvDerivePeakBytes = 0;
+// ---- END TRACK J ( WP-J12b ) ----
 
 /*
 ========================
@@ -263,7 +291,7 @@ void R_NormalVarianceSideName( idStr& sideName, const char* generatedName )
 	sideName = generatedName;
 	sideName.ExtractFileExtension( extension );
 	sideName.StripFileExtension();
-	sideName += "_nv";
+	sideName += NORMAL_VARIANCE_SIDE_SUFFIX;		// WP-J12b: _nv2
 	if( extension.Length() > 0 )
 	{
 		sideName.SetFileExtension( extension );
@@ -272,14 +300,68 @@ void R_NormalVarianceSideName( idStr& sideName, const char* generatedName )
 
 /*
 ========================
-R_NormalVarianceLevel
+R_NormalVarianceTexel
 
-e of every texel of a level of logical size wk x hk: the level-0 unit normals averaged over the texel's footprint, in
-proportion for any size ( exactly 2^k x 2^k for a power of two; a side of 1 texel takes its whole axis ). rgba0 is
-level 0 decoded, pitch0 texels a row; colSum holds 3 * w0 doubles
+WP-J12b: one texel of a level k >= 1 from the sums of the level-0 unit normals under it ( x, y, z, x^2, y^2; s ) and
+their count. Out: e, red's value, formed as WP-J12 forms it ( the same expressions, bit for bit ); k = 2 sigma^2 before
+red's quantisation, the weight of the texel in blue's fit; a, the anisotropy blue stores ( the director's decision 3 ).
+For a: the variances of x and y over the footprint, each divided by 1 - m^2 of the normalised mean's matching component,
+so that a round spread about a tilted mean reads as round ( exact where the tilt lies along one axis ); then
+a = s ( 1 - min( 2 Vminor, cap ) / k ), s the sign of Vx - Vy, so the narrow axis keeps exactly its own widening and the
+wide one takes the rest up to the cap ( below the cap, ( Vx - Vy ) / ( Vx + Vy ) to first order ). The magnitude is held
+to 0..1: a tilted footprint can give 2 Vminor a little above k, which is a round spread, not one of the other sign.
+Where k is 0 a does not matter: 0 here, and no weight in the fit
 ========================
 */
-static void R_NormalVarianceLevel( const byte* rgba0, int pitch0, int w0, int h0, int wk, int hk, float* eOut, double* colSum )
+static ID_INLINE void R_NormalVarianceTexel( const double* s, double count, float& e, float& k, float& a )
+{
+	const double r = sqrt( s[0] * s[0] + s[1] * s[1] + s[2] * s[2] ) / count;
+	const double twoSigma2 = R_NormalVarianceFromLength( r );
+	e = ( float )sqrt( twoSigma2 / NV_CAP );
+	k = ( float )twoSigma2;
+	a = 0.0f;
+	if( twoSigma2 <= 0.0 )
+	{
+		return;
+	}
+	// in few divisions ( the bake forms this for every texel of every level k >= 1 )
+	const double invCount = 1.0 / count;
+	const double meanX = s[0] * invCount;
+	const double meanY = s[1] * invCount;
+	const double vx = Max( s[3] * invCount - meanX * meanX, 0.0 );
+	const double vy = Max( s[4] * invCount - meanY * meanY, 0.0 );
+	// the tilt: 1 - m^2 of the normalised mean m = mean / r, per axis
+	double dx = 1.0;
+	double dy = 1.0;
+	if( r > 1.0e-6 )
+	{
+		const double invR2 = 1.0 / ( r * r );
+		dx = Max( 1.0 - meanX * meanX * invR2, NV_TILT_FLOOR );
+		dy = Max( 1.0 - meanY * meanY * invR2, NV_TILT_FLOOR );
+	}
+	// vx / dx against vy / dy, compared without dividing
+	const double cx = vx * dy;
+	const double cy = vy * dx;
+	if( cx == cy )
+	{
+		return;
+	}
+	const double vMinor = ( cx > cy ) ? vy / dy : vx / dx;
+	const double magnitude = Max( 0.0, Min( 1.0, 1.0 - Min( 2.0 * vMinor, NV_CAP ) / twoSigma2 ) );
+	a = ( float )( ( cx > cy ) ? magnitude : -magnitude );
+}
+
+/*
+========================
+R_NormalVarianceLevel
+
+e, k and a ( R_NormalVarianceTexel ) of every texel of a level of logical size wk x hk, 3 floats a texel in texelOut:
+the level-0 unit normals averaged over the texel's footprint, in proportion for any size ( exactly 2^k x 2^k for a power
+of two; a side of 1 texel takes its whole axis ). rgba0 is level 0 decoded, pitch0 texels a row; colSum holds
+NV_SUMS * w0 doubles
+========================
+*/
+static void R_NormalVarianceLevel( const byte* rgba0, int pitch0, int w0, int h0, int wk, int hk, float* texelOut, double* colSum )
 {
 	const nvNormalTable_t& table = R_NormalVarianceTable();
 	for( int y = 0; y < hk; y++ )
@@ -287,17 +369,19 @@ static void R_NormalVarianceLevel( const byte* rgba0, int pitch0, int w0, int h0
 		const int y0 = ( int )( ( ( int64 )y * h0 ) / hk );
 		const int y1 = Max( y0 + 1, ( int )( ( ( int64 )( y + 1 ) * h0 + hk - 1 ) / hk ) );
 
-		memset( colSum, 0, sizeof( double ) * 3 * w0 );
+		memset( colSum, 0, sizeof( double ) * NV_SUMS * w0 );
 		for( int row = y0; row < y1; row++ )
 		{
 			const byte* texel = rgba0 + ( size_t )row * pitch0 * 4;
 			double* sum = colSum;
-			for( int column = 0; column < w0; column++, texel += 4, sum += 3 )
+			for( int column = 0; column < w0; column++, texel += 4, sum += NV_SUMS )
 			{
 				const float* n = table.n[texel[3] * 256 + texel[1]];
 				sum[0] += n[0];
 				sum[1] += n[1];
 				sum[2] += n[2];
+				sum[3] += ( double )n[0] * n[0];		// WP-J12b
+				sum[4] += ( double )n[1] * n[1];
 			}
 		}
 
@@ -305,18 +389,19 @@ static void R_NormalVarianceLevel( const byte* rgba0, int pitch0, int w0, int h0
 		{
 			const int x0 = ( int )( ( ( int64 )x * w0 ) / wk );
 			const int x1 = Max( x0 + 1, ( int )( ( ( int64 )( x + 1 ) * w0 + wk - 1 ) / wk ) );
-			double mx = 0.0;
-			double my = 0.0;
-			double mz = 0.0;
+			double m[NV_SUMS] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
 			for( int column = x0; column < x1; column++ )
 			{
-				mx += colSum[column * 3 + 0];
-				my += colSum[column * 3 + 1];
-				mz += colSum[column * 3 + 2];
+				const double* sum = colSum + column * NV_SUMS;
+				m[0] += sum[0];
+				m[1] += sum[1];
+				m[2] += sum[2];
+				m[3] += sum[3];
+				m[4] += sum[4];
 			}
 			const double count = ( double )( x1 - x0 ) * ( double )( y1 - y0 );
-			const double r = sqrt( mx * mx + my * my + mz * mz ) / count;
-			eOut[y * wk + x] = ( float )sqrt( R_NormalVarianceFromLength( r ) / NV_CAP );
+			float* out = texelOut + ( y * wk + x ) * 3;
+			R_NormalVarianceTexel( m, count, out[0], out[1], out[2] );
 		}
 	}
 }
@@ -335,7 +420,7 @@ static double* R_NormalVarianceLevel1Sums( const byte* blocks0, int w0, int h0 )
 {
 	const int w1 = w0 >> 1;
 	const int h1 = h0 >> 1;
-	double* sums = ( double* )Mem_ClearedAlloc( ( int )sizeof( double ) * 3 * w1 * h1, TAG_TEMP );
+	double* sums = ( double* )Mem_ClearedAlloc( ( int )sizeof( double ) * NV_SUMS * w1 * h1, TAG_TEMP );
 	byte* rows = ( byte* )Mem_Alloc( w0 * 4 * 4, TAG_TEMP );
 	const nvNormalTable_t& table = R_NormalVarianceTable();
 	idDxtDecoder decoder;
@@ -344,15 +429,17 @@ static double* R_NormalVarianceLevel1Sums( const byte* blocks0, int w0, int h0 )
 		decoder.DecompressImageDXT5( blocks0 + ( size_t )by * ( w0 / 4 ) * 16, rows, w0, 4 );
 		for( int row = 0; row < 4; row++ )
 		{
-			double* out = sums + ( size_t )( by * 2 + ( row >> 1 ) ) * w1 * 3;
+			double* out = sums + ( size_t )( by * 2 + ( row >> 1 ) ) * w1 * NV_SUMS;
 			const byte* texel = rows + row * w0 * 4;
 			for( int x = 0; x < w0; x++, texel += 4 )
 			{
 				const float* n = table.n[texel[3] * 256 + texel[1]];
-				double* sum = out + ( x >> 1 ) * 3;
+				double* sum = out + ( x >> 1 ) * NV_SUMS;
 				sum[0] += n[0];
 				sum[1] += n[1];
 				sum[2] += n[2];
+				sum[3] += ( double )n[0] * n[0];		// WP-J12b
+				sum[4] += ( double )n[1] * n[1];
 			}
 		}
 	}
@@ -378,23 +465,24 @@ static void R_NormalVarianceFold( double* sums, int& w, int& h )
 	{
 		for( int x = 0; x < nw; x++ )
 		{
-			double s0 = 0.0;
-			double s1 = 0.0;
-			double s2 = 0.0;
+			double s[NV_SUMS] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
 			for( int j = 0; j < fy; j++ )
 			{
-				const double* child = sums + ( ( size_t )( y * fy + j ) * w + x * fx ) * 3;
-				for( int i = 0; i < fx; i++, child += 3 )
+				const double* child = sums + ( ( size_t )( y * fy + j ) * w + x * fx ) * NV_SUMS;
+				for( int i = 0; i < fx; i++, child += NV_SUMS )
 				{
-					s0 += child[0];
-					s1 += child[1];
-					s2 += child[2];
+					s[0] += child[0];
+					s[1] += child[1];
+					s[2] += child[2];
+					s[3] += child[3];
+					s[4] += child[4];
 				}
 			}
-			double* parent = sums + ( ( size_t )y * nw + x ) * 3;
-			parent[0] = s0;
-			parent[1] = s1;
-			parent[2] = s2;
+			double* parent = sums + ( ( size_t )y * nw + x ) * NV_SUMS;
+			for( int c = 0; c < NV_SUMS; c++ )
+			{
+				parent[c] = s[c];
+			}
 		}
 	}
 	w = nw;
@@ -405,16 +493,16 @@ static void R_NormalVarianceFold( double* sums, int& w, int& h )
 ========================
 R_NormalVarianceFromSums
 
-e of every texel of a level from its sums, count level-0 texels under each ( as R_NormalVarianceLevel )
+e, k and a of every texel of a level from its sums, count level-0 texels under each, 3 floats a texel in texelOut ( as
+R_NormalVarianceLevel )
 ========================
 */
-static void R_NormalVarianceFromSums( const double* sums, int wk, int hk, double count, float* eOut )
+static void R_NormalVarianceFromSums( const double* sums, int wk, int hk, double count, float* texelOut )
 {
 	for( int t = 0; t < wk * hk; t++ )
 	{
-		const double* s = sums + ( size_t )t * 3;
-		const double r = sqrt( s[0] * s[0] + s[1] * s[1] + s[2] * s[2] ) / count;
-		eOut[t] = ( float )sqrt( R_NormalVarianceFromLength( r ) / NV_CAP );
+		float* out = texelOut + ( size_t )t * 3;
+		R_NormalVarianceTexel( sums + ( size_t )t * NV_SUMS, count, out[0], out[1], out[2] );
 	}
 }
 
@@ -525,6 +613,130 @@ static bool R_NormalVariancePatchBlock( byte* block, const float* targets )
 
 /*
 ========================
+R_NormalVariancePatchBlue
+
+WP-J12b: blue's two 5-bit endpoints of one BC3 colour block, after red's ( the director's decision 4 ). Fitted under
+green's indices to targets ( b = 15 ( 1 + a ); < 0 for a texel outside the level ), each texel weighted by its k: a
+texel without widening has no direction and should not pull the fit. The weighted least-squares line keeps the targets'
+weighted mean; its slope may take either sign, as blue has no part in the colour words' order except where red and
+green both tie, and there it is held to B0 >= B1 ( which keeps c0 >= c1, the order DecompressNormalMapDXT5 asserts );
+its ends stay within 0..30. Then the best of the four roundings. A block without weight stores 15 in both endpoints.
+Red, green, the indices and the alpha block are not touched
+========================
+*/
+static void R_NormalVariancePatchBlue( byte* block, const float* targets, const float* weights )
+{
+	byte* colour = block + 8;
+	const uint32 indices = ( uint32 )colour[4] | ( ( uint32 )colour[5] << 8 ) | ( ( uint32 )colour[6] << 16 ) | ( ( uint32 )colour[7] << 24 );
+	const int c0 = colour[0] | ( colour[1] << 8 );
+	const int c1 = colour[2] | ( colour[3] << 8 );
+	const bool redGreenTie = ( ( c0 >> 5 ) == ( c1 >> 5 ) );		// red's patched bits and green's
+
+	double share[16];
+	double sumW = 0.0;
+	double sumWS = 0.0;
+	double sumWT = 0.0;
+	double sumWSS = 0.0;
+	double sumWST = 0.0;
+	for( int i = 0; i < 16; i++ )
+	{
+		share[i] = nvEndpoint0Share[( indices >> ( 2 * i ) ) & 3];
+		if( targets[i] < 0.0f || weights[i] <= 0.0f )
+		{
+			continue;
+		}
+		const double w = weights[i];
+		sumW += w;
+		sumWS += w * share[i];
+		sumWT += w * targets[i];
+		sumWSS += w * share[i] * share[i];
+		sumWST += w * share[i] * targets[i];
+	}
+
+	int blue0 = NV_BLUE_NEUTRAL;
+	int blue1 = NV_BLUE_NEUTRAL;
+	if( sumW > 1.0e-12 )
+	{
+		const double mean = sumWT / sumW;
+		const double meanS = sumWS / sumW;
+		const double varS = sumWSS / sumW - meanS * meanS;
+		double slope = ( varS > 1.0e-9 ) ? ( sumWST / sumW - meanS * mean ) / varS : 0.0;
+		// the line t = B1 + s ( B0 - B1 ) through the weighted mean: B0 = mean + slope ( 1 - meanS ), B1 = mean - slope meanS,
+		// both held within 0..30
+		const double top = ( double )NV_BLUE_MAX;
+		if( slope > 0.0 )
+		{
+			if( meanS < 1.0 )
+			{
+				slope = Min( slope, ( top - mean ) / ( 1.0 - meanS ) );
+			}
+			if( meanS > 0.0 )
+			{
+				slope = Min( slope, mean / meanS );
+			}
+		}
+		else if( slope < 0.0 )
+		{
+			if( meanS < 1.0 )
+			{
+				slope = Max( slope, -mean / ( 1.0 - meanS ) );
+			}
+			if( meanS > 0.0 )
+			{
+				slope = Max( slope, -( top - mean ) / meanS );
+			}
+		}
+		if( redGreenTie )
+		{
+			slope = Max( slope, 0.0 );
+		}
+		const double fit0 = mean + slope * ( 1.0 - meanS );
+		const double fit1 = mean - slope * meanS;
+
+		double bestError = -1.0;
+		double bestBias = 0.0;
+		for( int a = 0; a < 2; a++ )
+		{
+			for( int b = 0; b < 2; b++ )
+			{
+				const int q0 = idMath::ClampInt( 0, NV_BLUE_MAX, ( int )floor( fit0 ) + a );
+				const int q1 = idMath::ClampInt( 0, NV_BLUE_MAX, ( int )floor( fit1 ) + b );
+				if( redGreenTie && q0 < q1 )
+				{
+					continue;
+				}
+				double error = 0.0;
+				double bias = 0.0;
+				for( int i = 0; i < 16; i++ )
+				{
+					if( targets[i] < 0.0f || weights[i] <= 0.0f )
+					{
+						continue;
+					}
+					const double d = share[i] * q0 + ( 1.0 - share[i] ) * q1 - targets[i];
+					error += weights[i] * d * d;
+					bias += weights[i] * d;
+				}
+				error /= sumW;
+				bias = fabs( bias / sumW );
+				if( bestError < 0.0 || error < bestError - 1.0e-9 || ( error <= bestError + 1.0e-9 && bias < bestBias ) )
+				{
+					bestError = error;
+					bestBias = bias;
+					blue0 = q0;
+					blue1 = q1;
+				}
+			}
+		}
+	}
+
+	// blue is the low 5 bits of each 565 word, the low byte's
+	colour[0] = ( byte )( ( colour[0] & 0xE0 ) | blue0 );
+	colour[2] = ( byte )( ( colour[2] & 0xE0 ) | blue1 );
+}
+
+/*
+========================
 idBinaryImage::DeriveNormalVarianceFrom
 ========================
 */
@@ -555,22 +767,28 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 	double* sums = NULL;
 	int sumsW = 0;
 	int sumsH = 0;
+	int64 baseBytes = 0;		// WP-J12b: the bake's temporary memory beside the per-level texels, for the self-test
 	if( pyramid )
 	{
 		sums = R_NormalVarianceLevel1Sums( src.images[0].data, w0, h0 );
 		sumsW = w0 >> 1;
 		sumsH = h0 >> 1;
+		baseBytes = ( int64 )sizeof( double ) * NV_SUMS * sumsW * sumsH;
+		nvDerivePeakBytes = baseBytes + w0 * 4 * 4;		// level 1's sums and a row of blocks decoded
 	}
 	else
 	{
 		rgba0 = ( byte* )Mem_Alloc( pitch0 * rows0 * 4, TAG_TEMP );
 		idDxtDecoder decoder;
 		decoder.DecompressImageDXT5( src.images[0].data, rgba0, pitch0, rows0 );
-		colSum = ( double* )Mem_Alloc( ( int )sizeof( double ) * 3 * w0, TAG_TEMP );
+		colSum = ( double* )Mem_Alloc( ( int )sizeof( double ) * NV_SUMS * w0, TAG_TEMP );
+		baseBytes = ( int64 )pitch0 * rows0 * 4 + ( int64 )sizeof( double ) * NV_SUMS * w0;
+		nvDerivePeakBytes = baseBytes;
 	}
 	// ---- end review fix ----
-	float* eLevel = NULL;
-	int eCapacity = 0;
+	// e, k and a of every texel of a level ( R_NormalVarianceTexel ), 3 floats a texel
+	float* texels = NULL;
+	int texelCapacity = 0;
 
 	fileData = src.fileData;
 	fileData.colorFormat = CFM_NORMAL_DXT5_NV;
@@ -597,11 +815,14 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 
 		if( level == 0 )
 		{
-			// level 0 stores 0
+			// level 0 stores red 0 and ( WP-J12b, the director's decision 2 ) blue 15 in both endpoints of every block: the
+			// sampler blends level 0 into level 1, and 15 is a = 0, where the base's blue 0 would read as a = -1
 			for( int b = 0; b < blocksWide * blocksHigh; b++ )
 			{
 				to.data[b * 16 + 9] &= 0x07;
 				to.data[b * 16 + 11] &= 0x07;
+				to.data[b * 16 + 8] = ( byte )( ( to.data[b * 16 + 8] & 0xE0 ) | NV_BLUE_NEUTRAL );
+				to.data[b * 16 + 10] = ( byte )( ( to.data[b * 16 + 10] & 0xE0 ) | NV_BLUE_NEUTRAL );
 			}
 			continue;
 		}
@@ -610,14 +831,15 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 		// texels copies of the edge, so they take the edge's variance below
 		const int wk = Min( from.width, Max( 1, w0 >> level ) );
 		const int hk = Min( from.height, Max( 1, h0 >> level ) );
-		if( wk * hk > eCapacity )
+		if( wk * hk > texelCapacity )
 		{
-			if( eLevel != NULL )
+			if( texels != NULL )
 			{
-				Mem_Free( eLevel );
+				Mem_Free( texels );
 			}
-			eCapacity = wk * hk;
-			eLevel = ( float* )Mem_Alloc( eCapacity * ( int )sizeof( float ), TAG_TEMP );
+			texelCapacity = wk * hk;
+			texels = ( float* )Mem_Alloc( texelCapacity * 3 * ( int )sizeof( float ), TAG_TEMP );
+			nvDerivePeakBytes = Max( nvDerivePeakBytes, baseBytes + ( int64 )texelCapacity * 3 * ( int64 )sizeof( float ) );
 		}
 		if( pyramid )
 		{
@@ -626,14 +848,16 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 				R_NormalVarianceFold( sums, sumsW, sumsH );
 			}
 			assert( sumsW == wk && sumsH == hk );
-			R_NormalVarianceFromSums( sums, wk, hk, ( double )( w0 / wk ) * ( double )( h0 / hk ), eLevel );
+			R_NormalVarianceFromSums( sums, wk, hk, ( double )( w0 / wk ) * ( double )( h0 / hk ), texels );
 		}
 		else
 		{
-			R_NormalVarianceLevel( rgba0, pitch0, w0, h0, wk, hk, eLevel, colSum );
+			R_NormalVarianceLevel( rgba0, pitch0, w0, h0, wk, hk, texels, colSum );
 		}
 
 		float targets[16];
+		float blueTargets[16];		// WP-J12b: b = 15 ( 1 + a ), weighted by k
+		float weights[16];
 		for( int by = 0; by < blocksHigh; by++ )
 		{
 			for( int bx = 0; bx < blocksWide; bx++ )
@@ -645,18 +869,25 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src )
 					if( x >= from.width || y >= from.height )
 					{
 						targets[i] = -1.0f;		// the block's padding past the level: never sampled
+						blueTargets[i] = -1.0f;
+						weights[i] = 0.0f;
 						continue;
 					}
-					targets[i] = 31.0f * eLevel[Min( y, hk - 1 ) * wk + Min( x, wk - 1 )];
+					const float* texel = texels + ( Min( y, hk - 1 ) * wk + Min( x, wk - 1 ) ) * 3;
+					targets[i] = 31.0f * texel[0];
+					blueTargets[i] = ( float )NV_BLUE_NEUTRAL * ( 1.0f + texel[2] );
+					weights[i] = texel[1];
 				}
-				R_NormalVariancePatchBlock( to.data + ( by * blocksWide + bx ) * 16, targets );
+				byte* block = to.data + ( by * blocksWide + bx ) * 16;
+				R_NormalVariancePatchBlock( block, targets );
+				R_NormalVariancePatchBlue( block, blueTargets, weights );
 			}
 		}
 	}
 
-	if( eLevel != NULL )
+	if( texels != NULL )
 	{
-		Mem_Free( eLevel );
+		Mem_Free( texels );
 	}
 	if( sums != NULL )
 	{
@@ -743,13 +974,33 @@ struct nvLevelStats_t
 	int		redBlocks;		// blocks whose red endpoints are not both 0
 	double	mean2s2;		// over the level's texels, as DecompressImageDXT5 decodes red
 	double	max2s2;
+	// ---- WP-J12b: blue's a as the shaders decode it, weighted by each texel's 2 sigma^2 ( the director's decision 8 ) ----
+	double	sum2s2;			// over the level's texels
+	double	sumAbsA2s2;		// | a | 2 sigma^2
+	double	sumA2s2;		// a 2 sigma^2: its sign tells the axis ( + along the map's x, the tangent; - along y )
+	double	meanAbsA;		// sumAbsA2s2 / sum2s2 ( 0 where the level has no widening )
+	double	meanA;			// sumA2s2 / sum2s2
+	double	shareStretched;	// the share of the level's 2 sigma^2 in blocks whose weighted mean | a | is above 0.5
 };
+
+/*
+========================
+R_NormalVarianceDecodeAniso
+
+WP-J12b: a from a decoded blue byte, as the shaders take it: ( blue - 123 ) / 123, held to -1..1 ( 123 is the GPU's
+expansion of the neutral 5-bit 15, 247 of 30, 0 of 0 )
+========================
+*/
+static ID_INLINE double R_NormalVarianceDecodeAniso( int blue )
+{
+	return idMath::ClampFloat( -1.0f, 1.0f, ( float )( blue - 123 ) / 123.0f );
+}
 
 /*
 ========================
 R_NormalVarianceLevelStats
 
-a DXT5 level's red as the GPU reads it ( red / 255 = e ), as 2 sigma^2 = cap * e^2
+a DXT5 level's red as the GPU reads it ( red / 255 = e ), as 2 sigma^2 = cap * e^2, and its blue as a
 ========================
 */
 static void R_NormalVarianceLevelStats( const idBinaryImage& image, int i, nvLevelStats_t& stats )
@@ -787,6 +1038,45 @@ static void R_NormalVarianceLevelStats( const idBinaryImage& image, int i, nvLev
 		}
 	}
 	stats.mean2s2 = sum / ( ( double )img.width * img.height );
+
+	// WP-J12b: blue, block by block ( the texels inside the level )
+	stats.sum2s2 = 0.0;
+	stats.sumAbsA2s2 = 0.0;
+	stats.sumA2s2 = 0.0;
+	double stretched2s2 = 0.0;
+	for( int by = 0; by < rows / 4; by++ )
+	{
+		for( int bx = 0; bx < pitch / 4; bx++ )
+		{
+			double block2s2 = 0.0;
+			double blockAbsA2s2 = 0.0;
+			for( int t = 0; t < 16; t++ )
+			{
+				const int x = bx * 4 + ( t & 3 );
+				const int y = by * 4 + ( t >> 2 );
+				if( x >= img.width || y >= img.height )
+				{
+					continue;
+				}
+				const byte* texel = &rgba[( y * pitch + x ) * 4];
+				const double e = texel[0] / 255.0;
+				const double s = NV_CAP * e * e;
+				const double a = R_NormalVarianceDecodeAniso( texel[2] );
+				block2s2 += s;
+				blockAbsA2s2 += fabs( a ) * s;
+				stats.sumA2s2 += a * s;
+			}
+			stats.sum2s2 += block2s2;
+			stats.sumAbsA2s2 += blockAbsA2s2;
+			if( block2s2 > 0.0 && blockAbsA2s2 > 0.5 * block2s2 )
+			{
+				stretched2s2 += block2s2;
+			}
+		}
+	}
+	stats.meanAbsA = ( stats.sum2s2 > 0.0 ) ? stats.sumAbsA2s2 / stats.sum2s2 : 0.0;
+	stats.meanA = ( stats.sum2s2 > 0.0 ) ? stats.sumA2s2 / stats.sum2s2 : 0.0;
+	stats.shareStretched = ( stats.sum2s2 > 0.0 ) ? stretched2s2 / stats.sum2s2 : 0.0;
 }
 
 /*
@@ -818,12 +1108,13 @@ static void R_NVTestMakeBase( idBinaryImage& base, const byte* rgba, int width, 
 
 /*
 ========================
-R_NVTestE
+R_NVTestTexel
 
-the bake's value for one texel, worked out the long way from the decoded level 0 in double ( the self-test's reference )
+the bake's values for one texel, worked out the long way from the decoded level 0 in double ( the self-test's
+reference ): returns e; k = 2 sigma^2 and ( WP-J12b ) a as R_NormalVarianceTexel defines them
 ========================
 */
-static double R_NVTestE( const byte* rgba0, int pitch0, int w0, int h0, int wk, int hk, int x, int y )
+static double R_NVTestTexel( const byte* rgba0, int pitch0, int w0, int h0, int wk, int hk, int x, int y, double& k, double& a )
 {
 	const int x0 = ( int )floor( ( double )x * w0 / wk );
 	const int x1 = Max( x0 + 1, ( int )ceil( ( double )( x + 1 ) * w0 / wk ) );
@@ -832,6 +1123,8 @@ static double R_NVTestE( const byte* rgba0, int pitch0, int w0, int h0, int wk, 
 	double mx = 0.0;
 	double my = 0.0;
 	double mz = 0.0;
+	double mxx = 0.0;
+	double myy = 0.0;
 	for( int sy = y0; sy < y1; sy++ )
 	{
 		for( int sx = x0; sx < x1; sx++ )
@@ -844,25 +1137,190 @@ static double R_NVTestE( const byte* rgba0, int pitch0, int w0, int h0, int wk, 
 			mx += nx / length;
 			my += ny / length;
 			mz += nz / length;
+			mxx += Square( nx / length );
+			myy += Square( ny / length );
 		}
 	}
 	const double count = ( double )( x1 - x0 ) * ( y1 - y0 );
 	const double r = sqrt( mx * mx + my * my + mz * mz ) / count;
+	k = 0.0;
+	a = 0.0;
 	if( r >= 1.0 - 1.0e-6 )
 	{
 		return 0.0;
 	}
 	const double kappa = ( 3.0 * r - r * r * r ) / Max( 1.0 - r * r, 1.0e-12 );
 	const double twoSigma2 = ( kappa > 0.0 ) ? Min( 2.0 / kappa, NV_CAP ) : NV_CAP;
+	k = twoSigma2;
+	// a: the variances of x and y, each over 1 - m^2 of the normalised mean, then the narrow axis's share of k
+	const double meanX = mx / count;
+	const double meanY = my / count;
+	double vx = Max( mxx / count - meanX * meanX, 0.0 );
+	double vy = Max( myy / count - meanY * meanY, 0.0 );
+	if( r > 1.0e-6 )
+	{
+		vx /= Max( 1.0 - Square( meanX / r ), NV_TILT_FLOOR );
+		vy /= Max( 1.0 - Square( meanY / r ), NV_TILT_FLOOR );
+	}
+	if( vx != vy )
+	{
+		const double magnitude = Max( 0.0, Min( 1.0, 1.0 - Min( 2.0 * Min( vx, vy ), NV_CAP ) / twoSigma2 ) );
+		a = ( vx > vy ) ? magnitude : -magnitude;
+	}
 	return sqrt( twoSigma2 / NV_CAP );
+}
+
+/*
+========================
+R_NVTestNotBlueCRC
+
+WP-J12b: a CRC-32 of every block byte of every level but blue's 5 bits in the two colour words: the WP-J12 bake's
+checksums of the self-test's cases ( below, recorded from 8034cc72's code on 2026-12-01 ) prove red, green, the indices
+and the alpha blocks unchanged to the bit
+========================
+*/
+static uint32 R_NVTestNotBlueCRC( const idBinaryImage& image )
+{
+	uint32 crc = 0xFFFFFFFFu;
+	for( int i = 0; i < image.NumImages(); i++ )
+	{
+		const bimageImage_t& img = image.GetImageHeader( i );
+		const int bytes = R_NormalVarianceBlockBytes( img );
+		const byte* data = image.GetImageData( i );
+		for( int b = 0; b < bytes; b += 16 )
+		{
+			byte block[16];
+			memcpy( block, data + b, 16 );
+			block[8] &= 0xE0;
+			block[10] &= 0xE0;
+			crc = R_NormalVarianceCRC32( crc, block, 16 );
+		}
+	}
+	return crc ^ 0xFFFFFFFFu;
+}
+
+/*
+========================
+R_NVTestCompareDerivations
+
+WP-J12b: two derivations of one base ( the pyramid and the proportional scan ): the blocks that differ in any bit but
+blue's and by how many 5-bit steps of red, the blocks that differ in blue and the largest difference of a decoded blue
+texel ( 8-bit; one 5-bit step expands to 8 or 9 )
+========================
+*/
+static void R_NVTestCompareDerivations( const idBinaryImage& a, const idBinaryImage& b, int& notBlueBlocks, int& worstRedStep, int& blueBlocks, int& worstBlue )
+{
+	notBlueBlocks = 0;
+	worstRedStep = 0;
+	blueBlocks = 0;
+	worstBlue = 0;
+	for( int i = 0; i < a.NumImages() && i < b.NumImages(); i++ )
+	{
+		const bimageImage_t& level = a.GetImageHeader( i );
+		const int blocks = ( ( level.width + 3 ) / 4 ) * ( ( level.height + 3 ) / 4 );
+		const byte* da = a.GetImageData( i );
+		const byte* db = b.GetImageData( i );
+		bool levelBlue = false;
+		for( int k = 0; k < blocks; k++ )
+		{
+			const byte* pa = da + k * 16;
+			const byte* pb = db + k * 16;
+			if( memcmp( pa, pb, 16 ) == 0 )
+			{
+				continue;
+			}
+			if( memcmp( pa, pb, 8 ) != 0 || ( pa[8] & 0xE0 ) != ( pb[8] & 0xE0 ) || pa[9] != pb[9] || ( pa[10] & 0xE0 ) != ( pb[10] & 0xE0 ) || pa[11] != pb[11] || memcmp( pa + 12, pb + 12, 4 ) != 0 )
+			{
+				notBlueBlocks++;
+				worstRedStep = Max( worstRedStep, Max( idMath::Abs( ( pa[9] >> 3 ) - ( pb[9] >> 3 ) ), idMath::Abs( ( pa[11] >> 3 ) - ( pb[11] >> 3 ) ) ) );
+			}
+			if( ( pa[8] & 0x1F ) != ( pb[8] & 0x1F ) || ( pa[10] & 0x1F ) != ( pb[10] & 0x1F ) )
+			{
+				blueBlocks++;
+				levelBlue = true;
+			}
+		}
+		if( levelBlue )
+		{
+			const int pitch = ( level.width + 3 ) & ~3;
+			const int rows = ( level.height + 3 ) & ~3;
+			idTempArray<byte> ra( pitch * rows * 4 );
+			idTempArray<byte> rb( pitch * rows * 4 );
+			idDxtDecoder decoder;
+			decoder.DecompressImageDXT5( da, ra.Ptr(), pitch, rows );
+			decoder.DecompressImageDXT5( db, rb.Ptr(), pitch, rows );
+			for( int t = 0; t < pitch * rows; t++ )
+			{
+				worstBlue = Max( worstBlue, idMath::Abs( ( int )ra[t * 4 + 2] - ( int )rb[t * 4 + 2] ) );
+			}
+		}
+	}
 }
 
 enum nvTestPicture_t
 {
 	NVT_FLAT,
-	NVT_CHECKER,		// 1-texel checker of two normals tilted in x: the analytic value at every level
-	NVT_NOISE			// 1-texel noise: every block's mean against the long way
+	NVT_CHECKER,		// 1-texel checker of two normals tilted in x: the analytic value at every level ( x alone varies: a = +1 )
+	NVT_NOISE,			// 1-texel noise: every block's mean against the long way
+	// ---- WP-J12b: named by the component that alternates ( the director's decision 9 ) ----
+	NVT_STRIPES_X,		// x alternates from column to column, y flat: a = +1 at every level k >= 1
+	NVT_STRIPES_Y,		// y alternates from row to row, x flat: a = -1
+	NVT_CROSS			// x alternates by column and y by row, the same two bytes: a about 0
 };
+
+struct nvTestCase_t
+{
+	const char*		name;
+	nvTestPicture_t	kind;
+	int				width;
+	int				height;
+	int				lo;
+	int				hi;
+	uint32			j12NotBlue[2];		// R_NVTestNotBlueCRC of the WP-J12 bake ( 8034cc72 ), modes 0 and 1; 0: the bake does not take the chain
+};
+
+// the cases of both modes. Their J12 checksums were recorded on 2026-12-01 from 8034cc72's NormalVariance.cpp with these
+// same pictures and R_NVTestNotBlueCRC added ( the run log: ~/claudespace-x0/runs/ms-jca-j12red.log )
+static const nvTestCase_t nvTestCases[] =
+{
+	{ "flat 64x64",						NVT_FLAT,		64,		64,		0,		0,		{ 0xd0faa6bbu, 0x9ea31de3u } },
+	{ "flat 512x64",					NVT_FLAT,		512,	64,		0,		0,		{ 0x0afefb79u, 0x60406e4bu } },
+	{ "checker 95/160 64x64",			NVT_CHECKER,	64,		64,		95,		160,	{ 0xf91763e0u, 0x826d3f9eu } },
+	{ "checker 115/140 64x64",			NVT_CHECKER,	64,		64,		115,	140,	{ 0x55be21f3u, 0xd1555df5u } },
+	{ "checker 55/200 64x64",			NVT_CHECKER,	64,		64,		55,		200,	{ 0xfae8a5c7u, 0xc9c887f7u } },
+	{ "checker 95/160 512x64",			NVT_CHECKER,	512,	64,		95,		160,	{ 0x6c9af519u, 0xab7b21c6u } },
+	{ "checker 95/160 50x50",			NVT_CHECKER,	50,		50,		95,		160,	{ 0u, 0x4419732du } },
+	{ "noise 64x64",					NVT_NOISE,		64,		64,		32,		223,	{ 0x257167f3u, 0x4badaf0au } },
+	{ "noise 50x50",					NVT_NOISE,		50,		50,		32,		223,	{ 0u, 0x0e179c1eu } },
+	{ "noise 512x64",					NVT_NOISE,		512,	64,		32,		223,	{ 0x04963bfeu, 0xdad22cc3u } },
+	{ "noise 24x96",					NVT_NOISE,		24,		96,		0,		255,	{ 0x0ba1a68bu, 0xf10e5c2eu } },
+	// review fix ( F4 ): the pyramid's smallest and thinnest power-of-two chains, and one the scan keeps
+	{ "noise 4x4",						NVT_NOISE,		4,		4,		0,		255,	{ 0u, 0xd7d4ede5u } },
+	{ "noise 8x8",						NVT_NOISE,		8,		8,		0,		255,	{ 0xcd1582ccu, 0x53d99d7bu } },
+	{ "noise 4x256",					NVT_NOISE,		4,		256,	32,		223,	{ 0u, 0x9f89b99au } },
+	{ "noise 256x4",					NVT_NOISE,		256,	4,		32,		223,	{ 0u, 0xd3b60b55u } },
+	{ "noise 2x2",						NVT_NOISE,		2,		2,		0,		255,	{ 0u, 0x8348403fu } },
+	// WP-J12b
+	{ "x stripes 95/160 64x64",			NVT_STRIPES_X,	64,		64,		95,		160,	{ 0x72bdd532u, 0x9f979d7au } },
+	{ "x stripes 55/200 64x64",			NVT_STRIPES_X,	64,		64,		55,		200,	{ 0x71421315u, 0xd4322513u } },
+	{ "x stripes 95/160 50x50",			NVT_STRIPES_X,	50,		50,		95,		160,	{ 0u, 0xcd3ba667u } },
+	{ "y stripes 95/160 64x64",			NVT_STRIPES_Y,	64,		64,		95,		160,	{ 0x494f07a9u, 0x1b61622cu } },
+	{ "y stripes 115/140 64x64",		NVT_STRIPES_Y,	64,		64,		115,	140,	{ 0xf93c63f7u, 0xc4a06a06u } },
+	{ "y stripes 95/160 512x64",		NVT_STRIPES_Y,	512,	64,		95,		160,	{ 0xc3f378ffu, 0x6aef0274u } },
+	{ "x+y alternating 95/160 64x64",	NVT_CROSS,		64,		64,		95,		160,	{ 0xd75872f8u, 0xd982b8a7u } },
+	{ "x+y alternating 95/160 50x50",	NVT_CROSS,		50,		50,		95,		160,	{ 0u, 0xa6daceabu } },
+	// noise of low amplitude: k stays below the cap, so a measures the two variances ( the noise above caps both axes
+	// from level 2 on, where a is 0 by the estimator )
+	{ "noise 108/148 64x64",			NVT_NOISE,		64,		64,		108,	148,	{ 0x1ed51232u, 0xbbf6ecb4u } },
+	{ "noise 108/148 512x64",			NVT_NOISE,		512,	64,		108,	148,	{ 0xb413b8a8u, 0x34ee4987u } },
+	{ "noise 108/148 50x50",			NVT_NOISE,		50,		50,		108,	148,	{ 0u, 0x261aaadeu } },
+};
+
+// WP-J12b's tolerances: the x+y case's | a | ( BC3 keeps 8-bit x but 6-bit y, so the two amplitudes differ a little );
+// noise: a level's weighted mean | a | at most NV_TEST_NOISE_A + 1 / sqrt( n ), n the level-0 texels under a texel ( two
+// independent sample variances of n normals differ by about 0.6 / sqrt( n ) in a; the BC3 quantisation of y adds a bias )
+static const double NV_TEST_CROSS_A = 0.1;
+static const double NV_TEST_NOISE_A = 0.1;
 
 /*
 ========================
@@ -871,10 +1329,16 @@ R_NVTestCase
 one picture in one mode: derive, then check the side file against its base; returns the failed checks
 ========================
 */
-static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int height, bool mode1, int lo, int hi, int& checks )
+static int R_NVTestCase( const nvTestCase_t& test, bool mode1, int& checks )
 {
 	int failed = 0;
 	idStr notes;
+	const idStr label = va( "%s %s", test.name, mode1 ? "m1" : "m0" );
+	const nvTestPicture_t kind = test.kind;
+	const int width = test.width;
+	const int height = test.height;
+	const int lo = test.lo;
+	const int hi = test.hi;
 
 	idTempArray<byte> picture( width * height * 4 );
 	unsigned int seed = 0x2545F491u ^ ( unsigned int )( width * 7919 + height * 104729 + lo * 31 + hi );
@@ -895,6 +1359,21 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 				p[0] = ( byte )( ( ( x + y ) & 1 ) ? hi : lo );
 				p[1] = 128;
 			}
+			else if( kind == NVT_STRIPES_X )
+			{
+				p[0] = ( byte )( ( x & 1 ) ? hi : lo );
+				p[1] = 128;
+			}
+			else if( kind == NVT_STRIPES_Y )
+			{
+				p[0] = 128;
+				p[1] = ( byte )( ( y & 1 ) ? hi : lo );
+			}
+			else if( kind == NVT_CROSS )
+			{
+				p[0] = ( byte )( ( x & 1 ) ? hi : lo );
+				p[1] = ( byte )( ( y & 1 ) ? hi : lo );
+			}
 			else
 			{
 				seed = seed * 1664525u + 1013904223u;
@@ -908,18 +1387,19 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 	idBinaryImage base( "nvselftest" );
 	R_NVTestMakeBase( base, picture.Ptr(), width, height, mode1 );
 	const bool eligible = base.NumImages() > 1;
+	const uint32 j12NotBlue = test.j12NotBlue[mode1 ? 1 : 0];
 
-	idBinaryImage nv( "nvselftest_nv" );
+	idBinaryImage nv( "nvselftest_nv2" );
 	const bool derived = nv.DeriveNormalVarianceFrom( base );
 	checks++;
-	if( derived != eligible )
+	if( derived != eligible || eligible != ( j12NotBlue != 0 ) )
 	{
 		failed++;
 		notes += va( " derive returned %d for %d levels;", derived ? 1 : 0, base.NumImages() );
 	}
 	if( !derived )
 	{
-		common->Printf( "  %s %-30s %d levels: not a chain the bake takes, as expected%s\n", failed ? "FAIL" : "ok  ", label, base.NumImages(), notes.c_str() );
+		common->Printf( "  %s %-34s %d levels: not a chain the bake takes, as expected%s\n", failed ? "FAIL" : "ok  ", label.c_str(), base.NumImages(), notes.c_str() );
 		return failed;
 	}
 
@@ -932,11 +1412,27 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 		failed++;
 		notes += " header differs;";
 	}
+
+	// WP-J12b: red, green, the indices and the alpha blocks are the WP-J12 bake's to the bit
+	const uint32 notBlue = R_NVTestNotBlueCRC( nv );
+	checks++;
+	if( notBlue != j12NotBlue )
+	{
+		failed++;
+		notes += va( " every bit but blue's: %08x, the J12 bake's %08x;", notBlue, j12NotBlue );
+	}
+
 	int levelMismatch = 0;
 	int channelMismatch = 0;
+	int bitsMismatch = 0;
 	int orderBroken = 0;
 	int level0Red = 0;
+	int level0Blue = 0;
+	int blueAnalytic = 0;		// texels whose blue is not the case's analytic value
 	double worstSteps = 0.0;
+	double worstBlueSteps = 0.0;	// a block's weighted mean a against the long way's, in steps of 1 / 15
+	double worstNoise = 0.0;		// noise: the largest of a level's weighted mean | a | over its tolerance
+	idStr levels;
 	for( int i = 0; i < base.NumImages() && i < nv.NumImages(); i++ )
 	{
 		const bimageImage_t& bi = base.GetImageHeader( i );
@@ -955,8 +1451,8 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 		decoder.DecompressImageDXT5( nv.GetImageData( i ), nvRgba.Ptr(), pitch, rows );
 		for( int t = 0; t < pitch * rows; t++ )
 		{
-			// x ( alpha ), y ( green ) and blue decode bit for bit as the base's, in the padding too
-			if( baseRgba[t * 4 + 1] != nvRgba[t * 4 + 1] || baseRgba[t * 4 + 2] != nvRgba[t * 4 + 2] || baseRgba[t * 4 + 3] != nvRgba[t * 4 + 3] )
+			// x ( alpha ) and y ( green ) decode bit for bit as the base's, in the padding too
+			if( baseRgba[t * 4 + 1] != nvRgba[t * 4 + 1] || baseRgba[t * 4 + 3] != nvRgba[t * 4 + 3] )
 			{
 				channelMismatch++;
 			}
@@ -964,19 +1460,44 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 			{
 				level0Red++;
 			}
+			// WP-J12b: level 0's blue is the neutral 15, which decodes to 123, in every texel
+			if( i == 0 && nvRgba[t * 4 + 2] != 123 )
+			{
+				level0Blue++;
+			}
 		}
 		const byte* bd = base.GetImageData( i );
 		const byte* nd = nv.GetImageData( i );
 		for( int b = 0; b < ( pitch / 4 ) * ( rows / 4 ); b++ )
 		{
-			const int bc0 = bd[b * 16 + 8] | ( bd[b * 16 + 9] << 8 );
-			const int bc1 = bd[b * 16 + 10] | ( bd[b * 16 + 11] << 8 );
-			const int nc0 = nd[b * 16 + 8] | ( nd[b * 16 + 9] << 8 );
-			const int nc1 = nd[b * 16 + 10] | ( nd[b * 16 + 11] << 8 );
-			// R0 >= R1, and the 565 words keep the order DecompressNormalMapDXT5 asserts where the base had it
-			if( ( nc0 >> 11 ) < ( nc1 >> 11 ) || ( bc0 >= bc1 && nc0 < nc1 ) )
+			const byte* bb = bd + b * 16;
+			const byte* nb = nd + b * 16;
+			const int bc0 = bb[8] | ( bb[9] << 8 );
+			const int bc1 = bb[10] | ( bb[11] << 8 );
+			const int nc0 = nb[8] | ( nb[9] << 8 );
+			const int nc1 = nb[10] | ( nb[11] << 8 );
+			// the alpha block, green's bits and the indices byte for byte as the base's
+			if( memcmp( bb, nb, 8 ) != 0 || memcmp( bb + 12, nb + 12, 4 ) != 0 || ( bc0 & 0x07E0 ) != ( nc0 & 0x07E0 ) || ( bc1 & 0x07E0 ) != ( nc1 & 0x07E0 ) )
+			{
+				bitsMismatch++;
+			}
+			// R0 >= R1; where red and green both tie, B0 >= B1; and the 565 words keep the order DecompressNormalMapDXT5
+			// asserts where the base had it
+			if( ( nc0 >> 11 ) < ( nc1 >> 11 ) || ( ( nc0 >> 5 ) == ( nc1 >> 5 ) && ( nc0 & 0x1F ) < ( nc1 & 0x1F ) ) || ( bc0 >= bc1 && nc0 < nc1 ) )
 			{
 				orderBroken++;
+			}
+		}
+
+		if( kind == NVT_FLAT )
+		{
+			// no widening anywhere: blue stays 15 at every level
+			for( int y = 0; y < bi.height; y++ )
+			{
+				for( int x = 0; x < bi.width; x++ )
+				{
+					blueAnalytic += ( nvRgba[( y * pitch + x ) * 4 + 2] != 123 ) ? 1 : 0;
+				}
 			}
 		}
 
@@ -985,7 +1506,7 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 			continue;
 		}
 
-		// the stored e against the expected one, in 5-bit steps
+		// the stored e against the expected one, in 5-bit steps, and blue against the long way
 		const bimageImage_t& b0 = base.GetImageHeader( 0 );
 		const int pitch0 = ( b0.width + 3 ) & ~3;
 		const int rows0 = ( b0.height + 3 ) & ~3;
@@ -993,6 +1514,17 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 		decoder.DecompressImageDXT5( base.GetImageData( 0 ), rgba0.Ptr(), pitch0, rows0 );
 		const int wk = Min( bi.width, Max( 1, b0.width >> i ) );
 		const int hk = Min( bi.height, Max( 1, b0.height >> i ) );
+
+		// the long way's e, k and a of every texel of the level's logical size
+		idTempArray<double> reference( wk * hk * 3 );
+		for( int y = 0; y < hk; y++ )
+		{
+			for( int x = 0; x < wk; x++ )
+			{
+				double* r = &reference[( y * wk + x ) * 3];
+				r[0] = R_NVTestTexel( rgba0.Ptr(), pitch0, b0.width, b0.height, wk, hk, x, y, r[1], r[2] );
+			}
+		}
 
 		if( kind == NVT_FLAT || kind == NVT_CHECKER )
 		{
@@ -1025,37 +1557,77 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 				}
 			}
 		}
-		else
+
+		for( int by = 0; by < rows / 4; by++ )
 		{
-			// each block's mean e, as decoded, against the mean of the long way's
-			for( int by = 0; by < rows / 4; by++ )
+			for( int bx = 0; bx < pitch / 4; bx++ )
 			{
-				for( int bx = 0; bx < pitch / 4; bx++ )
+				double stored = 0.0;
+				double expectedE = 0.0;
+				double weight = 0.0;
+				double storedA = 0.0;
+				double expectedA = 0.0;
+				int count = 0;
+				for( int t = 0; t < 16; t++ )
 				{
-					double stored = 0.0;
-					double reference = 0.0;
-					int count = 0;
-					for( int t = 0; t < 16; t++ )
+					const int x = bx * 4 + ( t & 3 );
+					const int y = by * 4 + ( t >> 2 );
+					if( x >= bi.width || y >= bi.height )
 					{
-						const int x = bx * 4 + ( t & 3 );
-						const int y = by * 4 + ( t >> 2 );
-						if( x >= bi.width || y >= bi.height )
-						{
-							continue;
-						}
-						stored += nvRgba[( y * pitch + x ) * 4] / 255.0;
-						reference += R_NVTestE( rgba0.Ptr(), pitch0, b0.width, b0.height, wk, hk, Min( x, wk - 1 ), Min( y, hk - 1 ) );
-						count++;
+						continue;
 					}
-					if( count > 0 )
+					const double* r = &reference[( Min( y, hk - 1 ) * wk + Min( x, wk - 1 ) ) * 3];
+					const byte* texel = &nvRgba[( y * pitch + x ) * 4];
+					stored += texel[0] / 255.0;
+					expectedE += r[0];
+					weight += r[1];
+					storedA += r[1] * R_NormalVarianceDecodeAniso( texel[2] );
+					expectedA += r[1] * r[2];
+					count++;
+
+					// WP-J12b: the analytic blue of the stripes and the x+y case
+					const double aDecoded = R_NormalVarianceDecodeAniso( texel[2] );
+					if( ( kind == NVT_CHECKER || kind == NVT_STRIPES_X ) && texel[2] != 247 )
 					{
-						worstSteps = Max( worstSteps, fabs( stored - reference ) / count * 31.0 );
+						blueAnalytic++;		// 30, a = +1
 					}
+					else if( kind == NVT_STRIPES_Y && texel[2] != 0 )
+					{
+						blueAnalytic++;		// 0, a = -1
+					}
+					else if( kind == NVT_CROSS && fabs( aDecoded ) > NV_TEST_CROSS_A )
+					{
+						blueAnalytic++;
+					}
+				}
+				if( count > 0 && kind != NVT_FLAT && kind != NVT_CHECKER )
+				{
+					// each block's mean e, as decoded, against the mean of the long way's
+					worstSteps = Max( worstSteps, fabs( stored - expectedE ) / count * 31.0 );
+				}
+				if( weight > 1.0e-9 )
+				{
+					// WP-J12b: each block's weighted mean a, as decoded, against the long way's
+					worstBlueSteps = Max( worstBlueSteps, fabs( storedA - expectedA ) / weight * NV_BLUE_NEUTRAL );
 				}
 			}
 		}
+
+		nvLevelStats_t stats;
+		R_NormalVarianceLevelStats( nv, i, stats );
+		levels += va( " %dx%d:%.4f/%d/%.2f", stats.width, stats.height, stats.max2s2, stats.redBlocks, stats.meanAbsA );
+		if( kind == NVT_FLAT && ( stats.max2s2 != 0.0 || stats.redBlocks != 0 ) )
+		{
+			failed++;
+			notes += va( " level %d not 0;", i );
+		}
+		if( kind == NVT_NOISE && stats.sum2s2 > 0.0 )
+		{
+			const double n = ( ( double )b0.width * b0.height ) / ( ( double )wk * hk );
+			worstNoise = Max( worstNoise, stats.meanAbsA / ( NV_TEST_NOISE_A + 1.0 / sqrt( n ) ) );
+		}
 	}
-	checks += 5;
+	checks += 11;
 	if( levelMismatch )
 	{
 		failed++;
@@ -1064,27 +1636,53 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 	if( channelMismatch )
 	{
 		failed++;
-		notes += va( " %d texels' x, y or blue differ;", channelMismatch );
+		notes += va( " %d texels' x or y differ;", channelMismatch );
+	}
+	if( bitsMismatch )
+	{
+		failed++;
+		notes += va( " %d blocks' alpha, green or index bits differ;", bitsMismatch );
 	}
 	if( orderBroken )
 	{
 		failed++;
-		notes += va( " %d blocks break R0 >= R1 or c0 >= c1;", orderBroken );
+		notes += va( " %d blocks break R0 >= R1, B0 >= B1 under a tie, or c0 >= c1;", orderBroken );
 	}
 	if( level0Red )
 	{
 		failed++;
 		notes += va( " %d level-0 texels have red;", level0Red );
 	}
+	if( level0Blue )
+	{
+		failed++;
+		notes += va( " %d level-0 texels' blue is not 123;", level0Blue );
+	}
 	// within one 5-bit step ( a checker's value is exact up to rounding; a block's mean is the fit's to within a step )
 	if( worstSteps > 1.0 )
 	{
 		failed++;
-		notes += va( " off by %.2f steps;", worstSteps );
+		notes += va( " red off by %.2f steps;", worstSteps );
+	}
+	// WP-J12b: a block's weighted mean a within one step of 1 / 15 of the long way's
+	if( worstBlueSteps > 1.0 )
+	{
+		failed++;
+		notes += va( " blue off by %.2f steps;", worstBlueSteps );
+	}
+	if( blueAnalytic )
+	{
+		failed++;
+		notes += va( " %d texels' blue not the case's value;", blueAnalytic );
+	}
+	if( worstNoise > 1.0 )
+	{
+		failed++;
+		notes += va( " noise's mean |a| at %.2f of its tolerance;", worstNoise );
 	}
 
 	// the same base gives the same bytes
-	idBinaryImage again( "nvselftest_nv2" );
+	idBinaryImage again( "nvselftest_again" );
 	again.DeriveNormalVarianceFrom( base );
 	int differ = 0;
 	for( int i = 0; i < nv.NumImages() && i < again.NumImages(); i++ )
@@ -1101,45 +1699,26 @@ static int R_NVTestCase( const char* label, nvTestPicture_t kind, int width, int
 		notes += " not repeatable;";
 	}
 
-	// review fix ( F4 ): the proportional scan gives the same bytes ( for these sizes every footprint's sum is exact, so the
-	// pyramid's other order of additions cannot round differently )
+	// review fix ( F4 ): the proportional scan gives the same red, green, indices and alpha ( for these sizes every
+	// footprint's sum is exact, so the pyramid's other order of additions cannot round differently ). WP-J12b: blue
+	// within one 5-bit step ( the sums of squares may round by the order of their additions )
 	nvTestProportionalOnly = true;
 	idBinaryImage scan( "nvselftest_scan" );
 	scan.DeriveNormalVarianceFrom( base );
 	nvTestProportionalOnly = false;
-	int scanBlocks = 0;
-	for( int i = 0; i < nv.NumImages() && i < scan.NumImages(); i++ )
-	{
-		const bimageImage_t& level = nv.GetImageHeader( i );
-		const int blocks = ( ( level.width + 3 ) / 4 ) * ( ( level.height + 3 ) / 4 );
-		for( int b = 0; b < blocks; b++ )
-		{
-			scanBlocks += ( memcmp( nv.GetImageData( i ) + b * 16, scan.GetImageData( i ) + b * 16, 16 ) != 0 ) ? 1 : 0;
-		}
-	}
+	int scanNotBlue = 0;
+	int scanRedStep = 0;
+	int scanBlue = 0;
+	int scanWorstBlue = 0;
+	R_NVTestCompareDerivations( nv, scan, scanNotBlue, scanRedStep, scanBlue, scanWorstBlue );
 	checks++;
-	if( scanBlocks != 0 || scan.NumImages() != nv.NumImages() )
+	if( scanNotBlue != 0 || scanWorstBlue > 9 || scan.NumImages() != nv.NumImages() )
 	{
 		failed++;
-		notes += va( " %d blocks differ from the proportional scan;", scanBlocks );
+		notes += va( " %d blocks differ from the proportional scan outside blue, %d in blue by up to %d;", scanNotBlue, scanBlue, scanWorstBlue );
 	}
 
-	// what the probe prints: the largest 2 sigma^2 and the blocks with red, per level
-	idStr levels;
-	for( int i = 1; i < nv.NumImages(); i++ )
-	{
-		nvLevelStats_t stats;
-		R_NormalVarianceLevelStats( nv, i, stats );
-		levels += va( " %dx%d:%.4f/%d", stats.width, stats.height, stats.max2s2, stats.redBlocks );
-		if( kind == NVT_FLAT && ( stats.max2s2 != 0.0 || stats.redBlocks != 0 ) )
-		{
-			failed++;
-			notes += va( " level %d not 0;", i );
-		}
-	}
-	checks++;
-
-	common->Printf( "  %s %-30s %d levels, worst %.2f steps;%s%s\n", failed ? "FAIL" : "ok  ", label, nv.NumImages(), worstSteps, notes.c_str(), levels.c_str() );
+	common->Printf( "  %s %-34s %d levels, red worst %.2f, blue worst %.2f steps;%s%s\n", failed ? "FAIL" : "ok  ", label.c_str(), nv.NumImages(), worstSteps, worstBlueSteps, notes.c_str(), levels.c_str() );
 	return failed;
 }
 
@@ -1150,30 +1729,15 @@ R_NormalVarianceSelfTest
 */
 static void R_NormalVarianceSelfTest()
 {
-	common->Printf( "normalVarianceProbe self-test ( per case: levels, the worst error in 5-bit steps, then per level k >= 1 size:largest 2s2/blocks with red )\n" );
+	common->Printf( "normalVarianceProbe self-test ( per case: levels, the worst errors in 5-bit steps of red and of blue, then per level k >= 1 size:largest 2s2/blocks with red/weighted mean |a| )\n" );
 	int failed = 0;
 	int checks = 0;
 	for( int mode = 0; mode < 2; mode++ )
 	{
-		const bool mode1 = ( mode == 1 );
-		const char* m = mode1 ? "m1" : "m0";
-		failed += R_NVTestCase( va( "flat 64x64 %s", m ), NVT_FLAT, 64, 64, mode1, 0, 0, checks );
-		failed += R_NVTestCase( va( "flat 512x64 %s", m ), NVT_FLAT, 512, 64, mode1, 0, 0, checks );
-		failed += R_NVTestCase( va( "checker 95/160 64x64 %s", m ), NVT_CHECKER, 64, 64, mode1, 95, 160, checks );
-		failed += R_NVTestCase( va( "checker 115/140 64x64 %s", m ), NVT_CHECKER, 64, 64, mode1, 115, 140, checks );
-		failed += R_NVTestCase( va( "checker 55/200 64x64 %s", m ), NVT_CHECKER, 64, 64, mode1, 55, 200, checks );
-		failed += R_NVTestCase( va( "checker 95/160 512x64 %s", m ), NVT_CHECKER, 512, 64, mode1, 95, 160, checks );
-		failed += R_NVTestCase( va( "checker 95/160 50x50 %s", m ), NVT_CHECKER, 50, 50, mode1, 95, 160, checks );
-		failed += R_NVTestCase( va( "noise 64x64 %s", m ), NVT_NOISE, 64, 64, mode1, 32, 223, checks );
-		failed += R_NVTestCase( va( "noise 50x50 %s", m ), NVT_NOISE, 50, 50, mode1, 32, 223, checks );
-		failed += R_NVTestCase( va( "noise 512x64 %s", m ), NVT_NOISE, 512, 64, mode1, 32, 223, checks );
-		failed += R_NVTestCase( va( "noise 24x96 %s", m ), NVT_NOISE, 24, 96, mode1, 0, 255, checks );
-		// review fix ( F4 ): the pyramid's smallest and thinnest power-of-two chains, and one the scan keeps
-		failed += R_NVTestCase( va( "noise 4x4 %s", m ), NVT_NOISE, 4, 4, mode1, 0, 255, checks );
-		failed += R_NVTestCase( va( "noise 8x8 %s", m ), NVT_NOISE, 8, 8, mode1, 0, 255, checks );
-		failed += R_NVTestCase( va( "noise 4x256 %s", m ), NVT_NOISE, 4, 256, mode1, 32, 223, checks );
-		failed += R_NVTestCase( va( "noise 256x4 %s", m ), NVT_NOISE, 256, 4, mode1, 32, 223, checks );
-		failed += R_NVTestCase( va( "noise 2x2 %s", m ), NVT_NOISE, 2, 2, mode1, 0, 255, checks );
+		for( const nvTestCase_t& test : nvTestCases )
+		{
+			failed += R_NVTestCase( test, mode == 1, checks );
+		}
 	}
 
 	// review fix ( F1 ): the key's slicing-by-8 CRC-32 equals idLib's byte loop, at every length and alignment
@@ -1211,7 +1775,10 @@ static void R_NormalVarianceSelfTest()
 	}
 
 	// the bake's cost: 1024 x 1024 and 2048 x 2048 noise maps in both modes, the pyramid against the proportional scan
-	// ( the scan was the only way before the review fix ), with the blocks the two write differently
+	// ( the scan was the only way before the review fix ), with the blocks the two write differently. WP-J12b: every bit
+	// but blue's against the WP-J12 bake's ( recorded from 8034cc72 ), blue against the scan within one step, and the
+	// bake's temporary memory at its peak
+	const uint32 timingJ12NotBlue[2][2] = { { 0xc1464ecdu, 0xb46a23f0u }, { 0xb6aa3212u, 0xabbf0a28u } };
 	for( int sizeIndex = 0; sizeIndex < 2; sizeIndex++ )
 	{
 		const int size = 1024 << sizeIndex;
@@ -1229,41 +1796,42 @@ static void R_NormalVarianceSelfTest()
 		{
 			idBinaryImage base( "nvselftest_timing" );
 			R_NVTestMakeBase( base, picture.Ptr(), size, size, mode == 1 );
-			idBinaryImage nv( "nvselftest_timing_nv" );
+			idBinaryImage nv( "nvselftest_timing_nv2" );
 			idBinaryImage scan( "nvselftest_timing_scan" );
 			const uint64 t0 = Sys_Microseconds();
 			const uint32 key = R_NormalVarianceBaseCRC( base );
 			const uint64 t1 = Sys_Microseconds();
 			const bool derived = nv.DeriveNormalVarianceFrom( base );
 			const uint64 t2 = Sys_Microseconds();
+			const int64 pyramidPeak = nvDerivePeakBytes;
 			nvTestProportionalOnly = true;
 			const bool scanned = scan.DeriveNormalVarianceFrom( base );
 			nvTestProportionalOnly = false;
 			const uint64 t3 = Sys_Microseconds();
-			int differ = 0;
-			int worstStep = 0;
-			for( int i = 0; derived && scanned && i < nv.NumImages(); i++ )
+			const int64 scanPeak = nvDerivePeakBytes;
+			int notBlue = 0;
+			int redStep = 0;
+			int blueBlocks = 0;
+			int worstBlue = 0;
+			if( derived && scanned )
 			{
-				const bimageImage_t& level = nv.GetImageHeader( i );
-				const int blocks = ( ( level.width + 3 ) / 4 ) * ( ( level.height + 3 ) / 4 );
-				const byte* a = nv.GetImageData( i );
-				const byte* b = scan.GetImageData( i );
-				for( int k = 0; k < blocks; k++ )
-				{
-					if( memcmp( a + k * 16, b + k * 16, 16 ) != 0 )
-					{
-						differ++;
-						worstStep = Max( worstStep, Max( idMath::Abs( ( a[k * 16 + 9] >> 3 ) - ( b[k * 16 + 9] >> 3 ) ), idMath::Abs( ( a[k * 16 + 11] >> 3 ) - ( b[k * 16 + 11] >> 3 ) ) ) );
-					}
-				}
+				R_NVTestCompareDerivations( nv, scan, notBlue, redStep, blueBlocks, worstBlue );
 			}
+			int64 sideBytes = 0;
+			for( int i = 0; derived && i < nv.NumImages(); i++ )
+			{
+				sideBytes += nv.GetImageHeader( i ).dataSize;
+			}
+			const uint32 nvNotBlue = derived ? R_NVTestNotBlueCRC( nv ) : 0;
+			const bool ok = derived && scanned && key != 0 && notBlue == 0 && worstBlue <= 9 && nvNotBlue == timingJ12NotBlue[sizeIndex][mode];
 			checks++;
-			if( !derived || !scanned || key == 0 )
+			if( !ok )
 			{
 				failed++;
 			}
-			common->Printf( "  %s timing %dx%d m%d: %d levels, key %.1f ms, derive %.1f ms ( the proportional scan %.1f ms ); %d blocks differ from the scan, by up to %d steps\n",
-							( derived && scanned ) ? "ok  " : "FAIL", size, size, mode, base.NumImages(), ( t1 - t0 ) / 1000.0, ( t2 - t1 ) / 1000.0, ( t3 - t2 ) / 1000.0, differ, worstStep );
+			common->Printf( "  %s timing %dx%d m%d: %d levels, key %.1f ms, derive %.1f ms ( the proportional scan %.1f ms ); against the scan %d blocks differ outside blue ( by up to %d steps of red ), %d in blue ( a texel by up to %d of 255 ); every bit but blue's %s the J12 bake's; peak temporary memory %.1f MB ( the scan %.1f MB ), the side image %.1f MB\n",
+							ok ? "ok  " : "FAIL", size, size, mode, base.NumImages(), ( t1 - t0 ) / 1000.0, ( t2 - t1 ) / 1000.0, ( t3 - t2 ) / 1000.0, notBlue, redStep, blueBlocks, worstBlue,
+							( nvNotBlue == timingJ12NotBlue[sizeIndex][mode] ) ? "equal to" : "DIFFER from", pyramidPeak / ( 1024.0 * 1024.0 ), scanPeak / ( 1024.0 * 1024.0 ), sideBytes / ( 1024.0 * 1024.0 ) );
 		}
 	}
 
@@ -1279,11 +1847,61 @@ static void R_NormalVarianceSelfTest()
 
 /*
 ========================
-R_NormalVarianceLoadedCensus
+R_NormalVarianceLoadSideFor
 
-normalVarianceProbe loaded: the loaded normal maps by state, so a check can see a changed setting reach them all
+WP-J12b: the side file a loaded normal map was uploaded from, read from disk: its name from the image's resolved
+generated name ( mode 1's when the image was resolved under image_mipFilter, else or then mode 0's, the shipped
+fallback ), as the load names it
 ========================
 */
+static bool R_NormalVarianceLoadSideFor( const idImage* image, idBinaryImage& side )
+{
+	for( int mode = image->GetOpts().mipFilter ? 1 : 0; mode >= 0; mode-- )
+	{
+		idStr generatedName = image->GetName();
+		idImage::GetGeneratedName( generatedName, TD_BUMP, CF_2D, mode );
+		idStr sideName;
+		R_NormalVarianceSideName( sideName, generatedName );
+		side.SetName( sideName );
+		if( side.LoadFromGeneratedFile( FILE_NOT_FOUND_TIMESTAMP ) != FILE_NOT_FOUND_TIMESTAMP && side.GetFileHeader().colorFormat == CFM_NORMAL_DXT5_NV )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+========================
+R_NormalVarianceLoadedCensus
+
+normalVarianceProbe loaded: the loaded normal maps by state, so a check can see a changed setting reach them all.
+WP-J12b: then the ten loaded from their side files whose blue carries the most direction at middle distance, ranked by
+the weighted mean | a | of levels 2 to 4 ( sum of | a | 2 sigma^2 over sum of 2 sigma^2, the director's decision 8 ), a
+map whose mean 2 sigma^2 there is below NV_CENSUS_FLOOR left out; read from the side files on disk, each name once ( the
+image list may hold one picture twice, under two filters or repeats )
+========================
+*/
+struct nvCensusEntry_t
+{
+	idStr	name;
+	int		width;
+	int		height;
+	double	meanAbsA;		// levels 2 to 4, weighted by 2 sigma^2
+	double	meanA;			// the same, signed: + the spread lies along the map's x ( the tangent ), - along y
+	double	mean2s2;		// levels 2 to 4, over their texels
+	double	shareStretched;	// the share of their 2 sigma^2 in blocks whose weighted mean | a | is above 0.5
+};
+
+class nvCensusByAniso_t : public idSort_Quick< nvCensusEntry_t, nvCensusByAniso_t >
+{
+public:
+	int Compare( const nvCensusEntry_t& a, const nvCensusEntry_t& b ) const
+	{
+		return ( a.meanAbsA > b.meanAbsA ) ? -1 : ( ( a.meanAbsA < b.meanAbsA ) ? 1 : idStr::Icmp( a.name, b.name ) );
+	}
+};
+
 static void R_NormalVarianceLoadedCensus()
 {
 	const bool on = image_normalVariance.GetBool();
@@ -1295,6 +1913,10 @@ static void R_NormalVarianceLoadedCensus()
 	int intrinsic = 0;
 	idStr examples;
 	int listed = 0;
+	idList<nvCensusEntry_t> census;		// WP-J12b
+	idHashIndex censusNames;
+	int unread = 0;
+	int tooFlat = 0;
 	for( int i = 0; i < globalImages->images.Num(); i++ )
 	{
 		const idImage* image = globalImages->images[i];
@@ -1322,6 +1944,57 @@ static void R_NormalVarianceLoadedCensus()
 				examples += va( " %s", image->GetName() );
 				listed++;
 			}
+
+			// WP-J12b: levels 2 to 4 of its side file, each name once
+			const int nameHash = censusNames.GenerateKey( image->GetName(), false );
+			bool seen = false;
+			for( int c = censusNames.First( nameHash ); c != -1 && !seen; c = censusNames.Next( c ) )
+			{
+				seen = ( idStr::Icmp( census[c].name, image->GetName() ) == 0 );
+			}
+			if( seen )
+			{
+				continue;
+			}
+			idBinaryImage side( "" );
+			if( !R_NormalVarianceLoadSideFor( image, side ) )
+			{
+				unread++;
+				continue;
+			}
+			double sum2s2 = 0.0;
+			double sumAbsA2s2 = 0.0;
+			double sumA2s2 = 0.0;
+			double stretched2s2 = 0.0;
+			double texels = 0.0;
+			for( int level = 2; level <= 4 && level < side.NumImages(); level++ )
+			{
+				nvLevelStats_t stats;
+				R_NormalVarianceLevelStats( side, level, stats );
+				sum2s2 += stats.sum2s2;
+				sumAbsA2s2 += stats.sumAbsA2s2;
+				sumA2s2 += stats.sumA2s2;
+				stretched2s2 += stats.shareStretched * stats.sum2s2;
+				texels += ( double )stats.width * stats.height;
+			}
+			// kept in the list, flat or not, so the name counts once
+			nvCensusEntry_t& entry = census.Alloc();
+			censusNames.Add( nameHash, census.Num() - 1 );
+			entry.name = image->GetName();
+			entry.width = side.GetFileHeader().width;
+			entry.height = side.GetFileHeader().height;
+			entry.meanAbsA = -1.0;		// flat: ranked last, not printed
+			entry.meanA = 0.0;
+			entry.mean2s2 = ( texels > 0.0 ) ? sum2s2 / texels : 0.0;
+			entry.shareStretched = 0.0;
+			if( texels <= 0.0 || sum2s2 < NV_CENSUS_FLOOR * texels )
+			{
+				tooFlat++;
+				continue;
+			}
+			entry.meanAbsA = sumAbsA2s2 / sum2s2;
+			entry.meanA = sumA2s2 / sum2s2;
+			entry.shareStretched = stretched2s2 / sum2s2;
 			continue;
 		}
 		fromBase++;
@@ -1338,15 +2011,29 @@ static void R_NormalVarianceLoadedCensus()
 	{
 		common->Printf( "  not in the setting's state:%s\n", examples.c_str() );
 	}
+
+	// WP-J12b: the ranking
+	if( fromSide > 0 )
+	{
+		census.SortWithTemplate( nvCensusByAniso_t() );
+		common->Printf( "  the direction at levels 2 to 4 ( weighted mean |a| ): %d ranked, %d too flat ( mean 2s2 below %.3f ), %d side files not read ( each name once )\n", census.Num() - tooFlat, tooFlat, NV_CENSUS_FLOOR, unread );
+		common->Printf( "     mean |a|  mean a  share |a|>0.5  mean 2s2   size         image\n" );
+		for( int i = 0; i < census.Num() && i < 10 && census[i].meanAbsA >= 0.0; i++ )
+		{
+			const nvCensusEntry_t& entry = census[i];
+			common->Printf( "  %2d  %6.3f   %+6.3f    %6.3f        %7.4f   %4d x %-4d  %s\n", i + 1, entry.meanAbsA, entry.meanA, entry.shareStretched, entry.mean2s2, entry.width, entry.height, entry.name.c_str() );
+		}
+	}
 }
 
 /*
 ========================
 R_NormalVarianceCompareSideFiles
 
-normalVarianceProbe compare: every _nv side file the search paths list under generated/, against its base: is its key
-the base's key as this build computes it, and does this build derive the same blocks ( how many differ, and by how many
-5-bit steps of red; every bit but red's must be the same )
+normalVarianceProbe compare: every _nv2 side file the search paths list under generated/, against its base: is its key
+the base's key as this build computes it, and does this build derive the same blocks ( how many differ, by how many
+5-bit steps of red and, WP-J12b, of blue; every other bit must be the same ). WP-J12's _nv files are not this build's:
+they are counted and left alone
 ========================
 */
 static void R_NormalVarianceCompareSideFiles()
@@ -1360,8 +2047,12 @@ static void R_NormalVarianceCompareSideFiles()
 	int filesDiffer = 0;
 	int blocks = 0;
 	int blocksDiffer = 0;
+	int redBlocks = 0;
+	int blueBlocks = 0;
 	int otherBits = 0;
 	int worstStep = 0;
+	int worstBlueStep = 0;
+	int oldSideFiles = 0;
 	int printed = 0;
 	uint64 deriveUs = 0;
 	uint64 keyUs = 0;
@@ -1378,8 +2069,9 @@ static void R_NormalVarianceCompareSideFiles()
 		idStr extension;
 		baseName.ExtractFileExtension( extension );
 		baseName.StripFileExtension();
-		if( !baseName.StripTrailingOnce( "_nv" ) )
+		if( !baseName.StripTrailingOnce( NORMAL_VARIANCE_SIDE_SUFFIX ) )
 		{
+			oldSideFiles += baseName.StripTrailingOnce( "_nv" ) ? 1 : 0;		// WP-J12's
 			continue;
 		}
 		if( extension.Length() > 0 )
@@ -1420,6 +2112,7 @@ static void R_NormalVarianceCompareSideFiles()
 		}
 		int fileBlocks = 0;
 		int fileWorst = 0;
+		int fileWorstBlue = 0;
 		for( int i = 0; i < nv.NumImages(); i++ )
 		{
 			const bimageImage_t& level = nv.GetImageHeader( i );
@@ -1439,9 +2132,14 @@ static void R_NormalVarianceCompareSideFiles()
 					continue;
 				}
 				fileBlocks++;
+				// red: the top 5 bits of each 565 word's high byte; blue ( WP-J12b ): the low 5 of its low byte
 				const int step = Max( idMath::Abs( ( a[9] >> 3 ) - ( b[9] >> 3 ) ), idMath::Abs( ( a[11] >> 3 ) - ( b[11] >> 3 ) ) );
+				const int blueStep = Max( idMath::Abs( ( a[8] & 0x1F ) - ( b[8] & 0x1F ) ), idMath::Abs( ( a[10] & 0x1F ) - ( b[10] & 0x1F ) ) );
 				fileWorst = Max( fileWorst, step );
-				if( memcmp( a, b, 9 ) != 0 || ( a[9] & 0x07 ) != ( b[9] & 0x07 ) || a[10] != b[10] || ( a[11] & 0x07 ) != ( b[11] & 0x07 ) || memcmp( a + 12, b + 12, 4 ) != 0 )
+				fileWorstBlue = Max( fileWorstBlue, blueStep );
+				redBlocks += ( step > 0 ) ? 1 : 0;
+				blueBlocks += ( blueStep > 0 ) ? 1 : 0;
+				if( memcmp( a, b, 8 ) != 0 || ( a[8] & 0xE0 ) != ( b[8] & 0xE0 ) || ( a[9] & 0x07 ) != ( b[9] & 0x07 ) || ( a[10] & 0xE0 ) != ( b[10] & 0xE0 ) || ( a[11] & 0x07 ) != ( b[11] & 0x07 ) || memcmp( a + 12, b + 12, 4 ) != 0 )
 				{
 					otherBits++;
 				}
@@ -1452,15 +2150,16 @@ static void R_NormalVarianceCompareSideFiles()
 			filesDiffer++;
 			blocksDiffer += fileBlocks;
 			worstStep = Max( worstStep, fileWorst );
+			worstBlueStep = Max( worstBlueStep, fileWorstBlue );
 			if( printed++ < 20 )
 			{
-				common->Printf( "  %s: %d blocks differ, by up to %d steps\n", sideName.c_str(), fileBlocks, fileWorst );
+				common->Printf( "  %s: %d blocks differ, by up to %d steps of red and %d of blue\n", sideName.c_str(), fileBlocks, fileWorst, fileWorstBlue );
 			}
 		}
 	}
 	fileSystem->FreeFileList( files );
-	common->Printf( "normalVarianceProbe compare: %d side files with a base ( %d without ): %d keyed to their base by this build's key, %d stale; of the keyed, %d refused, %d differ from this build's derivation in %d of %d blocks, by up to %d steps of red, %d blocks in other bits; keys %.1f ms, derivations %.1f ms in all\n",
-					sideFiles, noBase, keyed, stale, refused, filesDiffer, blocksDiffer, blocks, worstStep, otherBits, keyUs / 1000.0, deriveUs / 1000.0 );
+	common->Printf( "normalVarianceProbe compare: %d " NORMAL_VARIANCE_SIDE_SUFFIX " side files with a base ( %d without ): %d keyed to their base by this build's key, %d stale; of the keyed, %d refused, %d differ from this build's derivation in %d of %d blocks: %d in red by up to %d steps, %d in blue by up to %d steps, %d blocks in other bits; keys %.1f ms, derivations %.1f ms in all; %d WP-J12 _nv files left alone\n",
+					sideFiles, noBase, keyed, stale, refused, filesDiffer, blocksDiffer, blocks, redBlocks, worstStep, blueBlocks, worstBlueStep, otherBits, keyUs / 1000.0, deriveUs / 1000.0, oldSideFiles );
 }
 
 /*
@@ -1468,12 +2167,14 @@ static void R_NormalVarianceCompareSideFiles()
 normalVarianceProbe
 
 normalVarianceProbe <normal map>: the image's base file as a 2D TD_BUMP image resolves it ( mode 1's name first when
-image_mipFilter is set, then mode 0's, the shipped fallback ), its key, the state of its _nv side file, and per level the
-blocks with red and the mean and largest 2 sigma^2 the bake gives it. normalVarianceProbe loaded: the loaded normal maps
-by state. normalVarianceProbe compare: the side files on disk against this build. Without an argument: the self-test
+image_mipFilter is set, then mode 0's, the shipped fallback ), its key, the state of its _nv2 side file, and per level the
+blocks with red, the mean and largest 2 sigma^2 the bake gives it and ( WP-J12b ) the weighted mean | a | of blue and the
+share of 2 sigma^2 in blocks above 0.5. normalVarianceProbe loaded: the loaded normal maps by state, then the ten with the
+most direction at levels 2 to 4. normalVarianceProbe compare: the side files on disk against this build. Without an
+argument: the self-test
 ========================
 */
-CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> prints per mip level the mean and largest 2 sigma^2 the bake gives it and the blocks it patches, and its _nv side file's state; 'loaded' counts the loaded normal maps by state, 'compare' checks every side file on disk against this build; without an argument it runs the bake's self-test", NULL )
+CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> prints per mip level the mean and largest 2 sigma^2 the bake gives it, the blocks it patches and the direction its blue holds, and its _nv2 side file's state; 'loaded' counts the loaded normal maps by state and ranks them by direction; 'compare' checks every side file on disk against this build; without an argument it runs the bake's self-test", NULL )
 {
 	if( args.Argc() < 2 )
 	{
@@ -1554,11 +2255,11 @@ CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> 
 						keyed ? "matches" : "STALE against", same ? "equal" : "DIFFER from", ( t3 - t2 ) / 1000.0 );
 	}
 
-	common->Printf( "  level   size        blocks  with red  mean 2s2  largest 2s2\n" );
+	common->Printf( "  level   size        blocks  with red  mean 2s2  largest 2s2  mean |a|  mean a  share |a|>0.5\n" );
 	for( int i = 0; i < nv.NumImages(); i++ )
 	{
 		nvLevelStats_t stats;
 		R_NormalVarianceLevelStats( nv, i, stats );
-		common->Printf( "  %5d   %4d x %-4d  %6d  %8d  %8.5f  %8.5f\n", i, stats.width, stats.height, stats.blocks, stats.redBlocks, stats.mean2s2, stats.max2s2 );
+		common->Printf( "  %5d   %4d x %-4d  %6d  %8d  %8.5f  %8.5f     %6.3f  %+6.3f    %6.3f\n", i, stats.width, stats.height, stats.blocks, stats.redBlocks, stats.mean2s2, stats.max2s2, stats.meanAbsA, stats.meanA, stats.shareStretched );
 	}
 }
