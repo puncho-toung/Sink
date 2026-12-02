@@ -1,0 +1,821 @@
+// media_layers.inc.hlsl - the layer core of track M ( placed volumes as layered height fields, WP-M1a ).
+//
+// A volume's shape is a floor and a ceiling over its outline seen from above; a layer is the medium between fractions of
+// that height, its surfaces moved by 2D noise and blurred over its softness. MediaLayerOpticalDepth is the optical depth
+// of one layer along a segment of the volume's frame, in closed form between cuts: inside each step the shape's own
+// dome is exact ( c0 = h0 + ezp sqrt( 1 - |P|^2 ) over a plan region ) and only the noise is linear.
+//
+// This file stands alone: it includes nothing and reads no resource or constant, so any kernel of any renderer can
+// call it ( the GPU test kernel media_layers_test.cs.hlsl includes it and nothing else, which is the check ).
+// It is the float port of the reference model ( plans/renderer-upgrade/media-heightfield-2026-12-02/tools/
+// layers_model.py, tau_layer ); its CPU twin in double is renderer/MediaLayers.cpp. A change here is a change in all
+// three, and the model's case table ( renderer/MediaLayersCases.h ) is exported again. Every closed form is written in
+// the step's own line frame ( s from the point nearest the region's centre ), so that nothing cancels near a rim in float.
+
+#ifndef MEDIA_LAYERS_INC_HLSL
+#define MEDIA_LAYERS_INC_HLSL
+
+#define MEDIA_SHAPE_BOX			0
+#define MEDIA_SHAPE_ELLIPSOID	1	// a sphere when the radii match
+#define MEDIA_SHAPE_CAPSULE_X	2	// lying along x: radius ey ( = ez ), total half length ex
+#define MEDIA_SHAPE_CAPSULE_Z	3	// standing on z: radius ex ( = ey ), total half height ez
+
+#define ML_PI			3.14159265358979323846
+#define ML_MAX_STEPS	16			// the step rule's cap: 4 for a short piece of a ray, 16 for a long segment
+#define ML_MAX_KNOTS	16			// a box's ten rim kinks; a lying capsule's two borders and five crossings a region
+#define ML_MAX_TS		( ML_MAX_STEPS + 1 + ML_MAX_KNOTS )
+
+// one layer in its volume's frame ( z up ), plain units
+struct mediaLayerCore_t
+{
+	float4	shape;		// x the kind ( MEDIA_SHAPE_* ), yzw the half extents
+	float4	span;		// x layerBottom, y layerTop ( fractions 0..1 of the shape's height ), z density ( per unit ), w softness ( units )
+	float4	edge;		// x edgeTop, y edgeBottom ( units the edge noise moves the ceiling up and the floor down ), z noise frequency, w noise seed
+	float4	edge2;		// x noise bias, y rim ( units of the fade toward the outline, 0 none ), z interior noise amount ( 0 off ), w its frequency
+};
+
+// a plan region: the ceiling is h0 + ezp sqrt( 1 - |P|^2 ), P = ( ( x - cx ) ix, y iy ); the floor its mirror
+struct mediaLayerRegion_t
+{
+	int		index;		// a lying capsule's -x end 0, middle 1, +x end 2
+	float	cx;
+	float	ix;
+	float	iy;
+	float	h0;
+	float	ezp;
+};
+
+// a step's plan line: s = s0 + qn t from the point nearest the centre ( distance h ); rho = sqrt( 1 - h^2 );
+// the dome is S = sqrt( ( rho - |s| ) ( rho + |s| ) )
+struct mediaLayerLine_t
+{
+	float	s0;
+	float	qn;
+	float	h;
+	float	rho;
+};
+
+/*
+	The edge and interior noise: the model's stand-in of two products of sines, 0..1. A term whose period is under the
+	cut is left out, faded in up to twice the cut. WP-M1c replaces this one function with the 2D form of V4's slots.
+*/
+float MediaLayerNoise( float x, float y, float freq, float seed, float cut )
+{
+	float keep1 = 1.0;
+	float keep2 = 1.0;
+	if( cut > 0.0 )
+	{
+		keep1 = saturate( ( 2.0 * ML_PI / ( freq * 1.28 ) - cut ) / max( cut, 1e-9 ) );
+		keep2 = saturate( ( 2.0 * ML_PI / ( freq * 1.98 ) - cut ) / max( cut, 1e-9 ) );
+	}
+	const float a = sin( freq * x + 0.3 + seed ) * sin( freq * y * 0.8 + 1.1 + seed );
+	const float b = sin( freq * 1.7 * ( x + 0.6 * y ) + 2.0 + seed );
+	return 0.5 + 0.3 * keep1 * a + 0.2 * keep2 * b;
+}
+
+float MediaLayerFinestPeriod( float freq )
+{
+	return 2.0 * ML_PI / ( 1.98 * freq );
+}
+
+// the undisplaced shape's ceiling at a plan point the march has clipped to the outline ( rounding there must not empty a column )
+float MediaLayerShapeCeiling( mediaLayerCore_t L, float x, float y )
+{
+	const float3 e = L.shape.yzw;
+	const int kind = int( L.shape.x );
+	if( kind == MEDIA_SHAPE_BOX )
+	{
+		return e.z;
+	}
+	if( kind == MEDIA_SHAPE_ELLIPSOID )
+	{
+		const float2 p = float2( x / e.x, y / e.y );
+		return e.z * sqrt( max( 1.0 - dot( p, p ), 0.0 ) );
+	}
+	if( kind == MEDIA_SHAPE_CAPSULE_X )
+	{
+		const float r = e.y;
+		const float Lh = e.x - r;
+		const float2 p = float2( x - clamp( x, -Lh, Lh ), y ) / r;
+		return r * sqrt( max( 1.0 - dot( p, p ), 0.0 ) );
+	}
+	const float r = e.x;
+	const float2 p = float2( x, y ) / r;
+	return ( e.z - r ) + r * sqrt( max( 1.0 - dot( p, p ), 0.0 ) );
+}
+
+// how far inside the outline a plan point lies ( units, 0 on the rim )
+float MediaLayerPlanInset( mediaLayerCore_t L, float x, float y )
+{
+	const float3 e = L.shape.yzw;
+	const int kind = int( L.shape.x );
+	if( kind == MEDIA_SHAPE_BOX )
+	{
+		return min( e.x - abs( x ), e.y - abs( y ) );
+	}
+	if( kind == MEDIA_SHAPE_ELLIPSOID )
+	{
+		return ( 1.0 - length( float2( x / e.x, y / e.y ) ) ) * min( e.x, e.y );
+	}
+	if( kind == MEDIA_SHAPE_CAPSULE_X )
+	{
+		const float Lh = e.x - e.y;
+		return e.y - length( float2( x - clamp( x, -Lh, Lh ), y ) );
+	}
+	return e.x - length( float2( x, y ) );
+}
+
+// the layer at a plan point of the clipped segment: x the raw floor, y the raw ceiling ( below the floor where the noise
+// tears it ), z the modulation m, w the edge noise n ( less one half, plus the bias ). cuts: x edge noise, y interior
+float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts )
+{
+	const float c0 = MediaLayerShapeCeiling( L, x, y );
+	const float span = 2.0 * c0;
+	float f = -c0 + L.span.x * span;
+	float c = -c0 + L.span.y * span;
+	float n = 0.0;
+	if( L.edge.x != 0.0 || L.edge.y != 0.0 )
+	{
+		n = MediaLayerNoise( x, y, L.edge.z, L.edge.w, cuts.x ) - 0.5 + L.edge2.x;
+		const float k = saturate( span / ( L.edge.x + L.edge.y ) );
+		c += L.edge.x * n * k;
+		f -= L.edge.y * n * k;
+	}
+	float m = 1.0;
+	if( L.edge2.y > 0.0 )
+	{
+		m *= saturate( MediaLayerPlanInset( L, x, y ) / L.edge2.y );
+	}
+	if( L.edge2.z != 0.0 )
+	{
+		m *= 1.0 - L.edge2.z * MediaLayerNoise( x, y, L.edge2.w, 5.0, cuts.y );
+	}
+	return float4( f, c, m, n );
+}
+
+// the parameter range [ x, y ] of p0 -> p1 inside the box lo..hi; z > 0 when it is not empty
+float3 MediaLayerClipBox( float3 p0, float3 p1, float3 lo, float3 hi )
+{
+	const float3 d = p1 - p0;
+	float t0 = 0.0;
+	float t1 = 1.0;
+	[unroll]
+	for( int i = 0; i < 3; i++ )
+	{
+		if( abs( d[i] ) < 1e-12 )
+		{
+			if( p0[i] < lo[i] || p0[i] > hi[i] )
+			{
+				return float3( 0.0, 0.0, 0.0 );
+			}
+			continue;
+		}
+		const float a = ( lo[i] - p0[i] ) / d[i];
+		const float b = ( hi[i] - p0[i] ) / d[i];
+		t0 = max( t0, min( a, b ) );
+		t1 = min( t1, max( a, b ) );
+	}
+	return float3( t0, t1, t1 > t0 ? 1.0 : 0.0 );
+}
+
+// where the plan line p0 + t d ( in coordinates where the circle is the unit circle ) is inside it: shifted to the line's
+// nearest point so that nothing cancels on a long line against a small circle; z > 0 when it is
+float3 MediaLayerLineUnitDisc( float2 p0, float2 d )
+{
+	const float dd = dot( d, d );
+	const float tc = -dot( p0, d ) / dd;
+	const float hp = length( p0 + tc * d );
+	if( hp >= 1.0 )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+	const float half = sqrt( ( 1.0 - hp ) * ( 1.0 + hp ) / dd );
+	return float3( tc - half, tc + half, 1.0 );
+}
+
+// the parameter range of a -> b whose plan point lies in the outline ( convex: one interval ); z > 0 when not empty
+float3 MediaLayerPlanClip( mediaLayerCore_t L, float3 a, float3 b )
+{
+	const float3 e = L.shape.yzw;
+	const int kind = int( L.shape.x );
+	const float3 d = b - a;
+	if( kind == MEDIA_SHAPE_ELLIPSOID || kind == MEDIA_SHAPE_CAPSULE_Z )
+	{
+		const float2 rr = float2( e.x, kind == MEDIA_SHAPE_ELLIPSOID ? e.y : e.x );
+		const float2 dn = d.xy / rr;
+		const float2 an = a.xy / rr;
+		if( dot( dn, dn ) < 1e-18 )
+		{
+			return float3( 0.0, 1.0, dot( an, an ) <= 1.0 ? 1.0 : 0.0 );
+		}
+		float3 h = MediaLayerLineUnitDisc( an, dn );
+		h.xy = float2( max( h.x, 0.0 ), min( h.y, 1.0 ) );
+		return float3( h.xy, ( h.z > 0.0 && h.y > h.x ) ? 1.0 : 0.0 );
+	}
+	if( kind == MEDIA_SHAPE_CAPSULE_X )
+	{
+		// the stadium: a rectangle and two discs; convex, so the union of their pieces is one interval
+		const float r = e.y;
+		const float Lh = e.x - r;
+		float3 iv = MediaLayerClipBox( a, b, float3( -Lh, -r, -1e30 ), float3( Lh, r, 1e30 ) );
+		[unroll]
+		for( int side = 0; side < 2; side++ )
+		{
+			const float2 q0 = float2( a.x - ( ( side != 0 ) ? Lh : -Lh ), a.y ) / r;
+			float3 h;
+			if( dot( d.xy, d.xy ) < 1e-18 )
+			{
+				h = float3( 0.0, 1.0, dot( q0, q0 ) <= 1.0 ? 1.0 : 0.0 );
+			}
+			else
+			{
+				h = MediaLayerLineUnitDisc( q0, d.xy / r );
+				h.xy = float2( max( h.x, 0.0 ), min( h.y, 1.0 ) );
+				h.z = ( h.z > 0.0 && h.y > h.x ) ? 1.0 : 0.0;
+			}
+			if( h.z > 0.0 )
+			{
+				iv = ( iv.z > 0.0 ) ? float3( min( iv.x, h.x ), max( iv.y, h.y ), 1.0 ) : h;
+			}
+		}
+		return iv;
+	}
+	return MediaLayerClipBox( a, b, float3( -e.x, -e.y, -1e30 ), float3( e.x, e.y, 1e30 ) );
+}
+
+/*
+	THE STEP RULE: x the step count, y the edge noise's cut, z the interior noise's cut. A linear surface inside a step
+	of plan length h misses a sine of amplitude A and period P by at most A ( 2 pi / P )^2 h^2 / 8; that is kept under
+	max( softness / 4, 0.5 ) for the edge noise and 0.02 of the density for the interior noise; steps stay under half
+	the rim. N = ceil( need ), capped. The cut is half the period N steps can follow: it leaves the noise alone while
+	need <= N and fades the finest term out between need = cap and twice the cap, continuously.
+*/
+float3 MediaLayerStepPlan( mediaLayerCore_t L, float softness, float plan, int nmax, float footprint )
+{
+	const float tol = max( 0.25 * softness, 0.5 );
+	const float A = L.edge.x + L.edge.y;
+	const float needE = ( A > 0.0 ) ? plan * ( 1.98 * L.edge.z ) * sqrt( A / ( 8.0 * tol ) ) : 0.0;
+	const float needI = ( L.edge2.z != 0.0 ) ? plan * ( 1.98 * L.edge2.w ) * sqrt( L.edge2.z / 0.16 ) : 0.0;
+	float need = max( 1.0, max( needE, needI ) );
+	if( L.edge2.y != 0.0 )
+	{
+		need = max( need, plan / ( 0.5 * L.edge2.y ) );
+	}
+	const float N = min( max( ceil( need - 1e-6 ), 1.0 ), float( nmax ) );
+	const float cutE = ( A > 0.0 ) ? max( 2.0 * footprint, 0.5 * ( needE / N ) * MediaLayerFinestPeriod( L.edge.z ) ) : 2.0 * footprint;
+	const float cutI = ( L.edge2.z != 0.0 ) ? max( 2.0 * footprint, 0.5 * ( needI / N ) * MediaLayerFinestPeriod( L.edge2.w ) ) : 2.0 * footprint;
+	return float3( N, cutE, cutI );
+}
+
+mediaLayerRegion_t MediaLayerRegion( mediaLayerCore_t L, float x )
+{
+	const float3 e = L.shape.yzw;
+	const int kind = int( L.shape.x );
+	mediaLayerRegion_t r;
+	r.index = 1;
+	r.cx = 0.0;
+	r.h0 = 0.0;
+	r.ix = 1.0 / e.x;
+	r.iy = 1.0 / e.y;
+	r.ezp = e.z;
+	if( kind == MEDIA_SHAPE_BOX )
+	{
+		r.ix = 0.0;
+		r.iy = 0.0;
+	}
+	else if( kind == MEDIA_SHAPE_CAPSULE_X )
+	{
+		const float Lh = e.x - e.y;
+		r.ix = 1.0 / e.y;
+		r.iy = 1.0 / e.y;
+		r.ezp = e.y;
+		if( x > Lh )
+		{
+			r.index = 2;
+			r.cx = Lh;
+		}
+		else if( x < -Lh )
+		{
+			r.index = 0;
+			r.cx = -Lh;
+		}
+		else
+		{
+			r.ix = 0.0;
+		}
+	}
+	else if( kind == MEDIA_SHAPE_CAPSULE_Z )
+	{
+		r.ix = 1.0 / e.x;
+		r.iy = 1.0 / e.x;
+		r.h0 = e.z - e.x;
+		r.ezp = e.x;
+	}
+	return r;
+}
+
+mediaLayerLine_t MediaLayerLineFrame( float2 P0, float2 Q )
+{
+	mediaLayerLine_t fr;
+	fr.qn = length( Q );
+	fr.s0 = dot( P0, Q ) / fr.qn;
+	fr.h = abs( P0.x * Q.y - P0.y * Q.x ) / fr.qn;
+	fr.rho = sqrt( max( ( 1.0 - fr.h ) * ( 1.0 + fr.h ), 0.0 ) );
+	return fr;
+}
+
+float MediaLayerS( float s, float rho )
+{
+	return sqrt( max( ( rho - abs( s ) ) * ( rho + abs( s ) ), 0.0 ) );
+}
+
+/*
+	The t in ( 0, 1 ) where A S( t ) = m0 + m1 t on a step's plan line: x, y the roots, z how many. With b = m1 / qn the
+	right side is ( m0 - b s0 ) + b s. Where |b| <= |A|: sqrt( rho^2 - s^2 ) = al + be s, whose squared equation has the
+	discriminant ( R - |al| ) ( R + |al| ), R = rho sqrt( 1 + be^2 ): linear in the heights, so its sign holds to the last
+	bit. Else ( a steep ray ) g S = s - sp, g = A / b, solved for t directly. A root of the wrong sign only adds a cut.
+	fr.qn == 0: a linear surface ( S constant, folded into m0 by the caller ).
+*/
+float3 MediaLayerSqrtLineRoots( float A, float m0, float m1, mediaLayerLine_t fr )
+{
+	float2 t = float2( -1.0, -1.0 );
+	if( A == 0.0 || fr.qn == 0.0 )
+	{
+		if( m1 != 0.0 )
+		{
+			t.x = -m0 / m1;
+		}
+	}
+	else
+	{
+		const float b = m1 / fr.qn;
+		if( abs( b ) <= abs( A ) )
+		{
+			const float al = ( m0 - b * fr.s0 ) / A;
+			const float be = b / A;
+			const float k = 1.0 + be * be;
+			const float R = fr.rho * sqrt( k );
+			const float D = ( R - abs( al ) ) * ( R + abs( al ) );
+			if( D >= 0.0 )
+			{
+				const float ab = al * be;
+				const float q = -( ab + ( ab >= 0.0 ? sqrt( D ) : -sqrt( D ) ) );
+				if( q != 0.0 )
+				{
+					t = ( float2( q / k, ( al - fr.rho ) * ( al + fr.rho ) / q ) - fr.s0 ) / fr.qn;
+				}
+				else
+				{
+					t.x = -fr.s0 / fr.qn;
+				}
+			}
+		}
+		else
+		{
+			const float g = A / b;
+			const float u = A / m1;
+			const float k = 1.0 + g * g;
+			const float sp = fr.s0 - m0 / b;
+			const float R = fr.rho * sqrt( k );
+			const float D = ( R - abs( sp ) ) * ( R + abs( sp ) );
+			if( D >= 0.0 )
+			{
+				const float base = -m0 / m1 - g * u * fr.s0;
+				const float d = abs( u ) * sqrt( D );
+				t = float2( base - d, base + d ) / k;
+			}
+		}
+	}
+	const bool okx = t.x > 0.0 && t.x < 1.0;
+	const bool oky = t.y > 0.0 && t.y < 1.0;
+	return float3( okx ? t.x : t.y, okx ? t.y : -1.0, float( okx ) + float( oky ) );
+}
+
+// x - sin x, by its series under 0.4 ( float loses it there )
+float MediaLayerXMinusSin( float x )
+{
+	if( x < 0.4 )
+	{
+		const float x2 = x * x;
+		return ( x * x2 / 6.0 ) * ( 1.0 - x2 / 20.0 * ( 1.0 - x2 / 42.0 * ( 1.0 - x2 / 72.0 ) ) );
+	}
+	return x - sin( x );
+}
+
+/*
+	The closed integrals over the piece [ ta, tb ] of a step: x of S, y of ( S - S( tm ) ), z of ( t - tm ) S, tm the
+	middle. In s, S is the height of a circle's arc of radius rho: x qn is the trapezoid under the chord plus the circular
+	segment rho^2 ( x - sin x ) / 2, x the arc's angle; z q2 = -sm ds^3 / ( 6 ( ha + hb ) ) + sm rho^2 G( x / 2 ) / cos( x / 2 ),
+	G( d ) = ( 2/3 ) sin^3 d - cos d ( d - sin d cos d ), by its series under x = 0.5. Nothing cancels. The piece's ends
+	are clamped to the circle first ( rounding at the plan clip ), and z moved back to the unclamped middle.
+*/
+float3 MediaLayerIntSqrt( mediaLayerLine_t fr, float ta, float tb )
+{
+	const float rho = fr.rho;
+	const float dt = tb - ta;
+	const float tm = 0.5 * ( ta + tb );
+	const float sau = fr.s0 + fr.qn * ta;
+	const float sbu = fr.s0 + fr.qn * tb;
+	const float sa = clamp( sau, -rho, rho );
+	const float sb = clamp( sbu, -rho, rho );
+	const float Sm = MediaLayerS( fr.s0 + fr.qn * tm, rho );
+	if( sb <= sa )
+	{
+		return float3( 0.0, -dt * Sm, 0.0 );
+	}
+	const float ds = sb - sa;
+	const float ha = MediaLayerS( sa, rho );
+	const float hb = MediaLayerS( sb, rho );
+	const float hs = ha + hb;
+	const float dh = ( hs > 0.0 ) ? -ds * ( sa + sb ) / hs : 0.0;
+	const float x = ( rho > 0.0 ) ? 2.0 * asin( min( length( float2( ds, dh ) ) / ( 2.0 * rho ), 1.0 ) ) : 0.0;
+	const float seg = 0.5 * rho * rho * MediaLayerXMinusSin( x );
+	const float IS = ( 0.5 * ds * hs + seg ) / fr.qn;
+	const float sm = 0.5 * ( sa + sb );
+	float E = IS - dt * Sm;
+	if( sa == sau && sb == sbu )
+	{
+		const float hm = MediaLayerS( sm, rho );
+		if( ( ha + hm ) > 0.0 && ( hb + hm ) > 0.0 )
+		{
+			E = 0.25 * ds * ( ( sm + sa ) / ( ha + hm ) - ( sm + sb ) / ( hb + hm ) ) * dt + seg / fr.qn;
+		}
+	}
+	const float d = 0.5 * x;
+	float j1;
+	if( x < 2.9 && hs > 0.0 )
+	{
+		float G;
+		if( x < 0.5 )
+		{
+			const float x2 = x * x;
+			G = ( x2 * x2 * x / 240.0 ) * ( 1.0 - x2 * ( 11.0 / 168.0 - ( 17.0 / 8064.0 ) * x2 ) );
+		}
+		else
+		{
+			const float sd = sin( d );
+			const float cd = cos( d );
+			G = ( 2.0 / 3.0 ) * sd * sd * sd - cd * ( d - sd * cd );
+		}
+		j1 = -sm * ds * ds * ds / ( 6.0 * hs ) + sm * rho * rho * G / cos( d );
+	}
+	else
+	{
+		const float k = ( hs > 0.0 ) ? sm * ds / hs : 0.0;
+		j1 = ( 2.0 / 3.0 ) * k * k * k - sm * seg;
+	}
+	const float J1 = j1 / ( fr.qn * fr.qn ) + ( ( sm - ( fr.s0 + fr.qn * tm ) ) / fr.qn ) * IS;
+	return float3( IS, E, J1 );
+}
+
+void MediaLayerAddKnot( inout float ts[ML_MAX_TS], inout int count, float t )
+{
+	if( t > 0.0 && t < 1.0 && count < ML_MAX_TS )
+	{
+		ts[count] = t;
+		count++;
+	}
+}
+
+void MediaLayerAddLinearKnot( inout float ts[ML_MAX_TS], inout int count, float c0, float c1 )
+{
+	if( abs( c1 ) > 1e-6 )
+	{
+		MediaLayerAddKnot( ts, count, -c0 / c1 );
+	}
+}
+
+// where a -> b crosses a lying capsule's region borders, the noise's zone border 2 c0 = edgeTop + edgeBottom, and with a
+// rim the band's inner edge, a box's rim kinks and a curved shape's nearest approach to its centre: steps end there
+void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts[ML_MAX_TS], inout int count )
+{
+	const float3 e = L.shape.yzw;
+	const int kind = int( L.shape.x );
+	const float3 seg = b - a;
+	const float rim = L.edge2.y;
+	if( kind == MEDIA_SHAPE_BOX )
+	{
+		if( rim > 0.0 )
+		{
+			MediaLayerAddLinearKnot( ts, count, a.x, seg.x );
+			MediaLayerAddLinearKnot( ts, count, a.x - ( e.x - rim ), seg.x );
+			MediaLayerAddLinearKnot( ts, count, a.x + ( e.x - rim ), seg.x );
+			MediaLayerAddLinearKnot( ts, count, a.y, seg.y );
+			MediaLayerAddLinearKnot( ts, count, a.y - ( e.y - rim ), seg.y );
+			MediaLayerAddLinearKnot( ts, count, a.y + ( e.y - rim ), seg.y );
+			// the diagonals sx x - sy y = ex - ey, where the nearer edge changes
+			[unroll]
+			for( int i = 0; i < 4; i++ )
+			{
+				const float sx = ( i < 2 ) ? 1.0 : -1.0;
+				const float sy = ( ( i & 1 ) != 0 ) ? -1.0 : 1.0;
+				MediaLayerAddLinearKnot( ts, count, sx * a.x - sy * a.y - ( e.x - e.y ), sx * seg.x - sy * seg.y );
+			}
+		}
+		return;
+	}
+	int numRegions = 1;
+	float regionX[3] = { 0.0, 0.0, 0.0 };
+	if( kind == MEDIA_SHAPE_CAPSULE_X )
+	{
+		const float Lh = e.x - e.y;
+		MediaLayerAddLinearKnot( ts, count, a.x + Lh, seg.x );
+		MediaLayerAddLinearKnot( ts, count, a.x - Lh, seg.x );
+		regionX[0] = -Lh - 1.0;
+		regionX[2] = Lh + 1.0;
+		numRegions = 3;
+	}
+	const float A = L.edge.x + L.edge.y;
+	for( int i = 0; i < numRegions; i++ )
+	{
+		const mediaLayerRegion_t reg = MediaLayerRegion( L, regionX[i] );
+		const float2 P0 = float2( ( a.x - reg.cx ) * reg.ix, a.y * reg.iy );
+		const float2 Q = float2( seg.x * reg.ix, seg.y * reg.iy );
+		if( dot( Q, Q ) < 1e-10 )
+		{
+			continue;
+		}
+		const mediaLayerLine_t fr = MediaLayerLineFrame( P0, Q );
+		float cand[5] = { -1.0, -1.0, -1.0, -1.0, -1.0 };
+		float radii[2] = { -1.0, -1.0 };
+		if( A > 0.0 )
+		{
+			const float st = ( 0.5 * A - reg.h0 ) / reg.ezp;
+			if( st > 0.0 && st < 1.0 )
+			{
+				radii[0] = sqrt( ( 1.0 - st ) * ( 1.0 + st ) );		// |P| at the zone border
+			}
+		}
+		if( rim > 0.0 )
+		{
+			const float scale = ( kind == MEDIA_SHAPE_ELLIPSOID ) ? min( e.x, e.y ) : ( ( kind == MEDIA_SHAPE_CAPSULE_X ) ? e.y : e.x );
+			if( rim < scale )
+			{
+				radii[1] = 1.0 - rim / scale;							// |P| at the band's inner edge
+			}
+			cand[4] = -fr.s0 / fr.qn;									// the nearest approach
+		}
+		[unroll]
+		for( int k = 0; k < 2; k++ )
+		{
+			if( radii[k] > 0.0 && fr.h < radii[k] )
+			{
+				const float dd = sqrt( ( radii[k] - fr.h ) * ( radii[k] + fr.h ) );
+				cand[2 * k] = ( -dd - fr.s0 ) / fr.qn;
+				cand[2 * k + 1] = ( dd - fr.s0 ) / fr.qn;
+			}
+		}
+		[unroll]
+		for( int j = 0; j < 5; j++ )
+		{
+			const float t = cand[j];
+			if( t > 0.0 && t < 1.0 && MediaLayerRegion( L, a.x + t * seg.x ).index == reg.index )
+			{
+				MediaLayerAddKnot( ts, count, t );
+			}
+		}
+	}
+}
+
+void MediaLayerSortUnique( inout float v[ML_MAX_TS], inout int count )
+{
+	for( int i = 1; i < count; i++ )
+	{
+		const float x = v[i];
+		int j = i - 1;
+		while( j >= 0 && v[j] > x )
+		{
+			v[j + 1] = v[j];
+			j--;
+		}
+		v[j + 1] = x;
+	}
+	int n = 0;
+	for( int k = 0; k < count; k++ )
+	{
+		if( n == 0 || v[k] != v[n - 1] )
+		{
+			v[n] = v[k];
+			n++;
+		}
+	}
+	count = n;
+}
+
+// sorts four values in registers ( a comparator network )
+float4 MediaLayerSort4( float4 v )
+{
+	float2 lo = min( v.xy, v.zw );
+	float2 hi = max( v.xy, v.zw );
+	const float a = min( lo.x, lo.y );
+	const float b = max( lo.x, lo.y );
+	const float c = min( hi.x, hi.y );
+	const float d = max( hi.x, hi.y );
+	return float4( a, min( b, c ), max( b, c ), d );
+}
+
+/*
+	The integral over [ ua, ub ] of m( t ) R( x( t ) ), x( t ) = A S( t ) + l0 + l1 t a surface's height over the ray ( on a
+	step with fr.qn = 0 the surface is linear and A is 0 ), R( x ) = clamp( x / w + 1/2, 0, 1 ) ( w = 0: the step ),
+	m( t ) = mm0 + dm t. Cut where x crosses -w/2 and +w/2 ( four roots at most, sorted in registers ); on each piece R is
+	0, 1 or the ramp, whose integral is closed; each piece is clamped to [ 0, the integral of m ].
+*/
+float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLine_t fr, float ua, float ub, float mm0, float dm )
+{
+	const float hw = 0.5 * w;
+	float4 r = float4( ub, ub, ub, ub );
+	{
+		const float3 lo = MediaLayerSqrtLineRoots( A, ( w > 0.0 ? -hw : 0.0 ) - l0, -l1, fr );
+		r.x = ( lo.z > 0.0 && lo.x > ua && lo.x < ub ) ? lo.x : ub;
+		r.y = ( lo.z > 1.0 && lo.y > ua && lo.y < ub ) ? lo.y : ub;
+	}
+	if( w > 0.0 )
+	{
+		const float3 up = MediaLayerSqrtLineRoots( A, hw - l0, -l1, fr );
+		r.z = ( up.z > 0.0 && up.x > ua && up.x < ub ) ? up.x : ub;
+		r.w = ( up.z > 1.0 && up.y > ua && up.y < ub ) ? up.y : ub;
+	}
+	r = MediaLayerSort4( r );
+	float acc = 0.0;
+	float pa = ua;
+	[unroll]
+	for( int i = 0; i < 5; i++ )
+	{
+		const float pb = ( i < 4 ) ? r[min( i, 3 )] : ub;
+		const float du = pb - pa;
+		if( du > 0.0 )
+		{
+			const float um = 0.5 * ( pa + pb );
+			const float mm = mm0 + dm * um;
+			const float Sm = ( fr.qn > 0.0 ) ? MediaLayerS( fr.s0 + fr.qn * um, fr.rho ) : 0.0;
+			const float xm = A * Sm + l0 + l1 * um;
+			const float full = du * mm;
+			float part = 0.0;
+			if( ( w <= 0.0 ) ? ( xm > 0.0 ) : ( xm >= hw ) )
+			{
+				part = full;
+			}
+			else if( w > 0.0 && xm > -hw )
+			{
+				float3 ISEJ = float3( 0.0, 0.0, 0.0 );
+				if( fr.qn > 0.0 && A != 0.0 )
+				{
+					ISEJ = MediaLayerIntSqrt( fr, pa, pb );
+				}
+				part = ( mm * ( xm * du + A * ISEJ.y ) + dm * ( A * ISEJ.z + l1 * du * du * du / 12.0 ) ) / w + 0.5 * full;
+				part = clamp( part, 0.0, full );
+			}
+			acc += part;
+			pa = pb;
+		}
+	}
+	return acc;
+}
+
+/*
+	The optical depth of one layer along p0 -> p1 ( volume frame ). maxSteps caps the steps the noise asks for ( 4 for
+	a short piece of a ray, 16 for a long segment ); footprintH keeps the noise from periods under two footprints;
+	footprintV widens the softness to sqrt( softness^2 + footprintV^2 ). stepInfo: x the step count ( -1 when the segment
+	misses the layer ), y the edge noise's cut, z the interior noise's.
+*/
+float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxSteps, float footprintH, float footprintV, out float3 stepInfo )
+{
+	stepInfo = float3( -1.0, 0.0, 0.0 );
+	if( L.span.y <= L.span.x && L.edge.x == 0.0 && L.edge.y == 0.0 )
+	{
+		return 0.0;		// no thickness, and no noise to give it one
+	}
+	const float w = ( footprintV > 0.0 ) ? sqrt( L.span.w * L.span.w + footprintV * footprintV ) : L.span.w;
+
+	// clip to the layer's height range ( the shape's box grown by the noise's reach and half the softness ), then to its outline
+	const float reach = 0.5 * max( L.edge.x, L.edge.y ) * ( 1.0 + 2.0 * abs( L.edge2.x ) ) + 0.5 * w + 1e-3;
+	const float3 hi = L.shape.yzw + float3( 0.0, 0.0, reach );
+	const float3 tt = MediaLayerClipBox( p0, p1, -hi, hi );
+	if( tt.z <= 0.0 )
+	{
+		return 0.0;
+	}
+	const float3 a0 = p0 + tt.x * ( p1 - p0 );
+	const float3 b0 = p0 + tt.y * ( p1 - p0 );
+	const float3 tp = MediaLayerPlanClip( L, a0, b0 );
+	if( tp.z <= 0.0 )
+	{
+		return 0.0;
+	}
+	const float3 a = a0 + tp.x * ( b0 - a0 );
+	const float3 b = a0 + tp.y * ( b0 - a0 );
+	const float3 seg = b - a;
+	const float3 plan = MediaLayerStepPlan( L, w, length( seg.xy ), min( maxSteps, ML_MAX_STEPS ), footprintH );
+	const int N = int( plan.x );
+	stepInfo = plan;
+
+	// the step ends: N even steps and the knots
+	float ts[ML_MAX_TS];
+	int numTs = 0;
+	for( int i = 0; i < N; i++ )
+	{
+		ts[numTs] = float( i ) / float( N );
+		numTs++;
+	}
+	ts[numTs] = 1.0;
+	numTs++;
+	MediaLayerPlanKnots( L, a, b, ts, numTs );
+	MediaLayerSortUnique( ts, numTs );
+
+	const float seglen = length( seg );
+	const float top = L.edge.x;
+	const float bottom = L.edge.y;
+	const float An = top + bottom;
+	const float la = L.span.x;
+	const float lb = L.span.y;
+	float total = 0.0;
+	float3 pa = a + ts[0] * seg;
+	float4 va = MediaLayerAt( L, pa.x, pa.y, plan.yz );
+	for( int s = 0; s < numTs - 1; s++ )
+	{
+		const float3 pb = a + ts[s + 1] * seg;
+		const float4 vb = MediaLayerAt( L, pb.x, pb.y, plan.yz );
+		if( va.z > 0.0 || vb.z > 0.0 )
+		{
+			const float dz = pb.z - pa.z;
+			const mediaLayerRegion_t reg = MediaLayerRegion( L, 0.5 * ( pa.x + pb.x ) );
+			const float2 P0 = float2( ( pa.x - reg.cx ) * reg.ix, pa.y * reg.iy );
+			const float2 Q = float2( ( pb.x - pa.x ) * reg.ix, ( pb.y - pa.y ) * reg.iy );
+
+			// each surface as A S( t ) + a linear part through its value at the step's ends, written without A S so
+			// nothing cancels; in zone 2 ( the shape thinner than the noise's reach ) the noise scales with the thickness,
+			// so A takes the ends' mean noise. A step whose plan point hardly moves has linear surfaces.
+			mediaLayerLine_t fr;
+			fr.s0 = 0.0;
+			fr.qn = 0.0;
+			fr.h = 0.0;
+			fr.rho = 0.0;
+			float Ac = 0.0;
+			float Af = 0.0;
+			float2 Lc = float2( va.y, vb.y );
+			float2 Lf = float2( va.x, vb.x );
+			if( dot( Q, Q ) >= 1e-10 )
+			{
+				fr = MediaLayerLineFrame( P0, Q );
+				const float2 Sj = float2( MediaLayerS( fr.s0, fr.rho ), MediaLayerS( fr.s0 + fr.qn, fr.rho ) );
+				const bool zone2 = An > 0.0 && 2.0 * ( reg.h0 + reg.ezp * MediaLayerS( fr.s0 + 0.5 * fr.qn, fr.rho ) ) < An;
+				const float2 nj = float2( va.w, vb.w );
+				if( zone2 )
+				{
+					const float nbar = 0.5 * ( va.w + vb.w );
+					const float kc = 2.0 * top / An;
+					const float kf = 2.0 * bottom / An;
+					Ac = reg.ezp * ( ( 2.0 * lb - 1.0 ) + kc * nbar );
+					Af = reg.ezp * ( ( 2.0 * la - 1.0 ) - kf * nbar );
+					Lc = reg.h0 * ( ( 2.0 * lb - 1.0 ) + kc * nj ) + reg.ezp * Sj * kc * ( nj - nbar );
+					Lf = reg.h0 * ( ( 2.0 * la - 1.0 ) - kf * nj ) - reg.ezp * Sj * kf * ( nj - nbar );
+				}
+				else
+				{
+					Ac = reg.ezp * ( 2.0 * lb - 1.0 );
+					Af = reg.ezp * ( 2.0 * la - 1.0 );
+					Lc = reg.h0 * ( 2.0 * lb - 1.0 ) + top * nj;
+					Lf = reg.h0 * ( 2.0 * la - 1.0 ) - bottom * nj;
+				}
+			}
+			const float lc0 = Lc.x - pa.z;
+			const float lc1 = ( Lc.y - Lc.x ) - dz;
+			const float lf0 = Lf.x - pa.z;
+			const float lf1 = ( Lf.y - Lf.x ) - dz;
+
+			// the tear: c - f = ( Ac - Af ) S + g0 + g1 t; on each piece where it is positive the ceiling's and the
+			// floor's integrals are taken apart
+			const float g0 = lc0 - lf0;
+			const float g1 = lc1 - lf1;
+			const float3 tear = MediaLayerSqrtLineRoots( Ac - Af, -g0, -g1, fr );
+			float4 cuts = float4( tear.z > 0.0 ? tear.x : 1.0, tear.z > 1.0 ? tear.y : 1.0, 1.0, 1.0 );
+			cuts.xy = float2( min( cuts.x, cuts.y ), max( cuts.x, cuts.y ) );
+			const float mA = va.z;
+			const float dm = vb.z - va.z;
+			float acc = 0.0;
+			float ua = 0.0;
+			[unroll]
+			for( int k = 0; k < 3; k++ )
+			{
+				const float ub = ( k < 2 ) ? cuts[k] : 1.0;
+				if( ub > ua )
+				{
+					const float um = 0.5 * ( ua + ub );
+					const float Sm = ( fr.qn > 0.0 ) ? MediaLayerS( fr.s0 + fr.qn * um, fr.rho ) : 0.0;
+					if( ( Ac - Af ) * Sm + g0 + g1 * um > 0.0 )
+					{
+						const float piece = MediaLayerRampIntegral( Ac, lc0, lc1, w, fr, ua, ub, mA, dm ) - MediaLayerRampIntegral( Af, lf0, lf1, w, fr, ua, ub, mA, dm );
+						acc += max( piece, 0.0 );
+					}
+					ua = ub;
+				}
+			}
+			total += L.span.z * seglen * ( ts[s + 1] - ts[s] ) * acc;
+		}
+		pa = pb;
+		va = vb;
+	}
+	return total;
+}
+
+#endif // MEDIA_LAYERS_INC_HLSL
