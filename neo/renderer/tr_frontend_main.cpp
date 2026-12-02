@@ -573,6 +573,64 @@ public:
 	}
 };
 
+// ---- TRACK J ( WP-J35 ): a lower bound of the minimum over the unit sphere of f( n ) = sum_j a[j] m_j( n ),
+// m = ( 1, y, z, x, xy, yz, 3z^2 - 1, xz, x^2 - y^2 ) ( the guard's folded basis ). On the sphere 3z^2 - 1 = 2z^2 - x^2 - y^2,
+// so f = n.A.n + g.n + h, and for every mu with A - mu I positive definite min f >= h + mu - g.( A - mu I )^-1.g / 4 ( the
+// Lagrangian dual; any such mu gives a valid bound, the best one the exact minimum ). mu by bisection on the dual's slope
+// 1 - |x|^2 / 4, x = ( A - mu I )^-1 g, from below the smallest eigenvalue ( Gershgorin, less a margin ) to the smallest
+// diagonal entry. Plain arithmetic, no library ( review stage 2 ) ----
+static double R_J35SphereMinLowerBound( const double a[9] )
+{
+	// first the cheap certificate: each basis term's largest magnitude on the sphere is 1, 1, 1, 1/2, 1/2, 2, 1/2, 1 ( j = 1..8 );
+	// a channel that cannot go below zero needs no solve, and one that is zero gives exactly 0 ( no rounding below it )
+	const double termMax[9] = { 0.0, 1.0, 1.0, 1.0, 0.5, 0.5, 2.0, 0.5, 1.0 };
+	double cert = a[0];
+	for( int j = 1; j < 9; j++ )
+	{
+		cert -= fabs( a[j] ) * termMax[j];
+	}
+	if( cert >= 0.0 )
+	{
+		return cert;
+	}
+	const double A[3][3] = { { a[8] - a[6], 0.5 * a[4], 0.5 * a[7] }, { 0.5 * a[4], -a[8] - a[6], 0.5 * a[5] }, { 0.5 * a[7], 0.5 * a[5], 2.0 * a[6] } };
+	const double g[3] = { a[3], a[1], a[2] };
+	double lo = 1e300, hi = 1e300;
+	for( int i = 0; i < 3; i++ )
+	{
+		lo = Min( lo, A[i][i] - fabs( A[i][( i + 1 ) % 3] ) - fabs( A[i][( i + 2 ) % 3] ) );
+		hi = Min( hi, A[i][i] );
+	}
+	lo -= 1.0 + fabs( g[0] ) + fabs( g[1] ) + fabs( g[2] );
+	double best = -1e300;
+	for( int it = 0; it < 64; it++ )
+	{
+		const double mu = ( it == 0 ) ? lo : 0.5 * ( lo + hi );
+		const double m00 = A[0][0] - mu, m11 = A[1][1] - mu, m22 = A[2][2] - mu, m01 = A[0][1], m02 = A[0][2], m12 = A[1][2];
+		const double c00 = m11 * m22 - m12 * m12, c01 = m02 * m12 - m01 * m22, c02 = m01 * m12 - m02 * m11;
+		const double det = m00 * c00 + m01 * c01 + m02 * c02;
+		if( !( m00 > 0.0 && m00 * m11 - m01 * m01 > 0.0 && det > 0.0 ) )
+		{
+			hi = mu;		// not positive definite: mu is at or above the smallest eigenvalue
+			continue;
+		}
+		const double c11 = m00 * m22 - m02 * m02, c12 = m01 * m02 - m00 * m12, c22 = m00 * m11 - m01 * m01;
+		const double x[3] = { ( c00 * g[0] + c01 * g[1] + c02 * g[2] ) / det, ( c01 * g[0] + c11 * g[1] + c12 * g[2] ) / det,
+							  ( c02 * g[0] + c12 * g[1] + c22 * g[2] ) / det };
+		best = Max( best, a[0] + mu - 0.25 * ( g[0] * x[0] + g[1] * x[1] + g[2] * x[2] ) );
+		if( 1.0 - 0.25 * ( x[0] * x[0] + x[1] * x[1] + x[2] * x[2] ) > 0.0 )
+		{
+			lo = mu;
+		}
+		else
+		{
+			hi = mu;
+		}
+	}
+	return best;
+}
+// ---- END TRACK J ----
+
 static void R_FindClosestEnvironmentProbes()
 {
 	// set safe defaults
@@ -595,6 +653,7 @@ static void R_FindClosestEnvironmentProbes()
 	for (int i = 0; i < 9; i++)
 	{
 		tr.viewDef->shIrradiance[i].Zero();
+		tr.viewDef->probeGuardSH[i].Zero();		// TRACK J ( WP-J35 ): no probe, no harmonics ( subviews and views outside an area keep these zeros: the factor is 1 )
 	}
 
 	// early out
@@ -733,6 +792,64 @@ static void R_FindClosestEnvironmentProbes()
 	}
 
 	tr.viewDef->radianceImageBlends.Set(bary.x, bary.y, bary.z, 0.0f);
+
+	// ---- TRACK J ( WP-J35 ): the guard's numbers. For each of the three probes p ( the order of bary, probePositionsRel,
+	// radianceImages and the depth cubes ), the Rec. 709 luminance of each of its nine harmonic coefficients, folded with the
+	// shader's own evaluation ( shEvaluateL2's basis constant and sign, shEvaluateDiffuseL2RGB's band factor ) and the 1 / pi
+	// the shaders divide by, into lane p of slot j: the shader's evaluation is then nine multiply-adds on
+	// ( 1, y, z, x, xy, yz, 3z^2 - 1, xz, x^2 - y^2 ). Slot p's .w is 1 where probe p has harmonics ( a finite, non-zero
+	// coefficient ). The no-grid path keeps shIrradiance; the backend uploads this on the grid path only ----
+	{
+		const double invSqrtPi = 1.0 / idMath::Sqrt( idMath::PI );
+		const double k1 = idMath::Sqrt( 3.0f ) * 0.5 * invSqrtPi;		// sqrt( 3 / 4pi )
+		const double k2 = idMath::Sqrt( 15.0f ) * 0.5 * invSqrtPi;		// sqrt( 15 / 4pi )
+		const double k6 = idMath::Sqrt( 5.0f ) * 0.25 * invSqrtPi;		// sqrt( 5 / 16pi )
+		const double k8 = idMath::Sqrt( 15.0f ) * 0.25 * invSqrtPi;	// sqrt( 15 / 16pi )
+		// basis constant x sign x band factor / pi ( 1, 2/3, 1/4 )
+		const double fold[9] = { 0.5 * invSqrtPi, -k1 * ( 2.0 / 3.0 ), k1 * ( 2.0 / 3.0 ), -k1 * ( 2.0 / 3.0 ),
+								 k2 * 0.25, -k2 * 0.25, k6 * 0.25, -k2 * 0.25, k8 * 0.25 };
+		for( int p = 0; p < 3; p++ )
+		{
+			bool has = false;
+			for( int j = 0; j < 9; j++ )
+			{
+				double v = 0.0;
+				if( p < numProbes )
+				{
+					const idVec3& c = viewEnvprobes[p]->shIrradiance[j];
+					v = ( 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z ) * fold[j];
+					const float vf = ( float )v;
+					if( !IsValid( vf ) )
+					{
+						v = 0.0;
+					}
+				}
+				tr.viewDef->probeGuardSH[j][p] = ( float )v;
+				has = has || ( ( float )v != 0.0f );
+			}
+			tr.viewDef->probeGuardSH[p][3] = has ? 1.0f : 0.0f;
+		}
+
+		// K ( slot 3's .w ): the most WP-J8's per-channel clamp of the camera blend can add to the blend's luminance for any
+		// normal, sum_c W_c max( 0, -min_n B_c( n ) ), B the blended RGB harmonics J8 uploads ( shIrradiance, folded here ).
+		// The shader takes max( its per-probe clamped sum, the unclamped blend + K ) as its copy of D2's denominator, which is
+		// then never below J8's; K = 0 ( no channel of the blend below zero for any normal ) leaves the picture as without it.
+		// A blend that is not finite gives a huge K: the copy of D2's ratio goes to 0, as J8's does ( review stage 2 )
+		const double lumW[3] = { 0.2126, 0.7152, 0.0722 };
+		double K = 0.0;
+		for( int c = 0; c < 3; c++ )
+		{
+			double a[9];
+			for( int j = 0; j < 9; j++ )
+			{
+				a[j] = ( double )tr.viewDef->shIrradiance[j][c] * fold[j];
+			}
+			K += lumW[c] * Max( 0.0, -R_J35SphereMinLowerBound( a ) );
+		}
+		const float Kf = ( float )( K * ( 1.0 + 1e-5 ) );					// headroom for the shader's float sums
+		tr.viewDef->probeGuardSH[3][3] = IsValid( Kf ) ? Kf : 1e30f;
+	}
+	// ---- END TRACK J ----
 
 	for( int i = 0; i < numViewEnvprobes && i < 3; i++ )
 	{

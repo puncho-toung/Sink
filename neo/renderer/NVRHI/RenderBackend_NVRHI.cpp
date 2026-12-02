@@ -46,6 +46,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
 extern idCVar r_graphicsAPI;
+void R_HDRShotRequest( bool want );		// TRACK J ( WP-J35 ): RenderBackend.cpp
 
 idCVar r_drawFlickerBox( "r_drawFlickerBox", "0", CVAR_RENDERER | CVAR_BOOL, "visual test for dropping frames" );
 idCVar stereoRender_warp( "stereoRender_warp", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use the optical warping renderprog instead of stereoDeGhost" );
@@ -358,6 +359,10 @@ void idRenderBackend::Shutdown()
 	// ---- TRACK T ( WP-T1 ) ----
 	softParticleParms.Reset();
 	// ---- END TRACK T ----
+
+	// ---- TRACK J ( WP-J35 ): screenshotHDR's texture, still held if an error left the command before it released it ----
+	R_HDRShotRequest( false );
+	// ---- END TRACK J ----
 
 	// Unload shaders, delete binding layouts, and unmap memory
 	renderProgManager.Shutdown();

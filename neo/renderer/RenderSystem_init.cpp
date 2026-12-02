@@ -340,6 +340,9 @@ idCVar r_useLightGrid( "r_useLightGrid", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_N
 idCVar r_probeNormalize( "r_probeNormalize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "D2: scale probe specular reflections down by local light-grid irradiance over the view probes' SH irradiance (never brightens); 0 = off" );
 idCVar r_ambientMultiBounce( "r_ambientMultiBounce", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "D3: colour ambient occlusion by surface albedo using Jimenez multi-bounce fit clamped below scalar AO (never brightens); 0 = off" );
 // ---- END TRACK J ----
+// ---- TRACK J ( WP-J35 ) ----
+idCVar r_probeReflectionDim( "r_probeReflectionDim", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J35: dim each probe reflection on a light-grid surface by the grid's light there over the three probes' light for the same normal, per pixel ( never brightens; with r_probeNormalize 1 it keeps D2's ratio too ); 0 = off ( D2 as built ), 2 = debug view of the unclamped ratio ( blue: no data )", 0, 2 );
+// ---- END TRACK J ----
 // ---- MS ( S1 ) ----
 idCVar r_diffuseModel( "r_diffuseModel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "direct diffuse BRDF: 0 = Lambert, 1 = Oren-Nayar, 2 = Minnaert, 3 = Chan, 4 = Burley", 0, 4 );
 idCVar r_diffuseOrenNayarScale( "r_diffuseOrenNayarScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Oren-Nayar roughness scale ( 0 = Lambert, 1 = standard, up to 2 )", 0.0f, 2.0f );
@@ -2420,6 +2423,76 @@ void R_ScreenShot_f( const idCmdArgs& args )
 	common->Printf( "Wrote %s\n", checkname.c_str() );
 }
 
+// ---- TRACK J ( WP-J35 ): screenshotHDR <file.exr> : the main view's scene colour in linear HDR, before TAA, the supersample
+// shrink, the bloom and the tone pass ( the copy in RenderBackend.cpp, R_HDRShotCopy ), as a half-float RGB EXR at the render
+// size, under fs_basepath. The same frame's tonemapped picture is written beside it as <file>.ldr.png ( TakeScreenshot's
+// flow draws the frame ). Non-finite pixels are written black and counted ( the readback's rule ) ----
+void R_HDRShotRequest( bool want );
+nvrhi::ITexture* R_HDRShotTexture();
+
+static void R_ScreenShotHDR_f( const idCmdArgs& args )
+{
+	if( args.Argc() != 2 )
+	{
+		common->Printf( "usage: screenshotHDR <file.exr>\n" );
+		return;
+	}
+	idStr name = args.Argv( 1 );
+	name.DefaultFileExtension( ".exr" );
+	idStr ldrName = name;
+	ldrName.StripFileExtension();
+	ldrName += ".ldr.png";
+
+	if( !tr.IsInitialized() || deviceManager == NULL )
+	{
+		common->Printf( "screenshotHDR: the renderer is not running\n" );
+		return;
+	}
+
+	// every way out of this command, an error's unwinding included ( common->Error throws ), releases the request, the copy's
+	// texture and the read-back picture ( review stages 1 and 2 )
+	struct hdrShotScope_t
+	{
+		byte* pic = NULL;
+		~hdrShotScope_t()
+		{
+			R_HDRShotRequest( false );
+			if( pic != NULL )
+			{
+				R_StaticFree( pic );
+			}
+		}
+	} scope;
+
+	console->Close();
+	R_HDRShotRequest( true );
+	tr.TakeScreenshot( renderSystem->GetWidth(), renderSystem->GetHeight(), ldrName, NULL );
+
+	nvrhi::ITexture* shot = R_HDRShotTexture();
+	if( shot == NULL )
+	{
+		common->Warning( "screenshotHDR: no main 3D view drew in the frame: no EXR written ( %s may be )", ldrName.c_str() );
+		return;
+	}
+	const nvrhi::TextureDesc& desc = shot->getDesc();
+	byte*& pic = scope.pic;
+	const bool finite = R_ReadPixelsRGB16F( deviceManager->GetDevice(), &backEnd.GetCommonPasses(), shot, nvrhi::ResourceStates::Unknown, &pic, desc.width, desc.height );
+	const int width = desc.width, height = desc.height;
+	R_HDRShotRequest( false );		// the texture is not needed for the write ( the scope releases it too )
+	if( pic != NULL )
+	{
+		R_WriteEXR( name, pic, 3, width, height, "fs_basepath" );
+		R_StaticFree( pic );
+		pic = NULL;
+		common->Printf( "screenshotHDR: wrote %s ( %d x %d )%s\n", name.c_str(), width, height, finite ? "" : ", NON-FINITE pixels written black" );
+	}
+	else
+	{
+		common->Warning( "screenshotHDR: the readback failed: nothing written" );
+	}
+}
+// ---- END TRACK J ----
+
 
 
 /*
@@ -2865,6 +2938,7 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "listGuis", R_ListGuis_f, CMD_FL_RENDERER, "lists guis" );
 	cmdSystem->AddCommand( "touchGui", R_TouchGui_f, CMD_FL_RENDERER, "touches a gui" );
 	cmdSystem->AddCommand( "screenshot", R_ScreenShot_f, CMD_FL_RENDERER, "takes a screenshot" );
+	cmdSystem->AddCommand( "screenshotHDR", R_ScreenShotHDR_f, CMD_FL_RENDERER, "TRACK J ( WP-J35 ): the scene's linear HDR colour before TAA, bloom and the tone pass, as EXR" );	// TRACK J ( WP-J35 )
 	cmdSystem->AddCommand( "envshot", R_EnvShot_f, CMD_FL_RENDERER, "takes an environment shot" );
 	cmdSystem->AddCommand( "envToSky", R_TransformEnvToSkybox_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "transforms environment textures to sky box textures" );
 	cmdSystem->AddCommand( "skyToEnv", R_TransformSkyboxToEnv_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "transforms sky box textures to environment textures" );

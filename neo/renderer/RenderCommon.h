@@ -1036,6 +1036,9 @@ struct viewDef_t
 	idVec4				radianceImageBlends;		// blending weights
 	idVec4				probePositionsRel[3];		// .w keeps its meaning ( depth-cube valid flag ); only used by parallax correction
 	idVec4				shIrradiance[9];			// CPU pre-blended L2 SH for envprobe diffuse path
+	// ---- TRACK J ( WP-J35 ) ----
+	idVec4				probeGuardSH[9];			// the three probes' luminance harmonics, folded for the guard ( .xyz = probe 1..3; .w of 0..2: has harmonics )
+	// ---- END TRACK J ----
 
 	Framebuffer*		targetRender;				// SP: The framebuffer to render to
 
@@ -1867,6 +1870,9 @@ extern idCVar r_useLightGrid;
 // ---- TRACK J ( WP-J8 ) ----
 extern idCVar r_probeNormalize;
 extern idCVar r_ambientMultiBounce;
+// ---- END TRACK J ----
+// ---- TRACK J ( WP-J35 ) ----
+extern idCVar r_probeReflectionDim;
 // ---- END TRACK J ----
 // ---- MS ( S1 ) ----
 extern idCVar r_diffuseModel;
