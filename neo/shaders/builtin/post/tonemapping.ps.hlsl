@@ -40,7 +40,7 @@ Buffer<uint> t_Exposure : register(t1);
 
 // ---- TRACK J ( WP-J3 ): in FINISH t2 is a 3D slot ( track K's table ), bound to a 1 x 1 x 1 placeholder and never
 // read: the 2D colour-strip hook below is compiled out there ----
-#if defined( FINISH )
+#if defined( FINISH ) || defined( LUT )	// TRACK K ( WP-K1 ): in LUT t2 is the map's 32^3 colour table
 Texture3D t_ColorLUT : register( t2 );
 #else
 Texture2D t_ColorLUT : register(t2);
@@ -99,7 +99,7 @@ float3 ConvertToLDR( float3 color )
 	return color * ( mappedLuminance / srcLuminance );
 }
 
-#if !defined( FINISH )	// TRACK J ( WP-J3 ): FINISH has no 2D colour strip
+#if !defined( FINISH ) && !defined( LUT )	// TRACK J ( WP-J3 ): FINISH has no 2D colour strip; TRACK K ( WP-K1 ): nor has LUT
 float3 ApplyColorLUT( float3 color )
 {
 	const float size = g_ToneMapping.colorLUTTextureSize.y;
@@ -120,6 +120,32 @@ float3 ApplyColorLUT( float3 color )
 	return lerp( c1, c2, frac( b ) );
 }
 #endif
+
+// ---- TRACK K ( WP-K1 ): the map's colour table, one trilinear tap of a display colour into the 32^3 texture at t2. The
+// index's scale and offset ( 31 / 32 and 0.5 / 32: cell centres ) come in colorLUTTextureSize, the debug strip's switch
+// in colorLUTTextureSizeInv.x and the view's corner in the target in viewOrigin; these lanes are free in the LUT programs
+// ( the 2D strip hook is compiled out ), so the constants do not grow ----
+#if defined( LUT )
+float3 LutTap( float3 rgb )
+{
+	return t_ColorLUT.SampleLevel( s_ColorLUTSampler, saturate( rgb ) * g_ToneMapping.colorLUTTextureSize.x + g_ToneMapping.colorLUTTextureSize.y, 0 ).rgb;
+}
+
+// r_lutDebug: true in the view's corner of 1024 x 32 pixels, one a cell of the neutral strip ( red within a square,
+// green down, blue square by square ), with cell set to that cell's colour
+bool LutStripCell( float2 pixel, out float3 cell )
+{
+	const int2 p = int2( pixel ) - int2( g_ToneMapping.viewOrigin );
+	cell = float3( 0.0, 0.0, 0.0 );
+	if( p.x < 0 || p.y < 0 || p.x >= 1024 || p.y >= 32 )
+	{
+		return false;
+	}
+	cell = float3( p.x & 31, p.y, p.x >> 5 ) * ( 1.0 / 31.0 );
+	return true;
+}
+#endif
+// ---- END TRACK K ----
 
 // ---- TRACK J ( WP-J3 ): FINISH, the end of the tonemap after the gamma: today's tone response as measured, exact at
 // every 8-bit code and continuous between codes, then a luminance grain, then an 8-bit dither that keeps every mean
@@ -337,6 +363,12 @@ float3 FinishPicture( float3 rgb, float2 pixel )
 	{
 		rgb = FinishResponse( rgb, g_ToneMapping.finishResponse );
 	}
+	// ---- TRACK K ( WP-K1 ): the table after the response, so it is indexed by the values a screenshot holds, and before
+	// the grain and the dither ----
+#if defined( LUT )
+	rgb = LutTap( rgb );
+#endif
+	// ---- END TRACK K ----
 
 	const float g = g_ToneMapping.finishGrain;
 	if( g > 0.0 || g_ToneMapping.finishDither != 0 )
@@ -408,8 +440,8 @@ void main(
 	o_rgba.rgb = ConvertToLDR( HdrColor.rgb );
 	o_rgba.a = HdrColor.a;
 
-#if defined( FINISH )
-	// TRACK J ( WP-J3 ): no colour strip in FINISH; the curve as without a strip
+#if defined( FINISH ) || defined( LUT )
+	// TRACK J ( WP-J3 ): no colour strip in FINISH; the curve as without a strip ( TRACK K ( WP-K1 ): nor in LUT )
 	o_rgba.rgb = ACESFilm( o_rgba.rgb );
 #else
 	if( g_ToneMapping.colorLUTTextureSize.x > 0 )
@@ -430,9 +462,30 @@ void main(
 	o_rgba.g = pow( o_rgba.g, gamma );
 	o_rgba.b = pow( o_rgba.b, gamma );
 
-	// ---- TRACK J ( WP-J3 ): track K's table, when it is built, goes here, before today's response ----
+	// ---- TRACK K ( WP-K1 ): r_lutDebug's strip: the neutral cell read through the table and written as it is, without the
+	// response, the grain and the dither, so the corner holds the active table exactly ( lutProbe reads it back ) ----
+#if defined( LUT )
+	[branch]
+	if( g_ToneMapping.colorLUTTextureSizeInv.x != 0.0 )		// a branch on the constant: no strip test without r_lutDebug
+	{
+		float3 lutCell;
+		if( LutStripCell( pos.xy, lutCell ) )
+		{
+			o_rgba.rgb = LutTap( lutCell );
+			return;
+		}
+	}
+#endif
+	// ---- END TRACK K ----
+
+	// ---- TRACK J ( WP-J3 ): FINISH after the gamma ( TRACK K ( WP-K1 ): the table is read inside it, after the response ) ----
 #if defined( FINISH )
 	o_rgba.rgb = FinishPicture( o_rgba.rgb, pos.xy );
 #endif
 	// ---- END TRACK J ----
+	// ---- TRACK K ( WP-K1 ): without FINISH the table is the last step ----
+#if defined( LUT ) && !defined( FINISH )
+	o_rgba.rgb = LutTap( o_rgba.rgb );
+#endif
+	// ---- END TRACK K ----
 }
