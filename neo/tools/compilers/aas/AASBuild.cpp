@@ -1119,6 +1119,23 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 		phaseStart = now;
 	}
 
+	//puncho start - Phase 2C AAS-merge A: a file whose node tree is deeper than MAX_AAS_TREE_DEPTH loads with a warning
+	// (idAASFileLocal::Load), and the game's trace, a stack of that depth (idAASFileLocal::Trace), then stops the game
+	// with an error; larger cells with bevel-last deepen the tree. As P5 fix F2, such a type is not written, and the file
+	// of an earlier compile goes with what was made from it.
+	const int treeDepth = file->GetNumNodes() > 1 ? file->MaxTreeDepth() : 0;
+	common->Printf( "%6d max tree depth\n", treeDepth );
+	if( treeDepth > MAX_AAS_TREE_DEPTH )
+	{
+		name.SetFileExtension( aasSettings->fileExtension );
+		fileSystem->RemoveFile( name );
+		RemoveRouterFiles( name );
+		common->Printf( "aas %s refused: tree depth %d is over %d, %s not written\n", aasSettings->fileExtension.c_str(), treeDepth, MAX_AAS_TREE_DEPTH, name.c_str() );
+		delete mapFile;
+		return AAS_BUILD_REFUSED;
+	}
+	//puncho end
+
 	// write the file
 	name.SetFileExtension( aasSettings->fileExtension );
 	RemoveRouterFiles( name );	//puncho - R2 router: what was made from the old file goes before the file changes

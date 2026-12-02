@@ -72,6 +72,36 @@ idCVar aas_mergeIndex( "aas_mergeIndex", "1", CVAR_TOOL | CVAR_BOOL, "MergePorta
 #define MERGE_INDEX_MIN_PORTALS			32		// a leaf node with fewer portals goes through MergeLeafNodePortals
 //puncho end
 
+//puncho start - Phase 2C AAS-merge A (plans/single-map/2C/AAS-merge/README.md). The 512-unit world grid cut a terrain face
+// differently in each cell it crossed, and the expanded brushes' axial bevel sides (a pyramid's apex cap) were taken early
+// as splitters, so identical shapes, moved or turned, got different areas that the merge could not join again.
+idCVar aas_bspMidSplit( "aas_bspMidSplit", "1024", CVAR_TOOL | CVAR_INTEGER, "the AAS BSP cuts a node larger than this many units on an axis (at least 256) on the largest such axis that has an axial side of one of the node's brushes more than a unit inside it, at the brush bound on such a side nearest the node's middle (ericw-tools' midsplit); a node with no such axis, or no larger, is a cell, its BSP built from its brushes; 0 = the 512-unit world grid, as before" );
+idCVar aas_bspBevelLast( "aas_bspBevelLast", "1", CVAR_TOOL | CVAR_BOOL, "the AAS BSP takes a bevel side of an expanded brush as a splitter only where no other brush side can split the node; 0 = every side alike, as before" );
+
+#define MIDSPLIT_MIN_SIZE				256		// aas_bspMidSplit below this counts as this
+#define MIDSPLIT_SIDE_EPSILON			0.25f	// a brush bound this close to an axial side plane of the brush lies on it
+
+// the distance along axis of the brush's axial side plane nearest d (1e30 when it has none)
+static float MidSplitAxialSideDist( const idBrush* b, int axis, float d )
+{
+	float best = 1e30f;
+	for( int i = 0; i < b->GetNumSides(); i++ )
+	{
+		const idPlane& plane = b->GetSide( i )->GetPlane();
+		if( idMath::Fabs( plane.Normal()[axis] ) < 0.99999f )
+		{
+			continue;
+		}
+		const float sideDist = plane.Normal()[axis] > 0.0f ? plane.Dist() : -plane.Dist();
+		if( idMath::Fabs( sideDist - d ) < idMath::Fabs( best - d ) )
+		{
+			best = sideDist;
+		}
+	}
+	return best;
+}
+//puncho end
+
 //puncho start - Phase 2C P2.2
 /*
 ============
@@ -997,84 +1027,101 @@ int idBrushBSP::FindSplitter( idBrushBSPNode* node, const idPlaneSet& planeList,
 
 	bestSplitter = -1;
 	bestValue = -99999999;
-	for( brush = node->brushList.Head(); brush; brush = brush->Next() )
+	//puncho start - Phase 2C AAS-merge A: with aas_bspBevelLast a first pass leaves out the bevel sides of the expanded
+	// brushes; the second, over every side as before, runs only when the first found no splitter
+	const bool bevelLast = aas_bspBevelLast.GetBool();
+	for( int pass = bevelLast ? 0 : 1; pass < 2 && bestSplitter == -1; pass++ )
 	{
-
-		if( brush->GetFlags() & BFL_NO_VALID_SPLITTERS )
+		if( pass == 1 && bevelLast )
 		{
-			continue;
+			memset( testedPlanes, 0, planeList.Num() * sizeof( bool ) );
 		}
-
-		for( i = 0; i < brush->GetNumSides(); i++ )
+		//puncho end
+		for( brush = node->brushList.Head(); brush; brush = brush->Next() )
 		{
 
-			if( !IsValidSplitter( brush->GetSide( i ) ) )
+			if( brush->GetFlags() & BFL_NO_VALID_SPLITTERS )
 			{
 				continue;
 			}
 
-			planeNum = brush->GetSide( i )->GetPlaneNum();
-
-			if( testedPlanes[planeNum] || testedPlanes[planeNum ^ 1] )
-			{
-				continue;
-			}
-
-			testedPlanes[planeNum] = testedPlanes[planeNum ^ 1] = true;
-
-			if( node->volume->Split( planeList[planeNum], planeNum, NULL, NULL ) != PLANESIDE_CROSS )
-			{
-				continue;
-			}
-
-			memset( &stats, 0, sizeof( stats ) );
-
-			f = 15 + 5 * ( brush->GetSide( i )->GetPlane().Type() < PLANETYPE_TRUEAXIAL );
-			numBrushSides = node->brushList.NumSides();
-
-			for( b = node->brushList.Head(); b; b = b->Next() )
+			for( i = 0; i < brush->GetNumSides(); i++ )
 			{
 
-				// if the brush has no valid splitters left
-				if( b->GetFlags() & BFL_NO_VALID_SPLITTERS )
+				if( !IsValidSplitter( brush->GetSide( i ) ) )
 				{
-					b->SetPlaneSide( BRUSH_PLANESIDE_BOTH );
+					continue;
 				}
-				else
+				//puncho start - Phase 2C AAS-merge A
+				if( pass == 0 && ( brush->GetSide( i )->GetFlags() & SFL_BEVEL ) )
 				{
-					b->SetPlaneSide( BrushSplitterStats( b, planeNum, planeList, testedPlanes, stats ) );
+					continue;
+				}
+				//puncho end
+
+				planeNum = brush->GetSide( i )->GetPlaneNum();
+
+				if( testedPlanes[planeNum] || testedPlanes[planeNum ^ 1] )
+				{
+					continue;
 				}
 
-				numBrushSides -= b->GetNumSides();
-				// best value we can get using this plane as a splitter
-				value = f * ( stats.numFacing + numBrushSides ) - 10 * stats.numSplits - stats.epsilonBrushes * 1000;
-				// if the best value for this plane can't get any better than the best value we have
-				if( value < bestValue )
+				testedPlanes[planeNum] = testedPlanes[planeNum ^ 1] = true;
+
+				if( node->volume->Split( planeList[planeNum], planeNum, NULL, NULL ) != PLANESIDE_CROSS )
 				{
-					break;
+					continue;
 				}
-			}
 
-			if( b )
-			{
-				continue;
-			}
+				memset( &stats, 0, sizeof( stats ) );
 
-			value = f * stats.numFacing - 10 * stats.numSplits - abs( stats.numFront - stats.numBack ) - stats.epsilonBrushes * 1000;
-
-			if( value > bestValue )
-			{
-				bestValue = value;
-				bestSplitter = planeNum;
-				bestStats = stats;
+				f = 15 + 5 * ( brush->GetSide( i )->GetPlane().Type() < PLANETYPE_TRUEAXIAL );
+				numBrushSides = node->brushList.NumSides();
 
 				for( b = node->brushList.Head(); b; b = b->Next() )
 				{
-					b->SavePlaneSide();
+
+					// if the brush has no valid splitters left
+					if( b->GetFlags() & BFL_NO_VALID_SPLITTERS )
+					{
+						b->SetPlaneSide( BRUSH_PLANESIDE_BOTH );
+					}
+					else
+					{
+						b->SetPlaneSide( BrushSplitterStats( b, planeNum, planeList, testedPlanes, stats ) );
+					}
+
+					numBrushSides -= b->GetNumSides();
+					// best value we can get using this plane as a splitter
+					value = f * ( stats.numFacing + numBrushSides ) - 10 * stats.numSplits - stats.epsilonBrushes * 1000;
+					// if the best value for this plane can't get any better than the best value we have
+					if( value < bestValue )
+					{
+						break;
+					}
+				}
+
+				if( b )
+				{
+					continue;
+				}
+
+				value = f * stats.numFacing - 10 * stats.numSplits - abs( stats.numFront - stats.numBack ) - stats.epsilonBrushes * 1000;
+
+				if( value > bestValue )
+				{
+					bestValue = value;
+					bestSplitter = planeNum;
+					bestStats = stats;
+
+					for( b = node->brushList.Head(); b; b = b->Next() )
+					{
+						b->SavePlaneSide();
+					}
 				}
 			}
 		}
-	}
+	}	//puncho - Phase 2C AAS-merge A: the passes
 
 	return bestSplitter;
 }
@@ -1316,7 +1363,7 @@ idBrushBSPNode* idBrushBSP::ProcessGridCell( idBrushBSPNode* node, int skipConte
 
 	BuildBrushBSP_r( node, planeList, testedPlanes, skipContents );
 
-	delete testedPlanes;
+	delete[] testedPlanes;	//puncho - Phase 2C AAS-merge A: an array (Opus B), was delete
 
 #ifdef OUPUT_BSP_STATS_PER_GRID_CELL
 	common->Printf( "\r%6d splits\n", numGridCellSplits );
@@ -1346,22 +1393,75 @@ void idBrushBSP::BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode
 	}
 
 	bounds = node->volume->GetBounds();
-	halfSize = ( bounds[1] - bounds[0] ) * 0.5f;
-	for( axis = 0; axis < 3; axis++ )
+	//puncho start - Phase 2C AAS-merge A: with aas_bspMidSplit a node larger than that on an axis is cut on the largest
+	// such axis that has an axial side of one of its brushes inside, at the brush bound on such a side nearest the node's
+	// middle, so the coarse cuts follow the brushes and not world grid lines (ericw-tools' midsplit); a side within a unit
+	// of the node's sides does not count. A node with no such axis (a cut at its middle would only slice faces where no
+	// shape ends), or no larger on any axis, is a cell, its BSP built from its brushes.
+	const int midSplitSize = aas_bspMidSplit.GetInteger();
+	const bool midSplit = midSplitSize > 0;
+	if( midSplit )
 	{
-		if( halfSize[axis] > BSP_GRID_SIZE )
+		float largest = ( float )Max( midSplitSize, MIDSPLIT_MIN_SIZE );
+		axis = 3;
+		for( int a = 0; a < 3; a++ )
 		{
-			dist = BSP_GRID_SIZE * ( floor( ( bounds[0][axis] + halfSize[axis] ) / BSP_GRID_SIZE ) + 1 );
-		}
-		else
-		{
-			dist = BSP_GRID_SIZE * ( floor( bounds[0][axis] / BSP_GRID_SIZE ) + 1 );
-		}
-		if( dist > bounds[0][axis] + 1.0f && dist < bounds[1][axis] - 1.0f )
-		{
-			break;
+			const float size = bounds[1][a] - bounds[0][a];
+			if( size <= largest )
+			{
+				continue;
+			}
+			const float mid = 0.5f * ( bounds[0][a] + bounds[1][a] );
+			float best = 1e30f;
+			float bestDist = mid;
+			for( idBrush* b = node->brushList.Head(); b; b = b->Next() )
+			{
+				for( int j = 0; j < 2; j++ )
+				{
+					// a fragment's bound on another axis comes from its windings, which overshoot an earlier cut by about
+					// 0.1 (idBrush::Split): only a bound on an axial side of the brush is a candidate, at that side's plane
+					float d = b->GetBounds()[j][a];
+					const float sideDist = MidSplitAxialSideDist( b, a, d );
+					if( idMath::Fabs( sideDist - d ) >= MIDSPLIT_SIDE_EPSILON )
+					{
+						continue;
+					}
+					d = sideDist;
+					if( d > bounds[0][a] + 1.0f && d < bounds[1][a] - 1.0f && idMath::Fabs( d - mid ) < best )
+					{
+						best = idMath::Fabs( d - mid );
+						bestDist = d;
+					}
+				}
+			}
+			if( best < 1e30f )
+			{
+				largest = size;
+				axis = a;
+				dist = bestDist;
+			}
 		}
 	}
+	else
+	{
+		//puncho end
+		halfSize = ( bounds[1] - bounds[0] ) * 0.5f;
+		for( axis = 0; axis < 3; axis++ )
+		{
+			if( halfSize[axis] > BSP_GRID_SIZE )
+			{
+				dist = BSP_GRID_SIZE * ( floor( ( bounds[0][axis] + halfSize[axis] ) / BSP_GRID_SIZE ) + 1 );
+			}
+			else
+			{
+				dist = BSP_GRID_SIZE * ( floor( bounds[0][axis] / BSP_GRID_SIZE ) + 1 );
+			}
+			if( dist > bounds[0][axis] + 1.0f && dist < bounds[1][axis] - 1.0f )
+			{
+				break;
+			}
+		}
+	}	//puncho - Phase 2C AAS-merge A
 	if( axis >= 3 )
 	{
 		gridCells.Append( node );
@@ -1373,7 +1473,7 @@ void idBrushBSP::BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode
 	normal = vec3_origin;
 	normal[axis] = 1.0f;
 	node->plane.SetNormal( normal );
-	node->plane.SetDist( ( int ) dist );
+	node->plane.SetDist( midSplit ? dist : ( int ) dist );	//puncho - Phase 2C AAS-merge A: a brush bound as it is
 
 	// allocate children
 	node->children[0] = new idBrushBSPNode();
