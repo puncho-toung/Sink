@@ -1378,12 +1378,15 @@ idRenderBackend::DrawSingleInteraction
 // interaction. ssrCensus counts only such materials, as if each had the word ----
 static bool R_SsrOneInteraction( const idMaterial* material )
 {
-	int bumpStages = 0;
+	int counts[3] = { 0, 0, 0 };
 	for( int i = 0; i < material->GetNumStages(); i++ )
 	{
-		bumpStages += ( material->GetStage( i )->lighting == SL_BUMP ) ? 1 : 0;
+		const stageLighting_t lighting = material->GetStage( i )->lighting;
+		counts[0] += ( lighting == SL_BUMP ) ? 1 : 0;
+		counts[1] += ( lighting == SL_DIFFUSE ) ? 1 : 0;
+		counts[2] += ( lighting == SL_SPECULAR ) ? 1 : 0;
 	}
-	return bumpStages <= 1;
+	return counts[0] <= 1 && counts[1] <= 1 && counts[2] <= 1;
 }
 // ---- TRACK K end ----
 
@@ -1470,7 +1473,10 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		{
 			memcpy( ssrSavedLane.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LOCALLIGHTORIGIN ), sizeof( idVec4 ) );
 			const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
-			const idVec4 lane( ssrGridSurf ? 1.0f : 0.0f, ( float )ssrPass->CensusSlot( din->surf->material ), 0.0f, 0.0f );
+			// z: the material is tagged in a view that traces, so the census rows write its roughness; every other material
+			// keeps the plain program's 1 there ( Neon's review, 1 )
+			const bool ssrTagged = ssrView && din->surf->material->TestMaterialFlag( MF_SSR );
+			const idVec4 lane( ssrGridSurf ? 1.0f : 0.0f, ( float )ssrPass->CensusSlot( din->surf->material ), ssrTagged ? 1.0f : 0.0f, 0.0f );
 			renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, lane.ToFloatPtr() );
 		}
 	}
@@ -7007,25 +7013,28 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	{
 		return;
 	}
-	const bool eligible = is3D && _viewDef->isMainView && !_viewDef->isSubview && _viewDef->targetRender == NULL
-						  && !( _viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_NOAMBIENT ) ) && R_UseHiZ()
-						  && r_renderMode.GetInteger() == RENDERMODE_DOOM;
+	// read-backs are read three frames after their copy, in any view ( a menu does not hold them )
+	ssrPass->Poll( tr.frameCount );
+	const bool mainView = is3D && _viewDef->isMainView && !_viewDef->isSubview;
+	if( !mainView )
+	{
+		return;
+	}
+	// every main 3D view counts a frame for the chain's link ( ColorValidFor ); one that cannot make the chain, a camera
+	// cut and a map load break the link ( Neon's review, 2 )
+	ssrFrameIndex++;
+	const bool eligible = _viewDef->targetRender == NULL && !( _viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_NOAMBIENT ) )
+						  && R_UseHiZ() && r_renderMode.GetInteger() == RENDERMODE_DOOM;
+	if( !eligible || viewHistoryCut || _viewDef->invalidateHistory )
+	{
+		ssrPass->InvalidateColor();
+	}
 	if( !eligible )
 	{
 		return;
 	}
-	ssrFrameIndex++;
-	ssrPass->Poll( ssrFrameIndex );
-	if( _viewDef->invalidateHistory )
-	{
-		ssrPass->InvalidateColor();
-	}
 	ssrView = r_ssr.GetBool() && _viewDef->ssrSurfaces;
-	if( ssrPass->CensusArmed() )
-	{
-		ssrCensusView = true;
-		ssrPass->CensusBegin( commandList );
-	}
+	ssrCensusView = ssrPass->CensusArmed();
 }
 
 /*
@@ -7068,7 +7077,7 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 	if( ssrPass->DumpArmed() )
 	{
 		ssrPass->DumpCopy( commandList, globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(),
-						   globalImages->hierarchicalZbufferImage->GetTextureHandle(), frame, ssrFrameIndex );
+						   globalImages->hierarchicalZbufferImage->GetTextureHandle(), frame, tr.frameCount );
 	}
 	ResetGraphicsStateCache();
 }
@@ -8434,12 +8443,19 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		//OPTICK_EVENT( "Render_GeometryBuffer" );
 		OPTICK_GPU_EVENT( "Render_GeometryBuffer" );
 
+		// ---- TRACK K ( WP-K4 ): a census's counters, cleared right before the G-buffer that adds into them ----
+		if( ssrCensusView )
+		{
+			ssrCensusView = ssrPass->CensusBegin( commandList );
+			ResetGraphicsStateCache();
+		}
+		// ---- TRACK K end ----
 		AmbientPass( drawSurfs, numDrawSurfs, true );
 		// ---- TRACK K ( WP-K4 ) ----
 		ssrRoughSurf = false;
 		if( ssrCensusView )
 		{
-			ssrPass->CensusEnd( commandList, ssrFrameIndex );
+			ssrPass->CensusEnd( commandList, tr.frameCount );
 			ssrCensusView = false;
 		}
 		// ---- TRACK K end ----

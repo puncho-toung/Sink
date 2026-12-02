@@ -124,7 +124,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float4 bumpMap = t_Normal.Sample( s_Material, bumpUV );
 	float4 specMapSRGB = t_Specular.Sample( s_Material, specUV );
 
-#if MS_LIVE || MS_DEF
+#if MS_LIVE
 	float3 fwdLocalNormal;
 	fwdLocalNormal.xy = bumpMap.wy - 0.5;
 	fwdLocalNormal.z = sqrt( abs( dot( fwdLocalNormal.xy, fwdLocalNormal.xy ) - 0.25 ) );
@@ -180,14 +180,20 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 #endif
 
+#if SSR_CENSUS
+	// a census draws every lit material: only a tagged one in a view that traces writes its roughness ( rpLocalLightOrigin.z ),
+	// every other keeps the plain program's 1, so a census frame's alpha is the frame's as without it
+	result.color.a = ( pc.rpLocalLightOrigin.z > 0.5 ) ? roughness : 1.0;
+#else
 	result.color.a = roughness;
+#endif
 
 #if SSR_CENSUS
 	// The probe weight W of forward.ps.hlsl's specular term, the factors besides radiance, specAO, specVisibility and
 	// reflOcclusion: specularScatter * rpSpecularModifier * the horizon fade * the vertex colour. Its normal and view are
 	// the forward's ( the view-dependent contrast is the light grid's 0.8 .. 1.2 or the probes' 1.0 .. 1.4, picked by
-	// rpLocalLightOrigin.x, which the census sets per draw as the forward picks USE_LIGHTGRID ); the _ext set's contrast scale is left
-	// at 1 ( its default ). The material slot is rpLocalLightOrigin.y ( the census writes slots of four words: pixels, under the cutoff,
+	// rpLocalLightOrigin.x, which the census sets per draw as the forward picks USE_LIGHTGRID; the _ext set's scale as the
+	// forward's ). The material slot is rpLocalLightOrigin.y ( the census writes slots of four words: pixels, under the cutoff,
 	// over the bound, and a spare )
 	float3 cLocal;
 	cLocal.xy = bumpMap.wy - 0.5;
@@ -203,8 +209,14 @@ void main( PS_IN fragment, out PS_OUT result )
 		nPre = normalize( nPre );
 		const float grazing = 1.0 - saturate( dot3( nPre, globalView ) );
 		const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
+#if MS_LIVE
+		// the _ext set's bump contrast scale, as forward.ps.hlsl's
+		const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
+		const float cMax = 1.0 + ( ( gridSurf ? 1.2 : 1.4 ) - 1.0 ) * pc.rpShading.w;
+#else
 		const float cMin = gridSurf ? 0.8 : 1.0;
 		const float cMax = gridSurf ? 1.2 : 1.4;
+#endif
 		cLocal.xy *= lerp( cMin, cMax, grazing );
 		cLocal = normalize( cLocal );
 	}

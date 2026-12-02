@@ -33,6 +33,12 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 extern idCVar r_ssrTestScrub;
 
 compile_time_assert( sizeof( ssrReduceConstants_t ) == 64 );
+
+// the console's requests, kept apart from the pass so they arm it before it exists ( GL_StartFrame makes it for them )
+bool	SsrPass::s_DumpArmed = false;
+idStr	SsrPass::s_DumpName;
+bool	SsrPass::s_CensusArmed = false;
+idStr	SsrPass::s_CensusFile;
 compile_time_assert( sizeof( ssrDebugConstants_t ) == 32 );
 
 /*
@@ -40,7 +46,8 @@ compile_time_assert( sizeof( ssrDebugConstants_t ) == 32 );
 SsrPass::SsrPass
 
 The reduce and debug programs ( found by name and macros, as the shrink finds its own ), their layouts and pipelines, and
-the census's counters. The images wait for the first view that wants them ( MakeImages )
+whether the device writes R11G11B10 from a shader. The images wait for the first view that wants them ( MakeImages ), the
+census's counters for the first census ( CensusBegin )
 ========================
 */
 SsrPass::SsrPass( nvrhi::IDevice* device )
@@ -50,9 +57,8 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	, m_Fresh( false )
 	, m_ColorSupported( false )
 	, m_NumSets( 0 )
-	, m_CensusArmed( false )
+	, m_NextSet( 0 )
 	, m_CensusFrame( -1 )
-	, m_DumpArmed( false )
 	, m_DumpFrame( -1 )
 {
 	m_RenderSize[0] = m_RenderSize[1] = 0;
@@ -137,25 +143,6 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		}
 	}
 
-	// the census's counters: four words a material slot ( pixels, under the cutoff, over the bound, spare ), 64 KiB, made with
-	// the pass so the G-buffer's ROUGHNESS layout always has a buffer to bind; only the census rows write it
-	nvrhi::BufferDesc censusDesc;
-	censusDesc.byteSize = SSR_CENSUS_SLOTS * 16;
-	censusDesc.canHaveRawViews = true;
-	censusDesc.canHaveUAVs = true;
-	censusDesc.debugName = "SSR Census";
-	censusDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
-	censusDesc.keepInitialState = true;
-	m_CensusBuffer = m_Device->createBuffer( censusDesc );
-
-	nvrhi::BufferDesc stagingDesc;
-	stagingDesc.byteSize = SSR_CENSUS_SLOTS * 16;
-	stagingDesc.cpuAccess = nvrhi::CpuAccessMode::Read;
-	stagingDesc.debugName = "SSR Census Staging";
-	stagingDesc.initialState = nvrhi::ResourceStates::CopyDest;
-	stagingDesc.keepInitialState = true;
-	m_CensusStaging = m_Device->createBuffer( stagingDesc );
-
 	// the chain is written as an unordered access view: Vulkan does not promise that of R11G11B10 ( RADV has it ). Without
 	// it the pyramid is still made and the chain is not ( ColorValidFor stays false: the trace keeps the probe )
 	const nvrhi::FormatSupport need = nvrhi::FormatSupport::Texture | nvrhi::FormatSupport::ShaderLoad | nvrhi::FormatSupport::ShaderUavStore;
@@ -165,7 +152,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		common->Warning( "SsrPass: the device cannot write R11G11B10 from a shader; the reflections' colour chain is not made" );
 	}
 
-	m_Valid = m_CensusBuffer && m_CensusStaging;
+	m_Valid = true;
 }
 
 /*
@@ -197,17 +184,23 @@ void SsrPass::SetViewSizes( int viewWidth, int viewHeight )
 		m_DepthSize[level][0] = w >> level;
 		m_DepthSize[level][1] = h >> level;
 	}
-	w = ( viewWidth + 1 ) / 2;
-	h = ( viewHeight + 1 ) / 2;
+	m_ViewSize[0] = viewWidth;
+	m_ViewSize[1] = viewHeight;
+}
+
+// the chain's level sizes for a view: ceil( half ) of the level above. Kept apart from the pyramid's: the chain in the
+// image is last frame's until BuildColor makes this frame's ( Neon's review, 6 )
+static void SsrColorSizes( int viewWidth, int viewHeight, int sizes[SSR_COLOR_LEVELS][2] )
+{
+	int w = ( viewWidth + 1 ) / 2;
+	int h = ( viewHeight + 1 ) / 2;
 	for( int level = 0; level < SSR_COLOR_LEVELS; level++ )
 	{
-		m_ColorSize[level][0] = w;
-		m_ColorSize[level][1] = h;
+		sizes[level][0] = w;
+		sizes[level][1] = h;
 		w = Max( 1, ( w + 1 ) / 2 );
 		h = Max( 1, ( h + 1 ) / 2 );
 	}
-	m_ViewSize[0] = viewWidth;
-	m_ViewSize[1] = viewHeight;
 }
 
 bool SsrPass::MakeImages( int renderWidth, int renderHeight )
@@ -224,6 +217,7 @@ bool SsrPass::MakeImages( int renderWidth, int renderHeight )
 		m_Sets[i] = nullptr;
 	}
 	m_NumSets = 0;
+	m_NextSet = 0;
 	m_ColorFrame = -1;
 	m_RenderSize[0] = m_RenderSize[1] = 0;
 	if( renderWidth < 2 || renderHeight < 2 )
@@ -247,11 +241,15 @@ bool SsrPass::MakeImages( int renderWidth, int renderHeight )
 	desc.debugName = "_ssrDepth";
 	m_Depth = m_Device->createTexture( desc );
 
-	// the chain's levels round up ( ceil ), the hardware's mips round down: level 0 is made a multiple of 2^5 wide and high,
-	// so every hardware mip holds its level; the texels past a level's own size are never written or read
+	// the chain's levels round up ( ceil ), the hardware's mips round down, and each level has one more column and row, a
+	// copy of its last ( BuildColor ), so a filtered tap at the view's edge reads the edge and nothing past it: level 0 is
+	// made at least 64 wider and higher than the view's half, a multiple of 2^5, so every hardware mip holds its level and
+	// its border
+	int colorSizes[SSR_COLOR_LEVELS][2];
+	SsrColorSizes( renderWidth, renderHeight, colorSizes );
 	const int colorAlign = 1 << ( SSR_COLOR_LEVELS - 1 );
-	desc.width = ( m_ColorSize[0][0] + colorAlign - 1 ) & ~( colorAlign - 1 );
-	desc.height = ( m_ColorSize[0][1] + colorAlign - 1 ) & ~( colorAlign - 1 );
+	desc.width = ( colorSizes[0][0] + 64 + colorAlign - 1 ) & ~( colorAlign - 1 );
+	desc.height = ( colorSizes[0][1] + 64 + colorAlign - 1 ) & ~( colorAlign - 1 );
 	desc.mipLevels = SSR_COLOR_LEVELS;
 	desc.format = nvrhi::Format::R11G11B10_FLOAT;
 	desc.debugName = "_ssrColor";
@@ -300,7 +298,16 @@ nvrhi::BindingSetHandle SsrPass::ReduceSet( int pass, nvrhi::ITexture* source, i
 	}
 	// a full table starts again: the sets of one render size are few ( 7 + 6 + the debug's ), only a second frame source or
 	// the debug views reach past them
-	const int index = ( m_NumSets < MAX_SETS ) ? m_NumSets++ : ( MAX_SETS - 1 );
+	int index;
+	if( m_NumSets < MAX_SETS )
+	{
+		index = m_NumSets++;
+	}
+	else
+	{
+		index = m_NextSet;
+		m_NextSet = ( m_NextSet + 1 ) % MAX_SETS;
+	}
 	m_Sets[index] = set;
 	m_SetKeys[index].pass = pass;
 	m_SetKeys[index].source = source;
@@ -404,6 +411,8 @@ bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* fra
 		return false;
 	}
 
+	SsrColorSizes( m_ViewSize[0], m_ViewSize[1], m_ColorSize );
+
 	commandList->beginMarker( "SSR_Color" );
 	for( int level = 0; level < SSR_COLOR_LEVELS; level++ )
 	{
@@ -433,7 +442,8 @@ bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* fra
 		state.bindings = { set };
 		commandList->setComputeState( state );
 		commandList->setPushConstants( &constants, sizeof( constants ) );
-		commandList->dispatch( ( constants.dstSize[0] + 7 ) / 8, ( constants.dstSize[1] + 7 ) / 8, 1 );
+		// the level and its border column and row ( the shader writes them as copies of the last ones )
+		commandList->dispatch( ( constants.dstSize[0] + 1 + 7 ) / 8, ( constants.dstSize[1] + 1 + 7 ) / 8, 1 );
 	}
 	commandList->endMarker();
 	m_ColorFrame = frameIndex;
@@ -531,21 +541,55 @@ SsrPass::RequestCensus / CensusBegin / CensusSlot / CensusEnd
 */
 void SsrPass::RequestCensus( const char* fileName )
 {
-	if( m_CensusFrame >= 0 )
-	{
-		common->Printf( "ssrCensus: a census is still being read back\n" );
-		return;
-	}
-	m_CensusArmed = true;
-	m_CensusFile = ( fileName != NULL ) ? fileName : "";
+	s_CensusArmed = true;
+	s_CensusFile = ( fileName != NULL ) ? fileName : "";
 }
 
-void SsrPass::CensusBegin( nvrhi::ICommandList* commandList )
+bool SsrPass::CensusArmed() const
 {
+	return s_CensusArmed && m_CensusFrame < 0;
+}
+
+/*
+========================
+SsrPass::CensusBegin
+
+The counters ( four words a material slot: pixels, under the cutoff, over the bound, spare; 64 KiB ) and their staging
+copy are made at the first census. Cleared here; NVRHI's barriers stay on ( a census is one frame, for a measurement )
+========================
+*/
+bool SsrPass::CensusBegin( nvrhi::ICommandList* commandList )
+{
+	if( !m_CensusBuffer )
+	{
+		nvrhi::BufferDesc censusDesc;
+		censusDesc.byteSize = SSR_CENSUS_SLOTS * 16;
+		censusDesc.canHaveRawViews = true;
+		censusDesc.canHaveUAVs = true;
+		censusDesc.debugName = "SSR Census";
+		censusDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+		censusDesc.keepInitialState = true;
+		m_CensusBuffer = m_Device->createBuffer( censusDesc );
+
+		nvrhi::BufferDesc stagingDesc;
+		stagingDesc.byteSize = SSR_CENSUS_SLOTS * 16;
+		stagingDesc.cpuAccess = nvrhi::CpuAccessMode::Read;
+		stagingDesc.debugName = "SSR Census Staging";
+		stagingDesc.initialState = nvrhi::ResourceStates::CopyDest;
+		stagingDesc.keepInitialState = true;
+		m_CensusStaging = m_Device->createBuffer( stagingDesc );
+		if( !m_CensusBuffer || !m_CensusStaging )
+		{
+			m_CensusBuffer = nullptr;
+			m_CensusStaging = nullptr;
+			s_CensusArmed = false;
+			common->Printf( "ssrCensus: the counters could not be made\n" );
+			return false;
+		}
+	}
 	m_CensusMaterials.SetNum( 0 );
 	commandList->clearBufferUInt( m_CensusBuffer, 0u );
-	// the counters are only added to, in any order: no barrier between the draws that add
-	commandList->setEnableUavBarriersForBuffer( m_CensusBuffer, false );
+	return true;
 }
 
 int SsrPass::CensusSlot( const idMaterial* material )
@@ -555,7 +599,12 @@ int SsrPass::CensusSlot( const idMaterial* material )
 	{
 		if( m_CensusMaterials.Num() >= SSR_CENSUS_SLOTS - 1 )
 		{
-			return SSR_CENSUS_SLOTS - 1;	// the last slot holds every material past the table's room
+			// the last slot holds every material past the table's room ( named "more materials" in the table )
+			if( m_CensusMaterials.Num() == SSR_CENSUS_SLOTS - 1 )
+			{
+				m_CensusMaterials.Append( NULL );
+			}
+			return SSR_CENSUS_SLOTS - 1;
 		}
 		slot = m_CensusMaterials.Append( material );
 	}
@@ -564,11 +613,11 @@ int SsrPass::CensusSlot( const idMaterial* material )
 
 void SsrPass::CensusEnd( nvrhi::ICommandList* commandList, int frameIndex )
 {
-	commandList->setEnableUavBarriersForBuffer( m_CensusBuffer, true );
 	commandList->copyBuffer( m_CensusStaging, 0, m_CensusBuffer, 0, SSR_CENSUS_SLOTS * 16 );
 	m_CensusPending = m_CensusMaterials;
+	m_CensusFile = s_CensusFile;
 	m_CensusFrame = frameIndex;
-	m_CensusArmed = false;
+	s_CensusArmed = false;
 }
 
 /*
@@ -578,18 +627,19 @@ SsrPass::RequestDump / DumpCopy
 */
 void SsrPass::RequestDump( const char* name )
 {
-	if( m_DumpFrame >= 0 )
-	{
-		common->Printf( "ssrDump: a dump is still being read back\n" );
-		return;
-	}
-	m_DumpArmed = true;
-	m_DumpName = name;
+	s_DumpArmed = true;
+	s_DumpName = name;
+}
+
+bool SsrPass::DumpArmed() const
+{
+	return s_DumpArmed && m_DumpFrame < 0;
 }
 
 void SsrPass::DumpCopy( nvrhi::ICommandList* commandList, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ, nvrhi::ITexture* frame, int frameIndex )
 {
-	m_DumpArmed = false;
+	s_DumpArmed = false;
+	m_DumpName = s_DumpName;
 	m_DumpItems.SetNum( 0 );
 	if( !m_Valid || !m_Depth || !m_Color )
 	{
@@ -702,7 +752,7 @@ void SsrPass::Poll( int frameIndex )
 					continue;
 				}
 				text += va( "ssrCensus: %u\t%.2f\t%.2f\t%s\n", n, 100.0 * counts[i * 4 + 1] / ( double )n, 100.0 * counts[i * 4 + 2] / ( double )n,
-							m_CensusPending[i] != NULL ? m_CensusPending[i]->GetName() : "?" );
+							m_CensusPending[i] != NULL ? m_CensusPending[i]->GetName() : "( more materials )" );
 			}
 			m_Device->unmapBuffer( m_CensusStaging );
 			common->Printf( "%s", text.c_str() );
@@ -766,22 +816,10 @@ ssrDump / ssrCensus
 */
 CONSOLE_COMMAND_SHIP( ssrDump, "reads back the next frame's screen-space reflection inputs ( the G-buffer's normals and roughness, the depth, the pyramid's levels, the frame the chain was made from, the chain's levels ) to ssrdump/<name>_*.raw in the save path; needs r_ssr 1 and a material with the keyword ssr in view", NULL )
 {
-	SsrPass* pass = backEnd.GetSsrPass();
-	if( pass == NULL || !pass->IsValid() )
-	{
-		common->Printf( "ssrDump: the reflections' pass is not made\n" );
-		return;
-	}
-	pass->RequestDump( args.Argc() > 1 ? args.Argv( 1 ) : "dump" );
+	SsrPass::RequestDump( args.Argc() > 1 ? args.Argv( 1 ) : "dump" );
 }
 
 CONSOLE_COMMAND_SHIP( ssrCensus, "the next main view's census, as if every opaque lit material had the keyword ssr: per material its G-buffer pixels, the share under the roughness cutoff 0.6 and the share whose probe weight passes 0.9 in a channel; printed, and written to the file named ( in the save path )", NULL )
 {
-	SsrPass* pass = backEnd.GetSsrPass();
-	if( pass == NULL || !pass->IsValid() )
-	{
-		common->Printf( "ssrCensus: the reflections' pass is not made\n" );
-		return;
-	}
-	pass->RequestCensus( args.Argc() > 1 ? args.Argv( 1 ) : NULL );
+	SsrPass::RequestCensus( args.Argc() > 1 ? args.Argv( 1 ) : NULL );
 }

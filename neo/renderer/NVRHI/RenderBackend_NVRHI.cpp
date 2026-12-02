@@ -2964,9 +2964,10 @@ void idRenderBackend::GL_StartFrame()
 		}
 	}
 	// ---- END TRACK J ----
-	// ---- TRACK K ( WP-K4 ): the reflections' pass: its programs and the census's 64 KiB; its images wait for a view that
-	// wants them ----
-	if( !ssrPass )
+	// ---- TRACK K ( WP-K4 ): the reflections' pass ( its programs; its images and the census's counters wait for a view that
+	// wants them ) is made only while r_ssr is on or an ssrDump or ssrCensus waits: nothing of it exists otherwise ----
+	extern idCVar r_ssr;
+	if( !ssrPass && ( r_ssr.GetBool() || SsrPass::RequestsPending() ) )
 	{
 		ssrPass = new SsrPass( deviceManager->GetDevice() );
 	}

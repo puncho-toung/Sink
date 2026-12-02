@@ -43,8 +43,9 @@ write the forward program's roughness into _currentNormals' alpha ( ssr_gbuffer.
 				( BuildColor ), so the next frame's trace reads last frame's finished picture
 
 Both at the render size ( WP-J32 ): taken from their sources' own sizes at each build, made again when a size changes, and
-not made at all until a view first wants them. The pass itself ( shaders, pipelines, the census buffer ) is made by
-GL_StartFrame and deleted with every resize by ClearCaches.
+not made at all until a view first wants them. The pass itself ( its shaders and pipelines ) is made by GL_StartFrame
+while r_ssr is on or a console request waits, and deleted with every resize by ClearCaches; the census's counters wait for
+the first census.
 
 Also here: r_ssrDebug's pictures ( DrawDebug ), the census of ssrCensus ( a buffer the census rows of ssr_gbuffer add
 into: per material slot, its pixels, those under the cutoff and those whose probe weight passes the bound ), and ssrDump's
@@ -119,22 +120,36 @@ public:
 	// r_ssrDebug's picture at the render size; NULL where it could not be drawn
 	nvrhi::ITexture*		DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ );
 
-	// ssrCensus: the next main view draws every opaque lit material with the census rows
-	void					RequestCensus( const char* fileName );
-	bool					CensusArmed() const
+	// the colour chain's level sizes ( texels; each level has one more column and row, copies of its last ) and the
+	// pyramid's ( padded ), and the view the pyramid was made for this frame ( its top-left in the render-size images )
+	const int*				GetColorLevelSize( int level ) const
 	{
-		return m_CensusArmed;
+		return m_ColorSize[ idMath::ClampInt( 0, SSR_COLOR_LEVELS - 1, level ) ];
 	}
-	void					CensusBegin( nvrhi::ICommandList* commandList );	// clears the counters, names no material yet
+	const int*				GetDepthLevelSize( int level ) const		// pixel level 1 .. 7
+	{
+		return m_DepthSize[ idMath::ClampInt( 1, SSR_DEPTH_LEVELS, level ) - 1 ];
+	}
+	const int*				GetViewOrigin() const
+	{
+		return m_ViewOrigin;
+	}
+
+	// ssrCensus: the next main view draws every opaque lit material with the census rows. The console's requests are
+	// static, so they arm the pass before it exists ( GL_StartFrame makes it while one is pending, RequestsPending )
+	static void				RequestCensus( const char* fileName );
+	static bool				RequestsPending()
+	{
+		return s_CensusArmed || s_DumpArmed;
+	}
+	bool					CensusArmed() const;
+	bool					CensusBegin( nvrhi::ICommandList* commandList );	// makes ( once ) and clears the counters
 	int						CensusSlot( const idMaterial* material );			// the material's slot this census
 	void					CensusEnd( nvrhi::ICommandList* commandList, int frameIndex );
 
 	// ssrDump: the next ssr view's images read back to files
-	void					RequestDump( const char* name );
-	bool					DumpArmed() const
-	{
-		return m_DumpArmed;
-	}
+	static void				RequestDump( const char* name );
+	bool					DumpArmed() const;
 	void					DumpCopy( nvrhi::ICommandList* commandList, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ, nvrhi::ITexture* frame, int frameIndex );
 
 	// reads what was copied three frames ago ( the census and the dump ); the back end calls it once a frame
@@ -182,18 +197,17 @@ private:
 	nvrhi::BindingSetHandle			m_Sets[MAX_SETS];
 	setKey_t						m_SetKeys[MAX_SETS];
 	int								m_NumSets;
+	int								m_NextSet;				// the slot a full table gives up next
 
 	// the census
 	nvrhi::BufferHandle				m_CensusBuffer;
 	nvrhi::BufferHandle				m_CensusStaging;
-	bool							m_CensusArmed;
 	int								m_CensusFrame;			// the frame its counters were copied in, -1 none
 	idStr							m_CensusFile;
 	idList<const idMaterial*>		m_CensusMaterials;		// by slot, of the census being read
 	idList<const idMaterial*>		m_CensusPending;		// by slot, of the census that was copied
 
 	// the dump
-	bool							m_DumpArmed;
 	int								m_DumpFrame;
 	idStr							m_DumpName;
 	int								m_DumpView[4];
@@ -207,6 +221,11 @@ private:
 		const char*					format;
 	};
 	idList<dumpItem_t>				m_DumpItems;
+
+	static bool						s_DumpArmed;
+	static idStr					s_DumpName;
+	static bool						s_CensusArmed;
+	static idStr					s_CensusFile;
 };
 
 #endif // RENDERER_PASSES_SSRPASS_H_

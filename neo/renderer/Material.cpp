@@ -3673,23 +3673,32 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	// ---- END TRACK J ----
 
 	// ---- TRACK K ( WP-K4 ): a translucent surface is not in the G-buffer, so the word does nothing there
-	// ( R_LinkDrawSurfToView never flags a view for it ). A material of more than one bump stage draws several
-	// interactions, each with its own roughness, which one G-buffer value cannot hold ( and the forward lists take
-	// only materials of one interaction ): the word is dropped there, with a warning ----
+	// ( R_LinkDrawSurfToView never flags a view for it ). A material of several interactions has a roughness each, which
+	// one G-buffer value cannot hold ( and the forward lists take only materials of one interaction ): the word is
+	// dropped there, with a warning ----
 	if( TestMaterialFlag( MF_SSR ) && coverage == MC_TRANSLUCENT )
 	{
 		common->Warning( "material '%s': the keyword 'ssr' does nothing on a translucent material", GetName() );
 	}
 	else if( TestMaterialFlag( MF_SSR ) )
 	{
-		int bumpStages = 0;
+		// a second bump, diffuse or specular stage starts a second interaction ( AmbientPass ), and a material without any
+		// is not lit: neither has one roughness the G-buffer can hold ( Neon's review, 1 )
+		int counts[3] = { 0, 0, 0 };
 		for( i = 0 ; i < numStages ; i++ )
 		{
-			bumpStages += ( pd->parseStages[i].lighting == SL_BUMP ) ? 1 : 0;
+			counts[0] += ( pd->parseStages[i].lighting == SL_BUMP ) ? 1 : 0;
+			counts[1] += ( pd->parseStages[i].lighting == SL_DIFFUSE ) ? 1 : 0;
+			counts[2] += ( pd->parseStages[i].lighting == SL_SPECULAR ) ? 1 : 0;
 		}
-		if( bumpStages > 1 )
+		if( counts[0] > 1 || counts[1] > 1 || counts[2] > 1 )
 		{
-			common->Warning( "material '%s': the keyword 'ssr' needs a material of one bump stage ( it has %i ); ignored", GetName(), bumpStages );
+			common->Warning( "material '%s': the keyword 'ssr' needs one interaction ( %i bump, %i diffuse, %i specular stages ); ignored", GetName(), counts[0], counts[1], counts[2] );
+			ClearMaterialFlag( MF_SSR );
+		}
+		else if( counts[0] + counts[1] + counts[2] == 0 )
+		{
+			common->Warning( "material '%s': the keyword 'ssr' does nothing on a material with no lit stage; ignored", GetName() );
 			ClearMaterialFlag( MF_SSR );
 		}
 	}

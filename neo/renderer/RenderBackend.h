@@ -382,12 +382,6 @@ private:
 
 public:
 	backEndCounters_t	pc;
-	// ---- TRACK K ( WP-K4 ): ssrDump and ssrCensus arm the reflections' pass; NULL until GL_StartFrame made it ----
-	SsrPass*			GetSsrPass() const
-	{
-		return ssrPass;
-	}
-	// ---- TRACK K end ----
 	int					shadowAtlasFailedHighWater;
 	// ---- TRACK J ( WP-J17 ): the count the last main view drew with and whether its colour was seeded ( msaaInfo ); and
 	// msaaActive, true from a multisampled main view's prepass to its colour resolve: the passes between draw into the

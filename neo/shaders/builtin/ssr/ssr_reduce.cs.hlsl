@@ -113,11 +113,21 @@ int SsrSpan( int texel, int level, int n )
 void main( uint3 dispatchId : SV_DispatchThreadID )
 {
 	const int2 dst = int2( dispatchId.xy );
+#if PASS <= 1
 	if( dst.x >= g_Reduce.dstSize.x || dst.y >= g_Reduce.dstSize.y )
 	{
 		return;
 	}
 	const int2 s = dst * 2;
+#else
+	// the colour levels have one border column and row past their size, a copy of the last texel inside ( so a filtered tap
+	// at the view's edge reads the edge ); the image is made big enough for it
+	if( dst.x > g_Reduce.dstSize.x || dst.y > g_Reduce.dstSize.y )
+	{
+		return;
+	}
+	const int2 s = min( dst, g_Reduce.dstSize.xy - 1 ) * 2;
+#endif
 
 #if PASS <= 1
 	const float a = SsrDepthChild( s );
