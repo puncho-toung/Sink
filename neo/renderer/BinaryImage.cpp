@@ -51,7 +51,7 @@ idCVar image_highQualityCompression( "image_highQualityCompression", "0", CVAR_B
 idCVar image_mipFilter( "image_mipFilter", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "0 = today's mips byte for byte, 1 = RGBA-first rounded/sRGB/RMAO mips to 1x1 with coverage and Kaiser (needs reloadImages); images named with a leading '_', the engine's own generated or placeholder ones, keep mode 0", 0, 1 );
 // ---- END MS ----
 // ---- VB ( light image banding, 2026-12-02 ) ----
-idCVar image_lightDeband( "image_lightDeband", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "1 = a light image stored as RGB565 ( every retail one ) is smoothed at load inside the half step its 5 or 6 bits left open: no stepped bands of light on smooth surfaces. 0 = the stored steps. Read when an image loads ( reloadImages )" );
+idCVar image_lightDeband( "image_lightDeband", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "1 = light images are smoothed at load, with no stepped bands of light on smooth surfaces: an image stored as RGB565 ( every retail projection image ) inside the half step its 5 or 6 bits left open, and a makeintensity( lights/... ) falloff image stored as DXT5 as RGBA8, inside the half steps of its colour and its alpha. No texel moves more than 4 of 255. 0 = the stored steps. Read when an image loads ( reloadImages )" );
 // ---- END VB ----
 
 /*
@@ -1014,6 +1014,30 @@ static void R_DebandBlur121( const float* src, float* dst, float* scratch, const
 
 /*
 ==========================
+R_DebandSmooth
+
+cur, smoothed in place inside lo..hi per texel: 8 times the pass 2 B - B B of the 1-2-1 blur B, then the clamp.
+once, twice and scratch are work space of the same size.
+==========================
+*/
+static void R_DebandSmooth( float* cur, const float* lo, const float* hi, float* once, float* twice, float* scratch, const int width, const int height )
+{
+	const int DEBAND_PASSES = 8;						// squarelight1 is as smooth after 8 as after 64
+	const int count = width * height;
+	for( int pass = 0; pass < DEBAND_PASSES; pass++ )
+	{
+		R_DebandBlur121( cur, once, scratch, width, height );
+		R_DebandBlur121( once, twice, scratch, width, height );
+		for( int i = 0; i < count; i++ )
+		{
+			const float v = 2.0f * once[ i ] - twice[ i ];
+			cur[ i ] = Min( Max( v, lo[ i ] ), hi[ i ] );
+		}
+	}
+}
+
+/*
+==========================
 R_DebandRGB565Level
 
 One level of a light image, just widened from RGB565 to RGBA8. Its red and blue hold 32 values and its green 64, so
@@ -1035,7 +1059,6 @@ static void R_DebandRGB565Level( byte* rgba, const int width, const int height )
 	{
 		return;
 	}
-	const int DEBAND_PASSES = 8;						// squarelight1 is as smooth after 8 as after 64
 	const int count = width * height;
 	idTempArray<float> lo( count );
 	idTempArray<float> hi( count );
@@ -1070,21 +1093,141 @@ static void R_DebandRGB565Level( byte* rgba, const int width, const int height )
 		{
 			continue;
 		}
-		for( int pass = 0; pass < DEBAND_PASSES; pass++ )
-		{
-			R_DebandBlur121( cur.Ptr(), once.Ptr(), scratch.Ptr(), width, height );
-			R_DebandBlur121( once.Ptr(), twice.Ptr(), scratch.Ptr(), width, height );
-			for( int i = 0; i < count; i++ )
-			{
-				const float v = 2.0f * once[ i ] - twice[ i ];
-				cur[ i ] = Min( Max( v, lo[ i ] ), hi[ i ] );
-			}
-		}
+		R_DebandSmooth( cur.Ptr(), lo.Ptr(), hi.Ptr(), once.Ptr(), twice.Ptr(), scratch.Ptr(), width, height );
 		for( int i = 0; i < count; i++ )
 		{
 			rgba[ i * 4 + c ] = ( byte )( int )( cur[ i ] + 0.5f );
 		}
 	}
+}
+
+/*
+==========================
+R_IntensityLightImageName
+
+True for makeintensity( lights/... ), as the image's name or as its generated file's name
+( generated/images/makeintensity/lights/squarelight1a#__0200.bimage ): the falloff images of the light materials.
+makeintensity writes its red into green, blue and alpha, so such an image holds one ramp four times.
+Image_load.cpp asks it too, to take the RGBA8 the loader hands back where it expects DXT5.
+==========================
+*/
+bool R_IntensityLightImageName( const char* name )
+{
+	if( !image_lightDeband.GetBool() )
+	{
+		return false;
+	}
+	idStr n = name;
+	n.ToLower();
+	n.BackSlashesToSlashes();
+	const int at = n.Find( "makeintensity" );
+	if( at < 0 )
+	{
+		return false;
+	}
+	// the outermost program only: before it nothing, or the generated folder
+	for( int i = 0; i < at; i++ )
+	{
+		if( n[ i ] != ' ' && n[ i ] != '\t' )
+		{
+			if( at != 17 || idStr::Cmpn( n.c_str(), "generated/images/", 17 ) != 0 )
+			{
+				return false;
+			}
+			break;
+		}
+	}
+	const char* rest = n.c_str() + at + 13;
+	while( *rest == '(' || *rest == '/' || *rest == ' ' || *rest == '\t' )
+	{
+		rest++;
+	}
+	return idStr::Cmpn( rest, "lights/", 7 ) == 0;
+}
+
+/*
+==========================
+R_DebandIntensityDXT5Level
+
+One DXT5 level of a makeintensity light image to RGBA8, red = green = blue = alpha = the smoothed ramp.
+
+The shaders read the colour. DXT5 colour is two RGB565 ends and 4 values a block: squarelight1a's ramp of about 10 a
+texel reads 32 45 55 66 | 77 89 98 108, uneven at every block edge, 8 world units a texel, and red and blue differ
+from green by up to 4 ( a tint ). DXT5 alpha holds the same ramp again, with two 8-bit ends and 8 values a block.
+Neither is reliably the nearer one to the source: on squarelight1a the colour is the smoother, on xfalloff the alpha.
+The source lay inside half a step of both, so each texel may move where the two ranges meet: inside half a colour
+step of today's green and inside half an alpha step of its alpha, each at most 4 of 255, so that an edge of a pattern
+stays where it is. Where the two do not meet, today's green decides. A texel whose colour is 0 or 255 today keeps
+exactly that. Inside those ranges the ramp is smoothed as an RGB565 level is.
+
+False, and out not to be used, if a texel is not grey ( not one ramp four times ).
+==========================
+*/
+static bool R_DebandIntensityDXT5Level( const byte* dxt, const int width, const int height, byte* out )
+{
+	const int count = width * height;
+	idDxtDecoder decoder;
+	decoder.DecompressImageDXT5( dxt, out, width, height );
+
+	idTempArray<float> lo( count );
+	idTempArray<float> hi( count );
+	idTempArray<float> cur( count );
+	idTempArray<float> once( count );
+	idTempArray<float> twice( count );
+	idTempArray<float> scratch( count );
+
+	const byte* block = dxt;
+	for( int by = 0; by < height; by += 4 )
+	{
+		for( int bx = 0; bx < width; bx += 4, block += 16 )
+		{
+			// alpha: 8 values between the two ends, or 6 and 0 and 255
+			const int a0 = block[ 0 ];
+			const int a1 = block[ 1 ];
+			const float halfAlpha = ( a0 > a1 ) ? ( a0 - a1 ) / 14.0f : ( a1 - a0 ) / 10.0f;
+			const float tolAlpha = Min( halfAlpha + 0.5f, 4.0f );
+			// colour: 4 values between two RGB565 ends; green, the finest, measures the step
+			const int g0 = ( ( block[ 8 ] | ( block[ 9 ] << 8 ) ) >> 5 ) & 63;
+			const int g1 = ( ( block[ 10 ] | ( block[ 11 ] << 8 ) ) >> 5 ) & 63;
+			const float tolColor = Min( idMath::Fabs( ( float )( g0 - g1 ) ) * ( 255.0f / 63.0f / 6.0f ) + 2.0f, 4.0f );	// + 2: an end's own 6 bits
+			for( int y = 0; y < 4; y++ )
+			{
+				for( int x = 0; x < 4; x++ )
+				{
+					const int i = ( by + y ) * width + bx + x;
+					const byte* p = &out[ i * 4 ];
+					const int cMin = Min3( p[ 0 ], p[ 1 ], p[ 2 ] );
+					const int cMax = Max3( p[ 0 ], p[ 1 ], p[ 2 ] );
+					if( cMax == 0 || cMin == 255 )
+					{
+						lo[ i ] = hi[ i ] = cur[ i ] = ( float )cMin;
+						continue;
+					}
+					if( cMax - cMin > 12 )
+					{
+						return false;
+					}
+					const float green = ( float )p[ 1 ];
+					float l = Max( green - tolColor, ( float )p[ 3 ] - tolAlpha );
+					float h = Min( green + tolColor, ( float )p[ 3 ] + tolAlpha );
+					if( l > h )
+					{
+						l = green - tolColor;
+						h = green + tolColor;
+					}
+					lo[ i ] = Max( l, 0.0f );
+					hi[ i ] = Min( h, 255.0f );
+					cur[ i ] = Min( Max( green, lo[ i ] ), hi[ i ] );
+				}
+			}
+		}
+	}
+	R_DebandSmooth( cur.Ptr(), lo.Ptr(), hi.Ptr(), once.Ptr(), twice.Ptr(), scratch.Ptr(), width, height );
+	for( int i = 0; i < count; i++ )
+	{
+		out[ i * 4 + 0 ] = out[ i * 4 + 1 ] = out[ i * 4 + 2 ] = out[ i * 4 + 3 ] = ( byte )( int )( cur[ i ] + 0.5f );
+	}
+	return true;
 }
 // ---- END VB ----
 
@@ -1256,6 +1399,44 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 		}
 #endif
 	}
+
+#if ( defined( __APPLE__ ) && defined( USE_VULKAN ) ) || defined( USE_NVRHI )
+	// ---- VB ( light image banding ) ----
+	// a makeintensity light image ( a falloff ramp ) stored as DXT5: every level rebuilt from its alpha as RGBA8, or,
+	// if one level is not grey or not whole 4 x 4 blocks, none
+	if( finalFormat == FMT_DXT5 && fileData.textureType == DTT_2D && fileData.colorFormat == CFM_DEFAULT && R_IntensityLightImageName( GetName() ) )
+	{
+		idList<byte*> rebuilt;
+		bool ok = true;
+		for( int i = 0; i < numImages && ok; i++ )
+		{
+			const idBinaryImageData& img = images[ i ];
+			ok = ( img.width >= 4 && img.height >= 4 && ( img.width & 3 ) == 0 && ( img.height & 3 ) == 0 && img.dataSize >= img.width * img.height );
+			if( ok )
+			{
+				byte* out = ( byte* )Mem_Alloc( img.width * img.height * 4, TAG_CRAP );
+				rebuilt.Append( out );
+				ok = R_DebandIntensityDXT5Level( img.data, img.width, img.height, out );
+			}
+		}
+		if( ok )
+		{
+			for( int i = 0; i < numImages; i++ )
+			{
+				idBinaryImageData& img = images[ i ];
+				const int size = img.width * img.height * 4;
+				img.Alloc( size );
+				memcpy( img.data, rebuilt[ i ], size );
+			}
+			finalFormat = FMT_RGBA8;
+		}
+		for( int i = 0; i < rebuilt.Num(); i++ )
+		{
+			Mem_Free( rebuilt[ i ] );
+		}
+	}
+	// ---- END VB ----
+#endif
 
 	fileData.format = finalFormat;
 
