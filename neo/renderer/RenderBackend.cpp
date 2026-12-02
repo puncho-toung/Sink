@@ -7788,11 +7788,19 @@ static bool R_HDRShotCopy( nvrhi::ICommandList* commandList, const viewDef_t* vi
 		return false;
 	}
 	const nvrhi::TextureDesc& srcDesc = src->getDesc();
-	if( !hdrShotTexture || hdrShotTexture->getDesc().width != srcDesc.width || hdrShotTexture->getDesc().height != srcDesc.height || hdrShotTexture->getDesc().format != srcDesc.format )
+	// the view's own rectangle ( review stage 2 ): below r_screenFraction 100 the rest of the target holds an older frame's
+	// pixels; the rectangle is in the target's texels, as the MSAA resolve's viewport takes it ( R_MsaaResolveDraw )
+	const int shotX = Max( 0, ( int )viewDef->viewport.x1 ), shotY = Max( 0, ( int )viewDef->viewport.y1 );
+	const int shotW = Min( ( int )srcDesc.width, ( int )viewDef->viewport.x2 + 1 ) - shotX, shotH = Min( ( int )srcDesc.height, ( int )viewDef->viewport.y2 + 1 ) - shotY;
+	if( shotW <= 0 || shotH <= 0 || srcDesc.sampleCount != 1 )
+	{
+		return false;
+	}
+	if( !hdrShotTexture || hdrShotTexture->getDesc().width != ( uint32_t )shotW || hdrShotTexture->getDesc().height != ( uint32_t )shotH || hdrShotTexture->getDesc().format != srcDesc.format )
 	{
 		nvrhi::TextureDesc desc;
-		desc.width = srcDesc.width;
-		desc.height = srcDesc.height;
+		desc.width = shotW;
+		desc.height = shotH;
 		desc.format = srcDesc.format;
 		desc.dimension = nvrhi::TextureDimension::Texture2D;
 		desc.debugName = "_hdrShot";
@@ -7804,7 +7812,7 @@ static bool R_HDRShotCopy( nvrhi::ICommandList* commandList, const viewDef_t* vi
 			return false;
 		}
 	}
-	commandList->copyTexture( hdrShotTexture, nvrhi::TextureSlice(), src, nvrhi::TextureSlice() );
+	commandList->copyTexture( hdrShotTexture, nvrhi::TextureSlice().setSize( shotW, shotH, 1 ), src, nvrhi::TextureSlice().setOrigin( shotX, shotY, 0 ).setSize( shotW, shotH, 1 ) );
 	hdrShotCopied = true;
 	hdrShotWanted = false;		// one copy a request: an error that leaves the command before its release cannot start a copy every frame
 	return true;
