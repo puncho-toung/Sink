@@ -1456,3 +1456,134 @@ void R_OptimizeViewLightsList()
 		tr.viewDef->viewLights = sortLights[i].vLight;
 	}
 }
+
+// ---- TRACK J ( WP-J33 ): the light-grid bake by rays lights with every light of the map, in no view ----
+/*
+====================
+R_BakeViewLight
+
+A view light for the ray bake ( RenderWorld_lightgrid_rays.cpp ): the fields R_AddSingleLight copies for the back end and the
+record ( R_LightListBakeRecord ), for one light of the world at the time and global parms of renderView, in the map's own frame
+( a render origin of zero: the bake has no view ). No culling, scissor, shadow LOD or interaction state: the bake takes every
+light, a capture only those its view reaches. The registers go to regs ( GetNumRegisters() floats ) and an emitter's lanes to
+*emitter, both the caller's, so nothing here lives in the frame's memory. Returns false where R_AddSingleLight drops the light
+for adding nothing ( no stage passes its condition with a colour of at least 0.001 ). The emitter lanes and the snapping below
+are R_AddSingleLight's lines, kept in step by hand: a change there is a change here.
+====================
+*/
+bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view, float* regs, viewEmitter_t* emitter, viewLight_t* vLight )
+{
+	memset( vLight, 0, sizeof( *vLight ) );
+	const idMaterial* lightShader = light->lightShader;
+	if( lightShader == NULL )
+	{
+		return false;
+	}
+	vLight->lightDef = const_cast<idRenderLightLocal*>( light );
+	vLight->lampRadius = R_LightLampRadius( light );
+	vLight->SetShadowStepScale( 1.0f );
+
+	lightShader->EvaluateRegisters( regs, light->parms.shaderParms, view.shaderParms, view.time[0] * 0.001f, light->parms.referenceSound );
+	if( !lightShader->IsFogLight() && !lightShader->IsBlendLight() )
+	{
+		int lightStageNum;
+		for( lightStageNum = 0; lightStageNum < lightShader->GetNumStages(); lightStageNum++ )
+		{
+			const shaderStage_t* lightStage = lightShader->GetStage( lightStageNum );
+			if( !regs[ lightStage->conditionRegister ] )
+			{
+				continue;
+			}
+			const int* registers = lightStage->color.registers;
+			for( int c = 0; c < 3; c++ )
+			{
+				if( regs[ registers[c] ] < 0.001f )
+				{
+					regs[ registers[c] ] = 0.0f;
+				}
+			}
+			if( regs[ registers[0] ] > 0.0f || regs[ registers[1] ] > 0.0f || regs[ registers[2] ] > 0.0f )
+			{
+				break;
+			}
+		}
+		if( lightStageNum == lightShader->GetNumStages() )
+		{
+			return false;
+		}
+	}
+
+	vLight->globalLightOrigin = light->globalLightOrigin;
+	for( int i = 0; i < 4; i++ )
+	{
+		vLight->lightProject[i] = light->lightProject[i];
+	}
+	vLight->inverseBaseLightProject = light->inverseBaseLightProject;
+	vLight->baseLightProject = light->baseLightProject;
+	vLight->pointLight = light->parms.pointLight;
+	vLight->parallel = light->parms.parallel;
+	vLight->isPrimarySun = light->isPrimarySun;
+	vLight->recordNumber = -1;
+	vLight->lightCenter = light->parms.lightCenter;
+	vLight->noSpecular = light->parms.noSpecular;
+
+	if( R_LightUsesEmitterPath( light->parms.emitter ) )
+	{
+		const emitterData_t& em = light->parms.emitter;
+		memset( emitter, 0, sizeof( *emitter ) );
+		const float range = Max( EM_Range( light->parms.lightRadius ), 1.0f );
+		const float start = idMath::ClampFloat( 0.0f, range - 1.0f, em.start );
+		const float inner = start / range;
+		const float k = ( range - start ) / Max( em.size, 1.0f );
+		const idVec3& radius = light->parms.lightRadius;
+		const float radiusX = ( em.shape == EM_SPOT ) ? range : Max( radius.x, 1.0f );
+		float cotH;
+		float cotV;
+		if( em.shape == EM_SPOT )
+		{
+			cotH = 1.0f / Max( em.tanHalfH, 1e-4f );
+			cotV = 1.0f / Max( em.tanHalfV, 1e-4f );
+		}
+		else
+		{
+			cotH = Max( radius.y, 1.0f ) / radiusX;
+			cotV = Max( radius.z, 1.0f ) / radiusX;
+		}
+		const float patternScale = em.patternScale * radiusX * ( 1.0f / 256.0f );
+		const int showEmitters = idMath::ClampInt( 0, 4, r_showEmitters.GetInteger() );
+		const float emMode = ( float )( 8 + showEmitters + ( r_emitterEarlyOut.GetBool() ? 16 : 0 ) );
+		const float emIds = ( float )( em.shape + 8 * em.falloff + 64 * em.pattern );
+		emitter->parms[0].Set( emMode, emIds, cotH, cotV );
+		emitter->parms[1].Set( k, inner, em.squareness, em.penumbra );
+		emitter->parms[2].Set( em.patternStrength, patternScale, em.patternPhase, em.energyClamp ? 1.0f : 0.0f );
+		emitter->shape = em.shape;
+		emitter->falloff = em.falloff;
+		emitter->pattern = em.pattern;
+		if( em.shape == EM_SPOT )
+		{
+			emitter->shadowProject = light->emitterShadowProject;
+		}
+		vLight->emitter = emitter;
+	}
+
+	idPlane fogPlane(	vLight->baseLightProject[2][0] - vLight->baseLightProject[3][0],
+						vLight->baseLightProject[2][1] - vLight->baseLightProject[3][1],
+						vLight->baseLightProject[2][2] - vLight->baseLightProject[3][2],
+						vLight->baseLightProject[2][3] - vLight->baseLightProject[3][3] );
+	const float planeScale = idMath::InvSqrt( fogPlane.Normal().LengthSqr() );
+	vLight->fogPlane[0] = fogPlane[0] * planeScale;
+	vLight->fogPlane[1] = fogPlane[1] * planeScale;
+	vLight->fogPlane[2] = fogPlane[2] * planeScale;
+	vLight->fogPlane[3] = fogPlane[3] * planeScale;
+
+	vLight->falloffImage = light->falloffImage;
+	vLight->lightShader = lightShader;
+	vLight->shaderRegisters = regs;
+	vLight->cullFade = 1.0f;
+	if( light->parms.noSpecular )
+	{
+		vLight->lampRadius = 0.0f;
+	}
+	return true;
+}
+// ---- END TRACK J ----

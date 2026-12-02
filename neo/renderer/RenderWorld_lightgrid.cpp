@@ -2231,15 +2231,18 @@ static void R_LightGridRayInfo( const int faceSize, const int sub, const int bou
 		parms.cullBackFaces = true;
 	}
 
-	rayBakeTimes_t t0, t1;
+	// part C: the real shade's trial first, then bite 6's stand-in on the same probes ( the cost the two shades differ by ),
+	// then a later bounce's shape
+	rayBakeTimes_t t0, t1, tStandin;
 	memset( &t0, 0, sizeof( t0 ) );
 	memset( &t1, 0, sizeof( t1 ) );
-	for( int pass = 0; pass < 2; pass++ )
+	memset( &tStandin, 0, sizeof( tStandin ) );
+	for( int pass = 0; pass < 3; pass++ )
 	{
 		parms.faceSize = faceSize;
-		parms.sub = ( pass == 0 ) ? sub : 1;
-		parms.shade = ( pass == 0 ) ? RAYBAKE_SHADE_STANDIN : RAYBAKE_SHADE_NOSHADOW;
-		rayBakeTimes_t& t = ( pass == 0 ) ? t0 : t1;
+		parms.sub = ( pass < 2 ) ? sub : 1;
+		parms.shade = ( pass == 0 ) ? RAYBAKE_SHADE_FULL : ( pass == 1 ) ? RAYBAKE_SHADE_STANDIN : RAYBAKE_SHADE_NOSHADOW;
+		rayBakeTimes_t& t = ( pass == 0 ) ? t0 : ( pass == 1 ) ? tStandin : t1;
 		for( int first = 0; first < count; first += chunk )
 		{
 			const int n = Min( chunk, count - first );
@@ -2251,7 +2254,8 @@ static void R_LightGridRayInfo( const int faceSize, const int sub, const int bou
 				return;
 			}
 		}
-		R_RayBakePrintTimes( pass == 0 ? "rayInfo trial, bounce 0 ( stand-in shade, shadow rays )" : "rayInfo trial, a later bounce ( raySub1, no shadow rays, no grid read )", t, faceSize, parms.sub );
+		R_RayBakePrintTimes( pass == 0 ? "rayInfo trial, bounce 0 ( the shade programs, shadow rays )" : ( pass == 1 ) ? "rayInfo trial, bounce 0 with bite 6's stand-in shade" :
+							 "rayInfo trial, a later bounce ( raySub1, the stand-in without shadow rays, no grid read )", t, faceSize, parms.sub );
 	}
 
 	const double ms0 = t0.wallMs / Max( 1, t0.probes );
@@ -2262,12 +2266,96 @@ static void R_LightGridRayInfo( const int faceSize, const int sub, const int bou
 }
 
 /*
-rayCompare<n>, geometry only ( bite 6 ): the first n valid probes of each area are captured at 256 with their depth and
-traced at rayFace256 raySub1 from the capture's near plane; per face, each texel's distance by the capture's depth
-( LinearizeProbeDepth, as the probe bake reads it ) against the ray's. Writes nothing. The colour comparison and its
-EXRs follow with the shade ( part C )
+rayCompare<n>: the first n valid probes of each area are captured at 256 with their depth and traced at rayFace256 raySub1
+from the capture's near plane, twice: geometry ( bite 6: each texel's distance by the capture's depth, LinearizeProbeDepth
+as the probe bake reads it, against the ray's ) and colour ( part C: the shade programs against the capture's picture ).
+The colour lines are gate 2's ( plan row WP-J33, gates 2a and 2b ): per face the mean of each channel by both sources
+( within 1 % of the capture's or 0.0005 ), the same outside a band of 2 texels round every edge either picture has
+( a texel whose luminance differs from a neighbour's by more than a third of the larger: a shadow's border, or a texture's;
+gate 2b's form ), and per probe the tile by both sources' faces through the bake's own job ( CalculateLightGridPointJob at
+the bake's tables ): each texel within 2 % of the capture tile's mean or 0.0005. A face or tile that fails writes both
+pictures as EXR under fs_savepath ( raycompare/<map>/ ). Writes nothing else: no atlas, no .lightgrid.
 */
 float LinearizeProbeDepth( float hwDepth, float zNear, int face, int pixel, int size );
+
+static float R_RayCompareLuma( const halfFloat_t* f, int p )
+{
+	return 0.2126f * F16toF32( f[p * 3 + 0] ) + 0.7152f * F16toF32( f[p * 3 + 1] ) + 0.0722f * F16toF32( f[p * 3 + 2] );
+}
+
+// texels within 2 of an edge of either picture ( see above )
+static void R_RayCompareBand( const halfFloat_t* a, const halfFloat_t* b, int size, byte* band )
+{
+	idTempArray<byte> edge( size * size );
+	memset( edge.Ptr(), 0, size * size );
+	for( int pic = 0; pic < 2; pic++ )
+	{
+		const halfFloat_t* f = pic ? b : a;
+		for( int y = 0; y < size; y++ )
+		{
+			for( int x = 0; x < size; x++ )
+			{
+				const float l = R_RayCompareLuma( f, y * size + x );
+				const int nx[2] = { x + 1, x };
+				const int ny[2] = { y, y + 1 };
+				for( int k = 0; k < 2; k++ )
+				{
+					if( nx[k] >= size || ny[k] >= size )
+					{
+						continue;
+					}
+					const float m = R_RayCompareLuma( f, ny[k] * size + nx[k] );
+					const float hi = Max( l, m );
+					if( hi > 1e-4f && idMath::Fabs( l - m ) > hi * ( 1.0f / 3.0f ) )
+					{
+						edge[y * size + x] = 1;
+						edge[ny[k] * size + nx[k]] = 1;
+					}
+				}
+			}
+		}
+	}
+	memset( band, 0, size * size );
+	for( int y = 0; y < size; y++ )
+	{
+		for( int x = 0; x < size; x++ )
+		{
+			if( !edge[y * size + x] )
+			{
+				continue;
+			}
+			for( int dy = -2; dy <= 2; dy++ )
+			{
+				for( int dx = -2; dx <= 2; dx++ )
+				{
+					const int xx = x + dx;
+					const int yy = y + dy;
+					if( xx >= 0 && yy >= 0 && xx < size && yy < size )
+					{
+						band[yy * size + xx] = 1;
+					}
+				}
+			}
+		}
+	}
+}
+
+static bool R_RayCompareWithin( double a, double c, double rel, double absFloor )
+{
+	return idMath::Fabs( ( float )( a - c ) ) <= Max( rel * idMath::Fabs( ( float )c ), absFloor );
+}
+
+struct rayCompareTotals_t
+{
+	int		faces;
+	int		facesPass;
+	int		facesBandPass;
+	int		tiles;
+	int		tilesPass;
+	double	worstFace;			// the largest face-mean difference as a share of the allowed one
+	double	worstBand;
+	double	worstTile;
+};
 
 static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, bakeContext_t* bake )
 {
@@ -2288,13 +2376,19 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 	rayBakeTraceParms_t parms;
 	parms.faceSize = size;
 	parms.sub = 1;
-	parms.shade = RAYBAKE_SHADE_DISTANCE;
 	parms.cullBackFaces = true;
 	parms.nearPlane = zNear;
 
+	idStr mapName = tr.primaryWorld->mapName;
+	mapName.StripPath();
+	mapName.StripFileExtension();
+
 	int64 totBoth = 0, totIn05 = 0, totIn2 = 0, totCaptureOnly = 0, totRayOnly = 0, totNone = 0, totTexels = 0;
+	rayCompareTotals_t tot;
+	memset( &tot, 0, sizeof( tot ) );
 	int probes = 0;
 	float* dist = ( float* )Mem_Alloc( size * size * sizeof( float ), TAG_RENDER );
+	byte* band = ( byte* )Mem_Alloc( size * size, TAG_RENDER );
 
 	for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
 	{
@@ -2321,9 +2415,14 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 					probes++;
 
 					halfFloat_t* faces[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+					halfFloat_t* colors[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+					halfFloat_t* captures[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
 					rayBakeTimes_t t;
 					memset( &t, 0, sizeof( t ) );
-					const bool ok = R_RayBakeTrace( &pt.origin, 1, parms, faces, &bake->nonFinitePixels, &t );
+					parms.shade = RAYBAKE_SHADE_DISTANCE;
+					bool ok = R_RayBakeTrace( &pt.origin, 1, parms, faces, &bake->nonFinitePixels, &t );
+					parms.shade = RAYBAKE_SHADE_FULL;
+					ok = ok && R_RayBakeTrace( &pt.origin, 1, parms, colors, &bake->nonFinitePixels, &t );
 
 					tr.takingEnvprobe = true;
 					for( int side = 0; side < 6 && ok; side++ )
@@ -2343,13 +2442,10 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 						const bool depthOK = R_ReadProbeColorAndDepthRGB16FInBake( deviceManager->GetDevice(), &backEnd.GetCommonPasses(),
 											 globalImages->envprobeHDRImage->GetTextureHandle(), globalImages->envprobeDepthImage->GetTextureHandle(),
 											 &color, &depth, size, size, bake );
-						if( color != NULL )
+						captures[side] = ( halfFloat_t* )color;
+						if( !depthOK || depth == NULL || color == NULL )
 						{
-							Mem_Free( color );
-						}
-						if( !depthOK || depth == NULL )
-						{
-							common->Printf( "rays: rayCompare: area %i probe ( %.1f %.1f %.1f ) side %i: the capture's depth did not read back\n", a, pt.origin.x, pt.origin.y, pt.origin.z, side );
+							common->Printf( "rays: rayCompare: area %i probe ( %.1f %.1f %.1f ) side %i: the capture did not read back\n", a, pt.origin.x, pt.origin.y, pt.origin.z, side );
 							if( depth != NULL )
 							{
 								R_StaticFree( depth );
@@ -2363,6 +2459,7 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 						}
 						R_StaticFree( depth );
 
+						// geometry ( bite 6 )
 						int both = 0, in05 = 0, in2 = 0, captureOnly = 0, rayOnly = 0, none = 0;
 						double sumRel = 0.0;
 						const halfFloat_t* rf = faces[side];
@@ -2392,9 +2489,6 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 								none++;
 							}
 						}
-						common->Printf( "rays: rayCompare: area %i probe ( %.1f %.1f %.1f ) side %i: both hit %i ( within 0.5 %% %.2f %%, within 2 %% %.2f %%, mean |d| %.4f %% ), capture only %i, rays only %i, neither %i\n",
-										a, pt.origin.x, pt.origin.y, pt.origin.z, side, both, both ? 100.0 * in05 / both : 0.0, both ? 100.0 * in2 / both : 0.0,
-										both ? 100.0 * sumRel / both : 0.0, captureOnly, rayOnly, none );
 						totBoth += both;
 						totIn05 += in05;
 						totIn2 += in2;
@@ -2402,12 +2496,131 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 						totRayOnly += rayOnly;
 						totNone += none;
 						totTexels += size * size;
+
+						// colour ( part C ): the face means, all texels and outside the edges' band
+						const halfFloat_t* cf = captures[side];
+						const halfFloat_t* yf = colors[side];
+						R_RayCompareBand( cf, yf, size, band );
+						double capSum[3] = { 0, 0, 0 }, raySum[3] = { 0, 0, 0 }, capBand[3] = { 0, 0, 0 }, rayBand[3] = { 0, 0, 0 };
+						int outside = 0;
+						for( int p = 0; p < size * size; p++ )
+						{
+							for( int c = 0; c < 3; c++ )
+							{
+								const double cv = F16toF32( cf[p * 3 + c] );
+								const double rv = F16toF32( yf[p * 3 + c] );
+								capSum[c] += cv;
+								raySum[c] += rv;
+								if( !band[p] )
+								{
+									capBand[c] += cv;
+									rayBand[c] += rv;
+								}
+							}
+							outside += band[p] ? 0 : 1;
+						}
+						bool facePass = true;
+						bool bandPass = true;
+						double faceRatio = 0.0, bandRatio = 0.0;
+						for( int c = 0; c < 3; c++ )
+						{
+							const double cm = capSum[c] / ( size * size );
+							const double rm = raySum[c] / ( size * size );
+							facePass = facePass && R_RayCompareWithin( rm, cm, 0.01, 0.0005 );
+							faceRatio = Max( faceRatio, idMath::Fabs( ( float )( rm - cm ) ) / Max( 0.01 * idMath::Fabs( ( float )cm ), 0.0005 ) );
+							if( outside > 0 )
+							{
+								const double cb = capBand[c] / outside;
+								const double rbm = rayBand[c] / outside;
+								bandPass = bandPass && R_RayCompareWithin( rbm, cb, 0.01, 0.0005 );
+								bandRatio = Max( bandRatio, idMath::Fabs( ( float )( rbm - cb ) ) / Max( 0.01 * idMath::Fabs( ( float )cb ), 0.0005 ) );
+							}
+						}
+						tot.faces++;
+						tot.facesPass += facePass ? 1 : 0;
+						tot.facesBandPass += bandPass ? 1 : 0;
+						tot.worstFace = Max( tot.worstFace, faceRatio );
+						tot.worstBand = Max( tot.worstBand, bandRatio );
+						common->Printf( "rays: rayCompare: area %i probe ( %.1f %.1f %.1f ) side %i: depth both %i ( 0.5 %% %.2f %%, 2 %% %.2f %% ), capture only %i, rays only %i; "
+										"colour mean capture ( %.5f %.5f %.5f ) rays ( %.5f %.5f %.5f ) %s ( %.2f of the bound ); outside the band ( %i texels ) %s ( %.2f )\n",
+										a, pt.origin.x, pt.origin.y, pt.origin.z, side, both, both ? 100.0 * in05 / both : 0.0, both ? 100.0 * in2 / both : 0.0, captureOnly, rayOnly,
+										capSum[0] / ( size * size ), capSum[1] / ( size * size ), capSum[2] / ( size * size ),
+										raySum[0] / ( size * size ), raySum[1] / ( size * size ), raySum[2] / ( size * size ),
+										facePass ? "PASS" : "FAIL", faceRatio, outside, bandPass ? "PASS" : "FAIL", bandRatio );
+						if( !facePass || !bandPass )
+						{
+							R_WriteEXR( va( "raycompare/%s/a%i_x%i_y%i_z%i_s%i_capture.exr", mapName.c_str(), a, ( int )pt.origin.x, ( int )pt.origin.y, ( int )pt.origin.z, side ), cf, 3, size, size );
+							R_WriteEXR( va( "raycompare/%s/a%i_x%i_y%i_z%i_s%i_rays.exr", mapName.c_str(), a, ( int )pt.origin.x, ( int )pt.origin.y, ( int )pt.origin.z, side ), yf, 3, size, size );
+						}
 					}
 					tr.takingEnvprobe = false;
+
+					// the tile by both sources' faces, through the bake's job at its tables
+					bool haveAll = ok;
+					for( int side = 0; side < 6; side++ )
+					{
+						haveAll = haveAll && captures[side] != NULL && colors[side] != NULL;
+					}
+					if( haveAll )
+					{
+						calcLightGridPointParms_t jobs[2];
+						for( int src = 0; src < 2; src++ )
+						{
+							memset( &jobs[src], 0, sizeof( jobs[src] ) );
+							R_PrepareLightGridJob( &jobs[src], bake );
+							for( int side = 0; side < 6; side++ )
+							{
+								jobs[src].radiance[side] = ( byte* )( src ? colors[side] : captures[side] );
+							}
+							CalculateLightGridPointJob( &jobs[src] );
+						}
+						const int tw = jobs[0].outWidth;
+						const int th = jobs[0].outHeight;
+						double capMean[3] = { 0, 0, 0 };
+						for( int p = 0; p < tw * th; p++ )
+						{
+							for( int c = 0; c < 3; c++ )
+							{
+								capMean[c] += F16toF32( jobs[0].outBuffer[p * 3 + c] ) / ( tw * th );
+							}
+						}
+						int bad = 0;
+						double worst = 0.0;
+						for( int p = 0; p < tw * th; p++ )
+						{
+							for( int c = 0; c < 3; c++ )
+							{
+								const double cv = F16toF32( jobs[0].outBuffer[p * 3 + c] );
+								const double rv = F16toF32( jobs[1].outBuffer[p * 3 + c] );
+								const double bound = Max( 0.02 * capMean[c], 0.0005 );
+								worst = Max( worst, idMath::Fabs( ( float )( rv - cv ) ) / bound );
+								bad += ( idMath::Fabs( ( float )( rv - cv ) ) <= bound ) ? 0 : 1;
+							}
+						}
+						tot.tiles++;
+						tot.tilesPass += ( bad == 0 ) ? 1 : 0;
+						tot.worstTile = Max( tot.worstTile, worst );
+						common->Printf( "rays: rayCompare: area %i probe ( %.1f %.1f %.1f ) tile: capture mean ( %.5f %.5f %.5f ), texels off by more than 2 %% of it or 0.0005: %i of %i ( worst %.2f of the bound ) %s\n",
+										a, pt.origin.x, pt.origin.y, pt.origin.z, capMean[0], capMean[1], capMean[2], bad, tw * th * 3, worst, bad == 0 ? "PASS" : "FAIL" );
+						for( int src = 0; src < 2; src++ )
+						{
+							R_StaticFree( jobs[src].outBuffer );
+						}
+					}
+
+					for( int side = 0; side < 6; side++ )
+					{
+						if( captures[side] != NULL )
+						{
+							Mem_Free( captures[side] );
+						}
+					}
 					R_LightGridRayFreeFaces( faces, 6 );
+					R_LightGridRayFreeFaces( colors, 6 );
 					if( !ok )
 					{
 						Mem_Free( dist );
+						Mem_Free( band );
 						common->Printf( "rays: rayCompare: the trace failed\n" );
 						return;
 					}
@@ -2416,11 +2629,14 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 		}
 	}
 	Mem_Free( dist );
+	Mem_Free( band );
 	R_BakeRestoreCaptureSwitches( bake );
 
 	common->Printf( "rays: rayCompare: %i probes, %lld texels: both hit %lld ( within 0.5 %% of the capture's distance %.3f %%, within 2 %% %.3f %% ), capture only %lld ( %.3f %% ), rays only %lld ( %.3f %% ), neither %lld\n",
 					probes, ( long long )totTexels, ( long long )totBoth, totBoth ? 100.0 * totIn05 / totBoth : 0.0, totBoth ? 100.0 * totIn2 / totBoth : 0.0,
 					( long long )totCaptureOnly, totTexels ? 100.0 * totCaptureOnly / totTexels : 0.0, ( long long )totRayOnly, totTexels ? 100.0 * totRayOnly / totTexels : 0.0, ( long long )totNone );
+	common->Printf( "rays: rayCompare colour: faces %i, within the bound %i ( worst %.2f of it ), outside the edges' band %i ( worst %.2f ); tiles %i, within %i ( worst %.2f )\n",
+					tot.faces, tot.facesPass, tot.worstFace, tot.facesBandPass, tot.worstBand, tot.tiles, tot.tilesPass, tot.worstTile );
 }
 // ---- END TRACK J ----
 
@@ -2640,12 +2856,12 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " fastReadback : read a probe's six captured faces with one wait instead of one wait a face\n" );
 		idLib::Printf( " exactStream : capture a whole area before running its jobs instead of batches of %i probes\n", LIGHTGRID_STREAM_BATCH );
 		// ---- TRACK J ( WP-J33 ) ----
-		idLib::Printf( " rays : fill the probes' faces by ray queries ( Vulkan, the engine started with +set r_bakeRayTracing 1 ); bounce 1 only and a stand-in shade until the shading is built\n" );
+		idLib::Printf( " rays : fill the probes' faces by ray queries ( Vulkan, the engine started with +set r_bakeRayTracing 1 ); bounce 1 only until the bounces are built; the lights a forward record expresses, the materials' lit stages ( part C )\n" );
 		idLib::Printf( " capture : the faces by six engine renders a probe ( the default )\n" );
 		idLib::Printf( " rayFace[32|64|128|256] : the ray faces' size ( default 64 )\n" );
 		idLib::Printf( " raySub[num] : sub-rays a texel side for the first bounce ( default 2 )\n" );
 		idLib::Printf( " rayInfo : the ray scene's counts, sizes and build time and a timed trial of 1,000 probes; bakes nothing\n" );
-		idLib::Printf( " rayCompare[num] : the first num probes of each area by both sources at 256, their distances compared; bakes nothing\n" );
+		idLib::Printf( " rayCompare[num] : the first num probes of each area by both sources at 256: distances, face colours and tiles compared ( EXRs of failures under fs_savepath raycompare/ ); bakes nothing\n" );
 		// ---- END TRACK J ----
 		return;
 	}
@@ -2695,7 +2911,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		common->Printf( "rays: rayFace%i raySub%i; ray directions the job's cube lookup places elsewhere: %i of %i\n", rayFace, raySub, badTexels, 6 * rayFace * rayFace );
 		if( useRays && bounces > 1 && !rayInfo && rayCompare == 0 )
 		{
-			common->Printf( "rays: the bounces after the first are not built yet: bounce1 ( and the shade is bite 6's stand-in: not a bake to keep )\n" );
+			common->Printf( "rays: the bounces after the first are not built yet: bounce1 ( and the shade is part C's, without the unlit stages, fog and blend lights until bite 8: not a bake to keep )\n" );
 			bounces = 1;
 		}
 	}
@@ -2883,7 +3099,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	memset( &rayTimes, 0, sizeof( rayTimes ) );
 	if( traces )
 	{
-		if( !R_RayBakeBuildScene( tr.primaryWorld, rayInfo || rayCompare > 0 ) )
+		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0 ) )
 		{
 			R_BakeEnd( true );		// releases whatever the scene made
 			return;
@@ -2906,7 +3122,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		}
 		rayParms.faceSize = rayFace;
 		rayParms.sub = raySub;
-		rayParms.shade = RAYBAKE_SHADE_STANDIN;
+		rayParms.shade = RAYBAKE_SHADE_FULL;
 		rayParms.cullBackFaces = true;
 		rayParms.nearPlane = 0.0f;
 	}

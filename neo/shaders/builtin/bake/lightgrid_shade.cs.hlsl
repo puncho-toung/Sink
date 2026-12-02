@@ -1,0 +1,290 @@
+// lightgrid_shade.cs.hlsl - WP-J33, the light grid by rays: the shade ( part C, bite 7 ). One thread a ray: at its hit, what
+// the capture's legacy interaction pass draws there, through the forward pass's own light function, LL_EvaluateRecord
+// ( lightrecord.inc.hlsl, included as it is under LL_BAKE_RAYTRACE ), with the surface filled as forward.ps.hlsl fills it
+// ( its main, the light loop's LL_SURFACE ) from the hit's vertex attributes and the material's images.
+//
+// Two forms, as the capture's two interaction programs: USE_PBR 0 shades the interactions whose specular image is not
+// _rmao / _rmaod, USE_PBR 1 the others ( DrawSingleInteraction's choice, per interaction ). Both in the _def set
+// ( USE_SHADING_EXT 2 ): a grid capture draws its interactions there at the default cvars ( NOTES.md C.2 ). The USE_PBR 0
+// pass writes the ray's radiance, the USE_PBR 1 pass adds to it.
+//
+// Per interaction of the hit's surface ( RenderInteractions' slow path: a bump, a diffuse and a specular stage, each with
+// its texture matrix and colour, the diffuse stage's vertex colour ) the surface is filled once and every light of the
+// surface's list evaluated: its record ( t_LightRecords, R_LightListBakeRecord: the flattened record of the light at the
+// bake's scale ), the light's own projection and falloff images taken in place of the forward pass's default ones ( the
+// three names below ), the shadow by a ray to the light ( LL_BakeShadow ) for a light that casts shadows.
+//
+// The images' mip: SampleGrad with the derivatives a capture of this face size takes across one texel, from the ray's
+// differentials projected on the hit triangle's plane ( dPdx, dPdy, as LL_SURFACE carries them for the light images ).
+
+#define RB_SCENE 1
+#define LL_BAKE_RAYTRACE 1
+
+#include "global_inc.hlsl"
+#include "BRDF.inc.hlsl"
+#include "emitter.inc.hlsl"
+#include "lightlists.inc.hlsl"
+#include "raybake.inc.hlsl"
+
+StructuredBuffer<uint4>			t_Hits			: register( t2 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<uint>			t_LightList		: register( t5 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<bakeLight_t>	t_Lights		: register( t6 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<bakeInter_t>	t_Inters		: register( t10 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<recordLight_t>	t_LightRecords	: register( t11 VK_DESCRIPTOR_SET( 0 ) );
+SamplerState					s_LightBorder	: register( s1 VK_DESCRIPTOR_SET( 0 ) );	// the light images, black beyond their edge ( the interaction pass's s_Lighting )
+RWStructuredBuffer<float4>		u_Radiance		: register( u0 VK_DESCRIPTOR_SET( 0 ) );
+RWStructuredBuffer<uint>		u_Counters		: register( u1 VK_DESCRIPTOR_SET( 0 ) );
+
+// the light being evaluated: its images and its id, set before each LL_EvaluateRecord call. The forward pass binds the
+// default light images under these three names; the bake reads each light's own from the texture table
+static uint g_rbProjImage;
+static uint g_rbFalloffImage;
+static uint g_rbLightId;
+static uint g_rbShadowRays;
+#define t_DefaultProjection		t_Tex2D[NonUniformResourceIndex( g_rbProjImage )]
+#define t_PointFalloff			t_Tex2D[NonUniformResourceIndex( g_rbFalloffImage )]
+#define t_ProjectedFalloff		t_Tex2D[NonUniformResourceIndex( g_rbFalloffImage )]
+
+#include "lightrecord.inc.hlsl"
+
+// the shadow-map body: every light that casts shadows ( its record's shadowRow is 0 in the bake, -1 otherwise ); a capture
+// gives each shadowing light it draws a map
+bool LL_BakeShadowBody( recordLight_t L )
+{
+	return L.shadowRow >= 0;
+}
+
+// the shadow by one ray from the hit to the light: casters by the engine's rule ( RB_MASK_CASTER ), an alpha-tested caster's
+// coverage stage at its base level, a caster that spares this light ( suppressShadowInLightID ) passed through
+float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight )
+{
+	const float dist = length( toLight );
+	RayDesc sray;
+	sray.Origin = s.position + s.bakeGeomNormal * bc.parms.y;
+	sray.Direction = toLight / max( dist, 1e-4 );
+	sray.TMin = 0.0;
+	sray.TMax = max( dist - bc.parms.y, 0.0 );
+	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> sq;
+	sq.TraceRayInline( t_Scene, RAY_FLAG_NONE, RB_MASK_CASTER, sray );
+	while( sq.Proceed() )
+	{
+		if( sq.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE )
+		{
+			const uint tri = sq.CandidateInstanceID() + sq.CandidatePrimitiveIndex();
+			const bakeSurface_t surf = t_Surfaces[asuint( t_Tris[tri].w )];
+			if( surf.extra.y != 0 && surf.extra.y == g_rbLightId )
+			{
+				continue;
+			}
+			if( RB_AlphaPasses( surf.extra.x, tri, sq.CandidateTriangleBarycentrics(), 0.0 ) )
+			{
+				sq.CommitNonOpaqueTriangleHit();
+			}
+		}
+	}
+	g_rbShadowRays++;
+	return ( sq.CommittedStatus() == COMMITTED_NOTHING ) ? 1.0 : 0.0;
+}
+
+// the change of a point of the hit's plane across one step of the face: the ray differential ( dRaw the step of the
+// unnormalised direction ) projected on the plane
+float3 RB_PlaneStep( float3 dirRaw, float3 dStep, float3 n, float s )
+{
+	const float dn = dot( n, dirRaw );
+	return s * ( dStep - dirRaw * ( dot( n, dStep ) / ( abs( dn ) > 1e-8 ? dn : 1e-8 ) ) );
+}
+
+// the change of a texture coordinate pair across dP in the triangle's plane ( e1, e2 its edges, d1, d2 the pair's changes )
+float2 RB_PlaneGradient( float3 e1, float3 e2, float2 d1, float2 d2, float3 dP )
+{
+	const float a11 = dot( e1, e1 );
+	const float a12 = dot( e1, e2 );
+	const float a22 = dot( e2, e2 );
+	const float det = a11 * a22 - a12 * a12;
+	if( abs( det ) < 1e-20 )
+	{
+		return float2( 0.0, 0.0 );
+	}
+	const float r1 = dot( e1, dP );
+	const float r2 = dot( e2, dP );
+	const float a = ( a22 * r1 - a12 * r2 ) / det;
+	const float b = ( a11 * r2 - a12 * r1 ) / det;
+	return a * d1 + b * d2;
+}
+
+float4 RB_UnpackColor( float packed )
+{
+	const uint c = asuint( packed );
+	return float4( c & 0xFF, ( c >> 8 ) & 0xFF, ( c >> 16 ) & 0xFF, ( c >> 24 ) & 0xFF ) * ( 1.0 / 255.0 );
+}
+
+[numthreads( 64, 1, 1 )]
+void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
+{
+	const uint probe = groupId.y;
+	const uint r = groupId.x * 64 + threadId.x;
+	const uint index = probe * bc.batch.w + r;
+
+	g_rbShadowRays = 0;
+#if USE_PBR
+	float3 radiance = u_Radiance[index].rgb;
+#else
+	float3 radiance = float3( 0.0, 0.0, 0.0 );
+#endif
+
+	const uint4 hit = t_Hits[index];
+	if( hit.x != RB_NO_HIT )
+	{
+		const uint tri = hit.x;
+		const float4 triRec = t_Tris[tri];
+		const bakeSurface_t surf = t_Surfaces[asuint( triRec.w )];
+		if( surf.lights.w > 0 && surf.lights.y > 0 )
+		{
+			// the ray, the hit and its plane
+			uint side;
+			float fx, fy;
+			RB_RayFacePoint( r, side, fx, fy );
+			const float faceSize = float( bc.batch.x );
+			const float step = 1.0 / float( bc.batch.y );		// one sub-ray: a capture's pixel at this face size and sub-rays
+			const float3 dirRaw = RB_FaceDirectionRaw( side, fx, fy, faceSize );
+			const float rawLen = length( dirRaw );
+			const float3 dir = dirRaw / rawLen;
+			const float t = asfloat( hit.y );
+			const float3 origin = t_Probes[probe].xyz;
+			const float3 P = origin + dir * t;
+			float3 geomN = triRec.xyz;
+			if( dot( geomN, dir ) > 0.0 )
+			{
+				geomN = -geomN;		// a two-sided surface seen from behind: the side the ray came from
+			}
+			const float sScale = t / rawLen;
+			const float3 dPdx = RB_PlaneStep( dirRaw, RB_FaceDirectionRaw( side, fx + step, fy, faceSize ) - dirRaw, geomN, sScale );
+			const float3 dPdy = RB_PlaneStep( dirRaw, RB_FaceDirectionRaw( side, fx, fy + step, faceSize ) - dirRaw, geomN, sScale );
+
+			// the vertexes, as the interaction vertex stage hands them on: the frame, the position and the view vector in it
+			const float2 bary = float2( f16tof32( hit.z & 0xFFFF ), f16tof32( hit.z >> 16 ) );
+			const float3 b = RB_Bary3( bary );
+			const uint3 vi = t_TriVerts[tri].xyz;
+			const bakeVertex_t v0 = t_Vertexes[vi.x];
+			const bakeVertex_t v1 = t_Vertexes[vi.y];
+			const bakeVertex_t v2 = t_Vertexes[vi.z];
+			const float3 T = b.x * v0.tangentT.xyz + b.y * v1.tangentT.xyz + b.z * v2.tangentT.xyz;
+			const float3 B = b.x * v0.bitangent.xyz + b.y * v1.bitangent.xyz + b.z * v2.bitangent.xyz;
+			const float3 N = b.x * v0.normalS.xyz + b.y * v1.normalS.xyz + b.z * v2.normalS.xyz;
+			const float3 p0 = v0.posColor.xyz;
+			const float3 p1 = v1.posColor.xyz;
+			const float3 p2 = v2.posColor.xyz;
+			const float3 posTS = b.x * float3( dot( v0.tangentT.xyz, p0 ), dot( v0.bitangent.xyz, p0 ), dot( v0.normalS.xyz, p0 ) ) +
+								 b.y * float3( dot( v1.tangentT.xyz, p1 ), dot( v1.bitangent.xyz, p1 ), dot( v1.normalS.xyz, p1 ) ) +
+								 b.z * float3( dot( v2.tangentT.xyz, p2 ), dot( v2.bitangent.xyz, p2 ), dot( v2.normalS.xyz, p2 ) );
+			const float3 view0 = origin - p0;
+			const float3 view1 = origin - p1;
+			const float3 view2 = origin - p2;
+			const float3 viewTSRaw = b.x * float3( dot( v0.tangentT.xyz, view0 ), dot( v0.bitangent.xyz, view0 ), dot( v0.normalS.xyz, view0 ) ) +
+									 b.y * float3( dot( v1.tangentT.xyz, view1 ), dot( v1.bitangent.xyz, view1 ), dot( v1.normalS.xyz, view1 ) ) +
+									 b.z * float3( dot( v2.tangentT.xyz, view2 ), dot( v2.bitangent.xyz, view2 ), dot( v2.normalS.xyz, view2 ) );
+			const float4 vcol = b.x * RB_UnpackColor( v0.posColor.w ) + b.y * RB_UnpackColor( v1.posColor.w ) + b.z * RB_UnpackColor( v2.posColor.w );
+
+			// the texture coordinates and their change across one step
+			const float2 st0 = float2( v0.normalS.w, v0.tangentT.w );
+			const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
+			const float2 st2 = float2( v2.normalS.w, v2.tangentT.w );
+			const float2 st = b.x * st0 + b.y * st1 + b.z * st2;
+			const float2 stDx = RB_PlaneGradient( p1 - p0, p2 - p0, st1 - st0, st2 - st0, dPdx );
+			const float2 stDy = RB_PlaneGradient( p1 - p0, p2 - p0, st1 - st0, st2 - st0, dPdy );
+
+			LL_SURFACE s;
+			s.position = P;
+			s.dPdx = dPdx;
+			s.dPdy = dPdy;
+			s.tangent = T;
+			s.bitangent = B;
+			s.normal = N;
+			s.positionTS = posTS;
+			s.viewTS = normalize( viewTSRaw );
+			s.bakeGeomNormal = geomN;
+			s.bakeHitId = tri;
+			const float llGrazing = 1.0 - saturate( s.viewTS.z );
+
+			const uint lastInter = surf.lights.z + surf.lights.w;
+			for( uint g = surf.lights.z; g < lastInter; g++ )
+			{
+				const bakeInter_t I = t_Inters[g];
+				if( ( ( I.images.w & RB_INTER_PBR ) != 0 ) != ( USE_PBR != 0 ) )
+				{
+					continue;		// the other program's interaction
+				}
+
+				// forward.ps.hlsl's main: the three images, decoded
+				const float2 bumpUV = RB_StageUV( st, I.bumpS, I.bumpT );
+				const float2 baseUV = RB_StageUV( st, I.diffuseS, I.diffuseT );
+				const float2 specUV = RB_StageUV( st, I.specularS, I.specularT );
+				const float4 bumpMap = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleGrad( s_Material, bumpUV,
+									   float2( dot( I.bumpS.xy, stDx ), dot( I.bumpT.xy, stDx ) ), float2( dot( I.bumpS.xy, stDy ), dot( I.bumpT.xy, stDy ) ) );
+				const float4 YCoCG = t_Tex2D[NonUniformResourceIndex( I.images.y )].SampleGrad( s_Material, baseUV,
+									 float2( dot( I.diffuseS.xy, stDx ), dot( I.diffuseT.xy, stDx ) ), float2( dot( I.diffuseS.xy, stDy ), dot( I.diffuseT.xy, stDy ) ) );
+				const float4 specMapSRGB = t_Tex2D[NonUniformResourceIndex( I.images.z )].SampleGrad( s_Material, specUV,
+										   float2( dot( I.specularS.xy, stDx ), dot( I.specularT.xy, stDx ) ), float2( dot( I.specularS.xy, stDy ), dot( I.specularT.xy, stDy ) ) );
+				const float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+
+				float3 localNormal;
+				localNormal.xy = bumpMap.wy - 0.5;
+				localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
+				localNormal = normalize( localNormal );
+				const float3 llLocalNormal = localNormal;
+				// the _def rows: Distant Bump Roughness on by ruling, round
+				const float xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );
+
+				// the light loop's LL_SURFACE, forward.ps.hlsl's lines
+				float3 llNormal = llLocalNormal;
+				llNormal.xy *= lerp( 0.8, 1.2, llGrazing );
+				s.nPlain = normalize( llNormal );
+				llNormal = llLocalNormal;
+				llNormal.xy *= lerp( 0.8, 1.0, llGrazing );
+				s.nShadowed = normalize( llNormal );
+				s.vdotNPlain = clamp( dot( s.viewTS, s.nPlain ), 0.0, 1.0 );
+				s.vdotNShadowed = clamp( dot( s.viewTS, s.nShadowed ), 0.0, 1.0 );
+#if USE_PBR
+				const float llRoughness = ApplySpecularAA( max( 0.045, specMapSRGB.r ), xSpecAdd );
+				const float llMetallic = specMapSRGB.g;
+				s.diffuseColor = diffuseMap * ( 1.0 - llMetallic );
+				s.diffuseNoSpecular = diffuseMap;
+				s.specularColor = lerp( _float3( 0.04 ), diffuseMap, llMetallic );
+#else
+				float llRoughness;
+				s.diffuseColor = diffuseMap;
+				s.diffuseNoSpecular = diffuseMap;
+				PBRFromSpecmap( specMapSRGB.rgb, s.specularColor, llRoughness );
+				llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
+#endif
+				s.rr = llRoughness * llRoughness;
+				s.rrrr = s.rr * s.rr;
+				s.energy = 1.0 + s.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0 );
+				s.diffuseStage = I.diffuseColor.rgb;
+				s.specularStage = I.specularColor.rgb;
+				s.vertexColor = vcol.rgb * I.vertexColor.x + I.vertexColor.y;
+
+				float3 lit = float3( 0.0, 0.0, 0.0 );
+				const uint lastLight = surf.lights.x + surf.lights.y;
+				for( uint li = surf.lights.x; li < lastLight; li++ )
+				{
+					const uint rec = t_LightList[li];
+					const uint4 ext = t_Lights[rec].ext;
+					g_rbProjImage = ext.x;
+					g_rbFalloffImage = ext.y;
+					g_rbLightId = ext.z;
+					lit += LL_EvaluateRecord( rec, s );
+				}
+				radiance += lit;
+			}
+		}
+	}
+
+	u_Radiance[index] = float4( radiance, 0.0 );
+
+	const uint numShadow = WaveActiveSum( g_rbShadowRays );
+	if( WaveIsFirstLane() )
+	{
+		InterlockedAdd( u_Counters[RB_COUNT_SHADOW], numShadow );
+	}
+}

@@ -9,13 +9,13 @@
 // RB_SHADE_NOSHADOW: the same without shadow rays ( a later bounce's shape, its grid read left out ).
 // RB_SHADE_DISTANCE: red the hit's distance x RB_DISTANCE_SCALE ( a half float holds 65,504 ), green 1 on a front face, blue 1 on a hit; 0 for a miss ( rayCompare ).
 
+// Part C: the scene's tables come from raybake.inc.hlsl ( RB_SCENE ), as the shade programs take them; the stand-in stays
+// for rayInfo's comparison of the two shades' cost.
+
+#define RB_SCENE 1
 #include "raybake.inc.hlsl"
 
-RaytracingAccelerationStructure	t_Scene		: register( t0 VK_DESCRIPTOR_SET( 0 ) );
-StructuredBuffer<float4>		t_Probes	: register( t1 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<uint4>			t_Hits		: register( t2 VK_DESCRIPTOR_SET( 0 ) );
-StructuredBuffer<float4>		t_Tris		: register( t3 VK_DESCRIPTOR_SET( 0 ) );	// xyz the triangle's unit normal ( its winding as built ), w asfloat( surface )
-StructuredBuffer<uint4>			t_Surfaces	: register( t4 VK_DESCRIPTOR_SET( 0 ) );	// x first entry in t_LightList, y lights, zw unused
 StructuredBuffer<uint>			t_LightList	: register( t5 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeLight_t>	t_Lights	: register( t6 VK_DESCRIPTOR_SET( 0 ) );
 RWStructuredBuffer<float4>		u_Radiance	: register( u0 VK_DESCRIPTOR_SET( 0 ) );
@@ -50,7 +50,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			{
 				n = -n;		// a two-sided surface seen from behind
 			}
-			const uint4 surf = t_Surfaces[asuint( tri.w )];
+			const uint4 surf = t_Surfaces[asuint( tri.w )].lights;
 
 			for( uint i = 0; i < surf.y; i++ )
 			{

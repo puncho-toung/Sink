@@ -2,17 +2,17 @@
 // texel ( raybake.inc.hlsl gives the order and the directions ), from its probe: the nearest visible triangle and, along
 // the ray up to it, the additive surfaces it crosses. Out: a hit record a ray.
 //
-// Visible instances are the opaque ones ( RB_MASK_OPAQUE ) and the alpha-tested ones ( RB_MASK_ALPHA, non-opaque ): a
-// non-opaque candidate is committed here as it comes; the alpha test of the material's coverage stages replaces that in
-// part C ( bite 7 ), with the material tables. The additive surfaces ( RB_MASK_ADDITIVE ) are found by a second query
-// ended at the hit, every candidate accepted; their count is kept for now, their colour is the shade's ( part C ).
+// Visible instances are the opaque ones ( RB_MASK_OPAQUE ) and the non-opaque ones ( RB_MASK_ALPHA: alpha-tested surfaces
+// and casters that spare a light ): a non-opaque candidate is committed when its surface's alpha test passes ( part C,
+// bite 7: RB_AlphaPasses, the coverage stage the depth fill draws, at the footprint of the ray's texel ). The additive
+// surfaces ( RB_MASK_ADDITIVE ) are found by a second query ended at the hit, every candidate accepted; their count is
+// kept, their colour is the shade's ( bite 8 ).
 //
 // Built only for Vulkan ( SPIR-V ): the DXIL and DXBC runs compile shaders.cfg, which holds no line of this folder.
 
+#define RB_SCENE 1
 #include "raybake.inc.hlsl"
 
-RaytracingAccelerationStructure	t_Scene		: register( t0 VK_DESCRIPTOR_SET( 0 ) );
-StructuredBuffer<float4>		t_Probes	: register( t1 VK_DESCRIPTOR_SET( 0 ) );	// xyz the batch's probe origins
 RWStructuredBuffer<uint4>		u_Hits		: register( u0 VK_DESCRIPTOR_SET( 0 ) );	// x triangle ( RB_NO_HIT ), y asuint( t ), z barycentrics as two halves, w additive count | front face << 31
 RWStructuredBuffer<uint>		u_Counters	: register( u1 VK_DESCRIPTOR_SET( 0 ) );
 
@@ -32,13 +32,23 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 
 	const uint flags = ( ( bc.mode.y & RB_TRACE_CULL ) != 0 ) ? RAY_FLAG_CULL_BACK_FACING_TRIANGLES : RAY_FLAG_NONE;
 
+	uint rejected = 0;
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline( t_Scene, flags, RB_MASK_OPAQUE | RB_MASK_ALPHA, ray );
 	while( q.Proceed() )
 	{
 		if( q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE )
 		{
-			q.CommitNonOpaqueTriangleHit();		// part C: the material's alpha test
+			const uint tri = q.CandidateInstanceID() + q.CandidatePrimitiveIndex();
+			const uint surface = asuint( t_Tris[tri].w );
+			if( RB_AlphaPasses( t_Surfaces[surface].extra.x, tri, q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * bc.parms.z ) )
+			{
+				q.CommitNonOpaqueTriangleHit();
+			}
+			else
+			{
+				rejected++;
+			}
 		}
 	}
 
@@ -72,6 +82,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	const uint numHits = WaveActiveCountBits( isHit );
 	const uint numFront = WaveActiveCountBits( front );
 	const uint numAdditive = WaveActiveSum( additive );
+	const uint numRejected = WaveActiveSum( rejected );
 	const uint numRays = WaveActiveCountBits( true );
 	if( WaveIsFirstLane() )
 	{
@@ -79,5 +90,6 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		InterlockedAdd( u_Counters[RB_COUNT_HITS], numHits );
 		InterlockedAdd( u_Counters[RB_COUNT_FRONT], numFront );
 		InterlockedAdd( u_Counters[RB_COUNT_ADDITIVE], numAdditive );
+		InterlockedAdd( u_Counters[RB_COUNT_ALPHA], numRejected );
 	}
 }

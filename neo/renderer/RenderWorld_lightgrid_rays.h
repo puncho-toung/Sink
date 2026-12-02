@@ -37,7 +37,8 @@ enum rayBakeShade_t
 {
 	RAYBAKE_SHADE_STANDIN	= 0,	// bite 6's stand-in: N.L and a shadow ray to each shadow-casting light that reaches the hit
 	RAYBAKE_SHADE_DISTANCE	= 1,	// geometry only: red = the hit's distance from the probe, green = 1 on a front face, blue = 1 on a hit
-	RAYBAKE_SHADE_NOSHADOW	= 2		// the stand-in without shadow rays: a later bounce's cost ( no grid read yet )
+	RAYBAKE_SHADE_NOSHADOW	= 2,	// the stand-in without shadow rays: a later bounce's cost ( no grid read yet )
+	RAYBAKE_SHADE_FULL		= 3		// part C: the shade programs ( lightgrid_shade.cs, USE_PBR 0 and 1: LL_EvaluateRecord, shadow rays, the materials )
 };
 
 struct rayBakeTraceParms_t
@@ -58,6 +59,7 @@ struct rayBakeTimes_t
 	uint64				primaryRays;
 	uint64				additiveCandidates;
 	uint64				shadowRays;
+	uint64				alphaRejected;	// candidates the alpha test ( or a spared light ) turned away in the trace
 	uint64				hits;
 	uint64				frontHits;
 	int					probes;
@@ -69,9 +71,11 @@ struct rayBakeTimes_t
 bool	R_RayBakeAvailable( bool printWhy );
 
 // the scene of the loaded world: every static model into acceleration structures, the lights and each surface's list
-// of the lights that reach it. Prints the counts ( always ) and the sizes and times ( printInfo ). False if nothing could
-// be built ( printed )
-bool	R_RayBakeBuildScene( idRenderWorldLocal* world, bool printInfo );
+// of the lights that reach it; part C: the lights' records, the surfaces' interactions and alpha tests, the vertexes'
+// attributes and the texture table, with the materials' and lights' registers at view's time and global parms ( the
+// primary view's, as a capture takes them ). Prints the counts ( always ) and the sizes and times ( printInfo ). False if
+// nothing could be built ( printed )
+bool	R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo );
 
 // traces numProbes probes ( any count; batched inside ) and fills faces[probe * 6 + side] with a newly allocated
 // ( Mem_Alloc ) face of faceSize x faceSize RGB16F texels in the layout CalculateLightGridPointJob reads. Adds the
