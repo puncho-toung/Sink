@@ -477,6 +477,12 @@ public:
 	{
 		return stats_backend.gpuInteractionsTranslucentMicroSec;
 	}
+	// ---- TRACK K ( WP-K4 ): the reflections' pyramid and chain, together ----
+	uint64		GetRendererGpuSsrMicroseconds() const
+	{
+		return stats_backend.gpuSsrDepthMicroSec + stats_backend.gpuSsrColorMicroSec;
+	}
+	// ---- TRACK K end ----
 	// ---- END X0 ----
 	// ---- TRACK J ( WP-J32 ): the shrink's block ----
 	uint64		GetRendererGpuSupersampleMicroseconds() const

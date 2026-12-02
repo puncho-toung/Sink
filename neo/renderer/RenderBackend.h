@@ -45,6 +45,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/TemporalAntiAliasingPass.h"
 #include "Passes/VolumetricFogPass.h"
 #include "Passes/SupersamplePass.h"		// TRACK J ( WP-J32 )
+#include "Passes/SsrPass.h"				// TRACK K ( WP-K4 )
 
 #include "PipelineCache.h"
 
@@ -478,6 +479,19 @@ private:
 	nvrhi::BufferHandle				froxelFogParmsWindow;	// volatile, made at the first scaled view with fog
 	bool							froxelFogParmsWindowWritten;	// the fog's apply wrote it in this view
 	bool							taaResolvedThisView;	// TemporalAAPass resolved this view into _taaResolved
+	// ---- TRACK K ( WP-K4 ): what the reflections' trace reads ( Passes/SsrPass.h ). The pass lives as the shrink's does
+	// ( GL_StartFrame makes it, ClearCaches deletes it ); ssrView is this view's decision ( r_ssr, the main view, a tagged
+	// surface in it ), ssrCensusView a view an ssrCensus took, ssrRoughSurf the G-buffer draw in hand takes the ROUGHNESS
+	// program. All three are set at the start of every view and are false in every view that is not the main view ----
+	SsrPass*						ssrPass;
+	bool							ssrView;
+	bool							ssrCensusView;
+	bool							ssrRoughSurf;
+	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
+	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
+	void							SsrViewEnd( const viewDef_t* _viewDef );
+	nvrhi::ITexture*				SsrFrameTexture( const viewDef_t* _viewDef ) const;
+	// ---- TRACK K end ----
 	// a scaled view copied the screen into the scene's copy ( globalFramebuffers.sceneCopyImage ): until the view's end
 	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )
 	bool							ssSceneCopyBound;

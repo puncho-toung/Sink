@@ -1374,6 +1374,22 @@ void idRenderBackend::SetupInteractionStage( const shaderStage_t* surfaceStage, 
 idRenderBackend::DrawSingleInteraction
 =================
 */
+// ---- TRACK K ( WP-K4 ): a material the keyword "ssr" may take ( Material.cpp drops it otherwise ): one bump stage, one
+// interaction. ssrCensus counts only such materials, as if each had the word ----
+static bool R_SsrOneInteraction( const idMaterial* material )
+{
+	int counts[3] = { 0, 0, 0 };
+	for( int i = 0; i < material->GetNumStages(); i++ )
+	{
+		const stageLighting_t lighting = material->GetStage( i )->lighting;
+		counts[0] += ( lighting == SL_BUMP ) ? 1 : 0;
+		counts[1] += ( lighting == SL_DIFFUSE ) ? 1 : 0;
+		counts[2] += ( lighting == SL_SPECULAR ) ? 1 : 0;
+	}
+	return counts[0] <= 1 && counts[1] <= 1 && counts[2] <= 1;
+}
+// ---- TRACK K end ----
+
 void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFastPath, bool useIBL, bool setInteractionShader )
 {
 	if( !useFastPath )
@@ -1441,6 +1457,30 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 
 	const textureUsage_t specUsage = din->specularImage->GetUsage();
+
+	// ---- TRACK K ( WP-K4 ): a G-buffer draw of a material with the keyword "ssr" in a view that traces reflections ( or of
+	// any lit material in an ssrCensus view ) takes the ROUGHNESS program in place of the plain one AmbientPass bound: the
+	// forward's PBR choice, the view's shading set ( an anisotropic draw's _ext twin reads the view's switches, so its
+	// roughness is the set's ). The census rows take the light-grid choice and the material's slot in rpLocalLightOrigin,
+	// which the IBL draws set for themselves; it is put back after the draw ----
+	idVec4 ssrSavedLane;
+	if( ssrRoughSurf && !useIBL && !setInteractionShader )
+	{
+		const bool ssrPbr = ( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD );
+		const int ssrSet = shadingExtView ? 1 : ( shadingDefView ? 2 : 0 );
+		renderProgManager.BindShader_SsrGBuffer( din->surf->jointCache != 0, ssrPbr, ssrSet, ssrCensusView );
+		if( ssrCensusView )
+		{
+			memcpy( ssrSavedLane.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LOCALLIGHTORIGIN ), sizeof( idVec4 ) );
+			const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
+			// z: the material is tagged in a view that traces, so the census rows write its roughness; every other material
+			// keeps the plain program's 1 there ( Neon's review, 1 )
+			const bool ssrTagged = ssrView && din->surf->material->TestMaterialFlag( MF_SSR );
+			const idVec4 lane( ssrGridSurf ? 1.0f : 0.0f, ( float )ssrPass->CensusSlot( din->surf->material ), ssrTagged ? 1.0f : 0.0f, 0.0f );
+			renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, lane.ToFloatPtr() );
+		}
+	}
+	// ---- TRACK K end ----
 
 	// ---- TRACK F: bind the forward program ( F36 ) ----
 	// A view surface that lists lights is drawn by the forward program: the ambient term that the two branches
@@ -2039,6 +2079,13 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	din->diffuseImage->Bind();
 
 	DrawElementsWithCounters( din->surf );
+
+	// ---- TRACK K ( WP-K4 ) ----
+	if( ssrRoughSurf && ssrCensusView && !useIBL && !setInteractionShader )
+	{
+		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, ssrSavedLane.ToFloatPtr() );
+	}
+	// ---- TRACK K end ----
 }
 
 /*
@@ -2915,6 +2962,12 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 				{
 					renderProgManager.BindShader_SmallGeometryBuffer();
 				}
+				// ---- TRACK K ( WP-K4 ): DrawSingleInteraction binds the ROUGHNESS program for it ----
+				// the view weapon, drawn with a depth hack, never writes a roughness: it reflects nothing and is never a mirror
+				// ( the proposal's 7: WP-K5 keeps it out of the trace )
+				ssrRoughSurf = !drawSurf->space->weaponDepthHack
+							   && ( ( ssrView && surfaceMaterial->TestMaterialFlag( MF_SSR ) ) || ( ssrCensusView && R_SsrOneInteraction( surfaceMaterial ) ) );
+				// ---- TRACK K end ----
 			}
 		}
 
@@ -6951,6 +7004,107 @@ nvrhi::ITexture* idRenderBackend::SupersampleBlitDown( const viewDef_t* _viewDef
 	return globalImages->currentRenderImage->GetTextureHandle().Get();
 }
 
+// ---- TRACK K ( WP-K4 ): what the reflections' trace reads ( Passes/SsrPass.h ) ----
+extern idCVar r_ssr;
+extern idCVar r_ssrDebug;
+extern idCVar r_ssrDebugLevel;
+
+/*
+==================
+idRenderBackend::SsrViewBegin
+
+At the start of every view: whether it records the reflections' inputs ( ssrView ) and whether an ssrCensus takes it.
+Only the main view of a 3D frame that is not a capture, not drawn into a texture and has the Hi-Z can; of those, ssrView
+asks r_ssr and a surface of a material with the keyword "ssr" in the view ( viewDef_t::ssrSurfaces ). Every other view
+records nothing of track K and its frame is r_ssr 0's. A main view that does not build the chain breaks the chain's link to
+the next frame, and so does a map load
+==================
+*/
+void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
+{
+	ssrView = false;
+	ssrCensusView = false;
+	ssrRoughSurf = false;
+	if( ssrPass == NULL || !ssrPass->IsValid() )
+	{
+		return;
+	}
+	// read-backs are read three frames after their copy, in any view ( a menu does not hold them )
+	ssrPass->Poll( tr.frameCount );
+	const bool mainView = is3D && _viewDef->isMainView && !_viewDef->isSubview;
+	if( !mainView )
+	{
+		return;
+	}
+	// every main 3D view counts a frame for the chain's link ( ColorValidFor ); one that cannot make the chain, a camera
+	// cut and a map load break the link ( Neon's review, 2 )
+	ssrFrameIndex++;
+	const bool eligible = _viewDef->targetRender == NULL && !( _viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_NOAMBIENT ) )
+						  && R_UseHiZ() && r_renderMode.GetInteger() == RENDERMODE_DOOM;
+	if( !eligible || viewHistoryCut || _viewDef->invalidateHistory )
+	{
+		ssrPass->InvalidateColor();
+	}
+	if( !eligible )
+	{
+		return;
+	}
+	ssrView = r_ssr.GetBool() && _viewDef->ssrSurfaces;
+	ssrCensusView = ssrPass->CensusArmed();
+	// a dump waits for a view that makes the images; a main view without a tagged surface ends it ( Neon's check )
+	if( !ssrView && ssrPass->DumpArmed() )
+	{
+		common->Printf( "ssrDump: no material with the keyword ssr in this view ( r_ssr %i ); nothing dumped\n", r_ssr.GetInteger() );
+		SsrPass::CancelDump();
+	}
+}
+
+/*
+==================
+idRenderBackend::SsrFrameTexture
+
+The render-size picture the view's shrink or tonemap reads: TAA's output where TAA resolved this view ( the shrink's rule,
+SupersampleShrink; the tonemap's R_UseTemporalAA() agrees in every view TAA runs in ), else _currentRenderHDR, which a
+multisampled view's colour resolve has written by then ( Neon's design read, A )
+==================
+*/
+nvrhi::ITexture* idRenderBackend::SsrFrameTexture( const viewDef_t* _viewDef ) const
+{
+	return taaResolvedThisView ? globalImages->taaResolvedImage->GetTextureHandle().Get() : globalImages->currentRenderHDRImage->GetTextureHandle().Get();
+}
+
+/*
+==================
+idRenderBackend::SsrViewEnd
+
+After TAA, before the shrink and the tonemap: the colour chain from the picture they read, for the next frame's trace;
+then a pending ssrDump copies its images
+==================
+*/
+void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
+{
+	// every other view leaves the chain as it is: a main view without it counts a frame ( SsrViewBegin ), which ColorValidFor
+	// sees; subviews and 2D views between do not
+	if( !ssrView )
+	{
+		return;
+	}
+	nvrhi::ITexture* frame = SsrFrameTexture( _viewDef );
+	OPTICK_GPU_EVENT( "Render_SsrColor" );
+	renderLog.OpenMainBlock( MRB_SSR_COLOR );
+	renderLog.OpenBlock( "Render_SsrColor" );
+	ssrPass->BuildColor( commandList, frame, ssrFrameIndex );
+	renderLog.CloseBlock();
+	renderLog.CloseMainBlock( MRB_SSR_COLOR );
+	if( ssrPass->DumpArmed() )
+	{
+		ssrPass->DumpCopy( commandList, globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(),
+						   globalImages->hierarchicalZbufferImage->GetTextureHandle(), frame, tr.frameCount );
+	}
+	ResetGraphicsStateCache();
+}
+// ---- TRACK K end ----
+
 idVec2 idRenderBackend::GetCurrentPixelOffset( int frameIndex ) const
 {
 	if( taaPass )
@@ -8188,6 +8342,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// ---- END MS ----
 	}
 
+	// ---- TRACK K ( WP-K4 ): whether this view records the reflections' inputs ----
+	SsrViewBegin( _viewDef, is3D );
+	// ---- TRACK K end ----
+
 	//-------------------------------------------------
 	// fill the depth buffer and clear color buffer to black except on subviews
 	//-------------------------------------------------
@@ -8323,6 +8481,21 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	if( R_UseHiZ() && is3D )
 	{
 		BuildHierarchicalDepth();
+		// ---- TRACK K ( WP-K4 ): the nearest-depth pyramid, from the Hi-Z's mip 0 ( the single-sampled depth in every mode ) ----
+		if( ssrView )
+		{
+			OPTICK_GPU_EVENT( "Render_SsrDepth" );
+			renderLog.OpenMainBlock( MRB_SSR_DEPTH );
+			renderLog.OpenBlock( "Render_SsrDepth" );
+			if( !ssrPass->BuildDepth( commandList, globalImages->hierarchicalZbufferImage->GetTextureHandle(), _viewDef->viewport ) )
+			{
+				ssrView = false;
+			}
+			renderLog.CloseBlock();
+			renderLog.CloseMainBlock( MRB_SSR_DEPTH );
+			ResetGraphicsStateCache();
+		}
+		// ---- TRACK K end ----
 		if( softDepthTarget && _viewDef->softParticles )
 		{
 			softParticleDepthValid = true;
@@ -8359,7 +8532,22 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		//OPTICK_EVENT( "Render_GeometryBuffer" );
 		OPTICK_GPU_EVENT( "Render_GeometryBuffer" );
 
+		// ---- TRACK K ( WP-K4 ): a census's counters, cleared right before the G-buffer that adds into them ----
+		if( ssrCensusView )
+		{
+			ssrCensusView = ssrPass->CensusBegin( commandList );
+			ResetGraphicsStateCache();
+		}
+		// ---- TRACK K end ----
 		AmbientPass( drawSurfs, numDrawSurfs, true );
+		// ---- TRACK K ( WP-K4 ) ----
+		ssrRoughSurf = false;
+		if( ssrCensusView )
+		{
+			ssrPass->CensusEnd( commandList, tr.frameCount );
+			ssrCensusView = false;
+		}
+		// ---- TRACK K end ----
 	}
 
 	//-------------------------------------------------
@@ -8774,6 +8962,9 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	// ---- END TRACK J ----
 	TemporalAAPass( _viewDef );
+	// ---- TRACK K ( WP-K4 ): the colour chain, the dump ----
+	SsrViewEnd( _viewDef );
+	// ---- TRACK K end ----
 
 	// ---- TRACK J ( WP-J32 ): supersampling's shrink from the render size to the view's place in the window, after TAA and
 	// before the tonemap ( supersample-2026-11-27/00-PROPOSAL.md, 2.3 ), in a scaled view that is tonemapped. A mirror or
@@ -8839,6 +9030,27 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		renderLog.CloseMainBlock( MRB_TONE_MAP_PASS );
 		// ---- END TRACK G ----
 	}
+	// ---- TRACK K ( WP-K4 ): r_ssrDebug's picture over the view's place in the window ----
+	if( ssrView && r_ssrDebug.GetInteger() > 0 )
+	{
+		nvrhi::ITexture* debug = ssrPass->DrawDebug( commandList, r_ssrDebug.GetInteger(), r_ssrDebugLevel.GetInteger(),
+									 globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(), globalImages->hierarchicalZbufferImage->GetTextureHandle() );
+		if( debug != NULL )
+		{
+			const nvrhi::TextureDesc& debugDesc = debug->getDesc();
+			const idScreenRect& src = _viewDef->viewport;
+			const idScreenRect& dst = _viewDef->windowRect;
+			BlitParameters blitParms;
+			blitParms.sourceTexture = debug;
+			blitParms.sourceBox = idVec4( src.x1 / ( float )debugDesc.width, src.y1 / ( float )debugDesc.height,
+										  ( src.x2 - src.x1 + 1 ) / ( float )debugDesc.width, ( src.y2 - src.y1 + 1 ) / ( float )debugDesc.height );
+			blitParms.targetFramebuffer = globalFramebuffers.ldrFBO->GetApiObject();
+			blitParms.targetViewport = nvrhi::Viewport( ( float )dst.x1, ( float )( dst.x2 + 1 ), ( float )dst.y1, ( float )( dst.y2 + 1 ), 0.0f, 1.0f );
+			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+			ResetGraphicsStateCache();
+		}
+	}
+	// ---- TRACK K end ----
 
 	//puncho
 	if( concurrencyStats )

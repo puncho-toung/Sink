@@ -2480,6 +2480,49 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		};
 	}
 	// ---- END TRACK T ----
+	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( RenderProgs.cpp ). Written whole every call; the program is
+	// bound only while the pass exists ( DrawSingleInteraction ), so its census buffer is there ----
+	else if( type == BINDING_LAYOUT_SSR_GBUFFER || type == BINDING_LAYOUT_SSR_GBUFFER_SKINNED || type == BINDING_LAYOUT_SSR_CENSUS || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED )
+	{
+		const bool census = ( type == BINDING_LAYOUT_SSR_CENSUS || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED );
+		if( type == BINDING_LAYOUT_SSR_GBUFFER_SKINNED || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+			};
+		}
+		else
+		{
+			desc[0].bindings = { uniformsBindingSetItem };
+		}
+		desc[1].bindings =
+		{
+			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+		};
+		if( census )
+		{
+			desc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ) );
+		}
+		// s0 the normal image's own sampler, as the plain G-buffer program binds it; s1 the forward's material sampler
+		desc[2].bindings =
+		{
+			nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) ),
+			nvrhi::BindingSetItem::Sampler( 1, R_UsePixelatedLook() ? commonPasses.m_PointWrapSampler : commonPasses.m_AnisotropicWrapSampler )
+		};
+		if( census )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )globalImages->brdfLutImage->GetTextureID() ),
+				nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampSampler ),
+				nvrhi::BindingSetItem::RawBuffer_UAV( 0, ssrPass != NULL ? ssrPass->GetCensusBuffer() : NULL )
+			};
+		}
+	}
+	// ---- TRACK K end ----
 	else if( type == BINDING_LAYOUT_TEXTURE_SKINNED_FOG )
 	{
 		if( desc[0].bindings.empty() )
@@ -2926,6 +2969,14 @@ void idRenderBackend::GL_StartFrame()
 		}
 	}
 	// ---- END TRACK J ----
+	// ---- TRACK K ( WP-K4 ): the reflections' pass ( its programs; its images and the census's counters wait for a view that
+	// wants them ) is made only while r_ssr is on or an ssrDump or ssrCensus waits: nothing of it exists otherwise ----
+	extern idCVar r_ssr;
+	if( !ssrPass && ( r_ssr.GetBool() || SsrPass::RequestsPending() ) )
+	{
+		ssrPass = new SsrPass( deviceManager->GetDevice() );
+	}
+	// ---- TRACK K end ----
 
 	if( !taaPass )
 	{
@@ -3408,6 +3459,13 @@ void idRenderBackend::ClearCaches()
 		delete supersamplePass;
 		supersamplePass = nullptr;
 	}
+	// ---- TRACK K ( WP-K4 ): its sets name the scene's images, which a resize makes again ----
+	if( ssrPass )
+	{
+		delete ssrPass;
+		ssrPass = nullptr;
+	}
+	// ---- TRACK K end ----
 	ssBloomView = false;
 	ssBloomMask = NULL;
 	ssBloomDepth = NULL;
@@ -3605,6 +3663,13 @@ idRenderBackend::idRenderBackend()
 	ssBloomView = false;
 	ssBloomMask = NULL;
 	ssBloomDepth = NULL;
+	// ---- TRACK K ( WP-K4 ) ----
+	ssrPass = nullptr;
+	ssrView = false;
+	ssrCensusView = false;
+	ssrRoughSurf = false;
+	ssrFrameIndex = 0;
+	// ---- TRACK K end ----
 	froxelFogParmsWindowWritten = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();

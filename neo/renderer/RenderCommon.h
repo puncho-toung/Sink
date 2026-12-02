@@ -974,6 +974,9 @@ struct viewDef_t
 	float				superSample;			// the view's factor an axis: 1, or 1.25 to 2 in quarters
 	bool				readsSceneCopy;			// a surface of the view reads the first copy of the screen ( set by R_LinkDrawSurfToView )
 	// ---- END TRACK J ----
+	// ---- TRACK K ( WP-K4 ) ----
+	bool				ssrSurfaces;			// a surface of the view has a material with the keyword "ssr" and is not translucent ( set by R_LinkDrawSurfToView, cleared by R_RenderView )
+	// ---- TRACK K end ----
 	// ---- TRACK J ( WP-J17 ): the view's projection takes TAA's jitter: the frame runs TAA and the view is not a capture
 	// ( R_SetupProjectionMatrix; the offset itself may be 0 at r_taaJitter 0 ). The shadow filter rotates and SSAO reads the
 	// jitter only where this holds, so a view without TAA draws a still picture on a still camera ----
@@ -1376,6 +1379,14 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_TEXTURE_SOFT,
 	BINDING_LAYOUT_TEXTURE_SOFT_FOG,
 	// ---- END TRACK T ----
+	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program for materials with the keyword "ssr": the forward's parm set 9
+	// ( and its ring ), the material's normal and specular, two samplers; and its census rows ( ssrCensus ), which add the base
+	// colour, the BRDF table and the counters ----
+	BINDING_LAYOUT_SSR_GBUFFER,
+	BINDING_LAYOUT_SSR_GBUFFER_SKINNED,
+	BINDING_LAYOUT_SSR_CENSUS,
+	BINDING_LAYOUT_SSR_CENSUS_SKINNED,
+	// ---- TRACK K end ----
 	NUM_BINDING_LAYOUTS
 };
 
