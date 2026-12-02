@@ -250,7 +250,9 @@ float J35_ProbeReflectionGuard( float surfaceLum, float3 n, float3 pixelBlend, f
 		const float eCamera = dot( e, cameraBlend );
 		if( eCamera > 0.0 )
 		{
-			factor = min( factor, saturate( surfaceLum / max( eCamera, 1e-4 ) ) );
+			// D2's ratio less 2^-12: this recomputation from luminance harmonics differs from J8's RGB one in the last bits, and the
+			// margin keeps every pixel at or below D2's ( gate 3 found single half-float steps above it without the margin )
+			factor = min( factor, saturate( surfaceLum / max( eCamera, 1e-4 ) ) * ( 1.0 - 1.0 / 4096.0 ) );
 		}
 	}
 	return factor;
