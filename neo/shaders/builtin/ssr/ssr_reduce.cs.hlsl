@@ -90,7 +90,10 @@ float SsrScrub( float v )
 float SsrRoundMantissa( float v, uint bits )
 {
 	const uint drop = 23u - bits;
-	return ( v > 0.0 ) ? asfloat( ( asuint( v ) + ( 1u << ( drop - 1u ) ) ) & ~( ( 1u << drop ) - 1u ) ) : 0.0;
+	// to nearest, ties to even: the mean of four stored values often lands on a tie, and ties rounded up would raise every
+	// level by about 0.15 %
+	const uint u = asuint( v );
+	return ( v > 0.0 ) ? asfloat( ( u + ( 1u << ( drop - 1u ) ) - 1u + ( ( u >> drop ) & 1u ) ) & ~( ( 1u << drop ) - 1u ) ) : 0.0;
 }
 
 float3 SsrRoundR11G11B10( float3 v )
