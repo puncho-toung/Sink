@@ -82,6 +82,10 @@ enum renderLogMainBlock_t
 	// ---- TRACK T ( WP-T1 ) ----
 	MRB_SOFT_PARTICLE_DEPTH,
 	// ---- END TRACK T ----
+	// ---- TRACK K ( WP-K4 ): the reflections' depth pyramid and colour chain ----
+	MRB_SSR_DEPTH,
+	MRB_SSR_COLOR,
+	// ---- TRACK K end ----
 	MRB_TOTAL,
 
 	MRB_TOTAL_QUERIES = MRB_TOTAL * 2,

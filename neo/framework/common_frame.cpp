@@ -331,6 +331,8 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 			// ---- MS ( S-0 ) ----
 			// the translucent per-light interactions ( MRB_DRAW_INTERACTIONS_TRANSLUCENT ); the opaque ones are gpuInter above
 			mapRowsFile->Printf( ",gpuInteractT" );
+			// TRACK K ( WP-K4 ): the reflections' depth pyramid and colour chain ( 0 without a tagged surface in view )
+			mapRowsFile->Printf( ",gpuSsr" );
 			// ---- END MS ----
 			mapRowsFile->Printf( "\n" );
 			//puncho end
@@ -516,6 +518,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 							   ( unsigned long long )GetRendererGpuMsaaSeedMicroseconds() );
 	// ---- MS ( S-0 ) ----
 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuInteractionsTranslucentMicroseconds() );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuSsrMicroseconds() );	// TRACK K ( WP-K4 )
 	// ---- END MS ----
 	// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21; WP-J32's one and
 	// WP-J17's twelve ( phase B ) at most 13 x 21: about 4.4 KB of the 8 KB ( MS S-0's one column: 21 more )

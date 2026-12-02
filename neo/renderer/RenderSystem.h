@@ -398,6 +398,10 @@ struct backEndCounters_t
 	int		c_softParticleStages;
 	int		c_softParticleStagesHard;
 	// ---- END TRACK T ----
+	// ---- TRACK K ( WP-K4 ) ----
+	uint64	gpuSsrDepthMicroSec;
+	uint64	gpuSsrColorMicroSec;
+	// ---- TRACK K end ----
 	uint64	gpuMicroSec;
 
 	//puncho - cleared and copied with pc; each interval contributes exactly once.

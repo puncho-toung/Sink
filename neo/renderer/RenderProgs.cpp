@@ -477,6 +477,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	// ( MoltenVK reports 4096 bytes )
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD].pcEnabled = false;
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SKINNED].pcEnabled = false;
+	// ---- TRACK K ( WP-K4 ): the ROUGHNESS program's layouts take the forward's volatile buffer ( its ring, FroxelFogParmRing ) ----
+	layoutTypeAttributes[BINDING_LAYOUT_SSR_GBUFFER].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_SSR_GBUFFER_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_SSR_CENSUS].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_SSR_CENSUS_SKINNED].pcEnabled = false;
+	// ---- TRACK K end ----
 	// ---- TRACK F ( F3 ): the per-draw lane of the two forward layouts ----
 	// rpSurfLights is a push-constant range of 16 bytes beside the volatile buffer ( every device has room: Vulkan
 	// guarantees 128 bytes, a D3D12 root signature 64 words ). A listing surface's lane then takes no version of
@@ -534,6 +540,38 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	// ---- TRACK T ( WP-T1 ) ----
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SOFT] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SOFT, false ), defaultLayout, samplerOneBindingLayout, softParticleLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SOFT_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SOFT_FOG, false ), defaultLayout, samplerOneBindingLayout, froxelFogLayout, softParticleLayout };
+	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( ssr_gbuffer ): set 1 the material's normal and specular; set 2
+	// the normal image's own sampler ( the plain G-buffer's ) and the forward's material sampler. Its census rows: set 1 adds
+	// the base colour, set 3 the BRDF table, its sampler and the counters ( Neon's design read, C: no UAV in a plain draw ) ----
+	{
+		auto ssrMaterialLayoutDesc = nvrhi::BindingLayoutDesc()
+									  .setVisibility( nvrhi::ShaderType::Pixel )
+									  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )		// normal
+									  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) );	// specular
+		auto ssrMaterialLayout = device->createBindingLayout( ssrMaterialLayoutDesc );
+		auto ssrCensusMaterialLayoutDesc = nvrhi::BindingLayoutDesc()
+											.setVisibility( nvrhi::ShaderType::Pixel )
+											.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )		// normal
+											.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) )		// specular
+											.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) );	// base colour
+		auto ssrCensusMaterialLayout = device->createBindingLayout( ssrCensusMaterialLayoutDesc );
+		auto ssrSamplerLayoutDesc = nvrhi::BindingLayoutDesc()
+									 .setVisibility( nvrhi::ShaderType::Pixel )
+									 .addItem( nvrhi::BindingLayoutItem::Sampler( 0 ) )		// the normal image's own
+									 .addItem( nvrhi::BindingLayoutItem::Sampler( 1 ) );		// the forward's s_Material
+		auto ssrSamplerLayout = device->createBindingLayout( ssrSamplerLayoutDesc );
+		auto ssrCensusLayoutDesc = nvrhi::BindingLayoutDesc()
+									.setVisibility( nvrhi::ShaderType::Pixel )
+									.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) )		// the BRDF table
+									.addItem( nvrhi::BindingLayoutItem::Sampler( 2 ) )			// linear clamp
+									.addItem( nvrhi::BindingLayoutItem::RawBuffer_UAV( 0 ) );	// the census's counters
+		auto ssrCensusLayout = device->createBindingLayout( ssrCensusLayoutDesc );
+		bindingLayouts[BINDING_LAYOUT_SSR_GBUFFER] = { uniformsLayout( BINDING_LAYOUT_SSR_GBUFFER, false ), ssrMaterialLayout, ssrSamplerLayout };
+		bindingLayouts[BINDING_LAYOUT_SSR_GBUFFER_SKINNED] = { uniformsLayout( BINDING_LAYOUT_SSR_GBUFFER_SKINNED, true ), ssrMaterialLayout, ssrSamplerLayout };
+		bindingLayouts[BINDING_LAYOUT_SSR_CENSUS] = { uniformsLayout( BINDING_LAYOUT_SSR_CENSUS, false ), ssrCensusMaterialLayout, ssrSamplerLayout, ssrCensusLayout };
+		bindingLayouts[BINDING_LAYOUT_SSR_CENSUS_SKINNED] = { uniformsLayout( BINDING_LAYOUT_SSR_CENSUS_SKINNED, true ), ssrCensusMaterialLayout, ssrSamplerLayout, ssrCensusLayout };
+	}
+	// ---- TRACK K end ----
 	// ---- END TRACK T ----
 
 	bindingLayouts[BINDING_LAYOUT_LEGACY] = { uniformsLayout( BINDING_LAYOUT_LEGACY, false ), defaultLayout, samplerOneBindingLayout };
@@ -1425,6 +1463,34 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_DEF, "builtin/lighting/ambient_lightgrid_IBL", "_PBR_skinned_def", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED ) }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED },
 		// ---- END TRACK J ----
 		// ---- END MS ----
+		// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( keep the enum order: skinning, PBR, the set, the census ). The
+		// suffixes end in neither _ext nor _def, so the twin tables do not take them; USE_SHADING_EXT comes last and FindShader
+		// drops it for the vertex stage, whose blob holds the other three macros ----
+		{ BUILTIN_SSR_GBUFFER, "builtin/ssr/ssr_gbuffer", "_rough", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "0" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER },
+		{ BUILTIN_SSR_GBUFFER_SKINNED, "builtin/ssr/ssr_gbuffer", "_rough_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_PBR, "builtin/ssr/ssr_gbuffer", "_rough_PBR", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "0" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER },
+		{ BUILTIN_SSR_GBUFFER_PBR_SKINNED, "builtin/ssr/ssr_gbuffer", "_rough_PBR_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_XSET, "builtin/ssr/ssr_gbuffer", "_rough_xset", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER },
+		{ BUILTIN_SSR_GBUFFER_SKINNED_XSET, "builtin/ssr/ssr_gbuffer", "_rough_skinned_xset", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_PBR_XSET, "builtin/ssr/ssr_gbuffer", "_rough_PBR_xset", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER },
+		{ BUILTIN_SSR_GBUFFER_PBR_SKINNED_XSET, "builtin/ssr/ssr_gbuffer", "_rough_PBR_skinned_xset", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_DSET, "builtin/ssr/ssr_gbuffer", "_rough_dset", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER },
+		{ BUILTIN_SSR_GBUFFER_SKINNED_DSET, "builtin/ssr/ssr_gbuffer", "_rough_skinned_dset", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_PBR_DSET, "builtin/ssr/ssr_gbuffer", "_rough_PBR_dset", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER },
+		{ BUILTIN_SSR_GBUFFER_PBR_SKINNED_DSET, "builtin/ssr/ssr_gbuffer", "_rough_PBR_skinned_dset", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_GBUFFER_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_census", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "0" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS },
+		{ BUILTIN_SSR_GBUFFER_SKINNED_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_skinned_census", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_PBR_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_PBR_census", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "0" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS },
+		{ BUILTIN_SSR_GBUFFER_PBR_SKINNED_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_PBR_skinned_census", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_XSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_xset_census", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS },
+		{ BUILTIN_SSR_GBUFFER_SKINNED_XSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_skinned_xset_census", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_PBR_XSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_PBR_xset_census", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS },
+		{ BUILTIN_SSR_GBUFFER_PBR_SKINNED_XSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_PBR_skinned_xset_census", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_DSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_dset_census", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS },
+		{ BUILTIN_SSR_GBUFFER_SKINNED_DSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_skinned_dset_census", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS_SKINNED },
+		{ BUILTIN_SSR_GBUFFER_PBR_DSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_PBR_dset_census", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS },
+		{ BUILTIN_SSR_GBUFFER_PBR_SKINNED_DSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_PBR_skinned_dset_census", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS_SKINNED },
+		// ---- TRACK K end ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -1517,6 +1583,16 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 		renderProgs[builtinShaders[BUILTIN_AMBIENT_LIGHTGRID_IBL_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED]].usesJoints = true;
+
+		// ---- TRACK K ( WP-K4 ): the ROUGHNESS rows with skinning ( every second row, skinning fastest ) ----
+		for( int k = BUILTIN_SSR_GBUFFER; k <= BUILTIN_SSR_GBUFFER_PBR_SKINNED_DSET_CENSUS; k++ )
+		{
+			if( ( ( k - BUILTIN_SSR_GBUFFER ) & 1 ) != 0 )
+			{
+				renderProgs[builtinShaders[k]].usesJoints = true;
+			}
+		}
+		// ---- TRACK K end ----
 
 		// track F ( F2 )
 		renderProgs[builtinShaders[BUILTIN_FORWARD_SKINNED]].usesJoints = true;

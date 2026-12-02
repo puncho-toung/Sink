@@ -1,0 +1,212 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 2026 Phillip Melnichenko
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+#ifndef RENDERER_PASSES_SSRPASS_H_
+#define RENDERER_PASSES_SSRPASS_H_
+
+/*
+================================================================================================
+
+TRACK K ( WP-K4 ): what the screen-space reflections' trace reads ( plans/renderer-upgrade/reflections-lut-2026-11-25/
+00-PROPOSAL.md 5.2, 5.3; jkl-2026-12-02/lanes/k/K4/NOTES.md )
+
+Reflections are an opt-in: a material with the keyword "ssr" flags the view that draws it ( viewDef_t::ssrSurfaces ), and
+only a main view with that flag records any of this ( idRenderBackend::ssrView ). Its G-buffer draws of those materials
+write the forward program's roughness into _currentNormals' alpha ( ssr_gbuffer.ps.hlsl ); then this pass makes:
+
+	_ssrDepth	the nearest-depth pyramid, R32F, pixel levels 1 to 7 in mips 0 to 6, padded so each level halves the one
+				below exactly ( level 1 is ceil( W / 2 ) rounded up to a multiple of 64 ) and addressed by pixel: the texel of
+				pixel p at level L is p >> L, mip L - 1. Level 0 is _cszBuffer's mip 0, the single-sampled depth. Built right
+				after the engine's Hi-Z ( BuildDepth )
+	_ssrColor	the colour chain, R11G11B10F, level 0 at ceil( W / 2 ) x ceil( H / 2 ), 6 levels, each texel the mean of the
+				frame's pixels under it; made at the end of the view from the picture the tonemap or the shrink reads
+				( BuildColor ), so the next frame's trace reads last frame's finished picture
+
+Both at the render size ( WP-J32 ): taken from their sources' own sizes at each build, made again when a size changes, and
+not made at all until a view first wants them. The pass itself ( shaders, pipelines, the census buffer ) is made by
+GL_StartFrame and deleted with every resize by ClearCaches.
+
+Also here: r_ssrDebug's pictures ( DrawDebug ), the census of ssrCensus ( a buffer the census rows of ssr_gbuffer add
+into: per material slot, its pixels, those under the cutoff and those whose probe weight passes the bound ), and ssrDump's
+read-backs. A read-back is copied in one frame and read three frames later, as lutProbe's.
+
+For WP-K5: GetDepth(), GetColor(), and ColorValidFor(): the chain was built by the main view of the frame before.
+
+================================================================================================
+*/
+
+// the push constants of ssr_reduce.cs.hlsl, lane for lane
+struct ssrReduceConstants_t
+{
+	int32_t		srcSize[4];		// the source level's size; z, w the render size
+	int32_t		dstSize[4];		// the level written; z the colour level written
+	int32_t		origin[4];		// x, y the view's top-left pixel in the render-size images ( the first level's source only )
+	float		ceiling;		// the colour's ceiling ( the first reduction )
+	float		testScrub;		// r_ssrTestScrub: the first reduction reads a NaN, +Inf and -1 at three pixels of row 0
+	float		pad[2];
+};
+
+// the push constants of ssr_debug.cs.hlsl
+struct ssrDebugConstants_t
+{
+	int32_t		size[4];		// the view's size; z the level
+	int32_t		origin[4];		// x, y the view's top-left pixel in the render-size images
+};
+
+static const int	SSR_DEPTH_LEVELS	= 7;		// pixel levels 1 .. 7 ( level 0 is _cszBuffer mip 0 )
+static const int	SSR_COLOR_LEVELS	= 6;
+static const int	SSR_CENSUS_SLOTS	= 4096;		// materials a census can tell apart; the rest share the last slot
+static const float	SSR_COLOR_CEILING	= 256.0f;	// the bloom's ceiling ( r_bloomCeiling's default ): the brightest emitter is 64
+
+class SsrPass
+{
+public:
+	SsrPass( nvrhi::IDevice* device );
+
+	bool					IsValid() const
+	{
+		return m_Valid;
+	}
+	nvrhi::IBuffer*			GetCensusBuffer() const
+	{
+		return m_CensusBuffer;
+	}
+	nvrhi::ITexture*		GetDepth() const
+	{
+		return m_Depth;
+	}
+	nvrhi::ITexture*		GetColor() const
+	{
+		return m_Color;
+	}
+	// the chain was made by the main view of the frame before frameIndex, at this render size ( WP-K5 )
+	bool					ColorValidFor( int frameIndex, int renderWidth, int renderHeight ) const;
+	// the view the chain was made for: x, y its top-left in the render-size images, z, w its size; the chain's texel t of
+	// level L covers the view's pixels t * 2^( L + 1 ) and on, the pyramid's texel t of level L the pixels t * 2^L and on
+	const int*				GetColorViewport() const
+	{
+		return m_ColorViewport;
+	}
+	void					InvalidateColor()
+	{
+		m_ColorFrame = -1;
+	}
+
+	// the pyramid from hiZ's mip 0 ( _cszBuffer, the render size )
+	bool					BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport );
+	// the chain from the frame the tonemap or the shrink reads; frameIndex is the back end's frame counter
+	bool					BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex );
+	// r_ssrDebug's picture at the render size; NULL where it could not be drawn
+	nvrhi::ITexture*		DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ );
+
+	// ssrCensus: the next main view draws every opaque lit material with the census rows
+	void					RequestCensus( const char* fileName );
+	bool					CensusArmed() const
+	{
+		return m_CensusArmed;
+	}
+	void					CensusBegin( nvrhi::ICommandList* commandList );	// clears the counters, names no material yet
+	int						CensusSlot( const idMaterial* material );			// the material's slot this census
+	void					CensusEnd( nvrhi::ICommandList* commandList, int frameIndex );
+
+	// ssrDump: the next ssr view's images read back to files
+	void					RequestDump( const char* name );
+	bool					DumpArmed() const
+	{
+		return m_DumpArmed;
+	}
+	void					DumpCopy( nvrhi::ICommandList* commandList, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ, nvrhi::ITexture* frame, int frameIndex );
+
+	// reads what was copied three frames ago ( the census and the dump ); the back end calls it once a frame
+	void					Poll( int frameIndex );
+
+private:
+	bool					MakeImages( int renderWidth, int renderHeight );
+	void					SetViewSizes( int viewWidth, int viewHeight );
+	nvrhi::BindingSetHandle	ReduceSet( int pass, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int destMip );
+
+	nvrhi::DeviceHandle				m_Device;
+	bool							m_Valid;
+
+	nvrhi::ShaderHandle				m_ReduceShaders[4];		// PASS 0 .. 3
+	nvrhi::ComputePipelineHandle	m_ReducePipelines[4];
+	nvrhi::BindingLayoutHandle		m_ReduceLayout;
+	nvrhi::ShaderHandle				m_DebugShaders[3];		// MODE 1 .. 3
+	nvrhi::ComputePipelineHandle	m_DebugPipelines[3];
+	nvrhi::BindingLayoutHandle		m_DebugLayout;
+
+	// the images, at the render size they were made for
+	int								m_RenderSize[2];
+	nvrhi::TextureHandle			m_Depth;
+	nvrhi::TextureHandle			m_Color;
+	nvrhi::TextureHandle			m_Debug;
+	int								m_DepthSize[SSR_DEPTH_LEVELS][2];
+	int								m_ColorSize[SSR_COLOR_LEVELS][2];
+	int								m_ColorFrame;			// the frame the chain was made in, -1 none
+	int								m_ColorViewport[4];		// the view it was made for
+	int								m_ViewSize[2];			// this frame's view: its size, the levels' sizes follow it
+	int								m_ViewOrigin[2];
+	bool							m_Fresh;				// the images are not cleared yet
+	bool							m_ColorSupported;		// R11G11B10 as an unordered access view
+
+	// binding sets by their inputs; dropped whenever the images are made again
+	static const int				MAX_SETS = 32;
+	struct setKey_t
+	{
+		int					pass;
+		nvrhi::ITexture*	source;
+		int					sourceMip;
+		nvrhi::ITexture*	dest;
+		int					destMip;
+	};
+	nvrhi::BindingSetHandle			m_Sets[MAX_SETS];
+	setKey_t						m_SetKeys[MAX_SETS];
+	int								m_NumSets;
+
+	// the census
+	nvrhi::BufferHandle				m_CensusBuffer;
+	nvrhi::BufferHandle				m_CensusStaging;
+	bool							m_CensusArmed;
+	int								m_CensusFrame;			// the frame its counters were copied in, -1 none
+	idStr							m_CensusFile;
+	idList<const idMaterial*>		m_CensusMaterials;		// by slot, of the census being read
+	idList<const idMaterial*>		m_CensusPending;		// by slot, of the census that was copied
+
+	// the dump
+	bool							m_DumpArmed;
+	int								m_DumpFrame;
+	idStr							m_DumpName;
+	int								m_DumpView[4];
+	struct dumpItem_t
+	{
+		nvrhi::StagingTextureHandle	staging;
+		idStr						tag;
+		int							width;
+		int							height;
+		int							bytesPerTexel;
+		const char*					format;
+	};
+	idList<dumpItem_t>				m_DumpItems;
+};
+
+#endif // RENDERER_PASSES_SSRPASS_H_

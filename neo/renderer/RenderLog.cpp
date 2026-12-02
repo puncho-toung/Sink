@@ -78,7 +78,11 @@ const char* renderLogMainBlockLabels[] =
 	// ---- TRACK T ( WP-T1 ) ----
 	ASSERT_ENUM_STRING( MRB_SOFT_PARTICLE_DEPTH,			34 ),
 	// ---- END TRACK T ----
-	ASSERT_ENUM_STRING( MRB_TOTAL,							35 )
+	// ---- TRACK K ( WP-K4 ) ----
+	ASSERT_ENUM_STRING( MRB_SSR_DEPTH,						35 ),
+	ASSERT_ENUM_STRING( MRB_SSR_COLOR,						36 ),
+	// ---- TRACK K end ----
+	ASSERT_ENUM_STRING( MRB_TOTAL,							37 )
 };
 
 // ---- X0: frame-level main blocks (renderer upgrade seams) ----
@@ -463,6 +467,15 @@ void idRenderLog::FetchGPUTimers( backEndCounters_t& pc )
 					pc.gpuSoftParticleDepthMicroSec = time;
 					break;
 				// ---- END TRACK T ----
+				// ---- TRACK K ( WP-K4 ): 0 in a frame without a tagged surface in the main view ----
+				case MRB_SSR_DEPTH:
+					pc.gpuSsrDepthMicroSec = time;
+					break;
+
+				case MRB_SSR_COLOR:
+					pc.gpuSsrColorMicroSec = time;
+					break;
+				// ---- TRACK K end ----
 
 				default:
 					break;
