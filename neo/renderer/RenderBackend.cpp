@@ -7755,7 +7755,8 @@ void idRenderBackend::BuildHierarchicalDepth()
 // ---- TRACK J ( WP-J35 ): screenshotHDR ( RenderSystem_init.cpp ). The command asks for one copy, draws one frame through
 // TakeScreenshot's flow, then reads the copy back and releases it. The copy is _currentRenderHDR as it stands before
 // TemporalAAPass in a main 3D view ( isMainView: no portal sky, no subview, no render target, no capture ): single-sampled ( a multisampled view
-// resolved into it already ), at the render size ( before supersampling's shrink ). The last such view of the frame wins ----
+// resolved into it already ), at the render size ( before supersampling's shrink ). The first such view takes the one copy a
+// request makes; the back end's Shutdown releases a texture an error left behind ----
 static bool					hdrShotWanted = false;
 static bool					hdrShotCopied = false;
 static nvrhi::TextureHandle	hdrShotTexture;
@@ -7805,6 +7806,7 @@ static bool R_HDRShotCopy( nvrhi::ICommandList* commandList, const viewDef_t* vi
 	}
 	commandList->copyTexture( hdrShotTexture, nvrhi::TextureSlice(), src, nvrhi::TextureSlice() );
 	hdrShotCopied = true;
+	hdrShotWanted = false;		// one copy a request: an error that leaves the command before its release cannot start a copy every frame
 	return true;
 }
 // ---- END TRACK J ----
