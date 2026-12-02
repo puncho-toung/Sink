@@ -73,11 +73,6 @@ float MediaLayerNoise( float x, float y, float freq, float seed, float cut )
 	return 0.5 + 0.3 * keep1 * a + 0.2 * keep2 * b;
 }
 
-float MediaLayerFinestPeriod( float freq )
-{
-	return 2.0 * ML_PI / ( 1.98 * freq );
-}
-
 // the undisplaced shape's ceiling at a plan point the march has clipped to the outline ( rounding there must not empty a column )
 float MediaLayerShapeCeiling( mediaLayerCore_t L, float x, float y )
 {
@@ -178,19 +173,31 @@ float3 MediaLayerClipBox( float3 p0, float3 p1, float3 lo, float3 hi )
 	return float3( t0, t1, t1 > t0 ? 1.0 : 0.0 );
 }
 
-// where the plan line p0 + t d ( in coordinates where the circle is the unit circle ) is inside it: shifted to the line's
-// nearest point so that nothing cancels on a long line against a small circle; z > 0 when it is
-float3 MediaLayerLineUnitDisc( float2 p0, float2 d )
+// where the plan line p0 + t d ( in coordinates where the circle is the unit circle ) is inside it, clipped to [ 0, 1 ];
+// z > 0 when it is. The roots of dd t^2 + 2 b t + C by the stable pair q / dd, C / q, with C = ( |p| - 1 )( |p| + 1 ) and
+// the discriminant dd ( 1 - hp )( 1 + hp ), hp the line's distance from the centre: nothing cancels on a long line
+// against a small circle. A line whose plan point hardly moves ( dd < 1e-10 ) is in or out whole.
+float3 MediaLayerUnitDiscClip( float2 p0, float2 d )
 {
 	const float dd = dot( d, d );
-	const float tc = -dot( p0, d ) / dd;
-	const float hp = length( p0 + tc * d );
+	const float pl = length( p0 );
+	if( dd < 1e-10 )
+	{
+		return float3( 0.0, 1.0, pl <= 1.0 ? 1.0 : 0.0 );
+	}
+	const float hp = abs( p0.x * d.y - p0.y * d.x ) / sqrt( dd );
 	if( hp >= 1.0 )
 	{
 		return float3( 0.0, 0.0, 0.0 );
 	}
-	const float half = sqrt( ( 1.0 - hp ) * ( 1.0 + hp ) / dd );
-	return float3( tc - half, tc + half, 1.0 );
+	const float b = dot( p0, d );
+	const float disc = sqrt( ( 1.0 - hp ) * ( 1.0 + hp ) * dd );
+	const float C = ( pl - 1.0 ) * ( pl + 1.0 );
+	const float q = -( b + ( b >= 0.0 ? disc : -disc ) );
+	const float2 r = ( q != 0.0 ) ? float2( q / dd, C / q ) : float2( -disc / dd, disc / dd );
+	const float t0 = max( min( r.x, r.y ), 0.0 );
+	const float t1 = min( max( r.x, r.y ), 1.0 );
+	return float3( t0, t1, t1 > t0 ? 1.0 : 0.0 );
 }
 
 // the parameter range of a -> b whose plan point lies in the outline ( convex: one interval ); z > 0 when not empty
@@ -202,15 +209,7 @@ float3 MediaLayerPlanClip( mediaLayerCore_t L, float3 a, float3 b )
 	if( kind == MEDIA_SHAPE_ELLIPSOID || kind == MEDIA_SHAPE_CAPSULE_Z )
 	{
 		const float2 rr = float2( e.x, kind == MEDIA_SHAPE_ELLIPSOID ? e.y : e.x );
-		const float2 dn = d.xy / rr;
-		const float2 an = a.xy / rr;
-		if( dot( dn, dn ) < 1e-18 )
-		{
-			return float3( 0.0, 1.0, dot( an, an ) <= 1.0 ? 1.0 : 0.0 );
-		}
-		float3 h = MediaLayerLineUnitDisc( an, dn );
-		h.xy = float2( max( h.x, 0.0 ), min( h.y, 1.0 ) );
-		return float3( h.xy, ( h.z > 0.0 && h.y > h.x ) ? 1.0 : 0.0 );
+		return MediaLayerUnitDiscClip( a.xy / rr, d.xy / rr );
 	}
 	if( kind == MEDIA_SHAPE_CAPSULE_X )
 	{
@@ -221,18 +220,7 @@ float3 MediaLayerPlanClip( mediaLayerCore_t L, float3 a, float3 b )
 		[unroll]
 		for( int side = 0; side < 2; side++ )
 		{
-			const float2 q0 = float2( a.x - ( ( side != 0 ) ? Lh : -Lh ), a.y ) / r;
-			float3 h;
-			if( dot( d.xy, d.xy ) < 1e-18 )
-			{
-				h = float3( 0.0, 1.0, dot( q0, q0 ) <= 1.0 ? 1.0 : 0.0 );
-			}
-			else
-			{
-				h = MediaLayerLineUnitDisc( q0, d.xy / r );
-				h.xy = float2( max( h.x, 0.0 ), min( h.y, 1.0 ) );
-				h.z = ( h.z > 0.0 && h.y > h.x ) ? 1.0 : 0.0;
-			}
+			const float3 h = MediaLayerUnitDiscClip( float2( a.x - ( ( side != 0 ) ? Lh : -Lh ), a.y ) / r, d.xy / r );
 			if( h.z > 0.0 )
 			{
 				iv = ( iv.z > 0.0 ) ? float3( min( iv.x, h.x ), max( iv.y, h.y ), 1.0 ) : h;
@@ -262,8 +250,9 @@ float3 MediaLayerStepPlan( mediaLayerCore_t L, float softness, float plan, int n
 		need = max( need, plan / ( 0.5 * L.edge2.y ) );
 	}
 	const float N = min( max( ceil( need - 1e-6 ), 1.0 ), float( nmax ) );
-	const float cutE = ( A > 0.0 ) ? max( 2.0 * footprint, 0.5 * ( needE / N ) * MediaLayerFinestPeriod( L.edge.z ) ) : 2.0 * footprint;
-	const float cutI = ( L.edge2.z != 0.0 ) ? max( 2.0 * footprint, 0.5 * ( needI / N ) * MediaLayerFinestPeriod( L.edge2.w ) ) : 2.0 * footprint;
+	// ( need / N ) P / 2 with the period cancelled ( no division by the frequency )
+	const float cutE = ( A > 0.0 ) ? max( 2.0 * footprint, ML_PI * plan * sqrt( A / ( 8.0 * tol ) ) / N ) : 2.0 * footprint;
+	const float cutI = ( L.edge2.z != 0.0 ) ? max( 2.0 * footprint, ML_PI * plan * sqrt( L.edge2.z / 0.16 ) / N ) : 2.0 * footprint;
 	return float3( N, cutE, cutI );
 }
 
@@ -406,7 +395,7 @@ float MediaLayerXMinusSin( float x )
 	The closed integrals over the piece [ ta, tb ] of a step: x of S, y of ( S - S( tm ) ), z of ( t - tm ) S, tm the
 	middle. In s, S is the height of a circle's arc of radius rho: x qn is the trapezoid under the chord plus the circular
 	segment rho^2 ( x - sin x ) / 2, x the arc's angle; z q2 = -sm ds^3 / ( 6 ( ha + hb ) ) + sm rho^2 G( x / 2 ) / cos( x / 2 ),
-	G( d ) = ( 2/3 ) sin^3 d - cos d ( d - sin d cos d ), by its series under x = 0.5. Nothing cancels. The piece's ends
+	G( d ) = ( 2/3 ) sin^3 d - cos d ( d - sin d cos d ), by its series ( four terms ) under x = 0.8. Nothing cancels. The piece's ends
 	are clamped to the circle first ( rounding at the plan clip ), and z moved back to the unclamped middle.
 */
 float3 MediaLayerIntSqrt( mediaLayerLine_t fr, float ta, float tb )
@@ -446,10 +435,10 @@ float3 MediaLayerIntSqrt( mediaLayerLine_t fr, float ta, float tb )
 	if( x < 2.9 && hs > 0.0 )
 	{
 		float G;
-		if( x < 0.5 )
+		if( x < 0.8 )
 		{
 			const float x2 = x * x;
-			G = ( x2 * x2 * x / 240.0 ) * ( 1.0 - x2 * ( 11.0 / 168.0 - ( 17.0 / 8064.0 ) * x2 ) );
+			G = ( x2 * x2 * x / 240.0 ) * ( 1.0 - x2 * ( 11.0 / 168.0 - x2 * ( 17.0 / 8064.0 - x2 * ( 461.0 / 10644480.0 ) ) ) );
 		}
 		else
 		{
@@ -531,7 +520,7 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 		const mediaLayerRegion_t reg = MediaLayerRegion( L, regionX[i] );
 		const float2 P0 = float2( ( a.x - reg.cx ) * reg.ix, a.y * reg.iy );
 		const float2 Q = float2( seg.x * reg.ix, seg.y * reg.iy );
-		if( dot( Q, Q ) < 1e-10 )
+		if( dot( Q, Q ) < 1e-20 )
 		{
 			continue;
 		}
@@ -737,14 +726,16 @@ float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxS
 		const float4 vb = MediaLayerAt( L, pb.x, pb.y, plan.yz );
 		if( va.z > 0.0 || vb.z > 0.0 )
 		{
-			const float dz = pb.z - pa.z;
+			// the step's vector from ts, not pb - pa, which cancels on a short step far from the centre
+			const float3 dseg = ( ts[s + 1] - ts[s] ) * seg;
+			const float dz = dseg.z;
 			const mediaLayerRegion_t reg = MediaLayerRegion( L, 0.5 * ( pa.x + pb.x ) );
 			const float2 P0 = float2( ( pa.x - reg.cx ) * reg.ix, pa.y * reg.iy );
-			const float2 Q = float2( ( pb.x - pa.x ) * reg.ix, ( pb.y - pa.y ) * reg.iy );
+			const float2 Q = dseg.xy * float2( reg.ix, reg.iy );
 
 			// each surface as A S( t ) + a linear part through its value at the step's ends, written without A S so
 			// nothing cancels; in zone 2 ( the shape thinner than the noise's reach ) the noise scales with the thickness,
-			// so A takes the ends' mean noise. A step whose plan point hardly moves has linear surfaces.
+			// so A takes the ends' mean noise. A step whose plan point does not move has linear surfaces.
 			mediaLayerLine_t fr;
 			fr.s0 = 0.0;
 			fr.qn = 0.0;
@@ -754,7 +745,7 @@ float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxS
 			float Af = 0.0;
 			float2 Lc = float2( va.y, vb.y );
 			float2 Lf = float2( va.x, vb.x );
-			if( dot( Q, Q ) >= 1e-10 )
+			if( dot( Q, Q ) >= 1e-20 )
 			{
 				fr = MediaLayerLineFrame( P0, Q );
 				const float2 Sj = float2( MediaLayerS( fr.s0, fr.rho ), MediaLayerS( fr.s0 + fr.qn, fr.rho ) );

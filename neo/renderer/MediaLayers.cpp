@@ -120,11 +120,6 @@ static double ML_Noise( const double x, const double y, const double freq, const
 	return 0.5 + 0.3 * keep1 * a + 0.2 * keep2 * b;
 }
 
-static double ML_FinestPeriod( const double freq )
-{
-	return 2.0 * ML_PI / ( 1.98 * freq );
-}
-
 /*
 ====================
 ML_ShapeCeiling
@@ -249,21 +244,40 @@ static bool ML_ClipSegment( const double p0[3], const double p1[3], const double
 	return t1 > t0;
 }
 
-static bool ML_RaySphere( const double p0[3], const double d[3], const double cen[3], const double r, double& h0, double& h1 )
+/*
+====================
+ML_UnitDiscClip
+
+The parameter range of the plan line p + t d inside the unit circle, clipped to [ 0, 1 ]. The roots of
+dd t^2 + 2 b t + C by the stable pair q / dd, C / q, with C = ( |p| - 1 )( |p| + 1 ) and the discriminant
+dd ( 1 - hp )( 1 + hp ), hp the line's distance from the centre: nothing cancels on a long line against a small circle.
+A line whose plan point hardly moves ( dd < 1e-10 ) is in or out whole.
+====================
+*/
+static bool ML_UnitDiscClip( const double px, const double py, const double dx, const double dy, double& t0, double& t1 )
 {
-	const double oc[3] = { p0[0] - cen[0], p0[1] - cen[1], p0[2] - cen[2] };
-	const double A = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-	const double B = 2.0 * ( oc[0] * d[0] + oc[1] * d[1] + oc[2] * d[2] );
-	const double C = oc[0] * oc[0] + oc[1] * oc[1] + oc[2] * oc[2] - r * r;
-	const double disc = B * B - 4.0 * A * C;
-	if( disc <= 0.0 )
+	const double dd = dx * dx + dy * dy;
+	const double pl = hypot( px, py );
+	if( dd < 1e-10 )
+	{
+		t0 = 0.0;
+		t1 = 1.0;
+		return pl <= 1.0;
+	}
+	const double hp = fabs( px * dy - py * dx ) / sqrt( dd );
+	if( hp >= 1.0 )
 	{
 		return false;
 	}
-	const double s = sqrt( disc );
-	h0 = ( -B - s ) / ( 2.0 * A );
-	h1 = ( -B + s ) / ( 2.0 * A );
-	return true;
+	const double b = px * dx + py * dy;
+	const double disc = sqrt( ( 1.0 - hp ) * ( 1.0 + hp ) * dd );
+	const double C = ( pl - 1.0 ) * ( pl + 1.0 );
+	const double q = -( b + ( b >= 0.0 ? disc : -disc ) );
+	const double r1 = ( q != 0.0 ) ? q / dd : -disc / dd;
+	const double r2 = ( q != 0.0 ) ? C / q : disc / dd;
+	t0 = ML_Max( ML_Min( r1, r2 ), 0.0 );
+	t1 = ML_Min( ML_Max( r1, r2 ), 1.0 );
+	return t1 > t0;
 }
 
 /*
@@ -282,24 +296,7 @@ static bool ML_PlanClip( const mediaLayerCore_t& L, const double a[3], const dou
 	{
 		const double rx = ex;
 		const double ry = ( L.shape == MEDIA_SHAPE_ELLIPSOID ) ? ey : ex;
-		const double A = ( d[0] / rx ) * ( d[0] / rx ) + ( d[1] / ry ) * ( d[1] / ry );
-		const double B = 2.0 * ( a[0] * d[0] / ( rx * rx ) + a[1] * d[1] / ( ry * ry ) );
-		const double C = ( a[0] / rx ) * ( a[0] / rx ) + ( a[1] / ry ) * ( a[1] / ry ) - 1.0;
-		if( A < 1e-18 )
-		{
-			t0 = 0.0;
-			t1 = 1.0;
-			return C <= 0.0;
-		}
-		const double disc = B * B - 4.0 * A * C;
-		if( disc <= 0.0 )
-		{
-			return false;
-		}
-		const double s = sqrt( disc );
-		t0 = ML_Max( ( -B - s ) / ( 2.0 * A ), 0.0 );
-		t1 = ML_Min( ( -B + s ) / ( 2.0 * A ), 1.0 );
-		return t1 > t0;
+		return ML_UnitDiscClip( a[0] / rx, a[1] / ry, d[0] / rx, d[1] / ry, t0, t1 );
 	}
 	if( L.shape == MEDIA_SHAPE_CAPSULE_X )
 	{
@@ -320,30 +317,10 @@ static bool ML_PlanClip( const mediaLayerCore_t& L, const double a[3], const dou
 		for( int side = 0; side < 2; side++ )
 		{
 			const double cx = side ? Lh : -Lh;
-			const double q0[3] = { a[0] - cx, a[1], 0.0 };
-			const double dd[3] = { d[0], d[1], 0.0 };
-			double h0 = 0.0, h1 = 0.0;
-			if( dd[0] * dd[0] + dd[1] * dd[1] < 1e-18 )
+			double h0, h1;
+			if( !ML_UnitDiscClip( ( a[0] - cx ) / r, a[1] / r, d[0] / r, d[1] / r, h0, h1 ) )
 			{
-				if( q0[0] * q0[0] + q0[1] * q0[1] <= r * r )
-				{
-					h0 = 0.0;
-					h1 = 1.0;
-				}
-				else
-				{
-					continue;
-				}
-			}
-			else
-			{
-				const double zero[3] = { 0.0, 0.0, 0.0 };
-				if( !ML_RaySphere( q0, dd, zero, r, h0, h1 ) || !( ML_Min( h1, 1.0 ) > ML_Max( h0, 0.0 ) ) )
-				{
-					continue;
-				}
-				h0 = ML_Max( h0, 0.0 );
-				h1 = ML_Min( h1, 1.0 );
+				continue;
 			}
 			r0 = any ? ML_Min( r0, h0 ) : h0;
 			r1 = any ? ML_Max( r1, h1 ) : h1;
@@ -378,11 +355,11 @@ static void ML_StepPlan( mediaLayerWork_t& W, const double plan, const int nmax,
 	double needI = 0.0;
 	if( A > 0.0 )
 	{
-		needE = plan * ( 2.0 * ML_PI / ML_FinestPeriod( L.noiseFreq ) ) * sqrt( A / ( 8.0 * tol ) );
+		needE = plan * ( 1.98 * L.noiseFreq ) * sqrt( A / ( 8.0 * tol ) );		// 2 pi / P = 1.98 freq: freq = 0 divides nothing
 	}
 	if( L.interior != 0.0 )
 	{
-		needI = plan * ( 2.0 * ML_PI / ML_FinestPeriod( L.interiorFreq ) ) * sqrt( L.interior / 0.16 );
+		needI = plan * ( 1.98 * L.interiorFreq ) * sqrt( L.interior / 0.16 );
 	}
 	double need = ML_Max( 1.0, ML_Max( needE, needI ) );
 	if( L.rim != 0.0 )
@@ -390,8 +367,9 @@ static void ML_StepPlan( mediaLayerWork_t& W, const double plan, const int nmax,
 		need = ML_Max( need, plan / ( 0.5 * L.rim ) );
 	}
 	N = ( int )ML_Min( ML_Max( ceil( need - 1e-9 ), 1.0 ), ( double )nmax );
-	W.edgeCut = ( A > 0.0 ) ? ML_Max( 2.0 * footprint, 0.5 * ( needE / N ) * ML_FinestPeriod( L.noiseFreq ) ) : 2.0 * footprint;
-	W.interiorCut = ( L.interior != 0.0 ) ? ML_Max( 2.0 * footprint, 0.5 * ( needI / N ) * ML_FinestPeriod( L.interiorFreq ) ) : 2.0 * footprint;
+	// ( need / N ) P / 2 with the period cancelled
+	W.edgeCut = ( A > 0.0 ) ? ML_Max( 2.0 * footprint, ML_PI * plan * sqrt( A / ( 8.0 * tol ) ) / N ) : 2.0 * footprint;
+	W.interiorCut = ( L.interior != 0.0 ) ? ML_Max( 2.0 * footprint, ML_PI * plan * sqrt( L.interior / 0.16 ) / N ) : 2.0 * footprint;
 }
 
 static void ML_Region( const mediaLayerCore_t& L, const double x, mediaLayerRegion_t& r )
@@ -549,7 +527,7 @@ ML_IntSqrt
 The closed integrals over the piece [ ta, tb ] of a step: IS of S, E of ( S - S( tm ) ) and J1 of ( t - tm ) S, tm the
 middle. In s, S is the height of a circle's arc of radius rho: IS qn is the trapezoid under the chord plus the circular
 segment rho^2 ( x - sin x ) / 2, x the arc's angle; J1 q2 = -sm ds^3 / ( 6 ( ha + hb ) ) + sm rho^2 G( x / 2 ) / cos( x / 2 ),
-G( d ) = ( 2/3 ) sin^3 d - cos d ( d - sin d cos d ), by its series under x = 0.5. Nothing cancels. The piece's ends are
+G( d ) = ( 2/3 ) sin^3 d - cos d ( d - sin d cos d ), by its series ( four terms ) under x = 0.8. Nothing cancels. The piece's ends are
 clamped to the circle first ( rounding at the plan clip ), and J1 moved back to the unclamped middle.
 ====================
 */
@@ -601,9 +579,10 @@ static void ML_IntSqrt( const mediaLayerLine_t& fr, const double ta, const doubl
 	if( x < 2.9 && hs > 0.0 )
 	{
 		double G;
-		if( x < 0.5 )
+		if( x < 0.8 )
 		{
-			G = ( x * x * x * x * x / 240.0 ) * ( 1.0 - x * x * ( 11.0 / 168.0 - ( 17.0 / 8064.0 ) * x * x ) );
+			const double x2 = x * x;
+			G = ( x2 * x2 * x / 240.0 ) * ( 1.0 - x2 * ( 11.0 / 168.0 - x2 * ( 17.0 / 8064.0 - x2 * ( 461.0 / 10644480.0 ) ) ) );
 		}
 		else
 		{
@@ -700,7 +679,7 @@ static void ML_PlanKnots( const mediaLayerCore_t& L, const double a[3], const do
 		const mediaLayerRegion_t& reg = regions[i];
 		const double P0[2] = { ( a[0] - reg.cx ) * reg.ix, a[1] * reg.iy };
 		const double Q[2] = { seg[0] * reg.ix, seg[1] * reg.iy };
-		if( Q[0] * Q[0] + Q[1] * Q[1] < 1e-10 )
+		if( Q[0] * Q[0] + Q[1] * Q[1] < 1e-20 )
 		{
 			continue;
 		}
@@ -974,20 +953,22 @@ double R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[
 		const double dm = ms[i + 1] - ms[i];
 		const double* pa = pts[i];
 		const double* pb = pts[i + 1];
-		const double dz = pb[2] - pa[2];
+		// the step's vector from ts, not pb - pa, which cancels on a short step far from the centre
+		const double dseg[3] = { ( ts[i + 1] - ts[i] ) * seg[0], ( ts[i + 1] - ts[i] ) * seg[1], ( ts[i + 1] - ts[i] ) * seg[2] };
+		const double dz = dseg[2];
 
 		mediaLayerRegion_t reg;
 		ML_Region( L, 0.5 * ( pa[0] + pb[0] ), reg );
 		const double P0[2] = { ( pa[0] - reg.cx ) * reg.ix, pa[1] * reg.iy };
-		const double Q[2] = { ( pb[0] - pa[0] ) * reg.ix, ( pb[1] - pa[1] ) * reg.iy };
+		const double Q[2] = { dseg[0] * reg.ix, dseg[1] * reg.iy };
 
 		// each surface as A S( t ) + a linear part through its value at the step's ends, written without A S so nothing
 		// cancels; in zone 2 ( the shape thinner than the noise's reach ) the noise scales with the thickness, so A takes
-		// the ends' mean noise. A step whose plan point hardly moves has linear surfaces.
+		// the ends' mean noise. A step whose plan point does not move has linear surfaces.
 		double Ac = 0.0, Af = 0.0, lc0, lc1, lf0, lf1;
 		mediaLayerLine_t frame;
 		const mediaLayerLine_t* fr = NULL;
-		if( Q[0] * Q[0] + Q[1] * Q[1] < 1e-10 )
+		if( Q[0] * Q[0] + Q[1] * Q[1] < 1e-20 )
 		{
 			lc0 = cs[i] - pa[2];
 			lc1 = ( cs[i + 1] - cs[i] ) - dz;
@@ -1127,6 +1108,11 @@ Cold code: its own command list, waited on, on the main thread where the backend
 */
 static bool ML_RunGPU( idList<float>& out )
 {
+	if( deviceManager == NULL || deviceManager->GetDevice() == NULL )
+	{
+		common->Printf( "mediaLayersTest gpu: no device\n" );
+		return false;
+	}
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	idStr path;
 #if ID_REVERSED_Z
@@ -1264,6 +1250,17 @@ static bool ML_RunGPU( idList<float>& out )
 	out.SetNum( 4 * MEDIA_LAYER_TEST_CASES );
 	memcpy( out.Ptr(), data, sizeof( float ) * 4 * MEDIA_LAYER_TEST_CASES );
 	device->unmapBuffer( readBuffer );
+
+	// let the device drop what it still tracks of this submission, so repeated runs between frames leave nothing behind
+	commandList = nullptr;
+	pipeline = nullptr;
+	set = nullptr;
+	layout = nullptr;
+	readBuffer = nullptr;
+	outBuffer = nullptr;
+	caseBuffer = nullptr;
+	shader = nullptr;
+	device->runGarbageCollection();
 	return true;
 }
 
@@ -1321,14 +1318,19 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 	}
 	// the GPU takes the case in float: the CPU twin is run again on the same float inputs, so the comparison measures
 	// the shader's arithmetic, not the rounding of the case ( printed apart as the drift of the inputs )
-	// The band: the CPU twin with both ends' heights one float step lower and higher. A ray grazing a hard dome far from
-	// the volume's centre can flip within that step ( Neon's case: 2.7e-5 under the top of a 2,000-unit sphere ), where
-	// no float evaluation can tell the answers apart; the second verdict allows that and nothing more.
+	// The band: the CPU twin with both ends' coordinates one float step lower and higher ( heights, then plan ). A ray
+	// grazing a hard dome far from the volume's centre can flip within that step ( Neon's case: 2.7e-5 under the top of a
+	// 2,000-unit sphere ), where no float evaluation can tell the answers apart; the second verdict allows that and nothing
+	// more. Steps and cuts are compared with the CPU twin's on the same float inputs.
 	double worstDrift = 0.0;
 	idList<double> cpuLo;
 	idList<double> cpuHi;
+	idList<int> cpuSteps;
+	idList<double> cpuCuts;
 	cpuLo.SetNum( MEDIA_LAYER_TEST_CASES );
 	cpuHi.SetNum( MEDIA_LAYER_TEST_CASES );
+	cpuSteps.SetNum( MEDIA_LAYER_TEST_CASES );
+	cpuCuts.SetNum( 2 * MEDIA_LAYER_TEST_CASES );
 	for( int i = 0; i < MEDIA_LAYER_TEST_CASES; i++ )
 	{
 		double row[MEDIA_LAYER_TEST_COLUMNS];
@@ -1338,18 +1340,23 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 		}
 		mediaLayerCore_t L;
 		ML_CaseLayer( row, L );
-		const double rounded = R_MediaLayerOpticalDepth( L, &row[16], &row[19], ( int )row[22], row[23], row[24], NULL, NULL, NULL );
+		const double rounded = R_MediaLayerOpticalDepth( L, &row[16], &row[19], ( int )row[22], row[23], row[24], &cpuSteps[i], &cpuCuts[2 * i], &cpuCuts[2 * i + 1] );
 		worstDrift = ML_Max( worstDrift, fabs( rounded - cpuTau[i] ) );
 		cpuTau[i] = rounded;
 		cpuLo[i] = rounded;
 		cpuHi[i] = rounded;
-		for( int side = 0; side < 2; side++ )
+		for( int shift = 0; shift < 4; shift++ )
 		{
 			double from[3] = { row[16], row[17], row[18] };
 			double to[3] = { row[19], row[20], row[21] };
-			const float toward = side ? 1e30f : -1e30f;
-			from[2] = ( double )nextafterf( ( float )from[2], toward );
-			to[2] = ( double )nextafterf( ( float )to[2], toward );
+			const float toward = ( shift & 1 ) ? 1e30f : -1e30f;
+			const int first = ( shift < 2 ) ? 2 : 0;
+			const int last = ( shift < 2 ) ? 2 : 1;
+			for( int k = first; k <= last; k++ )
+			{
+				from[k] = ( double )nextafterf( ( float )from[k], toward );
+				to[k] = ( double )nextafterf( ( float )to[k], toward );
+			}
 			const double shifted = R_MediaLayerOpticalDepth( L, from, to, ( int )row[22], row[23], row[24], NULL, NULL, NULL );
 			cpuLo[i] = ML_Min( cpuLo[i], shifted );
 			cpuHi[i] = ML_Max( cpuHi[i], shifted );
@@ -1370,7 +1377,8 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 			worstCase = i;
 		}
 		worstRel = ML_Max( worstRel, err / ML_Max( cpuTau[i], 0.05 ) );
-		if( ( int )gpu[4 * i + 1] != ( int )mediaLayerTestCases[i][26] )
+		const double cutTol = 1e-4 * ML_Max( 1.0, ML_Max( fabs( cpuCuts[2 * i] ), fabs( cpuCuts[2 * i + 1] ) ) );
+		if( ( int )gpu[4 * i + 1] != cpuSteps[i] || fabs( ( double )gpu[4 * i + 2] - cpuCuts[2 * i] ) > cutTol || fabs( ( double )gpu[4 * i + 3] - cpuCuts[2 * i + 1] ) > cutTol )
 		{
 			stepMismatch++;
 		}
@@ -1379,13 +1387,13 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 			if( failed < 8 )
 			{
 				common->Printf( "mediaLayersTest gpu: case %d shape %d: gpu %.9g cpu %.9g ( %.3g ), steps %d / %d\n", i, ( int )mediaLayerTestCases[i][0],
-								gpu[4 * i], cpuTau[i], err, ( int )gpu[4 * i + 1], ( int )mediaLayerTestCases[i][26] );
+								gpu[4 * i], cpuTau[i], err, ( int )gpu[4 * i + 1], cpuSteps[i] );
 			}
 			failed++;
 		}
 	}
-	common->Printf( "mediaLayersTest gpu: %d cases, worst |gpu - cpu| %.3g ( case %d, tau %.6g ), worst relative %.3g, %d over %g, %d with other steps: %s\n",
-					MEDIA_LAYER_TEST_CASES, worst, worstCase, cpuTau[worstCase], worstRel, failed, gpuBound, stepMismatch, ( failed == 0 ) ? "PASS" : "FAIL" );
+	common->Printf( "mediaLayersTest gpu: %d cases, worst |gpu - cpu| %.3g ( case %d, tau %.6g ), worst relative %.3g, %d over %g, %d with other steps or cuts: %s\n",
+					MEDIA_LAYER_TEST_CASES, worst, worstCase, cpuTau[worstCase], worstRel, failed, gpuBound, stepMismatch, ( failed == 0 && stepMismatch == 0 ) ? "PASS" : "FAIL" );
 	int outside = 0;
 	for( int i = 0; i < MEDIA_LAYER_TEST_CASES; i++ )
 	{
@@ -1395,6 +1403,6 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 			outside++;
 		}
 	}
-	common->Printf( "mediaLayersTest gpu: %d cases outside the CPU twin's band ( heights one float step either way ) by more than %g: %s\n",
+	common->Printf( "mediaLayersTest gpu: %d cases outside the CPU twin's band ( coordinates one float step either way ) by more than %g: %s\n",
 					outside, gpuBound, ( outside == 0 ) ? "PASS" : "FAIL" );
 }

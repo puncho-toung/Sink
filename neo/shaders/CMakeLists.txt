@@ -64,6 +64,7 @@ compile_shaders_all_platforms(
     TARGET ShadersDev
     CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/shaders_dev.cfg
     OUTPUT_BASE ${DEV_SHADER_OUTPUT}
+    SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
     SOURCES ${media}
 )
 add_dependencies(Shaders ShadersDev)
