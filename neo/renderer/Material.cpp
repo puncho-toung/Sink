@@ -2704,6 +2704,13 @@ void idMaterial::ParseMaterial( idLexer& src )
 			SetMaterialFlag( MF_NOSHADOWS );
 			continue;
 		}
+		// ---- TRACK K ( WP-K4 ): the opt-in to screen-space reflections, a word on its own ( plan row 322 ) ----
+		else if( !token.Icmp( "ssr" ) )
+		{
+			SetMaterialFlag( MF_SSR );
+			continue;
+		}
+		// ---- TRACK K end ----
 		else if( !token.Icmp( "suppressInSubview" ) )
 		{
 			suppressInSubview = true;
@@ -3664,6 +3671,29 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		readsSceneCopy = ( hasReflect2 && hasBump ) || ( ( sort == SS_PORTAL_SKY || portalSky ) && readsCurrentRender );
 	}
 	// ---- END TRACK J ----
+
+	// ---- TRACK K ( WP-K4 ): a translucent surface is not in the G-buffer, so the word does nothing there
+	// ( R_LinkDrawSurfToView never flags a view for it ). A material of more than one bump stage draws several
+	// interactions, each with its own roughness, which one G-buffer value cannot hold ( and the forward lists take
+	// only materials of one interaction ): the word is dropped there, with a warning ----
+	if( TestMaterialFlag( MF_SSR ) && coverage == MC_TRANSLUCENT )
+	{
+		common->Warning( "material '%s': the keyword 'ssr' does nothing on a translucent material", GetName() );
+	}
+	else if( TestMaterialFlag( MF_SSR ) )
+	{
+		int bumpStages = 0;
+		for( i = 0 ; i < numStages ; i++ )
+		{
+			bumpStages += ( pd->parseStages[i].lighting == SL_BUMP ) ? 1 : 0;
+		}
+		if( bumpStages > 1 )
+		{
+			common->Warning( "material '%s': the keyword 'ssr' needs a material of one bump stage ( it has %i ); ignored", GetName(), bumpStages );
+			ClearMaterialFlag( MF_SSR );
+		}
+	}
+	// ---- TRACK K end ----
 
 	// determine if this surface will accept overlays / decals
 
