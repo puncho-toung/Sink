@@ -52,6 +52,7 @@ idCVar r_useParallelAddLights( "r_useParallelAddLights", "1", CVAR_RENDERER | CV
 idCVar r_lightKeys( "r_lightKeys", "1", CVAR_RENDERER | CVAR_INTEGER, "1 = the lights' lamp_radius, sun_angle and shadow_softness keys apply; 0 = they are ignored ( today's light ). The softness needs r_useLightScissors above 0, which picks the shadow map's size", 0, 1 );
 idCVar r_lampRadiusForce( "r_lampRadiusForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light this lamp_radius ( 0 to 256 units ), but a parallel, ambient, fog or blend light; -1 = each light's own key" );
 idCVar r_sunAngleForce( "r_sunAngleForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every parallel light ( a sun ) this sun_angle ( 0 to 30 degrees, its angular diameter ); -1 = each sun's own key" );
+idCVar r_shadowSoftnessSunBias( "r_shadowSoftnessSunBias", "2", CVAR_RENDERER | CVAR_FLOAT, "a sun whose softness drew its cascades smaller: its receiver depth bias ( 1 - r_shadowMapSunDepthBiasScale ) times this for each halving ( 1 to 8; 1 = no growth ), so a curved receiver does not band with rings" );
 idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light this shadow_softness ( 0.4 to 4 ), but an ambient, fog or blend light; 0 = every light's key absent ( the softness from its lamp_radius or sun_angle ); -1 = each light's own key" );
 idCVar r_lightKeysLog( "r_lightKeysLog", "0", CVAR_RENDERER | CVAR_BOOL, "test: print every shadowed light's picked and drawn shadow map size, the filter's step and the lamp's radius, once per view ( the lights are then added serially; the shadow cache's atlas plan may still lower a level under pressure, after this )" );
 
@@ -400,6 +401,7 @@ static void R_AddSingleLight( viewLight_t* vLight )
 	// shadow level is picked below ----
 	vLight->lampRadius = R_LightLampRadius( light );
 	vLight->SetShadowStepScale( 1.0f );
+	vLight->shadowSoftHalvings = 0;
 	// ---- END TRACK J ----
 	if( lightShader == NULL )
 	{
@@ -874,6 +876,12 @@ static void R_AddSingleLight( viewLight_t* vLight )
 				float stepScale = 1.0f;
 				lod = R_LightSoftnessLevel( softness, picked, smallest, stepScale );
 				vLight->SetShadowStepScale( stepScale );
+				int halvings = 0;
+				while( ( shadowMapResolutions[ picked ] >> halvings ) > shadowMapResolutions[ lod ] )
+				{
+					halvings++;
+				}
+				vLight->shadowSoftHalvings = ( byte )halvings;
 				// the test log ( R_AddLights then adds the lights serially: common->Printf is not for the frontend's jobs )
 				if( r_lightKeysLog.GetBool() )
 				{

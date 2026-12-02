@@ -498,6 +498,9 @@ struct viewLight_t
 	bool			shadowFullGather;		// S2c: set by R_AddSingleLight: the chain holds every cacheable caster of the light's volume, whatever the camera sees
 	byte			shadowActiveSides;		// S2c: one bit per side that an ACTIVE caster of a cached light reaches; the backend draws no active pass into the others
 	// ---- END TRACK S ----
+	// ---- TRACK J ( WP-J10 ): in the struct's 2-byte tail padding, after a pointer, an int and two bytes on every ABI ( it keeps its 1264 bytes ) ----
+	byte			shadowSoftHalvings;		// the halvings the softness drew the map below its picked size ( 0 = today ); a sun's receiver bias grows with them ( R_SunShadowBiasScale )
+	// ---- END TRACK J ----
 };
 
 //puncho start - reconcile: 1264 bytes with X0/track S, still ten 128-byte frame units ( 1280 );
@@ -506,6 +509,22 @@ struct viewLight_t
 	static_assert( sizeof( viewLight_t ) == 1264, "viewLight_t must keep its size: put an emitter's data in viewEmitter_t" );
 #endif
 //puncho end
+
+// ---- TRACK J ( WP-J10 ): a sun's receiver depth scale ( r_shadowMapSunDepthBiasScale, the factor its depth is multiplied by ) for
+// cascades the softness drew `halvings` times smaller: 1 - scale grows r_shadowSoftnessSunBias times a halving. The 16 filter taps
+// then reach as many times farther over the receiver in world units, where a curved one ( a sphere ) bends away from the plane the
+// bias covers and banded itself with rings ( the sun room at shadow_softness 2 and 4 ). No halving returns the scale itself, bit for bit ----
+extern idCVar r_shadowSoftnessSunBias;
+ID_INLINE float R_SunShadowBiasScale( const float scale, const int halvings )
+{
+	if( halvings <= 0 )
+	{
+		return scale;
+	}
+	const float grow = idMath::ClampFloat( 1.0f, 8.0f, r_shadowSoftnessSunBias.GetFloat() );
+	return 1.0f - ( 1.0f - scale ) * idMath::Pow( grow, float( halvings ) );
+}
+// ---- END TRACK J ----
 
 /*
 ====================
