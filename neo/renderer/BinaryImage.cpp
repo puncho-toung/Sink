@@ -50,6 +50,9 @@ idCVar image_highQualityCompression( "image_highQualityCompression", "0", CVAR_B
 // ---- MS ( M-name ) ----
 idCVar image_mipFilter( "image_mipFilter", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "0 = today's mips byte for byte, 1 = RGBA-first rounded/sRGB/RMAO mips to 1x1 with coverage and Kaiser (needs reloadImages); images named with a leading '_', the engine's own generated or placeholder ones, keep mode 0", 0, 1 );
 // ---- END MS ----
+// ---- VB ( light image banding, 2026-12-02 ) ----
+idCVar image_lightDeband( "image_lightDeband", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "1 = a light image stored as RGB565 ( every retail one ) is smoothed at load inside the half step its 5 or 6 bits left open: no stepped bands of light on smooth surfaces. 0 = the stored steps. Read when an image loads ( reloadImages )" );
+// ---- END VB ----
 
 /*
 ========================
@@ -975,6 +978,116 @@ ID_TIME_T idBinaryImage::WriteGeneratedFile( ID_TIME_T sourceFileTime )
 	return file->Timestamp();
 }
 
+// ---- VB ( light image banding, 2026-12-02 ) ----
+/*
+==========================
+R_DebandBlur121
+
+dst = src under a 1-2-1 blur along x, then along y, the edge texel repeated. scratch holds the x pass.
+==========================
+*/
+static void R_DebandBlur121( const float* src, float* dst, float* scratch, const int width, const int height )
+{
+	for( int y = 0; y < height; y++ )
+	{
+		const float* s = &src[ y * width ];
+		float* d = &scratch[ y * width ];
+		d[ 0 ] = ( 3.0f * s[ 0 ] + s[ 1 ] ) * 0.25f;
+		for( int x = 1; x < width - 1; x++ )
+		{
+			d[ x ] = ( s[ x - 1 ] + 2.0f * s[ x ] + s[ x + 1 ] ) * 0.25f;
+		}
+		d[ width - 1 ] = ( s[ width - 2 ] + 3.0f * s[ width - 1 ] ) * 0.25f;
+	}
+	for( int y = 0; y < height; y++ )
+	{
+		const float* s0 = &scratch[ Max( y - 1, 0 ) * width ];
+		const float* s1 = &scratch[ y * width ];
+		const float* s2 = &scratch[ Min( y + 1, height - 1 ) * width ];
+		float* d = &dst[ y * width ];
+		for( int x = 0; x < width; x++ )
+		{
+			d[ x ] = ( s0[ x ] + 2.0f * s1[ x ] + s2[ x ] ) * 0.25f;
+		}
+	}
+}
+
+/*
+==========================
+R_DebandRGB565Level
+
+One level of a light image, just widened from RGB565 to RGBA8. Its red and blue hold 32 values and its green 64, so
+a slow gradient is a staircase: 2 to 4 texels of one value, then a step of 8 ( 4 in green ) of 255. Magnified over a
+light's volume and filtered bilinearly, every step is a faint band of light on a smooth surface ( lights/squarelight1,
+the default lights' image: 128 x 128 over a light 400 units wide is 3 units a texel ).
+
+The stored code says only that the source lay within half a step of it. This picks, inside that half step, a smooth
+value: a smoothing pass, then a clamp back into the texel's own half step, a fixed number of times. The pass is
+2 B - B B of the 1-2-1 blur B, which leaves a curved profile where it is. B alone flattens a hump, and under the clamp
+that lowered squarelight1's mean by 0.6 of 255; this pass moves it by 0.08, all of it at the black border.
+No texel leaves the range its code stands for ( at most 4 of 255 in red and blue, 2 in green ), an edge of a pattern
+stays where it is, and the lowest and the highest code stay exactly 0 and 255.
+==========================
+*/
+static void R_DebandRGB565Level( byte* rgba, const int width, const int height )
+{
+	if( width < 4 || height < 4 )
+	{
+		return;
+	}
+	const int DEBAND_PASSES = 8;						// squarelight1 is as smooth after 8 as after 64
+	const int count = width * height;
+	idTempArray<float> lo( count );
+	idTempArray<float> hi( count );
+	idTempArray<float> cur( count );
+	idTempArray<float> once( count );
+	idTempArray<float> twice( count );
+	idTempArray<float> scratch( count );
+
+	for( int c = 0; c < 3; c++ )
+	{
+		const int shift = ( c == 1 ) ? 2 : 3;				// the code is the value's top 6 or 5 bits
+		const int maxCode = ( c == 1 ) ? 63 : 31;
+		const float half = ( c == 1 ) ? 2.0f : 4.0f;		// whole 8-bit values inside half a step ( 2.02 and 4.11 )
+		bool flat = true;
+		for( int i = 0; i < count; i++ )
+		{
+			const int v = rgba[ i * 4 + c ];
+			const int code = v >> shift;
+			if( code == 0 || code == maxCode )
+			{
+				lo[ i ] = hi[ i ] = ( float )v;
+			}
+			else
+			{
+				lo[ i ] = ( float )v - half;
+				hi[ i ] = ( float )v + half;
+			}
+			cur[ i ] = ( float )v;
+			flat &= ( v == rgba[ c ] );
+		}
+		if( flat )
+		{
+			continue;
+		}
+		for( int pass = 0; pass < DEBAND_PASSES; pass++ )
+		{
+			R_DebandBlur121( cur.Ptr(), once.Ptr(), scratch.Ptr(), width, height );
+			R_DebandBlur121( once.Ptr(), twice.Ptr(), scratch.Ptr(), width, height );
+			for( int i = 0; i < count; i++ )
+			{
+				const float v = 2.0f * once[ i ] - twice[ i ];
+				cur[ i ] = Min( Max( v, lo[ i ] ), hi[ i ] );
+			}
+		}
+		for( int i = 0; i < count; i++ )
+		{
+			rgba[ i * 4 + c ] = ( byte )( int )( cur[ i ] + 0.5f );
+		}
+	}
+}
+// ---- END VB ----
+
 /*
 ==========================
 idBinaryImage::LoadFromGeneratedFile
@@ -1121,6 +1234,12 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 #endif
 				img.data[pixelIndex * 2 + 3] = 0xFF;
 			}
+			// ---- VB ( light image banding ) ----
+			if( image_lightDeband.GetBool() )
+			{
+				R_DebandRGB565Level( img.data, img.width, img.height );
+			}
+			// ---- END VB ----
 
 			finalFormat = FMT_RGBA8;
 		}
