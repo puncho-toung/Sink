@@ -759,13 +759,13 @@ float MediaLayerIntS2( mediaLayerLine_t fr, float ta, float tb, float3 ISEJ )
 	const float sa = clamp( sau, -fr.rho, fr.rho );
 	const float sb = clamp( sbu, -fr.rho, fr.rho );
 	const float Sm = MediaLayerS( fr.s0 + fr.qn * tm, fr.rho );
+	if( sb <= sa )
+	{
+		return 0.0;		// first: a piece whose ends round to one s ( MediaLayerIntSqrt's own test; Neon's review )
+	}
 	if( sa == sau && sb == sbu )
 	{
 		return -( fr.qn * fr.qn ) * dt * dt * dt / 12.0 - Sm * ISEJ.y;
-	}
-	if( sb <= sa )
-	{
-		return 0.0;
 	}
 	const float ds = sb - sa;
 	const float ha2 = ( fr.rho - abs( sa ) ) * ( fr.rho + abs( sa ) );

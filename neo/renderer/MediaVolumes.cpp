@@ -70,6 +70,19 @@ static float R_MediaVolumePadding( const renderMedia_t& m )
 	return reach + 1.0f;
 }
 
+// M1c: a volume with a layer of the world's element table ( it needs no distance of its own )
+static bool R_MediaUsesWorldElements( const renderMedia_t& m )
+{
+	for( int i = 0; i < m.numLayers; i++ )
+	{
+		if( m.layers[i].element >= 0 )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 // M1c: a volume whose layers have noise ( the budget's count )
 static bool R_MediaHasNoise( const renderMedia_t& m )
 {
@@ -424,10 +437,11 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 			else if( key.Icmp( "rim" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.rim = Max( f[0], 0.0f ); }
 			else if( key.Icmp( "interior" ) == 0 && R_MediaParseFloats( value, f, 2 ) )
 			{
-				// M1c: patches of thinner fog: slot 1, fBm eroding the density by the amount
+				// M1c: patches of thinner fog: slot 1, fBm taking amount x n off the density ( v = 1 - amount n, the stand-in's form;
+				// an erode or a remap of v = 1 is 1 everywhere: Neon's review )
 				l.slots[0].type = MEDIA_NOISE_FBM;
-				l.slots[0].op = MEDIA_OP_ERODE;
-				l.slots[0].strength = f[0];
+				l.slots[0].op = MEDIA_OP_ADD;
+				l.slots[0].strength = -f[0];
 				l.slots[0].frequency = f[1];
 			}
 			else if( key.Icmp( "noise" ) == 0 && R_MediaParseN( value, g, 4 ) >= 1 )
@@ -508,8 +522,10 @@ void R_MediaVolumesWorldFreed( idRenderWorldLocal* world )
 
 static void R_MediaTestUpdate( idRenderWorldLocal* world, int gameTimeMs )
 {
-	if( r_volumetricMediaTestElements.IsModified() || ( mediaTestWorld != world && r_volumetricMediaTestElements.GetString()[0] != '\0' ) )
+	static idRenderWorldLocal* elementsWorld = NULL;
+	if( r_volumetricMediaTestElements.IsModified() || ( elementsWorld != world && r_volumetricMediaTestElements.GetString()[0] != '\0' ) )
 	{
+		elementsWorld = world;
 		// M1c: the test's element table, index 0 up; the rest emptied
 		r_volumetricMediaTestElements.ClearModified();
 		idStr all( r_volumetricMediaTestElements.GetString() );
@@ -588,7 +604,9 @@ static void R_MediaLayerSlotsToGpu( const renderMediaLayer_t& l, const bool quie
 		const bool active = slot.type >= MEDIA_NOISE_FBM && slot.type <= MEDIA_NOISE_PERLINWORLEY;
 		if( quiet && active )
 		{
-			const float n = idMath::ClampFloat( 0.0f, 1.0f, 0.5f + slot.bias );
+			// the slot's value at the widest cut: fBm's and Worley's middles 0.5; Perlin-Worley's remap of them 2/3 ( Neon )
+			const float mid = ( slot.type == MEDIA_NOISE_PERLINWORLEY ) ? ( 2.0f / 3.0f ) : 0.5f;
+			const float n = idMath::ClampFloat( 0.0f, 1.0f, mid + slot.bias );
 			if( slot.op == MEDIA_OP_ADD )
 			{
 				baked = idMath::ClampFloat( 0.0f, 1.0f, baked + n * slot.strength );
@@ -652,7 +670,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	for( int i = 0; i < numDefs; i++ )
 	{
 		const idRenderMediaLocal* def = world->mediaDefs[i];
-		if( def == NULL || def->parms.numLayers <= 0 || def->parms.distance <= 0.0f )
+		if( def == NULL || def->parms.numLayers <= 0 || ( def->parms.distance <= 0.0f && !R_MediaUsesWorldElements( def->parms ) ) )
 		{
 			continue;
 		}
@@ -747,7 +765,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		}
 		const idVec3 padded( m.extents.x, m.extents.y, m.extents.z + def->padding );
 		v.sphere.Set( o.x, o.y, o.z, padded.Length() );
-		const float sigmaT = MEDIA_OPACITY_AT_D / m.distance;
+		const float sigmaT = ( m.distance > 0.0f ) ? MEDIA_OPACITY_AT_D / m.distance : 0.0f;
 		v.sigma.Set( m.albedo * sigmaT, m.albedo * sigmaT, m.albedo * sigmaT, sigmaT );
 		v.info.Set( ( float )layer, ( float )m.numLayers, 0.0f, 0.0f );
 		mv->elements[MAX_MEDIA_ELEMENTS + c].sigma = v.sigma;
@@ -772,7 +790,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			world->DebugBounds( colorYellow, def->worldBounds );
 		}
 		mv->ids[c] = def->index;
-		mv->stamps[c] = def->changeCount + 7919 * world->mediaElementStamp;		// M1c: a changed element table is a changed volume
+		mv->stamps[c] = def->changeCount + 7919 * world->mediaElementStamp + ( quiet[c] ? 104729 : 0 );		// M1c: a changed element table, or the noise turned off by the budget, is a changed volume
 		mv->worldBounds[c] = def->worldBounds;
 	}
 	mv->numVolumes = numCand;

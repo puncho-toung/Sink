@@ -351,7 +351,7 @@ static double ML_SlotNeed( const double kind[4], const double frequency, const d
 	const int octaves = ML_Octaves( kind[2] );
 	const int type = ( int )kind[0];
 	const double k2 = ( type == MEDIA_NOISE_WORLEY ) ? 0.0 : 6.5;
-	const double k1 = ( type == MEDIA_NOISE_WORLEY || type == MEDIA_NOISE_PERLINWORLEY ) ? ( ( ( int )kind[3] == 1 ) ? 2.0 : 1.0 ) : 0.0;
+	const double k1 = ( type == MEDIA_NOISE_WORLEY ) ? ( ( ( int )kind[3] == 1 ) ? 2.0 : 1.0 ) : ( ( type == MEDIA_NOISE_PERLINWORLEY ) ? 1.0 : 0.0 );
 	double total = 0.0;
 	double amp = 1.0;
 	for( int o = 0; o < octaves; o++ )
@@ -387,7 +387,11 @@ static double ML_SlotCutWidth( const double kind[4], const double frequency, con
 		const double after = ML_SlotNeed( kind, frequency, gain, amplitude, tol, plan, ML_Max( 0.5 * cell, footprint ) );
 		if( after > N )
 		{
-			const double frac = ML_Clamp( ( N - before ) / ML_Max( after - before, 1e-12 ), 0.0, 1.0 );
+			// the need grows with the square root of the fade where the curvature rules it, linearly where Worley's slope does:
+			// the smaller of the two fractions keeps N either way ( Neon's review )
+			const double fracLin = ( N - before ) / ML_Max( after - before, 1e-12 );
+			const double fracSq = ( N * N - before * before ) / ML_Max( after * after - before * before, 1e-12 );
+			const double frac = ML_Clamp( ML_Min( fracLin, fracSq ), 0.0, 1.0 );
 			return ML_Max( cell / exp2( frac ), footprint );
 		}
 		before = after;
@@ -1149,13 +1153,13 @@ static double ML_IntS2( const mediaLayerLine_t& fr, const double ta, const doubl
 	const double sa = ML_Clamp( sau, -fr.rho, fr.rho );
 	const double sb = ML_Clamp( sbu, -fr.rho, fr.rho );
 	const double Sm = ML_S( fr.s0 + fr.qn * tm, fr.rho );
-	if( sa == sau && sb == sbu )
-	{
-		return -( fr.qn * fr.qn ) * dt * dt * dt / 12.0 - Sm * E;
-	}
 	if( sb <= sa )
 	{
 		return 0.0;
+	}
+	if( sa == sau && sb == sbu )
+	{
+		return -( fr.qn * fr.qn ) * dt * dt * dt / 12.0 - Sm * E;
 	}
 	const double ds = sb - sa;
 	const double ha2 = ( fr.rho - fabs( sa ) ) * ( fr.rho + fabs( sa ) );
@@ -1775,9 +1779,10 @@ static void ML_MakeM1cCases( idList<mediaLayerCase_t>& out, idList<bool>& exact 
 			if( i % 3 == 1 )
 			{
 				L.noise1[0] = 1 + ( ( i / 3 ) % 3 );
-				L.noise1[1] = ( i % 2 ) ? MEDIA_OP_ERODE : MEDIA_OP_MULTIPLY;
+				// a multiply, or an add taking 0.6 n off ( an erode of v = 1 is 1 everywhere: Neon's review )
+				L.noise1[1] = ( i % 2 ) ? MEDIA_OP_ADD : MEDIA_OP_MULTIPLY;
 				L.shape1[0] = 1.0 / ( 60.0 + 200.0 * rnd.RandomFloat() );
-				L.shape1[2] = 0.6;
+				L.shape1[2] = -0.6;
 			}
 		}
 		// a segment through the volume's box grown a little, or grazing the top

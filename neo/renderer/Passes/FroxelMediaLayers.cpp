@@ -232,6 +232,7 @@ void FroxelMediaLayers::Reset()
 void FroxelMediaLayers::ReleaseVolumes()
 {
 	span = nullptr;
+	span2 = nullptr;		// M1c
 	kernelSet = nullptr;
 	injectSets[0] = injectSets[1] = nullptr;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;

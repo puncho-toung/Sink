@@ -163,12 +163,6 @@ float MediaSlotNoise( float4 kind, float4 shape, float2 q, uint seed, float widt
 	return saturate( n + shape.w );
 }
 
-// the finest kept octave's frequency of a slot ( cells a unit ), for the step rule
-float MediaSlotFinestFrequency( float4 kind, float4 shape )
-{
-	return shape.x * exp2( float( clamp( uint( kind.z ), 1u, 8u ) - 1u ) );
-}
-
 // slots 1 and 2 ( density ) applied in order from v = 1, V4's operations; a curl slot warps the point the next reads
 float MediaDensitySlots( float4 kind1, float4 shape1, float4 kind2, float4 shape2, float2 q, uint seed, float width )
 {
@@ -226,7 +220,7 @@ float MediaSlotCurvature( float type )
 float MediaSlotSlope( float type, float metric )
 {
 	const uint t = uint( type );
-	return ( t == MEDIA_NOISE_WORLEY || t == MEDIA_NOISE_PERLINWORLEY ) ? ( ( uint( metric ) == 1 ) ? 2.0 : 1.0 ) : 0.0;
+	return ( t == MEDIA_NOISE_WORLEY ) ? ( ( uint( metric ) == 1 ) ? 2.0 : 1.0 ) : ( ( t == MEDIA_NOISE_PERLINWORLEY ) ? 1.0 : 0.0 );
 }
 
 // the step count a plan length needs for a slot of the given amplitude and tolerance, its octaves faded at width
@@ -275,7 +269,11 @@ float MediaSlotCutWidth( float4 kind, float frequency, float gain, float amplitu
 		const float after = MediaSlotNeed( kind, frequency, gain, amplitude, tol, plan, max( 0.5 * cell, footprint ) );
 		if( after > N )
 		{
-			const float frac = saturate( ( N - before ) / max( after - before, 1e-12 ) );
+			// the need grows with the square root of the fade where the curvature rules it, linearly where Worley's slope does:
+			// the smaller of the two fractions keeps N either way ( Neon's review )
+			const float fracLin = ( N - before ) / max( after - before, 1e-12 );
+			const float fracSq = ( N * N - before * before ) / max( after * after - before * before, 1e-12 );
+			const float frac = saturate( min( fracLin, fracSq ) );
 			return max( cell / exp2( frac ), footprint );
 		}
 		before = after;

@@ -297,6 +297,18 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			groupScatter.y += otherWeight;
 		}
 	}
+	// two groups whose spans nearly coincide take one sample over their hull ( a second pass at the same depth buys nothing:
+	// Neon's review )
+	if( numGroups == 2 )
+	{
+		const float2 hull = FroxelSpanHull( groups.xy, groups.zw );
+		if( hull.y - hull.x <= 1.25 * max( groups.y - groups.x, groups.w - groups.z ) )
+		{
+			groups.xy = hull;
+			groupScatter = float2( groupScatter.x + groupScatter.y, 0.0 );
+			numGroups = 1;
+		}
+	}
 	const float total = groupScatter.x + groupScatter.y;
 	uint spanKind = 0;		// M1c debug 1: 0 the whole slice, 1 one span, 2 two samples
 	if( numGroups == 0 )

@@ -482,7 +482,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 			if( passes == 1 && narrowed && froxel.boundsParms.z > 0.0 && fog.sigmaS > 0.0 )
 			{
 				const float3 mediaHere = ( froxel.mediaParms.z > 0.0 && froxel.mediaParms.x > 0.0 ) ? t_Media[ froxelId ].rgb : froxel.viewOrigin.www;
-				if( fog.sigmaS > 0.2 * ( fog.sigmaS + dot( mediaHere, ( 1.0 / 3.0 ).xxx ) ) )
+				if( fog.sigmaS > froxel.boundsParms.z * ( fog.sigmaS + dot( mediaHere, ( 1.0 / 3.0 ).xxx ) ) )
 				{
 					passes = 2;
 					fogWhole = true;
@@ -506,6 +506,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	float3 light = twoSamples ? lerp( passLight0, passLight1, span2.z ) : passLight0;
 	const float3 lightFog = ( fogWhole || span2Whole ) ? passLight1 : ( ( twoSamples && span1Whole ) ? passLight0 : light );
 	float3 change = twoSamples ? lerp( passChange0, passChange1, span2.z ) : passChange0;
+	const float3 changeFog = ( fogWhole || span2Whole ) ? passChange1 : ( ( twoSamples && span1Whole ) ? passChange0 : change );
 	bool clip = passClip0 || ( passes == 2 && passClip1 );
 	FROXEL_FOG fog = passFog0;
 #if defined( USE_GLOW ) && USE_GLOW
@@ -558,10 +559,12 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 #if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
 		if( fogOwnLight )
 		{
-			// TRACK M ( WP-M1c ): the fog light's share lit by a whole-slice sample
-			inScatter += fog.sigmaS * ( lightFog - light );
+			// TRACK M ( WP-M1c ): the fog light's share lit by a whole-slice sample, its light change too ( the change rides in the
+			// emission's change, which the state takes times the same cap; Neon's review ), never below 0 by rounding
+			inScatter = max( inScatter + fog.sigmaS * ( lightFog - light ), 0.0 );
+			fog.emissionChange += fog.sigmaS * ( changeFog - change );
 #if defined( USE_GLOW ) && USE_GLOW
-			noGlow += fog.sigmaS * ( noGlowFog - noGlowLight );
+			noGlow = max( noGlow + fog.sigmaS * ( noGlowFog - noGlowLight ), 0.0 );
 #endif
 		}
 #endif
