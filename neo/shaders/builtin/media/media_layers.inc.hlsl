@@ -444,8 +444,8 @@ float3 MediaLayerIntSqrt( mediaLayerLine_t fr, float ta, float tb )
 		}
 		else
 		{
-			const float sd = sin( d );
-			const float cd = cos( d );
+			float sd, cd;
+			sincos( d, sd, cd );
 			G = ( 2.0 / 3.0 ) * sd * sd * sd - cd * ( d - sd * cd );
 		}
 		j1 = -sm * ds * ds * ds / ( 6.0 * hs ) + sm * rho * rho * G / cos( d );
@@ -629,7 +629,7 @@ float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLi
 	r = MediaLayerSort4( r );
 	float acc = 0.0;
 	float pa = ua;
-	[unroll]
+	[loop]		// M1b: a loop, not five copies of the closed integrals ( the media pass's code size )
 	for( int i = 0; i < 5; i++ )
 	{
 		const float pb = ( i < 4 ) ? r[min( i, 3 )] : ub;
@@ -706,18 +706,13 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 	const int N = int( plan.x );
 	stepInfo = plan;
 
-	// the step ends: N even steps and the knots
-	float ts[ML_MAX_TS];
-	int numTs = 0;
-	for( int i = 0; i < N; i++ )
-	{
-		ts[numTs] = float( i ) / float( N );
-		numTs++;
-	}
-	ts[numTs] = 1.0;
-	numTs++;
-	MediaLayerPlanKnots( L, a, b, ts, numTs );
-	MediaLayerSortUnique( ts, numTs );
+	// the step ends: N even steps and the knots, merged in order as the march goes ( M1b: the knots alone are kept in an
+	// array, sorted; a layer without knots - no noise, no rim, not a lying capsule - never reads it, so its even steps cost no
+	// scratch memory; the ends are the sorted, unique union of both, as M1a took them )
+	float kn[ML_MAX_TS];
+	int numKnots = 0;
+	MediaLayerPlanKnots( L, a, b, kn, numKnots );
+	MediaLayerSortUnique( kn, numKnots );
 
 	const float seglen = length( seg );
 	const float top = L.edge.x;
@@ -726,16 +721,35 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 	const float la = L.span.x;
 	const float lb = L.span.y;
 	float total = 0.0;
-	float3 pa = a + ts[0] * seg;
+	float3 pa = a + 0.0 * seg;
 	float4 va = MediaLayerAt( L, pa.x, pa.y, plan.yz );
-	for( int s = 0; s < numTs - 1; s++ )
+	float tA = 0.0;
+	int nextEven = 1;
+	int nextKnot = 0;
+	[loop]
+	while( nextEven <= N )
 	{
-		const float3 pb = a + ts[s + 1] * seg;
+		const float even = float( nextEven ) / float( N );
+		float tB = even;
+		if( nextKnot < numKnots && kn[nextKnot] < even )
+		{
+			tB = kn[nextKnot];
+			nextKnot++;
+		}
+		else
+		{
+			if( nextKnot < numKnots && kn[nextKnot] == even )
+			{
+				nextKnot++;
+			}
+			nextEven++;
+		}
+		const float3 pb = a + tB * seg;
 		const float4 vb = MediaLayerAt( L, pb.x, pb.y, plan.yz );
 		if( va.z > 0.0 || vb.z > 0.0 )
 		{
 			// the step's vector from ts, not pb - pa, which cancels on a short step far from the centre
-			const float3 dseg = ( ts[s + 1] - ts[s] ) * seg;
+			const float3 dseg = ( tB - tA ) * seg;
 			const float dz = dseg.z;
 			const mediaLayerRegion_t reg = MediaLayerRegion( L, 0.5 * ( pa.x + pb.x ) );
 			const float2 P0 = float2( ( pa.x - reg.cx ) * reg.ix, pa.y * reg.iy );
@@ -794,7 +808,7 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 			float acc = 0.0;
 			float2 occStep = float2( 1.0, 0.0 );
 			float ua = 0.0;
-			[unroll]
+			[loop]		// M1b: a loop, not three copies of the two ramp integrals
 			for( int k = 0; k < 3; k++ )
 			{
 				const float ub = ( k < 2 ) ? cuts[k] : 1.0;
@@ -818,11 +832,11 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 					ua = ub;
 				}
 			}
-			total += L.span.z * seglen * ( ts[s + 1] - ts[s] ) * acc;
+			total += L.span.z * seglen * ( tB - tA ) * acc;
 			if( occStep.y > occStep.x )
 			{
 				// the step's own parameter to a -> b's ( ts ), then to p0 -> p1's: a = p0 + ( tt.x + tp.x ( tt.y - tt.x ) ) ( p1 - p0 )
-				const float2 ab = lerp( ts[s].xx, ts[s + 1].xx, occStep );
+				const float2 ab = lerp( tA.xx, tB.xx, occStep );
 				const float2 seg01 = lerp( tp.xx, tp.yy, ab );
 				const float2 p01 = lerp( tt.xx, tt.yy, seg01 );
 				occupied = float2( min( occupied.x, p01.x ), max( occupied.y, p01.y ) );
@@ -830,6 +844,7 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 		}
 		pa = pb;
 		va = vb;
+		tA = tB;
 	}
 	return total;
 }

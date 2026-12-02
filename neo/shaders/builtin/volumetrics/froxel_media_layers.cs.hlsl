@@ -32,6 +32,27 @@ VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Media : register( u0 );
 VK_IMAGE_FORMAT( "rg8" ) RWTexture3D<float2> u_Span : register( u1 );
 // *INDENT-ON*
 
+// the volumes whose sphere meets the thread group's slab, one bit a volume ( at most 64: one a thread tests them )
+groupshared uint s_Hits[2];
+
+// whether a piece of a ray from z0 to z1 ( the volume's frame ) can meet a layer at all: the layer's floor and ceiling lie
+// between the shape's height times its fractions ( a box ) or between 0 and that ( a dome ), moved by the edge noise's
+// reach and blurred over half the widened softness ( the core's own clip, media_layers.inc.hlsl )
+bool FroxelLayerMissesHeight( mediaLayerCore_t L, float z0, float z1, float footprintV )
+{
+	const float w = sqrt( L.span.w * L.span.w + footprintV * footprintV );
+	const float reach = 0.5 * max( L.edge.x, L.edge.y ) * ( 1.0 + 2.0 * abs( L.edge2.x ) ) + 0.5 * w + 1e-3;
+	const float ez = L.shape.w;
+	float lo = ez * ( 2.0 * L.span.x - 1.0 );
+	float hi = ez * ( 2.0 * L.span.y - 1.0 );
+	if( int( L.shape.x ) != MEDIA_SHAPE_BOX )
+	{
+		lo = min( lo, 0.0 );
+		hi = max( hi, 0.0 );
+	}
+	return max( z0, z1 ) < lo - reach || min( z0, z1 ) > hi + reach;
+}
+
 // Whether a sphere ( xyz its centre in the relative frame, w its radius ) misses the slab of a thread group: the centre rays
 // of its 8 x 8 columns between the slice's near and far faces ( proposal 13, B5: the slab, not the middle plane ), bounded by
 // the box of that piece of the frustum in the view frame
@@ -54,6 +75,26 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	const uint3 origin = uint3( layerConstants.origin.xyz );
 	const uint3 froxelId = threadId + origin;
 	const uint2 groupId = groupIdIn.xy + origin.xy / 8;
+	// the group's cull, before any thread leaves: thread i tests volume i against the slab ( one slice: the same faces for the
+	// whole group ), and the hits are walked in the volumes' order, so the sums keep one order every frame
+	const uint count = uint( layerConstants.parms.x );
+	const uint lane = groupThreadId.y * 8 + groupThreadId.x;
+	if( lane < 2 )
+	{
+		s_Hits[ lane ] = 0;
+	}
+	GroupMemoryBarrierWithGroupSync();
+	{
+		const float sliceNear = FroxelSliceFar( float( froxelId.z ) - 1.0 );
+		const float sliceFar = FroxelSliceFar( float( froxelId.z ) );
+		if( lane < count && !FroxelGroupMissesSlab( t_Volumes[ lane ].sphere, groupId, sliceNear, sliceFar ) )
+		{
+			InterlockedOr( s_Hits[ lane >> 5 ], 1u << ( lane & 31 ) );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+	uint2 hits = uint2( s_Hits[0], s_Hits[1] );
+
 	if( any( froxelId >= uint3( froxel.gridSize.xyz ) ) )
 	{
 		return;
@@ -82,13 +123,13 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 
 	float4 layered = float4( 0.0, 0.0, 0.0, 0.0 );
 	float2 occupied = float2( 1.0, 0.0 );
-	const uint count = uint( layerConstants.parms.x );
-	for( uint v = 0; v < count; v++ )
+	[loop]
+	while( any( hits != 0 ) )
 	{
-		if( FroxelGroupMissesSlab( t_Volumes[ v ].sphere, groupId, nearDepth, farDepth ) )
-		{
-			continue;
-		}
+		const uint word = ( hits.x != 0 ) ? 0 : 1;
+		const uint bit = firstbitlow( hits[ word ] );
+		hits[ word ] &= ~( 1u << bit );
+		const uint v = word * 32 + bit;
 		const mediaGpuVolume_t vol = t_Volumes[ v ];
 		const float3 a = MediaVolumeFrame( vol, p0 );
 		const float3 b = MediaVolumeFrame( vol, p1 );
@@ -99,9 +140,14 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const uint last = first + uint( vol.info.y );
 		for( uint l = first; l < last; l++ )
 		{
+			const mediaLayerCore_t L = t_Layers[ l ];
+			if( FroxelLayerMissesHeight( L, a.z, b.z, footprintV ) )
+			{
+				continue;
+			}
 			float3 stepInfo;
 			float2 occ;
-			tau += MediaLayerOpticalDepthSpan( t_Layers[ l ], a, b, ML_MAX_STEPS, footprintH, footprintV, stepInfo, occ );
+			tau += MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, stepInfo, occ );
 			if( occ.y > occ.x )
 			{
 				occupied = float2( min( occupied.x, occ.x ), max( occupied.y, occ.y ) );
