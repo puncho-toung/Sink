@@ -269,17 +269,12 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 			{
 				memcpy( row.worldToShadow, shadowClip[0], sizeof( row.worldToShadow ) );	// a spot map's P carries the window-space step already
 			}
-			// TRACK J ( WP-J10 ): a light whose softness drew its map smaller has its receiver bias grown ( R_SoftShadowBiasScale ).
-			// The forward loop multiplies z / w by the one regular bias of the view ( rpShadowBias.y ), so this light's share is folded
-			// into the depth row: z / w * g * b = z / w * b'; the froxel fog reads the same rows. The sun's grows in rpShadowBias.x
-			// instead; a light without halvings keeps its row, bit for bit
-			if( !vLight->parallel && vLight->shadowSoftHalvings > 0 )
+			// TRACK J ( WP-J10 ): a softened point or spot light's receivers are tested nearer ( R_SoftShadowDepthShift, RenderCommon.h:
+			// a constant number of map texels at every distance ), as its legacy matrices are; the froxel fog reads the same rows. The
+			// sun's bias grows in rpShadowBias.x instead; a light without halvings keeps its row, bit for bit
+			if( !vLight->parallel )
 			{
-				const float regular = r_shadowMapRegularDepthBiasScale.GetFloat();
-				if( regular > 0.0f )
-				{
-					row.worldToShadow[2] *= R_SoftShadowBiasScale( regular, vLight->shadowSoftHalvings ) / regular;
-				}
+				R_SoftShadowDepthShift( row.worldToShadow[2].ToFloatPtr(), row.worldToShadow[3].ToFloatPtr(), vLight->shadowSoftHalvings );
 			}
 			const float w = R_ShadowRowW( viewDef, vLight, s, count );
 			const bool drawn = vLight->parallel ? ( s < atlasCascades ) : ( !vLight->pointLight || atlasSingleSide == -1 || s == atlasSingleSide );

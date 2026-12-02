@@ -499,7 +499,7 @@ struct viewLight_t
 	byte			shadowActiveSides;		// S2c: one bit per side that an ACTIVE caster of a cached light reaches; the backend draws no active pass into the others
 	// ---- END TRACK S ----
 	// ---- TRACK J ( WP-J10 ): in the struct's 2-byte tail padding, after a pointer, an int and two bytes on every ABI ( it keeps its 1264 bytes ) ----
-	byte			shadowSoftHalvings;		// the halvings the softness drew the map below its picked size ( 0 = today ); the light's receiver bias grows with them ( R_SoftShadowBiasScale )
+	byte			shadowSoftHalvings;		// the halvings the softness drew the map below its picked size ( 0 = today ); the light's receiver bias grows with them ( R_SoftShadowBiasScale on a sun, R_SoftShadowDepthShift elsewhere )
 	// ---- END TRACK J ----
 };
 
@@ -510,20 +510,47 @@ struct viewLight_t
 #endif
 //puncho end
 
-// ---- TRACK J ( WP-J10 ): a light's receiver depth scale ( r_shadowMapSunDepthBiasScale or r_shadowMapRegularDepthBiasScale, the
-// factor its depth is multiplied by ) for maps the softness drew `halvings` times smaller: 1 - scale grows r_shadowSoftnessBias times
-// a halving. The 16 filter taps then reach as many times farther over the receiver in world units, where a curved one ( a sphere )
-// bends away from the plane the bias covers and bands itself ( rings under a softened sun; stepped stripes on a sphere close to a
-// softened local light, the owner's screenshots 2026-12-01 ). No halving returns the scale itself, bit for bit ----
-extern idCVar r_shadowSoftnessBias;
+// ---- TRACK J ( WP-J10 ): the receiver bias of a light whose softness drew its map `halvings` times smaller. The 16 filter taps then
+// reach as many times farther over the receiver in world units, where a curved one ( a sphere ) bends away from the plane the bias
+// covers and bands itself ( rings under a softened sun; stepped stripes on a sphere close to a softened local light, the owner's
+// screenshots 2026-12-01 ). No halving changes nothing, bit for bit.
+// A sun ( orthographic cascades: depth is linear in distance ): its receiver depth scale ( r_shadowMapSunDepthBiasScale ) has its
+// 1 - scale grown r_shadowSoftnessSunBias times a halving. ----
+extern idCVar r_shadowSoftnessSunBias;
 ID_INLINE float R_SoftShadowBiasScale( const float scale, const int halvings )
 {
 	if( halvings <= 0 )
 	{
 		return scale;
 	}
-	const float grow = idMath::ClampFloat( 1.0f, 8.0f, r_shadowSoftnessBias.GetFloat() );
+	const float grow = idMath::ClampFloat( 1.0f, 8.0f, r_shadowSoftnessSunBias.GetFloat() );
 	return 1.0f - ( 1.0f - scale ) * idMath::Pow( grow, float( halvings ) );
+}
+// ---- A point or spot light ( perspective maps: depth is A - B / d, d the distance along the map's axis ): a scale on the depth would
+// shift the receiver by a distance growing with d squared ( 129 units at d 512, Neon's review of the first form ). Instead the depth
+// row is rewritten so the receiver is tested at d / ( 1 + k ): row2' = ( 1 + k ) row2 - k A row3, with A = row2.xyz . row3.xyz /
+// | row3.xyz |^2 ( row2.xyz is A row3.xyz for any affine model matrix folded in ), a shift of k d / ( 1 + k ), so a constant number of
+// the map's texels at every distance. k = r_shadowSoftnessLocalBias times ( 2^halvings - 1 ), the growth of the taps' reach in texels
+// of the picked map. Applied to the forward rows ( R_BuildShadowRows ) and the legacy matrices alike; a row without a perspective w
+// ( none here ) is left ----
+extern idCVar r_shadowSoftnessLocalBias;
+ID_INLINE void R_SoftShadowDepthShift( float* row2, const float* row3, const int halvings )
+{
+	if( halvings <= 0 )
+	{
+		return;
+	}
+	const float k = idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 );
+	const float w2 = row3[0] * row3[0] + row3[1] * row3[1] + row3[2] * row3[2];
+	if( k <= 0.0f || !( w2 > 0.0f ) )
+	{
+		return;
+	}
+	const float A = ( row2[0] * row3[0] + row2[1] * row3[1] + row2[2] * row3[2] ) / w2;
+	for( int i = 0; i < 4; i++ )
+	{
+		row2[i] = ( 1.0f + k ) * row2[i] - k * A * row3[i];
+	}
 }
 // ---- END TRACK J ----
 
