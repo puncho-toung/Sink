@@ -214,6 +214,49 @@ float3 shEvaluateDiffuseL2RGB(float3 c[9], float3 n)
 }
 // ---- END TRACK J ----
 
+// ---- TRACK J ( WP-J35 ) ----
+// The guard on probe reflections, as forward.ps.hlsl's grid rows have it ( the same function, line for line )
+float J35_ProbeReflectionGuard( float surfaceLum, float3 n, float3 pixelBlend, float3 cameraBlend, bool withD2, out float rawRatio )
+{
+	rawRatio = -1.0;
+	const float x = n.x, y = n.y, z = n.z;
+	float3 e = pc.rpSHIrradiance[0].xyz;
+	e += pc.rpSHIrradiance[1].xyz * y;
+	e += pc.rpSHIrradiance[2].xyz * z;
+	e += pc.rpSHIrradiance[3].xyz * x;
+	e += pc.rpSHIrradiance[4].xyz * ( x * y );
+	e += pc.rpSHIrradiance[5].xyz * ( y * z );
+	e += pc.rpSHIrradiance[6].xyz * ( 3.0 * z * z - 1.0 );
+	e += pc.rpSHIrradiance[7].xyz * ( x * z );
+	e += pc.rpSHIrradiance[8].xyz * ( x * x - y * y );
+	e = max( e, 0.0 );										// each probe's light clamped at 0 before the blend
+
+	if( !( surfaceLum > 0.0 ) )
+	{
+		return 1.0;											// every grid tap skipped: missing data, not a dark room ( J8's rule )
+	}
+	float factor = 1.0;
+	const float3 has = float3( pc.rpSHIrradiance[0].w, pc.rpSHIrradiance[1].w, pc.rpSHIrradiance[2].w );
+	const float3 w = pixelBlend * has;
+	const float wSum = w.x + w.y + w.z;
+	const float eProbes = dot( e, w ) / max( wSum, 1e-6 );
+	if( wSum > 1e-6 && eProbes > 0.0 )
+	{
+		rawRatio = min( surfaceLum / max( eProbes, 1e-4 ), 60000.0 );
+		factor = saturate( surfaceLum / max( eProbes, 1e-4 ) );
+	}
+	if( withD2 )
+	{
+		const float eCamera = dot( e, cameraBlend );
+		if( eCamera > 0.0 )
+		{
+			factor = min( factor, saturate( surfaceLum / max( eCamera, 1e-4 ) ) );
+		}
+	}
+	return factor;
+}
+// ---- END TRACK J ----
+
 
 
 
@@ -730,8 +773,16 @@ void main( PS_IN fragment, out PS_OUT result )
     float specVisibility = lerp(specGate, 1.0, metalnessSignal);
 #endif
 	// ---- TRACK J ( WP-J8 ) ----
+	// ---- TRACK J ( WP-J35 ): the guard replaces D2's block below while it is on ( bit 4 ), and keeps D2's ratio in it ----
+	float j35RawRatio = -1.0;
 	[branch]
-	if( ( ambientFlags & 1u ) != 0u )
+	if( ( ambientFlags & 4u ) != 0u )
+	{
+		specVisibility *= J35_ProbeReflectionGuard( irradianceLum, globalNormal, blend, pc.rpLocalLightOrigin.xyz, ( ambientFlags & 1u ) != 0u, j35RawRatio );
+	}
+	// ---- END TRACK J ----
+	[branch]
+	if( ( ambientFlags & 5u ) == 1u )	// TRACK J ( WP-J35 ): D2 as built, while J35 is off
 	{
 		float3 probeSh[9];
 		[unroll]
@@ -750,11 +801,12 @@ void main( PS_IN fragment, out PS_OUT result )
 			float probeNormRatio = saturate( irradianceLum / max( probeIrrLum, 1e-4 ) );
 			specVisibility = min( specVisibility, probeNormRatio );
 		}
-		// WP-J35 seam: later replaces blended RGB SH with per-probe luminance SH in rpSHIrradiance[0..8].xyz weighted by `blend`.
 	}
 	// ---- END TRACK J ----
 
     float specAO = ComputeSpecularAO(vDotN, ao, roughness);
+	// TRACK J ( WP-J35 ): specularLight is the guarded probe reflection ( the guard rides in specVisibility ); the fade horiz
+	// multiplies it below. Track K ( WP-K5 ) takes this one expression
     float3 specularLight = radiance * specularScatter * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
 
 	// Marmoset Horizon Fade trick
@@ -775,4 +827,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	//result.color.rgb = localNormal.xyz * 0.5 + 0.5;
 	//result.color.rgb = float3( ao );
 	result.color.w = fragment.color.a;
+	// ---- TRACK J ( WP-J35 ): r_probeReflectionDim 2, the debug view ( as forward.ps.hlsl ) ----
+	[branch]
+	if( ( ambientFlags & 8u ) != 0u )
+	{
+		result.color.rgb = ( j35RawRatio >= 0.0 ) ? float3( j35RawRatio, j35RawRatio, j35RawRatio ) : float3( 0.0, 0.0, 1.0 );
+	}
+	// ---- END TRACK J ----
 }

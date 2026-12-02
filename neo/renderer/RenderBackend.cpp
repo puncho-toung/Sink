@@ -1488,6 +1488,13 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			{
 				ambientFlags |= 2;
 			}
+			// ---- TRACK J ( WP-J35 ): the guard ( bit 4 ) and its debug view ( bit 8 ), the grid path only ----
+			const int probeDim = r_probeReflectionDim.GetInteger();
+			if( probeDim > 0 )
+			{
+				ambientFlags |= ( probeDim == 2 ) ? ( 4 | 8 ) : 4;
+			}
+			// ---- END TRACK J ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
@@ -1499,9 +1506,9 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		SetVertexParm( RENDERPARM_WOBBLESKY_Y, probeMaxs.ToFloatPtr() );
 		SetVertexParm( RENDERPARM_WOBBLESKY_Z, probeCenter.ToFloatPtr() );
 
-		SetVertexParm( RENDERPARM_TEXGEN_0_S, viewDef->probePositionsRel[0].ToFloatPtr() );	
-		SetVertexParm( RENDERPARM_TEXGEN_0_T, viewDef->probePositionsRel[1].ToFloatPtr() );	
-		SetVertexParm( RENDERPARM_TEXGEN_0_Q, viewDef->probePositionsRel[2].ToFloatPtr() );	
+		SetVertexParm( RENDERPARM_TEXGEN_0_S, viewDef->probePositionsRel[0].ToFloatPtr() );
+		SetVertexParm( RENDERPARM_TEXGEN_0_T, viewDef->probePositionsRel[1].ToFloatPtr() );
+		SetVertexParm( RENDERPARM_TEXGEN_0_Q, viewDef->probePositionsRel[2].ToFloatPtr() );
 
 		// use rpGlobalLightOrigin for lightGrid center
 		const LightGrid& lightGrid = din->surf->area->lightGrid;
@@ -1532,6 +1539,13 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		// specular cubemap blend weights
 		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, viewDef->radianceImageBlends.ToFloatPtr() );
 		// ---- TRACK J ( WP-J8 ) ----
+		// ---- TRACK J ( WP-J35 ): with the guard on, the slots hold its folded luminance harmonics, not D2's RGB ones ----
+		if( ( ambientFlags & 4 ) != 0 )
+		{
+			SetVertexParms( RENDERPARM_SH_IRRADIANCE_0, viewDef->probeGuardSH[0].ToFloatPtr(), 9 );
+		}
+		else
+		// ---- END TRACK J ----
 		if( ( ambientFlags & 1 ) != 0 )
 		{
 			SetVertexParms( RENDERPARM_SH_IRRADIANCE_0, viewDef->shIrradiance[0].ToFloatPtr(), 9 );
@@ -7738,6 +7752,59 @@ void idRenderBackend::BuildHierarchicalDepth()
 	ResetGraphicsStateCache();
 }
 
+// ---- TRACK J ( WP-J35 ): screenshotHDR ( RenderSystem_init.cpp ). The command asks for one copy, draws one frame through
+// TakeScreenshot's flow, then reads the copy back and releases it. The copy is _currentRenderHDR as it stands before
+// TemporalAAPass in a main 3D view ( no subview, no render target, no capture ): single-sampled ( a multisampled view
+// resolved into it already ), at the render size ( before supersampling's shrink ). The last such view of the frame wins ----
+static bool					hdrShotWanted = false;
+static bool					hdrShotCopied = false;
+static nvrhi::TextureHandle	hdrShotTexture;
+
+void R_HDRShotRequest( bool want )
+{
+	hdrShotWanted = want;
+	hdrShotCopied = false;
+	if( !want )
+	{
+		hdrShotTexture = nullptr;
+	}
+}
+
+nvrhi::ITexture* R_HDRShotTexture()
+{
+	return hdrShotCopied ? hdrShotTexture.Get() : NULL;
+}
+
+static bool R_HDRShotCopy( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, bool is3D )
+{
+	if( !hdrShotWanted || !is3D || viewDef->isSubview || viewDef->targetRender != NULL || ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
+	{
+		return false;
+	}
+	nvrhi::ITexture* src = globalImages->currentRenderHDRImage->GetTextureHandle();
+	if( src == NULL )
+	{
+		return false;
+	}
+	const nvrhi::TextureDesc& srcDesc = src->getDesc();
+	if( !hdrShotTexture || hdrShotTexture->getDesc().width != srcDesc.width || hdrShotTexture->getDesc().height != srcDesc.height || hdrShotTexture->getDesc().format != srcDesc.format )
+	{
+		nvrhi::TextureDesc desc;
+		desc.width = srcDesc.width;
+		desc.height = srcDesc.height;
+		desc.format = srcDesc.format;
+		desc.dimension = nvrhi::TextureDimension::Texture2D;
+		desc.debugName = "_hdrShot";
+		desc.initialState = nvrhi::ResourceStates::CopyDest;
+		desc.keepInitialState = true;
+		hdrShotTexture = deviceManager->GetDevice()->createTexture( desc );
+	}
+	commandList->copyTexture( hdrShotTexture, nvrhi::TextureSlice(), src, nvrhi::TextureSlice() );
+	hdrShotCopied = true;
+	return true;
+}
+// ---- END TRACK J ----
+
 /*
 ==================
 idRenderBackend::DrawViewInternal
@@ -8685,6 +8752,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_TAA );
 	}
+	// ---- TRACK J ( WP-J35 ): screenshotHDR's copy of the main view's scene colour, after the MSAA resolve, the translucent
+	// passes and the fog, before TAA, the supersample shrink, the bloom and the tone pass ----
+	if( R_HDRShotCopy( commandList, _viewDef, is3D ) )
+	{
+		ResetGraphicsStateCache();		// a copy leaves NVRHI's render pass: the next draw sets its state again
+	}
+	// ---- END TRACK J ----
 	TemporalAAPass( _viewDef );
 
 	// ---- TRACK J ( WP-J32 ): supersampling's shrink from the render size to the view's place in the window, after TAA and

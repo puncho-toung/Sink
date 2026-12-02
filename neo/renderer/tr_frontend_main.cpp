@@ -595,6 +595,7 @@ static void R_FindClosestEnvironmentProbes()
 	for (int i = 0; i < 9; i++)
 	{
 		tr.viewDef->shIrradiance[i].Zero();
+		tr.viewDef->probeGuardSH[i].Zero();		// TRACK J ( WP-J35 ): no probe, no harmonics ( a subview copies its parent's )
 	}
 
 	// early out
@@ -733,6 +734,45 @@ static void R_FindClosestEnvironmentProbes()
 	}
 
 	tr.viewDef->radianceImageBlends.Set(bary.x, bary.y, bary.z, 0.0f);
+
+	// ---- TRACK J ( WP-J35 ): the guard's numbers. For each of the three probes p ( the order of bary, probePositionsRel,
+	// radianceImages and the depth cubes ), the Rec. 709 luminance of each of its nine harmonic coefficients, folded with the
+	// shader's own evaluation ( shEvaluateL2's basis constant and sign, shEvaluateDiffuseL2RGB's band factor ) and the 1 / pi
+	// the shaders divide by, into lane p of slot j: the shader's evaluation is then nine multiply-adds on
+	// ( 1, y, z, x, xy, yz, 3z^2 - 1, xz, x^2 - y^2 ). Slot p's .w is 1 where probe p has harmonics ( a finite, non-zero
+	// coefficient ). The no-grid path keeps shIrradiance; the backend uploads this on the grid path only ----
+	{
+		const double invSqrtPi = 1.0 / idMath::Sqrt( idMath::PI );
+		const double k1 = idMath::Sqrt( 3.0f ) * 0.5 * invSqrtPi;		// sqrt( 3 / 4pi )
+		const double k2 = idMath::Sqrt( 15.0f ) * 0.5 * invSqrtPi;		// sqrt( 15 / 4pi )
+		const double k6 = idMath::Sqrt( 5.0f ) * 0.25 * invSqrtPi;		// sqrt( 5 / 16pi )
+		const double k8 = idMath::Sqrt( 15.0f ) * 0.25 * invSqrtPi;	// sqrt( 15 / 16pi )
+		// basis constant x sign x band factor / pi ( 1, 2/3, 1/4 )
+		const double fold[9] = { 0.5 * invSqrtPi, -k1 * ( 2.0 / 3.0 ), k1 * ( 2.0 / 3.0 ), -k1 * ( 2.0 / 3.0 ),
+								 k2 * 0.25, -k2 * 0.25, k6 * 0.25, -k2 * 0.25, k8 * 0.25 };
+		for( int p = 0; p < 3; p++ )
+		{
+			bool has = false;
+			for( int j = 0; j < 9; j++ )
+			{
+				double v = 0.0;
+				if( p < numProbes )
+				{
+					const idVec3& c = viewEnvprobes[p]->shIrradiance[j];
+					v = ( 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z ) * fold[j];
+					const float vf = ( float )v;
+					if( !IsValid( vf ) )
+					{
+						v = 0.0;
+					}
+				}
+				tr.viewDef->probeGuardSH[j][p] = ( float )v;
+				has = has || ( ( float )v != 0.0f );
+			}
+			tr.viewDef->probeGuardSH[p][3] = has ? 1.0f : 0.0f;
+		}
+	}
+	// ---- END TRACK J ----
 
 	for( int i = 0; i < numViewEnvprobes && i < 3; i++ )
 	{
