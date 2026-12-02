@@ -287,8 +287,10 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 
 	// ---- MS ( S-a F1 ) ----
 	// ---- TRACK J ( WP-J10 ): the lamp's radius ( the record's color.w holds it over 3, 0 = a point ) widens the highlight, Karis's D
-	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only. Formed here, after the early-outs and before
-	// the taps, so one scalar crosses them, not toLight ( interaction.ps.hlsl and interactionSM.ps.hlsl take the same )
+	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only. lampK is formed here, after the early-outs and
+	// before the taps, so one scalar crosses them, not toLight; D below is today's, and only a light with a lamp ( lampOn, uniform
+	// per record ) takes it again from alpha' ( an expression that merely added 0 let the driver round today's D differently )
+	const bool lampOn = L.color.w > 0.0;
 	const float lampK = L.color.w * rsqrt( max( dot( toLight, toLight ), 1e-6 ) );
 	// ---- END TRACK J ----
 	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir.w ) : 1.0;
@@ -367,7 +369,14 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		float3 anisoB;
 		AnisoFrameTS( n, anisoT, anisoB );				// the body's normal, as the per-light shaders' bump normal
 		const float lambdaV = length( float3( ax * dot( anisoT, s.viewTS ), ay * dot( anisoB, s.viewTS ), vdotN ) );
-		D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), min( ax + lampK, 1.0 ), min( ay + lampK, 1.0 ) );	// TRACK J ( WP-J10 ): D only
+		D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), ax, ay );
+		// ---- TRACK J ( WP-J10 ): a lamp widens D's pair, not the visibility's ----
+		[branch]
+		if( lampOn )
+		{
+			D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), min( ax + lampK, 1.0 ), min( ay + lampK, 1.0 ) );
+		}
+		// ---- END TRACK J ----
 		Vis = Visibility_SmithGGXAnisoPreV( vdotN, ldotN, lambdaV, dot( anisoT, lightVector ), dot( anisoB, lightVector ), ax, ay );
 	}
 	else
@@ -381,26 +390,46 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			float3 anisoT;
 			float3 anisoB;
 			AnisoFrameTS( n, anisoT, anisoB );
-			D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), min( s.nvAlphaX + lampK, 1.0 ), min( s.nvAlphaY + lampK, 1.0 ) );	// TRACK J ( WP-J10 )
+			D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), s.nvAlphaX, s.nvAlphaY );
+			// ---- TRACK J ( WP-J10 ) ----
+			[branch]
+			if( lampOn )
+			{
+				D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), min( s.nvAlphaX + lampK, 1.0 ), min( s.nvAlphaY + lampK, 1.0 ) );
+			}
+			// ---- END TRACK J ----
 		}
 		else
 		// ---- END TRACK J ----
 		{
-			// TRACK J ( WP-J10 ): alpha'^2 as s.rrrr plus the lamp's add, so with no lamp it is s.rrrr itself, as the driver folds it
-			const float lampAdd = min( lampK, max( 1.0 - s.rr, 0.0 ) );
-			const float lampAlpha2 = s.rrrr + lampAdd * ( 2.0 * s.rr + lampAdd );
-			const float D_denom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
-			D = shadowBody ? lampAlpha2 / ( PI * D_denom * D_denom ) : lampAlpha2 / ( 3.14159f * D_denom * D_denom );
+			const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
+			D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
+			// ---- TRACK J ( WP-J10 ) ----
+			[branch]
+			if( lampOn )
+			{
+				const float lampAlpha = min( s.rr + lampK, 1.0 );
+				const float lampAlpha2 = lampAlpha * lampAlpha;
+				const float lampDenom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
+				D = shadowBody ? lampAlpha2 / ( PI * lampDenom * lampDenom ) : lampAlpha2 / ( 3.14159f * lampDenom * lampDenom );
+			}
+			// ---- END TRACK J ----
 		}
 		Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
 	}
 #else
-	// TRACK J ( WP-J10 ): alpha'^2 = ( alpha + add )^2 written as s.rrrr plus the add's part, so with no lamp it is s.rrrr itself,
-	// which the driver may have simplified ( roughness = sqrt( sqrt( x ) ) gives rrrr = x; BRDF.inc.hlsl's note of 2026-12-01 )
-	const float lampAdd = min( lampK, max( 1.0 - s.rr, 0.0 ) );
-	const float lampAlpha2 = s.rrrr + lampAdd * ( 2.0 * s.rr + lampAdd );
-	const float D_denom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
-	const float D = shadowBody ? lampAlpha2 / ( PI * D_denom * D_denom ) : lampAlpha2 / ( 3.14159f * D_denom * D_denom );
+	const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
+	float D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
+	// ---- TRACK J ( WP-J10 ): today's D above, bit for bit; a light with a lamp takes it again from alpha' ----
+	[branch]
+	if( lampOn )
+	{
+		const float lampAlpha = min( s.rr + lampK, 1.0 );
+		const float lampAlpha2 = lampAlpha * lampAlpha;
+		const float lampDenom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
+		D = shadowBody ? lampAlpha2 / ( PI * lampDenom * lampDenom ) : lampAlpha2 / ( 3.14159f * lampDenom * lampDenom );
+	}
+	// ---- END TRACK J ----
 	const float Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
 #endif
 	// ---- END MS ----
