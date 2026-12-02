@@ -100,6 +100,7 @@ public:
 	idVec3		color;
 
 	bool		hasLightOrigin;
+	bool		hasEntityRotation;	// TRACK J ( J-d editor, C5 ): a light_origin light whose dict has "rotation", the fixture's own axis: ToDict leaves that key and writes the light's as light_rotation
 	idVec3		origin;
 	idAngles	angles;			// RBDOOM specific, saved to map as "angles"
 	idVec3		scale;			// not saved to .map
@@ -257,8 +258,10 @@ private:
 	idList<idStr>		styleNames;
 	int					currentStyleIndex;
 
-	// the LightKind tab the panel last showed (true = Emitter); it mirrors ImGui's tab bar, not the light
-	bool				tabShowsEmitter;
+	// TRACK J ( J-d editor, the layout ): the panel's Fog & Volumetrics section opens itself for a fog light when it is
+	// selected ( Init raises this, the panel's next frame takes it ). The Emitter and Texture tabs, and the flag that
+	// mirrored them, are gone: the source is a selector in the panel's header
+	bool				panelOpenFog;
 
 	// TRACK J ( J-d editor ): the panel's tint ( a colour with its own brightness, channels 0 to 1 ) and intensity ( a
 	// multiplier, 0 to 8 ); _color = tint * intensity. Each control changes only its own half. The pair is split again from
@@ -329,6 +332,11 @@ private:
 	idVec3				lastAim;				// the aim point P of the last AUTO frame, for the reticle
 	bool				lastAimHit;
 	bool				applyPending;			// ST-3: cur was written this frame and is not yet on the entity
+	// TRACK J ( J-d editor ), the Carbon review's fixes
+	bool				entityTouched;			// C5: a preview or an undo wrote the selected entity since its selection or last commit; Cancel on an untouched light writes nothing
+	bool				panelWantsText;			// C9: the panel had a text field active in its last frame ( WantsViewLock: no walking while typing )
+	idStr				committedMap;			// C2: the map 'committed' belongs to, and its .map file's time when the list was last known to match it;
+	ID_TIME_T			committedMapTime;		// the list outlives Close for as long as both hold, so a reopened editor still locates what it applied
 	idStr				hintText;				// UI-5 / D48: a transient note on the state line ("saved <name>")
 	int					hintUntilFrame;			// ... shown until this frame
 
@@ -395,8 +403,11 @@ private:
 		lastAim.Zero();
 		lastAimHit = false;
 		applyPending = false;
+		entityTouched = false;
+		panelWantsText = false;
+		committedMapTime = FILE_NOT_FOUND_TIMESTAMP;
 		hintUntilFrame = 0;
-		tabShowsEmitter = true;	// a new tab bar opens on its first tab
+		panelOpenFog = false;
 		equilateralUnticked = false;
 
 		Reset();
@@ -429,9 +440,11 @@ public:
 		return editorOpen && easyMode;
 	}
 
+	// a modal gesture, or ( TRACK J, J-d editor, C9 ) a text field of the panel being typed in: the usercmd keys are polled
+	// apart from the events ImGui takes, so without this "1e2" typed into a field walks the player
 	inline bool			WantsViewLock() const
 	{
-		return EasyModeActive() && easyState == EASY_MODAL;
+		return ( EasyModeActive() && easyState == EASY_MODAL ) || ( editorOpen && !easyMode && isShown && panelWantsText );
 	}
 
 	bool				KeyEvent( int keyNum, bool down );

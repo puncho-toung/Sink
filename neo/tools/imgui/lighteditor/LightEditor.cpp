@@ -292,6 +292,19 @@ static void CheckpointUndoDict( const LightInfo& undo, const idDict& live, const
 	RestorePrefixKeys( emitKeys, live, d, "emit" );
 }
 
+// TRACK J ( J-d editor, C4 ): the dict a commit takes to the .map and the in-memory map. ToDict writes only emitter "0" for
+// a block a Texture switch kept ( the emit_* keys stay on the entity, so switching back is free ), which was right for the
+// live entity and wrong for the map: emit keys edited before the switch never reached the file. The light's live emit keys
+// go in first, then ToDict over them
+static void LightCommitDict( LightInfo& light, const idDict* live, idDict& d )
+{
+	if( live != NULL )
+	{
+		CopyPrefixKeys( *live, d, "emit" );
+	}
+	light.ToDict( &d );
+}
+
 // the intensity auto range reads: the brightest channel of _color
 static float LightIntensity( const LightInfo& light )
 {
@@ -493,6 +506,106 @@ static void PanelTintSet( LightInfo& light, const idVec3& tint, float intensity,
 {
 	PanelSetColor( light, tint, intensity );
 	shown = light.color;
+}
+// ---- END TRACK J ----
+
+// ---- TRACK J ( J-d editor, C8 and C10 ): what no panel or gizmo edit may leave on the light ----
+
+static bool PanelFloatBad( float f )
+{
+	return IEEE_FLT_IS_NAN( f ) || IEEE_FLT_IS_INF( f );
+}
+
+// a value typed as "nan" or "inf" passes every clamp ( both of a clamp's tests are false for a NaN ) and would reach the
+// renderer and the .map: such a float goes back to what it was before the frame
+static void PanelGuardFloats( float* now, const float* was, int count )
+{
+	for( int i = 0; i < count; i++ )
+	{
+		if( PanelFloatBad( now[ i ] ) )
+		{
+			now[ i ] = PanelFloatBad( was[ i ] ) ? 0.0f : was[ i ];
+		}
+	}
+}
+
+// run over 'light' after a frame of the panel that changed it, 'was' being the light before that frame. Floats that are
+// not numbers go back. A texture point light's or a sun's radius stays at 1 or more where the frame changed it ( the
+// renderer divides by each radius: R_ComputePointLightProjectionMatrix, R_ComputeParallelLightProjectionMatrix ), and a
+// texture spot's target, right or up that the frame made ( next to ) zero goes back ( R_ComputeSpotLightProjectionMatrix
+// divides by their lengths ). A light that came with such values is not touched until it is edited
+static void PanelGuardEdits( LightInfo& light, const LightInfo& was )
+{
+	PanelGuardFloats( light.origin.ToFloatPtr(), was.origin.ToFloatPtr(), 3 );
+	PanelGuardFloats( light.angles.ToFloatPtr(), was.angles.ToFloatPtr(), 3 );
+	PanelGuardFloats( light.lightRadius.ToFloatPtr(), was.lightRadius.ToFloatPtr(), 3 );
+	PanelGuardFloats( light.lightCenter.ToFloatPtr(), was.lightCenter.ToFloatPtr(), 3 );
+	PanelGuardFloats( light.lightTarget.ToFloatPtr(), was.lightTarget.ToFloatPtr(), 3 );
+	PanelGuardFloats( light.lightRight.ToFloatPtr(), was.lightRight.ToFloatPtr(), 3 );
+	PanelGuardFloats( light.lightUp.ToFloatPtr(), was.lightUp.ToFloatPtr(), 3 );
+	PanelGuardFloats( light.lightStart.ToFloatPtr(), was.lightStart.ToFloatPtr(), 3 );
+	PanelGuardFloats( light.lightEnd.ToFloatPtr(), was.lightEnd.ToFloatPtr(), 3 );
+	PanelGuardFloats( light.color.ToFloatPtr(), was.color.ToFloatPtr(), 3 );
+	PanelGuardFloats( &light.fogParm3, &was.fogParm3, 1 );
+	PanelGuardFloats( &light.fogAlbedo, &was.fogAlbedo, 1 );
+	PanelGuardFloats( &light.fogEmission, &was.fogEmission, 1 );
+	PanelGuardFloats( &light.fogEdge, &was.fogEdge, 1 );
+	PanelGuardFloats( &light.lampRadius, &was.lampRadius, 1 );
+	PanelGuardFloats( &light.shadowSoftness, &was.shadowSoftness, 1 );
+	PanelGuardFloats( &light.sunAngle, &was.sunAngle, 1 );
+	// the emitter block's floats are one run, size to effectPhase ( emitterData_t has no padding, renderer/Emitter.h )
+	PanelGuardFloats( &light.emitter.size, &was.emitter.size, ( int )( ( offsetof( emitterData_t, enabled ) - offsetof( emitterData_t, size ) ) / sizeof( float ) ) );
+
+	if( light.emitter.enabled )
+	{
+		return;		// an emitter's range and cone have their own limits ( SetEmitterRange, SetEmitterCone )
+	}
+	if( light.lightType == LIGHT_SPOT )
+	{
+		if( light.lightTarget != was.lightTarget && light.lightTarget.LengthSqr() < 1e-3f )
+		{
+			light.lightTarget = was.lightTarget;
+		}
+		if( light.lightRight != was.lightRight && light.lightRight.LengthSqr() < 1e-3f )
+		{
+			light.lightRight = was.lightRight;
+		}
+		if( light.lightUp != was.lightUp && light.lightUp.LengthSqr() < 1e-3f )
+		{
+			light.lightUp = was.lightUp;
+		}
+	}
+	else if( light.lightRadius != was.lightRadius )
+	{
+		for( int i = 0; i < 3; i++ )
+		{
+			light.lightRadius[ i ] = Max( light.lightRadius[ i ], 1.0f );
+		}
+	}
+}
+
+// three radii, each dragged at its own speed ( one speed from the largest made a 32-unit z on a 2048 box jump 20 units a
+// pixel ) and held at 1 or more, typed values too
+static bool PanelDragRadii( const char* id, idVec3& radii )
+{
+	bool changed = false;
+	ImGui::PushID( id );
+	const float width = ( ImGui::CalcItemWidth() - 2.0f * ImGui::GetStyle().ItemInnerSpacing.x ) * ( 1.0f / 3.0f );
+	ImGui::PushItemWidth( width );
+	for( int i = 0; i < 3; i++ )
+	{
+		static const char* const formats[] = { "X: %.1f", "Y: %.1f", "Z: %.1f" };
+		ImGui::PushID( i );
+		changed |= ImGui::DragFloat( "##v", &radii[ i ], DragSpeedFor( radii[ i ] ), 1.0f, 131072.0f, formats[ i ], ImGuiSliderFlags_AlwaysClamp );
+		ImGui::PopID();
+		if( i < 2 )
+		{
+			ImGui::SameLine( 0.0f, ImGui::GetStyle().ItemInnerSpacing.x );
+		}
+	}
+	ImGui::PopItemWidth();
+	ImGui::PopID();
+	return changed;
 }
 // ---- END TRACK J ----
 
@@ -797,9 +910,14 @@ bool DrawFogDensityControls( float& distance, float rate )
 	float typed = distance;
 	if( ImGui::InputFloat( "Distance", &typed, 0.0f, 0.0f, "%.0f units", ImGuiInputTextFlags_EnterReturnsTrue ) )		// review CN3-9: on Enter, not per keystroke
 	{
-		distance = idMath::ClampFloat( 2.0f, 30000.0f, typed );
-		changed = true;
+		// TRACK J ( J-d editor, C10 ): a typed "nan" or "inf" passes the clamp, so it is not taken
+		if( !IEEE_FLT_IS_NAN( typed ) && !IEEE_FLT_IS_INF( typed ) )
+		{
+			distance = idMath::ClampFloat( 2.0f, 30000.0f, typed );
+			changed = true;
+		}
 	}
+	ImGui::SetItemTooltip( "%s", "The distance at which the classic fog is opaque, 2 to 30000 units. Press Enter to apply a typed value" );
 	// what the froxel fog leaves of the light behind it, at the rate the inject uses ( r_volumetricFogLightRate )
 	const float left = 100.0f * idMath::Exp( -rate );
 	ImGui::TextWrapped( "Classic fog: opaque at %.0f units. Volumetric fog: %.1f %% of the light is left after %.0f units, %.2f %% after %.0f.",
@@ -813,14 +931,34 @@ bool DrawFogAlbedoControl( float& albedo )
 }
 // ---- END TRACK V ----
 
-// the Emitter tab's controls; returns true when they changed the light
-static bool DrawEmitterControls( LightInfo& light )
+// TRACK J ( J-d editor, the layout ): an emitter spot's cone, in the panel's shape section with its range; returns true when
+// a row changed the light
+static bool DrawEmitterConeRows( LightInfo& light )
 {
 	emitterData_t& em = light.emitter;
 	bool changed = false;
 
-	static const char* shapeNames[] = { "omni", "spot", "sun" };
-	ImGui::TextDisabled( "shape: %s (follows the light type above)", shapeNames[ idMath::ClampInt( 0, 2, em.shape ) ] );
+	float cone[2] = { em.coneH, em.coneV };
+	if( ImGui::DragFloat2( "Cone (h, v)", cone, 0.25f, 1.0f, 120.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp ) )
+	{
+		SetEmitterCone( em, cone[0], cone[1] );
+		changed = true;
+	}
+	ImGui::SetItemTooltip( "%s", "The cone's full angles across and up, 1 to 120 degrees each" );
+	// AlwaysClamp: a CTRL+click typed value stays within G0 2's clamps, as the engine parses them (RV-C-ET-12)
+	changed |= ImGui::SliderFloat( "Penumbra", &em.penumbra, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp );
+	ImGui::SetItemTooltip( "%s", "How wide the soft edge of the cone is: 0 = a hard edge, 1 = soft from the middle out" );
+	// TRACK J ( J-d editor, the sliders ): logarithmic, the shaping is all between 1.5 and 6; the hint moved to the tooltip
+	changed |= ImGui::SliderFloat( "Squareness", &em.squareness, 1.5f, 32.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic );
+	ImGui::SetItemTooltip( "%s", "The cone's cross-section: 2 = an ellipse, 32 = a rectangle" );
+	return changed;
+}
+
+// the emitter's own controls ( the panel's "Source: Emitter" section ); returns true when they changed the light
+static bool DrawEmitterControls( LightInfo& light )
+{
+	emitterData_t& em = light.emitter;
+	bool changed = false;
 
 	// a sun is not attenuated: it has no curve and no reach. Range, Auto range, Size and Start sit
 	// together in the Light Volume section (DrawEmitterExtentRows); the curve's shape stays here
@@ -840,20 +978,7 @@ static bool DrawEmitterControls( LightInfo& light )
 			EmitterSetFalloff( light, falloffIdx );
 			changed = true;
 		}
-	}
-
-	if( light.lightType == LIGHT_SPOT )
-	{
-		ImGui::Spacing();
-		float cone[2] = { em.coneH, em.coneV };
-		if( ImGui::DragFloat2( "Cone (h, v)", cone, 0.25f, 1.0f, 120.0f, "%.1f" ) )
-		{
-			SetEmitterCone( em, cone[0], cone[1] );
-			changed = true;
-		}
-		// AlwaysClamp: a CTRL+click typed value stays within G0 2's clamps, as the engine parses them (RV-C-ET-12)
-		changed |= ImGui::SliderFloat( "Penumbra", &em.penumbra, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp );
-		changed |= ImGui::SliderFloat( "Squareness (2=ellipse, 32=rect)", &em.squareness, 1.5f, 32.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
+		ImGui::SetItemTooltip( "%s", "How the light fades with distance. Linear and Smooth end at the range and use no Size; the others take their reach from Intensity and Size" );
 	}
 
 	ImGui::Spacing();
@@ -876,14 +1001,27 @@ static bool DrawEmitterControls( LightInfo& light )
 	{
 		changed |= ImGui::SliderFloat( "Pattern Strength", &em.patternStrength, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp );
 		// in world units (G0 5, "Pattern position"): the scale does not follow the range or the box
-		changed |= ImGui::DragFloat( "Pattern Scale", &em.patternScale, 0.01f, 0.01f, 64.0f, "%.3f", ImGuiSliderFlags_Logarithmic );
+		// TRACK J ( J-d editor, the sliders ): a slider over the engine's range, typed values clamped ( a typed 0 or -5 reached the shader )
+		changed |= ImGui::SliderFloat( "Pattern Scale", &em.patternScale, 0.01f, 64.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic );
 		ImGui::SetItemTooltip( "1 is the reference size, fixed in the world: an ice cell is about 32 units across,\na caustic cell 43, a granular cell 8, a banded ring repeats every 80. 2 halves them." );
-		changed |= ImGui::SliderFloat( "Pattern Phase", &em.patternPhase, 0.0f, 100.0f, "%.2f" );
+		// a drag without ends: 100 units of slider were some sixteen turns of a ring, half a unit a pixel
+		changed |= ImGui::DragFloat( "Pattern Phase", &em.patternPhase, 0.05f, 0.0f, 0.0f, "%.2f" );
+		ImGui::SetItemTooltip( "%s", "Shifts the pattern: drag for a fine shift, it has no end" );
 	}
 
 	ImGui::Spacing();
+	// TRACK J ( J-d editor, rough edges ): the clamp works on the falloff curve and the pattern; an emitter sun without a
+	// pattern has neither ( the shader clamps 1 ), so the box is off there and says why
+	const bool clampIdle = ( light.lightType == LIGHT_SUN && em.pattern == EMP_NONE );
+	ImGui::BeginDisabled( clampIdle );
 	changed |= ImGui::Checkbox( "Energy clamp (PBR safe)", &em.energyClamp );
-	if( !em.energyClamp )
+	ImGui::EndDisabled();
+	if( clampIdle )
+	{
+		ImGui::SameLine();
+		ImGui::TextDisabled( "(a sun without a pattern has nothing to clamp)" );
+	}
+	else if( !em.energyClamp )
 	{
 		ImGui::SameLine();
 		ImGui::TextDisabled( "(may blow out specular)" );
@@ -898,9 +1036,12 @@ static bool DrawEmitterControls( LightInfo& light )
 	}
 	if( em.effect != EME_NONE )
 	{
-		changed |= ImGui::SliderFloat( "Effect Speed", &em.effectSpeed, 0.0f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
+		// TRACK J ( J-d editor, the sliders ): logarithmic, the usual speeds are 0.25 to 4 of 100
+		changed |= ImGui::SliderFloat( "Effect Speed", &em.effectSpeed, 0.0f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic );
 		changed |= ImGui::SliderFloat( "Effect Amount", &em.effectAmount, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp );
-		changed |= ImGui::DragFloat( "Effect Phase", &em.effectPhase, 0.01f, 0.0f, 0.0f, "%.3f" );
+		// the engine takes the phase modulo 1 ( EM_EffectMultiplier ), so the control is one turn
+		changed |= ImGui::SliderFloat( "Effect Phase", &em.effectPhase, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp );
+		ImGui::SetItemTooltip( "%s", "Where in its cycle the effect starts, 0 to 1: lights with the same effect and different phases do not flicker together" );
 	}
 
 	return changed;
@@ -922,7 +1063,8 @@ static bool DrawEmitterExtentRows( LightInfo& light, bool& rangeEdited )
 	// the label changes, the id after ### does not, so the drag is not dropped while auto range flips
 	const bool inForce = EmitterAutoRangeInForce( light );
 	float range = EM_Range( light.lightRadius );
-	if( ImGui::DragFloat( inForce ? "Range (auto)###emRange" : "Range###emRange", &range, DragSpeedFor( range ), EMITTER_MIN_RANGE, 131072.0f, "%.1f" ) )
+	// TRACK J ( J-d editor, the sliders ): typed values stay in range on Range, Size and Start; Start drags at its own value's speed
+	if( ImGui::DragFloat( inForce ? "Range (auto)###emRange" : "Range###emRange", &range, DragSpeedFor( range ), EMITTER_MIN_RANGE, 131072.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp ) )
 	{
 		SetEmitterRange( light, range );
 		rangeEdited = true;
@@ -937,7 +1079,8 @@ static bool DrawEmitterExtentRows( LightInfo& light, bool& rangeEdited )
 		changed = true;
 		reachEdited = light.autoRange;
 	}
-	reachEdited |= ImGui::DragFloat( "Size", &em.size, DragSpeedFor( em.size ), 1.0f, 65536.0f, "%.1f" );
+	ImGui::SetItemTooltip( "%s", "On: the range follows the light's reach, from Intensity, Size, Start and Falloff. Off: the range stays as set" );
+	reachEdited |= ImGui::DragFloat( "Size", &em.size, DragSpeedFor( em.size ), 1.0f, 65536.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp );
 	ImGui::EndDisabled();
 	if( !curveHasSize )
 	{
@@ -945,7 +1088,7 @@ static bool DrawEmitterExtentRows( LightInfo& light, bool& rangeEdited )
 		ImGui::TextDisabled( "(unused by this curve)" );
 	}
 
-	reachEdited |= ImGui::DragFloat( "Start", &em.start, 1.0f, 0.0f, Max( range - 1.0f, 0.0f ), "%.1f" );
+	reachEdited |= ImGui::DragFloat( "Start", &em.start, DragSpeedFor( em.start ), 0.0f, Max( range - 1.0f, 0.0f ), "%.1f units", ImGuiSliderFlags_AlwaysClamp );
 
 	if( !curveHasSize )
 	{
@@ -1011,6 +1154,7 @@ void LightInfo::Defaults()
 	bloom.Defaults();			// WP-J27
 
 	hasLightOrigin = false;
+	hasEntityRotation = false;
 	angles.Zero();
 	scale.Set( 1, 1, 1 );
 
@@ -1027,6 +1171,12 @@ void LightInfo::RestoreKept( const LightInfo& kept )
 {
 	color = kept.color;
 	hasLightOrigin = kept.hasLightOrigin;
+	hasEntityRotation = kept.hasEntityRotation;
+	// TRACK J ( J-d editor, C6 ): the light's material and style too. Without them a type switch deleted "texture" and
+	// "style" while the combos still showed them, and a fog light stopped being one ( its distance went with it ). ToDict
+	// still writes no style on a sun
+	strTexture = kept.strTexture;
+	lightStyle = kept.lightStyle;
 	emitter = kept.emitter;
 	autoRange = kept.autoRange;
 	hasEmitterBlock = kept.hasEmitterBlock;
@@ -1250,8 +1400,12 @@ void LightInfo::FromDict( const idDict* e )
 	}
 	else
 	{
+		hasLightOrigin = false;		// TRACK J ( J-d editor ): a LightInfo read a second time kept the first dict's flag
 		e->GetVector( "origin", "", origin );
 	}
+	// TRACK J ( J-d editor, C5 ): on a light_origin light "rotation" is the fixture entity's axis ( idLight::
+	// UpdateChangeableSpawnArgs and LightStoredFrameFromDict read rotation, angles, angle for it ), which ToDict must not delete
+	hasEntityRotation = e->FindKey( "light_origin" ) != NULL && e->GetString( "rotation" )[ 0 ] != '\0';
 
 	lightRadius.Zero();
 	lightTarget.Zero();
@@ -1260,6 +1414,8 @@ void LightInfo::FromDict( const idDict* e )
 	lightStart.Zero();
 	lightEnd.Zero();
 	lightCenter.Zero();
+	hasCenter = false;				// TRACK J ( J-d editor ): as hasLightOrigin above; the branches below set it where the dict has a centre
+	explicitStartEnd = false;
 
 	castShadows = !e->GetBool( "noshadows" );
 	skipSpecular = e->GetBool( "nospecular" );
@@ -1520,7 +1676,9 @@ void LightInfo::ToDict( idDict* e )
 
 			if( hasCenter )
 			{
-				e->SetVector( "light_center", lightCenter );
+				// TRACK J ( J-d editor ): a sun's centre is a direction, and SetVector's two decimals turn a unit one by up
+				// to 0.4 degrees; four keep it. Whole numbers print as before ( "4 4 32" )
+				e->Set( "light_center", ( lightType == LIGHT_SUN ) ? lightCenter.ToString( 4 ) : lightCenter.ToString( 2 ) );
 			}
 			else
 			{
@@ -1550,7 +1708,7 @@ void LightInfo::ToDict( idDict* e )
 
 		if( hasCenter )
 		{
-			e->SetVector( "light_center", lightCenter );
+			e->Set( "light_center", ( lightType == LIGHT_SUN ) ? lightCenter.ToString( 4 ) : lightCenter.ToString( 2 ) );		// TRACK J ( J-d editor ): as the emitter sun's above
 		}
 		else
 		{
@@ -1662,8 +1820,17 @@ void LightInfo::ToDict( idDict* e )
 		e->Set( "shaderParm3", fogParm3Read.c_str() );
 	}
 
-	e->Set( "rotation", DELETE_VAL );
-	e->Set( "light_rotation", DELETE_VAL );
+	if( hasLightOrigin && hasEntityRotation )
+	{
+		// TRACK J ( J-d editor, C5 ): the fixture keeps its "rotation" ( deleting it snapped the model to no rotation, on a
+		// Cancel too ). The light reads light_rotation before rotation, so its own axis goes there, at six decimals
+		e->Set( "light_rotation", angles.ToMat3().ToString( 6 ) );
+	}
+	else
+	{
+		e->Set( "rotation", DELETE_VAL );
+		e->Set( "light_rotation", DELETE_VAL );
+	}
 
 	if( hasLightOrigin )
 	{
@@ -1797,27 +1964,14 @@ void LightEditor::Init( const idDict* dict, idEntity* light )
 		// D6: one ImGui window id with and without a light, so deselecting does not move the panel
 		title = "Light Editor###LightEditor";
 
-		currentTextureIndex = 0;
-		currentTexture = NULL;
-		if( original.strTexture.Length() > 0 )
-		{
-			const char* curTex = original.strTexture.c_str();
-			for( int i = 0; i < textureNames.Num(); ++i )
-			{
-				if( textureNames[i] == curTex )
-				{
-					currentTextureIndex = i + 1; // remember, 0 is "<No Texture>"
-					LoadCurrentTexture();
-					break;
-				}
-			}
-		}
+		// TRACK J ( J-d editor, C6 ): the list holds lower-case names, so the lookup ignores case ( "fogs/basicFog", which
+		// "Make it a fog light" writes, showed as <No Texture> ); the style index is set either way
+		SelectCurrentTexture();
 
 		// RB: light styles
-		if( original.lightStyle >= 0 )
-		{
-			currentStyleIndex = original.lightStyle + 1;
-		}
+		currentStyleIndex = ( cur.lightStyle >= 0 && cur.lightStyle < styleNames.Num() ) ? cur.lightStyle + 1 : 0;
+
+		panelOpenFog = LightIsFogLight( cur );		// TRACK J ( J-d editor, the layout )
 	}
 	else
 	{
@@ -1866,6 +2020,8 @@ void LightEditor::Reset()
 
 	shortcutSaveMapEnabled = true;
 	shortcutDuplicateLightEnabled = true;
+	entityTouched = false;		// TRACK J ( J-d editor, C5 )
+	panelWantsText = false;		// TRACK J ( J-d editor, C9 )
 
 	// TRACK J ( J-d editor ): the next panel frame splits the selected light's colour and reads its sun aim afresh
 	panelTintValid = false;
@@ -2014,8 +2170,8 @@ bool LightEditor::FogMaterialItemsGetter( void* data, int idx, const char** outT
 ================
 LightEditor::DrawFogTab
 
-V7 ( rows 155, 175, 156, 241, 211 ): the Fog tab. Not a kind: opening it changes nothing on the light, and it leaves
-tabShowsEmitter alone ( LightKind's request logic sees the Emitter and Texture tabs only ). On a fog light: which fog draws it
+V7 ( rows 155, 175, 156, 241, 211 ): the Fog tab, since TRACK J ( J-d editor ) the panel's Fog & Volumetrics section. Not a
+kind: opening it changes nothing on the light. On a fog light: which fog draws it
 and why ( track V's R_VolumetricFogLightStatus, worded here ), a session switch on r_volumetricFog, the fog material, the
 density, the albedo, the glow, soft sides and "Drawn by"; on any other light a button that makes it one. ( WP-J27: the
 emitter's switch "Bloom glow", emit_glow, moved to the Bloom tab. ) Returns true when a control changed the light.
@@ -2027,13 +2183,21 @@ bool LightEditor::DrawFogTab()
 
 	if( !LightIsFogLight( cur ) )
 	{
+		// TRACK J ( J-d editor, the layout ): the light's own place in the froxel fog ( the key volumetric ) sits here now,
+		// with the rest of the fog, and no longer under Misc Options
+		static const char* volumetricOptions[] = { "Automatic", "Always", "Never" };
+		changed |= ImGui::Combo( "Light in the fog", &cur.volumetricMode, volumetricOptions, IM_ARRAYSIZE( volumetricOptions ) );
+		ImGui::SetItemTooltip( "%s", "The key volumetric: whether this light lights the volumetric fog. Automatic leaves it to the renderer, Always puts it in, Never keeps it out" );
+
+		ImGui::Spacing();
 		ImGui::TextWrapped( "This light is not a fog light." );
 		if( ImGui::Button( "Make it a fog light" ) )
 		{
-			LightMakeFogLight( cur );		// an emitter becomes a texture light: the tab bar then shows the Texture tab
+			LightMakeFogLight( cur );		// an emitter becomes a texture light: the header's Source then shows Texture
 			SelectCurrentTexture();
 			changed = true;
 		}
+		ImGui::SetItemTooltip( "%s", "Gives the light the material fogs/basicFog. An emitter becomes a texture light for it ( Source: Texture ); its emit keys are kept" );
 		return changed;
 	}
 
@@ -2082,11 +2246,13 @@ bool LightEditor::DrawFogTab()
 			ImGui::TextWrapped( "Drawn by the classic fog pass, because %s.", why );
 		}
 	}
+	// TRACK J ( J-d editor, rough edges ): the label says it is the session's switch, not a key of this light
 	bool preview = fogOn;
-	if( ImGui::Checkbox( "Preview with the volumetric fog", &preview ) )
+	if( ImGui::Checkbox( "Preview volumetric fog ( whole session )", &preview ) )
 	{
 		cvarSystem->SetCVarBool( "r_volumetricFog", preview );	// for the session: the cvar is not archived
 	}
+	ImGui::SetItemTooltip( "%s", "Switches r_volumetricFog for every light until the game is closed. It is not saved with this light or with the map" );
 
 	// the fog material: fog lights only
 	int fogIndex = -1;
@@ -2136,7 +2302,7 @@ bool LightEditor::DrawFogTab()
 		else
 		{
 			float strength = Max( cur.fogParm3, 0.0f );
-			if( ImGui::SliderFloat( "Strength", &strength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp ) )
+			if( ImGui::SliderFloat( "Strength##fogStrength", &strength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp ) )
 			{
 				cur.fogParm3 = strength;
 				cur.fogParm3Edited = true;
@@ -2148,18 +2314,12 @@ bool LightEditor::DrawFogTab()
 	// the medium in the volumetric fog
 	ImGui::SeparatorText( "In the volumetric fog" );
 	changed |= DrawFogAlbedoControl( cur.fogAlbedo );
-	float glow = cur.fogEmission;
-	if( ImGui::SliderFloat( "Glow", &glow, 0.0f, 2.0f, "%.2f" ) )		// ctrl+click types up to 8
-	{
-		cur.fogEmission = idMath::ClampFloat( 0.0f, 8.0f, glow );
-		changed = true;
-	}
-	float edge = cur.fogEdge;
-	if( ImGui::SliderFloat( "Soft sides", &edge, 0.0f, 256.0f, "%.0f units" ) )		// ctrl+click types up to 4,096
-	{
-		cur.fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, edge );
-		changed = true;
-	}
+	// TRACK J ( J-d editor, the sliders ): the whole range of each key on a logarithmic track ( the top quarter of Glow and
+	// fifteen sixteenths of Soft sides could only be typed ), typed values clamped; PanelGuardEdits takes a nan back
+	changed |= ImGui::SliderFloat( "Glow", &cur.fogEmission, 0.0f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic );
+	ImGui::SetItemTooltip( "%s", "fog_emission, 0 to 8: how strongly the fog glows in the light's colour. 1 is the usual glow, 0 none" );
+	changed |= ImGui::SliderFloat( "Soft sides", &cur.fogEdge, 0.0f, 4096.0f, "%.0f units", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic );
+	ImGui::SetItemTooltip( "%s", "fog_edge, 0 to 4096 units: the fog thins out over this distance inside each side of its box. 0 = hard sides" );
 	const bool colourIsParms = stage != NULL && stage->color.registers[0] == EXP_REG_PARM0 && stage->color.registers[1] == EXP_REG_PARM1
 							   && stage->color.registers[2] == EXP_REG_PARM2;
 	ImGui::TextWrapped( colourIsParms ? "The colour tints the glow only. Set it under Color above." : "This material ignores the light's colour." );
@@ -2178,11 +2338,13 @@ bool LightEditor::DrawFogTab()
 
 // WP-J27: a Bloom tab slider with its tooltip. AlwaysClamp keeps a typed value in its range, as the editor's other sliders; a
 // value typed as "nan" takes the key's default ( a clamp passes a NaN through )
-static bool LightBloomSlider( const char* label, float& value, float minValue, float maxValue, float defaultValue, const char* format, const char* tooltip )
+// TRACK J ( J-d editor, the sliders ): 'logarithmic' for a value whose useful part is the low end of its range; an inf is
+// taken back as a nan is
+static bool LightBloomSlider( const char* label, float& value, float minValue, float maxValue, float defaultValue, const char* format, const char* tooltip, bool logarithmic = false )
 {
-	const bool changed = ImGui::SliderFloat( label, &value, minValue, maxValue, format, ImGuiSliderFlags_AlwaysClamp );
+	const bool changed = ImGui::SliderFloat( label, &value, minValue, maxValue, format, logarithmic ? ( ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic ) : ImGuiSliderFlags_AlwaysClamp );
 	ImGui::SetItemTooltip( "%s", tooltip );
-	if( changed && IEEE_FLT_IS_NAN( value ) )
+	if( changed && ( IEEE_FLT_IS_NAN( value ) || IEEE_FLT_IS_INF( value ) ) )
 	{
 		value = defaultValue;
 	}
@@ -2196,7 +2358,7 @@ LightEditor::DrawBloomTab
 WP-J27 ( the owner, 2026-11-27: "make lights have their own bloom settings under a tab in the light editor, so that bloom per
 emissive source is configurable, because I sometimes want the regular unpointed glow, and sometimes I want the stars with
 configurable points/widths" ): the Bloom tab, on every light. Not a kind, as the Fog tab: opening it changes nothing on the
-light, it asks for no tab and leaves tabShowsEmitter alone. A line on where each value shows, the emitter's switch "Bloom glow"
+light, since TRACK J ( J-d editor ) the panel's Bloom section. A line on where each value shows, the emitter's switch "Bloom glow"
 ( emit_glow, moved here from the Fog tab ), the shape ( As the view, Star, Glow ), the strength, the light's own hot boost, then
 the chosen shape's values; the other shape's values stay on the light ( LightBloom ). Every label carries a "##bloom" id, so
 none shares an ImGui id with another tab's control of the same name. Returns true when a control changed the light.
@@ -2224,7 +2386,7 @@ bool LightEditor::DrawBloomTab()
 	ImGui::SetItemTooltip( "bloom_shape. As the view: the System Options bloom shape and values. Star: diffraction spikes with this light's own points and widths. Glow: the regular unpointed glow with this light's own radius and glare. The values of the shape not chosen stay on the light." );
 
 	changed |= LightBloomSlider( "Strength##bloomStrength", bloom.intensity, 0.0f, 4.0f, defaults.intensity, "%.2f",
-								 "bloom_intensity: this light enters the bloom this many times, 0 to 4; 1 is as the view's." );
+								 "bloom_intensity: this light enters the bloom this many times, 0 to 4; 1 is as the view's.", true );
 
 	changed |= ImGui::Checkbox( "Own hot boost##bloomHotBoostOwn", &bloom.hotBoostOwn );
 	ImGui::SetItemTooltip( "Off: no bloom_hot_boost, the light takes the view's hot boost. On: the light's own, 0 included." );
@@ -2345,6 +2507,7 @@ void LightEditor::TempApplyChanges()
 
 		gameEdit->EntityChangeSpawnArgs( lightEntity, &d );
 		gameEdit->EntityUpdateChangeableSpawnArgs( lightEntity, NULL );
+		entityTouched = true;
 	}
 }
 
@@ -2455,7 +2618,7 @@ bool LightEditor::SaveChanges( bool flushNow, bool onlyThisLight )
 	}
 
 	idDict d;
-	cur.ToDict( &d );
+	LightCommitDict( cur, gameEdit->EntityGetSpawnArgs( lightEntity ), d );		// TRACK J ( J-d editor, C4 )
 
 	// only a light with its own name key can already be in the committed list
 	int commitNum = entityNameFromDict ? FindCommit( entityName ) : -1;
@@ -2556,6 +2719,7 @@ bool LightEditor::SaveChanges( bool flushNow, bool onlyThisLight )
 	}
 
 	original = cur;
+	entityTouched = false;		// TRACK J ( J-d editor, C5 ): the commit is what Cancel goes back to, and the entity has it
 
 	// Cancel now goes back to this commit: the light's emit keys once d is on it
 	originalEmit.Clear();
@@ -2579,6 +2743,24 @@ bool LightEditor::SaveChanges( bool flushNow, bool onlyThisLight )
 	commit.pending = true;
 	lastWarning.Clear();
 	return true;
+}
+
+// TRACK J ( J-d editor, C2 ): the map the committed list belongs to: its name and its .map file's time. Close used to clear
+// the list, and with it where each applied light sits in the file ( its origin on disk, a name given in memory only, a new
+// light ). The in-memory map keeps the applied edits, so after editLights off and on a moved light was looked for at its
+// new origin and the save refused it. The list now lives while the same map file, unchanged on disk by anyone else, is
+// loaded: Open drops it when the name or the time differs ( another map, or the file saved from TrenchBroom ), Flush
+// takes the new time after its own write, and Close only drops the pending flags, as it always said it would
+static void LightMapStamp( idStr& name, ID_TIME_T& time )
+{
+	name = gameEdit->MapGetFileName();
+	time = FILE_NOT_FOUND_TIMESTAMP;
+	if( !name.IsEmpty() )
+	{
+		idStr path = name;
+		path.SetFileExtension( "map" );
+		fileSystem->ReadFile( path, NULL, &time );
+	}
 }
 
 // D48: panel Applies not yet saved
@@ -2607,7 +2789,9 @@ void LightEditor::WarnUnsavedApplies() const
 
 void LightEditor::CancelChanges()
 {
-	if( lightEntity != NULL )
+	// TRACK J ( J-d editor, C5 ): nothing was previewed, so there is nothing to take back. ToDict is not the dict the light
+	// came with ( it drops legacy keys and writes defaults ), so a Cancel that always wrote changed a light nobody edited
+	if( lightEntity != NULL && entityTouched )
 	{
 		idDict d;
 		original.ToDict( &d );
@@ -2628,8 +2812,26 @@ void LightEditor::DuplicateLight()
 
 		// spawn the new light; it keeps the emit block a Texture tab left on the source (ToDict does not
 		// write a kept block's values; DeleteEmptyKeys drops the keys ToDict clears)
+		// TRACK J ( J-d editor, C3 ): the copy starts from the source's map entity, which the commit above has just brought
+		// up to date, so it keeps the source's classname ( a light subclass ), its "origin" ( a light_origin copy spawned at
+		// 0 0 0 ) and the keys the editor does not know ( model, skin, sounds, shaderParms ). Not from the live spawnArgs:
+		// those hold every default of the entityDef. A source the map does not hold gets the editor's keys, as before
+		const idDict* liveArgs = gameEdit->EntityGetSpawnArgs( lightEntity );
+		const idDict* mapDict = entityNameFromDict ? gameEdit->MapGetEntityDict( entityName ) : NULL;
 		idDict d;
-		CopyPrefixKeys( *gameEdit->EntityGetSpawnArgs( lightEntity ), d, "emit" );
+		if( mapDict != NULL )
+		{
+			d = *mapDict;
+		}
+		else
+		{
+			d.Set( "classname", liveArgs->GetString( "classname", "light" ) );
+			if( cur.hasLightOrigin )
+			{
+				d.Set( "origin", liveArgs->GetString( "origin", "0 0 0" ) );
+			}
+		}
+		CopyPrefixKeys( *liveArgs, d, "emit" );
 		cur.ToDict( &d );
 		d.DeleteEmptyKeys();
 
@@ -2637,7 +2839,6 @@ void LightEditor::DuplicateLight()
 		// light keeps its own name until the copy exists (Init takes the new one from 'd')
 		const idStr newName = InventLightName();
 		d.Set( "name", newName );
-		d.Set( "classname", "light" );
 
 		idEntity* light = NULL;
 		gameEdit->SpawnEntityDef( d, &light );
@@ -2647,6 +2848,21 @@ void LightEditor::DuplicateLight()
 			gameEdit->MapAddEntity( &d );
 			gameEdit->ClearEntitySelection();
 			gameEdit->AddSelectedEntity( light );
+
+			// TRACK J ( J-d editor, C3 ): the copy is in the in-memory map from here on, so it is committed here as a new
+			// light, pending as an Apply is. Before, only lightIsNew said so, and a Cancel or another pick lost it: the copy
+			// stayed in the level and no save could write it ( "no matching block in the map file" )
+			LightCommit added;
+			added.entityName = newName;
+			added.isNew = true;
+			added.writeName = false;
+			added.pending = true;
+			added.name = newName;
+			added.classname = d.GetString( "classname", "light" );
+			added.onDiskOrigin.Zero();
+			added.indexHint = -1;
+			added.dict = d;
+			committed.Append( added );
 
 			duplicateIsNew = true;
 			Init( &d, light );
@@ -3358,6 +3574,7 @@ int LightEditor::Flush( const char* onlyEntity )
 			common->Warning( "LightEditor: %s", lastWarning.c_str() );
 			return pending;
 		}
+		LightMapStamp( committedMap, committedMapTime );		// TRACK J ( J-d editor, C2 ): the file's time after the editor's own write
 	}
 
 	// step 6: a light that is now in the file is located there by name and origin from now on
@@ -3457,22 +3674,40 @@ void LightEditor::Draw()
 		ImGui::SetNextWindowPos( ImVec2( 10.0f, ImGui::GetIO().DisplaySize.y - 10.0f ), ImGuiCond_Always, ImVec2( 0.0f, 1.0f ) );
 		ImGui::Begin( "##lightEditorState", NULL, ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings );
 		ImGui::Text( "%s%s", remembered, le_showLegend.GetBool() ? "" : "  H: legend" );
+		// TRACK J ( J-d editor, rough edges ): what a close would drop, in advanced mode too
+		const int unsaved = PendingApplies();
+		if( unsaved > 0 )
+		{
+			ImGui::Text( "%d applied in the panel, not saved to the .map ( Ctrl+S )", unsaved );
+		}
 		ImGui::End();
 	}
 
 	bool changes = false;
 	bool showTool = isShown;
-	bool isOpen;
+	bool isOpen = true;		// TRACK J ( J-d editor, C9 ): was read uninitialised by Begin, and never looked at after it
 
+	// TRACK J ( J-d editor, C8 and C10 ): the light before this frame's edits, for PanelGuardEdits
+	const LightInfo frameStart = cur;
+	// TRACK J ( J-d editor, C9 ): no walking while a field is typed in ( WantsViewLock )
+	panelWantsText = ImGui::GetIO().WantTextInput;
+
+	// TRACK J ( J-d editor, the layout ): the sections scroll between a header and a footer that stay, so the window needs a
+	// height of its own the first time ( a size the user gave it is kept )
+	ImGui::SetNextWindowSize( ImVec2( 440.0f, 780.0f ), ImGuiCond_FirstUseEver );
 	if( ImGui::Begin( title, &isOpen ) )
 	{
 		// RB: handle arrow key inputs like in TrenchBroom
 		ImGuiIO& io = ImGui::GetIO();
 
-		// FIXME, escape does not work
-		if( io.KeysDown[K_ESCAPE] )
+		// TRACK J ( J-d editor, C9 ): the panel's keys act on the light only when no field is being typed in and no
+		// popup ( a combo's list, the colour picker ) is open: an arrow that moved the caret also moved the light
+		const bool lightKeys = lightEntity != NULL && !io.WantTextInput && !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
+
+		// Esc cancels as the Cancel button does ( the engine's menu takes the key first where it is bound to it )
+		if( lightKeys && io.KeysDown[K_ESCAPE] )
 		{
-			CancelChanges();
+			Deselect( false );
 			showTool = false;
 		}
 
@@ -3489,6 +3724,10 @@ void LightEditor::Draw()
 				DuplicateLight();
 				shortcutDuplicateLightEnabled = false;
 			}
+		}
+		else if( !lightKeys )
+		{
+			// TRACK J ( J-d editor, C9 ): a field is being typed in, a popup is open or no light is selected
 		}
 		else if( io.KeyAlt )
 		{
@@ -3541,6 +3780,33 @@ void LightEditor::Draw()
 			shortcutDuplicateLightEnabled = true;
 		}
 
+		// TRACK J ( J-d editor, C9 ): G, R and S pick the gizmo only as plain keys: Ctrl+S ( save ) switched it to Scale
+		// and Alt+R ( reset the rotation ) to Rotate, and typing did too
+		const bool gizmoKeys = lightKeys && !io.KeyCtrl && !io.KeyAlt;
+		if( gizmoKeys && io.KeysDown[K_G] )
+		{
+			mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
+		}
+		if( gizmoKeys && io.KeysDown[K_R] )
+		{
+			mCurrentGizmoOperation = ImGuizmo::ROTATE;
+		}
+		if( gizmoKeys && io.KeysDown[K_S] )
+		{
+			mCurrentGizmoOperation = ImGuizmo::SCALE;
+		}
+
+		/*
+		TRACK J ( J-d editor, the layout; the owner, 2026-12-02: "the layout of the options seems a little scattered" ). The
+		panel by purpose, after the Neon review's section 4: a header that stays ( the warning, the light's name, the Applies
+		not yet saved, the Type and the Source ), then sections that open and close and scroll together, in this order:
+		Color & Intensity, Shape, Aim & Extent ( by type and source ), Source: Emitter or Texture, Shadows & Lamp Size, Fog &
+		Volumetrics, Bloom, Transform & Gizmo, Advanced; then a footer that stays ( Apply, Cancel ). Every control the panel
+		had is in it. The Emitter and Texture tabs, which changed the light when they were opened, are the Source selector;
+		Fog and Bloom, which were tabs beside them and changed nothing, are sections. A section's id ( after ### ) does not
+		change with its title, so "Source: ..." stays open across a switch
+		*/
+
 		// UI-3: a refused commit or save says so here too, not only in easy mode
 		if( !lastWarning.IsEmpty() )
 		{
@@ -3553,6 +3819,8 @@ void LightEditor::Draw()
 		{
 			ImGui::TextUnformatted( "No light selected. Pick one: RMB fly + LMB, or F for easy mode." );
 		}
+
+		// ---- the header
 		ImGui::BeginDisabled( noLight );
 
 		if( !entityName.IsEmpty() )
@@ -3560,451 +3828,516 @@ void LightEditor::Draw()
 			ImGui::SeparatorText( entityName.c_str() );
 		}
 
-		ImGui::SeparatorText( "Light Volume" );
-
-		ImGui::Spacing();
-
-		int lightSelectionRadioBtn = cur.lightType;
-
-		changes |= ImGui::RadioButton( "Point Light", &lightSelectionRadioBtn, 0 );
-		ImGui::SameLine();
-		changes |= ImGui::RadioButton( "Spot Light", &lightSelectionRadioBtn, 1 );
-		ImGui::SameLine();
-		changes |= ImGui::RadioButton( "Sun Light", &lightSelectionRadioBtn, 2 );
-
-		ImGui::Indent();
-
-		ImGui::Spacing();
-
-		bool rangeEdited = false;
-		const float panelRangeBefore = EM_Range( cur.lightRadius );
-
-		if( lightSelectionRadioBtn == LIGHT_POINT || lightSelectionRadioBtn == LIGHT_SUN )
+		// rough edges: Apply hides the panel, so what is applied and not yet in the .map is said here too
+		const int pendingApplies = PendingApplies();
+		if( pendingApplies > 0 )
 		{
-			if( lightSelectionRadioBtn == LIGHT_POINT && lightSelectionRadioBtn != cur.lightType )
-			{
-				cur.DefaultPoint();
-				changes = true;
-			}
-			else if( lightSelectionRadioBtn == LIGHT_SUN && lightSelectionRadioBtn != cur.lightType )
-			{
-				cur.DefaultSun();
-				changes = true;
-			}
+			ImGui::Text( "%d applied, not saved to the .map ( Ctrl+S )", pendingApplies );
+		}
 
-			if( cur.emitter.enabled && lightSelectionRadioBtn == LIGHT_POINT )
+		int typeChoice = cur.lightType;
+		ImGui::RadioButton( "Point Light", &typeChoice, LIGHT_POINT );
+		ImGui::SameLine();
+		ImGui::RadioButton( "Spot Light", &typeChoice, LIGHT_SPOT );
+		ImGui::SameLine();
+		ImGui::RadioButton( "Sun Light", &typeChoice, LIGHT_SUN );
+		if( typeChoice != cur.lightType )
+		{
+			switch( typeChoice )
 			{
-				// G0 9: an emitter omni shows one Range field; its three radii are behind Equilateral,
-				// and ticking it makes the box a sphere of the range. Once unticked it stays so for the
-				// session, so a re-read light with equal radii can still be given unequal ones
-				EquilateralForSession( cur, equilateralUnticked );
-				if( ImGui::Checkbox( "Equilateral", &cur.equalRadius ) )
+				case LIGHT_SPOT:
+					cur.DefaultProjected();
+					break;
+				case LIGHT_SUN:
+					cur.DefaultSun();
+					break;
+				default:
+					cur.DefaultPoint();
+					break;
+			}
+			// the one type choice; the emitter's shape follows it
+			cur.SetLightType( ELightType( typeChoice ) );
+			changes = true;
+		}
+
+		// the source: an emitter ( the emit keys ) or a texture light ( a light material ). The choice is the switch, as
+		// the two tabs were; the labels carry ids of their own, apart from the Texture combo's below
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted( "Source:" );
+		ImGui::SameLine();
+		if( ImGui::RadioButton( "Emitter##srcEmitter", cur.emitter.enabled ) && !cur.emitter.enabled && lightEntity != NULL )
+		{
+			// the emit keys a switch to Texture left on the light come back; a light without them is seeded
+			SwitchToEmitter( cur, *gameEdit->EntityGetSpawnArgs( lightEntity ) );
+			changes = true;
+		}
+		ImGui::SetItemTooltip( "%s", "The light is computed: a falloff curve, a cone, a pattern, an effect ( the emit keys ). Coming back from Texture brings its emit keys back as they were" );
+		ImGui::SameLine();
+		if( ImGui::RadioButton( "Texture##srcTexture", !cur.emitter.enabled ) && cur.emitter.enabled )
+		{
+			// ToDict writes emitter "0" and leaves the emit_* keys on the light
+			SwitchToTexture( cur );
+			changes = true;
+		}
+		ImGui::SetItemTooltip( "%s", "The light takes its shape and falloff from a light material. The emit keys stay on the light, switched off, so Emitter brings them back" );
+
+		ImGui::EndDisabled();
+
+		// ---- the sections, scrolling between the header and the footer
+		const float footerHeight = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + 2.0f;
+		if( ImGui::BeginChild( "##lightEditorSections", ImVec2( 0.0f, -footerHeight ) ) )
+		{
+			ImGui::PushTextWrapPos( 0.0f );		// TRACK J ( J-d editor ): the notes and hints wrap at the panel's edge instead of running past it
+			ImGui::BeginDisabled( noLight );
+
+			// ---- 1. Color & Intensity
+			if( ImGui::CollapsingHeader( "Color & Intensity###secColor", ImGuiTreeNodeFlags_DefaultOpen ) )
+			{
+				// TRACK J ( J-d editor ): the tint and the intensity are the panel's own pair, and _color = tint * intensity. A tint
+				// edit changes only the tint, so the light dims when the tint darkens and comes back when it brightens; an intensity
+				// edit changes only the intensity, and above 1 it blows the light out past the tint. The pair is split from _color
+				// again only when the colour changed from outside these two controls ( PanelTintSync )
+				PanelTintSync( cur.color, panelTintValid, panelColorShown, panelTint, panelIntensity );
+				idVec3 tint = panelTint;
+				if( ImGui::ColorEdit3( "Color", vecToArr( tint ) ) )
 				{
-					equilateralUnticked = !cur.equalRadius;
-					if( cur.equalRadius )
-					{
-						const float range = EM_Range( cur.lightRadius );
-						cur.lightRadius.Set( range, range, range );
-						rangeEdited = true;
-					}
+					panelTint = tint;
+					// a reach edit where it changes the brightest channel: under auto range an emitter's range follows it
+					PanelTintSet( cur, panelTint, panelIntensity, panelColorShown );
 					changes = true;
 				}
-				if( !cur.equalRadius )
+				// AlwaysClamp: a typed intensity stays in range (G0 9, RV-C-ET-12). The top is le_maxIntensity, as the T
+				// modal's, and the speed follows the value ( fine near 0, quick towards the top )
+				const float intensityTop = Max( le_maxIntensity.GetFloat(), 1.0f );
+				float intensity = panelIntensity;
+				if( ImGui::DragFloat( "Intensity", &intensity, Max( intensity * 0.015f, 0.005f ), 0.0f, intensityTop, "%.3f", ImGuiSliderFlags_AlwaysClamp ) )
 				{
+					// a reach edit: under auto range an emitter's range follows it
+					panelIntensity = PanelFloatBad( intensity ) ? 1.0f : intensity;
+					PanelTintSet( cur, panelTint, panelIntensity, panelColorShown );
+					changes = true;
+				}
+				ImGui::SetItemTooltip( "Multiplies the tint: 1 = the tint as picked, above 1 blows the light out, 0 = off. The tint is kept. 0 to %.0f ( le_maxIntensity )", intensityTop );
+				if( Max3( panelTint.x, panelTint.y, panelTint.z ) <= 0.0f )
+				{
+					ImGui::TextDisabled( "The tint is black: the light is off at any intensity." );
+				}
+				else if( panelIntensity > 1.0f )
+				{
+					ImGui::TextDisabled( "Blown out: %.2f times the tint.", panelIntensity );
+				}
+				else if( panelIntensity <= 0.0f )
+				{
+					ImGui::TextDisabled( "Intensity 0: the light is off; the tint is kept." );
+				}
+			}
+
+			// ---- 2. Shape, Aim & Extent: by type and source
+			if( ImGui::CollapsingHeader( "Shape, Aim & Extent###secShape", ImGuiTreeNodeFlags_DefaultOpen ) )
+			{
+				bool rangeEdited = false;
+				const float panelRangeBefore = EM_Range( cur.lightRadius );
+
+				if( cur.lightType == LIGHT_SPOT )
+				{
+					if( cur.emitter.enabled )
+					{
+						// an emitter spot has no frustum: its direction is the rotation ( Transform & Gizmo ), its extent
+						// and its cone are here together
+						changes |= DrawEmitterExtentRows( cur, rangeEdited );
+						ImGui::Spacing();
+						changes |= DrawEmitterConeRows( cur );
+					}
+					else
+					{
+						// each vector drags at 1 % of its length a pixel
+						changes |= ImGui::DragVec3( "Target", cur.lightTarget, DragSpeedFor( cur.lightTarget.Length() ), 0.0f, 0.0f, "%.1f" );
+						changes |= ImGui::DragVec3( "Right", cur.lightRight, DragSpeedFor( cur.lightRight.Length() ), 0.0f, 0.0f, "%.1f" );
+						changes |= ImGui::DragVec3( "Up", cur.lightUp, DragSpeedFor( cur.lightUp.Length() ), 0.0f, 0.0f, "%.1f" );
+
+						ImGui::Spacing();
+
+						changes |= ImGui::Checkbox( "Explicit start/end points", &cur.explicitStartEnd );
+						ImGui::SetItemTooltip( "%s", "Off: the spot starts near its origin and ends at Target. On: Start and End set its near and far planes" );
+
+						if( cur.explicitStartEnd )
+						{
+							changes |= ImGui::DragVec3( "Start", cur.lightStart, DragSpeedFor( cur.lightStart.Length() ), 0.0f, 0.0f, "%.1f" );
+							changes |= ImGui::DragVec3( "End", cur.lightEnd, DragSpeedFor( cur.lightEnd.Length() ), 0.0f, 0.0f, "%.1f" );
+						}
+					}
+				}
+				else
+				{
+					const bool isSun = ( cur.lightType == LIGHT_SUN );
+					// on an emitter omni light_center is where the bulb sits relative to the origin (the lamp),
+					// either way along each axis; elsewhere it is today's light centre
+					const bool bulbOffset = ( cur.emitter.enabled && !isSun );
+
+					if( isSun )
+					{
+						// the sun aimed by angle. Both sliders write light_center ( the Center row below shows the same
+						// direction as a vector ) at the length it has; the item width is -1 here, so the format carries the name
+						ImGui::PushItemWidth( -1.0f );
+						PanelSunAimSync( cur, panelSunAimValid, panelSunCenterShown, panelSunAzimuth, panelSunElevation );
+						ImGui::Text( "Direction to the sun:" );
+						ImGui::Indent();
+						bool sunAimed = ImGui::SliderFloat( "##sunAzimuth", &panelSunAzimuth, 0.0f, 360.0f, "Azimuth %.1f deg" );
+						ImGui::SetItemTooltip( "%s", "The compass direction to the sun: 0 = +X, 90 = +Y, 180 = -X, 270 = -Y. Shadows fall the opposite way. A typed value outside 0 to 360 wraps" );
+						sunAimed |= ImGui::SliderFloat( "##sunElevation", &panelSunElevation, -90.0f, 90.0f, "Elevation %.1f deg", ImGuiSliderFlags_AlwaysClamp );
+						ImGui::SetItemTooltip( "%s", "The height of the sun above the horizon: 90 = straight overhead, 0 = on the horizon, below 0 = shining up from beneath" );
+						ImGui::Unindent();
+						ImGui::PopItemWidth();
+						if( sunAimed )
+						{
+							PanelSunAimSet( cur, panelSunAzimuth, panelSunElevation, panelSunCenterShown );
+							changes = true;
+						}
+						if( cur.hasSunAngles )
+						{
+							ImGui::TextDisabled( "Saved as sun_azimuth and sun_elevation too ( the light has the keys )." );
+						}
+
+						//puncho - reconcile: the primary sun control also applies to an emitter sun
+						changes |= ImGui::Checkbox( "Primary sun", &cur.primarySun );
+						ImGui::SetItemTooltip( "%s", "Marks this sun as the map's sun: its shadows are the cascaded ones, and a texture sun is taken by the forward light list. An emitter sun is lit by the legacy pass either way" );
+						ImGui::Spacing();
+					}
+
+					if( bulbOffset )
+					{
+						// G0 9: an emitter omni shows one Range field; its three radii are behind Equilateral,
+						// and ticking it makes the box a sphere of the range. Once unticked it stays so for the
+						// session, so a re-read light with equal radii can still be given unequal ones
+						changes |= DrawEmitterExtentRows( cur, rangeEdited );
+						EquilateralForSession( cur, equilateralUnticked );
+						if( ImGui::Checkbox( "Equilateral", &cur.equalRadius ) )
+						{
+							equilateralUnticked = !cur.equalRadius;
+							if( cur.equalRadius )
+							{
+								const float range = EM_Range( cur.lightRadius );
+								cur.lightRadius.Set( range, range, range );
+								rangeEdited = true;
+							}
+							changes = true;
+						}
+						ImGui::SetItemTooltip( "%s", "On: the lit box is a cube of the range. Off: three radii, the largest of them the range" );
+						if( !cur.equalRadius )
+						{
+							ImGui::PushItemWidth( -1.0f );
+							ImGui::Text( "Radii:" );
+							ImGui::Indent();
+							rangeEdited |= PanelDragRadii( "##radXYZ", cur.lightRadius );
+							ImGui::Unindent();
+							ImGui::PopItemWidth();
+						}
+					}
+					else
+					{
+						ImGui::PushItemWidth( -1.0f ); // align end of Drag* with right window border
+						if( ImGui::Checkbox( "Equilateral Radius", &cur.equalRadius ) )
+						{
+							// C11: ticked, the box is the x radius on every side at once. ToDict wrote it so, while y and
+							// z stayed as they were in the editor until the field was dragged
+							if( cur.equalRadius )
+							{
+								cur.lightRadius.z = cur.lightRadius.y = cur.lightRadius.x;
+								rangeEdited = true;
+							}
+							changes = true;
+						}
+						ImGui::TextUnformatted( isSun ? "Radius ( the box the sun lights ):" : "Radius:" );
+						ImGui::Indent();
+						if( cur.equalRadius )
+						{
+							// C8: 1 or more, typed values too; up to an emitter's largest range
+							if( ImGui::DragFloat( "##radEquil", &cur.lightRadius.x, DragSpeedFor( cur.lightRadius.x ), 1.0f, 131072.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp ) )
+							{
+								cur.lightRadius.z = cur.lightRadius.y = cur.lightRadius.x;
+								rangeEdited = true;
+							}
+						}
+						else
+						{
+							rangeEdited |= PanelDragRadii( "##radXYZ", cur.lightRadius );
+						}
+						ImGui::Unindent();
+						ImGui::PopItemWidth();
+					}
+
+					ImGui::Spacing();
+
 					ImGui::PushItemWidth( -1.0f );
-					ImGui::Text( "Radii:" );
-					ImGui::Indent();
-					rangeEdited |= ImGui::DragVec3( "##radXYZ", cur.lightRadius, DragSpeedFor( EM_Range( cur.lightRadius ) ) );
-					ImGui::Unindent();
-					ImGui::PopItemWidth();
-				}
-				changes |= DrawEmitterExtentRows( cur, rangeEdited );
-			}
-
-			ImGui::PushItemWidth( -1.0f ); // align end of Drag* with right window border
-
-			if( !cur.emitter.enabled || lightSelectionRadioBtn != LIGHT_POINT )
-			{
-				changes |= ImGui::Checkbox( "Equilateral Radius", &cur.equalRadius );
-				ImGui::Text( "Radius:" );
-				ImGui::Indent();
-				if( cur.equalRadius )
-				{
-					if( ImGui::DragFloat( "##radEquil", &cur.lightRadius.x, DragSpeedFor( cur.lightRadius.x ), 0.0f, 10000.0f, "%.1f" ) )
+					changes |= ImGui::Checkbox( bulbOffset ? "Bulb offset" : isSun ? "Center ( the direction to the sun as a vector )" : "Center", &cur.hasCenter );
+					ImGui::SetItemTooltip( "%s", bulbOffset ? "light_center on an emitter omni: where the bulb sits from the light's origin, in the light's own axes. The lit box is centred on the bulb"
+										   : isSun ? "light_center on a sun: the direction to the sun in the world; its length does not matter. Azimuth and Elevation above set the same vector. Off: the sun is straight overhead"
+										   : "light_center: moves the point the light and its shadows come from, inside the box" );
+					if( cur.hasCenter )
 					{
-						cur.lightRadius.z = cur.lightRadius.y = cur.lightRadius.x;
-						rangeEdited = true;
+						ImGui::Indent();
+						if( bulbOffset )
+						{
+							changes |= ImGui::DragVec3( "##bulbXYZ", cur.lightCenter, DragSpeedFor( cur.lightCenter.Length() ), 0.0f, 0.0f, "%.1f" );
+						}
+						else
+						{
+							// either way along each axis, without ends as the bulb's; a lower limit of 0 stopped every drag
+							// below 0. The speed follows the vector's length, so a unit direction drags finely
+							changes |= ImGui::DragVec3( "##centerXYZ", cur.lightCenter, DragSpeedFor( cur.lightCenter.Length() ), 0.0f, 0.0f, ( cur.lightCenter.Length() < 8.0f ) ? "%.3f" : "%.1f" );
+						}
+						ImGui::Unindent();
+					}
+					ImGui::PopItemWidth();
+
+					// a texture point light with a centre had its lit box on the origin; as an emitter the box is
+					// centred on the bulb, so the light lights a different place than it did
+					if( bulbOffset && cur.hasCenter && !original.emitter.enabled && original.lightType == LIGHT_POINT && original.hasCenter
+							&& original.lightCenter != vec3_zero )
+					{
+						ImGui::TextDisabled( "As an emitter the lit box is centred on the bulb: it moved by the offset." );
 					}
 				}
-				else
+
+				// a radius or range drag sets an emitter's range; on a texture light this is only the change
+				if( rangeEdited )
 				{
-					rangeEdited |= ImGui::DragVec3( "##radXYZ", cur.lightRadius, DragSpeedFor( EM_Range( cur.lightRadius ) ) );
+					EmitterRangeEdited( cur, panelRangeBefore );
+					changes = true;
 				}
-				ImGui::Unindent();
 			}
 
-			ImGui::Spacing();
-
-			//changes |= ImGui::Checkbox( "Parallel", &cur.isParallel );
-
-			//ImGui::Spacing();
-
-			// on an emitter omni light_center is where the bulb sits relative to the origin (the lamp),
-			// either way along each axis; elsewhere it is today's light centre
-			const bool bulbOffset = ( cur.emitter.enabled && lightSelectionRadioBtn == LIGHT_POINT );
-			changes |= ImGui::Checkbox( bulbOffset ? "Bulb offset" : "Center", &cur.hasCenter );
-			if( cur.hasCenter )
+			// ---- 3. Source: the emitter's own controls, or the texture light's
+			if( ImGui::CollapsingHeader( cur.emitter.enabled ? "Source: Emitter###secSource" : "Source: Texture###secSource", ImGuiTreeNodeFlags_DefaultOpen ) )
 			{
-				ImGui::Indent();
-				if( bulbOffset )
+				if( cur.emitter.enabled )
 				{
-					changes |= ImGui::DragVec3( "##bulbXYZ", cur.lightCenter, 1.0f, 0.0f, 0.0f, "%.1f" );
+					changes |= DrawEmitterControls( cur );
 				}
 				else
 				{
-					// TRACK J ( J-d editor ): either way along each axis; a lower limit of 0 stopped every drag below 0
-					changes |= ImGui::DragVec3( "##centerXYZ", cur.lightCenter, 1.0f, -10000.0f, 10000.0f, "%.1f" );
+					if( ImGui::Combo( "Texture##texCombo", &currentTextureIndex, TextureItemsGetter, this, textureNames.Num() + 1 ) )
+					{
+						changes = true;
+
+						// -1 because 0 is "<No Texture>"
+						cur.strTexture = ( currentTextureIndex > 0 ) ? textureNames[currentTextureIndex - 1] : "";
+						LoadCurrentTexture();
+					}
+					if( currentTextureIndex == 0 && cur.strTexture.Length() > 0 )
+					{
+						// a material the list does not hold ( no editor image ): said, so <No Texture> is not read as none
+						ImGui::TextDisabled( "The light's material is %s ( not in the list ).", cur.strTexture.c_str() );
+					}
+
+					if( currentTextureMaterial != nullptr && currentTexture != nullptr )
+					{
+						// rough edges: fitted into 192 x 192 ( it was drawn at its upload size, up to 1024 across )
+						const float imageWidth = ( float )currentTexture->GetUploadWidth();
+						const float imageHeight = ( float )currentTexture->GetUploadHeight();
+						const float fit = Min( 1.0f, 192.0f / Max( Max( imageWidth, imageHeight ), 1.0f ) );
+						ImVec2 size( imageWidth * fit, imageHeight * fit );
+
+						ImGui::Image( ( void* )currentTextureMaterial, size, ImVec2( 0, 0 ), ImVec2( 1, 1 ),
+									  ImColor( 255, 255, 255, 255 ), ImColor( 255, 255, 255, 128 ) );
+						ImGui::TextDisabled( "%d x %d", ( int )imageWidth, ( int )imageHeight );
+					}
+
+					ImGui::SeparatorText( "Flicker Style" );
+
+					// C13: ToDict writes no style on a sun, so the combo is off there and says so
+					ImGui::BeginDisabled( cur.lightType == LIGHT_SUN );
+					if( ImGui::Combo( "Style", &currentStyleIndex, StyleItemsGetter, this, styleNames.Num() + 1 ) )
+					{
+						changes = true;
+
+						// -1 because 0 is "<No Lightstyle>"
+						cur.lightStyle = ( currentStyleIndex > 0 ) ? currentStyleIndex - 1 : -1;
+					}
+					ImGui::EndDisabled();
+					if( cur.lightType == LIGHT_SUN )
+					{
+						ImGui::TextDisabled( "A sun does not flicker: its style is kept for a point light or a spot, and not written." );
+					}
 				}
-				ImGui::Unindent();
 			}
 
-			// a texture point light with a centre had its lit box on the origin; as an emitter the box is
-			// centred on the bulb, so the light lights a different place than it did
-			if( bulbOffset && cur.hasCenter && !original.emitter.enabled && original.lightType == LIGHT_POINT && original.hasCenter
-					&& original.lightCenter != vec3_zero )
+			// ---- 4. Shadows & Lamp Size
+			if( ImGui::CollapsingHeader( "Shadows & Lamp Size###secShadows", ImGuiTreeNodeFlags_DefaultOpen ) )
 			{
-				ImGui::TextDisabled( "As an emitter the lit box is centred on the bulb: it moved by the offset." );
-			}
-			//puncho - reconcile: the primary sun control also applies to an emitter sun
-			if( lightSelectionRadioBtn == LIGHT_SUN )
-			{
-				// TRACK J ( J-d editor ): the sun aimed by angle. Both sliders write light_center ( the Center row above shows
-				// the same direction as a vector ) at the length it has; the item width is -1 here, so the format carries the name
-				PanelSunAimSync( cur, panelSunAimValid, panelSunCenterShown, panelSunAzimuth, panelSunElevation );
-				ImGui::Text( "Direction to the sun:" );
-				ImGui::Indent();
-				bool sunAimed = ImGui::SliderFloat( "##sunAzimuth", &panelSunAzimuth, 0.0f, 360.0f, "Azimuth %.1f deg" );
-				ImGui::SetItemTooltip( "%s", "The compass direction to the sun: 0 = +X, 90 = +Y, 180 = -X, 270 = -Y. Shadows fall the opposite way. A typed value outside 0 to 360 wraps" );
-				sunAimed |= ImGui::SliderFloat( "##sunElevation", &panelSunElevation, -90.0f, 90.0f, "Elevation %.1f deg", ImGuiSliderFlags_AlwaysClamp );
-				ImGui::SetItemTooltip( "%s", "The height of the sun above the horizon: 90 = straight overhead, 0 = on the horizon, below 0 = shining up from beneath" );
-				ImGui::Unindent();
-				if( sunAimed )
+				changes |= ImGui::Checkbox( "Cast Shadows", &cur.castShadows );
+				ImGui::SetItemTooltip( "%s", "Off ( noshadows 1 ): the light casts no shadows, and costs less" );
+				changes |= ImGui::Checkbox( "Skip Specular", &cur.skipSpecular );
+				ImGui::SetItemTooltip( "%s", "On ( nospecular 1 ): the light adds no highlights, diffuse light only" );
+
+				// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness, on every light but an ambient, a fog and a blend
+				// light, where the renderer ignores the keys ( R_LightTakesKeys, tr_frontend_addlights.cpp ). A sun takes them too: its
+				// size is its angular diameter ( sun_angle ), which stands in for the lamp's radius here and in the game's parser
+				const idMaterial* shapeMaterial = ( cur.emitter.enabled || cur.strTexture.Length() == 0 ) ? NULL : declManager->FindMaterial( cur.strTexture, false );	// as LightIsFogLight: an emitter has no light material
+				const bool shapeKeysIgnored = shapeMaterial != NULL && ( shapeMaterial->IsAmbientLight() || shapeMaterial->IsFogLight() || shapeMaterial->IsBlendLight() );
+				if( shapeKeysIgnored )
 				{
-					PanelSunAimSet( cur, panelSunAzimuth, panelSunElevation, panelSunCenterShown );
-					changes = true;
+					ImGui::TextDisabled( "An ambient, a fog or a blend light takes no lamp size and no shadow softness." );
 				}
-				if( cur.hasSunAngles )
+				else
 				{
-					ImGui::TextDisabled( "Saved as sun_azimuth and sun_elevation too ( the light has the keys )." );
+					ImGui::SeparatorText( "Shape of the light" );
+
+					if( cur.lightType == LIGHT_SUN )
+					{
+						// logarithmic, as the lamp's radius and the softness below: the real sun's 0.53 was at 1.7 % of a
+						// linear track, the usual lamp sizes ( 2 to 32 ) in its first eighth
+						changes |= LightBloomSlider( "Sun angle", cur.sunAngle, 0.0f, 30.0f, 0.0f, "%.2f deg",
+													 "The sun's angular diameter: widens the highlight and, unless the light has its own shadow softness, softens the shadow. 0 = a point; the real sun is about 0.53 degrees ( its highlight shows only on near-mirror surfaces, its shadow is today's ). The shadow is at its softest from about 3 degrees; above that only the highlight widens", true );
+					}
+					else
+					{
+						changes |= LightBloomSlider( "Lamp radius", cur.lampRadius, 0.0f, 256.0f, 0.0f, "%.1f units",
+													 "The lamp's size: widens the highlight and, unless the light has its own shadow softness, softens the shadow ( never sharper than a point ). 0 = a point. Keep it below the distance to the nearest surface: a surface inside the radius takes a broad sheen. Costs a little GPU time where the light is drawn per light", true );
+					}
+
+					// rough edges: without shadows the softness has nothing to soften; the rows are off and say why
+					ImGui::BeginDisabled( !cur.castShadows );
+					changes |= ImGui::Checkbox( "Own shadow softness", &cur.shadowSoftnessOwn );
+					ImGui::SetItemTooltip( "%s", "Off: the softness follows the lamp's size ( a sun's angle ). On: the light has its own shadow_softness key" );
+					if( cur.shadowSoftnessOwn )
+					{
+						changes |= LightBloomSlider( "Shadow softness", cur.shadowSoftness, 0.4f, 4.0f, 1.0f, "%.2f",
+													 ( cur.lightType == LIGHT_SUN )
+													 ? "1 = the usual edge, 2 = twice as soft. Above 1 the sun's cascades are drawn smaller ( down to 256 texels ), so thin casters lose detail; every cascade alike"
+													 : "1 = the usual edge, 2 = twice the edge the light has at that distance. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail, and the softness runs out with distance: up to 4 times near the light, 2 times at a middle distance, none far away", true );
+					}
+					else if( cur.lightType == LIGHT_SUN )
+					{
+						ImGui::TextDisabled( "Softness follows the sun angle" );
+					}
+					else
+					{
+						ImGui::TextDisabled( "Softness follows the lamp radius" );
+					}
+					ImGui::EndDisabled();
+					if( !cur.castShadows )
+					{
+						ImGui::TextDisabled( "( Cast Shadows is off: there is no shadow to soften )" );
+					}
 				}
-
-				changes |= ImGui::Checkbox( "Primary sun", &cur.primarySun );
+				// ---- END TRACK J ----
 			}
-			ImGui::PopItemWidth(); // back to default alignment on right side
-		}
-		else if( lightSelectionRadioBtn == LIGHT_SPOT )
-		{
-			if( cur.lightType != lightSelectionRadioBtn )
+
+			// ---- 5. Fog & Volumetrics ( DrawFogTab ): closed, and opened once for a fog light when it is selected
+			if( panelOpenFog )
 			{
-				cur.DefaultProjected();
-				changes = true;
+				ImGui::SetNextItemOpen( true );
+				panelOpenFog = false;
 			}
-
-			if( cur.emitter.enabled )
-			{
-				// an emitter spot has no frustum: its direction is the rotation, its cone is on the Emitter tab
-				changes |= DrawEmitterExtentRows( cur, rangeEdited );
-			}
-			else
-			{
-				changes |= ImGui::DragVec3( "Target", cur.lightTarget, 1.0f, 0.0f, 0.0f, "%.1f" );
-				changes |= ImGui::DragVec3( "Right", cur.lightRight, 1.0f, 0.0f, 0.0f, "%.1f" );
-				changes |= ImGui::DragVec3( "Up", cur.lightUp, 1.0f, 0.0f, 0.0f, "%.1f" );
-
-				ImGui::Spacing();
-
-				changes |= ImGui::Checkbox( "Explicit start/end points", &cur.explicitStartEnd );
-
-				ImGui::Spacing();
-				if( cur.explicitStartEnd )
-				{
-					changes |= ImGui::DragVec3( "Start", cur.lightStart, 1.0f, 0.0f, 0.0f, "%.1f" );
-					changes |= ImGui::DragVec3( "End", cur.lightEnd, 1.0f, 0.0f, 0.0f, "%.1f" );
-				}
-			}
-		}
-
-		// a radius or range drag sets an emitter's range; on a texture light this is only the change
-		if( rangeEdited )
-		{
-			EmitterRangeEdited( cur, panelRangeBefore );
-			changes = true;
-		}
-
-		// the one type choice; the emitter's shape follows it
-		cur.SetLightType( ELightType( lightSelectionRadioBtn ) );
-
-		ImGui::Unindent();
-
-		ImGui::SeparatorText( "Transform" );
-
-		if( io.KeysDown[K_G] )
-		{
-			mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
-		}
-
-		if( io.KeysDown[K_R] )
-		{
-			mCurrentGizmoOperation = ImGuizmo::ROTATE;
-		}
-
-		//if( ImGui::IsKeyPressed( ImGuiKey_S ) )
-		if( io.KeysDown[K_S] )
-		{
-			mCurrentGizmoOperation = ImGuizmo::SCALE;
-		}
-
-		if( mCurrentGizmoOperation != ImGuizmo::SCALE )
-		{
-			if( ImGui::RadioButton( "Local", mCurrentGizmoMode == ImGuizmo::LOCAL ) )
-			{
-				mCurrentGizmoMode = ImGuizmo::LOCAL;
-			}
-			ImGui::SameLine();
-			if( ImGui::RadioButton( "World", mCurrentGizmoMode == ImGuizmo::WORLD ) )
-			{
-				mCurrentGizmoMode = ImGuizmo::WORLD;
-			}
-		}
-		else
-		{
-			mCurrentGizmoMode = ImGuizmo::LOCAL;
-		}
-
-		if( ImGui::RadioButton( "Translate", mCurrentGizmoOperation == ImGuizmo::TRANSLATE ) )
-		{
-			mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
-		}
-		ImGui::SameLine();
-		if( ImGui::RadioButton( "Rotate", mCurrentGizmoOperation == ImGuizmo::ROTATE ) )
-		{
-			mCurrentGizmoOperation = ImGuizmo::ROTATE;
-		}
-		ImGui::SameLine();
-		if( ImGui::RadioButton( "Scale", mCurrentGizmoOperation == ImGuizmo::SCALE ) )
-		{
-			mCurrentGizmoOperation = ImGuizmo::SCALE;
-		}
-		//if( ImGui::RadioButton( "Universal", mCurrentGizmoOperation == ImGuizmo::UNIVERSAL ) )
-		//{
-		//	mCurrentGizmoOperation = ImGuizmo::UNIVERSAL;
-		//}
-
-		changes |= ImGui::DragVec3( "Origin", cur.origin, 1.0f, 0.0f, 0.0f, "%.1f" );
-		changes |= ImGui::InputFloat3( "Angles", cur.angles.ToFloatPtr() );
-		//changes |= ImGui::DragVec3( "Angles", cur.origin, 1.0f, 0.0f, 0.0f, "%.1f" );
-
-		ImGui::SeparatorText( "Snapping" );
-
-		ImGui::Checkbox( "Use Snapping", &useSnap );
-		//ImGui::SameLine();
-
-		if( useSnap )
-		{
-			switch( mCurrentGizmoOperation )
-			{
-				case ImGuizmo::TRANSLATE:
-					ImGui::InputFloat3( "Grid Snap", &gridSnap[0] );
-					break;
-				case ImGuizmo::ROTATE:
-					ImGui::InputFloat( "Angle Snap", &angleSnap );
-					break;
-				case ImGuizmo::SCALE:
-					ImGui::InputFloat( "Scale Snap", &scaleSnap );
-					break;
-			}
-		}
-
-#if 0
-		ImGui::Checkbox( "Bound Sizing", &boundSizing );
-		if( boundSizing )
-		{
-			ImGui::PushID( 3 );
-			ImGui::Checkbox( "##BoundSizing", &boundSizingSnap );
-			ImGui::SameLine();
-			ImGui::InputFloat3( "Snap", boundsSnap );
-			ImGui::PopID();
-		}
-#endif
-
-		ImGui::SeparatorText( "Color" );
-
-		// TRACK J ( J-d editor ): the tint and the intensity are the panel's own pair, and _color = tint * intensity. A tint
-		// edit changes only the tint, so the light dims when the tint darkens and comes back when it brightens; an intensity
-		// edit changes only the intensity, and above 1 it blows the light out past the tint. The pair is split from _color
-		// again only when the colour changed from outside these two controls ( PanelTintSync )
-		PanelTintSync( cur.color, panelTintValid, panelColorShown, panelTint, panelIntensity );
-		idVec3 tint = panelTint;
-		if( ImGui::ColorEdit3( "Color", vecToArr( tint ) ) )
-		{
-			panelTint = tint;
-			// a reach edit where it changes the brightest channel: under auto range an emitter's range follows it
-			PanelTintSet( cur, panelTint, panelIntensity, panelColorShown );
-			changes = true;
-		}
-		// AlwaysClamp: a typed intensity stays 0 to 8 (G0 9, RV-C-ET-12)
-		float intensity = panelIntensity;
-		if( ImGui::DragFloat( "Intensity", &intensity, 0.01f, 0.0f, 8.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp ) )
-		{
-			// a reach edit: under auto range an emitter's range follows it
-			panelIntensity = IEEE_FLT_IS_NAN( intensity ) ? 1.0f : intensity;
-			PanelTintSet( cur, panelTint, panelIntensity, panelColorShown );
-			changes = true;
-		}
-		ImGui::SetItemTooltip( "%s", "Multiplies the tint: 1 = the tint as picked, above 1 blows the light out, 0 = off. The tint is kept" );
-
-		ImGui::Spacing();
-
-		// an emitter and a texture light are two tabs, and the tab is the switch. The shown tab follows
-		// cur.emitter.enabled: a new light, Cancel or an undo asks for its tab with SetSelected, which
-		// ImGui applies a frame later, so nothing flips while a tab is asked for; a tab that opens unasked
-		// is the user's click. A new ImGui context (resize) opens on the first tab, so ask on appearing
-		const bool tabRequest = ( tabShowsEmitter != cur.emitter.enabled ) || ImGui::IsWindowAppearing();
-		if( ImGui::BeginTabBar( "LightKind" ) )
-		{
-			if( ImGui::BeginTabItem( "Emitter", NULL, ( tabRequest && cur.emitter.enabled ) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None ) )
-			{
-				if( !tabRequest && !cur.emitter.enabled && lightEntity != NULL )
-				{
-					// the emit keys a Texture tab left on the light come back; a light without them is seeded
-					SwitchToEmitter( cur, *gameEdit->EntityGetSpawnArgs( lightEntity ) );
-					changes = true;
-				}
-				tabShowsEmitter = true;
-
-				changes |= DrawEmitterControls( cur );
-
-				ImGui::EndTabItem();
-			}
-
-			if( ImGui::BeginTabItem( "Texture", NULL, ( tabRequest && !cur.emitter.enabled ) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None ) )
-			{
-				if( !tabRequest && cur.emitter.enabled )
-				{
-					// ToDict writes emitter "0" and leaves the emit_* keys on the light
-					SwitchToTexture( cur );
-					changes = true;
-				}
-				tabShowsEmitter = false;
-
-				if( ImGui::Combo( "Texture", &currentTextureIndex, TextureItemsGetter, this, textureNames.Num() + 1 ) )
-				{
-					changes = true;
-
-					// -1 because 0 is "<No Texture>"
-					cur.strTexture = ( currentTextureIndex > 0 ) ? textureNames[currentTextureIndex - 1] : "";
-					LoadCurrentTexture();
-				}
-
-				if( currentTextureMaterial != nullptr && currentTexture != nullptr )
-				{
-					ImVec2 size( currentTexture->GetUploadWidth(), currentTexture->GetUploadHeight() );
-
-					ImGui::Image( ( void* )currentTextureMaterial, size, ImVec2( 0, 0 ), ImVec2( 1, 1 ),
-								  ImColor( 255, 255, 255, 255 ), ImColor( 255, 255, 255, 128 ) );
-				}
-
-				ImGui::SeparatorText( "Flicker Style" );
-
-				if( ImGui::Combo( "Style", &currentStyleIndex, StyleItemsGetter, this, styleNames.Num() + 1 ) )
-				{
-					changes = true;
-
-					// -1 because 0 is "<No Lightstyle>"
-					cur.lightStyle = ( currentStyleIndex > 0 ) ? currentStyleIndex - 1 : -1;
-				}
-
-				ImGui::EndTabItem();
-			}
-
-			// V7: the Fog tab ( DrawFogTab ): not a kind; it asks for no tab and leaves tabShowsEmitter alone
-			if( ImGui::BeginTabItem( "Fog" ) )
+			if( ImGui::CollapsingHeader( "Fog & Volumetrics###secFog" ) )
 			{
 				changes |= DrawFogTab();
-				ImGui::EndTabItem();
 			}
 
-			// WP-J27: the Bloom tab ( DrawBloomTab ): not a kind either; it asks for no tab and leaves tabShowsEmitter alone
-			if( ImGui::BeginTabItem( "Bloom" ) )
+			// ---- 6. Bloom ( DrawBloomTab )
+			if( ImGui::CollapsingHeader( "Bloom###secBloom" ) )
 			{
 				changes |= DrawBloomTab();
-				ImGui::EndTabItem();
 			}
 
-			ImGui::EndTabBar();
+			// ---- 7. Transform & Gizmo
+			if( ImGui::CollapsingHeader( "Transform & Gizmo###secTransform" ) )
+			{
+				changes |= ImGui::DragVec3( "Origin", cur.origin, 1.0f, 0.0f, 0.0f, "%.1f" );
+				// a drag, in degrees, saying which is which
+				changes |= ImGui::DragFloat3( "Angles (pitch, yaw, roll)###Angles", cur.angles.ToFloatPtr(), 0.5f, 0.0f, 0.0f, "%.1f deg" );
+				if( cur.lightType == LIGHT_SUN )
+				{
+					// rough edges: on a sun the rotation turns the lit box only
+					ImGui::TextDisabled( "On a sun the angles turn its box, not its rays: aim it with Azimuth and Elevation." );
+				}
+
+				ImGui::SeparatorText( "Gizmo ( G, R, S )" );
+
+				if( ImGui::RadioButton( "Translate", mCurrentGizmoOperation == ImGuizmo::TRANSLATE ) )
+				{
+					mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
+				}
+				ImGui::SameLine();
+				if( ImGui::RadioButton( "Rotate", mCurrentGizmoOperation == ImGuizmo::ROTATE ) )
+				{
+					mCurrentGizmoOperation = ImGuizmo::ROTATE;
+				}
+				ImGui::SameLine();
+				if( ImGui::RadioButton( "Scale", mCurrentGizmoOperation == ImGuizmo::SCALE ) )
+				{
+					mCurrentGizmoOperation = ImGuizmo::SCALE;
+				}
+
+				// C9: Scale works in the light's own axes, which Manipulate is told below; the chosen mode is no longer
+				// overwritten with Local, so World is still chosen after a scale
+				ImGui::BeginDisabled( mCurrentGizmoOperation == ImGuizmo::SCALE );
+				if( ImGui::RadioButton( "Local", mCurrentGizmoMode == ImGuizmo::LOCAL ) )
+				{
+					mCurrentGizmoMode = ImGuizmo::LOCAL;
+				}
+				ImGui::SameLine();
+				if( ImGui::RadioButton( "World", mCurrentGizmoMode == ImGuizmo::WORLD ) )
+				{
+					mCurrentGizmoMode = ImGuizmo::WORLD;
+				}
+				ImGui::EndDisabled();
+				if( mCurrentGizmoOperation == ImGuizmo::SCALE )
+				{
+					ImGui::SameLine();
+					ImGui::TextDisabled( "( Scale is always in the light's own axes )" );
+				}
+
+				ImGui::Checkbox( "Use Snapping", &useSnap );
+
+				if( useSnap )
+				{
+					switch( mCurrentGizmoOperation )
+					{
+						// drags held to ranges the gizmo can take ( a snap of 0 or less, or a nan, reached ImGuizmo )
+						case ImGuizmo::TRANSLATE:
+							ImGui::DragFloat3( "Grid Snap", &gridSnap[0], 0.125f, 0.125f, 1024.0f, "%.3f units", ImGuiSliderFlags_AlwaysClamp );
+							break;
+						case ImGuizmo::ROTATE:
+							ImGui::DragFloat( "Angle Snap", &angleSnap, 0.5f, 0.5f, 90.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp );
+							break;
+						case ImGuizmo::SCALE:
+							ImGui::DragFloat( "Scale Snap", &scaleSnap, 0.01f, 0.01f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp );
+							break;
+						default:
+							break;
+					}
+					for( int i = 0; i < 3; i++ )
+					{
+						gridSnap[ i ] = PanelFloatBad( gridSnap[ i ] ) ? 4.0f : gridSnap[ i ];
+					}
+					angleSnap = PanelFloatBad( angleSnap ) ? 15.0f : angleSnap;
+					scaleSnap = PanelFloatBad( scaleSnap ) ? 0.1f : scaleSnap;
+				}
+			}
+
+			// ---- 8. Advanced
+			if( ImGui::CollapsingHeader( "Advanced###secAdvanced" ) )
+			{
+				// X0: the mapper's override of the lighting path ( track F ); Auto writes no key
+				static const char* forwardPathOptions[] = { "Auto", "Forward list", "Legacy" };
+				changes |= ImGui::Combo( "Lighting path", &cur.forwardMode, forwardPathOptions, IM_ARRAYSIZE( forwardPathOptions ) );
+				ImGui::SetItemTooltip( "%s", "The key forward. Auto: the renderer chooses ( no key ). Forward list: forces the forward light list. Legacy: forces the legacy interaction path" );
+			}
+
+			ImGui::EndDisabled();
+			ImGui::PopTextWrapPos();
 		}
-
-		ImGui::SeparatorText( "Misc Options" );
-
-		changes |= ImGui::Checkbox( "Cast Shadows", &cur.castShadows );
-		changes |= ImGui::Checkbox( "Skip Specular", &cur.skipSpecular );
-
-		// X0: the mapper's override of the lighting path ( track F ); Auto writes no key
-		static const char* forwardPathOptions[] = { "Auto", "Forward list", "Legacy" };
-		changes |= ImGui::Combo( "Lighting path", &cur.forwardMode, forwardPathOptions, IM_ARRAYSIZE( forwardPathOptions ) );
-
-		// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness, on every light but an ambient, a fog and a blend
-		// light, where the renderer ignores the keys ( R_LightTakesKeys, tr_frontend_addlights.cpp ). A sun takes them too: its
-		// size is its angular diameter ( sun_angle ), which stands in for the lamp's radius here and in the game's parser
-		const idMaterial* shapeMaterial = ( cur.emitter.enabled || cur.strTexture.Length() == 0 ) ? NULL : declManager->FindMaterial( cur.strTexture, false );	// as LightIsFogLight: an emitter has no light material
-		const bool shapeKeysIgnored = shapeMaterial != NULL && ( shapeMaterial->IsAmbientLight() || shapeMaterial->IsFogLight() || shapeMaterial->IsBlendLight() );
-		if( !shapeKeysIgnored )
-		{
-			ImGui::SeparatorText( "Shape of the light" );
-
-			if( cur.lightType == LIGHT_SUN )
-			{
-				changes |= LightBloomSlider( "Sun angle", cur.sunAngle, 0.0f, 30.0f, 0.0f, "%.2f deg",
-											 "The sun's angular diameter: widens the highlight and, unless the light has its own shadow softness, softens the shadow. 0 = a point; the real sun is about 0.53 degrees ( its highlight shows only on near-mirror surfaces, its shadow is today's ). The shadow is at its softest from about 3 degrees; above that only the highlight widens" );
-			}
-			else
-			{
-				changes |= LightBloomSlider( "Lamp radius", cur.lampRadius, 0.0f, 256.0f, 0.0f, "%.1f units",
-											 "The lamp's size: widens the highlight and, unless the light has its own shadow softness, softens the shadow ( never sharper than a point ). 0 = a point. Keep it below the distance to the nearest surface: a surface inside the radius takes a broad sheen. Costs a little GPU time where the light is drawn per light" );
-			}
-
-			changes |= ImGui::Checkbox( "Own shadow softness", &cur.shadowSoftnessOwn );
-			if( cur.shadowSoftnessOwn )
-			{
-				changes |= LightBloomSlider( "Shadow softness", cur.shadowSoftness, 0.4f, 4.0f, 1.0f, "%.2f",
-											 ( cur.lightType == LIGHT_SUN )
-											 ? "1 = the usual edge, 2 = twice as soft. Above 1 the sun's cascades are drawn smaller ( down to 256 texels ), so thin casters lose detail; every cascade alike"
-											 : "1 = the usual edge, 2 = twice the edge the light has at that distance. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail, and the softness runs out with distance: up to 4 times near the light, 2 times at a middle distance, none far away" );
-			}
-			else if( cur.lightType == LIGHT_SUN )
-			{
-				ImGui::TextDisabled( "Softness follows the sun angle" );
-			}
-			else
-			{
-				ImGui::TextDisabled( "Softness follows the lamp radius" );
-			}
-		}
-		// ---- END TRACK J ----
-
-		// V7 ( row 51 ): the light in the froxel fog, the key volumetric; a fog light's own choice is its Fog tab's "Drawn by"
-		if( !LightIsFogLight( cur ) )
-		{
-			ImGui::SeparatorText( "Volumetric fog" );
-			static const char* volumetricOptions[] = { "Automatic", "Always", "Never" };
-			changes |= ImGui::Combo( "Light in the fog", &cur.volumetricMode, volumetricOptions, IM_ARRAYSIZE( volumetricOptions ) );
-		}
+		ImGui::EndChild();
 
 		// TODO: allow multiple lights selected at the same time + "apply different" button?
 		//       then only the changed attribute (e.g. color) would be set to all lights,
 		//       but they'd keep their other individual properties (eg radius)
 
-		ImGui::Spacing();
+		// ---- the footer
+		ImGui::Separator();
+		ImGui::BeginDisabled( noLight );
 
 		// D6 / D30: Apply and Cancel deselect through the one routine, and the panel then hides and
 		// the game takes the mouse back, as before easy mode; the editor stays open for the next pick,
@@ -4026,26 +4359,8 @@ void LightEditor::Draw()
 
 		viewDef_t viewDef;
 		const bool haveView = SetupToolView( viewDef );
-		if( haveView )
-		{
-			ImGui::Separator();
-
-			ImGui::Text( "X: %f Y: %f", io.MousePos.x, io.MousePos.y );
-			if( ImGuizmo::IsUsing() )
-			{
-				ImGui::Text( "Using gizmo" );
-			}
-			else
-			{
-				ImGui::Text( ImGuizmo::IsOver() ? "Over gizmo" : "" );
-				ImGui::SameLine();
-				ImGui::Text( ImGuizmo::IsOver( ImGuizmo::TRANSLATE ) ? "Over translate gizmo" : "" );
-				ImGui::SameLine();
-				ImGui::Text( ImGuizmo::IsOver( ImGuizmo::ROTATE ) ? "Over rotate gizmo" : "" );
-				ImGui::SameLine();
-				ImGui::Text( ImGuizmo::IsOver( ImGuizmo::SCALE ) ? "Over scale gizmo" : "" );
-			}
-		}
+		// TRACK J ( J-d editor, rough edges ): the ImGuizmo demo's lines ( the mouse position, "Over gizmo" ) are gone from
+		// under the buttons, and the gizmo's full-screen window has a name of its own
 
 		static bool use_work_area = true;
 		static ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove
@@ -4057,7 +4372,7 @@ void LightEditor::Draw()
 		ImGui::SetNextWindowPos( use_work_area ? viewport->WorkPos : viewport->Pos );
 		ImGui::SetNextWindowSize( use_work_area ? viewport->WorkSize : viewport->Size );
 
-		if( ImGui::Begin( "Example: Fullscreen window", &showTool, flags ) )
+		if( ImGui::Begin( "##LightEditorGizmoOverlay", &showTool, flags ) )
 		{
 			if( ImGui::BeginMainMenuBar() )
 			{
@@ -4168,7 +4483,8 @@ void LightEditor::Draw()
 					}
 				}
 
-				ImGuizmo::Manipulate( cameraView, cameraProjection, mCurrentGizmoOperation, mCurrentGizmoMode, manipMatrix.ToFloatPtr(), NULL, useSnap ? snap : NULL, boundSizing ? bounds : NULL, boundSizingSnap ? boundsSnap : NULL );
+				const ImGuizmo::MODE gizmoMode = ( mCurrentGizmoOperation == ImGuizmo::SCALE ) ? ImGuizmo::LOCAL : mCurrentGizmoMode;		// TRACK J ( J-d editor, C9 )
+				ImGuizmo::Manipulate( cameraView, cameraProjection, mCurrentGizmoOperation, gizmoMode, manipMatrix.ToFloatPtr(), NULL, useSnap ? snap : NULL, boundSizing ? bounds : NULL, boundSizingSnap ? boundsSnap : NULL );
 
 				if( ImGuizmo::IsUsing() )
 				{
@@ -4211,15 +4527,25 @@ void LightEditor::Draw()
 							}
 							else if( cur.lightType == LIGHT_SPOT )
 							{
-								cur.lightRight = curNotMoving.lightRight * matrixScale[0];
-								cur.lightUp = curNotMoving.lightUp * matrixScale[1];
-								cur.lightTarget = curNotMoving.lightTarget * matrixScale[2];
+								// TRACK J ( J-d editor, C12 ): each vector scaled by component in the light's axes, the
+								// gizmo's. Right * x, Up * y, Target * z was right only for a spot aimed down its z: one
+								// switched from an emitter aims down x, and its beam handle widened the cone. The start and
+								// the end follow, explicit or not ( as FromDict holds an implicit pair )
+								const idVec3 spotScale( matrixScale[0], matrixScale[1], matrixScale[2] );
+								idVec3* const spotNow[] = { &cur.lightRight, &cur.lightUp, &cur.lightTarget, &cur.lightStart, &cur.lightEnd };
+								const idVec3* const spotWas[] = { &curNotMoving.lightRight, &curNotMoving.lightUp, &curNotMoving.lightTarget, &curNotMoving.lightStart, &curNotMoving.lightEnd };
+								for( int v = 0; v < 5; v++ )
+								{
+									// PanelGuardEdits takes back a target, right or up scaled to nothing
+									spotNow[ v ]->Set( spotWas[ v ]->x * spotScale.x, spotWas[ v ]->y * spotScale.y, spotWas[ v ]->z * spotScale.z );
+								}
 							}
 							else //if( cur.lightType == LIGHT_POINT )
 							{
-								cur.lightRadius.x = curNotMoving.lightRadius.x * matrixScale[0];
-								cur.lightRadius.y = curNotMoving.lightRadius.y * matrixScale[1];
-								cur.lightRadius.z = curNotMoving.lightRadius.z * matrixScale[2];
+								// TRACK J ( J-d editor, C8 ): never below 1, a handle dragged through the origin too
+								cur.lightRadius.x = Max( curNotMoving.lightRadius.x * matrixScale[0], 1.0f );
+								cur.lightRadius.y = Max( curNotMoving.lightRadius.y * matrixScale[1], 1.0f );
+								cur.lightRadius.z = Max( curNotMoving.lightRadius.z * matrixScale[2], 1.0f );
 
 								if( matrixScale[0] != matrixScale[1] || matrixScale[1] != matrixScale[2] )
 								{
@@ -4242,7 +4568,15 @@ void LightEditor::Draw()
 
 	if( changes )
 	{
+		PanelGuardEdits( cur, frameStart );		// TRACK J ( J-d editor, C8 and C10 )
 		TempApplyChanges();
+	}
+
+	// TRACK J ( J-d editor, C9 ): the window's X closes the editor, as the editLights command does ( it cancels the
+	// selected light's unapplied edits, deselects, warns of Applies never saved and gives the mouse back )
+	if( !isOpen )
+	{
+		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "editLights\n" );
 	}
 
 //exitLightEditor:
@@ -5035,8 +5369,9 @@ void LightEditor::RunFrame()
 			lastAimHit = gameEdit->PlayerTraceFromEye( le_traceDist.GetFloat(), lightEntity, lastAim, hitNormal );
 
 			// S3: on a miss nothing moves this frame; a point light holds anyway (D46), the trace only
-			// feeds the reticle
-			if( lastAimHit && cur.lightType != LIGHT_POINT )
+			// feeds the reticle. TRACK J ( J-d editor ): a sun takes the view direction and never the aim point, so it
+			// follows on a miss too: looking at the open sky, where a sun is aimed from, no longer freezes it
+			if( cur.lightType == LIGHT_SUN || ( lastAimHit && cur.lightType != LIGHT_POINT ) )
 			{
 				if( cur.emitter.enabled && cur.lightType == LIGHT_SPOT )
 				{
@@ -5267,7 +5602,11 @@ void LightEditor::UndoCheckpoint()
 		CheckpointUndoDict( cur, *gameEdit->EntityGetSpawnArgs( lightEntity ), checkpointEmit, d );
 		gameEdit->EntityChangeSpawnArgs( lightEntity, &d );
 		gameEdit->EntityUpdateChangeableSpawnArgs( lightEntity, NULL );
+		entityTouched = true;
 	}
+	// TRACK J ( J-d editor, C6 ): the panel's combos follow the light that came back
+	SelectCurrentTexture();
+	currentStyleIndex = ( cur.lightStyle >= 0 && cur.lightStyle < styleNames.Num() ) ? cur.lightStyle + 1 : 0;
 }
 
 // S6: F in both directions, and RMB out of easy mode (NONE, or AUTO after its deselect)
@@ -5393,7 +5732,20 @@ void LightEditor::Open()
 	Reset();
 	entityName.Clear();
 
-	committed.Clear();
+	// TRACK J ( J-d editor, C2 ): the list is kept for the map it was made on ( LightMapStamp ), without its pending flags
+	idStr mapName;
+	ID_TIME_T mapTime;
+	LightMapStamp( mapName, mapTime );
+	if( mapName.Icmp( committedMap ) != 0 || mapTime != committedMapTime )
+	{
+		committed.Clear();
+	}
+	committedMap = mapName;
+	committedMapTime = mapTime;
+	for( int i = 0; i < committed.Num(); i++ )
+	{
+		committed[ i ].pending = false;
+	}
 	lastWarning.Clear();
 
 	// G0 9: a new session; Equilateral shows ticked again for an emitter omni with equal radii
@@ -5423,7 +5775,12 @@ void LightEditor::Close()
 	Reset();
 	entityName.Clear();
 
-	committed.Clear();
+	// TRACK J ( J-d editor, C2 ): the pending Applies are dropped, as the warning says; where each committed light sits
+	// in the file is kept for the next Open on the same map ( LightMapStamp ). No engine call here
+	for( int i = 0; i < committed.Num(); i++ )
+	{
+		committed[ i ].pending = false;
+	}
 	lastWarning.Clear();
 
 	easyState = EASY_NONE;
@@ -5545,7 +5902,8 @@ void LightEditor::DrawEasyOverlay()
 		}
 		else
 		{
-			ImGui::TextUnformatted( "texture light" );
+			// TRACK J ( J-d editor, rough edges ): which of the three it is
+			ImGui::TextUnformatted( ( cur.lightType == LIGHT_SPOT ) ? "texture spot" : ( cur.lightType == LIGHT_SUN ) ? "texture sun" : "texture point" );
 		}
 		// TRACK J ( J-d editor ): where the sun stands, as the panel's sliders show it; in AUTO it follows the view
 		if( cur.lightType == LIGHT_SUN )
@@ -8316,6 +8674,175 @@ static void SelfTestTintAndSunAim( LightSelfTest& test )
 }
 // ---- END TRACK J ----
 
+// ---- TRACK J ( J-d editor, phase 2 ): the Carbon review's fixes that a check without an entity can hold ( LE-RF-01.. )
+static void SelfTestReviewFixesJ( LightSelfTest& test )
+{
+	LightInfo first;
+	LightInfo second;
+	idDict written;
+
+	// C5: a light_origin fixture keeps its "rotation"; the light's own axis goes to light_rotation and reads back
+	idDict fixture;
+	fixture.Set( "classname", "light" );
+	fixture.Set( "origin", "64 0 32" );
+	fixture.Set( "light_origin", "64 0 96" );
+	fixture.Set( "model", "models/mapobjects/lights/fixture.lwo" );
+	fixture.Set( "rotation", "0 1 0 -1 0 0 0 0 1" );
+	fixture.Set( "light_radius", "200 200 200" );
+	fixture.Set( "texture", "lights/squarelight1" );
+	const bool fixtureSame = SelfTestRoundTrip( fixture, first, second, written );
+	idMat3 writtenAxis;
+	const bool fixtureOK = fixtureSame && first.hasLightOrigin && first.hasEntityRotation && written.FindKey( "rotation" ) == NULL
+						   && written.GetMatrix( "light_rotation", "1 0 0 0 1 0 0 0 1", writtenAxis ) && writtenAxis.Compare( first.angles.ToMat3(), 1e-5f )
+						   && first.angles.ToMat3().Compare( idMat3( 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f ), 1e-5f );
+	// turned in the editor: the fixture's key is still not written, the light's axis is
+	first.angles.yaw += 30.0f;
+	written.Clear();
+	first.ToDict( &written );
+	idDict turned = fixture;
+	SelfTestMerge( turned, written );
+	second.FromDict( &turned );
+	const bool turnedOK = idStr::Cmp( turned.GetString( "rotation" ), "0 1 0 -1 0 0 0 0 1" ) == 0 && second.angles.ToMat3().Compare( first.angles.ToMat3(), 1e-4f );
+	// a light without light_origin still loses a matrix rotation to "angles", as before
+	idDict plain = fixture;
+	plain.Delete( "light_origin" );
+	plain.Delete( "model" );
+	const bool plainSame = SelfTestRoundTrip( plain, first, second, written );
+	test.Check( fixtureOK && turnedOK && plainSame && !first.hasEntityRotation && SelfTestDeletes( written, "rotation" ) && SelfTestDeletes( written, "light_rotation" ),
+				"J-d editor LE-RF-01 ( C5 ): a light_origin fixture keeps its rotation key and the light's axis round trips through light_rotation; another light writes angles as before" );
+
+	// C6: a fog light is still one after a type switch, with its material, its edited distance and its style
+	idDict fog;
+	fog.Set( "classname", "light" );
+	fog.Set( "light_radius", "256 256 256" );
+	fog.Set( "texture", "fogs/basicFog" );
+	fog.Set( "shaderParm3", "600" );
+	fog.Set( "style", "3" );
+	LightInfo fogLight;
+	fogLight.FromDict( &fog );
+	const bool fogRead = LightIsFogLight( fogLight ) && fogLight.lightStyle == 3;
+	fogLight.fogParm3 = 900.0f;
+	fogLight.fogParm3Edited = true;
+	fogLight.DefaultProjected();
+	written.Clear();
+	fogLight.ToDict( &written );
+	const bool fogSpotOK = LightIsFogLight( fogLight ) && fogLight.strTexture.Icmp( "fogs/basicFog" ) == 0 && fogLight.lightStyle == 3
+						   && idStr::Icmp( written.GetString( "texture" ), "fogs/basicFog" ) == 0 && written.GetFloat( "shaderParm3" ) == 900.0f
+						   && written.GetInt( "style", "-1" ) == 3;
+	fogLight.DefaultSun();
+	written.Clear();
+	fogLight.ToDict( &written );
+	const bool fogSunOK = fogLight.lightStyle == 3 && SelfTestDeletes( written, "style" ) && idStr::Icmp( written.GetString( "texture" ), "fogs/basicFog" ) == 0;
+	fogLight.DefaultPoint();
+	written.Clear();
+	fogLight.ToDict( &written );
+	test.Check( fogRead && fogSpotOK && fogSunOK && written.GetInt( "style", "-1" ) == 3 && LightIsFogLight( fogLight ),
+				"J-d editor LE-RF-02 ( C6 ): a type switch keeps the light's material and style: a fog light stays one with its edited distance; a sun writes no style and gives it back" );
+
+	// C4: emit keys edited as an emitter and kept by a switch to Texture reach the dict of a commit
+	idDict live;
+	live.Set( "classname", "light" );
+	live.Set( "light_radius", "300 300 300" );
+	live.Set( "emitter", "1" );
+	live.Set( "emit_shape", "omni" );
+	live.Set( "emit_size", "40" );
+	LightInfo emitterLight;
+	emitterLight.FromDict( &live );
+	emitterLight.emitter.size = 77.0f;
+	emitterLight.emitter.pattern = EMP_NONE + 1;
+	emitterLight.autoRange = false;
+	written.Clear();
+	emitterLight.ToDict( &written );		// the preview, as TempApplyChanges puts it on the entity
+	SelfTestMerge( live, written );
+	const idStr sizeKey = live.GetString( "emit_size" );
+	const idStr patternKey = live.GetString( "emit_pattern" );
+	SwitchToTexture( emitterLight );
+	written.Clear();
+	emitterLight.ToDict( &written );
+	SelfTestMerge( live, written );
+	idDict bare;
+	emitterLight.ToDict( &bare );
+	idDict commitDict;
+	LightCommitDict( emitterLight, &live, commitDict );
+	test.Check( !emitterLight.emitter.enabled && emitterLight.hasEmitterBlock && sizeKey.Length() > 0 && patternKey.Length() > 0
+				&& bare.FindKey( "emit_size" ) == NULL
+				&& idStr::Cmp( commitDict.GetString( "emitter" ), "0" ) == 0 && sizeKey.Cmp( commitDict.GetString( "emit_size" ) ) == 0
+				&& patternKey.Cmp( commitDict.GetString( "emit_pattern" ) ) == 0 && commitDict.GetFloat( "emit_size" ) == 77.0f,
+				"J-d editor LE-RF-03 ( C4 ): a commit after Emitter -> Texture carries the kept emit keys with their edited values and emitter 0" );
+
+	// C8, C10: what a frame's edits may not leave on the light
+	LightInfo guarded;
+	guarded.DefaultPoint();
+	guarded.origin.Set( 10.0f, 20.0f, 30.0f );
+	LightInfo was = guarded;
+	const float nanValue = strtof( "nan", NULL );		// as a field takes a typed "nan" or "inf"
+	const float infValue = strtof( "inf", NULL );
+	guarded.origin.y = nanValue;
+	guarded.color.x = infValue;
+	guarded.fogEdge = nanValue;
+	guarded.lightRadius.Set( 0.0f, -5.0f, 80.0f );
+	PanelGuardEdits( guarded, was );
+	const bool floatsOK = guarded.origin == was.origin && guarded.color == was.color && guarded.fogEdge == was.fogEdge
+						  && guarded.lightRadius == idVec3( 1.0f, 1.0f, 80.0f );
+	// a light that came with a zero radius is left alone until its radius is edited
+	LightInfo zeroRadius = was;
+	zeroRadius.lightRadius.Zero();
+	LightInfo zeroWas = zeroRadius;
+	zeroRadius.origin.x += 1.0f;
+	PanelGuardEdits( zeroRadius, zeroWas );
+	LightInfo spot;
+	spot.DefaultProjected();
+	const LightInfo spotWas = spot;
+	spot.lightTarget.Zero();
+	spot.lightRight *= 2.0f;
+	spot.lightUp.Set( 0.0f, 1e-3f, 0.0f );
+	PanelGuardEdits( spot, spotWas );
+	LightInfo emitterGuard;
+	emitterGuard.FromDict( &live );
+	SwitchToEmitter( emitterGuard, live );
+	const LightInfo emitterWas = emitterGuard;
+	emitterGuard.emitter.size = nanValue;
+	emitterGuard.emitter.effectPhase = infValue;
+	PanelGuardEdits( emitterGuard, emitterWas );
+	test.Check( PanelFloatBad( nanValue ) && PanelFloatBad( infValue ) && floatsOK && zeroRadius.lightRadius == vec3_zero && spot.lightTarget == spotWas.lightTarget && spot.lightRight == spotWas.lightRight * 2.0f
+				&& spot.lightUp == spotWas.lightUp && emitterGuard.emitter.size == emitterWas.emitter.size && emitterGuard.emitter.effectPhase == emitterWas.emitter.effectPhase,
+				"J-d editor LE-RF-04 ( C8, C10 ): a nan or an inf goes back to the value before the frame, an edited radius stays at 1 or more, a spot vector edited to zero goes back" );
+
+	// Neon 2.4: a sun's light_center keeps four decimals, so a unit direction is not turned by the write; a point light's keeps two
+	idDict unitSun;
+	unitSun.Set( "classname", "light" );
+	unitSun.Set( "parallel", "1" );
+	unitSun.Set( "light_radius", "2048 2048 1024" );
+	unitSun.Set( "light_center", "0.2673 -0.5345 0.8018" );
+	const bool unitSame = SelfTestRoundTrip( unitSun, first, second, written );
+	const bool unitOK = unitSame && idStr::Cmp( written.GetString( "light_center" ), "0.2673 -0.5345 0.8018" ) == 0 && second.lightCenter.Compare( first.lightCenter, 1e-6f );
+	LightInfo aimedSun = first;
+	bool aimValid = false;
+	idVec3 aimShown;
+	float azimuth = 0.0f;
+	float elevation = 0.0f;
+	PanelSunAimSync( aimedSun, aimValid, aimShown, azimuth, elevation );
+	azimuth = 33.3f;
+	elevation = 41.7f;
+	PanelSunAimSet( aimedSun, azimuth, elevation, aimShown );
+	written.Clear();
+	aimedSun.ToDict( &written );
+	idVec3 aimedWritten;
+	written.GetVector( "light_center", "0 0 0", aimedWritten );
+	float writtenAzimuth = 0.0f;
+	float writtenElevation = 0.0f;
+	SunAimFromCenter( aimedWritten, writtenAzimuth, writtenElevation );
+	unitSun.Delete( "parallel" );
+	unitSun.Set( "light_center", "0.2673 -0.5345 0.8018" );
+	first.FromDict( &unitSun );
+	written.Clear();
+	first.ToDict( &written );
+	test.Check( unitOK && SelfTestNear( writtenAzimuth, 33.3f, 0.01f ) && SelfTestNear( writtenElevation, 41.7f, 0.01f )
+				&& idStr::Cmp( written.GetString( "light_center" ), "0.27 -0.53 0.8" ) == 0,
+				"J-d editor LE-RF-05 ( Neon 2.4 ): a sun's unit light_center is written at four decimals and an aim comes back within 0.01 degree; a point light's centre keeps two" );
+}
+// ---- END TRACK J ----
+
 #endif // !ID_RETAIL
 
 } //namespace ImGuiTools
@@ -8342,6 +8869,7 @@ CONSOLE_COMMAND( le_selfTest, "checks the easy-mode light geometry contracts and
 	ImGuiTools::SelfTestFogKeys( test );		// V7
 	ImGuiTools::SelfTestLightShapeKeys( test );		// WP-J10: lamp_radius and shadow_softness
 	ImGuiTools::SelfTestTintAndSunAim( test );		// TRACK J ( J-d editor ): tint and intensity, the sun's aim and its keys
+	ImGuiTools::SelfTestReviewFixesJ( test );		// TRACK J ( J-d editor ): the Carbon and Neon reviews' fixes
 
 	common->Printf( "le_selfTest: %d checks, %d passed, %d failed\n", test.run, test.run - test.failed, test.failed );
 }
