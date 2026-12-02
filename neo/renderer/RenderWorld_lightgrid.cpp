@@ -1252,10 +1252,35 @@ this fills it and returns how many entries it used.
 */
 static const int LIGHTGRID_SH_TABLE_SAMPLES = 6 * ENVPROBE_CAPTURE_SIZE * ENVPROBE_CAPTURE_SIZE;
 
-static int R_BuildLightGridShTable( lightGridShSample_t* table )
+// ---- TRACK J ( WP-J33 ) ----
+// the face sizes a light-grid table can be built for: a cosine bin is a block of faceSize / 32 texels a side, and the
+// tables hold at most LIGHTGRID_SH_TABLE_SAMPLES entries
+static bool R_LightGridFaceSizeValid( const int faceSize )
 {
-	const float invDstSize = 1.0f / float( ENVPROBE_CAPTURE_SIZE );
-	const idVec2i sourceImageSize( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
+	return faceSize == 32 || faceSize == 64 || faceSize == 128 || faceSize == ENVPROBE_CAPTURE_SIZE;
+}
+
+// the offset from a texel's index to the point CubemapTexelSolidAngle takes as its centre. At ENVPROBE_CAPTURE_SIZE the
+// capture bake's corner rule stays ( 0, today's bytes; its skew is 0.8 % on a corner bin ); a smaller ray face takes the
+// true centre ( 0.5 ), where the corner rule would skew a 64-texel face's corner bin by 3.1 %
+static float R_LightGridTexelCentre( const int faceSize )
+{
+	return ( faceSize == ENVPROBE_CAPTURE_SIZE ) ? 0.0f : 0.5f;
+}
+// ---- END TRACK J ----
+
+static int R_BuildLightGridShTable( lightGridShSample_t* table, const int faceSize )	// TRACK J ( WP-J33 ): faceSize
+{
+	// ---- TRACK J ( WP-J33 ) ----
+	if( !R_LightGridFaceSizeValid( faceSize ) )
+	{
+		assert( 0 );
+		return 0;
+	}
+	const float centre = R_LightGridTexelCentre( faceSize );
+	const float invDstSize = 1.0f / float( faceSize );
+	const idVec2i sourceImageSize( faceSize, faceSize );
+	// ---- END TRACK J ----
 
 	int numSamples = 0;
 
@@ -1269,12 +1294,12 @@ static int R_BuildLightGridShTable( lightGridShSample_t* table )
 				idVec3 dir = MapXYSToDirection( x, y, side, sourceImageSize.x, sourceImageSize.y );
 
 				int axis, texelX, texelY;
-				R_CubeMapTexelHDR16F( dir, ENVPROBE_CAPTURE_SIZE, axis, texelX, texelY );
+				R_CubeMapTexelHDR16F( dir, faceSize, axis, texelX, texelY );	// TRACK J ( WP-J33 )
 
 				// R_SampleCubeMapHDR16F: u = x; v = y;
 				float u, v;
-				u = texelX;
-				v = texelY;
+				u = texelX + centre;	// TRACK J ( WP-J33 ): + 0 at ENVPROBE_CAPTURE_SIZE
+				v = texelY + centre;
 
 				// convert from [0 .. size-1] to [-1.0 + invSize .. 1.0 - invSize]
 				const float uu = 2.0f * ( u * invDstSize ) - 1.0f;
@@ -1300,7 +1325,7 @@ static int R_BuildLightGridShTable( lightGridShSample_t* table )
 					sample.sh = sh;
 					sample.texelArea = texelArea;
 					sample.face = axis;
-					sample.texel = ( texelY * ENVPROBE_CAPTURE_SIZE + texelX ) * 3;
+					sample.texel = ( texelY * faceSize + texelX ) * 3;	// TRACK J ( WP-J33 )
 				}
 			}
 		}
@@ -1323,31 +1348,40 @@ The caller allocates the table ( LIGHTGRID_SH_TABLE_SAMPLES entries ) and record
 ( RB3-01 ); this fills it and returns how many entries it used.
 ==================
 */
-static int R_BuildLightGridCosineTable( lightGridCosineTable_t* table )
+static int R_BuildLightGridCosineTable( lightGridCosineTable_t* table, const int faceSize )	// TRACK J ( WP-J33 ): faceSize
 {
-	const float invDstSize = 1.0f / float( ENVPROBE_CAPTURE_SIZE );
-	const int block = ENVPROBE_CAPTURE_SIZE / LIGHTGRID_COSINE_FACE_SIZE;
+	// ---- TRACK J ( WP-J33 ) ----
+	if( !R_LightGridFaceSizeValid( faceSize ) )
+	{
+		assert( 0 );
+		table->numSamples = 0;
+		return 0;
+	}
+	const float centre = R_LightGridTexelCentre( faceSize );
+	const float invDstSize = 1.0f / float( faceSize );
+	const int block = faceSize / LIGHTGRID_COSINE_FACE_SIZE;
+	// ---- END TRACK J ----
 	idTempArray<idVec3> binDirSum( LIGHTGRID_COSINE_BINS );
 	binDirSum.Zero();
 
 	int numSamples = 0;
 	for( int side = 0; side < 6; side++ )
 	{
-		for( int x = 0; x < ENVPROBE_CAPTURE_SIZE; x++ )
+		for( int x = 0; x < faceSize; x++ )	// TRACK J ( WP-J33 ): faceSize, here and below
 		{
 			const int bx = x / block;
-			for( int y = 0; y < ENVPROBE_CAPTURE_SIZE; y++ )
+			for( int y = 0; y < faceSize; y++ )
 			{
 				const int by = y / block;
 				const int bin = ( side * LIGHTGRID_COSINE_FACE_SIZE + by ) * LIGHTGRID_COSINE_FACE_SIZE + bx;
-				const idVec3 dir = MapXYSToDirection( x, y, side, ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
+				const idVec3 dir = MapXYSToDirection( x, y, side, faceSize, faceSize );
 
 				int axis, texelX, texelY;
-				R_CubeMapTexelHDR16F( dir, ENVPROBE_CAPTURE_SIZE, axis, texelX, texelY );
+				R_CubeMapTexelHDR16F( dir, faceSize, axis, texelX, texelY );
 
 				// R_SampleCubeMapHDR16F: u = x; v = y;
-				const float uu = 2.0f * ( float( texelX ) * invDstSize ) - 1.0f;
-				const float vv = 2.0f * ( float( texelY ) * invDstSize ) - 1.0f;
+				const float uu = 2.0f * ( ( float( texelX ) + centre ) * invDstSize ) - 1.0f;
+				const float vv = 2.0f * ( ( float( texelY ) + centre ) * invDstSize ) - 1.0f;
 				const float texelArea = CubemapTexelSolidAngle( uu, vv, invDstSize );
 
 				if( IsNAN( dir ) || IsNAN( texelArea ) )
@@ -1360,7 +1394,7 @@ static int R_BuildLightGridCosineTable( lightGridCosineTable_t* table )
 				lightGridCosineSample_t& s = table->samples[numSamples++];
 				s.texelArea = texelArea;
 				s.face = axis;
-				s.texel = ( texelY * ENVPROBE_CAPTURE_SIZE + texelX ) * 3;
+				s.texel = ( texelY * faceSize + texelX ) * 3;
 				s.bin = bin;
 			}
 		}
@@ -1433,25 +1467,26 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 		}
 		binDirs = parms->cosineTable->binDirs;
 	}
-	else	// bakeLightGrids -exactSh: the same sum, with no table under it
+	else	// bakeLightGrids -exactSh: the same sum, with no table under it ( TRACK J ( WP-J33 ): refused below 256, so the corner rule holds )
 	{
-		const float invDstSize = 1.0f / float( ENVPROBE_CAPTURE_SIZE );
-		const int block = ENVPROBE_CAPTURE_SIZE / LIGHTGRID_COSINE_FACE_SIZE;
+		const int faceSize = parms->faceSize;	// TRACK J ( WP-J33 ), here and below
+		const float invDstSize = 1.0f / float( faceSize );
+		const int block = faceSize / LIGHTGRID_COSINE_FACE_SIZE;
 		localBinDirs.Zero();
 		for( int side = 0; side < 6; side++ )
 		{
-			for( int x = 0; x < ENVPROBE_CAPTURE_SIZE; x++ )
+			for( int x = 0; x < faceSize; x++ )
 			{
 				const int bx = x / block;
-				for( int y = 0; y < ENVPROBE_CAPTURE_SIZE; y++ )
+				for( int y = 0; y < faceSize; y++ )
 				{
 					const int by = y / block;
 					const int bin = ( side * LIGHTGRID_COSINE_FACE_SIZE + by ) * LIGHTGRID_COSINE_FACE_SIZE + bx;
-					const idVec3 dir = MapXYSToDirection( x, y, side, ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
+					const idVec3 dir = MapXYSToDirection( x, y, side, faceSize, faceSize );
 
 					float u, v;
 					idVec3 radiance;
-					R_SampleCubeMapHDR16F( dir, ENVPROBE_CAPTURE_SIZE, buffers, &radiance[0], u, v );
+					R_SampleCubeMapHDR16F( dir, faceSize, buffers, &radiance[0], u, v );
 
 					radiance[0] = Max( 0.0f, radiance[0] );
 					radiance[1] = Max( 0.0f, radiance[1] );
@@ -1484,8 +1519,16 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 	// D5: the sum's own L1 dipole per channel; E1( dir )_c = ( dipole[c] * dir ) / ( 2 * PI )
 	const float dirGain = parms->dirGain;
 	const bool applyDirGain = ( dirGain > 1.0f );
+	// ---- TRACK J ( WP-J33 ) ----
+	// the bounce-0 store ( ray bake only ): bounce 0 keeps this sum's tile and dipoles before D5 and the floor; a later
+	// bounce adds them to its own, which equals a full re-trace because both parts are linear in the face radiance and
+	// clamped at 0 per texel before the binning ( lanes/j/J33/NOTES.md B.3 item 3 )
+	float* const bounce0 = ( parms->bounce0Mode != LIGHTGRID_BOUNCE0_NONE ) ? parms->bounce0 : NULL;
+	const bool storeBounce0 = ( bounce0 != NULL && parms->bounce0Mode == LIGHTGRID_BOUNCE0_STORE );
+	const bool addBounce0 = ( bounce0 != NULL && parms->bounce0Mode == LIGHTGRID_BOUNCE0_ADD );
+	// ---- END TRACK J ----
 	idVec3 dipole[3] = { vec3_zero, vec3_zero, vec3_zero };
-	if( applyDirGain )
+	if( applyDirGain || bounce0 != NULL )	// TRACK J ( WP-J33 ): the store keeps the dipoles on every bounce
 	{
 		for( int b = 0; b < LIGHTGRID_COSINE_BINS; b++ )
 		{
@@ -1496,6 +1539,27 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 			dipole[2] += w * f.z;
 		}
 	}
+	// ---- TRACK J ( WP-J33 ) ----
+	if( bounce0 != NULL )
+	{
+		float* storedDipole = bounce0 + LIGHTGRID_BOUNCE0_TILE_FLOATS;
+		for( int c = 0; c < 3; c++ )
+		{
+			if( storeBounce0 )
+			{
+				storedDipole[c * 3 + 0] = dipole[c].x;
+				storedDipole[c * 3 + 1] = dipole[c].y;
+				storedDipole[c * 3 + 2] = dipole[c].z;
+			}
+			else
+			{
+				dipole[c].x += storedDipole[c * 3 + 0];
+				dipole[c].y += storedDipole[c * 3 + 1];
+				dipole[c].z += storedDipole[c * 3 + 2];
+			}
+		}
+	}
+	// ---- END TRACK J ----
 
 	const float invPi = 1.0f / idMath::PI;
 	const float invTwoPi = 1.0f / ( 2.0f * idMath::PI );
@@ -1521,6 +1585,26 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 				}
 			}
 			irrad *= invPi;
+
+			// ---- TRACK J ( WP-J33 ) ----
+			if( bounce0 != NULL )
+			{
+				const int t = ( y * parms->outWidth + x ) * 3;
+				assert( t + 2 < LIGHTGRID_BOUNCE0_TILE_FLOATS );
+				if( storeBounce0 )
+				{
+					bounce0[t + 0] = irrad.x;
+					bounce0[t + 1] = irrad.y;
+					bounce0[t + 2] = irrad.z;
+				}
+				else if( addBounce0 )
+				{
+					irrad.x += bounce0[t + 0];
+					irrad.y += bounce0[t + 1];
+					irrad.z += bounce0[t + 2];
+				}
+			}
+			// ---- END TRACK J ----
 
 			if( applyDirGain )
 			{
@@ -1573,8 +1657,9 @@ void CalculateLightGridPointJob( calcLightGridPointParms_t* parms )
 	}
 	// ---- END TRACK J ----
 
-	const float invDstSize = 1.0f / float( ENVPROBE_CAPTURE_SIZE );
-	const idVec2i sourceImageSize( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
+	const int faceSize = parms->faceSize;	// TRACK J ( WP-J33 ): -exactSh's loop below; refused with rays below 256
+	const float invDstSize = 1.0f / float( faceSize );
+	const idVec2i sourceImageSize( faceSize, faceSize );
 
 	// build L4 Spherical Harmonics from source image
 	SphericalHarmonicsT<idVec3, 4> shRadiance;
@@ -1628,7 +1713,7 @@ void CalculateLightGridPointJob( calcLightGridPointParms_t* parms )
 
 				float u, v;
 				idVec3 radiance;
-				R_SampleCubeMapHDR16F( dir, ENVPROBE_CAPTURE_SIZE, buffers, &radiance[0], u, v );
+				R_SampleCubeMapHDR16F( dir, faceSize, buffers, &radiance[0], u, v );	// TRACK J ( WP-J33 ): faceSize
 
 				//radiance = dir * 0.5 + idVec3( 0.5f, 0.5f, 0.5f );
 
@@ -1657,6 +1742,29 @@ void CalculateLightGridPointJob( calcLightGridPointParms_t* parms )
 			}
 		}
 	}
+
+	// ---- TRACK J ( WP-J33 ) ----
+	// the bounce-0 store with -harmonics: the 25 RGB coefficients, linear in the face radiance as the tile's sum is
+	if( parms->bounce0 != NULL && parms->bounce0Mode != LIGHTGRID_BOUNCE0_NONE )
+	{
+		for( int i = 0; i < shSize( 4 ); i++ )
+		{
+			float* stored = parms->bounce0 + i * 3;
+			if( parms->bounce0Mode == LIGHTGRID_BOUNCE0_STORE )
+			{
+				stored[0] = shRadiance[i].x;
+				stored[1] = shRadiance[i].y;
+				stored[2] = shRadiance[i].z;
+			}
+			else
+			{
+				shRadiance[i].x += stored[0];
+				shRadiance[i].y += stored[1];
+				shRadiance[i].z += stored[2];
+			}
+		}
+	}
+	// ---- END TRACK J ----
 
 #if STORE_LIGHTGRID_SHDATA
 	for( int i = 0; i < shSize( 4 ); i++ )
@@ -1790,6 +1898,9 @@ static void R_PrepareLightGridJob( calcLightGridPointParms_t* jobParms, const ba
 	jobParms->cosineTable = bake->cosineTable;
 	jobParms->dirGain = bake->activeDirGain;
 	jobParms->useHarmonics = bake->useHarmonics;
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J33 ): the store pointer and mode are the ray bake's to set; a capture job keeps them NULL / NONE ----
+	jobParms->faceSize = ( bake->lightGridFaceSize > 0 ) ? bake->lightGridFaceSize : ENVPROBE_CAPTURE_SIZE;
 	// ---- END TRACK J ----
 }
 
@@ -2086,6 +2197,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	// the owner's choice: -harmonics keeps today's SH tile; the default makes the tile straight from the faces
 	bake->useHarmonics = useHarmonics;
 	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J33 ): the capture's faces; the ray bake sets its rayFace here ----
+	bake->lightGridFaceSize = ENVPROBE_CAPTURE_SIZE;
+	// ---- END TRACK J ----
 	if( useHarmonics && !exactSh )
 	{
 		//puncho - concurrency RB3-01: recorded in the context before it is filled; a failed allocation is the engine's
@@ -2095,7 +2209,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			common->Error( "bakeLightGrids: out of memory for the SH table" );
 		}
-		bake->shTableNum = R_BuildLightGridShTable( bake->shTable );
+		bake->shTableNum = R_BuildLightGridShTable( bake->shTable, bake->lightGridFaceSize );	// TRACK J ( WP-J33 ): faceSize
 	}
 	// ---- TRACK J ( WP-J7 ) ----
 	if( !useHarmonics && !exactSh )
@@ -2113,7 +2227,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			common->Error( "bakeLightGrids: out of memory for the cosine sample table" );
 		}
-		bake->cosineTable->numSamples = R_BuildLightGridCosineTable( bake->cosineTable );
+		bake->cosineTable->numSamples = R_BuildLightGridCosineTable( bake->cosineTable, bake->lightGridFaceSize );	// TRACK J ( WP-J33 ): faceSize
 	}
 	// ---- END TRACK J ----
 	uint64 stageTime = bake->startMicroSec;
