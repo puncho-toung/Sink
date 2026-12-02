@@ -82,6 +82,21 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		const uint atri = qa.CandidateInstanceID() + qa.CandidatePrimitiveIndex();
 		additiveColor += RB_AdditiveColor( t_Surfaces[asuint( t_Tris[atri].w )], atri, qa.CandidateTriangleBarycentrics(), qa.CandidateTriangleRayT() * bc.parms.z );
 	}
+	// part D: the census asks whether the ray crossed a translucent surface the scene leaves out, up to a unit beyond its hit
+	if( ( bc.extra.w & RB_EXTRA_CENSUS ) != 0 )
+	{
+		additive = min( additive, 0x3FFFFFFFu );
+		RayDesc leftRay = ray;
+		leftRay.TMax = isHit ? q.CommittedRayT() + 1.0 : 1e30;
+		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> ql;
+		ql.TraceRayInline( t_Scene, RAY_FLAG_NONE, RB_MASK_LEFTOUT, leftRay );
+		bool crossed = false;
+		while( ql.Proceed() )
+		{
+			crossed = true;
+		}
+		hit.w |= crossed ? RB_HIT_LEFTOUT : 0u;
+	}
 	hit.w |= min( additive, 0x7FFFFFFFu );
 	u_Additive[index] = float4( additiveColor, 0.0 );
 

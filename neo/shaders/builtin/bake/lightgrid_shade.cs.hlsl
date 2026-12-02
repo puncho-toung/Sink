@@ -315,7 +315,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 					const uint rec = t_LightList[li];
 					const bakeLight_t BL = t_Lights[rec];
 					const uint lflags = asuint( BL.originFlags.w );
-					if( ( lflags & RB_LIGHT_BLEND ) != 0 )
+					if( ( lflags & ( RB_LIGHT_BLEND | RB_LIGHT_FOG ) ) != 0 )
 					{
 						continue;		// after the unlit stages, below
 					}
@@ -352,20 +352,39 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			}
 #if USE_PBR
 			// bite 8, after every interaction of both programs: the unlit stages ( DrawShaderPasses ), the additive surfaces in
-			// front ( drawn after them ), then the blend lights ( FogAllLights, last ); the fog lights are not drawn ( owed )
+			// front ( drawn after them ), then the blend and fog lights ( FogAllLights, last ). Part D: a light filter's pass
+			// ( RB_EXTRA_LIGHTS_ONLY ) takes the lights alone through the chain, by its slope
+			const bool lightsOnly = ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) != 0;
 			const uint lastStage = surf.extra.z + surf.extra.w;
 			for( uint si = surf.extra.z; si < lastStage; si++ )
 			{
 				const bakeStage_t S = t_Stages[si];
-				radiance = RB_Blend( radiance, RB_StageColor( S, st, stDx, stDy, -1.0, vcol ), S.image.y );
+				const float4 src = RB_StageColor( S, st, stDx, stDy, -1.0, vcol );
+				radiance = lightsOnly ? radiance * RB_BlendSlope( src, S.image.y ) : RB_Blend( radiance, src, S.image.y );
 			}
-			radiance += t_Additive[index].rgb;
+			if( !lightsOnly )
+			{
+				radiance += t_Additive[index].rgb;
+			}
 			const uint lastLight = surf.lights.x + surf.lights.y;
 			for( uint bi = surf.lights.x; bi < lastLight; bi++ )
 			{
 				const uint rec = t_LightList[bi];
 				const bakeLight_t BL = t_Lights[rec];
-				if( ( asuint( BL.originFlags.w ) & RB_LIGHT_BLEND ) == 0 )
+				const uint bflags = asuint( BL.originFlags.w );
+				if( ( bflags & RB_LIGHT_FOG ) != 0 )
+				{
+					// part D: a fog light on its surface, where the hit is inside its volume ( the capture draws the
+					// interaction's triangles; a triangle that crosses the volume's side is fogged whole there: not followed )
+					const bakeFog_t F = t_Fogs[BL.ext.x];
+					if( RB_FogInside( F, P ) )
+					{
+						const float4 fc = RB_FogColor( F, origin, RB_FaceAxis( side ), P );
+						radiance = radiance * ( 1.0 - fc.a ) + ( lightsOnly ? float3( 0.0, 0.0, 0.0 ) : fc.rgb * fc.a );
+					}
+					continue;
+				}
+				if( ( bflags & RB_LIGHT_BLEND ) == 0 )
 				{
 					continue;
 				}
@@ -380,21 +399,31 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				// the blend light's binding set takes the border sampler ( BINDING_LAYOUT_BLENDLIGHT ); behind the projection's plane
 				// ( Q <= 0 ) its coordinates leave the image: the border's 0, as there
 				const float4 c = ( projQ > 0.0 ) ? RB_LightImages( L, BL.ext.x, BL.ext.y, projS, projT, projQ, fallS, dPdx, dPdy, s_LightBorder ) : float4( 0.0, 0.0, 0.0, 0.0 );
-				radiance = RB_Blend( radiance, sRGBAToLinearRGBA( c * L.color ), BL.ext.w );
+				const float4 bsrc = sRGBAToLinearRGBA( c * L.color );
+				radiance = lightsOnly ? radiance * RB_BlendSlope( bsrc, BL.ext.w ) : RB_Blend( radiance, bsrc, BL.ext.w );
 			}
 #endif
 		}
 #if USE_PBR
-		else
+		else if( ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) == 0 )
 		{
 			radiance += t_Additive[index].rgb;
 		}
 #endif
 	}
 #if USE_PBR
-	else
+	else if( ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) == 0 )
 	{
 		radiance += t_Additive[index].rgb;		// a miss: the additive surfaces the ray crossed
+	}
+	// part D: the fog volumes' far faces, over every ray whose hit lies beyond one ( a miss too )
+	if( bc.extra.y > 0 )
+	{
+		uint fside;
+		const float3 fdir = RB_RayDirection( r, fside );
+		float3 fadd = float3( 0.0, 0.0, 0.0 );
+		const float3 fslope = RB_FogVolumes( t_Probes[probe].xyz, fdir, RB_FaceAxis( fside ), asfloat( hit.y ), fadd );
+		radiance = radiance * fslope + ( ( ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) != 0 ) ? float3( 0.0, 0.0, 0.0 ) : fadd );
 	}
 #endif
 

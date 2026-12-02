@@ -105,6 +105,13 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		}
 	}
 
+	// part D: the census ( RB_EXTRA_CENSUS ): blue's sign marks a ray that crossed a translucent surface the scene leaves out
+	// ( within a unit beyond its hit: decals lie on walls ); blue stays 1 on a hit and becomes -0.5 on a miss
+	if( bc.mode.x == RB_SHADE_DISTANCE && ( bc.extra.w & RB_EXTRA_CENSUS ) != 0 && ( hit.w & RB_HIT_LEFTOUT ) != 0 )
+	{
+		radiance.b = ( hit.x != RB_NO_HIT ) ? -1.0 : -0.5;
+	}
+
 	u_Radiance[index] = float4( radiance, 0.0 );
 
 	const uint numShadow = WaveActiveSum( shadowRays );

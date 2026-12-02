@@ -2063,14 +2063,119 @@ static int R_LightGridRayTexelCheck( const int faceSize )
 	return bad;
 }
 
+// part D, bite 10: the back-face census ( design 2.11 ): per probe the share of its rays ( rayFace32 raySub1, no culling ) that
+// hit a back face. A probe over a quarter sits inside a prop or a wall that the area BSP does not see ( detail geometry )
+struct rayCensus_t
+{
+	int		probes;
+	int		over;			// over a quarter of the rays on back faces
+	int		marked;			// marked invalid by rayValid
+	int		bins[5];		// 0, up to 5 %, up to 25 %, up to 50 %, more
+	double	ms;				// the census's wall time
+	int		storeNext;		// the bounce-0 store's next free probe ( bite 9 )
+};
+
+static const float RAYBAKE_BACK_FACE_SHARE = 0.25f;
+
+static void R_LightGridRayCensusAdd( rayCensus_t& c, int back )
+{
+	const float share = back / ( float )RAYBAKE_CENSUS_RAYS;
+	c.probes++;
+	c.bins[( back == 0 ) ? 0 : ( share <= 0.05f ) ? 1 : ( share <= 0.25f ) ? 2 : ( share <= 0.5f ) ? 3 : 4]++;
+	if( share > RAYBAKE_BACK_FACE_SHARE )
+	{
+		c.over++;
+	}
+}
+
+static void R_LightGridRayCensusPrint( const char* label, const rayCensus_t& c, bool rayValid )
+{
+	common->Printf( "rays: census %s: %i probes; rays on back faces ( rayFace32 raySub1, no culling ): none %i, up to 5 %% %i, up to 25 %% %i, up to 50 %% %i, more %i; over a quarter %i%s; %.1f s\n",
+					label, c.probes, c.bins[0], c.bins[1], c.bins[2], c.bins[3], c.bins[4], c.over, rayValid ? va( ", marked invalid %i ( rayValid )", c.marked ) : " ( none marked: rayValid not given )", c.ms * 0.001 );
+}
+
+// part D: what a bounce of an area needs besides the trace's parameters
+struct rayAreaBounce_t
+{
+	int						bounce;
+	float*					store;			// the bounce-0 store, NULL: none ( one bounce, or rayNoShortcut )
+	int*					areaFirst;		// the area's first probe in the store ( set on bounce 0 )
+	int*					areaCount;		// its probes ( set on bounce 0, checked later )
+	int*					storeNext;
+	bool					rayValid;
+	idList<int, TAG_RENDER>*	invalid;	// the area's points rayValid marked ( indexes into lightGridPoints )
+	rayCensus_t*			census;
+	int						areaNum;
+};
+
 // an area's probes by rays, in the capture's order and through its stream: jobs made, faces traced in batches of
-// LIGHTGRID_STREAM_BATCH, each full batch submitted as the capture submits it
+// LIGHTGRID_STREAM_BATCH, each full batch submitted as the capture submits it. Part D: on bounce 0 the census first ( and
+// rayValid's marks ); each job's place in the bounce-0 store, stored on bounce 0 and added on the later bounces
 static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], lightGridStream_t& stream, bakeContext_t* bake, bool streamJobs,
-								int numThreads, const rayBakeTraceParms_t& parms, CommandlineProgressBar& progressBar, rayBakeTimes_t& times, uint64& stageTime )
+								int numThreads, const rayBakeTraceParms_t& parms, CommandlineProgressBar& progressBar, rayBakeTimes_t& times, uint64& stageTime,
+								const rayAreaBounce_t& ab )
 {
 	idVec3 origins[LIGHTGRID_STREAM_BATCH];
 	calcLightGridPointParms_t* pending[LIGHTGRID_STREAM_BATCH];
 	int numPending = 0;
+
+	// the census on bounce 0: every valid probe of the area, before its jobs are made
+	if( ab.bounce == 0 )
+	{
+		const uint64 censusStart = Sys_Microseconds();
+		idList<idVec3, TAG_RENDER> probeOrigins;
+		idList<int, TAG_RENDER> probeIndexes;
+		for( int i = 0; i < area->lightGrid.lightGridBounds[0]; i++ )
+		{
+			for( int j = 0; j < area->lightGrid.lightGridBounds[1]; j++ )
+			{
+				for( int k = 0; k < area->lightGrid.lightGridBounds[2]; k++ )
+				{
+					const int index = i * gridStep[0] + j * gridStep[1] + k * gridStep[2];
+					if( area->lightGrid.lightGridPoints[index].valid )
+					{
+						probeOrigins.Append( area->lightGrid.lightGridPoints[index].origin );
+						probeIndexes.Append( index );
+					}
+				}
+			}
+		}
+		idList<int, TAG_RENDER> back, hits;
+		back.SetNum( probeOrigins.Num() );
+		hits.SetNum( probeOrigins.Num() );
+		if( probeOrigins.Num() > 0 && !R_RayBakeCensus( probeOrigins.Ptr(), probeOrigins.Num(), back.Ptr(), hits.Ptr(), NULL, NULL ) )
+		{
+			common->Error( "bakeLightGrids rays: the census failed" );
+		}
+		int over = 0;
+		for( int p = 0; p < probeOrigins.Num(); p++ )
+		{
+			R_LightGridRayCensusAdd( *ab.census, back[p] );
+			if( back[p] / ( float )RAYBAKE_CENSUS_RAYS <= RAYBAKE_BACK_FACE_SHARE )
+			{
+				continue;
+			}
+			if( over++ < 16 )
+			{
+				const idVec3& o = probeOrigins[p];
+				common->Printf( "rays: census area %i: probe %i at ( %.1f %.1f %.1f ): %.1f %% of its rays on back faces, %.1f %% hit%s\n", ab.areaNum, probeIndexes[p], o.x, o.y, o.z,
+								100.0f * back[p] / RAYBAKE_CENSUS_RAYS, 100.0f * hits[p] / RAYBAKE_CENSUS_RAYS, ab.rayValid ? ": marked invalid" : "" );
+			}
+			if( ab.rayValid )
+			{
+				area->lightGrid.lightGridPoints[probeIndexes[p]].valid = 0;
+				ab.invalid->Append( probeIndexes[p] );
+				ab.census->marked++;
+			}
+		}
+		if( over > 16 )
+		{
+			common->Printf( "rays: census area %i: %i more probes over a quarter\n", ab.areaNum, over - 16 );
+		}
+		ab.census->ms += ( Sys_Microseconds() - censusStart ) * 0.001;
+		stageTime = R_BakeStage( bake, BAKE_STAGE_BACKEND, stageTime );
+	}
+	int order = 0;		// the probe's place in the area, the same ( i, j, k ) order every bounce
 
 	auto flush = [&]()
 	{
@@ -2125,6 +2230,18 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 				jobParms->gridCoord[0] = i;
 				jobParms->gridCoord[1] = j;
 				jobParms->gridCoord[2] = k;
+				// part D: the job's place in the bounce-0 store ( R_PrepareLightGridJob leaves it as set here )
+				if( ab.store != NULL )
+				{
+					if( ab.bounce == 0 && order == 0 )
+					{
+						*ab.areaFirst = *ab.storeNext;
+					}
+					const int64 slot = ( int64 )*ab.areaFirst + order;
+					jobParms->bounce0 = ab.store + slot * LIGHTGRID_BOUNCE0_FLOATS;
+					jobParms->bounce0Mode = ( ab.bounce == 0 ) ? LIGHTGRID_BOUNCE0_STORE : LIGHTGRID_BOUNCE0_ADD;
+				}
+				order++;
 				origins[numPending] = gridPoint->origin;
 				pending[numPending++] = jobParms;
 				if( numPending == LIGHTGRID_STREAM_BATCH )
@@ -2137,6 +2254,20 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 	if( numPending > 0 )
 	{
 		flush();
+	}
+
+	// part D: the store's places hold only if every bounce makes the same probes in the same order
+	if( ab.store != NULL )
+	{
+		if( ab.bounce == 0 )
+		{
+			*ab.areaCount = order;
+			*ab.storeNext += order;
+		}
+		else if( order != *ab.areaCount )
+		{
+			common->Error( "bakeLightGrids rays: area %i has %i probes on bounce %i and %i on bounce 1", ab.areaNum, order, ab.bounce + 1, *ab.areaCount );
+		}
 	}
 }
 
@@ -2205,6 +2336,7 @@ static void R_LightGridRayInfo( const int faceSize, const int sub, const int bou
 	halfFloat_t* faces[LIGHTGRID_STREAM_BATCH * 6];
 	int nonFinite = 0;
 	rayBakeTraceParms_t parms;
+	memset( &parms, 0, sizeof( parms ) );	// TRACK J ( WP-J33 ) part D: the new fields 0
 	parms.cullBackFaces = true;
 	parms.nearPlane = 0.0f;
 
@@ -2229,6 +2361,51 @@ static void R_LightGridRayInfo( const int faceSize, const int sub, const int bou
 		}
 		R_RayBakePrintTimes( "rayInfo facing ( no culling )", t, 32, 1 );
 		parms.cullBackFaces = true;
+	}
+
+	// part D, bite 10: the back-face census of every probe of the map ( gate 9's list )
+	{
+		rayCensus_t c;
+		memset( &c, 0, sizeof( c ) );
+		idList<int, TAG_RENDER> back, hits, left;
+		back.SetNum( all.Num() );
+		hits.SetNum( all.Num() );
+		left.SetNum( all.Num() );
+		const uint64 censusStart = Sys_Microseconds();
+		if( !R_RayBakeCensus( all.Ptr(), all.Num(), back.Ptr(), hits.Ptr(), left.Ptr(), NULL ) )
+		{
+			return;
+		}
+		c.ms = ( Sys_Microseconds() - censusStart ) * 0.001;
+		// the translucent surfaces the scene leaves out ( RB-2: decals, glass ): the share of each probe's rays that cross one
+		// up to a unit beyond their hit ( a decal lies on its wall ), the most a probe's tile can move by them for a filter
+		// that darkens fully; the probes by that share
+		int leftBins[5] = { 0, 0, 0, 0, 0 };
+		double leftSum = 0.0;
+		int leftWorst = 0;
+		for( int p = 0; p < all.Num(); p++ )
+		{
+			const float share = left[p] / ( float )RAYBAKE_CENSUS_RAYS;
+			leftBins[( left[p] == 0 ) ? 0 : ( share <= 0.01f ) ? 1 : ( share <= 0.05f ) ? 2 : ( share <= 0.10f ) ? 3 : 4]++;
+			leftSum += share;
+			if( left[p] > left[leftWorst] )
+			{
+				leftWorst = p;
+			}
+		}
+		common->Printf( "rays: census rayInfo: rays through left-out translucent surfaces ( decals, glass ): none %i probes, up to 1 %% %i, up to 5 %% %i, up to 10 %% %i, more %i; mean %.2f %%; most %.1f %% at ( %.1f %.1f %.1f )\n",
+						leftBins[0], leftBins[1], leftBins[2], leftBins[3], leftBins[4], 100.0 * leftSum / Max( 1, all.Num() ),
+						100.0f * left[leftWorst] / RAYBAKE_CENSUS_RAYS, all[leftWorst].x, all[leftWorst].y, all[leftWorst].z );
+		for( int p = 0; p < all.Num(); p++ )
+		{
+			R_LightGridRayCensusAdd( c, back[p] );
+			if( back[p] / ( float )RAYBAKE_CENSUS_RAYS > RAYBAKE_BACK_FACE_SHARE && c.over <= 16 )
+			{
+				common->Printf( "rays: census probe at ( %.1f %.1f %.1f ): %.1f %% of its rays on back faces, %.1f %% hit\n", all[p].x, all[p].y, all[p].z,
+								100.0f * back[p] / RAYBAKE_CENSUS_RAYS, 100.0f * hits[p] / RAYBAKE_CENSUS_RAYS );
+			}
+		}
+		R_LightGridRayCensusPrint( "rayInfo", c, false );
 	}
 
 	// part C: the real shade's trial first, then bite 6's stand-in on the same probes ( the cost the two shades differ by ),
@@ -2374,6 +2551,7 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 	tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
 
 	rayBakeTraceParms_t parms;
+	memset( &parms, 0, sizeof( parms ) );	// TRACK J ( WP-J33 ) part D: the new fields 0
 	parms.faceSize = size;
 	parms.sub = 1;
 	parms.cullBackFaces = true;
@@ -2676,6 +2854,11 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	int raySub = 2;					// raySub<k>: sub-rays a texel side for bounce 0
 	bool rayInfo = false;			// rayInfo: the scene's counts and sizes and the timed trial; no bake
 	int rayCompare = 0;				// rayCompare<n>: the first n probes of each area by both sources; no bake
+	bool rayBounceBC6H = false;		// part D: a later bounce reads the BC6H atlases, as a capture does ( gate 3a )
+	bool rayNoShortcut = false;		// part D: a later bounce traces and shades in full, the bounce term added ( gate 3b's reference )
+	bool rayValid = false;			// part D: a probe whose rays hit back faces more than a quarter of the time is marked invalid
+	int rayBatch = 0;				// part D: rayBatch<n>, at most n probes a GPU batch ( gate 6 )
+	idList<int, TAG_RENDER> rayLights;	// part D: rayLight<n>, the light filter ( the world's light def n; repeatable ): those lights alone
 	// ---- END TRACK J ----
 
 	bool helpRequested = false;
@@ -2825,6 +3008,34 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				rayCompare = Max( 1, atoi( option ) );
 			}
 		}
+		else if( option.Icmp( "rayBounceBC6H" ) == 0 )
+		{
+			rayBounceBC6H = true;
+		}
+		else if( option.Icmp( "rayNoShortcut" ) == 0 )
+		{
+			rayNoShortcut = true;
+		}
+		else if( option.Icmp( "rayValid" ) == 0 )
+		{
+			rayValid = true;
+		}
+		else if( option.IcmpPrefix( "rayBatch" ) == 0 )
+		{
+			option = option.Right( option.Length() - 8 );
+			if( R_BakeSwitchNumber( option, "rayBatch" ) )
+			{
+				rayBatch = Max( 1, atoi( option ) );
+			}
+		}
+		else if( option.IcmpPrefix( "rayLight" ) == 0 )
+		{
+			option = option.Right( option.Length() - 8 );
+			if( R_BakeSwitchNumber( option, "rayLight" ) )
+			{
+				rayLights.AddUnique( Max( 0, atoi( option ) ) );
+			}
+		}
 		// ---- END TRACK J ----
 		else if( option.Icmp( "h" ) == 0 || option.Icmp( "help" ) == 0 )
 		{
@@ -2857,7 +3068,12 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " fastReadback : read a probe's six captured faces with one wait instead of one wait a face\n" );
 		idLib::Printf( " exactStream : capture a whole area before running its jobs instead of batches of %i probes\n", LIGHTGRID_STREAM_BATCH );
 		// ---- TRACK J ( WP-J33 ) ----
-		idLib::Printf( " rays : fill the probes' faces by ray queries ( Vulkan, the engine started with +set r_bakeRayTracing 1 ); bounce 1 only until the bounces are built; the lights a forward record expresses, the materials' lit stages ( part C )\n" );
+		idLib::Printf( " rays : fill the probes' faces by ray queries ( Vulkan, the engine started with +set r_bakeRayTracing 1 ): every light kind, fog and blend lights, the materials' lit and unlit stages; later bounces by the shortcut ( bounce 0's tile kept, the bounce term traced alone )\n" );
+		idLib::Printf( " rayBounceBC6H : a later bounce reads the BC6H atlases a capture reads ( default: the bake's own atlases at full precision )\n" );
+		idLib::Printf( " rayNoShortcut : a later bounce is traced and shaded in full ( shadow rays again ), not by the shortcut\n" );
+		idLib::Printf( " rayValid : a probe whose rays hit back faces more than a quarter of the time ( inside a prop or a wall ) is marked invalid; the census is printed either way\n" );
+		idLib::Printf( " rayBatch[num] : at most num probes a GPU batch ( default: as many as fit, up to 32 )\n" );
+		idLib::Printf( " rayLight[num] : the light filter: only the world's light def num ( repeatable ), the lights alone ( no unlit stage, additive surface or fog colour adds ); blend and fog lights always\n" );
 		idLib::Printf( " capture : the faces by six engine renders a probe ( the default )\n" );
 		idLib::Printf( " rayFace[32|64|128|256] : the ray faces' size ( default 64 )\n" );
 		idLib::Printf( " raySub[num] : sub-rays a texel side for the first bounce ( default 2 )\n" );
@@ -2910,10 +3126,12 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		}
 		const int badTexels = R_LightGridRayTexelCheck( rayFace );
 		common->Printf( "rays: rayFace%i raySub%i; ray directions the job's cube lookup places elsewhere: %i of %i\n", rayFace, raySub, badTexels, 6 * rayFace * rayFace );
-		if( useRays && bounces > 1 && !rayInfo && rayCompare == 0 )
+		if( useRays && !rayInfo && rayCompare == 0 )
 		{
-			common->Printf( "rays: the bounces after the first are not built yet: bounce1 ( and the fog lights and the sky, wobble-sky and reflection-cube stages are not drawn yet: not a bake to keep )\n" );
-			bounces = 1;
+			common->Printf( "rays: %i bounces%s%s%s; sky, wobble-sky and reflection-cube stages and translucent surfaces other than additive ones are not drawn ( RB-2 )\n", bounces,
+							bounces > 1 ? ( rayNoShortcut ? ", later ones traced and shaded in full ( rayNoShortcut )" : ", later ones by the shortcut" ) : "",
+							bounces > 1 ? ( rayBounceBC6H ? ", reading the BC6H atlases ( rayBounceBC6H )" : ", reading the bake's own atlases" ) : "",
+							rayValid ? "; rayValid" : "" );
 		}
 	}
 	// ---- END TRACK J ----
@@ -3098,9 +3316,20 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	memset( &rayParms, 0, sizeof( rayParms ) );
 	rayBakeTimes_t rayTimes;
 	memset( &rayTimes, 0, sizeof( rayTimes ) );
+	// part D: the bounce-0 store's place of each area's first probe, and the probes rayValid marked invalid ( reapplied after
+	// every SetupLightGrid of a later bounce, which validates the points again )
+	idList<int, TAG_RENDER> areaStoreFirst;
+	idList<int, TAG_RENDER> areaStoreCount;
+	idList<idList<int, TAG_RENDER>, TAG_RENDER> rayInvalid;
+	rayCensus_t census;
+	memset( &census, 0, sizeof( census ) );
+	float* bounce0Store = NULL;
 	if( traces )
 	{
-		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0 ) )
+		rayBakeLightFilter_t filter;
+		filter.lightDefs = &rayLights;
+		filter.lightsOnly = true;
+		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL ) )
 		{
 			R_BakeEnd( true );		// releases whatever the scene made
 			return;
@@ -3126,6 +3355,31 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		rayParms.shade = RAYBAKE_SHADE_FULL;
 		rayParms.cullBackFaces = true;
 		rayParms.nearPlane = 0.0f;
+		rayParms.batchProbes = rayBatch;
+		rayParms.bounceGain = bounceGain;
+
+		// part D: one block for the bake, probes x LIGHTGRID_BOUNCE0_FLOATS, indexed by an area's first probe plus the probe's
+		// place in the area's ( i, j, k ) order; freed by R_RayBakeRelease ( R_BakeEnd )
+		areaStoreFirst.SetNum( tr.primaryWorld->NumAreas() );
+		areaStoreCount.SetNum( tr.primaryWorld->NumAreas() );
+		rayInvalid.SetNum( tr.primaryWorld->NumAreas() );
+		for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
+		{
+			areaStoreFirst[a] = -1;
+			areaStoreCount[a] = 0;
+		}
+		if( bounces > 1 && !rayNoShortcut )
+		{
+			bounce0Store = R_RayBakeBounce0Store( ( int64 )totalProcessedProbes * LIGHTGRID_BOUNCE0_FLOATS );
+			if( bounce0Store == NULL )
+			{
+				common->Printf( "bakeLightGrids rays: no memory for the bounce-0 store ( %i probes )\n", totalProcessedProbes );
+				R_BakeEnd( true );
+				return;
+			}
+			common->Printf( "rays: the bounce-0 store: %i probes x %i floats = %.1f MB\n", totalProcessedProbes, LIGHTGRID_BOUNCE0_FLOATS,
+							totalProcessedProbes * ( double )LIGHTGRID_BOUNCE0_FLOATS * sizeof( float ) / ( 1024.0 * 1024.0 ) );
+		}
 	}
 	// ---- END TRACK J ----
 
@@ -3152,11 +3406,44 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		// D5 is the last bounce's only: an earlier bounce has not seen the room yet
 		bake->activeDirGain = ( bounce == bounces - 1 ) ? dirGain : 1.0f;
 		// ---- END TRACK J ----
+		// ---- TRACK J ( WP-J33 ): a later bounce by rays reads the bounce before's atlases; bounce 0 at raySub, later ones at 1 ----
+		if( useRays )
+		{
+			if( bounce > 0 )
+			{
+				if( !R_RayBakeBounceSetup( tr.primaryWorld, prevBounceAtlases, rayBounceBC6H ) )
+				{
+					common->Error( "bakeLightGrids rays: the bounce could not be set up" );
+				}
+				rayParms.sub = 1;
+				rayParms.shade = rayNoShortcut ? RAYBAKE_SHADE_FULL : RAYBAKE_SHADE_BOUNCE;
+				rayParms.addBounce = rayNoShortcut;
+			}
+			else
+			{
+				rayParms.sub = raySub;
+				rayParms.shade = RAYBAKE_SHADE_FULL;
+				rayParms.addBounce = false;
+			}
+		}
+		// ---- END TRACK J ----
 		for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
 		{
 			portalArea_t* area = &tr.primaryWorld->portalAreas[a];
 
 			area->lightGrid.SetupLightGrid( area->globalBounds, tr.primaryWorld->mapName, tr.primaryWorld, areaGridSizes[a], a, tr.primaryWorld->NumAreas(), areaGridLimits[a], true );
+			// ---- TRACK J ( WP-J33 ): rayValid's marks hold every bounce ( SetupLightGrid validates the points again ) ----
+			if( useRays )
+			{
+				for( int m = 0; m < rayInvalid[a].Num(); m++ )
+				{
+					if( rayInvalid[a][m] < area->lightGrid.lightGridPoints.Num() )
+					{
+						area->lightGrid.lightGridPoints[rayInvalid[a][m]].valid = 0;
+					}
+				}
+			}
+			// ---- END TRACK J ----
 
 			stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );	//puncho - concurrency TB0
 
@@ -3233,7 +3520,17 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			// ---- TRACK J ( WP-J33 ): the same jobs in the same order, their faces by rays ----
 			if( useRays )
 			{
-				R_LightGridRayArea( area, gridStep, lgStream, bake, streamJobs, numThreads, rayParms, progressBar, rayTimes, stageTime );
+				rayAreaBounce_t ab;
+				ab.bounce = bounce;
+				ab.store = bounce0Store;
+				ab.areaFirst = &areaStoreFirst[a];
+				ab.areaCount = &areaStoreCount[a];
+				ab.storeNext = &census.storeNext;
+				ab.rayValid = rayValid;
+				ab.invalid = &rayInvalid[a];
+				ab.census = &census;
+				ab.areaNum = a;
+				R_LightGridRayArea( area, gridStep, lgStream, bake, streamJobs, numThreads, rayParms, progressBar, rayTimes, stageTime, ab );
 			}
 			else
 			// ---- END TRACK J ----
@@ -3610,6 +3907,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	if( useRays )
 	{
 		R_RayBakePrintTimes( "bake", rayTimes, rayFace, raySub );
+		R_LightGridRayCensusPrint( "bake", census, rayValid );
 	}
 	// ---- END TRACK J ----
 

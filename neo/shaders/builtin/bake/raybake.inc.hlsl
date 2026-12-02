@@ -17,11 +17,18 @@
 #define RB_MASK_ALPHA		0x02	// visible, alpha-tested ( non-opaque instances: the candidate loop decides; so are casters that spare a light )
 #define RB_MASK_ADDITIVE	0x04	// a translucent surface whose stages only add ( non-opaque )
 #define RB_MASK_CASTER		0x08	// casts shadows
+#define RB_MASK_LEFTOUT		0x10	// part D: a translucent surface the bake does not draw ( RB-2: decals, glass ); only the census looks for it
 
 #define RB_SHADE_STANDIN	0
 #define RB_SHADE_DISTANCE	1
 #define RB_SHADE_NOSHADOW	2
 #define RB_SHADE_FULL		3		// part C: the shade programs ( lightgrid_shade.cs, USE_PBR 0 and 1 )
+#define RB_SHADE_BOUNCE		4		// part D: a later bounce by the shortcut ( lightgrid_bounce.cs alone: the slope of the chain x the bounce term )
+
+#define RB_EXTRA_LIGHTS_ONLY	1	// bc.extra.w: a light filter's pass ( WP-J29 ): the lights alone, no unlit stage, additive surface or fog colour adds
+#define RB_EXTRA_BOUNCE_ADD		2	// bc.extra.w: lightgrid_bounce.cs adds its term to the shades' radiance ( rayNoShortcut, gate 3b's full re-trace )
+#define RB_EXTRA_CENSUS			4	// bc.extra.w: the census ( RB_SHADE_DISTANCE ): the trace also looks for the translucent surfaces left out
+#define RB_HIT_LEFTOUT			0x40000000u	// the hit record's w: the ray crossed a left-out translucent surface ( census only )
 
 #define RB_TRACE_CULL		1		// bc.mode.y: the primary rays cull back faces
 
@@ -30,6 +37,7 @@
 #define RB_LIGHT_AMBIENT	4
 #define RB_LIGHT_BLEND		8		// bite 8: a blend light ( BlendLight ), applied after the unlit stages
 #define RB_LIGHT_MATRIX		16		// bite 8: the record's planes carry the stage's texture matrix: the volume is volumeS, volumeT
+#define RB_LIGHT_FOG		32		// part D: a fog light ( FogPass ): ext.x its entry in t_Fogs; drawn after the unlit stages, as a blend light
 
 #define RB_NO_HIT			0xFFFFFFFFu
 #define RB_NO_INDEX			0xFFFFFFFFu
@@ -58,7 +66,8 @@ struct bakeConstants_t
 {
 	uint4	batch;		// x face size F, y sub-rays a texel side, z probes in the batch, w rays a probe ( 6 F F sub sub )
 	uint4	mode;		// x shade ( RB_SHADE_* ), y trace flags ( RB_TRACE_* ), z lights, w texels a probe ( 6 F F )
-	float4	parms;		// x near plane ( > 0: rayCompare ), y the shadow ray's start offset, z a sub-ray's angular step ( 2 / ( F sub ) ), w unused
+	float4	parms;		// x near plane ( > 0: rayCompare ), y the shadow ray's start offset, z a sub-ray's angular step ( 2 / ( F sub ) ), w the bounce gain ( part D )
+	uint4	extra;		// part D: x the BRDF table's image ( texture table ), y fog lights ( t_Fogs ), z unused, w RB_EXTRA_* flags
 };
 
 struct bakeLight_t
@@ -257,6 +266,81 @@ float3 RB_Blend( float3 dst, float4 src, uint blend )
 	return float3( ( mask & RB_MASK_RED ) ? dst.r : result.r, ( mask & RB_MASK_GREEN ) ? dst.g : result.g, ( mask & RB_MASK_BLUE ) ? dst.b : result.b );
 }
 
+// part D: RB_Blend's slope in dst, per channel. Every blend the bake takes is affine in dst ( RB_Blend = slope x dst + its
+// value at dst 0 ): the source side's factor reads dst only as OTHER_COLOR ( src x dst ) or ONE_MINUS_OTHER_COLOR
+// ( src x ( 1 - dst ) ), the destination side's factor reads only src. A later bounce's term and a light filter's lights
+// go through the chain by this slope alone ( NOTES.md B.3 item 3 )
+float3 RB_BlendSlope( float4 src, uint blend )
+{
+	const uint srcCode = blend & 15;
+	float3 slope = RB_BlendFactor( ( blend >> 4 ) & 15, src.rgb, src.a );
+	if( srcCode == RB_BLEND_OTHER_COLOR )
+	{
+		slope += src.rgb;
+	}
+	else if( srcCode == RB_BLEND_ONE_MINUS_OTHER_COLOR )
+	{
+		slope -= src.rgb;
+	}
+	const uint mask = ( blend >> 8 ) & 7;
+	return float3( ( mask & RB_MASK_RED ) ? 1.0 : slope.r, ( mask & RB_MASK_GREEN ) ? 1.0 : slope.g, ( mask & RB_MASK_BLUE ) ? 1.0 : slope.b );
+}
+
+// part D: a fog light as FogPass draws it ( RenderBackend.cpp FogPass, fog.vs/ps.hlsl ): the fog image by the point's depth
+// along the view's axis, the entering-plane image by the eye's and the point's distances from the fog plane, times the
+// light's colour ( GL_Color: clamped ), to linear with its alpha; drawn with src alpha / one minus src alpha over the
+// lit colour: on the light's surfaces inside its volume, and on the volume's far faces where they are nearer than the hit
+struct bakeFog_t
+{
+	float4	planes[6];		// the light's volume ( baseLightProject: 0 <= s, t, r <= q ): inside where every dot( float4( P, 1 ), plane ) >= 0
+	float4	fogPlane;		// the light's far plane, normalised ( vLight->fogPlane )
+	float4	color;			// the stage's colour, clamped to 0..1 ( GL_Color )
+	float4	parms;			// x a = -0.5 / the fog distance
+	uint4	images;			// x the fog image, y its sampler code, z the entering image, w its sampler code
+};
+
+StructuredBuffer<bakeFog_t>		t_Fogs		: register( t16 VK_DESCRIPTOR_SET( 0 ) );
+
+#define RB_FOG_SCALE	0.001
+#define RB_FOG_ENTER	( ( 64.0 + 1.0 ) / ( 64.0 * 2.0 ) )		// RenderCommon.h FOG_ENTER ( FOG_ENTER_SIZE 64 )
+
+// the ray's segment inside a fog volume: false if none ahead of the eye
+bool RB_FogSegment( bakeFog_t F, float3 origin, float3 dir, out float tEnter, out float tExit )
+{
+	tEnter = -1e30;
+	tExit = 1e30;
+	[unroll]
+	for( int i = 0; i < 6; i++ )
+	{
+		const float f0 = dot( F.planes[i].xyz, origin ) + F.planes[i].w;
+		const float fd = dot( F.planes[i].xyz, dir );
+		if( fd < 0.0 )
+		{
+			tExit = min( tExit, -f0 / fd );
+		}
+		else if( fd > 0.0 )
+		{
+			tEnter = max( tEnter, -f0 / fd );
+		}
+		else if( f0 < 0.0 )
+		{
+			tExit = -1e30;
+		}
+	}
+	return tExit > max( tEnter, 0.0 );
+}
+
+bool RB_FogInside( bakeFog_t F, float3 P )
+{
+	bool inside = true;
+	[unroll]
+	for( int i = 0; i < 6; i++ )
+	{
+		inside = inside && ( dot( F.planes[i].xyz, P ) + F.planes[i].w >= 0.0 );
+	}
+	return inside;
+}
+
 RaytracingAccelerationStructure	t_Scene		: register( t0 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<float4>		t_Probes	: register( t1 VK_DESCRIPTOR_SET( 0 ) );	// xyz the batch's probe origins
 StructuredBuffer<float4>		t_Tris		: register( t3 VK_DESCRIPTOR_SET( 0 ) );	// xyz the triangle's unit normal ( its winding as built ), w asfloat( surface )
@@ -369,6 +453,39 @@ float3 RB_AdditiveColor( bakeSurface_t surf, uint tri, float2 bary, float footpr
 		sum += RB_Blend( float3( 0.0, 0.0, 0.0 ), RB_StageColor( S, st, float2( 0.0, 0.0 ), float2( 0.0, 0.0 ), lod, vcol ), S.image.y );
 	}
 	return sum;
+}
+
+// part D: a fog light's colour at P as the capture's view from eye along its face's axis draws it ( linear, alpha the blend's )
+float4 RB_FogColor( bakeFog_t F, float3 eye, float3 axis, float3 P )
+{
+	// S-0 = a x the view-space z ( -depth along the face's axis ) + 0.5, T-0 = 0.5; S-1 by the eye, T-1 by the point
+	const float depth = dot( P - eye, axis );
+	const float2 uv0 = float2( F.parms.x * -depth + 0.5, 0.5 );
+	const float2 uv1 = float2( RB_FOG_SCALE * ( dot( F.fogPlane.xyz, eye ) + F.fogPlane.w ) + RB_FOG_ENTER, RB_FOG_SCALE * ( dot( F.fogPlane.xyz, P ) + F.fogPlane.w ) + RB_FOG_ENTER );
+	const float2 noGrad = float2( 0.0, 0.0 );
+	const float4 c = RB_StageSample( F.images.x, F.images.y, uv0, 0.0, noGrad, noGrad ) * RB_StageSample( F.images.z, F.images.w, uv1, 0.0, noGrad, noGrad ) * F.color;
+	return sRGBAToLinearRGBA( c );
+}
+
+// part D: what the fog volumes' far faces do to every ray ( FogPass's zeroOneCube, back-sided, depth less ): each volume whose
+// exit lies ahead of the eye and nearer than the hit ( tHit, 1e30 for a miss ) blends its colour there. Returns the slope
+// in the colour below and adds the constant to *add
+float3 RB_FogVolumes( float3 eye, float3 dir, float3 axis, float tHit, inout float3 add )
+{
+	float3 slope = float3( 1.0, 1.0, 1.0 );
+	const uint numFogs = bc.extra.y;
+	for( uint f = 0; f < numFogs; f++ )
+	{
+		const bakeFog_t F = t_Fogs[f];
+		float tEnter, tExit;
+		if( RB_FogSegment( F, eye, dir, tEnter, tExit ) && tExit < tHit )
+		{
+			const float4 c = RB_FogColor( F, eye, axis, eye + dir * tExit );
+			add = add * ( 1.0 - c.a ) + c.rgb * c.a;
+			slope *= ( 1.0 - c.a );
+		}
+	}
+	return slope;
 }
 
 #endif // RB_SCENE

@@ -38,7 +38,8 @@ enum rayBakeShade_t
 	RAYBAKE_SHADE_STANDIN	= 0,	// bite 6's stand-in: N.L and a shadow ray to each shadow-casting light that reaches the hit
 	RAYBAKE_SHADE_DISTANCE	= 1,	// geometry only: red = the hit's distance from the probe, green = 1 on a front face, blue = 1 on a hit
 	RAYBAKE_SHADE_NOSHADOW	= 2,	// the stand-in without shadow rays: a later bounce's cost ( no grid read yet )
-	RAYBAKE_SHADE_FULL		= 3		// part C: the shade programs ( lightgrid_shade.cs, USE_PBR 0 and 1: LL_EvaluateRecord, shadow rays, the materials )
+	RAYBAKE_SHADE_FULL		= 3,	// part C: the shade programs ( lightgrid_shade.cs, USE_PBR 0 and 1: LL_EvaluateRecord, shadow rays, the materials )
+	RAYBAKE_SHADE_BOUNCE	= 4		// part D: a later bounce by the shortcut ( lightgrid_bounce.cs: the bounce term through the chain's slope )
 };
 
 struct rayBakeTraceParms_t
@@ -48,6 +49,20 @@ struct rayBakeTraceParms_t
 	rayBakeShade_t		shade;
 	bool				cullBackFaces;	// the primary rays cull back faces ( the instances of two-sided materials never do )
 	float				nearPlane;		// > 0: a ray starts where it crosses the plane this far along its face's axis ( rayCompare )
+	// part D
+	int					batchProbes;	// > 0: at most this many probes a GPU batch ( rayBatch<n>, gate 6 ); 0: R_RayBakeBatchProbes
+	bool				addBounce;		// RAYBAKE_SHADE_FULL: the bounce term added to the shade's radiance ( rayNoShortcut, gate 3b )
+	float				bounceGain;		// the ambient colour of a grid capture's later bounce ( bounceGain<k> )
+	bool				census;			// RAYBAKE_SHADE_DISTANCE: the census's left-out translucent mark too ( R_RayBakeCensus )
+};
+
+// part D: the light filter ( WP-J29's base and set passes, gate 10 ): NULL lightDefs = every light. A light of the list adds
+// its light; a light that only modifies what lies below ( a blend or a fog light ) is always drawn. lightsOnly: the lights
+// alone through the chain after the lit colour ( no unlit stage, additive surface or fog colour adds: a set's pass )
+struct rayBakeLightFilter_t
+{
+	const idList<int, TAG_RENDER>*	lightDefs;	// indexes into the world's lightDefs
+	bool							lightsOnly;
 };
 
 struct rayBakeTimes_t
@@ -75,7 +90,23 @@ bool	R_RayBakeAvailable( bool printWhy );
 // attributes and the texture table, with the materials' and lights' registers at view's time and global parms ( the
 // primary view's, as a capture takes them ). Prints the counts ( always ) and the sizes and times ( printInfo ). False if
 // nothing could be built ( printed )
-bool	R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo );
+bool	R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter = NULL );
+
+// part D, bite 9: before a later bounce's trace: the previous bounce's atlas of every area the bake wrote ( prevAtlases[a],
+// the bake's RGB16F atlas; an RGBA16F copy is made of each ) or, with useBC6H, the BC6H atlases the reload made, as a capture
+// reads them; each area's grid parameters; and every surface's area by the ambient pass's rule ( the surface bounds' centre,
+// the first valid grid as fallback ). False on an error ( printed )
+bool	R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFloat_t>, TAG_RENDER>& prevAtlases, bool useBC6H );
+
+// part D, bite 9: the bounce-0 store, numFloats floats ( probes x LIGHTGRID_BOUNCE0_FLOATS ), owned by the ray source and
+// freed by R_RayBakeRelease ( R_BakeEnd, any way out ). NULL if it cannot be had
+float*	R_RayBakeBounce0Store( int64 numFloats );
+
+// part D, bite 10: the back-face census of numProbes probes ( rayFace32 raySub1, no culling, no shading ): per probe the rays
+// that hit a back face ( backHits ) and the rays that hit anything ( hits ), of 6 x 32 x 32 rays; leftOut ( may be NULL ): the rays that
+// crossed a translucent surface the scene leaves out ( RB-2: decals, glass ) up to a unit beyond their hit. False on an error
+bool	R_RayBakeCensus( const idVec3* origins, int numProbes, int* backHits, int* hits, int* leftOut, rayBakeTimes_t* times );
+static const int RAYBAKE_CENSUS_RAYS = 6 * 32 * 32;
 
 // traces numProbes probes ( any count; batched inside ) and fills faces[probe * 6 + side] with a newly allocated
 // ( Mem_Alloc ) face of faceSize x faceSize RGB16F texels in the layout CalculateLightGridPointJob reads. Adds the
