@@ -1995,8 +1995,9 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// TRACK J ( WP-J10 ): a light with a lamp draws its legacy interactions with the _ext twin, the only legacy row that holds
 	// the lamp's highlight ( the _def and plain rows stay today's code: one more value across interactionSM's shadow taps cost
 	// a register granule, 48 -> 60 VGPRs, +37 us on mc_underground with no lamp anywhere ); its twin reads the view's switches,
-	// so the rest of the draw is as the view's set draws it. RenderInteractions keeps such a light off the fast path
-	const bool drawLamp = setInteractionShader && !useIBL && !useFastPath && din->vLight != NULL && din->vLight->lampRadius > 0.0f;
+	// so the rest of the draw is as the view's set draws it. The fast path may take it: RB_SetupForFastPathInteractions writes 0
+	// in rpSpecularModifier.w, so the twin reads no anisotropy there
+	const bool drawLamp = setInteractionShader && !useIBL && din->vLight != NULL && din->vLight->lampRadius > 0.0f;
 	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp ) )
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
@@ -2529,10 +2530,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 				// RB end
 			}
 
-			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry; TRACK J
-			// ( WP-J10 ): nor for a light with a lamp, whose draws take the _ext twin, where the fast path's light alpha in
-			// rpSpecularModifier.w would read as an anisotropy )
-			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f && vLight->lampRadius <= 0.0f )
+			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry )
+			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f )
 			{
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 

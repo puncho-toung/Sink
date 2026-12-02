@@ -7672,6 +7672,37 @@ static void SelfTestLightShapeKeys( LightSelfTest& test )
 	first.DefaultProjected();
 	test.Check( first.lampRadius == 24.0f && first.shadowSoftnessOwn && first.shadowSoftness == 2.0f,
 				"WP-J10 LS-05: a type switch keeps the lamp's radius and the shadow's softness" );
+
+	// the game's own reader ( idGameEdit::ParseSpawnArgsToRenderLight -> ParseLightShapeKeys, d3xp/Light.cpp ), which the
+	// renderer takes, over the same values: it must agree with the editor's on every one ( review G-1 of the Qwen pass )
+	bool gameOK = true;
+	for( int i = 0; i < numRadiusValues; i++ )
+	{
+		idDict junk = lamp;
+		junk.Set( "lamp_radius", radiusValues[ i ] );
+		junk.Delete( "shadow_softness" );
+		renderLight_t parsed;
+		gameEdit->ParseSpawnArgsToRenderLight( &junk, &parsed );
+		first.FromDict( &junk );
+		gameOK &= parsed.lampRadius == radiusRead[ i ] && parsed.lampRadius == first.lampRadius && parsed.shadowSoftness == 0.0f;
+	}
+	for( int i = 0; i < numSoftnessValues; i++ )
+	{
+		idDict junk = lamp;
+		junk.Delete( "lamp_radius" );
+		junk.Set( "shadow_softness", softnessValues[ i ] );
+		renderLight_t parsed;
+		gameEdit->ParseSpawnArgsToRenderLight( &junk, &parsed );
+		first.FromDict( &junk );
+		gameOK &= ( parsed.shadowSoftness > 0.0f ) == softnessOwn[ i ] && ( !softnessOwn[ i ] || parsed.shadowSoftness == softnessRead[ i ] )
+				  && ( parsed.shadowSoftness > 0.0f ) == first.shadowSoftnessOwn && parsed.lampRadius == 0.0f;
+	}
+	{
+		renderLight_t parsed;
+		gameEdit->ParseSpawnArgsToRenderLight( &lamp, &parsed );
+		gameOK &= parsed.lampRadius == 24.0f && parsed.shadowSoftness == 2.0f;
+	}
+	test.Check( gameOK, "WP-J10 LS-06: the game's parser ( ParseLightShapeKeys ) reads every LS-04 value as the editor does, and 24 / 2 as written" );
 }
 // ---- END TRACK J ----
 

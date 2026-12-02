@@ -2836,7 +2836,7 @@ static const fgdLightKey_t FGD_LIGHT_KEYS[] =
 	{ "bloom_glare",			"float",	"0",					"Glow: a tight bright core within the glow, 0 to 1",									NULL },
 	// TRACK J ( WP-J10 ): the lamp's size and the shadow's softness ( Light.cpp ParseLightShapeKeys )
 	{ "lamp_radius",			"float",	"0",					"Lamp radius in units, 0 to 256 ( 0 = a point, as before ): widens the highlight, and softens the shadow unless shadow_softness is set. Not on a sun, an ambient, fog or blend light",	NULL },
-	{ "shadow_softness",		"float",	NULL,					"Shadow softness, 0.4 to 8 ( 1 = the usual edge, 2 = twice as soft ). Without the key the softness follows lamp_radius, or is 1 when lamp_radius is 0. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail. Not on a sun",	NULL },
+	{ "shadow_softness",		"float",	NULL,					"Shadow softness, 0.4 to 8 ( 1 = the usual edge, 2 = twice as soft ). Without the key the softness follows lamp_radius, or is 1 when lamp_radius is 0. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail. Not on a sun, an ambient, fog or blend light",	NULL },
 	{ "noshadows",				"choices",	"0",					"The light casts no shadows",															FGD_BOOL_CHOICES },
 	{ "nospecular",				"choices",	"0",					"The light adds no specular highlights, diffuse only",									FGD_BOOL_CHOICES },
 	//puncho start - the emitter block ( G0 section 2 ); EM_ParseAllFromDict reads each of these keys
