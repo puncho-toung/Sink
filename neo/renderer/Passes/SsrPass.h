@@ -78,6 +78,7 @@ static const int	SSR_DEPTH_LEVELS	= 7;		// pixel levels 1 .. 7 ( level 0 is _csz
 static const int	SSR_COLOR_LEVELS	= 6;
 static const int	SSR_CENSUS_SLOTS	= 4096;		// materials a census can tell apart; the rest share the last slot
 static const float	SSR_COLOR_CEILING	= 256.0f;	// the bloom's ceiling ( r_bloomCeiling's default ): the brightest emitter is 64
+static const int	SSR_REQUEST_NAME	= 256;		// a console request's name ( ssrDump, ssrCensus )
 
 class SsrPass
 {
@@ -149,6 +150,10 @@ public:
 
 	// ssrDump: the next ssr view's images read back to files
 	static void				RequestDump( const char* name );
+	static void				CancelDump()
+	{
+		s_DumpArmed = false;
+	}
 	bool					DumpArmed() const;
 	void					DumpCopy( nvrhi::ICommandList* commandList, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ, nvrhi::ITexture* frame, int frameIndex );
 
@@ -222,10 +227,11 @@ private:
 	};
 	idList<dumpItem_t>				m_DumpItems;
 
+	// plain arrays: a static idStr would free its heap through Mem_Free after the engine's shutdown ( Neon's check )
 	static bool						s_DumpArmed;
-	static idStr					s_DumpName;
+	static char						s_DumpName[SSR_REQUEST_NAME];
 	static bool						s_CensusArmed;
-	static idStr					s_CensusFile;
+	static char						s_CensusFile[SSR_REQUEST_NAME];
 };
 
 #endif // RENDERER_PASSES_SSRPASS_H_

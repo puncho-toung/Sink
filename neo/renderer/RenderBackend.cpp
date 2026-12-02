@@ -2949,8 +2949,10 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 					renderProgManager.BindShader_SmallGeometryBuffer();
 				}
 				// ---- TRACK K ( WP-K4 ): DrawSingleInteraction binds the ROUGHNESS program for it ----
-				ssrRoughSurf = ( ssrView && surfaceMaterial->TestMaterialFlag( MF_SSR ) )
-							   || ( ssrCensusView && !drawSurf->space->weaponDepthHack && R_SsrOneInteraction( surfaceMaterial ) );
+				// the view weapon, drawn with a depth hack, never writes a roughness: it reflects nothing and is never a mirror
+				// ( the proposal's 7: WP-K5 keeps it out of the trace )
+				ssrRoughSurf = !drawSurf->space->weaponDepthHack
+							   && ( ( ssrView && surfaceMaterial->TestMaterialFlag( MF_SSR ) ) || ( ssrCensusView && R_SsrOneInteraction( surfaceMaterial ) ) );
 				// ---- TRACK K end ----
 			}
 		}
@@ -7035,6 +7037,12 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	}
 	ssrView = r_ssr.GetBool() && _viewDef->ssrSurfaces;
 	ssrCensusView = ssrPass->CensusArmed();
+	// a dump waits for a view that makes the images; a main view without a tagged surface ends it ( Neon's check )
+	if( !ssrView && ssrPass->DumpArmed() )
+	{
+		common->Printf( "ssrDump: no material with the keyword ssr in this view ( r_ssr %i ); nothing dumped\n", r_ssr.GetInteger() );
+		SsrPass::CancelDump();
+	}
 }
 
 /*

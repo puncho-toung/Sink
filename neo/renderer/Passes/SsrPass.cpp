@@ -36,9 +36,9 @@ compile_time_assert( sizeof( ssrReduceConstants_t ) == 64 );
 
 // the console's requests, kept apart from the pass so they arm it before it exists ( GL_StartFrame makes it for them )
 bool	SsrPass::s_DumpArmed = false;
-idStr	SsrPass::s_DumpName;
+char	SsrPass::s_DumpName[SSR_REQUEST_NAME];
 bool	SsrPass::s_CensusArmed = false;
-idStr	SsrPass::s_CensusFile;
+char	SsrPass::s_CensusFile[SSR_REQUEST_NAME];
 compile_time_assert( sizeof( ssrDebugConstants_t ) == 32 );
 
 /*
@@ -542,7 +542,7 @@ SsrPass::RequestCensus / CensusBegin / CensusSlot / CensusEnd
 void SsrPass::RequestCensus( const char* fileName )
 {
 	s_CensusArmed = true;
-	s_CensusFile = ( fileName != NULL ) ? fileName : "";
+	idStr::Copynz( s_CensusFile, ( fileName != NULL ) ? fileName : "", sizeof( s_CensusFile ) );
 }
 
 bool SsrPass::CensusArmed() const
@@ -628,7 +628,7 @@ SsrPass::RequestDump / DumpCopy
 void SsrPass::RequestDump( const char* name )
 {
 	s_DumpArmed = true;
-	s_DumpName = name;
+	idStr::Copynz( s_DumpName, name, sizeof( s_DumpName ) );
 }
 
 bool SsrPass::DumpArmed() const
@@ -816,6 +816,11 @@ ssrDump / ssrCensus
 */
 CONSOLE_COMMAND_SHIP( ssrDump, "reads back the next frame's screen-space reflection inputs ( the G-buffer's normals and roughness, the depth, the pyramid's levels, the frame the chain was made from, the chain's levels ) to ssrdump/<name>_*.raw in the save path; needs r_ssr 1 and a material with the keyword ssr in view", NULL )
 {
+	if( !r_ssr.GetBool() )
+	{
+		common->Printf( "ssrDump: needs r_ssr 1 ( and a material with the keyword ssr in view )\n" );
+		return;
+	}
 	SsrPass::RequestDump( args.Argc() > 1 ? args.Argv( 1 ) : "dump" );
 }
 
