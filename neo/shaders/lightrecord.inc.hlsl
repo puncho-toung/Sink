@@ -22,7 +22,13 @@
 
 #include "lightrecord_core.inc.hlsl"
 // ---- MS ( S-a F2 ) ----
+// ---- TRACK J ( WP-J33 ): a bake by rays takes no shadow map ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 #include "vogel.inc.hlsl"
+// ---- TRACK J ( WP-J33 ) ----
+#endif
+// ---- END TRACK J ----
 // ---- END MS ----
 
 // what a light needs of the pixel, set up once in main and not once per light
@@ -66,15 +72,27 @@ struct LL_SURFACE
 	float3	specularStage;
 	float3	vertexColor;
 	// ---- MS ( S-a F2 ) ----
+// ---- TRACK J ( WP-J33 ) ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 	float	vogelInvSqrtSamples;	// rsqrt( max( numSamples, 1.0 ) ), once per pixel
 	float	vogelSinPhi;			// sin/cos of the shadow filter disk rotation at this pixel
 	float	vogelCosPhi;
 	// ---- END MS ----
 	float	viewDepth;				// F4: the distance along the view axis ( the vertex stage's clip w ), which picks the sun's cascade
+// ---- TRACK J ( WP-J33 ): what a shadow ray needs of the hit ( the bake fills it ) ----
+#else
+	float3	bakeGeomNormal;
+	uint	bakeHitId;
+#endif
+// ---- END TRACK J ----
 };
 
 // ---- MS ( S-a F1 ) ----
 // R_BuildShadowRows guarantees every row of a light carries the same shadowBody state ( >= 0 or -2 vs -1 ).
+// ---- TRACK J ( WP-J33 ) ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 bool LL_RecordShadowBody( int shadowRow )
 {
 	if( shadowRow < 0 )
@@ -154,6 +172,13 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 	}
 	return shadow;
 }
+// ---- TRACK J ( WP-J33 ) ----
+#else
+// the bake's own ( declared here, defined by the bake program after this file ): the body and the shadow by a ray
+bool LL_BakeShadowBody( recordLight_t L );
+float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight );
+#endif
+// ---- END TRACK J ----
 
 // One record's light at this pixel: what the legacy pass adds for the pair ( surface, light ). Two bodies ( D48 ):
 // a light whose shadow map has a place in the atlas takes interactionSM.ps.hlsl's ( contrast up to 1.0, the horizon
@@ -183,7 +208,15 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	const float3 lightOrigin = L.originInvRadiusSq.xyz;
 	const float3 lightVector = normalize( float3( dot( s.tangent, lightOrigin ), dot( s.bitangent, lightOrigin ), dot( s.normal, lightOrigin ) ) - s.positionTS );
 
+// ---- TRACK J ( WP-J33 ): the bake decides the body from the record ( every shadow-casting light is shadowed by rays ) ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 	const bool shadowBody = LL_RecordShadowBody( L.shadowRow );
+// ---- TRACK J ( WP-J33 ) ----
+#else
+	const bool shadowBody = LL_BakeShadowBody( L );
+#endif
+// ---- END TRACK J ----
 	// the body's normal; the shadow-map body bends it towards the vertex normal near the horizon, for ldotN only
 	const float3 n = shadowBody ? s.nShadowed : s.nPlain;
 	const float vdotN = shadowBody ? s.vdotNShadowed : s.vdotNPlain;
@@ -286,7 +319,19 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	//puncho end
 
 	// ---- MS ( S-a F1 ) ----
+// ---- TRACK J ( WP-J33 ): the shadow by a shadow ray ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir.w ) : 1.0;
+// ---- TRACK J ( WP-J33 ) ----
+#else
+	const float shadow = shadowBody ? LL_BakeShadow( L, s, toLight ) : 1.0;
+	if( shadow <= 0.0 )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+#endif
+// ---- END TRACK J ----
 	// ---- END MS ----
 	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
 #if MS_LIVE || MS_DEF
