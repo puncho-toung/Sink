@@ -771,6 +771,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 		lampS = ( pc.rpLocalLightOrigin.w < 0.0 ) ? -pc.rpLocalLightOrigin.w : pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord8.xyz, fragment.texcoord8.xyz ), 1e-6 ) );
 #endif
+		lampS = LampGrazingFade( lampS, vdotN );		// a point light as the view grazes ( BRDF.inc.hlsl )
 		float lampVdotHUnused;
 		LampSpecHalfVector( lightVector, viewVector, localNormal, vdotN, lampS, lampH, lampHdotN, lampVdotHUnused );
 	}

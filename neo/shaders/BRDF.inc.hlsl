@@ -492,8 +492,10 @@ float3 AnisoBentReflection( float3 N, float3 T, float3 B, float3 V, float roughn
 // seen in a cone of half-angle asin( s ), s = R / d; a sun's disc of angular radius theta has s = sin( theta ). Inside the cone the
 // reflection ray itself; outside it, L turned toward the ray by the cone's angle ( unit length by construction ). L, V and N unit, in
 // one frame; vdotN = clamp( dot( N, V ), 0, 1 ). Gives the specular half vector H', H'.N and V.H' ( the caller's diffuse, N.L and
-// visibility keep the true L ). Every degenerate case is guarded: s >= 1 ( inside the lamp ) takes the ray, L = -R takes L, and
-// L' = -V takes N for the half vector. The callers multiply D( H', alpha ) by ( alpha / alpha' )^2, alpha' = min( alpha + s / 2, 1 ),
+// visibility keep the true L ). Every degenerate case is guarded: s >= 1 ( the surface at or inside the lamp's radius ) keeps
+// the hemisphere around L as its cone, so the highlight runs on without a step where d passes R ( taking the ray there drew a
+// hard-edged disc on a ceiling beside a 32-unit lamp, G4 on kD:jd10 ), L = -R takes L, and L' = -V takes N for the half
+// vector. The callers multiply D( H', alpha ) by ( alpha / alpha' )^2, alpha' = min( alpha + s / 2, 1 ),
 // which keeps the energy of a point light's highlight at s -> 0 and the lamp's own radiance in the mirror limit
 // ( review/neon_highlight.md 1.5: s / 3, the D widening's constant, made glossy highlights 2.25 times too bright )
 void LampSpecHalfVector( float3 L, float3 V, float3 N, float vdotN, float s, out float3 H, out float HdotN, out float VdotH )
@@ -503,7 +505,7 @@ void LampSpecHalfVector( float3 L, float3 V, float3 N, float vdotN, float s, out
 	const float cosTheta = sqrt( max( 1.0 - sClamped * sClamped, 0.0 ) );
 	const float LdotR = dot( L, R );
 	float3 specL = R;
-	if( s < 1.0 && LdotR < cosTheta )
+	if( LdotR < cosTheta )
 	{
 		const float3 perp = R - LdotR * L;
 		const float perpLen2 = dot( perp, perp );
@@ -514,6 +516,16 @@ void LampSpecHalfVector( float3 L, float3 V, float3 N, float vdotN, float s, out
 	H = ( hvLen2 > 1e-8 ) ? ( hvRaw * rsqrt( hvLen2 ) ) : N;
 	HdotN = clamp( dot( H, N ), 0.0, 1.0 );
 	VdotH = clamp( dot( V, H ), 0.0, 1.0 );
+}
+
+// The lamp's s as the callers use it: faded to 0 ( a point light, today's highlight ) as the view grazes, full from N.V = 1 / 8
+// ( about 83 degrees from the normal ) up. Without it a grazing or back-facing bump pixel ( N.V clamped to 0, so the ray is -V )
+// whose ray falls inside the lamp's cone took H' = N and V.H' = 0: D at its peak, Fresnel 1 and a visibility that does not
+// vanish at N.V = 0, millions of times today's value under a backlit sun ( review/neon_review2.md 1 ). The representative point
+// is a poor model at grazing anyway ( the true reflection there stretches ); a point light's highlight is today's
+float LampGrazingFade( float s, float vdotN )
+{
+	return s * saturate( vdotN * 8.0 );
 }
 
 // D of a round GGX lobe at the representative point's half vector, times ( alpha / alpha' )^2: alpha^4 / ( pi alpha'^2 denom^2 ),

@@ -324,6 +324,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			const float3 lampVec = L.originInvRadiusSq.xyz - s.position;
 			lampS = L.color.w * rsqrt( max( dot( lampVec, lampVec ), 1e-6 ) );
 		}
+		lampS = LampGrazingFade( lampS, vdotN );		// a point light as the view grazes ( BRDF.inc.hlsl )
 #if !MS_LIVE
 		float3 lampH;
 		float lampHdotN;
@@ -487,8 +488,8 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	float3 specularLight = D * Vis * F * ldotN * specularModifier;
 #endif
 	// ---- TRACK J ( WP-J10 ): a lamp's highlight takes the Fresnel of its own microfacet, the product formed again in its branch so
-	// that today's line above stays as it was ( routing F through a new variable let the driver round one _ext pixel differently );
-	// the diffuse share ( S3 ) keeps F ----
+	// that today's line above stays as it was ( the form the byte gates passed; in the legacy programs a new variable for F, with
+	// V.H' carried out of an earlier branch, moved one _ext pixel ); the diffuse share ( S3 ) keeps F ----
 	[branch]
 	if( lampOn )
 	{

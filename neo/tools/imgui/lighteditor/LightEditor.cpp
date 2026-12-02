@@ -3760,7 +3760,9 @@ void LightEditor::Draw()
 			if( cur.shadowSoftnessOwn )
 			{
 				changes |= LightBloomSlider( "Shadow softness", cur.shadowSoftness, 0.4f, 4.0f, 1.0f, "%.2f",
-											 "1 = the usual edge, 2 = twice the edge the light has at that distance. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail, and the softness runs out with distance: up to 4 times near the light, 2 times at a middle distance, none far away" );
+											 ( cur.lightType == LIGHT_SUN )
+											 ? "1 = the usual edge, 2 = twice as soft. Above 1 the sun's cascades are drawn smaller ( down to 256 texels ), so thin casters lose detail; every cascade alike"
+											 : "1 = the usual edge, 2 = twice the edge the light has at that distance. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail, and the softness runs out with distance: up to 4 times near the light, 2 times at a middle distance, none far away" );
 			}
 			else if( cur.lightType == LIGHT_SUN )
 			{
