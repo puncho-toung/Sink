@@ -51,7 +51,7 @@ idCVar r_useParallelAddLights( "r_useParallelAddLights", "1", CVAR_RENDERER | CV
 // ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness ( 01-lights.md B1, as cut by plan row 391 ) ----
 idCVar r_lightKeys( "r_lightKeys", "1", CVAR_RENDERER | CVAR_INTEGER, "1 = the lights' lamp_radius and shadow_softness keys apply; 0 = they are ignored ( today's light ). The softness needs r_useLightScissors above 0, which picks the shadow map's size", 0, 1 );
 idCVar r_lampRadiusForce( "r_lampRadiusForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light this lamp_radius ( 0 to 256 units ), but a parallel, ambient, fog or blend light; -1 = each light's own key" );
-idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light this shadow_softness ( 0.4 to 8 ), but a parallel, ambient, fog or blend light; 0 = every light's key absent ( the softness from its lamp_radius ); -1 = each light's own key" );
+idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light this shadow_softness ( 0.4 to 4 ), but a parallel, ambient, fog or blend light; 0 = every light's key absent ( the softness from its lamp_radius ); -1 = each light's own key" );
 idCVar r_lightKeysLog( "r_lightKeysLog", "0", CVAR_RENDERER | CVAR_BOOL, "test: print every shadowed light's picked and drawn shadow map size, the filter's step and the lamp's radius, once per view ( the lights are then added serially; the shadow cache's atlas plan may still lower a level under pressure, after this )" );
 
 /*
@@ -87,10 +87,11 @@ The light's shadow softness S, 1 = today's: its shadow_softness key, or from its
 ( B1-3 ( a ) ): S makes the filter's world radius about the lamp's where the light falls, a rule of thumb for a caster
 halfway between lamp and receiver,
 
-	S = R M / ( jitterScale 2 tanHalf dRef ),  1 to 8,
+	S = R M / ( jitterScale 2 tanHalf dRef ),  1 to 4,
 
-M the picked map's size, tanHalf its half field ( 1 on a point light's face ), dRef where the light falls ( an emitter's
-start plus its curve's length, half the reach of a texture light ).
+M the picked map's size, tanHalf its half field ( 1 on a point light's face, an emitter spot's cone ), dRef half the light's
+reach, emitter or texture light. A light seen from far away ( picked at 128 texels ) gets no softer; one picked at 256 at most
+twice, at 512 at most four times today's edge.
 ====================
 */
 static float R_LightShadowSoftness( const idRenderLightLocal* light, const float lampRadius, const int pickedLod )
@@ -103,7 +104,8 @@ static float R_LightShadowSoftness( const idRenderLightLocal* light, const float
 	const float key = ( force >= 0.0f ) ? force : light->parms.shadowSoftness;
 	if( key > 0.0f )
 	{
-		return idMath::ClampFloat( 0.4f, 8.0f, key );		// below 0.4 the step would pass under one texel ( the parser clamps the key so too )
+		return idMath::ClampFloat( 0.4f, 4.0f, key );		// below 0.4 the step would pass under one texel; above 4 nothing is softer ( two halvings of
+															// the largest local map, 512, reach the smallest, 128 ); the parser clamps the key so too
 	}
 	if( lampRadius <= 0.0f )
 	{
@@ -124,7 +126,8 @@ static float R_LightShadowSoftness( const idRenderLightLocal* light, const float
 	}
 	if( R_LightUsesEmitterPath( parms.emitter ) )
 	{
-		dRef = parms.emitter.start + parms.emitter.size;
+		// half its reach, as a texture light's ( an emitter's start + size is where its curve ends; review F-7 )
+		dRef = 0.5f * EM_Range( parms.lightRadius );
 		if( parms.emitter.shape == EM_SPOT )
 		{
 			// an emitter spot's map is its cone's frustum ( RenderWorld_defs.cpp, tanHalfH and tanHalfV ); target, right and up
@@ -135,7 +138,7 @@ static float R_LightShadowSoftness( const idRenderLightLocal* light, const float
 	// at least 1: a lamp never casts a sharper shadow than a point light, and a small lamp joins today's edge without a step
 	// at a radius of 0 ( review B-1; only the key itself sharpens, down to 0.4 )
 	const float denom = Max( r_shadowMapJitterScale.GetFloat(), 0.01f ) * 2.0f * Max( tanHalf, 0.01f ) * Max( dRef, 1.0f );
-	return idMath::ClampFloat( 1.0f, 8.0f, lampRadius * float( shadowMapResolutions[ pickedLod ] ) / denom );
+	return idMath::ClampFloat( 1.0f, 4.0f, lampRadius * float( shadowMapResolutions[ pickedLod ] ) / denom );
 }
 
 /*

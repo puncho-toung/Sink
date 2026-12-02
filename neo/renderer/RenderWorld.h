@@ -323,7 +323,7 @@ typedef struct renderLight_s
 	float					fogEdge;			// spawnarg "fog_edge" ( V7 ): soft sides: within this many units of a fog light's faces, all but its fog plane's ( an unrotated box's top, a projected light's far face ), its froxel fog thins to nothing; 0 = hard sides, up to 4,096
 	// ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness; a cleared render light draws today's light ----
 	float					lampRadius;			// spawnarg "lamp_radius": the lamp's radius in units, 0 to 256; widens the highlight ( Karis's D modification ) and, when "shadow_softness" is absent, sets the shadow's softness; 0 = a point, as today
-	float					shadowSoftness;		// spawnarg "shadow_softness": the shadow's softness, 0.4 to 8, 1 = today's edge; 0 = the key is absent: from lamp_radius, or 1 when that is 0
+	float					shadowSoftness;		// spawnarg "shadow_softness": the shadow's softness, 0.4 to 4, 1 = today's edge; 0 = the key is absent: from lamp_radius, or 1 when that is 0
 	// ---- END TRACK J ----
 	idVec3					lightRadius;		// xyz radius for point lights
 	idVec3					lightCenter;		// offset the lighting direction for shading and

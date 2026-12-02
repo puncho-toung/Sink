@@ -1128,7 +1128,7 @@ void LightInfo::FromDict( const idDict* e )
 	lampRadius = LightShapeKeyFloat( e, "lamp_radius", lampRead ) ? idMath::ClampFloat( 0.0f, 256.0f, lampRead ) : 0.0f;
 	float softnessRead = 1.0f;
 	shadowSoftnessOwn = LightShapeKeyFloat( e, "shadow_softness", softnessRead ) && softnessRead > 0.0f;
-	shadowSoftness = shadowSoftnessOwn ? idMath::ClampFloat( 0.4f, 8.0f, softnessRead ) : 1.0f;
+	shadowSoftness = shadowSoftnessOwn ? idMath::ClampFloat( 0.4f, 4.0f, softnessRead ) : 1.0f;
 	// ---- END TRACK J ----
 	volumetricMode = idMath::ClampInt( 0, 2, e->GetInt( "volumetric", 0 ) );
 	emitGlow = e->GetBool( LIGHT_EMIT_GLOW_KEY, "1" );		// WP-J21: as idGameEdit::ParseSpawnArgsToRenderLight reads it
@@ -3744,8 +3744,8 @@ void LightEditor::Draw()
 			changes |= ImGui::Checkbox( "Own shadow softness", &cur.shadowSoftnessOwn );
 			if( cur.shadowSoftnessOwn )
 			{
-				changes |= LightBloomSlider( "Shadow softness", cur.shadowSoftness, 0.4f, 8.0f, 1.0f, "%.2f",
-											 "1 = the usual edge, 2 = twice as soft. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail" );
+				changes |= LightBloomSlider( "Shadow softness", cur.shadowSoftness, 0.4f, 4.0f, 1.0f, "%.2f",
+											 "1 = the usual edge, 2 = twice the edge the light has at that distance. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail, and the softness runs out with distance: up to 4 times near the light, 2 times at a middle distance, none far away" );
 			}
 			else
 			{
@@ -7643,10 +7643,10 @@ static void SelfTestLightShapeKeys( LightSelfTest& test )
 	// a value above the range clamps, and a negative, a nan or an empty value reads as no key: 0
 	static const char* const radiusValues[] = { "500", "-4", "nan", "", "inf" };
 	static const float radiusRead[] = { 256.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-	// a value outside 0.4 to 8 clamps, and 0, a nan, an empty value or text is no key at all, which leaves the softness at 1
+	// a value outside 0.4 to 4 clamps, and 0, a nan, an empty value or text is no key at all, which leaves the softness at 1
 	static const char* const softnessValues[] = { "0.1", "16", "0", "nan", "", "abc" };
 	static const bool softnessOwn[] = { true, true, false, false, false, false };
-	static const float softnessRead[] = { 0.4f, 8.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+	static const float softnessRead[] = { 0.4f, 4.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 	static const int numRadiusValues = sizeof( radiusValues ) / sizeof( radiusValues[ 0 ] );
 	static const int numSoftnessValues = sizeof( softnessValues ) / sizeof( softnessValues[ 0 ] );
 	bool junkOK = true;
@@ -7666,7 +7666,7 @@ static void SelfTestLightShapeKeys( LightSelfTest& test )
 		first.FromDict( &junk );
 		junkOK &= first.shadowSoftnessOwn == softnessOwn[ i ] && first.shadowSoftness == softnessRead[ i ];
 	}
-	test.Check( junkOK, "WP-J10 LS-04: lamp_radius clamps to 256 and reads 0 for a negative, a nan, an inf or an empty value; shadow_softness clamps to 0.4 and 8 and is no key for 0, a nan, an empty value or text" );
+	test.Check( junkOK, "WP-J10 LS-04: lamp_radius clamps to 256 and reads 0 for a negative, a nan, an inf or an empty value; shadow_softness clamps to 0.4 and 4 and is no key for 0, a nan, an empty value or text" );
 
 	first.FromDict( &lamp );
 	first.DefaultProjected();

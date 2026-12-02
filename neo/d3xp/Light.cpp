@@ -97,7 +97,7 @@ static bool LightShapeKeyFloat( const idDict* args, const char* key, float& valu
 	return true;
 }
 
-// lamp_radius: 0 to 256 units, 0 = a point ( absent or not a number reads 0 ). shadow_softness: 0.4 to 8, 1 = today's edge;
+// lamp_radius: 0 to 256 units, 0 = a point ( absent or not a number reads 0 ). shadow_softness: 0.4 to 4, 1 = today's edge;
 // 0 = absent ( from lamp_radius, or 1 when that is 0 ), also for a value of 0 or less or not a number. 0.4 is the softest
 // step the renderer takes below 1 ( one texel of the light's map ), so the key has no dead band
 static void ParseLightShapeKeys( const idDict* args, renderLight_t* renderLight )
@@ -105,7 +105,7 @@ static void ParseLightShapeKeys( const idDict* args, renderLight_t* renderLight 
 	float radius = 0.0f;
 	renderLight->lampRadius = LightShapeKeyFloat( args, "lamp_radius", radius ) ? idMath::ClampFloat( 0.0f, 256.0f, radius ) : 0.0f;
 	float softness = 0.0f;
-	renderLight->shadowSoftness = ( LightShapeKeyFloat( args, "shadow_softness", softness ) && softness > 0.0f ) ? idMath::ClampFloat( 0.4f, 8.0f, softness ) : 0.0f;
+	renderLight->shadowSoftness = ( LightShapeKeyFloat( args, "shadow_softness", softness ) && softness > 0.0f ) ? idMath::ClampFloat( 0.4f, 4.0f, softness ) : 0.0f;
 }
 // ---- END TRACK J ----
 

@@ -126,7 +126,7 @@ public:
 	// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness ----
 	float		lampRadius;			// spawnarg "lamp_radius", 0 to 256 units, 0 = a point ( deleted when 0 )
 	bool		shadowSoftnessOwn;	// spawnarg "shadow_softness" is on the light; without it the softness follows lamp_radius
-	float		shadowSoftness;		// spawnarg "shadow_softness", 0.4 to 8, 1 = today's edge; written only where shadowSoftnessOwn
+	float		shadowSoftness;		// spawnarg "shadow_softness", 0.4 to 4, 1 = today's edge; written only where shadowSoftnessOwn
 	// ---- END TRACK J ----
 
 	emitterData_t	emitter;			// the emitter and emit_* keys; disabled on a texture light
