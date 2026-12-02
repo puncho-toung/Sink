@@ -87,8 +87,9 @@ struct mediaGpuLayer_t
 	idVec4	span;			// bottom, top, density share, softness
 	idVec4	edge;			// edgeTop, edgeBottom, noise frequency, seed
 	idVec4	edge2;			// bias, rim, interior amount, interior frequency
+	idVec4	info;			// M1c: the element index, the thickness scale's anchor, 0, 0
 };
-compile_time_assert( sizeof( mediaGpuLayer_t ) == 64 );
+compile_time_assert( sizeof( mediaGpuLayer_t ) == 80 );
 
 // a view's volumes ( viewDef_t::mediaView, frame memory; R_MediaVolumesCullView )
 struct mediaView_t

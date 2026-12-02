@@ -149,7 +149,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			}
 			float3 stepInfo;
 			float2 occ;
-			tau += MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, stepInfo, occ );
+			tau += MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, 1.0, stepInfo, occ );
 			if( occ.y > occ.x )
 			{
 				occupied = float2( min( occupied.x, occ.x ), max( occupied.y, occ.y ) );

@@ -34,6 +34,8 @@ struct mediaLayerCore_t
 	float4	span;		// x layerBottom, y layerTop ( fractions 0..1 of the shape's height ), z density ( per unit ), w softness ( units )
 	float4	edge;		// x edgeTop, y edgeBottom ( units the edge noise moves the ceiling up and the floor down ), z noise frequency, w noise seed
 	float4	edge2;		// x noise bias, y rim ( units of the fade toward the outline, 0 none ), z interior noise amount ( 0 off ), w its frequency
+	float4	info;		// M1c: x the element index ( the caller's element table; the core does not read it ), y the anchor of the thickness
+						// scale ( 0 the floor stays, 1 the ceiling stays ), zw 0
 };
 
 // a plan region: the ceiling is h0 + ezp sqrt( 1 - |P|^2 ), P = ( ( x - cx ) ix, y iy ); the floor its mirror
@@ -123,8 +125,9 @@ float MediaLayerPlanInset( mediaLayerCore_t L, float x, float y )
 }
 
 // the layer at a plan point of the clipped segment: x the raw floor, y the raw ceiling ( below the floor where the noise
-// tears it ), z the modulation m, w the edge noise n ( less one half, plus the bias ). cuts: x edge noise, y interior
-float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts )
+// tears it ), z the modulation m, w the edge noise n ( less one half, plus the bias ). cuts: x edge noise, y interior.
+// scale ( M1c ): the thickness scale at this point ( MediaLayerThicknessAt ), about the layer's anchor
+float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts, float scale )
 {
 	const float c0 = MediaLayerShapeCeiling( L, x, y );
 	const float span = 2.0 * c0;
@@ -147,7 +150,25 @@ float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts )
 	{
 		m *= 1.0 - L.edge2.z * MediaLayerNoise( x, y, L.edge2.w, 5.0, cuts.y );
 	}
+	if( scale != 1.0 )
+	{
+		if( L.info.y < 0.5 )
+		{
+			c = f + scale * ( c - f );
+		}
+		else
+		{
+			f = c - scale * ( c - f );
+		}
+	}
 	return float4( f, c, m, n );
+}
+
+// M1c: the thickness scale at a plan point of the layer ( the volume's frame ). Today the caller's one number for the whole
+// layer ( 1: as authored ); the seam of the departure sheet ( a scale over the layer's outline, read at the step ends )
+float MediaLayerThicknessAt( mediaLayerCore_t L, float x, float y, float scale )
+{
+	return scale;
 }
 
 // the parameter range [ x, y ] of p0 -> p1 inside the box lo..hi; z > 0 when it is not empty
@@ -669,12 +690,157 @@ float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLi
 }
 
 /*
+	M1c: ONE STEP of a layer, as its source hands it to the integral. On the step's parameter t in [ 0, 1 ] each surface's
+	height less the ray's is A S( t ) + l0 + l1 t ( S the dome on the step's plan line fr; fr.qn = 0: linear surfaces,
+	A unused ), and the density's modulation is m0 + dm t. A chart ( this file's shapes ) fills it in MediaLayerChartStep;
+	another source of floor and ceiling heights ( the world field's cells: A = 0, linear pieces ) fills the same struct and
+	calls the same MediaLayerStepIntegral.
+*/
+struct mediaLayerStep_t
+{
+	mediaLayerLine_t	fr;
+	float				Ac;			// the ceiling's dome term
+	float				Af;			// the floor's
+	float				lc0;		// the ceiling's linear part less the ray's height: at t = 0, and its change over the step
+	float				lc1;
+	float				lf0;		// the floor's
+	float				lf1;
+	float				m0;			// the modulation at t = 0, and its change over the step
+	float				dm;
+};
+
+/*
+	The integral over the step's t in [ 0, 1 ] of m( t ) times the share of the blurred slab [ floor, ceiling ] the ray is in
+	( w the widened softness ): the source-blind half of the layer function. The tear: c - f = ( Ac - Af ) S + g0 + g1 t; on
+	each piece where it is positive the ceiling's and the floor's ramp integrals are taken apart and the difference clamped
+	at 0. occupied: the part of the step ( t ) where the piece holds fog ( x > y: none ).
+*/
+float MediaLayerStepIntegral( mediaLayerStep_t st, float w, out float2 occupied )
+{
+	const float g0 = st.lc0 - st.lf0;
+	const float g1 = st.lc1 - st.lf1;
+	const float3 tear = MediaLayerSqrtLineRoots( st.Ac - st.Af, -g0, -g1, st.fr );
+	float4 cuts = float4( tear.z > 0.0 ? tear.x : 1.0, tear.z > 1.0 ? tear.y : 1.0, 1.0, 1.0 );
+	cuts.xy = float2( min( cuts.x, cuts.y ), max( cuts.x, cuts.y ) );
+	float acc = 0.0;
+	occupied = float2( 1.0, 0.0 );
+	float ua = 0.0;
+	[loop]		// M1b: a loop, not three copies of the two ramp integrals
+	for( int k = 0; k < 3; k++ )
+	{
+		const float ub = ( k < 2 ) ? cuts[k] : 1.0;
+		if( ub > ua )
+		{
+			const float um = 0.5 * ( ua + ub );
+			const float Sm = ( st.fr.qn > 0.0 ) ? MediaLayerS( st.fr.s0 + st.fr.qn * um, st.fr.rho ) : 0.0;
+			if( ( st.Ac - st.Af ) * Sm + g0 + g1 * um > 0.0 )
+			{
+				float2 hullC = float2( 1.0, 0.0 );
+				float2 hullF = float2( 1.0, 0.0 );
+				const float piece = MediaLayerRampIntegral( st.Ac, st.lc0, st.lc1, w, st.fr, ua, ub, st.m0, st.dm, false, hullC ) - MediaLayerRampIntegral( st.Af, st.lf0, st.lf1, w, st.fr, ua, ub, st.m0, st.dm, true, hullF );
+				acc += max( piece, 0.0 );
+				// M1b: where the piece holds fog: inside both hulls ( conservative: each set lies in its hull )
+				const float2 inside = float2( max( hullC.x, hullF.x ), min( hullC.y, hullF.y ) );
+				if( piece > 0.0 && inside.y > inside.x )
+				{
+					occupied = float2( min( occupied.x, inside.x ), max( occupied.y, inside.y ) );
+				}
+			}
+			ua = ub;
+		}
+	}
+	return acc;
+}
+
+/*
+	The chart source's step from pa ( layer values va, MediaLayerAt ) to pb ( vb ), dseg the step's vector, sa and sb the
+	thickness scales at its ends: each surface as A S( t ) + a linear part through its value at the step's ends, written
+	without A S so nothing cancels; in zone 2 ( the shape thinner than the noise's reach ) the noise scales with the thickness,
+	so A takes the ends' mean noise. A step whose plan point does not move has linear surfaces. M1c: a thickness scale other
+	than 1 scales c - f about the layer's anchor ( MediaLayerAt does it at the ends ); the dome term takes the mean scale and
+	the linear parts the ends' own, so the surfaces stay exact at the step's ends.
+*/
+mediaLayerStep_t MediaLayerChartStep( mediaLayerCore_t L, float3 pa, float3 pb, float4 va, float4 vb, float3 dseg, float sa, float sb )
+{
+	const float top = L.edge.x;
+	const float bottom = L.edge.y;
+	const float An = top + bottom;
+	const float la = L.span.x;
+	const float lb = L.span.y;
+	const float dz = dseg.z;
+	const mediaLayerRegion_t reg = MediaLayerRegion( L, 0.5 * ( pa.x + pb.x ) );
+	const float2 P0 = float2( ( pa.x - reg.cx ) * reg.ix, pa.y * reg.iy );
+	const float2 Q = dseg.xy * float2( reg.ix, reg.iy );
+
+	mediaLayerStep_t st;
+	st.fr.s0 = 0.0;
+	st.fr.qn = 0.0;
+	st.fr.h = 0.0;
+	st.fr.rho = 0.0;
+	st.Ac = 0.0;
+	st.Af = 0.0;
+	float2 Lc = float2( va.y, vb.y );
+	float2 Lf = float2( va.x, vb.x );
+	if( dot( Q, Q ) >= 1e-20 )
+	{
+		st.fr = MediaLayerLineFrame( P0, Q );
+		const mediaLayerLine_t fr = st.fr;
+		const float2 Sj = float2( MediaLayerS( fr.s0, fr.rho ), MediaLayerS( fr.s0 + fr.qn, fr.rho ) );
+		const bool zone2 = An > 0.0 && 2.0 * ( reg.h0 + reg.ezp * MediaLayerS( fr.s0 + 0.5 * fr.qn, fr.rho ) ) < An;
+		const float2 nj = float2( va.w, vb.w );
+		if( zone2 )
+		{
+			const float nbar = 0.5 * ( va.w + vb.w );
+			const float kc = 2.0 * top / An;
+			const float kf = 2.0 * bottom / An;
+			st.Ac = reg.ezp * ( ( 2.0 * lb - 1.0 ) + kc * nbar );
+			st.Af = reg.ezp * ( ( 2.0 * la - 1.0 ) - kf * nbar );
+			Lc = reg.h0 * ( ( 2.0 * lb - 1.0 ) + kc * nj ) + reg.ezp * Sj * kc * ( nj - nbar );
+			Lf = reg.h0 * ( ( 2.0 * la - 1.0 ) - kf * nj ) - reg.ezp * Sj * kf * ( nj - nbar );
+		}
+		else
+		{
+			st.Ac = reg.ezp * ( 2.0 * lb - 1.0 );
+			st.Af = reg.ezp * ( 2.0 * la - 1.0 );
+			Lc = reg.h0 * ( 2.0 * lb - 1.0 ) + top * nj;
+			Lf = reg.h0 * ( 2.0 * la - 1.0 ) - bottom * nj;
+		}
+		if( sa != 1.0 || sb != 1.0 )
+		{
+			// M1c: c' = f + s ( c - f ) ( anchor 0, the floor stays ) or f' = c - s ( c - f ) ( anchor 1 ); the dome at the mean
+			// scale, the linear parts through the ends' scaled values
+			const float sbar = 0.5 * ( sa + sb );
+			const float2 sj = float2( sa, sb );
+			const float dA = st.Ac - st.Af;
+			if( L.info.y < 0.5 )
+			{
+				Lc = Lf + sj * ( Lc - Lf ) + Sj * ( sj - sbar ) * dA;
+				st.Ac = st.Af + sbar * dA;
+			}
+			else
+			{
+				Lf = Lc - sj * ( Lc - Lf ) - Sj * ( sj - sbar ) * dA;
+				st.Af = st.Ac - sbar * dA;
+			}
+		}
+	}
+	st.lc0 = Lc.x - pa.z;
+	st.lc1 = ( Lc.y - Lc.x ) - dz;
+	st.lf0 = Lf.x - pa.z;
+	st.lf1 = ( Lf.y - Lf.x ) - dz;
+	st.m0 = va.z;
+	st.dm = vb.z - va.z;
+	return st;
+}
+
+/*
 	The optical depth of one layer along p0 -> p1 ( volume frame ). maxSteps caps the steps the noise asks for ( 4 for
 	a short piece of a ray, 16 for a long segment ); footprintH keeps the noise from periods under two footprints;
-	footprintV widens the softness to sqrt( softness^2 + footprintV^2 ). stepInfo: x the step count ( -1 when the segment
-	misses the layer ), y the edge noise's cut, z the interior noise's.
+	footprintV widens the softness to sqrt( softness^2 + footprintV^2 ). thicknessScale ( M1c ): the layer's thickness
+	times this about its anchor ( 1: as authored; the seam of a later departure sheet, MediaLayerThicknessAt ). stepInfo:
+	x the step count ( -1 when the segment misses the layer ), y the edge noise's cut, z the interior noise's.
 */
-float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int maxSteps, float footprintH, float footprintV, out float3 stepInfo, out float2 occupied )
+float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int maxSteps, float footprintH, float footprintV, float thicknessScale, out float3 stepInfo, out float2 occupied )
 {
 	stepInfo = float3( -1.0, 0.0, 0.0 );
 	occupied = float2( 1.0, 0.0 );		// M1b: the part of p0 -> p1 ( parameters 0..1 ) where the layer can be above 0; empty when x > y
@@ -685,7 +851,12 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 	const float w = ( footprintV > 0.0 ) ? sqrt( L.span.w * L.span.w + footprintV * footprintV ) : L.span.w;
 
 	// clip to the layer's height range ( the shape's box grown by the noise's reach and half the softness ), then to its outline
-	const float reach = 0.5 * max( L.edge.x, L.edge.y ) * ( 1.0 + 2.0 * abs( L.edge2.x ) ) + 0.5 * w + 1e-3;
+	float reach = 0.5 * max( L.edge.x, L.edge.y ) * ( 1.0 + 2.0 * abs( L.edge2.x ) ) + 0.5 * w + 1e-3;
+	if( thicknessScale > 1.0 )
+	{
+		// M1c: a layer thickened past its shape reaches up to ( s - 1 ) times the shape's whole height and its noise further
+		reach += ( thicknessScale - 1.0 ) * ( 2.0 * L.shape.w + L.edge.x + L.edge.y );
+	}
 	const float3 hi = L.shape.yzw + float3( 0.0, 0.0, reach );
 	const float3 tt = MediaLayerClipBox( p0, p1, -hi, hi );
 	if( tt.z <= 0.0 )
@@ -715,14 +886,10 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 	MediaLayerSortUnique( kn, numKnots );
 
 	const float seglen = length( seg );
-	const float top = L.edge.x;
-	const float bottom = L.edge.y;
-	const float An = top + bottom;
-	const float la = L.span.x;
-	const float lb = L.span.y;
 	float total = 0.0;
 	float3 pa = a + 0.0 * seg;
-	float4 va = MediaLayerAt( L, pa.x, pa.y, plan.yz );
+	float sA = MediaLayerThicknessAt( L, pa.x, pa.y, thicknessScale );
+	float4 va = MediaLayerAt( L, pa.x, pa.y, plan.yz, sA );
 	float tA = 0.0;
 	int nextEven = 1;
 	int nextKnot = 0;
@@ -745,93 +912,14 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 			nextEven++;
 		}
 		const float3 pb = a + tB * seg;
-		const float4 vb = MediaLayerAt( L, pb.x, pb.y, plan.yz );
+		const float sB = MediaLayerThicknessAt( L, pb.x, pb.y, thicknessScale );
+		const float4 vb = MediaLayerAt( L, pb.x, pb.y, plan.yz, sB );
 		if( va.z > 0.0 || vb.z > 0.0 )
 		{
 			// the step's vector from ts, not pb - pa, which cancels on a short step far from the centre
-			const float3 dseg = ( tB - tA ) * seg;
-			const float dz = dseg.z;
-			const mediaLayerRegion_t reg = MediaLayerRegion( L, 0.5 * ( pa.x + pb.x ) );
-			const float2 P0 = float2( ( pa.x - reg.cx ) * reg.ix, pa.y * reg.iy );
-			const float2 Q = dseg.xy * float2( reg.ix, reg.iy );
-
-			// each surface as A S( t ) + a linear part through its value at the step's ends, written without A S so
-			// nothing cancels; in zone 2 ( the shape thinner than the noise's reach ) the noise scales with the thickness,
-			// so A takes the ends' mean noise. A step whose plan point does not move has linear surfaces.
-			mediaLayerLine_t fr;
-			fr.s0 = 0.0;
-			fr.qn = 0.0;
-			fr.h = 0.0;
-			fr.rho = 0.0;
-			float Ac = 0.0;
-			float Af = 0.0;
-			float2 Lc = float2( va.y, vb.y );
-			float2 Lf = float2( va.x, vb.x );
-			if( dot( Q, Q ) >= 1e-20 )
-			{
-				fr = MediaLayerLineFrame( P0, Q );
-				const float2 Sj = float2( MediaLayerS( fr.s0, fr.rho ), MediaLayerS( fr.s0 + fr.qn, fr.rho ) );
-				const bool zone2 = An > 0.0 && 2.0 * ( reg.h0 + reg.ezp * MediaLayerS( fr.s0 + 0.5 * fr.qn, fr.rho ) ) < An;
-				const float2 nj = float2( va.w, vb.w );
-				if( zone2 )
-				{
-					const float nbar = 0.5 * ( va.w + vb.w );
-					const float kc = 2.0 * top / An;
-					const float kf = 2.0 * bottom / An;
-					Ac = reg.ezp * ( ( 2.0 * lb - 1.0 ) + kc * nbar );
-					Af = reg.ezp * ( ( 2.0 * la - 1.0 ) - kf * nbar );
-					Lc = reg.h0 * ( ( 2.0 * lb - 1.0 ) + kc * nj ) + reg.ezp * Sj * kc * ( nj - nbar );
-					Lf = reg.h0 * ( ( 2.0 * la - 1.0 ) - kf * nj ) - reg.ezp * Sj * kf * ( nj - nbar );
-				}
-				else
-				{
-					Ac = reg.ezp * ( 2.0 * lb - 1.0 );
-					Af = reg.ezp * ( 2.0 * la - 1.0 );
-					Lc = reg.h0 * ( 2.0 * lb - 1.0 ) + top * nj;
-					Lf = reg.h0 * ( 2.0 * la - 1.0 ) - bottom * nj;
-				}
-			}
-			const float lc0 = Lc.x - pa.z;
-			const float lc1 = ( Lc.y - Lc.x ) - dz;
-			const float lf0 = Lf.x - pa.z;
-			const float lf1 = ( Lf.y - Lf.x ) - dz;
-
-			// the tear: c - f = ( Ac - Af ) S + g0 + g1 t; on each piece where it is positive the ceiling's and the
-			// floor's integrals are taken apart
-			const float g0 = lc0 - lf0;
-			const float g1 = lc1 - lf1;
-			const float3 tear = MediaLayerSqrtLineRoots( Ac - Af, -g0, -g1, fr );
-			float4 cuts = float4( tear.z > 0.0 ? tear.x : 1.0, tear.z > 1.0 ? tear.y : 1.0, 1.0, 1.0 );
-			cuts.xy = float2( min( cuts.x, cuts.y ), max( cuts.x, cuts.y ) );
-			const float mA = va.z;
-			const float dm = vb.z - va.z;
-			float acc = 0.0;
-			float2 occStep = float2( 1.0, 0.0 );
-			float ua = 0.0;
-			[loop]		// M1b: a loop, not three copies of the two ramp integrals
-			for( int k = 0; k < 3; k++ )
-			{
-				const float ub = ( k < 2 ) ? cuts[k] : 1.0;
-				if( ub > ua )
-				{
-					const float um = 0.5 * ( ua + ub );
-					const float Sm = ( fr.qn > 0.0 ) ? MediaLayerS( fr.s0 + fr.qn * um, fr.rho ) : 0.0;
-					if( ( Ac - Af ) * Sm + g0 + g1 * um > 0.0 )
-					{
-						float2 hullC = float2( 1.0, 0.0 );
-						float2 hullF = float2( 1.0, 0.0 );
-						const float piece = MediaLayerRampIntegral( Ac, lc0, lc1, w, fr, ua, ub, mA, dm, false, hullC ) - MediaLayerRampIntegral( Af, lf0, lf1, w, fr, ua, ub, mA, dm, true, hullF );
-						acc += max( piece, 0.0 );
-						// M1b: where the piece holds fog: inside both hulls ( conservative: each set lies in its hull )
-						const float2 inside = float2( max( hullC.x, hullF.x ), min( hullC.y, hullF.y ) );
-						if( piece > 0.0 && inside.y > inside.x )
-						{
-							occStep = float2( min( occStep.x, inside.x ), max( occStep.y, inside.y ) );
-						}
-					}
-					ua = ub;
-				}
-			}
+			const mediaLayerStep_t st = MediaLayerChartStep( L, pa, pb, va, vb, ( tB - tA ) * seg, sA, sB );
+			float2 occStep;
+			const float acc = MediaLayerStepIntegral( st, w, occStep );
 			total += L.span.z * seglen * ( tB - tA ) * acc;
 			if( occStep.y > occStep.x )
 			{
@@ -844,15 +932,16 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 		}
 		pa = pb;
 		va = vb;
+		sA = sB;
 		tA = tB;
 	}
 	return total;
 }
 
-float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxSteps, float footprintH, float footprintV, out float3 stepInfo )
+float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxSteps, float footprintH, float footprintV, float thicknessScale, out float3 stepInfo )
 {
 	float2 occupied;
-	return MediaLayerOpticalDepthSpan( L, p0, p1, maxSteps, footprintH, footprintV, stepInfo, occupied );
+	return MediaLayerOpticalDepthSpan( L, p0, p1, maxSteps, footprintH, footprintV, thicknessScale, stepInfo, occupied );
 }
 
 #endif // MEDIA_LAYERS_INC_HLSL

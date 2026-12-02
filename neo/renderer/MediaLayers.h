@@ -66,6 +66,8 @@ struct mediaLayerCore_t
 	double	rim;			// units over which the density fades out toward the outline ( 0 = none )
 	double	interior;		// how much the interior noise thins the density ( 0 = off )
 	double	interiorFreq;
+	int		element;		// M1c: the element index in the caller's element table ( the core does not read it )
+	double	anchor;			// M1c: the thickness scale's anchor: 0 the floor stays ( a low layer ), 1 the ceiling stays ( a high layer )
 };
 
 /*
@@ -80,6 +82,7 @@ NULL.
 ====================
 */
 double	R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[3], const double p1[3], const int maxSteps,
-								  const double footprintH, const double footprintV, int* stepsOut, double* edgeCutOut, double* interiorCutOut );
+								  const double footprintH, const double footprintV, int* stepsOut, double* edgeCutOut, double* interiorCutOut,
+								  const double thicknessScale = 1.0 );
 
 #endif // !__MEDIALAYERS_H__

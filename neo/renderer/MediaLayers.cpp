@@ -194,7 +194,7 @@ The layer's raw floor f and ceiling c at a plan point of the clipped segment ( c
 modulation m and the edge noise n ( less one half, plus the bias )
 ====================
 */
-static void ML_LayerAt( const mediaLayerWork_t& W, const double x, const double y, double& f, double& c, double& m, double& n )
+static void ML_LayerAt( const mediaLayerWork_t& W, const double x, const double y, const double scale, double& f, double& c, double& m, double& n )
 {
 	const mediaLayerCore_t& L = *W.core;
 	const double c0 = ML_ShapeCeiling( L, x, y );
@@ -218,6 +218,17 @@ static void ML_LayerAt( const mediaLayerWork_t& W, const double x, const double 
 	if( L.interior != 0.0 )
 	{
 		m = m * ( 1.0 - L.interior * ML_Noise( x, y, L.interiorFreq, 5.0, W.interiorCut ) );
+	}
+	if( scale != 1.0 )
+	{
+		if( L.anchor < 0.5 )
+		{
+			c = f + scale * ( c - f );
+		}
+		else
+		{
+			f = c - scale * ( c - f );
+		}
 	}
 }
 
@@ -843,11 +854,185 @@ static double ML_RampIntegral( const double A, const double l0, const double l1,
 
 /*
 ====================
+mediaLayerStep_t, ML_StepIntegral ( M1c )
+
+One step of a layer as its source hands it to the integral: on the step's t in [ 0, 1 ] each surface's height less the
+ray's is A S( t ) + l0 + l1 t ( fr NULL: linear surfaces ), the modulation m0 + dm t. A chart fills it in ML_ChartStep;
+another source of heights ( the world field's cells ) fills the same struct and calls ML_StepIntegral. The integral:
+the tear c - f = ( Ac - Af ) S + g0 + g1 t cut at its roots; on each piece where it is positive the ceiling's and the
+floor's ramp integrals are taken apart and the difference clamped at 0.
+====================
+*/
+struct mediaLayerStep_t
+{
+	mediaLayerLine_t	frame;
+	bool				curved;		// frame holds the step's plan line ( else the surfaces are linear )
+	double				Ac;
+	double				Af;
+	double				lc0;
+	double				lc1;
+	double				lf0;
+	double				lf1;
+	double				m0;
+	double				dm;
+};
+
+static double ML_StepIntegral( const mediaLayerStep_t& st, const double w )
+{
+	const mediaLayerLine_t* fr = st.curved ? &st.frame : NULL;
+	const double Ac = st.Ac;
+	const double Af = st.Af;
+	const double g0 = st.lc0 - st.lf0;
+	const double g1 = st.lc1 - st.lf1;
+	double cuts[ML_MAX_CUTS];
+	int numCuts = 0;
+	cuts[numCuts++] = 0.0;
+	cuts[numCuts++] = 1.0;
+	if( fr == NULL )
+	{
+		if( g1 != 0.0 && -g0 / g1 > 0.0 && -g0 / g1 < 1.0 )
+		{
+			cuts[numCuts++] = -g0 / g1;
+		}
+	}
+	else
+	{
+		ML_SqrtLineRoots( Ac - Af, -g0, -g1, *fr, cuts, numCuts, ML_MAX_CUTS );
+	}
+	numCuts = ML_SortUnique( cuts, numCuts );
+	double acc = 0.0;
+	for( int k = 0; k < numCuts - 1; k++ )
+	{
+		const double ua = cuts[k];
+		const double ub = cuts[k + 1];
+		if( ub <= ua )
+		{
+			continue;
+		}
+		const double um = 0.5 * ( ua + ub );
+		const double Sm = ( fr != NULL ) ? ML_S( fr->s0 + fr->qn * um, fr->rho ) : 0.0;
+		if( ( Ac - Af ) * Sm + g0 + g1 * um <= 0.0 )
+		{
+			continue;	// torn, or no thickness
+		}
+		const double piece = ML_RampIntegral( Ac, st.lc0, st.lc1, w, fr, ua, ub, st.m0, st.dm ) - ML_RampIntegral( Af, st.lf0, st.lf1, w, fr, ua, ub, st.m0, st.dm );
+		acc += ML_Max( piece, 0.0 );
+	}
+	return acc;
+}
+
+/*
+====================
+ML_ThicknessAt, ML_ChartStep ( M1c )
+
+The thickness scale at a plan point ( today the caller's one number; the seam of a departure sheet ). The chart source's
+step from pa to pb: each surface as A S( t ) + a linear part through its value at the step's ends, written without A S so
+nothing cancels; in zone 2 ( the shape thinner than the noise's reach ) the noise scales with the thickness, so A takes the
+ends' mean noise. A step whose plan point does not move has linear surfaces. A scale other than 1 scales c - f about the
+layer's anchor: the dome term at the mean scale, the linear parts through the ends' scaled values.
+====================
+*/
+static double ML_ThicknessAt( const mediaLayerCore_t& L, const double x, const double y, const double scale )
+{
+	return scale;
+}
+
+static void ML_ChartStep( const mediaLayerCore_t& L, const double pa[3], const double pb[3], const double dseg[3],
+						  const double fs[2], const double cs[2], const double ms[2], const double ns[2], const double ss[2], mediaLayerStep_t& st )
+{
+	const double dz = dseg[2];
+	const double top = L.edgeTop;
+	const double bottom = L.edgeBottom;
+	const double An = top + bottom;
+	const double la = L.layerBottom;
+	const double lb = L.layerTop;
+	mediaLayerRegion_t reg;
+	ML_Region( L, 0.5 * ( pa[0] + pb[0] ), reg );
+	const double P0[2] = { ( pa[0] - reg.cx ) * reg.ix, pa[1] * reg.iy };
+	const double Q[2] = { dseg[0] * reg.ix, dseg[1] * reg.iy };
+	st.Ac = 0.0;
+	st.Af = 0.0;
+	st.curved = false;
+	st.m0 = ms[0];
+	st.dm = ms[1] - ms[0];
+	if( Q[0] * Q[0] + Q[1] * Q[1] < 1e-20 )
+	{
+		st.lc0 = cs[0] - pa[2];
+		st.lc1 = ( cs[1] - cs[0] ) - dz;
+		st.lf0 = fs[0] - pa[2];
+		st.lf1 = ( fs[1] - fs[0] ) - dz;
+		return;
+	}
+	ML_LineFrame( P0, Q, st.frame );
+	st.curved = true;
+	const mediaLayerLine_t& frame = st.frame;
+	const double S0 = ML_S( frame.s0, frame.rho );
+	const double S1 = ML_S( frame.s0 + frame.qn, frame.rho );
+	const double Sj[2] = { S0, S1 };
+	const bool zone2 = An > 0.0 && 2.0 * ( reg.h0 + reg.ezp * ML_S( frame.s0 + 0.5 * frame.qn, frame.rho ) ) < An;
+	double Lc[2], Lf[2];
+	if( zone2 )
+	{
+		const double nbar = 0.5 * ( ns[0] + ns[1] );
+		const double kc = 2.0 * top / An;
+		const double kf = 2.0 * bottom / An;
+		st.Ac = reg.ezp * ( ( 2.0 * lb - 1.0 ) + kc * nbar );
+		st.Af = reg.ezp * ( ( 2.0 * la - 1.0 ) - kf * nbar );
+		for( int j = 0; j < 2; j++ )
+		{
+			const double nj = ns[j];
+			Lc[j] = reg.h0 * ( ( 2.0 * lb - 1.0 ) + kc * nj ) + reg.ezp * Sj[j] * kc * ( nj - nbar );
+			Lf[j] = reg.h0 * ( ( 2.0 * la - 1.0 ) - kf * nj ) - reg.ezp * Sj[j] * kf * ( nj - nbar );
+		}
+	}
+	else
+	{
+		st.Ac = reg.ezp * ( 2.0 * lb - 1.0 );
+		st.Af = reg.ezp * ( 2.0 * la - 1.0 );
+		for( int j = 0; j < 2; j++ )
+		{
+			Lc[j] = reg.h0 * ( 2.0 * lb - 1.0 ) + top * ns[j];
+			Lf[j] = reg.h0 * ( 2.0 * la - 1.0 ) - bottom * ns[j];
+		}
+	}
+	if( ss[0] != 1.0 || ss[1] != 1.0 )
+	{
+		const double sbar = 0.5 * ( ss[0] + ss[1] );
+		const double dA = st.Ac - st.Af;
+		for( int j = 0; j < 2; j++ )
+		{
+			if( L.anchor < 0.5 )
+			{
+				Lc[j] = Lf[j] + ss[j] * ( Lc[j] - Lf[j] ) + Sj[j] * ( ss[j] - sbar ) * dA;
+			}
+			else
+			{
+				Lf[j] = Lc[j] - ss[j] * ( Lc[j] - Lf[j] ) - Sj[j] * ( ss[j] - sbar ) * dA;
+			}
+		}
+		if( L.anchor < 0.5 )
+		{
+			st.Ac = st.Af + sbar * dA;
+		}
+		else
+		{
+			st.Af = st.Ac - sbar * dA;
+		}
+	}
+	st.lc0 = Lc[0] - pa[2];
+	st.lc1 = ( Lc[1] - Lc[0] ) - dz;
+	st.lf0 = Lf[0] - pa[2];
+	st.lf1 = ( Lf[1] - Lf[0] ) - dz;
+}
+
+/*
+====================
 R_MediaLayerOpticalDepth
 ====================
 */
 double R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[3], const double p1[3], const int maxSteps,
-								 const double footprintH, const double footprintV, int* stepsOut, double* edgeCutOut, double* interiorCutOut )
+								 const double footprintH, const double footprintV, int* stepsOut, double* edgeCutOut, double* interiorCutOut,
+								 const double thicknessScale )
 {
 	const mediaLayerCore_t& L = layer;
 	mediaLayerWork_t W;
@@ -873,7 +1058,11 @@ double R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[
 	}
 
 	// clip to the layer's height range ( the shape's box grown by the noise's reach and half the softness ), then to its outline
-	const double reach = 0.5 * ML_Max( L.edgeTop, L.edgeBottom ) * ( 1.0 + 2.0 * fabs( L.noiseBias ) ) + 0.5 * W.softness + 1e-3;
+	double reach = 0.5 * ML_Max( L.edgeTop, L.edgeBottom ) * ( 1.0 + 2.0 * fabs( L.noiseBias ) ) + 0.5 * W.softness + 1e-3;
+	if( thicknessScale > 1.0 )
+	{
+		reach += ( thicknessScale - 1.0 ) * ( 2.0 * L.extents[2] + L.edgeTop + L.edgeBottom );	// M1c: a layer thickened past its shape
+	}
 	const double lo[3] = { -L.extents[0], -L.extents[1], -L.extents[2] - reach };
 	const double hi[3] = { L.extents[0], L.extents[1], L.extents[2] + reach };
 	double t0, t1;
@@ -926,22 +1115,19 @@ double R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[
 	double cs[ML_MAX_STEPS + 1 + ML_MAX_KNOTS];
 	double ms[ML_MAX_STEPS + 1 + ML_MAX_KNOTS];
 	double ns[ML_MAX_STEPS + 1 + ML_MAX_KNOTS];
+	double ss[ML_MAX_STEPS + 1 + ML_MAX_KNOTS];
 	for( int i = 0; i < numTs; i++ )
 	{
 		for( int k = 0; k < 3; k++ )
 		{
 			pts[i][k] = a[k] + ts[i] * seg[k];
 		}
-		ML_LayerAt( W, pts[i][0], pts[i][1], fs[i], cs[i], ms[i], ns[i] );
+		ss[i] = ML_ThicknessAt( L, pts[i][0], pts[i][1], thicknessScale );
+		ML_LayerAt( W, pts[i][0], pts[i][1], ss[i], fs[i], cs[i], ms[i], ns[i] );
 	}
 
 	const double seglen = sqrt( seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2] );
 	const double w = W.softness;
-	const double top = L.edgeTop;
-	const double bottom = L.edgeBottom;
-	const double An = top + bottom;
-	const double la = L.layerBottom;
-	const double lb = L.layerTop;
 	double total = 0.0;
 	for( int i = 0; i < numTs - 1; i++ )
 	{
@@ -949,110 +1135,11 @@ double R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[
 		{
 			continue;
 		}
-		const double mA = ms[i];
-		const double dm = ms[i + 1] - ms[i];
-		const double* pa = pts[i];
-		const double* pb = pts[i + 1];
 		// the step's vector from ts, not pb - pa, which cancels on a short step far from the centre
 		const double dseg[3] = { ( ts[i + 1] - ts[i] ) * seg[0], ( ts[i + 1] - ts[i] ) * seg[1], ( ts[i + 1] - ts[i] ) * seg[2] };
-		const double dz = dseg[2];
-
-		mediaLayerRegion_t reg;
-		ML_Region( L, 0.5 * ( pa[0] + pb[0] ), reg );
-		const double P0[2] = { ( pa[0] - reg.cx ) * reg.ix, pa[1] * reg.iy };
-		const double Q[2] = { dseg[0] * reg.ix, dseg[1] * reg.iy };
-
-		// each surface as A S( t ) + a linear part through its value at the step's ends, written without A S so nothing
-		// cancels; in zone 2 ( the shape thinner than the noise's reach ) the noise scales with the thickness, so A takes
-		// the ends' mean noise. A step whose plan point does not move has linear surfaces.
-		double Ac = 0.0, Af = 0.0, lc0, lc1, lf0, lf1;
-		mediaLayerLine_t frame;
-		const mediaLayerLine_t* fr = NULL;
-		if( Q[0] * Q[0] + Q[1] * Q[1] < 1e-20 )
-		{
-			lc0 = cs[i] - pa[2];
-			lc1 = ( cs[i + 1] - cs[i] ) - dz;
-			lf0 = fs[i] - pa[2];
-			lf1 = ( fs[i + 1] - fs[i] ) - dz;
-		}
-		else
-		{
-			ML_LineFrame( P0, Q, frame );
-			fr = &frame;
-			const double S0 = ML_S( frame.s0, frame.rho );
-			const double S1 = ML_S( frame.s0 + frame.qn, frame.rho );
-			const bool zone2 = An > 0.0 && 2.0 * ( reg.h0 + reg.ezp * ML_S( frame.s0 + 0.5 * frame.qn, frame.rho ) ) < An;
-			double Lc[2], Lf[2];
-			if( zone2 )
-			{
-				const double nbar = 0.5 * ( ns[i] + ns[i + 1] );
-				const double kc = 2.0 * top / An;
-				const double kf = 2.0 * bottom / An;
-				Ac = reg.ezp * ( ( 2.0 * lb - 1.0 ) + kc * nbar );
-				Af = reg.ezp * ( ( 2.0 * la - 1.0 ) - kf * nbar );
-				const double Sj[2] = { S0, S1 };
-				for( int j = 0; j < 2; j++ )
-				{
-					const double nj = ns[i + j];
-					Lc[j] = reg.h0 * ( ( 2.0 * lb - 1.0 ) + kc * nj ) + reg.ezp * Sj[j] * kc * ( nj - nbar );
-					Lf[j] = reg.h0 * ( ( 2.0 * la - 1.0 ) - kf * nj ) - reg.ezp * Sj[j] * kf * ( nj - nbar );
-				}
-			}
-			else
-			{
-				Ac = reg.ezp * ( 2.0 * lb - 1.0 );
-				Af = reg.ezp * ( 2.0 * la - 1.0 );
-				for( int j = 0; j < 2; j++ )
-				{
-					Lc[j] = reg.h0 * ( 2.0 * lb - 1.0 ) + top * ns[i + j];
-					Lf[j] = reg.h0 * ( 2.0 * la - 1.0 ) - bottom * ns[i + j];
-				}
-			}
-			lc0 = Lc[0] - pa[2];
-			lc1 = ( Lc[1] - Lc[0] ) - dz;
-			lf0 = Lf[0] - pa[2];
-			lf1 = ( Lf[1] - Lf[0] ) - dz;
-		}
-
-		// the tear: c - f = ( Ac - Af ) S + g0 + g1 t; on each piece where it is positive the ceiling's and the floor's
-		// integrals are taken apart
-		const double g0 = lc0 - lf0;
-		const double g1 = lc1 - lf1;
-		double cuts[ML_MAX_CUTS];
-		int numCuts = 0;
-		cuts[numCuts++] = 0.0;
-		cuts[numCuts++] = 1.0;
-		if( fr == NULL )
-		{
-			if( g1 != 0.0 && -g0 / g1 > 0.0 && -g0 / g1 < 1.0 )
-			{
-				cuts[numCuts++] = -g0 / g1;
-			}
-		}
-		else
-		{
-			ML_SqrtLineRoots( Ac - Af, -g0, -g1, *fr, cuts, numCuts, ML_MAX_CUTS );
-		}
-		numCuts = ML_SortUnique( cuts, numCuts );
-		double acc = 0.0;
-		for( int k = 0; k < numCuts - 1; k++ )
-		{
-			const double ua = cuts[k];
-			const double ub = cuts[k + 1];
-			if( ub <= ua )
-			{
-				continue;
-			}
-			const double um = 0.5 * ( ua + ub );
-			const double Sm = ( fr != NULL ) ? ML_S( fr->s0 + fr->qn * um, fr->rho ) : 0.0;
-			if( ( Ac - Af ) * Sm + g0 + g1 * um <= 0.0 )
-			{
-				continue;	// torn, or no thickness
-			}
-			const double piece = ML_RampIntegral( Ac, lc0, lc1, w, fr, ua, ub, mA, dm ) - ML_RampIntegral( Af, lf0, lf1, w, fr, ua, ub, mA, dm );
-			acc += ML_Max( piece, 0.0 );
-		}
-		total += L.density * seglen * ( ts[i + 1] - ts[i] ) * acc;
+		mediaLayerStep_t st;
+		ML_ChartStep( L, pts[i], pts[i + 1], dseg, &fs[i], &cs[i], &ms[i], &ns[i], &ss[i], st );
+		total += L.density * seglen * ( ts[i + 1] - ts[i] ) * ML_StepIntegral( st, w );
 	}
 	return total;
 }
@@ -1083,6 +1170,8 @@ static void ML_CaseLayer( const double* row, mediaLayerCore_t& L )
 	L.rim = row[13];
 	L.interior = row[14];
 	L.interiorFreq = row[15];
+	L.element = 0;
+	L.anchor = 0.0;
 }
 
 // the test kernel's case: media_layers_test.cs.hlsl's mediaLayerTestCase_t, seven float4s

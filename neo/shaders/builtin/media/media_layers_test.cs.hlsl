@@ -37,7 +37,8 @@ void main( uint3 id : SV_DispatchThreadID )
 	L.span = tc.span;
 	L.edge = tc.edge;
 	L.edge2 = tc.edge2;
+	L.info = float4( 0.0, 0.0, 0.0, 0.0 );
 	float3 stepInfo;
-	const float tau = MediaLayerOpticalDepth( L, tc.from.xyz, tc.to.xyz, int( tc.from.w ), tc.to.w, tc.footprint.x, stepInfo );
+	const float tau = MediaLayerOpticalDepth( L, tc.from.xyz, tc.to.xyz, int( tc.from.w ), tc.to.w, tc.footprint.x, 1.0, stepInfo );
 	u_Out[ id.x ] = float4( tau, stepInfo );
 }

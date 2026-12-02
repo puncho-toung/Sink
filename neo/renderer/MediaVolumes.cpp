@@ -506,6 +506,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			g.span.Set( l.bottom, l.top, l.density, l.softness );
 			g.edge.Set( l.edgeTop, l.edgeBottom, l.noiseFreq, l.noiseSeed );
 			g.edge2.Set( l.noiseBias, l.rim, l.interior, l.interiorFreq );
+			g.info.Set( 0.0f, 0.0f, 0.0f, 0.0f );
 		}
 		mv->ids[c] = def->index;
 		mv->stamps[c] = def->changeCount;
@@ -541,4 +542,6 @@ void R_MediaGpuLayerToCore( const mediaGpuLayer_t& g, mediaLayerCore_t& out )
 	out.rim = g.edge2.y;
 	out.interior = g.edge2.z;
 	out.interiorFreq = g.edge2.w;
+	out.element = ( int )g.info.x;
+	out.anchor = g.info.y;
 }
