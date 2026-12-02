@@ -103,6 +103,24 @@ private:
 	void RenderFinish( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _targetFb, const BloomMix* bloom );
 	// ---- END TRACK J ----
 
+	// ---- TRACK K ( WP-K1 ): the LUT variants of the four programs, drawn in place of the program the view would draw when
+	// the map has a colour table ( idColorLut::WantedForView: the main view only ); each made at its first draw on a layout
+	// of its own, so no existing program's binding changes. Without a table the draw is exactly the one of before ----
+	enum lutVariant_t
+	{
+		LUT_PLAIN,			// tonemapping_lut: 80 bytes of constants
+		LUT_BLOOM,			// tonemapping_bloom_lut: 128
+		LUT_FINISH,			// tonemapping_finish_lut: 96
+		LUT_BLOOM_FINISH,	// tonemapping_bloom_finish_lut: 144
+		NUM_LUT_VARIANTS
+	};
+	void InitLut( nvrhi::IFramebuffer* sampleFramebuffer, const lutVariant_t variant );
+	bool UploadLut( nvrhi::ICommandList* commandList );
+	void RenderLut( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _targetFb, const BloomMix* bloom, const lutVariant_t variant );
+	void LutProbeCopy( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::FramebufferHandle _targetFb );
+	void LutProbeRead();
+	// ---- END TRACK K ----
+
 	bool                            isLoaded;
 	idImage*                        colorLut;
 	int                             colorLutSize;
@@ -148,6 +166,13 @@ private:
 	finishDraw_t                    finishDraws[NUM_FINISH_VARIANTS];
 	nvrhi::TextureHandle            finishPlaceholder;          // t2 in FINISH: a 1 x 1 x 1 RGBA8 3D texture ( 4 bytes ), never read; made with the first FINISH variant
 	// ---- END TRACK J ----
+	// ---- TRACK K ( WP-K1 ): the LUT variants ( drawn as FINISH's are ), the table and the probe's readback ----
+	finishDraw_t                    lutDraws[NUM_LUT_VARIANTS];
+	nvrhi::TextureHandle            lutTexture;                 // _lutActive: 32^3 R10G10B10A2, 131 KB, made at the first graded draw; dies with the pass
+	int                             lutUploadedSerial = -1;     // idColorLut::Serial() of the table lutTexture holds
+	nvrhi::StagingTextureHandle     lutProbeStaging;            // the debug strip's 1024 x 32 pixels, made at the first lutProbe
+	int                             lutProbeWait = 0;           // tonemap draws until the readback is mapped; 0 = none pending
+	// ---- END TRACK K ----
 };
 
 #endif

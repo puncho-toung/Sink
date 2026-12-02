@@ -1,0 +1,525 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+
+#include "precompiled.h"
+#pragma hdrstop
+
+#include "RenderCommon.h"
+#include "ColorLut.h"
+
+#define STBI_NO_STDIO
+#include "../libs/stb/stb_image.h"		// the implementation is Image_files.cpp's
+
+// track K ( WP-K1 ): the colour LUT. The names are the owner's ( plan row K-6 )
+idCVar r_lut( "r_lut", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "the map's colour LUT: 1 reads the table named by r_lutName after the ACES curve and the gamma, in the main view; 0 draws the picture without it, byte for byte" );
+idCVar r_lutName( "r_lutName", "", CVAR_RENDERER | CVAR_NEW, "the colour LUT: a strip in base/luts/ without its extension; set from the worldspawn's key \"lut\" at every map spawn and savegame load, empty = none" );
+idCVar r_lutStrength( "r_lutStrength", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the colour LUT's strength: 0 the picture without it, 1 the full table; set from the worldspawn's key \"lut_strength\"", 0.0f, 1.0f );
+idCVar r_lutDebug( "r_lutDebug", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "1 draws the neutral strip, one pixel a cell, in the view's corner ahead of the table, so the corner shows the active table exactly ( lutProbe reads it back )" );
+
+idColorLut colorLut;
+
+/*
+========================
+idColorLut::idColorLut
+========================
+*/
+idColorLut::idColorLut()
+{
+	table = NULL;
+	serial = 0;
+	active = false;
+	builtStrength = 0.0f;
+	builtReload = 0;
+	built = false;
+	reloadRequests = 0;
+	uploads = 0;
+	probeRequested = false;
+	latchedOn = false;
+	latchedDebug = false;
+}
+
+/*
+========================
+idColorLut::Shutdown
+========================
+*/
+void idColorLut::Shutdown()
+{
+	ClearCache();
+	if( table != NULL )
+	{
+		Mem_Free( table );
+		table = NULL;
+	}
+	active = false;
+	built = false;
+}
+
+/*
+========================
+idColorLut::ClearCache
+========================
+*/
+void idColorLut::ClearCache()
+{
+	for( int i = 0; i < cache.Num(); i++ )
+	{
+		if( cache[i]->rgb != NULL )
+		{
+			Mem_Free( cache[i]->rgb );
+		}
+		delete cache[i];
+	}
+	cache.Clear();
+}
+
+/*
+========================
+idColorLut::FindStrip
+
+Reads luts/<name>.png, else luts/<name>.tga, once and keeps it, resampled to 32 steps, until the cache is emptied. A
+missing, unreadable or misshapen file warns once and is kept as invalid, so it is not read again in every rebuild.
+Decoded by stb_image from memory, not by R_LoadImage, whose TGA loader stops the map with common->Error on a bad file
+and which would fall back to a JPEG, an EXR or an HDR of the same name
+========================
+*/
+const colorLutStrip_t* idColorLut::FindStrip( const char* name )
+{
+	for( int i = 0; i < cache.Num(); i++ )
+	{
+		if( cache[i]->name.Icmp( name ) == 0 )
+		{
+			return cache[i];
+		}
+	}
+
+	colorLutStrip_t* strip = new( TAG_RENDER ) colorLutStrip_t;
+	strip->name = name;
+	strip->valid = false;
+	strip->rgb = NULL;
+	cache.Append( strip );
+
+	if( idStr::FindChar( name, '/' ) >= 0 || idStr::FindChar( name, '\\' ) >= 0 || idStr::FindChar( name, ':' ) >= 0 || idStr::FindText( name, ".." ) >= 0 )
+	{
+		common->Warning( "colour LUT '%s': a name under luts/ without a path or an extension is wanted; the map draws without a LUT", name );
+		return strip;
+	}
+
+	byte* pic = NULL;
+	int width = 0;
+	int height = 0;
+	const char* extensions[2] = { "png", "tga" };
+	for( int e = 0; e < 2 && pic == NULL; e++ )
+	{
+		void* buffer = NULL;
+		const int length = fileSystem->ReadFile( va( "luts/%s.%s", name, extensions[e] ), &buffer );
+		if( buffer == NULL )
+		{
+			continue;
+		}
+		int components = 0;
+		pic = stbi_load_from_memory( ( const stbi_uc* )buffer, length, &width, &height, &components, 4 );
+		fileSystem->FreeFile( buffer );
+		if( pic == NULL )
+		{
+			common->Warning( "colour LUT '%s': luts/%s.%s could not be read ( %s )", name, name, extensions[e], stbi_failure_reason() );
+		}
+	}
+	if( pic == NULL )
+	{
+		common->Warning( "colour LUT '%s': no readable strip luts/%s.png or .tga, the map draws without a LUT", name, name );
+		return strip;
+	}
+
+	const int n = height;
+	if( width != n * n || ( n != 16 && n != 32 && n != 64 ) )
+	{
+		common->Warning( "colour LUT '%s': the strip is %i x %i; it must be n * n wide and n high, n 16, 32 or 64; the map draws without a LUT", name, width, height );
+		stbi_image_free( pic );
+		return strip;
+	}
+
+	// 32 steps from n: each step at ( n - 1 ) / 31 of the file's cells, trilinear between them ( exact at n = 32 )
+	strip->rgb = ( float* )Mem_Alloc( COLOR_LUT_TEXELS * 3 * sizeof( float ), TAG_RENDER );
+	const float scale = ( float )( n - 1 ) / ( float )( COLOR_LUT_SIZE - 1 );
+	for( int b = 0; b < COLOR_LUT_SIZE; b++ )
+	{
+		const float fb = b * scale;
+		const int b0 = idMath::ClampInt( 0, n - 2, ( int )fb );
+		const float tb = fb - b0;
+		for( int g = 0; g < COLOR_LUT_SIZE; g++ )
+		{
+			const float fg = g * scale;
+			const int g0 = idMath::ClampInt( 0, n - 2, ( int )fg );
+			const float tg = fg - g0;
+			for( int r = 0; r < COLOR_LUT_SIZE; r++ )
+			{
+				const float fr = r * scale;
+				const int r0 = idMath::ClampInt( 0, n - 2, ( int )fr );
+				const float tr = fr - r0;
+				float* out = &strip->rgb[( ( b * COLOR_LUT_SIZE + g ) * COLOR_LUT_SIZE + r ) * 3];
+				for( int c = 0; c < 3; c++ )
+				{
+					float sum = 0.0f;
+					for( int corner = 0; corner < 8; corner++ )
+					{
+						const int dr = corner & 1;
+						const int dg = ( corner >> 1 ) & 1;
+						const int db = ( corner >> 2 ) & 1;
+						const float w = ( dr ? tr : 1.0f - tr ) * ( dg ? tg : 1.0f - tg ) * ( db ? tb : 1.0f - tb );
+						if( w == 0.0f )
+						{
+							continue;
+						}
+						const int x = ( b0 + db ) * n + r0 + dr;
+						const int y = g0 + dg;
+						sum += w * pic[( y * width + x ) * 4 + c];
+					}
+					out[c] = sum * ( 1.0f / 255.0f );
+				}
+			}
+		}
+	}
+	stbi_image_free( pic );
+	strip->valid = true;
+	return strip;
+}
+
+/*
+========================
+idColorLut::BuildTable
+
+The strip mixed with the neutral table by the strength and packed to 10 bits a channel. Ten bits hold the neutral
+table exactly ( 1023 / 31 = 33 ) and an 8-bit strip's codes to an eighth of a code.
+========================
+*/
+void idColorLut::BuildTable( const colorLutStrip_t* strip, const float strength, uint32* out ) const
+{
+	for( int b = 0; b < COLOR_LUT_SIZE; b++ )
+	{
+		for( int g = 0; g < COLOR_LUT_SIZE; g++ )
+		{
+			for( int r = 0; r < COLOR_LUT_SIZE; r++ )
+			{
+				const int texel = ( b * COLOR_LUT_SIZE + g ) * COLOR_LUT_SIZE + r;
+				const float neutral[3] = { r / 31.0f, g / 31.0f, b / 31.0f };
+				uint32 packed = 3u << 30;
+				for( int c = 0; c < 3; c++ )
+				{
+					const float v = idMath::ClampFloat( 0.0f, 1.0f, neutral[c] + strength * ( strip->rgb[texel * 3 + c] - neutral[c] ) );
+					packed |= ( uint32 )idMath::Ftoi( v * 1023.0f + 0.5f ) << ( 10 * c );
+				}
+				out[texel] = packed;
+			}
+		}
+	}
+}
+
+/*
+========================
+idColorLut::Checksum
+
+FNV-1a over the packed table's bytes, little-endian: what lutProbe prints, so a strip made elsewhere ( SinkBroom's
+sampler, WP-K3 ) can be matched with the engine's table
+========================
+*/
+uint32 idColorLut::Checksum( const uint32* packed ) const
+{
+	uint32 h = 2166136261u;
+	for( int i = 0; i < COLOR_LUT_TEXELS; i++ )
+	{
+		for( int k = 0; k < 4; k++ )
+		{
+			h ^= ( packed[i] >> ( 8 * k ) ) & 0xFFu;
+			h *= 16777619u;
+		}
+	}
+	return h;
+}
+
+/*
+========================
+idColorLut::Update
+
+Once a frame, at the frame's still point ( idRenderBackend::CheckCVars, from SwapCommandBuffers_FinishRendering: the
+game thread joined, the console's commands run, the backend idle ), so no draw reads a cvar the game thread may be
+writing ( a script's sys.setcvar, a multiplayer restart's spawn ): the switches are latched here for the frame to come.
+Compares the cvars and the reload counter with what the table was built from; rebuilds only on a change. A rebuild that makes a table bumps the serial, so the tonemap pass uploads it once.
+A name that cannot be loaded, an empty name or a strength of 0 leaves no table: the draw is the one without a LUT.
+========================
+*/
+void idColorLut::Update()
+{
+	latchedOn = r_lut.GetBool();
+	latchedDebug = r_lutDebug.GetBool();
+	if( !latchedOn )
+	{
+		return;
+	}
+
+	const char* name = r_lutName.GetString();
+	float strength = r_lutStrength.GetFloat();
+	strength = IsNAN( strength ) ? 0.0f : idMath::ClampFloat( 0.0f, 1.0f, strength );
+	const int reload = reloadRequests;
+
+	if( built && reload == builtReload && strength == builtStrength && builtName.Icmp( name ) == 0 )
+	{
+		return;
+	}
+
+	if( reload != builtReload )
+	{
+		ClearCache();
+	}
+
+	built = true;
+	builtName = name;
+	builtStrength = strength;
+	builtReload = reload;
+	active = false;
+
+	if( name[0] == '\0' || strength <= 0.0f )
+	{
+		return;
+	}
+
+	const colorLutStrip_t* strip = FindStrip( name );
+	if( !strip->valid )
+	{
+		return;
+	}
+
+	if( table == NULL )
+	{
+		table = ( uint32* )Mem_Alloc( COLOR_LUT_TEXELS * sizeof( uint32 ), TAG_RENDER );
+	}
+	BuildTable( strip, strength, table );
+	active = true;
+	serial++;
+}
+
+/*
+========================
+idColorLut::WantedForView
+
+Only the main view is graded: a mirror, a portal or a remote camera reaches the screen through the main view's
+tonemap and is graded there, once; the portal sky's view, a GUI's 3D world and an envshot face are not the main view,
+and bakes never reach the tonemap draw
+========================
+*/
+bool idColorLut::WantedForView( const viewDef_t* viewDef ) const
+{
+	return latchedOn && active && viewDef != NULL && viewDef->isMainView;
+}
+
+/*
+========================
+idColorLut::DebugStrip
+========================
+*/
+bool idColorLut::DebugStrip() const
+{
+	return latchedDebug;
+}
+
+/*
+========================
+idColorLut::NoteUpload
+
+One line an upload: the gate "one upload a map change, a load and a typed name, none between" reads these
+========================
+*/
+void idColorLut::NoteUpload()
+{
+	uploads++;
+	common->Printf( "colour LUT: upload %i, '%s' at strength %g, table %08x, frame %i\n", uploads, builtName.c_str(), builtStrength, Checksum( table ), tr.frameCount );
+}
+
+/*
+========================
+idColorLut::RequestReload
+
+Any thread: the next Update empties the cache, reads the strip again and rebuilds the table ( one upload )
+========================
+*/
+void idColorLut::RequestReload()
+{
+	reloadRequests = reloadRequests + 1;
+}
+
+/*
+========================
+idColorLut::List
+========================
+*/
+void idColorLut::List()
+{
+	const char* extensions[2] = { ".png", ".tga" };
+	int count = 0;
+	for( int e = 0; e < 2; e++ )
+	{
+		idFileList* files = fileSystem->ListFiles( "luts", extensions[e], true );
+		for( int i = 0; i < files->GetNumFiles(); i++ )
+		{
+			idStr name = files->GetFile( i );
+			name.StripFileExtension();
+			common->Printf( "%-32s %s%s\n", name.c_str(), extensions[e], ( active && builtName.Icmp( name ) == 0 ) ? "  ( active )" : "" );
+			count++;
+		}
+		fileSystem->FreeFileList( files );
+	}
+	common->Printf( "%i strips in luts/; r_lut %i, r_lutName '%s', r_lutStrength %g\n", count, r_lut.GetInteger(), r_lutName.GetString(), r_lutStrength.GetFloat() );
+}
+
+/*
+========================
+idColorLut::ProbeCommand
+========================
+*/
+void idColorLut::ProbeCommand( const char* compareName )
+{
+	if( active && table != NULL )
+	{
+		common->Printf( "lutProbe: active '%s' strength %g uploads %i table %08x\n", builtName.c_str(), builtStrength, uploads, Checksum( table ) );
+	}
+	else
+	{
+		common->Printf( "lutProbe: no active LUT ( r_lut %i, r_lutName '%s', r_lutStrength %g ) uploads %i\n", r_lut.GetInteger(), r_lutName.GetString(), r_lutStrength.GetFloat(), uploads );
+	}
+
+	probeName = compareName;
+	if( !r_lutDebug.GetBool() )
+	{
+		common->Printf( "lutProbe: r_lutDebug is 0, no readback ( set it to 1 and probe again )\n" );
+		probeRequested = false;
+		return;
+	}
+	probeRequested = true;
+}
+
+/*
+========================
+idColorLut::TakeProbeRequest
+========================
+*/
+bool idColorLut::TakeProbeRequest()
+{
+	const bool requested = probeRequested;
+	probeRequested = false;
+	return requested;
+}
+
+/*
+========================
+idColorLut::ProbeCompare
+
+The strip as the tonemap wrote it against the table built from the named strip ( the active one by default ) at the
+active strength, each 10-bit entry as the 8-bit target stores it. Prints the largest and the mean difference in codes
+and "pass" within one code, and writes the readback as lutprobe.ppm to the save path, so a script can compare it with
+the file itself
+========================
+*/
+void idColorLut::ProbeCompare( const byte* rgba8, size_t rowPitch )
+{
+	const char* name = probeName.Length() ? probeName.c_str() : builtName.c_str();
+	const colorLutStrip_t* strip = FindStrip( name );
+	if( !strip->valid )
+	{
+		common->Printf( "lutProbe: no strip '%s' to compare with\n", name );
+		return;
+	}
+
+	uint32* expected = ( uint32* )Mem_Alloc( COLOR_LUT_TEXELS * sizeof( uint32 ), TAG_RENDER );
+	BuildTable( strip, builtStrength, expected );
+
+	int maxDiff = 0;
+	double sumDiff = 0.0;
+	for( int y = 0; y < COLOR_LUT_STRIP_HEIGHT; y++ )
+	{
+		const byte* row = rgba8 + y * rowPitch;
+		for( int x = 0; x < COLOR_LUT_STRIP_WIDTH; x++ )
+		{
+			const int texel = ( ( x / COLOR_LUT_SIZE ) * COLOR_LUT_SIZE + y ) * COLOR_LUT_SIZE + ( x % COLOR_LUT_SIZE );
+			for( int c = 0; c < 3; c++ )
+			{
+				const int want = idMath::Ftoi( ( ( expected[texel] >> ( 10 * c ) ) & 1023u ) * ( 255.0f / 1023.0f ) + 0.5f );
+				const int diff = abs( ( int )row[x * 4 + c] - want );
+				maxDiff = Max( maxDiff, diff );
+				sumDiff += diff;
+			}
+		}
+	}
+	Mem_Free( expected );
+
+	common->Printf( "lutProbe: readback against '%s' at strength %g: max %i codes, mean %.4f: %s\n", name, builtStrength, maxDiff,
+					sumDiff / ( COLOR_LUT_STRIP_WIDTH * COLOR_LUT_STRIP_HEIGHT * 3 ), ( maxDiff <= 1 ) ? "pass" : "FAIL" );
+
+	idFile* f = fileSystem->OpenFileWrite( "lutprobe.ppm", "fs_savepath" );
+	if( f != NULL )
+	{
+		f->Printf( "P6\n%i %i\n255\n", COLOR_LUT_STRIP_WIDTH, COLOR_LUT_STRIP_HEIGHT );
+		for( int y = 0; y < COLOR_LUT_STRIP_HEIGHT; y++ )
+		{
+			const byte* row = rgba8 + y * rowPitch;
+			for( int x = 0; x < COLOR_LUT_STRIP_WIDTH; x++ )
+			{
+				f->Write( row + x * 4, 3 );
+			}
+		}
+		fileSystem->CloseFile( f );
+		common->Printf( "lutProbe: wrote lutprobe.ppm\n" );
+	}
+}
+
+/*
+========================
+R_ColorLutMapKeys
+
+At every spawn and restore of the worldspawn ( d3xp/WorldSpawn.cpp ), beside the fog's keys: a map without the keys has
+no LUT, a savegame's load brings back the map's, and a name typed in the console holds until the next spawn or
+restore. The reload request makes the next frame read the strip again and upload once, even when the name is the
+same as the map's before
+========================
+*/
+void R_ColorLutMapKeys( const idDict& worldspawnArgs )
+{
+	r_lutName.SetString( worldspawnArgs.GetString( "lut", r_lutName.GetDefaultString() ) );
+	r_lutStrength.SetString( worldspawnArgs.GetString( "lut_strength", r_lutStrength.GetDefaultString() ) );
+	colorLut.RequestReload();
+}
+
+CONSOLE_COMMAND_SHIP( reloadLuts, "reads the colour LUT's strip again and uploads the table once", NULL )
+{
+	colorLut.RequestReload();
+}
+
+CONSOLE_COMMAND_SHIP( listLuts, "lists the colour LUT strips in luts/ and the active one", NULL )
+{
+	colorLut.List();
+}
+
+CONSOLE_COMMAND_SHIP( lutProbe, "prints the active colour LUT's name, strength, uploads and checksum; with r_lutDebug 1 reads the strip back from the next graded frame and compares it with the table of the strip named ( default the active one ), within one code", NULL )
+{
+	colorLut.ProbeCommand( args.Argc() > 1 ? args.Argv( 1 ) : "" );
+}
