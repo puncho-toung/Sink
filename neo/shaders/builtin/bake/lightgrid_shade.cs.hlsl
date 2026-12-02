@@ -31,8 +31,6 @@ StructuredBuffer<uint>			t_LightList		: register( t5 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeLight_t>	t_Lights		: register( t6 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeInter_t>	t_Inters		: register( t10 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<recordLight_t>	t_LightRecords	: register( t11 VK_DESCRIPTOR_SET( 0 ) );
-SamplerState					s_LightBorder	: register( s1 VK_DESCRIPTOR_SET( 0 ) );	// the light images, black beyond their edge ( the interaction pass's s_Lighting )
-SamplerState					s_LinearClamp	: register( s2 VK_DESCRIPTOR_SET( 0 ) );	// bite 8: the blend lights' ( blendLight.ps.hlsl )
 StructuredBuffer<float4>		t_Additive		: register( t13 VK_DESCRIPTOR_SET( 0 ) );	// bite 8: the trace's additive surfaces
 RWStructuredBuffer<float4>		u_Radiance		: register( u0 VK_DESCRIPTOR_SET( 0 ) );
 RWStructuredBuffer<uint>		u_Counters		: register( u1 VK_DESCRIPTOR_SET( 0 ) );
@@ -92,8 +90,9 @@ float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight )
 // unnormalised direction ) projected on the plane
 float3 RB_PlaneStep( float3 dirRaw, float3 dStep, float3 n, float s )
 {
-	const float dn = dot( n, dirRaw );
-	return s * ( dStep - dirRaw * ( dot( n, dStep ) / ( abs( dn ) > 1e-8 ? dn : 1e-8 ) ) );
+	// n faces the ray's side, so dn < 0; held away from 0 with its sign ( Neon, part C review 11 )
+	const float dn = min( dot( n, dirRaw ), -1e-4 );
+	return s * ( dStep - dirRaw * ( dot( n, dStep ) / dn ) );
 }
 
 // the change of a texture coordinate pair across dP in the triangle's plane ( e1, e2 its edges, d1, d2 the pair's changes )
@@ -115,8 +114,8 @@ float2 RB_PlaneGradient( float3 e1, float3 e2, float2 d1, float2 d2, float3 dP )
 }
 
 // a light's projection and falloff images at the point, by the planes' own derivatives ( LL_EvaluateRecord's lines ),
-// through sampler smp: the light colour before the sRGB decode
-float3 RB_LightImages( recordLight_t L, uint projImage, uint falloffImage, float projS, float projT, float projQ, float fallS, float3 dPdx, float3 dPdy, SamplerState smp )
+// through sampler smp: their product, before the sRGB decode
+float4 RB_LightImages( recordLight_t L, uint projImage, uint falloffImage, float projS, float projT, float projQ, float fallS, float3 dPdx, float3 dPdy, SamplerState smp )
 {
 	const float invQ = 1.0 / projQ;
 	const float2 projUV = float2( projS, projT ) * invQ;
@@ -127,8 +126,8 @@ float3 RB_LightImages( recordLight_t L, uint projImage, uint falloffImage, float
 	const float2 fallUV = float2( fallS, 0.5 );
 	const float2 fallDx = float2( dot( dPdx, L.lightProject[3].xyz ), 0.0 );
 	const float2 fallDy = float2( dot( dPdy, L.lightProject[3].xyz ), 0.0 );
-	return t_Tex2D[NonUniformResourceIndex( projImage )].SampleGrad( smp, projUV, projDx, projDy ).xyz *
-		   t_Tex2D[NonUniformResourceIndex( falloffImage )].SampleGrad( smp, fallUV, fallDx, fallDy ).xyz;
+	return t_Tex2D[NonUniformResourceIndex( projImage )].SampleGrad( smp, projUV, projDx, projDy ) *
+		   t_Tex2D[NonUniformResourceIndex( falloffImage )].SampleGrad( smp, fallUV, fallDx, fallDy );
 }
 
 // bite 8: an "ambient" light as interactionAmbient.ps.hlsl draws it ( bound for every interaction, PBR or not, with the black
@@ -141,7 +140,7 @@ float3 RB_AmbientLight( uint r, LL_SURFACE s, uint projImage, uint falloffImage 
 		return float3( 0.0, 0.0, 0.0 );
 	}
 	const recordLight_t L = t_LightRecords[r];
-	const float3 lightColor = sRGBToLinearRGB( RB_LightImages( L, projImage, falloffImage, projS, projT, projQ, fallS, s.dPdx, s.dPdy, s_LightBorder ) );
+	const float3 lightColor = sRGBToLinearRGB( RB_LightImages( L, projImage, falloffImage, projS, projT, projQ, fallS, s.dPdx, s.dPdy, s_LightBorder ).rgb );
 	return s.diffuseNoSpecular * s.diffuseStage * L.color.rgb * lightColor * s.vertexColor;
 }
 
@@ -165,7 +164,16 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		const uint tri = hit.x;
 		const float4 triRec = t_Tris[tri];
 		const bakeSurface_t surf = t_Surfaces[asuint( triRec.w )];
-		if( ( surf.lights.w > 0 && surf.lights.y > 0 ) || ( USE_PBR != 0 && ( surf.extra.w > 0 || surf.lights.y > 0 ) ) )
+		const uint numInter = surf.lights.w & RB_SURF_COUNT;
+		const uint sflags = surf.lights.w;
+#if USE_PBR
+		// this pass: the PBR interactions, then the unlit stages and blend lights of every hit
+		const bool work = ( numInter > 0 && surf.lights.y > 0 && ( sflags & RB_SURF_PBR ) != 0 ) || surf.extra.w > 0 || ( sflags & RB_SURF_BLEND_LIGHT ) != 0;
+#else
+		// this pass: the other interactions, and the "ambient" lights of all of them
+		const bool work = numInter > 0 && surf.lights.y > 0 && ( sflags & ( RB_SURF_PLAIN | RB_SURF_AMBIENT_LIGHT ) ) != 0;
+#endif
+		if( work )
 		{
 			// the ray, the hit and its plane
 			uint side;
@@ -233,7 +241,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			s.bakeHitId = tri;
 			const float llGrazing = 1.0 - saturate( s.viewTS.z );
 
-			const uint lastInter = surf.lights.z + surf.lights.w;
+			const uint lastInter = surf.lights.z + numInter;
 			for( uint g = surf.lights.z; g < lastInter; g++ )
 			{
 				const bakeInter_t I = t_Inters[g];
@@ -243,6 +251,11 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				if( !mine )
 				{
 					continue;
+				}
+#else
+				if( !mine && ( sflags & RB_SURF_AMBIENT_LIGHT ) == 0 )
+				{
+					continue;		// a PBR interaction, and the surface has no "ambient" light
 				}
 #endif
 
@@ -364,8 +377,10 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				const float projT = dot( P4, L.lightProject[1] );
 				const float projQ = dot( P4, L.lightProject[2] );
 				const float fallS = dot( P4, L.lightProject[3] );
-				const float3 c = RB_LightImages( L, BL.ext.x, BL.ext.y, projS, projT, projQ, fallS, dPdx, dPdy, s_LinearClamp );
-				radiance = RB_Blend( radiance, sRGBAToLinearRGBA( float4( c, 1.0 ) * L.color ), BL.ext.w );
+				// the blend light's binding set takes the border sampler ( BINDING_LAYOUT_BLENDLIGHT ); behind the projection's plane
+				// ( Q <= 0 ) its coordinates leave the image: the border's 0, as there
+				const float4 c = ( projQ > 0.0 ) ? RB_LightImages( L, BL.ext.x, BL.ext.y, projS, projT, projQ, fallS, dPdx, dPdy, s_LightBorder ) : float4( 0.0, 0.0, 0.0, 0.0 );
+				radiance = RB_Blend( radiance, sRGBAToLinearRGBA( c * L.color ), BL.ext.w );
 			}
 #endif
 		}

@@ -59,6 +59,7 @@ after the device is idle and its garbage is collected, and prints what any other
 #include "RenderWorld_lightgrid_rays.h"
 
 #include <sys/DeviceManager.h>
+#include <nvrhi/utils.h>
 extern DeviceManager* deviceManager;
 
 // part C: the bake's view lights and records ( tr_frontend_addlights.cpp, tr_frontend_lightlists.cpp, TRACK J blocks )
@@ -112,6 +113,12 @@ static const int RB_COUNT_ALPHA		= 5;
 
 static const uint32 RB_NO_INDEX		= 0xFFFFFFFFu;
 static const uint32 RB_INTER_PBR	= 1;
+
+// the surface's flags, above its 16 bits of interaction count ( raybake.inc.hlsl RB_SURF_*: the shades' early outs )
+static const uint32 RB_SURF_PBR				= 1 << 16;
+static const uint32 RB_SURF_PLAIN			= 1 << 17;
+static const uint32 RB_SURF_AMBIENT_LIGHT	= 1 << 18;
+static const uint32 RB_SURF_BLEND_LIGHT		= 1 << 19;
 
 // bite 8: the bake light's kinds beyond the shadow, parallel and ambient bits ( raybake.inc.hlsl RB_LIGHT_* )
 static const int RB_LIGHT_BLEND		= 8;
@@ -255,6 +262,7 @@ struct rbStats_t
 	int		surfacesAniso;			// anisotropic materials: the capture draws them in the _ext set, the bake in _def
 	int		images;
 	int		imagesNotLoaded;
+	int		imagesRefused;			// not a loaded plain 2D texture: the fallback taken
 	int		lightsFog;				// bite 8: fog lights, not drawn by the bake ( owed )
 	int		lightsBlend;
 	int		lightStageRecords;		// records of a light's second and later stages
@@ -288,6 +296,8 @@ struct rayBakeState_t
 	nvrhi::BufferHandle				recordBuffer;
 	nvrhi::BufferHandle				stageBuffer;		// bite 8
 	idList<idImage*, TAG_RENDER>	images;				// the texture table's entries ( the image manager's; not held )
+	idList<const idMaterial*, TAG_RENDER>	leftOutMaterials;	// the translucent surfaces the scene leaves out, by material ( rayInfo's census )
+	idList<int, TAG_RENDER>			leftOutCounts;
 	nvrhi::rt::AccelStructHandle	blas[RB_CATEGORIES];
 	nvrhi::rt::AccelStructHandle	tlas;
 	int								numInstances;
@@ -440,7 +450,7 @@ static uint64 R_RayBakeBufferBytes( nvrhi::IDevice* device, nvrhi::IBuffer* buff
 static nvrhi::BufferHandle R_RayBakeBuffer( nvrhi::IDevice* device, const char* name, uint64 bytes, uint32 stride, bool uav, bool buildInput, nvrhi::ResourceStates state )
 {
 	nvrhi::BufferDesc desc;
-	desc.byteSize = Max( bytes, ( uint64 )64 );
+	desc.byteSize = Max( bytes, ( uint64 )Max( stride, 64u ) );		// at least one element ( Neon, part C review 8 )
 	desc.structStride = stride;
 	desc.debugName = name;
 	desc.canHaveUAVs = uav;
@@ -472,6 +482,8 @@ struct rbGather_t
 
 static uint32 R_RayBakeImage( idImage* image, idImage* fallback );
 static void R_RayBakeStageMatrix( const shaderStage_t* stage, const float* regs, idVec4& S, idVec4& T );
+static uint32 R_RayBakeSamplerCode( idImage* image );
+static float R_RayBakeImageSize( uint32 index );
 
 // bite 8: a GL blend factor as the bake's code, -1 where the bake does not take it ( destination alpha, constant colours )
 static int R_RayBakeBlendCode( uint64 factor, bool source )
@@ -518,6 +530,10 @@ static int R_RayBakeBlendCode( uint64 factor, bool source )
 // the blend word of a draw state ( -1: not taken )
 static int R_RayBakeBlendWord( uint64 bits )
 {
+	if( ( bits & GLS_BLENDOP_BITS ) != GLS_BLENDOP_ADD )
+	{
+		return -1;		// subtract, min, max ( Neon, part C review 6 )
+	}
 	const int src = R_RayBakeBlendCode( bits & GLS_SRCBLEND_BITS, true );
 	const int dst = R_RayBakeBlendCode( bits & GLS_DSTBLEND_BITS, false );
 	if( src < 0 || dst < 0 )
@@ -568,9 +584,9 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, i
 			stats.stagesProgram++;
 			continue;
 		}
-		if( stage->texture.texgen != TG_EXPLICIT )
+		if( stage->texture.texgen != TG_EXPLICIT || stage->texture.cinematic != NULL )
 		{
-			stats.stagesOtherTexgen++;
+			stats.stagesOtherTexgen++;		// a cinematic too ( BindVariableStageImage's frame )
 			continue;
 		}
 		const int blend = R_RayBakeBlendWord( bits );
@@ -583,6 +599,8 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, i
 		memset( &rs, 0, sizeof( rs ) );
 		rs.image[0] = R_RayBakeImage( stage->texture.image, globalImages->whiteImage );
 		rs.image[1] = ( uint32 )blend;
+		rs.image[2] = R_RayBakeSamplerCode( stage->texture.image );
+		rs.image[3] = ( uint32 )R_RayBakeImageSize( rs.image[0] );
 		R_RayBakeStageMatrix( stage, regs, rs.s, rs.t );
 		rs.color = color;
 		switch( stage->vertexColor )
@@ -618,17 +636,47 @@ static uint32 R_RayBakeImage( idImage* image, idImage* fallback )
 	{
 		rb.stats.imagesNotLoaded++;
 		image->ActuallyLoadImage( false, rb.cmd );
-		if( !image->IsLoaded() || image->GetTextureHandle() == NULL )
+	}
+	// the table is untracked ( Neon, part C review 2 ): only a loaded plain 2D texture in the shader-resource state for good
+	// may go in; a render target, a cube, an array, a multisampled image or one with no texture takes the fallback
+	const idImageOpts& opts = image->GetOpts();
+	if( !image->IsLoaded() || image->GetTextureHandle() == NULL || opts.textureType != DTT_2D || opts.isRenderTarget || opts.samples > 1 )
+	{
+		rb.stats.imagesRefused++;
+		if( image == fallback )
 		{
-			image = fallback;
-			index = rb.images.FindIndex( image );
-			if( index >= 0 )
-			{
-				return ( uint32 )index;
-			}
+			fallback = globalImages->whiteImage;
+		}
+		image = fallback;
+		index = rb.images.FindIndex( image );
+		if( index >= 0 )
+		{
+			return ( uint32 )index;
 		}
 	}
 	return ( uint32 )rb.images.Append( image );
+}
+
+// the sampler a stage's image is drawn with in the capture ( its own sampler's address mode, idImage::CreateSampler ): 0 the
+// materials' wrap, 1 black beyond the edge ( clamp to zero ), 2 clamped to the edge ( raybake.inc.hlsl RB_StageSample )
+static uint32 R_RayBakeSamplerCode( idImage* image )
+{
+	if( image == NULL )
+	{
+		return 0;
+	}
+	const nvrhi::SamplerDesc* desc = image->GetSamplerDesc();
+	if( desc == NULL || desc->addressU == nvrhi::SamplerAddressMode::Repeat || desc->addressU == nvrhi::SamplerAddressMode::Wrap )
+	{
+		return 0;
+	}
+	return ( desc->addressU == nvrhi::SamplerAddressMode::ClampToBorder || desc->addressU == nvrhi::SamplerAddressMode::Border ) ? 1 : 2;
+}
+
+static float R_RayBakeImageSize( uint32 index )
+{
+	const idVec2i r = rb.images[index]->GetUploadResolution();
+	return ( float )Max( 1, Max( r.x, r.y ) );
 }
 
 // RenderInteractions' and SetupInteractionStage's texture matrix of a stage, as the two rows the vertex stage takes
@@ -781,10 +829,16 @@ static uint32 R_RayBakeAlpha( const idMaterial* shader, const float* regs, idLis
 	}
 	uint32 index = RB_NO_INDEX;
 	int found = 0;
+	bool tested = false;		// an alpha-tested stage passed its condition: the surface is no longer drawn solid ( didDraw )
 	for( int st = 0; st < shader->GetNumStages(); st++ )
 	{
 		const shaderStage_t* stage = shader->GetStage( st );
-		if( !stage->hasAlphaTest || regs[stage->conditionRegister] == 0.0f || regs[stage->color.registers[3]] <= 0.0f )
+		if( !stage->hasAlphaTest || regs[stage->conditionRegister] == 0.0f )
+		{
+			continue;
+		}
+		tested = true;
+		if( regs[stage->color.registers[3]] <= 0.0f )
 		{
 			continue;
 		}
@@ -796,6 +850,7 @@ static uint32 R_RayBakeAlpha( const idMaterial* shader, const float* regs, idLis
 		rbAlpha_t a;
 		memset( &a, 0, sizeof( a ) );
 		a.image[0] = R_RayBakeImage( stage->texture.image, globalImages->whiteImage );
+		a.image[1] = R_RayBakeSamplerCode( stage->texture.image );
 		float matrix[16];
 		RB_GetShaderTextureMatrix( regs, &stage->texture, matrix );
 		if( stage->texture.hasMatrix )
@@ -808,7 +863,19 @@ static uint32 R_RayBakeAlpha( const idMaterial* shader, const float* regs, idLis
 			a.s.Set( 1.0f, 0.0f, 0.0f, 0.0f );
 			a.t.Set( 0.0f, 1.0f, 0.0f, 0.0f );
 		}
-		a.parms.Set( regs[stage->alphaTestRegister], regs[stage->color.registers[3]], 0.0f, 0.0f );
+		a.parms.Set( regs[stage->alphaTestRegister], regs[stage->color.registers[3]], R_RayBakeImageSize( a.image[0] ), 0.0f );
+		index = alphas.Append( a );
+	}
+	if( index == RB_NO_INDEX && tested )
+	{
+		// FillDepthBufferGeneric and ShadowMapPassPerforated: a passing alpha-tested stage of alpha 0 draws nothing and the
+		// surface is not drawn solid either: a test no texel passes
+		rbAlpha_t a;
+		memset( &a, 0, sizeof( a ) );
+		a.image[0] = R_RayBakeImage( globalImages->whiteImage, globalImages->whiteImage );
+		a.s.Set( 1.0f, 0.0f, 0.0f, 0.0f );
+		a.t.Set( 0.0f, 1.0f, 0.0f, 0.0f );
+		a.parms.Set( 2.0f, 1.0f, 1.0f, 0.0f );
 		index = alphas.Append( a );
 	}
 	if( index != RB_NO_INDEX )
@@ -974,7 +1041,12 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			gl.ext[0] = R_RayBakeImage( emitter ? globalImages->whiteImage : stage->texture.image, globalImages->whiteImage );
 			gl.ext[1] = R_RayBakeImage( emitter ? globalImages->whiteImage : vLight.falloffImage, globalImages->whiteImage );
 			gl.ext[2] = ( uint32 )light->parms.lightId;
-			gl.ext[3] = blendLight ? ( uint32 )Max( 0, R_RayBakeBlendWord( stage->drawStateBits ) ) : 0;
+			if( blendLight && R_RayBakeBlendWord( stage->drawStateBits ) < 0 )
+			{
+				stats.stagesBlendUnknown++;		// a blend the bake does not take: the stage is left out ( not a black )
+				continue;
+			}
+			gl.ext[3] = blendLight ? ( uint32 )R_RayBakeBlendWord( stage->drawStateBits ) : 0;
 			g.lights.Append( gl );
 			g.records.Append( rec );
 			lightOfRecord.Append( l );
@@ -1117,7 +1189,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 						const uint64 bits = shader->GetStage( st )->drawStateBits;
 						const uint64 src = bits & GLS_SRCBLEND_BITS;
 						const uint64 dst = bits & GLS_DSTBLEND_BITS;
-						if( dst != GLS_DSTBLEND_ONE || ( src != GLS_SRCBLEND_ONE && src != GLS_SRCBLEND_SRC_ALPHA ) )
+						if( dst != GLS_DSTBLEND_ONE || ( src != GLS_SRCBLEND_ONE && src != GLS_SRCBLEND_SRC_ALPHA ) || ( bits & GLS_BLENDOP_BITS ) != GLS_BLENDOP_ADD )
 						{
 							additive = false;
 						}
@@ -1129,6 +1201,16 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 					else
 					{
 						stats.surfacesTranslucent++;		// glass and other blends ( RB-2 )
+						const int m = rb.leftOutMaterials.FindIndex( shader );
+						if( m >= 0 )
+						{
+							rb.leftOutCounts[m]++;
+						}
+						else
+						{
+							rb.leftOutMaterials.Append( shader );
+							rb.leftOutCounts.Append( 1 );
+						}
 					}
 				}
 			}
@@ -1143,7 +1225,21 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			// part C: the material at the bake's time ( tr_frontend_addmodels.cpp's registers: the entity's parms, the view's
 			// globals, the entity's time group )
 			regs.SetNum( Max( 1, shader->GetNumRegisters() ) );
-			shader->EvaluateRegisters( regs.Ptr(), parms.shaderParms, view.shaderParms, view.time[parms.timeGroup] * 0.001f, parms.referenceSound );
+			const float* surfaceParms = parms.shaderParms;
+			float generatedParms[MAX_ENTITY_SHADER_PARMS];
+			if( parms.referenceShader != NULL )
+			{
+				// R_SetupDrawSurfShader: a reference shader's first stage colour becomes the entity's parms 0 to 2
+				float refRegs[MAX_EXPRESSION_REGISTERS];
+				parms.referenceShader->EvaluateRegisters( refRegs, parms.shaderParms, view.shaderParms, view.time[parms.timeGroup] * 0.001f, parms.referenceSound );
+				const shaderStage_t* refStage = parms.referenceShader->GetStage( 0 );
+				memcpy( generatedParms, parms.shaderParms, sizeof( generatedParms ) );
+				generatedParms[0] = refRegs[refStage->color.registers[0]];
+				generatedParms[1] = refRegs[refStage->color.registers[1]];
+				generatedParms[2] = refRegs[refStage->color.registers[2]];
+				surfaceParms = generatedParms;
+			}
+			shader->EvaluateRegisters( regs.Ptr(), surfaceParms, view.shaderParms, view.time[parms.timeGroup] * 0.001f, parms.referenceSound );
 			const uint32 alpha = R_RayBakeAlpha( shader, regs.Ptr(), g.alphas, stats );
 			// an alpha-tested caster that is not drawn, or a caster that spares a light, goes to a non-opaque instance
 			const bool special = ( spares != 0 && caster ) || ( alpha != RB_NO_INDEX && vis == RB_VIS_NONE );
@@ -1234,9 +1330,17 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			rs.numLights = 0;
 			rs.alpha = alpha;
 			rs.spares = spares;
+			uint32 surfaceFlags = 0;
 			for( int r = 0; r < lightOfRecord.Num(); r++ )
 			{
-				if( !lightBounds[r].IntersectsBounds( bounds ) || world->lightDefs[lightOfRecord[r]]->lightShader->Spectrum() != shader->Spectrum() )
+				const idMaterial* lightShader = world->lightDefs[lightOfRecord[r]]->lightShader;
+				if( !lightBounds[r].IntersectsBounds( bounds ) || lightShader->Spectrum() != shader->Spectrum() )
+				{
+					continue;
+				}
+				// a surface no light draws on ( an unlit material ) takes no light, blend lights included ( Interaction.cpp:
+				// the interactions of a surface that does not receive lighting are empty )
+				if( !shader->ReceivesLighting() )
 				{
 					continue;
 				}
@@ -1251,6 +1355,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				}
 				g.lightList.Append( r );
 				rs.numLights++;
+				surfaceFlags |= lightShader->IsBlendLight() ? RB_SURF_BLEND_LIGHT : lightShader->IsAmbientLight() ? RB_SURF_AMBIENT_LIGHT : 0;
 			}
 			// the interactions only where the surface is drawn lit: a caster that is not drawn has none
 			rs.firstInter = g.inters.Num();
@@ -1259,9 +1364,14 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				R_RayBakeInteractions( shader, regs.Ptr(), g.inters, stats );
 			}
 			rs.numInter = g.inters.Num() - rs.firstInter;
+			for( uint32 i = rs.firstInter; i < ( uint32 )g.inters.Num(); i++ )
+			{
+				surfaceFlags |= ( g.inters[i].images[3] & RB_INTER_PBR ) ? RB_SURF_PBR : RB_SURF_PLAIN;
+			}
+			rs.numInter |= surfaceFlags;		// the flags above 16 bits ( raybake.inc.hlsl RB_SURF_* )
 			// bite 8: the unlit stages of a drawn surface; an additive surface's stages are all unlit
 			rs.firstStage = g.stages.Num();
-			if( vis != RB_VIS_NONE )
+			if( vis != RB_VIS_NONE && !shader->IsPortalSky() )
 			{
 				R_RayBakeUnlitStages( shader, regs.Ptr(), g.stages, stats );
 			}
@@ -1310,9 +1420,19 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	rb.cmdOpen = true;
 
 	const uint64 gatherStart = Sys_Microseconds();
-	rbCategory_t* cats = new rbCategory_t[RB_CATEGORIES];
+	struct rbCategoriesHolder_t
+	{
+		rbCategory_t* p;
+		~rbCategoriesHolder_t()
+		{
+			delete[] p;
+		}
+	} catsHolder = { new rbCategory_t[RB_CATEGORIES] };		// freed on an error's way out too
+	rbCategory_t* cats = catsHolder.p;
 	rbGather_t g;
 	rb.images.Clear();
+	rb.leftOutMaterials.Clear();
+	rb.leftOutCounts.Clear();
 	R_RayBakeGather( world, view, cats, g, rb.stats );
 	const idList<rbSurface_t, TAG_RENDER>& surfaces = g.surfaces;
 	const idList<uint32, TAG_RENDER>& lightList = g.lightList;
@@ -1338,13 +1458,11 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	if( numTris == 0 )
 	{
 		common->Printf( "rays: the world has no static triangles to trace\n" );
-		delete[] cats;
 		return false;		// the open list: R_RayBakeRelease closes and runs it
 	}
 	if( numTris >= ( 1u << 24 ) )
 	{
 		common->Printf( "rays: %u triangles: more than an instance's 24-bit index can name\n", numTris );
-		delete[] cats;
 		return false;
 	}
 
@@ -1547,8 +1665,8 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 					s.lightListEntries, s.surfacesKept > 0 ? s.lightListEntries / ( float )s.surfacesKept : 0.0f );
 	common->Printf( "rays: scene: %i records ( a light's later stages %i, with a texture matrix %i; %i lights add no light ); %i interactions ( PBR %i ); %i alpha tests ( %i surfaces with more than one alpha stage: the first taken ); %i casters spare a light; %i anisotropic surfaces ( _def here, _ext in a capture ); %i images ( %i loaded by the bake )\n",
 					s.lightsRecorded, s.lightStageRecords, s.lightMatrixRecords, s.lightsDropped, s.interactions, s.interactionsPbr, s.surfacesAlpha, s.surfacesAlphaMulti, s.surfacesSpare, s.surfacesAniso, s.images, s.imagesNotLoaded );
-	common->Printf( "rays: scene: unlit stages %i drawn; left out: %i of another texgen ( sky, wobble sky, reflection cubes, screen ), %i with a program of their own, %i with a blend the bake does not take; blend lights %i; fog lights %i, not drawn\n",
-					s.stagesUnlit, s.stagesOtherTexgen, s.stagesProgram, s.stagesBlendUnknown, s.lightsBlend, s.lightsFog );
+	common->Printf( "rays: scene: unlit stages %i drawn; left out: %i of another texgen or a cinematic ( sky, wobble sky, reflection cubes, screen ), %i with a program of their own, %i with a blend the bake does not take ( blend lights' stages too ); blend lights %i; fog lights %i, not drawn; %i images refused ( not a plain loaded 2D texture: the fallback )\n",
+					s.stagesUnlit, s.stagesOtherTexgen, s.stagesProgram, s.stagesBlendUnknown, s.lightsBlend, s.lightsFog, s.imagesRefused );
 	if( printInfo )
 	{
 		for( int c = 0; c < RB_CATEGORIES; c++ )
@@ -1564,11 +1682,47 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 		common->Printf( "rays: acceleration structures %.2f MB ( TLAS %.3f MB, %.1f bytes a triangle ), scene buffers %.2f MB, scene in all %.2f MB\n",
 						rb.accelBytes / ( 1024.0 * 1024.0 ), tlasBytes / ( 1024.0 * 1024.0 ), ( rb.accelBytes - tlasBytes ) / ( double )Max( 1u, numTris ),
 						( rb.sceneBytes - rb.accelBytes ) / ( 1024.0 * 1024.0 ), rb.sceneBytes / ( 1024.0 * 1024.0 ) );
+		// the translucent surfaces left out ( RB-2 ), by material, most first: what they are and how a capture draws them
+		{
+			idList<int, TAG_RENDER> order;
+			for( int m = 0; m < rb.leftOutMaterials.Num(); m++ )
+			{
+				order.Append( m );
+			}
+			for( int i = 1; i < order.Num(); i++ )
+			{
+				for( int j = i; j > 0 && rb.leftOutCounts[order[j]] > rb.leftOutCounts[order[j - 1]]; j-- )
+				{
+					SwapValues( order[j], order[j - 1] );
+				}
+			}
+			for( int i = 0; i < order.Num() && i < 20; i++ )
+			{
+				const idMaterial* mat = rb.leftOutMaterials[order[i]];
+				int lit = 0, stages = 0;
+				uint64 firstBlend = 0;
+				for( int st = 0; st < mat->GetNumStages(); st++ )
+				{
+					const shaderStage_t* stage = mat->GetStage( st );
+					if( stage->lighting != SL_AMBIENT )
+					{
+						lit++;
+						continue;
+					}
+					if( stages++ == 0 )
+					{
+						firstBlend = stage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS );
+					}
+				}
+				common->Printf( "rays: left out: %5i surfaces of %s ( sort %.0f, %i lit stages: the capture's DrawTranslucentInteractions; %i unlit stages, the first's blend 0x%llx: DrawShaderPasses over what lies behind )\n",
+								rb.leftOutCounts[order[i]], mat->GetName(), mat->GetSort(), lit, stages, ( unsigned long long )firstBlend );
+			}
+			common->Printf( "rays: left out: %i translucent surfaces in %i materials\n", rb.stats.surfacesTranslucent, rb.leftOutMaterials.Num() );
+		}
 		common->Printf( "rays: build: gather %.1f ms ( CPU ), upload and build %.1f ms ( submit to idle ); process GPU memory %lld KiB before, %lld KiB after\n",
 						( gatherEnd - gatherStart ) * 0.001, ( buildEnd - buildStart ) * 0.001, ( long long )rb.gpuKiBBefore, ( long long )R_RayBakeProcessGpuKiB() );
 	}
 
-	delete[] cats;
 	return true;
 }
 
@@ -1837,6 +1991,12 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 		{
 			for( int p = 0; p < 2; p++ )
 			{
+				if( p == 1 )
+				{
+					// the PBR pass reads what the other wrote: NVRHI places no barrier when only the pipeline changes ( Neon,
+					// part C review 1 )
+					nvrhi::utils::BufferUavBarrier( rb.cmd, rb.radianceBuffer );
+				}
 				state.pipeline = rb.shadePipeline[p];
 				rb.cmd->setComputeState( state );
 				rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
@@ -1973,7 +2133,8 @@ void R_RayBakeRelease( bool print )
 	// nothing made, nothing to do: a capture bake's R_BakeEnd waits for nothing here
 	bool any = rb.cmd != NULL || rb.tlas != NULL || rb.sceneLayout != NULL || rb.tableLayout != NULL || rb.table != NULL || rb.resolveLayout != NULL || rb.constantBuffer != NULL ||
 			   rb.vertexBuffer != NULL || rb.indexBuffer != NULL || rb.triBuffer != NULL || rb.surfaceBuffer != NULL || rb.lightListBuffer != NULL || rb.lightBuffer != NULL ||
-			   rb.triVertBuffer != NULL || rb.vertexAttribBuffer != NULL || rb.interBuffer != NULL || rb.alphaBuffer != NULL || rb.recordBuffer != NULL || rb.stageBuffer != NULL;
+			   rb.triVertBuffer != NULL || rb.vertexAttribBuffer != NULL || rb.interBuffer != NULL || rb.alphaBuffer != NULL || rb.recordBuffer != NULL || rb.stageBuffer != NULL ||
+			   rb.hitBuffer != NULL || rb.radianceBuffer != NULL || rb.additiveBuffer != NULL || rb.faceBuffer != NULL || rb.images.Num() > 0;
 	for( int c = 0; c < RB_CATEGORIES; c++ )
 	{
 		any = any || rb.blas[c] != NULL;
@@ -2064,6 +2225,8 @@ void R_RayBakeRelease( bool print )
 	}
 
 	rb.images.Clear();
+	rb.leftOutMaterials.Clear();
+	rb.leftOutCounts.Clear();
 	rb.built = false;
 	rb.numInstances = 0;
 	rb.sceneBytes = rb.accelBytes = rb.batchBytes = 0;

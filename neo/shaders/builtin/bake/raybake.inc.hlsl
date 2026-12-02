@@ -47,6 +47,13 @@
 // bakeInter_t flags ( the interaction's .images.w )
 #define RB_INTER_PBR		1		// the specular image is _rmao or _rmaod: the PBR program ( lightgrid_shade USE_PBR 1 )
 
+// bakeSurface_t.lights.w: the interaction count in the low 16 bits, the surface's flags above ( the shades' early outs )
+#define RB_SURF_COUNT			0xFFFFu
+#define RB_SURF_PBR				( 1u << 16 )
+#define RB_SURF_PLAIN			( 1u << 17 )
+#define RB_SURF_AMBIENT_LIGHT	( 1u << 18 )
+#define RB_SURF_BLEND_LIGHT		( 1u << 19 )
+
 struct bakeConstants_t
 {
 	uint4	batch;		// x face size F, y sub-rays a texel side, z probes in the batch, w rays a probe ( 6 F F sub sub )
@@ -165,7 +172,7 @@ struct bakeVertex_t
 
 struct bakeSurface_t
 {
-	uint4	lights;			// x first entry of t_LightList, y lights, z first interaction ( t_Inters ), w interactions
+	uint4	lights;			// x first entry of t_LightList, y lights, z first interaction ( t_Inters ), w interactions ( RB_SURF_COUNT ) | RB_SURF_* flags
 	uint4	extra;			// x the alpha test ( t_Alpha, RB_NO_INDEX = none ), y the light it spares ( suppressShadowInLightID, 0 = none ), z first unlit stage ( t_Stages ), w unlit stages
 };
 
@@ -187,10 +194,10 @@ struct bakeInter_t
 // the alpha test of a perforated surface: its first coverage stage that passes its condition ( FillDepthBufferGeneric )
 struct bakeAlpha_t
 {
-	uint4	image;			// x the stage's image ( texture table ), yzw unused
+	uint4	image;			// x the stage's image ( texture table ), y its sampler ( RB_StageSample ), zw unused
 	float4	s;				// its texture matrix
 	float4	t;
-	float4	parms;			// x the alpha test's value, y the stage colour's alpha
+	float4	parms;			// x the alpha test's value, y the stage colour's alpha, z the image's larger side in texels
 };
 
 
@@ -198,7 +205,7 @@ struct bakeAlpha_t
 // texture_color program, and the same record for an additive surface's stages and a blend light's stages
 struct bakeStage_t
 {
-	uint4	image;			// x the stage's image, y its blend ( RB_BLEND_* source | destination << 4 | colour mask << 8 ), zw unused
+	uint4	image;			// x the stage's image, y its blend ( RB_BLEND_* source | destination << 4 | colour mask << 8 ), z its sampler, w the image's larger side
 	float4	s;				// its texture matrix
 	float4	t;
 	float4	color;			// the stage's colour registers ( not clamped, as DrawShaderPasses sets them )
@@ -258,7 +265,9 @@ StructuredBuffer<uint4>			t_TriVerts	: register( t7 VK_DESCRIPTOR_SET( 0 ) );	//
 StructuredBuffer<bakeVertex_t>	t_Vertexes	: register( t8 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeAlpha_t>	t_Alpha		: register( t9 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeStage_t>	t_Stages	: register( t12 VK_DESCRIPTOR_SET( 0 ) );	// bite 8
-SamplerState					s_Material	: register( s0 VK_DESCRIPTOR_SET( 0 ) );	// the materials' sampler ( the interaction pass's: anisotropic, wrap )
+SamplerState					s_Material		: register( s0 VK_DESCRIPTOR_SET( 0 ) );	// the materials' sampler ( the interaction pass's: anisotropic, wrap )
+SamplerState					s_LightBorder	: register( s1 VK_DESCRIPTOR_SET( 0 ) );	// black beyond the edge: the light images ( the interaction pass's s_Lighting, the blend light's ), images that clamp to zero
+SamplerState					s_LinearClamp	: register( s2 VK_DESCRIPTOR_SET( 0 ) );	// images that clamp to their edge
 
 Texture2D						t_Tex2D[]	: register( t0 VK_DESCRIPTOR_SET( 1 ) );	// every image the bake reads
 
@@ -270,6 +279,21 @@ float3 RB_Bary3( float2 bary )
 float2 RB_StageUV( float2 st, float4 S, float4 T )
 {
 	return float2( dot( float4( st, 0.0, 1.0 ), S ), dot( float4( st, 0.0, 1.0 ), T ) );
+}
+
+// a stage's image through the sampler the capture binds for it ( its own address mode: 0 wrap, 1 zero beyond the edge,
+// 2 the edge ), at a level ( lod >= 0 ) or by gradients
+float4 RB_StageSample( uint image, uint samplerCode, float2 uv, float lod, float2 dx, float2 dy )
+{
+	if( samplerCode == 1 )
+	{
+		return ( lod >= 0.0 ) ? t_Tex2D[NonUniformResourceIndex( image )].SampleLevel( s_LightBorder, uv, lod ) : t_Tex2D[NonUniformResourceIndex( image )].SampleGrad( s_LightBorder, uv, dx, dy );
+	}
+	if( samplerCode == 2 )
+	{
+		return ( lod >= 0.0 ) ? t_Tex2D[NonUniformResourceIndex( image )].SampleLevel( s_LinearClamp, uv, lod ) : t_Tex2D[NonUniformResourceIndex( image )].SampleGrad( s_LinearClamp, uv, dx, dy );
+	}
+	return ( lod >= 0.0 ) ? t_Tex2D[NonUniformResourceIndex( image )].SampleLevel( s_Material, uv, lod ) : t_Tex2D[NonUniformResourceIndex( image )].SampleGrad( s_Material, uv, dx, dy );
 }
 
 // the alpha test of a candidate: false where its surface's coverage stage turns the point away. lodBias: the texel's footprint
@@ -297,12 +321,10 @@ bool RB_AlphaPasses( uint alphaIndex, uint tri, float2 bary, float footprint )
 		const float2 st2 = RB_StageUV( float2( v2.normalS.w, v2.tangentT.w ), A.s, A.t );
 		const float worldArea = length( cross( v1.posColor.xyz - v0.posColor.xyz, v2.posColor.xyz - v0.posColor.xyz ) );
 		const float uvArea = abs( ( st1.x - st0.x ) * ( st2.y - st0.y ) - ( st2.x - st0.x ) * ( st1.y - st0.y ) );
-		uint w, h, levels;
-		t_Tex2D[NonUniformResourceIndex( A.image.x )].GetDimensions( 0, w, h, levels );
-		const float texels = footprint * sqrt( uvArea / max( worldArea, 1e-12 ) ) * float( max( w, h ) );
-		lod = log2( max( texels, 1e-6 ) );
+		const float texels = footprint * sqrt( uvArea / max( worldArea, 1e-12 ) ) * A.parms.z;
+		lod = max( log2( max( texels, 1e-6 ) ), 0.0 );
 	}
-	const float alpha = t_Tex2D[NonUniformResourceIndex( A.image.x )].SampleLevel( s_Material, uv, lod ).a * A.parms.y;
+	const float alpha = RB_StageSample( A.image.x, A.image.y, uv, lod, float2( 0.0, 0.0 ), float2( 0.0, 0.0 ) ).a * A.parms.y;
 	return alpha >= A.parms.x;
 }
 
@@ -311,15 +333,7 @@ bool RB_AlphaPasses( uint alphaIndex, uint tri, float2 bary, float footprint )
 float4 RB_StageColor( bakeStage_t S, float2 st, float2 stDx, float2 stDy, float lod, float4 vcol )
 {
 	const float2 uv = RB_StageUV( st, S.s, S.t );
-	float4 tex;
-	if( lod >= 0.0 )
-	{
-		tex = t_Tex2D[NonUniformResourceIndex( S.image.x )].SampleLevel( s_Material, uv, lod );
-	}
-	else
-	{
-		tex = t_Tex2D[NonUniformResourceIndex( S.image.x )].SampleGrad( s_Material, uv, float2( dot( S.s.xy, stDx ), dot( S.t.xy, stDx ) ), float2( dot( S.s.xy, stDy ), dot( S.t.xy, stDy ) ) );
-	}
+	const float4 tex = RB_StageSample( S.image.x, S.image.z, uv, lod, float2( dot( S.s.xy, stDx ), dot( S.t.xy, stDx ) ), float2( dot( S.s.xy, stDy ), dot( S.t.xy, stDy ) ) );
 	return sRGBAToLinearRGBA( tex * ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
 }
 
@@ -350,10 +364,8 @@ float3 RB_AdditiveColor( bakeSurface_t surf, uint tri, float2 bary, float footpr
 	for( uint i = surf.extra.z; i < last; i++ )
 	{
 		const bakeStage_t S = t_Stages[i];
-		uint w, h, levels;
-		t_Tex2D[NonUniformResourceIndex( S.image.x )].GetDimensions( 0, w, h, levels );
 		const float scale = max( length( S.s.xy ), length( S.t.xy ) );
-		const float lod = max( log2( max( footprint * stPerUnit * scale * float( max( w, h ) ), 1e-6 ) ), 0.0 );
+		const float lod = max( log2( max( footprint * stPerUnit * scale * float( S.image.w ), 1e-6 ) ), 0.0 );
 		sum += RB_Blend( float3( 0.0, 0.0, 0.0 ), RB_StageColor( S, st, float2( 0.0, 0.0 ), float2( 0.0, 0.0 ), lod, vcol ), S.image.y );
 	}
 	return sum;

@@ -2592,7 +2592,7 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 							{
 								const double cv = F16toF32( jobs[0].outBuffer[p * 3 + c] );
 								const double rv = F16toF32( jobs[1].outBuffer[p * 3 + c] );
-								const double bound = Max( 0.02 * capMean[c], 0.0005 );
+								const double bound = Max( 0.02 * idMath::Fabs( ( float )capMean[c] ), 0.0005 );
 								worst = Max( worst, idMath::Fabs( ( float )( rv - cv ) ) / bound );
 								bad += ( idMath::Fabs( ( float )( rv - cv ) ) <= bound ) ? 0 : 1;
 							}
@@ -2621,6 +2621,7 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 					{
 						Mem_Free( dist );
 						Mem_Free( band );
+						R_BakeRestoreCaptureSwitches( bake );
 						common->Printf( "rays: rayCompare: the trace failed\n" );
 						return;
 					}
@@ -2911,7 +2912,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		common->Printf( "rays: rayFace%i raySub%i; ray directions the job's cube lookup places elsewhere: %i of %i\n", rayFace, raySub, badTexels, 6 * rayFace * rayFace );
 		if( useRays && bounces > 1 && !rayInfo && rayCompare == 0 )
 		{
-			common->Printf( "rays: the bounces after the first are not built yet: bounce1 ( and the shade is part C's, without the unlit stages, fog and blend lights until bite 8: not a bake to keep )\n" );
+			common->Printf( "rays: the bounces after the first are not built yet: bounce1 ( and the fog lights and the sky, wobble-sky and reflection-cube stages are not drawn yet: not a bake to keep )\n" );
 			bounces = 1;
 		}
 	}
@@ -2927,7 +2928,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	bake->useHarmonics = useHarmonics;
 	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J33 ): the capture's faces; the ray bake sets its rayFace here ----
-	bake->lightGridFaceSize = useRays ? rayFace : ENVPROBE_CAPTURE_SIZE;
+	bake->lightGridFaceSize = ( useRays && rayCompare == 0 ) ? rayFace : ENVPROBE_CAPTURE_SIZE;	// rayCompare's faces are the capture's 256 ( Neon, part C review 9 )
 	// ---- END TRACK J ----
 	if( useHarmonics && !exactSh )
 	{
