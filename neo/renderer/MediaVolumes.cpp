@@ -41,13 +41,15 @@ static idCVar r_volumetricMediaTest( "r_volumetricMediaTest", "", CVAR_RENDERER 
 									 "keys bottom top density soft edge=top,bottom freq seed bias rim interior=amount,freq albedo angles=pitch,yaw,roll vel=x,y,z ( units a second of game time ) n=count step=units ( count copies on a square grid in x and y, step apart ); empty = none" );
 
 static int	mediaScatterDefs = 0;		// live defs with an albedo above 0, in every world ( R_MediaVolumesMayScatter )
+static int	mediaChangeSerial = 0;		// the last change stamp given ( idRenderMediaLocal::changeCount )
 
 /*
 ====================
 R_MediaVolumePadding
 
 How far a volume's fog can reach above its shape's top and below its bottom: the edge noise's displacement and half
-the softness widened by the largest footprint a renderer may ask for ( the core's own clip, media_layers.inc.hlsl ).
+the softness ( the core's own clip, media_layers.inc.hlsl; a renderer that widens the softness by its footprint pads
+this by half the footprint itself ).
 ====================
 */
 static float R_MediaVolumePadding( const renderMedia_t& m )
@@ -56,8 +58,7 @@ static float R_MediaVolumePadding( const renderMedia_t& m )
 	for( int i = 0; i < m.numLayers; i++ )
 	{
 		const renderMediaLayer_t& l = m.layers[i];
-		const float w = idMath::Sqrt( l.softness * l.softness + MEDIA_MAX_FOOTPRINT * MEDIA_MAX_FOOTPRINT );
-		reach = Max( reach, 0.5f * Max( l.edgeTop, l.edgeBottom ) * ( 1.0f + 2.0f * idMath::Fabs( l.noiseBias ) ) + 0.5f * w );
+		reach = Max( reach, 0.5f * Max( l.edgeTop, l.edgeBottom ) * ( 1.0f + 2.0f * idMath::Fabs( l.noiseBias ) ) + 0.5f * l.softness );
 	}
 	return reach + 1.0f;
 }
@@ -78,6 +79,21 @@ static void R_MediaDeriveBounds( idRenderMediaLocal* def )
 static void R_MediaSanitize( renderMedia_t& m )
 {
 	m.numLayers = idMath::ClampInt( 0, MAX_MEDIA_LAYERS, m.numLayers );
+	m.albedo = idMath::ClampFloat( 0.0f, 1.0f, m.albedo );		// sigma_s never above sigma_t
+	for( int i = 0; i < m.numLayers; i++ )
+	{
+		// a layer only takes light out ( no negative density ) and stays inside its shape
+		renderMediaLayer_t& l = m.layers[i];
+		l.bottom = idMath::ClampFloat( 0.0f, 1.0f, l.bottom );
+		l.top = idMath::ClampFloat( l.bottom, 1.0f, l.top );
+		l.density = Max( l.density, 0.0f );
+		l.softness = Max( l.softness, 0.0f );
+		l.edgeTop = Max( l.edgeTop, 0.0f );
+		l.edgeBottom = Max( l.edgeBottom, 0.0f );
+		l.rim = Max( l.rim, 0.0f );
+		l.interior = idMath::ClampFloat( 0.0f, 1.0f, l.interior );
+		l.noiseBias = idMath::ClampFloat( -0.5f, 0.5f, l.noiseBias );
+	}
 	m.extents.x = Max( m.extents.x, 0.01f );
 	m.extents.y = Max( m.extents.y, 0.01f );
 	m.extents.z = Max( m.extents.z, 0.01f );
@@ -126,16 +142,21 @@ void idRenderWorldLocal::UpdateMediaDef( qhandle_t handle, const renderMedia_t* 
 		return;
 	}
 	idRenderMediaLocal* def = mediaDefs[handle];
-	if( R_MediaScatters( def->parms ) )
+	renderMedia_t parms = *media;
+	R_MediaSanitize( parms );
+	const bool scattered = R_MediaScatters( def->parms ) && def->changeCount > 0;
+	if( def->changeCount > 0 && memcmp( &parms, &def->parms, sizeof( parms ) ) == 0 )
 	{
-		mediaScatterDefs--;
+		return;
 	}
-	def->parms = *media;
-	R_MediaSanitize( def->parms );
+	def->parms = parms;
+	def->changeCount = ++mediaChangeSerial;		// unique across defs: a def made again in a freed slot is another volume
 	R_MediaDeriveBounds( def );
-	if( R_MediaScatters( def->parms ) )
+	// the count read without a view moves only when this def's answer changes ( never down and up again )
+	const bool scatters = R_MediaScatters( def->parms );
+	if( scatters != scattered )
 	{
-		mediaScatterDefs++;
+		mediaScatterDefs += scatters ? 1 : -1;
 	}
 }
 
@@ -146,7 +167,7 @@ void idRenderWorldLocal::FreeMediaDef( qhandle_t handle )
 		common->Warning( "idRenderWorld::FreeMediaDef: invalid handle %i", handle );
 		return;
 	}
-	if( R_MediaScatters( mediaDefs[handle]->parms ) )
+	if( R_MediaScatters( mediaDefs[handle]->parms ) && mediaDefs[handle]->changeCount > 0 )
 	{
 		mediaScatterDefs--;
 	}
@@ -199,7 +220,13 @@ static bool R_MediaParseFloats( const char* value, float* out, int count )
 {
 	idStr v( value );
 	v.Replace( ",", " " );
-	return sscanf( v.c_str(), "%f %f %f", &out[0], count > 1 ? &out[1] : &out[0], count > 2 ? &out[2] : ( count > 1 ? &out[1] : &out[0] ) ) == count;
+	float tmp[3] = { 0.0f, 0.0f, 0.0f };
+	const int n = sscanf( v.c_str(), "%f %f %f", &tmp[0], &tmp[1], &tmp[2] );
+	for( int i = 0; i < count; i++ )
+	{
+		out[i] = tmp[i];
+	}
+	return n == count;
 }
 
 static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
@@ -450,6 +477,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	mv->volumes = ( mediaGpuVolume_t* )R_FrameAlloc( numCand * sizeof( mediaGpuVolume_t ), FRAME_ALLOC_UNKNOWN );
 	mv->layers = ( mediaGpuLayer_t* )R_FrameAlloc( numLayers * sizeof( mediaGpuLayer_t ), FRAME_ALLOC_UNKNOWN );
 	mv->ids = ( int* )R_FrameAlloc( numCand * sizeof( int ), FRAME_ALLOC_UNKNOWN );
+	mv->stamps = ( int* )R_FrameAlloc( numCand * sizeof( int ), FRAME_ALLOC_UNKNOWN );
 	mv->worldBounds = ( idBounds* )R_FrameAlloc( numCand * sizeof( idBounds ), FRAME_ALLOC_UNKNOWN );
 	int layer = 0;
 	for( int c = 0; c < numCand; c++ )
@@ -480,6 +508,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			g.edge2.Set( l.noiseBias, l.rim, l.interior, l.interiorFreq );
 		}
 		mv->ids[c] = def->index;
+		mv->stamps[c] = def->changeCount;
 		mv->worldBounds[c] = def->worldBounds;
 	}
 	mv->numVolumes = numCand;

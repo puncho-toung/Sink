@@ -55,7 +55,13 @@ public:
 
 	// once a fog view on the media path, after V4's list and its moved box: uploads the view's volumes and appends the
 	// boxes of volumes that came, went or moved ( flag 1 in the min's w ) after numMovedBoxes; whether the layer kernel runs
-	bool						Begin( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::IBuffer* movedBuffer, int& numMovedBoxes, int maxMovedBoxes, bool cut );
+	bool						Begin( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::IBuffer* movedBuffer, int& numMovedBoxes, int maxMovedBoxes, bool cut, nvrhi::ITexture* media );
+	// a fog view off the media path: nothing held, nothing running ( Neon's review of M1b, 2 )
+	void						Reset();
+	// the grid's volumes go ( VolumetricFogPass::ReleaseVolume ): the span volume and the sets that name volumes
+	void						ReleaseVolumes();
+	// the largest vertical footprint the kernel widens a layer's softness by ( units ); the culls and boxes pad by half of it
+	static const float			MAX_FOOTPRINT;
 
 	// a view had volumes since the last camera cut ( cut: this view follows one )
 	bool						Held( bool cut ) const
@@ -117,6 +123,8 @@ private:
 	// last fog view's volumes, for the moved boxes
 	int							prevNum;
 	int							prevIds[MAX_MEDIA_VIEW_VOLUMES];
+	int							prevStamps[MAX_MEDIA_VIEW_VOLUMES];
+	bool						spanSupported;	// R8G8_UNORM as a storage image ( not guaranteed by Vulkan )
 	idBounds					prevBounds[MAX_MEDIA_VIEW_VOLUMES];
 	const idRenderWorld*		prevWorld;
 

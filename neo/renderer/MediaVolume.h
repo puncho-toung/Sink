@@ -40,7 +40,6 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 const int MAX_MEDIA_LAYERS			= 4;		// layers a volume
 const int MAX_MEDIA_VIEW_VOLUMES	= 64;		// volumes a view: the nearest are kept
 const float MEDIA_OPACITY_AT_D		= 5.54f;	// sigma_t = 5.54 / distance: 1/255 of the light is left after it ( MV, ruled )
-const float MEDIA_MAX_FOOTPRINT		= 64.0f;	// the largest vertical footprint a renderer may widen a layer's softness by ( units ); the bounds hold it
 
 // one layer ( the fields of mediaLayerCore_t, MediaLayers.h )
 struct renderMediaLayer_t
@@ -100,6 +99,7 @@ struct mediaView_t
 	mediaGpuVolume_t*	volumes;			// [ numVolumes ]
 	mediaGpuLayer_t*	layers;				// [ numLayers ]
 	int*				ids;				// [ numVolumes ] the def's handle, stable while it lives
+	int*				stamps;				// [ numVolumes ] the def's change count: another stamp is another volume for a renderer's history
 	idBounds*			worldBounds;		// [ numVolumes ] the padded bounds in map space
 };
 
@@ -110,8 +110,9 @@ struct idRenderMediaLocal
 	renderMedia_t			parms;
 	idRenderWorldLocal*		world;
 	int						index;			// its handle
-	float					padding;		// how far its fog reaches above and below its shape ( noise, softness, the largest footprint )
-	idBounds				worldBounds;	// the shape's box grown by the padding, in map space
+	int						changeCount;	// a stamp unique across defs, new at every add or update that changes its parms ( 0 before the first )
+	float					padding;		// how far its fog reaches above and below its shape ( the edge noise, half the softness )
+	idBounds				worldBounds;	// the shape's box grown by the padding, in map space ( a renderer that widens the softness pads it more )
 };
 
 #endif // !__MEDIAVOLUME_H__

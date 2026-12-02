@@ -472,6 +472,7 @@ starts again. A pass that never applied has handed out nothing and clears nothin
 */
 void VolumetricFogPass::ReleaseVolume()
 {
+	m_Layers.ReleaseVolumes();		// TRACK M ( WP-M1b )
 	if( m_Integrated && backEnd.froxelVolume == m_Integrated )
 	{
 		backEnd.froxelVolume = backEnd.froxelDummyVolume;
@@ -1527,7 +1528,11 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	int numMovedBoxes = 0;
 	m_NumMedia = mediaPath ? BuildMedia( commandList, viewDef, numMovedBoxes ) : 0;
 	// ---- TRACK M ( WP-M1b ): the view's placed volumes, and the boxes where one came, went or moved, after V4's ----
-	m_LayersOn = mediaPath && m_Layers.Begin( commandList, viewDef, m_MediaMoved, numMovedBoxes, FOG_MEDIA_MAX, backEnd.viewHistoryCut );
+	m_LayersOn = mediaPath && m_Layers.Begin( commandList, viewDef, m_MediaMoved, numMovedBoxes, FOG_MEDIA_MAX, backEnd.viewHistoryCut, m_Media );
+	if( !mediaPath )
+	{
+		m_Layers.Reset();
+	}
 	// ---- TRACK M end ----
 	constants.mediaParms.Set( ( m_NumMedia > 0 ) ? 1.0f : 0.0f, furnace ? r_volumetricFogFurnace.GetFloat() : 0.0f, mediaPath ? 1.0f : 0.0f, ( float )m_NumMedia );
 	constants.mediaParms2.Set( ( float )numMovedBoxes, r_volumetricFogLightRate.GetFloat() * FROXEL_STORE_SCALE, 1.0f / FROXEL_FOGLIGHT_RAMP, takeFogLights ? 1.0f : 0.0f );
@@ -1629,7 +1634,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 			state.bindings = { m_Inject.bindingSet };
 		}
 		// ---- TRACK M ( WP-M1b ): the span forms, from the first view with placed volumes to the next camera cut ----
-		if( m_Layers.SpanForms() && m_Layers.Held( backEnd.viewHistoryCut ) )
+		if( m_Layers.SpanForms() )
 		{
 			nvrhi::IBindingSet* spanSet = m_Layers.InjectSet( glow );
 			nvrhi::IComputePipeline* spanPipeline = m_Layers.InjectPipeline( clearAir, glow );
@@ -1922,6 +1927,10 @@ The list and its count are kept for the read, which comes some fog views later.
 void VolumetricFogPass::ProbeMedia( const froxelConstants_t& constants )
 {
 	m_ProbeMedia = m_NumMedia > 0 || m_LayersOn;		// TRACK M ( WP-M1b ): or the layer kernel wrote the media volume
+	if( m_LayersOn && m_BoundsOn )
+	{
+		common->Printf( "fogprobe: placed volumes with V8's box on: the probed froxels outside the box hold old values; read the probe with r_volumetricFogBounds 0\n" );
+	}
 	m_ProbeFurnace = constants.mediaParms.y;
 	m_ProbeMediaClosed = true;
 	m_ProbeFogLights = constants.mediaParms2.w > 0.0f;		// V5: also where the view has no other medium ( V4g's note )
@@ -2481,8 +2490,16 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 		for( int v = 0; v < viewDef->mediaView->numVolumes; v++ )
 		{
 			const idBounds& b = viewDef->mediaView->worldBounds[v];
-			addBox( idVec3( ( float )( b[0].x - o.x ), ( float )( b[0].y - o.y ), ( float )( b[0].z - o.z ) ),
-					idVec3( ( float )( b[1].x - o.x ), ( float )( b[1].y - o.y ), ( float )( b[1].z - o.z ) ), 0.01f );
+			idVec3 lo( ( float )( b[0].x - o.x ), ( float )( b[0].y - o.y ), ( float )( b[0].z - o.z ) );
+			idVec3 hi( ( float )( b[1].x - o.x ), ( float )( b[1].y - o.y ), ( float )( b[1].z - o.z ) );
+			// grown by half the widest footprint the kernel widens a layer's softness by at the box's far corner
+			float farDepth = 0.0f;
+			for( int c = 0; c < 8; c++ )
+			{
+				farDepth = Max( farDepth, ( idVec3( ( c & 1 ) ? hi.x : lo.x, ( c & 2 ) ? hi.y : lo.y, ( c & 4 ) ? hi.z : lo.z ) - eye ) * forward );
+			}
+			const float pad = Min( farDepth * Max( constants.rayParms.x, constants.rayParms.y ), 0.5f * FroxelMediaLayers::MAX_FOOTPRINT ) + 0.01f;
+			addBox( lo - idVec3( pad, pad, pad ), hi + idVec3( pad, pad, pad ), 0.01f );
 		}
 	}
 	// ---- TRACK M end ----

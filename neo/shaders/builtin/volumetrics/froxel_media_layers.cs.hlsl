@@ -87,7 +87,9 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	{
 		const float sliceNear = FroxelSliceFar( float( froxelId.z ) - 1.0 );
 		const float sliceFar = FroxelSliceFar( float( froxelId.z ) );
-		if( lane < count && !FroxelGroupMissesSlab( t_Volumes[ lane ].sphere, groupId, sliceNear, sliceFar ) )
+		// the sphere grown by half the widest footprint that widens a layer's softness at the slice's far face
+		const float pad = min( sliceFar * max( froxel.rayParms.x, froxel.rayParms.y ), 0.5 * layerConstants.parms.w );
+		if( lane < count && !FroxelGroupMissesSlab( t_Volumes[ lane ].sphere + float4( 0.0, 0.0, 0.0, pad ), groupId, sliceNear, sliceFar ) )
 		{
 			InterlockedOr( s_Hits[ lane >> 5 ], 1u << ( lane & 31 ) );
 		}
@@ -141,7 +143,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		for( uint l = first; l < last; l++ )
 		{
 			const mediaLayerCore_t L = t_Layers[ l ];
-			if( FroxelLayerMissesHeight( L, a.z, b.z, footprintV ) )
+			if( L.span.z <= 0.0 || FroxelLayerMissesHeight( L, a.z, b.z, footprintV ) )
 			{
 				continue;
 			}

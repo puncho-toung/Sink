@@ -503,6 +503,14 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		// light that moved: no trail. Where it was and is, the history is kept: the resolve carries its light per unit of
 		// medium. Each such medium has its last and its present bounds, in this frame's relative frame ( an empty box where
 		// it had or has none )
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+		// TRACK M ( WP-M1b ): the slice's piece of the column's centre ray, once for every box ( Neon's review of M1b )
+		const float3 segRay = ( here - froxel.viewOrigin.xyz ) / max( FroxelSliceFar( float( froxelId.z ) - 0.5 ), 1e-6 );
+		const float segNear = FroxelSliceFar( float( froxelId.z ) - 1.0 );
+		const float3 segP0 = froxel.viewOrigin.xyz + segRay * segNear;
+		const float3 segD = segRay * ( FroxelSliceFar( float( froxelId.z ) ) - segNear );
+		const float3 segInv = 1.0 / select( abs( segD ) > 1e-12, segD, float3( 1e-12, 1e-12, 1e-12 ) );
+#endif
 		for( uint b = 0; b < uint( froxel.mediaParms2.x ); b++ )
 		{
 #if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
@@ -511,17 +519,12 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 			// sample moves with the narrowed jitter, so a kept history would trail ( proposal B5; Neon's read of M1b's plan, 7 ) ----
 			if( t_MediaMoved[ 4 * b ].w > 0.0 )
 			{
-				const float3 ray = ( here - froxel.viewOrigin.xyz ) / max( FroxelSliceFar( float( froxelId.z ) - 0.5 ), 1e-6 );
-				const float3 p0 = froxel.viewOrigin.xyz + ray * FroxelSliceFar( float( froxelId.z ) - 1.0 );
-				const float3 d = ray * ( FroxelSliceFar( float( froxelId.z ) ) - FroxelSliceFar( float( froxelId.z ) - 1.0 ) );
-				const float3 inv = 1.0 / select( abs( d ) > 1e-12, d, float3( 1e-12, 1e-12, 1e-12 ) );
-				[unroll]
 				for( int k = 0; k < 2; k++ )
 				{
 					const float3 lo = t_MediaMoved[ 4 * b + 2 * k ].xyz;
 					const float3 hi = t_MediaMoved[ 4 * b + 2 * k + 1 ].xyz;
-					const float3 ta = ( lo - p0 ) * inv;
-					const float3 tb = ( hi - p0 ) * inv;
+					const float3 ta = ( lo - segP0 ) * segInv;
+					const float3 tb = ( hi - segP0 ) * segInv;
 					const float t0 = max( max( max( min( ta.x, tb.x ), min( ta.y, tb.y ) ), min( ta.z, tb.z ) ), 0.0 );
 					const float t1 = min( min( min( max( ta.x, tb.x ), max( ta.y, tb.y ) ), max( ta.z, tb.z ) ), 1.0 );
 					if( t1 >= t0 && all( lo <= hi ) )
