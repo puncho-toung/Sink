@@ -813,6 +813,8 @@ bool DeviceManager::CreateWindowDeviceAndSwapChain( const glimpParms_t& parms, c
 	// RB
 	m_DeviceParams.backBufferSampleCount = parms.multiSamples;
 	m_DeviceParams.vsyncEnabled = m_RequestedVSync;
+	extern idCVar r_bakeRayTracing;	// TRACK J ( WP-J33 ), DeviceManager.cpp; read by the Vulkan device only
+	m_DeviceParams.enableRayTracingExtensions = r_bakeRayTracing.GetBool();
 
 	if( !CreateDeviceAndSwapChain() )
 	{

@@ -289,6 +289,7 @@ private:
 	vk::DebugReportCallbackEXT m_DebugReportCallback;
 
 	vk::PhysicalDevice m_VulkanPhysicalDevice;
+	bool m_RayBufferDeviceAddress = false;	// TRACK J ( WP-J33 ): r_bakeRayTracing and Vulkan 1.2 bufferDeviceAddress on: told to NVRHI
 	int m_GraphicsQueueFamily = -1;
 	int m_ComputeQueueFamily = -1;
 	int m_TransferQueueFamily = -1;
@@ -874,7 +875,10 @@ bool DeviceManager_VK::createDevice()
 			enabledExtensions.device.insert( name );
 		}
 
-		if( m_DeviceParams.enableRayTracingExtensions && m_RayTracingExtensions.find( name ) != m_RayTracingExtensions.end() )
+		// TRACK J ( WP-J33 ): the switch ( r_bakeRayTracing ) asks the ray-query set only; the ray pipeline and its
+		// library stay off, so their features ( rayTraversalPrimitiveCulling among them ) are never requested
+		if( m_DeviceParams.enableRayTracingExtensions && m_RayTracingExtensions.find( name ) != m_RayTracingExtensions.end() &&
+				name != VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME && name != VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME )
 		{
 			enabledExtensions.device.insert( name );
 		}
@@ -1042,6 +1046,9 @@ bool DeviceManager_VK::createDevice()
 		common->FatalError( "Failed to create a Vulkan physical device, error code = %s", nvrhi::vulkan::resultToString( ( VkResult )res ) );
 		return false;
 	}
+
+	// TRACK J ( WP-J33 ): the feature was enabled above with the device; NVRHI is told of it only for the ray bake's device
+	m_RayBufferDeviceAddress = m_DeviceParams.enableRayTracingExtensions && bufferAddressSupported;
 
 	m_VulkanDevice.getQueue( m_GraphicsQueueFamily, 0, &m_GraphicsQueue );
 	if( m_DeviceParams.enableComputeQueue )
@@ -1409,8 +1416,19 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	deviceDesc.numInstanceExtensions = vecInstanceExt.size();
 	deviceDesc.deviceExtensions = vecDeviceExt.data();
 	deviceDesc.numDeviceExtensions = vecDeviceExt.size();
+	deviceDesc.bufferDeviceAddressSupported = m_RayBufferDeviceAddress;	// TRACK J ( WP-J33 ): false without r_bakeRayTracing, as before
 
 	m_NvrhiDevice = nvrhi::vulkan::createDevice( deviceDesc );
+
+	// ---- TRACK J ( WP-J33 ) ----
+	if( m_DeviceParams.enableRayTracingExtensions && m_NvrhiDevice )
+	{
+		common->Printf( "r_bakeRayTracing: ray query %s, acceleration structures %s, buffer device address %s\n",
+						m_NvrhiDevice->queryFeatureSupport( nvrhi::Feature::RayQuery ) ? "yes" : "NO",
+						m_NvrhiDevice->queryFeatureSupport( nvrhi::Feature::RayTracingAccelStruct ) ? "yes" : "NO",
+						m_RayBufferDeviceAddress ? "yes" : "NO" );
+	}
+	// ---- END TRACK J ----
 
 	if( m_DeviceParams.enableNvrhiValidationLayer )
 	{

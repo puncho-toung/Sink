@@ -49,6 +49,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
+extern idCVar r_bakeRayTracing;	// TRACK J ( WP-J33 ), DeviceManager.cpp
 
 idCVar in_nograb( "in_nograb", "0", CVAR_SYSTEM | CVAR_NOCHEAT, "prevents input grabbing" );
 
@@ -105,6 +106,7 @@ bool DeviceManager::CreateWindowDeviceAndSwapChain( const glimpParms_t& parms, c
 	m_DeviceParams.backBufferHeight = parms.height;
 	m_DeviceParams.backBufferSampleCount = parms.multiSamples;
 	m_DeviceParams.vsyncEnabled = m_RequestedVSync;
+	m_DeviceParams.enableRayTracingExtensions = r_bakeRayTracing.GetBool();	// TRACK J ( WP-J33 )
 
 	if( !CreateDeviceAndSwapChain() )
 	{
