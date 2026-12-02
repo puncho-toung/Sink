@@ -110,6 +110,38 @@ static void ParseLightShapeKeys( const idDict* args, renderLight_t* renderLight 
 	float sunAngle = 0.0f;
 	renderLight->sunAngle = LightShapeKeyFloat( args, "sun_angle", sunAngle ) ? idMath::ClampFloat( 0.0f, 30.0f, sunAngle ) : 0.0f;
 }
+
+// TRACK J ( J-d editor ): a sun aimed by angle, for TrenchBroom. sun_azimuth ( degrees, 0 = +X, 90 = +Y, as a yaw ) and
+// sun_elevation ( degrees, the direction to the sun above the horizon, 90 = straight up ) on a parallel point light: where the
+// light has either key the direction from them replaces light_center's, at light_center's length ( 64 where it has none; the
+// renderer ignores the length ). A missing one of the pair reads azimuth 0 or elevation 45; an empty value, text, a NaN or
+// an inf reads as absent. A light without the keys, a spot and a light that is not parallel are untouched. Called after
+// parallel, pointLight and lightCenter are read; applying it twice gives the same vector, so RestoreRenderLight may call it
+// over the saved one. The editor's copy is LightInfo::FromDict ( tools/imgui/lighteditor/LightEditor.cpp, le_selfTest LS-08 )
+static void ParseSunAimKeys( const idDict* args, renderLight_t* renderLight )
+{
+	if( !renderLight->parallel || !renderLight->pointLight )
+	{
+		return;
+	}
+	float azimuth = 0.0f;
+	float elevation = 45.0f;
+	const bool gotAzimuth = LightShapeKeyFloat( args, "sun_azimuth", azimuth );
+	const bool gotElevation = LightShapeKeyFloat( args, "sun_elevation", elevation );
+	if( !gotAzimuth && !gotElevation )
+	{
+		return;
+	}
+	float length = renderLight->lightCenter.Length();
+	if( !( length > 0.0f ) || IEEE_FLT_IS_INF( length ) )
+	{
+		length = 64.0f;
+	}
+	const float a = DEG2RAD( azimuth );
+	const float e = DEG2RAD( elevation );
+	const float horizontal = idMath::Cos( e );
+	renderLight->lightCenter.Set( horizontal * idMath::Cos( a ) * length, horizontal * idMath::Sin( a ) * length, idMath::Sin( e ) * length );
+}
 // ---- END TRACK J ----
 
 /*
@@ -312,6 +344,8 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 		}
 	}
 	//puncho end
+
+	ParseSunAimKeys( args, renderLight );		// TRACK J ( J-d editor ): sun_azimuth and sun_elevation win over light_center on a sun
 }
 
 // ---- WP-J27: the light's own bloom ----
@@ -674,6 +708,7 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	renderLight.fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, spawnArgs.GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight.fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, spawnArgs.GetFloat( "fog_edge", "0" ) );
 	ParseLightShapeKeys( &spawnArgs, &renderLight );		// TRACK J ( WP-J10 ): the same for lamp_radius, sun_angle and shadow_softness
+	ParseSunAimKeys( &spawnArgs, &renderLight );			// TRACK J ( J-d editor ): the stream holds the lightCenter the spawn made of them; the same again
 	// WP-J21: the same for emit_glow, on the light and its visual model ( idEntity::Restore read the model's entity without it;
 	// SetLightLevel below presents both )
 	renderLight.noGlow = !spawnArgs.GetBool( "emit_glow", "1" );

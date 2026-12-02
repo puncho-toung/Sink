@@ -446,19 +446,6 @@ static float DragSpeedFor( float value )
 	return Max( idMath::Fabs( value ) * 0.01f, 0.25f );
 }
 
-// the panel shows a colour as an intensity, the largest channel of _color, and the colour divided by
-// it. 'hue' is that colour; at intensity 0 (black) it keeps what it held, so the colour shown stays
-static float PanelColorSplit( const idVec3& color, idVec3& hue )
-{
-	const float intensity = Max3( color.x, color.y, color.z );
-	if( intensity <= 0.0f )
-	{
-		return 0.0f;
-	}
-	hue = color / intensity;
-	return intensity;
-}
-
 // either control writes _color = hue * intensity. A changed intensity is a reach edit: under auto
 // range an emitter's range follows it. A texture light only gets the colour
 static void PanelSetColor( LightInfo& light, const idVec3& hue, float intensity )
@@ -470,6 +457,44 @@ static void PanelSetColor( LightInfo& light, const idVec3& hue, float intensity 
 		EmitterReachChanged( light );
 	}
 }
+
+// ---- TRACK J ( J-d editor ): the panel's tint and intensity ----
+// ( the owner, 2026-12-02: "When I adjust the tint of the light, it automatically drops the intensity down, and it stays down,
+// even though I try adjusting the tint back up; fix that so they move together in a sensible way, but if I want the light blown
+// out, I can ramp up the intensity outside the tint." ) The panel used to split _color again every frame into its brightest
+// channel and the colour over it, so a tint darkened in the picker became a lower intensity under a full-bright hue. Now the
+// panel keeps the pair: a tint ( a colour with its own brightness, channels 0 to 1 ) and an intensity ( a multiplier ), and
+// writes _color = tint * intensity. _color stays the only stored key
+
+// a stored _color as the pair: the intensity is what the brightest channel has above white, never below 1, and the tint is
+// the colour over it. A light at or below white shows intensity 1 and its own colour; a brighter one shows the excess as intensity
+static void PanelTintSplit( const idVec3& color, idVec3& tint, float& intensity )
+{
+	intensity = Max( 1.0f, Max3( color.x, color.y, color.z ) );
+	tint.Set( color.x / intensity, color.y / intensity, color.z / intensity );		// a division, so the brightest channel of a blown-out colour is exactly 1
+}
+
+// called every frame before the two controls: the pair is split again only when the light's colour is no longer the one the
+// pair stands for ( 'shown' ), which is a change from outside the two controls: a selection ( 'valid' cleared by Reset ), an
+// undo or redo, Cancel, the T modal, Easy Mode, a reload. A type switch keeps the colour, and so the pair
+static void PanelTintSync( const idVec3& color, bool& valid, idVec3& shown, idVec3& tint, float& intensity )
+{
+	if( valid && color == shown )
+	{
+		return;
+	}
+	PanelTintSplit( color, tint, intensity );
+	shown = color;
+	valid = true;
+}
+
+// either control writes _color = tint * intensity and notes it as the colour the pair stands for
+static void PanelTintSet( LightInfo& light, const idVec3& tint, float intensity, idVec3& shown )
+{
+	PanelSetColor( light, tint, intensity );
+	shown = light.color;
+}
+// ---- END TRACK J ----
 
 // an emitter omni's lamp is at origin + axis * light_center (the bulb), so its gizmo is drawn there;
 // every other light's at its origin
@@ -980,6 +1005,7 @@ void LightInfo::Defaults()
 	shadowSoftnessOwn = false;
 	shadowSoftness = 1.0f;
 	sunAngle = 0.0f;			// WP-J10: and the sun's own angular diameter
+	hasSunAngles = false;		// TRACK J ( J-d editor )
 	volumetricMode = 0;
 	emitGlow = true;			// WP-J21
 	bloom.Defaults();			// WP-J27
@@ -1015,6 +1041,7 @@ void LightInfo::RestoreKept( const LightInfo& kept )
 	shadowSoftnessOwn = kept.shadowSoftnessOwn;
 	shadowSoftness = kept.shadowSoftness;
 	sunAngle = kept.sunAngle;					// WP-J10: and the sun's own angular diameter
+	hasSunAngles = kept.hasSunAngles;			// TRACK J ( J-d editor ): a light aimed by sun_azimuth and sun_elevation stays one when it is a sun again
 	volumetricMode = kept.volumetricMode;
 	emitGlow = kept.emitGlow;	// WP-J21: and the emitter's switch with them
 	bloom = kept.bloom;			// WP-J27: and the light's own bloom
@@ -1061,6 +1088,7 @@ void LightInfo::DefaultSun()
 
 	SetLightType( LIGHT_SUN );
 	lightCenter.Set( 4, 4, 32 );
+	hasCenter = true;			// TRACK J ( J-d editor ): otherwise ToDict deletes the key and the new sun shines straight down
 	lightRadius[0] = lightRadius[1] = 2048;
 	lightRadius[2] = 1024;
 	equalRadius = false;
@@ -1087,6 +1115,130 @@ static bool LightShapeKeyFloat( const idDict* d, const char* key, float& value )
 	}
 	value = read;
 	return true;
+}
+// ---- END TRACK J ----
+
+// ---- TRACK J ( J-d editor ): a sun aimed by angle ----
+// ( the owner, 2026-12-02: "Aim the sun by angle in the editor ( azimuth and elevation sliders that write light_center; fix the
+// negative-value bug ), adding the trenchbroom keys." ) A sun's light_center is the world-space direction to the sun, its
+// length ignored. The azimuth is in degrees, 0 = +X, 90 = +Y, as the engine's yaw; the elevation is the angle of that
+// direction above the horizon, -90 to 90. The spawn keys sun_azimuth and sun_elevation give the same pair to TrenchBroom,
+// and win over light_center where a parallel light has either: ParseSunAimKeys ( d3xp/Light.cpp ) is the game's reader, and
+// SunAimCenter and SunAimLength below are the editor's copy of it ( le_selfTest LS-08 holds the two together )
+static const float SUN_AIM_DEFAULT_AZIMUTH = 0.0f;		// what a missing one of the two keys reads
+static const float SUN_AIM_DEFAULT_ELEVATION = 45.0f;
+static const float SUN_AIM_DEFAULT_LENGTH = 64.0f;		// light_center's length where the light has none
+
+// the length an aim keeps: light_center's own, or the default for none
+static float SunAimLength( const idVec3& center )
+{
+	const float length = center.Length();
+	return ( !( length > 0.0f ) || IEEE_FLT_IS_INF( length ) ) ? SUN_AIM_DEFAULT_LENGTH : length;
+}
+
+// light_center for an aim, in degrees
+static idVec3 SunAimCenter( float azimuth, float elevation, float length )
+{
+	const float a = DEG2RAD( azimuth );
+	const float e = DEG2RAD( elevation );
+	const float horizontal = idMath::Cos( e );
+	return idVec3( horizontal * idMath::Cos( a ) * length, horizontal * idMath::Sin( a ) * length, idMath::Sin( e ) * length );
+}
+
+// the aim of a light_center: the elevation always, and the azimuth ( 0 up to 360 ) unless the direction is straight up or
+// down, where it has none and 'azimuth' keeps what it held. No centre is straight up, as the renderer takes it
+static void SunAimFromCenter( const idVec3& center, float& azimuth, float& elevation )
+{
+	const float length = center.Length();
+	if( !( length > 0.0f ) || IEEE_FLT_IS_INF( length ) )
+	{
+		elevation = 90.0f;
+		return;
+	}
+	const float horizontal = idMath::Sqrt( center.x * center.x + center.y * center.y );
+	elevation = RAD2DEG( idMath::ATan( center.z, horizontal ) );
+	if( horizontal > length * 1e-6f )
+	{
+		azimuth = RAD2DEG( idMath::ATan( center.y, center.x ) );
+		if( azimuth < 0.0f )
+		{
+			azimuth += 360.0f;
+		}
+		if( azimuth >= 360.0f )
+		{
+			azimuth -= 360.0f;
+		}
+	}
+}
+
+// the centre a sun shines from: without the key the renderer reads none
+static idVec3 SunAimStoredCenter( const LightInfo& light )
+{
+	return light.hasCenter ? light.lightCenter : vec3_zero;
+}
+
+// an azimuth from a control: 0 to 360 as it is ( both ends, so a slider held at 360 does not jump to 0 ), anything else wrapped
+static float SunAimWrapAzimuth( float azimuth )
+{
+	if( IEEE_FLT_IS_NAN( azimuth ) || IEEE_FLT_IS_INF( azimuth ) )
+	{
+		return 0.0f;
+	}
+	if( azimuth >= 0.0f && azimuth <= 360.0f )
+	{
+		return azimuth;
+	}
+	azimuth = fmodf( azimuth, 360.0f );
+	return ( azimuth < 0.0f ) ? azimuth + 360.0f : azimuth;
+}
+
+// a key's text for an angle: thousandths of a degree, so the float error of reading the direction back does not turn a
+// mapper's 30 into 29.999998, without trailing zeros, and never "-0" or "360"
+static idStr SunAimKeyText( float degrees )
+{
+	char text[ 32 ];
+	int length = idStr::snPrintf( text, sizeof( text ), "%.3f", degrees );
+	while( length > 0 && text[ length - 1 ] == '0' )
+	{
+		text[ --length ] = '\0';
+	}
+	if( length > 0 && text[ length - 1 ] == '.' )
+	{
+		text[ --length ] = '\0';
+	}
+	if( idStr::Cmp( text, "-0" ) == 0 || idStr::Cmp( text, "360" ) == 0 || length == 0 )
+	{
+		return idStr( "0" );
+	}
+	return idStr( text );
+}
+
+// the panel's pair, kept as the tint's: read again from the light only when its centre is no longer the one the pair stands
+// for ( the Center drag, AUTO's aim, an undo, Cancel, a selection ), so the azimuth outlives a sun aimed straight up
+static void PanelSunAimSync( const LightInfo& light, bool& valid, idVec3& shown, float& azimuth, float& elevation )
+{
+	const idVec3 center = SunAimStoredCenter( light );
+	if( valid && center == shown )
+	{
+		return;
+	}
+	if( !valid )
+	{
+		azimuth = SUN_AIM_DEFAULT_AZIMUTH;
+	}
+	SunAimFromCenter( center, azimuth, elevation );
+	shown = center;
+	valid = true;
+}
+
+// either control writes light_center at the length it had; the light then has a centre, or ToDict would delete the key
+static void PanelSunAimSet( LightInfo& light, float& azimuth, float& elevation, idVec3& shown )
+{
+	azimuth = SunAimWrapAzimuth( azimuth );
+	elevation = IEEE_FLT_IS_NAN( elevation ) ? SUN_AIM_DEFAULT_ELEVATION : idMath::ClampFloat( -90.0f, 90.0f, elevation );
+	light.lightCenter = SunAimCenter( azimuth, elevation, SunAimLength( SunAimStoredCenter( light ) ) );
+	light.hasCenter = true;
+	shown = light.lightCenter;
 }
 // ---- END TRACK J ----
 
@@ -1245,6 +1397,20 @@ void LightInfo::FromDict( const idDict* e )
 
 		// G0 5: a range out of step with the auto range was set by hand, and wins
 		EmitterAutoRangeOnRead( *this, autoRange );
+	}
+
+	// TRACK J ( J-d editor ): sun_azimuth and sun_elevation, read as ParseSunAimKeys reads them ( d3xp/Light.cpp ): on a sun
+	// that has either, the direction from them replaces light_center's at its length. The keys are noted on every light, so
+	// ToDict knows a sun that came with them; on a light that is no sun they change nothing, as in the game
+	float sunAzimuthRead = SUN_AIM_DEFAULT_AZIMUTH;
+	float sunElevationRead = SUN_AIM_DEFAULT_ELEVATION;
+	const bool gotSunAzimuth = LightShapeKeyFloat( e, "sun_azimuth", sunAzimuthRead );
+	const bool gotSunElevation = LightShapeKeyFloat( e, "sun_elevation", sunElevationRead );
+	hasSunAngles = gotSunAzimuth || gotSunElevation;
+	if( hasSunAngles && lightType == LIGHT_SUN )
+	{
+		lightCenter = SunAimCenter( sunAzimuthRead, sunElevationRead, SunAimLength( lightCenter ) );
+		hasCenter = true;
 	}
 
 	// get the rotation matrix in either full form, or single angle form
@@ -1460,6 +1626,23 @@ void LightInfo::ToDict( idDict* e )
 	e->Set( "lamp_radius", ( lampRadius > 0.0f ) ? idStr( lampRadius ).c_str() : DELETE_VAL );		// WP-J10
 	e->Set( "shadow_softness", shadowSoftnessOwn ? idStr( shadowSoftness ).c_str() : DELETE_VAL );
 	e->Set( "sun_angle", ( sunAngle > 0.0f ) ? idStr( sunAngle ).c_str() : DELETE_VAL );
+	// TRACK J ( J-d editor ): a sun whose dict had sun_azimuth or sun_elevation gets both, from the direction the editor holds
+	// ( light_center, written above, or straight up without one ), so the pair and light_center agree and the game, which reads
+	// the pair first, shows what the editor shows. A sun without them gets light_center only, as before. On any other light the
+	// keys are deleted: they do nothing there, and left behind they would take the aim from the editor once it is a sun again
+	if( lightType == LIGHT_SUN && hasSunAngles )
+	{
+		float azimuth = SUN_AIM_DEFAULT_AZIMUTH;
+		float elevation = SUN_AIM_DEFAULT_ELEVATION;
+		SunAimFromCenter( SunAimStoredCenter( *this ), azimuth, elevation );
+		e->Set( "sun_azimuth", SunAimKeyText( azimuth ).c_str() );
+		e->Set( "sun_elevation", SunAimKeyText( elevation ).c_str() );
+	}
+	else
+	{
+		e->Set( "sun_azimuth", DELETE_VAL );
+		e->Set( "sun_elevation", DELETE_VAL );
+	}
 	if( volumetricMode == 1 || volumetricMode == 2 )
 	{
 		e->SetInt( "volumetric", volumetricMode );
@@ -1684,8 +1867,15 @@ void LightEditor::Reset()
 	shortcutSaveMapEnabled = true;
 	shortcutDuplicateLightEnabled = true;
 
-	// a light selected black shows white until it is given a colour
-	panelHue.Set( 1.0f, 1.0f, 1.0f );
+	// TRACK J ( J-d editor ): the next panel frame splits the selected light's colour and reads its sun aim afresh
+	panelTintValid = false;
+	panelTint.Set( 1.0f, 1.0f, 1.0f );
+	panelIntensity = 1.0f;
+	panelColorShown.Set( 1.0f, 1.0f, 1.0f );
+	panelSunAimValid = false;
+	panelSunAzimuth = SUN_AIM_DEFAULT_AZIMUTH;
+	panelSunElevation = SUN_AIM_DEFAULT_ELEVATION;
+	panelSunCenterShown.Zero();
 }
 
 namespace
@@ -3472,7 +3662,8 @@ void LightEditor::Draw()
 				}
 				else
 				{
-					changes |= ImGui::DragVec3( "##centerXYZ", cur.lightCenter, 1.0f, 0.0f, 10000.0f, "%.1f" );
+					// TRACK J ( J-d editor ): either way along each axis; a lower limit of 0 stopped every drag below 0
+					changes |= ImGui::DragVec3( "##centerXYZ", cur.lightCenter, 1.0f, -10000.0f, 10000.0f, "%.1f" );
 				}
 				ImGui::Unindent();
 			}
@@ -3487,6 +3678,26 @@ void LightEditor::Draw()
 			//puncho - reconcile: the primary sun control also applies to an emitter sun
 			if( lightSelectionRadioBtn == LIGHT_SUN )
 			{
+				// TRACK J ( J-d editor ): the sun aimed by angle. Both sliders write light_center ( the Center row above shows
+				// the same direction as a vector ) at the length it has; the item width is -1 here, so the format carries the name
+				PanelSunAimSync( cur, panelSunAimValid, panelSunCenterShown, panelSunAzimuth, panelSunElevation );
+				ImGui::Text( "Direction to the sun:" );
+				ImGui::Indent();
+				bool sunAimed = ImGui::SliderFloat( "##sunAzimuth", &panelSunAzimuth, 0.0f, 360.0f, "Azimuth %.1f deg" );
+				ImGui::SetItemTooltip( "%s", "The compass direction to the sun: 0 = +X, 90 = +Y, 180 = -X, 270 = -Y. Shadows fall the opposite way. A typed value outside 0 to 360 wraps" );
+				sunAimed |= ImGui::SliderFloat( "##sunElevation", &panelSunElevation, -90.0f, 90.0f, "Elevation %.1f deg", ImGuiSliderFlags_AlwaysClamp );
+				ImGui::SetItemTooltip( "%s", "The height of the sun above the horizon: 90 = straight overhead, 0 = on the horizon, below 0 = shining up from beneath" );
+				ImGui::Unindent();
+				if( sunAimed )
+				{
+					PanelSunAimSet( cur, panelSunAzimuth, panelSunElevation, panelSunCenterShown );
+					changes = true;
+				}
+				if( cur.hasSunAngles )
+				{
+					ImGui::TextDisabled( "Saved as sun_azimuth and sun_elevation too ( the light has the keys )." );
+				}
+
 				changes |= ImGui::Checkbox( "Primary sun", &cur.primarySun );
 			}
 			ImGui::PopItemWidth(); // back to default alignment on right side
@@ -3628,23 +3839,29 @@ void LightEditor::Draw()
 
 		ImGui::SeparatorText( "Color" );
 
-		// the colour and its intensity (the largest channel of _color, as T and auto range read it), so a
-		// light brighter than white can be set and recoloured here without being clipped to 1
-		float intensity = PanelColorSplit( cur.color, panelHue );
-		idVec3 hue = panelHue;
-		if( ImGui::ColorEdit3( "Color", vecToArr( hue ) ) )
+		// TRACK J ( J-d editor ): the tint and the intensity are the panel's own pair, and _color = tint * intensity. A tint
+		// edit changes only the tint, so the light dims when the tint darkens and comes back when it brightens; an intensity
+		// edit changes only the intensity, and above 1 it blows the light out past the tint. The pair is split from _color
+		// again only when the colour changed from outside these two controls ( PanelTintSync )
+		PanelTintSync( cur.color, panelTintValid, panelColorShown, panelTint, panelIntensity );
+		idVec3 tint = panelTint;
+		if( ImGui::ColorEdit3( "Color", vecToArr( tint ) ) )
 		{
-			panelHue = hue;
-			PanelSetColor( cur, hue, intensity );
+			panelTint = tint;
+			// a reach edit where it changes the brightest channel: under auto range an emitter's range follows it
+			PanelTintSet( cur, panelTint, panelIntensity, panelColorShown );
 			changes = true;
 		}
 		// AlwaysClamp: a typed intensity stays 0 to 8 (G0 9, RV-C-ET-12)
+		float intensity = panelIntensity;
 		if( ImGui::DragFloat( "Intensity", &intensity, 0.01f, 0.0f, 8.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp ) )
 		{
 			// a reach edit: under auto range an emitter's range follows it
-			PanelSetColor( cur, panelHue, intensity );
+			panelIntensity = IEEE_FLT_IS_NAN( intensity ) ? 1.0f : intensity;
+			PanelTintSet( cur, panelTint, panelIntensity, panelColorShown );
 			changes = true;
 		}
+		ImGui::SetItemTooltip( "%s", "Multiplies the tint: 1 = the tint as picked, above 1 blows the light out, 0 = off. The tint is kept" );
 
 		ImGui::Spacing();
 
@@ -5330,6 +5547,14 @@ void LightEditor::DrawEasyOverlay()
 		{
 			ImGui::TextUnformatted( "texture light" );
 		}
+		// TRACK J ( J-d editor ): where the sun stands, as the panel's sliders show it; in AUTO it follows the view
+		if( cur.lightType == LIGHT_SUN )
+		{
+			float sunAzimuth = SUN_AIM_DEFAULT_AZIMUTH;
+			float sunElevation = SUN_AIM_DEFAULT_ELEVATION;
+			SunAimFromCenter( SunAimStoredCenter( cur ), sunAzimuth, sunElevation );
+			ImGui::Text( "sun aim: azimuth %.1f, elevation %.1f", sunAzimuth, sunElevation );
+		}
 	}
 
 	if( !lastWarning.IsEmpty() )
@@ -6427,13 +6652,18 @@ static void SelfTestFixBatchB( LightSelfTest& test )
 	LightInfo tinted;
 	tinted.DefaultPoint();
 	tinted.color.Set( 2.0f, 1.0f, 0.5f );
+	// TRACK J ( J-d editor ): on the panel's kept pair ( PanelTintSync, PanelTintSet ); LE-TI-01 to 04 hold the rest
+	bool pairValid = false;
+	idVec3 pairShown( 1.0f, 1.0f, 1.0f );
 	idVec3 hue( 1.0f, 1.0f, 1.0f );
-	const float tintedIntensity = PanelColorSplit( tinted.color, hue );
+	float tintedIntensity = 0.0f;
+	PanelTintSync( tinted.color, pairValid, pairShown, hue, tintedIntensity );
 	const bool splitOk = SelfTestNear( tintedIntensity, 2.0f, 1e-6f ) && hue.Compare( idVec3( 1.0f, 0.5f, 0.25f ), 1e-6f );
-	PanelSetColor( tinted, hue, 0.0f );
-	const float blackIntensity = PanelColorSplit( tinted.color, hue );
+	PanelTintSet( tinted, hue, 0.0f, pairShown );
+	float blackIntensity = 0.0f;
+	PanelTintSync( tinted.color, pairValid, pairShown, hue, blackIntensity );
 	const bool blackOk = tinted.color == vec3_zero && blackIntensity == 0.0f && hue.Compare( idVec3( 1.0f, 0.5f, 0.25f ), 1e-6f );
-	PanelSetColor( tinted, hue, 3.0f );
+	PanelTintSet( tinted, hue, 3.0f, pairShown );
 	test.Check( splitOk && blackOk && tinted.color.Compare( idVec3( 3.0f, 1.5f, 0.75f ), 1e-5f ),
 				"intensity: the largest channel, the colour over it; intensity 0 keeps the colour shown; _color = colour * intensity" );
 
@@ -7773,6 +8003,319 @@ static void SelfTestLightShapeKeys( LightSelfTest& test )
 }
 // ---- END TRACK J ----
 
+// ---- TRACK J ( J-d editor ): the panel's tint and intensity ( LE-TI-01 to 04 ) and a sun aimed by angle, in the panel and by
+// the TrenchBroom keys sun_azimuth and sun_elevation ( LS-08 to LS-13 ), the keys as idLight's ParseSunAimKeys reads them
+// ( d3xp/Light.cpp )
+static void SelfTestTintAndSunAim( LightSelfTest& test )
+{
+	// ---- the tint and the intensity: the panel's frame is PanelTintSync, then an edit's PanelTintSet
+	bool valid = false;
+	idVec3 shown( 1.0f, 1.0f, 1.0f );
+	idVec3 tint( 1.0f, 1.0f, 1.0f );
+	float intensity = 1.0f;
+
+	LightInfo warm;
+	warm.DefaultPoint();
+	warm.color.Set( 0.8f, 0.6f, 0.4f );
+	const idVec3 warmColor = warm.color;
+	PanelTintSync( warm.color, valid, shown, tint, intensity );
+	const bool readOK = valid && intensity == 1.0f && tint == warmColor;
+	// the owner's case: the tint dragged down, a frame, and dragged back up
+	tint = warmColor * 0.25f;
+	PanelTintSet( warm, tint, intensity, shown );
+	PanelTintSync( warm.color, valid, shown, tint, intensity );
+	const bool darkOK = intensity == 1.0f && warm.color.Compare( idVec3( 0.2f, 0.15f, 0.1f ), 1e-6f ) && tint.Compare( idVec3( 0.2f, 0.15f, 0.1f ), 1e-6f );
+	tint = warmColor;
+	PanelTintSet( warm, tint, intensity, shown );
+	PanelTintSync( warm.color, valid, shown, tint, intensity );
+	test.Check( readOK && darkOK && intensity == 1.0f && warm.color == warmColor && tint == warmColor,
+				"J-d editor LE-TI-01: a tint darkened and then restored leaves the intensity at 1 and gives the same _color back" );
+
+	// blown out: the intensity above 1 over the same tint, a tint edit under it, and the intensity back down
+	PanelTintSet( warm, tint, 3.0f, shown );
+	intensity = 3.0f;
+	PanelTintSync( warm.color, valid, shown, tint, intensity );
+	const bool blownOK = intensity == 3.0f && tint == warmColor && warm.color.Compare( idVec3( 2.4f, 1.8f, 1.2f ), 1e-5f );
+	tint.Set( 0.5f, 0.5f, 1.0f );
+	PanelTintSet( warm, tint, intensity, shown );
+	PanelTintSync( warm.color, valid, shown, tint, intensity );
+	const bool blownTintOK = intensity == 3.0f && tint == idVec3( 0.5f, 0.5f, 1.0f ) && warm.color.Compare( idVec3( 1.5f, 1.5f, 3.0f ), 1e-5f );
+	// off and on again: the tint is kept through an intensity of 0
+	PanelTintSet( warm, tint, 0.0f, shown );
+	intensity = 0.0f;
+	PanelTintSync( warm.color, valid, shown, tint, intensity );
+	const bool offOK = warm.color == vec3_zero && intensity == 0.0f && tint == idVec3( 0.5f, 0.5f, 1.0f );
+	PanelTintSet( warm, tint, 1.0f, shown );
+	test.Check( blownOK && blownTintOK && offOK && warm.color == idVec3( 0.5f, 0.5f, 1.0f ),
+				"J-d editor LE-TI-02: an intensity above 1 blows the light out past the tint, a tint edit keeps it, and an intensity of 0 keeps the tint" );
+
+	// a stored _color below, at and above white splits into a tint of channels 0 to 1 and an intensity of 1 or more, and back
+	static const idVec3 storedColors[] = { idVec3( 0.25f, 0.5f, 0.125f ), idVec3( 1.0f, 1.0f, 1.0f ), idVec3( 1.0f, 0.5f, 0.25f ),
+										   idVec3( 2.0f, 1.0f, 0.5f ), idVec3( 0.3f, 6.0f, 1.5f ), idVec3( 0.0f, 0.0f, 0.0f )
+										 };
+	static const float storedIntensity[] = { 1.0f, 1.0f, 1.0f, 2.0f, 6.0f, 1.0f };
+	static const int numStoredColors = sizeof( storedColors ) / sizeof( storedColors[ 0 ] );
+	bool splitOK = true;
+	for( int i = 0; i < numStoredColors; i++ )
+	{
+		idVec3 splitTint;
+		float splitIntensity = 0.0f;
+		PanelTintSplit( storedColors[ i ], splitTint, splitIntensity );
+		LightInfo back;
+		back.DefaultPoint();
+		idVec3 backShown;
+		PanelTintSet( back, splitTint, splitIntensity, backShown );
+		splitOK &= splitIntensity == storedIntensity[ i ] && Max3( splitTint.x, splitTint.y, splitTint.z ) <= 1.0f
+				   && back.color.Compare( storedColors[ i ], 1e-6f ) && backShown == back.color;
+		// below and at white the tint is the colour itself, so the picker shows what the map holds
+		splitOK &= ( storedIntensity[ i ] > 1.0f ) || splitTint == storedColors[ i ];
+	}
+	test.Check( splitOK, "J-d editor LE-TI-03: _color below, at and above white splits into its tint and an intensity of 1 or its excess, and tint * intensity gives it back" );
+
+	// a colour changed from outside the two controls ( an undo, Cancel, the T modal ) is split afresh; an untouched one is not
+	PanelTintSet( warm, idVec3( 0.2f, 0.2f, 0.2f ), 4.0f, shown );
+	tint.Set( 0.2f, 0.2f, 0.2f );
+	intensity = 4.0f;
+	PanelTintSync( warm.color, valid, shown, tint, intensity );
+	const bool keptOK = intensity == 4.0f && tint == idVec3( 0.2f, 0.2f, 0.2f );
+	warm.color.Set( 3.0f, 1.5f, 0.75f );
+	PanelTintSync( warm.color, valid, shown, tint, intensity );
+	const bool outsideOK = intensity == 3.0f && tint.Compare( idVec3( 1.0f, 0.5f, 0.25f ), 1e-6f ) && shown == warm.color;
+	valid = false;		// a selection ( Reset ) of a light with the colour the pair last stood for
+	tint.Set( 0.75f, 0.375f, 0.1875f );
+	intensity = 4.0f;
+	PanelTintSync( warm.color, valid, shown, tint, intensity );
+	test.Check( keptOK && outsideOK && valid && intensity == 3.0f && tint.Compare( idVec3( 1.0f, 0.5f, 0.25f ), 1e-6f ),
+				"J-d editor LE-TI-04: the pair is kept while _color is its own, and split again after a change from outside or a selection" );
+
+	// ---- the sun's aim. The angles and the directions they stand for, negative components and both poles among them
+	static const float aims[][ 2 ] = { { 0.0f, 45.0f }, { 90.0f, 0.0f }, { 180.0f, 30.0f }, { 225.0f, 60.0f }, { 315.0f, -30.0f },
+									   { 135.0f, -75.0f }, { 30.0f, 90.0f }, { 200.0f, -90.0f }, { 359.5f, 0.5f }, { 45.0f, 35.2644f }
+									 };
+	static const int numAims = sizeof( aims ) / sizeof( aims[ 0 ] );
+	const float root2 = idMath::Sqrt( 2.0f );
+	bool aimOK = SunAimCenter( 0.0f, 45.0f, 2.0f ).Compare( idVec3( root2, 0.0f, root2 ), 1e-5f )
+				 && SunAimCenter( 90.0f, 0.0f, 3.0f ).Compare( idVec3( 0.0f, 3.0f, 0.0f ), 1e-5f )
+				 && SunAimCenter( 180.0f, 0.0f, 1.0f ).Compare( idVec3( -1.0f, 0.0f, 0.0f ), 1e-5f )
+				 && SunAimCenter( 270.0f, 0.0f, 1.0f ).Compare( idVec3( 0.0f, -1.0f, 0.0f ), 1e-5f )
+				 && SunAimCenter( 123.0f, 90.0f, 5.0f ).Compare( idVec3( 0.0f, 0.0f, 5.0f ), 1e-5f )
+				 && SunAimCenter( 45.0f, -90.0f, 5.0f ).Compare( idVec3( 0.0f, 0.0f, -5.0f ), 1e-5f )
+				 && SunAimCenter( 225.0f, -45.0f, 2.0f ).Compare( idVec3( -1.0f, -1.0f, -root2 ), 1e-5f );
+	for( int i = 0; i < numAims; i++ )
+	{
+		float azimuth = 77.0f;
+		float elevation = 0.0f;
+		SunAimFromCenter( SunAimCenter( aims[ i ][ 0 ], aims[ i ][ 1 ], 48.0f ), azimuth, elevation );
+		const bool pole = idMath::Fabs( aims[ i ][ 1 ] ) == 90.0f;
+		// at a pole the direction holds no azimuth, and the one passed in is kept
+		aimOK &= SelfTestNear( elevation, aims[ i ][ 1 ], 1e-3f ) && SelfTestNear( azimuth, pole ? 77.0f : aims[ i ][ 0 ], 1e-3f );
+	}
+	{
+		float azimuth = 77.0f;
+		float elevation = 0.0f;
+		SunAimFromCenter( vec3_zero, azimuth, elevation );
+		aimOK &= elevation == 90.0f && azimuth == 77.0f && SunAimLength( vec3_zero ) == SUN_AIM_DEFAULT_LENGTH
+				 && SelfTestNear( SunAimLength( idVec3( 3.0f, 4.0f, 12.0f ) ), 13.0f, 1e-4f );
+		aimOK &= SunAimWrapAzimuth( 360.0f ) == 360.0f && SunAimWrapAzimuth( 0.0f ) == 0.0f && SelfTestNear( SunAimWrapAzimuth( -90.0f ), 270.0f, 1e-4f )
+				 && SelfTestNear( SunAimWrapAzimuth( 765.0f ), 45.0f, 1e-4f );
+		aimOK &= idStr::Cmp( SunAimKeyText( 29.999998f ), "30" ) == 0 && idStr::Cmp( SunAimKeyText( 359.99997f ), "0" ) == 0
+				 && idStr::Cmp( SunAimKeyText( -0.0001f ), "0" ) == 0 && idStr::Cmp( SunAimKeyText( -37.5f ), "-37.5" ) == 0
+				 && idStr::Cmp( SunAimKeyText( 100.0f ), "100" ) == 0 && idStr::Cmp( SunAimKeyText( 0.125f ), "0.125" ) == 0;
+	}
+	test.Check( aimOK, "J-d editor LS-08: azimuth 0 = +X and 90 = +Y, the elevation above the horizon; a direction gives its angles back, negative components and the poles too, where the azimuth is kept; the wrap and the key text" );
+
+	// the game's reader ( idGameEdit::ParseSpawnArgsToRenderLight -> ParseSunAimKeys ) against the editor's over every aim, on a
+	// texture sun with a light_center ( its length kept ), on one without ( length 64 ) and on an emitter sun
+	idDict sun;
+	sun.Set( "classname", "light" );
+	sun.Set( "parallel", "1" );
+	sun.Set( "light_radius", "2048 2048 1024" );
+	sun.Set( "light_center", "-3 4 -12" );
+	sun.Set( "texture", "lights/squarelight1" );
+	idDict bareSun = sun;
+	bareSun.Delete( "light_center" );
+	idDict emitterSun = bareSun;
+	emitterSun.Delete( "parallel" );
+	emitterSun.Delete( "texture" );
+	emitterSun.Set( "emitter", "1" );
+	emitterSun.Set( "emit_shape", "sun" );
+	const idDict* const sunDicts[] = { &sun, &bareSun, &emitterSun };
+	static const float sunLengths[] = { 13.0f, SUN_AIM_DEFAULT_LENGTH, SUN_AIM_DEFAULT_LENGTH };
+	bool parityOK = true;
+	for( int d = 0; d < 3; d++ )
+	{
+		for( int i = 0; i < numAims; i++ )
+		{
+			idDict aimed = *sunDicts[ d ];
+			aimed.Set( "sun_azimuth", idStr( aims[ i ][ 0 ] ).c_str() );
+			aimed.Set( "sun_elevation", idStr( aims[ i ][ 1 ] ).c_str() );
+			renderLight_t parsed;
+			gameEdit->ParseSpawnArgsToRenderLight( &aimed, &parsed );
+			LightInfo read;
+			read.FromDict( &aimed );
+			const idVec3 expected = SunAimCenter( aims[ i ][ 0 ], aims[ i ][ 1 ], sunLengths[ d ] );
+			parityOK &= parsed.parallel && read.lightType == LIGHT_SUN && read.hasSunAngles && read.hasCenter
+						&& parsed.lightCenter.Compare( expected, 1e-3f ) && read.lightCenter.Compare( parsed.lightCenter, 1e-4f );
+		}
+	}
+	test.Check( parityOK, "J-d editor LS-09: the game's parser ( ParseSunAimKeys ) and the editor read sun_azimuth and sun_elevation alike on a texture sun, a sun without light_center and an emitter sun, over light_center and at its length" );
+
+	// one key of the pair, values that are not numbers, and lights the keys do not belong to
+	static const char* const azimuthValues[] = { "120", NULL, "", "nan", "inf", "abc", "-90", "30" };
+	static const char* const elevationValues[] = { NULL, "10", "20", "-20", "", "nan", "abc", "inf" };
+	static const float pairAzimuth[] = { 120.0f, 0.0f, 0.0f, 0.0f, -1.0f, -1.0f, -90.0f, 30.0f };		// -1: neither key is a number, the light is as without them
+	static const float pairElevation[] = { 45.0f, 10.0f, 20.0f, -20.0f, 0.0f, 0.0f, 45.0f, 45.0f };
+	static const int numPairs = sizeof( azimuthValues ) / sizeof( azimuthValues[ 0 ] );
+	bool pairOK = true;
+	for( int i = 0; i < numPairs; i++ )
+	{
+		idDict aimed = sun;
+		if( azimuthValues[ i ] != NULL )
+		{
+			aimed.Set( "sun_azimuth", azimuthValues[ i ] );
+		}
+		if( elevationValues[ i ] != NULL )
+		{
+			aimed.Set( "sun_elevation", elevationValues[ i ] );
+		}
+		renderLight_t parsed;
+		gameEdit->ParseSpawnArgsToRenderLight( &aimed, &parsed );
+		LightInfo read;
+		read.FromDict( &aimed );
+		const bool absent = pairAzimuth[ i ] == -1.0f;
+		const idVec3 expected = absent ? idVec3( -3.0f, 4.0f, -12.0f ) : SunAimCenter( pairAzimuth[ i ], pairElevation[ i ], 13.0f );
+		pairOK &= parsed.lightCenter.Compare( expected, 1e-3f ) && read.lightCenter.Compare( parsed.lightCenter, 1e-4f ) && read.hasSunAngles == !absent;
+		if( absent )
+		{
+			// keys that are not numbers are deleted on a write, and the sun keeps its light_center
+			idDict written;
+			read.ToDict( &written );
+			pairOK &= SelfTestDeletes( written, "sun_azimuth" ) && SelfTestDeletes( written, "sun_elevation" )
+					  && idStr::Cmp( written.GetString( "light_center" ), "-3 4 -12" ) == 0;
+		}
+	}
+	{
+		// a point light and a spot with the keys: the game leaves light_center alone, and so does the editor
+		idDict point = sun;
+		point.Delete( "parallel" );
+		point.Set( "sun_azimuth", "120" );
+		point.Set( "sun_elevation", "10" );
+		renderLight_t parsed;
+		gameEdit->ParseSpawnArgsToRenderLight( &point, &parsed );
+		LightInfo read;
+		read.FromDict( &point );
+		idDict written;
+		read.ToDict( &written );
+		pairOK &= !parsed.parallel && parsed.lightCenter == idVec3( -3.0f, 4.0f, -12.0f ) && read.lightType == LIGHT_POINT
+				  && read.lightCenter == parsed.lightCenter && read.hasSunAngles
+				  && SelfTestDeletes( written, "sun_azimuth" ) && SelfTestDeletes( written, "sun_elevation" );
+
+		idDict spot = sun;
+		spot.Delete( "light_center" );
+		spot.Delete( "light_radius" );
+		spot.Set( "light_target", "0 0 -256" );
+		spot.Set( "light_up", "0 -128 0" );
+		spot.Set( "light_right", "-128 0 0" );
+		spot.Set( "sun_azimuth", "120" );
+		gameEdit->ParseSpawnArgsToRenderLight( &spot, &parsed );
+		LightInfo spotRead;
+		spotRead.FromDict( &spot );
+		pairOK &= !parsed.pointLight && parsed.lightCenter == vec3_zero && spotRead.lightType == LIGHT_SPOT && spotRead.lightCenter == vec3_zero;
+	}
+	test.Check( pairOK, "J-d editor LS-10: a missing sun_azimuth reads 0 and a missing sun_elevation 45; an empty value, text, a nan or an inf is absent, in the game as in the editor; a point light and a spot ignore the keys, and a write deletes them there" );
+
+	// the round trip: a sun with the keys writes both and a light_center that agrees with them; a sun without writes neither
+	LightInfo first;
+	LightInfo second;
+	idDict written;
+	idDict keyed = sun;
+	keyed.Set( "sun_azimuth", "30" );
+	keyed.Set( "sun_elevation", "60" );
+	const bool keyedSame = SelfTestRoundTrip( keyed, first, second, written );
+	idVec3 writtenCenter;
+	written.GetVector( "light_center", "0 0 0", writtenCenter );
+	const bool keyedOK = keyedSame && first.hasSunAngles && second.hasSunAngles
+						 && idStr::Cmp( written.GetString( "sun_azimuth" ), "30" ) == 0 && idStr::Cmp( written.GetString( "sun_elevation" ), "60" ) == 0
+						 && writtenCenter.Compare( SunAimCenter( 30.0f, 60.0f, 13.0f ), 1e-2f )
+						 && second.lightCenter.Compare( first.lightCenter, 2e-2f ) && second.hasCenter;
+	// one key of the pair comes back as both, and an aim changed in the panel is what the keys then say
+	idDict half = sun;
+	half.Set( "sun_elevation", "20" );
+	const bool halfSame = SelfTestRoundTrip( half, first, second, written );
+	const bool halfOK = halfSame && idStr::Cmp( written.GetString( "sun_azimuth" ), "0" ) == 0 && idStr::Cmp( written.GetString( "sun_elevation" ), "20" ) == 0;
+	bool aimValid = false;
+	idVec3 aimShown;
+	float panelAzimuth = 0.0f;
+	float panelElevation = 0.0f;
+	PanelSunAimSync( first, aimValid, aimShown, panelAzimuth, panelElevation );
+	const bool panelReadOK = SelfTestNear( panelAzimuth, 0.0f, 1e-3f ) && SelfTestNear( panelElevation, 20.0f, 1e-3f );
+	panelAzimuth = -135.0f;
+	panelElevation = -15.0f;
+	PanelSunAimSet( first, panelAzimuth, panelElevation, aimShown );
+	written.Clear();
+	first.ToDict( &written );
+	const bool panelWriteOK = panelAzimuth == 225.0f && SelfTestNear( first.lightCenter.Length(), 13.0f, 1e-3f ) && first.lightCenter.x < 0.0f
+							  && first.lightCenter.y < 0.0f && first.lightCenter.z < 0.0f
+							  && idStr::Cmp( written.GetString( "sun_azimuth" ), "225" ) == 0 && idStr::Cmp( written.GetString( "sun_elevation" ), "-15" ) == 0;
+	// without the keys: light_center only, as before
+	const bool plainSame = SelfTestRoundTrip( sun, first, second, written );
+	const bool plainOK = plainSame && !first.hasSunAngles && first.lightCenter == idVec3( -3.0f, 4.0f, -12.0f ) && second.lightCenter == first.lightCenter
+						 && SelfTestDeletes( written, "sun_azimuth" ) && SelfTestDeletes( written, "sun_elevation" )
+						 && idStr::Cmp( written.GetString( "light_center" ), "-3 4 -12" ) == 0;
+	test.Check( keyedOK && halfOK && panelReadOK && panelWriteOK && plainOK,
+				"J-d editor LS-11: a sun with sun_azimuth or sun_elevation round trips and writes both with a light_center that agrees; a panel aim becomes the keys; a sun without them writes light_center only" );
+
+	// the panel's sliders: they keep light_center's length, wrap the azimuth, hold it through a pole, give a sun without a
+	// centre one, and follow a centre changed from outside ( the Center drag, AUTO )
+	LightInfo panelSun;
+	panelSun.DefaultSun();
+	const float defaultLength = panelSun.lightCenter.Length();
+	aimValid = false;
+	PanelSunAimSync( panelSun, aimValid, aimShown, panelAzimuth, panelElevation );
+	const bool defaultOK = panelSun.hasCenter && SelfTestNear( panelAzimuth, 45.0f, 1e-3f ) && SelfTestNear( panelElevation, RAD2DEG( idMath::ATan( 32.0f, idMath::Sqrt( 32.0f ) ) ), 1e-3f );
+	panelAzimuth = 250.0f;
+	panelElevation = 90.0f;
+	PanelSunAimSet( panelSun, panelAzimuth, panelElevation, aimShown );
+	PanelSunAimSync( panelSun, aimValid, aimShown, panelAzimuth, panelElevation );
+	const bool poleOK = panelAzimuth == 250.0f && panelElevation == 90.0f && panelSun.lightCenter.Compare( idVec3( 0.0f, 0.0f, defaultLength ), 1e-3f );
+	panelElevation = 10.0f;
+	PanelSunAimSet( panelSun, panelAzimuth, panelElevation, aimShown );
+	const bool backOK = panelSun.lightCenter.Compare( SunAimCenter( 250.0f, 10.0f, defaultLength ), 1e-3f ) && panelSun.lightCenter.x < 0.0f && panelSun.lightCenter.y < 0.0f;
+	panelSun.lightCenter.Set( 0.0f, -8.0f, 0.0f );		// the Center drag, below 0
+	PanelSunAimSync( panelSun, aimValid, aimShown, panelAzimuth, panelElevation );
+	const bool outsideAimOK = SelfTestNear( panelAzimuth, 270.0f, 1e-3f ) && SelfTestNear( panelElevation, 0.0f, 1e-3f );
+	panelSun.hasCenter = false;							// Center unticked: straight up, as the renderer reads no key
+	PanelSunAimSync( panelSun, aimValid, aimShown, panelAzimuth, panelElevation );
+	const bool noCenterOK = panelElevation == 90.0f && SelfTestNear( panelAzimuth, 270.0f, 1e-3f );
+	panelElevation = 30.0f;
+	PanelSunAimSet( panelSun, panelAzimuth, panelElevation, aimShown );
+	test.Check( defaultOK && poleOK && backOK && outsideAimOK && noCenterOK && panelSun.hasCenter
+				&& panelSun.lightCenter.Compare( SunAimCenter( 270.0f, 30.0f, SUN_AIM_DEFAULT_LENGTH ), 1e-3f ),
+				"J-d editor LS-12: the sliders keep light_center's length, hold the azimuth through straight up, follow a centre changed elsewhere and give a sun without a centre one" );
+
+	// a new sun has its centre and writes it ( DefaultSun used to leave hasCenter off, so ToDict deleted the key ), and a light
+	// that came with the keys keeps them through a type switch and back
+	LightInfo newSun;
+	newSun.DefaultPoint();
+	newSun.DefaultSun();
+	written.Clear();
+	newSun.ToDict( &written );
+	const bool newSunOK = newSun.hasCenter && idStr::Cmp( written.GetString( "light_center" ), "4 4 32" ) == 0 && SelfTestDeletes( written, "sun_azimuth" );
+	LightInfo switched;
+	switched.FromDict( &keyed );
+	switched.DefaultPoint();
+	written.Clear();
+	switched.ToDict( &written );
+	const bool asPointOK = switched.hasSunAngles && SelfTestDeletes( written, "sun_azimuth" ) && SelfTestDeletes( written, "sun_elevation" );
+	switched.DefaultSun();
+	written.Clear();
+	switched.ToDict( &written );
+	test.Check( newSunOK && asPointOK && idStr::Cmp( written.GetString( "sun_azimuth" ), "45" ) == 0 && written.GetString( "sun_elevation" )[ 0 ] != '\0'
+				&& idStr::Cmp( written.GetString( "light_center" ), "4 4 32" ) == 0,
+				"J-d editor LS-13: a new sun has its light_center and writes it; a light with the sun keys loses them as a point light and writes them again as a sun" );
+}
+// ---- END TRACK J ----
+
 #endif // !ID_RETAIL
 
 } //namespace ImGuiTools
@@ -7798,6 +8341,7 @@ CONSOLE_COMMAND( le_selfTest, "checks the easy-mode light geometry contracts and
 	ImGuiTools::SelfTestOpenMode( test );
 	ImGuiTools::SelfTestFogKeys( test );		// V7
 	ImGuiTools::SelfTestLightShapeKeys( test );		// WP-J10: lamp_radius and shadow_softness
+	ImGuiTools::SelfTestTintAndSunAim( test );		// TRACK J ( J-d editor ): tint and intensity, the sun's aim and its keys
 
 	common->Printf( "le_selfTest: %d checks, %d passed, %d failed\n", test.run, test.run - test.failed, test.failed );
 }

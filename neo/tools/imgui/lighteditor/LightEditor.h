@@ -128,6 +128,7 @@ public:
 	bool		shadowSoftnessOwn;	// spawnarg "shadow_softness" is on the light; without it the softness follows lamp_radius
 	float		shadowSoftness;		// spawnarg "shadow_softness", 0.4 to 4, 1 = today's edge; written only where shadowSoftnessOwn
 	float		sunAngle;			// spawnarg "sun_angle", a sun only: its angular diameter in degrees, 0 to 30, 0 = a point ( deleted when 0 )
+	bool		hasSunAngles;		// TRACK J ( J-d editor ): the light's dict has "sun_azimuth" or "sun_elevation" ( a number ); a sun then writes both, from lightCenter
 	// ---- END TRACK J ----
 
 	emitterData_t	emitter;			// the emitter and emit_* keys; disabled on a texture light
@@ -259,9 +260,21 @@ private:
 	// the LightKind tab the panel last showed (true = Emitter); it mirrors ImGui's tab bar, not the light
 	bool				tabShowsEmitter;
 
-	// the colour the panel shows beside the intensity (_color over its largest channel); kept while the
-	// intensity is 0, so a light turned black shows the colour it was given
-	idVec3				panelHue;
+	// TRACK J ( J-d editor ): the panel's tint ( a colour with its own brightness, channels 0 to 1 ) and intensity ( a
+	// multiplier, 0 to 8 ); _color = tint * intensity. Each control changes only its own half. The pair is split again from
+	// _color ( PanelTintSync ) only when cur.color is no longer the colour the pair last wrote or was split from
+	// ( panelColorShown ): a selection ( Reset clears panelTintValid ), an undo, Cancel, the T modal, a reload
+	bool				panelTintValid;
+	idVec3				panelTint;
+	float				panelIntensity;
+	idVec3				panelColorShown;
+
+	// TRACK J ( J-d editor ): a sun's aim as the panel shows it, in degrees, kept the same way against the light_center it
+	// stands for, so the azimuth survives a sun aimed straight up or down, where the direction no longer holds it
+	bool				panelSunAimValid;
+	float				panelSunAzimuth;
+	float				panelSunElevation;
+	idVec3				panelSunCenterShown;
 
 	// G0 9: the mapper unticked Equilateral on an emitter omni; it stays unticked until ticked again or the
 	// editor closes, whatever a re-read of a light with equal radii says (RV-C-ET-08). Cleared by Open
