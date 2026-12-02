@@ -51,6 +51,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
+extern idCVar r_bakeRayTracing;	// TRACK J ( WP-J33 ), DeviceManager.cpp; read by the Vulkan device only
 
 
 
@@ -813,8 +814,7 @@ bool DeviceManager::CreateWindowDeviceAndSwapChain( const glimpParms_t& parms, c
 	// RB
 	m_DeviceParams.backBufferSampleCount = parms.multiSamples;
 	m_DeviceParams.vsyncEnabled = m_RequestedVSync;
-	extern idCVar r_bakeRayTracing;	// TRACK J ( WP-J33 ), DeviceManager.cpp; read by the Vulkan device only
-	m_DeviceParams.enableRayTracingExtensions = r_bakeRayTracing.GetBool();
+	m_DeviceParams.enableRayTracingExtensions = r_bakeRayTracing.GetBool();	// TRACK J ( WP-J33 )
 
 	if( !CreateDeviceAndSwapChain() )
 	{

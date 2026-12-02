@@ -1467,9 +1467,11 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 		}
 		binDirs = parms->cosineTable->binDirs;
 	}
-	else	// bakeLightGrids -exactSh: the same sum, with no table under it ( TRACK J ( WP-J33 ): refused below 256, so the corner rule holds )
+	else	// bakeLightGrids -exactSh: the same sum, with no table under it
 	{
-		const int faceSize = parms->faceSize;	// TRACK J ( WP-J33 ), here and below
+		// TRACK J ( WP-J33 ): the corner rule below is the capture's; the ray bake must refuse -exactSh with a smaller face
+		assert( parms->faceSize == ENVPROBE_CAPTURE_SIZE );
+		const int faceSize = ENVPROBE_CAPTURE_SIZE;
 		const float invDstSize = 1.0f / float( faceSize );
 		const int block = faceSize / LIGHTGRID_COSINE_FACE_SIZE;
 		localBinDirs.Zero();
@@ -1526,9 +1528,12 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 	float* const bounce0 = ( parms->bounce0Mode != LIGHTGRID_BOUNCE0_NONE ) ? parms->bounce0 : NULL;
 	const bool storeBounce0 = ( bounce0 != NULL && parms->bounce0Mode == LIGHTGRID_BOUNCE0_STORE );
 	const bool addBounce0 = ( bounce0 != NULL && parms->bounce0Mode == LIGHTGRID_BOUNCE0_ADD );
+	assert( bounce0 == NULL || storeBounce0 || addBounce0 );
+	// only D5 reads the dipoles: bounce 0 stores them for the last bounce, which adds them to its own
+	const bool needDipoles = applyDirGain || storeBounce0;
 	// ---- END TRACK J ----
 	idVec3 dipole[3] = { vec3_zero, vec3_zero, vec3_zero };
-	if( applyDirGain || bounce0 != NULL )	// TRACK J ( WP-J33 ): the store keeps the dipoles on every bounce
+	if( needDipoles )	// TRACK J ( WP-J33 ): applyDirGain alone before
 	{
 		for( int b = 0; b < LIGHTGRID_COSINE_BINS; b++ )
 		{
@@ -1540,7 +1545,7 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 		}
 	}
 	// ---- TRACK J ( WP-J33 ) ----
-	if( bounce0 != NULL )
+	if( storeBounce0 || ( addBounce0 && applyDirGain ) )
 	{
 		float* storedDipole = bounce0 + LIGHTGRID_BOUNCE0_TILE_FLOATS;
 		for( int c = 0; c < 3; c++ )
@@ -1657,7 +1662,10 @@ void CalculateLightGridPointJob( calcLightGridPointParms_t* parms )
 	}
 	// ---- END TRACK J ----
 
-	const int faceSize = parms->faceSize;	// TRACK J ( WP-J33 ): -exactSh's loop below; refused with rays below 256
+	// TRACK J ( WP-J33 ): only -exactSh's loop below reads these, and it is the capture's ( corner rule ): the ray bake must
+	// refuse -exactSh with a smaller face; with the table, the table was built for parms->faceSize
+	assert( parms->shTable != NULL || parms->faceSize == ENVPROBE_CAPTURE_SIZE );
+	const int faceSize = ENVPROBE_CAPTURE_SIZE;
 	const float invDstSize = 1.0f / float( faceSize );
 	const idVec2i sourceImageSize( faceSize, faceSize );
 
@@ -1745,8 +1753,10 @@ void CalculateLightGridPointJob( calcLightGridPointParms_t* parms )
 
 	// ---- TRACK J ( WP-J33 ) ----
 	// the bounce-0 store with -harmonics: the 25 RGB coefficients, linear in the face radiance as the tile's sum is
+	compile_time_assert( 25 * 3 <= LIGHTGRID_BOUNCE0_FLOATS );	// shSize( 4 ) = 25 RGB coefficients
 	if( parms->bounce0 != NULL && parms->bounce0Mode != LIGHTGRID_BOUNCE0_NONE )
 	{
+		assert( parms->bounce0Mode == LIGHTGRID_BOUNCE0_STORE || parms->bounce0Mode == LIGHTGRID_BOUNCE0_ADD );
 		for( int i = 0; i < shSize( 4 ); i++ )
 		{
 			float* stored = parms->bounce0 + i * 3;
@@ -1998,16 +2008,24 @@ void R_FreeLightGridJobs()
 ==================
 R_LightScaleForView
 
-RB-4: LIGHTGRID_BAKE_LIGHT_SCALE in a light-grid capture view ( bakeLightGrids' RDF_IRRADIANCE views ), r_lightScale in
-every other. The bake draws on its own thread with the backend in step ( RenderCommandBuffers before the next view ),
-so the backend may read tr.bake here, as the capture's ambient pass already does
+RB-4: LIGHTGRID_BAKE_LIGHT_SCALE in a light-grid capture view ( bakeLightGrids' RDF_IRRADIANCE views ) and in the
+subviews it draws ( a portal or a remote camera's screen seen by a probe: their renderView has no RDF_IRRADIANCE, so
+the chain of superViews is walked ), r_lightScale in every other. The bake runs the frontend and the backend on one
+thread, RenderCommandBuffers before the next view, so the backend may read tr.bake here, as the capture's ambient pass
+already does
 ==================
 */
 float R_LightScaleForView( const viewDef_t* viewDef )
 {
-	if( viewDef != NULL && tr.bake != NULL && tr.bake->lightGridCapture && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 )
+	if( tr.bake != NULL && tr.bake->lightGridCapture )
 	{
-		return LIGHTGRID_BAKE_LIGHT_SCALE;
+		for( const viewDef_t* v = viewDef; v != NULL; v = v->superView )
+		{
+			if( ( v->renderView.rdflags & RDF_IRRADIANCE ) != 0 )
+			{
+				return LIGHTGRID_BAKE_LIGHT_SCALE;
+			}
+		}
 	}
 	return r_lightScale.GetFloat();
 }

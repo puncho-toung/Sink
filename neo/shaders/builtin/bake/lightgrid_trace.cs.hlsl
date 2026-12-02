@@ -36,7 +36,10 @@ void main( uint3 id : SV_DispatchThreadID )
 
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline( t_Scene, RAY_FLAG_NONE, 0xFF, desc );
-	q.Proceed();
+	while( q.Proceed() )
+	{
+		// FORCE_OPAQUE: no candidate stops the walk; part B's alpha test goes here once a flag lets candidates through
+	}
 
 	u_HitT[id.x] = ( q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ) ? q.CommittedRayT() : -1.0;
 }

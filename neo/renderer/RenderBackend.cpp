@@ -2834,7 +2834,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	}
 	else
 	{
-		const float lightScale = r_lightScale.GetFloat();
+		const float lightScale = R_LightScaleForView( viewDef );	// TRACK J ( WP-J33 ): RB-4, 3 in a grid capture's subview
 		const idVec4 lightColor = colorWhite * lightScale;
 
 		// apply the world-global overbright and tune down specular a bit so we have less fresnel overglow

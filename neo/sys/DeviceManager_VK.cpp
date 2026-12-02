@@ -289,7 +289,7 @@ private:
 	vk::DebugReportCallbackEXT m_DebugReportCallback;
 
 	vk::PhysicalDevice m_VulkanPhysicalDevice;
-	bool m_RayBufferDeviceAddress = false;	// TRACK J ( WP-J33 ): r_bakeRayTracing and Vulkan 1.2 bufferDeviceAddress on: told to NVRHI
+	bool m_RayBufferDeviceAddress = false;	// TRACK J ( WP-J33 ): the ray-query set is on ( r_bakeRayTracing, checked by createDevice ): NVRHI's bufferDeviceAddressSupported
 	int m_GraphicsQueueFamily = -1;
 	int m_ComputeQueueFamily = -1;
 	int m_TransferQueueFamily = -1;
@@ -867,6 +867,44 @@ bool DeviceManager_VK::createDevice()
 {
 	// figure out which optional extensions are supported
 	auto deviceExtensions = m_VulkanPhysicalDevice.enumerateDeviceExtensionProperties();
+
+	// ---- TRACK J ( WP-J33 ) ----
+	// the switch ( r_bakeRayTracing ) asks the ray-query set only, all or nothing: acceleration structures, deferred host
+	// operations and ray query, each extension present AND its feature reported, with Vulkan 1.2's bufferDeviceAddress
+	// ( acceleration structures need it ). The ray pipeline and its library stay off, so their features
+	// ( rayTraversalPrimitiveCulling among them ) are never requested. A device that lacks any of it keeps today's set
+	bool rayQuerySet = false;
+	if( m_DeviceParams.enableRayTracingExtensions )
+	{
+		int found = 0;
+		for( const auto& ext : deviceExtensions )
+		{
+			const std::string name = ext.extensionName;
+			if( name == VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME || name == VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME || name == VK_KHR_RAY_QUERY_EXTENSION_NAME )
+			{
+				found++;
+			}
+		}
+		if( found == 3 )
+		{
+			// the feature structs may be chained only once their extensions are known to be there
+			vk::PhysicalDeviceRayQueryFeaturesKHR queriedRayQuery;
+			vk::PhysicalDeviceAccelerationStructureFeaturesKHR queriedAccelStruct;
+			vk::PhysicalDeviceVulkan12Features queried12;
+			queriedAccelStruct.pNext = &queriedRayQuery;
+			queried12.pNext = &queriedAccelStruct;
+			vk::PhysicalDeviceFeatures2 queried;
+			queried.pNext = &queried12;
+			m_VulkanPhysicalDevice.getFeatures2( &queried );
+			rayQuerySet = queriedAccelStruct.accelerationStructure && queriedRayQuery.rayQuery && queried12.bufferDeviceAddress;
+		}
+		if( !rayQuerySet )
+		{
+			common->Warning( "r_bakeRayTracing: the device lacks ray queries, acceleration structures or buffer device addresses; the device is made without them" );
+		}
+	}
+	// ---- END TRACK J ----
+
 	for( const auto& ext : deviceExtensions )
 	{
 		const std::string name = ext.extensionName;
@@ -875,9 +913,8 @@ bool DeviceManager_VK::createDevice()
 			enabledExtensions.device.insert( name );
 		}
 
-		// TRACK J ( WP-J33 ): the switch ( r_bakeRayTracing ) asks the ray-query set only; the ray pipeline and its
-		// library stay off, so their features ( rayTraversalPrimitiveCulling among them ) are never requested
-		if( m_DeviceParams.enableRayTracingExtensions && m_RayTracingExtensions.find( name ) != m_RayTracingExtensions.end() &&
+		// TRACK J ( WP-J33 ): rayQuerySet above
+		if( rayQuerySet && m_RayTracingExtensions.find( name ) != m_RayTracingExtensions.end() &&
 				name != VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME && name != VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME )
 		{
 			enabledExtensions.device.insert( name );
@@ -930,6 +967,13 @@ bool DeviceManager_VK::createDevice()
 		{
 			displayTimingEnabled = true;
 		}
+	}
+
+	// TRACK J ( WP-J33 ): the ray-query set was checked against Vulkan 1.2's core bufferDeviceAddress, which a driver may
+	// report without the KHR extension's name; the feature is then enabled below all the same
+	if( rayQuerySet )
+	{
+		bufferAddressSupported = true;
 	}
 
 	std::unordered_set<int> uniqueQueueFamilies =
@@ -1047,8 +1091,9 @@ bool DeviceManager_VK::createDevice()
 		return false;
 	}
 
-	// TRACK J ( WP-J33 ): the feature was enabled above with the device; NVRHI is told of it only for the ray bake's device
-	m_RayBufferDeviceAddress = m_DeviceParams.enableRayTracingExtensions && bufferAddressSupported;
+	// TRACK J ( WP-J33 ): NVRHI learns of buffer device addresses from the KHR extension's name when the driver lists it;
+	// the ray bake's device also tells it of Vulkan 1.2's core feature, which a driver may report without that name
+	m_RayBufferDeviceAddress = rayQuerySet;
 
 	m_VulkanDevice.getQueue( m_GraphicsQueueFamily, 0, &m_GraphicsQueue );
 	if( m_DeviceParams.enableComputeQueue )
@@ -1416,7 +1461,7 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	deviceDesc.numInstanceExtensions = vecInstanceExt.size();
 	deviceDesc.deviceExtensions = vecDeviceExt.data();
 	deviceDesc.numDeviceExtensions = vecDeviceExt.size();
-	deviceDesc.bufferDeviceAddressSupported = m_RayBufferDeviceAddress;	// TRACK J ( WP-J33 ): false without r_bakeRayTracing, as before
+	deviceDesc.bufferDeviceAddressSupported = m_RayBufferDeviceAddress;	// TRACK J ( WP-J33 ): false without r_bakeRayTracing, as before ( the KHR name still informs NVRHI )
 
 	m_NvrhiDevice = nvrhi::vulkan::createDevice( deviceDesc );
 

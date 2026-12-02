@@ -16,6 +16,13 @@
 // and fills one LL_SURFACE per pixel, outside every loop. lightloop.inc.hlsl, included behind this file, calls
 // LL_EvaluateRecord. Nothing here takes a screen derivative or samples with an implicit one ( SampleGrad and
 // SampleCmpLevelZero only ): the Z-bin loop's trip count differs between the pixels of a quad.
+//
+// TRACK J ( WP-J33 ): a light-grid bake by rays defines LL_BAKE_RAYTRACE and includes this file in a compute program.
+// Under it there is no shadow atlas, no shadow rows' buffer, no s_Shadow and no parm set 9 ( the vogel fields and
+// viewDepth of LL_SURFACE go too; bakeGeomNormal and bakeHitId come instead ), and the includer defines, after this
+// file, bool LL_BakeShadowBody( recordLight_t L ) and float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight ).
+// A line added here that reads the atlas, the rows or a screen goes inside #ifndef LL_BAKE_RAYTRACE
+// ( lanes/j/J33/probe_bake.cs.hlsl is the check that the bake still compiles ).
 
 #ifndef LIGHTRECORD_INC_HLSL
 #define LIGHTRECORD_INC_HLSL
