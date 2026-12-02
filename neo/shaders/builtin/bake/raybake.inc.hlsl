@@ -28,6 +28,8 @@
 #define RB_LIGHT_SHADOWS	1		// bakeLight_t flags
 #define RB_LIGHT_PARALLEL	2
 #define RB_LIGHT_AMBIENT	4
+#define RB_LIGHT_BLEND		8		// bite 8: a blend light ( BlendLight ), applied after the unlit stages
+#define RB_LIGHT_MATRIX		16		// bite 8: the record's planes carry the stage's texture matrix: the volume is volumeS, volumeT
 
 #define RB_NO_HIT			0xFFFFFFFFu
 #define RB_NO_INDEX			0xFFFFFFFFu
@@ -58,7 +60,9 @@ struct bakeLight_t
 	float4	boundsMin;		// xyz its world bounds, w its radius ( the falloff's reach )
 	float4	boundsMax;
 	float4	color;			// rgb the light's colour at the bake's scale
-	uint4	ext;			// x the projection image, y the falloff image ( texture table ), z the light's lightId ( suppressShadowInLightID ), w unused
+	uint4	ext;			// x the projection image, y the falloff image ( texture table ), z the light's lightId ( suppressShadowInLightID ), w a blend light's blend word
+	float4	volumeS;		// bite 8: the planes S and T without a texture matrix ( RB_LIGHT_MATRIX )
+	float4	volumeT;
 };
 
 cbuffer c_Bake : register( b0 VK_DESCRIPTOR_SET( 0 ) )
@@ -162,7 +166,7 @@ struct bakeVertex_t
 struct bakeSurface_t
 {
 	uint4	lights;			// x first entry of t_LightList, y lights, z first interaction ( t_Inters ), w interactions
-	uint4	extra;			// x the alpha test ( t_Alpha, RB_NO_INDEX = none ), y the light it spares ( suppressShadowInLightID, 0 = none ), z, w bite 8
+	uint4	extra;			// x the alpha test ( t_Alpha, RB_NO_INDEX = none ), y the light it spares ( suppressShadowInLightID, 0 = none ), z first unlit stage ( t_Stages ), w unlit stages
 };
 
 // one interaction of a surface: what the legacy pass draws for one bump / diffuse / specular group ( RenderInteractions' slow path )
@@ -189,6 +193,63 @@ struct bakeAlpha_t
 	float4	parms;			// x the alpha test's value, y the stage colour's alpha
 };
 
+
+// bite 8: a material's unlit stage ( SL_AMBIENT, explicit texture coordinates ) as DrawShaderPasses draws it with the
+// texture_color program, and the same record for an additive surface's stages and a blend light's stages
+struct bakeStage_t
+{
+	uint4	image;			// x the stage's image, y its blend ( RB_BLEND_* source | destination << 4 | colour mask << 8 ), zw unused
+	float4	s;				// its texture matrix
+	float4	t;
+	float4	color;			// the stage's colour registers ( not clamped, as DrawShaderPasses sets them )
+	float4	vertexColor;	// x modulate, y add
+};
+
+// the blend factors ( RenderWorld_lightgrid_rays.cpp R_RayBakeBlendCode )
+#define RB_BLEND_ZERO					0
+#define RB_BLEND_ONE					1
+#define RB_BLEND_OTHER_COLOR			2		// the source side: the destination's colour; the destination side: the source's
+#define RB_BLEND_ONE_MINUS_OTHER_COLOR	3
+#define RB_BLEND_SRC_ALPHA				4
+#define RB_BLEND_ONE_MINUS_SRC_ALPHA	5
+
+#define RB_MASK_RED						1		// GLS_REDMASK ... : the channel is not written
+#define RB_MASK_GREEN					2
+#define RB_MASK_BLUE					4
+
+float3 RB_BlendFactor( uint code, float3 other, float alpha )
+{
+	if( code == RB_BLEND_ONE )
+	{
+		return float3( 1.0, 1.0, 1.0 );
+	}
+	if( code == RB_BLEND_OTHER_COLOR )
+	{
+		return other;
+	}
+	if( code == RB_BLEND_ONE_MINUS_OTHER_COLOR )
+	{
+		return 1.0 - other;
+	}
+	if( code == RB_BLEND_SRC_ALPHA )
+	{
+		return alpha.xxx;
+	}
+	if( code == RB_BLEND_ONE_MINUS_SRC_ALPHA )
+	{
+		return ( 1.0 - alpha ).xxx;
+	}
+	return float3( 0.0, 0.0, 0.0 );
+}
+
+// dst blended with a stage's colour src ( linear, its alpha in .a ) by the stage's blend word
+float3 RB_Blend( float3 dst, float4 src, uint blend )
+{
+	const float3 result = src.rgb * RB_BlendFactor( blend & 15, dst, src.a ) + dst * RB_BlendFactor( ( blend >> 4 ) & 15, src.rgb, src.a );
+	const uint mask = ( blend >> 8 ) & 7;
+	return float3( ( mask & RB_MASK_RED ) ? dst.r : result.r, ( mask & RB_MASK_GREEN ) ? dst.g : result.g, ( mask & RB_MASK_BLUE ) ? dst.b : result.b );
+}
+
 RaytracingAccelerationStructure	t_Scene		: register( t0 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<float4>		t_Probes	: register( t1 VK_DESCRIPTOR_SET( 0 ) );	// xyz the batch's probe origins
 StructuredBuffer<float4>		t_Tris		: register( t3 VK_DESCRIPTOR_SET( 0 ) );	// xyz the triangle's unit normal ( its winding as built ), w asfloat( surface )
@@ -196,6 +257,7 @@ StructuredBuffer<bakeSurface_t>	t_Surfaces	: register( t4 VK_DESCRIPTOR_SET( 0 )
 StructuredBuffer<uint4>			t_TriVerts	: register( t7 VK_DESCRIPTOR_SET( 0 ) );	// xyz the triangle's vertexes in t_Vertexes, in the model's order
 StructuredBuffer<bakeVertex_t>	t_Vertexes	: register( t8 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeAlpha_t>	t_Alpha		: register( t9 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<bakeStage_t>	t_Stages	: register( t12 VK_DESCRIPTOR_SET( 0 ) );	// bite 8
 SamplerState					s_Material	: register( s0 VK_DESCRIPTOR_SET( 0 ) );	// the materials' sampler ( the interaction pass's: anisotropic, wrap )
 
 Texture2D						t_Tex2D[]	: register( t0 VK_DESCRIPTOR_SET( 1 ) );	// every image the bake reads
@@ -242,6 +304,59 @@ bool RB_AlphaPasses( uint alphaIndex, uint tri, float2 bary, float footprint )
 	}
 	const float alpha = t_Tex2D[NonUniformResourceIndex( A.image.x )].SampleLevel( s_Material, uv, lod ).a * A.parms.y;
 	return alpha >= A.parms.x;
+}
+
+// bite 8: a stage's colour as texture_color.ps.hlsl forms it ( texture x vertex colour x the stage's colour, to linear ), the texture
+// read at a mip level ( lod ) or by gradients ( lod < 0: duvdx, duvdy )
+float4 RB_StageColor( bakeStage_t S, float2 st, float2 stDx, float2 stDy, float lod, float4 vcol )
+{
+	const float2 uv = RB_StageUV( st, S.s, S.t );
+	float4 tex;
+	if( lod >= 0.0 )
+	{
+		tex = t_Tex2D[NonUniformResourceIndex( S.image.x )].SampleLevel( s_Material, uv, lod );
+	}
+	else
+	{
+		tex = t_Tex2D[NonUniformResourceIndex( S.image.x )].SampleGrad( s_Material, uv, float2( dot( S.s.xy, stDx ), dot( S.t.xy, stDx ) ), float2( dot( S.s.xy, stDy ), dot( S.t.xy, stDy ) ) );
+	}
+	return sRGBAToLinearRGBA( tex * ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
+}
+
+float4 RB_UnpackColor( float packed )
+{
+	const uint c = asuint( packed );
+	return float4( c & 0xFF, ( c >> 8 ) & 0xFF, ( c >> 16 ) & 0xFF, ( c >> 24 ) & 0xFF ) * ( 1.0 / 255.0 );
+}
+
+// bite 8: what an additive surface's stages add where a ray crosses it ( footprint: the ray's texel there, as the alpha test's )
+float3 RB_AdditiveColor( bakeSurface_t surf, uint tri, float2 bary, float footprint )
+{
+	const uint3 vi = t_TriVerts[tri].xyz;
+	const float3 b = RB_Bary3( bary );
+	const bakeVertex_t v0 = t_Vertexes[vi.x];
+	const bakeVertex_t v1 = t_Vertexes[vi.y];
+	const bakeVertex_t v2 = t_Vertexes[vi.z];
+	const float2 st0 = float2( v0.normalS.w, v0.tangentT.w );
+	const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
+	const float2 st2 = float2( v2.normalS.w, v2.tangentT.w );
+	const float2 st = b.x * st0 + b.y * st1 + b.z * st2;
+	const float4 vcol = b.x * RB_UnpackColor( v0.posColor.w ) + b.y * RB_UnpackColor( v1.posColor.w ) + b.z * RB_UnpackColor( v2.posColor.w );
+	const float worldArea = length( cross( v1.posColor.xyz - v0.posColor.xyz, v2.posColor.xyz - v0.posColor.xyz ) );
+	const float uvArea = abs( ( st1.x - st0.x ) * ( st2.y - st0.y ) - ( st2.x - st0.x ) * ( st1.y - st0.y ) );
+	const float stPerUnit = sqrt( uvArea / max( worldArea, 1e-12 ) );
+	float3 sum = float3( 0.0, 0.0, 0.0 );
+	const uint last = surf.extra.z + surf.extra.w;
+	for( uint i = surf.extra.z; i < last; i++ )
+	{
+		const bakeStage_t S = t_Stages[i];
+		uint w, h, levels;
+		t_Tex2D[NonUniformResourceIndex( S.image.x )].GetDimensions( 0, w, h, levels );
+		const float scale = max( length( S.s.xy ), length( S.t.xy ) );
+		const float lod = max( log2( max( footprint * stPerUnit * scale * float( max( w, h ) ), 1e-6 ) ), 0.0 );
+		sum += RB_Blend( float3( 0.0, 0.0, 0.0 ), RB_StageColor( S, st, float2( 0.0, 0.0 ), float2( 0.0, 0.0 ), lod, vcol ), S.image.y );
+	}
+	return sum;
 }
 
 #endif // RB_SCENE

@@ -32,6 +32,8 @@ StructuredBuffer<bakeLight_t>	t_Lights		: register( t6 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeInter_t>	t_Inters		: register( t10 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<recordLight_t>	t_LightRecords	: register( t11 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_LightBorder	: register( s1 VK_DESCRIPTOR_SET( 0 ) );	// the light images, black beyond their edge ( the interaction pass's s_Lighting )
+SamplerState					s_LinearClamp	: register( s2 VK_DESCRIPTOR_SET( 0 ) );	// bite 8: the blend lights' ( blendLight.ps.hlsl )
+StructuredBuffer<float4>		t_Additive		: register( t13 VK_DESCRIPTOR_SET( 0 ) );	// bite 8: the trace's additive surfaces
 RWStructuredBuffer<float4>		u_Radiance		: register( u0 VK_DESCRIPTOR_SET( 0 ) );
 RWStructuredBuffer<uint>		u_Counters		: register( u1 VK_DESCRIPTOR_SET( 0 ) );
 
@@ -112,10 +114,35 @@ float2 RB_PlaneGradient( float3 e1, float3 e2, float2 d1, float2 d2, float3 dP )
 	return a * d1 + b * d2;
 }
 
-float4 RB_UnpackColor( float packed )
+// a light's projection and falloff images at the point, by the planes' own derivatives ( LL_EvaluateRecord's lines ),
+// through sampler smp: the light colour before the sRGB decode
+float3 RB_LightImages( recordLight_t L, uint projImage, uint falloffImage, float projS, float projT, float projQ, float fallS, float3 dPdx, float3 dPdy, SamplerState smp )
 {
-	const uint c = asuint( packed );
-	return float4( c & 0xFF, ( c >> 8 ) & 0xFF, ( c >> 16 ) & 0xFF, ( c >> 24 ) & 0xFF ) * ( 1.0 / 255.0 );
+	const float invQ = 1.0 / projQ;
+	const float2 projUV = float2( projS, projT ) * invQ;
+	const float dQdx = dot( dPdx, L.lightProject[2].xyz );
+	const float dQdy = dot( dPdy, L.lightProject[2].xyz );
+	const float2 projDx = ( float2( dot( dPdx, L.lightProject[0].xyz ), dot( dPdx, L.lightProject[1].xyz ) ) - projUV * dQdx ) * invQ;
+	const float2 projDy = ( float2( dot( dPdy, L.lightProject[0].xyz ), dot( dPdy, L.lightProject[1].xyz ) ) - projUV * dQdy ) * invQ;
+	const float2 fallUV = float2( fallS, 0.5 );
+	const float2 fallDx = float2( dot( dPdx, L.lightProject[3].xyz ), 0.0 );
+	const float2 fallDy = float2( dot( dPdy, L.lightProject[3].xyz ), 0.0 );
+	return t_Tex2D[NonUniformResourceIndex( projImage )].SampleGrad( smp, projUV, projDx, projDy ).xyz *
+		   t_Tex2D[NonUniformResourceIndex( falloffImage )].SampleGrad( smp, fallUV, fallDx, fallDy ).xyz;
+}
+
+// bite 8: an "ambient" light as interactionAmbient.ps.hlsl draws it ( bound for every interaction, PBR or not, with the black
+// specular image, so no highlight ): the diffuse image times the stage and light colours, the light's images, the vertex colour
+float3 RB_AmbientLight( uint r, LL_SURFACE s, uint projImage, uint falloffImage )
+{
+	float projS, projT, projQ, fallS;
+	if( !LL_RecordPlanes( r, float4( s.position, 1.0 ), projS, projT, projQ, fallS ) )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+	const recordLight_t L = t_LightRecords[r];
+	const float3 lightColor = sRGBToLinearRGB( RB_LightImages( L, projImage, falloffImage, projS, projT, projQ, fallS, s.dPdx, s.dPdy, s_LightBorder ) );
+	return s.diffuseNoSpecular * s.diffuseStage * L.color.rgb * lightColor * s.vertexColor;
 }
 
 [numthreads( 64, 1, 1 )]
@@ -138,7 +165,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		const uint tri = hit.x;
 		const float4 triRec = t_Tris[tri];
 		const bakeSurface_t surf = t_Surfaces[asuint( triRec.w )];
-		if( surf.lights.w > 0 && surf.lights.y > 0 )
+		if( ( surf.lights.w > 0 && surf.lights.y > 0 ) || ( USE_PBR != 0 && ( surf.extra.w > 0 || surf.lights.y > 0 ) ) )
 		{
 			// the ray, the hit and its plane
 			uint side;
@@ -210,10 +237,14 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			for( uint g = surf.lights.z; g < lastInter; g++ )
 			{
 				const bakeInter_t I = t_Inters[g];
-				if( ( ( I.images.w & RB_INTER_PBR ) != 0 ) != ( USE_PBR != 0 ) )
+				// the other program's interaction: the USE_PBR 0 pass still draws its "ambient" lights ( their program is not PBR )
+				const bool mine = ( ( I.images.w & RB_INTER_PBR ) != 0 ) == ( USE_PBR != 0 );
+#if USE_PBR
+				if( !mine )
 				{
-					continue;		// the other program's interaction
+					continue;
 				}
+#endif
 
 				// forward.ps.hlsl's main: the three images, decoded
 				const float2 bumpUV = RB_StageUV( st, I.bumpS, I.bumpT );
@@ -269,16 +300,88 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				for( uint li = surf.lights.x; li < lastLight; li++ )
 				{
 					const uint rec = t_LightList[li];
-					const uint4 ext = t_Lights[rec].ext;
-					g_rbProjImage = ext.x;
-					g_rbFalloffImage = ext.y;
-					g_rbLightId = ext.z;
+					const bakeLight_t BL = t_Lights[rec];
+					const uint lflags = asuint( BL.originFlags.w );
+					if( ( lflags & RB_LIGHT_BLEND ) != 0 )
+					{
+						continue;		// after the unlit stages, below
+					}
+					if( ( lflags & RB_LIGHT_MATRIX ) != 0 )
+					{
+						// a light stage's texture matrix moves its image, not its volume ( RenderInteractions bakes it into the
+						// texture coordinates only; the pass draws inside the light's volume ): the volume by the planes without it
+						const float4 P4 = float4( P, 1.0 );
+						const float volQ = dot( P4, t_LightRecords[rec].lightProject[2] );
+						const float volS = dot( P4, BL.volumeS );
+						const float volT = dot( P4, BL.volumeT );
+						if( volQ <= 0.0 || volS < 0.0 || volS > volQ || volT < 0.0 || volT > volQ )
+						{
+							continue;
+						}
+					}
+					if( ( lflags & RB_LIGHT_AMBIENT ) != 0 )
+					{
+#if !USE_PBR
+						lit += RB_AmbientLight( rec, s, BL.ext.x, BL.ext.y );
+#endif
+						continue;
+					}
+					if( !mine )
+					{
+						continue;
+					}
+					g_rbProjImage = BL.ext.x;
+					g_rbFalloffImage = BL.ext.y;
+					g_rbLightId = BL.ext.z;
 					lit += LL_EvaluateRecord( rec, s );
 				}
 				radiance += lit;
 			}
+#if USE_PBR
+			// bite 8, after every interaction of both programs: the unlit stages ( DrawShaderPasses ), the additive surfaces in
+			// front ( drawn after them ), then the blend lights ( FogAllLights, last ); the fog lights are not drawn ( owed )
+			const uint lastStage = surf.extra.z + surf.extra.w;
+			for( uint si = surf.extra.z; si < lastStage; si++ )
+			{
+				const bakeStage_t S = t_Stages[si];
+				radiance = RB_Blend( radiance, RB_StageColor( S, st, stDx, stDy, -1.0, vcol ), S.image.y );
+			}
+			radiance += t_Additive[index].rgb;
+			const uint lastLight = surf.lights.x + surf.lights.y;
+			for( uint bi = surf.lights.x; bi < lastLight; bi++ )
+			{
+				const uint rec = t_LightList[bi];
+				const bakeLight_t BL = t_Lights[rec];
+				if( ( asuint( BL.originFlags.w ) & RB_LIGHT_BLEND ) == 0 )
+				{
+					continue;
+				}
+				// blendLight.vs/ps: the planes' texture coordinates over the whole surface ( no volume test: the light's
+				// surfaces are its interactions' ), the images clamped, times the stage's colour, to linear, blended
+				const recordLight_t L = t_LightRecords[rec];
+				const float4 P4 = float4( P, 1.0 );
+				const float projS = dot( P4, L.lightProject[0] );
+				const float projT = dot( P4, L.lightProject[1] );
+				const float projQ = dot( P4, L.lightProject[2] );
+				const float fallS = dot( P4, L.lightProject[3] );
+				const float3 c = RB_LightImages( L, BL.ext.x, BL.ext.y, projS, projT, projQ, fallS, dPdx, dPdy, s_LinearClamp );
+				radiance = RB_Blend( radiance, sRGBAToLinearRGBA( float4( c, 1.0 ) * L.color ), BL.ext.w );
+			}
+#endif
 		}
+#if USE_PBR
+		else
+		{
+			radiance += t_Additive[index].rgb;
+		}
+#endif
 	}
+#if USE_PBR
+	else
+	{
+		radiance += t_Additive[index].rgb;		// a miss: the additive surfaces the ray crossed
+	}
+#endif
 
 	u_Radiance[index] = float4( radiance, 0.0 );
 

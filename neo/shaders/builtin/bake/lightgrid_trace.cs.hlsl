@@ -6,15 +6,18 @@
 // and casters that spare a light ): a non-opaque candidate is committed when its surface's alpha test passes ( part C,
 // bite 7: RB_AlphaPasses, the coverage stage the depth fill draws, at the footprint of the ray's texel ). The additive
 // surfaces ( RB_MASK_ADDITIVE ) are found by a second query ended at the hit, every candidate accepted; their count is
-// kept, their colour is the shade's ( bite 8 ).
+// summed here, their stages' colour at the footprint of the ray's texel ( bite 8 ), and added by the shade after the hit's
+// unlit stages.
 //
 // Built only for Vulkan ( SPIR-V ): the DXIL and DXBC runs compile shaders.cfg, which holds no line of this folder.
 
 #define RB_SCENE 1
+#include "global_inc.hlsl"
 #include "raybake.inc.hlsl"
 
 RWStructuredBuffer<uint4>		u_Hits		: register( u0 VK_DESCRIPTOR_SET( 0 ) );	// x triangle ( RB_NO_HIT ), y asuint( t ), z barycentrics as two halves, w additive count | front face << 31
 RWStructuredBuffer<uint>		u_Counters	: register( u1 VK_DESCRIPTOR_SET( 0 ) );
+RWStructuredBuffer<float4>		u_Additive	: register( u2 VK_DESCRIPTOR_SET( 0 ) );	// bite 8: what the additive surfaces before the hit add
 
 [numthreads( 64, 1, 1 )]
 void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
@@ -71,11 +74,16 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> qa;
 	qa.TraceRayInline( t_Scene, flags, RB_MASK_ADDITIVE, addRay );		// culled as the primary ray
 	uint additive = 0;
+	float3 additiveColor = float3( 0.0, 0.0, 0.0 );
 	while( qa.Proceed() )
 	{
-		additive++;		// not committed: every candidate adds, in any order
+		// not committed: every candidate adds, in any order ( bite 8: its unlit stages' colour )
+		additive++;
+		const uint atri = qa.CandidateInstanceID() + qa.CandidatePrimitiveIndex();
+		additiveColor += RB_AdditiveColor( t_Surfaces[asuint( t_Tris[atri].w )], atri, qa.CandidateTriangleBarycentrics(), qa.CandidateTriangleRayT() * bc.parms.z );
 	}
 	hit.w |= min( additive, 0x7FFFFFFFu );
+	u_Additive[index] = float4( additiveColor, 0.0 );
 
 	u_Hits[index] = hit;
 

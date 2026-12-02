@@ -13,6 +13,7 @@
 // for rayInfo's comparison of the two shades' cost.
 
 #define RB_SCENE 1
+#include "global_inc.hlsl"
 #include "raybake.inc.hlsl"
 
 StructuredBuffer<uint4>			t_Hits		: register( t2 VK_DESCRIPTOR_SET( 0 ) );
