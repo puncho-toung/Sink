@@ -2287,7 +2287,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 	}
 	// RB end
 
-	const float lightScale = r_lightScale.GetFloat() * vLight->cullFade;
+	const float lightScale = R_LightScaleForView( viewDef ) * vLight->cullFade;	// TRACK J ( WP-J33 ): RB-4, 3 in a grid capture
 
 	for( int lightStageNum = 0; lightStageNum < lightShader->GetNumStages(); lightStageNum++ )
 	{
@@ -8027,7 +8027,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// the interaction programs don't need to perform the extra multiply,
 		// but any other renderprogs that want to obey the brightness value
 		// can reference this.
-		float overbright = r_lightScale.GetFloat() * 0.5f;
+		float overbright = R_LightScaleForView( _viewDef ) * 0.5f;	// TRACK J ( WP-J33 ): RB-4, 3 in a grid capture
 		parm[0] = overbright;
 		parm[1] = overbright;
 		parm[2] = overbright;

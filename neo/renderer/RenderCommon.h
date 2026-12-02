@@ -2279,6 +2279,14 @@ void			R_BakeRestoreCaptureSwitches( const bakeContext_t* bake );
 uint64			R_BakeStage( bakeContext_t* bake, bakeStage_t stage, uint64 since );
 void			R_BakeEnd( bool printStages );
 
+// ---- TRACK J ( WP-J33 ) ----
+// RB-4 ( owner, 2026-11-28 ): a light-grid capture lights at LIGHTGRID_BAKE_LIGHT_SCALE, not at the baking machine's
+// r_lightScale, so a grid does not depend on who baked it ( the same bytes at the default 3 ). Every other view, a probe
+// bake's included, takes r_lightScale. Read by the interaction pass, RENDERPARM_OVERBRIGHT and the view's light records
+static const float LIGHTGRID_BAKE_LIGHT_SCALE = 3.0f;
+float			R_LightScaleForView( const viewDef_t* viewDef );
+// ---- END TRACK J ----
+
 // RA2-01/02/04: R_BakeEnd is the one cleanup. It first quiets both bake job lists ( a list with jobs added and not
 // submitted is submitted, so Wait empties it ), then releases every job a bake left ( R_FreeLightGridJobs,
 // R_FreeEnvprobeJobs: faces, outputs, parms ), the probe in capture, the staging textures and the tables, and restores

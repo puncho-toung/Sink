@@ -1197,7 +1197,7 @@ void R_NumberRecordLights()
 	llv->twin = r_showLightDiff.GetInteger() != 0;
 	llv->diff = r_showLightDiff.GetInteger() == 2;
 	llv->log = r_lightListLog.GetBool();
-	llv->lightScale = r_lightScale.GetFloat();									// the flatten below multiplies the colours by it
+	llv->lightScale = R_LightScaleForView( viewDef );							// the flatten below multiplies the colours by it ( TRACK J ( WP-J33 ): RB-4, 3 in a grid capture )
 	llv->viewFrame = tr.frameCount;
 
 	//puncho - reconcile: an emitter's debug views ( r_showEmitters ) are the legacy pass's, so none is listed while one is on; read once per view

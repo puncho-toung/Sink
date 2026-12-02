@@ -1993,6 +1993,26 @@ void R_FreeLightGridJobs()
 	tr.lightGridJobs.Clear();
 }
 
+// ---- TRACK J ( WP-J33 ) ----
+/*
+==================
+R_LightScaleForView
+
+RB-4: LIGHTGRID_BAKE_LIGHT_SCALE in a light-grid capture view ( bakeLightGrids' RDF_IRRADIANCE views ), r_lightScale in
+every other. The bake draws on its own thread with the backend in step ( RenderCommandBuffers before the next view ),
+so the backend may read tr.bake here, as the capture's ambient pass already does
+==================
+*/
+float R_LightScaleForView( const viewDef_t* viewDef )
+{
+	if( viewDef != NULL && tr.bake != NULL && tr.bake->lightGridCapture && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 )
+	{
+		return LIGHTGRID_BAKE_LIGHT_SCALE;
+	}
+	return r_lightScale.GetFloat();
+}
+// ---- END TRACK J ----
+
 CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NULL )
 {
 	idStr			baseName;
