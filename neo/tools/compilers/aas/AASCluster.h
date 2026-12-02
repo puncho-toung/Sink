@@ -64,9 +64,37 @@ private:
 	int						numFaults;			// aas_fault 2 and 3: how many were planted
 	idList<aasFloodFrame_t>	frameList;			// the flood's frames, at most one an area
 	//puncho end - R5 speed
+	//puncho start - Phase 2C AAS clusters: portal groups ( aas_clusterGroups ). Every list is sized once a build to the
+	// number of areas and freed with this object
+	bool					groups;				// aas_clusterGroups when the build started
+	idList<int>				groupOf;			// portal area -> its group, -1 = none ( not a portal area, or alone )
+	idList<int>				groupFirst;			// group g's members: groupList[groupFirst[g] .. groupFirst[g + 1])
+	idList<int>				groupList;
+	idList<byte>			alone;				// 1 = a member of a dissolved group: it acts alone ( stock's rules ) for the rest of the build
+	bool					dissolvedInFlood;	// a group met a third cluster in this pass's flood: the pass floods again
+	idList<int>				workA;				// MakeGroups: union-find parents; AbsorbPockets: area -> region; ResolveGroups: hops from A
+	idList<int>				workB;				// MakeGroups: members counted; AbsorbPockets: region -> its group; ResolveGroups: hops from B
+	idList<int>				workC;				// AbsorbPockets: region -> the last group that counted it
+	idList<int>				workD;				// AbsorbPockets: group -> regions it meets
+	idList<int>				workE;				// AbsorbPockets: group -> its pockets among them
+	idList<int>				workF;				// AbsorbPockets: region -> its areas
+	idList<int>				workQueue;			// the breadth-first walks' queue
+	idList<byte>			keep;				// ResolveGroups: a member's side and whether it stays a portal area
+	int						numGroups;			// this pass
+	int						numGroupsMade;		// the summary line: the most groups of one pass
+	int						numDissolved;		// groups dissolved ( a third cluster, or a link to an area no flood reached )
+	int						numGroupsRemoved;	// groups that met fewer than two clusters
+	int						numThinned;			// members cut away ( joined a side )
+	int						numPocketAreas;		// areas of pockets taken into a group
+	//puncho end - Phase 2C AAS clusters
 
 private:
 	bool					UpdatePortal( int areaNum, int clusterNum );
+	bool					UpdatePortalArea( int areaNum, int clusterNum );	//puncho - Phase 2C AAS clusters: the stock body of UpdatePortal
+	void					MakeGroups();										//puncho - Phase 2C AAS clusters
+	bool					AbsorbPockets();									//puncho - Phase 2C AAS clusters
+	bool					ResolveGroups();									//puncho - Phase 2C AAS clusters
+	void					DissolveGroup( int g, int areaNum, const char* why );	//puncho - Phase 2C AAS clusters
 	bool					FloodClusterAreas( int areaNum, int clusterNum );	//puncho - R2 widening: was FloodClusterAreas_r; it no longer calls itself
 	void					RemoveAreaClusterNumbers();
 	void					NumberClusterAreas( int clusterNum );
