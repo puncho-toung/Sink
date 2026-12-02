@@ -1648,8 +1648,10 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 
 /*
 ========================
-VolumetricFogPass::BuildMedia
+R_VolumetricFogMediaList, VolumetricFogPass::BuildMedia
 
+( TRACK L, bite S: the list's fill below is R_VolumetricFogMediaList, a free function; BuildMedia, after it, calls it and
+keeps the moved boxes and the upload. )
 V4: the view's media besides the global fog, into the media list ( fogMedium_t, at most FOG_MEDIA_MAX ): the height fog,
 the dust and the test box, each with sigma_s and sigma_t at full density times the store scale. A place of the map goes into the
 view's relative frame on the CPU in double, so a medium fixed to the map keeps its place far from the origin. Also the
@@ -1670,16 +1672,25 @@ static void FroxelMediumClear( fogMedium_t& m, float sigmaT, float albedo )
 	m.frame[2].Set( 0.0f, 0.0f, 1.0f, 0.0f );
 }
 
-int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, int& numMovedBoxes )
+// ---- TRACK L ( bite S ): the media list seam ( the director's approval of 2026-12-02 ): the fill of the list, moved out of
+// BuildMedia unchanged so that a second caller can make the same list before the volumetrics block, with or without the fog
+// pass. A pure function of the view and the cvars: it fills list ( fogMediaList_t, VolumetricFogPass.h ) with the height
+// fog, the dust and the test box and their count; whether the view takes media at all ( r_volumetricFogMedia, the media
+// path ) is the caller's. The test box's bounds in map units, set only where boxValid, are the fog pass's own moved-box state
+// ( BuildMedia ). The body is BuildMedia's as it was, through the names it had ----
+void R_VolumetricFogMediaList( const viewDef_t* viewDef, fogMediaList_t& list )
 {
-	numMovedBoxes = 0;
+	fogMedium_t* out = list.media;
+	bool& boxValid = list.boxValid;
+	idVec3d& boxMins = list.boxMins;
+	idVec3d& boxMaxs = list.boxMaxs;
 	int count = 0;
 
 	// the height fog: full below its base, thinning to 1 / e every falloff above it
 	const float heightDistance = r_volumetricFogHeightDistance.GetFloat();
 	if( heightDistance > 0.0f )
 	{
-		fogMedium_t& m = m_MediaCopy[ count++ ];
+		fogMedium_t& m = out[ count++ ];
 		FroxelMediumClear( m, FOG_MEDIA_OPACITY_AT_D / Max( heightDistance, FROXEL_MIN_FOG_DISTANCE ), r_volumetricFogHeightAlbedo.GetFloat() );
 		const double base = ( double )r_volumetricFogHeight.GetFloat() - viewDef->renderOrigin.z;
 		m.shape.Set( ( float )FOG_SHAPE_HEIGHT, ( float )base, 1.0f / Max( r_volumetricFogHeightFalloff.GetFloat(), 1.0f ), 0.0f );
@@ -1692,7 +1703,7 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 	const float dustDistance = r_volumetricFogDustDistance.GetFloat();
 	if( dustDistance > 0.0f )
 	{
-		fogMedium_t& m = m_MediaCopy[ count++ ];
+		fogMedium_t& m = out[ count++ ];
 		FroxelMediumClear( m, FOG_MEDIA_OPACITY_AT_D / Max( dustDistance, FROXEL_MIN_FOG_DISTANCE ), r_volumetricFogDustAlbedo.GetFloat() );
 		// the base cell: 1024 over a whole number of cells, at least 8 units
 		const int cells = idMath::ClampInt( 1, 128, idMath::Ftoi( 1024.0f / Max( r_volumetricFogDustScale.GetFloat(), 8.0f ) + 0.5f ) );
@@ -1743,7 +1754,7 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 	idVec3 boxOrigin, boxHalf, boxVelocity;
 	float boxDistance = 0.0f;
 	const bool boxNow = FroxelTestBox( boxOrigin, boxHalf, boxDistance, boxVelocity );
-	idVec3d boxMins, boxMaxs;
+	boxValid = boxNow;
 	if( boxNow )
 	{
 		const double seconds = viewDef->renderView.time[0] * 0.001;
@@ -1751,7 +1762,7 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 		boxMins = centre - idVec3d( boxHalf );
 		boxMaxs = centre + idVec3d( boxHalf );
 		const idVec3 relative = ( centre - viewDef->renderOrigin ).ToVec3();
-		fogMedium_t& m = m_MediaCopy[ count++ ];
+		fogMedium_t& m = out[ count++ ];
 		FroxelMediumClear( m, FOG_MEDIA_OPACITY_AT_D / Max( boxDistance, FROXEL_MIN_FOG_DISTANCE ), 1.0f );
 		m.sphere.Set( relative.x, relative.y, relative.z, 1.0f / boxHalf.LengthSqr() );
 		m.shape.Set( ( float )FOG_SHAPE_BOX, boxHalf.x, boxHalf.y, boxHalf.z );
@@ -1760,6 +1771,22 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 			m.frame[i].w = -relative[i];
 		}
 	}
+	list.count = count;
+}
+// ---- END TRACK L ----
+
+int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, int& numMovedBoxes )
+{
+	numMovedBoxes = 0;
+	// ---- TRACK L ( bite S ) ----
+	fogMediaList_t list;
+	R_VolumetricFogMediaList( viewDef, list );
+	const int count = list.count;
+	memcpy( m_MediaCopy, list.media, count * sizeof( fogMedium_t ) );
+	const bool boxNow = list.boxValid;
+	const idVec3d& boxMins = list.boxMins;
+	const idVec3d& boxMaxs = list.boxMaxs;
+	// ---- END TRACK L ----
 
 	// the box moved, came or went: its last and its present bounds in this view's relative frame, an empty box ( min above
 	// max ) where it had or has none

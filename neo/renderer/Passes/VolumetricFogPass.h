@@ -275,4 +275,19 @@ private:
 	int								m_ZoneReadFrame;	// the frame ZonesRead last ran in
 };
 
+// ---- TRACK L ( bite S ): the view's media list, made without the pass and before the volumetrics block
+// ( R_VolumetricFogMediaList; VolumetricFogPass::BuildMedia calls it ). The one interface a caller outside the fog's files
+// uses: media[ 0 .. count ) as a block of count * sizeof( fogMedium_t ) bytes to upload, never an entry's fields, so that
+// track M may grow or replace the entry. The test box's bounds are the fog pass's own moved-box state ----
+struct fogMediaList_t
+{
+	fogMedium_t		media[ FOG_MEDIA_MAX ];
+	int				count = 0;
+	bool			boxValid = false;		// the test box is set; its bounds in map units, written only where it is ( a fresh list holds zero )
+	idVec3d			boxMins;
+	idVec3d			boxMaxs;
+};
+void R_VolumetricFogMediaList( const viewDef_t* viewDef, fogMediaList_t& list );
+// ---- END TRACK L ----
+
 #endif // RENDERER_PASSES_VOLUMETRICFOGPASS_H_
