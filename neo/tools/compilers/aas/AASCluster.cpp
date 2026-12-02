@@ -36,6 +36,9 @@ If you have questions concerning this license or the applicable additional terms
 //puncho start - P2b.3.8
 idCVar aas_fixInvalidPortals( "aas_fixInvalidPortals", "0", CVAR_TOOL | CVAR_BOOL, "remove one-sided cluster portals using the opposite face area" );
 //puncho end - P2b.3.8
+//puncho start - Phase 2C AAS clusters
+idCVar aas_keepPortalContents( "aas_keepPortalContents", "1", CVAR_TOOL | CVAR_BOOL, "with aas_fixInvalidPortals 0: 1 = a cluster portal area keeps its other contents bits ( water, obstacle, the bounding boxes ); 0 = only its portal bit, as stock" );
+//puncho end - Phase 2C AAS clusters
 //puncho start - R5 speed
 idCVar aas_clusterFast( "aas_clusterFast", "1", CVAR_TOOL | CVAR_BOOL, "clustering: 1 = a portal area's portal comes from a table, and a cluster's areas are numbered from the flood's own list; 0 = the searches over all portals and all areas as they were; changes no output" );
 idCVar aas_clusterCheck( "aas_clusterCheck", "0", CVAR_TOOL | CVAR_BOOL, "clustering with aas_clusterFast 1: also runs the old searches and stops when they give something else" );
@@ -690,7 +693,17 @@ void idAASCluster::RemoveInvalidPortals()
 		if( numOpenAreas <= 1 )
 		{
 //puncho start - P2b.3.8
-			file->areas[i].contents &= aas_fixInvalidPortals.GetBool() ? ~AREACONTENTS_CLUSTERPORTAL : AREACONTENTS_CLUSTERPORTAL;
+			//puncho - Phase 2C AAS clusters: at aas_fixInvalidPortals 0 the count above reads the portal area itself, so every
+			// portal area comes here; stock then kept only its portal bit ( water, obstacle and the bounding box bits gone, and
+			// contents 0 once the clustering strikes it ). aas_keepPortalContents 1 keeps them; no portal is removed either way
+			if( aas_fixInvalidPortals.GetBool() )
+			{
+				file->areas[i].contents &= ~AREACONTENTS_CLUSTERPORTAL;
+			}
+			else if( !aas_keepPortalContents.GetBool() )
+			{
+				file->areas[i].contents &= AREACONTENTS_CLUSTERPORTAL;
+			}
 //puncho end - P2b.3.8
 			numInvalidPortals++;
 		}
