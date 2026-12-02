@@ -40,6 +40,28 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 const int MAX_MEDIA_LAYERS			= 4;		// layers a volume
 const int MAX_MEDIA_VIEW_VOLUMES	= 64;		// volumes a view: the nearest are kept
 const float MEDIA_OPACITY_AT_D		= 5.54f;	// sigma_t = 5.54 / distance: 1/255 of the light is left after it ( MV, ruled )
+const int MAX_MEDIA_ELEMENTS		= 16;		// M1c: the render world's element table ( a layer's element 0..15; -1 its volume's own )
+
+// M1c: an element ( a kind of matter ) as the picture sees it: a render-side table, which a decl may fill later
+struct renderMediaElement_t
+{
+	float				distance;		// D: sigma_t = MEDIA_OPACITY_AT_D / D at full density; 0 = the slot is empty
+	idVec3				albedo;			// per channel, the share of the light taken out that is scattered
+	float				phaseG;			// the phase function's g ( stored; the froxel fog has one phase a view today )
+};
+
+// M1c: a density noise slot ( V4's slot in 2D: media_noise.inc.hlsl )
+struct renderMediaSlot_t
+{
+	int		type;				// mediaNoiseType_t ( MediaLayers.h ): 0 none, 1 fBm, 2 Worley, 3 Perlin-Worley, 4 curl ( a warp )
+	int		op;					// mediaNoiseOp_t: 0 multiply, 1 add, 2 erode, 3 remap
+	int		octaves;
+	int		metric;				// Worley: 0 = 1 - F1, 1 = F2 - F1
+	float	frequency;			// 1 / the base cell in units
+	float	gain;
+	float	strength;
+	float	bias;
+};
 
 // one layer ( the fields of mediaLayerCore_t, MediaLayers.h )
 struct renderMediaLayer_t
@@ -50,12 +72,20 @@ struct renderMediaLayer_t
 	float	softness;			// units the floor and ceiling are blurred over
 	float	edgeTop;			// units the edge noise moves the ceiling up
 	float	edgeBottom;			// units it moves the floor down
-	float	noiseFreq;			// the edge noise's frequency ( radians a unit ) and seed
+	float	noiseFreq;			// the edge noise's frequency ( M1c: 1 / its base cell in units; the stand-in: radians a unit ) and seed
 	float	noiseSeed;
 	float	noiseBias;			// added to the noise less one half
 	float	rim;				// units over which the density fades out toward the outline ( 0 none )
-	float	interior;			// how much the interior noise thins the density ( 0 off )
+	float	interior;			// the stand-in's interior noise ( only with slots[0].type MEDIA_NOISE_TEST; the core's fixed cases )
 	float	interiorFreq;
+	int		element;			// M1c: the element of the render world's table ( 0..MAX_MEDIA_ELEMENTS-1 ), -1 = the volume's own distance and albedo
+	float	anchor;				// M1c: the thickness scale's anchor: 0 the floor stays ( a low layer ), 1 the ceiling stays ( a high layer )
+	int		edgeType;			// M1c: slot 3, the edge noise: mediaNoiseType_t ( 1 fBm, 2 Worley, 3 Perlin-Worley ), octaves, gain, metric
+	int		edgeOctaves;
+	float	edgeGain;
+	int		edgeMetric;
+	renderMediaSlot_t	slots[2];	// M1c: slots 1 and 2, the density across the outline
+	int		rimForm;			// M1c: 0 the rim fades over the plan inset, 1 over the dome's height ( an ellipsoid, a lying capsule; else 0 )
 };
 
 struct renderMedia_t
@@ -64,10 +94,11 @@ struct renderMedia_t
 	idMat3				axis;			// the volume's frame: its z axis is up for its layers
 	int					shape;			// mediaLayerShape_t ( MediaLayers.h )
 	idVec3				extents;		// half extents
-	float				distance;		// D: sigma_t = MEDIA_OPACITY_AT_D / D at full density
-	float				albedo;			// the share of the light taken out that is scattered
+	float				distance;		// D: sigma_t = MEDIA_OPACITY_AT_D / D at full density ( the volume's own element: layers of element -1 )
+	float				albedo;			// the share of the light taken out that is scattered ( the volume's own element )
 	int					numLayers;
 	renderMediaLayer_t	layers[MAX_MEDIA_LAYERS];
+	int					eventFlags;		// M1c ( the unified design's 3.8 ): bit 0 "this region is the game's" ( its events go to the game, the render world stamps nothing there ); carried, read by nothing yet
 };
 
 // the GPU's entry of a view's volume ( shaders/builtin/media/media_volume.inc.hlsl, lane for lane )
@@ -80,6 +111,14 @@ struct mediaGpuVolume_t
 };
 compile_time_assert( sizeof( mediaGpuVolume_t ) == 96 );
 
+// M1c: the GPU's element ( media_volume.inc.hlsl's mediaGpuElement_t )
+struct mediaGpuElement_t
+{
+	idVec4	sigma;			// rgb sigma_s, a sigma_t at full density, per unit ( plain units )
+	idVec4	phase;			// x g, yzw 0
+};
+compile_time_assert( sizeof( mediaGpuElement_t ) == 32 );
+
 // the GPU's layer ( mediaLayerCore_t of the shader core, four lanes each )
 struct mediaGpuLayer_t
 {
@@ -87,9 +126,14 @@ struct mediaGpuLayer_t
 	idVec4	span;			// bottom, top, density share, softness
 	idVec4	edge;			// edgeTop, edgeBottom, noise frequency, seed
 	idVec4	edge2;			// bias, rim, interior amount, interior frequency
-	idVec4	info;			// M1c: the element index, the thickness scale's anchor, 0, 0
+	idVec4	info;			// M1c: the element index, the thickness scale's anchor, the rim's form, 0
+	idVec4	noise3;			// M1c: slot 3: type, octaves, gain, metric
+	idVec4	noise1;			// M1c: slot 1: type, op, octaves, metric
+	idVec4	shape1;			//		frequency, gain, strength, bias
+	idVec4	noise2;			// M1c: slot 2
+	idVec4	shape2;
 };
-compile_time_assert( sizeof( mediaGpuLayer_t ) == 80 );
+compile_time_assert( sizeof( mediaGpuLayer_t ) == 160 );
 
 // a view's volumes ( viewDef_t::mediaView, frame memory; R_MediaVolumesCullView )
 struct mediaView_t
@@ -99,6 +143,8 @@ struct mediaView_t
 	bool				scatters;			// a volume's albedo is above 0
 	mediaGpuVolume_t*	volumes;			// [ numVolumes ]
 	mediaGpuLayer_t*	layers;				// [ numLayers ]
+	int					numElements;		// M1c: the element table: the world's MAX_MEDIA_ELEMENTS, then the volumes' own
+	mediaGpuElement_t*	elements;			// [ numElements ] ( a layer's info.x indexes it )
 	int*				ids;				// [ numVolumes ] the def's handle, stable while it lives
 	int*				stamps;				// [ numVolumes ] the def's change count: another stamp is another volume for a renderer's history
 	idBounds*			worldBounds;		// [ numVolumes ] the padded bounds in map space

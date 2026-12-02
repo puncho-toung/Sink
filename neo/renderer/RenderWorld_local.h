@@ -250,6 +250,9 @@ public:
 	virtual	void			UpdateMediaDef( qhandle_t mediaHandle, const renderMedia_t* media );
 	virtual	void			FreeMediaDef( qhandle_t mediaHandle );
 	virtual const renderMedia_t* GetRenderMedia( qhandle_t mediaHandle ) const;
+	virtual void			SetMediaElement( int index, const renderMediaElement_t& element );
+	renderMediaElement_t	mediaElements[MAX_MEDIA_ELEMENTS] = {};	// M1c: the element table ( zeroed: empty )
+	int						mediaElementStamp = 0;					// M1c: counts the table's changes ( a view's volumes take it into their stamps )
 	// ---- TRACK M end ----
 
 	virtual bool			CheckAreaForPortalSky( int areaNum );

@@ -52,6 +52,7 @@ public:
 
 	// the view's volumes for the froxel fog: 0 without the switches ( fogMedia: r_volumetricFogMedia; r_volumetricMediaVolumes )
 	static int					ViewVolumes( const viewDef_t* viewDef, bool fogMedia );
+	static float				SpanRule();		// M1c: 0 = M1b's union span, else the share above which two media take a sample each
 
 	// once a fog view on the media path, after V4's list and its moved box: uploads the view's volumes and appends the
 	// boxes of volumes that came, went or moved ( flag 1 in the min's w ) after numMovedBoxes; whether the layer kernel runs
@@ -105,6 +106,8 @@ private:
 	nvrhi::BufferHandle			constants;
 	nvrhi::BufferHandle			volumes;
 	nvrhi::BufferHandle			layers;
+	nvrhi::BufferHandle			elements;		// M1c: the view's element table ( t4 )
+	nvrhi::TextureHandle		span2;			// M1c: the second sample's span, its share, the rule ( RGBA8, u2 / t18 )
 	nvrhi::TextureHandle		span;
 	nvrhi::BindingSetHandle		kernelSet;
 	nvrhi::IResource*			kernelSetKey[4];

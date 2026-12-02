@@ -121,6 +121,312 @@ static double ML_Noise( const double x, const double y, const double freq, const
 }
 
 /*
+===============================================================================
+
+	M1c: the 2D noise slots ( shaders/builtin/media/media_noise.inc.hlsl, function for function, in double; the hashes are
+	the same integers )
+
+===============================================================================
+*/
+
+static void ML_Pcg3d( uint32 v[3] )
+{
+	for( int i = 0; i < 3; i++ )
+	{
+		v[i] = v[i] * 1664525u + 1013904223u;
+	}
+	v[0] += v[1] * v[2];
+	v[1] += v[2] * v[0];
+	v[2] += v[0] * v[1];
+	for( int i = 0; i < 3; i++ )
+	{
+		v[i] ^= v[i] >> 16u;
+	}
+	v[0] += v[1] * v[2];
+	v[1] += v[2] * v[0];
+	v[2] += v[0] * v[1];
+}
+
+static void ML_CellHash01( const int cx, const int cy, const uint32 seed, double& hx, double& hy )
+{
+	uint32 v[3] = { ( uint32 )cx + seed * 0x9E3779B9u, ( uint32 )cy + seed * 0x7F4A7C15u, 0u + seed * 0x6A09E667u };
+	ML_Pcg3d( v );
+	hx = ( double )( v[0] >> 8u ) * ( 1.0 / 16777216.0 );
+	hy = ( double )( v[1] >> 8u ) * ( 1.0 / 16777216.0 );
+}
+
+static void ML_GradientNoise( const double px, const double py, const uint32 seed, double& value, double& gx, double& gy )
+{
+	const double ix = floor( px );
+	const double iy = floor( py );
+	const double fx = px - ix;
+	const double fy = py - iy;
+	const int cx = ( int )ix;
+	const int cy = ( int )iy;
+	const double ux = fx * fx * fx * ( fx * ( fx * 6.0 - 15.0 ) + 10.0 );
+	const double uy = fy * fy * fy * ( fy * ( fy * 6.0 - 15.0 ) + 10.0 );
+	const double dux = 30.0 * fx * fx * ( fx * ( fx - 2.0 ) + 1.0 );
+	const double duy = 30.0 * fy * fy * ( fy * ( fy - 2.0 ) + 1.0 );
+	double g[4][2];
+	const int ox[4] = { 0, 1, 0, 1 };
+	const int oy[4] = { 0, 0, 1, 1 };
+	double v[4];
+	for( int k = 0; k < 4; k++ )
+	{
+		double hx, hy;
+		ML_CellHash01( cx + ox[k], cy + oy[k], seed, hx, hy );
+		g[k][0] = hx * 2.0 - 1.0;
+		g[k][1] = hy * 2.0 - 1.0;
+		v[k] = g[k][0] * ( fx - ox[k] ) + g[k][1] * ( fy - oy[k] );
+	}
+	const double k0 = v[1] - v[0];
+	const double k1 = v[2] - v[0];
+	const double k2 = v[0] - v[1] - v[2] + v[3];
+	value = v[0] + ux * k0 + uy * k1 + ux * uy * k2;
+	gx = g[0][0] + ux * ( g[1][0] - g[0][0] ) + uy * ( g[2][0] - g[0][0] ) + ux * uy * ( g[0][0] - g[1][0] - g[2][0] + g[3][0] ) + dux * ( k0 + uy * k2 );
+	gy = g[0][1] + ux * ( g[1][1] - g[0][1] ) + uy * ( g[2][1] - g[0][1] ) + ux * uy * ( g[0][1] - g[1][1] - g[2][1] + g[3][1] ) + duy * ( k1 + ux * k2 );
+}
+
+static double ML_Worley( const double px, const double py, const uint32 seed, const double jitter, const int metric )
+{
+	const double ix = floor( px );
+	const double iy = floor( py );
+	const double fx = px - ix;
+	const double fy = py - iy;
+	const int cx = ( int )ix;
+	const int cy = ( int )iy;
+	const double spread = ( metric == 1 ) ? ML_Min( jitter, 0.5 ) : jitter;
+	double f1 = 64.0;
+	double f2 = 64.0;
+	for( int y = -1; y <= 1; y++ )
+	{
+		for( int x = -1; x <= 1; x++ )
+		{
+			double hx, hy;
+			ML_CellHash01( cx + x, cy + y, seed, hx, hy );
+			const double ex = x + 0.5 + spread * ( hx - 0.5 ) - fx;
+			const double ey = y + 0.5 + spread * ( hy - 0.5 ) - fy;
+			const double d = ex * ex + ey * ey;
+			f2 = ( d < f1 ) ? f1 : ML_Min( f2, d );
+			f1 = ML_Min( f1, d );
+		}
+	}
+	return ( metric == 1 ) ? ML_Clamp( sqrt( f2 ) - sqrt( f1 ), 0.0, 1.0 ) : ML_Clamp( 1.0 - sqrt( f1 ), 0.0, 1.0 );
+}
+
+static double ML_NoiseOctaves( const int type, const double qx, const double qy, const double frequency, const int octaves, const double gain,
+							   const double jitter, const int metric, const uint32 seed, const double width )
+{
+	const double wanted = ML_Clamp( log2( 1.0 / ML_Max( frequency * 2.0 * width, 1e-6 ) ) + 1.0, 0.0, ( double )octaves );
+	double sum = 0.0;
+	double total = 0.0;
+	double amplitude = 1.0;
+	double f = frequency;
+	for( int o = 0; o < octaves; o++ )
+	{
+		total += amplitude;
+		const double fade = ML_Clamp( wanted - o, 0.0, 1.0 );
+		if( fade > 0.0 )
+		{
+			double n;
+			if( type == MEDIA_NOISE_WORLEY )
+			{
+				n = ML_Worley( qx * f, qy * f, seed + o, jitter, metric );
+			}
+			else
+			{
+				double v, gx, gy;
+				ML_GradientNoise( qx * f, qy * f, seed + o, v, gx, gy );
+				n = ML_Clamp( 0.5 + 0.5 * v, 0.0, 1.0 );
+			}
+			sum += amplitude * fade * ( n - 0.5 );
+		}
+		amplitude *= gain;
+		f *= 2.0;
+	}
+	return ML_Clamp( 0.5 + sum / ML_Max( total, 1e-6 ), 0.0, 1.0 );
+}
+
+static void ML_Curl( const double qx, const double qy, const double frequency, const int octaves, const double gain, const uint32 seed, const double width, double& cx, double& cy )
+{
+	const double wanted = ML_Clamp( log2( 1.0 / ML_Max( frequency * 2.0 * width, 1e-6 ) ) + 1.0, 0.0, ( double )octaves );
+	double sx = 0.0, sy = 0.0;
+	double total = 0.0;
+	double amplitude = 1.0;
+	double f = frequency;
+	for( int o = 0; o < octaves; o++ )
+	{
+		total += amplitude;
+		const double fade = ML_Clamp( wanted - o, 0.0, 1.0 );
+		if( fade > 0.0 )
+		{
+			double v, gx, gy;
+			ML_GradientNoise( qx * f, qy * f, seed + o, v, gx, gy );
+			sx += amplitude * fade * gy;
+			sy += amplitude * fade * -gx;
+		}
+		amplitude *= gain;
+		f *= 2.0;
+	}
+	cx = sx / ML_Max( total, 1e-6 );
+	cy = sy / ML_Max( total, 1e-6 );
+}
+
+static int ML_Octaves( const double v )
+{
+	return idMath::ClampInt( 1, 8, ( int )v );
+}
+
+// kind: type, op, octaves, metric; shape: frequency, gain, strength, bias
+static double ML_SlotNoise( const double kind[4], const double shape[4], const double qx, const double qy, const uint32 seed, const double width )
+{
+	const int type = ( int )kind[0];
+	const int octaves = ML_Octaves( kind[2] );
+	double n;
+	if( type == MEDIA_NOISE_PERLINWORLEY )
+	{
+		const double fbm = ML_NoiseOctaves( MEDIA_NOISE_FBM, qx, qy, shape[0], octaves, shape[1], 1.0, 0, seed, width );
+		const double worley = ML_NoiseOctaves( MEDIA_NOISE_WORLEY, qx, qy, shape[0], octaves, shape[1], 1.0, 0, seed + 32u, width );
+		n = ML_Clamp( ( fbm - ( worley - 1.0 ) ) / ML_Max( 2.0 - worley, 1e-3 ), 0.0, 1.0 );
+	}
+	else
+	{
+		n = ML_NoiseOctaves( type, qx, qy, shape[0], octaves, shape[1], 1.0, ( int )kind[3], seed, width );
+	}
+	return ML_Clamp( n + shape[3], 0.0, 1.0 );
+}
+
+static bool ML_IsSlot( const double type )
+{
+	const int t = ( int )type;
+	return t >= MEDIA_NOISE_FBM && t <= MEDIA_NOISE_CURL;
+}
+
+static double ML_DensitySlots( const mediaLayerCore_t& L, double qx, double qy, const uint32 seed, const double width )
+{
+	double v = 1.0;
+	for( int s = 0; s < 2; s++ )
+	{
+		const double* kind = ( s == 0 ) ? L.noise1 : L.noise2;
+		const double* shape = ( s == 0 ) ? L.shape1 : L.shape2;
+		const int type = ( int )kind[0];
+		const uint32 slotSeed = seed + 1u + 64u * s;
+		if( type == MEDIA_NOISE_CURL )
+		{
+			double cx, cy;
+			ML_Curl( qx, qy, shape[0], ML_Octaves( kind[2] ), shape[1], slotSeed, width, cx, cy );
+			qx += cx * shape[2];
+			qy += cy * shape[2];
+			continue;
+		}
+		if( type < MEDIA_NOISE_FBM || type > MEDIA_NOISE_PERLINWORLEY )
+		{
+			continue;
+		}
+		const double n = ML_SlotNoise( kind, shape, qx, qy, slotSeed, width );
+		const int op = ( int )kind[1];
+		if( op == MEDIA_OP_ADD )
+		{
+			v = ML_Clamp( v + n * shape[2], 0.0, 1.0 );
+		}
+		else if( op == MEDIA_OP_ERODE )
+		{
+			v = ML_Clamp( ( v - n * shape[2] ) / ML_Max( 1.0 - n * shape[2], 1e-3 ), 0.0, 1.0 );
+		}
+		else if( op == MEDIA_OP_REMAP )
+		{
+			v = ML_Clamp( ( v - n ) / ML_Max( 1.0 - n, 1e-3 ), 0.0, 1.0 );
+		}
+		else
+		{
+			v *= n;
+		}
+	}
+	return v;
+}
+
+// the step rule's view of a slot ( media_noise.inc.hlsl MediaSlotNeed, MediaSlotCutWidth )
+static double ML_SlotNeed( const double kind[4], const double frequency, const double gain, const double amplitude, const double tol, const double plan, const double width )
+{
+	const int octaves = ML_Octaves( kind[2] );
+	const int type = ( int )kind[0];
+	const double k2 = ( type == MEDIA_NOISE_WORLEY ) ? 0.0 : 6.5;
+	const double k1 = ( type == MEDIA_NOISE_WORLEY || type == MEDIA_NOISE_PERLINWORLEY ) ? ( ( ( int )kind[3] == 1 ) ? 2.0 : 1.0 ) : 0.0;
+	double total = 0.0;
+	double amp = 1.0;
+	for( int o = 0; o < octaves; o++ )
+	{
+		total += amp;
+		amp *= gain;
+	}
+	double c2 = 0.0, c1 = 0.0;
+	amp = 1.0 / ML_Max( total, 1e-6 );
+	double f = frequency;
+	for( int o = 0; o < octaves; o++ )
+	{
+		const double fade = ML_Clamp( log2( ML_Max( 1.0 / ML_Max( f, 1e-12 ), 1e-12 ) / ML_Max( width, 1e-12 ) ), 0.0, 1.0 );
+		c2 += amp * fade * f * f;
+		c1 += amp * fade * f;
+		amp *= gain;
+		f *= 2.0;
+	}
+	return ML_Max( plan * sqrt( amplitude * k2 * c2 / ( 8.0 * tol ) ), plan * amplitude * k1 * c1 / ( 2.0 * tol ) );
+}
+
+static double ML_SlotCutWidth( const double kind[4], const double frequency, const double gain, const double amplitude, const double tol, const double plan, const double N, const double footprint )
+{
+	if( ML_SlotNeed( kind, frequency, gain, amplitude, tol, plan, footprint ) <= N )
+	{
+		return footprint;
+	}
+	const int octaves = ML_Octaves( kind[2] );
+	double before = 0.0;
+	for( int o = 0; o < octaves; o++ )
+	{
+		const double cell = 1.0 / ML_Max( frequency * exp2( ( double )o ), 1e-12 );
+		const double after = ML_SlotNeed( kind, frequency, gain, amplitude, tol, plan, ML_Max( 0.5 * cell, footprint ) );
+		if( after > N )
+		{
+			const double frac = ML_Clamp( ( N - before ) / ML_Max( after - before, 1e-12 ), 0.0, 1.0 );
+			return ML_Max( cell / exp2( frac ), footprint );
+		}
+		before = after;
+	}
+	return footprint;
+}
+
+static uint32 ML_Seed( const mediaLayerCore_t& L )
+{
+	return ( uint32 )ML_Max( L.noiseSeed, 0.0 ) * 131u + 7u;
+}
+
+static bool ML_RimByHeight( const mediaLayerCore_t& L )
+{
+	return L.rimForm > 0.5 && L.rim > 0.0 && ( L.shape == MEDIA_SHAPE_ELLIPSOID || L.shape == MEDIA_SHAPE_CAPSULE_X );
+}
+
+static bool ML_HasDensitySlots( const mediaLayerCore_t& L )
+{
+	return ML_IsSlot( L.noise1[0] ) || ML_IsSlot( L.noise2[0] );
+}
+
+static double ML_EdgeNoise( const mediaLayerCore_t& L, const double x, const double y, const double width )
+{
+	const int t3 = ( int )L.noise3[0];
+	if( t3 == MEDIA_NOISE_TEST )
+	{
+		return ML_Noise( x, y, L.noiseFreq, L.noiseSeed, width );
+	}
+	if( t3 < MEDIA_NOISE_FBM || t3 > MEDIA_NOISE_PERLINWORLEY )
+	{
+		return 0.5;
+	}
+	const double kind[4] = { L.noise3[0], 0.0, L.noise3[1], L.noise3[3] };
+	const double shape[4] = { L.noiseFreq, L.noise3[2], 0.0, 0.0 };
+	return ML_SlotNoise( kind, shape, x, y, ML_Seed( L ), width );
+}
+
+/*
 ====================
 ML_ShapeCeiling
 
@@ -205,19 +511,26 @@ static void ML_LayerAt( const mediaLayerWork_t& W, const double x, const double 
 	n = 0.0;
 	if( L.edgeTop != 0.0 || L.edgeBottom != 0.0 )
 	{
-		n = ML_Noise( x, y, L.noiseFreq, L.noiseSeed, W.edgeCut ) - 0.5 + L.noiseBias;
+		n = ML_EdgeNoise( L, x, y, W.edgeCut ) - 0.5 + L.noiseBias;
 		const double k = ML_Clamp( span / ( L.edgeTop + L.edgeBottom ), 0.0, 1.0 );
 		c = c + L.edgeTop * n * k;
 		f = f - L.edgeBottom * n * k;
 	}
 	m = 1.0;
-	if( L.rim > 0.0 )
+	if( L.rim > 0.0 && !ML_RimByHeight( L ) )
 	{
 		m = m * ML_Clamp( ML_PlanInset( L, x, y ) / L.rim, 0.0, 1.0 );
 	}
-	if( L.interior != 0.0 )
+	if( ( int )L.noise1[0] == MEDIA_NOISE_TEST )
 	{
-		m = m * ( 1.0 - L.interior * ML_Noise( x, y, L.interiorFreq, 5.0, W.interiorCut ) );
+		if( L.interior != 0.0 )
+		{
+			m = m * ( 1.0 - L.interior * ML_Noise( x, y, L.interiorFreq, 5.0, W.interiorCut ) );
+		}
+	}
+	else if( ML_HasDensitySlots( L ) )
+	{
+		m = m * ML_DensitySlots( L, x, y, ML_Seed( L ) + 100u, W.interiorCut );
 	}
 	if( scale != 1.0 )
 	{
@@ -362,25 +675,65 @@ static void ML_StepPlan( mediaLayerWork_t& W, const double plan, const int nmax,
 	const mediaLayerCore_t& L = *W.core;
 	const double tol = ML_Max( 0.25 * W.softness, 0.5 );
 	const double A = L.edgeTop + L.edgeBottom;
+	const bool testEdge = ( int )L.noise3[0] == MEDIA_NOISE_TEST;
+	const bool testInterior = ( int )L.noise1[0] == MEDIA_NOISE_TEST;
+	const bool slotEdge = !testEdge && A > 0.0 && ML_IsSlot( L.noise3[0] );
+	const bool slotInterior = !testInterior && ML_HasDensitySlots( L );
+	const double kind3[4] = { L.noise3[0], 0.0, L.noise3[1], L.noise3[3] };
 	double needE = 0.0;
 	double needI = 0.0;
-	if( A > 0.0 )
+	if( testEdge && A > 0.0 )
 	{
 		needE = plan * ( 1.98 * L.noiseFreq ) * sqrt( A / ( 8.0 * tol ) );		// 2 pi / P = 1.98 freq: freq = 0 divides nothing
 	}
-	if( L.interior != 0.0 )
+	else if( slotEdge )
+	{
+		needE = ML_SlotNeed( kind3, L.noiseFreq, L.noise3[2], A, tol, plan, footprint );
+	}
+	if( testInterior && L.interior != 0.0 )
 	{
 		needI = plan * ( 1.98 * L.interiorFreq ) * sqrt( L.interior / 0.16 );
 	}
+	double strength[2] = { 0.0, 0.0 };
+	const double* kinds[2] = { L.noise1, L.noise2 };
+	const double* shapes[2] = { L.shape1, L.shape2 };
+	if( slotInterior )
+	{
+		for( int s = 0; s < 2; s++ )
+		{
+			const int op = ( int )kinds[s][1];
+			strength[s] = ( op == MEDIA_OP_ADD || op == MEDIA_OP_ERODE ) ? fabs( shapes[s][2] ) : 1.0;
+			if( ( int )kinds[s][0] != MEDIA_NOISE_CURL && ML_IsSlot( kinds[s][0] ) )
+			{
+				needI = ML_Max( needI, ML_SlotNeed( kinds[s], shapes[s][0], shapes[s][1], strength[s], 0.02, plan, footprint ) );
+			}
+		}
+	}
 	double need = ML_Max( 1.0, ML_Max( needE, needI ) );
-	if( L.rim != 0.0 )
+	if( L.rim != 0.0 && !ML_RimByHeight( L ) )
 	{
 		need = ML_Max( need, plan / ( 0.5 * L.rim ) );
 	}
 	N = ( int )ML_Min( ML_Max( ceil( need - 1e-9 ), 1.0 ), ( double )nmax );
 	// ( need / N ) P / 2 with the period cancelled
-	W.edgeCut = ( A > 0.0 ) ? ML_Max( 2.0 * footprint, ML_PI * plan * sqrt( A / ( 8.0 * tol ) ) / N ) : 2.0 * footprint;
-	W.interiorCut = ( L.interior != 0.0 ) ? ML_Max( 2.0 * footprint, ML_PI * plan * sqrt( L.interior / 0.16 ) / N ) : 2.0 * footprint;
+	W.edgeCut = ( testEdge && A > 0.0 ) ? ML_Max( 2.0 * footprint, ML_PI * plan * sqrt( A / ( 8.0 * tol ) ) / N ) : 2.0 * footprint;
+	W.interiorCut = ( testInterior && L.interior != 0.0 ) ? ML_Max( 2.0 * footprint, ML_PI * plan * sqrt( L.interior / 0.16 ) / N ) : 2.0 * footprint;
+	if( slotEdge )
+	{
+		W.edgeCut = ML_SlotCutWidth( kind3, L.noiseFreq, L.noise3[2], A, tol, plan, N, footprint );
+	}
+	if( slotInterior )
+	{
+		double cut = footprint;
+		for( int s = 0; s < 2; s++ )
+		{
+			if( ( int )kinds[s][0] != MEDIA_NOISE_CURL && ML_IsSlot( kinds[s][0] ) )
+			{
+				cut = ML_Max( cut, ML_SlotCutWidth( kinds[s], shapes[s][0], shapes[s][1], strength[s], 0.02, plan, N, footprint ) );
+			}
+		}
+		W.interiorCut = cut;
+	}
 }
 
 static void ML_Region( const mediaLayerCore_t& L, const double x, mediaLayerRegion_t& r )
@@ -711,7 +1064,16 @@ static void ML_PlanKnots( const mediaLayerCore_t& L, const double a[3], const do
 		if( rim > 0.0 )
 		{
 			const double scale = ( L.shape == MEDIA_SHAPE_ELLIPSOID ) ? ML_Min( ex, ey ) : ( ( L.shape == MEDIA_SHAPE_CAPSULE_X ) ? ey : ex );
-			if( rim < scale )
+			if( ML_RimByHeight( L ) )
+			{
+				// M1c: the band's inner edge where the dome's height c0 = h0 + ezp S reaches the rim
+				const double sr = ( rim - reg.h0 ) / reg.ezp;
+				if( sr > 0.0 && sr < 1.0 )
+				{
+					radii[numRadii++] = sqrt( ( 1.0 - sr ) * ( 1.0 + sr ) );
+				}
+			}
+			else if( rim < scale )
 			{
 				radii[numRadii++] = 1.0 - rim / scale;							// |P| at the band's inner edge
 			}
@@ -777,8 +1139,32 @@ x crosses -w/2 and +w/2; on each piece R is 0, 1 or the ramp, whose integral is 
 [ 0, the integral of m ].
 ====================
 */
+// M1c: the integral over [ ta, tb ] of S ( S - S( tm ) ) ( media_layers.inc.hlsl MediaLayerIntS2 )
+static double ML_IntS2( const mediaLayerLine_t& fr, const double ta, const double tb, const double IS, const double E )
+{
+	const double dt = tb - ta;
+	const double tm = 0.5 * ( ta + tb );
+	const double sau = fr.s0 + fr.qn * ta;
+	const double sbu = fr.s0 + fr.qn * tb;
+	const double sa = ML_Clamp( sau, -fr.rho, fr.rho );
+	const double sb = ML_Clamp( sbu, -fr.rho, fr.rho );
+	const double Sm = ML_S( fr.s0 + fr.qn * tm, fr.rho );
+	if( sa == sau && sb == sbu )
+	{
+		return -( fr.qn * fr.qn ) * dt * dt * dt / 12.0 - Sm * E;
+	}
+	if( sb <= sa )
+	{
+		return 0.0;
+	}
+	const double ds = sb - sa;
+	const double ha2 = ( fr.rho - fabs( sa ) ) * ( fr.rho + fabs( sa ) );
+	const double hb2 = ( fr.rho - fabs( sb ) ) * ( fr.rho + fabs( sb ) );
+	return ds * ( 0.5 * ( ha2 + hb2 ) + ds * ds / 6.0 ) / fr.qn - Sm * IS;
+}
+
 static double ML_RampIntegral( const double A, const double l0, const double l1, const double w, const mediaLayerLine_t* fr,
-							   const double ua, const double ub, const double mm0, const double dm )
+							   const double ua, const double ub, const double mm0, const double dm, const double mS = 0.0 )
 {
 	double cuts[ML_MAX_CUTS];
 	int numCuts = 0;
@@ -827,7 +1213,14 @@ static double ML_RampIntegral( const double A, const double l0, const double l1,
 		const double mm = mm0 + dm * um;
 		const double Sm = ( fr != NULL ) ? ML_S( fr->s0 + fr->qn * um, fr->rho ) : 0.0;
 		const double xm = A * Sm + l0 + l1 * um;
-		const double full = du * mm;
+		// M1c: the modulation's dome term ( the rim over the dome's height )
+		const bool domeM = mS != 0.0 && fr != NULL;
+		double IS = 0.0, E = 0.0, J1 = 0.0;
+		if( domeM )
+		{
+			ML_IntSqrt( *fr, pa, pb, IS, E, J1 );
+		}
+		const double full = domeM ? ML_Max( du * mm + mS * IS, 0.0 ) : du * mm;
 		double part;
 		if( ( w <= 0.0 ) ? ( xm > 0.0 ) : ( xm >= 0.5 * w ) )
 		{
@@ -839,12 +1232,15 @@ static double ML_RampIntegral( const double A, const double l0, const double l1,
 		}
 		else
 		{
-			double IS = 0.0, E = 0.0, J1 = 0.0;
-			if( fr != NULL && A != 0.0 )
+			if( fr != NULL && A != 0.0 && !domeM )
 			{
 				ML_IntSqrt( *fr, pa, pb, IS, E, J1 );
 			}
 			part = ( mm * ( xm * du + A * E ) + dm * ( A * J1 + l1 * du * du * du / 12.0 ) ) / w + 0.5 * full;
+			if( domeM )
+			{
+				part += mS * ( xm * IS + A * ML_IntS2( *fr, pa, pb, IS, E ) + l1 * J1 ) / w;
+			}
 			part = ML_Min( ML_Max( part, 0.0 ), full );
 		}
 		acc += part;
@@ -875,6 +1271,7 @@ struct mediaLayerStep_t
 	double				lf1;
 	double				m0;
 	double				dm;
+	double				mS;			// M1c: the modulation's dome term ( 0 but in a dome's rim band )
 };
 
 static double ML_StepIntegral( const mediaLayerStep_t& st, const double w )
@@ -915,7 +1312,7 @@ static double ML_StepIntegral( const mediaLayerStep_t& st, const double w )
 		{
 			continue;	// torn, or no thickness
 		}
-		const double piece = ML_RampIntegral( Ac, st.lc0, st.lc1, w, fr, ua, ub, st.m0, st.dm ) - ML_RampIntegral( Af, st.lf0, st.lf1, w, fr, ua, ub, st.m0, st.dm );
+		const double piece = ML_RampIntegral( Ac, st.lc0, st.lc1, w, fr, ua, ub, st.m0, st.dm, st.mS ) - ML_RampIntegral( Af, st.lf0, st.lf1, w, fr, ua, ub, st.m0, st.dm, st.mS );
 		acc += ML_Max( piece, 0.0 );
 	}
 	return acc;
@@ -932,9 +1329,14 @@ ends' mean noise. A step whose plan point does not move has linear surfaces. A s
 layer's anchor: the dome term at the mean scale, the linear parts through the ends' scaled values.
 ====================
 */
+static double ML_GameDeparture( const mediaLayerCore_t& L, const double x, const double y )
+{
+	return 0.0;		// M1c: the game's departure ( the unified design's 3.8 ), empty until the physics build
+}
+
 static double ML_ThicknessAt( const mediaLayerCore_t& L, const double x, const double y, const double scale )
 {
-	return scale;
+	return scale + ML_GameDeparture( L, x, y );
 }
 
 static void ML_ChartStep( const mediaLayerCore_t& L, const double pa[3], const double pb[3], const double dseg[3],
@@ -955,12 +1357,20 @@ static void ML_ChartStep( const mediaLayerCore_t& L, const double pa[3], const d
 	st.curved = false;
 	st.m0 = ms[0];
 	st.dm = ms[1] - ms[0];
+	st.mS = 0.0;
 	if( Q[0] * Q[0] + Q[1] * Q[1] < 1e-20 )
 	{
 		st.lc0 = cs[0] - pa[2];
 		st.lc1 = ( cs[1] - cs[0] ) - dz;
 		st.lf0 = fs[0] - pa[2];
 		st.lf1 = ( fs[1] - fs[0] ) - dz;
+		if( ML_RimByHeight( L ) )
+		{
+			// M1c: a step whose plan point does not move: the dome's fade at that point
+			const double fade = ML_Clamp( ML_ShapeCeiling( L, pa[0], pa[1] ) / L.rim, 0.0, 1.0 );
+			st.m0 *= fade;
+			st.dm *= fade;
+		}
 		return;
 	}
 	ML_LineFrame( P0, Q, st.frame );
@@ -1023,6 +1433,20 @@ static void ML_ChartStep( const mediaLayerCore_t& L, const double pa[3], const d
 	st.lc1 = ( Lc[1] - Lc[0] ) - dz;
 	st.lf0 = Lf[0] - pa[2];
 	st.lf1 = ( Lf[1] - Lf[0] ) - dz;
+	if( ML_RimByHeight( L ) && reg.h0 + reg.ezp * ML_S( frame.s0 + 0.5 * frame.qn, frame.rho ) < L.rim )
+	{
+		// M1c: the rim over the dome's height, in its band: m = c0 / rim times the other modulation ( media_layers.inc.hlsl )
+		const double rim = L.rim;
+		const double mbar = 0.5 * ( ms[0] + ms[1] );
+		double lin[2];
+		for( int j = 0; j < 2; j++ )
+		{
+			lin[j] = ( reg.h0 / rim ) * ms[j] + ( reg.ezp / rim ) * Sj[j] * ( ms[j] - mbar );
+		}
+		st.mS = ( reg.ezp / rim ) * mbar;
+		st.m0 = lin[0];
+		st.dm = lin[1] - lin[0];
+	}
 }
 
 /*
@@ -1172,9 +1596,16 @@ static void ML_CaseLayer( const double* row, mediaLayerCore_t& L )
 	L.interiorFreq = row[15];
 	L.element = 0;
 	L.anchor = 0.0;
+	L.rimForm = 0.0;
+	for( int i = 0; i < 4; i++ )
+	{
+		L.noise3[i] = L.noise1[i] = L.shape1[i] = L.noise2[i] = L.shape2[i] = 0.0;
+	}
+	L.noise3[0] = MEDIA_NOISE_TEST;		// the model's stand-in, edge and interior
+	L.noise1[0] = MEDIA_NOISE_TEST;
 }
 
-// the test kernel's case: media_layers_test.cs.hlsl's mediaLayerTestCase_t, seven float4s
+// the test kernel's case: media_layers_test.cs.hlsl's mediaLayerTestCase_t, thirteen float4s ( M1c: the layer's new lanes )
 struct mediaLayerTestCaseGPU_t
 {
 	float	shape[4];		// kind, half extents
@@ -1184,8 +1615,256 @@ struct mediaLayerTestCaseGPU_t
 	float	from[4];		// p0, maxSteps
 	float	to[4];			// p1, footprintH
 	float	footprint[4];	// footprintV
+	float	info[4];		// M1c: element, anchor, rim form, 0
+	float	noise3[4];
+	float	noise1[4];
+	float	shape1[4];
+	float	noise2[4];
+	float	shape2[4];
 };
-compile_time_assert( sizeof( mediaLayerTestCaseGPU_t ) == 112 );
+compile_time_assert( sizeof( mediaLayerTestCaseGPU_t ) == 208 );
+
+// M1c: one case of the GPU test: a layer and a segment
+struct mediaLayerCase_t
+{
+	mediaLayerCore_t	L;
+	double				from[3];
+	double				to[3];
+	int					maxSteps;
+	double				footprintH;
+	double				footprintV;
+};
+
+static void ML_CaseFromRow( const double* row, mediaLayerCase_t& c )
+{
+	ML_CaseLayer( row, c.L );
+	for( int k = 0; k < 3; k++ )
+	{
+		c.from[k] = row[16 + k];
+		c.to[k] = row[19 + k];
+	}
+	c.maxSteps = ( int )row[22];
+	c.footprintH = row[23];
+	c.footprintV = row[24];
+}
+
+static double ML_F( const double x )
+{
+	return ( double )( float )x;
+}
+
+// the case with every number rounded to float, as the GPU takes it
+static void ML_RoundCase( mediaLayerCase_t& c )
+{
+	mediaLayerCore_t& L = c.L;
+	for( int k = 0; k < 3; k++ )
+	{
+		L.extents[k] = ML_F( L.extents[k] );
+		c.from[k] = ML_F( c.from[k] );
+		c.to[k] = ML_F( c.to[k] );
+	}
+	double* fields[] = { &L.layerBottom, &L.layerTop, &L.density, &L.softness, &L.edgeTop, &L.edgeBottom, &L.noiseFreq, &L.noiseSeed,
+						 &L.noiseBias, &L.rim, &L.interior, &L.interiorFreq, &L.anchor, &L.rimForm, &c.footprintH, &c.footprintV
+					   };
+	for( int k = 0; k < ( int )( sizeof( fields ) / sizeof( fields[0] ) ); k++ )
+	{
+		*fields[k] = ML_F( *fields[k] );
+	}
+	for( int k = 0; k < 4; k++ )
+	{
+		L.noise3[k] = ML_F( L.noise3[k] );
+		L.noise1[k] = ML_F( L.noise1[k] );
+		L.shape1[k] = ML_F( L.shape1[k] );
+		L.noise2[k] = ML_F( L.noise2[k] );
+		L.shape2[k] = ML_F( L.shape2[k] );
+	}
+}
+
+static void ML_CaseToGPU( const mediaLayerCase_t& c, mediaLayerTestCaseGPU_t& g )
+{
+	const mediaLayerCore_t& L = c.L;
+	memset( &g, 0, sizeof( g ) );
+	g.shape[0] = ( float )L.shape;
+	for( int k = 0; k < 3; k++ )
+	{
+		g.shape[1 + k] = ( float )L.extents[k];
+		g.from[k] = ( float )c.from[k];
+		g.to[k] = ( float )c.to[k];
+	}
+	g.span[0] = ( float )L.layerBottom;
+	g.span[1] = ( float )L.layerTop;
+	g.span[2] = ( float )L.density;
+	g.span[3] = ( float )L.softness;
+	g.edge[0] = ( float )L.edgeTop;
+	g.edge[1] = ( float )L.edgeBottom;
+	g.edge[2] = ( float )L.noiseFreq;
+	g.edge[3] = ( float )L.noiseSeed;
+	g.edge2[0] = ( float )L.noiseBias;
+	g.edge2[1] = ( float )L.rim;
+	g.edge2[2] = ( float )L.interior;
+	g.edge2[3] = ( float )L.interiorFreq;
+	g.from[3] = ( float )c.maxSteps;
+	g.to[3] = ( float )c.footprintH;
+	g.footprint[0] = ( float )c.footprintV;
+	g.info[0] = ( float )L.element;
+	g.info[1] = ( float )L.anchor;
+	g.info[2] = ( float )L.rimForm;
+	for( int k = 0; k < 4; k++ )
+	{
+		g.noise3[k] = ( float )L.noise3[k];
+		g.noise1[k] = ( float )L.noise1[k];
+		g.shape1[k] = ( float )L.shape1[k];
+		g.noise2[k] = ( float )L.noise2[k];
+		g.shape2[k] = ( float )L.shape2[k];
+	}
+}
+
+/*
+====================
+ML_MakeM1cCases
+
+M1c: cases made here, not by the model ( the model has the stand-in noise only ): V4's 2D slots on the edge and the
+density, the rim over the dome's height, every shape, sub-layers, softness, the step caps of a froxel's piece and of a
+long segment. A fixed seed: the same cases every run. exact: the cases that are exact in closed form ( the rim over the
+dome's height and no noise ), against the brute force at 1e-3; the others at 0.02 ( the step rule's tolerance ).
+====================
+*/
+static void ML_MakeM1cCases( idList<mediaLayerCase_t>& out, idList<bool>& exact )
+{
+	idRandom rnd( 1202 );
+	for( int i = 0; i < 160; i++ )
+	{
+		mediaLayerCase_t c;
+		memset( &c, 0, sizeof( c ) );
+		mediaLayerCore_t& L = c.L;
+		L.shape = ( i % 4 == 0 ) ? MEDIA_SHAPE_BOX : ( ( i % 4 == 1 ) ? MEDIA_SHAPE_ELLIPSOID : ( ( i % 4 == 2 ) ? MEDIA_SHAPE_CAPSULE_X : MEDIA_SHAPE_CAPSULE_Z ) );
+		const double r = 40.0 + 200.0 * rnd.RandomFloat();
+		L.extents[0] = r * ( 1.0 + rnd.RandomFloat() );
+		L.extents[1] = r;
+		L.extents[2] = ( L.shape == MEDIA_SHAPE_BOX ) ? 6.0 + 60.0 * rnd.RandomFloat() : r * ( 0.3 + 0.9 * rnd.RandomFloat() );
+		if( L.shape == MEDIA_SHAPE_CAPSULE_X )
+		{
+			L.extents[2] = L.extents[1];
+		}
+		else if( L.shape == MEDIA_SHAPE_CAPSULE_Z )
+		{
+			L.extents[1] = L.extents[0] = r;
+			L.extents[2] = r * ( 1.0 + rnd.RandomFloat() );
+		}
+		const bool sub = ( i % 5 ) == 3;
+		L.layerBottom = sub ? 0.2 * rnd.RandomFloat() : 0.0;
+		L.layerTop = sub ? 0.4 + 0.5 * rnd.RandomFloat() : 1.0;
+		L.density = 0.01 + 0.05 * rnd.RandomFloat();
+		L.softness = ( i % 3 == 0 ) ? 0.0 : 8.0 * rnd.RandomFloat();
+		L.rim = ( i % 2 == 0 ) ? 4.0 + 30.0 * rnd.RandomFloat() : 0.0;
+		L.rimForm = 1.0;
+		L.noiseSeed = ( double )( i % 7 );
+		L.noise3[1] = 1 + ( i % 4 );
+		L.noise3[2] = 0.5;
+		L.noise1[2] = 3;
+		L.shape1[1] = 0.5;
+		const bool noisy = ( i % 8 ) >= 3;
+		if( noisy )
+		{
+			L.edgeTop = 4.0 + 16.0 * rnd.RandomFloat();
+			L.edgeBottom = ( i & 1 ) ? 2.0 + 8.0 * rnd.RandomFloat() : 0.0;
+			L.noiseFreq = 1.0 / ( 40.0 + 160.0 * rnd.RandomFloat() );
+			L.noise3[0] = 1 + ( i % 3 );			// fBm, Worley, Perlin-Worley
+			L.noise3[3] = ( i % 6 == 4 ) ? 1 : 0;
+			L.noiseBias = ( i % 5 == 1 ) ? 0.1 : 0.0;
+			if( i % 3 == 1 )
+			{
+				L.noise1[0] = 1 + ( ( i / 3 ) % 3 );
+				L.noise1[1] = ( i % 2 ) ? MEDIA_OP_ERODE : MEDIA_OP_MULTIPLY;
+				L.shape1[0] = 1.0 / ( 60.0 + 200.0 * rnd.RandomFloat() );
+				L.shape1[2] = 0.6;
+			}
+		}
+		// a segment through the volume's box grown a little, or grazing the top
+		const double* e = L.extents;
+		double p[3], q[3];
+		for( int k = 0; k < 3; k++ )
+		{
+			p[k] = ( rnd.RandomFloat() * 2.0 - 1.0 ) * e[k] * 1.4;
+			q[k] = ( rnd.RandomFloat() * 2.0 - 1.0 ) * e[k] * 1.4;
+		}
+		if( i % 6 == 5 )
+		{
+			p[2] = q[2] = e[2] * ( 0.6 + 0.35 * rnd.RandomFloat() );		// a level ray under the dome's top
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			c.from[k] = p[k];
+			c.to[k] = q[k];
+		}
+		c.maxSteps = ( i % 2 ) ? 4 : 16;
+		c.footprintH = ( i % 2 ) ? 2.0 + 10.0 * rnd.RandomFloat() : 0.0;
+		c.footprintV = ( i % 2 ) ? 1.0 + 6.0 * rnd.RandomFloat() : 0.0;
+		ML_RoundCase( c );
+		out.Append( c );
+		exact.Append( !noisy && L.shape != MEDIA_SHAPE_BOX && !( L.shape == MEDIA_SHAPE_CAPSULE_Z && L.rim > 0.0 ) );
+	}
+}
+
+/*
+====================
+ML_BruteForce
+
+M1c: the optical depth by dense sampling of the same field the march integrates: the noise cut where the march cut it,
+the softness widened as it widened it; the density at a point is the layer's m times the share of the blurred slab
+[ f, c ] at that height ( the rim over the dome's height by c0 / rim at the point ).
+====================
+*/
+static double ML_BruteForce( const mediaLayerCase_t& c )
+{
+	const mediaLayerCore_t& L = c.L;
+	int steps = 0;
+	double cutE = 0.0, cutI = 0.0;
+	R_MediaLayerOpticalDepth( L, c.from, c.to, c.maxSteps, c.footprintH, c.footprintV, &steps, &cutE, &cutI );
+	mediaLayerWork_t W;
+	W.core = &L;
+	W.softness = ( c.footprintV > 0.0 ) ? sqrt( L.softness * L.softness + c.footprintV * c.footprintV ) : L.softness;
+	W.edgeCut = cutE;
+	W.interiorCut = cutI;
+	const double w = W.softness;
+	const double d[3] = { c.to[0] - c.from[0], c.to[1] - c.from[1], c.to[2] - c.from[2] };
+	const double len = sqrt( d[0] * d[0] + d[1] * d[1] + d[2] * d[2] );
+	const int n = 100000;
+	double sum = 0.0;
+	for( int i = 0; i < n; i++ )
+	{
+		const double t = ( i + 0.5 ) / n;
+		const double x = c.from[0] + t * d[0];
+		const double y = c.from[1] + t * d[1];
+		const double z = c.from[2] + t * d[2];
+		if( ML_PlanInset( L, x, y ) <= 0.0 )
+		{
+			continue;
+		}
+		double f, cc, m, nn;
+		ML_LayerAt( W, x, y, 1.0, f, cc, m, nn );
+		if( ML_RimByHeight( L ) )
+		{
+			m *= ML_Clamp( ML_ShapeCeiling( L, x, y ) / L.rim, 0.0, 1.0 );
+		}
+		if( cc <= f || m <= 0.0 )
+		{
+			continue;
+		}
+		double share;
+		if( w > 0.0 )
+		{
+			share = ML_Max( 0.0, ML_Min( z + 0.5 * w, cc ) - ML_Max( z - 0.5 * w, f ) ) / w;
+		}
+		else
+		{
+			share = ( z > f && z < cc ) ? 1.0 : 0.0;
+		}
+		sum += m * share;
+	}
+	return L.density * len * sum / n;
+}
+
 
 /*
 ====================
@@ -1195,7 +1874,7 @@ Runs the test kernel over the table's cases and writes tau, the step count and t
 Cold code: its own command list, waited on, on the main thread where the backend runs ( as fogProbe ).
 ====================
 */
-static bool ML_RunGPU( idList<float>& out )
+static bool ML_RunGPU( const idList<mediaLayerTestCaseGPU_t>& cases, idList<float>& out )
 {
 	if( deviceManager == NULL || deviceManager->GetDevice() == NULL )
 	{
@@ -1241,31 +1920,9 @@ static bool ML_RunGPU( idList<float>& out )
 		return false;
 	}
 
-	idList<mediaLayerTestCaseGPU_t> cases;
-	cases.SetNum( MEDIA_LAYER_TEST_CASES );
-	for( int i = 0; i < MEDIA_LAYER_TEST_CASES; i++ )
-	{
-		const double* row = mediaLayerTestCases[i];
-		mediaLayerTestCaseGPU_t& c = cases[i];
-		for( int k = 0; k < 4; k++ )
-		{
-			c.shape[k] = ( float )row[k];
-			c.span[k] = ( float )row[4 + k];
-			c.edge[k] = ( float )row[8 + k];
-			c.edge2[k] = ( float )row[12 + k];
-			c.from[k] = ( float )row[16 + k];
-			c.footprint[k] = 0.0f;
-		}
-		c.from[3] = ( float )row[22];
-		c.to[0] = ( float )row[19];
-		c.to[1] = ( float )row[20];
-		c.to[2] = ( float )row[21];
-		c.to[3] = ( float )row[23];
-		c.footprint[0] = ( float )row[24];
-	}
-
 	nvrhi::BufferDesc caseDesc;
-	caseDesc.byteSize = sizeof( mediaLayerTestCaseGPU_t ) * MEDIA_LAYER_TEST_CASES;
+	const int numCases = cases.Num();
+	caseDesc.byteSize = sizeof( mediaLayerTestCaseGPU_t ) * numCases;
 	caseDesc.structStride = sizeof( mediaLayerTestCaseGPU_t );
 	caseDesc.debugName = "MediaLayers test cases";
 	caseDesc.initialState = nvrhi::ResourceStates::ShaderResource;
@@ -1273,7 +1930,7 @@ static bool ML_RunGPU( idList<float>& out )
 	nvrhi::BufferHandle caseBuffer = device->createBuffer( caseDesc );
 
 	nvrhi::BufferDesc outDesc;
-	outDesc.byteSize = 16 * MEDIA_LAYER_TEST_CASES;
+	outDesc.byteSize = 16 * numCases;
 	outDesc.structStride = 16;
 	outDesc.canHaveUAVs = true;
 	outDesc.debugName = "MediaLayers test out";
@@ -1321,7 +1978,7 @@ static bool ML_RunGPU( idList<float>& out )
 	state.pipeline = pipeline;
 	state.bindings = { set };
 	commandList->setComputeState( state );
-	commandList->dispatch( ( MEDIA_LAYER_TEST_CASES + 63 ) / 64, 1, 1 );
+	commandList->dispatch( ( numCases + 63 ) / 64, 1, 1 );
 	commandList->copyBuffer( readBuffer, 0, outBuffer, 0, outDesc.byteSize );
 	commandList->close();
 	device->executeCommandList( commandList );
@@ -1336,8 +1993,8 @@ static bool ML_RunGPU( idList<float>& out )
 		common->Printf( "mediaLayersTest gpu: the readback could not be mapped\n" );
 		return false;
 	}
-	out.SetNum( 4 * MEDIA_LAYER_TEST_CASES );
-	memcpy( out.Ptr(), data, sizeof( float ) * 4 * MEDIA_LAYER_TEST_CASES );
+	out.SetNum( 4 * numCases );
+	memcpy( out.Ptr(), data, sizeof( float ) * 4 * numCases );
 	device->unmapBuffer( readBuffer );
 
 	// let the device drop what it still tracks of this submission, so repeated runs between frames leave nothing behind
@@ -1399,8 +2056,29 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 	{
 		return;
 	}
+	// the table's cases rounded to float ( as M1a ), then M1c's cases ( made in float )
+	idList<mediaLayerTestCaseGPU_t> gpuCases;
+	gpuCases.SetNum( MEDIA_LAYER_TEST_CASES );
+	for( int i = 0; i < MEDIA_LAYER_TEST_CASES; i++ )
+	{
+		double row[MEDIA_LAYER_TEST_COLUMNS];
+		for( int k = 0; k < MEDIA_LAYER_TEST_COLUMNS; k++ )
+		{
+			row[k] = ( double )( float )mediaLayerTestCases[i][k];
+		}
+		mediaLayerCase_t c;
+		ML_CaseFromRow( row, c );
+		ML_CaseToGPU( c, gpuCases[i] );
+	}
+	idList<mediaLayerCase_t> m1c;
+	idList<bool> m1cExact;
+	ML_MakeM1cCases( m1c, m1cExact );
+	for( int i = 0; i < m1c.Num(); i++ )
+	{
+		ML_CaseToGPU( m1c[i], gpuCases.Alloc() );
+	}
 	idList<float> gpu;
-	if( !ML_RunGPU( gpu ) )
+	if( !ML_RunGPU( gpuCases, gpu ) )
 	{
 		common->Printf( "mediaLayersTest gpu: NOT RUN\n" );
 		return;
@@ -1494,4 +2172,79 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 	}
 	common->Printf( "mediaLayersTest gpu: %d cases outside the CPU twin's band ( coordinates one float step either way ) by more than %g: %s\n",
 					outside, gpuBound, ( outside == 0 ) ? "PASS" : "FAIL" );
+
+	// M1c: the cases of V4's 2D slots and the rim over the dome's height: the CPU twin against the brute force, the GPU
+	// against the CPU twin ( strict and in the band, as above )
+	double worstExact = 0.0, worstNoisy = 0.0, worstGpu = 0.0;
+	int overExact = 0, overNoisy = 0, overGpu = 0, outsideBand = 0, m1cSteps = 0, numExact = 0;
+	for( int i = 0; i < m1c.Num(); i++ )
+	{
+		const mediaLayerCase_t& c = m1c[i];
+		int steps = 0;
+		double cE = 0.0, cI = 0.0;
+		const double tau = R_MediaLayerOpticalDepth( c.L, c.from, c.to, c.maxSteps, c.footprintH, c.footprintV, &steps, &cE, &cI );
+		const double brute = ML_BruteForce( c );
+		const double errB = fabs( tau - brute );
+		if( m1cExact[i] )
+		{
+			numExact++;
+			worstExact = ML_Max( worstExact, errB );
+			if( errB > 1e-3 )
+			{
+				overExact++;
+				common->Printf( "mediaLayersTest m1c: exact case %d shape %d: march %.9g brute %.9g ( %.3g )\n", i, c.L.shape, tau, brute, errB );
+			}
+		}
+		else
+		{
+			worstNoisy = ML_Max( worstNoisy, errB );
+			if( errB > 0.02 )
+			{
+				overNoisy++;
+				common->Printf( "mediaLayersTest m1c: noisy case %d shape %d edge %d: march %.9g brute %.9g ( %.3g ), steps %d\n", i, c.L.shape, ( int )c.L.noise3[0], tau, brute, errB, steps );
+			}
+		}
+		const int g = MEDIA_LAYER_TEST_CASES + i;
+		const double errG = fabs( ( double )gpu[4 * g] - tau );
+		worstGpu = ML_Max( worstGpu, ( errG != errG ) ? 1e30 : errG );
+		if( ( int )gpu[4 * g + 1] != steps )
+		{
+			m1cSteps++;
+		}
+		if( !( errG <= gpuBound ) )
+		{
+			overGpu++;
+			double lo = tau, hi = tau;
+			for( int shift = 0; shift < 4; shift++ )
+			{
+				double from[3] = { c.from[0], c.from[1], c.from[2] };
+				double to[3] = { c.to[0], c.to[1], c.to[2] };
+				const float toward = ( shift & 1 ) ? 1e30f : -1e30f;
+				const int first = ( shift < 2 ) ? 2 : 0;
+				const int last = ( shift < 2 ) ? 2 : 1;
+				for( int k = first; k <= last; k++ )
+				{
+					from[k] = ( double )nextafterf( ( float )from[k], toward );
+					to[k] = ( double )nextafterf( ( float )to[k], toward );
+				}
+				const double shifted = R_MediaLayerOpticalDepth( c.L, from, to, c.maxSteps, c.footprintH, c.footprintV, NULL, NULL, NULL );
+				lo = ML_Min( lo, shifted );
+				hi = ML_Max( hi, shifted );
+			}
+			const double gv = ( double )gpu[4 * g];
+			const bool inBand = gv >= lo - gpuBound && gv <= hi + gpuBound;
+			outsideBand += inBand ? 0 : 1;
+			if( overGpu <= 8 )
+			{
+				common->Printf( "mediaLayersTest m1c: gpu case %d shape %d edge %d: gpu %.9g cpu %.9g ( %.3g )%s, steps %d / %d\n", i, c.L.shape, ( int )c.L.noise3[0],
+								gpu[4 * g], tau, errG, inBand ? " in the band" : "", ( int )gpu[4 * g + 1], steps );
+			}
+		}
+	}
+	common->Printf( "mediaLayersTest m1c: %d exact cases ( the rim over the dome's height, no noise ) against the brute force: worst %.3g, %d over 1e-3: %s\n",
+					numExact, worstExact, overExact, ( overExact == 0 ) ? "PASS" : "FAIL" );
+	common->Printf( "mediaLayersTest m1c: %d noisy cases ( V4's 2D slots ) against the brute force of the same cut field: worst %.3g, %d over 0.02: %s\n",
+					m1c.Num() - numExact, worstNoisy, overNoisy, ( overNoisy == 0 ) ? "PASS" : "FAIL" );
+	common->Printf( "mediaLayersTest m1c: gpu against the cpu twin, %d cases: worst %.3g, %d over %g, %d with other steps: %s; outside the band %d: %s\n",
+					m1c.Num(), worstGpu, overGpu, gpuBound, m1cSteps, ( overGpu == 0 && m1cSteps == 0 ) ? "PASS" : "FAIL", outsideBand, ( outsideBand == 0 ) ? "PASS" : "FAIL" );
 }

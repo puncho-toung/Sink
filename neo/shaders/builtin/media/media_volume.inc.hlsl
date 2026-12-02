@@ -11,8 +11,15 @@ struct mediaGpuVolume_t		// 96 bytes
 {
 	float4 frame[3];		// coordinate i of the volume frame of a relative point p: dot( frame[i].xyz, p ) + frame[i].w
 	float4 sphere;			// the padded bounds' sphere: xyz its centre in the relative frame, w its radius
-	float4 sigma;			// rgb sigma_s, a sigma_t at full density, per unit
+	float4 sigma;			// rgb sigma_s, a sigma_t at full density, per unit ( its own element; M1c: the layers read the element table )
 	float4 info;			// x the first layer, y the layer count, zw 0
+};
+
+// M1c: an element ( a kind of matter ) of the view's element table; a layer's info.x indexes it
+struct mediaGpuElement_t	// 32 bytes
+{
+	float4 sigma;			// rgb sigma_s, a sigma_t at full density, per unit
+	float4 phase;			// x g ( not read yet ), yzw 0
 };
 
 // a point of the view's relative frame in the volume's frame

@@ -15,6 +15,9 @@
 #ifndef MEDIA_LAYERS_INC_HLSL
 #define MEDIA_LAYERS_INC_HLSL
 
+// M1c: the 2D form of V4's noise slots ( it includes nothing and reads no resource either )
+#include "builtin/media/media_noise.inc.hlsl"
+
 #define MEDIA_SHAPE_BOX			0
 #define MEDIA_SHAPE_ELLIPSOID	1	// a sphere when the radii match
 #define MEDIA_SHAPE_CAPSULE_X	2	// lying along x: radius ey ( = ez ), total half length ex
@@ -35,7 +38,12 @@ struct mediaLayerCore_t
 	float4	edge;		// x edgeTop, y edgeBottom ( units the edge noise moves the ceiling up and the floor down ), z noise frequency, w noise seed
 	float4	edge2;		// x noise bias, y rim ( units of the fade toward the outline, 0 none ), z interior noise amount ( 0 off ), w its frequency
 	float4	info;		// M1c: x the element index ( the caller's element table; the core does not read it ), y the anchor of the thickness
-						// scale ( 0 the floor stays, 1 the ceiling stays ), zw 0
+						// scale ( 0 the floor stays, 1 the ceiling stays ), z the rim's form ( 0 the plan inset, 1 the dome's height ), w 0
+	float4	noise3;		// M1c: slot 3, the edge: x type ( MEDIA_NOISE_*; its frequency and seed are edge.zw ), y octaves, z gain, w metric
+	float4	noise1;		// M1c: slot 1, the density: x type, y op, z octaves, w metric ( MEDIA_NOISE_TEST: the stand-in, edge2.zw )
+	float4	shape1;		//		x frequency ( cells a unit ), y gain, z strength, w bias
+	float4	noise2;		// M1c: slot 2, as slot 1
+	float4	shape2;
 };
 
 // a plan region: the ceiling is h0 + ezp sqrt( 1 - |P|^2 ), P = ( ( x - cx ) ix, y iy ); the floor its mirror
@@ -124,6 +132,46 @@ float MediaLayerPlanInset( mediaLayerCore_t L, float x, float y )
 	return e.x - length( float2( x, y ) );
 }
 
+// M1c: a layer's noise seed ( edge.w ), the slots in use, the rim's form
+uint MediaLayerSeed( mediaLayerCore_t L )
+{
+	return uint( max( L.edge.w, 0.0 ) ) * 131u + 7u;
+}
+
+bool MediaLayerIsSlot( float type )
+{
+	const uint t = uint( type );
+	return t >= MEDIA_NOISE_FBM && t <= MEDIA_NOISE_CURL;
+}
+
+bool MediaLayerHasDensitySlots( mediaLayerCore_t L )
+{
+	return MediaLayerIsSlot( L.noise1.x ) || MediaLayerIsSlot( L.noise2.x );
+}
+
+// the rim over the dome's height ( m = c0 / rim in the band ): exact in closed form on an ellipsoid and a lying capsule; a box
+// and a standing capsule keep the plan inset ( a box has no dome; a standing capsule's wall is as high as its middle )
+bool MediaLayerRimByHeight( mediaLayerCore_t L )
+{
+	const int kind = int( L.shape.x );
+	return L.info.z > 0.5 && L.edge2.y > 0.0 && ( kind == MEDIA_SHAPE_ELLIPSOID || kind == MEDIA_SHAPE_CAPSULE_X );
+}
+
+// the edge noise, 0 .. 1 ( slot 3; the stand-in for the core's fixed cases ), cut at width
+float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
+{
+	const uint t3 = uint( L.noise3.x );
+	if( t3 == MEDIA_NOISE_TEST )
+	{
+		return MediaLayerNoise( x, y, L.edge.z, L.edge.w, width );
+	}
+	if( t3 < MEDIA_NOISE_FBM || t3 > MEDIA_NOISE_PERLINWORLEY )
+	{
+		return 0.5;
+	}
+	return MediaSlotNoise( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ), MediaLayerSeed( L ), width );
+}
+
 // the layer at a plan point of the clipped segment: x the raw floor, y the raw ceiling ( below the floor where the noise
 // tears it ), z the modulation m, w the edge noise n ( less one half, plus the bias ). cuts: x edge noise, y interior.
 // scale ( M1c ): the thickness scale at this point ( MediaLayerThicknessAt ), about the layer's anchor
@@ -136,19 +184,27 @@ float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts, float sc
 	float n = 0.0;
 	if( L.edge.x != 0.0 || L.edge.y != 0.0 )
 	{
-		n = MediaLayerNoise( x, y, L.edge.z, L.edge.w, cuts.x ) - 0.5 + L.edge2.x;
+		n = MediaLayerEdgeNoise( L, x, y, cuts.x ) - 0.5 + L.edge2.x;
 		const float k = saturate( span / ( L.edge.x + L.edge.y ) );
 		c += L.edge.x * n * k;
 		f -= L.edge.y * n * k;
 	}
 	float m = 1.0;
-	if( L.edge2.y > 0.0 )
+	if( L.edge2.y > 0.0 && !MediaLayerRimByHeight( L ) )
 	{
 		m *= saturate( MediaLayerPlanInset( L, x, y ) / L.edge2.y );
 	}
-	if( L.edge2.z != 0.0 )
+	const uint t1 = uint( L.noise1.x );
+	if( t1 == MEDIA_NOISE_TEST )
 	{
-		m *= 1.0 - L.edge2.z * MediaLayerNoise( x, y, L.edge2.w, 5.0, cuts.y );
+		if( L.edge2.z != 0.0 )
+		{
+			m *= 1.0 - L.edge2.z * MediaLayerNoise( x, y, L.edge2.w, 5.0, cuts.y );
+		}
+	}
+	else if( MediaLayerHasDensitySlots( L ) )
+	{
+		m *= MediaDensitySlots( L.noise1, L.shape1, L.noise2, L.shape2, float2( x, y ), MediaLayerSeed( L ) + 100u, cuts.y );
 	}
 	if( scale != 1.0 )
 	{
@@ -164,11 +220,19 @@ float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts, float sc
 	return float4( f, c, m, n );
 }
 
-// M1c: the thickness scale at a plan point of the layer ( the volume's frame ). Today the caller's one number for the whole
-// layer ( 1: as authored ); the seam of the departure sheet ( a scale over the layer's outline, read at the step ends )
+// M1c: the game's departure at a plan point ( the unified design's 3.8: a second source, published by the game under the
+// picture's own; empty until the physics build: 0 )
+float MediaLayerGameDeparture( mediaLayerCore_t L, float x, float y )
+{
+	return 0.0;
+}
+
+// M1c: the thickness scale at a plan point of the layer ( the volume's frame ): the picture's departure ( today the caller's
+// one number for the whole layer, 1 as authored; later the departure sheet, read at the step ends ) plus the game's. The
+// sum is the scale exactly while the game's is 0
 float MediaLayerThicknessAt( mediaLayerCore_t L, float x, float y, float scale )
 {
-	return scale;
+	return scale + MediaLayerGameDeparture( L, x, y );
 }
 
 // the parameter range [ x, y ] of p0 -> p1 inside the box lo..hi; z > 0 when it is not empty
@@ -265,17 +329,59 @@ float3 MediaLayerStepPlan( mediaLayerCore_t L, float softness, float plan, int n
 {
 	const float tol = max( 0.25 * softness, 0.5 );
 	const float A = L.edge.x + L.edge.y;
-	const float needE = ( A > 0.0 ) ? plan * ( 1.98 * L.edge.z ) * sqrt( A / ( 8.0 * tol ) ) : 0.0;
-	const float needI = ( L.edge2.z != 0.0 ) ? plan * ( 1.98 * L.edge2.w ) * sqrt( L.edge2.z / 0.16 ) : 0.0;
+	const bool testEdge = uint( L.noise3.x ) == MEDIA_NOISE_TEST;
+	const bool testInterior = uint( L.noise1.x ) == MEDIA_NOISE_TEST;
+	const bool slotEdge = !testEdge && A > 0.0 && MediaLayerIsSlot( L.noise3.x );
+	const bool slotInterior = !testInterior && MediaLayerHasDensitySlots( L );
+	// M1c: V4's slots by the curvature of every kept octave ( MediaSlotNeed, at the footprint ); the stand-in as M1a had it
+	const float4 kind3 = float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w );
+	const float needE = ( testEdge && A > 0.0 ) ? plan * ( 1.98 * L.edge.z ) * sqrt( A / ( 8.0 * tol ) )
+						: ( slotEdge ? MediaSlotNeed( kind3, L.edge.z, L.noise3.z, A, tol, plan, footprint ) : 0.0 );
+	float needI = ( testInterior && L.edge2.z != 0.0 ) ? plan * ( 1.98 * L.edge2.w ) * sqrt( L.edge2.z / 0.16 ) : 0.0;
+	float strength1 = 0.0;
+	float strength2 = 0.0;
+	if( slotInterior )
+	{
+		// a multiply or a remap moves the density by up to the noise itself, an add or an erode by its strength
+		strength1 = ( uint( L.noise1.y ) == MEDIA_OP_ADD || uint( L.noise1.y ) == MEDIA_OP_ERODE ) ? abs( L.shape1.z ) : 1.0;
+		strength2 = ( uint( L.noise2.y ) == MEDIA_OP_ADD || uint( L.noise2.y ) == MEDIA_OP_ERODE ) ? abs( L.shape2.z ) : 1.0;
+		if( uint( L.noise1.x ) != MEDIA_NOISE_CURL && MediaLayerIsSlot( L.noise1.x ) )
+		{
+			needI = max( needI, MediaSlotNeed( L.noise1, L.shape1.x, L.shape1.y, strength1, 0.02, plan, footprint ) );
+		}
+		if( uint( L.noise2.x ) != MEDIA_NOISE_CURL && MediaLayerIsSlot( L.noise2.x ) )
+		{
+			needI = max( needI, MediaSlotNeed( L.noise2, L.shape2.x, L.shape2.y, strength2, 0.02, plan, footprint ) );
+		}
+	}
 	float need = max( 1.0, max( needE, needI ) );
-	if( L.edge2.y != 0.0 )
+	if( L.edge2.y != 0.0 && !MediaLayerRimByHeight( L ) )
 	{
 		need = max( need, plan / ( 0.5 * L.edge2.y ) );
 	}
 	const float N = min( max( ceil( need - 1e-6 ), 1.0 ), float( nmax ) );
 	// ( need / N ) P / 2 with the period cancelled ( no division by the frequency )
-	const float cutE = ( A > 0.0 ) ? max( 2.0 * footprint, ML_PI * plan * sqrt( A / ( 8.0 * tol ) ) / N ) : 2.0 * footprint;
-	const float cutI = ( L.edge2.z != 0.0 ) ? max( 2.0 * footprint, ML_PI * plan * sqrt( L.edge2.z / 0.16 ) / N ) : 2.0 * footprint;
+	float cutE = ( testEdge && A > 0.0 ) ? max( 2.0 * footprint, ML_PI * plan * sqrt( A / ( 8.0 * tol ) ) / N ) : 2.0 * footprint;
+	float cutI = ( testInterior && L.edge2.z != 0.0 ) ? max( 2.0 * footprint, ML_PI * plan * sqrt( L.edge2.z / 0.16 ) / N ) : 2.0 * footprint;
+	// M1c: a slot's cut is V4's width ( at least the footprint, V4's own floor ), where its need falls to N
+	if( slotEdge )
+	{
+		cutE = MediaSlotCutWidth( kind3, L.edge.z, L.noise3.z, A, tol, plan, N, footprint );
+	}
+	if( slotInterior )
+	{
+		float w1 = footprint;
+		float w2 = footprint;
+		if( uint( L.noise1.x ) != MEDIA_NOISE_CURL && MediaLayerIsSlot( L.noise1.x ) )
+		{
+			w1 = MediaSlotCutWidth( L.noise1, L.shape1.x, L.shape1.y, strength1, 0.02, plan, N, footprint );
+		}
+		if( uint( L.noise2.x ) != MEDIA_NOISE_CURL && MediaLayerIsSlot( L.noise2.x ) )
+		{
+			w2 = MediaSlotCutWidth( L.noise2, L.shape2.x, L.shape2.y, strength2, 0.02, plan, N, footprint );
+		}
+		cutI = max( w1, w2 );
+	}
 	return float3( N, cutE, cutI );
 }
 
@@ -561,7 +667,16 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 		if( rim > 0.0 )
 		{
 			const float scale = ( kind == MEDIA_SHAPE_ELLIPSOID ) ? min( e.x, e.y ) : ( ( kind == MEDIA_SHAPE_CAPSULE_X ) ? e.y : e.x );
-			if( rim < scale )
+			if( MediaLayerRimByHeight( L ) )
+			{
+				// M1c: the band's inner edge where the dome's height c0 = h0 + ezp S reaches the rim
+				const float sr = ( rim - reg.h0 ) / reg.ezp;
+				if( sr > 0.0 && sr < 1.0 )
+				{
+					radii[1] = sqrt( ( 1.0 - sr ) * ( 1.0 + sr ) );
+				}
+			}
+			else if( rim < scale )
 			{
 				radii[1] = 1.0 - rim / scale;							// |P| at the band's inner edge
 			}
@@ -632,7 +747,33 @@ float4 MediaLayerSort4( float4 v )
 	m( t ) = mm0 + dm t. Cut where x crosses -w/2 and +w/2 ( four roots at most, sorted in registers ); on each piece R is
 	0, 1 or the ramp, whose integral is closed; each piece is clamped to [ 0, the integral of m ].
 */
-float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLine_t fr, float ua, float ub, float mm0, float dm, bool belowFull, inout float2 hull )
+// M1c: the integral over [ ta, tb ] of S ( S - S( tm ) ), tm the middle ( the rim over the dome's height ). Unclamped:
+// -qn^2 dt^3 / 12 - S( tm ) E exactly ( the mean of S^2 over the piece is S( tm )^2 - ds^2 / 12 ): nothing cancels; on a
+// piece clamped at the circle by the sum of non-negative terms ds ( ( ha^2 + hb^2 ) / 2 + ds^2 / 6 ) / qn less S( tm ) IS
+float MediaLayerIntS2( mediaLayerLine_t fr, float ta, float tb, float3 ISEJ )
+{
+	const float dt = tb - ta;
+	const float tm = 0.5 * ( ta + tb );
+	const float sau = fr.s0 + fr.qn * ta;
+	const float sbu = fr.s0 + fr.qn * tb;
+	const float sa = clamp( sau, -fr.rho, fr.rho );
+	const float sb = clamp( sbu, -fr.rho, fr.rho );
+	const float Sm = MediaLayerS( fr.s0 + fr.qn * tm, fr.rho );
+	if( sa == sau && sb == sbu )
+	{
+		return -( fr.qn * fr.qn ) * dt * dt * dt / 12.0 - Sm * ISEJ.y;
+	}
+	if( sb <= sa )
+	{
+		return 0.0;
+	}
+	const float ds = sb - sa;
+	const float ha2 = ( fr.rho - abs( sa ) ) * ( fr.rho + abs( sa ) );
+	const float hb2 = ( fr.rho - abs( sb ) ) * ( fr.rho + abs( sb ) );
+	return ds * ( 0.5 * ( ha2 + hb2 ) + ds * ds / 6.0 ) / fr.qn - Sm * ISEJ.x;
+}
+
+float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLine_t fr, float ua, float ub, float mm0, float dm, float mS, bool belowFull, inout float2 hull )
 {
 	const float hw = 0.5 * w;
 	float4 r = float4( ub, ub, ub, ub );
@@ -661,7 +802,14 @@ float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLi
 			const float mm = mm0 + dm * um;
 			const float Sm = ( fr.qn > 0.0 ) ? MediaLayerS( fr.s0 + fr.qn * um, fr.rho ) : 0.0;
 			const float xm = A * Sm + l0 + l1 * um;
-			const float full = du * mm;
+			// M1c: with the rim over the dome's height the modulation is mm0 + dm u + mS S( u ): its integral holds IS
+			const bool domeM = mS != 0.0 && fr.qn > 0.0;
+			float3 ISEJ = float3( 0.0, 0.0, 0.0 );
+			if( domeM )
+			{
+				ISEJ = MediaLayerIntSqrt( fr, pa, pb );
+			}
+			const float full = domeM ? max( du * mm + mS * ISEJ.x, 0.0 ) : du * mm;
 			float part = 0.0;
 			if( ( w <= 0.0 ) ? ( xm > 0.0 ) : ( xm >= hw ) )
 			{
@@ -669,12 +817,15 @@ float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLi
 			}
 			else if( w > 0.0 && xm > -hw )
 			{
-				float3 ISEJ = float3( 0.0, 0.0, 0.0 );
-				if( fr.qn > 0.0 && A != 0.0 )
+				if( fr.qn > 0.0 && A != 0.0 && !domeM )
 				{
 					ISEJ = MediaLayerIntSqrt( fr, pa, pb );
 				}
 				part = ( mm * ( xm * du + A * ISEJ.y ) + dm * ( A * ISEJ.z + l1 * du * du * du / 12.0 ) ) / w + 0.5 * full;
+				if( domeM )
+				{
+					part += mS * ( xm * ISEJ.x + A * MediaLayerIntS2( fr, pa, pb, ISEJ ) + l1 * ISEJ.z ) / w;
+				}
 				part = clamp( part, 0.0, full );
 			}
 			acc += part;
@@ -705,8 +856,9 @@ struct mediaLayerStep_t
 	float				lc1;
 	float				lf0;		// the floor's
 	float				lf1;
-	float				m0;			// the modulation at t = 0, and its change over the step
+	float				m0;			// the modulation's linear part at t = 0, and its change over the step
 	float				dm;
+	float				mS;			// M1c: the modulation's dome term ( m = m0 + dm t + mS S( t ); 0 but in a dome's rim band )
 };
 
 /*
@@ -737,7 +889,7 @@ float MediaLayerStepIntegral( mediaLayerStep_t st, float w, out float2 occupied 
 			{
 				float2 hullC = float2( 1.0, 0.0 );
 				float2 hullF = float2( 1.0, 0.0 );
-				const float piece = MediaLayerRampIntegral( st.Ac, st.lc0, st.lc1, w, st.fr, ua, ub, st.m0, st.dm, false, hullC ) - MediaLayerRampIntegral( st.Af, st.lf0, st.lf1, w, st.fr, ua, ub, st.m0, st.dm, true, hullF );
+				const float piece = MediaLayerRampIntegral( st.Ac, st.lc0, st.lc1, w, st.fr, ua, ub, st.m0, st.dm, st.mS, false, hullC ) - MediaLayerRampIntegral( st.Af, st.lf0, st.lf1, w, st.fr, ua, ub, st.m0, st.dm, st.mS, true, hullF );
 				acc += max( piece, 0.0 );
 				// M1b: where the piece holds fog: inside both hulls ( conservative: each set lies in its hull )
 				const float2 inside = float2( max( hullC.x, hullF.x ), min( hullC.y, hullF.y ) );
@@ -830,6 +982,34 @@ mediaLayerStep_t MediaLayerChartStep( mediaLayerCore_t L, float3 pa, float3 pb, 
 	st.lf1 = ( Lf.y - Lf.x ) - dz;
 	st.m0 = va.z;
 	st.dm = vb.z - va.z;
+	st.mS = 0.0;
+	if( MediaLayerRimByHeight( L ) )
+	{
+		// M1c: the rim over the dome's height: in the band ( c0 = h0 + ezp S under the rim; the knots end a step at its edge )
+		// m = c0 / rim times the other modulation, taken as the dome term at its mean and the linear part through the ends
+		// ( h0 / rim m_j + ezp / rim S_j ( m_j - mbar ): no division by c0, and exact without interior noise )
+		const float rim = L.edge2.y;
+		if( st.fr.qn > 0.0 )
+		{
+			const float2 Sj = float2( MediaLayerS( st.fr.s0, st.fr.rho ), MediaLayerS( st.fr.s0 + st.fr.qn, st.fr.rho ) );
+			if( reg.h0 + reg.ezp * MediaLayerS( st.fr.s0 + 0.5 * st.fr.qn, st.fr.rho ) < rim )
+			{
+				const float2 mj = float2( va.z, vb.z );
+				const float mbar = 0.5 * ( va.z + vb.z );
+				const float2 lin = ( reg.h0 / rim ) * mj + ( reg.ezp / rim ) * Sj * ( mj - mbar );
+				st.mS = ( reg.ezp / rim ) * mbar;
+				st.m0 = lin.x;
+				st.dm = lin.y - lin.x;
+			}
+		}
+		else
+		{
+			// a step whose plan point does not move: the fade at that point
+			const float fade = saturate( MediaLayerShapeCeiling( L, pa.x, pa.y ) / rim );
+			st.m0 *= fade;
+			st.dm *= fade;
+		}
+	}
 	return st;
 }
 

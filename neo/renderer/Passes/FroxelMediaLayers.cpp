@@ -29,6 +29,16 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "VolumetricFogPass_cb.h"
 #include "FroxelMediaLayers.h"
 
+// M1c: two media in one slice ( the unified design's 5.1 )
+idCVar r_volumetricMediaDebug( "r_volumetricMediaDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M debug views: 1 each volume's shape ( green ) and padded bounds ( yellow ) as lines, and the fog coloured by its light samples ( green one span, red two, blue the whole slice ); 2 the layers' extinction as white fog; 3 the edge noise ( red where it lifts the ceiling, blue where it lowers it )", 0, 3 );
+static idCVar r_volumetricMediaSpanRule( "r_volumetricMediaSpanRule", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M: where two media share a fog slice, a light sample in each ( 1 ); 0 = one sample in the union of the slice's media ( M1b's rule )" );
+static idCVar r_volumetricMediaSpanSplit( "r_volumetricMediaSpanSplit", "0.2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M: two light samples where the weaker of two media in a slice holds more than this share of its scattering", 0.01f, 0.5f );
+
+float FroxelMediaLayers::SpanRule()
+{
+	return r_volumetricMediaSpanRule.GetBool() ? idMath::ClampFloat( 0.01f, 0.5f, r_volumetricMediaSpanSplit.GetFloat() ) : 0.0f;
+}
+
 // the store scale of the froxel volumes ( VolumetricFogPass.cpp FROXEL_STORE_SCALE ): the adapter's alone, the layers work in plain units
 static const float LAYERS_STORE_SCALE = 1024.0f;
 const float FroxelMediaLayers::MAX_FOOTPRINT = 64.0f;
@@ -37,7 +47,8 @@ const float FroxelMediaLayers::MAX_FOOTPRINT = 64.0f;
 struct froxelLayerConstants_t
 {
 	idVec4	parms;		// x the view's volumes, y 1 where the plain pass ran first, z the store scale, w the largest vertical footprint
-	idVec4	origin;		// xyz the dispatch's first column, row and slice
+	idVec4	origin;		// xyz the dispatch's first column, row and slice, w the span rule ( M1c )
+	idVec4	debug;		// M1c: x r_volumetricMediaDebug ( 2 density, 3 edge noise, 1 the samples' spans ), yzw 0
 };
 
 FroxelMediaLayers::FroxelMediaLayers()
@@ -77,8 +88,10 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 		nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 3 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
-		nvrhi::BindingLayoutItem::Texture_UAV( 1 )
+		nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 2 )
 	};
 	layout = device->createBindingLayout( layoutDesc );
 	if( shader && layout )
@@ -111,6 +124,13 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 	layerDesc.initialState = nvrhi::ResourceStates::ShaderResource;
 	layerDesc.keepInitialState = true;
 	layers = device->createBuffer( layerDesc );
+	nvrhi::BufferDesc elementDesc;
+	elementDesc.byteSize = ( MAX_MEDIA_ELEMENTS + MAX_MEDIA_VIEW_VOLUMES ) * sizeof( mediaGpuElement_t );
+	elementDesc.structStride = sizeof( mediaGpuElement_t );
+	elementDesc.debugName = "Fog/MediaElements";
+	elementDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	elementDesc.keepInitialState = true;
+	elements = device->createBuffer( elementDesc );
 	if( !pipeline || !spanSupported )
 	{
 		common->Warning( "VolumetricFogPass: the placed volumes' media pass could not be made%s: no placed volume is drawn", spanSupported ? "" : " ( R8G8_UNORM storage images are not supported )" );
@@ -130,6 +150,7 @@ void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout
 {
 	nvrhi::BindingLayoutDesc desc = injectLayout;
 	desc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 17 ) );
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 18 ) );		// M1c
 	const int g = glow ? 1 : 0;
 	injectLayouts[g] = device->createBindingLayout( desc );
 	for( int c = 0; c < 2; c++ )
@@ -178,6 +199,14 @@ bool FroxelMediaLayers::CheckSpan( nvrhi::ITexture* media )
 	desc.keepInitialState = true;
 	desc.debugName = "Fog/MediaSpan";
 	span = device->createTexture( desc );
+	// M1c: the second sample's span, its share and the rule
+	desc.format = nvrhi::Format::RGBA8_UNORM;
+	desc.debugName = "Fog/MediaSpan2";
+	span2 = device->createTexture( desc );
+	if( !span2 )
+	{
+		span = nullptr;
+	}
 	return span != nullptr;
 }
 
@@ -309,6 +338,7 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 	{
 		commandList->writeBuffer( volumes, mv->volumes, mv->numVolumes * sizeof( mediaGpuVolume_t ) );
 		commandList->writeBuffer( layers, mv->layers, mv->numLayers * sizeof( mediaGpuLayer_t ) );
+		commandList->writeBuffer( elements, mv->elements, mv->numElements * sizeof( mediaGpuElement_t ) );
 	}
 	return running;
 }
@@ -327,7 +357,8 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 	}
 	froxelLayerConstants_t c;
 	c.parms.Set( ( float )view->numVolumes, plainRan ? 1.0f : 0.0f, LAYERS_STORE_SCALE, MAX_FOOTPRINT );
-	c.origin.Set( ( float )originX, ( float )originY, ( float )originZ, 0.0f );
+	c.origin.Set( ( float )originX, ( float )originY, ( float )originZ, SpanRule() );
+	c.debug.Set( ( float )idMath::ClampInt( 0, 3, r_volumetricMediaDebug.GetInteger() ), 0.0f, 0.0f, 0.0f );
 	commandList->writeBuffer( constants, &c, sizeof( c ) );
 	nvrhi::BindingSetDesc setDesc;
 	setDesc.bindings =
@@ -337,11 +368,13 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 		nvrhi::BindingSetItem::Texture_SRV( 1, columns ),
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, volumes ),
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 3, layers ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 4, elements ),
 		nvrhi::BindingSetItem::Texture_UAV( 0, media ),
-		nvrhi::BindingSetItem::Texture_UAV( 1, span )
+		nvrhi::BindingSetItem::Texture_UAV( 1, span ),
+		nvrhi::BindingSetItem::Texture_UAV( 2, span2 )
 	};
 	// the set is made again when a volume it names is another ( the grid changed )
-	nvrhi::IResource* const key[4] = { froxelConstants, columns, media, span.Get() };
+	nvrhi::IResource* const key[4] = { froxelConstants, columns, media, span.Get() };		// span2 is made with span
 	if( !kernelSet || memcmp( key, kernelSetKey, sizeof( key ) ) != 0 )
 	{
 		kernelSet = device->createBindingSet( setDesc, layout );
@@ -388,6 +421,7 @@ nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( bool glow )
 	{
 		nvrhi::BindingSetDesc desc = injectDescs[g];
 		desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 17, span ) );
+		desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 18, span2 ) );		// M1c
 		injectSets[g] = device->createBindingSet( desc, injectLayouts[g] );
 		injectSetSpan[g] = span.Get();
 	}
@@ -464,16 +498,17 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 				const idVec3 z = vol.frame[2].ToVec3();
 				const double footprintH = Max( sizeX, sizeY );
 				const double footprintV = Min( fabs( right * z ) * sizeX + fabs( up * z ) * sizeY, ( double )MAX_FOOTPRINT );
-				double tau = 0.0, tauPoint = 0.0;
 				for( int l = ( int )vol.info.x; l < ( int )( vol.info.x + vol.info.y ); l++ )
 				{
 					mediaLayerCore_t core;
 					R_MediaGpuLayerToCore( view->layers[l], core );
-					tau += R_MediaLayerOpticalDepth( core, a, b, 4, footprintH, footprintV, NULL, NULL, NULL );
-					tauPoint += R_MediaLayerOpticalDepth( core, pa, pb, 4, footprintH, footprintV, NULL, NULL, NULL );
+					const double tau = R_MediaLayerOpticalDepth( core, a, b, 4, footprintH, footprintV, NULL, NULL, NULL );
+					const double tauPoint = R_MediaLayerOpticalDepth( core, pa, pb, 4, footprintH, footprintV, NULL, NULL, NULL );
+					// M1c: each layer's own element
+					const idVec4& sigma = view->elements[idMath::ClampInt( 0, view->numElements - 1, core.element )].sigma;
+					sum += sigma * ( float )( tau / pieceLength );
+					pointTau += sigma.w * ( tauPoint / 0.01 ) * pieceLength;
 				}
-				sum += vol.sigma * ( float )( tau / pieceLength );
-				pointTau += vol.sigma.w * ( tauPoint / 0.01 ) * pieceLength;
 			}
 			probeExact[c][k] = sum;
 			exactT *= exp( -( double )sum.w * pieceLength );

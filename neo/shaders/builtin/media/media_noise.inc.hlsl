@@ -10,11 +10,12 @@
 #ifndef MEDIA_NOISE_INC_HLSL
 #define MEDIA_NOISE_INC_HLSL
 
-#define MEDIA_NOISE_TEST			0	// the model's stand-in ( two products of sines ): the core's fixed cases only
+#define MEDIA_NOISE_NONE			0	// off ( V4's FOG_NOISE_NONE )
 #define MEDIA_NOISE_FBM				1	// gradient-noise fBm: soft lumps
 #define MEDIA_NOISE_WORLEY			2	// cellular: 1 - F1 ( metric 0 ), F2 - F1 ( metric 1 )
 #define MEDIA_NOISE_PERLINWORLEY	3	// fBm remapped by Worley's fBm
 #define MEDIA_NOISE_CURL			4	// the curl of a noise potential: a warp of the points later slots read
+#define MEDIA_NOISE_TEST			5	// the reference model's stand-in ( two products of sines, media_layers.inc.hlsl ): the core's fixed cases
 
 #define MEDIA_OP_MULTIPLY	0
 #define MEDIA_OP_ADD		1
@@ -208,6 +209,78 @@ float MediaDensitySlots( float4 kind1, float4 shape1, float4 kind2, float4 shape
 		}
 	}
 	return v;
+}
+
+/*
+	THE STEP RULE'S VIEW OF A SLOT ( the core's MediaLayerStepPlan ). A step's linear surface misses a noise of curvature K
+	( per unit^2, times the amplitude ) by at most K h^2 / 8, and a kinked one ( Worley's cones and creases, slope L ) by
+	L h / 2. Every kept octave counts by its share of the fBm and its fade at the width ( Neon's read of M1c: the finest
+	octave alone over- or under-counts with the gain ). Gradient noise's 0.5 + 0.5 g has a curvature of about 6.5 a cell^2
+	( Neon's estimate; the brute-force gate of mediaLayersTest checks it ), Worley's 1 - F1 a slope of 1 a cell, F2 - F1 of 2.
+*/
+float MediaSlotCurvature( float type )
+{
+	return ( uint( type ) == MEDIA_NOISE_WORLEY ) ? 0.0 : 6.5;
+}
+
+float MediaSlotSlope( float type, float metric )
+{
+	const uint t = uint( type );
+	return ( t == MEDIA_NOISE_WORLEY || t == MEDIA_NOISE_PERLINWORLEY ) ? ( ( uint( metric ) == 1 ) ? 2.0 : 1.0 ) : 0.0;
+}
+
+// the step count a plan length needs for a slot of the given amplitude and tolerance, its octaves faded at width
+float MediaSlotNeed( float4 kind, float frequency, float gain, float amplitude, float tol, float plan, float width )
+{
+	const uint octaves = clamp( uint( kind.z ), 1u, 8u );
+	const float k2 = MediaSlotCurvature( kind.x );
+	const float k1 = MediaSlotSlope( kind.x, kind.w );
+	float total = 0.0;
+	float amp = 1.0;
+	for( uint o = 0; o < octaves; o++ )
+	{
+		total += amp;
+		amp *= gain;
+	}
+	float c2 = 0.0;
+	float c1 = 0.0;
+	amp = 1.0 / max( total, 1e-6 );
+	float f = frequency;
+	for( uint j = 0; j < octaves; j++ )
+	{
+		const float fade = saturate( log2( max( 1.0 / max( f, 1e-12 ), 1e-12 ) / max( width, 1e-12 ) ) );
+		c2 += amp * fade * f * f;
+		c1 += amp * fade * f;
+		amp *= gain;
+		f *= 2.0;
+	}
+	return max( plan * sqrt( amplitude * k2 * c2 / ( 8.0 * tol ) ), plan * amplitude * k1 * c1 / ( 2.0 * tol ) );
+}
+
+// the width ( V4's cut: an octave whose cell is under it is out, faded in to twice it ) at which a slot's need falls to N
+// steps: the octaves from the coarsest are added until the need passes N, and the one that passes it is faded by the
+// fraction that keeps N, so the width moves continuously with the plan length. At least the footprint
+float MediaSlotCutWidth( float4 kind, float frequency, float gain, float amplitude, float tol, float plan, float N, float footprint )
+{
+	if( MediaSlotNeed( kind, frequency, gain, amplitude, tol, plan, footprint ) <= N )
+	{
+		return footprint;
+	}
+	const uint octaves = clamp( uint( kind.z ), 1u, 8u );
+	float before = 0.0;
+	for( uint o = 0; o < octaves; o++ )
+	{
+		const float cell = 1.0 / max( frequency * exp2( float( o ) ), 1e-12 );
+		// the need with octaves 0 .. o whole: a width of half the cell of octave o keeps it whole and drops the finer
+		const float after = MediaSlotNeed( kind, frequency, gain, amplitude, tol, plan, max( 0.5 * cell, footprint ) );
+		if( after > N )
+		{
+			const float frac = saturate( ( N - before ) / max( after - before, 1e-12 ) );
+			return max( cell / exp2( frac ), footprint );
+		}
+		before = after;
+	}
+	return footprint;
 }
 
 #endif // MEDIA_NOISE_INC_HLSL

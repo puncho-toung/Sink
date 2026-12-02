@@ -17,7 +17,8 @@
 struct froxelLayerConstants_t
 {
 	float4 parms;		// x = the view's volumes, y = 1 where the plain media pass ran first ( add to its sum ), z = the store scale, w = the largest vertical footprint
-	float4 origin;		// xyz = the dispatch's first column, row and slice ( V8's box, its column and row rounded down to 8 ), w = 0
+	float4 origin;		// xyz = the dispatch's first column, row and slice ( V8's box, its column and row rounded down to 8 ), w = the span rule ( M1c: 0 M1b's union, else two samples where the weaker of two media holds more than this share of the scattering )
+	float4 debug;		// M1c: x the debug view ( r_volumetricMediaDebug: 1 the samples' spans, 2 density, 3 edge noise ), yzw 0
 };
 
 // *INDENT-OFF*
@@ -28,9 +29,65 @@ cbuffer c_Layers : register( b0 )
 Texture2D<float> t_Columns : register( t1 );						// the farthest surface of each column ( froxel_columns.cs.hlsl )
 StructuredBuffer<mediaGpuVolume_t> t_Volumes : register( t2 );		// the view's placed volumes ( renderer/MediaVolume.h )
 StructuredBuffer<mediaLayerCore_t> t_Layers : register( t3 );		// their layers
+StructuredBuffer<mediaGpuElement_t> t_Elements : register( t4 );	// M1c: the view's element table ( a layer's info.x )
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Media : register( u0 );
 VK_IMAGE_FORMAT( "rg8" ) RWTexture3D<float2> u_Span : register( u1 );
+VK_IMAGE_FORMAT( "rgba8" ) RWTexture3D<float4> u_Span2 : register( u2 );		// M1c: the second sample's span, its share, the rule
 // *INDENT-ON*
+
+/*
+	M1c: two media in one slice. The layers' contributions ( each its span of the slice and its scattering ) are kept in at
+	most two groups; a third is merged into the pair whose spans are nearest ( the gap between them; an overlap is a negative
+	gap ). The walk is in the volumes' and layers' fixed order, so a still view groups the same way every frame.
+*/
+float2 FroxelSpanHull( float2 a, float2 b )
+{
+	return float2( min( a.x, b.x ), max( a.y, b.y ) );
+}
+
+void FroxelSpanGroupAdd( float2 span, float s, inout float4 g, inout float2 gs, inout uint n )
+{
+	if( n == 0 )
+	{
+		g.xy = span;
+		gs.x = s;
+		n = 1;
+		return;
+	}
+	if( n == 1 )
+	{
+		g.zw = span;
+		gs.y = s;
+		n = 2;
+		return;
+	}
+	const float gapAB = max( g.x, g.z ) - min( g.y, g.w );
+	const float gapAC = max( g.x, span.x ) - min( g.y, span.y );
+	const float gapBC = max( g.z, span.x ) - min( g.w, span.y );
+	if( gapAB <= gapAC && gapAB <= gapBC )
+	{
+		g.xy = FroxelSpanHull( g.xy, g.zw );
+		gs.x += gs.y;
+		g.zw = span;
+		gs.y = s;
+	}
+	else if( gapAC <= gapBC )
+	{
+		g.xy = FroxelSpanHull( g.xy, span );
+		gs.x += s;
+	}
+	else
+	{
+		g.zw = FroxelSpanHull( g.zw, span );
+		gs.y += s;
+	}
+}
+
+// a span rounded outward to the store's steps
+float2 FroxelSpanStore( float2 span )
+{
+	return float2( floor( saturate( span.x ) * 255.0 ) / 255.0, ceil( saturate( span.y ) * 255.0 ) / 255.0 );
+}
 
 // the volumes whose sphere meets the thread group's slab, one bit a volume ( at most 64: one a thread tests them )
 groupshared uint s_Hits[2];
@@ -125,6 +182,14 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 
 	float4 layered = float4( 0.0, 0.0, 0.0, 0.0 );
 	float2 occupied = float2( 1.0, 0.0 );
+	// M1c: the placed layers' groups; the other medium ( the global fog, V4's list: over the whole slice ) is held apart and
+	// joins at the end ( Neon's read: a faint global fog must not take a group's place or swallow a thin layer's span )
+	float4 groups = float4( 1.0, 0.0, 1.0, 0.0 );
+	float2 groupScatter = float2( 0.0, 0.0 );
+	uint numGroups = 0;
+	const float otherScatter = dot( medium.rgb, ( 1.0 / 3.0 ).xxx ) * pieceLength / layerConstants.parms.z;	// in the layers' units ( sigma_s tau )
+	const uint debugMode = uint( layerConstants.debug.x );		// M1c: r_volumetricMediaDebug
+	float2 edgeDebug = float2( 0.0, 0.0 );						// the edge noise weighted by the optical depth, the weight
 	[loop]
 	while( any( hits != 0 ) )
 	{
@@ -137,7 +202,10 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const float3 b = MediaVolumeFrame( vol, p1 );
 		const float3 zAxis = vol.frame[2].xyz;
 		const float footprintV = min( abs( dot( froxel.viewRight.xyz, zAxis ) ) * size.x + abs( dot( froxel.viewUp.xyz, zAxis ) ) * size.y, layerConstants.parms.w );
+		// M1c: each layer its own element; the optical depths of consecutive layers of one element are summed first and
+		// multiplied once ( a volume whose layers share an element sums as M1b did )
 		float tau = 0.0;
+		uint runElement = 0xFFFFFFFFu;
 		const uint first = uint( vol.info.x );
 		const uint last = first + uint( vol.info.y );
 		for( uint l = first; l < last; l++ )
@@ -149,20 +217,111 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			}
 			float3 stepInfo;
 			float2 occ;
-			tau += MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, 1.0, stepInfo, occ );
+			const uint element = uint( L.info.x );
+			if( element != runElement )
+			{
+				if( runElement != 0xFFFFFFFFu )
+				{
+					layered += t_Elements[ runElement ].sigma * tau;
+				}
+				tau = 0.0;
+				runElement = element;
+			}
+			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, 1.0, stepInfo, occ );
+			tau += tauLayer;
+			if( debugMode == 3 && tauLayer > 0.0 )
+			{
+				const float3 mid = 0.5 * ( a + b );
+				edgeDebug += float2( MediaLayerAt( L, mid.x, mid.y, stepInfo.yz, 1.0 ).w * tauLayer, tauLayer );
+			}
 			if( occ.y > occ.x )
 			{
 				occupied = float2( min( occupied.x, occ.x ), max( occupied.y, occ.y ) );
+				// M1c: the layer's scattering ( the mean of its sigma_s over the channels: no hue weighs more ) joins a group
+				const float scatter = dot( t_Elements[ element ].sigma.rgb, ( 1.0 / 3.0 ).xxx ) * tauLayer;
+				if( scatter > 0.0 )
+				{
+					FroxelSpanGroupAdd( occ, scatter, groups, groupScatter, numGroups );
+				}
 			}
 		}
-		layered += vol.sigma * tau;
+		if( runElement != 0xFFFFFFFFu )
+		{
+			layered += t_Elements[ runElement ].sigma * tau;
+		}
 	}
 	medium += layered * ( layerConstants.parms.z / max( pieceLength, 1e-6 ) );
+	if( debugMode >= 2 )
+	{
+		// M1c: the debug views: the layers' extinction as white fog ( 2 ), or tinted by the edge noise ( 3 )
+		const float t = layered.a * ( layerConstants.parms.z / max( pieceLength, 1e-6 ) );
+		const float n = ( edgeDebug.y > 0.0 ) ? edgeDebug.x / edgeDebug.y : 0.0;
+		medium = ( debugMode == 2 ) ? t.xxxx : float4( t * saturate( 0.5 + 2.0 * n ), 0.3 * t, t * saturate( 0.5 - 2.0 * n ), t );
+	}
 
 	// the store's bound: a sum past it is scaled down whole, so that the medium keeps its albedo
 	const float largest = max( medium.a, max( medium.r, max( medium.g, medium.b ) ) );
 	u_Media[ froxelId ] = medium * min( 1.0, froxel.viewUp.w / max( largest, 1e-20 ) );
 	// the span, rounded outward to the store's steps; the whole slice where another medium is or no layer is
-	const bool whole = other || occupied.y <= occupied.x;
-	u_Span[ froxelId ] = whole ? float2( 0.0, 1.0 ) : float2( floor( saturate( occupied.x ) * 255.0 ) / 255.0, ceil( saturate( occupied.y ) * 255.0 ) / 255.0 );
+	if( layerConstants.origin.w <= 0.0 )
+	{
+		// M1b's rule: the union of everything in the slice, one sample
+		const bool whole = other || occupied.y <= occupied.x;
+		u_Span[ froxelId ] = whole ? float2( 0.0, 1.0 ) : float2( floor( saturate( occupied.x ) * 255.0 ) / 255.0, ceil( saturate( occupied.y ) * 255.0 ) / 255.0 );
+		return;
+	}
+	// M1c ( the unified design's 5.1 ): the other medium is a group over the whole slice. Beside two placed groups it adds its
+	// weight to the stronger where it is the weakest of the three, else the weaker placed group joins it ( the whole slice ).
+	// Where both groups left hold more than a fifth of the scattering, a sample in each, the second weighted by its share; else
+	// one sample in the stronger group ( the union is the failing form: a sample in the gap between two media ). Two samples
+	// are flagged by the first span stored reversed ( x > y ): the inject reads the second span volume only there
+	if( other )
+	{
+		const float otherWeight = max( otherScatter, 1e-20 );
+		if( numGroups < 2 )
+		{
+			FroxelSpanGroupAdd( float2( 0.0, 1.0 ), otherWeight, groups, groupScatter, numGroups );
+		}
+		else if( otherWeight <= min( groupScatter.x, groupScatter.y ) )
+		{
+			groupScatter += ( groupScatter.x >= groupScatter.y ) ? float2( otherWeight, 0.0 ) : float2( 0.0, otherWeight );
+		}
+		else if( groupScatter.x <= groupScatter.y )
+		{
+			groups.xy = float2( 0.0, 1.0 );
+			groupScatter.x += otherWeight;
+		}
+		else
+		{
+			groups.zw = float2( 0.0, 1.0 );
+			groupScatter.y += otherWeight;
+		}
+	}
+	const float total = groupScatter.x + groupScatter.y;
+	uint spanKind = 0;		// M1c debug 1: 0 the whole slice, 1 one span, 2 two samples
+	if( numGroups == 0 )
+	{
+		u_Span[ froxelId ] = float2( 0.0, 1.0 );
+	}
+	else if( numGroups == 2 && min( groupScatter.x, groupScatter.y ) > layerConstants.origin.w * total )
+	{
+		const float2 first = FroxelSpanStore( groups.xy );
+		// reversed; at least one step wide, so that it reads reversed
+		const float lo = min( first.x, 254.0 / 255.0 );
+		u_Span[ froxelId ] = float2( max( first.y, lo + 1.0 / 255.0 ), lo );
+		u_Span2[ froxelId ] = float4( FroxelSpanStore( groups.zw ), groupScatter.y / total, 0.0 );
+		spanKind = 2;
+	}
+	else
+	{
+		const float2 strong = ( numGroups == 2 && groupScatter.y > groupScatter.x ) ? groups.zw : groups.xy;
+		u_Span[ froxelId ] = FroxelSpanStore( strong );
+		spanKind = ( strong.x > 0.0 || strong.y < 1.0 ) ? 1 : 0;
+	}
+	if( debugMode == 1 && medium.a > 0.0 )
+	{
+		const float3 tint = ( spanKind == 2 ) ? float3( 1.0, 0.1, 0.1 ) : ( ( spanKind == 1 ) ? float3( 0.1, 1.0, 0.1 ) : float3( 0.1, 0.1, 1.0 ) );
+		const float t = min( medium.a, froxel.viewUp.w );
+		u_Media[ froxelId ] = float4( tint * t, t );
+	}
 }

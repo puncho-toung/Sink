@@ -49,6 +49,25 @@ enum mediaLayerShape_t
 	MEDIA_SHAPE_CAPSULE_Z	= 3		// standing on z: radius ex ( = ey ), total half height ez
 };
 
+// M1c: the noise slots' kinds and operations ( media_noise.inc.hlsl, V4's numbers; TEST is the reference model's stand-in )
+enum mediaNoiseType_t
+{
+	MEDIA_NOISE_NONE			= 0,
+	MEDIA_NOISE_FBM				= 1,
+	MEDIA_NOISE_WORLEY			= 2,
+	MEDIA_NOISE_PERLINWORLEY	= 3,
+	MEDIA_NOISE_CURL			= 4,
+	MEDIA_NOISE_TEST			= 5
+};
+
+enum mediaNoiseOp_t
+{
+	MEDIA_OP_MULTIPLY	= 0,
+	MEDIA_OP_ADD		= 1,
+	MEDIA_OP_ERODE		= 2,
+	MEDIA_OP_REMAP		= 3
+};
+
 // one layer in its volume's frame ( z up ), plain units ( not the fog's store scale )
 struct mediaLayerCore_t
 {
@@ -68,6 +87,12 @@ struct mediaLayerCore_t
 	double	interiorFreq;
 	int		element;		// M1c: the element index in the caller's element table ( the core does not read it )
 	double	anchor;			// M1c: the thickness scale's anchor: 0 the floor stays ( a low layer ), 1 the ceiling stays ( a high layer )
+	double	rimForm;		// M1c: 0 the rim fades over the plan inset, 1 over the dome's height ( an ellipsoid, a lying capsule )
+	double	noise3[4];		// M1c: slot 3, the edge: type ( mediaNoiseType_t; frequency noiseFreq, seed noiseSeed ), octaves, gain, metric
+	double	noise1[4];		// M1c: slot 1, the density: type, op, octaves, metric ( MEDIA_NOISE_TEST: the stand-in, interior and interiorFreq )
+	double	shape1[4];		//		frequency, gain, strength, bias
+	double	noise2[4];		// M1c: slot 2
+	double	shape2[4];
 };
 
 /*

@@ -38,7 +38,14 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 idCVar r_volumetricMediaVolumes( "r_volumetricMediaVolumes", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M: placed fog volumes ( layered height fields ) reach the views; 0 = no volume reaches any view ( the picture as before track M )" );
 static idCVar r_volumetricMediaTest( "r_volumetricMediaTest", "", CVAR_RENDERER | CVAR_NEW, "test: placed fog volumes in the view's world, ';' between them: \"kind x y z ex ey ez D [key=value ...]\", kind box, ellipsoid ( sphere ), capx, capz; "
-									 "keys bottom top density soft edge=top,bottom freq seed bias rim interior=amount,freq albedo angles=pitch,yaw,roll vel=x,y,z ( units a second of game time ) n=count step=units ( count copies on a square grid in x and y, step apart ); empty = none" );
+									 "keys bottom top density soft edge=top,bottom freq seed bias rim interior=amount,freq ( M1c: noise=type,octaves,gain,metric slot1=type,op,octaves,metric,freq,gain,strength,bias slot2= rimform=0|1 element=N anchor=0|1 ) albedo angles=pitch,yaw,roll vel=x,y,z ( units a second of game time ) n=count step=units ( count copies on a square grid in x and y, step apart ); empty = none" );
+
+static idCVar r_volumetricMediaTestElements( "r_volumetricMediaTestElements", "", CVAR_RENDERER | CVAR_NEW, "test ( M1c ): the primary world's element table from index 0, ';' between entries: \"D r g b [g]\" ( distance, albedo per channel, phase g ); a test layer takes one with element=N; empty = no element" );
+
+static idCVar r_volumetricMediaTestClock( "r_volumetricMediaTestClock", "-1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "test ( M1c ): the time in ms that moves the test volumes ( vel= ); -1 = the view's game time" );
+static idCVar r_volumetricMediaNoisyMax( "r_volumetricMediaNoisyMax", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M: the nearest this many volumes with noise draw it; the rest draw their mean look without billows ( the noise's budget )", 0, MAX_MEDIA_VIEW_VOLUMES );
+
+extern idCVar r_volumetricMediaDebug;		// M1c ( Passes/FroxelMediaLayers.cpp )
 
 static int	mediaScatterDefs = 0;		// live defs with an albedo above 0, in every world ( R_MediaVolumesMayScatter )
 static int	mediaChangeSerial = 0;		// the last change stamp given ( idRenderMediaLocal::changeCount )
@@ -63,9 +70,57 @@ static float R_MediaVolumePadding( const renderMedia_t& m )
 	return reach + 1.0f;
 }
 
+// M1c: a volume whose layers have noise ( the budget's count )
+static bool R_MediaHasNoise( const renderMedia_t& m )
+{
+	for( int i = 0; i < m.numLayers; i++ )
+	{
+		const renderMediaLayer_t& l = m.layers[i];
+		if( ( l.edgeTop + l.edgeBottom > 0.0f && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY )
+				|| ( l.slots[0].type >= MEDIA_NOISE_FBM && l.slots[0].type <= MEDIA_NOISE_CURL ) || ( l.slots[1].type >= MEDIA_NOISE_FBM && l.slots[1].type <= MEDIA_NOISE_CURL ) )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 static bool R_MediaScatters( const renderMedia_t& m )
 {
+	// M1c: a layer of the world's element table may scatter whatever the volume's own albedo ( the table can change )
+	for( int i = 0; i < m.numLayers; i++ )
+	{
+		if( m.layers[i].element >= 0 )
+		{
+			return true;
+		}
+	}
 	return m.albedo > 0.0f && m.distance > 0.0f && m.numLayers > 0;
+}
+
+/*
+====================
+idRenderWorldLocal::SetMediaElement ( M1c )
+====================
+*/
+void idRenderWorldLocal::SetMediaElement( int index, const renderMediaElement_t& element )
+{
+	if( index < 0 || index >= MAX_MEDIA_ELEMENTS )
+	{
+		return;
+	}
+	renderMediaElement_t e = element;
+	e.distance = Max( e.distance, 0.0f );
+	for( int i = 0; i < 3; i++ )
+	{
+		e.albedo[i] = idMath::ClampFloat( 0.0f, 1.0f, e.albedo[i] );
+	}
+	e.phaseG = idMath::ClampFloat( -0.99f, 0.99f, e.phaseG );
+	if( memcmp( &e, &mediaElements[index], sizeof( e ) ) != 0 )
+	{
+		mediaElements[index] = e;
+		mediaElementStamp++;
+	}
 }
 
 static void R_MediaDeriveBounds( idRenderMediaLocal* def )
@@ -93,6 +148,26 @@ static void R_MediaSanitize( renderMedia_t& m )
 		l.rim = Max( l.rim, 0.0f );
 		l.interior = idMath::ClampFloat( 0.0f, 1.0f, l.interior );
 		l.noiseBias = idMath::ClampFloat( -0.5f, 0.5f, l.noiseBias );
+		l.element = idMath::ClampInt( -1, MAX_MEDIA_ELEMENTS - 1, l.element );
+		l.edgeType = idMath::ClampInt( MEDIA_NOISE_NONE, MEDIA_NOISE_TEST, l.edgeType );
+		l.edgeOctaves = idMath::ClampInt( 1, 8, l.edgeOctaves );
+		l.edgeGain = idMath::ClampFloat( 0.0f, 1.0f, l.edgeGain );
+		l.edgeMetric = idMath::ClampInt( 0, 1, l.edgeMetric );
+		l.noiseFreq = Max( l.noiseFreq, 0.0f );
+		l.rimForm = idMath::ClampInt( 0, 1, l.rimForm );
+		for( int s = 0; s < 2; s++ )
+		{
+			renderMediaSlot_t& slot = l.slots[s];
+			slot.type = idMath::ClampInt( MEDIA_NOISE_NONE, MEDIA_NOISE_TEST, slot.type );
+			slot.op = idMath::ClampInt( MEDIA_OP_MULTIPLY, MEDIA_OP_REMAP, slot.op );
+			slot.octaves = idMath::ClampInt( 1, 8, slot.octaves );
+			slot.metric = idMath::ClampInt( 0, 1, slot.metric );
+			slot.frequency = Max( slot.frequency, 0.0f );
+			slot.gain = idMath::ClampFloat( 0.0f, 1.0f, slot.gain );
+			slot.strength = idMath::ClampFloat( -64.0f, 64.0f, slot.strength );
+			slot.bias = idMath::ClampFloat( -1.0f, 1.0f, slot.bias );
+		}
+		l.anchor = ( l.anchor >= 0.5f ) ? 1.0f : 0.0f;
 	}
 	m.extents.x = Max( m.extents.x, 0.01f );
 	m.extents.y = Max( m.extents.y, 0.01f );
@@ -229,6 +304,27 @@ static bool R_MediaParseFloats( const char* value, float* out, int count )
 	return n == count;
 }
 
+// M1c: up to max numbers, ',' between them; returns how many were read ( the rest of out keeps its defaults )
+static int R_MediaParseN( const char* value, float* out, const int max )
+{
+	idStr v( value );
+	v.Replace( ",", " " );
+	const char* p = v.c_str();
+	int n = 0;
+	while( n < max )
+	{
+		char* end = NULL;
+		const float x = strtof( p, &end );
+		if( end == p )
+		{
+			break;
+		}
+		out[n++] = x;
+		p = end;
+	}
+	return n;
+}
+
 static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 {
 	idStrList entries;
@@ -271,6 +367,18 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 		l.density = 1.0f;
 		l.softness = 8.0f;
 		l.noiseFreq = 0.02f;
+		l.element = -1;
+		// M1c: the edge noise is V4's fBm in 2D, three octaves; the rim over the dome's height
+		l.edgeType = MEDIA_NOISE_FBM;
+		l.edgeOctaves = 3;
+		l.edgeGain = 0.5f;
+		l.rimForm = 1;
+		for( int s = 0; s < 2; s++ )
+		{
+			l.slots[s].octaves = 3;
+			l.slots[s].gain = 0.5f;
+			l.slots[s].strength = 1.0f;
+		}
 		idVec3 velocity( 0.0f, 0.0f, 0.0f );
 		int count = 1;
 		float step = 0.0f;
@@ -304,6 +412,7 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 			const idStr key = keys[i].Left( eq );
 			const char* value = keys[i].c_str() + eq + 1;
 			float f[3] = { 0.0f, 0.0f, 0.0f };
+			float g[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 1.0f, 0.0f };
 			if( key.Icmp( "bottom" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.bottom = f[0]; }
 			else if( key.Icmp( "top" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.top = f[0]; }
 			else if( key.Icmp( "density" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.density = f[0]; }
@@ -313,7 +422,36 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 			else if( key.Icmp( "seed" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.noiseSeed = f[0]; }
 			else if( key.Icmp( "bias" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.noiseBias = f[0]; }
 			else if( key.Icmp( "rim" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.rim = Max( f[0], 0.0f ); }
-			else if( key.Icmp( "interior" ) == 0 && R_MediaParseFloats( value, f, 2 ) ) { l.interior = f[0]; l.interiorFreq = f[1]; }
+			else if( key.Icmp( "interior" ) == 0 && R_MediaParseFloats( value, f, 2 ) )
+			{
+				// M1c: patches of thinner fog: slot 1, fBm eroding the density by the amount
+				l.slots[0].type = MEDIA_NOISE_FBM;
+				l.slots[0].op = MEDIA_OP_ERODE;
+				l.slots[0].strength = f[0];
+				l.slots[0].frequency = f[1];
+			}
+			else if( key.Icmp( "noise" ) == 0 && R_MediaParseN( value, g, 4 ) >= 1 )
+			{
+				l.edgeType = ( int )g[0];
+				l.edgeOctaves = ( g[1] > 0.0f ) ? ( int )g[1] : l.edgeOctaves;
+				l.edgeGain = ( g[2] > 0.0f ) ? g[2] : l.edgeGain;
+				l.edgeMetric = ( int )g[3];
+			}
+			else if( ( key.Icmp( "slot1" ) == 0 || key.Icmp( "slot2" ) == 0 ) && R_MediaParseN( value, g, 8 ) >= 5 )
+			{
+				renderMediaSlot_t& slot = l.slots[key.Icmp( "slot1" ) == 0 ? 0 : 1];
+				slot.type = ( int )g[0];
+				slot.op = ( int )g[1];
+				slot.octaves = ( int )g[2];
+				slot.metric = ( int )g[3];
+				slot.frequency = g[4];
+				slot.gain = g[5];
+				slot.strength = g[6];
+				slot.bias = g[7];
+			}
+			else if( key.Icmp( "rimform" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.rimForm = ( int )f[0]; }
+			else if( key.Icmp( "element" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.element = ( int )f[0]; }
+			else if( key.Icmp( "anchor" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.anchor = f[0]; }
 			else if( key.Icmp( "albedo" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { m.albedo = idMath::ClampFloat( 0.0f, 1.0f, f[0] ); }
 			else if( key.Icmp( "vel" ) == 0 && R_MediaParseFloats( value, f, 3 ) ) { velocity.Set( f[0], f[1], f[2] ); }
 			else if( key.Icmp( "angles" ) == 0 && R_MediaParseFloats( value, f, 3 ) ) { m.axis = idAngles( f[0], f[1], f[2] ).ToMat3(); }
@@ -370,6 +508,34 @@ void R_MediaVolumesWorldFreed( idRenderWorldLocal* world )
 
 static void R_MediaTestUpdate( idRenderWorldLocal* world, int gameTimeMs )
 {
+	if( r_volumetricMediaTestElements.IsModified() || ( mediaTestWorld != world && r_volumetricMediaTestElements.GetString()[0] != '\0' ) )
+	{
+		// M1c: the test's element table, index 0 up; the rest emptied
+		r_volumetricMediaTestElements.ClearModified();
+		idStr all( r_volumetricMediaTestElements.GetString() );
+		int index = 0;
+		int start = 0;
+		for( int i = 0; i <= all.Length() && index < MAX_MEDIA_ELEMENTS; i++ )
+		{
+			if( i == all.Length() || all[i] == ';' )
+			{
+				renderMediaElement_t e;
+				memset( &e, 0, sizeof( e ) );
+				const idStr entry = all.Mid( start, i - start );
+				if( sscanf( entry.c_str(), "%f %f %f %f %f", &e.distance, &e.albedo.x, &e.albedo.y, &e.albedo.z, &e.phaseG ) >= 4 )
+				{
+					world->SetMediaElement( index++, e );
+				}
+				start = i + 1;
+			}
+		}
+		renderMediaElement_t empty;
+		memset( &empty, 0, sizeof( empty ) );
+		for( ; index < MAX_MEDIA_ELEMENTS; index++ )
+		{
+			world->SetMediaElement( index, empty );
+		}
+	}
 	if( r_volumetricMediaTest.IsModified() || ( mediaTestWorld != world && r_volumetricMediaTest.GetString()[0] != '\0' ) )
 	{
 		r_volumetricMediaTest.ClearModified();
@@ -385,7 +551,9 @@ static void R_MediaTestUpdate( idRenderWorldLocal* world, int gameTimeMs )
 	{
 		return;
 	}
-	const float seconds = gameTimeMs * 0.001f;
+	// M1c: a clock of the test's own ( r_volumetricMediaTestClock, ms ), so that a gate moves a volume at a steady speed frame
+	// by frame and places a fresh one exactly where it got to
+	const float seconds = ( ( r_volumetricMediaTestClock.GetInteger() >= 0 ) ? r_volumetricMediaTestClock.GetInteger() : gameTimeMs ) * 0.001f;
 	for( int i = 0; i < mediaTests.Num(); i++ )
 	{
 		const mediaTestVolume_t& t = mediaTests[i];
@@ -396,6 +564,53 @@ static void R_MediaTestUpdate( idRenderWorldLocal* world, int gameTimeMs )
 			world->UpdateMediaDef( t.handle, &moved );
 		}
 	}
+}
+
+/*
+====================
+R_MediaLayerSlotsToGpu ( M1c )
+
+A layer's noise slots in the GPU's lanes. quiet: the volume is past the view's budget of noisy volumes
+( r_volumetricMediaNoisyMax ): its slots are off and their value at the widest cut is baked into the density ( the edge
+noise's middle, 0.5, moves nothing but its bias; a density slot's n is its middle plus its bias, through its op ), so the
+volume keeps its mean look without its billows ( Neon's read of M1c: zeroing them alone would pop the density ).
+====================
+*/
+static void R_MediaLayerSlotsToGpu( const renderMediaLayer_t& l, const bool quiet, mediaGpuLayer_t& g )
+{
+	g.noise3.Set( ( float )( quiet ? MEDIA_NOISE_NONE : l.edgeType ), ( float )l.edgeOctaves, l.edgeGain, ( float )l.edgeMetric );
+	idVec4* kinds[2] = { &g.noise1, &g.noise2 };
+	idVec4* shapes[2] = { &g.shape1, &g.shape2 };
+	float baked = 1.0f;
+	for( int s = 0; s < 2; s++ )
+	{
+		const renderMediaSlot_t& slot = l.slots[s];
+		const bool active = slot.type >= MEDIA_NOISE_FBM && slot.type <= MEDIA_NOISE_PERLINWORLEY;
+		if( quiet && active )
+		{
+			const float n = idMath::ClampFloat( 0.0f, 1.0f, 0.5f + slot.bias );
+			if( slot.op == MEDIA_OP_ADD )
+			{
+				baked = idMath::ClampFloat( 0.0f, 1.0f, baked + n * slot.strength );
+			}
+			else if( slot.op == MEDIA_OP_ERODE )
+			{
+				baked = idMath::ClampFloat( 0.0f, 1.0f, ( baked - n * slot.strength ) / Max( 1.0f - n * slot.strength, 1e-3f ) );
+			}
+			else if( slot.op == MEDIA_OP_REMAP )
+			{
+				baked = idMath::ClampFloat( 0.0f, 1.0f, ( baked - n ) / Max( 1.0f - n, 1e-3f ) );
+			}
+			else
+			{
+				baked *= n;
+			}
+		}
+		const int type = quiet && slot.type != MEDIA_NOISE_TEST ? MEDIA_NOISE_NONE : slot.type;
+		kinds[s]->Set( ( float )type, ( float )slot.op, ( float )slot.octaves, ( float )slot.metric );
+		shapes[s]->Set( slot.frequency, slot.gain, slot.strength, slot.bias );
+	}
+	g.span.z *= baked;
 }
 
 /*
@@ -479,6 +694,44 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	mv->ids = ( int* )R_FrameAlloc( numCand * sizeof( int ), FRAME_ALLOC_UNKNOWN );
 	mv->stamps = ( int* )R_FrameAlloc( numCand * sizeof( int ), FRAME_ALLOC_UNKNOWN );
 	mv->worldBounds = ( idBounds* )R_FrameAlloc( numCand * sizeof( idBounds ), FRAME_ALLOC_UNKNOWN );
+	// M1c: the element table: the world's, then each volume's own ( its layers of element -1 )
+	mv->numElements = MAX_MEDIA_ELEMENTS + numCand;
+	mv->elements = ( mediaGpuElement_t* )R_FrameAlloc( mv->numElements * sizeof( mediaGpuElement_t ), FRAME_ALLOC_UNKNOWN );
+	for( int i = 0; i < MAX_MEDIA_ELEMENTS; i++ )
+	{
+		const renderMediaElement_t& e = world->mediaElements[i];
+		const float sigmaT = ( e.distance > 0.0f ) ? MEDIA_OPACITY_AT_D / e.distance : 0.0f;
+		mv->elements[i].sigma.Set( e.albedo.x * sigmaT, e.albedo.y * sigmaT, e.albedo.z * sigmaT, sigmaT );
+		mv->elements[i].phase.Set( e.phaseG, 0.0f, 0.0f, 0.0f );
+	}
+	// M1c: the budget of noisy volumes: past the nearest r_volumetricMediaNoisyMax ( by the box's nearest point, then the
+	// def's order, so equals keep their rank ) a volume draws without noise
+	bool* quiet = ( bool* )R_ClearedFrameAlloc( numCand * sizeof( bool ), FRAME_ALLOC_UNKNOWN );
+	{
+		candidate_t* noisy = ( candidate_t* )R_FrameAlloc( numCand * sizeof( candidate_t ), FRAME_ALLOC_UNKNOWN );
+		int numNoisy = 0;
+		for( int c = 0; c < numCand; c++ )
+		{
+			if( R_MediaHasNoise( world->mediaDefs[cand[c].index]->parms ) )
+			{
+				noisy[numNoisy].distance = cand[c].distance;
+				noisy[numNoisy].index = c;
+				numNoisy++;
+			}
+		}
+		const int noisyMax = idMath::ClampInt( 0, MAX_MEDIA_VIEW_VOLUMES, r_volumetricMediaNoisyMax.GetInteger() );
+		if( numNoisy > noisyMax )
+		{
+			std::sort( noisy, noisy + numNoisy, [&]( const candidate_t& a, const candidate_t& b )
+			{
+				return a.distance < b.distance || ( a.distance == b.distance && cand[a.index].index < cand[b.index].index );
+			} );
+			for( int i = noisyMax; i < numNoisy; i++ )
+			{
+				quiet[noisy[i].index] = true;
+			}
+		}
+	}
 	int layer = 0;
 	for( int c = 0; c < numCand; c++ )
 	{
@@ -497,7 +750,8 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		const float sigmaT = MEDIA_OPACITY_AT_D / m.distance;
 		v.sigma.Set( m.albedo * sigmaT, m.albedo * sigmaT, m.albedo * sigmaT, sigmaT );
 		v.info.Set( ( float )layer, ( float )m.numLayers, 0.0f, 0.0f );
-		mv->scatters = mv->scatters || m.albedo > 0.0f;
+		mv->elements[MAX_MEDIA_ELEMENTS + c].sigma = v.sigma;
+		mv->elements[MAX_MEDIA_ELEMENTS + c].phase.Set( 0.0f, 0.0f, 0.0f, 0.0f );
 		for( int i = 0; i < m.numLayers; i++ )
 		{
 			const renderMediaLayer_t& l = m.layers[i];
@@ -506,10 +760,19 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			g.span.Set( l.bottom, l.top, l.density, l.softness );
 			g.edge.Set( l.edgeTop, l.edgeBottom, l.noiseFreq, l.noiseSeed );
 			g.edge2.Set( l.noiseBias, l.rim, l.interior, l.interiorFreq );
-			g.info.Set( 0.0f, 0.0f, 0.0f, 0.0f );
+			const int element = ( l.element < 0 ) ? MAX_MEDIA_ELEMENTS + c : l.element;
+			g.info.Set( ( float )element, l.anchor, ( float )l.rimForm, 0.0f );
+			R_MediaLayerSlotsToGpu( l, quiet[c], g );
+			mv->scatters = mv->scatters || ( mv->elements[element].sigma.x + mv->elements[element].sigma.y + mv->elements[element].sigma.z ) > 0.0f;
+		}
+		if( r_volumetricMediaDebug.GetInteger() == 1 )
+		{
+			// M1c debug 1: the shape's box ( green ) and the padded bounds ( yellow )
+			world->DebugBox( colorGreen, idBox( m.origin, m.extents, m.axis ) );
+			world->DebugBounds( colorYellow, def->worldBounds );
 		}
 		mv->ids[c] = def->index;
-		mv->stamps[c] = def->changeCount;
+		mv->stamps[c] = def->changeCount + 7919 * world->mediaElementStamp;		// M1c: a changed element table is a changed volume
 		mv->worldBounds[c] = def->worldBounds;
 	}
 	mv->numVolumes = numCand;
@@ -544,4 +807,13 @@ void R_MediaGpuLayerToCore( const mediaGpuLayer_t& g, mediaLayerCore_t& out )
 	out.interiorFreq = g.edge2.w;
 	out.element = ( int )g.info.x;
 	out.anchor = g.info.y;
+	out.rimForm = g.info.z;
+	for( int i = 0; i < 4; i++ )
+	{
+		out.noise3[i] = g.noise3[i];
+		out.noise1[i] = g.noise1[i];
+		out.shape1[i] = g.shape1[i];
+		out.noise2[i] = g.noise2[i];
+		out.shape2[i] = g.shape2[i];
+	}
 }

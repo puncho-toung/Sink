@@ -515,6 +515,8 @@ public:
 	virtual	void			UpdateMediaDef( qhandle_t mediaHandle, const renderMedia_t* media ) = 0;
 	virtual	void			FreeMediaDef( qhandle_t mediaHandle ) = 0;
 	virtual const renderMedia_t* GetRenderMedia( qhandle_t mediaHandle ) const = 0;
+	// M1c: the world's element table ( a render-side table; index 0..MAX_MEDIA_ELEMENTS-1; distance 0 empties a slot )
+	virtual void			SetMediaElement( int index, const renderMediaElement_t& element ) = 0;
 	// ---- TRACK M end ----
 
 	// Force the generation of all light / surface interactions at the start of a level

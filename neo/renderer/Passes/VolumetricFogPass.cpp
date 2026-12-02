@@ -1546,7 +1546,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// the inject runs the code before V8 ( the return's mere presence slowed its lights' loop: 14 us of lights200p under the global
 	// fog ), and the resolve's and the integrate's tests of the switch and the box are uniform and pass ( review O2-12 )
 	const bool clearAir = r_volumetricFogBounds.GetBool() && mediaPath && !furnace && sigmaT <= 0.0f && m_NumMedia == 0;
-	constants.boundsParms.Set( clearAir ? 1.0f : 0.0f, m_LayersOn ? 1.0f : 0.0f, 0.0f, 0.0f );		// TRACK M ( WP-M1b ): y = the span forms read the span volume
+	constants.boundsParms.Set( clearAir ? 1.0f : 0.0f, m_LayersOn ? 1.0f : 0.0f, ( m_LayersOn && FroxelMediaLayers::SpanRule() > 0.0f ) ? 1.0f : 0.0f, 0.0f );		// TRACK M ( WP-M1b ): y = the span forms read the span volume; M1c: z = a fog light's own pass
 	// V8 ( B0 ): the box of the view's bounded media, where B1's clear air holds ( the fog lights the only medium, V4's path: clear air
 	// resolves to clear air whatever the history holds ) and no debug view reads the volume
 	m_BoundsOn = clearAir && r_volumetricFogDebug.GetInteger() == 0;

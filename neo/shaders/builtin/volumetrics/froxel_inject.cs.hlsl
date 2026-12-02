@@ -70,6 +70,7 @@ VK_IMAGE_FORMAT( "r32f" ) RWTexture3D<float> u_NoGlow : register( u2 );
 // ---- TRACK M ( WP-M1b ): the span forms ( froxel_inject_span.cs.hlsl defines FROXEL_MEDIA_SPAN 1; this file's own blob is unchanged ) ----
 #if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
 Texture3D<float2>				t_MediaSpan			: register( t17 );	// where in each slice the placed volumes' layers lie ( froxel_media_layers.cs.hlsl )
+Texture3D<float4>				t_MediaSpan2		: register( t18 );	// M1c: the second sample's span and its share, read where the first span is stored reversed
 #endif
 // ---- TRACK M end ----
 // *INDENT-ON*
@@ -274,6 +275,55 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	}
 #endif
 
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+	// ---- TRACK M ( WP-M1c ): two media in one slice ( the unified design's 5.1 ). Where the media pass found two media that each
+	// hold more than a fifth of the slice's scattering ( it stores the first span reversed ), the lights are gathered twice, at a
+	// sample in each medium's span, and the two lights are weighted by the second medium's share. Where a Doom 3 fog light holds
+	// more than a fifth of a narrowed froxel's scattering ( boundsParms.z, the rule on ), a second pass at today's whole-slice
+	// sample lights the fog light's share ( M1b's limit ). The fog lights' medium is taken at the centre: both passes gather
+	// the same, the first pass's is kept ----
+	float2 span1 = float2( 0.0, 1.0 );
+	float4 span2 = float4( 0.0, 0.0, 0.0, 0.0 );
+	if( froxel.boundsParms.y > 0.0 )
+	{
+		span1 = t_MediaSpan[ froxelId ];
+	}
+	const bool twoSamples = span1.x > span1.y;
+	if( twoSamples )
+	{
+		span1 = span1.yx;
+		span2 = t_MediaSpan2[ froxelId ];
+	}
+	const bool narrowed = span1.x > 0.0 || span1.y < 1.0;
+	uint passes = twoSamples ? 2u : 1u;
+	bool fogWhole = false;
+	float3 passLight0 = float3( 0.0, 0.0, 0.0 );
+	float3 passChange0 = float3( 0.0, 0.0, 0.0 );
+	bool passClip0 = false;
+	FROXEL_FOG passFog0 = ( FROXEL_FOG )0;
+	float3 passLight1 = float3( 0.0, 0.0, 0.0 );
+	float3 passChange1 = float3( 0.0, 0.0, 0.0 );
+	bool passClip1 = false;
+#if defined( USE_GLOW ) && USE_GLOW
+	float3 passNoGlow0 = float3( 0.0, 0.0, 0.0 );
+	float3 passNoGlow1 = float3( 0.0, 0.0, 0.0 );
+#endif
+	[loop]
+	for( uint passIndex = 0; passIndex < passes; passIndex++ )
+	{
+		if( twoSamples || passIndex == 1 )
+		{
+			// the pass's sample: in its medium's span, or today's whole-slice sample where the span is the whole slice
+			const float2 passSpan = ( passIndex == 0 ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
+			viewDepth = ( passSpan.x <= 0.0 && passSpan.y >= 1.0 ) ? FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z )
+						: lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), lerp( passSpan.x, passSpan.y, saturate( 0.5 + froxel.jitter.z ) ) );
+			s.position = froxel.viewOrigin.xyz + viewDepth * ray;
+			s.stepX = ( viewDepth * froxel.rayParms.x ) * froxel.viewRight.xyz;
+			s.stepY = ( -viewDepth * froxel.rayParms.y ) * froxel.viewUp.xyz;
+			s.viewDepth = viewDepth;
+		}
+	// ---- TRACK M end ----
+#endif
 	// what falls through the sample to be scattered toward the camera: the ambient light, then the records
 	float3 light = FroxelAmbient( -s.toEye );
 #if defined( USE_GLOW ) && USE_GLOW
@@ -418,6 +468,54 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		}
 	}
 
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+		// ---- TRACK M ( WP-M1c ): the pass's light kept; after the first, a fog light's own pass where it is due ----
+		if( passIndex == 0 )
+		{
+			passLight0 = light;
+			passChange0 = change;
+			passClip0 = clip;
+			passFog0 = fog;
+#if defined( USE_GLOW ) && USE_GLOW
+			passNoGlow0 = noGlowLight;
+#endif
+			if( passes == 1 && narrowed && froxel.boundsParms.z > 0.0 && fog.sigmaS > 0.0 )
+			{
+				const float3 mediaHere = ( froxel.mediaParms.z > 0.0 && froxel.mediaParms.x > 0.0 ) ? t_Media[ froxelId ].rgb : froxel.viewOrigin.www;
+				if( fog.sigmaS > 0.2 * ( fog.sigmaS + dot( mediaHere, ( 1.0 / 3.0 ).xxx ) ) )
+				{
+					passes = 2;
+					fogWhole = true;
+				}
+			}
+		}
+		else
+		{
+			passLight1 = light;
+			passChange1 = change;
+			passClip1 = clip;
+#if defined( USE_GLOW ) && USE_GLOW
+			passNoGlow1 = noGlowLight;
+#endif
+		}
+	}
+	// the media's light: the two passes by the second medium's share; the fog lights': their own pass, or the pass whose span
+	// is the whole slice, or the media's
+	const bool span1Whole = !narrowed;
+	const bool span2Whole = twoSamples && span2.x <= 0.0 && span2.y >= 1.0;
+	float3 light = twoSamples ? lerp( passLight0, passLight1, span2.z ) : passLight0;
+	const float3 lightFog = ( fogWhole || span2Whole ) ? passLight1 : ( ( twoSamples && span1Whole ) ? passLight0 : light );
+	float3 change = twoSamples ? lerp( passChange0, passChange1, span2.z ) : passChange0;
+	bool clip = passClip0 || ( passes == 2 && passClip1 );
+	FROXEL_FOG fog = passFog0;
+#if defined( USE_GLOW ) && USE_GLOW
+	float3 noGlowLight = twoSamples ? lerp( passNoGlow0, passNoGlow1, span2.z ) : passNoGlow0;
+	const float3 noGlowFog = ( fogWhole || span2Whole ) ? passNoGlow1 : ( ( twoSamples && span1Whole ) ? passNoGlow0 : noGlowLight );
+#endif
+	const bool fogOwnLight = fogWhole || ( twoSamples && ( span1Whole || span2Whole ) );
+	// ---- TRACK M end ----
+#endif
+
 	// sigma_s * L: the furnace's share comes in formed, the lit share is sigma_s times the light. Both are times the
 	// store scale, and what is stored stays below the half floats' end ( the pass's bound ): a value past it is
 	// scaled down as a whole, so that it keeps its colour.
@@ -456,6 +554,16 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		inScatter += fog.sigmaS * light + fog.emission;
 #if defined( USE_GLOW ) && USE_GLOW
 		noGlow += fog.sigmaS * noGlowLight + fog.emission;		// WP-J21: a fog light's own colour never glows ( row 337 )
+#endif
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+		if( fogOwnLight )
+		{
+			// TRACK M ( WP-M1c ): the fog light's share lit by a whole-slice sample
+			inScatter += fog.sigmaS * ( lightFog - light );
+#if defined( USE_GLOW ) && USE_GLOW
+			noGlow += fog.sigmaS * ( noGlowFog - noGlowLight );
+#endif
+		}
 #endif
 		// past the store's bound sigma_t is scaled down, and sigma_s and the in-scatter with it, so that the albedo stays at most 1
 		// ( review O1-12 )

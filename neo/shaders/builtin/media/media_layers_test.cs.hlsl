@@ -14,6 +14,12 @@ struct mediaLayerTestCase_t
 	float4	from;		// xyz p0, w the step cap
 	float4	to;			// xyz p1, w the horizontal footprint
 	float4	footprint;	// x the vertical footprint
+	float4	info;		// M1c: the layer's new lanes ( mediaLayerCore_t )
+	float4	noise3;
+	float4	noise1;
+	float4	shape1;
+	float4	noise2;
+	float4	shape2;
 };
 
 // *INDENT-OFF*
@@ -37,7 +43,12 @@ void main( uint3 id : SV_DispatchThreadID )
 	L.span = tc.span;
 	L.edge = tc.edge;
 	L.edge2 = tc.edge2;
-	L.info = float4( 0.0, 0.0, 0.0, 0.0 );
+	L.info = tc.info;
+	L.noise3 = tc.noise3;
+	L.noise1 = tc.noise1;
+	L.shape1 = tc.shape1;
+	L.noise2 = tc.noise2;
+	L.shape2 = tc.shape2;
 	float3 stepInfo;
 	const float tau = MediaLayerOpticalDepth( L, tc.from.xyz, tc.to.xyz, int( tc.from.w ), tc.to.w, tc.footprint.x, 1.0, stepInfo );
 	u_Out[ id.x ] = float4( tau, stepInfo );
