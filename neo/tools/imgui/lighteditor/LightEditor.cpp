@@ -303,6 +303,15 @@ static void LightCommitDict( LightInfo& light, const idDict* live, idDict& d )
 		CopyPrefixKeys( *live, d, "emit" );
 	}
 	light.ToDict( &d );
+	// TRACK J ( J-d editor, V9 ): a kept block's values go to the map as they are on the light, but its shape is the light's
+	// type now: left as it was, an omni's block on a light since made a spot came back as an omni when "emitter" was set to
+	// 1 in TrenchBroom. ToDict itself still writes only emitter "0" for a kept block. The names are EM_OMNI, EM_SPOT and
+	// EM_SUN's ( renderer/Emitter.cpp ), in ELightType's order
+	if( light.hasEmitterBlock && !light.emitter.enabled )
+	{
+		static const char* const shapeNames[] = { "omni", "spot", "sun" };
+		d.Set( "emit_shape", shapeNames[ idMath::ClampInt( 0, 2, ( int )light.lightType ) ] );
+	}
 }
 
 // the intensity auto range reads: the brightest channel of _color
@@ -584,6 +593,24 @@ static void PanelGuardEdits( LightInfo& light, const LightInfo& was )
 	}
 }
 
+// TRACK J ( J-d editor, V7 ): a DragFloat that does not take a typed "nan" or "inf". PanelGuardEdits is too late for the
+// fields whose edit runs a limit at once: Max( nan, 24 ) is 24, so a nan typed into Start or Range collapsed the range
+// before the guard saw anything wrong
+static bool PanelDragFloat( const char* label, float* value, float speed, float minValue, float maxValue, const char* format, ImGuiSliderFlags flags )
+{
+	const float was = *value;
+	if( !ImGui::DragFloat( label, value, speed, minValue, maxValue, format, flags ) )
+	{
+		return false;
+	}
+	if( PanelFloatBad( *value ) )
+	{
+		*value = was;
+		return false;
+	}
+	return true;
+}
+
 // three radii, each dragged at its own speed ( one speed from the largest made a 32-unit z on a 2048 box jump 20 units a
 // pixel ) and held at 1 or more, typed values too
 static bool PanelDragRadii( const char* id, idVec3& radii )
@@ -596,7 +623,7 @@ static bool PanelDragRadii( const char* id, idVec3& radii )
 	{
 		static const char* const formats[] = { "X: %.1f", "Y: %.1f", "Z: %.1f" };
 		ImGui::PushID( i );
-		changed |= ImGui::DragFloat( "##v", &radii[ i ], DragSpeedFor( radii[ i ] ), 1.0f, 131072.0f, formats[ i ], ImGuiSliderFlags_AlwaysClamp );
+		changed |= PanelDragFloat( "##v", &radii[ i ], DragSpeedFor( radii[ i ] ), 1.0f, 131072.0f, formats[ i ], ImGuiSliderFlags_AlwaysClamp );
 		ImGui::PopID();
 		if( i < 2 )
 		{
@@ -939,7 +966,8 @@ static bool DrawEmitterConeRows( LightInfo& light )
 	bool changed = false;
 
 	float cone[2] = { em.coneH, em.coneV };
-	if( ImGui::DragFloat2( "Cone (h, v)", cone, 0.25f, 1.0f, 120.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp ) )
+	if( ImGui::DragFloat2( "Cone (h, v)", cone, 0.25f, 1.0f, 120.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp )
+			&& !IEEE_FLT_IS_NAN( cone[0] ) && !IEEE_FLT_IS_INF( cone[0] ) && !IEEE_FLT_IS_NAN( cone[1] ) && !IEEE_FLT_IS_INF( cone[1] ) )		// V7
 	{
 		SetEmitterCone( em, cone[0], cone[1] );
 		changed = true;
@@ -1064,7 +1092,7 @@ static bool DrawEmitterExtentRows( LightInfo& light, bool& rangeEdited )
 	const bool inForce = EmitterAutoRangeInForce( light );
 	float range = EM_Range( light.lightRadius );
 	// TRACK J ( J-d editor, the sliders ): typed values stay in range on Range, Size and Start; Start drags at its own value's speed
-	if( ImGui::DragFloat( inForce ? "Range (auto)###emRange" : "Range###emRange", &range, DragSpeedFor( range ), EMITTER_MIN_RANGE, 131072.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp ) )
+	if( PanelDragFloat( inForce ? "Range (auto)###emRange" : "Range###emRange", &range, DragSpeedFor( range ), EMITTER_MIN_RANGE, 131072.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp ) )
 	{
 		SetEmitterRange( light, range );
 		rangeEdited = true;
@@ -1080,7 +1108,7 @@ static bool DrawEmitterExtentRows( LightInfo& light, bool& rangeEdited )
 		reachEdited = light.autoRange;
 	}
 	ImGui::SetItemTooltip( "%s", "On: the range follows the light's reach, from Intensity, Size, Start and Falloff. Off: the range stays as set" );
-	reachEdited |= ImGui::DragFloat( "Size", &em.size, DragSpeedFor( em.size ), 1.0f, 65536.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp );
+	reachEdited |= PanelDragFloat( "Size", &em.size, DragSpeedFor( em.size ), 1.0f, 65536.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp );
 	ImGui::EndDisabled();
 	if( !curveHasSize )
 	{
@@ -1088,7 +1116,7 @@ static bool DrawEmitterExtentRows( LightInfo& light, bool& rangeEdited )
 		ImGui::TextDisabled( "(unused by this curve)" );
 	}
 
-	reachEdited |= ImGui::DragFloat( "Start", &em.start, DragSpeedFor( em.start ), 0.0f, Max( range - 1.0f, 0.0f ), "%.1f units", ImGuiSliderFlags_AlwaysClamp );
+	reachEdited |= PanelDragFloat( "Start", &em.start, DragSpeedFor( em.start ), 0.0f, Max( range - 1.0f, 0.0f ), "%.1f units", ImGuiSliderFlags_AlwaysClamp );
 
 	if( !curveHasSize )
 	{
@@ -1149,6 +1177,7 @@ void LightInfo::Defaults()
 	shadowSoftness = 1.0f;
 	sunAngle = 0.0f;			// WP-J10: and the sun's own angular diameter
 	hasSunAngles = false;		// TRACK J ( J-d editor )
+	sunAzimuth = 0.0f;
 	volumetricMode = 0;
 	emitGlow = true;			// WP-J21
 	bloom.Defaults();			// WP-J27
@@ -1191,6 +1220,7 @@ void LightInfo::RestoreKept( const LightInfo& kept )
 	shadowSoftnessOwn = kept.shadowSoftnessOwn;
 	shadowSoftness = kept.shadowSoftness;
 	sunAngle = kept.sunAngle;					// WP-J10: and the sun's own angular diameter
+	sunAzimuth = kept.sunAzimuth;
 	hasSunAngles = kept.hasSunAngles;			// TRACK J ( J-d editor ): a light aimed by sun_azimuth and sun_elevation stays one when it is a sun again
 	volumetricMode = kept.volumetricMode;
 	emitGlow = kept.emitGlow;	// WP-J21: and the emitter's switch with them
@@ -1279,11 +1309,12 @@ static const float SUN_AIM_DEFAULT_AZIMUTH = 0.0f;		// what a missing one of the
 static const float SUN_AIM_DEFAULT_ELEVATION = 45.0f;
 static const float SUN_AIM_DEFAULT_LENGTH = 64.0f;		// light_center's length where the light has none
 
-// the length an aim keeps: light_center's own, or the default for none
+// the length an aim keeps: light_center's own, or the default for none; never under a unit ( V6: as ParseSunAimKeys, so a
+// very short centre cannot round the aim away when it is written )
 static float SunAimLength( const idVec3& center )
 {
 	const float length = center.Length();
-	return ( !( length > 0.0f ) || IEEE_FLT_IS_INF( length ) ) ? SUN_AIM_DEFAULT_LENGTH : length;
+	return ( !( length > 0.0f ) || IEEE_FLT_IS_INF( length ) ) ? SUN_AIM_DEFAULT_LENGTH : Max( length, 1.0f );
 }
 
 // light_center for an aim, in degrees
@@ -1363,6 +1394,18 @@ static idStr SunAimKeyText( float degrees )
 	return idStr( text );
 }
 
+// V6: a sun's light_center as its key's text, four decimals. A centre shorter than a hundredth of a unit would round to
+// "0 0 0", which the renderer reads as straight overhead: it is written a unit long instead ( the length means nothing on a sun )
+static idStr SunCenterText( const idVec3& center )
+{
+	const float length = center.Length();
+	if( length > 0.0f && length < 0.01f )
+	{
+		return idStr( ( center * ( 1.0f / length ) ).ToString( 4 ) );
+	}
+	return idStr( center.ToString( 4 ) );
+}
+
 // the panel's pair, kept as the tint's: read again from the light only when its centre is no longer the one the pair stands
 // for ( the Center drag, AUTO's aim, an undo, Cancel, a selection ), so the azimuth outlives a sun aimed straight up
 static void PanelSunAimSync( const LightInfo& light, bool& valid, idVec3& shown, float& azimuth, float& elevation )
@@ -1374,7 +1417,8 @@ static void PanelSunAimSync( const LightInfo& light, bool& valid, idVec3& shown,
 	}
 	if( !valid )
 	{
-		azimuth = SUN_AIM_DEFAULT_AZIMUTH;
+		// V6: the light's own azimuth, so a sun that came aimed straight up shows the azimuth its keys gave
+		azimuth = light.sunAzimuth;
 	}
 	SunAimFromCenter( center, azimuth, elevation );
 	shown = center;
@@ -1388,6 +1432,7 @@ static void PanelSunAimSet( LightInfo& light, float& azimuth, float& elevation, 
 	elevation = IEEE_FLT_IS_NAN( elevation ) ? SUN_AIM_DEFAULT_ELEVATION : idMath::ClampFloat( -90.0f, 90.0f, elevation );
 	light.lightCenter = SunAimCenter( azimuth, elevation, SunAimLength( SunAimStoredCenter( light ) ) );
 	light.hasCenter = true;
+	light.sunAzimuth = azimuth;		// V6: ToDict writes it where the direction holds none
 	shown = light.lightCenter;
 }
 // ---- END TRACK J ----
@@ -1563,10 +1608,19 @@ void LightInfo::FromDict( const idDict* e )
 	const bool gotSunAzimuth = LightShapeKeyFloat( e, "sun_azimuth", sunAzimuthRead );
 	const bool gotSunElevation = LightShapeKeyFloat( e, "sun_elevation", sunElevationRead );
 	hasSunAngles = gotSunAzimuth || gotSunElevation;
+	sunAzimuth = SUN_AIM_DEFAULT_AZIMUTH;
 	if( hasSunAngles && lightType == LIGHT_SUN )
 	{
+		// V6: the elevation held to -90 to 90, as the game holds it; the azimuth kept on the light for the poles
+		sunElevationRead = idMath::ClampFloat( -90.0f, 90.0f, sunElevationRead );
 		lightCenter = SunAimCenter( sunAzimuthRead, sunElevationRead, SunAimLength( lightCenter ) );
 		hasCenter = true;
+		sunAzimuth = SunAimWrapAzimuth( sunAzimuthRead );
+	}
+	else if( lightType == LIGHT_SUN )
+	{
+		float unusedElevation = 0.0f;
+		SunAimFromCenter( SunAimStoredCenter( *this ), sunAzimuth, unusedElevation );
 	}
 
 	// get the rotation matrix in either full form, or single angle form
@@ -1678,7 +1732,7 @@ void LightInfo::ToDict( idDict* e )
 			{
 				// TRACK J ( J-d editor ): a sun's centre is a direction, and SetVector's two decimals turn a unit one by up
 				// to 0.4 degrees; four keep it. Whole numbers print as before ( "4 4 32" )
-				e->Set( "light_center", ( lightType == LIGHT_SUN ) ? lightCenter.ToString( 4 ) : lightCenter.ToString( 2 ) );
+				e->Set( "light_center", ( lightType == LIGHT_SUN ) ? SunCenterText( lightCenter ).c_str() : lightCenter.ToString( 2 ) );
 			}
 			else
 			{
@@ -1708,7 +1762,7 @@ void LightInfo::ToDict( idDict* e )
 
 		if( hasCenter )
 		{
-			e->Set( "light_center", ( lightType == LIGHT_SUN ) ? lightCenter.ToString( 4 ) : lightCenter.ToString( 2 ) );		// TRACK J ( J-d editor ): as the emitter sun's above
+			e->Set( "light_center", ( lightType == LIGHT_SUN ) ? SunCenterText( lightCenter ).c_str() : lightCenter.ToString( 2 ) );		// TRACK J ( J-d editor ): as the emitter sun's above
 		}
 		else
 		{
@@ -1790,7 +1844,7 @@ void LightInfo::ToDict( idDict* e )
 	// keys are deleted: they do nothing there, and left behind they would take the aim from the editor once it is a sun again
 	if( lightType == LIGHT_SUN && hasSunAngles )
 	{
-		float azimuth = SUN_AIM_DEFAULT_AZIMUTH;
+		float azimuth = sunAzimuth;		// V6: kept where the direction is straight up or down ( it wrote 0 there )
 		float elevation = SUN_AIM_DEFAULT_ELEVATION;
 		SunAimFromCenter( SunAimStoredCenter( *this ), azimuth, elevation );
 		e->Set( "sun_azimuth", SunAimKeyText( azimuth ).c_str() );
@@ -1916,6 +1970,12 @@ void LightEditor::Init( const idDict* dict, idEntity* light )
 		return;
 	}
 
+	// TRACK J ( J-d editor, V2 ): another light is picked while this one has a preview nobody applied ( le_select, a pick
+	// in the panel's fly mode ): the preview is taken back, as Cancel takes it. Left on the light it became the "original"
+	// of its next selection, and an Apply there committed edits the mapper had walked away from. Nothing happens after an
+	// Apply, a Cancel or Ctrl+D's commit ( entityTouched is off, or no light is selected )
+	CancelChanges();
+
 	Reset();
 
 	if( textureNames.Num() == 0 )
@@ -1991,6 +2051,29 @@ void LightEditor::Init( const idDict* dict, idEntity* light )
 	AutoCaptureBase( cur, autoBase );
 }
 
+// a modal gesture, or ( TRACK J, J-d editor, C9 ) a text field of the panel being typed in: the usercmd keys are polled apart
+// from the events ImGui takes, so without this "1e2" typed into a field walks the player. V5: under the conditions the
+// panel is drawn under ( shown, not easy mode; the editor need not be open, g_editEntityMode 1 shows the panel too ), and
+// never during a right-mouse flight: ImGui gets no click then to end the field, and the lock froze the flight
+bool LightEditor::WantsViewLock() const
+{
+	if( EasyModeActive() )
+	{
+		return easyState == EASY_MODAL;
+	}
+	return isShown && panelWantsText && !ImGuiHook::RightMouseActive();
+}
+
+// TRACK J ( J-d editor, V1 ): the open editor leaves easy mode for the panel ( the le_panel command, which le_select runs )
+void LightEditor::ShowPanel()
+{
+	if( EasyModeActive() )
+	{
+		SwitchMode();
+		pressQueue.Clear();
+	}
+}
+
 void LightEditor::Reset()
 {
 	title = "Light Editor: no Light selected!###LightEditor";
@@ -2022,6 +2105,8 @@ void LightEditor::Reset()
 	shortcutDuplicateLightEnabled = true;
 	entityTouched = false;		// TRACK J ( J-d editor, C5 )
 	panelWantsText = false;		// TRACK J ( J-d editor, C9 )
+	panelPopupOpen = false;		// TRACK J ( J-d editor, V8 )
+	escapePressed = false;
 
 	// TRACK J ( J-d editor ): the next panel frame splits the selected light's colour and reads its sun aim afresh
 	panelTintValid = false;
@@ -2745,24 +2830,6 @@ bool LightEditor::SaveChanges( bool flushNow, bool onlyThisLight )
 	return true;
 }
 
-// TRACK J ( J-d editor, C2 ): the map the committed list belongs to: its name and its .map file's time. Close used to clear
-// the list, and with it where each applied light sits in the file ( its origin on disk, a name given in memory only, a new
-// light ). The in-memory map keeps the applied edits, so after editLights off and on a moved light was looked for at its
-// new origin and the save refused it. The list now lives while the same map file, unchanged on disk by anyone else, is
-// loaded: Open drops it when the name or the time differs ( another map, or the file saved from TrenchBroom ), Flush
-// takes the new time after its own write, and Close only drops the pending flags, as it always said it would
-static void LightMapStamp( idStr& name, ID_TIME_T& time )
-{
-	name = gameEdit->MapGetFileName();
-	time = FILE_NOT_FOUND_TIMESTAMP;
-	if( !name.IsEmpty() )
-	{
-		idStr path = name;
-		path.SetFileExtension( "map" );
-		fileSystem->ReadFile( path, NULL, &time );
-	}
-}
-
 // D48: panel Applies not yet saved
 int LightEditor::PendingApplies() const
 {
@@ -2831,8 +2898,7 @@ void LightEditor::DuplicateLight()
 				d.Set( "origin", liveArgs->GetString( "origin", "0 0 0" ) );
 			}
 		}
-		CopyPrefixKeys( *liveArgs, d, "emit" );
-		cur.ToDict( &d );
+		LightCommitDict( cur, liveArgs, d );		// V9: as a commit's dict, a kept emitter block's shape included
 		d.DeleteEmptyKeys();
 
 		// D24: the splice appends a new light only under a name no map entity carries; the source
@@ -2863,6 +2929,7 @@ void LightEditor::DuplicateLight()
 			added.indexHint = -1;
 			added.dict = d;
 			committed.Append( added );
+			lastWarning.Clear();		// TRACK J ( J-d editor, V9 ): a warning about the source ( "not found in the map" ) is not the copy's
 
 			duplicateIsNew = true;
 			Init( &d, light );
@@ -3574,7 +3641,6 @@ int LightEditor::Flush( const char* onlyEntity )
 			common->Warning( "LightEditor: %s", lastWarning.c_str() );
 			return pending;
 		}
-		LightMapStamp( committedMap, committedMapTime );		// TRACK J ( J-d editor, C2 ): the file's time after the editor's own write
 	}
 
 	// step 6: a light that is now in the file is located there by name and origin from now on
@@ -3702,14 +3768,17 @@ void LightEditor::Draw()
 
 		// TRACK J ( J-d editor, C9 ): the panel's keys act on the light only when no field is being typed in and no
 		// popup ( a combo's list, the colour picker ) is open: an arrow that moved the caret also moved the light
-		const bool lightKeys = lightEntity != NULL && !io.WantTextInput && !ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
+		panelPopupOpen = ImGui::IsPopupOpen( "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel );
+		const bool lightKeys = lightEntity != NULL && !io.WantTextInput && !panelPopupOpen;
 
-		// Esc cancels as the Cancel button does ( the engine's menu takes the key first where it is bound to it )
-		if( lightKeys && io.KeysDown[K_ESCAPE] )
+		// Esc cancels as the Cancel button does. V8: the press comes through KeyEvent ( idCommonLocal::ProcessEvent sends
+		// Escape there while the panel has a light and the cursor; before, the pause menu took every Escape )
+		if( escapePressed && lightKeys )
 		{
 			Deselect( false );
 			showTool = false;
 		}
+		escapePressed = false;
 
 		// TODO use view direction like just global values
 		if( io.KeyCtrl )
@@ -3910,10 +3979,10 @@ void LightEditor::Draw()
 				// modal's, and the speed follows the value ( fine near 0, quick towards the top )
 				const float intensityTop = Max( le_maxIntensity.GetFloat(), 1.0f );
 				float intensity = panelIntensity;
-				if( ImGui::DragFloat( "Intensity", &intensity, Max( intensity * 0.015f, 0.005f ), 0.0f, intensityTop, "%.3f", ImGuiSliderFlags_AlwaysClamp ) )
+				if( PanelDragFloat( "Intensity", &intensity, Max( intensity * 0.015f, 0.005f ), 0.0f, intensityTop, "%.3f", ImGuiSliderFlags_AlwaysClamp ) )		// V7: a typed nan leaves the intensity as it was
 				{
 					// a reach edit: under auto range an emitter's range follows it
-					panelIntensity = PanelFloatBad( intensity ) ? 1.0f : intensity;
+					panelIntensity = intensity;
 					PanelTintSet( cur, panelTint, panelIntensity, panelColorShown );
 					changes = true;
 				}
@@ -4052,7 +4121,7 @@ void LightEditor::Draw()
 						if( cur.equalRadius )
 						{
 							// C8: 1 or more, typed values too; up to an emitter's largest range
-							if( ImGui::DragFloat( "##radEquil", &cur.lightRadius.x, DragSpeedFor( cur.lightRadius.x ), 1.0f, 131072.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp ) )
+							if( PanelDragFloat( "##radEquil", &cur.lightRadius.x, DragSpeedFor( cur.lightRadius.x ), 1.0f, 131072.0f, "%.1f units", ImGuiSliderFlags_AlwaysClamp ) )
 							{
 								cur.lightRadius.z = cur.lightRadius.y = cur.lightRadius.x;
 								rangeEdited = true;
@@ -5186,6 +5255,20 @@ swallow the event (no binding fires, ImGui never sees it).
 */
 bool LightEditor::KeyEvent( int keyNum, bool down )
 {
+	// TRACK J ( J-d editor, V8 ): Escape, sent here by idCommonLocal::ProcessEvent in place of the pause menu while the
+	// panel has a light and the cursor. With a text field or a popup active it is ImGui's ( it ends the field, closes the
+	// popup ); otherwise the down is taken and the panel's next frame cancels the light. Its up is never taken: ImGui
+	// did not see that down, and an up without one changes nothing there
+	if( keyNum == K_ESCAPE )
+	{
+		if( down && !EasyModeActive() && isShown && lightEntity != NULL && !panelWantsText && !panelPopupOpen )
+		{
+			escapePressed = true;
+			return true;
+		}
+		return false;
+	}
+
 	const int slot = EasyKeySlot( keyNum );
 	if( slot < 0 )
 	{
@@ -5361,6 +5444,7 @@ void LightEditor::RunFrame()
 		// written anything, so a still view applies nothing (no sound restart while you look)
 		LightPose before;
 		before.Capture( cur );
+		const LightInfo frameStart = cur;		// TRACK J ( J-d editor, V4 ): for PanelGuardEdits below
 
 		if( easyState == EASY_AUTO )
 		{
@@ -5420,6 +5504,10 @@ void LightEditor::RunFrame()
 					break;
 			}
 		}
+
+		// TRACK J ( J-d editor, V4 ): what the panel's edits may not leave on a light, a gesture may not either: Q and E
+		// scaled a texture light's radius below 1 ( written "0 0 0" ) and a spot's vectors to nothing
+		PanelGuardEdits( cur, frameStart );
 
 		LightPose after;
 		after.Capture( cur );
@@ -5732,16 +5820,8 @@ void LightEditor::Open()
 	Reset();
 	entityName.Clear();
 
-	// TRACK J ( J-d editor, C2 ): the list is kept for the map it was made on ( LightMapStamp ), without its pending flags
-	idStr mapName;
-	ID_TIME_T mapTime;
-	LightMapStamp( mapName, mapTime );
-	if( mapName.Icmp( committedMap ) != 0 || mapTime != committedMapTime )
-	{
-		committed.Clear();
-	}
-	committedMap = mapName;
-	committedMapTime = mapTime;
+	// TRACK J ( J-d editor, C2 and V3 ): the list of what was applied on this map is kept from the last editLights, without
+	// its pending flags; a map shutdown has cleared it ( Close )
 	for( int i = 0; i < committed.Num(); i++ )
 	{
 		committed[ i ].pending = false;
@@ -5775,8 +5855,22 @@ void LightEditor::Close()
 	Reset();
 	entityName.Clear();
 
-	// TRACK J ( J-d editor, C2 ): the pending Applies are dropped, as the warning says; where each committed light sits
-	// in the file is kept for the next Open on the same map ( LightMapStamp ). No engine call here
+	// TRACK J ( J-d editor, C2 and V3 ): the pending Applies are dropped, as the warning says. Where each committed light
+	// sits in the file ( its origin on disk, a name given in memory only, a new light ) describes the loaded map's
+	// in-memory copy, which holds the applied edits, so it lives as long as that copy is in use and no longer:
+	// - the mapper's close ( the editLights command, the window's X ) keeps the list for the next editLights. Cmd_EditLights_f
+	//   clears EDITOR_LIGHT from com_editors before it calls this, which is how the two closes are told apart;
+	// - a map shutdown ( idGameLocal::MapShutdown: EDITOR_LIGHT still set, or the editor not open at all ) clears it. The
+	//   .map's time, which phase 2 went by, was wrong both ways: a save from TrenchBroom without a reload dropped a list
+	//   that still held, and a reload could keep one that did not.
+	// Known limit: a reload of the same, unchanged map keeps the in-memory copy ( idGameLocal::LoadMap parses again only
+	// where the file changed ), so a light applied but never saved before that reload is again refused by the save, with
+	// its warning, as before phase 2. No engine call here
+	const bool mappersClose = editorOpen && ( com_editors & EDITOR_LIGHT ) == 0;
+	if( !mappersClose )
+	{
+		committed.Clear();
+	}
 	for( int i = 0; i < committed.Num(); i++ )
 	{
 		committed[ i ].pending = false;
@@ -8840,12 +8934,104 @@ static void SelfTestReviewFixesJ( LightSelfTest& test )
 	test.Check( unitOK && SelfTestNear( writtenAzimuth, 33.3f, 0.01f ) && SelfTestNear( writtenElevation, 41.7f, 0.01f )
 				&& idStr::Cmp( written.GetString( "light_center" ), "0.27 -0.53 0.8" ) == 0,
 				"J-d editor LE-RF-05 ( Neon 2.4 ): a sun's unit light_center is written at four decimals and an aim comes back within 0.01 degree; a point light's centre keeps two" );
+
+	// ---- phase 3, the Carbon check of phases 1 and 2 ( V6, V9, V4 )
+	// V6: the azimuth outlives the poles, in the keys as in the panel
+	idDict poleSun;
+	poleSun.Set( "classname", "light" );
+	poleSun.Set( "parallel", "1" );
+	poleSun.Set( "light_radius", "2048 2048 1024" );
+	poleSun.Set( "sun_azimuth", "215" );
+	poleSun.Set( "sun_elevation", "90" );
+	const bool poleSame = SelfTestRoundTrip( poleSun, first, second, written );
+	const bool poleKeysOK = poleSame && first.sunAzimuth == 215.0f && idStr::Cmp( written.GetString( "sun_azimuth" ), "215" ) == 0
+							&& idStr::Cmp( written.GetString( "sun_elevation" ), "90" ) == 0 && second.sunAzimuth == 215.0f;
+	aimValid = false;
+	PanelSunAimSync( first, aimValid, aimShown, azimuth, elevation );
+	const bool polePanelOK = azimuth == 215.0f && SelfTestNear( elevation, 90.0f, 1e-3f );
+	// a sun at 45 taken to straight down in the panel, and its Center unticked: the keys keep its azimuth
+	poleSun.Set( "sun_elevation", "45" );
+	first.FromDict( &poleSun );
+	aimValid = false;
+	PanelSunAimSync( first, aimValid, aimShown, azimuth, elevation );
+	elevation = -90.0f;
+	PanelSunAimSet( first, azimuth, elevation, aimShown );
+	written.Clear();
+	first.ToDict( &written );
+	const bool nadirOK = idStr::Cmp( written.GetString( "sun_azimuth" ), "215" ) == 0 && idStr::Cmp( written.GetString( "sun_elevation" ), "-90" ) == 0;
+	first.hasCenter = false;
+	written.Clear();
+	first.ToDict( &written );
+	const bool uncentredOK = idStr::Cmp( written.GetString( "sun_azimuth" ), "215" ) == 0 && idStr::Cmp( written.GetString( "sun_elevation" ), "90" ) == 0;
+	// an elevation outside -90 to 90 is held at the pole, in the game as in the editor, and does not turn the azimuth
+	poleSun.Set( "sun_azimuth", "30" );
+	poleSun.Set( "sun_elevation", "120" );
+	poleSun.Set( "light_center", "0 0 0.25" );
+	renderLight_t parsed;
+	gameEdit->ParseSpawnArgsToRenderLight( &poleSun, &parsed );
+	first.FromDict( &poleSun );
+	written.Clear();
+	first.ToDict( &written );
+	const bool clampOK = parsed.lightCenter.Compare( idVec3( 0.0f, 0.0f, 1.0f ), 1e-5f ) && first.lightCenter.Compare( parsed.lightCenter, 1e-6f )
+						 && idStr::Cmp( written.GetString( "sun_azimuth" ), "30" ) == 0 && idStr::Cmp( written.GetString( "sun_elevation" ), "90" ) == 0;
+	// a centre too short for four decimals is written a unit long, never as 0 0 0
+	LightInfo tinySun;
+	tinySun.DefaultSun();
+	tinySun.lightCenter.Set( 0.00003f, 0.0f, -0.00004f );
+	written.Clear();
+	tinySun.ToDict( &written );
+	test.Check( poleKeysOK && polePanelOK && nadirOK && uncentredOK && clampOK && idStr::Cmp( written.GetString( "light_center" ), "0.6 0 -0.8" ) == 0,
+				"J-d editor LE-RF-06 ( V6 ): sun_azimuth is kept through straight up and down, sun_elevation is held to -90 to 90 by both parsers, and a tiny light_center is written a unit long" );
+
+	// V9: a kept emitter block's emit_shape follows a type switch made as a texture light
+	idDict omni;
+	omni.Set( "classname", "light" );
+	omni.Set( "light_radius", "300 300 300" );
+	omni.Set( "emitter", "1" );
+	omni.Set( "emit_shape", "omni" );
+	omni.Set( "emit_size", "40" );
+	LightInfo keptBlock;
+	keptBlock.FromDict( &omni );
+	SwitchToTexture( keptBlock );
+	keptBlock.DefaultProjected();
+	idDict keptCommit;
+	LightCommitDict( keptBlock, &omni, keptCommit );
+	const bool spotShapeOK = !keptBlock.emitter.enabled && keptBlock.hasEmitterBlock && idStr::Cmp( keptCommit.GetString( "emitter" ), "0" ) == 0
+							 && idStr::Cmp( keptCommit.GetString( "emit_shape" ), "spot" ) == 0 && idStr::Cmp( keptCommit.GetString( "emit_size" ), "40" ) == 0;
+	keptBlock.DefaultSun();
+	keptCommit.Clear();
+	LightCommitDict( keptBlock, &omni, keptCommit );
+	// read back with the block switched on, as TrenchBroom would switch it
+	idDict revived = omni;
+	SelfTestMerge( revived, keptCommit );
+	revived.Set( "emitter", "1" );
+	LightInfo revivedLight;
+	revivedLight.FromDict( &revived );
+	test.Check( spotShapeOK && idStr::Cmp( keptCommit.GetString( "emit_shape" ), "sun" ) == 0 && revivedLight.emitter.enabled && revivedLight.lightType == LIGHT_SUN,
+				"J-d editor LE-RF-07 ( V9 ): a texture light's kept emitter block is written with the emit_shape of the light's type, so it comes back as that shape" );
+
+	// V4: an easy-mode gesture that scales a light to nothing is held by the same guard as the panel's edits
+	LightInfo scaled;
+	scaled.DefaultPoint();
+	scaled.lightRadius.Set( 1.0f, 1.0f, 1.0f );
+	const LightInfo scaledWas = scaled;
+	ModalScale( scaled, scaledWas, -100000.0f, 0.004f );
+	const bool scaledSmall = scaled.lightRadius.x < 1.0f;
+	PanelGuardEdits( scaled, scaledWas );
+	test.Check( scaledSmall && scaled.lightRadius == idVec3( 1.0f, 1.0f, 1.0f ),
+				"J-d editor LE-RF-08 ( V4 ): Q on a texture light of radius 1 goes below 1 by itself and is held at 1 by the guard RunFrame now runs" );
 }
 // ---- END TRACK J ----
 
 #endif // !ID_RETAIL
 
 } //namespace ImGuiTools
+
+// TRACK J ( J-d editor, V1 ): le_select runs this first, so a light picked by name opens in the panel
+CONSOLE_COMMAND( le_panel, "the open light editor leaves easy mode for its panel", NULL )
+{
+	ImGuiTools::LightEditor::Instance().ShowPanel();
+}
 
 #if !defined( ID_RETAIL )
 CONSOLE_COMMAND( le_selfTest, "checks the easy-mode light geometry contracts and the map splice", NULL )

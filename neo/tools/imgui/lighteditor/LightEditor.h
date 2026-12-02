@@ -129,6 +129,7 @@ public:
 	bool		shadowSoftnessOwn;	// spawnarg "shadow_softness" is on the light; without it the softness follows lamp_radius
 	float		shadowSoftness;		// spawnarg "shadow_softness", 0.4 to 4, 1 = today's edge; written only where shadowSoftnessOwn
 	float		sunAngle;			// spawnarg "sun_angle", a sun only: its angular diameter in degrees, 0 to 30, 0 = a point ( deleted when 0 )
+	float		sunAzimuth;			// TRACK J ( J-d editor, V6 ): a sun's azimuth as read or set, in degrees: what ToDict and the panel show where the direction holds none ( straight up or down )
 	bool		hasSunAngles;		// TRACK J ( J-d editor ): the light's dict has "sun_azimuth" or "sun_elevation" ( a number ); a sun then writes both, from lightCenter
 	// ---- END TRACK J ----
 
@@ -335,8 +336,8 @@ private:
 	// TRACK J ( J-d editor ), the Carbon review's fixes
 	bool				entityTouched;			// C5: a preview or an undo wrote the selected entity since its selection or last commit; Cancel on an untouched light writes nothing
 	bool				panelWantsText;			// C9: the panel had a text field active in its last frame ( WantsViewLock: no walking while typing )
-	idStr				committedMap;			// C2: the map 'committed' belongs to, and its .map file's time when the list was last known to match it;
-	ID_TIME_T			committedMapTime;		// the list outlives Close for as long as both hold, so a reopened editor still locates what it applied
+	bool				panelPopupOpen;			// V8: the panel had a popup open in its last frame ( KeyEvent: Escape closes it, not the light )
+	bool				escapePressed;			// V8: Escape came for the panel ( KeyEvent ); its next frame cancels the light
 	idStr				hintText;				// UI-5 / D48: a transient note on the state line ("saved <name>")
 	int					hintUntilFrame;			// ... shown until this frame
 
@@ -405,7 +406,8 @@ private:
 		applyPending = false;
 		entityTouched = false;
 		panelWantsText = false;
-		committedMapTime = FILE_NOT_FOUND_TIMESTAMP;
+		panelPopupOpen = false;
+		escapePressed = false;
 		hintUntilFrame = 0;
 		panelOpenFog = false;
 		equilateralUnticked = false;
@@ -442,12 +444,10 @@ public:
 
 	// a modal gesture, or ( TRACK J, J-d editor, C9 ) a text field of the panel being typed in: the usercmd keys are polled
 	// apart from the events ImGui takes, so without this "1e2" typed into a field walks the player
-	inline bool			WantsViewLock() const
-	{
-		return ( EasyModeActive() && easyState == EASY_MODAL ) || ( editorOpen && !easyMode && isShown && panelWantsText );
-	}
+	bool				WantsViewLock() const;
 
 	bool				KeyEvent( int keyNum, bool down );
+	void				ShowPanel();			// TRACK J ( J-d editor, V1 ): out of easy mode, for le_panel
 	void				RunFrame();
 	void				Open();
 	void				Close();

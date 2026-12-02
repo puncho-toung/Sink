@@ -4589,13 +4589,15 @@ void Cmd_EditLights_f( const idCmdArgs& args )
 	{
 		// S4 / D30 / D48: revert and deselect, then close; leaving never writes the .map. The latch
 		// reset must come before Close, which may run when ImGui is already gone
+		// TRACK J ( J-d editor, V3 ): EDITOR_LIGHT is cleared BEFORE the Close. LightEditor::Close reads it to tell this
+		// close, the mapper's ( the list of what was applied on this map is kept for the next editLights ), from a map
+		// shutdown's ( idGameLocal::MapShutdown closes with the flag still set: the list goes with the map )
 		ImGuiTools::LightEditorDeselect();
 		ImGuiHook::ResetInputLatches();
+		com_editors &= ~EDITOR_LIGHT;
 		ImGuiTools::LightEditorClose();
 
 		g_editEntityMode.SetInteger( 0 );
-
-		com_editors &= ~EDITOR_LIGHT;
 
 		// turn off light debug drawing in the render backend
 		r_singleLight.SetInteger( -1 );
@@ -4635,9 +4637,13 @@ static void Cmd_LightEditorSelect_f( const idCmdArgs& args )
 		common->Printf( "le_select: no light named '%s'\n", args.Argv( 1 ) );
 		return;
 	}
+	// TRACK J ( J-d editor, V1 ): the panel, whatever mode the editor is in: in easy mode the pick went to AUTO, which at once
+	// aimed a spot or a sun where the player looked. And the light editor itself, not ShowEditingDialog, which asks
+	// g_editEntityMode and opens the sound editor's dialog when editAFs or a hand-set value changed it
+	cmdSystem->BufferCommandText( CMD_EXEC_NOW, "le_panel\n" );
 	gameEdit->ClearEntitySelection();
 	gameEdit->AddSelectedEntity( ent );
-	ent->ShowEditingDialog();
+	common->InitTool( EDITOR_LIGHT, &ent->spawnArgs, ent );
 }
 
 // RB end

@@ -137,6 +137,10 @@ static void ParseSunAimKeys( const idDict* args, renderLight_t* renderLight )
 	{
 		length = 64.0f;
 	}
+	// TRACK J ( J-d editor, V6 ): an elevation is -90 to 90 and is held there ( 120 turned the sun to the other side of the
+	// sky, azimuth + 180 at 60 ); the vector is at least a unit long, so a short light_center cannot round the aim away
+	elevation = idMath::ClampFloat( -90.0f, 90.0f, elevation );
+	length = Max( length, 1.0f );
 	const float a = DEG2RAD( azimuth );
 	const float e = DEG2RAD( elevation );
 	const float horizontal = idMath::Cos( e );

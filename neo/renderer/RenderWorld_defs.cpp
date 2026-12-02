@@ -211,6 +211,12 @@ LIGHT DEFS
 =================================================================================
 */
 
+// TRACK J ( J-d editor ): a light radius the projection can divide by ( Carbon's review C8: zero radii from a map or a script )
+static float R_SafeLightRadius( const float radius )
+{
+	return ( radius > 0.0f && radius < idMath::INFINITUM ) ? radius : 1.0f;
+}
+
 /*
 ========================
 R_ComputePointLightProjectionMatrix
@@ -225,9 +231,11 @@ static float R_ComputePointLightProjectionMatrix( idRenderLightLocal* light, idR
 	// A point light uses a box projection.
 	// This projects into the 0.0 - 1.0 texture range instead of -1.0 to 1.0 clip space range.
 	localProject.Zero();
-	localProject[0][0] = 0.5f / light->parms.lightRadius[0];
-	localProject[1][1] = 0.5f / light->parms.lightRadius[1];
-	localProject[2][2] = 0.5f / light->parms.lightRadius[2];
+	// TRACK J ( J-d editor ): a radius of 0, below 0, NaN or inf ( a hand-edited map, a scripted light ) divided by zero here and
+	// filled the projection with inf and NaN; such an axis reads 1 unit instead. A positive finite radius is used as before, bit for bit
+	localProject[0][0] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[0] );
+	localProject[1][1] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[1] );
+	localProject[2][2] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[2] );
 	localProject[0][3] = 0.5f;
 	localProject[1][3] = 0.5f;
 	localProject[2][3] = 0.5f;
@@ -417,9 +425,11 @@ static float R_ComputeParallelLightProjectionMatrix( idRenderLightLocal* light, 
 	// A parallel light uses a box projection.
 	// This projects into the 0.0 - 1.0 texture range instead of -1.0 to 1.0 clip space range.
 	localProject.Zero();
-	localProject[0][0] = 0.5f / light->parms.lightRadius[0];
-	localProject[1][1] = 0.5f / light->parms.lightRadius[1];
-	localProject[2][2] = 0.5f / light->parms.lightRadius[2];
+	// TRACK J ( J-d editor ): a radius of 0, below 0, NaN or inf ( a hand-edited map, a scripted light ) divided by zero here and
+	// filled the projection with inf and NaN; such an axis reads 1 unit instead. A positive finite radius is used as before, bit for bit
+	localProject[0][0] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[0] );
+	localProject[1][1] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[1] );
+	localProject[2][2] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[2] );
 	localProject[0][3] = 0.5f;
 	localProject[1][3] = 0.5f;
 	localProject[2][3] = 0.5f;

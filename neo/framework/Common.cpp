@@ -1881,6 +1881,18 @@ bool idCommonLocal::ProcessEvent( const sysEvent_t* event )
 		return true;
 	}
 
+	// TRACK J ( J-d editor, V8 ): Escape is the light editor's while its panel has a light and the cursor ( the mouse is
+	// released to the tools only then, and not during a right-mouse flight ): it cancels the light, or closes the popup or
+	// the text field it is typed in ( LightEditor::KeyEvent decides ), instead of opening the pause menu over the panel.
+	// Every other Escape goes on as before
+	if( game && game->IsInGame() && !game->Shell_IsActive() && !game->CheckInCinematic()
+			&& event->evType == SE_KEY && event->evValue == K_ESCAPE
+			&& ImGuiTools::LightEditorIsOpen() && !ImGuiTools::EasyModeActive() && ImGuiTools::ReleaseMouseForTools() )
+	{
+		ImGuiHook::InjectSysEvent( event );
+		return true;
+	}
+
 	// hitting escape anywhere brings up the menu
 	if( game && game->IsInGame() )
 	{
