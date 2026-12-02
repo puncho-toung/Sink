@@ -7754,7 +7754,7 @@ void idRenderBackend::BuildHierarchicalDepth()
 
 // ---- TRACK J ( WP-J35 ): screenshotHDR ( RenderSystem_init.cpp ). The command asks for one copy, draws one frame through
 // TakeScreenshot's flow, then reads the copy back and releases it. The copy is _currentRenderHDR as it stands before
-// TemporalAAPass in a main 3D view ( no subview, no render target, no capture ): single-sampled ( a multisampled view
+// TemporalAAPass in a main 3D view ( isMainView: no portal sky, no subview, no render target, no capture ): single-sampled ( a multisampled view
 // resolved into it already ), at the render size ( before supersampling's shrink ). The last such view of the frame wins ----
 static bool					hdrShotWanted = false;
 static bool					hdrShotCopied = false;
@@ -7777,7 +7777,7 @@ nvrhi::ITexture* R_HDRShotTexture()
 
 static bool R_HDRShotCopy( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, bool is3D )
 {
-	if( !hdrShotWanted || !is3D || viewDef->isSubview || viewDef->targetRender != NULL || ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
+	if( !hdrShotWanted || !is3D || !viewDef->isMainView || viewDef->isSubview || viewDef->targetRender != NULL || ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
 	{
 		return false;
 	}
@@ -7798,6 +7798,10 @@ static bool R_HDRShotCopy( nvrhi::ICommandList* commandList, const viewDef_t* vi
 		desc.initialState = nvrhi::ResourceStates::CopyDest;
 		desc.keepInitialState = true;
 		hdrShotTexture = deviceManager->GetDevice()->createTexture( desc );
+		if( !hdrShotTexture )
+		{
+			return false;
+		}
 	}
 	commandList->copyTexture( hdrShotTexture, nvrhi::TextureSlice(), src, nvrhi::TextureSlice() );
 	hdrShotCopied = true;

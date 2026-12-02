@@ -595,7 +595,7 @@ static void R_FindClosestEnvironmentProbes()
 	for (int i = 0; i < 9; i++)
 	{
 		tr.viewDef->shIrradiance[i].Zero();
-		tr.viewDef->probeGuardSH[i].Zero();		// TRACK J ( WP-J35 ): no probe, no harmonics ( a subview copies its parent's )
+		tr.viewDef->probeGuardSH[i].Zero();		// TRACK J ( WP-J35 ): no probe, no harmonics ( subviews and views outside an area keep these zeros: the factor is 1 )
 	}
 
 	// early out

@@ -250,9 +250,11 @@ float J35_ProbeReflectionGuard( float surfaceLum, float3 n, float3 pixelBlend, f
 		const float eCamera = dot( e, cameraBlend );
 		if( eCamera > 0.0 )
 		{
-			// D2's ratio less 2^-12: this recomputation from luminance harmonics differs from J8's RGB one in the last bits, and the
-			// margin keeps every pixel at or below D2's ( gate 3 found single half-float steps above it without the margin )
-			factor = min( factor, saturate( surfaceLum / max( eCamera, 1e-4 ) ) * ( 1.0 - 1.0 / 4096.0 ) );
+			// D2's ratio with the surface's light less 2^-12, inside the saturate ( so a fully lit surface keeps 1 ): this recomputation
+			// from luminance harmonics differs from J8's RGB one in the last bits, and the margin keeps a pixel where D2 binds at or
+			// below D2's ( gate 3 found single half-float steps above it without it ). It does not cover one probe's colour ringing
+			// below zero in one channel, where J8 still darkens and this skips ( not seen in the gates )
+			factor = min( factor, saturate( ( surfaceLum * ( 1.0 - 1.0 / 4096.0 ) ) / max( eCamera, 1e-4 ) ) );
 		}
 	}
 	return factor;
@@ -807,8 +809,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END TRACK J ----
 
     float specAO = ComputeSpecularAO(vDotN, ao, roughness);
-	// TRACK J ( WP-J35 ): specularLight is the guarded probe reflection ( the guard rides in specVisibility ); the fade horiz
-	// multiplies it below. Track K ( WP-K5 ) takes this one expression
+	// TRACK J ( WP-J35 ): the guard rides in specVisibility, so the guarded probe term is radiance * specVisibility * reflOcclusion
+	// ( probe x occlusion for track K's WP-K5 ), weighted here by specularScatter * specAO * rpSpecularModifier; specularLight
+	// is today's whole probe reflection, and the fade horiz multiplies it below
     float3 specularLight = radiance * specularScatter * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
 
 	// Marmoset Horizon Fade trick

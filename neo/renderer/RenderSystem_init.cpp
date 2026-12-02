@@ -2457,17 +2457,18 @@ static void R_ScreenShotHDR_f( const idCmdArgs& args )
 	const nvrhi::TextureDesc& desc = shot->getDesc();
 	byte* pic = NULL;
 	const bool finite = R_ReadPixelsRGB16F( deviceManager->GetDevice(), &backEnd.GetCommonPasses(), shot, nvrhi::ResourceStates::Unknown, &pic, desc.width, desc.height );
+	const int width = desc.width, height = desc.height;
+	R_HDRShotRequest( false );		// before the write: R_WriteEXR may raise an error, and the copy must not go on every frame
 	if( pic != NULL )
 	{
-		R_WriteEXR( name, pic, 3, desc.width, desc.height, "fs_basepath" );
+		R_WriteEXR( name, pic, 3, width, height, "fs_basepath" );
 		R_StaticFree( pic );
-		common->Printf( "screenshotHDR: wrote %s ( %d x %d )%s\n", name.c_str(), desc.width, desc.height, finite ? "" : ", NON-FINITE pixels written black" );
+		common->Printf( "screenshotHDR: wrote %s ( %d x %d )%s\n", name.c_str(), width, height, finite ? "" : ", NON-FINITE pixels written black" );
 	}
 	else
 	{
 		common->Warning( "screenshotHDR: the readback failed: nothing written" );
 	}
-	R_HDRShotRequest( false );
 }
 // ---- END TRACK J ----
 
