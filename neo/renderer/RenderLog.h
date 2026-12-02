@@ -86,6 +86,10 @@ enum renderLogMainBlock_t
 	MRB_SSR_DEPTH,
 	MRB_SSR_COLOR,
 	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ): the reflections' trace and resolve ----
+	MRB_SSR_TRACE,
+	MRB_SSR_RESOLVE,
+	// ---- TRACK K end ----
 	MRB_TOTAL,
 
 	MRB_TOTAL_QUERIES = MRB_TOTAL * 2,

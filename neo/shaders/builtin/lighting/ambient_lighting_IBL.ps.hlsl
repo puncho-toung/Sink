@@ -54,6 +54,12 @@ SamplerState s_Material			: register( s0 VK_DESCRIPTOR_SET( 3 ) ); // (Wrap) Ani
 SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 3 ) ); // (Clamp) Linear sampler: brdf lut sampler & ssao sampler
 //SamplerState s_Light			: register( s2 VK_DESCRIPTOR_SET( 3 )); // (Clamp) Anisotropic sampler: irradiance, radiance 1, 2 and 3.
 
+// ---- TRACK K ( WP-K5 ): the SSR twin's tap ( builtin/ssr/ambient_lighting_ssr.ps.hlsl defines USE_SSR ) ----
+#if USE_SSR
+#include "builtin/ssr/ssr_tap.inc.hlsl"
+#endif
+// ---- TRACK K end ----
+
 float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCentre,
 								  float probeFarDist, float roughness, out float occlusion, out float hitDist)
 {
@@ -610,7 +616,16 @@ void main( PS_IN fragment, out PS_OUT result )
 	//result.color.rgb = diffuseLight;
 	//result.color.rgb = diffuseLight * lightColor;
 	//result.color.rgb = specularLight;
+	// ---- TRACK K ( WP-K5 ): a tagged surface in a view that traces: the bounded weight over the reflection and the probe's
+	// uncovered share ( ssr_tap.inc.hlsl ); untagged draws compile the line below, as today ----
+#if USE_SSR
+	result.color.rgb = diffuseLight * lightColor * fragment.color.rgb
+					   + SsrTapSpecular( fragment.position.xy, specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
+										 radiance * specVisibility * reflOcclusion * specAO );
+#else
     result.color.rgb = (diffuseLight * lightColor + specularLight * horiz) * fragment.color.rgb;
+#endif
+	// ---- TRACK K end ----
 	//result.color.rgb = localNormal.xyz * 0.5 + 0.5;
 	//result.color.rgb = float3( ao );
 	result.color.w = fragment.color.a;

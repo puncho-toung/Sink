@@ -1,0 +1,456 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 2026 Phillip Melnichenko
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+
+// ssr_trace.cs.hlsl - TRACK K ( WP-K5 ): the reflections' trace, resolve and debug views ( SsrPass.h; lanes/k/K5/NOTES.md ).
+//   PASS 0  the trace: one mirror ray a half-size texel h of the view, from the view pixel 2h ( fixed: no history ), by the
+//           Hi-Z march of the skill screen-space-reflections ( ssr_common.hlsli: ray_setup, march_hiz, hit_confidence, here
+//           in the engine's render-origin-relative world and reversed-Z ), its hit's colour read from last frame's chain
+//           ( _ssrColor ) at a level chosen by the roughness lobe's width over the ray's length. Out premultiplied:
+//           ( colour x confidence, confidence ), _ssrTrace
+//   PASS 1  the resolve: each view pixel takes the four nearest half-size results weighted by depth and normal agreement,
+//           still premultiplied, times the fade toward the roughness cutoff on its OWN roughness; _ssrResolved at the render
+//           size, at the view's origin + pixel ( the forward's SSR twins read it at their SV_Position )
+//   PASS 2  r_ssrDebug 4 ( the resolved colour ), 5 ( its coverage ), 6 ( the trace ) into the debug image
+//   PASS 3  the trace with its hit's position in place of its colour ( r_ssrTestHitPosition, a gate: ssrDump reads it )
+// Pixels are the VIEW's, counted from its top-left ( r_screenFraction ): the render-size images ( _cszBuffer, _currentNormals,
+// _ssrResolved ) are read and written at viewOrigin + pixel, the pass's own ( _ssrDepth, _ssrTrace, the chain ) by the view's
+// pixel. Depth is reversed-Z with the far plane at infinity: device z = zNear / distance, 0 is the far plane ( GLMatrix.cpp ).
+
+#include "vulkan.hlsli"
+
+// *INDENT-OFF*
+struct SsrTraceConstants
+{
+	float4	clipFromWorld[4];		// rows: the matrix that rasterized the depth ( worldSpace.mvp, jitter included )
+	float4	worldFromClip[4];		// its inverse
+	float4	prevClipFromWorld[4];	// last frame's unjittered MVP with the render origin's move folded in ( as the motion vectors )
+	float4	eye;					// xyz the eye ( render-origin relative ), w zNear
+	float4	viewSize;				// the view's width, height, 1 / width, 1 / height
+	int4	viewOrigin;				// xy the view's top-left pixel in the render-size images; zw the trace's ( half ) size
+	float4	chain;					// xy the chain's view size ( last frame's ), zw 1 / ( 2 x the chain image's width, height )
+	float4	parms0;					// x the longest ray ( units ), y the roughness cutoff, z its fade width, w thickness ( units )
+	float4	parms1;					// x thickness per unit of distance, y origin bias per unit, z screen-edge fade ( of the height ), w ray-end fade ( of the length )
+	float4	parms2;					// x, y the toward-the-eye fade's start and end, z the lobe constant, w the pixels per unit at distance 1
+	int4	parms3;					// x the march's iterations, y its coarsest level, z the debug mode ( PASS 2 ), w the chain's coarsest level
+};
+ConstantBuffer<SsrTraceConstants> g_Ssr : register( b0 );
+
+#if PASS == 0 || PASS == 3
+Texture2D<float>	t_Depth0	: register( t0 );	// _cszBuffer mip 0: the single-sampled depth, the render size
+Texture2D<float>	t_DepthPyr	: register( t1 );	// _ssrDepth: pixel levels 1 .. 7 in mips 0 .. 6, the view's cells
+Texture2D<float4>	t_Normals	: register( t2 );	// _currentNormals: rgb the normal * 0.5 + 0.5, a the roughness ( 1 untagged )
+Texture2D<float4>	t_Chain		: register( t3 );	// _ssrColor: last frame's picture, 6 levels
+SamplerState		s_LinearClamp : register( s0 );
+VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Out : register( u0 );	// _ssrTrace
+#elif PASS == 1
+Texture2D<float>	t_Depth0	: register( t0 );
+Texture2D<float4>	t_Normals	: register( t2 );
+Texture2D<float4>	t_Trace		: register( t4 );	// _ssrTrace
+VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Out : register( u0 );	// _ssrResolved
+#else
+Texture2D<float4>	t_Trace		: register( t4 );
+Texture2D<float4>	t_Resolved	: register( t5 );
+VK_IMAGE_FORMAT( "rgba8" ) RWTexture2D<float4> u_Out : register( u0 );		// _ssrDebug
+#endif
+// *INDENT-ON*
+
+#if PASS != 2
+// ---- the depth convention ( the skill's region "depth", SSR_REVERSE_Z 1 ) ----
+#define SSR_DEPTH_FAR 0.0
+bool	SSR_IsNearer( float a, float b )
+{
+	return a > b;
+}
+bool	SSR_MovesAway( float dz )
+{
+	return dz < 0.0;
+}
+float	SSR_Distance( float deviceZ )		// the distance in front of the eye ( clip w )
+{
+	return g_Ssr.eye.w / max( deviceZ, 1e-20 );
+}
+
+float	SsrLoadDepth0( int2 pixel )			// a view pixel's depth
+{
+	return t_Depth0.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) );
+}
+
+float3	SsrLoadNormal( int2 pixel )
+{
+	const float3 n = t_Normals.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) ).rgb * 2.0 - 1.0;
+	const float len = length( n );
+	return ( len > 1e-4 ) ? n / len : float3( 0.0, 0.0, 1.0 );
+}
+
+float	SsrLoadRoughness( int2 pixel )
+{
+	return t_Normals.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) ).a;
+}
+
+// view pixel ( continuous, top-left origin ) and device depth <-> the render-origin-relative world ( ndc.y = 1 - 2 v, as
+// motionBlur.ps.hlsl and froxel_apply.vs.hlsl read the engine's clip space )
+float3	SsrUnproject( float3 p )
+{
+	const float4 ndc = float4( p.x * g_Ssr.viewSize.z * 2.0 - 1.0, 1.0 - p.y * g_Ssr.viewSize.w * 2.0, p.z, 1.0 );
+	const float4 w = float4( dot( g_Ssr.worldFromClip[0], ndc ), dot( g_Ssr.worldFromClip[1], ndc ), dot( g_Ssr.worldFromClip[2], ndc ), dot( g_Ssr.worldFromClip[3], ndc ) );
+	return w.xyz / w.w;
+}
+
+float4	SsrClip( float3 x )
+{
+	const float4 h = float4( x, 1.0 );
+	return float4( dot( g_Ssr.clipFromWorld[0], h ), dot( g_Ssr.clipFromWorld[1], h ), dot( g_Ssr.clipFromWorld[2], h ), dot( g_Ssr.clipFromWorld[3], h ) );
+}
+
+float3	SsrProject( float3 x )				// ( pixel.x, pixel.y, device z ): all three are linear along a projected line
+{
+	const float4 c = SsrClip( x );
+	const float invW = 1.0 / c.w;
+	return float3( ( c.x * invW * 0.5 + 0.5 ) * g_Ssr.viewSize.x, ( 0.5 - c.y * invW * 0.5 ) * g_Ssr.viewSize.y, c.z * invW );
+}
+#endif
+
+#if PASS == 0 || PASS == 3
+// the march's level 0 is the depth itself at the view's origin + cell; levels 1 .. 7 the pyramid's cells, the view's
+float	SsrLoadHiZ( int2 cell, int level )
+{
+	return ( level == 0 ) ? SsrLoadDepth0( cell ) : t_DepthPyr.Load( int3( cell, level - 1 ) );
+}
+
+float	SsrSafeRcp( float x )
+{
+	return 1.0 / ( abs( x ) > 1e-7 ? x : ( x >= 0.0 ? 1e-7 : -1e-7 ) );
+}
+
+float	SsrThickness( float sceneDistance )
+{
+	return g_Ssr.parms0.w + g_Ssr.parms1.x * sceneDistance;
+}
+
+// the skill's region "march_hiz": in a cell whose nearest surface is still behind the ray, jump to the cell's exit and climb;
+// where the ray reaches that nearest depth inside the cell, move to it and descend; at level 0 a ray behind a surface is a hit
+// within the surface's assumed thickness, else it passed behind a thin object and goes on. Cells are clamped inside the view
+// ( the screen clip ends a ray exactly on the view's edge )
+bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
+{
+	const float3 invD = float3( SsrSafeRcp( d.x ), SsrSafeRcp( d.y ), SsrSafeRcp( d.z ) );
+	const float2 exitSide = float2( d.x >= 0.0 ? 1.0 : 0.0, d.y >= 0.0 ? 1.0 : 0.0 );
+	const float2 overshoot = float2( d.x >= 0.0 ? 0.005 : -0.005, d.y >= 0.0 ? 0.005 : -0.005 );
+	const float2 cellMax = g_Ssr.viewSize.xy - 0.001;
+	const int maxLevel = g_Ssr.parms3.y;
+
+	int level = 0;
+	float t;
+	{
+		const float2 exitPlane = floor( o.xy ) + exitSide + overshoot;
+		const float2 te = ( exitPlane - o.xy ) * invD.xy;
+		t = min( te.x, te.y );
+	}
+
+	bool found = false;
+	const uint iterations = uint( g_Ssr.parms3.x );
+	[loop]
+	for( uint i = 0; i < iterations && t <= 1.0; ++i )
+	{
+		const float3 p = o + d * t;
+		const float size = float( 1u << uint( level ) );
+		const float2 cell = floor( clamp( p.xy, 0.0, cellMax ) / size );
+		const float surfaceZ = SsrLoadHiZ( int2( cell ), level );
+
+		const float2 exitPlane = ( cell + exitSide ) * size + overshoot;
+		const float2 te = ( exitPlane - o.xy ) * invD.xy;
+		const float tExit = min( te.x, te.y );
+		const float tSurface = SSR_MovesAway( d.z ) ? ( surfaceZ - o.z ) * invD.z : 3.4e38;
+
+		if( SSR_IsNearer( p.z, surfaceZ ) )
+		{
+			if( tExit < tSurface )
+			{
+				t = tExit;
+				level = min( level + 1, maxLevel );
+			}
+			else
+			{
+				t = tSurface;
+				if( level == 0 )
+				{
+					found = true;
+					break;
+				}
+				level--;
+			}
+		}
+		else if( level > 0 )
+		{
+			level--;
+		}
+		else
+		{
+			const float sceneDistance = SSR_Distance( surfaceZ );
+			const float behind = SSR_Distance( p.z ) - sceneDistance;
+			if( behind <= SsrThickness( sceneDistance ) )
+			{
+				found = true;
+				break;
+			}
+			t = tExit;
+		}
+	}
+	hitPos = o + d * min( t, 1.0 );
+	return found;
+}
+
+float	SsrEdgeFade( float2 px, float2 size )
+{
+	const float border = max( g_Ssr.parms1.z * size.y, 1e-3 );
+	return smoothstep( 0.0, border, px.x ) * ( 1.0 - smoothstep( size.x - border, size.x, px.x ) ) *
+		   smoothstep( 0.0, border, px.y ) * ( 1.0 - smoothstep( size.y - border, size.y, px.y ) );
+}
+
+float4	SsrTrace( int2 h )
+{
+	const int2 pixel = h * 2;
+	if( pixel.x >= int( g_Ssr.viewSize.x ) || pixel.y >= int( g_Ssr.viewSize.y ) )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+	const float roughness = SsrLoadRoughness( pixel );
+	const float z0 = SsrLoadDepth0( pixel );
+	if( !( roughness < g_Ssr.parms0.y ) || z0 <= SSR_DEPTH_FAR )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );		// rough ( every untagged pixel holds 1 ), or the sky
+	}
+
+	// the ray: the mirror of the view ray about the G-buffer's normal
+	const float3 position = SsrUnproject( float3( float2( pixel ) + 0.5, z0 ) );
+	const float3 normal = SsrLoadNormal( pixel );
+	const float3 toPixel = normalize( position - g_Ssr.eye.xyz );
+	const float3 dir = reflect( toPixel, normal );
+	if( dot( dir, normal ) <= 0.0 )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+	const float distance0 = SSR_Distance( z0 );
+	const float3 origin = position + normal * ( g_Ssr.parms1.y * distance0 );
+
+	// the skill's region "ray_setup": the end clipped in front of the near plane ( clip w is the distance, affine along the ray )
+	float len = g_Ssr.parms0.x;
+	const float wOrigin = SsrClip( origin ).w;
+	const float wEnd = SsrClip( origin + dir * len ).w;
+	const float wNear = g_Ssr.eye.w * 1.01;
+	if( !( wOrigin > wNear ) )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );		// the start itself at the near plane ( Neon's design read, A )
+	}
+	if( wEnd < wNear )
+	{
+		len *= ( wOrigin - wNear ) / max( wOrigin - wEnd, 1e-6 );
+	}
+	const float3 o = SsrProject( origin );
+	float3 d = SsrProject( origin + dir * len ) - o;
+	float tClip = 1.0;
+	if( d.x > 0.0 )
+	{
+		tClip = min( tClip, ( g_Ssr.viewSize.x - o.x ) / d.x );
+	}
+	if( d.x < 0.0 )
+	{
+		tClip = min( tClip, -o.x / d.x );
+	}
+	if( d.y > 0.0 )
+	{
+		tClip = min( tClip, ( g_Ssr.viewSize.y - o.y ) / d.y );
+	}
+	if( d.y < 0.0 )
+	{
+		tClip = min( tClip, -o.y / d.y );
+	}
+	d *= max( tClip, 0.0 );
+
+	float3 hit;
+	if( !SsrMarchHiZ( o, d, hit ) )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+
+	// the skill's region "hit_confidence"
+	if( hit.x < 0.0 || hit.y < 0.0 || hit.x >= g_Ssr.viewSize.x || hit.y >= g_Ssr.viewSize.y )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+	if( abs( hit.x - o.x ) < 2.0 && abs( hit.y - o.y ) < 2.0 )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );		// never left its start
+	}
+	const int2 texel = int2( floor( hit.xy ) );
+	const float sceneZ = SsrLoadDepth0( texel );
+	if( sceneZ <= SSR_DEPTH_FAR )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );		// the sky: the probe knows better
+	}
+	if( dot( SsrLoadNormal( texel ), dir ) > 0.0 )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );		// the back of a surface
+	}
+	const float3 hitWorld = SsrUnproject( hit );
+	const float sceneDistance = SSR_Distance( sceneZ );
+	const float gap = abs( SSR_Distance( hit.z ) - sceneDistance );
+	const float thick = 1.0 - smoothstep( 0.0, SsrThickness( sceneDistance ), gap );
+	const float edge = SsrEdgeFade( hit.xy, g_Ssr.viewSize.xy );
+	const float rayLength = length( hitWorld - origin );
+	const float travel = rayLength / g_Ssr.parms0.x;
+	const float ending = 1.0 - smoothstep( 1.0 - max( g_Ssr.parms1.w, 1e-4 ), 1.0, travel );
+	const float facing = 1.0 - smoothstep( g_Ssr.parms2.x, max( g_Ssr.parms2.y, g_Ssr.parms2.x + 1e-4 ), dot( dir, -toPixel ) );
+	float confidence = thick * thick * edge * ending * facing;
+
+	// the hit in last frame's picture: through last frame's matrix into the chain's view
+	const float4 prevClip = float4( dot( g_Ssr.prevClipFromWorld[0], float4( hitWorld, 1.0 ) ), dot( g_Ssr.prevClipFromWorld[1], float4( hitWorld, 1.0 ) ),
+									dot( g_Ssr.prevClipFromWorld[2], float4( hitWorld, 1.0 ) ), dot( g_Ssr.prevClipFromWorld[3], float4( hitWorld, 1.0 ) ) );
+	if( prevClip.w <= 1e-4 )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+	const float2 q = float2( ( prevClip.x / prevClip.w * 0.5 + 0.5 ) * g_Ssr.chain.x, ( 0.5 - prevClip.y / prevClip.w * 0.5 ) * g_Ssr.chain.y );
+	if( q.x < 0.0 || q.y < 0.0 || q.x > g_Ssr.chain.x || q.y > g_Ssr.chain.y )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+	confidence *= SsrEdgeFade( q, g_Ssr.chain.xy );
+	if( !( confidence > 0.0 ) )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+
+	// roughness is a blur: the reflected GGX lobe's half width at half maximum ( twice the half vector's, whose tangent at half
+	// maximum is a sqrt( ( sqrt( 2 ) - 1 ) / ( 1 - sqrt( 2 ) a^2 ) ), a = roughness^2: the lobe the probe's mip is filtered with
+	// at this roughness ) over the ray's length, on the screen at the hit's distance; a level-L texel of the chain covers
+	// 2^( L + 1 ) pixels. Below the cutoff ( 0.6 ) a^2 < 0.13, far from the formula's pole at 0.71
+	const float alpha = roughness * roughness;
+	const float tanHalf = alpha * sqrt( g_Ssr.parms2.z / max( 1.0 - 1.41421356 * alpha * alpha, 0.05 ) );
+	const float tanLobe = 2.0 * tanHalf / max( 1.0 - tanHalf * tanHalf, 0.05 );
+	const float radiusPixels = rayLength * tanLobe * g_Ssr.parms2.w / max( SsrClip( hitWorld ).w, 1e-3 );
+	const float level = clamp( log2( max( 2.0 * radiusPixels, 1.0 ) ) - 1.0, 0.0, float( g_Ssr.parms3.w ) );
+	const float3 colour = t_Chain.SampleLevel( s_LinearClamp, q * g_Ssr.chain.zw, level ).rgb;
+#if PASS == 3
+	return float4( hitWorld, confidence );
+#else
+	return float4( colour * confidence, confidence );
+#endif
+}
+#endif
+
+#if PASS == 1
+float4	SsrResolve( int2 pixel )
+{
+	const float cutoff = g_Ssr.parms0.y;
+	const float roughness = SsrLoadRoughness( pixel );
+	const float fade = 1.0 - smoothstep( cutoff - g_Ssr.parms0.z, cutoff, roughness );
+	const float z = SsrLoadDepth0( pixel );
+	if( !( fade > 0.0 ) || z <= SSR_DEPTH_FAR )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+	const float distance = SSR_Distance( z );
+	const float3 normal = SsrLoadNormal( pixel );
+
+	// the half-size results sit at the view pixels 2h ( centres 2h + 0.5 ): pixel p lies at p / 2 among them
+	const int2 base = pixel >> 1;
+	const float2 f = float2( pixel & 1 ) * 0.5;
+	float4 sum = float4( 0.0, 0.0, 0.0, 0.0 );
+	float weightSum = 0.0;
+	[unroll]
+	for( int j = 0; j < 2; j++ )
+	{
+		[unroll]
+		for( int i = 0; i < 2; i++ )
+		{
+			const int2 h = base + int2( i, j );
+			const float wb = ( i == 0 ? 1.0 - f.x : f.x ) * ( j == 0 ? 1.0 - f.y : f.y );
+			const int2 s = h * 2;
+			if( wb <= 0.0 || h.x >= g_Ssr.viewOrigin.z || h.y >= g_Ssr.viewOrigin.w || s.x >= int( g_Ssr.viewSize.x ) || s.y >= int( g_Ssr.viewSize.y ) )
+			{
+				continue;
+			}
+			if( !( SsrLoadRoughness( s ) < cutoff ) )
+			{
+				continue;							// its ray was never traced: it carries nothing
+			}
+			const float zs = SsrLoadDepth0( s );
+			if( zs <= SSR_DEPTH_FAR )
+			{
+				continue;
+			}
+			const float wd = saturate( 1.0 - abs( SSR_Distance( zs ) - distance ) / ( 0.02 * distance ) );
+			const float nd = saturate( dot( SsrLoadNormal( s ), normal ) );
+			const float nd2 = nd * nd;
+			const float nd4 = nd2 * nd2;
+			const float w = wb * wd * nd4 * nd4;
+			sum += t_Trace.Load( int3( h, 0 ) ) * w;
+			weightSum += w;
+		}
+	}
+	return ( weightSum > 1e-4 ) ? sum * ( fade / weightSum ) : float4( 0.0, 0.0, 0.0, 0.0 );
+}
+#endif
+
+[numthreads( 8, 8, 1 )]
+void main( uint3 dispatchId : SV_DispatchThreadID )
+{
+	const int2 id = int2( dispatchId.xy );
+#if PASS == 0 || PASS == 3
+	if( id.x >= g_Ssr.viewOrigin.z || id.y >= g_Ssr.viewOrigin.w )
+	{
+		return;
+	}
+	u_Out[id] = SsrTrace( id );
+#elif PASS == 1
+	if( id.x >= int( g_Ssr.viewSize.x ) || id.y >= int( g_Ssr.viewSize.y ) )
+	{
+		return;
+	}
+	u_Out[g_Ssr.viewOrigin.xy + id] = SsrResolve( id );
+#else
+	if( id.x >= int( g_Ssr.viewSize.x ) || id.y >= int( g_Ssr.viewSize.y ) )
+	{
+		return;
+	}
+	const int mode = g_Ssr.parms3.z;
+	float4 v;
+	if( mode == 4 )
+	{
+		v = t_Resolved.Load( int3( g_Ssr.viewOrigin.xy + id, 0 ) );
+		v.rgb = v.rgb / ( 1.0 + v.rgb );
+	}
+	else if( mode == 5 )
+	{
+		v = t_Resolved.Load( int3( g_Ssr.viewOrigin.xy + id, 0 ) ).aaaa;
+	}
+	else
+	{
+		v = t_Trace.Load( int3( id >> 1, 0 ) );
+		v.rgb = v.rgb / ( 1.0 + v.rgb );
+	}
+	u_Out[g_Ssr.viewOrigin.xy + id] = float4( saturate( v.rgb ), 1.0 );
+#endif
+}

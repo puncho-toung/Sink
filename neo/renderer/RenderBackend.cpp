@@ -2054,7 +2054,15 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// ( a draw with no specular stage, the black image, has no highlight to widen: it keeps its set, review A-3; a nospecular
 	// light has lampRadius 0 here, R_AddSingleLight )
 	const bool drawLamp = setInteractionShader && !useIBL && din->vLight != NULL && din->vLight->lampRadius > 0.0f && din->specularImage != globalImages->blackImage;
-	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp ) )
+	// ---- TRACK K ( WP-K5 ): an opaque lit draw of a material with the keyword "ssr" in a view that traces takes its _ext
+	// twin in every view state ( LEDGER ruling 12 ), then that row's SSR twin below; not the view weapon or a depth-hacked
+	// model ( their depth is not where they are ), not lit glass ----
+	const bool ssrTwin = ssrView && useIBL && !setInteractionShader && !forwardTranslucent && din->surf != NULL && din->surf->material != NULL
+						 && din->surf->material->TestMaterialFlag( MF_SSR ) && din->surf->material->Coverage() != MC_TRANSLUCENT
+						 && din->surf->space != NULL && !din->surf->space->weaponDepthHack
+						 && din->surf->space->modelDepthHack == 0.0f;
+	// ---- TRACK K end ----
+	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin ) )	// TRACK K ( WP-K5 ): ssrTwin
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 	}
@@ -2065,6 +2073,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		renderProgManager.BindShader_ShadingDefTwin();
 	}
 	// ---- END MS ----
+	// ---- TRACK K ( WP-K5 ): the _ext row's SSR twin, which reads the resolved reflections ( t26 ) ----
+	if( ssrTwin )
+	{
+		renderProgManager.BindShader_SsrTwin();
+	}
+	// ---- TRACK K end ----
 
 	// texture 0 will be the per-surface bump map
 	GL_SelectTexture( INTERACTION_TEXUNIT_BUMP );
@@ -2965,7 +2979,8 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 				// ---- TRACK K ( WP-K4 ): DrawSingleInteraction binds the ROUGHNESS program for it ----
 				// the view weapon, drawn with a depth hack, never writes a roughness: it reflects nothing and is never a mirror
 				// ( the proposal's 7: WP-K5 keeps it out of the trace )
-				ssrRoughSurf = !drawSurf->space->weaponDepthHack
+				// TRACK K ( WP-K5 ): nor a depth-hacked model ( Neon's design read, D )
+				ssrRoughSurf = !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f
 							   && ( ( ssrView && surfaceMaterial->TestMaterialFlag( MF_SSR ) ) || ( ssrCensusView && R_SsrOneInteraction( surfaceMaterial ) ) );
 				// ---- TRACK K end ----
 			}
@@ -7105,6 +7120,112 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 }
 // ---- TRACK K end ----
 
+// ---- TRACK K ( WP-K5 ): the trace and the resolve ( Passes/SsrPass.h, shaders/builtin/ssr/ssr_trace.cs.hlsl ) ----
+extern idCVar r_ssrRoughnessCutoff;
+extern idCVar r_ssrTraceSteps;
+extern idCVar r_ssrMaxDistance;
+
+/*
+==================
+idRenderBackend::SsrTraceView
+
+Right after the G-buffer of a view that traces: the trace and the resolve, from this frame's depth, pyramid and G-buffer and
+last frame's chain. Where the chain is not last frame's ( the first frame a tagged surface is seen, a camera cut, a map load,
+a resize ) _ssrResolved is cleared and the SSR twins draw the probe under the bounded weight. The constants: the matrix that
+rasterized the depth ( worldSpace.mvp, its jitter included ) and its inverse; last frame's unjittered MVP with the render
+origin's move folded in, as the motion vectors take it ( RB_DrawMotionVectors ); the eye and zNear; the trace's fixed terms
+( the skill screen-space-reflections' defaults, references/04: thickness, origin bias, the fades )
+==================
+*/
+void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
+{
+	if( !ssrView || ssrPass == NULL )
+	{
+		return;
+	}
+	nvrhi::ITexture* hiZ = globalImages->hierarchicalZbufferImage->GetTextureHandle();
+	nvrhi::ITexture* normals = globalImages->gbufferNormalsRoughnessImage->GetTextureHandle();
+	const nvrhi::TextureDesc& hiZDesc = hiZ->getDesc();
+	const bool chainValid = ssrPass->ColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height );
+
+	OPTICK_GPU_EVENT( "Render_SsrTrace" );
+	renderLog.OpenMainBlock( MRB_SSR_TRACE );
+	renderLog.OpenBlock( "Render_SsrTrace" );
+	bool traced = false;
+	if( chainValid )
+	{
+		ssrTraceConstants_t constants;
+		memset( &constants, 0, sizeof( constants ) );
+
+		const idRenderMatrix& mvp = _viewDef->worldSpace.mvp;
+		idRenderMatrix inverseMvp;
+		idRenderMatrix::Inverse( mvp, inverseMvp );
+
+		const int historyIndex = ( _viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
+		const idVec3d d = _viewDef->renderOrigin - prevRenderOrigin[historyIndex];
+		idRenderMatrix translation;
+		translation.Identity();
+		translation[0][3] = float( d.x );
+		translation[1][3] = float( d.y );
+		translation[2][3] = float( d.z );
+		idRenderMatrix prevTranslatedMvp;
+		idRenderMatrix::Multiply( prevMVP[historyIndex], translation, prevTranslatedMvp );
+
+		for( int r = 0; r < 4; r++ )
+		{
+			for( int c = 0; c < 4; c++ )
+			{
+				constants.clipFromWorld[r][c] = mvp[r][c];
+				constants.worldFromClip[r][c] = inverseMvp[r][c];
+				constants.prevClipFromWorld[r][c] = prevTranslatedMvp[r][c];
+			}
+		}
+		const idVec3 eye = R_RelativeEye( _viewDef );
+		const float zNear = _viewDef->projectionMatrix[3 * 4 + 2];		// reversed-Z, far at infinity: z = zNear / distance
+		constants.eye[0] = eye.x;
+		constants.eye[1] = eye.y;
+		constants.eye[2] = eye.z;
+		constants.eye[3] = zNear;
+
+		const float viewHeight = ( float )( _viewDef->viewport.y2 - _viewDef->viewport.y1 + 1 );
+		const float maxDistance = r_ssrMaxDistance.GetFloat();		// metres, as the blood stage reads it; it has no range of its own
+		constants.parms0[0] = ( IsNAN( maxDistance ) || maxDistance < 0.1f ) ? ( 0.1f / 0.0254f ) : Min( maxDistance, 10000.0f ) * ( 1.0f / 0.0254f );
+		constants.parms0[1] = r_ssrRoughnessCutoff.GetFloat();
+		constants.parms0[2] = 0.1f;			// the fade below the cutoff
+		constants.parms0[3] = 4.0f;			// a depth sample's assumed thickness, units ( about 10 cm ) ...
+		constants.parms1[0] = 0.01f;		// ... plus 1 % of its distance
+		constants.parms1[1] = 0.002f;		// the ray's start off the surface, of its distance
+		constants.parms1[2] = 0.05f;		// the screen-edge fade, of the view's height
+		constants.parms1[3] = 0.2f;			// the ray-end fade, of r_ssrMaxDistance
+		constants.parms2[0] = 0.8f;			// rays toward the eye fade out from this cosine ...
+		constants.parms2[1] = 1.0f;			// ... to this
+		constants.parms2[2] = 0.41421356f;	// GGX's half maximum: sqrt( 2 ) - 1 ( ssr_trace.cs.hlsl, the blur )
+		constants.parms2[3] = 0.5f * viewHeight * idMath::Fabs( _viewDef->projectionMatrix[1 * 4 + 1] );
+		constants.parms3[0] = r_ssrTraceSteps.GetInteger();
+
+		ssrPass->SetRenderOrigin( idVec3( float( _viewDef->renderOrigin.x ), float( _viewDef->renderOrigin.y ), float( _viewDef->renderOrigin.z ) ) );
+		traced = ssrPass->TraceAndResolve( commandList, constants, hiZ, normals );
+	}
+	if( !traced )
+	{
+		ssrPass->ClearResolved( commandList );
+	}
+	renderLog.CloseBlock();
+	renderLog.CloseMainBlock( MRB_SSR_TRACE );
+
+	if( traced )
+	{
+		OPTICK_GPU_EVENT( "Render_SsrResolve" );
+		renderLog.OpenMainBlock( MRB_SSR_RESOLVE );
+		renderLog.OpenBlock( "Render_SsrResolve" );
+		ssrPass->Resolve( commandList );
+		renderLog.CloseBlock();
+		renderLog.CloseMainBlock( MRB_SSR_RESOLVE );
+	}
+	ResetGraphicsStateCache();
+}
+// ---- TRACK K end ----
+
 idVec2 idRenderBackend::GetCurrentPixelOffset( int frameIndex ) const
 {
 	if( taaPass )
@@ -8547,6 +8668,9 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			ssrPass->CensusEnd( commandList, tr.frameCount );
 			ssrCensusView = false;
 		}
+		// ---- TRACK K end ----
+		// ---- TRACK K ( WP-K5 ): the trace and the resolve, from the G-buffer just written ----
+		SsrTraceView( _viewDef );
 		// ---- TRACK K end ----
 	}
 

@@ -31,6 +31,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 // TRACK K ( WP-K4 ): what the reflections' trace reads ( SsrPass.h )
 
 extern idCVar r_ssrTestScrub;
+extern idCVar r_ssrTestHitPosition;		// TRACK K ( WP-K5 )
 
 compile_time_assert( sizeof( ssrReduceConstants_t ) == 64 );
 
@@ -40,6 +41,7 @@ char	SsrPass::s_DumpName[SSR_REQUEST_NAME];
 bool	SsrPass::s_CensusArmed = false;
 char	SsrPass::s_CensusFile[SSR_REQUEST_NAME];
 compile_time_assert( sizeof( ssrDebugConstants_t ) == 32 );
+compile_time_assert( sizeof( ssrTraceConstants_t ) == 320 );		// TRACK K ( WP-K5 ): lane for lane with ssr_trace.cs.hlsl
 
 /*
 ========================
@@ -70,6 +72,9 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	memset( m_DepthSize, 0, sizeof( m_DepthSize ) );
 	memset( m_ColorSize, 0, sizeof( m_ColorSize ) );
 	memset( m_SetKeys, 0, sizeof( m_SetKeys ) );
+	memset( m_TraceSetInputs, 0, sizeof( m_TraceSetInputs ) );		// TRACK K ( WP-K5 )
+	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
+	m_RenderOrigin.Zero();
 
 	static const char* passSuffixes[4] = { "_depth0", "_depth", "_color0", "_color" };
 	static const char* passValues[4] = { "0", "1", "2", "3" };
@@ -143,6 +148,88 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		}
 	}
 
+	// ---- TRACK K ( WP-K5 ): the trace, the resolve and their debug view ( ssr_trace.cs.hlsl ), one layout each ( a set may not
+	// read an image the same dispatch writes ), the constants a volatile buffer ( 320 bytes, past push constants' 128 ) ----
+	static const char* traceSuffixes[4] = { "_trace", "_resolve", "_tdebug", "_thit" };
+	static const char* traceValues[4] = { "0", "1", "2", "3" };
+	for( int pass = 0; pass < 4; pass++ )
+	{
+		const idList<shaderMacro_t> macros = { { "PASS", traceValues[pass] } };
+		m_TraceShaders[pass] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/ssr/ssr_trace", SHADER_STAGE_COMPUTE, traceSuffixes[pass], macros, true, LAYOUT_DRAW_VERT ) );
+		if( !m_TraceShaders[pass] )
+		{
+			common->Warning( "SsrPass: the reflections' trace shaders are missing; no reflection inputs are made" );
+			return;
+		}
+	}
+	{
+		nvrhi::BindingLayoutDesc traceDesc;
+		traceDesc.visibility = nvrhi::ShaderType::Compute;
+		traceDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),		// _cszBuffer mip 0
+			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),		// _ssrDepth
+			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),		// _currentNormals
+			nvrhi::BindingLayoutItem::Texture_SRV( 3 ),		// _ssrColor
+			nvrhi::BindingLayoutItem::Sampler( 0 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 0 )		// _ssrTrace
+		};
+		m_TraceLayouts[0] = m_Device->createBindingLayout( traceDesc );
+		nvrhi::BindingLayoutDesc resolveDesc;
+		resolveDesc.visibility = nvrhi::ShaderType::Compute;
+		resolveDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),		// _cszBuffer mip 0
+			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),		// _currentNormals
+			nvrhi::BindingLayoutItem::Texture_SRV( 4 ),		// _ssrTrace
+			nvrhi::BindingLayoutItem::Texture_UAV( 0 )		// _ssrResolved
+		};
+		m_TraceLayouts[1] = m_Device->createBindingLayout( resolveDesc );
+		nvrhi::BindingLayoutDesc tdebugDesc;
+		tdebugDesc.visibility = nvrhi::ShaderType::Compute;
+		tdebugDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 4 ),		// _ssrTrace
+			nvrhi::BindingLayoutItem::Texture_SRV( 5 ),		// _ssrResolved
+			nvrhi::BindingLayoutItem::Texture_UAV( 0 )		// _ssrDebug
+		};
+		m_TraceLayouts[2] = m_Device->createBindingLayout( tdebugDesc );
+		for( int pass = 0; pass < 4; pass++ )
+		{
+			if( !m_TraceLayouts[pass < 3 ? pass : 0] )
+			{
+				return;
+			}
+			nvrhi::ComputePipelineDesc pipelineDesc;
+			pipelineDesc.bindingLayouts = { m_TraceLayouts[pass < 3 ? pass : 0] };		// PASS 3 is the trace's
+			pipelineDesc.CS = m_TraceShaders[pass];
+			m_TracePipelines[pass] = m_Device->createComputePipeline( pipelineDesc );
+			if( !m_TracePipelines[pass] )
+			{
+				return;
+			}
+		}
+		nvrhi::BufferDesc constantsDesc;
+		constantsDesc.byteSize = sizeof( ssrTraceConstants_t );
+		constantsDesc.debugName = "SsrTraceConstants";
+		constantsDesc.isConstantBuffer = true;
+		constantsDesc.isVolatile = true;
+		constantsDesc.maxVersions = 16;
+		m_TraceConstants = m_Device->createBuffer( constantsDesc );
+		nvrhi::SamplerDesc samplerDesc;
+		samplerDesc.setAllFilters( true );
+		samplerDesc.setAllAddressModes( nvrhi::SamplerAddressMode::Clamp );
+		m_LinearClamp = m_Device->createSampler( samplerDesc );
+		if( !m_TraceConstants || !m_LinearClamp )
+		{
+			return;
+		}
+	}
+	// ---- TRACK K end ----
+
 	// the chain is written as an unordered access view: Vulkan does not promise that of R11G11B10 ( RADV has it ). Without
 	// it the pyramid is still made and the chain is not ( ColorValidFor stays false: the trace keeps the probe )
 	const nvrhi::FormatSupport need = nvrhi::FormatSupport::Texture | nvrhi::FormatSupport::ShaderLoad | nvrhi::FormatSupport::ShaderUavStore;
@@ -212,6 +299,15 @@ bool SsrPass::MakeImages( int renderWidth, int renderHeight )
 	m_Depth = nullptr;
 	m_Color = nullptr;
 	m_Debug = nullptr;
+	// ---- TRACK K ( WP-K5 ) ----
+	m_Trace = nullptr;
+	m_Resolved = nullptr;
+	for( int i = 0; i < 3; i++ )
+	{
+		m_TraceSets[i] = nullptr;
+	}
+	memset( m_TraceSetInputs, 0, sizeof( m_TraceSetInputs ) );
+	// ---- TRACK K end ----
 	for( int i = 0; i < MAX_SETS; i++ )
 	{
 		m_Sets[i] = nullptr;
@@ -255,12 +351,31 @@ bool SsrPass::MakeImages( int renderWidth, int renderHeight )
 	desc.debugName = "_ssrColor";
 	m_Color = m_ColorSupported ? m_Device->createTexture( desc ) : nullptr;
 
+	// ---- TRACK K ( WP-K5 ): the trace's result at half the render size, the resolve's at the render size ----
+	desc.mipLevels = 1;
+	desc.format = nvrhi::Format::RGBA16_FLOAT;
+	desc.width = ( renderWidth + 1 ) / 2;
+	desc.height = ( renderHeight + 1 ) / 2;
+	desc.debugName = "_ssrTrace";
+	m_Trace = m_Device->createTexture( desc );
+	desc.width = renderWidth;
+	desc.height = renderHeight;
+	desc.debugName = "_ssrResolved";
+	m_Resolved = m_Device->createTexture( desc );
+	if( !m_Trace || !m_Resolved )
+	{
+		m_Depth = nullptr;
+	}
+	// ---- TRACK K end ----
+
 	if( !m_Depth || ( m_ColorSupported && !m_Color ) )
 	{
 		common->Warning( "SsrPass: the device could not make the reflections' images ( %i x %i )", renderWidth, renderHeight );
 		m_Depth = nullptr;
 		m_Color = nullptr;
 		m_Debug = nullptr;
+		m_Trace = nullptr;			// TRACK K ( WP-K5 )
+		m_Resolved = nullptr;
 		return false;
 	}
 	m_RenderSize[0] = renderWidth;
@@ -356,6 +471,9 @@ bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ
 		{
 			commandList->clearTextureFloat( m_Color, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		}
+		// TRACK K ( WP-K5 ): the trace's and the resolve's images start empty ( no reflection )
+		commandList->clearTextureFloat( m_Trace, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+		commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		m_Fresh = false;
 	}
 	for( int level = 0; level < SSR_DEPTH_LEVELS; level++ )
@@ -456,6 +574,122 @@ bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* fra
 
 /*
 ========================
+SsrPass::TraceAndResolve
+
+TRACK K ( WP-K5 ): the trace over half the view's pixels, then the resolve over all of them ( ssr_trace.cs.hlsl ). The view is
+the one BuildDepth took this frame; the chain is last frame's ( the caller asks ColorValidFor first ). NVRHI puts the barriers
+between the trace's writes and the resolve's reads, and between the resolve's writes and the forward pass's reads
+========================
+*/
+bool SsrPass::TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals )
+{
+	if( !m_Valid || !m_Depth || !m_Color || !m_Trace || !m_Resolved || hiZ == NULL || normals == NULL )
+	{
+		return false;
+	}
+	const int vw = m_ViewSize[0];
+	const int vh = m_ViewSize[1];
+	if( vw < 2 || vh < 2 )
+	{
+		return false;
+	}
+	constants.viewSize[0] = ( float )vw;
+	constants.viewSize[1] = ( float )vh;
+	constants.viewSize[2] = 1.0f / ( float )vw;
+	constants.viewSize[3] = 1.0f / ( float )vh;
+	constants.viewOrigin[0] = m_ViewOrigin[0];
+	constants.viewOrigin[1] = m_ViewOrigin[1];
+	constants.viewOrigin[2] = ( vw + 1 ) / 2;
+	constants.viewOrigin[3] = ( vh + 1 ) / 2;
+	// the chain's view is last frame's ( its own size; it counts its pixels from its top-left ); a level-L texel's centre lies
+	// at the UV pixel / ( 2 x the image's width ) at every level, the image being a multiple of 2^5 wide and high
+	const nvrhi::TextureDesc& colorDesc = m_Color->getDesc();
+	constants.chain[0] = ( float )m_ColorViewport[2];
+	constants.chain[1] = ( float )m_ColorViewport[3];
+	constants.chain[2] = 1.0f / ( 2.0f * ( float )colorDesc.width );
+	constants.chain[3] = 1.0f / ( 2.0f * ( float )colorDesc.height );
+	constants.parms3[1] = SSR_DEPTH_LEVELS;
+	constants.parms3[3] = SSR_COLOR_LEVELS - 1;
+	m_LastConstants = constants;
+
+	nvrhi::ITexture* inputs[2] = { hiZ, normals };
+	if( !m_TraceSets[0] || m_TraceSetInputs[0][0] != hiZ || m_TraceSetInputs[0][1] != normals )
+	{
+		nvrhi::BindingSetDesc setDesc;
+		setDesc.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 0, m_TraceConstants ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, m_Depth ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, normals ),
+			nvrhi::BindingSetItem::Texture_SRV( 3, m_Color ),
+			nvrhi::BindingSetItem::Sampler( 0, m_LinearClamp ),
+			nvrhi::BindingSetItem::Texture_UAV( 0, m_Trace )
+		};
+		m_TraceSets[0] = m_Device->createBindingSet( setDesc, m_TraceLayouts[0] );
+		memcpy( m_TraceSetInputs[0], inputs, sizeof( inputs ) );
+	}
+	if( !m_TraceSets[1] || m_TraceSetInputs[1][0] != hiZ || m_TraceSetInputs[1][1] != normals )
+	{
+		nvrhi::BindingSetDesc setDesc;
+		setDesc.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 0, m_TraceConstants ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, normals ),
+			nvrhi::BindingSetItem::Texture_SRV( 4, m_Trace ),
+			nvrhi::BindingSetItem::Texture_UAV( 0, m_Resolved )
+		};
+		m_TraceSets[1] = m_Device->createBindingSet( setDesc, m_TraceLayouts[1] );
+		memcpy( m_TraceSetInputs[1], inputs, sizeof( inputs ) );
+	}
+	if( !m_TraceSets[0] || !m_TraceSets[1] )
+	{
+		return false;
+	}
+
+	commandList->writeBuffer( m_TraceConstants, &constants, sizeof( constants ) );
+
+	commandList->beginMarker( "SSR_Trace" );
+	nvrhi::ComputeState state;
+	state.pipeline = m_TracePipelines[r_ssrTestHitPosition.GetBool() ? 3 : 0];
+	state.bindings = { m_TraceSets[0] };
+	commandList->setComputeState( state );
+	commandList->dispatch( ( constants.viewOrigin[2] + 7 ) / 8, ( constants.viewOrigin[3] + 7 ) / 8, 1 );
+	commandList->endMarker();
+	return true;
+}
+
+// the second half, timed apart ( MRB_SSR_RESOLVE ): the resolve of the trace TraceAndResolve recorded
+bool SsrPass::Resolve( nvrhi::ICommandList* commandList )
+{
+	if( !m_TraceSets[1] )
+	{
+		return false;
+	}
+	commandList->beginMarker( "SSR_Resolve" );
+	nvrhi::ComputeState state;
+	state.pipeline = m_TracePipelines[1];
+	state.bindings = { m_TraceSets[1] };
+	commandList->setComputeState( state );
+	commandList->dispatch( ( m_ViewSize[0] + 7 ) / 8, ( m_ViewSize[1] + 7 ) / 8, 1 );
+	commandList->endMarker();
+	return true;
+}
+
+bool SsrPass::ClearResolved( nvrhi::ICommandList* commandList )
+{
+	if( !m_Resolved )
+	{
+		return false;
+	}
+	commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
+	return true;
+}
+
+/*
+========================
 SsrPass::DrawDebug
 
 A picture at the render size, written at the view's own pixels ( the blit after it takes the viewport )
@@ -463,7 +697,7 @@ A picture at the render size, written at the view's own pixels ( the blit after 
 */
 nvrhi::ITexture* SsrPass::DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ )
 {
-	if( !m_Valid || !m_Depth || mode < 1 || mode > 3 )
+	if( !m_Valid || !m_Depth || mode < 1 || mode > 6 )
 	{
 		return NULL;
 	}
@@ -485,6 +719,42 @@ nvrhi::ITexture* SsrPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 			return NULL;
 		}
 	}
+	// ---- TRACK K ( WP-K5 ): 4 the resolved reflection ( c / ( 1 + c ) ), 5 its coverage, 6 the half-size trace ----
+	if( mode >= 4 )
+	{
+		if( !m_Trace || !m_Resolved || m_LastConstants.viewSize[0] <= 0.0f )
+		{
+			return NULL;
+		}
+		if( !m_TraceSets[2] )
+		{
+			nvrhi::BindingSetDesc setDesc;
+			setDesc.bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 0, m_TraceConstants ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, m_Trace ),
+				nvrhi::BindingSetItem::Texture_SRV( 5, m_Resolved ),
+				nvrhi::BindingSetItem::Texture_UAV( 0, m_Debug )
+			};
+			m_TraceSets[2] = m_Device->createBindingSet( setDesc, m_TraceLayouts[2] );
+			if( !m_TraceSets[2] )
+			{
+				return NULL;
+			}
+		}
+		ssrTraceConstants_t constants = m_LastConstants;
+		constants.parms3[2] = mode;
+		commandList->writeBuffer( m_TraceConstants, &constants, sizeof( constants ) );
+		commandList->beginMarker( "SSR_Debug" );
+		nvrhi::ComputeState state;
+		state.pipeline = m_TracePipelines[2];
+		state.bindings = { m_TraceSets[2] };
+		commandList->setComputeState( state );
+		commandList->dispatch( ( m_ViewSize[0] + 7 ) / 8, ( m_ViewSize[1] + 7 ) / 8, 1 );
+		commandList->endMarker();
+		return m_Debug;
+	}
+	// ---- TRACK K end ----
 	nvrhi::ITexture* source = NULL;
 	int mip = 0;
 	if( mode == 1 )
@@ -694,6 +964,23 @@ void SsrPass::DumpCopy( nvrhi::ICommandList* commandList, nvrhi::ITexture* norma
 		// the hardware's mip is at least the chain's level; the chain's own size is read
 		add( m_Color, level, m_ColorSize[level][0], m_ColorSize[level][1], 4, "r11g11b10f", va( "color%i", level ) );
 	}
+	// TRACK K ( WP-K5 ): this frame's trace ( the view's half size ) and resolve ( the render size, the view at its origin )
+	add( m_Trace, 0, ( m_ViewSize[0] + 1 ) / 2, ( m_ViewSize[1] + 1 ) / 2, 8, "rgba16f", "trace" );
+	add( m_Resolved, 0, m_RenderSize[0], m_RenderSize[1], 8, "rgba16f", "resolved" );
+	// the trace's constants and the render origin, as text, for the gates' arithmetic
+	{
+		idStr text;
+		const float* f = ( const float* )&m_LastConstants;
+		const int32_t* n = ( const int32_t* )&m_LastConstants;
+		for( int i = 0; i < ( int )( sizeof( m_LastConstants ) / 4 ); i++ )
+		{
+			// the viewOrigin and parms3 lanes are integers ( words 56 .. 59 and 76 .. 79 )
+			const bool integer = ( i >= 56 && i < 60 ) || ( i >= 76 && i < 80 );
+			text += integer ? va( "%i\n", n[i] ) : va( "%.9g\n", f[i] );
+		}
+		text += va( "origin %.9g %.9g %.9g\n", m_RenderOrigin.x, m_RenderOrigin.y, m_RenderOrigin.z );
+		fileSystem->WriteFile( va( "ssrdump/%s_constants.txt", m_DumpName.c_str() ), text.c_str(), text.Length(), "fs_savepath" );
+	}
 	m_DumpView[0] = m_ViewOrigin[0];
 	m_DumpView[1] = m_ViewOrigin[1];
 	m_DumpView[2] = m_ViewSize[0];
@@ -804,8 +1091,13 @@ The switches and the commands ( track K's names, plan row 322; the blood stage's
 ================================================================================================
 */
 
-idCVar r_ssr( "r_ssr", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections: 1 makes what their trace reads ( a tagged material's roughness in the G-buffer, the nearest-depth pyramid, the colour chain ) in a main view that shows a material with the keyword ssr; with none in view nothing is recorded. 0 = none ( WP-K4; WP-K5 sets 1 by default )" );
-idCVar r_ssrDebug( "r_ssrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections' inputs over the view, in a view that makes them: 1 the roughness the G-buffer wrote ( grey; green under the cutoff 0.6; dark blue for 1, an untagged material ), 2 the depth pyramid, 3 the colour chain, at r_ssrDebugLevel", 0, 3 );
+idCVar r_ssr( "r_ssr", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections: 1 traces them in a main view that shows a material with the keyword ssr ( its roughness in the G-buffer, the nearest-depth pyramid, the trace, the resolve, the forward's tap and the colour chain ); with none in view nothing is recorded. 0 = none: every material draws its probe reflection as before" );
+idCVar r_ssrDebug( "r_ssrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections over the view, in a view that traces them: 1 the roughness the G-buffer wrote ( grey; green under the cutoff 0.6; dark blue for 1, an untagged material ), 2 the depth pyramid, 3 the colour chain, at r_ssrDebugLevel; 4 the resolved reflection, 5 its coverage, 6 the half-size trace", 0, 6 );
+// ---- TRACK K ( WP-K5 ) ----
+idCVar r_ssrRoughnessCutoff( "r_ssrRoughnessCutoff", "0.6", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "screen-space reflections: a pixel of a tagged material rougher than this keeps its probe reflection; a fade of 0.1 below it hands over ( the owner's floor, 0.6 )", 0.0f, 1.0f );
+idCVar r_ssrTestHitPosition( "r_ssrTestHitPosition", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K5: the trace writes each ray's hit position ( render-origin relative ) and confidence in place of its colour, for ssrDump; the picture is then wrong" );
+idCVar r_ssrTraceSteps( "r_ssrTraceSteps", "48", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections: the most steps of one ray's march; a ray that runs out keeps the probe", 1, 256 );
+// ---- TRACK K end ----
 idCVar r_ssrTestScrub( "r_ssrTestScrub", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K4: the colour chain's first reduction reads a NaN at pixel ( 0, 0 ), +Inf at ( 2, 0 ) and -1 at ( 4, 0 ) of the frame, which its scrub must turn into 0, the ceiling and 0" );
 idCVar r_ssrDebugLevel( "r_ssrDebugLevel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "r_ssrDebug's level: the depth pyramid's pixel level 0 ( the depth ) to 7, the colour chain's 0 to 5", 0, 7 );
 

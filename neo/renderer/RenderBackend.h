@@ -492,6 +492,10 @@ private:
 	void							SsrViewEnd( const viewDef_t* _viewDef );
 	nvrhi::ITexture*				SsrFrameTexture( const viewDef_t* _viewDef ) const;
 	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ): the trace and the resolve after the G-buffer of a view that traces ( or the resolved image cleared
+	// where the chain is not last frame's ); DrawSingleInteraction then binds a tagged opaque draw's SSR twin ----
+	void							SsrTraceView( const viewDef_t* _viewDef );
+	// ---- TRACK K end ----
 	// a scaled view copied the screen into the scene's copy ( globalFramebuffers.sceneCopyImage ): until the view's end
 	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )
 	bool							ssSceneCopyBound;
