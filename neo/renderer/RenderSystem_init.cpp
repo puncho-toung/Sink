@@ -2450,6 +2450,27 @@ static void R_ScreenShotHDR_f( const idCmdArgs& args )
 	ldrName.StripFileExtension();
 	ldrName += ".ldr.png";
 
+	if( !tr.IsInitialized() || deviceManager == NULL )
+	{
+		common->Printf( "screenshotHDR: the renderer is not running\n" );
+		return;
+	}
+
+	// every way out of this command, an error's unwinding included ( common->Error throws ), releases the request, the copy's
+	// texture and the read-back picture ( review stages 1 and 2 )
+	struct hdrShotScope_t
+	{
+		byte* pic = NULL;
+		~hdrShotScope_t()
+		{
+			R_HDRShotRequest( false );
+			if( pic != NULL )
+			{
+				R_StaticFree( pic );
+			}
+		}
+	} scope;
+
 	console->Close();
 	R_HDRShotRequest( true );
 	tr.TakeScreenshot( renderSystem->GetWidth(), renderSystem->GetHeight(), ldrName, NULL );
@@ -2457,19 +2478,19 @@ static void R_ScreenShotHDR_f( const idCmdArgs& args )
 	nvrhi::ITexture* shot = R_HDRShotTexture();
 	if( shot == NULL )
 	{
-		common->Warning( "screenshotHDR: no main 3D view drew in the frame: nothing written" );
-		R_HDRShotRequest( false );
+		common->Warning( "screenshotHDR: no main 3D view drew in the frame: no EXR written ( %s may be )", ldrName.c_str() );
 		return;
 	}
 	const nvrhi::TextureDesc& desc = shot->getDesc();
-	byte* pic = NULL;
+	byte*& pic = scope.pic;
 	const bool finite = R_ReadPixelsRGB16F( deviceManager->GetDevice(), &backEnd.GetCommonPasses(), shot, nvrhi::ResourceStates::Unknown, &pic, desc.width, desc.height );
 	const int width = desc.width, height = desc.height;
-	R_HDRShotRequest( false );		// before the write: R_WriteEXR may raise an error, and the copy must not go on every frame
+	R_HDRShotRequest( false );		// the texture is not needed for the write ( the scope releases it too )
 	if( pic != NULL )
 	{
 		R_WriteEXR( name, pic, 3, width, height, "fs_basepath" );
 		R_StaticFree( pic );
+		pic = NULL;
 		common->Printf( "screenshotHDR: wrote %s ( %d x %d )%s\n", name.c_str(), width, height, finite ? "" : ", NON-FINITE pixels written black" );
 	}
 	else

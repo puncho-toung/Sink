@@ -265,7 +265,7 @@ float3 shEvaluateDiffuseL2RGB(float3 c[9], float3 n)
 // The guard on probe reflections: the factor ( 0..1 ) a probe reflection takes beside today's gate, the grid's light at the
 // surface over the three probes' light for the same normal. rpSHIrradiance[0..8].xyz hold the three probes' luminance
 // harmonics folded on the CPU ( R_FindClosestEnvironmentProbes: band factor, basis constant and sign, 1 / pi ), lane x / y / z
-// = probe 1 / 2 / 3; .w of slots 0..2 is 1 where that probe has harmonics. pixelBlend is the radiance's own per-pixel weights
+// = probe 1 / 2 / 3; .w of slots 0..2 is 1 where that probe has harmonics; .w of slot 3 is K ( see withD2 below ). pixelBlend is the radiance's own per-pixel weights
 // ( after each probe's visibility ), cameraBlend the front end's. withD2: also WP-J8's ratio with the camera's weights, so the
 // result is never brighter than today's D2 ( one story: r_probeReflectionDim 1 tightens D2; at 0 D2 runs as built ).
 // rawRatio: the unclamped ratio for the debug view, -1 where the factor is 1 for want of data. Every test is written so a NaN
@@ -283,6 +283,7 @@ float J35_ProbeReflectionGuard( float surfaceLum, float3 n, float3 pixelBlend, f
 	e += pc.rpSHIrradiance[6].xyz * ( 3.0 * z * z - 1.0 );
 	e += pc.rpSHIrradiance[7].xyz * ( x * z );
 	e += pc.rpSHIrradiance[8].xyz * ( x * x - y * y );
+	const float eBlendRaw = dot( e, cameraBlend );			// the camera blend's luminance before any clamp: sum_c W_c B_c( n )
 	e = max( e, 0.0 );										// each probe's light clamped at 0 before the blend
 
 	if( !( surfaceLum > 0.0 ) )
@@ -301,13 +302,18 @@ float J35_ProbeReflectionGuard( float surfaceLum, float3 n, float3 pixelBlend, f
 	}
 	if( withD2 )
 	{
-		const float eCamera = dot( e, cameraBlend );
-		if( eCamera > 0.0 )
+		// WP-J8 clamps each colour channel of the camera blend B: its denominator sum_c W_c max( B_c, 0 ) is at most
+		// eBlendRaw + K ( K = rpSHIrradiance[3].w, the front end's bound on the blend's negative channels ), which the per-probe
+		// clamp alone can fall below where a channel of the blend goes below zero. With the larger of the two this copy of D2's
+		// denominator is never below J8's; where K is 0 the max returns the per-probe sum as before ( review stage 2 )
+		const float eCamera = max( dot( e, cameraBlend ), eBlendRaw + pc.rpSHIrradiance[3].w );
+		// a probe with harmonics and a denominator at or below 0 ( rounding at a zero of the blend ): the floor, not a skip, so
+		// this copy never stays at 1 where J8's ratio darkens; no probe with harmonics: J8's rule, left as the gate has it
+		if( eCamera > 0.0 || dot( has, cameraBlend ) > 0.0 )
 		{
 			// D2's ratio with the surface's light less 2^-12, inside the saturate ( so a fully lit surface keeps 1 ): this recomputation
 			// from luminance harmonics differs from J8's RGB one in the last bits, and the margin keeps a pixel where D2 binds at or
-			// below D2's ( gate 3 found single half-float steps above it without it ). It does not cover one probe's colour ringing
-			// below zero in one channel, where J8 still darkens and this skips ( not seen in the gates )
+			// below D2's ( gate 3 found single half-float steps above it without it )
 			factor = min( factor, saturate( ( surfaceLum * ( 1.0 - 1.0 / 4096.0 ) ) / max( eCamera, 1e-4 ) ) );
 		}
 	}

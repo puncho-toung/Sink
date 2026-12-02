@@ -38,11 +38,15 @@ If you have questions concerning this license or the applicable additional terms
 #include "../../framework/Common_local.h"
 #include "imgui.h"
 #include "../ImmediateMode.h"
+// ---- TRACK K ( WP-K1 ) ----
+#include "../ColorLut.h"
+// ---- END TRACK K ----
 
 #include "nvrhi/utils.h"
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
 extern idCVar r_graphicsAPI;
+void R_HDRShotRequest( bool want );		// TRACK J ( WP-J35 ): RenderBackend.cpp
 
 idCVar r_drawFlickerBox( "r_drawFlickerBox", "0", CVAR_RENDERER | CVAR_BOOL, "visual test for dropping frames" );
 idCVar stereoRender_warp( "stereoRender_warp", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use the optical warping renderprog instead of stereoDeGhost" );
@@ -333,6 +337,10 @@ void idRenderBackend::Shutdown()
 	backEnd.ClearCaches();
 	pipelineCache.Shutdown();
 
+	// ---- TRACK K ( WP-K1 ): the colour LUT's strips and table ----
+	colorLut.Shutdown();
+	// ---- END TRACK K ----
+
 	// Delete all renderpass resources
 	commonPasses.Shutdown();
 
@@ -351,6 +359,10 @@ void idRenderBackend::Shutdown()
 	// ---- TRACK T ( WP-T1 ) ----
 	softParticleParms.Reset();
 	// ---- END TRACK T ----
+
+	// ---- TRACK J ( WP-J35 ): screenshotHDR's texture, still held if an error left the command before it released it ----
+	R_HDRShotRequest( false );
+	// ---- END TRACK J ----
 
 	// Unload shaders, delete binding layouts, and unmap memory
 	renderProgManager.Shutdown();
@@ -3227,6 +3239,10 @@ See if some cvars that we watch have changed
 */
 void idRenderBackend::CheckCVars()
 {
+	// ---- TRACK K ( WP-K1 ): the colour LUT latches its cvars and rebuilds its table here, at the frame's still point ----
+	colorLut.Update();
+	// ---- END TRACK K ----
+
 	// TODO remove, gamma stuff doesn't work and isn't used using the latest Nvidia drivers
 	if( r_gamma.IsModified() || r_brightness.IsModified() )
 	{
