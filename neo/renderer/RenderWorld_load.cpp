@@ -947,6 +947,18 @@ void idRenderWorldLocal::FreeDefs()
 	}
 	// RB end
 
+	// ---- TRACK M ( WP-M1b ): free all placed fog volumes, and forget the test volumes made in this world ----
+	for( int i = 0; i < mediaDefs.Num(); i++ )
+	{
+		if( mediaDefs[i] != NULL )
+		{
+			FreeMediaDef( i );
+		}
+	}
+	mediaDefs.Clear();
+	R_MediaVolumesWorldFreed( this );
+	// ---- TRACK M end ----
+
 	// Reset decals and overlays
 	for( int i = 0; i < decals.Num(); i++ )
 	{

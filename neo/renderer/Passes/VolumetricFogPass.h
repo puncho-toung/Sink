@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #define RENDERER_PASSES_VOLUMETRICFOGPASS_H_
 
 #include "VolumetricFogPass_cb.h"		// V4: the media list's entry ( fogMedium_t ) and the kernels' constants
+#include "FroxelMediaLayers.h"			// TRACK M ( WP-M1b ): the adapter to placed volumes
 
 /*
 ================================
@@ -217,6 +218,10 @@ private:
 	int								m_BoxMin[3];		// V8 ( B4 ): the box in froxels ( columns, rows, slices; inclusive ), padded by one; empty where the first passes the last
 	int								m_BoxMax[3];
 	bool							m_FogLightPath;		// V5f: a view since the last camera cut took fog lights: V4's path holds
+	// ---- TRACK M ( WP-M1b ) ----
+	FroxelMediaLayers				m_Layers;			// the froxel fog's adapter to the view's placed volumes
+	bool							m_LayersOn;			// this fog view's media pass sums placed volumes
+	// ---- TRACK M end ----
 
 	// the sky mask: 1 where the fog view shows a sky surface, which the apply fogs as infinitely far ( D52 ). The
 	// texture belongs to the engine framebuffer "_fogSkyMask"; the pointer is good for the frame of m_SkyMaskView

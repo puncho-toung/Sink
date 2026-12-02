@@ -245,6 +245,13 @@ public:
 	virtual const renderEnvironmentProbe_t* GetRenderEnvprobe( qhandle_t envprobeHandle ) const;
 	// RB end
 
+	// ---- TRACK M ( WP-M1b ): placed fog volumes ( MediaVolumes.cpp ) ----
+	virtual	qhandle_t		AddMediaDef( const renderMedia_t* media );
+	virtual	void			UpdateMediaDef( qhandle_t mediaHandle, const renderMedia_t* media );
+	virtual	void			FreeMediaDef( qhandle_t mediaHandle );
+	virtual const renderMedia_t* GetRenderMedia( qhandle_t mediaHandle ) const;
+	// ---- TRACK M end ----
+
 	virtual bool			CheckAreaForPortalSky( int areaNum );
 
 	virtual	void			GenerateAllInteractions();
@@ -315,6 +322,7 @@ public:
 	idList<idRenderEntityLocal*, TAG_ENTITY>		entityDefs;
 	idList<idRenderLightLocal*, TAG_LIGHT>			lightDefs;
 	idList<RenderEnvprobeLocal*, TAG_ENVPROBE>		envprobeDefs; // RB
+	idList<struct idRenderMediaLocal*, TAG_RENDER>	mediaDefs;		// TRACK M ( WP-M1b ): placed fog volumes, NULL where freed
 
 	int						nextUniqueId;			// X0 ( D44 ): source of the defs' uniqueId; 1 in the constructor, never reset by InitFromMap
 

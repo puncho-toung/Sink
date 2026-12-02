@@ -1,0 +1,130 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+#ifndef __FROXELMEDIALAYERS_H__
+#define __FROXELMEDIALAYERS_H__
+
+/*
+===============================================================================
+
+	Track M ( WP-M1b ): the froxel fog's adapter to the placed volumes. Everything the froxel fog must know to draw a
+	view's volumes ( renderer/MediaVolume.h, viewDef_t::mediaView ) lives here, in
+	shaders/builtin/volumetrics/froxel_media_layers.cs.hlsl and froxel_inject_span.cs.hlsl, and in the TRACK M blocks of
+	VolumetricFogPass.cpp, tr_frontend_volumetricfog.cpp and froxel_inject.cs.hlsl: the media pass that sums the volumes'
+	layers over each froxel's slice ( their exact mean ), the span volume that tells the inject where in a slice the layers
+	lie, the inject's span forms, the boxes where a volume came, went or moved, and the probe's CPU twin. A renderer that
+	is not the froxel fog replaces these and nothing of the volumes or the layer core.
+
+===============================================================================
+*/
+
+struct froxelConstants_t;
+struct viewDef_t;
+struct mediaView_t;
+
+class FroxelMediaLayers
+{
+public:
+	FroxelMediaLayers();
+
+	void						Init( nvrhi::IDevice* device );
+	void						InitInject( const nvrhi::BindingLayoutDesc& injectLayout, nvrhi::IShader* const shaders[2], bool glow );
+
+	// the view's volumes for the froxel fog: 0 without the switches ( fogMedia: r_volumetricFogMedia; r_volumetricMediaVolumes )
+	static int					ViewVolumes( const viewDef_t* viewDef, bool fogMedia );
+
+	// once a fog view on the media path, after V4's list and its moved box: uploads the view's volumes and appends the
+	// boxes of volumes that came, went or moved ( flag 1 in the min's w ) after numMovedBoxes; whether the layer kernel runs
+	bool						Begin( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::IBuffer* movedBuffer, int& numMovedBoxes, int maxMovedBoxes, bool cut );
+
+	// a view had volumes since the last camera cut ( cut: this view follows one )
+	bool						Held( bool cut ) const
+	{
+		return hold && !cut;
+	}
+	// the inject runs its span forms ( a view had volumes since the last camera cut )
+	bool						SpanForms() const
+	{
+		return hold && injectPipelines[0][0] != nullptr;
+	}
+	bool						Running() const
+	{
+		return running;
+	}
+
+	// the media pass with layers; plainRan: the plain pass stored V4's sum first ( this one adds to it ). originX/Y are
+	// multiples of 8 ( V8's box )
+	void						Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuffer* froxelConstants, nvrhi::ITexture* columns, nvrhi::ITexture* media,
+										  bool plainRan, int groupsX, int groupsY, int slices, int originX, int originY, int originZ );
+
+	// the inject's span forms: their sets from the inject's set ( CheckInjectSet, whenever it makes it )
+	void						MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem );
+	nvrhi::IComputePipeline*	InjectPipeline( bool clearAir, bool glow ) const
+	{
+		return injectPipelines[clearAir ? 1 : 0][glow ? 1 : 0];
+	}
+	nvrhi::IBindingSet*			InjectSet( bool glow );
+
+	// fogProbe: the CPU twin's exact mean of the probe's froxels ( per unit, rgb sigma_s and w sigma_t ), and its point sample
+	void						ProbeColumns( const froxelConstants_t& constants, double sliceBias, double sliceStep, const int columns[][2], int numColumns, int slices );
+	idVec4						ProbeMedium( int column, int slice ) const;
+
+private:
+	bool						CheckSpan( nvrhi::ITexture* media );
+
+	nvrhi::IDevice*				device;
+	nvrhi::ShaderHandle			shader;
+	nvrhi::BindingLayoutHandle	layout;
+	nvrhi::ComputePipelineHandle pipeline;
+	nvrhi::BufferHandle			constants;
+	nvrhi::BufferHandle			volumes;
+	nvrhi::BufferHandle			layers;
+	nvrhi::TextureHandle		span;
+	nvrhi::BindingSetHandle		kernelSet;
+	nvrhi::IResource*			kernelSetKey[4];
+
+	nvrhi::BindingLayoutHandle	injectLayouts[2];			// [ glow ]
+	nvrhi::ComputePipelineHandle injectPipelines[2][2];		// [ clearAir ][ glow ]
+	nvrhi::BindingSetDesc		injectDescs[2];
+	bool						injectDescValid[2];
+	nvrhi::BindingSetHandle		injectSets[2];
+	nvrhi::ITexture*			injectSetSpan[2];
+
+	const mediaView_t*			view;			// this fog view's volumes ( frame memory ) while running
+	bool						running;		// the layer kernel runs in this fog view
+	bool						hold;			// a view had volumes since the last camera cut
+
+	// last fog view's volumes, for the moved boxes
+	int							prevNum;
+	int							prevIds[MAX_MEDIA_VIEW_VOLUMES];
+	idBounds					prevBounds[MAX_MEDIA_VIEW_VOLUMES];
+	const idRenderWorld*		prevWorld;
+
+	// the probe
+	static const int			PROBE_COLUMNS = 3;
+	static const int			PROBE_SLICES = 256;
+	idVec4						probeExact[PROBE_COLUMNS][PROBE_SLICES];
+	bool						probeValid;
+};
+
+#endif // !__FROXELMEDIALAYERS_H__

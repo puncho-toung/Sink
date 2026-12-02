@@ -1028,6 +1028,7 @@ void R_RenderView( viewDef_t* parms )
 	parms->shadowCacheView = NULL;
 	parms->lightListView = NULL;
 	parms->froxelView = NULL;
+	parms->mediaView = NULL;		// TRACK M ( WP-M1b )
 	parms->recordLights = NULL;
 	parms->numRecordLights = 0;
 	parms->shadowRows = NULL;
@@ -1148,6 +1149,10 @@ void R_RenderView( viewDef_t* parms )
 	const uint64 addLightsStart = Sys_Microseconds();
 	R_AddLights();
 	tr.pc.usAddLights += Sys_Microseconds() - addLightsStart;
+
+	// ---- TRACK M ( WP-M1b ): the view's placed fog volumes, before the records, whose fog predicates ask for them ----
+	R_MediaVolumesCullView( tr.viewDef );
+	// ---- TRACK M end ----
 
 	R_NumberRecordLights();		// F1: numbers the lights that get a record ( a view with lists, or the fog's records )
 

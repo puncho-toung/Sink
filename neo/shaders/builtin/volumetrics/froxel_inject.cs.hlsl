@@ -67,6 +67,11 @@ StructuredBuffer<float4>		t_MediaMoved		: register( t14 );	// V4: by medium that
 // medium's own term, the fog lights' emission, and the light of lights at emit_glow 0 ), in the same units and scale
 VK_IMAGE_FORMAT( "r32f" ) RWTexture3D<float> u_NoGlow : register( u2 );
 #endif
+// ---- TRACK M ( WP-M1b ): the span forms ( froxel_inject_span.cs.hlsl defines FROXEL_MEDIA_SPAN 1; this file's own blob is unchanged ) ----
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+Texture3D<float2>				t_MediaSpan			: register( t17 );	// where in each slice the placed volumes' layers lie ( froxel_media_layers.cs.hlsl )
+#endif
+// ---- TRACK M end ----
 // *INDENT-ON*
 
 #include "builtin/volumetrics/froxel_lights.inc.hlsl"
@@ -211,7 +216,23 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	const float2 columnCoord = float2( froxelId.xy ) + 0.5 + froxel.jitter.xy;
 	const float2 lateral = FroxelColumnLateral( columnCoord );
 	const float3 ray = froxel.viewForward.xyz + lateral.x * froxel.viewRight.xyz - lateral.y * froxel.viewUp.xyz;
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+	// ---- TRACK M ( WP-M1b ): where the slice holds only placed layers, the depth jitter is narrowed to the part of the slice they
+	// occupy ( the span, along the column's centre ray from the slice's near face to its far face ), so that a thin mist is lit
+	// where it lies; a whole span ( 0, 1 ), or the span forms off ( boundsParms.y ), keeps today's sample exactly ----
+	float viewDepth = FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z );
+	if( froxel.boundsParms.y > 0.0 )
+	{
+		const float2 span = t_MediaSpan[ froxelId ];
+		if( span.x > 0.0 || span.y < 1.0 )
+		{
+			viewDepth = lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), lerp( span.x, span.y, saturate( 0.5 + froxel.jitter.z ) ) );
+		}
+	}
+	// ---- TRACK M end ----
+#else
 	const float viewDepth = FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z );
+#endif
 	FROXEL_SAMPLE s;
 	s.position = froxel.viewOrigin.xyz + viewDepth * ray;
 	s.toEye = -normalize( ray );
@@ -484,6 +505,34 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		// it had or has none )
 		for( uint b = 0; b < uint( froxel.mediaParms2.x ); b++ )
 		{
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+			// ---- TRACK M ( WP-M1b ): a placed volume's box ( flag in the min's w ) is met by the slice's piece of the column's
+			// centre ray, not by its centre ( a thin layer ), and wherever it was or is the history is not read: its light
+			// sample moves with the narrowed jitter, so a kept history would trail ( proposal B5; Neon's read of M1b's plan, 7 ) ----
+			if( t_MediaMoved[ 4 * b ].w > 0.0 )
+			{
+				const float3 ray = ( here - froxel.viewOrigin.xyz ) / max( FroxelSliceFar( float( froxelId.z ) - 0.5 ), 1e-6 );
+				const float3 p0 = froxel.viewOrigin.xyz + ray * FroxelSliceFar( float( froxelId.z ) - 1.0 );
+				const float3 d = ray * ( FroxelSliceFar( float( froxelId.z ) ) - FroxelSliceFar( float( froxelId.z ) - 1.0 ) );
+				const float3 inv = 1.0 / select( abs( d ) > 1e-12, d, float3( 1e-12, 1e-12, 1e-12 ) );
+				[unroll]
+				for( int k = 0; k < 2; k++ )
+				{
+					const float3 lo = t_MediaMoved[ 4 * b + 2 * k ].xyz;
+					const float3 hi = t_MediaMoved[ 4 * b + 2 * k + 1 ].xyz;
+					const float3 ta = ( lo - p0 ) * inv;
+					const float3 tb = ( hi - p0 ) * inv;
+					const float t0 = max( max( max( min( ta.x, tb.x ), min( ta.y, tb.y ) ), min( ta.z, tb.z ) ), 0.0 );
+					const float t1 = min( min( min( max( ta.x, tb.x ), max( ta.y, tb.y ) ), max( ta.z, tb.z ) ), 1.0 );
+					if( t1 >= t0 && all( lo <= hi ) )
+					{
+						use = 2.0;
+					}
+				}
+				continue;
+			}
+			// ---- TRACK M end ----
+#endif
 			const bool was = all( here >= t_MediaMoved[ 4 * b ].xyz ) && all( here <= t_MediaMoved[ 4 * b + 1 ].xyz );
 			const bool is = all( here >= t_MediaMoved[ 4 * b + 2 ].xyz ) && all( here <= t_MediaMoved[ 4 * b + 3 ].xyz );
 			if( was != is )

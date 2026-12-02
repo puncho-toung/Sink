@@ -1,0 +1,476 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+#include "precompiled.h"
+#pragma hdrstop
+
+#include "../RenderCommon.h"
+#include "../MediaLayers.h"
+#include "VolumetricFogPass_cb.h"
+#include "FroxelMediaLayers.h"
+
+// the store scale of the froxel volumes ( VolumetricFogPass.cpp FROXEL_STORE_SCALE ): the adapter's alone, the layers work in plain units
+static const float LAYERS_STORE_SCALE = 1024.0f;
+
+// the layer kernel's constants ( froxel_media_layers.cs.hlsl froxelLayerConstants_t )
+struct froxelLayerConstants_t
+{
+	idVec4	parms;		// x the view's volumes, y 1 where the plain pass ran first, z the store scale, w the largest vertical footprint
+	idVec4	origin;		// xyz the dispatch's first column, row and slice
+};
+
+FroxelMediaLayers::FroxelMediaLayers()
+	: device( NULL )
+	, view( NULL )
+	, running( false )
+	, hold( false )
+	, prevNum( 0 )
+	, prevWorld( NULL )
+	, probeValid( false )
+{
+	injectDescValid[0] = injectDescValid[1] = false;
+	injectSetSpan[0] = injectSetSpan[1] = NULL;
+}
+
+/*
+========================
+FroxelMediaLayers::Init
+
+The layer kernel, its layout and pipeline, its constants and the view's two buffers ( volumes, layers ).
+========================
+*/
+void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
+{
+	device = device_;
+	const idList<shaderMacro_t> noMacros;
+	shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_media_layers", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	nvrhi::BindingLayoutDesc layoutDesc;
+	layoutDesc.visibility = nvrhi::ShaderType::Compute;
+	layoutDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 1 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 3 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 1 )
+	};
+	layout = device->createBindingLayout( layoutDesc );
+	if( shader && layout )
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { layout };
+		pipelineDesc.CS = shader;
+		pipeline = device->createComputePipeline( pipelineDesc );
+	}
+
+	nvrhi::BufferDesc constantDesc;
+	constantDesc.byteSize = sizeof( froxelLayerConstants_t );
+	constantDesc.debugName = "Fog/LayerConstants";
+	constantDesc.isConstantBuffer = true;
+	constantDesc.isVolatile = true;
+	constantDesc.maxVersions = c_MaxRenderPassConstantBufferVersions;
+	constants = device->createBuffer( constantDesc );
+
+	nvrhi::BufferDesc volumeDesc;
+	volumeDesc.byteSize = MAX_MEDIA_VIEW_VOLUMES * sizeof( mediaGpuVolume_t );
+	volumeDesc.structStride = sizeof( mediaGpuVolume_t );
+	volumeDesc.debugName = "Fog/MediaVolumes";
+	volumeDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	volumeDesc.keepInitialState = true;
+	volumes = device->createBuffer( volumeDesc );
+	nvrhi::BufferDesc layerDesc;
+	layerDesc.byteSize = MAX_MEDIA_VIEW_VOLUMES * MAX_MEDIA_LAYERS * sizeof( mediaGpuLayer_t );
+	layerDesc.structStride = sizeof( mediaGpuLayer_t );
+	layerDesc.debugName = "Fog/MediaLayers";
+	layerDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	layerDesc.keepInitialState = true;
+	layers = device->createBuffer( layerDesc );
+	if( !pipeline )
+	{
+		common->Warning( "VolumetricFogPass: the placed volumes' media pass could not be made: no placed volume is drawn" );
+	}
+}
+
+/*
+========================
+FroxelMediaLayers::InitInject
+
+The inject's span forms on the inject's own layout plus t17, the span volume ( one call for the plain layout, one for
+the glow layout ). shaders: the forms without and with clear air.
+========================
+*/
+void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout, nvrhi::IShader* const shaders[2], bool glow )
+{
+	nvrhi::BindingLayoutDesc desc = injectLayout;
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 17 ) );
+	const int g = glow ? 1 : 0;
+	injectLayouts[g] = device->createBindingLayout( desc );
+	for( int c = 0; c < 2; c++ )
+	{
+		injectPipelines[c][g] = nullptr;
+		if( injectLayouts[g] && shaders[c] )
+		{
+			nvrhi::ComputePipelineDesc pipelineDesc;
+			pipelineDesc.bindingLayouts = { injectLayouts[g] };
+			pipelineDesc.CS = shaders[c];
+			injectPipelines[c][g] = device->createComputePipeline( pipelineDesc );
+		}
+	}
+}
+
+int FroxelMediaLayers::ViewVolumes( const viewDef_t* viewDef, bool fogMedia )
+{
+	if( !fogMedia || !r_volumetricMediaVolumes.GetBool() || viewDef == NULL || viewDef->mediaView == NULL )
+	{
+		return 0;
+	}
+	return viewDef->mediaView->numVolumes;
+}
+
+// the span volume: R8G8_UNORM, the media volume's size
+bool FroxelMediaLayers::CheckSpan( nvrhi::ITexture* media )
+{
+	if( media == NULL )
+	{
+		return false;
+	}
+	const nvrhi::TextureDesc& m = media->getDesc();
+	if( span && span->getDesc().width == m.width && span->getDesc().height == m.height && span->getDesc().depth == m.depth )
+	{
+		return true;
+	}
+	nvrhi::TextureDesc desc;
+	desc.dimension = nvrhi::TextureDimension::Texture3D;
+	desc.width = m.width;
+	desc.height = m.height;
+	desc.depth = m.depth;
+	desc.mipLevels = 1;
+	desc.format = nvrhi::Format::RG8_UNORM;
+	desc.isUAV = true;
+	desc.initialState = nvrhi::ResourceStates::ShaderResource;
+	desc.keepInitialState = true;
+	desc.debugName = "Fog/MediaSpan";
+	span = device->createTexture( desc );
+	return span != nullptr;
+}
+
+/*
+========================
+FroxelMediaLayers::Begin
+
+The moved boxes: a volume that came, went or whose padded bounds changed since the last fog view gives its last and
+its present box ( an empty box where it had or has none ) in this view's relative frame, flag 1 in the min's w ( the span
+forms test the slice's piece of the column's ray against it, and read no history inside it ). Past the buffer's room
+one box pair holds everything: the whole view's history is not read for a frame.
+========================
+*/
+bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::IBuffer* movedBuffer, int& numMovedBoxes, int maxMovedBoxes, bool cut )
+{
+	const int numVolumes = ViewVolumes( viewDef, true );		// the caller runs this on the media path alone ( r_volumetricFogMedia )
+	const mediaView_t* mv = ( numVolumes > 0 ) ? viewDef->mediaView : NULL;
+	if( cut )
+	{
+		hold = false;
+	}
+	hold = hold || numVolumes > 0;
+	running = numVolumes > 0 && pipeline != nullptr;
+	view = running ? mv : NULL;
+
+	// the boxes, in the view's relative frame
+	idList<idVec4> boxes;
+	const idVec3d& o = viewDef->renderOrigin;
+	auto relative = [&]( const idBounds & b, idVec4 & lo, idVec4 & hi )
+	{
+		lo.Set( ( float )( b[0].x - o.x ), ( float )( b[0].y - o.y ), ( float )( b[0].z - o.z ), 1.0f );
+		hi.Set( ( float )( b[1].x - o.x ), ( float )( b[1].y - o.y ), ( float )( b[1].z - o.z ), 0.0f );
+	};
+	const idVec4 emptyLo( idMath::INFINITUM, idMath::INFINITUM, idMath::INFINITUM, 1.0f );
+	const idVec4 emptyHi( -idMath::INFINITUM, -idMath::INFINITUM, -idMath::INFINITUM, 0.0f );
+	const bool sameWorld = prevWorld == viewDef->renderWorld;
+	const int num = ( mv != NULL ) ? mv->numVolumes : 0;
+	for( int i = 0; i < num; i++ )
+	{
+		int p = -1;
+		for( int j = 0; sameWorld && j < prevNum; j++ )
+		{
+			if( prevIds[j] == mv->ids[i] )
+			{
+				p = j;
+				break;
+			}
+		}
+		if( p >= 0 && prevBounds[p] == mv->worldBounds[i] )
+		{
+			continue;
+		}
+		idVec4 lo, hi;
+		if( p >= 0 )
+		{
+			relative( prevBounds[p], lo, hi );
+		}
+		else
+		{
+			lo = emptyLo;
+			hi = emptyHi;
+		}
+		boxes.Append( lo );
+		boxes.Append( hi );
+		relative( mv->worldBounds[i], lo, hi );
+		boxes.Append( lo );
+		boxes.Append( hi );
+	}
+	for( int j = 0; j < prevNum; j++ )
+	{
+		bool kept = false;
+		for( int i = 0; sameWorld && i < num; i++ )
+		{
+			kept = kept || mv->ids[i] == prevIds[j];
+		}
+		if( kept )
+		{
+			continue;
+		}
+		idVec4 lo, hi;
+		relative( prevBounds[j], lo, hi );
+		boxes.Append( lo );
+		boxes.Append( hi );
+		boxes.Append( emptyLo );
+		boxes.Append( emptyHi );
+	}
+	const int room = maxMovedBoxes - numMovedBoxes;
+	if( boxes.Num() / 4 > room && room > 0 )
+	{
+		boxes.SetNum( 4 );
+		boxes[0].Set( -1e30f, -1e30f, -1e30f, 1.0f );
+		boxes[1].Set( 1e30f, 1e30f, 1e30f, 0.0f );
+		boxes[2] = boxes[0];
+		boxes[3] = boxes[1];
+	}
+	if( boxes.Num() > 0 && room > 0 )
+	{
+		commandList->writeBuffer( movedBuffer, boxes.Ptr(), boxes.Num() * sizeof( idVec4 ), numMovedBoxes * 4 * sizeof( idVec4 ) );
+		numMovedBoxes += boxes.Num() / 4;
+	}
+	prevNum = num;
+	prevWorld = viewDef->renderWorld;
+	for( int i = 0; i < num; i++ )
+	{
+		prevIds[i] = mv->ids[i];
+		prevBounds[i] = mv->worldBounds[i];
+	}
+
+	if( running )
+	{
+		commandList->writeBuffer( volumes, mv->volumes, mv->numVolumes * sizeof( mediaGpuVolume_t ) );
+		commandList->writeBuffer( layers, mv->layers, mv->numLayers * sizeof( mediaGpuLayer_t ) );
+	}
+	return running;
+}
+
+/*
+========================
+FroxelMediaLayers::Dispatch
+========================
+*/
+void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuffer* froxelConstants, nvrhi::ITexture* columns, nvrhi::ITexture* media,
+								  bool plainRan, int groupsX, int groupsY, int slices, int originX, int originY, int originZ )
+{
+	if( !running || !CheckSpan( media ) || groupsX <= 0 || groupsY <= 0 || slices <= 0 )
+	{
+		return;
+	}
+	froxelLayerConstants_t c;
+	c.parms.Set( ( float )view->numVolumes, plainRan ? 1.0f : 0.0f, LAYERS_STORE_SCALE, MEDIA_MAX_FOOTPRINT );
+	c.origin.Set( ( float )originX, ( float )originY, ( float )originZ, 0.0f );
+	commandList->writeBuffer( constants, &c, sizeof( c ) );
+	nvrhi::BindingSetDesc setDesc;
+	setDesc.bindings =
+	{
+		nvrhi::BindingSetItem::ConstantBuffer( 0, constants ),
+		nvrhi::BindingSetItem::ConstantBuffer( 1, froxelConstants ),
+		nvrhi::BindingSetItem::Texture_SRV( 1, columns ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, volumes ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 3, layers ),
+		nvrhi::BindingSetItem::Texture_UAV( 0, media ),
+		nvrhi::BindingSetItem::Texture_UAV( 1, span )
+	};
+	// the set is made again when a volume it names is another ( the grid changed )
+	nvrhi::IResource* const key[4] = { froxelConstants, columns, media, span.Get() };
+	if( !kernelSet || memcmp( key, kernelSetKey, sizeof( key ) ) != 0 )
+	{
+		kernelSet = device->createBindingSet( setDesc, layout );
+		memcpy( kernelSetKey, key, sizeof( key ) );
+	}
+	nvrhi::ComputeState state;
+	state.pipeline = pipeline;
+	state.bindings = { kernelSet };
+	commandList->setComputeState( state );
+	commandList->dispatch( groupsX, groupsY, slices );
+}
+
+/*
+========================
+FroxelMediaLayers::MakeInjectSets / InjectSet
+
+The span forms' sets: the inject's set and t17. Made again when the inject's set is made again or the span volume is.
+Before the first view with volumes there is no span volume: the media volume stands in ( a valid texture the span forms
+never read: boundsParms.y is 0 then ).
+========================
+*/
+void FroxelMediaLayers::MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem )
+{
+	injectDescs[0] = injectDesc;
+	injectDescValid[0] = true;
+	injectSets[0] = nullptr;
+	injectSets[1] = nullptr;
+	injectDescValid[1] = glow;
+	if( glow )
+	{
+		injectDescs[1] = injectDesc;
+		injectDescs[1].bindings.push_back( glowItem );
+	}
+	CheckSpan( media );
+}
+
+nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( bool glow )
+{
+	const int g = glow ? 1 : 0;
+	if( !injectDescValid[g] || !injectLayouts[g] || !span )
+	{
+		return NULL;
+	}
+	if( !injectSets[g] || injectSetSpan[g] != span.Get() )
+	{
+		nvrhi::BindingSetDesc desc = injectDescs[g];
+		desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 17, span ) );
+		injectSets[g] = device->createBindingSet( desc, injectLayouts[g] );
+		injectSetSpan[g] = span.Get();
+	}
+	return injectSets[g];
+}
+
+/*
+========================
+FroxelMediaLayers::ProbeColumns
+
+fogProbe's CPU twin: for each probed froxel, the exact mean over its slice of the view's volumes' layers, as the layer
+kernel works it ( the column's centre ray from the slice's near face to its far face, the same footprints ), in double
+( R_MediaLayerOpticalDepth ), per unit. Beside it the point sample ( the layers' density at the froxel's centre ), the
+form the media pass would take without the layers' integral: its transmittance at every slice face against the exact
+one is printed, the failing form of the gate.
+========================
+*/
+void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceBias, double sliceStep, const int columns[][2], int numColumns, int slices )
+{
+	probeValid = running && view != NULL;
+	memset( probeExact, 0, sizeof( probeExact ) );
+	if( !probeValid )
+	{
+		return;
+	}
+	const idVec3 eye( fc.viewOrigin.x, fc.viewOrigin.y, fc.viewOrigin.z );
+	const idVec3 forward( fc.viewForward.x, fc.viewForward.y, fc.viewForward.z );
+	const idVec3 right( fc.viewRight.x, fc.viewRight.y, fc.viewRight.z );
+	const idVec3 up( fc.viewUp.x, fc.viewUp.y, fc.viewUp.z );
+	slices = Min( slices, PROBE_SLICES );
+	for( int c = 0; c < Min( numColumns, PROBE_COLUMNS ); c++ )
+	{
+		const double lx = ( columns[c][0] + 0.5 ) * fc.rayParms.x - fc.rayParms.z;
+		const double ly = ( columns[c][1] + 0.5 ) * fc.rayParms.y - fc.rayParms.w;
+		double ray[3];
+		for( int i = 0; i < 3; i++ )
+		{
+			ray[i] = forward[i] + lx * right[i] - ly * up[i];
+		}
+		const double rayLength = sqrt( ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2] );
+		double exactT = 1.0, pointT = 1.0, worst = 0.0;
+		int worstSlice = -1;
+		for( int k = 0; k < slices; k++ )
+		{
+			const double nearDepth = sliceBias * ( exp( k * sliceStep ) - 1.0 );
+			const double farDepth = sliceBias * ( exp( ( k + 1 ) * sliceStep ) - 1.0 );
+			const double centreDepth = sliceBias * ( exp( ( k + 0.5 ) * sliceStep ) - 1.0 );
+			const double pieceLength = ( farDepth - nearDepth ) * rayLength;
+			const double sizeX = centreDepth * fc.rayParms.x;
+			const double sizeY = centreDepth * fc.rayParms.y;
+			idVec4 sum( 0.0f, 0.0f, 0.0f, 0.0f );
+			double pointTau = 0.0;
+			for( int v = 0; v < view->numVolumes; v++ )
+			{
+				const mediaGpuVolume_t& vol = view->volumes[v];
+				double a[3], b[3], pa[3], pb[3];
+				for( int i = 0; i < 3; i++ )
+				{
+					const idVec3 row = vol.frame[i].ToVec3();
+					double q0 = vol.frame[i].w, q1 = vol.frame[i].w, qc = vol.frame[i].w, qd = 0.0;
+					for( int j = 0; j < 3; j++ )
+					{
+						q0 += row[j] * ( eye[j] + nearDepth * ray[j] );
+						q1 += row[j] * ( eye[j] + farDepth * ray[j] );
+						qc += row[j] * ( eye[j] + centreDepth * ray[j] );
+						qd += row[j] * ray[j];
+					}
+					a[i] = q0;
+					b[i] = q1;
+					// the point sample: a piece a hundredth of a unit long round the centre
+					pa[i] = qc - 0.005 * qd / rayLength;
+					pb[i] = qc + 0.005 * qd / rayLength;
+				}
+				const idVec3 z = vol.frame[2].ToVec3();
+				const double footprintH = Max( sizeX, sizeY );
+				const double footprintV = Min( fabs( right * z ) * sizeX + fabs( up * z ) * sizeY, ( double )MEDIA_MAX_FOOTPRINT );
+				double tau = 0.0, tauPoint = 0.0;
+				for( int l = ( int )vol.info.x; l < ( int )( vol.info.x + vol.info.y ); l++ )
+				{
+					mediaLayerCore_t core;
+					R_MediaGpuLayerToCore( view->layers[l], core );
+					tau += R_MediaLayerOpticalDepth( core, a, b, 4, footprintH, footprintV, NULL, NULL, NULL );
+					tauPoint += R_MediaLayerOpticalDepth( core, pa, pb, 4, footprintH, footprintV, NULL, NULL, NULL );
+				}
+				sum += vol.sigma * ( float )( tau / pieceLength );
+				pointTau += vol.sigma.w * ( tauPoint / 0.01 ) * pieceLength;
+			}
+			probeExact[c][k] = sum;
+			exactT *= exp( -( double )sum.w * pieceLength );
+			pointT *= exp( -pointTau );
+			if( fabs( pointT - exactT ) > worst )
+			{
+				worst = fabs( pointT - exactT );
+				worstSlice = k;
+			}
+		}
+		common->Printf( "fogprobe: placed volumes, column %d,%d: the point sample's T misses the exact mean's by up to %.6f ( at the far face of slice %d ); T at the last face %.6f exact, %.6f point\n",
+						columns[c][0], columns[c][1], worst, worstSlice, exactT, pointT );
+	}
+}
+
+idVec4 FroxelMediaLayers::ProbeMedium( int column, int slice ) const
+{
+	if( !probeValid || column < 0 || column >= PROBE_COLUMNS || slice < 0 || slice >= PROBE_SLICES )
+	{
+		return idVec4( 0.0f, 0.0f, 0.0f, 0.0f );
+	}
+	return probeExact[column][slice];
+}

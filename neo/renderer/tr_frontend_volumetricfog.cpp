@@ -158,7 +158,8 @@ float R_VolumetricFogBeginView( const viewDef_t* viewDef, bool& idle )
 	}
 	float reach = R_VolumetricFogRecordReach();
 	// ---- TRACK V ( V6 ): the idle view ----
-	if( reach > 0.0f && R_VolumetricFogMayIdle() && !FogViewTakesFogLight( viewDef, reach ) )
+	// TRACK M ( WP-M1b ): nor is a view idle that holds placed volumes ( R_MediaVolumesCullView ran before the records )
+	if( reach > 0.0f && R_VolumetricFogMayIdle() && !FogViewTakesFogLight( viewDef, reach ) && !R_VolumetricFogViewHasVolumes( viewDef ) )
 	{
 		idle = true;
 		reach = 0.0f;

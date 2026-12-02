@@ -21,7 +21,9 @@
 #define MEDIA_SHAPE_CAPSULE_Z	3	// standing on z: radius ex ( = ey ), total half height ez
 
 #define ML_PI			3.14159265358979323846
-#define ML_MAX_STEPS	16			// the step rule's cap: 4 for a short piece of a ray, 16 for a long segment
+#ifndef ML_MAX_STEPS
+#define ML_MAX_STEPS	16			// the step rule's cap: 4 for a short piece of a ray, 16 for a long segment ( a kernel of short pieces defines 4 first, M1b )
+#endif
 #define ML_MAX_KNOTS	16			// a box's ten rim kinks; a lying capsule's two borders and five crossings a region
 #define ML_MAX_TS		( ML_MAX_STEPS + 1 + ML_MAX_KNOTS )
 
@@ -609,7 +611,7 @@ float4 MediaLayerSort4( float4 v )
 	m( t ) = mm0 + dm t. Cut where x crosses -w/2 and +w/2 ( four roots at most, sorted in registers ); on each piece R is
 	0, 1 or the ramp, whose integral is closed; each piece is clamped to [ 0, the integral of m ].
 */
-float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLine_t fr, float ua, float ub, float mm0, float dm )
+float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLine_t fr, float ua, float ub, float mm0, float dm, bool belowFull, inout float2 hull )
 {
 	const float hw = 0.5 * w;
 	float4 r = float4( ub, ub, ub, ub );
@@ -655,6 +657,11 @@ float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLi
 				part = clamp( part, 0.0, full );
 			}
 			acc += part;
+			// M1b: the hull of the pieces where the ramp is above 0 ( a ceiling's ) or below full ( a floor's )
+			if( belowFull ? ( part < full ) : ( part > 0.0 ) )
+			{
+				hull = float2( min( hull.x, pa ), max( hull.y, pb ) );
+			}
 			pa = pb;
 		}
 	}
@@ -667,9 +674,10 @@ float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLi
 	footprintV widens the softness to sqrt( softness^2 + footprintV^2 ). stepInfo: x the step count ( -1 when the segment
 	misses the layer ), y the edge noise's cut, z the interior noise's.
 */
-float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxSteps, float footprintH, float footprintV, out float3 stepInfo )
+float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int maxSteps, float footprintH, float footprintV, out float3 stepInfo, out float2 occupied )
 {
 	stepInfo = float3( -1.0, 0.0, 0.0 );
+	occupied = float2( 1.0, 0.0 );		// M1b: the part of p0 -> p1 ( parameters 0..1 ) where the layer can be above 0; empty when x > y
 	if( L.span.y <= L.span.x && L.edge.x == 0.0 && L.edge.y == 0.0 )
 	{
 		return 0.0;		// no thickness, and no noise to give it one
@@ -784,6 +792,7 @@ float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxS
 			const float mA = va.z;
 			const float dm = vb.z - va.z;
 			float acc = 0.0;
+			float2 occStep = float2( 1.0, 0.0 );
 			float ua = 0.0;
 			[unroll]
 			for( int k = 0; k < 3; k++ )
@@ -795,18 +804,40 @@ float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxS
 					const float Sm = ( fr.qn > 0.0 ) ? MediaLayerS( fr.s0 + fr.qn * um, fr.rho ) : 0.0;
 					if( ( Ac - Af ) * Sm + g0 + g1 * um > 0.0 )
 					{
-						const float piece = MediaLayerRampIntegral( Ac, lc0, lc1, w, fr, ua, ub, mA, dm ) - MediaLayerRampIntegral( Af, lf0, lf1, w, fr, ua, ub, mA, dm );
+						float2 hullC = float2( 1.0, 0.0 );
+						float2 hullF = float2( 1.0, 0.0 );
+						const float piece = MediaLayerRampIntegral( Ac, lc0, lc1, w, fr, ua, ub, mA, dm, false, hullC ) - MediaLayerRampIntegral( Af, lf0, lf1, w, fr, ua, ub, mA, dm, true, hullF );
 						acc += max( piece, 0.0 );
+						// M1b: where the piece holds fog: inside both hulls ( conservative: each set lies in its hull )
+						const float2 inside = float2( max( hullC.x, hullF.x ), min( hullC.y, hullF.y ) );
+						if( piece > 0.0 && inside.y > inside.x )
+						{
+							occStep = float2( min( occStep.x, inside.x ), max( occStep.y, inside.y ) );
+						}
 					}
 					ua = ub;
 				}
 			}
 			total += L.span.z * seglen * ( ts[s + 1] - ts[s] ) * acc;
+			if( occStep.y > occStep.x )
+			{
+				// the step's own parameter to a -> b's ( ts ), then to p0 -> p1's: a = p0 + ( tt.x + tp.x ( tt.y - tt.x ) ) ( p1 - p0 )
+				const float2 ab = lerp( ts[s].xx, ts[s + 1].xx, occStep );
+				const float2 seg01 = lerp( tp.xx, tp.yy, ab );
+				const float2 p01 = lerp( tt.xx, tt.yy, seg01 );
+				occupied = float2( min( occupied.x, p01.x ), max( occupied.y, p01.y ) );
+			}
 		}
 		pa = pb;
 		va = vb;
 	}
 	return total;
+}
+
+float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxSteps, float footprintH, float footprintV, out float3 stepInfo )
+{
+	float2 occupied;
+	return MediaLayerOpticalDepthSpan( L, p0, p1, maxSteps, footprintH, footprintV, stepInfo, occupied );
 }
 
 #endif // MEDIA_LAYERS_INC_HLSL

@@ -1051,7 +1051,8 @@ struct viewDef_t
 	struct shadowCacheView_t* 	shadowCacheView;	// S, frame memory
 	struct lightListView_t* 	lightListView;		// F, frame memory
 	struct froxelView_t* 		froxelView;			// V, frame memory
-	struct recordLight_t* 		recordLights;		// C1 table, frame memory; NULL when the view builds no tables
+	struct mediaView_t* 		mediaView;			// TRACK M ( WP-M1b ): the view's placed fog volumes, frame memory ( R_MediaVolumesCullView ); NULL = none
+	struct recordLight_t*		recordLights;		// C1 table, frame memory; NULL when the view builds no tables
 	int							numRecordLights;
 	struct shadowRow_t* 		shadowRows;			// C2 table, filled by the backend in R_BuildShadowRows from the backend's own memory; the frontend allocates nothing here and the backend never calls R_FrameAlloc
 	int							numShadowRows;
@@ -2473,6 +2474,14 @@ void R_StaticFree( void* data );
 
 void R_RenderView( viewDef_t* parms );
 void R_RenderPostProcess( viewDef_t* parms );
+
+// ---- TRACK M ( WP-M1b ): placed fog volumes ( MediaVolumes.cpp ) ----
+extern idCVar r_volumetricMediaVolumes;
+void R_MediaVolumesCullView( viewDef_t* viewDef );				// R_RenderView, before the light records: viewDef_t::mediaView
+bool R_MediaVolumesMayScatter();									// some world holds a volume that scatters, the switch on ( no view )
+void R_MediaVolumesWorldFreed( class idRenderWorldLocal* world );	// idRenderWorldLocal::FreeDefs
+void R_MediaGpuLayerToCore( const mediaGpuLayer_t& layer, struct mediaLayerCore_t& out );	// a view's layer as the CPU twin takes it
+// ---- TRACK M end ----
 
 /*
 ============================================================

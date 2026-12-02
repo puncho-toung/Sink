@@ -1,0 +1,117 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+#ifndef __MEDIAVOLUME_H__
+#define __MEDIAVOLUME_H__
+
+/*
+===============================================================================
+
+	Track M ( WP-M1b ): placed fog volumes as layered height fields, as the render world holds them and as a view
+	lists them. A volume is a box, ellipsoid or capsule in its own frame ( z up for its layers ) holding one to four
+	layers ( renderer/MediaLayers.h, shaders/builtin/media/media_layers.inc.hlsl ).
+
+	Nothing here knows how a renderer draws the volumes: the view's list ( mediaView_t ) is in the view's relative frame,
+	in plain units, ready to upload; the froxel fog reads it through its own adapter ( renderer/Passes/FroxelMediaLayers.cpp ).
+
+===============================================================================
+*/
+
+const int MAX_MEDIA_LAYERS			= 4;		// layers a volume
+const int MAX_MEDIA_VIEW_VOLUMES	= 64;		// volumes a view: the nearest are kept
+const float MEDIA_OPACITY_AT_D		= 5.54f;	// sigma_t = 5.54 / distance: 1/255 of the light is left after it ( MV, ruled )
+const float MEDIA_MAX_FOOTPRINT		= 64.0f;	// the largest vertical footprint a renderer may widen a layer's softness by ( units ); the bounds hold it
+
+// one layer ( the fields of mediaLayerCore_t, MediaLayers.h )
+struct renderMediaLayer_t
+{
+	float	bottom;				// the layer's floor and ceiling, fractions 0..1 of the shape's height at each point
+	float	top;
+	float	density;			// its share of the volume's extinction ( 1 = full )
+	float	softness;			// units the floor and ceiling are blurred over
+	float	edgeTop;			// units the edge noise moves the ceiling up
+	float	edgeBottom;			// units it moves the floor down
+	float	noiseFreq;			// the edge noise's frequency ( radians a unit ) and seed
+	float	noiseSeed;
+	float	noiseBias;			// added to the noise less one half
+	float	rim;				// units over which the density fades out toward the outline ( 0 none )
+	float	interior;			// how much the interior noise thins the density ( 0 off )
+	float	interiorFreq;
+};
+
+struct renderMedia_t
+{
+	idVec3				origin;
+	idMat3				axis;			// the volume's frame: its z axis is up for its layers
+	int					shape;			// mediaLayerShape_t ( MediaLayers.h )
+	idVec3				extents;		// half extents
+	float				distance;		// D: sigma_t = MEDIA_OPACITY_AT_D / D at full density
+	float				albedo;			// the share of the light taken out that is scattered
+	int					numLayers;
+	renderMediaLayer_t	layers[MAX_MEDIA_LAYERS];
+};
+
+// the GPU's entry of a view's volume ( shaders/builtin/media/media_volume.inc.hlsl, lane for lane )
+struct mediaGpuVolume_t
+{
+	idVec4	frame[3];		// coordinate i of the volume frame of a relative point p: dot( frame[i].xyz, p ) + frame[i].w
+	idVec4	sphere;			// the padded bounds' sphere: xyz its centre in the relative frame, w its radius
+	idVec4	sigma;			// rgb sigma_s, a sigma_t at full density, per unit ( plain units )
+	idVec4	info;			// x the first layer, y the layer count, zw 0
+};
+compile_time_assert( sizeof( mediaGpuVolume_t ) == 96 );
+
+// the GPU's layer ( mediaLayerCore_t of the shader core, four lanes each )
+struct mediaGpuLayer_t
+{
+	idVec4	shape;			// x the kind, yzw the half extents
+	idVec4	span;			// bottom, top, density share, softness
+	idVec4	edge;			// edgeTop, edgeBottom, noise frequency, seed
+	idVec4	edge2;			// bias, rim, interior amount, interior frequency
+};
+compile_time_assert( sizeof( mediaGpuLayer_t ) == 64 );
+
+// a view's volumes ( viewDef_t::mediaView, frame memory; R_MediaVolumesCullView )
+struct mediaView_t
+{
+	int					numVolumes;
+	int					numLayers;
+	bool				scatters;			// a volume's albedo is above 0
+	mediaGpuVolume_t*	volumes;			// [ numVolumes ]
+	mediaGpuLayer_t*	layers;				// [ numLayers ]
+	int*				ids;				// [ numVolumes ] the def's handle, stable while it lives
+	idBounds*			worldBounds;		// [ numVolumes ] the padded bounds in map space
+};
+
+// the render world's def ( idRenderWorldLocal::mediaDefs )
+class idRenderWorldLocal;
+struct idRenderMediaLocal
+{
+	renderMedia_t			parms;
+	idRenderWorldLocal*		world;
+	int						index;			// its handle
+	float					padding;		// how far its fog reaches above and below its shape ( noise, softness, the largest footprint )
+	idBounds				worldBounds;	// the shape's box grown by the padding, in map space
+};
+
+#endif // !__MEDIAVOLUME_H__
