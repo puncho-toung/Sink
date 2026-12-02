@@ -26,6 +26,7 @@
 #define RB_LIGHT_AMBIENT	4
 
 #define RB_NO_HIT			0xFFFFFFFFu
+#define RB_DISTANCE_SCALE	( 1.0 / 16.0 )	// RB_SHADE_DISTANCE's red: distances to a million units in a half float
 
 // counters ( u_Counters )
 #define RB_COUNT_PRIMARY	0

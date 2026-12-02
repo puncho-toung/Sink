@@ -7,7 +7,7 @@
 // trace crossed adds a small constant. Not the bake's light: a load of the same shape ( a light loop, the shadow rays )
 // for timing it.
 // RB_SHADE_NOSHADOW: the same without shadow rays ( a later bounce's shape, its grid read left out ).
-// RB_SHADE_DISTANCE: red the hit's distance, green 1 on a front face, blue 1 on a hit; 0 for a miss ( rayCompare ).
+// RB_SHADE_DISTANCE: red the hit's distance x RB_DISTANCE_SCALE ( a half float holds 65,504 ), green 1 on a front face, blue 1 on a hit; 0 for a miss ( rayCompare ).
 
 #include "raybake.inc.hlsl"
 
@@ -37,7 +37,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		const float t = asfloat( hit.y );
 		if( bc.mode.x == RB_SHADE_DISTANCE )
 		{
-			radiance = float3( t, ( hit.w & 0x80000000u ) != 0 ? 1.0 : 0.0, 1.0 );
+			radiance = float3( t * RB_DISTANCE_SCALE, ( hit.w & 0x80000000u ) != 0 ? 1.0 : 0.0, 1.0 );
 		}
 		else
 		{

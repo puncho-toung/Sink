@@ -59,7 +59,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	RayDesc addRay = ray;
 	addRay.TMax = isHit ? q.CommittedRayT() : 1e30;
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> qa;
-	qa.TraceRayInline( t_Scene, RAY_FLAG_NONE, RB_MASK_ADDITIVE, addRay );
+	qa.TraceRayInline( t_Scene, flags, RB_MASK_ADDITIVE, addRay );		// culled as the primary ray
 	uint additive = 0;
 	while( qa.Proceed() )
 	{

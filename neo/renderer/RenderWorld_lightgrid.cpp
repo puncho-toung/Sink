@@ -2369,7 +2369,7 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 						for( int p = 0; p < size * size; p++ )
 						{
 							const bool rayHit = F16toF32( rf[p * 3 + 2] ) > 0.5f;
-							const float rayDist = F16toF32( rf[p * 3 + 0] );
+							const float rayDist = F16toF32( rf[p * 3 + 0] ) * 16.0f;		// raybake.inc.hlsl RB_DISTANCE_SCALE
 							const bool capHit = dist[p] < farDist;
 							if( rayHit && capHit )
 							{
@@ -2899,6 +2899,8 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			{
 				R_LightGridRayCompare( rayCompare, primary, bake );
 			}
+			// the measuring modes set every area's grid up as a bake would: the map's own grid back from its file
+			tr.primaryWorld->SetupLightGrid();
 			R_BakeEnd( true );
 			return;
 		}

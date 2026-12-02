@@ -2219,7 +2219,7 @@ void R_BakeEnd( bool printStages )
 	}
 	bakeFaceQuery = nullptr;
 	// ---- TRACK J ( WP-J33 ): the ray source's scene, programs and buffers, on every way out of a bake ----
-	R_RayBakeRelease( printStages );
+	R_RayBakeRelease( true );		// printed after an error too: what an aborted bake gave back
 	// ---- END TRACK J ----
 	memset( bake, 0, sizeof( *bake ) );
 

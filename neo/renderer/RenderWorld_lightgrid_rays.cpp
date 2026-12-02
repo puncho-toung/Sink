@@ -167,6 +167,7 @@ struct rayBakeState_t
 {
 	bool							built;
 	bool							cmdOpen;
+	bool							noteMemory;
 	nvrhi::CommandListHandle		cmd;
 
 	// the scene
@@ -366,6 +367,10 @@ static void R_RayBakeGather( idRenderWorldLocal* world, rbCategory_t* cats, idLi
 		{
 			continue;
 		}
+		if( light->parms.allowLightInViewID != 0 )
+		{
+			continue;		// a light of one view only ( tr_frontend_addlights.cpp ), as the player's flashlight
+		}
 		if( light->lightShader->IsFogLight() || light->lightShader->IsBlendLight() )
 		{
 			stats.lightsFogBlend++;
@@ -440,7 +445,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, rbCategory_t* cats, idLi
 			stats.dynamicEntities++;		// md5 models, particles, anything made each frame ( RB-2 )
 			continue;
 		}
-		if( parms.weaponDepthHack || parms.allowSurfaceInViewID != 0 )
+		if( parms.weaponDepthHack || parms.allowSurfaceInViewID != 0 || parms.xrayIndex == 2 )
 		{
 			stats.viewOnlyEntities++;		// a view's own models ( RB-3 )
 			continue;
@@ -611,7 +616,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, rbCategory_t* cats, idLi
 				const idVec3& a = cat.verts[firstVert + i0];
 				const idVec3& b = cat.verts[firstVert + i1];
 				const idVec3& c = cat.verts[firstVert + i2];
-				idVec3 n = ( b - a ).Cross( c - a );
+				idVec3 n = ( c - a ).Cross( b - a );		// Doom's outward normal ( R_DeriveNormalsAndTangents )
 				n.Normalize();
 				idVec4 rec( n.x, n.y, n.z, 0.0f );
 				memcpy( &rec.w, &surfaceIndex, sizeof( surfaceIndex ) );
@@ -627,7 +632,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, rbCategory_t* cats, idLi
 			rs.numTris = numTris;
 			for( int l = 0; l < lightDefs.Num(); l++ )
 			{
-				if( !lightBounds[l].IntersectsBounds( bounds ) )
+				if( !lightBounds[l].IntersectsBounds( bounds ) || lightDefs[l]->lightShader->Spectrum() != shader->Spectrum() )
 				{
 					continue;
 				}
@@ -775,7 +780,8 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, bool printInfo )
 		.setIndexBuffer( rb.indexBuffer ).setIndexOffset( cat.indexOffset ).setIndexFormat( nvrhi::Format::R32_UINT ).setIndexCount( cat.indexes.Num() );
 		nvrhi::rt::GeometryDesc geometry;
 		geometry.setTriangles( triangles );
-		geometry.setFlags( ( vis == RB_VIS_OPAQUE || vis == RB_VIS_NONE ) ? nvrhi::rt::GeometryFlags::Opaque : nvrhi::rt::GeometryFlags::None );
+		// a non-opaque triangle is reported once a ray: the additive query counts every candidate ( Neon, part B review )
+		geometry.setFlags( ( vis == RB_VIS_OPAQUE || vis == RB_VIS_NONE ) ? nvrhi::rt::GeometryFlags::Opaque : nvrhi::rt::GeometryFlags::NoDuplicateAnyHitInvocation );
 
 		nvrhi::rt::AccelStructDesc blasDesc;
 		blasDesc.setDebugName( va( "RayBake/BLAS%i", c ) );
@@ -1040,6 +1046,7 @@ static void R_RayBakeBatchBuffers( nvrhi::IDevice* device, uint64 rays, uint64 t
 	};
 	rb.resolveSet = device->createBindingSet( resolve, rb.resolveLayout );
 
+	rb.noteMemory = true;
 	rb.batchBytes = R_RayBakeBufferBytes( device, rb.probeBuffer ) + R_RayBakeBufferBytes( device, rb.hitBuffer ) +
 					R_RayBakeBufferBytes( device, rb.radianceBuffer ) + R_RayBakeBufferBytes( device, rb.faceBuffer ) +
 					R_RayBakeBufferBytes( device, rb.counterBuffer ) + R_RayBakeBufferBytes( device, rb.faceReadback ) +
@@ -1197,9 +1204,10 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 
 		// the device's garbage is collected only at a swap otherwise ( RenderBackend_NVRHI.cpp )
 		device->runGarbageCollection();
-		if( first == 0 )
+		if( rb.noteMemory )
 		{
-			R_RayBakeNoteGpuMemory();
+			R_RayBakeNoteGpuMemory();		// once after the batch buffers are made: the scan is not free
+			rb.noteMemory = false;
 		}
 	}
 	if( times != NULL )
@@ -1240,7 +1248,13 @@ static void R_RayBakeDrop( T& handle, int& objects, unsigned long& stillHeld )
 
 void R_RayBakeRelease( bool print )
 {
-	const bool any = rb.cmd != NULL || rb.tlas != NULL || rb.tracePipeline != NULL || rb.hitBuffer != NULL;
+	// nothing made, nothing to do: a capture bake's R_BakeEnd waits for nothing here
+	bool any = rb.cmd != NULL || rb.tlas != NULL || rb.traceLayout != NULL || rb.shadeLayout != NULL || rb.resolveLayout != NULL || rb.constantBuffer != NULL ||
+			   rb.vertexBuffer != NULL || rb.indexBuffer != NULL || rb.triBuffer != NULL || rb.surfaceBuffer != NULL || rb.lightListBuffer != NULL || rb.lightBuffer != NULL;
+	for( int c = 0; c < RB_CATEGORIES; c++ )
+	{
+		any = any || rb.blas[c] != NULL;
+	}
 	if( !any )
 	{
 		memset( &rb.stats, 0, sizeof( rb.stats ) );
@@ -1251,8 +1265,13 @@ void R_RayBakeRelease( bool print )
 	nvrhi::IDevice* device = ( deviceManager != NULL ) ? deviceManager->GetDevice() : NULL;
 	if( rb.cmdOpen && rb.cmd != NULL )
 	{
-		rb.cmd->close();		// an error between open and execute: nothing of it runs
+		// an error between open and execute: the list is closed and run, so its recorded references end with it
+		rb.cmd->close();
 		rb.cmdOpen = false;
+		if( device != NULL )
+		{
+			device->executeCommandList( rb.cmd );
+		}
 	}
 	if( device != NULL )
 	{
@@ -1304,7 +1323,7 @@ void R_RayBakeRelease( bool print )
 		device->runGarbageCollection();
 	}
 
-	if( print )
+	if( print && objects > 0 )
 	{
 		common->Printf( "rays: released %i GPU objects ( %.2f MB by their memory requirements ); references still held elsewhere %lu; process GPU memory %lld KiB before the scene, peak %lld KiB, now %lld KiB\n",
 						objects, bytes / ( 1024.0 * 1024.0 ), stillHeld, ( long long )rb.gpuKiBBefore, ( long long )rb.gpuKiBPeak, ( long long )R_RayBakeProcessGpuKiB() );
