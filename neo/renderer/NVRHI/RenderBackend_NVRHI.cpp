@@ -38,6 +38,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "../../framework/Common_local.h"
 #include "imgui.h"
 #include "../ImmediateMode.h"
+// ---- TRACK K ( WP-K1 ) ----
+#include "../ColorLut.h"
+// ---- END TRACK K ----
 
 #include "nvrhi/utils.h"
 #include <sys/DeviceManager.h>
@@ -332,6 +335,10 @@ void idRenderBackend::Shutdown()
 	// Clear all cached pipeline data
 	backEnd.ClearCaches();
 	pipelineCache.Shutdown();
+
+	// ---- TRACK K ( WP-K1 ): the colour LUT's strips and table ----
+	colorLut.Shutdown();
+	// ---- END TRACK K ----
 
 	// Delete all renderpass resources
 	commonPasses.Shutdown();
@@ -3227,6 +3234,10 @@ See if some cvars that we watch have changed
 */
 void idRenderBackend::CheckCVars()
 {
+	// ---- TRACK K ( WP-K1 ): the colour LUT latches its cvars and rebuilds its table here, at the frame's still point ----
+	colorLut.Update();
+	// ---- END TRACK K ----
+
 	// TODO remove, gamma stuff doesn't work and isn't used using the latest Nvidia drivers
 	if( r_gamma.IsModified() || r_brightness.IsModified() )
 	{

@@ -30,6 +30,9 @@
 // ---- TRACK G: the bloom pass whose chain the bloom variant of the draw mixes in ----
 #include "BloomPass.h"
 // ---- END TRACK G ----
+// ---- TRACK K ( WP-K1 ): the map's colour table ----
+#include "renderer/ColorLut.h"
+// ---- END TRACK K ----
 
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
@@ -165,6 +168,24 @@ void TonemapPass::Render(
 	nvrhi::FramebufferHandle _targetFb,
 	const BloomMix* bloom )
 {
+	// ---- TRACK K ( WP-K1 ): a graded view draws the LUT form of the program it would draw ( FINISH's or the plain one,
+	// with or without the mix ). A variant or a table that could not be made leaves the draw to the programs below ----
+	if( ::colorLut.WantedForView( viewDef ) )
+	{
+		const bool finishForm = FinishWantedForView( viewDef );
+		const lutVariant_t variant = finishForm ? ( ( bloom != NULL ) ? LUT_BLOOM_FINISH : LUT_FINISH ) : ( ( bloom != NULL ) ? LUT_BLOOM : LUT_PLAIN );
+		if( !lutDraws[variant].tried )
+		{
+			InitLut( _targetFb, variant );
+		}
+		if( lutDraws[variant].pipeline && UploadLut( commandList ) )
+		{
+			RenderLut( commandList, params, viewDef, sourceTexture, _targetFb, bloom, variant );
+			return;
+		}
+	}
+	// ---- END TRACK K ----
+
 	// ---- TRACK J ( WP-J3 ): at r_useFilmicPostFX 1 and r_renderMode 0 the views the filmic pass of before reached draw a
 	// FINISH variant ( FinishWantedForView ), the bloom form when there is a mix; everything below is then not reached. A
 	// variant that could not be made leaves the draw to the programs below ----
@@ -391,6 +412,12 @@ void TonemapPass::ReleaseBloomSets()
 	finishDraws[FINISH_BLOOM].bindingSets.Clear();
 	finishDraws[FINISH_BLOOM].bindingHash.Clear();
 	// ---- END TRACK J ----
+	// ---- TRACK K ( WP-K1 ): so do the LUT variants' bloom forms ----
+	lutDraws[LUT_BLOOM].bindingSets.Clear();
+	lutDraws[LUT_BLOOM].bindingHash.Clear();
+	lutDraws[LUT_BLOOM_FINISH].bindingSets.Clear();
+	lutDraws[LUT_BLOOM_FINISH].bindingHash.Clear();
+	// ---- END TRACK K ----
 }
 
 /*
@@ -770,9 +797,392 @@ void TonemapPass::RenderFinish(
 
 // ---- END TRACK J ----
 
+// ---- TRACK K ( WP-K1 ): the LUT variants of the tonemap draw ----
+
+/*
+========================
+TonemapPass::InitLut
+
+Makes one LUT variant at its first draw, as InitFinish makes a FINISH variant: the layout of the program it replaces
+( t2 the 3D table, t3 the bloom level in the bloom forms ), its constants pushed where the plain draw's are and the
+variant's size is within the device's limit, else by a volatile constant buffer, the pixel shader found by name and
+the pipeline against the framebuffer the draw is given. A missing blob or permutation stops the engine as for every
+builtin shader; anything else that could not be made leaves the draw ungraded, and `tried` keeps this from running
+again in every frame
+========================
+*/
+void TonemapPass::InitLut( nvrhi::IFramebuffer* sampleFramebuffer, const lutVariant_t variant )
+{
+	static const char* const shaderNames[NUM_LUT_VARIANTS] =
+	{
+		"builtin/post/tonemapping_lut",
+		"builtin/post/tonemapping_bloom_lut",
+		"builtin/post/tonemapping_finish_lut",
+		"builtin/post/tonemapping_bloom_finish_lut"
+	};
+	static const size_t constantSizes[NUM_LUT_VARIANTS] =
+	{
+		sizeof( ToneMappingConstants ),
+		sizeof( ToneMappingBloomConstants ),
+		sizeof( ToneMappingFinishConstants ),
+		sizeof( ToneMappingBloomFinishConstants )
+	};
+
+	finishDraw_t& draw = lutDraws[variant];
+	draw.tried = true;
+
+	const bool withBloom = ( variant == LUT_BLOOM || variant == LUT_BLOOM_FINISH );
+	const size_t constantsSize = constantSizes[variant];
+	draw.pcEnabled = pcEnabledTonemap && constantsSize <= deviceManager->GetMaxPushConstantSize();
+
+	nvrhi::BindingLayoutDesc layoutDesc;
+	layoutDesc.visibility = nvrhi::ShaderType::Pixel;
+	if( draw.pcEnabled )
+	{
+		layoutDesc.addItem( nvrhi::BindingLayoutItem::PushConstants( 0, constantsSize ) );
+	}
+	else
+	{
+		layoutDesc.addItem( nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ) );
+
+		nvrhi::BufferDesc constantBufferDesc;
+		constantBufferDesc.byteSize = constantsSize;
+		constantBufferDesc.debugName = "ToneMappingLutConstants";
+		constantBufferDesc.isConstantBuffer = true;
+		constantBufferDesc.isVolatile = true;
+		constantBufferDesc.maxVersions = numConstantBufferVersions;
+		draw.constantBuffer = device->createBuffer( constantBufferDesc );
+		if( !draw.constantBuffer )
+		{
+			return;
+		}
+	}
+	// the items in the order of the sets RenderLut makes: the source at bindings[1], the bloom level at bindings[4]
+	layoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) );
+	layoutDesc.addItem( nvrhi::BindingLayoutItem::TypedBuffer_SRV( 1 ) );
+	layoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) );
+	if( withBloom )
+	{
+		layoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) );
+	}
+	layoutDesc.addItem( nvrhi::BindingLayoutItem::Sampler( 0 ) );
+	draw.bindingLayout = device->createBindingLayout( layoutDesc );
+
+	const idList<shaderMacro_t> macros = { { "HISTOGRAM_BINS", "256" }, { "SOURCE_ARRAY", "0" }, { "QUAD_Z", "0" }, { "USE_PUSH_CONSTANTS", draw.pcEnabled ? "1" : "0" } };
+	draw.shader = renderProgManager.GetShader( renderProgManager.FindShader( shaderNames[variant], SHADER_STAGE_FRAGMENT, "", macros, true, LAYOUT_DRAW_VERT ) );
+	if( !draw.shader || !draw.bindingLayout )
+	{
+		return;
+	}
+
+	auto tonemapShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TONEMAPPING );
+
+	nvrhi::GraphicsPipelineDesc pipelineDesc;
+	pipelineDesc.primType = nvrhi::PrimitiveType::TriangleStrip;
+	pipelineDesc.VS = tonemapShaderInfo.vs;
+	pipelineDesc.PS = draw.shader;
+	pipelineDesc.bindingLayouts = { draw.bindingLayout };
+
+	pipelineDesc.renderState.rasterState.setCullNone();
+	pipelineDesc.renderState.depthStencilState.depthTestEnable = false;
+	pipelineDesc.renderState.depthStencilState.stencilEnable = false;
+
+	draw.pipeline = device->createGraphicsPipeline( pipelineDesc, sampleFramebuffer );
+}
+
+/*
+========================
+TonemapPass::UploadLut
+
+Makes _lutActive at the first graded draw and writes the packed table into it when idColorLut's serial differs from
+the one it holds: once a map load, a restore, a typed name or strength, a reloadLuts, or a new pass ( ClearCaches makes
+one at every map load, resize and vid_restart ). No other draw uploads anything. False when the texture could not be
+made: the draw goes ungraded
+========================
+*/
+bool TonemapPass::UploadLut( nvrhi::ICommandList* commandList )
+{
+	if( !lutTexture )
+	{
+		if( lutTextureTried )
+		{
+			return false;
+		}
+		lutTextureTried = true;
+
+		nvrhi::TextureDesc desc;
+		desc.dimension = nvrhi::TextureDimension::Texture3D;
+		desc.width = COLOR_LUT_SIZE;
+		desc.height = COLOR_LUT_SIZE;
+		desc.depth = COLOR_LUT_SIZE;
+		desc.mipLevels = 1;
+		desc.format = nvrhi::Format::R10G10B10A2_UNORM;
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		desc.debugName = "_lutActive";
+		lutTexture = device->createTexture( desc );
+		if( !lutTexture )
+		{
+			return false;
+		}
+		lutUploadedSerial = -1;
+	}
+
+	if( lutUploadedSerial != ::colorLut.Serial() )
+	{
+		commandList->writeTexture( lutTexture, 0, 0, ::colorLut.Table(), COLOR_LUT_SIZE * sizeof( uint32 ), COLOR_LUT_SIZE * COLOR_LUT_SIZE * sizeof( uint32 ) );
+		lutUploadedSerial = ::colorLut.Serial();
+		::colorLut.NoteUpload();
+	}
+	return true;
+}
+
+/*
+========================
+TonemapPass::RenderLut
+
+Draws as RenderFinish does, or as Render and RenderBloom do without FINISH, with the LUT variant's pipeline and the
+table at t2. The constants are those of the program replaced, filled as it fills them, plus three lanes no tonemap
+program reads otherwise: colorLUTTextureSize the index's scale and offset, colorLUTTextureSizeInv.x the debug strip,
+viewOrigin the view's corner in the target. The grain and the dither stay the main view's alone, which every graded
+view is
+========================
+*/
+void TonemapPass::RenderLut(
+	nvrhi::ICommandList* commandList,
+	const ToneMappingParameters& params,
+	const viewDef_t* viewDef,
+	nvrhi::ITexture* sourceTexture,
+	nvrhi::FramebufferHandle _targetFb,
+	const BloomMix* bloom,
+	const lutVariant_t variant )
+{
+	finishDraw_t& draw = lutDraws[variant];
+
+	if( bloom != NULL && bloom->chainSerial != bloomChainSerial )
+	{
+		ReleaseBloomSets();
+		bloomChainSerial = bloom->chainSerial;
+	}
+
+	const bool withFinish = ( variant == LUT_FINISH || variant == LUT_BLOOM_FINISH );
+	size_t constantsSize;
+	switch( variant )
+	{
+		case LUT_BLOOM:
+			constantsSize = sizeof( ToneMappingBloomConstants );
+			break;
+		case LUT_FINISH:
+			constantsSize = sizeof( ToneMappingFinishConstants );
+			break;
+		case LUT_BLOOM_FINISH:
+			constantsSize = sizeof( ToneMappingBloomFinishConstants );
+			break;
+		default:
+			constantsSize = sizeof( ToneMappingConstants );
+			break;
+	}
+
+	size_t renderHash = std::hash<nvrhi::ITexture*>()( sourceTexture );
+	nvrhi::BindingSetHandle bindingSet;
+	for( int i = draw.bindingHash.First( renderHash ); i != -1; i = draw.bindingHash.Next( i ) )
+	{
+		nvrhi::BindingSetHandle foundSet = draw.bindingSets[i];
+		if( sourceTexture == foundSet->getDesc()->bindings[1].resourceHandle
+				&& lutTexture == foundSet->getDesc()->bindings[3].resourceHandle
+				&& ( bloom == NULL || bloom->texture == foundSet->getDesc()->bindings[4].resourceHandle ) )
+		{
+			bindingSet = foundSet;
+			break;
+		}
+	}
+
+	if( !bindingSet )
+	{
+		nvrhi::BindingSetDesc bindingSetDesc;
+		if( draw.pcEnabled )
+		{
+			bindingSetDesc.addItem( nvrhi::BindingSetItem::PushConstants( 0, constantsSize ) );
+		}
+		else
+		{
+			bindingSetDesc.addItem( nvrhi::BindingSetItem::ConstantBuffer( 0, draw.constantBuffer ) );
+		}
+		bindingSetDesc.addItem( nvrhi::BindingSetItem::Texture_SRV( 0, sourceTexture ) );
+		bindingSetDesc.addItem( nvrhi::BindingSetItem::TypedBuffer_SRV( 1, exposureBuffer ) );
+		bindingSetDesc.addItem( nvrhi::BindingSetItem::Texture_SRV( 2, lutTexture ) );
+		if( bloom != NULL )
+		{
+			bindingSetDesc.addItem( nvrhi::BindingSetItem::Texture_SRV( 3, bloom->texture ) );
+		}
+		bindingSetDesc.addItem( nvrhi::BindingSetItem::Sampler( 0, commonPasses->m_LinearClampSampler ) );
+		bindingSet = device->createBindingSet( bindingSetDesc, draw.bindingLayout );
+		draw.bindingSets.Append( bindingSet );
+		draw.bindingHash.Add( renderHash, draw.bindingSets.Num() - 1 );
+	}
+
+	nvrhi::GraphicsState state;
+	state.pipeline = draw.pipeline;
+	state.framebuffer = _targetFb;
+	state.bindings = { bindingSet };
+	const idScreenRect& rect = R_ViewWindowRect( viewDef );
+	nvrhi::Viewport viewport{ ( float )rect.x1,
+							  ( float )rect.x2 + 1,
+							  ( float )rect.y1,
+							  ( float )rect.y2 + 1,
+							  rect.zmin,
+							  rect.zmax };
+	state.viewport.addViewportAndScissorRect( viewport );
+
+	ToneMappingConstants base = {};
+	base.viewOrigin = idVec2i( rect.x1, rect.y1 );
+	base.exposureScale = R_ViewExposureScale( viewDef );
+	base.whitePointInvSquared = 1.f / powf( params.whitePoint, 2.f );
+	base.minAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
+	base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
+	base.sourceSlice = 0;
+	base.colorLUTTextureSize = idVec2( ( COLOR_LUT_SIZE - 1.0f ) / COLOR_LUT_SIZE, 0.5f / COLOR_LUT_SIZE );
+	base.colorLUTTextureSizeInv = idVec2( ::colorLut.DebugStrip() ? 1.0f : 0.0f, 0.0f );
+
+	ToneMappingFinish finish = {};
+	if( withFinish )
+	{
+		const float grain = viewDef->isMainView ? r_filmGrain.GetFloat() : 0.0f;
+		finish.grain = ( grain > 0.0f ) ? Min( grain, 0.1f ) : 0.0f;		// a NaN is none
+		finish.seed = ( uint32_t )viewDef->renderView.time[0];
+		finish.dither = ( viewDef->isMainView && r_outputDither.GetBool() ) ? 1 : 0;
+		finish.response = ( uint32_t )idMath::ClampInt( 0, 2, r_filmicResponse.GetInteger() );
+	}
+
+	ToneMappingBloomConstants bloomConstants = {};
+	ToneMappingFinishConstants finishConstants = {};
+	ToneMappingBloomFinishConstants bloomFinishConstants = {};
+	const void* constants = &base;
+	if( bloom != NULL )
+	{
+		bloomConstants.base = base;
+		bloomConstants.bloomMix = bloom->mix;
+		bloomConstants.bloomRect = bloom->rect;
+		bloomConstants.bloomScale = bloom->scale;
+	}
+	if( variant == LUT_BLOOM )
+	{
+		constants = &bloomConstants;
+	}
+	else if( variant == LUT_FINISH )
+	{
+		finishConstants.base = base;
+		finishConstants.finish = finish;
+		constants = &finishConstants;
+	}
+	else if( variant == LUT_BLOOM_FINISH )
+	{
+		bloomFinishConstants.bloom = bloomConstants;
+		bloomFinishConstants.finish = finish;
+		constants = &bloomFinishConstants;
+	}
+
+	if( !draw.pcEnabled )
+	{
+		commandList->writeBuffer( draw.constantBuffer, constants, constantsSize );
+	}
+
+	commandList->setGraphicsState( state );
+
+	if( draw.pcEnabled )
+	{
+		commandList->setPushConstants( constants, constantsSize );
+	}
+
+	nvrhi::DrawArguments args;
+	args.instanceCount = 1;
+	args.vertexCount = 4;
+	commandList->draw( args );
+
+	LutProbeCopy( commandList, viewDef, _targetFb );
+}
+
+/*
+========================
+TonemapPass::LutProbeCopy
+
+lutProbe's first half, behind a graded draw with the debug strip: the strip's 1024 x 32 pixels copied from the target
+into a staging texture of exactly that size ( a copy of the whole staging texture, so its pitch is the strip's ).
+LutProbeRead maps it three frames later; a request made while one is pending waits for it
+========================
+*/
+void TonemapPass::LutProbeCopy( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::FramebufferHandle _targetFb )
+{
+	if( lutProbeFrame >= 0 || !::colorLut.DebugStrip() || !::colorLut.TakeProbeRequest() )
+	{
+		return;
+	}
+
+	const idScreenRect& rect = R_ViewWindowRect( viewDef );
+	nvrhi::ITexture* target = _targetFb->getDesc().colorAttachments[0].texture;
+	if( rect.GetWidth() < COLOR_LUT_STRIP_WIDTH || rect.GetHeight() < COLOR_LUT_STRIP_HEIGHT || target == NULL
+			|| target->getDesc().format != nvrhi::Format::RGBA8_UNORM || rect.x1 < 0 || rect.y1 < 0
+			|| rect.x1 + COLOR_LUT_STRIP_WIDTH > ( int )target->getDesc().width || rect.y1 + COLOR_LUT_STRIP_HEIGHT > ( int )target->getDesc().height )
+	{
+		common->Printf( "lutProbe: no readback: the view is %i x %i ( the strip needs %i x %i ) or the target is not RGBA8\n",
+						rect.GetWidth(), rect.GetHeight(), COLOR_LUT_STRIP_WIDTH, COLOR_LUT_STRIP_HEIGHT );
+		return;
+	}
+
+	if( !lutProbeStaging )
+	{
+		nvrhi::TextureDesc desc;
+		desc.width = COLOR_LUT_STRIP_WIDTH;
+		desc.height = COLOR_LUT_STRIP_HEIGHT;
+		desc.format = nvrhi::Format::RGBA8_UNORM;
+		desc.debugName = "_lutProbe";
+		lutProbeStaging = device->createStagingTexture( desc, nvrhi::CpuAccessMode::Read );
+		if( !lutProbeStaging )
+		{
+			return;
+		}
+	}
+
+	commandList->copyTexture( lutProbeStaging, nvrhi::TextureSlice(), target,
+							  nvrhi::TextureSlice().setOrigin( rect.x1, rect.y1, 0 ).setWidth( COLOR_LUT_STRIP_WIDTH ).setHeight( COLOR_LUT_STRIP_HEIGHT ) );
+	lutProbeFrame = tr.frameCount;
+}
+
+/*
+========================
+TonemapPass::LutProbeRead
+========================
+*/
+void TonemapPass::LutProbeRead()
+{
+	if( !lutProbeStaging )
+	{
+		return;
+	}
+	size_t rowPitch = 0;
+	const byte* data = ( const byte* )device->mapStagingTexture( lutProbeStaging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch );
+	if( data == NULL )
+	{
+		common->Printf( "lutProbe: the readback could not be mapped\n" );
+		return;
+	}
+	::colorLut.ProbeCompare( data, rowPitch );
+	device->unmapStagingTexture( lutProbeStaging );
+}
+
+// ---- END TRACK K ----
+
 void TonemapPass::SimpleRender( nvrhi::ICommandList* commandList, const ToneMappingParameters& params, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::FramebufferHandle _fbHandle )
 {
 	commandList->beginMarker( "ToneMapping" );
+	// ---- TRACK K ( WP-K1 ): a pending lutProbe readback is read some draws after its copy ( the table itself follows the
+	// cvars in idRenderBackend::CheckCVars ) ----
+	if( lutProbeFrame >= 0 && tr.frameCount - lutProbeFrame >= 3 )
+	{
+		lutProbeFrame = -1;
+		LutProbeRead();
+	}
+	// ---- END TRACK K ----
 	// WP-J1: the eye-adaptation routine is removed ( its clear, histogram and kernel ran in every tonemapped view and
 	// settled at TONEMAP_ADAPTED_LUMINANCE ); the buffer is written once, here, and read as it was from then on
 	if( !exposureWritten )

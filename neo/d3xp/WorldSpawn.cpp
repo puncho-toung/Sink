@@ -37,6 +37,9 @@ Worldspawn class.  Each map has one worldspawn which handles global spawnargs.
 #pragma hdrstop
 
 #include "Game_local.h"
+// ---- TRACK K ( WP-K1 ): the map's colour LUT keys ----
+#include "../renderer/ColorLut.h"
+// ---- END TRACK K ----
 
 
 const idEventDef EV_PlayBackgroundMusic( "<playBackgroundMusic>", NULL );
@@ -73,6 +76,9 @@ void idWorldspawn::Spawn()
 	// ---- TRACK V ( V4 ) ----
 	R_VolumetricFogMapKeys( spawnArgs );		// the froxel fog's media of the map ( renderer/RenderSystem.h )
 	// ---- END TRACK V ----
+	// ---- TRACK K ( WP-K1 ) ----
+	R_ColorLutMapKeys( spawnArgs );			// the map's colour LUT: "lut", "lut_strength" ( renderer/ColorLut.h )
+	// ---- END TRACK K ----
 
 	// RB: start some background music Quake style
 	SetMusicTrack();
@@ -137,6 +143,9 @@ void idWorldspawn::Restore( idRestoreGame* savefile )
 	// ---- TRACK V ( V4 ) ----
 	R_VolumetricFogMapKeys( spawnArgs );		// the froxel fog's media of the map ( renderer/RenderSystem.h )
 	// ---- END TRACK V ----
+	// ---- TRACK K ( WP-K1 ) ----
+	R_ColorLutMapKeys( spawnArgs );			// the map's colour LUT: "lut", "lut_strength" ( renderer/ColorLut.h )
+	// ---- END TRACK K ----
 
 	// RB: start some background music Quake style
 	SetMusicTrack();
