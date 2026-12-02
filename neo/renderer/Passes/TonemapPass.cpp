@@ -904,6 +904,12 @@ bool TonemapPass::UploadLut( nvrhi::ICommandList* commandList )
 {
 	if( !lutTexture )
 	{
+		if( lutTextureTried )
+		{
+			return false;
+		}
+		lutTextureTried = true;
+
 		nvrhi::TextureDesc desc;
 		desc.dimension = nvrhi::TextureDimension::Texture3D;
 		desc.width = COLOR_LUT_SIZE;
@@ -1102,12 +1108,12 @@ TonemapPass::LutProbeCopy
 
 lutProbe's first half, behind a graded draw with the debug strip: the strip's 1024 x 32 pixels copied from the target
 into a staging texture of exactly that size ( a copy of the whole staging texture, so its pitch is the strip's ).
-LutProbeRead maps it three tonemap draws later
+LutProbeRead maps it three frames later; a request made while one is pending waits for it
 ========================
 */
 void TonemapPass::LutProbeCopy( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::FramebufferHandle _targetFb )
 {
-	if( !::colorLut.DebugStrip() || !::colorLut.TakeProbeRequest() )
+	if( lutProbeFrame >= 0 || !::colorLut.DebugStrip() || !::colorLut.TakeProbeRequest() )
 	{
 		return;
 	}
@@ -1115,7 +1121,8 @@ void TonemapPass::LutProbeCopy( nvrhi::ICommandList* commandList, const viewDef_
 	const idScreenRect& rect = R_ViewWindowRect( viewDef );
 	nvrhi::ITexture* target = _targetFb->getDesc().colorAttachments[0].texture;
 	if( rect.GetWidth() < COLOR_LUT_STRIP_WIDTH || rect.GetHeight() < COLOR_LUT_STRIP_HEIGHT || target == NULL
-			|| target->getDesc().format != nvrhi::Format::RGBA8_UNORM )
+			|| target->getDesc().format != nvrhi::Format::RGBA8_UNORM || rect.x1 < 0 || rect.y1 < 0
+			|| rect.x1 + COLOR_LUT_STRIP_WIDTH > ( int )target->getDesc().width || rect.y1 + COLOR_LUT_STRIP_HEIGHT > ( int )target->getDesc().height )
 	{
 		common->Printf( "lutProbe: no readback: the view is %i x %i ( the strip needs %i x %i ) or the target is not RGBA8\n",
 						rect.GetWidth(), rect.GetHeight(), COLOR_LUT_STRIP_WIDTH, COLOR_LUT_STRIP_HEIGHT );
@@ -1138,7 +1145,7 @@ void TonemapPass::LutProbeCopy( nvrhi::ICommandList* commandList, const viewDef_
 
 	commandList->copyTexture( lutProbeStaging, nvrhi::TextureSlice(), target,
 							  nvrhi::TextureSlice().setOrigin( rect.x1, rect.y1, 0 ).setWidth( COLOR_LUT_STRIP_WIDTH ).setHeight( COLOR_LUT_STRIP_HEIGHT ) );
-	lutProbeWait = 3;
+	lutProbeFrame = tr.frameCount;
 }
 
 /*
@@ -1170,8 +1177,9 @@ void TonemapPass::SimpleRender( nvrhi::ICommandList* commandList, const ToneMapp
 	commandList->beginMarker( "ToneMapping" );
 	// ---- TRACK K ( WP-K1 ): a pending lutProbe readback is read some draws after its copy ( the table itself follows the
 	// cvars in idRenderBackend::CheckCVars ) ----
-	if( lutProbeWait > 0 && --lutProbeWait == 0 )
+	if( lutProbeFrame >= 0 && tr.frameCount - lutProbeFrame >= 3 )
 	{
+		lutProbeFrame = -1;
 		LutProbeRead();
 	}
 	// ---- END TRACK K ----

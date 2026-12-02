@@ -89,7 +89,8 @@ public:
 	void			List();
 	void			ProbeCommand( const char* compareName );
 
-	// the probe's readback ( TonemapPass ): true once after lutProbe while the strip is drawn
+	// the probe's readback ( TonemapPass ): true once after lutProbe while the strip is drawn; latches what the copy
+	// made now is compared with, so a name typed before the readback does not change the comparison
 	bool			TakeProbeRequest();
 	// rgba8 is the strip's COLOR_LUT_STRIP_WIDTH x COLOR_LUT_STRIP_HEIGHT pixels as the tonemap wrote them
 	void			ProbeCompare( const byte* rgba8, size_t rowPitch );
@@ -108,12 +109,14 @@ private:
 	float			builtStrength;
 	int				builtReload;		// reloadRequests when the table was built
 	bool			built;				// the three above describe the table
-	volatile int	reloadRequests;		// bumped by the keys and reloadLuts; the next Update rebuilds and empties the cache
+	interlockedInt_t	reloadRequests;	// bumped by the keys ( game thread ) and reloadLuts; the next Update rebuilds and empties the cache
 	int				uploads;
 	bool			probeRequested;
 	bool			latchedOn;			// r_lut and r_lutDebug as Update found them: what the frame's draws read
 	bool			latchedDebug;
 	idStr			probeName;			// the strip the readback is compared with, the active one when empty
+	idStr			probeCompare;		// what the pending copy is compared with, taken when the copy is made:
+	float			probeStrength;		// the compared strip's name and the strength the strip was drawn at
 };
 
 extern idColorLut colorLut;

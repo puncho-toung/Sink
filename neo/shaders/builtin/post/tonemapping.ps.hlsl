@@ -137,7 +137,7 @@ bool LutStripCell( float2 pixel, out float3 cell )
 {
 	const int2 p = int2( pixel ) - int2( g_ToneMapping.viewOrigin );
 	cell = float3( 0.0, 0.0, 0.0 );
-	if( g_ToneMapping.colorLUTTextureSizeInv.x == 0.0 || p.x < 0 || p.y < 0 || p.x >= 1024 || p.y >= 32 )
+	if( p.x < 0 || p.y < 0 || p.x >= 1024 || p.y >= 32 )
 	{
 		return false;
 	}
@@ -465,11 +465,15 @@ void main(
 	// ---- TRACK K ( WP-K1 ): r_lutDebug's strip: the neutral cell read through the table and written as it is, without the
 	// response, the grain and the dither, so the corner holds the active table exactly ( lutProbe reads it back ) ----
 #if defined( LUT )
-	float3 lutCell;
-	if( LutStripCell( pos.xy, lutCell ) )
+	[branch]
+	if( g_ToneMapping.colorLUTTextureSizeInv.x != 0.0 )		// a branch on the constant: no strip test without r_lutDebug
 	{
-		o_rgba.rgb = LutTap( lutCell );
-		return;
+		float3 lutCell;
+		if( LutStripCell( pos.xy, lutCell ) )
+		{
+			o_rgba.rgb = LutTap( lutCell );
+			return;
+		}
 	}
 #endif
 	// ---- END TRACK K ----

@@ -55,6 +55,7 @@ idColorLut::idColorLut()
 	reloadRequests = 0;
 	uploads = 0;
 	probeRequested = false;
+	probeStrength = 0.0f;
 	latchedOn = false;
 	latchedDebug = false;
 }
@@ -72,8 +73,16 @@ void idColorLut::Shutdown()
 		Mem_Free( table );
 		table = NULL;
 	}
+	// the global's strings are destroyed after idLib::ShutDown: leave them nothing on the heap
+	builtName.Clear();
+	probeName.Clear();
+	probeCompare.Clear();
+	cache.Clear();
 	active = false;
 	built = false;
+	probeRequested = false;
+	latchedOn = false;
+	latchedDebug = false;
 }
 
 /*
@@ -273,15 +282,24 @@ void idColorLut::Update()
 {
 	latchedOn = r_lut.GetBool();
 	latchedDebug = r_lutDebug.GetBool();
+	const int reload = reloadRequests;
 	if( !latchedOn )
 	{
+		// the keys or reloadLuts while the LUT is off: forget the table, so r_lut 1 builds the map's and nothing reports
+		// the map before's as active; a plain 1 -> 0 -> 1 on one map keeps it ( no upload )
+		if( reload != builtReload )
+		{
+			ClearCache();
+			builtReload = reload;
+			built = false;
+			active = false;
+		}
 		return;
 	}
 
 	const char* name = r_lutName.GetString();
 	float strength = r_lutStrength.GetFloat();
 	strength = IsNAN( strength ) ? 0.0f : idMath::ClampFloat( 0.0f, 1.0f, strength );
-	const int reload = reloadRequests;
 
 	if( built && reload == builtReload && strength == builtStrength && builtName.Icmp( name ) == 0 )
 	{
@@ -325,12 +343,13 @@ idColorLut::WantedForView
 
 Only the main view is graded: a mirror, a portal or a remote camera reaches the screen through the main view's
 tonemap and is graded there, once; the portal sky's view, a GUI's 3D world and an envshot face are not the main view,
-and bakes never reach the tonemap draw
+and bakes never reach the tonemap draw. While the map's keys wait for the next Update ( the frames between a map's
+load or restore and the frame's still point ) nothing is graded: the table still held is the map before's
 ========================
 */
 bool idColorLut::WantedForView( const viewDef_t* viewDef ) const
 {
-	return latchedOn && active && viewDef != NULL && viewDef->isMainView;
+	return latchedOn && active && reloadRequests == builtReload && viewDef != NULL && viewDef->isMainView;
 }
 
 /*
@@ -365,7 +384,7 @@ Any thread: the next Update empties the cache, reads the strip again and rebuild
 */
 void idColorLut::RequestReload()
 {
-	reloadRequests = reloadRequests + 1;
+	Sys_InterlockedIncrement( reloadRequests );
 }
 
 /*
@@ -409,6 +428,12 @@ void idColorLut::ProbeCommand( const char* compareName )
 	}
 
 	probeName = compareName;
+	if( !r_lut.GetBool() || !active )
+	{
+		common->Printf( "lutProbe: no readback without an active LUT\n" );
+		probeRequested = false;
+		return;
+	}
 	if( !r_lutDebug.GetBool() )
 	{
 		common->Printf( "lutProbe: r_lutDebug is 0, no readback ( set it to 1 and probe again )\n" );
@@ -427,6 +452,11 @@ bool idColorLut::TakeProbeRequest()
 {
 	const bool requested = probeRequested;
 	probeRequested = false;
+	if( requested )
+	{
+		probeCompare = probeName.Length() ? probeName : builtName;
+		probeStrength = builtStrength;
+	}
 	return requested;
 }
 
@@ -442,7 +472,11 @@ the file itself
 */
 void idColorLut::ProbeCompare( const byte* rgba8, size_t rowPitch )
 {
-	const char* name = probeName.Length() ? probeName.c_str() : builtName.c_str();
+	const char* name = probeCompare.c_str();
+	if( name[0] == '\0' )
+	{
+		return;
+	}
 	const colorLutStrip_t* strip = FindStrip( name );
 	if( !strip->valid )
 	{
@@ -451,7 +485,7 @@ void idColorLut::ProbeCompare( const byte* rgba8, size_t rowPitch )
 	}
 
 	uint32* expected = ( uint32* )Mem_Alloc( COLOR_LUT_TEXELS * sizeof( uint32 ), TAG_RENDER );
-	BuildTable( strip, builtStrength, expected );
+	BuildTable( strip, probeStrength, expected );
 
 	int maxDiff = 0;
 	double sumDiff = 0.0;
@@ -472,20 +506,27 @@ void idColorLut::ProbeCompare( const byte* rgba8, size_t rowPitch )
 	}
 	Mem_Free( expected );
 
-	common->Printf( "lutProbe: readback against '%s' at strength %g: max %i codes, mean %.4f: %s\n", name, builtStrength, maxDiff,
+	common->Printf( "lutProbe: readback against '%s' at strength %g: max %i codes, mean %.4f: %s\n", name, probeStrength, maxDiff,
 					sumDiff / ( COLOR_LUT_STRIP_WIDTH * COLOR_LUT_STRIP_HEIGHT * 3 ), ( maxDiff <= 1 ) ? "pass" : "FAIL" );
 
+	// the header by Write, not Printf: idFile::Printf turns "\n" into "\r\n", and a P6 raster starts one byte after "255"
 	idFile* f = fileSystem->OpenFileWrite( "lutprobe.ppm", "fs_savepath" );
 	if( f != NULL )
 	{
-		f->Printf( "P6\n%i %i\n255\n", COLOR_LUT_STRIP_WIDTH, COLOR_LUT_STRIP_HEIGHT );
+		char header[64];
+		const int headerLength = idStr::snPrintf( header, sizeof( header ), "P6\n%i %i\n255\n", COLOR_LUT_STRIP_WIDTH, COLOR_LUT_STRIP_HEIGHT );
+		f->Write( header, headerLength );
+		byte rgbRow[COLOR_LUT_STRIP_WIDTH * 3];
 		for( int y = 0; y < COLOR_LUT_STRIP_HEIGHT; y++ )
 		{
 			const byte* row = rgba8 + y * rowPitch;
 			for( int x = 0; x < COLOR_LUT_STRIP_WIDTH; x++ )
 			{
-				f->Write( row + x * 4, 3 );
+				rgbRow[x * 3 + 0] = row[x * 4 + 0];
+				rgbRow[x * 3 + 1] = row[x * 4 + 1];
+				rgbRow[x * 3 + 2] = row[x * 4 + 2];
 			}
+			f->Write( rgbRow, sizeof( rgbRow ) );
 		}
 		fileSystem->CloseFile( f );
 		common->Printf( "lutProbe: wrote lutprobe.ppm\n" );

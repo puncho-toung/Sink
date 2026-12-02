@@ -171,7 +171,8 @@ private:
 	nvrhi::TextureHandle            lutTexture;                 // _lutActive: 32^3 R10G10B10A2, 131 KB, made at the first graded draw; dies with the pass
 	int                             lutUploadedSerial = -1;     // idColorLut::Serial() of the table lutTexture holds
 	nvrhi::StagingTextureHandle     lutProbeStaging;            // the debug strip's 1024 x 32 pixels, made at the first lutProbe
-	int                             lutProbeWait = 0;           // tonemap draws until the readback is mapped; 0 = none pending
+	int                             lutProbeFrame = -1;         // tr.frameCount of the pending readback's copy; -1 = none pending
+	bool                            lutTextureTried = false;    // UploadLut tried to make lutTexture: a failure is not tried again in every frame
 	// ---- END TRACK K ----
 };
 

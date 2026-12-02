@@ -336,6 +336,10 @@ void idRenderBackend::Shutdown()
 	backEnd.ClearCaches();
 	pipelineCache.Shutdown();
 
+	// ---- TRACK K ( WP-K1 ): the colour LUT's strips and table ----
+	colorLut.Shutdown();
+	// ---- END TRACK K ----
+
 	// Delete all renderpass resources
 	commonPasses.Shutdown();
 
