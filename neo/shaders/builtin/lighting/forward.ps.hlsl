@@ -290,7 +290,8 @@ register( b2 );
 #endif
 
 // one record at one surface point: LL_SURFACE, LL_RecordShadow and LL_EvaluateRecord ( F3: a file of its own ). TRACK J ( WP-J10 ):
-// LL_RecordShadow takes the record's step share ( spotDir.w ) and LL_EvaluateRecord its lamp ( color.w ). ShaderMake does not
+// LL_RecordShadow takes the record's step share ( spotDir.w ) and LL_EvaluateRecord its lamp ( color.w: a representative-point
+// highlight since the owner's "add the extra highlight shaping", suns included ). ShaderMake does not
 // follow includes, so a change to lightrecord.inc.hlsl rebuilds this program only by a full blob rebuild or a touch of this file
 #include "lightrecord.inc.hlsl"
 

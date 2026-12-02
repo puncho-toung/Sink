@@ -919,8 +919,9 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 		else
 		{
 			const float lightScale = viewLightScale * vLight->cullFade;
-			// TRACK J ( WP-J10 ): w = the lamp's radius over 3 ( Karis's R / 3; 0 = a point, today ), read by the forward loop's highlight
-			rec.color.Set( lightScale * regs[ reg[0] ], lightScale * regs[ reg[1] ], lightScale * regs[ reg[2] ], vLight->lampRadius * ( 1.0f / 3.0f ) );
+			// TRACK J ( WP-J10 ): w = the lamp ( 0 = a point, today ): its radius R, or on a parallel record sin of the sun's angular radius;
+			// the forward loop's representative point takes s = R / d, or w itself on RLF_PARALLEL
+			rec.color.Set( lightScale * regs[ reg[0] ], lightScale * regs[ reg[1] ], lightScale * regs[ reg[2] ], vLight->lampRadius );
 		}
 	}
 	else

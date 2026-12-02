@@ -319,6 +319,24 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 	const bool nvAniso = ( nvAlphaX != nvAlphaY );
 	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J10 ): the lamp's highlight, Karis's representative point ( BRDF.inc.hlsl, LampSpecHalfVector ), in this
+	// _ext twin only: a light with a lamp draws with it ( DrawSingleInteraction's drawLamp ), so the _def and plain rows keep
+	// today's code and registers. rpLocalLightOrigin.w holds the lamp, uniform for the draw: its radius R, s = R / d; on a
+	// parallel light MINUS s, sin of the sun's angular radius ( the sign for interaction.ps.hlsl, which has no parallel
+	// permutation ). The distance is the tangent-space light vector's length, in the model's units.
+	// A draw without a lamp takes today's D in every arm's else ----
+	const bool lampOn = pc.rpLocalLightOrigin.w != 0.0;
+	float lampS = 0.0;
+	float3 lampH = halfAngleVector;
+	float lampHdotN = hdotN;
+	[branch]
+	if( lampOn )
+	{
+		lampS = ( pc.rpLocalLightOrigin.w < 0.0 ) ? -pc.rpLocalLightOrigin.w : pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord0.xyz, fragment.texcoord0.xyz ), 1e-6 ) );
+		float lampVdotHUnused;
+		LampSpecHalfVector( lightVector, viewVector, localNormal, vdotN, lampS, lampH, lampHdotN, lampVdotHUnused );
+	}
+	// ---- END TRACK J ----
 	[branch]
 	if( aniso != 0.0 )
 	{
@@ -337,16 +355,13 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 		// ---- END TRACK J ----
 		AnisoFrameTS( localNormal, anisoT, anisoB );
-		// ---- TRACK J ( WP-J10 ): the lamp's radius ( rpLocalLightOrigin.w holds it over 3, uniform for the draw ) widens the
-		// highlight, Karis's D modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only; a draw without a
-		// lamp takes today's D in the else arm, untouched. The distance is the tangent-space light vector's length, in the model's units.
-		// Only this _ext twin holds the lamp: a light with one draws with it ( DrawSingleInteraction's drawLamp ), so the
-		// _def and plain rows keep today's code and registers
+		// ---- TRACK J ( WP-J10 ): a lamp's D at its representative half vector, times ( ax ay ) / ( ax' ay' ); the visibility stays ----
 		[branch]
-		if( pc.rpLocalLightOrigin.w > 0.0 )
+		if( lampOn )
 		{
-			const float lampK = pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord0.xyz, fragment.texcoord0.xyz ), 1e-6 ) );
-			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), min( ax + lampK, 1.0 ), min( ay + lampK, 1.0 ) );
+			const float lampAx = min( ax + 0.5 * lampS, 1.0 );
+			const float lampAy = min( ay + 0.5 * lampS, 1.0 );
+			D = Distribution_GGX_Aniso( lampHdotN, dot3( anisoT, lampH ), dot3( anisoB, lampH ), ax, ay ) * ( ( ax * ay ) / ( lampAx * lampAy ) );
 		}
 		else
 		// ---- END TRACK J ----
@@ -367,10 +382,11 @@ void main( PS_IN fragment, out PS_OUT result )
 			AnisoFrameTS( localNormal, anisoT, anisoB );
 			// ---- TRACK J ( WP-J10 ): the lamp, as in the anisotropic arm above ----
 			[branch]
-			if( pc.rpLocalLightOrigin.w > 0.0 )
+			if( lampOn )
 			{
-				const float lampK = pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord0.xyz, fragment.texcoord0.xyz ), 1e-6 ) );
-				D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), min( nvAlphaX + lampK, 1.0 ), min( nvAlphaY + lampK, 1.0 ) );
+				const float lampAx = min( nvAlphaX + 0.5 * lampS, 1.0 );
+				const float lampAy = min( nvAlphaY + 0.5 * lampS, 1.0 );
+				D = Distribution_GGX_Aniso( lampHdotN, dot3( anisoT, lampH ), dot3( anisoB, lampH ), nvAlphaX, nvAlphaY ) * ( ( nvAlphaX * nvAlphaY ) / ( lampAx * lampAy ) );
 			}
 			else
 			// ---- END TRACK J ----
@@ -383,13 +399,9 @@ void main( PS_IN fragment, out PS_OUT result )
 		{
 			// ---- TRACK J ( WP-J10 ): the lamp, as in the anisotropic arm above ----
 			[branch]
-			if( pc.rpLocalLightOrigin.w > 0.0 )
+			if( lampOn )
 			{
-				const float lampK = pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord0.xyz, fragment.texcoord0.xyz ), 1e-6 ) );
-				const float lampAlpha = min( rr + lampK, 1.0 );
-				const float lampAlpha2 = lampAlpha * lampAlpha;
-				const float lampDenom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
-				D = lampAlpha2 / ( 3.14159f * lampDenom * lampDenom );
+				D = LampSpecD( rr, rrrr, lampHdotN, lampS, 3.14159f );
 			}
 			else
 			// ---- END TRACK J ----
@@ -414,11 +426,30 @@ void main( PS_IN fragment, out PS_OUT result )
     float3 F = Fresnel_Schlick(specularColor, vdotH);
 
 // legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
+	// ---- TRACK J ( WP-J10 ): a lamp's highlight takes the Fresnel of its own microfacet ( specF ); the diffuse share ( S3 )
+	// keeps F. specF is picked in a branch and multiplied in today's place, and its V.H comes from lampH here, so a draw without
+	// a lamp computes today's product: a second product inside the branch, or LampSpecHalfVector's V.H carried out of the
+	// first branch, changed the compiler's code for every draw of this twin ( one pixel on alphalabs1 ) ----
+#if MS_LIVE
+	float3 specF = F;
+	[branch]
+	if( lampOn )
+	{
+		specF = Fresnel_Schlick( specularColor, clamp( dot3( viewVector, lampH ), 0.0, 1.0 ) );
+	}
+#if KENNY_PBR
+	float3 specularLight = D * Vis * specF * ldotN * PI * pc.rpSpecularModifier.rgb;
+#else
+    float3 specularLight = D * Vis * specF * ldotN * pc.rpSpecularModifier.rgb;
+#endif
+#else
 #if KENNY_PBR
 	float3 specularLight = D * Vis * F * ldotN * PI * pc.rpSpecularModifier.rgb;
 #else
     float3 specularLight = D * Vis * F * ldotN * pc.rpSpecularModifier.rgb;
 #endif
+#endif
+	// ---- END TRACK J ----
 
 	// multiple-scattering energy compensation  no DFG LUT in the direct path
     float singleScatterEnergy = EnvBRDFEnergyApprox(roughness, vdotN);

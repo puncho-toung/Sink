@@ -456,7 +456,7 @@ struct viewLight_t
 	// RB end
 	idRenderMatrix			inverseBaseLightProject;	// the matrix for deforming the 'zeroOneCubeModel' to exactly cover the light volume in world space ( relative )
 	// ---- TRACK J ( WP-J10 ): in the 4-byte hole before the pointers ( the struct keeps its 1264 bytes ) ----
-	float					lampRadius;					// the lamp's radius the shaders take ( R_AddSingleLight: renderLight_t::lampRadius; 0 under r_lightKeys 0 and on parallel, ambient, fog and blend lights )
+	float					lampRadius;					// the lamp the shaders take ( R_AddSingleLight: renderLight_t::lampRadius, or on a parallel light sin of sun_angle / 2; 0 under r_lightKeys 0, on ambient, fog and blend lights and on a nospecular light )
 	// ---- END TRACK J ----
 	const idMaterial* 		lightShader;				// light shader used by backend
 	const float*				shaderRegisters;			// shader registers used by backend

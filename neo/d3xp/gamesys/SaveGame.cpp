@@ -2263,6 +2263,7 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 	renderLight.noGlow = false;				// WP-J21: the same ( emit_glow 1 )
 	renderLight.lampRadius = 0.0f;			// WP-J10: the same ( a point )
 	renderLight.shadowSoftness = 0.0f;		// WP-J10: the same ( absent )
+	renderLight.sunAngle = 0.0f;			// WP-J10: the same ( a point )
 	memset( renderLight.glowPad, 0, sizeof( renderLight.glowPad ) );
 	ReadMat3( renderLight.axis );
 	ReadVec3( renderLight.origin );

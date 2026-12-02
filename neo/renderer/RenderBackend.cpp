@@ -2450,10 +2450,11 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 				idVec4 localLightOrigin( 0.0f );
 				idVec4 localViewOrigin( 1.0f );
 				R_GlobalPointToLocal( surf->space->modelMatrixRel, vLight->globalLightOrigin, localLightOrigin.ToVec3() );
-				// TRACK J ( WP-J10 ): w = the lamp's radius over 3 ( Karis's R / 3; 0 = a point, today ); interaction.vs.hlsl and
+				// TRACK J ( WP-J10 ): w = the lamp ( 0 = a point, today ): its radius R, or on a parallel light MINUS sin of the sun's angular
+				// radius, the sign telling interaction.ps.hlsl ( no parallel permutation ) to take it as it is; interaction.vs.hlsl and
 				// interactionSM.vs.hlsl take only dot3 of the vector built from it, their pixel stages read it for the highlight.
 				// interactionAmbient.vs.hlsl normalizes that vector with its w: an ambient light's lampRadius is 0 ( R_LightLampRadius )
-				localLightOrigin.w = vLight->lampRadius * ( 1.0f / 3.0f );
+				localLightOrigin.w = vLight->parallel ? -vLight->lampRadius : vLight->lampRadius;
 				localViewOrigin.ToVec3() = surf->space->localViewOrigin;
 
 				// set the local light/view origin

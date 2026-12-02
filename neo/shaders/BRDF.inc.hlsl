@@ -486,6 +486,46 @@ float3 AnisoBentReflection( float3 N, float3 T, float3 B, float3 V, float roughn
 #endif
 // ---- END MS ----
 
+// ---- TRACK J ( WP-J10 ): the lamp's highlight, Karis's representative point ( Real Shading in Unreal Engine 4, 2013, sphere
+// lights ), in the cone form ( Lagarde and de Rousiers, Moving Frostbite to PBR, 2014 ): for the specular term only the light
+// direction is the direction, among those that reach the lamp, nearest the reflection ray. A sphere of radius R at distance d is
+// seen in a cone of half-angle asin( s ), s = R / d; a sun's disc of angular radius theta has s = sin( theta ). Inside the cone the
+// reflection ray itself; outside it, L turned toward the ray by the cone's angle ( unit length by construction ). L, V and N unit, in
+// one frame; vdotN = clamp( dot( N, V ), 0, 1 ). Gives the specular half vector H', H'.N and V.H' ( the caller's diffuse, N.L and
+// visibility keep the true L ). Every degenerate case is guarded: s >= 1 ( inside the lamp ) takes the ray, L = -R takes L, and
+// L' = -V takes N for the half vector. The callers multiply D( H', alpha ) by ( alpha / alpha' )^2, alpha' = min( alpha + s / 2, 1 ),
+// which keeps the energy of a point light's highlight at s -> 0 and the lamp's own radiance in the mirror limit
+// ( review/neon_highlight.md 1.5: s / 3, the D widening's constant, made glossy highlights 2.25 times too bright )
+void LampSpecHalfVector( float3 L, float3 V, float3 N, float vdotN, float s, out float3 H, out float HdotN, out float VdotH )
+{
+	const float3 R = 2.0 * vdotN * N - V;
+	const float sClamped = min( s, 1.0 );
+	const float cosTheta = sqrt( max( 1.0 - sClamped * sClamped, 0.0 ) );
+	const float LdotR = dot( L, R );
+	float3 specL = R;
+	if( s < 1.0 && LdotR < cosTheta )
+	{
+		const float3 perp = R - LdotR * L;
+		const float perpLen2 = dot( perp, perp );
+		specL = ( perpLen2 > 1e-8 ) ? ( cosTheta * L + perp * ( sClamped * rsqrt( perpLen2 ) ) ) : L;
+	}
+	const float3 hvRaw = specL + V;
+	const float hvLen2 = dot( hvRaw, hvRaw );
+	H = ( hvLen2 > 1e-8 ) ? ( hvRaw * rsqrt( hvLen2 ) ) : N;
+	HdotN = clamp( dot( H, N ), 0.0, 1.0 );
+	VdotH = clamp( dot( V, H ), 0.0, 1.0 );
+}
+
+// D of a round GGX lobe at the representative point's half vector, times ( alpha / alpha' )^2: alpha^4 / ( pi alpha'^2 denom^2 ),
+// alpha^2 = rrrr, one division; pi as the caller's body takes it
+float LampSpecD( float rr, float rrrr, float HdotN, float s, float piValue )
+{
+	const float lampAlpha = min( rr + 0.5 * s, 1.0 );
+	const float denom = ( HdotN * HdotN ) * ( rrrr - 1.0 ) + 1.0;
+	return ( rrrr * rrrr ) / max( piValue * ( lampAlpha * lampAlpha ) * denom * denom, 1e-30 );
+}
+// ---- END TRACK J ----
+
 // Environment BRDF approximations
 // see s2013_pbs_black_ops_2_notes.pdf
 /*

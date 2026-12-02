@@ -286,19 +286,6 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	//puncho end
 
 	// ---- MS ( S-a F1 ) ----
-	// ---- TRACK J ( WP-J10 ): the lamp's radius ( the record's color.w holds it over 3, 0 = a point ) widens the highlight, Karis's D
-	// modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only. lampK is formed here, after the early-outs and
-	// before the taps, so one scalar crosses them, not toLight. A light without a lamp ( lampOn false, uniform per record ) takes
-	// today's D below in its own arm, untouched ( an expression that merely added 0 let the driver round today's D differently );
-	// a light with one takes D from alpha' instead
-	const bool lampOn = L.color.w > 0.0;
-	float lampK = 0.0;
-	[branch]
-	if( lampOn )
-	{
-		lampK = L.color.w * rsqrt( max( dot( toLight, toLight ), 1e-6 ) );
-	}
-	// ---- END TRACK J ----
 	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir.w ) : 1.0;
 	// ---- END MS ----
 	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
@@ -312,6 +299,39 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// ---- END MS ----
 	const float hdotN = clamp( dot( halfAngleVector, n ), 0.0, 1.0 );
 	const float vdotH = clamp( dot( s.viewTS, halfAngleVector ), 0.0, 1.0 );
+
+	// ---- TRACK J ( WP-J10 ): the lamp's highlight, Karis's representative point ( BRDF.inc.hlsl, LampSpecHalfVector ). The record's
+	// color.w holds the lamp: its radius R, s = R / d, or on the sun's record ( RLF_PARALLEL ) s itself, sin of its angular radius.
+	// lampOn is uniform per record: a light without a lamp runs today's code below, untouched ( D, F and the half vector as they
+	// were: an expression that merely added 0 let the driver round today's D differently ). The lamp's scale comes from the
+	// record's origin and the surface's position, both live through the loop, so nothing of it crossed the shadow taps above;
+	// in the _def and plain rows its D and V.H' are formed here, where L, V and N are live, and only those two scalars go on
+	const bool lampOn = L.color.w > 0.0;
+	float lampS = 0.0;
+#if !MS_LIVE
+	float lampD = 0.0;
+	float lampVdotH = vdotH;
+#endif
+	[branch]
+	if( lampOn )
+	{
+		if( ( L.flags & RLF_PARALLEL ) != 0 )
+		{
+			lampS = L.color.w;
+		}
+		else
+		{
+			const float3 lampVec = L.originInvRadiusSq.xyz - s.position;
+			lampS = L.color.w * rsqrt( max( dot( lampVec, lampVec ), 1e-6 ) );
+		}
+#if !MS_LIVE
+		float3 lampH;
+		float lampHdotN;
+		LampSpecHalfVector( lightVector, s.viewTS, n, vdotN, lampS, lampH, lampHdotN, lampVdotH );
+		lampD = LampSpecD( s.rr, s.rrrr, lampHdotN, lampS, shadowBody ? PI : 3.14159f );
+#endif
+	}
+	// ---- END TRACK J ----
 
 	// the light's colour at the pixel: an emitter's curve ( taken above ), or the default
 	// projection and falloff images of the light's kind through the black-bordered sampler. The images' mip is chosen
@@ -354,6 +374,16 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	const float aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
 	// WP-J12b: the stretched pair, decided per pixel ( LL_SURFACE )
 	const bool nvStretched = ( s.nvAlphaX != s.nvAlphaY );
+	// ---- TRACK J ( WP-J10 ): the lamp's half vector for the arms below ( N and L are live here in the _ext rows ) ----
+	float3 lampH = halfAngleVector;
+	float lampHdotN = hdotN;
+	float lampVdotH = vdotH;
+	[branch]
+	if( lampOn )
+	{
+		LampSpecHalfVector( lightVector, s.viewTS, n, vdotN, lampS, lampH, lampHdotN, lampVdotH );
+	}
+	// ---- END TRACK J ----
 	[branch]
 	if( aniso != 0.0 )
 	{
@@ -375,11 +405,13 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		float3 anisoB;
 		AnisoFrameTS( n, anisoT, anisoB );				// the body's normal, as the per-light shaders' bump normal
 		const float lambdaV = length( float3( ax * dot( anisoT, s.viewTS ), ay * dot( anisoB, s.viewTS ), vdotN ) );
-		// ---- TRACK J ( WP-J10 ): a lamp widens D's pair, not the visibility's ----
+		// ---- TRACK J ( WP-J10 ): a lamp's D at its representative half vector, times ( ax ay ) / ( ax' ay' ); the visibility stays ----
 		[branch]
 		if( lampOn )
 		{
-			D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), min( ax + lampK, 1.0 ), min( ay + lampK, 1.0 ) );
+			const float lampAx = min( ax + 0.5 * lampS, 1.0 );
+			const float lampAy = min( ay + 0.5 * lampS, 1.0 );
+			D = Distribution_GGX_Aniso( lampHdotN, dot( anisoT, lampH ), dot( anisoB, lampH ), ax, ay ) * ( ( ax * ay ) / ( lampAx * lampAy ) );
 		}
 		else
 		// ---- END TRACK J ----
@@ -403,7 +435,9 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			[branch]
 			if( lampOn )
 			{
-				D = Distribution_GGX_Aniso( hdotN, dot( anisoT, halfAngleVector ), dot( anisoB, halfAngleVector ), min( s.nvAlphaX + lampK, 1.0 ), min( s.nvAlphaY + lampK, 1.0 ) );
+				const float lampAx = min( s.nvAlphaX + 0.5 * lampS, 1.0 );
+				const float lampAy = min( s.nvAlphaY + 0.5 * lampS, 1.0 );
+				D = Distribution_GGX_Aniso( lampHdotN, dot( anisoT, lampH ), dot( anisoB, lampH ), s.nvAlphaX, s.nvAlphaY ) * ( ( s.nvAlphaX * s.nvAlphaY ) / ( lampAx * lampAy ) );
 			}
 			else
 			// ---- END TRACK J ----
@@ -418,10 +452,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			[branch]
 			if( lampOn )
 			{
-				const float lampAlpha = min( s.rr + lampK, 1.0 );
-				const float lampAlpha2 = lampAlpha * lampAlpha;
-				const float lampDenom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
-				D = shadowBody ? lampAlpha2 / ( PI * lampDenom * lampDenom ) : lampAlpha2 / ( 3.14159f * lampDenom * lampDenom );
+				D = LampSpecD( s.rr, s.rrrr, lampHdotN, lampS, shadowBody ? PI : 3.14159f );
 			}
 			else
 			// ---- END TRACK J ----
@@ -434,14 +465,11 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 #else
 	float D;
-	// ---- TRACK J ( WP-J10 ): a light with a lamp takes D from alpha'; every other light today's D, bit for bit ----
+	// ---- TRACK J ( WP-J10 ): a light with a lamp takes the D formed above; every other light today's D, bit for bit ----
 	[branch]
 	if( lampOn )
 	{
-		const float lampAlpha = min( s.rr + lampK, 1.0 );
-		const float lampAlpha2 = lampAlpha * lampAlpha;
-		const float lampDenom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
-		D = shadowBody ? lampAlpha2 / ( PI * lampDenom * lampDenom ) : lampAlpha2 / ( 3.14159f * lampDenom * lampDenom );
+		D = lampD;
 	}
 	else
 	// ---- END TRACK J ----
@@ -458,6 +486,19 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #else
 	float3 specularLight = D * Vis * F * ldotN * specularModifier;
 #endif
+	// ---- TRACK J ( WP-J10 ): a lamp's highlight takes the Fresnel of its own microfacet, the product formed again in its branch so
+	// that today's line above stays as it was ( routing F through a new variable let the driver round one _ext pixel differently );
+	// the diffuse share ( S3 ) keeps F ----
+	[branch]
+	if( lampOn )
+	{
+#if KENNY_PBR
+		specularLight = D * Vis * Fresnel_Schlick( s.specularColor, lampVdotH ) * ldotN * PI * specularModifier;
+#else
+		specularLight = D * Vis * Fresnel_Schlick( s.specularColor, lampVdotH ) * ldotN * specularModifier;
+#endif
+	}
+	// ---- END TRACK J ----
 	// ---- MS ( S-a F3 ) ----
 	specularLight *= s.energy;
 	// ---- END MS ----

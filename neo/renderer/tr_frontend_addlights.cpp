@@ -49,24 +49,34 @@ idCVar r_useAreasConnectedForShadowCulling( "r_useAreasConnectedForShadowCulling
 idCVar r_useParallelAddLights( "r_useParallelAddLights", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "aadd all lights in parallel with jobs" );
 
 // ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness ( 01-lights.md B1, as cut by plan row 391 ) ----
-idCVar r_lightKeys( "r_lightKeys", "1", CVAR_RENDERER | CVAR_INTEGER, "1 = the lights' lamp_radius and shadow_softness keys apply; 0 = they are ignored ( today's light ). The softness needs r_useLightScissors above 0, which picks the shadow map's size", 0, 1 );
+idCVar r_lightKeys( "r_lightKeys", "1", CVAR_RENDERER | CVAR_INTEGER, "1 = the lights' lamp_radius, sun_angle and shadow_softness keys apply; 0 = they are ignored ( today's light ). The softness needs r_useLightScissors above 0, which picks the shadow map's size", 0, 1 );
 idCVar r_lampRadiusForce( "r_lampRadiusForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light this lamp_radius ( 0 to 256 units ), but a parallel, ambient, fog or blend light; -1 = each light's own key" );
-idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light this shadow_softness ( 0.4 to 4 ), but a parallel, ambient, fog or blend light; 0 = every light's key absent ( the softness from its lamp_radius ); -1 = each light's own key" );
+idCVar r_sunAngleForce( "r_sunAngleForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every parallel light ( a sun ) this sun_angle ( 0 to 30 degrees, its angular diameter ); -1 = each sun's own key" );
+idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light this shadow_softness ( 0.4 to 4 ), but an ambient, fog or blend light; 0 = every light's key absent ( the softness from its lamp_radius or sun_angle ); -1 = each light's own key" );
 idCVar r_lightKeysLog( "r_lightKeysLog", "0", CVAR_RENDERER | CVAR_BOOL, "test: print every shadowed light's picked and drawn shadow map size, the filter's step and the lamp's radius, once per view ( the lights are then added serially; the shadow cache's atlas plan may still lower a level under pressure, after this )" );
 
 /*
 ====================
-R_LightLampRadius
+R_LightTakesKeys / R_SunHalfAngle / R_LightLampRadius
 
-The radius the shaders take ( viewLight_t::lampRadius ): the light's lamp_radius; 0 under r_lightKeys 0, on a parallel
-light, whose distance means nothing, and on an ambient, fog or blend light, which has no highlight ( and
-interactionAmbient.vs.hlsl normalizes rpLocalLightOrigin - position with its w, so its w must stay 0 ).
+The lamp the shaders take ( viewLight_t::lampRadius ): a light's lamp_radius R in units, or on a parallel light ( a sun, since the
+owner's "include the suns" of 2026-12-01 ) sin of its angular radius, sun_angle being the diameter in degrees. The shaders form
+s = R / d, or take s as it is on a parallel light, for Karis's representative point and the energy's alpha' = alpha + s / 2.
+0 under r_lightKeys 0 and on an ambient, fog or blend light, which has no highlight ( interactionAmbient.vs.hlsl normalizes
+rpLocalLightOrigin - position with its w, so its w must stay 0 there ).
 ====================
 */
 static bool R_LightTakesKeys( const idRenderLightLocal* light )
 {
 	const idMaterial* shader = light->lightShader;
-	return r_lightKeys.GetInteger() != 0 && !light->parms.parallel && shader != NULL && !shader->IsAmbientLight() && !shader->IsFogLight() && !shader->IsBlendLight();
+	return r_lightKeys.GetInteger() != 0 && shader != NULL && !shader->IsAmbientLight() && !shader->IsFogLight() && !shader->IsBlendLight();
+}
+
+static float R_SunHalfAngle( const idRenderLightLocal* light )
+{
+	const float force = r_sunAngleForce.GetFloat();
+	const float diameter = idMath::ClampFloat( 0.0f, 30.0f, ( force >= 0.0f ) ? force : light->parms.sunAngle );
+	return DEG2RAD( 0.5f * diameter );
 }
 
 static float R_LightLampRadius( const idRenderLightLocal* light )
@@ -74,6 +84,10 @@ static float R_LightLampRadius( const idRenderLightLocal* light )
 	if( !R_LightTakesKeys( light ) )
 	{
 		return 0.0f;
+	}
+	if( light->parms.parallel )
+	{
+		return idMath::Sin( R_SunHalfAngle( light ) );
 	}
 	const float force = r_lampRadiusForce.GetFloat();
 	return idMath::ClampFloat( 0.0f, 256.0f, ( force >= 0.0f ) ? force : light->parms.lampRadius );
@@ -83,15 +97,20 @@ static float R_LightLampRadius( const idRenderLightLocal* light )
 ====================
 R_LightShadowSoftness
 
-The light's shadow softness S, 1 = today's: its shadow_softness key, or from its lamp's radius when the key is absent
-( B1-3 ( a ) ): S makes the filter's world radius about the lamp's where the light falls, a rule of thumb for a caster
-halfway between lamp and receiver,
+The light's shadow softness S, 1 = today's: its shadow_softness key, or from its lamp when the key is absent ( B1-3 ( a ) ): S
+makes the filter's world radius about the lamp's where the light falls, a rule of thumb for a caster halfway between lamp and
+receiver,
 
 	S = R M / ( jitterScale 2 tanHalf dRef ),  1 to 4,
 
 M the picked map's size, tanHalf its half field ( 1 on a point light's face, an emitter spot's cone ), dRef half the light's
 reach, emitter or texture light. A light seen from far away ( picked at 128 texels ) gets no softer; one picked at 256 at most
-twice, at 512 at most four times today's edge.
+twice, at 512 at most four times today's edge. A sun of angular radius theta casts a penumbra of about g tan( theta ) behind a
+caster g units above its receiver: with g 256 units and cascade 0's extent about 2.5 times its far, the same rule reads
+
+	S = 256 tan( theta ) M / ( jitterScale 2.5 zFar0 ),  1 to 4
+
+( the sun scout's, review/neon_sun.md 2.2: the real sun's 0.53 degrees stays 1, 1.5 degrees about 2, 3 degrees 4 ).
 ====================
 */
 static float R_LightShadowSoftness( const idRenderLightLocal* light, const float lampRadius, const int pickedLod )
@@ -105,13 +124,25 @@ static float R_LightShadowSoftness( const idRenderLightLocal* light, const float
 	if( key > 0.0f )
 	{
 		return idMath::ClampFloat( 0.4f, 4.0f, key );		// below 0.4 the step would pass under one texel; above 4 nothing is softer ( two halvings of
-															// the largest local map, 512, reach the smallest, 128 ); the parser clamps the key so too
+															// the largest local map, 512, reach the smallest, 128; a sun's 1024 stops at 256 ); the parser clamps the key so too
 	}
 	if( lampRadius <= 0.0f )
 	{
 		return 1.0f;
 	}
 	const renderLight_t& parms = light->parms;
+	const float jitterScale = Max( r_shadowMapJitterScale.GetFloat(), 0.01f );
+	if( parms.parallel )
+	{
+		const viewDef_t* viewDef = tr.viewDef;
+		float zFar0 = viewDef->shadowCascadeFar;
+		if( r_shadowMapSplits.GetInteger() > 0 && viewDef->frustumSplitDistances[ 0 ] < idMath::INFINITUM )
+		{
+			zFar0 = viewDef->frustumSplitDistances[ 0 ];
+		}
+		const float extent0 = 2.5f * Max( zFar0, 1.0f );
+		return idMath::ClampFloat( 1.0f, 4.0f, 256.0f * idMath::Tan( R_SunHalfAngle( light ) ) * float( shadowMapResolutions[ pickedLod ] ) / ( jitterScale * extent0 ) );
+	}
 	float tanHalf = 1.0f;
 	float dRef;
 	if( parms.pointLight )
@@ -137,7 +168,7 @@ static float R_LightShadowSoftness( const idRenderLightLocal* light, const float
 	}
 	// at least 1: a lamp never casts a sharper shadow than a point light, and a small lamp joins today's edge without a step
 	// at a radius of 0 ( review B-1; only the key itself sharpens, down to 0.4 )
-	const float denom = Max( r_shadowMapJitterScale.GetFloat(), 0.01f ) * 2.0f * Max( tanHalf, 0.01f ) * Max( dRef, 1.0f );
+	const float denom = jitterScale * 2.0f * Max( tanHalf, 0.01f ) * Max( dRef, 1.0f );
 	return idMath::ClampFloat( 1.0f, 4.0f, lampRadius * float( shadowMapResolutions[ pickedLod ] ) / denom );
 }
 
@@ -149,10 +180,11 @@ Splits S into the level the light's map is drawn at and the filter's step ( B1 )
 b = ceil( log2 S ) but never below the smallest local size, and the step is min( S / 2^b, 1 ) of today's; S of 1 or less
 keeps the level and shortens the step to max( S, 0.4 ). The step never passes today's r_shadowMapJitterScale texels, so
 the 16 taps never spread wider than today and the shadow cache's margin holds. The level returned is the first of the
-halved size after the picked one ( levels 2 and 3 are both 256 ). A light already at the smallest size gets no softer.
+halved size after the picked one ( levels 2 and 3 are both 256 ). A light already at the smallest size gets no softer; a
+sun's smallest is 256 ( its cascades at 128 would lose whole buildings and break the cache's kept window, the sun scout's 2.2 ).
 ====================
 */
-static int R_LightSoftnessLevel( const float softness, const int pickedLod, float& stepScale )
+static int R_LightSoftnessLevel( const float softness, const int pickedLod, const int smallest, float& stepScale )
 {
 	if( softness <= 1.0f )
 	{
@@ -160,7 +192,6 @@ static int R_LightSoftnessLevel( const float softness, const int pickedLod, floa
 		return pickedLod;
 	}
 	const int picked = shadowMapResolutions[ pickedLod ];
-	const int smallest = shadowMapResolutions[ MAX_SHADOWMAP_RESOLUTIONS - 1 ];
 	const int want = idMath::Ftoi( ceilf( log2f( softness ) - 1e-4f ) );
 	int b = 0;
 	while( b < want && ( picked >> ( b + 1 ) ) >= smallest )
@@ -833,22 +864,23 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			}
 
 			// ---- TRACK J ( WP-J10 ): the softness pushes the map to a smaller level after the pick, its cut-off test
-			// and its fade, which follow the picked level, so no light loses its shadow sooner; a parallel light keeps its
-			// cascades ( R_LightShadowSoftness gives it 1 )
-			if( lod >= 1 )
+			// and its fade, which follow the picked level, so no light loses its shadow sooner; a sun ( level 0, its
+			// cascades ) down to 256 texels, every other light to 128
+			if( lod >= 0 )
 			{
 				const int picked = lod;
 				const float softness = R_LightShadowSoftness( light, vLight->lampRadius, picked );
+				const int smallest = light->parms.parallel ? 256 : shadowMapResolutions[ MAX_SHADOWMAP_RESOLUTIONS - 1 ];
 				float stepScale = 1.0f;
-				lod = R_LightSoftnessLevel( softness, picked, stepScale );
+				lod = R_LightSoftnessLevel( softness, picked, smallest, stepScale );
 				vLight->SetShadowStepScale( stepScale );
 				// the test log ( R_AddLights then adds the lights serially: common->Printf is not for the frontend's jobs )
 				if( r_lightKeysLog.GetBool() )
 				{
-					common->Printf( "lightKeys: light %d at %s softness %.3f picked %d ( %d ) drawn %d ( %d ) step %.4f ( %.3f texels ) lamp %.2f\n",
+					common->Printf( "lightKeys: light %d at %s softness %.3f picked %d ( %d ) drawn %d ( %d ) step %.4f ( %.3f texels ) lamp %.4f parallel %d\n",
 									light->index, light->parms.origin.ToString( 0 ), softness, picked, shadowMapResolutions[ picked ], lod,
 									shadowMapResolutions[ lod ], vLight->ShadowStepScale(), vLight->ShadowStepScale() * r_shadowMapJitterScale.GetFloat(),
-									vLight->lampRadius );
+									vLight->lampRadius, light->parms.parallel ? 1 : 0 );
 				}
 			}
 			// ---- END TRACK J ----

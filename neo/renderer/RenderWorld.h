@@ -324,6 +324,7 @@ typedef struct renderLight_s
 	// ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness; a cleared render light draws today's light ----
 	float					lampRadius;			// spawnarg "lamp_radius": the lamp's radius in units, 0 to 256; widens the highlight ( Karis's D modification ) and, when "shadow_softness" is absent, sets the shadow's softness; 0 = a point, as today
 	float					shadowSoftness;		// spawnarg "shadow_softness": the shadow's softness, 0.4 to 4, 1 = today's edge; 0 = the key is absent: from lamp_radius, or 1 when that is 0
+	float					sunAngle;			// spawnarg "sun_angle", a parallel light ( a sun ) only: its angular diameter in degrees, 0 to 30 ( 0 = a point, today; the real sun about 0.53 ); widens the highlight as a lamp does and, when "shadow_softness" is absent, softens the cascades' shadow
 	// ---- END TRACK J ----
 	idVec3					lightRadius;		// xyz radius for point lights
 	idVec3					lightCenter;		// offset the lighting direction for shading and

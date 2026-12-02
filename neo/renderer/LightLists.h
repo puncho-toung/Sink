@@ -77,7 +77,7 @@ minus viewDef_t::renderOrigin. HLSL mirror shaders/lightlists.inc.hlsl.
 struct alignas( 16 ) recordLight_t
 {
 	idVec4		originInvRadiusSq;	// xyz = relative shading origin ( globalLightOrigin, already relative, rev 4.2 ), w = 1 / r^2 of the sphere centred there that encloses the light's bounds ( the binning sphere ); RLF_PARALLEL records: w = 0, no sphere ( rev 4.2, see below )
-	idVec4		color;				// rgb = evaluated stage colour x r_lightScale x cullFade, applied ONCE ( linear; D58 as amended, rev 4.2 ), w = the lamp's radius over 3 ( WP-J10, vLight->lampRadius / 3, Karis's R / 3; 0 = a point, today; the forward loop's highlight ). RLF_FOGLIGHT records ( D81 ): rgb = the RAW stage colour, no light scale, w = the fog distance D ( colour alpha, 500 when alpha <= 1 ), as FogPass reads them
+	idVec4		color;				// rgb = evaluated stage colour x r_lightScale x cullFade, applied ONCE ( linear; D58 as amended, rev 4.2 ), w = the lamp ( WP-J10, vLight->lampRadius: its radius R, or on an RLF_PARALLEL record sin of the sun's angular radius; 0 = a point, today; the forward loop's highlight ). RLF_FOGLIGHT records ( D81 ): rgb = the RAW stage colour, no light scale, w = the fog distance D ( colour alpha, 500 when alpha <= 1 ), as FogPass reads them
 	idVec4		spotDir;			// xyz = 0, unread; w = the shadow filter's step share ( WP-J10, vLight->ShadowStepScale(): 1 = today, 0.4 to 1; the forward loop's taps )
 	int			shadowRow;			// first row of this light's shadow rows; -1 = unshadowed
 	uint32		channelMask;		// bit 0 = default; spectrum lights set bit ( 1 + spectrum )

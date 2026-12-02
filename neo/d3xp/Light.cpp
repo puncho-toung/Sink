@@ -99,13 +99,16 @@ static bool LightShapeKeyFloat( const idDict* args, const char* key, float& valu
 
 // lamp_radius: 0 to 256 units, 0 = a point ( absent or not a number reads 0 ). shadow_softness: 0.4 to 4, 1 = today's edge;
 // 0 = absent ( from lamp_radius, or 1 when that is 0 ), also for a value of 0 or less or not a number. 0.4 is the softest
-// step the renderer takes below 1 ( one texel of the light's map ), so the key has no dead band
+// step the renderer takes below 1 ( one texel of the light's map ), so the key has no dead band. sun_angle: 0 to 30 degrees,
+// 0 = a point ( absent or not a number reads 0 ): a sun's angular diameter, which the renderer takes only on a parallel light
 static void ParseLightShapeKeys( const idDict* args, renderLight_t* renderLight )
 {
 	float radius = 0.0f;
 	renderLight->lampRadius = LightShapeKeyFloat( args, "lamp_radius", radius ) ? idMath::ClampFloat( 0.0f, 256.0f, radius ) : 0.0f;
 	float softness = 0.0f;
 	renderLight->shadowSoftness = ( LightShapeKeyFloat( args, "shadow_softness", softness ) && softness > 0.0f ) ? idMath::ClampFloat( 0.4f, 4.0f, softness ) : 0.0f;
+	float sunAngle = 0.0f;
+	renderLight->sunAngle = LightShapeKeyFloat( args, "sun_angle", sunAngle ) ? idMath::ClampFloat( 0.0f, 30.0f, sunAngle ) : 0.0f;
 }
 // ---- END TRACK J ----
 
@@ -670,7 +673,7 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	renderLight.fogAlbedo = idMath::ClampFloat( 0.0f, 1.0f, spawnArgs.GetFloat( "fog_albedo", "0" ) );
 	renderLight.fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, spawnArgs.GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight.fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, spawnArgs.GetFloat( "fog_edge", "0" ) );
-	ParseLightShapeKeys( &spawnArgs, &renderLight );		// TRACK J ( WP-J10 ): the same for lamp_radius and shadow_softness
+	ParseLightShapeKeys( &spawnArgs, &renderLight );		// TRACK J ( WP-J10 ): the same for lamp_radius, sun_angle and shadow_softness
 	// WP-J21: the same for emit_glow, on the light and its visual model ( idEntity::Restore read the model's entity without it;
 	// SetLightLevel below presents both )
 	renderLight.noGlow = !spawnArgs.GetBool( "emit_glow", "1" );

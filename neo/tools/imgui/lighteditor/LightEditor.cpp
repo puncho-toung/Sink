@@ -979,6 +979,7 @@ void LightInfo::Defaults()
 	lampRadius = 0.0f;			// WP-J10: the lamp's size and the shadow's softness
 	shadowSoftnessOwn = false;
 	shadowSoftness = 1.0f;
+	sunAngle = 0.0f;			// WP-J10: and the sun's own angular diameter
 	volumetricMode = 0;
 	emitGlow = true;			// WP-J21
 	bloom.Defaults();			// WP-J27
@@ -1013,6 +1014,7 @@ void LightInfo::RestoreKept( const LightInfo& kept )
 	lampRadius = kept.lampRadius;				// WP-J10: and the lamp's size and the shadow's softness
 	shadowSoftnessOwn = kept.shadowSoftnessOwn;
 	shadowSoftness = kept.shadowSoftness;
+	sunAngle = kept.sunAngle;					// WP-J10: and the sun's own angular diameter
 	volumetricMode = kept.volumetricMode;
 	emitGlow = kept.emitGlow;	// WP-J21: and the emitter's switch with them
 	bloom = kept.bloom;			// WP-J27: and the light's own bloom
@@ -1129,6 +1131,9 @@ void LightInfo::FromDict( const idDict* e )
 	float softnessRead = 1.0f;
 	shadowSoftnessOwn = LightShapeKeyFloat( e, "shadow_softness", softnessRead ) && softnessRead > 0.0f;
 	shadowSoftness = shadowSoftnessOwn ? idMath::ClampFloat( 0.4f, 4.0f, softnessRead ) : 1.0f;
+	// sun_angle is read the same way on every light, as the game's parser reads it, though the renderer takes it only on a sun
+	float sunAngleRead = 0.0f;
+	sunAngle = LightShapeKeyFloat( e, "sun_angle", sunAngleRead ) ? idMath::ClampFloat( 0.0f, 30.0f, sunAngleRead ) : 0.0f;
 	// ---- END TRACK J ----
 	volumetricMode = idMath::ClampInt( 0, 2, e->GetInt( "volumetric", 0 ) );
 	emitGlow = e->GetBool( LIGHT_EMIT_GLOW_KEY, "1" );		// WP-J21: as idGameEdit::ParseSpawnArgsToRenderLight reads it
@@ -1454,6 +1459,7 @@ void LightInfo::ToDict( idDict* e )
 	e->Set( "fog_edge", ( fogEdge > 0.0f ) ? idStr( fogEdge ).c_str() : DELETE_VAL );
 	e->Set( "lamp_radius", ( lampRadius > 0.0f ) ? idStr( lampRadius ).c_str() : DELETE_VAL );		// WP-J10
 	e->Set( "shadow_softness", shadowSoftnessOwn ? idStr( shadowSoftness ).c_str() : DELETE_VAL );
+	e->Set( "sun_angle", ( sunAngle > 0.0f ) ? idStr( sunAngle ).c_str() : DELETE_VAL );
 	if( volumetricMode == 1 || volumetricMode == 2 )
 	{
 		e->SetInt( "volumetric", volumetricMode );
@@ -3730,22 +3736,35 @@ void LightEditor::Draw()
 		static const char* forwardPathOptions[] = { "Auto", "Forward list", "Legacy" };
 		changes |= ImGui::Combo( "Lighting path", &cur.forwardMode, forwardPathOptions, IM_ARRAYSIZE( forwardPathOptions ) );
 
-		// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness, on every light but a sun, an ambient, a fog and a
-		// blend light, where the renderer ignores both keys ( R_LightTakesKeys, tr_frontend_addlights.cpp )
+		// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness, on every light but an ambient, a fog and a blend
+		// light, where the renderer ignores the keys ( R_LightTakesKeys, tr_frontend_addlights.cpp ). A sun takes them too: its
+		// size is its angular diameter ( sun_angle ), which stands in for the lamp's radius here and in the game's parser
 		const idMaterial* shapeMaterial = ( cur.emitter.enabled || cur.strTexture.Length() == 0 ) ? NULL : declManager->FindMaterial( cur.strTexture, false );	// as LightIsFogLight: an emitter has no light material
 		const bool shapeKeysIgnored = shapeMaterial != NULL && ( shapeMaterial->IsAmbientLight() || shapeMaterial->IsFogLight() || shapeMaterial->IsBlendLight() );
-		if( !shapeKeysIgnored && cur.lightType != LIGHT_SUN )
+		if( !shapeKeysIgnored )
 		{
 			ImGui::SeparatorText( "Shape of the light" );
 
-			changes |= LightBloomSlider( "Lamp radius", cur.lampRadius, 0.0f, 256.0f, 0.0f, "%.1f units",
-										 "The lamp's size: widens the highlight and, unless the light has its own shadow softness, softens the shadow ( never sharper than a point ). 0 = a point. Costs a little GPU time where the light is drawn per light" );
+			if( cur.lightType == LIGHT_SUN )
+			{
+				changes |= LightBloomSlider( "Sun angle", cur.sunAngle, 0.0f, 30.0f, 0.0f, "%.2f deg",
+											 "The sun's angular diameter: widens the highlight and, unless the light has its own shadow softness, softens the shadow. 0 = a point; the real sun is about 0.53 degrees" );
+			}
+			else
+			{
+				changes |= LightBloomSlider( "Lamp radius", cur.lampRadius, 0.0f, 256.0f, 0.0f, "%.1f units",
+											 "The lamp's size: widens the highlight and, unless the light has its own shadow softness, softens the shadow ( never sharper than a point ). 0 = a point. Costs a little GPU time where the light is drawn per light" );
+			}
 
 			changes |= ImGui::Checkbox( "Own shadow softness", &cur.shadowSoftnessOwn );
 			if( cur.shadowSoftnessOwn )
 			{
 				changes |= LightBloomSlider( "Shadow softness", cur.shadowSoftness, 0.4f, 4.0f, 1.0f, "%.2f",
 											 "1 = the usual edge, 2 = twice the edge the light has at that distance. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail, and the softness runs out with distance: up to 4 times near the light, 2 times at a middle distance, none far away" );
+			}
+			else if( cur.lightType == LIGHT_SUN )
+			{
+				ImGui::TextDisabled( "Softness follows the sun angle" );
 			}
 			else
 			{
@@ -7702,7 +7721,53 @@ static void SelfTestLightShapeKeys( LightSelfTest& test )
 		gameEdit->ParseSpawnArgsToRenderLight( &lamp, &parsed );
 		gameOK &= parsed.lampRadius == 24.0f && parsed.shadowSoftness == 2.0f;
 	}
-	test.Check( gameOK, "WP-J10 LS-06: the game's parser ( ParseLightShapeKeys ) reads every LS-04 value as the editor does, and 24 / 2 as written" );
+	// the sun's angular diameter over the same two readers: it is read on every light, though the renderer takes it only on a sun
+	static const char* const sunAngleValues[] = { "0.53", "45", "-1", "nan", "inf", "" };
+	static const float sunAngleRead[] = { 0.53f, 30.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	static const int numSunAngleValues = sizeof( sunAngleValues ) / sizeof( sunAngleValues[ 0 ] );
+	for( int i = 0; i < numSunAngleValues; i++ )
+	{
+		idDict junk = lamp;
+		junk.Delete( "lamp_radius" );
+		junk.Delete( "shadow_softness" );
+		junk.Set( "sun_angle", sunAngleValues[ i ] );
+		renderLight_t parsed;
+		gameEdit->ParseSpawnArgsToRenderLight( &junk, &parsed );
+		first.FromDict( &junk );
+		gameOK &= parsed.sunAngle == sunAngleRead[ i ] && parsed.sunAngle == first.sunAngle;
+	}
+	test.Check( gameOK, "WP-J10 LS-06: the game's parser ( ParseLightShapeKeys ) reads every LS-04 value and every sun_angle as the editor does, and 24 / 2 as written" );
+
+	// a sun's own angular diameter: the round trip, a 0 that writes no key, and the same clamps and values that are not numbers
+	idDict sun;
+	sun.Set( "classname", "light" );
+	sun.Set( "parallel", "1" );
+	sun.Set( "light_radius", "2048 2048 1024" );
+	sun.Set( "light_center", "4 4 32" );
+	sun.Set( "sun_angle", "0.53" );
+	const bool sunSame = SelfTestRoundTrip( sun, first, second, written );
+	const bool sunAngleSame = sunSame && first.lightType == LIGHT_SUN && first.sunAngle == 0.53f && second.sunAngle == 0.53f
+				&& idStr::Cmp( written.GetString( "sun_angle" ), "0.53" ) == 0;
+
+	idDict sunPoint = sun;
+	sunPoint.Set( "sun_angle", "0" );
+	const bool sunPointSame = SelfTestRoundTrip( sunPoint, first, second, written );
+	const bool sunAngleNoKey = sunPointSame && first.sunAngle == 0.0f && SelfTestDeletes( written, "sun_angle" );
+
+	// a value above the range clamps to 30, and a negative, a nan, an inf, an empty value or text reads as no key: 0
+	static const char* const sunAngleJunkValues[] = { "45", "-1", "nan", "inf", "", "abc" };
+	static const float sunAngleJunkRead[] = { 30.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	static const int numSunAngleJunkValues = sizeof( sunAngleJunkValues ) / sizeof( sunAngleJunkValues[ 0 ] );
+	bool sunAngleOK = true;
+	for( int i = 0; i < numSunAngleJunkValues; i++ )
+	{
+		idDict junk = sun;
+		junk.Set( "sun_angle", sunAngleJunkValues[ i ] );
+		first.FromDict( &junk );
+		sunAngleOK &= first.sunAngle == sunAngleJunkRead[ i ];
+	}
+	test.Check( sunAngleSame && sunAngleNoKey && sunAngleOK,
+				"WP-J10 LS-07: a sun's sun_angle round trips, a 0 writes no key and deletes a stale one, and it clamps to 30 and reads 0 for a negative, a nan, an inf, an empty value or text" );
 }
 // ---- END TRACK J ----
 
