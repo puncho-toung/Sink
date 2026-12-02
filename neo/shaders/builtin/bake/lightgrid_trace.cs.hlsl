@@ -1,45 +1,83 @@
-// lightgrid_trace.cs.hlsl - WP-J33, the light grid by rays ( bakeLightGrids rays ): the trace program. Part A's stub:
-// one ray a thread against the bake's scene, its hit distance out ( -1 for a miss ). It holds the bake target's place
-// in the build ( bake.cfg, a SPIR-V-only ShaderMake run at shader model 6.0 ) and shows the target compiles ray queries;
-// part B writes the trace itself ( the face texel's directions, the hit record for the shade program ).
+// lightgrid_trace.cs.hlsl - WP-J33, the light grid by rays ( bakeLightGrids rays ): the trace. One thread a ray of a face
+// texel ( raybake.inc.hlsl gives the order and the directions ), from its probe: the nearest visible triangle and, along
+// the ray up to it, the additive surfaces it crosses. Out: a hit record a ray.
+//
+// Visible instances are the opaque ones ( RB_MASK_OPAQUE ) and the alpha-tested ones ( RB_MASK_ALPHA, non-opaque ): a
+// non-opaque candidate is committed here as it comes; the alpha test of the material's coverage stages replaces that in
+// part C ( bite 7 ), with the material tables. The additive surfaces ( RB_MASK_ADDITIVE ) are found by a second query
+// ended at the hit, every candidate accepted; their count is kept for now, their colour is the shade's ( part C ).
 //
 // Built only for Vulkan ( SPIR-V ): the DXIL and DXBC runs compile shaders.cfg, which holds no line of this folder.
 
-#include "vulkan.hlsli"
-
-struct bakeRay_t
-{
-	float4	originTMin;		// xyz world origin, w the ray's start distance
-	float4	dirTMax;		// xyz unit direction, w the ray's end distance
-};
+#include "raybake.inc.hlsl"
 
 RaytracingAccelerationStructure	t_Scene		: register( t0 VK_DESCRIPTOR_SET( 0 ) );
-StructuredBuffer<bakeRay_t>		t_Rays		: register( t1 VK_DESCRIPTOR_SET( 0 ) );
-RWStructuredBuffer<float>		u_HitT		: register( u0 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<float4>		t_Probes	: register( t1 VK_DESCRIPTOR_SET( 0 ) );	// xyz the batch's probe origins
+RWStructuredBuffer<uint4>		u_Hits		: register( u0 VK_DESCRIPTOR_SET( 0 ) );	// x triangle ( RB_NO_HIT ), y asuint( t ), z barycentrics as two halves, w additive count | front face << 31
+RWStructuredBuffer<uint>		u_Counters	: register( u1 VK_DESCRIPTOR_SET( 0 ) );
 
 [numthreads( 64, 1, 1 )]
-void main( uint3 id : SV_DispatchThreadID )
+void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 {
-	uint numRays, stride;
-	t_Rays.GetDimensions( numRays, stride );
-	if( id.x >= numRays )
-	{
-		return;
-	}
+	const uint probe = groupId.y;
+	const uint r = groupId.x * 64 + threadId.x;		// the rays of a probe are a multiple of 64 ( 6 F F, F >= 32 )
+	const uint index = probe * bc.batch.w + r;
 
-	const bakeRay_t ray = t_Rays[id.x];
-	RayDesc desc;
-	desc.Origin = ray.originTMin.xyz;
-	desc.TMin = ray.originTMin.w;
-	desc.Direction = ray.dirTMax.xyz;
-	desc.TMax = ray.dirTMax.w;
+	uint side;
+	RayDesc ray;
+	ray.Direction = RB_RayDirection( r, side );
+	ray.Origin = t_Probes[probe].xyz;
+	ray.TMin = RB_RayTMin( ray.Direction, side );
+	ray.TMax = 1e30;
 
-	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline( t_Scene, RAY_FLAG_NONE, 0xFF, desc );
+	const uint flags = ( ( bc.mode.y & RB_TRACE_CULL ) != 0 ) ? RAY_FLAG_CULL_BACK_FACING_TRIANGLES : RAY_FLAG_NONE;
+
+	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline( t_Scene, flags, RB_MASK_OPAQUE | RB_MASK_ALPHA, ray );
 	while( q.Proceed() )
 	{
-		// FORCE_OPAQUE: no candidate stops the walk; part B's alpha test goes here once a flag lets candidates through
+		if( q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE )
+		{
+			q.CommitNonOpaqueTriangleHit();		// part C: the material's alpha test
+		}
 	}
 
-	u_HitT[id.x] = ( q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ) ? q.CommittedRayT() : -1.0;
+	uint4 hit = uint4( RB_NO_HIT, asuint( 1e30 ), 0, 0 );
+	const bool isHit = ( q.CommittedStatus() == COMMITTED_TRIANGLE_HIT );
+	bool front = false;
+	if( isHit )
+	{
+		const float2 bary = q.CommittedTriangleBarycentrics();
+		front = q.CommittedTriangleFrontFace();
+		hit.x = q.CommittedInstanceID() + q.CommittedPrimitiveIndex();
+		hit.y = asuint( q.CommittedRayT() );
+		hit.z = f32tof16( bary.x ) | ( f32tof16( bary.y ) << 16 );
+		hit.w = front ? 0x80000000u : 0u;
+	}
+
+	// the additive surfaces before the hit
+	RayDesc addRay = ray;
+	addRay.TMax = isHit ? q.CommittedRayT() : 1e30;
+	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> qa;
+	qa.TraceRayInline( t_Scene, RAY_FLAG_NONE, RB_MASK_ADDITIVE, addRay );
+	uint additive = 0;
+	while( qa.Proceed() )
+	{
+		additive++;		// not committed: every candidate adds, in any order
+	}
+	hit.w |= min( additive, 0x7FFFFFFFu );
+
+	u_Hits[index] = hit;
+
+	const uint numHits = WaveActiveCountBits( isHit );
+	const uint numFront = WaveActiveCountBits( front );
+	const uint numAdditive = WaveActiveSum( additive );
+	const uint numRays = WaveActiveCountBits( true );
+	if( WaveIsFirstLane() )
+	{
+		InterlockedAdd( u_Counters[RB_COUNT_PRIMARY], numRays );
+		InterlockedAdd( u_Counters[RB_COUNT_HITS], numHits );
+		InterlockedAdd( u_Counters[RB_COUNT_FRONT], numFront );
+		InterlockedAdd( u_Counters[RB_COUNT_ADDITIVE], numAdditive );
+	}
 }

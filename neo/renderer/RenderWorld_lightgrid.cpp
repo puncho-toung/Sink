@@ -39,6 +39,9 @@ If you have questions concerning this license or the applicable additional terms
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
 extern idCVar dmap_phaseTimes; //puncho - concurrency package 5: the load timer of the .blightgrid build
+// ---- TRACK J ( WP-J33 ) ----
+#include "RenderWorld_lightgrid_rays.h"
+// ---- END TRACK J ----
 
 
 #define LGRID_FILE_EXT			"lightgrid"
@@ -2029,6 +2032,396 @@ float R_LightScaleForView( const viewDef_t* viewDef )
 	}
 	return r_lightScale.GetFloat();
 }
+
+/*
+==================
+R_LightGridRayTexelCheck, R_LightGridRayArea, R_LightGridRayProbes, R_LightGridRayInfo, R_LightGridRayCompare
+
+The ray source in the bake ( bakeLightGrids rays; RenderWorld_lightgrid_rays.cpp traces ). A ray face texel's
+direction is MapXYSToDirection's at the texel's centre; R_LightGridRayTexelCheck counts the texels whose direction
+the job's cube lookup ( R_CubeMapTexelHDR16F ) would place anywhere else ( 0, or the faces would not line up ).
+==================
+*/
+static int R_LightGridRayTexelCheck( const int faceSize )
+{
+	int bad = 0;
+	for( int side = 0; side < 6; side++ )
+	{
+		for( int y = 0; y < faceSize; y++ )
+		{
+			for( int x = 0; x < faceSize; x++ )
+			{
+				int axis, tx, ty;
+				R_CubeMapTexelHDR16F( MapXYSToDirection( x, y, side, faceSize, faceSize ), faceSize, axis, tx, ty );
+				if( axis != side || tx != x || ty != y )
+				{
+					bad++;
+				}
+			}
+		}
+	}
+	return bad;
+}
+
+// an area's probes by rays, in the capture's order and through its stream: jobs made, faces traced in batches of
+// LIGHTGRID_STREAM_BATCH, each full batch submitted as the capture submits it
+static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], lightGridStream_t& stream, bakeContext_t* bake, bool streamJobs,
+								int numThreads, const rayBakeTraceParms_t& parms, CommandlineProgressBar& progressBar, rayBakeTimes_t& times, uint64& stageTime )
+{
+	idVec3 origins[LIGHTGRID_STREAM_BATCH];
+	calcLightGridPointParms_t* pending[LIGHTGRID_STREAM_BATCH];
+	int numPending = 0;
+
+	auto flush = [&]()
+	{
+		{
+			halfFloat_t* faces[LIGHTGRID_STREAM_BATCH * 6];
+			memset( faces, 0, sizeof( faces ) );
+			const bool ok = R_RayBakeTrace( origins, numPending, parms, faces, &bake->nonFinitePixels, &times );
+			// every face made goes to its job at once, so R_FreeLightGridJobs frees it whatever follows
+			for( int p = 0; p < numPending; p++ )
+			{
+				for( int side = 0; side < 6; side++ )
+				{
+					pending[p]->radiance[side] = ( byte* )faces[p * 6 + side];
+				}
+			}
+			stageTime = R_BakeStage( bake, BAKE_STAGE_BACKEND, stageTime );
+			if( !ok )
+			{
+				common->Error( "bakeLightGrids rays: the trace failed" );
+			}
+			for( int p = 0; p < numPending; p++ )
+			{
+				progressBar.Increment( true );
+			}
+			numPending = 0;
+			stageTime = R_BakeStage( bake, BAKE_STAGE_PROGRESS, stageTime );
+
+			if( streamJobs && tr.lightGridJobs.Num() - stream.batchFirst >= LIGHTGRID_STREAM_BATCH )
+			{
+				R_LightGridStreamSubmit( stream, bake, numThreads );
+				stageTime = R_BakeStage( bake, BAKE_STAGE_JOB_WAIT, stageTime );
+			}
+		}
+	};
+
+	for( int i = 0; i < area->lightGrid.lightGridBounds[0]; i++ )
+	{
+		for( int j = 0; j < area->lightGrid.lightGridBounds[1]; j++ )
+		{
+			for( int k = 0; k < area->lightGrid.lightGridBounds[2]; k++ )
+			{
+				lightGridPoint_t* gridPoint = &area->lightGrid.lightGridPoints[ i * gridStep[0] + j * gridStep[1] + k * gridStep[2] ];
+				if( !gridPoint->valid )
+				{
+					continue;
+				}
+
+				// zeroed and listed before its faces exist, as the capture's ( RA2-01 )
+				calcLightGridPointParms_t* jobParms = new calcLightGridPointParms_t;
+				memset( jobParms, 0, sizeof( *jobParms ) );
+				tr.lightGridJobs.Append( jobParms );
+				jobParms->gridCoord[0] = i;
+				jobParms->gridCoord[1] = j;
+				jobParms->gridCoord[2] = k;
+				origins[numPending] = gridPoint->origin;
+				pending[numPending++] = jobParms;
+				if( numPending == LIGHTGRID_STREAM_BATCH )
+				{
+					flush();
+				}
+			}
+		}
+	}
+	if( numPending > 0 )
+	{
+		flush();
+	}
+}
+
+// every valid probe of the world's areas as the last SetupLightGrid placed them, in the bake's order
+static void R_LightGridRayProbes( idList<idVec3, TAG_RENDER>& origins )
+{
+	for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
+	{
+		const LightGrid& grid = tr.primaryWorld->portalAreas[a].lightGrid;
+		if( grid.lightGridPoints.Num() == 0 )
+		{
+			continue;
+		}
+		const int step1 = grid.lightGridBounds[0];
+		const int step2 = grid.lightGridBounds[0] * grid.lightGridBounds[1];
+		for( int i = 0; i < grid.lightGridBounds[0]; i++ )
+		{
+			for( int j = 0; j < grid.lightGridBounds[1]; j++ )
+			{
+				for( int k = 0; k < grid.lightGridBounds[2]; k++ )
+				{
+					const lightGridPoint_t& pt = grid.lightGridPoints[i + j * step1 + k * step2];
+					if( pt.valid )
+					{
+						origins.Append( pt.origin );
+					}
+				}
+			}
+		}
+	}
+}
+
+static void R_LightGridRayFreeFaces( halfFloat_t** faces, int num )
+{
+	for( int i = 0; i < num; i++ )
+	{
+		if( faces[i] != NULL )
+		{
+			Mem_Free( faces[i] );
+			faces[i] = NULL;
+		}
+	}
+}
+
+// rayInfo: the trial of design 2.11 at the bake's face size and sub-rays ( 1,000 probes spread over the map ), a later
+// bounce's shape ( raySub1, no shadow rays ), the front faces' share with culling off ( Doom's winding against the
+// instances' ), and the map's time from them. Writes nothing
+static void R_LightGridRayInfo( const int faceSize, const int sub, const int bounces )
+{
+	idList<idVec3, TAG_RENDER> all;
+	R_LightGridRayProbes( all );
+	if( all.Num() == 0 )
+	{
+		common->Printf( "rays: rayInfo: no valid probe\n" );
+		return;
+	}
+	const int count = Min( 1000, all.Num() );
+	idList<idVec3, TAG_RENDER> trial;
+	trial.SetNum( count );
+	for( int p = 0; p < count; p++ )
+	{
+		trial[p] = all[( int )( ( ( int64 )p * all.Num() ) / count )];
+	}
+
+	const int chunk = LIGHTGRID_STREAM_BATCH;
+	halfFloat_t* faces[LIGHTGRID_STREAM_BATCH * 6];
+	int nonFinite = 0;
+	rayBakeTraceParms_t parms;
+	parms.cullBackFaces = true;
+	parms.nearPlane = 0.0f;
+
+	// the winding: no culling, every hit's facing counted ( 100 probes at face 32 )
+	{
+		rayBakeTimes_t t;
+		memset( &t, 0, sizeof( t ) );
+		parms.faceSize = 32;
+		parms.sub = 1;
+		parms.shade = RAYBAKE_SHADE_DISTANCE;
+		parms.cullBackFaces = false;
+		for( int first = 0; first < Min( 100, count ); first += chunk )
+		{
+			const int n = Min( chunk, Min( 100, count ) - first );
+			memset( faces, 0, sizeof( faces ) );
+			const bool ok = R_RayBakeTrace( trial.Ptr() + first, n, parms, faces, &nonFinite, &t );
+			R_LightGridRayFreeFaces( faces, n * 6 );
+			if( !ok )
+			{
+				return;
+			}
+		}
+		R_RayBakePrintTimes( "rayInfo facing ( no culling )", t, 32, 1 );
+		parms.cullBackFaces = true;
+	}
+
+	rayBakeTimes_t t0, t1;
+	memset( &t0, 0, sizeof( t0 ) );
+	memset( &t1, 0, sizeof( t1 ) );
+	for( int pass = 0; pass < 2; pass++ )
+	{
+		parms.faceSize = faceSize;
+		parms.sub = ( pass == 0 ) ? sub : 1;
+		parms.shade = ( pass == 0 ) ? RAYBAKE_SHADE_STANDIN : RAYBAKE_SHADE_NOSHADOW;
+		rayBakeTimes_t& t = ( pass == 0 ) ? t0 : t1;
+		for( int first = 0; first < count; first += chunk )
+		{
+			const int n = Min( chunk, count - first );
+			memset( faces, 0, sizeof( faces ) );
+			const bool ok = R_RayBakeTrace( trial.Ptr() + first, n, parms, faces, &nonFinite, &t );
+			R_LightGridRayFreeFaces( faces, n * 6 );
+			if( !ok )
+			{
+				return;
+			}
+		}
+		R_RayBakePrintTimes( pass == 0 ? "rayInfo trial, bounce 0 ( stand-in shade, shadow rays )" : "rayInfo trial, a later bounce ( raySub1, no shadow rays, no grid read )", t, faceSize, parms.sub );
+	}
+
+	const double ms0 = t0.wallMs / Max( 1, t0.probes );
+	const double ms1 = t1.wallMs / Max( 1, t1.probes );
+	common->Printf( "rays: rayInfo: %i probes in the map: bounce 0 %.3f ms a probe ( wall ) = %.2f min; a later bounce %.3f ms a probe = %.2f min; %i bounces %.2f min ( GPU and read-back only: the projection jobs and the writes come on top ); non-finite texels %i\n",
+					all.Num(), ms0, ms0 * all.Num() / 60000.0, ms1, ms1 * all.Num() / 60000.0, bounces,
+					( ms0 + ( bounces - 1 ) * ms1 ) * all.Num() / 60000.0, nonFinite );
+}
+
+/*
+rayCompare<n>, geometry only ( bite 6 ): the first n valid probes of each area are captured at 256 with their depth and
+traced at rayFace256 raySub1 from the capture's near plane; per face, each texel's distance by the capture's depth
+( LinearizeProbeDepth, as the probe bake reads it ) against the ray's. Writes nothing. The colour comparison and its
+EXRs follow with the shade ( part C )
+*/
+float LinearizeProbeDepth( float hwDepth, float zNear, int face, int pixel, int size );
+
+static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, bakeContext_t* bake )
+{
+	const int size = ENVPROBE_CAPTURE_SIZE;
+	const float zNear = ( primary.renderView.cramZNear ) ? ( r_znear.GetFloat() * 0.25f ) : r_znear.GetFloat();
+	const float farDist = 65024.0f * 0.99f;	// LinearizeProbeDepth's PROBE_DEPTH_FAR: no geometry
+
+	commonLocal.WaitGameThread();
+	r_useScissor.SetBool( false );
+	extern idCVar r_useParallelAddModels;
+	extern idCVar r_useParallelAddShadows;
+	extern idCVar r_useParallelAddLights;
+	r_useParallelAddModels.SetBool( false );
+	r_useParallelAddShadows.SetBool( false );
+	r_useParallelAddLights.SetBool( false );
+	tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
+
+	rayBakeTraceParms_t parms;
+	parms.faceSize = size;
+	parms.sub = 1;
+	parms.shade = RAYBAKE_SHADE_DISTANCE;
+	parms.cullBackFaces = true;
+	parms.nearPlane = zNear;
+
+	int64 totBoth = 0, totIn05 = 0, totIn2 = 0, totCaptureOnly = 0, totRayOnly = 0, totNone = 0, totTexels = 0;
+	int probes = 0;
+	float* dist = ( float* )Mem_Alloc( size * size * sizeof( float ), TAG_RENDER );
+
+	for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
+	{
+		const LightGrid& grid = tr.primaryWorld->portalAreas[a].lightGrid;
+		if( grid.lightGridPoints.Num() == 0 )
+		{
+			continue;
+		}
+		const int step1 = grid.lightGridBounds[0];
+		const int step2 = grid.lightGridBounds[0] * grid.lightGridBounds[1];
+		int taken = 0;
+		for( int i = 0; i < grid.lightGridBounds[0] && taken < perArea; i++ )
+		{
+			for( int j = 0; j < grid.lightGridBounds[1] && taken < perArea; j++ )
+			{
+				for( int k = 0; k < grid.lightGridBounds[2] && taken < perArea; k++ )
+				{
+					const lightGridPoint_t& pt = grid.lightGridPoints[i + j * step1 + k * step2];
+					if( !pt.valid )
+					{
+						continue;
+					}
+					taken++;
+					probes++;
+
+					halfFloat_t* faces[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+					rayBakeTimes_t t;
+					memset( &t, 0, sizeof( t ) );
+					const bool ok = R_RayBakeTrace( &pt.origin, 1, parms, faces, &bake->nonFinitePixels, &t );
+
+					tr.takingEnvprobe = true;
+					for( int side = 0; side < 6 && ok; side++ )
+					{
+						renderView_t ref = primary.renderView;
+						ref.rdflags = RDF_IRRADIANCE | RDF_NOAMBIENT;
+						ref.fov_x = ref.fov_y = 90;
+						ref.vieworg = pt.origin;
+						ref.viewaxis = tr.cubeAxis[ side ];
+						tr.primaryWorld->RenderScene( &ref );
+						const emptyCommand_t* cmd = tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
+						tr.RenderCommandBuffers( cmd );
+						tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
+
+						byte* color = NULL;
+						byte* depth = NULL;
+						const bool depthOK = R_ReadProbeColorAndDepthRGB16FInBake( deviceManager->GetDevice(), &backEnd.GetCommonPasses(),
+											 globalImages->envprobeHDRImage->GetTextureHandle(), globalImages->envprobeDepthImage->GetTextureHandle(),
+											 &color, &depth, size, size, bake );
+						if( color != NULL )
+						{
+							Mem_Free( color );
+						}
+						if( !depthOK || depth == NULL )
+						{
+							common->Printf( "rays: rayCompare: area %i probe ( %.1f %.1f %.1f ) side %i: the capture's depth did not read back\n", a, pt.origin.x, pt.origin.y, pt.origin.z, side );
+							if( depth != NULL )
+							{
+								R_StaticFree( depth );
+							}
+							continue;
+						}
+						const halfFloat_t* dsrc = ( const halfFloat_t* )depth;
+						for( int p = 0; p < size * size; p++ )
+						{
+							dist[p] = LinearizeProbeDepth( F16toF32( dsrc[p * 3 + 0] ), zNear, side, p, size );
+						}
+						R_StaticFree( depth );
+
+						int both = 0, in05 = 0, in2 = 0, captureOnly = 0, rayOnly = 0, none = 0;
+						double sumRel = 0.0;
+						const halfFloat_t* rf = faces[side];
+						for( int p = 0; p < size * size; p++ )
+						{
+							const bool rayHit = F16toF32( rf[p * 3 + 2] ) > 0.5f;
+							const float rayDist = F16toF32( rf[p * 3 + 0] );
+							const bool capHit = dist[p] < farDist;
+							if( rayHit && capHit )
+							{
+								both++;
+								const float rel = idMath::Fabs( rayDist - dist[p] ) / Max( dist[p], 1e-3f );
+								sumRel += rel;
+								in05 += ( rel <= 0.005f ) ? 1 : 0;
+								in2 += ( rel <= 0.02f ) ? 1 : 0;
+							}
+							else if( capHit )
+							{
+								captureOnly++;
+							}
+							else if( rayHit )
+							{
+								rayOnly++;
+							}
+							else
+							{
+								none++;
+							}
+						}
+						common->Printf( "rays: rayCompare: area %i probe ( %.1f %.1f %.1f ) side %i: both hit %i ( within 0.5 %% %.2f %%, within 2 %% %.2f %%, mean |d| %.4f %% ), capture only %i, rays only %i, neither %i\n",
+										a, pt.origin.x, pt.origin.y, pt.origin.z, side, both, both ? 100.0 * in05 / both : 0.0, both ? 100.0 * in2 / both : 0.0,
+										both ? 100.0 * sumRel / both : 0.0, captureOnly, rayOnly, none );
+						totBoth += both;
+						totIn05 += in05;
+						totIn2 += in2;
+						totCaptureOnly += captureOnly;
+						totRayOnly += rayOnly;
+						totNone += none;
+						totTexels += size * size;
+					}
+					tr.takingEnvprobe = false;
+					R_LightGridRayFreeFaces( faces, 6 );
+					if( !ok )
+					{
+						Mem_Free( dist );
+						common->Printf( "rays: rayCompare: the trace failed\n" );
+						return;
+					}
+				}
+			}
+		}
+	}
+	Mem_Free( dist );
+	R_BakeRestoreCaptureSwitches( bake );
+
+	common->Printf( "rays: rayCompare: %i probes, %lld texels: both hit %lld ( within 0.5 %% of the capture's distance %.3f %%, within 2 %% %.3f %% ), capture only %lld ( %.3f %% ), rays only %lld ( %.3f %% ), neither %lld\n",
+					probes, ( long long )totTexels, ( long long )totBoth, totBoth ? 100.0 * totIn05 / totBoth : 0.0, totBoth ? 100.0 * totIn2 / totBoth : 0.0,
+					( long long )totCaptureOnly, totTexels ? 100.0 * totCaptureOnly / totTexels : 0.0, ( long long )totRayOnly, totTexels ? 100.0 * totRayOnly / totTexels : 0.0, ( long long )totNone );
+}
 // ---- END TRACK J ----
 
 CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NULL )
@@ -2060,6 +2453,13 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	bool noPreviewBlit = false;		// TB3a, opt-in: do not show each capture on the screen
 	bool fastReadback = false;		// TB3a, opt-in: read a probe's six faces with one wait
 	bool exactStream = false;		// TB2: capture the whole area, then run its jobs, as today
+	// ---- TRACK J ( WP-J33 ) ----
+	bool useRays = false;			// rays: the faces by ray queries ( RenderWorld_lightgrid_rays.cpp ); capture: today's source
+	int rayFace = 64;				// rayFace<s>: the ray faces' size ( 32, 64, 128, 256 )
+	int raySub = 2;					// raySub<k>: sub-rays a texel side for bounce 0
+	bool rayInfo = false;			// rayInfo: the scene's counts and sizes and the timed trial; no bake
+	int rayCompare = 0;				// rayCompare<n>: the first n probes of each area by both sources; no bake
+	// ---- END TRACK J ----
 
 	bool helpRequested = false;
 	idStr option;
@@ -2171,6 +2571,44 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			exactStream = true;
 		}
+		// ---- TRACK J ( WP-J33 ) ----
+		else if( option.Icmp( "rays" ) == 0 )
+		{
+			useRays = true;
+		}
+		else if( option.Icmp( "capture" ) == 0 )
+		{
+			useRays = false;
+		}
+		else if( option.Icmp( "rayInfo" ) == 0 )
+		{
+			rayInfo = true;
+		}
+		else if( option.IcmpPrefix( "rayFace" ) == 0 )
+		{
+			option = option.Right( option.Length() - 7 );
+			if( R_BakeSwitchNumber( option, "rayFace" ) )
+			{
+				rayFace = atoi( option );
+			}
+		}
+		else if( option.IcmpPrefix( "raySub" ) == 0 )
+		{
+			option = option.Right( option.Length() - 6 );
+			if( R_BakeSwitchNumber( option, "raySub" ) )
+			{
+				raySub = idMath::ClampInt( 1, 8, atoi( option ) );
+			}
+		}
+		else if( option.IcmpPrefix( "rayCompare" ) == 0 )
+		{
+			option = option.Right( option.Length() - 10 );
+			if( R_BakeSwitchNumber( option, "rayCompare" ) )
+			{
+				rayCompare = Max( 1, atoi( option ) );
+			}
+		}
+		// ---- END TRACK J ----
 		else if( option.Icmp( "h" ) == 0 || option.Icmp( "help" ) == 0 )
 		{
 			helpRequested = true;
@@ -2201,6 +2639,14 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " noPreviewBlit : do not show each captured face on the screen ( refused on Vulkan )\n" );
 		idLib::Printf( " fastReadback : read a probe's six captured faces with one wait instead of one wait a face\n" );
 		idLib::Printf( " exactStream : capture a whole area before running its jobs instead of batches of %i probes\n", LIGHTGRID_STREAM_BATCH );
+		// ---- TRACK J ( WP-J33 ) ----
+		idLib::Printf( " rays : fill the probes' faces by ray queries ( Vulkan, the engine started with +set r_bakeRayTracing 1 ); bounce 1 only and a stand-in shade until the shading is built\n" );
+		idLib::Printf( " capture : the faces by six engine renders a probe ( the default )\n" );
+		idLib::Printf( " rayFace[32|64|128|256] : the ray faces' size ( default 64 )\n" );
+		idLib::Printf( " raySub[num] : sub-rays a texel side for the first bounce ( default 2 )\n" );
+		idLib::Printf( " rayInfo : the ray scene's counts, sizes and build time and a timed trial of 1,000 probes; bakes nothing\n" );
+		idLib::Printf( " rayCompare[num] : the first num probes of each area by both sources at 256, their distances compared; bakes nothing\n" );
+		// ---- END TRACK J ----
 		return;
 	}
 
@@ -2226,6 +2672,35 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		noPreviewBlit = false;
 	}
 
+	// ---- TRACK J ( WP-J33 ) ----
+	// rayInfo and rayCompare trace too; each refusal comes before the bake starts, so nothing needs undoing
+	const bool traces = useRays || rayInfo || rayCompare > 0;
+	if( traces )
+	{
+		if( !R_LightGridFaceSizeValid( rayFace ) )
+		{
+			common->Printf( "bakeLightGrids: rayFace%i refused: 32, 64, 128 or 256\n", rayFace );
+			return;
+		}
+		if( exactSh && rayFace != ENVPROBE_CAPTURE_SIZE )
+		{
+			common->Printf( "bakeLightGrids: exactSh with rays needs rayFace256 ( its loop is the capture's size )\n" );
+			return;
+		}
+		if( !R_RayBakeAvailable( true ) )
+		{
+			return;
+		}
+		const int badTexels = R_LightGridRayTexelCheck( rayFace );
+		common->Printf( "rays: rayFace%i raySub%i; ray directions the job's cube lookup places elsewhere: %i of %i\n", rayFace, raySub, badTexels, 6 * rayFace * rayFace );
+		if( useRays && bounces > 1 && !rayInfo && rayCompare == 0 )
+		{
+			common->Printf( "rays: the bounces after the first are not built yet: bounce1 ( and the shade is bite 6's stand-in: not a bake to keep )\n" );
+			bounces = 1;
+		}
+	}
+	// ---- END TRACK J ----
+
 	bakeContext_t* bake = R_BakeBegin( exactHalf );
 	// ---- TRACK J ( WP-J28 ) ----
 	bake->bounceGain = bounceGain;
@@ -2236,7 +2711,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	bake->useHarmonics = useHarmonics;
 	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J33 ): the capture's faces; the ray bake sets its rayFace here ----
-	bake->lightGridFaceSize = ENVPROBE_CAPTURE_SIZE;
+	bake->lightGridFaceSize = useRays ? rayFace : ENVPROBE_CAPTURE_SIZE;
 	// ---- END TRACK J ----
 	if( useHarmonics && !exactSh )
 	{
@@ -2401,6 +2876,40 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 	stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );	//puncho - concurrency TB0
 
+	// ---- TRACK J ( WP-J33 ): the ray scene; rayInfo and rayCompare end here, having written nothing ----
+	rayBakeTraceParms_t rayParms;
+	memset( &rayParms, 0, sizeof( rayParms ) );
+	rayBakeTimes_t rayTimes;
+	memset( &rayTimes, 0, sizeof( rayTimes ) );
+	if( traces )
+	{
+		if( !R_RayBakeBuildScene( tr.primaryWorld, rayInfo || rayCompare > 0 ) )
+		{
+			R_BakeEnd( true );		// releases whatever the scene made
+			return;
+		}
+		stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );
+		if( rayInfo || rayCompare > 0 )
+		{
+			if( rayInfo )
+			{
+				R_LightGridRayInfo( rayFace, raySub, bounces );
+			}
+			if( rayCompare > 0 )
+			{
+				R_LightGridRayCompare( rayCompare, primary, bake );
+			}
+			R_BakeEnd( true );
+			return;
+		}
+		rayParms.faceSize = rayFace;
+		rayParms.sub = raySub;
+		rayParms.shade = RAYBAKE_SHADE_STANDIN;
+		rayParms.cullBackFaces = true;
+		rayParms.nearPlane = 0.0f;
+	}
+	// ---- END TRACK J ----
+
 	// turn vsync off for faster capturing of the probes
 	r_swapInterval.SetInteger( 0 );	//puncho - concurrency RA2-04: R_BakeBegin saved it, R_BakeEnd restores it
 
@@ -2502,6 +3011,13 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			lgStream.current = 0;
 			lgStream.batchFirst = tr.lightGridJobs.Num();
 
+			// ---- TRACK J ( WP-J33 ): the same jobs in the same order, their faces by rays ----
+			if( useRays )
+			{
+				R_LightGridRayArea( area, gridStep, lgStream, bake, streamJobs, numThreads, rayParms, progressBar, rayTimes, stageTime );
+			}
+			else
+			// ---- END TRACK J ----
 			for( int i = 0; i < area->lightGrid.lightGridBounds[0]; i += 1 )
 			{
 				for( int j = 0; j < area->lightGrid.lightGridBounds[1]; j += 1 )
@@ -2871,6 +3387,12 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	idLib::Printf( "----------------------------------\n" );
 	idLib::Printf( "Processed %i light probes in %i areas\n", totalProcessedProbes, totalProcessedAreas );
 	common->Printf( "Baked light grid irradiance in %5.1f minutes\n\n", ( totalEnd - totalStart ) / ( 1000.0f * 60 ) );
+	// ---- TRACK J ( WP-J33 ) ----
+	if( useRays )
+	{
+		R_RayBakePrintTimes( "bake", rayTimes, rayFace, raySub );
+	}
+	// ---- END TRACK J ----
 
 	//puncho - concurrency TB0/RA2-04: restores every setting the bake changed ( vsync and clear among them ), prints
 	// "bake phase" lines, frees the tables
