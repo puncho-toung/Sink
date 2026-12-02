@@ -49,7 +49,7 @@ idCVar r_useAreasConnectedForShadowCulling( "r_useAreasConnectedForShadowCulling
 idCVar r_useParallelAddLights( "r_useParallelAddLights", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "aadd all lights in parallel with jobs" );
 
 // ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness ( 01-lights.md B1, as cut by plan row 391 ) ----
-idCVar r_lightKeys( "r_lightKeys", "1", CVAR_RENDERER | CVAR_INTEGER, "1 = the lights' lamp_radius and shadow_softness keys apply; 0 = they are ignored ( today's light )", 0, 1 );
+idCVar r_lightKeys( "r_lightKeys", "1", CVAR_RENDERER | CVAR_INTEGER, "1 = the lights' lamp_radius and shadow_softness keys apply; 0 = they are ignored ( today's light ). The softness needs r_useLightScissors above 0, which picks the shadow map's size", 0, 1 );
 idCVar r_lampRadiusForce( "r_lampRadiusForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light this lamp_radius ( 0 to 256 units ), but a parallel, ambient, fog or blend light; -1 = each light's own key" );
 idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light this shadow_softness ( 0.4 to 8 ), but a parallel, ambient, fog or blend light; 0 = every light's key absent ( the softness from its lamp_radius ); -1 = each light's own key" );
 idCVar r_lightKeysLog( "r_lightKeysLog", "0", CVAR_RENDERER | CVAR_BOOL, "test: print every shadowed light's picked and drawn shadow map size, the filter's step and the lamp's radius, once per view ( the lights are then added serially; the shadow cache's atlas plan may still lower a level under pressure, after this )" );
@@ -87,7 +87,7 @@ The light's shadow softness S, 1 = today's: its shadow_softness key, or from its
 ( B1-3 ( a ) ): S makes the filter's world radius about the lamp's where the light falls, a rule of thumb for a caster
 halfway between lamp and receiver,
 
-	S = R M / ( jitterScale 2 tanHalf dRef ),  0.4 to 8,
+	S = R M / ( jitterScale 2 tanHalf dRef ),  1 to 8,
 
 M the picked map's size, tanHalf its half field ( 1 on a point light's face ), dRef where the light falls ( an emitter's
 start plus its curve's length, half the reach of a texture light ).
@@ -132,8 +132,10 @@ static float R_LightShadowSoftness( const idRenderLightLocal* light, const float
 			tanHalf = Max( parms.emitter.tanHalfH, parms.emitter.tanHalfV );
 		}
 	}
+	// at least 1: a lamp never casts a sharper shadow than a point light, and a small lamp joins today's edge without a step
+	// at a radius of 0 ( review B-1; only the key itself sharpens, down to 0.4 )
 	const float denom = Max( r_shadowMapJitterScale.GetFloat(), 0.01f ) * 2.0f * Max( tanHalf, 0.01f ) * Max( dRef, 1.0f );
-	return idMath::ClampFloat( 0.4f, 8.0f, lampRadius * float( shadowMapResolutions[ pickedLod ] ) / denom );
+	return idMath::ClampFloat( 1.0f, 8.0f, lampRadius * float( shadowMapResolutions[ pickedLod ] ) / denom );
 }
 
 /*
@@ -852,6 +854,14 @@ static void R_AddSingleLight( viewLight_t* vLight )
 		}
 		// RB end
 	}
+
+	// ---- TRACK J ( WP-J10 ): the shading lanes ( the record's color.w, rpLocalLightOrigin.w, drawLamp ) take the lamp only for a
+	// light with a highlight: a nospecular light keeps its radius for the softness above and draws no widened D ( review N-3 ) ----
+	if( light->parms.noSpecular )
+	{
+		vLight->lampRadius = 0.0f;
+	}
+	// ---- END TRACK J ----
 
 	// this one stays on the list
 	vLight->removeFromList = false;

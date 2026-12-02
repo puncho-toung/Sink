@@ -155,6 +155,10 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 		}
 	}
 
+	// TRACK J ( WP-J10 ): the lamp's keys before the return below, so a light with bad target info reads them at its spawn as
+	// RestoreRenderLight does after a load ( review B-3 ); they read no frustum data. Emitter and texture lights alike
+	ParseLightShapeKeys( args, renderLight );
+
 	// we should have all of the target/right/up or none of them; an emitter has none
 	if( ( gotTarget || gotUp || gotRight ) != ( gotTarget && gotUp && gotRight ) )
 	{
@@ -255,7 +259,6 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	renderLight->fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, args->GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight->fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, args->GetFloat( "fog_edge", "0" ) );
 	renderLight->noGlow = !args->GetBool( "emit_glow", "1" );		// WP-J21: the emitter's switch ( glowPad stays as the memset left it )
-	ParseLightShapeKeys( args, renderLight );							// TRACK J ( WP-J10 ): lamp_radius and shadow_softness, emitter and texture lights alike
 	//puncho start - an emitter reads neither parallel ( the emitter branch sets it from the shape, and the
 	// emitter parse reads the key when it needs it ) nor texture, whose material is fixed below: a light
 	// that kept its texture key would otherwise load that material and its images for nothing ( G0

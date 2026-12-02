@@ -2835,7 +2835,7 @@ static const fgdLightKey_t FGD_LIGHT_KEYS[] =
 	{ "bloom_glow_radius",		"float",	"1",					"Glow: how far the glow spreads round the light, a share of the reach, 0 to 1",			NULL },
 	{ "bloom_glare",			"float",	"0",					"Glow: a tight bright core within the glow, 0 to 1",									NULL },
 	// TRACK J ( WP-J10 ): the lamp's size and the shadow's softness ( Light.cpp ParseLightShapeKeys )
-	{ "lamp_radius",			"float",	"0",					"Lamp radius in units, 0 to 256 ( 0 = a point, as before ): widens the highlight, and softens the shadow unless shadow_softness is set. Not on a sun, an ambient, fog or blend light",	NULL },
+	{ "lamp_radius",			"float",	"0",					"Lamp radius in units, 0 to 256 ( 0 = a point, as before ): widens the highlight, and unless shadow_softness is set softens the shadow by the lamp's width where the light falls ( never sharper than a point ). A lamp costs a little GPU time where the light is drawn per light ( about a tenth of that pass with every light a lamp ). Not on a sun, an ambient, fog or blend light",	NULL },
 	{ "shadow_softness",		"float",	NULL,					"Shadow softness, 0.4 to 8 ( 1 = the usual edge, 2 = twice as soft ). Without the key the softness follows lamp_radius, or is 1 when lamp_radius is 0. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail. Not on a sun, an ambient, fog or blend light",	NULL },
 	{ "noshadows",				"choices",	"0",					"The light casts no shadows",															FGD_BOOL_CHOICES },
 	{ "nospecular",				"choices",	"0",					"The light adds no specular highlights, diffuse only",									FGD_BOOL_CHOICES },

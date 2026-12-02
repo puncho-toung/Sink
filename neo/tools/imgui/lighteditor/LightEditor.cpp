@@ -3739,7 +3739,7 @@ void LightEditor::Draw()
 			ImGui::SeparatorText( "Shape of the light" );
 
 			changes |= LightBloomSlider( "Lamp radius", cur.lampRadius, 0.0f, 256.0f, 0.0f, "%.1f units",
-										 "The lamp's size: widens the highlight and softens the shadow. 0 = a point" );
+										 "The lamp's size: widens the highlight and, unless the light has its own shadow softness, softens the shadow ( never sharper than a point ). 0 = a point. Costs a little GPU time where the light is drawn per light" );
 
 			changes |= ImGui::Checkbox( "Own shadow softness", &cur.shadowSoftnessOwn );
 			if( cur.shadowSoftnessOwn )

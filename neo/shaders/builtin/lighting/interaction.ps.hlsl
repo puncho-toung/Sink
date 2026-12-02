@@ -337,18 +337,22 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 		// ---- END TRACK J ----
 		AnisoFrameTS( localNormal, anisoT, anisoB );
-		D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), ax, ay );
 		// ---- TRACK J ( WP-J10 ): the lamp's radius ( rpLocalLightOrigin.w holds it over 3, uniform for the draw ) widens the
-		// highlight, Karis's D modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only; D above is today's.
-		// The distance is the tangent-space light vector's length, in the model's units, read after the shadow taps. Only this _ext twin holds the
-		// lamp: a light with one draws with it ( DrawSingleInteraction's drawLamp ), so the _def and plain rows keep today's code
+		// highlight, Karis's D modification: alpha' = min( alpha + radius / ( 3 distance ), 1 ), in D only; a draw without a
+		// lamp takes today's D in the else arm, untouched. The distance is the tangent-space light vector's length, in the model's units.
+		// Only this _ext twin holds the lamp: a light with one draws with it ( DrawSingleInteraction's drawLamp ), so the
+		// _def and plain rows keep today's code and registers
 		[branch]
 		if( pc.rpLocalLightOrigin.w > 0.0 )
 		{
 			const float lampK = pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord0.xyz, fragment.texcoord0.xyz ), 1e-6 ) );
 			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), min( ax + lampK, 1.0 ), min( ay + lampK, 1.0 ) );
 		}
+		else
 		// ---- END TRACK J ----
+		{
+			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), ax, ay );
+		}
 		Vis = Visibility_SmithGGXAniso( vdotN, ldotN, dot3( anisoT, viewVector ), dot3( anisoB, viewVector ), dot3( anisoT, lightVector ), dot3( anisoB, lightVector ), ax, ay );
 	}
 	else
@@ -361,24 +365,23 @@ void main( PS_IN fragment, out PS_OUT result )
 			// from the round alpha, so D has no step where a pixel enters this branch
 			float3 anisoT, anisoB;
 			AnisoFrameTS( localNormal, anisoT, anisoB );
-			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), nvAlphaX, nvAlphaY );
-			// ---- TRACK J ( WP-J10 ): the lamp's radius ( rpLocalLightOrigin.w holds it over 3, uniform for the draw ) widens the
-			// highlight, Karis's D modification, in D only; D above is today's. Only this _ext twin holds it: a light with a lamp
-			// draws with it ( DrawSingleInteraction's drawLamp ), so the _def and plain rows keep today's code and registers ----
+			// ---- TRACK J ( WP-J10 ): the lamp, as in the anisotropic arm above ----
 			[branch]
 			if( pc.rpLocalLightOrigin.w > 0.0 )
 			{
 				const float lampK = pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord0.xyz, fragment.texcoord0.xyz ), 1e-6 ) );
 				D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), min( nvAlphaX + lampK, 1.0 ), min( nvAlphaY + lampK, 1.0 ) );
 			}
+			else
 			// ---- END TRACK J ----
+			{
+				D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), nvAlphaX, nvAlphaY );
+			}
 		}
 		else
 		// ---- END TRACK J ----
 		{
-			float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
-			D = rrrr / (3.14159f * D_denom * D_denom);
-			// ---- TRACK J ( WP-J10 ) ----
+			// ---- TRACK J ( WP-J10 ): the lamp, as in the anisotropic arm above ----
 			[branch]
 			if( pc.rpLocalLightOrigin.w > 0.0 )
 			{
@@ -388,7 +391,12 @@ void main( PS_IN fragment, out PS_OUT result )
 				const float lampDenom = ( hdotN * hdotN ) * ( lampAlpha2 - 1.0 ) + 1.0;
 				D = lampAlpha2 / ( 3.14159f * lampDenom * lampDenom );
 			}
+			else
 			// ---- END TRACK J ----
+			{
+				float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
+				D = rrrr / (3.14159f * D_denom * D_denom);
+			}
 		}
 		Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
 	}

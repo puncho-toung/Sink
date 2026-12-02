@@ -1997,7 +1997,9 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// a register granule, 48 -> 60 VGPRs, +37 us on mc_underground with no lamp anywhere ); its twin reads the view's switches,
 	// so the rest of the draw is as the view's set draws it. The fast path may take it: RB_SetupForFastPathInteractions writes 0
 	// in rpSpecularModifier.w, so the twin reads no anisotropy there
-	const bool drawLamp = setInteractionShader && !useIBL && din->vLight != NULL && din->vLight->lampRadius > 0.0f;
+	// ( a draw with no specular stage, the black image, has no highlight to widen: it keeps its set, review A-3; a nospecular
+	// light has lampRadius 0 here, R_AddSingleLight )
+	const bool drawLamp = setInteractionShader && !useIBL && din->vLight != NULL && din->vLight->lampRadius > 0.0f && din->specularImage != globalImages->blackImage;
 	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp ) )
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
