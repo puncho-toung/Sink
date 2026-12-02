@@ -3748,12 +3748,12 @@ void LightEditor::Draw()
 			if( cur.lightType == LIGHT_SUN )
 			{
 				changes |= LightBloomSlider( "Sun angle", cur.sunAngle, 0.0f, 30.0f, 0.0f, "%.2f deg",
-											 "The sun's angular diameter: widens the highlight and, unless the light has its own shadow softness, softens the shadow. 0 = a point; the real sun is about 0.53 degrees" );
+											 "The sun's angular diameter: widens the highlight and, unless the light has its own shadow softness, softens the shadow. 0 = a point; the real sun is about 0.53 degrees ( its highlight shows only on near-mirror surfaces, its shadow is today's ). The shadow is at its softest from about 3 degrees; above that only the highlight widens" );
 			}
 			else
 			{
 				changes |= LightBloomSlider( "Lamp radius", cur.lampRadius, 0.0f, 256.0f, 0.0f, "%.1f units",
-											 "The lamp's size: widens the highlight and, unless the light has its own shadow softness, softens the shadow ( never sharper than a point ). 0 = a point. Costs a little GPU time where the light is drawn per light" );
+											 "The lamp's size: widens the highlight and, unless the light has its own shadow softness, softens the shadow ( never sharper than a point ). 0 = a point. Keep it below the distance to the nearest surface: a surface inside the radius takes a broad sheen. Costs a little GPU time where the light is drawn per light" );
 			}
 
 			changes |= ImGui::Checkbox( "Own shadow softness", &cur.shadowSoftnessOwn );
