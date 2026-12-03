@@ -38,6 +38,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "NormalVariance.h"		// TRACK J ( WP-J12 )
 #include "../framework/Prefetch.h"	// TRACK J ( WP-J12c ), fix check 2: prefetchServing
 #include <atomic>
+
+bool R_IntensityLightImageName( const char* name );	// BinaryImage.cpp, VB ( light image banding )
 #if !defined( _WIN32 )
 	#include <sys/stat.h>			// TRACK J ( WP-J12c ), review fix F10: the exact name of a base on disk
 #endif
@@ -1086,7 +1088,9 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			&& ( header.colorFormat == opts.colorFormat )
 			// SRS: handle case when image read is cached and RGB565 format conversion is already done
 			// RB: allow R11G11B10 instead of BC6
-			&& ( header.format == opts.format || ( header.format == FMT_RGBA8 && opts.format == FMT_RGB565 ) || ( header.format == FMT_R11G11B10F && opts.format == FMT_BC6H ) )
+			// VB ( light image banding ): or a makeintensity light image the loader rebuilt from DXT5 as RGBA8
+			&& ( header.format == opts.format || ( header.format == FMT_RGBA8 && opts.format == FMT_RGB565 ) || ( header.format == FMT_R11G11B10F && opts.format == FMT_BC6H )
+				 || ( header.format == FMT_RGBA8 && opts.format == FMT_DXT5 && R_IntensityLightImageName( GetName() ) ) )
 			&& ( header.textureType == opts.textureType )
 																							) )
 	{
