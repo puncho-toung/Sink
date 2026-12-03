@@ -372,7 +372,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		float2 pieces[4];
 		uint numPieces = 1;
 		pieces[0] = float2( 0.0, 1.0 );
-		uint2 winners = uint2( asuint( vol.info.z ), asuint( vol.info.w ) );
+		uint2 winners = vol.winners;		// review L-5
 		[loop]
 		while( any( winners != 0 ) && numPieces > 0 )
 		{

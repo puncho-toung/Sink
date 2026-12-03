@@ -12,7 +12,10 @@ struct mediaGpuVolume_t		// 96 bytes
 	float4 frame[3];		// coordinate i of the volume frame of a relative point p: dot( frame[i].xyz, p ) + frame[i].w
 	float4 sphere;			// the padded bounds' sphere: xyz its centre in the relative frame, w its radius
 	float4 sigma;			// rgb sigma_s, a sigma_t at full density, per unit ( its own element; M1c: the layers read the element table )
-	float4 info;			// x the first layer, y the layer count, zw 0
+	float2 info;			// x the first layer, y the layer count
+	uint2 winners;			// WP-B1: the innermost rule's mask of the volumes that win over this one ( the CPU's info.zw, written as bits ).
+							// Review L-5: read as uint, never through a float lane, where a mask of low bits is a denormal and a load or move
+							// that flushes it ( allowed in DXIL ) would lose the winners
 };
 
 // M1c: an element ( a kind of matter ) of the view's element table; a layer's info.x indexes it
