@@ -28,7 +28,14 @@
 #define ML_MAX_STEPS	16			// the step rule's cap: 4 for a short piece of a ray, 16 for a long segment ( a kernel of short pieces defines 4 first, M1b )
 #endif
 #define ML_MAX_KNOTS	16			// a box's ten rim kinks; a lying capsule's two borders and five crossings a region
+// review L-12: the array of this size holds the knots alone ( the even steps are merged as the march goes, M1b ), and the CPU twin
+// keeps 24 of them ( MediaLayers.cpp, ML_MAX_KNOTS ): at most 24 here, where 16 steps made it 33 floats live across the march in
+// the look and field kernels. The kernels of 4 steps keep their 21 ( their blobs do not change )
+#if ( ML_MAX_STEPS + 1 + ML_MAX_KNOTS ) > 24
+#define ML_MAX_TS		24
+#else
 #define ML_MAX_TS		( ML_MAX_STEPS + 1 + ML_MAX_KNOTS )
+#endif
 
 // one layer in its volume's frame ( z up ), plain units
 struct mediaLayerCore_t
