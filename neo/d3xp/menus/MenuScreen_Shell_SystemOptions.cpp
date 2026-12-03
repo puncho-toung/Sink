@@ -41,6 +41,7 @@ extern idCVar s_volume_dB;
 extern idCVar r_exposure; // RB: use this to control HDR exposure or brightness in LDR mode
 extern idCVar r_lightScale;
 extern idCVar r_useSSR;
+extern idCVar r_ssr;		// TRACK K ( WP-K6 ): the Screen Reflections row
 extern idCVar r_viewDistance;
 extern idCVar r_distanceCull;
 
@@ -199,7 +200,7 @@ void idMenuScreen_Shell_SystemOptions::Initialize( idMenuHandler* data )
 
 	control = new( TAG_SWF ) idMenuWidget_ControlButton();
 	control->SetOptionType( OPTION_SLIDER_TEXT );
-	control->SetLabel( "Blood Reflections" );
+	control->SetLabel( "Screen Reflections" );	// TRACK K ( WP-K6 ): was "Blood Reflections" ( r_useSSR ); now r_ssr, the blood stage with it
 	control->SetDataSource( &systemData, idMenuDataSource_SystemSettings::SYSTEM_FIELD_BLOOD_REFLECTIONS );
 	control->SetupEvents( DEFAULT_REPEAT_TIME, options->GetChildren().Num() );
 	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_BLOOD_REFLECTIONS );
@@ -552,7 +553,7 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::LoadData
 	originalRenderMode = r_renderMode.GetInteger();
 	originalAmbientBrightness = r_forceAmbient.GetFloat();
 	originalSSAO = r_useSSAO.GetInteger();
-	originalBloodReflections = r_useSSR.GetInteger();
+	originalBloodReflections = r_ssr.GetInteger();		// TRACK K ( WP-K6 )
 	originalFilmGrain = r_filmGrain.GetFloat();		// WP-J3
 	originalCRTPostFX = r_useCRTPostFX.GetInteger();
 	// RB end
@@ -763,7 +764,7 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 		{
 			static const int numValues = 2;
 			static const int values[numValues] = { 0, 1 };
-			r_useSSR.SetInteger( AdjustOption( r_useSSR.GetInteger(), values, numValues, adjustAmount ) );
+			r_ssr.SetInteger( AdjustOption( r_ssr.GetInteger(), values, numValues, adjustAmount ) );		// TRACK K ( WP-K6 )
 			break;
 		}
 		case SYSTEM_FIELD_AMBIENT_BRIGHTNESS:
@@ -965,7 +966,7 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 			}
 
 		case SYSTEM_FIELD_BLOOD_REFLECTIONS:
-			if( r_useSSR.GetInteger() == 1 )
+			if( r_ssr.GetInteger() == 1 )		// TRACK K ( WP-K6 )
 			{
 				return "Dynamic (SSR)";
 			}
@@ -1044,7 +1045,7 @@ bool idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::IsDataCh
 		return true;
 	}
 
-	if( originalBloodReflections != r_useSSR.GetInteger() )
+	if( originalBloodReflections != r_ssr.GetInteger() )		// TRACK K ( WP-K6 )
 	{
 		return true;
 	}

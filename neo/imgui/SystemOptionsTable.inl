@@ -181,6 +181,13 @@ static const optionChoice_t choicesBloodReflections[] =
 	{ 1, "Dynamic ( SSR )" },
 };
 
+// TRACK K ( WP-K6 ): the blood stage's strength
+static const optionChoice_t choicesBloodTone[] =
+{
+	{ 1, "By Angle ( Fresnel )" },
+	{ 0, "Classic" },
+};
+
 static const optionChoice_t choicesFogQuality[] =
 {
 	{ -1, "Custom" },
@@ -491,16 +498,24 @@ static void BuildTable()
 	.Desc( "Higher keeps the darkening in the deepest corners and clears it elsewhere; lower spreads a softer grey." );
 
 	AddSection( "Reflections", 1 );
-	Choice( "Blood Reflections", "r_useSSR", choicesBloodReflections ).Summary( "" )
-	.Desc( "Pools of blood and other bumpy reflective surfaces reflect what is on screen; Static shows the baked reflection probe only." );
-	Slider( "Reach", "r_ssrMaxDistance", 10.0f, 200.0f, 5.0f, "%.0f m" ).Parent( "r_useSSR", V( 1 ), "Needs Dynamic reflections." )
-	.Desc( "How far a reflection ray travels, and how many steps it may take: longer finds distant things and costs more for every reflecting pixel." );
-	Slider( "Step Size", "r_ssrStride", 1.0f, 32.0f, 1.0f, "%.0f px" ).Parent( "r_useSSR", V( 1 ), "Needs Dynamic reflections." )
-	.Desc( "Pixels a step: smaller finds thin contacts and reaches less far; larger reaches further and misses detail." );
-	Slider( "Thickness", "r_ssrZThickness", 0.5f, 16.0f, 0.5f, "%.1f" ).Flags( OPTF_LOG ).Parent( "r_useSSR", V( 1 ), "Needs Dynamic reflections." )
-	.Desc( "How thick things are taken to be behind their front: higher fills holes in reflections and may reflect what should be hidden." );
-	Slider( "Dither", "r_ssrJitter", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSR", V( 1 ), "Needs Dynamic reflections." )
-	.Desc( "Starts each ray at a random offset: trades the step bands for fine noise, which TAA smooths." );
+	// ---- TRACK K ( WP-K6 ): "Blood Reflections" ( r_useSSR ) renamed Screen Reflections and moved onto r_ssr, which runs
+	// track K's reflections ( materials with the keyword ssr ) and gives the blood stage its colour; r_useSSR stays as the
+	// blood stage's own trace, under it ----
+	Choice( "Screen Reflections", "r_ssr", choicesBloodReflections ).Summary( "" )
+	.Desc( "Surfaces whose material asks for it, and pools of blood, reflect what is on screen; Static shows the baked reflection probes only." );
+	Toggle( "Blood Screen Trace", "r_useSSR" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." )
+	.Desc( "Pools of blood trace their own reflection on the screen; off, they show the baked probe only." );
+	Choice( "Blood Strength", "r_ssrBloodTone", choicesBloodTone )
+	.Desc( "How strongly blood reflects. By Angle: as any wet non-metal, faint seen from above and strong at a low angle. Classic: the old darkened curve, which cuts off bright lights." );
+	Slider( "Reach", "r_ssrMaxDistance", 10.0f, 200.0f, 5.0f, "%.0f m" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." )
+	.Desc( "How far a reflection ray travels: longer finds distant things and costs more for every reflecting pixel." );
+	Slider( "Step Size", "r_ssrStride", 1.0f, 32.0f, 1.0f, "%.0f px" ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	.Desc( "Blood's rays, pixels a step: smaller finds thin contacts and reaches less far; larger reaches further and misses detail." );
+	Slider( "Thickness", "r_ssrZThickness", 0.5f, 16.0f, 0.5f, "%.1f" ).Flags( OPTF_LOG ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	.Desc( "Blood's rays: how thick things are taken to be behind their front: higher fills holes in reflections and may reflect what should be hidden." );
+	Slider( "Dither", "r_ssrJitter", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	.Desc( "Blood's rays start at a random offset that changes every frame: trades the step bands for fine noise, which TAA smooths." );
+	// ---- TRACK K end ----
 
 	AddSection( "Volumetric Fog", 1 );
 	Toggle( "Volumetric Fog", "r_volumetricFog" ).Summary( "" )
