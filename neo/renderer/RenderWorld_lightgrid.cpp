@@ -2097,6 +2097,9 @@ static void R_LightGridRayCensusPrint( const char* label, const rayCensus_t& c, 
 					label, c.probes, c.bins[0], c.bins[1], c.bins[2], c.bins[3], c.bins[4], c.over, rayValid ? va( ", marked invalid %i ( rayValid )", c.marked ) : " ( none marked: rayValid not given )", c.ms * 0.001 );
 }
 
+// part F: a test-only switch ( never archived, 0 = off ): the abort's proof in a later bounce
+static idCVar r_bakeRayTestFail( "r_bakeRayTestFail", "0", CVAR_RENDERER | CVAR_INTEGER, "test only ( WP-J33 ): a ray bake's trace fails on this bounce ( 1 = the first ) at its second batch, to prove the abort releases everything; 0 = off" );
+
 // part D: what a bounce of an area needs besides the trace's parameters
 struct rayAreaBounce_t
 {
@@ -2186,7 +2189,26 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 		{
 			halfFloat_t* faces[LIGHTGRID_STREAM_BATCH * 6];
 			memset( faces, 0, sizeof( faces ) );
-			const bool ok = R_RayBakeTrace( origins, numPending, parms, faces, &bake->nonFinitePixels, &times );
+			bool ok = R_RayBakeTrace( origins, numPending, parms, faces, &bake->nonFinitePixels, &times );
+			// part F: the abort's test hook ( r_bakeRayTestFail N ): bounce N's second batch fails after its trace, as a real failure
+			// would, with the bounce's objects made and the bounce-0 store full
+			if( r_bakeRayTestFail.GetInteger() == ab.bounce + 1 )
+			{
+				static const bakeContext_t* testBake = NULL;
+				static int testBounce = -1;
+				static int testBatches = 0;
+				if( testBake != bake || testBounce != ab.bounce )
+				{
+					testBake = bake;
+					testBounce = ab.bounce;
+					testBatches = 0;
+				}
+				if( ++testBatches == 2 )
+				{
+					common->Printf( "rays: r_bakeRayTestFail %i: bounce %i's batch %i fails here ( a test )\n", r_bakeRayTestFail.GetInteger(), ab.bounce + 1, testBatches );
+					ok = false;
+				}
+			}
 			// every face made goes to its job at once, so R_FreeLightGridJobs frees it whatever follows
 			for( int p = 0; p < numPending; p++ )
 			{
