@@ -646,6 +646,9 @@ static void R_MediaTestFree()
 ===============================================================================
 */
 
+// review L-16: the froxel fog widens a layer's softness by up to its largest footprint ( FroxelMediaLayers::MAX_FOOTPRINT, 64 ),
+// so its fog reaches up to half of it past the padded bounds; the cull and the idle rules take that much more
+static const float	MEDIA_CULL_PAD = 32.0f;
 static const float	MEDIA_BLANKET_HALF = 262144.0f;	// half its plan extent: past any fog's far end from any eye ( its GPU frame is recentred on the eye )
 static qhandle_t			mediaBlanket = -1;
 static idRenderWorldLocal*	mediaBlanketWorld = NULL;
@@ -877,7 +880,7 @@ static bool R_MediaPlacementSeen( const viewDef_t* viewDef, const idRenderMediaL
 	{
 		return true;
 	}
-	const idBounds& p = def->worldBounds;
+	const idBounds p = def->worldBounds.Expand( MEDIA_CULL_PAD );		// review L-16
 	idScreenRect r;
 	r.Clear();
 	for( int i = 0; i < world->numPortalAreas; i++ )
@@ -915,7 +918,7 @@ static bool R_MediaBlanketRect( const viewDef_t* viewDef, const idRenderMediaLoc
 		rect[3] = viewDef->scissor.y2;
 		return true;
 	}
-	const float top = def->worldBounds[1].z;
+	const float top = def->worldBounds[1].z + MEDIA_CULL_PAD;		// review L-16
 	idScreenRect r;
 	r.Clear();
 	for( int i = 0; i < world->numPortalAreas; i++ )
@@ -1131,7 +1134,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		}
 		// WP-B1: a placement is culled by its plan prism where the blanket is in the world ( it cuts the blanket's tail above it, which
 		// may be in view where its box is not: Neon's read )
-		idBounds cullBounds = def->worldBounds;
+		idBounds cullBounds = def->worldBounds.Expand( MEDIA_CULL_PAD );		// review L-16: the footprint's widening
 		if( def->parms.placement == MEDIA_PLACEMENT_PLACED && mediaBlanketWorld == world && mediaBlanket >= 0 )
 		{
 			cullBounds[0].z = -MEDIA_BLANKET_HALF;
