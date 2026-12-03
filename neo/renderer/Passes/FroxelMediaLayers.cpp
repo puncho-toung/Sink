@@ -36,6 +36,7 @@ static idCVar r_volumetricMediaSpanRule( "r_volumetricMediaSpanRule", "1", CVAR_
 static idCVar r_volumetricMediaSteps( "r_volumetricMediaSteps", "4", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M look: the steps a fog slice's piece of a ray may take through a layer ( 4 as built; 8 and 16 follow finer billows, at a cost )", 1, 16 );
 static idCVar r_volumetricMediaCutTolerance( "r_volumetricMediaCutTolerance", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M look: the step rule's tolerance times this ( 1 as built ): larger keeps finer noise at the same steps and admits more error", 0.25f, 64.0f );
 static idCVar r_volumetricMediaDetail( "r_volumetricMediaDetail", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M look: 1 = the noise the step rule cuts, down to the froxel's width, is read once at the middle of each slice's piece and held over it ( detail across the view without more steps )" );
+static idCVar r_volumetricMediaSelfShadow( "r_volumetricMediaSelfShadow", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M look: 1 = each lamp's light in the placed fog is dimmed by the fog between the point and the lamp ( the fog's own shading: lit tops, dark undersides ); the sun and the ambient are untouched" );
 static idCVar r_volumetricMediaSpanSplit( "r_volumetricMediaSpanSplit", "0.2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M: two light samples where the weaker of two media in a slice holds more than this share of its scattering", 0.01f, 0.5f );
 
 float FroxelMediaLayers::SpanRule()
@@ -69,6 +70,7 @@ FroxelMediaLayers::FroxelMediaLayers()
 {
 	injectDescValid[0] = injectDescValid[1] = false;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
+	shadowSetSpan[0] = shadowSetSpan[1] = NULL;
 }
 
 /*
@@ -191,6 +193,36 @@ void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout
 			injectPipelines[c][g] = device->createComputePipeline( pipelineDesc );
 		}
 	}
+	// the look bite: the self-shadow forms ( froxel_inject_shadow.cs.hlsl ) on this layout and the volumes, layers, look keys, elements
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 19 ) );
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 20 ) );
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 21 ) );
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 22 ) );
+	shadowLayouts[g] = device->createBindingLayout( desc );
+	for( int c = 0; c < 2; c++ )
+	{
+		const idList<shaderMacro_t> macros = glow ? idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" }, { "USE_GLOW", "1" } } ) : idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" } } );
+		const char* suffix = glow ? ( c ? "_clearAir_glow" : "_glow" ) : ( c ? "_clearAir" : "" );
+		nvrhi::ShaderHandle shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_shadow", SHADER_STAGE_COMPUTE, suffix, macros, true, LAYOUT_DRAW_VERT ) );
+		shadowPipelines[c][g] = nullptr;
+		if( shadowLayouts[g] && shader )
+		{
+			nvrhi::ComputePipelineDesc pipelineDesc;
+			pipelineDesc.bindingLayouts = { shadowLayouts[g] };
+			pipelineDesc.CS = shader;
+			shadowPipelines[c][g] = device->createComputePipeline( pipelineDesc );
+		}
+	}
+}
+
+bool FroxelMediaLayers::ShadowForms() const
+{
+	return r_volumetricMediaSelfShadow.GetBool() && running && view != NULL && shadowPipelines[0][0] != nullptr;
+}
+
+float FroxelMediaLayers::ShadowVolumes() const
+{
+	return ShadowForms() ? ( float )view->numVolumes : 0.0f;
 }
 
 int FroxelMediaLayers::ViewVolumes( const viewDef_t* viewDef, bool fogMedia )
@@ -265,6 +297,8 @@ void FroxelMediaLayers::ReleaseVolumes()
 	injectSets[0] = injectSets[1] = nullptr;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
 	injectDescValid[0] = injectDescValid[1] = false;
+	shadowSets[0] = shadowSets[1] = nullptr;		// the look bite
+	shadowSetSpan[0] = shadowSetSpan[1] = NULL;
 }
 
 bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::IBuffer* movedBuffer, int& numMovedBoxes, int maxMovedBoxes, bool cut, nvrhi::ITexture* media )
@@ -371,7 +405,7 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 	}
 	// the look bite: the look kernel where an option is off its default ( else M1c's kernel, byte for byte )
 	lookRunning = running && lookPipeline != nullptr && ( mv->look || r_volumetricMediaSteps.GetInteger() != 4 || r_volumetricMediaCutTolerance.GetFloat() != 1.0f || r_volumetricMediaDetail.GetBool() );
-	if( lookRunning && mv->layerLook != NULL )
+	if( ( lookRunning || ( running && r_volumetricMediaSelfShadow.GetBool() ) ) && mv->layerLook != NULL )		// the self-shadow forms read the look keys too
 	{
 		commandList->writeBuffer( layerLook, mv->layerLook, 2 * mv->numLayers * sizeof( idVec4 ) );
 	}
@@ -440,6 +474,8 @@ void FroxelMediaLayers::MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc,
 	injectDescValid[0] = true;
 	injectSets[0] = nullptr;
 	injectSets[1] = nullptr;
+	shadowSets[0] = nullptr;		// the look bite
+	shadowSets[1] = nullptr;
 	injectDescValid[1] = glow;
 	if( glow )
 	{
@@ -454,6 +490,23 @@ nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( bool glow )
 	if( !injectDescValid[g] || !injectLayouts[g] || !span )
 	{
 		return NULL;
+	}
+	if( ShadowForms() && shadowLayouts[g] )
+	{
+		// the look bite: the self-shadow forms' set, the span forms' and t19-t22
+		if( !shadowSets[g] || shadowSetSpan[g] != span.Get() )
+		{
+			nvrhi::BindingSetDesc desc = injectDescs[g];
+			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 17, span ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 18, span2 ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 19, volumes ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 20, layers ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 21, layerLook ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 22, elements ) );
+			shadowSets[g] = device->createBindingSet( desc, shadowLayouts[g] );
+			shadowSetSpan[g] = span.Get();
+		}
+		return shadowSets[g];
 	}
 	if( !injectSets[g] || injectSetSpan[g] != span.Get() )
 	{
@@ -507,6 +560,7 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 		const int steps = idMath::ClampInt( 1, 16, r_volumetricMediaSteps.GetInteger() );
 		const double tolScale = idMath::ClampFloat( 0.25f, 64.0f, r_volumetricMediaCutTolerance.GetFloat() );
 		double refT = 1.0, worstRef = 0.0;
+		double worstShadow = 0.0;		// the look bite's self-shadow form against its reference
 		for( int k = 0; k < slices; k++ )
 		{
 			const double nearDepth = sliceBias * ( exp( k * sliceStep ) - 1.0 );
@@ -560,6 +614,42 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 				}
 			}
 			probeExact[c][k] = sum;
+			if( r_volumetricMediaSelfShadow.GetBool() )
+			{
+				// the look bite: the self-shadow's form ( 4 steps, as the inject ) against a 64-step reference on the same cut, from the
+				// slice's centre to a lamp 300 units straight above it
+				double tau4 = 0.0, tau64 = 0.0;
+				for( int v = 0; v < view->numVolumes; v++ )
+				{
+					const mediaGpuVolume_t& vol = view->volumes[v];
+					double pa[3], pb[3];
+					for( int i = 0; i < 3; i++ )
+					{
+						const idVec3 row = vol.frame[i].ToVec3();
+						pa[i] = vol.frame[i].w;
+						for( int j = 0; j < 3; j++ )
+						{
+							pa[i] += row[j] * ( eye[j] + centreDepth * ray[j] );
+						}
+						pb[i] = pa[i] + row[2] * 300.0;
+					}
+					for( int l = ( int )vol.info.x; l < ( int )( vol.info.x + vol.info.y ); l++ )
+					{
+						mediaLayerCore_t core;
+						R_MediaGpuLayerToCore( view->layers[l], core );
+						core.noise3[0] = MEDIA_NOISE_NONE;		// the mean shape, as the inject's form
+						core.noise1[0] = MEDIA_NOISE_NONE;
+						core.noise2[0] = MEDIA_NOISE_NONE;
+						const double sigmaT = view->elements[idMath::ClampInt( 0, view->numElements - 1, core.element )].sigma.w;
+						R_MediaLayerSetLook( 1.0, 0 );
+						tau4 += sigmaT * R_MediaLayerOpticalDepth( core, pa, pb, 4, 0.0, 0.0, NULL, NULL, NULL );
+						R_MediaLayerSetLook( 1.0, 64 );
+						tau64 += sigmaT * R_MediaLayerOpticalDepth( core, pa, pb, 4, 0.0, 0.0, NULL, NULL, NULL );
+						R_MediaLayerSetLook( 1.0, 0 );
+					}
+				}
+				worstShadow = Max( worstShadow, fabs( exp( -tau4 ) - exp( -tau64 ) ) );
+			}
 			exactT *= exp( -( double )sum.w * pieceLength );
 			pointT *= exp( -pointTau );
 			refT *= exp( -refTau );
@@ -574,6 +664,10 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 						columns[c][0], columns[c][1], worst, worstSlice, exactT, pointT );
 		common->Printf( "fogprobe: placed volumes, column %d,%d: at %d steps and tolerance x%g the twin's T is off its 64-step reference ( the same cut ) by up to %.6f%s\n",
 						columns[c][0], columns[c][1], steps, tolScale, worstRef, ( view->look || r_volumetricMediaDetail.GetBool() ) ? " ( a look key or the held detail is on: the twin does not follow them )" : "" );
+		if( r_volumetricMediaSelfShadow.GetBool() )
+		{
+			common->Printf( "fogprobe: placed volumes, column %d,%d: the self-shadow toward a lamp 300 units above each slice's centre, 4 steps against 64 on the same cut: T off by up to %.6f\n", columns[c][0], columns[c][1], worstShadow );
+		}
 	}
 }
 

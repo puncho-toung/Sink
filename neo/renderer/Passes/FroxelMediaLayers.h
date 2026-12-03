@@ -88,8 +88,12 @@ public:
 	void						MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem );
 	nvrhi::IComputePipeline*	InjectPipeline( bool clearAir, bool glow ) const
 	{
-		return injectPipelines[clearAir ? 1 : 0][glow ? 1 : 0];
+		return ShadowForms() ? shadowPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get() : injectPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get();
 	}
+	// the look bite: the inject's span forms with the fog's self-shadow ( r_volumetricMediaSelfShadow, a view with volumes )
+	bool						ShadowForms() const;
+	// the volumes the self-shadow forms read ( froxelConstants_t::boundsParms.w ), 0 where they do not run
+	float						ShadowVolumes() const;
 	nvrhi::IBindingSet*			InjectSet( bool glow );
 
 	// fogProbe: the CPU twin's exact mean of the probe's froxels ( per unit, rgb sigma_s and w sigma_t ), and its point sample
@@ -118,6 +122,10 @@ private:
 
 	nvrhi::BindingLayoutHandle	injectLayouts[2];			// [ glow ]
 	nvrhi::ComputePipelineHandle injectPipelines[2][2];		// [ clearAir ][ glow ]
+	nvrhi::BindingLayoutHandle	shadowLayouts[2];			// the look bite: the self-shadow forms ( t19-t22 more ), [ glow ]
+	nvrhi::ComputePipelineHandle shadowPipelines[2][2];		// [ clearAir ][ glow ]
+	nvrhi::BindingSetHandle		shadowSets[2];
+	nvrhi::ITexture*			shadowSetSpan[2];
 	nvrhi::BindingSetDesc		injectDescs[2];
 	bool						injectDescValid[2];
 	nvrhi::BindingSetHandle		injectSets[2];

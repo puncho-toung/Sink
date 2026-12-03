@@ -72,6 +72,63 @@ VK_IMAGE_FORMAT( "r32f" ) RWTexture3D<float> u_NoGlow : register( u2 );
 Texture3D<float2>				t_MediaSpan			: register( t17 );	// where in each slice the placed volumes' layers lie ( froxel_media_layers.cs.hlsl )
 Texture3D<float4>				t_MediaSpan2		: register( t18 );	// M1c: the second sample's span and its share, read where the first span is stored reversed
 #endif
+#if defined( FROXEL_MEDIA_SHADOW ) && FROXEL_MEDIA_SHADOW
+// the look bite's self-shadow ( froxel_inject_shadow.cs.hlsl ): the view's placed volumes and their layers, as the layer kernel
+// reads them, so that a light's addition to a sample is dimmed by the fog between the sample and the light
+#include "builtin/media/media_volume.inc.hlsl"
+StructuredBuffer<mediaGpuVolume_t>		t_ShadowVolumes		: register( t19 );
+StructuredBuffer<mediaLayerStored_t>	t_ShadowLayers		: register( t20 );
+StructuredBuffer<float4>				t_ShadowLayerLook	: register( t21 );
+StructuredBuffer<mediaGpuElement_t>		t_ShadowElements	: register( t22 );
+
+// the transmittance from p to a light at lightPos through the view's placed volumes ( boundsParms.w of them ): each layer's
+// optical depth along the segment by the layer core ( closed form a step, at most ML_MAX_STEPS 4 steps ) on the layer's MEAN
+// shape: its edge noise at its middle ( plus bias ), no density slots, no outline noise, no held detail, no footprint widening
+// ( Neon's read: a field that does not change with the segment's length, so no bright ring behind a billow and nothing that
+// follows the jitter ); the rim, the penumbra and the tail are kept. Times its element's sigma_t; 1 where no volume's padded
+// sphere meets the segment
+float FroxelMediaSelfShadow( float3 p, float3 lightPos )
+{
+	const uint count = uint( froxel.boundsParms.w );
+	const float3 d = lightPos - p;
+	const float len2 = max( dot( d, d ), 1e-6 );
+	float tau = 0.0;
+	for( uint v = 0; v < count; v++ )
+	{
+		const mediaGpuVolume_t vol = t_ShadowVolumes[ v ];
+		const float3 c = vol.sphere.xyz - p;
+		const float3 q = c - saturate( dot( c, d ) / len2 ) * d;
+		const float r = vol.sphere.w;
+		if( dot( q, q ) > r * r )
+		{
+			continue;
+		}
+		const float3 a = MediaVolumeFrame( vol, p );
+		const float3 b = MediaVolumeFrame( vol, lightPos );
+		const uint first = uint( vol.info.x );
+		const uint last = first + uint( vol.info.y );
+		for( uint l = first; l < last; l++ )
+		{
+			mediaLayerCore_t L = MediaLayerFromStored( t_ShadowLayers[ l ], t_ShadowLayerLook[ 2 * l ], t_ShadowLayerLook[ 2 * l + 1 ] );
+			if( L.span.z <= 0.0 )
+			{
+				continue;
+			}
+			L.noise3.x = MEDIA_NOISE_NONE;		// the mean shape ( MediaLayerEdgeNoise gives its middle, 0.5 )
+			L.noise1.x = MEDIA_NOISE_NONE;
+			L.noise2.x = MEDIA_NOISE_NONE;
+			L.look1.x = 0.0;
+			float3 stepInfo;
+			tau += t_ShadowElements[ uint( L.info.x ) ].sigma.a * MediaLayerOpticalDepth( L, a, b, ML_MAX_STEPS, 0.0, 0.0, 1.0, stepInfo );
+		}
+		if( tau >= 7.0 )
+		{
+			break;		// exp( -7 ) < 1e-3
+		}
+	}
+	return exp( -tau );
+}
+#endif
 // ---- TRACK M end ----
 // *INDENT-ON*
 
@@ -424,7 +481,29 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 					{
 						continue;
 					}
+#if defined( FROXEL_MEDIA_SHADOW ) && FROXEL_MEDIA_SHADOW
+					{
+						// TRACK M, the look bite: the light's addition and its change dimmed by the fog toward the light ( T in 0..1:
+						// never brighter than without; nothing without a light, the ambient untouched )
+						const float3 lightBefore = light;
+						const float3 changeBefore = change;
+						FroxelAddRecord( r, s, light, change, clip );
+						// a lamp's alone ( not an ambient or a parallel light's ), taken at the froxel's centre and not at the jittered
+						// sample ( Neon's read: one jitter for the whole screen would pulse the fog in lockstep )
+						if( ( any( light != lightBefore ) || any( change != changeBefore ) ) && ( t_LightRecords[ r ].flags & ( RLF_AMBIENT | RLF_PARALLEL | RLF_SUN ) ) == 0 )
+						{
+							const float T = FroxelMediaSelfShadow( centre, t_LightRecords[ r ].originInvRadiusSq.xyz );
+							light = lightBefore + ( light - lightBefore ) * T;
+							change = changeBefore + ( change - changeBefore ) * T;
+						}
 #if defined( USE_GLOW ) && USE_GLOW
+						if( ( t_LightRecords[ r ].flags & noGlowFlags ) != 0 )
+						{
+							noGlowLight += light - lightBefore;
+						}
+#endif
+					}
+#elif defined( USE_GLOW ) && USE_GLOW
 					const float3 lightBefore = light;
 					FroxelAddRecord( r, s, light, change, clip );
 					if( ( t_LightRecords[ r ].flags & noGlowFlags ) != 0 )
