@@ -47,9 +47,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/VolumetricFogPass_cb.h"		//puncho - reconcile: keep X0's per-view "fog off" write
 #include "NormalVariance.h"		// TRACK J ( WP-J12b ): r_normalVarianceAniso
 
-idCVar r_useNewSsaoPass( "r_useNewSSAOPass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "use the new SSAO pass from Donut" );
-// GTAO ( 2026-12-03 ): which pass makes the ambient occlusion r_useSSAO turns on
-idCVar r_aoMethod( "r_aoMethod", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "ambient occlusion by: 0 = SSAO ( r_useNewSSAOPass picks which of the two ), 1 = GTAO ( r_gtaoQuality )", 0, 1 );
+// GTAO ( 2026-12-03 ): the ambient occlusion r_useSSAO turns on is GTAO ( Passes/GtaoPass.h ). The two passes it replaced
+// ( the Donut SSAO and the older pixel-shader one, with r_useNewSSAOPass and r_aoMethod between them ) are removed, by the
+// owner's order: "get rid of the other ambient occluders and just have the gtao"
 idCVar r_gtaoWeapon( "r_gtaoWeapon", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the view weapon and hands in GTAO: 0 = as any surface, 1 = they receive no occlusion, 2 = they cast none, 3 = neither", 0, 3 );
 
 // track F ( F7k ): neighbouring draws of one static vertex block whose index ranges touch, drawn as one
@@ -7274,291 +7274,20 @@ idVec2 idRenderBackend::GetCurrentPixelOffset( int frameIndex ) const
 	return idVec2( 0, 0 );
 }
 
-void idRenderBackend::DrawScreenSpaceAmbientOcclusion( const viewDef_t* _viewDef )
-{
-	if( !_viewDef->viewEntitys || _viewDef->is2Dgui )
-	{
-		// 3D views only
-		return;
-	}
-
-	// TRACK J ( WP-J17 ): under MSAA too: the depth and the Hi-Z it reads are the single-sampled prepass's
-	if( !r_useSSAO.GetBool() )
-	{
-		return;
-	}
-
-	// skip this in subviews because it is very expensive
-	if( _viewDef->isSubview )
-	{
-		return;
-	}
-
-	if( _viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) )
-	{
-		return;
-	}
-
-	//OPTICK_EVENT( "Render_SSAO" );
-
-	nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
-	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
-	{
-		commandObject = nvrhi::ObjectTypes::VK_CommandBuffer;
-	}
-	OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
-	OPTICK_GPU_EVENT( "Render_SSAO" );
-
-	renderLog.OpenMainBlock( MRB_SSAO_PASS );
-	renderLog.OpenBlock( "Render_SSAO", colorBlue );
-
-	currentSpace = &viewDef->worldSpace;
-	RB_SetMVP( viewDef->worldSpace.mvp );
-
-	Framebuffer* previousFramebuffer = Framebuffer::GetActiveFramebuffer();
-
-	// ---- TRACK J ( WP-J32 ): the scene's size ( the render size; the window's at factor 1 ) ----
-	int screenWidth, screenHeight;
-	R_SupersampleImageSize( false, screenWidth, screenHeight );
-	// ---- END TRACK J ----
-
-	commandList->clearTextureFloat( globalImages->ambientOcclusionImage[0]->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 1.0f ) );
-
-	if( previousFramebuffer != NULL )
-	{
-		previousFramebuffer->Bind();
-	}
-	else
-	{
-		Framebuffer::Unbind();
-	}
-
-	// set the window clipping
-	int aoScreenWidth = globalFramebuffers.ambientOcclusionFBO[0]->GetWidth();
-	int aoScreenHeight = globalFramebuffers.ambientOcclusionFBO[0]->GetHeight();
-
-	GL_Viewport( 0, 0, aoScreenWidth, aoScreenHeight );
-	GL_Scissor( 0, 0, aoScreenWidth, aoScreenHeight );
-
-	{
-		globalFramebuffers.ambientOcclusionFBO[0]->Bind();
-
-		GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS | GLS_CULL_TWOSIDED );
-
-		const nvrhi::FramebufferAttachment& att = globalFramebuffers.ambientOcclusionFBO[0]->GetApiObject()->getDesc().colorAttachments[0];
-
-		if( att.texture )
-		{
-			commandList->clearTextureFloat( att.texture, att.subresources, 0 );
-		}
-
-		if( r_ssaoFiltering.GetBool() )
-		{
-			renderProgManager.BindShader_AmbientOcclusion();
-		}
-		else
-		{
-			renderProgManager.BindShader_AmbientOcclusionAndOutput();
-		}
-	}
-
-	float screenCorrectionParm[4];
-	screenCorrectionParm[0] = float( screenWidth ) / aoScreenWidth;
-	screenCorrectionParm[1] = float( screenHeight ) / aoScreenHeight;
-	screenCorrectionParm[2] = 0.0f;
-	screenCorrectionParm[3] = 1.0f;
-	SetFragmentParm( RENDERPARM_SCREENCORRECTIONFACTOR, screenCorrectionParm ); // rpScreenCorrectionFactor
-
-	// window coord to 0.0 to 1.0 conversion
-	float windowCoordParm[4];
-	windowCoordParm[0] = 1.0f / aoScreenWidth;
-	windowCoordParm[1] = 1.0f / aoScreenHeight;
-	windowCoordParm[2] = aoScreenWidth;
-	windowCoordParm[3] = aoScreenHeight;
-	SetFragmentParm( RENDERPARM_WINDOWCOORD, windowCoordParm ); // rpWindowCoord
-
-	SetVertexParms( RENDERPARM_MODELMATRIX_X, viewDef->unprojectionToCameraRenderMatrix[0], 4 );
-
-	// RB: we need to rotate the normals of the gbuffer from world space to view space
-	idRenderMatrix viewMatrix;
-	idRenderMatrix::Transpose( *( idRenderMatrix* ) viewDef->worldSpace.modelViewMatrix, viewMatrix );
-	SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, viewMatrix[0], 4 );
-
-	const float jitterSampleScale = 1.0f;
-
-	float jitterTexScale[4];
-	jitterTexScale[0] = r_shadowMapJitterScale.GetFloat() * jitterSampleScale;
-	jitterTexScale[1] = r_shadowMapJitterScale.GetFloat() * jitterSampleScale;
-	jitterTexScale[2] = 0.0f;
-	jitterTexScale[3] = 0.0f;
-	SetFragmentParm( RENDERPARM_JITTERTEXSCALE, jitterTexScale ); // rpJitterTexScale
-
-	float jitterTexOffset[4];
-	jitterTexOffset[0] = 1.0f / globalImages->blueNoiseImage256->GetUploadWidth();
-	jitterTexOffset[1] = 1.0f / globalImages->blueNoiseImage256->GetUploadHeight();
-
-	if( R_ShadowFilterRotates( _viewDef ) )		// TRACK J ( WP-J17 ): the noise moves only where TAA averages it, as the shadow filter's
-	{
-		jitterTexOffset[2] = Sys_Milliseconds() / 1000.0f;
-		jitterTexOffset[3] = tr.frameCount % 64;
-	}
-	else
-	{
-		jitterTexOffset[2] = 0.0f;
-		jitterTexOffset[3] = 0.0f;
-	}
-
-	SetFragmentParm( RENDERPARM_JITTERTEXOFFSET, jitterTexOffset ); // rpJitterTexOffset
-
-	GL_SelectTexture( 0 );
-	globalImages->gbufferNormalsRoughnessImage->Bind();
-
-	GL_SelectTexture( 1 );
-	if( R_UseHiZ() )
-	{
-		globalImages->hierarchicalZbufferImage->Bind();
-	}
-	else
-	{
-		globalImages->currentDepthImage->Bind();
-	}
-
-	GL_SelectTexture( 2 );
-	globalImages->blueNoiseImage256->Bind();
-
-	DrawElementsWithCounters( &unitSquareSurface );
-
-	if( r_ssaoFiltering.GetBool() )
-	{
-		float jitterTexScale[4];
-
-		commandList->clearTextureFloat( globalImages->ambientOcclusionImage[1]->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 1.f ) );
-
-		// AO blur X
-		globalFramebuffers.ambientOcclusionFBO[1]->Bind();
-
-		renderProgManager.BindShader_AmbientOcclusionBlur();
-
-		// set axis parameter
-		jitterTexScale[0] = 1;
-		jitterTexScale[1] = 0;
-		jitterTexScale[2] = 0;
-		jitterTexScale[3] = 0;
-		SetFragmentParm( RENDERPARM_JITTERTEXSCALE, jitterTexScale ); // rpJitterTexScale
-
-		GL_SelectTexture( 2 );
-		globalImages->ambientOcclusionImage[0]->Bind();
-
-		DrawElementsWithCounters( &unitSquareSurface );
-
-		// AO blur Y
-		globalFramebuffers.ambientOcclusionFBO[0]->Bind();
-
-		renderProgManager.BindShader_AmbientOcclusionBlurAndOutput();
-
-		// set axis parameter
-		jitterTexScale[0] = 0;
-		jitterTexScale[1] = 1;
-		jitterTexScale[2] = 0;
-		jitterTexScale[3] = 0;
-		SetFragmentParm( RENDERPARM_JITTERTEXSCALE, jitterTexScale ); // rpJitterTexScale
-
-		GL_SelectTexture( 2 );
-		globalImages->ambientOcclusionImage[1]->Bind();
-
-		DrawElementsWithCounters( &unitSquareSurface );
-	}
-
-	{
-		// go back to main scene render target
-		if( previousFramebuffer != NULL )
-		{
-			previousFramebuffer->Bind();
-		}
-		else
-		{
-			Framebuffer::Unbind();
-		}
-	}
-
-	//
-	// reset state
-	//
-	renderProgManager.Unbind();
-
-	GL_Viewport( 0, 0, screenWidth, screenHeight );
-	GL_Scissor( 0, 0, screenWidth, screenHeight );
-
-	GL_State( GLS_DEFAULT );
-
-	renderLog.CloseBlock();
-	renderLog.CloseMainBlock();
-}
-
-
-/*
-NVRHI SSAO using compute shaders.
-*/
-void idRenderBackend::DrawScreenSpaceAmbientOcclusion2( const viewDef_t* _viewDef )
-{
-	if( !r_useSSAO.GetBool() )
-	{
-		return;
-	}
-
-	if( !_viewDef->viewEntitys || _viewDef->is2Dgui )
-	{
-		// 3D views only
-		return;
-	}
-
-	// skip this in subviews because it is very expensive
-	if( _viewDef->isSubview )
-	{
-		return;
-	}
-
-	if( _viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) )
-	{
-		return;
-	}
-
-	//OPTICK_EVENT( "Render_SSAO2" );
-
-	nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
-	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
-	{
-		commandObject = nvrhi::ObjectTypes::VK_CommandBuffer;
-	}
-	OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
-	OPTICK_GPU_EVENT( "Render_SSAO2" );
-
-	renderLog.OpenMainBlock( MRB_SSAO_PASS );
-	renderLog.OpenBlock( "Render_SSAO2", colorBlue );
-
-	commandList->clearTextureFloat( globalImages->ambientOcclusionImage[0]->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 1.f ) );
-
-	ssaoPass->Render( commandList, _viewDef, 0 );
-
-	renderLog.CloseBlock();
-	renderLog.CloseMainBlock();
-	ResetGraphicsStateCache();
-}
-
 /*
 ==================
 idRenderBackend::AoDumpView
 
 GTAO ( 2026-12-03 ): aoDump <name> writes the ambient occlusion term of the next main view, the 8-bit image the lit passes
-read at t4 ( _ao0 ), to aodump/<name>.pgm in the save path, whichever method made it: the one way to compare SSAO's and
-GTAO's terms value for value ( r_ssaoDebug's picture has the lights drawn over it ). Copied in the frame it is asked for,
-read three frames later, as ssrDump's images.
+read at t4 ( _ao0 ), to aodump/<name>.pgm in the save path: the term value for value ( r_ssaoDebug's picture has the lights
+drawn over it; this is how GTAO's term was compared with the removed SSAO's ). Copied in the frame it is asked for, read
+three frames later, as ssrDump's images.
 ==================
 */
 static bool	aoDumpArmed = false;
 static char	aoDumpName[256];
 
-CONSOLE_COMMAND_SHIP( aoDump, "writes the ambient occlusion term of the next main view ( the image the lit passes read, by SSAO or by GTAO ) to aodump/<name>.pgm in the save path, three frames later", NULL )
+CONSOLE_COMMAND_SHIP( aoDump, "writes the ambient occlusion term of the next main view ( the image the lit passes read ) to aodump/<name>.pgm in the save path, three frames later", NULL )
 {
 	if( args.Argc() < 2 )
 	{
@@ -7756,8 +7485,8 @@ bool idRenderBackend::DrawGtaoMask( const viewDef_t* _viewDef )
 ==================
 idRenderBackend::DrawGtao
 
-GTAO ( 2026-12-03, Passes/GtaoPass.h ): the view's ambient occlusion into _ao0 where r_aoMethod is 1, in SSAO's place, for
-the views SSAO takes and under SSAO's timer ( MRB_SSAO_PASS: the HUD's SSAO row and the map rows' gpuSSAO ). The back end
+GTAO ( 2026-12-03, Passes/GtaoPass.h ): the view's ambient occlusion into _ao0, in the place and for the views of the SSAO
+it replaced and under its timer ( MRB_SSAO_PASS: the HUD's SSAO row and the map rows' gpuSSAO ). The back end
 gives the pass what only it holds: last frame's matrix. A pixel's view position ( right, up, forward ) goes to this
 frame's eye space ( forward is -z ), to the render world by the inverse of the view matrix, and to last frame's clip by
 last frame's unjittered MVP with the render origin's move folded in, as the motion vectors take it ( DrawMotionVectors ).
@@ -9029,21 +8758,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_SSAO );
 	}
-	// ---- GTAO ( 2026-12-03 ): r_aoMethod 1; at 0 the two SSAO passes as before ----
-	if( r_aoMethod.GetInteger() == 1 )
-	{
-		DrawGtao( _viewDef );
-	}
+	// ---- GTAO ( 2026-12-03 ) ----
+	DrawGtao( _viewDef );
+	AoDumpView( _viewDef );		// aoDump
 	// ---- GTAO end ----
-	else if( r_useNewSsaoPass.GetBool() )
-	{
-		DrawScreenSpaceAmbientOcclusion2( _viewDef );
-	}
-	else
-	{
-		DrawScreenSpaceAmbientOcclusion( _viewDef );
-	}
-	AoDumpView( _viewDef );		// GTAO ( 2026-12-03 ): aoDump, of either method's term
 
 	//-------------------------------------------------
 	// render all light <-> geometry interactions to a depth buffer atlas

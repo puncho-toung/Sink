@@ -27,6 +27,9 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 // XeGTAO_DepthMIPFilter; the MIT notice is in gtao.inc.hlsl ). One thread a 2 x 2 of pixels, one group 16 x 16 pixels:
 // the group's own memory carries levels 1 to 3 on to the next.
 // A pixel the mask marks as casting no occlusion is written negative in level 0 and counted at the far distance above it.
+// For quarter resolution ( GTAO_FLAG_SHADE ) it also writes _gtaoShade: the FARTHEST of each block of four pixels, a
+// distance some pixel really has. Level 1 is a mean, and where a thing stands a little in front of a wall the mean lies
+// in the air between them: a point shaded there drew a dark line along the thing's outline.
 
 #include "vulkan.hlsli"
 #include "builtin/SSAO/gtao.inc.hlsl"
@@ -39,6 +42,7 @@ VK_IMAGE_FORMAT( "r16f" ) RWTexture2D<float>	u_Depth1	: register( u1 );
 VK_IMAGE_FORMAT( "r16f" ) RWTexture2D<float>	u_Depth2	: register( u2 );
 VK_IMAGE_FORMAT( "r16f" ) RWTexture2D<float>	u_Depth3	: register( u3 );
 VK_IMAGE_FORMAT( "r16f" ) RWTexture2D<float>	u_Depth4	: register( u4 );
+VK_IMAGE_FORMAT( "r16f" ) RWTexture2D<float>	u_Shade		: register( u5 );
 // *INDENT-ON*
 
 groupshared float g_scratchDepths[8][8];
@@ -90,6 +94,11 @@ void main( uint2 dispatchThreadID : SV_DispatchThreadID, uint2 groupThreadID : S
 	u_Depth0[ pixCoord + int2( 1, 0 ) ] = depth1 * cast.y;
 	u_Depth0[ pixCoord + int2( 0, 1 ) ] = depth2 * cast.z;
 	u_Depth0[ pixCoord + int2( 1, 1 ) ] = depth3 * cast.w;
+
+	if( g_Gtao.countParms.z & GTAO_FLAG_SHADE )
+	{
+		u_Shade[ baseCoord ] = max( max( depth0, depth1 ), max( depth2, depth3 ) );
+	}
 
 	// what casts nothing stands at the far distance for the levels above
 	depth0 = ( cast.x < 0.0 ) ? g_Gtao.depthParms.y : depth0;

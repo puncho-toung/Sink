@@ -35,7 +35,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 //   GTAO_STEPS      steps a side as a constant ( the loop unrolls ), or 0: read from the constants
 // Resolution ( workParms.z ): every pixel; every second pixel in a checkerboard ( a thread shades one of a pair and
 // writes the edges of both; gtao_denoise's fill gives the other its value; countParms.w is the board's phase, which the
-// pass turns each frame while the temporal filter runs ); or one value a block of four, on depth level 1.
+// pass turns each frame while the temporal filter runs ); or one value a block of four pixels, shaded at the block's
+// farthest pixel ( _gtaoShade ).
 // Out: the term / 1.5 in 8 bits, and the packed edges the denoise reads.
 
 #include "vulkan.hlsli"
@@ -43,7 +44,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 // *INDENT-OFF*
 Texture2D<float>	t_Depth		: register( t0 );	// _gtaoDepth, five levels
-Texture2D<float>	t_Center	: register( t1 );	// the level the pass shades: 0, or 1 at quarter resolution
+Texture2D<float>	t_Center	: register( t1 );	// what the pass shades: level 0, or _gtaoShade at quarter resolution
 Texture2D<float4>	t_Normals	: register( t2 );	// _currentNormals: rgb the world normal * 0.5 + 0.5
 Texture2D<float4>	t_Noise		: register( t3 );	// _blueNoise256
 Texture2D<float4>	t_Mask		: register( t4 );	// r over 0.5: receives no occlusion ( read only with GTAO_FLAG_MASK )
@@ -105,9 +106,13 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	}
 	else if( mode == GTAO_RES_QUARTER )
 	{
-		ip = w * 2;
-		centerPos = float2( ip ) + 1.0;
-		sampleBase = float2( ip ) + 0.5;
+		// the block's farthest pixel: the one _gtaoShade took its distance from. Its normal, its place
+		const float4 block = abs( t_Depth.GatherRed( s_Point, float2( w * 2 + 1 ) * g_Gtao.imagePixelSize.xy ) );		// ( 0, 1 ) ( 1, 1 ) ( 1, 0 ) ( 0, 0 )
+		const float farthest = max( max( block.x, block.y ), max( block.z, block.w ) );
+		const int2 inBlock = ( block.w == farthest ) ? int2( 0, 0 ) : ( ( block.z == farthest ) ? int2( 1, 0 ) : ( ( block.x == farthest ) ? int2( 0, 1 ) : int2( 1, 1 ) ) );
+		ip = w * 2 + inBlock;
+		centerPos = float2( ip ) + 0.5;
+		sampleBase = centerPos;
 	}
 
 	// the shaded texel's distance and its four neighbours', two gathers; the edges the denoise will not blur across

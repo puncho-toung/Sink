@@ -37,7 +37,6 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Passes/CommonPasses.h"
 #include "Passes/MipMapGenPass.h"
-#include "Passes/SsaoPass.h"
 #include "Passes/TonemapPass.h"
 // ---- TRACK G: the bloom of the main view; the member beside toneMapPass below ----
 #include "Passes/BloomPass.h"
@@ -251,11 +250,9 @@ private:
 	nvrhi::ITexture*	SupersampleBlitDown( const viewDef_t* _viewDef );
 	// ---- END TRACK J ----
 
-	void				DrawScreenSpaceAmbientOcclusion( const viewDef_t* _viewDef );
-	void				DrawScreenSpaceAmbientOcclusion2( const viewDef_t* _viewDef );
-	void				DrawGtao( const viewDef_t* _viewDef );		// GTAO ( 2026-12-03 ): r_aoMethod 1
+	void				DrawGtao( const viewDef_t* _viewDef );		// GTAO ( 2026-12-03 ): the ambient occlusion r_useSSAO turns on
 	bool				DrawGtaoMask( const viewDef_t* _viewDef );	// its exclusion mask; false where the view excludes nothing
-	void				AoDumpView( const viewDef_t* _viewDef );	// aoDump: _ao0 to a file, whichever method made it
+	void				AoDumpView( const viewDef_t* _viewDef );	// aoDump: _ao0 to a file
 
 	// Experimental feature
 	void				MotionBlur();
@@ -458,9 +455,8 @@ private:
 	Framebuffer*					lastFrameBuffer;
 	nvrhi::CommandListHandle		commandList;
 	CommonRenderPasses				commonPasses;
-	SsaoPass*						ssaoPass;
-	// ---- GTAO ( 2026-12-03 ): Passes/GtaoPass.h. GL_StartFrame makes the pass while r_aoMethod is 1 and ambient occlusion
-	// is on, ClearCaches deletes it; the pass prints its own images ( gtaoImages ), so it is a friend ----
+	// ---- GTAO ( 2026-12-03 ): Passes/GtaoPass.h. GL_StartFrame makes the pass while ambient occlusion is on ( r_useSSAO ),
+	// ClearCaches deletes it; the pass prints its own images ( gtaoImages ), so it is a friend ----
 	GtaoPass*						gtaoPass;
 	friend class GtaoPass;
 	nvrhi::StagingTextureHandle		aoDumpStaging;			// aoDump: _ao0 as copied, read three frames later

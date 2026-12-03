@@ -62,7 +62,7 @@ struct GtaoConstants
 {
 	int4	viewRect;			// xy the view's top-left pixel in the render-size images, zw its size
 	float4	viewBounds;			// xy the first, zw the last position a depth sample may take ( the view's own pixel centres )
-	float4	imagePixelSize;		// xy 1 / the render size; zw 1 / the size of the level the pass shades ( level 0, or 1 at quarter resolution )
+	float4	imagePixelSize;		// xy 1 / the render size; zw 1 / the size of the image the pass shades ( level 0, or _gtaoShade at quarter resolution )
 	float4	pixToView;			// view position.xy = ( position * xy + zw ) * distance
 	float4	depthParms;			// x zNear, y the distance written for the sky, z the nearest sample ( pixels ), w the shaded level's texel in pixels ( 1 or 2 )
 	float4	radiusParms;		// x radius ( units ), y 1 / falloff range ( of the radius ), z sample distribution power, w depth mip sampling offset
@@ -85,12 +85,13 @@ cbuffer c_Gtao : register( b0 )
 
 #define GTAO_RES_FULL		0
 #define GTAO_RES_CHECKER	1		// every second pixel in a checkerboard; the first denoise pass fills the others
-#define GTAO_RES_QUARTER	2		// one value a block of four pixels, from depth level 1; gtao_upscale brings it back
+#define GTAO_RES_QUARTER	2		// one value a block of four pixels, at the block's farthest pixel ( _gtaoShade ); gtao_upscale brings it back
 
 #define GTAO_FLAG_MASK		1		// t_Mask is drawn this frame
 #define GTAO_FLAG_FINAL		2		// the pass writes the finished term ( unpacked, dithered )
 #define GTAO_FLAG_HISTORY	4		// last frame's history may be read
 #define GTAO_FLAG_LANCZOS	8		// the upscale's twelve-tap kernel ( else the four nearest )
+#define GTAO_FLAG_SHADE		16		// the depth stage writes _gtaoShade ( quarter resolution )
 
 #define GTAO_PI				3.1415926535897932
 #define GTAO_PI_HALF		1.5707963267948966

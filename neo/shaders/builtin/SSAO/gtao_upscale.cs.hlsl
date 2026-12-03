@@ -22,8 +22,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 ===========================================================================
 */
 
-// gtao_upscale.cs.hlsl - GTAO's term from quarter resolution ( one value a block of four pixels, on depth level 1 ) back
-// to every pixel ( GtaoPass.h ). Arithmetic of this file, no library; the kernel's shape follows the published FidelityFX
+// gtao_upscale.cs.hlsl - GTAO's term from quarter resolution ( one value a block of four pixels, searched at the block's
+// farthest pixel ) back to every pixel ( GtaoPass.h ). Arithmetic of this file, no library; the kernel's shape follows the published FidelityFX
 // Super Resolution 1.0 upscaler ( EASU, AMD, MIT ): twelve taps
 //       b c
 //     e f g h
@@ -40,7 +40,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 // *INDENT-OFF*
 Texture2D<float4>	t_Low		: register( t0 );	// r the term at quarter resolution, stored / fadeParms.w
-Texture2D<float>	t_LowDepth	: register( t1 );	// depth level 1
+Texture2D<float>	t_LowDepth	: register( t1 );	// _gtaoShade: the distance each low value was searched at
 Texture2D<float>	t_Depth		: register( t2 );	// depth level 0
 SamplerState		s_Point		: register( s0 );
 VK_IMAGE_FORMAT( "r8" ) RWTexture2D<float>	u_Out	: register( u0 );

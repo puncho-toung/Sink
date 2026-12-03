@@ -29,21 +29,23 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 GTAO ( 2026-12-03; plans/renderer-upgrade/gtao-2026-12-03/README.md )
 
-Ground-truth ambient occlusion: the term the lit passes read at t4 ( _ao0 ), made from the prepass depth and the G-buffer's
-normals of a view, in up to five compute stages. The horizon search, the depth levels, the edge packing and the 3 x 3
+Ground-truth ambient occlusion, the engine's one ambient occlusion: the term the lit passes read at t4 ( _ao0 ), made from
+the prepass depth and the G-buffer's normals of a view, in up to five compute stages. The horizon search, the depth levels, the edge packing and the 3 x 3
 denoiser are ported from Intel's XeGTAO 1.30 ( MIT; the notice is in shaders/builtin/SSAO/gtao.inc.hlsl ). The rest is this
 engine's own arithmetic after published papers: visibility bitmasks ( Therrien, Levesque and Gilet 2023 ), the checkerboard
 and quarter resolutions, the upscale ( after FidelityFX Super Resolution 1.0's kernel, AMD, MIT ), the temporal filter,
 the surface-aligned kernel. No library is linked.
 
 	gtao_depth		_gtaoDepth: the distance in front of the eye, R16F, five levels ( level L a texel of 2^L pixels,
-					the weighted mean that leans to the farthest ). A surface that casts no occlusion is negative in level 0
+					the weighted mean that leans to the farthest ). A surface that casts no occlusion is negative in level 0.
+					And _gtaoShade for quarter resolution: the farthest distance of each block of four pixels
 	gtao_main		the search: slices x steps a side in the depth levels, by the horizon of each side or by 32 visibility
 					sectors a slice; the term / 1.5 in 8 bits and the packed depth edges. At every pixel; at every second
-					pixel in a checkerboard; or at one a block of four on depth level 1
+					pixel in a checkerboard; or at one pixel a block of four, the farthest ( a mean distance, as level 1's,
+					lies in the air between a thing and the wall behind it, and drew a dark line along the thing's outline )
 	gtao_denoise	a spatial pass: the 3 x 3 edge kernel, the checkerboard's fill, or the surface-aligned ring
 	gtao_temporal	the term over the frames: reprojected by the camera's matrix, rejected by last frame's depth, held inside
-					this frame's range, shortened in motion. History two 16-bit lanes: the term, the frames it holds.
+					this frame's range, shortened in motion. History 16 bits: the term in 12, the frames it holds in 4.
 					Last frame's depth is last frame's _gtaoDepth: with this filter on the pass keeps two and writes them
 					in turn, and the checkerboard shades the other half of the pixels each frame
 	gtao_upscale	quarter resolution back to every pixel: twelve taps, turned along the term's edge, weighted by depth
@@ -51,8 +53,12 @@ the surface-aligned kernel. No library is linked.
 The last stage a configuration runs writes _ao0, dithered by under one step of its 8 bits.
 
 Images follow the render size ( WP-J32 ) of the depth they are given and the resolution and filter in use; they are made
-when a view first needs them and made again when one of those changes. The pass is made by GL_StartFrame while r_aoMethod
-is 1 and deleted by ClearCaches with every resize.
+when a view first needs them and made again when one of those changes. The pass is made by GL_StartFrame while ambient
+occlusion is on ( r_useSSAO, whose name is kept for saved configs ) and deleted by ClearCaches with every resize.
+
+GTAO replaced the engine's two SSAO passes ( Donut's compute pass and the older pixel-shader one ), which are removed: the
+owner's order of 2026-12-03, on the measurement that the low quality level costs less than SSAO did and draws a cleaner
+term.
 
 Only the game's main view keeps a history ( the back end's last-frame matrix is the main view's ); any other view that
 takes ambient occlusion is filtered in space alone.
@@ -96,7 +102,8 @@ enum gtaoFlags_t
 	GTAO_FLAG_MASK		= 1,
 	GTAO_FLAG_FINAL		= 2,
 	GTAO_FLAG_HISTORY	= 4,
-	GTAO_FLAG_LANCZOS	= 8
+	GTAO_FLAG_LANCZOS	= 8,
+	GTAO_FLAG_SHADE		= 16
 };
 
 // what a quality level stands for; each lane can be set on its own by a cvar ( -1 there: the level's )
@@ -178,11 +185,12 @@ private:
 	int								m_GridSize[2];				// the working images': the render size, or half of it each way
 	int								m_Resolution;
 	nvrhi::TextureHandle			m_Depth[2];					// _gtaoDepth0, 1: this frame's, and with the temporal filter last frame's
-	int								m_DepthIndex;				// the one this frame's views write
+	nvrhi::TextureHandle			m_Shade[2];					// _gtaoShade0, 1: what quarter resolution shades, half the render size each way
+	int								m_DepthIndex;				// the one this frame's views write, of either pair
 	nvrhi::TextureHandle			m_Work[2];					// _gtaoWork0, 1: the term / 1.5, R8
 	nvrhi::TextureHandle			m_Edges;					// _gtaoEdges, R8
-	nvrhi::TextureHandle			m_History[2];				// _gtaoHistory0, 1, RG16; made with the first temporal frame
-	bool							m_HistorySupported;			// the device writes RG16 from a shader
+	nvrhi::TextureHandle			m_History[2];				// _gtaoHistory0, 1, R16; made with the first temporal frame
+	bool							m_HistorySupported;			// the device writes R16 from a shader
 	int								m_HistoryFrame;				// the frame m_History[ m_HistoryIndex ] was written in, -1: it holds nothing
 	int								m_HistoryIndex;
 	int								m_HistoryUsed;				// the last frame the temporal filter ran in

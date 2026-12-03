@@ -181,13 +181,8 @@ static const optionChoice_t choicesBloodReflections[] =
 	{ 1, "Dynamic ( SSR )" },
 };
 
-// ---- GTAO ( 2026-12-03 ): the Ambient Occlusion section's lists. A row of GTAO's that reads -1 follows the Quality row ----
-static const optionChoice_t choicesAoMethod[] =
-{
-	{ 0, "SSAO" },
-	{ 1, "GTAO" },
-};
-
+// ---- GTAO ( 2026-12-03 ): the Ambient Occlusion section's lists. The occlusion is GTAO ( Passes/GtaoPass.h; the SSAO it
+// replaced is removed, the owner's order ). A row that reads By Quality or -1 follows the Quality row ----
 static const optionChoice_t choicesGtaoQuality[] =
 {
 	{ 0, "Low" },
@@ -271,7 +266,6 @@ static const char* NEEDS_TAA = "Needs Yes or TAA.";		// TRACK J ( WP-J32 ): Yes 
 static const char* NEEDS_SSAA = "Needs SSAA.";		// TRACK J ( WP-J32; WP-J17: SSAA alone )
 static const char* NEEDS_MSAA = "Needs Yes or MSAA.";		// TRACK J ( WP-J17 )
 static const char* NEEDS_BLOOM = "Needs Bloom on.";
-static const char* NEEDS_GTAO = "Needs the GTAO method.";		// GTAO ( 2026-12-03 )
 // ---- WP-J21, WP-J24: the bloom's gate and its convolution ----
 static const char* NEEDS_FFT = "Needs Fourier Bloom on.";
 static const char* NEEDS_EMITTERS = "Needs Bloom From set to Emitters and Fog.";	// WP-J27
@@ -560,55 +554,46 @@ static void BuildTable()
 	AddSection( "Ambient Occlusion", 1 );
 	Toggle( "Ambient Occlusion", "r_useSSAO" ).Summary( "" )
 	.Desc( "Darkens creases, corners and the places where things touch, in the ambient light." );
-	// ---- GTAO ( 2026-12-03 ): the method, then each method's own rows ----
-	Choice( "Method", "r_aoMethod", choicesAoMethod ).Summary( "" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
-	.Desc( "SSAO counts nearby depth samples that stand in front of a point. GTAO finds the horizon the surroundings raise round each point and darkens by the sky it hides: truer shapes, finer contact shadows." );
-	Slider( "Radius", "r_ssaoRadiusWorld", 0.25f, 3.0f, 0.05f, "%.2f m" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 0 ), "Needs the SSAO method." )
-	.Desc( "How far round a point the occlusion looks: larger darkens broader areas, smaller only tight creases." );
-	Slider( "Intensity", "r_ssaoAmount", 1.0f, 10.0f, 0.1f, "%.1f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 0 ), "Needs the SSAO method." )
-	.Desc( "How dark the occluded places get." );
-	Slider( "Contrast", "r_ssaoPowerExponent", 0.5f, 4.0f, 0.1f, "%.1f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 0 ), "Needs the SSAO method." )
-	.Desc( "Higher keeps the darkening in the deepest corners and clears it elsewhere; lower spreads a softer grey." );
-
-	Choice( "GTAO Quality", "r_gtaoQuality", choicesGtaoQuality ).Summary( "" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
-	.Desc( "Low searches a quarter of the pixels and upscales; Medium every second pixel in a checkerboard; High every pixel with more samples; Ultra adds visibility bitmasks and averages over the frames." );
-	Slider( "GTAO Radius", "r_gtaoRadius", 0.1f, 3.0f, 0.05f, "%.2f m" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	// ---- GTAO ( 2026-12-03 ): quality first ( low to ultra ), then the look, then each lane of the quality for those who want it ----
+	Choice( "Quality", "r_gtaoQuality", choicesGtaoQuality ).Summary( "" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Low searches a quarter of the pixels and upscales: the fastest. Medium searches every second pixel, the other half the next frame. High searches every pixel with more samples. Ultra adds visibility bitmasks and a surface-aligned filter: the truest and by far the dearest." );
+	Slider( "Radius", "r_gtaoRadius", 0.1f, 3.0f, 0.05f, "%.2f m" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "How far round a point occluders are looked for: larger darkens broader areas, smaller only tight creases." );
-	Slider( "GTAO Intensity", "r_gtaoIntensity", 0.0f, 2.0f, 0.05f, "%.2f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Slider( "Intensity", "r_gtaoIntensity", 0.0f, 2.0f, 0.05f, "%.2f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "How much of the computed darkening is applied." );
-	Slider( "GTAO Contrast", "r_gtaoPower", 0.5f, 5.0f, 0.1f, "%.1f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Slider( "Contrast", "r_gtaoPower", 0.5f, 5.0f, 0.1f, "%.1f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Higher deepens the occluded places; lower leaves a softer grey." );
-	Choice( "Resolution", "r_gtaoResolution", choicesGtaoResolution ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Choice( "Resolution", "r_gtaoResolution", choicesGtaoResolution ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "How many pixels are searched: Half is a checkerboard filled from its neighbours in the same frame, Quarter is upscaled. Halves and quarters the search's cost." );
-	SliderInt( "Slices", "r_gtaoSlices", -1, 9, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	SliderInt( "Slices", "r_gtaoSlices", -1, 9, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Directions searched through each pixel; -1 follows Quality. More gives a smoother, steadier result for the same radius." );
-	SliderInt( "Steps", "r_gtaoSteps", -1, 16, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	SliderInt( "Steps", "r_gtaoSteps", -1, 16, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Depth samples along each side of a slice; -1 follows Quality. More finds small occluders inside the radius." );
-	Choice( "Search", "r_gtaoBitmask", choicesGtaoSearch ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Choice( "Search", "r_gtaoBitmask", choicesGtaoSearch ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Horizons treats everything behind a depth sample as solid. Visibility Bitmasks gives each sample a thickness, so light passes behind rails, bars and pipes and they stop casting halos; it wants more steps." );
-	Slider( "Thickness", "r_gtaoThickness", 0.02f, 2.0f, 0.01f, "%.2f m" ).Flags( OPTF_LOG | OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Slider( "Thickness", "r_gtaoThickness", 0.02f, 2.0f, 0.01f, "%.2f m" ).Flags( OPTF_LOG | OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Visibility Bitmasks: how thick each visible surface is taken to be." );
-	Choice( "Thickness Grows", "r_gtaoThicknessMode", choicesGtaoThickness ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Choice( "Thickness Grows", "r_gtaoThicknessMode", choicesGtaoThickness ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Uniform: the same thickness everywhere. Linear: the thickness set holds at 5 m and grows with the distance from the eye." );
-	Toggle( "Falloff", "r_gtaoFalloff" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Toggle( "Falloff", "r_gtaoFalloff" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "An occluder counts less as it nears the radius. Off keeps more contrast in crevices ( meant for Visibility Bitmasks )." );
-	Choice( "Denoising", "r_gtaoDenoise", choicesGtaoDenoise ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Choice( "Denoising", "r_gtaoDenoise", choicesGtaoDenoise ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Spatial smooths within the frame and stops at depth edges. Temporal averages over the frames: it follows the camera, drops what was hidden, and cuts trails behind moving things." );
-	Choice( "Spatial Filter", "r_gtaoSpatialKernel", choicesGtaoKernel ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Choice( "Spatial Filter", "r_gtaoSpatialKernel", choicesGtaoKernel ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Surface-Aligned squeezes the filter to each surface's lean, so slanted floors keep their detail; it costs more." );
-	Choice( "Spatial Strength", "r_gtaoSpatialPasses", choicesGtaoPasses ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Choice( "Spatial Strength", "r_gtaoSpatialPasses", choicesGtaoPasses ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Passes of the spatial filter: one, two or three." );
-	Choice( "Upscaler", "r_gtaoUpscale", choicesGtaoUpscale ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Choice( "Upscaler", "r_gtaoUpscale", choicesGtaoUpscale ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Quarter resolution's way back: Lanczos follows the occlusion's edges with twelve depth-weighted taps, Bilateral blends the four nearest." );
-	Slider( "Least Radius on Screen", "r_gtaoMinRadiusPixels", 0.0f, 64.0f, 1.0f, "%.0f px" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Slider( "Least Radius on Screen", "r_gtaoMinRadiusPixels", 0.0f, 64.0f, 1.0f, "%.0f px" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "The search never shrinks under this many pixels, so distant surfaces keep some occlusion; 0 lets it shrink away." );
-	Slider( "Fade Start", "r_gtaoFadeStart", 0.0f, 200.0f, 1.0f, "%.0f m" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Slider( "Fade Start", "r_gtaoFadeStart", 0.0f, 200.0f, 1.0f, "%.0f m" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Where the occlusion begins to fade out with distance." );
-	Slider( "Fade End", "r_gtaoFadeEnd", 0.0f, 400.0f, 1.0f, "%.0f m" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Slider( "Fade End", "r_gtaoFadeEnd", 0.0f, 400.0f, 1.0f, "%.0f m" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Where it is gone, and no longer computed; 0 is no fade." );
-	Toggle( "Dithering", "r_gtaoDither" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Toggle( "Dithering", "r_gtaoDither" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Breaks up banding in smooth gradients of the occlusion." );
-	Choice( "View Weapon", "r_gtaoWeapon", choicesGtaoWeapon ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_aoMethod", V( 1 ), NEEDS_GTAO )
+	Choice( "View Weapon", "r_gtaoWeapon", choicesGtaoWeapon ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Whether your weapon and hands take occlusion and cast it on the world. A material does the same for its surfaces with the keywords aoNoReceive and aoNoCast." );
 	// ---- GTAO end ----
 

@@ -44,7 +44,7 @@ static const float GTAO_DENOISE_BLUR_BETA	= 1.2f;
 static const float GTAO_NO_FALLOFF_RANGE	= 0.05f;	// "falloff off": the last twentieth of the radius still ramps, so the cut does not alias
 static const float GTAO_LINEAR_THICKNESS_AT	= 5.0f;		// metres: where the linear thickness equals the uniform one
 
-idCVar r_gtaoQuality( "r_gtaoQuality", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "GTAO's quality level: 0 = low ( a quarter of the pixels, 2 slices x 2 steps ), 1 = medium ( every second pixel, 2 x 2 ), 2 = high ( every pixel, 3 x 3 ), 3 = ultra ( every pixel, 4 x 4, visibility bitmasks, filtered over the frames )", 0, 3 );
+idCVar r_gtaoQuality( "r_gtaoQuality", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "ambient occlusion's quality, all filtered in space and over the frames: 0 = low ( a quarter of the pixels, 2 slices x 2 steps, upscaled ), 1 = medium ( every second pixel, the other half the next frame, 2 x 2 ), 2 = high ( every pixel, 3 x 3 ), 3 = ultra ( every pixel, 4 x 4, visibility bitmasks, the surface-aligned filter twice )", 0, 3 );
 static idCVar r_gtaoResolution( "r_gtaoResolution", "-1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "GTAO is searched at: 0 = every pixel, 1 = every second pixel in a checkerboard, filled in the same frame, 2 = a quarter of the pixels, upscaled; -1 = the quality level's", -1, 2 );
 static idCVar r_gtaoSlices( "r_gtaoSlices", "-1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "GTAO's slices through each pixel ( directions on screen ), 1 to 9; -1 = the quality level's", -1, 9 );
 static idCVar r_gtaoSteps( "r_gtaoSteps", "-1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "GTAO's depth samples along each side of a slice, 1 to 16; -1 = the quality level's", -1, 16 );
@@ -67,13 +67,16 @@ static idCVar r_gtaoMaxRadiusPixels( "r_gtaoMaxRadiusPixels", "256", CVAR_RENDER
 static idCVar r_gtaoFadeStart( "r_gtaoFadeStart", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO fades out from this distance, in meters", 0.0f, 10000.0f );
 static idCVar r_gtaoFadeEnd( "r_gtaoFadeEnd", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO is gone ( and not computed ) past this distance, in meters; 0 = no fade", 0.0f, 10000.0f );
 static idCVar r_gtaoDither( "r_gtaoDither", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "GTAO's term is dithered by under one step of its 8 bits, so its gradients do not band" );
-static idCVar r_gtaoTemporalFrames( "r_gtaoTemporalFrames", "64", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "GTAO's filter over the frames: the most frames a still pixel averages ( fewer in motion ); more is steadier and follows a slow change of occlusion later", 2, 255 );
+static idCVar r_gtaoTemporalFrames( "r_gtaoTemporalFrames", "64", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "GTAO's filter over the frames: the most frames a still pixel averages ( fewer in motion ); more is steadier and follows a slow change of occlusion later", 2, 192 );
 static idCVar r_gtaoTemporalClamp( "r_gtaoTemporalClamp", "0.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO's filter over the frames: how far the history may stand outside this frame's range round the pixel; lower follows moving occlusion faster and averages noise less", 0.0f, 1.0f );
 
-// the quality levels: resolution, slices, steps, bitmask, spatial, temporal, spatial passes, kernel, Lanczos upscale
+// The quality levels: resolution, slices, steps, bitmask, spatial, temporal, spatial passes, kernel, Lanczos upscale.
+// Measured 2026-12-03 ( README of plans/renderer-upgrade/gtao-2026-12-03 ): low and medium cost less than the SSAO pass
+// they replaced, high about one and a half times it. Low takes the four-tap upscale: after the temporal filter the
+// twelve-tap one showed next to no gain for a third more of the level's cost
 static const gtaoSettings_t gtaoQualityLevels[4] =
 {
-	{ GTAO_RES_QUARTER, 2, 2, false, true, true, 1, 0, true },
+	{ GTAO_RES_QUARTER, 2, 2, false, true, true, 1, 0, false },
 	{ GTAO_RES_CHECKER, 2, 2, false, true, true, 1, 0, true },
 	{ GTAO_RES_FULL, 3, 3, false, true, true, 1, 0, true },
 	{ GTAO_RES_FULL, 4, 4, true, true, true, 2, 1, true }
@@ -152,10 +155,10 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 		common->Warning( "GtaoPass: the device cannot write R16F or R8 from a shader; GTAO is not drawn" );
 		return;
 	}
-	m_HistorySupported = ( m_Device->queryFormatSupport( nvrhi::Format::RG16_UNORM ) & need ) == need;
+	m_HistorySupported = ( m_Device->queryFormatSupport( nvrhi::Format::R16_UNORM ) & need ) == need;
 	if( !m_HistorySupported )
 	{
-		common->Warning( "GtaoPass: the device cannot write RG16 from a shader; GTAO is not filtered over the frames" );
+		common->Warning( "GtaoPass: the device cannot write R16 from a shader; GTAO is not filtered over the frames" );
 	}
 
 	const idList<shaderMacro_t> noMacros;
@@ -207,7 +210,8 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 		nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 2 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 3 ),
-		nvrhi::BindingLayoutItem::Texture_UAV( 4 )		// ... to level 4
+		nvrhi::BindingLayoutItem::Texture_UAV( 4 ),		// ... to level 4
+		nvrhi::BindingLayoutItem::Texture_UAV( 5 )		// _gtaoShade
 	};
 	m_DepthLayout = m_Device->createBindingLayout( depthDesc );
 
@@ -347,6 +351,7 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 	{
 		m_Sets.Clear();
 		m_Depth[0] = m_Depth[1] = nullptr;
+		m_Shade[0] = m_Shade[1] = nullptr;
 		m_DepthIndex = 0;
 		m_Work[0] = m_Work[1] = nullptr;
 		m_Edges = nullptr;
@@ -356,7 +361,7 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		m_RenderSize[0] = renderWidth;
 		m_RenderSize[1] = renderHeight;
 		m_Resolution = settings.resolution;
-		// quarter resolution works on depth level 1: its size
+		// quarter resolution works on blocks of four pixels: half the size each way ( _gtaoShade's, and depth level 1's )
 		m_GridSize[0] = ( settings.resolution == GTAO_RES_QUARTER ) ? ( renderWidth >> 1 ) : renderWidth;
 		m_GridSize[1] = ( settings.resolution == GTAO_RES_QUARTER ) ? ( renderHeight >> 1 ) : renderHeight;
 
@@ -373,6 +378,13 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		desc.debugName = "_gtaoDepth0";
 		m_Depth[0] = m_Device->createTexture( desc );
 
+		// what quarter resolution shades: always there ( the depth stage's layout names it ), written only at quarter resolution
+		desc.width = Max( 1, renderWidth >> 1 );
+		desc.height = Max( 1, renderHeight >> 1 );
+		desc.mipLevels = 1;
+		desc.debugName = "_gtaoShade0";
+		m_Shade[0] = m_Device->createTexture( desc );
+
 		desc.width = m_GridSize[0];
 		desc.height = m_GridSize[1];
 		desc.mipLevels = 1;
@@ -384,7 +396,7 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		desc.debugName = "_gtaoEdges";
 		m_Edges = m_Device->createTexture( desc );
 
-		if( !m_Depth[0] || !m_Work[0] || !m_Work[1] || !m_Edges )
+		if( !m_Depth[0] || !m_Shade[0] || !m_Work[0] || !m_Work[1] || !m_Edges )
 		{
 			m_Depth[0] = nullptr;
 			return false;
@@ -401,7 +413,7 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		desc.width = m_GridSize[0];
 		desc.height = m_GridSize[1];
 		desc.mipLevels = 1;
-		desc.format = nvrhi::Format::RG16_UNORM;
+		desc.format = nvrhi::Format::R16_UNORM;
 		desc.debugName = "_gtaoHistory0";
 		m_History[0] = m_Device->createTexture( desc );
 		desc.debugName = "_gtaoHistory1";
@@ -413,12 +425,18 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		desc.format = nvrhi::Format::R16_FLOAT;
 		desc.debugName = "_gtaoDepth1";
 		m_Depth[1] = m_Device->createTexture( desc );
+		desc.width = Max( 1, m_RenderSize[0] >> 1 );
+		desc.height = Max( 1, m_RenderSize[1] >> 1 );
+		desc.mipLevels = 1;
+		desc.debugName = "_gtaoShade1";
+		m_Shade[1] = m_Device->createTexture( desc );
 		m_HistoryFrame = -1;
 		m_HistoryIndex = 0;
-		if( !m_History[0] || !m_History[1] || !m_Depth[1] )
+		if( !m_History[0] || !m_History[1] || !m_Depth[1] || !m_Shade[1] )
 		{
 			m_History[0] = m_History[1] = nullptr;
 			m_Depth[1] = nullptr;
+			m_Shade[1] = nullptr;
 			m_DepthIndex = 0;
 			return false;
 		}
@@ -429,6 +447,7 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		m_Sets.Clear();
 		m_History[0] = m_History[1] = nullptr;
 		m_Depth[1] = nullptr;
+		m_Shade[1] = nullptr;
 		m_DepthIndex = 0;
 		m_HistoryFrame = -1;
 	}
@@ -578,7 +597,7 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 	}
 	memcpy( constants.reproject, frame.reproject, sizeof( constants.reproject ) );
 
-	constants.temporalParms[0] = ( float )idMath::ClampInt( 2, 255, r_gtaoTemporalFrames.GetInteger() ) - 1.0f;	// the history's share; this frame is the last one
+	constants.temporalParms[0] = ( float )idMath::ClampInt( 2, 192, r_gtaoTemporalFrames.GetInteger() ) - 1.0f;	// the history's share; this frame is the last one
 	constants.temporalParms[1] = idMath::ClampFloat( 0.0f, 1.0f, r_gtaoTemporalClamp.GetFloat() ) / GTAO_TERM_SCALE;	// in the stored term's scale
 	constants.temporalParms[2] = 0.02f;			// a history texel within 2 % of the distance the pixel had ( plus the slope )
 	constants.temporalParms[3] = 1.0f / 16.0f;	// sixteen pixels of motion a frame leave the shortest history ...
@@ -591,11 +610,13 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 
 	const int maskFlag = ( frame.mask != NULL ) ? GTAO_FLAG_MASK : 0;
 	nvrhi::ITexture* mask = ( frame.mask != NULL ) ? frame.mask : m_CommonPasses->m_BlackTexture.Get();
+	// what the stages after the depth shade: depth level 0, or at quarter resolution _gtaoShade; last frame's for the
+	// temporal filter is the other of the pair
 	const nvrhi::TextureSubresourceSet level0( 0, 1, 0, 1 );
-	const nvrhi::TextureSubresourceSet level1( 1, 1, 0, 1 );
-	const nvrhi::TextureSubresourceSet& shadedLevel = quarter ? level1 : level0;
+	nvrhi::ITexture* shaded = quarter ? m_Shade[m_DepthIndex].Get() : depthLevels;
+	nvrhi::ITexture* shadedBefore = quarter ? m_Shade[1 - m_DepthIndex].Get() : m_Depth[1 - m_DepthIndex].Get();
 
-	// the view in the working grid ( level 1 at quarter resolution: a texel of two pixels, counted from the images' corner )
+	// the view in the working grid ( at quarter resolution a texel of two pixels, counted from the images' corner )
 	const int gridX1 = quarter ? ( x1 >> 1 ) : x1;
 	const int gridY1 = quarter ? ( y1 >> 1 ) : y1;
 	const int gridW = quarter ? Min( ( ( x1 + vw - 1 ) >> 1 ) + 1, m_GridSize[0] ) - gridX1 : vw;
@@ -613,7 +634,8 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 			nvrhi::BindingSetItem::Texture_UAV( 1, depthLevels, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 1, 1, 0, 1 ) ),
 			nvrhi::BindingSetItem::Texture_UAV( 2, depthLevels, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 2, 1, 0, 1 ) ),
 			nvrhi::BindingSetItem::Texture_UAV( 3, depthLevels, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 3, 1, 0, 1 ) ),
-			nvrhi::BindingSetItem::Texture_UAV( 4, depthLevels, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 4, 1, 0, 1 ) )
+			nvrhi::BindingSetItem::Texture_UAV( 4, depthLevels, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 4, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_UAV( 5, m_Shade[m_DepthIndex] )
 		};
 		nvrhi::BindingSetHandle set = m_Sets.GetOrCreateBindingSet( setDesc, m_DepthLayout );
 		if( !set )
@@ -624,7 +646,7 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 		const int ay = y1 & ~15;
 		constants.workParms[0] = ax >> 1;
 		constants.workParms[1] = ay >> 1;
-		constants.countParms[2] = maskFlag;
+		constants.countParms[2] = maskFlag | ( quarter ? GTAO_FLAG_SHADE : 0 );
 		// a thread is a 2 x 2 of pixels
 		Dispatch( commandList, m_DepthPipeline, set, constants, ( x1 + vw - ax + 1 ) >> 1, ( y1 + vh - ay + 1 ) >> 1, 8 );
 	}
@@ -636,7 +658,7 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 		{
 			nvrhi::BindingSetItem::ConstantBuffer( 0, m_Constants ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, depthLevels ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, depthLevels, nvrhi::Format::UNKNOWN, shadedLevel ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, shaded, nvrhi::Format::UNKNOWN, level0 ),
 			nvrhi::BindingSetItem::Texture_SRV( 2, frame.normals ),
 			nvrhi::BindingSetItem::Texture_SRV( 3, frame.noise ),
 			nvrhi::BindingSetItem::Texture_SRV( 4, mask ),
@@ -694,7 +716,7 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 			nvrhi::BindingSetItem::ConstantBuffer( 0, m_Constants ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, m_Work[source] ),
 			nvrhi::BindingSetItem::Texture_SRV( 1, m_Edges ),
-			nvrhi::BindingSetItem::Texture_SRV( 2, depthLevels, nvrhi::Format::UNKNOWN, shadedLevel ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, shaded, nvrhi::Format::UNKNOWN, level0 ),
 			nvrhi::BindingSetItem::Texture_SRV( 3, frame.normals ),
 			nvrhi::BindingSetItem::Sampler( 0, m_CommonPasses->m_PointClampSampler ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, out )
@@ -737,9 +759,9 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 		{
 			nvrhi::BindingSetItem::ConstantBuffer( 0, m_Constants ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, m_Work[source] ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, depthLevels, nvrhi::Format::UNKNOWN, shadedLevel ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, shaded, nvrhi::Format::UNKNOWN, level0 ),
 			nvrhi::BindingSetItem::Texture_SRV( 2, previous ),
-			nvrhi::BindingSetItem::Texture_SRV( 3, m_Depth[1 - m_DepthIndex], nvrhi::Format::UNKNOWN, shadedLevel ),
+			nvrhi::BindingSetItem::Texture_SRV( 3, shadedBefore, nvrhi::Format::UNKNOWN, level0 ),
 			nvrhi::BindingSetItem::Sampler( 0, m_CommonPasses->m_PointClampSampler ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, current ),
 			nvrhi::BindingSetItem::Texture_UAV( 1, out )
@@ -781,7 +803,7 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 		{
 			nvrhi::BindingSetItem::ConstantBuffer( 0, m_Constants ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, m_Work[source] ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, depthLevels, nvrhi::Format::UNKNOWN, level1 ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, shaded ),
 			nvrhi::BindingSetItem::Texture_SRV( 2, depthLevels, nvrhi::Format::UNKNOWN, level0 ),
 			nvrhi::BindingSetItem::Sampler( 0, m_CommonPasses->m_PointClampSampler ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, frame.dest )
@@ -824,7 +846,7 @@ void GtaoPass::PrintImages() const
 	}
 	const int64 depthBytes = ( int64 )m_RenderSize[0] * m_RenderSize[1] * 2 * 4 / 3 * ( m_Depth[1] ? 2 : 1 );
 	const int64 gridBytes = ( int64 )m_GridSize[0] * m_GridSize[1];
-	const int64 historyBytes = m_History[0] ? gridBytes * 4 * 2 : 0;
+	const int64 historyBytes = m_History[0] ? gridBytes * 2 * 2 : 0;
 	common->Printf( "GTAO: render size %d x %d, working size %d x %d; _gtaoDepth %.1f MB, the term and edges %.1f MB, history %.1f MB%s\n",
 					m_RenderSize[0], m_RenderSize[1], m_GridSize[0], m_GridSize[1],
 					depthBytes / ( 1024.0f * 1024.0f ), gridBytes * 3 / ( 1024.0f * 1024.0f ), historyBytes / ( 1024.0f * 1024.0f ),
@@ -840,7 +862,7 @@ void GtaoPass::ImagesCommand()
 {
 	if( backEnd.gtaoPass == NULL )
 	{
-		common->Printf( "gtaoImages: no GTAO pass ( r_aoMethod 0, or ambient occlusion is off )\n" );
+		common->Printf( "gtaoImages: no GTAO pass ( ambient occlusion is off, r_useSSAO 0 )\n" );
 	}
 	else
 	{

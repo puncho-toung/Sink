@@ -37,26 +37,33 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 //   The checkerboard. With this filter on, the search shades the other half of the pixels each frame; a pixel it skipped
 //   this frame keeps its history ( held inside this frame's range ) and takes the fill's value only where it has none, so
 //   after two frames every pixel holds searched values and the fill's pattern is gone.
-// History, two 16-bit lanes: the term / 1.5, and the frames it holds / 255. Last frame's depth is last frame's _gtaoDepth:
-// the pass keeps two and writes them in turn.
+// History, 16 bits a texel ( two 16-bit lanes cost 46 microseconds more a frame at 1080p ): the term / 1.5 in the upper
+// 12, and in the lower 4 a level that stands for the frames it holds, on a scale that reaches 192 ( g_HistoryFrames ). Both
+// are rounded by a noise that moves each frame: a count between two levels takes the upper one that often, so its mean is
+// exact, and a slow average is not held back by the term's rounding. Last frame's depth is last frame's _gtaoDepth: the
+// pass keeps two and writes them in turn.
 
 #include "vulkan.hlsli"
 #include "builtin/SSAO/gtao.inc.hlsl"
 
 // *INDENT-OFF*
 Texture2D<float>	t_AO		: register( t0 );	// this frame's term / 1.5
-Texture2D<float>	t_Center	: register( t1 );	// the shaded level's distance
-Texture2D<float2>	t_History	: register( t2 );	// last frame's history
-Texture2D<float>	t_PrevDepth	: register( t3 );	// last frame's shaded level
+Texture2D<float>	t_Center	: register( t1 );	// the distance the pass shades at ( level 0, or _gtaoShade )
+Texture2D<float>	t_History	: register( t2 );	// last frame's history
+Texture2D<float>	t_PrevDepth	: register( t3 );	// last frame's of the same
 SamplerState		s_Point		: register( s0 );
-VK_IMAGE_FORMAT( "rg16" ) RWTexture2D<float2>	u_History	: register( u0 );
+VK_IMAGE_FORMAT( "r16" ) RWTexture2D<float>	u_History	: register( u0 );
 VK_IMAGE_FORMAT( "r8" ) RWTexture2D<float>	u_Out		: register( u1 );
 // *INDENT-ON*
 
+// the frames a history level stands for; level 0 is no history
+static const float g_HistoryFrames[16] = { 0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0, 192.0 };
+
 // x the term / 1.5, y the frames it holds
-float2 GtaoUnpackHistory( float2 stored )
+float2 GtaoUnpackHistory( float stored )
 {
-	return float2( stored.x, floor( stored.y * 255.0 + 0.5 ) );
+	const uint v = uint( stored * 65535.0 + 0.5 );
+	return float2( float( v >> 4 ) * ( 1.0 / 4095.0 ), g_HistoryFrames[v & 15u] );
 }
 
 [numthreads( 8, 8, 1 )]
@@ -148,9 +155,23 @@ void main( uint2 threadId : SV_DispatchThreadID )
 		}
 	}
 
-	// the history: the term, and the frames it now holds ( a fill with no history counts as one, so it is replaced fast )
-	const float storedFrames = clamp( floor( frames + added + 0.5 ), 1.0, 255.0 );
-	u_History[pixel] = float2( saturate( result ), storedFrames * ( 1.0 / 255.0 ) );
+	// the history: the term, and the frames it now holds ( a fill with no history counts as one, so it is replaced fast ),
+	// each rounded to its bits by its own noise of this pixel and frame
+	const float2 seed = float2( pixel ) + 0.5 + 5.588238 * float( g_Gtao.workParms.w );
+	const float roundTerm = GtaoGradientNoise( seed );
+	const float roundFrames = GtaoGradientNoise( seed.yx + 17.0 );
+	const float heldFrames = clamp( frames + added, 1.0, g_HistoryFrames[15] );
+	uint level = 1u;
+	[unroll]
+	for( uint i = 2u; i < 16u; i++ )
+	{
+		level = ( heldFrames >= g_HistoryFrames[i] ) ? i : level;
+	}
+	const uint above = min( level + 1u, 15u );
+	const float share = ( heldFrames - g_HistoryFrames[level] ) / max( g_HistoryFrames[above] - g_HistoryFrames[level], 1.0 );
+	level = ( roundFrames < share ) ? above : level;
+	const float storedTerm = min( floor( saturate( result ) * 4095.0 + roundTerm ), 4095.0 );
+	u_History[pixel] = ( storedTerm * 16.0 + float( level ) ) * ( 1.0 / 65535.0 );
 
 	// the last stage writes the finished term; before quarter resolution's upscale, the term as the other stages store it
 	u_Out[pixel] = ( g_Gtao.countParms.z & GTAO_FLAG_FINAL ) ? GtaoFinish( result * GTAO_TERM_SCALE, pixel ) : result;
