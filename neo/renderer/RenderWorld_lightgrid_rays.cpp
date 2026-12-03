@@ -2334,7 +2334,28 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	{
 		rb.timers[i] = device->createTimerQuery();
 	}
-	return rb.tracePipeline != NULL && rb.standinPipeline != NULL && rb.shadePipeline[0] != NULL && rb.shadePipeline[1] != NULL && rb.resolvePipeline != NULL && rb.bouncePipeline != NULL;
+	// review stage 1 ( Q5-F1 ): all or nothing, so that the early out above ( the trace pipeline alone ) means every
+	// pipeline and timer exists; a partial set is dropped here, not left for a second call to bind a NULL pipeline
+	const bool ok = rb.sceneLayout != NULL && rb.resolveLayout != NULL && rb.tracePipeline != NULL && rb.standinPipeline != NULL &&
+					rb.shadePipeline[0] != NULL && rb.shadePipeline[1] != NULL && rb.resolvePipeline != NULL && rb.bouncePipeline != NULL &&
+					rb.timers[0] != NULL && rb.timers[1] != NULL && rb.timers[2] != NULL;
+	if( !ok )
+	{
+		common->Printf( "rays: the bake's pipelines or timer queries could not be made\n" );
+		rb.tracePipeline = NULL;
+		rb.standinPipeline = NULL;
+		rb.shadePipeline[0] = NULL;
+		rb.shadePipeline[1] = NULL;
+		rb.resolvePipeline = NULL;
+		rb.bouncePipeline = NULL;
+		rb.sceneLayout = NULL;
+		rb.resolveLayout = NULL;
+		for( int i = 0; i < 3; i++ )
+		{
+			rb.timers[i] = NULL;
+		}
+	}
+	return ok;
 }
 
 int R_RayBakeBatchProbes( int faceSize, int sub )
