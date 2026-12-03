@@ -930,7 +930,11 @@ static bool R_MediaPlacementSeen( const viewDef_t* viewDef, const idRenderMediaL
 	{
 		return true;
 	}
-	const idBounds p( def->worldBounds[0] - pad, def->worldBounds[1] + pad );		// review L-16; S2-A4: the frame's z only
+	// review L-16; S2-A4: the floor test takes the frame's z pad. The plan keeps patch 16's 32: this box also cuts the placement's work
+	// on the screen ( the fog pass's screenRects ), at portal-area precision, while the lookup's filter reads a froxel column past the
+	// fog's edge ( without it a spawned ellipsoid lost 1/255 on 1,076 pixels at an area's edge, S2/spawn.spec s_keys )
+	const idVec3 plan( Max( pad.x, MEDIA_CULL_PAD ), Max( pad.y, MEDIA_CULL_PAD ), pad.z );
+	const idBounds p( def->worldBounds[0] - plan, def->worldBounds[1] + plan );
 	idScreenRect r;
 	r.Clear();
 	for( int i = 0; i < world->numPortalAreas; i++ )
