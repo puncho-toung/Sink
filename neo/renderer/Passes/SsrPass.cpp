@@ -88,6 +88,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	m_WakeDiscardBefore = 0;
 	m_Sleeping = false;
 	m_ResolvedZero = false;
+	m_FreshTraced = false;		// review K-b, stage 2, 5
 
 	static const char* passSuffixes[4] = { "_depth0", "_depth", "_color0", "_color" };
 	static const char* passValues[4] = { "0", "1", "2", "3" };
@@ -303,18 +304,21 @@ static void SsrColorSizes( int viewWidth, int viewHeight, int sizes[SSR_COLOR_LE
 	}
 }
 
-bool SsrPass::MakeImages( int renderWidth, int renderHeight )
+bool SsrPass::MakeImages( int renderWidth, int renderHeight, bool traced )
 {
-	if( m_Depth && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight )
+	// review K-b, stage 2, 5: the images of this size are made ( m_RenderSize is set only when they are ); a view that traces
+	// adds the pyramid's, trace's and resolve's images to a chain a blood-only view made, and keeps them to the next release
+	// ( a map load or r_ssr 0, as K5b's ), so turning between a mirror and a pool makes nothing again
+	if( m_RenderSize[0] > 0 && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight )
 	{
-		return true;
+		return !traced || m_Depth || MakeTracedImages();
 	}
 	ReleaseImages();
 	if( renderWidth < 2 || renderHeight < 2 )
 	{
 		return false;
 	}
-	return MakeImagesAt( renderWidth, renderHeight );
+	return MakeImagesAt( renderWidth, renderHeight, traced );
 }
 
 /*
@@ -378,23 +382,13 @@ void SsrPass::ReleaseImages()
 SsrPass::MakeImagesAt
 ========================
 */
-bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight )
+bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight, bool traced )
 {
-	// the capacity: the sizes of a view that fills the render-size images ( SetViewSizes gives each view its own, never more )
-	SetViewSizes( renderWidth, renderHeight );
-
 	nvrhi::TextureDesc desc;
 	desc.dimension = nvrhi::TextureDimension::Texture2D;
 	desc.isUAV = true;
 	desc.initialState = nvrhi::ResourceStates::ShaderResource;
 	desc.keepInitialState = true;
-
-	desc.width = m_DepthSize[0][0];
-	desc.height = m_DepthSize[0][1];
-	desc.mipLevels = SSR_DEPTH_LEVELS;
-	desc.format = nvrhi::Format::R32_FLOAT;
-	desc.debugName = "_ssrDepth";
-	m_Depth = m_Device->createTexture( desc );
 
 	// the chain's levels round up ( ceil ), the hardware's mips round down, and each level has one more column and row, a
 	// copy of its last ( BuildColor ), so a filtered tap at the view's edge reads the edge and nothing past it: level 0 is
@@ -410,36 +404,70 @@ bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight )
 	desc.debugName = "_ssrColor";
 	m_Color = m_ColorSupported ? m_Device->createTexture( desc ) : nullptr;
 
-	// ---- TRACK K ( WP-K5 ): the trace's result at half the render size, the resolve's at the render size ----
-	desc.mipLevels = 1;
-	desc.format = nvrhi::Format::RGBA16_FLOAT;
-	desc.width = ( renderWidth + 1 ) / 2;
-	desc.height = ( renderHeight + 1 ) / 2;
-	desc.debugName = "_ssrTrace";
-	m_Trace = m_Device->createTexture( desc );
-	desc.width = renderWidth;
-	desc.height = renderHeight;
-	desc.debugName = "_ssrResolved";
-	m_Resolved = m_Device->createTexture( desc );
-	if( !m_Trace || !m_Resolved )
-	{
-		m_Depth = nullptr;
-	}
-	// ---- TRACK K end ----
-
-	if( !m_Depth || ( m_ColorSupported && !m_Color ) )
+	if( m_ColorSupported && !m_Color )
 	{
 		common->Warning( "SsrPass: the device could not make the reflections' images ( %i x %i )", renderWidth, renderHeight );
-		m_Depth = nullptr;
 		m_Color = nullptr;
 		m_Debug = nullptr;
-		m_Trace = nullptr;			// TRACK K ( WP-K5 )
-		m_Resolved = nullptr;
 		return false;
 	}
 	m_RenderSize[0] = renderWidth;
 	m_RenderSize[1] = renderHeight;
 	m_Fresh = true;
+	// review K-b, stage 2, 5: the pyramid's, trace's and resolve's images only for a view that traces
+	return !traced || MakeTracedImages();
+}
+
+/*
+========================
+SsrPass::MakeTracedImages
+
+Review K-b, stage 2, 5: the images a view that traces needs beside the chain, at the render size the chain was made for:
+the pyramid, the trace's result at half the render size and the resolve's at the render size. A view whose only reader is
+the blood stage needs none of them ( the stage reads the chain, the engine's depth and normals ): 22.6 MB at 1920 x 1080,
+89.7 MB at 3840 x 2160 not held in a map with blood and no tagged material
+========================
+*/
+bool SsrPass::MakeTracedImages()
+{
+	// the capacity: the sizes of a view that fills the render-size images ( SetViewSizes gives each view its own, never more )
+	SetViewSizes( m_RenderSize[0], m_RenderSize[1] );
+
+	nvrhi::TextureDesc desc;
+	desc.dimension = nvrhi::TextureDimension::Texture2D;
+	desc.isUAV = true;
+	desc.initialState = nvrhi::ResourceStates::ShaderResource;
+	desc.keepInitialState = true;
+
+	desc.width = m_DepthSize[0][0];
+	desc.height = m_DepthSize[0][1];
+	desc.mipLevels = SSR_DEPTH_LEVELS;
+	desc.format = nvrhi::Format::R32_FLOAT;
+	desc.debugName = "_ssrDepth";
+	m_Depth = m_Device->createTexture( desc );
+
+	// ---- TRACK K ( WP-K5 ): the trace's result at half the render size, the resolve's at the render size ----
+	desc.mipLevels = 1;
+	desc.format = nvrhi::Format::RGBA16_FLOAT;
+	desc.width = ( m_RenderSize[0] + 1 ) / 2;
+	desc.height = ( m_RenderSize[1] + 1 ) / 2;
+	desc.debugName = "_ssrTrace";
+	m_Trace = m_Device->createTexture( desc );
+	desc.width = m_RenderSize[0];
+	desc.height = m_RenderSize[1];
+	desc.debugName = "_ssrResolved";
+	m_Resolved = m_Device->createTexture( desc );
+	// ---- TRACK K end ----
+
+	if( !m_Depth || !m_Trace || !m_Resolved )
+	{
+		common->Warning( "SsrPass: the device could not make the reflections' images ( %i x %i )", m_RenderSize[0], m_RenderSize[1] );
+		m_Depth = nullptr;
+		m_Trace = nullptr;
+		m_Resolved = nullptr;
+		return false;
+	}
+	m_FreshTraced = true;
 	return true;
 }
 
@@ -501,14 +529,14 @@ padding ), each level after it from the one before. NVRHI puts the barrier betwe
 reads ( one mip a binding, each tracked apart ). The images' first use clears them whole
 ========================
 */
-bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport )
+bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced )
 {
 	if( !m_Valid || hiZ == NULL )
 	{
 		return false;
 	}
 	const nvrhi::TextureDesc& hiZDesc = hiZ->getDesc();
-	if( !MakeImages( hiZDesc.width, hiZDesc.height ) )
+	if( !MakeImages( hiZDesc.width, hiZDesc.height, traced ) )
 	{
 		return false;
 	}
@@ -525,20 +553,26 @@ bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ
 	commandList->beginMarker( "SSR_Depth" );
 	if( m_Fresh )
 	{
-		commandList->clearTextureFloat( m_Depth, nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
 		if( m_Color )
 		{
 			commandList->clearTextureFloat( m_Color, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		}
+		m_Fresh = false;
+	}
+	if( m_FreshTraced )		// review K-b, stage 2, 5: made apart from the chain's
+	{
+		commandList->clearTextureFloat( m_Depth, nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
 		// TRACK K ( WP-K5 ): the trace's and the resolve's images start empty ( no reflection )
 		commandList->clearTextureFloat( m_Trace, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-		m_Fresh = false;
+		m_FreshTraced = false;
 		m_ResolvedZero = true;
 	}
-	if( m_Sleeping )
+	// K5b form A: asleep, the pyramid waits; review K-b, stage 2, 5: a view that does not trace builds none ( the blood stage
+	// reads the chain and the engine's own depth )
+	if( m_Sleeping || !traced )
 	{
-		commandList->endMarker();		// K5b form A: asleep, the pyramid waits
+		commandList->endMarker();
 		return true;
 	}
 	for( int level = 0; level < SSR_DEPTH_LEVELS; level++ )

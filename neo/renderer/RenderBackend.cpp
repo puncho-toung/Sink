@@ -8771,7 +8771,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			OPTICK_GPU_EVENT( "Render_SsrDepth" );
 			renderLog.OpenMainBlock( MRB_SSR_DEPTH );
 			renderLog.OpenBlock( "Render_SsrDepth" );
-			if( !ssrPass->BuildDepth( commandList, globalImages->hierarchicalZbufferImage->GetTextureHandle(), _viewDef->viewport ) )
+			// review K-b, stage 2, 5: the pyramid and the trace's images only in a view that traces ( ssrView )
+			if( !ssrPass->BuildDepth( commandList, globalImages->hierarchicalZbufferImage->GetTextureHandle(), _viewDef->viewport, ssrView ) )
 			{
 				ssrView = false;
 				ssrChainView = false;		// WP-K6
