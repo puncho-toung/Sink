@@ -114,6 +114,7 @@ private:
 	int						numLedgeSubdivisions;
 	idList<idLedge>			ledgeList;
 	idBrushMap* 			ledgeMap;
+	bool					forceSolidContents;	//puncho - Phase 2C H12: set by AddBrushesForMapFile while it reads a func_aas_solid that lists the type
 
 private:	// map loading
 	void					ParseProcNodes( idLexer* src );

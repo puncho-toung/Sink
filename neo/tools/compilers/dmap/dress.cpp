@@ -69,7 +69,9 @@ static const char* const dressEntityClasses[] = { FUNC_DECAL_CLASSNAME, FUNC_VER
 // (idMapLandmarks::MapOnlyKind), so DressCheckMapOnlyEntities also takes any class whose def names
 // one of those kinds, a class that inherits one of the three among them
 // Phase 2C 2C-2: func_terrain's rows are read at the parse (idMapTerrain), not by a dress pass
-static const char* const mapReadEntityClasses[] = { "info_landmark", "trigger_transition", "info_landing", "info_lightgrid_hint", "func_terrain", NULL };
+// Phase 2C H12: the AAS compiler reads func_aas_solid's brushes (AASBuild.cpp, AddBrushesForMapFile) and, matched by the
+// prefix "aas_seed" below, the flood seeds aas_seed and aas_seed_<type> (CheckForEntities)
+static const char* const mapReadEntityClasses[] = { "info_landmark", "trigger_transition", "info_landing", "info_lightgrid_hint", "func_terrain", "func_aas_solid", NULL };
 
 // the mapOnlyKind values the game reads (idMapLandmarks::MapOnlyKind), NULL terminated
 static const char* const mapReadKinds[] = { "landmark", "volume", "landing", NULL };
@@ -173,7 +175,7 @@ static void DressCheckMapOnlyEntities()
 				break;
 			}
 		}
-		if( mapReadEntityClasses[k] != NULL )
+		if( mapReadEntityClasses[k] != NULL || !idStr::Icmpn( classname, "aas_seed", 8 ) )	// Phase 2C H12: the AAS flood seeds
 		{
 			continue;
 		}

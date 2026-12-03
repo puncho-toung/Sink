@@ -3368,6 +3368,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 	solidClassNames.AddUnique( "func_aas_obstacle" );
 	solidClassNames.AddUnique( "func_aas_portal" );
+	solidClassNames.AddUnique( "func_aas_solid" );	//puncho - Phase 2C H12: the per-type no-navigation brush entity (func.def)
 
 	solidClassNames.AddUnique( "func_clipmodel" );
 	solidClassNames.AddUnique( "func_damagable" );

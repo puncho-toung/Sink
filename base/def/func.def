@@ -734,6 +734,18 @@ entityDef func_aas_obstacle {
 	"spawnclass"					"idFuncAASObstacle"
 }
 
+// Phase 2C H12: AAS solid for the AAS types its aas_types key lists and for no other (the AAS compiler reads its brushes
+// in those types' compiles only, as solid whatever their materials); never spawned, no collision, nothing drawn.
+entityDef func_aas_solid {
+	"editor_color"					"0.5 1 0"
+	"editor_mins"					"?"
+	"editor_maxs"					"?"
+	"editor_material"				"textures/editor/aassolid"
+	"editor_usage"					"No AI navigation for the AAS types listed in aas_types: their AAS is solid inside its brushes, and a place its brushes wall off from those types' monsters and seeds is dropped from their AAS too. The other types' AAS is compiled as if it were not there. Nothing in game: never spawned, no collision, nothing drawn. For every type at once use editor/aassolid brushes in worldspawn."
+	"editor_var aas_types"			"the AAS types it blocks, as named in def/aas.def (aas48 aas96 aas_guardian aas_mancubus aas_sabaoth aas_cyberdemon), separated by spaces; none listed = it blocks nothing (the compiler warns)"
+	"dmapOnly"						"1"
+}
+
 entityDef func_radiochatter {
 	"editor_color"					"1 1 0"
 	"editor_mins"					"-8 -8 -8"

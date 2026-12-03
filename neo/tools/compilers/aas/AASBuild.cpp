@@ -67,6 +67,7 @@ idAASBuild::idAASBuild()
 	numMergedLeafNodes = 0;
 	numLedgeSubdivisions = 0;
 	ledgeMap = NULL;
+	forceSolidContents = false;	//puncho - Phase 2C H12
 }
 
 /*
@@ -359,7 +360,8 @@ int idAASBuild::ContentsForAAS( int contents )
 {
 	int c;
 
-	if( contents & ( CONTENTS_SOLID | CONTENTS_AAS_SOLID | CONTENTS_MONSTERCLIP ) )
+	//puncho - Phase 2C H12: the primitives of a func_aas_solid that lists the type being built are AAS solid, whatever their materials
+	if( forceSolidContents || ( contents & ( CONTENTS_SOLID | CONTENTS_AAS_SOLID | CONTENTS_MONSTERCLIP ) ) )
 	{
 		return AREACONTENTS_SOLID;
 	}
@@ -713,6 +715,12 @@ idBrushList idAASBuild::AddBrushesForMapEntity( const idMapEntity* mapEnt, int e
 			axis.Identity();
 		}
 	}
+	//puncho - Phase 2C H12 fix1: a func_aas_solid's brushes stand where the editor shows them: nothing spawns the entity,
+	// so no angle or rotation key turns them (its origin still places them, as for every brush entity)
+	if( forceSolidContents )
+	{
+		axis.Identity();
+	}
 
 	for( i = 0; i < mapEnt->GetNumPrimitives(); i++ )
 	{
@@ -742,6 +750,59 @@ idBrushList idAASBuild::AddBrushesForMapEntity( const idMapEntity* mapEnt, int e
 	return brushList;
 }
 
+//puncho start - Phase 2C H12: func_aas_solid (base/def/func.def), the per-type no-navigation brush entity
+static const idDict* FindEntityDefDict( const char* name, bool makeDefault );
+
+/*
+============
+AASSolidListsType
+
+True when the func_aas_solid's aas_types key names the type being built: its fileExtension, the name a monster's
+use_aas gives (base/def/aas.def), in any case. The names are separated by spaces, commas or '+'. A name that is no AAS
+type, and an empty or missing list (the entity blocks nothing), are warned in every type's compile; a valid entity that
+does not name the type prints nothing.
+============
+*/
+static bool AASSolidListsType( const idMapEntity* mapEnt, int entityNum, const idStr& type )
+{
+	idStr list = mapEnt->epairs.GetString( "aas_types" );
+	list.Replace( ",", " " );
+	list.Replace( "+", " " );
+	//puncho - Phase 2C H12 fix1: no comment or quoted string can form, so every word is a type or is warned
+	list.Replace( "\"", " " );
+	list.Replace( "'", " " );
+	list.Replace( "/", " " );
+	idLexer src( list, list.Length(), "aas_types", LEXFL_ONLYSTRINGS | LEXFL_NOERRORS );
+	const idDict* types = FindEntityDefDict( "aas_types", false );
+	idToken name;
+	bool named = false;
+	bool listed = false;
+	while( src.ReadToken( &name ) )
+	{
+		named = true;
+		listed = listed || ( name.Icmp( type ) == 0 );
+		const idKeyValue* kv = ( types != NULL ) ? types->MatchPrefix( "type" ) : NULL;
+		for( ; kv != NULL; kv = types->MatchPrefix( "type", kv ) )
+		{
+			const idDict* typeDict = FindEntityDefDict( kv->GetValue(), false );
+			if( typeDict != NULL && name.Icmp( typeDict->GetString( "fileExtension" ) ) == 0 )
+			{
+				break;
+			}
+		}
+		if( kv == NULL )
+		{
+			common->Warning( "func_aas_solid '%s' (entity %d): '%s' in aas_types is no AAS type (def/aas.def); it blocks nothing for it", mapEnt->epairs.GetString( "name" ), entityNum, name.c_str() );
+		}
+	}
+	if( !named )
+	{
+		common->Warning( "func_aas_solid '%s' (entity %d) lists no AAS type in its aas_types key: it blocks nothing", mapEnt->epairs.GetString( "name" ), entityNum );
+	}
+	return listed;
+}
+//puncho end - Phase 2C H12
+
 /*
 ============
 idAASBuild::AddBrushesForMapFile
@@ -750,6 +811,7 @@ idAASBuild::AddBrushesForMapFile
 idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushList brushList )
 {
 	int i;
+	int aasSolidBrushes = 0;	//puncho - Phase 2C H12
 
 	common->Printf( "[Brush Load]\n" );
 
@@ -763,9 +825,25 @@ idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushL
 		{
 			brushList = AddBrushesForMapEntity( mapFile->GetEntity( i ), i, brushList );
 		}
+		//puncho start - Phase 2C H12: a func_aas_solid is read for the types its aas_types key lists and for no other, so a
+		// type it does not list is compiled as without it (only the map's geometry CRC, in every type's file, holds its brushes)
+		else if( idStr::Icmp( classname, "func_aas_solid" ) == 0 && AASSolidListsType( mapFile->GetEntity( i ), i, aasSettings->fileExtension ) )
+		{
+			const int before = brushList.Num();
+			forceSolidContents = true;
+			brushList = AddBrushesForMapEntity( mapFile->GetEntity( i ), i, brushList );
+			forceSolidContents = false;
+			aasSolidBrushes += brushList.Num() - before;
+		}
+		//puncho end - Phase 2C H12
 	}
 
 	common->Printf( "%6d brushes\n", brushList.Num() );
+	//puncho - Phase 2C H12: only in the compile of a type a func_aas_solid lists
+	if( aasSolidBrushes > 0 )
+	{
+		common->Printf( "%6d func_aas_solid brushes for %s\n", aasSolidBrushes, aasSettings->fileExtension.c_str() );
+	}
 
 	return brushList;
 }
@@ -1009,6 +1087,15 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	if( !bsp.RemoveOutside( mapFile, AREACONTENTS_SOLID, entityClassNames ) )
 	{
 		bsp.LeakFile( name );
+		//puncho start - Phase 2C H12 fix1: as P5 fix F2's rule (below), the file of an earlier compile goes with what was
+		// made from it (router lists, overlay): a func_aas_solid can enclose every entity of a type it lists by a key edit
+		// alone, which leaves the geometry CRC, and so the old file's match, as it was
+		idStr aasName = name;
+		aasName.SetFileExtension( aasSettings->fileExtension );
+		fileSystem->RemoveFile( aasName );
+		RemoveRouterFiles( aasName );
+		common->Warning( "aas %s: not compiled, no entity that uses it is inside the map, or it leaks (a func_aas_solid that lists %s may enclose them all); %s, its overlay and router lists removed", aasSettings->fileExtension.c_str(), aasSettings->fileExtension.c_str(), aasName.c_str() );
+		//puncho end - Phase 2C H12 fix1
 		delete mapFile;
 		common->Printf( "%s has no outside", name.c_str() );
 		return AAS_BUILD_SKIPPED;
