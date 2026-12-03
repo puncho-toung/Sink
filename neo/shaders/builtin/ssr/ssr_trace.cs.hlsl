@@ -101,7 +101,10 @@ float	SSR_Distance( float deviceZ )		// the distance in front of the eye ( clip 
 
 float	SsrLoadDepth0( int2 pixel )			// a view pixel's depth
 {
-	return t_Depth0.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) );
+	// review K-b ( Carbon 1 ): the view weapon's squeezed depth ( above 0.75, BloomPass's bound ) is the far plane here: a ray
+	// passes behind the weapon, never hits it, and its colour is never fetched ( the pyramid, ssr_reduce.cs.hlsl, agrees )
+	const float z = t_Depth0.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) );
+	return ( z > 0.75 ) ? SSR_DEPTH_FAR : z;
 }
 
 float4	SsrLoadNormalRoughness( int2 pixel )		// xyz the unit normal ( up where the stored one is degenerate ), w the roughness: one load
