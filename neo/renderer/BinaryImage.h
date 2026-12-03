@@ -65,6 +65,10 @@ public:
 	void				Load2DAtlasMipchainFromMemory( int width, int height, const byte* pic_const, int numLevels, textureFormat_t& textureFormat, textureColor_t& colorFormat );
 	void				LoadCubeFromMemory( int width, const byte* pics[6], int numLevels, textureFormat_t& textureFormat, bool gammaMips );
 	void				LoadCubeMipchainFromMemory( int width, const byte* const* faceMips, int numLevels, textureFormat_t& textureFormat );
+	// ---- TRACK J ( WP-J34 ): LoadCubeMipchainFromMemory with FMT_BC6H, for a job thread: the same images and bytes, its
+	// encoder prints nothing; false ( and *error set ) where the other would warn. scratch: width * width * 4 halves ----
+	bool				LoadCubeMipchainBC6HJob( int width, const byte* const* faceMips, int numLevels, halfFloat_t* scratch, const char** error );
+	// ---- END TRACK J ----
 
 	bool				LoadFromGeneratedFile( idFile* f, ID_TIME_T sourceFileTime );
 	ID_TIME_T			LoadFromGeneratedFile( ID_TIME_T sourceFileTime );
