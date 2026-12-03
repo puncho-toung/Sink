@@ -35,7 +35,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 idCVar r_lut( "r_lut", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "the map's colour LUT: 1 reads the table named by r_lutName after the ACES curve and the gamma, in the main view; 0 draws the picture without it, byte for byte" );
 idCVar r_lutName( "r_lutName", "", CVAR_RENDERER | CVAR_NEW, "the colour LUT: a strip in base/luts/ without its extension; set from the worldspawn's key \"lut\" at every map spawn and savegame load, empty = none" );
 idCVar r_lutStrength( "r_lutStrength", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the colour LUT's strength: 0 the picture without it, 1 the full table; set from the worldspawn's key \"lut_strength\"", 0.0f, 1.0f );
-idCVar r_lutDebug( "r_lutDebug", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "1 draws the neutral strip, one pixel a cell, in the view's corner ahead of the table, so the corner shows the active table exactly ( lutProbe reads it back )" );
+idCVar r_lutDebug( "r_lutDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 draws the neutral strip, one pixel a cell, in the view's corner ahead of the table, so the corner shows the active table exactly ( lutProbe reads it back ); 2 draws the 256 greys 0 to 255 there instead, 4 pixels each, through the picture's own filtered tap ( lutProbe compares them with the CPU's trilinear tap of the table )", 0, 2 );
 
 idColorLut colorLut;
 
@@ -57,7 +57,8 @@ idColorLut::idColorLut()
 	probeRequested = false;
 	probeStrength = 0.0f;
 	latchedOn = false;
-	latchedDebug = false;
+	latchedDebug = 0;
+	probeMode = 0;
 }
 
 /*
@@ -82,7 +83,8 @@ void idColorLut::Shutdown()
 	built = false;
 	probeRequested = false;
 	latchedOn = false;
-	latchedDebug = false;
+	latchedDebug = 0;
+	probeMode = 0;
 }
 
 /*
@@ -148,6 +150,16 @@ const colorLutStrip_t* idColorLut::FindStrip( const char* name )
 			continue;
 		}
 		int components = 0;
+		// review K-a: the shape from the header first, so a file that is not a strip is never decoded whole ( a
+		// 20000 x 20000 picture named by a map's key would take 1.6 GB for a moment )
+		// ( the height is tested before height * height, which overflows an int from 46341 up: review K-a, Neon 3 )
+		if( stbi_info_from_memory( ( const stbi_uc* )buffer, length, &width, &height, &components ) &&
+				( ( height != 16 && height != 32 && height != 64 ) || width != height * height ) )
+		{
+			fileSystem->FreeFile( buffer );
+			common->Warning( "colour LUT '%s': the strip is %i x %i; it must be n * n wide and n high, n 16, 32 or 64; the map draws without a LUT", name, width, height );
+			return strip;
+		}
 		pic = stbi_load_from_memory( ( const stbi_uc* )buffer, length, &width, &height, &components, 4 );
 		fileSystem->FreeFile( buffer );
 		if( pic == NULL )
@@ -162,7 +174,8 @@ const colorLutStrip_t* idColorLut::FindStrip( const char* name )
 	}
 
 	const int n = height;
-	if( width != n * n || ( n != 16 && n != 32 && n != 64 ) )
+	// review K-a ( Neon 3 ): n first, so n * n is only formed for 16, 32 or 64 ( a taller file overflowed the int )
+	if( ( n != 16 && n != 32 && n != 64 ) || width != n * n )
 	{
 		common->Warning( "colour LUT '%s': the strip is %i x %i; it must be n * n wide and n high, n 16, 32 or 64; the map draws without a LUT", name, width, height );
 		stbi_image_free( pic );
@@ -281,7 +294,7 @@ A name that cannot be loaded, an empty name or a strength of 0 leaves no table: 
 void idColorLut::Update()
 {
 	latchedOn = r_lut.GetBool();
-	latchedDebug = r_lutDebug.GetBool();
+	latchedDebug = idMath::ClampInt( 0, 2, r_lutDebug.GetInteger() );
 	const int reload = reloadRequests;
 	if( !latchedOn )
 	{
@@ -357,7 +370,7 @@ bool idColorLut::WantedForView( const viewDef_t* viewDef ) const
 idColorLut::DebugStrip
 ========================
 */
-bool idColorLut::DebugStrip() const
+int idColorLut::DebugStrip() const
 {
 	return latchedDebug;
 }
@@ -434,9 +447,9 @@ void idColorLut::ProbeCommand( const char* compareName )
 		probeRequested = false;
 		return;
 	}
-	if( !r_lutDebug.GetBool() )
+	if( r_lutDebug.GetInteger() == 0 )
 	{
-		common->Printf( "lutProbe: r_lutDebug is 0, no readback ( set it to 1 and probe again )\n" );
+		common->Printf( "lutProbe: r_lutDebug is 0, no readback ( set it to 1 or 2 and probe again )\n" );
 		probeRequested = false;
 		return;
 	}
@@ -456,6 +469,7 @@ bool idColorLut::TakeProbeRequest()
 	{
 		probeCompare = probeName.Length() ? probeName : builtName;
 		probeStrength = builtStrength;
+		probeMode = latchedDebug;	// TRACK K ( WP-K1, review K-a ): the strip or the grey ramp, as the copied frame drew it
 	}
 	return requested;
 }
@@ -489,28 +503,90 @@ void idColorLut::ProbeCompare( const byte* rgba8, size_t rowPitch )
 
 	int maxDiff = 0;
 	double sumDiff = 0.0;
-	for( int y = 0; y < COLOR_LUT_STRIP_HEIGHT; y++ )
+	// ---- TRACK K ( WP-K1, review K-a ): r_lutDebug 2, the grey ramp through the filtered tap. Each pixel against the
+	// CPU's trilinear tap of the same packed table at the same index ( SinkBroom's tapPackedLut: grey g at g / 255 x 31
+	// texels, unrounded, 0 to 255 ), so the editor's grey guard can be settled on this GPU: the guard assumes the GPU
+	// writes the nearest code except where the exact tap lies within 0.05 code of a half ( 8-bit filter weights ) ----
+	if( probeMode == 2 )
 	{
-		const byte* row = rgba8 + y * rowPitch;
-		for( int x = 0; x < COLOR_LUT_STRIP_WIDTH; x++ )
+		double maxFromTap = 0.0;
+		int notNearest = 0;
+		int outsideWindow = 0;
+		for( int y = 0; y < COLOR_LUT_STRIP_HEIGHT; y++ )
 		{
-			const int texel = ( ( x / COLOR_LUT_SIZE ) * COLOR_LUT_SIZE + y ) * COLOR_LUT_SIZE + ( x % COLOR_LUT_SIZE );
-			for( int c = 0; c < 3; c++ )
+			const byte* row = rgba8 + y * rowPitch;
+			for( int x = 0; x < COLOR_LUT_STRIP_WIDTH; x++ )
 			{
-				const int want = idMath::Ftoi( ( ( expected[texel] >> ( 10 * c ) ) & 1023u ) * ( 255.0f / 1023.0f ) + 0.5f );
-				const int diff = abs( ( int )row[x * 4 + c] - want );
-				maxDiff = Max( maxDiff, diff );
-				sumDiff += diff;
+				const int grey = x >> 2;
+				const double index = grey / 255.0 * ( COLOR_LUT_SIZE - 1 );
+				const int i0 = Min( ( int )index, COLOR_LUT_SIZE - 2 );
+				const double t = index - i0;
+				for( int c = 0; c < 3; c++ )
+				{
+					double sum = 0.0;
+					for( int corner = 0; corner < 8; corner++ )
+					{
+						const int dr = corner & 1;
+						const int dg = ( corner >> 1 ) & 1;
+						const int db = ( corner >> 2 ) & 1;
+						const double w = ( dr ? t : 1.0 - t ) * ( dg ? t : 1.0 - t ) * ( db ? t : 1.0 - t );
+						const int texel = ( ( i0 + db ) * COLOR_LUT_SIZE + ( i0 + dg ) ) * COLOR_LUT_SIZE + ( i0 + dr );
+						sum += w * ( ( expected[texel] >> ( 10 * c ) ) & 1023u ) / 1023.0;
+					}
+					const double tap = Max( 0.0, Min( 1.0, sum ) ) * 255.0;
+					const int got = row[x * 4 + c];
+					const int nearest = ( int )floor( tap + 0.5 );
+					const double fromTap = fabs( got - tap );
+					maxFromTap = Max( maxFromTap, fromTap );
+					maxDiff = Max( maxDiff, abs( got - nearest ) );
+					sumDiff += fromTap;
+					if( got != nearest )
+					{
+						notNearest++;
+						if( fabs( tap - floor( tap ) - 0.5 ) >= 0.05 )
+						{
+							outsideWindow++;
+						}
+					}
+				}
 			}
 		}
+		common->Printf( "lutProbe: grey ramp against '%s' at strength %g: max %.4f codes from the exact tap ( mean %.4f ), max %i from its nearest code, %i channels not the nearest, %i of them outside the guard's 0.05 window: %s\n",
+						name, probeStrength, maxFromTap, sumDiff / ( COLOR_LUT_STRIP_WIDTH * COLOR_LUT_STRIP_HEIGHT * 3 ), maxDiff, notNearest, outsideWindow,
+						( maxDiff <= 1 && outsideWindow == 0 ) ? "pass" : "FAIL" );
+	}
+	else
+	{
+		// ---- END TRACK K ----
+		for( int y = 0; y < COLOR_LUT_STRIP_HEIGHT; y++ )
+		{
+			const byte* row = rgba8 + y * rowPitch;
+			for( int x = 0; x < COLOR_LUT_STRIP_WIDTH; x++ )
+			{
+				const int texel = ( ( x / COLOR_LUT_SIZE ) * COLOR_LUT_SIZE + y ) * COLOR_LUT_SIZE + ( x % COLOR_LUT_SIZE );
+				for( int c = 0; c < 3; c++ )
+				{
+					const int want = idMath::Ftoi( ( ( expected[texel] >> ( 10 * c ) ) & 1023u ) * ( 255.0f / 1023.0f ) + 0.5f );
+					const int diff = abs( ( int )row[x * 4 + c] - want );
+					maxDiff = Max( maxDiff, diff );
+					sumDiff += diff;
+				}
+			}
+		}
+
+		common->Printf( "lutProbe: readback against '%s' at strength %g: max %i codes, mean %.4f: %s\n", name, probeStrength, maxDiff,
+						sumDiff / ( COLOR_LUT_STRIP_WIDTH * COLOR_LUT_STRIP_HEIGHT * 3 ), ( maxDiff <= 1 ) ? "pass" : "FAIL" );
 	}
 	Mem_Free( expected );
 
-	common->Printf( "lutProbe: readback against '%s' at strength %g: max %i codes, mean %.4f: %s\n", name, probeStrength, maxDiff,
-					sumDiff / ( COLOR_LUT_STRIP_WIDTH * COLOR_LUT_STRIP_HEIGHT * 3 ), ( maxDiff <= 1 ) ? "pass" : "FAIL" );
-
 	// the header by Write, not Printf: idFile::Printf turns "\n" into "\r\n", and a P6 raster starts one byte after "255"
-	idFile* f = fileSystem->OpenFileWrite( "lutprobe.ppm", "fs_savepath" );
+	// ( TRACK K, review K-a: the grey ramp's readback is written per strip, lutgrey/<strip>.ppm, so one run can probe many )
+	idStr ppmName = "lutprobe.ppm";
+	if( probeMode == 2 )
+	{
+		ppmName = va( "lutgrey/%s.ppm", name );
+	}
+	idFile* f = fileSystem->OpenFileWrite( ppmName.c_str(), "fs_savepath" );
 	if( f != NULL )
 	{
 		char header[64];
@@ -529,7 +605,7 @@ void idColorLut::ProbeCompare( const byte* rgba8, size_t rowPitch )
 			f->Write( rgbRow, sizeof( rgbRow ) );
 		}
 		fileSystem->CloseFile( f );
-		common->Printf( "lutProbe: wrote lutprobe.ppm\n" );
+		common->Printf( "lutProbe: wrote %s\n", ppmName.c_str() );
 	}
 }
 
@@ -545,8 +621,25 @@ same as the map's before
 */
 void R_ColorLutMapKeys( const idDict& worldspawnArgs )
 {
-	r_lutName.SetString( worldspawnArgs.GetString( "lut", r_lutName.GetDefaultString() ) );
-	r_lutStrength.SetString( worldspawnArgs.GetString( "lut_strength", r_lutStrength.GetDefaultString() ) );
+	// review K-a: set as the server's cvars are ( SetCVarsFromDict ), not by SetString: r_lutName and r_lutStrength are
+	// cheat cvars, and in a multiplayer session SetString refuses them ( idInternalCVar::Set ), which left the name before
+	// ( a single-player map's, or a typed one ) grading a map without the key. A name typed in multiplayer stays refused
+	idDict keys;
+	keys.Set( "r_lutName", worldspawnArgs.GetString( "lut", r_lutName.GetDefaultString() ) );
+	// review K-a ( Neon 8 ): a strength the cvar would refuse ( "nan", "inf", "1e400": not finite ) kept the map before's
+	// strength; it is read here as the editor reads it ( SinkBroom's lutStrengthFromValue ): nan and -inf 0, +inf 1
+	const char* strength = worldspawnArgs.GetString( "lut_strength", r_lutStrength.GetDefaultString() );
+	const double strengthValue = strtod( strength, NULL );
+	if( std::isnan( strengthValue ) )
+	{
+		strength = "0";
+	}
+	else if( std::isinf( strengthValue ) )
+	{
+		strength = strengthValue > 0.0 ? "1" : "0";
+	}
+	keys.Set( "r_lutStrength", strength );
+	cvarSystem->SetCVarsFromDict( keys );
 	colorLut.RequestReload();
 }
 

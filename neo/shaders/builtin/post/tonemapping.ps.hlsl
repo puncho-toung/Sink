@@ -132,8 +132,9 @@ float3 LutTap( float3 rgb )
 }
 
 // r_lutDebug: true in the view's corner of 1024 x 32 pixels, one a cell of the neutral strip ( red within a square,
-// green down, blue square by square ), with cell set to that cell's colour
-bool LutStripCell( float2 pixel, out float3 cell )
+// green down, blue square by square ), with cell set to that cell's colour; r_lutDebug 2 ( greyRamp ): the greys 0 to 255
+// instead, 4 pixels each across the corner, through the same filtered tap ( review K-a: the editor's grey guard on hardware )
+bool LutStripCell( float2 pixel, bool greyRamp, out float3 cell )
 {
 	const int2 p = int2( pixel ) - int2( g_ToneMapping.viewOrigin );
 	cell = float3( 0.0, 0.0, 0.0 );
@@ -141,7 +142,7 @@ bool LutStripCell( float2 pixel, out float3 cell )
 	{
 		return false;
 	}
-	cell = float3( p.x & 31, p.y, p.x >> 5 ) * ( 1.0 / 31.0 );
+	cell = greyRamp ? ( float( p.x >> 2 ) * ( 1.0 / 255.0 ) ).xxx : float3( p.x & 31, p.y, p.x >> 5 ) * ( 1.0 / 31.0 );
 	return true;
 }
 #endif
@@ -469,7 +470,7 @@ void main(
 	if( g_ToneMapping.colorLUTTextureSizeInv.x != 0.0 )		// a branch on the constant: no strip test without r_lutDebug
 	{
 		float3 lutCell;
-		if( LutStripCell( pos.xy, lutCell ) )
+		if( LutStripCell( pos.xy, g_ToneMapping.colorLUTTextureSizeInv.x > 1.5, lutCell ) )
 		{
 			o_rgba.rgb = LutTap( lutCell );
 			return;

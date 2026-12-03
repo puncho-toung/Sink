@@ -81,7 +81,7 @@ public:
 	{
 		return table;
 	}
-	bool			DebugStrip() const;
+	int				DebugStrip() const;		// r_lutDebug as latched: 0, 1 the neutral strip, 2 the grey ramp
 	void			NoteUpload();
 
 	// console and game
@@ -113,7 +113,8 @@ private:
 	int				uploads;
 	bool			probeRequested;
 	bool			latchedOn;			// r_lut and r_lutDebug as Update found them: what the frame's draws read
-	bool			latchedDebug;
+	int				latchedDebug;		// 0, 1 or 2
+	int				probeMode;			// latchedDebug when the pending copy was made: what ProbeCompare compares
 	idStr			probeName;			// the strip the readback is compared with, the active one when empty
 	idStr			probeCompare;		// what the pending copy is compared with, taken when the copy is made:
 	float			probeStrength;		// the compared strip's name and the strength the strip was drawn at

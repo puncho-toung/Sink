@@ -1042,7 +1042,7 @@ void TonemapPass::RenderLut(
 	base.maxAdaptedLuminance = TONEMAP_ADAPTED_LUMINANCE;
 	base.sourceSlice = 0;
 	base.colorLUTTextureSize = idVec2( ( COLOR_LUT_SIZE - 1.0f ) / COLOR_LUT_SIZE, 0.5f / COLOR_LUT_SIZE );
-	base.colorLUTTextureSizeInv = idVec2( ::colorLut.DebugStrip() ? 1.0f : 0.0f, 0.0f );
+	base.colorLUTTextureSizeInv = idVec2( ( float )::colorLut.DebugStrip(), 0.0f );	// 0, 1 the strip, 2 the grey ramp
 
 	ToneMappingFinish finish = {};
 	if( withFinish )
