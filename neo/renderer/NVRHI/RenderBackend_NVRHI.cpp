@@ -741,6 +741,31 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		desc.SetNum( nvrhi::c_MaxBindingLayouts );
 	}
 
+	// ---- TRACK K ( WP-K5 ): an SSR twin's sets are its base's ( built by the base's branch below, item for item ) with the
+	// resolved reflections appended to set 2, as its layout appends t26 ( RenderProgs.cpp ). Only tagged draws in a view that
+	// traces bind a twin ( DrawSingleInteraction ), and the pass exists there ----
+	if( type == BINDING_LAYOUT_FORWARD_SSR || type == BINDING_LAYOUT_FORWARD_SSR_SKINNED || type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR || type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED )
+	{
+		const int baseType = ( type == BINDING_LAYOUT_FORWARD_SSR ) ? BINDING_LAYOUT_FORWARD :
+							 ( type == BINDING_LAYOUT_FORWARD_SSR_SKINNED ) ? BINDING_LAYOUT_FORWARD_SKINNED :
+							 ( type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) ? BINDING_LAYOUT_AMBIENT_LIGHTING_IBL : BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& ssrDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			ssrDesc[i] = baseDesc[i];
+		}
+		nvrhi::ITexture* resolved = ( ssrPass != NULL ) ? ssrPass->GetResolved() : NULL;
+		if( resolved == NULL )
+		{
+			resolved = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		}
+		ssrDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 26, resolved ) );
+		return;
+	}
+	// ---- TRACK K end ----
+
 	nvrhi::IBuffer* paramCb = renderProgManager.ConstantBuffer();
 	auto range = nvrhi::EntireBuffer;
 
@@ -2975,6 +3000,11 @@ void idRenderBackend::GL_StartFrame()
 	if( !ssrPass && ( r_ssr.GetBool() || SsrPass::RequestsPending() ) )
 	{
 		ssrPass = new SsrPass( deviceManager->GetDevice() );
+	}
+	// K5b: at r_ssr 0 the pass lets its images go ( 26 to 100 MB ); the programs stay until ClearCaches
+	if( ssrPass && !r_ssr.GetBool() )
+	{
+		ssrPass->ReleaseImages();
 	}
 	// ---- TRACK K end ----
 

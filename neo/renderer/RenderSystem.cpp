@@ -34,6 +34,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 #include "../framework/Common_local.h"
 #include "../imgui/BFGimgui.h"
+// ---- TRACK K ( WP-K1 ): the colour LUT latches again after a synchronous frame ( review K-a ) ----
+#include "ColorLut.h"
+// ---- END TRACK K ----
 
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
@@ -768,6 +771,14 @@ const emptyCommand_t* idRenderSystemLocal::SwapCommandBuffers_FinishCommandBuffe
 	{
 		return NULL;
 	}
+
+	// ---- TRACK K ( WP-K1, review K-a ): the colour LUT's latch once more, after the game's frame. Under com_smp 0, an
+	// editor or the System Options panel ( common_frame.cpp: frameSynchronous ) this runs after the synchronous
+	// RunGameAndDraw, so a cvar the game's frame set ( a script's sys.setcvar, an ImGui edit ) grades the frame it drew,
+	// not the one after. Every caller runs on the main thread with the game thread joined: inside SwapCommandBuffers,
+	// right after FinishRendering's latch ( nothing changed: Update returns at once ), and in the synchronous frame ----
+	colorLut.Update();
+	// ---- END TRACK K ----
 
 	// close any gui drawing
 	guiModel->EmitFullScreen();

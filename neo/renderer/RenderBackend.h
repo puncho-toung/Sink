@@ -492,6 +492,10 @@ private:
 	void							SsrViewEnd( const viewDef_t* _viewDef );
 	nvrhi::ITexture*				SsrFrameTexture( const viewDef_t* _viewDef ) const;
 	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ): the trace and the resolve after the G-buffer of a view that traces ( or the resolved image cleared
+	// where the chain is not last frame's ); DrawSingleInteraction then binds a tagged opaque draw's SSR twin ----
+	void							SsrTraceView( const viewDef_t* _viewDef );
+	// ---- TRACK K end ----
 	// a scaled view copied the screen into the scene's copy ( globalFramebuffers.sceneCopyImage ): until the view's end
 	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )
 	bool							ssSceneCopyBound;
@@ -618,6 +622,7 @@ private:
 	// the pass writes froxelFogParms and swaps froxelVolume at its apply ( D27, D66 ), puts the dummy back and clears
 	// bindingCache where its volume dies, and draws its sky mask through the backend's draw path
 	friend class VolumetricFogPass;
+	friend class SsrPass;		// TRACK K ( WP-K5 ): clears bindingCache where _ssrResolved, which the SSR twins' sets name, dies
 	// V5: true from the fog view's apply ( which wrote froxelFogParms ) to the end of its translucent shader passes;
 	// while it is true the translucent draws bind the fog twins ( D35, D66, B22 ). Every view starts false
 	bool							froxelFogTranslucent;

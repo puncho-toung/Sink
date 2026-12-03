@@ -480,7 +480,8 @@ public:
 	// ---- TRACK K ( WP-K4 ): the reflections' pyramid and chain, together ----
 	uint64		GetRendererGpuSsrMicroseconds() const
 	{
-		return stats_backend.gpuSsrDepthMicroSec + stats_backend.gpuSsrColorMicroSec;
+		// TRACK K ( WP-K5 ): and the trace and the resolve
+		return stats_backend.gpuSsrDepthMicroSec + stats_backend.gpuSsrColorMicroSec + stats_backend.gpuSsrTraceMicroSec + stats_backend.gpuSsrResolveMicroSec;
 	}
 	// ---- TRACK K end ----
 	// ---- END X0 ----

@@ -402,6 +402,10 @@ struct backEndCounters_t
 	uint64	gpuSsrDepthMicroSec;
 	uint64	gpuSsrColorMicroSec;
 	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ) ----
+	uint64	gpuSsrTraceMicroSec;
+	uint64	gpuSsrResolveMicroSec;
+	// ---- TRACK K end ----
 	uint64	gpuMicroSec;
 
 	//puncho - cleared and copied with pc; each interval contributes exactly once.

@@ -54,6 +54,12 @@ SamplerState s_Material			: register( s0 VK_DESCRIPTOR_SET( 3 ) ); // (Wrap) Ani
 SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 3 ) ); // (Clamp) Linear sampler: brdf lut sampler & ssao sampler
 //SamplerState s_Light			: register( s2 VK_DESCRIPTOR_SET( 3 )); // (Clamp) Anisotropic sampler: irradiance, radiance 1, 2 and 3.
 
+// ---- TRACK K ( WP-K5 ): the SSR twin's tap ( builtin/ssr/ambient_lighting_ssr.ps.hlsl defines USE_SSR ) ----
+#if USE_SSR
+#include "builtin/ssr/ssr_tap.inc.hlsl"
+#endif
+// ---- TRACK K end ----
+
 float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCentre,
 								  float probeFarDist, float roughness, out float occlusion, out float hitDist)
 {
@@ -535,7 +541,16 @@ void main( PS_IN fragment, out PS_OUT result )
     float3 dir2 = MS_REFL_RAY;
     float3 dir3 = MS_REFL_RAY;
 
+	// ---- TRACK K ( K5b, form G ): where the resolved reflection covers the pixel whole ( coverage 1 ) the probe's share is 0:
+	// its parallax march, the probes' visibility and the three cube taps are skipped. The same arithmetic where it runs ----
+#if USE_SSR
+	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
+	const bool ssrProbeShare = ssrTap.a < 1.0;
+    if ( pc.rpWobbleSkyX.w > 0.0 && ssrProbeShare )
+#else
     if ( pc.rpWobbleSkyX.w > 0.0 )
+#endif
+	// ---- TRACK K end ----
     {
         float probeFarDist = length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz );
         float reflHitDist;
@@ -564,9 +579,20 @@ void main( PS_IN fragment, out PS_OUT result )
     }
 
 	// per-probe directions and visibility-weighted blend replace the shared lookup
+#if USE_SSR	// TRACK K ( K5b, form G )
+	float3 radiance = float3( 0.0, 0.0, 0.0 );
+	[branch]
+	if( ssrProbeShare )
+	{
+		radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
+		radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
+		radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
+	}
+#else
     float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
     radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
     radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
+#endif
 
 
 #if 0
@@ -610,7 +636,16 @@ void main( PS_IN fragment, out PS_OUT result )
 	//result.color.rgb = diffuseLight;
 	//result.color.rgb = diffuseLight * lightColor;
 	//result.color.rgb = specularLight;
+	// ---- TRACK K ( WP-K5 ): a tagged surface in a view that traces: the bounded weight over the reflection and the probe's
+	// uncovered share ( ssr_tap.inc.hlsl ); untagged draws compile the line below, as today ----
+#if USE_SSR
+	result.color.rgb = diffuseLight * lightColor * fragment.color.rgb
+					   + SsrTapSpecularFrom( ssrTap, specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
+										 radiance * specVisibility * reflOcclusion * specAO );
+#else
     result.color.rgb = (diffuseLight * lightColor + specularLight * horiz) * fragment.color.rgb;
+#endif
+	// ---- TRACK K end ----
 	//result.color.rgb = localNormal.xyz * 0.5 + 0.5;
 	//result.color.rgb = float3( ao );
 	result.color.w = fragment.color.a;

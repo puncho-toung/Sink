@@ -495,6 +495,13 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD].pcSurfLights = true;
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SKINNED].pcSurfLights = true;
 	// ---- END TRACK F ----
+	// ---- TRACK K ( WP-K5 ): the forward SSR twins' layouts are the forward's: the volatile buffer and the per-draw lane. The
+	// ambient twins' keep what the loop above gave them, which is their bases' ( the same parm set 9 ) ----
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSR].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSR_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSR].pcSurfLights = true;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSR_SKINNED].pcSurfLights = true;
+	// ---- TRACK K end ----
 
 	auto defaultLayoutDesc = nvrhi::BindingLayoutDesc()
 							 .setVisibility( nvrhi::ShaderType::Pixel )
@@ -667,6 +674,33 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	{
 		uniformsLayout( BINDING_LAYOUT_FORWARD_SKINNED, true ), defaultMaterialLayout, forwardLayout, samplerFiveBindingLayout, froxelFogLayout
 	};
+	// ---- TRACK K ( WP-K5 ): the SSR twins' layouts: their bases' with the resolved reflections at t26, set 2's last item
+	// ( LEDGER ruling 8 ); GetCurrentBindingLayout builds their sets as the bases' plus that item ----
+	{
+		nvrhi::BindingLayoutDesc forwardSsrLayoutDesc = forwardLayoutDesc;
+		forwardSsrLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 26 ) );		// _ssrResolved
+		auto forwardSsrLayout = device->createBindingLayout( forwardSsrLayoutDesc );
+		nvrhi::BindingLayoutDesc ambientIblSsrLayoutDesc = ambientIblLayoutDesc;
+		ambientIblSsrLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 26 ) );	// _ssrResolved
+		auto ambientIblSsrLayout = device->createBindingLayout( ambientIblSsrLayoutDesc );
+		bindingLayouts[BINDING_LAYOUT_FORWARD_SSR] =
+		{
+			uniformsLayout( BINDING_LAYOUT_FORWARD_SSR, false ), defaultMaterialLayout, forwardSsrLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_FORWARD_SSR_SKINNED] =
+		{
+			uniformsLayout( BINDING_LAYOUT_FORWARD_SSR_SKINNED, true ), defaultMaterialLayout, forwardSsrLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR] =
+		{
+			uniformsLayout( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR, false ), defaultMaterialLayout, ambientIblSsrLayout, samplerTwoBindingLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED] =
+		{
+			uniformsLayout( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED, true ), defaultMaterialLayout, ambientIblSsrLayout, samplerTwoBindingLayout
+		};
+	}
+	// ---- TRACK K end ----
 
 	auto blitLayoutDesc = nvrhi::BindingLayoutDesc()
 						  .setVisibility( nvrhi::ShaderType::All )
@@ -1491,6 +1525,26 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_SSR_GBUFFER_PBR_DSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_PBR_dset_census", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS },
 		{ BUILTIN_SSR_GBUFFER_PBR_SKINNED_DSET_CENSUS, "builtin/ssr/ssr_gbuffer", "_rough_PBR_skinned_dset_census", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "SSR_CENSUS", "1" }, { "USE_SHADING_EXT", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_SSR_CENSUS_SKINNED },
 		// ---- TRACK K end ----
+		// ---- TRACK K ( WP-K5 ): the SSR twins of the 8 opaque _ext ambient rows and the 8 opaque _ext forward rows, in the
+		// enum's order. Files of their own that include the bases with USE_SSR 1 ( builtin/ssr/*_ssr ); the suffix ends in _xssr,
+		// so the _ext / _def twin tables do not take them; USE_SHADING_EXT last, which FindShader drops for the vertex stage ----
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_XSSR, "builtin/ssr/ambient_lighting_ssr", "_xssr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_SKINNED_XSSR, "builtin/ssr/ambient_lighting_ssr", "_skinned_xssr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED ) }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_PBR_XSSR, "builtin/ssr/ambient_lighting_ssr", "_PBR_xssr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_PBR_SKINNED_XSSR, "builtin/ssr/ambient_lighting_ssr", "_PBR_skinned_xssr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED ) }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_XSSR, "builtin/ssr/ambient_lightgrid_ssr", "_xssr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_SKINNED_XSSR, "builtin/ssr/ambient_lightgrid_ssr", "_skinned_xssr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED ) }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_XSSR, "builtin/ssr/ambient_lightgrid_ssr", "_PBR_xssr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_XSSR, "builtin/ssr/ambient_lightgrid_ssr", "_PBR_skinned_xssr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED ) }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED },
+		{ BUILTIN_FORWARD_XSSR, "builtin/ssr/forward_ssr", "_xssr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR },
+		{ BUILTIN_FORWARD_SKINNED_XSSR, "builtin/ssr/forward_ssr", "_skinned_xssr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR_SKINNED },
+		{ BUILTIN_FORWARD_PBR_XSSR, "builtin/ssr/forward_ssr", "_PBR_xssr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR },
+		{ BUILTIN_FORWARD_PBR_SKINNED_XSSR, "builtin/ssr/forward_ssr", "_PBR_skinned_xssr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR_SKINNED },
+		{ BUILTIN_FORWARD_LIGHTGRID_XSSR, "builtin/ssr/forward_ssr", "_lightgrid_xssr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR },
+		{ BUILTIN_FORWARD_LIGHTGRID_SKINNED_XSSR, "builtin/ssr/forward_ssr", "_lightgrid_skinned_xssr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR_SKINNED },
+		{ BUILTIN_FORWARD_LIGHTGRID_PBR_XSSR, "builtin/ssr/forward_ssr", "_lightgrid_PBR_xssr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR },
+		{ BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_XSSR, "builtin/ssr/forward_ssr", "_lightgrid_PBR_skinned_xssr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR_SKINNED },
+		// ---- TRACK K end ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -1588,6 +1642,15 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		for( int k = BUILTIN_SSR_GBUFFER; k <= BUILTIN_SSR_GBUFFER_PBR_SKINNED_DSET_CENSUS; k++ )
 		{
 			if( ( ( k - BUILTIN_SSR_GBUFFER ) & 1 ) != 0 )
+			{
+				renderProgs[builtinShaders[k]].usesJoints = true;
+			}
+		}
+		// ---- TRACK K end ----
+		// ---- TRACK K ( WP-K5 ): the SSR twins with skinning ( every second row, skinning fastest ) ----
+		for( int k = BUILTIN_AMBIENT_LIGHTING_IBL_XSSR; k <= BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_XSSR; k++ )
+		{
+			if( ( ( k - BUILTIN_AMBIENT_LIGHTING_IBL_XSSR ) & 1 ) != 0 )
 			{
 				renderProgs[builtinShaders[k]].usesJoints = true;
 			}

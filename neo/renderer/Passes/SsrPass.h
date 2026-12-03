@@ -53,6 +53,13 @@ read-backs. A read-back is copied in one frame and read three frames later, as l
 
 For WP-K5: GetDepth(), GetColor(), and ColorValidFor(): the chain was built by the main view of the frame before.
 
+TRACK K ( WP-K5 ): TraceAndResolve() runs right after the G-buffer of a view that traces ( ssr_trace.cs.hlsl ):
+
+	_ssrTrace		RGBA16F, half the render size: one mirror ray a 2 x 2 of the view's pixels, premultiplied ( colour x
+					confidence, confidence ), its colour from last frame's chain blurred by the roughness lobe
+	_ssrResolved	RGBA16F, the render size: the four nearest rays by depth and normal agreement, faded on each pixel's own
+					roughness toward r_ssrRoughnessCutoff; the forward's and the ambient programs' SSR twins read it at t26
+
 ================================================================================================
 */
 
@@ -72,6 +79,23 @@ struct ssrDebugConstants_t
 {
 	int32_t		size[4];		// the view's size; z the level
 	int32_t		origin[4];		// x, y the view's top-left pixel in the render-size images
+};
+
+// TRACK K ( WP-K5 ): the constants of ssr_trace.cs.hlsl ( PASS 0 the trace, 1 the resolve, 2 r_ssrDebug 4-6 ), lane for lane;
+// filled by the back end ( idRenderBackend::SsrTraceView ), which holds the view's and last frame's matrices
+struct ssrTraceConstants_t
+{
+	float		clipFromWorld[4][4];		// rows: the matrix that rasterized the depth ( worldSpace.mvp )
+	float		worldFromClip[4][4];		// its inverse
+	float		prevClipFromWorld[4][4];	// last frame's unjittered MVP, the render origin's move folded in
+	float		eye[4];						// xyz the eye ( render-origin relative ), w zNear
+	float		viewSize[4];				// the view's width, height, 1 / width, 1 / height
+	int32_t		viewOrigin[4];				// xy the view's top-left in the render-size images; zw the trace's size
+	float		chain[4];					// xy the chain's view size; zw 1 / ( 2 x the chain image's width, height )
+	float		parms0[4];					// x the longest ray ( units ), y the roughness cutoff, z its fade width, w thickness ( units )
+	float		parms1[4];					// x thickness per unit of distance, y origin bias, z screen-edge fade, w ray-end fade
+	float		parms2[4];					// x, y the toward-the-eye fade, z the lobe constant, w pixels per unit at distance 1
+	int32_t		parms3[4];					// x iterations, y the march's coarsest level, z the debug mode, w the chain's coarsest level
 };
 
 static const int	SSR_DEPTH_LEVELS	= 7;		// pixel levels 1 .. 7 ( level 0 is _cszBuffer mip 0 )
@@ -121,6 +145,47 @@ public:
 	// r_ssrDebug's picture at the render size; NULL where it could not be drawn
 	nvrhi::ITexture*		DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ );
 
+	// ---- TRACK K ( WP-K5 ): the trace ( half size ) and the resolve ( _ssrResolved, the render size ) of this frame's view,
+	// from the pyramid BuildDepth made and last frame's chain; Clear writes _ssrResolved 0 ( a view whose chain is not last
+	// frame's: the SSR twins then draw the probe under the bounded weight ). The constants' view and chain lanes are the
+	// caller's; the pass fills the trace's size and the chain image's scale ----
+	bool					TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals );
+	bool					Resolve( nvrhi::ICommandList* commandList );		// after TraceAndResolve, timed apart
+	bool					ClearResolved( nvrhi::ICommandList* commandList );
+	bool					ColorSupported() const			// the device writes the chain ( R11G11B10 as a UAV ): without it nothing traces
+	{
+		return m_ColorSupported;
+	}
+	nvrhi::ITexture*		GetResolved() const
+	{
+		return m_Resolved;
+	}
+	void					SetRenderOrigin( const idVec3& origin )
+	{
+		m_RenderOrigin = origin;
+	}
+	nvrhi::ITexture*		GetTrace() const
+	{
+		return m_Trace;
+	}
+	// ---- TRACK K end ----
+
+	// ---- TRACK K ( K5b ): the images are let go ( r_ssr 0; the first main view after a map load that traces nothing ) and the
+	// next view that traces makes them again; ssrImages prints what the pass holds ----
+	void					ReleaseImages();
+	void					PrintImages() const;
+	static void				ImagesCommand();		// ssrImages: the back end's pass ( a friend of the back end )
+	// form A, the idle skip ( r_ssrIdleSkip, 0 by default ): a half-size count of the view's smooth tagged pixels, read back
+	// three frames later; while the last count read is 0 the pyramid, the trace, the resolve and the chain wait ----
+	bool					WakeTest( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, int frameIndex );
+	void					DecideSleep( bool idleSkip );		// at the start of a view that traces
+	bool					ResolvedIsZero() const;
+	bool					Sleeping() const
+	{
+		return m_Sleeping;
+	}
+	// ---- TRACK K end ----
+
 	// the colour chain's level sizes ( texels; each level has one more column and row, copies of its last ) and the
 	// pyramid's ( padded ), and the view the pyramid was made for this frame ( its top-left in the render-size images )
 	const int*				GetColorLevelSize( int level ) const
@@ -162,6 +227,7 @@ public:
 
 private:
 	bool					MakeImages( int renderWidth, int renderHeight );
+	bool					MakeImagesAt( int renderWidth, int renderHeight );		// TRACK K ( K5b ): after ReleaseImages
 	void					SetViewSizes( int viewWidth, int viewHeight );
 	nvrhi::BindingSetHandle	ReduceSet( int pass, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int destMip );
 
@@ -174,6 +240,34 @@ private:
 	nvrhi::ShaderHandle				m_DebugShaders[3];		// MODE 1 .. 3
 	nvrhi::ComputePipelineHandle	m_DebugPipelines[3];
 	nvrhi::BindingLayoutHandle		m_DebugLayout;
+
+	// ---- TRACK K ( WP-K5 ): the trace's programs ( PASS 0 trace, 1 resolve, 2 debug ), their layouts and sets, its constants,
+	// and its two images ( made with the others in MakeImages ) ----
+	nvrhi::ShaderHandle				m_TraceShaders[4];		// PASS 3: the trace with its hits' positions ( r_ssrTestHitPosition )
+	nvrhi::ComputePipelineHandle	m_TracePipelines[4];
+	nvrhi::BindingLayoutHandle		m_TraceLayouts[3];
+	nvrhi::BindingSetHandle			m_TraceSets[3];
+	nvrhi::ITexture*				m_TraceSetInputs[3][2];	// the scene images a set was made with ( hiZ, normals )
+	nvrhi::BufferHandle				m_TraceConstants;
+	nvrhi::SamplerHandle			m_LinearClamp;
+	nvrhi::TextureHandle			m_Trace;				// _ssrTrace, RGBA16F, ceil( W / 2 ) x ceil( H / 2 )
+	nvrhi::TextureHandle			m_Resolved;				// _ssrResolved, RGBA16F, W x H
+	ssrTraceConstants_t				m_LastConstants;		// the debug views' view lanes
+	idVec3							m_RenderOrigin;			// the view's render origin ( ssrDump writes it beside the constants )
+	// K5b form A: the wake test's program, layout, set, counter and its three read-back buffers
+	nvrhi::ShaderHandle				m_WakeShader;
+	nvrhi::ComputePipelineHandle	m_WakePipeline;
+	nvrhi::BindingLayoutHandle		m_WakeLayout;
+	nvrhi::BindingSetHandle			m_WakeSet;
+	nvrhi::ITexture*				m_WakeSetInputs[2];
+	nvrhi::BufferHandle				m_WakeCount;
+	nvrhi::BufferHandle				m_WakeStaging[3];
+	int								m_WakeFrame[3];			// the frame each was copied in, -1 none
+	int								m_WakeDiscardBefore;	// copies of earlier frames are not read ( a reset )
+	int								m_WakeCountRead;		// the last count read back, -1 none yet
+	bool							m_Sleeping;
+	bool							m_ResolvedZero;			// _ssrResolved holds 0 since its last clear
+	// ---- TRACK K end ----
 
 	// the images, at the render size they were made for
 	int								m_RenderSize[2];

@@ -338,7 +338,10 @@ const idList<renderParm_t, TAG_RENDER> rpMaximalSet9 = { RENDERPARM_SCREENCORREC
 
 const idList<bindingLayoutType_t, TAG_RENDER> rpMaximalSet9LayoutTypes = { BINDING_LAYOUT_AMBIENT_LIGHTING_IBL, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED, BINDING_LAYOUT_FORWARD, BINDING_LAYOUT_FORWARD_SKINNED,
 	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program takes the forward's parms ( and their ring, FroxelFogParmRing ) ----
-	BINDING_LAYOUT_SSR_GBUFFER, BINDING_LAYOUT_SSR_GBUFFER_SKINNED, BINDING_LAYOUT_SSR_CENSUS, BINDING_LAYOUT_SSR_CENSUS_SKINNED
+	BINDING_LAYOUT_SSR_GBUFFER, BINDING_LAYOUT_SSR_GBUFFER_SKINNED, BINDING_LAYOUT_SSR_CENSUS, BINDING_LAYOUT_SSR_CENSUS_SKINNED,
+	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ): the SSR twins' layouts carry their bases' parm set 9 ( and rings, FroxelFogParmRing ) ----
+	BINDING_LAYOUT_FORWARD_SSR, BINDING_LAYOUT_FORWARD_SSR_SKINNED, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED
 	// ---- TRACK K end ----
 };
 
@@ -851,6 +854,26 @@ enum
 	BUILTIN_SSR_GBUFFER_PBR_DSET_CENSUS,
 	BUILTIN_SSR_GBUFFER_PBR_SKINNED_DSET_CENSUS,
 	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ): the SSR twins of the 8 opaque _ext ambient rows and the 8 opaque _ext forward rows, in their
+	// order ( BUILTIN_AMBIENT_LIGHTING_IBL_EXT .. , BUILTIN_FORWARD_EXT .. ); suffix _xssr, outside the _ext / _def twin tables;
+	// BindShader_SsrTwin maps an _ext row to its twin ----
+	BUILTIN_AMBIENT_LIGHTING_IBL_XSSR,
+	BUILTIN_AMBIENT_LIGHTING_IBL_SKINNED_XSSR,
+	BUILTIN_AMBIENT_LIGHTING_IBL_PBR_XSSR,
+	BUILTIN_AMBIENT_LIGHTING_IBL_PBR_SKINNED_XSSR,
+	BUILTIN_AMBIENT_LIGHTGRID_IBL_XSSR,
+	BUILTIN_AMBIENT_LIGHTGRID_IBL_SKINNED_XSSR,
+	BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_XSSR,
+	BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_XSSR,
+	BUILTIN_FORWARD_XSSR,
+	BUILTIN_FORWARD_SKINNED_XSSR,
+	BUILTIN_FORWARD_PBR_XSSR,
+	BUILTIN_FORWARD_PBR_SKINNED_XSSR,
+	BUILTIN_FORWARD_LIGHTGRID_XSSR,
+	BUILTIN_FORWARD_LIGHTGRID_SKINNED_XSSR,
+	BUILTIN_FORWARD_LIGHTGRID_PBR_XSSR,
+	BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_XSSR,
+	// ---- TRACK K end ----
 	MAX_BUILTINS
 };
 
@@ -965,6 +988,27 @@ public:
 	{
 		const int row = ( skinned ? 1 : 0 ) + ( pbr ? 2 : 0 ) + idMath::ClampInt( 0, 2, set ) * 4 + ( census ? 12 : 0 );
 		BindShader_Builtin( BUILTIN_SSR_GBUFFER + row );
+	}
+	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ): the bound program's SSR twin: an opaque _ext forward or ambient row takes its _xssr row; any
+	// other program stays ( false ) ----
+	bool	BindShader_SsrTwin()
+	{
+		int twin = -1;
+		if( currentIndex >= BUILTIN_AMBIENT_LIGHTING_IBL_EXT && currentIndex <= BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_EXT )
+		{
+			twin = BUILTIN_AMBIENT_LIGHTING_IBL_XSSR + ( currentIndex - BUILTIN_AMBIENT_LIGHTING_IBL_EXT );
+		}
+		else if( currentIndex >= BUILTIN_FORWARD_EXT && currentIndex <= BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_EXT )
+		{
+			twin = BUILTIN_FORWARD_XSSR + ( currentIndex - BUILTIN_FORWARD_EXT );
+		}
+		if( twin < 0 )
+		{
+			return false;
+		}
+		BindShader_Builtin( twin );
+		return true;
 	}
 	// ---- TRACK K end ----
 	// RB end
@@ -1581,6 +1625,16 @@ public:
 			case BINDING_LAYOUT_SSR_GBUFFER_SKINNED:
 			case BINDING_LAYOUT_SSR_CENSUS_SKINNED:
 				return BINDING_LAYOUT_FORWARD_SKINNED;
+			// ---- TRACK K end ----
+			// ---- TRACK K ( WP-K5 ): the SSR twins on their bases' rings ----
+			case BINDING_LAYOUT_FORWARD_SSR:
+				return BINDING_LAYOUT_FORWARD;
+			case BINDING_LAYOUT_FORWARD_SSR_SKINNED:
+				return BINDING_LAYOUT_FORWARD_SKINNED;
+			case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR:
+				return BINDING_LAYOUT_AMBIENT_LIGHTING_IBL;
+			case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED:
+				return BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED;
 			// ---- TRACK K end ----
 			default:
 				return layoutType;

@@ -1387,6 +1387,13 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_SSR_CENSUS,
 	BINDING_LAYOUT_SSR_CENSUS_SKINNED,
 	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ): the SSR twins of the opaque _ext forward and ambient rows: their bases' layouts with the resolved
+	// reflections at t26 in set 2 ( LEDGER ruling 8 ), on their bases' parm rings ----
+	BINDING_LAYOUT_FORWARD_SSR,
+	BINDING_LAYOUT_FORWARD_SSR_SKINNED,
+	BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR,
+	BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED,
+	// ---- TRACK K end ----
 	NUM_BINDING_LAYOUTS
 };
 
