@@ -124,7 +124,8 @@ static const uint32 RB_SURF_PBR				= 1 << 16;
 static const uint32 RB_SURF_PLAIN			= 1 << 17;
 static const uint32 RB_SURF_AMBIENT_LIGHT	= 1 << 18;
 static const uint32 RB_SURF_BLEND_LIGHT		= 1 << 19;
-static const uint32 RB_SURF_TWO_SIDED		= 1 << 20;	// part D ( Neon D6 ): an unlit two-sided surface; its far side is no back face to the census
+static const uint32 RB_SURF_TWO_SIDED		= 1 << 20;
+static const uint32 RB_SURF_POLYGON_OFFSET	= 1 << 21;	// part E: a filter surface drawn with a polygon offset: it may lie a little behind the hit	// part D ( Neon D6 ): an unlit two-sided surface; its far side is no back face to the census
 
 // bite 8: the bake light's kinds beyond the shadow, parallel and ambient bits ( raybake.inc.hlsl RB_LIGHT_* )
 static const int RB_LIGHT_BLEND		= 8;
@@ -138,6 +139,7 @@ static const uint32 RB_INTER_DIFFUSE_BLACK	= 2;
 static const uint32 RB_EXTRA_LIGHTS_ONLY	= 1;
 static const uint32 RB_EXTRA_BOUNCE_ADD		= 2;
 static const uint32 RB_EXTRA_CENSUS			= 4;
+static const uint32 RB_EXTRA_FILTERS		= 8;	// part E: the trace looks for filter surfaces ( the scene has some, and the shade reads them )
 
 // bite 8: the blend factors of a stage ( raybake.inc.hlsl RB_BLEND_* ) and the colour mask bits
 static const int RB_BLEND_ZERO					= 0;
@@ -1330,19 +1332,27 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 					// part E: a filter ( a stain decal ): every stage unlit, explicit texture coordinates, no program of its own,
 					// added by a blend whose source factor is zero or the destination's colour, so the stage is the colour below
 					// times a slope ( RB_BlendSlope ) and the stages commute: drawn over the hit in any order. A lit decal or
-					// glass stays left out
-					bool filterOnly = rb.drawFilters && shader->GetNumStages() > 0;
+					// glass stays left out. Neon's review: only a sort at or before SS_DECAL ( drawn before the additive surfaces,
+					// which the shade adds after the filters ), no alpha test, the depth test LESS or EQUAL, no portal sky
+					bool filterOnly = shader->GetNumStages() > 0 && shader->GetSort() <= SS_DECAL && !shader->IsPortalSky();
 					for( int st = 0; st < shader->GetNumStages() && filterOnly; st++ )
 					{
 						const shaderStage_t* stage = shader->GetStage( st );
 						const uint64 bits = stage->drawStateBits;
 						const uint64 src = bits & GLS_SRCBLEND_BITS;
+						const uint64 depthFunc = bits & GLS_DEPTHFUNC_BITS;
 						if( stage->lighting != SL_AMBIENT || stage->newStage != NULL || stage->texture.texgen != TG_EXPLICIT || stage->texture.cinematic != NULL ||
+								stage->hasAlphaTest || ( depthFunc != GLS_DEPTHFUNC_LESS && depthFunc != GLS_DEPTHFUNC_EQUAL ) ||
 								( src != GLS_SRCBLEND_ZERO && src != GLS_SRCBLEND_DST_COLOR ) || R_RayBakeBlendWord( bits ) < 0 )
 						{
 							filterOnly = false;
 						}
 					}
+					if( filterOnly )
+					{
+						stats.surfacesFilter++;		// counted with rayNoFilter too ( then left out below )
+					}
+					filterOnly = filterOnly && rb.drawFilters;
 					if( additive )
 					{
 						vis = RB_VIS_ADDITIVE;
@@ -1350,7 +1360,6 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 					else if( filterOnly )
 					{
 						vis = RB_VIS_FILTER;
-						stats.surfacesFilter++;
 					}
 					else
 					{
@@ -1526,6 +1535,10 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			if( twoSided )
 			{
 				surfaceFlags |= RB_SURF_TWO_SIDED;
+			}
+			if( vis == RB_VIS_FILTER && shader->TestMaterialFlag( MF_POLYGONOFFSET ) )
+			{
+				surfaceFlags |= RB_SURF_POLYGON_OFFSET;
 			}
 			rs.numInter |= surfaceFlags;		// the flags above 16 bits ( raybake.inc.hlsl RB_SURF_* )
 			// bite 8: the unlit stages of a drawn surface; an additive surface's stages are all unlit
@@ -1899,7 +1912,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 					s.lightsRecorded, s.lightStageRecords, s.lightMatrixRecords, s.lightsDropped, s.interactions, s.interactionsPbr, s.surfacesAlpha, s.surfacesAlphaMulti, s.surfacesSpare, s.surfacesAniso, s.images, s.imagesNotLoaded );
 	common->Printf( "rays: scene: unlit stages %i drawn; left out: %i of another texgen or a cinematic ( sky, wobble sky, reflection cubes, screen ), %i with a program of their own, %i with a blend the bake does not take ( blend lights' stages too ); blend lights %i; fog lights %i ( drawn: FogPass's form ); %i images refused ( not a plain loaded 2D texture: the fallback )\n",
 					s.stagesUnlit, s.stagesOtherTexgen, s.stagesProgram, s.stagesBlendUnknown, s.lightsBlend, s.lightsFog, s.imagesRefused );
-	common->Printf( "rays: scene: filter surfaces ( stain decals: unlit stages that only multiply ) %i, %s\n", s.surfacesFilter,
+	common->Printf( "rays: scene: filter surfaces ( stain decals: unlit stages that only multiply, sort up to decal ) %i ( kept %i ), %s\n", s.surfacesFilter, s.byVisibility[RB_VIS_FILTER],
 					rb.drawFilters ? "drawn over the hits they cover" : "left out ( rayNoFilter )" );
 	if( printInfo )
 	{
@@ -2209,7 +2222,8 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 		c.extra[0] = rb.brdfLutImage;
 		c.extra[1] = ( uint32 )rb.numFogs;
 		c.extra[3] = ( rb.lightsOnly ? RB_EXTRA_LIGHTS_ONLY : 0 ) | ( ( parms.shade == RAYBAKE_SHADE_FULL && parms.addBounce ) ? RB_EXTRA_BOUNCE_ADD : 0 ) |
-					 ( ( parms.shade == RAYBAKE_SHADE_DISTANCE && parms.census ) ? RB_EXTRA_CENSUS : 0 );
+					 ( ( parms.shade == RAYBAKE_SHADE_DISTANCE && parms.census ) ? RB_EXTRA_CENSUS : 0 ) |
+					 ( ( rb.stats.byVisibility[RB_VIS_FILTER] > 0 && ( parms.shade == RAYBAKE_SHADE_FULL || parms.shade == RAYBAKE_SHADE_BOUNCE ) ) ? RB_EXTRA_FILTERS : 0 );
 
 		idVec4 probeData[RB_BATCH_MAX_PROBES];
 		for( int p = 0; p < n; p++ )
@@ -2624,8 +2638,8 @@ void R_RayBakePrintTimes( const char* label, const rayBakeTimes_t& t, int faceSi
 					label, t.probes, t.batches, faceSize, sub, ( unsigned long long )t.primaryRays, t.primaryRays ? 100.0 * t.hits / t.primaryRays : 0.0,
 					t.hits ? 100.0 * t.frontHits / t.hits : 0.0, ( unsigned long long )t.additiveCandidates, ( unsigned long long )t.shadowRays,
 					t.primaryRays ? ( double )t.shadowRays / t.primaryRays : 0.0, ( unsigned long long )t.alphaRejected );
-	common->Printf( "rays: %s: filter surfaces crossed before a hit %llu ( %.2f %% of primary rays' crossings )\n", label, ( unsigned long long )t.filterCrossings,
-					t.primaryRays ? 100.0 * t.filterCrossings / t.primaryRays : 0.0 );
+	common->Printf( "rays: %s: filter surfaces crossed over the hits %llu ( %.3f a primary ray )\n", label, ( unsigned long long )t.filterCrossings,
+					t.primaryRays ? ( double )t.filterCrossings / t.primaryRays : 0.0 );
 	common->Printf( "rays: %s: GPU trace %.1f ms, shade %.1f ms, resolve %.1f ms ( %.1f ms ); wall %.1f ms; %.1f M rays/s by GPU time ( primary and shadow ), %.1f probes/s by wall time\n",
 					label, t.traceMs, t.shadeMs, t.resolveMs, gpuMs, t.wallMs, gpuMs > 0.0 ? rays / ( gpuMs * 1000.0 ) : 0.0, t.wallMs > 0.0 ? t.probes / ( t.wallMs * 0.001 ) : 0.0 );
 	common->Printf( "rays: %s: GPU memory: scene %.2f MB, batch buffers %.2f MB; process %lld KiB before the scene, peak %lld KiB\n",

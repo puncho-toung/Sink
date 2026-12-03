@@ -28,6 +28,7 @@
 
 #define RB_EXTRA_LIGHTS_ONLY	1	// bc.extra.w: a light filter's pass ( WP-J29 ): the lights alone, no unlit stage, additive surface or fog colour adds
 #define RB_EXTRA_BOUNCE_ADD		2	// bc.extra.w: lightgrid_bounce.cs adds its term to the shades' radiance ( rayNoShortcut, gate 3b's full re-trace )
+#define RB_EXTRA_FILTERS		8	// bc.extra.w ( part E ): the trace looks for filter surfaces
 #define RB_EXTRA_CENSUS			4	// bc.extra.w: the census ( RB_SHADE_DISTANCE ): the trace also looks for the translucent surfaces left out
 #define RB_HIT_LEFTOUT			0x40000000u	// the hit record's w: the ray crossed a left-out translucent surface ( census only )
 
@@ -63,6 +64,7 @@
 #define RB_SURF_PLAIN			( 1u << 17 )
 #define RB_SURF_AMBIENT_LIGHT	( 1u << 18 )
 #define RB_SURF_BLEND_LIGHT		( 1u << 19 )
+#define RB_SURF_POLYGON_OFFSET	( 1u << 21 )	// part E: a filter surface with a polygon offset ( may lie a little behind the hit )
 #define RB_SURF_TWO_SIDED		( 1u << 20 )	// part D: an unlit two-sided surface ( the census's front faces )
 #define RB_INTER_DIFFUSE_BLACK	2				// part D: bakeInter_t.images.w: the ambient pass skips it ( lightgrid_bounce.cs )
 

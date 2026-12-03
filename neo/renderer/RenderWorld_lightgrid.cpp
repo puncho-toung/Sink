@@ -3234,25 +3234,53 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		for( int i = 0; i < tr.primaryWorld->lightDefs.Num(); i++ )
 		{
 			const idRenderLightLocal* ldef = tr.primaryWorld->lightDefs[i];
-			if( ldef == NULL )
+			if( ldef == NULL || ldef->parms.allowLightInViewID != 0 )		// the bake's rule ( R_RayBakeGather )
 			{
 				continue;
 			}
 			numLights++;
-			const float words[] = { ldef->parms.origin.x, ldef->parms.origin.y, ldef->parms.origin.z, ldef->parms.axis[0].x, ldef->parms.axis[0].y, ldef->parms.axis[1].x,
-									ldef->parms.shaderParms[0], ldef->parms.shaderParms[1], ldef->parms.shaderParms[2], ldef->parms.shaderParms[3]
-								  };
-			const byte* bytes = ( const byte* )words;
-			for( int k = 0; k < ( int )sizeof( words ); k++ )
+			// Neon's review: every float of the light's placement and shape and all its parms, the slot, the shader by name
+			float words[3 + 9 + 3 + 3 + 3 * 5 + MAX_ENTITY_SHADER_PARMS + 1];
+			int w = 0;
+			for( int k = 0; k < 3; k++ )
 			{
-				hash = ( hash ^ bytes[k] ) * 16777619u;
+				words[w++] = ldef->parms.origin[k];
+				words[w++] = ldef->parms.axis[k].x;
+				words[w++] = ldef->parms.axis[k].y;
+				words[w++] = ldef->parms.axis[k].z;
+				words[w++] = ldef->parms.lightRadius[k];
+				words[w++] = ldef->parms.lightCenter[k];
+				words[w++] = ldef->parms.target[k];
+				words[w++] = ldef->parms.right[k];
+				words[w++] = ldef->parms.up[k];
+				words[w++] = ldef->parms.start[k];
+				words[w++] = ldef->parms.end[k];
 			}
-			for( const char* c = ( ldef->parms.shader != NULL ) ? ldef->parms.shader->GetName() : ""; *c != '\0'; c++ )
+			for( int k = 0; k < MAX_ENTITY_SHADER_PARMS; k++ )
 			{
-				hash = ( hash ^ ( byte )*c ) * 16777619u;		// the name: an address differs from run to run
+				words[w++] = ldef->parms.shaderParms[k];
+			}
+			words[w++] = ( float )( i + ( ldef->parms.pointLight ? 1 << 20 : 0 ) + ( ldef->parms.parallel ? 1 << 21 : 0 ) + ( ldef->parms.noShadows ? 1 << 22 : 0 ) );
+			for( int k = 0; k < w; k++ )
+			{
+				const float v = ( words[k] == 0.0f ) ? 0.0f : words[k];		// -0 as 0
+				const byte* bytes = ( const byte* )&v;
+				for( int b = 0; b < 4; b++ )
+				{
+					hash = ( hash ^ bytes[b] ) * 16777619u;
+				}
+			}
+			const idMaterial* lightShader = ldef->lightShader;
+			for( const char* c = ( lightShader != NULL ) ? lightShader->GetName() : ""; ; c++ )
+			{
+				hash = ( hash ^ ( byte )*c ) * 16777619u;		// the name with its end: an address differs from run to run
+				if( *c == '\0' )
+				{
+					break;
+				}
 			}
 		}
-		idLib::Printf( "bake world: game time %i ms, %i light defs, lights hash %08x\n", tr.primaryView->renderView.time[0], numLights, hash );
+		idLib::Printf( "bake world: game time %i ms ( group 1: %i ), %i light defs, lights hash %08x\n", tr.primaryView->renderView.time[0], tr.primaryView->renderView.time[1], numLights, hash );
 	}
 	// ---- END TRACK J ----
 	idLib::Printf( "Preferred lightGridSize (%i %i %i)\n", ( int )gridSize[0], ( int )gridSize[1], ( int )gridSize[2] );

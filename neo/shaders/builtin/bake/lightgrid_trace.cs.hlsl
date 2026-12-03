@@ -12,6 +12,7 @@
 // Built only for Vulkan ( SPIR-V ): the DXIL and DXBC runs compile shaders.cfg, which holds no line of this folder.
 
 #define RB_SCENE 1
+#define RB_FILTER_DEPTH	0.25	// part E: how far behind the hit's plane a filter surface with a polygon offset may lie
 #include "global_inc.hlsl"
 #include "raybake.inc.hlsl"
 
@@ -57,6 +58,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 
 	uint4 hit = uint4( RB_NO_HIT, asuint( 1e30 ), 0, 0 );
 	const bool isHit = ( q.CommittedStatus() == COMMITTED_TRIANGLE_HIT );
+	const float hitT = isHit ? q.CommittedRayT() : 1e30;		// part E ( Neon ): q need not live past here
+	const uint hitTri = isHit ? q.CommittedInstanceID() + q.CommittedPrimitiveIndex() : RB_NO_HIT;
 	bool front = false;
 	if( isHit )
 	{
@@ -71,7 +74,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 
 	// the additive surfaces before the hit
 	RayDesc addRay = ray;
-	addRay.TMax = isHit ? q.CommittedRayT() : 1e30;
+	addRay.TMax = hitT;
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> qa;
 	qa.TraceRayInline( t_Scene, flags, RB_MASK_ADDITIVE, addRay );		// culled as the primary ray
 	uint additive = 0;
@@ -88,7 +91,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	{
 		additive = min( additive, 0x3FFFFFFFu );
 		RayDesc leftRay = ray;
-		leftRay.TMax = isHit ? q.CommittedRayT() + 1.0 : 1e30;
+		leftRay.TMax = isHit ? hitT + 1.0 : 1e30;
 		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> ql;
 		ql.TraceRayInline( t_Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RB_MASK_LEFTOUT, leftRay );	// a decal seen from behind is culled, as in a capture
 		bool crossed = false;
@@ -100,22 +103,32 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		hit.w |= crossed ? RB_HIT_LEFTOUT : 0u;
 	}
 	hit.w |= min( additive, 0x7FFFFFFFu );
-	// part E: the filter surfaces ( stain decals ) over the hit: up to a unit beyond it, as the census looks ( a decal lies on
-	// its wall, drawn there by its polygon offset ), seen from behind culled as in a capture ( a two-sided one's instance
-	// culls nothing ). They multiply, so any order; a miss has nothing below them
+	// part E: the filter surfaces ( stain decals, sorted at or before SS_DECAL ) over the hit, seen from behind culled as in a
+	// capture ( a two-sided one's instance culls nothing ). Every one in front of the hit; one behind it only when it has a
+	// polygon offset, faces as the hit's surface ( within about 25 degrees ) and lies within RB_FILTER_DEPTH units of its
+	// plane ( a decal on its wall: Neon's review, the window no longer reaches trim or a far wall's decal ). They multiply,
+	// so any order; a miss has nothing below them
 	float3 filterSlope = float3( 1.0, 1.0, 1.0 );
 	uint filters = 0;
-	if( isHit )
+	if( isHit && ( bc.extra.w & RB_EXTRA_FILTERS ) != 0 )
 	{
+		const float3 hitN = t_Tris[hitTri].xyz;
+		const float cosHit = abs( dot( ray.Direction, hitN ) );
 		RayDesc filterRay = ray;
-		filterRay.TMax = q.CommittedRayT() + 1.0;
+		filterRay.TMax = hitT + min( RB_FILTER_DEPTH / max( cosHit, 0.05 ), 1.0 );
 		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> qf;
 		qf.TraceRayInline( t_Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RB_MASK_FILTER, filterRay );
 		while( qf.Proceed() )
 		{
-			filters++;
 			const uint ftri = qf.CandidateInstanceID() + qf.CandidatePrimitiveIndex();
-			filterSlope *= RB_FilterSlope( t_Surfaces[asuint( t_Tris[ftri].w )], ftri, qf.CandidateTriangleBarycentrics(), qf.CandidateTriangleRayT() * bc.parms.z );
+			const bakeSurface_t fsurf = t_Surfaces[asuint( t_Tris[ftri].w )];
+			const float ft = qf.CandidateTriangleRayT();
+			if( ft > hitT && ( ( fsurf.lights.w & RB_SURF_POLYGON_OFFSET ) == 0 || dot( t_Tris[ftri].xyz, hitN ) < 0.9 ) )
+			{
+				continue;
+			}
+			filters++;
+			filterSlope *= RB_FilterSlope( fsurf, ftri, qf.CandidateTriangleBarycentrics(), ft * bc.parms.z );
 		}
 	}
 	u_Additive[index * 2] = float4( additiveColor, 0.0 );
