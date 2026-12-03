@@ -2214,9 +2214,18 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 			{
 				common->Error( "bakeLightGrids rays: the trace failed" );
 			}
+			// review stage 1 ( Carbon C9 ): the bar's screen update swaps and waits for the display ( up to 50 a bar ), which was
+			// a third of a ray bake's time; a batch takes milliseconds, so the screen is updated at most ten times a second
+			static int rayProgressLastMs = 0;
+			const int rayProgressNowMs = Sys_Milliseconds();
+			const bool rayProgressUpdate = ( rayProgressNowMs - rayProgressLastMs ) >= 100;
 			for( int p = 0; p < numPending; p++ )
 			{
-				progressBar.Increment( true );
+				progressBar.Increment( rayProgressUpdate );
+			}
+			if( rayProgressUpdate )
+			{
+				rayProgressLastMs = rayProgressNowMs;
 			}
 			numPending = 0;
 			stageTime = R_BakeStage( bake, BAKE_STAGE_PROGRESS, stageTime );
@@ -4019,13 +4028,20 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			filename.Format( "env/%s/area%i_lightgrid_amb.exr", baseName.c_str(), a );
 			R_BakeImageName( filename );
 
-			R_WriteEXR( filename.c_str(), irradianceAtlas.Ptr(), 3, atlasWidth, atlasHeight, "fs_basepath" );
+			// TRACK J ( WP-J33, review stage 1, Neon N7 ): a ray bake's later bounce reads the bounce before from memory
+			// ( prevBounceAtlases ), not from the file or the loaded atlas, so its intermediate bounces write no file and
+			// reload nothing ( rayBounceBC6H reads the loaded atlas: it keeps both ); the last bounce writes as before
+			const bool rayIntermediate = useRays && !rayBounceBC6H && bounce + 1 < bounces;
+			if( !rayIntermediate )
+			{
+				R_WriteEXR( filename.c_str(), irradianceAtlas.Ptr(), 3, atlasWidth, atlasHeight, "fs_basepath" );
+			}
 
 			// ---- TRACK J ( WP-J28 ) ----
 			// the image cache takes a cached atlas whose recorded source time equals the new file's to the second, so the
 			// next bounce of a small map ( a bounce in a second or two ) reloaded the atlas the bounce before had read and
 			// bounce 3 repeated bounce 2. The cached copy goes, so the reload below reads this bounce's file
-			if( area->lightGrid.irradianceImage != NULL )
+			if( !rayIntermediate && area->lightGrid.irradianceImage != NULL )
 			{
 				idStr cacheName = area->lightGrid.irradianceImage->GetName();
 				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
@@ -4046,7 +4062,11 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 		// ---- TRACK J ( WP-J28 ) ----
 		// the atlases were just written: reload every one of them, not only the ones that are not loaded yet
-		tr.primaryWorld->LoadLightGridImages( true );
+		// ( WP-J33 review stage 1, Neon N7: not after a ray bake's intermediate bounce, which wrote none )
+		if( !( useRays && !rayBounceBC6H && bounce + 1 < bounces ) )
+		{
+			tr.primaryWorld->LoadLightGridImages( true );
+		}
 		// ---- END TRACK J ----
 
 		stageTime = R_BakeStage( bake, BAKE_STAGE_RELOAD, stageTime );	//puncho - concurrency TB0
