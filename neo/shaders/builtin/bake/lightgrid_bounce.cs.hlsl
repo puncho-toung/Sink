@@ -41,7 +41,6 @@ struct bakeGridArea_t
 StructuredBuffer<bakeGridArea_t>	t_GridAreas		: register( t14 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<uint>				t_SurfaceAreas	: register( t15 VK_DESCRIPTOR_SET( 0 ) );	// a surface's area in t_GridAreas, RB_NO_INDEX = none
 
-#define RB_INTER_DIFFUSE_BLACK	2	// bakeInter_t.images.w: the ambient pass skips it ( diffuse black; its specular is 0 there )
 
 // ambient_lightgrid_IBL.ps.hlsl lines 511-655: the trilinear read of eight probes, black ones skipped and the rest renormalised
 float3 RB_GridIrradiance( bakeGridArea_t G, float3 globalPosition, float3 globalNormal )
@@ -321,7 +320,11 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				if( ( bflags & RB_LIGHT_FOG ) != 0 )
 				{
 					const bakeFog_t F = t_Fogs[BL.ext.x];
-					if( RB_FogInside( F, P ) )
+					// inside the volume by the same segment the far faces use, so a wall flush with the volume's side is fogged once ( Neon D4 )
+					uint fogSide;
+					float fogEnter, fogExit;
+					const float3 fogDir = RB_RayDirection( r, fogSide );
+					if( RB_FogSegment( F, origin, fogDir, fogEnter, fogExit ) && t >= fogEnter && t <= fogExit )
 					{
 						slope *= 1.0 - RB_FogColor( F, origin, RB_FaceAxis( side ), P ).a;
 					}
@@ -343,7 +346,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			if( bc.extra.y > 0 )
 			{
 				float3 unused = float3( 0.0, 0.0, 0.0 );
-				slope *= RB_FogVolumes( origin, dir, RB_FaceAxis( side ), t, unused );
+				uint fogSide;
+				slope *= RB_FogVolumes( origin, RB_RayDirection( r, fogSide ), RB_FaceAxis( side ), t, unused );
 			}
 			term = lit * slope;
 		}

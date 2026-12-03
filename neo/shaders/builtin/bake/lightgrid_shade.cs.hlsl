@@ -377,7 +377,11 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 					// part D: a fog light on its surface, where the hit is inside its volume ( the capture draws the
 					// interaction's triangles; a triangle that crosses the volume's side is fogged whole there: not followed )
 					const bakeFog_t F = t_Fogs[BL.ext.x];
-					if( RB_FogInside( F, P ) )
+					// inside the volume by the same segment the far faces use, so a wall flush with the volume's side is fogged once ( Neon D4 )
+					uint fogSide;
+					float fogEnter, fogExit;
+					const float3 fogDir = RB_RayDirection( r, fogSide );
+					if( RB_FogSegment( F, origin, fogDir, fogEnter, fogExit ) && t >= fogEnter && t <= fogExit )
 					{
 						const float4 fc = RB_FogColor( F, origin, RB_FaceAxis( side ), P );
 						radiance = radiance * ( 1.0 - fc.a ) + ( lightsOnly ? float3( 0.0, 0.0, 0.0 ) : fc.rgb * fc.a );

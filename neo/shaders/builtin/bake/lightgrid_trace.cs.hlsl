@@ -61,7 +61,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	if( isHit )
 	{
 		const float2 bary = q.CommittedTriangleBarycentrics();
-		front = q.CommittedTriangleFrontFace();
+		// part D ( Neon D6 ): an unlit two-sided surface has no back face ( the census )
+		front = q.CommittedTriangleFrontFace() || ( t_Surfaces[asuint( t_Tris[q.CommittedInstanceID() + q.CommittedPrimitiveIndex()].w )].lights.w & RB_SURF_TWO_SIDED ) != 0;
 		hit.x = q.CommittedInstanceID() + q.CommittedPrimitiveIndex();
 		hit.y = asuint( q.CommittedRayT() );
 		hit.z = f32tof16( bary.x ) | ( f32tof16( bary.y ) << 16 );
@@ -89,11 +90,12 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		RayDesc leftRay = ray;
 		leftRay.TMax = isHit ? q.CommittedRayT() + 1.0 : 1e30;
 		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> ql;
-		ql.TraceRayInline( t_Scene, RAY_FLAG_NONE, RB_MASK_LEFTOUT, leftRay );
+		ql.TraceRayInline( t_Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RB_MASK_LEFTOUT, leftRay );	// a decal seen from behind is culled, as in a capture
 		bool crossed = false;
 		while( ql.Proceed() )
 		{
 			crossed = true;
+			ql.Abort();
 		}
 		hit.w |= crossed ? RB_HIT_LEFTOUT : 0u;
 	}

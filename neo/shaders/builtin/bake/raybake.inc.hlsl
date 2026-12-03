@@ -61,6 +61,8 @@
 #define RB_SURF_PLAIN			( 1u << 17 )
 #define RB_SURF_AMBIENT_LIGHT	( 1u << 18 )
 #define RB_SURF_BLEND_LIGHT		( 1u << 19 )
+#define RB_SURF_TWO_SIDED		( 1u << 20 )	// part D: an unlit two-sided surface ( the census's front faces )
+#define RB_INTER_DIFFUSE_BLACK	2				// part D: bakeInter_t.images.w: the ambient pass skips it ( lightgrid_bounce.cs )
 
 struct bakeConstants_t
 {

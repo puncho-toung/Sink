@@ -121,6 +121,7 @@ static const uint32 RB_SURF_PBR				= 1 << 16;
 static const uint32 RB_SURF_PLAIN			= 1 << 17;
 static const uint32 RB_SURF_AMBIENT_LIGHT	= 1 << 18;
 static const uint32 RB_SURF_BLEND_LIGHT		= 1 << 19;
+static const uint32 RB_SURF_TWO_SIDED		= 1 << 20;	// part D ( Neon D6 ): an unlit two-sided surface; its far side is no back face to the census
 
 // bite 8: the bake light's kinds beyond the shadow, parallel and ambient bits ( raybake.inc.hlsl RB_LIGHT_* )
 static const int RB_LIGHT_BLEND		= 8;
@@ -1123,7 +1124,8 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			const int* reg = stage->color.registers;
 			if( blendLight )
 			{
-				rec.color.Set( regs[reg[0]], regs[reg[1]], regs[reg[2]], regs[reg[3]] );
+				// GL_Color clamps a blend light's colour to 0..1 ( BlendLight; part D, Neon D10 )
+				rec.color.Set( idMath::ClampFloat( 0.0f, 1.0f, regs[reg[0]] ), idMath::ClampFloat( 0.0f, 1.0f, regs[reg[1]] ), idMath::ClampFloat( 0.0f, 1.0f, regs[reg[2]] ), idMath::ClampFloat( 0.0f, 1.0f, regs[reg[3]] ) );
 			}
 			else
 			{
@@ -1495,6 +1497,10 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			{
 				surfaceFlags |= ( g.inters[i].images[3] & RB_INTER_PBR ) ? RB_SURF_PBR : RB_SURF_PLAIN;
 			}
+			if( twoSided )
+			{
+				surfaceFlags |= RB_SURF_TWO_SIDED;
+			}
 			rs.numInter |= surfaceFlags;		// the flags above 16 bits ( raybake.inc.hlsl RB_SURF_* )
 			// bite 8: the unlit stages of a drawn surface; an additive surface's stages are all unlit
 			rs.firstStage = g.stages.Num();
@@ -1838,6 +1844,11 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	for( int i = 0; i < rb.images.Num(); i++ )
 	{
 		device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( i, rb.images[i]->GetTextureHandle() ) );
+	}
+	// part D ( Neon D1 ): the atlas slots name a lasting image until a bounce fills them, and again before its copies go
+	for( int a = 0; a < rb.numAreas; a++ )
+	{
+		device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, globalImages->blackImage->GetTextureHandle() ) );
 	}
 	rb.stats.images = rb.images.Num();
 	R_RayBakeNoteGpuMemory();
@@ -2199,6 +2210,7 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 					// the PBR pass reads what the other wrote: NVRHI places no barrier when only the pipeline changes ( Neon,
 					// part C review 1 )
 					nvrhi::utils::BufferUavBarrier( rb.cmd, rb.radianceBuffer );
+					nvrhi::utils::BufferUavBarrier( rb.cmd, rb.counterBuffer );	// both passes add to the counters ( Neon D7 )
 				}
 				state.pipeline = rb.shadePipeline[p];
 				rb.cmd->setComputeState( state );
@@ -2322,6 +2334,20 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 R_RayBakeBounceSetup, R_RayBakeBounce0Store, R_RayBakeCensus ( part D )
 ==================
 */
+// an atlas the bake wrote all black: every probe of its area was marked invalid ( rayValid ); like an area with no valid probe,
+// it gives no grid ( Neon D3 )
+static bool R_RayBakeAtlasEmpty( const idList<halfFloat_t>& atlas )
+{
+	for( int i = 0; i < atlas.Num(); i++ )
+	{
+		if( ( atlas[i] & 0x7FFF ) != 0 )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFloat_t>, TAG_RENDER>& prevAtlases, bool useBC6H )
 {
 	if( !rb.built )
@@ -2336,6 +2362,10 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 	}
 	// the previous bounce's copies go: every trace that read them has been waited for ( one wait a batch )
 	device->waitForIdle();
+	for( int a = 0; a < rb.numAreas; a++ )
+	{
+		device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, globalImages->blackImage->GetTextureHandle() ) );
+	}
 	rb.bounceAtlases.Clear();
 	device->runGarbageCollection();
 	rb.bounceAtlases.SetNum( rb.numAreas );
@@ -2366,6 +2396,10 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 		if( useBC6H )
 		{
 			// rayBounceBC6H ( gate 3a ): the atlas the reload made, as a capture reads it
+			if( a < prevAtlases.Num() && R_RayBakeAtlasEmpty( prevAtlases[a] ) )
+			{
+				continue;		// Neon D3: no valid probe this bake
+			}
 			idImage* image = grid.GetIrradianceImage();
 			if( image == NULL || image->IsDefaulted() || !image->IsLoaded() || image->GetTextureHandle() == NULL )
 			{
@@ -2378,7 +2412,7 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 		{
 			// an RGBA16F copy of the bake's own atlas of the bounce before ( full precision, design 2.6 item 9 ); an area the
 			// bake did not write this time has no grid here ( a capture would read whatever atlas it had loaded )
-			if( a >= prevAtlases.Num() || prevAtlases[a].Num() != w * h * 3 )
+			if( a >= prevAtlases.Num() || prevAtlases[a].Num() != w * h * 3 || R_RayBakeAtlasEmpty( prevAtlases[a] ) )
 			{
 				continue;
 			}
@@ -2393,7 +2427,9 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 			if( rb.bounceAtlases[a] == NULL )
 			{
 				common->Printf( "rays: the bounce atlas of area %i could not be made\n", a );
-				continue;
+				rb.cmd->close();
+				rb.cmdOpen = false;
+				return false;		// Neon D1: the bake stops ( R_BakeEnd gives everything back )
 			}
 			rgba.SetNum( w * h * 4 );
 			const halfFloat_t* src = prevAtlases[a].Ptr();
@@ -2497,7 +2533,7 @@ bool R_RayBakeCensus( const idVec3* origins, int numProbes, int* backHits, int* 
 	p.sub = 1;
 	p.shade = RAYBAKE_SHADE_DISTANCE;		// green 1 on a front face, blue 1 on a hit
 	p.cullBackFaces = false;
-	p.census = true;						// blue's sign: the ray crossed a left-out translucent surface
+	p.census = ( leftOut != NULL );		// blue's sign: the ray crossed a left-out translucent surface ( rayInfo only, Neon D11 )
 	const int F2 = 32 * 32;
 	halfFloat_t* faces[RB_BATCH_MAX_PROBES * 6];
 	for( int first = 0; first < numProbes; first += RB_BATCH_MAX_PROBES )
@@ -2576,7 +2612,7 @@ static void R_RayBakeDrop( T& handle, int& objects, unsigned long& stillHeld )
 void R_RayBakeRelease( bool print )
 {
 	// nothing made, nothing to do: a capture bake's R_BakeEnd waits for nothing here
-	bool any = rb.cmd != NULL || rb.tlas != NULL || rb.sceneLayout != NULL || rb.tableLayout != NULL || rb.table != NULL || rb.resolveLayout != NULL || rb.constantBuffer != NULL ||
+	bool any = rb.cmd != NULL || rb.bouncePipeline != NULL || rb.tlas != NULL || rb.sceneLayout != NULL || rb.tableLayout != NULL || rb.table != NULL || rb.resolveLayout != NULL || rb.constantBuffer != NULL ||
 			   rb.vertexBuffer != NULL || rb.indexBuffer != NULL || rb.triBuffer != NULL || rb.surfaceBuffer != NULL || rb.lightListBuffer != NULL || rb.lightBuffer != NULL ||
 			   rb.triVertBuffer != NULL || rb.vertexAttribBuffer != NULL || rb.interBuffer != NULL || rb.alphaBuffer != NULL || rb.recordBuffer != NULL || rb.stageBuffer != NULL ||
 			   rb.hitBuffer != NULL || rb.radianceBuffer != NULL || rb.additiveBuffer != NULL || rb.faceBuffer != NULL || rb.images.Num() > 0 ||
@@ -2697,6 +2733,8 @@ void R_RayBakeRelease( bool print )
 	rb.numFogs = 0;
 	rb.numAreas = 0;
 	rb.lightsOnly = false;
+	rb.brdfLutImage = 0;
+	rb.atlasTableBase = 0;
 
 	rb.images.Clear();
 	rb.leftOutMaterials.Clear();

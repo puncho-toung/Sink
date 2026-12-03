@@ -1448,6 +1448,9 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 		const float* halfToFloat = parms->halfToFloat;
 		const lightGridCosineSample_t* samples = parms->cosineTable->samples;
 		const int numSamples = parms->cosineTable->numSamples;
+		// TRACK J ( WP-J33 ): a later ray bounce's faces are a change to bounce 0's ( the shortcut ): a negative change ( a
+		// stage whose slope is negative ) is kept, as the capture's clamp acts on the sum ( Neon, part D review 2 )
+		const float lowest = ( parms->bounce0 != NULL && parms->bounce0Mode == LIGHTGRID_BOUNCE0_ADD ) ? -idMath::INFINITUM : 0.0f;
 		for( int i = 0; i < numSamples; i++ )
 		{
 			const lightGridCosineSample_t& sample = samples[i];
@@ -1456,15 +1459,15 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 			idVec3 radiance;
 			if( halfToFloat != NULL )
 			{
-				radiance[0] = Max( 0.0f, halfToFloat[texel[0]] );
-				radiance[1] = Max( 0.0f, halfToFloat[texel[1]] );
-				radiance[2] = Max( 0.0f, halfToFloat[texel[2]] );
+				radiance[0] = Max( lowest, halfToFloat[texel[0]] );
+				radiance[1] = Max( lowest, halfToFloat[texel[1]] );
+				radiance[2] = Max( lowest, halfToFloat[texel[2]] );
 			}
 			else
 			{
-				radiance[0] = Max( 0.0f, F16toF32( texel[0] ) );
-				radiance[1] = Max( 0.0f, F16toF32( texel[1] ) );
-				radiance[2] = Max( 0.0f, F16toF32( texel[2] ) );
+				radiance[0] = Max( lowest, F16toF32( texel[0] ) );
+				radiance[1] = Max( lowest, F16toF32( texel[1] ) );
+				radiance[2] = Max( lowest, F16toF32( texel[2] ) );
 			}
 			binFlux[sample.bin] += radiance * sample.texelArea;
 		}
@@ -2102,6 +2105,7 @@ struct rayAreaBounce_t
 	int*					areaFirst;		// the area's first probe in the store ( set on bounce 0 )
 	int*					areaCount;		// its probes ( set on bounce 0, checked later )
 	int*					storeNext;
+	int						storeCapacity;	// probes the store holds ( Neon D8 )
 	bool					rayValid;
 	idList<int, TAG_RENDER>*	invalid;	// the area's points rayValid marked ( indexes into lightGridPoints )
 	rayCensus_t*			census;
@@ -2236,6 +2240,11 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 					if( ab.bounce == 0 && order == 0 )
 					{
 						*ab.areaFirst = *ab.storeNext;
+					}
+					// the place is checked before any job can read it ( Neon D8 )
+					if( *ab.areaFirst < 0 || *ab.areaFirst + order >= ab.storeCapacity || ( ab.bounce > 0 && order >= *ab.areaCount ) )
+					{
+						common->Error( "bakeLightGrids rays: area %i's probe %i has no place in the bounce-0 store", ab.areaNum, order );
 					}
 					const int64 slot = ( int64 )*ab.areaFirst + order;
 					jobParms->bounce0 = ab.store + slot * LIGHTGRID_BOUNCE0_FLOATS;
@@ -3368,7 +3377,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			areaStoreFirst[a] = -1;
 			areaStoreCount[a] = 0;
 		}
-		if( bounces > 1 && !rayNoShortcut )
+		if( bounces > 1 && !rayNoShortcut && totalProcessedProbes > 0 )
 		{
 			bounce0Store = R_RayBakeBounce0Store( ( int64 )totalProcessedProbes * LIGHTGRID_BOUNCE0_FLOATS );
 			if( bounce0Store == NULL )
@@ -3526,6 +3535,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				ab.areaFirst = &areaStoreFirst[a];
 				ab.areaCount = &areaStoreCount[a];
 				ab.storeNext = &census.storeNext;
+				ab.storeCapacity = totalProcessedProbes;
 				ab.rayValid = rayValid;
 				ab.invalid = &rayInvalid[a];
 				ab.census = &census;
