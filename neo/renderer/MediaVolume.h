@@ -86,6 +86,13 @@ struct renderMediaLayer_t
 	int		edgeMetric;
 	renderMediaSlot_t	slots[2];	// M1c: slots 1 and 2, the density across the outline
 	int		rimForm;			// M1c: 0 the rim fades over the plan inset, 1 over the dome's height ( an ellipsoid, a lying capsule; else 0 )
+	// the look bite ( 2026-12-02; the unified design's 3.6, the emitter's words ): all 0 = M1c's layer
+	float	penumbra[2];		// the share of each half extent, from the outline inward, over which the fog thins ( 0 a hard side, 1 soft from the middle out; a round outline takes [0] )
+	int		falloff;			// the curve across it: 0 linear, 1 smooth, 2 exponential ( the emitter's )
+	float	tail;				// a box's: units over which the fog thins to 1 / e above its ceiling ( 0: the softness )
+	float	outline;			// units the outline noise moves the outline inward ( edge_noise )
+	float	outlineCell;		// that noise's cell in units ( edge_scale )
+	int		rimNoise;			// 1: the edge noise keeps its full reach up to the outline ( M1c scales it by the shape's thickness there )
 };
 
 struct renderMedia_t
@@ -148,6 +155,8 @@ struct mediaView_t
 	int*				ids;				// [ numVolumes ] the def's handle, stable while it lives
 	int*				stamps;				// [ numVolumes ] the def's change count: another stamp is another volume for a renderer's history
 	idBounds*			worldBounds;		// [ numVolumes ] the padded bounds in map space
+	bool				look;				// the look bite: a layer has a look key ( penumbra, falloff, tail, outline noise, rimNoise )
+	idVec4*				layerLook;			// [ 2 numLayers ] the look keys ( media_layers.inc.hlsl look0, look1 ), zero where a layer has none
 };
 
 // the render world's def ( idRenderWorldLocal::mediaDefs )

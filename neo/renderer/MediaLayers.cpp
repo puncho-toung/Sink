@@ -674,10 +674,22 @@ the period N steps can follow, cut = max( 2 footprints, ( need / N ) P / 2 ): co
 need <= N and fades the finest term out between need = cap and twice the cap.
 ====================
 */
+// the look bite ( 2026-12-02 ): the step rule's tolerance scale and a forced step count ( R_MediaLayerSetLook; 1 and 0 leave
+// every number as M1c had it )
+static double	ml_tolScale = 1.0;
+static int		ml_forceSteps = 0;
+
+void R_MediaLayerSetLook( const double tolScale, const int forceSteps )
+{
+	ml_tolScale = ( tolScale > 0.0 ) ? tolScale : 1.0;
+	ml_forceSteps = forceSteps;
+}
+
 static void ML_StepPlan( mediaLayerWork_t& W, const double plan, const int nmax, const double footprint, int& N )
 {
 	const mediaLayerCore_t& L = *W.core;
-	const double tol = ML_Max( 0.25 * W.softness, 0.5 );
+	const double tol = ML_Max( 0.25 * W.softness, 0.5 ) * ml_tolScale;
+	const double tolD = 0.02 * ml_tolScale;		// the density slots' tolerance ( the stand-in keeps its own )
 	const double A = L.edgeTop + L.edgeBottom;
 	const bool testEdge = ( int )L.noise3[0] == MEDIA_NOISE_TEST;
 	const bool testInterior = ( int )L.noise1[0] == MEDIA_NOISE_TEST;
@@ -709,7 +721,7 @@ static void ML_StepPlan( mediaLayerWork_t& W, const double plan, const int nmax,
 			strength[s] = ( op == MEDIA_OP_ADD || op == MEDIA_OP_ERODE ) ? fabs( shapes[s][2] ) : 1.0;
 			if( ( int )kinds[s][0] != MEDIA_NOISE_CURL && ML_IsSlot( kinds[s][0] ) )
 			{
-				needI = ML_Max( needI, ML_SlotNeed( kinds[s], shapes[s][0], shapes[s][1], strength[s], 0.02, plan, footprint ) );
+				needI = ML_Max( needI, ML_SlotNeed( kinds[s], shapes[s][0], shapes[s][1], strength[s], tolD, plan, footprint ) );
 			}
 		}
 	}
@@ -733,10 +745,14 @@ static void ML_StepPlan( mediaLayerWork_t& W, const double plan, const int nmax,
 		{
 			if( ( int )kinds[s][0] != MEDIA_NOISE_CURL && ML_IsSlot( kinds[s][0] ) )
 			{
-				cut = ML_Max( cut, ML_SlotCutWidth( kinds[s], shapes[s][0], shapes[s][1], strength[s], 0.02, plan, N, footprint ) );
+				cut = ML_Max( cut, ML_SlotCutWidth( kinds[s], shapes[s][0], shapes[s][1], strength[s], tolD, plan, N, footprint ) );
 			}
 		}
 		W.interiorCut = cut;
+	}
+	if( ml_forceSteps > 0 )
+	{
+		N = ( int )ML_Min( ml_forceSteps, ML_MAX_STEPS );		// the look bite's reference: the same cut, more steps
 	}
 }
 

@@ -32,6 +32,10 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 // M1c: two media in one slice ( the unified design's 5.1 )
 idCVar r_volumetricMediaDebug( "r_volumetricMediaDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M debug views: 1 each volume's shape ( green ) and padded bounds ( yellow ) as lines, and the fog coloured by its light samples ( green one span, red two, blue the whole slice ); 2 the layers' extinction as white fog; 3 the edge noise ( red where it lifts the ceiling, blue where it lowers it )", 0, 3 );
 static idCVar r_volumetricMediaSpanRule( "r_volumetricMediaSpanRule", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M: where two media share a fog slice, a light sample in each ( 1 ); 0 = one sample in the union of the slice's media ( M1b's rule )" );
+// the look bite ( 2026-12-02 ): options for the owner to compare; at their defaults the M1c kernel runs
+static idCVar r_volumetricMediaSteps( "r_volumetricMediaSteps", "4", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M look: the steps a fog slice's piece of a ray may take through a layer ( 4 as built; 8 and 16 follow finer billows, at a cost )", 1, 16 );
+static idCVar r_volumetricMediaCutTolerance( "r_volumetricMediaCutTolerance", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M look: the step rule's tolerance times this ( 1 as built ): larger keeps finer noise at the same steps and admits more error", 0.25f, 64.0f );
+static idCVar r_volumetricMediaDetail( "r_volumetricMediaDetail", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M look: 1 = the noise the step rule cuts, down to the froxel's width, is read once at the middle of each slice's piece and held over it ( detail across the view without more steps )" );
 static idCVar r_volumetricMediaSpanSplit( "r_volumetricMediaSpanSplit", "0.2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M: two light samples where the weaker of two media in a slice holds more than this share of its scattering", 0.01f, 0.5f );
 
 float FroxelMediaLayers::SpanRule()
@@ -49,6 +53,7 @@ struct froxelLayerConstants_t
 	idVec4	parms;		// x the view's volumes, y 1 where the plain pass ran first, z the store scale, w the largest vertical footprint
 	idVec4	origin;		// xyz the dispatch's first column, row and slice, w the span rule ( M1c )
 	idVec4	debug;		// M1c: x r_volumetricMediaDebug ( 2 density, 3 edge noise, 1 the samples' spans ), yzw 0
+	idVec4	look;		// the look bite ( read by the look kernel alone ): x steps, y the tolerance scale, z the held detail, w 0
 };
 
 FroxelMediaLayers::FroxelMediaLayers()
@@ -60,6 +65,7 @@ FroxelMediaLayers::FroxelMediaLayers()
 	, prevWorld( NULL )
 	, spanSupported( false )
 	, probeValid( false )
+	, lookRunning( false )
 {
 	injectDescValid[0] = injectDescValid[1] = false;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
@@ -89,6 +95,7 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 3 ),
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 5 ),		// the look bite's keys ( the M1c kernel does not read it )
 		nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 2 )
@@ -101,6 +108,26 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 		pipelineDesc.CS = shader;
 		pipeline = device->createComputePipeline( pipelineDesc );
 	}
+	// the look bite: the kernel with its options, on the same layout
+	lookShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_media_layers_look", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	if( lookShader && layout )
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { layout };
+		pipelineDesc.CS = lookShader;
+		lookPipeline = device->createComputePipeline( pipelineDesc );
+	}
+	if( !lookPipeline )
+	{
+		common->Warning( "VolumetricFogPass: the placed volumes' look kernel could not be made: the look options are ignored" );
+	}
+	nvrhi::BufferDesc lookDesc;
+	lookDesc.byteSize = 2 * MAX_MEDIA_VIEW_VOLUMES * MAX_MEDIA_LAYERS * sizeof( idVec4 );
+	lookDesc.structStride = sizeof( idVec4 );
+	lookDesc.debugName = "Fog/MediaLayerLook";
+	lookDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	lookDesc.keepInitialState = true;
+	layerLook = device->createBuffer( lookDesc );
 
 	nvrhi::BufferDesc constantDesc;
 	constantDesc.byteSize = sizeof( froxelLayerConstants_t );
@@ -222,6 +249,7 @@ one box pair holds everything: the whole view's history is not read for a frame.
 */
 void FroxelMediaLayers::Reset()
 {
+	lookRunning = false;
 	hold = false;
 	running = false;
 	view = NULL;
@@ -341,6 +369,12 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 		commandList->writeBuffer( layers, mv->layers, mv->numLayers * sizeof( mediaGpuLayer_t ) );
 		commandList->writeBuffer( elements, mv->elements, mv->numElements * sizeof( mediaGpuElement_t ) );
 	}
+	// the look bite: the look kernel where an option is off its default ( else M1c's kernel, byte for byte )
+	lookRunning = running && lookPipeline != nullptr && ( mv->look || r_volumetricMediaSteps.GetInteger() != 4 || r_volumetricMediaCutTolerance.GetFloat() != 1.0f || r_volumetricMediaDetail.GetBool() );
+	if( lookRunning && mv->layerLook != NULL )
+	{
+		commandList->writeBuffer( layerLook, mv->layerLook, 2 * mv->numLayers * sizeof( idVec4 ) );
+	}
 	return running;
 }
 
@@ -360,6 +394,8 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 	c.parms.Set( ( float )view->numVolumes, plainRan ? 1.0f : 0.0f, LAYERS_STORE_SCALE, MAX_FOOTPRINT );
 	c.origin.Set( ( float )originX, ( float )originY, ( float )originZ, SpanRule() );
 	c.debug.Set( ( float )idMath::ClampInt( 0, 3, r_volumetricMediaDebug.GetInteger() ), 0.0f, 0.0f, 0.0f );
+	c.look.Set( ( float )idMath::ClampInt( 1, 16, r_volumetricMediaSteps.GetInteger() ), idMath::ClampFloat( 0.25f, 64.0f, r_volumetricMediaCutTolerance.GetFloat() ),
+				r_volumetricMediaDetail.GetBool() ? 1.0f : 0.0f, 0.0f );
 	commandList->writeBuffer( constants, &c, sizeof( c ) );
 	nvrhi::BindingSetDesc setDesc;
 	setDesc.bindings =
@@ -370,6 +406,7 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, volumes ),
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 3, layers ),
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 4, elements ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 5, layerLook ),
 		nvrhi::BindingSetItem::Texture_UAV( 0, media ),
 		nvrhi::BindingSetItem::Texture_UAV( 1, span ),
 		nvrhi::BindingSetItem::Texture_UAV( 2, span2 )
@@ -382,7 +419,7 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 		memcpy( kernelSetKey, key, sizeof( key ) );
 	}
 	nvrhi::ComputeState state;
-	state.pipeline = pipeline;
+	state.pipeline = lookRunning ? lookPipeline : pipeline;
 	state.bindings = { kernelSet };
 	commandList->setComputeState( state );
 	commandList->dispatch( groupsX, groupsY, slices );
@@ -465,6 +502,11 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 		const double rayLength = sqrt( ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2] );
 		double exactT = 1.0, pointT = 1.0, worst = 0.0;
 		int worstSlice = -1;
+		// the look bite: the twin at the options' steps and tolerance ( what the kernel works ), and at 64 steps with the same
+		// cut ( the integration error the options admit )
+		const int steps = idMath::ClampInt( 1, 16, r_volumetricMediaSteps.GetInteger() );
+		const double tolScale = idMath::ClampFloat( 0.25f, 64.0f, r_volumetricMediaCutTolerance.GetFloat() );
+		double refT = 1.0, worstRef = 0.0;
 		for( int k = 0; k < slices; k++ )
 		{
 			const double nearDepth = sliceBias * ( exp( k * sliceStep ) - 1.0 );
@@ -475,6 +517,7 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 			const double sizeY = centreDepth * fc.rayParms.y;
 			idVec4 sum( 0.0f, 0.0f, 0.0f, 0.0f );
 			double pointTau = 0.0;
+			double refTau = 0.0;
 			for( int v = 0; v < view->numVolumes; v++ )
 			{
 				const mediaGpuVolume_t& vol = view->volumes[v];
@@ -503,8 +546,13 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 				{
 					mediaLayerCore_t core;
 					R_MediaGpuLayerToCore( view->layers[l], core );
-					const double tau = R_MediaLayerOpticalDepth( core, a, b, 4, footprintH, footprintV, NULL, NULL, NULL );
-					const double tauPoint = R_MediaLayerOpticalDepth( core, pa, pb, 4, footprintH, footprintV, NULL, NULL, NULL );
+					R_MediaLayerSetLook( tolScale, 0 );
+					const double tau = R_MediaLayerOpticalDepth( core, a, b, steps, footprintH, footprintV, NULL, NULL, NULL );
+					const double tauPoint = R_MediaLayerOpticalDepth( core, pa, pb, steps, footprintH, footprintV, NULL, NULL, NULL );
+					R_MediaLayerSetLook( tolScale, 64 );
+					const double tauRef = R_MediaLayerOpticalDepth( core, a, b, steps, footprintH, footprintV, NULL, NULL, NULL );
+					R_MediaLayerSetLook( 1.0, 0 );
+					refTau += view->elements[idMath::ClampInt( 0, view->numElements - 1, core.element )].sigma.w * tauRef;
 					// M1c: each layer's own element
 					const idVec4& sigma = view->elements[idMath::ClampInt( 0, view->numElements - 1, core.element )].sigma;
 					sum += sigma * ( float )( tau / pieceLength );
@@ -514,6 +562,8 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 			probeExact[c][k] = sum;
 			exactT *= exp( -( double )sum.w * pieceLength );
 			pointT *= exp( -pointTau );
+			refT *= exp( -refTau );
+			worstRef = Max( worstRef, fabs( refT - exactT ) );
 			if( fabs( pointT - exactT ) > worst )
 			{
 				worst = fabs( pointT - exactT );
@@ -522,6 +572,8 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 		}
 		common->Printf( "fogprobe: placed volumes, column %d,%d: the point sample's T misses the exact mean's by up to %.6f ( at the far face of slice %d ); T at the last face %.6f exact, %.6f point\n",
 						columns[c][0], columns[c][1], worst, worstSlice, exactT, pointT );
+		common->Printf( "fogprobe: placed volumes, column %d,%d: at %d steps and tolerance x%g the twin's T is off its 64-step reference ( the same cut ) by up to %.6f%s\n",
+						columns[c][0], columns[c][1], steps, tolScale, worstRef, ( view->look || r_volumetricMediaDetail.GetBool() ) ? " ( a look key or the held detail is on: the twin does not follow them )" : "" );
 	}
 }
 

@@ -103,6 +103,10 @@ private:
 	nvrhi::ShaderHandle			shader;
 	nvrhi::BindingLayoutHandle	layout;
 	nvrhi::ComputePipelineHandle pipeline;
+	nvrhi::ShaderHandle			lookShader;		// the look bite: the kernel with its options ( froxel_media_layers_look.cs ), the same layout
+	nvrhi::ComputePipelineHandle lookPipeline;
+	nvrhi::BufferHandle			layerLook;		// the look keys, two lanes a layer ( t5 )
+	bool						lookRunning;	// this view takes the look kernel
 	nvrhi::BufferHandle			constants;
 	nvrhi::BufferHandle			volumes;
 	nvrhi::BufferHandle			layers;

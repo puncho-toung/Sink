@@ -110,4 +110,8 @@ double	R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[
 								  const double footprintH, const double footprintV, int* stepsOut, double* edgeCutOut, double* interiorCutOut,
 								  const double thicknessScale = 1.0 );
 
+// the look bite ( 2026-12-02 ): the step rule's tolerances times tolScale, and forceSteps > 0 integrates with that many steps
+// at the cut the rule chose ( the reference the step options' error is measured against ); ( 1, 0 ) is M1c's rule
+void	R_MediaLayerSetLook( const double tolScale, const int forceSteps );
+
 #endif // !__MEDIALAYERS_H__

@@ -65,7 +65,8 @@ static float R_MediaVolumePadding( const renderMedia_t& m )
 	for( int i = 0; i < m.numLayers; i++ )
 	{
 		const renderMediaLayer_t& l = m.layers[i];
-		reach = Max( reach, 0.5f * Max( l.edgeTop, l.edgeBottom ) * ( 1.0f + 2.0f * idMath::Fabs( l.noiseBias ) ) + 0.5f * l.softness );
+		reach = Max( reach, 0.5f * Max( l.edgeTop, l.edgeBottom ) * ( 1.0f + 2.0f * idMath::Fabs( l.noiseBias ) ) + 0.5f * l.softness
+					 + ( ( m.shape == MEDIA_SHAPE_BOX ) ? 5.54f * l.tail : 0.0f ) );		// the look bite: a box's tail, to 1/255
 	}
 	return reach + 1.0f;
 }
@@ -89,7 +90,7 @@ static bool R_MediaHasNoise( const renderMedia_t& m )
 	for( int i = 0; i < m.numLayers; i++ )
 	{
 		const renderMediaLayer_t& l = m.layers[i];
-		if( ( l.edgeTop + l.edgeBottom > 0.0f && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY )
+		if( ( l.edgeTop + l.edgeBottom > 0.0f && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY ) || l.outline > 0.0f
 				|| ( l.slots[0].type >= MEDIA_NOISE_FBM && l.slots[0].type <= MEDIA_NOISE_CURL ) || ( l.slots[1].type >= MEDIA_NOISE_FBM && l.slots[1].type <= MEDIA_NOISE_CURL ) )
 		{
 			return true;
@@ -181,6 +182,14 @@ static void R_MediaSanitize( renderMedia_t& m )
 			slot.bias = idMath::ClampFloat( -1.0f, 1.0f, slot.bias );
 		}
 		l.anchor = ( l.anchor >= 0.5f ) ? 1.0f : 0.0f;
+		// the look bite
+		l.penumbra[0] = idMath::ClampFloat( 0.0f, 1.0f, l.penumbra[0] );
+		l.penumbra[1] = idMath::ClampFloat( 0.0f, 1.0f, l.penumbra[1] );
+		l.falloff = idMath::ClampInt( 0, 2, l.falloff );
+		l.tail = ( l.tail > 1e-3f ) ? Min( l.tail, 4096.0f ) : 0.0f;		// no sub-millimetre tail ( Neon's review: 1 / tail )
+		l.outline = Max( l.outline, 0.0f );
+		l.outlineCell = Max( l.outlineCell, 1.0f );
+		l.rimNoise = idMath::ClampInt( 0, 1, l.rimNoise );
 	}
 	m.extents.x = Max( m.extents.x, 0.01f );
 	m.extents.y = Max( m.extents.y, 0.01f );
@@ -385,7 +394,8 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 		l.edgeType = MEDIA_NOISE_FBM;
 		l.edgeOctaves = 3;
 		l.edgeGain = 0.5f;
-		l.rimForm = 1;
+		l.rimForm = 0;		// the look bite: the plan inset by default ( M1c's recommendation; rimform=1 the dome's height )
+		l.outlineCell = 48.0f;
 		for( int s = 0; s < 2; s++ )
 		{
 			l.slots[s].octaves = 3;
@@ -464,6 +474,16 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 				slot.bias = g[7];
 			}
 			else if( key.Icmp( "rimform" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.rimForm = ( int )f[0]; }
+			// the look bite: the placement's sides, its tail, the edge noise to the outline ( the unified design's 3.6 )
+			else if( key.Icmp( "penumbra" ) == 0 && R_MediaParseN( value, g, 2 ) >= 1 ) { l.penumbra[0] = g[0]; l.penumbra[1] = ( R_MediaParseN( value, f, 2 ) == 2 ) ? f[1] : g[0]; }
+			else if( key.Icmp( "falloff" ) == 0 )
+			{
+				const idStr v( value );
+				l.falloff = ( v.Icmp( "smooth" ) == 0 || v.Icmp( "1" ) == 0 ) ? 1 : ( ( v.Icmp( "exponential" ) == 0 || v.Icmp( "2" ) == 0 ) ? 2 : 0 );
+			}
+			else if( key.Icmp( "tail" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.tail = f[0]; }
+			else if( key.Icmp( "outline" ) == 0 && R_MediaParseN( value, g, 2 ) >= 1 ) { l.outline = g[0]; l.outlineCell = ( R_MediaParseN( value, f, 2 ) == 2 ) ? f[1] : l.outlineCell; }
+			else if( key.Icmp( "rimnoise" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.rimNoise = ( int )f[0]; }
 			else if( key.Icmp( "element" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.element = ( int )f[0]; }
 			else if( key.Icmp( "anchor" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.anchor = f[0]; }
 			else if( key.Icmp( "albedo" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { m.albedo = idMath::ClampFloat( 0.0f, 1.0f, f[0] ); }
@@ -751,6 +771,8 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		}
 	}
 	int layer = 0;
+	idVec4* lookLanes = ( idVec4* )R_FrameAlloc( 2 * numLayers * sizeof( idVec4 ), FRAME_ALLOC_UNKNOWN );		// the look bite
+	bool anyLook = false;
 	for( int c = 0; c < numCand; c++ )
 	{
 		const idRenderMediaLocal* def = world->mediaDefs[cand[c].index];
@@ -781,6 +803,10 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			const int element = ( l.element < 0 ) ? MAX_MEDIA_ELEMENTS + c : l.element;
 			g.info.Set( ( float )element, l.anchor, ( float )l.rimForm, 0.0f );
 			R_MediaLayerSlotsToGpu( l, quiet[c], g );
+			// the look bite: the look keys in their own lanes ( the M1c kernel's layer keeps its stride )
+			lookLanes[2 * ( layer - 1 )].Set( l.penumbra[0], l.penumbra[1], ( float )l.falloff, l.tail );
+			lookLanes[2 * ( layer - 1 ) + 1].Set( quiet[c] ? 0.0f : l.outline, 1.0f / l.outlineCell, ( float )l.rimNoise, 0.0f );		// the noisy budget quiets the outline noise too
+			anyLook = anyLook || l.penumbra[0] > 0.0f || l.penumbra[1] > 0.0f || l.tail > 0.0f || l.outline > 0.0f || l.rimNoise != 0;
 			mv->scatters = mv->scatters || ( mv->elements[element].sigma.x + mv->elements[element].sigma.y + mv->elements[element].sigma.z ) > 0.0f;
 		}
 		if( r_volumetricMediaDebug.GetInteger() == 1 )
@@ -795,6 +821,8 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	}
 	mv->numVolumes = numCand;
 	mv->numLayers = numLayers;
+	mv->look = anyLook;
+	mv->layerLook = lookLanes;
 	viewDef->mediaView = mv;
 }
 

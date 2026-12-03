@@ -11,7 +11,9 @@
 
 #include "vulkan.hlsli"
 #include "builtin/volumetrics/froxel_grid.inc.hlsl"
+#ifndef ML_MAX_STEPS
 #define ML_MAX_STEPS 4			// a slice's piece of a ray is short: the step rule's cap for short pieces
+#endif
 #include "builtin/media/media_volume.inc.hlsl"
 
 struct froxelLayerConstants_t
@@ -19,6 +21,9 @@ struct froxelLayerConstants_t
 	float4 parms;		// x = the view's volumes, y = 1 where the plain media pass ran first ( add to its sum ), z = the store scale, w = the largest vertical footprint
 	float4 origin;		// xyz = the dispatch's first column, row and slice ( V8's box, its column and row rounded down to 8 ), w = the span rule ( M1c: 0 M1b's union, else two samples where the weaker of two media holds more than this share of the scattering )
 	float4 debug;		// M1c: x the debug view ( r_volumetricMediaDebug: 1 the samples' spans, 2 density, 3 edge noise ), yzw 0
+#if MEDIA_LAYERS_LOOK
+	float4 look;		// the look bite: x the steps a slice, y the step rule's tolerance scale, z 1 = the cut detail held over the piece, w 0
+#endif
 };
 
 // *INDENT-OFF*
@@ -28,7 +33,12 @@ cbuffer c_Layers : register( b0 )
 };
 Texture2D<float> t_Columns : register( t1 );						// the farthest surface of each column ( froxel_columns.cs.hlsl )
 StructuredBuffer<mediaGpuVolume_t> t_Volumes : register( t2 );		// the view's placed volumes ( renderer/MediaVolume.h )
+#if MEDIA_LAYERS_LOOK
+StructuredBuffer<mediaLayerStored_t> t_Layers : register( t3 );		// their layers ( the look bite: the M1c stride )
+StructuredBuffer<float4> t_LayerLook : register( t5 );				// the look keys, two lanes a layer
+#else
 StructuredBuffer<mediaLayerCore_t> t_Layers : register( t3 );		// their layers
+#endif
 StructuredBuffer<mediaGpuElement_t> t_Elements : register( t4 );	// M1c: the view's element table ( a layer's info.x )
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Media : register( u0 );
 VK_IMAGE_FORMAT( "rg8" ) RWTexture3D<float2> u_Span : register( u1 );
@@ -98,7 +108,11 @@ groupshared uint s_Hits[2];
 bool FroxelLayerMissesHeight( mediaLayerCore_t L, float z0, float z1, float footprintV )
 {
 	const float w = sqrt( L.span.w * L.span.w + footprintV * footprintV );
+#if MEDIA_LAYERS_LOOK
+	const float reach = 0.5 * max( L.edge.x, L.edge.y ) * ( 1.0 + 2.0 * abs( L.edge2.x ) ) + 0.5 * w + 1e-3 + ( ( int( L.shape.x ) == MEDIA_SHAPE_BOX ) ? 5.54 * L.look0.w : 0.0 );
+#else
 	const float reach = 0.5 * max( L.edge.x, L.edge.y ) * ( 1.0 + 2.0 * abs( L.edge2.x ) ) + 0.5 * w + 1e-3;
+#endif
 	const float ez = L.shape.w;
 	float lo = ez * ( 2.0 * L.span.x - 1.0 );
 	float hi = ez * ( 2.0 * L.span.y - 1.0 );
@@ -135,6 +149,10 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	// the group's cull, before any thread leaves: thread i tests volume i against the slab ( one slice: the same faces for the
 	// whole group ), and the hits are walked in the volumes' order, so the sums keep one order every frame
 	const uint count = uint( layerConstants.parms.x );
+#if MEDIA_LAYERS_LOOK
+	g_MediaTolScale = layerConstants.look.y;
+	g_MediaDetail = layerConstants.look.z;
+#endif
 	const uint lane = groupThreadId.y * 8 + groupThreadId.x;
 	if( lane < 2 )
 	{
@@ -210,7 +228,11 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const uint last = first + uint( vol.info.y );
 		for( uint l = first; l < last; l++ )
 		{
+#if MEDIA_LAYERS_LOOK
+			const mediaLayerCore_t L = MediaLayerFromStored( t_Layers[ l ], t_LayerLook[ 2 * l ], t_LayerLook[ 2 * l + 1 ] );
+#else
 			const mediaLayerCore_t L = t_Layers[ l ];
+#endif
 			if( L.span.z <= 0.0 || FroxelLayerMissesHeight( L, a.z, b.z, footprintV ) )
 			{
 				continue;
@@ -227,7 +249,11 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 				tau = 0.0;
 				runElement = element;
 			}
+#if MEDIA_LAYERS_LOOK
+			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, int( layerConstants.look.x ), footprintH, footprintV, 1.0, stepInfo, occ );
+#else
 			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, 1.0, stepInfo, occ );
+#endif
 			tau += tauLayer;
 			if( debugMode == 3 && tauLayer > 0.0 )
 			{

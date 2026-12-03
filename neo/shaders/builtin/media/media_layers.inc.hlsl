@@ -44,7 +44,61 @@ struct mediaLayerCore_t
 	float4	shape1;		//		x frequency ( cells a unit ), y gain, z strength, w bias
 	float4	noise2;		// M1c: slot 2, as slot 1
 	float4	shape2;
+#if MEDIA_LAYERS_LOOK
+	float4	look0;		// the look bite: x, y the penumbra's share of each half extent ( a round outline takes x ), z the falloff curve
+						// ( 0 linear, 1 smooth, 2 exponential ), w the tail above a flat top ( units, 0 none )
+	float4	look1;		// x the outline noise ( units it moves the outline inward ), y its frequency ( 1 / its cell ), z 1 = the edge
+						// noise keeps its full reach up to the outline, w 0
+#endif
 };
+
+#if MEDIA_LAYERS_LOOK
+// the look bite's options ( the caller sets them once a thread before the first layer; froxel_media_layers_look.cs.hlsl )
+static float	g_MediaTolScale = 1.0;				// the step rule's tolerances times this
+static float	g_MediaDetail = 0.0;				// 1: the octaves the step rule cuts are held over the piece at its middle
+static float2	g_MediaDetailOffset = float2( 0.0, 0.0 );	// that held detail: x the edge noise, y the density ( per layer and piece )
+static float	g_MediaFootprint = 0.0;				// the piece's footprint across the view ( the outline noise's cut )
+static float	g_MediaTail = 0.0;					// the tail of the layer in work ( a box's; 0 none )
+#define ML_TOL( v )	( ( v ) * g_MediaTolScale )
+#else
+#define ML_TOL( v )	( v )
+#endif
+
+#if MEDIA_LAYERS_LOOK
+// the look bite: the layer as the view's buffer stores it ( mediaGpuLayer_t, 160 bytes, the M1c kernel's stride ); the look keys
+// come from a second buffer, two lanes a layer
+struct mediaLayerStored_t
+{
+	float4	shape;
+	float4	span;
+	float4	edge;
+	float4	edge2;
+	float4	info;
+	float4	noise3;
+	float4	noise1;
+	float4	shape1;
+	float4	noise2;
+	float4	shape2;
+};
+
+mediaLayerCore_t MediaLayerFromStored( mediaLayerStored_t s, float4 look0, float4 look1 )
+{
+	mediaLayerCore_t L;
+	L.shape = s.shape;
+	L.span = s.span;
+	L.edge = s.edge;
+	L.edge2 = s.edge2;
+	L.info = s.info;
+	L.noise3 = s.noise3;
+	L.noise1 = s.noise1;
+	L.shape1 = s.shape1;
+	L.noise2 = s.noise2;
+	L.shape2 = s.shape2;
+	L.look0 = look0;
+	L.look1 = look1;
+	return L;
+}
+#endif
 
 // a plan region: the ceiling is h0 + ezp sqrt( 1 - |P|^2 ), P = ( ( x - cx ) ix, y iy ); the floor its mirror
 struct mediaLayerRegion_t
@@ -172,6 +226,93 @@ float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 	return MediaSlotNoise( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ), MediaLayerSeed( L ), width );
 }
 
+#if MEDIA_LAYERS_LOOK
+// the look bite: the emitter's falloff curves ( emitter.inc.hlsl EMFalloffCurve, k = 4 ) on s, 0 at the outline, 1 inside the band
+float MediaLayerFalloff( float s, float curve )
+{
+	const float u = 1.0 - saturate( s );
+	if( curve > 1.5 )
+	{
+		const float w = saturate( 1.0 - u * u * u * u );
+		return ( w * w ) * exp( -4.0 * u );
+	}
+	if( curve > 0.5 )
+	{
+		return 1.0 - smoothstep( 0.0, 1.0, u );
+	}
+	return 1.0 - u;
+}
+
+// the look bite: the outline noise ( edge_noise ), 0 .. look1.x units: 2D fBm, three octaves, cut at the piece's footprint
+float MediaLayerOutlineNoise( mediaLayerCore_t L, float x, float y )
+{
+	if( L.look1.x <= 0.0 )
+	{
+		return 0.0;
+	}
+	return L.look1.x * MediaNoiseOctaves( MEDIA_NOISE_FBM, float2( x, y ), L.look1.y, 3u, 0.5, 1.0, 0u, MediaLayerSeed( L ) + 200u, g_MediaFootprint );
+}
+
+// the look bite: on a dome the outline noise shaves the ceiling down and the floor up by up to look1.x units, fading in over
+// twice that from the outline ( a cut of the plan outline itself stands straight walls on a dome seen from the side ); a box and
+// a standing capsule ( whose side is a wall already ) take it as a plan cut ( MediaLayerSides )
+float MediaLayerShave( mediaLayerCore_t L, float x, float y )
+{
+	const int kind = int( L.shape.x );
+	if( L.look1.x <= 0.0 || kind == MEDIA_SHAPE_BOX || kind == MEDIA_SHAPE_CAPSULE_Z )
+	{
+		return 0.0;
+	}
+	const float fade = 1.0 - saturate( MediaLayerPlanInset( L, x, y ) / ( 2.0 * L.look1.x ) );
+	return ( fade > 0.0 ) ? MediaLayerOutlineNoise( L, x, y ) * fade : 0.0;		// no noise read inside the band ( Neon's review )
+}
+
+// the look bite: one axis of a box's side ( d: the distance inside the outline, band: the penumbra's width; 0 a hard side )
+float MediaLayerSideAxis( float d, float band, float curve )
+{
+	if( band <= 0.0 )
+	{
+		return ( d > 0.0 ) ? 1.0 : 0.0;
+	}
+	return MediaLayerFalloff( d / band, curve );
+}
+
+// the look bite: the placement's sides ( the unified design's 3.6, "A placement's penumbra" ): the fog thins over the
+// penumbra's share of each half extent from the outline inward ( a box along each axis, a round outline radially ); on a box
+// and a standing capsule the outline noise moves the outline inward by up to look1.x units
+float MediaLayerSides( mediaLayerCore_t L, float x, float y )
+{
+	const float2 pen = L.look0.xy;
+	const float3 e = L.shape.yzw;
+	const int kind = int( L.shape.x );
+	const float amount = L.look1.x;
+	if( kind == MEDIA_SHAPE_BOX )
+	{
+		if( pen.x <= 0.0 && pen.y <= 0.0 && amount <= 0.0 )
+		{
+			return 1.0;
+		}
+		const float2 band = pen * e.xy;
+		const float2 d = e.xy - abs( float2( x, y ) );
+		// the noise only where it can reach ( Neon's review: none read deep inside )
+		const float off = any( d < band + amount ) ? MediaLayerOutlineNoise( L, x, y ) : 0.0;
+		return MediaLayerSideAxis( d.x - off, band.x, L.look0.z ) * MediaLayerSideAxis( d.y - off, band.y, L.look0.z );
+	}
+	const float scale = ( kind == MEDIA_SHAPE_ELLIPSOID ) ? min( e.x, e.y ) : ( ( kind == MEDIA_SHAPE_CAPSULE_X ) ? e.y : e.x );
+	const float inset = MediaLayerPlanInset( L, x, y );
+	float off = 0.0;
+	if( kind == MEDIA_SHAPE_CAPSULE_Z && amount > 0.0 && inset < pen.x * scale + amount )
+	{
+		off = MediaLayerOutlineNoise( L, x, y );
+	}
+	if( pen.x <= 0.0 && off <= 0.0 )
+	{
+		return 1.0;
+	}
+	return MediaLayerSideAxis( inset - off, pen.x * scale, L.look0.z );
+}
+#endif
+
 // the layer at a plan point of the clipped segment: x the raw floor, y the raw ceiling ( below the floor where the noise
 // tears it ), z the modulation m, w the edge noise n ( less one half, plus the bias ). cuts: x edge noise, y interior.
 // scale ( M1c ): the thickness scale at this point ( MediaLayerThicknessAt ), about the layer's anchor
@@ -184,8 +325,23 @@ float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts, float sc
 	float n = 0.0;
 	if( L.edge.x != 0.0 || L.edge.y != 0.0 )
 	{
+#if MEDIA_LAYERS_LOOK
+		n = saturate( MediaLayerEdgeNoise( L, x, y, cuts.x ) + g_MediaDetailOffset.x ) - 0.5 + L.edge2.x;		// the held detail stays in the noise's range
+#else
 		n = MediaLayerEdgeNoise( L, x, y, cuts.x ) - 0.5 + L.edge2.x;
+#endif
+#if MEDIA_LAYERS_LOOK
+		// the edge noise to the outline: its reach falls with the square root of the shape's thickness, not linearly, so billows
+		// stand on the dome nearly to its edge and still close on the outline ( a reach of 1 there would stand a wall of fog on it );
+		// folded into n, so that the step's surfaces take it through its ends ( zone 2 is off for such a layer )
+		if( L.look1.z > 0.5 )
+		{
+			n *= sqrt( saturate( span / ( L.edge.x + L.edge.y ) ) );
+		}
+		const float k = ( L.look1.z > 0.5 ) ? 1.0 : saturate( span / ( L.edge.x + L.edge.y ) );
+#else
 		const float k = saturate( span / ( L.edge.x + L.edge.y ) );
+#endif
 		c += L.edge.x * n * k;
 		f -= L.edge.y * n * k;
 	}
@@ -204,8 +360,20 @@ float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts, float sc
 	}
 	else if( MediaLayerHasDensitySlots( L ) )
 	{
+#if MEDIA_LAYERS_LOOK
+		m *= saturate( MediaDensitySlots( L.noise1, L.shape1, L.noise2, L.shape2, float2( x, y ), MediaLayerSeed( L ) + 100u, cuts.y ) + g_MediaDetailOffset.y );
+#else
 		m *= MediaDensitySlots( L.noise1, L.shape1, L.noise2, L.shape2, float2( x, y ), MediaLayerSeed( L ) + 100u, cuts.y );
+#endif
 	}
+#if MEDIA_LAYERS_LOOK
+	m *= MediaLayerSides( L, x, y );
+	{
+		const float shave = MediaLayerShave( L, x, y );
+		c -= shave;
+		f += shave;
+	}
+#endif
 	if( scale != 1.0 )
 	{
 		if( L.info.y < 0.5 )
@@ -327,7 +495,7 @@ float3 MediaLayerPlanClip( mediaLayerCore_t L, float3 a, float3 b )
 */
 float3 MediaLayerStepPlan( mediaLayerCore_t L, float softness, float plan, int nmax, float footprint )
 {
-	const float tol = max( 0.25 * softness, 0.5 );
+	const float tol = ML_TOL( max( 0.25 * softness, 0.5 ) );
 	const float A = L.edge.x + L.edge.y;
 	const bool testEdge = uint( L.noise3.x ) == MEDIA_NOISE_TEST;
 	const bool testInterior = uint( L.noise1.x ) == MEDIA_NOISE_TEST;
@@ -347,11 +515,11 @@ float3 MediaLayerStepPlan( mediaLayerCore_t L, float softness, float plan, int n
 		strength2 = ( uint( L.noise2.y ) == MEDIA_OP_ADD || uint( L.noise2.y ) == MEDIA_OP_ERODE ) ? abs( L.shape2.z ) : 1.0;
 		if( uint( L.noise1.x ) != MEDIA_NOISE_CURL && MediaLayerIsSlot( L.noise1.x ) )
 		{
-			needI = max( needI, MediaSlotNeed( L.noise1, L.shape1.x, L.shape1.y, strength1, 0.02, plan, footprint ) );
+			needI = max( needI, MediaSlotNeed( L.noise1, L.shape1.x, L.shape1.y, strength1, ML_TOL( 0.02 ), plan, footprint ) );
 		}
 		if( uint( L.noise2.x ) != MEDIA_NOISE_CURL && MediaLayerIsSlot( L.noise2.x ) )
 		{
-			needI = max( needI, MediaSlotNeed( L.noise2, L.shape2.x, L.shape2.y, strength2, 0.02, plan, footprint ) );
+			needI = max( needI, MediaSlotNeed( L.noise2, L.shape2.x, L.shape2.y, strength2, ML_TOL( 0.02 ), plan, footprint ) );
 		}
 	}
 	float need = max( 1.0, max( needE, needI ) );
@@ -359,6 +527,33 @@ float3 MediaLayerStepPlan( mediaLayerCore_t L, float softness, float plan, int n
 	{
 		need = max( need, plan / ( 0.5 * L.edge2.y ) );
 	}
+#if MEDIA_LAYERS_LOOK
+	{
+		// the sides' bands, as the rim's: steps under half of the narrowest one in use ( Neon's review: only the bands in use; a
+		// dome reads penumbra x alone ); at least two steps, so that a chord the outline clips at both ends ( both ends at 0 )
+		// keeps its middle, the nearest approach to the centre
+		const bool box = int( L.shape.x ) == MEDIA_SHAPE_BOX;
+		const float3 e = L.shape.yzw;
+		float band = 1e30;
+		if( box )
+		{
+			band = ( L.look0.x > 0.0 ) ? min( band, L.look0.x * e.x ) : band;
+			band = ( L.look0.y > 0.0 ) ? min( band, L.look0.y * e.y ) : band;
+		}
+		else
+		{
+			band = ( L.look0.x > 0.0 ) ? min( band, L.look0.x * min( e.x, e.y ) ) : band;
+		}
+		if( L.look1.x > 0.0 )
+		{
+			band = min( band, max( 2.0 * L.look1.x, 0.5 / max( L.look1.y, 1e-6 ) ) );		// the shave's fade, or the noise's half cell
+		}
+		if( band < 1e30 )
+		{
+			need = max( max( need, 2.0 ), plan / ( 0.5 * max( band, 1.0 ) ) );
+		}
+	}
+#endif
 	const float N = min( max( ceil( need - 1e-6 ), 1.0 ), float( nmax ) );
 	// ( need / N ) P / 2 with the period cancelled ( no division by the frequency )
 	float cutE = ( testEdge && A > 0.0 ) ? max( 2.0 * footprint, ML_PI * plan * sqrt( A / ( 8.0 * tol ) ) / N ) : 2.0 * footprint;
@@ -374,11 +569,11 @@ float3 MediaLayerStepPlan( mediaLayerCore_t L, float softness, float plan, int n
 		float w2 = footprint;
 		if( uint( L.noise1.x ) != MEDIA_NOISE_CURL && MediaLayerIsSlot( L.noise1.x ) )
 		{
-			w1 = MediaSlotCutWidth( L.noise1, L.shape1.x, L.shape1.y, strength1, 0.02, plan, N, footprint );
+			w1 = MediaSlotCutWidth( L.noise1, L.shape1.x, L.shape1.y, strength1, ML_TOL( 0.02 ), plan, N, footprint );
 		}
 		if( uint( L.noise2.x ) != MEDIA_NOISE_CURL && MediaLayerIsSlot( L.noise2.x ) )
 		{
-			w2 = MediaSlotCutWidth( L.noise2, L.shape2.x, L.shape2.y, strength2, 0.02, plan, N, footprint );
+			w2 = MediaSlotCutWidth( L.noise2, L.shape2.x, L.shape2.y, strength2, ML_TOL( 0.02 ), plan, N, footprint );
 		}
 		cutI = max( w1, w2 );
 	}
@@ -773,8 +968,73 @@ float MediaLayerIntS2( mediaLayerLine_t fr, float ta, float tb, float3 ISEJ )
 	return ds * ( 0.5 * ( ha2 + hb2 ) + ds * ds / 6.0 ) / fr.qn - Sm * ISEJ.x;
 }
 
+#if MEDIA_LAYERS_LOOK
+/*
+	The look bite: a flat ceiling's tail ( the unified design's 3.6 ). The integral over [ ua, ub ] of m( t ) R( x( t ) ),
+	x = l0 + l1 t the ceiling over the ray, m = mm0 + dm t, R( x ) = 1 for x >= 0 and exp( x / tail ) above the ceiling. Cut at
+	x = 0; on a piece above it, with X = x( middle ) / tail, z = l1 du / ( 2 tail ): the integral is
+	exp( X ) du ( m( middle ) sinh z / z + dm du / 2 ( cosh z - sinh z / z ) / z ), written with exp( X + |z| ) ( the piece's
+	largest factor, at most 1 ) times the same less exp( -|z| ), so nothing overflows on a steep ray.
+*/
+float MediaLayerTailIntegral( float l0, float l1, float tail, float ua, float ub, float mm0, float dm, inout float2 hull )
+{
+	const float root = ( l1 != 0.0 ) ? -l0 / l1 : ub;
+	const float cut = ( root > ua && root < ub ) ? root : ub;
+	float acc = 0.0;
+	float pa = ua;
+	[unroll]
+	for( int i = 0; i < 2; i++ )
+	{
+		const float pb = ( i == 0 ) ? cut : ub;
+		const float du = pb - pa;
+		if( du > 0.0 )
+		{
+			const float um = 0.5 * ( pa + pb );
+			const float mm = mm0 + dm * um;
+			const float xm = l0 + l1 * um;
+			float part = du * mm;
+			if( xm < 0.0 )
+			{
+				const float z = 0.5 * l1 * du / tail;
+				const float az = abs( z );
+				float s0;
+				float s1;
+				if( az > 0.2 )
+				{
+					const float e2 = exp( -2.0 * az );
+					s0 = ( 1.0 - e2 ) / ( 2.0 * az );
+					s1 = sign( z ) * ( 0.5 * ( 1.0 + e2 ) - s0 ) / az;
+				}
+				else
+				{
+					// the series ( Neon's review: the closed form cancels below 0.2 in float )
+					s0 = 1.0 - az * ( 1.0 - az * ( ( 2.0 / 3.0 ) - az * ( ( 1.0 / 3.0 ) - az * ( ( 2.0 / 15.0 ) - az * ( 2.0 / 45.0 ) ) ) ) );
+					s1 = z * ( ( 1.0 / 3.0 ) - az * ( ( 1.0 / 3.0 ) - az * ( ( 1.0 / 5.0 ) - az * ( ( 4.0 / 45.0 ) - az * ( 2.0 / 63.0 ) ) ) ) );
+				}
+				// the piece's largest factor from its higher end ( never above 1, no cancellation of two large terms )
+				const float top = min( max( l0 + l1 * pa, l0 + l1 * pb ), 0.0 ) / tail;
+				part = clamp( exp( top ) * du * ( mm * s0 + dm * 0.5 * du * s1 ), 0.0, max( du * mm, 0.0 ) );
+			}
+			acc += part;
+			if( part > 0.0 )
+			{
+				hull = float2( min( hull.x, pa ), max( hull.y, pb ) );
+			}
+			pa = pb;
+		}
+	}
+	return acc;
+}
+#endif
+
 float MediaLayerRampIntegral( float A, float l0, float l1, float w, mediaLayerLine_t fr, float ua, float ub, float mm0, float dm, float mS, bool belowFull, inout float2 hull )
 {
+#if MEDIA_LAYERS_LOOK
+	if( !belowFull && g_MediaTail > 0.0 && A == 0.0 )
+	{
+		return MediaLayerTailIntegral( l0, l1, g_MediaTail, ua, ub, mm0, dm, hull );
+	}
+#endif
 	const float hw = 0.5 * w;
 	float4 r = float4( ub, ub, ub, ub );
 	{
@@ -938,7 +1198,11 @@ mediaLayerStep_t MediaLayerChartStep( mediaLayerCore_t L, float3 pa, float3 pb, 
 		st.fr = MediaLayerLineFrame( P0, Q );
 		const mediaLayerLine_t fr = st.fr;
 		const float2 Sj = float2( MediaLayerS( fr.s0, fr.rho ), MediaLayerS( fr.s0 + fr.qn, fr.rho ) );
+#if MEDIA_LAYERS_LOOK
+		const bool zone2 = An > 0.0 && L.look1.z <= 0.5 && 2.0 * ( reg.h0 + reg.ezp * MediaLayerS( fr.s0 + 0.5 * fr.qn, fr.rho ) ) < An;
+#else
 		const bool zone2 = An > 0.0 && 2.0 * ( reg.h0 + reg.ezp * MediaLayerS( fr.s0 + 0.5 * fr.qn, fr.rho ) ) < An;
+#endif
 		const float2 nj = float2( va.w, vb.w );
 		if( zone2 )
 		{
@@ -957,6 +1221,14 @@ mediaLayerStep_t MediaLayerChartStep( mediaLayerCore_t L, float3 pa, float3 pb, 
 			Lc = reg.h0 * ( 2.0 * lb - 1.0 ) + top * nj;
 			Lf = reg.h0 * ( 2.0 * la - 1.0 ) - bottom * nj;
 		}
+#if MEDIA_LAYERS_LOOK
+		{
+			// the look bite: the outline noise's shave at the step's ends ( a dome's; MediaLayerAt does the same at a point )
+			const float2 shave = float2( MediaLayerShave( L, pa.x, pa.y ), MediaLayerShave( L, pb.x, pb.y ) );
+			Lc -= shave;
+			Lf += shave;
+		}
+#endif
 		if( sa != 1.0 || sb != 1.0 )
 		{
 			// M1c: c' = f + s ( c - f ) ( anchor 0, the floor stays ) or f' = c - s ( c - f ) ( anchor 1 ); the dome at the mean
@@ -1037,6 +1309,13 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 		// M1c: a layer thickened past its shape reaches up to ( s - 1 ) times the shape's whole height and its noise further
 		reach += ( thicknessScale - 1.0 ) * ( 2.0 * L.shape.w + L.edge.x + L.edge.y );
 	}
+#if MEDIA_LAYERS_LOOK
+	// the look bite: a box's tail reaches 5.54 tails above its ceiling ( 1/255 left )
+	g_MediaTail = ( int( L.shape.x ) == MEDIA_SHAPE_BOX ) ? L.look0.w : 0.0;
+	reach += 5.54 * g_MediaTail;
+	g_MediaFootprint = footprintH;
+	g_MediaDetailOffset = float2( 0.0, 0.0 );
+#endif
 	const float3 hi = L.shape.yzw + float3( 0.0, 0.0, reach );
 	const float3 tt = MediaLayerClipBox( p0, p1, -hi, hi );
 	if( tt.z <= 0.0 )
@@ -1056,6 +1335,23 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 	const float3 plan = MediaLayerStepPlan( L, w, length( seg.xy ), min( maxSteps, ML_MAX_STEPS ), footprintH );
 	const int N = int( plan.x );
 	stepInfo = plan;
+#if MEDIA_LAYERS_LOOK
+	if( g_MediaDetail > 0.0 )
+	{
+		// the third way: what the step rule cut, down to the footprint, read once at the piece's middle and held over it ( a
+		// constant offset of the edge noise and of the density: the step's integral stays closed )
+		const float2 mid = 0.5 * ( a.xy + b.xy );
+		if( ( L.edge.x != 0.0 || L.edge.y != 0.0 ) && uint( L.noise3.x ) != MEDIA_NOISE_TEST && plan.y > footprintH )
+		{
+			g_MediaDetailOffset.x = MediaLayerEdgeNoise( L, mid.x, mid.y, footprintH ) - MediaLayerEdgeNoise( L, mid.x, mid.y, plan.y );
+		}
+		if( MediaLayerHasDensitySlots( L ) && uint( L.noise1.x ) != MEDIA_NOISE_TEST && plan.z > footprintH )
+		{
+			const uint seed = MediaLayerSeed( L ) + 100u;
+			g_MediaDetailOffset.y = MediaDensitySlots( L.noise1, L.shape1, L.noise2, L.shape2, mid, seed, footprintH ) - MediaDensitySlots( L.noise1, L.shape1, L.noise2, L.shape2, mid, seed, plan.z );
+		}
+	}
+#endif
 
 	// the step ends: N even steps and the knots, merged in order as the march goes ( M1b: the knots alone are kept in an
 	// array, sorted; a layer without knots - no noise, no rim, not a lying capsule - never reads it, so its even steps cost no
