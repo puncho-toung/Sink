@@ -20,6 +20,7 @@
 #define RB_MASK_LEFTOUT		0x10	// part D: a translucent surface the bake does not draw ( RB-2: lit decals, glass ); only the census looks for it
 #define RB_MASK_FILTER		0x20	// part E: a translucent surface of unlit stages that only multiply what lies below ( stain decals )
 #define RB_MASK_PORTAL		0x40	// part G: a closed areaportal ( black ): the trace's portal query from distance 0
+#define RB_MASK_WORLD		0x80	// review stage 2: a world surface ( an area model's ), opaque and one-sided: the trace's back-face query
 
 #define RB_SHADE_STANDIN	0
 #define RB_SHADE_DISTANCE	1
@@ -31,6 +32,7 @@
 #define RB_EXTRA_BOUNCE_ADD		2	// bc.extra.w: lightgrid_bounce.cs adds its term to the shades' radiance ( rayNoShortcut, gate 3b's full re-trace )
 #define RB_EXTRA_FILTERS		8	// bc.extra.w ( part E ): the trace looks for filter surfaces
 #define RB_EXTRA_CENSUS			4	// bc.extra.w: the census ( RB_SHADE_DISTANCE ): the trace also looks for the translucent surfaces left out
+#define RB_EXTRA_WORLD_BACK		16	// bc.extra.w ( review stage 2 ): a world back face met before the hit ends the ray black ( a miss )
 #define RB_HIT_LEFTOUT			0x40000000u	// the hit record's w: the ray crossed a left-out translucent surface ( census only )
 
 #define RB_TRACE_CULL		1		// bc.mode.y: the primary rays cull back faces
@@ -54,6 +56,7 @@
 #define RB_COUNT_SHADOW		4
 #define RB_COUNT_ALPHA		5		// candidates the alpha test ( or a spared light ) turned away
 #define RB_COUNT_FILTER		6		// part E: filter surfaces crossed up to a hit
+#define RB_COUNT_WORLDBACK	7		// review stage 2: primary rays ended black on a world back face
 #define RB_COUNTERS			8
 
 // bakeInter_t flags ( the interaction's .images.w )

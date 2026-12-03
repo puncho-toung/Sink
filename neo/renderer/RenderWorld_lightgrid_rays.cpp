@@ -71,6 +71,7 @@ extern idCVar r_skipInteractionFastPath;
 extern idCVar r_bakeRayTracing;
 extern idCVar r_forceShadowMapsOnAlphaTestedSurfaces;
 extern idCVar r_lodMaterialDistance;
+extern idCVar r_useAreasConnectedForShadowCulling;		// review stage 2: R_AddSingleLight's closed-door cull
 
 #if defined( __linux__ )
 	#include <dirent.h>
@@ -84,6 +85,7 @@ static const uint32 RB_MASK_CASTER		= 0x08;
 static const uint32 RB_MASK_LEFTOUT	= 0x10;	// part D: a translucent surface left out ( RB-2 ); only the census looks for it
 static const uint32 RB_MASK_FILTER	= 0x20;	// part E: a translucent surface whose stages only multiply what lies below ( stain decals )
 static const uint32 RB_MASK_PORTAL	= 0x40;	// part G: closed areaportals ( the trace's portal query alone )
+static const uint32 RB_MASK_WORLD	= 0x80;	// review stage 2: a world surface ( an area model's ) drawn opaque and one-sided: the trace's back-face query
 
 enum rbVisibility_t
 {
@@ -99,7 +101,9 @@ enum rbVisibility_t
 
 // category = ( ( visibility * 2 + caster ) * 2 + twoSided ) * 2 + spares; "spares": a caster that spares a light
 // ( suppressShadowInLightID ) is a non-opaque instance, so a shadow ray's candidate loop can pass it for that light
-static const int RB_CATEGORIES = RB_VIS_COUNT * 2 * 2 * 2;
+// review stage 2: and the world's surfaces ( the area models' ) in a second run of the same categories above RB_BASE_CATEGORIES
+static const int RB_BASE_CATEGORIES = RB_VIS_COUNT * 2 * 2 * 2;
+static const int RB_CATEGORIES = RB_BASE_CATEGORIES * 2;
 
 // Doom's front faces against Vulkan's: measured on the rig. With the instances' default ( clockwise in front ) and no culling,
 // 3.0 % of a sealed fixture's hits were front faces ( rayInfo, jd_lamps, 2026-12-02 ): Doom's front faces are counterclockwise here
@@ -117,6 +121,7 @@ static const int RB_COUNT_FRONT		= 3;
 static const int RB_COUNT_SHADOW	= 4;
 static const int RB_COUNT_ALPHA		= 5;
 static const int RB_COUNT_FILTER	= 6;		// part E: filter surfaces the rays crossed before their hits
+static const int RB_COUNT_WORLDBACK	= 7;		// review stage 2: primary rays whose first world surface was a back face ( black )
 
 static const uint32 RB_NO_INDEX		= 0xFFFFFFFFu;
 static const uint32 RB_INTER_PBR	= 1;
@@ -142,6 +147,7 @@ static const uint32 RB_EXTRA_LIGHTS_ONLY	= 1;
 static const uint32 RB_EXTRA_BOUNCE_ADD		= 2;
 static const uint32 RB_EXTRA_CENSUS			= 4;
 static const uint32 RB_EXTRA_FILTERS		= 8;	// part E: the trace looks for filter surfaces ( the scene has some, and the shade reads them )
+static const uint32 RB_EXTRA_WORLD_BACK		= 16;	// review stage 2: a world back face met before the hit ends the ray black ( false: raySeeWorldBackFaces )
 
 // bite 8: the blend factors of a stage ( raybake.inc.hlsl RB_BLEND_* ) and the colour mask bits
 static const int RB_BLEND_ZERO					= 0;
@@ -327,6 +333,8 @@ struct rbStats_t
 	int		stagesSky;				// part F: sky box and wobble sky stages drawn
 	int		stagesSkyLeftOut;		// part F: sky stages left out ( rayNoSky, an additive or filter surface's, a fifth cube image, not a loaded cube )
 	int		closedPortals;			// part G: closed areaportals drawn as black windings
+	int		lightAreasCutOff;		// review stage 2: a light's areas a closed portal cuts off from its centre ( never lit by it )
+	int		worldBackSurfaces;		// review stage 2: world surfaces in the back-face query ( opaque, one-sided )
 	int64	triangles;
 	int64	vertexes;
 };
@@ -388,6 +396,7 @@ struct rayBakeState_t
 	bool							drawFilters;		// part E: the filter surfaces drawn ( false: rayNoFilter, part D's scene )
 	bool							drawSky;			// part F: the sky stages drawn ( false: rayNoSky, part E's scene )
 	bool							blockClosedPortals;	// part G: closed areaportals black ( false: raySeeClosedPortals )
+	bool							blackWorldBack;		// review stage 2: a world back face before the hit is black ( false: raySeeWorldBackFaces )
 	idList<idImage*, TAG_RENDER>	cubes;				// part F: the sky stages' cube images, set 0 t17 on ( the image manager's; not held )
 	float*							bounce0;			// the bounce-0 store ( Mem_Alloc )
 
@@ -1129,6 +1138,23 @@ static uint32 R_RayBakeAlpha( const idMaterial* shader, const float* regs, idLis
 
 /*
 ==================
+R_RayBakeLightAreaCutOff
+
+Review stage 2 ( half B, 1 ): R_AddSingleLight's test ( tr_frontend_addlights.cpp ), the same cvar and connection: true when a
+closed portal ( a shut door ) cuts the area off from the light's centre, so a capture never lights a surface there
+==================
+*/
+static bool R_RayBakeLightAreaCutOff( const idRenderWorldLocal* world, const idRenderLightLocal* light, int areaNum )
+{
+	if( light->areaNum == -1 || r_useAreasConnectedForShadowCulling.GetInteger() != 2 )
+	{
+		return false;
+	}
+	return !world->AreasAreConnected( light->areaNum, areaNum, PS_BLOCK_VIEW );
+}
+
+/*
+==================
 R_RayBakeGather
 
 The CPU side of the scene: the categories' triangles in world space, the surfaces with their light lists, the lights.
@@ -1229,6 +1255,13 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			{
 				if( ref->area != NULL && ref->area->areaNum >= 0 && ref->area->areaNum < numAreas )
 				{
+					// review stage 2 ( half B, 1 ): R_AddSingleLight's cull ( tr_frontend_addlights.cpp ), for every kind of light: an
+					// area a closed portal cuts off from the light's centre is never lit by it in a capture, whatever its shadows
+					if( R_RayBakeLightAreaCutOff( world, light, ref->area->areaNum ) )
+					{
+						stats.lightAreasCutOff++;
+						continue;
+					}
 					lightAreas[areaBase + ref->area->areaNum] = 1;
 				}
 			}
@@ -1369,6 +1402,13 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			{
 				if( ref->area != NULL && ref->area->areaNum >= 0 && ref->area->areaNum < numAreas )
 				{
+					// review stage 2 ( half B, 1 ): R_AddSingleLight's cull ( tr_frontend_addlights.cpp ), for every kind of light: an
+					// area a closed portal cuts off from the light's centre is never lit by it in a capture, whatever its shadows
+					if( R_RayBakeLightAreaCutOff( world, light, ref->area->areaNum ) )
+					{
+						stats.lightAreasCutOff++;
+						continue;
+					}
 					lightAreas[areaBase + ref->area->areaNum] = 1;
 				}
 			}
@@ -1399,6 +1439,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 		stats.staticEntities++;
 
 		const bool mirrored = parms.axis.Determinant() < 0.0f;
+		const bool worldModel = parms.hModel->IsStaticWorldModel();		// review stage 2: an area model ( the BSP's surfaces )
 		if( mirrored )
 		{
 			stats.mirroredEntities++;
@@ -1621,8 +1662,12 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				stats.backSidedSurfaces++;
 			}
 
-			const int category = ( ( vis * 2 + ( caster ? 1 : 0 ) ) * 2 + ( twoSided ? 1 : 0 ) ) * 2 + ( special ? 1 : 0 );
+			const int category = ( ( ( vis * 2 + ( caster ? 1 : 0 ) ) * 2 + ( twoSided ? 1 : 0 ) ) * 2 + ( special ? 1 : 0 ) ) + ( worldModel ? RB_BASE_CATEGORIES : 0 );
 			rbCategory_t& cat = cats[category];
+			if( worldModel && vis == RB_VIS_OPAQUE && !special && !twoSided )
+			{
+				stats.worldBackSurfaces++;
+			}
 			const uint32 surfaceIndex = g.surfaces.Num();
 			const uint32 firstVert = cat.verts.Num();
 
@@ -1858,7 +1903,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 R_RayBakeBuildScene
 ==================
 */
-bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters, bool drawSky, bool blockClosedPortals )
+bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters, bool drawSky, bool blockClosedPortals, bool blackWorldBack )
 {
 	R_RayBakeRelease( false );
 
@@ -1872,6 +1917,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	rb.drawFilters = drawFilters;		// part E: before the CPU side sorts the surfaces
 	rb.drawSky = drawSky;				// part F
 	rb.blockClosedPortals = blockClosedPortals;	// part G
+	rb.blackWorldBack = blackWorldBack;			// review stage 2
 	rb.gpuKiBBefore = R_RayBakeProcessGpuKiB();
 	rb.gpuKiBPeak = rb.gpuKiBBefore;
 
@@ -2066,10 +2112,12 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 		{
 			continue;
 		}
-		const int vis = c / 8;
-		const bool caster = ( ( c / 4 ) & 1 ) != 0;
-		const bool twoSided = ( ( c / 2 ) & 1 ) != 0;
-		const bool special = ( c & 1 ) != 0;		// non-opaque for the candidate loops ( a spared light, an undrawn alpha-tested caster )
+		const int cb = c % RB_BASE_CATEGORIES;
+		const bool worldCat = c >= RB_BASE_CATEGORIES;		// review stage 2: the area models' surfaces
+		const int vis = cb / 8;
+		const bool caster = ( ( cb / 4 ) & 1 ) != 0;
+		const bool twoSided = ( ( cb / 2 ) & 1 ) != 0;
+		const bool special = ( cb & 1 ) != 0;		// non-opaque for the candidate loops ( a spared light, an undrawn alpha-tested caster )
 
 		nvrhi::rt::GeometryTriangles triangles;
 		triangles.setVertexBuffer( rb.vertexBuffer ).setVertexOffset( cat.vertexOffset ).setVertexFormat( nvrhi::Format::RGB32_FLOAT )
@@ -2095,6 +2143,10 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 			if( special )
 			{
 				flags = nvrhi::rt::InstanceFlags::ForceNonOpaque;
+			}
+			else if( worldCat && !twoSided )
+			{
+				mask |= RB_MASK_WORLD;		// review stage 2: the back-face query's ( a world surface the capture culls from behind )
 			}
 		}
 		else if( vis == RB_VIS_NONE && special )
@@ -2217,6 +2269,10 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	common->Printf( "rays: scene: filter surfaces ( stain decals: unlit stages that only multiply, sort up to decal ) %i ( kept %i ), %s\n", s.surfacesFilter, s.byVisibility[RB_VIS_FILTER],
 					rb.drawFilters ? "drawn over the hits they cover" : "left out ( rayNoFilter )" );
 	common->Printf( "rays: scene: closed areaportals %i %s\n", s.closedPortals, rb.blockClosedPortals ? "drawn black ( the capture draws nothing behind them )" : "left out ( raySeeClosedPortals: the rays see the rooms beyond )" );
+	common->Printf( "rays: scene: lights' areas cut off by closed portals %i ( not lit, as a capture's R_AddSingleLight; r_useAreasConnectedForShadowCulling %i )\n",
+					s.lightAreasCutOff, r_useAreasConnectedForShadowCulling.GetInteger() );
+	common->Printf( "rays: scene: world surfaces opaque and one-sided %i: a back face of one met before the hit is %s\n", s.worldBackSurfaces,
+					rb.blackWorldBack ? "black ( the capture culls it and draws nothing its portal flood did not reach )" : "passed ( raySeeWorldBackFaces )" );
 	common->Printf( "rays: scene: sky stages ( sky box, wobble sky ) %i drawn from %i cube images, %i left out ( counted above with the other texgens )%s\n",
 					s.stagesSky, rb.cubes.Num(), s.stagesSkyLeftOut, rb.drawSky ? "" : " ( rayNoSky )" );
 	if( printInfo )
@@ -2228,7 +2284,8 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 				continue;
 			}
 			static const char* visNames[RB_VIS_COUNT] = { "caster-only", "opaque", "alpha", "additive", "left-out", "filter", "portal" };
-			common->Printf( "rays: BLAS %2i %-11s %-9s %-9s %-10s %9i triangles %8.2f MB\n", c, visNames[c / 8], ( ( c / 4 ) & 1 ) ? "casting" : "-", ( ( c / 2 ) & 1 ) ? "two-sided" : "culled", ( c & 1 ) ? "non-opaque" : "-",
+			const int cb = c % RB_BASE_CATEGORIES;
+			common->Printf( "rays: BLAS %3i %-11s %-9s %-9s %-10s %-6s %9i triangles %8.2f MB\n", c, visNames[cb / 8], ( ( cb / 4 ) & 1 ) ? "casting" : "-", ( ( cb / 2 ) & 1 ) ? "two-sided" : "culled", ( cb & 1 ) ? "non-opaque" : "-", c >= RB_BASE_CATEGORIES ? "world" : "entity",
 							cats[c].tris.Num(), device->getAccelStructMemoryRequirements( rb.blas[c] ).size / ( 1024.0 * 1024.0 ) );
 		}
 		common->Printf( "rays: acceleration structures %.2f MB ( TLAS %.3f MB, %.1f bytes a triangle ), scene buffers %.2f MB, scene in all %.2f MB\n",
@@ -2566,7 +2623,8 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 		c.extra[1] = ( uint32 )rb.numFogs;
 		c.extra[3] = ( rb.lightsOnly ? RB_EXTRA_LIGHTS_ONLY : 0 ) | ( ( parms.shade == RAYBAKE_SHADE_FULL && parms.addBounce ) ? RB_EXTRA_BOUNCE_ADD : 0 ) |
 					 ( ( parms.shade == RAYBAKE_SHADE_DISTANCE && parms.census ) ? RB_EXTRA_CENSUS : 0 ) |
-					 ( ( rb.stats.byVisibility[RB_VIS_FILTER] > 0 && ( parms.shade == RAYBAKE_SHADE_FULL || parms.shade == RAYBAKE_SHADE_BOUNCE ) ) ? RB_EXTRA_FILTERS : 0 );
+					 ( ( rb.stats.byVisibility[RB_VIS_FILTER] > 0 && ( parms.shade == RAYBAKE_SHADE_FULL || parms.shade == RAYBAKE_SHADE_BOUNCE ) ) ? RB_EXTRA_FILTERS : 0 ) |
+					 ( ( rb.blackWorldBack && rb.stats.worldBackSurfaces > 0 && parms.cullBackFaces ) ? RB_EXTRA_WORLD_BACK : 0 );	// review stage 2
 
 		idVec4 probeData[RB_BATCH_MAX_PROBES];
 		for( int p = 0; p < n; p++ )
@@ -2693,6 +2751,7 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 				times->shadowRays += counts[RB_COUNT_SHADOW];
 				times->alphaRejected += counts[RB_COUNT_ALPHA];
 				times->filterCrossings += counts[RB_COUNT_FILTER];
+				times->worldBackRays += counts[RB_COUNT_WORLDBACK];
 				device->unmapBuffer( rb.counterReadback );
 			}
 			times->traceMs += device->getTimerQueryTime( rb.timers[0] ) * 1000.0;
@@ -2983,6 +3042,8 @@ void R_RayBakePrintTimes( const char* label, const rayBakeTimes_t& t, int faceSi
 					t.primaryRays ? ( double )t.shadowRays / t.primaryRays : 0.0, ( unsigned long long )t.alphaRejected );
 	common->Printf( "rays: %s: filter surfaces crossed over the hits %llu ( %.3f a primary ray )\n", label, ( unsigned long long )t.filterCrossings,
 					t.primaryRays ? ( double )t.filterCrossings / t.primaryRays : 0.0 );
+	common->Printf( "rays: %s: primary rays ended black on a world back face %llu ( %.3f %% )\n", label, ( unsigned long long )t.worldBackRays,
+					t.primaryRays ? 100.0 * ( double )t.worldBackRays / t.primaryRays : 0.0 );
 	common->Printf( "rays: %s: GPU trace %.1f ms, shade %.1f ms, resolve %.1f ms ( %.1f ms ); wall %.1f ms; %.1f M rays/s by GPU time ( primary and shadow ), %.1f probes/s by wall time\n",
 					label, t.traceMs, t.shadeMs, t.resolveMs, gpuMs, t.wallMs, gpuMs > 0.0 ? rays / ( gpuMs * 1000.0 ) : 0.0, t.wallMs > 0.0 ? t.probes / ( t.wallMs * 0.001 ) : 0.0 );
 	common->Printf( "rays: %s: GPU memory: scene %.2f MB, batch buffers %.2f MB; process %lld KiB before the scene, peak %lld KiB\n",

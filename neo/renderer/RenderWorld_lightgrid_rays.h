@@ -76,6 +76,7 @@ struct rayBakeTimes_t
 	uint64				shadowRays;
 	uint64				alphaRejected;	// candidates the alpha test ( or a spared light ) turned away in the trace
 	uint64				filterCrossings;	// part E: filter surfaces ( stain decals ) crossed up to the hit
+	uint64				worldBackRays;		// review stage 2: primary rays ended black on a world back face
 	uint64				hits;
 	uint64				frontHits;
 	int					probes;
@@ -91,7 +92,7 @@ bool	R_RayBakeAvailable( bool printWhy );
 // attributes and the texture table, with the materials' and lights' registers at view's time and global parms ( the
 // primary view's, as a capture takes them ). Prints the counts ( always ) and the sizes and times ( printInfo ). False if
 // nothing could be built ( printed )
-bool	R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter = NULL, bool drawFilters = true, bool drawSky = true, bool blockClosedPortals = true );
+bool	R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter = NULL, bool drawFilters = true, bool drawSky = true, bool blockClosedPortals = true, bool blackWorldBack = true );
 
 // part D, bite 9: before a later bounce's trace: the previous bounce's atlas of every area the bake wrote ( prevAtlases[a],
 // the bake's RGB16F atlas; an RGBA16F copy is made of each ) or, with useBC6H, the BC6H atlases the reload made, as a capture

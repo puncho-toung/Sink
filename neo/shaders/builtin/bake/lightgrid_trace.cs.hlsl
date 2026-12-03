@@ -81,6 +81,27 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		}
 	}
 
+	// review stage 2 ( the probes behind walls, stage 1's 4c ): the capture culls a world surface's back face and draws behind
+	// it only the areas its portal flood reached from the probe, and a room behind a wall's back is not one of them: black. So
+	// the first world surface the ray meets, when it is a back face before the hit, ends the ray as a miss ( black, the far
+	// plane ). World = the area models, opaque and one-sided ( RB_MASK_WORLD ); an entity model's back face stays culled, as in
+	// the capture. Only where the primary rays cull ( bc.mode.y ), never in the census
+	uint worldBack = 0;
+	if( ( bc.extra.w & RB_EXTRA_WORLD_BACK ) != 0 && ( bc.mode.y & RB_TRACE_CULL ) != 0 && hitT > ray.TMin )
+	{
+		RayDesc backRay = ray;
+		backRay.TMax = hitT;
+		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> qb;
+		qb.TraceRayInline( t_Scene, RAY_FLAG_CULL_FRONT_FACING_TRIANGLES, RB_MASK_WORLD, backRay );
+		qb.Proceed();
+		if( qb.CommittedStatus() == COMMITTED_TRIANGLE_HIT )
+		{
+			hitT = qb.CommittedRayT();		// the additive surfaces end here ( the capture draws nothing beyond )
+			hitTri = RB_NO_HIT;
+			worldBack = 1;
+		}
+	}
+
 	const bool isHit = ( hitTri != RB_NO_HIT );
 	bool front = false;
 	if( isHit )
@@ -165,8 +186,10 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	const uint numRejected = WaveActiveSum( rejected );
 	const uint numFilters = WaveActiveSum( filters );
 	const uint numRays = WaveActiveCountBits( true );
+	const uint numWorldBack = WaveActiveSum( worldBack );
 	if( WaveIsFirstLane() )
 	{
+		InterlockedAdd( u_Counters[RB_COUNT_WORLDBACK], numWorldBack );
 		InterlockedAdd( u_Counters[RB_COUNT_PRIMARY], numRays );
 		InterlockedAdd( u_Counters[RB_COUNT_HITS], numHits );
 		InterlockedAdd( u_Counters[RB_COUNT_FRONT], numFront );
