@@ -170,6 +170,7 @@ static bool FroxelTestBox( idVec3& origin, idVec3& halfSize, float& distance, id
 // at r_fieldFog 0, r_volumetricMediaVolumes 0 or r_volumetricFogMedia 0 they are the cvars, as before ----
 extern idCVar r_fieldFog;
 extern idCVar r_volumetricMediaVolumes;
+extern idCVar r_fieldFogCutHeight;		// review L-19 ( Passes/FroxelMediaLayers.cpp )
 bool R_FieldFogLayered()
 {
 	return r_fieldFog.GetBool() && r_volumetricMediaVolumes.GetBool() && r_volumetricFogMedia.GetBool();
@@ -1603,6 +1604,12 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	{
 		constants.boxMin.Set( ( float )m_BoxMin[0], ( float )m_BoxMin[1], ( float )m_BoxMin[2], 1.0f );
 		constants.boxMax.Set( ( float )m_BoxMax[0], ( float )m_BoxMax[1], ( float )m_BoxMax[2], 0.0f );
+	}
+	// TRACK M ( review L-19 ): r_fieldFogCutHeight for the self-shadow inject, in a lane nothing read: 0 off, else 1 + the blanket's
+	// index ( 128 none ), whose fog is taken away at every height
+	if( m_LayersOn && r_fieldFogCutHeight.GetBool() && m_Layers.View() != NULL )
+	{
+		constants.boxMax.w = 1.0f + ( float )( ( m_Layers.View()->blanket >= 0 ) ? m_Layers.View()->blanket : 127 );
 	}
 	commandList->writeBuffer( m_ConstantBuffer, &constants, sizeof( constants ) );
 

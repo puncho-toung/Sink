@@ -395,8 +395,12 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			const uint wb = firstbitlow( winners[ ww ] );
 			winners[ ww ] &= ~( 1u << wb );
 			const mediaGpuVolume_t u = t_Volumes[ ww * 32 + wb ];
-			const float2 ext = t_Layers[ uint( u.info.x ) ].shape.yz;
-			const float3 cut = MediaLayerClipBox( MediaVolumeFrame( u, p0 ), MediaVolumeFrame( u, pEnd ), float3( -ext, -1e30 ), float3( ext, 1e30 ) );
+			const uint wl = uint( u.info.x );
+			const float2 ext = t_Layers[ wl ].shape.yz;
+			// review L-19: r_fieldFogCutHeight ( field.z ): a placement's fog is taken away only up to the winner's top and tail; the
+			// blanket's at every height
+			const float cutTop = ( layerConstants.field.z > 0.0 && !isBlanket ) ? MediaVolumeCutTop( MediaLayerFromStored( t_Layers[ wl ], t_LayerLook[ 2 * wl ], t_LayerLook[ 2 * wl + 1 ] ) ) : 1e30;
+			const float3 cut = MediaLayerClipBox( MediaVolumeFrame( u, p0 ), MediaVolumeFrame( u, pEnd ), float3( -ext, -1e30 ), float3( ext, cutTop ) );
 			if( cut.z <= 0.0 )
 			{
 				continue;

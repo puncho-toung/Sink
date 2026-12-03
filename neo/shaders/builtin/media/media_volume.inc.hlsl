@@ -25,6 +25,19 @@ struct mediaGpuElement_t	// 32 bytes
 	float4 phase;			// x g ( not read yet ), yzw 0
 };
 
+#if MEDIA_LAYERS_LOOK
+// review L-19 ( r_fieldFogCutHeight ): the height in a winner's own frame up to which it takes a placement's fog away: its layer's
+// ceiling and the reach the media kernel pads a layer by ( the edge noise, half the softness, a box's tail to 1/255:
+// FroxelLayerMissesHeight's with no footprint )
+float MediaVolumeCutTop( mediaLayerCore_t W )
+{
+	const bool box = int( W.shape.x ) == MEDIA_SHAPE_BOX;
+	float hi = W.shape.w * ( 2.0 * W.span.y - 1.0 );
+	hi = box ? hi : max( hi, 0.0 );
+	return hi + 0.5 * max( W.edge.x, W.edge.y ) * ( 1.0 + 2.0 * abs( W.edge2.x ) ) + 0.5 * W.span.w + ( box ? 5.54 * W.look0.w : 0.0 );
+}
+#endif
+
 // a point of the view's relative frame in the volume's frame
 float3 MediaVolumeFrame( mediaGpuVolume_t v, float3 p )
 {

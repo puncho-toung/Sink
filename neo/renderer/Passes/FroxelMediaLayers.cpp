@@ -54,6 +54,8 @@ static bool R_MediaViewHasTopNoise( const mediaView_t* mv )
 	return false;
 }
 static idCVar r_fieldFogSurface( "r_fieldFogSurface", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M ( fog placements ): the fog slice that holds its column's centre pixel's surface is solved for that surface and its light sample kept in front of it, the slices beyond keep the whole slice; 0 = the plain mean over the whole slice ( the failing form, for gates ); 2 = WP-B1's form ( the column's farthest surface alone )", 0, 2 );
+// review L-19 ( the review lead's O1, for the owner ): how high a smaller placement takes a larger one's fog away inside its outline
+idCVar r_fieldFogCutHeight( "r_fieldFogCutHeight", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements ): 1 = a placement inside a larger one takes the larger one's fog away only up to its own top and tail ( a knee-deep pool in a room-high smoke leaves the smoke above it ); the map's blanket is still taken away at every height; 0 = at every height ( a shaft through the smoke to the ceiling, as built )" );
 static idCVar r_volumetricMediaSpanSplit( "r_volumetricMediaSpanSplit", "0.2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M: two light samples where the weaker of two media in a slice holds more than this share of its scattering", 0.01f, 0.5f );
 
 float FroxelMediaLayers::SpanRule()
@@ -474,7 +476,7 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 				 ( blanket ? view->blanketPlan.x : 0.0f ), ( blanket ? view->blanketPlan.y : 0.0f ) );		// WP-B1b: zw the blanket's plan origin in the world ( its noise stays put )
 	c.look.Set( ( float )idMath::ClampInt( 1, 16, r_volumetricMediaSteps.GetInteger() ), idMath::ClampFloat( 0.25f, 64.0f, r_volumetricMediaCutTolerance.GetFloat() ),
 				r_volumetricMediaDetail.GetBool() ? 1.0f : 0.0f, blanket ? ( float )view->numVolumes : 0.0f );
-	c.field.Set( r_fieldFogFast.GetBool() ? 1.0f : 0.0f, r_fieldFogNoiseHeld.GetBool() ? 1.0f : 0.0f, 0.0f, 0.0f );		// WP-B1b
+	c.field.Set( r_fieldFogFast.GetBool() ? 1.0f : 0.0f, r_fieldFogNoiseHeld.GetBool() ? 1.0f : 0.0f, r_fieldFogCutHeight.GetBool() ? 1.0f : 0.0f, 0.0f );		// WP-B1b; z review L-19
 	commandList->writeBuffer( constants, &c, sizeof( c ) );
 	nvrhi::BindingSetDesc setDesc;
 	setDesc.bindings =
@@ -598,6 +600,38 @@ static int ProbeWinnerPieces( const mediaView_t* view, const mediaGpuVolume_t& v
 		const double ey = view->layers[( int )w.info.x].shape.z;
 		double t0 = 0.0, t1 = 1.0;
 		bool hit = true;
+		// review L-19: with r_fieldFogCutHeight a placement cuts a placement only up to its own top and tail ( the kernel's
+		// MediaVolumeCutTop ); the blanket at every height
+		const bool loserIsBlanket = view->blanket >= 0 && &vol == &view->volumes[view->blanket];
+		if( r_fieldFogCutHeight.GetBool() && !loserIsBlanket )
+		{
+			const int wl = ( int )w.info.x;
+			const mediaGpuLayer_t& g = view->layers[wl];
+			const idVec4& look0 = view->layerLook[2 * wl];
+			const bool box = ( int )g.shape.x == MEDIA_SHAPE_BOX;
+			double hi = g.shape.w * ( 2.0 * g.span.y - 1.0 );
+			hi = box ? hi : Max( hi, 0.0 );
+			const double cutTop = hi + 0.5 * Max( g.edge.x, g.edge.y ) * ( 1.0 + 2.0 * fabs( g.edge2.x ) ) + 0.5 * g.span.w + ( box ? 5.54 * look0.w : 0.0 );
+			double q0 = w.frame[2].w, q1 = w.frame[2].w;
+			for( int j = 0; j < 3; j++ )
+			{
+				q0 += w.frame[2][j] * p0[j];
+				q1 += w.frame[2][j] * p1[j];
+			}
+			const double d = q1 - q0;
+			if( fabs( d ) < 1e-12 )
+			{
+				hit = q0 <= cutTop;
+			}
+			else if( d > 0.0 )
+			{
+				t1 = Min( t1, ( cutTop - q0 ) / d );
+			}
+			else
+			{
+				t0 = Max( t0, ( cutTop - q0 ) / d );
+			}
+		}
 		for( int i = 0; i < 2 && hit; i++ )
 		{
 			double q0 = w.frame[i].w, q1 = w.frame[i].w;

@@ -112,6 +112,8 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos )
 		uint numPieces = 1;
 		pieces[0] = float2( 0.0, 1.0 );
 		uint2 winners = vol.winners;
+		// review L-19: r_fieldFogCutHeight ( boxMax.w: 0 off, else 1 + the blanket's index ): as the field kernel
+		const bool cutHeight = froxel.boxMax.w > 0.0 && v + 1u != uint( froxel.boxMax.w );
 		[loop]
 		while( any( winners != 0 ) && numPieces > 0 )
 		{
@@ -119,8 +121,10 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos )
 			const uint wb = firstbitlow( winners[ ww ] );
 			winners[ ww ] &= ~( 1u << wb );
 			const mediaGpuVolume_t u = t_ShadowVolumes[ ww * 32 + wb ];
-			const float2 ext = t_ShadowLayers[ uint( u.info.x ) ].shape.yz;
-			const float3 cut = MediaLayerClipBox( MediaVolumeFrame( u, p ), MediaVolumeFrame( u, lightPos ), float3( -ext, -1e30 ), float3( ext, 1e30 ) );
+			const uint wl = uint( u.info.x );
+			const float2 ext = t_ShadowLayers[ wl ].shape.yz;
+			const float cutTop = cutHeight ? MediaVolumeCutTop( MediaLayerFromStored( t_ShadowLayers[ wl ], t_ShadowLayerLook[ 2 * wl ], t_ShadowLayerLook[ 2 * wl + 1 ] ) ) : 1e30;
+			const float3 cut = MediaLayerClipBox( MediaVolumeFrame( u, p ), MediaVolumeFrame( u, lightPos ), float3( -ext, -1e30 ), float3( ext, cutTop ) );
 			if( cut.z <= 0.0 )
 			{
 				continue;
