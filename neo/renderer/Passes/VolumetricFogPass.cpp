@@ -1950,7 +1950,7 @@ void R_VolumetricFogMediaList( const viewDef_t* viewDef, fogMediaList_t& list )
 		{
 			out[count] = viewDef->mediaFallback[i];
 			out[count].sigma *= FROXEL_STORE_SCALE;
-			list.fallbackStamp += viewDef->mediaFallbackStamps[i];
+			list.fallbackStamp = ( int )( ( unsigned int )list.fallbackStamp * 31u + ( unsigned int )viewDef->mediaFallbackStamps[i] );		// review S2-A11: an ordered hash ( a sum cancels )
 			count++;
 		}
 	}

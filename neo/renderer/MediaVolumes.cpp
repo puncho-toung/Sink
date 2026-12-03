@@ -163,7 +163,7 @@ static bool R_MediaScatters( const renderMedia_t& m )
 // review L-1: a def that r_fieldFog 0 draws as one of V4's boxes ( R_MediaFallbackList's test, counted for R_MediaFallbackDefs )
 static bool R_MediaFallbackCounts( const renderMedia_t& m )
 {
-	return m.numLayers > 0 && m.placement != MEDIA_PLACEMENT_BLANKET && ( m.distance > 0.0f || R_MediaUsesWorldElements( m ) );
+	return m.numLayers > 0 && m.placement != MEDIA_PLACEMENT_BLANKET && ( m.distance > 0.0f || R_MediaUsesWorldElements( m ) ) && R_MediaHasDensity( m );		// review S2-A7: a cleared one is no box
 }
 
 /*
@@ -201,6 +201,12 @@ static void R_MediaDeriveBounds( idRenderMediaLocal* def )
 	def->worldBounds.FromTransformedBounds( local, m.origin, m.axis );
 }
 
+// review S2-A12: idMath::ClampFloat passes NaN ( a map key "nan" ); this gives the low end
+static float R_MediaClamp( const float lo, const float hi, const float v )
+{
+	return ( v >= lo ) ? ( ( v <= hi ) ? v : hi ) : lo;
+}
+
 static void R_MediaSanitize( renderMedia_t& m )
 {
 	// review L-4: 5.54 / D overflows float below D = 1.6e-38 ( a script's setDistance ), and inf * 0 is NaN in the kernels; V4's floor
@@ -208,24 +214,24 @@ static void R_MediaSanitize( renderMedia_t& m )
 	m.distance = ( m.distance > 0.0f ) ? Max( m.distance, MEDIA_MIN_DISTANCE ) : 0.0f;
 	m.numLayers = idMath::ClampInt( 0, MAX_MEDIA_LAYERS, m.numLayers );
 	m.placement = idMath::ClampInt( MEDIA_PLACEMENT_NONE, MEDIA_PLACEMENT_BLANKET, m.placement );		// WP-B1
-	m.albedo = idMath::ClampFloat( 0.0f, 1.0f, m.albedo );		// sigma_s never above sigma_t
+	m.albedo = R_MediaClamp( 0.0f, 1.0f, m.albedo );		// sigma_s never above sigma_t
 	for( int i = 0; i < m.numLayers; i++ )
 	{
 		// a layer only takes light out ( no negative density ) and stays inside its shape
 		renderMediaLayer_t& l = m.layers[i];
-		l.bottom = idMath::ClampFloat( 0.0f, 1.0f, l.bottom );
-		l.top = idMath::ClampFloat( l.bottom, 1.0f, l.top );
-		l.density = Max( l.density, 0.0f );
+		l.bottom = R_MediaClamp( 0.0f, 1.0f, l.bottom );
+		l.top = R_MediaClamp( l.bottom, 1.0f, l.top );
+		l.density = R_MediaClamp( 0.0f, 64.0f, l.density );		// review S2-B12: the test key's density= is unbounded above
 		l.softness = Max( l.softness, 0.0f );
 		l.edgeTop = Max( l.edgeTop, 0.0f );
 		l.edgeBottom = Max( l.edgeBottom, 0.0f );
 		l.rim = Max( l.rim, 0.0f );
-		l.interior = idMath::ClampFloat( 0.0f, 1.0f, l.interior );
-		l.noiseBias = idMath::ClampFloat( -0.5f, 0.5f, l.noiseBias );
+		l.interior = R_MediaClamp( 0.0f, 1.0f, l.interior );
+		l.noiseBias = R_MediaClamp( -0.5f, 0.5f, l.noiseBias );
 		l.element = idMath::ClampInt( -1, MAX_MEDIA_ELEMENTS - 1, l.element );
 		l.edgeType = idMath::ClampInt( MEDIA_NOISE_NONE, MEDIA_NOISE_TEST, l.edgeType );
 		l.edgeOctaves = idMath::ClampInt( 1, 8, l.edgeOctaves );
-		l.edgeGain = idMath::ClampFloat( 0.0f, 1.0f, l.edgeGain );
+		l.edgeGain = R_MediaClamp( 0.0f, 1.0f, l.edgeGain );
 		l.edgeMetric = idMath::ClampInt( 0, 1, l.edgeMetric );
 		l.noiseFreq = Max( l.noiseFreq, 0.0f );
 		l.rimForm = idMath::ClampInt( 0, 1, l.rimForm );
@@ -237,21 +243,21 @@ static void R_MediaSanitize( renderMedia_t& m )
 			slot.octaves = idMath::ClampInt( 1, 8, slot.octaves );
 			slot.metric = idMath::ClampInt( 0, 1, slot.metric );
 			slot.frequency = Max( slot.frequency, 0.0f );
-			slot.gain = idMath::ClampFloat( 0.0f, 1.0f, slot.gain );
-			slot.strength = idMath::ClampFloat( -64.0f, 64.0f, slot.strength );
-			slot.bias = idMath::ClampFloat( -1.0f, 1.0f, slot.bias );
+			slot.gain = R_MediaClamp( 0.0f, 1.0f, slot.gain );
+			slot.strength = R_MediaClamp( -64.0f, 64.0f, slot.strength );
+			slot.bias = R_MediaClamp( -1.0f, 1.0f, slot.bias );
 		}
 		l.anchor = ( l.anchor >= 0.5f ) ? 1.0f : 0.0f;
 		// the look bite
-		l.penumbra[0] = idMath::ClampFloat( 0.0f, 1.0f, l.penumbra[0] );
-		l.penumbra[1] = idMath::ClampFloat( 0.0f, 1.0f, l.penumbra[1] );
+		l.penumbra[0] = R_MediaClamp( 0.0f, 1.0f, l.penumbra[0] );
+		l.penumbra[1] = R_MediaClamp( 0.0f, 1.0f, l.penumbra[1] );
 		l.falloff = idMath::ClampInt( 0, 2, l.falloff );
 		l.tail = ( l.tail > 1e-3f ) ? Min( l.tail, 4096.0f ) : 0.0f;		// no sub-millimetre tail ( Neon's review: 1 / tail )
 		l.outline = Max( l.outline, 0.0f );
 		l.outlineCell = Max( l.outlineCell, 1.0f );
 		l.rimNoise = idMath::ClampInt( 0, 1, l.rimNoise );
 		l.topNoise = ( m.placement != MEDIA_PLACEMENT_NONE && l.topNoise != 0 && l.edgeTop > 0.0f ) ? 1 : 0;		// WP-B1b: a placement's alone
-		l.topDrift = idMath::ClampFloat( -1024.0f, 1024.0f, l.topDrift );
+		l.topDrift = R_MediaClamp( -1024.0f, 1024.0f, l.topDrift );
 	}
 	m.extents.x = Max( m.extents.x, 0.01f );
 	m.extents.y = Max( m.extents.y, 0.01f );
@@ -325,7 +331,7 @@ void idRenderWorldLocal::UpdateMediaDef( qhandle_t handle, const renderMedia_t* 
 		return;
 	}
 	def->parms = parms;
-	def->changeCount = ++mediaChangeSerial;		// unique across defs: a def made again in a freed slot is another volume
+	def->changeCount = mediaChangeSerial = ( mediaChangeSerial >= INT_MAX ) ? 1 : mediaChangeSerial + 1;		// unique across defs: a def made again in a freed slot is another volume. Review S2-A13: never 0 or below ( counted, above, reads > 0 )
 	R_MediaDeriveBounds( def );
 	// the count read without a view moves only when this def's answer changes ( never down and up again )
 	const bool scatters = R_MediaScatters( def->parms );
@@ -1007,7 +1013,7 @@ int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, i
 	for( int i = 0; i < world->mediaDefs.Num() && count < room; i++ )
 	{
 		const idRenderMediaLocal* def = world->mediaDefs[i];
-		if( def == NULL || def->parms.numLayers <= 0 || def->parms.placement == MEDIA_PLACEMENT_BLANKET || def->parms.distance <= 0.0f )
+		if( def == NULL || def->parms.numLayers <= 0 || def->parms.placement == MEDIA_PLACEMENT_BLANKET || def->parms.distance <= 0.0f || !R_MediaHasDensity( def->parms ) )		// review S2-A7
 		{
 			continue;
 		}
