@@ -294,9 +294,20 @@ static bool FroxelViewHasFogLight( const viewDef_t* viewDef )
 // Whether a froxel can hold a medium at all: the global fog has a distance, a medium of the media pass exists or the view
 // holds a fog light the inject takes ( V4 ), or a debug view wants the pass. In clear air the pass does nothing in a view:
 // no sky mask, no kernels, no apply
+// TRACK M ( review L-17 ): the media pass's question for one view: the fallback's boxes count only where this view lists one
+// ( viewDef_t::mediaFallback, R_MediaVolumesCullView ), not wherever the map holds a placement: with r_fieldFog 0 a placement at
+// the far end of the map kept every view's fog passes running over clear air
+static bool FroxelHasMediaPassView( const viewDef_t* viewDef )
+{
+	idVec3 origin, halfSize, velocity;
+	float distance;
+	return r_volumetricFogMedia.GetBool() && ( FroxelHeightFogDistance() > 0.0f || FroxelDustDistance() > 0.0f
+			|| FroxelTestBox( origin, halfSize, distance, velocity ) || viewDef->numMediaFallback > 0 );
+}
+
 static bool FroxelHasMedium( const viewDef_t* viewDef )
 {
-	return FroxelGlobalFogDistance() > 0.0f || FroxelHasMediaPass() || FroxelViewHasFogLight( viewDef ) || r_volumetricFogDebug.GetInteger() != 0
+	return FroxelGlobalFogDistance() > 0.0f || FroxelHasMediaPassView( viewDef ) || FroxelViewHasFogLight( viewDef ) || r_volumetricFogDebug.GetInteger() != 0
 		   || FroxelMediaLayers::ViewVolumes( viewDef, r_volumetricFogMedia.GetBool() ) > 0;		// TRACK M ( WP-M1b ): the view's placed volumes
 }
 
