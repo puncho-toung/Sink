@@ -19,6 +19,7 @@
 #define RB_MASK_CASTER		0x08	// casts shadows
 #define RB_MASK_LEFTOUT		0x10	// part D: a translucent surface the bake does not draw ( RB-2: lit decals, glass ); only the census looks for it
 #define RB_MASK_FILTER		0x20	// part E: a translucent surface of unlit stages that only multiply what lies below ( stain decals )
+#define RB_MASK_PORTAL		0x40	// part G: a closed areaportal ( black ): the trace's portal query from distance 0
 
 #define RB_SHADE_STANDIN	0
 #define RB_SHADE_DISTANCE	1

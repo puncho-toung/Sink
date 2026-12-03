@@ -83,6 +83,7 @@ static const uint32 RB_MASK_ADDITIVE	= 0x04;
 static const uint32 RB_MASK_CASTER		= 0x08;
 static const uint32 RB_MASK_LEFTOUT	= 0x10;	// part D: a translucent surface left out ( RB-2 ); only the census looks for it
 static const uint32 RB_MASK_FILTER	= 0x20;	// part E: a translucent surface whose stages only multiply what lies below ( stain decals )
+static const uint32 RB_MASK_PORTAL	= 0x40;	// part G: closed areaportals ( the trace's portal query alone )
 
 enum rbVisibility_t
 {
@@ -92,6 +93,7 @@ enum rbVisibility_t
 	RB_VIS_ADDITIVE,
 	RB_VIS_LEFTOUT,		// part D: a translucent surface the bake does not draw ( lit decals, glass ): the census's decal count only
 	RB_VIS_FILTER,		// part E: a translucent surface of unlit multiplying stages only: drawn over the hit by the trace's filter query
+	RB_VIS_PORTAL,		// part G: a closed areaportal's winding: black, met by the trace's portal query from distance 0 only
 	RB_VIS_COUNT
 };
 
@@ -323,6 +325,7 @@ struct rbStats_t
 	int		stagesBlendUnknown;		// unlit stages whose blend the bake does not take ( destination alpha ... ): not drawn
 	int		stagesSky;				// part F: sky box and wobble sky stages drawn
 	int		stagesSkyLeftOut;		// part F: sky stages left out ( rayNoSky, an additive or filter surface's, a fifth cube image, not a loaded cube )
+	int		closedPortals;			// part G: closed areaportals drawn as black windings
 	int64	triangles;
 	int64	vertexes;
 };
@@ -383,6 +386,7 @@ struct rayBakeState_t
 	bool							lightsOnly;			// the filter's: the lights alone through the chain
 	bool							drawFilters;		// part E: the filter surfaces drawn ( false: rayNoFilter, part D's scene )
 	bool							drawSky;			// part F: the sky stages drawn ( false: rayNoSky, part E's scene )
+	bool							blockClosedPortals;	// part G: closed areaportals black ( false: raySeeClosedPortals )
 	idList<idImage*, TAG_RENDER>	cubes;				// part F: the sky stages' cube images, set 0 t17 on ( the image manager's; not held )
 	float*							bounce0;			// the bounce-0 store ( Mem_Alloc )
 
@@ -1728,6 +1732,80 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			stats.vertexes += tri->numVerts;
 		}
 	}
+
+	// part G ( the director's ruling 2 ): a capture's view floods through open portals only, so behind a closed areaportal
+	// ( PS_BLOCK_VIEW, a shut door ) it draws nothing: black, at the far plane. The rays copy that picture: every closed
+	// portal's winding is a black surface in the scene, seen from both sides, drawn by the primary rays only ( it casts no
+	// shadow: the capture's shadow maps ignore portals ), unlit, with no stage, no light and no grid area, so it is black in every
+	// bounce. raySeeClosedPortals leaves them out ( the rays see the room beyond, as before part G ). Portals the capture closes
+	// for being fogged out ( R_PortalIsFoggedOut ) are not copied
+	{
+		const int category = ( ( RB_VIS_PORTAL * 2 + 0 ) * 2 + 1 ) * 2 + 0;		// the portal query's, no caster, two-sided, not special
+		rbCategory_t& cat = cats[category];
+		for( int p = 0; p < world->numInterAreaPortals; p++ )
+		{
+			const doublePortal_t& dp = world->doublePortals[p];
+			if( ( dp.blockingBits & PS_BLOCK_VIEW ) == 0 || dp.portals[0] == NULL || dp.portals[0]->w == NULL )
+			{
+				continue;
+			}
+			const idWinding& w = *dp.portals[0]->w;
+			if( w.GetNumPoints() < 3 )
+			{
+				continue;
+			}
+			stats.closedPortals++;
+			if( !rb.blockClosedPortals )
+			{
+				continue;		// Neon G4: counted with raySeeClosedPortals too
+			}
+			stats.surfaces++;		// Neon G6
+			stats.twoSidedSurfaces++;
+			const uint32 surfaceIndex = g.surfaces.Num();
+			const uint32 firstVert = cat.verts.Num();
+			const idVec3 pn = dp.portals[0]->plane.Normal();
+			cat.verts.SetNum( firstVert + w.GetNumPoints() );
+			cat.attribs.SetNum( firstVert + w.GetNumPoints() );
+			for( int v = 0; v < w.GetNumPoints(); v++ )
+			{
+				const idVec3 pos = w[v].ToVec3();
+				cat.verts[firstVert + v] = pos;
+				rbVertex_t& a = cat.attribs[firstVert + v];
+				memset( &a, 0, sizeof( a ) );
+				a.posColor.Set( pos.x, pos.y, pos.z, 0.0f );
+				a.normalS.Set( pn.x, pn.y, pn.z, 0.0f );
+			}
+			for( int v = 1; v + 1 < w.GetNumPoints(); v++ )
+			{
+				cat.indexes.Append( firstVert );
+				cat.indexes.Append( firstVert + v );
+				cat.indexes.Append( firstVert + v + 1 );
+				const idVec3& a = cat.verts[firstVert];
+				const idVec3& b = cat.verts[firstVert + v];
+				const idVec3& c = cat.verts[firstVert + v + 1];
+				idVec3 n = ( c - a ).Cross( b - a );
+				n.Normalize();
+				idVec4 rec( n.x, n.y, n.z, 0.0f );
+				memcpy( &rec.w, &surfaceIndex, sizeof( surfaceIndex ) );
+				cat.tris.Append( rec );
+				stats.triangles++;
+			}
+			rbSurface_t rs;
+			memset( &rs, 0, sizeof( rs ) );
+			rs.firstLight = g.lightList.Num();
+			rs.firstInter = g.inters.Num();
+			rs.numInter = RB_SURF_TWO_SIDED;
+			rs.alpha = RB_NO_INDEX;
+			rs.firstStage = g.stages.Num();
+			g.surfaces.Append( rs );
+			rb.surfaceCentreArea.Append( -2 );		// receives no light: no grid in a later bounce
+			rb.surfaceRefFirst.Append( rb.surfaceRefAreas.Num() );
+			rb.surfaceRefCount.Append( 0 );
+			stats.surfacesKept++;
+			stats.byVisibility[RB_VIS_PORTAL]++;
+			stats.vertexes += w.GetNumPoints();
+		}
+	}
 	stats.lightListEntries = g.lightList.Num();
 	stats.images = rb.images.Num();
 }
@@ -1737,7 +1815,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 R_RayBakeBuildScene
 ==================
 */
-bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters, bool drawSky )
+bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters, bool drawSky, bool blockClosedPortals )
 {
 	R_RayBakeRelease( false );
 
@@ -1750,6 +1828,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	memset( &rb.stats, 0, sizeof( rb.stats ) );
 	rb.drawFilters = drawFilters;		// part E: before the CPU side sorts the surfaces
 	rb.drawSky = drawSky;				// part F
+	rb.blockClosedPortals = blockClosedPortals;	// part G
 	rb.gpuKiBBefore = R_RayBakeProcessGpuKiB();
 	rb.gpuKiBPeak = rb.gpuKiBBefore;
 
@@ -1999,6 +2078,10 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 			mask = RB_MASK_FILTER;		// part E: the trace's filter query alone ( translucent: never casts )
 			flags = nvrhi::rt::InstanceFlags::ForceNonOpaque;
 		}
+		else if( vis == RB_VIS_PORTAL )
+		{
+			mask = RB_MASK_PORTAL;		// part G: the portal query alone ( never casts )
+		}
 		if( twoSided )
 		{
 			flags = flags | nvrhi::rt::InstanceFlags::TriangleCullDisable;
@@ -2090,6 +2173,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 					s.stagesUnlit, s.stagesOtherTexgen, s.stagesProgram, s.stagesBlendUnknown, s.lightsBlend, s.lightsFog, s.imagesRefused );
 	common->Printf( "rays: scene: filter surfaces ( stain decals: unlit stages that only multiply, sort up to decal ) %i ( kept %i ), %s\n", s.surfacesFilter, s.byVisibility[RB_VIS_FILTER],
 					rb.drawFilters ? "drawn over the hits they cover" : "left out ( rayNoFilter )" );
+	common->Printf( "rays: scene: closed areaportals %i %s\n", s.closedPortals, rb.blockClosedPortals ? "drawn black ( the capture draws nothing behind them )" : "left out ( raySeeClosedPortals: the rays see the rooms beyond )" );
 	common->Printf( "rays: scene: sky stages ( sky box, wobble sky ) %i drawn from %i cube images, %i left out ( counted above with the other texgens )%s\n",
 					s.stagesSky, rb.cubes.Num(), s.stagesSkyLeftOut, rb.drawSky ? "" : " ( rayNoSky )" );
 	if( printInfo )
@@ -2100,7 +2184,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 			{
 				continue;
 			}
-			static const char* visNames[RB_VIS_COUNT] = { "caster-only", "opaque", "alpha", "additive", "left-out", "filter" };
+			static const char* visNames[RB_VIS_COUNT] = { "caster-only", "opaque", "alpha", "additive", "left-out", "filter", "portal" };
 			common->Printf( "rays: BLAS %2i %-11s %-9s %-9s %-10s %9i triangles %8.2f MB\n", c, visNames[c / 8], ( ( c / 4 ) & 1 ) ? "casting" : "-", ( ( c / 2 ) & 1 ) ? "two-sided" : "culled", ( c & 1 ) ? "non-opaque" : "-",
 							cats[c].tris.Num(), device->getAccelStructMemoryRequirements( rb.blas[c] ).size / ( 1024.0 * 1024.0 ) );
 		}

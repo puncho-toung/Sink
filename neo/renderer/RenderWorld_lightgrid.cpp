@@ -2900,7 +2900,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	// ---- TRACK J ( WP-J33 ) ----
 	bool useRays = false;			// rays: the faces by ray queries ( RenderWorld_lightgrid_rays.cpp ); capture: today's source
 	int rayFace = 64;				// rayFace<s>: the ray faces' size ( 32, 64, 128, 256 )
-	int raySub = 2;					// raySub<k>: sub-rays a texel side for bounce 0
+	int raySub = 0;					// raySub<k>: sub-rays a texel side for bounce 0; 0 = 256 rays a face side ( part G, the director's ruling on gate 5: 4 at the default rayFace64; was 2 )
 	bool rayInfo = false;			// rayInfo: the scene's counts and sizes and the timed trial; no bake
 	int rayCompare = 0;				// rayCompare<n>: the first n probes of each area by both sources; no bake
 	bool rayBounceBC6H = false;		// part D: a later bounce reads the BC6H atlases, as a capture does ( gate 3a )
@@ -2911,6 +2911,8 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	bool rayNoFilter = false;		// part E: the filter surfaces ( stain decals ) left out, as part D's scene
 	bool rayNoSky = false;			// part F: the sky stages ( sky box, wobble sky ) left out, as part E's scene
 	idList<idVec2i, TAG_RENDER> rayCompareAt;	// part F: rayCompareAt<area>_<point> ( repeatable ): rayCompare of those probes only
+	bool raySeeClosedPortals = false;	// part G: the rays see past closed areaportals ( before part G ); default: black as the capture
+	bool rayNearZero = false;		// part G: the rays start at the probe ( before part G ); default: at the capture's near plane
 	// ---- END TRACK J ----
 
 	bool helpRequested = false;
@@ -3094,6 +3096,14 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			rayNoSky = true;		// part F
 		}
+		else if( option.Icmp( "raySeeClosedPortals" ) == 0 )
+		{
+			raySeeClosedPortals = true;		// part G
+		}
+		else if( option.Icmp( "rayNearZero" ) == 0 )
+		{
+			rayNearZero = true;		// part G
+		}
 		else if( option.Icmp( "rayValid" ) == 0 )
 		{
 			rayValid = true;
@@ -3121,6 +3131,13 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			break;
 		}
 	}
+
+	// ---- TRACK J ( WP-J33 ) part G: 256 rays a face side unless raySub was given ( Neon G2: rayFace256 alone stays within a batch ) ----
+	if( raySub <= 0 )
+	{
+		raySub = Max( 1, 256 / Max( 1, rayFace ) );
+	}
+	// ---- END TRACK J ----
 
 	if( helpRequested )
 	{
@@ -3151,12 +3168,14 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " rayNoShortcut : a later bounce is traced and shaded in full ( shadow rays again ), not by the shortcut\n" );
 		idLib::Printf( " rayNoFilter : the filter surfaces ( stain decals: unlit stages that only multiply what lies below ) are not drawn\n" );
 		idLib::Printf( " rayNoSky : the sky stages ( sky box, wobble sky ) are not drawn ( the sky surfaces stay black, as before part F )\n" );
+		idLib::Printf( " raySeeClosedPortals : the rays see past closed areaportals ( shut doors ); by default a closed portal is black, as a capture draws nothing behind it\n" );
+		idLib::Printf( " rayNearZero : a bake's rays start at the probe; by default they start where the capture's near plane is ( r_znear along the face's axis; rayCompare and rayInfo keep their own start )\n" );
 		idLib::Printf( " rayValid : a probe whose rays hit back faces more than a quarter of the time ( inside a prop or a wall ) is marked invalid; the census is printed either way\n" );
 		idLib::Printf( " rayBatch[num] : at most num probes a GPU batch ( default: as many as fit, up to 32 )\n" );
 		idLib::Printf( " rayLight[num] : the light filter: only the world's light def num ( repeatable ), the lights alone ( no unlit stage, additive surface or fog colour adds ); blend and fog lights always\n" );
 		idLib::Printf( " capture : the faces by six engine renders a probe ( the default )\n" );
 		idLib::Printf( " rayFace[32|64|128|256] : the ray faces' size ( default 64 )\n" );
-		idLib::Printf( " raySub[num] : sub-rays a texel side for the first bounce ( default 2 )\n" );
+		idLib::Printf( " raySub[num] : sub-rays a texel side for the first bounce ( default: 256 rays a face side, so 4 at the default rayFace64, 1 at rayFace256: what gate 5 needs )\n" );
 		idLib::Printf( " rayInfo : the ray scene's counts, sizes and build time and a timed trial of 1,000 probes; bakes nothing\n" );
 		idLib::Printf( " rayCompare[num] : the first num probes of each area by both sources at 256: distances, face colours and tiles compared ( EXRs of failures under fs_savepath raycompare/ ); bakes nothing\n" );
 		idLib::Printf( " rayCompareAt[area]_[point] : rayCompare of that probe only ( its index in the area's grid, as gate 4's tables name it ); repeatable\n" );
@@ -3466,7 +3485,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		rayBakeLightFilter_t filter;
 		filter.lightDefs = &rayLights;
 		filter.lightsOnly = true;
-		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL, !rayNoFilter, !rayNoSky ) )
+		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL, !rayNoFilter, !rayNoSky, !raySeeClosedPortals ) )
 		{
 			R_BakeEnd( true );		// releases whatever the scene made
 			return;
@@ -3491,7 +3510,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		rayParms.sub = raySub;
 		rayParms.shade = RAYBAKE_SHADE_FULL;
 		rayParms.cullBackFaces = true;
-		rayParms.nearPlane = 0.0f;
+		// part G: from the capture's near plane ( r_znear, a quarter of it for a cramZNear view, as rayCompare ) along the face's
+		// axis, so a ray starts r_znear / cos from the probe ( RB_RayTMin ); rayNearZero: at the probe
+		rayParms.nearPlane = rayNearZero ? 0.0f : ( ( primary.renderView.cramZNear ) ? ( r_znear.GetFloat() * 0.25f ) : r_znear.GetFloat() );
 		rayParms.batchProbes = rayBatch;
 		rayParms.bounceGain = bounceGain;
 

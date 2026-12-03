@@ -57,18 +57,39 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	}
 
 	uint4 hit = uint4( RB_NO_HIT, asuint( 1e30 ), 0, 0 );
-	const bool isHit = ( q.CommittedStatus() == COMMITTED_TRIANGLE_HIT );
-	const float hitT = isHit ? q.CommittedRayT() : 1e30;		// part E ( Neon ): q need not live past here
-	const uint hitTri = isHit ? q.CommittedInstanceID() + q.CommittedPrimitiveIndex() : RB_NO_HIT;
+	const bool sceneHit = ( q.CommittedStatus() == COMMITTED_TRIANGLE_HIT );
+	float hitT = sceneHit ? q.CommittedRayT() : 1e30;		// part E ( Neon ): q need not live past here
+	uint hitTri = sceneHit ? q.CommittedInstanceID() + q.CommittedPrimitiveIndex() : RB_NO_HIT;
+	float2 hitBary = sceneHit ? q.CommittedTriangleBarycentrics() : float2( 0.0, 0.0 );
+	bool hitFront = sceneHit && q.CommittedTriangleFrontFace();
+
+	// part G ( Neon G1 ): a closed areaportal ( RB_MASK_PORTAL, black ) stops the ray from the probe on, near plane or not: the
+	// capture's view never floods past it, however near it lies
+	{
+		RayDesc portalRay = ray;
+		portalRay.TMin = 0.0;
+		portalRay.TMax = hitT;
+		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> qp;
+		qp.TraceRayInline( t_Scene, RAY_FLAG_NONE, RB_MASK_PORTAL, portalRay );
+		qp.Proceed();
+		if( qp.CommittedStatus() == COMMITTED_TRIANGLE_HIT )
+		{
+			hitT = qp.CommittedRayT();
+			hitTri = qp.CommittedInstanceID() + qp.CommittedPrimitiveIndex();
+			hitBary = qp.CommittedTriangleBarycentrics();
+			hitFront = true;
+		}
+	}
+
+	const bool isHit = ( hitTri != RB_NO_HIT );
 	bool front = false;
 	if( isHit )
 	{
-		const float2 bary = q.CommittedTriangleBarycentrics();
 		// part D ( Neon D6 ): an unlit two-sided surface has no back face ( the census )
-		front = q.CommittedTriangleFrontFace() || ( t_Surfaces[asuint( t_Tris[q.CommittedInstanceID() + q.CommittedPrimitiveIndex()].w )].lights.w & RB_SURF_TWO_SIDED ) != 0;
-		hit.x = q.CommittedInstanceID() + q.CommittedPrimitiveIndex();
-		hit.y = asuint( q.CommittedRayT() );
-		hit.z = f32tof16( bary.x ) | ( f32tof16( bary.y ) << 16 );
+		front = hitFront || ( t_Surfaces[asuint( t_Tris[hitTri].w )].lights.w & RB_SURF_TWO_SIDED ) != 0;
+		hit.x = hitTri;
+		hit.y = asuint( hitT );
+		hit.z = f32tof16( hitBary.x ) | ( f32tof16( hitBary.y ) << 16 );
 		hit.w = front ? 0x80000000u : 0u;
 	}
 
