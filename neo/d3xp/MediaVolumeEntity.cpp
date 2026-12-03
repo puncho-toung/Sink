@@ -387,6 +387,17 @@ void idMediaVolume::WriteToSnapshot( idBitMsg& msg ) const
 		msg.WriteLong( ramps[i].start );
 		msg.WriteLong( ramps[i].duration );
 	}
+	// review L-15: a placement spawned during play ( a script's spawn ) reaches a client with its entityDef's keys alone, not the
+	// spawn's ( Game_network.cpp, ClientReadSnapshot ): its box, frame and layer go with it. A map's placement parses the same keys
+	// on every machine and sends nothing more
+	const bool dynamic = entityNumber >= gameLocal.GetMapSpawnCount();
+	msg.WriteBool( dynamic );
+	if( dynamic )
+	{
+		msg.WriteData( &rest, sizeof( rest ) );
+		msg.WriteFloat( bottom );
+		msg.WriteFloat( restTop );
+	}
 }
 
 void idMediaVolume::ReadFromSnapshot( const idBitMsg& msg )
@@ -401,6 +412,20 @@ void idMediaVolume::ReadFromSnapshot( const idBitMsg& msg )
 		r.duration = msg.ReadLong();
 		changed = changed || memcmp( &r, &ramps[i], sizeof( r ) ) != 0;
 		ramps[i] = r;
+	}
+	if( msg.ReadBool() )		// review L-15: a placement spawned during play: the server's box, frame and layer
+	{
+		renderMedia_t r;
+		msg.ReadData( &r, sizeof( r ) );
+		const float b = msg.ReadFloat();
+		const float t = msg.ReadFloat();
+		if( memcmp( &r, &rest, sizeof( r ) ) != 0 || b != bottom || t != restTop )
+		{
+			rest = r;
+			bottom = b;
+			restTop = t;
+			changed = true;
+		}
 	}
 	if( changed )
 	{
