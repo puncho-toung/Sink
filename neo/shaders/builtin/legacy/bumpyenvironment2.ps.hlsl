@@ -282,6 +282,15 @@ bool TraceScreenSpaceRay(
 	// angle stays within a stride's depth of it for several samples; the loop took that as a hit, the hit was then refused as
 	// a self-hit and the pixel showed the probe, rows apart by the stride's phase: the stripes on blood on a slope
 	bool sceneOnPlane = false;
+	// TRACK K ( review K-b, 4a, the second cause ): a ray that was in front of the depth buffer at one sample and is behind it
+	// by more than the thickness at the next crossed a surface inside the stride. Upstream went on and missed it; with the
+	// stride of 12 pixels whether a row's rays land within the 2-unit thickness depends on the stride's phase, rows apart:
+	// the lines left on the far part of a slope ( gone at r_ssrStride 1 ). The crossing is bisected ( five halvings ) and taken
+	// where the ray lies within the thickness behind a surface that is not the start's; a thin object the ray passed behind
+	// gives no such point and the march goes on
+	bool prevInFront = false;
+	bool crossHit = false;
+	float crossIndex = 0.0;
 	for( float2 P = P0;
 			( ( P.x * stepDir ) <= end ) &&
 			( stepCount < maxSteps ) &&
@@ -320,6 +329,44 @@ bool TraceScreenSpaceRay(
 		const float3 scenePoint = ReconstructPositionCS( hitPixel );
 		sceneZMax = scenePoint.z;
 		sceneOnPlane = dot( scenePoint - rayStart, planeNormal ) <= planeTolerance;	// TRACK K ( review K-b, 4a )
+
+		// ---- TRACK K ( review K-b, 4a, the second cause ): the crossing inside the stride ----
+		if( stride > 1.0 && prevInFront && !sceneOnPlane && rayZMax < sceneZMax - zThickness )
+		{
+			float lo = max( stepCount - 1.0, -jitter );
+			float hi = stepCount;
+			bool found = false;
+			float at = hi;
+			[loop]
+			for( int c = 0; c < 5; c++ )
+			{
+				const float mid = 0.5 * ( lo + hi );
+				const float2 midP = P0 + dP * mid;
+				const float midZ = ( Q0.z + dQ.z * mid ) / ( k0 + dk * mid );
+				const float3 midScene = ReconstructPositionCS( permute ? midP.yx : midP );
+				if( midZ > midScene.z )
+				{
+					lo = mid;			// still in front
+				}
+				else
+				{
+					hi = mid;
+					if( midZ >= midScene.z - zThickness && dot( midScene - rayStart, planeNormal ) > planeTolerance )
+					{
+						found = true;	// within the thickness behind a surface that is not the start's
+						at = mid;
+					}
+				}
+			}
+			if( found )
+			{
+				crossHit = true;
+				crossIndex = at;
+				break;
+			}
+		}
+		prevInFront = rayZMin > sceneZMax;
+		// ---- TRACK K end ----
 	}
 
 	// ---- TRACK K ( WP-K6 ): a hit found by a stride of several pixels is refined inside its last stride ( four halvings ),
@@ -330,9 +377,9 @@ bool TraceScreenSpaceRay(
 	// the hit one ( the loop tests the ray half a sample ahead ); a point counts as "reached" only within the thickness behind
 	// the depth buffer, so the search cannot settle on a nearer object the ray passed behind; the refined point is checked
 	// once more and the unrefined sample kept where it fails
-	const bool hit = inside && stepCount > 0.0 && !sceneOnPlane && IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness );
-	float hiIndex = stepCount - 1.0;
-	if( hit && stride > 1.0 )
+	const bool hit = crossHit || ( inside && stepCount > 0.0 && !sceneOnPlane && IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness ) );
+	float hiIndex = crossHit ? crossIndex : stepCount - 1.0;		// review K-b, 4a: a crossing is refined already
+	if( hit && !crossHit && stride > 1.0 )
 	{
 		const float hitIndex = hiIndex;
 		float loIndex = max( hiIndex - 1.0, -jitter );
