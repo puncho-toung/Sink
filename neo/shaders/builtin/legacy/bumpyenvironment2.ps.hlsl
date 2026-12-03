@@ -131,6 +131,26 @@ bool IntersectsDepthBuffer( float z, float minZ, float maxZ, float zThickness )
 	return ( maxZ >= z - zThickness ) && ( minZ <= z );
 }
 
+// ---- TRACK K ( review K-b, stage 2, finding 1 ): whether a scene point is the start's own surface. Low on the start's plane
+// is not enough: a corpse lying in its pool and the foot of a wall beside it are low too, and were walked past. The point
+// is the start's own surface only if it lies within the tolerance above that plane AND its G-buffer normal ( world space,
+// the bumped one ) is within 45 degrees of the plane's: a wall's foot or a body's side is a hit at any height, a bumped floor
+// tile still counts as the floor. A pixel without a G-buffer normal is judged by its height alone, as before ----
+bool OnStartSurface( float3 scenePoint, float2 viewPixel, float3 rayStart, float3 planeNormal, float planeTolerance, float3 planeNormalWS )
+{
+	if( dot( scenePoint - rayStart, planeNormal ) > planeTolerance )
+	{
+		return false;
+	}
+	const float3 raw = texelFetch( t_ScreenNormals, int2( viewPixel ) + int2( pc.rpWobbleSkyY.w, pc.rpWobbleSkyZ.w ), 0 ).rgb;
+	if( dot( raw, raw ) <= 1e-4 )
+	{
+		return true;
+	}
+	return dot( normalize( 2.0 * raw - 1.0 ), planeNormalWS ) > 0.7;
+}
+// ---- TRACK K end ----
+
 // From the Efficient GPU Screen-Space Ray Tracing paper
 // By Morgan McGuire and Michael Mara at Williams College 2014
 // Released as open source under the BSD 2-Clause License
@@ -171,7 +191,9 @@ bool TraceScreenSpaceRay(
 	// TRACK K ( review K-b, 4a ): the plane of the surface under the start ( camera space ) and how far in front of it a
 	// sample must lie to count; a sample on that plane is the start's own surface and the march goes on past it
 	float3 planeNormal,
-	float planeTolerance )
+	float planeTolerance,
+	// review K-b, stage 2, 1: the same plane's normal in world space, the G-buffer's space
+	float3 planeNormalWS )
 {
 	// TRACK K ( WP-K6 ): camera space looks down -Z, so the near plane is z = -zNear ( reversed-Z, far at infinity: the
 	// projection's z row holds zNear in w ). Upstream compared with +3.0 and '<', true for every visible point: every ray got
@@ -289,6 +311,10 @@ bool TraceScreenSpaceRay(
 	// where the ray lies within the thickness behind a surface that is not the start's; a thin object the ray passed behind
 	// gives no such point and the march goes on
 	bool prevInFront = false;
+	// review K-b, stage 2, 8: a sample whose crossing test ran and found nothing ( the ray passed behind a thin object or
+	// the view weapon ) keeps the flag of the sample before it for one sample, so a wall crossed in the next stride is
+	// still bisected; one sample only, so a ray lost behind a wall does not bisect at every step
+	bool carriedFront = false;
 	bool crossHit = false;
 	float crossIndex = 0.0;
 	for( float2 P = P0;
@@ -328,11 +354,14 @@ bool TraceScreenSpaceRay(
 
 		const float3 scenePoint = ReconstructPositionCS( hitPixel );
 		sceneZMax = scenePoint.z;
-		sceneOnPlane = dot( scenePoint - rayStart, planeNormal ) <= planeTolerance;	// TRACK K ( review K-b, 4a )
+		// TRACK K ( review K-b, 4a; stage 2, 1: low AND facing as the plane )
+		sceneOnPlane = OnStartSurface( scenePoint, hitPixel, rayStart, planeNormal, planeTolerance, planeNormalWS );
 
 		// ---- TRACK K ( review K-b, 4a, the second cause ): the crossing inside the stride ----
+		bool crossTried = false;		// review K-b, stage 2, 8
 		if( stride > 1.0 && prevInFront && !sceneOnPlane && rayZMax < sceneZMax - zThickness )
 		{
+			crossTried = true;
 			float lo = max( stepCount - 1.0, -jitter );
 			float hi = stepCount;
 			bool found = false;
@@ -351,11 +380,28 @@ bool TraceScreenSpaceRay(
 				else
 				{
 					hi = mid;
-					if( midZ >= midScene.z - zThickness && dot( midScene - rayStart, planeNormal ) > planeTolerance )
+					if( midZ >= midScene.z - zThickness && !OnStartSurface( midScene, permute ? midP.yx : midP, rayStart, planeNormal, planeTolerance, planeNormalWS ) )
 					{
 						found = true;	// within the thickness behind a surface that is not the start's
 						at = mid;
 					}
+				}
+			}
+			// review K-b, stage 2, 3: far away a ray gains more depth over the last bracket ( 12 / 32 of a pixel ) than the
+			// thickness, so whether a mid fell within it depended on the stride's phase ( rows again at distance ). The last
+			// bracket is taken by the main loop's own test: the ray's depth span across it, from lo ( in front ) to hi
+			// ( behind ), overlaps [ surface - thickness, surface ] at hi. A thin object the ray passed behind does not: at lo
+			// the ray is already behind it by more than the thickness
+			if( !found )
+			{
+				const float2 hiP = P0 + dP * hi;
+				const float3 hiScene = ReconstructPositionCS( permute ? hiP.yx : hiP );
+				const float loZ = ( Q0.z + dQ.z * lo ) / ( k0 + dk * lo );
+				const float hiZ = ( Q0.z + dQ.z * hi ) / ( k0 + dk * hi );
+				if( hiZ <= hiScene.z && loZ >= hiScene.z - zThickness && !OnStartSurface( hiScene, permute ? hiP.yx : hiP, rayStart, planeNormal, planeTolerance, planeNormalWS ) )
+				{
+					found = true;
+					at = hi;
 				}
 			}
 			if( found )
@@ -365,7 +411,11 @@ bool TraceScreenSpaceRay(
 				break;
 			}
 		}
-		prevInFront = rayZMin > sceneZMax;
+		// review K-b, stage 2, 8: a sample that passed behind something keeps the flag before it, for one sample
+		const bool inFront = rayZMin > sceneZMax;
+		const bool carry = !inFront && crossTried && !carriedFront;
+		prevInFront = inFront || carry;
+		carriedFront = carry;
 		// ---- TRACK K end ----
 	}
 
@@ -393,7 +443,7 @@ bool TraceScreenSpaceRay(
 			const float3 scenePoint = ReconstructPositionCS( permute ? midP.yx : midP );
 			const float sceneZ = scenePoint.z;
 			// TRACK K ( review K-b, 4a ): the start's own surface is not reached
-			if( midZ <= sceneZ && midZ >= sceneZ - zThickness && dot( scenePoint - rayStart, planeNormal ) > planeTolerance )
+			if( midZ <= sceneZ && midZ >= sceneZ - zThickness && !OnStartSurface( scenePoint, permute ? midP.yx : midP, rayStart, planeNormal, planeTolerance, planeNormalWS ) )
 			{
 				hiIndex = midIndex;		// at the depth buffer, within the thickness behind it
 			}
@@ -406,7 +456,7 @@ bool TraceScreenSpaceRay(
 		const float endZ = ( Q0.z + dQ.z * hiIndex ) / ( k0 + dk * hiIndex );
 		const float3 endPoint = ReconstructPositionCS( permute ? endP.yx : endP );
 		const float endScene = endPoint.z;
-		if( !( endZ <= endScene + 0.5 * zThickness && endZ >= endScene - zThickness ) || dot( endPoint - rayStart, planeNormal ) <= planeTolerance )
+		if( !( endZ <= endScene + 0.5 * zThickness && endZ >= endScene - zThickness ) || OnStartSurface( endPoint, permute ? endP.yx : endP, rayStart, planeNormal, planeTolerance, planeNormalWS ) )
 		{
 			hiIndex = hitIndex;
 		}
@@ -594,7 +644,8 @@ void main( PS_IN fragment, out PS_OUT result )
 						   hitPoint,
 						   rayDebug,
 						   startNormal,
-						   planeTolerance );
+						   planeTolerance,
+						   geoNormalWS );		// review K-b, stage 2, 1
 	}
 
 	// the hit pixel's own surface ( the ray's point can lie up to the thickness behind it ), not the sky
@@ -607,8 +658,9 @@ void main( PS_IN fragment, out PS_OUT result )
 		if( inViewport && texelFetch( t_Depth, hitTexel, 0 ).r > 0.0 )
 		{
 			hitPoint = ReconstructPositionCS( int2( floor( hitPixel ) ) );
-			// in front of the start's own plane by more than a unit and a hundredth of the distance, else a self-hit
-			intersection = dot( hitPoint - rayStart, startNormal ) > planeTolerance;
+			// in front of the start's own plane by more than a unit and a hundredth of the distance, else a self-hit;
+			// review K-b, stage 2, 1: or lower, on a surface that does not face as that plane ( a body in the pool, a wall's foot )
+			intersection = !OnStartSurface( hitPoint, floor( hitPixel ), rayStart, startNormal, planeTolerance, geoNormalWS );
 		}
 		else
 		{
