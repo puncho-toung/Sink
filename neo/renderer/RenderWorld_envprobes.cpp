@@ -1201,7 +1201,10 @@ static int64 R_EnvprobeProcessGpuKiB()
 			}
 			else if( sscanf( line, "drm-total-vram: %lld", &v ) == 1 || sscanf( line, "drm-total-gtt: %lld", &v ) == 1 )
 			{
-				kib += v;
+				// review J34-r1 ( Neon 7 ): the kernel prints the largest of B, KiB, MiB that divides the size
+				const char* unit = strpbrk( line, "BKMG" );
+				const int64 scale = ( unit == NULL || unit[0] == 'B' ) ? -1 : ( unit[0] == 'M' ? 1024 : ( unit[0] == 'G' ? 1024 * 1024 : 1 ) );
+				kib += ( scale < 0 ) ? v / 1024 : v * scale;
 			}
 		}
 		fclose( f );
@@ -1234,6 +1237,20 @@ static bool R_EnvprobeBlurInit( const bakeContext_t* bake, bool withSums )
 
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	const idList<shaderMacro_t> noMacros;
+	// review J34-r1 ( Neon 1 ): the program manager stops the engine on a missing blob ( GetBytecode's FatalError ), so the
+	// blob is looked for first and its absence leaves the bake on the CPU blur, as the warning below says
+	{
+#if ID_REVERSED_Z
+		const char* blobDir = ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 ) ? "dxil_rz" : "spirv_rz";
+#else
+		const char* blobDir = ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 ) ? "dxil" : "spirv";
+#endif
+		if( fileSystem->ReadFile( va( "renderprogs2/%s/builtin/bake/envprobe_blur.cs.bin", blobDir ), NULL, NULL ) <= 0 )
+		{
+			common->Warning( "bakeEnvironmentProbes: renderprogs2/%s/builtin/bake/envprobe_blur.cs.bin is missing; the CPU blurs every probe", blobDir );
+			return false;
+		}
+	}
 	epBlur.shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/envprobe_blur", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
 	if( !epBlur.shader )
 	{
@@ -1374,6 +1391,14 @@ static bool R_EnvprobeBlurRun( bakeContext_t* bake, byte* const faces[6], calcEn
 	const int texels = R_EnvprobeLevelBase( faceSize, numMips );
 	const float* halfToFloat = bake->halfToFloat;
 
+	for( int face = 0; face < 6; face++ )
+	{
+		if( faces[face] == NULL )
+		{
+			return false;	// review J34-r1 ( Neon 2 ): a face whose readback failed; the caller raises the error
+		}
+	}
+
 	nvrhi::ICommandList* commandList = epBlur.commandList;
 	commandList->open();
 
@@ -1500,6 +1525,7 @@ struct envprobeEncodeJob_t
 	byte*							faceMips[6 * 16];
 	halfFloat_t*					scratch;
 	const char*						error;			// a static string; NULL when the job succeeded
+	unsigned int					mxcsr;			// review J34-r1 ( Neon 9 ): the main thread's SSE controls ( FTZ, DAZ ), set in the job
 };
 
 static idList<envprobeEncodeJob_t*>	epEncodeJobs;
@@ -1509,6 +1535,12 @@ static void R_EnvprobeEncodeJob( envprobeEncodeJob_t* job )
 	const int faceSize = job->probe->outHeight;
 	const int numLevels = idMath::BitsForInteger( faceSize );
 	job->error = NULL;
+#if defined( USE_INTRINSICS_SSE )
+	// the serial loop runs on the main thread, which flushes denormals ( R_InitOpenGL ); a job thread need not: the encoder
+	// runs under the main thread's controls so both give the same bytes, and the thread's own come back after
+	const unsigned int jobMxcsr = _mm_getcsr();
+	_mm_setcsr( ( job->mxcsr & ~0x3Fu ) | ( jobMxcsr & 0x3Fu ) );
+#endif
 
 	for( int side = 0; side < 6; side++ )
 	{
@@ -1572,6 +1604,9 @@ static void R_EnvprobeEncodeJob( envprobeEncodeJob_t* job )
 	}
 	Mem_Free( job->scratch );
 	job->scratch = NULL;
+#if defined( USE_INTRINSICS_SSE )
+	_mm_setcsr( jobMxcsr );
+#endif
 }
 
 REGISTER_PARALLEL_JOB( R_EnvprobeEncodeJob, "R_EnvprobeEncodeJob" );
@@ -1659,6 +1694,12 @@ void R_EnvprobeBakeRelease( bool print )
 		R_EnvprobeFree( epBlur.upload, ENVPROBE_CAPTURE_SIZE * ENVPROBE_CAPTURE_SIZE * 4 * sizeof( float ) );
 	}
 
+	// review J34-r1 ( Neon 6 ): the device idle before the handles are dropped ( every blur run already waited for its own
+	// work; this keeps the order safe for anything later )
+	if( made > 0 && deviceManager != NULL && deviceManager->GetDevice() != NULL )
+	{
+		deviceManager->GetDevice()->waitForIdle();
+	}
 	epBlur.set = nullptr;
 	epBlur.pipeline = nullptr;
 	epBlur.layout = nullptr;
@@ -1682,7 +1723,6 @@ void R_EnvprobeBakeRelease( bool print )
 
 	if( made > 0 && deviceManager != NULL && deviceManager->GetDevice() != NULL )
 	{
-		deviceManager->GetDevice()->waitForIdle();
 		deviceManager->GetDevice()->runGarbageCollection();
 	}
 
@@ -1955,6 +1995,23 @@ static int R_EnvprobePrintAreasWithoutGrid( idRenderWorldLocal* world )
 	common->Printf( "bakeEnvironmentProbes: %d areas with surfaces and no light grid\n", count );
 	return count;
 }
+
+// review J34-r1: a switch's number, digits only and at least one
+static bool R_EnvprobeSwitchDigits( const idStr& s )
+{
+	if( s.Length() == 0 || s.Length() > 6 )
+	{
+		return false;
+	}
+	for( int i = 0; i < s.Length(); i++ )
+	{
+		if( s[i] < '0' || s[i] > '9' )
+		{
+			return false;
+		}
+	}
+	return true;
+}
 // ---- END TRACK J ----
 
 // The farthest probe distance: what the decode reports for a pixel with no geometry ( the depth
@@ -2120,6 +2177,13 @@ static void R_EnvprobeStreamRetire( envprobeStream_t& stream, int list )
 	for( int j = stream.first[list]; j < stream.last[list]; j++ )
 	{
 		calcEnvprobeParms_t* job = tr.envprobeJobs[j];
+		// ---- review J34-r1 ( Carbon 5 ): compareBlur compares and frees a batch's 15 MB a probe as the batch retires,
+		// instead of holding every probe's until the files are written ( 7.8 GB on a 531-probe map ) ----
+		if( job->gpuLevels != NULL )
+		{
+			R_EnvprobeCompareBlur( job, job->ggxH, job->halfToFloat );
+			R_EnvprobeFreeCompare( job );
+		}
 		if( job->ownsFaces > 0 )	// TRACK J ( WP-J34 ): who frees the faces, apart from the job's kind
 		{
 			for( int i = 0; i < 6; i++ )
@@ -2326,8 +2390,8 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		{
 			// review J34-r1: a switch without its number is refused aloud, not read as 0 ( a mistyped testAbort made its gate
 			// pass by baking to the end )
-			option.StripLeading( "dumpFaces" );
-			if( option.Length() > 0 && idStr::IsNumeric( option.c_str() ) && atoi( option ) >= 0 )
+			option = option.Right( option.Length() - 9 );	// "dumpFaces" in any case ( Neon 10 )
+			if( R_EnvprobeSwitchDigits( option ) )
 			{
 				dumpFaces = atoi( option );
 			}
@@ -2338,8 +2402,8 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		}
 		else if( option.IcmpPrefix( "testAbort" ) == 0 )
 		{
-			option.StripLeading( "testAbort" );
-			if( option.Length() > 0 && idStr::IsNumeric( option.c_str() ) && ( atoi( option ) == 1 || atoi( option ) == 2 ) )
+			option = option.Right( option.Length() - 9 );	// "testAbort" in any case ( Neon 10 )
+			if( R_EnvprobeSwitchDigits( option ) && ( atoi( option ) == 1 || atoi( option ) == 2 ) )
 			{
 				testAbort = atoi( option );
 			}
@@ -2962,6 +3026,9 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			memset( ej, 0, sizeof( *ej ) );
 			ej->probe = job;
 			ej->halfToFloat = halfToFloat;
+#if defined( USE_INTRINSICS_SSE )
+			ej->mxcsr = _mm_getcsr();	// review J34-r1 ( Neon 9 )
+#endif
 			epEncodeJobs.Append( ej );
 		}
 		for( int first = 0; first < epEncodeJobs.Num(); first += ENVPROBE_JOBLIST_MAX_JOBS )
