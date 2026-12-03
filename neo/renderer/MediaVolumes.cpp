@@ -256,6 +256,21 @@ static void R_MediaSanitize( renderMedia_t& m )
 	m.extents.x = Max( m.extents.x, 0.01f );
 	m.extents.y = Max( m.extents.y, 0.01f );
 	m.extents.z = Max( m.extents.z, 0.01f );
+	// review L-21: a non-finite or absurd place, frame or size ( a script's setTop( 1e39 ) parses to infinity ) would put 0 * inf = NaN
+	// in the GPU frame: such a volume keeps no layer ( no fog, not listed ). The test also fails for NaN
+	bool finite = true;
+	for( int i = 0; i < 3; i++ )
+	{
+		finite = finite && idMath::Fabs( m.origin[i] ) < 1e9f && m.extents[i] < 1e9f;
+		for( int j = 0; j < 3; j++ )
+		{
+			finite = finite && idMath::Fabs( m.axis[i][j] ) <= 2.0f;
+		}
+	}
+	if( !finite )
+	{
+		m.numLayers = 0;
+	}
 	if( m.shape == MEDIA_SHAPE_CAPSULE_X )
 	{
 		m.extents.z = m.extents.y;							// radius ey ( = ez ), ex at least the radius
