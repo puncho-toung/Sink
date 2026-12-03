@@ -622,6 +622,7 @@ private:
 	// the pass writes froxelFogParms and swaps froxelVolume at its apply ( D27, D66 ), puts the dummy back and clears
 	// bindingCache where its volume dies, and draws its sky mask through the backend's draw path
 	friend class VolumetricFogPass;
+	friend class SsrPass;		// TRACK K ( WP-K5 ): clears bindingCache where _ssrResolved, which the SSR twins' sets name, dies
 	// V5: true from the fog view's apply ( which wrote froxelFogParms ) to the end of its translucent shader passes;
 	// while it is true the translucent draws bind the fog twins ( D35, D66, B22 ). Every view starts false
 	bool							froxelFogTranslucent;
