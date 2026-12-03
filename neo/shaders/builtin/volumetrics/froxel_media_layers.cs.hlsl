@@ -367,11 +367,11 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const float3 a = MediaVolumeFrame( vol, p0 );
 		const float3 b = MediaVolumeFrame( vol, pEnd );
 #if MEDIA_LAYERS_FIELD
-		// review L-18: a one-layer volume ( every placement, the blanket ) whose layer the slice's piece misses in height is left
+		// review L-18: a one-layer volume with winners ( a placement inside a larger one, the blanket ) whose layer the slice's piece misses in height is left
 		// before the winners' loop, which fetched and clipped every winner for it ( the blanket over a sky full of froxels ). The
 		// test is the one below with the footprint's full widening ( fpV <= footprintV below ): where it misses, the test below misses
 		// too, so the picture is the same
-		if( uint( vol.info.y ) == 1u )
+		if( uint( vol.info.y ) == 1u && any( vol.winners != 0 ) )		// only where it can spare the winners' loop ( a lone blanket would run the height test twice )
 		{
 			const uint l0 = uint( vol.info.x );
 			const mediaLayerCore_t L0 = MediaLayerFromStored( t_Layers[ l0 ], t_LayerLook[ 2 * l0 ], t_LayerLook[ 2 * l0 + 1 ] );
