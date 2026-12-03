@@ -7189,9 +7189,11 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	{
 		ssrPass->DecideSleep( r_ssrIdleSkip.GetBool() && !bloodView );
 	}
-	else if( ssrChainView )
+	else
 	{
-		ssrPass->DecideSleep( false );		// WP-K6: a blood-only view is awake
+		// WP-K6: a blood-only view is awake. Review K-b ( Neon 8.2 ): so is a view without a tagged surface: a count of 0 read in
+		// a rough room no longer holds the pass asleep through untagged rooms into the next smooth one
+		ssrPass->DecideSleep( false );
 	}
 	// WP-K6: the HUD's SSR row ( the main view's state )
 	{
@@ -7339,7 +7341,7 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		constants.parms0[0] = ( IsNAN( maxDistance ) || maxDistance < 0.1f ) ? ( 0.1f / 0.0254f ) : Min( maxDistance, 10000.0f ) * ( 1.0f / 0.0254f );
 		const float cutoff = r_ssrRoughnessCutoff.GetFloat();
 		constants.parms0[1] = IsNAN( cutoff ) ? 0.6f : idMath::ClampFloat( 0.0f, 1.0f, cutoff );		// ( Neon's review, 3 )
-		constants.parms0[2] = 0.1f;			// the fade below the cutoff
+		constants.parms0[2] = Max( Min( 0.1f, 0.5f * constants.parms0[1] ), 1e-4f );	// the fade below the cutoff ( review K-b, Neon 11: at most half the cutoff, so a mirror keeps full coverage under a low cutoff )
 		constants.parms0[3] = 4.0f;			// a depth sample's assumed thickness, units ( about 10 cm ) ...
 		constants.parms1[0] = 0.01f;		// ... plus 1 % of its distance
 		constants.parms1[1] = 0.002f;		// the ray's start off the surface, of its distance

@@ -211,11 +211,16 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 		const float2 exitPlane = ( cell + exitSide ) * size + overshoot;
 		const float2 te = ( exitPlane - o.xy ) * invD.xy;
 		const float tExit = min( te.x, te.y );
-		const float tSurface = SSR_MovesAway( d.z ) ? ( surfaceZ - o.z ) * invD.z : 3.4e38;
+		// review K-b ( Neon 1, 2 ): a ray whose depth step lies inside SsrSafeRcp's clamp ( |d.z| <= 1e-7 ) does not reach a
+		// surface by depth ( its clamped reciprocal put the crossing BEFORE t ), and a crossing never lies before t; the cell
+		// is left at its exact exit, not the overshot one, so a crossing in the overshoot strip belongs to the next cell
+		const float tSurface = ( d.z < -1e-7 ) ? max( ( surfaceZ - o.z ) * invD.z, t ) : 3.4e38;
+		const float2 teExact = ( ( cell + exitSide ) * size - o.xy ) * invD.xy;
+		const float tExitExact = min( teExact.x, teExact.y );
 
 		if( SSR_IsNearer( p.z, surfaceZ ) )
 		{
-			if( tExit < tSurface )
+			if( tExitExact < tSurface )
 			{
 				t = tExit;
 				int up = min( level + 1, maxLevel );

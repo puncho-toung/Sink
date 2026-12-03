@@ -1732,7 +1732,8 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	// ---- TRACK K ( WP-K4 ): the view holds a surface that opts in to screen-space reflections; without it the back end
 	// records none of their passes. A translucent one is not in the G-buffer and does not count ----
 	if( drawSurf->material != NULL && drawSurf->material->TestMaterialFlag( MF_SSR ) && drawSurf->material->Coverage() != MC_TRANSLUCENT
-			&& drawSurf->space != NULL && !drawSurf->space->isGuiSurface && !drawSurf->space->weaponDepthHack )
+			&& drawSurf->space != NULL && !drawSurf->space->isGuiSurface && !drawSurf->space->weaponDepthHack
+			&& drawSurf->space->modelDepthHack == 0.0f )		// review K-b ( Neon 4 ): the back end draws no twin for it
 	{
 		viewDef->ssrSurfaces = true;
 	}
