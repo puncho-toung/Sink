@@ -128,41 +128,105 @@ The placement's keys into its rest parms; the box from the brush's bounds or "si
 */
 void idMediaVolume::ParseKeys()
 {
-	memset( &rest, 0, sizeof( rest ) );
-	idBounds local;
+	ReadKeys( keys );
+	BuildRest( keys, rest, bottom, restTop );
+}
+
+/*
+================
+idMediaVolume::ReadKeys
+
+Review S2-A1: the keys a mapper or script sets, and the spawn frame, as BuildRest takes them.
+================
+*/
+void idMediaVolume::ReadKeys( mediaKeys_t& k ) const
+{
+	memset( &k, 0, sizeof( k ) );
 	idVec3 size;
 	if( spawnArgs.GetVector( "size", "0 0 0", size ) && size.x > 0.0f && size.y > 0.0f && size.z > 0.0f )
 	{
-		local = idBounds( -0.5f * size, 0.5f * size );
+		k.local = idBounds( -0.5f * size, 0.5f * size );
 	}
 	else
 	{
-		local = GetPhysics()->GetBounds();
-		if( local.IsCleared() || local.GetVolume() <= 0.0f )
+		k.local = GetPhysics()->GetBounds();
+		if( k.local.IsCleared() || k.local.GetVolume() <= 0.0f )
 		{
-			local = idBounds( idVec3( -128.0f, -128.0f, -32.0f ), idVec3( 128.0f, 128.0f, 32.0f ) );
+			k.local = idBounds( idVec3( -128.0f, -128.0f, -32.0f ), idVec3( 128.0f, 128.0f, 32.0f ) );
 		}
 	}
-	const idVec3 origin = GetPhysics()->GetOrigin();
-	const idMat3 axis = GetPhysics()->GetAxis();
+	k.origin = GetPhysics()->GetOrigin();
+	k.axis = GetPhysics()->GetAxis();
+	k.top = spawnArgs.GetFloat( "top", va( "%f", k.origin.z + k.local[1].z ) );
+
+	const idStr shape = spawnArgs.GetString( "shape", "box" );
+	k.shape = MEDIA_SHAPE_BOX;
+	if( shape.Icmp( "ellipsoid" ) == 0 )
+	{
+		k.shape = MEDIA_SHAPE_ELLIPSOID;
+	}
+	else if( shape.Icmp( "box" ) != 0 )
+	{
+		// review S2-A3: the layer core's capsules round their height to their radius ( a standing pill of the brush's half width, or a
+		// lying one of its half depth ), so a capsule placement would leave its brush and ignore "top". A capsule PLAN ( a stadium ) with
+		// the brush's height is owed; until then a placement takes a box
+		gameLocal.Warning( "func_mediavolume '%s': shape \"%s\" is not a placement's outline ( box or ellipsoid ); a box is taken", GetName(), shape.c_str() );
+	}
+	k.albedo = spawnArgs.GetFloat( "albedo", "0.9" );
+	k.softness = spawnArgs.GetFloat( "softness", "12" );
+	k.element = spawnArgs.GetInt( "element", "-1" );
+	// the penumbra: one share, or two for the outline's two axes ( as emit_cone takes one or two )
+	idVec2 pen( 0.0f, 0.0f );
+	const int numPen = sscanf( spawnArgs.GetString( "fog_penumbra", "0.3" ), "%f %f", &pen.x, &pen.y );
+	k.penumbra[0] = pen.x;
+	k.penumbra[1] = ( numPen >= 2 ) ? pen.y : pen.x;
+	const idStr falloff = spawnArgs.GetString( "fog_falloff", "smooth" );
+	k.falloff = ( falloff.Icmp( "smooth" ) == 0 ) ? 1 : ( ( falloff.Icmp( "exponential" ) == 0 ) ? 2 : 0 );
+	k.edge = spawnArgs.GetFloat( "edge_noise", "0" );
+	k.edgeScale = spawnArgs.GetFloat( "edge_scale", "48" );
+	const idStr type = spawnArgs.GetString( "edge_type", "fbm" );
+	k.edgeType = ( type.Icmp( "worley" ) == 0 || type.Icmp( "2" ) == 0 ) ? MEDIA_NOISE_WORLEY : ( ( type.Icmp( "perlinworley" ) == 0 || type.Icmp( "3" ) == 0 ) ? MEDIA_NOISE_PERLINWORLEY : MEDIA_NOISE_FBM );
+	k.edgeOctaves = spawnArgs.GetInt( "edge_octaves", "3" );
+	k.outline = spawnArgs.GetFloat( "outline_noise", "40" );
+	k.outlineScale = spawnArgs.GetFloat( "outline_scale", "48" );
+	k.rimNoise = spawnArgs.GetBool( "rim_noise", "1" );
+	k.topNoise = spawnArgs.GetFloat( "top_noise", "4" );
+	k.topNoiseScale = spawnArgs.GetFloat( "top_noise_scale", "96" );
+	k.topNoiseOctaves = spawnArgs.GetInt( "top_noise_octaves", "3" );
+	k.topDrift = spawnArgs.GetFloat( "top_noise_drift", "0" );
+}
+
+/*
+================
+idMediaVolume::BuildRest
+
+The placement's keys into its rest parms; the box from the brush's bounds or "size", in the entity's frame. The server and a client
+build the same rest from the same keys ( review S2-A1 ).
+================
+*/
+void idMediaVolume::BuildRest( const mediaKeys_t& k, renderMedia_t& rest, float& bottom, float& restTop )
+{
+	memset( &rest, 0, sizeof( rest ) );
+	const idBounds& local = k.local;
+	const idVec3& origin = k.origin;
+	const idMat3& axis = k.axis;
 	const idVec3 centre = local.GetCenter();
 	rest.axis = axis;
 	rest.origin = origin + centre.x * axis[0] + centre.y * axis[1];		// z is set by the top
 	rest.extents.Set( 0.5f * ( local[1].x - local[0].x ), 0.5f * ( local[1].y - local[0].y ), 1.0f );
 	bottom = local[0].z;
-	restTop = spawnArgs.GetFloat( "top", va( "%f", origin.z + local[1].z ) );
+	restTop = k.top;
 
-	const idStr shape = spawnArgs.GetString( "shape", "box" );
-	rest.shape = ( shape.Icmp( "ellipsoid" ) == 0 ) ? MEDIA_SHAPE_ELLIPSOID : ( ( shape.Icmp( "capsule" ) == 0 ) ? MEDIA_SHAPE_CAPSULE_Z : MEDIA_SHAPE_BOX );
-	rest.albedo = idMath::ClampFloat( 0.0f, 1.0f, spawnArgs.GetFloat( "albedo", "0.9" ) );
+	rest.shape = ( k.shape == MEDIA_SHAPE_ELLIPSOID ) ? MEDIA_SHAPE_ELLIPSOID : MEDIA_SHAPE_BOX;
+	rest.albedo = idMath::ClampFloat( 0.0f, 1.0f, k.albedo );
 	rest.placement = MEDIA_PLACEMENT_PLACED;
 	rest.numLayers = 1;
 	renderMediaLayer_t& l = rest.layers[0];
 	l.bottom = 0.0f;
 	l.top = 1.0f;
 	l.density = 1.0f;
-	l.softness = Max( 0.0f, spawnArgs.GetFloat( "softness", "12" ) );
-	l.element = spawnArgs.GetInt( "element", "-1" );
+	l.softness = Max( 0.0f, k.softness );
+	l.element = k.element;
 	l.edgeOctaves = 3;
 	l.edgeGain = 0.5f;
 	l.outlineCell = 48.0f;
@@ -172,19 +236,14 @@ void idMediaVolume::ParseKeys()
 		l.slots[s].gain = 0.5f;
 		l.slots[s].strength = 1.0f;
 	}
-	// the penumbra: one share, or two for the outline's two axes ( as emit_cone takes one or two )
-	idVec2 pen( 0.0f, 0.0f );
-	const int numPen = sscanf( spawnArgs.GetString( "fog_penumbra", "0.3" ), "%f %f", &pen.x, &pen.y );
-	l.penumbra[0] = pen.x;
-	l.penumbra[1] = ( numPen >= 2 ) ? pen.y : pen.x;
-	const idStr falloff = spawnArgs.GetString( "fog_falloff", "smooth" );
-	l.falloff = ( falloff.Icmp( "smooth" ) == 0 ) ? 1 : ( ( falloff.Icmp( "exponential" ) == 0 ) ? 2 : 0 );
+	l.penumbra[0] = k.penumbra[0];
+	l.penumbra[1] = k.penumbra[1];
+	l.falloff = k.falloff;
 	// the edge noise: lifts the top, tears the underside, moves the sides in ( the layer's edge noise and its outline noise )
-	const float edge = Max( 0.0f, spawnArgs.GetFloat( "edge_noise", "0" ) );
-	const float cell = Max( 1.0f, spawnArgs.GetFloat( "edge_scale", "48" ) );
-	const idStr type = spawnArgs.GetString( "edge_type", "fbm" );
-	l.edgeType = ( type.Icmp( "worley" ) == 0 || type.Icmp( "2" ) == 0 ) ? MEDIA_NOISE_WORLEY : ( ( type.Icmp( "perlinworley" ) == 0 || type.Icmp( "3" ) == 0 ) ? MEDIA_NOISE_PERLINWORLEY : MEDIA_NOISE_FBM );
-	l.edgeOctaves = idMath::ClampInt( 1, 8, spawnArgs.GetInt( "edge_octaves", "3" ) );
+	const float edge = Max( 0.0f, k.edge );
+	const float cell = Max( 1.0f, k.edgeScale );
+	l.edgeType = k.edgeType;
+	l.edgeOctaves = idMath::ClampInt( 1, 8, k.edgeOctaves );
 	l.edgeTop = edge;
 	l.edgeBottom = edge;
 	l.noiseFreq = 1.0f / cell;
@@ -196,26 +255,160 @@ void idMediaVolume::ParseKeys()
 	// dome's rim falls over its height
 	if( edge <= 0.0f )
 	{
-		l.outline = Max( 0.0f, spawnArgs.GetFloat( "outline_noise", "40" ) );
-		l.outlineCell = Max( 1.0f, spawnArgs.GetFloat( "outline_scale", "48" ) );
+		l.outline = Max( 0.0f, k.outline );
+		l.outlineCell = Max( 1.0f, k.outlineScale );
 	}
-	l.rimNoise = spawnArgs.GetBool( "rim_noise", "1" ) ? 1 : 0;
+	l.rimNoise = k.rimNoise ? 1 : 0;
 	l.rimForm = 1;
 	// WP-B1b: the top noise ( the unified design's 3.6: the detail octaves a placement carries by default, 96 / 48 / 24 units, up to 4
 	// units up and down; the floor stays ). edge_noise, where set, governs the same noise and this is not read
-	const float topNoise = Max( 0.0f, spawnArgs.GetFloat( "top_noise", "4" ) );
+	const float topNoise = Max( 0.0f, k.topNoise );
 	if( edge <= 0.0f && topNoise > 0.0f )
 	{
 		l.topNoise = 1;
 		l.edgeTop = 2.0f * topNoise;
 		l.edgeBottom = 0.0f;
-		l.noiseFreq = 1.0f / Max( 1.0f, spawnArgs.GetFloat( "top_noise_scale", "96" ) );
+		l.noiseFreq = 1.0f / Max( 1.0f, k.topNoiseScale );
 		l.noiseBias = 0.0f;
 		l.edgeType = MEDIA_NOISE_FBM;
-		l.edgeOctaves = idMath::ClampInt( 1, 8, spawnArgs.GetInt( "top_noise_octaves", "3" ) );
+		l.edgeOctaves = idMath::ClampInt( 1, 8, k.topNoiseOctaves );
 		l.edgeGain = 0.5f;
-		l.topDrift = spawnArgs.GetFloat( "top_noise_drift", "0" );
+		l.topDrift = k.topDrift;
 	}
+}
+
+/*
+================
+idMediaVolume::WriteKeys / ReadKeys
+
+Review S2-A1: the keys of a placement spawned during play, packed for its entity state ( MAX_ENTITY_STATE_SIZE 512 ): 30 floats,
+one long and 12 bits, 126 bytes. Every field is written whatever its value, so this is also the largest case.
+================
+*/
+void idMediaVolume::WriteKeys( idBitMsg& msg, const mediaKeys_t& k )
+{
+	for( int i = 0; i < 3; i++ )
+	{
+		msg.WriteFloat( k.origin[i] );
+	}
+	for( int i = 0; i < 3; i++ )
+	{
+		for( int j = 0; j < 3; j++ )
+		{
+			msg.WriteFloat( k.axis[i][j] );
+		}
+	}
+	for( int i = 0; i < 3; i++ )
+	{
+		msg.WriteFloat( k.local[0][i] );
+		msg.WriteFloat( k.local[1][i] );
+	}
+	msg.WriteFloat( k.top );
+	msg.WriteBits( k.shape == MEDIA_SHAPE_ELLIPSOID ? 1 : 0, 1 );
+	msg.WriteFloat( k.albedo );
+	msg.WriteFloat( k.softness );
+	msg.WriteLong( k.element );
+	msg.WriteFloat( k.penumbra[0] );
+	msg.WriteFloat( k.penumbra[1] );
+	msg.WriteBits( idMath::ClampInt( 0, 3, k.falloff ), 2 );
+	msg.WriteFloat( k.edge );
+	msg.WriteFloat( k.edgeScale );
+	msg.WriteBits( idMath::ClampInt( 0, 3, k.edgeType ), 2 );
+	msg.WriteBits( idMath::ClampInt( 1, 8, k.edgeOctaves ) - 1, 3 );
+	msg.WriteFloat( k.outline );
+	msg.WriteFloat( k.outlineScale );
+	msg.WriteBool( k.rimNoise );
+	msg.WriteFloat( k.topNoise );
+	msg.WriteFloat( k.topNoiseScale );
+	msg.WriteBits( idMath::ClampInt( 1, 8, k.topNoiseOctaves ) - 1, 3 );
+	msg.WriteFloat( k.topDrift );
+}
+
+void idMediaVolume::ReadKeys( const idBitMsg& msg, mediaKeys_t& k )
+{
+	memset( &k, 0, sizeof( k ) );
+	for( int i = 0; i < 3; i++ )
+	{
+		k.origin[i] = msg.ReadFloat();
+	}
+	for( int i = 0; i < 3; i++ )
+	{
+		for( int j = 0; j < 3; j++ )
+		{
+			k.axis[i][j] = msg.ReadFloat();
+		}
+	}
+	for( int i = 0; i < 3; i++ )
+	{
+		k.local[0][i] = msg.ReadFloat();
+		k.local[1][i] = msg.ReadFloat();
+	}
+	k.top = msg.ReadFloat();
+	k.shape = msg.ReadBits( 1 ) ? MEDIA_SHAPE_ELLIPSOID : MEDIA_SHAPE_BOX;
+	k.albedo = msg.ReadFloat();
+	k.softness = msg.ReadFloat();
+	k.element = msg.ReadLong();
+	k.penumbra[0] = msg.ReadFloat();
+	k.penumbra[1] = msg.ReadFloat();
+	k.falloff = msg.ReadBits( 2 );
+	k.edge = msg.ReadFloat();
+	k.edgeScale = msg.ReadFloat();
+	k.edgeType = msg.ReadBits( 2 );
+	k.edgeOctaves = msg.ReadBits( 3 ) + 1;
+	k.outline = msg.ReadFloat();
+	k.outlineScale = msg.ReadFloat();
+	k.rimNoise = msg.ReadBool();
+	k.topNoise = msg.ReadFloat();
+	k.topNoiseScale = msg.ReadFloat();
+	k.topNoiseOctaves = msg.ReadBits( 3 ) + 1;
+	k.topDrift = msg.ReadFloat();
+}
+
+/*
+================
+idMediaVolume::CheckSnapshotSize
+
+Review S2-A1, the one-machine gate ( "developer 1" ): a placement spawned during play writes its whole entity state as the server
+would, header included, into a buffer of MAX_ENTITY_STATE_SIZE, prints the size, and reads its keys back to the same rest.
+================
+*/
+void idMediaVolume::CheckSnapshotSize() const
+{
+	byte buffer[ MAX_ENTITY_STATE_SIZE ];
+	idBitMsg msg;
+	msg.InitWrite( buffer, sizeof( buffer ) );
+	msg.WriteBits( 0, 32 - GENTITYNUM_BITS );		// the header Game_network.cpp writes before the class data ( the widest def number )
+	msg.WriteBits( GetType()->typeNum, idClass::GetTypeNumBits() );
+	msg.WriteBits( 0, 32 );		// the entity def ( at most 32 bits )
+	msg.WriteBits( 0, 32 );		// the predicted key
+	msg.WriteBool( true );
+	const int header = msg.GetNumBitsWritten();
+	WriteToSnapshot( msg );
+	const int bits = msg.GetNumBitsWritten();
+	idBitMsg rd;
+	rd.InitRead( buffer, msg.GetSize() );
+	rd.SetReadBit( 0 );
+	rd.ReadBits( 32 - GENTITYNUM_BITS );
+	rd.ReadBits( idClass::GetTypeNumBits() );
+	rd.ReadBits( 32 );
+	rd.ReadBits( 32 );
+	rd.ReadBool();
+	for( int i = 0; i < CH_COUNT * 4; i++ )
+	{
+		rd.ReadLong();
+	}
+	bool same = false;
+	if( rd.ReadBool() )
+	{
+		mediaKeys_t k;
+		ReadKeys( rd, k );
+		renderMedia_t r;
+		float b, t;
+		BuildRest( k, r, b, t );
+		same = memcmp( &r, &rest, sizeof( r ) ) == 0 && b == bottom && t == restTop;
+	}
+	gameLocal.Printf( "func_mediavolume '%s': entity state %d bits ( %d bytes; class data %d bits ) of %d bytes; rebuilt rest %s\n", GetName(),
+					  bits, ( bits + 7 ) >> 3, bits - header, MAX_ENTITY_STATE_SIZE, same ? "identical" : "DIFFERS" );
 }
 
 /*
@@ -240,6 +433,10 @@ void idMediaVolume::Spawn()
 		ramps[i].duration = 0;
 	}
 	PresentMedia( now );
+	if( !common->IsClient() && gameLocal.GameState() == GAMESTATE_ACTIVE && entityNumber >= gameLocal.GetMapSpawnCount() && cvarSystem->GetCVarBool( "developer" ) )
+	{
+		CheckSnapshotSize();		// review S2-A1: the one-machine gate of a placement spawned during play
+	}
 }
 
 /*
@@ -258,7 +455,9 @@ void idMediaVolume::PresentMedia( const int now )
 	}
 	renderMedia_t m = rest;
 	const float top = ramps[CH_TOP].At( now );
-	const float localTop = Max( top - GetPhysics()->GetOrigin().z, bottom + 1.0f );
+	// review S2-A2: the top over the spawn frame rest holds ( its z is the spawn origin's ), not the live physics origin: a client never
+	// gets the origin of a placement spawned during play, and a placement moved after its spawn keeps its box where rest put it
+	const float localTop = Max( top - rest.origin.z, bottom + 1.0f );
 	const float ez = 0.5f * ( localTop - bottom );
 	m.extents.z = ez;
 	m.origin += ( bottom + ez ) * rest.axis[2];
@@ -388,16 +587,16 @@ void idMediaVolume::WriteToSnapshot( idBitMsg& msg ) const
 		msg.WriteLong( ramps[i].duration );
 	}
 	// review L-15: a placement spawned during play ( a script's spawn ) reaches a client with its entityDef's keys alone, not the
-	// spawn's ( Game_network.cpp, ClientReadSnapshot ): its box, frame and layer go with it. A map's placement parses the same keys
-	// on every machine and sends nothing more
+	// spawn's ( Game_network.cpp, ClientReadSnapshot ): its keys and spawn frame go with it ( review S2-A1: packed, 126 bytes; the
+	// whole renderMedia_t was 788, over the 512-byte entity state ). A map's placement parses the same keys on every machine and sends
+	// nothing more
 	const bool dynamic = entityNumber >= gameLocal.GetMapSpawnCount();
 	msg.WriteBool( dynamic );
 	if( dynamic )
 	{
-		msg.WriteData( &rest, sizeof( rest ) );
-		msg.WriteFloat( bottom );
-		msg.WriteFloat( restTop );
+		WriteKeys( msg, keys );
 	}
+	assert( msg.GetRemainingWriteBits() >= 0 );		// review S2-A1
 }
 
 void idMediaVolume::ReadFromSnapshot( const idBitMsg& msg )
@@ -413,14 +612,16 @@ void idMediaVolume::ReadFromSnapshot( const idBitMsg& msg )
 		changed = changed || memcmp( &r, &ramps[i], sizeof( r ) ) != 0;
 		ramps[i] = r;
 	}
-	if( msg.ReadBool() )		// review L-15: a placement spawned during play: the server's box, frame and layer
+	if( msg.ReadBool() )		// review L-15: a placement spawned during play: the server's keys and spawn frame ( review S2-A1 )
 	{
+		mediaKeys_t k;
+		ReadKeys( msg, k );
 		renderMedia_t r;
-		msg.ReadData( &r, sizeof( r ) );
-		const float b = msg.ReadFloat();
-		const float t = msg.ReadFloat();
+		float b, t;
+		BuildRest( k, r, b, t );
 		if( memcmp( &r, &rest, sizeof( r ) ) != 0 || b != bottom || t != restTop )
 		{
+			keys = k;
 			rest = r;
 			bottom = b;
 			restTop = t;
@@ -429,9 +630,10 @@ void idMediaVolume::ReadFromSnapshot( const idBitMsg& msg )
 	}
 	if( changed )
 	{
+		// review S2-A9: ClientThink presents it, on the clock it works every frame ( the interpolated server time ); a present here,
+		// at the snapshot's time, then one at the earlier interpolated time stepped the top back and forth
 		animating = true;
 		BecomeActive( TH_THINK );
-		PresentMedia( Now() );		// review L-2: the snapshot's server time while it is read
 	}
 }
 

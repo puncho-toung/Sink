@@ -77,7 +77,36 @@ private:
 		}
 	};
 
+	// review S2-A1: what a mapper or script sets on a placement, read once from the spawn arguments and the spawn frame. A placement
+	// spawned during play sends this ( about 130 bytes ), never its renderMedia_t ( 788 bytes, over MAX_ENTITY_STATE_SIZE ); the client
+	// rebuilds rest from it with the same code ( BuildRest )
+	struct mediaKeys_t
+	{
+		idVec3			origin;			// the spawn frame
+		idMat3			axis;
+		idBounds		local;			// the box in that frame ( the brush's bounds, "size", or the default )
+		float			top;
+		int				shape;
+		float			albedo;
+		float			softness;
+		int				element;
+		float			penumbra[2];
+		int				falloff;
+		float			edge;
+		float			edgeScale;
+		int				edgeType;
+		int				edgeOctaves;
+		float			outline;
+		float			outlineScale;
+		bool			rimNoise;
+		float			topNoise;
+		float			topNoiseScale;
+		int				topNoiseOctaves;
+		float			topDrift;
+	};
+
 	ramp_t				ramps[CH_COUNT];
+	mediaKeys_t			keys;			// review S2-A1: the placement as keyed
 	renderMedia_t		rest;			// the placement's keys ( the box's frame and its layer ) without the ramps
 	float				bottom;			// the box's bottom, the entity's local z
 	float				restTop;		// the top as placed ( the trigger's toggle returns to it )
@@ -86,6 +115,11 @@ private:
 	bool				animating;		// a ramp moves: think and present each frame
 
 	void				ParseKeys();
+	void				ReadKeys( mediaKeys_t& k ) const;
+	static void			BuildRest( const mediaKeys_t& k, renderMedia_t& rest, float& bottom, float& restTop );
+	static void			WriteKeys( idBitMsg& msg, const mediaKeys_t& k );
+	static void			ReadKeys( const idBitMsg& msg, mediaKeys_t& k );
+	void				CheckSnapshotSize() const;
 	int					Now() const;		// review L-2: the ramps' clock ( the server's game time, on a client too )
 	void				ThinkAt( const int now );
 	void				SetRamp( int channel, float to, float seconds );
