@@ -500,9 +500,11 @@ private:
 	void							SsrTraceView( const viewDef_t* _viewDef );
 	// ---- TRACK K end ----
 	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
-	// cleared at the frame's start ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is
-	// that picture, or black in a frame without a capture ( SetCurrentImage ) ----
+	// cleared at the frame's start ), the picture holds a capture of this map ( portalSkyValid: cleared at a map load whose
+	// frame captured none ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is that
+	// picture, the last capture where the game drew no sky view this frame, black before the map's first ( SetCurrentImage ) ----
 	bool							portalSkyCaptured;
+	bool							portalSkyValid;
 	bool							portalSkyStage;
 	// ---- TRACK K end ----
 	// a scaled view copied the screen into the scene's copy ( globalFramebuffers.sceneCopyImage ): until the view's end

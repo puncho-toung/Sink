@@ -3730,6 +3730,7 @@ idRenderBackend::idRenderBackend()
 	ssSceneCopyBound = false;
 	// ---- END TRACK J ----
 	portalSkyCaptured = false;		// TRACK K ( review K-b, stage 2, 4 )
+	portalSkyValid = false;
 	portalSkyStage = false;
 	glowGateView = false;		// WP-J21: set for each view where it binds _hdr
 	glowMaskWritten = false;
@@ -3828,13 +3829,14 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 
 	// ---- TRACK J ( WP-J32 ): in a scaled view, after either copy of the screen, _currentRender is the render-size copy
 	// ( 00-PROPOSAL.md, 2.7 ): the one place every bind passes ----
-	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal-sky stage's _currentRender is the sky's own capture of this frame, black
-	// in a frame without one ( g_enablePortalSky 0, a sky surface with no portal sky active ): never what another pass left
-	// in _currentRender ----
+	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal-sky stage's _currentRender is the sky's own capture: this frame's, or the
+	// map's last where the game drew no sky view this frame ( g_enablePortalSky 0, the sky out of the player's PVS while a sky
+	// surface is in view ), black before the map's first. Never what another pass left in _currentRender ( a subview's post
+	// copy; before, a sky with no capture showed last frame's whole picture, a frozen hall of mirrors ) ----
 	if( portalSkyStage && ( image == globalImages->currentRenderImage || image == globalImages->originalCurrentRenderImage ) )
 	{
 		idImage* sky = globalFramebuffers.portalSkyImage;
-		image = ( portalSkyCaptured && sky != NULL && sky->GetTextureHandle() ) ? sky : globalImages->blackImage;
+		image = ( portalSkyValid && sky != NULL && sky->GetTextureHandle() ) ? sky : globalImages->blackImage;
 	}
 	else
 	// ---- TRACK K end ----

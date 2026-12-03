@@ -7147,6 +7147,12 @@ the next frame, and so does a map load
 */
 void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 {
+	// review K-b, stage 2, 4: a map load whose frame captured no portal sky drops the last map's sky picture ( black until the
+	// first capture of this map )
+	if( is3D && _viewDef->isMainView && !_viewDef->isSubview && _viewDef->invalidateHistory && !portalSkyCaptured )
+	{
+		portalSkyValid = false;
+	}
 	ssrView = false;
 	ssrCensusView = false;
 	ssrRoughSurf = false;
@@ -9701,8 +9707,8 @@ void idRenderBackend::CopyRender( const void* data )
 			framebuffer = globalFramebuffers.accumFBO->GetApiObject();
 		}
 		// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's capture goes into its own picture ( R_PortalSkyCopy ), which
-		// a portal-sky stage binds for _currentRender in this frame; where it cannot be made, into _currentRender as before
-		// and the sky draws black ----
+		// a portal-sky stage binds for _currentRender; where it cannot be made, into _currentRender as before and the sky
+		// draws the last capture or black ----
 		if( idStr::Icmp( cmd->image->GetName(), "_portalSkyRender" ) == 0 )
 		{
 			Framebuffer* skyCopy = R_PortalSkyCopy();
@@ -9710,6 +9716,7 @@ void idRenderBackend::CopyRender( const void* data )
 			{
 				framebuffer = skyCopy->GetApiObject();
 				portalSkyCaptured = true;
+				portalSkyValid = true;
 			}
 		}
 		// ---- TRACK K end ----
