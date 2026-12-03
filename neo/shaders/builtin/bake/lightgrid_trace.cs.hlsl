@@ -90,7 +90,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	if( ( bc.extra.w & RB_EXTRA_WORLD_BACK ) != 0 && ( bc.mode.y & RB_TRACE_CULL ) != 0 && hitT > ray.TMin )
 	{
 		RayDesc backRay = ray;
-		backRay.TMax = hitT;
+		backRay.TMax = hitT * 0.9999;		// ( Neon ) the range is closed: a face flush behind the hit is not before it
 		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> qb;
 		qb.TraceRayInline( t_Scene, RAY_FLAG_CULL_FRONT_FACING_TRIANGLES, RB_MASK_WORLD, backRay );
 		qb.Proceed();
@@ -103,6 +103,10 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	}
 
 	const bool isHit = ( hitTri != RB_NO_HIT );
+	if( worldBack != 0 )
+	{
+		hit.y = asuint( hitT );		// ( Neon ) a fog volume's far face beyond the back face is not drawn ( RB_FogVolumes reads it )
+	}
 	bool front = false;
 	if( isHit )
 	{

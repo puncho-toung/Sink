@@ -1662,9 +1662,12 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				stats.backSidedSurfaces++;
 			}
 
-			const int category = ( ( ( vis * 2 + ( caster ? 1 : 0 ) ) * 2 + ( twoSided ? 1 : 0 ) ) * 2 + ( special ? 1 : 0 ) ) + ( worldModel ? RB_BASE_CATEGORIES : 0 );
+			// review stage 2 ( Neon ): a lit two-sided material is front-sided by now and its model holds a reversed coplanar twin
+			// ( ShouldCreateBackSides ): its back face is the twin's front, never a wall's back; it stays out of the world's run
+			const bool worldBackCat = worldModel && !shader->ShouldCreateBackSides() && vis == RB_VIS_OPAQUE && !special && !twoSided;
+			const int category = ( ( ( vis * 2 + ( caster ? 1 : 0 ) ) * 2 + ( twoSided ? 1 : 0 ) ) * 2 + ( special ? 1 : 0 ) ) + ( worldBackCat ? RB_BASE_CATEGORIES : 0 );
 			rbCategory_t& cat = cats[category];
-			if( worldModel && vis == RB_VIS_OPAQUE && !special && !twoSided )
+			if( worldBackCat )
 			{
 				stats.worldBackSurfaces++;
 			}
