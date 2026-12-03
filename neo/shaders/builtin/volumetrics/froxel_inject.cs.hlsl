@@ -379,6 +379,21 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 			s.stepY = ( -viewDepth * froxel.rayParms.y ) * froxel.viewUp.xyz;
 			s.viewDepth = viewDepth;
 		}
+#if defined( FROXEL_MEDIA_SHADOW ) && FROXEL_MEDIA_SHADOW
+		// review L-7: the self-shadow's start: the middle of this pass's span along the column's centre ray, without the jitter ( the
+		// froxel's centre where the span is the whole slice, as before ). The centre of a slice that the surface solve cut lies under
+		// the floor, in the blanket's fog below it ( its bottom is under the lowest floor ), and the two samples of a slice took one
+		// shadow; the span is in front of the surface and is each sample's own
+		float3 shadowStart = centre;
+		{
+			const float2 shadowSpan = ( passIndex == 0 ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
+			if( shadowSpan.x > 0.0 || shadowSpan.y < 1.0 )
+			{
+				const float3 centreRay = ( centre - froxel.viewOrigin.xyz ) / centreDepth;
+				shadowStart = froxel.viewOrigin.xyz + lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), 0.5 * ( shadowSpan.x + shadowSpan.y ) ) * centreRay;
+			}
+		}
+#endif
 	// ---- TRACK M end ----
 #endif
 	// what falls through the sample to be scattered toward the camera: the ambient light, then the records
@@ -492,7 +507,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 						// sample ( Neon's read: one jitter for the whole screen would pulse the fog in lockstep )
 						if( ( any( light != lightBefore ) || any( change != changeBefore ) ) && ( t_LightRecords[ r ].flags & ( RLF_AMBIENT | RLF_PARALLEL | RLF_SUN ) ) == 0 )
 						{
-							const float T = FroxelMediaSelfShadow( centre, t_LightRecords[ r ].originInvRadiusSq.xyz );
+							const float T = FroxelMediaSelfShadow( shadowStart, t_LightRecords[ r ].originInvRadiusSq.xyz );		// review L-7
 							light = lightBefore + ( light - lightBefore ) * T;
 							change = changeBefore + ( change - changeBefore ) * T;
 						}
