@@ -499,6 +499,12 @@ private:
 	// where the chain is not last frame's ); DrawSingleInteraction then binds a tagged opaque draw's SSR twin ----
 	void							SsrTraceView( const viewDef_t* _viewDef );
 	// ---- TRACK K end ----
+	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
+	// cleared at the frame's start ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is
+	// that picture, or black in a frame without a capture ( SetCurrentImage ) ----
+	bool							portalSkyCaptured;
+	bool							portalSkyStage;
+	// ---- TRACK K end ----
 	// a scaled view copied the screen into the scene's copy ( globalFramebuffers.sceneCopyImage ): until the view's end
 	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )
 	bool							ssSceneCopyBound;

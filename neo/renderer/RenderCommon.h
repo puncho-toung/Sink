@@ -2072,6 +2072,12 @@ class Framebuffer* R_SupersampleSceneCopy();
 // before the image is purged or deleted; the units take _currentRender ( RenderBackend_NVRHI.cpp )
 void R_ForgetBoundImage( idImage* image );
 // ---- END TRACK J ----
+// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's own picture ( _portalSkyRender, _currentRender's form ) and its
+// framebuffer, made at the first capture of a portal sky; purged with the images it is sized by ( a resize, vid_restart ),
+// deleted at Shutdown ( Framebuffer_NVRHI.cpp ). NULL where the device could not make it ----
+class Framebuffer* R_PortalSkyCopy();
+void R_PortalSkyFree( bool deleteImage );
+// ---- TRACK K end ----
 // ---- TRACK J ( WP-J28 ) ----
 // whether a light-grid atlas was reloaded since the last time asked ( RenderWorld_lightgrid.cpp ); the back end drops the
 // binding sets that still hold the old textures ( RenderBackend_NVRHI.cpp )

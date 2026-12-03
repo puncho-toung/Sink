@@ -3729,6 +3729,8 @@ idRenderBackend::idRenderBackend()
 	taaResolvedThisView = false;
 	ssSceneCopyBound = false;
 	// ---- END TRACK J ----
+	portalSkyCaptured = false;		// TRACK K ( review K-b, stage 2, 4 )
+	portalSkyStage = false;
 	glowGateView = false;		// WP-J21: set for each view where it binds _hdr
 	glowMaskWritten = false;
 	froxelGlowView = false;		// WP-J21: set by the fog's apply
@@ -3826,6 +3828,16 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 
 	// ---- TRACK J ( WP-J32 ): in a scaled view, after either copy of the screen, _currentRender is the render-size copy
 	// ( 00-PROPOSAL.md, 2.7 ): the one place every bind passes ----
+	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal-sky stage's _currentRender is the sky's own capture of this frame, black
+	// in a frame without one ( g_enablePortalSky 0, a sky surface with no portal sky active ): never what another pass left
+	// in _currentRender ----
+	if( portalSkyStage && ( image == globalImages->currentRenderImage || image == globalImages->originalCurrentRenderImage ) )
+	{
+		idImage* sky = globalFramebuffers.portalSkyImage;
+		image = ( portalSkyCaptured && sky != NULL && sky->GetTextureHandle() ) ? sky : globalImages->blackImage;
+	}
+	else
+	// ---- TRACK K end ----
 	if( ssSceneCopyBound && image == globalImages->currentRenderImage && globalFramebuffers.sceneCopyImage != NULL )
 	{
 		image = globalFramebuffers.sceneCopyImage;

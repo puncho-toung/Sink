@@ -5822,6 +5822,10 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 
 		uint64 surfGLState = surf->extraGLState | cullMode;
 
+		// TRACK K ( review K-b, stage 2, 4 ): this surface's stages bind the portal sky's own capture for _currentRender
+		// ( SetCurrentImage ); cleared after the loop
+		portalSkyStage = ( shader->GetSort() == SS_PORTAL_SKY );
+
 		// set polygon offset if necessary
 
 		if( shader->TestMaterialFlag( MF_POLYGONOFFSET ) )
@@ -6265,6 +6269,7 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 		softParticleStageParmsSet = false;
 	}
 	// ---- END TRACK T ----
+	portalSkyStage = false;		// TRACK K ( review K-b, stage 2, 4 )
 
 	renderLog.CloseBlock();
 	return i;
@@ -7693,6 +7698,8 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	int c_copyRenders = 0;
 
 	resolutionScale.SetCurrentGPUFrameTime( commonLocal.GetRendererGPUMicroseconds() );
+
+	portalSkyCaptured = false;		// TRACK K ( review K-b, stage 2, 4 ): a capture counts in its own frame only
 
 	// ---- TRACK J ( WP-J32 ): the frame's first RC_SET_BUFFER carries the supersampling its views were scaled by: the factor,
 	// whether TAA's images take it, and the window size it was capped for. It becomes what the images are made for before
@@ -9693,6 +9700,19 @@ void idRenderBackend::CopyRender( const void* data )
 		{
 			framebuffer = globalFramebuffers.accumFBO->GetApiObject();
 		}
+		// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's capture goes into its own picture ( R_PortalSkyCopy ), which
+		// a portal-sky stage binds for _currentRender in this frame; where it cannot be made, into _currentRender as before
+		// and the sky draws black ----
+		if( idStr::Icmp( cmd->image->GetName(), "_portalSkyRender" ) == 0 )
+		{
+			Framebuffer* skyCopy = R_PortalSkyCopy();
+			if( skyCopy != NULL )
+			{
+				framebuffer = skyCopy->GetApiObject();
+				portalSkyCaptured = true;
+			}
+		}
+		// ---- TRACK K end ----
 		blitParms.targetFramebuffer = framebuffer;
 		blitParms.targetViewport = nvrhi::Viewport( cmd->imageWidth, cmd->imageHeight );
 		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
