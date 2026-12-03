@@ -110,7 +110,9 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		front = hitFront || ( t_Surfaces[asuint( t_Tris[hitTri].w )].lights.w & RB_SURF_TWO_SIDED ) != 0;
 		hit.x = hitTri;
 		hit.y = asuint( hitT );
-		hit.z = f32tof16( hitBary.x ) | ( f32tof16( hitBary.y ) << 16 );
+		// review stage 2 ( half B, the metal tile's second candidate ): the barycentrics as two 16-bit UNORMs ( a step of 1.5e-5
+		// everywhere, against a half's 4.9e-4 near 1, rounded to nearest; RB_HitBarycentrics reads them )
+		hit.z = RB_PackBarycentrics( hitBary );
 		hit.w = front ? 0x80000000u : 0u;
 	}
 

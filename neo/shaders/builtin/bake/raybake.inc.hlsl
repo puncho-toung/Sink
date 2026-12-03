@@ -59,6 +59,18 @@
 #define RB_COUNT_WORLDBACK	7		// review stage 2: primary rays ended black on a world back face
 #define RB_COUNTERS			8
 
+// review stage 2: the hit record's z, the hit's barycentrics as two 16-bit UNORMs ( u low, v high; was two halves )
+uint RB_PackBarycentrics( float2 b )
+{
+	const uint2 q = uint2( round( saturate( b ) * 65535.0 ) );
+	return q.x | ( q.y << 16 );
+}
+
+float2 RB_HitBarycentrics( uint z )
+{
+	return float2( z & 0xFFFF, z >> 16 ) * ( 1.0 / 65535.0 );
+}
+
 // bakeInter_t flags ( the interaction's .images.w )
 #define RB_INTER_PBR		1		// the specular image is _rmao or _rmaod: the PBR program ( lightgrid_shade USE_PBR 1 )
 

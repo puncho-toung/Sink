@@ -214,7 +214,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			const float3 dPdy = RB_PlaneStep( dirRaw, RB_FaceDirectionRaw( side, fx, fy + step, faceSize ) - dirRaw, geomN, sScale );
 
 			// the vertexes, as the interaction vertex stage hands them on: the frame, the position and the view vector in it
-			const float2 bary = float2( f16tof32( hit.z & 0xFFFF ), f16tof32( hit.z >> 16 ) );
+			const float2 bary = RB_HitBarycentrics( hit.z );		// review stage 2: 16-bit UNORMs
 			const float3 b = RB_Bary3( bary );
 			const uint3 vi = t_TriVerts[tri].xyz;
 			const bakeVertex_t v0 = t_Vertexes[vi.x];
