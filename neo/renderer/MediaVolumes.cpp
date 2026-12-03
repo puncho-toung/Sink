@@ -61,6 +61,7 @@ idCVar r_fieldFogNoiseDrift( "r_fieldFogNoiseDrift", "0", CVAR_RENDERER | CVAR_F
 extern idCVar r_volumetricFogHeightDistance;	// Passes/VolumetricFogPass.cpp: the height fog's keys make the blanket
 extern idCVar r_volumetricFogHeight;
 extern idCVar r_volumetricFogHeightAlbedo;
+extern idCVar r_volumetricFog;					// review L-9 ( Passes/VolumetricFogPass.cpp )
 
 
 // review L-1: both counts are written on the game thread ( Add / Update / FreeMediaDef ) and read by the back end on the main thread
@@ -117,9 +118,9 @@ static bool R_MediaUsesWorldElements( const renderMedia_t& m )
 // M1c: a volume whose layers have noise ( the budget's count )
 static bool R_MediaHasNoise( const renderMedia_t& m )
 {
-	if( m.placement != MEDIA_PLACEMENT_NONE && m.distance <= 0.0f && !R_MediaUsesWorldElements( m ) )
+	if( ( m.placement != MEDIA_PLACEMENT_NONE && m.distance <= 0.0f && !R_MediaUsesWorldElements( m ) ) || !R_MediaHasDensity( m ) )
 	{
-		return false;		// WP-B1b: a hole draws no noise ( Neon's review: it took a slot of the budget )
+		return false;		// WP-B1b: a hole draws no noise ( Neon's review: it took a slot of the budget ); review L-9: nor a cleared volume
 	}
 	for( int i = 0; i < m.numLayers; i++ )
 	{
@@ -133,17 +134,30 @@ static bool R_MediaHasNoise( const renderMedia_t& m )
 	return false;
 }
 
+// review L-9: a volume with a layer of density above 0 ( a placement cleared by start_clear or fogClear holds none: no fog, no work )
+static bool R_MediaHasDensity( const renderMedia_t& m )
+{
+	for( int i = 0; i < m.numLayers; i++ )
+	{
+		if( m.layers[i].density > 0.0f )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 static bool R_MediaScatters( const renderMedia_t& m )
 {
 	// M1c: a layer of the world's element table may scatter whatever the volume's own albedo ( the table can change )
 	for( int i = 0; i < m.numLayers; i++ )
 	{
-		if( m.layers[i].element >= 0 )
+		if( m.layers[i].element >= 0 && m.layers[i].density > 0.0f )		// review L-9
 		{
 			return true;
 		}
 	}
-	return m.albedo > 0.0f && m.distance > 0.0f && m.numLayers > 0;
+	return m.albedo > 0.0f && m.distance > 0.0f && R_MediaHasDensity( m );		// review L-9 ( it implies a layer )
 }
 
 // review L-1: a def that r_fieldFog 0 draws as one of V4's boxes ( R_MediaFallbackList's test, counted for R_MediaFallbackDefs )
@@ -1042,6 +1056,12 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	{
 		return;
 	}
+	// review L-9: with the froxel fog off nothing reads the list ( the owner's rule: no fog work where no fog is drawn ); the blanket
+	// and the test volumes are made when it comes on ( their cvars stay modified )
+	if( !r_volumetricFog.GetBool() )
+	{
+		return;
+	}
 	idRenderWorldLocal* world = viewDef->renderWorld;
 	// the test volumes live in the main view's world alone ( never a GUI's or a subview's own )
 	if( viewDef->isMainView && world == tr.primaryWorld )
@@ -1371,7 +1391,8 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	bool anyFog = false;
 	for( int c = 0; c < numCand && !anyFog; c++ )
 	{
-		anyFog = mv->elements[MAX_MEDIA_ELEMENTS + c].sigma.w > 0.0f || R_MediaUsesWorldElements( world->mediaDefs[cand[c].index]->parms );
+		const renderMedia_t& m = world->mediaDefs[cand[c].index]->parms;
+		anyFog = R_MediaHasDensity( m ) && ( mv->elements[MAX_MEDIA_ELEMENTS + c].sigma.w > 0.0f || R_MediaUsesWorldElements( m ) );		// review L-9: a cleared one is none
 	}
 	if( !anyFog )
 	{

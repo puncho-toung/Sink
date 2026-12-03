@@ -1269,6 +1269,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 			fogProbeRequested = false;
 			common->Printf( "fogprobe: the air is clear ( no global fog, no medium, no fog light taken ), there is nothing to read\n" );
 		}
+		m_Layers.Reset();		// TRACK M ( review L-9 ): no stale volumes or held span forms when the fog wakes up later
 		return;
 	}
 	// no sky mask for this view ( DrawSkyMask could not make one ): the apply will not run, so nothing is filled
