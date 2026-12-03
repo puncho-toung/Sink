@@ -662,8 +662,34 @@ static void R_MediaTestFree()
 */
 
 // review L-16: the froxel fog widens a layer's softness by up to its largest footprint ( FroxelMediaLayers::MAX_FOOTPRINT, 64 ),
-// so its fog reaches up to half of it past the padded bounds; the cull and the idle rules take that much more
+// so its fog reaches up to half of it past the padded bounds; the cull and the idle rules take that much more. Review S2-A4: the
+// widening is the vertical softness's alone, sqrt( s^2 + fp^2 ) for s, and the padding holds 0.5 s already: a placement's cull pads
+// 0.5 ( sqrt( s^2 + fp^2 ) - s ) along its frame's z, fp its farthest depth's footprint ( R_MediaFootprintPad ); the blanket's top
+// keeps the whole 32
 static const float	MEDIA_CULL_PAD = 32.0f;
+static const float	MEDIA_MAX_FOOTPRINT = 64.0f;	// FroxelMediaLayers::MAX_FOOTPRINT
+float R_FroxelFootprintPerDepth( const viewDef_t* viewDef );		// Passes/VolumetricFogPass.cpp
+
+static idVec3 R_MediaFootprintPad( const idRenderMediaLocal* def, const idVec3& eye, const idVec3& forward, const float perDepth )
+{
+	float s = idMath::INFINITUM;
+	for( int i = 0; i < def->parms.numLayers; i++ )
+	{
+		s = Min( s, def->parms.layers[i].softness );
+	}
+	s = ( def->parms.numLayers > 0 ) ? Max( s, 0.0f ) : 0.0f;
+	const idBounds& b = def->worldBounds;
+	float dFar = 0.0f;
+	for( int i = 0; i < 8; i++ )
+	{
+		const idVec3 corner( b[i & 1].x, b[( i >> 1 ) & 1].y, b[( i >> 2 ) & 1].z );
+		dFar = Max( dFar, ( corner - eye ) * forward );
+	}
+	const float fp = Min( MEDIA_MAX_FOOTPRINT, dFar * perDepth );
+	const float pad = Min( MEDIA_CULL_PAD, 0.5f * ( idMath::Sqrt( s * s + fp * fp ) - s ) );
+	const idVec3& z = def->parms.axis[2];
+	return idVec3( idMath::Fabs( z.x ) * pad, idMath::Fabs( z.y ) * pad, idMath::Fabs( z.z ) * pad );
+}
 static const float	MEDIA_BLANKET_HALF = 262144.0f;	// half its plan extent: past any fog's far end from any eye ( its GPU frame is recentred on the eye )
 static qhandle_t			mediaBlanket = -1;
 static idRenderWorldLocal*	mediaBlanketWorld = NULL;
@@ -884,7 +910,7 @@ one doorway, the doorway ); not cut by the top's horizon line ( a refinement lef
 every placement and the whole view.
 ====================
 */
-static bool R_MediaPlacementSeen( const viewDef_t* viewDef, const idRenderMediaLocal* def, int rect[4] )
+static bool R_MediaPlacementSeen( const viewDef_t* viewDef, const idRenderMediaLocal* def, const idVec3& pad, int rect[4] )
 {
 	rect[0] = 1;
 	rect[1] = 1;
@@ -895,7 +921,7 @@ static bool R_MediaPlacementSeen( const viewDef_t* viewDef, const idRenderMediaL
 	{
 		return true;
 	}
-	const idBounds p = def->worldBounds.Expand( MEDIA_CULL_PAD );		// review L-16
+	const idBounds p( def->worldBounds[0] - pad, def->worldBounds[1] + pad );		// review L-16; S2-A4: the frame's z only
 	idScreenRect r;
 	r.Clear();
 	for( int i = 0; i < world->numPortalAreas; i++ )
@@ -1090,6 +1116,11 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		R_MediaTestUpdate( world, viewDef->renderView.time[0] );
 		R_MediaBlanketUpdate( world );		// WP-B1
 	}
+	// review S2-A10: only the views the froxel fog runs in read a list ( mirrors, cameras, GUI worlds and captures never draw it )
+	if( !R_LightListFogEligible( viewDef ) )
+	{
+		return;
+	}
 	if( !R_FieldFogLayered() )
 	{
 		// WP-B1: r_fieldFog 0: no volume is a layer; the fallback lists them as V4's boxes. Review L-1: listed here, on the game
@@ -1118,13 +1149,33 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	{
 		float	distance;
 		int		index;
+		bool	framed;		// review S2-A5: listed only as a winner outside the frustum: quiet, and ranked after every volume in view
 	};
 	candidate_t* cand = ( candidate_t* )R_FrameAlloc( numDefs * sizeof( candidate_t ), FRAME_ALLOC_UNKNOWN );
 	int numCand = 0;
 	const idVec3 eye = viewDef->renderView.vieworg;
-	int blanket = -1;		// WP-B1: the blanket's def, listed last and outside the 64
+	const idVec3 forward = viewDef->renderView.viewaxis[0];
+	const float perDepth = R_FroxelFootprintPerDepth( viewDef );		// review S2-A4
+	// WP-B1: the blanket's def, listed last and outside the 64. Review S2-A6: found and given its screen box before the placements,
+	// whose prism cull stands for the blanket's tail above them only where this view lists the blanket
+	int blanket = -1;
+	for( int i = 0; i < numDefs; i++ )
+	{
+		const idRenderMediaLocal* def = world->mediaDefs[i];
+		if( def != NULL && def->parms.numLayers > 0 && def->parms.placement == MEDIA_PLACEMENT_BLANKET && ( def->parms.distance > 0.0f || R_MediaUsesWorldElements( def->parms ) ) )
+		{
+			blanket = i;
+		}
+	}
+	// WP-B1: the blanket's screen box from the visible areas whose floor lies under its top and its tail's end; none: not listed
+	int blanketRect[4] = { 1, 1, 0, 0 };
+	if( blanket >= 0 && !R_MediaBlanketRect( viewDef, world->mediaDefs[blanket], blanketRect ) )
+	{
+		blanket = -1;
+	}
 	int* defRects = ( int* )R_FrameAlloc( 4 * numDefs * sizeof( int ), FRAME_ALLOC_UNKNOWN );		// WP-B1: each placement's screen box, by def
 	int* framed = ( int* )R_FrameAlloc( numDefs * sizeof( int ), FRAME_ALLOC_UNKNOWN );			// review L-6: placements seen but outside the frustum
+	idVec3* framedPad = ( idVec3* )R_FrameAlloc( numDefs * sizeof( idVec3 ), FRAME_ALLOC_UNKNOWN );
 	int numFramed = 0;
 	for( int i = 0; i < numDefs; i++ )
 	{
@@ -1136,44 +1187,48 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		}
 		if( def->parms.placement == MEDIA_PLACEMENT_BLANKET )
 		{
-			blanket = i;
 			continue;
 		}
 		defRects[4 * i] = 1;
 		defRects[4 * i + 1] = 1;
 		defRects[4 * i + 2] = 0;
 		defRects[4 * i + 3] = 0;
-		if( def->parms.placement == MEDIA_PLACEMENT_PLACED && !R_MediaPlacementSeen( viewDef, def, &defRects[4 * i] ) )
-		{
-			continue;		// WP-B1: no visible area under its top and tail ( a storey above it )
-		}
-		// WP-B1: a placement is culled by its plan prism where the blanket is in the world ( it cuts the blanket's tail above it, which
-		// may be in view where its box is not: Neon's read )
-		idBounds cullBounds = def->worldBounds.Expand( MEDIA_CULL_PAD );		// review L-16: the footprint's widening
-		if( def->parms.placement == MEDIA_PLACEMENT_PLACED && mediaBlanketWorld == world && mediaBlanket >= 0 )
+		const bool placed = def->parms.placement == MEDIA_PLACEMENT_PLACED;
+		// review L-16, S2-A4: the footprint's widening, along the frame's z and as far as it reaches at the bounds' farthest depth
+		const idVec3 pad = placed ? R_MediaFootprintPad( def, eye, forward, perDepth ) : idVec3( MEDIA_CULL_PAD, MEDIA_CULL_PAD, MEDIA_CULL_PAD );
+		// WP-B1: a placement is culled by its plan prism where the blanket is listed ( it cuts the blanket's tail above it, which may be
+		// in view where its box is not: Neon's read ). Review S2-A10: the frustum first, the portal areas only for what passes
+		idBounds cullBounds( def->worldBounds[0] - pad, def->worldBounds[1] + pad );
+		if( placed && blanket >= 0 )
 		{
 			cullBounds[0].z = -MEDIA_BLANKET_HALF;
 			cullBounds[1].z = MEDIA_BLANKET_HALF;
 		}
 		if( idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, cullBounds ) )
 		{
-			if( def->parms.placement == MEDIA_PLACEMENT_PLACED )
+			if( placed )
 			{
+				framedPad[numFramed] = pad;
 				framed[numFramed++] = i;		// review L-6: it may still cut a listed placement's fog in view
 			}
 			continue;
+		}
+		if( placed && !R_MediaPlacementSeen( viewDef, def, pad, &defRects[4 * i] ) )
+		{
+			continue;		// WP-B1: no visible area under its top and tail ( a storey above it )
 		}
 		const idVec3 nearest( idMath::ClampFloat( def->worldBounds[0].x, def->worldBounds[1].x, eye.x ), idMath::ClampFloat( def->worldBounds[0].y, def->worldBounds[1].y, eye.y ),
 							  idMath::ClampFloat( def->worldBounds[0].z, def->worldBounds[1].z, eye.z ) );
 		cand[numCand].distance = ( nearest - eye ).LengthSqr();
 		cand[numCand].index = i;
+		cand[numCand].framed = false;
 		numCand++;
 	}
 	// review L-6: the innermost rule cuts a loser at every height inside a winner's outline, so a winner whose own box is outside the
 	// frustum still cuts the fog of a listed placement above or below it ( a low inner mist under a tall outer smoke, the eye looking
 	// up: culled, it let the outer smoke back into its column, which popped as the eye looked down ). Such a placement is listed where
-	// it wins over a listed one ( the mask's rule below ); with the blanket its prism did this already. A listed outer placement holds
-	// fog in view, so the view was not idle anyway
+	// it wins over a listed one ( the mask's rule below ) and a visible area lies under its top; with the blanket its prism did this
+	// already. A listed outer placement holds fog in view, so the view was not idle anyway
 	const int numListed = numCand;
 	for( int f = 0; f < numFramed; f++ )
 	{
@@ -1196,10 +1251,14 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			const float lArea = loser->parms.extents.x * loser->parms.extents.y;
 			if( area < lArea || ( area == lArea && i > cand[c].index ) )
 			{
-				const idVec3 nearest( idMath::ClampFloat( bc[0].x, bc[1].x, eye.x ), idMath::ClampFloat( bc[0].y, bc[1].y, eye.y ), idMath::ClampFloat( bc[0].z, bc[1].z, eye.z ) );
-				cand[numCand].distance = ( nearest - eye ).LengthSqr();
-				cand[numCand].index = i;
-				numCand++;
+				if( R_MediaPlacementSeen( viewDef, def, framedPad[f], &defRects[4 * i] ) )
+				{
+					const idVec3 nearest( idMath::ClampFloat( bc[0].x, bc[1].x, eye.x ), idMath::ClampFloat( bc[0].y, bc[1].y, eye.y ), idMath::ClampFloat( bc[0].z, bc[1].z, eye.z ) );
+					cand[numCand].distance = ( nearest - eye ).LengthSqr();
+					cand[numCand].index = i;
+					cand[numCand].framed = true;
+					numCand++;
+				}
 				break;
 			}
 		}
@@ -1212,20 +1271,19 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			return a.index < b.index;
 		} );
 	}
-	// WP-B1: the blanket's screen box from the visible areas whose floor lies under its top and its tail's end; none: not listed
-	int blanketRect[4] = { 1, 1, 0, 0 };
-	if( blanket >= 0 && !R_MediaBlanketRect( viewDef, world->mediaDefs[blanket], blanketRect ) )
-	{
-		blanket = -1;
-	}
 	if( numCand == 0 && blanket < 0 )
 	{
 		return;
 	}
 	if( numCand > MAX_MEDIA_VIEW_VOLUMES )
 	{
+		// review S2-A5: a winner outside the frustum after every volume in view, whatever its distance
 		std::sort( cand, cand + numCand, []( const candidate_t& a, const candidate_t& b )
 		{
+			if( a.framed != b.framed )
+			{
+				return b.framed;
+			}
 			return a.distance < b.distance || ( a.distance == b.distance && a.index < b.index );
 		} );
 		numCand = MAX_MEDIA_VIEW_VOLUMES;
@@ -1239,6 +1297,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	{
 		cand[numCand].distance = 0.0f;
 		cand[numCand].index = blanket;
+		cand[numCand].framed = false;
 		numCand++;		// the last, past the 64: the noise budget below counts it ( one slot where it has top noise ), the GPU buffers hold one more
 	}
 	int numLayers = 0;
@@ -1270,6 +1329,11 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		int numNoisy = 0;
 		for( int c = 0; c < numCand; c++ )
 		{
+			if( cand[c].framed )
+			{
+				quiet[c] = true;		// review S2-A5: its noise is never seen ( it only cuts, by its mean box ); it takes no place in the budget
+				continue;
+			}
 			if( R_MediaHasNoise( world->mediaDefs[cand[c].index]->parms ) )
 			{
 				noisy[numNoisy].distance = cand[c].distance;

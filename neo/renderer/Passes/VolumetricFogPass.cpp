@@ -317,6 +317,34 @@ bool R_VolumetricFogViewHasVolumes( const viewDef_t* viewDef )
 {
 	return FroxelMediaLayers::ViewVolumes( viewDef, r_volumetricFogMedia.GetBool() ) > 0;
 }
+
+// ---- TRACK M ( review S2-A4 ): a froxel column's width plus height per unit of depth, as Render sets rayParms.x + rayParms.y ( the
+// same column choice ), for the frontend's cull: the layer kernel's vertical footprint is at most depth times this. 1.5 times the
+// estimate: where the render size exceeds the viewport the pass's columns may grow past this one's ----
+float R_FroxelFootprintPerDepth( const viewDef_t* viewDef )
+{
+	static const int qualityColumnPixels[3] = { 16, 12, 8 };
+	static const int qualitySlices[3] = { 48, 64, 96 };
+	const int quality = idMath::ClampInt( -1, 2, r_volumetricFogQuality.GetInteger() );
+	const int gridSlices = ( quality >= 0 ) ? qualitySlices[ quality ] : idMath::ClampInt( 8, 256, r_volumetricFogSlices.GetInteger() );
+	int columnPixels = ( quality >= 0 ) ? qualityColumnPixels[ quality ] : idMath::ClampInt( 4, 64, r_volumetricFogColumnPixels.GetInteger() );
+	const int viewWidth = Max( 1, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
+	const int viewHeight = Max( 1, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
+	const int fogQuarters = R_ViewSupersampleQuarters( viewDef );
+	const int capWidth = ( fogQuarters > 4 ) ? renderSystem->GetWidth() : viewWidth;
+	const int capHeight = ( fogQuarters > 4 ) ? renderSystem->GetHeight() : viewHeight;
+	while( columnPixels < 64 && ( ( capWidth + columnPixels - 1 ) / columnPixels ) * ( ( capHeight + columnPixels - 1 ) / columnPixels ) * gridSlices > FROXEL_MAX_CELLS )
+	{
+		columnPixels += 1;
+	}
+	if( fogQuarters > 4 )
+	{
+		columnPixels = ( columnPixels * fogQuarters + 3 ) >> 2;
+	}
+	const float tanHalfX = 1.0f / viewDef->projectionMatrix[0 * 4 + 0];
+	const float tanHalfY = 1.0f / idMath::Fabs( viewDef->projectionMatrix[1 * 4 + 1] );
+	return 1.5f * ( 2.0f * columnPixels / viewWidth * tanHalfX + 2.0f * columnPixels / viewHeight * tanHalfY );
+}
 // ---- TRACK M end ----
 
 /*
