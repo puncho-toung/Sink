@@ -1443,14 +1443,14 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 	binFlux.Zero();
 
 	const idVec3* binDirs = NULL;
+	// TRACK J ( WP-J33 ): a later ray bounce's faces are a change to bounce 0's ( the shortcut ): a negative change ( a
+	// stage whose slope is negative ) is kept, as the capture's clamp acts on the sum ( Neon, part D review 2 )
+	const float lowest = ( parms->bounce0 != NULL && parms->bounce0Mode == LIGHTGRID_BOUNCE0_ADD ) ? -idMath::INFINITUM : 0.0f;
 	if( parms->cosineTable != NULL )
 	{
 		const float* halfToFloat = parms->halfToFloat;
 		const lightGridCosineSample_t* samples = parms->cosineTable->samples;
 		const int numSamples = parms->cosineTable->numSamples;
-		// TRACK J ( WP-J33 ): a later ray bounce's faces are a change to bounce 0's ( the shortcut ): a negative change ( a
-		// stage whose slope is negative ) is kept, as the capture's clamp acts on the sum ( Neon, part D review 2 )
-		const float lowest = ( parms->bounce0 != NULL && parms->bounce0Mode == LIGHTGRID_BOUNCE0_ADD ) ? -idMath::INFINITUM : 0.0f;
 		for( int i = 0; i < numSamples; i++ )
 		{
 			const lightGridCosineSample_t& sample = samples[i];
@@ -1496,9 +1496,9 @@ static void R_LightGridTileByCosineSum( calcLightGridPointParms_t* parms, halfFl
 					idVec3 radiance;
 					R_SampleCubeMapHDR16F( dir, faceSize, buffers, &radiance[0], u, v );
 
-					radiance[0] = Max( 0.0f, radiance[0] );
-					radiance[1] = Max( 0.0f, radiance[1] );
-					radiance[2] = Max( 0.0f, radiance[2] );
+					radiance[0] = Max( lowest, radiance[0] );	// TRACK J ( WP-J33 ): lowest 0 but in a later ray bounce
+					radiance[1] = Max( lowest, radiance[1] );
+					radiance[2] = Max( lowest, radiance[2] );
 
 					// convert from [0 .. size-1] to [-1.0 + invSize .. 1.0 - invSize]
 					const float uu = 2.0f * ( u * invDstSize ) - 1.0f;

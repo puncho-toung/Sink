@@ -2429,6 +2429,7 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 				common->Printf( "rays: the bounce atlas of area %i could not be made\n", a );
 				rb.cmd->close();
 				rb.cmdOpen = false;
+				device->executeCommandList( rb.cmd );	// its recorded uploads end with it ( Neon, part D check 1 )
 				return false;		// Neon D1: the bake stops ( R_BakeEnd gives everything back )
 			}
 			rgba.SetNum( w * h * 4 );
