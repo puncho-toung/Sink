@@ -443,7 +443,8 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			// only on a piece wholly above the top ( a ray from inside the fog up through its top keeps the widening: Neon's review )
 			const float ceilingZ = ( int( L.shape.x ) == MEDIA_SHAPE_BOX ) ? L.shape.w * ( 2.0 * L.span.y - 1.0 ) : max( L.shape.w * ( 2.0 * L.span.y - 1.0 ), 0.0 );
 			const float fpV = ( hitZ > ceilingZ && min( a.z, b.z ) > ceilingZ ) ? min( footprintV, 2.0 * ( hitZ - ceilingZ ) ) : footprintV;
-			if( L.span.z <= 0.0 || FroxelLayerMissesHeight( L, a.z, b.z, fpV ) )
+			// review L-11: a hole's layer ( sigma_t 0: it is listed only to win over the blanket ) adds nothing: its march is skipped
+			if( L.span.z <= 0.0 || t_Elements[ uint( L.info.x ) ].sigma.a <= 0.0 || FroxelLayerMissesHeight( L, a.z, b.z, fpV ) )
 #else
 			if( L.span.z <= 0.0 || FroxelLayerMissesHeight( L, a.z, b.z, footprintV ) )
 #endif
