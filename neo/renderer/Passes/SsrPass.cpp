@@ -332,9 +332,17 @@ void SsrPass::ReleaseImages()
 	// ---- TRACK K ( WP-K5 ) ----
 	// the engine's binding cache keeps the SSR twins' sets, which name _ssrResolved, for as long as it lives: it starts again
 	// when the image dies, as the fog pass's ReleaseVolume does ( Neon's review, 2 )
-	if( m_Resolved )
+	if( m_Resolved || m_Color )		// WP-K6: the blood stage's sets name the chain too
 	{
 		backEnd.bindingCache.Clear();
+		// WP-K6 ( Neon's design read, E ): the sets in hand hold the images too, and a new image may take the old one's address:
+		// the next draw builds its sets again
+		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
+		{
+			backEnd.currentBindingSets[i] = nullptr;
+		}
+		backEnd.ssrBloodChainLast = NULL;
+		backEnd.ResetGraphicsStateCache();
 	}
 	m_Trace = nullptr;
 	m_Resolved = nullptr;
@@ -1305,13 +1313,15 @@ The switches and the commands ( track K's names, plan row 322; the blood stage's
 ================================================================================================
 */
 
-idCVar r_ssr( "r_ssr", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections: 1 traces them in a main view that shows a material with the keyword ssr ( its roughness in the G-buffer, the nearest-depth pyramid, the trace, the resolve, the forward's tap and the colour chain ); with none in view nothing is recorded. 0 = none: every material draws its probe reflection as before" );
+idCVar r_ssr( "r_ssr", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "screen-space reflections ( the menu's Screen Reflections, archived since WP-K6 ): 1 traces them in a main view that shows a material with the keyword ssr ( its roughness in the G-buffer, the nearest-depth pyramid, the trace, the resolve, the forward's tap and the colour chain ); with none in view nothing is recorded. 0 = none: every material draws its probe reflection as before" );
 idCVar r_ssrDebug( "r_ssrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections over the view, in a view that traces them: 1 the roughness the G-buffer wrote ( grey; green under the cutoff 0.6; dark blue for 1, an untagged material ), 2 the depth pyramid, 3 the colour chain, at r_ssrDebugLevel; 4 the resolved reflection, 5 its coverage, 6 the half-size trace", 0, 6 );
 // ---- TRACK K ( WP-K5 ) ----
 idCVar r_ssrRoughnessCutoff( "r_ssrRoughnessCutoff", "0.6", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "screen-space reflections: a pixel of a tagged material rougher than this keeps its probe reflection; a fade of 0.1 below it hands over ( the owner's floor, 0.6 )", 0.0f, 1.0f );
 idCVar r_ssrTestHitPosition( "r_ssrTestHitPosition", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K5: the trace writes each ray's hit position ( render-origin relative ) and confidence in place of its colour, for ssrDump; the picture is then wrong" );
 idCVar r_ssrIdleSkip( "r_ssrIdleSkip", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections, form A ( the idle skip ): 1 counts each tracing view's smooth tagged pixels and, while the count read back three frames later is 0, lets the pyramid, the trace, the resolve and the colour chain wait ( the reflection then shows the probe for about four frames after a smooth pixel appears ); 0 = always on, as before" );
 idCVar r_ssrTraceSteps( "r_ssrTraceSteps", "48", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections: the most steps of one ray's march; a ray that runs out keeps the probe", 1, 256 );
+// TRACK K ( WP-K6 ): the blood stage's strength ( defect 5 of the skill's list ), a look the owner compares
+idCVar r_ssrBloodTone( "r_ssrBloodTone", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the blood stage's reflection strength ( texgen reflect2 ): 1 a non-metal's Fresnel ( Schlick, F0 0.04 ) on the linear reflection, as the forward shader weights any non-metal; 0 the old curve ( sRGBToLinearRGB of the reflection, clamped at 1 )", 0, 1 );
 // ---- TRACK K end ----
 idCVar r_ssrTestScrub( "r_ssrTestScrub", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K4: the colour chain's first reduction reads a NaN at pixel ( 0, 0 ), +Inf at ( 2, 0 ) and -1 at ( 4, 0 ) of the frame, which its scrub must turn into 0, the ceiling and 0" );
 idCVar r_ssrDebugLevel( "r_ssrDebugLevel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "r_ssrDebug's level: the depth pyramid's pixel level 0 ( the depth ) to 7, the colour chain's 0 to 5", 0, 7 );
@@ -1353,6 +1363,26 @@ static int64 SsrImageBytes( const nvrhi::TextureDesc& desc, int bytesPerTexel )
 		bytes += int64( Max( 1u, desc.width >> level ) ) * int64( Max( 1u, desc.height >> level ) ) * bytesPerTexel;
 	}
 	return bytes;
+}
+
+// TRACK K ( WP-K6 ): the bytes PrintImages sums, for the HUD's SSR row
+int64 SsrPass::HeldBytes() const
+{
+	const nvrhi::ITexture* images[5] = { m_Depth, m_Color, m_Debug, m_Trace, m_Resolved };
+	const int bytesPerTexel[5] = { 4, 4, 4, 8, 8 };
+	int64 total = 0;
+	for( int i = 0; i < 5; i++ )
+	{
+		if( images[i] != NULL )
+		{
+			total += SsrImageBytes( images[i]->getDesc(), bytesPerTexel[i] );
+		}
+	}
+	if( m_CensusBuffer )
+	{
+		total += int64( m_CensusBuffer->getDesc().byteSize ) + ( m_CensusStaging ? int64( m_CensusStaging->getDesc().byteSize ) : 0 );
+	}
+	return total;
 }
 
 void SsrPass::PrintImages() const
@@ -1453,6 +1483,8 @@ CONSOLE_COMMAND_SHIP( ssrImages, "prints each image the screen-space reflections
 SsrPass::ImagesCommand
 ========================
 */
+void R_SsrLastFrameCounts( int counts[4] );		// TRACK K ( WP-K6 ): RenderBackend.cpp
+
 void SsrPass::ImagesCommand()
 {
 	if( backEnd.ssrPass == NULL )
@@ -1463,6 +1495,10 @@ void SsrPass::ImagesCommand()
 	{
 		backEnd.ssrPass->PrintImages();
 	}
+	// TRACK K ( WP-K6 ): the last frame's first copies of the screen into _currentRender and its blood stages
+	int counts[4];
+	R_SsrLastFrameCounts( counts );
+	common->Printf( "ssrImages: last frame: scene copies %i, 3D views without one %i; blood stages with the chain %i, with the probe alone %i\n", counts[0], counts[1], counts[2], counts[3] );
 #if defined( __linux__ )
 	R_PrintDrmMemory();
 #endif

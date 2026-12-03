@@ -174,6 +174,7 @@ public:
 	// next view that traces makes them again; ssrImages prints what the pass holds ----
 	void					ReleaseImages();
 	void					PrintImages() const;
+	int64					HeldBytes() const;		// WP-K6: what PrintImages sums ( the HUD's SSR row )
 	static void				ImagesCommand();		// ssrImages: the back end's pass ( a friend of the back end )
 	// form A, the idle skip ( r_ssrIdleSkip, 0 by default ): a half-size count of the view's smooth tagged pixels, read back
 	// three frames later; while the last count read is 0 the pyramid, the trace, the resolve and the chain wait ----

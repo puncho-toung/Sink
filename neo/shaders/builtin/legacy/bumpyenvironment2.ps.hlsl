@@ -31,14 +31,21 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderParmSet14.inc.hlsl"
 
 
+// ---- TRACK K ( WP-K6 ): the blood stage repaired ( the skill screen-space-reflections' list, references/05 ) and its colour
+// read moved to WP-K5's chain. t1 is _ssrColor ( last frame's finished picture, R11G11B10F, level 0 half the view ) in the SSR
+// form, reached through rpShadowMatrices[ 8..11 ] ( this view's camera space -> last frame's clip, the render origin's move
+// folded in ) and rpJitterTexOffset ( the chain's view size, 1 / ( 2 x the image's size ) ), as ssr_trace.cs.hlsl reads it.
+// The radiance images are cube maps in this fork ( defect 12 ). rpJitterTexScale: x the march's steps ( r_ssrMaxSteps,
+// defect 2 ), y 1 on a translucent material ( defect 6 ), z the frame ( defect 10 ), w the strength's form ( r_ssrBloodTone ) ----
 // *INDENT-OFF*
 Texture2D t_NormalMap			: register( t0 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_ScreenColor			: register( t1 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_ScreenNormals		: register( t2 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_Depth				: register( t3 VK_DESCRIPTOR_SET( 1 ) );
-Texture2D t_RadianceCubeMap1	: register( t4 VK_DESCRIPTOR_SET( 1 ) );
-Texture2D t_RadianceCubeMap2	: register( t5 VK_DESCRIPTOR_SET( 1 ) );
-Texture2D t_RadianceCubeMap3	: register( t6 VK_DESCRIPTOR_SET( 1 ) );
+TextureCube t_RadianceCubeMap1	: register( t4 VK_DESCRIPTOR_SET( 1 ) );
+TextureCube t_RadianceCubeMap2	: register( t5 VK_DESCRIPTOR_SET( 1 ) );
+TextureCube t_RadianceCubeMap3	: register( t6 VK_DESCRIPTOR_SET( 1 ) );
+// ---- TRACK K end ----
 
 SamplerState s_Material			: register( s0 VK_DESCRIPTOR_SET( 2 ) );
 SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 2 ) );
@@ -65,9 +72,11 @@ struct PS_OUT
 float3 ReconstructPositionCS( int2 hitPixel )
 {
 	// Load returns 0 for any value accessed out of bounds
-	float depth = texelFetch( t_Depth, hitPixel, 0 ).r;
+	// TRACK K ( WP-K6 ): hitPixel counts the viewport's pixels; the render-size images hold the view at its origin
+	// ( rpWobbleSkyY.w, rpWobbleSkyZ.w: viewport x1, y1; r_screenFraction puts it off the corner )
+	float depth = texelFetch( t_Depth, hitPixel + int2( pc.rpWobbleSkyY.w, pc.rpWobbleSkyZ.w ), 0 ).r;
 
-	float2 uv = hitPixel * pc.rpWindowCoord.xy;
+	float2 uv = ( float2( hitPixel ) + 0.5 ) * pc.rpWindowCoord.xy;	// TRACK K ( WP-K6 ): the texel's centre ( defect 8 )
 
 	// derive clip space from the depth buffer and screen position
 	// the sky test comes before the division
@@ -159,10 +168,13 @@ bool TraceScreenSpaceRay(
 
 	out float3 rayDebug )
 {
-	const float nearPlaneZ = 3.0;
+	// TRACK K ( WP-K6 ): camera space looks down -Z, so the near plane is z = -zNear ( reversed-Z, far at infinity: the
+	// projection's z row holds zNear in w ). Upstream compared with +3.0 and '<', true for every visible point: every ray got
+	// a negative length, its end behind the eye ( defect 1 )
+	const float nearPlaneZ = -abs( pc.rpProjectionMatrixZ.w );
 
 	// Clip to the near plane
-	float rayLength = ( ( rayStart.z + rayDir.z * maxDistance ) < nearPlaneZ ) ?
+	float rayLength = ( ( rayStart.z + rayDir.z * maxDistance ) > nearPlaneZ ) ?
 					  ( nearPlaneZ - rayStart.z ) / rayDir.z : maxDistance;
 
 	//float rayLength = 10000;
@@ -258,15 +270,22 @@ bool TraceScreenSpaceRay(
 	// We only advance the z field of Q in the inner loop, since
 	// Q.xy is never used until after the loop terminates.
 
+	// TRACK K ( WP-K6 ): the loop leaves when its pixel leaves the view ( defect 9: an out-of-bounds load reads depth 0,
+	// which reconstructs to the near plane, so upstream's "sceneZMax != 0" exit never fired )
+	bool inside = true;
 	for( float2 P = P0;
 			( ( P.x * stepDir ) <= end ) &&
 			( stepCount < maxSteps ) &&
 			//!IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness ) &&
-			( ( rayZMax < sceneZMax - zThickness ) || ( rayZMin > sceneZMax ) ) &&
-			( sceneZMax != 0.0f );
+			( ( rayZMax < sceneZMax - zThickness ) || ( rayZMin > sceneZMax ) );
 			P += dP, Q.z += dQ.z, k += dk, stepCount += 1.0 )
 	{
 		hitPixel = permute ? P.yx : P;
+		if( any( hitPixel < 0.0 ) || any( hitPixel >= pc.rpWindowCoord.zw ) )
+		{
+			inside = false;
+			break;
+		}
 
 		// The depth range that the ray covers within this loop
 		// iteration.  Assume that the ray is moving in increasing z
@@ -292,13 +311,40 @@ bool TraceScreenSpaceRay(
 		sceneZMax = ReconstructPositionCS( hitPixel ).z;
 	}
 
-	// Advance Q based on the number of steps
-	Q.xy += dQ.xy * stepCount;
-	hitPoint = Q * ( 1.0f / k );
+	// ---- TRACK K ( WP-K6 ): a hit found by a stride of several pixels is refined inside its last stride ( four halvings ),
+	// so that a reflected edge does not move in steps of the stride; the hit sample is h = stepCount - 1 ( the loop counts
+	// after each body ), the sample before it lay in front of the depth buffer. Positions along the line are linear in the
+	// sample index: P, Q and k are P0 + i dP, Q0 + i dQ, k0 + i dk ----
+	const bool hit = inside && IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness );
+	float hiIndex = stepCount - 1.0;
+	if( hit && stride > 1.0 )
+	{
+		float loIndex = max( hiIndex - 1.0, -jitter );
+		[loop]
+		for( int r = 0; r < 4; r++ )
+		{
+			const float midIndex = 0.5 * ( loIndex + hiIndex );
+			const float2 midP = P0 + dP * midIndex;
+			const float midZ = ( Q0.z + dQ.z * midIndex ) / ( k0 + dk * midIndex );
+			const float sceneZ = ReconstructPositionCS( permute ? midP.yx : midP ).z;
+			if( midZ <= sceneZ )
+			{
+				hiIndex = midIndex;		// at or behind the depth buffer
+			}
+			else
+			{
+				loIndex = midIndex;
+			}
+		}
+	}
+	const float2 hitP = P0 + dP * hiIndex;
+	hitPixel = permute ? hitP.yx : hitP;
+	hitPoint = ( Q0 + dQ * hiIndex ) * ( 1.0f / ( k0 + dk * hiIndex ) );
 
 	//rayDebug.xyz = _float3( stepCount );
 
-	return IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness );
+	return hit;
+	// ---- TRACK K end ----
 }
 
 
@@ -330,15 +376,24 @@ void main( PS_IN fragment, out PS_OUT result )
 	globalNormal.y = dot3( localNormal, fragment.texcoord3 );
 	globalNormal.z = dot3( localNormal, fragment.texcoord4 );
 
-	float3 screenNormalWS = ( ( 2.0 * t_ScreenNormals.Sample( s_LinearClamp, fragment.position.xy * pc.rpWindowCoord.xy ).rgb ) - 1.0 );
-
-	// https://blog.selfshadow.com/publications/blending-in-detail/
-
-	// UDN blending
-	//globalNormal = normalize( float3( screenNormalWS.xy + globalNormal.xy, screenNormalWS.z ) );
-
-	// Whiteout blending
-	globalNormal = normalize( float3( screenNormalWS.xy + globalNormal.xy, screenNormalWS.z * globalNormal.z ) );
+	// ---- TRACK K ( WP-K6 ): defect 6. An opaque material wrote this pixel's G-buffer normal itself: its own normal, not a
+	// blend of it with itself. A translucent one ( the blood decals ) blends its bump onto the surface beneath in its own
+	// tangent frame ( whiteout there ); the world-space whiteout was exact on level floors only and flipped ceilings ----
+	globalNormal = normalize( globalNormal );
+	if( pc.rpJitterTexScale.y > 0.0 )
+	{
+		float3 screenNormalWS = ( 2.0 * t_ScreenNormals.Load( int3( int2( fragment.position.xy ), 0 ) ).rgb ) - 1.0;
+		const float screenLength = length( screenNormalWS );
+		if( screenLength > 1e-4 )
+		{
+			screenNormalWS /= screenLength;
+			// the rows hold the world x, y and z of T, B and N; taken as orthonormal, their transpose takes world to tangent space
+			const float3 baseTangent = fragment.texcoord2 * screenNormalWS.x + fragment.texcoord3 * screenNormalWS.y + fragment.texcoord4 * screenNormalWS.z;
+			const float3 blended = normalize( float3( baseTangent.xy + localNormal.xy, baseTangent.z * localNormal.z ) );
+			globalNormal = normalize( float3( dot( fragment.texcoord2, blended ), dot( fragment.texcoord3, blended ), dot( fragment.texcoord4, blended ) ) );
+		}
+	}
+	// ---- TRACK K end ----
 
 
 	// globalPosition, rpGlobalEyePos and the probe parms (rpWobbleSky*, rpTexGen0*) are relative
@@ -350,9 +405,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 reflectionVector = reflect( globalView, globalNormal );
 	reflectionVector = normalize( reflectionVector );
 
-	float2 octCoord0 = GetSampleVector( reflectionVector );
-	float2 octCoord1 = octCoord0;
-	float2 octCoord2 = octCoord0;
+	// TRACK K ( WP-K6 ): directions into the cube maps ( defect 12 ), not octahedral coordinates
+	float3 probeDir = reflectionVector;
+	const float3 mirrorWS = reflectionVector;		// the world mirror direction, for the horizon fade
 
 	float3 rayStart = globalPosition;
 
@@ -378,8 +433,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 		// pc.rpWobbleSkyZ is cubemap center
 #if 1
-		reflectionVector = hitPoint - pc.rpWobbleSkyZ.xyz;
-		octCoord0 = octCoord1 = octCoord2 = GetSampleVector( reflectionVector );
+		probeDir = hitPoint - pc.rpWobbleSkyZ.xyz;		// TRACK K ( WP-K6 ): a direction into the cubes
 #else
 		// this should look better but only works in the case all 3 probes are in this area bbox
 		octCoord0 = GetSampleVector( hitPoint - pc.rpTexGen0S.xyz );
@@ -390,23 +444,31 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 
 	const float mip = 0;
-	float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, octCoord0, mip ).rgb * pc.rpLocalLightOrigin.x;
-	radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, octCoord1, mip ).rgb * pc.rpLocalLightOrigin.y;
-	radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, octCoord2, mip ).rgb * pc.rpLocalLightOrigin.z;
+	float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.x;
+	radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.y;
+	radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.z;
 
 #if USE_SSR
 	// Screen Space Reflections
+	// ---- TRACK K ( WP-K6 ): the stage's own trace ( the blood is translucent: not in the G-buffer, so WP-K5's resolved
+	// reflection under it is the floor's ), repaired; the hit's colour from WP-K5's chain, last frame's picture ----
 
 	float3 rayDir;
 
 	float3 viewNormal;
 
-	// TODO this should be pc.rpViewMatrixX
+	// world -> view: the back end sets the view's own matrix for this stage ( defect 3: the space's model-view turned the
+	// normal of any rotated surface wrongly ) and puts the space's back after it
 	viewNormal.x = dot3( pc.rpModelViewMatrixX, globalNormal );
 	viewNormal.y = dot3( pc.rpModelViewMatrixY, globalNormal );
 	viewNormal.z = dot3( pc.rpModelViewMatrixZ, globalNormal );
+	viewNormal = normalize( viewNormal );
 
-	rayStart = ReconstructPositionCS( fragment.position.xy );
+	const float2 viewOrigin = float2( pc.rpWobbleSkyY.w, pc.rpWobbleSkyZ.w );
+	const float2 viewPixel = fragment.position.xy - viewOrigin;
+	rayStart = ReconstructPositionCS( int2( viewPixel ) );
+	// the sky, or a multisampled edge pixel whose single-sampled centre is the sky, traces nothing ( Neon's design read, B3, G2 )
+	const bool startOnSurface = texelFetch( t_Depth, int2( fragment.position.xy ), 0 ).r > 0.0;
 
 	float3 V;
 	V = normalize( rayStart );
@@ -417,79 +479,102 @@ void main( PS_IN fragment, out PS_OUT result )
 	float vDotR = ( dot3( float3( 0, 0, 1 ), reflectionVector ) );
 
 	const float maxSteps = pc.rpJitterTexScale.x;
+	const float maxDistance = pc.rpGlobalLightOrigin.y * METERS_TO_DOOM;
 
 	float2 hitPixel;
 	float3 hitPoint;
 	float3 rayDebug = float3( 0, 0, 1 );
 	bool intersection = false;
 
+	// r_ssrJitter 0 ( the default ): a fixed offset of one stride, nothing moves on a still camera; above 0 the noise moves
+	// with the frame ( defect 10 ), for TAA to average
 	float jitter = 1.0;
-	//jitter = ( int( fragment.position.x + fragment.position.y) & 1 ) * 0.5; // like in the paper but sucks
-	jitter = InterleavedGradientNoise( fragment.position.xy );
-	//jitter = InterleavedGradientNoiseAnim( fragment.position.xy, pc.rpJitterTexOffset.w );
+	if( pc.rpGlobalLightOrigin.w > 0.0 )
+	{
+		jitter = lerp( 1.0, InterleavedGradientNoiseAnim( fragment.position.xy, pc.rpJitterTexScale.z ), pc.rpGlobalLightOrigin.w );
+	}
 
-	jitter = lerp( 1.0, jitter, pc.rpGlobalLightOrigin.w );
-
-	// using the same jitter on probe fallback to make it seamless
-	// looks kinda bad because on close ups you don't want to see the noise
-	//radiance *= jitter;
-
-	if( vDotR <= 0 )
+	if( vDotR <= 0 && startOnSurface )
 	{
 		intersection = TraceScreenSpaceRay(
 						   rayStart,
 						   rayDir,
-						   pc.rpGlobalLightOrigin.z,	// zThickness 0.5
+						   pc.rpGlobalLightOrigin.z,	// zThickness
 						   pc.rpGlobalLightOrigin.x,	// stride
 						   jitter,					// jitter
 						   maxSteps,				// max steps
-						   pc.rpGlobalLightOrigin.y * METERS_TO_DOOM,	// max Distance
+						   maxDistance,				// max Distance
 						   hitPixel,
 						   hitPoint,
 						   rayDebug );
 	}
 
-	float2 delta = ( hitPixel * pc.rpWindowCoord.xy ) - ( fragment.position.xy * pc.rpWindowCoord.xy );
-	float deltaLen = length( delta );
-
-	if( ( hitPixel.x > pc.rpWindowCoord.z || hitPixel.x < 0.0 || hitPixel.y > pc.rpWindowCoord.w || hitPixel.y < 0.0 ) )
+	// the hit pixel's own surface ( the ray's point can lie up to the thickness behind it ), not the sky
+	const int2 hitTexel = int2( hitPixel + viewOrigin );
+	if( intersection && texelFetch( t_Depth, hitTexel, 0 ).r > 0.0 )
 	{
-		intersection = false;
-	}
-
-	if( intersection )
-	{
-		radiance = float3( 0, 1, 0 );
-		radiance = t_ScreenColor.Sample( s_LinearClamp, hitPixel * pc.rpWindowCoord.xy ).rgb;
-
-		//radiance = float3( delta, 0 );
-		//radiance = float3( 0, deltaLen, 0 );
-		//radiance = rayDebug / maxSteps;
-
-		//radiance = float3( hitPixel * pc.rpWindowCoord.xy, 0 );
-	}
-	else
-	{
-		/*
-		if( vDotR > 0.0 )
+		hitPoint = ReconstructPositionCS( int2( hitPixel ) );
+		// the hit in last frame's picture: through last frame's matrix into the chain's view ( ssr_trace.cs.hlsl )
+		const float4 hitCS = float4( hitPoint, 1.0 );
+		const float4 prevClip = float4( dot( pc.rpShadowMatrices[8], hitCS ), dot( pc.rpShadowMatrices[9], hitCS ),
+										dot( pc.rpShadowMatrices[10], hitCS ), dot( pc.rpShadowMatrices[11], hitCS ) );
+		const float2 chainSize = pc.rpJitterTexOffset.xy;
+		float2 q = float2( -1.0, -1.0 );
+		if( prevClip.w > 1e-4 )
 		{
-			radiance = float3( 1, 0, 0 );
+			q = float2( ( prevClip.x / prevClip.w * 0.5 + 0.5 ) * chainSize.x, ( 0.5 - prevClip.y / prevClip.w * 0.5 ) * chainSize.y );
 		}
-		else
+		if( q.x >= 0.0 && q.y >= 0.0 && q.x <= chainSize.x && q.y <= chainSize.y )
 		{
-			radiance = float3( 0, 0, 1 );
+			// the weight ( defect 4 ): fades at the nearer of this frame's and last frame's screen edges ( 5 % of the height,
+			// WP-K5's ), over the last quarter of the ray's reach, and none on the back of a surface
+			const float2 border = min( hitPixel, pc.rpWindowCoord.zw - hitPixel );
+			const float2 prevBorder = min( q, chainSize - q );
+			const float edge = saturate( min( min( border.x, border.y ) / max( 0.05 * pc.rpWindowCoord.w, 1.0 ), min( prevBorder.x, prevBorder.y ) / max( 0.05 * chainSize.y, 1.0 ) ) );
+			const float travel = length( hitPoint - rayStart );
+			const float distanceFade = saturate( ( 1.0 - travel / max( maxDistance, 1.0 ) ) * 4.0 );
+			float3 hitNormal = t_ScreenNormals.Load( int3( hitTexel, 0 ) ).xyz * 2.0 - 1.0;
+			hitNormal = float3( dot3( pc.rpModelViewMatrixX, hitNormal ), dot3( pc.rpModelViewMatrixY, hitNormal ), dot3( pc.rpModelViewMatrixZ, hitNormal ) );
+			const float frontFace = ( dot( hitNormal, rayDir ) < 0.0 ) ? 1.0 : 0.0;
+			const float weight = edge * edge * ( 3.0 - 2.0 * edge ) * distanceFade * frontFace;
+
+			const float3 hitRadiance = t_ScreenColor.SampleLevel( s_LinearClamp, q * pc.rpJitterTexOffset.zw, 0 ).rgb;
+			// only finite, non-negative colour ( the chain is scrubbed; a positive test lets no NaN through )
+			if( weight > 0.0 && all( hitRadiance >= 0.0 ) && all( hitRadiance <= 65504.0 ) )
+			{
+				radiance = lerp( radiance, hitRadiance, weight );
+			}
 		}
-		*/
-		//radiance = rayDebug;
-		//discard;
 	}
+	// ---- TRACK K end ----
 #endif
 
 	// give it a red blood tint
 	//radiance *= float3( 0.5, 0.25, 0.25 );
 
-	// make this really dark although it is already in linear RGB
-	radiance = sRGBToLinearRGB( radiance.xyz );
+	// ---- TRACK K ( WP-K6 ): the strength ( defect 5 ). r_ssrBloodTone 1 ( default ): the reflection is weighted as the forward
+	// shader weights any non-metal's: Schlick's Fresnel with F0 0.04 ( capped at 0.85 ), on the linear radiance, nothing clamped. 0: upstream's
+	// curve, sRGBToLinearRGB on linear radiance ( clamped at 1 ) ----
+	if( pc.rpJitterTexScale.w > 0.5 )
+	{
+		// Schlick's Fresnel with its roughness form ( BRDF.inc.hlsl Fresnel_SchlickRoughness ) at a wet surface's roughness 0.15:
+		// 0.04 seen from above, at most 0.85 at a grazing angle ( under WP-K5's bound 0.9: the blood feeds the next frame's chain );
+		// and the forward shader's horizon fade on the geometric normal, so no ray turned under the surface reflects
+		const float3 toEye = normalize( pc.rpGlobalEyePos.xyz - globalPosition );
+		const float cosTheta = saturate( dot( toEye, globalNormal ) );
+		const float m = 1.0 - cosTheta;
+		const float fresnel = 0.04 + ( max( 1.0 - 0.15, 0.04 ) - 0.04 ) * ( m * m ) * ( m * m ) * m;
+		const float3 geoNormal = normalize( float3( fragment.texcoord2.z, fragment.texcoord3.z, fragment.texcoord4.z ) );
+		float horiz = saturate( 1.0 + dot( mirrorWS, geoNormal ) );
+		horiz *= horiz;
+		radiance *= fresnel * horiz;
+	}
+	else
+	{
+		// make this really dark although it is already in linear RGB
+		radiance = sRGBToLinearRGB( radiance.xyz );
+	}
+	// ---- TRACK K end ----
 
 	result.color = float4( radiance, 1.0 ) * fragment.color;
 }

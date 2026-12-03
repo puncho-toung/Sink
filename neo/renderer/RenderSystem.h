@@ -405,6 +405,14 @@ struct backEndCounters_t
 	// ---- TRACK K ( WP-K5 ) ----
 	uint64	gpuSsrTraceMicroSec;
 	uint64	gpuSsrResolveMicroSec;
+	// WP-K6: the HUD's SSR row
+	int		c_ssrView;					// the main view: 0 none, 1 the chain only ( blood in view ), 2 the trace
+	int		c_ssrChainValid;			// 1 where the main view's chain from last frame was valid
+	int		c_ssrBloodStages;			// blood stages drawn with the chain ( the SSR form )
+	int		c_ssrBloodProbe;			// blood stages drawn with the probe alone
+	int		c_ssrImageKiB;				// the pass's images and buffers
+	int		c_ssrSceneCopies;			// first copies of the screen into _currentRender, the frame's 3D views
+	int		c_ssrSceneCopiesSkipped;	// views that made none ( no portal sky reads it )
 	// ---- TRACK K end ----
 	uint64	gpuMicroSec;
 

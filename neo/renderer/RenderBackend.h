@@ -487,6 +487,9 @@ private:
 	bool							ssrView;
 	bool							ssrCensusView;
 	bool							ssrRoughSurf;
+	bool							ssrChainView;			// WP-K6: ssrView, or a view whose blood stage reads the chain ( the pyramid and the chain, no trace )
+	nvrhi::ITexture*				ssrBloodChain;			// WP-K6: the chain the blood stage in hand binds at t1 ( PrepareStageTexturing ), else NULL
+	nvrhi::ITexture*				ssrBloodChainLast;		// WP-K6: the t1 the last blood draw named; a change forces the sets to be built again
 	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
 	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
 	void							SsrViewEnd( const viewDef_t* _viewDef );

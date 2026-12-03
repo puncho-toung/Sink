@@ -1156,6 +1156,7 @@ void R_RenderView( viewDef_t* parms )
 
 	// ---- TRACK K ( WP-K4 ): set again by this view's own surfaces ( R_LinkDrawSurfToView ); a subview is a copy of its parent ----
 	parms->ssrSurfaces = false;
+	parms->ssrBlood = false;		// WP-K6
 	// ---- TRACK K end ----
 
 	// Parse once before entity jobs; every worker reads the same immutable thresholds.

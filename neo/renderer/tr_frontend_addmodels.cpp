@@ -1736,6 +1736,11 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	{
 		viewDef->ssrSurfaces = true;
 	}
+	// WP-K6: the blood stage reads the chain, so a view that draws it builds the chain ( not a GUI's )
+	if( drawSurf->material != NULL && drawSurf->material->HasSsrBloodStage() && drawSurf->space != NULL && !drawSurf->space->isGuiSurface )
+	{
+		viewDef->ssrBlood = true;
+	}
 	// ---- TRACK K end ----
 }
 

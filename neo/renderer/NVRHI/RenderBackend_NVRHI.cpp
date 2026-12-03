@@ -2005,6 +2005,13 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[5].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
 			bindings[6].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
 		}
+		// ---- TRACK K ( WP-K6 ): the blood stage's SSR form reads WP-K5's colour chain at t1 ( PrepareStageTexturing names it
+		// while the stage is drawn; the pass clears the engine's binding cache when the chain dies ) ----
+		if( ssrBloodChain != NULL )
+		{
+			desc[1].bindings[1].resourceHandle = ssrBloodChain;
+		}
+		// ---- TRACK K end ----
 
 		if( R_UsePixelatedLook() )
 		{
@@ -3698,6 +3705,9 @@ idRenderBackend::idRenderBackend()
 	ssrView = false;
 	ssrCensusView = false;
 	ssrRoughSurf = false;
+	ssrChainView = false;		// WP-K6
+	ssrBloodChain = NULL;		// WP-K6
+	ssrBloodChainLast = NULL;	// WP-K6
 	ssrFrameIndex = 0;
 	// ---- TRACK K end ----
 	froxelFogParmsWindowWritten = false;

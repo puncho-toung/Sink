@@ -153,11 +153,23 @@ void R_SupersampleFirstCopies( int lastFrame[2], int64 total[2] )
 	total[1] = ssFirstCopiesTotal[1];
 }
 
+// ---- TRACK K ( WP-K6 ): this frame's and the last frame's first copies made, views without one, blood stages drawn with the
+// chain and with the probe alone ( ssrImages prints the last frame's: a batch reads them in its log ) ----
+static int ssrFrameCounts[4];
+static int ssrLastFrameCounts[4];
+void R_SsrLastFrameCounts( int counts[4] )
+{
+	memcpy( counts, ssrLastFrameCounts, sizeof( ssrLastFrameCounts ) );
+}
+// ---- TRACK K end ----
+
 /*
 =================
 R_SupersampleFirstCopyWanted
 
-Whether a view makes the first copy of the screen, the one for reflections ( r_useSSR ). Every view at factor 1, as before.
+Whether a view makes the first copy of the screen, the one for reflections ( r_useSSR ). Every view at factor 1, as before
+( TRACK K, WP-K6: no longer; at every factor only where a surface reads it, the portal sky since the reflect2 stage reads
+WP-K5's chain ).
 A view drawn above factor 1 only where it draws a surface whose material reads that copy ( viewDef_t::readsSceneCopy,
 set by R_LinkDrawSurfToView from idMaterial::ReadsSceneCopy: a portal sky with a _currentRender stage, a reflect2 stage
 over a bump stage ), or under r_supersampleCopyAlways; a copy no surface reads would only cost the render size's
@@ -166,11 +178,25 @@ bandwidth. Counted for supersampleInfo
 */
 static bool R_SupersampleFirstCopyWanted( const viewDef_t* viewDef )
 {
+	// ---- TRACK K ( WP-K6 ): at every factor now. The reflect2 stage reads WP-K5's colour chain, so the copy's one reader
+	// left is the portal sky ( idMaterial::ReadsSceneCopy ): a view without one makes no copy ( the later copies for the
+	// post process stay ). Each view's choice is counted for the HUD's SSR row and ssrImages ----
+	const bool wanted = viewDef->readsSceneCopy || r_supersampleCopyAlways.GetBool();
+	if( wanted )
+	{
+		backEnd.pc.c_ssrSceneCopies++;
+		ssrFrameCounts[0]++;
+	}
+	else
+	{
+		backEnd.pc.c_ssrSceneCopiesSkipped++;
+		ssrFrameCounts[1]++;
+	}
 	if( !R_ViewIsScaled( viewDef ) )
 	{
-		return true;
+		return wanted;
 	}
-	const bool wanted = viewDef->readsSceneCopy || r_supersampleCopyAlways.GetBool();
+	// ---- TRACK K end ----
 	ssFirstCopies[ wanted ? 0 : 1 ]++;
 	return wanted;
 }
@@ -504,6 +530,8 @@ void idRenderBackend::BindVariableStageImage( const textureStage_t* texture, con
 	}
 }
 
+extern idCVar r_ssrBloodTone;		// TRACK K ( WP-K6 ): Passes/SsrPass.cpp
+
 /*
 ================
 idRenderBackend::PrepareStageTexturing
@@ -564,10 +592,10 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 		probeMaxs[0] = viewDef->probeBoundsRel[1][0];
 		probeMaxs[1] = viewDef->probeBoundsRel[1][1];
 		probeMaxs[2] = viewDef->probeBoundsRel[1][2];
-		probeMaxs[3] = 0.0f;
+		probeMaxs[3] = ( float )viewDef->viewport.x1;		// TRACK K ( WP-K6 ): the viewport's origin in the render-size images ( r_screenFraction )
 
 		idVec3 center = viewDef->probeBoundsRel.GetCenter();
-		probeCenter.Set( center.x, center.y, center.z, 1.0f );
+		probeCenter.Set( center.x, center.y, center.z, ( float )viewDef->viewport.y1 );		// TRACK K ( WP-K6 ): w was 1, read by nothing
 
 		SetVertexParm( RENDERPARM_WOBBLESKY_X, probeMins.ToFloatPtr() );
 		SetVertexParm( RENDERPARM_WOBBLESKY_Y, probeMaxs.ToFloatPtr() );
@@ -594,12 +622,16 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 		ssrParms.z = r_ssrZThickness.GetFloat();
 		ssrParms.w = r_ssrJitter.GetFloat();
 
+		// ---- TRACK K ( WP-K6 ): x the march's steps, r_ssrMaxSteps ( upstream sent r_ssrMaxDistance, defect 2 ); y 1 on a
+		// translucent material, which blends its bump onto the surface beneath ( defect 6 ); z the frame for an animated
+		// jitter ( defect 10 ); w the strength's form, r_ssrBloodTone ----
 		idVec4 jitterTexScale;
-		jitterTexScale.x = r_ssrMaxDistance.GetFloat();
-		jitterTexScale.y = 0;
-		jitterTexScale.z = 0;
-		jitterTexScale.w = 0;
+		jitterTexScale.x = idMath::ClampFloat( 1.0f, 1000.0f, r_ssrMaxSteps.GetFloat() );
+		jitterTexScale.y = ( surf->material->Coverage() == MC_TRANSLUCENT ) ? 1.0f : 0.0f;
+		jitterTexScale.z = ( float )( tr.frameCount % 64 );
+		jitterTexScale.w = ( r_ssrBloodTone.GetInteger() != 0 ) ? 1.0f : 0.0f;
 		SetFragmentParm( RENDERPARM_JITTERTEXSCALE, jitterTexScale.ToFloatPtr() ); // rpJitterTexScale
+		// ---- TRACK K end ----
 
 		renderProgManager.SetUniformValue( RENDERPARM_GLOBALLIGHTORIGIN, ssrParms.ToFloatPtr() );
 
@@ -609,7 +641,10 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 		// we need to rotate the normals from world space to view space
 		idRenderMatrix viewMatrix;
 		idRenderMatrix::Transpose( *( idRenderMatrix* ) viewDef->worldSpace.modelViewMatrix, viewMatrix );
-		//SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, viewMatrix[0], 4 );
+		// ---- TRACK K ( WP-K6 ): the shader turns a WORLD normal into view space: the view's matrix, not the space's ( defect 3:
+		// right on the world, wrong on movers and monsters ); FinishStageTexturing puts the space's back ----
+		SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, viewMatrix[0], 4 );
+		// ---- TRACK K end ----
 
 		// this is the main requirement for the DDA SSR algorithm next to the linear z buffer
 		// we need clip space [-1..1] -> window space [0..1] -> to texture space [0..w|h]
@@ -631,6 +666,11 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 			R_SupersampleImageSize( false, w, h );
 		}
 		// ---- END TRACK J ----
+		// ---- TRACK K ( WP-K6 ): the viewport's size, which is what rpWindowCoord holds and the shader addresses pixels by
+		// ( defect 11 ) ----
+		w = viewDef->viewport.x2 + 1 - viewDef->viewport.x1;
+		h = viewDef->viewport.y2 + 1 - viewDef->viewport.y1;
+		// ---- TRACK K end ----
 
 		ALIGNTYPE16 const idRenderMatrix screenScale(
 			w,  0.0f, 0.0f, 0.0f,
@@ -676,7 +716,59 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 
 			GL_SelectTexture( 0 );
 
-			if( r_useSSR.GetBool() && R_UseHiZ() ) //&& !viewDef->globalProbeBounds.IsCleared() )
+			// ---- TRACK K ( WP-K6 ): the SSR form reads WP-K5's colour chain ( last frame's picture ) at t1 in place of the copy
+			// into _currentRender: only in a view that builds the chain, while it is last frame's and exists; else the probe
+			// form ( a subview, a capture, r_ssr 0, r_useSSR 0, the first frame ). The hit goes through one matrix, this view's
+			// camera space to last frame's clip ( last frame's unjittered MVP with the render origin's move, as the motion vectors
+			// and ssr_trace.cs.hlsl take it ), into the chain's view ----
+			ssrBloodChain = NULL;
+			// a depth-hacked surface ( the view weapon, a model hack ) does not reconstruct to where it is: the probe form
+			const bool depthHacked = surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f;
+			if( ssrChainView && r_useSSR.GetBool() && !depthHacked && ssrPass != NULL && ssrPass->GetColor() != NULL )
+			{
+				const nvrhi::TextureDesc& hiZDesc = globalImages->hierarchicalZbufferImage->GetTextureHandle()->getDesc();
+				if( ssrPass->ColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height ) )
+				{
+					ssrBloodChain = ssrPass->GetColor();
+				}
+			}
+			// the sets are built only when the binding context changes: a new t1 must force it ( Neon's design read, E1 )
+			if( ssrBloodChain != ssrBloodChainLast )
+			{
+				ResetGraphicsStateCache();
+				ssrBloodChainLast = ssrBloodChain;
+			}
+			if( ssrBloodChain != NULL )
+			{
+				const int historyIndex = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
+				const idVec3d d = viewDef->renderOrigin - prevRenderOrigin[historyIndex];
+				idRenderMatrix translation;
+				translation.Identity();
+				translation[0][3] = float( d.x );
+				translation[1][3] = float( d.y );
+				translation[2][3] = float( d.z );
+				idRenderMatrix prevTranslatedMvp;
+				idRenderMatrix::Multiply( prevMVP[historyIndex], translation, prevTranslatedMvp );
+				idRenderMatrix worldFromView;
+				idRenderMatrix::Inverse( viewMatrix, worldFromView );
+				idRenderMatrix prevClipFromView;
+				idRenderMatrix::Multiply( prevTranslatedMvp, worldFromView, prevClipFromView );
+				SetVertexParms( RENDERPARM_SHADOW_MATRIX_2_X, prevClipFromView[0], 4 );
+
+				const int* chainView = ssrPass->GetColorViewport();
+				const nvrhi::TextureDesc& chainDesc = ssrBloodChain->getDesc();
+				const idVec4 chainParms( ( float )chainView[2], ( float )chainView[3], 1.0f / ( 2.0f * ( float )chainDesc.width ), 1.0f / ( 2.0f * ( float )chainDesc.height ) );
+				SetFragmentParm( RENDERPARM_JITTERTEXOFFSET, chainParms.ToFloatPtr() );
+				pc.c_ssrBloodStages++;
+				ssrFrameCounts[2]++;
+			}
+			else
+			{
+				pc.c_ssrBloodProbe++;
+				ssrFrameCounts[3]++;
+			}
+			if( ssrBloodChain != NULL )
+			// ---- TRACK K end ----
 			{
 				if( surf->jointCache )
 				{
@@ -854,6 +946,17 @@ void idRenderBackend::FinishStageTexturing( const shaderStage_t* pStage, const d
 		{
 			// per-pixel reflection mapping without bump mapping
 		}
+
+		// ---- TRACK K ( WP-K6 ): the blood stage set the view's matrix and named the chain: the space's own matrix back for
+		// the stages and surfaces after it in the same space ( DrawShaderPasses sends it only when the space changes ) ----
+		if( pStage->texture.texgen == TG_REFLECT_CUBE2 )
+		{
+			float modelViewMatrixTranspose[16];
+			R_MatrixTranspose( surf->space->modelViewMatrix, modelViewMatrixTranspose );
+			SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, modelViewMatrixTranspose, 4 );
+			ssrBloodChain = NULL;
+		}
+		// ---- TRACK K end ----
 
 		renderProgManager.Unbind();
 	}
@@ -7041,6 +7144,8 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	ssrView = false;
 	ssrCensusView = false;
 	ssrRoughSurf = false;
+	ssrChainView = false;		// WP-K6
+	ssrBloodChain = NULL;		// WP-K6
 	if( ssrPass == NULL || !ssrPass->IsValid() )
 	{
 		return;
@@ -7063,7 +7168,9 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	}
 	// K5b: the first main view after a map load that would trace nothing lets the pass's images go ( a map without a tagged
 	// surface holds none of them ); the next view that traces makes them again
-	if( _viewDef->invalidateHistory && !( eligible && r_ssr.GetBool() && _viewDef->ssrSurfaces ) )
+	// WP-K6: a view whose blood stage reads the chain builds it ( the pyramid and the chain; no trace, no resolve )
+	const bool bloodView = _viewDef->ssrBlood && r_useSSR.GetBool();
+	if( _viewDef->invalidateHistory && !( eligible && r_ssr.GetBool() && ( _viewDef->ssrSurfaces || bloodView ) ) )
 	{
 		ssrPass->ReleaseImages();
 	}
@@ -7074,10 +7181,23 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	ssrView = r_ssr.GetBool() && _viewDef->ssrSurfaces;
 	// TRACK K ( WP-K5 ): a device that cannot write the chain traces nothing, so it binds no twin and bounds no weight ( Neon's review, 1 )
 	ssrView = ssrView && ssrPass->ColorSupported();
-	// K5b, form A ( r_ssrIdleSkip ): whether this view sleeps, from the last count read back
+	ssrChainView = ssrView || ( r_ssr.GetBool() && bloodView && ssrPass->ColorSupported() );	// WP-K6
+	// K5b, form A ( r_ssrIdleSkip ): whether this view sleeps, from the last count read back; WP-K6: never with blood in
+	// view, whose stage needs the chain every frame
 	if( ssrView )
 	{
-		ssrPass->DecideSleep( r_ssrIdleSkip.GetBool() );
+		ssrPass->DecideSleep( r_ssrIdleSkip.GetBool() && !bloodView );
+	}
+	else if( ssrChainView )
+	{
+		ssrPass->DecideSleep( false );		// WP-K6: a blood-only view is awake
+	}
+	// WP-K6: the HUD's SSR row ( the main view's state )
+	{
+		const nvrhi::TextureDesc& hiZDesc = globalImages->hierarchicalZbufferImage->GetTextureHandle()->getDesc();
+		pc.c_ssrView = ssrView ? 2 : ( ssrChainView ? 1 : 0 );
+		pc.c_ssrChainValid = ssrPass->ColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height ) ? 1 : 0;
+		pc.c_ssrImageKiB = ( int )( ssrPass->HeldBytes() / 1024 );
 	}
 	ssrCensusView = ssrPass->CensusArmed();
 	// a dump waits for a view that makes the images; a main view without a tagged surface ends it ( Neon's check )
@@ -7113,8 +7233,8 @@ then a pending ssrDump copies its images
 void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 {
 	// every other view leaves the chain as it is: a main view without it counts a frame ( SsrViewBegin ), which ColorValidFor
-	// sees; subviews and 2D views between do not
-	if( !ssrView )
+	// sees; subviews and 2D views between do not. WP-K6: a blood view builds it too
+	if( !ssrChainView )
 	{
 		return;
 	}
@@ -7624,6 +7744,10 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 		ssFirstCopies[i] = 0;
 	}
 	// ---- END TRACK J ----
+	// ---- TRACK K ( WP-K6 ) ----
+	memcpy( ssrLastFrameCounts, ssrFrameCounts, sizeof( ssrFrameCounts ) );
+	memset( ssrFrameCounts, 0, sizeof( ssrFrameCounts ) );
+	// ---- TRACK K end ----
 
 
 	//if( renderSystem->GetStereo3DMode() != STEREO3D_OFF )
@@ -8638,7 +8762,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		BuildHierarchicalDepth();
 		// ---- TRACK K ( WP-K4 ): the nearest-depth pyramid, from the Hi-Z's mip 0 ( the single-sampled depth in every mode ) ----
-		if( ssrView )
+		if( ssrChainView )		// WP-K6: a blood view makes the images and the view's sizes here too
 		{
 			OPTICK_GPU_EVENT( "Render_SsrDepth" );
 			renderLog.OpenMainBlock( MRB_SSR_DEPTH );
@@ -8646,6 +8770,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			if( !ssrPass->BuildDepth( commandList, globalImages->hierarchicalZbufferImage->GetTextureHandle(), _viewDef->viewport ) )
 			{
 				ssrView = false;
+				ssrChainView = false;		// WP-K6
 			}
 			renderLog.CloseBlock();
 			renderLog.CloseMainBlock( MRB_SSR_DEPTH );

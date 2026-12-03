@@ -130,6 +130,7 @@ void idMaterial::CommonInit()
 	refCount = 0;
 	portalSky = false;
 	readsSceneCopy = false;		// TRACK J ( WP-J32 )
+	ssrBloodStage = false;		// TRACK K ( WP-K6 )
 	glowKey = GLOW_KEY_NONE;		// WP-J21
 	// ---- TRACK T ( WP-T2 ) ----
 	softParticleDistance = 0.0f;
@@ -3668,7 +3669,10 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 				}
 			}
 		}
-		readsSceneCopy = ( hasReflect2 && hasBump ) || ( ( sort == SS_PORTAL_SKY || portalSky ) && readsCurrentRender );
+		// ---- TRACK K ( WP-K6 ): the reflect2 stage reads WP-K5's chain now, not the copy: the portal sky is its one reader ----
+		ssrBloodStage = hasReflect2 && hasBump;
+		readsSceneCopy = ( sort == SS_PORTAL_SKY || portalSky ) && readsCurrentRender;
+		// ---- TRACK K end ----
 	}
 	// ---- END TRACK J ----
 
