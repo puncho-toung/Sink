@@ -407,6 +407,12 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 				.addColorAttachment( globalImages->ambientOcclusionImage[i]->texture ) );
 	}
 
+	// GTAO ( 2026-12-03 ): the exclusion mask, drawn depth-equal against the prepass
+	globalFramebuffers.gtaoMaskFBO = new Framebuffer( "_gtaoMask",
+			nvrhi::FramebufferDesc()
+			.addColorAttachment( globalImages->gtaoMaskImage->texture )
+			.setDepthAttachment( globalImages->currentDepthImage->texture ) );
+
 	// HIERARCHICAL Z BUFFER
 	for( int i = 0; i < MAX_HIERARCHICAL_ZBUFFERS; i++ )
 	{
@@ -454,6 +460,7 @@ void Framebuffer::ReloadImages()
 		globalImages->ambientOcclusionImage[i]->Reload( false, backEnd.commandList );
 	}
 	globalImages->hierarchicalZbufferImage->Reload( false, backEnd.commandList );
+	globalImages->gtaoMaskImage->Reload( false, backEnd.commandList );		// GTAO ( 2026-12-03 )
 	globalImages->gbufferNormalsRoughnessImage->Reload( false, backEnd.commandList );
 	globalImages->taaMotionVectorsImage->Reload( false, backEnd.commandList );
 	globalImages->taaFeedback1Image->Reload( false, backEnd.commandList );

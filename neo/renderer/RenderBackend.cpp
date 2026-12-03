@@ -48,6 +48,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "NormalVariance.h"		// TRACK J ( WP-J12b ): r_normalVarianceAniso
 
 idCVar r_useNewSsaoPass( "r_useNewSSAOPass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "use the new SSAO pass from Donut" );
+// GTAO ( 2026-12-03 ): which pass makes the ambient occlusion r_useSSAO turns on
+idCVar r_aoMethod( "r_aoMethod", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "ambient occlusion by: 0 = SSAO ( r_useNewSSAOPass picks which of the two ), 1 = GTAO ( r_gtaoQuality )", 0, 1 );
+idCVar r_gtaoWeapon( "r_gtaoWeapon", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the view weapon and hands in GTAO: 0 = as any surface, 1 = they receive no occlusion, 2 = they cast none, 3 = neither", 0, 3 );
 
 // track F ( F7k ): neighbouring draws of one static vertex block whose index ranges touch, drawn as one
 idCVar r_joinDraws( "r_joinDraws", "1", CVAR_RENDERER | CVAR_BOOL, "draw neighbouring surfaces of one static vertex block whose indexes touch as one draw ( the depth pre-pass, shadow maps, the G-buffer fill ); 0 = a draw each" );
@@ -7543,6 +7546,315 @@ void idRenderBackend::DrawScreenSpaceAmbientOcclusion2( const viewDef_t* _viewDe
 }
 
 /*
+==================
+idRenderBackend::AoDumpView
+
+GTAO ( 2026-12-03 ): aoDump <name> writes the ambient occlusion term of the next main view, the 8-bit image the lit passes
+read at t4 ( _ao0 ), to aodump/<name>.pgm in the save path, whichever method made it: the one way to compare SSAO's and
+GTAO's terms value for value ( r_ssaoDebug's picture has the lights drawn over it ). Copied in the frame it is asked for,
+read three frames later, as ssrDump's images.
+==================
+*/
+static bool	aoDumpArmed = false;
+static char	aoDumpName[256];
+
+CONSOLE_COMMAND_SHIP( aoDump, "writes the ambient occlusion term of the next main view ( the image the lit passes read, by SSAO or by GTAO ) to aodump/<name>.pgm in the save path, three frames later", NULL )
+{
+	if( args.Argc() < 2 )
+	{
+		common->Printf( "usage: aoDump <name>\n" );
+		return;
+	}
+	idStr::Copynz( aoDumpName, args.Argv( 1 ), sizeof( aoDumpName ) );
+	aoDumpArmed = true;
+}
+
+void idRenderBackend::AoDumpView( const viewDef_t* _viewDef )
+{
+	if( aoDumpFrame >= 0 && tr.frameCount - aoDumpFrame >= 3 && aoDumpStaging )
+	{
+		aoDumpFrame = -1;
+		size_t rowPitch = 0;
+		const byte* data = ( const byte* )deviceManager->GetDevice()->mapStagingTexture( aoDumpStaging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch );
+		if( data == NULL )
+		{
+			common->Printf( "aoDump: the copy could not be mapped\n" );
+		}
+		else
+		{
+			const idStr header = va( "P5\n%i %i\n255\n", aoDumpSize[0], aoDumpSize[1] );
+			idTempArray<byte> out( header.Length() + aoDumpSize[0] * aoDumpSize[1] );
+			memcpy( out.Ptr(), header.c_str(), header.Length() );
+			for( int y = 0; y < aoDumpSize[1]; y++ )
+			{
+				memcpy( out.Ptr() + header.Length() + y * aoDumpSize[0], data + y * rowPitch, aoDumpSize[0] );
+			}
+			deviceManager->GetDevice()->unmapStagingTexture( aoDumpStaging );
+			const idStr path = va( "aodump/%s.pgm", aoDumpName );
+			fileSystem->WriteFile( path.c_str(), out.Ptr(), out.Size(), "fs_savepath" );
+			common->Printf( "aoDump: wrote %s ( %i x %i )\n", path.c_str(), aoDumpSize[0], aoDumpSize[1] );
+		}
+		aoDumpStaging = nullptr;
+	}
+
+	if( !aoDumpArmed || aoDumpFrame >= 0 || !_viewDef->isMainView || !_viewDef->viewEntitys || _viewDef->is2Dgui )
+	{
+		return;
+	}
+	aoDumpArmed = false;
+
+	nvrhi::ITexture* term = globalImages->ambientOcclusionImage[0]->GetTextureHandle();
+	const nvrhi::TextureDesc& termDesc = term->getDesc();
+	if( termDesc.format != nvrhi::Format::R8_UNORM )
+	{
+		common->Printf( "aoDump: the term is not an 8-bit image; nothing dumped\n" );
+		return;
+	}
+	nvrhi::TextureDesc desc;
+	desc.dimension = nvrhi::TextureDimension::Texture2D;
+	desc.width = termDesc.width;
+	desc.height = termDesc.height;
+	desc.mipLevels = 1;
+	desc.format = termDesc.format;
+	desc.debugName = "_aoDumpStaging";
+	desc.initialState = nvrhi::ResourceStates::CopyDest;
+	desc.keepInitialState = true;
+	aoDumpStaging = deviceManager->GetDevice()->createStagingTexture( desc, nvrhi::CpuAccessMode::Read );
+	if( !aoDumpStaging )
+	{
+		return;
+	}
+	commandList->copyTexture( aoDumpStaging, nvrhi::TextureSlice().setWidth( termDesc.width ).setHeight( termDesc.height ), term,
+							  nvrhi::TextureSlice().setWidth( termDesc.width ).setHeight( termDesc.height ) );
+	aoDumpSize[0] = termDesc.width;
+	aoDumpSize[1] = termDesc.height;
+	aoDumpFrame = tr.frameCount;
+	ResetGraphicsStateCache();
+}
+
+/*
+==================
+R_GtaoExclusion
+
+GTAO ( 2026-12-03 ): how a surface is left out of GTAO: bit 0 it receives no occlusion, bit 1 it casts none. By its
+material's keywords ( aoNoReceive, aoNoCast ), and for the view weapon and hands by r_gtaoWeapon. Only what the prepass
+drew can be marked: a translucent surface has no depth of its own
+==================
+*/
+static int R_GtaoExclusion( const drawSurf_t* surf, const int weapon )
+{
+	const idMaterial* material = surf->material;
+	if( material == NULL || material->Coverage() == MC_TRANSLUCENT )
+	{
+		return 0;
+	}
+	int bits = 0;
+	if( material->TestMaterialFlag( MF_AO_NORECEIVE ) )
+	{
+		bits |= 1;
+	}
+	if( material->TestMaterialFlag( MF_AO_NOCAST ) )
+	{
+		bits |= 2;
+	}
+	if( surf->space->weaponDepthHack )
+	{
+		bits |= weapon;
+	}
+	return bits;
+}
+
+/*
+==================
+idRenderBackend::DrawGtaoMask
+
+GTAO ( 2026-12-03 ): _gtaoMask for this view: red where a pixel's surface receives no occlusion, green where it casts
+none. The excluded surfaces are drawn again, depth-equal against the prepass, so each marks exactly its own visible
+pixels. A view that excludes nothing ( every view, until a material or r_gtaoWeapon says otherwise ) draws nothing and
+returns false: the pass then binds no mask and its shaders never read one.
+==================
+*/
+bool idRenderBackend::DrawGtaoMask( const viewDef_t* _viewDef )
+{
+	const int weapon = idMath::ClampInt( 0, 3, r_gtaoWeapon.GetInteger() );
+	drawSurf_t** drawSurfs = ( drawSurf_t** )&_viewDef->drawSurfs[0];
+	int first = -1;
+	for( int surfNum = 0; surfNum < _viewDef->numDrawSurfs; surfNum++ )
+	{
+		if( R_GtaoExclusion( drawSurfs[surfNum], weapon ) != 0 )
+		{
+			first = surfNum;
+			break;
+		}
+	}
+	if( first < 0 )
+	{
+		return false;
+	}
+
+	renderLog.OpenBlock( "Render_GtaoMask", colorBlue );
+	Framebuffer* previousFramebuffer = Framebuffer::GetActiveFramebuffer();
+
+	globalFramebuffers.gtaoMaskFBO->Bind();
+	commandList->clearTextureFloat( globalImages->gtaoMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.f ) );
+	ResetGraphicsStateCache();
+
+	// depth-equal, no depth write, both faces: what is hidden fails the test
+	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL | GLS_CULL_TWOSIDED );
+	RB_SetVertexColorParms( SVC_IGNORE );
+
+	GL_SelectTexture( 0 );
+	globalImages->whiteImage->Bind();
+	currentSpace = NULL;
+
+	for( int surfNum = first; surfNum < _viewDef->numDrawSurfs; surfNum++ )
+	{
+		const drawSurf_t* surf = drawSurfs[surfNum];
+		const int bits = R_GtaoExclusion( surf, weapon );
+		if( bits == 0 )
+		{
+			continue;
+		}
+
+		if( surf->space != currentSpace )
+		{
+			RB_SetMVP( surf->space->mvp );
+			currentSpace = surf->space;
+		}
+
+		GL_Color( ( bits & 1 ) ? 1.0f : 0.0f, ( bits & 2 ) ? 1.0f : 0.0f, 0.0f, 1.0f );
+
+		// a colour alone would do, but there is no skinned colour-only program ( as DrawMotionVectorMask )
+		if( surf->jointCache )
+		{
+			renderProgManager.BindShader_TextureVertexColorSkinned();
+		}
+		else
+		{
+			renderProgManager.BindShader_TextureVertexColor();
+		}
+
+		DrawElementsWithCounters( surf );
+	}
+
+	renderProgManager.Unbind();
+	if( previousFramebuffer != NULL )
+	{
+		previousFramebuffer->Bind();
+	}
+	else
+	{
+		Framebuffer::Unbind();
+	}
+	GL_State( GLS_DEFAULT );
+	currentSpace = NULL;
+	renderLog.CloseBlock();
+	return true;
+}
+
+/*
+==================
+idRenderBackend::DrawGtao
+
+GTAO ( 2026-12-03, Passes/GtaoPass.h ): the view's ambient occlusion into _ao0 where r_aoMethod is 1, in SSAO's place, for
+the views SSAO takes and under SSAO's timer ( MRB_SSAO_PASS: the HUD's SSAO row and the map rows' gpuSSAO ). The back end
+gives the pass what only it holds: last frame's matrix. A pixel's view position ( right, up, forward ) goes to this
+frame's eye space ( forward is -z ), to the render world by the inverse of the view matrix, and to last frame's clip by
+last frame's unjittered MVP with the render origin's move folded in, as the motion vectors take it ( DrawMotionVectors ).
+Only the main view has such a matrix, and not across a camera cut ( viewHistoryCut ).
+==================
+*/
+void idRenderBackend::DrawGtao( const viewDef_t* _viewDef )
+{
+	if( !r_useSSAO.GetBool() || gtaoPass == NULL || !gtaoPass->IsValid() )
+	{
+		return;
+	}
+
+	if( !_viewDef->viewEntitys || _viewDef->is2Dgui )
+	{
+		// 3D views only
+		return;
+	}
+
+	// skipped in subviews, as SSAO
+	if( _viewDef->isSubview )
+	{
+		return;
+	}
+
+	if( _viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) )
+	{
+		return;
+	}
+
+	nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
+	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
+	{
+		commandObject = nvrhi::ObjectTypes::VK_CommandBuffer;
+	}
+	OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
+	OPTICK_GPU_EVENT( "Render_GTAO" );
+
+	renderLog.OpenMainBlock( MRB_SSAO_PASS );
+	renderLog.OpenBlock( "Render_GTAO", colorBlue );
+
+	gtaoFrame_t frame;
+	memset( &frame, 0, sizeof( frame ) );
+	frame.depth = globalImages->currentDepthImage->GetTextureHandle();
+	frame.normals = globalImages->gbufferNormalsRoughnessImage->GetTextureHandle();
+	frame.noise = globalImages->blueNoiseImage256->GetTextureHandle();
+	frame.mask = DrawGtaoMask( _viewDef ) ? globalImages->gtaoMaskImage->GetTextureHandle() : NULL;
+	frame.dest = globalImages->ambientOcclusionImage[0]->GetTextureHandle();
+	frame.noiseMoves = R_ShadowFilterRotates( _viewDef );		// where TAA averages the frames, as the shadow filter's rotation
+	frame.frameIndex = tr.frameCount;
+
+	const int historyIndex = ( _viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
+	frame.mainView = _viewDef->isMainView && historyIndex == 0;
+	frame.historyUsable = frame.mainView && !viewHistoryCut;
+	if( frame.historyUsable )
+	{
+		idRenderMatrix viewMatrix;
+		idRenderMatrix::Transpose( *( idRenderMatrix* ) _viewDef->worldSpace.modelViewMatrix, viewMatrix );
+		idRenderMatrix inverseView;
+		if( idRenderMatrix::Inverse( viewMatrix, inverseView ) )
+		{
+			const idVec3d d = _viewDef->renderOrigin - prevRenderOrigin[historyIndex];
+			idRenderMatrix translation;
+			translation.Identity();
+			translation[0][3] = float( d.x );
+			translation[1][3] = float( d.y );
+			translation[2][3] = float( d.z );
+			idRenderMatrix prevTranslatedMvp;
+			idRenderMatrix::Multiply( prevMVP[historyIndex], translation, prevTranslatedMvp );
+			idRenderMatrix reproject;
+			idRenderMatrix::Multiply( prevTranslatedMvp, inverseView, reproject );
+			for( int r = 0; r < 4; r++ )
+			{
+				frame.reproject[r][0] = reproject[r][0];
+				frame.reproject[r][1] = reproject[r][1];
+				frame.reproject[r][2] = -reproject[r][2];		// forward is the eye's -z
+				frame.reproject[r][3] = reproject[r][3];
+			}
+		}
+		else
+		{
+			frame.historyUsable = false;
+		}
+	}
+
+	// a view the pass cannot draw ( too small, an image not made ) keeps a clear term
+	if( !gtaoPass->Render( commandList, _viewDef, frame ) )
+	{
+		commandList->clearTextureFloat( globalImages->ambientOcclusionImage[0]->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 1.f ) );
+	}
+
+	renderLog.CloseBlock();
+	renderLog.CloseMainBlock();
+	ResetGraphicsStateCache();
+}
+
+/*
 =========================================================================================================
 
 BACKEND COMMANDS
@@ -8717,7 +9029,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_SSAO );
 	}
-	if( r_useNewSsaoPass.GetBool() )
+	// ---- GTAO ( 2026-12-03 ): r_aoMethod 1; at 0 the two SSAO passes as before ----
+	if( r_aoMethod.GetInteger() == 1 )
+	{
+		DrawGtao( _viewDef );
+	}
+	// ---- GTAO end ----
+	else if( r_useNewSsaoPass.GetBool() )
 	{
 		DrawScreenSpaceAmbientOcclusion2( _viewDef );
 	}
@@ -8725,6 +9043,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		DrawScreenSpaceAmbientOcclusion( _viewDef );
 	}
+	AoDumpView( _viewDef );		// GTAO ( 2026-12-03 ): aoDump, of either method's term
 
 	//-------------------------------------------------
 	// render all light <-> geometry interactions to a depth buffer atlas

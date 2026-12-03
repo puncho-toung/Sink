@@ -1,0 +1,157 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 2026 Phillip Melnichenko
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+
+// gtao_temporal.cs.hlsl - GTAO's temporal filter ( GtaoPass.h ): the term averaged over the frames. Arithmetic of this
+// file, no library.
+//   Where a pixel was. Its view position goes through last frame's matrix ( the camera's move and turn ): that gives where
+//   on screen it was AND how far from the eye it was then, the two and a half dimensions of its motion.
+//   Rejection. Each of the four history texels round that place is taken only if last frame's depth there agrees with the
+//   distance the pixel must have had: what was hidden last frame, or belonged to another surface, has no history and
+//   starts again from this frame.
+//   Moving occlusion. A thing that moves on its own is not in the camera's matrix; its occlusion moves with it. The
+//   history is held inside the range of this frame's term round the pixel ( widened by the slack ), so the darkening a
+//   mover left behind is cut at once and does not trail it.
+//   Sharp in motion. The history's length is cut as the pixel's screen motion grows: each reprojection reads between
+//   texels and so blurs a little, and a long history would add those blurs into a smear.
+//   The checkerboard. With this filter on, the search shades the other half of the pixels each frame; a pixel it skipped
+//   this frame keeps its history ( held inside this frame's range ) and takes the fill's value only where it has none, so
+//   after two frames every pixel holds searched values and the fill's pattern is gone.
+// History, two 16-bit lanes: the term / 1.5, and the frames it holds / 255. Last frame's depth is last frame's _gtaoDepth:
+// the pass keeps two and writes them in turn.
+
+#include "vulkan.hlsli"
+#include "builtin/SSAO/gtao.inc.hlsl"
+
+// *INDENT-OFF*
+Texture2D<float>	t_AO		: register( t0 );	// this frame's term / 1.5
+Texture2D<float>	t_Center	: register( t1 );	// the shaded level's distance
+Texture2D<float2>	t_History	: register( t2 );	// last frame's history
+Texture2D<float>	t_PrevDepth	: register( t3 );	// last frame's shaded level
+SamplerState		s_Point		: register( s0 );
+VK_IMAGE_FORMAT( "rg16" ) RWTexture2D<float2>	u_History	: register( u0 );
+VK_IMAGE_FORMAT( "r8" ) RWTexture2D<float>	u_Out		: register( u1 );
+// *INDENT-ON*
+
+// x the term / 1.5, y the frames it holds
+float2 GtaoUnpackHistory( float2 stored )
+{
+	return float2( stored.x, floor( stored.y * 255.0 + 0.5 ) );
+}
+
+[numthreads( 8, 8, 1 )]
+void main( uint2 threadId : SV_DispatchThreadID )
+{
+	const int2 pixel = int2( threadId ) + g_Gtao.workParms.xy;
+	const float texelPixels = g_Gtao.depthParms.w;
+	const float2 invGrid = g_Gtao.imagePixelSize.zw;
+	const float2 gatherCenter = float2( pixel ) * invGrid;
+
+	// TL T / L C of the distance; and C R / B BR too of the term
+	const float4 depthUL = abs( t_Center.GatherRed( s_Point, gatherCenter ) );
+	const float4 visUL = t_AO.GatherRed( s_Point, gatherCenter );
+	const float4 visBR = t_AO.GatherRed( s_Point, gatherCenter, int2( 1, 1 ) );
+
+	const float viewspaceZ = depthUL.y;
+	const float current = visUL.y;
+
+	float result = current;
+	float frames = 0.0;
+	float added = 1.0;		// the frames this frame adds to the history
+
+	// the checkerboard's pixel the search skipped this frame ( its value is the fill's )
+	const bool filled = g_Gtao.workParms.z == GTAO_RES_CHECKER && ( ( ( pixel.x ^ pixel.y ^ g_Gtao.countParms.w ) & 1 ) != 0 );
+
+	[branch]
+	if( ( g_Gtao.countParms.z & GTAO_FLAG_HISTORY ) != 0 && viewspaceZ < g_Gtao.depthParms.y )
+	{
+		// where the pixel was, and how far from the eye
+		const float2 position = ( float2( pixel ) + 0.5 ) * texelPixels;
+		const float4 viewPos = float4( GtaoViewPos( position, viewspaceZ ), 1.0 );
+		const float4 prevClip = float4( dot( g_Gtao.reproject[0], viewPos ), dot( g_Gtao.reproject[1], viewPos ), dot( g_Gtao.reproject[2], viewPos ), dot( g_Gtao.reproject[3], viewPos ) );
+		const float prevDistance = prevClip.w;
+		const float2 prevUV = ( prevClip.xy / max( prevDistance, 1e-6 ) ) * float2( 0.5, -0.5 ) + 0.5;
+		const float2 prevPosition = float2( g_Gtao.viewRect.xy ) + prevUV * float2( g_Gtao.viewRect.zw );
+
+		[branch]
+		if( prevDistance > 0.0 && all( prevUV >= 0.0 ) && all( prevUV <= 1.0 ) )
+		{
+			// a history texel within one texel of the place may lie that much up or down the surface's slope
+			const float tolerance = g_Gtao.temporalParms.z * prevDistance + abs( viewspaceZ - depthUL.x ) + abs( viewspaceZ - depthUL.z );
+
+			const float2 texel = prevPosition / texelPixels - 0.5;
+			const float2 texel0 = floor( texel );
+			const float2 f = texel - texel0;
+			const int2 base = int2( texel0 );
+			const int2 gridMax = int2( round( 1.0 / invGrid ) ) - 1;
+
+			// the four texels round the place: last frame's distance there ( one gather ) and its history
+			const float4 prevDepth = abs( t_PrevDepth.GatherRed( s_Point, ( texel0 + 1.0 ) * invGrid ) );		// 01 11 10 00
+			const float2 h00 = GtaoUnpackHistory( t_History.Load( int3( clamp( base + int2( 0, 0 ), int2( 0, 0 ), gridMax ), 0 ) ) );
+			const float2 h10 = GtaoUnpackHistory( t_History.Load( int3( clamp( base + int2( 1, 0 ), int2( 0, 0 ), gridMax ), 0 ) ) );
+			const float2 h01 = GtaoUnpackHistory( t_History.Load( int3( clamp( base + int2( 0, 1 ), int2( 0, 0 ), gridMax ), 0 ) ) );
+			const float2 h11 = GtaoUnpackHistory( t_History.Load( int3( clamp( base + int2( 1, 1 ), int2( 0, 0 ), gridMax ), 0 ) ) );
+
+			float4 weights = float4( ( 1.0 - f.x ) * ( 1.0 - f.y ), f.x * ( 1.0 - f.y ), ( 1.0 - f.x ) * f.y, f.x * f.y );
+			const float4 distances = float4( prevDepth.w, prevDepth.z, prevDepth.x, prevDepth.y );
+			weights *= 1.0 - step( tolerance, abs( distances - prevDistance ) );
+			// a texel that holds no frame is no history
+			weights *= step( 0.5, float4( h00.y, h10.y, h01.y, h11.y ) );
+			const float weightSum = dot( weights, float4( 1.0, 1.0, 1.0, 1.0 ) );
+
+			[branch]
+			if( weightSum > 0.01 )
+			{
+				float history = dot( weights, float4( h00.x, h10.x, h01.x, h11.x ) ) / weightSum;
+				frames = dot( weights, float4( h00.y, h10.y, h01.y, h11.y ) ) / weightSum;
+
+				// the history's length, cut by the screen motion
+				const float motion = length( prevPosition - position );
+				const float mostFrames = lerp( g_Gtao.temporalParms.x, g_Gtao.mipParms.z, saturate( motion * g_Gtao.temporalParms.w ) );
+				frames = min( frames, mostFrames );
+
+				// inside this frame's range round the pixel
+				const float low = min( min( min( visUL.x, visUL.y ), min( visUL.z, visUL.w ) ), min( min( visBR.x, visBR.y ), visBR.z ) ) - g_Gtao.temporalParms.y;
+				const float high = max( max( max( visUL.x, visUL.y ), max( visUL.z, visUL.w ) ), max( max( visBR.x, visBR.y ), visBR.z ) ) + g_Gtao.temporalParms.y;
+				history = clamp( history, low, high );
+
+				if( filled )
+				{
+					result = history;
+					added = 0.0;
+				}
+				else
+				{
+					result = lerp( history, current, 1.0 / ( frames + 1.0 ) );
+				}
+			}
+		}
+	}
+
+	// the history: the term, and the frames it now holds ( a fill with no history counts as one, so it is replaced fast )
+	const float storedFrames = clamp( floor( frames + added + 0.5 ), 1.0, 255.0 );
+	u_History[pixel] = float2( saturate( result ), storedFrames * ( 1.0 / 255.0 ) );
+
+	// the last stage writes the finished term; before quarter resolution's upscale, the term as the other stages store it
+	u_Out[pixel] = ( g_Gtao.countParms.z & GTAO_FLAG_FINAL ) ? GtaoFinish( result * GTAO_TERM_SCALE, pixel ) : result;
+}

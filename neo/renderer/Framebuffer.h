@@ -159,6 +159,7 @@ struct globalFramebuffers_t
 	Framebuffer*				glowFBO[MAX_GLOW_BUFFERS];	// unused
 	Framebuffer*				transparencyFBO;			// unused
 	Framebuffer*				ambientOcclusionFBO[MAX_SSAO_BUFFERS];
+	Framebuffer*				gtaoMaskFBO;				// GTAO ( 2026-12-03 ): _gtaoMask against the prepass depth
 	Framebuffer*				csDepthFBO[MAX_HIERARCHICAL_ZBUFFERS];
 	Framebuffer*				geometryBufferFBO;
 	// ---- TRACK J ( WP-J32 ): SMAA's input and edges framebuffers removed ( plan row 367 ); smaaBlendFBO stays, the

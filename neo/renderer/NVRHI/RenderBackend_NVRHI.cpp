@@ -224,6 +224,9 @@ void idRenderBackend::Init()
 	commonPasses.Init( deviceManager->GetDevice() );
 	hiZGenPass = nullptr;
 	ssaoPass = nullptr;
+	gtaoPass = nullptr;		// GTAO ( 2026-12-03 )
+	aoDumpStaging = nullptr;
+	aoDumpFrame = -1;
 	volumetricFogPass = nullptr;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	supersamplePass = nullptr;	// TRACK J ( WP-J32 ): GL_StartFrame makes it while the images are above the window's size
@@ -2921,6 +2924,23 @@ void idRenderBackend::GL_StartFrame()
 			globalImages->ambientOcclusionImage[0]->GetTextureHandle() );
 	}
 
+	// ---- GTAO ( 2026-12-03 ): the pass lives while it is the method in use; its images wait for the first view and follow
+	// the render size from inside ( GtaoPass::MakeImages ) ----
+	{
+		extern idCVar r_aoMethod;
+		const bool gtaoWanted = r_useSSAO.GetBool() && r_aoMethod.GetInteger() == 1;
+		if( gtaoWanted && !gtaoPass )
+		{
+			gtaoPass = new GtaoPass( deviceManager->GetDevice(), &commonPasses );
+		}
+		else if( !gtaoWanted && gtaoPass )
+		{
+			delete gtaoPass;
+			gtaoPass = nullptr;
+		}
+	}
+	// ---- GTAO end ----
+
 	// ---- TRACK F: create the light-list buffers once per render size ( D69 ) ----
 	LightListCreateBuffers( 0, 0 );
 	// ---- END TRACK F ----
@@ -3446,6 +3466,16 @@ void idRenderBackend::ClearCaches()
 		ssaoPass = nullptr;
 	}
 
+	// ---- GTAO ( 2026-12-03 ) ----
+	if( gtaoPass )
+	{
+		delete gtaoPass;
+		gtaoPass = nullptr;
+	}
+	aoDumpStaging = nullptr;		// an aoDump not yet read is dropped with the images
+	aoDumpFrame = -1;
+	// ---- GTAO end ----
+
 	// ---- TRACK S: release the shadow cache's copy pipeline ----
 	ShadowCacheClearCaches();
 	// ---- END TRACK S ----
@@ -3685,6 +3715,9 @@ idRenderBackend::idRenderBackend()
 	// ---- END TRACK F ----
 	hiZGenPass = nullptr;
 	ssaoPass = nullptr;
+	gtaoPass = nullptr;		// GTAO ( 2026-12-03 )
+	aoDumpStaging = nullptr;
+	aoDumpFrame = -1;
 	volumetricFogPass = nullptr;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	// ---- TRACK J ( WP-J32 ): the shrink, made by GL_StartFrame only while the images are above the window's size; the

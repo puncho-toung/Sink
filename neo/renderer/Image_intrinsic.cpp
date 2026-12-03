@@ -362,6 +362,14 @@ static void R_AmbientOcclusionImage_ResNative( idImage* image, nvrhi::ICommandLi
 	image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, TD_R8F, nullptr, true, true );
 }
 
+// GTAO ( 2026-12-03 ): the exclusion mask, the scene's size
+static void R_GtaoMaskImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
+{
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true, false, 1 );
+}
+
 static void R_GeometryBufferImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
 	const uint sampleCount = 1;		// TRACK J ( WP-J17 ): always single-sampled; a multisampled main view draws its normals into this from its single-sampled prepass, as every view
@@ -1135,6 +1143,7 @@ void idImageManager::CreateIntrinsicImages()
 
 	ambientOcclusionImage[0] = ImageFromFunction( "_ao0", R_AmbientOcclusionImage_ResNative );
 	ambientOcclusionImage[1] = ImageFromFunction( "_ao1", R_AmbientOcclusionImage_ResNative );
+	gtaoMaskImage = ImageFromFunction( "_gtaoMask", R_GtaoMaskImage_ResNative );		// GTAO ( 2026-12-03 )
 
 	hierarchicalZbufferImage = ImageFromFunction( "_cszBuffer", R_HierarchicalZBufferImage_ResNative );
 
