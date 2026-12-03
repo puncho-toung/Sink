@@ -84,9 +84,11 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	m_WakeSetInputs[0] = m_WakeSetInputs[1] = NULL;
 	m_WakeFrame[0] = m_WakeFrame[1] = m_WakeFrame[2] = -1;
 	m_WakeCountRead = -1;
+	m_WakeZeroReads = 0;
 	m_WakeDiscardBefore = 0;
 	m_Sleeping = false;
 	m_ResolvedZero = false;
+	m_FreshTraced = false;		// review K-b, stage 2, 5
 
 	static const char* passSuffixes[4] = { "_depth0", "_depth", "_color0", "_color" };
 	static const char* passValues[4] = { "0", "1", "2", "3" };
@@ -302,18 +304,21 @@ static void SsrColorSizes( int viewWidth, int viewHeight, int sizes[SSR_COLOR_LE
 	}
 }
 
-bool SsrPass::MakeImages( int renderWidth, int renderHeight )
+bool SsrPass::MakeImages( int renderWidth, int renderHeight, bool traced )
 {
-	if( m_Depth && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight )
+	// review K-b, stage 2, 5: the images of this size are made ( m_RenderSize is set only when they are ); a view that traces
+	// adds the pyramid's, trace's and resolve's images to a chain a blood-only view made, and keeps them to the next release
+	// ( a map load or r_ssr 0, as K5b's ), so turning between a mirror and a pool makes nothing again
+	if( m_RenderSize[0] > 0 && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight )
 	{
-		return true;
+		return !traced || m_Depth || MakeTracedImages();
 	}
 	ReleaseImages();
 	if( renderWidth < 2 || renderHeight < 2 )
 	{
 		return false;
 	}
-	return MakeImagesAt( renderWidth, renderHeight );
+	return MakeImagesAt( renderWidth, renderHeight, traced );
 }
 
 /*
@@ -326,15 +331,24 @@ _ssrResolved dies ( its sets hold the image alive ). The programs, the constants
 */
 void SsrPass::ReleaseImages()
 {
+	const bool hadBoundImages = m_Resolved || m_Color;		// WP-K6 ( Neon's review, 2 ): asked before they are dropped
 	m_Depth = nullptr;
 	m_Color = nullptr;
 	m_Debug = nullptr;
 	// ---- TRACK K ( WP-K5 ) ----
 	// the engine's binding cache keeps the SSR twins' sets, which name _ssrResolved, for as long as it lives: it starts again
 	// when the image dies, as the fog pass's ReleaseVolume does ( Neon's review, 2 )
-	if( m_Resolved )
+	if( hadBoundImages )		// WP-K6: the blood stage's sets name the chain too
 	{
 		backEnd.bindingCache.Clear();
+		// WP-K6 ( Neon's design read, E ): the sets in hand hold the images too, and a new image may take the old one's address:
+		// the next draw builds its sets again
+		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
+		{
+			backEnd.currentBindingSets[i] = nullptr;
+		}
+		backEnd.ssrBloodChainLast = NULL;
+		backEnd.ResetGraphicsStateCache();
 	}
 	m_Trace = nullptr;
 	m_Resolved = nullptr;
@@ -355,6 +369,7 @@ void SsrPass::ReleaseImages()
 	m_ResolvedZero = false;
 	m_Sleeping = false;
 	m_WakeCountRead = -1;			// K5b form A: a new map or size counts again before it sleeps
+	m_WakeZeroReads = 0;
 	m_WakeDiscardBefore = tr.frameCount + 1;
 	m_WakeSet = nullptr;			// it names the scene's depth and G-buffer ( Neon's review of K5b, 3 )
 	m_WakeSetInputs[0] = m_WakeSetInputs[1] = NULL;
@@ -367,23 +382,13 @@ void SsrPass::ReleaseImages()
 SsrPass::MakeImagesAt
 ========================
 */
-bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight )
+bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight, bool traced )
 {
-	// the capacity: the sizes of a view that fills the render-size images ( SetViewSizes gives each view its own, never more )
-	SetViewSizes( renderWidth, renderHeight );
-
 	nvrhi::TextureDesc desc;
 	desc.dimension = nvrhi::TextureDimension::Texture2D;
 	desc.isUAV = true;
 	desc.initialState = nvrhi::ResourceStates::ShaderResource;
 	desc.keepInitialState = true;
-
-	desc.width = m_DepthSize[0][0];
-	desc.height = m_DepthSize[0][1];
-	desc.mipLevels = SSR_DEPTH_LEVELS;
-	desc.format = nvrhi::Format::R32_FLOAT;
-	desc.debugName = "_ssrDepth";
-	m_Depth = m_Device->createTexture( desc );
 
 	// the chain's levels round up ( ceil ), the hardware's mips round down, and each level has one more column and row, a
 	// copy of its last ( BuildColor ), so a filtered tap at the view's edge reads the edge and nothing past it: level 0 is
@@ -399,36 +404,70 @@ bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight )
 	desc.debugName = "_ssrColor";
 	m_Color = m_ColorSupported ? m_Device->createTexture( desc ) : nullptr;
 
-	// ---- TRACK K ( WP-K5 ): the trace's result at half the render size, the resolve's at the render size ----
-	desc.mipLevels = 1;
-	desc.format = nvrhi::Format::RGBA16_FLOAT;
-	desc.width = ( renderWidth + 1 ) / 2;
-	desc.height = ( renderHeight + 1 ) / 2;
-	desc.debugName = "_ssrTrace";
-	m_Trace = m_Device->createTexture( desc );
-	desc.width = renderWidth;
-	desc.height = renderHeight;
-	desc.debugName = "_ssrResolved";
-	m_Resolved = m_Device->createTexture( desc );
-	if( !m_Trace || !m_Resolved )
-	{
-		m_Depth = nullptr;
-	}
-	// ---- TRACK K end ----
-
-	if( !m_Depth || ( m_ColorSupported && !m_Color ) )
+	if( m_ColorSupported && !m_Color )
 	{
 		common->Warning( "SsrPass: the device could not make the reflections' images ( %i x %i )", renderWidth, renderHeight );
-		m_Depth = nullptr;
 		m_Color = nullptr;
 		m_Debug = nullptr;
-		m_Trace = nullptr;			// TRACK K ( WP-K5 )
-		m_Resolved = nullptr;
 		return false;
 	}
 	m_RenderSize[0] = renderWidth;
 	m_RenderSize[1] = renderHeight;
 	m_Fresh = true;
+	// review K-b, stage 2, 5: the pyramid's, trace's and resolve's images only for a view that traces
+	return !traced || MakeTracedImages();
+}
+
+/*
+========================
+SsrPass::MakeTracedImages
+
+Review K-b, stage 2, 5: the images a view that traces needs beside the chain, at the render size the chain was made for:
+the pyramid, the trace's result at half the render size and the resolve's at the render size. A view whose only reader is
+the blood stage needs none of them ( the stage reads the chain, the engine's depth and normals ): 22.6 MB at 1920 x 1080,
+89.7 MB at 3840 x 2160 not held in a map with blood and no tagged material
+========================
+*/
+bool SsrPass::MakeTracedImages()
+{
+	// the capacity: the sizes of a view that fills the render-size images ( SetViewSizes gives each view its own, never more )
+	SetViewSizes( m_RenderSize[0], m_RenderSize[1] );
+
+	nvrhi::TextureDesc desc;
+	desc.dimension = nvrhi::TextureDimension::Texture2D;
+	desc.isUAV = true;
+	desc.initialState = nvrhi::ResourceStates::ShaderResource;
+	desc.keepInitialState = true;
+
+	desc.width = m_DepthSize[0][0];
+	desc.height = m_DepthSize[0][1];
+	desc.mipLevels = SSR_DEPTH_LEVELS;
+	desc.format = nvrhi::Format::R32_FLOAT;
+	desc.debugName = "_ssrDepth";
+	m_Depth = m_Device->createTexture( desc );
+
+	// ---- TRACK K ( WP-K5 ): the trace's result at half the render size, the resolve's at the render size ----
+	desc.mipLevels = 1;
+	desc.format = nvrhi::Format::RGBA16_FLOAT;
+	desc.width = ( m_RenderSize[0] + 1 ) / 2;
+	desc.height = ( m_RenderSize[1] + 1 ) / 2;
+	desc.debugName = "_ssrTrace";
+	m_Trace = m_Device->createTexture( desc );
+	desc.width = m_RenderSize[0];
+	desc.height = m_RenderSize[1];
+	desc.debugName = "_ssrResolved";
+	m_Resolved = m_Device->createTexture( desc );
+	// ---- TRACK K end ----
+
+	if( !m_Depth || !m_Trace || !m_Resolved )
+	{
+		common->Warning( "SsrPass: the device could not make the reflections' images ( %i x %i )", m_RenderSize[0], m_RenderSize[1] );
+		m_Depth = nullptr;
+		m_Trace = nullptr;
+		m_Resolved = nullptr;
+		return false;
+	}
+	m_FreshTraced = true;
 	return true;
 }
 
@@ -490,14 +529,14 @@ padding ), each level after it from the one before. NVRHI puts the barrier betwe
 reads ( one mip a binding, each tracked apart ). The images' first use clears them whole
 ========================
 */
-bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport )
+bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced )
 {
 	if( !m_Valid || hiZ == NULL )
 	{
 		return false;
 	}
 	const nvrhi::TextureDesc& hiZDesc = hiZ->getDesc();
-	if( !MakeImages( hiZDesc.width, hiZDesc.height ) )
+	if( !MakeImages( hiZDesc.width, hiZDesc.height, traced ) )
 	{
 		return false;
 	}
@@ -514,20 +553,26 @@ bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ
 	commandList->beginMarker( "SSR_Depth" );
 	if( m_Fresh )
 	{
-		commandList->clearTextureFloat( m_Depth, nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
 		if( m_Color )
 		{
 			commandList->clearTextureFloat( m_Color, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		}
+		m_Fresh = false;
+	}
+	if( m_FreshTraced )		// review K-b, stage 2, 5: made apart from the chain's
+	{
+		commandList->clearTextureFloat( m_Depth, nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
 		// TRACK K ( WP-K5 ): the trace's and the resolve's images start empty ( no reflection )
 		commandList->clearTextureFloat( m_Trace, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-		m_Fresh = false;
+		m_FreshTraced = false;
 		m_ResolvedZero = true;
 	}
-	if( m_Sleeping )
+	// K5b form A: asleep, the pyramid waits; review K-b, stage 2, 5: a view that does not trace builds none ( the blood stage
+	// reads the chain and the engine's own depth )
+	if( m_Sleeping || !traced )
 	{
-		commandList->endMarker();		// K5b form A: asleep, the pyramid waits
+		commandList->endMarker();
 		return true;
 	}
 	for( int level = 0; level < SSR_DEPTH_LEVELS; level++ )
@@ -744,12 +789,18 @@ trace's own first test ), summed a wave at a time and read back three frames lat
 pass three frames later, and the chain it needs one frame after that
 ========================
 */
+// review K-b ( Carbon 2 ): it falls asleep only after this many counts of 0 in a row, one TAA jitter cycle and more, so a thin
+// smooth surface that the jitter puts on a traced pixel in some phases only does not wake and sleep in turn ( a pulse on a
+// still camera ); it still wakes at the first count above 0
+static const int SSR_SLEEP_AFTER_ZERO_READS = 8;
+
 void SsrPass::DecideSleep( bool idleSkip )
 {
-	m_Sleeping = idleSkip && m_WakeCountRead == 0;
+	m_Sleeping = idleSkip && m_WakeCountRead == 0 && m_WakeZeroReads >= SSR_SLEEP_AFTER_ZERO_READS;
 	if( !idleSkip && m_WakeCountRead >= 0 )
 	{
 		m_WakeCountRead = -1;
+		m_WakeZeroReads = 0;
 		m_WakeDiscardBefore = tr.frameCount + 1;
 	}
 }
@@ -1204,6 +1255,7 @@ void SsrPass::Poll( int frameIndex )
 				if( count != NULL )
 				{
 					m_WakeCountRead = ( int )Min( count[0], 0x7fffffffu );
+					m_WakeZeroReads = ( m_WakeCountRead == 0 ) ? m_WakeZeroReads + 1 : 0;		// review K-b ( Carbon 2 )
 					m_Device->unmapBuffer( m_WakeStaging[i] );
 					newest = m_WakeFrame[i];
 				}
@@ -1305,13 +1357,16 @@ The switches and the commands ( track K's names, plan row 322; the blood stage's
 ================================================================================================
 */
 
-idCVar r_ssr( "r_ssr", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections: 1 traces them in a main view that shows a material with the keyword ssr ( its roughness in the G-buffer, the nearest-depth pyramid, the trace, the resolve, the forward's tap and the colour chain ); with none in view nothing is recorded. 0 = none: every material draws its probe reflection as before" );
+idCVar r_ssr( "r_ssr", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "screen-space reflections ( the menu's Screen Reflections, archived since WP-K6 ): 1 traces them in a main view that shows a material with the keyword ssr ( its roughness in the G-buffer, the nearest-depth pyramid, the trace, the resolve, the forward's tap and the colour chain ); with none in view nothing is recorded. 0 = none: every material draws its probe reflection as before" );
 idCVar r_ssrDebug( "r_ssrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections over the view, in a view that traces them: 1 the roughness the G-buffer wrote ( grey; green under the cutoff 0.6; dark blue for 1, an untagged material ), 2 the depth pyramid, 3 the colour chain, at r_ssrDebugLevel; 4 the resolved reflection, 5 its coverage, 6 the half-size trace", 0, 6 );
 // ---- TRACK K ( WP-K5 ) ----
 idCVar r_ssrRoughnessCutoff( "r_ssrRoughnessCutoff", "0.6", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "screen-space reflections: a pixel of a tagged material rougher than this keeps its probe reflection; a fade of 0.1 below it hands over ( the owner's floor, 0.6 )", 0.0f, 1.0f );
 idCVar r_ssrTestHitPosition( "r_ssrTestHitPosition", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K5: the trace writes each ray's hit position ( render-origin relative ) and confidence in place of its colour, for ssrDump; the picture is then wrong" );
-idCVar r_ssrIdleSkip( "r_ssrIdleSkip", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections, form A ( the idle skip ): 1 counts each tracing view's smooth tagged pixels and, while the count read back three frames later is 0, lets the pyramid, the trace, the resolve and the colour chain wait ( the reflection then shows the probe for about four frames after a smooth pixel appears ); 0 = always on, as before" );
+idCVar r_ssrIdleSkip( "r_ssrIdleSkip", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections, form A ( the idle skip ): 1 counts each tracing view's smooth tagged pixels and, once eight counts in a row read back three frames later are 0, lets the pyramid, the trace, the resolve and the colour chain wait ( the reflection then shows the probe for about four frames after a smooth pixel appears ); 0 = always on, as before" );
 idCVar r_ssrTraceSteps( "r_ssrTraceSteps", "48", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections: the most steps of one ray's march; a ray that runs out keeps the probe", 1, 256 );
+// TRACK K ( WP-K6 ): the blood stage's strength ( defect 5 of the skill's list ), a look the owner compares. Review K-b, 4d:
+// 0 ( the old curve ) by default; the owner ordered the stage "repaired and moved to the chain" ( K-15 ( a ) ), not a new strength
+idCVar r_ssrBloodTone( "r_ssrBloodTone", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the blood stage's reflection strength ( texgen reflect2 ): 0 the old curve ( sRGBToLinearRGB of the reflection, clamped at 1; the default ); 1 a non-metal's Fresnel ( Schlick roughness form, F0 0.04, at most 0.85 at grazing, the horizon fade ) on the linear reflection, as the forward shader weights any non-metal", 0, 1 );
 // ---- TRACK K end ----
 idCVar r_ssrTestScrub( "r_ssrTestScrub", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K4: the colour chain's first reduction reads a NaN at pixel ( 0, 0 ), +Inf at ( 2, 0 ) and -1 at ( 4, 0 ) of the frame, which its scrub must turn into 0, the ceiling and 0" );
 idCVar r_ssrDebugLevel( "r_ssrDebugLevel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "r_ssrDebug's level: the depth pyramid's pixel level 0 ( the depth ) to 7, the colour chain's 0 to 5", 0, 7 );
@@ -1353,6 +1408,26 @@ static int64 SsrImageBytes( const nvrhi::TextureDesc& desc, int bytesPerTexel )
 		bytes += int64( Max( 1u, desc.width >> level ) ) * int64( Max( 1u, desc.height >> level ) ) * bytesPerTexel;
 	}
 	return bytes;
+}
+
+// TRACK K ( WP-K6 ): the bytes PrintImages sums, for the HUD's SSR row
+int64 SsrPass::HeldBytes() const
+{
+	const nvrhi::ITexture* images[5] = { m_Depth, m_Color, m_Debug, m_Trace, m_Resolved };
+	const int bytesPerTexel[5] = { 4, 4, 4, 8, 8 };
+	int64 total = 0;
+	for( int i = 0; i < 5; i++ )
+	{
+		if( images[i] != NULL )
+		{
+			total += SsrImageBytes( images[i]->getDesc(), bytesPerTexel[i] );
+		}
+	}
+	if( m_CensusBuffer )
+	{
+		total += int64( m_CensusBuffer->getDesc().byteSize ) + ( m_CensusStaging ? int64( m_CensusStaging->getDesc().byteSize ) : 0 );
+	}
+	return total;
 }
 
 void SsrPass::PrintImages() const
@@ -1453,6 +1528,8 @@ CONSOLE_COMMAND_SHIP( ssrImages, "prints each image the screen-space reflections
 SsrPass::ImagesCommand
 ========================
 */
+void R_SsrLastFrameCounts( int counts[4] );		// TRACK K ( WP-K6 ): RenderBackend.cpp
+
 void SsrPass::ImagesCommand()
 {
 	if( backEnd.ssrPass == NULL )
@@ -1463,6 +1540,10 @@ void SsrPass::ImagesCommand()
 	{
 		backEnd.ssrPass->PrintImages();
 	}
+	// TRACK K ( WP-K6 ): the last frame's first copies of the screen into _currentRender and its blood stages
+	int counts[4];
+	R_SsrLastFrameCounts( counts );
+	common->Printf( "ssrImages: last frame: scene copies %i, 3D views without one %i; blood stages with the chain %i, with the probe alone %i\n", counts[0], counts[1], counts[2], counts[3] );
 #if defined( __linux__ )
 	R_PrintDrmMemory();
 #endif

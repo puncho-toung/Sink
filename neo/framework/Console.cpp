@@ -799,6 +799,22 @@ float idConsoleLocal::DrawFPS( float y )
 								commonLocal.stats_backend.c_lightDiffMean, commonLocal.stats_backend.c_lightDiffMax, commonLocal.stats_backend.c_lightDiffLegacyMean );
 		}
 		// ---- END TRACK F ----
+		// ---- TRACK K ( WP-K6 ): the reflections' row. The main view: off, chain ( blood in view: the pyramid and the chain,
+		// no trace ) or trace ( a material with the keyword ssr ); whether last frame's chain was valid; blood stages drawn with
+		// the chain / with the probe alone; the pass's images; the frame's first copies of the screen into _currentRender
+		// ( a portal sky's reader ) and the views that made none ----
+		{
+			const backEndCounters_t& ssr = commonLocal.stats_backend;
+			if( ssr.c_ssrView > 0 || ssr.c_ssrImageKiB > 0 || ssr.c_ssrSceneCopies > 0 || ssr.c_ssrBloodProbe > 0 )
+			{
+				static const char* ssrViewNames[3] = { "off", "chain", "trace" };
+				ImGui::TextColored( colorLtGrey, "SSR: view:%s chain:%s blood:%i/%i images:%.1f MB sceneCopy:%i skipped:%i",
+									ssrViewNames[ idMath::ClampInt( 0, 2, ssr.c_ssrView ) ], ssr.c_ssrChainValid ? "valid" : "none",
+									ssr.c_ssrBloodStages, ssr.c_ssrBloodStages + ssr.c_ssrBloodProbe, ssr.c_ssrImageKiB / 1024.0f,
+									ssr.c_ssrSceneCopies, ssr.c_ssrSceneCopiesSkipped );
+			}
+		}
+		// ---- TRACK K end ----
 		// ---- TRACK V: HUD rows ----
 		// V5 ( D21 ): the frame's fog lights: those the froxel fog drew as media and those the fog pass drew ( beyond the fog's
 		// reach, a texture matrix, "volumetric" 2, another spectrum, a parallel fog light, or a view without the froxel fog )

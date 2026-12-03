@@ -101,12 +101,22 @@ float	SSR_Distance( float deviceZ )		// the distance in front of the eye ( clip 
 
 float	SsrLoadDepth0( int2 pixel )			// a view pixel's depth
 {
-	return t_Depth0.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) );
+	// review K-b ( Carbon 1 ): the view weapon's squeezed depth ( above 0.75, BloomPass's bound ) is the far plane here: a ray
+	// passes behind the weapon, never hits it, and its colour is never fetched ( the pyramid, ssr_reduce.cs.hlsl, agrees )
+	const float z = t_Depth0.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) );
+	return ( z > 0.75 ) ? SSR_DEPTH_FAR : z;
 }
 
 float4	SsrLoadNormalRoughness( int2 pixel )		// xyz the unit normal ( up where the stored one is degenerate ), w the roughness: one load
 {
 	const float4 g = t_Normals.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) );
+	// review K-b ( the Qwen wave, Neon's NEW-1 ): a pixel no lit stage wrote ( an emissive-only panel, a screen ) holds the clear,
+	// rgb 0, which decodes to ( -1, -1, -1 ), not to nothing: the stored value is tested before the decode, as the blood stage
+	// does ( 3e8f71bc ). No normal is ( 0, 0, 0 ): a hit there faces no way ( SsrAcceptHit takes it ) and has no plane to move to
+	if( dot( g.rgb, g.rgb ) <= 1e-4 )
+	{
+		return float4( 0.0, 0.0, 0.0, g.a );
+	}
 	const float3 n = g.rgb * 2.0 - 1.0;
 	const float len = length( n );
 	return float4( ( len > 1e-4 ) ? n / len : float3( 0.0, 0.0, 1.0 ), g.a );
@@ -211,11 +221,16 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 		const float2 exitPlane = ( cell + exitSide ) * size + overshoot;
 		const float2 te = ( exitPlane - o.xy ) * invD.xy;
 		const float tExit = min( te.x, te.y );
-		const float tSurface = SSR_MovesAway( d.z ) ? ( surfaceZ - o.z ) * invD.z : 3.4e38;
+		// review K-b ( Neon 1, 2 ): a ray whose depth step lies inside SsrSafeRcp's clamp ( |d.z| <= 1e-7 ) does not reach a
+		// surface by depth ( its clamped reciprocal put the crossing BEFORE t ), and a crossing never lies before t; the cell
+		// is left at its exact exit, not the overshot one, so a crossing in the overshoot strip belongs to the next cell
+		const float tSurface = ( d.z < -1e-7 ) ? max( ( surfaceZ - o.z ) * invD.z, t ) : 3.4e38;
+		const float2 teExact = ( ( cell + exitSide ) * size - o.xy ) * invD.xy;
+		const float tExitExact = min( teExact.x, teExact.y );
 
 		if( SSR_IsNearer( p.z, surfaceZ ) )
 		{
-			if( tExit < tSurface )
+			if( tExitExact < tSurface )
 			{
 				t = tExit;
 				int up = min( level + 1, maxLevel );
@@ -408,7 +423,27 @@ float4	SsrTrace( int2 h )
 				const float dt = -f / slope;
 				const float2 move = d.xy * dt;
 				// within 1.5 pixels and on the ray between its start and its end ( Neon's review of K5b, 4 )
-				if( dot( move, move ) <= 2.25 && hitT + dt >= 0.0 && hitT + dt <= 1.0 )
+				bool onPlane = dot( move, move ) <= 2.25;
+				// ---- TRACK K ( review K-b, stage 2, 2 ): a mirror's ray meets a floor at a grazing angle with nearly the floor's
+				// depth slope on the screen, so the true crossing can lie 1.6 to 8 pixels along the ray ( either way ) from the
+				// box hit; refused, the gap was taken where the hit sat in its texel, which repeats with the floor's texel grid:
+				// the faint arcs at a mirror pillar's foot. A longer move is taken when the texel it lands on lies on the same
+				// plane: its centre depth within a tenth of the thickness of the plane's there, and the same normal ----
+				if( !onPlane )
+				{
+					const float2 land = hit.xy + move;
+					if( all( land >= 0.0 ) && all( land < g_Ssr.viewSize.xy ) )
+					{
+						const int2 landTexel = int2( floor( land ) );
+						const float landZ = SsrLoadDepth0( landTexel );
+						const float planeZ = sceneZ + a * ( float( landTexel.x ) + 0.5 - centre.x ) + b * ( float( landTexel.y ) + 0.5 - centre.y );
+						onPlane = landZ > SSR_DEPTH_FAR && planeZ > SSR_DEPTH_FAR
+								  && abs( SSR_Distance( landZ ) - SSR_Distance( planeZ ) ) < 0.1 * SsrThickness( SSR_Distance( sceneZ ) )
+								  && dot( SsrLoadNormalRoughness( landTexel ).xyz, hitNormal ) > 0.99;
+					}
+				}
+				// ---- TRACK K end ----
+				if( onPlane && hitT + dt >= 0.0 && hitT + dt <= 1.0 )
 				{
 					hitAt = hit + d * dt;
 				}

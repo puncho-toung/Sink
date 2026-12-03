@@ -138,8 +138,9 @@ public:
 		m_ColorFrame = -1;
 	}
 
-	// the pyramid from hiZ's mip 0 ( _cszBuffer, the render size )
-	bool					BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport );
+	// the pyramid from hiZ's mip 0 ( _cszBuffer, the render size ); review K-b, stage 2, 5: traced false ( a view whose only
+	// reader is the blood stage ) sets the view's sizes and makes the chain's image alone: no pyramid, no trace or resolve image
+	bool					BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced );
 	// the chain from the frame the tonemap or the shrink reads; frameIndex is the back end's frame counter
 	bool					BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex );
 	// r_ssrDebug's picture at the render size; NULL where it could not be drawn
@@ -174,6 +175,7 @@ public:
 	// next view that traces makes them again; ssrImages prints what the pass holds ----
 	void					ReleaseImages();
 	void					PrintImages() const;
+	int64					HeldBytes() const;		// WP-K6: what PrintImages sums ( the HUD's SSR row )
 	static void				ImagesCommand();		// ssrImages: the back end's pass ( a friend of the back end )
 	// form A, the idle skip ( r_ssrIdleSkip, 0 by default ): a half-size count of the view's smooth tagged pixels, read back
 	// three frames later; while the last count read is 0 the pyramid, the trace, the resolve and the chain wait ----
@@ -226,8 +228,9 @@ public:
 	void					Poll( int frameIndex );
 
 private:
-	bool					MakeImages( int renderWidth, int renderHeight );
-	bool					MakeImagesAt( int renderWidth, int renderHeight );		// TRACK K ( K5b ): after ReleaseImages
+	bool					MakeImages( int renderWidth, int renderHeight, bool traced );
+	bool					MakeImagesAt( int renderWidth, int renderHeight, bool traced );		// TRACK K ( K5b ): after ReleaseImages
+	bool					MakeTracedImages();		// review K-b, stage 2, 5: _ssrDepth, _ssrTrace, _ssrResolved at the render size
 	void					SetViewSizes( int viewWidth, int viewHeight );
 	nvrhi::BindingSetHandle	ReduceSet( int pass, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int destMip );
 
@@ -265,6 +268,7 @@ private:
 	int								m_WakeFrame[3];			// the frame each was copied in, -1 none
 	int								m_WakeDiscardBefore;	// copies of earlier frames are not read ( a reset )
 	int								m_WakeCountRead;		// the last count read back, -1 none yet
+	int								m_WakeZeroReads;		// review K-b ( Carbon 2 ): counts of 0 read in a row; it sleeps after SSR_SLEEP_AFTER_ZERO_READS
 	bool							m_Sleeping;
 	bool							m_ResolvedZero;			// _ssrResolved holds 0 since its last clear
 	// ---- TRACK K end ----
@@ -280,7 +284,8 @@ private:
 	int								m_ColorViewport[4];		// the view it was made for
 	int								m_ViewSize[2];			// this frame's view: its size, the levels' sizes follow it
 	int								m_ViewOrigin[2];
-	bool							m_Fresh;				// the images are not cleared yet
+	bool							m_Fresh;				// the chain's image is not cleared yet
+	bool							m_FreshTraced;			// review K-b, stage 2, 5: the pyramid's, trace's and resolve's are not
 	bool							m_ColorSupported;		// R11G11B10 as an unordered access view
 
 	// binding sets by their inputs; dropped whenever the images are made again

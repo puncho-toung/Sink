@@ -467,7 +467,10 @@ void idPlayerView::SingleView( const renderView_t* view, idMenuHandler_HUD* hudM
 			portalView.vieworg = skyEnt->GetPhysics()->GetOrigin();
 		}
 		gameRenderWorld->RenderScene( &portalView );
-		renderSystem->CaptureRenderToImage( "_currentRender" );
+		// TRACK K ( review K-b, stage 2, 4 ): into the portal sky's own picture, which the sky's stages bind for _currentRender
+		// ( the renderer's CopyRender and SetCurrentImage ): nothing that writes _currentRender before the main view can
+		// overwrite it
+		renderSystem->CaptureRenderToImage( "_portalSkyRender" );
 
 		hackedView.forceUpdate = true;				// FIX: for smoke particles not drawing when portalSky present
 	}

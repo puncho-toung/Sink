@@ -1026,6 +1026,7 @@ struct viewDef_t
 	// ---- END TRACK J ----
 	// ---- TRACK K ( WP-K4 ) ----
 	bool				ssrSurfaces;			// a surface of the view has a material with the keyword "ssr" and is not translucent ( set by R_LinkDrawSurfToView, cleared by R_RenderView )
+	bool				ssrBlood;				// WP-K6: a surface of the view draws the blood stage ( reflect2 over bump ), which reads the chain ( the same )
 	// ---- TRACK K end ----
 	// ---- TRACK J ( WP-J17 ): the view's projection takes TAA's jitter: the frame runs TAA and the view is not a capture
 	// ( R_SetupProjectionMatrix; the offset itself may be 0 at r_taaJitter 0 ). The shadow filter rotates and SSAO reads the
@@ -2127,6 +2128,12 @@ class Framebuffer* R_SupersampleSceneCopy();
 // before the image is purged or deleted; the units take _currentRender ( RenderBackend_NVRHI.cpp )
 void R_ForgetBoundImage( idImage* image );
 // ---- END TRACK J ----
+// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's own picture ( _portalSkyRender, _currentRender's form ) and its
+// framebuffer, made at the first capture of a portal sky; purged with the images it is sized by ( a resize, vid_restart ),
+// deleted at Shutdown ( Framebuffer_NVRHI.cpp ). NULL where the device could not make it ----
+class Framebuffer* R_PortalSkyCopy();
+void R_PortalSkyFree( bool deleteImage );
+// ---- TRACK K end ----
 // ---- TRACK J ( WP-J28 ) ----
 // whether a light-grid atlas was reloaded since the last time asked ( RenderWorld_lightgrid.cpp ); the back end drops the
 // binding sets that still hold the old textures ( RenderBackend_NVRHI.cpp )

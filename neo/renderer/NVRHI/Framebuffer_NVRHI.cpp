@@ -268,6 +268,54 @@ Framebuffer* R_SupersampleSceneCopy()
 }
 // ---- END TRACK J ----
 
+// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's own picture. PlayerView captures the sky view into it
+// ( CaptureRenderToImage( "_portalSkyRender" ), CopyRender ), and a portal-sky stage that maps _currentRender binds it
+// ( idRenderBackend::SetCurrentImage ) in the frame it was captured, black in any other. _currentRender's form ( its size and
+// format, R_HDR_RGBA16FImage_ResNative ), so the sky's picture is the one the capture into _currentRender gave. Made at the
+// first capture, so a map without a portal sky pays nothing; the object kept until Shutdown so no pointer to it dangles ----
+void R_PortalSkyFree( const bool deleteImage )
+{
+	idImage* image = globalFramebuffers.portalSkyImage;
+	globalFramebuffers.portalSkyFBO = NULL;		// deleted with the framebuffer list, or here
+	if( image == NULL )
+	{
+		return;
+	}
+	R_ForgetBoundImage( image );
+	if( deleteImage )
+	{
+		delete image;
+		globalFramebuffers.portalSkyImage = NULL;
+	}
+	else
+	{
+		image->PurgeImage();
+	}
+}
+
+Framebuffer* R_PortalSkyCopy()
+{
+	if( globalFramebuffers.portalSkyFBO != NULL )
+	{
+		return globalFramebuffers.portalSkyFBO;
+	}
+	if( globalFramebuffers.portalSkyImage == NULL )
+	{
+		globalFramebuffers.portalSkyImage = new idImage( "_portalSkyRender" );
+		globalFramebuffers.portalSkyImage->DeferredPurgeImage();		// made here, never loaded from a file
+	}
+	globalFramebuffers.portalSkyImage->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
+	if( !globalFramebuffers.portalSkyImage->GetTextureHandle() )
+	{
+		return NULL;
+	}
+	globalFramebuffers.portalSkyFBO = new Framebuffer( "_portalSky",
+			nvrhi::FramebufferDesc()
+			.addColorAttachment( globalFramebuffers.portalSkyImage->GetTextureHandle() ) );
+	return globalFramebuffers.portalSkyFBO;
+}
+// ---- TRACK K end ----
+
 void Framebuffer::Shutdown()
 {
 	framebuffers.DeleteContents( true );
@@ -281,6 +329,7 @@ void Framebuffer::Shutdown()
 	R_SupersampleFreeSceneCopy( true );
 	R_SupersampleResetHeld();
 	// ---- END TRACK J ----
+	R_PortalSkyFree( true );		// TRACK K ( review K-b, stage 2, 4 )
 }
 
 void Framebuffer::ResizeFramebuffers( bool reloadImages )
@@ -303,6 +352,7 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 	R_SupersampleFreeSceneCopy( false );
 	R_SupersampleImagesMade();
 	// ---- END TRACK J ----
+	R_PortalSkyFree( false );		// TRACK K ( review K-b, stage 2, 4 ): made again at the next capture, at the new size
 
 	uint32_t backBufferCount = deviceManager->GetBackBufferCount();
 	globalFramebuffers.swapFramebuffers.Resize( backBufferCount );

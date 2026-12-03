@@ -495,6 +495,9 @@ private:
 	bool							ssrView;
 	bool							ssrCensusView;
 	bool							ssrRoughSurf;
+	bool							ssrChainView;			// WP-K6: ssrView, or a view whose blood stage reads the chain ( the pyramid and the chain, no trace )
+	nvrhi::ITexture*				ssrBloodChain;			// WP-K6: the chain the blood stage in hand binds at t1 ( PrepareStageTexturing ), else NULL
+	nvrhi::ITexture*				ssrBloodChainLast;		// WP-K6: the t1 the last blood draw named; a change forces the sets to be built again
 	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
 	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
 	void							SsrViewEnd( const viewDef_t* _viewDef );
@@ -503,6 +506,14 @@ private:
 	// ---- TRACK K ( WP-K5 ): the trace and the resolve after the G-buffer of a view that traces ( or the resolved image cleared
 	// where the chain is not last frame's ); DrawSingleInteraction then binds a tagged opaque draw's SSR twin ----
 	void							SsrTraceView( const viewDef_t* _viewDef );
+	// ---- TRACK K end ----
+	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
+	// cleared at the frame's start ), the picture holds a capture of this map ( portalSkyValid: cleared at a map load whose
+	// frame captured none ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is that
+	// picture, the last capture where the game drew no sky view this frame, black before the map's first ( SetCurrentImage ) ----
+	bool							portalSkyCaptured;
+	bool							portalSkyValid;
+	bool							portalSkyStage;
 	// ---- TRACK K end ----
 	// a scaled view copied the screen into the scene's copy ( globalFramebuffers.sceneCopyImage ): until the view's end
 	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )

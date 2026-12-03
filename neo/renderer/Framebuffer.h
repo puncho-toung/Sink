@@ -172,6 +172,12 @@ struct globalFramebuffers_t
 	Framebuffer*				sceneCopyFBO;
 	idImage*					sceneCopyImage;
 	// ---- END TRACK J ----
+	// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's capture, an image of its own so that nothing writing
+	// _currentRender between the capture and the sky's draw ( a subview's post-process copy, r_supersampleCopyAlways ) can
+	// overwrite it ( R_PortalSkyCopy ). Not an image of the image manager's list; NULL until a portal sky is captured ----
+	Framebuffer*				portalSkyFBO;
+	idImage*					portalSkyImage;
+	// ---- TRACK K end ----
 	// ---- TRACK J ( WP-J17 ): MSAA, made only while the frame asks for it ( r_antiAliasing 3 or 4, R_MsaaHeldSamples above
 	// 1; never above factor 1 ). The main view draws its prepass, lit passes, stages, translucents, particles, fog apply and
 	// fog lights into multisampled twins of _currentRenderHDR, _currentDepth and _glowMask ( their formats at their size;

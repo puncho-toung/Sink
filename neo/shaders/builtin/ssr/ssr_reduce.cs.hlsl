@@ -71,7 +71,15 @@ float SsrDepthChild( int2 s )
 {
 #if PASS == 0
 	// the render-size depth; outside it the far plane, so the padding is never the nearest surface
-	return ( s.x < g_Reduce.srcSize.x && s.y < g_Reduce.srcSize.y ) ? t_Source.Load( int3( g_Reduce.origin.xy + s, 0 ) ) : DEPTH_CONVENTION_CLEAR;
+	// review K-b ( Carbon 1 ): the view weapon's depth ( squeezed into the nearest quarter of the range, BloomPass's bound; the
+	// world is never that near ) counts as the far plane, so a coarse cell over the weapon does not hold every ray to single
+	// steps behind it; the trace's level 0 treats it so too ( ssr_trace.cs.hlsl, SsrLoadDepth0 )
+	const float z = ( s.x < g_Reduce.srcSize.x && s.y < g_Reduce.srcSize.y ) ? t_Source.Load( int3( g_Reduce.origin.xy + s, 0 ) ) : DEPTH_CONVENTION_CLEAR;
+#if ID_REVERSED_Z
+	return ( z > 0.75 ) ? DEPTH_CONVENTION_CLEAR : z;
+#else
+	return ( z < 0.25 ) ? DEPTH_CONVENTION_CLEAR : z;
+#endif
 #else
 	return t_Source.Load( int3( s, 0 ) );
 #endif
