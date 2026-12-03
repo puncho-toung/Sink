@@ -507,7 +507,15 @@ void main( PS_IN fragment, out PS_OUT result )
 		jitter = lerp( 1.0, InterleavedGradientNoiseAnim( fragment.position.xy, pc.rpJitterTexScale.z ), pc.rpGlobalLightOrigin.w );
 	}
 
-	if( vDotR <= 0 && startOnSurface )
+	// the surface under the start ( the G-buffer's normal, in view space ): a ray the bump turns below it would hit that
+	// surface itself; such rays are not traced, and a hit must lie in front of that plane ( on the rig: rows of self-hits,
+	// stripes on blood on a slope )
+	const float3 startNormalRaw = t_ScreenNormals.Load( int3( int2( fragment.position.xy ), 0 ) ).xyz;
+	float3 startNormal = startNormalRaw * 2.0 - 1.0;
+	startNormal = float3( dot3( pc.rpModelViewMatrixX, startNormal ), dot3( pc.rpModelViewMatrixY, startNormal ), dot3( pc.rpModelViewMatrixZ, startNormal ) );
+	const bool hasStartNormal = dot( startNormalRaw, startNormalRaw ) > 1e-4;
+	startNormal = hasStartNormal ? normalize( startNormal ) : viewNormal;
+	if( vDotR <= 0 && startOnSurface && dot( rayDir, startNormal ) > 0.02 )
 	{
 		intersection = TraceScreenSpaceRay(
 						   rayStart,
@@ -527,6 +535,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	if( intersection && texelFetch( t_Depth, hitTexel, 0 ).r > 0.0 )
 	{
 		hitPoint = ReconstructPositionCS( int2( hitPixel ) );
+		// in front of the start's own plane by more than a unit and a hundredth of the distance, else a self-hit
+		intersection = dot( hitPoint - rayStart, startNormal ) > 1.0 + 0.01 * length( rayStart );
+	}
+	if( intersection )
+	{
 		// the hit in last frame's picture: through last frame's matrix into the chain's view ( ssr_trace.cs.hlsl )
 		const float4 hitCS = float4( hitPoint, 1.0 );
 		const float4 prevClip = float4( dot( pc.rpShadowMatrices[8], hitCS ), dot( pc.rpShadowMatrices[9], hitCS ),
