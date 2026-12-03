@@ -2740,7 +2740,7 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 							outside += band[p] ? 0 : 1;
 						}
 						bool facePass = true;
-						bool bandPass = true;
+						bool bandPass = ( outside > 0 );		// review stage 1 ( Q6-F4 ): a face whose every texel lies in the band compared nothing, so it does not pass
 						double faceRatio = 0.0, bandRatio = 0.0;
 						for( int c = 0; c < 3; c++ )
 						{
