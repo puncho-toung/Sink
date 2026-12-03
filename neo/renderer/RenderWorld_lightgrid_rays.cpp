@@ -149,6 +149,14 @@ static const int RB_BLEND_ONE_MINUS_OTHER_COLOR	= 3;
 static const int RB_BLEND_SRC_ALPHA				= 4;
 static const int RB_BLEND_ONE_MINUS_SRC_ALPHA	= 5;
 
+// part F: a stage's blend word with this bit is a sky stage ( raybake.inc.hlsl RB_STAGE_CUBE ): its image is a cube slot of
+// set 0 ( t17 on, RB_CUBE_SLOTS of them ), its colour formed as skybox.ps / wobblesky.ps form it
+static const uint32 RB_STAGE_CUBE	= 1 << 12;
+static const int RB_CUBE_SLOTS		= 4;
+static const int RB_CUBE_FIRST_SLOT	= 17;
+static const uint32 RB_CUBE_SAMPLER_ANISO	= 0;	// the cube's own sampler: TF_DEFAULT ( the materials' anisotropic sampler; a cube ignores wrap )
+static const uint32 RB_CUBE_SAMPLER_LINEAR	= 2;	// TF_LINEAR and the rest ( linear clamp )
+
 // the descriptor table's size: images a bake may name ( the table grows to the scene's count, this is its first size )
 static const uint32 RB_TABLE_FIRST	= 1024;
 
@@ -219,6 +227,7 @@ struct rbStage_t
 	idVec4	t;
 	idVec4	color;
 	idVec4	vertexColor;
+	idVec4	cube;		// part F: a sky stage ( RB_STAGE_CUBE ): s, t and this are the rows of the matrix from ( P - probe ) to the cube's direction
 };
 
 // bakeVertex_t ( world space )
@@ -312,6 +321,8 @@ struct rbStats_t
 	int		stagesOtherTexgen;		// unlit stages with a texgen the bake does not draw ( sky box, wobble sky, reflection cubes, screen )
 	int		stagesProgram;			// unlit stages with a program of their own ( newStage ): not drawn
 	int		stagesBlendUnknown;		// unlit stages whose blend the bake does not take ( destination alpha ... ): not drawn
+	int		stagesSky;				// part F: sky box and wobble sky stages drawn
+	int		stagesSkyLeftOut;		// part F: sky stages left out ( rayNoSky, an additive or filter surface's, a fifth cube image, not a loaded cube )
 	int64	triangles;
 	int64	vertexes;
 };
@@ -371,6 +382,8 @@ struct rayBakeState_t
 	uint32							atlasTableBase;		// the bounce atlases' first slot in the texture table
 	bool							lightsOnly;			// the filter's: the lights alone through the chain
 	bool							drawFilters;		// part E: the filter surfaces drawn ( false: rayNoFilter, part D's scene )
+	bool							drawSky;			// part F: the sky stages drawn ( false: rayNoSky, part E's scene )
+	idList<idImage*, TAG_RENDER>	cubes;				// part F: the sky stages' cube images, set 0 t17 on ( the image manager's; not held )
 	float*							bounce0;			// the bounce-0 store ( Mem_Alloc )
 
 	// a batch's buffers, made for the largest batch asked so far
@@ -614,9 +627,18 @@ stage's colour registers and the vertex colour, to linear ), blended by the stag
 ( ZERO, ONE; an additive stage of no colour; an alpha blend of no alpha ). Only explicit texture coordinates: the sky
 box, the wobble sky, the reflection cubes and the screen's texgens, a stage with a program of its own and a blend with
 the destination's alpha are counted and left out.
+
+Part F: the stage's colour goes in clamped to 0..1, as GL_Color hands it to the program ( the skips above read it
+unclamped, as DrawShaderPasses does ). The sky box and wobble sky stages of a surface drawn opaque or perforated
+( allowSky ) are drawn as PrepareStageTexturing binds them: the cube along ( P - the view origin ) in the model's frame,
+the view origin of a probe's capture being the probe, turned by the wobble sky's matrix at the view's time
+( renderView.time[0], as there ); see sky stages in NOTES.md section O.
 ==================
 */
-static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, idList<rbStage_t, TAG_RENDER>& stages, rbStats_t& stats )
+static int R_RayBakeCube( idImage* image );
+
+static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, const renderEntity_t& parms, const renderView_t& view, bool allowSky,
+								  idList<rbStage_t, TAG_RENDER>& stages, rbStats_t& stats )
 {
 	for( int st = 0; st < shader->GetNumStages(); st++ )
 	{
@@ -644,7 +666,8 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, i
 			stats.stagesProgram++;
 			continue;
 		}
-		if( stage->texture.texgen != TG_EXPLICIT || stage->texture.cinematic != NULL )
+		const bool sky = ( stage->texture.texgen == TG_SKYBOX_CUBE || stage->texture.texgen == TG_WOBBLESKY_CUBE ) && stage->texture.cinematic == NULL;
+		if( ( stage->texture.texgen != TG_EXPLICIT && !sky ) || stage->texture.cinematic != NULL )
 		{
 			stats.stagesOtherTexgen++;		// a cinematic too ( BindVariableStageImage's frame )
 			continue;
@@ -655,14 +678,91 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, i
 			stats.stagesBlendUnknown++;
 			continue;
 		}
+		// GL_Color's clamp ( part F: part C took the registers unclamped )
+		for( int i = 0; i < 4; i++ )
+		{
+			color[i] = idMath::ClampFloat( 0.0f, 1.0f, color[i] );
+		}
 		rbStage_t rs;
 		memset( &rs, 0, sizeof( rs ) );
-		rs.image[0] = R_RayBakeImage( stage->texture.image, globalImages->whiteImage );
-		rs.image[1] = ( uint32 )blend;
-		rs.image[2] = R_RayBakeSamplerCode( stage->texture.image );
-		rs.image[3] = ( uint32 )R_RayBakeImageSize( rs.image[0] );
-		R_RayBakeStageMatrix( stage, regs, rs.s, rs.t );
-		rs.color = color;
+		if( sky )
+		{
+			const int slot = ( allowSky && rb.drawSky ) ? R_RayBakeCube( stage->texture.image ) : -1;
+			if( slot < 0 )
+			{
+				stats.stagesOtherTexgen++;
+				stats.stagesSkyLeftOut++;
+				continue;
+			}
+			// the cube's own sampler ( idImage::CreateSampler: TF_DEFAULT anisotropic, else linear; a cube ignores the address mode )
+			const nvrhi::SamplerDesc* desc = stage->texture.image->GetSamplerDesc();
+			rs.image[0] = ( uint32 )slot;
+			rs.image[1] = ( uint32 )blend | RB_STAGE_CUBE;
+			rs.image[2] = ( desc != NULL && desc->maxAnisotropy > 1.0f ) ? RB_CUBE_SAMPLER_ANISO : RB_CUBE_SAMPLER_LINEAR;
+			rs.image[3] = ( uint32 )Max( 1, stage->texture.image->GetUploadResolution().x );
+
+			// the rows of axis: skybox.vs's texcoord is ( vertex - rpLocalViewOrigin ) in the model's frame, so at a point P of
+			// the world it is axis . ( P - viewOrigin ) ( R_GlobalPointToLocal )
+			idMat3 rows = parms.axis;
+			if( stage->texture.texgen == TG_WOBBLESKY_CUBE )
+			{
+				// PrepareStageTexturing's wobble, line for line, at the view's time; wobblesky.vs turns the texcoord by its rows
+				const int* texGen = shader->GetTexGenRegisters();
+				const float wobbleDegrees = regs[texGen[0]] * ( idMath::PI / 180.0f );
+				const float wobbleSpeed = regs[texGen[1]] * ( 2.0f * idMath::PI / 60.0f );
+				const float rotateSpeed = regs[texGen[2]] * ( 2.0f * idMath::PI / 60.0f );
+				idVec3 axis[3];
+				float s, c;
+				idMath::SinCos( wobbleSpeed * view.time[0] * 0.001f, s, c );
+				float ws, wc;
+				idMath::SinCos( wobbleDegrees, ws, wc );
+				axis[2][0] = ws * c;
+				axis[2][1] = ws * s;
+				axis[2][2] = wc;
+				axis[1][0] = -s * s * ws;
+				axis[1][2] = -s * ws * ws;
+				axis[1][1] = idMath::Sqrt( idMath::Fabs( 1.0f - ( axis[1][0] * axis[1][0] + axis[1][2] * axis[1][2] ) ) );
+				axis[1] -= ( axis[2] * axis[1] ) * axis[2];
+				axis[1].Normalize();
+				axis[0].Cross( axis[1], axis[2] );
+				float rsin, rc;
+				idMath::SinCos( rotateSpeed * view.time[0] * 0.001f, rsin, rc );
+				idMat3 wobble;
+				wobble[0] = axis[0] * rc + axis[1] * rsin;
+				wobble[1] = axis[1] * rc - axis[0] * rsin;
+				wobble[2] = axis[2];
+				// row r of ( wobble x axis ): sum over k of wobble[r][k] x axis[k]
+				idMat3 m;
+				for( int r = 0; r < 3; r++ )
+				{
+					m[r] = parms.axis[0] * wobble[r][0] + parms.axis[1] * wobble[r][1] + parms.axis[2] * wobble[r][2];
+				}
+				rows = m;
+				// wobblesky.vs: the colour is the vertex colour by the stage's modulate / add; rpColor is not read
+				color.Set( 1.0f, 1.0f, 1.0f, 1.0f );
+			}
+			rs.s = idVec4( rows[0].x, rows[0].y, rows[0].z, 0.0f );
+			rs.t = idVec4( rows[1].x, rows[1].y, rows[1].z, 0.0f );
+			rs.cube = idVec4( rows[2].x, rows[2].y, rows[2].z, 0.0f );
+			rs.color = color;
+			// skybox.vs: the colour is rpColor alone ( the vertex colour is not read )
+			if( stage->texture.texgen == TG_SKYBOX_CUBE )
+			{
+				rs.vertexColor.Set( 0.0f, 1.0f, 0.0f, 0.0f );
+				stages.Append( rs );
+				stats.stagesSky++;
+				continue;
+			}
+		}
+		else
+		{
+			rs.image[0] = R_RayBakeImage( stage->texture.image, globalImages->whiteImage );
+			rs.image[1] = ( uint32 )blend;
+			rs.image[2] = R_RayBakeSamplerCode( stage->texture.image );
+			rs.image[3] = ( uint32 )R_RayBakeImageSize( rs.image[0] );
+			R_RayBakeStageMatrix( stage, regs, rs.s, rs.t );
+			rs.color = color;
+		}
 		switch( stage->vertexColor )
 		{
 			case SVC_MODULATE:
@@ -676,8 +776,55 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, i
 				break;
 		}
 		stages.Append( rs );
-		stats.stagesUnlit++;
+		if( sky )
+		{
+			stats.stagesSky++;		// a wobble sky
+		}
+		else
+		{
+			stats.stagesUnlit++;
+		}
 	}
+}
+
+// part F: a sky stage's cube image in set 0's cube slots ( -1: not a loaded cube, or the slots are full )
+static int R_RayBakeCube( idImage* image )
+{
+	if( image == NULL )
+	{
+		return -1;
+	}
+	const int index = rb.cubes.FindIndex( image );
+	if( index >= 0 )
+	{
+		return index;
+	}
+	if( !image->IsLoaded() )
+	{
+		rb.stats.imagesNotLoaded++;
+		image->ActuallyLoadImage( false, rb.cmd );
+	}
+	const idImageOpts& opts = image->GetOpts();
+	if( !image->IsLoaded() || image->GetTextureHandle() == NULL || opts.textureType != DTT_CUBIC || opts.isRenderTarget || rb.cubes.Num() >= RB_CUBE_SLOTS )
+	{
+		return -1;
+	}
+	return rb.cubes.Append( image );
+}
+
+// part F: the texture of a cube slot; an unused slot names the first cube, or the engine's default irradiance cube ( a cube
+// of the image manager's, loaded by R_RayBakeBuildScene ), never read
+static nvrhi::ITexture* R_RayBakeCubeSlot( int slot )
+{
+	if( slot < rb.cubes.Num() )
+	{
+		return rb.cubes[slot]->GetTextureHandle();
+	}
+	if( rb.cubes.Num() > 0 )
+	{
+		return rb.cubes[0]->GetTextureHandle();
+	}
+	return globalImages->defaultUACIrradianceCube->GetTextureHandle();
 }
 
 // the texture table's index of an image; an image the map's load did not load is loaded here, on the bake's list
@@ -1545,7 +1692,9 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			rs.firstStage = g.stages.Num();
 			if( vis != RB_VIS_NONE && vis != RB_VIS_LEFTOUT && !shader->IsPortalSky() )	// part D: nor a left-out one
 			{
-				R_RayBakeUnlitStages( shader, regs.Ptr(), g.stages, stats );
+				// part F: sky stages only on a surface the shade colours itself ( an additive or filter surface's stages are summed
+				// or multiplied in the trace, which has no cube slots )
+				R_RayBakeUnlitStages( shader, regs.Ptr(), parms, view, vis == RB_VIS_OPAQUE || vis == RB_VIS_ALPHA, g.stages, stats );
 			}
 			rs.numStage = g.stages.Num() - rs.firstStage;
 			g.surfaces.Append( rs );
@@ -1583,7 +1732,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 R_RayBakeBuildScene
 ==================
 */
-bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters )
+bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters, bool drawSky )
 {
 	R_RayBakeRelease( false );
 
@@ -1595,6 +1744,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	memset( &rb.stats, 0, sizeof( rb.stats ) );
 	rb.drawFilters = drawFilters;		// part E: before the CPU side sorts the surfaces
+	rb.drawSky = drawSky;				// part F
 	rb.gpuKiBBefore = R_RayBakeProcessGpuKiB();
 	rb.gpuKiBPeak = rb.gpuKiBBefore;
 
@@ -1618,6 +1768,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	rbCategory_t* cats = catsHolder.p;
 	rbGather_t g;
 	rb.images.Clear();
+	rb.cubes.Clear();		// part F
 	rb.leftOutMaterials.Clear();
 	rb.leftOutCounts.Clear();
 	rb.surfaceCentreArea.Clear();
@@ -1627,6 +1778,11 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	R_RayBakeGather( world, view, cats, g, rb.stats, filter );
 	// part D: the BRDF table the bounce reads ( ambient_lightgrid_IBL's t_BrdfLut ), the fog lights, the light filter
 	rb.brdfLutImage = R_RayBakeImage( globalImages->brdfLutImage, globalImages->whiteImage );
+	// part F: the cube slots' stand-in when the scene has no sky cube, loaded while the list is open
+	if( rb.cubes.Num() == 0 && !globalImages->defaultUACIrradianceCube->IsLoaded() )
+	{
+		globalImages->defaultUACIrradianceCube->ActuallyLoadImage( false, rb.cmd );
+	}
 	rb.numFogs = g.fogs.Num();
 	rb.numAreas = world->NumAreas();
 	rb.lightsOnly = ( filter != NULL && filter->lightsOnly );
@@ -1914,6 +2070,8 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 					s.stagesUnlit, s.stagesOtherTexgen, s.stagesProgram, s.stagesBlendUnknown, s.lightsBlend, s.lightsFog, s.imagesRefused );
 	common->Printf( "rays: scene: filter surfaces ( stain decals: unlit stages that only multiply, sort up to decal ) %i ( kept %i ), %s\n", s.surfacesFilter, s.byVisibility[RB_VIS_FILTER],
 					rb.drawFilters ? "drawn over the hits they cover" : "left out ( rayNoFilter )" );
+	common->Printf( "rays: scene: sky stages ( sky box, wobble sky ) %i drawn from %i cube images, %i left out ( counted above with the other texgens )%s\n",
+					s.stagesSky, rb.cubes.Num(), s.stagesSkyLeftOut, rb.drawSky ? "" : " ( rayNoSky )" );
 	if( printInfo )
 	{
 		for( int c = 0; c < RB_CATEGORIES; c++ )
@@ -2028,6 +2186,10 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 14 ),		// part D: the areas' grids ( bounce )
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 15 ),		// part D: the surfaces' areas ( bounce )
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 16 ),		// part D: the fog lights
+		nvrhi::BindingLayoutItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 0 ),	// part F: the sky stages' cubes ( RB_CUBE_SLOTS )
+		nvrhi::BindingLayoutItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 1 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 2 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 3 ),
 		nvrhi::BindingLayoutItem::Sampler( 0 ),
 		nvrhi::BindingLayoutItem::Sampler( 1 ),
 		nvrhi::BindingLayoutItem::Sampler( 2 ),						// bite 8: linear clamp ( the blend lights )
@@ -2143,6 +2305,10 @@ static void R_RayBakeBatchBuffers( nvrhi::IDevice* device, uint64 rays, uint64 t
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 14, rb.gridAreaBuffer ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 15, rb.surfaceAreaBuffer ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 16, rb.fogBuffer ),
+			nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 0, R_RayBakeCubeSlot( 0 ) ),	// part F: the sky stages' cubes
+			nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 1, R_RayBakeCubeSlot( 1 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 2, R_RayBakeCubeSlot( 2 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 3, R_RayBakeCubeSlot( 3 ) ),
 			nvrhi::BindingSetItem::Sampler( 0, materialSampler ),
 			nvrhi::BindingSetItem::Sampler( 1, lightSampler ),
 			nvrhi::BindingSetItem::Sampler( 2, clampSampler ),
@@ -2789,6 +2955,7 @@ void R_RayBakeRelease( bool print )
 	rb.atlasTableBase = 0;
 
 	rb.images.Clear();
+	rb.cubes.Clear();		// part F
 	rb.leftOutMaterials.Clear();
 	rb.leftOutCounts.Clear();
 	rb.built = false;

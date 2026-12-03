@@ -2543,7 +2543,9 @@ struct rayCompareTotals_t
 	double	worstTile;
 };
 
-static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, bakeContext_t* bake )
+// part F: targets ( rayCompareAt<area>_<point>, repeatable ): only those probes, by their area and index in its grid; perArea
+// is then not read
+static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, bakeContext_t* bake, const idList<idVec2i, TAG_RENDER>& targets )
 {
 	const int size = ENVPROBE_CAPTURE_SIZE;
 	const float zNear = ( primary.renderView.cramZNear ) ? ( r_znear.GetFloat() * 0.25f ) : r_znear.GetFloat();
@@ -2587,16 +2589,25 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 		const int step1 = grid.lightGridBounds[0];
 		const int step2 = grid.lightGridBounds[0] * grid.lightGridBounds[1];
 		int taken = 0;
-		for( int i = 0; i < grid.lightGridBounds[0] && taken < perArea; i++ )
+		const int areaMax = ( targets.Num() > 0 ) ? grid.lightGridPoints.Num() : perArea;
+		for( int i = 0; i < grid.lightGridBounds[0] && taken < areaMax; i++ )
 		{
-			for( int j = 0; j < grid.lightGridBounds[1] && taken < perArea; j++ )
+			for( int j = 0; j < grid.lightGridBounds[1] && taken < areaMax; j++ )
 			{
-				for( int k = 0; k < grid.lightGridBounds[2] && taken < perArea; k++ )
+				for( int k = 0; k < grid.lightGridBounds[2] && taken < areaMax; k++ )
 				{
 					const lightGridPoint_t& pt = grid.lightGridPoints[i + j * step1 + k * step2];
 					if( !pt.valid )
 					{
 						continue;
+					}
+					if( targets.Num() > 0 )
+					{
+						if( targets.FindIndex( idVec2i( a, i + j * step1 + k * step2 ) ) < 0 )
+						{
+							continue;
+						}
+						common->Printf( "rays: rayCompare: area %i point %i is the probe at ( %.1f %.1f %.1f )\n", a, i + j * step1 + k * step2, pt.origin.x, pt.origin.y, pt.origin.z );
 					}
 					taken++;
 					probes++;
@@ -2869,6 +2880,8 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	int rayBatch = 0;				// part D: rayBatch<n>, at most n probes a GPU batch ( gate 6 )
 	idList<int, TAG_RENDER> rayLights;	// part D: rayLight<n>, the light filter ( the world's light def n; repeatable ): those lights alone
 	bool rayNoFilter = false;		// part E: the filter surfaces ( stain decals ) left out, as part D's scene
+	bool rayNoSky = false;			// part F: the sky stages ( sky box, wobble sky ) left out, as part E's scene
+	idList<idVec2i, TAG_RENDER> rayCompareAt;	// part F: rayCompareAt<area>_<point> ( repeatable ): rayCompare of those probes only
 	// ---- END TRACK J ----
 
 	bool helpRequested = false;
@@ -3010,6 +3023,23 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				raySub = idMath::ClampInt( 1, 8, atoi( option ) );
 			}
 		}
+		else if( option.IcmpPrefix( "rayCompareAt" ) == 0 )
+		{
+			// part F: rayCompareAt<area>_<point>, the probe of that index in that area's grid ( gate 4's tables name them so )
+			option = option.Right( option.Length() - 12 );
+			const int sep = option.Find( '_' );
+			idStr areaPart = ( sep > 0 ) ? option.Left( sep ) : idStr( "" );
+			idStr pointPart = ( sep > 0 ) ? option.Right( option.Length() - sep - 1 ) : idStr( "" );
+			if( sep > 0 && R_BakeSwitchNumber( areaPart, "rayCompareAt" ) && R_BakeSwitchNumber( pointPart, "rayCompareAt" ) )
+			{
+				rayCompareAt.Append( idVec2i( atoi( areaPart ), atoi( pointPart ) ) );
+				rayCompare = Max( rayCompare, 1 );
+			}
+			else
+			{
+				idLib::Warning( "bakeLightGrids: rayCompareAt takes <area>_<point>, e.g. rayCompareAt1_2316" );
+			}
+		}
 		else if( option.IcmpPrefix( "rayCompare" ) == 0 )
 		{
 			option = option.Right( option.Length() - 10 );
@@ -3029,6 +3059,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		else if( option.Icmp( "rayNoFilter" ) == 0 )
 		{
 			rayNoFilter = true;		// part E
+		}
+		else if( option.Icmp( "rayNoSky" ) == 0 )
+		{
+			rayNoSky = true;		// part F
 		}
 		else if( option.Icmp( "rayValid" ) == 0 )
 		{
@@ -3086,6 +3120,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " rayBounceBC6H : a later bounce reads the BC6H atlases a capture reads ( default: the bake's own atlases at full precision )\n" );
 		idLib::Printf( " rayNoShortcut : a later bounce is traced and shaded in full ( shadow rays again ), not by the shortcut\n" );
 		idLib::Printf( " rayNoFilter : the filter surfaces ( stain decals: unlit stages that only multiply what lies below ) are not drawn\n" );
+		idLib::Printf( " rayNoSky : the sky stages ( sky box, wobble sky ) are not drawn ( the sky surfaces stay black, as before part F )\n" );
 		idLib::Printf( " rayValid : a probe whose rays hit back faces more than a quarter of the time ( inside a prop or a wall ) is marked invalid; the census is printed either way\n" );
 		idLib::Printf( " rayBatch[num] : at most num probes a GPU batch ( default: as many as fit, up to 32 )\n" );
 		idLib::Printf( " rayLight[num] : the light filter: only the world's light def num ( repeatable ), the lights alone ( no unlit stage, additive surface or fog colour adds ); blend and fog lights always\n" );
@@ -3094,6 +3129,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " raySub[num] : sub-rays a texel side for the first bounce ( default 2 )\n" );
 		idLib::Printf( " rayInfo : the ray scene's counts, sizes and build time and a timed trial of 1,000 probes; bakes nothing\n" );
 		idLib::Printf( " rayCompare[num] : the first num probes of each area by both sources at 256: distances, face colours and tiles compared ( EXRs of failures under fs_savepath raycompare/ ); bakes nothing\n" );
+		idLib::Printf( " rayCompareAt[area]_[point] : rayCompare of that probe only ( its index in the area's grid, as gate 4's tables name it ); repeatable\n" );
 		// ---- END TRACK J ----
 		return;
 	}
@@ -3400,7 +3436,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		rayBakeLightFilter_t filter;
 		filter.lightDefs = &rayLights;
 		filter.lightsOnly = true;
-		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL, !rayNoFilter ) )
+		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL, !rayNoFilter, !rayNoSky ) )
 		{
 			R_BakeEnd( true );		// releases whatever the scene made
 			return;
@@ -3414,7 +3450,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			}
 			if( rayCompare > 0 )
 			{
-				R_LightGridRayCompare( rayCompare, primary, bake );
+				R_LightGridRayCompare( rayCompare, primary, bake, rayCompareAt );
 			}
 			// the measuring modes set every area's grid up as a bake would: the map's own grid back from its file
 			tr.primaryWorld->SetupLightGrid();

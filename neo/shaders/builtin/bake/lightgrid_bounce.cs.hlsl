@@ -310,7 +310,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			for( uint si = surf.extra.z; si < lastStage; si++ )
 			{
 				const bakeStage_t S = t_Stages[si];
-				slope *= RB_BlendSlope( RB_StageColor( S, st, stDx, stDy, -1.0, vcol ), S.image.y );
+				slope *= RB_BlendSlope( RB_HitStageColor( S, st, stDx, stDy, vcol, P - origin, dPdx, dPdy ), S.image.y );		// part F: a sky stage by its cube
 			}
 			slope *= t_Additive[index * 2 + 1].rgb;		// part E: the filter surfaces ( stain decals ) over the hit
 			const uint lastLight = surf.lights.x + surf.lights.y;

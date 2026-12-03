@@ -223,9 +223,14 @@ struct bakeStage_t
 	uint4	image;			// x the stage's image, y its blend ( RB_BLEND_* source | destination << 4 | colour mask << 8 ), z its sampler, w the image's larger side
 	float4	s;				// its texture matrix
 	float4	t;
-	float4	color;			// the stage's colour registers ( not clamped, as DrawShaderPasses sets them )
+	float4	color;			// the stage's colour registers, clamped to 0..1 as GL_Color hands them on ( part F; part C took them unclamped )
 	float4	vertexColor;	// x modulate, y add
+	float4	cube;			// part F: a sky stage ( y & RB_STAGE_CUBE ): s.xyz, t.xyz and this are the rows from ( P - probe ) to the cube's direction
 };
+
+// part F: a sky stage ( TG_SKYBOX_CUBE, TG_WOBBLESKY_CUBE ): image.x its cube slot ( t_SkyCube0..3 ), image.z its sampler
+// ( 0 the materials' anisotropic one, 2 linear clamp: the cube's own filter; a cube ignores the address mode )
+#define RB_STAGE_CUBE					( 1u << 12 )
 
 // the blend factors ( RenderWorld_lightgrid_rays.cpp R_RayBakeBlendCode )
 #define RB_BLEND_ZERO					0
@@ -361,6 +366,12 @@ SamplerState					s_LinearClamp	: register( s2 VK_DESCRIPTOR_SET( 0 ) );	// image
 
 Texture2D						t_Tex2D[]	: register( t0 VK_DESCRIPTOR_SET( 1 ) );	// every image the bake reads
 
+// part F: the sky stages' cube images ( RenderWorld_lightgrid_rays.cpp RB_CUBE_FIRST_SLOT, RB_CUBE_SLOTS )
+TextureCube						t_SkyCube0	: register( t17 VK_DESCRIPTOR_SET( 0 ) );
+TextureCube						t_SkyCube1	: register( t18 VK_DESCRIPTOR_SET( 0 ) );
+TextureCube						t_SkyCube2	: register( t19 VK_DESCRIPTOR_SET( 0 ) );
+TextureCube						t_SkyCube3	: register( t20 VK_DESCRIPTOR_SET( 0 ) );
+
 float3 RB_Bary3( float2 bary )
 {
 	return float3( 1.0 - bary.x - bary.y, bary.x, bary.y );
@@ -425,6 +436,67 @@ float4 RB_StageColor( bakeStage_t S, float2 st, float2 stDx, float2 stDy, float 
 	const float2 uv = RB_StageUV( st, S.s, S.t );
 	const float4 tex = RB_StageSample( S.image.x, S.image.z, uv, lod, float2( dot( S.s.xy, stDx ), dot( S.t.xy, stDx ) ), float2( dot( S.s.xy, stDy ), dot( S.t.xy, stDy ) ) );
 	return sRGBAToLinearRGBA( tex * ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
+}
+
+// part F: a sky stage's colour as skybox.ps / wobblesky.ps form it: the cube along the texcoord, to linear ( clamped, the
+// alpha too ), THEN times the colour ( sky box: rpColor, the vertex colour parms ( 0, 1 ); wobble sky: the vertex colour by
+// the stage's parms, colour 1 ). toHit = P - the probe ( the capture's view origin ), dPdx / dPdy its change across one
+// sub-ray ( the capture's pixel derivatives of that interpolant ); the rows turn them into the cube's frame
+float4 RB_SkyStageColor( bakeStage_t S, float3 toHit, float3 dPdx, float3 dPdy, float4 vcol )
+{
+	const float3 dir = float3( dot( S.s.xyz, toHit ), dot( S.t.xyz, toHit ), dot( S.cube.xyz, toHit ) );
+	const float3 ddx = float3( dot( S.s.xyz, dPdx ), dot( S.t.xyz, dPdx ), dot( S.cube.xyz, dPdx ) );
+	const float3 ddy = float3( dot( S.s.xyz, dPdy ), dot( S.t.xyz, dPdy ), dot( S.cube.xyz, dPdy ) );
+	float4 tex;
+	if( S.image.z == 2 )
+	{
+		if( S.image.x == 0 )
+		{
+			tex = t_SkyCube0.SampleGrad( s_LinearClamp, dir, ddx, ddy );
+		}
+		else if( S.image.x == 1 )
+		{
+			tex = t_SkyCube1.SampleGrad( s_LinearClamp, dir, ddx, ddy );
+		}
+		else if( S.image.x == 2 )
+		{
+			tex = t_SkyCube2.SampleGrad( s_LinearClamp, dir, ddx, ddy );
+		}
+		else
+		{
+			tex = t_SkyCube3.SampleGrad( s_LinearClamp, dir, ddx, ddy );
+		}
+	}
+	else
+	{
+		if( S.image.x == 0 )
+		{
+			tex = t_SkyCube0.SampleGrad( s_Material, dir, ddx, ddy );
+		}
+		else if( S.image.x == 1 )
+		{
+			tex = t_SkyCube1.SampleGrad( s_Material, dir, ddx, ddy );
+		}
+		else if( S.image.x == 2 )
+		{
+			tex = t_SkyCube2.SampleGrad( s_Material, dir, ddx, ddy );
+		}
+		else
+		{
+			tex = t_SkyCube3.SampleGrad( s_Material, dir, ddx, ddy );
+		}
+	}
+	return sRGBAToLinearRGBA( tex ) * ( ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
+}
+
+// part F: an unlit stage of a hit surface ( the shades' and the bounce's loop ): a sky stage by its cube, the rest by RB_StageColor
+float4 RB_HitStageColor( bakeStage_t S, float2 st, float2 stDx, float2 stDy, float4 vcol, float3 toHit, float3 dPdx, float3 dPdy )
+{
+	if( ( S.image.y & RB_STAGE_CUBE ) != 0 )
+	{
+		return RB_SkyStageColor( S, toHit, dPdx, dPdy, vcol );
+	}
+	return RB_StageColor( S, st, stDx, stDy, -1.0, vcol );
 }
 
 float4 RB_UnpackColor( float packed )
