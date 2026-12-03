@@ -956,6 +956,10 @@ void idRenderWorldLocal::FreeDefs()
 		}
 	}
 	mediaDefs.Clear();
+	// review L-20: the element table is the map's too ( the primary world is one object reused by every map ): emptied, and its stamp
+	// moved, so that no view keeps a volume's history across it
+	memset( mediaElements, 0, sizeof( mediaElements ) );
+	mediaElementStamp++;
 	R_MediaVolumesWorldFreed( this );
 	// ---- TRACK M end ----
 
