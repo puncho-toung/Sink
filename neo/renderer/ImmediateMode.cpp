@@ -48,6 +48,19 @@ triIndex_t lineIndices[c_drawIndexesCapacity];
 triIndex_t sphereIndices[c_drawIndexesCapacity];
 
 bool active = false;
+
+//puncho - Phase 2C K5.3: where the next draw's vertices go in vertexBuffer. Every draw wrote them at 0 and the draws of
+// one frame ( the debug lines, then the debug text ) read each other's: the lines came out in the text's colour and
+// state, white and through walls, when the AAS visualizer labelled its areas. Each draw now takes the next part of
+// the buffer, from 0 each frame ( StartFrame )
+int drawVertsStart = 0;
+//puncho start - Phase 2C K5 fix1: a frame never wraps onto its own draws ( the GPU reads them after every write: the
+// buffer takes no barriers ), so each frame starts at 0 ( StartFrame ) and a draw past the capacity is left out and
+// counted; the developer print names a new count once
+int frameSkippedDraws = 0;
+int frameSkippedVerts = 0;
+int reportedSkippedDraws = 0;
+//puncho end
 }
 
 int fhImmediateMode::drawCallCount = 0;
@@ -72,6 +85,28 @@ void fhImmediateMode::Shutdown()
 	vertexBuffer.FreeBufferObject();
 	indexBuffer.FreeBufferObject();
 }
+
+//puncho start - Phase 2C K5 fix1: from idRenderBackend::GL_StartFrame, before any immediate draw of the frame
+void fhImmediateMode::StartFrame()
+{
+	if( frameSkippedDraws > 0 && frameSkippedDraws != reportedSkippedDraws )	//puncho - Phase 2C K5 fix2: a frame with none ( every other one when the game ticks slower than the renderer ) printed each frame
+	{
+		//puncho start - Phase 2C K5 fix2: the first time a warning anyone sees, later counts for developer 1
+		static bool warned = false;
+		if( !warned && frameSkippedDraws > 0 )
+		{
+			common->Warning( "fhImmediateMode: %d debug draws ( %d vertices ) past its %d vertices were left out of a frame ( %d drawn ); told once, developer 1 prints each new count", frameSkippedDraws, frameSkippedVerts, c_drawVertsCapacity, drawVertsStart );
+			warned = true;
+		}
+		//puncho end
+		common->DPrintf( "fhImmediateMode: %d debug draws ( %d vertices ) past its %d vertices left out of the last frame ( %d drawn )\n", frameSkippedDraws, frameSkippedVerts, c_drawVertsCapacity, drawVertsStart );
+		reportedSkippedDraws = frameSkippedDraws;
+	}
+	frameSkippedDraws = 0;
+	frameSkippedVerts = 0;
+	drawVertsStart = 0;
+}
+//puncho end
 
 void fhImmediateMode::ResetStats()
 {
@@ -145,7 +180,20 @@ void fhImmediateMode::End()
 		return;
 	}
 
-	vertexBuffer.Update( drawVerts, drawVertsUsed * sizeof( idDrawVert ), 0, false, commandList );
+	//puncho start - Phase 2C K5.3: this draw's own part of the vertex buffer ( drawVertsStart )
+	if( drawVertsStart + drawVertsUsed > c_drawVertsCapacity )
+	{
+		//puncho - Phase 2C K5 fix1: the frame's part is full: back at 0 this draw would overwrite the frame's first ones
+		frameSkippedDraws++;
+		frameSkippedVerts += drawVertsUsed;
+		drawVertsUsed = 0;
+		currentMode = GFX_INVALID_ENUM;
+		return;
+	}
+	const int64 vertexOffset = ( int64 )drawVertsStart * sizeof( idDrawVert );
+	drawVertsStart += drawVertsUsed;
+	vertexBuffer.Update( drawVerts, drawVertsUsed * sizeof( idDrawVert ), vertexOffset, false, commandList );
+	//puncho end
 	indexBuffer.Update( lineIndices, drawVertsUsed * sizeof( triIndex_t ), 0, false, commandList );
 
 	renderProgManager.CommitConstantBuffer( commandList, true );
@@ -180,7 +228,7 @@ void fhImmediateMode::End()
 		}
 
 		state.indexBuffer = { indexBuffer.GetAPIObject(), nvrhi::Format::R16_UINT, 0};
-		state.vertexBuffers = { { vertexBuffer.GetAPIObject(), 0, 0 } };
+		state.vertexBuffers = { { vertexBuffer.GetAPIObject(), 0, ( uint64_t )vertexOffset } };	//puncho - Phase 2C K5.3
 		state.pipeline = pipeline;
 		state.framebuffer = backEnd.currentFrameBuffer->GetApiObject();
 

@@ -2784,6 +2784,7 @@ void idRenderBackend::GL_StartFrame()
 #endif
 
 	commandList->open();
+	fhImmediateMode::StartFrame();	//puncho - Phase 2C K5 fix1: the frame's debug draws from the immediate buffer's start
 
 	renderLog.StartFrame( commandList );
 	renderLog.OpenMainBlock( MRB_GPU_TIME );

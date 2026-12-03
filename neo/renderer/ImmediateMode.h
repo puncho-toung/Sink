@@ -74,6 +74,7 @@ public:
 
 	static void Init( nvrhi::ICommandList* commandList );
 	static void Shutdown();
+	static void StartFrame();	//puncho - Phase 2C K5 fix1: the frame's draws from the buffer's start ( GL_StartFrame )
 	static void ResetStats();
 	static int DrawCallCount();
 	static int DrawCallVertexSize();
