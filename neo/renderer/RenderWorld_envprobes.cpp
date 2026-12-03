@@ -2024,7 +2024,7 @@ static const char* const bakeSettingsCVars[] =
 	"r_diffuseModel", "r_diffuseOrenNayarScale", "r_diffuseMinnaertK", "r_diffuseChanRetro", "r_diffuseBurleyRenorm",
 	"r_normalContrastScale", "r_horizonBendStrength", "r_horizonBendOffset", "r_lightFacingGate", "r_diffuseSpecularShare",
 	"r_specularAA", "r_specularAAStrength", "image_normalVariance", "r_normalVarianceAniso", "r_legacyMetalRamp",
-	"r_anisotropicSpecular", "r_shadingExtForce", "r_skipDiffuse", "r_skipBump",
+	"r_anisotropicSpecular", "r_aoMicroShadows", "r_shadingExtForce", "r_skipDiffuse", "r_skipBump",	// r_aoMicroShadows: WP-J9 at the GTAO merge ( a capture's interactions draw it; the only AO cvar a capture rests on: GTAO skips capture views and the ambient pass binds white there )
 	// the light, the grid and the bake
 	"r_lightScale", "r_forceAmbient", "r_useLightGrid", "r_lightGridDirGain", "r_lightGridBounces", "r_lightGridAtlasEdgeRule",
 	"image_highQualityCompression", "r_bakeRayTracing",
@@ -2039,7 +2039,7 @@ static const char* const bakeSettingsCVars[] =
 	"r_useLightScissors", "r_useAreasConnectedForShadowCulling", "r_lodMaterialDistance", "r_viewDistance", "r_renderMode",
 	"r_znear", "image_pixelLook"
 };
-static const int bakeShadingCVarCount = 19;	// the first entries: the shading set and the two skips it shares
+static const int bakeShadingCVarCount = 20;	// the first entries: the shading set and the two skips it shares
 
 // switches: the command's own switches as parsed, or NULL ( integration with WP-J33: bakeLightGrids names its ray switches )
 void R_BakePrintSettings( const char* bakeName, const renderView_t& view, const char* switches )
