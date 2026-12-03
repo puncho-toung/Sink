@@ -2037,7 +2037,11 @@ static const char* const bakeSettingsCVars[] =
 	"r_shadowMapSamples", "r_shadowMapSingleSide", "r_shadowMapFrustumFOV", "r_shadowMapPolygonFactor",
 	"r_shadowMapOccluderFacing", "r_shadowMapRegularDepthBiasScale", "r_shadowMapSunDepthBiasScale", "r_useLightAreaCulling",
 	"r_useLightScissors", "r_useAreasConnectedForShadowCulling", "r_lodMaterialDistance", "r_viewDistance", "r_renderMode",
-	"r_znear", "image_pixelLook"
+	"r_znear", "image_pixelLook",
+	// ---- TRACK J ( bake prep, the owner's rulings 11 to 13 of 2026-12-03 ): the moment ( the frame count of a wait, the
+	// game's tic and its stop ), the sound-driven lights' level, and the shadow cache a capture's shadows go through ----
+	"com_waitPerFrame", "com_fixedTic", "com_engineHz", "timescale", "g_stopTime", "r_bakeSoundLevel", "r_shadowCache"
+	// ---- END TRACK J ----
 };
 static const int bakeShadingCVarCount = 20;	// the first entries: the shading set and the two skips it shares
 
@@ -2058,6 +2062,13 @@ void R_BakePrintSettings( const char* bakeName, const renderView_t& view, const 
 	line += va( "; view: viewID %d cramZNear %d flipProjection %d time %d %d globalMaterial %s viewEyeBuffer %d stereoScreenSeparation %g",
 				view.viewID, view.cramZNear ? 1 : 0, view.flipProjection ? 1 : 0, view.time[0], view.time[1],
 				( view.globalMaterial != NULL ) ? view.globalMaterial->GetName() : "none", view.viewEyeBuffer, view.stereoScreenSeparation );
+	// ---- TRACK J ( bake prep, ruling 11: the frozen moment, pinned ): the moment the bake captures ( R_BakeMoment: the view's
+	// game times, a CRC of the light defs as drawn and one of the entity defs ), then, apart, how many extra runs of the command
+	// buffer came during waits ( OS events; com_waitPerFrame 1 lets them take no frame off a wait ) ----
+	extern idStr R_BakeMoment( const renderView_t& view );
+	extern int cmdWaitExtraRuns;
+	line += va( "; moment: %s; wait: extra command-buffer runs %d", R_BakeMoment( view ).c_str(), cmdWaitExtraRuns );
+	// ---- END TRACK J ----
 	common->Printf( "%s\n", line.c_str() );
 }
 

@@ -1962,6 +1962,18 @@ void R_EnvprobeBakeRelease( bool print );
 
 static bakeContext_t bakeContext;
 
+// ---- TRACK J ( bake prep, the owner's ruling 12 of 2026-12-03: "Sound-driven lights: bake them at a fixed level" ): the
+// level every `sound` expression takes in a bake's captures and rays ( Material.cpp, materialBakeSoundLevel ); a player's
+// view keeps the sound system's amplitude. THE LEVEL IS NOT RULED: the default is lane J's proposal ( lanes/j/prep/NOTES.md ) ----
+idCVar r_bakeSoundLevel( "r_bakeSoundLevel", "0.5", CVAR_RENDERER | CVAR_FLOAT, "the level ( 0 to 1 ) every sound-driven light and surface takes in a bake's captures and rays; a player's view is not touched ( 0 = black, as rig bakes with no sound were )", 0.0f, 1.0f );
+extern float materialBakeSoundLevel;
+
+float R_BakeSoundLevel()
+{
+	return idMath::ClampFloat( 0.0f, 1.0f, r_bakeSoundLevel.GetFloat() );
+}
+// ---- END TRACK J ----
+
 // TB3a: one staging texture for each cube face, made by the first copy of a bake from the capture target's own
 // description ( as R_ReadPixelsRGB16F makes one a call ) and released by R_BakeEnd; handles, so not in bakeContext_t
 static nvrhi::StagingTextureHandle	bakeFaceStaging[6];
@@ -1997,6 +2009,10 @@ bakeContext_t* R_BakeBegin( bool exactHalf )
 	// RB3-01: the context is published before anything is changed or allocated, so that from here on an error finds
 	// every saved value and every allocation in it ( R_BakeEndAfterError, or the next R_BakeBegin )
 	tr.bake = bake;
+
+	// ---- TRACK J ( bake prep, ruling 12 ): sound-driven lights and surfaces at the bake's fixed level until R_BakeEnd ----
+	materialBakeSoundLevel = R_BakeSoundLevel();
+	// ---- END TRACK J ----
 
 	// RB3-04: r_clear is a string of any length ( 'r g b' ), kept whole in storage the context owns
 	const char* clearString = r_clear.GetString();
@@ -2186,6 +2202,9 @@ void R_BakeEnd( bool printStages )
 		Mem_Free( bake->oldClear );
 	}
 	tr.takingEnvprobe = bake->oldTakingEnvprobe;
+	// ---- TRACK J ( bake prep, ruling 12 ): the sound system's amplitude again ----
+	materialBakeSoundLevel = -1.0f;
+	// ---- END TRACK J ----
 
 	if( printStages )
 	{

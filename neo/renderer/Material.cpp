@@ -76,6 +76,13 @@ typedef struct mtrParsingData_s
 
 idCVar r_forceSoundOpAmplitude( "r_forceSoundOpAmplitude", "0", CVAR_FLOAT, "Don't call into the sound system for amplitudes" );
 
+// ---- TRACK J ( bake prep, the owner's ruling 12 of 2026-12-03: "Sound-driven lights: bake them at a fixed level" ): the
+// value of every `sound` expression while a bake draws or traces, set by R_BakeBegin from r_bakeSoundLevel and put back to
+// -1 by R_BakeEnd ( and around the bake's moment hash ); below 0, outside a bake, the sound system's amplitude as before.
+// The game is stopped and its thread idle during a bake, so no player's view is drawn while it is set ----
+float materialBakeSoundLevel = -1.0f;
+// ---- END TRACK J ----
+
 // ---- TRACK S: counts the materials whose parsed data was thrown away ( a decl reload, a purge ): the
 // shadow cache compares it, because a static shadow map may hold what the old material cast ----
 int c_materialFrees = 0;
@@ -3964,7 +3971,11 @@ void idMaterial::EvaluateRegisters(
 			}
 			break;
 			case OP_TYPE_SOUND:
-				if( r_forceSoundOpAmplitude.GetFloat() > 0 )
+				if( materialBakeSoundLevel >= 0.0f )		// TRACK J ( bake prep, ruling 12 ): a bake's fixed level
+				{
+					registers[op->c] = materialBakeSoundLevel;
+				}
+				else if( r_forceSoundOpAmplitude.GetFloat() > 0 )
 				{
 					registers[op->c] = r_forceSoundOpAmplitude.GetFloat();
 				}

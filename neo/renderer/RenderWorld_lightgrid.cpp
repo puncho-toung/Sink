@@ -2051,6 +2051,96 @@ float R_LightScaleForView( const viewDef_t* viewDef )
 
 /*
 ==================
+R_BakeMoment
+
+TRACK J ( bake prep, the owner's ruling 11 of 2026-12-03: "Bake moment: frozen moment as today, pinned" ): the moment a bake
+captures, for its `bake settings:` line ( R_BakePrintSettings ), so that two bakes can be proved to share it: the view's two
+game times, a CRC of every light def ( its slot, placement, shape, flags, parms, shader name and the shader's registers
+evaluated at the view's time, with sound-driven expressions at the bake's level, as the bake draws them ) and a CRC of every
+entity def ( its slot, origin, axis, parms and joints ), as lanes/j/capture-repeat's diagnosis took them. Read on the main
+thread with the game stopped and its thread idle ( a console command ). -0 is hashed as 0
+==================
+*/
+static void R_BakeMomentFloats( unsigned int& crc, const float* f, const int count )
+{
+	for( int i = 0; i < count; i++ )
+	{
+		const float v = ( f[i] == 0.0f ) ? 0.0f : f[i];
+		CRC32_UpdateChecksum( crc, &v, sizeof( v ) );
+	}
+}
+
+idStr R_BakeMoment( const renderView_t& view )
+{
+	extern float materialBakeSoundLevel;
+	extern float R_BakeSoundLevel();
+	const float soundLevelBefore = materialBakeSoundLevel;
+	materialBakeSoundLevel = R_BakeSoundLevel();
+
+	unsigned int lightCrc, entityCrc;
+	CRC32_InitChecksum( lightCrc );
+	CRC32_InitChecksum( entityCrc );
+	int numLights = 0, numEntities = 0;
+	const idRenderWorldLocal* world = tr.primaryWorld;
+	idList<float, TAG_RENDER> regs;
+	for( int i = 0; world != NULL && i < world->lightDefs.Num(); i++ )
+	{
+		const idRenderLightLocal* ldef = world->lightDefs[i];
+		if( ldef == NULL )
+		{
+			continue;
+		}
+		numLights++;
+		const renderLight_t& p = ldef->parms;
+		CRC32_UpdateChecksum( lightCrc, &i, sizeof( i ) );
+		R_BakeMomentFloats( lightCrc, p.origin.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.axis.ToFloatPtr(), 9 );
+		R_BakeMomentFloats( lightCrc, p.lightRadius.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.lightCenter.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.target.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.right.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.up.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.start.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.end.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.shaderParms, MAX_ENTITY_SHADER_PARMS );
+		const int flags[5] = { p.pointLight ? 1 : 0, p.parallel ? 1 : 0, p.noShadows ? 1 : 0, p.allowLightInViewID, p.lightId };
+		CRC32_UpdateChecksum( lightCrc, flags, sizeof( flags ) );
+		const idMaterial* shader = ldef->lightShader;
+		if( shader != NULL )
+		{
+			CRC32_UpdateChecksum( lightCrc, shader->GetName(), strlen( shader->GetName() ) + 1 );
+			regs.SetNum( Max( 1, shader->GetNumRegisters() ) );
+			shader->EvaluateRegisters( regs.Ptr(), p.shaderParms, view.shaderParms, view.time[0] * 0.001f, p.referenceSound );
+			R_BakeMomentFloats( lightCrc, regs.Ptr(), shader->GetNumRegisters() );
+		}
+	}
+	for( int i = 0; world != NULL && i < world->entityDefs.Num(); i++ )
+	{
+		const idRenderEntityLocal* edef = world->entityDefs[i];
+		if( edef == NULL )
+		{
+			continue;
+		}
+		numEntities++;
+		const renderEntity_t& p = edef->parms;
+		CRC32_UpdateChecksum( entityCrc, &i, sizeof( i ) );
+		R_BakeMomentFloats( entityCrc, p.origin.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( entityCrc, p.axis.ToFloatPtr(), 9 );
+		R_BakeMomentFloats( entityCrc, p.shaderParms, MAX_ENTITY_SHADER_PARMS );
+		if( p.joints != NULL && p.numJoints > 0 )
+		{
+			R_BakeMomentFloats( entityCrc, p.joints[0].ToFloatPtr(), p.numJoints * ( int )( sizeof( idJointMat ) / sizeof( float ) ) );
+		}
+	}
+	CRC32_FinishChecksum( lightCrc );
+	CRC32_FinishChecksum( entityCrc );
+
+	materialBakeSoundLevel = soundLevelBefore;
+	return va( "time %d %d lights %d crc %08x entities %d crc %08x", view.time[0], view.time[1], numLights, lightCrc, numEntities, entityCrc );
+}
+
+/*
+==================
 R_LightGridRayTexelCheck, R_LightGridRayArea, R_LightGridRayProbes, R_LightGridRayInfo, R_LightGridRayCompare
 
 The ray source in the bake ( bakeLightGrids rays; RenderWorld_lightgrid_rays.cpp traces ). A ray face texel's
