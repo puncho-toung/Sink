@@ -416,7 +416,27 @@ float4	SsrTrace( int2 h )
 				const float dt = -f / slope;
 				const float2 move = d.xy * dt;
 				// within 1.5 pixels and on the ray between its start and its end ( Neon's review of K5b, 4 )
-				if( dot( move, move ) <= 2.25 && hitT + dt >= 0.0 && hitT + dt <= 1.0 )
+				bool onPlane = dot( move, move ) <= 2.25;
+				// ---- TRACK K ( review K-b, stage 2, 2 ): a mirror's ray meets a floor at a grazing angle with nearly the floor's
+				// depth slope on the screen, so the true crossing can lie 1.6 to 8 pixels along the ray ( either way ) from the
+				// box hit; refused, the gap was taken where the hit sat in its texel, which repeats with the floor's texel grid:
+				// the faint arcs at a mirror pillar's foot. A longer move is taken when the texel it lands on lies on the same
+				// plane: its centre depth within a tenth of the thickness of the plane's there, and the same normal ----
+				if( !onPlane )
+				{
+					const float2 land = hit.xy + move;
+					if( all( land >= 0.0 ) && all( land < g_Ssr.viewSize.xy ) )
+					{
+						const int2 landTexel = int2( floor( land ) );
+						const float landZ = SsrLoadDepth0( landTexel );
+						const float planeZ = sceneZ + a * ( float( landTexel.x ) + 0.5 - centre.x ) + b * ( float( landTexel.y ) + 0.5 - centre.y );
+						onPlane = landZ > SSR_DEPTH_FAR && planeZ > SSR_DEPTH_FAR
+								  && abs( SSR_Distance( landZ ) - SSR_Distance( planeZ ) ) < 0.1 * SsrThickness( SSR_Distance( sceneZ ) )
+								  && dot( SsrLoadNormalRoughness( landTexel ).xyz, hitNormal ) > 0.99;
+					}
+				}
+				// ---- TRACK K end ----
+				if( onPlane && hitT + dt >= 0.0 && hitT + dt <= 1.0 )
 				{
 					hitAt = hit + d * dt;
 				}
