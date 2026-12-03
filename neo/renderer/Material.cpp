@@ -3669,9 +3669,13 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 				}
 			}
 		}
-		// ---- TRACK K ( WP-K6 ): the reflect2 stage reads WP-K5's chain now, not the copy: the portal sky is its one reader ----
+		// ---- TRACK K ( WP-K6 ): the reflect2 stage reads WP-K5's chain now, not the copy. Review K-b ( Neon's K6 review, 1 ):
+		// nor is a portal sky a reader of the first copy: it reads the sky room's view, which PlayerView captures into
+		// _currentRender before the main view, and the first copy overwrote that capture with the main view's half-drawn frame.
+		// No material reads the first copy any more; r_supersampleCopyAlways still makes it ( a test switch ) ----
 		ssrBloodStage = hasReflect2 && hasBump;
-		readsSceneCopy = ( sort == SS_PORTAL_SKY || portalSky ) && readsCurrentRender;
+		readsSceneCopy = false;
+		( void )readsCurrentRender;
 		// ---- TRACK K end ----
 	}
 	// ---- END TRACK J ----
