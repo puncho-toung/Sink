@@ -170,6 +170,13 @@ public:
 	}
 	// ---- TRACK K end ----
 
+	// ---- TRACK K ( K5b ): the images are let go ( r_ssr 0; the first main view after a map load that traces nothing ) and the
+	// next view that traces makes them again; ssrImages prints what the pass holds ----
+	void					ReleaseImages();
+	void					PrintImages() const;
+	static void				ImagesCommand();		// ssrImages: the back end's pass ( a friend of the back end )
+	// ---- TRACK K end ----
+
 	// the colour chain's level sizes ( texels; each level has one more column and row, copies of its last ) and the
 	// pyramid's ( padded ), and the view the pyramid was made for this frame ( its top-left in the render-size images )
 	const int*				GetColorLevelSize( int level ) const
@@ -211,6 +218,7 @@ public:
 
 private:
 	bool					MakeImages( int renderWidth, int renderHeight );
+	bool					MakeImagesAt( int renderWidth, int renderHeight );		// TRACK K ( K5b ): after ReleaseImages
 	void					SetViewSizes( int viewWidth, int viewHeight );
 	nvrhi::BindingSetHandle	ReduceSet( int pass, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int destMip );
 

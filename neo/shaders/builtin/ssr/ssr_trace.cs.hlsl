@@ -147,11 +147,29 @@ float	SsrThickness( float sceneDistance )
 	return g_Ssr.parms0.w + g_Ssr.parms1.x * sceneDistance;
 }
 
+// TRACK K ( K5b ): a level-0 candidate is a hit only on a surface that faces the ray, and, within 2 pixels of the ray's start,
+// only on another surface than the start's ( its normal turned by more than about 18 degrees ). A candidate that is not goes on
+// marching: before K5b the trace stopped there and wrote nothing ( black dashes where a floor ray met the wall at its foot )
+bool	SsrAcceptHit( float3 o, int2 cell, float2 hitXY, float3 dirWorld, float3 startNormal )
+{
+	const float3 n = SsrLoadNormalRoughness( cell ).xyz;
+	if( !( dot( n, dirWorld ) <= 0.0 ) )
+	{
+		return false;							// the back of a surface: the ray leaves it ( a positive test: NaN fails it )
+	}
+	const bool nearStart = abs( hitXY.x - o.x ) < 2.0 && abs( hitXY.y - o.y ) < 2.0;
+	return !nearStart || dot( n, startNormal ) < 0.95;
+}
+
 // the skill's region "march_hiz": in a cell whose nearest surface is still behind the ray, jump to the cell's exit and climb;
 // where the ray reaches that nearest depth inside the cell, move to it and descend; at level 0 a ray behind a surface is a hit
 // within the surface's assumed thickness, else it passed behind a thin object and goes on. Cells are clamped inside the view
-// ( the screen clip ends a ray exactly on the view's edge )
-bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
+// ( the screen clip ends a ray exactly on the view's edge ).
+// TRACK K ( K5b, the dashes ): a climb that fails ( the coarser cell's nearest surface is not behind the ray ) costs no step of
+// r_ssrTraceSteps, and the march does not climb again into the cell it just failed in. Before K5b a ray grazing a surface spent
+// every second step on such a climb, and rays from the foot of a mirror pillar ran out of steps ( one in two, by the start's
+// sub-pixel phase: the dashes ). The loop is bounded: a failed climb follows a step or a descent, so at most 2 x the steps + 8
+bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out float3 hitPos )
 {
 	const float3 invD = float3( SsrSafeRcp( d.x ), SsrSafeRcp( d.y ), SsrSafeRcp( d.z ) );
 	const float2 exitSide = float2( d.x >= 0.0 ? 1.0 : 0.0, d.y >= 0.0 ? 1.0 : 0.0 );
@@ -160,6 +178,8 @@ bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
 	const int maxLevel = g_Ssr.parms3.y;
 
 	int level = 0;
+	int blockLevel = -1;						// the level and cell of the last failed climb ( K5b )
+	int2 blockCell = int2( 0, 0 );
 	float t;
 	{
 		const float2 exitPlane = floor( o.xy ) + exitSide + overshoot;
@@ -168,10 +188,12 @@ bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
 	}
 
 	bool found = false;
-	const uint iterations = uint( g_Ssr.parms3.x );
+	const int iterations = g_Ssr.parms3.x;
+	int budget = iterations;
 	[loop]
-	for( uint i = 0; i < iterations && t <= 1.0; ++i )
+	for( int i = 0; i < 2 * iterations + 8 && budget > 0 && t <= 1.0; ++i )
 	{
+		budget--;
 		const float3 p = o + d * t;
 		if( !( p.x >= 0.0 && p.y >= 0.0 && p.x <= cellMax.x && p.y <= cellMax.y ) )
 		{
@@ -191,7 +213,16 @@ bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
 			if( tExit < tSurface )
 			{
 				t = tExit;
-				level = min( level + 1, maxLevel );
+				int up = min( level + 1, maxLevel );
+				if( up == blockLevel )
+				{
+					const float2 q = o.xy + d.xy * t;
+					if( all( int2( floor( q / float( 1u << uint( up ) ) ) ) == blockCell ) )
+					{
+						up = level;				// the cell a climb just failed in ( K5b )
+					}
+				}
+				level = up;
 			}
 			else
 			{
@@ -199,24 +230,33 @@ bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
 				{
 					break;						// the surface lies past the ray's end
 				}
-				t = tSurface;
 				if( level == 0 )
 				{
-					found = true;
-					break;
+					if( SsrAcceptHit( o, int2( cell ), o.xy + d.xy * tSurface, dirWorld, startNormal ) )
+					{
+						t = tSurface;
+						found = true;
+						break;
+					}
+					t = tExit;					// not a hit: on past it ( K5b )
+					continue;
 				}
+				t = tSurface;
 				level--;
 			}
 		}
 		else if( level > 0 )
 		{
+			blockLevel = level;					// a failed climb: no step spent ( K5b )
+			blockCell = int2( cell );
+			budget++;
 			level--;
 		}
 		else if( surfaceZ > SSR_DEPTH_FAR )
 		{
 			const float sceneDistance = SSR_Distance( surfaceZ );
 			const float behind = SSR_Distance( p.z ) - sceneDistance;
-			if( behind <= SsrThickness( sceneDistance ) )
+			if( behind <= SsrThickness( sceneDistance ) && SsrAcceptHit( o, int2( cell ), p.xy, dirWorld, startNormal ) )
 			{
 				found = true;
 				break;
@@ -312,7 +352,7 @@ float4	SsrTrace( int2 h )
 	d *= max( tClip, 0.0 );
 
 	float3 hit;
-	if( !SsrMarchHiZ( o, d, hit ) )
+	if( !SsrMarchHiZ( o, d, dir, normal, hit ) )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
@@ -322,25 +362,56 @@ float4	SsrTrace( int2 h )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
-	if( abs( hit.x - o.x ) < 2.0 && abs( hit.y - o.y ) < 2.0 )
-	{
-		return float4( 0.0, 0.0, 0.0, 0.0 );		// never left its start
-	}
 	const int2 texel = int2( floor( hit.xy ) );
 	const float sceneZ = SsrLoadDepth0( texel );
 	if( sceneZ <= SSR_DEPTH_FAR )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );		// the sky: the probe knows better
 	}
-	if( !( dot( SsrLoadNormalRoughness( texel ).xyz, dir ) <= 0.0 ) )
+	// the march took only a hit that faces the ray and, near its start, lies on another surface ( SsrAcceptHit, K5b ); the
+	// texel under the hit is the march's cell but where the hit sits on its edge: the same tests again
+	if( !SsrAcceptHit( o, texel, hit.xy, dir, normal ) )
 	{
-		return float4( 0.0, 0.0, 0.0, 0.0 );		// the back of a surface
+		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
-	const float3 hitWorld = SsrUnproject( hit );
+	// TRACK K ( K5b ): the hit's surface as the plane of its texel ( the centre's position, the G-buffer's normal ): on the screen
+	// a world plane's device depth is affine in the pixel, zp = A x + B y + C, and so is the ray's, so where the ray meets that
+	// plane is one division. A hit is moved there when that lies within 1.5 pixels, and its gap to the surface is measured to
+	// the plane, not to the texel's centre depth: before K5b a surface seen at a slant ( a floor, a wall from its side ) took a
+	// gap of up to the thickness from where in its texel the march stopped, which faded the reflection in a fixed pattern of
+	// lines and columns. A ray that passes behind a thin object meets its plane further off and keeps its gap ( and its fade )
+	float3 hitAt = hit;
+	float surfaceZ = sceneZ;
+	{
+		const float3 hitNormal = SsrLoadNormalRoughness( texel ).xyz;
+		const float3 x0 = SsrUnproject( float3( float2( texel ) + 0.5, sceneZ ) );
+		const float4 pw = float4( hitNormal, -dot( hitNormal, x0 ) );
+		const float4 pc = pw.x * g_Ssr.worldFromClip[0] + pw.y * g_Ssr.worldFromClip[1] + pw.z * g_Ssr.worldFromClip[2] + pw.w * g_Ssr.worldFromClip[3];
+		if( abs( pc.z ) > 1e-20 )
+		{
+			const float a = -pc.x * 2.0 * g_Ssr.viewSize.z / pc.z;
+			const float b = pc.y * 2.0 * g_Ssr.viewSize.w / pc.z;
+			const float c = ( pc.x - pc.y - pc.w ) / pc.z;
+			const float f = hit.z - ( a * hit.x + b * hit.y + c );
+			const float slope = d.z - a * d.x - b * d.y;
+			if( abs( slope ) > 1e-20 )
+			{
+				const float dt = -f / slope;
+				const float2 move = d.xy * dt;
+				if( dot( move, move ) <= 2.25 )
+				{
+					hitAt = hit + d * dt;
+				}
+			}
+			const float zp = a * hitAt.x + b * hitAt.y + c;
+			surfaceZ = ( zp > SSR_DEPTH_FAR ) ? zp : sceneZ;
+		}
+	}
+	const float3 hitWorld = SsrUnproject( hitAt );
 	const float sceneDistance = SSR_Distance( sceneZ );
-	const float gap = abs( SSR_Distance( hit.z ) - sceneDistance );
+	const float gap = abs( SSR_Distance( hitAt.z ) - SSR_Distance( surfaceZ ) );
 	const float thick = 1.0 - smoothstep( 0.0, SsrThickness( sceneDistance ), gap );
-	const float edge = SsrEdgeFade( hit.xy, g_Ssr.viewSize.xy );
+	const float edge = SsrEdgeFade( hitAt.xy, g_Ssr.viewSize.xy );
 	const float rayLength = length( hitWorld - origin );
 	const float travel = rayLength / g_Ssr.parms0.x;
 	const float ending = 1.0 - smoothstep( 1.0 - max( g_Ssr.parms1.w, 1e-4 ), 1.0, travel );

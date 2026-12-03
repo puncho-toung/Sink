@@ -301,6 +301,24 @@ bool SsrPass::MakeImages( int renderWidth, int renderHeight )
 	{
 		return true;
 	}
+	ReleaseImages();
+	if( renderWidth < 2 || renderHeight < 2 )
+	{
+		return false;
+	}
+	return MakeImagesAt( renderWidth, renderHeight );
+}
+
+/*
+========================
+SsrPass::ReleaseImages
+
+TRACK K ( K5b ): every image of the pass goes, with the sets that name them; the engine's binding cache starts again where
+_ssrResolved dies ( its sets hold the image alive ). The programs, the constants and the census's counters stay ( a few KiB )
+========================
+*/
+void SsrPass::ReleaseImages()
+{
 	m_Depth = nullptr;
 	m_Color = nullptr;
 	m_Debug = nullptr;
@@ -327,11 +345,15 @@ bool SsrPass::MakeImages( int renderWidth, int renderHeight )
 	m_NextSet = 0;
 	m_ColorFrame = -1;
 	m_RenderSize[0] = m_RenderSize[1] = 0;
-	if( renderWidth < 2 || renderHeight < 2 )
-	{
-		return false;
-	}
+}
 
+/*
+========================
+SsrPass::MakeImagesAt
+========================
+*/
+bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight )
+{
 	// the capacity: the sizes of a view that fills the render-size images ( SetViewSizes gives each view its own, never more )
 	SetViewSizes( renderWidth, renderHeight );
 
@@ -1131,3 +1153,136 @@ CONSOLE_COMMAND_SHIP( ssrCensus, "the next main view's census, as if every opaqu
 {
 	SsrPass::RequestCensus( args.Argc() > 1 ? args.Argv( 1 ) : NULL );
 }
+
+// ---- TRACK K ( K5b ): what the reflections hold on the graphics card ----
+/*
+========================
+SsrPass::PrintImages
+
+Each image the pass holds now, its size, levels, format and bytes ( every level counted ), and the sum; the census's two
+buffers when made
+========================
+*/
+static int64 SsrImageBytes( const nvrhi::TextureDesc& desc, int bytesPerTexel )
+{
+	int64 bytes = 0;
+	for( uint32_t level = 0; level < desc.mipLevels; level++ )
+	{
+		bytes += int64( Max( 1u, desc.width >> level ) ) * int64( Max( 1u, desc.height >> level ) ) * bytesPerTexel;
+	}
+	return bytes;
+}
+
+void SsrPass::PrintImages() const
+{
+	struct image_t
+	{
+		nvrhi::ITexture*	texture;
+		int					bytesPerTexel;
+	};
+	const image_t images[5] = { { m_Depth, 4 }, { m_Color, 4 }, { m_Debug, 4 }, { m_Trace, 8 }, { m_Resolved, 8 } };
+	int64 total = 0;
+	int count = 0;
+	for( int i = 0; i < 5; i++ )
+	{
+		if( images[i].texture == NULL )
+		{
+			continue;
+		}
+		const nvrhi::TextureDesc& desc = images[i].texture->getDesc();
+		const int64 bytes = SsrImageBytes( desc, images[i].bytesPerTexel );
+		common->Printf( "ssrImages: %-13s %5u x %5u, %u levels, %.2f MB\n", desc.debugName.c_str(), desc.width, desc.height, desc.mipLevels, bytes / ( 1024.0 * 1024.0 ) );
+		total += bytes;
+		count++;
+	}
+	if( m_CensusBuffer )
+	{
+		const int64 bytes = int64( m_CensusBuffer->getDesc().byteSize ) + ( m_CensusStaging ? int64( m_CensusStaging->getDesc().byteSize ) : 0 );
+		common->Printf( "ssrImages: census buffers %.2f MB\n", bytes / ( 1024.0 * 1024.0 ) );
+		total += bytes;
+	}
+	common->Printf( "ssrImages: %i images, %.2f MB held ( render size %i x %i )\n", count, total / ( 1024.0 * 1024.0 ), m_RenderSize[0], m_RenderSize[1] );
+}
+
+/*
+========================
+R_PrintDrmMemory
+
+Linux: the engine's own graphics memory as the kernel's driver counts it ( /proc/self/fdinfo, the DRM client's drm-memory-*,
+drm-total-* and drm-resident-* keys ), so a gate sees the pass's images go without trusting the pass's own book
+========================
+*/
+#if defined( __linux__ )
+#include <dirent.h>
+static void R_PrintDrmMemory()
+{
+	DIR* dir = opendir( "/proc/self/fdinfo" );
+	if( dir == NULL )
+	{
+		return;
+	}
+	idStrList seen;
+	struct dirent* entry;
+	while( ( entry = readdir( dir ) ) != NULL )
+	{
+		if( entry->d_name[0] == '.' )
+		{
+			continue;
+		}
+		FILE* f = fopen( va( "/proc/self/fdinfo/%s", entry->d_name ), "r" );
+		if( f == NULL )
+		{
+			continue;
+		}
+		idStr client;
+		idStr lines;
+		char line[256];
+		while( fgets( line, sizeof( line ), f ) != NULL )
+		{
+			if( idStr::Cmpn( line, "drm-client-id:", 14 ) == 0 )
+			{
+				client = line;
+			}
+			else if( idStr::Cmpn( line, "drm-memory-", 11 ) == 0 || idStr::Cmpn( line, "drm-total-", 10 ) == 0 || idStr::Cmpn( line, "drm-resident-", 13 ) == 0 )
+			{
+				lines += line;
+			}
+		}
+		fclose( f );
+		if( client.Length() == 0 || lines.Length() == 0 || seen.FindIndex( client ) >= 0 )
+		{
+			continue;
+		}
+		seen.Append( client );
+		client.StripTrailingWhitespace();
+		common->Printf( "ssrImages: the process's %s\n%s", client.c_str(), lines.c_str() );
+	}
+	closedir( dir );
+}
+#endif
+
+CONSOLE_COMMAND_SHIP( ssrImages, "prints each image the screen-space reflections hold on the graphics card and their sum ( none: the pass is not made, or holds nothing ); on Linux also the engine's own graphics memory as the driver counts it", NULL )
+{
+	SsrPass::ImagesCommand();
+}
+
+/*
+========================
+SsrPass::ImagesCommand
+========================
+*/
+void SsrPass::ImagesCommand()
+{
+	if( backEnd.ssrPass == NULL )
+	{
+		common->Printf( "ssrImages: no reflections' pass ( r_ssr %i ): 0 images, 0.00 MB held\n", r_ssr.GetInteger() );
+	}
+	else
+	{
+		backEnd.ssrPass->PrintImages();
+	}
+#if defined( __linux__ )
+	R_PrintDrmMemory();
+#endif
+}
+// ---- TRACK K end ----

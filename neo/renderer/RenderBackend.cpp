@@ -7060,6 +7060,12 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	{
 		ssrPass->InvalidateColor();
 	}
+	// K5b: the first main view after a map load that would trace nothing lets the pass's images go ( a map without a tagged
+	// surface holds none of them ); the next view that traces makes them again
+	if( _viewDef->invalidateHistory && !( eligible && r_ssr.GetBool() && _viewDef->ssrSurfaces ) )
+	{
+		ssrPass->ReleaseImages();
+	}
 	if( !eligible )
 	{
 		return;

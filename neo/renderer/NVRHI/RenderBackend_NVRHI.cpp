@@ -3001,6 +3001,11 @@ void idRenderBackend::GL_StartFrame()
 	{
 		ssrPass = new SsrPass( deviceManager->GetDevice() );
 	}
+	// K5b: at r_ssr 0 the pass lets its images go ( 26 to 100 MB ); the programs stay until ClearCaches
+	if( ssrPass && !r_ssr.GetBool() )
+	{
+		ssrPass->ReleaseImages();
+	}
 	// ---- TRACK K end ----
 
 	if( !taaPass )
