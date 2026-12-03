@@ -111,6 +111,9 @@ private:
 	nvrhi::ComputePipelineHandle lookPipeline;
 	nvrhi::BufferHandle			layerLook;		// the look keys, two lanes a layer ( t5 )
 	bool						lookRunning;	// this view takes the look kernel
+	nvrhi::ShaderHandle			fieldShader;	// WP-B1: the kernel for fog placements ( froxel_media_layers_field.cs ), the same layout
+	nvrhi::ComputePipelineHandle fieldPipeline;
+	bool						fieldRunning;	// this view takes the field kernel
 	nvrhi::BufferHandle			constants;
 	nvrhi::BufferHandle			volumes;
 	nvrhi::BufferHandle			layers;
@@ -137,10 +140,10 @@ private:
 
 	// last fog view's volumes, for the moved boxes
 	int							prevNum;
-	int							prevIds[MAX_MEDIA_VIEW_VOLUMES];
-	int							prevStamps[MAX_MEDIA_VIEW_VOLUMES];
+	int							prevIds[MAX_MEDIA_VIEW_VOLUMES + 1];		// WP-B1: and the blanket
+	int							prevStamps[MAX_MEDIA_VIEW_VOLUMES + 1];
 	bool						spanSupported;	// R8G8_UNORM as a storage image ( not guaranteed by Vulkan )
-	idBounds					prevBounds[MAX_MEDIA_VIEW_VOLUMES];
+	idBounds					prevBounds[MAX_MEDIA_VIEW_VOLUMES + 1];
 	const idRenderWorld*		prevWorld;
 
 	// the probe

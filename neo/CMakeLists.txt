@@ -685,6 +685,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/Leaderboards.h
 	d3xp/Light.h
 	d3xp/Misc.h
+	d3xp/MediaVolumeEntity.h	# TRACK M ( WP-B1 ): func_mediavolume, a fog placement
 	d3xp/Moveable.h
 	d3xp/Mover.h
 	d3xp/MultiplayerGame.h
@@ -728,6 +729,7 @@ set(GAMED3XP_SOURCES
 	d3xp/Leaderboards.cpp
 	d3xp/Light.cpp
 	d3xp/Misc.cpp
+	d3xp/MediaVolumeEntity.cpp	# TRACK M ( WP-B1 )
 	d3xp/Moveable.cpp
 	d3xp/Mover.cpp
 	d3xp/MultiplayerGame.cpp

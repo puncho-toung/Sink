@@ -1386,6 +1386,7 @@ const int	CINEMATIC_SKIP_DELAY	= SEC2MS( 2.0f );
 #include "Projectile.h"
 #include "Weapon.h"
 #include "Light.h"
+#include "MediaVolumeEntity.h"		// TRACK M ( WP-B1 ): func_mediavolume
 #include "EnvironmentProbe.h"
 #include "WorldSpawn.h"
 #include "Item.h"

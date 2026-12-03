@@ -1,0 +1,98 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+
+#ifndef __GAME_MEDIAVOLUMEENTITY_H__
+#define __GAME_MEDIAVOLUMEENTITY_H__
+
+/*
+===============================================================================
+
+	Track M ( WP-B1, the unified design's 3.6 ): func_mediavolume, a fog placement a mapper places. A box ( its brush's bounds, or
+	"size" about its origin ) with its own top, tail, softness, penumbra, falloff, edge noise, distance and albedo; inside its
+	outline it replaces any larger placement's fog ( the map's blanket among them ). The game moves its top, tail and distance
+	and clears it over a time ( triggers and script events ): each change is a ramp ( from, to, start, duration ) on the game's
+	clock, saved and sent like a mover's, so every machine and a loaded game show the same height at the same game time.
+	Picture only: what a fog does to those inside it waits for the physics build ( the design's 3.8 ).
+
+===============================================================================
+*/
+
+class idMediaVolume : public idEntity
+{
+public:
+	CLASS_PROTOTYPE( idMediaVolume );
+
+	idMediaVolume();
+	~idMediaVolume();
+
+	void				Spawn();
+	void				Save( idSaveGame* savefile ) const;
+	void				Restore( idRestoreGame* savefile );
+
+	virtual void		Think();
+	virtual void		WriteToSnapshot( idBitMsg& msg ) const;
+	virtual void		ReadFromSnapshot( const idBitMsg& msg );
+
+private:
+	enum
+	{
+		CH_TOP,			// the top, a height of the world
+		CH_TAIL,		// the tail, units
+		CH_DISTANCE,	// D, units ( sigma_t = 5.54 / D )
+		CH_SHOW,		// 1 shown, 0 cleared: the density's scale
+		CH_COUNT
+	};
+	struct ramp_t
+	{
+		float			from;
+		float			to;
+		int				start;		// game time in ms
+		int				duration;	// ms; 0: at "to" from the start
+		float			At( int time ) const;
+		bool			Moving( int time ) const
+		{
+			return duration > 0 && time < start + duration;
+		}
+	};
+
+	ramp_t				ramps[CH_COUNT];
+	renderMedia_t		rest;			// the placement's keys ( the box's frame and its layer ) without the ramps
+	float				bottom;			// the box's bottom, the entity's local z
+	float				restTop;		// the top as placed ( the trigger's toggle returns to it )
+	qhandle_t			mediaHandle;
+	bool				toggled;		// the trigger's toggle
+	bool				animating;		// a ramp moves: think and present each frame
+
+	void				ParseKeys();
+	void				SetRamp( int channel, float to, float seconds );
+	void				PresentMedia();
+	void				Event_Activate( idEntity* activator );
+	void				Event_SetTop( float height, float seconds );
+	void				Event_SetTail( float tail, float seconds );
+	void				Event_SetDistance( float distance, float seconds );
+	void				Event_FogClear( float seconds );
+	void				Event_FogShow( float seconds );
+};
+
+#endif // !__GAME_MEDIAVOLUMEENTITY_H__

@@ -93,6 +93,10 @@ struct mediaLayerCore_t
 	double	shape1[4];		//		frequency, gain, strength, bias
 	double	noise2[4];		// M1c: slot 2
 	double	shape2[4];
+	// WP-B1: the look keys a fog placement at rest uses ( media_layers.inc.hlsl look0; the outline noise stays the GPU's ); 0 = M1c's layer
+	double	penumbra[2] = { 0.0, 0.0 };	// the share of each half extent from the outline inward over which the fog thins ( a round outline takes [0] )
+	double	falloff = 0.0;				// its curve: 0 linear, 1 smooth, 2 exponential ( the emitter's )
+	double	tail = 0.0;					// a box's: units over which the fog thins to 1 / e above its ceiling ( 0: the softness )
 };
 
 /*
@@ -113,5 +117,9 @@ double	R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[
 // the look bite ( 2026-12-02 ): the step rule's tolerances times tolScale, and forceSteps > 0 integrates with that many steps
 // at the cut the rule chose ( the reference the step options' error is measured against ); ( 1, 0 ) is M1c's rule
 void	R_MediaLayerSetLook( const double tolScale, const int forceSteps );
+
+// WP-B1: the layer's density share at a point p ( volume frame ), as the layered form integrates it: the sides' falloff, the ceiling's
+// tail or softness and the floor's softness, the density share ( the fallback box's gate: r_fieldFog 0 reads the same at rest )
+double	R_MediaLayerDensityAt( const mediaLayerCore_t& layer, const double p[3] );
 
 #endif // !__MEDIALAYERS_H__

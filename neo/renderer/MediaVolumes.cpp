@@ -26,6 +26,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #include "RenderCommon.h"
 #include "MediaLayers.h"
+#include "Passes/VolumetricFogPass_cb.h"		// WP-B1: fogMedium_t, the fallback's boxes
 
 /*
 ===============================================================================
@@ -46,6 +47,15 @@ static idCVar r_volumetricMediaTestClock( "r_volumetricMediaTestClock", "-1", CV
 static idCVar r_volumetricMediaNoisyMax( "r_volumetricMediaNoisyMax", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M: the nearest this many volumes with noise draw it; the rest draw their mean look without billows ( the noise's budget )", 0, MAX_MEDIA_VIEW_VOLUMES );
 
 extern idCVar r_volumetricMediaDebug;		// M1c ( Passes/FroxelMediaLayers.cpp )
+
+// WP-B1 ( the unified design's 3.6 ): fog placements, the map's blanket, the fallbacks
+idCVar r_fieldFog( "r_fieldFog", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "the layered height field fog: placed fog volumes and the map's blanket ( worldspawn's fog_height keys ) as layers; 0 = its fallbacks: the analytic height fog, the dust and the global fog as before, and each placed volume as a plain box with its penumbra, tail and edge noise" );
+idCVar r_fieldFogTail( "r_fieldFogTail", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's tail: units above its top over which it thins to 1 / e ( 0 = a top that reads as a layer, soft over r_fieldFogSoftness ). The worldspawn's key fog_height_falloff where the map sets it", 0.0f, 4096.0f );
+idCVar r_fieldFogSoftness( "r_fieldFogSoftness", "12", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's softness: units its top is blurred over where it has no tail. The worldspawn's key fog_height_softness", 0.0f, 256.0f );
+extern idCVar r_volumetricFogHeightDistance;	// Passes/VolumetricFogPass.cpp: the height fog's keys make the blanket
+extern idCVar r_volumetricFogHeight;
+extern idCVar r_volumetricFogHeightAlbedo;
+
 
 static int	mediaScatterDefs = 0;		// live defs with an albedo above 0, in every world ( R_MediaVolumesMayScatter )
 static int	mediaChangeSerial = 0;		// the last change stamp given ( idRenderMediaLocal::changeCount )
@@ -69,6 +79,15 @@ static float R_MediaVolumePadding( const renderMedia_t& m )
 					 + ( ( m.shape == MEDIA_SHAPE_BOX ) ? 5.54f * l.tail : 0.0f ) );		// the look bite: a box's tail, to 1/255
 	}
 	return reach + 1.0f;
+}
+
+// WP-B1: the layer's look keys as the CPU twin takes them ( the GPU's look0 lanes; the outline noise stays the GPU's )
+void R_MediaGpuLookToCore( const idVec4& look0, const idVec4& look1, mediaLayerCore_t& out )
+{
+	out.penumbra[0] = look0.x;
+	out.penumbra[1] = look0.y;
+	out.falloff = look0.z;
+	out.tail = look0.w;
 }
 
 // M1c: a volume with a layer of the world's element table ( it needs no distance of its own )
@@ -141,13 +160,16 @@ static void R_MediaDeriveBounds( idRenderMediaLocal* def )
 {
 	const renderMedia_t& m = def->parms;
 	def->padding = R_MediaVolumePadding( m );
-	const idBounds local( idVec3( -m.extents.x, -m.extents.y, -m.extents.z - def->padding ), idVec3( m.extents.x, m.extents.y, m.extents.z + def->padding ) );
+	// WP-B1: the blanket is padded above only ( its bottom lies under the map's lowest floor )
+	const float below = ( m.placement == MEDIA_PLACEMENT_BLANKET ) ? 0.0f : def->padding;
+	const idBounds local( idVec3( -m.extents.x, -m.extents.y, -m.extents.z - below ), idVec3( m.extents.x, m.extents.y, m.extents.z + def->padding ) );
 	def->worldBounds.FromTransformedBounds( local, m.origin, m.axis );
 }
 
 static void R_MediaSanitize( renderMedia_t& m )
 {
 	m.numLayers = idMath::ClampInt( 0, MAX_MEDIA_LAYERS, m.numLayers );
+	m.placement = idMath::ClampInt( MEDIA_PLACEMENT_NONE, MEDIA_PLACEMENT_BLANKET, m.placement );		// WP-B1
 	m.albedo = idMath::ClampFloat( 0.0f, 1.0f, m.albedo );		// sigma_s never above sigma_t
 	for( int i = 0; i < m.numLayers; i++ )
 	{
@@ -484,6 +506,7 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 			else if( key.Icmp( "tail" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.tail = f[0]; }
 			else if( key.Icmp( "outline" ) == 0 && R_MediaParseN( value, g, 2 ) >= 1 ) { l.outline = g[0]; l.outlineCell = ( R_MediaParseN( value, f, 2 ) == 2 ) ? f[1] : l.outlineCell; }
 			else if( key.Icmp( "rimnoise" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.rimNoise = ( int )f[0]; }
+			else if( key.Icmp( "place" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { m.placement = ( f[0] > 0.5f ) ? MEDIA_PLACEMENT_PLACED : MEDIA_PLACEMENT_NONE; }		// WP-B1
 			else if( key.Icmp( "element" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.element = ( int )f[0]; }
 			else if( key.Icmp( "anchor" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.anchor = f[0]; }
 			else if( key.Icmp( "albedo" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { m.albedo = idMath::ClampFloat( 0.0f, 1.0f, f[0] ); }
@@ -496,7 +519,7 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 				common->Warning( "r_volumetricMediaTest: unknown or bad key \"%s\"", keys[i].c_str() );
 			}
 		}
-		if( m.distance <= 0.0f )
+		if( m.distance <= 0.0f && m.placement != MEDIA_PLACEMENT_PLACED )		// WP-B1: a placement of distance 0 is a hole
 		{
 			continue;
 		}
@@ -529,6 +552,91 @@ static void R_MediaTestFree()
 	mediaTestWorld = NULL;
 }
 
+/*
+===============================================================================
+
+	WP-B1: the map's blanket ( the unified design's 3.6 ): the placement whose outline is the map, made from the height fog's
+	keys ( worldspawn's fog_height*, through their cvars ) as a render-world def of the primary world, while the layered-field
+	fog holds. Its top is fog_height, its distance fog_height_distance, its albedo fog_height_albedo, its tail r_fieldFogTail
+	( fog_height_falloff where the map sets it ), its softness r_fieldFogSoftness. A box 2 x MEDIA_BLANKET_HALF across, its
+	bottom 64 units under the map's lowest area floor ( "its bottom is whatever lies under it": the surface solve and the floors
+	take it from there ).
+
+===============================================================================
+*/
+
+static const float	MEDIA_BLANKET_HALF = 262144.0f;	// half its plan extent: past any fog's far end from any eye ( its GPU frame is recentred on the eye )
+static qhandle_t			mediaBlanket = -1;
+static idRenderWorldLocal*	mediaBlanketWorld = NULL;
+
+static void R_MediaBlanketFree()
+{
+	if( mediaBlanketWorld != NULL && mediaBlanket >= 0 )
+	{
+		mediaBlanketWorld->FreeMediaDef( mediaBlanket );
+	}
+	mediaBlanket = -1;
+	mediaBlanketWorld = NULL;
+}
+
+static void R_MediaBlanketUpdate( idRenderWorldLocal* world )
+{
+	const float distance = r_volumetricFogHeightDistance.GetFloat();
+	if( !R_FieldFogLayered() || distance <= 0.0f )
+	{
+		R_MediaBlanketFree();
+		return;
+	}
+	if( mediaBlanketWorld != world )
+	{
+		R_MediaBlanketFree();
+	}
+	float floor = idMath::INFINITUM;
+	for( int i = 0; i < world->numPortalAreas; i++ )
+	{
+		const idBounds& b = world->portalAreas[i].globalBounds;
+		if( b[0].z <= b[1].z )
+		{
+			floor = Min( floor, b[0].z );
+		}
+	}
+	const float top = r_volumetricFogHeight.GetFloat();
+	const float bottom = Min( ( floor < idMath::INFINITUM ) ? floor - 64.0f : top - 4096.0f, top - 1.0f );
+	renderMedia_t m;
+	memset( &m, 0, sizeof( m ) );
+	m.axis.Identity();
+	m.origin.Set( 0.0f, 0.0f, 0.5f * ( top + bottom ) );
+	m.extents.Set( MEDIA_BLANKET_HALF, MEDIA_BLANKET_HALF, 0.5f * ( top - bottom ) );
+	m.shape = MEDIA_SHAPE_BOX;
+	m.distance = distance;
+	m.albedo = r_volumetricFogHeightAlbedo.GetFloat();
+	m.numLayers = 1;
+	m.placement = MEDIA_PLACEMENT_BLANKET;
+	renderMediaLayer_t& l = m.layers[0];
+	l.bottom = 0.0f;
+	l.top = 1.0f;
+	l.density = 1.0f;
+	l.softness = r_fieldFogSoftness.GetFloat();
+	l.tail = r_fieldFogTail.GetFloat();
+	l.element = -1;
+	l.edgeType = MEDIA_NOISE_NONE;
+	l.edgeOctaves = 1;
+	l.outlineCell = 48.0f;
+	for( int s = 0; s < 2; s++ )
+	{
+		l.slots[s].octaves = 1;
+	}
+	if( mediaBlanket < 0 )
+	{
+		mediaBlanket = world->AddMediaDef( &m );
+		mediaBlanketWorld = world;
+	}
+	else
+	{
+		world->UpdateMediaDef( mediaBlanket, &m );		// no change: no new stamp
+	}
+}
+
 // idRenderWorldLocal::FreeDefs: the world's defs are gone, the test volumes with them
 void R_MediaVolumesWorldFreed( idRenderWorldLocal* world )
 {
@@ -538,6 +646,31 @@ void R_MediaVolumesWorldFreed( idRenderWorldLocal* world )
 		mediaTestWorld = NULL;
 		r_volumetricMediaTest.SetModified();		// made again in the next view of a world
 	}
+	if( world == mediaBlanketWorld )		// WP-B1
+	{
+		mediaBlanket = -1;
+		mediaBlanketWorld = NULL;
+	}
+}
+
+// WP-B1: with r_fieldFog 0 ( the layered form off, the volumes switch on ), whether the primary world holds a placed volume: the
+// fog's predicates without a view ( the fallback's boxes are V4's media )
+bool R_MediaFallbackDefs()
+{
+	if( R_FieldFogLayered() || !r_volumetricMediaVolumes.GetBool() || tr.primaryWorld == NULL )
+	{
+		return false;
+	}
+	const idRenderWorldLocal* world = tr.primaryWorld;
+	for( int i = 0; i < world->mediaDefs.Num(); i++ )
+	{
+		const idRenderMediaLocal* def = world->mediaDefs[i];
+		if( def != NULL && def->parms.numLayers > 0 && def->parms.placement != MEDIA_PLACEMENT_BLANKET && ( def->parms.distance > 0.0f || R_MediaUsesWorldElements( def->parms ) ) )
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 static void R_MediaTestUpdate( idRenderWorldLocal* world, int gameTimeMs )
@@ -653,6 +786,167 @@ static void R_MediaLayerSlotsToGpu( const renderMediaLayer_t& l, const bool quie
 
 /*
 ====================
+R_MediaPlacementSeen, R_MediaBlanketRect ( WP-B1 )
+
+The idle rules of the unified design's 3.6: each portal area's floor is the bottom of its bounds ( found at load ). A placement
+is seen where a visible area of this view ( the portal flow's viewCount ) meets its plan box and has its floor under the top of
+its padded bounds ( its top, its tail's end ): from a storey above a knee-deep mist none does, though the frustum dips under the
+top through the floor, and the view is idle. The blanket's screen box is the union of those areas' portal rectangles ( through
+one doorway, the doorway ); not cut by the top's horizon line ( a refinement left for later ). A view outside the world takes
+every placement and the whole view.
+====================
+*/
+static bool R_MediaPlacementSeen( const viewDef_t* viewDef, const idRenderMediaLocal* def )
+{
+	const idRenderWorldLocal* world = viewDef->renderWorld;
+	if( viewDef->areaNum < 0 || world->numPortalAreas <= 0 || world->areaScreenRect == NULL )
+	{
+		return true;
+	}
+	const idBounds& p = def->worldBounds;
+	for( int i = 0; i < world->numPortalAreas; i++ )
+	{
+		const portalArea_t& area = world->portalAreas[i];
+		const idBounds& b = area.globalBounds;
+		if( area.viewCount != tr.viewCount || b[0].z > b[1].z || b[0].z >= p[1].z )
+		{
+			continue;
+		}
+		if( b[0].x < p[1].x && b[1].x > p[0].x && b[0].y < p[1].y && b[1].y > p[0].y )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool R_MediaBlanketRect( const viewDef_t* viewDef, const idRenderMediaLocal* def, int rect[4] )
+{
+	const idRenderWorldLocal* world = viewDef->renderWorld;
+	if( viewDef->areaNum < 0 || world->numPortalAreas <= 0 || world->areaScreenRect == NULL )
+	{
+		rect[0] = viewDef->scissor.x1;
+		rect[1] = viewDef->scissor.y1;
+		rect[2] = viewDef->scissor.x2;
+		rect[3] = viewDef->scissor.y2;
+		return true;
+	}
+	const float top = def->worldBounds[1].z;
+	idScreenRect r;
+	r.Clear();
+	for( int i = 0; i < world->numPortalAreas; i++ )
+	{
+		const portalArea_t& area = world->portalAreas[i];
+		const idBounds& b = area.globalBounds;
+		if( area.viewCount != tr.viewCount || b[0].z > b[1].z || b[0].z >= top )
+		{
+			continue;
+		}
+		r.Union( world->areaScreenRect[i] );
+	}
+	if( r.IsEmpty() )
+	{
+		return false;
+	}
+	rect[0] = r.x1;
+	rect[1] = r.y1;
+	rect[2] = r.x2;
+	rect[3] = r.y2;
+	return true;
+}
+
+/*
+====================
+R_MediaFallbackList ( WP-B1 )
+
+r_fieldFog 0 ( the layered form off ): every live placed volume of the view's world whose padded bounds meet the frustum, as one of
+V4's media of shape FOG_SHAPE_PLACEMENT ( froxel_media_place.cs.hlsl ): its first layer's keys, the same as the layered form reads,
+worked at each froxel's centre ( the owner: "the plain box with noise options for the edges, penumbra type controls like with light
+emitters" ). An ellipsoid takes the emitter's round falloff in its box, a capsule its box. stampSum: the sum of their change stamps
+( a changed one cuts the view's history for a frame: the fallback keeps no moved box of its own ). Returns how many were written.
+====================
+*/
+int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, float storeScale, int& stampSum )
+{
+	stampSum = 0;
+	if( viewDef == NULL || viewDef->renderWorld == NULL || room <= 0 )
+	{
+		return 0;
+	}
+	const idRenderWorldLocal* world = viewDef->renderWorld;
+	int count = 0;
+	for( int i = 0; i < world->mediaDefs.Num() && count < room; i++ )
+	{
+		const idRenderMediaLocal* def = world->mediaDefs[i];
+		if( def == NULL || def->parms.numLayers <= 0 || def->parms.placement == MEDIA_PLACEMENT_BLANKET || def->parms.distance <= 0.0f )
+		{
+			continue;
+		}
+		if( idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, def->worldBounds ) )
+		{
+			continue;
+		}
+		const renderMedia_t& m = def->parms;
+		const renderMediaLayer_t& l = m.layers[0];
+		fogMedium_t& f = out[count++];
+		memset( &f, 0, sizeof( f ) );
+		const float sigmaT = MEDIA_OPACITY_AT_D / m.distance * l.density;
+		f.sigma.Set( m.albedo * sigmaT * storeScale, m.albedo * sigmaT * storeScale, m.albedo * sigmaT * storeScale, sigmaT * storeScale );
+		const idVec3 o( ( float )( ( double )m.origin.x - viewDef->renderOrigin.x ), ( float )( ( double )m.origin.y - viewDef->renderOrigin.y ),
+						( float )( ( double )m.origin.z - viewDef->renderOrigin.z ) );
+		for( int k = 0; k < 3; k++ )
+		{
+			f.frame[k].Set( m.axis[k].x, m.axis[k].y, m.axis[k].z, -( m.axis[k] * o ) );
+		}
+		const idVec3 padded( m.extents.x, m.extents.y, m.extents.z + def->padding );
+		f.sphere.Set( o.x, o.y, o.z, 1.0f / padded.LengthSqr() );
+		f.shape.Set( ( float )FOG_SHAPE_PLACEMENT, m.extents.x, m.extents.y, m.extents.z );
+		const bool round = m.shape == MEDIA_SHAPE_ELLIPSOID;
+		f.slot[0].Set( l.penumbra[0], l.penumbra[1], ( float )l.falloff, ( m.shape == MEDIA_SHAPE_BOX ) ? l.tail : 0.0f );
+		f.slot[1].Set( l.softness, l.edgeTop, l.outline, round ? 1.0f : 0.0f );
+		f.slot[2].Set( l.bottom, l.top, 0.0f, 0.0f );
+		// the edge noise in V4's slot 2: its kind and cell ( V4's 3D noise, the same amount and scale )
+		const bool noisy = ( l.edgeTop > 0.0f || l.outline > 0.0f ) && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY && l.noiseFreq > 0.0f;
+		if( noisy )
+		{
+			const int cells = idMath::ClampInt( 1, 1024, idMath::Ftoi( 1024.0f * l.noiseFreq + 0.5f ) );
+			f.slot[3].Set( ( float )l.edgeType, 0.0f, ( float )l.edgeOctaves, ( float )l.edgeMetric );
+			f.slot[4].Set( ( float )cells / 1024.0f, l.edgeGain, 1.0f, l.noiseBias );
+			f.slot[5].Set( 1.0f, ( float )cells, 0.0f, 0.0f );
+		}
+		f.noiseOffset.Set( 0.0f, 0.0f, 0.0f, noisy ? 1.0f : 0.0f );
+		stampSum += def->changeCount * 31 + i;
+	}
+	return count;
+}
+
+/*
+====================
+R_MediaFallbackToCore ( WP-B1 )
+
+A fallback box's lanes as the CPU twin's layer, for fogProbe: the layered form's density at the probe's points by the same keys.
+====================
+*/
+void R_MediaFallbackToCore( const fogMedium_t& f, mediaLayerCore_t& L )
+{
+	memset( &L, 0, sizeof( L ) );
+	L.shape = ( f.slot[1].w > 0.5f ) ? MEDIA_SHAPE_ELLIPSOID : MEDIA_SHAPE_BOX;
+	L.extents[0] = f.shape.y;
+	L.extents[1] = f.shape.z;
+	L.extents[2] = f.shape.w;
+	L.layerBottom = f.slot[2].x;
+	L.layerTop = f.slot[2].y;
+	L.density = 1.0;
+	L.softness = f.slot[1].x;
+	L.element = -1;
+	L.penumbra[0] = f.slot[0].x;
+	L.penumbra[1] = f.slot[0].y;
+	L.falloff = f.slot[0].z;
+	L.tail = f.slot[0].w;
+}
+
+/*
+====================
 R_MediaVolumesCullView
 
 The view's list of placed volumes ( viewDef_t::mediaView ): every live def whose padded bounds meet the view's
@@ -673,6 +967,11 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	if( viewDef->isMainView && world == tr.primaryWorld )
 	{
 		R_MediaTestUpdate( world, viewDef->renderView.time[0] );
+		R_MediaBlanketUpdate( world );		// WP-B1
+	}
+	if( !R_FieldFogLayered() )
+	{
+		return;		// WP-B1: r_fieldFog 0: no volume is a layer; the fallback lists them as V4's boxes ( R_MediaFallbackList )
 	}
 	const int numDefs = world->mediaDefs.Num();
 	if( numDefs == 0 )
@@ -687,14 +986,33 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	candidate_t* cand = ( candidate_t* )R_FrameAlloc( numDefs * sizeof( candidate_t ), FRAME_ALLOC_UNKNOWN );
 	int numCand = 0;
 	const idVec3 eye = viewDef->renderView.vieworg;
+	int blanket = -1;		// WP-B1: the blanket's def, listed last and outside the 64
 	for( int i = 0; i < numDefs; i++ )
 	{
 		const idRenderMediaLocal* def = world->mediaDefs[i];
-		if( def == NULL || def->parms.numLayers <= 0 || ( def->parms.distance <= 0.0f && !R_MediaUsesWorldElements( def->parms ) ) )
+		// WP-B1: a placement of distance 0 is a hole ( "no fog in here" ): listed, so that it wins over the blanket inside its outline
+		if( def == NULL || def->parms.numLayers <= 0 || ( def->parms.distance <= 0.0f && !R_MediaUsesWorldElements( def->parms ) && def->parms.placement != MEDIA_PLACEMENT_PLACED ) )
 		{
 			continue;
 		}
-		if( idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, def->worldBounds ) )
+		if( def->parms.placement == MEDIA_PLACEMENT_BLANKET )
+		{
+			blanket = i;
+			continue;
+		}
+		if( def->parms.placement == MEDIA_PLACEMENT_PLACED && !R_MediaPlacementSeen( viewDef, def ) )
+		{
+			continue;		// WP-B1: no visible area under its top and tail ( a storey above it )
+		}
+		// WP-B1: a placement is culled by its plan prism where the blanket is in the world ( it cuts the blanket's tail above it, which
+		// may be in view where its box is not: Neon's read )
+		idBounds cullBounds = def->worldBounds;
+		if( def->parms.placement == MEDIA_PLACEMENT_PLACED && mediaBlanketWorld == world && mediaBlanket >= 0 )
+		{
+			cullBounds[0].z = -MEDIA_BLANKET_HALF;
+			cullBounds[1].z = MEDIA_BLANKET_HALF;
+		}
+		if( idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, cullBounds ) )
 		{
 			continue;
 		}
@@ -704,7 +1022,13 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		cand[numCand].index = i;
 		numCand++;
 	}
-	if( numCand == 0 )
+	// WP-B1: the blanket's screen box from the visible areas whose floor lies under its top and its tail's end; none: not listed
+	int blanketRect[4] = { 1, 1, 0, 0 };
+	if( blanket >= 0 && !R_MediaBlanketRect( viewDef, world->mediaDefs[blanket], blanketRect ) )
+	{
+		blanket = -1;
+	}
+	if( numCand == 0 && blanket < 0 )
 	{
 		return;
 	}
@@ -720,6 +1044,12 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		{
 			return a.index < b.index;
 		} );
+	}
+	if( blanket >= 0 )
+	{
+		cand[numCand].distance = 0.0f;
+		cand[numCand].index = blanket;
+		numCand++;		// the last, past the 64: the noise budget below counts it ( it has no noise ), the GPU buffers hold one more
 	}
 	int numLayers = 0;
 	for( int c = 0; c < numCand; c++ )
@@ -779,8 +1109,13 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		const renderMedia_t& m = def->parms;
 		mediaGpuVolume_t& v = mv->volumes[c];
 		// the volume's origin in the relative frame, subtracted in double and rounded once
-		const idVec3 o( ( float )( ( double )m.origin.x - viewDef->renderOrigin.x ), ( float )( ( double )m.origin.y - viewDef->renderOrigin.y ),
-						( float )( ( double )m.origin.z - viewDef->renderOrigin.z ) );
+		idVec3 o( ( float )( ( double )m.origin.x - viewDef->renderOrigin.x ), ( float )( ( double )m.origin.y - viewDef->renderOrigin.y ),
+				  ( float )( ( double )m.origin.z - viewDef->renderOrigin.z ) );
+		if( m.placement == MEDIA_PLACEMENT_BLANKET )
+		{
+			o.x = 0.0f;		// WP-B1: recentred in plan on the render origin every view ( a plane: the same fog ), so its frame keeps float's precision
+			o.y = 0.0f;
+		}
 		for( int i = 0; i < 3; i++ )
 		{
 			v.frame[i].Set( m.axis[i].x, m.axis[i].y, m.axis[i].z, -( m.axis[i] * o ) );
@@ -823,6 +1158,55 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	mv->numLayers = numLayers;
 	mv->look = anyLook;
 	mv->layerLook = lookLanes;
+	// WP-B1: the innermost rule. Among the listed placements ( and the blanket ), one whose plan box overlaps another's and whose plan
+	// area is smaller ( the same: the later def ) wins there: the loser holds no fog inside the winner's outline. A mask of winners a
+	// volume, in its info.zw as bits ( the field kernel reads them; the older kernels read info.xy alone ). The blanket wins nothing
+	mv->field = false;
+	mv->blanket = -1;
+	mv->blanketRect[0] = 1;
+	mv->blanketRect[1] = 1;
+	mv->blanketRect[2] = 0;
+	mv->blanketRect[3] = 0;
+	for( int c = 0; c < numCand; c++ )
+	{
+		const renderMedia_t& m = world->mediaDefs[cand[c].index]->parms;
+		if( m.placement == MEDIA_PLACEMENT_NONE )
+		{
+			continue;
+		}
+		mv->field = true;
+		if( m.placement == MEDIA_PLACEMENT_BLANKET )
+		{
+			mv->blanket = c;
+			for( int i = 0; i < 4; i++ )
+			{
+				mv->blanketRect[i] = blanketRect[i];
+			}
+		}
+		uint32 mask[2] = { 0u, 0u };
+		const float area = ( m.placement == MEDIA_PLACEMENT_BLANKET ) ? idMath::INFINITUM : m.extents.x * m.extents.y;
+		const idBounds& bc = mv->worldBounds[c];
+		for( int u = 0; u < Min( numCand, MAX_MEDIA_VIEW_VOLUMES ); u++ )
+		{
+			const renderMedia_t& w = world->mediaDefs[cand[u].index]->parms;
+			if( u == c || w.placement != MEDIA_PLACEMENT_PLACED )
+			{
+				continue;
+			}
+			const idBounds& bu = mv->worldBounds[u];
+			if( bu[0].x >= bc[1].x || bu[1].x <= bc[0].x || bu[0].y >= bc[1].y || bu[1].y <= bc[0].y )
+			{
+				continue;		// the plan boxes do not overlap
+			}
+			const float wArea = w.extents.x * w.extents.y;
+			if( wArea < area || ( wArea == area && cand[u].index > cand[c].index ) )
+			{
+				mask[u >> 5] |= 1u << ( u & 31 );
+			}
+		}
+		memcpy( &mv->volumes[c].info.z, &mask[0], sizeof( uint32 ) );
+		memcpy( &mv->volumes[c].info.w, &mask[1], sizeof( uint32 ) );
+	}
 	viewDef->mediaView = mv;
 }
 
@@ -861,5 +1245,36 @@ void R_MediaGpuLayerToCore( const mediaGpuLayer_t& g, mediaLayerCore_t& out )
 		out.shape1[i] = g.shape1[i];
 		out.noise2[i] = g.noise2[i];
 		out.shape2[i] = g.shape2[i];
+	}
+}
+
+/*
+====================
+mediaDefs ( WP-B1 )
+
+Lists the primary world's placed volumes as the render world holds them now, with the game time of the last primary view: the
+gates read a placement's top at a game time ( a trigger's ramp, before and after a save and load ).
+====================
+*/
+CONSOLE_COMMAND( mediaDefs, "track M ( WP-B1 ): lists the primary world's placed fog volumes: kind, top, tail, distance, density share, and the game time of the last primary view", NULL )
+{
+	const idRenderWorldLocal* world = tr.primaryWorld;
+	if( world == NULL )
+	{
+		common->Printf( "mediaDefs: no primary world\n" );
+		return;
+	}
+	common->Printf( "mediaDefs: game time %d ms, r_fieldFog %d\n", tr.primaryRenderView.time[0], r_fieldFog.GetInteger() );
+	for( int i = 0; i < world->mediaDefs.Num(); i++ )
+	{
+		const idRenderMediaLocal* def = world->mediaDefs[i];
+		if( def == NULL )
+		{
+			continue;
+		}
+		const renderMedia_t& m = def->parms;
+		const float top = m.origin.z + m.extents.z * ( m.numLayers > 0 ? 2.0f * m.layers[0].top - 1.0f : 1.0f );
+		common->Printf( "mediaDefs: %d placement %d shape %d top %.4f tail %.4f distance %.4f density %.4f origin %s extents %s stamp %d\n", i, m.placement, m.shape, top,
+						m.numLayers > 0 ? m.layers[0].tail : 0.0f, m.distance, m.numLayers > 0 ? m.layers[0].density : 0.0f, m.origin.ToString( 2 ), m.extents.ToString( 2 ), def->changeCount );
 	}
 }

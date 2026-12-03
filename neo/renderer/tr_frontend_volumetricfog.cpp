@@ -126,6 +126,14 @@ void R_VolumetricFogMapKeys( const idDict& worldspawnArgs )
 			cvar->SetString( worldspawnArgs.GetString( keys[i][0], cvar->GetDefaultString() ) );
 		}
 	}
+	// ---- TRACK M ( WP-B1 ): the blanket's tail and softness ( MediaVolumes.cpp ). Its tail is fog_height_falloff where the map sets it,
+	// else 0, the unified design's default for a placement ( "a top that reads as a layer" ); the fallback's analytic height fog keeps
+	// its own default falloff of 256 ----
+	extern idCVar r_fieldFogTail;
+	extern idCVar r_fieldFogSoftness;
+	r_fieldFogTail.SetString( worldspawnArgs.GetString( "fog_height_falloff", "0" ) );
+	r_fieldFogSoftness.SetString( worldspawnArgs.GetString( "fog_height_softness", r_fieldFogSoftness.GetDefaultString() ) );
+	// ---- TRACK M end ----
 }
 
 /*

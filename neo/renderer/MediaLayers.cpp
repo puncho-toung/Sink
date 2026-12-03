@@ -498,6 +498,55 @@ static double ML_PlanInset( const mediaLayerCore_t& L, const double x, const dou
 
 /*
 ====================
+ML_Falloff, ML_SideAxis, ML_Sides ( WP-B1 )
+
+The look bite's sides on the CPU ( media_layers.inc.hlsl MediaLayerFalloff, MediaLayerSideAxis, MediaLayerSides without the
+outline noise ): the emitter's falloff curves on s ( 0 at the outline, 1 inside the band ); a box thins along each axis over the
+penumbra's share of its half extent, a round outline radially over the share of its smaller radius.
+====================
+*/
+static double ML_Falloff( const double s, const double curve )
+{
+	const double u = 1.0 - ML_Clamp( s, 0.0, 1.0 );
+	if( curve > 1.5 )
+	{
+		const double w = ML_Clamp( 1.0 - u * u * u * u, 0.0, 1.0 );
+		return ( w * w ) * exp( -4.0 * u );
+	}
+	if( curve > 0.5 )
+	{
+		return 1.0 - u * u * ( 3.0 - 2.0 * u );
+	}
+	return 1.0 - u;
+}
+
+static double ML_SideAxis( const double d, const double band, const double curve )
+{
+	if( band <= 0.0 )
+	{
+		return ( d > 0.0 ) ? 1.0 : 0.0;
+	}
+	return ML_Falloff( d / band, curve );
+}
+
+static double ML_Sides( const mediaLayerCore_t& L, const double x, const double y )
+{
+	if( L.penumbra[0] <= 0.0 && ( L.shape != MEDIA_SHAPE_BOX || L.penumbra[1] <= 0.0 ) )
+	{
+		return 1.0;
+	}
+	const double ex = L.extents[0];
+	const double ey = L.extents[1];
+	if( L.shape == MEDIA_SHAPE_BOX )
+	{
+		return ML_SideAxis( ex - fabs( x ), L.penumbra[0] * ex, L.falloff ) * ML_SideAxis( ey - fabs( y ), L.penumbra[1] * ey, L.falloff );
+	}
+	const double scale = ( L.shape == MEDIA_SHAPE_ELLIPSOID ) ? ML_Min( ex, ey ) : ( ( L.shape == MEDIA_SHAPE_CAPSULE_X ) ? ey : ex );
+	return ML_SideAxis( ML_PlanInset( L, x, y ), L.penumbra[0] * scale, L.falloff );
+}
+
+/*
+====================
 ML_LayerAt
 
 The layer's raw floor f and ceiling c at a plan point of the clipped segment ( c < f where the noise tears it ), its
@@ -536,6 +585,7 @@ static void ML_LayerAt( const mediaLayerWork_t& W, const double x, const double 
 	{
 		m = m * ML_DensitySlots( L, x, y, ML_Seed( L ) + 100u, W.interiorCut );
 	}
+	m = m * ML_Sides( L, x, y );		// WP-B1 ( 1 without a penumbra: M1c's numbers do not move )
 	if( scale != 1.0 )
 	{
 		if( L.anchor < 0.5 )
@@ -729,6 +779,24 @@ static void ML_StepPlan( mediaLayerWork_t& W, const double plan, const int nmax,
 	if( L.rim != 0.0 && !ML_RimByHeight( L ) )
 	{
 		need = ML_Max( need, plan / ( 0.5 * L.rim ) );
+	}
+	{
+		// WP-B1: the sides' bands as the GPU's look core takes them ( MediaLayerStepPlan ): steps under half the narrowest band in
+		// use, at least two
+		double band = 1e30;
+		if( L.shape == MEDIA_SHAPE_BOX )
+		{
+			band = ( L.penumbra[0] > 0.0 ) ? ML_Min( band, L.penumbra[0] * L.extents[0] ) : band;
+			band = ( L.penumbra[1] > 0.0 ) ? ML_Min( band, L.penumbra[1] * L.extents[1] ) : band;
+		}
+		else if( L.penumbra[0] > 0.0 )
+		{
+			band = L.penumbra[0] * ML_Min( L.extents[0], L.extents[1] );
+		}
+		if( band < 1e30 )
+		{
+			need = ML_Max( ML_Max( need, 2.0 ), plan / ( 0.5 * ML_Max( band, 1.0 ) ) );
+		}
 	}
 	N = ( int )ML_Min( ML_Max( ceil( need - 1e-9 ), 1.0 ), ( double )nmax );
 	// ( need / N ) P / 2 with the period cancelled
@@ -1292,7 +1360,67 @@ struct mediaLayerStep_t
 	double				m0;
 	double				dm;
 	double				mS;			// M1c: the modulation's dome term ( 0 but in a dome's rim band )
+	double				tail;		// WP-B1: a flat ceiling's tail ( a box's; 0 none ): above the ceiling the fog thins as exp( x / tail )
 };
+
+/*
+====================
+ML_TailIntegral ( WP-B1 )
+
+The integral over [ ua, ub ] of m( t ) R( x( t ) ), x = l0 + l1 t the ceiling over the ray, m = mm0 + dm t, R( x ) = 1 for
+x >= 0 and exp( x / tail ) above the ceiling: the GPU's MediaLayerTailIntegral in double ( the same cut at x = 0 and the same
+closed form on a piece above it, written with the piece's largest factor ), the series below |z| = 0.01 where double's form
+would cancel.
+====================
+*/
+static double ML_TailIntegral( const double l0, const double l1, const double tail, const double ua, const double ub, const double mm0, const double dm )
+{
+	// cut at the top ( x = 0 ) and at the tail's end ( x = -5.54 tail, 1/255 left: nothing past it, as the GPU's field core )
+	const double root = ( l1 != 0.0 ) ? -l0 / l1 : ub;
+	const double rootEnd = ( l1 != 0.0 ) ? ( -5.54 * tail - l0 ) / l1 : ub;
+	const double c0 = ( root > ua && root < ub ) ? root : ub;
+	const double c1 = ( rootEnd > ua && rootEnd < ub ) ? rootEnd : ub;
+	const double cuts[2] = { ML_Min( c0, c1 ), ML_Max( c0, c1 ) };
+	double acc = 0.0;
+	double pa = ua;
+	for( int i = 0; i < 3; i++ )
+	{
+		const double pb = ( i < 2 ) ? cuts[i] : ub;
+		const double du = pb - pa;
+		if( du > 0.0 )
+		{
+			const double um = 0.5 * ( pa + pb );
+			const double mm = mm0 + dm * um;
+			const double xm = l0 + l1 * um;
+			double part = du * mm;
+			if( xm < -5.54 * tail )
+			{
+				part = 0.0;
+			}
+			else if( xm < 0.0 )
+			{
+				const double z = 0.5 * l1 * du / tail;
+				const double az = fabs( z );
+				double s0, s1;
+				if( az > 0.01 )
+				{
+					s0 = -expm1( -2.0 * az ) / ( 2.0 * az );
+					s1 = ( ( z > 0.0 ) ? 1.0 : -1.0 ) * ( 0.5 * ( 2.0 + expm1( -2.0 * az ) ) - s0 ) / az;
+				}
+				else
+				{
+					s0 = 1.0 - az * ( 1.0 - az * ( ( 2.0 / 3.0 ) - az * ( ( 1.0 / 3.0 ) - az * ( ( 2.0 / 15.0 ) - az * ( 2.0 / 45.0 ) ) ) ) );
+					s1 = z * ( ( 1.0 / 3.0 ) - az * ( ( 1.0 / 3.0 ) - az * ( ( 1.0 / 5.0 ) - az * ( ( 4.0 / 45.0 ) - az * ( 2.0 / 63.0 ) ) ) ) );
+				}
+				const double top = ML_Min( ML_Max( l0 + l1 * pa, l0 + l1 * pb ), 0.0 ) / tail;
+				part = ML_Min( ML_Max( exp( top ) * du * ( mm * s0 + dm * 0.5 * du * s1 ), 0.0 ), ML_Max( du * mm, 0.0 ) );
+			}
+			acc += part;
+			pa = pb;
+		}
+	}
+	return acc;
+}
 
 static double ML_StepIntegral( const mediaLayerStep_t& st, const double w )
 {
@@ -1332,7 +1460,9 @@ static double ML_StepIntegral( const mediaLayerStep_t& st, const double w )
 		{
 			continue;	// torn, or no thickness
 		}
-		const double piece = ML_RampIntegral( Ac, st.lc0, st.lc1, w, fr, ua, ub, st.m0, st.dm, st.mS ) - ML_RampIntegral( Af, st.lf0, st.lf1, w, fr, ua, ub, st.m0, st.dm, st.mS );
+		// WP-B1: a flat ceiling with a tail takes the tail's closed form ( the GPU's: no softness on that side )
+		const double ceiling = ( st.tail > 0.0 && Ac == 0.0 ) ? ML_TailIntegral( st.lc0, st.lc1, st.tail, ua, ub, st.m0, st.dm ) : ML_RampIntegral( Ac, st.lc0, st.lc1, w, fr, ua, ub, st.m0, st.dm, st.mS );
+		const double piece = ceiling - ML_RampIntegral( Af, st.lf0, st.lf1, w, fr, ua, ub, st.m0, st.dm, st.mS );
 		acc += ML_Max( piece, 0.0 );
 	}
 	return acc;
@@ -1378,6 +1508,7 @@ static void ML_ChartStep( const mediaLayerCore_t& L, const double pa[3], const d
 	st.m0 = ms[0];
 	st.dm = ms[1] - ms[0];
 	st.mS = 0.0;
+	st.tail = ( L.shape == MEDIA_SHAPE_BOX ) ? L.tail : 0.0;		// WP-B1
 	if( Q[0] * Q[0] + Q[1] * Q[1] < 1e-20 )
 	{
 		st.lc0 = cs[0] - pa[2];
@@ -1507,6 +1638,10 @@ double R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[
 	{
 		reach += ( thicknessScale - 1.0 ) * ( 2.0 * L.extents[2] + L.edgeTop + L.edgeBottom );	// M1c: a layer thickened past its shape
 	}
+	if( L.shape == MEDIA_SHAPE_BOX )
+	{
+		reach += 5.54 * L.tail;		// WP-B1: a box's tail reaches 5.54 tails above its ceiling ( 1/255 left ), as the GPU's look core
+	}
 	const double lo[3] = { -L.extents[0], -L.extents[1], -L.extents[2] - reach };
 	const double hi[3] = { L.extents[0], L.extents[1], L.extents[2] + reach };
 	double t0, t1;
@@ -1586,6 +1721,35 @@ double R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[
 		total += L.density * seglen * ( ts[i + 1] - ts[i] ) * ML_StepIntegral( st, w );
 	}
 	return total;
+}
+
+/*
+====================
+R_MediaLayerDensityAt ( WP-B1 )
+====================
+*/
+double R_MediaLayerDensityAt( const mediaLayerCore_t& layer, const double p[3] )
+{
+	const mediaLayerCore_t& L = layer;
+	if( fabs( p[0] ) > L.extents[0] || fabs( p[1] ) > L.extents[1] || ML_PlanInset( L, p[0], p[1] ) < 0.0 )
+	{
+		return 0.0;
+	}
+	mediaLayerWork_t W;
+	W.core = &layer;
+	W.softness = L.softness;
+	W.edgeCut = 0.0;
+	W.interiorCut = 0.0;
+	double f, c, m, n;
+	ML_LayerAt( W, p[0], p[1], 1.0, f, c, m, n );
+	auto ramp = []( const double x, const double w )
+	{
+		return ( w > 0.0 ) ? ML_Clamp( x / w + 0.5, 0.0, 1.0 ) : ( ( x > 0.0 ) ? 1.0 : 0.0 );
+	};
+	const double x = c - p[2];
+	const double tail = ( L.shape == MEDIA_SHAPE_BOX ) ? L.tail : 0.0;
+	const double ceiling = ( tail > 0.0 ) ? ( ( x >= 0.0 ) ? 1.0 : ( ( x >= -5.54 * tail ) ? exp( x / tail ) : 0.0 ) ) : ramp( x, W.softness );
+	return L.density * m * ML_Max( ceiling - ramp( f - p[2], W.softness ), 0.0 );
 }
 
 /*

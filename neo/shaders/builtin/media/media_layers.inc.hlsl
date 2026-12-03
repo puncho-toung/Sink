@@ -980,12 +980,25 @@ float MediaLayerTailIntegral( float l0, float l1, float tail, float ua, float ub
 {
 	const float root = ( l1 != 0.0 ) ? -l0 / l1 : ub;
 	const float cut = ( root > ua && root < ub ) ? root : ub;
+#if MEDIA_LAYERS_FIELD
+	// WP-B1: the tail ends where it has thinned to 1/255, 5.54 tails above the top ( the unified design's 3.6 ): a second cut there,
+	// past it nothing ( the CPU twin and the plane's closed form end it there too )
+	const float rootEnd = ( l1 != 0.0 ) ? ( -5.54 * tail - l0 ) / l1 : ub;
+	const float cut2 = ( rootEnd > ua && rootEnd < ub ) ? rootEnd : ub;
+	const float2 cuts = float2( min( cut, cut2 ), max( cut, cut2 ) );
+#endif
 	float acc = 0.0;
 	float pa = ua;
 	[unroll]
+#if MEDIA_LAYERS_FIELD
+	for( int i = 0; i < 3; i++ )
+	{
+		const float pb = ( i < 2 ) ? cuts[i] : ub;
+#else
 	for( int i = 0; i < 2; i++ )
 	{
 		const float pb = ( i == 0 ) ? cut : ub;
+#endif
 		const float du = pb - pa;
 		if( du > 0.0 )
 		{
@@ -993,6 +1006,13 @@ float MediaLayerTailIntegral( float l0, float l1, float tail, float ua, float ub
 			const float mm = mm0 + dm * um;
 			const float xm = l0 + l1 * um;
 			float part = du * mm;
+#if MEDIA_LAYERS_FIELD
+			if( xm < -5.54 * tail )
+			{
+				part = 0.0;
+			}
+			else
+#endif
 			if( xm < 0.0 )
 			{
 				const float z = 0.5 * l1 * du / tail;

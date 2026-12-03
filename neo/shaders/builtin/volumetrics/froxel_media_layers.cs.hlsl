@@ -23,6 +23,7 @@ struct froxelLayerConstants_t
 	float4 debug;		// M1c: x the debug view ( r_volumetricMediaDebug: 1 the samples' spans, 2 density, 3 edge noise ), yzw 0
 #if MEDIA_LAYERS_LOOK
 	float4 look;		// the look bite: x the steps a slice, y the step rule's tolerance scale, z 1 = the cut detail held over the piece, w 0
+						// ( WP-B1, the field kernel: w = the blanket's volume index + 1, 0 none )
 #endif
 };
 
@@ -98,6 +99,24 @@ float2 FroxelSpanStore( float2 span )
 {
 	return float2( floor( saturate( span.x ) * 255.0 ) / 255.0, ceil( saturate( span.y ) * 255.0 ) / 255.0 );
 }
+
+#if MEDIA_LAYERS_FIELD
+// WP-B1: a stored span kept in front of the column's surface ( solve, the share of the slice before it; 1 none ): its end rounded
+// down to the store's step at or before the surface, at least one step wide
+float2 FroxelSpanFront( float2 stored, float solve )
+{
+	if( solve >= 1.0 )
+	{
+		return stored;
+	}
+	const float front = max( floor( solve * 255.0 ) / 255.0, 1.0 / 255.0 );
+	const float x = min( stored.x, front - 1.0 / 255.0 );
+	return float2( x, max( min( stored.y, front ), x + 1.0 / 255.0 ) );
+}
+#define FROXEL_SPAN_FRONT( s )	FroxelSpanFront( ( s ), solve )
+#else
+#define FROXEL_SPAN_FRONT( s )	( s )
+#endif
 
 // the volumes whose sphere meets the thread group's slab, one bit a volume ( at most 64: one a thread tests them )
 groupshared uint s_Hits[2];
@@ -197,6 +216,27 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	// size across the view projected on the volume's z axis widens the softness ( proposal 4.6, 13 M3 )
 	const float2 size = centreDepth * froxel.rayParms.xy;
 	const float footprintH = max( size.x, size.y );
+#if MEDIA_LAYERS_FIELD
+	// WP-B1 ( the unified design's 3.6, 5.1 ): the froxel that holds its column's farthest opaque surface is solved for that surface:
+	// the slice's piece ends there, the mean is taken over the part in front of it ( a placement has no stored bottom: without this
+	// dry ground just above the top takes fog from under the ground ), and every light sample's span is kept in front of it ( a
+	// sample under the floor falls in the floor's own shadow ). A froxel wholly beyond its own column's surface keeps the whole
+	// slice: a neighbouring column's pixels may read it. The columns are valid only with the skip on ( V3 )
+	float solve = 1.0;
+	if( layerConstants.debug.y > 0.0 && froxel.skipParms.x > 0.0 )
+	{
+		const float surface = t_Columns.Load( int3( froxelId.xy, 0 ) );
+		if( surface > nearDepth && surface < farDepth )
+		{
+			solve = max( ( surface - nearDepth ) / ( farDepth - nearDepth ), 1.0 / 255.0 );
+		}
+	}
+	const float3 pEnd = lerp( p0, p1, solve );
+	const float meanLength = pieceLength * solve;
+#else
+	const float3 pEnd = p1;
+	const float meanLength = pieceLength;
+#endif
 
 	float4 layered = float4( 0.0, 0.0, 0.0, 0.0 );
 	float2 occupied = float2( 1.0, 0.0 );
@@ -208,6 +248,26 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	const float otherScatter = dot( medium.rgb, ( 1.0 / 3.0 ).xxx ) * pieceLength / layerConstants.parms.z;	// in the layers' units ( sigma_s tau )
 	const uint debugMode = uint( layerConstants.debug.x );		// M1c: r_volumetricMediaDebug
 	float2 edgeDebug = float2( 0.0, 0.0 );						// the edge noise weighted by the optical depth, the weight
+#if MEDIA_LAYERS_FIELD
+	// WP-B1: the blanket ( the map's placement ) is not in the group's mask: it meets every slab
+	uint blanketPending = ( layerConstants.look.w > 0.0 ) ? 1u : 0u;
+	[loop]
+	while( any( hits != 0 ) || blanketPending != 0 )
+	{
+		uint v;
+		if( any( hits != 0 ) )
+		{
+			const uint word = ( hits.x != 0 ) ? 0 : 1;
+			const uint bit = firstbitlow( hits[ word ] );
+			hits[ word ] &= ~( 1u << bit );
+			v = word * 32 + bit;
+		}
+		else
+		{
+			v = uint( layerConstants.look.w ) - 1u;
+			blanketPending = 0u;
+		}
+#else
 	[loop]
 	while( any( hits != 0 ) )
 	{
@@ -215,9 +275,61 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const uint bit = firstbitlow( hits[ word ] );
 		hits[ word ] &= ~( 1u << bit );
 		const uint v = word * 32 + bit;
+#endif
 		const mediaGpuVolume_t vol = t_Volumes[ v ];
 		const float3 a = MediaVolumeFrame( vol, p0 );
-		const float3 b = MediaVolumeFrame( vol, p1 );
+		const float3 b = MediaVolumeFrame( vol, pEnd );
+#if MEDIA_LAYERS_FIELD
+		// WP-B1, the innermost rule ( the unified design's 3.6 ): inside a winner's outline ( a placement with a smaller one, the
+		// CPU's mask in info.zw ) this placement holds no fog, at every height: the segment's pieces outside the winners' plan boxes
+		float2 pieces[4];
+		uint numPieces = 1;
+		pieces[0] = float2( 0.0, 1.0 );
+		uint2 winners = uint2( asuint( vol.info.z ), asuint( vol.info.w ) );
+		[loop]
+		while( any( winners != 0 ) && numPieces > 0 )
+		{
+			const uint ww = ( winners.x != 0 ) ? 0 : 1;
+			const uint wb = firstbitlow( winners[ ww ] );
+			winners[ ww ] &= ~( 1u << wb );
+			const mediaGpuVolume_t u = t_Volumes[ ww * 32 + wb ];
+			const float2 ext = t_Layers[ uint( u.info.x ) ].shape.yz;
+			const float3 cut = MediaLayerClipBox( MediaVolumeFrame( u, p0 ), MediaVolumeFrame( u, pEnd ), float3( -ext, -1e30 ), float3( ext, 1e30 ) );
+			if( cut.z <= 0.0 )
+			{
+				continue;
+			}
+			float2 kept[4];
+			uint numKept = 0;
+			[unroll]
+			for( uint k = 0; k < 4; k++ )
+			{
+				if( k < numPieces )
+				{
+					const float2 left = float2( pieces[k].x, min( pieces[k].y, cut.x ) );
+					const float2 right = float2( max( pieces[k].x, cut.y ), pieces[k].y );
+					if( left.y > left.x && numKept < 4 )
+					{
+						kept[ numKept++ ] = left;
+					}
+					if( right.y > right.x && numKept < 4 )
+					{
+						kept[ numKept++ ] = right;
+					}
+				}
+			}
+			numPieces = numKept;
+			[unroll]
+			for( uint k2 = 0; k2 < 4; k2++ )
+			{
+				pieces[k2] = kept[k2];
+			}
+		}
+		if( numPieces == 0 )
+		{
+			continue;
+		}
+#endif
 		const float3 zAxis = vol.frame[2].xyz;
 		const float footprintV = min( abs( dot( froxel.viewRight.xyz, zAxis ) ) * size.x + abs( dot( froxel.viewUp.xyz, zAxis ) ) * size.y, layerConstants.parms.w );
 		// M1c: each layer its own element; the optical depths of consecutive layers of one element are summed first and
@@ -249,7 +361,25 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 				tau = 0.0;
 				runElement = element;
 			}
-#if MEDIA_LAYERS_LOOK
+#if MEDIA_LAYERS_FIELD
+			// WP-B1: the layer over each piece the innermost rule left; its span in the slice's share ( the solved part )
+			float tauLayer = 0.0;
+			occ = float2( 1.0, 0.0 );
+			stepInfo = float3( -1.0, 0.0, 0.0 );
+			[loop]
+			for( uint k = 0; k < numPieces; k++ )
+			{
+				float2 o;
+				float3 si;
+				tauLayer += MediaLayerOpticalDepthSpan( L, lerp( a, b, pieces[k].x ), lerp( a, b, pieces[k].y ), int( layerConstants.look.x ), footprintH, footprintV, 1.0, si, o );
+				stepInfo = ( si.x >= 0.0 ) ? si : stepInfo;
+				if( o.y > o.x )
+				{
+					const float2 share = solve * lerp( pieces[k].xx, pieces[k].yy, o );
+					occ = float2( min( occ.x, share.x ), max( occ.y, share.y ) );
+				}
+			}
+#elif MEDIA_LAYERS_LOOK
 			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, int( layerConstants.look.x ), footprintH, footprintV, 1.0, stepInfo, occ );
 #else
 			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, 1.0, stepInfo, occ );
@@ -276,11 +406,11 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			layered += t_Elements[ runElement ].sigma * tau;
 		}
 	}
-	medium += layered * ( layerConstants.parms.z / max( pieceLength, 1e-6 ) );
+	medium += layered * ( layerConstants.parms.z / max( meanLength, 1e-6 ) );
 	if( debugMode >= 2 )
 	{
 		// M1c: the debug views: the layers' extinction as white fog ( 2 ), or tinted by the edge noise ( 3 )
-		const float t = layered.a * ( layerConstants.parms.z / max( pieceLength, 1e-6 ) );
+		const float t = layered.a * ( layerConstants.parms.z / max( meanLength, 1e-6 ) );
 		const float n = ( edgeDebug.y > 0.0 ) ? edgeDebug.x / edgeDebug.y : 0.0;
 		medium = ( debugMode == 2 ) ? t.xxxx : float4( t * saturate( 0.5 + 2.0 * n ), 0.3 * t, t * saturate( 0.5 - 2.0 * n ), t );
 	}
@@ -293,7 +423,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	{
 		// M1b's rule: the union of everything in the slice, one sample
 		const bool whole = other || occupied.y <= occupied.x;
-		u_Span[ froxelId ] = whole ? float2( 0.0, 1.0 ) : float2( floor( saturate( occupied.x ) * 255.0 ) / 255.0, ceil( saturate( occupied.y ) * 255.0 ) / 255.0 );
+		u_Span[ froxelId ] = FROXEL_SPAN_FRONT( whole ? float2( 0.0, 1.0 ) : float2( floor( saturate( occupied.x ) * 255.0 ) / 255.0, ceil( saturate( occupied.y ) * 255.0 ) / 255.0 ) );
 		return;
 	}
 	// M1c ( the unified design's 5.1 ): the other medium is a group over the whole slice. Beside two placed groups it adds its
@@ -339,21 +469,21 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	uint spanKind = 0;		// M1c debug 1: 0 the whole slice, 1 one span, 2 two samples
 	if( numGroups == 0 )
 	{
-		u_Span[ froxelId ] = float2( 0.0, 1.0 );
+		u_Span[ froxelId ] = FROXEL_SPAN_FRONT( float2( 0.0, 1.0 ) );
 	}
 	else if( numGroups == 2 && min( groupScatter.x, groupScatter.y ) > layerConstants.origin.w * total )
 	{
-		const float2 first = FroxelSpanStore( groups.xy );
+		const float2 first = FROXEL_SPAN_FRONT( FroxelSpanStore( groups.xy ) );
 		// reversed; at least one step wide, so that it reads reversed
 		const float lo = min( first.x, 254.0 / 255.0 );
 		u_Span[ froxelId ] = float2( max( first.y, lo + 1.0 / 255.0 ), lo );
-		u_Span2[ froxelId ] = float4( FroxelSpanStore( groups.zw ), groupScatter.y / total, 0.0 );
+		u_Span2[ froxelId ] = float4( FROXEL_SPAN_FRONT( FroxelSpanStore( groups.zw ) ), groupScatter.y / total, 0.0 );
 		spanKind = 2;
 	}
 	else
 	{
 		const float2 strong = ( numGroups == 2 && groupScatter.y > groupScatter.x ) ? groups.zw : groups.xy;
-		u_Span[ froxelId ] = FroxelSpanStore( strong );
+		u_Span[ froxelId ] = FROXEL_SPAN_FRONT( FroxelSpanStore( strong ) );
 		spanKind = ( strong.x > 0.0 || strong.y < 1.0 ) ? 1 : 0;
 	}
 	if( debugMode == 1 && medium.a > 0.0 )

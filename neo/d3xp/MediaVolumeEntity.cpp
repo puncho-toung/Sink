@@ -1,0 +1,407 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+
+#include "precompiled.h"
+#pragma hdrstop
+
+#include "Game_local.h"
+#include "../renderer/MediaLayers.h"		// the shapes' and noises' numbers
+
+/*
+===============================================================================
+
+	Track M ( WP-B1 ): func_mediavolume, a fog placement ( MediaVolumeEntity.h ). Keys:
+	"top"				a height of the world: the fog's top ( default the box's top )
+	"tail"				units over which the fog thins to 1 / e above its top ( 0: soft over "softness" )
+	"softness"			units its top is blurred over ( 12 )
+	"distance"			D: the light left after D units of full fog is 1/255 ( 256 ); 0 makes a hole, "no fog in here"
+	"albedo"			the share of the light it takes out that it scatters ( 0.9 )
+	"element"			an index into the render world's element table ( -1: its own distance and albedo )
+	"fog_penumbra"		"a" or "a b": the share of each half extent, from its sides inward, over which it thins ( 0 a hard side )
+	"fog_falloff"		linear, smooth or exponential ( the emitter's curves )
+	"edge_noise"		units the edge noise lifts its top, tears its underside and moves its sides in ( 0 none )
+	"edge_scale"		the noise's cell in units ( 48 ); "edge_type" fbm, worley or perlinworley; "edge_octaves" ( 3 )
+	"size"				"x y z" without a brush: the box about the origin
+	"start_clear"		1: starts cleared
+	"trigger_top", "trigger_tail", "trigger_distance", "trigger_clear", "trigger_time": a trigger toggles the top, tail or
+						distance to these and back, or clears it and brings it back, over trigger_time seconds ( 2 )
+	Script events: setTop( height, seconds ), setTail( units, seconds ), setDistance( units, seconds ), fogClear( seconds ),
+	fogShow( seconds ).
+
+===============================================================================
+*/
+
+const idEventDef EV_MediaSetTop( "setTop", "ff" );
+const idEventDef EV_MediaSetTail( "setTail", "ff" );
+const idEventDef EV_MediaSetDistance( "setDistance", "ff" );
+const idEventDef EV_MediaFogClear( "fogClear", "f" );
+const idEventDef EV_MediaFogShow( "fogShow", "f" );
+
+CLASS_DECLARATION( idEntity, idMediaVolume )
+EVENT( EV_Activate,			idMediaVolume::Event_Activate )
+EVENT( EV_MediaSetTop,		idMediaVolume::Event_SetTop )
+EVENT( EV_MediaSetTail,		idMediaVolume::Event_SetTail )
+EVENT( EV_MediaSetDistance,	idMediaVolume::Event_SetDistance )
+EVENT( EV_MediaFogClear,	idMediaVolume::Event_FogClear )
+EVENT( EV_MediaFogShow,		idMediaVolume::Event_FogShow )
+END_CLASS
+
+// the value of a ramp at a game time: linear from its start over its duration
+float idMediaVolume::ramp_t::At( int time ) const
+{
+	if( duration <= 0 || time >= start + duration )
+	{
+		return to;
+	}
+	if( time <= start )
+	{
+		return from;
+	}
+	return from + ( to - from ) * ( float )( time - start ) / ( float )duration;
+}
+
+idMediaVolume::idMediaVolume()
+{
+	memset( ramps, 0, sizeof( ramps ) );
+	memset( &rest, 0, sizeof( rest ) );
+	bottom = 0.0f;
+	restTop = 0.0f;
+	mediaHandle = -1;
+	toggled = false;
+	animating = false;
+}
+
+idMediaVolume::~idMediaVolume()
+{
+	if( mediaHandle >= 0 && gameRenderWorld != NULL )
+	{
+		gameRenderWorld->FreeMediaDef( mediaHandle );
+	}
+	mediaHandle = -1;
+}
+
+/*
+================
+idMediaVolume::ParseKeys
+
+The placement's keys into its rest parms; the box from the brush's bounds or "size", in the entity's frame.
+================
+*/
+void idMediaVolume::ParseKeys()
+{
+	memset( &rest, 0, sizeof( rest ) );
+	idBounds local;
+	idVec3 size;
+	if( spawnArgs.GetVector( "size", "0 0 0", size ) && size.x > 0.0f && size.y > 0.0f && size.z > 0.0f )
+	{
+		local = idBounds( -0.5f * size, 0.5f * size );
+	}
+	else
+	{
+		local = GetPhysics()->GetBounds();
+		if( local.IsCleared() || local.GetVolume() <= 0.0f )
+		{
+			local = idBounds( idVec3( -128.0f, -128.0f, -32.0f ), idVec3( 128.0f, 128.0f, 32.0f ) );
+		}
+	}
+	const idVec3 origin = GetPhysics()->GetOrigin();
+	const idMat3 axis = GetPhysics()->GetAxis();
+	const idVec3 centre = local.GetCenter();
+	rest.axis = axis;
+	rest.origin = origin + centre.x * axis[0] + centre.y * axis[1];		// z is set by the top
+	rest.extents.Set( 0.5f * ( local[1].x - local[0].x ), 0.5f * ( local[1].y - local[0].y ), 1.0f );
+	bottom = local[0].z;
+	restTop = spawnArgs.GetFloat( "top", va( "%f", origin.z + local[1].z ) );
+
+	const idStr shape = spawnArgs.GetString( "shape", "box" );
+	rest.shape = ( shape.Icmp( "ellipsoid" ) == 0 ) ? MEDIA_SHAPE_ELLIPSOID : ( ( shape.Icmp( "capsule" ) == 0 ) ? MEDIA_SHAPE_CAPSULE_Z : MEDIA_SHAPE_BOX );
+	rest.albedo = idMath::ClampFloat( 0.0f, 1.0f, spawnArgs.GetFloat( "albedo", "0.9" ) );
+	rest.placement = MEDIA_PLACEMENT_PLACED;
+	rest.numLayers = 1;
+	renderMediaLayer_t& l = rest.layers[0];
+	l.bottom = 0.0f;
+	l.top = 1.0f;
+	l.density = 1.0f;
+	l.softness = Max( 0.0f, spawnArgs.GetFloat( "softness", "12" ) );
+	l.element = spawnArgs.GetInt( "element", "-1" );
+	l.edgeOctaves = 3;
+	l.edgeGain = 0.5f;
+	l.outlineCell = 48.0f;
+	for( int s = 0; s < 2; s++ )
+	{
+		l.slots[s].octaves = 3;
+		l.slots[s].gain = 0.5f;
+		l.slots[s].strength = 1.0f;
+	}
+	// the penumbra: one share, or two for the outline's two axes ( as emit_cone takes one or two )
+	idVec2 pen( 0.0f, 0.0f );
+	const int numPen = sscanf( spawnArgs.GetString( "fog_penumbra", "0" ), "%f %f", &pen.x, &pen.y );
+	l.penumbra[0] = pen.x;
+	l.penumbra[1] = ( numPen >= 2 ) ? pen.y : pen.x;
+	const idStr falloff = spawnArgs.GetString( "fog_falloff", "linear" );
+	l.falloff = ( falloff.Icmp( "smooth" ) == 0 ) ? 1 : ( ( falloff.Icmp( "exponential" ) == 0 ) ? 2 : 0 );
+	// the edge noise: lifts the top, tears the underside, moves the sides in ( the layer's edge noise and its outline noise )
+	const float edge = Max( 0.0f, spawnArgs.GetFloat( "edge_noise", "0" ) );
+	const float cell = Max( 1.0f, spawnArgs.GetFloat( "edge_scale", "48" ) );
+	const idStr type = spawnArgs.GetString( "edge_type", "fbm" );
+	l.edgeType = ( type.Icmp( "worley" ) == 0 || type.Icmp( "2" ) == 0 ) ? MEDIA_NOISE_WORLEY : ( ( type.Icmp( "perlinworley" ) == 0 || type.Icmp( "3" ) == 0 ) ? MEDIA_NOISE_PERLINWORLEY : MEDIA_NOISE_FBM );
+	l.edgeOctaves = idMath::ClampInt( 1, 8, spawnArgs.GetInt( "edge_octaves", "3" ) );
+	l.edgeTop = edge;
+	l.edgeBottom = edge;
+	l.noiseFreq = 1.0f / cell;
+	l.outline = edge;
+	l.outlineCell = cell;
+}
+
+/*
+================
+idMediaVolume::Spawn
+================
+*/
+void idMediaVolume::Spawn()
+{
+	fl.networkSync = true;
+	GetPhysics()->SetContents( 0 );		// fog: nothing collides with it
+	Hide();								// its brush is the editor's handle, never drawn
+	ParseKeys();
+	const int now = gameLocal.time;
+	ramps[CH_TOP].from = ramps[CH_TOP].to = restTop;
+	ramps[CH_TAIL].from = ramps[CH_TAIL].to = Max( 0.0f, spawnArgs.GetFloat( "tail", "0" ) );
+	ramps[CH_DISTANCE].from = ramps[CH_DISTANCE].to = Max( 0.0f, spawnArgs.GetFloat( "distance", "256" ) );
+	ramps[CH_SHOW].from = ramps[CH_SHOW].to = spawnArgs.GetBool( "start_clear" ) ? 0.0f : 1.0f;
+	for( int i = 0; i < CH_COUNT; i++ )
+	{
+		ramps[i].start = now;
+		ramps[i].duration = 0;
+	}
+	PresentMedia();
+}
+
+/*
+================
+idMediaVolume::PresentMedia
+
+The placement at the game's time into its render-world def ( UpdateMediaDef: a changed one takes a new stamp, so the fog's
+moved boxes follow it as they follow any volume ).
+================
+*/
+void idMediaVolume::PresentMedia()
+{
+	if( gameRenderWorld == NULL )
+	{
+		return;
+	}
+	const int now = gameLocal.time;
+	renderMedia_t m = rest;
+	const float top = ramps[CH_TOP].At( now );
+	const float localTop = Max( top - GetPhysics()->GetOrigin().z, bottom + 1.0f );
+	const float ez = 0.5f * ( localTop - bottom );
+	m.extents.z = ez;
+	m.origin += ( bottom + ez ) * rest.axis[2];
+	m.distance = Max( 0.0f, ramps[CH_DISTANCE].At( now ) );
+	m.layers[0].tail = Max( 0.0f, ramps[CH_TAIL].At( now ) );
+	m.layers[0].density = idMath::ClampFloat( 0.0f, 1.0f, ramps[CH_SHOW].At( now ) );
+	if( mediaHandle < 0 )
+	{
+		mediaHandle = gameRenderWorld->AddMediaDef( &m );
+	}
+	else
+	{
+		gameRenderWorld->UpdateMediaDef( mediaHandle, &m );
+	}
+}
+
+void idMediaVolume::SetRamp( int channel, float to, float seconds )
+{
+	const int now = gameLocal.time;
+	ramp_t& r = ramps[channel];
+	r.from = r.At( now );
+	r.to = to;
+	r.start = now;
+	r.duration = Max( 0, ( int )SEC2MS( seconds ) );
+	animating = true;
+	BecomeActive( TH_THINK );
+	PresentMedia();
+}
+
+/*
+================
+idMediaVolume::Think
+================
+*/
+void idMediaVolume::Think()
+{
+	if( animating )
+	{
+		PresentMedia();
+		bool moving = false;
+		for( int i = 0; i < CH_COUNT; i++ )
+		{
+			moving = moving || ramps[i].Moving( gameLocal.time );
+		}
+		if( !moving )
+		{
+			animating = false;
+			BecomeInactive( TH_THINK );
+		}
+	}
+}
+
+/*
+================
+idMediaVolume::Save / Restore
+
+The ramps and the trigger's toggle; the rest comes again from the spawn arguments ( saved by idEntity ).
+================
+*/
+void idMediaVolume::Save( idSaveGame* savefile ) const
+{
+	for( int i = 0; i < CH_COUNT; i++ )
+	{
+		savefile->WriteFloat( ramps[i].from );
+		savefile->WriteFloat( ramps[i].to );
+		savefile->WriteInt( ramps[i].start );
+		savefile->WriteInt( ramps[i].duration );
+	}
+	savefile->WriteBool( toggled );
+}
+
+void idMediaVolume::Restore( idRestoreGame* savefile )
+{
+	for( int i = 0; i < CH_COUNT; i++ )
+	{
+		savefile->ReadFloat( ramps[i].from );
+		savefile->ReadFloat( ramps[i].to );
+		savefile->ReadInt( ramps[i].start );
+		savefile->ReadInt( ramps[i].duration );
+	}
+	savefile->ReadBool( toggled );
+	animating = false;
+	for( int i = 0; i < CH_COUNT; i++ )
+	{
+		animating = animating || ramps[i].Moving( gameLocal.time );
+	}
+	if( animating )
+	{
+		BecomeActive( TH_THINK );
+	}
+	mediaHandle = -1;
+	ParseKeys();
+	PresentMedia();
+}
+
+/*
+================
+idMediaVolume::WriteToSnapshot / ReadFromSnapshot
+
+The ramps, as a mover sends its move: every machine works the same value at the same game time.
+================
+*/
+void idMediaVolume::WriteToSnapshot( idBitMsg& msg ) const
+{
+	for( int i = 0; i < CH_COUNT; i++ )
+	{
+		msg.WriteFloat( ramps[i].from );
+		msg.WriteFloat( ramps[i].to );
+		msg.WriteLong( ramps[i].start );
+		msg.WriteLong( ramps[i].duration );
+	}
+}
+
+void idMediaVolume::ReadFromSnapshot( const idBitMsg& msg )
+{
+	bool changed = false;
+	for( int i = 0; i < CH_COUNT; i++ )
+	{
+		ramp_t r;
+		r.from = msg.ReadFloat();
+		r.to = msg.ReadFloat();
+		r.start = msg.ReadLong();
+		r.duration = msg.ReadLong();
+		changed = changed || memcmp( &r, &ramps[i], sizeof( r ) ) != 0;
+		ramps[i] = r;
+	}
+	if( changed )
+	{
+		animating = true;
+		BecomeActive( TH_THINK );
+		PresentMedia();
+	}
+}
+
+/*
+================
+idMediaVolume::Event_Activate
+
+A trigger toggles each of the keyed changes and back, over trigger_time seconds.
+================
+*/
+void idMediaVolume::Event_Activate( idEntity* activator )
+{
+	const float seconds = spawnArgs.GetFloat( "trigger_time", "2" );
+	toggled = !toggled;
+	float v;
+	if( spawnArgs.GetFloat( "trigger_top", "0", v ) )
+	{
+		SetRamp( CH_TOP, toggled ? v : restTop, seconds );
+	}
+	if( spawnArgs.GetFloat( "trigger_tail", "0", v ) )
+	{
+		SetRamp( CH_TAIL, toggled ? Max( 0.0f, v ) : Max( 0.0f, spawnArgs.GetFloat( "tail", "0" ) ), seconds );
+	}
+	if( spawnArgs.GetFloat( "trigger_distance", "0", v ) )
+	{
+		SetRamp( CH_DISTANCE, toggled ? Max( 0.0f, v ) : Max( 0.0f, spawnArgs.GetFloat( "distance", "256" ) ), seconds );
+	}
+	if( spawnArgs.GetBool( "trigger_clear" ) )
+	{
+		const float shown = spawnArgs.GetBool( "start_clear" ) ? 0.0f : 1.0f;
+		SetRamp( CH_SHOW, toggled ? 1.0f - shown : shown, seconds );
+	}
+}
+
+void idMediaVolume::Event_SetTop( float height, float seconds )
+{
+	SetRamp( CH_TOP, height, seconds );
+}
+
+void idMediaVolume::Event_SetTail( float tail, float seconds )
+{
+	SetRamp( CH_TAIL, Max( 0.0f, tail ), seconds );
+}
+
+void idMediaVolume::Event_SetDistance( float distance, float seconds )
+{
+	SetRamp( CH_DISTANCE, Max( 0.0f, distance ), seconds );
+}
+
+void idMediaVolume::Event_FogClear( float seconds )
+{
+	SetRamp( CH_SHOW, 0.0f, seconds );
+}
+
+void idMediaVolume::Event_FogShow( float seconds )
+{
+	SetRamp( CH_SHOW, 1.0f, seconds );
+}

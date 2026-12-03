@@ -106,7 +106,13 @@ struct renderMedia_t
 	int					numLayers;
 	renderMediaLayer_t	layers[MAX_MEDIA_LAYERS];
 	int					eventFlags;		// M1c ( the unified design's 3.8 ): bit 0 "this region is the game's" ( its events go to the game, the render world stamps nothing there ); carried, read by nothing yet
+	int					placement;		// WP-B1: MEDIA_PLACEMENT_* ( a fog placement takes part in the innermost rule: the one with the smaller outline wins where two overlap )
 };
+
+// WP-B1 ( the unified design's 3.6 ): what kind of placed fog a def is
+const int MEDIA_PLACEMENT_NONE		= 0;	// a plain volume ( M1c's ): its fog adds to what overlaps it
+const int MEDIA_PLACEMENT_PLACED	= 1;	// a fog placement: inside its outline it replaces every larger placement's fog
+const int MEDIA_PLACEMENT_BLANKET	= 2;	// the map's blanket ( worldspawn's keys ): the placement whose outline is the map
 
 // the GPU's entry of a view's volume ( shaders/builtin/media/media_volume.inc.hlsl, lane for lane )
 struct mediaGpuVolume_t
@@ -157,6 +163,10 @@ struct mediaView_t
 	idBounds*			worldBounds;		// [ numVolumes ] the padded bounds in map space
 	bool				look;				// the look bite: a layer has a look key ( penumbra, falloff, tail, outline noise, rimNoise )
 	idVec4*				layerLook;			// [ 2 numLayers ] the look keys ( media_layers.inc.hlsl look0, look1 ), zero where a layer has none
+	// WP-B1
+	bool				field;				// a placement or the blanket is listed: the froxel fog takes the field kernel ( the surface, the innermost rule )
+	int					blanket;			// the blanket's index ( always the last volume, outside the cull's 64 ), -1 none
+	int					blanketRect[4];		// the blanket's screen box ( x1 y1 x2 y2, viewport pixels; x1 > x2 none ): the visible areas whose floor lies under its top and its tail's end
 };
 
 // the render world's def ( idRenderWorldLocal::mediaDefs )

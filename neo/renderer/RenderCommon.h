@@ -2481,6 +2481,14 @@ void R_MediaVolumesCullView( viewDef_t* viewDef );				// R_RenderView, before th
 bool R_MediaVolumesMayScatter();									// some world holds a volume that scatters, the switch on ( no view )
 void R_MediaVolumesWorldFreed( class idRenderWorldLocal* world );	// idRenderWorldLocal::FreeDefs
 void R_MediaGpuLayerToCore( const mediaGpuLayer_t& layer, struct mediaLayerCore_t& out );	// a view's layer as the CPU twin takes it
+// WP-B1: the layered-field fog's switch ( r_fieldFog ) and its fallbacks
+extern idCVar r_fieldFog;
+bool R_FieldFogLayered();											// r_fieldFog, r_volumetricMediaVolumes and r_volumetricFogMedia ( Passes/VolumetricFogPass.cpp )
+bool R_MediaFallbackDefs();											// r_fieldFog 0: the primary world holds placed volumes, drawn as V4's boxes
+void R_MediaGpuLookToCore( const idVec4& look0, const idVec4& look1, struct mediaLayerCore_t& out );	// a layer's look keys as the CPU twin takes them
+struct fogMedium_t;
+int  R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, float storeScale, int& stampSum );	// r_fieldFog 0: the view's placed volumes as V4's boxes
+void R_MediaFallbackToCore( const fogMedium_t& box, struct mediaLayerCore_t& out );			// a fallback box as the CPU twin's layer ( fogProbe )
 // ---- TRACK M end ----
 
 /*
