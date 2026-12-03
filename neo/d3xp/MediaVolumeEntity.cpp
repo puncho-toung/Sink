@@ -33,7 +33,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 	Track M ( WP-B1 ): func_mediavolume, a fog placement ( MediaVolumeEntity.h ). Keys:
 	"top"				a height of the world: the fog's top ( default the box's top )
-	"tail"				units over which the fog thins to 1 / e above its top ( 0: soft over "softness" )
+	"tail"				units over which the fog thins to 1 / e above its top ( 16; 0: soft over "softness" )
 	"softness"			units its top is blurred over ( 12 )
 	"distance"			D: the light left after D units of full fog is 1/255 ( 256 ); 0 makes a hole, "no fog in here"
 	"albedo"			the share of the light it takes out that it scatters ( 0.9 )
@@ -158,10 +158,10 @@ void idMediaVolume::ParseKeys()
 	}
 	// the penumbra: one share, or two for the outline's two axes ( as emit_cone takes one or two )
 	idVec2 pen( 0.0f, 0.0f );
-	const int numPen = sscanf( spawnArgs.GetString( "fog_penumbra", "0" ), "%f %f", &pen.x, &pen.y );
+	const int numPen = sscanf( spawnArgs.GetString( "fog_penumbra", "0.3" ), "%f %f", &pen.x, &pen.y );
 	l.penumbra[0] = pen.x;
 	l.penumbra[1] = ( numPen >= 2 ) ? pen.y : pen.x;
-	const idStr falloff = spawnArgs.GetString( "fog_falloff", "linear" );
+	const idStr falloff = spawnArgs.GetString( "fog_falloff", "smooth" );
 	l.falloff = ( falloff.Icmp( "smooth" ) == 0 ) ? 1 : ( ( falloff.Icmp( "exponential" ) == 0 ) ? 2 : 0 );
 	// the edge noise: lifts the top, tears the underside, moves the sides in ( the layer's edge noise and its outline noise )
 	const float edge = Max( 0.0f, spawnArgs.GetFloat( "edge_noise", "0" ) );
@@ -174,6 +174,17 @@ void idMediaVolume::ParseKeys()
 	l.noiseFreq = 1.0f / cell;
 	l.outline = edge;
 	l.outlineCell = cell;
+	// WP-B1c ( the owner, 2026-12-03: "Sides: ragged outline, soft sides and rim noise"; "Rim: over the dome's height" ): with no
+	// edge_noise a placement's outline is ragged by outline_noise ( 40 units, cell outline_scale 48: the look sheet's sides panel ), its
+	// edge noise keeps its reach to the outline ( rim_noise 1 ), soft sides by fog_penumbra 0.3 and fog_falloff smooth ( above ); a
+	// dome's rim falls over its height
+	if( edge <= 0.0f )
+	{
+		l.outline = Max( 0.0f, spawnArgs.GetFloat( "outline_noise", "40" ) );
+		l.outlineCell = Max( 1.0f, spawnArgs.GetFloat( "outline_scale", "48" ) );
+	}
+	l.rimNoise = spawnArgs.GetBool( "rim_noise", "1" ) ? 1 : 0;
+	l.rimForm = 1;
 	// WP-B1b: the top noise ( the unified design's 3.6: the detail octaves a placement carries by default, 96 / 48 / 24 units, up to 4
 	// units up and down; the floor stays ). edge_noise, where set, governs the same noise and this is not read
 	const float topNoise = Max( 0.0f, spawnArgs.GetFloat( "top_noise", "4" ) );
@@ -204,7 +215,7 @@ void idMediaVolume::Spawn()
 	ParseKeys();
 	const int now = gameLocal.time;
 	ramps[CH_TOP].from = ramps[CH_TOP].to = restTop;
-	ramps[CH_TAIL].from = ramps[CH_TAIL].to = Max( 0.0f, spawnArgs.GetFloat( "tail", "0" ) );
+	ramps[CH_TAIL].from = ramps[CH_TAIL].to = Max( 0.0f, spawnArgs.GetFloat( "tail", "16" ) );
 	ramps[CH_DISTANCE].from = ramps[CH_DISTANCE].to = Max( 0.0f, spawnArgs.GetFloat( "distance", "256" ) );
 	ramps[CH_SHOW].from = ramps[CH_SHOW].to = spawnArgs.GetBool( "start_clear" ) ? 0.0f : 1.0f;
 	for( int i = 0; i < CH_COUNT; i++ )
@@ -395,7 +406,7 @@ void idMediaVolume::Event_Activate( idEntity* activator )
 	}
 	if( spawnArgs.GetFloat( "trigger_tail", "0", v ) )
 	{
-		SetRamp( CH_TAIL, toggled ? Max( 0.0f, v ) : Max( 0.0f, spawnArgs.GetFloat( "tail", "0" ) ), seconds );
+		SetRamp( CH_TAIL, toggled ? Max( 0.0f, v ) : Max( 0.0f, spawnArgs.GetFloat( "tail", "16" ) ), seconds );
 	}
 	if( spawnArgs.GetFloat( "trigger_distance", "0", v ) )
 	{

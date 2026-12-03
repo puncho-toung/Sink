@@ -50,7 +50,7 @@ extern idCVar r_volumetricMediaDebug;		// M1c ( Passes/FroxelMediaLayers.cpp )
 
 // WP-B1 ( the unified design's 3.6 ): fog placements, the map's blanket, the fallbacks
 idCVar r_fieldFog( "r_fieldFog", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "the layered height field fog: placed fog volumes and the map's blanket ( worldspawn's fog_height keys ) as layers; 0 = its fallbacks: the analytic height fog, the dust and the global fog as before, and each placed volume as a plain box with its penumbra, tail and edge noise" );
-idCVar r_fieldFogTail( "r_fieldFogTail", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's tail: units above its top over which it thins to 1 / e ( 0 = a top that reads as a layer, soft over r_fieldFogSoftness ). The worldspawn's key fog_height_falloff where the map sets it", 0.0f, 4096.0f );
+idCVar r_fieldFogTail( "r_fieldFogTail", "16", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's tail: units above its top over which it thins to 1 / e ( 0 = a top that reads as a layer, soft over r_fieldFogSoftness ). The worldspawn's key fog_height_falloff where the map sets it", 0.0f, 4096.0f );
 idCVar r_fieldFogSoftness( "r_fieldFogSoftness", "12", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's softness: units its top is blurred over where it has no tail. The worldspawn's key fog_height_softness", 0.0f, 256.0f );
 // WP-B1b: the blanket's top noise ( worldspawn fog_height_noise, fog_height_noise_scale, fog_height_noise_octaves, fog_height_noise_drift )
 idCVar r_fieldFogNoise( "r_fieldFogNoise", "4", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: units its top rises and falls ( 0 = a flat top ). The worldspawn's key fog_height_noise", 0.0f, 256.0f );
@@ -452,7 +452,7 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 		l.edgeType = MEDIA_NOISE_FBM;
 		l.edgeOctaves = 3;
 		l.edgeGain = 0.5f;
-		l.rimForm = 0;		// the look bite: the plan inset by default ( M1c's recommendation; rimform=1 the dome's height )
+		l.rimForm = 1;		// WP-B1c ( the owner: "Rim: over the dome's height" ); rimform=0 the plan inset
 		l.outlineCell = 48.0f;
 		for( int s = 0; s < 2; s++ )
 		{

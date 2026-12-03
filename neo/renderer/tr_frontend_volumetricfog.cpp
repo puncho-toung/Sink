@@ -131,7 +131,7 @@ void R_VolumetricFogMapKeys( const idDict& worldspawnArgs )
 	// its own default falloff of 256 ----
 	extern idCVar r_fieldFogTail;
 	extern idCVar r_fieldFogSoftness;
-	r_fieldFogTail.SetString( worldspawnArgs.GetString( "fog_height_falloff", "0" ) );
+	r_fieldFogTail.SetString( worldspawnArgs.GetString( "fog_height_falloff", "16" ) );		// WP-B1c ( the owner: "a short tail of 16 by default" )
 	r_fieldFogSoftness.SetString( worldspawnArgs.GetString( "fog_height_softness", r_fieldFogSoftness.GetDefaultString() ) );
 	// WP-B1b: the blanket's top noise ( the design's default detail octaves where the map sets nothing )
 	extern idCVar r_fieldFogNoise;
