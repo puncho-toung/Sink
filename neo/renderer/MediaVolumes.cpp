@@ -27,6 +27,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "RenderCommon.h"
 #include "MediaLayers.h"
 #include "Passes/VolumetricFogPass_cb.h"		// WP-B1: fogMedium_t, the fallback's boxes
+#include <atomic>								// review L-1: the counts the back end reads
 
 /*
 ===============================================================================
@@ -62,7 +63,10 @@ extern idCVar r_volumetricFogHeight;
 extern idCVar r_volumetricFogHeightAlbedo;
 
 
-static int	mediaScatterDefs = 0;		// live defs with an albedo above 0, in every world ( R_MediaVolumesMayScatter )
+// review L-1: both counts are written on the game thread ( Add / Update / FreeMediaDef ) and read by the back end on the main thread
+// ( FroxelMediaScatter, FroxelHasMediaPass ): atomic, so that the back end never reads a def
+static std::atomic<int>	mediaScatterDefs( 0 );		// live defs with an albedo above 0, in every world ( R_MediaVolumesMayScatter )
+static std::atomic<int>	mediaFallbackDefs( 0 );		// live defs the fallback draws as V4's boxes, in every world ( R_MediaFallbackDefs )
 static int	mediaChangeSerial = 0;		// the last change stamp given ( idRenderMediaLocal::changeCount )
 
 /*
@@ -138,6 +142,12 @@ static bool R_MediaScatters( const renderMedia_t& m )
 		}
 	}
 	return m.albedo > 0.0f && m.distance > 0.0f && m.numLayers > 0;
+}
+
+// review L-1: a def that r_fieldFog 0 draws as one of V4's boxes ( R_MediaFallbackList's test, counted for R_MediaFallbackDefs )
+static bool R_MediaFallbackCounts( const renderMedia_t& m )
+{
+	return m.numLayers > 0 && m.placement != MEDIA_PLACEMENT_BLANKET && ( m.distance > 0.0f || R_MediaUsesWorldElements( m ) );
 }
 
 /*
@@ -275,6 +285,7 @@ void idRenderWorldLocal::UpdateMediaDef( qhandle_t handle, const renderMedia_t* 
 	renderMedia_t parms = *media;
 	R_MediaSanitize( parms );
 	const bool scattered = R_MediaScatters( def->parms ) && def->changeCount > 0;
+	const bool counted = R_MediaFallbackCounts( def->parms ) && def->changeCount > 0;		// review L-1
 	if( def->changeCount > 0 && memcmp( &parms, &def->parms, sizeof( parms ) ) == 0 )
 	{
 		return;
@@ -288,6 +299,11 @@ void idRenderWorldLocal::UpdateMediaDef( qhandle_t handle, const renderMedia_t* 
 	{
 		mediaScatterDefs += scatters ? 1 : -1;
 	}
+	const bool counts = R_MediaFallbackCounts( def->parms );		// review L-1
+	if( counts != counted )
+	{
+		mediaFallbackDefs += counts ? 1 : -1;
+	}
 }
 
 void idRenderWorldLocal::FreeMediaDef( qhandle_t handle )
@@ -300,6 +316,10 @@ void idRenderWorldLocal::FreeMediaDef( qhandle_t handle )
 	if( R_MediaScatters( mediaDefs[handle]->parms ) && mediaDefs[handle]->changeCount > 0 )
 	{
 		mediaScatterDefs--;
+	}
+	if( R_MediaFallbackCounts( mediaDefs[handle]->parms ) && mediaDefs[handle]->changeCount > 0 )		// review L-1
+	{
+		mediaFallbackDefs--;
 	}
 	delete mediaDefs[handle];
 	mediaDefs[handle] = NULL;
@@ -324,7 +344,7 @@ Whether some world holds a placed volume that scatters light, with the switch on
 */
 bool R_MediaVolumesMayScatter()
 {
-	return r_volumetricMediaVolumes.GetBool() && mediaScatterDefs > 0;
+	return r_volumetricMediaVolumes.GetBool() && mediaScatterDefs.load( std::memory_order_relaxed ) > 0;
 }
 
 /*
@@ -696,24 +716,12 @@ void R_MediaVolumesWorldFreed( idRenderWorldLocal* world )
 	}
 }
 
-// WP-B1: with r_fieldFog 0 ( the layered form off, the volumes switch on ), whether the primary world holds a placed volume: the
-// fog's predicates without a view ( the fallback's boxes are V4's media )
+// WP-B1: with r_fieldFog 0 ( the layered form off, the volumes switch on ), whether a world holds a placed volume: the fog's
+// predicates without a view ( the fallback's boxes are V4's media ). Review L-1: the back end asks this ( FroxelHasMedium ) while
+// the game thread adds, changes and frees defs: it reads a count, never the world's list
 bool R_MediaFallbackDefs()
 {
-	if( R_FieldFogLayered() || !r_volumetricMediaVolumes.GetBool() || tr.primaryWorld == NULL )
-	{
-		return false;
-	}
-	const idRenderWorldLocal* world = tr.primaryWorld;
-	for( int i = 0; i < world->mediaDefs.Num(); i++ )
-	{
-		const idRenderMediaLocal* def = world->mediaDefs[i];
-		if( def != NULL && def->parms.numLayers > 0 && def->parms.placement != MEDIA_PLACEMENT_BLANKET && ( def->parms.distance > 0.0f || R_MediaUsesWorldElements( def->parms ) ) )
-		{
-			return true;
-		}
-	}
-	return false;
+	return !R_FieldFogLayered() && r_volumetricMediaVolumes.GetBool() && mediaFallbackDefs.load( std::memory_order_relaxed ) > 0;
 }
 
 static void R_MediaTestUpdate( idRenderWorldLocal* world, int gameTimeMs )
@@ -921,11 +929,12 @@ V4's media of shape FOG_SHAPE_PLACEMENT ( froxel_media_place.cs.hlsl ): its firs
 worked at each froxel's centre ( the owner: "the plain box with noise options for the edges, penumbra type controls like with light
 emitters" ). An ellipsoid takes the emitter's round falloff in its box, a capsule its box. stampSum: the sum of their change stamps
 ( a changed one cuts the view's history for a frame: the fallback keeps no moved box of its own ). Returns how many were written.
+Review L-1: called on the front end ( R_MediaVolumesCullView ), into frame memory on the view; sigma unscaled ( the back end
+multiplies by its store scale, a power of two: the same bits ), stamps[ k ] the stamp entry k adds to the sum.
 ====================
 */
-int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, float storeScale, int& stampSum )
+int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, int* stamps )
 {
-	stampSum = 0;
 	if( viewDef == NULL || viewDef->renderWorld == NULL || room <= 0 )
 	{
 		return 0;
@@ -945,10 +954,11 @@ int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, f
 		}
 		const renderMedia_t& m = def->parms;
 		const renderMediaLayer_t& l = m.layers[0];
+		stamps[count] = def->changeCount * 31 + i;
 		fogMedium_t& f = out[count++];
 		memset( &f, 0, sizeof( f ) );
 		const float sigmaT = MEDIA_OPACITY_AT_D / m.distance * l.density;
-		f.sigma.Set( m.albedo * sigmaT * storeScale, m.albedo * sigmaT * storeScale, m.albedo * sigmaT * storeScale, sigmaT * storeScale );
+		f.sigma.Set( m.albedo * sigmaT, m.albedo * sigmaT, m.albedo * sigmaT, sigmaT );
 		const idVec3 o( ( float )( ( double )m.origin.x - viewDef->renderOrigin.x ), ( float )( ( double )m.origin.y - viewDef->renderOrigin.y ),
 						( float )( ( double )m.origin.z - viewDef->renderOrigin.z ) );
 		for( int k = 0; k < 3; k++ )
@@ -974,7 +984,6 @@ int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, f
 		}
 		f.noiseOffset.Set( 0.0f, 0.0f, 0.0f, noisy ? 1.0f : 0.0f );
 		f.slot[1].z = noisy ? l.outline : 0.0f;		// no noise: no outline shave ( Neon's review: the middle of an absent noise moved it by half )
-		stampSum += def->changeCount * 31 + i;
 	}
 	return count;
 }
@@ -1017,6 +1026,9 @@ fog's predicates know the view has volumes. Nothing with r_volumetricMediaVolume
 void R_MediaVolumesCullView( viewDef_t* viewDef )
 {
 	viewDef->mediaView = NULL;
+	viewDef->mediaFallback = NULL;		// review L-1
+	viewDef->mediaFallbackStamps = NULL;
+	viewDef->numMediaFallback = 0;
 	if( !r_volumetricMediaVolumes.GetBool() && viewDef->renderWorld != NULL && viewDef->isMainView && viewDef->renderWorld == tr.primaryWorld )
 	{
 		R_MediaBlanketUpdate( viewDef->renderWorld );		// WP-B1: frees it ( Neon's review: else it outlived the switch )
@@ -1034,7 +1046,22 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	}
 	if( !R_FieldFogLayered() )
 	{
-		return;		// WP-B1: r_fieldFog 0: no volume is a layer; the fallback lists them as V4's boxes ( R_MediaFallbackList )
+		// WP-B1: r_fieldFog 0: no volume is a layer; the fallback lists them as V4's boxes. Review L-1: listed here, on the game
+		// thread, into the view's frame memory; the back end copies them ( R_VolumetricFogMediaList ) and never walks the defs
+		const int room = Min( world->mediaDefs.Num(), FOG_MEDIA_MAX );
+		if( room > 0 && mediaFallbackDefs.load( std::memory_order_relaxed ) > 0 )
+		{
+			fogMedium_t* boxes = ( fogMedium_t* )R_FrameAlloc( room * sizeof( fogMedium_t ), FRAME_ALLOC_UNKNOWN );
+			int* stamps = ( int* )R_FrameAlloc( room * sizeof( int ), FRAME_ALLOC_UNKNOWN );
+			const int num = R_MediaFallbackList( viewDef, boxes, room, stamps );
+			if( num > 0 )
+			{
+				viewDef->mediaFallback = boxes;
+				viewDef->mediaFallbackStamps = stamps;
+				viewDef->numMediaFallback = num;
+			}
+		}
+		return;
 	}
 	const int numDefs = world->mediaDefs.Num();
 	if( numDefs == 0 )

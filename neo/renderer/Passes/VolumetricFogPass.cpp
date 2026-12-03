@@ -1892,10 +1892,20 @@ void R_VolumetricFogMediaList( const viewDef_t* viewDef, fogMediaList_t& list )
 	}
 	// ---- TRACK M ( WP-B1 ): with r_fieldFog 0 the placed volumes are V4's boxes, extended ( the owner: "the plain box with noise
 	// options for the edges, penumbra type controls like with light emitters" ); their stamps' sum tells BuildMedia one changed ----
+	// review L-1: the boxes were listed on the front end ( R_MediaVolumesCullView, viewDef_t::mediaFallback ): this runs on the
+	// back end, while the game thread may free or change a def, so it reads the view's copy alone. The store scale is a power of
+	// two: the same bits as when the list multiplied by it
 	list.fallbackStamp = 0;
-	if( !R_FieldFogLayered() && r_volumetricMediaVolumes.GetBool() )
+	if( !R_FieldFogLayered() && r_volumetricMediaVolumes.GetBool() && viewDef->mediaFallback != NULL )
 	{
-		count += R_MediaFallbackList( viewDef, out + count, FOG_MEDIA_MAX - count, FROXEL_STORE_SCALE, list.fallbackStamp );
+		const int num = Min( viewDef->numMediaFallback, FOG_MEDIA_MAX - count );
+		for( int i = 0; i < num; i++ )
+		{
+			out[count] = viewDef->mediaFallback[i];
+			out[count].sigma *= FROXEL_STORE_SCALE;
+			list.fallbackStamp += viewDef->mediaFallbackStamps[i];
+			count++;
+		}
 	}
 	// ---- TRACK M end ----
 	list.count = count;

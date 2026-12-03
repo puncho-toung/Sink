@@ -1052,6 +1052,9 @@ struct viewDef_t
 	struct lightListView_t* 	lightListView;		// F, frame memory
 	struct froxelView_t* 		froxelView;			// V, frame memory
 	struct mediaView_t* 		mediaView;			// TRACK M ( WP-M1b ): the view's placed fog volumes, frame memory ( R_MediaVolumesCullView ); NULL = none
+	struct fogMedium_t*			mediaFallback;		// TRACK M ( WP-B1, review L-1 ): r_fieldFog 0: the placed volumes as V4's boxes, sigma unscaled, frame memory ( R_MediaVolumesCullView ); NULL = none
+	int*						mediaFallbackStamps;	// [ numMediaFallback ] what each box adds to the list's stamp sum
+	int							numMediaFallback;
 	struct recordLight_t*		recordLights;		// C1 table, frame memory; NULL when the view builds no tables
 	int							numRecordLights;
 	struct shadowRow_t* 		shadowRows;			// C2 table, filled by the backend in R_BuildShadowRows from the backend's own memory; the frontend allocates nothing here and the backend never calls R_FrameAlloc
@@ -2484,10 +2487,10 @@ void R_MediaGpuLayerToCore( const mediaGpuLayer_t& layer, struct mediaLayerCore_
 // WP-B1: the layered-field fog's switch ( r_fieldFog ) and its fallbacks
 extern idCVar r_fieldFog;
 bool R_FieldFogLayered();											// r_fieldFog, r_volumetricMediaVolumes and r_volumetricFogMedia ( Passes/VolumetricFogPass.cpp )
-bool R_MediaFallbackDefs();											// r_fieldFog 0: the primary world holds placed volumes, drawn as V4's boxes
+bool R_MediaFallbackDefs();											// r_fieldFog 0: a world holds placed volumes, drawn as V4's boxes ( a count: the back end asks it )
 void R_MediaGpuLookToCore( const idVec4& look0, const idVec4& look1, struct mediaLayerCore_t& out );	// a layer's look keys as the CPU twin takes them
 struct fogMedium_t;
-int  R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, float storeScale, int& stampSum );	// r_fieldFog 0: the view's placed volumes as V4's boxes
+int  R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, int* stamps );	// r_fieldFog 0: the view's placed volumes as V4's boxes ( front end only: review L-1 )
 void R_MediaFallbackToCore( const fogMedium_t& box, struct mediaLayerCore_t& out );			// a fallback box as the CPU twin's layer ( fogProbe )
 // ---- TRACK M end ----
 

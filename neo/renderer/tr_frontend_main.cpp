@@ -1029,6 +1029,9 @@ void R_RenderView( viewDef_t* parms )
 	parms->lightListView = NULL;
 	parms->froxelView = NULL;
 	parms->mediaView = NULL;		// TRACK M ( WP-M1b )
+	parms->mediaFallback = NULL;		// TRACK M ( WP-B1, review L-1 )
+	parms->mediaFallbackStamps = NULL;
+	parms->numMediaFallback = 0;
 	parms->recordLights = NULL;
 	parms->numRecordLights = 0;
 	parms->shadowRows = NULL;
