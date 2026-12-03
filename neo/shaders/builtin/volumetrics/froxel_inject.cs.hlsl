@@ -105,21 +105,75 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos )
 		}
 		const float3 a = MediaVolumeFrame( vol, p );
 		const float3 b = MediaVolumeFrame( vol, lightPos );
-		const uint first = uint( vol.info.x );
-		const uint last = first + uint( vol.info.y );
-		for( uint l = first; l < last; l++ )
+		// review L-8: the innermost rule, as the field kernel takes it: inside a winner's outline this volume holds no fog, so the
+		// segment's pieces outside the winners' plan boxes alone dim the light ( a hole or a thinner placement in the blanket no
+		// longer takes the blanket's shadow )
+		float2 pieces[4];
+		uint numPieces = 1;
+		pieces[0] = float2( 0.0, 1.0 );
+		uint2 winners = vol.winners;
+		[loop]
+		while( any( winners != 0 ) && numPieces > 0 )
 		{
-			mediaLayerCore_t L = MediaLayerFromStored( t_ShadowLayers[ l ], t_ShadowLayerLook[ 2 * l ], t_ShadowLayerLook[ 2 * l + 1 ] );
-			if( L.span.z <= 0.0 )
+			const uint ww = ( winners.x != 0 ) ? 0 : 1;
+			const uint wb = firstbitlow( winners[ ww ] );
+			winners[ ww ] &= ~( 1u << wb );
+			const mediaGpuVolume_t u = t_ShadowVolumes[ ww * 32 + wb ];
+			const float2 ext = t_ShadowLayers[ uint( u.info.x ) ].shape.yz;
+			const float3 cut = MediaLayerClipBox( MediaVolumeFrame( u, p ), MediaVolumeFrame( u, lightPos ), float3( -ext, -1e30 ), float3( ext, 1e30 ) );
+			if( cut.z <= 0.0 )
 			{
 				continue;
+			}
+			float2 kept[4];
+			uint numKept = 0;
+			[unroll]
+			for( uint k = 0; k < 4; k++ )
+			{
+				if( k < numPieces )
+				{
+					const float2 left = float2( pieces[k].x, min( pieces[k].y, cut.x ) );
+					const float2 right = float2( max( pieces[k].x, cut.y ), pieces[k].y );
+					if( left.y > left.x && numKept < 4 )
+					{
+						kept[ numKept++ ] = left;
+					}
+					if( right.y > right.x && numKept < 4 )
+					{
+						kept[ numKept++ ] = right;
+					}
+				}
+			}
+			numPieces = numKept;
+			[unroll]
+			for( uint k2 = 0; k2 < 4; k2++ )
+			{
+				pieces[k2] = kept[k2];
+			}
+		}
+		const uint first = uint( vol.info.x );
+		const uint last = first + uint( vol.info.y );
+		for( uint l = first; l < last && numPieces > 0; l++ )
+		{
+			mediaLayerCore_t L = MediaLayerFromStored( t_ShadowLayers[ l ], t_ShadowLayerLook[ 2 * l ], t_ShadowLayerLook[ 2 * l + 1 ] );
+			const float sigmaT = t_ShadowElements[ uint( L.info.x ) ].sigma.a;
+			if( L.span.z <= 0.0 || sigmaT <= 0.0 )
+			{
+				continue;		// review L-8: a hole ( sigma_t 0 ) dims nothing: its march is skipped
 			}
 			L.noise3.x = MEDIA_NOISE_NONE;		// the mean shape ( MediaLayerEdgeNoise gives its middle, 0.5 )
 			L.noise1.x = MEDIA_NOISE_NONE;
 			L.noise2.x = MEDIA_NOISE_NONE;
 			L.look1.x = 0.0;
-			float3 stepInfo;
-			tau += t_ShadowElements[ uint( L.info.x ) ].sigma.a * MediaLayerOpticalDepth( L, a, b, ML_MAX_STEPS, 0.0, 0.0, 1.0, stepInfo );
+			[loop]
+			for( uint k = 0; k < numPieces; k++ )
+			{
+				// a whole piece keeps the segment's own ends ( lerp at 1 may round off b: the picture with no winner stays as it was )
+				const float3 pa = ( pieces[k].x > 0.0 ) ? lerp( a, b, pieces[k].x ) : a;
+				const float3 pb = ( pieces[k].y < 1.0 ) ? lerp( a, b, pieces[k].y ) : b;
+				float3 stepInfo;
+				tau += sigmaT * MediaLayerOpticalDepth( L, pa, pb, ML_MAX_STEPS, 0.0, 0.0, 1.0, stepInfo );
+			}
 		}
 		if( tau >= 7.0 )
 		{
