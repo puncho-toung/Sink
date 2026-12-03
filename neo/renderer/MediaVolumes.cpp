@@ -917,7 +917,7 @@ int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, f
 		f.shape.Set( ( float )FOG_SHAPE_PLACEMENT, m.extents.x, m.extents.y, m.extents.z );
 		const bool round = m.shape == MEDIA_SHAPE_ELLIPSOID;
 		f.slot[0].Set( l.penumbra[0], l.penumbra[1], ( float )l.falloff, ( m.shape == MEDIA_SHAPE_BOX ) ? l.tail : 0.0f );
-		f.slot[1].Set( l.softness, l.edgeTop, l.outline, round ? 1.0f : 0.0f );
+		f.slot[1].Set( l.softness, l.edgeTop, 0.0f, round ? 1.0f : 0.0f );
 		f.slot[2].Set( l.bottom, l.top, 0.0f, 0.0f );
 		// the edge noise in V4's slot 2: its kind and cell ( V4's 3D noise, the same amount and scale )
 		const bool noisy = ( l.edgeTop > 0.0f || l.outline > 0.0f ) && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY && l.noiseFreq > 0.0f;
@@ -929,6 +929,7 @@ int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, f
 			f.slot[5].Set( 1.0f, ( float )cells, 0.0f, 0.0f );
 		}
 		f.noiseOffset.Set( 0.0f, 0.0f, 0.0f, noisy ? 1.0f : 0.0f );
+		f.slot[1].z = noisy ? l.outline : 0.0f;		// no noise: no outline shave ( Neon's review: the middle of an absent noise moved it by half )
 		stampSum += def->changeCount * 31 + i;
 	}
 	return count;
@@ -972,6 +973,10 @@ fog's predicates know the view has volumes. Nothing with r_volumetricMediaVolume
 void R_MediaVolumesCullView( viewDef_t* viewDef )
 {
 	viewDef->mediaView = NULL;
+	if( !r_volumetricMediaVolumes.GetBool() && viewDef->renderWorld != NULL && viewDef->isMainView && viewDef->renderWorld == tr.primaryWorld )
+	{
+		R_MediaBlanketUpdate( viewDef->renderWorld );		// WP-B1: frees it ( Neon's review: else it outlived the switch )
+	}
 	if( !r_volumetricMediaVolumes.GetBool() || viewDef->renderWorld == NULL )
 	{
 		return;
@@ -1234,6 +1239,16 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		}
 		memcpy( &mv->volumes[c].info.z, &mask[0], sizeof( uint32 ) );
 		memcpy( &mv->volumes[c].info.w, &mask[1], sizeof( uint32 ) );
+	}
+	// WP-B1: holes alone ( no fog anywhere in the list ) draw nothing: the view stays idle ( Neon's review )
+	bool anyFog = false;
+	for( int c = 0; c < numCand && !anyFog; c++ )
+	{
+		anyFog = mv->elements[MAX_MEDIA_ELEMENTS + c].sigma.w > 0.0f || R_MediaUsesWorldElements( world->mediaDefs[cand[c].index]->parms );
+	}
+	if( !anyFog )
+	{
+		return;
 	}
 	viewDef->mediaView = mv;
 }

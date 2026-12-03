@@ -268,6 +268,12 @@ void idMediaVolume::Think()
 	}
 }
 
+// a client presents its ramps on its own clock while one moves ( the snapshot carries the same ramp every frame )
+void idMediaVolume::ClientThink( const int curTime, const float fraction, const bool predict )
+{
+	Think();
+}
+
 /*
 ================
 idMediaVolume::Save / Restore
@@ -305,6 +311,10 @@ void idMediaVolume::Restore( idRestoreGame* savefile )
 	if( animating )
 	{
 		BecomeActive( TH_THINK );
+	}
+	else
+	{
+		BecomeInactive( TH_THINK );		// idEntity::Restore put back the flags of a ramp that has ended ( Neon's review )
 	}
 	mediaHandle = -1;
 	ParseKeys();

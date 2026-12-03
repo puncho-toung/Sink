@@ -51,6 +51,7 @@ public:
 	void				Restore( idRestoreGame* savefile );
 
 	virtual void		Think();
+	virtual void		ClientThink( const int curTime, const float fraction, const bool predict );		// a client works its ramps too ( Neon's review )
 	virtual void		WriteToSnapshot( idBitMsg& msg ) const;
 	virtual void		ReadFromSnapshot( const idBitMsg& msg );
 

@@ -416,8 +416,11 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		// light ). The slice's optical depth is chosen so that the lerp at the surface gives exactly exp( -tau ) of the part in
 		// front of it: 1 - a ( 1 - exp( -tauSlice ) ) = exp( -tau ), over the whole slice's length; capped where no such depth
 		// exists ( a thin share against dense fog: the store's bound then )
+		// capped at twice the shortened piece's own mean over the whole slice ( Neon's review: an unbounded depth darkens the column's
+		// deeper slices, which neighbouring columns' pixels may read, into a halo at silhouettes )
 		const float target = ( 1.0 - exp( -layered.a ) ) / applyShare;
-		const float tauSlice = ( target < 0.999 ) ? -log( 1.0 - target ) : max( 6.9, layered.a );
+		const float tauCap = 2.0 * layered.a / solve;
+		const float tauSlice = ( target < 0.999 ) ? min( -log( 1.0 - target ), tauCap ) : tauCap;
 		layered *= tauSlice / layered.a;
 		medium += layered * ( layerConstants.parms.z / max( pieceLength, 1e-6 ) );
 	}

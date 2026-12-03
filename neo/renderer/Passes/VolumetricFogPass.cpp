@@ -1956,7 +1956,8 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 	// ---- TRACK M ( WP-B1 ) ----
 	if( fallbackMoved )
 	{
-		const idVec4 all[4] = { idVec4( -1e30f, -1e30f, -1e30f, 0.0f ), idVec4( 1e30f, 1e30f, 1e30f, 0.0f ), idVec4( -1e30f, -1e30f, -1e30f, 0.0f ), idVec4( 1e30f, 1e30f, 1e30f, 0.0f ) };
+		// the last box everything, the present one empty: inside one and not the other everywhere ( Neon's review: two equal boxes cut nothing )
+		const idVec4 all[4] = { idVec4( -1e30f, -1e30f, -1e30f, 0.0f ), idVec4( 1e30f, 1e30f, 1e30f, 0.0f ), idVec4( idMath::INFINITUM, idMath::INFINITUM, idMath::INFINITUM, 0.0f ), idVec4( -idMath::INFINITUM, -idMath::INFINITUM, -idMath::INFINITUM, 0.0f ) };
 		commandList->writeBuffer( m_MediaMoved, all, sizeof( all ), numMovedBoxes * sizeof( all ) );
 		numMovedBoxes++;
 	}
@@ -2598,6 +2599,8 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 			if( sr != NULL && sr[0] <= sr[2] && m_ColumnPixels > 0 )
 			{
 				const float keep[4] = { columnMin, columnMax, rowMin, rowMax };
+				const float keepDepth[2] = { nearest, farthest };
+				const int keepPoints = numPoints;
 				columnMin = rowMin = idMath::INFINITUM;
 				columnMax = rowMax = -idMath::INFINITUM;
 				addBox( lo - idVec3( pad, pad, pad ), hi + idVec3( pad, pad, pad ), 0.01f );
@@ -2612,6 +2615,9 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 					columnMax = keep[1];
 					rowMin = keep[2];
 					rowMax = keep[3];
+					nearest = keepDepth[0];		// nothing of it in its screen box: as if it were not listed ( Neon's review )
+					farthest = keepDepth[1];
+					numPoints = keepPoints;
 				}
 				else
 				{
