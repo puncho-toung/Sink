@@ -289,6 +289,7 @@ struct rbStats_t
 	int		surfacesTranslucent;
 	int		surfacesFilter;		// part E: drawn by the filter query ( RB_VIS_FILTER ); with rayNoFilter counted as translucent
 	int		surfacesNoCpuCopy;
+	int		surfacesSkinned;		// review stage 1 ( Qwen Q3-F1 ): a skinned static model posed by its entity's joints ( left out )
 	int		surfacesConditionedOff;	// review stage 1 ( Neon N4 ): opaque or perforated with every stage conditioned off ( drawn as nothing, cast only )
 	int		surfacesLod;
 	int		surfacesNotDrawn;
@@ -1466,6 +1467,13 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				stats.surfacesNoCpuCopy++;
 				continue;
 			}
+			// review stage 1 ( Qwen Q3-F1 ): a skinned static model ( a glTF with joints ) is posed on the GPU from the entity's
+			// joints ( R_SetupDrawSurfJoints ); its CPU copy is the bind pose, so it is left out as the md5 models are ( RB-2 )
+			if( tri->staticModelWithJoints != NULL && parms.joints != NULL )
+			{
+				stats.surfacesSkinned++;
+				continue;
+			}
 
 			int vis = RB_VIS_NONE;
 			if( shader->IsDrawn() )
@@ -2187,9 +2195,9 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	const rbStats_t& s = rb.stats;
 	common->Printf( "rays: scene: %i entities, %i static ( %i mirrored ), %i dynamic left out, %i view-only left out\n",
 					s.entities, s.staticEntities, s.mirroredEntities, s.dynamicEntities, s.viewOnlyEntities );
-	common->Printf( "rays: scene: %i surfaces, %i kept ( opaque %i, alpha-tested %i, additive %i, caster only %i, translucent kept for the census only %i; casting %i; two-sided %i, back-sided %i ); left out: deform %i, post-process %i, translucent %i, no CPU copy %i, not drawn %i ( LOD materials %i ), every stage conditioned off %i\n",
+	common->Printf( "rays: scene: %i surfaces, %i kept ( opaque %i, alpha-tested %i, additive %i, caster only %i, translucent kept for the census only %i; casting %i; two-sided %i, back-sided %i ); left out: deform %i, post-process %i, translucent %i, no CPU copy %i, not drawn %i ( LOD materials %i ), every stage conditioned off %i, skinned and posed %i\n",
 					s.surfaces, s.surfacesKept, s.byVisibility[RB_VIS_OPAQUE], s.byVisibility[RB_VIS_ALPHA], s.byVisibility[RB_VIS_ADDITIVE], s.byVisibility[RB_VIS_NONE], s.byVisibility[RB_VIS_LEFTOUT],
-					s.casterSurfaces, s.twoSidedSurfaces, s.backSidedSurfaces, s.surfacesDeform, s.surfacesPost, s.surfacesTranslucent, s.surfacesNoCpuCopy, s.surfacesNotDrawn, s.surfacesLod, s.surfacesConditionedOff );
+					s.casterSurfaces, s.twoSidedSurfaces, s.backSidedSurfaces, s.surfacesDeform, s.surfacesPost, s.surfacesTranslucent, s.surfacesNoCpuCopy, s.surfacesNotDrawn, s.surfacesLod, s.surfacesConditionedOff, s.surfacesSkinned );
 	common->Printf( "rays: scene: %lld triangles, %lld vertexes, %i instances; %i lights ( shadowing %i, parallel %i, ambient %i; fog and blend lights %i apart ), %i light-list entries ( %.1f a surface )\n",
 					( long long )s.triangles, ( long long )s.vertexes, rb.numInstances, s.lights, s.lightsShadowing, s.lightsParallel, s.lightsAmbient, s.lightsFogBlend,
 					s.lightListEntries, s.surfacesKept > 0 ? s.lightListEntries / ( float )s.surfacesKept : 0.0f );
