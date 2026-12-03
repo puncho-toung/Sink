@@ -52,6 +52,11 @@ extern idCVar r_volumetricMediaDebug;		// M1c ( Passes/FroxelMediaLayers.cpp )
 idCVar r_fieldFog( "r_fieldFog", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "the layered height field fog: placed fog volumes and the map's blanket ( worldspawn's fog_height keys ) as layers; 0 = its fallbacks: the analytic height fog, the dust and the global fog as before, and each placed volume as a plain box with its penumbra, tail and edge noise" );
 idCVar r_fieldFogTail( "r_fieldFogTail", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's tail: units above its top over which it thins to 1 / e ( 0 = a top that reads as a layer, soft over r_fieldFogSoftness ). The worldspawn's key fog_height_falloff where the map sets it", 0.0f, 4096.0f );
 idCVar r_fieldFogSoftness( "r_fieldFogSoftness", "12", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's softness: units its top is blurred over where it has no tail. The worldspawn's key fog_height_softness", 0.0f, 256.0f );
+// WP-B1b: the blanket's top noise ( worldspawn fog_height_noise, fog_height_noise_scale, fog_height_noise_octaves, fog_height_noise_drift )
+idCVar r_fieldFogNoise( "r_fieldFogNoise", "4", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: units its top rises and falls ( 0 = a flat top ). The worldspawn's key fog_height_noise", 0.0f, 256.0f );
+idCVar r_fieldFogNoiseScale( "r_fieldFogNoiseScale", "96", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: its widest cell in units ( each further octave half as wide ). The worldspawn's key fog_height_noise_scale", 1.0f, 65536.0f );
+idCVar r_fieldFogNoiseOctaves( "r_fieldFogNoiseOctaves", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the blanket's top noise: its octaves ( 3: cells of 96, 48 and 24 units ). The worldspawn's key fog_height_noise_octaves", 1, 8 );
+idCVar r_fieldFogNoiseDrift( "r_fieldFogNoiseDrift", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: its drift in units a second along the world's x ( 0 = still ). The worldspawn's key fog_height_noise_drift", -1024.0f, 1024.0f );
 extern idCVar r_volumetricFogHeightDistance;	// Passes/VolumetricFogPass.cpp: the height fog's keys make the blanket
 extern idCVar r_volumetricFogHeight;
 extern idCVar r_volumetricFogHeightAlbedo;
@@ -212,6 +217,8 @@ static void R_MediaSanitize( renderMedia_t& m )
 		l.outline = Max( l.outline, 0.0f );
 		l.outlineCell = Max( l.outlineCell, 1.0f );
 		l.rimNoise = idMath::ClampInt( 0, 1, l.rimNoise );
+		l.topNoise = ( m.placement != MEDIA_PLACEMENT_NONE && l.topNoise != 0 && l.edgeTop > 0.0f ) ? 1 : 0;		// WP-B1b: a placement's alone
+		l.topDrift = idMath::ClampFloat( -1024.0f, 1024.0f, l.topDrift );
 	}
 	m.extents.x = Max( m.extents.x, 0.01f );
 	m.extents.y = Max( m.extents.y, 0.01f );
@@ -349,6 +356,30 @@ static bool R_MediaParseFloats( const char* value, float* out, int count )
 }
 
 // M1c: up to max numbers, ',' between them; returns how many were read ( the rest of out keeps its defaults )
+// WP-B1b ( the unified design's 3.6: "a placement's kind carries two slow octaves of detail by default ( 24 and 96 units long, 4 high ),
+// each faded where a slice is too deep to follow it" ): the layer's edge noise as its top noise. fBm of cell `cell` and `octaves`
+// octaves ( lacunarity 2: 96, 48, 24 by default ), the top moved up and down by up to `amount` units, the floor not at all; the field
+// kernel holds the octaves its step rule cuts over each piece ( the look bite's third way ). 0: no top noise
+static void R_MediaTopNoise( renderMediaLayer_t& l, float amount, float cell, int octaves, float drift )
+{
+	if( amount <= 0.0f )
+	{
+		l.topNoise = 0;
+		l.topDrift = 0.0f;
+		return;
+	}
+	l.topNoise = 1;
+	l.edgeTop = 2.0f * amount;
+	l.edgeBottom = 0.0f;
+	l.noiseFreq = 1.0f / Max( cell, 1.0f );
+	l.noiseBias = 0.0f;
+	l.edgeType = MEDIA_NOISE_FBM;
+	l.edgeOctaves = idMath::ClampInt( 1, 8, octaves );
+	l.edgeGain = 0.5f;
+	l.edgeMetric = 0;
+	l.topDrift = drift;
+}
+
 static int R_MediaParseN( const char* value, float* out, const int max )
 {
 	idStr v( value );
@@ -506,6 +537,12 @@ static void R_MediaParseTest( const char* text, idList<mediaTestVolume_t>& out )
 			else if( key.Icmp( "tail" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.tail = f[0]; }
 			else if( key.Icmp( "outline" ) == 0 && R_MediaParseN( value, g, 2 ) >= 1 ) { l.outline = g[0]; l.outlineCell = ( R_MediaParseN( value, f, 2 ) == 2 ) ? f[1] : l.outlineCell; }
 			else if( key.Icmp( "rimnoise" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.rimNoise = ( int )f[0]; }
+			else if( key.Icmp( "topnoise" ) == 0 && R_MediaParseN( value, g, 4 ) >= 1 )
+			{
+				// WP-B1b: a placement's top noise: amount ( units up and down ), cell, octaves, drift ( units a second along x )
+				const int n = R_MediaParseN( value, g, 4 );
+				R_MediaTopNoise( l, g[0], ( n >= 2 ) ? g[1] : 96.0f, ( n >= 3 ) ? ( int )g[2] : 3, ( n >= 4 ) ? g[3] : 0.0f );
+			}
 			else if( key.Icmp( "place" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { m.placement = ( f[0] > 0.5f ) ? MEDIA_PLACEMENT_PLACED : MEDIA_PLACEMENT_NONE; }		// WP-B1
 			else if( key.Icmp( "element" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.element = ( int )f[0]; }
 			else if( key.Icmp( "anchor" ) == 0 && R_MediaParseFloats( value, f, 1 ) ) { l.anchor = f[0]; }
@@ -626,6 +663,7 @@ static void R_MediaBlanketUpdate( idRenderWorldLocal* world )
 	{
 		l.slots[s].octaves = 1;
 	}
+	R_MediaTopNoise( l, r_fieldFogNoise.GetFloat(), r_fieldFogNoiseScale.GetFloat(), r_fieldFogNoiseOctaves.GetInteger(), r_fieldFogNoiseDrift.GetFloat() );		// WP-B1b
 	if( mediaBlanket < 0 )
 	{
 		mediaBlanket = world->AddMediaDef( &m );
@@ -917,10 +955,11 @@ int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, f
 		f.shape.Set( ( float )FOG_SHAPE_PLACEMENT, m.extents.x, m.extents.y, m.extents.z );
 		const bool round = m.shape == MEDIA_SHAPE_ELLIPSOID;
 		f.slot[0].Set( l.penumbra[0], l.penumbra[1], ( float )l.falloff, ( m.shape == MEDIA_SHAPE_BOX ) ? l.tail : 0.0f );
-		f.slot[1].Set( l.softness, l.edgeTop, 0.0f, round ? 1.0f : 0.0f );
+		const float edgeTop = ( l.topNoise != 0 ) ? 0.0f : l.edgeTop;		// WP-B1b: the top noise is the layered form's alone
+		f.slot[1].Set( l.softness, edgeTop, 0.0f, round ? 1.0f : 0.0f );
 		f.slot[2].Set( l.bottom, l.top, 0.0f, 0.0f );
 		// the edge noise in V4's slot 2: its kind and cell ( V4's 3D noise, the same amount and scale )
-		const bool noisy = ( l.edgeTop > 0.0f || l.outline > 0.0f ) && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY && l.noiseFreq > 0.0f;
+		const bool noisy = ( edgeTop > 0.0f || l.outline > 0.0f ) && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY && l.noiseFreq > 0.0f;
 		if( noisy )
 		{
 			const int cells = idMath::ClampInt( 1, 1024, idMath::Ftoi( 1024.0f * l.noiseFreq + 0.5f ) );
@@ -1160,11 +1199,12 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			g.edge.Set( l.edgeTop, l.edgeBottom, l.noiseFreq, l.noiseSeed );
 			g.edge2.Set( l.noiseBias, l.rim, l.interior, l.interiorFreq );
 			const int element = ( l.element < 0 ) ? MAX_MEDIA_ELEMENTS + c : l.element;
-			g.info.Set( ( float )element, l.anchor, ( float )l.rimForm, 0.0f );
+			// WP-B1b: info.w the top noise's drift, units along the volume's x ( 0 at rest: a still camera stays steady )
+			g.info.Set( ( float )element, l.anchor, ( float )l.rimForm, ( l.topNoise != 0 ) ? ( float )( ( double )l.topDrift * 0.001 * ( double )viewDef->renderView.time[0] ) : 0.0f );
 			R_MediaLayerSlotsToGpu( l, quiet[c], g );
 			// the look bite: the look keys in their own lanes ( the M1c kernel's layer keeps its stride )
 			lookLanes[2 * ( layer - 1 )].Set( l.penumbra[0], l.penumbra[1], ( float )l.falloff, l.tail );
-			lookLanes[2 * ( layer - 1 ) + 1].Set( quiet[c] ? 0.0f : l.outline, 1.0f / l.outlineCell, ( float )l.rimNoise, 0.0f );		// the noisy budget quiets the outline noise too
+			lookLanes[2 * ( layer - 1 ) + 1].Set( quiet[c] ? 0.0f : l.outline, 1.0f / l.outlineCell, ( float )l.rimNoise, ( l.topNoise != 0 && !quiet[c] ) ? 1.0f : 0.0f );		// WP-B1b: w the top noise ( its cut octaves held )		// the noisy budget quiets the outline noise too
 			anyLook = anyLook || l.penumbra[0] > 0.0f || l.penumbra[1] > 0.0f || l.tail > 0.0f || l.outline > 0.0f || l.rimNoise != 0;
 			mv->scatters = mv->scatters || ( mv->elements[element].sigma.x + mv->elements[element].sigma.y + mv->elements[element].sigma.z ) > 0.0f;
 		}
@@ -1182,6 +1222,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	mv->numLayers = numLayers;
 	mv->look = anyLook;
 	mv->layerLook = lookLanes;
+	mv->blanketPlan.Set( ( float )viewDef->renderOrigin.x, ( float )viewDef->renderOrigin.y );		// WP-B1b: the blanket's frame is recentred here
 	// WP-B1: the innermost rule. Among the listed placements ( and the blanket ), one whose plan box overlaps another's and whose plan
 	// area is smaller ( the same: the later def ) wins there: the loser holds no fog inside the winner's outline. A mask of winners a
 	// volume, in its info.zw as bits ( the field kernel reads them; the older kernels read info.xy alone ). The blanket wins nothing

@@ -1634,14 +1634,14 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		{
 			if( !m_BoundsOn )
 			{
-				m_Layers.Dispatch( commandList, m_ConstantBuffer, m_Columns, m_Media, m_NumMedia > 0, groupsX, groupsY, gridSlices, 0, 0, 0 );
+				m_Layers.Dispatch( commandList, m_ConstantBuffer, m_Columns, m_Media, m_NumMedia > 0, groupsX, groupsY, gridSlices, 0, 0, 0, skip ? columnsDepth : NULL, m_SkyMask );
 			}
 			else if( m_BoxMin[0] <= m_BoxMax[0] && m_BoxMin[1] <= m_BoxMax[1] && m_BoxMin[2] <= m_BoxMax[2] )
 			{
 				const int ox = m_BoxMin[0] & ~7;
 				const int oy = m_BoxMin[1] & ~7;
 				m_Layers.Dispatch( commandList, m_ConstantBuffer, m_Columns, m_Media, m_NumMedia > 0, ( m_BoxMax[0] - ox ) / 8 + 1, ( m_BoxMax[1] - oy ) / 8 + 1,
-								   m_BoxMax[2] - m_BoxMin[2] + 1, ox, oy, m_BoxMin[2] );
+								   m_BoxMax[2] - m_BoxMin[2] + 1, ox, oy, m_BoxMin[2], skip ? columnsDepth : NULL, m_SkyMask );		// WP-B1b: the depth and sky mask
 			}
 		}
 		// ---- TRACK M end ----

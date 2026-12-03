@@ -133,6 +133,15 @@ void R_VolumetricFogMapKeys( const idDict& worldspawnArgs )
 	extern idCVar r_fieldFogSoftness;
 	r_fieldFogTail.SetString( worldspawnArgs.GetString( "fog_height_falloff", "0" ) );
 	r_fieldFogSoftness.SetString( worldspawnArgs.GetString( "fog_height_softness", r_fieldFogSoftness.GetDefaultString() ) );
+	// WP-B1b: the blanket's top noise ( the design's default detail octaves where the map sets nothing )
+	extern idCVar r_fieldFogNoise;
+	extern idCVar r_fieldFogNoiseScale;
+	extern idCVar r_fieldFogNoiseOctaves;
+	extern idCVar r_fieldFogNoiseDrift;
+	r_fieldFogNoise.SetString( worldspawnArgs.GetString( "fog_height_noise", r_fieldFogNoise.GetDefaultString() ) );
+	r_fieldFogNoiseScale.SetString( worldspawnArgs.GetString( "fog_height_noise_scale", r_fieldFogNoiseScale.GetDefaultString() ) );
+	r_fieldFogNoiseOctaves.SetString( worldspawnArgs.GetString( "fog_height_noise_octaves", r_fieldFogNoiseOctaves.GetDefaultString() ) );
+	r_fieldFogNoiseDrift.SetString( worldspawnArgs.GetString( "fog_height_noise_drift", r_fieldFogNoiseDrift.GetDefaultString() ) );
 	// ---- TRACK M end ----
 }
 

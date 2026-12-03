@@ -118,6 +118,10 @@ double	R_MediaLayerOpticalDepth( const mediaLayerCore_t& layer, const double p0[
 // at the cut the rule chose ( the reference the step options' error is measured against ); ( 1, 0 ) is M1c's rule
 void	R_MediaLayerSetLook( const double tolScale, const int forceSteps );
 
+// WP-B1b: the edge noise read at the plan point plus ( x, y ): the blanket's world origin ( its frame is recentred on the eye ) less a
+// top noise's drift ( the field kernel's g_MediaNoiseOffset and info.w ); ( 0, 0 ) is every other layer
+void	R_MediaLayerSetNoiseOffset( const double x, const double y );
+
 // WP-B1: the layer's density share at a point p ( volume frame ), as the layered form integrates it: the sides' falloff, the ceiling's
 // tail or softness and the floor's softness, the density share ( the fallback box's gate: r_fieldFog 0 reads the same at rest )
 double	R_MediaLayerDensityAt( const mediaLayerCore_t& layer, const double p[3] );

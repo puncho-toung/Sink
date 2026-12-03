@@ -93,6 +93,10 @@ struct renderMediaLayer_t
 	float	outline;			// units the outline noise moves the outline inward ( edge_noise )
 	float	outlineCell;		// that noise's cell in units ( edge_scale )
 	int		rimNoise;			// 1: the edge noise keeps its full reach up to the outline ( M1c scales it by the shape's thickness there )
+	// WP-B1b ( the unified design's 3.6: a placement's detail octaves ): the edge noise is a placement's top noise ( its top alone, the
+	// field kernel holds the cut octaves over each piece; the fallback box does not take it ); its drift in units a second along x
+	int		topNoise;
+	float	topDrift;
 };
 
 struct renderMedia_t
@@ -168,6 +172,7 @@ struct mediaView_t
 	int					blanket;			// the blanket's index ( always the last volume, outside the cull's 64 ), -1 none
 	int					blanketRect[4];		// the blanket's screen box ( x1 y1 x2 y2, viewport pixels; x1 > x2 none ): the visible areas whose floor lies under its top and its tail's end
 	int*				screenRects;		// [ 4 numVolumes ] each placement's screen box from the portal areas ( x1 > x2: none, its bounds alone ), as blanketRect
+	idVec2				blanketPlan;		// WP-B1b: the blanket's plan origin in the world ( its frame is recentred on the render origin; its noise is not )
 };
 
 // the render world's def ( idRenderWorldLocal::mediaDefs )

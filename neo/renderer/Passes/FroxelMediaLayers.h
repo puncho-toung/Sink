@@ -72,7 +72,7 @@ public:
 	// the inject runs its span forms ( a view had volumes since the last camera cut )
 	bool						SpanForms() const
 	{
-		return hold && injectPipelines[0][0] != nullptr;
+		return hold && !baseInject && injectPipelines[0][0] != nullptr;		// WP-B1b: form ( c ), the blanket alone on the base inject
 	}
 	bool						Running() const
 	{
@@ -86,7 +86,8 @@ public:
 	// the media pass with layers; plainRan: the plain pass stored V4's sum first ( this one adds to it ). originX/Y are
 	// multiples of 8 ( V8's box )
 	void						Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuffer* froxelConstants, nvrhi::ITexture* columns, nvrhi::ITexture* media,
-										  bool plainRan, int groupsX, int groupsY, int slices, int originX, int originY, int originZ );
+										  bool plainRan, int groupsX, int groupsY, int slices, int originX, int originY, int originZ,
+										  nvrhi::ITexture* depth, nvrhi::ITexture* skyMask );		// WP-B1b: the columns pass's depth and sky mask ( the field kernel's centre pixel )
 
 	// the inject's span forms: their sets from the inject's set ( CheckInjectSet, whenever it makes it )
 	void						MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem );
@@ -118,6 +119,7 @@ private:
 	nvrhi::ShaderHandle			fieldShader;	// WP-B1: the kernel for fog placements ( froxel_media_layers_field.cs ), the same layout
 	nvrhi::ComputePipelineHandle fieldPipeline;
 	bool						fieldRunning;	// this view takes the field kernel
+	bool						baseInject;		// WP-B1b: r_fieldFogBaseInject and the blanket alone: the inject's own forms ( no span )
 	nvrhi::BufferHandle			constants;
 	nvrhi::BufferHandle			volumes;
 	nvrhi::BufferHandle			layers;
@@ -125,7 +127,7 @@ private:
 	nvrhi::TextureHandle		span2;			// M1c: the second sample's span, its share, the rule ( RGBA8, u2 / t18 )
 	nvrhi::TextureHandle		span;
 	nvrhi::BindingSetHandle		kernelSet;
-	nvrhi::IResource*			kernelSetKey[4];
+	nvrhi::IResource*			kernelSetKey[6];		// WP-B1b: and the depth and sky mask
 
 	nvrhi::BindingLayoutHandle	injectLayouts[2];			// [ glow ]
 	nvrhi::ComputePipelineHandle injectPipelines[2][2];		// [ clearAir ][ glow ]

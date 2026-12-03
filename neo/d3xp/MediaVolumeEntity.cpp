@@ -41,6 +41,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 	"fog_penumbra"		"a" or "a b": the share of each half extent, from its sides inward, over which it thins ( 0 a hard side )
 	"fog_falloff"		linear, smooth or exponential ( the emitter's curves )
 	"edge_noise"		units the edge noise lifts its top, tears its underside and moves its sides in ( 0 none )
+	"top_noise"		units its top rises and falls ( 4; 0 a flat top ); "top_noise_scale" its widest cell ( 96 ), "top_noise_octaves" ( 3 ),
+					"top_noise_drift" units a second along its x ( 0 ). Not read where edge_noise is set
 	"edge_scale"		the noise's cell in units ( 48 ); "edge_type" fbm, worley or perlinworley; "edge_octaves" ( 3 )
 	"size"				"x y z" without a brush: the box about the origin
 	"start_clear"		1: starts cleared
@@ -172,6 +174,21 @@ void idMediaVolume::ParseKeys()
 	l.noiseFreq = 1.0f / cell;
 	l.outline = edge;
 	l.outlineCell = cell;
+	// WP-B1b: the top noise ( the unified design's 3.6: the detail octaves a placement carries by default, 96 / 48 / 24 units, up to 4
+	// units up and down; the floor stays ). edge_noise, where set, governs the same noise and this is not read
+	const float topNoise = Max( 0.0f, spawnArgs.GetFloat( "top_noise", "4" ) );
+	if( edge <= 0.0f && topNoise > 0.0f && Max( 0.0f, spawnArgs.GetFloat( "distance", "256" ) ) > 0.0f )		// a hole has no top ( Neon's review: nor a share of the noisy budget )
+	{
+		l.topNoise = 1;
+		l.edgeTop = 2.0f * topNoise;
+		l.edgeBottom = 0.0f;
+		l.noiseFreq = 1.0f / Max( 1.0f, spawnArgs.GetFloat( "top_noise_scale", "96" ) );
+		l.noiseBias = 0.0f;
+		l.edgeType = MEDIA_NOISE_FBM;
+		l.edgeOctaves = idMath::ClampInt( 1, 8, spawnArgs.GetInt( "top_noise_octaves", "3" ) );
+		l.edgeGain = 0.5f;
+		l.topDrift = spawnArgs.GetFloat( "top_noise_drift", "0" );
+	}
 }
 
 /*

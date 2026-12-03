@@ -57,6 +57,10 @@ struct mediaLayerCore_t
 static float	g_MediaTolScale = 1.0;				// the step rule's tolerances times this
 static float	g_MediaDetail = 0.0;				// 1: the octaves the step rule cuts are held over the piece at its middle
 static float2	g_MediaDetailOffset = float2( 0.0, 0.0 );	// that held detail: x the edge noise, y the density ( per layer and piece )
+#if MEDIA_LAYERS_FIELD
+static bool	g_MediaTopHeld = true;				// WP-B1b: a top noise holds its cut octaves ( 0: cut, the CPU twin's form )
+static float2	g_MediaNoiseOffset = float2( 0.0, 0.0 );	// WP-B1b: the volume's plan origin in the world ( the blanket's frame is recentred on the eye )
+#endif
 static float	g_MediaFootprint = 0.0;				// the piece's footprint across the view ( the outline noise's cut )
 static float	g_MediaTail = 0.0;					// the tail of the layer in work ( a box's; 0 none )
 #define ML_TOL( v )	( ( v ) * g_MediaTolScale )
@@ -223,7 +227,12 @@ float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 	{
 		return 0.5;
 	}
+#if MEDIA_LAYERS_FIELD
+	// WP-B1b: the noise fixed in the world ( the blanket ), moved by its drift along x ( info.w, 0 at rest )
+	return MediaSlotNoise( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ) + g_MediaNoiseOffset - float2( L.info.w, 0.0 ), MediaLayerSeed( L ), width );
+#else
 	return MediaSlotNoise( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ), MediaLayerSeed( L ), width );
+#endif
 }
 
 #if MEDIA_LAYERS_LOOK
@@ -1356,7 +1365,11 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 	const int N = int( plan.x );
 	stepInfo = plan;
 #if MEDIA_LAYERS_LOOK
+#if MEDIA_LAYERS_FIELD
+	if( g_MediaDetail > 0.0 || ( L.look1.w > 0.5 && g_MediaTopHeld ) )		// WP-B1b: a placement's top noise holds its cut octaves ( r_fieldFogNoiseHeld )
+#else
 	if( g_MediaDetail > 0.0 )
+#endif
 	{
 		// the third way: what the step rule cut, down to the footprint, read once at the piece's middle and held over it ( a
 		// constant offset of the edge noise and of the density: the step's integral stays closed )

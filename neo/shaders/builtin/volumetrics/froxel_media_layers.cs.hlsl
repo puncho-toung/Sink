@@ -25,6 +25,9 @@ struct froxelLayerConstants_t
 	float4 look;		// the look bite: x the steps a slice, y the step rule's tolerance scale, z 1 = the cut detail held over the piece, w 0
 						// ( WP-B1, the field kernel: w = the blanket's volume index + 1, 0 none )
 #endif
+#if MEDIA_LAYERS_FIELD
+	float4 field;		// WP-B1b: x 1 = the blanket's fast forms, y 1 = a top noise's cut octaves held, zw 0
+#endif
 };
 
 // *INDENT-OFF*
@@ -44,6 +47,10 @@ StructuredBuffer<mediaGpuElement_t> t_Elements : register( t4 );	// M1c: the vie
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Media : register( u0 );
 VK_IMAGE_FORMAT( "rg8" ) RWTexture3D<float2> u_Span : register( u1 );
 VK_IMAGE_FORMAT( "rgba8" ) RWTexture3D<float4> u_Span2 : register( u2 );		// M1c: the second sample's span, its share, the rule
+#if MEDIA_LAYERS_FIELD
+Texture2D<float> t_SceneDepth : register( t6 );					// WP-B1b: the depth the columns pass reads ( its column's centre pixel )
+Texture2D<float> t_SkyMask : register( t7 );
+#endif
 // *INDENT-ON*
 
 /*
@@ -143,6 +150,54 @@ bool FroxelLayerMissesHeight( mediaLayerCore_t L, float z0, float z1, float foot
 	return max( z0, z1 ) < lo - reach || min( z0, z1 ) > hi + reach;
 }
 
+#if MEDIA_LAYERS_FIELD
+// WP-B1b: the blanket's fast forms ( r_fieldFogFast; the brief's form ( a ) ). The blanket is a plane: a box with no rim, penumbra,
+// density slot or torn floor. Where it takes a piece it returns true and its optical depth in the core's units ( density share
+// times length; the piece wholly occupied ): ( 1 ) wholly under the top's band ( the edge noise's reach and half the widened
+// softness ) and above the floor's: the density is the same everywhere, exact; ( 2 ) in a tail, wholly above the band, rising by
+// at most a quarter of the tail and short against the noise's cell: the tail's density at the piece's middle times its length
+// ( the older fog's point sample: a relative error under ( rise / tail )^2 / 24, 0.3 % of the piece's depth )
+bool FroxelBlanketFast( mediaLayerCore_t L, float3 pa, float3 pb, float footprintH, float footprintV, out float tau )
+{
+	tau = 0.0;
+	if( int( L.shape.x ) != MEDIA_SHAPE_BOX || L.edge.y > 0.0 || L.edge2.y > 0.0 || MediaLayerHasDensitySlots( L ) || uint( L.noise3.x ) == MEDIA_NOISE_TEST )
+	{
+		return false;
+	}
+	const float tail = L.look0.w;
+	const float w = sqrt( L.span.w * L.span.w + footprintV * footprintV );
+	const float lift = 0.5 * L.edge.x * ( 1.0 + 2.0 * abs( L.edge2.x ) );
+	const float lo = L.shape.w * ( 2.0 * L.span.x - 1.0 );
+	const float hi = L.shape.w * ( 2.0 * L.span.y - 1.0 );
+	const float zLo = min( pa.z, pb.z );
+	const float zHi = max( pa.z, pb.z );
+	const float len = length( pb - pa );
+	// with a tail the top has no softness ramp ( the tail replaces it: MediaLayerRampIntegral ); the floor keeps its own
+	if( zHi < hi - lift - ( ( tail > 0.0 ) ? 0.0 : 0.5 * w ) - 1e-3 && zLo > lo + 0.5 * w + 1e-3 )
+	{
+		tau = L.span.z * len;
+		return true;
+	}
+	// the tail's point form: wholly above the noisy top, wholly under the tail's end ( 5.54 tails above the top, where the core
+	// stops: Neon's review ), rising by at most a quarter tail; with the top noise also short against its finest octave and the
+	// noise low against the tail ( its factor exp( lift / tail ) varies along the piece )
+	const float finest = L.edge.z * exp2( max( L.noise3.y - 1.0, 0.0 ) );
+	if( tail > 0.0 && zLo > hi + lift + 1e-3 && zHi < hi - lift + 5.54 * tail && zHi - zLo <= 0.25 * tail
+			&& ( L.edge.x <= 0.0 || ( L.edge.x <= 0.25 * tail && length( pb.xy - pa.xy ) * finest <= 0.125 ) ) )
+	{
+		const float3 mid = 0.5 * ( pa + pb );
+		float ceiling = hi;
+		if( L.edge.x > 0.0 )
+		{
+			ceiling += L.edge.x * ( MediaLayerEdgeNoise( L, mid.x, mid.y, footprintH ) - 0.5 + L.edge2.x );
+		}
+		tau = L.span.z * len * exp( -max( mid.z - ceiling, 0.0 ) / tail );
+		return true;
+	}
+	return false;
+}
+#endif
+
 // Whether a sphere ( xyz its centre in the relative frame, w its radius ) misses the slab of a thread group: the centre rays
 // of its 8 x 8 columns between the slice's near and far faces ( proposal 13, B5: the slab, not the middle plane ), bounded by
 // the box of that piece of the frustum in the view frame
@@ -171,6 +226,9 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 #if MEDIA_LAYERS_LOOK
 	g_MediaTolScale = layerConstants.look.y;
 	g_MediaDetail = layerConstants.look.z;
+#endif
+#if MEDIA_LAYERS_FIELD
+	g_MediaTopHeld = layerConstants.field.y > 0.0;		// WP-B1b
 #endif
 	const uint lane = groupThreadId.y * 8 + groupThreadId.x;
 	if( lane < 2 )
@@ -222,18 +280,39 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	// dry ground just above the top takes fog from under the ground ), and every light sample's span is kept in front of it ( a
 	// sample under the floor falls in the floor's own shadow ). A froxel wholly beyond its own column's surface keeps the whole
 	// slice: a neighbouring column's pixels may read it. The columns are valid only with the skip on ( V3 )
+	// WP-B1b: the centre ray ends at its own pixel's surface ( the column's centre pixel, read here ), not at the column's farthest:
+	// past its own hit the centre ray runs under the floor, where none of the column's pixels look ( B1's dry ground read the fog
+	// under it ). The slice that holds the hit is solved for it; it is matched to the apply's lerp only where no pixel of the column
+	// lies deeper than the slice ( else the plain mean of the part in front of the hit, carried over the slice: Neon's review ); the
+	// slices beyond keep the whole slice ( r_fieldFogSurface 2: B1's form, the column's farthest surface alone ). The hit's height
+	// also bounds the vertical widening of the softness below ( no ray of the column runs under its centre's surface )
 	float solve = 1.0;
-	float applyShare = 1.0;		// the apply's weight of this slice's far face at the surface ( its slice coordinate less the slice's )
+	float applyShare = 1.0;		// the apply's weight of this slice's far face at the surface ( its slice coordinate less the slice's ); 0 = no match
+	float3 pEnd = p1;
+	float3 hitPoint = float3( 0.0, 0.0, -1e30 );		// the centre's surface in the relative frame; none: far below everything
 	if( layerConstants.debug.y > 0.0 && froxel.skipParms.x > 0.0 )
 	{
-		const float surface = t_Columns.Load( int3( froxelId.xy, 0 ) );
-		if( surface > nearDepth && surface < farDepth )
+		const float farthest = t_Columns.Load( int3( froxelId.xy, 0 ) );
+		float hit = farthest;
+		if( layerConstants.debug.y < 1.5 )
 		{
-			solve = max( ( surface - nearDepth ) / ( farDepth - nearDepth ), 1.0 / 255.0 );
-			applyShare = clamp( FroxelSliceOf( surface, froxel.sliceParms.x, froxel.sliceParms.y ) - float( froxelId.z ), 1.0 / 255.0, 1.0 );
+			const uint side = uint( froxel.skipParms.y );
+			const uint2 inView = min( froxelId.xy * side + side / 2, uint2( froxel.skipParms.zw ) - 1 );
+			const int3 pixel = int3( int2( inView ) + int2( froxel.pixelParms.zw ), 0 );
+			const float denominator = t_SceneDepth.Load( pixel ) + froxel.pixelParms.y;
+			if( denominator * froxel.pixelParms.x > 0.0 && t_SkyMask.Load( pixel ) <= 0.5 )
+			{
+				hit = min( farthest, froxel.pixelParms.x / denominator );
+				hitPoint = froxel.viewOrigin.xyz + hit * ray;
+			}
+		}
+		if( hit > nearDepth && hit < farDepth )
+		{
+			solve = max( ( hit - nearDepth ) / ( farDepth - nearDepth ), 1.0 / 255.0 );
+			applyShare = ( farthest < farDepth ) ? clamp( FroxelSliceOf( hit, froxel.sliceParms.x, froxel.sliceParms.y ) - float( froxelId.z ), 1.0 / 255.0, 1.0 ) : 0.0;
+			pEnd = lerp( p0, p1, solve );
 		}
 	}
-	const float3 pEnd = lerp( p0, p1, solve );
 	const float meanLength = pieceLength * solve;
 #else
 	const float3 pEnd = p1;
@@ -279,6 +358,11 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const uint v = word * 32 + bit;
 #endif
 		const mediaGpuVolume_t vol = t_Volumes[ v ];
+#if MEDIA_LAYERS_FIELD
+		// WP-B1b: the blanket's frame is recentred on the eye: its noise takes its plan origin in the world back
+		const bool isBlanket = v + 1u == uint( layerConstants.look.w );
+		g_MediaNoiseOffset = isBlanket ? layerConstants.debug.zw : float2( 0.0, 0.0 );
+#endif
 		const float3 a = MediaVolumeFrame( vol, p0 );
 		const float3 b = MediaVolumeFrame( vol, pEnd );
 #if MEDIA_LAYERS_FIELD
@@ -333,7 +417,12 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		}
 #endif
 		const float3 zAxis = vol.frame[2].xyz;
+#if MEDIA_LAYERS_FIELD
 		const float footprintV = min( abs( dot( froxel.viewRight.xyz, zAxis ) ) * size.x + abs( dot( froxel.viewUp.xyz, zAxis ) ) * size.y, layerConstants.parms.w );
+		const float hitZ = ( hitPoint.z > -1e29 ) ? dot( zAxis, hitPoint ) + vol.frame[2].w : -1e30;		// WP-B1b: the centre's surface in the volume's frame
+#else
+		const float footprintV = min( abs( dot( froxel.viewRight.xyz, zAxis ) ) * size.x + abs( dot( froxel.viewUp.xyz, zAxis ) ) * size.y, layerConstants.parms.w );
+#endif
 		// M1c: each layer its own element; the optical depths of consecutive layers of one element are summed first and
 		// multiplied once ( a volume whose layers share an element sums as M1b did )
 		float tau = 0.0;
@@ -347,7 +436,15 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 #else
 			const mediaLayerCore_t L = t_Layers[ l ];
 #endif
+#if MEDIA_LAYERS_FIELD
+			// WP-B1b: where the centre's surface lies above the layer's top, no ray of the column runs under it: the softness is widened
+			// by at most twice the surface's height above the top ( dry ground just above a mist takes none of it )
+			const float ceilingZ = L.shape.w * ( 2.0 * L.span.y - 1.0 );
+			const float fpV = ( hitZ > ceilingZ ) ? min( footprintV, 2.0 * ( hitZ - ceilingZ ) ) : footprintV;
+			if( L.span.z <= 0.0 || FroxelLayerMissesHeight( L, a.z, b.z, fpV ) )
+#else
 			if( L.span.z <= 0.0 || FroxelLayerMissesHeight( L, a.z, b.z, footprintV ) )
+#endif
 			{
 				continue;
 			}
@@ -373,7 +470,19 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			{
 				float2 o;
 				float3 si;
-				tauLayer += MediaLayerOpticalDepthSpan( L, lerp( a, b, pieces[k].x ), lerp( a, b, pieces[k].y ), int( layerConstants.look.x ), footprintH, footprintV, 1.0, si, o );
+				const float3 pa = lerp( a, b, pieces[k].x );
+				const float3 pb = lerp( a, b, pieces[k].y );
+				float tauFast;
+				if( isBlanket && layerConstants.field.x > 0.0 && FroxelBlanketFast( L, pa, pb, footprintH, fpV, tauFast ) )
+				{
+					tauLayer += tauFast;		// WP-B1b: the blanket's fast forms
+					si = float3( -1.0, 0.0, 0.0 );
+					o = float2( 0.0, 1.0 );
+				}
+				else
+				{
+					tauLayer += MediaLayerOpticalDepthSpan( L, pa, pb, int( layerConstants.look.x ), footprintH, fpV, 1.0, si, o );
+				}
 				stepInfo = ( si.x >= 0.0 ) ? si : stepInfo;
 				if( o.y > o.x )
 				{
@@ -409,7 +518,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		}
 	}
 #if MEDIA_LAYERS_FIELD
-	if( solve < 1.0 && layered.a > 0.0 )
+	if( solve < 1.0 && layered.a > 0.0 && applyShare > 0.0 )		// WP-B1b: 0 = a deeper pixel of the column reads past this slice
 	{
 		// WP-B1: the apply reads a pixel inside this slice as the lerp of its two faces by applyShare, which is not the exponential
 		// the slice holds ( Neon's read: the plain tau / length of the shortened piece leaves the floor's pixel up to a few / 255

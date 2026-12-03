@@ -414,6 +414,14 @@ static bool ML_HasDensitySlots( const mediaLayerCore_t& L )
 	return ML_IsSlot( L.noise1[0] ) || ML_IsSlot( L.noise2[0] );
 }
 
+static double ml_noiseOffset[2] = { 0.0, 0.0 };		// WP-B1b ( R_MediaLayerSetNoiseOffset )
+
+void R_MediaLayerSetNoiseOffset( const double x, const double y )
+{
+	ml_noiseOffset[0] = x;
+	ml_noiseOffset[1] = y;
+}
+
 static double ML_EdgeNoise( const mediaLayerCore_t& L, const double x, const double y, const double width )
 {
 	const int t3 = ( int )L.noise3[0];
@@ -427,7 +435,7 @@ static double ML_EdgeNoise( const mediaLayerCore_t& L, const double x, const dou
 	}
 	const double kind[4] = { L.noise3[0], 0.0, L.noise3[1], L.noise3[3] };
 	const double shape[4] = { L.noiseFreq, L.noise3[2], 0.0, 0.0 };
-	return ML_SlotNoise( kind, shape, x, y, ML_Seed( L ), width );
+	return ML_SlotNoise( kind, shape, x + ml_noiseOffset[0], y + ml_noiseOffset[1], ML_Seed( L ), width );		// WP-B1b: 0 but for the blanket's and a drifting top's
 }
 
 /*
