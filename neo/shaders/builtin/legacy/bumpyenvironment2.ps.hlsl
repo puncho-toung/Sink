@@ -355,7 +355,9 @@ bool TraceScreenSpaceRay(
 		const float3 scenePoint = ReconstructPositionCS( hitPixel );
 		sceneZMax = scenePoint.z;
 		// TRACK K ( review K-b, 4a; stage 2, 1: low AND facing as the plane )
-		sceneOnPlane = OnStartSurface( scenePoint, hitPixel, rayStart, planeNormal, planeTolerance, planeNormalWS );
+		// only where it matters: a sample the ray is wholly in front of neither stops the march nor starts a bisection, so its
+		// normal is not read ( the cost: about 90 us on K6's blood floor at 1080p when every low sample read it )
+		sceneOnPlane = !( rayZMin > sceneZMax ) && OnStartSurface( scenePoint, hitPixel, rayStart, planeNormal, planeTolerance, planeNormalWS );
 
 		// ---- TRACK K ( review K-b, 4a, the second cause ): the crossing inside the stride ----
 		bool crossTried = false;		// review K-b, stage 2, 8
