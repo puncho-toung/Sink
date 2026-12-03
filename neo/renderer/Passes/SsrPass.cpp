@@ -84,6 +84,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	m_WakeSetInputs[0] = m_WakeSetInputs[1] = NULL;
 	m_WakeFrame[0] = m_WakeFrame[1] = m_WakeFrame[2] = -1;
 	m_WakeCountRead = -1;
+	m_WakeZeroReads = 0;
 	m_WakeDiscardBefore = 0;
 	m_Sleeping = false;
 	m_ResolvedZero = false;
@@ -364,6 +365,7 @@ void SsrPass::ReleaseImages()
 	m_ResolvedZero = false;
 	m_Sleeping = false;
 	m_WakeCountRead = -1;			// K5b form A: a new map or size counts again before it sleeps
+	m_WakeZeroReads = 0;
 	m_WakeDiscardBefore = tr.frameCount + 1;
 	m_WakeSet = nullptr;			// it names the scene's depth and G-buffer ( Neon's review of K5b, 3 )
 	m_WakeSetInputs[0] = m_WakeSetInputs[1] = NULL;
@@ -753,12 +755,18 @@ trace's own first test ), summed a wave at a time and read back three frames lat
 pass three frames later, and the chain it needs one frame after that
 ========================
 */
+// review K-b ( Carbon 2 ): it falls asleep only after this many counts of 0 in a row, one TAA jitter cycle and more, so a thin
+// smooth surface that the jitter puts on a traced pixel in some phases only does not wake and sleep in turn ( a pulse on a
+// still camera ); it still wakes at the first count above 0
+static const int SSR_SLEEP_AFTER_ZERO_READS = 8;
+
 void SsrPass::DecideSleep( bool idleSkip )
 {
-	m_Sleeping = idleSkip && m_WakeCountRead == 0;
+	m_Sleeping = idleSkip && m_WakeCountRead == 0 && m_WakeZeroReads >= SSR_SLEEP_AFTER_ZERO_READS;
 	if( !idleSkip && m_WakeCountRead >= 0 )
 	{
 		m_WakeCountRead = -1;
+		m_WakeZeroReads = 0;
 		m_WakeDiscardBefore = tr.frameCount + 1;
 	}
 }
@@ -1213,6 +1221,7 @@ void SsrPass::Poll( int frameIndex )
 				if( count != NULL )
 				{
 					m_WakeCountRead = ( int )Min( count[0], 0x7fffffffu );
+					m_WakeZeroReads = ( m_WakeCountRead == 0 ) ? m_WakeZeroReads + 1 : 0;		// review K-b ( Carbon 2 )
 					m_Device->unmapBuffer( m_WakeStaging[i] );
 					newest = m_WakeFrame[i];
 				}
@@ -1319,7 +1328,7 @@ idCVar r_ssrDebug( "r_ssrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "
 // ---- TRACK K ( WP-K5 ) ----
 idCVar r_ssrRoughnessCutoff( "r_ssrRoughnessCutoff", "0.6", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "screen-space reflections: a pixel of a tagged material rougher than this keeps its probe reflection; a fade of 0.1 below it hands over ( the owner's floor, 0.6 )", 0.0f, 1.0f );
 idCVar r_ssrTestHitPosition( "r_ssrTestHitPosition", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K5: the trace writes each ray's hit position ( render-origin relative ) and confidence in place of its colour, for ssrDump; the picture is then wrong" );
-idCVar r_ssrIdleSkip( "r_ssrIdleSkip", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections, form A ( the idle skip ): 1 counts each tracing view's smooth tagged pixels and, while the count read back three frames later is 0, lets the pyramid, the trace, the resolve and the colour chain wait ( the reflection then shows the probe for about four frames after a smooth pixel appears ); 0 = always on, as before" );
+idCVar r_ssrIdleSkip( "r_ssrIdleSkip", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections, form A ( the idle skip ): 1 counts each tracing view's smooth tagged pixels and, once eight counts in a row read back three frames later are 0, lets the pyramid, the trace, the resolve and the colour chain wait ( the reflection then shows the probe for about four frames after a smooth pixel appears ); 0 = always on, as before" );
 idCVar r_ssrTraceSteps( "r_ssrTraceSteps", "48", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections: the most steps of one ray's march; a ray that runs out keeps the probe", 1, 256 );
 // TRACK K ( WP-K6 ): the blood stage's strength ( defect 5 of the skill's list ), a look the owner compares. Review K-b, 4d:
 // 0 ( the old curve ) by default; the owner ordered the stage "repaired and moved to the chain" ( K-15 ( a ) ), not a new strength
