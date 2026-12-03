@@ -170,6 +170,54 @@ void R_SsrLastFrameCounts( int counts[4] )
 }
 // ---- TRACK K end ----
 
+// ---- TRACK J ( bake prep, step 5 ): the screen passes that ran in a bake's capture views ( a view with RDF_IRRADIANCE while
+// a bake runs ), cleared by R_BakeBegin and printed by R_BakeEnd: the proof that a grid capture and a probe capture with
+// bounce build no Hi-Z pyramid, make no scene copy and run neither GTAO nor the reflections' passes ----
+enum bakeScreenPass_t
+{
+	BAKE_PASS_VIEWS,
+	BAKE_PASS_HIZ,
+	BAKE_PASS_SCENE_COPY,
+	BAKE_PASS_GTAO,
+	BAKE_PASS_SSR_DEPTH,
+	BAKE_PASS_SSR_COLOUR,
+	BAKE_PASS_SSR_TRACE,
+	BAKE_PASS_COUNT
+};
+static int bakeScreenPassCounts[BAKE_PASS_COUNT];
+static const char* const bakeScreenPassNames[BAKE_PASS_COUNT] = { "capture views", "hiZ", "sceneCopy", "gtao", "ssrDepth", "ssrColour", "ssrTrace" };
+
+static void R_BakeCountScreenPass( const viewDef_t* viewDef, bakeScreenPass_t pass )
+{
+	if( tr.bake != NULL && viewDef != NULL && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 )
+	{
+		bakeScreenPassCounts[pass]++;
+	}
+}
+
+// a grid capture, or a probe capture with bounce: the bake's own captures, whose views read neither the Hi-Z nor the scene
+// copy ( review J34, 4e: reflection stages are skipped there; GTAO, the soft particles, the fog and the reflections' passes
+// leave RDF_IRRADIANCE views out ). A noBounce probe capture keeps today's passes ( the bake before )
+static bool R_BakeCaptureSkipsScreenPasses( const viewDef_t* viewDef )
+{
+	return R_LightGridCaptureView( viewDef ) || R_ProbeCaptureView( viewDef );
+}
+
+void R_BakeScreenPasses( bool print )
+{
+	if( print )
+	{
+		idStr line( "bake screen passes in capture views:" );
+		for( int i = 0; i < BAKE_PASS_COUNT; i++ )
+		{
+			line += va( " %s %d", bakeScreenPassNames[i], bakeScreenPassCounts[i] );
+		}
+		common->Printf( "%s\n", line.c_str() );
+	}
+	memset( bakeScreenPassCounts, 0, sizeof( bakeScreenPassCounts ) );
+}
+// ---- END TRACK J ----
+
 /*
 =================
 R_SupersampleFirstCopyWanted
@@ -7293,6 +7341,7 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 		return;
 	}
 	nvrhi::ITexture* frame = SsrFrameTexture( _viewDef );
+	R_BakeCountScreenPass( _viewDef, BAKE_PASS_SSR_COLOUR );		// TRACK J ( bake prep, step 5 )
 	OPTICK_GPU_EVENT( "Render_SsrColor" );
 	renderLog.OpenMainBlock( MRB_SSR_COLOR );
 	renderLog.OpenBlock( "Render_SsrColor" );
@@ -7335,6 +7384,7 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	nvrhi::ITexture* normals = globalImages->gbufferNormalsRoughnessImage->GetTextureHandle();
 	const nvrhi::TextureDesc& hiZDesc = hiZ->getDesc();
 	const bool chainValid = ssrPass->ColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height );
+	R_BakeCountScreenPass( _viewDef, BAKE_PASS_SSR_TRACE );		// TRACK J ( bake prep, step 5 )
 
 	OPTICK_GPU_EVENT( "Render_SsrTrace" );
 	renderLog.OpenMainBlock( MRB_SSR_TRACE );
@@ -7685,6 +7735,7 @@ void idRenderBackend::DrawGtao( const viewDef_t* _viewDef )
 	}
 	OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
 	OPTICK_GPU_EVENT( "Render_GTAO" );
+	R_BakeCountScreenPass( _viewDef, BAKE_PASS_GTAO );		// TRACK J ( bake prep, step 5 )
 
 	renderLog.OpenMainBlock( MRB_SSAO_PASS );
 	renderLog.OpenBlock( "Render_GTAO", colorBlue );
@@ -8362,6 +8413,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	//OPTICK_GPU_EVENT( "DrawView" );	// SRS - now in DrawView() for 3D vs. GUI
 
 	bool is3D = _viewDef->viewEntitys && !_viewDef->is2Dgui;
+	// ---- TRACK J ( bake prep, step 5 ) ----
+	if( is3D )
+	{
+		R_BakeCountScreenPass( _viewDef, BAKE_PASS_VIEWS );
+	}
+	const bool bakeCaptureView = R_BakeCaptureSkipsScreenPasses( _viewDef );
+	// ---- END TRACK J ----
 
 	// X0 ( H10 ): the previous main-view state ( prevMVP, prevRenderOrigin ) is shared by TAA, motion blur and the
 	// fog history. The camera cut is decided once, here, so every reader in this view agrees on it.
@@ -8845,12 +8903,14 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	// ---- TRACK T ( WP-T1 ) ----
 	const bool softDepthTarget = R_SoftParticleDepthTarget( _viewDef );
-	if( R_UseHiZ() && is3D )
+	if( R_UseHiZ() && is3D && !bakeCaptureView )		// TRACK J ( bake prep, step 5 ): not in a bake's own captures
 	{
 		BuildHierarchicalDepth();
+		R_BakeCountScreenPass( _viewDef, BAKE_PASS_HIZ );		// TRACK J ( bake prep, step 5 )
 		// ---- TRACK K ( WP-K4 ): the nearest-depth pyramid, from the Hi-Z's mip 0 ( the single-sampled depth in every mode ) ----
 		if( ssrChainView )		// WP-K6: a blood view makes the images and the view's sizes here too
 		{
+			R_BakeCountScreenPass( _viewDef, BAKE_PASS_SSR_DEPTH );		// TRACK J ( bake prep, step 5 )
 			OPTICK_GPU_EVENT( "Render_SsrDepth" );
 			renderLog.OpenMainBlock( MRB_SSR_DEPTH );
 			renderLog.OpenBlock( "Render_SsrDepth" );
@@ -9033,9 +9093,12 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	// TRACK J ( WP-J32 ): above factor 1 only where a surface reads it ( R_SupersampleFirstCopyWanted )
 	// TRACK K ( WP-K6 ): its one reader left is the portal sky, which needs neither the blood's switch nor the Hi-Z ( Neon's review, 5 )
-	if( is3D && R_SupersampleFirstCopyWanted( _viewDef ) )
+	// TRACK J ( bake prep, step 5 ): not in a bake's own captures, where nothing reads it ( reflection stages are skipped
+	// there; since review K-b the portal sky binds its own image, and readsSceneCopy is false for every material )
+	if( is3D && !bakeCaptureView && R_SupersampleFirstCopyWanted( _viewDef ) )
 	{
 		OPTICK_GPU_EVENT( "Resolve_Screen4SSR" );
+		R_BakeCountScreenPass( _viewDef, BAKE_PASS_SCENE_COPY );		// TRACK J ( bake prep, step 5 )
 
 		if( msaaView )
 		{
