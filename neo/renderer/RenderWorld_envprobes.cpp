@@ -1107,6 +1107,7 @@ struct envprobeBlurGpu_t
 };
 
 static envprobeBlurGpu_t		epBlur;
+static void R_EnvprobeResetCompare();	// compareBlur's counts ( below )
 
 extern idCVar image_highQualityCompression;	// BinaryImage.cpp
 
@@ -1675,7 +1676,7 @@ void R_EnvprobeBakeRelease( bool print )
 	epBlur.ggxWritten = false;
 	epBlur.tried = false;
 	epBlur.ok = false;
-	memset( &epCmp, 0, sizeof( epCmp ) );	// an aborted compareBlur's counts do not reach the next bake
+	R_EnvprobeResetCompare();	// an aborted compareBlur's counts do not reach the next bake
 	epBlur.made = 0;
 	epBlur.runs = 0;
 
@@ -1712,6 +1713,11 @@ struct envprobeBlurCompare_t
 };
 
 static envprobeBlurCompare_t epCmp;
+
+static void R_EnvprobeResetCompare()
+{
+	memset( &epCmp, 0, sizeof( epCmp ) );
+}
 
 static size_t R_EnvprobeCompareTexels()
 {
