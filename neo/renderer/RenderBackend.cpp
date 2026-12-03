@@ -7122,6 +7122,11 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 	if( ssrPass->Sleeping() )
 	{
 		ssrPass->InvalidateColor();
+		if( ssrPass->DumpArmed() )
+		{
+			common->Printf( "ssrDump: the reflections sleep ( r_ssrIdleSkip 1, nothing smooth in view ); nothing dumped\n" );
+			SsrPass::CancelDump();
+		}
 		return;
 	}
 	nvrhi::ITexture* frame = SsrFrameTexture( _viewDef );

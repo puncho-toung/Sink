@@ -79,6 +79,7 @@ VK_IMAGE_FORMAT( "rgba8" ) RWTexture2D<float4> u_Out : register( u0 );		// _ssrD
 Texture2D<float>	t_Depth0	: register( t0 );
 Texture2D<float4>	t_Normals	: register( t2 );
 RWByteAddressBuffer	u_Count		: register( u0 );	// the view's smooth tagged start pixels
+groupshared uint	gs_WakeCount;
 #endif
 // *INDENT-ON*
 
@@ -173,7 +174,7 @@ bool	SsrAcceptHit( float3 o, int2 cell, float2 hitXY, float3 dirWorld, float3 st
 // r_ssrTraceSteps, and the march does not climb again into the cell it just failed in. Before K5b a ray grazing a surface spent
 // every second step on such a climb, and rays from the foot of a mirror pillar ran out of steps ( one in two, by the start's
 // sub-pixel phase: the dashes ). The loop is bounded: a failed climb follows a step or a descent, so at most 2 x the steps + 8
-bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out float3 hitPos )
+bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out float3 hitPos, out float hitT )
 {
 	const float3 invD = float3( SsrSafeRcp( d.x ), SsrSafeRcp( d.y ), SsrSafeRcp( d.z ) );
 	const float2 exitSide = float2( d.x >= 0.0 ? 1.0 : 0.0, d.y >= 0.0 ? 1.0 : 0.0 );
@@ -272,7 +273,8 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 			t = tExit;							// the sky at level 0: go on past it
 		}
 	}
-	hitPos = o + d * min( t, 1.0 );
+	hitT = min( t, 1.0 );
+	hitPos = o + d * hitT;
 	return found;
 }
 
@@ -356,7 +358,8 @@ float4	SsrTrace( int2 h )
 	d *= max( tClip, 0.0 );
 
 	float3 hit;
-	if( !SsrMarchHiZ( o, d, dir, normal, hit ) )
+	float hitT;
+	if( !SsrMarchHiZ( o, d, dir, normal, hit, hitT ) )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
@@ -395,19 +398,22 @@ float4	SsrTrace( int2 h )
 		{
 			const float a = -pc.x * 2.0 * g_Ssr.viewSize.z / pc.z;
 			const float b = pc.y * 2.0 * g_Ssr.viewSize.w / pc.z;
-			const float c = ( pc.x - pc.y - pc.w ) / pc.z;
-			const float f = hit.z - ( a * hit.x + b * hit.y + c );
+			// about the texel's centre, where the plane's depth is sceneZ ( no constant term: no cancellation on a plane seen
+			// nearly edge-on; Neon's review of K5b, 5 )
+			const float2 centre = float2( texel ) + 0.5;
+			const float f = ( hit.z - sceneZ ) - a * ( hit.x - centre.x ) - b * ( hit.y - centre.y );
 			const float slope = d.z - a * d.x - b * d.y;
 			if( abs( slope ) > 1e-20 )
 			{
 				const float dt = -f / slope;
 				const float2 move = d.xy * dt;
-				if( dot( move, move ) <= 2.25 )
+				// within 1.5 pixels and on the ray between its start and its end ( Neon's review of K5b, 4 )
+				if( dot( move, move ) <= 2.25 && hitT + dt >= 0.0 && hitT + dt <= 1.0 )
 				{
 					hitAt = hit + d * dt;
 				}
 			}
-			const float zp = a * hitAt.x + b * hitAt.y + c;
+			const float zp = sceneZ + a * ( hitAt.x - centre.x ) + b * ( hitAt.y - centre.y );
 			surfaceZ = ( zp > SSR_DEPTH_FAR ) ? zp : sceneZ;
 		}
 	}
@@ -603,10 +609,21 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 	{
 		smooth = SsrLoadNormalRoughness( start ).w < g_Ssr.parms0.y && SsrLoadDepth0( start ) > SSR_DEPTH_FAR;
 	}
-	const uint smoothInWave = WaveActiveCountBits( smooth );
-	if( WaveIsFirstLane() && smoothInWave > 0u )
+	// summed in the group's shared memory, one atomic a group ( no wave intrinsics: FXC / SM 5 and devices without subgroup
+	// ballot compile and run it; Neon's review of K5b, 1 )
+	if( groupIndex == 0 )
 	{
-		u_Count.InterlockedAdd( 0, smoothInWave );
+		gs_WakeCount = 0;
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if( smooth )
+	{
+		InterlockedAdd( gs_WakeCount, 1u );
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if( groupIndex == 0 && gs_WakeCount > 0u )
+	{
+		u_Count.InterlockedAdd( 0, gs_WakeCount );
 	}
 #else
 	if( id.x >= int( g_Ssr.viewSize.x ) || id.y >= int( g_Ssr.viewSize.y ) )

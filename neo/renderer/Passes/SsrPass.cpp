@@ -84,6 +84,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	m_WakeSetInputs[0] = m_WakeSetInputs[1] = NULL;
 	m_WakeFrame[0] = m_WakeFrame[1] = m_WakeFrame[2] = -1;
 	m_WakeCountRead = -1;
+	m_WakeDiscardBefore = 0;
 	m_Sleeping = false;
 	m_ResolvedZero = false;
 
@@ -238,27 +239,6 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		{
 			return;
 		}
-		// K5b form A: the wake test ( PASS 4 ): the depth, the G-buffer and a counter
-		const idList<shaderMacro_t> wakeMacros = { { "PASS", "4" } };
-		m_WakeShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/ssr/ssr_trace", SHADER_STAGE_COMPUTE, "_twake", wakeMacros, true, LAYOUT_DRAW_VERT ) );
-		nvrhi::BindingLayoutDesc wakeDesc;
-		wakeDesc.visibility = nvrhi::ShaderType::Compute;
-		wakeDesc.bindings =
-		{
-			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
-			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),		// _cszBuffer mip 0
-			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),		// _currentNormals
-			nvrhi::BindingLayoutItem::RawBuffer_UAV( 0 )	// the count
-		};
-		m_WakeLayout = m_Device->createBindingLayout( wakeDesc );
-		if( m_WakeShader && m_WakeLayout )
-		{
-			nvrhi::ComputePipelineDesc pipelineDesc;
-			pipelineDesc.bindingLayouts = { m_WakeLayout };
-			pipelineDesc.CS = m_WakeShader;
-			m_WakePipeline = m_Device->createComputePipeline( pipelineDesc );
-		}
-		// ( made at the first wake test: nothing of form A exists while r_ssrIdleSkip is 0 )
 	}
 	// ---- TRACK K end ----
 
@@ -375,6 +355,11 @@ void SsrPass::ReleaseImages()
 	m_ResolvedZero = false;
 	m_Sleeping = false;
 	m_WakeCountRead = -1;			// K5b form A: a new map or size counts again before it sleeps
+	m_WakeDiscardBefore = tr.frameCount + 1;
+	m_WakeSet = nullptr;			// it names the scene's depth and G-buffer ( Neon's review of K5b, 3 )
+	m_WakeSetInputs[0] = m_WakeSetInputs[1] = NULL;
+	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
+	m_ViewSize[0] = m_ViewSize[1] = 0;
 }
 
 /*
@@ -762,17 +747,50 @@ pass three frames later, and the chain it needs one frame after that
 void SsrPass::DecideSleep( bool idleSkip )
 {
 	m_Sleeping = idleSkip && m_WakeCountRead == 0;
-	if( !idleSkip )
+	if( !idleSkip && m_WakeCountRead >= 0 )
 	{
 		m_WakeCountRead = -1;
+		m_WakeDiscardBefore = tr.frameCount + 1;
 	}
 }
 
 bool SsrPass::WakeTest( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, int frameIndex )
 {
-	if( !m_WakePipeline || hiZ == NULL || normals == NULL || m_ViewSize[0] < 2 || m_ViewSize[1] < 2 )
+	if( !m_Valid || hiZ == NULL || normals == NULL || m_ViewSize[0] < 2 || m_ViewSize[1] < 2 || m_RenderSize[0] == 0 )
 	{
 		return false;
+	}
+	// the program, its layout and pipeline at the first wake test: nothing of form A exists while r_ssrIdleSkip is 0
+	if( !m_WakePipeline )
+	{
+		if( m_WakeLayout )
+		{
+			return false;				// tried once and failed
+		}
+		const idList<shaderMacro_t> wakeMacros = { { "PASS", "4" } };
+		m_WakeShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/ssr/ssr_trace", SHADER_STAGE_COMPUTE, "_twake", wakeMacros, true, LAYOUT_DRAW_VERT ) );
+		nvrhi::BindingLayoutDesc wakeDesc;
+		wakeDesc.visibility = nvrhi::ShaderType::Compute;
+		wakeDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),		// _cszBuffer mip 0
+			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),		// _currentNormals
+			nvrhi::BindingLayoutItem::RawBuffer_UAV( 0 )	// the count
+		};
+		m_WakeLayout = m_Device->createBindingLayout( wakeDesc );
+		if( m_WakeShader && m_WakeLayout )
+		{
+			nvrhi::ComputePipelineDesc pipelineDesc;
+			pipelineDesc.bindingLayouts = { m_WakeLayout };
+			pipelineDesc.CS = m_WakeShader;
+			m_WakePipeline = m_Device->createComputePipeline( pipelineDesc );
+		}
+		if( !m_WakePipeline )
+		{
+			common->Warning( "SsrPass: the reflections' wake test could not be made; r_ssrIdleSkip does nothing" );
+			return false;
+		}
 	}
 	if( !m_WakeCount )
 	{
@@ -1173,16 +1191,22 @@ Three frames after a copy its staging is read ( the frames in flight have retire
 */
 void SsrPass::Poll( int frameIndex )
 {
-	// K5b form A: the newest wake count that is three frames old
+	// K5b form A: the newest wake count that is three frames old; copies made before a reset are dropped unread ( Neon's
+	// review of K5b, 2 and 3 )
+	int newest = -1;
 	for( int i = 0; i < 3; i++ )
 	{
 		if( m_WakeFrame[i] >= 0 && frameIndex - m_WakeFrame[i] >= 3 )
 		{
-			const uint32* count = ( const uint32* )m_Device->mapBuffer( m_WakeStaging[i], nvrhi::CpuAccessMode::Read );
-			if( count != NULL )
+			if( m_WakeFrame[i] > newest && m_WakeFrame[i] >= m_WakeDiscardBefore )
 			{
-				m_WakeCountRead = ( int )Min( count[0], 0x7fffffffu );
-				m_Device->unmapBuffer( m_WakeStaging[i] );
+				const uint32* count = ( const uint32* )m_Device->mapBuffer( m_WakeStaging[i], nvrhi::CpuAccessMode::Read );
+				if( count != NULL )
+				{
+					m_WakeCountRead = ( int )Min( count[0], 0x7fffffffu );
+					m_Device->unmapBuffer( m_WakeStaging[i] );
+					newest = m_WakeFrame[i];
+				}
 			}
 			m_WakeFrame[i] = -1;
 		}

@@ -263,6 +263,7 @@ private:
 	nvrhi::BufferHandle				m_WakeCount;
 	nvrhi::BufferHandle				m_WakeStaging[3];
 	int								m_WakeFrame[3];			// the frame each was copied in, -1 none
+	int								m_WakeDiscardBefore;	// copies of earlier frames are not read ( a reset )
 	int								m_WakeCountRead;		// the last count read back, -1 none yet
 	bool							m_Sleeping;
 	bool							m_ResolvedZero;			// _ssrResolved holds 0 since its last clear
