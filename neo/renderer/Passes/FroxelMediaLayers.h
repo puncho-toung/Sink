@@ -78,6 +78,10 @@ public:
 	{
 		return running;
 	}
+	const mediaView_t*			View() const		// WP-B1: this fog view's volumes while the kernel runs ( the probe's print )
+	{
+		return view;
+	}
 
 	// the media pass with layers; plainRan: the plain pass stored V4's sum first ( this one adds to it ). originX/Y are
 	// multiples of 8 ( V8's box )

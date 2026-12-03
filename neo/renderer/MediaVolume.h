@@ -167,6 +167,7 @@ struct mediaView_t
 	bool				field;				// a placement or the blanket is listed: the froxel fog takes the field kernel ( the surface, the innermost rule )
 	int					blanket;			// the blanket's index ( always the last volume, outside the cull's 64 ), -1 none
 	int					blanketRect[4];		// the blanket's screen box ( x1 y1 x2 y2, viewport pixels; x1 > x2 none ): the visible areas whose floor lies under its top and its tail's end
+	int*				screenRects;		// [ 4 numVolumes ] each placement's screen box from the portal areas ( x1 > x2: none, its bounds alone ), as blanketRect
 };
 
 // the render world's def ( idRenderWorldLocal::mediaDefs )

@@ -223,12 +223,14 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	// sample under the floor falls in the floor's own shadow ). A froxel wholly beyond its own column's surface keeps the whole
 	// slice: a neighbouring column's pixels may read it. The columns are valid only with the skip on ( V3 )
 	float solve = 1.0;
+	float applyShare = 1.0;		// the apply's weight of this slice's far face at the surface ( its slice coordinate less the slice's )
 	if( layerConstants.debug.y > 0.0 && froxel.skipParms.x > 0.0 )
 	{
 		const float surface = t_Columns.Load( int3( froxelId.xy, 0 ) );
 		if( surface > nearDepth && surface < farDepth )
 		{
 			solve = max( ( surface - nearDepth ) / ( farDepth - nearDepth ), 1.0 / 255.0 );
+			applyShare = clamp( FroxelSliceOf( surface, froxel.sliceParms.x, froxel.sliceParms.y ) - float( froxelId.z ), 1.0 / 255.0, 1.0 );
 		}
 	}
 	const float3 pEnd = lerp( p0, p1, solve );
@@ -406,7 +408,26 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			layered += t_Elements[ runElement ].sigma * tau;
 		}
 	}
+#if MEDIA_LAYERS_FIELD
+	if( solve < 1.0 && layered.a > 0.0 )
+	{
+		// WP-B1: the apply reads a pixel inside this slice as the lerp of its two faces by applyShare, which is not the exponential
+		// the slice holds ( Neon's read: the plain tau / length of the shortened piece leaves the floor's pixel up to a few / 255
+		// light ). The slice's optical depth is chosen so that the lerp at the surface gives exactly exp( -tau ) of the part in
+		// front of it: 1 - a ( 1 - exp( -tauSlice ) ) = exp( -tau ), over the whole slice's length; capped where no such depth
+		// exists ( a thin share against dense fog: the store's bound then )
+		const float target = ( 1.0 - exp( -layered.a ) ) / applyShare;
+		const float tauSlice = ( target < 0.999 ) ? -log( 1.0 - target ) : max( 6.9, layered.a );
+		layered *= tauSlice / layered.a;
+		medium += layered * ( layerConstants.parms.z / max( pieceLength, 1e-6 ) );
+	}
+	else
+	{
+		medium += layered * ( layerConstants.parms.z / max( meanLength, 1e-6 ) );
+	}
+#else
 	medium += layered * ( layerConstants.parms.z / max( meanLength, 1e-6 ) );
+#endif
 	if( debugMode >= 2 )
 	{
 		// M1c: the debug views: the layers' extinction as white fog ( 2 ), or tinted by the edge noise ( 3 )

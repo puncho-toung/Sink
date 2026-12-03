@@ -1988,6 +1988,15 @@ The list and its count are kept for the read, which comes some fog views later.
 void VolumetricFogPass::ProbeMedia( const froxelConstants_t& constants )
 {
 	m_ProbeMedia = m_NumMedia > 0 || m_LayersOn;		// TRACK M ( WP-M1b ): or the layer kernel wrote the media volume
+	// TRACK M ( WP-B1 ): V8's box and the blanket's screen box, for the idle and doorway gates
+	common->Printf( "fogprobe: V8's box %s: columns %d..%d rows %d..%d slices %d..%d of a %d x %d x %d grid", m_BoundsOn ? "on" : "off", m_BoxMin[0], m_BoxMax[0], m_BoxMin[1], m_BoxMax[1],
+					m_BoxMin[2], m_BoxMax[2], m_GridWidth, m_GridHeight, m_GridSlices );
+	if( m_LayersOn && m_Layers.View() != NULL && m_Layers.View()->blanket >= 0 )
+	{
+		const int* r = m_Layers.View()->blanketRect;
+		common->Printf( "; the blanket's screen box x %d..%d y %d..%d ( pixels, y from the bottom; %d pixels a column )", r[0], r[2], r[1], r[3], m_ColumnPixels );
+	}
+	common->Printf( "\n" );
 	if( m_LayersOn && m_BoundsOn )
 	{
 		common->Printf( "fogprobe: placed volumes with V8's box on: the probed froxels outside the box hold old values; read the probe with r_volumetricFogBounds 0\n" );
@@ -2584,6 +2593,35 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 				farDepth = Max( farDepth, ( idVec3( ( c & 1 ) ? hi.x : lo.x, ( c & 2 ) ? hi.y : lo.y, ( c & 4 ) ? hi.z : lo.z ) - eye ) * forward );
 			}
 			const float pad = Min( farDepth * Max( constants.rayParms.x, constants.rayParms.y ), 0.5f * FroxelMediaLayers::MAX_FOOTPRINT ) + 0.01f;
+			// TRACK M ( WP-B1 ): a placement's box is cut by its screen box from the portal areas ( through one doorway, the doorway )
+			const int* sr = ( viewDef->mediaView->screenRects != NULL ) ? &viewDef->mediaView->screenRects[4 * v] : NULL;
+			if( sr != NULL && sr[0] <= sr[2] && m_ColumnPixels > 0 )
+			{
+				const float keep[4] = { columnMin, columnMax, rowMin, rowMax };
+				columnMin = rowMin = idMath::INFINITUM;
+				columnMax = rowMax = -idMath::INFINITUM;
+				addBox( lo - idVec3( pad, pad, pad ), hi + idVec3( pad, pad, pad ), 0.01f );
+				const float side = ( float )m_ColumnPixels;
+				columnMin = Max( columnMin, sr[0] / side );
+				columnMax = Min( columnMax, ( sr[2] + 1 ) / side );
+				rowMin = Max( rowMin, ( viewHeight - 1 - sr[3] ) / side );
+				rowMax = Min( rowMax, ( viewHeight - sr[1] ) / side );
+				if( columnMin > columnMax || rowMin > rowMax )
+				{
+					columnMin = keep[0];
+					columnMax = keep[1];
+					rowMin = keep[2];
+					rowMax = keep[3];
+				}
+				else
+				{
+					columnMin = Min( columnMin, keep[0] );
+					columnMax = Max( columnMax, keep[1] );
+					rowMin = Min( rowMin, keep[2] );
+					rowMax = Max( rowMax, keep[3] );
+				}
+				continue;
+			}
 			addBox( lo - idVec3( pad, pad, pad ), hi + idVec3( pad, pad, pad ), 0.01f );
 		}
 	}

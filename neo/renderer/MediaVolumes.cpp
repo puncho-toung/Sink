@@ -796,14 +796,20 @@ one doorway, the doorway ); not cut by the top's horizon line ( a refinement lef
 every placement and the whole view.
 ====================
 */
-static bool R_MediaPlacementSeen( const viewDef_t* viewDef, const idRenderMediaLocal* def )
+static bool R_MediaPlacementSeen( const viewDef_t* viewDef, const idRenderMediaLocal* def, int rect[4] )
 {
+	rect[0] = 1;
+	rect[1] = 1;
+	rect[2] = 0;
+	rect[3] = 0;
 	const idRenderWorldLocal* world = viewDef->renderWorld;
 	if( viewDef->areaNum < 0 || world->numPortalAreas <= 0 || world->areaScreenRect == NULL )
 	{
 		return true;
 	}
 	const idBounds& p = def->worldBounds;
+	idScreenRect r;
+	r.Clear();
 	for( int i = 0; i < world->numPortalAreas; i++ )
 	{
 		const portalArea_t& area = world->portalAreas[i];
@@ -814,10 +820,18 @@ static bool R_MediaPlacementSeen( const viewDef_t* viewDef, const idRenderMediaL
 		}
 		if( b[0].x < p[1].x && b[1].x > p[0].x && b[0].y < p[1].y && b[1].y > p[0].y )
 		{
-			return true;
+			r.Union( world->areaScreenRect[i] );
 		}
 	}
-	return false;
+	if( r.IsEmpty() )
+	{
+		return false;
+	}
+	rect[0] = r.x1;
+	rect[1] = r.y1;
+	rect[2] = r.x2;
+	rect[3] = r.y2;
+	return true;
 }
 
 static bool R_MediaBlanketRect( const viewDef_t* viewDef, const idRenderMediaLocal* def, int rect[4] )
@@ -987,6 +1001,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	int numCand = 0;
 	const idVec3 eye = viewDef->renderView.vieworg;
 	int blanket = -1;		// WP-B1: the blanket's def, listed last and outside the 64
+	int* defRects = ( int* )R_FrameAlloc( 4 * numDefs * sizeof( int ), FRAME_ALLOC_UNKNOWN );		// WP-B1: each placement's screen box, by def
 	for( int i = 0; i < numDefs; i++ )
 	{
 		const idRenderMediaLocal* def = world->mediaDefs[i];
@@ -1000,7 +1015,11 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			blanket = i;
 			continue;
 		}
-		if( def->parms.placement == MEDIA_PLACEMENT_PLACED && !R_MediaPlacementSeen( viewDef, def ) )
+		defRects[4 * i] = 1;
+		defRects[4 * i + 1] = 1;
+		defRects[4 * i + 2] = 0;
+		defRects[4 * i + 3] = 0;
+		if( def->parms.placement == MEDIA_PLACEMENT_PLACED && !R_MediaPlacementSeen( viewDef, def, &defRects[4 * i] ) )
 		{
 			continue;		// WP-B1: no visible area under its top and tail ( a storey above it )
 		}
@@ -1163,6 +1182,15 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	// volume, in its info.zw as bits ( the field kernel reads them; the older kernels read info.xy alone ). The blanket wins nothing
 	mv->field = false;
 	mv->blanket = -1;
+	mv->screenRects = ( int* )R_FrameAlloc( 4 * numCand * sizeof( int ), FRAME_ALLOC_UNKNOWN );
+	for( int c = 0; c < numCand; c++ )
+	{
+		const bool placed = world->mediaDefs[cand[c].index]->parms.placement == MEDIA_PLACEMENT_PLACED;
+		for( int i = 0; i < 4; i++ )
+		{
+			mv->screenRects[4 * c + i] = placed ? defRects[4 * cand[c].index + i] : ( ( i < 2 ) ? 1 : 0 );
+		}
+	}
 	mv->blanketRect[0] = 1;
 	mv->blanketRect[1] = 1;
 	mv->blanketRect[2] = 0;
