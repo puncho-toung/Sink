@@ -110,6 +110,13 @@ float	SsrLoadDepth0( int2 pixel )			// a view pixel's depth
 float4	SsrLoadNormalRoughness( int2 pixel )		// xyz the unit normal ( up where the stored one is degenerate ), w the roughness: one load
 {
 	const float4 g = t_Normals.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) );
+	// review K-b ( the Qwen wave, Neon's NEW-1 ): a pixel no lit stage wrote ( an emissive-only panel, a screen ) holds the clear,
+	// rgb 0, which decodes to ( -1, -1, -1 ), not to nothing: the stored value is tested before the decode, as the blood stage
+	// does ( 3e8f71bc ). No normal is ( 0, 0, 0 ): a hit there faces no way ( SsrAcceptHit takes it ) and has no plane to move to
+	if( dot( g.rgb, g.rgb ) <= 1e-4 )
+	{
+		return float4( 0.0, 0.0, 0.0, g.a );
+	}
 	const float3 n = g.rgb * 2.0 - 1.0;
 	const float len = length( n );
 	return float4( ( len > 1e-4 ) ? n / len : float3( 0.0, 0.0, 1.0 ), g.a );
