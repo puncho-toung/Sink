@@ -115,6 +115,19 @@ static bool R_MediaUsesWorldElements( const renderMedia_t& m )
 	return false;
 }
 
+// review L-9: a volume with a layer of density above 0 ( a placement cleared by start_clear or fogClear holds none: no fog, no work )
+static bool R_MediaHasDensity( const renderMedia_t& m )
+{
+	for( int i = 0; i < m.numLayers; i++ )
+	{
+		if( m.layers[i].density > 0.0f )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 // M1c: a volume whose layers have noise ( the budget's count )
 static bool R_MediaHasNoise( const renderMedia_t& m )
 {
@@ -127,19 +140,6 @@ static bool R_MediaHasNoise( const renderMedia_t& m )
 		const renderMediaLayer_t& l = m.layers[i];
 		if( ( l.edgeTop + l.edgeBottom > 0.0f && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY ) || l.outline > 0.0f
 				|| ( l.slots[0].type >= MEDIA_NOISE_FBM && l.slots[0].type <= MEDIA_NOISE_CURL ) || ( l.slots[1].type >= MEDIA_NOISE_FBM && l.slots[1].type <= MEDIA_NOISE_CURL ) )
-		{
-			return true;
-		}
-	}
-	return false;
-}
-
-// review L-9: a volume with a layer of density above 0 ( a placement cleared by start_clear or fogClear holds none: no fog, no work )
-static bool R_MediaHasDensity( const renderMedia_t& m )
-{
-	for( int i = 0; i < m.numLayers; i++ )
-	{
-		if( m.layers[i].density > 0.0f )
 		{
 			return true;
 		}
