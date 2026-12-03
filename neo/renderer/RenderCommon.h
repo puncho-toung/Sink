@@ -2335,8 +2335,9 @@ void			R_BakeEnd( bool printStages );
 
 // ---- TRACK J ( WP-J33 ) ----
 // RB-4 ( owner, 2026-11-28 ): a light-grid capture lights at LIGHTGRID_BAKE_LIGHT_SCALE, not at the baking machine's
-// r_lightScale, so a grid does not depend on who baked it ( the same bytes at the default 3 ). Every other view, a probe
-// bake's included, takes r_lightScale. Read by the interaction pass, RENDERPARM_OVERBRIGHT and the view's light records
+// r_lightScale, so a grid does not depend on who baked it ( the same bytes at the default 3 ). So does a probe capture with
+// bounce ( WP-J34's RDF_PROBECAPTURE, the integration of 2026-12-03 ). Every other view, a noBounce probe bake's included,
+// takes r_lightScale. Read by the interaction pass, RENDERPARM_OVERBRIGHT and the view's light records
 static const float LIGHTGRID_BAKE_LIGHT_SCALE = 3.0f;
 float			R_LightScaleForView( const viewDef_t* viewDef );
 // ---- END TRACK J ----

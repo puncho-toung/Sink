@@ -2027,7 +2027,7 @@ static const char* const bakeSettingsCVars[] =
 	"r_anisotropicSpecular", "r_shadingExtForce", "r_skipDiffuse", "r_skipBump",
 	// the light, the grid and the bake
 	"r_lightScale", "r_forceAmbient", "r_useLightGrid", "r_lightGridDirGain", "r_lightGridBounces", "r_lightGridAtlasEdgeRule",
-	"image_highQualityCompression",
+	"image_highQualityCompression", "r_bakeRayTracing",
 	// drawing, culling and shadows ( already before WP-J34 )
 	"r_skipInteractions", "r_skipSpecular", "r_skipShaderPasses", "r_skipAmbient", "r_skipTranslucent", "r_skipParticles",
 	"r_skipDecals", "r_skipOverlays", "r_skipDeforms", "r_skipDynamicTextures", "r_skipGuiShaders", "r_skipFogLights",
@@ -2041,7 +2041,8 @@ static const char* const bakeSettingsCVars[] =
 };
 static const int bakeShadingCVarCount = 19;	// the first entries: the shading set and the two skips it shares
 
-void R_BakePrintSettings( const char* bakeName, const renderView_t& view )
+// switches: the command's own switches as parsed, or NULL ( integration with WP-J33: bakeLightGrids names its ray switches )
+void R_BakePrintSettings( const char* bakeName, const renderView_t& view, const char* switches )
 {
 	idStr line;
 	line.Format( "%s: bake settings:", bakeName );
@@ -2049,6 +2050,10 @@ void R_BakePrintSettings( const char* bakeName, const renderView_t& view )
 	{
 		const idCVar* cvar = cvarSystem->Find( bakeSettingsCVars[i] );
 		line += va( " %s %s", bakeSettingsCVars[i], ( cvar != NULL ) ? cvar->GetString() : "?" );
+	}
+	if( switches != NULL && switches[0] != '\0' )
+	{
+		line += va( "; switches: %s", switches );
 	}
 	line += va( "; view: viewID %d cramZNear %d flipProjection %d time %d %d globalMaterial %s viewEyeBuffer %d stereoScreenSeparation %g",
 				view.viewID, view.cramZNear ? 1 : 0, view.flipProjection ? 1 : 0, view.time[0], view.time[1],
@@ -2538,14 +2543,9 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		common->Printf( "bakeEnvironmentProbes: refused with image_highQualityCompression 1 ( its BC6H encoder is not written and stops the engine )\n" );
 		return;
 	}
-	// review J34-r1: PB-3 fixes a bounce capture's ambient at 1.5 = 3 x 0.5, the screen's at the defaults, but the capture's
-	// direct light is r_lightScale times the light ( only a light-grid bake fixes it at 3, WP-J33's R_LightScaleForView );
-	// at another r_lightScale the bounce and the direct light inside one probe would not keep the screen's proportion
-	if( !noBounce && r_lightScale.GetFloat() != 3.0f )
-	{
-		common->Printf( "bakeEnvironmentProbes: refused with r_lightScale %g: bounce light assumes 3 ( set r_lightScale 3, or bake with noBounce )\n", r_lightScale.GetFloat() );
-		return;
-	}
+	// review J34-r1 had a refusal here away from r_lightScale 3; since the integration with WP-J33 ( 2026-12-03 ) a bounce
+	// capture's direct light is fixed at 3 by R_LightScaleForView, as PB-3 fixes its ambient at 1.5 = 3 x 0.5: both kinds
+	// of capture light at 3 whatever the player's setting
 	// ---- END TRACK J ----
 
 	baseName = tr.primaryWorld->mapName;
@@ -2571,7 +2571,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 
 	// ---- review J34-r2 ( stage 2, 1 ): the bake's inputs on record; a bounce bake only at the ruled shading defaults ( the
 	// ambient pass of its captures reads the shading set: the probes would hold one player's look options ) ----
-	R_BakePrintSettings( "bakeEnvironmentProbes", tr.primaryView->renderView );
+	R_BakePrintSettings( "bakeEnvironmentProbes", tr.primaryView->renderView, NULL );
 	if( !noBounce )
 	{
 		const idStr off = R_BakeShadingOffDefaults();

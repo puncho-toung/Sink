@@ -2018,7 +2018,11 @@ RB-4: LIGHTGRID_BAKE_LIGHT_SCALE in a light-grid capture view ( bakeLightGrids' 
 subviews it draws ( a portal or a remote camera's screen seen by a probe: their renderView has no RDF_IRRADIANCE, so
 the chain of superViews is walked ), r_lightScale in every other. The bake runs the frontend and the backend on one
 thread, RenderCommandBuffers before the next view, so the backend may read tr.bake here, as the capture's ambient pass
-already does
+already does.
+Integration of WP-J34 with WP-J33 ( 2026-12-03 ): a probe capture with bounce ( RDF_PROBECAPTURE, both drawings of a
+face, R_ProbeCaptureView ) and the subviews it draws light at LIGHTGRID_BAKE_LIGHT_SCALE too: both kinds of capture at 3
+whatever the player's r_lightScale ( PB-3 fixes the probe's ambient at 1.5 = 3 x 0.5 ). A probe bake with noBounce draws
+as before WP-J34, at r_lightScale
 ==================
 */
 float R_LightScaleForView( const viewDef_t* viewDef )
@@ -2033,6 +2037,15 @@ float R_LightScaleForView( const viewDef_t* viewDef )
 			}
 		}
 	}
+	// ---- TRACK J ( WP-J34 with WP-J33 ): a probe capture with bounce, and its subviews ----
+	for( const viewDef_t* v = viewDef; v != NULL; v = v->superView )
+	{
+		if( R_ProbeCaptureView( v ) )
+		{
+			return LIGHTGRID_BAKE_LIGHT_SCALE;
+		}
+	}
+	// ---- END TRACK J ----
 	return r_lightScale.GetFloat();
 }
 
@@ -3259,8 +3272,23 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 	// ---- TRACK J ( WP-J34 review r2, stage 2, 1 ): the bake's inputs on record ( RenderWorld_envprobes.cpp ); after
 	// WP-J33's refusals of a switch, as the probe bake prints it after its own switch refusals ----
-	extern void R_BakePrintSettings( const char* bakeName, const renderView_t& view );
-	R_BakePrintSettings( "bakeLightGrids", tr.primaryView->renderView );
+	// the integration with WP-J33 ( 2026-12-03 ): the switches a ray bake rests on, as parsed ( raySub as in force: 256 rays
+	// a face side when it was not given ); r_bakeRayTracing is in the line's cvars
+	idStr bakeSwitches;
+	bakeSwitches.Format( "source %s bounces %i rayFace %i raySub %i raysPerFaceSide %i rayInfo %i rayCompare %i rayCompareAt %i rayBounceBC6H %i rayNoShortcut %i rayValid %i rayBatch %i rayNoFilter %i rayNoSky %i raySeeClosedPortals %i raySeeWorldBackFaces %i rayWorldBackAll %i rayNearZero %i rayLights",
+						 useRays ? "rays" : "capture", bounces, rayFace, raySub, rayFace * raySub, rayInfo ? 1 : 0, rayCompare, rayCompareAt.Num(),
+						 rayBounceBC6H ? 1 : 0, rayNoShortcut ? 1 : 0, rayValid ? 1 : 0, rayBatch, rayNoFilter ? 1 : 0, rayNoSky ? 1 : 0,
+						 raySeeClosedPortals ? 1 : 0, raySeeWorldBackFaces ? 1 : 0, rayWorldBackAll ? 1 : 0, rayNearZero ? 1 : 0 );
+	if( rayLights.Num() == 0 )
+	{
+		bakeSwitches += " all";
+	}
+	for( int i = 0; i < rayLights.Num(); i++ )
+	{
+		bakeSwitches += va( " %i", rayLights[i] );
+	}
+	extern void R_BakePrintSettings( const char* bakeName, const renderView_t& view, const char* switches );
+	R_BakePrintSettings( "bakeLightGrids", tr.primaryView->renderView, bakeSwitches.c_str() );
 	// ---- END TRACK J ----
 	bakeContext_t* bake = R_BakeBegin( exactHalf );
 	// ---- TRACK J ( WP-J28 ) ----
