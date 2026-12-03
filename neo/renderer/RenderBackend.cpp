@@ -1492,7 +1492,8 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// F5 ( review F1-4 ): r_useLightGrid read once for this draw, so the set-up below and the program agree
 	// ---- TRACK J ( WP-J28 ) ----
 	// a light-grid capture always reads the grid: its bounces 2+ are made of it, and the probes are kept out of it
-	const bool lightGridSurf = din->surf->area != NULL && ( r_useLightGrid.GetBool() || R_LightGridCaptureView( viewDef ) );
+	// TRACK J ( WP-J34 ): a probe capture reads the grid as a grid capture does
+	const bool lightGridSurf = din->surf->area != NULL && ( r_useLightGrid.GetBool() || R_LightGridCaptureView( viewDef ) || R_ProbeCaptureView( viewDef ) );
 	// ---- END TRACK J ----
 	if( forwardSurf )
 	{
@@ -2771,6 +2772,13 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		return;
 	}
 
+	// ---- TRACK J ( WP-J34 ): a probe capture fills no G-buffer ( nothing in it reads one ), as RDF_NOAMBIENT skipped it ----
+	if( fillGbuffer && ( viewDef->renderView.rdflags & RDF_PROBECAPTURE ) )
+	{
+		return;
+	}
+	// ---- END TRACK J ----
+
 	// track F ( F2 ): in a view with light lists this pass is the forward pass ( the lit surfaces' ambient term and
 	// their listed lights in one draw ), timed as such: the HUD's Forward row
 	// F4: and when ForwardPass( translucent ) draws the listed glass through this loop, a block of its own ( D70 )
@@ -2877,6 +2885,13 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		diffuseColor = colorWhite;
 		specularColor = vec4_zero;
 		ambientColor.Set( bounceGain, bounceGain, bounceGain, 1.0f );
+		// ---- END TRACK J ----
+		// ---- TRACK J ( WP-J34 ): PB-3 ( a ): a probe capture's bounce, 1.5 for the reflection, 1 for the harmonics ----
+		if( viewDef->renderView.rdflags & RDF_PROBECAPTURE )
+		{
+			const float probeAmbient = ( viewDef->renderView.rdflags & RDF_PROBEHARMONICS ) ? ENVPROBE_BOUNCE_AMBIENT_HARMONICS : ENVPROBE_BOUNCE_AMBIENT_REFLECTION;
+			ambientColor.Set( probeAmbient, probeAmbient, probeAmbient, 1.0f );
+		}
 		// ---- END TRACK J ----
 	}
 	else
@@ -5733,6 +5748,13 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			{
 				continue;
 			}
+			// ---- TRACK J ( WP-J34 ): PB-4 ( a ): nor does a probe capture ( it would read the old probes, or with r_useSSR the
+			// player's last frame ) ----
+			if( pStage->texture.texgen == TG_REFLECT_CUBE2 && R_ProbeCaptureView( viewDef ) )
+			{
+				continue;
+			}
+			// ---- END TRACK J ----
 			// ---- END TRACK J ----
 
 			uint64 stageGLState = surfGLState;

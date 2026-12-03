@@ -933,6 +933,76 @@ void idBinaryImage::LoadCubeMipchainFromMemory(int width, const byte* const* fac
 	}
 }
 
+// ---- TRACK J ( WP-J34 ) ----
+/*
+========================
+idBinaryImage::LoadCubeMipchainBC6HJob
+
+LoadCubeMipchainFromMemory's BC6H path, line for line, for the probe bake's encode jobs: the same padding, headers and
+encoder calls ( R_CompressR11G11B10_BC6Fast_Job, CompressImageR11G11B10_BC6Fast_SIMD without its messages ), so the
+images are byte for byte the serial loop's. Nothing is printed; a refusal returns false with *error set.
+========================
+*/
+#if defined( USE_INTRINSICS_SSE ) || defined( USE_INTRINSICS_NEON )
+bool R_CompressR11G11B10_BC6Fast_Job( const byte* inBuf, byte* outBuf, int width, int height, halfFloat_t* scratch );
+#endif
+
+bool idBinaryImage::LoadCubeMipchainBC6HJob( int width, const byte* const* faceMips, int numLevels, halfFloat_t* scratch, const char** error )
+{
+#if defined( USE_INTRINSICS_SSE ) || defined( USE_INTRINSICS_NEON )
+	fileData.textureType = DTT_CUBIC;
+	fileData.format = FMT_BC6H;
+	fileData.colorFormat = CFM_DEFAULT;
+	fileData.height = fileData.width = width;
+	fileData.numLevels = numLevels;
+
+	images.SetNum( numLevels * 6 );
+
+	for( int side = 0; side < 6; side++ )
+	{
+		int scaledWidth = width;
+		for( int level = 0; level < numLevels; level++ )
+		{
+			idBinaryImageData& img = images[level * 6 + side];
+			const byte* pic = faceMips[side * numLevels + level];
+
+			ALIGN16( byte padBlock[64] );
+			int padSize;
+			const byte* padSrc;
+			if( scaledWidth < 4 )
+			{
+				PadImageTo4x4( pic, scaledWidth, scaledWidth, padBlock );
+				padSize = 4;
+				padSrc = padBlock;
+			}
+			else
+			{
+				padSize = scaledWidth;
+				padSrc = pic;
+			}
+
+			img.level = level;
+			img.destZ = side;
+			img.width = padSize;
+			img.height = padSize;
+			img.Alloc( padSize * padSize );
+			if( !R_CompressR11G11B10_BC6Fast_Job( padSrc, img.data, padSize, padSize, scratch ) )
+			{
+				*error = "the BC6H encoder refused a level's size";
+				return false;
+			}
+
+			scaledWidth = Max( 1, scaledWidth >> 1 );
+		}
+	}
+	return true;
+#else
+	*error = "no BC6H encoder in this build";
+	return false;
+#endif
+}
+// ---- END TRACK J ----
+
 /*
 ========================
 idBinaryImage::WriteGeneratedFile

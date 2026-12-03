@@ -5866,6 +5866,32 @@ void idDxtEncoder::CompressImageR11G11B10_BC6Fast_SIMD( const byte* inBuf, byte*
 
 	delete[] fp16Buf;
 }
+
+// ---- TRACK J ( WP-J34 ): the probe bake's encode jobs: CompressImageR11G11B10_BC6Fast_SIMD's own calls, without its
+// messages ( a job thread prints nothing and raises nothing ) and with the caller's half-float scratch ( width * height
+// * 4 halves ). False for a size it refuses; the bytes written are those of CompressImageR11G11B10_BC6Fast_SIMD ----
+bool R_CompressR11G11B10_BC6Fast_Job( const byte* inBuf, byte* outBuf, int width, int height, halfFloat_t* scratch )
+{
+	if( width < 4 || height < 4 || ( width & 3 ) != 0 || ( height & 3 ) != 0 || scratch == NULL )
+	{
+		return false;
+	}
+
+	bc6h_enc_settings settings;
+	GetProfile_bc6h_basic( &settings );
+
+	ConvertR11G11B10ImageToFP16( inBuf, width, height, scratch );
+
+	rgba_surface surface;
+	surface.ptr = reinterpret_cast<unsigned char*>( scratch );
+	surface.width = width;
+	surface.height = height;
+	surface.stride = width * 4 * sizeof( halfFloat_t );
+
+	CompressBlocksBC6H( &surface, outBuf, &settings );
+	return true;
+}
+// ---- END TRACK J ----
 #endif // #if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
 
 #else

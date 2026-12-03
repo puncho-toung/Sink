@@ -668,6 +668,12 @@ static void R_FindClosestEnvironmentProbes()
 		return;
 	}
 	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J34 ): nor a probe capture: no probe cubes, gate, depth darkening, blend or harmonics ----
+	if( R_ProbeCaptureView( tr.viewDef ) )
+	{
+		return;
+	}
+	// ---- END TRACK J ----
 
 	const int probeCapacity = tr.primaryWorld->envprobeDefs.Num();
 	RenderEnvprobeLocal** viewEnvprobes = ( RenderEnvprobeLocal** )R_FrameAlloc( probeCapacity * sizeof( viewEnvprobes[0] ) );

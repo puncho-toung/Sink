@@ -1032,6 +1032,21 @@ void CalculateRadianceJob(calcEnvprobeParms_t* parms)
 					dst[idx + 1] = F32toF16(outColor[1]);
 					dst[idx + 2] = F32toF16(outColor[2]);
 
+					// ---- TRACK J ( WP-J34 ): compareBlur keeps the floats before the store ( the GPU blur's layout ) ----
+					if( parms->cpuSums != NULL )
+					{
+						int base = 0;
+						for( int m = 0, s = faceSize; m < mip; m++, s = Max( 1, s >> 1 ) )
+						{
+							base += 6 * s * s;
+						}
+						float* sums = parms->cpuSums + ( base + ( face * mipSize + y ) * mipSize + x ) * 3;
+						sums[0] = outColor[0];
+						sums[1] = outColor[1];
+						sums[2] = outColor[2];
+					}
+					// ---- END TRACK J ----
+
 					if (parms->printProgress)
 					{
 						progressBar.Increment(true);
@@ -1050,6 +1065,868 @@ static const int ENVPROBE_RADIANCE_SAMPLES = 1000;
 
 REGISTER_PARALLEL_JOB( CalculateIrradianceJob, "CalculateIrradianceJob" );
 REGISTER_PARALLEL_JOB( CalculateRadianceJob, "CalculateRadianceJob" );
+
+// ---- TRACK J ( WP-J34 ): the blur on the GPU, the encode jobs, and what a bake of them holds ----
+/*
+==================
+The probe bake's GPU blur ( envprobe_blur.cs.hlsl )
+
+CalculateRadianceJob's arithmetic on the GPU, one dispatch a level. The faces go up as the floats the bake's half table
+gives ( so the GPU reads the very values the CPU job reads ), the levels come back as F32toF16's bits through one staging
+buffer and are unpacked into the job's outFaces, after which everything is today's code. Every object here is made at a
+bake's first probe and released by R_EnvprobeBakeRelease, which R_BakeEnd calls on every way out of a bake.
+==================
+*/
+struct envprobeBlurConstants_t
+{
+	int								level[4];		// mip, its size, its face 0's first texel, samples
+	int								table[4];		// first half vector, capture size, write sums, 0
+};
+
+struct envprobeBlurGpu_t
+{
+	nvrhi::ShaderHandle				shader;			// the program manager's; not counted, not released here
+	nvrhi::BindingLayoutHandle		layout;
+	nvrhi::ComputePipelineHandle	pipeline;
+	nvrhi::TextureHandle			faces;			// six RGBA32F slices of ENVPROBE_CAPTURE_SIZE
+	nvrhi::BufferHandle				ggxH;			// ( levels - 1 ) * samples float4
+	nvrhi::BufferHandle				levels;			// one uint2 a texel of every level
+	nvrhi::BufferHandle				sums;			// compareBlur: one float4 a texel; else one float4
+	nvrhi::BufferHandle				levelsStaging;
+	nvrhi::BufferHandle				sumsStaging;
+	nvrhi::BindingSetHandle			set;
+	nvrhi::EventQueryHandle			query;
+	nvrhi::CommandListHandle		commandList;
+	float*							upload;			// Mem_Alloc: one face as RGBA32F rows
+	bool							withSums;
+	bool							ggxWritten;
+	bool							tried;			// the first probe tried to make them
+	int								made;			// GPU objects made this bake
+	int								runs;
+};
+
+static envprobeBlurGpu_t		epBlur;
+
+extern idCVar image_highQualityCompression;	// BinaryImage.cpp
+
+// the bake's heap blocks outside tr.envprobeJobs and bakeContext_t: counted, so a bake's end can show they are all back
+static int64					epHeapBlocks;
+static int64					epHeapBytes;
+
+// the harmonics' drawing's six faces while they are captured, before the irradiance job owns them ( RA2-01's probeFaces
+// for the second drawing )
+static byte*					epHarmonicsFaces[6];
+
+static void* R_EnvprobeAlloc( size_t bytes )
+{
+	void* p = Mem_Alloc( bytes, TAG_RENDER );
+	if( p != NULL )
+	{
+		epHeapBlocks++;
+		epHeapBytes += ( int64 )bytes;
+	}
+	return p;
+}
+
+static void R_EnvprobeFree( void* p, size_t bytes )
+{
+	if( p != NULL )
+	{
+		Mem_Free( p );
+		epHeapBlocks--;
+		epHeapBytes -= ( int64 )bytes;
+	}
+}
+
+// the texels of every level before mip, faces 0..5 of a level in order: the GPU's and compareBlur's layout
+static int R_EnvprobeLevelBase( int faceSize, int mip )
+{
+	int base = 0;
+	for( int m = 0, s = faceSize; m < mip; m++, s = Max( 1, s >> 1 ) )
+	{
+		base += 6 * s * s;
+	}
+	return base;
+}
+
+/*
+==================
+R_EnvprobeProcessGpuKiB
+
+The kernel's count of the GPU memory this process holds ( drm-total-vram + drm-total-gtt of each DRM client it has open,
+each client once ). Linux only; elsewhere -1. The bake prints it before and after its release.
+==================
+*/
+#if defined( __linux__ )
+	#include <dirent.h>
+#endif
+static int64 R_EnvprobeProcessGpuKiB()
+{
+#if defined( __linux__ )
+	DIR* dir = opendir( "/proc/self/fdinfo" );
+	if( dir == NULL )
+	{
+		return -1;
+	}
+	idList<int64> clients;
+	int64 total = 0;
+	struct dirent* ent;
+	while( ( ent = readdir( dir ) ) != NULL )
+	{
+		if( ent->d_name[0] == '.' )
+		{
+			continue;
+		}
+		FILE* f = fopen( va( "/proc/self/fdinfo/%s", ent->d_name ), "r" );
+		if( f == NULL )
+		{
+			continue;
+		}
+		char line[256];
+		bool drm = false;
+		int64 client = -1;
+		int64 kib = 0;
+		while( fgets( line, sizeof( line ), f ) != NULL )
+		{
+			long long v = 0;
+			if( idStr::Cmpn( line, "drm-driver:", 11 ) == 0 )
+			{
+				drm = true;
+			}
+			else if( sscanf( line, "drm-client-id: %lld", &v ) == 1 )
+			{
+				client = v;
+			}
+			else if( sscanf( line, "drm-total-vram: %lld", &v ) == 1 || sscanf( line, "drm-total-gtt: %lld", &v ) == 1 )
+			{
+				kib += v;
+			}
+		}
+		fclose( f );
+		if( drm && client >= 0 && clients.FindIndex( client ) < 0 )
+		{
+			clients.Append( client );
+			total += kib;
+		}
+	}
+	closedir( dir );
+	return total;
+#else
+	return -1;
+#endif
+}
+
+// the program, the layout and the buffers, at a bake's first probe; false leaves the bake on the CPU blur
+static bool R_EnvprobeBlurInit( const bakeContext_t* bake, bool withSums )
+{
+	if( epBlur.pipeline )
+	{
+		return true;
+	}
+	if( epBlur.tried )
+	{
+		return false;
+	}
+	epBlur.tried = true;
+
+	if( bake->ggxH == NULL )
+	{
+		return false;	// exactGgx keeps the CPU blur
+	}
+
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	const idList<shaderMacro_t> noMacros;
+	epBlur.shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/envprobe_blur", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	if( !epBlur.shader )
+	{
+		common->Warning( "bakeEnvironmentProbes: the GPU blur's program did not load; the CPU blurs every probe" );
+		return false;
+	}
+
+	nvrhi::BindingLayoutDesc layoutDesc;
+	layoutDesc.visibility = nvrhi::ShaderType::Compute;
+	layoutDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::PushConstants( 0, sizeof( envprobeBlurConstants_t ) ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 0 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 1 )
+	};
+	epBlur.layout = device->createBindingLayout( layoutDesc );
+	epBlur.made += epBlur.layout ? 1 : 0;
+	if( epBlur.layout )
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { epBlur.layout };
+		pipelineDesc.CS = epBlur.shader;
+		epBlur.pipeline = device->createComputePipeline( pipelineDesc );
+		epBlur.made += epBlur.pipeline ? 1 : 0;
+	}
+
+	const int numMips = idMath::BitsForInteger( RADIANCE_OCTAHEDRON_SIZE );
+	const int texels = R_EnvprobeLevelBase( RADIANCE_OCTAHEDRON_SIZE, numMips );
+
+	nvrhi::TextureDesc faceDesc;
+	faceDesc.width = ENVPROBE_CAPTURE_SIZE;
+	faceDesc.height = ENVPROBE_CAPTURE_SIZE;
+	faceDesc.arraySize = 6;
+	faceDesc.dimension = nvrhi::TextureDimension::Texture2DArray;
+	faceDesc.format = nvrhi::Format::RGBA32_FLOAT;
+	faceDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	faceDesc.keepInitialState = true;
+	faceDesc.debugName = "EnvprobeBlur Faces";
+	epBlur.faces = device->createTexture( faceDesc );
+	epBlur.made += epBlur.faces ? 1 : 0;
+
+	nvrhi::BufferDesc ggxDesc;
+	ggxDesc.byteSize = ( numMips - 1 ) * ENVPROBE_RADIANCE_SAMPLES * sizeof( idVec4 );
+	ggxDesc.structStride = sizeof( idVec4 );
+	ggxDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	ggxDesc.keepInitialState = true;
+	ggxDesc.debugName = "EnvprobeBlur GGX";
+	epBlur.ggxH = device->createBuffer( ggxDesc );
+	epBlur.made += epBlur.ggxH ? 1 : 0;
+
+	nvrhi::BufferDesc levelDesc;
+	levelDesc.byteSize = texels * 8;
+	levelDesc.structStride = 8;
+	levelDesc.canHaveUAVs = true;
+	levelDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+	levelDesc.keepInitialState = true;
+	levelDesc.debugName = "EnvprobeBlur Levels";
+	epBlur.levels = device->createBuffer( levelDesc );
+	epBlur.made += epBlur.levels ? 1 : 0;
+
+	epBlur.withSums = withSums;
+	nvrhi::BufferDesc sumDesc;
+	sumDesc.byteSize = withSums ? texels * 16 : 16;
+	sumDesc.structStride = 16;
+	sumDesc.canHaveUAVs = true;
+	sumDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+	sumDesc.keepInitialState = true;
+	sumDesc.debugName = "EnvprobeBlur Sums";
+	epBlur.sums = device->createBuffer( sumDesc );
+	epBlur.made += epBlur.sums ? 1 : 0;
+
+	nvrhi::BufferDesc stagingDesc;
+	stagingDesc.byteSize = texels * 8;
+	stagingDesc.cpuAccess = nvrhi::CpuAccessMode::Read;
+	stagingDesc.initialState = nvrhi::ResourceStates::CopyDest;
+	stagingDesc.keepInitialState = true;
+	stagingDesc.debugName = "EnvprobeBlur Levels Staging";
+	epBlur.levelsStaging = device->createBuffer( stagingDesc );
+	epBlur.made += epBlur.levelsStaging ? 1 : 0;
+	if( withSums )
+	{
+		stagingDesc.byteSize = texels * 16;
+		stagingDesc.debugName = "EnvprobeBlur Sums Staging";
+		epBlur.sumsStaging = device->createBuffer( stagingDesc );
+		epBlur.made += epBlur.sumsStaging ? 1 : 0;
+	}
+
+	epBlur.query = device->createEventQuery();
+	epBlur.made += epBlur.query ? 1 : 0;
+	epBlur.commandList = device->createCommandList();
+	epBlur.made += epBlur.commandList ? 1 : 0;
+
+	if( !epBlur.pipeline || !epBlur.faces || !epBlur.ggxH || !epBlur.levels || !epBlur.sums || !epBlur.levelsStaging || ( withSums && !epBlur.sumsStaging ) || !epBlur.query || !epBlur.commandList )
+	{
+		common->Warning( "bakeEnvironmentProbes: the device could not make the GPU blur's objects; the CPU blurs every probe" );
+		return false;	// R_EnvprobeBakeRelease drops what was made
+	}
+
+	nvrhi::BindingSetDesc setDesc;
+	setDesc.bindings =
+	{
+		nvrhi::BindingSetItem::PushConstants( 0, sizeof( envprobeBlurConstants_t ) ),
+		nvrhi::BindingSetItem::Texture_SRV( 0, epBlur.faces ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, epBlur.ggxH ),
+		nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, epBlur.levels ),
+		nvrhi::BindingSetItem::StructuredBuffer_UAV( 1, epBlur.sums )
+	};
+	epBlur.set = device->createBindingSet( setDesc, epBlur.layout );
+	epBlur.made += epBlur.set ? 1 : 0;
+
+	epBlur.upload = ( float* )R_EnvprobeAlloc( ENVPROBE_CAPTURE_SIZE * ENVPROBE_CAPTURE_SIZE * 4 * sizeof( float ) );
+	if( !epBlur.set || epBlur.upload == NULL )
+	{
+		common->Warning( "bakeEnvironmentProbes: the GPU blur's binding set or upload memory failed; the CPU blurs every probe" );
+		epBlur.pipeline = nullptr;
+		return false;
+	}
+	return true;
+}
+
+/*
+==================
+R_EnvprobeBlurRun
+
+One probe's nine levels from its six captured faces ( RGB16F, as the CPU job reads them ). With linearOut NULL the levels
+go into job->outFaces[face][mip]; else into linearOut ( three halves a texel, R_EnvprobeLevelBase's layout ), and the
+floats before the store into sumsOut when the bake made the sums buffer. False when a step failed ( nothing is written ).
+==================
+*/
+static bool R_EnvprobeBlurRun( bakeContext_t* bake, byte* const faces[6], calcEnvprobeParms_t* job, halfFloat_t* linearOut, float* sumsOut, uint64& stageTime )
+{
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	const int captureSize = ENVPROBE_CAPTURE_SIZE;
+	const int faceSize = RADIANCE_OCTAHEDRON_SIZE;
+	const int numMips = idMath::BitsForInteger( faceSize );
+	const int texels = R_EnvprobeLevelBase( faceSize, numMips );
+	const float* halfToFloat = bake->halfToFloat;
+
+	nvrhi::ICommandList* commandList = epBlur.commandList;
+	commandList->open();
+
+	if( !epBlur.ggxWritten )
+	{
+		const int entries = ( numMips - 1 ) * ENVPROBE_RADIANCE_SAMPLES;
+		idVec4* table = ( idVec4* )R_EnvprobeAlloc( entries * sizeof( idVec4 ) );
+		if( table == NULL )
+		{
+			commandList->close();
+			return false;
+		}
+		for( int i = 0; i < entries; i++ )
+		{
+			table[i].Set( bake->ggxH[i].x, bake->ggxH[i].y, bake->ggxH[i].z, 0.0f );
+		}
+		commandList->writeBuffer( epBlur.ggxH, table, entries * sizeof( idVec4 ) );
+		R_EnvprobeFree( table, entries * sizeof( idVec4 ) );
+		epBlur.ggxWritten = true;
+	}
+
+	// the faces as the CPU job reads them: the bake's half table ( F16toF32 itself ), or F16toF32 under exactHalf
+	for( int face = 0; face < 6; face++ )
+	{
+		const halfFloat_t* src = ( const halfFloat_t* )faces[face];
+		float* dst = epBlur.upload;
+		for( int p = 0; p < captureSize * captureSize; p++ )
+		{
+			for( int c = 0; c < 3; c++ )
+			{
+				dst[p * 4 + c] = ( halfToFloat != NULL ) ? halfToFloat[src[p * 3 + c]] : F16toF32( src[p * 3 + c] );
+			}
+			dst[p * 4 + 3] = 0.0f;
+		}
+		commandList->writeTexture( epBlur.faces, face, 0, dst, captureSize * 4 * sizeof( float ) );
+	}
+	stageTime = R_BakeStage( bake, BAKE_STAGE_GPU_UPLOAD, stageTime );
+
+	nvrhi::ComputeState state;
+	state.pipeline = epBlur.pipeline;
+	state.bindings = { epBlur.set };
+	commandList->setComputeState( state );
+	for( int mip = 0, mipSize = faceSize; mip < numMips; mip++, mipSize = Max( 1, mipSize >> 1 ) )
+	{
+		envprobeBlurConstants_t constants;
+		constants.level[0] = mip;
+		constants.level[1] = mipSize;
+		constants.level[2] = R_EnvprobeLevelBase( faceSize, mip );
+		constants.level[3] = ( mip > 0 ) ? ENVPROBE_RADIANCE_SAMPLES : 0;
+		constants.table[0] = ( mip > 0 ) ? ( mip - 1 ) * ENVPROBE_RADIANCE_SAMPLES : 0;
+		constants.table[1] = captureSize;
+		constants.table[2] = ( sumsOut != NULL && epBlur.withSums ) ? 1 : 0;
+		constants.table[3] = 0;
+		commandList->setPushConstants( &constants, sizeof( constants ) );
+		commandList->dispatch( ( mipSize + 7 ) / 8, ( mipSize + 7 ) / 8, 6 );
+	}
+	commandList->copyBuffer( epBlur.levelsStaging, 0, epBlur.levels, 0, texels * 8 );
+	if( sumsOut != NULL && epBlur.withSums )
+	{
+		commandList->copyBuffer( epBlur.sumsStaging, 0, epBlur.sums, 0, texels * 16 );
+	}
+	commandList->close();
+	device->executeCommandList( commandList );
+	device->resetEventQuery( epBlur.query );
+	device->setEventQuery( epBlur.query, nvrhi::CommandQueue::Graphics );
+	device->waitEventQuery( epBlur.query );
+	stageTime = R_BakeStage( bake, BAKE_STAGE_GPU_BLUR, stageTime );
+
+	const uint32_t* bits = ( const uint32_t* )device->mapBuffer( epBlur.levelsStaging, nvrhi::CpuAccessMode::Read );
+	if( bits == NULL )
+	{
+		return false;
+	}
+	for( int mip = 0, mipSize = faceSize; mip < numMips; mip++, mipSize = Max( 1, mipSize >> 1 ) )
+	{
+		const int base = R_EnvprobeLevelBase( faceSize, mip );
+		for( int face = 0; face < 6; face++ )
+		{
+			halfFloat_t* dst = ( linearOut != NULL ) ? linearOut + ( base + face * mipSize * mipSize ) * 3 : job->outFaces[face][mip];
+			const uint32_t* src = bits + ( base + face * mipSize * mipSize ) * 2;
+			for( int p = 0; p < mipSize * mipSize; p++ )
+			{
+				dst[p * 3 + 0] = ( halfFloat_t )( src[p * 2 + 0] & 0xFFFF );
+				dst[p * 3 + 1] = ( halfFloat_t )( src[p * 2 + 0] >> 16 );
+				dst[p * 3 + 2] = ( halfFloat_t )( src[p * 2 + 1] & 0xFFFF );
+			}
+		}
+	}
+	device->unmapBuffer( epBlur.levelsStaging );
+	if( sumsOut != NULL && epBlur.withSums )
+	{
+		const float* sums = ( const float* )device->mapBuffer( epBlur.sumsStaging, nvrhi::CpuAccessMode::Read );
+		if( sums == NULL )
+		{
+			return false;
+		}
+		for( int t = 0; t < texels; t++ )
+		{
+			sumsOut[t * 3 + 0] = sums[t * 4 + 0];
+			sumsOut[t * 3 + 1] = sums[t * 4 + 1];
+			sumsOut[t * 3 + 2] = sums[t * 4 + 2];
+		}
+		device->unmapBuffer( epBlur.sumsStaging );
+	}
+	epBlur.runs++;
+	stageTime = R_BakeStage( bake, BAKE_STAGE_GPU_READBACK, stageTime );
+	return true;
+}
+
+/*
+==================
+The encode jobs ( WP-J34, design 2.2 )
+
+One job a probe: its levels packed to R11G11B10F ( the finalisation's own loop ) and compressed to BC6H into an
+idBinaryImage of its own on the heap, through LoadCubeMipchainBC6HJob, whose encoder records a failure instead of printing.
+Heap only ( Mem_Alloc ), no R_StaticAlloc. The main thread writes and loads the images in tr.envprobeJobs' order.
+==================
+*/
+struct envprobeEncodeJob_t
+{
+	const calcEnvprobeParms_t*		probe;			// read only: outFaces, outHeight, filename
+	const float*					halfToFloat;
+	idBinaryImage*					image;			// made by the job; NULL when it failed
+	byte*							faceMips[6 * 16];
+	halfFloat_t*					scratch;
+	const char*						error;			// a static string; NULL when the job succeeded
+	int64							blocks;			// the job's own heap blocks and bytes still held after it ran
+	int64							bytes;
+};
+
+static idList<envprobeEncodeJob_t*>	epEncodeJobs;
+
+static void R_EnvprobeEncodeJob( envprobeEncodeJob_t* job )
+{
+	const int faceSize = job->probe->outHeight;
+	const int numLevels = idMath::BitsForInteger( faceSize );
+	job->error = NULL;
+
+	for( int side = 0; side < 6; side++ )
+	{
+		int mipSize = faceSize;
+		for( int level = 0; level < numLevels; level++ )
+		{
+			const halfFloat_t* s = job->probe->outFaces[side][level];
+			byte* packed = ( byte* )Mem_Alloc( mipSize * mipSize * 4, TAG_RENDER );
+			if( packed == NULL )
+			{
+				job->error = "out of memory for a packed level";
+				return;
+			}
+			job->faceMips[side * numLevels + level] = packed;
+			for( int p = 0; p < mipSize * mipSize; p++ )
+			{
+				float rgb[3];
+				for( int c = 0; c < 3; c++ )
+				{
+					rgb[c] = ( job->halfToFloat != NULL ) ? job->halfToFloat[s[p * 3 + c]] : F16toF32( s[p * 3 + c] );
+				}
+				( ( uint32_t* )packed )[p] = float3_to_r11g11b10f( rgb );
+			}
+			mipSize = Max( 1, mipSize >> 1 );
+		}
+	}
+
+	job->scratch = ( halfFloat_t* )Mem_Alloc( faceSize * faceSize * 4 * sizeof( halfFloat_t ), TAG_RENDER );
+	if( job->scratch == NULL )
+	{
+		job->error = "out of memory for the encoder's half floats";
+		return;
+	}
+
+	idStrStatic< MAX_OSPATH > baseName = job->probe->filename;
+	baseName.StripFileExtension();
+	idStrStatic< MAX_OSPATH > genName = baseName;
+	idImage::GetGeneratedName( genName, TD_HDR_LIGHTPROBE, CF_NATIVE_HDR );
+	job->image = new( TAG_RENDER ) idBinaryImage( genName );
+	if( !job->image->LoadCubeMipchainBC6HJob( faceSize, ( const byte* const* )job->faceMips, numLevels, job->scratch, &job->error ) )
+	{
+		delete job->image;
+		job->image = NULL;
+		if( job->error == NULL )
+		{
+			job->error = "the encoder refused a level";
+		}
+	}
+
+	for( int i = 0; i < 6 * 16; i++ )
+	{
+		if( job->faceMips[i] != NULL )
+		{
+			Mem_Free( job->faceMips[i] );
+			job->faceMips[i] = NULL;
+		}
+	}
+	Mem_Free( job->scratch );
+	job->scratch = NULL;
+}
+
+REGISTER_PARALLEL_JOB( R_EnvprobeEncodeJob, "R_EnvprobeEncodeJob" );
+
+static void R_EnvprobeFreeEncodeJob( envprobeEncodeJob_t* job )
+{
+	if( job == NULL )
+	{
+		return;
+	}
+	for( int i = 0; i < 6 * 16; i++ )
+	{
+		if( job->faceMips[i] != NULL )
+		{
+			Mem_Free( job->faceMips[i] );
+		}
+	}
+	if( job->scratch != NULL )
+	{
+		Mem_Free( job->scratch );
+	}
+	if( job->image != NULL )
+	{
+		delete job->image;
+	}
+	R_EnvprobeFree( job, sizeof( *job ) );
+}
+
+/*
+==================
+R_EnvprobeBakeRelease
+
+R_BakeEnd's release of what WP-J34 holds, on every way out of a bake ( its end, an error's unwinding, the next bake's
+begin, shutdown ), after the job lists are quiet: the GPU blur's objects, the encode jobs, the harmonics' faces. With print,
+the engine's own counts before and after: objects made and dropped, heap blocks still held, the process's GPU memory.
+==================
+*/
+void R_EnvprobeBakeRelease( bool print )
+{
+	int held = 0;
+	held += epBlur.layout ? 1 : 0;
+	held += epBlur.pipeline ? 1 : 0;
+	held += epBlur.faces ? 1 : 0;
+	held += epBlur.ggxH ? 1 : 0;
+	held += epBlur.levels ? 1 : 0;
+	held += epBlur.sums ? 1 : 0;
+	held += epBlur.levelsStaging ? 1 : 0;
+	held += epBlur.sumsStaging ? 1 : 0;
+	held += epBlur.set ? 1 : 0;
+	held += epBlur.query ? 1 : 0;
+	held += epBlur.commandList ? 1 : 0;
+
+	const int made = epBlur.made;
+	const int runs = epBlur.runs;
+	const int encodeJobs = epEncodeJobs.Num();
+	const int64 kibBefore = ( made > 0 ) ? R_EnvprobeProcessGpuKiB() : -1;
+
+	for( int i = 0; i < epEncodeJobs.Num(); i++ )
+	{
+		R_EnvprobeFreeEncodeJob( epEncodeJobs[i] );
+	}
+	epEncodeJobs.Clear();
+	for( int j = 0; j < 6; j++ )
+	{
+		if( epHarmonicsFaces[j] != NULL )
+		{
+			Mem_Free( epHarmonicsFaces[j] );	// R_ReadProbeColorAndDepthRGB16FInBake's, as bakeContext_t::probeFaces
+			epHarmonicsFaces[j] = NULL;
+		}
+	}
+	if( epBlur.upload != NULL )
+	{
+		R_EnvprobeFree( epBlur.upload, ENVPROBE_CAPTURE_SIZE * ENVPROBE_CAPTURE_SIZE * 4 * sizeof( float ) );
+	}
+
+	epBlur.set = nullptr;
+	epBlur.pipeline = nullptr;
+	epBlur.layout = nullptr;
+	epBlur.faces = nullptr;
+	epBlur.ggxH = nullptr;
+	epBlur.levels = nullptr;
+	epBlur.sums = nullptr;
+	epBlur.levelsStaging = nullptr;
+	epBlur.sumsStaging = nullptr;
+	epBlur.query = nullptr;
+	epBlur.commandList = nullptr;
+	epBlur.shader = nullptr;
+	epBlur.upload = NULL;
+	epBlur.withSums = false;
+	epBlur.ggxWritten = false;
+	epBlur.tried = false;
+	epBlur.made = 0;
+	epBlur.runs = 0;
+
+	if( made > 0 && deviceManager != NULL && deviceManager->GetDevice() != NULL )
+	{
+		deviceManager->GetDevice()->waitForIdle();
+		deviceManager->GetDevice()->runGarbageCollection();
+	}
+
+	if( print && ( made > 0 || encodeJobs > 0 || epHeapBlocks != 0 ) )
+	{
+		common->Printf( "envprobe bake release: GPU objects made %d, held %d, dropped %d; blur runs %d; encode jobs freed %d; bake heap still held %lld blocks, %lld bytes; process GPU memory %lld KiB before, %lld KiB after\n",
+						made, held, held, runs, encodeJobs, ( long long )epHeapBlocks, ( long long )epHeapBytes, ( long long )kibBefore, ( long long )( ( made > 0 ) ? R_EnvprobeProcessGpuKiB() : -1 ) );
+	}
+}
+/*
+==================
+compareBlur ( gate 2 ): the GPU's levels against the CPU job's, per level over the whole bake
+==================
+*/
+struct envprobeBlurCompare_t
+{
+	int64							channels[16];
+	int64							differ[16];		// half channels that differ, the flips at 2^-14 not counted
+	int64							flips[16];		// 0 against 2^-14 ( 0x0400 ): the store's flush
+	int64							beyond[16];		// float results beyond 1e-5 * max( |cpu|, the level's mean )
+	int								maxSteps[16];
+	float							maxRel[16];
+	int								worst[16][3];	// probe, face, texel of the largest step
+	int								probes;
+	int								repeatDiffer;	// gate 3: probes whose second GPU run differed from the first
+	int								traced;
+	int								tracedNearEdge;
+};
+
+static envprobeBlurCompare_t epCmp;
+
+static size_t R_EnvprobeCompareTexels()
+{
+	return ( size_t )R_EnvprobeLevelBase( RADIANCE_OCTAHEDRON_SIZE, idMath::BitsForInteger( RADIANCE_OCTAHEDRON_SIZE ) );
+}
+
+static bool R_EnvprobeAllocCompare( calcEnvprobeParms_t* job )
+{
+	const size_t texels = R_EnvprobeCompareTexels();
+	job->gpuLevels = ( halfFloat_t* )R_EnvprobeAlloc( texels * 3 * sizeof( halfFloat_t ) );
+	job->gpuSums = ( float* )R_EnvprobeAlloc( texels * 3 * sizeof( float ) );
+	job->cpuSums = ( float* )R_EnvprobeAlloc( texels * 3 * sizeof( float ) );
+	return job->gpuLevels != NULL && job->gpuSums != NULL && job->cpuSums != NULL;
+}
+
+static void R_EnvprobeFreeCompare( calcEnvprobeParms_t* job )
+{
+	const size_t texels = R_EnvprobeCompareTexels();
+	R_EnvprobeFree( job->gpuLevels, texels * 3 * sizeof( halfFloat_t ) );
+	R_EnvprobeFree( job->gpuSums, texels * 3 * sizeof( float ) );
+	R_EnvprobeFree( job->cpuSums, texels * 3 * sizeof( float ) );
+	job->gpuLevels = NULL;
+	job->gpuSums = NULL;
+	job->cpuSums = NULL;
+}
+
+// the smallest margin by which any of a texel's samples chose its face ( ( major - runner-up ) / major ): a sample whose
+// direction moves by a last bit can change face only where this is near 0, and the blur does not filter across faces
+static float R_EnvprobeTraceTexel( const idVec3* ggxH, int mip, int face, int x, int y, int mipSize )
+{
+	const idVec3 N = MapXYSToDirection( x, y, face, mipSize, mipSize );
+	const idVec3 V = N;
+	idVec3 upVector = abs( N.z ) < 0.999f ? idVec3( 0, 0, 1 ) : idVec3( 1, 0, 0 );
+	idVec3 tangentX = upVector.Cross( N );
+	tangentX.Normalize();
+	idVec3 tangentY = N.Cross( tangentX );
+	float margin = 1.0f;
+	for( int s = 0; s < ENVPROBE_RADIANCE_SAMPLES; s++ )
+	{
+		const idVec3& h = ggxH[( mip - 1 ) * ENVPROBE_RADIANCE_SAMPLES + s];
+		idVec3 H = tangentX * h.x + tangentY * h.y + N * h.z;
+		H.Normalize();
+		idVec3 L = ( 2.0 * ( H * ( V * H ) ) - V );
+		if( ( N * L ) <= 0.0f )
+		{
+			continue;
+		}
+		float a[3] = { fabs( L.x ), fabs( L.y ), fabs( L.z ) };
+		const float major = Max( a[0], Max( a[1], a[2] ) );
+		const float second = ( major == a[0] ) ? Max( a[1], a[2] ) : ( ( major == a[1] ) ? Max( a[0], a[2] ) : Max( a[0], a[1] ) );
+		if( major > 0.0f )
+		{
+			margin = Min( margin, ( major - second ) / major );
+		}
+	}
+	return margin;
+}
+
+static void R_EnvprobeCompareBlur( const calcEnvprobeParms_t* job, const idVec3* ggxH, const float* halfToFloat )
+{
+	const int faceSize = job->outHeight;
+	const int numMips = idMath::BitsForInteger( faceSize );
+	int probeDiffer = 0;
+	int probeBeyond = 0;
+	int probeFlips = 0;
+	for( int mip = 0, mipSize = faceSize; mip < numMips; mip++, mipSize = Max( 1, mipSize >> 1 ) )
+	{
+		const int base = R_EnvprobeLevelBase( faceSize, mip );
+		double meanSum = 0.0;
+		for( int face = 0; face < 6; face++ )
+		{
+			for( int p = 0; p < mipSize * mipSize * 3; p++ )
+			{
+				meanSum += fabs( job->cpuSums[( base + face * mipSize * mipSize ) * 3 + p] );
+			}
+		}
+		const float mean = ( float )( meanSum / ( 6.0 * mipSize * mipSize * 3 ) );
+		int traced = 0;
+		for( int face = 0; face < 6; face++ )
+		{
+			const halfFloat_t* cpu = job->outFaces[face][mip];
+			for( int p = 0; p < mipSize * mipSize; p++ )
+			{
+				const int t = base + face * mipSize * mipSize + p;
+				bool texelBeyond = false;
+				for( int c = 0; c < 3; c++ )
+				{
+					const halfFloat_t a = cpu[p * 3 + c];
+					const halfFloat_t b = job->gpuLevels[t * 3 + c];
+					epCmp.channels[mip]++;
+					if( a != b )
+					{
+						if( ( a == 0 && b == 0x0400 ) || ( a == 0x0400 && b == 0 ) )
+						{
+							epCmp.flips[mip]++;
+							probeFlips++;
+						}
+						else
+						{
+							epCmp.differ[mip]++;
+							probeDiffer++;
+							const int steps = ( ( a ^ b ) & 0x8000 ) ? 0xFFFF : abs( ( int )a - ( int )b );
+							const float fa = ( halfToFloat != NULL ) ? halfToFloat[a] : F16toF32( a );
+							const float fb = ( halfToFloat != NULL ) ? halfToFloat[b] : F16toF32( b );
+							const float rel = fabs( fa - fb ) / Max( fabs( fa ), 1e-30f );
+							if( steps > epCmp.maxSteps[mip] )
+							{
+								epCmp.maxSteps[mip] = steps;
+								epCmp.worst[mip][0] = job->probeIndex;
+								epCmp.worst[mip][1] = face;
+								epCmp.worst[mip][2] = p;
+							}
+							epCmp.maxRel[mip] = Max( epCmp.maxRel[mip], rel );
+						}
+					}
+					const float cs = job->cpuSums[t * 3 + c];
+					const float gs = job->gpuSums[t * 3 + c];
+					if( fabs( gs - cs ) > 1e-5f * Max( fabs( cs ), mean ) )
+					{
+						texelBeyond = true;
+					}
+				}
+				if( texelBeyond )
+				{
+					epCmp.beyond[mip]++;
+					probeBeyond++;
+					if( mip > 0 && traced < 4 && ggxH != NULL )
+					{
+						const float margin = R_EnvprobeTraceTexel( ggxH, mip, face, p % mipSize, p / mipSize, mipSize );
+						epCmp.traced++;
+						epCmp.tracedNearEdge += ( margin < 1e-5f ) ? 1 : 0;
+						common->Printf( "compareBlur: probe %d mip %d face %d texel %d %d beyond 1e-5: the smallest face margin of its samples %g%s\n",
+										job->probeIndex, mip, face, p % mipSize, p / mipSize, margin, ( margin < 1e-5f ) ? " ( a sample at a face edge )" : "" );
+						traced++;
+					}
+				}
+			}
+		}
+	}
+	epCmp.probes++;
+	common->Printf( "compareBlur: probe %d: %d half channels differ, %d flips at 2^-14, %d texels beyond the float tolerance\n", job->probeIndex, probeDiffer, probeFlips, probeBeyond );
+}
+
+static void R_EnvprobePrintCompareBlur()
+{
+	if( epCmp.probes == 0 )
+	{
+		return;
+	}
+	common->Printf( "compareBlur: %d probes; GPU repeat ( gate 3 ): %d probes differed between two GPU runs\n", epCmp.probes, epCmp.repeatDiffer );
+	for( int mip = 0; mip < 16 && epCmp.channels[mip] > 0; mip++ )
+	{
+		common->Printf( "compareBlur: mip %d: channels %lld, differ %lld ( %.6f %% ), flips %lld, max steps %d ( probe %d face %d texel %d ), max rel %g, texels beyond 1e-5 %lld\n",
+						mip, ( long long )epCmp.channels[mip], ( long long )epCmp.differ[mip], 100.0 * epCmp.differ[mip] / epCmp.channels[mip], ( long long )epCmp.flips[mip],
+						epCmp.maxSteps[mip], epCmp.worst[mip][0], epCmp.worst[mip][1], epCmp.worst[mip][2], epCmp.maxRel[mip], ( long long )epCmp.beyond[mip] );
+	}
+	common->Printf( "compareBlur: traced %d texels beyond the tolerance, %d of them with a sample at a face edge\n", epCmp.traced, epCmp.tracedNearEdge );
+	memset( &epCmp, 0, sizeof( epCmp ) );
+}
+
+// compareEncode ( gate 4 ): the job's image against today's serial one, header and every image's bytes
+static bool R_EnvprobeSameImage( const idBinaryImage& a, const idBinaryImage& b )
+{
+	if( memcmp( &a.GetFileHeader(), &b.GetFileHeader(), sizeof( bimageFile_t ) ) != 0 || a.NumImages() != b.NumImages() )
+	{
+		return false;
+	}
+	for( int i = 0; i < a.NumImages(); i++ )
+	{
+		if( memcmp( &a.GetImageHeader( i ), &b.GetImageHeader( i ), sizeof( bimageImage_t ) ) != 0 )
+		{
+			return false;
+		}
+		if( a.GetImageHeader( i ).dataSize != b.GetImageHeader( i ).dataSize || memcmp( a.GetImageData( i ), b.GetImageData( i ), a.GetImageHeader( i ).dataSize ) != 0 )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+==================
+R_EnvprobePrintAreasWithoutGrid ( PB-6 )
+
+A probe drawn with bounce shows the light grid's light, so the grid is baked first. Every area with surfaces whose grid
+image is missing, not loaded or defaulted, or which has no valid grid point, is printed; the count line is what the
+re-bake script stops on.
+==================
+*/
+static int R_EnvprobePrintAreasWithoutGrid( idRenderWorldLocal* world )
+{
+	int count = 0;
+	for( int a = 0; a < world->numPortalAreas; a++ )
+	{
+		portalArea_t* area = &world->portalAreas[a];
+		if( area->entityRefs.areaNext == &area->entityRefs )
+		{
+			continue;	// nothing drawn there
+		}
+		const LightGrid& grid = area->lightGrid;
+		const char* why = NULL;
+		if( grid.irradianceImage == NULL )
+		{
+			why = "no grid image";
+		}
+		else if( !grid.irradianceImage->IsLoaded() )
+		{
+			why = "grid image not loaded";
+		}
+		else if( grid.irradianceImage->IsDefaulted() )
+		{
+			why = "grid image defaulted";
+		}
+		else if( grid.CountValidGridPoints() == 0 )
+		{
+			why = "no valid grid point";
+		}
+		if( why != NULL )
+		{
+			common->Printf( "bakeEnvironmentProbes: area %d has no light grid ( %s ): its surfaces add no bounce to the probes\n", a, why );
+			count++;
+		}
+	}
+	common->Printf( "bakeEnvironmentProbes: %d areas with surfaces and no light grid\n", count );
+	return count;
+}
+// ---- END TRACK J ----
 
 // The farthest probe distance: what the decode reports for a pixel with no geometry ( the depth
 // clear ) and for anything farther, and the G channel's scale. The R channel, the linear distance
@@ -1111,6 +1988,13 @@ void R_MakeAmbientMap( const char* baseName, byte* buffers[6], const char* suffi
 	}
 
 	jobParms->freeRadiance = specular ? 1 : 0;
+	// ---- TRACK J ( WP-J34 ): today's ownership; the bake changes it for two drawings and the GPU blur ----
+	jobParms->ownsFaces = specular ? 1 : 0;
+	jobParms->gpuBlurred = 0;
+	jobParms->gpuLevels = NULL;
+	jobParms->gpuSums = NULL;
+	jobParms->cpuSums = NULL;
+	// ---- END TRACK J ----
 
 	jobParms->samples = ENVPROBE_RADIANCE_SAMPLES;
 	jobParms->probeIndex = probeIndex;
@@ -1206,7 +2090,7 @@ static void R_EnvprobeStreamRetire( envprobeStream_t& stream, int list )
 	for( int j = stream.first[list]; j < stream.last[list]; j++ )
 	{
 		calcEnvprobeParms_t* job = tr.envprobeJobs[j];
-		if( job->freeRadiance > 0 )
+		if( job->ownsFaces > 0 )	// TRACK J ( WP-J34 ): who frees the faces, apart from the job's kind
 		{
 			for( int i = 0; i < 6; i++ )
 			{
@@ -1241,6 +2125,12 @@ static void R_EnvprobeStreamSubmit( envprobeStream_t& stream, int numThreads )
 	for( int j = stream.batchFirst; j < last; j++ )
 	{
 		calcEnvprobeParms_t* job = tr.envprobeJobs[j];
+		// ---- TRACK J ( WP-J34 ): the GPU blur made this cube; no CPU job runs for it ----
+		if( job->gpuBlurred )
+		{
+			continue;
+		}
+		// ---- END TRACK J ----
 		jobList->AddJob( ( job->freeRadiance > 0 ) ? ( jobRun_t )CalculateRadianceJob : ( jobRun_t )CalculateIrradianceJob, job );
 	}
 	jobList->Submit( NULL, numThreads );
@@ -1273,7 +2163,8 @@ void R_FreeEnvprobeJobs()
 			continue;
 		}
 
-		if( job->freeRadiance > 0 )
+		// ---- TRACK J ( WP-J34 ): the faces by who owns them, compareBlur's buffers ----
+		if( job->ownsFaces > 0 )
 		{
 			for( int i = 0; i < 6; i++ )
 			{
@@ -1282,7 +2173,12 @@ void R_FreeEnvprobeJobs()
 					Mem_Free( job->radiance[i] );
 				}
 			}
+		}
+		R_EnvprobeFreeCompare( job );
+		// ---- END TRACK J ----
 
+		if( job->freeRadiance > 0 )
+		{
 			const int numMips = idMath::BitsForInteger( job->outHeight );
 			for( int side = 0; side < 6; side++ )
 			{
@@ -1331,6 +2227,16 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 	bool noPreviewBlit = false;		// TB3a, opt-in: do not show each capture on the screen
 	bool exactStream = false;		// TB2: capture every probe, then run the jobs, as today
 
+	// ---- TRACK J ( WP-J34 ): each switch runs today's code in place of one of the package's parts, or compares them ----
+	bool cpuBlur = false;			// the blur on the CPU ( CalculateRadianceJob ), today's
+	bool compareBlur = false;		// both blurs on the same faces; the CPU's result is written ( gates 2 and 3 )
+	bool serialEncode = false;		// today's compression loop, one probe after another
+	bool compareEncode = false;		// both compressions; today's is written ( gate 4 )
+	bool noBounce = false;			// one drawing a face with no ambient pass, today's probes
+	int dumpFaces = -1;				// dumpFaces<probe>: that probe's faces of each drawing as EXR under fs_savepath
+	int testAbort = 0;				// testAbort<k>: a test: an error mid-way ( 1 the second probe's capture, 2 the files )
+	// ---- END TRACK J ----
+
 	bool helpRequested = false;
 	idStr option;
 
@@ -1365,6 +2271,38 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		{
 			exactStream = true;
 		}
+		// ---- TRACK J ( WP-J34 ) ----
+		else if( option.Icmp( "cpuBlur" ) == 0 )
+		{
+			cpuBlur = true;
+		}
+		else if( option.Icmp( "compareBlur" ) == 0 )
+		{
+			compareBlur = true;
+		}
+		else if( option.Icmp( "serialEncode" ) == 0 )
+		{
+			serialEncode = true;
+		}
+		else if( option.Icmp( "compareEncode" ) == 0 )
+		{
+			compareEncode = true;
+		}
+		else if( option.Icmp( "noBounce" ) == 0 )
+		{
+			noBounce = true;
+		}
+		else if( option.IcmpPrefix( "dumpFaces" ) == 0 )
+		{
+			option.StripLeading( "dumpFaces" );
+			dumpFaces = Max( 0, atoi( option ) );
+		}
+		else if( option.IcmpPrefix( "testAbort" ) == 0 )
+		{
+			option.StripLeading( "testAbort" );
+			testAbort = atoi( option );
+		}
+		// ---- END TRACK J ----
 		else if( option.Icmp( "h" ) == 0 || option.Icmp( "help" ) == 0 )
 		{
 			helpRequested = true;
@@ -1382,8 +2320,26 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		idLib::Printf( " noPreviewBlit : do not show each captured face on the screen ( refused on Vulkan )\n" );
 		idLib::Printf( " ( the readback stays one wait a face here; fastReadback is a bakeLightGrids switch )\n" );
 		idLib::Printf( " exactStream : capture every probe before running the jobs instead of batches of %i probes\n", ENVPROBE_STREAM_BATCH );
+		// ---- TRACK J ( WP-J34 ) ----
+		idLib::Printf( " cpuBlur : blur the reflection levels on the CPU, as before, instead of on the GPU\n" );
+		idLib::Printf( " compareBlur : blur on both and compare them level by level ( the CPU's levels are written ); the GPU twice\n" );
+		idLib::Printf( " serialEncode : compress the reflection cubes one after another on this thread, as before\n" );
+		idLib::Printf( " compareEncode : compress both ways and compare the bytes ( the serial files are written )\n" );
+		idLib::Printf( " noBounce : draw each face once with no ambient light, as before ( no bounce light in the probes )\n" );
+		idLib::Printf( " dumpFaces<n> : write probe n's captured faces of each drawing as EXR under the save path ( j34faces/ )\n" );
+		idLib::Printf( " testAbort<k> : a test of the clean-up: an error at the second probe ( 1 ) or while the files are written ( 2 )\n" );
+		// ---- END TRACK J ----
 		return;
 	}
+
+	// ---- TRACK J ( WP-J34 ): the high-quality BC6H encoder stops the engine ( CompressImageR11G11B10_BC6HQ is not
+	// written ); refused here, before any job ----
+	if( image_highQualityCompression.GetBool() )
+	{
+		common->Printf( "bakeEnvironmentProbes: refused with image_highQualityCompression 1 ( its BC6H encoder is not written and stops the engine )\n" );
+		return;
+	}
+	// ---- END TRACK J ----
 
 	baseName = tr.primaryWorld->mapName;
 	baseName.StripFileExtension();
@@ -1498,6 +2454,15 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 
 	idLib::Printf( "Shooting %i environment probes...\n", totalProcessedProbes );
 
+	// ---- TRACK J ( WP-J34 ): PB-6, the grid first: with bounce every area without a grid is named ----
+	if( !noBounce )
+	{
+		R_EnvprobePrintAreasWithoutGrid( tr.primaryWorld );
+	}
+	common->Printf( "bakeEnvironmentProbes: blur %s, compression %s, %s\n", cpuBlur ? "CPU" : ( compareBlur ? "GPU and CPU compared" : "GPU" ),
+					serialEncode ? "serial" : ( compareEncode ? "jobs and serial compared" : "jobs" ), noBounce ? "no bounce ( one drawing )" : "bounce ( two drawings )" );
+	// ---- END TRACK J ----
+
 	stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );	//puncho - concurrency TB0
 
 	CommandlineProgressBar progressBar( totalProcessedProbes, sysWidth, sysHeight );
@@ -1517,6 +2482,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 
 		byte* buffers[6];
 		byte* depthBuffers[6];
+		byte* harmonicsBuffers[6] = { NULL, NULL, NULL, NULL, NULL, NULL };	// TRACK J ( WP-J34 ): the second drawing's faces
 
 		// the near plane of every face: the faces copy primary.renderView, cramZNear included
 		const float captureZNear = ( primary.renderView.cramZNear ) ? ( r_znear.GetFloat() * 0.25f ) : r_znear.GetFloat();
@@ -1525,11 +2491,22 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		idVec3 point = def->parms.origin;
 		point.SnapInt();
 
-		for( int j = 0; j < 6; j++ )
+		// ---- TRACK J ( WP-J34 ): with bounce each face is drawn twice, for the reflection ( faces 0..5 ) and then for the
+		// harmonics ( 6..11 ); noBounce draws once with no ambient light, as before ----
+		const int numDrawings = noBounce ? 1 : 2;
+		bakeStageStats_t statsBefore = bake->stats;
+		for( int jj = 0; jj < 6 * numDrawings; jj++ )
 		{
+			const int j = jj % 6;
+			const int drawing = jj / 6;
+			if( jj == 6 )
+			{
+				statsBefore = bake->stats;
+			}
 			ref = primary.renderView;
 
-			ref.rdflags = RDF_NOAMBIENT | RDF_IRRADIANCE;
+			ref.rdflags = noBounce ? ( RDF_NOAMBIENT | RDF_IRRADIANCE ) : ( RDF_IRRADIANCE | RDF_PROBECAPTURE | ( ( drawing == 1 ) ? RDF_PROBEHARMONICS : 0 ) );
+			// ---- END TRACK J ----
 
 			//puncho - concurrency TB3a: the capture is not shown; the backend skips its preview blits
 			if( noPreviewBlit )
@@ -1584,6 +2561,39 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 				common->Printf( "failed to capture side %s\n", testName.c_str() );
 			}
 #endif
+			// ---- TRACK J ( WP-J34 ) ----
+			if( i == dumpFaces && floatRGB16F != NULL )
+			{
+				idStr dumpName;
+				dumpName.Format( "j34faces/%s/probe%d_drawing%d_side%d.exr", baseName.c_str(), i, drawing, j );
+				R_WriteEXR( dumpName, floatRGB16F, 3, captureSize, captureSize, "fs_savepath" );
+			}
+			if( drawing == 1 )
+			{
+				// the harmonics' drawing: its faces only; the depth cube is the reflection's drawing's
+				harmonicsBuffers[j] = floatRGB16F;
+				epHarmonicsFaces[j] = floatRGB16F;
+				if( depthPacked != NULL )
+				{
+					R_StaticFree( depthPacked );
+				}
+				stageTime = Sys_Microseconds();
+				if( j == 5 )
+				{
+					// the second drawing's time in one stage of its own
+					for( int s = 0; s < BAKE_STAGE_COUNT; s++ )
+					{
+						if( s != BAKE_STAGE_SECOND_DRAWING )
+						{
+							const uint64 spent = bake->stats.us[s] - statsBefore.us[s];
+							bake->stats.us[s] -= spent;
+							bake->stats.us[BAKE_STAGE_SECOND_DRAWING] += spent;
+						}
+					}
+				}
+				continue;
+			}
+			// ---- END TRACK J ----
 			buffers[ j ] = floatRGB16F;
 			bake->probeFaces[j] = floatRGB16F;	//puncho - concurrency RA2-01: the bake owns it until the probe's jobs do
 
@@ -1656,9 +2666,63 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 
 		// create 2 jobs
 		idParallelJobList* probeJobList = streamJobs ? NULL : tr.envprobeJobList;	//puncho - concurrency TB2: streaming adds the jobs at its submit
-		R_MakeAmbientMap( fullname.c_str(), buffers, "_amb", IRRADIANCE_OCTAHEDRON_SIZE, false, useThreads, def->index, bake->halfToFloat, bake->ggxH, probeJobList );
-		R_MakeAmbientMap( fullname.c_str(), buffers, "_spec", RADIANCE_OCTAHEDRON_SIZE, true, useThreads, def->index, bake->halfToFloat, bake->ggxH, probeJobList );
+		// ---- TRACK J ( WP-J34 ): the harmonics from the second drawing ( with bounce ); the reflection cube from the
+		// first, blurred on the GPU now ( and on the CPU under cpuBlur and compareBlur ). Who frees which faces:
+		// the irradiance job its own faces, or the shared ones when no CPU blur runs; the radiance job when it runs ----
+		const bool gpuBlur = !cpuBlur && R_EnvprobeBlurInit( bake, compareBlur );
+		const bool cpuRadiance = !gpuBlur || compareBlur;
+		R_MakeAmbientMap( fullname.c_str(), noBounce ? buffers : harmonicsBuffers, "_amb", IRRADIANCE_OCTAHEDRON_SIZE, false, useThreads, def->index, bake->halfToFloat, bake->ggxH, probeJobList );
+		calcEnvprobeParms_t* irradianceJob = tr.envprobeJobs[tr.envprobeJobs.Num() - 1];
+		R_MakeAmbientMap( fullname.c_str(), buffers, "_spec", RADIANCE_OCTAHEDRON_SIZE, true, useThreads, def->index, bake->halfToFloat, bake->ggxH, cpuRadiance ? probeJobList : NULL );
+		calcEnvprobeParms_t* radianceJob = tr.envprobeJobs[tr.envprobeJobs.Num() - 1];
+		irradianceJob->ownsFaces = ( !noBounce || !cpuRadiance ) ? 1 : 0;
+		radianceJob->ownsFaces = cpuRadiance ? 1 : 0;
+		radianceJob->gpuBlurred = cpuRadiance ? 0 : 1;
+		memset( epHarmonicsFaces, 0, sizeof( epHarmonicsFaces ) );
+		if( gpuBlur )
+		{
+			bool blurred;
+			if( compareBlur )
+			{
+				// the CPU job writes cpuSums when it runs; the GPU now, twice ( gate 3 )
+				if( !R_EnvprobeAllocCompare( radianceJob ) )
+				{
+					common->Error( "bakeEnvironmentProbes: out of memory for compareBlur" );
+				}
+				blurred = R_EnvprobeBlurRun( bake, buffers, radianceJob, radianceJob->gpuLevels, radianceJob->gpuSums, stageTime );
+				const size_t levelBytes = R_EnvprobeCompareTexels() * 3 * sizeof( halfFloat_t );
+				halfFloat_t* repeat = ( halfFloat_t* )R_EnvprobeAlloc( levelBytes );
+				if( blurred && repeat != NULL && R_EnvprobeBlurRun( bake, buffers, radianceJob, repeat, NULL, stageTime ) )
+				{
+					epCmp.repeatDiffer += ( memcmp( repeat, radianceJob->gpuLevels, levelBytes ) != 0 ) ? 1 : 0;
+				}
+				R_EnvprobeFree( repeat, levelBytes );
+			}
+			else
+			{
+				blurred = R_EnvprobeBlurRun( bake, buffers, radianceJob, NULL, NULL, stageTime );
+			}
+			if( !blurred )
+			{
+				common->Error( "bakeEnvironmentProbes: the GPU blur of probe %d failed; bake again with cpuBlur", i );
+			}
+			if( !cpuRadiance && !noBounce )
+			{
+				// the reflection's faces: nobody reads them after the GPU blur ( the depth was taken from the readback )
+				for( int f = 0; f < 6; f++ )
+				{
+					Mem_Free( buffers[f] );
+					buffers[f] = NULL;
+					radianceJob->radiance[f] = NULL;
+				}
+			}
+		}
 		memset( bake->probeFaces, 0, sizeof( bake->probeFaces ) );	//puncho - concurrency RA2-01: the two jobs in tr.envprobeJobs own the faces now
+		if( testAbort == 1 && i >= 1 )
+		{
+			common->Error( "bakeEnvironmentProbes testAbort1: a missing file forced at probe %d", i );
+		}
+		// ---- END TRACK J ----
 
 		//puncho - concurrency TB2: a full batch goes to its list, and the other list's batch is waited for and its
 		// faces freed before the capture adds to it
@@ -1777,6 +2841,48 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 
 	const float* halfToFloat = bake->halfToFloat;	//puncho - concurrency TB1a: the finalisation's conversion
 
+	// ---- TRACK J ( WP-J34 ): the encode jobs, one a probe, on all cores; the files are then written in today's order ----
+#if defined( USE_INTRINSICS_SSE ) || defined( USE_INTRINSICS_NEON )
+	const bool encodeJobs = !serialEncode;
+#else
+	const bool encodeJobs = false;
+#endif
+	int encodeNext = 0;
+	int encodeSame = 0;
+	int encodeDiffer = 0;
+	if( encodeJobs )
+	{
+		for( int j = 0; j < tr.envprobeJobs.Num(); j++ )
+		{
+			calcEnvprobeParms_t* job = tr.envprobeJobs[j];
+			if( job->outHeight != RADIANCE_OCTAHEDRON_SIZE )
+			{
+				continue;
+			}
+			envprobeEncodeJob_t* ej = ( envprobeEncodeJob_t* )R_EnvprobeAlloc( sizeof( envprobeEncodeJob_t ) );
+			if( ej == NULL )
+			{
+				common->Error( "bakeEnvironmentProbes: out of memory for the encode jobs" );
+			}
+			memset( ej, 0, sizeof( *ej ) );
+			ej->probe = job;
+			ej->halfToFloat = halfToFloat;
+			epEncodeJobs.Append( ej );
+		}
+		for( int first = 0; first < epEncodeJobs.Num(); first += ENVPROBE_JOBLIST_MAX_JOBS )
+		{
+			const int last = Min( first + ENVPROBE_JOBLIST_MAX_JOBS, epEncodeJobs.Num() );
+			for( int k = first; k < last; k++ )
+			{
+				tr.envprobeJobList->AddJob( ( jobRun_t )R_EnvprobeEncodeJob, epEncodeJobs[k] );
+			}
+			tr.envprobeJobList->Submit( NULL, numThreads );
+			tr.envprobeJobList->Wait();
+		}
+		stageTime = R_BakeStage( bake, BAKE_STAGE_ENCODE_JOBS, stageTime );
+	}
+	// ---- END TRACK J ----
+
 	for (int j = 0; j < tr.envprobeJobs.Num(); j++)
 	{
 		calcEnvprobeParms_t* job = tr.envprobeJobs[j];
@@ -1786,9 +2892,31 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			const int faceSize = job->outHeight;						// must match the bake & NUM_RADIANCE_MIPS
 			const int numLevels = idMath::BitsForInteger(faceSize);		// 512 -> 10, 256 -> 9
 
+			// ---- TRACK J ( WP-J34 ): compareBlur's comparison; the encode job's image, or today's loop below when there is
+			// none ( serialEncode, a failed job ) or when compareEncode wants both ----
+			if( job->gpuLevels != NULL )
+			{
+				R_EnvprobeCompareBlur( job, bake->ggxH, halfToFloat );
+				R_EnvprobeFreeCompare( job );
+			}
+			envprobeEncodeJob_t* ej = ( encodeJobs && encodeNext < epEncodeJobs.Num() ) ? epEncodeJobs[encodeNext] : NULL;
+			const int ejIndex = encodeNext++;
+			if( ej != NULL && ej->image == NULL )
+			{
+				common->Warning( "bakeEnvironmentProbes: the encode job of %s failed ( %s ); it is compressed here", job->filename.c_str(), ej->error ? ej->error : "?" );
+			}
+			const bool useJobImage = ( ej != NULL && ej->image != NULL && !compareEncode );
+			if( testAbort == 2 && ejIndex >= 1 )
+			{
+				common->Error( "bakeEnvironmentProbes testAbort2: a missing file forced at %s", job->filename.c_str() );
+			}
+			// ---- END TRACK J ----
+
 			// (1) convert each prefiltered RGB16F face/level to packed R11G11B10F (BC6 input)
 			idList<byte*> faceMips;
 			faceMips.SetNum(6 * numLevels);	
+			memset( faceMips.Ptr(), 0, faceMips.Num() * sizeof( byte* ) );	// TRACK J ( WP-J34 )
+			if( !useJobImage )	// TRACK J ( WP-J34 )
 			for (int side = 0; side < 6; side++)
 			{
 				int mipSize = faceSize;
@@ -1825,8 +2953,35 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			idImage::GetGeneratedName(genName, TD_HDR_LIGHTPROBE, CF_NATIVE_HDR); 
 			idBinaryImage im(genName);
 			textureFormat_t fmt = FMT_BC6H;
-			im.LoadCubeMipchainFromMemory(faceSize, (const byte* const*)faceMips.Ptr(), numLevels, fmt);
-			im.WriteGeneratedFile(FILE_NOT_FOUND_TIMESTAMP);
+			// ---- TRACK J ( WP-J34 ) ----
+			if( !useJobImage )
+			{
+				im.LoadCubeMipchainFromMemory(faceSize, (const byte* const*)faceMips.Ptr(), numLevels, fmt);
+			}
+			if( compareEncode && ej != NULL && ej->image != NULL )
+			{
+				const bool same = R_EnvprobeSameImage( im, *ej->image );
+				encodeSame += same ? 1 : 0;
+				encodeDiffer += same ? 0 : 1;
+				if( !same )
+				{
+					common->Printf( "compareEncode: %s differs between the job and the serial loop\n", job->filename.c_str() );
+				}
+			}
+			if( useJobImage )
+			{
+				ej->image->WriteGeneratedFile( FILE_NOT_FOUND_TIMESTAMP );
+			}
+			else
+			{
+				im.WriteGeneratedFile(FILE_NOT_FOUND_TIMESTAMP);
+			}
+			if( ej != NULL )
+			{
+				R_EnvprobeFreeEncodeJob( ej );
+				epEncodeJobs[ejIndex] = NULL;
+			}
+			// ---- END TRACK J ----
 
 			stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );	//puncho - concurrency TB0
 
@@ -1835,6 +2990,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			stageTime = R_BakeStage( bake, BAKE_STAGE_RELOAD, stageTime );	//puncho - concurrency TB0
 
 			
+			if( !useJobImage )	// TRACK J ( WP-J34 ): the job packed and freed its own
 			for (int i = 0; i < faceMips.Num(); i++)
 			{
 				R_StaticFree(faceMips[i]);
@@ -1874,7 +3030,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		common->Printf("%s convolved in %5.1f seconds\n\n", job->filename.c_str(), job->time * 0.001f);
 
 		// freeRadiance is 1 only for the radiance job, so this fires once per probe.
-		if (job->freeRadiance > 0)
+		if (job->ownsFaces > 0)	// TRACK J ( WP-J34 ): who owns the faces, apart from the job's kind
 		{
 			for (int i = 0; i < 6; i++)
 			{
@@ -1890,6 +3046,14 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 	}
 
 	tr.envprobeJobs.Clear();
+
+	// ---- TRACK J ( WP-J34 ) ----
+	R_EnvprobePrintCompareBlur();
+	if( compareEncode )
+	{
+		common->Printf( "compareEncode: %d cubes byte-identical, %d differ\n", encodeSame, encodeDiffer );
+	}
+	// ---- END TRACK J ----
 
 	// per-probe SH sidecar
 	{

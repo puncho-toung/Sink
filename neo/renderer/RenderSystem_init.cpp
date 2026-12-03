@@ -1948,7 +1948,18 @@ static const char* bakeStageNames[BAKE_STAGE_COUNT] =
 	"job_wait",
 	"assemble_write",
 	"reload",
+	// ---- TRACK J ( WP-J34 ) ----
+	"gpu_upload",
+	"gpu_blur",
+	"gpu_readback",
+	"encode_jobs",
+	"second_drawing",
+	// ---- END TRACK J ----
 };
+
+// ---- TRACK J ( WP-J34 ): RenderWorld_envprobes.cpp: the GPU blur's objects, the encode jobs, the second drawing's faces ----
+void R_EnvprobeBakeRelease( bool print );
+// ---- END TRACK J ----
 
 static bakeContext_t bakeContext;
 
@@ -2140,6 +2151,9 @@ void R_BakeEnd( bool printStages )
 	// RA2-01: every job, face and output a bake left; empty after a bake that ended normally
 	R_FreeLightGridJobs();
 	R_FreeEnvprobeJobs();
+	// ---- TRACK J ( WP-J34 ): on every way out of a bake; printed after an error too ----
+	R_EnvprobeBakeRelease( true );
+	// ---- END TRACK J ----
 	for( int j = 0; j < 6; j++ )
 	{
 		if( bake->probeFaces[j] != NULL )

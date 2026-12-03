@@ -687,6 +687,14 @@ struct calcEnvprobeParms_t
 	int								probeIndex;				// for SH copy-back (irradiance job)
 	idVec3							shIrradiance[9];		// out: L2 SH coefficients (irradiance job only)
 
+	// ---- TRACK J ( WP-J34 ) ----
+	int								ownsFaces;				// 1: this job frees radiance[] ( before: the radiance job, its irradiance twin sharing them )
+	int								gpuBlurred;				// 1: outFaces came from the GPU blur; no CalculateRadianceJob runs
+	halfFloat_t*					gpuLevels;				// compareBlur: the GPU's levels ( every level's six faces in order, 3 halves a texel )
+	float*							gpuSums;				// compareBlur: the GPU's floats before the store, the same layout
+	float*							cpuSums;				// compareBlur: CalculateRadianceJob's floats before the store
+	// ---- END TRACK J ----
+
 	//puncho start - concurrency TB1a/TB1b: the bake's tables, read-only in the job; NULL runs today's conversions
 	const float*					halfToFloat;			// bakeContext_t::halfToFloat
 	const idVec3*					ggxH;					// radiance job: bakeContext_t::ggxH
@@ -773,6 +781,18 @@ static const int ENVPROBE_JOBLIST_MAX_JOBS = 2048;			// the jobs tr.envprobeJobL
 // ( DrawViewInternal, "Blit_EnvProbeRendered" ). Nothing else reads it
 static const int RDF_BAKE_NODISPLAY = BIT( 30 ); //puncho - reconcile: a high bit, clear of the RDF_ list in RenderWorld.h, which grows upward from bit 6
 
+// ---- TRACK J ( WP-J34 ): the probe bake's capture views, renderer-internal high bits beside RDF_BAKE_NODISPLAY.
+// RDF_PROBECAPTURE on both drawings of a probe face ( with RDF_IRRADIANCE, without RDF_NOAMBIENT ): the ambient pass draws
+// the light grid's bounce, R_FindClosestEnvironmentProbes leaves the view no probe, reflection stages and the G-buffer fill
+// are skipped. RDF_PROBEHARMONICS on the second drawing, the harmonics'. noBounce draws as before ( RDF_NOAMBIENT ) ----
+static const int RDF_PROBECAPTURE = BIT( 29 );
+static const int RDF_PROBEHARMONICS = BIT( 28 );
+// PB-3 ( a ): the reflection's drawing fixes the ambient term at the screen's r_lightScale x r_forceAmbient at the defaults
+// ( 3 x 0.5 ), as a capture fixes the direct light at 3; the harmonics' drawing at WP-J28's 1, the grid's own
+static const float ENVPROBE_BOUNCE_AMBIENT_REFLECTION = 1.5f;
+static const float ENVPROBE_BOUNCE_AMBIENT_HARMONICS = 1.0f;
+// ---- END TRACK J ----
+
 enum bakeStage_t
 {
 	BAKE_STAGE_SETUP,				// argument checks done: map hints, grid layout, old files, the tables
@@ -785,6 +805,13 @@ enum bakeStage_t
 	BAKE_STAGE_JOB_WAIT,			// job set-up, Submit and Wait
 	BAKE_STAGE_WRITE,				// assemble and write: atlas, EXR, depth cube, BC6, SH sidecar, .lightgrid
 	BAKE_STAGE_RELOAD,				// images read back in: LoadLightGridImages, ImageFromFile, Reload
+	// ---- TRACK J ( WP-J34 ): the probe bake's GPU blur, encode jobs and second drawing ----
+	BAKE_STAGE_GPU_UPLOAD,			// the faces decoded to floats and their upload recorded
+	BAKE_STAGE_GPU_BLUR,			// the dispatches, their execution and the wait
+	BAKE_STAGE_GPU_READBACK,		// the staging buffer mapped and unpacked into the levels
+	BAKE_STAGE_ENCODE_JOBS,			// the BC6H encode jobs, submitted and waited for
+	BAKE_STAGE_SECOND_DRAWING,		// the harmonics' drawing of every face: its draw, closeout and readback
+	// ---- END TRACK J ----
 	BAKE_STAGE_COUNT
 };
 
@@ -1635,6 +1662,15 @@ extern idRenderSystemLocal	tr;
 ID_INLINE bool R_LightGridCaptureView( const viewDef_t* viewDef )
 {
 	return viewDef != NULL && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 && tr.bake != NULL && tr.bake->lightGridCapture;
+}
+// ---- END TRACK J ----
+
+// ---- TRACK J ( WP-J34 ) ----
+// a capture view of bakeEnvironmentProbes with bounce light: the light grid's bounce in the ambient pass, the probes and
+// their reflections out, no G-buffer fill
+ID_INLINE bool R_ProbeCaptureView( const viewDef_t* viewDef )
+{
+	return viewDef != NULL && ( viewDef->renderView.rdflags & RDF_PROBECAPTURE ) != 0;
 }
 // ---- END TRACK J ----
 
