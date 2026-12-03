@@ -409,8 +409,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	globalNormal = normalize( globalNormal );
 	if( pc.rpJitterTexScale.y > 0.0 )
 	{
-		float3 screenNormalWS = ( 2.0 * t_ScreenNormals.Load( int3( int2( fragment.position.xy ), 0 ) ).rgb ) - 1.0;
-		const float screenLength = length( screenNormalWS );
+		// review K-b ( Neon's K6 review, 4 ): a pixel without a G-buffer normal holds 0, which decodes to ( -1, -1, -1 ), not to
+		// nothing: the stored value is tested before the decode, as the hit's and the start's normals are
+		const float3 screenNormalRaw = t_ScreenNormals.Load( int3( int2( fragment.position.xy ), 0 ) ).rgb;
+		const float3 screenNormalWS = 2.0 * screenNormalRaw - 1.0;
+		const float screenLength = ( dot( screenNormalRaw, screenNormalRaw ) > 1e-4 ) ? length( screenNormalWS ) : 0.0;
 		// the rows hold the world x, y and z of T, B and N; taken as orthonormal, their transpose takes world to tangent space.
 		// Where the surface beneath faces away from the decal's frame ( a corner, an edge pixel ) the decal keeps its own
 		const float3 baseTangent = fragment.texcoord2 * screenNormalWS.x + fragment.texcoord3 * screenNormalWS.y + fragment.texcoord4 * screenNormalWS.z;
@@ -548,12 +551,22 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 
 	// the hit pixel's own surface ( the ray's point can lie up to the thickness behind it ), not the sky
-	const int2 hitTexel = int2( hitPixel + viewOrigin );
-	if( intersection && texelFetch( t_Depth, hitTexel, 0 ).r > 0.0 )
+	// review K-b ( Neon's K6 review, 2 ): a hit off the viewport or on the sky is no hit ( the test only skipped the
+	// reconstruction before, and the ray's own point went on to the chain )
+	const int2 hitTexel = int2( floor( hitPixel + viewOrigin ) );
+	if( intersection )
 	{
-		hitPoint = ReconstructPositionCS( int2( hitPixel ) );
-		// in front of the start's own plane by more than a unit and a hundredth of the distance, else a self-hit
-		intersection = dot( hitPoint - rayStart, startNormal ) > planeTolerance;
+		const bool inViewport = all( hitPixel >= 0.0 ) && all( hitPixel < pc.rpWindowCoord.zw );
+		if( inViewport && texelFetch( t_Depth, hitTexel, 0 ).r > 0.0 )
+		{
+			hitPoint = ReconstructPositionCS( int2( floor( hitPixel ) ) );
+			// in front of the start's own plane by more than a unit and a hundredth of the distance, else a self-hit
+			intersection = dot( hitPoint - rayStart, startNormal ) > planeTolerance;
+		}
+		else
+		{
+			intersection = false;
+		}
 	}
 	if( intersection )
 	{

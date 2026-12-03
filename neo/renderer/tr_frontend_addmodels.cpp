@@ -1738,7 +1738,9 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 		viewDef->ssrSurfaces = true;
 	}
 	// WP-K6: the blood stage reads the chain, so a view that draws it builds the chain ( not a GUI's )
-	if( drawSurf->material != NULL && drawSurf->material->HasSsrBloodStage() && drawSurf->space != NULL && !drawSurf->space->isGuiSurface )
+	// review K-b ( Neon's K6 review, 10 ): nor a depth-hacked one, which the back end draws in the probe form
+	if( drawSurf->material != NULL && drawSurf->material->HasSsrBloodStage() && drawSurf->space != NULL && !drawSurf->space->isGuiSurface
+			&& !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f )
 	{
 		viewDef->ssrBlood = true;
 	}

@@ -7300,7 +7300,8 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	renderLog.OpenMainBlock( MRB_SSR_TRACE );
 	renderLog.OpenBlock( "Render_SsrTrace" );
 	bool traced = false;
-	const bool idleSkip = r_ssrIdleSkip.GetBool();		// K5b, form A
+	// K5b, form A; review K-b ( Neon's K6 review, 12 ): not in a view with blood, which never sleeps ( SsrViewBegin )
+	const bool idleSkip = r_ssrIdleSkip.GetBool() && !( _viewDef->ssrBlood && r_useSSR.GetBool() );
 	if( chainValid || idleSkip )
 	{
 		ssrTraceConstants_t constants;
