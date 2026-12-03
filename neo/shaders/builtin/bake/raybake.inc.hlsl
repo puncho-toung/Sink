@@ -195,7 +195,8 @@ float RB_RayTMin( float3 dir, uint side )
 // not normalised; the bitangent cross( n, t ) * w in the model's frame ), turned by the entity's axis
 struct bakeVertex_t
 {
-	float4	posColor;		// xyz the position, w asfloat( the vertex colour, RGBA8 )
+	float3	pos;			// the position
+	uint	color;			// the vertex colour, RGBA8 ( review stage 2, half B note 5: a uint, was a float bit pattern )
 	float4	normalS;		// xyz the normal, w the texture coordinate s
 	float4	tangentT;		// xyz the tangent, w t
 	float4	bitangent;		// xyz the bitangent, w unused
@@ -441,7 +442,7 @@ bool RB_AlphaPasses( uint alphaIndex, uint tri, float2 bary, float footprint )
 		const float2 st0 = RB_StageUV( float2( v0.normalS.w, v0.tangentT.w ), A.s, A.t );
 		const float2 st1 = RB_StageUV( float2( v1.normalS.w, v1.tangentT.w ), A.s, A.t );
 		const float2 st2 = RB_StageUV( float2( v2.normalS.w, v2.tangentT.w ), A.s, A.t );
-		const float worldArea = length( cross( v1.posColor.xyz - v0.posColor.xyz, v2.posColor.xyz - v0.posColor.xyz ) );
+		const float worldArea = length( cross( v1.pos - v0.pos, v2.pos - v0.pos ) );
 		const float uvArea = abs( ( st1.x - st0.x ) * ( st2.y - st0.y ) - ( st2.x - st0.x ) * ( st1.y - st0.y ) );
 		const float texels = footprint * sqrt( uvArea / max( worldArea, 1e-12 ) ) * A.parms.z;
 		lod = max( log2( max( texels, 1e-6 ) ), 0.0 );
@@ -523,9 +524,8 @@ float4 RB_HitStageColor( bakeStage_t S, float2 st, float2 stDx, float2 stDy, flo
 	return RB_StageColor( S, st, stDx, stDy, -1.0, vcol );
 }
 
-float4 RB_UnpackColor( float packed )
+float4 RB_UnpackColor( uint c )		// review stage 2 ( half B, note 5 ): a uint, never a float bit pattern
 {
-	const uint c = asuint( packed );
 	return float4( c & 0xFF, ( c >> 8 ) & 0xFF, ( c >> 16 ) & 0xFF, ( c >> 24 ) & 0xFF ) * ( 1.0 / 255.0 );
 }
 
@@ -541,8 +541,8 @@ float3 RB_AdditiveColor( bakeSurface_t surf, uint tri, float2 bary, float footpr
 	const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
 	const float2 st2 = float2( v2.normalS.w, v2.tangentT.w );
 	const float2 st = b.x * st0 + b.y * st1 + b.z * st2;
-	const float4 vcol = b.x * RB_UnpackColor( v0.posColor.w ) + b.y * RB_UnpackColor( v1.posColor.w ) + b.z * RB_UnpackColor( v2.posColor.w );
-	const float worldArea = length( cross( v1.posColor.xyz - v0.posColor.xyz, v2.posColor.xyz - v0.posColor.xyz ) );
+	const float4 vcol = b.x * RB_UnpackColor( v0.color ) + b.y * RB_UnpackColor( v1.color ) + b.z * RB_UnpackColor( v2.color );
+	const float worldArea = length( cross( v1.pos - v0.pos, v2.pos - v0.pos ) );
 	const float uvArea = abs( ( st1.x - st0.x ) * ( st2.y - st0.y ) - ( st2.x - st0.x ) * ( st1.y - st0.y ) );
 	const float stPerUnit = sqrt( uvArea / max( worldArea, 1e-12 ) );
 	float3 sum = float3( 0.0, 0.0, 0.0 );
@@ -571,8 +571,8 @@ float3 RB_FilterSlope( bakeSurface_t surf, uint tri, float2 bary, float footprin
 	const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
 	const float2 st2 = float2( v2.normalS.w, v2.tangentT.w );
 	const float2 st = b.x * st0 + b.y * st1 + b.z * st2;
-	const float4 vcol = b.x * RB_UnpackColor( v0.posColor.w ) + b.y * RB_UnpackColor( v1.posColor.w ) + b.z * RB_UnpackColor( v2.posColor.w );
-	const float worldArea = length( cross( v1.posColor.xyz - v0.posColor.xyz, v2.posColor.xyz - v0.posColor.xyz ) );
+	const float4 vcol = b.x * RB_UnpackColor( v0.color ) + b.y * RB_UnpackColor( v1.color ) + b.z * RB_UnpackColor( v2.color );
+	const float worldArea = length( cross( v1.pos - v0.pos, v2.pos - v0.pos ) );
 	const float uvArea = abs( ( st1.x - st0.x ) * ( st2.y - st0.y ) - ( st2.x - st0.x ) * ( st1.y - st0.y ) );
 	const float stPerUnit = sqrt( uvArea / max( worldArea, 1e-12 ) );
 	float3 slope = float3( 1.0, 1.0, 1.0 );

@@ -332,6 +332,28 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir.w ) : 1.0;
 // ---- TRACK J ( WP-J33 ) ----
 #else
+	// WP-J33 review stage 2 ( half B, 2 ): a bake pays for a shadow ray, not for taps: the light's two images first, the same
+	// reads as below, and no ray where their product is 0 ( the result is then 0 by the last line's product, the same bytes;
+	// a non-finite product is not 0 and goes on )
+	if( shadowBody && !emOn )
+	{
+		const float bkInvQ = 1.0 / projQ;
+		const float2 bkProjUV = float2( projS, projT ) * bkInvQ;
+		const float bkQdx = dot( s.dPdx, L.lightProject[2].xyz );
+		const float bkQdy = dot( s.dPdy, L.lightProject[2].xyz );
+		const float2 bkProjDx = ( float2( dot( s.dPdx, L.lightProject[0].xyz ), dot( s.dPdx, L.lightProject[1].xyz ) ) - bkProjUV * bkQdx ) * bkInvQ;
+		const float2 bkProjDy = ( float2( dot( s.dPdy, L.lightProject[0].xyz ), dot( s.dPdy, L.lightProject[1].xyz ) ) - bkProjUV * bkQdy ) * bkInvQ;
+		const float2 bkFallUV = float2( fallS, 0.5 );
+		const float2 bkFallDx = float2( dot( s.dPdx, L.lightProject[3].xyz ), 0.0 );
+		const float2 bkFallDy = float2( dot( s.dPdy, L.lightProject[3].xyz ), 0.0 );
+		const float3 bkProj = t_DefaultProjection.SampleGrad( s_LightBorder, bkProjUV, bkProjDx, bkProjDy ).xyz;
+		const float3 bkFall = ( ( L.flags & RLF_POINT ) != 0 ) ? t_PointFalloff.SampleGrad( s_LightBorder, bkFallUV, bkFallDx, bkFallDy ).xyz
+							  : t_ProjectedFalloff.SampleGrad( s_LightBorder, bkFallUV, bkFallDx, bkFallDy ).xyz;
+		if( all( bkProj * bkFall == 0.0 ) )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
+	}
 	const float shadow = shadowBody ? LL_BakeShadow( L, s, toLight ) : 1.0;
 	if( shadow <= 0.0 )
 	{

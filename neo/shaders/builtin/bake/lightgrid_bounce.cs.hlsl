@@ -215,10 +215,10 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			const float3 T = b.x * v0.tangentT.xyz + b.y * v1.tangentT.xyz + b.z * v2.tangentT.xyz;
 			const float3 B = b.x * v0.bitangent.xyz + b.y * v1.bitangent.xyz + b.z * v2.bitangent.xyz;
 			const float3 N = b.x * v0.normalS.xyz + b.y * v1.normalS.xyz + b.z * v2.normalS.xyz;
-			const float3 p0 = v0.posColor.xyz;
-			const float3 p1 = v1.posColor.xyz;
-			const float3 p2 = v2.posColor.xyz;
-			const float4 vcol = b.x * RB_UnpackColor( v0.posColor.w ) + b.y * RB_UnpackColor( v1.posColor.w ) + b.z * RB_UnpackColor( v2.posColor.w );
+			const float3 p0 = v0.pos;
+			const float3 p1 = v1.pos;
+			const float3 p2 = v2.pos;
+			const float4 vcol = b.x * RB_UnpackColor( v0.color ) + b.y * RB_UnpackColor( v1.color ) + b.z * RB_UnpackColor( v2.color );
 			const float2 st0 = float2( v0.normalS.w, v0.tangentT.w );
 			const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
 			const float2 st2 = float2( v2.normalS.w, v2.tangentT.w );

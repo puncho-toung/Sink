@@ -223,9 +223,9 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			const float3 T = b.x * v0.tangentT.xyz + b.y * v1.tangentT.xyz + b.z * v2.tangentT.xyz;
 			const float3 B = b.x * v0.bitangent.xyz + b.y * v1.bitangent.xyz + b.z * v2.bitangent.xyz;
 			const float3 N = b.x * v0.normalS.xyz + b.y * v1.normalS.xyz + b.z * v2.normalS.xyz;
-			const float3 p0 = v0.posColor.xyz;
-			const float3 p1 = v1.posColor.xyz;
-			const float3 p2 = v2.posColor.xyz;
+			const float3 p0 = v0.pos;
+			const float3 p1 = v1.pos;
+			const float3 p2 = v2.pos;
 			const float3 posTS = b.x * float3( dot( v0.tangentT.xyz, p0 ), dot( v0.bitangent.xyz, p0 ), dot( v0.normalS.xyz, p0 ) ) +
 								 b.y * float3( dot( v1.tangentT.xyz, p1 ), dot( v1.bitangent.xyz, p1 ), dot( v1.normalS.xyz, p1 ) ) +
 								 b.z * float3( dot( v2.tangentT.xyz, p2 ), dot( v2.bitangent.xyz, p2 ), dot( v2.normalS.xyz, p2 ) );
@@ -235,7 +235,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			const float3 viewTSRaw = b.x * float3( dot( v0.tangentT.xyz, view0 ), dot( v0.bitangent.xyz, view0 ), dot( v0.normalS.xyz, view0 ) ) +
 									 b.y * float3( dot( v1.tangentT.xyz, view1 ), dot( v1.bitangent.xyz, view1 ), dot( v1.normalS.xyz, view1 ) ) +
 									 b.z * float3( dot( v2.tangentT.xyz, view2 ), dot( v2.bitangent.xyz, view2 ), dot( v2.normalS.xyz, view2 ) );
-			const float4 vcol = b.x * RB_UnpackColor( v0.posColor.w ) + b.y * RB_UnpackColor( v1.posColor.w ) + b.z * RB_UnpackColor( v2.posColor.w );
+			const float4 vcol = b.x * RB_UnpackColor( v0.color ) + b.y * RB_UnpackColor( v1.color ) + b.z * RB_UnpackColor( v2.color );
 
 			// the texture coordinates and their change across one step
 			const float2 st0 = float2( v0.normalS.w, v0.tangentT.w );
