@@ -962,6 +962,33 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 	// ---- END TRACK V ----
 }
 
+// ---- TRACK J ( WP-J33 ): the ray bake's record of a light ( R_BakeViewLight's view light, no view ) ----
+/*
+====================
+R_LightListBakeRecord
+
+The record R_LightListFlattenRecord makes, for the light-grid bake by rays: the light's kind flags as the record rule
+gives them ( point, parallel, the sun, an emitter ), lightScale the bake's ( LIGHTGRID_BAKE_LIGHT_SCALE, RB-4 ), the
+colour of the first stage that passes its condition. No listing rule: the bake lights with every light, so neither
+r_forwardLightKinds nor a light's forward key decides; a fog light's record is the fog pass's, as in a view.
+====================
+*/
+void R_LightListBakeRecord( const viewLight_t* vLight, float lightScale, recordLight_t& rec )
+{
+	uint32 flags = ( vLight->pointLight ? RLF_POINT : 0 ) | ( vLight->parallel ? RLF_PARALLEL : 0 ) | ( vLight->isPrimarySun ? RLF_SUN : 0 ) |
+				   ( R_LightUsesEmitterPath( vLight ) ? RLF_EMITTER : 0 );
+	if( vLight->lightShader->IsFogLight() )
+	{
+		flags = RLF_FOGLIGHT;
+	}
+	else if( vLight->lightShader->IsAmbientLight() )
+	{
+		flags |= RLF_AMBIENT;
+	}
+	R_LightListFlattenRecord( vLight, flags, 0, lightScale, rec );
+}
+// ---- END TRACK J ----
+
 /*
 ====================
 R_LightListHistory
@@ -1197,7 +1224,7 @@ void R_NumberRecordLights()
 	llv->twin = r_showLightDiff.GetInteger() != 0;
 	llv->diff = r_showLightDiff.GetInteger() == 2;
 	llv->log = r_lightListLog.GetBool();
-	llv->lightScale = r_lightScale.GetFloat();									// the flatten below multiplies the colours by it
+	llv->lightScale = R_LightScaleForView( viewDef );							// the flatten below multiplies the colours by it ( TRACK J ( WP-J33 ): RB-4, 3 in a grid capture )
 	llv->viewFrame = tr.frameCount;
 
 	//puncho - reconcile: an emitter's debug views ( r_showEmitters ) are the legacy pass's, so none is listed while one is on; read once per view

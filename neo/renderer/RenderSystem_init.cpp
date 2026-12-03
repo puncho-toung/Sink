@@ -2120,6 +2120,10 @@ void R_MapCaptureFacesRGB16F( nvrhi::IDevice* device, byte* pics[6], int picWidt
 	}
 }
 
+// ---- TRACK J ( WP-J33 ): RenderWorld_lightgrid_rays.h ----
+void R_RayBakeRelease( bool print );
+// ---- END TRACK J ----
+
 void R_BakeEnd( bool printStages )
 {
 	bakeContext_t* bake = tr.bake;
@@ -2228,6 +2232,9 @@ void R_BakeEnd( bool printStages )
 		bakeFaceStaging[face] = nullptr;	// TB3a; NVRHI keeps it until the GPU is done with it
 	}
 	bakeFaceQuery = nullptr;
+	// ---- TRACK J ( WP-J33 ): the ray source's scene, programs and buffers, on every way out of a bake ----
+	R_RayBakeRelease( true );		// printed after an error too: what an aborted bake gave back
+	// ---- END TRACK J ----
 	memset( bake, 0, sizeof( *bake ) );
 
 	tr.bake = NULL;

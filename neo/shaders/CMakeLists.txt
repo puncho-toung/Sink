@@ -50,3 +50,30 @@ else()
         SOURCES ${shaders}
     )
 endif()
+
+# ---- TRACK J ( WP-J33 ) ----
+# the light-grid ray bake's programs: a second ShaderMake run with a config of their own ( bake.cfg ), SPIR-V only, at
+# shader model 6.0 with the engine's SPIR-V flags ( compile_shaders' defaults ). shaders.cfg is compiled for every API and
+# would fail on RayQuery in DXIL and DXBC; ShaderMake's shader model is per run, not per line
+file(GLOB bakeshaders "builtin/bake/*hlsl")
+source_group("builtin/bake" FILES ${bakeshaders})
+if (REVERSED_Z)
+    set(BAKE_DEPTH_SUFFIX _rz)
+else()
+    set(BAKE_DEPTH_SUFFIX "")
+endif()
+if(STANDALONE)
+    set(BAKE_OUTPUT_BASE ${CMAKE_CURRENT_SOURCE_DIR}/../../content/renderprogs2)
+else()
+    set(BAKE_OUTPUT_BASE ${CMAKE_CURRENT_SOURCE_DIR}/../../base/renderprogs2)
+endif()
+compile_shaders(
+    TARGET ShadersBake
+    CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/bake.cfg
+    SPIRV_DXC ${BAKE_OUTPUT_BASE}/spirv${BAKE_DEPTH_SUFFIX}
+    SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+    SOURCES ${bakeshaders} ${CMAKE_CURRENT_SOURCE_DIR}/bake.cfg
+)
+add_dependencies(ShadersBake ShaderMake)
+add_dependencies(Shaders ShadersBake)
+# ---- END TRACK J ----

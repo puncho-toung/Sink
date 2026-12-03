@@ -16,13 +16,26 @@
 // and fills one LL_SURFACE per pixel, outside every loop. lightloop.inc.hlsl, included behind this file, calls
 // LL_EvaluateRecord. Nothing here takes a screen derivative or samples with an implicit one ( SampleGrad and
 // SampleCmpLevelZero only ): the Z-bin loop's trip count differs between the pixels of a quad.
+//
+// TRACK J ( WP-J33 ): a light-grid bake by rays defines LL_BAKE_RAYTRACE and includes this file in a compute program.
+// Under it there is no shadow atlas, no shadow rows' buffer, no s_Shadow and no parm set 9 ( the vogel fields and
+// viewDepth of LL_SURFACE go too; bakeGeomNormal and bakeHitId come instead ), and the includer defines, after this
+// file, bool LL_BakeShadowBody( recordLight_t L ) and float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight ).
+// A line added here that reads the atlas, the rows or a screen goes inside #ifndef LL_BAKE_RAYTRACE
+// ( lanes/j/J33/probe_bake.cs.hlsl is the check that the bake still compiles ).
 
 #ifndef LIGHTRECORD_INC_HLSL
 #define LIGHTRECORD_INC_HLSL
 
 #include "lightrecord_core.inc.hlsl"
 // ---- MS ( S-a F2 ) ----
+// ---- TRACK J ( WP-J33 ): a bake by rays takes no shadow map ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 #include "vogel.inc.hlsl"
+// ---- TRACK J ( WP-J33 ) ----
+#endif
+// ---- END TRACK J ----
 // ---- END MS ----
 
 // what a light needs of the pixel, set up once in main and not once per light
@@ -66,15 +79,27 @@ struct LL_SURFACE
 	float3	specularStage;
 	float3	vertexColor;
 	// ---- MS ( S-a F2 ) ----
+// ---- TRACK J ( WP-J33 ) ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 	float	vogelInvSqrtSamples;	// rsqrt( max( numSamples, 1.0 ) ), once per pixel
 	float	vogelSinPhi;			// sin/cos of the shadow filter disk rotation at this pixel
 	float	vogelCosPhi;
 	// ---- END MS ----
 	float	viewDepth;				// F4: the distance along the view axis ( the vertex stage's clip w ), which picks the sun's cascade
+// ---- TRACK J ( WP-J33 ): what a shadow ray needs of the hit ( the bake fills it ) ----
+#else
+	float3	bakeGeomNormal;
+	uint	bakeHitId;
+#endif
+// ---- END TRACK J ----
 };
 
 // ---- MS ( S-a F1 ) ----
 // R_BuildShadowRows guarantees every row of a light carries the same shadowBody state ( >= 0 or -2 vs -1 ).
+// ---- TRACK J ( WP-J33 ) ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 bool LL_RecordShadowBody( int shadowRow )
 {
 	if( shadowRow < 0 )
@@ -154,6 +179,13 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 	}
 	return shadow;
 }
+// ---- TRACK J ( WP-J33 ) ----
+#else
+// the bake's own ( declared here, defined by the bake program after this file ): the body and the shadow by a ray
+bool LL_BakeShadowBody( recordLight_t L );
+float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight );
+#endif
+// ---- END TRACK J ----
 
 // One record's light at this pixel: what the legacy pass adds for the pair ( surface, light ). Two bodies ( D48 ):
 // a light whose shadow map has a place in the atlas takes interactionSM.ps.hlsl's ( contrast up to 1.0, the horizon
@@ -183,7 +215,15 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	const float3 lightOrigin = L.originInvRadiusSq.xyz;
 	const float3 lightVector = normalize( float3( dot( s.tangent, lightOrigin ), dot( s.bitangent, lightOrigin ), dot( s.normal, lightOrigin ) ) - s.positionTS );
 
+// ---- TRACK J ( WP-J33 ): the bake decides the body from the record ( every shadow-casting light is shadowed by rays ) ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 	const bool shadowBody = LL_RecordShadowBody( L.shadowRow );
+// ---- TRACK J ( WP-J33 ) ----
+#else
+	const bool shadowBody = LL_BakeShadowBody( L );
+#endif
+// ---- END TRACK J ----
 	// the body's normal; the shadow-map body bends it towards the vertex normal near the horizon, for ldotN only
 	const float3 n = shadowBody ? s.nShadowed : s.nPlain;
 	const float vdotN = shadowBody ? s.vdotNShadowed : s.vdotNPlain;
@@ -286,7 +326,41 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	//puncho end
 
 	// ---- MS ( S-a F1 ) ----
+// ---- TRACK J ( WP-J33 ): the shadow by a shadow ray ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
 	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir.w ) : 1.0;
+// ---- TRACK J ( WP-J33 ) ----
+#else
+	// WP-J33 review stage 2 ( half B, 2 ): a bake pays for a shadow ray, not for taps: the light's two images first, the same
+	// reads as below, and no ray where their product is 0 ( the result is then 0 by the last line's product, the same bytes;
+	// a non-finite product is not 0 and goes on )
+	if( shadowBody && !emOn )
+	{
+		const float bkInvQ = 1.0 / projQ;
+		const float2 bkProjUV = float2( projS, projT ) * bkInvQ;
+		const float bkQdx = dot( s.dPdx, L.lightProject[2].xyz );
+		const float bkQdy = dot( s.dPdy, L.lightProject[2].xyz );
+		const float2 bkProjDx = ( float2( dot( s.dPdx, L.lightProject[0].xyz ), dot( s.dPdx, L.lightProject[1].xyz ) ) - bkProjUV * bkQdx ) * bkInvQ;
+		const float2 bkProjDy = ( float2( dot( s.dPdy, L.lightProject[0].xyz ), dot( s.dPdy, L.lightProject[1].xyz ) ) - bkProjUV * bkQdy ) * bkInvQ;
+		const float2 bkFallUV = float2( fallS, 0.5 );
+		const float2 bkFallDx = float2( dot( s.dPdx, L.lightProject[3].xyz ), 0.0 );
+		const float2 bkFallDy = float2( dot( s.dPdy, L.lightProject[3].xyz ), 0.0 );
+		const float3 bkProj = t_DefaultProjection.SampleGrad( s_LightBorder, bkProjUV, bkProjDx, bkProjDy ).xyz;
+		const float3 bkFall = ( ( L.flags & RLF_POINT ) != 0 ) ? t_PointFalloff.SampleGrad( s_LightBorder, bkFallUV, bkFallDx, bkFallDy ).xyz
+							  : t_ProjectedFalloff.SampleGrad( s_LightBorder, bkFallUV, bkFallDx, bkFallDy ).xyz;
+		if( all( bkProj * bkFall == 0.0 ) )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
+	}
+	const float shadow = shadowBody ? LL_BakeShadow( L, s, toLight ) : 1.0;
+	if( shadow <= 0.0 )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+#endif
+// ---- END TRACK J ----
 	// ---- END MS ----
 	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
 #if MS_LIVE || MS_DEF

@@ -741,6 +741,21 @@ struct lightGridCosineTable_t
 };
 // ---- END TRACK J ----
 
+// ---- TRACK J ( WP-J33 ) ----
+// the ray bake's bounce-0 store, per probe: the linear part of bounce 0, added by every later bounce instead of tracing
+// the direct light again. Direct cosine sum: the tile before D5 and the floor ( LIGHTGRID_IRRADIANCE_SIZE^2 RGB, after
+// the 1 / pi ) and the three dipoles D5 reads ( 9 floats ): 777 floats, 3,108 bytes. -harmonics: the 25 RGB L4
+// coefficients before the projection's evaluation ( the first 75 floats )
+static const int LIGHTGRID_BOUNCE0_TILE_FLOATS = LIGHTGRID_IRRADIANCE_SIZE * LIGHTGRID_IRRADIANCE_SIZE * 3;
+static const int LIGHTGRID_BOUNCE0_FLOATS = LIGHTGRID_BOUNCE0_TILE_FLOATS + 9;
+enum
+{
+	LIGHTGRID_BOUNCE0_NONE,
+	LIGHTGRID_BOUNCE0_STORE,
+	LIGHTGRID_BOUNCE0_ADD
+};
+// ---- END TRACK J ----
+
 struct calcLightGridPointParms_t
 {
 	// input
@@ -757,6 +772,11 @@ struct calcLightGridPointParms_t
 	const lightGridCosineTable_t*	cosineTable;			// bakeContext_t::cosineTable; NULL with -exactSh
 	float							dirGain;				// 1.0 on non-final bounces; >= 1.0 on last bounce
 	bool							useHarmonics;			// false ( the default ): the tile is the direct cosine sum of the six faces
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J33 ) ----
+	int								faceSize;				// side of the six faces in radiance[] and of the tables: ENVPROBE_CAPTURE_SIZE, or the ray bake's rayFace ( 32, 64, 128, 256 )
+	float*							bounce0;				// ray bake only, else NULL: this probe's LIGHTGRID_BOUNCE0_FLOATS in the bake's bounce-0 store
+	int								bounce0Mode;			// LIGHTGRID_BOUNCE0_NONE / _STORE ( bounce 0 writes its linear part ) / _ADD ( a later bounce adds it )
 	// ---- END TRACK J ----
 
 	int								outWidth;				// LIGHTGRID_IRRADIANCE_SIZE
@@ -856,6 +876,9 @@ struct bakeContext_t
 	// ---- TRACK J ( WP-J28 ) ----
 	float							bounceGain;				// capture AmbientPass multiplier ( default 1.0 )
 	bool							lightGridCapture;		// true while bakeLightGrids captures; false in every other bake
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J33 ) ----
+	int								lightGridFaceSize;		// the faces the light-grid jobs read and the tables are built for; 0 reads as ENVPROBE_CAPTURE_SIZE
 	// ---- END TRACK J ----
 };
 //puncho end
@@ -2309,6 +2332,14 @@ bakeContext_t*	R_BakeBegin( bool exactHalf );
 void			R_BakeRestoreCaptureSwitches( const bakeContext_t* bake );
 uint64			R_BakeStage( bakeContext_t* bake, bakeStage_t stage, uint64 since );
 void			R_BakeEnd( bool printStages );
+
+// ---- TRACK J ( WP-J33 ) ----
+// RB-4 ( owner, 2026-11-28 ): a light-grid capture lights at LIGHTGRID_BAKE_LIGHT_SCALE, not at the baking machine's
+// r_lightScale, so a grid does not depend on who baked it ( the same bytes at the default 3 ). Every other view, a probe
+// bake's included, takes r_lightScale. Read by the interaction pass, RENDERPARM_OVERBRIGHT and the view's light records
+static const float LIGHTGRID_BAKE_LIGHT_SCALE = 3.0f;
+float			R_LightScaleForView( const viewDef_t* viewDef );
+// ---- END TRACK J ----
 
 // RA2-01/02/04: R_BakeEnd is the one cleanup. It first quiets both bake job lists ( a list with jobs added and not
 // submitted is submitted, so Wait empties it ), then releases every job a bake left ( R_FreeLightGridJobs,
