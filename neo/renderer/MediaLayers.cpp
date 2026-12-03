@@ -1023,12 +1023,12 @@ static void ML_IntSqrt( const mediaLayerLine_t& fr, const double ta, const doubl
 		if( ( ha + hm ) > 0.0 && ( hb + hm ) > 0.0 )
 		{
 			E = 0.25 * ds * ( ( sm + sa ) / ( ha + hm ) - ( sm + sb ) / ( hb + hm ) ) * dt;
+			E += seg / fr.qn;		// review L-13: here alone, as the GPU ( the branch below takes IS, which holds seg / qn already )
 		}
 		else
 		{
 			E = IS - dt * Sm;
 		}
-		E += seg / fr.qn;
 	}
 	else
 	{
