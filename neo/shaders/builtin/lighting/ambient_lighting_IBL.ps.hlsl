@@ -541,7 +541,16 @@ void main( PS_IN fragment, out PS_OUT result )
     float3 dir2 = MS_REFL_RAY;
     float3 dir3 = MS_REFL_RAY;
 
+	// ---- TRACK K ( K5b, form G ): where the resolved reflection covers the pixel whole ( coverage 1 ) the probe's share is 0:
+	// its parallax march, the probes' visibility and the three cube taps are skipped. The same arithmetic where it runs ----
+#if USE_SSR
+	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
+	const bool ssrProbeShare = ssrTap.a < 1.0;
+    if ( pc.rpWobbleSkyX.w > 0.0 && ssrProbeShare )
+#else
     if ( pc.rpWobbleSkyX.w > 0.0 )
+#endif
+	// ---- TRACK K end ----
     {
         float probeFarDist = length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz );
         float reflHitDist;
@@ -570,9 +579,20 @@ void main( PS_IN fragment, out PS_OUT result )
     }
 
 	// per-probe directions and visibility-weighted blend replace the shared lookup
+#if USE_SSR	// TRACK K ( K5b, form G )
+	float3 radiance = float3( 0.0, 0.0, 0.0 );
+	[branch]
+	if( ssrProbeShare )
+	{
+		radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
+		radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
+		radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
+	}
+#else
     float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
     radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
     radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
+#endif
 
 
 #if 0
@@ -620,7 +640,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// uncovered share ( ssr_tap.inc.hlsl ); untagged draws compile the line below, as today ----
 #if USE_SSR
 	result.color.rgb = diffuseLight * lightColor * fragment.color.rgb
-					   + SsrTapSpecular( fragment.position.xy, specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
+					   + SsrTapSpecularFrom( ssrTap, specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
 										 radiance * specVisibility * reflOcclusion * specAO );
 #else
     result.color.rgb = (diffuseLight * lightColor + specularLight * horiz) * fragment.color.rgb;

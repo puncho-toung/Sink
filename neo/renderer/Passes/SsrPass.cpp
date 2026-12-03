@@ -80,6 +80,12 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	memset( m_TraceSetInputs, 0, sizeof( m_TraceSetInputs ) );		// TRACK K ( WP-K5 )
 	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
 	m_RenderOrigin.Zero();
+	// K5b form A
+	m_WakeSetInputs[0] = m_WakeSetInputs[1] = NULL;
+	m_WakeFrame[0] = m_WakeFrame[1] = m_WakeFrame[2] = -1;
+	m_WakeCountRead = -1;
+	m_Sleeping = false;
+	m_ResolvedZero = false;
 
 	static const char* passSuffixes[4] = { "_depth0", "_depth", "_color0", "_color" };
 	static const char* passValues[4] = { "0", "1", "2", "3" };
@@ -232,6 +238,27 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		{
 			return;
 		}
+		// K5b form A: the wake test ( PASS 4 ): the depth, the G-buffer and a counter
+		const idList<shaderMacro_t> wakeMacros = { { "PASS", "4" } };
+		m_WakeShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/ssr/ssr_trace", SHADER_STAGE_COMPUTE, "_twake", wakeMacros, true, LAYOUT_DRAW_VERT ) );
+		nvrhi::BindingLayoutDesc wakeDesc;
+		wakeDesc.visibility = nvrhi::ShaderType::Compute;
+		wakeDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),		// _cszBuffer mip 0
+			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),		// _currentNormals
+			nvrhi::BindingLayoutItem::RawBuffer_UAV( 0 )	// the count
+		};
+		m_WakeLayout = m_Device->createBindingLayout( wakeDesc );
+		if( m_WakeShader && m_WakeLayout )
+		{
+			nvrhi::ComputePipelineDesc pipelineDesc;
+			pipelineDesc.bindingLayouts = { m_WakeLayout };
+			pipelineDesc.CS = m_WakeShader;
+			m_WakePipeline = m_Device->createComputePipeline( pipelineDesc );
+		}
+		// ( made at the first wake test: nothing of form A exists while r_ssrIdleSkip is 0 )
 	}
 	// ---- TRACK K end ----
 
@@ -345,6 +372,9 @@ void SsrPass::ReleaseImages()
 	m_NextSet = 0;
 	m_ColorFrame = -1;
 	m_RenderSize[0] = m_RenderSize[1] = 0;
+	m_ResolvedZero = false;
+	m_Sleeping = false;
+	m_WakeCountRead = -1;			// K5b form A: a new map or size counts again before it sleeps
 }
 
 /*
@@ -508,6 +538,12 @@ bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ
 		commandList->clearTextureFloat( m_Trace, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		m_Fresh = false;
+		m_ResolvedZero = true;
+	}
+	if( m_Sleeping )
+	{
+		commandList->endMarker();		// K5b form A: asleep, the pyramid waits
+		return true;
 	}
 	for( int level = 0; level < SSR_DEPTH_LEVELS; level++ )
 	{
@@ -703,11 +739,117 @@ bool SsrPass::Resolve( nvrhi::ICommandList* commandList )
 	commandList->beginMarker( "SSR_Resolve" );
 	nvrhi::ComputeState state;
 	state.pipeline = m_TracePipelines[1];
+	m_ResolvedZero = false;
 	state.bindings = { m_TraceSets[1] };
 	commandList->setComputeState( state );
 	commandList->dispatch( ( m_ViewSize[0] + 7 ) / 8, ( m_ViewSize[1] + 7 ) / 8, 1 );
 	commandList->endMarker();
 	return true;
+}
+
+/*
+========================
+SsrPass::DecideSleep / WakeTest
+
+K5b, form A ( r_ssrIdleSkip ): a view sleeps while the last count of its smooth tagged pixels read back is 0; asleep, the
+pyramid, the trace, the resolve and the chain wait and _ssrResolved holds 0 ( cleared once ), so the tagged draws show the
+probe under the bounded weight, as in a view whose chain is not last frame's. The count is taken in every view that would
+trace, asleep or not: one thread a half-size texel, its start pixel's roughness under the cutoff and not the sky ( the
+trace's own first test ), summed a wave at a time and read back three frames later. A smooth pixel that appears wakes the
+pass three frames later, and the chain it needs one frame after that
+========================
+*/
+void SsrPass::DecideSleep( bool idleSkip )
+{
+	m_Sleeping = idleSkip && m_WakeCountRead == 0;
+	if( !idleSkip )
+	{
+		m_WakeCountRead = -1;
+	}
+}
+
+bool SsrPass::WakeTest( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, int frameIndex )
+{
+	if( !m_WakePipeline || hiZ == NULL || normals == NULL || m_ViewSize[0] < 2 || m_ViewSize[1] < 2 )
+	{
+		return false;
+	}
+	if( !m_WakeCount )
+	{
+		nvrhi::BufferDesc desc;
+		desc.byteSize = 4;
+		desc.canHaveUAVs = true;
+		desc.canHaveRawViews = true;
+		desc.debugName = "SSR Wake Count";
+		desc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+		desc.keepInitialState = true;
+		m_WakeCount = m_Device->createBuffer( desc );
+		nvrhi::BufferDesc stagingDesc;
+		stagingDesc.byteSize = 4;
+		stagingDesc.cpuAccess = nvrhi::CpuAccessMode::Read;
+		stagingDesc.debugName = "SSR Wake Count Staging";
+		stagingDesc.initialState = nvrhi::ResourceStates::CopyDest;
+		stagingDesc.keepInitialState = true;
+		for( int i = 0; i < 3; i++ )
+		{
+			m_WakeStaging[i] = m_Device->createBuffer( stagingDesc );
+		}
+		if( !m_WakeCount || !m_WakeStaging[0] || !m_WakeStaging[1] || !m_WakeStaging[2] )
+		{
+			m_WakeCount = nullptr;
+			return false;
+		}
+	}
+	const int slot = frameIndex % 3;
+	if( m_WakeFrame[slot] >= 0 )
+	{
+		return false;					// its last copy is not read yet
+	}
+	if( !m_WakeSet || m_WakeSetInputs[0] != hiZ || m_WakeSetInputs[1] != normals )
+	{
+		nvrhi::BindingSetDesc setDesc;
+		setDesc.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 0, m_TraceConstants ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, normals ),
+			nvrhi::BindingSetItem::RawBuffer_UAV( 0, m_WakeCount )
+		};
+		m_WakeSet = m_Device->createBindingSet( setDesc, m_WakeLayout );
+		m_WakeSetInputs[0] = hiZ;
+		m_WakeSetInputs[1] = normals;
+		if( !m_WakeSet )
+		{
+			return false;
+		}
+	}
+	const int vw = m_ViewSize[0];
+	const int vh = m_ViewSize[1];
+	constants.viewSize[0] = ( float )vw;
+	constants.viewSize[1] = ( float )vh;
+	constants.viewSize[2] = 1.0f / ( float )vw;
+	constants.viewSize[3] = 1.0f / ( float )vh;
+	constants.viewOrigin[0] = m_ViewOrigin[0];
+	constants.viewOrigin[1] = m_ViewOrigin[1];
+	constants.viewOrigin[2] = ( vw + 1 ) / 2;
+	constants.viewOrigin[3] = ( vh + 1 ) / 2;
+	commandList->writeBuffer( m_TraceConstants, &constants, sizeof( constants ) );
+	commandList->beginMarker( "SSR_WakeTest" );
+	commandList->clearBufferUInt( m_WakeCount, 0 );
+	nvrhi::ComputeState state;
+	state.pipeline = m_WakePipeline;
+	state.bindings = { m_WakeSet };
+	commandList->setComputeState( state );
+	commandList->dispatch( ( constants.viewOrigin[2] + 7 ) / 8, ( constants.viewOrigin[3] + 7 ) / 8, 1 );
+	commandList->copyBuffer( m_WakeStaging[slot], 0, m_WakeCount, 0, 4 );
+	commandList->endMarker();
+	m_WakeFrame[slot] = frameIndex;
+	return true;
+}
+
+bool SsrPass::ResolvedIsZero() const
+{
+	return m_ResolvedZero;
 }
 
 bool SsrPass::ClearResolved( nvrhi::ICommandList* commandList )
@@ -718,6 +860,7 @@ bool SsrPass::ClearResolved( nvrhi::ICommandList* commandList )
 	}
 	commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
+	m_ResolvedZero = true;
 	return true;
 }
 
@@ -1030,6 +1173,20 @@ Three frames after a copy its staging is read ( the frames in flight have retire
 */
 void SsrPass::Poll( int frameIndex )
 {
+	// K5b form A: the newest wake count that is three frames old
+	for( int i = 0; i < 3; i++ )
+	{
+		if( m_WakeFrame[i] >= 0 && frameIndex - m_WakeFrame[i] >= 3 )
+		{
+			const uint32* count = ( const uint32* )m_Device->mapBuffer( m_WakeStaging[i], nvrhi::CpuAccessMode::Read );
+			if( count != NULL )
+			{
+				m_WakeCountRead = ( int )Min( count[0], 0x7fffffffu );
+				m_Device->unmapBuffer( m_WakeStaging[i] );
+			}
+			m_WakeFrame[i] = -1;
+		}
+	}
 	if( m_CensusFrame >= 0 && frameIndex - m_CensusFrame >= 3 )
 	{
 		m_CensusFrame = -1;
@@ -1129,6 +1286,7 @@ idCVar r_ssrDebug( "r_ssrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "
 // ---- TRACK K ( WP-K5 ) ----
 idCVar r_ssrRoughnessCutoff( "r_ssrRoughnessCutoff", "0.6", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "screen-space reflections: a pixel of a tagged material rougher than this keeps its probe reflection; a fade of 0.1 below it hands over ( the owner's floor, 0.6 )", 0.0f, 1.0f );
 idCVar r_ssrTestHitPosition( "r_ssrTestHitPosition", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K5: the trace writes each ray's hit position ( render-origin relative ) and confidence in place of its colour, for ssrDump; the picture is then wrong" );
+idCVar r_ssrIdleSkip( "r_ssrIdleSkip", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections, form A ( the idle skip ): 1 counts each tracing view's smooth tagged pixels and, while the count read back three frames later is 0, lets the pyramid, the trace, the resolve and the colour chain wait ( the reflection then shows the probe for about four frames after a smooth pixel appears ); 0 = always on, as before" );
 idCVar r_ssrTraceSteps( "r_ssrTraceSteps", "48", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections: the most steps of one ray's march; a ray that runs out keeps the probe", 1, 256 );
 // ---- TRACK K end ----
 idCVar r_ssrTestScrub( "r_ssrTestScrub", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K4: the colour chain's first reduction reads a NaN at pixel ( 0, 0 ), +Inf at ( 2, 0 ) and -1 at ( 4, 0 ) of the frame, which its scrub must turn into 0, the ceiling and 0" );

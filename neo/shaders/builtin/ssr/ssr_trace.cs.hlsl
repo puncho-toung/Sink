@@ -71,10 +71,14 @@ Texture2D<float>	t_Depth0	: register( t0 );
 Texture2D<float4>	t_Normals	: register( t2 );
 Texture2D<float4>	t_Trace		: register( t4 );	// _ssrTrace
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Out : register( u0 );	// _ssrResolved
-#else
+#elif PASS == 2
 Texture2D<float4>	t_Trace		: register( t4 );
 Texture2D<float4>	t_Resolved	: register( t5 );
 VK_IMAGE_FORMAT( "rgba8" ) RWTexture2D<float4> u_Out : register( u0 );		// _ssrDebug
+#else	// PASS 4 ( K5b, form A ): the wake test
+Texture2D<float>	t_Depth0	: register( t0 );
+Texture2D<float4>	t_Normals	: register( t2 );
+RWByteAddressBuffer	u_Count		: register( u0 );	// the view's smooth tagged start pixels
 #endif
 // *INDENT-ON*
 
@@ -459,22 +463,18 @@ float4	SsrTrace( int2 h )
 #endif
 
 #if PASS == 1
-float4	SsrResolve( int2 pixel )
+// TRACK K ( K5b, form C ): an 8 x 8 group of view pixels reads the 5 x 5 half-size results round it ( their trace, and their
+// start pixel's normal, roughness and depth ) once into groupshared memory, not four times a pixel; the weights and their
+// order are the same, so the result is the same to the bit. A group none of whose pixels wants a reflection reads nothing
+// more than its own pixels' roughness, as before
+groupshared float4	gs_NormalRoughness[25];
+groupshared float	gs_Depth[25];
+groupshared float4	gs_Trace[25];
+groupshared uint	gs_Wanted;
+
+float4	SsrResolve( int2 pixel, int2 groupBase, float fade, float distance, float3 normal )
 {
 	const float cutoff = g_Ssr.parms0.y;
-	const float4 normalRoughness = SsrLoadNormalRoughness( pixel );
-	const float fade = 1.0 - smoothstep( cutoff - g_Ssr.parms0.z, cutoff, normalRoughness.w );
-	if( !( fade > 0.0 ) )
-	{
-		return float4( 0.0, 0.0, 0.0, 0.0 );		// rough or untagged: nothing more is read
-	}
-	const float z = SsrLoadDepth0( pixel );
-	if( !( z > SSR_DEPTH_FAR ) )
-	{
-		return float4( 0.0, 0.0, 0.0, 0.0 );
-	}
-	const float distance = SSR_Distance( z );
-	const float3 normal = normalRoughness.xyz;
 
 	// the half-size results sit at the view pixels 2h ( centres 2h + 0.5 ): pixel p lies at p / 2 among them
 	const int2 base = pixel >> 1;
@@ -489,17 +489,17 @@ float4	SsrResolve( int2 pixel )
 		{
 			const int2 h = base + int2( i, j );
 			const float wb = ( i == 0 ? 1.0 - f.x : f.x ) * ( j == 0 ? 1.0 - f.y : f.y );
-			const int2 s = h * 2;
-			if( wb <= 0.0 || h.x >= g_Ssr.viewOrigin.z || h.y >= g_Ssr.viewOrigin.w || s.x >= int( g_Ssr.viewSize.x ) || s.y >= int( g_Ssr.viewSize.y ) )
+			const int tile = ( h.y - groupBase.y ) * 5 + ( h.x - groupBase.x );
+			if( wb <= 0.0 )
 			{
 				continue;
 			}
-			const float4 sNormalRoughness = SsrLoadNormalRoughness( s );
+			const float4 sNormalRoughness = gs_NormalRoughness[tile];		// roughness 2 outside the view: skipped below
 			if( !( sNormalRoughness.w < cutoff ) )
 			{
 				continue;							// its ray was never traced: it carries nothing
 			}
-			const float zs = SsrLoadDepth0( s );
+			const float zs = gs_Depth[tile];
 			if( !( zs > SSR_DEPTH_FAR ) )
 			{
 				continue;
@@ -513,7 +513,7 @@ float4	SsrResolve( int2 pixel )
 			{
 				continue;							// not read: 0 x a bad value would still be NaN ( Neon's review, 3 )
 			}
-			sum += t_Trace.Load( int3( h, 0 ) ) * w;
+			sum += gs_Trace[tile] * w;
 			weightSum += w;
 		}
 	}
@@ -522,7 +522,7 @@ float4	SsrResolve( int2 pixel )
 #endif
 
 [numthreads( 8, 8, 1 )]
-void main( uint3 dispatchId : SV_DispatchThreadID )
+void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex )
 {
 	const int2 id = int2( dispatchId.xy );
 #if PASS == 0 || PASS == 3
@@ -532,11 +532,82 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	}
 	u_Out[id] = SsrTrace( id );
 #elif PASS == 1
-	if( id.x >= int( g_Ssr.viewSize.x ) || id.y >= int( g_Ssr.viewSize.y ) )
+	// K5b, form C: every thread reaches each barrier; the pixel's own early-outs are as before
+	if( groupIndex == 0 )
 	{
-		return;
+		gs_Wanted = 0;
 	}
-	u_Out[g_Ssr.viewOrigin.xy + id] = SsrResolve( id );
+	GroupMemoryBarrierWithGroupSync();
+	const bool inView = id.x < int( g_Ssr.viewSize.x ) && id.y < int( g_Ssr.viewSize.y );
+	const float cutoff = g_Ssr.parms0.y;
+	bool wanted = false;
+	float fade = 0.0;
+	float distance = 0.0;
+	float3 normal = float3( 0.0, 0.0, 1.0 );
+	if( inView )
+	{
+		const float4 normalRoughness = SsrLoadNormalRoughness( id );
+		fade = 1.0 - smoothstep( cutoff - g_Ssr.parms0.z, cutoff, normalRoughness.w );
+		if( fade > 0.0 )							// rough or untagged: nothing more is read
+		{
+			const float z = SsrLoadDepth0( id );
+			if( z > SSR_DEPTH_FAR )
+			{
+				wanted = true;
+				distance = SSR_Distance( z );
+				normal = normalRoughness.xyz;
+			}
+		}
+	}
+	if( wanted )
+	{
+		InterlockedOr( gs_Wanted, 1u );
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if( gs_Wanted == 0u )
+	{
+		if( inView )
+		{
+			u_Out[g_Ssr.viewOrigin.xy + id] = float4( 0.0, 0.0, 0.0, 0.0 );
+		}
+		return;									// the whole group: uniform, after the last barrier it reaches
+	}
+	const int2 groupBase = int2( groupId.xy ) * 4;
+	if( groupIndex < 25u )
+	{
+		const int2 h = groupBase + int2( int( groupIndex ) % 5, int( groupIndex ) / 5 );
+		const int2 s = h * 2;
+		float4 tapNormalRoughness = float4( 0.0, 0.0, 1.0, 2.0 );
+		float tapDepth = 0.0;
+		float4 tapTrace = float4( 0.0, 0.0, 0.0, 0.0 );
+		if( h.x < g_Ssr.viewOrigin.z && h.y < g_Ssr.viewOrigin.w && s.x < int( g_Ssr.viewSize.x ) && s.y < int( g_Ssr.viewSize.y ) )
+		{
+			tapNormalRoughness = SsrLoadNormalRoughness( s );
+			tapDepth = SsrLoadDepth0( s );
+			tapTrace = t_Trace.Load( int3( h, 0 ) );
+		}
+		gs_NormalRoughness[groupIndex] = tapNormalRoughness;
+		gs_Depth[groupIndex] = tapDepth;
+		gs_Trace[groupIndex] = tapTrace;
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if( inView )
+	{
+		u_Out[g_Ssr.viewOrigin.xy + id] = wanted ? SsrResolve( id, groupBase, fade, distance, normal ) : float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+#elif PASS == 4
+	// K5b, form A: the trace's first test at its start pixel 2h ( smooth, not the sky ), counted a wave at a time
+	const int2 start = id * 2;
+	bool smooth = false;
+	if( id.x < g_Ssr.viewOrigin.z && id.y < g_Ssr.viewOrigin.w && start.x < int( g_Ssr.viewSize.x ) && start.y < int( g_Ssr.viewSize.y ) )
+	{
+		smooth = SsrLoadNormalRoughness( start ).w < g_Ssr.parms0.y && SsrLoadDepth0( start ) > SSR_DEPTH_FAR;
+	}
+	const uint smoothInWave = WaveActiveCountBits( smooth );
+	if( WaveIsFirstLane() && smoothInWave > 0u )
+	{
+		u_Count.InterlockedAdd( 0, smoothInWave );
+	}
 #else
 	if( id.x >= int( g_Ssr.viewSize.x ) || id.y >= int( g_Ssr.viewSize.y ) )
 	{

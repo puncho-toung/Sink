@@ -175,6 +175,15 @@ public:
 	void					ReleaseImages();
 	void					PrintImages() const;
 	static void				ImagesCommand();		// ssrImages: the back end's pass ( a friend of the back end )
+	// form A, the idle skip ( r_ssrIdleSkip, 0 by default ): a half-size count of the view's smooth tagged pixels, read back
+	// three frames later; while the last count read is 0 the pyramid, the trace, the resolve and the chain wait ----
+	bool					WakeTest( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, int frameIndex );
+	void					DecideSleep( bool idleSkip );		// at the start of a view that traces
+	bool					ResolvedIsZero() const;
+	bool					Sleeping() const
+	{
+		return m_Sleeping;
+	}
 	// ---- TRACK K end ----
 
 	// the colour chain's level sizes ( texels; each level has one more column and row, copies of its last ) and the
@@ -245,6 +254,18 @@ private:
 	nvrhi::TextureHandle			m_Resolved;				// _ssrResolved, RGBA16F, W x H
 	ssrTraceConstants_t				m_LastConstants;		// the debug views' view lanes
 	idVec3							m_RenderOrigin;			// the view's render origin ( ssrDump writes it beside the constants )
+	// K5b form A: the wake test's program, layout, set, counter and its three read-back buffers
+	nvrhi::ShaderHandle				m_WakeShader;
+	nvrhi::ComputePipelineHandle	m_WakePipeline;
+	nvrhi::BindingLayoutHandle		m_WakeLayout;
+	nvrhi::BindingSetHandle			m_WakeSet;
+	nvrhi::ITexture*				m_WakeSetInputs[2];
+	nvrhi::BufferHandle				m_WakeCount;
+	nvrhi::BufferHandle				m_WakeStaging[3];
+	int								m_WakeFrame[3];			// the frame each was copied in, -1 none
+	int								m_WakeCountRead;		// the last count read back, -1 none yet
+	bool							m_Sleeping;
+	bool							m_ResolvedZero;			// _ssrResolved holds 0 since its last clear
 	// ---- TRACK K end ----
 
 	// the images, at the render size they were made for

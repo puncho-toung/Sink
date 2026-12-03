@@ -7023,6 +7023,7 @@ nvrhi::ITexture* idRenderBackend::SupersampleBlitDown( const viewDef_t* _viewDef
 extern idCVar r_ssr;
 extern idCVar r_ssrDebug;
 extern idCVar r_ssrDebugLevel;
+extern idCVar r_ssrIdleSkip;		// K5b, form A
 
 /*
 ==================
@@ -7073,6 +7074,11 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	ssrView = r_ssr.GetBool() && _viewDef->ssrSurfaces;
 	// TRACK K ( WP-K5 ): a device that cannot write the chain traces nothing, so it binds no twin and bounds no weight ( Neon's review, 1 )
 	ssrView = ssrView && ssrPass->ColorSupported();
+	// K5b, form A ( r_ssrIdleSkip ): whether this view sleeps, from the last count read back
+	if( ssrView )
+	{
+		ssrPass->DecideSleep( r_ssrIdleSkip.GetBool() );
+	}
 	ssrCensusView = ssrPass->CensusArmed();
 	// a dump waits for a view that makes the images; a main view without a tagged surface ends it ( Neon's check )
 	if( !ssrView && ssrPass->DumpArmed() )
@@ -7110,6 +7116,12 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 	// sees; subviews and 2D views between do not
 	if( !ssrView )
 	{
+		return;
+	}
+	// K5b, form A: asleep, the chain waits ( the view after the wake finds it stale and draws the probe one frame more )
+	if( ssrPass->Sleeping() )
+	{
+		ssrPass->InvalidateColor();
 		return;
 	}
 	nvrhi::ITexture* frame = SsrFrameTexture( _viewDef );
@@ -7160,7 +7172,8 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	renderLog.OpenMainBlock( MRB_SSR_TRACE );
 	renderLog.OpenBlock( "Render_SsrTrace" );
 	bool traced = false;
-	if( chainValid )
+	const bool idleSkip = r_ssrIdleSkip.GetBool();		// K5b, form A
+	if( chainValid || idleSkip )
 	{
 		ssrTraceConstants_t constants;
 		memset( &constants, 0, sizeof( constants ) );
@@ -7212,10 +7225,18 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		constants.parms2[3] = 0.5f * viewHeight * idMath::Fabs( _viewDef->projectionMatrix[1 * 4 + 1] );
 		constants.parms3[0] = r_ssrTraceSteps.GetInteger();
 
-		ssrPass->SetRenderOrigin( idVec3( float( _viewDef->renderOrigin.x ), float( _viewDef->renderOrigin.y ), float( _viewDef->renderOrigin.z ) ) );
-		traced = ssrPass->TraceAndResolve( commandList, constants, hiZ, normals );
+		// K5b, form A: the count of smooth tagged pixels in every view that would trace; asleep, the trace and the resolve wait
+		if( idleSkip )
+		{
+			ssrPass->WakeTest( commandList, constants, hiZ, normals, tr.frameCount );
+		}
+		if( chainValid && !ssrPass->Sleeping() )
+		{
+			ssrPass->SetRenderOrigin( idVec3( float( _viewDef->renderOrigin.x ), float( _viewDef->renderOrigin.y ), float( _viewDef->renderOrigin.z ) ) );
+			traced = ssrPass->TraceAndResolve( commandList, constants, hiZ, normals );
+		}
 	}
-	if( !traced )
+	if( !traced && !( idleSkip && ssrPass->ResolvedIsZero() ) )		// K5b, form A: asleep, cleared once
 	{
 		ssrPass->ClearResolved( commandList );
 	}

@@ -43,8 +43,13 @@ Texture2D t_SsrResolved : register( t26 VK_DESCRIPTOR_SET( 2 ) );
 	#define SSR_WEIGHT_BOUND 0.9
 #endif
 
-float3 SsrTapSpecular( float2 svPosition, float3 weight, float3 probeOccluded )
+// K5b ( form G ): the tap is read once, before the probe's march, which is skipped where its coverage is 1
+float4 SsrTapLoad( float2 svPosition )
 {
-	const float4 ssr = t_SsrResolved.Load( int3( int2( svPosition ), 0 ) );
+	return t_SsrResolved.Load( int3( int2( svPosition ), 0 ) );
+}
+
+float3 SsrTapSpecularFrom( float4 ssr, float3 weight, float3 probeOccluded )
+{
 	return min( weight, float3( SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND ) ) * ( ssr.rgb + saturate( 1.0 - ssr.a ) * probeOccluded );
 }
