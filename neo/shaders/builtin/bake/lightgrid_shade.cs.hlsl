@@ -31,7 +31,7 @@ StructuredBuffer<uint>			t_LightList		: register( t5 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeLight_t>	t_Lights		: register( t6 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeInter_t>	t_Inters		: register( t10 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<recordLight_t>	t_LightRecords	: register( t11 VK_DESCRIPTOR_SET( 0 ) );
-StructuredBuffer<float4>		t_Additive		: register( t13 VK_DESCRIPTOR_SET( 0 ) );	// bite 8: the trace's additive surfaces
+StructuredBuffer<float4>		t_Additive		: register( t13 VK_DESCRIPTOR_SET( 0 ) );	// bite 8: the trace's additive surfaces [2 x ray]; part E: the filters' slope [2 x ray + 1]
 RWStructuredBuffer<float4>		u_Radiance		: register( u0 VK_DESCRIPTOR_SET( 0 ) );
 RWStructuredBuffer<uint>		u_Counters		: register( u1 VK_DESCRIPTOR_SET( 0 ) );
 
@@ -362,9 +362,11 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				const float4 src = RB_StageColor( S, st, stDx, stDy, -1.0, vcol );
 				radiance = lightsOnly ? radiance * RB_BlendSlope( src, S.image.y ) : RB_Blend( radiance, src, S.image.y );
 			}
+			// part E: the filter surfaces over the hit ( decals: drawn after the surface's own stages, before the additive ones )
+			radiance *= t_Additive[index * 2 + 1].rgb;
 			if( !lightsOnly )
 			{
-				radiance += t_Additive[index].rgb;
+				radiance += t_Additive[index * 2].rgb;
 			}
 			const uint lastLight = surf.lights.x + surf.lights.y;
 			for( uint bi = surf.lights.x; bi < lastLight; bi++ )
@@ -409,16 +411,20 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 #endif
 		}
 #if USE_PBR
-		else if( ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) == 0 )
+		else
 		{
-			radiance += t_Additive[index].rgb;
+			radiance *= t_Additive[index * 2 + 1].rgb;		// part E: the filters over the other pass's colour
+			if( ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) == 0 )
+			{
+				radiance += t_Additive[index * 2].rgb;
+			}
 		}
 #endif
 	}
 #if USE_PBR
 	else if( ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) == 0 )
 	{
-		radiance += t_Additive[index].rgb;		// a miss: the additive surfaces the ray crossed
+		radiance += t_Additive[index * 2].rgb;		// a miss: the additive surfaces the ray crossed
 	}
 	// part D: the fog volumes' far faces, over every ray whose hit lies beyond one ( a miss too )
 	if( bc.extra.y > 0 )

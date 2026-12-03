@@ -17,7 +17,8 @@
 #define RB_MASK_ALPHA		0x02	// visible, alpha-tested ( non-opaque instances: the candidate loop decides; so are casters that spare a light )
 #define RB_MASK_ADDITIVE	0x04	// a translucent surface whose stages only add ( non-opaque )
 #define RB_MASK_CASTER		0x08	// casts shadows
-#define RB_MASK_LEFTOUT		0x10	// part D: a translucent surface the bake does not draw ( RB-2: decals, glass ); only the census looks for it
+#define RB_MASK_LEFTOUT		0x10	// part D: a translucent surface the bake does not draw ( RB-2: lit decals, glass ); only the census looks for it
+#define RB_MASK_FILTER		0x20	// part E: a translucent surface of unlit stages that only multiply what lies below ( stain decals )
 
 #define RB_SHADE_STANDIN	0
 #define RB_SHADE_DISTANCE	1
@@ -50,6 +51,7 @@
 #define RB_COUNT_FRONT		3
 #define RB_COUNT_SHADOW		4
 #define RB_COUNT_ALPHA		5		// candidates the alpha test ( or a spared light ) turned away
+#define RB_COUNT_FILTER		6		// part E: filter surfaces crossed up to a hit
 #define RB_COUNTERS			8
 
 // bakeInter_t flags ( the interaction's .images.w )
@@ -455,6 +457,36 @@ float3 RB_AdditiveColor( bakeSurface_t surf, uint tri, float2 bary, float footpr
 		sum += RB_Blend( float3( 0.0, 0.0, 0.0 ), RB_StageColor( S, st, float2( 0.0, 0.0 ), float2( 0.0, 0.0 ), lod, vcol ), S.image.y );
 	}
 	return sum;
+}
+
+// part E: what a filter surface ( a stain decal ) does to the colour below where a ray crosses it: the product of its stages'
+// slopes ( every stage adds src x 0 or src x dst, so its value at dst 0 is 0 and the stage is slope x dst ). Footprint as the
+// additive surfaces'
+float3 RB_FilterSlope( bakeSurface_t surf, uint tri, float2 bary, float footprint )
+{
+	const uint3 vi = t_TriVerts[tri].xyz;
+	const float3 b = RB_Bary3( bary );
+	const bakeVertex_t v0 = t_Vertexes[vi.x];
+	const bakeVertex_t v1 = t_Vertexes[vi.y];
+	const bakeVertex_t v2 = t_Vertexes[vi.z];
+	const float2 st0 = float2( v0.normalS.w, v0.tangentT.w );
+	const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
+	const float2 st2 = float2( v2.normalS.w, v2.tangentT.w );
+	const float2 st = b.x * st0 + b.y * st1 + b.z * st2;
+	const float4 vcol = b.x * RB_UnpackColor( v0.posColor.w ) + b.y * RB_UnpackColor( v1.posColor.w ) + b.z * RB_UnpackColor( v2.posColor.w );
+	const float worldArea = length( cross( v1.posColor.xyz - v0.posColor.xyz, v2.posColor.xyz - v0.posColor.xyz ) );
+	const float uvArea = abs( ( st1.x - st0.x ) * ( st2.y - st0.y ) - ( st2.x - st0.x ) * ( st1.y - st0.y ) );
+	const float stPerUnit = sqrt( uvArea / max( worldArea, 1e-12 ) );
+	float3 slope = float3( 1.0, 1.0, 1.0 );
+	const uint last = surf.extra.z + surf.extra.w;
+	for( uint i = surf.extra.z; i < last; i++ )
+	{
+		const bakeStage_t S = t_Stages[i];
+		const float scale = max( length( S.s.xy ), length( S.t.xy ) );
+		const float lod = max( log2( max( footprint * stPerUnit * scale * float( S.image.w ), 1e-6 ) ), 0.0 );
+		slope *= RB_BlendSlope( RB_StageColor( S, st, float2( 0.0, 0.0 ), float2( 0.0, 0.0 ), lod, vcol ), S.image.y );
+	}
+	return slope;
 }
 
 // part D: a fog light's colour at P as the capture's view from eye along its face's axis draws it ( linear, alpha the blend's )

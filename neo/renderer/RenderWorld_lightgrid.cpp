@@ -2868,6 +2868,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	bool rayValid = false;			// part D: a probe whose rays hit back faces more than a quarter of the time is marked invalid
 	int rayBatch = 0;				// part D: rayBatch<n>, at most n probes a GPU batch ( gate 6 )
 	idList<int, TAG_RENDER> rayLights;	// part D: rayLight<n>, the light filter ( the world's light def n; repeatable ): those lights alone
+	bool rayNoFilter = false;		// part E: the filter surfaces ( stain decals ) left out, as part D's scene
 	// ---- END TRACK J ----
 
 	bool helpRequested = false;
@@ -3025,6 +3026,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			rayNoShortcut = true;
 		}
+		else if( option.Icmp( "rayNoFilter" ) == 0 )
+		{
+			rayNoFilter = true;		// part E
+		}
 		else if( option.Icmp( "rayValid" ) == 0 )
 		{
 			rayValid = true;
@@ -3080,6 +3085,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " rays : fill the probes' faces by ray queries ( Vulkan, the engine started with +set r_bakeRayTracing 1 ): every light kind, fog and blend lights, the materials' lit and unlit stages; later bounces by the shortcut ( bounce 0's tile kept, the bounce term traced alone )\n" );
 		idLib::Printf( " rayBounceBC6H : a later bounce reads the BC6H atlases a capture reads ( default: the bake's own atlases at full precision )\n" );
 		idLib::Printf( " rayNoShortcut : a later bounce is traced and shaded in full ( shadow rays again ), not by the shortcut\n" );
+		idLib::Printf( " rayNoFilter : the filter surfaces ( stain decals: unlit stages that only multiply what lies below ) are not drawn\n" );
 		idLib::Printf( " rayValid : a probe whose rays hit back faces more than a quarter of the time ( inside a prop or a wall ) is marked invalid; the census is printed either way\n" );
 		idLib::Printf( " rayBatch[num] : at most num probes a GPU batch ( default: as many as fit, up to 32 )\n" );
 		idLib::Printf( " rayLight[num] : the light filter: only the world's light def num ( repeatable ), the lights alone ( no unlit stage, additive surface or fog colour adds ); blend and fog lights always\n" );
@@ -3220,6 +3226,34 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( "Using tiles = direct cosine sum\n" );
 	}
 	idLib::Printf( "Using dirGain = %.3f\n", dirGain );
+	{
+		// part E: the world the bake sees ( a retail map's lights move and flicker with game time: two bakes compare only
+		// in the same world ): the game time and a hash of every light def's origin, axis, colour parms and shader
+		uint32 hash = 2166136261u;
+		int numLights = 0;
+		for( int i = 0; i < tr.primaryWorld->lightDefs.Num(); i++ )
+		{
+			const idRenderLightLocal* ldef = tr.primaryWorld->lightDefs[i];
+			if( ldef == NULL )
+			{
+				continue;
+			}
+			numLights++;
+			const float words[] = { ldef->parms.origin.x, ldef->parms.origin.y, ldef->parms.origin.z, ldef->parms.axis[0].x, ldef->parms.axis[0].y, ldef->parms.axis[1].x,
+									ldef->parms.shaderParms[0], ldef->parms.shaderParms[1], ldef->parms.shaderParms[2], ldef->parms.shaderParms[3]
+								  };
+			const byte* bytes = ( const byte* )words;
+			for( int k = 0; k < ( int )sizeof( words ); k++ )
+			{
+				hash = ( hash ^ bytes[k] ) * 16777619u;
+			}
+			for( const char* c = ( ldef->parms.shader != NULL ) ? ldef->parms.shader->GetName() : ""; *c != '\0'; c++ )
+			{
+				hash = ( hash ^ ( byte )*c ) * 16777619u;		// the name: an address differs from run to run
+			}
+		}
+		idLib::Printf( "bake world: game time %i ms, %i light defs, lights hash %08x\n", tr.primaryView->renderView.time[0], numLights, hash );
+	}
 	// ---- END TRACK J ----
 	idLib::Printf( "Preferred lightGridSize (%i %i %i)\n", ( int )gridSize[0], ( int )gridSize[1], ( int )gridSize[2] );
 
@@ -3338,7 +3372,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		rayBakeLightFilter_t filter;
 		filter.lightDefs = &rayLights;
 		filter.lightsOnly = true;
-		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL ) )
+		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL, !rayNoFilter ) )
 		{
 			R_BakeEnd( true );		// releases whatever the scene made
 			return;

@@ -82,6 +82,7 @@ static const uint32 RB_MASK_ALPHA		= 0x02;
 static const uint32 RB_MASK_ADDITIVE	= 0x04;
 static const uint32 RB_MASK_CASTER		= 0x08;
 static const uint32 RB_MASK_LEFTOUT	= 0x10;	// part D: a translucent surface left out ( RB-2 ); only the census looks for it
+static const uint32 RB_MASK_FILTER	= 0x20;	// part E: a translucent surface whose stages only multiply what lies below ( stain decals )
 
 enum rbVisibility_t
 {
@@ -89,7 +90,8 @@ enum rbVisibility_t
 	RB_VIS_OPAQUE,
 	RB_VIS_ALPHA,
 	RB_VIS_ADDITIVE,
-	RB_VIS_LEFTOUT,		// part D: a translucent surface the bake does not draw ( decals, glass ): the census's decal count only
+	RB_VIS_LEFTOUT,		// part D: a translucent surface the bake does not draw ( lit decals, glass ): the census's decal count only
+	RB_VIS_FILTER,		// part E: a translucent surface of unlit multiplying stages only: drawn over the hit by the trace's filter query
 	RB_VIS_COUNT
 };
 
@@ -112,6 +114,7 @@ static const int RB_COUNT_HITS		= 2;
 static const int RB_COUNT_FRONT		= 3;
 static const int RB_COUNT_SHADOW	= 4;
 static const int RB_COUNT_ALPHA		= 5;
+static const int RB_COUNT_FILTER	= 6;		// part E: filter surfaces the rays crossed before their hits
 
 static const uint32 RB_NO_INDEX		= 0xFFFFFFFFu;
 static const uint32 RB_INTER_PBR	= 1;
@@ -271,6 +274,7 @@ struct rbStats_t
 	int		surfacesDeform;
 	int		surfacesPost;
 	int		surfacesTranslucent;
+	int		surfacesFilter;		// part E: drawn by the filter query ( RB_VIS_FILTER ); with rayNoFilter counted as translucent
 	int		surfacesNoCpuCopy;
 	int		surfacesLod;
 	int		surfacesNotDrawn;
@@ -364,6 +368,7 @@ struct rayBakeState_t
 	uint32							brdfLutImage;		// the BRDF table in the texture table
 	uint32							atlasTableBase;		// the bounce atlases' first slot in the texture table
 	bool							lightsOnly;			// the filter's: the lights alone through the chain
+	bool							drawFilters;		// part E: the filter surfaces drawn ( false: rayNoFilter, part D's scene )
 	float*							bounce0;			// the bounce-0 store ( Mem_Alloc )
 
 	// a batch's buffers, made for the largest batch asked so far
@@ -1322,9 +1327,30 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 							additive = false;
 						}
 					}
+					// part E: a filter ( a stain decal ): every stage unlit, explicit texture coordinates, no program of its own,
+					// added by a blend whose source factor is zero or the destination's colour, so the stage is the colour below
+					// times a slope ( RB_BlendSlope ) and the stages commute: drawn over the hit in any order. A lit decal or
+					// glass stays left out
+					bool filterOnly = rb.drawFilters && shader->GetNumStages() > 0;
+					for( int st = 0; st < shader->GetNumStages() && filterOnly; st++ )
+					{
+						const shaderStage_t* stage = shader->GetStage( st );
+						const uint64 bits = stage->drawStateBits;
+						const uint64 src = bits & GLS_SRCBLEND_BITS;
+						if( stage->lighting != SL_AMBIENT || stage->newStage != NULL || stage->texture.texgen != TG_EXPLICIT || stage->texture.cinematic != NULL ||
+								( src != GLS_SRCBLEND_ZERO && src != GLS_SRCBLEND_DST_COLOR ) || R_RayBakeBlendWord( bits ) < 0 )
+						{
+							filterOnly = false;
+						}
+					}
 					if( additive )
 					{
 						vis = RB_VIS_ADDITIVE;
+					}
+					else if( filterOnly )
+					{
+						vis = RB_VIS_FILTER;
+						stats.surfacesFilter++;
 					}
 					else
 					{
@@ -1469,7 +1495,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				}
 				// a surface no light draws on ( an unlit material ) takes no light, blend lights included ( Interaction.cpp:
 				// the interactions of a surface that does not receive lighting are empty )
-				if( !shader->ReceivesLighting() || vis == RB_VIS_LEFTOUT )	// part D: a left-out surface is never shaded
+				if( !shader->ReceivesLighting() || vis == RB_VIS_LEFTOUT || vis == RB_VIS_FILTER )	// part D: a left-out surface is never shaded; part E: nor a filter
 				{
 					continue;
 				}
@@ -1544,7 +1570,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 R_RayBakeBuildScene
 ==================
 */
-bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter )
+bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters )
 {
 	R_RayBakeRelease( false );
 
@@ -1555,6 +1581,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	memset( &rb.stats, 0, sizeof( rb.stats ) );
+	rb.drawFilters = drawFilters;		// part E: before the CPU side sorts the surfaces
 	rb.gpuKiBBefore = R_RayBakeProcessGpuKiB();
 	rb.gpuKiBPeak = rb.gpuKiBBefore;
 
@@ -1778,6 +1805,11 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 			mask |= RB_MASK_ADDITIVE;
 			flags = nvrhi::rt::InstanceFlags::ForceNonOpaque;
 		}
+		else if( vis == RB_VIS_FILTER )
+		{
+			mask = RB_MASK_FILTER;		// part E: the trace's filter query alone ( translucent: never casts )
+			flags = nvrhi::rt::InstanceFlags::ForceNonOpaque;
+		}
 		if( twoSided )
 		{
 			flags = flags | nvrhi::rt::InstanceFlags::TriangleCullDisable;
@@ -1867,6 +1899,8 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 					s.lightsRecorded, s.lightStageRecords, s.lightMatrixRecords, s.lightsDropped, s.interactions, s.interactionsPbr, s.surfacesAlpha, s.surfacesAlphaMulti, s.surfacesSpare, s.surfacesAniso, s.images, s.imagesNotLoaded );
 	common->Printf( "rays: scene: unlit stages %i drawn; left out: %i of another texgen or a cinematic ( sky, wobble sky, reflection cubes, screen ), %i with a program of their own, %i with a blend the bake does not take ( blend lights' stages too ); blend lights %i; fog lights %i ( drawn: FogPass's form ); %i images refused ( not a plain loaded 2D texture: the fallback )\n",
 					s.stagesUnlit, s.stagesOtherTexgen, s.stagesProgram, s.stagesBlendUnknown, s.lightsBlend, s.lightsFog, s.imagesRefused );
+	common->Printf( "rays: scene: filter surfaces ( stain decals: unlit stages that only multiply ) %i, %s\n", s.surfacesFilter,
+					rb.drawFilters ? "drawn over the hits they cover" : "left out ( rayNoFilter )" );
 	if( printInfo )
 	{
 		for( int c = 0; c < RB_CATEGORIES; c++ )
@@ -1875,7 +1909,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 			{
 				continue;
 			}
-			static const char* visNames[RB_VIS_COUNT] = { "caster-only", "opaque", "alpha", "additive", "left-out" };
+			static const char* visNames[RB_VIS_COUNT] = { "caster-only", "opaque", "alpha", "additive", "left-out", "filter" };
 			common->Printf( "rays: BLAS %2i %-11s %-9s %-9s %-10s %9i triangles %8.2f MB\n", c, visNames[c / 8], ( ( c / 4 ) & 1 ) ? "casting" : "-", ( ( c / 2 ) & 1 ) ? "two-sided" : "culled", ( c & 1 ) ? "non-opaque" : "-",
 							cats[c].tris.Num(), device->getAccelStructMemoryRequirements( rb.blas[c] ).size / ( 1024.0 * 1024.0 ) );
 		}
@@ -2054,7 +2088,7 @@ static void R_RayBakeBatchBuffers( nvrhi::IDevice* device, uint64 rays, uint64 t
 	rb.probeBuffer = R_RayBakeBuffer( device, "RayBake/Probes", rb.batchProbes * sizeof( idVec4 ), sizeof( idVec4 ), false, false, nvrhi::ResourceStates::ShaderResource );
 	rb.hitBuffer = R_RayBakeBuffer( device, "RayBake/Hits", rb.batchRays * 16, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
 	rb.radianceBuffer = R_RayBakeBuffer( device, "RayBake/Radiance", rb.batchRays * 16, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
-	rb.additiveBuffer = R_RayBakeBuffer( device, "RayBake/Additive", rb.batchRays * 16, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
+	rb.additiveBuffer = R_RayBakeBuffer( device, "RayBake/Additive", rb.batchRays * 32, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
 	rb.dummyUavBuffer = R_RayBakeBuffer( device, "RayBake/Unused", 64, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
 	rb.faceBuffer = R_RayBakeBuffer( device, "RayBake/Faces", rb.batchTexels * 8, 8, true, false, nvrhi::ResourceStates::UnorderedAccess );
 	rb.counterBuffer = R_RayBakeBuffer( device, "RayBake/Counters", RB_COUNTERS * sizeof( uint32 ), sizeof( uint32 ), true, false, nvrhi::ResourceStates::UnorderedAccess );
@@ -2301,6 +2335,7 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 				times->frontHits += counts[RB_COUNT_FRONT];
 				times->shadowRays += counts[RB_COUNT_SHADOW];
 				times->alphaRejected += counts[RB_COUNT_ALPHA];
+				times->filterCrossings += counts[RB_COUNT_FILTER];
 				device->unmapBuffer( rb.counterReadback );
 			}
 			times->traceMs += device->getTimerQueryTime( rb.timers[0] ) * 1000.0;
@@ -2589,6 +2624,8 @@ void R_RayBakePrintTimes( const char* label, const rayBakeTimes_t& t, int faceSi
 					label, t.probes, t.batches, faceSize, sub, ( unsigned long long )t.primaryRays, t.primaryRays ? 100.0 * t.hits / t.primaryRays : 0.0,
 					t.hits ? 100.0 * t.frontHits / t.hits : 0.0, ( unsigned long long )t.additiveCandidates, ( unsigned long long )t.shadowRays,
 					t.primaryRays ? ( double )t.shadowRays / t.primaryRays : 0.0, ( unsigned long long )t.alphaRejected );
+	common->Printf( "rays: %s: filter surfaces crossed before a hit %llu ( %.2f %% of primary rays' crossings )\n", label, ( unsigned long long )t.filterCrossings,
+					t.primaryRays ? 100.0 * t.filterCrossings / t.primaryRays : 0.0 );
 	common->Printf( "rays: %s: GPU trace %.1f ms, shade %.1f ms, resolve %.1f ms ( %.1f ms ); wall %.1f ms; %.1f M rays/s by GPU time ( primary and shadow ), %.1f probes/s by wall time\n",
 					label, t.traceMs, t.shadeMs, t.resolveMs, gpuMs, t.wallMs, gpuMs > 0.0 ? rays / ( gpuMs * 1000.0 ) : 0.0, t.wallMs > 0.0 ? t.probes / ( t.wallMs * 0.001 ) : 0.0 );
 	common->Printf( "rays: %s: GPU memory: scene %.2f MB, batch buffers %.2f MB; process %lld KiB before the scene, peak %lld KiB\n",

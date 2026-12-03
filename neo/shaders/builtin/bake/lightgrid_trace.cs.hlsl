@@ -17,7 +17,7 @@
 
 RWStructuredBuffer<uint4>		u_Hits		: register( u0 VK_DESCRIPTOR_SET( 0 ) );	// x triangle ( RB_NO_HIT ), y asuint( t ), z barycentrics as two halves, w additive count | front face << 31
 RWStructuredBuffer<uint>		u_Counters	: register( u1 VK_DESCRIPTOR_SET( 0 ) );
-RWStructuredBuffer<float4>		u_Additive	: register( u2 VK_DESCRIPTOR_SET( 0 ) );	// bite 8: what the additive surfaces before the hit add
+RWStructuredBuffer<float4>		u_Additive	: register( u2 VK_DESCRIPTOR_SET( 0 ) );	// bite 8: [2 x ray] what the additive surfaces before the hit add; part E: [2 x ray + 1] the filters' slope over the hit
 
 [numthreads( 64, 1, 1 )]
 void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
@@ -100,7 +100,26 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		hit.w |= crossed ? RB_HIT_LEFTOUT : 0u;
 	}
 	hit.w |= min( additive, 0x7FFFFFFFu );
-	u_Additive[index] = float4( additiveColor, 0.0 );
+	// part E: the filter surfaces ( stain decals ) over the hit: up to a unit beyond it, as the census looks ( a decal lies on
+	// its wall, drawn there by its polygon offset ), seen from behind culled as in a capture ( a two-sided one's instance
+	// culls nothing ). They multiply, so any order; a miss has nothing below them
+	float3 filterSlope = float3( 1.0, 1.0, 1.0 );
+	uint filters = 0;
+	if( isHit )
+	{
+		RayDesc filterRay = ray;
+		filterRay.TMax = q.CommittedRayT() + 1.0;
+		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> qf;
+		qf.TraceRayInline( t_Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RB_MASK_FILTER, filterRay );
+		while( qf.Proceed() )
+		{
+			filters++;
+			const uint ftri = qf.CandidateInstanceID() + qf.CandidatePrimitiveIndex();
+			filterSlope *= RB_FilterSlope( t_Surfaces[asuint( t_Tris[ftri].w )], ftri, qf.CandidateTriangleBarycentrics(), qf.CandidateTriangleRayT() * bc.parms.z );
+		}
+	}
+	u_Additive[index * 2] = float4( additiveColor, 0.0 );
+	u_Additive[index * 2 + 1] = float4( filterSlope, 0.0 );
 
 	u_Hits[index] = hit;
 
@@ -108,6 +127,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	const uint numFront = WaveActiveCountBits( front );
 	const uint numAdditive = WaveActiveSum( additive );
 	const uint numRejected = WaveActiveSum( rejected );
+	const uint numFilters = WaveActiveSum( filters );
 	const uint numRays = WaveActiveCountBits( true );
 	if( WaveIsFirstLane() )
 	{
@@ -116,5 +136,6 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		InterlockedAdd( u_Counters[RB_COUNT_FRONT], numFront );
 		InterlockedAdd( u_Counters[RB_COUNT_ADDITIVE], numAdditive );
 		InterlockedAdd( u_Counters[RB_COUNT_ALPHA], numRejected );
+		InterlockedAdd( u_Counters[RB_COUNT_FILTER], numFilters );
 	}
 }

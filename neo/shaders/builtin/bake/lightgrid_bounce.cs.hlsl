@@ -27,6 +27,7 @@ StructuredBuffer<bakeLight_t>	t_Lights		: register( t6 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<bakeInter_t>	t_Inters		: register( t10 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<recordLight_t>	t_LightRecords	: register( t11 VK_DESCRIPTOR_SET( 0 ) );
 RWStructuredBuffer<float4>		u_Radiance		: register( u0 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<float4>		t_Additive		: register( t13 VK_DESCRIPTOR_SET( 0 ) );	// part E: [2 x ray + 1] the filter surfaces' slope over the hit
 
 // an area's grid as the ambient pass's parameters give it ( RenderBackend.cpp DrawSingleInteraction's grid branch )
 struct bakeGridArea_t
@@ -311,6 +312,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				const bakeStage_t S = t_Stages[si];
 				slope *= RB_BlendSlope( RB_StageColor( S, st, stDx, stDy, -1.0, vcol ), S.image.y );
 			}
+			slope *= t_Additive[index * 2 + 1].rgb;		// part E: the filter surfaces ( stain decals ) over the hit
 			const uint lastLight = surf.lights.x + surf.lights.y;
 			for( uint bi = surf.lights.x; bi < lastLight; bi++ )
 			{
