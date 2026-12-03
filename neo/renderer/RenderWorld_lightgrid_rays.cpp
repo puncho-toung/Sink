@@ -289,6 +289,7 @@ struct rbStats_t
 	int		surfacesTranslucent;
 	int		surfacesFilter;		// part E: drawn by the filter query ( RB_VIS_FILTER ); with rayNoFilter counted as translucent
 	int		surfacesNoCpuCopy;
+	int		surfacesConditionedOff;	// review stage 1 ( Neon N4 ): opaque or perforated with every stage conditioned off ( drawn as nothing, cast only )
 	int		surfacesLod;
 	int		surfacesNotDrawn;
 	int		byVisibility[RB_VIS_COUNT];
@@ -401,6 +402,7 @@ struct rayBakeState_t
 	nvrhi::BufferHandle				additiveBuffer;		// bite 8: the trace's sum of the additive surfaces before each hit
 	nvrhi::BufferHandle				dummyUavBuffer;		// bite 8: the shades' unused u2
 	nvrhi::TextureHandle			dummyCube;			// part F ( Neon F1 ): the cube slots' stand-in when the scene has no sky cube ( never read )
+	nvrhi::SamplerHandle			zeroAlphaSampler;	// review stage 1 ( Neon N3 ): s3, linear, transparent black beyond the edge ( TR_CLAMP_TO_ZERO_ALPHA )
 	nvrhi::BufferHandle				faceBuffer;
 	nvrhi::BufferHandle				faceReadback;
 	nvrhi::BufferHandle				counterBuffer;
@@ -886,7 +888,12 @@ static uint32 R_RayBakeSamplerCode( idImage* image )
 	{
 		return 0;
 	}
-	return ( desc->addressU == nvrhi::SamplerAddressMode::ClampToBorder || desc->addressU == nvrhi::SamplerAddressMode::Border ) ? 1 : 2;
+	if( desc->addressU == nvrhi::SamplerAddressMode::ClampToBorder || desc->addressU == nvrhi::SamplerAddressMode::Border )
+	{
+		// review stage 1 ( Neon N3 ): TR_CLAMP_TO_ZERO_ALPHA's border is ( 0, 0, 0, 0 ), TR_CLAMP_TO_ZERO's ( 0, 0, 0, 1 )
+		return ( desc->borderColor.a < 0.5f ) ? 3 : 1;
+	}
+	return 2;
 }
 
 static float R_RayBakeImageSize( uint32 index )
@@ -1560,6 +1567,25 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				surfaceParms = generatedParms;
 			}
 			shader->EvaluateRegisters( regs.Ptr(), surfaceParms, view.shaderParms, view.time[parms.timeGroup] * 0.001f, parms.referenceSound );
+			// review stage 1 ( Neon N4 ): an opaque or perforated surface whose every stage is conditioned off draws nothing in
+			// the capture ( FillDepthBufferGeneric's skip, RenderBackend.cpp ), so it is not a visible hit here; it still casts
+			if( vis == RB_VIS_OPAQUE || vis == RB_VIS_ALPHA )
+			{
+				bool anyStageOn = false;
+				for( int st = 0; st < shader->GetNumStages() && !anyStageOn; st++ )
+				{
+					anyStageOn = ( regs[shader->GetStage( st )->conditionRegister] != 0.0f );
+				}
+				if( !anyStageOn )
+				{
+					stats.surfacesConditionedOff++;
+					vis = RB_VIS_NONE;
+					if( !caster )
+					{
+						continue;
+					}
+				}
+			}
 			const uint32 alpha = R_RayBakeAlpha( shader, regs.Ptr(), g.alphas, stats );
 			// an alpha-tested caster that is not drawn, or a caster that spares a light, goes to a non-opaque instance
 			const bool special = ( spares != 0 && caster ) || ( alpha != RB_NO_INDEX && vis == RB_VIS_NONE );
@@ -2161,9 +2187,9 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	const rbStats_t& s = rb.stats;
 	common->Printf( "rays: scene: %i entities, %i static ( %i mirrored ), %i dynamic left out, %i view-only left out\n",
 					s.entities, s.staticEntities, s.mirroredEntities, s.dynamicEntities, s.viewOnlyEntities );
-	common->Printf( "rays: scene: %i surfaces, %i kept ( opaque %i, alpha-tested %i, additive %i, caster only %i, translucent kept for the census only %i; casting %i; two-sided %i, back-sided %i ); left out: deform %i, post-process %i, translucent %i, no CPU copy %i, not drawn %i ( LOD materials %i )\n",
+	common->Printf( "rays: scene: %i surfaces, %i kept ( opaque %i, alpha-tested %i, additive %i, caster only %i, translucent kept for the census only %i; casting %i; two-sided %i, back-sided %i ); left out: deform %i, post-process %i, translucent %i, no CPU copy %i, not drawn %i ( LOD materials %i ), every stage conditioned off %i\n",
 					s.surfaces, s.surfacesKept, s.byVisibility[RB_VIS_OPAQUE], s.byVisibility[RB_VIS_ALPHA], s.byVisibility[RB_VIS_ADDITIVE], s.byVisibility[RB_VIS_NONE], s.byVisibility[RB_VIS_LEFTOUT],
-					s.casterSurfaces, s.twoSidedSurfaces, s.backSidedSurfaces, s.surfacesDeform, s.surfacesPost, s.surfacesTranslucent, s.surfacesNoCpuCopy, s.surfacesNotDrawn, s.surfacesLod );
+					s.casterSurfaces, s.twoSidedSurfaces, s.backSidedSurfaces, s.surfacesDeform, s.surfacesPost, s.surfacesTranslucent, s.surfacesNoCpuCopy, s.surfacesNotDrawn, s.surfacesLod, s.surfacesConditionedOff );
 	common->Printf( "rays: scene: %lld triangles, %lld vertexes, %i instances; %i lights ( shadowing %i, parallel %i, ambient %i; fog and blend lights %i apart ), %i light-list entries ( %.1f a surface )\n",
 					( long long )s.triangles, ( long long )s.vertexes, rb.numInstances, s.lights, s.lightsShadowing, s.lightsParallel, s.lightsAmbient, s.lightsFogBlend,
 					s.lightListEntries, s.surfacesKept > 0 ? s.lightListEntries / ( float )s.surfacesKept : 0.0f );
@@ -2297,6 +2323,7 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 		nvrhi::BindingLayoutItem::Sampler( 0 ),
 		nvrhi::BindingLayoutItem::Sampler( 1 ),
 		nvrhi::BindingLayoutItem::Sampler( 2 ),						// bite 8: linear clamp ( the blend lights )
+		nvrhi::BindingLayoutItem::Sampler( 3 ),						// review stage 1 ( Neon N3 ): transparent black beyond the edge
 		nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 0 ),		// hits ( trace ) or radiance ( shades )
 		nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 1 ),		// counters
 		nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 2 )			// bite 8: the additive surfaces' colour ( trace )
@@ -2407,6 +2434,13 @@ static void R_RayBakeBatchBuffers( nvrhi::IDevice* device, uint64 rays, uint64 t
 	nvrhi::SamplerHandle materialSampler = backEnd.GetCommonPasses().m_AnisotropicWrapSampler;
 	nvrhi::SamplerHandle lightSampler = backEnd.GetCommonPasses().m_LinearBorderSampler;
 	nvrhi::SamplerHandle clampSampler = backEnd.GetCommonPasses().m_LinearClampSampler;
+	if( rb.zeroAlphaSampler == NULL )
+	{
+		// review stage 1 ( Neon N3 ): idImage::CreateSampler's TR_CLAMP_TO_ZERO_ALPHA border, linear as the bake's other samplers
+		nvrhi::SamplerDesc zd;
+		zd.setAllFilters( true ).setAllAddressModes( nvrhi::SamplerAddressMode::ClampToBorder ).setBorderColor( nvrhi::Color( 0.f, 0.f, 0.f, 0.f ) );
+		rb.zeroAlphaSampler = device->createSampler( zd );
+	}
 	for( int pass = 0; pass < 2; pass++ )
 	{
 		nvrhi::BindingSetDesc scene;
@@ -2437,6 +2471,7 @@ static void R_RayBakeBatchBuffers( nvrhi::IDevice* device, uint64 rays, uint64 t
 			nvrhi::BindingSetItem::Sampler( 0, materialSampler ),
 			nvrhi::BindingSetItem::Sampler( 1, lightSampler ),
 			nvrhi::BindingSetItem::Sampler( 2, clampSampler ),
+			nvrhi::BindingSetItem::Sampler( 3, rb.zeroAlphaSampler ),
 			nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, pass == 0 ? rb.hitBuffer : rb.radianceBuffer ),
 			nvrhi::BindingSetItem::StructuredBuffer_UAV( 1, rb.counterBuffer ),
 			nvrhi::BindingSetItem::StructuredBuffer_UAV( 2, pass == 0 ? rb.additiveBuffer : rb.dummyUavBuffer )
@@ -3030,6 +3065,7 @@ void R_RayBakeRelease( bool print )
 	R_RayBakeDrop( rb.additiveBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.dummyUavBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.dummyCube, objects, stillHeld );
+	R_RayBakeDrop( rb.zeroAlphaSampler, objects, stillHeld );
 	R_RayBakeDrop( rb.faceBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.faceReadback, objects, stillHeld );
 	R_RayBakeDrop( rb.counterBuffer, objects, stillHeld );

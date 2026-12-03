@@ -364,6 +364,7 @@ StructuredBuffer<bakeStage_t>	t_Stages	: register( t12 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_Material		: register( s0 VK_DESCRIPTOR_SET( 0 ) );	// the materials' sampler ( the interaction pass's: anisotropic, wrap )
 SamplerState					s_LightBorder	: register( s1 VK_DESCRIPTOR_SET( 0 ) );	// black beyond the edge: the light images ( the interaction pass's s_Lighting, the blend light's ), images that clamp to zero
 SamplerState					s_LinearClamp	: register( s2 VK_DESCRIPTOR_SET( 0 ) );	// images that clamp to their edge
+SamplerState					s_ZeroAlpha		: register( s3 VK_DESCRIPTOR_SET( 0 ) );	// review stage 1 ( Neon N3 ): images that clamp to transparent black ( TR_CLAMP_TO_ZERO_ALPHA )
 
 Texture2D						t_Tex2D[]	: register( t0 VK_DESCRIPTOR_SET( 1 ) );	// every image the bake reads
 
@@ -394,6 +395,10 @@ float4 RB_StageSample( uint image, uint samplerCode, float2 uv, float lod, float
 	if( samplerCode == 2 )
 	{
 		return ( lod >= 0.0 ) ? t_Tex2D[NonUniformResourceIndex( image )].SampleLevel( s_LinearClamp, uv, lod ) : t_Tex2D[NonUniformResourceIndex( image )].SampleGrad( s_LinearClamp, uv, dx, dy );
+	}
+	if( samplerCode == 3 )
+	{
+		return ( lod >= 0.0 ) ? t_Tex2D[NonUniformResourceIndex( image )].SampleLevel( s_ZeroAlpha, uv, lod ) : t_Tex2D[NonUniformResourceIndex( image )].SampleGrad( s_ZeroAlpha, uv, dx, dy );
 	}
 	return ( lod >= 0.0 ) ? t_Tex2D[NonUniformResourceIndex( image )].SampleLevel( s_Material, uv, lod ) : t_Tex2D[NonUniformResourceIndex( image )].SampleGrad( s_Material, uv, dx, dy );
 }
