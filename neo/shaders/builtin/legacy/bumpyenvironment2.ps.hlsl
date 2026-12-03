@@ -166,7 +166,12 @@ bool TraceScreenSpaceRay(
 	// Camera space location of the ray hit
 	out float3 hitPoint,
 
-	out float3 rayDebug )
+	out float3 rayDebug,
+
+	// TRACK K ( review K-b, 4a ): the plane of the surface under the start ( camera space ) and how far in front of it a
+	// sample must lie to count; a sample on that plane is the start's own surface and the march goes on past it
+	float3 planeNormal,
+	float planeTolerance )
 {
 	// TRACK K ( WP-K6 ): camera space looks down -Z, so the near plane is z = -zNear ( reversed-Z, far at infinity: the
 	// projection's z row holds zNear in w ). Upstream compared with +3.0 and '<', true for every visible point: every ray got
@@ -273,11 +278,15 @@ bool TraceScreenSpaceRay(
 	// TRACK K ( WP-K6 ): the loop leaves when its pixel leaves the view ( defect 9: an out-of-bounds load reads depth 0,
 	// which reconstructs to the near plane, so upstream's "sceneZMax != 0" exit never fired )
 	bool inside = true;
+	// TRACK K ( review K-b, 4a ): whether the last sample's depth is the start's own surface. A ray leaving a slope at a low
+	// angle stays within a stride's depth of it for several samples; the loop took that as a hit, the hit was then refused as
+	// a self-hit and the pixel showed the probe, rows apart by the stride's phase: the stripes on blood on a slope
+	bool sceneOnPlane = false;
 	for( float2 P = P0;
 			( ( P.x * stepDir ) <= end ) &&
 			( stepCount < maxSteps ) &&
 			//!IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness ) &&
-			( ( rayZMax < sceneZMax - zThickness ) || ( rayZMin > sceneZMax ) );
+			( ( rayZMax < sceneZMax - zThickness ) || ( rayZMin > sceneZMax ) || sceneOnPlane );
 			P += dP, Q.z += dQ.z, k += dk, stepCount += 1.0 )
 	{
 		hitPixel = permute ? P.yx : P;
@@ -308,7 +317,9 @@ bool TraceScreenSpaceRay(
 		//hitPixel.x = pc.rpWindowCoord.z - hitPixel.x;
 		//hitPixel.y = pc.rpWindowCoord.w - hitPixel.y;
 
-		sceneZMax = ReconstructPositionCS( hitPixel ).z;
+		const float3 scenePoint = ReconstructPositionCS( hitPixel );
+		sceneZMax = scenePoint.z;
+		sceneOnPlane = dot( scenePoint - rayStart, planeNormal ) <= planeTolerance;	// TRACK K ( review K-b, 4a )
 	}
 
 	// ---- TRACK K ( WP-K6 ): a hit found by a stride of several pixels is refined inside its last stride ( four halvings ),
@@ -319,7 +330,7 @@ bool TraceScreenSpaceRay(
 	// the hit one ( the loop tests the ray half a sample ahead ); a point counts as "reached" only within the thickness behind
 	// the depth buffer, so the search cannot settle on a nearer object the ray passed behind; the refined point is checked
 	// once more and the unrefined sample kept where it fails
-	const bool hit = inside && stepCount > 0.0 && IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness );
+	const bool hit = inside && stepCount > 0.0 && !sceneOnPlane && IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness );
 	float hiIndex = stepCount - 1.0;
 	if( hit && stride > 1.0 )
 	{
@@ -332,8 +343,10 @@ bool TraceScreenSpaceRay(
 			const float midIndex = 0.5 * ( loIndex + hiIndex );
 			const float2 midP = P0 + dP * midIndex;
 			const float midZ = ( Q0.z + dQ.z * midIndex ) / ( k0 + dk * midIndex );
-			const float sceneZ = ReconstructPositionCS( permute ? midP.yx : midP ).z;
-			if( midZ <= sceneZ && midZ >= sceneZ - zThickness )
+			const float3 scenePoint = ReconstructPositionCS( permute ? midP.yx : midP );
+			const float sceneZ = scenePoint.z;
+			// TRACK K ( review K-b, 4a ): the start's own surface is not reached
+			if( midZ <= sceneZ && midZ >= sceneZ - zThickness && dot( scenePoint - rayStart, planeNormal ) > planeTolerance )
 			{
 				hiIndex = midIndex;		// at the depth buffer, within the thickness behind it
 			}
@@ -344,8 +357,9 @@ bool TraceScreenSpaceRay(
 		}
 		const float2 endP = P0 + dP * hiIndex;
 		const float endZ = ( Q0.z + dQ.z * hiIndex ) / ( k0 + dk * hiIndex );
-		const float endScene = ReconstructPositionCS( permute ? endP.yx : endP ).z;
-		if( !( endZ <= endScene + 0.5 * zThickness && endZ >= endScene - zThickness ) )
+		const float3 endPoint = ReconstructPositionCS( permute ? endP.yx : endP );
+		const float endScene = endPoint.z;
+		if( !( endZ <= endScene + 0.5 * zThickness && endZ >= endScene - zThickness ) || dot( endPoint - rayStart, planeNormal ) <= planeTolerance )
 		{
 			hiIndex = hitIndex;
 		}
@@ -510,11 +524,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	// the surface under the start ( the G-buffer's normal, in view space ): a ray the bump turns below it would hit that
 	// surface itself; such rays are not traced, and a hit must lie in front of that plane ( on the rig: rows of self-hits,
 	// stripes on blood on a slope )
-	const float3 startNormalRaw = t_ScreenNormals.Load( int3( int2( fragment.position.xy ), 0 ) ).xyz;
-	float3 startNormal = startNormalRaw * 2.0 - 1.0;
-	startNormal = float3( dot3( pc.rpModelViewMatrixX, startNormal ), dot3( pc.rpModelViewMatrixY, startNormal ), dot3( pc.rpModelViewMatrixZ, startNormal ) );
-	const bool hasStartNormal = dot( startNormalRaw, startNormalRaw ) > 1e-4;
-	startNormal = hasStartNormal ? normalize( startNormal ) : viewNormal;
+	// TRACK K ( review K-b, 4a ): the plane is the decal's own geometric normal ( its triangle lies on that surface ), not the
+	// G-buffer's: the surface beneath writes its BUMPED normal there, which tilts the plane by the bump, so self-hits on a
+	// bumped floor passed the test and true hits failed it. The march goes on past samples on this plane
+	const float3 geoNormalWS = normalize( float3( fragment.texcoord2.z, fragment.texcoord3.z, fragment.texcoord4.z ) );
+	const float3 startNormal = normalize( float3( dot3( pc.rpModelViewMatrixX, geoNormalWS ), dot3( pc.rpModelViewMatrixY, geoNormalWS ), dot3( pc.rpModelViewMatrixZ, geoNormalWS ) ) );
+	const float planeTolerance = 1.0 + 0.01 * length( rayStart );
 	if( vDotR <= 0 && startOnSurface && dot( rayDir, startNormal ) > 0.02 )
 	{
 		intersection = TraceScreenSpaceRay(
@@ -527,7 +542,9 @@ void main( PS_IN fragment, out PS_OUT result )
 						   maxDistance,				// max Distance
 						   hitPixel,
 						   hitPoint,
-						   rayDebug );
+						   rayDebug,
+						   startNormal,
+						   planeTolerance );
 	}
 
 	// the hit pixel's own surface ( the ray's point can lie up to the thickness behind it ), not the sky
@@ -536,7 +553,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		hitPoint = ReconstructPositionCS( int2( hitPixel ) );
 		// in front of the start's own plane by more than a unit and a hundredth of the distance, else a self-hit
-		intersection = dot( hitPoint - rayStart, startNormal ) > 1.0 + 0.01 * length( rayStart );
+		intersection = dot( hitPoint - rayStart, startNormal ) > planeTolerance;
 	}
 	if( intersection )
 	{
