@@ -6142,6 +6142,9 @@ static void Cmd_TransitionTest_f( const idCmdArgs& args )
 
 void MapGraphCheck_f( const idCmdArgs& args );
 void CorpseFixture_f( const idCmdArgs& args );
+#if !defined( ID_RETAIL )
+void AASVis_Command_f( const idCmdArgs& args );	//puncho - Phase 2C K5.3 ( ai/AAS_vis.cpp )
+#endif
 
 //puncho start - R1.1: non-retail event census and incremental pool/pass refusal fixtures
 #if !defined( ID_RETAIL )
@@ -6479,6 +6482,9 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "aasStats",				Cmd_AASStats_f,				CMD_FL_GAME,				"shows AAS stats" );
 	cmdSystem->AddCommand( "aasRoute",				Cmd_AASRoute_f,				CMD_FL_GAME,				"prints the route between two AAS areas hop by hop: aasRoute <from> <to> [travel flags]" );	//puncho - R2 widening
 	cmdSystem->AddCommand( "aasPick",				Cmd_AASPick_f,				CMD_FL_GAME,				"the AAS area a point picks and the point pushed into it, for a file of points: aasPick <AAS> <in.csv> <out.csv>" );	//puncho - Phase 2C 2C-8 WP8.1
+#if !defined( ID_RETAIL )
+	cmdSystem->AddCommand( "aasVis",				AASVis_Command_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"the AAS visualizer (aasVis_mode draws; aasVis alone lists the commands): route, area, types, problems, goto, next, prev, dump, pts, monster, anchor, refresh" );	//puncho - Phase 2C K5.3
+#endif
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );
 	cmdSystem->AddCommand( "saveSelected",			Cmd_SaveSelected_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"saves the selected entity to the .map file" );

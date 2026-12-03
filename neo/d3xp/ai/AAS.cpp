@@ -64,6 +64,9 @@ idAASLocal::idAASLocal()
 {
 	file = NULL;
 	router = NULL;	//puncho - R2 router
+#if !defined( ID_RETAIL )
+	vis = NULL;		//puncho - Phase 2C K5.3
+#endif
 	zeroAreaTravelTimes = NULL;	//puncho - R2 widening
 	maxInReach = 0;				//puncho - R2 widening
 	//puncho start - R2 widening: every routing pointer starts NULL. A map load that ends in an error inside
@@ -130,6 +133,9 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 	if( keep )
 	{
 		common->Printf( "Keeping %s\n", file->GetName() );
+#if !defined( ID_RETAIL )
+		VisFree();	//puncho - Phase 2C K5.3: a new game on the kept file: the view floods again when it is next drawn
+#endif
 		RemoveAllObstacles();
 		FlushFlowFields();	//puncho - ai-avoidance (WP-A6, audit M5): the previous game's slots and cells go (its first asks filled them); the routing cache stays, as stock keeps it
 		SetupRouter();	//puncho - R2 router: loaded again on a kept file; it follows the switch and starts from the file's present doors
@@ -196,6 +202,9 @@ void idAASLocal::Shutdown()
 	idScopedLoadSpan freeSpan( SPAN_FREE_AAS );
 	if( file )
 	{
+#if !defined( ID_RETAIL )
+		VisFree();	//puncho - Phase 2C K5.3: it points into the file
+#endif
 		ShutdownRouting();
 		ShutdownWallCache();	//puncho - ai-avoidance (WP-A2)
 		ShutdownFlowFields();	//puncho - ai-avoidance (WP-A6)

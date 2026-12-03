@@ -2049,6 +2049,11 @@ void idGameLocal::MapClear( bool clearClients )
 	locationEntities = NULL;
 }
 
+#if !defined( ID_RETAIL )
+void AASVis_MapShutdown();	//puncho - Phase 2C K5.6 ( ai/AAS_vis_model.cpp )
+void AASVis_FrameEnd();		//puncho - Phase 2C K5.3 ( ai/AAS_vis.cpp )
+#endif
+
 /*
 ===========
 idGameLocal::MapShutdown
@@ -2108,6 +2113,9 @@ void idGameLocal::MapShutdown()
 	}
 	//puncho end
 
+#if !defined( ID_RETAIL )
+	AASVis_MapShutdown();	//puncho - Phase 2C K5.6: the AAS visualizer's fill entity goes with this map's render entities
+#endif
 	if( gameRenderWorld )
 	{
 		// clear any debug lines, text, and polygons
@@ -5151,6 +5159,9 @@ void idGameLocal::RunDebugInfo()
 			}
 		}
 	}
+#if !defined( ID_RETAIL )
+	AASVis_FrameEnd();	//puncho - Phase 2C K5.3: the AAS visualizer's view goes when aas_test names no loaded AAS
+#endif
 
 	if( ai_showObstacleAvoidance.GetInteger() == 2 )
 	{

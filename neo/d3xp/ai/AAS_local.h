@@ -125,6 +125,7 @@ const int MAX_AAS_FLOW_FIELDS = 16;
 //puncho end
 
 class idAASRouter;	//puncho - R2 router (AAS_router.h)
+class idAASVis;		//puncho - Phase 2C K5.3: the AAS visualizer (AAS_vis.cpp)
 class idAASLocal : public idAAS
 {
 public:
@@ -167,10 +168,21 @@ public:
 	virtual void				ShowFlyPath( const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const;
 	virtual bool				FindNearestGoal( aasGoal_t& goal, int areaNum, const idVec3 origin, const idVec3& target, int travelFlags, aasObstacle_t* obstacles, int numObstacles, idAASCallback& callback ) const;
 
+	//puncho start - Phase 2C K5.3: the AAS visualizer ( AAS_vis.cpp; nothing of it in a retail build )
+#if !defined( ID_RETAIL )
+	void						VisFree();				// frees the view: aasVis_mode 0, another AAS shown, the file goes or is kept
+	void						VisCommand( const idCmdArgs& args );
+#endif
+	//puncho end
+
 private:
 	idAASFile* 					file;
 	idStr						name;
 	idAASRouter* 				router;					//puncho - R2 router: this file's baked router; NULL without router files or with aas_router 0
+#if !defined( ID_RETAIL )
+	idAASVis* 					vis;					//puncho - Phase 2C K5.3: the view, allocated when aasVis_mode is set and this AAS is aas_test's; NULL otherwise
+	friend class				idAASVis;				//puncho - Phase 2C K5.3
+#endif
 
 private:	// routing data
 	idRoutingCache***			areaCacheIndex;			// for each area in each cluster the travel times to all other areas in the cluster
@@ -270,6 +282,9 @@ private:	// debug
 	bool						PullPlayer( const idVec3& origin, int toAreaNum ) const;
 	void						RandomPullPlayer( const idVec3& origin ) const;
 	void						ShowPushIntoArea( const idVec3& origin ) const;
+#if !defined( ID_RETAIL )
+	void						VisFrame( const idVec3& origin );	//puncho - Phase 2C K5.3 ( Test )
+#endif
 };
 
 #endif /* !__AAS_LOCAL_H__ */

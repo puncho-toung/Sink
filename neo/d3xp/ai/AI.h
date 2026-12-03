@@ -497,6 +497,12 @@ protected:
 	// navigation
 	idAAS* 					aas;
 	int						travelFlags;
+public:
+	int						GetTravelFlags() const
+	{
+		return travelFlags;	//puncho - Phase 2C K5.3: the AAS visualizer takes a monster's flags ( aasVis monster )
+	}
+protected:
 
 	idMoveState				move;
 	idMoveState				savedMove;

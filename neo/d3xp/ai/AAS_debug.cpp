@@ -582,4 +582,7 @@ void idAASLocal::Test( const idVec3& origin )
 	{
 		ShowPushIntoArea( origin );
 	}
+#if !defined( ID_RETAIL )
+	VisFrame( origin );	//puncho - Phase 2C K5.3: the AAS visualizer ( aasVis_mode; AAS_vis.cpp )
+#endif
 }

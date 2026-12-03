@@ -54,6 +54,7 @@ idCVar aas_fault( "aas_fault", "0", CVAR_TOOL | CVAR_INTEGER, "tests only, not i
 // ( tools/compilers/main.cpp and main_posix.cpp for rbdmap, framework/Common_printf.cpp for the game ); the loop
 // joins its threads and then raises the error itself.
 thread_local int aasParallelThreadDepth = 0;
+extern idCVar aas_visFile;	//puncho - Phase 2C K5.4 ( AASBuild_vis.cpp )
 
 bool AAS_ParallelThreadInLoop()
 {
@@ -880,6 +881,19 @@ bool idAASReach::Reachability_Step_Barrier_WaterJump_WalkOffLedge( int area1num,
 							AddReachabilityToArea( walkOffLedgeReach, area1num );
 							return true;
 						}
+						//puncho start - Phase 2C K5.4: a curtain on the way took this one away; the overlay says where
+						if( recordDropped )
+						{
+							aasDroppedReach_t dropped;
+							dropped.from = area1num;
+							dropped.to = area2num;
+							dropped.start = floor_bestStart;
+							dropped.end = floor_bestEnd;
+							droppedLock.Lock();
+							droppedReaches.Append( dropped );
+							droppedLock.Unlock();
+						}
+						//puncho end
 					}
 				}
 			}
@@ -2371,6 +2385,11 @@ bool idAASReach::Build( const idMapFile* mapFile, idAASFileLocal* file )
 	this->mapFile = mapFile;
 	this->file = file;
 	numReachabilities = 0;
+	//puncho start - Phase 2C K5.4
+	reachCapUsed = MAX_REACH_PER_AREA;
+	recordDropped = aas_visFile.GetBool();
+	droppedReaches.Clear();
+	//puncho end
 
 	common->Printf( "[Reachability]\n" );
 	common->DmapPacifierInfo( "[Reachability]\n" );
@@ -2491,6 +2510,35 @@ bool idAASReach::Build( const idMapFile* mapFile, idAASFileLocal* file )
 
 	PointReachFree();	//puncho - Phase 2C P2.6
 
+	//puncho start - Phase 2C K5.4: one order whatever the threads did
+	std::sort( droppedReaches.Ptr(), droppedReaches.Ptr() + droppedReaches.Num(), []( const aasDroppedReach_t& a, const aasDroppedReach_t& b )
+	{
+		if( a.from != b.from )
+		{
+			return a.from < b.from;
+		}
+		if( a.to != b.to )
+		{
+			return a.to < b.to;
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			if( a.start[k] != b.start[k] )
+			{
+				return a.start[k] < b.start[k];
+			}
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			if( a.end[k] != b.end[k] )
+			{
+				return a.end[k] < b.end[k];
+			}
+		}
+		return false;
+	} );
+	//puncho end
+
 	file->LinkReversedReachability();
 
 	int numPointReach = 0;	//puncho - Phase 2C P2.6
@@ -2540,6 +2588,7 @@ bool idAASReach::Build( const idMapFile* mapFile, idAASFileLocal* file )
 		}
 	}
 	//puncho end - R2 widening
+	reachCapUsed = reachCap;	//puncho - Phase 2C K5.4
 
 	common->Printf( "\r%6d reachabilities\n", numReachabilities );
 	//puncho - Phase 2C P2.6

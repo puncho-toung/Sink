@@ -1081,6 +1081,7 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 		fileSystem->RemoveFile( name );
 		RemoveRouterFiles( name );
 		common->Printf( "aas %s refused: %s not written\n", aasSettings->fileExtension.c_str(), name.c_str() );
+		WriteVisOverlay( name, mapFile, reach, true );	//puncho - Phase 2C K5.4: the overlay still says where
 		delete mapFile;
 		return AAS_BUILD_REFUSED;
 	}
@@ -1131,6 +1132,7 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 		fileSystem->RemoveFile( name );
 		RemoveRouterFiles( name );
 		common->Printf( "aas %s refused: tree depth %d is over %d, %s not written\n", aasSettings->fileExtension.c_str(), treeDepth, MAX_AAS_TREE_DEPTH, name.c_str() );
+		WriteVisOverlay( name, mapFile, reach, true, treeDepth );	//puncho - Phase 2C K5 fix2: a refused depth gets its overlay too, with the reason
 		delete mapFile;
 		return AAS_BUILD_REFUSED;
 	}
@@ -1147,6 +1149,12 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	{
 		const int now = Sys_Milliseconds();
 		DmapPhaseAdd( DP_AAS_WRITE, now - phaseStart );
+	}
+
+	//puncho - Phase 2C K5.4: the AAS visualizer's overlay of the file just written (aas_visFile)
+	if( written )
+	{
+		WriteVisOverlay( name, mapFile, reach, false, treeDepth );	//puncho - Phase 2C K5 fix2: with the tree's depth
 	}
 
 	// delete the map file
@@ -1207,6 +1215,7 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	if( !reach.Build( mapFile, file ) )
 	{
 		common->Printf( "aas %s refused: %s left as it was\n", aasSettings->fileExtension.c_str(), name.c_str() );
+		WriteVisOverlay( name, mapFile, reach, true );	//puncho - Phase 2C K5.4: marked refused; the file beside it is the old one
 		delete mapFile;
 		return AAS_BUILD_REFUSED;
 	}
@@ -1219,6 +1228,13 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	RemoveRouterFiles( name );	//puncho - R2 router: what was made from the old file goes before the file changes
 	//puncho - TC1
 	const bool written = file->Write( name, mapFile->GetGeometryCRC() );
+
+	//puncho - Phase 2C K5.4: the overlay of the file just written (when the file read was optimized, its air areas
+	// have no boxes)
+	if( written )
+	{
+		WriteVisOverlay( name, mapFile, reach, false );
+	}
 
 	// delete the map file
 	delete mapFile;
@@ -1695,6 +1711,7 @@ static void RemoveRouterFiles( const idStr& aasName )
 			common->Warning( "routerMap: %s.rtd was written for the AAS file as it was before this compile; check its area numbers", stem.c_str() );
 		}
 	}
+	AASVis_RemoveOverlay( aasName );	//puncho - Phase 2C K5.4: the AAS visualizer's overlay of the old file goes too (with aas_visFile 0 as well)
 }
 
 /*

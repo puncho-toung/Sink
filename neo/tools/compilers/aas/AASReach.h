@@ -42,6 +42,30 @@ class idAASReach
 
 public:
 	bool					Build( const idMapFile* mapFile, idAASFileLocal* file );
+	//puncho start - Phase 2C K5.4: for the AAS visualizer's overlay (AASBuild_vis.cpp)
+	int						GetReachCap() const
+	{
+		return reachCapUsed;	// the cap Build held the areas to ( on a refusal, the overlay's reachCap )
+	}
+	// the walk-off-ledge reachabilities a cluster portal on the way took away, with aas_visFile 1; sorted
+	typedef struct aasDroppedReach_s
+	{
+		int					from;
+		int					to;
+		idVec3				start;
+		idVec3				end;
+	} aasDroppedReach_t;
+	const idList<aasDroppedReach_t>& GetDroppedReaches() const
+	{
+		return droppedReaches;
+	}
+	//puncho end
+
+private:
+	int						reachCapUsed;		//puncho - Phase 2C K5.4
+	bool					recordDropped;		//puncho - Phase 2C K5.4: aas_visFile at the start of Build
+	idList<aasDroppedReach_t>	droppedReaches;	//puncho - Phase 2C K5.4
+	idSysMutex				droppedLock;		//puncho - Phase 2C K5.4: the pair loop's threads add to droppedReaches
 
 private:
 	const idMapFile* 		mapFile;

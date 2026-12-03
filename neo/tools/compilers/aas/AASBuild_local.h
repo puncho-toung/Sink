@@ -173,6 +173,12 @@ private:	// storing file
 	void					SetSizeEstimate( const idBrushBSP& bsp, idAASFileLocal* file );
 	bool					StoreFile( const idBrushBSP& bsp );
 
+private:	// the AAS visualizer's overlay (Phase 2C K5.4, AASBuild_vis.cpp)
+	void					WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile, const idAASReach& reach, bool refused, int treeDepth = 0 );
+
 };
+
+//puncho - Phase 2C K5.4: deletes <aas file>.aasvis (AASBuild_vis.cpp)
+void						AASVis_RemoveOverlay( const idStr& aasName );
 
 #endif /* !__AASBUILD_LOCAL_H__ */
