@@ -993,10 +993,13 @@ int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, i
 		f.slot[1].Set( l.softness, edgeTop, 0.0f, round ? 1.0f : 0.0f );
 		f.slot[2].Set( l.bottom, l.top, 0.0f, 0.0f );
 		// the edge noise in V4's slot 2: its kind and cell ( V4's 3D noise, the same amount and scale )
-		const bool noisy = ( edgeTop > 0.0f || l.outline > 0.0f ) && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY && l.noiseFreq > 0.0f;
+		// review L-10: where the top noise took the edge noise's keys ( edgeTop 0 here ), the slot is the outline noise alone, at the
+		// outline's cell ( outline_scale ), not the top noise's ( top_noise_scale ): a default placement shaved its sides at 96 units
+		const float freq = ( edgeTop > 0.0f ) ? l.noiseFreq : 1.0f / l.outlineCell;
+		const bool noisy = ( edgeTop > 0.0f || l.outline > 0.0f ) && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY && freq > 0.0f;
 		if( noisy )
 		{
-			const int cells = idMath::ClampInt( 1, 1024, idMath::Ftoi( 1024.0f * l.noiseFreq + 0.5f ) );
+			const int cells = idMath::ClampInt( 1, 1024, idMath::Ftoi( 1024.0f * freq + 0.5f ) );
 			f.slot[3].Set( ( float )l.edgeType, 0.0f, ( float )l.edgeOctaves, ( float )l.edgeMetric );
 			f.slot[4].Set( ( float )cells / 1024.0f, l.edgeGain, 1.0f, l.noiseBias );
 			f.slot[5].Set( 1.0f, ( float )cells, 0.0f, 0.0f );
