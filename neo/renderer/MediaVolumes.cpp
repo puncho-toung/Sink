@@ -65,6 +65,8 @@ extern idCVar r_volumetricFogHeightAlbedo;
 
 // review L-1: both counts are written on the game thread ( Add / Update / FreeMediaDef ) and read by the back end on the main thread
 // ( FroxelMediaScatter, FroxelHasMediaPass ): atomic, so that the back end never reads a def
+static const float MEDIA_MIN_DISTANCE = 0.1f;		// review L-4: the shortest D a volume or an element takes ( V4's FROXEL_MIN_FOG_DISTANCE )
+
 static std::atomic<int>	mediaScatterDefs( 0 );		// live defs with an albedo above 0, in every world ( R_MediaVolumesMayScatter )
 static std::atomic<int>	mediaFallbackDefs( 0 );		// live defs the fallback draws as V4's boxes, in every world ( R_MediaFallbackDefs )
 static int	mediaChangeSerial = 0;		// the last change stamp given ( idRenderMediaLocal::changeCount )
@@ -162,7 +164,7 @@ void idRenderWorldLocal::SetMediaElement( int index, const renderMediaElement_t&
 		return;
 	}
 	renderMediaElement_t e = element;
-	e.distance = Max( e.distance, 0.0f );
+	e.distance = ( e.distance > 0.0f ) ? Max( e.distance, MEDIA_MIN_DISTANCE ) : 0.0f;		// review L-4: no infinite sigma_t; NaN = empty
 	for( int i = 0; i < 3; i++ )
 	{
 		e.albedo[i] = idMath::ClampFloat( 0.0f, 1.0f, e.albedo[i] );
@@ -187,6 +189,9 @@ static void R_MediaDeriveBounds( idRenderMediaLocal* def )
 
 static void R_MediaSanitize( renderMedia_t& m )
 {
+	// review L-4: 5.54 / D overflows float below D = 1.6e-38 ( a script's setDistance ), and inf * 0 is NaN in the kernels; V4's floor
+	// ( FROXEL_MIN_FOG_DISTANCE ). 0 ( a hole ) and NaN give 0
+	m.distance = ( m.distance > 0.0f ) ? Max( m.distance, MEDIA_MIN_DISTANCE ) : 0.0f;
 	m.numLayers = idMath::ClampInt( 0, MAX_MEDIA_LAYERS, m.numLayers );
 	m.placement = idMath::ClampInt( MEDIA_PLACEMENT_NONE, MEDIA_PLACEMENT_BLANKET, m.placement );		// WP-B1
 	m.albedo = idMath::ClampFloat( 0.0f, 1.0f, m.albedo );		// sigma_s never above sigma_t
