@@ -41,6 +41,8 @@ static uint g_rbProjImage;
 static uint g_rbFalloffImage;
 static uint g_rbLightId;
 static uint g_rbShadowRays;
+static float3 g_rbLightBoundsMin;		// review stage 1 ( Carbon C3 ): the light's world bounds, which end a parallel light's shadow ray
+static float3 g_rbLightBoundsMax;
 #define t_DefaultProjection		t_Tex2D[NonUniformResourceIndex( g_rbProjImage )]
 #define t_PointFalloff			t_Tex2D[NonUniformResourceIndex( g_rbFalloffImage )]
 #define t_ProjectedFalloff		t_Tex2D[NonUniformResourceIndex( g_rbFalloffImage )]
@@ -60,10 +62,25 @@ float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight )
 {
 	const float dist = length( toLight );
 	RayDesc sray;
-	sray.Origin = s.position + s.bakeGeomNormal * bc.parms.y;
+	// review stage 1 ( Carbon C2 ): off the surface on the light's side of the triangle's plane ( the geometric normal faces
+	// the probe ): a smooth or bumped normal can face a light the flat triangle faces away from, and a ray started on the
+	// probe's side then met its own triangle ( black facets along the shadow's terminator, where the capture's shadow map is lit )
+	const float3 offN = ( dot( toLight, s.bakeGeomNormal ) >= 0.0 ) ? s.bakeGeomNormal : -s.bakeGeomNormal;
+	sray.Origin = s.position + offN * bc.parms.y;
 	sray.Direction = toLight / max( dist, 1e-4 );
 	sray.TMin = 0.0;
 	sray.TMax = max( dist - bc.parms.y, 0.0 );
+	if( ( L.flags & RLF_PARALLEL ) != 0 )
+	{
+		// review stage 1 ( Carbon C3 ): a parallel light's origin is far along its direction ( 1e9 ); a caster outside the
+		// light's volume casts nothing in the capture ( its interactions are the volume's ), so the ray ends where it leaves it
+		const float3 d = sray.Direction;
+		const float3 invD = float3( abs( d.x ) > 1e-12 ? 1.0 / d.x : 1e12, abs( d.y ) > 1e-12 ? 1.0 / d.y : 1e12, abs( d.z ) > 1e-12 ? 1.0 / d.z : 1e12 );
+		const float3 tA = ( g_rbLightBoundsMin - sray.Origin ) * invD;
+		const float3 tB = ( g_rbLightBoundsMax - sray.Origin ) * invD;
+		const float3 tFar = max( tA, tB );
+		sray.TMax = clamp( min( tFar.x, min( tFar.y, tFar.z ) ), 0.0, sray.TMax );
+	}
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> sq;
 	sq.TraceRayInline( t_Scene, RAY_FLAG_NONE, RB_MASK_CASTER, sray );
 	while( sq.Proceed() )
@@ -346,6 +363,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 					g_rbProjImage = BL.ext.x;
 					g_rbFalloffImage = BL.ext.y;
 					g_rbLightId = BL.ext.z;
+					g_rbLightBoundsMin = BL.boundsMin.xyz;
+					g_rbLightBoundsMax = BL.boundsMax.xyz;
 					lit += LL_EvaluateRecord( rec, s );
 				}
 				radiance += lit;
