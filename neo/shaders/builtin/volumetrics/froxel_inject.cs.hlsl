@@ -138,13 +138,29 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos )
 				{
 					const float2 left = float2( pieces[k].x, min( pieces[k].y, cut.x ) );
 					const float2 right = float2( max( pieces[k].x, cut.y ), pieces[k].y );
-					if( left.y > left.x && numKept < 4 )
+					// review S2-B1: past four pieces the last one widens to the hull of the rest ( the pieces run in order along the ray ): the
+					// excess keeps a winner's gap as fog ( darker ), never drops the fog nearest the segment's end ( lighter )
+					if( left.y > left.x )
 					{
-						kept[ numKept++ ] = left;
+						if( numKept < 4 )
+						{
+							kept[ numKept++ ] = left;
+						}
+						else
+						{
+							kept[3].y = max( kept[3].y, left.y );
+						}
 					}
-					if( right.y > right.x && numKept < 4 )
+					if( right.y > right.x )
 					{
-						kept[ numKept++ ] = right;
+						if( numKept < 4 )
+						{
+							kept[ numKept++ ] = right;
+						}
+						else
+						{
+							kept[3].y = max( kept[3].y, right.y );
+						}
 					}
 				}
 			}
