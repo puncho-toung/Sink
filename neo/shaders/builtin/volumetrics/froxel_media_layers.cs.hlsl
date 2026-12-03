@@ -546,7 +546,12 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	if( debugMode >= 2 )
 	{
 		// M1c: the debug views: the layers' extinction as white fog ( 2 ), or tinted by the edge noise ( 3 )
+#if MEDIA_LAYERS_FIELD
+		// review L-14: a solved slice's layered was rescaled to the whole slice above: its length is the piece's, not the shortened one's
+		const float t = layered.a * ( layerConstants.parms.z / max( ( solve < 1.0 && applyShare > 0.0 ) ? pieceLength : meanLength, 1e-6 ) );
+#else
 		const float t = layered.a * ( layerConstants.parms.z / max( meanLength, 1e-6 ) );
+#endif
 		const float n = ( edgeDebug.y > 0.0 ) ? edgeDebug.x / edgeDebug.y : 0.0;
 		medium = ( debugMode == 2 ) ? t.xxxx : float4( t * saturate( 0.5 + 2.0 * n ), 0.3 * t, t * saturate( 0.5 - 2.0 * n ), t );
 	}

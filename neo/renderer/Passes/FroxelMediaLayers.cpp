@@ -750,7 +750,18 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 					}
 					const double tauPoint = R_MediaLayerOpticalDepth( core, pa, pb, steps, footprintH, footprintV, NULL, NULL, NULL );
 					R_MediaLayerSetLook( tolScale, 64 );
-					const double tauRef = R_MediaLayerOpticalDepth( core, a, b, steps, footprintH, footprintV, NULL, NULL, NULL );
+					// review L-14: the reference over the same pieces as tau ( the whole segment printed a winner's cut as the twin's error )
+					double tauRef = 0.0;
+					for( int pc = 0; pc < numPieces; pc++ )
+					{
+						double pa0[3], pb0[3];
+						for( int i = 0; i < 3; i++ )
+						{
+							pa0[i] = a[i] + pieces[pc][0] * ( b[i] - a[i] );
+							pb0[i] = a[i] + pieces[pc][1] * ( b[i] - a[i] );
+						}
+						tauRef += R_MediaLayerOpticalDepth( core, pa0, pb0, steps, footprintH, footprintV, NULL, NULL, NULL );
+					}
 					R_MediaLayerSetLook( 1.0, 0 );
 					R_MediaLayerSetNoiseOffset( 0.0, 0.0 );
 					refTau += view->elements[idMath::ClampInt( 0, view->numElements - 1, core.element )].sigma.w * tauRef;
@@ -826,6 +837,7 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 					{
 						mediaLayerCore_t core;
 						R_MediaGpuLayerToCore( view->layers[l], core );
+						R_MediaGpuLookToCore( view->layerLook[2 * l], view->layerLook[2 * l + 1], core );		// review L-14: the penumbra and the tail, as the inject reads them
 						core.noise3[0] = MEDIA_NOISE_NONE;		// the mean shape, as the inject's form
 						core.noise1[0] = MEDIA_NOISE_NONE;
 						core.noise2[0] = MEDIA_NOISE_NONE;
