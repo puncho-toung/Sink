@@ -4,8 +4,10 @@
 // along the texel's direction, mips 1..8 the bake's 1,000 GGX samples in today's order ). Every float operation is written
 // out as the CPU writes it ( idVec3's dot, cross, Normalize, operator/=; MapXYSToDirection; R_SampleCubeMapHDR16F_Bilinear )
 // and marked precise, so the compiler may neither reorder nor contract it; the store is F32toF16's truncation in integer
-// operations. What still differs from the CPU: the GPU's division and square root ( Vulkan allows 2.5 ULP ), which can
-// flip a half's last bit or move a sample to the next texel or face now and then ( gate 2 counts it ).
+// operations. The GPU's own division and square root are not correctly rounded ( Vulkan allows 2.5 ULP ) and moved
+// bilinear taps by a last bit, which at mip 0 ( every tap on a texel's centre ) picked the neighbour texel's weight:
+// review J34-r1 replaces both by DivRN and SqrtRN, IEEE round-to-nearest-even in 32-bit integer steps, so every operation
+// here gives the CPU's bits ( review/J34/tools/rn_test.c checks the two against SSE's divss and sqrtss ).
 #include "vulkan.hlsli"
 
 // *INDENT-OFF*
@@ -37,6 +39,117 @@ static const float3 c_CubeAxis[18] =
 static const float c_SmallestNonDenormal = 1.1754944e-38;	// idMath::FLT_SMALLEST_NON_DENORMAL
 static const float c_Infinitum = 1e30;						// idMath::INFINITUM
 
+// review J34-r1: a / b rounded to nearest even as the CPU's divss rounds it, for a normal or zero a and a normal b with a
+// normal quotient ( every division here: components in [-1, 1], denominators of at least 1 / sqrt( 3 ), 1 / | v |^2 near 1,
+// weights from 1e-4 to 1000 ); anything else falls back to the hardware's division. Restoring division of the 24-bit
+// mantissas: 24 quotient bits, a round bit and the remainder as the sticky bit.
+float DivRN( float a, float b )
+{
+	const uint ua = asuint( a );
+	const uint ub = asuint( b );
+	const uint sign = ( ua ^ ub ) & 0x80000000u;
+	const int ea = int( ( ua >> 23 ) & 0xFFu );
+	const int eb = int( ( ub >> 23 ) & 0xFFu );
+	if( ( ua & 0x7FFFFFFFu ) == 0u )
+	{
+		return asfloat( sign );
+	}
+	if( ea == 0 || ea == 255 || eb == 0 || eb == 255 )
+	{
+		return a / b;
+	}
+	uint ma = ( ua & 0x7FFFFFu ) | 0x800000u;
+	const uint mb = ( ub & 0x7FFFFFu ) | 0x800000u;
+	int e = ea - eb + 127;
+	if( ma < mb )
+	{
+		ma <<= 1;
+		e -= 1;
+	}
+	uint q = 0u;
+	uint rem = ma;
+	[unroll]
+	for( int i = 0; i < 25; i++ )
+	{
+		q <<= 1;
+		if( rem >= mb )
+		{
+			rem -= mb;
+			q |= 1u;
+		}
+		rem <<= 1;
+	}
+	uint m = q >> 1;
+	if( ( q & 1u ) != 0u && ( rem != 0u || ( m & 1u ) != 0u ) )
+	{
+		m += 1u;
+	}
+	if( m == 0x1000000u )
+	{
+		m >>= 1;
+		e += 1;
+	}
+	if( e <= 0 || e >= 255 )
+	{
+		return a / b;
+	}
+	return asfloat( sign | ( uint( e ) << 23 ) | ( m & 0x7FFFFFu ) );
+}
+
+// review J34-r1: sqrtf's correctly rounded root of a positive normal x ( digit by digit on the mantissa: 25 root bits, the
+// last one the round bit, the remainder the sticky bit ); 0, denormals and the rest fall back to the hardware's sqrt
+float SqrtRN( float x )
+{
+	const uint ux = asuint( x );
+	const int ex = int( ( ux >> 23 ) & 0xFFu );
+	if( ux == 0u )
+	{
+		return x;
+	}
+	if( ( ux & 0x80000000u ) != 0u || ex == 0 || ex == 255 )
+	{
+		return sqrt( x );
+	}
+	const uint m = ( ux & 0x7FFFFFu ) | 0x800000u;
+	// the radicand m * 2^s, s 25 or 26 so that the exponent left over is even: the radicand in [2^48, 2^50), its root in [2^24, 2^25)
+	const int s = ( ( ( ex - 175 ) & 1 ) == 0 ) ? 25 : 26;
+	uint root = 0u;
+	uint rem = 0u;
+	[unroll]
+	for( int i = 24; i >= 0; i-- )
+	{
+		const int pos = 2 * i - s;
+		const uint pair = ( pos >= 0 ) ? ( ( m >> uint( pos ) ) & 3u ) : ( ( pos == -1 ) ? ( ( m << 1 ) & 3u ) : 0u );
+		rem = ( rem << 2 ) | pair;
+		const uint trial = ( root << 2 ) | 1u;
+		if( rem >= trial )
+		{
+			rem -= trial;
+			root = ( root << 1 ) | 1u;
+		}
+		else
+		{
+			root <<= 1;
+		}
+	}
+	uint mm = root >> 1;
+	int E = 151 + ( ex - 150 - s ) / 2;
+	if( ( root & 1u ) != 0u && ( rem != 0u || ( mm & 1u ) != 0u ) )
+	{
+		mm += 1u;
+	}
+	if( mm == 0x1000000u )
+	{
+		mm >>= 1;
+		E += 1;
+	}
+	if( E <= 0 || E >= 255 )
+	{
+		return sqrt( x );
+	}
+	return asfloat( ( uint( E ) << 23 ) | ( mm & 0x7FFFFFu ) );
+}
+
 // idVec3::operator*( const idVec3& ): x * a.x + y * a.y + z * a.z, left to right
 float Dot3( float3 a, float3 b )
 {
@@ -55,8 +168,8 @@ float3 Normalize3( float3 v )
 	precise float inv = c_Infinitum;
 	if( len2 > c_SmallestNonDenormal )
 	{
-		precise float rcp = 1.0 / len2;
-		inv = sqrt( rcp );
+		precise float rcp = DivRN( 1.0, len2 );
+		inv = SqrtRN( rcp );
 	}
 	precise float3 r = float3( v.x * inv, v.y * inv, v.z * inv );
 	return r;
@@ -81,8 +194,8 @@ float3 TexelDirection( uint x, uint y, uint face, uint size )
 	precise float fx = float( x ) + 0.5;
 	precise float fy = float( y ) + 0.5;
 	precise float fs = float( size );
-	precise float u0 = fx / fs;
-	precise float v0 = fy / fs;
+	precise float u0 = DivRN( fx, fs );
+	precise float v0 = DivRN( fy, fs );
 	precise float u1 = u0 * 2.0;
 	precise float v1 = v0 * 2.0;
 	precise float u = u1 - 1.0;
@@ -158,8 +271,8 @@ float3 SampleBilinear( float3 dir, int size )
 	}
 
 	precise float denom = Dot3( dir, c_CubeAxis[axis * 3 + 0] );
-	precise float fx0 = Dot3( dir, c_CubeAxis[axis * 3 + 1] ) / denom;
-	precise float fy0 = Dot3( dir, c_CubeAxis[axis * 3 + 2] ) / denom;
+	precise float fx0 = DivRN( Dot3( dir, c_CubeAxis[axis * 3 + 1] ), denom );
+	precise float fy0 = DivRN( Dot3( dir, c_CubeAxis[axis * 3 + 2] ), denom );
 	precise float fx = -fx0;
 	precise float fy = -fy0;
 
@@ -279,7 +392,7 @@ void main( uint3 id : SV_DispatchThreadID )
 
 		// outColor /= Max( totalWeight, 1e-4f ): one reciprocal, three multiplies
 		precise float wmax = ( totalWeight > 1e-4 ) ? totalWeight : 1e-4;
-		precise float inva = 1.0 / wmax;
+		precise float inva = DivRN( 1.0, wmax );
 		outColor = float3( outColor.x * inva, outColor.y * inva, outColor.z * inva );
 	}
 
