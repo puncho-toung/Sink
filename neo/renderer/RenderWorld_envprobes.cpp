@@ -1924,7 +1924,13 @@ static int R_EnvprobePrintAreasWithoutGrid( idRenderWorldLocal* world )
 		}
 		const LightGrid& grid = area->lightGrid;
 		const char* why = NULL;
-		if( grid.irradianceImage == NULL )
+		// review J34-r1 ( 4f ): an area thinner than one grid cell has no grid point at all ( SetupLightGrid gives it none,
+		// no bake writes its atlas, and the load then defaults its image ): said so first, since a re-bake cannot change it
+		if( grid.lightGridPoints.Num() == 0 )
+		{
+			why = "no grid points: the area is smaller than one grid cell, and no bake gives it any";
+		}
+		else if( grid.irradianceImage == NULL )
 		{
 			why = "no grid image";
 		}
@@ -1942,7 +1948,7 @@ static int R_EnvprobePrintAreasWithoutGrid( idRenderWorldLocal* world )
 		}
 		if( why != NULL )
 		{
-			common->Printf( "bakeEnvironmentProbes: area %d has no light grid ( %s ): its surfaces add no bounce to the probes\n", a, why );
+			common->Printf( "bakeEnvironmentProbes: area %d has no light grid ( %s ): its world surfaces add no bounce to the probes ( a model reaching an area with a grid takes that grid, as on screen )\n", a, why );
 			count++;
 		}
 	}
@@ -2017,6 +2023,7 @@ void R_MakeAmbientMap( const char* baseName, byte* buffers[6], const char* suffi
 	jobParms->gpuLevels = NULL;
 	jobParms->gpuSums = NULL;
 	jobParms->cpuSums = NULL;
+	jobParms->time = 0;		// review J34-r1: set by the job that runs; a GPU-blurred cube's by the bake
 	// ---- END TRACK J ----
 
 	jobParms->samples = ENVPROBE_RADIANCE_SAMPLES;
@@ -2317,13 +2324,30 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		}
 		else if( option.IcmpPrefix( "dumpFaces" ) == 0 )
 		{
+			// review J34-r1: a switch without its number is refused aloud, not read as 0 ( a mistyped testAbort made its gate
+			// pass by baking to the end )
 			option.StripLeading( "dumpFaces" );
-			dumpFaces = Max( 0, atoi( option ) );
+			if( option.Length() > 0 && idStr::IsNumeric( option.c_str() ) && atoi( option ) >= 0 )
+			{
+				dumpFaces = atoi( option );
+			}
+			else
+			{
+				common->Warning( "bakeEnvironmentProbes: 'dumpFaces%s' is not dumpFaces<probe>; the switch is ignored", option.c_str() );
+			}
 		}
 		else if( option.IcmpPrefix( "testAbort" ) == 0 )
 		{
 			option.StripLeading( "testAbort" );
-			testAbort = atoi( option );
+			if( option.Length() > 0 && idStr::IsNumeric( option.c_str() ) && ( atoi( option ) == 1 || atoi( option ) == 2 ) )
+			{
+				testAbort = atoi( option );
+			}
+			else
+			{
+				common->Printf( "bakeEnvironmentProbes: 'testAbort%s' is not testAbort1 or testAbort2: refused, nothing baked\n", option.c_str() );
+				return;
+			}
 		}
 		// ---- END TRACK J ----
 		else if( option.Icmp( "h" ) == 0 || option.Icmp( "help" ) == 0 )
@@ -2371,6 +2395,14 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 	if( image_highQualityCompression.GetBool() )
 	{
 		common->Printf( "bakeEnvironmentProbes: refused with image_highQualityCompression 1 ( its BC6H encoder is not written and stops the engine )\n" );
+		return;
+	}
+	// review J34-r1: PB-3 fixes a bounce capture's ambient at 1.5 = 3 x 0.5, the screen's at the defaults, but the capture's
+	// direct light is r_lightScale times the light ( only a light-grid bake fixes it at 3, WP-J33's R_LightScaleForView );
+	// at another r_lightScale the bounce and the direct light inside one probe would not keep the screen's proportion
+	if( !noBounce && r_lightScale.GetFloat() != 3.0f )
+	{
+		common->Printf( "bakeEnvironmentProbes: refused with r_lightScale %g: bounce light assumes 3 ( set r_lightScale 3, or bake with noBounce )\n", r_lightScale.GetFloat() );
 		return;
 	}
 	// ---- END TRACK J ----
@@ -2610,7 +2642,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 				{
 					R_EnvprobeDumpFace( baseName, i, drawing, j, floatRGB16F );
 				}
-				stageTime = Sys_Microseconds();
+				stageTime = R_BakeStage( bake, BAKE_STAGE_READBACK_CONVERT, stageTime );	// review J34-r1: the dump inside a stage, moved below
 				if( j == 5 )
 				{
 					// the second drawing's time in one stage of its own
@@ -2760,7 +2792,9 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			}
 			else
 			{
+				const int blurStart = Sys_Milliseconds();
 				blurred = R_EnvprobeBlurRun( bake, buffers, radianceJob, NULL, NULL, stageTime );
+				radianceJob->time = Sys_Milliseconds() - blurStart;	// review J34-r1: no CPU job sets it ( read by the "convolved in" line )
 			}
 			if( !blurred )
 			{
