@@ -1091,7 +1091,7 @@ The switches and the commands ( track K's names, plan row 322; the blood stage's
 ================================================================================================
 */
 
-idCVar r_ssr( "r_ssr", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections: 1 traces them in a main view that shows a material with the keyword ssr ( its roughness in the G-buffer, the nearest-depth pyramid, the trace, the resolve, the forward's tap and the colour chain ); with none in view nothing is recorded. 0 = none: every material draws its probe reflection as before" );
+idCVar r_ssr( "r_ssr", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "screen-space reflections: 1 traces them in a main view that shows a material with the keyword ssr ( its roughness in the G-buffer, the nearest-depth pyramid, the trace, the resolve, the forward's tap and the colour chain ); with none in view nothing is recorded. 0 = none: every material draws its probe reflection as before" );
 idCVar r_ssrDebug( "r_ssrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "screen-space reflections over the view, in a view that traces them: 1 the roughness the G-buffer wrote ( grey; green under the cutoff 0.6; dark blue for 1, an untagged material ), 2 the depth pyramid, 3 the colour chain, at r_ssrDebugLevel; 4 the resolved reflection, 5 its coverage, 6 the half-size trace", 0, 6 );
 // ---- TRACK K ( WP-K5 ) ----
 idCVar r_ssrRoughnessCutoff( "r_ssrRoughnessCutoff", "0.6", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "screen-space reflections: a pixel of a tagged material rougher than this keeps its probe reflection; a fade of 0.1 below it hands over ( the owner's floor, 0.6 )", 0.0f, 1.0f );
