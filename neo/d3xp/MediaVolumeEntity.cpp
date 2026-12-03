@@ -177,7 +177,7 @@ void idMediaVolume::ParseKeys()
 	// WP-B1b: the top noise ( the unified design's 3.6: the detail octaves a placement carries by default, 96 / 48 / 24 units, up to 4
 	// units up and down; the floor stays ). edge_noise, where set, governs the same noise and this is not read
 	const float topNoise = Max( 0.0f, spawnArgs.GetFloat( "top_noise", "4" ) );
-	if( edge <= 0.0f && topNoise > 0.0f && Max( 0.0f, spawnArgs.GetFloat( "distance", "256" ) ) > 0.0f )		// a hole has no top ( Neon's review: nor a share of the noisy budget )
+	if( edge <= 0.0f && topNoise > 0.0f )
 	{
 		l.topNoise = 1;
 		l.edgeTop = 2.0f * topNoise;

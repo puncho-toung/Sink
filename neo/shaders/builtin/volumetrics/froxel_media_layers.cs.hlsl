@@ -182,14 +182,14 @@ bool FroxelBlanketFast( mediaLayerCore_t L, float3 pa, float3 pb, float footprin
 	// stops: Neon's review ), rising by at most a quarter tail; with the top noise also short against its finest octave and the
 	// noise low against the tail ( its factor exp( lift / tail ) varies along the piece )
 	const float finest = L.edge.z * exp2( max( L.noise3.y - 1.0, 0.0 ) );
-	if( tail > 0.0 && zLo > hi + lift + 1e-3 && zHi < hi - lift + 5.54 * tail && zHi - zLo <= 0.25 * tail
-			&& ( L.edge.x <= 0.0 || ( L.edge.x <= 0.25 * tail && length( pb.xy - pa.xy ) * finest <= 0.125 ) ) )
+	if( tail > 0.0 && zLo > max( hi + lift, lo + 0.5 * w ) + 1e-3 && zHi < hi - lift + 5.54 * tail && zHi - zLo <= 0.25 * tail
+			&& ( L.edge.x <= 0.0 || ( uint( L.noise3.x ) == MEDIA_NOISE_FBM && L.edge.x <= 0.25 * tail && length( pb.xy - pa.xy ) * finest <= 0.125 ) ) )
 	{
 		const float3 mid = 0.5 * ( pa + pb );
 		float ceiling = hi;
 		if( L.edge.x > 0.0 )
 		{
-			ceiling += L.edge.x * ( MediaLayerEdgeNoise( L, mid.x, mid.y, footprintH ) - 0.5 + L.edge2.x );
+			ceiling += min( 2.0 * L.shape.w, L.edge.x ) * ( MediaLayerEdgeNoise( L, mid.x, mid.y, footprintH ) - 0.5 + L.edge2.x );		// the core's thin-layer scale ( Neon )
 		}
 		tau = L.span.z * len * exp( -max( mid.z - ceiling, 0.0 ) / tail );
 		return true;
@@ -289,7 +289,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	float solve = 1.0;
 	float applyShare = 1.0;		// the apply's weight of this slice's far face at the surface ( its slice coordinate less the slice's ); 0 = no match
 	float3 pEnd = p1;
-	float3 hitPoint = float3( 0.0, 0.0, -1e30 );		// the centre's surface in the relative frame; none: far below everything
+	float hitT = -1.0;		// the centre's surface along this froxel's piece ( 1 its far end, past 1 beyond it ); < 0 none
 	if( layerConstants.debug.y > 0.0 && froxel.skipParms.x > 0.0 )
 	{
 		const float farthest = t_Columns.Load( int3( froxelId.xy, 0 ) );
@@ -303,7 +303,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			if( denominator * froxel.pixelParms.x > 0.0 && t_SkyMask.Load( pixel ) <= 0.5 )
 			{
 				hit = min( farthest, froxel.pixelParms.x / denominator );
-				hitPoint = froxel.viewOrigin.xyz + hit * ray;
+				hitT = 0.0;		// set below, once the piece is known
 			}
 		}
 		if( hit > nearDepth && hit < farDepth )
@@ -312,6 +312,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			applyShare = ( farthest < farDepth ) ? clamp( FroxelSliceOf( hit, froxel.sliceParms.x, froxel.sliceParms.y ) - float( froxelId.z ), 1.0 / 255.0, 1.0 ) : 0.0;
 			pEnd = lerp( p0, p1, solve );
 		}
+		hitT = ( hitT >= 0.0 && hit > nearDepth ) ? ( hit - nearDepth ) / ( solve * ( farDepth - nearDepth ) ) : -1.0;
 	}
 	const float meanLength = pieceLength * solve;
 #else
@@ -419,7 +420,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const float3 zAxis = vol.frame[2].xyz;
 #if MEDIA_LAYERS_FIELD
 		const float footprintV = min( abs( dot( froxel.viewRight.xyz, zAxis ) ) * size.x + abs( dot( froxel.viewUp.xyz, zAxis ) ) * size.y, layerConstants.parms.w );
-		const float hitZ = ( hitPoint.z > -1e29 ) ? dot( zAxis, hitPoint ) + vol.frame[2].w : -1e30;		// WP-B1b: the centre's surface in the volume's frame
+		const float hitZ = ( hitT >= 0.0 ) ? a.z + hitT * ( b.z - a.z ) : -1e30;		// WP-B1b: the centre's surface in the volume's frame
 #else
 		const float footprintV = min( abs( dot( froxel.viewRight.xyz, zAxis ) ) * size.x + abs( dot( froxel.viewUp.xyz, zAxis ) ) * size.y, layerConstants.parms.w );
 #endif
@@ -439,8 +440,9 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 #if MEDIA_LAYERS_FIELD
 			// WP-B1b: where the centre's surface lies above the layer's top, no ray of the column runs under it: the softness is widened
 			// by at most twice the surface's height above the top ( dry ground just above a mist takes none of it )
-			const float ceilingZ = L.shape.w * ( 2.0 * L.span.y - 1.0 );
-			const float fpV = ( hitZ > ceilingZ ) ? min( footprintV, 2.0 * ( hitZ - ceilingZ ) ) : footprintV;
+			// only on a piece wholly above the top ( a ray from inside the fog up through its top keeps the widening: Neon's review )
+			const float ceilingZ = ( int( L.shape.x ) == MEDIA_SHAPE_BOX ) ? L.shape.w * ( 2.0 * L.span.y - 1.0 ) : max( L.shape.w * ( 2.0 * L.span.y - 1.0 ), 0.0 );
+			const float fpV = ( hitZ > ceilingZ && min( a.z, b.z ) > ceilingZ ) ? min( footprintV, 2.0 * ( hitZ - ceilingZ ) ) : footprintV;
 			if( L.span.z <= 0.0 || FroxelLayerMissesHeight( L, a.z, b.z, fpV ) )
 #else
 			if( L.span.z <= 0.0 || FroxelLayerMissesHeight( L, a.z, b.z, footprintV ) )

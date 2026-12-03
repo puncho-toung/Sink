@@ -111,6 +111,10 @@ static bool R_MediaUsesWorldElements( const renderMedia_t& m )
 // M1c: a volume whose layers have noise ( the budget's count )
 static bool R_MediaHasNoise( const renderMedia_t& m )
 {
+	if( m.placement != MEDIA_PLACEMENT_NONE && m.distance <= 0.0f && !R_MediaUsesWorldElements( m ) )
+	{
+		return false;		// WP-B1b: a hole draws no noise ( Neon's review: it took a slot of the budget )
+	}
 	for( int i = 0; i < m.numLayers; i++ )
 	{
 		const renderMediaLayer_t& l = m.layers[i];
@@ -366,6 +370,7 @@ static void R_MediaTopNoise( renderMediaLayer_t& l, float amount, float cell, in
 	{
 		l.topNoise = 0;
 		l.topDrift = 0.0f;
+		l.edgeTop = 0.0f;
 		return;
 	}
 	l.topNoise = 1;
@@ -1112,7 +1117,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	{
 		cand[numCand].distance = 0.0f;
 		cand[numCand].index = blanket;
-		numCand++;		// the last, past the 64: the noise budget below counts it ( it has no noise ), the GPU buffers hold one more
+		numCand++;		// the last, past the 64: the noise budget below counts it ( one slot where it has top noise ), the GPU buffers hold one more
 	}
 	int numLayers = 0;
 	for( int c = 0; c < numCand; c++ )

@@ -1378,7 +1378,11 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 		{
 			g_MediaDetailOffset.x = MediaLayerEdgeNoise( L, mid.x, mid.y, footprintH ) - MediaLayerEdgeNoise( L, mid.x, mid.y, plan.y );
 		}
+#if MEDIA_LAYERS_FIELD
+		if( g_MediaDetail > 0.0 && MediaLayerHasDensitySlots( L ) && uint( L.noise1.x ) != MEDIA_NOISE_TEST && plan.z > footprintH )		// WP-B1b: the top noise holds the edge noise alone
+#else
 		if( MediaLayerHasDensitySlots( L ) && uint( L.noise1.x ) != MEDIA_NOISE_TEST && plan.z > footprintH )
+#endif
 		{
 			const uint seed = MediaLayerSeed( L ) + 100u;
 			g_MediaDetailOffset.y = MediaDensitySlots( L.noise1, L.shape1, L.noise2, L.shape2, mid, seed, footprintH ) - MediaDensitySlots( L.noise1, L.shape1, L.noise2, L.shape2, mid, seed, plan.z );
