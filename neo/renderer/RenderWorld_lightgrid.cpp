@@ -2113,6 +2113,7 @@ struct rayAreaBounce_t
 	idList<int, TAG_RENDER>*	invalid;	// the area's points rayValid marked ( indexes into lightGridPoints )
 	rayCensus_t*			census;
 	int						areaNum;
+	int*					testBatches;	// part F: the bounce's batches so far, for r_bakeRayTestFail ( Neon F3: no statics )
 };
 
 // an area's probes by rays, in the capture's order and through its stream: jobs made, faces traced in batches of
@@ -2192,20 +2193,11 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 			bool ok = R_RayBakeTrace( origins, numPending, parms, faces, &bake->nonFinitePixels, &times );
 			// part F: the abort's test hook ( r_bakeRayTestFail N ): bounce N's second batch fails after its trace, as a real failure
 			// would, with the bounce's objects made and the bounce-0 store full
-			if( r_bakeRayTestFail.GetInteger() == ab.bounce + 1 )
+			if( ok && ab.testBatches != NULL && r_bakeRayTestFail.GetInteger() == ab.bounce + 1 )
 			{
-				static const bakeContext_t* testBake = NULL;
-				static int testBounce = -1;
-				static int testBatches = 0;
-				if( testBake != bake || testBounce != ab.bounce )
+				if( ++( *ab.testBatches ) == 2 )
 				{
-					testBake = bake;
-					testBounce = ab.bounce;
-					testBatches = 0;
-				}
-				if( ++testBatches == 2 )
-				{
-					common->Printf( "rays: r_bakeRayTestFail %i: bounce %i's batch %i fails here ( a test )\n", r_bakeRayTestFail.GetInteger(), ab.bounce + 1, testBatches );
+					common->Printf( "rays: r_bakeRayTestFail %i: bounce %i's batch %i fails here ( a test )\n", r_bakeRayTestFail.GetInteger(), ab.bounce + 1, *ab.testBatches );
 					ok = false;
 				}
 			}
@@ -2598,6 +2590,12 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 	rayCompareTotals_t tot;
 	memset( &tot, 0, sizeof( tot ) );
 	int probes = 0;
+	idList<byte, TAG_RENDER> targetsDone;		// part F: which rayCompareAt targets were compared
+	targetsDone.SetNum( targets.Num() );
+	for( int t = 0; t < targets.Num(); t++ )
+	{
+		targetsDone[t] = 0;
+	}
 	float* dist = ( float* )Mem_Alloc( size * size * sizeof( float ), TAG_RENDER );
 	byte* band = ( byte* )Mem_Alloc( size * size, TAG_RENDER );
 
@@ -2625,10 +2623,12 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 					}
 					if( targets.Num() > 0 )
 					{
-						if( targets.FindIndex( idVec2i( a, i + j * step1 + k * step2 ) ) < 0 )
+						const int target = targets.FindIndex( idVec2i( a, i + j * step1 + k * step2 ) );
+						if( target < 0 )
 						{
 							continue;
 						}
+						targetsDone[target] = 1;
 						common->Printf( "rays: rayCompare: area %i point %i is the probe at ( %.1f %.1f %.1f )\n", a, i + j * step1 + k * step2, pt.origin.x, pt.origin.y, pt.origin.z );
 					}
 					taken++;
@@ -2852,6 +2852,13 @@ static void R_LightGridRayCompare( const int perArea, const viewDef_t& primary, 
 	Mem_Free( dist );
 	Mem_Free( band );
 	R_BakeRestoreCaptureSwitches( bake );
+	for( int t = 0; t < targets.Num(); t++ )
+	{
+		if( !targetsDone[t] )
+		{
+			common->Printf( "rays: rayCompare: area %i point %i not compared: no such area, point or valid probe\n", targets[t].x, targets[t].y );	// Neon F5
+		}
+	}
 
 	common->Printf( "rays: rayCompare: %i probes, %lld texels: both hit %lld ( within 0.5 %% of the capture's distance %.3f %%, within 2 %% %.3f %% ), capture only %lld ( %.3f %% ), rays only %lld ( %.3f %% ), neither %lld\n",
 					probes, ( long long )totTexels, ( long long )totBoth, totBoth ? 100.0 * totIn05 / totBoth : 0.0, totBoth ? 100.0 * totIn2 / totBoth : 0.0,
@@ -3060,6 +3067,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			else
 			{
 				idLib::Warning( "bakeLightGrids: rayCompareAt takes <area>_<point>, e.g. rayCompareAt1_2316" );
+				helpRequested = true;		// Neon F5: a mistyped compare does not fall through into a bake
 			}
 		}
 		else if( option.IcmpPrefix( "rayCompare" ) == 0 )
@@ -3201,10 +3209,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		common->Printf( "rays: rayFace%i raySub%i; ray directions the job's cube lookup places elsewhere: %i of %i\n", rayFace, raySub, badTexels, 6 * rayFace * rayFace );
 		if( useRays && !rayInfo && rayCompare == 0 )
 		{
-			common->Printf( "rays: %i bounces%s%s%s; sky, wobble-sky and reflection-cube stages and translucent surfaces other than additive ones are not drawn ( RB-2 )\n", bounces,
+			common->Printf( "rays: %i bounces%s%s%s; %sreflection-cube stages and translucent surfaces other than additive and filter ones are not drawn ( RB-2 )\n", bounces,
 							bounces > 1 ? ( rayNoShortcut ? ", later ones traced and shaded in full ( rayNoShortcut )" : ", later ones by the shortcut" ) : "",
 							bounces > 1 ? ( rayBounceBC6H ? ", reading the BC6H atlases ( rayBounceBC6H )" : ", reading the bake's own atlases" ) : "",
-							rayValid ? "; rayValid" : "" );
+							rayValid ? "; rayValid" : "", rayNoSky ? "sky stages ( rayNoSky ), " : "" );
 		}
 	}
 	// ---- END TRACK J ----
@@ -3535,6 +3543,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		// D5 is the last bounce's only: an earlier bounce has not seen the room yet
 		bake->activeDirGain = ( bounce == bounces - 1 ) ? dirGain : 1.0f;
 		// ---- END TRACK J ----
+		int rayTestBatches = 0;		// TRACK J ( WP-J33 ) part F: r_bakeRayTestFail's count of this bounce's batches
 		// ---- TRACK J ( WP-J33 ): a later bounce by rays reads the bounce before's atlases; bounce 0 at raySub, later ones at 1 ----
 		if( useRays )
 		{
@@ -3660,6 +3669,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				ab.invalid = &rayInvalid[a];
 				ab.census = &census;
 				ab.areaNum = a;
+				ab.testBatches = &rayTestBatches;
 				R_LightGridRayArea( area, gridStep, lgStream, bake, streamJobs, numThreads, rayParms, progressBar, rayTimes, stageTime, ab );
 			}
 			else

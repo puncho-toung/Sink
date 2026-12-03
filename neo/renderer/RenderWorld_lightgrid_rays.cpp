@@ -396,6 +396,7 @@ struct rayBakeState_t
 	nvrhi::BufferHandle				radianceBuffer;
 	nvrhi::BufferHandle				additiveBuffer;		// bite 8: the trace's sum of the additive surfaces before each hit
 	nvrhi::BufferHandle				dummyUavBuffer;		// bite 8: the shades' unused u2
+	nvrhi::TextureHandle			dummyCube;			// part F ( Neon F1 ): the cube slots' stand-in when the scene has no sky cube ( never read )
 	nvrhi::BufferHandle				faceBuffer;
 	nvrhi::BufferHandle				faceReadback;
 	nvrhi::BufferHandle				counterBuffer;
@@ -799,21 +800,25 @@ static int R_RayBakeCube( idImage* image )
 	{
 		return index;
 	}
+	if( rb.cubes.Num() >= RB_CUBE_SLOTS )
+	{
+		return -1;		// Neon F4: before a fifth cube is loaded for nothing
+	}
 	if( !image->IsLoaded() )
 	{
 		rb.stats.imagesNotLoaded++;
 		image->ActuallyLoadImage( false, rb.cmd );
 	}
 	const idImageOpts& opts = image->GetOpts();
-	if( !image->IsLoaded() || image->GetTextureHandle() == NULL || opts.textureType != DTT_CUBIC || opts.isRenderTarget || rb.cubes.Num() >= RB_CUBE_SLOTS )
+	if( !image->IsLoaded() || image->GetTextureHandle() == NULL || opts.textureType != DTT_CUBIC || opts.isRenderTarget || image->GetTextureHandle()->getDesc().dimension != nvrhi::TextureDimension::TextureCube )
 	{
 		return -1;
 	}
 	return rb.cubes.Append( image );
 }
 
-// part F: the texture of a cube slot; an unused slot names the first cube, or the engine's default irradiance cube ( a cube
-// of the image manager's, loaded by R_RayBakeBuildScene ), never read
+// part F: the texture of a cube slot; an unused slot names the first cube, or the bake's own stand-in cube ( made by
+// R_RayBakeBuildScene ), never read
 static nvrhi::ITexture* R_RayBakeCubeSlot( int slot )
 {
 	if( slot < rb.cubes.Num() )
@@ -824,7 +829,7 @@ static nvrhi::ITexture* R_RayBakeCubeSlot( int slot )
 	{
 		return rb.cubes[0]->GetTextureHandle();
 	}
-	return globalImages->defaultUACIrradianceCube->GetTextureHandle();
+	return rb.dummyCube;
 }
 
 // the texture table's index of an image; an image the map's load did not load is loaded here, on the bake's list
@@ -1693,7 +1698,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			if( vis != RB_VIS_NONE && vis != RB_VIS_LEFTOUT && !shader->IsPortalSky() )	// part D: nor a left-out one
 			{
 				// part F: sky stages only on a surface the shade colours itself ( an additive or filter surface's stages are summed
-				// or multiplied in the trace, which has no cube slots )
+				// or multiplied in the trace by RB_AdditiveColor and RB_FilterSlope, which read 2D stages only )
 				R_RayBakeUnlitStages( shader, regs.Ptr(), parms, view, vis == RB_VIS_OPAQUE || vis == RB_VIS_ALPHA, g.stages, stats );
 			}
 			rs.numStage = g.stages.Num() - rs.firstStage;
@@ -1778,10 +1783,25 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	R_RayBakeGather( world, view, cats, g, rb.stats, filter );
 	// part D: the BRDF table the bounce reads ( ambient_lightgrid_IBL's t_BrdfLut ), the fog lights, the light filter
 	rb.brdfLutImage = R_RayBakeImage( globalImages->brdfLutImage, globalImages->whiteImage );
-	// part F: the cube slots' stand-in when the scene has no sky cube, loaded while the list is open
-	if( rb.cubes.Num() == 0 && !globalImages->defaultUACIrradianceCube->IsLoaded() )
+	// part F ( Neon F1 ): the cube slots' stand-in when the scene has no sky cube: a 1 x 1 cube of the bake's own, never read
+	// ( an engine image could fall back to a 2D default and break the slots' cube view )
+	if( rb.cubes.Num() == 0 )
 	{
-		globalImages->defaultUACIrradianceCube->ActuallyLoadImage( false, rb.cmd );
+		nvrhi::TextureDesc cd;
+		cd.width = 1;
+		cd.height = 1;
+		cd.arraySize = 6;
+		cd.dimension = nvrhi::TextureDimension::TextureCube;
+		cd.format = nvrhi::Format::RGBA8_UNORM;
+		cd.debugName = "RayBake/StandInCube";
+		cd.initialState = nvrhi::ResourceStates::ShaderResource;
+		cd.keepInitialState = true;
+		rb.dummyCube = device->createTexture( cd );
+		if( rb.dummyCube == NULL )
+		{
+			common->Printf( "rays: the stand-in cube could not be made\n" );
+			return false;
+		}
 	}
 	rb.numFogs = g.fogs.Num();
 	rb.numAreas = world->NumAreas();
@@ -2833,7 +2853,7 @@ void R_RayBakeRelease( bool print )
 	bool any = rb.cmd != NULL || rb.bouncePipeline != NULL || rb.tlas != NULL || rb.sceneLayout != NULL || rb.tableLayout != NULL || rb.table != NULL || rb.resolveLayout != NULL || rb.constantBuffer != NULL ||
 			   rb.vertexBuffer != NULL || rb.indexBuffer != NULL || rb.triBuffer != NULL || rb.surfaceBuffer != NULL || rb.lightListBuffer != NULL || rb.lightBuffer != NULL ||
 			   rb.triVertBuffer != NULL || rb.vertexAttribBuffer != NULL || rb.interBuffer != NULL || rb.alphaBuffer != NULL || rb.recordBuffer != NULL || rb.stageBuffer != NULL ||
-			   rb.hitBuffer != NULL || rb.radianceBuffer != NULL || rb.additiveBuffer != NULL || rb.faceBuffer != NULL || rb.images.Num() > 0 ||
+			   rb.hitBuffer != NULL || rb.radianceBuffer != NULL || rb.additiveBuffer != NULL || rb.faceBuffer != NULL || rb.images.Num() > 0 || rb.cubes.Num() > 0 || rb.dummyCube != NULL ||
 			   rb.fogBuffer != NULL || rb.gridAreaBuffer != NULL || rb.surfaceAreaBuffer != NULL || rb.bounceAtlases.Num() > 0 || rb.bounce0 != NULL;
 	for( int c = 0; c < RB_CATEGORIES; c++ )
 	{
@@ -2904,6 +2924,7 @@ void R_RayBakeRelease( bool print )
 	R_RayBakeDrop( rb.radianceBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.additiveBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.dummyUavBuffer, objects, stillHeld );
+	R_RayBakeDrop( rb.dummyCube, objects, stillHeld );
 	R_RayBakeDrop( rb.faceBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.faceReadback, objects, stillHeld );
 	R_RayBakeDrop( rb.counterBuffer, objects, stillHeld );

@@ -359,7 +359,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			for( uint si = surf.extra.z; si < lastStage; si++ )
 			{
 				const bakeStage_t S = t_Stages[si];
-				const float4 src = RB_HitStageColor( S, st, stDx, stDy, vcol, P - origin, dPdx, dPdy );		// part F: a sky stage by its cube
+				const float4 src = RB_HitStageColor( S, st, stDx, stDy, vcol, dirRaw, RB_FaceDirectionRaw( side, fx + step, fy, faceSize ) - dirRaw, RB_FaceDirectionRaw( side, fx, fy + step, faceSize ) - dirRaw );		// part F: a sky stage by its cube
 				radiance = lightsOnly ? radiance * RB_BlendSlope( src, S.image.y ) : RB_Blend( radiance, src, S.image.y );
 			}
 			// part E: the filter surfaces over the hit ( decals: drawn after the surface's own stages, before the additive ones )

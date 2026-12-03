@@ -440,8 +440,11 @@ float4 RB_StageColor( bakeStage_t S, float2 st, float2 stDx, float2 stDy, float 
 
 // part F: a sky stage's colour as skybox.ps / wobblesky.ps form it: the cube along the texcoord, to linear ( clamped, the
 // alpha too ), THEN times the colour ( sky box: rpColor, the vertex colour parms ( 0, 1 ); wobble sky: the vertex colour by
-// the stage's parms, colour 1 ). toHit = P - the probe ( the capture's view origin ), dPdx / dPdy its change across one
-// sub-ray ( the capture's pixel derivatives of that interpolant ); the rows turn them into the cube's frame
+// the stage's parms, colour 1 ). The capture's texcoord is P - the probe ( its view origin ) and its pixel derivatives that
+// vector's change on the surface's plane; a cube's direction and its projected derivatives do not change when the vector is
+// scaled or moved along itself, so the ray's own unnormalised direction ( toHit ) and its change across one sub-ray
+// ( dPdx, dPdy ) give the same lookup without the hit's distance or plane ( Neon F2: no 0 / 0 at t = 0, no grazing blow-up );
+// the rows turn them into the cube's frame
 float4 RB_SkyStageColor( bakeStage_t S, float3 toHit, float3 dPdx, float3 dPdy, float4 vcol )
 {
 	const float3 dir = float3( dot( S.s.xyz, toHit ), dot( S.t.xyz, toHit ), dot( S.cube.xyz, toHit ) );
