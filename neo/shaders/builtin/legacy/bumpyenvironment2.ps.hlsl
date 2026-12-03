@@ -174,8 +174,8 @@ bool TraceScreenSpaceRay(
 	const float nearPlaneZ = -abs( pc.rpProjectionMatrixZ.w );
 
 	// Clip to the near plane
-	float rayLength = ( ( rayStart.z + rayDir.z * maxDistance ) > nearPlaneZ ) ?
-					  ( nearPlaneZ - rayStart.z ) / rayDir.z : maxDistance;
+	float rayLength = ( rayDir.z > 1e-6 && ( rayStart.z + rayDir.z * maxDistance ) > nearPlaneZ ) ?
+					  max( ( nearPlaneZ - rayStart.z ) / rayDir.z, 0.0 ) : maxDistance;
 
 	//float rayLength = 10000;
 	float4 rayEnd = float4( rayStart + rayDir * rayLength, 1.0 );
@@ -315,11 +315,17 @@ bool TraceScreenSpaceRay(
 	// so that a reflected edge does not move in steps of the stride; the hit sample is h = stepCount - 1 ( the loop counts
 	// after each body ), the sample before it lay in front of the depth buffer. Positions along the line are linear in the
 	// sample index: P, Q and k are P0 + i dP, Q0 + i dQ, k0 + i dk ----
-	const bool hit = inside && IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness );
+	// Neon's review, 3: no step taken is no hit; the crossing lies between the sample before ( in front ) and half a sample past
+	// the hit one ( the loop tests the ray half a sample ahead ); a point counts as "reached" only within the thickness behind
+	// the depth buffer, so the search cannot settle on a nearer object the ray passed behind; the refined point is checked
+	// once more and the unrefined sample kept where it fails
+	const bool hit = inside && stepCount > 0.0 && IntersectsDepthBuffer( sceneZMax, rayZMin, rayZMax, zThickness );
 	float hiIndex = stepCount - 1.0;
 	if( hit && stride > 1.0 )
 	{
+		const float hitIndex = hiIndex;
 		float loIndex = max( hiIndex - 1.0, -jitter );
+		hiIndex = hiIndex + 0.5;
 		[loop]
 		for( int r = 0; r < 4; r++ )
 		{
@@ -327,14 +333,21 @@ bool TraceScreenSpaceRay(
 			const float2 midP = P0 + dP * midIndex;
 			const float midZ = ( Q0.z + dQ.z * midIndex ) / ( k0 + dk * midIndex );
 			const float sceneZ = ReconstructPositionCS( permute ? midP.yx : midP ).z;
-			if( midZ <= sceneZ )
+			if( midZ <= sceneZ && midZ >= sceneZ - zThickness )
 			{
-				hiIndex = midIndex;		// at or behind the depth buffer
+				hiIndex = midIndex;		// at the depth buffer, within the thickness behind it
 			}
 			else
 			{
 				loIndex = midIndex;
 			}
+		}
+		const float2 endP = P0 + dP * hiIndex;
+		const float endZ = ( Q0.z + dQ.z * hiIndex ) / ( k0 + dk * hiIndex );
+		const float endScene = ReconstructPositionCS( permute ? endP.yx : endP ).z;
+		if( !( endZ <= endScene + 0.5 * zThickness && endZ >= endScene - zThickness ) )
+		{
+			hiIndex = hitIndex;
 		}
 	}
 	const float2 hitP = P0 + dP * hiIndex;
@@ -368,7 +381,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	localNormal = float3( bump.wy, 0.0f );
 #endif
 	// RB end
-	localNormal.z = sqrt( 1.0f - dot3( localNormal, localNormal ) );
+	localNormal.z = sqrt( max( 0.0f, 1.0f - dot3( localNormal, localNormal ) ) );	// TRACK K ( WP-K6 ): no NaN ( Neon's review, 1 )
 
 	float3 globalNormal;
 
@@ -384,11 +397,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		float3 screenNormalWS = ( 2.0 * t_ScreenNormals.Load( int3( int2( fragment.position.xy ), 0 ) ).rgb ) - 1.0;
 		const float screenLength = length( screenNormalWS );
-		if( screenLength > 1e-4 )
+		// the rows hold the world x, y and z of T, B and N; taken as orthonormal, their transpose takes world to tangent space.
+		// Where the surface beneath faces away from the decal's frame ( a corner, an edge pixel ) the decal keeps its own
+		const float3 baseTangent = fragment.texcoord2 * screenNormalWS.x + fragment.texcoord3 * screenNormalWS.y + fragment.texcoord4 * screenNormalWS.z;
+		if( screenLength > 1e-4 && baseTangent.z > 1e-4 * screenLength )
 		{
-			screenNormalWS /= screenLength;
-			// the rows hold the world x, y and z of T, B and N; taken as orthonormal, their transpose takes world to tangent space
-			const float3 baseTangent = fragment.texcoord2 * screenNormalWS.x + fragment.texcoord3 * screenNormalWS.y + fragment.texcoord4 * screenNormalWS.z;
 			const float3 blended = normalize( float3( baseTangent.xy + localNormal.xy, baseTangent.z * localNormal.z ) );
 			globalNormal = normalize( float3( dot( fragment.texcoord2, blended ), dot( fragment.texcoord3, blended ), dot( fragment.texcoord4, blended ) ) );
 		}
@@ -533,10 +546,15 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float edge = saturate( min( min( border.x, border.y ) / max( 0.05 * pc.rpWindowCoord.w, 1.0 ), min( prevBorder.x, prevBorder.y ) / max( 0.05 * chainSize.y, 1.0 ) ) );
 			const float travel = length( hitPoint - rayStart );
 			const float distanceFade = saturate( ( 1.0 - travel / max( maxDistance, 1.0 ) ) * 4.0 );
-			float3 hitNormal = t_ScreenNormals.Load( int3( hitTexel, 0 ) ).xyz * 2.0 - 1.0;
+			const float3 hitNormalRaw = t_ScreenNormals.Load( int3( hitTexel, 0 ) ).xyz;
+			float3 hitNormal = hitNormalRaw * 2.0 - 1.0;
 			hitNormal = float3( dot3( pc.rpModelViewMatrixX, hitNormal ), dot3( pc.rpModelViewMatrixY, hitNormal ), dot3( pc.rpModelViewMatrixZ, hitNormal ) );
-			const float frontFace = ( dot( hitNormal, rayDir ) < 0.0 ) ? 1.0 : 0.0;
-			const float weight = edge * edge * ( 3.0 - 2.0 * edge ) * distanceFade * frontFace;
+			// a hit pixel without a G-buffer normal ( the clear, 0, decodes to -1 ) is not judged a back face ( Neon's review, 8 )
+			const bool hasNormal = dot( hitNormalRaw, hitNormalRaw ) > 1e-4;
+			const float frontFace = ( !hasNormal || dot( hitNormal, rayDir ) < 0.0 ) ? 1.0 : 0.0;
+			// rays near the camera plane fade out rather than end at it ( only rays away from the camera are traced )
+			const float awayFade = saturate( -rayDir.z * 10.0 );
+			const float weight = edge * edge * ( 3.0 - 2.0 * edge ) * distanceFade * frontFace * awayFade;
 
 			const float3 hitRadiance = t_ScreenColor.SampleLevel( s_LinearClamp, q * pc.rpJitterTexOffset.zw, 0 ).rgb;
 			// only finite, non-negative colour ( the chain is scrubbed; a positive test lets no NaN through )
@@ -576,5 +594,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 	// ---- TRACK K end ----
 
+	// TRACK K ( WP-K6 ): the blood is drawn before TAA and the chain: only finite, non-negative colour reaches the frame
+	// ( Neon's review, 1; a positive test, so a NaN fails it )
+	radiance = ( all( radiance >= 0.0 ) && all( radiance <= 65504.0 ) ) ? radiance : float3( 0.0, 0.0, 0.0 );
 	result.color = float4( radiance, 1.0 ) * fragment.color;
 }

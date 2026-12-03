@@ -326,13 +326,14 @@ _ssrResolved dies ( its sets hold the image alive ). The programs, the constants
 */
 void SsrPass::ReleaseImages()
 {
+	const bool hadBoundImages = m_Resolved || m_Color;		// WP-K6 ( Neon's review, 2 ): asked before they are dropped
 	m_Depth = nullptr;
 	m_Color = nullptr;
 	m_Debug = nullptr;
 	// ---- TRACK K ( WP-K5 ) ----
 	// the engine's binding cache keeps the SSR twins' sets, which name _ssrResolved, for as long as it lives: it starts again
 	// when the image dies, as the fog pass's ReleaseVolume does ( Neon's review, 2 )
-	if( m_Resolved || m_Color )		// WP-K6: the blood stage's sets name the chain too
+	if( hadBoundImages )		// WP-K6: the blood stage's sets name the chain too
 	{
 		backEnd.bindingCache.Clear();
 		// WP-K6 ( Neon's design read, E ): the sets in hand hold the images too, and a new image may take the old one's address:

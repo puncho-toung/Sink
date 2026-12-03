@@ -3502,6 +3502,14 @@ void idRenderBackend::ClearCaches()
 		delete ssrPass;
 		ssrPass = nullptr;
 	}
+	// WP-K6 ( Neon's review, 2 ): the sets in hand may name the pass's images; the blood's last chain is gone with it
+	for( int i = 0; i < currentBindingSets.Num(); i++ )
+	{
+		currentBindingSets[i] = nullptr;
+	}
+	ssrBloodChain = NULL;
+	ssrBloodChainLast = NULL;
+	ResetGraphicsStateCache();
 	// ---- TRACK K end ----
 	ssBloomView = false;
 	ssBloomMask = NULL;

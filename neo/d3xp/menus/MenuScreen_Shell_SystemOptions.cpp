@@ -40,7 +40,6 @@ extern idCVar r_swapInterval;
 extern idCVar s_volume_dB;
 extern idCVar r_exposure; // RB: use this to control HDR exposure or brightness in LDR mode
 extern idCVar r_lightScale;
-extern idCVar r_useSSR;
 extern idCVar r_ssr;		// TRACK K ( WP-K6 ): the Screen Reflections row
 extern idCVar r_viewDistance;
 extern idCVar r_distanceCull;

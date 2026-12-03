@@ -8,7 +8,7 @@ value may go to the cvar's own bounds, or stays in the bar's range where the cva
 Written from a survey of the renderer ( 2026-11-26 ): each row's cvar is read where its row says it takes effect.
 Left out on purpose: debug, test and comparison cvars; a map's own fog media ( height fog, dust: fog is placed
 volumes, the owner's rule of 2026-11-22 ); black and white points ( the owner keeps today's contrast, 2026-11-26 );
-cvars this tree never reads ( r_useTrilinearFiltering, r_ssrMaxSteps, r_hdrKey ) or that do nothing ( r_gamma and
+cvars this tree never reads ( r_useTrilinearFiltering, r_hdrKey ) or that do nothing ( r_gamma and
 r_brightness, a hardware ramp; r_motionBlur, compiled out ). There is no eye adaptation ( WP-J1, the owner's word ).
 
 ===========================================================================
@@ -509,11 +509,11 @@ static void BuildTable()
 	.Desc( "How strongly blood reflects. By Angle: as any wet non-metal, faint seen from above and strong at a low angle. Classic: the old darkened curve, which cuts off bright lights." );
 	Slider( "Reach", "r_ssrMaxDistance", 10.0f, 200.0f, 5.0f, "%.0f m" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." )
 	.Desc( "How far a reflection ray travels: longer finds distant things and costs more for every reflecting pixel." );
-	Slider( "Step Size", "r_ssrStride", 1.0f, 32.0f, 1.0f, "%.0f px" ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	Slider( "Step Size", "r_ssrStride", 1.0f, 32.0f, 1.0f, "%.0f px" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
 	.Desc( "Blood's rays, pixels a step: smaller finds thin contacts and reaches less far; larger reaches further and misses detail." );
-	Slider( "Thickness", "r_ssrZThickness", 0.5f, 16.0f, 0.5f, "%.1f" ).Flags( OPTF_LOG ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	Slider( "Thickness", "r_ssrZThickness", 0.5f, 16.0f, 0.5f, "%.1f" ).Flags( OPTF_LOG ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
 	.Desc( "Blood's rays: how thick things are taken to be behind their front: higher fills holes in reflections and may reflect what should be hidden." );
-	Slider( "Dither", "r_ssrJitter", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	Slider( "Dither", "r_ssrJitter", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
 	.Desc( "Blood's rays start at a random offset that changes every frame: trades the step bands for fine noise, which TAA smooths." );
 	// ---- TRACK K end ----
 

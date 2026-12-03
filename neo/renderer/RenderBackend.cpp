@@ -610,7 +610,7 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 
 		// general SSR parms
 		idVec4 ssrParms;
-		ssrParms.x = r_ssrStride.GetFloat();
+		ssrParms.x = idMath::ClampFloat( 1.0f, 64.0f, r_ssrStride.GetFloat() );		// TRACK K ( WP-K6 ): bounded ( Neon's review, 6 )
 		// ---- TRACK J ( WP-J32 ): the march's stride is in the scene's pixels: in a scaled view the stride times the factor, so a
 		// reflection reaches as far across the screen as at factor 1 ( 2.5 ) ----
 		if( R_ViewIsScaled( viewDef ) )
@@ -618,9 +618,10 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 			ssrParms.x *= viewDef->superSample;
 		}
 		// ---- END TRACK J ----
-		ssrParms.y = r_ssrMaxDistance.GetFloat();
-		ssrParms.z = r_ssrZThickness.GetFloat();
-		ssrParms.w = r_ssrJitter.GetFloat();
+		// TRACK K ( WP-K6 ): bounded ( Neon's review, 6 ): a stride under 1 stalls the march, a thickness of a metre hits at once
+		ssrParms.y = idMath::ClampFloat( 0.1f, 1000.0f, r_ssrMaxDistance.GetFloat() );
+		ssrParms.z = idMath::ClampFloat( 0.05f, 32.0f, r_ssrZThickness.GetFloat() );
+		ssrParms.w = idMath::ClampFloat( 0.0f, 1.0f, r_ssrJitter.GetFloat() );
 
 		// ---- TRACK K ( WP-K6 ): x the march's steps, r_ssrMaxSteps ( upstream sent r_ssrMaxDistance, defect 2 ); y 1 on a
 		// translucent material, which blends its bump onto the surface beneath ( defect 6 ); z the frame for an animated
@@ -8948,7 +8949,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		MarkBackendPass( BP_SSR );
 	}
 	// TRACK J ( WP-J32 ): above factor 1 only where a surface reads it ( R_SupersampleFirstCopyWanted )
-	if( is3D && r_useSSR.GetBool() && R_UseHiZ() && R_SupersampleFirstCopyWanted( _viewDef ) )
+	// TRACK K ( WP-K6 ): its one reader left is the portal sky, which needs neither the blood's switch nor the Hi-Z ( Neon's review, 5 )
+	if( is3D && R_SupersampleFirstCopyWanted( _viewDef ) )
 	{
 		OPTICK_GPU_EVENT( "Resolve_Screen4SSR" );
 
