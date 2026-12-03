@@ -247,7 +247,9 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		}
 	}
 	GroupMemoryBarrierWithGroupSync();
-	uint2 hits = uint2( s_Hits[0], s_Hits[1] );
+	// review S2-B2: the same in every thread of the group by construction; read once for the wave, so that the volume and layer loads
+	// it indexes are scalar ( an LDS load is per lane to the compiler )
+	uint2 hits = WaveReadLaneFirst( uint2( s_Hits[0], s_Hits[1] ) );
 
 	if( any( froxelId >= uint3( froxel.gridSize.xyz ) ) )
 	{
