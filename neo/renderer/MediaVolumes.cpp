@@ -1083,6 +1083,8 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	const idVec3 eye = viewDef->renderView.vieworg;
 	int blanket = -1;		// WP-B1: the blanket's def, listed last and outside the 64
 	int* defRects = ( int* )R_FrameAlloc( 4 * numDefs * sizeof( int ), FRAME_ALLOC_UNKNOWN );		// WP-B1: each placement's screen box, by def
+	int* framed = ( int* )R_FrameAlloc( numDefs * sizeof( int ), FRAME_ALLOC_UNKNOWN );			// review L-6: placements seen but outside the frustum
+	int numFramed = 0;
 	for( int i = 0; i < numDefs; i++ )
 	{
 		const idRenderMediaLocal* def = world->mediaDefs[i];
@@ -1114,6 +1116,10 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		}
 		if( idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, cullBounds ) )
 		{
+			if( def->parms.placement == MEDIA_PLACEMENT_PLACED )
+			{
+				framed[numFramed++] = i;		// review L-6: it may still cut a listed placement's fog in view
+			}
 			continue;
 		}
 		const idVec3 nearest( idMath::ClampFloat( def->worldBounds[0].x, def->worldBounds[1].x, eye.x ), idMath::ClampFloat( def->worldBounds[0].y, def->worldBounds[1].y, eye.y ),
@@ -1121,6 +1127,49 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		cand[numCand].distance = ( nearest - eye ).LengthSqr();
 		cand[numCand].index = i;
 		numCand++;
+	}
+	// review L-6: the innermost rule cuts a loser at every height inside a winner's outline, so a winner whose own box is outside the
+	// frustum still cuts the fog of a listed placement above or below it ( a low inner mist under a tall outer smoke, the eye looking
+	// up: culled, it let the outer smoke back into its column, which popped as the eye looked down ). Such a placement is listed where
+	// it wins over a listed one ( the mask's rule below ); with the blanket its prism did this already. A listed outer placement holds
+	// fog in view, so the view was not idle anyway
+	const int numListed = numCand;
+	for( int f = 0; f < numFramed; f++ )
+	{
+		const int i = framed[f];
+		const idRenderMediaLocal* def = world->mediaDefs[i];
+		const idBounds& bc = def->worldBounds;
+		const float area = def->parms.extents.x * def->parms.extents.y;
+		for( int c = 0; c < numListed; c++ )
+		{
+			const idRenderMediaLocal* loser = world->mediaDefs[cand[c].index];
+			if( loser->parms.placement != MEDIA_PLACEMENT_PLACED )
+			{
+				continue;
+			}
+			const idBounds& bl = loser->worldBounds;
+			if( bc[0].x >= bl[1].x || bc[1].x <= bl[0].x || bc[0].y >= bl[1].y || bc[1].y <= bl[0].y )
+			{
+				continue;		// the plan boxes do not overlap
+			}
+			const float lArea = loser->parms.extents.x * loser->parms.extents.y;
+			if( area < lArea || ( area == lArea && i > cand[c].index ) )
+			{
+				const idVec3 nearest( idMath::ClampFloat( bc[0].x, bc[1].x, eye.x ), idMath::ClampFloat( bc[0].y, bc[1].y, eye.y ), idMath::ClampFloat( bc[0].z, bc[1].z, eye.z ) );
+				cand[numCand].distance = ( nearest - eye ).LengthSqr();
+				cand[numCand].index = i;
+				numCand++;
+				break;
+			}
+		}
+	}
+	if( numCand > numListed )
+	{
+		// the defs' order, as the cull below keeps it among equals
+		std::sort( cand, cand + numCand, []( const candidate_t& a, const candidate_t& b )
+		{
+			return a.index < b.index;
+		} );
 	}
 	// WP-B1: the blanket's screen box from the visible areas whose floor lies under its top and its tail's end; none: not listed
 	int blanketRect[4] = { 1, 1, 0, 0 };
