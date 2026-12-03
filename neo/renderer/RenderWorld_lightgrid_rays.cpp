@@ -2342,17 +2342,17 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	if( !ok )
 	{
 		common->Printf( "rays: the bake's pipelines or timer queries could not be made\n" );
-		rb.tracePipeline = NULL;
-		rb.standinPipeline = NULL;
-		rb.shadePipeline[0] = NULL;
-		rb.shadePipeline[1] = NULL;
-		rb.resolvePipeline = NULL;
-		rb.bouncePipeline = NULL;
-		rb.sceneLayout = NULL;
-		rb.resolveLayout = NULL;
+		rb.tracePipeline = nullptr;
+		rb.standinPipeline = nullptr;
+		rb.shadePipeline[0] = nullptr;
+		rb.shadePipeline[1] = nullptr;
+		rb.resolvePipeline = nullptr;
+		rb.bouncePipeline = nullptr;
+		rb.sceneLayout = nullptr;
+		rb.resolveLayout = nullptr;
 		for( int i = 0; i < 3; i++ )
 		{
-			rb.timers[i] = NULL;
+			rb.timers[i] = nullptr;
 		}
 	}
 	return ok;
