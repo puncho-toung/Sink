@@ -123,7 +123,8 @@ struct mediaGpuVolume_t
 {
 	idVec4	frame[3];		// coordinate i of the volume frame of a relative point p: dot( frame[i].xyz, p ) + frame[i].w
 	idVec4	sphere;			// the padded bounds' sphere: xyz its centre in the relative frame, w its radius
-	idVec4	sigma;			// rgb sigma_s, a sigma_t at full density, per unit ( plain units )
+	idVec4	cut;			// review S2 ( B5, B9 ): x the height in its frame up to which it takes a placement's fog away as a winner
+							// ( r_fieldFogCutHeight ): the max over its layers of the ceiling and the reach; yzw 0. Was sigma, which no kernel read
 	idVec4	info;			// x the first layer, y the layer count, zw 0
 };
 compile_time_assert( sizeof( mediaGpuVolume_t ) == 96 );

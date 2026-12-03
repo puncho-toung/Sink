@@ -1386,9 +1386,20 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 		const idVec3 padded( m.extents.x, m.extents.y, m.extents.z + def->padding );
 		v.sphere.Set( o.x, o.y, o.z, padded.Length() );
 		const float sigmaT = ( m.distance > 0.0f ) ? MEDIA_OPACITY_AT_D / m.distance : 0.0f;
-		v.sigma.Set( m.albedo * sigmaT, m.albedo * sigmaT, m.albedo * sigmaT, sigmaT );
 		v.info.Set( ( float )layer, ( float )m.numLayers, 0.0f, 0.0f );
-		mv->elements[MAX_MEDIA_ELEMENTS + c].sigma = v.sigma;
+		mv->elements[MAX_MEDIA_ELEMENTS + c].sigma.Set( m.albedo * sigmaT, m.albedo * sigmaT, m.albedo * sigmaT, sigmaT );
+		// review S2 ( B5, B9 ): the height a winner cuts a placement's fog to ( r_fieldFogCutHeight ), the kernels' old MediaVolumeCutTop over
+		// every layer, not the first: its ceiling, and the reach the media kernel pads a layer by ( the edge noise, half the softness, a
+		// box's tail to 1/255 ). Once a volume here, not once a winner a froxel ( a lamp ) on the GPU
+		float cutTop = -idMath::INFINITUM;
+		for( int i = 0; i < m.numLayers; i++ )
+		{
+			const renderMediaLayer_t& l = m.layers[i];
+			const bool box = m.shape == MEDIA_SHAPE_BOX;
+			const float hi = m.extents.z * ( 2.0f * l.top - 1.0f );
+			cutTop = Max( cutTop, ( box ? hi : Max( hi, 0.0f ) ) + 0.5f * Max( l.edgeTop, l.edgeBottom ) * ( 1.0f + 2.0f * idMath::Fabs( l.noiseBias ) ) + 0.5f * l.softness + ( box ? 5.54f * l.tail : 0.0f ) );
+		}
+		v.cut.Set( cutTop, 0.0f, 0.0f, 0.0f );
 		mv->elements[MAX_MEDIA_ELEMENTS + c].phase.Set( 0.0f, 0.0f, 0.0f, 0.0f );
 		for( int i = 0; i < m.numLayers; i++ )
 		{

@@ -123,7 +123,7 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos )
 			const mediaGpuVolume_t u = t_ShadowVolumes[ ww * 32 + wb ];
 			const uint wl = uint( u.info.x );
 			const float2 ext = t_ShadowLayers[ wl ].shape.yz;
-			const float cutTop = cutHeight ? MediaVolumeCutTop( MediaLayerFromStored( t_ShadowLayers[ wl ], t_ShadowLayerLook[ 2 * wl ], t_ShadowLayerLook[ 2 * wl + 1 ] ) ) : 1e30;
+			const float cutTop = cutHeight ? u.cut.x : 1e30;		// review S2: the CPU's, over every layer
 			const float3 cut = MediaLayerClipBox( MediaVolumeFrame( u, p ), MediaVolumeFrame( u, lightPos ), float3( -ext, -1e30 ), float3( ext, cutTop ) );
 			if( cut.z <= 0.0 )
 			{

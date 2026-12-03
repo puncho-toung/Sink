@@ -401,7 +401,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			const float2 ext = t_Layers[ wl ].shape.yz;
 			// review L-19: r_fieldFogCutHeight ( field.z ): a placement's fog is taken away only up to the winner's top and tail; the
 			// blanket's at every height
-			const float cutTop = ( layerConstants.field.z > 0.0 && !isBlanket ) ? MediaVolumeCutTop( MediaLayerFromStored( t_Layers[ wl ], t_LayerLook[ 2 * wl ], t_LayerLook[ 2 * wl + 1 ] ) ) : 1e30;
+			const float cutTop = ( layerConstants.field.z > 0.0 && !isBlanket ) ? u.cut.x : 1e30;		// review S2: the CPU's, over every layer
 			const float3 cut = MediaLayerClipBox( MediaVolumeFrame( u, p0 ), MediaVolumeFrame( u, pEnd ), float3( -ext, -1e30 ), float3( ext, cutTop ) );
 			if( cut.z <= 0.0 )
 			{
