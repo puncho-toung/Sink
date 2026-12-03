@@ -122,6 +122,7 @@ typedef struct aasFlowField_s
 } aasFlowField_t;
 
 const int MAX_AAS_FLOW_FIELDS = 16;
+const int MAX_AAS_ROUTING_FLAG_SETS = 4;	//puncho - Phase 2C AAS router (E-AR-1): the travel flag sets the routing cache budget counts
 //puncho end
 
 class idAASRouter;	//puncho - R2 router (AAS_router.h)
@@ -208,6 +209,11 @@ private:	// routing data
 	//puncho start - Phase 2C AAS router: the area caches every portal of every cluster can need, set by SetupRoutingCache
 	long long					routingCacheAutoBytes;
 	long long					RoutingCacheBudget() const;
+	// E-AR-1: the travel flag sets that have asked for a portal cache since SetupRoutingCache. A walker's and a flyer's
+	// area caches differ, so each set needs routingCacheAutoBytes of its own; the first MAX_AAS_ROUTING_FLAG_SETS count
+	mutable int					routingFlagSets[MAX_AAS_ROUTING_FLAG_SETS];
+	mutable int					numRoutingFlagSets;
+	void						NoteRoutingFlagSet( int travelFlags ) const;
 	//puncho end - Phase 2C AAS router
 	idList<idRoutingObstacle*, TAG_AAS>	obstacleList;			// list with obstacles
 

@@ -40,11 +40,11 @@ If you have questions concerning this license or the applicable additional terms
 //puncho - R2 widening: the default was 2048. A cache entry is 4 bytes now (a 16-bit time and a 16-bit selector; it was
 // 3), and 2731 KB holds the caches 2048 KB held. Measured on the open tile: with 2048 the widened build evicted
 // 18,160 times in a pass in which the old build evicted 113 times; with 2731 it evicted 95 times
-static idCVar aas_routingCacheKB( "aas_routingCacheKB", "2731", CVAR_GAME | CVAR_INTEGER, "routing cache budget in KB per AAS size class", 1, 1048576 );
+static idCVar aas_routingCacheKB( "aas_routingCacheKB", "2731", CVAR_GAME | CVAR_INTEGER, "the least routing cache budget in KB per AAS size class ( aas_routingCacheAuto raises it )", 1, 1048576 );
 static idCVar aas_saturateTravelTime( "aas_saturateTravelTime", "1", CVAR_GAME | CVAR_BOOL, "saturate routing travel times instead of wrapping" );
 extern idCVar aas_runtimeFixes;	//puncho - 2C-1 F4: aas/AASFile_sample.cpp
 //puncho start - Phase 2C AAS router: the cache budget and the walk from the origin ( plans/single-map/2C/AAS-router )
-static idCVar aas_routingCacheAuto( "aas_routingCacheAuto", "1", CVAR_GAME | CVAR_BOOL, "1 = the routing cache budget is at least the area caches the portals of all clusters can need ( over the clusters, portals x the cluster's area cache ) plus a quarter, up to aas_routingCacheAutoMaxKB; 0 = aas_routingCacheKB alone, as before" );
+static idCVar aas_routingCacheAuto( "aas_routingCacheAuto", "1", CVAR_GAME | CVAR_BOOL, "1 = the routing cache budget is at least S once for each travel flag set that has routed through a portal since the map load ( at least 1, at most 4 ) plus S / 4, up to aas_routingCacheAutoMaxKB; S = the area caches the portals of all clusters can need ( over the clusters, portals x the cluster's area cache ); 0 = aas_routingCacheKB alone, as before" );
 static idCVar aas_routingCacheAutoMaxKB( "aas_routingCacheAutoMaxKB", "262144", CVAR_GAME | CVAR_INTEGER, "the most the automatic routing cache budget takes, in KB per AAS size class", 1, 4194304 );
 static idCVar aas_routeOriginFree( "aas_routeOriginFree", "1", CVAR_GAME | CVAR_BOOL, "routing from an area inside a cluster: 1 = its same-cluster answer is compared with the routes through portals without the walk from the origin, which is then added once to the answer chosen; 0 = the walk is added to the same-cluster answer only, as stock ( a monster can turn back and forth )" );
 //puncho end - Phase 2C AAS router
@@ -75,9 +75,27 @@ long long idAASLocal::RoutingCacheBudget() const
 	long long budget = ( long long )aas_routingCacheKB.GetInteger() * 1024;
 	if( aas_routingCacheAuto.GetBool() )
 	{
-		budget = Max( budget, Min( routingCacheAutoBytes + routingCacheAutoBytes / 4, ( long long )aas_routingCacheAutoMaxKB.GetInteger() * 1024 ) );
+		// E-AR-1: the sum once for each travel flag set routing through portals ( walkers and flyers share one AAS file )
+		const long long sets = Max( numRoutingFlagSets, 1 );
+		budget = Max( budget, Min( routingCacheAutoBytes * sets + routingCacheAutoBytes / 4, ( long long )aas_routingCacheAutoMaxKB.GetInteger() * 1024 ) );
 	}
 	return budget;
+}
+
+// E-AR-1: called where a goal's portal cache is made; a set not seen since SetupRoutingCache counts from the next ask
+void idAASLocal::NoteRoutingFlagSet( int travelFlags ) const
+{
+	for( int i = 0; i < numRoutingFlagSets; i++ )
+	{
+		if( routingFlagSets[i] == travelFlags )
+		{
+			return;
+		}
+	}
+	if( numRoutingFlagSets < MAX_AAS_ROUTING_FLAG_SETS )
+	{
+		routingFlagSets[numRoutingFlagSets++] = travelFlags;
+	}
 }
 //puncho end - Phase 2C AAS router
 
@@ -347,6 +365,7 @@ void idAASLocal::SetupRoutingCache()
 	// RouteToGoalArea's portal loop make is one of cluster c for a portal of c, whatever the goal. Their sum is what the
 	// automatic budget keeps ( k4base32 17 MB, d740 23 MB; default 2.7 MB ); the goals' caches live in its quarter more
 	routingCacheAutoBytes = 0;
+	numRoutingFlagSets = 0;	// E-AR-1: the sets count again from this load
 	for( i = 1; i < file->GetNumClusters(); i++ )
 	{
 		const aasCluster_t& cluster = file->GetCluster( i );
@@ -445,6 +464,7 @@ void idAASLocal::ShutdownRoutingCache()
 	cacheEvictions = 0;
 	travelSaturated = 0;
 	routingCacheAutoBytes = 0;	//puncho - Phase 2C AAS router
+	numRoutingFlagSets = 0;		//puncho - Phase 2C AAS router (E-AR-1)
 }
 
 /*
@@ -501,7 +521,7 @@ void idAASLocal::RoutingStats() const
 	gameLocal.Printf( "%6d area cache (%d KB)\n", numAreaCache, ( int )( totalAreaCacheMemory >> 10 ) );
 	gameLocal.Printf( "%6d portal cache (%d KB)\n", numPortalCache, ( int )( totalPortalCacheMemory >> 10 ) );
 	gameLocal.Printf( "%6d total cache (%d KB), budget %i KB, evictions %i, travel saturated %i\n", numAreaCache + numPortalCache, ( int )( totalCacheMemory >> 10 ), ( int )( RoutingCacheBudget() >> 10 ), cacheEvictions, travelSaturated );	//puncho - Phase 2C AAS router: the budget in force
-	gameLocal.Printf( "%6d KB goal-independent area caches ( aas_routingCacheKB %i, aas_routingCacheAuto %i )\n", ( int )( routingCacheAutoBytes >> 10 ), aas_routingCacheKB.GetInteger(), aas_routingCacheAuto.GetInteger() );	//puncho - Phase 2C AAS router
+	gameLocal.Printf( "%6d KB goal-independent area caches, %d travel flag sets ( aas_routingCacheKB %i, aas_routingCacheAuto %i )\n", ( int )( routingCacheAutoBytes >> 10 ), numRoutingFlagSets, aas_routingCacheKB.GetInteger(), aas_routingCacheAuto.GetInteger() );	//puncho - Phase 2C AAS router
 	gameLocal.Printf( "%6d area travel times (%d KB)\n", numAreaTravelTimes, ( numAreaTravelTimes * sizeof( unsigned short ) ) >> 10 );
 	gameLocal.Printf( "%6d area cache entries (%d KB)\n", areaCacheIndexSize, ( areaCacheIndexSize * sizeof( idRoutingCache* ) ) >> 10 );
 	gameLocal.Printf( "%6d portal cache entries (%d KB)\n", portalCacheIndexSize, ( portalCacheIndexSize * sizeof( idRoutingCache* ) ) >> 10 );
@@ -1275,6 +1295,7 @@ idRoutingCache* idAASLocal::GetPortalRoutingCache( int clusterNum, int areaNum, 
 	// if no cache found
 	if( !cache )
 	{
+		NoteRoutingFlagSet( travelFlags );	//puncho - Phase 2C AAS router (E-AR-1)
 		cache = new( TAG_AAS ) idRoutingCache( file->GetNumPortals() );
 		cache->type = CACHETYPE_PORTAL;
 		cache->cluster = clusterNum;

@@ -88,6 +88,7 @@ idAASLocal::idAASLocal()
 	cacheEvictions = 0;
 	travelSaturated = 0;
 	routingCacheAutoBytes = 0;	//puncho - Phase 2C AAS router
+	numRoutingFlagSets = 0;		//puncho - Phase 2C AAS router (E-AR-1)
 	//puncho start - ai-avoidance (WP-A2)
 	areaWalls = NULL;
 	wallEdgeStamp = NULL;
