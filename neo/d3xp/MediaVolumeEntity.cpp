@@ -108,6 +108,24 @@ idMediaVolume::idMediaVolume()
 	mediaHandle = -1;
 	toggled = false;
 	animating = false;
+	spawnedInPlay = false;
+}
+
+/*
+================
+idMediaVolume::SpawnedInPlay
+
+Review S2-E1: whether this placement was built from anything but the map file's own entity. Every spawn of a map entity from the map
+file's dictionary sets BRUSH_ORIGIN_KEY ( idGameLocal::SpawnMapEntities, a client's rebuild of an authored slot in ClientReadSnapshot,
+NetInterestRevive ); a console spawn, a script's spawn and a client's spawn from a snapshot do not. The spawn arguments are saved
+with the entity, so a load gives the same answer. The slot number was the old test ( entityNumber >= GetMapSpawnCount() ): at
+net_mapOrdinals 0 a removed map entity's slot goes back on the free list, and a placement spawned into it was sent without its keys
+( the client drew the default 256 x 256 x 64 box )
+================
+*/
+bool idMediaVolume::SpawnedInPlay() const
+{
+	return spawnArgs.FindKey( BRUSH_ORIGIN_KEY ) == NULL;
 }
 
 idMediaVolume::~idMediaVolume()
@@ -407,8 +425,8 @@ void idMediaVolume::CheckSnapshotSize() const
 		BuildRest( k, r, b, t );
 		same = memcmp( &r, &rest, sizeof( r ) ) == 0 && b == bottom && t == restTop;
 	}
-	gameLocal.Printf( "func_mediavolume '%s': entity state %d bits ( %d bytes; class data %d bits ) of %d bytes; rebuilt rest %s\n", GetName(),
-					  bits, ( bits + 7 ) >> 3, bits - header, MAX_ENTITY_STATE_SIZE, same ? "identical" : "DIFFERS" );
+	gameLocal.Printf( "func_mediavolume '%s': entity state %d bits ( %d bytes; class data %d bits ) of %d bytes; rebuilt rest %s; slot %d ( the map's below %d ), spawned in play %d\n", GetName(),
+					  bits, ( bits + 7 ) >> 3, bits - header, MAX_ENTITY_STATE_SIZE, same ? "identical" : "DIFFERS", entityNumber, gameLocal.GetMapSpawnCount(), spawnedInPlay ? 1 : 0 );		// review S2-E1: the slot
 }
 
 /*
@@ -422,6 +440,7 @@ void idMediaVolume::Spawn()
 	GetPhysics()->SetContents( 0 );		// fog: nothing collides with it
 	Hide();								// its brush is the editor's handle, never drawn
 	ParseKeys();
+	spawnedInPlay = SpawnedInPlay();		// review S2-E1
 	const int now = Now();
 	ramps[CH_TOP].from = ramps[CH_TOP].to = restTop;
 	ramps[CH_TAIL].from = ramps[CH_TAIL].to = Max( 0.0f, spawnArgs.GetFloat( "tail", "16" ) );
@@ -433,7 +452,7 @@ void idMediaVolume::Spawn()
 		ramps[i].duration = 0;
 	}
 	PresentMedia( now );
-	if( !common->IsClient() && gameLocal.GameState() == GAMESTATE_ACTIVE && entityNumber >= gameLocal.GetMapSpawnCount() && cvarSystem->GetCVarBool( "developer" ) )
+	if( !common->IsClient() && gameLocal.GameState() == GAMESTATE_ACTIVE && spawnedInPlay && cvarSystem->GetCVarBool( "developer" ) )		// review S2-E1
 	{
 		CheckSnapshotSize();		// review S2-A1: the one-machine gate of a placement spawned during play
 	}
@@ -567,6 +586,7 @@ void idMediaVolume::Restore( idRestoreGame* savefile )
 	}
 	mediaHandle = -1;
 	ParseKeys();
+	spawnedInPlay = SpawnedInPlay();		// review S2-E1: from the saved spawn arguments, as at the spawn ( no field of its own in the save )
 	PresentMedia( Now() );
 }
 
@@ -589,8 +609,8 @@ void idMediaVolume::WriteToSnapshot( idBitMsg& msg ) const
 	// review L-15: a placement spawned during play ( a script's spawn ) reaches a client with its entityDef's keys alone, not the
 	// spawn's ( Game_network.cpp, ClientReadSnapshot ): its keys and spawn frame go with it ( review S2-A1: packed, 126 bytes; the
 	// whole renderMedia_t was 788, over the 512-byte entity state ). A map's placement parses the same keys on every machine and sends
-	// nothing more
-	const bool dynamic = entityNumber >= gameLocal.GetMapSpawnCount();
+	// nothing more. Review S2-E1: told by what it is ( spawnedInPlay ), not by its slot, which a removed map entity can have left
+	const bool dynamic = spawnedInPlay;
 	msg.WriteBool( dynamic );
 	if( dynamic )
 	{

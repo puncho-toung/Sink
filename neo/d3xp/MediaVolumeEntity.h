@@ -113,7 +113,11 @@ private:
 	qhandle_t			mediaHandle;
 	bool				toggled;		// the trigger's toggle
 	bool				animating;		// a ramp moves: think and present each frame
+	bool				spawnedInPlay;	// review S2-E1: not built from the map file's own entity ( a console or script spawn ): its keys go
+										// with its entity state. What it is, not the slot it took: at net_mapOrdinals 0 a removed map
+										// entity's slot is handed out again. The same on every machine, and after a load
 
+	bool				SpawnedInPlay() const;
 	void				ParseKeys();
 	void				ReadKeys( mediaKeys_t& k ) const;
 	static void			BuildRest( const mediaKeys_t& k, renderMedia_t& rest, float& bottom, float& restTop );
