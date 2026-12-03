@@ -513,6 +513,10 @@ static void BuildTable()
 	Toggle( "Diffuse Yields to Highlights", "r_diffuseSpecularShare" )
 	.Desc( "On PBR surfaces, direct diffuse gives up the Fresnel share taken by the specular highlight, matching the ambient path ( skipped for Chan, Burley and nospecular lights )." );
 	// ---- END MS ----
+	// ---- TRACK J ( WP-J9 ) ----
+	Slider( "Microshadows", "r_aoMicroShadows", 0.0f, 1.0f, 0.05f, "%.2f" )
+	.Desc( "On a material with an occlusion map ( an _rmao image ), a light that grazes the surface is cut inside the map's crevices; a light shining straight into them is not. 0 turns it off, 1 is the full term. Materials without such a map do not change." );
+	// ---- END TRACK J ----
 	Toggle( "Light Grid Ambient", "r_useLightGrid" )
 	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );
 	// ---- MS ( P1 ) ----

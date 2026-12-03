@@ -52,6 +52,10 @@ If you have questions concerning this license or the applicable additional terms
 // owner's order: "get rid of the other ambient occluders and just have the gtao"
 idCVar r_gtaoWeapon( "r_gtaoWeapon", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the view weapon and hands in GTAO: 0 = as any surface, 1 = they receive no occlusion, 2 = they cast none, 3 = neither", 0, 3 );
 
+// TRACK J ( WP-J9, 2026-12-03 ): AO microshadows in the opening-cone form ( shaders/lightkeys.inc.hlsl ). The owner's order:
+// "also add the tabled cone microshadows that was dropped". One value for the view, in rpPSXDistortions.w ( DrawView )
+idCVar r_aoMicroShadows( "r_aoMicroShadows", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "AO microshadows: on a material with an occlusion map ( the blue channel of an _rmao image ) a light that grazes the surface is cut inside the map's crevices, a light shining straight in is not. 0 = off ( the picture as it was ), 1 = the full term", 0.0f, 1.0f );
+
 // track F ( F7k ): neighbouring draws of one static vertex block whose index ranges touch, drawn as one
 idCVar r_joinDraws( "r_joinDraws", "1", CVAR_RENDERER | CVAR_BOOL, "draw neighbouring surfaces of one static vertex block whose indexes touch as one draw ( the depth pre-pass, shadow maps, the G-buffer fill ); 0 = a draw each" );
 
@@ -8419,6 +8423,9 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			parm[2] = 0;
 			parm[3] = 0;
 		}
+		// TRACK J ( WP-J9 ): the fourth lane, which no PSX shader reads, is the AO microshadow's strength for the lit passes
+		// ( the forward pass's light loop and the two legacy interaction shaders ); 0 leaves their arithmetic as it was
+		parm[3] = idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() );
 
 		SetVertexParm( RENDERPARM_PSX_DISTORTIONS, parm );
 

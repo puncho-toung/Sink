@@ -1127,6 +1127,18 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	llSurface.rr = llRoughness * llRoughness;
 	llSurface.rrrr = llSurface.rr * llSurface.rr;
+	// ---- TRACK J ( WP-J9 ) ----
+#if USE_PBR
+	// the AO microshadow's cone for every light of the loop, from the material's own occlusion ( the specular image's blue,
+	// before the screen's ambient occlusion is folded into ao above ). rpPSXDistortions.w is r_aoMicroShadows, one for the view
+	llSurface.microCone = 0.0;
+	[branch]
+	if( pc.rpPSXDistortions.w > 0.0 )
+	{
+		llSurface.microCone = LK_MicroShadowCone( specMapSRGB.b, llSurface.rrrr );
+	}
+#endif
+	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J12b ) ----
 #if MS_LIVE
 	// the stretched pair of GGX alphas for every light of the loop, before A2's, faded in from the round alpha ( fix F1, F2 );

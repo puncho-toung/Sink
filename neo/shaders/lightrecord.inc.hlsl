@@ -24,6 +24,9 @@
 // ---- MS ( S-a F2 ) ----
 #include "vogel.inc.hlsl"
 // ---- END MS ----
+// ---- TRACK J ( WP-J9 ) ----
+#include "lightkeys.inc.hlsl"
+// ---- END TRACK J ----
 
 // what a light needs of the pixel, set up once in main and not once per light
 struct LL_SURFACE
@@ -71,6 +74,16 @@ struct LL_SURFACE
 	float	vogelCosPhi;
 	// ---- END MS ----
 	float	viewDepth;				// F4: the distance along the view axis ( the vertex stage's clip w ), which picks the sun's cascade
+	// ---- TRACK J ( WP-J9 ) ----
+#if USE_PBR
+	// the PBR programs only ( the others have no occlusion map ): the material's half of the AO microshadow, the cosine of
+	// its opening cone's half angle ( LK_MicroShadowCone ). 0 where the term is off: r_aoMicroShadows 0, a white map, a glossy
+	// surface. It doubles as the switch, so the loop carries one value and tests it once a light. Any other includer that
+	// fills an LL_SURFACE sets it too: 0 for no term ( HLSL gives a struct's field no default ), or forward.ps.hlsl's fill
+	// for the term the forward pass draws ( a capture view draws it at the same strength as the main view )
+	float	microCone;
+#endif
+	// ---- END TRACK J ----
 };
 
 // ---- MS ( S-a F1 ) ----
@@ -555,6 +568,16 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #endif
 	// ---- END MS ----
 
+	// ---- TRACK J ( WP-J9 ): the AO microshadow, on the light's diffuse and specular alike, behind its shadow. The product of
+	// today's line is formed first and as it was; with the term off ( microCone 0 ) it is what returns ----
+#if USE_PBR
+	[branch]
+	if( s.microCone > 0.0 )
+	{
+		return ( ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow ) * LK_MicroShadow( s.microCone, vdotN, ldotN, pc.rpPSXDistortions.w );
+	}
+#endif
+	// ---- END TRACK J ----
 	return ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow;
 }
 
