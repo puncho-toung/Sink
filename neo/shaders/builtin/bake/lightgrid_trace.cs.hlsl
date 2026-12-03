@@ -95,7 +95,9 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 
 	// the additive surfaces before the hit
 	RayDesc addRay = ray;
-	addRay.TMax = hitT;
+	// review stage 1: a closed portal met nearer than the near plane leaves hitT below TMin, and a ray query's TMin must not
+	// exceed its TMax ( VUID-RuntimeSpirv-OpRayQueryInitializeKHR-06350 ): the range is held at TMin ( empty ), here and below
+	addRay.TMax = max( hitT, addRay.TMin );
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> qa;
 	qa.TraceRayInline( t_Scene, flags, RB_MASK_ADDITIVE, addRay );		// culled as the primary ray
 	uint additive = 0;
@@ -112,7 +114,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	{
 		additive = min( additive, 0x3FFFFFFFu );
 		RayDesc leftRay = ray;
-		leftRay.TMax = isHit ? hitT + 1.0 : 1e30;
+		leftRay.TMax = isHit ? max( hitT + 1.0, leftRay.TMin ) : 1e30;
 		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> ql;
 		ql.TraceRayInline( t_Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RB_MASK_LEFTOUT, leftRay );	// a decal seen from behind is culled, as in a capture
 		bool crossed = false;
@@ -136,7 +138,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		const float3 hitN = t_Tris[hitTri].xyz;
 		const float cosHit = abs( dot( ray.Direction, hitN ) );
 		RayDesc filterRay = ray;
-		filterRay.TMax = hitT + min( RB_FILTER_DEPTH / max( cosHit, 0.05 ), 1.0 );
+		filterRay.TMax = max( hitT + min( RB_FILTER_DEPTH / max( cosHit, 0.05 ), 1.0 ), filterRay.TMin );
 		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> qf;
 		qf.TraceRayInline( t_Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RB_MASK_FILTER, filterRay );
 		while( qf.Proceed() )
