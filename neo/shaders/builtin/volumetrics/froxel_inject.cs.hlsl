@@ -582,8 +582,11 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 						if( ( any( light != lightBefore ) || any( change != changeBefore ) ) && ( t_LightRecords[ r ].flags & ( RLF_AMBIENT | RLF_PARALLEL | RLF_SUN ) ) == 0 )
 						{
 							const float T = FroxelMediaSelfShadow( shadowStart, t_LightRecords[ r ].originInvRadiusSq.xyz );		// review L-7
-							light = lightBefore + ( light - lightBefore ) * T;
-							change = changeBefore + ( change - changeBefore ) * T;
+							if( T < 1.0 )		// review S2-B11: at T = 1 a + ( b - a ) may round an ulp above b
+							{
+								light = lightBefore + ( light - lightBefore ) * T;
+								change = changeBefore + ( change - changeBefore ) * T;
+							}
 						}
 #if defined( USE_GLOW ) && USE_GLOW
 						if( ( t_LightRecords[ r ].flags & noGlowFlags ) != 0 )
