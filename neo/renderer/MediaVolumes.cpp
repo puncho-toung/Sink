@@ -52,6 +52,9 @@ extern idCVar r_volumetricMediaDebug;		// M1c ( Passes/FroxelMediaLayers.cpp )
 // WP-B1 ( the unified design's 3.6 ): fog placements, the map's blanket, the fallbacks
 idCVar r_fieldFog( "r_fieldFog", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "the layered height field fog: placed fog volumes and the map's blanket ( worldspawn's fog_height keys ) as layers; 0 = its fallbacks: the analytic height fog, the dust and the global fog as before, and each placed volume as a plain box with its penumbra, tail and edge noise" );
 idCVar r_fieldFogTail( "r_fieldFogTail", "16", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's tail: units above its top over which it thins to 1 / e ( 0 = a top that reads as a layer, soft over r_fieldFogSoftness ). The worldspawn's key fog_height_falloff where the map sets it", 0.0f, 4096.0f );
+// the owner, 2026-12-03 ( decision 26 ): "Map-wide mist's brightness: 0.3". The blanket's own albedo: V4's height fog ( r_fieldFog 0 ) keeps
+// r_volumetricFogHeightAlbedo and its 0.9
+idCVar r_fieldFogAlbedo( "r_fieldFogAlbedo", "0.3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's brightness: the share of the light it takes out that it scatters. The worldspawn's key fog_height_albedo where the map sets it ( r_volumetricFogHeightAlbedo, the same key, is the fallback's )", 0.0f, 1.0f );
 idCVar r_fieldFogSoftness( "r_fieldFogSoftness", "12", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's softness: units its top is blurred over where it has no tail. The worldspawn's key fog_height_softness", 0.0f, 256.0f );
 // WP-B1b: the blanket's top noise ( worldspawn fog_height_noise, fog_height_noise_scale, fog_height_noise_octaves, fog_height_noise_drift )
 idCVar r_fieldFogNoise( "r_fieldFogNoise", "4", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: units its top rises and falls ( 0 = a flat top ). The worldspawn's key fog_height_noise", 0.0f, 256.0f );
@@ -740,7 +743,7 @@ static void R_MediaBlanketUpdate( idRenderWorldLocal* world )
 	m.extents.Set( MEDIA_BLANKET_HALF, MEDIA_BLANKET_HALF, 0.5f * ( top - bottom ) );
 	m.shape = MEDIA_SHAPE_BOX;
 	m.distance = distance;
-	m.albedo = r_volumetricFogHeightAlbedo.GetFloat();
+	m.albedo = r_fieldFogAlbedo.GetFloat();		// decision 26
 	m.numLayers = 1;
 	m.placement = MEDIA_PLACEMENT_BLANKET;
 	renderMediaLayer_t& l = m.layers[0];
