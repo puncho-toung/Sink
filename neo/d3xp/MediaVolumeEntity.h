@@ -73,7 +73,7 @@ private:
 		float			At( int time ) const;
 		bool			Moving( int time ) const
 		{
-			return duration > 0 && time < start + duration;
+			return duration > 0 && time - start < duration;		// review L-2: no start + duration overflow
 		}
 	};
 
@@ -86,8 +86,10 @@ private:
 	bool				animating;		// a ramp moves: think and present each frame
 
 	void				ParseKeys();
+	int					Now() const;		// review L-2: the ramps' clock ( the server's game time, on a client too )
+	void				ThinkAt( const int now );
 	void				SetRamp( int channel, float to, float seconds );
-	void				PresentMedia();
+	void				PresentMedia( const int now );
 	void				Event_Activate( idEntity* activator );
 	void				Event_SetTop( float height, float seconds );
 	void				Event_SetTail( float tail, float seconds );

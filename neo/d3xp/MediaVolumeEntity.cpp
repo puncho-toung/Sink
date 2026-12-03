@@ -69,10 +69,11 @@ EVENT( EV_MediaFogClear,	idMediaVolume::Event_FogClear )
 EVENT( EV_MediaFogShow,		idMediaVolume::Event_FogShow )
 END_CLASS
 
-// the value of a ramp at a game time: linear from its start over its duration
+// the value of a ramp at a game time: linear from its start over its duration ( review L-2: time - start, never start + duration,
+// which a long ramp overflows )
 float idMediaVolume::ramp_t::At( int time ) const
 {
-	if( duration <= 0 || time >= start + duration )
+	if( duration <= 0 || time - start >= duration )
 	{
 		return to;
 	}
@@ -81,6 +82,21 @@ float idMediaVolume::ramp_t::At( int time ) const
 		return from;
 	}
 	return from + ( to - from ) * ( float )( time - start ) / ( float )duration;
+}
+
+/*
+================
+idMediaVolume::Now
+
+Review L-2: the clock the ramps run on. A ramp's start is the server's game time ( SetRamp runs where the game runs, and the
+snapshot carries it ); a client's gameLocal.time is its own frame clock, which starts at 0 when it loads the map, so a client
+that joins late would hold a finished ramp at its start for as long as the server had run. A client reads the server's time
+( set from the snapshots each frame, idCommonLocal::InterpolateSnapshot, and to the snapshot's own time while one is read ).
+================
+*/
+int idMediaVolume::Now() const
+{
+	return common->IsClient() ? gameLocal.GetServerGameTimeMs() : gameLocal.time;
 }
 
 idMediaVolume::idMediaVolume()
@@ -213,7 +229,7 @@ void idMediaVolume::Spawn()
 	GetPhysics()->SetContents( 0 );		// fog: nothing collides with it
 	Hide();								// its brush is the editor's handle, never drawn
 	ParseKeys();
-	const int now = gameLocal.time;
+	const int now = Now();
 	ramps[CH_TOP].from = ramps[CH_TOP].to = restTop;
 	ramps[CH_TAIL].from = ramps[CH_TAIL].to = Max( 0.0f, spawnArgs.GetFloat( "tail", "16" ) );
 	ramps[CH_DISTANCE].from = ramps[CH_DISTANCE].to = Max( 0.0f, spawnArgs.GetFloat( "distance", "256" ) );
@@ -223,7 +239,7 @@ void idMediaVolume::Spawn()
 		ramps[i].start = now;
 		ramps[i].duration = 0;
 	}
-	PresentMedia();
+	PresentMedia( now );
 }
 
 /*
@@ -234,13 +250,12 @@ The placement at the game's time into its render-world def ( UpdateMediaDef: a c
 moved boxes follow it as they follow any volume ).
 ================
 */
-void idMediaVolume::PresentMedia()
+void idMediaVolume::PresentMedia( const int now )
 {
 	if( gameRenderWorld == NULL )
 	{
 		return;
 	}
-	const int now = gameLocal.time;
 	renderMedia_t m = rest;
 	const float top = ramps[CH_TOP].At( now );
 	const float localTop = Max( top - GetPhysics()->GetOrigin().z, bottom + 1.0f );
@@ -262,15 +277,16 @@ void idMediaVolume::PresentMedia()
 
 void idMediaVolume::SetRamp( int channel, float to, float seconds )
 {
-	const int now = gameLocal.time;
+	const int now = Now();
 	ramp_t& r = ramps[channel];
 	r.from = r.At( now );
 	r.to = to;
 	r.start = now;
-	r.duration = Max( 0, ( int )SEC2MS( seconds ) );
+	// review L-2: a day at most ( SEC2MS of a larger or a NaN count does not fit an int )
+	r.duration = ( seconds > 0.0f ) ? ( int )SEC2MS( Min( seconds, 86400.0f ) ) : 0;
 	animating = true;
 	BecomeActive( TH_THINK );
-	PresentMedia();
+	PresentMedia( now );
 }
 
 /*
@@ -280,13 +296,18 @@ idMediaVolume::Think
 */
 void idMediaVolume::Think()
 {
+	ThinkAt( Now() );
+}
+
+void idMediaVolume::ThinkAt( const int now )
+{
 	if( animating )
 	{
-		PresentMedia();
+		PresentMedia( now );
 		bool moving = false;
 		for( int i = 0; i < CH_COUNT; i++ )
 		{
-			moving = moving || ramps[i].Moving( gameLocal.time );
+			moving = moving || ramps[i].Moving( now );
 		}
 		if( !moving )
 		{
@@ -296,10 +317,11 @@ void idMediaVolume::Think()
 	}
 }
 
-// a client presents its ramps on its own clock while one moves ( the snapshot carries the same ramp every frame )
+// a client presents its ramps while one moves ( the snapshot carries the same ramp every frame ), on the server's clock as the
+// client sees it: curTime, the interpolated server time ( review L-2 )
 void idMediaVolume::ClientThink( const int curTime, const float fraction, const bool predict )
 {
-	Think();
+	ThinkAt( curTime );
 }
 
 /*
@@ -334,7 +356,7 @@ void idMediaVolume::Restore( idRestoreGame* savefile )
 	animating = false;
 	for( int i = 0; i < CH_COUNT; i++ )
 	{
-		animating = animating || ramps[i].Moving( gameLocal.time );
+		animating = animating || ramps[i].Moving( Now() );
 	}
 	if( animating )
 	{
@@ -346,7 +368,7 @@ void idMediaVolume::Restore( idRestoreGame* savefile )
 	}
 	mediaHandle = -1;
 	ParseKeys();
-	PresentMedia();
+	PresentMedia( Now() );
 }
 
 /*
@@ -384,7 +406,7 @@ void idMediaVolume::ReadFromSnapshot( const idBitMsg& msg )
 	{
 		animating = true;
 		BecomeActive( TH_THINK );
-		PresentMedia();
+		PresentMedia( Now() );		// review L-2: the snapshot's server time while it is read
 	}
 }
 
