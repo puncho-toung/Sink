@@ -43,6 +43,20 @@ If you have questions concerning this license or the applicable additional terms
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
 
+// ---- review J34-r2 ( stage 2, 3 ): the GPU blur gives the CPU blur's bits only while the CPU code below is compiled without
+// float contraction ( a fused multiply-add rounds once where the shader rounds twice ). The lane's flags already say
+// -ffp-contract=off ( neo/CMakeLists.txt, every configuration but Debug, which does not contract ); this pins it for this
+// file on every compiler ----
+#if defined( __clang__ )
+	#pragma clang fp contract( off )
+#elif defined( __GNUC__ )
+	#pragma GCC optimize( "fp-contract=off" )
+#elif defined( _MSC_VER )
+	#pragma fp_contract( off )
+	#pragma float_control( precise, on )
+#endif
+// ---- END review J34-r2 ----
+
 /*
 =============
 R_SetEnvprobeDefViewEnvprobe
@@ -1552,6 +1566,9 @@ static void R_EnvprobeEncodeJob( envprobeEncodeJob_t* job )
 			if( packed == NULL )
 			{
 				job->error = "out of memory for a packed level";
+#if defined( USE_INTRINSICS_SSE )
+				_mm_setcsr( jobMxcsr );	// review J34-r2 ( stage 2, 8 ): the thread's own controls back on every way out
+#endif
 				return;
 			}
 			job->faceMips[side * numLevels + level] = packed;
@@ -1572,6 +1589,9 @@ static void R_EnvprobeEncodeJob( envprobeEncodeJob_t* job )
 	if( job->scratch == NULL )
 	{
 		job->error = "out of memory for the encoder's half floats";
+#if defined( USE_INTRINSICS_SSE )
+		_mm_setcsr( jobMxcsr );	// review J34-r2 ( stage 2, 8 )
+#endif
 		return;
 	}
 
@@ -1995,6 +2015,63 @@ static int R_EnvprobePrintAreasWithoutGrid( idRenderWorldLocal* world )
 	common->Printf( "bakeEnvironmentProbes: %d areas with surfaces and no light grid\n", count );
 	return count;
 }
+
+// ---- review J34-r2 ( stage 2, 1 ): what a bake's bytes rest on, on record ( one line at the start of both bakes ), and the
+// shading set a bounce probe bake needs ----
+static const char* const bakeSettingsCVars[] =
+{
+	// the shading set ( the ambient pass of a bounce capture reads it too )
+	"r_diffuseModel", "r_diffuseOrenNayarScale", "r_diffuseMinnaertK", "r_diffuseChanRetro", "r_diffuseBurleyRenorm",
+	"r_normalContrastScale", "r_horizonBendStrength", "r_horizonBendOffset", "r_lightFacingGate", "r_diffuseSpecularShare",
+	"r_specularAA", "r_specularAAStrength", "image_normalVariance", "r_normalVarianceAniso", "r_legacyMetalRamp",
+	"r_anisotropicSpecular", "r_shadingExtForce", "r_skipDiffuse", "r_skipBump",
+	// the light, the grid and the bake
+	"r_lightScale", "r_forceAmbient", "r_useLightGrid", "r_lightGridDirGain", "r_lightGridBounces", "r_lightGridAtlasEdgeRule",
+	"image_highQualityCompression",
+	// drawing, culling and shadows ( already before WP-J34 )
+	"r_skipInteractions", "r_skipSpecular", "r_skipShaderPasses", "r_skipAmbient", "r_skipTranslucent", "r_skipParticles",
+	"r_skipDecals", "r_skipOverlays", "r_skipDeforms", "r_skipDynamicTextures", "r_skipGuiShaders", "r_skipFogLights",
+	"r_skipBlendLights", "r_skipSuppress", "r_skipSubviews", "r_skipShadows", "r_skipStaticShadows", "r_skipDynamicShadows",
+	"r_singleLight", "r_singleArea", "r_singleEntity", "r_useShadowMapping", "r_useShadowAtlas", "r_shadowMapAtlasSize",
+	"r_shadowMapSplits", "r_shadowMapSplitWeight", "r_shadowMapSplitFar", "r_shadowMapLodScale", "r_shadowMapJitterScale",
+	"r_shadowMapSamples", "r_shadowMapSingleSide", "r_shadowMapFrustumFOV", "r_shadowMapPolygonFactor",
+	"r_shadowMapOccluderFacing", "r_shadowMapRegularDepthBiasScale", "r_shadowMapSunDepthBiasScale", "r_useLightAreaCulling",
+	"r_useLightScissors", "r_useAreasConnectedForShadowCulling", "r_lodMaterialDistance", "r_viewDistance", "r_renderMode",
+	"r_znear", "image_pixelLook"
+};
+static const int bakeShadingCVarCount = 19;	// the first entries: the shading set and the two skips it shares
+
+void R_BakePrintSettings( const char* bakeName, const renderView_t& view )
+{
+	idStr line;
+	line.Format( "%s: bake settings:", bakeName );
+	for( int i = 0; i < sizeof( bakeSettingsCVars ) / sizeof( bakeSettingsCVars[0] ); i++ )
+	{
+		const idCVar* cvar = cvarSystem->Find( bakeSettingsCVars[i] );
+		line += va( " %s %s", bakeSettingsCVars[i], ( cvar != NULL ) ? cvar->GetString() : "?" );
+	}
+	line += va( "; view: viewID %d cramZNear %d flipProjection %d time %d %d globalMaterial %s viewEyeBuffer %d stereoScreenSeparation %g",
+				view.viewID, view.cramZNear ? 1 : 0, view.flipProjection ? 1 : 0, view.time[0], view.time[1],
+				( view.globalMaterial != NULL ) ? view.globalMaterial->GetName() : "none", view.viewEyeBuffer, view.stereoScreenSeparation );
+	common->Printf( "%s\n", line.c_str() );
+}
+
+// the names of the shading set's cvars that are not at their defaults ( the ruled defaults: the backend's atRuledDefaults );
+// empty when all are
+static idStr R_BakeShadingOffDefaults()
+{
+	idStr off;
+	for( int i = 0; i < bakeShadingCVarCount; i++ )
+	{
+		const idCVar* cvar = cvarSystem->Find( bakeSettingsCVars[i] );
+		if( cvar != NULL && atof( cvar->GetString() ) != atof( cvar->GetDefaultString() ) )
+		{
+			off += va( " %s %s ( default %s )", bakeSettingsCVars[i], cvar->GetString(), cvar->GetDefaultString() );
+		}
+	}
+	return off;
+}
+// ---- END review J34-r2 ----
 
 // review J34-r1: a switch's number, digits only and at least one
 static bool R_EnvprobeSwitchDigits( const idStr& s )
@@ -2492,6 +2569,19 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		noPreviewBlit = false;
 	}
 
+	// ---- review J34-r2 ( stage 2, 1 ): the bake's inputs on record; a bounce bake only at the ruled shading defaults ( the
+	// ambient pass of its captures reads the shading set: the probes would hold one player's look options ) ----
+	R_BakePrintSettings( "bakeEnvironmentProbes", tr.primaryView->renderView );
+	if( !noBounce )
+	{
+		const idStr off = R_BakeShadingOffDefaults();
+		if( off.Length() > 0 )
+		{
+			common->Printf( "bakeEnvironmentProbes: refused: bounce light needs the ruled shading defaults; off:%s ( reset them, or bake with noBounce )\n", off.c_str() );
+			return;
+		}
+	}
+	// ---- END review J34-r2 ----
 	bakeContext_t* bake = R_BakeBegin( exactHalf );
 	if( !exactGgx )
 	{
@@ -2698,6 +2788,11 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 				// dump, so an error in the dump's write frees them
 				harmonicsBuffers[j] = floatRGB16F;
 				epHarmonicsFaces[j] = floatRGB16F;
+				if( floatRGB16F == NULL )
+				{
+					// review J34-r2 ( stage 2, 9 ): a failed readback is the bake's error, not a NULL face in the irradiance job
+					common->Error( "bakeEnvironmentProbes: the harmonics' drawing of probe %d side %d could not be read back", i, j );
+				}
 				if( depthPacked != NULL )
 				{
 					R_StaticFree( depthPacked );
@@ -2725,6 +2820,11 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			// ---- END TRACK J ----
 			buffers[ j ] = floatRGB16F;
 			bake->probeFaces[j] = floatRGB16F;	//puncho - concurrency RA2-01: the bake owns it until the probe's jobs do
+			if( floatRGB16F == NULL && !noBounce )
+			{
+				// review J34-r2 ( stage 2, 9 ): with bounce a failed readback is the bake's error; noBounce keeps the old path
+				common->Error( "bakeEnvironmentProbes: probe %d side %d could not be read back", i, j );
+			}
 
 			float* dist = (float*)R_StaticAlloc(captureSize * captureSize * sizeof(float));
 

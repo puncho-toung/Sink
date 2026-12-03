@@ -2077,6 +2077,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		noPreviewBlit = false;
 	}
 
+	// ---- TRACK J ( WP-J34 review r2, stage 2, 1 ): the bake's inputs on record ( RenderWorld_envprobes.cpp ) ----
+	extern void R_BakePrintSettings( const char* bakeName, const renderView_t& view );
+	R_BakePrintSettings( "bakeLightGrids", tr.primaryView->renderView );
+	// ---- END TRACK J ----
 	bakeContext_t* bake = R_BakeBegin( exactHalf );
 	// ---- TRACK J ( WP-J28 ) ----
 	bake->bounceGain = bounceGain;
