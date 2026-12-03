@@ -126,6 +126,25 @@ void R_VolumetricFogMapKeys( const idDict& worldspawnArgs )
 			cvar->SetString( worldspawnArgs.GetString( keys[i][0], cvar->GetDefaultString() ) );
 		}
 	}
+	// ---- TRACK M ( WP-B1 ): the blanket's tail and softness ( MediaVolumes.cpp ). Its tail is fog_height_falloff where the map sets it,
+	// else 0, the unified design's default for a placement ( "a top that reads as a layer" ); the fallback's analytic height fog keeps
+	// its own default falloff of 256 ----
+	extern idCVar r_fieldFogTail;
+	extern idCVar r_fieldFogSoftness;
+	extern idCVar r_fieldFogAlbedo;
+	r_fieldFogTail.SetString( worldspawnArgs.GetString( "fog_height_falloff", "16" ) );		// WP-B1c ( the owner: "a short tail of 16 by default" )
+	r_fieldFogSoftness.SetString( worldspawnArgs.GetString( "fog_height_softness", r_fieldFogSoftness.GetDefaultString() ) );
+	r_fieldFogAlbedo.SetString( worldspawnArgs.GetString( "fog_height_albedo", r_fieldFogAlbedo.GetDefaultString() ) );		// decision 26: the blanket's 0.3 where the map sets none
+	// WP-B1b: the blanket's top noise ( the design's default detail octaves where the map sets nothing )
+	extern idCVar r_fieldFogNoise;
+	extern idCVar r_fieldFogNoiseScale;
+	extern idCVar r_fieldFogNoiseOctaves;
+	extern idCVar r_fieldFogNoiseDrift;
+	r_fieldFogNoise.SetString( worldspawnArgs.GetString( "fog_height_noise", r_fieldFogNoise.GetDefaultString() ) );
+	r_fieldFogNoiseScale.SetString( worldspawnArgs.GetString( "fog_height_noise_scale", r_fieldFogNoiseScale.GetDefaultString() ) );
+	r_fieldFogNoiseOctaves.SetString( worldspawnArgs.GetString( "fog_height_noise_octaves", r_fieldFogNoiseOctaves.GetDefaultString() ) );
+	r_fieldFogNoiseDrift.SetString( worldspawnArgs.GetString( "fog_height_noise_drift", r_fieldFogNoiseDrift.GetDefaultString() ) );
+	// ---- TRACK M end ----
 }
 
 /*
@@ -158,7 +177,8 @@ float R_VolumetricFogBeginView( const viewDef_t* viewDef, bool& idle )
 	}
 	float reach = R_VolumetricFogRecordReach();
 	// ---- TRACK V ( V6 ): the idle view ----
-	if( reach > 0.0f && R_VolumetricFogMayIdle() && !FogViewTakesFogLight( viewDef, reach ) )
+	// TRACK M ( WP-M1b ): nor is a view idle that holds placed volumes ( R_MediaVolumesCullView ran before the records )
+	if( reach > 0.0f && R_VolumetricFogMayIdle() && !FogViewTakesFogLight( viewDef, reach ) && !R_VolumetricFogViewHasVolumes( viewDef ) )
 	{
 		idle = true;
 		reach = 0.0f;

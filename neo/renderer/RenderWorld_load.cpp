@@ -947,6 +947,22 @@ void idRenderWorldLocal::FreeDefs()
 	}
 	// RB end
 
+	// ---- TRACK M ( WP-M1b ): free all placed fog volumes, and forget the test volumes made in this world ----
+	for( int i = 0; i < mediaDefs.Num(); i++ )
+	{
+		if( mediaDefs[i] != NULL )
+		{
+			FreeMediaDef( i );
+		}
+	}
+	mediaDefs.Clear();
+	// review L-20: the element table is the map's too ( the primary world is one object reused by every map ): emptied, and its stamp
+	// moved, so that no view keeps a volume's history across it
+	memset( mediaElements, 0, sizeof( mediaElements ) );
+	mediaElementStamp++;
+	R_MediaVolumesWorldFreed( this );
+	// ---- TRACK M end ----
+
 	// Reset decals and overlays
 	for( int i = 0; i < decals.Num(); i++ )
 	{

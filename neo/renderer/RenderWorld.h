@@ -33,6 +33,9 @@ If you have questions concerning this license or the applicable additional terms
 //puncho start - emitter lights
 #include "Emitter.h"
 //puncho end
+// ---- TRACK M ( WP-M1b ): placed fog volumes ( renderMedia_t ) ----
+#include "MediaVolume.h"
+// ---- TRACK M end ----
 
 /*
 ===============================================================================
@@ -506,6 +509,15 @@ public:
 	virtual	void			FreeEnvprobeDef( qhandle_t envprobeHandle ) = 0;
 	virtual const renderEnvironmentProbe_t* GetRenderEnvprobe( qhandle_t envprobeHandle ) const = 0;
 	// RB end
+
+	// ---- TRACK M ( WP-M1b ): placed fog volumes as layered height fields ( MediaVolume.h ); client-only, never saved ----
+	virtual	qhandle_t		AddMediaDef( const renderMedia_t* media ) = 0;
+	virtual	void			UpdateMediaDef( qhandle_t mediaHandle, const renderMedia_t* media ) = 0;
+	virtual	void			FreeMediaDef( qhandle_t mediaHandle ) = 0;
+	virtual const renderMedia_t* GetRenderMedia( qhandle_t mediaHandle ) const = 0;
+	// M1c: the world's element table ( a render-side table; index 0..MAX_MEDIA_ELEMENTS-1; distance 0 empties a slot )
+	virtual void			SetMediaElement( int index, const renderMediaElement_t& element ) = 0;
+	// ---- TRACK M end ----
 
 	// Force the generation of all light / surface interactions at the start of a level
 	// If this isn't called, they will all be dynamically generated

@@ -1,0 +1,939 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+#include "precompiled.h"
+#pragma hdrstop
+
+#include "../RenderCommon.h"
+#include "../MediaLayers.h"
+#include "VolumetricFogPass_cb.h"
+#include "FroxelMediaLayers.h"
+
+// M1c: two media in one slice ( the unified design's 5.1 )
+idCVar r_volumetricMediaDebug( "r_volumetricMediaDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M debug views: 1 each volume's shape ( green ) and padded bounds ( yellow ) as lines, and the fog coloured by its light samples ( green one span, red two, blue the whole slice ); 2 the layers' extinction as white fog; 3 the edge noise ( red where it lifts the ceiling, blue where it lowers it )", 0, 3 );
+static idCVar r_volumetricMediaSpanRule( "r_volumetricMediaSpanRule", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M: where two media share a fog slice, a light sample in each ( 1 ); 0 = one sample in the union of the slice's media ( M1b's rule )" );
+// the look bite ( 2026-12-02 ): options for the owner to compare; at their defaults the M1c kernel runs
+static idCVar r_volumetricMediaSteps( "r_volumetricMediaSteps", "4", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M look: the steps a fog slice's piece of a ray may take through a layer ( 4 as built; 8 and 16 follow finer billows, at a cost )", 1, 16 );
+static idCVar r_volumetricMediaCutTolerance( "r_volumetricMediaCutTolerance", "8", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M look: the step rule's tolerance times this ( 1 as built ): larger keeps finer noise at the same steps and admits more error", 0.25f, 64.0f );
+static idCVar r_volumetricMediaDetail( "r_volumetricMediaDetail", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M look: 1 = the noise the step rule cuts, down to the froxel's width, is read once at the middle of each slice's piece and held over it ( detail across the view without more steps )" );
+static idCVar r_volumetricMediaSelfShadow( "r_volumetricMediaSelfShadow", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M look: 1 = each lamp's light in the placed fog is dimmed by the fog between the point and the lamp ( the fog's own shading: lit tops, dark undersides ); the sun and the ambient are untouched" );
+// WP-B1: the surface solve's switch, for the gates' failing form
+static idCVar r_fieldFogFast( "r_fieldFogFast", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements, WP-B1b ): the blanket's fast forms in the field kernel: a piece wholly inside under its top's band takes sigma times its length ( exact ), a piece of its tail wholly above the band takes the point sample at its middle ( form a ); 0 = the closed form everywhere" );
+static idCVar r_fieldFogBaseInject( "r_fieldFogBaseInject", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements, WP-B1b ): form ( c ), for timing: a view whose only placed fog is the blanket takes the inject's own forms ( the light sample over the whole slice ) in place of the span forms" );
+static idCVar r_fieldFogNoiseHeld( "r_fieldFogNoiseHeld", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements, WP-B1b ): a top noise's octaves the step rule cuts are held over each piece ( detail across the view ); 0 = cut, as the CPU twin integrates it ( the gates' form )" );
+// WP-B1b: a listed layer carries a top noise ( its look lane w )
+static bool R_MediaViewHasTopNoise( const mediaView_t* mv )
+{
+	for( int l = 0; mv->layerLook != NULL && l < mv->numLayers; l++ )
+	{
+		if( mv->layerLook[2 * l + 1].w > 0.5f )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+static idCVar r_fieldFogSurface( "r_fieldFogSurface", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M ( fog placements ): the fog slice that holds its column's centre pixel's surface is solved for that surface and its light sample kept in front of it, the slices beyond keep the whole slice; 0 = the plain mean over the whole slice ( the failing form, for gates ); 2 = WP-B1's form ( the column's farthest surface alone )", 0, 2 );
+// review L-19 ( the review lead's O1, for the owner ): how high a smaller placement takes a larger one's fog away inside its outline
+idCVar r_fieldFogCutHeight( "r_fieldFogCutHeight", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements ): 1 = a placement inside a larger one takes the larger one's fog away only up to its own top and tail ( a knee-deep pool in a room-high smoke leaves the smoke above it ); the map's blanket is still taken away at every height; 0 = at every height ( a shaft through the smoke to the ceiling, as built )" );
+static idCVar r_volumetricMediaSpanSplit( "r_volumetricMediaSpanSplit", "0.2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M: two light samples where the weaker of two media in a slice holds more than this share of its scattering", 0.01f, 0.5f );
+
+float FroxelMediaLayers::SpanRule()
+{
+	return r_volumetricMediaSpanRule.GetBool() ? idMath::ClampFloat( 0.01f, 0.5f, r_volumetricMediaSpanSplit.GetFloat() ) : 0.0f;
+}
+
+// the store scale of the froxel volumes ( VolumetricFogPass.cpp FROXEL_STORE_SCALE ): the adapter's alone, the layers work in plain units
+static const float LAYERS_STORE_SCALE = 1024.0f;
+const float FroxelMediaLayers::MAX_FOOTPRINT = 64.0f;
+
+// the layer kernel's constants ( froxel_media_layers.cs.hlsl froxelLayerConstants_t )
+struct froxelLayerConstants_t
+{
+	idVec4	parms;		// x the view's volumes, y 1 where the plain pass ran first, z the store scale, w the largest vertical footprint
+	idVec4	origin;		// xyz the dispatch's first column, row and slice, w the span rule ( M1c )
+	idVec4	debug;		// M1c: x r_volumetricMediaDebug ( 2 density, 3 edge noise, 1 the samples' spans ), yzw 0
+	idVec4	look;		// the look bite ( read by the look kernel alone ): x steps, y the tolerance scale, z the held detail, w 0 ( WP-B1, the field kernel: the blanket's index + 1 )
+	idVec4	field;		// WP-B1b ( the field kernel alone ): x 1 = the blanket's fast forms ( r_fieldFogFast ), y 1 = a top noise's cut octaves held, zw 0
+};
+
+FroxelMediaLayers::FroxelMediaLayers()
+	: device( NULL )
+	, view( NULL )
+	, running( false )
+	, hold( false )
+	, prevNum( 0 )
+	, prevWorld( NULL )
+	, spanSupported( false )
+	, probeValid( false )
+	, lookRunning( false )
+	, fieldRunning( false )
+	, baseInject( false )
+{
+	injectDescValid[0] = injectDescValid[1] = false;
+	injectSetSpan[0] = injectSetSpan[1] = NULL;
+	shadowSetSpan[0] = shadowSetSpan[1] = NULL;
+}
+
+/*
+========================
+FroxelMediaLayers::Init
+
+The layer kernel, its layout and pipeline, its constants and the view's two buffers ( volumes, layers ).
+========================
+*/
+void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
+{
+	device = device_;
+	const nvrhi::FormatSupport spanFormat = nvrhi::FormatSupport::Texture | nvrhi::FormatSupport::ShaderUavStore | nvrhi::FormatSupport::ShaderLoad;
+	spanSupported = ( device->queryFormatSupport( nvrhi::Format::RG8_UNORM ) & spanFormat ) == spanFormat;
+	const idList<shaderMacro_t> noMacros;
+	shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_media_layers", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	nvrhi::BindingLayoutDesc layoutDesc;
+	layoutDesc.visibility = nvrhi::ShaderType::Compute;
+	layoutDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 1 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 3 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 5 ),		// the look bite's keys ( the M1c kernel does not read it )
+		nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 2 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 6 ),		// WP-B1b: the field kernel's depth and sky mask ( the other kernels do not read them )
+		nvrhi::BindingLayoutItem::Texture_SRV( 7 )
+	};
+	layout = device->createBindingLayout( layoutDesc );
+	if( shader && layout )
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { layout };
+		pipelineDesc.CS = shader;
+		pipeline = device->createComputePipeline( pipelineDesc );
+	}
+	// the look bite: the kernel with its options, on the same layout
+	lookShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_media_layers_look", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	if( lookShader && layout )
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { layout };
+		pipelineDesc.CS = lookShader;
+		lookPipeline = device->createComputePipeline( pipelineDesc );
+	}
+	if( !lookPipeline )
+	{
+		common->Warning( "VolumetricFogPass: the placed volumes' look kernel could not be made: the look options are ignored" );
+	}
+	// WP-B1: the kernel for fog placements ( froxel_media_layers_field.cs ), on the same layout
+	fieldShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_media_layers_field", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	if( fieldShader && layout )
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { layout };
+		pipelineDesc.CS = fieldShader;
+		fieldPipeline = device->createComputePipeline( pipelineDesc );
+	}
+	if( !fieldPipeline )
+	{
+		common->Warning( "VolumetricFogPass: the fog placements' kernel could not be made: placements draw with the look kernel ( no surface solve, no innermost rule, no blanket )" );
+	}
+	nvrhi::BufferDesc lookDesc;
+	lookDesc.byteSize = 2 * ( MAX_MEDIA_VIEW_VOLUMES + 1 ) * MAX_MEDIA_LAYERS * sizeof( idVec4 );		// WP-B1: and the blanket
+	lookDesc.structStride = sizeof( idVec4 );
+	lookDesc.debugName = "Fog/MediaLayerLook";
+	lookDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	lookDesc.keepInitialState = true;
+	layerLook = device->createBuffer( lookDesc );
+
+	nvrhi::BufferDesc constantDesc;
+	constantDesc.byteSize = sizeof( froxelLayerConstants_t );
+	constantDesc.debugName = "Fog/LayerConstants";
+	constantDesc.isConstantBuffer = true;
+	constantDesc.isVolatile = true;
+	constantDesc.maxVersions = c_MaxRenderPassConstantBufferVersions;
+	constants = device->createBuffer( constantDesc );
+
+	nvrhi::BufferDesc volumeDesc;
+	volumeDesc.byteSize = ( MAX_MEDIA_VIEW_VOLUMES + 1 ) * sizeof( mediaGpuVolume_t );		// WP-B1: and the blanket
+	volumeDesc.structStride = sizeof( mediaGpuVolume_t );
+	volumeDesc.debugName = "Fog/MediaVolumes";
+	volumeDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	volumeDesc.keepInitialState = true;
+	volumes = device->createBuffer( volumeDesc );
+	nvrhi::BufferDesc layerDesc;
+	layerDesc.byteSize = ( MAX_MEDIA_VIEW_VOLUMES + 1 ) * MAX_MEDIA_LAYERS * sizeof( mediaGpuLayer_t );
+	layerDesc.structStride = sizeof( mediaGpuLayer_t );
+	layerDesc.debugName = "Fog/MediaLayers";
+	layerDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	layerDesc.keepInitialState = true;
+	layers = device->createBuffer( layerDesc );
+	nvrhi::BufferDesc elementDesc;
+	elementDesc.byteSize = ( MAX_MEDIA_ELEMENTS + MAX_MEDIA_VIEW_VOLUMES + 1 ) * sizeof( mediaGpuElement_t );
+	elementDesc.structStride = sizeof( mediaGpuElement_t );
+	elementDesc.debugName = "Fog/MediaElements";
+	elementDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	elementDesc.keepInitialState = true;
+	elements = device->createBuffer( elementDesc );
+	if( !pipeline || !spanSupported )
+	{
+		common->Warning( "VolumetricFogPass: the placed volumes' media pass could not be made%s: no placed volume is drawn", spanSupported ? "" : " ( R8G8_UNORM storage images are not supported )" );
+		pipeline = nullptr;
+	}
+}
+
+/*
+========================
+FroxelMediaLayers::InitInject
+
+The inject's span forms on the inject's own layout plus t17, the span volume ( one call for the plain layout, one for
+the glow layout ). shaders: the forms without and with clear air.
+========================
+*/
+void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout, nvrhi::IShader* const shaders[2], bool glow )
+{
+	nvrhi::BindingLayoutDesc desc = injectLayout;
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 17 ) );
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 18 ) );		// M1c
+	const int g = glow ? 1 : 0;
+	injectLayouts[g] = device->createBindingLayout( desc );
+	for( int c = 0; c < 2; c++ )
+	{
+		injectPipelines[c][g] = nullptr;
+		if( injectLayouts[g] && shaders[c] )
+		{
+			nvrhi::ComputePipelineDesc pipelineDesc;
+			pipelineDesc.bindingLayouts = { injectLayouts[g] };
+			pipelineDesc.CS = shaders[c];
+			injectPipelines[c][g] = device->createComputePipeline( pipelineDesc );
+		}
+	}
+	// the look bite: the self-shadow forms ( froxel_inject_shadow.cs.hlsl ) on this layout and the volumes, layers, look keys, elements
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 19 ) );
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 20 ) );
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 21 ) );
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 22 ) );
+	shadowLayouts[g] = device->createBindingLayout( desc );
+	for( int c = 0; c < 2; c++ )
+	{
+		const idList<shaderMacro_t> macros = glow ? idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" }, { "USE_GLOW", "1" } } ) : idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" } } );
+		const char* suffix = glow ? ( c ? "_clearAir_glow" : "_glow" ) : ( c ? "_clearAir" : "" );
+		nvrhi::ShaderHandle shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_shadow", SHADER_STAGE_COMPUTE, suffix, macros, true, LAYOUT_DRAW_VERT ) );
+		shadowPipelines[c][g] = nullptr;
+		if( shadowLayouts[g] && shader )
+		{
+			nvrhi::ComputePipelineDesc pipelineDesc;
+			pipelineDesc.bindingLayouts = { shadowLayouts[g] };
+			pipelineDesc.CS = shader;
+			shadowPipelines[c][g] = device->createComputePipeline( pipelineDesc );
+		}
+	}
+}
+
+bool FroxelMediaLayers::ShadowForms() const
+{
+	return r_volumetricMediaSelfShadow.GetBool() && running && view != NULL && shadowPipelines[0][0] != nullptr;
+}
+
+float FroxelMediaLayers::ShadowVolumes() const
+{
+	return ShadowForms() ? ( float )view->numVolumes : 0.0f;
+}
+
+int FroxelMediaLayers::ViewVolumes( const viewDef_t* viewDef, bool fogMedia )
+{
+	if( !fogMedia || !r_volumetricMediaVolumes.GetBool() || viewDef == NULL || viewDef->mediaView == NULL )
+	{
+		return 0;
+	}
+	return viewDef->mediaView->numVolumes;
+}
+
+// the span volume: R8G8_UNORM, the media volume's size
+bool FroxelMediaLayers::CheckSpan( nvrhi::ITexture* media )
+{
+	if( media == NULL || !spanSupported )
+	{
+		return false;
+	}
+	const nvrhi::TextureDesc& m = media->getDesc();
+	if( span && span->getDesc().width == m.width && span->getDesc().height == m.height && span->getDesc().depth == m.depth )
+	{
+		return true;
+	}
+	nvrhi::TextureDesc desc;
+	desc.dimension = nvrhi::TextureDimension::Texture3D;
+	desc.width = m.width;
+	desc.height = m.height;
+	desc.depth = m.depth;
+	desc.mipLevels = 1;
+	desc.format = nvrhi::Format::RG8_UNORM;
+	desc.isUAV = true;
+	desc.initialState = nvrhi::ResourceStates::ShaderResource;
+	desc.keepInitialState = true;
+	desc.debugName = "Fog/MediaSpan";
+	span = device->createTexture( desc );
+	// M1c: the second sample's span, its share and the rule
+	desc.format = nvrhi::Format::RGBA8_UNORM;
+	desc.debugName = "Fog/MediaSpan2";
+	span2 = device->createTexture( desc );
+	if( !span2 )
+	{
+		span = nullptr;
+	}
+	return span != nullptr;
+}
+
+/*
+========================
+FroxelMediaLayers::Begin
+
+The moved boxes: a volume that came, went or whose padded bounds changed since the last fog view gives its last and
+its present box ( an empty box where it had or has none ) in this view's relative frame, flag 1 in the min's w ( the span
+forms test the slice's piece of the column's ray against it, and read no history inside it ). Past the buffer's room
+one box pair holds everything: the whole view's history is not read for a frame.
+========================
+*/
+void FroxelMediaLayers::Reset()
+{
+	lookRunning = false;
+	fieldRunning = false;		// WP-B1
+	baseInject = false;		// WP-B1b
+	hold = false;
+	running = false;
+	view = NULL;
+	prevNum = 0;
+	prevWorld = NULL;
+}
+
+void FroxelMediaLayers::ReleaseVolumes()
+{
+	span = nullptr;
+	span2 = nullptr;		// M1c
+	kernelSet = nullptr;
+	injectSets[0] = injectSets[1] = nullptr;
+	injectSetSpan[0] = injectSetSpan[1] = NULL;
+	injectDescValid[0] = injectDescValid[1] = false;
+	shadowSets[0] = shadowSets[1] = nullptr;		// the look bite
+	shadowSetSpan[0] = shadowSetSpan[1] = NULL;
+}
+
+bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::IBuffer* movedBuffer, int& numMovedBoxes, int maxMovedBoxes, bool cut, nvrhi::ITexture* media )
+{
+	const int numVolumes = ViewVolumes( viewDef, true );		// the caller runs this on the media path alone ( r_volumetricFogMedia )
+	const mediaView_t* mv = ( numVolumes > 0 ) ? viewDef->mediaView : NULL;
+	running = numVolumes > 0 && pipeline != nullptr && CheckSpan( media );
+	view = running ? mv : NULL;
+
+	// the boxes, in the view's relative frame
+	idList<idVec4> boxes;
+	const idVec3d& o = viewDef->renderOrigin;
+	// grown by half the largest footprint: the kernel widens the softness by up to it
+	const float pad = 0.5f * MAX_FOOTPRINT;
+	auto relative = [&]( const idBounds & b, idVec4 & lo, idVec4 & hi )
+	{
+		lo.Set( ( float )( b[0].x - o.x ) - pad, ( float )( b[0].y - o.y ) - pad, ( float )( b[0].z - o.z ) - pad, 1.0f );
+		hi.Set( ( float )( b[1].x - o.x ) + pad, ( float )( b[1].y - o.y ) + pad, ( float )( b[1].z - o.z ) + pad, 0.0f );
+	};
+	const idVec4 emptyLo( idMath::INFINITUM, idMath::INFINITUM, idMath::INFINITUM, 1.0f );
+	const idVec4 emptyHi( -idMath::INFINITUM, -idMath::INFINITUM, -idMath::INFINITUM, 0.0f );
+	const bool sameWorld = prevWorld == viewDef->renderWorld;
+	const int num = ( mv != NULL ) ? mv->numVolumes : 0;
+	for( int i = 0; i < num; i++ )
+	{
+		int p = -1;
+		for( int j = 0; sameWorld && j < prevNum; j++ )
+		{
+			if( prevIds[j] == mv->ids[i] )
+			{
+				p = j;
+				break;
+			}
+		}
+		if( p >= 0 && prevBounds[p] == mv->worldBounds[i] && prevStamps[p] == mv->stamps[i] )
+		{
+			continue;		// the same volume, unchanged ( a changed layer moves the span and the light sample: Neon's review, 4 )
+		}
+		idVec4 lo, hi;
+		if( p >= 0 )
+		{
+			relative( prevBounds[p], lo, hi );
+		}
+		else
+		{
+			lo = emptyLo;
+			hi = emptyHi;
+		}
+		boxes.Append( lo );
+		boxes.Append( hi );
+		relative( mv->worldBounds[i], lo, hi );
+		boxes.Append( lo );
+		boxes.Append( hi );
+	}
+	for( int j = 0; j < prevNum; j++ )
+	{
+		bool kept = false;
+		for( int i = 0; sameWorld && i < num; i++ )
+		{
+			kept = kept || ( mv->ids[i] == prevIds[j] );
+		}
+		if( kept )
+		{
+			continue;
+		}
+		idVec4 lo, hi;
+		relative( prevBounds[j], lo, hi );
+		boxes.Append( lo );
+		boxes.Append( hi );
+		boxes.Append( emptyLo );
+		boxes.Append( emptyHi );
+	}
+	const int room = maxMovedBoxes - numMovedBoxes;
+	if( boxes.Num() / 4 > room && room > 0 )
+	{
+		boxes.SetNum( 4 );
+		boxes[0].Set( -1e30f, -1e30f, -1e30f, 1.0f );
+		boxes[1].Set( 1e30f, 1e30f, 1e30f, 0.0f );
+		boxes[2] = boxes[0];
+		boxes[3] = boxes[1];
+	}
+	if( boxes.Num() > 0 && room > 0 )
+	{
+		commandList->writeBuffer( movedBuffer, boxes.Ptr(), boxes.Num() * sizeof( idVec4 ), numMovedBoxes * 4 * sizeof( idVec4 ) );
+		numMovedBoxes += boxes.Num() / 4;
+	}
+	// the span forms run from the first view with volumes to the next camera cut, and once more while the last volume's box
+	// is uploaded; then the inject's own forms again ( Neon's review, 1 and 2 )
+	hold = ( hold && !cut && boxes.Num() > 0 ) || running;
+	prevNum = num;
+	prevWorld = viewDef->renderWorld;
+	for( int i = 0; i < num; i++ )
+	{
+		prevIds[i] = mv->ids[i];
+		prevStamps[i] = mv->stamps[i];
+		prevBounds[i] = mv->worldBounds[i];
+	}
+
+	if( running )
+	{
+		commandList->writeBuffer( volumes, mv->volumes, mv->numVolumes * sizeof( mediaGpuVolume_t ) );
+		commandList->writeBuffer( layers, mv->layers, mv->numLayers * sizeof( mediaGpuLayer_t ) );
+		commandList->writeBuffer( elements, mv->elements, mv->numElements * sizeof( mediaGpuElement_t ) );
+	}
+	// the look bite: the look kernel where an option is off its default ( else M1c's kernel, byte for byte )
+	lookRunning = running && lookPipeline != nullptr && ( mv->look || r_volumetricMediaSteps.GetInteger() != 4 || r_volumetricMediaCutTolerance.GetFloat() != 1.0f || r_volumetricMediaDetail.GetBool() );
+	// WP-B1: the field kernel in every view that lists a placement or the blanket ( it reads the look keys too )
+	fieldRunning = running && fieldPipeline != nullptr && mv->field;
+	// WP-B1b: form ( c ), an option to time: a view whose list is the blanket alone takes the inject's own forms
+	baseInject = fieldRunning && r_fieldFogBaseInject.GetBool() && !r_volumetricMediaSelfShadow.GetBool() && mv->blanket == 0 && mv->numVolumes == 1;		// not with the self-shadow forms ( Neon's review )
+	if( ( lookRunning || fieldRunning || ( running && r_volumetricMediaSelfShadow.GetBool() ) ) && mv->layerLook != NULL )		// the self-shadow forms read the look keys too
+	{
+		commandList->writeBuffer( layerLook, mv->layerLook, 2 * mv->numLayers * sizeof( idVec4 ) );
+	}
+	return running;
+}
+
+/*
+========================
+FroxelMediaLayers::Dispatch
+========================
+*/
+void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuffer* froxelConstants, nvrhi::ITexture* columns, nvrhi::ITexture* media,
+								  bool plainRan, int groupsX, int groupsY, int slices, int originX, int originY, int originZ, nvrhi::ITexture* depth, nvrhi::ITexture* skyMask )
+{
+	if( !running || !CheckSpan( media ) || groupsX <= 0 || groupsY <= 0 || slices <= 0 )
+	{
+		return;
+	}
+	froxelLayerConstants_t c;
+	// WP-B1: the field kernel takes the blanket ( the last volume ) outside the group's mask of 64
+	const bool blanket = fieldRunning && view->blanket >= 0;
+	c.parms.Set( ( float )( blanket ? view->numVolumes - 1 : view->numVolumes ), plainRan ? 1.0f : 0.0f, LAYERS_STORE_SCALE, MAX_FOOTPRINT );
+	c.origin.Set( ( float )originX, ( float )originY, ( float )originZ, SpanRule() );
+	c.debug.Set( ( float )idMath::ClampInt( 0, 3, r_volumetricMediaDebug.GetInteger() ), fieldRunning ? ( float )idMath::ClampInt( 0, 2, r_fieldFogSurface.GetInteger() ) : 0.0f,
+				 ( blanket ? view->blanketPlan.x : 0.0f ), ( blanket ? view->blanketPlan.y : 0.0f ) );		// WP-B1b: zw the blanket's plan origin in the world ( its noise stays put )
+	c.look.Set( ( float )idMath::ClampInt( 1, 16, r_volumetricMediaSteps.GetInteger() ), idMath::ClampFloat( 0.25f, 64.0f, r_volumetricMediaCutTolerance.GetFloat() ),
+				r_volumetricMediaDetail.GetBool() ? 1.0f : 0.0f, blanket ? ( float )view->numVolumes : 0.0f );
+	c.field.Set( r_fieldFogFast.GetBool() ? 1.0f : 0.0f, r_fieldFogNoiseHeld.GetBool() ? 1.0f : 0.0f, r_fieldFogCutHeight.GetBool() ? 1.0f : 0.0f, 0.0f );		// WP-B1b; z review L-19
+	commandList->writeBuffer( constants, &c, sizeof( c ) );
+	nvrhi::BindingSetDesc setDesc;
+	setDesc.bindings =
+	{
+		nvrhi::BindingSetItem::ConstantBuffer( 0, constants ),
+		nvrhi::BindingSetItem::ConstantBuffer( 1, froxelConstants ),
+		nvrhi::BindingSetItem::Texture_SRV( 1, columns ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, volumes ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 3, layers ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 4, elements ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 5, layerLook ),
+		nvrhi::BindingSetItem::Texture_UAV( 0, media ),
+		nvrhi::BindingSetItem::Texture_UAV( 1, span ),
+		nvrhi::BindingSetItem::Texture_UAV( 2, span2 ),
+		nvrhi::BindingSetItem::Texture_SRV( 6, ( depth != NULL ) ? depth : columns ),		// WP-B1b: read only with the skip on ( a depth then )
+		nvrhi::BindingSetItem::Texture_SRV( 7, ( skyMask != NULL ) ? skyMask : columns )
+	};
+	// the set is made again when a volume it names is another ( the grid changed )
+	nvrhi::IResource* const key[6] = { froxelConstants, columns, media, span.Get(), depth, skyMask };		// span2 is made with span
+	if( !kernelSet || memcmp( key, kernelSetKey, sizeof( key ) ) != 0 )
+	{
+		kernelSet = device->createBindingSet( setDesc, layout );
+		memcpy( kernelSetKey, key, sizeof( key ) );
+	}
+	nvrhi::ComputeState state;
+	state.pipeline = fieldRunning ? fieldPipeline : ( lookRunning ? lookPipeline : pipeline );		// WP-B1
+	state.bindings = { kernelSet };
+	commandList->setComputeState( state );
+	commandList->dispatch( groupsX, groupsY, slices );
+}
+
+/*
+========================
+FroxelMediaLayers::MakeInjectSets / InjectSet
+
+The span forms' sets: the inject's set and t17. Made again when the inject's set is made again or the span volume is.
+Before the first view with volumes there is no span volume: the media volume stands in ( a valid texture the span forms
+never read: boundsParms.y is 0 then ).
+========================
+*/
+void FroxelMediaLayers::MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem )
+{
+	injectDescs[0] = injectDesc;
+	injectDescValid[0] = true;
+	injectSets[0] = nullptr;
+	injectSets[1] = nullptr;
+	shadowSets[0] = nullptr;		// the look bite
+	shadowSets[1] = nullptr;
+	injectDescValid[1] = glow;
+	if( glow )
+	{
+		injectDescs[1] = injectDesc;
+		injectDescs[1].bindings.push_back( glowItem );
+	}
+}
+
+nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( bool glow )
+{
+	const int g = glow ? 1 : 0;
+	if( !injectDescValid[g] || !injectLayouts[g] || !span )
+	{
+		return NULL;
+	}
+	if( ShadowForms() && shadowLayouts[g] )
+	{
+		// the look bite: the self-shadow forms' set, the span forms' and t19-t22
+		if( !shadowSets[g] || shadowSetSpan[g] != span.Get() )
+		{
+			nvrhi::BindingSetDesc desc = injectDescs[g];
+			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 17, span ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 18, span2 ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 19, volumes ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 20, layers ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 21, layerLook ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 22, elements ) );
+			shadowSets[g] = device->createBindingSet( desc, shadowLayouts[g] );
+			shadowSetSpan[g] = span.Get();
+		}
+		return shadowSets[g];
+	}
+	if( !injectSets[g] || injectSetSpan[g] != span.Get() )
+	{
+		nvrhi::BindingSetDesc desc = injectDescs[g];
+		desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 17, span ) );
+		desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 18, span2 ) );		// M1c
+		injectSets[g] = device->createBindingSet( desc, injectLayouts[g] );
+		injectSetSpan[g] = span.Get();
+	}
+	return injectSets[g];
+}
+
+/*
+========================
+FroxelMediaLayers::ProbeColumns
+
+fogProbe's CPU twin: for each probed froxel, the exact mean over its slice of the view's volumes' layers, as the layer
+kernel works it ( the column's centre ray from the slice's near face to its far face, the same footprints ), in double
+( R_MediaLayerOpticalDepth ), per unit. Beside it the point sample ( the layers' density at the froxel's centre ), the
+form the media pass would take without the layers' integral: its transmittance at every slice face against the exact
+one is printed, the failing form of the gate.
+========================
+*/
+// WP-B1: the innermost rule on the CPU ( the field kernel's pieces ): the parameter ranges of p0 -> p1 ( the view's relative frame )
+// outside the plan boxes of the volume's winners ( info.zw, a 64-bit mask ); returns how many ( at most 4 )
+static int ProbeWinnerPieces( const mediaView_t* view, const mediaGpuVolume_t& vol, const double p0[3], const double p1[3], double pieces[4][2] )
+{
+	pieces[0][0] = 0.0;
+	pieces[0][1] = 1.0;
+	int num = 1;
+	uint32 mask[2];
+	memcpy( &mask[0], &vol.info.z, sizeof( uint32 ) );
+	memcpy( &mask[1], &vol.info.w, sizeof( uint32 ) );
+	for( int u = 0; u < 64 && num > 0; u++ )
+	{
+		if( ( mask[u >> 5] & ( 1u << ( u & 31 ) ) ) == 0 || u >= view->numVolumes )
+		{
+			continue;
+		}
+		const mediaGpuVolume_t& w = view->volumes[u];
+		const double ex = view->layers[( int )w.info.x].shape.y;
+		const double ey = view->layers[( int )w.info.x].shape.z;
+		double t0 = 0.0, t1 = 1.0;
+		bool hit = true;
+		// review L-19: with r_fieldFogCutHeight a placement cuts a placement only up to its own top and tail ( the kernel's
+		// MediaVolumeCutTop ); the blanket at every height
+		const bool loserIsBlanket = view->blanket >= 0 && &vol == &view->volumes[view->blanket];
+		if( r_fieldFogCutHeight.GetBool() && !loserIsBlanket )
+		{
+			const int wl = ( int )w.info.x;
+			const mediaGpuLayer_t& g = view->layers[wl];
+			const idVec4& look0 = view->layerLook[2 * wl];
+			const bool box = ( int )g.shape.x == MEDIA_SHAPE_BOX;
+			double hi = g.shape.w * ( 2.0 * g.span.y - 1.0 );
+			hi = box ? hi : Max( hi, 0.0 );
+			const double cutTop = hi + 0.5 * Max( g.edge.x, g.edge.y ) * ( 1.0 + 2.0 * fabs( g.edge2.x ) ) + 0.5 * g.span.w + ( box ? 5.54 * look0.w : 0.0 );
+			double q0 = w.frame[2].w, q1 = w.frame[2].w;
+			for( int j = 0; j < 3; j++ )
+			{
+				q0 += w.frame[2][j] * p0[j];
+				q1 += w.frame[2][j] * p1[j];
+			}
+			const double d = q1 - q0;
+			if( fabs( d ) < 1e-12 )
+			{
+				hit = q0 <= cutTop;
+			}
+			else if( d > 0.0 )
+			{
+				t1 = Min( t1, ( cutTop - q0 ) / d );
+			}
+			else
+			{
+				t0 = Max( t0, ( cutTop - q0 ) / d );
+			}
+		}
+		for( int i = 0; i < 2 && hit; i++ )
+		{
+			double q0 = w.frame[i].w, q1 = w.frame[i].w;
+			for( int j = 0; j < 3; j++ )
+			{
+				q0 += w.frame[i][j] * p0[j];
+				q1 += w.frame[i][j] * p1[j];
+			}
+			const double e = ( i == 0 ) ? ex : ey;
+			const double d = q1 - q0;
+			if( fabs( d ) < 1e-12 )
+			{
+				hit = fabs( q0 ) <= e;
+				continue;
+			}
+			const double a = ( -e - q0 ) / d;
+			const double b = ( e - q0 ) / d;
+			t0 = Max( t0, Min( a, b ) );
+			t1 = Min( t1, Max( a, b ) );
+		}
+		if( !hit || t1 <= t0 )
+		{
+			continue;
+		}
+		double kept[4][2];
+		int numKept = 0;
+		for( int k = 0; k < num; k++ )
+		{
+			// review S2-B1 ( the kernels' d3071f00 ), in the twin since the stage-2 gates: past four pieces the last one widens to the hull
+			// of the rest ( the pieces run in order along the ray ), as the field kernel and the self-shadow do; the twin dropped them
+			const double leftEnd = Min( pieces[k][1], t0 );
+			if( leftEnd > pieces[k][0] )
+			{
+				if( numKept < 4 )
+				{
+					kept[numKept][0] = pieces[k][0];
+					kept[numKept++][1] = leftEnd;
+				}
+				else
+				{
+					kept[3][1] = Max( kept[3][1], leftEnd );
+				}
+			}
+			const double rightStart = Max( pieces[k][0], t1 );
+			if( pieces[k][1] > rightStart )
+			{
+				if( numKept < 4 )
+				{
+					kept[numKept][0] = rightStart;
+					kept[numKept++][1] = pieces[k][1];
+				}
+				else
+				{
+					kept[3][1] = Max( kept[3][1], pieces[k][1] );
+				}
+			}
+		}
+		num = numKept;
+		memcpy( pieces, kept, sizeof( kept ) );
+	}
+	return num;
+}
+
+void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceBias, double sliceStep, const int columns[][2], int numColumns, int slices )
+{
+	probeValid = running && view != NULL;
+	memset( probeExact, 0, sizeof( probeExact ) );
+	if( !probeValid )
+	{
+		return;
+	}
+	const idVec3 eye( fc.viewOrigin.x, fc.viewOrigin.y, fc.viewOrigin.z );
+	const idVec3 forward( fc.viewForward.x, fc.viewForward.y, fc.viewForward.z );
+	const idVec3 right( fc.viewRight.x, fc.viewRight.y, fc.viewRight.z );
+	const idVec3 up( fc.viewUp.x, fc.viewUp.y, fc.viewUp.z );
+	slices = Min( slices, PROBE_SLICES );
+	for( int c = 0; c < Min( numColumns, PROBE_COLUMNS ); c++ )
+	{
+		const double lx = ( columns[c][0] + 0.5 ) * fc.rayParms.x - fc.rayParms.z;
+		const double ly = ( columns[c][1] + 0.5 ) * fc.rayParms.y - fc.rayParms.w;
+		double ray[3];
+		for( int i = 0; i < 3; i++ )
+		{
+			ray[i] = forward[i] + lx * right[i] - ly * up[i];
+		}
+		const double rayLength = sqrt( ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2] );
+		double exactT = 1.0, pointT = 1.0, worst = 0.0;
+		int worstSlice = -1;
+		// the look bite: the twin at the options' steps and tolerance ( what the kernel works ), and at 64 steps with the same
+		// cut ( the integration error the options admit )
+		const int steps = idMath::ClampInt( 1, 16, r_volumetricMediaSteps.GetInteger() );
+		const double tolScale = idMath::ClampFloat( 0.25f, 64.0f, r_volumetricMediaCutTolerance.GetFloat() );
+		double refT = 1.0, worstRef = 0.0;
+		double worstShadow = 0.0;		// the look bite's self-shadow form against its reference
+		double planeT = 1.0, worstPlane = 0.0;	// WP-B1: the blanket's plane closed form against the twin
+		for( int k = 0; k < slices; k++ )
+		{
+			const double nearDepth = sliceBias * ( exp( k * sliceStep ) - 1.0 );
+			const double farDepth = sliceBias * ( exp( ( k + 1 ) * sliceStep ) - 1.0 );
+			const double centreDepth = sliceBias * ( exp( ( k + 0.5 ) * sliceStep ) - 1.0 );
+			const double pieceLength = ( farDepth - nearDepth ) * rayLength;
+			const double sizeX = centreDepth * fc.rayParms.x;
+			const double sizeY = centreDepth * fc.rayParms.y;
+			idVec4 sum( 0.0f, 0.0f, 0.0f, 0.0f );
+			double pointTau = 0.0;
+			double refTau = 0.0;
+			for( int v = 0; v < view->numVolumes; v++ )
+			{
+				const mediaGpuVolume_t& vol = view->volumes[v];
+				double a[3], b[3], pa[3], pb[3];
+				for( int i = 0; i < 3; i++ )
+				{
+					const idVec3 row = vol.frame[i].ToVec3();
+					double q0 = vol.frame[i].w, q1 = vol.frame[i].w, qc = vol.frame[i].w, qd = 0.0;
+					for( int j = 0; j < 3; j++ )
+					{
+						q0 += row[j] * ( eye[j] + nearDepth * ray[j] );
+						q1 += row[j] * ( eye[j] + farDepth * ray[j] );
+						qc += row[j] * ( eye[j] + centreDepth * ray[j] );
+						qd += row[j] * ray[j];
+					}
+					a[i] = q0;
+					b[i] = q1;
+					// the point sample: a piece a hundredth of a unit long round the centre
+					pa[i] = qc - 0.005 * qd / rayLength;
+					pb[i] = qc + 0.005 * qd / rayLength;
+				}
+				const idVec3 z = vol.frame[2].ToVec3();
+				const double footprintH = Max( sizeX, sizeY );
+				const double footprintV = Min( fabs( right * z ) * sizeX + fabs( up * z ) * sizeY, ( double )MAX_FOOTPRINT );
+				// WP-B1: the innermost rule's pieces ( the field kernel's ), in the slice's parameter
+				double pieces[4][2];
+				int numPieces = 1;
+				pieces[0][0] = 0.0;
+				pieces[0][1] = 1.0;
+				if( fieldRunning )
+				{
+					double r0[3], r1[3];
+					for( int i = 0; i < 3; i++ )
+					{
+						r0[i] = eye[i] + nearDepth * ray[i];
+						r1[i] = eye[i] + farDepth * ray[i];
+					}
+					numPieces = ProbeWinnerPieces( view, vol, r0, r1, pieces );
+				}
+				for( int l = ( int )vol.info.x; l < ( int )( vol.info.x + vol.info.y ); l++ )
+				{
+					mediaLayerCore_t core;
+					R_MediaGpuLayerToCore( view->layers[l], core );
+					if( fieldRunning || lookRunning )
+					{
+						R_MediaGpuLookToCore( view->layerLook[2 * l], view->layerLook[2 * l + 1], core );		// WP-B1: the twin takes the look keys at rest
+					}
+					R_MediaLayerSetLook( tolScale, 0 );
+					// WP-B1b: the twin reads the top noise where the field kernel does ( the blanket's world origin, a top's drift )
+					const bool noiseBlanket = fieldRunning && v == view->blanket;
+					R_MediaLayerSetNoiseOffset( ( noiseBlanket ? ( double )view->blanketPlan.x : 0.0 ) - ( fieldRunning ? ( double )view->layers[l].info.w : 0.0 ), noiseBlanket ? ( double )view->blanketPlan.y : 0.0 );
+					double tau = 0.0;
+					for( int pc = 0; pc < numPieces; pc++ )
+					{
+						double pa0[3], pb0[3];
+						for( int i = 0; i < 3; i++ )
+						{
+							pa0[i] = a[i] + pieces[pc][0] * ( b[i] - a[i] );
+							pb0[i] = a[i] + pieces[pc][1] * ( b[i] - a[i] );
+						}
+						tau += R_MediaLayerOpticalDepth( core, pa0, pb0, steps, footprintH, footprintV, NULL, NULL, NULL );
+					}
+					const double tauPoint = R_MediaLayerOpticalDepth( core, pa, pb, steps, footprintH, footprintV, NULL, NULL, NULL );
+					R_MediaLayerSetLook( tolScale, 64 );
+					// review L-14: the reference over the same pieces as tau ( the whole segment printed a winner's cut as the twin's error )
+					double tauRef = 0.0;
+					for( int pc = 0; pc < numPieces; pc++ )
+					{
+						double pa0[3], pb0[3];
+						for( int i = 0; i < 3; i++ )
+						{
+							pa0[i] = a[i] + pieces[pc][0] * ( b[i] - a[i] );
+							pb0[i] = a[i] + pieces[pc][1] * ( b[i] - a[i] );
+						}
+						tauRef += R_MediaLayerOpticalDepth( core, pa0, pb0, steps, footprintH, footprintV, NULL, NULL, NULL );
+					}
+					R_MediaLayerSetLook( 1.0, 0 );
+					R_MediaLayerSetNoiseOffset( 0.0, 0.0 );
+					refTau += view->elements[idMath::ClampInt( 0, view->numElements - 1, core.element )].sigma.w * tauRef;
+					// M1c: each layer's own element
+					const idVec4& sigma = view->elements[idMath::ClampInt( 0, view->numElements - 1, core.element )].sigma;
+					sum += sigma * ( float )( tau / pieceLength );
+					pointTau += sigma.w * ( tauPoint / 0.01 ) * pieceLength;
+				}
+			}
+			probeExact[c][k] = sum;
+			// WP-B1: the blanket's plane ( sigma under its top, sigma exp( -h / tail ) above it ) along the column's ray, in closed form
+			if( fieldRunning && view->blanket >= 0 )
+			{
+				const mediaGpuVolume_t& vol = view->volumes[view->blanket];
+				const int bl = ( int )vol.info.x;
+				const mediaGpuLayer_t& g = view->layers[bl];
+				const double tail = view->layerLook[2 * bl].w;
+				const double sigmaT = view->elements[idMath::ClampInt( 0, view->numElements - 1, ( int )g.info.x )].sigma.w * g.span.z;
+				const double top = g.shape.w * ( 2.0 * g.span.y - 1.0 );
+				double h0 = vol.frame[2].w, dh = 0.0;
+				for( int j = 0; j < 3; j++ )
+				{
+					h0 += vol.frame[2][j] * ( eye[j] + nearDepth * ray[j] );
+					dh += vol.frame[2][j] * ( farDepth - nearDepth ) * ray[j];
+				}
+				h0 -= top;
+				// the integral over u in [ 0, 1 ] of the density share: 1 where h = h0 + dh u <= 0, exp( -h / tail ) above up to the tail's end
+				// at 5.54 tails ( the design's: 1/255 left ), 0 past it and with no tail
+				double integral = 0.0;
+				const double hEnd = 5.54 * tail;
+				if( fabs( dh ) < 1e-9 )
+				{
+					integral = ( h0 <= 0.0 ) ? 1.0 : ( ( tail > 0.0 && h0 <= hEnd ) ? exp( -h0 / tail ) : 0.0 );
+				}
+				else
+				{
+					const double uc = Max( 0.0, Min( 1.0, -h0 / dh ) );		// where h crosses 0
+					const double ua = ( dh > 0.0 ) ? 0.0 : uc;				// the part under the top
+					const double ub = ( dh > 0.0 ) ? uc : 1.0;
+					integral = Max( ub - ua, 0.0 );
+					const double la = ( dh > 0.0 ) ? uc : 0.0;				// the part above it
+					const double lb = ( dh > 0.0 ) ? 1.0 : uc;
+					if( lb > la && tail > 0.0 )
+					{
+						const double ha = Min( Max( h0 + dh * la, 0.0 ), hEnd );
+						const double hb = Min( Max( h0 + dh * lb, 0.0 ), hEnd );
+						integral += tail / fabs( dh ) * fabs( exp( -ha / tail ) - exp( -hb / tail ) );
+					}
+				}
+				planeT *= exp( -sigmaT * integral * pieceLength );
+				worstPlane = Max( worstPlane, fabs( planeT - exactT * exp( -( double )sum.w * pieceLength ) ) );
+			}
+			if( r_volumetricMediaSelfShadow.GetBool() )
+			{
+				// the look bite: the self-shadow's form ( 4 steps, as the inject ) against a 64-step reference on the same cut, from the
+				// slice's centre to a lamp 300 units straight above it
+				double tau4 = 0.0, tau64 = 0.0;
+				for( int v = 0; v < view->numVolumes; v++ )
+				{
+					const mediaGpuVolume_t& vol = view->volumes[v];
+					double pa[3], pb[3];
+					for( int i = 0; i < 3; i++ )
+					{
+						const idVec3 row = vol.frame[i].ToVec3();
+						pa[i] = vol.frame[i].w;
+						for( int j = 0; j < 3; j++ )
+						{
+							pa[i] += row[j] * ( eye[j] + centreDepth * ray[j] );
+						}
+						pb[i] = pa[i] + row[2] * 300.0;
+					}
+					for( int l = ( int )vol.info.x; l < ( int )( vol.info.x + vol.info.y ); l++ )
+					{
+						mediaLayerCore_t core;
+						R_MediaGpuLayerToCore( view->layers[l], core );
+						R_MediaGpuLookToCore( view->layerLook[2 * l], view->layerLook[2 * l + 1], core );		// review L-14: the penumbra and the tail, as the inject reads them
+						core.noise3[0] = MEDIA_NOISE_NONE;		// the mean shape, as the inject's form
+						core.noise1[0] = MEDIA_NOISE_NONE;
+						core.noise2[0] = MEDIA_NOISE_NONE;
+						const double sigmaT = view->elements[idMath::ClampInt( 0, view->numElements - 1, core.element )].sigma.w;
+						R_MediaLayerSetLook( 1.0, 0 );
+						tau4 += sigmaT * R_MediaLayerOpticalDepth( core, pa, pb, 4, 0.0, 0.0, NULL, NULL, NULL );
+						R_MediaLayerSetLook( 1.0, 64 );
+						tau64 += sigmaT * R_MediaLayerOpticalDepth( core, pa, pb, 4, 0.0, 0.0, NULL, NULL, NULL );
+						R_MediaLayerSetLook( 1.0, 0 );
+					}
+				}
+				worstShadow = Max( worstShadow, fabs( exp( -tau4 ) - exp( -tau64 ) ) );
+			}
+			exactT *= exp( -( double )sum.w * pieceLength );
+			pointT *= exp( -pointTau );
+			refT *= exp( -refTau );
+			worstRef = Max( worstRef, fabs( refT - exactT ) );
+			if( fabs( pointT - exactT ) > worst )
+			{
+				worst = fabs( pointT - exactT );
+				worstSlice = k;
+			}
+		}
+		common->Printf( "fogprobe: placed volumes, column %d,%d: the point sample's T misses the exact mean's by up to %.6f ( at the far face of slice %d ); T at the last face %.6f exact, %.6f point\n",
+						columns[c][0], columns[c][1], worst, worstSlice, exactT, pointT );
+		common->Printf( "fogprobe: placed volumes, column %d,%d: at %d steps and tolerance x%g the twin's T is off its 64-step reference ( the same cut ) by up to %.6f%s\n",
+						columns[c][0], columns[c][1], steps, tolScale, worstRef, ( view->look || r_volumetricMediaDetail.GetBool() || ( fieldRunning && r_fieldFogNoiseHeld.GetBool() && R_MediaViewHasTopNoise( view ) ) ) ? " ( a look key or the held detail is on: the twin does not follow them )" : "" );
+		if( fieldRunning && view->blanket >= 0 )
+		{
+			common->Printf( "fogprobe: the blanket, column %d,%d: the twin's T against the plane's closed form, worst at a slice face %.6f; T at the last face %.6f plane, %.6f twin ( the same only with no other volume in the column )\n",
+							columns[c][0], columns[c][1], worstPlane, planeT, exactT );
+		}
+		if( r_volumetricMediaSelfShadow.GetBool() )
+		{
+			common->Printf( "fogprobe: placed volumes, column %d,%d: the self-shadow toward a lamp 300 units above each slice's centre, 4 steps against 64 on the same cut: T off by up to %.6f\n", columns[c][0], columns[c][1], worstShadow );
+		}
+	}
+}
+
+idVec4 FroxelMediaLayers::ProbeMedium( int column, int slice ) const
+{
+	if( !probeValid || column < 0 || column >= PROBE_COLUMNS || slice < 0 || slice >= PROBE_SLICES )
+	{
+		return idVec4( 0.0f, 0.0f, 0.0f, 0.0f );
+	}
+	return probeExact[column][slice];
+}

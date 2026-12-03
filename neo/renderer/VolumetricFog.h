@@ -102,6 +102,7 @@ ID_INLINE bool R_ViewLightLightsOnlyFog( const viewLight_t* vLight )
 	return vLight->fogRelevant && vLight->numListedSurfs == 0 && vLight->localInteractions == NULL
 		   && vLight->globalInteractions == NULL && vLight->translucentInteractions == NULL;
 }
+bool	R_VolumetricFogViewHasVolumes( const viewDef_t* viewDef );	// TRACK M ( WP-M1b ): the view holds placed volumes the froxel fog draws ( defined beside the fog's cvars )
 bool	R_VolumetricFogMediaScatter();		// V4: the global fog or a medium of the media pass scatters light ( defined beside the fog's cvars )
 bool	R_VolumetricFogMayIdle();			// V6 ( V6h ): the cvars leave only the fog lights as a medium: a fog view without one it takes is idle
 bool	R_VolumetricFogBounds();			// V8: r_volumetricFogBounds, for the frontend's list of the view's bounded media ( review CN2-1 )

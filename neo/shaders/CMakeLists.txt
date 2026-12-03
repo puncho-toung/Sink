@@ -77,3 +77,22 @@ compile_shaders(
 add_dependencies(ShadersBake ShaderMake)
 add_dependencies(Shaders ShadersBake)
 # ---- END TRACK J ----
+
+# TRACK M ( WP-M1a ): development blobs, never loaded by the game ( the layer core's GPU test ): shaders_dev.cfg into
+# base/renderprogs2/dev/<api>, so that kept builds carry them and shipping can leave the folder out. shaders.cfg is untouched.
+file(GLOB media "builtin/media/*hlsl")
+source_group("builtin/media" FILES ${media})
+if(STANDALONE)
+    set(DEV_SHADER_OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/../../content/renderprogs2/dev)
+else()
+    set(DEV_SHADER_OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/../../base/renderprogs2/dev)
+endif()
+compile_shaders_all_platforms(
+    TARGET ShadersDev
+    CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/shaders_dev.cfg
+    OUTPUT_BASE ${DEV_SHADER_OUTPUT}
+    SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+    SOURCES ${media}
+)
+add_dependencies(Shaders ShadersDev)
+# TRACK M end

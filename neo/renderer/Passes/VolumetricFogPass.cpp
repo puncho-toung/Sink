@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "VolumetricFogPass.h"
 #include "VolumetricFogPass_cb.h"
 #include "renderer/VolumetricFog.h"		// the take rule and the reach
+#include "renderer/MediaLayers.h"		// TRACK M ( WP-B1 ): the CPU twin, for the probe of the fallback's boxes
 
 idCVar r_volumetricFog( "r_volumetricFog", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "froxel fog in the main view: 0 = off ( no fog pass: the engine's picture without it ), 1 = on" );
 static idCVar r_volumetricFogColumnPixels( "r_volumetricFogColumnPixels", "12", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the side of a froxel column in pixels; the grid follows the render size, and a grid of too many froxels gets wider columns", 4, 64 );
@@ -60,10 +61,10 @@ static idCVar r_volumetricFogTranslucent( "r_volumetricFogTranslucent", "1", CVA
 // V4: the media ( the base of track M ). The map's worldspawn sets the height fog's cvars from its keys at every spawn and
 // restore ( d3xp/WorldSpawn.cpp ), each to its default where the key is absent
 static idCVar r_volumetricFogMedia( "r_volumetricFogMedia", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the fog's media pass and its medium per froxel ( V4 ): the height fog, the dust, the fog lights and the test box; 0 = the global fog alone, as V3 drew it" );
-static idCVar r_volumetricFogHeightDistance( "r_volumetricFogHeightDistance", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the height fog's distance D in units at full density ( sigma_t = 5.54 / D: 1/255 of the light is left after D ); 0 = no height fog. The worldspawn's key fog_height_distance", 0.0f, 1000000.0f );
-static idCVar r_volumetricFogHeight( "r_volumetricFogHeight", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the height fog's base, a height of the map: the fog is full below it and thins above it. The worldspawn's key fog_height" );
+idCVar r_volumetricFogHeightDistance( "r_volumetricFogHeightDistance", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the height fog's distance D in units at full density ( sigma_t = 5.54 / D: 1/255 of the light is left after D ); 0 = no height fog. The worldspawn's key fog_height_distance", 0.0f, 1000000.0f );
+idCVar r_volumetricFogHeight( "r_volumetricFogHeight", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the height fog's base, a height of the map: the fog is full below it and thins above it. The worldspawn's key fog_height" );
 static idCVar r_volumetricFogHeightFalloff( "r_volumetricFogHeightFalloff", "256", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the height in units over which the height fog thins to 1 / e above its base. The worldspawn's key fog_height_falloff", 1.0f, 1000000.0f );
-static idCVar r_volumetricFogHeightAlbedo( "r_volumetricFogHeightAlbedo", "0.9", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the height fog's scattering albedo. The worldspawn's key fog_height_albedo", 0.0f, 1.0f );
+idCVar r_volumetricFogHeightAlbedo( "r_volumetricFogHeightAlbedo", "0.9", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the height fog's scattering albedo. The worldspawn's key fog_height_albedo", 0.0f, 1.0f );
 static idCVar r_volumetricFogDustDistance( "r_volumetricFogDustDistance", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the dust's distance D in units where its noise is full ( sigma_t = 5.54 / D ); 0 = no dust. The worldspawn's key fog_dust_distance", 0.0f, 1000000.0f );
 static idCVar r_volumetricFogDustAlbedo( "r_volumetricFogDustAlbedo", "0.9", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the dust's scattering albedo. The worldspawn's key fog_dust_albedo", 0.0f, 1.0f );
 static idCVar r_volumetricFogDustScale( "r_volumetricFogDustScale", "256", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the size in units of the dust's largest lumps: its noise's base cell, rounded so that a whole number of cells spans 1024 units ( the dust is fixed to the map ). The worldspawn's key fog_dust_scale", 8.0f, 1024.0f );
@@ -163,6 +164,31 @@ static bool FroxelTestBox( idVec3& origin, idVec3& halfSize, float& distance, id
 	return n >= 7 && halfSize.x > 0.0f && halfSize.y > 0.0f && halfSize.z > 0.0f && distance > 0.0f;
 }
 
+// ---- TRACK M ( WP-B1 ): the layered-field fog ( r_fieldFog, MediaVolumes.cpp ). Where it holds, V4's height fog, its dust and
+// the global fog are its fallbacks and are not drawn ( the owner: "they are fallbacks for turning off the layered height field
+// fog" ): the height fog's keys make the map's blanket, a placed volume. Every read of their distances below goes through these;
+// at r_fieldFog 0, r_volumetricMediaVolumes 0 or r_volumetricFogMedia 0 they are the cvars, as before ----
+extern idCVar r_fieldFog;
+extern idCVar r_volumetricMediaVolumes;
+extern idCVar r_fieldFogCutHeight;		// review L-19 ( Passes/FroxelMediaLayers.cpp )
+bool R_FieldFogLayered()
+{
+	return r_fieldFog.GetBool() && r_volumetricMediaVolumes.GetBool() && r_volumetricFogMedia.GetBool();
+}
+static float FroxelGlobalFogDistance()
+{
+	return R_FieldFogLayered() ? 0.0f : r_volumetricFogDistance.GetFloat();
+}
+static float FroxelHeightFogDistance()
+{
+	return R_FieldFogLayered() ? 0.0f : r_volumetricFogHeightDistance.GetFloat();
+}
+static float FroxelDustDistance()
+{
+	return R_FieldFogLayered() ? 0.0f : r_volumetricFogDustDistance.GetFloat();
+}
+// ---- TRACK M end ----
+
 // V4: whether the media pass has a medium besides the global fog: the height fog, the dust or the test box, on V4's path
 // ( r_volumetricFogMedia ); and whether one of them scatters light, so that the fog reads the view's records also where
 // the global fog scatters nothing
@@ -170,15 +196,16 @@ static bool FroxelHasMediaPass()
 {
 	idVec3 origin, halfSize, velocity;
 	float distance;
-	return r_volumetricFogMedia.GetBool() && ( r_volumetricFogHeightDistance.GetFloat() > 0.0f || r_volumetricFogDustDistance.GetFloat() > 0.0f
-			|| FroxelTestBox( origin, halfSize, distance, velocity ) );
+	return r_volumetricFogMedia.GetBool() && ( FroxelHeightFogDistance() > 0.0f || FroxelDustDistance() > 0.0f
+			|| FroxelTestBox( origin, halfSize, distance, velocity ) || R_MediaFallbackDefs() );		// TRACK M ( WP-B1 ): placed volumes drawn as V4's boxes
 }
 
 static bool FroxelMediaScatter()
 {
 	// the test box is asked only whether it is set: this runs on the game thread for each changed entity ( review O2-6 )
-	return r_volumetricFogMedia.GetBool() && ( ( r_volumetricFogHeightDistance.GetFloat() > 0.0f && r_volumetricFogHeightAlbedo.GetFloat() > 0.0f )
-			|| ( r_volumetricFogDustDistance.GetFloat() > 0.0f && r_volumetricFogDustAlbedo.GetFloat() > 0.0f ) || r_volumetricFogTestBox.GetString()[0] != '\0' );
+	return r_volumetricFogMedia.GetBool() && ( ( FroxelHeightFogDistance() > 0.0f && r_volumetricFogHeightAlbedo.GetFloat() > 0.0f )
+			|| ( FroxelDustDistance() > 0.0f && r_volumetricFogDustAlbedo.GetFloat() > 0.0f ) || r_volumetricFogTestBox.GetString()[0] != '\0' )
+		   || ( r_volumetricFogMedia.GetBool() && R_MediaVolumesMayScatter() );		// TRACK M ( WP-M1b ): a world's placed volume that scatters ( no view here )
 }
 
 /*
@@ -229,7 +256,7 @@ bool R_VolumetricFogBounds()
 // V4: whether the global fog or a medium of the media pass scatters light ( the frontend's question, R_VolumetricFogMarkLights )
 bool R_VolumetricFogMediaScatter()
 {
-	return ( r_volumetricFogDistance.GetFloat() > 0.0f && r_volumetricFogAlbedo.GetFloat() > 0.0f ) || FroxelMediaScatter();
+	return ( FroxelGlobalFogDistance() > 0.0f && r_volumetricFogAlbedo.GetFloat() > 0.0f ) || FroxelMediaScatter();
 }
 
 // ---- TRACK V ( V6 ): the idle view ( bite V6h ) ----
@@ -240,9 +267,9 @@ bool R_VolumetricFogMediaScatter()
 // keeps today's path ), the debug views. The frontend asks once a fog view and once a frame for the changed casters
 bool R_VolumetricFogMayIdle()
 {
-	return r_volumetricFogIdle.GetBool() && r_volumetricFogDistance.GetFloat() <= 0.0f && r_volumetricFogDebug.GetInteger() == 0
-		   && !( r_volumetricFogMedia.GetBool() && ( r_volumetricFogHeightDistance.GetFloat() > 0.0f || r_volumetricFogDustDistance.GetFloat() > 0.0f
-				 || r_volumetricFogTestBox.GetString()[0] != '\0' ) );
+	return r_volumetricFogIdle.GetBool() && FroxelGlobalFogDistance() <= 0.0f && r_volumetricFogDebug.GetInteger() == 0
+		   && !( r_volumetricFogMedia.GetBool() && ( FroxelHeightFogDistance() > 0.0f || FroxelDustDistance() > 0.0f
+				 || r_volumetricFogTestBox.GetString()[0] != '\0' || R_MediaFallbackDefs() ) );		// TRACK M ( WP-B1 ): placed volumes as V4's boxes
 }
 // ---- END TRACK V ----
 
@@ -268,10 +295,57 @@ static bool FroxelViewHasFogLight( const viewDef_t* viewDef )
 // Whether a froxel can hold a medium at all: the global fog has a distance, a medium of the media pass exists or the view
 // holds a fog light the inject takes ( V4 ), or a debug view wants the pass. In clear air the pass does nothing in a view:
 // no sky mask, no kernels, no apply
+// TRACK M ( review L-17 ): the media pass's question for one view: the fallback's boxes count only where this view lists one
+// ( viewDef_t::mediaFallback, R_MediaVolumesCullView ), not wherever the map holds a placement: with r_fieldFog 0 a placement at
+// the far end of the map kept every view's fog passes running over clear air
+static bool FroxelHasMediaPassView( const viewDef_t* viewDef )
+{
+	idVec3 origin, halfSize, velocity;
+	float distance;
+	return r_volumetricFogMedia.GetBool() && ( FroxelHeightFogDistance() > 0.0f || FroxelDustDistance() > 0.0f
+			|| FroxelTestBox( origin, halfSize, distance, velocity ) || viewDef->numMediaFallback > 0 );
+}
+
 static bool FroxelHasMedium( const viewDef_t* viewDef )
 {
-	return r_volumetricFogDistance.GetFloat() > 0.0f || FroxelHasMediaPass() || FroxelViewHasFogLight( viewDef ) || r_volumetricFogDebug.GetInteger() != 0;
+	return FroxelGlobalFogDistance() > 0.0f || FroxelHasMediaPassView( viewDef ) || FroxelViewHasFogLight( viewDef ) || r_volumetricFogDebug.GetInteger() != 0
+		   || FroxelMediaLayers::ViewVolumes( viewDef, r_volumetricFogMedia.GetBool() ) > 0;		// TRACK M ( WP-M1b ): the view's placed volumes
 }
+
+// ---- TRACK M ( WP-M1b ): whether the view holds placed volumes the froxel fog draws, for the frontend's idle test ----
+bool R_VolumetricFogViewHasVolumes( const viewDef_t* viewDef )
+{
+	return FroxelMediaLayers::ViewVolumes( viewDef, r_volumetricFogMedia.GetBool() ) > 0;
+}
+
+// ---- TRACK M ( review S2-A4 ): a froxel column's width plus height per unit of depth, as Render sets rayParms.x + rayParms.y ( the
+// same column choice ), for the frontend's cull: the layer kernel's vertical footprint is at most depth times this. 1.5 times the
+// estimate: where the render size exceeds the viewport the pass's columns may grow past this one's ----
+float R_FroxelFootprintPerDepth( const viewDef_t* viewDef )
+{
+	static const int qualityColumnPixels[3] = { 16, 12, 8 };
+	static const int qualitySlices[3] = { 48, 64, 96 };
+	const int quality = idMath::ClampInt( -1, 2, r_volumetricFogQuality.GetInteger() );
+	const int gridSlices = ( quality >= 0 ) ? qualitySlices[ quality ] : idMath::ClampInt( 8, 256, r_volumetricFogSlices.GetInteger() );
+	int columnPixels = ( quality >= 0 ) ? qualityColumnPixels[ quality ] : idMath::ClampInt( 4, 64, r_volumetricFogColumnPixels.GetInteger() );
+	const int viewWidth = Max( 1, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
+	const int viewHeight = Max( 1, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
+	const int fogQuarters = R_ViewSupersampleQuarters( viewDef );
+	const int capWidth = ( fogQuarters > 4 ) ? renderSystem->GetWidth() : viewWidth;
+	const int capHeight = ( fogQuarters > 4 ) ? renderSystem->GetHeight() : viewHeight;
+	while( columnPixels < 64 && ( ( capWidth + columnPixels - 1 ) / columnPixels ) * ( ( capHeight + columnPixels - 1 ) / columnPixels ) * gridSlices > FROXEL_MAX_CELLS )
+	{
+		columnPixels += 1;
+	}
+	if( fogQuarters > 4 )
+	{
+		columnPixels = ( columnPixels * fogQuarters + 3 ) >> 2;
+	}
+	const float tanHalfX = 1.0f / viewDef->projectionMatrix[0 * 4 + 0];
+	const float tanHalfY = 1.0f / idMath::Fabs( viewDef->projectionMatrix[1 * 4 + 1] );
+	return 1.5f * ( 2.0f * columnPixels / viewWidth * tanHalfX + 2.0f * columnPixels / viewHeight * tanHalfY );
+}
+// ---- TRACK M end ----
 
 /*
 ========================
@@ -286,7 +360,7 @@ with a view that has no records, and records that nobody reads cost one frame's 
 */
 float R_VolumetricFogRecordReach()
 {
-	const bool globalScatters = r_volumetricFogDistance.GetFloat() > 0.0f && r_volumetricFogAlbedo.GetFloat() > 0.0f;
+	const bool globalScatters = FroxelGlobalFogDistance() > 0.0f && r_volumetricFogAlbedo.GetFloat() > 0.0f;		// TRACK M ( WP-B1 )
 	if( !r_volumetricFog.GetBool() || !( globalScatters || FroxelMediaScatter() || R_VolumetricFogTakesFogLights() ) || r_volumetricFogFurnace.GetFloat() > 0.0f )
 	{
 		return 0.0f;
@@ -304,6 +378,8 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_ViewGridWidth( 0 )
 	, m_ViewGridHeight( 0 )
 	, m_SliceStep( 0.0f )
+	, m_MediaPlace( false )		// TRACK M ( WP-B1 )
+	, m_PrevFallbackStamp( 0 )
 	, m_NumMedia( 0 )
 	, m_PrevBoxValid( false )
 	, m_ResolvedIndex( 0 )
@@ -322,6 +398,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_BoxMin()		// V8 ( B4; review CN4-3 )
 	, m_BoxMax()
 	, m_FogLightPath( false )
+	, m_LayersOn( false )		// TRACK M ( WP-M1b )
 	, m_SkyMask( NULL )
 	, m_SkyMaskView( NULL )
 	, m_SkyMaskEmpty( false )
@@ -419,6 +496,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	m_ConstantBuffer = device->createBuffer( constantBufferDesc );
 
 	// the kernels are found here, at the pass's first use ( F17 ): a run with the fog off never loads them
+	m_Layers.Init( device );		// TRACK M ( WP-M1b ): before the inject, whose span forms it makes
 	InitInject();
 	InitResolve();
 	InitColumns();
@@ -461,6 +539,7 @@ starts again. A pass that never applied has handed out nothing and clears nothin
 */
 void VolumetricFogPass::ReleaseVolume()
 {
+	m_Layers.ReleaseVolumes();		// TRACK M ( WP-M1b )
 	if( m_Integrated && backEnd.froxelVolume == m_Integrated )
 	{
 		backEnd.froxelVolume = backEnd.froxelDummyVolume;
@@ -681,6 +760,14 @@ void VolumetricFogPass::InitMedia()
 	pipelineDesc.bindingLayouts = { m_MediaKernel.layout };
 	pipelineDesc.CS = m_MediaKernel.shader;
 	m_MediaKernel.pipeline = m_Device->createComputePipeline( pipelineDesc );
+	// ---- TRACK M ( WP-B1 ): the fallback's placed boxes ( r_fieldFog 0 ) in a permutation of their own: the plain media blob stays as it was ----
+	nvrhi::ShaderHandle placeShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_media_place", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	if( placeShader )
+	{
+		pipelineDesc.CS = placeShader;
+		m_MediaPlacePipeline = m_Device->createComputePipeline( pipelineDesc );
+	}
+	// ---- TRACK M end ----
 }
 
 /*
@@ -735,6 +822,17 @@ void VolumetricFogPass::InitInject()
 	m_Inject.pipeline = m_Device->createComputePipeline( pipelineDesc );
 	pipelineDesc.CS = m_InjectClearAirShader;
 	m_InjectClearAir = m_Device->createComputePipeline( pipelineDesc );
+	// ---- TRACK M ( WP-M1b ): the span forms ( froxel_inject_span.cs.hlsl ) on this layout and t17 ----
+	{
+		const idList<shaderMacro_t> spanMacros = { { "FROXEL_CLEAR_AIR", "0" } };
+		const idList<shaderMacro_t> spanClearAirMacros = { { "FROXEL_CLEAR_AIR", "1" } };
+		nvrhi::ShaderHandle span[2];
+		span[0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "", spanMacros, true, LAYOUT_DRAW_VERT ) );
+		span[1] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_clearAir", spanClearAirMacros, true, LAYOUT_DRAW_VERT ) );
+		nvrhi::IShader* const shaders[2] = { span[0].Get(), span[1].Get() };
+		m_Layers.InitInject( layoutDesc, shaders, false );
+	}
+	// ---- TRACK M end ----
 
 	// ---- WP-J21: the fog's glow, the inject's two USE_GLOW forms ( their layout is the inject's and the never-glowing
 	// volume at u2 ) and the integrate's ( the resolved volume and the never-glowing one in, the two integrals out ) ----
@@ -761,6 +859,17 @@ void VolumetricFogPass::InitInject()
 			pipelineDesc.CS = m_InjectGlowClearAirShader;
 			m_InjectGlowClearAir = m_Device->createComputePipeline( pipelineDesc );
 		}
+		// ---- TRACK M ( WP-M1b ): the span forms' glow twins ----
+		{
+			const idList<shaderMacro_t> spanMacros = { { "FROXEL_CLEAR_AIR", "0" }, { "USE_GLOW", "1" } };
+			const idList<shaderMacro_t> spanClearAirMacros = { { "FROXEL_CLEAR_AIR", "1" }, { "USE_GLOW", "1" } };
+			nvrhi::ShaderHandle span[2];
+			span[0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_glow", spanMacros, true, LAYOUT_DRAW_VERT ) );
+			span[1] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_clearAir_glow", spanClearAirMacros, true, LAYOUT_DRAW_VERT ) );
+			nvrhi::IShader* const shaders[2] = { span[0].Get(), span[1].Get() };
+			m_Layers.InitInject( layoutDesc, shaders, true );
+		}
+		// ---- TRACK M end ----
 		const idList<shaderMacro_t> integrateGlowMacros;
 		m_IntegrateGlow.shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_integrate_glow", SHADER_STAGE_COMPUTE, "", integrateGlowMacros, true, LAYOUT_DRAW_VERT ) );
 		nvrhi::BindingLayoutDesc integrateDesc;
@@ -852,6 +961,9 @@ bool VolumetricFogPass::CheckInjectSet()
 	};
 	m_Inject.bindingSet = m_Device->createBindingSet( injectDesc, m_Inject.layout );
 	memcpy( m_InjectSetKey, key, sizeof( key ) );
+	// ---- TRACK M ( WP-M1b ): the span forms' sets follow the inject's ----
+	m_Layers.MakeInjectSets( injectDesc, m_Media, !m_GlowDead && m_NoGlow, nvrhi::BindingSetItem::Texture_UAV( 2, m_NoGlow ) );
+	// ---- TRACK M end ----
 	// WP-J21: the glow forms' set, the same and the never-glowing volume
 	m_InjectGlowSet = nullptr;
 	if( !m_GlowDead && m_NoGlow )
@@ -1197,6 +1309,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 			fogProbeRequested = false;
 			common->Printf( "fogprobe: the air is clear ( no global fog, no medium, no fog light taken ), there is nothing to read\n" );
 		}
+		m_Layers.Reset();		// TRACK M ( review L-9 ): no stale volumes or held span forms when the fog wakes up later
 		return;
 	}
 	// no sky mask for this view ( DrawSkyMask could not make one ): the apply will not run, so nothing is filled
@@ -1208,7 +1321,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// The global fog: sigma_t from its distance, sigma_s from the albedo, the in-scatter per unit from the furnace.
 	// What goes into the half-float volumes stays finite ( FROXEL_STORE_MAX ): a distance above 0 counts as at least
 	// FROXEL_MIN_FOG_DISTANCE, and the in-scatter of a furnace too bright for the store is cut
-	const float fogDistance = r_volumetricFogDistance.GetFloat();
+	const float fogDistance = FroxelGlobalFogDistance();		// TRACK M ( WP-B1 ): 0 where the layered-field fog holds
 	const float sigmaT = ( fogDistance > 0.0f ) ? FROXEL_OPACITY_AT_D / Max( fogDistance, FROXEL_MIN_FOG_DISTANCE ) : 0.0f;
 	const float sigmaS = sigmaT * idMath::ClampFloat( 0.0f, 1.0f, r_volumetricFogAlbedo.GetFloat() );
 	const float source = Min( sigmaS * Max( 0.0f, r_volumetricFogFurnace.GetFloat() ), FROXEL_STORE_MAX / FROXEL_STORE_SCALE );
@@ -1384,7 +1497,11 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		m_FogLightPath = false;
 	}
 	m_FogLightPath = m_FogLightPath || takeFogLights;
-	const bool mediaPath = r_volumetricFogMedia.GetBool() && ( FroxelHasMediaPass() || m_FogLightPath );
+	// ---- TRACK M ( WP-M1b ): placed volumes hold V4's path from the first view that has one to the next camera cut ( their
+	// moved boxes reach the inject after the last one left ) ----
+	const bool volumePath = r_volumetricFogMedia.GetBool() && ( m_Layers.Held( backEnd.viewHistoryCut ) || FroxelMediaLayers::ViewVolumes( viewDef, true ) > 0 );
+	// ---- TRACK M end ----
+	const bool mediaPath = r_volumetricFogMedia.GetBool() && ( FroxelHasMediaPass() || m_FogLightPath || volumePath );
 	const int historyGrid[8] = { gridWidth, gridHeight, columnPixels, gridSlices, furnace ? 1 : 0, viewWidth, viewHeight, mediaPath ? 1 : 0 };
 	const int historyEye = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
 	const bool historyValid = m_HistoryValid && historyWeight > 0.0f && !backEnd.viewHistoryCut && llv != NULL && llv->prevFrame != 0
@@ -1486,15 +1603,26 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// whatever the view holds
 	int numMovedBoxes = 0;
 	m_NumMedia = mediaPath ? BuildMedia( commandList, viewDef, numMovedBoxes ) : 0;
+	// ---- TRACK M ( WP-M1b ): the view's placed volumes, and the boxes where one came, went or moved, after V4's ----
+	m_LayersOn = mediaPath && m_Layers.Begin( commandList, viewDef, m_MediaMoved, numMovedBoxes, FOG_MEDIA_MAX, backEnd.viewHistoryCut, m_Media );
+	if( !mediaPath )
+	{
+		m_Layers.Reset();
+	}
+	// ---- TRACK M end ----
 	constants.mediaParms.Set( ( m_NumMedia > 0 ) ? 1.0f : 0.0f, furnace ? r_volumetricFogFurnace.GetFloat() : 0.0f, mediaPath ? 1.0f : 0.0f, ( float )m_NumMedia );
 	constants.mediaParms2.Set( ( float )numMovedBoxes, r_volumetricFogLightRate.GetFloat() * FROXEL_STORE_SCALE, 1.0f / FROXEL_FOGLIGHT_RAMP, takeFogLights ? 1.0f : 0.0f );
+	if( m_LayersOn )
+	{
+		constants.mediaParms.x = 1.0f;		// TRACK M ( WP-M1b ): the inject reads the media volume the layer kernel wrote
+	}
 	// V8 ( B1 ): clear air returns early where the view's media are its fog lights alone ( no global fog, no medium of the media
 	// pass, no furnace ), on V4's path, where a froxel with no medium resolves to clear air whatever its lights and history say.
 	// The inject then runs its permutation with the early return ( FROXEL_CLEAR_AIR 1 ), the resolve its return; everywhere else
 	// the inject runs the code before V8 ( the return's mere presence slowed its lights' loop: 14 us of lights200p under the global
 	// fog ), and the resolve's and the integrate's tests of the switch and the box are uniform and pass ( review O2-12 )
 	const bool clearAir = r_volumetricFogBounds.GetBool() && mediaPath && !furnace && sigmaT <= 0.0f && m_NumMedia == 0;
-	constants.boundsParms.Set( clearAir ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f );
+	constants.boundsParms.Set( clearAir ? 1.0f : 0.0f, m_LayersOn ? 1.0f : 0.0f, m_LayersOn ? FroxelMediaLayers::SpanRule() : 0.0f, m_LayersOn ? m_Layers.ShadowVolumes() : 0.0f );		// TRACK M ( WP-M1b ): y = the span forms read the span volume; M1c: z = the share above which a fog light takes its own pass ( 0 none )
 	// V8 ( B0 ): the box of the view's bounded media, where B1's clear air holds ( the fog lights the only medium, V4's path: clear air
 	// resolves to clear air whatever the history holds ) and no debug view reads the volume
 	m_BoundsOn = clearAir && r_volumetricFogDebug.GetInteger() == 0;
@@ -1504,6 +1632,12 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	{
 		constants.boxMin.Set( ( float )m_BoxMin[0], ( float )m_BoxMin[1], ( float )m_BoxMin[2], 1.0f );
 		constants.boxMax.Set( ( float )m_BoxMax[0], ( float )m_BoxMax[1], ( float )m_BoxMax[2], 0.0f );
+	}
+	// TRACK M ( review L-19 ): r_fieldFogCutHeight for the self-shadow inject, in a lane nothing read: 0 off, else 1 + the blanket's
+	// index ( 128 none ), whose fog is taken away at every height
+	if( m_LayersOn && r_fieldFogCutHeight.GetBool() && m_Layers.View() != NULL )
+	{
+		constants.boxMax.w = 1.0f + ( float )( ( m_Layers.View()->blanket >= 0 ) ? m_Layers.View()->blanket : 127 );
 	}
 	commandList->writeBuffer( m_ConstantBuffer, &constants, sizeof( constants ) );
 
@@ -1529,15 +1663,35 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		commandList->dispatch( fillWidth, fillHeight, 1 );
 		ZoneEnd( commandList, FOG_ZONE_COLUMNS );
 	}
-	if( m_NumMedia > 0 )
+	if( m_NumMedia > 0 || m_LayersOn )		// TRACK M ( WP-M1b ): or the view's placed volumes
 	{
 		// V4: the media pass, before the inject that reads its volume; the same froxels as the inject
 		OPTICK_GPU_EVENT( "Fog_Media" );
-		state.pipeline = m_MediaKernel.pipeline;
-		state.bindings = { m_MediaKernel.bindingSet };
 		ZoneBegin( commandList, FOG_ZONE_MEDIA );
-		commandList->setComputeState( state );
-		commandList->dispatch( groupsX, groupsY, gridSlices );
+		if( m_NumMedia > 0 )
+		{
+			state.pipeline = ( m_MediaPlace && m_MediaPlacePipeline ) ? m_MediaPlacePipeline.Get() : m_MediaKernel.pipeline.Get();		// TRACK M ( WP-B1 )
+			state.bindings = { m_MediaKernel.bindingSet };
+			commandList->setComputeState( state );
+			commandList->dispatch( groupsX, groupsY, gridSlices );
+		}
+		// ---- TRACK M ( WP-M1b ): the layers' exact means, added to the plain pass's sum where it ran; over V8's box where
+		// the inject runs over it ( its first column and row rounded down to 8, as the inject's ) ----
+		if( m_LayersOn )
+		{
+			if( !m_BoundsOn )
+			{
+				m_Layers.Dispatch( commandList, m_ConstantBuffer, m_Columns, m_Media, m_NumMedia > 0, groupsX, groupsY, gridSlices, 0, 0, 0, skip ? columnsDepth : NULL, m_SkyMask );
+			}
+			else if( m_BoxMin[0] <= m_BoxMax[0] && m_BoxMin[1] <= m_BoxMax[1] && m_BoxMin[2] <= m_BoxMax[2] )
+			{
+				const int ox = m_BoxMin[0] & ~7;
+				const int oy = m_BoxMin[1] & ~7;
+				m_Layers.Dispatch( commandList, m_ConstantBuffer, m_Columns, m_Media, m_NumMedia > 0, ( m_BoxMax[0] - ox ) / 8 + 1, ( m_BoxMax[1] - oy ) / 8 + 1,
+								   m_BoxMax[2] - m_BoxMin[2] + 1, ox, oy, m_BoxMin[2], skip ? columnsDepth : NULL, m_SkyMask );		// WP-B1b: the depth and sky mask
+			}
+		}
+		// ---- TRACK M end ----
 		ZoneEnd( commandList, FOG_ZONE_MEDIA );
 	}
 	// WP-J21: the glow forms, in a view under the bloom's gate with the fog's glow on and every part of them there
@@ -1561,6 +1715,18 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 			state.pipeline = clearAir ? m_InjectClearAir : m_Inject.pipeline;		// V8 ( B1 )
 			state.bindings = { m_Inject.bindingSet };
 		}
+		// ---- TRACK M ( WP-M1b ): the span forms, from the first view with placed volumes to the next camera cut ----
+		if( m_Layers.SpanForms() )
+		{
+			nvrhi::IBindingSet* spanSet = m_Layers.InjectSet( glow );
+			nvrhi::IComputePipeline* spanPipeline = m_Layers.InjectPipeline( clearAir, glow );
+			if( spanSet != NULL && spanPipeline != NULL )
+			{
+				state.pipeline = spanPipeline;
+				state.bindings = { spanSet };
+			}
+		}
+		// ---- TRACK M end ----
 		ZoneBegin( commandList, FOG_ZONE_INJECT );
 		commandList->setComputeState( state );
 		assert( !m_BoundsOn || clearAir );		// the box's dispatch is the clear-air permutation's ( review O2-13 )
@@ -1648,8 +1814,10 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 
 /*
 ========================
-VolumetricFogPass::BuildMedia
+R_VolumetricFogMediaList, VolumetricFogPass::BuildMedia
 
+( TRACK L, bite S: the list's fill below is R_VolumetricFogMediaList, a free function; BuildMedia, after it, calls it and
+keeps the moved boxes and the upload. )
 V4: the view's media besides the global fog, into the media list ( fogMedium_t, at most FOG_MEDIA_MAX ): the height fog,
 the dust and the test box, each with sigma_s and sigma_t at full density times the store scale. A place of the map goes into the
 view's relative frame on the CPU in double, so a medium fixed to the map keeps its place far from the origin. Also the
@@ -1670,16 +1838,25 @@ static void FroxelMediumClear( fogMedium_t& m, float sigmaT, float albedo )
 	m.frame[2].Set( 0.0f, 0.0f, 1.0f, 0.0f );
 }
 
-int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, int& numMovedBoxes )
+// ---- TRACK L ( bite S ): the media list seam ( the director's approval of 2026-12-02 ): the fill of the list, moved out of
+// BuildMedia unchanged so that a second caller can make the same list before the volumetrics block, with or without the fog
+// pass. A pure function of the view and the cvars: it fills list ( fogMediaList_t, VolumetricFogPass.h ) with the height
+// fog, the dust and the test box and their count; whether the view takes media at all ( r_volumetricFogMedia, the media
+// path ) is the caller's. The test box's bounds in map units, set only where boxValid, are the fog pass's own moved-box state
+// ( BuildMedia ). The body is BuildMedia's as it was, through the names it had ----
+void R_VolumetricFogMediaList( const viewDef_t* viewDef, fogMediaList_t& list )
 {
-	numMovedBoxes = 0;
+	fogMedium_t* out = list.media;
+	bool& boxValid = list.boxValid;
+	idVec3d& boxMins = list.boxMins;
+	idVec3d& boxMaxs = list.boxMaxs;
 	int count = 0;
 
 	// the height fog: full below its base, thinning to 1 / e every falloff above it
-	const float heightDistance = r_volumetricFogHeightDistance.GetFloat();
+	const float heightDistance = FroxelHeightFogDistance();		// TRACK M ( WP-B1 ): 0 where the layered-field fog holds ( the blanket draws it )
 	if( heightDistance > 0.0f )
 	{
-		fogMedium_t& m = m_MediaCopy[ count++ ];
+		fogMedium_t& m = out[ count++ ];
 		FroxelMediumClear( m, FOG_MEDIA_OPACITY_AT_D / Max( heightDistance, FROXEL_MIN_FOG_DISTANCE ), r_volumetricFogHeightAlbedo.GetFloat() );
 		const double base = ( double )r_volumetricFogHeight.GetFloat() - viewDef->renderOrigin.z;
 		m.shape.Set( ( float )FOG_SHAPE_HEIGHT, ( float )base, 1.0f / Max( r_volumetricFogHeightFalloff.GetFloat(), 1.0f ), 0.0f );
@@ -1689,10 +1866,10 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 	// the relative frame's point plus an offset: the render origin's place in the map less the wind's drift, wrapped to
 	// 1024 units in double. Every octave's cell divides 1024 and the lattice repeats every 1024 units, so the field is the
 	// map's own wherever the view is
-	const float dustDistance = r_volumetricFogDustDistance.GetFloat();
+	const float dustDistance = FroxelDustDistance();		// TRACK M ( WP-B1 ): 0 where the layered-field fog holds
 	if( dustDistance > 0.0f )
 	{
-		fogMedium_t& m = m_MediaCopy[ count++ ];
+		fogMedium_t& m = out[ count++ ];
 		FroxelMediumClear( m, FOG_MEDIA_OPACITY_AT_D / Max( dustDistance, FROXEL_MIN_FOG_DISTANCE ), r_volumetricFogDustAlbedo.GetFloat() );
 		// the base cell: 1024 over a whole number of cells, at least 8 units
 		const int cells = idMath::ClampInt( 1, 128, idMath::Ftoi( 1024.0f / Max( r_volumetricFogDustScale.GetFloat(), 8.0f ) + 0.5f ) );
@@ -1743,7 +1920,7 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 	idVec3 boxOrigin, boxHalf, boxVelocity;
 	float boxDistance = 0.0f;
 	const bool boxNow = FroxelTestBox( boxOrigin, boxHalf, boxDistance, boxVelocity );
-	idVec3d boxMins, boxMaxs;
+	boxValid = boxNow;
 	if( boxNow )
 	{
 		const double seconds = viewDef->renderView.time[0] * 0.001;
@@ -1751,7 +1928,7 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 		boxMins = centre - idVec3d( boxHalf );
 		boxMaxs = centre + idVec3d( boxHalf );
 		const idVec3 relative = ( centre - viewDef->renderOrigin ).ToVec3();
-		fogMedium_t& m = m_MediaCopy[ count++ ];
+		fogMedium_t& m = out[ count++ ];
 		FroxelMediumClear( m, FOG_MEDIA_OPACITY_AT_D / Max( boxDistance, FROXEL_MIN_FOG_DISTANCE ), 1.0f );
 		m.sphere.Set( relative.x, relative.y, relative.z, 1.0f / boxHalf.LengthSqr() );
 		m.shape.Set( ( float )FOG_SHAPE_BOX, boxHalf.x, boxHalf.y, boxHalf.z );
@@ -1760,6 +1937,50 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 			m.frame[i].w = -relative[i];
 		}
 	}
+	// ---- TRACK M ( WP-B1 ): with r_fieldFog 0 the placed volumes are V4's boxes, extended ( the owner: "the plain box with noise
+	// options for the edges, penumbra type controls like with light emitters" ); their stamps' sum tells BuildMedia one changed ----
+	// review L-1: the boxes were listed on the front end ( R_MediaVolumesCullView, viewDef_t::mediaFallback ): this runs on the
+	// back end, while the game thread may free or change a def, so it reads the view's copy alone. The store scale is a power of
+	// two: the same bits as when the list multiplied by it
+	list.fallbackStamp = 0;
+	if( !R_FieldFogLayered() && r_volumetricMediaVolumes.GetBool() && viewDef->mediaFallback != NULL )
+	{
+		const int num = Min( viewDef->numMediaFallback, FOG_MEDIA_MAX - count );
+		for( int i = 0; i < num; i++ )
+		{
+			out[count] = viewDef->mediaFallback[i];
+			out[count].sigma *= FROXEL_STORE_SCALE;
+			list.fallbackStamp = ( int )( ( unsigned int )list.fallbackStamp * 31u + ( unsigned int )viewDef->mediaFallbackStamps[i] );		// review S2-A11: an ordered hash ( a sum cancels )
+			count++;
+		}
+	}
+	// ---- TRACK M end ----
+	list.count = count;
+}
+// ---- END TRACK L ----
+
+int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, int& numMovedBoxes )
+{
+	numMovedBoxes = 0;
+	// ---- TRACK L ( bite S ) ----
+	fogMediaList_t list;
+	R_VolumetricFogMediaList( viewDef, list );
+	const int count = list.count;
+	memcpy( m_MediaCopy, list.media, count * sizeof( fogMedium_t ) );
+	const bool boxNow = list.boxValid;
+	const idVec3d& boxMins = list.boxMins;
+	const idVec3d& boxMaxs = list.boxMaxs;
+	// ---- END TRACK L ----
+	// ---- TRACK M ( WP-B1 ): the fallback's placed boxes take the media pass's placement permutation; one that changed cuts the
+	// whole view's history for a frame ( a box pair over everything: the fallback keeps no moved box of its own ) ----
+	m_MediaPlace = false;
+	for( int i = 0; i < count; i++ )
+	{
+		m_MediaPlace = m_MediaPlace || ( int )list.media[i].shape.x == FOG_SHAPE_PLACEMENT;
+	}
+	const bool fallbackMoved = list.fallbackStamp != m_PrevFallbackStamp;
+	m_PrevFallbackStamp = list.fallbackStamp;
+	// ---- TRACK M end ----
 
 	// the box moved, came or went: its last and its present bounds in this view's relative frame, an empty box ( min above
 	// max ) where it had or has none
@@ -1789,6 +2010,15 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 		commandList->writeBuffer( m_MediaMoved, boxes, sizeof( boxes ) );
 		numMovedBoxes = 1;
 	}
+	// ---- TRACK M ( WP-B1 ) ----
+	if( fallbackMoved )
+	{
+		// the last box everything, the present one empty: inside one and not the other everywhere ( Neon's review: two equal boxes cut nothing )
+		const idVec4 all[4] = { idVec4( -1e30f, -1e30f, -1e30f, 0.0f ), idVec4( 1e30f, 1e30f, 1e30f, 0.0f ), idVec4( idMath::INFINITUM, idMath::INFINITUM, idMath::INFINITUM, 0.0f ), idVec4( -idMath::INFINITUM, -idMath::INFINITUM, -idMath::INFINITUM, 0.0f ) };
+		commandList->writeBuffer( m_MediaMoved, all, sizeof( all ), numMovedBoxes * sizeof( all ) );
+		numMovedBoxes++;
+	}
+	// ---- TRACK M end ----
 	m_PrevBoxValid = boxNow;
 	m_PrevBoxMins = boxMins;
 	m_PrevBoxMaxs = boxMaxs;
@@ -1815,7 +2045,20 @@ The list and its count are kept for the read, which comes some fog views later.
 */
 void VolumetricFogPass::ProbeMedia( const froxelConstants_t& constants )
 {
-	m_ProbeMedia = m_NumMedia > 0;
+	m_ProbeMedia = m_NumMedia > 0 || m_LayersOn;		// TRACK M ( WP-M1b ): or the layer kernel wrote the media volume
+	// TRACK M ( WP-B1 ): V8's box and the blanket's screen box, for the idle and doorway gates
+	common->Printf( "fogprobe: V8's box %s: columns %d..%d rows %d..%d slices %d..%d of a %d x %d x %d grid", m_BoundsOn ? "on" : "off", m_BoxMin[0], m_BoxMax[0], m_BoxMin[1], m_BoxMax[1],
+					m_BoxMin[2], m_BoxMax[2], m_GridWidth, m_GridHeight, m_GridSlices );
+	if( m_LayersOn && m_Layers.View() != NULL && m_Layers.View()->blanket >= 0 )
+	{
+		const int* r = m_Layers.View()->blanketRect;
+		common->Printf( "; the blanket's screen box x %d..%d y %d..%d ( pixels, y from the bottom; %d pixels a column )", r[0], r[2], r[1], r[3], m_ColumnPixels );
+	}
+	common->Printf( "\n" );
+	if( m_LayersOn && m_BoundsOn )
+	{
+		common->Printf( "fogprobe: placed volumes with V8's box on: the probed froxels outside the box hold old values; read the probe with r_volumetricFogBounds 0\n" );
+	}
 	m_ProbeFurnace = constants.mediaParms.y;
 	m_ProbeMediaClosed = true;
 	m_ProbeFogLights = constants.mediaParms2.w > 0.0f;		// V5: also where the view has no other medium ( V4g's note )
@@ -1842,6 +2085,9 @@ void VolumetricFogPass::ProbeMedia( const froxelConstants_t& constants )
 	const idVec3 right( constants.viewRight.x, constants.viewRight.y, constants.viewRight.z );
 	const idVec3 up( constants.viewUp.x, constants.viewUp.y, constants.viewUp.z );
 	const int slices = Min( m_ProbeSlices, 256 );
+	// ---- TRACK M ( WP-M1b ): the placed volumes' exact means of the probe's froxels, by the CPU twin ----
+	m_Layers.ProbeColumns( constants, FROXEL_SLICE_BIAS, m_SliceStep, m_ProbeColumn, FROXEL_PROBE_COLUMNS, slices );
+	// ---- TRACK M end ----
 	for( int c = 0; c < FROXEL_PROBE_COLUMNS; c++ )
 	{
 		const float lateralX = ( m_ProbeColumn[c][0] + 0.5f ) * constants.rayParms.x - constants.rayParms.z;
@@ -1865,8 +2111,18 @@ void VolumetricFogPass::ProbeMedia( const froxelConstants_t& constants )
 				{
 					density = ( idMath::Fabs( q.x ) <= m.shape.y && idMath::Fabs( q.y ) <= m.shape.z && idMath::Fabs( q.z ) <= m.shape.w ) ? 1.0f : 0.0f;
 				}
+				else if( ( int )m.shape.x == FOG_SHAPE_PLACEMENT )
+				{
+					// TRACK M ( WP-B1 ): a fallback box: the layered form's density at the point by the same keys ( the CPU twin ), which the
+					// GPU's box must read at rest
+					mediaLayerCore_t layer;
+					R_MediaFallbackToCore( m, layer );
+					const double qd[3] = { q.x, q.y, q.z };
+					density = ( float )R_MediaLayerDensityAt( layer, qd );
+				}
 				medium += m.sigma * density;
 			}
+			medium += m_Layers.ProbeMedium( c, k ) * FROXEL_STORE_SCALE;		// TRACK M ( WP-M1b )
 			// the media pass's store bound: a sum past it is scaled down whole ( review QR2-2 )
 			const float largest = Max( medium.w, Max( medium.x, Max( medium.y, medium.z ) ) );
 			medium *= Min( 1.0f, constants.viewUp.w / Max( largest, 1e-20f ) );
@@ -2308,10 +2564,10 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 	float nearest = idMath::INFINITUM;
 	float farthest = 0.0f;		// V8 ( B4 )
 	int numPoints = 0;
-	for( int i = 0; i < numBounds; i++ )
+	// ---- TRACK M ( WP-M1b ): one listed box's vertices beyond a plane across the view, as a lambda, for the fog lights' boxes and
+	// the placed volumes' ( the loop's body before track M, unchanged but for its arguments ) ----
+	auto addBox = [&]( const idVec3 & lo, const idVec3 & hi, const float clipDepth )
 	{
-		const idVec4& lo = fv->fogBounds[2 * i];
-		const idVec4& hi = fv->fogBounds[2 * i + 1];
 		idVec3 corner[8];
 		float cornerDepth[8];
 		for( int c = 0; c < 8; c++ )
@@ -2358,7 +2614,81 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 			farthest = Max( farthest, depth );
 		}
 		numPoints += n;
+	};
+	for( int i = 0; i < numBounds; i++ )
+	{
+		addBox( fv->fogBounds[2 * i].ToVec3(), fv->fogBounds[2 * i + 1].ToVec3(), clipDepth );
 	}
+	// the placed volumes' padded bounds: their layers are summed over each slice from its near face, so the plane is at the eye
+	// ( proposal 13, B6: a near clip at 0, a hundredth of a unit )
+	if( m_LayersOn && viewDef->mediaView != NULL )
+	{
+		const idVec3d& o = viewDef->renderOrigin;
+		for( int v = 0; v < viewDef->mediaView->numVolumes; v++ )
+		{
+			// TRACK M ( WP-B1 ): the blanket's box is its screen box from the portal areas ( the visible areas whose floor lies under its
+			// top and tail's end; through one doorway, the doorway ), over every depth; its world box is the map
+			if( v == viewDef->mediaView->blanket && m_ColumnPixels > 0 )
+			{
+				const int* r = viewDef->mediaView->blanketRect;
+				const float side = ( float )m_ColumnPixels;
+				columnMin = Min( columnMin, r[0] / side );
+				columnMax = Max( columnMax, ( r[2] + 1 ) / side );
+				rowMin = Min( rowMin, ( viewHeight - 1 - r[3] ) / side );		// the scissor counts y from the bottom, the grid's rows from the top
+				rowMax = Max( rowMax, ( viewHeight - r[1] ) / side );
+				nearest = Min( nearest, clipDepth );
+				farthest = Max( farthest, 1e9f );		// past the grid's last slice
+				numPoints += 2;
+				continue;
+			}
+			const idBounds& b = viewDef->mediaView->worldBounds[v];
+			idVec3 lo( ( float )( b[0].x - o.x ), ( float )( b[0].y - o.y ), ( float )( b[0].z - o.z ) );
+			idVec3 hi( ( float )( b[1].x - o.x ), ( float )( b[1].y - o.y ), ( float )( b[1].z - o.z ) );
+			// grown by half the widest footprint the kernel widens a layer's softness by at the box's far corner
+			float farDepth = 0.0f;
+			for( int c = 0; c < 8; c++ )
+			{
+				farDepth = Max( farDepth, ( idVec3( ( c & 1 ) ? hi.x : lo.x, ( c & 2 ) ? hi.y : lo.y, ( c & 4 ) ? hi.z : lo.z ) - eye ) * forward );
+			}
+			const float pad = Min( farDepth * Max( constants.rayParms.x, constants.rayParms.y ), 0.5f * FroxelMediaLayers::MAX_FOOTPRINT ) + 0.01f;
+			// TRACK M ( WP-B1 ): a placement's box is cut by its screen box from the portal areas ( through one doorway, the doorway )
+			const int* sr = ( viewDef->mediaView->screenRects != NULL ) ? &viewDef->mediaView->screenRects[4 * v] : NULL;
+			if( sr != NULL && sr[0] <= sr[2] && m_ColumnPixels > 0 )
+			{
+				const float keep[4] = { columnMin, columnMax, rowMin, rowMax };
+				const float keepDepth[2] = { nearest, farthest };
+				const int keepPoints = numPoints;
+				columnMin = rowMin = idMath::INFINITUM;
+				columnMax = rowMax = -idMath::INFINITUM;
+				addBox( lo - idVec3( pad, pad, pad ), hi + idVec3( pad, pad, pad ), 0.01f );
+				const float side = ( float )m_ColumnPixels;
+				columnMin = Max( columnMin, sr[0] / side );
+				columnMax = Min( columnMax, ( sr[2] + 1 ) / side );
+				rowMin = Max( rowMin, ( viewHeight - 1 - sr[3] ) / side );
+				rowMax = Min( rowMax, ( viewHeight - sr[1] ) / side );
+				if( columnMin > columnMax || rowMin > rowMax )
+				{
+					columnMin = keep[0];
+					columnMax = keep[1];
+					rowMin = keep[2];
+					rowMax = keep[3];
+					nearest = keepDepth[0];		// nothing of it in its screen box: as if it were not listed ( Neon's review )
+					farthest = keepDepth[1];
+					numPoints = keepPoints;
+				}
+				else
+				{
+					columnMin = Min( columnMin, keep[0] );
+					columnMax = Max( columnMax, keep[1] );
+					rowMin = Min( rowMin, keep[2] );
+					rowMax = Max( rowMax, keep[3] );
+				}
+				continue;
+			}
+			addBox( lo - idVec3( pad, pad, pad ), hi + idVec3( pad, pad, pad ), 0.01f );
+		}
+	}
+	// ---- TRACK M end ----
 	if( numPoints == 0 )
 	{
 		// no fog light taken ( a view the pass runs for another reason ), or every one nearer than the plane: no froxel holds a

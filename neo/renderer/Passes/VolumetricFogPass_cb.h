@@ -89,7 +89,8 @@ enum fogMediumShape_t
 {
 	FOG_SHAPE_ALL		= 0,		// everywhere
 	FOG_SHAPE_HEIGHT	= 1,		// full below a height of the map, falling off above it
-	FOG_SHAPE_BOX		= 2		// inside a box of the medium's frame
+	FOG_SHAPE_BOX		= 2,		// inside a box of the medium's frame
+	FOG_SHAPE_PLACEMENT	= 3		// TRACK M ( WP-B1 ): a placed volume as the fallback's box ( r_fieldFog 0 ): its sides' penumbra, its tail, its edge noise ( froxel_media_place.cs.hlsl )
 };
 struct fogMedium_t
 {

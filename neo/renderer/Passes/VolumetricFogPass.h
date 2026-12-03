@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #define RENDERER_PASSES_VOLUMETRICFOGPASS_H_
 
 #include "VolumetricFogPass_cb.h"		// V4: the media list's entry ( fogMedium_t ) and the kernels' constants
+#include "FroxelMediaLayers.h"			// TRACK M ( WP-M1b ): the adapter to placed volumes
 
 /*
 ================================
@@ -151,6 +152,9 @@ private:
 	kernel_t						m_Integrate;		// V3: its set is one of m_IntegrateSets, by turns
 	kernel_t						m_ColumnsKernel;	// V3: the farthest surface of each column; its set comes from the engine's binding cache
 	kernel_t						m_MediaKernel;		// V4: the media pass; its set is made with the volumes
+	nvrhi::ComputePipelineHandle	m_MediaPlacePipeline;	// TRACK M ( WP-B1 ): the media pass with the fallback's placed boxes ( froxel_media_place.cs ), on its layout and set
+	bool							m_MediaPlace;		// TRACK M ( WP-B1 ): this view's list holds a fallback box
+	int								m_PrevFallbackStamp;	// TRACK M ( WP-B1 ): the last fog view's fallback stamps' sum
 	nvrhi::BufferHandle				m_MediaList;		// V4: the view's media, fogMedium_t[ FOG_MEDIA_MAX ]
 	nvrhi::BufferHandle				m_MediaMoved;		// V4: by medium that moved, came or went, its last and its present bounds: 4 * FOG_MEDIA_MAX float4 ( min, max, min, max )
 	fogMedium_t						m_MediaCopy[ FOG_MEDIA_MAX ];	// V4: what the list holds this view, for the probe
@@ -217,6 +221,10 @@ private:
 	int								m_BoxMin[3];		// V8 ( B4 ): the box in froxels ( columns, rows, slices; inclusive ), padded by one; empty where the first passes the last
 	int								m_BoxMax[3];
 	bool							m_FogLightPath;		// V5f: a view since the last camera cut took fog lights: V4's path holds
+	// ---- TRACK M ( WP-M1b ) ----
+	FroxelMediaLayers				m_Layers;			// the froxel fog's adapter to the view's placed volumes
+	bool							m_LayersOn;			// this fog view's media pass sums placed volumes
+	// ---- TRACK M end ----
 
 	// the sky mask: 1 where the fog view shows a sky surface, which the apply fogs as infinitely far ( D52 ). The
 	// texture belongs to the engine framebuffer "_fogSkyMask"; the pointer is good for the frame of m_SkyMaskView
@@ -274,5 +282,21 @@ private:
 	int								m_ZoneFrame[ NUM_FRAME_DATA ];	// the frame each slot's queries were made in
 	int								m_ZoneReadFrame;	// the frame ZonesRead last ran in
 };
+
+// ---- TRACK L ( bite S ): the view's media list, made without the pass and before the volumetrics block
+// ( R_VolumetricFogMediaList; VolumetricFogPass::BuildMedia calls it ). The one interface a caller outside the fog's files
+// uses: media[ 0 .. count ) as a block of count * sizeof( fogMedium_t ) bytes to upload, never an entry's fields, so that
+// track M may grow or replace the entry. The test box's bounds are the fog pass's own moved-box state ----
+struct fogMediaList_t
+{
+	fogMedium_t		media[ FOG_MEDIA_MAX ];
+	int				count = 0;
+	bool			boxValid = false;		// the test box is set; its bounds in map units, written only where it is ( a fresh list holds zero )
+	idVec3d			boxMins;
+	idVec3d			boxMaxs;
+	int				fallbackStamp = 0;		// TRACK M ( WP-B1 ): the sum of the fallback boxes' change stamps ( r_fieldFog 0 )
+};
+void R_VolumetricFogMediaList( const viewDef_t* viewDef, fogMediaList_t& list );
+// ---- END TRACK L ----
 
 #endif // RENDERER_PASSES_VOLUMETRICFOGPASS_H_

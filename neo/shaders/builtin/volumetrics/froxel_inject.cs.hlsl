@@ -67,6 +67,143 @@ StructuredBuffer<float4>		t_MediaMoved		: register( t14 );	// V4: by medium that
 // medium's own term, the fog lights' emission, and the light of lights at emit_glow 0 ), in the same units and scale
 VK_IMAGE_FORMAT( "r32f" ) RWTexture3D<float> u_NoGlow : register( u2 );
 #endif
+// ---- TRACK M ( WP-M1b ): the span forms ( froxel_inject_span.cs.hlsl defines FROXEL_MEDIA_SPAN 1; this file's own blob is unchanged ) ----
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+Texture3D<float2>				t_MediaSpan			: register( t17 );	// where in each slice the placed volumes' layers lie ( froxel_media_layers.cs.hlsl )
+Texture3D<float4>				t_MediaSpan2		: register( t18 );	// M1c: the second sample's span and its share, read where the first span is stored reversed
+#endif
+#if defined( FROXEL_MEDIA_SHADOW ) && FROXEL_MEDIA_SHADOW
+// the look bite's self-shadow ( froxel_inject_shadow.cs.hlsl ): the view's placed volumes and their layers, as the layer kernel
+// reads them, so that a light's addition to a sample is dimmed by the fog between the sample and the light
+#include "builtin/media/media_volume.inc.hlsl"
+StructuredBuffer<mediaGpuVolume_t>		t_ShadowVolumes		: register( t19 );
+StructuredBuffer<mediaLayerStored_t>	t_ShadowLayers		: register( t20 );
+StructuredBuffer<float4>				t_ShadowLayerLook	: register( t21 );
+StructuredBuffer<mediaGpuElement_t>		t_ShadowElements	: register( t22 );
+
+// the transmittance from p to a light at lightPos through the view's placed volumes ( boundsParms.w of them ): each layer's
+// optical depth along the segment by the layer core ( closed form a step, at most ML_MAX_STEPS 4 steps ) on the layer's MEAN
+// shape: its edge noise at its middle ( plus bias ), no density slots, no outline noise, no held detail, no footprint widening
+// ( Neon's read: a field that does not change with the segment's length, so no bright ring behind a billow and nothing that
+// follows the jitter ); the rim, the penumbra and the tail are kept. Times its element's sigma_t; 1 where no volume's padded
+// sphere meets the segment
+float FroxelMediaSelfShadow( float3 p, float3 lightPos )
+{
+	const uint count = uint( froxel.boundsParms.w );
+	const float3 d = lightPos - p;
+	const float len2 = max( dot( d, d ), 1e-6 );
+	float tau = 0.0;
+	for( uint v = 0; v < count; v++ )
+	{
+		const mediaGpuVolume_t vol = t_ShadowVolumes[ v ];
+		const float3 c = vol.sphere.xyz - p;
+		const float3 q = c - saturate( dot( c, d ) / len2 ) * d;
+		const float r = vol.sphere.w;
+		if( dot( q, q ) > r * r )
+		{
+			continue;
+		}
+		const float3 a = MediaVolumeFrame( vol, p );
+		const float3 b = MediaVolumeFrame( vol, lightPos );
+		// review L-8: the innermost rule, as the field kernel takes it: inside a winner's outline this volume holds no fog, so the
+		// segment's pieces outside the winners' plan boxes alone dim the light ( a hole or a thinner placement in the blanket no
+		// longer takes the blanket's shadow )
+		float2 pieces[4];
+		uint numPieces = 1;
+		pieces[0] = float2( 0.0, 1.0 );
+		uint2 winners = vol.winners;
+		// review L-19: r_fieldFogCutHeight ( boxMax.w: 0 off, else 1 + the blanket's index ): as the field kernel
+		const bool cutHeight = froxel.boxMax.w > 0.0 && v + 1u != uint( froxel.boxMax.w );
+		[loop]
+		while( any( winners != 0 ) && numPieces > 0 )
+		{
+			const uint ww = ( winners.x != 0 ) ? 0 : 1;
+			const uint wb = firstbitlow( winners[ ww ] );
+			winners[ ww ] &= ~( 1u << wb );
+			const mediaGpuVolume_t u = t_ShadowVolumes[ ww * 32 + wb ];
+			const uint wl = uint( u.info.x );
+			const float2 ext = t_ShadowLayers[ wl ].shape.yz;
+			const float cutTop = cutHeight ? u.cut.x : 1e30;		// review S2: the CPU's, over every layer
+			const float3 cut = MediaLayerClipBox( MediaVolumeFrame( u, p ), MediaVolumeFrame( u, lightPos ), float3( -ext, -1e30 ), float3( ext, cutTop ) );
+			if( cut.z <= 0.0 )
+			{
+				continue;
+			}
+			float2 kept[4];
+			uint numKept = 0;
+			[unroll]
+			for( uint k = 0; k < 4; k++ )
+			{
+				if( k < numPieces )
+				{
+					const float2 left = float2( pieces[k].x, min( pieces[k].y, cut.x ) );
+					const float2 right = float2( max( pieces[k].x, cut.y ), pieces[k].y );
+					// review S2-B1: past four pieces the last one widens to the hull of the rest ( the pieces run in order along the ray ): the
+					// excess keeps a winner's gap as fog ( darker ), never drops the fog nearest the segment's end ( lighter )
+					if( left.y > left.x )
+					{
+						if( numKept < 4 )
+						{
+							kept[ numKept++ ] = left;
+						}
+						else
+						{
+							kept[3].y = max( kept[3].y, left.y );
+						}
+					}
+					if( right.y > right.x )
+					{
+						if( numKept < 4 )
+						{
+							kept[ numKept++ ] = right;
+						}
+						else
+						{
+							kept[3].y = max( kept[3].y, right.y );
+						}
+					}
+				}
+			}
+			numPieces = numKept;
+			[unroll]
+			for( uint k2 = 0; k2 < 4; k2++ )
+			{
+				pieces[k2] = kept[k2];
+			}
+		}
+		const uint first = uint( vol.info.x );
+		const uint last = first + uint( vol.info.y );
+		for( uint l = first; l < last && numPieces > 0; l++ )
+		{
+			mediaLayerCore_t L = MediaLayerFromStored( t_ShadowLayers[ l ], t_ShadowLayerLook[ 2 * l ], t_ShadowLayerLook[ 2 * l + 1 ] );
+			const float sigmaT = t_ShadowElements[ uint( L.info.x ) ].sigma.a;
+			if( L.span.z <= 0.0 || sigmaT <= 0.0 )
+			{
+				continue;		// review L-8: a hole ( sigma_t 0 ) dims nothing: its march is skipped
+			}
+			L.noise3.x = MEDIA_NOISE_NONE;		// the mean shape ( MediaLayerEdgeNoise gives its middle, 0.5 )
+			L.noise1.x = MEDIA_NOISE_NONE;
+			L.noise2.x = MEDIA_NOISE_NONE;
+			L.look1.x = 0.0;
+			[loop]
+			for( uint k = 0; k < numPieces; k++ )
+			{
+				// a whole piece keeps the segment's own ends ( lerp at 1 may round off b: the picture with no winner stays as it was )
+				const float3 pa = ( pieces[k].x > 0.0 ) ? lerp( a, b, pieces[k].x ) : a;
+				const float3 pb = ( pieces[k].y < 1.0 ) ? lerp( a, b, pieces[k].y ) : b;
+				float3 stepInfo;
+				tau += sigmaT * MediaLayerOpticalDepth( L, pa, pb, ML_MAX_STEPS, 0.0, 0.0, 1.0, stepInfo );
+			}
+		}
+		if( tau >= 7.0 )
+		{
+			break;		// exp( -7 ) < 1e-3
+		}
+	}
+	return exp( -tau );
+}
+#endif
+// ---- TRACK M end ----
 // *INDENT-ON*
 
 #include "builtin/volumetrics/froxel_lights.inc.hlsl"
@@ -211,7 +348,23 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	const float2 columnCoord = float2( froxelId.xy ) + 0.5 + froxel.jitter.xy;
 	const float2 lateral = FroxelColumnLateral( columnCoord );
 	const float3 ray = froxel.viewForward.xyz + lateral.x * froxel.viewRight.xyz - lateral.y * froxel.viewUp.xyz;
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+	// ---- TRACK M ( WP-M1b ): where the slice holds only placed layers, the depth jitter is narrowed to the part of the slice they
+	// occupy ( the span, along the column's centre ray from the slice's near face to its far face ), so that a thin mist is lit
+	// where it lies; a whole span ( 0, 1 ), or the span forms off ( boundsParms.y ), keeps today's sample exactly ----
+	float viewDepth = FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z );
+	if( froxel.boundsParms.y > 0.0 )
+	{
+		const float2 span = t_MediaSpan[ froxelId ];
+		if( span.x > 0.0 || span.y < 1.0 )
+		{
+			viewDepth = lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), lerp( span.x, span.y, saturate( 0.5 + froxel.jitter.z ) ) );
+		}
+	}
+	// ---- TRACK M end ----
+#else
 	const float viewDepth = FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z );
+#endif
 	FROXEL_SAMPLE s;
 	s.position = froxel.viewOrigin.xyz + viewDepth * ray;
 	s.toEye = -normalize( ray );
@@ -253,6 +406,70 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	}
 #endif
 
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+	// ---- TRACK M ( WP-M1c ): two media in one slice ( the unified design's 5.1 ). Where the media pass found two media that each
+	// hold more than a fifth of the slice's scattering ( it stores the first span reversed ), the lights are gathered twice, at a
+	// sample in each medium's span, and the two lights are weighted by the second medium's share. Where a Doom 3 fog light holds
+	// more than a fifth of a narrowed froxel's scattering ( boundsParms.z, the rule on ), a second pass at today's whole-slice
+	// sample lights the fog light's share ( M1b's limit ). The fog lights' medium is taken at the centre: both passes gather
+	// the same, the first pass's is kept ----
+	float2 span1 = float2( 0.0, 1.0 );
+	float4 span2 = float4( 0.0, 0.0, 0.0, 0.0 );
+	if( froxel.boundsParms.y > 0.0 )
+	{
+		span1 = t_MediaSpan[ froxelId ];
+	}
+	const bool twoSamples = span1.x > span1.y;
+	if( twoSamples )
+	{
+		span1 = span1.yx;
+		span2 = t_MediaSpan2[ froxelId ];
+	}
+	const bool narrowed = span1.x > 0.0 || span1.y < 1.0;
+	uint passes = twoSamples ? 2u : 1u;
+	bool fogWhole = false;
+	float3 passLight0 = float3( 0.0, 0.0, 0.0 );
+	float3 passChange0 = float3( 0.0, 0.0, 0.0 );
+	bool passClip0 = false;
+	FROXEL_FOG passFog0 = ( FROXEL_FOG )0;
+	float3 passLight1 = float3( 0.0, 0.0, 0.0 );
+	float3 passChange1 = float3( 0.0, 0.0, 0.0 );
+	bool passClip1 = false;
+#if defined( USE_GLOW ) && USE_GLOW
+	float3 passNoGlow0 = float3( 0.0, 0.0, 0.0 );
+	float3 passNoGlow1 = float3( 0.0, 0.0, 0.0 );
+#endif
+	[loop]
+	for( uint passIndex = 0; passIndex < passes; passIndex++ )
+	{
+		if( twoSamples || passIndex == 1 )
+		{
+			// the pass's sample: in its medium's span, or today's whole-slice sample where the span is the whole slice
+			const float2 passSpan = ( passIndex == 0 ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
+			viewDepth = ( passSpan.x <= 0.0 && passSpan.y >= 1.0 ) ? FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z )
+						: lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), lerp( passSpan.x, passSpan.y, saturate( 0.5 + froxel.jitter.z ) ) );
+			s.position = froxel.viewOrigin.xyz + viewDepth * ray;
+			s.stepX = ( viewDepth * froxel.rayParms.x ) * froxel.viewRight.xyz;
+			s.stepY = ( -viewDepth * froxel.rayParms.y ) * froxel.viewUp.xyz;
+			s.viewDepth = viewDepth;
+		}
+#if defined( FROXEL_MEDIA_SHADOW ) && FROXEL_MEDIA_SHADOW
+		// review L-7: the self-shadow's start: the middle of this pass's span along the column's centre ray, without the jitter ( the
+		// froxel's centre where the span is the whole slice, as before ). The centre of a slice that the surface solve cut lies under
+		// the floor, in the blanket's fog below it ( its bottom is under the lowest floor ), and the two samples of a slice took one
+		// shadow; the span is in front of the surface and is each sample's own
+		float3 shadowStart = centre;
+		{
+			const float2 shadowSpan = ( passIndex == 0 ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
+			if( shadowSpan.x > 0.0 || shadowSpan.y < 1.0 )
+			{
+				const float3 centreRay = ( centre - froxel.viewOrigin.xyz ) / centreDepth;
+				shadowStart = froxel.viewOrigin.xyz + lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), 0.5 * ( shadowSpan.x + shadowSpan.y ) ) * centreRay;
+			}
+		}
+#endif
+	// ---- TRACK M end ----
+#endif
 	// what falls through the sample to be scattered toward the camera: the ambient light, then the records
 	float3 light = FroxelAmbient( -s.toEye );
 #if defined( USE_GLOW ) && USE_GLOW
@@ -353,7 +570,32 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 					{
 						continue;
 					}
+#if defined( FROXEL_MEDIA_SHADOW ) && FROXEL_MEDIA_SHADOW
+					{
+						// TRACK M, the look bite: the light's addition and its change dimmed by the fog toward the light ( T in 0..1:
+						// never brighter than without; nothing without a light, the ambient untouched )
+						const float3 lightBefore = light;
+						const float3 changeBefore = change;
+						FroxelAddRecord( r, s, light, change, clip );
+						// a lamp's alone ( not an ambient or a parallel light's ), taken at the froxel's centre and not at the jittered
+						// sample ( Neon's read: one jitter for the whole screen would pulse the fog in lockstep )
+						if( ( any( light != lightBefore ) || any( change != changeBefore ) ) && ( t_LightRecords[ r ].flags & ( RLF_AMBIENT | RLF_PARALLEL | RLF_SUN ) ) == 0 )
+						{
+							const float T = FroxelMediaSelfShadow( shadowStart, t_LightRecords[ r ].originInvRadiusSq.xyz );		// review L-7
+							if( T < 1.0 )		// review S2-B11: at T = 1 a + ( b - a ) may round an ulp above b
+							{
+								light = lightBefore + ( light - lightBefore ) * T;
+								change = changeBefore + ( change - changeBefore ) * T;
+							}
+						}
 #if defined( USE_GLOW ) && USE_GLOW
+						if( ( t_LightRecords[ r ].flags & noGlowFlags ) != 0 )
+						{
+							noGlowLight += light - lightBefore;
+						}
+#endif
+					}
+#elif defined( USE_GLOW ) && USE_GLOW
 					const float3 lightBefore = light;
 					FroxelAddRecord( r, s, light, change, clip );
 					if( ( t_LightRecords[ r ].flags & noGlowFlags ) != 0 )
@@ -397,6 +639,55 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		}
 	}
 
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+		// ---- TRACK M ( WP-M1c ): the pass's light kept; after the first, a fog light's own pass where it is due ----
+		if( passIndex == 0 )
+		{
+			passLight0 = light;
+			passChange0 = change;
+			passClip0 = clip;
+			passFog0 = fog;
+#if defined( USE_GLOW ) && USE_GLOW
+			passNoGlow0 = noGlowLight;
+#endif
+			if( passes == 1 && narrowed && froxel.boundsParms.z > 0.0 && fog.sigmaS > 0.0 )
+			{
+				const float3 mediaHere = ( froxel.mediaParms.z > 0.0 && froxel.mediaParms.x > 0.0 ) ? t_Media[ froxelId ].rgb : froxel.viewOrigin.www;
+				if( fog.sigmaS > froxel.boundsParms.z * ( fog.sigmaS + dot( mediaHere, ( 1.0 / 3.0 ).xxx ) ) )
+				{
+					passes = 2;
+					fogWhole = true;
+				}
+			}
+		}
+		else
+		{
+			passLight1 = light;
+			passChange1 = change;
+			passClip1 = clip;
+#if defined( USE_GLOW ) && USE_GLOW
+			passNoGlow1 = noGlowLight;
+#endif
+		}
+	}
+	// the media's light: the two passes by the second medium's share; the fog lights': their own pass, or the pass whose span
+	// is the whole slice, or the media's
+	const bool span1Whole = !narrowed;
+	const bool span2Whole = twoSamples && span2.x <= 0.0 && span2.y >= 1.0;
+	float3 light = twoSamples ? lerp( passLight0, passLight1, span2.z ) : passLight0;
+	const float3 lightFog = ( fogWhole || span2Whole ) ? passLight1 : ( ( twoSamples && span1Whole ) ? passLight0 : light );
+	float3 change = twoSamples ? lerp( passChange0, passChange1, span2.z ) : passChange0;
+	const float3 changeFog = ( fogWhole || span2Whole ) ? passChange1 : ( ( twoSamples && span1Whole ) ? passChange0 : change );
+	bool clip = passClip0 || ( passes == 2 && passClip1 );
+	FROXEL_FOG fog = passFog0;
+#if defined( USE_GLOW ) && USE_GLOW
+	float3 noGlowLight = twoSamples ? lerp( passNoGlow0, passNoGlow1, span2.z ) : passNoGlow0;
+	const float3 noGlowFog = ( fogWhole || span2Whole ) ? passNoGlow1 : ( ( twoSamples && span1Whole ) ? passNoGlow0 : noGlowLight );
+#endif
+	const bool fogOwnLight = fogWhole || ( twoSamples && ( span1Whole || span2Whole ) );
+	// ---- TRACK M end ----
+#endif
+
 	// sigma_s * L: the furnace's share comes in formed, the lit share is sigma_s times the light. Both are times the
 	// store scale, and what is stored stays below the half floats' end ( the pass's bound ): a value past it is
 	// scaled down as a whole, so that it keeps its colour.
@@ -435,6 +726,18 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		inScatter += fog.sigmaS * light + fog.emission;
 #if defined( USE_GLOW ) && USE_GLOW
 		noGlow += fog.sigmaS * noGlowLight + fog.emission;		// WP-J21: a fog light's own colour never glows ( row 337 )
+#endif
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+		if( fogOwnLight )
+		{
+			// TRACK M ( WP-M1c ): the fog light's share lit by a whole-slice sample, its light change too ( the change rides in the
+			// emission's change, which the state takes times the same cap; Neon's review ), never below 0 by rounding
+			inScatter = max( inScatter + fog.sigmaS * ( lightFog - light ), 0.0 );
+			fog.emissionChange += fog.sigmaS * ( changeFog - change );
+#if defined( USE_GLOW ) && USE_GLOW
+			noGlow = max( noGlow + fog.sigmaS * ( noGlowFog - noGlowLight ), 0.0 );
+#endif
+		}
 #endif
 		// past the store's bound sigma_t is scaled down, and sigma_s and the in-scatter with it, so that the albedo stays at most 1
 		// ( review O1-12 )
@@ -482,8 +785,39 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		// light that moved: no trail. Where it was and is, the history is kept: the resolve carries its light per unit of
 		// medium. Each such medium has its last and its present bounds, in this frame's relative frame ( an empty box where
 		// it had or has none )
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+		// TRACK M ( WP-M1b ): the slice's piece of the column's centre ray, once for every box ( Neon's review of M1b )
+		const float3 segRay = ( here - froxel.viewOrigin.xyz ) / max( FroxelSliceFar( float( froxelId.z ) - 0.5 ), 1e-6 );
+		const float segNear = FroxelSliceFar( float( froxelId.z ) - 1.0 );
+		const float3 segP0 = froxel.viewOrigin.xyz + segRay * segNear;
+		const float3 segD = segRay * ( FroxelSliceFar( float( froxelId.z ) ) - segNear );
+		const float3 segInv = 1.0 / select( abs( segD ) > 1e-12, segD, float3( 1e-12, 1e-12, 1e-12 ) );
+#endif
 		for( uint b = 0; b < uint( froxel.mediaParms2.x ); b++ )
 		{
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+			// ---- TRACK M ( WP-M1b ): a placed volume's box ( flag in the min's w ) is met by the slice's piece of the column's
+			// centre ray, not by its centre ( a thin layer ), and wherever it was or is the history is not read: its light
+			// sample moves with the narrowed jitter, so a kept history would trail ( proposal B5; Neon's read of M1b's plan, 7 ) ----
+			if( t_MediaMoved[ 4 * b ].w > 0.0 )
+			{
+				for( int k = 0; k < 2; k++ )
+				{
+					const float3 lo = t_MediaMoved[ 4 * b + 2 * k ].xyz;
+					const float3 hi = t_MediaMoved[ 4 * b + 2 * k + 1 ].xyz;
+					const float3 ta = ( lo - segP0 ) * segInv;
+					const float3 tb = ( hi - segP0 ) * segInv;
+					const float t0 = max( max( max( min( ta.x, tb.x ), min( ta.y, tb.y ) ), min( ta.z, tb.z ) ), 0.0 );
+					const float t1 = min( min( min( max( ta.x, tb.x ), max( ta.y, tb.y ) ), max( ta.z, tb.z ) ), 1.0 );
+					if( t1 >= t0 && all( lo <= hi ) )
+					{
+						use = 2.0;
+					}
+				}
+				continue;
+			}
+			// ---- TRACK M end ----
+#endif
 			const bool was = all( here >= t_MediaMoved[ 4 * b ].xyz ) && all( here <= t_MediaMoved[ 4 * b + 1 ].xyz );
 			const bool is = all( here >= t_MediaMoved[ 4 * b + 2 ].xyz ) && all( here <= t_MediaMoved[ 4 * b + 3 ].xyz );
 			if( was != is )
