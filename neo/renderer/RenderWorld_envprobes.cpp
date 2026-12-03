@@ -1101,6 +1101,7 @@ struct envprobeBlurGpu_t
 	bool							withSums;
 	bool							ggxWritten;
 	bool							tried;			// the first probe tried to make them
+	bool							ok;				// and made every one ( review: a partial failure stays failed )
 	int								made;			// GPU objects made this bake
 	int								runs;
 };
@@ -1219,13 +1220,9 @@ static int64 R_EnvprobeProcessGpuKiB()
 // the program, the layout and the buffers, at a bake's first probe; false leaves the bake on the CPU blur
 static bool R_EnvprobeBlurInit( const bakeContext_t* bake, bool withSums )
 {
-	if( epBlur.pipeline )
-	{
-		return true;
-	}
 	if( epBlur.tried )
 	{
-		return false;
+		return epBlur.ok;	// a failure stays a failure for the whole bake; R_EnvprobeBakeRelease drops what was made
 	}
 	epBlur.tried = true;
 
@@ -1352,9 +1349,9 @@ static bool R_EnvprobeBlurInit( const bakeContext_t* bake, bool withSums )
 	if( !epBlur.set || epBlur.upload == NULL )
 	{
 		common->Warning( "bakeEnvironmentProbes: the GPU blur's binding set or upload memory failed; the CPU blurs every probe" );
-		epBlur.pipeline = nullptr;
 		return false;
 	}
+	epBlur.ok = true;
 	return true;
 }
 
@@ -1502,8 +1499,6 @@ struct envprobeEncodeJob_t
 	byte*							faceMips[6 * 16];
 	halfFloat_t*					scratch;
 	const char*						error;			// a static string; NULL when the job succeeded
-	int64							blocks;			// the job's own heap blocks and bytes still held after it ran
-	int64							bytes;
 };
 
 static idList<envprobeEncodeJob_t*>	epEncodeJobs;
@@ -1552,7 +1547,11 @@ static void R_EnvprobeEncodeJob( envprobeEncodeJob_t* job )
 	idStrStatic< MAX_OSPATH > genName = baseName;
 	idImage::GetGeneratedName( genName, TD_HDR_LIGHTPROBE, CF_NATIVE_HDR );
 	job->image = new( TAG_RENDER ) idBinaryImage( genName );
-	if( !job->image->LoadCubeMipchainBC6HJob( faceSize, ( const byte* const* )job->faceMips, numLevels, job->scratch, &job->error ) )
+	if( job->image == NULL )
+	{
+		job->error = "out of memory for the image";
+	}
+	else if( !job->image->LoadCubeMipchainBC6HJob( faceSize, ( const byte* const* )job->faceMips, numLevels, job->scratch, &job->error ) )
 	{
 		delete job->image;
 		job->image = NULL;
@@ -1575,6 +1574,14 @@ static void R_EnvprobeEncodeJob( envprobeEncodeJob_t* job )
 }
 
 REGISTER_PARALLEL_JOB( R_EnvprobeEncodeJob, "R_EnvprobeEncodeJob" );
+
+// dumpFaces<n>: one captured face as EXR under the save path ( fs_savepath: never the farm's base )
+static void R_EnvprobeDumpFace( const idStr& baseName, int probe, int drawing, int side, const byte* face )
+{
+	idStr dumpName;
+	dumpName.Format( "j34faces/%s/probe%d_drawing%d_side%d.exr", baseName.c_str(), probe, drawing, side );
+	R_WriteEXR( dumpName, face, 3, ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE, "fs_savepath" );
+}
 
 static void R_EnvprobeFreeEncodeJob( envprobeEncodeJob_t* job )
 {
@@ -1626,7 +1633,11 @@ void R_EnvprobeBakeRelease( bool print )
 
 	const int made = epBlur.made;
 	const int runs = epBlur.runs;
-	const int encodeJobs = epEncodeJobs.Num();
+	int encodeJobs = 0;		// the jobs still held: none after a bake that ended normally
+	for( int i = 0; i < epEncodeJobs.Num(); i++ )
+	{
+		encodeJobs += ( epEncodeJobs[i] != NULL ) ? 1 : 0;
+	}
 	const int64 kibBefore = ( made > 0 ) ? R_EnvprobeProcessGpuKiB() : -1;
 
 	for( int i = 0; i < epEncodeJobs.Num(); i++ )
@@ -1663,6 +1674,8 @@ void R_EnvprobeBakeRelease( bool print )
 	epBlur.withSums = false;
 	epBlur.ggxWritten = false;
 	epBlur.tried = false;
+	epBlur.ok = false;
+	memset( &epCmp, 0, sizeof( epCmp ) );	// an aborted compareBlur's counts do not reach the next bake
 	epBlur.made = 0;
 	epBlur.runs = 0;
 
@@ -1674,7 +1687,7 @@ void R_EnvprobeBakeRelease( bool print )
 
 	if( print && ( made > 0 || encodeJobs > 0 || epHeapBlocks != 0 ) )
 	{
-		common->Printf( "envprobe bake release: GPU objects made %d, held %d, dropped %d; blur runs %d; encode jobs freed %d; bake heap still held %lld blocks, %lld bytes; process GPU memory %lld KiB before, %lld KiB after\n",
+		common->Printf( "envprobe bake release: GPU objects made %d, held %d, dropped %d; blur runs %d; encode jobs still held and freed %d; bake heap still held %lld blocks, %lld bytes; process GPU memory %lld KiB before, %lld KiB after\n",
 						made, held, held, runs, encodeJobs, ( long long )epHeapBlocks, ( long long )epHeapBytes, ( long long )kibBefore, ( long long )( ( made > 0 ) ? R_EnvprobeProcessGpuKiB() : -1 ) );
 	}
 }
@@ -1862,7 +1875,11 @@ static void R_EnvprobePrintCompareBlur()
 // compareEncode ( gate 4 ): the job's image against today's serial one, header and every image's bytes
 static bool R_EnvprobeSameImage( const idBinaryImage& a, const idBinaryImage& b )
 {
-	if( memcmp( &a.GetFileHeader(), &b.GetFileHeader(), sizeof( bimageFile_t ) ) != 0 || a.NumImages() != b.NumImages() )
+	// the fields the loads fill ( sourceFileTime and headerMagic are written by WriteGeneratedFile, review 1 )
+	const bimageFile_t& fa = a.GetFileHeader();
+	const bimageFile_t& fb = b.GetFileHeader();
+	if( fa.textureType != fb.textureType || fa.format != fb.format || fa.colorFormat != fb.colorFormat || fa.width != fb.width
+			|| fa.height != fb.height || fa.numLevels != fb.numLevels || a.NumImages() != b.NumImages() )
 	{
 		return false;
 	}
@@ -2332,6 +2349,17 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		return;
 	}
 
+	// ---- TRACK J ( WP-J34 ): switches that cannot do what they ask are said so ( review 8 ) ----
+	if( compareBlur && ( cpuBlur || exactGgx ) )
+	{
+		common->Printf( "bakeEnvironmentProbes: compareBlur needs the GPU blur; with cpuBlur or exactGgx nothing is compared\n" );
+	}
+	if( compareEncode && serialEncode )
+	{
+		common->Printf( "bakeEnvironmentProbes: compareEncode needs the encode jobs; with serialEncode every cube counts as differing\n" );
+	}
+	// ---- END TRACK J ----
+
 	// ---- TRACK J ( WP-J34 ): the high-quality BC6H encoder stops the engine ( CompressImageR11G11B10_BC6HQ is not
 	// written ); refused here, before any job ----
 	if( image_highQualityCompression.GetBool() )
@@ -2562,20 +2590,19 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			}
 #endif
 			// ---- TRACK J ( WP-J34 ) ----
-			if( i == dumpFaces && floatRGB16F != NULL )
-			{
-				idStr dumpName;
-				dumpName.Format( "j34faces/%s/probe%d_drawing%d_side%d.exr", baseName.c_str(), i, drawing, j );
-				R_WriteEXR( dumpName, floatRGB16F, 3, captureSize, captureSize, "fs_savepath" );
-			}
 			if( drawing == 1 )
 			{
-				// the harmonics' drawing: its faces only; the depth cube is the reflection's drawing's
+				// the harmonics' drawing: its faces only; the depth cube is the reflection's drawing's. Held before the
+				// dump, so an error in the dump's write frees them
 				harmonicsBuffers[j] = floatRGB16F;
 				epHarmonicsFaces[j] = floatRGB16F;
 				if( depthPacked != NULL )
 				{
 					R_StaticFree( depthPacked );
+				}
+				if( i == dumpFaces && floatRGB16F != NULL )
+				{
+					R_EnvprobeDumpFace( baseName, i, drawing, j, floatRGB16F );
 				}
 				stageTime = Sys_Microseconds();
 				if( j == 5 )
@@ -2639,6 +2666,12 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			}
 			depthBuffers[j] = (byte*)dist;
 			bake->probeDepth[j] = (byte*)dist;	//puncho - concurrency RA2-01
+			// ---- TRACK J ( WP-J34 ): the reflection's drawing, once its face and depth are held by the bake ----
+			if( i == dumpFaces && floatRGB16F != NULL )
+			{
+				R_EnvprobeDumpFace( baseName, i, drawing, j, floatRGB16F );
+			}
+			// ---- END TRACK J ----
 
 			stageTime = R_BakeStage( bake, BAKE_STAGE_READBACK_CONVERT, stageTime );	//puncho - concurrency TB0: the depth's linearisation
 		}
@@ -2669,32 +2702,53 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		// ---- TRACK J ( WP-J34 ): the harmonics from the second drawing ( with bounce ); the reflection cube from the
 		// first, blurred on the GPU now ( and on the CPU under cpuBlur and compareBlur ). Who frees which faces:
 		// the irradiance job its own faces, or the shared ones when no CPU blur runs; the radiance job when it runs ----
+		stageTime = R_BakeStage( bake, BAKE_STAGE_JOB_WAIT, stageTime );	// the D18 chunk's Submit and Wait above
 		const bool gpuBlur = !cpuBlur && R_EnvprobeBlurInit( bake, compareBlur );
+		stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );		// the GPU blur's objects at the first probe
 		const bool cpuRadiance = !gpuBlur || compareBlur;
-		R_MakeAmbientMap( fullname.c_str(), noBounce ? buffers : harmonicsBuffers, "_amb", IRRADIANCE_OCTAHEDRON_SIZE, false, useThreads, def->index, bake->halfToFloat, bake->ggxH, probeJobList );
+		// the jobs are made without a list, their fields set, and only then added ( review 7 )
+		R_MakeAmbientMap( fullname.c_str(), noBounce ? buffers : harmonicsBuffers, "_amb", IRRADIANCE_OCTAHEDRON_SIZE, false, useThreads, def->index, bake->halfToFloat, bake->ggxH, NULL );
 		calcEnvprobeParms_t* irradianceJob = tr.envprobeJobs[tr.envprobeJobs.Num() - 1];
-		R_MakeAmbientMap( fullname.c_str(), buffers, "_spec", RADIANCE_OCTAHEDRON_SIZE, true, useThreads, def->index, bake->halfToFloat, bake->ggxH, cpuRadiance ? probeJobList : NULL );
+		R_MakeAmbientMap( fullname.c_str(), buffers, "_spec", RADIANCE_OCTAHEDRON_SIZE, true, useThreads, def->index, bake->halfToFloat, bake->ggxH, NULL );
 		calcEnvprobeParms_t* radianceJob = tr.envprobeJobs[tr.envprobeJobs.Num() - 1];
 		irradianceJob->ownsFaces = ( !noBounce || !cpuRadiance ) ? 1 : 0;
 		radianceJob->ownsFaces = cpuRadiance ? 1 : 0;
 		radianceJob->gpuBlurred = cpuRadiance ? 0 : 1;
 		memset( epHarmonicsFaces, 0, sizeof( epHarmonicsFaces ) );
+		if( cpuRadiance || noBounce )
+		{
+			memset( bake->probeFaces, 0, sizeof( bake->probeFaces ) );	// a job owns the reflection's faces now ( review 2 )
+		}
+		if( gpuBlur && compareBlur && !R_EnvprobeAllocCompare( radianceJob ) )
+		{
+			common->Error( "bakeEnvironmentProbes: out of memory for compareBlur" );
+		}
+		if( probeJobList != NULL )
+		{
+			probeJobList->AddJob( ( jobRun_t )CalculateIrradianceJob, irradianceJob );
+			if( cpuRadiance )
+			{
+				probeJobList->AddJob( ( jobRun_t )CalculateRadianceJob, radianceJob );
+			}
+		}
 		if( gpuBlur )
 		{
 			bool blurred;
 			if( compareBlur )
 			{
-				// the CPU job writes cpuSums when it runs; the GPU now, twice ( gate 3 )
-				if( !R_EnvprobeAllocCompare( radianceJob ) )
-				{
-					common->Error( "bakeEnvironmentProbes: out of memory for compareBlur" );
-				}
+				// the CPU job writes cpuSums when it runs; the GPU now, twice ( gate 3 ): a repeat that could not run counts
+				// as a difference
 				blurred = R_EnvprobeBlurRun( bake, buffers, radianceJob, radianceJob->gpuLevels, radianceJob->gpuSums, stageTime );
 				const size_t levelBytes = R_EnvprobeCompareTexels() * 3 * sizeof( halfFloat_t );
 				halfFloat_t* repeat = ( halfFloat_t* )R_EnvprobeAlloc( levelBytes );
 				if( blurred && repeat != NULL && R_EnvprobeBlurRun( bake, buffers, radianceJob, repeat, NULL, stageTime ) )
 				{
 					epCmp.repeatDiffer += ( memcmp( repeat, radianceJob->gpuLevels, levelBytes ) != 0 ) ? 1 : 0;
+				}
+				else
+				{
+					epCmp.repeatDiffer++;
+					common->Warning( "compareBlur: the second GPU run of probe %d did not run; counted as a difference", i );
 				}
 				R_EnvprobeFree( repeat, levelBytes );
 			}
@@ -2713,6 +2767,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 				{
 					Mem_Free( buffers[f] );
 					buffers[f] = NULL;
+					bake->probeFaces[f] = NULL;
 					radianceJob->radiance[f] = NULL;
 				}
 			}
@@ -2958,6 +3013,10 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			{
 				im.LoadCubeMipchainFromMemory(faceSize, (const byte* const*)faceMips.Ptr(), numLevels, fmt);
 			}
+			if( compareEncode && ( ej == NULL || ej->image == NULL ) )
+			{
+				encodeDiffer++;		// nothing to compare is not a pass ( review 8 )
+			}
 			if( compareEncode && ej != NULL && ej->image != NULL )
 			{
 				const bool same = R_EnvprobeSameImage( im, *ej->image );
@@ -3048,6 +3107,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 	tr.envprobeJobs.Clear();
 
 	// ---- TRACK J ( WP-J34 ) ----
+	epEncodeJobs.Clear();	// every entry was freed and set to NULL as its file was written
 	R_EnvprobePrintCompareBlur();
 	if( compareEncode )
 	{

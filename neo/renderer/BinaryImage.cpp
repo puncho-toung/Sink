@@ -986,6 +986,11 @@ bool idBinaryImage::LoadCubeMipchainBC6HJob( int width, const byte* const* faceM
 			img.width = padSize;
 			img.height = padSize;
 			img.Alloc( padSize * padSize );
+			if( img.data == NULL )
+			{
+				*error = "out of memory for a compressed level";
+				return false;
+			}
 			if( !R_CompressR11G11B10_BC6Fast_Job( padSrc, img.data, padSize, padSize, scratch ) )
 			{
 				*error = "the BC6H encoder refused a level's size";

@@ -164,11 +164,11 @@ float3 SampleBilinear( float3 dir, int size )
 	precise float fy = -fy0;
 
 	// size * 0.5f * ( fx + 1.0f ) - 0.5f: ( ( size * 0.5 ) * ( fx + 1 ) ) - 0.5
-	precise float half = float( size ) * 0.5;
+	precise float halfSize = float( size ) * 0.5;
 	precise float xa = fx + 1.0;
 	precise float ya = fy + 1.0;
-	precise float xb = half * xa;
-	precise float yb = half * ya;
+	precise float xb = halfSize * xa;
+	precise float yb = halfSize * ya;
 	precise float xf = xb - 0.5;
 	precise float yf = yb - 0.5;
 

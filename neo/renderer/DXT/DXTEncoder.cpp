@@ -5872,7 +5872,7 @@ void idDxtEncoder::CompressImageR11G11B10_BC6Fast_SIMD( const byte* inBuf, byte*
 // * 4 halves ). False for a size it refuses; the bytes written are those of CompressImageR11G11B10_BC6Fast_SIMD ----
 bool R_CompressR11G11B10_BC6Fast_Job( const byte* inBuf, byte* outBuf, int width, int height, halfFloat_t* scratch )
 {
-	if( width < 4 || height < 4 || ( width & 3 ) != 0 || ( height & 3 ) != 0 || scratch == NULL )
+	if( width < 4 || height < 4 || ( width & 3 ) != 0 || ( height & 3 ) != 0 || scratch == NULL || inBuf == NULL || outBuf == NULL )
 	{
 		return false;
 	}
