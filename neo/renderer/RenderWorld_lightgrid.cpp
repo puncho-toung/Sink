@@ -2922,6 +2922,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	idList<idVec2i, TAG_RENDER> rayCompareAt;	// part F: rayCompareAt<area>_<point> ( repeatable ): rayCompare of those probes only
 	bool raySeeClosedPortals = false;	// part G: the rays see past closed areaportals ( before part G ); default: black as the capture
 	bool raySeeWorldBackFaces = false;	// review stage 2: the rays pass a world surface's back face ( before ); default: black as the capture
+	bool rayWorldBackAll = false;		// review stage 2: a world back face is black in the probe's own area too ( the first form )
 	bool rayNearZero = false;		// part G: the rays start at the probe ( before part G ); default: at the capture's near plane
 	// ---- END TRACK J ----
 
@@ -3114,6 +3115,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			raySeeWorldBackFaces = true;	// review stage 2
 		}
+		else if( option.Icmp( "rayWorldBackAll" ) == 0 )
+		{
+			rayWorldBackAll = true;		// review stage 2: the first form
+		}
 		else if( option.Icmp( "rayNearZero" ) == 0 )
 		{
 			rayNearZero = true;		// part G
@@ -3183,7 +3188,8 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " rayNoFilter : the filter surfaces ( stain decals: unlit stages that only multiply what lies below ) are not drawn\n" );
 		idLib::Printf( " rayNoSky : the sky stages ( sky box, wobble sky ) are not drawn ( the sky surfaces stay black, as before part F )\n" );
 		idLib::Printf( " raySeeClosedPortals : the rays see past closed areaportals ( shut doors ); by default a closed portal is black, as a capture draws nothing behind it\n" );
-		idLib::Printf( " raySeeWorldBackFaces : the rays pass the back face of a world surface ( the map's brushes and patches ) to what lies beyond; by default it is black, as a capture culls it and draws nothing its portal flood did not reach\n" );
+		idLib::Printf( " raySeeWorldBackFaces : the rays pass the back face of a world surface ( the map's brushes and patches ) to what lies beyond; by default it is black, as a capture culls it and draws nothing its portal flood did not reach; only a back face of another area than the probe's own\n" );
+		idLib::Printf( " rayWorldBackAll : a world back face is black in the probe's own area too\n" );
 		idLib::Printf( " rayNearZero : a bake's rays start at the probe; by default they start where the capture's near plane is ( r_znear along the face's axis; rayCompare and rayInfo keep their own start )\n" );
 		idLib::Printf( " rayValid : a probe whose rays hit back faces more than a quarter of the time ( inside a prop or a wall ) is marked invalid; the census is printed either way\n" );
 		idLib::Printf( " rayBatch[num] : at most num probes a GPU batch ( default: as many as fit, up to 32 )\n" );
@@ -3500,7 +3506,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		rayBakeLightFilter_t filter;
 		filter.lightDefs = &rayLights;
 		filter.lightsOnly = true;
-		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL, !rayNoFilter, !rayNoSky, !raySeeClosedPortals, !raySeeWorldBackFaces ) )
+		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL, !rayNoFilter, !rayNoSky, !raySeeClosedPortals, raySeeWorldBackFaces ? 0 : rayWorldBackAll ? 2 : 1 ) )
 		{
 			R_BakeEnd( true );		// releases whatever the scene made
 			return;

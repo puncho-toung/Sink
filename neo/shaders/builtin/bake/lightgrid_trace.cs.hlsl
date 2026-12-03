@@ -91,9 +91,21 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	{
 		RayDesc backRay = ray;
 		backRay.TMax = hitT * 0.9999;		// ( Neon ) the range is closed: a face flush behind the hit is not before it
-		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> qb;
+		// a back face of the probe's own area stays culled, as in the capture, which draws the probe's own area whole ( a patch
+		// or a mesh of the room seen from behind ); one of another area is black ( the capture's flood rarely reaches it )
+		const int probeArea = int( t_Probes[probe].w );
+		const bool allAreas = ( bc.extra.w & RB_EXTRA_WORLD_BACK_ALL ) != 0;
+		RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_NON_OPAQUE> qb;
 		qb.TraceRayInline( t_Scene, RAY_FLAG_CULL_FRONT_FACING_TRIANGLES, RB_MASK_WORLD, backRay );
-		qb.Proceed();
+		while( qb.Proceed() )
+		{
+			const uint btri = qb.CandidateInstanceID() + qb.CandidatePrimitiveIndex();
+			const int bArea = int( t_Surfaces[asuint( t_Tris[btri].w )].lights.w >> RB_SURF_AREA_SHIFT ) - 1;
+			if( allAreas || bArea < 0 || probeArea < 0 || bArea != probeArea )
+			{
+				qb.CommitNonOpaqueTriangleHit();
+			}
+		}
 		if( qb.CommittedStatus() == COMMITTED_TRIANGLE_HIT )
 		{
 			hitT = qb.CommittedRayT();		// the additive surfaces end here ( the capture draws nothing beyond )

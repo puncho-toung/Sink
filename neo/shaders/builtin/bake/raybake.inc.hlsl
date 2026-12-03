@@ -33,6 +33,8 @@
 #define RB_EXTRA_FILTERS		8	// bc.extra.w ( part E ): the trace looks for filter surfaces
 #define RB_EXTRA_CENSUS			4	// bc.extra.w: the census ( RB_SHADE_DISTANCE ): the trace also looks for the translucent surfaces left out
 #define RB_EXTRA_WORLD_BACK		16	// bc.extra.w ( review stage 2 ): a world back face met before the hit ends the ray black ( a miss )
+#define RB_EXTRA_WORLD_BACK_ALL	32	// bc.extra.w ( review stage 2 ): of the probe's own area too ( rayWorldBackAll )
+#define RB_SURF_AREA_SHIFT		22	// review stage 2: a world surface's area + 1 in lights.w bits 22 to 31 ( 0: none )
 #define RB_HIT_LEFTOUT			0x40000000u	// the hit record's w: the ray crossed a left-out translucent surface ( census only )
 
 #define RB_TRACE_CULL		1		// bc.mode.y: the primary rays cull back faces

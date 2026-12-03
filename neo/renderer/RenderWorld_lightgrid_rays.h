@@ -92,7 +92,7 @@ bool	R_RayBakeAvailable( bool printWhy );
 // attributes and the texture table, with the materials' and lights' registers at view's time and global parms ( the
 // primary view's, as a capture takes them ). Prints the counts ( always ) and the sizes and times ( printInfo ). False if
 // nothing could be built ( printed )
-bool	R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter = NULL, bool drawFilters = true, bool drawSky = true, bool blockClosedPortals = true, bool blackWorldBack = true );
+bool	R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter = NULL, bool drawFilters = true, bool drawSky = true, bool blockClosedPortals = true, int worldBackMode = 1 );
 
 // part D, bite 9: before a later bounce's trace: the previous bounce's atlas of every area the bake wrote ( prevAtlases[a],
 // the bake's RGB16F atlas; an RGBA16F copy is made of each ) or, with useBC6H, the BC6H atlases the reload made, as a capture

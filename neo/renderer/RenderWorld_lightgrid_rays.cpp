@@ -132,6 +132,8 @@ static const uint32 RB_SURF_PLAIN			= 1 << 17;
 static const uint32 RB_SURF_AMBIENT_LIGHT	= 1 << 18;
 static const uint32 RB_SURF_BLEND_LIGHT		= 1 << 19;
 static const uint32 RB_SURF_TWO_SIDED		= 1 << 20;
+static const int RB_SURF_AREA_SHIFT			= 22;		// review stage 2: a world surface's area + 1 in bits 22 to 31
+static const int RB_SURF_AREA_MAX			= 1022;
 static const uint32 RB_SURF_POLYGON_OFFSET	= 1 << 21;	// part E: a filter surface drawn with a polygon offset: it may lie a little behind the hit	// part D ( Neon D6 ): an unlit two-sided surface; its far side is no back face to the census
 
 // bite 8: the bake light's kinds beyond the shadow, parallel and ambient bits ( raybake.inc.hlsl RB_LIGHT_* )
@@ -148,6 +150,7 @@ static const uint32 RB_EXTRA_BOUNCE_ADD		= 2;
 static const uint32 RB_EXTRA_CENSUS			= 4;
 static const uint32 RB_EXTRA_FILTERS		= 8;	// part E: the trace looks for filter surfaces ( the scene has some, and the shade reads them )
 static const uint32 RB_EXTRA_WORLD_BACK		= 16;	// review stage 2: a world back face met before the hit ends the ray black ( false: raySeeWorldBackFaces )
+static const uint32 RB_EXTRA_WORLD_BACK_ALL	= 32;	// review stage 2: of the probe's own area too ( rayWorldBackAll )
 
 // bite 8: the blend factors of a stage ( raybake.inc.hlsl RB_BLEND_* ) and the colour mask bits
 static const int RB_BLEND_ZERO					= 0;
@@ -397,6 +400,8 @@ struct rayBakeState_t
 	bool							drawSky;			// part F: the sky stages drawn ( false: rayNoSky, part E's scene )
 	bool							blockClosedPortals;	// part G: closed areaportals black ( false: raySeeClosedPortals )
 	bool							blackWorldBack;		// review stage 2: a world back face before the hit is black ( false: raySeeWorldBackFaces )
+	bool							worldBackAll;		// review stage 2: of any area, the probe's own too ( rayWorldBackAll )
+	idRenderWorldLocal*				world;				// review stage 2: the scene's world ( PointInArea of the probes ); NULL when released
 	idList<idImage*, TAG_RENDER>	cubes;				// part F: the sky stages' cube images, set 0 t17 on ( the image manager's; not held )
 	float*							bounce0;			// the bounce-0 store ( Mem_Alloc )
 
@@ -1787,6 +1792,12 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			{
 				surfaceFlags |= RB_SURF_POLYGON_OFFSET;
 			}
+			// review stage 2: a world surface of the back-face query carries its area + 1 in bits 22 to 31 ( 0: none, or over
+			// 1022 areas ): the trace blackens a back face only of another area than the probe's own ( RB_SURF_AREA_SHIFT )
+			if( worldBackCat && entityAreas.Num() == 1 && entityAreas[0] < RB_SURF_AREA_MAX )
+			{
+				surfaceFlags |= ( uint32 )( entityAreas[0] + 1 ) << RB_SURF_AREA_SHIFT;
+			}
 			rs.numInter |= surfaceFlags;		// the flags above 16 bits ( raybake.inc.hlsl RB_SURF_* )
 			// bite 8: the unlit stages of a drawn surface; an additive surface's stages are all unlit
 			rs.firstStage = g.stages.Num();
@@ -1906,7 +1917,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 R_RayBakeBuildScene
 ==================
 */
-bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters, bool drawSky, bool blockClosedPortals, bool blackWorldBack )
+bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters, bool drawSky, bool blockClosedPortals, int worldBackMode )
 {
 	R_RayBakeRelease( false );
 
@@ -1920,7 +1931,9 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	rb.drawFilters = drawFilters;		// part E: before the CPU side sorts the surfaces
 	rb.drawSky = drawSky;				// part F
 	rb.blockClosedPortals = blockClosedPortals;	// part G
-	rb.blackWorldBack = blackWorldBack;			// review stage 2
+	rb.blackWorldBack = worldBackMode != 0;		// review stage 2: 0 raySeeWorldBackFaces, 1 another area than the probe's ( default ), 2 rayWorldBackAll
+	rb.worldBackAll = worldBackMode == 2;
+	rb.world = world;							// review stage 2: the probes' areas in the trace
 	rb.gpuKiBBefore = R_RayBakeProcessGpuKiB();
 	rb.gpuKiBPeak = rb.gpuKiBBefore;
 
@@ -2627,12 +2640,15 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 		c.extra[3] = ( rb.lightsOnly ? RB_EXTRA_LIGHTS_ONLY : 0 ) | ( ( parms.shade == RAYBAKE_SHADE_FULL && parms.addBounce ) ? RB_EXTRA_BOUNCE_ADD : 0 ) |
 					 ( ( parms.shade == RAYBAKE_SHADE_DISTANCE && parms.census ) ? RB_EXTRA_CENSUS : 0 ) |
 					 ( ( rb.stats.byVisibility[RB_VIS_FILTER] > 0 && ( parms.shade == RAYBAKE_SHADE_FULL || parms.shade == RAYBAKE_SHADE_BOUNCE ) ) ? RB_EXTRA_FILTERS : 0 ) |
-					 ( ( rb.blackWorldBack && rb.stats.worldBackSurfaces > 0 && parms.cullBackFaces ) ? RB_EXTRA_WORLD_BACK : 0 );	// review stage 2
+					 ( ( rb.blackWorldBack && rb.stats.worldBackSurfaces > 0 && parms.cullBackFaces ) ? ( RB_EXTRA_WORLD_BACK | ( rb.worldBackAll ? RB_EXTRA_WORLD_BACK_ALL : 0 ) ) : 0 );	// review stage 2
 
 		idVec4 probeData[RB_BATCH_MAX_PROBES];
 		for( int p = 0; p < n; p++ )
 		{
-			probeData[p] = idVec4( origins[first + p].x, origins[first + p].y, origins[first + p].z, 1.0f );
+			// review stage 2: w the probe's area, as the capture's view takes it ( PointInArea; -1 outside every area ): the
+			// back-face query's rule ( lightgrid_trace.cs )
+			const int probeArea = ( rb.world != NULL ) ? rb.world->PointInArea( origins[first + p] ) : -1;
+			probeData[p] = idVec4( origins[first + p].x, origins[first + p].y, origins[first + p].z, ( float )probeArea );
 		}
 
 		rb.cmd->open();
@@ -3070,6 +3086,7 @@ static void R_RayBakeDrop( T& handle, int& objects, unsigned long& stillHeld )
 
 void R_RayBakeRelease( bool print )
 {
+	rb.world = NULL;		// review stage 2: never read after the bake
 	// nothing made, nothing to do: a capture bake's R_BakeEnd waits for nothing here
 	bool any = rb.cmd != NULL || rb.bouncePipeline != NULL || rb.tlas != NULL || rb.sceneLayout != NULL || rb.tableLayout != NULL || rb.table != NULL || rb.resolveLayout != NULL || rb.constantBuffer != NULL ||
 			   rb.vertexBuffer != NULL || rb.indexBuffer != NULL || rb.triBuffer != NULL || rb.surfaceBuffer != NULL || rb.lightListBuffer != NULL || rb.lightBuffer != NULL ||
