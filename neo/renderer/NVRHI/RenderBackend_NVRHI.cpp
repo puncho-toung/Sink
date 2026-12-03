@@ -223,7 +223,9 @@ void idRenderBackend::Init()
 	pipelineCache.Init( deviceManager->GetDevice() );
 	commonPasses.Init( deviceManager->GetDevice() );
 	hiZGenPass = nullptr;
-	ssaoPass = nullptr;
+	gtaoPass = nullptr;		// GTAO ( 2026-12-03 )
+	aoDumpStaging = nullptr;
+	aoDumpFrame = -1;
 	volumetricFogPass = nullptr;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	supersamplePass = nullptr;	// TRACK J ( WP-J32 ): GL_StartFrame makes it while the images are above the window's size
@@ -1071,38 +1073,6 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				desc[3].bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
 				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
 			}
-		}
-	}
-	else if( type == BINDING_LAYOUT_DRAW_AO )
-	{
-		if( desc[0].bindings.empty() )
-		{
-			desc[0].bindings =
-			{
-				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
-			};
-		}
-		else
-		{
-			desc[0].bindings[0] = uniformsBindingSetItem;
-			desc[0].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
-			desc[0].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
-			desc[0].bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
-		}
-
-		if( desc[1].bindings.empty() )
-		{
-			desc[1].bindings =
-			{
-				nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler )  // blue noise
-			};
-		}
-		else
-		{
-			desc[1].bindings[0] = nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler );
 		}
 	}
 	else if( type == BINDING_LAYOUT_DRAW_INTERACTION || type == BINDING_LAYOUT_DRAW_INTERACTION_FOG )		// TRACK V ( V5 ): and its fog twin
@@ -2910,16 +2880,21 @@ void idRenderBackend::GL_StartFrame()
 	// this can be expensive here because of the runtime image compression
 	//globalImages->LoadDeferredImages( commandList );
 
-	extern idCVar r_useNewSsaoPass;
-
-	if( !ssaoPass && r_useNewSsaoPass.GetBool() )
+	// ---- GTAO ( 2026-12-03 ): the pass lives while ambient occlusion is on; its images wait for the first view and follow
+	// the render size from inside ( GtaoPass::MakeImages ) ----
 	{
-		ssaoPass = new SsaoPass(
-			deviceManager->GetDevice(),
-			&commonPasses, globalImages->currentDepthImage->GetTextureHandle(),
-			globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(),
-			globalImages->ambientOcclusionImage[0]->GetTextureHandle() );
+		const bool gtaoWanted = r_useSSAO.GetBool();
+		if( gtaoWanted && !gtaoPass )
+		{
+			gtaoPass = new GtaoPass( deviceManager->GetDevice(), &commonPasses );
+		}
+		else if( !gtaoWanted && gtaoPass )
+		{
+			delete gtaoPass;
+			gtaoPass = nullptr;
+		}
 	}
+	// ---- GTAO end ----
 
 	// ---- TRACK F: create the light-list buffers once per render size ( D69 ) ----
 	LightListCreateBuffers( 0, 0 );
@@ -3440,11 +3415,15 @@ void idRenderBackend::ClearCaches()
 		hiZGenPass = nullptr;
 	}
 
-	if( ssaoPass )
+	// ---- GTAO ( 2026-12-03 ) ----
+	if( gtaoPass )
 	{
-		delete ssaoPass;
-		ssaoPass = nullptr;
+		delete gtaoPass;
+		gtaoPass = nullptr;
 	}
+	aoDumpStaging = nullptr;		// an aoDump not yet read is dropped with the images
+	aoDumpFrame = -1;
+	// ---- GTAO end ----
 
 	// ---- TRACK S: release the shadow cache's copy pipeline ----
 	ShadowCacheClearCaches();
@@ -3684,7 +3663,9 @@ idRenderBackend::idRenderBackend()
 	}
 	// ---- END TRACK F ----
 	hiZGenPass = nullptr;
-	ssaoPass = nullptr;
+	gtaoPass = nullptr;		// GTAO ( 2026-12-03 )
+	aoDumpStaging = nullptr;
+	aoDumpFrame = -1;
 	volumetricFogPass = nullptr;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	// ---- TRACK J ( WP-J32 ): the shrink, made by GL_StartFrame only while the images are above the window's size; the

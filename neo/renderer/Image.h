@@ -709,7 +709,8 @@ public:
 	idImage*			smaaBlendImage;
 	// ---- END TRACK J ----
 	idImage*			gbufferNormalsRoughnessImage;	// cheap G-Buffer replacement, holds normals and surface roughness
-	idImage*			ambientOcclusionImage[2];		// contain AO and bilateral filtering keys
+	idImage*			ambientOcclusionImage[1];		// _ao0: the ambient occlusion term the lit passes read ( GTAO writes it; the second image was the removed SSAO's blur )
+	idImage*			gtaoMaskImage;					// GTAO ( 2026-12-03 ): r the pixels that receive no occlusion, g those that cast none; drawn only in a frame that excludes a surface
 	idImage*			hierarchicalZbufferImage;		// zbuffer with mip maps to accelerate screen space ray tracing
 	idImage*			imguiFontImage;
 

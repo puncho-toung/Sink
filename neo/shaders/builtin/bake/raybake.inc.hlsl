@@ -91,7 +91,7 @@ struct bakeConstants_t
 	uint4	batch;		// x face size F, y sub-rays a texel side, z probes in the batch, w rays a probe ( 6 F F sub sub )
 	uint4	mode;		// x shade ( RB_SHADE_* ), y trace flags ( RB_TRACE_* ), z lights, w texels a probe ( 6 F F )
 	float4	parms;		// x near plane ( > 0: rayCompare ), y the shadow ray's start offset, z a sub-ray's angular step ( 2 / ( F sub ) ), w the bounce gain ( part D )
-	uint4	extra;		// part D: x the BRDF table's image ( texture table ), y fog lights ( t_Fogs ), z unused, w RB_EXTRA_* flags
+	uint4	extra;		// part D: x the BRDF table's image ( texture table ), y fog lights ( t_Fogs ), z asuint( r_aoMicroShadows ) ( the GTAO merge: WP-J9's strength, the shade's PBR pass ), w RB_EXTRA_* flags
 };
 
 struct bakeLight_t

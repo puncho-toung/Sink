@@ -1400,8 +1400,6 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_POST_PROCESS_CRT,
 
 	BINDING_LAYOUT_BLIT,
-	BINDING_LAYOUT_DRAW_AO,
-	BINDING_LAYOUT_DRAW_AO1,
 
 	BINDING_LAYOUT_BINK_VIDEO,
 
@@ -1827,7 +1825,7 @@ extern idCVar r_showUpdates;				// report entity and light updates and ref count
 extern idCVar r_showDynamic;				// report stats on dynamic surface generation
 extern idCVar r_showIntensity;				// draw the screen colors based on intensity, red = 0, green = 128, blue = 255
 extern idCVar r_showTrace;					// show the intersection of an eye trace with the world
-extern idCVar r_showDepth;					// 1 = main depth as linear distance, 2 = SSAO input, 3 = Hi-Z mip 0, 4 = probe capture
+extern idCVar r_showDepth;					// 1 = main depth as linear distance, 2 = ambient occlusion's input ( the main depth ), 3 = Hi-Z mip 0, 4 = probe capture
 extern idCVar r_showTris;					// enables wireframe rendering of the world
 extern idCVar r_showSurfaceInfo;			// show surface material name under crosshair
 extern idCVar r_showNormals;				// draws wireframe normals
@@ -1925,7 +1923,6 @@ extern idCVar r_forceAmbient;
 
 extern idCVar r_useSSAO;
 extern idCVar r_ssaoDebug;
-extern idCVar r_ssaoFiltering;
 extern idCVar r_useHierarchicalDepthBuffer;
 
 // ---- TRACK T ( WP-T1 ) ----

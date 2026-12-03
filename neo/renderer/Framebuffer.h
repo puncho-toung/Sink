@@ -33,7 +33,6 @@ If you have questions concerning this license or the applicable additional terms
 
 static const int MAX_SHADOWMAP_RESOLUTIONS = 5;
 static const int MAX_GLOW_BUFFERS = 2;
-static const int MAX_SSAO_BUFFERS = 2;
 static const int MAX_HIERARCHICAL_ZBUFFERS = 6; // native resolution + 5 MIP LEVELS
 
 static const int ENVPROBE_CAPTURE_SIZE = 256;
@@ -158,7 +157,7 @@ struct globalFramebuffers_t
 	Framebuffer*				envprobeFBO;
 	Framebuffer*				glowFBO[MAX_GLOW_BUFFERS];	// unused
 	Framebuffer*				transparencyFBO;			// unused
-	Framebuffer*				ambientOcclusionFBO[MAX_SSAO_BUFFERS];
+	Framebuffer*				gtaoMaskFBO;				// GTAO ( 2026-12-03 ): _gtaoMask against the prepass depth
 	Framebuffer*				csDepthFBO[MAX_HIERARCHICAL_ZBUFFERS];
 	Framebuffer*				geometryBufferFBO;
 	// ---- TRACK J ( WP-J32 ): SMAA's input and edges framebuffers removed ( plan row 367 ); smaaBlendFBO stays, the

@@ -396,6 +396,10 @@ typedef enum
 	// ---- TRACK K ( WP-K4 ) ----
 	MF_SSR						= BIT( 15 ), // the keyword "ssr": the material opts in to screen-space reflections ( an opaque or perforated one )
 	// ---- TRACK K end ----
+	// ---- GTAO ( 2026-12-03 ): the keywords "aoNoReceive" and "aoNoCast" ( idRenderBackend::DrawGtaoMask ) ----
+	MF_AO_NORECEIVE				= BIT( 16 ), // surfaces of this material take no ambient occlusion from GTAO
+	MF_AO_NOCAST				= BIT( 17 ), // surfaces of this material cast no ambient occlusion in GTAO
+	// ---- GTAO end ----
 } materialFlags_t;
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!

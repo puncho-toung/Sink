@@ -33,6 +33,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderParmSet11.inc.hlsl"
 #include "BRDF.inc.hlsl"
 #include "emitter.inc.hlsl"
+// ---- TRACK J ( WP-J9 ) ----
+#include "lightkeys.inc.hlsl"
+// ---- END TRACK J ----
 // ---- MS ( S-a F2 ) ----
 #include "vogel.inc.hlsl"
 // ---- END MS ----
@@ -945,6 +948,21 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 
 	float3 color = ( diffuseLight + specularLight ) * lightColor * fragment.color.rgb * shadow;
+
+	// ---- TRACK J ( WP-J9 ): the AO microshadow, as LL_EvaluateRecord's ( lightrecord.inc.hlsl ): the same two calls, the same
+	// two tests, on today's product, behind the map's shadow. ldotN is the bent normal's. rpPSXDistortions.w is r_aoMicroShadows ----
+#if USE_PBR
+	[branch]
+	if( pc.rpPSXDistortions.w > 0.0 )
+	{
+		const float microCone = LK_MicroShadowCone( specMapSRGB.b, rrrr );
+		if( microCone > 0.0 )
+		{
+			color *= LK_MicroShadow( microCone, vdotN, ldotN, pc.rpPSXDistortions.w );
+		}
+	}
+#endif
+	// ---- END TRACK J ----
 
 	result.color.rgb = color;
 	result.color.a = 1.0;

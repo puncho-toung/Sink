@@ -56,6 +56,16 @@ bool LL_BakeShadowBody( recordLight_t L )
 	return L.shadowRow >= 0;
 }
 
+// ---- TRACK J ( WP-J9 at the GTAO merge ): the AO microshadow's strength, r_aoMicroShadows clamped to [ 0, 1 ] by the C++
+// ( bakeConstants_t.extra.z ), the value a capture view writes to rpPSXDistortions.w for its legacy interaction programs ----
+#if USE_PBR
+float LL_BakeMicroShadowStrength()
+{
+	return asfloat( bc.extra.z );
+}
+#endif
+// ---- END TRACK J ----
+
 // the shadow by one ray from the hit to the light: casters by the engine's rule ( RB_MASK_CASTER ), an alpha-tested caster's
 // coverage stage at its base level, a caster that spares this light ( suppressShadowInLightID ) passed through
 float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight )
@@ -320,6 +330,17 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 #endif
 				s.rr = llRoughness * llRoughness;
 				s.rrrr = s.rr * s.rr;
+				// ---- TRACK J ( WP-J9 at the GTAO merge ): the microshadow's cone, forward.ps.hlsl's fill ( a capture's
+				// interaction.ps / interactionSM.ps form the same cone from the same texel and roughness ) ----
+#if USE_PBR
+				s.microCone = 0.0;
+				[branch]
+				if( LL_BakeMicroShadowStrength() > 0.0 )
+				{
+					s.microCone = LK_MicroShadowCone( specMapSRGB.b, s.rrrr );
+				}
+#endif
+				// ---- END TRACK J ----
 				s.energy = 1.0 + s.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0 );
 				s.diffuseStage = I.diffuseColor.rgb;
 				s.specularStage = I.specularColor.rgb;

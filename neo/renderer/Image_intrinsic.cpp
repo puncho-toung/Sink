@@ -354,12 +354,20 @@ static void R_SMAAImage_ResNative( idImage* image, nvrhi::ICommandList* commandL
 	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true );
 }
 
-// ---- TRACK J ( WP-J32 ): _ao0 and _ao1, _currentNormals and _cszBuffer ( below ) are the scene's: the render size ----
+// ---- TRACK J ( WP-J32 ): _ao0, _currentNormals and _cszBuffer ( below ) are the scene's: the render size ----
 static void R_AmbientOcclusionImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
 	int width, height;
 	R_SupersampleImageSize( false, width, height );
 	image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, TD_R8F, nullptr, true, true );
+}
+
+// GTAO ( 2026-12-03 ): the exclusion mask, the scene's size
+static void R_GtaoMaskImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
+{
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true, false, 1 );
 }
 
 static void R_GeometryBufferImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
@@ -371,11 +379,6 @@ static void R_GeometryBufferImage_ResNative( idImage* image, nvrhi::ICommandList
 	image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, TD_RGBA16F, nullptr, true, false, sampleCount );
 }
 // ---- END TRACK J ----
-
-static void R_SSAOImage_ResHalf( idImage* image, nvrhi::ICommandList* commandList )
-{
-	image->GenerateImage( NULL, renderSystem->GetWidth() / 2, renderSystem->GetHeight() / 2, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true );
-}
 
 static void R_HierarchicalZBufferImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
@@ -1134,7 +1137,7 @@ void idImageManager::CreateIntrinsicImages()
 	gbufferNormalsRoughnessImage = ImageFromFunction( "_currentNormals", R_GeometryBufferImage_ResNative );
 
 	ambientOcclusionImage[0] = ImageFromFunction( "_ao0", R_AmbientOcclusionImage_ResNative );
-	ambientOcclusionImage[1] = ImageFromFunction( "_ao1", R_AmbientOcclusionImage_ResNative );
+	gtaoMaskImage = ImageFromFunction( "_gtaoMask", R_GtaoMaskImage_ResNative );		// GTAO ( 2026-12-03 )
 
 	hierarchicalZbufferImage = ImageFromFunction( "_cszBuffer", R_HierarchicalZBufferImage_ResNative );
 

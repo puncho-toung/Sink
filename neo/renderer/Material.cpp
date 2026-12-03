@@ -2711,6 +2711,18 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- TRACK K end ----
+		// ---- GTAO ( 2026-12-03 ): a material's surfaces left out of GTAO, as receivers or as occluders; words on their own ----
+		else if( !token.Icmp( "aoNoReceive" ) )
+		{
+			SetMaterialFlag( MF_AO_NORECEIVE );
+			continue;
+		}
+		else if( !token.Icmp( "aoNoCast" ) )
+		{
+			SetMaterialFlag( MF_AO_NOCAST );
+			continue;
+		}
+		// ---- GTAO end ----
 		else if( !token.Icmp( "suppressInSubview" ) )
 		{
 			suppressInSubview = true;

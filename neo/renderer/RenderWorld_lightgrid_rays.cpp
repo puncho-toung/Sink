@@ -72,6 +72,7 @@ extern idCVar r_bakeRayTracing;
 extern idCVar r_forceShadowMapsOnAlphaTestedSurfaces;
 extern idCVar r_lodMaterialDistance;
 extern idCVar r_useAreasConnectedForShadowCulling;		// review stage 2: R_AddSingleLight's closed-door cull
+extern idCVar r_aoMicroShadows;		// WP-J9 at the GTAO merge ( RenderBackend.cpp ): the shade's microshadow strength
 
 #if defined( __linux__ )
 	#include <dirent.h>
@@ -181,7 +182,7 @@ struct rbConstants_t
 	uint32	batch[4];
 	uint32	mode[4];
 	float	parms[4];		// x near plane, y the shadow ray's start offset, z a sub-ray's angular step, w the bounce gain ( part D )
-	uint32	extra[4];		// part D: x the BRDF table's image, y fog lights, z unused, w RB_EXTRA_* flags
+	uint32	extra[4];		// part D: x the BRDF table's image, y fog lights, z the AO microshadow's strength as float bits ( WP-J9, the GTAO merge ), w RB_EXTRA_* flags
 };
 
 // bakeFog_t ( part D ): a fog light as FogPass draws it
@@ -2637,6 +2638,10 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 		c.parms[3] = parms.bounceGain;
 		c.extra[0] = rb.brdfLutImage;
 		c.extra[1] = ( uint32 )rb.numFogs;
+		// TRACK J ( WP-J9 at the GTAO merge ): a grid capture's legacy interaction programs draw the AO microshadow at the
+		// view's rpPSXDistortions.w ( r_aoMicroShadows, clamped as DrawView clamps it ); the shade's PBR pass takes the same
+		const float microStrength = idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() );
+		memcpy( &c.extra[2], &microStrength, sizeof( float ) );
 		c.extra[3] = ( rb.lightsOnly ? RB_EXTRA_LIGHTS_ONLY : 0 ) | ( ( parms.shade == RAYBAKE_SHADE_FULL && parms.addBounce ) ? RB_EXTRA_BOUNCE_ADD : 0 ) |
 					 ( ( parms.shade == RAYBAKE_SHADE_DISTANCE && parms.census ) ? RB_EXTRA_CENSUS : 0 ) |
 					 ( ( rb.stats.byVisibility[RB_VIS_FILTER] > 0 && ( parms.shade == RAYBAKE_SHADE_FULL || parms.shade == RAYBAKE_SHADE_BOUNCE ) ) ? RB_EXTRA_FILTERS : 0 ) |

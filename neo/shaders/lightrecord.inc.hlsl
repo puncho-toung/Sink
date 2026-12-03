@@ -37,6 +37,9 @@
 #endif
 // ---- END TRACK J ----
 // ---- END MS ----
+// ---- TRACK J ( WP-J9 ) ----
+#include "lightkeys.inc.hlsl"
+// ---- END TRACK J ----
 
 // what a light needs of the pixel, set up once in main and not once per light
 struct LL_SURFACE
@@ -93,6 +96,16 @@ struct LL_SURFACE
 	uint	bakeHitId;
 #endif
 // ---- END TRACK J ----
+	// ---- TRACK J ( WP-J9 ) ----
+#if USE_PBR
+	// the PBR programs only ( the others have no occlusion map ): the material's half of the AO microshadow, the cosine of
+	// its opening cone's half angle ( LK_MicroShadowCone ). 0 where the term is off: r_aoMicroShadows 0, a white map, a glossy
+	// surface. It doubles as the switch, so the loop carries one value and tests it once a light. Any other includer that
+	// fills an LL_SURFACE sets it too: 0 for no term ( HLSL gives a struct's field no default ), or forward.ps.hlsl's fill
+	// for the term the forward pass draws ( a capture view draws it at the same strength as the main view )
+	float	microCone;
+#endif
+	// ---- END TRACK J ----
 };
 
 // ---- MS ( S-a F1 ) ----
@@ -184,6 +197,9 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 // the bake's own ( declared here, defined by the bake program after this file ): the body and the shadow by a ray
 bool LL_BakeShadowBody( recordLight_t L );
 float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight );
+#if USE_PBR
+float LL_BakeMicroShadowStrength();		// WP-J9 at the GTAO merge: r_aoMicroShadows, from the bake's constants
+#endif
 #endif
 // ---- END TRACK J ----
 
@@ -629,6 +645,25 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #endif
 	// ---- END MS ----
 
+	// ---- TRACK J ( WP-J9 ): the AO microshadow, on the light's diffuse and specular alike, behind its shadow. The product of
+	// today's line is formed first and as it was; with the term off ( microCone 0 ) it is what returns ----
+#if USE_PBR
+	[branch]
+	if( s.microCone > 0.0 )
+	{
+// ---- TRACK J ( WP-J33 with WP-J9, the GTAO merge ): a bake by rays has no render parms; its includer defines
+// LL_BakeMicroShadowStrength() from its own constants ( r_aoMicroShadows, as a capture view's rpPSXDistortions.w ) ----
+#ifndef LL_BAKE_RAYTRACE
+// ---- END TRACK J ----
+		return ( ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow ) * LK_MicroShadow( s.microCone, vdotN, ldotN, pc.rpPSXDistortions.w );
+// ---- TRACK J ( WP-J33 with WP-J9 ) ----
+#else
+		return ( ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow ) * LK_MicroShadow( s.microCone, vdotN, ldotN, LL_BakeMicroShadowStrength() );
+#endif
+// ---- END TRACK J ----
+	}
+#endif
+	// ---- END TRACK J ----
 	return ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow;
 }
 
