@@ -660,15 +660,33 @@ static int ProbeWinnerPieces( const mediaView_t* view, const mediaGpuVolume_t& v
 		int numKept = 0;
 		for( int k = 0; k < num; k++ )
 		{
-			if( Min( pieces[k][1], t0 ) > pieces[k][0] && numKept < 4 )
+			// review S2-B1 ( the kernels' d3071f00 ), in the twin since the stage-2 gates: past four pieces the last one widens to the hull
+			// of the rest ( the pieces run in order along the ray ), as the field kernel and the self-shadow do; the twin dropped them
+			const double leftEnd = Min( pieces[k][1], t0 );
+			if( leftEnd > pieces[k][0] )
 			{
-				kept[numKept][0] = pieces[k][0];
-				kept[numKept++][1] = Min( pieces[k][1], t0 );
+				if( numKept < 4 )
+				{
+					kept[numKept][0] = pieces[k][0];
+					kept[numKept++][1] = leftEnd;
+				}
+				else
+				{
+					kept[3][1] = Max( kept[3][1], leftEnd );
+				}
 			}
-			if( pieces[k][1] > Max( pieces[k][0], t1 ) && numKept < 4 )
+			const double rightStart = Max( pieces[k][0], t1 );
+			if( pieces[k][1] > rightStart )
 			{
-				kept[numKept][0] = Max( pieces[k][0], t1 );
-				kept[numKept++][1] = pieces[k][1];
+				if( numKept < 4 )
+				{
+					kept[numKept][0] = rightStart;
+					kept[numKept++][1] = pieces[k][1];
+				}
+				else
+				{
+					kept[3][1] = Max( kept[3][1], pieces[k][1] );
+				}
 			}
 		}
 		num = numKept;
