@@ -481,7 +481,7 @@ idColorLut::ProbeCompare
 The strip as the tonemap wrote it against the table built from the named strip ( the active one by default ) at the
 active strength, each 10-bit entry as the 8-bit target stores it. Prints the largest and the mean difference in codes
 and "pass" within one code, and writes the readback as lutprobe.ppm to the save path, so a script can compare it with
-the file itself
+the file itself; at r_lutDebug 2 the 256 greys against the exact trilinear tap, written as lutgrey/<strip>.ppm
 ========================
 */
 void idColorLut::ProbeCompare( const byte* rgba8, size_t rowPitch )
@@ -543,7 +543,7 @@ void idColorLut::ProbeCompare( const byte* rgba8, size_t rowPitch )
 					if( got != nearest )
 					{
 						notNearest++;
-						if( fabs( tap - floor( tap ) - 0.5 ) >= 0.05 )
+						if( fromTap >= 0.55 )	// further from the exact tap than a rounding within the guard's window ( Neon, K5b )
 						{
 							outsideWindow++;
 						}
@@ -653,7 +653,7 @@ CONSOLE_COMMAND_SHIP( listLuts, "lists the colour LUT strips in luts/ and the ac
 	colorLut.List();
 }
 
-CONSOLE_COMMAND_SHIP( lutProbe, "prints the active colour LUT's name, strength, uploads and checksum; with r_lutDebug 1 reads the strip back from the next graded frame and compares it with the table of the strip named ( default the active one ), within one code", NULL )
+CONSOLE_COMMAND_SHIP( lutProbe, "prints the active colour LUT's name, strength, uploads and checksum; with r_lutDebug 1 reads the strip back from the next graded frame and compares it with the table of the strip named ( default the active one ), within one code; with r_lutDebug 2 reads the grey ramp back, compares it with the exact trilinear tap and writes lutgrey/<strip>.ppm", NULL )
 {
 	colorLut.ProbeCommand( args.Argc() > 1 ? args.Argv( 1 ) : "" );
 }
