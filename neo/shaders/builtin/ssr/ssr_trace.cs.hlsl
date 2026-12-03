@@ -54,7 +54,10 @@ struct SsrTraceConstants
 	float4	parms2;					// x, y the toward-the-eye fade's start and end, z the lobe constant, w the pixels per unit at distance 1
 	int4	parms3;					// x the march's iterations, y its coarsest level, z the debug mode ( PASS 2 ), w the chain's coarsest level
 };
-ConstantBuffer<SsrTraceConstants> g_Ssr : register( b0 );
+cbuffer c_Ssr : register( b0 )
+{
+	SsrTraceConstants g_Ssr;
+};				// a cbuffer as the engine's other compute constants ( Neon's review, 6 )
 
 #if PASS == 0 || PASS == 3
 Texture2D<float>	t_Depth0	: register( t0 );	// _cszBuffer mip 0: the single-sampled depth, the render size
@@ -96,16 +99,12 @@ float	SsrLoadDepth0( int2 pixel )			// a view pixel's depth
 	return t_Depth0.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) );
 }
 
-float3	SsrLoadNormal( int2 pixel )
+float4	SsrLoadNormalRoughness( int2 pixel )		// xyz the unit normal ( up where the stored one is degenerate ), w the roughness: one load
 {
-	const float3 n = t_Normals.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) ).rgb * 2.0 - 1.0;
+	const float4 g = t_Normals.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) );
+	const float3 n = g.rgb * 2.0 - 1.0;
 	const float len = length( n );
-	return ( len > 1e-4 ) ? n / len : float3( 0.0, 0.0, 1.0 );
-}
-
-float	SsrLoadRoughness( int2 pixel )
-{
-	return t_Normals.Load( int3( g_Ssr.viewOrigin.xy + pixel, 0 ) ).a;
+	return float4( ( len > 1e-4 ) ? n / len : float3( 0.0, 0.0, 1.0 ), g.a );
 }
 
 // view pixel ( continuous, top-left origin ) and device depth <-> the render-origin-relative world ( ndc.y = 1 - 2 v, as
@@ -114,7 +113,7 @@ float3	SsrUnproject( float3 p )
 {
 	const float4 ndc = float4( p.x * g_Ssr.viewSize.z * 2.0 - 1.0, 1.0 - p.y * g_Ssr.viewSize.w * 2.0, p.z, 1.0 );
 	const float4 w = float4( dot( g_Ssr.worldFromClip[0], ndc ), dot( g_Ssr.worldFromClip[1], ndc ), dot( g_Ssr.worldFromClip[2], ndc ), dot( g_Ssr.worldFromClip[3], ndc ) );
-	return w.xyz / w.w;
+	return w.xyz / ( abs( w.w ) > 1e-20 ? w.w : 1e-20 );
 }
 
 float4	SsrClip( float3 x )
@@ -174,8 +173,12 @@ bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
 	for( uint i = 0; i < iterations && t <= 1.0; ++i )
 	{
 		const float3 p = o + d * t;
+		if( !( p.x >= 0.0 && p.y >= 0.0 && p.x <= cellMax.x && p.y <= cellMax.y ) )
+		{
+			break;							// left the view ( Neon's review, 1 )
+		}
 		const float size = float( 1u << uint( level ) );
-		const float2 cell = floor( clamp( p.xy, 0.0, cellMax ) / size );
+		const float2 cell = floor( p.xy / size );
 		const float surfaceZ = SsrLoadHiZ( int2( cell ), level );
 
 		const float2 exitPlane = ( cell + exitSide ) * size + overshoot;
@@ -192,6 +195,10 @@ bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
 			}
 			else
 			{
+				if( level == 0 && tSurface > 1.0 )
+				{
+					break;						// the surface lies past the ray's end
+				}
 				t = tSurface;
 				if( level == 0 )
 				{
@@ -205,7 +212,7 @@ bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
 		{
 			level--;
 		}
-		else
+		else if( surfaceZ > SSR_DEPTH_FAR )
 		{
 			const float sceneDistance = SSR_Distance( surfaceZ );
 			const float behind = SSR_Distance( p.z ) - sceneDistance;
@@ -215,6 +222,10 @@ bool	SsrMarchHiZ( float3 o, float3 d, out float3 hitPos )
 				break;
 			}
 			t = tExit;
+		}
+		else
+		{
+			t = tExit;							// the sky at level 0: go on past it
 		}
 	}
 	hitPos = o + d * min( t, 1.0 );
@@ -235,16 +246,21 @@ float4	SsrTrace( int2 h )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
-	const float roughness = SsrLoadRoughness( pixel );
-	const float z0 = SsrLoadDepth0( pixel );
-	if( !( roughness < g_Ssr.parms0.y ) || z0 <= SSR_DEPTH_FAR )
+	const float4 normalRoughness = SsrLoadNormalRoughness( pixel );
+	const float roughness = normalRoughness.w;
+	if( !( roughness < g_Ssr.parms0.y ) )
 	{
-		return float4( 0.0, 0.0, 0.0, 0.0 );		// rough ( every untagged pixel holds 1 ), or the sky
+		return float4( 0.0, 0.0, 0.0, 0.0 );		// rough: every untagged pixel holds 1
+	}
+	const float z0 = SsrLoadDepth0( pixel );
+	if( !( z0 > SSR_DEPTH_FAR ) )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );		// the sky
 	}
 
 	// the ray: the mirror of the view ray about the G-buffer's normal
 	const float3 position = SsrUnproject( float3( float2( pixel ) + 0.5, z0 ) );
-	const float3 normal = SsrLoadNormal( pixel );
+	const float3 normal = normalRoughness.xyz;
 	const float3 toPixel = normalize( position - g_Ssr.eye.xyz );
 	const float3 dir = reflect( toPixel, normal );
 	if( dot( dir, normal ) <= 0.0 )
@@ -256,8 +272,10 @@ float4	SsrTrace( int2 h )
 
 	// the skill's region "ray_setup": the end clipped in front of the near plane ( clip w is the distance, affine along the ray )
 	float len = g_Ssr.parms0.x;
-	const float wOrigin = SsrClip( origin ).w;
-	const float wEnd = SsrClip( origin + dir * len ).w;
+	const float4 clipOrigin = SsrClip( origin );
+	const float4 clipDir = float4( dot( g_Ssr.clipFromWorld[0].xyz, dir ), dot( g_Ssr.clipFromWorld[1].xyz, dir ), dot( g_Ssr.clipFromWorld[2].xyz, dir ), dot( g_Ssr.clipFromWorld[3].xyz, dir ) );
+	const float wOrigin = clipOrigin.w;
+	const float wEnd = wOrigin + clipDir.w * len;
 	const float wNear = g_Ssr.eye.w * 1.01;
 	if( !( wOrigin > wNear ) )
 	{
@@ -267,8 +285,13 @@ float4	SsrTrace( int2 h )
 	{
 		len *= ( wOrigin - wNear ) / max( wOrigin - wEnd, 1e-6 );
 	}
-	const float3 o = SsrProject( origin );
-	float3 d = SsrProject( origin + dir * len ) - o;
+	const float4 clipEnd = clipOrigin + clipDir * len;
+	const float3 o = float3( ( clipOrigin.x / wOrigin * 0.5 + 0.5 ) * g_Ssr.viewSize.x, ( 0.5 - clipOrigin.y / wOrigin * 0.5 ) * g_Ssr.viewSize.y, clipOrigin.z / wOrigin );
+	if( !( o.x >= 0.0 && o.y >= 0.0 && o.x < g_Ssr.viewSize.x && o.y < g_Ssr.viewSize.y ) )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );		// the start pushed off the view ( Neon's review, 1 )
+	}
+	float3 d = float3( ( clipEnd.x / clipEnd.w * 0.5 + 0.5 ) * g_Ssr.viewSize.x, ( 0.5 - clipEnd.y / clipEnd.w * 0.5 ) * g_Ssr.viewSize.y, clipEnd.z / clipEnd.w ) - o;
 	float tClip = 1.0;
 	if( d.x > 0.0 )
 	{
@@ -309,7 +332,7 @@ float4	SsrTrace( int2 h )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );		// the sky: the probe knows better
 	}
-	if( dot( SsrLoadNormal( texel ), dir ) > 0.0 )
+	if( !( dot( SsrLoadNormalRoughness( texel ).xyz, dir ) <= 0.0 ) )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );		// the back of a surface
 	}
@@ -322,21 +345,22 @@ float4	SsrTrace( int2 h )
 	const float travel = rayLength / g_Ssr.parms0.x;
 	const float ending = 1.0 - smoothstep( 1.0 - max( g_Ssr.parms1.w, 1e-4 ), 1.0, travel );
 	const float facing = 1.0 - smoothstep( g_Ssr.parms2.x, max( g_Ssr.parms2.y, g_Ssr.parms2.x + 1e-4 ), dot( dir, -toPixel ) );
-	float confidence = thick * thick * edge * ending * facing;
+	float confidence;
 
 	// the hit in last frame's picture: through last frame's matrix into the chain's view
 	const float4 prevClip = float4( dot( g_Ssr.prevClipFromWorld[0], float4( hitWorld, 1.0 ) ), dot( g_Ssr.prevClipFromWorld[1], float4( hitWorld, 1.0 ) ),
 									dot( g_Ssr.prevClipFromWorld[2], float4( hitWorld, 1.0 ) ), dot( g_Ssr.prevClipFromWorld[3], float4( hitWorld, 1.0 ) ) );
-	if( prevClip.w <= 1e-4 )
+	if( !( prevClip.w > 1e-4 ) )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
 	const float2 q = float2( ( prevClip.x / prevClip.w * 0.5 + 0.5 ) * g_Ssr.chain.x, ( 0.5 - prevClip.y / prevClip.w * 0.5 ) * g_Ssr.chain.y );
-	if( q.x < 0.0 || q.y < 0.0 || q.x > g_Ssr.chain.x || q.y > g_Ssr.chain.y )
+	if( !( q.x >= 0.0 && q.y >= 0.0 && q.x <= g_Ssr.chain.x && q.y <= g_Ssr.chain.y ) )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
-	confidence *= SsrEdgeFade( q, g_Ssr.chain.xy );
+	// one edge fade: the nearer of this frame's and last frame's edges ( Neon's review, 1: not their product )
+	confidence = thick * thick * min( edge, SsrEdgeFade( q, g_Ssr.chain.xy ) ) * ending * facing;
 	if( !( confidence > 0.0 ) )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
@@ -349,13 +373,16 @@ float4	SsrTrace( int2 h )
 	const float alpha = roughness * roughness;
 	const float tanHalf = alpha * sqrt( g_Ssr.parms2.z / max( 1.0 - 1.41421356 * alpha * alpha, 0.05 ) );
 	const float tanLobe = 2.0 * tanHalf / max( 1.0 - tanHalf * tanHalf, 0.05 );
-	const float radiusPixels = rayLength * tanLobe * g_Ssr.parms2.w / max( SsrClip( hitWorld ).w, 1e-3 );
+	// in the chain's pixels: last frame's distance and view height ( parms2.w is this view's pixels per unit at distance 1 )
+	const float radiusPixels = rayLength * tanLobe * g_Ssr.parms2.w * ( g_Ssr.chain.y * g_Ssr.viewSize.w ) / max( prevClip.w, 1e-3 );
 	const float level = clamp( log2( max( 2.0 * radiusPixels, 1.0 ) ) - 1.0, 0.0, float( g_Ssr.parms3.w ) );
 	const float3 colour = t_Chain.SampleLevel( s_LinearClamp, q * g_Ssr.chain.zw, level ).rgb;
 #if PASS == 3
 	return float4( hitWorld, confidence );
 #else
-	return float4( colour * confidence, confidence );
+	const float4 result = float4( colour * confidence, confidence );
+	// nothing but finite, non-negative values reaches the frame ( the chain feeds back ): a positive test, so a NaN fails it
+	return ( all( result >= 0.0 ) && all( result <= 65504.0 ) ) ? result : float4( 0.0, 0.0, 0.0, 0.0 );
 #endif
 }
 #endif
@@ -364,15 +391,19 @@ float4	SsrTrace( int2 h )
 float4	SsrResolve( int2 pixel )
 {
 	const float cutoff = g_Ssr.parms0.y;
-	const float roughness = SsrLoadRoughness( pixel );
-	const float fade = 1.0 - smoothstep( cutoff - g_Ssr.parms0.z, cutoff, roughness );
+	const float4 normalRoughness = SsrLoadNormalRoughness( pixel );
+	const float fade = 1.0 - smoothstep( cutoff - g_Ssr.parms0.z, cutoff, normalRoughness.w );
+	if( !( fade > 0.0 ) )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );		// rough or untagged: nothing more is read
+	}
 	const float z = SsrLoadDepth0( pixel );
-	if( !( fade > 0.0 ) || z <= SSR_DEPTH_FAR )
+	if( !( z > SSR_DEPTH_FAR ) )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
 	const float distance = SSR_Distance( z );
-	const float3 normal = SsrLoadNormal( pixel );
+	const float3 normal = normalRoughness.xyz;
 
 	// the half-size results sit at the view pixels 2h ( centres 2h + 0.5 ): pixel p lies at p / 2 among them
 	const int2 base = pixel >> 1;
@@ -392,20 +423,25 @@ float4	SsrResolve( int2 pixel )
 			{
 				continue;
 			}
-			if( !( SsrLoadRoughness( s ) < cutoff ) )
+			const float4 sNormalRoughness = SsrLoadNormalRoughness( s );
+			if( !( sNormalRoughness.w < cutoff ) )
 			{
 				continue;							// its ray was never traced: it carries nothing
 			}
 			const float zs = SsrLoadDepth0( s );
-			if( zs <= SSR_DEPTH_FAR )
+			if( !( zs > SSR_DEPTH_FAR ) )
 			{
 				continue;
 			}
-			const float wd = saturate( 1.0 - abs( SSR_Distance( zs ) - distance ) / ( 0.02 * distance ) );
-			const float nd = saturate( dot( SsrLoadNormal( s ), normal ) );
+			const float wd = saturate( 1.0 - abs( SSR_Distance( zs ) - distance ) / max( 0.02 * distance, 1e-4 ) );
+			const float nd = saturate( dot( sNormalRoughness.xyz, normal ) );
 			const float nd2 = nd * nd;
 			const float nd4 = nd2 * nd2;
 			const float w = wb * wd * nd4 * nd4;
+			if( !( w > 0.0 ) )
+			{
+				continue;							// not read: 0 x a bad value would still be NaN ( Neon's review, 3 )
+			}
 			sum += t_Trace.Load( int3( h, 0 ) ) * w;
 			weightSum += w;
 		}

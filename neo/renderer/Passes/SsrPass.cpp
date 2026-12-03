@@ -41,7 +41,12 @@ char	SsrPass::s_DumpName[SSR_REQUEST_NAME];
 bool	SsrPass::s_CensusArmed = false;
 char	SsrPass::s_CensusFile[SSR_REQUEST_NAME];
 compile_time_assert( sizeof( ssrDebugConstants_t ) == 32 );
-compile_time_assert( sizeof( ssrTraceConstants_t ) == 320 );		// TRACK K ( WP-K5 ): lane for lane with ssr_trace.cs.hlsl
+compile_time_assert( sizeof( ssrTraceConstants_t ) == 320 );
+// BindShader_SsrTwin maps the two runs of _ext rows to their twins by offset ( Neon's review, 1 )
+compile_time_assert( BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_EXT - BUILTIN_AMBIENT_LIGHTING_IBL_EXT == 7 );
+compile_time_assert( BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_EXT - BUILTIN_FORWARD_EXT == 7 );
+compile_time_assert( BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_XSSR - BUILTIN_AMBIENT_LIGHTING_IBL_XSSR == 7 );
+compile_time_assert( BUILTIN_FORWARD_XSSR - BUILTIN_AMBIENT_LIGHTING_IBL_XSSR == 8 && BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_XSSR - BUILTIN_FORWARD_XSSR == 7 );		// TRACK K ( WP-K5 ): lane for lane with ssr_trace.cs.hlsl
 
 /*
 ========================
@@ -300,6 +305,12 @@ bool SsrPass::MakeImages( int renderWidth, int renderHeight )
 	m_Color = nullptr;
 	m_Debug = nullptr;
 	// ---- TRACK K ( WP-K5 ) ----
+	// the engine's binding cache keeps the SSR twins' sets, which name _ssrResolved, for as long as it lives: it starts again
+	// when the image dies, as the fog pass's ReleaseVolume does ( Neon's review, 2 )
+	if( m_Resolved )
+	{
+		backEnd.bindingCache.Clear();
+	}
 	m_Trace = nullptr;
 	m_Resolved = nullptr;
 	for( int i = 0; i < 3; i++ )

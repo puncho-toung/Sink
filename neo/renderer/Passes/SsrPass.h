@@ -152,6 +152,10 @@ public:
 	bool					TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals );
 	bool					Resolve( nvrhi::ICommandList* commandList );		// after TraceAndResolve, timed apart
 	bool					ClearResolved( nvrhi::ICommandList* commandList );
+	bool					ColorSupported() const			// the device writes the chain ( R11G11B10 as a UAV ): without it nothing traces
+	{
+		return m_ColorSupported;
+	}
 	nvrhi::ITexture*		GetResolved() const
 	{
 		return m_Resolved;

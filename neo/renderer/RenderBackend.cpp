@@ -7065,6 +7065,8 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 		return;
 	}
 	ssrView = r_ssr.GetBool() && _viewDef->ssrSurfaces;
+	// TRACK K ( WP-K5 ): a device that cannot write the chain traces nothing, so it binds no twin and bounds no weight ( Neon's review, 1 )
+	ssrView = ssrView && ssrPass->ColorSupported();
 	ssrCensusView = ssrPass->CensusArmed();
 	// a dump waits for a view that makes the images; a main view without a tagged surface ends it ( Neon's check )
 	if( !ssrView && ssrPass->DumpArmed() )
@@ -7190,7 +7192,8 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		const float viewHeight = ( float )( _viewDef->viewport.y2 - _viewDef->viewport.y1 + 1 );
 		const float maxDistance = r_ssrMaxDistance.GetFloat();		// metres, as the blood stage reads it; it has no range of its own
 		constants.parms0[0] = ( IsNAN( maxDistance ) || maxDistance < 0.1f ) ? ( 0.1f / 0.0254f ) : Min( maxDistance, 10000.0f ) * ( 1.0f / 0.0254f );
-		constants.parms0[1] = r_ssrRoughnessCutoff.GetFloat();
+		const float cutoff = r_ssrRoughnessCutoff.GetFloat();
+		constants.parms0[1] = IsNAN( cutoff ) ? 0.6f : idMath::ClampFloat( 0.0f, 1.0f, cutoff );		// ( Neon's review, 3 )
 		constants.parms0[2] = 0.1f;			// the fade below the cutoff
 		constants.parms0[3] = 4.0f;			// a depth sample's assumed thickness, units ( about 10 cm ) ...
 		constants.parms1[0] = 0.01f;		// ... plus 1 % of its distance
