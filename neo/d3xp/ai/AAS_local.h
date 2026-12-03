@@ -205,6 +205,10 @@ private:	// routing data
 	mutable int					travelSaturated;
 	unsigned short				ClampTravelTime( int value, bool saturate ) const;
 	mutable long long			totalCacheMemory;		// total cache memory used //puncho - R2 scale guards: was int; one route query builds an area cache of the large cluster for every portal it floods (UpdatePortalRoutingCache), more than 2 GB at the target size, before the next query evicts
+	//puncho start - Phase 2C AAS router: the area caches every portal of every cluster can need, set by SetupRoutingCache
+	long long					routingCacheAutoBytes;
+	long long					RoutingCacheBudget() const;
+	//puncho end - Phase 2C AAS router
 	idList<idRoutingObstacle*, TAG_AAS>	obstacleList;			// list with obstacles
 
 private:	// wall quads per area (ai-avoidance WP-A2), filled from const queries like the routing cache

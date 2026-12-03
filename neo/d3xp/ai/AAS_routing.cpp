@@ -43,6 +43,11 @@ If you have questions concerning this license or the applicable additional terms
 static idCVar aas_routingCacheKB( "aas_routingCacheKB", "2731", CVAR_GAME | CVAR_INTEGER, "routing cache budget in KB per AAS size class", 1, 1048576 );
 static idCVar aas_saturateTravelTime( "aas_saturateTravelTime", "1", CVAR_GAME | CVAR_BOOL, "saturate routing travel times instead of wrapping" );
 extern idCVar aas_runtimeFixes;	//puncho - 2C-1 F4: aas/AASFile_sample.cpp
+//puncho start - Phase 2C AAS router: the cache budget and the walk from the origin ( plans/single-map/2C/AAS-router )
+static idCVar aas_routingCacheAuto( "aas_routingCacheAuto", "1", CVAR_GAME | CVAR_BOOL, "1 = the routing cache budget is at least the area caches the portals of all clusters can need ( over the clusters, portals x the cluster's area cache ) plus a quarter, up to aas_routingCacheAutoMaxKB; 0 = aas_routingCacheKB alone, as before" );
+static idCVar aas_routingCacheAutoMaxKB( "aas_routingCacheAutoMaxKB", "262144", CVAR_GAME | CVAR_INTEGER, "the most the automatic routing cache budget takes, in KB per AAS size class", 1, 4194304 );
+static idCVar aas_routeOriginFree( "aas_routeOriginFree", "1", CVAR_GAME | CVAR_BOOL, "routing from an area inside a cluster: 1 = its same-cluster answer is compared with the routes through portals without the walk from the origin, which is then added once to the answer chosen; 0 = the walk is added to the same-cluster answer only, as stock ( a monster can turn back and forth )" );
+//puncho end - Phase 2C AAS router
 
 unsigned short idAASLocal::ClampTravelTime( int value, bool saturate ) const
 {
@@ -63,6 +68,18 @@ void idAASLocal::GetRoutingStats( int& bytes, int& evictions, int& saturated ) c
 	evictions = cacheEvictions;
 	saturated = travelSaturated;
 }
+
+//puncho start - Phase 2C AAS router: the budget RouteToGoalArea evicts down to; aas_routingCacheKB is the least
+long long idAASLocal::RoutingCacheBudget() const
+{
+	long long budget = ( long long )aas_routingCacheKB.GetInteger() * 1024;
+	if( aas_routingCacheAuto.GetBool() )
+	{
+		budget = Max( budget, Min( routingCacheAutoBytes + routingCacheAutoBytes / 4, ( long long )aas_routingCacheAutoMaxKB.GetInteger() * 1024 ) );
+	}
+	return budget;
+}
+//puncho end - Phase 2C AAS router
 
 //puncho - R2 router: LEDGE_TRAVELTIME_PANALTY is in aas/AASFile.h now
 
@@ -326,6 +343,17 @@ void idAASLocal::SetupRoutingCache()
 
 	goalAreaTravelTimes = ( unsigned short* ) Mem_ClearedAlloc( file->GetNumAreas() * sizeof( unsigned short ), TAG_AAS );
 
+	//puncho start - Phase 2C AAS router: apart from each goal's own cache, every area cache UpdatePortalRoutingCache and
+	// RouteToGoalArea's portal loop make is one of cluster c for a portal of c, whatever the goal. Their sum is what the
+	// automatic budget keeps ( k4base32 17 MB, d740 23 MB; default 2.7 MB ); the goals' caches live in its quarter more
+	routingCacheAutoBytes = 0;
+	for( i = 1; i < file->GetNumClusters(); i++ )
+	{
+		const aasCluster_t& cluster = file->GetCluster( i );
+		routingCacheAutoBytes += ( long long )cluster.numPortals * ( ( long long )sizeof( idRoutingCache ) + ( long long )cluster.numReachableAreas * ( long long )( sizeof( unsigned short ) + sizeof( unsigned short ) ) );
+	}
+	//puncho end - Phase 2C AAS router
+
 	cacheListStart = cacheListEnd = NULL;
 	totalCacheMemory = 0;
 	cacheEvictions = 0;
@@ -416,6 +444,7 @@ void idAASLocal::ShutdownRoutingCache()
 	totalCacheMemory = 0;
 	cacheEvictions = 0;
 	travelSaturated = 0;
+	routingCacheAutoBytes = 0;	//puncho - Phase 2C AAS router
 }
 
 /*
@@ -471,7 +500,8 @@ void idAASLocal::RoutingStats() const
 	//puncho - R2 scale guards: the three byte counts are 64 bits; in KB they fit the int the format takes
 	gameLocal.Printf( "%6d area cache (%d KB)\n", numAreaCache, ( int )( totalAreaCacheMemory >> 10 ) );
 	gameLocal.Printf( "%6d portal cache (%d KB)\n", numPortalCache, ( int )( totalPortalCacheMemory >> 10 ) );
-	gameLocal.Printf( "%6d total cache (%d KB), budget %i KB, evictions %i, travel saturated %i\n", numAreaCache + numPortalCache, ( int )( totalCacheMemory >> 10 ), aas_routingCacheKB.GetInteger(), cacheEvictions, travelSaturated );
+	gameLocal.Printf( "%6d total cache (%d KB), budget %i KB, evictions %i, travel saturated %i\n", numAreaCache + numPortalCache, ( int )( totalCacheMemory >> 10 ), ( int )( RoutingCacheBudget() >> 10 ), cacheEvictions, travelSaturated );	//puncho - Phase 2C AAS router: the budget in force
+	gameLocal.Printf( "%6d KB goal-independent area caches ( aas_routingCacheKB %i, aas_routingCacheAuto %i )\n", ( int )( routingCacheAutoBytes >> 10 ), aas_routingCacheKB.GetInteger(), aas_routingCacheAuto.GetInteger() );	//puncho - Phase 2C AAS router
 	gameLocal.Printf( "%6d area travel times (%d KB)\n", numAreaTravelTimes, ( numAreaTravelTimes * sizeof( unsigned short ) ) >> 10 );
 	gameLocal.Printf( "%6d area cache entries (%d KB)\n", areaCacheIndexSize, ( areaCacheIndexSize * sizeof( idRoutingCache* ) ) >> 10 );
 	gameLocal.Printf( "%6d portal cache entries (%d KB)\n", portalCacheIndexSize, ( portalCacheIndexSize * sizeof( idRoutingCache* ) ) >> 10 );
@@ -1272,6 +1302,7 @@ idAASLocal::RouteToGoalArea
 bool idAASLocal::RouteToGoalArea( int areaNum, const idVec3 origin, int goalAreaNum, int travelFlags, int& travelTime, idReachability** reach ) const
 {
 	const bool saturate = aas_saturateTravelTime.GetBool();
+	const bool originFree = aas_routeOriginFree.GetBool();	//puncho - Phase 2C AAS router
 	int clusterNum, goalClusterNum, portalNum, i, clusterAreaNum;
 	unsigned short int t, bestTime;
 	const aasPortal_t* portal;
@@ -1331,7 +1362,8 @@ bool idAASLocal::RouteToGoalArea( int areaNum, const idVec3 origin, int goalArea
 	}
 	//puncho end - R2 widening
 
-	while( totalCacheMemory > ( long long )aas_routingCacheKB.GetInteger() * 1024 && cacheListStart != NULL )	//puncho - R2 scale guards: 64 bits
+	const long long cacheBudget = RoutingCacheBudget();	//puncho - Phase 2C AAS router: was aas_routingCacheKB alone
+	while( totalCacheMemory > cacheBudget && cacheListStart != NULL )	//puncho - R2 scale guards: 64 bits
 	{
 		DeleteOldestCache();
 		if( cacheEvictions < INT_MAX )
@@ -1393,7 +1425,9 @@ bool idAASLocal::RouteToGoalArea( int areaNum, const idVec3 origin, int goalArea
 		if( clusterCache->travelTimes[clusterAreaNum] )
 		{
 			bestReach = GetAreaReachability( areaNum, clusterCache->reachabilities[clusterAreaNum] );
-			bestTime = ClampTravelTime( clusterCache->travelTimes[clusterAreaNum] + AreaTravelTime( areaNum, origin, bestReach->start ), saturate );
+			//puncho - Phase 2C AAS router: the routes through portals below have no walk from the origin in their
+			// times; with originFree this answer has none either, and the walk is added once at the end
+			bestTime = ClampTravelTime( clusterCache->travelTimes[clusterAreaNum] + ( originFree ? 0 : AreaTravelTime( areaNum, origin, bestReach->start ) ), saturate );
 		}
 		else
 		{
@@ -1491,6 +1525,12 @@ bool idAASLocal::RouteToGoalArea( int areaNum, const idVec3 origin, int goalArea
 
 	*reach = bestReach;
 	travelTime = bestTime;
+	//puncho start - Phase 2C AAS router: the walk from the origin, added once to the answer chosen
+	if( originFree )
+	{
+		travelTime += AreaTravelTime( areaNum, origin, bestReach->start );
+	}
+	//puncho end - Phase 2C AAS router
 
 	return true;
 }
