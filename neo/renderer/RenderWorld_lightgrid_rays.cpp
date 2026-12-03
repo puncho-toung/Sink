@@ -561,6 +561,17 @@ struct rbGather_t
 };
 
 static uint32 R_RayBakeImage( idImage* image, idImage* fallback );
+
+// review stage 2 ( half A, finding 3 ): room for at least need elements, the allocation at least doubled when it grows
+template< class T >
+static void R_RayBakeReserve( idList<T, TAG_RENDER>& list, int need )
+{
+	if( need > list.NumAllocated() )
+	{
+		list.Resize( Max( need, list.NumAllocated() * 2 ) );
+	}
+}
+
 static void R_RayBakeStageMatrix( const shaderStage_t* stage, const float* regs, idVec4& S, idVec4& T );
 static uint32 R_RayBakeSamplerCode( idImage* image );
 static float R_RayBakeImageSize( uint32 index );
@@ -1617,6 +1628,12 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 
 			idBounds bounds;
 			bounds.Clear();
+			// review stage 2 ( half A, finding 3 ): the lists grow by doubling; SetNum to the exact size and idList's granularity of
+			// 16 copied every element on every surface ( quadratic in a category's triangles: 1.3 s on mc_underground )
+			R_RayBakeReserve( cat.verts, firstVert + tri->numVerts );
+			R_RayBakeReserve( cat.attribs, firstVert + tri->numVerts );
+			R_RayBakeReserve( cat.indexes, cat.indexes.Num() + tri->numIndexes );
+			R_RayBakeReserve( cat.tris, cat.tris.Num() + tri->numIndexes / 3 );
 			cat.verts.SetNum( firstVert + tri->numVerts );
 			cat.attribs.SetNum( firstVert + tri->numVerts );
 			for( int v = 0; v < tri->numVerts; v++ )
@@ -1662,7 +1679,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				const idVec3& b = cat.verts[firstVert + i1];
 				const idVec3& c = cat.verts[firstVert + i2];
 				idVec3 n = ( c - a ).Cross( b - a );		// Doom's outward normal ( R_DeriveNormalsAndTangents )
-				n.Normalize();
+				if( n.LengthSqr() > 1e-20f ) { n.Normalize(); } else { n.Set( 0.0f, 0.0f, 1.0f ); }		// review stage 2 ( half A, note 6 ): no NaN for a zero-area triangle
 				idVec4 rec( n.x, n.y, n.z, 0.0f );
 				memcpy( &rec.w, &surfaceIndex, sizeof( surfaceIndex ) );
 				cat.tris.Append( rec );
