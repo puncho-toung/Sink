@@ -487,6 +487,55 @@ float2 GetSampleVector( float3 reflectionVector )
 	return normalizedOctCoordZeroOne;
 }
 
+// ---- TRACK K ( bloodcost, C3 ): the probe's colour along the world mirror direction, the parallax box correction by the
+// portal area's bounds where the view uses a local cube map; main's own code before, moved here unchanged ----
+float3 ProbeRadiance( float3 globalPosition, float3 reflectionVector )
+{
+	// TRACK K ( WP-K6 ): directions into the cube maps ( defect 12 ), not octahedral coordinates
+	float3 probeDir = reflectionVector;
+
+	float3 rayStart = globalPosition;
+
+#if 1
+	// parallax box correction using portal area bounds
+	float hitScale = 0.0;
+	float3 bounds[2];
+	bounds[0].x = pc.rpWobbleSkyX.x;
+	bounds[0].y = pc.rpWobbleSkyX.y;
+	bounds[0].z = pc.rpWobbleSkyX.z;
+
+	bounds[1].x = pc.rpWobbleSkyY.x;
+	bounds[1].y = pc.rpWobbleSkyY.y;
+	bounds[1].z = pc.rpWobbleSkyY.z;
+
+	// we can't start inside the box so move this outside and use the reverse path
+	rayStart += reflectionVector * 10000.0;
+
+	// only do a box <-> ray intersection test if we use a local cubemap
+	if( ( pc.rpWobbleSkyX.w > 0.0 ) && AABBRayIntersection( bounds, rayStart, -reflectionVector, hitScale ) )
+	{
+		float3 hitPoint = rayStart - reflectionVector * hitScale;
+
+		// pc.rpWobbleSkyZ is cubemap center
+#if 1
+		probeDir = hitPoint - pc.rpWobbleSkyZ.xyz;		// TRACK K ( WP-K6 ): a direction into the cubes
+#else
+		// this should look better but only works in the case all 3 probes are in this area bbox
+		octCoord0 = GetSampleVector( hitPoint - pc.rpTexGen0S.xyz );
+		octCoord1 = GetSampleVector( hitPoint - pc.rpTexGen0T.xyz );
+		octCoord2 = GetSampleVector( hitPoint - pc.rpTexGen0Q.xyz );
+#endif
+	}
+#endif
+
+	const float mip = 0;
+	float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.x;
+	radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.y;
+	radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.z;
+	return radiance;
+}
+// ---- TRACK K end ----
+
 void main( PS_IN fragment, out PS_OUT result )
 {
 	// ---- TRACK K ( bloodcost ): a pixel the blend leaves as it is. This stage blends gl_dst_alpha, gl_one, and the stage drawn
@@ -554,48 +603,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 reflectionVector = reflect( globalView, globalNormal );
 	reflectionVector = normalize( reflectionVector );
 
-	// TRACK K ( WP-K6 ): directions into the cube maps ( defect 12 ), not octahedral coordinates
-	float3 probeDir = reflectionVector;
 	const float3 mirrorWS = reflectionVector;		// the world mirror direction, for the horizon fade
 
-	float3 rayStart = globalPosition;
-
-#if 1
-	// parallax box correction using portal area bounds
-	float hitScale = 0.0;
-	float3 bounds[2];
-	bounds[0].x = pc.rpWobbleSkyX.x;
-	bounds[0].y = pc.rpWobbleSkyX.y;
-	bounds[0].z = pc.rpWobbleSkyX.z;
-
-	bounds[1].x = pc.rpWobbleSkyY.x;
-	bounds[1].y = pc.rpWobbleSkyY.y;
-	bounds[1].z = pc.rpWobbleSkyY.z;
-
-	// we can't start inside the box so move this outside and use the reverse path
-	rayStart += reflectionVector * 10000.0;
-
-	// only do a box <-> ray intersection test if we use a local cubemap
-	if( ( pc.rpWobbleSkyX.w > 0.0 ) && AABBRayIntersection( bounds, rayStart, -reflectionVector, hitScale ) )
-	{
-		float3 hitPoint = rayStart - reflectionVector * hitScale;
-
-		// pc.rpWobbleSkyZ is cubemap center
-#if 1
-		probeDir = hitPoint - pc.rpWobbleSkyZ.xyz;		// TRACK K ( WP-K6 ): a direction into the cubes
-#else
-		// this should look better but only works in the case all 3 probes are in this area bbox
-		octCoord0 = GetSampleVector( hitPoint - pc.rpTexGen0S.xyz );
-		octCoord1 = GetSampleVector( hitPoint - pc.rpTexGen0T.xyz );
-		octCoord2 = GetSampleVector( hitPoint - pc.rpTexGen0Q.xyz );
-#endif
-	}
-#endif
-
-	const float mip = 0;
-	float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.x;
-	radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.y;
-	radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.z;
+	// TRACK K ( bloodcost, C3 ): the probe's colour is taken after the screen trace ( ProbeRadiance, the same arithmetic ), so
+	// its three values are not held through the march
+	float3 rayStart;
 
 #if USE_SSR
 	// Screen Space Reflections
@@ -670,6 +682,8 @@ void main( PS_IN fragment, out PS_OUT result )
 						   geoNormalWS );		// review K-b, stage 2, 1
 	}
 
+	float3 radiance = ProbeRadiance( globalPosition, mirrorWS );		// TRACK K ( bloodcost, C3 )
+
 	// the hit pixel's own surface ( the ray's point can lie up to the thickness behind it ), not the sky
 	// review K-b ( Neon's K6 review, 2 ): a hit off the viewport or on the sky is no hit ( the test only skipped the
 	// reconstruction before, and the ray's own point went on to the chain )
@@ -729,6 +743,8 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 	}
 	// ---- TRACK K end ----
+#else
+	float3 radiance = ProbeRadiance( globalPosition, mirrorWS );		// TRACK K ( bloodcost, C3 )
 #endif
 
 	// give it a red blood tint
