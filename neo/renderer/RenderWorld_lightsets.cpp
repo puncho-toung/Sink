@@ -1615,7 +1615,9 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 	cmd->world = world;
 	cmd->generation = lsw->generation;
 	cmd->live = R_LightSetsWanted();
-	cmd->format = r_lightSetsFormat.GetInteger();
+	// a probe bake ( the only bake that draws the live atlases ) takes the full-precision form, whatever the play's default:
+	// its probes keep the sets' bounce as exact as the baked atlas ( a Qwen scout's point, 2026-12-04 )
+	cmd->format = ( tr.bake != NULL ) ? 0 : r_lightSetsFormat.GetInteger();
 	cmd->target = r_lightSetsLiveTarget.GetBool();
 	cmd->stamp = 0;
 	cmd->numJobs = 0;
