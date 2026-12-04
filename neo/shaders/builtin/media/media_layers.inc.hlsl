@@ -1652,7 +1652,7 @@ float MediaLayerSlabDepth( mediaLayerCore_t L, float3 p0, float3 p1, float w, fl
 	}
 	float acc = 0.0;
 	float u0 = 0.0;
-	[unroll]
+	[loop]		// a loop, not three copies of two edge integrals ( the self-shadow inject's registers )
 	for( int i = 0; i < 3; i++ )
 	{
 		const float u1 = ( i < 2 ) ? cuts[i] : 1.0;

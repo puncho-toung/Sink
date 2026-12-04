@@ -97,8 +97,8 @@ Texture3D<float4>						t_ShadowBillow		: register( t23 );	// lane L S1: the bill
 float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool firstPass )
 {
 	const uint count = uint( froxel.boundsParms.w ) & 127u;
-	const float4 billow = ( firstPass && uint( froxel.boundsParms.w ) >= 128u ) ? t_ShadowBillow[ froxelId ] : float4( 0.0, 0.0, 0.0, 0.0 );
-	const uint billowLayer = uint( billow.a * 255.0 + 0.5 );		// the layer's index + 1, 0 none
+	// the layer's index + 1 ( 0 none ) alone is live across the volumes; the plane itself is read where its layer comes ( registers )
+	const uint billowLayer = ( firstPass && uint( froxel.boundsParms.w ) >= 128u ) ? uint( t_ShadowBillow[ froxelId ].a * 255.0 + 0.5 ) : 0u;
 	const float3 d = lightPos - p;
 	const float len2 = max( dot( d, d ), 1e-6 );
 	float tau = 0.0;
@@ -200,7 +200,6 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool fir
 		for( uint l = first; l < last && numPieces > 0; l++ )
 		{
 			mediaLayerCore_t L = MediaLayerFromStored( t_ShadowLayers[ l ], t_ShadowLayerLook[ 2 * l ], t_ShadowLayerLook[ 2 * l + 1 ] );
-			const bool plane = l + 1u == billowLayer;		// lane L S1: the layer the field kernel read here takes the plane
 			const float sigmaT = t_ShadowElements[ uint( L.info.x ) ].sigma.a;
 			if( L.span.z <= 0.0 || sigmaT <= 0.0 )
 			{
@@ -213,19 +212,6 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool fir
 			// lane L S1 ( review 2, Proposal 1 ( a ) ): a box at its mean shape with no penumbra and no rim ( the blanket, a plain box ) is a
 			// plain slab: its closed form, not the step march ( the same integral )
 			const bool slab = int( L.shape.x ) == MEDIA_SHAPE_BOX && L.look0.x <= 0.0 && L.look0.y <= 0.0 && L.edge2.y <= 0.0;
-			// lane L S1 ( the billows ): the edge noise along a -> b as a line, the mean shape's 0.5, or the plane anchored at a ( the
-			// shadow's start in the volume's frame ); the gradient decoded from byte 128 +- 127 over +-6 x the base frequency
-			float2 edgeLine = float2( 0.5, 0.0 );
-			if( plane )
-			{
-				const float2 grad = ( round( billow.yz * 255.0 ) - 128.0 ) * ( 6.0 * L.edge.z / 127.0 );
-				edgeLine = float2( billow.x, dot( grad, b.xy - a.xy ) );
-#if MEDIA_LAYERS_BILLOW
-				L.noise3.x = MEDIA_NOISE_PLANE;		// the march reads the same plane ( MediaLayerEdgeNoise, the plane's knots )
-				L.shape1 = float4( a.xy, billow.x, 0.0 );
-				L.shape2 = float4( grad, 0.0, 0.0 );
-#endif
-			}
 			[loop]
 			for( uint k = 0; k < numPieces; k++ )
 			{
@@ -234,7 +220,17 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool fir
 				const float3 pb = ( pieces[k].y < 1.0 ) ? lerp( a, b, pieces[k].y ) : b;
 				if( slab )
 				{
-					tau += sigmaT * MediaLayerSlabDepth( L, pa, pb, L.span.w, L.look0.w, L.look1.z, float2( edgeLine.x + edgeLine.y * pieces[k].x, edgeLine.y * ( pieces[k].y - pieces[k].x ) ) );
+					// lane L S1 ( the billows ): the edge noise along the piece as a line: the mean shape's 0.5, or, for the layer the field
+					// kernel read here, the noisy top's plane anchored at a ( the shadow's start in the volume's frame ), its gradient decoded
+					// from byte 128 +- 127 over +-6 x the base frequency; read here, inside the closed form's branch ( registers )
+					float2 edgeLine = float2( 0.5, 0.0 );
+					if( l + 1u == billowLayer )
+					{
+						const float4 billow = t_ShadowBillow[ froxelId ];
+						const float dn = dot( ( round( billow.yz * 255.0 ) - 128.0 ) * ( 6.0 * L.edge.z / 127.0 ), b.xy - a.xy );
+						edgeLine = float2( billow.x + dn * pieces[k].x, dn * ( pieces[k].y - pieces[k].x ) );
+					}
+					tau += sigmaT * MediaLayerSlabDepth( L, pa, pb, L.span.w, L.look0.w, L.look1.z, edgeLine );
 				}
 				else
 				{
