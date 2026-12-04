@@ -1471,7 +1471,7 @@ for adding nothing ( no stage passes its condition with a colour of at least 0.0
 are R_AddSingleLight's lines, kept in step by hand: a change there is a change here.
 ====================
 */
-bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view, float* regs, viewEmitter_t* emitter, viewLight_t* vLight )
+bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view, float* regs, viewEmitter_t* emitter, viewLight_t* vLight, bool reference )
 {
 	memset( vLight, 0, sizeof( *vLight ) );
 	const idMaterial* lightShader = light->lightShader;
@@ -1483,7 +1483,15 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 	vLight->lampRadius = R_LightLampRadius( light );
 	vLight->SetShadowStepScale( 1.0f );
 
-	lightShader->EvaluateRegisters( regs, light->parms.shaderParms, view.shaderParms, view.time[0] * 0.001f, light->parms.referenceSound );
+	// TRACK J ( WP-J29 ): a light set's pass lights a set's lights at their reference strength ( Material.h )
+	if( reference )
+	{
+		lightShader->EvaluateRegistersReference( regs, light->parms.shaderParms, view.shaderParms, view.time[0] * 0.001f );
+	}
+	else
+	{
+		lightShader->EvaluateRegisters( regs, light->parms.shaderParms, view.shaderParms, view.time[0] * 0.001f, light->parms.referenceSound );
+	}
 	if( !lightShader->IsFogLight() && !lightShader->IsBlendLight() )
 	{
 		int lightStageNum;

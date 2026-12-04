@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "RenderWorld_lightsets.h"		// TRACK J ( WP-J29 ): lightSetsLightWas_t
 // ---- TRACK V: the froxel fog's frontend hooks ----
 #include "VolumetricFog.h"
 // ---- END TRACK V ----
@@ -230,6 +231,7 @@ idRenderWorldLocal::idRenderWorldLocal
 */
 idRenderWorldLocal::idRenderWorldLocal()
 {
+	lightSets = NULL;		// TRACK J ( WP-J29 )
 	mapName.Clear();
 	mapTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
 
@@ -830,9 +832,22 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	// X0 ( D73 ): the two flags that steer the primary-sun pick, captured before the parms overwrite them
 	bool wasParallel = false;
 	bool wasPrimarySun = false;
+	lightSetsLightWas_t lightSetsWas;		// TRACK J ( WP-J29, Carbon's review of the fixes 7, Neon's read of them 4 and 6 )
+	lightSetsWas.bounceSet = 0;
+	lightSetsWas.bounceId = 0;
+	lightSetsWas.allowLightInViewID = 0;
+	lightSetsWas.shader = NULL;
+	lightSetsWas.origin.Zero();
+	lightSetsWas.effect = false;
 	idRenderLightLocal* light = lightDefs[lightHandle];
 	if( light )
 	{
+		lightSetsWas.bounceSet = light->parms.bounceSet;
+		lightSetsWas.bounceId = light->parms.bounceId;
+		lightSetsWas.allowLightInViewID = light->parms.allowLightInViewID;
+		lightSetsWas.shader = light->parms.shader;
+		lightSetsWas.origin = light->parms.origin;
+		lightSetsWas.effect = light->parms.emitter.enabled && light->parms.emitter.effect != 0;
 		wasParallel = light->parms.parallel;
 		wasPrimarySun = light->parms.primarySun;
 
@@ -877,6 +892,12 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 
 	light->parms = *rlight;
 	light->lastModifiedFrameNum = tr.frameCount;
+	// ---- TRACK J ( WP-J29 ): the light sets' lists follow a change that can change what a set holds ( a colour update, or a
+	// set light found by its identity that moves, does not: Carbon's review of the fixes 7 ) ----
+	{
+		R_LightSetsLightUpdated( this, light, created, lightSetsWas );
+	}
+	// ---- END TRACK J ----
 
 	// new for BFG edition: force noShadows on spectrum lights so teleport spawns
 	// don't cause such a slowdown.  Hell writing shouldn't be shadowed anyway...
@@ -929,6 +950,11 @@ void idRenderWorldLocal::FreeLightDef( qhandle_t lightHandle )
 
 	// X0 ( D73 ): captured before the delete; the re-pick below must not touch the freed light
 	const bool wasParallel = light->parms.parallel;
+	// ---- TRACK J ( WP-J29 ): a light a set holds that goes leaves the light sets' lists ----
+	{
+		R_LightSetsLightFreed( this, light );
+	}
+	// ---- END TRACK J ----
 
 	R_ShadowCacheNotifyLight( light, NULL, SC_FREE );
 	R_FreeLightDefDerivedData( light );

@@ -994,6 +994,22 @@ public:
 		const float		floatTime,
 		idSoundEmitter* soundEmitter ) const;
 
+	// ---- TRACK J ( WP-J29 ): light sets ----
+	// the registers of a light's material at its REFERENCE strength: parm0..2 ( the light's colour ), every global parm, every
+	// table and every sound read as 1, the other parms and the time as given. A light set is baked at this strength and its
+	// weight at run time is the colour now divided by this one ( RenderWorld_lightsets.cpp )
+	void				EvaluateRegistersReference(
+		float* 			registers,
+		const float		localShaderParms[MAX_ENTITY_SHADER_PARMS],
+		const float		globalShaderParms[MAX_GLOBAL_SHADER_PARMS],
+		const float		floatTime ) const;
+	// whether a stage's colour or condition can change with time, a global parm, a table of either or a sound:
+	// 0 none, LIGHT_STRENGTH_ANIMATED ( time, globals, tables of them ), LIGHT_STRENGTH_SOUND ( a sound ), both bits or'ed
+	static const int	LIGHT_STRENGTH_ANIMATED = 1;
+	static const int	LIGHT_STRENGTH_SOUND = 2;
+	int					LightStrengthVaries() const;
+	// ---- END TRACK J ----
+
 	// if a material only uses constants (no entityParm or globalparm references), this
 	// will return a pointer to an internal table, and EvaluateRegisters will not need
 	// to be called.  If NULL is returned, EvaluateRegisters must be used.
@@ -1086,6 +1102,10 @@ private:
 	void				AddImplicitStages( const textureRepeat_t trpDefault = TR_REPEAT );
 	void				CheckForConstantRegisters();
 	void				SetFastPathImages();
+
+	// TRACK J ( WP-J29 ): EvaluateRegisters' body, with the reference strength when reference is true
+	void				EvaluateRegistersMode( float* registers, const float localShaderParms[MAX_ENTITY_SHADER_PARMS], const float globalShaderParms[MAX_GLOBAL_SHADER_PARMS],
+			const float floatTime, idSoundEmitter* soundEmitter, const bool reference ) const;
 
 private:
 	idStr				desc;				// description

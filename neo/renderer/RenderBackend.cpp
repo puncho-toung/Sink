@@ -46,6 +46,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "VolumetricFog.h"		// TRACK V ( V5 ): R_FroxelFogTookFogLight ( FogAllLights )
 #include "Passes/VolumetricFogPass_cb.h"		//puncho - reconcile: keep X0's per-view "fog off" write
 #include "NormalVariance.h"		// TRACK J ( WP-J12b ): r_normalVarianceAniso
+#include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 ): RC_LIGHT_SETS
 
 // GTAO ( 2026-12-03 ): the ambient occlusion r_useSSAO turns on is GTAO ( Passes/GtaoPass.h ). The two passes it replaced
 // ( the Donut SSAO and the older pixel-shader one, with r_useNewSSAOPass and r_aoMethod between them ) are removed, by the
@@ -8004,6 +8005,15 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 			case RC_CRT_POST_PROCESS:
 				CRTPostProcess();
 				break;
+
+			// ---- TRACK J ( WP-J29 ): the light sets' live atlases, before the view that asked draws ----
+			case RC_LIGHT_SETS:
+				if( R_LightSetsExecute( ( const lightSetsCommand_t* )cmds, commandList ) )
+				{
+					ResetGraphicsStateCache();		// only after a dispatch: a view whose atlases are as they were changes no state
+				}
+				break;
+			// ---- END TRACK J ----
 
 			default:
 				common->Error( "ExecuteBackEndCommands: bad commandId" );

@@ -67,6 +67,10 @@ typedef struct doublePortal_s
 	struct doublePortal_s* 	nextFoggedPortal;
 } doublePortal_t;
 
+// TRACK J ( WP-J29 ): RenderWorld_lightsets.cpp
+bool R_LightSetsLive();
+struct lightSetsWorld_t;
+
 // RB: added Quake 3 style light grid
 // however this 2021 version features Spherical Harmonics instead of ambient + directed color
 struct lightGridPoint_t
@@ -88,6 +92,10 @@ public:
 
 	int						area;
 	idImage* 				irradianceImage;
+	// ---- TRACK J ( WP-J29 ): the live copy of an area with light sets ( RenderWorld_lightsets.cpp ), set by the back end
+	// once it is filled; NULL: none ----
+	idImage*				liveIrradianceImage;
+	// ---- END TRACK J ----
 	int						imageSingleProbeSize; // including border
 	int						imageBorderSize;
 
@@ -108,6 +116,12 @@ public:
 
 	idImage*				GetIrradianceImage() const
 	{
+		// ---- TRACK J ( WP-J29 ): the live atlas while r_lightSets is on and no light-grid bake runs; else the baked one ----
+		if( liveIrradianceImage != NULL && R_LightSetsLive() )
+		{
+			return liveIrradianceImage;
+		}
+		// ---- END TRACK J ----
 		return irradianceImage;
 	}
 
@@ -324,6 +338,7 @@ public:
 
 	idList<idRenderEntityLocal*, TAG_ENTITY>		entityDefs;
 	idList<idRenderLightLocal*, TAG_LIGHT>			lightDefs;
+	lightSetsWorld_t*		lightSets;		// TRACK J ( WP-J29 ): the map's light sets ( RenderWorld_lightsets.cpp ), NULL: none
 	idList<RenderEnvprobeLocal*, TAG_ENVPROBE>		envprobeDefs; // RB
 	idList<struct idRenderMediaLocal*, TAG_RENDER>	mediaDefs;		// TRACK M ( WP-M1b ): placed fog volumes, NULL where freed
 

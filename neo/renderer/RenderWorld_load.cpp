@@ -48,6 +48,11 @@ void idRenderWorldLocal::FreeWorld()
 	// this will free all the lightDefs and entityDefs
 	FreeDefs();
 
+	// ---- TRACK J ( WP-J29 ): the light sets and their live atlases, before the areas go ----
+	extern void R_LightSetsFree( idRenderWorldLocal* world );
+	R_LightSetsFree( this );
+	// ---- END TRACK J ----
+
 	// free all the portals and check light/model references
 	for( int i = 0; i < numPortalAreas; i++ )
 	{

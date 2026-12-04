@@ -294,6 +294,7 @@ private:
 	void			Event_FadeOut( float time );
 	void			Event_FadeIn( float time );
 	void			Event_UpdateModelTarget();
+	void			Event_SetName( const char* newname );		// TRACK J ( WP-J29 )
 
 // jmarshall
 	idList<idStr>	light_styles;

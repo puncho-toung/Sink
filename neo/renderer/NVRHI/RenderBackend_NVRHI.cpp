@@ -339,6 +339,12 @@ void idRenderBackend::Shutdown()
 	backEnd.ClearCaches();
 	pipelineCache.Shutdown();
 
+	// ---- TRACK J ( WP-J29 ): the light sets' program, layout and buffer, before the device goes ( a static's destructor
+	// after it crashed the engine's exit ) ----
+	extern void R_LightSetsShutdown();
+	R_LightSetsShutdown();
+	// ---- END TRACK J ----
+
 	// ---- TRACK K ( WP-K1 ): the colour LUT's strips and table ----
 	colorLut.Shutdown();
 	// ---- END TRACK K ----
@@ -3336,6 +3342,20 @@ void idRenderBackend::CheckCVars()
 	if( R_TakeLightGridReloadFlag() )
 	{
 		bindingCache.Clear();
+		// TRACK J ( WP-J29, Neon's read of the fixes 2 ): the sets in hand too, as ClearCaches drops them: a slot no draw sets
+		// again ( a menu, a view without the grid ) kept the old atlas's set while its image was destroyed
+		for( int i = 0; i < currentBindingSets.Num(); i++ )
+		{
+			currentBindingSets[i] = nullptr;
+		}
+		ResetGraphicsStateCache();
+	}
+	// WP-J29 ( review Opus 8, Neon 5 b, Neon's third read ): each frame, a light sets' area whose baked atlas is another texture
+	// than it was filled from drops the old one and its binding set ( an area not seen since kept the old texture ); it fills
+	// again at its next view
+	{
+		extern void R_LightSetsDropBaseReferences();
+		R_LightSetsDropBaseReferences();
 	}
 	// ---- END TRACK J ----
 	// anisotropic filtering ( the System Options panel's Texture Filtering row, the owner's word 2026-11-28 ): read where an
@@ -3858,5 +3878,9 @@ void idRenderBackend::ResetPipelineCache()
 	lightDiffShowPipeline = nullptr;
 	lightDiffReducePipeline = nullptr;
 	// ---- END TRACK F ----
+	// ---- TRACK J ( WP-J29, review 16 ): and the light sets' mix ( RenderWorld_lightsets.cpp ), found again at its next use ----
+	extern void R_LightSetsResetPrograms();
+	R_LightSetsResetPrograms();
+	// ---- END TRACK J ----
 }
 

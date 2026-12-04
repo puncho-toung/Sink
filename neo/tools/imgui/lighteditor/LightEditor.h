@@ -132,6 +132,7 @@ public:
 	float		sunAzimuth;			// TRACK J ( J-d editor, V6 ): a sun's azimuth as read or set, in degrees: what ToDict and the panel show where the direction holds none ( straight up or down )
 	bool		hasSunAngles;		// TRACK J ( J-d editor ): the light's dict has "sun_azimuth" or "sun_elevation" ( a number ); a sun then writes both, from lightCenter
 	// ---- END TRACK J ----
+	char		bounceSet[32];		// TRACK J ( WP-J29 ): spawnarg "bounce_set" as written, "" = absent ( deleted when empty ); zero-filled for the memcmp of the whole struct
 
 	emitterData_t	emitter;			// the emitter and emit_* keys; disabled on a texture light
 	bool		autoRange;			// emit_auto_range, read by the editors only

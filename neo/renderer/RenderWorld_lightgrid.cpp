@@ -42,6 +42,7 @@ extern idCVar dmap_phaseTimes; //puncho - concurrency package 5: the load timer 
 // ---- TRACK J ( WP-J33 ) ----
 #include "RenderWorld_lightgrid_rays.h"
 // ---- END TRACK J ----
+#include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
 
 
 #define LGRID_FILE_EXT			"lightgrid"
@@ -53,6 +54,20 @@ const byte LGRID_VERSION = 3;
 
 static const byte BLGRID_VERSION = 5;
 static const unsigned int BLGRID_MAGIC = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | BLGRID_VERSION;
+// ---- TRACK J ( WP-J29 ): a .lightgrid with light sets is version 6 ( its lightSets block ), and so is the cache made of it, so
+// that an engine without light sets reads neither; without sets both stay version 5, as before ----
+static const byte LGRID_VERSION_SETS = 6;
+static const unsigned int BLGRID_MAGIC_SETS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | LGRID_VERSION_SETS;
+// J29 review ( Opus 1 ): version 7 lists each set's lights ( identity and origin ); 6 still loads, but its sets hold no light and
+// the load warns to re-bake ( Carbon's review of the fixes 2: its key matching is gone )
+// Carbon's review of the fixes 8: whether the last WriteLightGridsToFile wrote its file in full ( a bake with light sets renames its
+// files into place only then ), and whether the last R_WriteEXR did ( Image_files.cpp )
+static bool lightGridWriteOk = false;
+extern bool r_writeEXROk;
+extern bool r_writeEXRReport;		// Neon's read of the fixes 1: an encode error reported in r_writeEXROk, not raised
+static const byte LGRID_VERSION_SETS_MEMBERS = 7;
+static const unsigned int BLGRID_MAGIC_SETS_MEMBERS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | LGRID_VERSION_SETS_MEMBERS;
+// ---- END TRACK J ----
 
 
 idCVar r_bakeStaleGuard( "r_bakeStaleGuard", "1", CVAR_RENDERER | CVAR_BOOL, "reject baked caches for a different map layout" );
@@ -73,6 +88,12 @@ bool R_TakeLightGridReloadFlag()
 	const bool f = lightGridImagesReloaded;
 	lightGridImagesReloaded = false;
 	return f;
+}
+// ---- END TRACK J ----
+// ---- TRACK J ( WP-J29, review 15 ): a light set's live atlas given back raises it too ( RenderWorld_lightsets.cpp ) ----
+void R_RaiseLightGridReloadFlag()
+{
+	lightGridImagesReloaded = true;
 }
 // ---- END TRACK J ----
 static const int MAX_LIGHTGRID_ATLAS_EDGE = 16384;
@@ -116,6 +137,7 @@ LightGrid::LightGrid()
 	area = -1;
 
 	irradianceImage = NULL;
+	liveIrradianceImage = NULL;		// TRACK J ( WP-J29 )
 	imageSingleProbeSize = LIGHTGRID_IRRADIANCE_SIZE;
 	imageBorderSize = LIGHTGRID_IRRADIANCE_BORDER_SIZE;
 }
@@ -602,6 +624,7 @@ void LightGrid::CalculateLightGridPointPositions( const idRenderWorld* world, in
 void idRenderWorldLocal::SetupLightGrid()
 {
 	idLib::Printf( "----- SetupLightGrid -----\n" );
+	R_LightSetsFree( this );		// TRACK J ( WP-J29 ): the file read below brings the map's sets, if it has any
 
 	idStrStatic< MAX_OSPATH > baseName = mapName;
 	baseName.StripFileExtension();
@@ -612,6 +635,7 @@ void idRenderWorldLocal::SetupLightGrid()
 	if( loaded )
 	{
 		LoadLightGridImages();
+		R_LightSetsLoadTerms( this );		// TRACK J ( WP-J29 )
 	}
 	else
 	{
@@ -725,6 +749,7 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 
 	common->Printf( "writing %s\n", name.c_str() );
 	fp = fileSystem->OpenFileWrite( name, "fs_basepath" );
+	lightGridWriteOk = fp != NULL;		// TRACK J ( WP-J29 )
 	if( !fp )
 	{
 		common->Warning( "idCollisionModelManagerLocal::WriteCollisionModelsToFile: Error opening file %s\n", name.c_str() );
@@ -732,7 +757,7 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 	}
 
 	// write file id and version
-	fp->WriteFloatString( "%s \"%i\"\n\n", LGRID_FILEID, BLGRID_VERSION );
+	fp->WriteFloatString( "%s \"%i\"\n\n", LGRID_FILEID, R_LightSetsWorldHasSets( this ) ? LGRID_VERSION_SETS_MEMBERS : BLGRID_VERSION );	// TRACK J ( WP-J29 )
 
 	// Bind the layout to the area order and bounds used by SetupLightGrid.
 	fp->WriteFloatString( "mapcrc 0x%08x\n\n", LightGridMapCRC( numPortalAreas, portalAreas ) );
@@ -743,8 +768,18 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 
 		WriteLightGrid( fp, area->lightGrid );
 	}
+	R_LightSetsWriteBlock( fp, this );		// TRACK J ( WP-J29 ): none without sets
+	lightGridWriteOk = fp->FlushChecked();		// TRACK J ( WP-J29, Carbon's review of the fixes 8 ): drained, no write error
 
 	fileSystem->CloseFile( fp );
+
+	// ---- TRACK J ( WP-J29, review 4 ): the binary cache of the file before goes with it ( its time stamp is the only check
+	// the load makes, a second's resolution ) ----
+	idStrStatic< MAX_OSPATH > generatedFileName = name.c_str();
+	generatedFileName.Insert( "generated/", 0 );
+	generatedFileName.SetFileExtension( LGRID_BINARYFILE_EXT );
+	fileSystem->RemoveFile( generatedFileName.c_str() );
+	// ---- END TRACK J ----
 }
 
 void idRenderWorldLocal::WriteLightGrid( idFile* fp, const LightGrid& lightGrid )
@@ -822,12 +857,16 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 			file->ReadBig( storedCRC );
 		}
 		const int oldMagic = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | 4;
-		const bool stale = magic == BLGRID_MAGIC && r_bakeStaleGuard.GetBool() && storedCRC != mapCRC;
+		if( magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS )		// TRACK J ( WP-J29 ): read as a version-5 cache, with its lightSets entry
+		{
+			file->ReadBig( storedCRC );
+		}
+		const bool stale = ( magic == BLGRID_MAGIC || magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS ) && r_bakeStaleGuard.GetBool() && storedCRC != mapCRC;
 		if( stale )
 		{
 			common->Warning( "%s is out of date for this map; rebake", generatedFileName.c_str() );
 		}
-		if( !stale && ( magic == BLGRID_MAGIC || magic == oldMagic ) && ( sourceTimeStamp == storedTimeStamp || sourceTimeStamp == 0 ) && ( numEntries > 0 ) )
+		if( !stale && ( magic == BLGRID_MAGIC || magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS || magic == oldMagic ) && ( sourceTimeStamp == storedTimeStamp || sourceTimeStamp == 0 ) && ( numEntries > 0 ) )
 		{
 			loaded = true;
 			if( magic == oldMagic )
@@ -844,6 +883,10 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 				if( type == "lightgridpoints" )
 				{
 					ReadBinaryLightGridPoints( file );
+				}
+				else if( type == "lightsets" && ( magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS ) )		// TRACK J ( WP-J29 )
+				{
+					R_LightSetsReadBinary( file, this, magic == BLGRID_MAGIC_SETS_MEMBERS );
 				}
 				else
 				{
@@ -912,14 +955,14 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 			lightGridVersion = atoi( token );
 		}
 
-		if( lightGridVersion != LGRID_VERSION && lightGridVersion != 4 && lightGridVersion != 5 )
+		if( lightGridVersion != LGRID_VERSION && lightGridVersion != 4 && lightGridVersion != 5 && lightGridVersion != LGRID_VERSION_SETS && lightGridVersion != LGRID_VERSION_SETS_MEMBERS )	// TRACK J ( WP-J29 ): 6, 7
 		{
 			common->Warning( "%s has version %i instead of %i", fileName.c_str(), lightGridVersion, LGRID_VERSION );
 			delete src;
 			return false;
 		}
 
-		if( lightGridVersion == 5 )
+		if( lightGridVersion == 5 || lightGridVersion == LGRID_VERSION_SETS || lightGridVersion == LGRID_VERSION_SETS_MEMBERS )	// TRACK J ( WP-J29 ): 6 and 7 too
 		{
 			if( !src->ExpectTokenString( "mapcrc" ) || !src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token ) )
 			{
@@ -953,6 +996,14 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 				numEntries++;
 				continue;
 			}
+			// ---- TRACK J ( WP-J29 ): a version-6 or 7 file's light sets ( 7 lists each set's lights: J29 review, Opus 1 ) ----
+			if( token == "lightSets" && ( lightGridVersion == LGRID_VERSION_SETS || lightGridVersion == LGRID_VERSION_SETS_MEMBERS ) )
+			{
+				R_LightSetsParseBlock( src, outputFile, this, lightGridVersion == LGRID_VERSION_SETS_MEMBERS );
+				numEntries++;
+				continue;
+			}
+			// ---- END TRACK J ----
 
 			src->Error( "idRenderWorldLocal::LoadLightGridFile: bad token \"%s\"", token.c_str() );
 		}
@@ -963,7 +1014,7 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 		{
 			outputFile->Seek( 0, FS_SEEK_SET );
 
-			int magic = BLGRID_MAGIC;
+			int magic = R_LightSetsWorldHasSets( this ) ? BLGRID_MAGIC_SETS_MEMBERS : BLGRID_MAGIC;		// TRACK J ( WP-J29 ): the cache holds the members either way
 			outputFile->WriteBig( magic );
 			outputFile->WriteBig( sourceTimeStamp );
 			outputFile->WriteBig( numEntries );
@@ -2159,6 +2210,8 @@ idStr R_BakeMoment( const renderView_t& view )
 		R_BakeMomentFloats( lightCrc, &p.emitter.size, 14 );
 		const int emitterBools[2] = { p.emitter.enabled ? 1 : 0, p.emitter.energyClamp ? 1 : 0 };
 		CRC32_UpdateChecksum( lightCrc, emitterBools, sizeof( emitterBools ) );
+		const int bounceInts[2] = { p.bounceSet, p.bounceId };		// TRACK J ( WP-J29, review Opus 12 ): a light's set and identity
+		CRC32_UpdateChecksum( lightCrc, bounceInts, sizeof( bounceInts ) );
 		const idMaterial* shader = ldef->lightShader;
 		if( shader != NULL )
 		{
@@ -2296,6 +2349,7 @@ struct rayAreaBounce_t
 	rayCensus_t*			census;
 	int						areaNum;
 	int*					testBatches;	// part F: the bounce's batches so far, for r_bakeRayTestFail ( Neon F3: no statics )
+	const byte*				probeMask;		// TRACK J ( WP-J29 ): a light set's pass: only the points marked here ( by grid index ), no census; NULL: every valid point
 };
 
 // an area's probes by rays, in the capture's order and through its stream: jobs made, faces traced in batches of
@@ -2309,8 +2363,9 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 	calcLightGridPointParms_t* pending[LIGHTGRID_STREAM_BATCH];
 	int numPending = 0;
 
-	// the census on bounce 0: every valid probe of the area, before its jobs are made
-	if( ab.bounce == 0 )
+	// the census on bounce 0: every valid probe of the area, before its jobs are made ( not in a light set's pass, WP-J29:
+	// the base pass took it and its marks hold )
+	if( ab.bounce == 0 && ab.probeMask == NULL )
 	{
 		const uint64 censusStart = Sys_Microseconds();
 		idList<idVec3, TAG_RENDER> probeOrigins;
@@ -2428,6 +2483,11 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 			{
 				lightGridPoint_t* gridPoint = &area->lightGrid.lightGridPoints[ i * gridStep[0] + j * gridStep[1] + k * gridStep[2] ];
 				if( !gridPoint->valid )
+				{
+					continue;
+				}
+				// TRACK J ( WP-J29 ): a light set's pass traces the points in the set's reach alone
+				if( ab.probeMask != NULL && !ab.probeMask[ i * gridStep[0] + j * gridStep[1] + k * gridStep[2] ] )
 				{
 					continue;
 				}
@@ -3101,6 +3161,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	idList<int, TAG_RENDER> rayLights;	// part D: rayLight<n>, the light filter ( the world's light def n; repeatable ): those lights alone
 	bool rayNoFilter = false;		// part E: the filter surfaces ( stain decals ) left out, as part D's scene
 	bool rayNoSky = false;			// part F: the sky stages ( sky box, wobble sky ) left out, as part E's scene
+	bool noLightSets = false;		// TRACK J ( WP-J29 ): every light in the one base bake, as before ( a ray bake bakes the light sets apart by default )
 	idList<idVec2i, TAG_RENDER> rayCompareAt;	// part F: rayCompareAt<area>_<point> ( repeatable ): rayCompare of those probes only
 	bool raySeeClosedPortals = false;	// part G: the rays see past closed areaportals ( before part G ); default: black as the capture
 	bool raySeeWorldBackFaces = false;	// review stage 2: the rays pass a world surface's back face ( before ); default: black as the capture
@@ -3289,6 +3350,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			rayNoSky = true;		// part F
 		}
+		else if( option.Icmp( "noLightSets" ) == 0 )
+		{
+			noLightSets = true;		// TRACK J ( WP-J29 )
+		}
 		else if( option.Icmp( "raySeeClosedPortals" ) == 0 )
 		{
 			raySeeClosedPortals = true;		// part G
@@ -3377,6 +3442,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " rayBatch[num] : at most num probes a GPU batch ( default: as many as fit, up to 32 )\n" );
 		idLib::Printf( " rayLight[num] : the light filter: only the world's light def num ( repeatable ), the lights alone ( no unlit stage, additive surface or fog colour adds ); blend and fog lights always\n" );
 		idLib::Printf( " capture : the faces by six engine renders a probe ( the default )\n" );
+		idLib::Printf( " noLightSets : with rays, every light in the base bake as before; by default the light sets ( lights that change: bounce_set, d3xp/Light.cpp ) are left out of it and baked apart, each alone at its reference strength, into area<N>_sets.bin ( WP-J29 )\n" );
 		idLib::Printf( " rayFace[32|64|128|256] : the ray faces' size ( default 64 )\n" );
 		idLib::Printf( " raySub[num] : sub-rays a texel side for the first bounce ( default: 256 rays a face side, so 4 at the default rayFace64, 1 at rayFace256: what gate 5 needs )\n" );
 		idLib::Printf( " rayInfo : the ray scene's counts, sizes and build time and a timed trial of 1,000 probes; bakes nothing\n" );
@@ -3443,6 +3509,13 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	// WP-J33's refusals of a switch, as the probe bake prints it after its own switch refusals ----
 	// the integration with WP-J33 ( 2026-12-03 ): the switches a ray bake rests on, as parsed ( raySub as in force: 256 rays
 	// a face side when it was not given ); r_bakeRayTracing is in the line's cvars
+	// ---- TRACK J ( WP-J29 ): the light sets of a ray bake ( RenderWorld_lightsets.cpp ) ----
+	lightSetBake_t setBake;
+	if( useRays && !rayInfo && rayCompare == 0 )
+	{
+		R_LightSetsCollect( tr.primaryWorld, tr.primaryView->renderView, setBake, !noLightSets && rayLights.Num() == 0 && !rayBounceBC6H && !useHarmonics && !exactSh );
+	}
+	// ---- END TRACK J ----
 	idStr bakeSwitches;
 	bakeSwitches.Format( "source %s bounces %i rayFace %i raySub %i raysPerFaceSide %i rayInfo %i rayCompare %i rayCompareAt %i rayBounceBC6H %i rayNoShortcut %i rayValid %i rayBatch %i rayNoFilter %i rayNoSky %i raySeeClosedPortals %i raySeeWorldBackFaces %i rayWorldBackAll %i rayNearZero %i rayLights",
 						 useRays ? "rays" : "capture", bounces, rayFace, raySub, rayFace * raySub, rayInfo ? 1 : 0, rayCompare, rayCompareAt.Num(),
@@ -3456,6 +3529,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	{
 		bakeSwitches += va( " %i", rayLights[i] );
 	}
+	bakeSwitches += va( " lightSets %i", setBake.sets.Num() );		// TRACK J ( WP-J29 )
 	extern void R_BakePrintSettings( const char* bakeName, const renderView_t& view, const char* switches );
 	R_BakePrintSettings( "bakeLightGrids", tr.primaryView->renderView, bakeSwitches.c_str() );
 	// ---- END TRACK J ----
@@ -3708,7 +3782,17 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		rayBakeLightFilter_t filter;
 		filter.lightDefs = &rayLights;
 		filter.lightsOnly = true;
-		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, rayLights.Num() > 0 ? &filter : NULL, !rayNoFilter, !rayNoSky, !raySeeClosedPortals, raySeeWorldBackFaces ? 0 : rayWorldBackAll ? 2 : 1 ) )
+		filter.reference = false;		// TRACK J ( WP-J29 )
+		filter.quiet = false;
+		// TRACK J ( WP-J29 ): with light sets the base pass leaves the sets' lights out, and only them ( unlit stages, sky and
+		// additive surfaces as without a filter )
+		if( setBake.sets.Num() > 0 )
+		{
+			filter.lightDefs = &setBake.baseLights;
+			filter.lightsOnly = false;
+			filter.quiet = true;
+		}
+		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, ( rayLights.Num() > 0 || setBake.sets.Num() > 0 ) ? &filter : NULL, !rayNoFilter, !rayNoSky, !raySeeClosedPortals, raySeeWorldBackFaces ? 0 : rayWorldBackAll ? 2 : 1 ) )
 		{
 			R_BakeEnd( true );		// releases whatever the scene made
 			return;
@@ -3781,12 +3865,36 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		prevBounceAtlases.SetNum( tr.primaryWorld->NumAreas() );
 	}
 	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J29 ): the bounces of one pass: the base ( setPass NULL, as before ) or one light set's ----
+	int storeCapacity = totalProcessedProbes;
+	// review Opus 3: the base pass's last atlases by area, held while sets are baked ( written with the sets files )
+	idList<idList<halfFloat_t, TAG_RENDER>, TAG_RENDER> heldAtlases;
+	idStrList heldNames;
+	idList<idVec2i, TAG_RENDER> heldSizes;
+	heldAtlases.SetNum( tr.primaryWorld->NumAreas() );
+	heldNames.SetNum( tr.primaryWorld->NumAreas() );
+	heldSizes.SetNum( tr.primaryWorld->NumAreas() );
+	auto runBounces = [&]( lightSetPass_t* setPass )
+	{
+	if( setPass != NULL )
+	{
+		for( int a = 0; a < prevBounceAtlases.Num(); a++ )
+		{
+			prevBounceAtlases[a].Clear();
+		}
+	}
+	// ---- END TRACK J ----
 	for( int bounce = 0; bounce < bounces; bounce++ )
 	{
 		// ---- TRACK J ( WP-J7 ) ----
 		// D5 is the last bounce's only: an earlier bounce has not seen the room yet
 		bake->activeDirGain = ( bounce == bounces - 1 ) ? dirGain : 1.0f;
 		// ---- END TRACK J ----
+		// TRACK J ( WP-J29 ): a light set's tile is kept before D5 ( D5 is not linear: sets would not add up, J33 gate 10 )
+		if( setPass != NULL )
+		{
+			bake->activeDirGain = 1.0f;
+		}
 		int rayTestBatches = 0;		// TRACK J ( WP-J33 ) part F: r_bakeRayTestFail's count of this bounce's batches
 		// ---- TRACK J ( WP-J33 ): a later bounce by rays reads the bounce before's atlases; bounce 0 at raySub, later ones at 1 ----
 		if( useRays )
@@ -3813,6 +3921,16 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			portalArea_t* area = &tr.primaryWorld->portalAreas[a];
 
+			// ---- TRACK J ( WP-J29, review Opus 4 ): a light set's pass skips an area out of its reach first, and sets up no grid:
+			// its masks index the points the base pass's last sweep left, which every sweep gives again ( 489 sweeps of the
+			// whole map on mc_underground's sets, each printing four lines an area ) ----
+			if( setPass != NULL && ( a >= setPass->counts.Num() || setPass->counts[a] == 0 ) )
+			{
+				continue;
+			}
+			if( setPass == NULL )
+			{
+			// ---- END TRACK J ----
 			area->lightGrid.SetupLightGrid( area->globalBounds, tr.primaryWorld->mapName, tr.primaryWorld, areaGridSizes[a], a, tr.primaryWorld->NumAreas(), areaGridLimits[a], true );
 			// ---- TRACK J ( WP-J33 ): rayValid's marks hold every bounce ( SetupLightGrid validates the points again ) ----
 			if( useRays )
@@ -3826,6 +3944,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				}
 			}
 			// ---- END TRACK J ----
+			}	// TRACK J ( WP-J29 ): no setup in a set's pass
 
 			stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );	//puncho - concurrency TB0
 
@@ -3844,6 +3963,16 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			{
 				continue;
 			}
+			// ---- TRACK J ( WP-J29 ): a light set's pass: the area's points in the set's reach, none: the area is skipped ----
+			if( setPass != NULL )
+			{
+				numGridPoints = ( a < setPass->counts.Num() ) ? setPass->counts[a] : 0;
+				if( numGridPoints == 0 )
+				{
+					continue;
+				}
+			}
+			// ---- END TRACK J ----
 
 			idLib::Printf( "Shooting %i grid probes in area %i...\n", numGridPoints, a );
 
@@ -3908,12 +4037,13 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				ab.areaFirst = &areaStoreFirst[a];
 				ab.areaCount = &areaStoreCount[a];
 				ab.storeNext = &census.storeNext;
-				ab.storeCapacity = totalProcessedProbes;
+				ab.storeCapacity = storeCapacity;		// TRACK J ( WP-J29 ): the pass's probes
 				ab.rayValid = rayValid;
 				ab.invalid = &rayInvalid[a];
 				ab.census = &census;
 				ab.areaNum = a;
 				ab.testBatches = &rayTestBatches;
+				ab.probeMask = ( setPass != NULL ) ? setPass->masks[a].Ptr() : NULL;		// TRACK J ( WP-J29 )
 				R_LightGridRayArea( area, gridStep, lgStream, bake, streamJobs, numThreads, rayParms, progressBar, rayTimes, stageTime, ab );
 			}
 			else
@@ -4138,10 +4268,46 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				irradianceAtlas[i * 3 + 1] = F32toF16( 0.0f );
 				irradianceAtlas[i * 3 + 2] = F32toF16( 0.0f );
 			}
+			// ---- TRACK J ( WP-J29 ): in a light set's pass a valid probe outside the reach holds the valid floor, not black: the
+			// next bounce's grid read ( lightgrid_bounce.cs ) takes a black corner for a wall and gives its share to the lit
+			// corners, which would carry the set's light outward ( Neon's design read 1 ) ----
+			if( setPass != NULL )
+			{
+				const halfFloat_t floorHalf = F32toF16( LIGHTGRID_VALID_FLOOR );
+				for( int p = 0; p < area->lightGrid.lightGridPoints.Num(); p++ )
+				{
+					if( !area->lightGrid.lightGridPoints[p].valid || setPass->masks[a][p] )
+					{
+						continue;
+					}
+					const int pi = p % gridStep[1];
+					const int pj = ( p / gridStep[1] ) % area->lightGrid.lightGridBounds[1];
+					const int pk = p / gridStep[2];
+					for( int y = 0; y < LIGHTGRID_IRRADIANCE_SIZE; y++ )
+					{
+						for( int x = 0; x < LIGHTGRID_IRRADIANCE_SIZE; x++ )
+						{
+							const int xx = x + ( pi * gridStep[0] + pk * gridStep[1] ) * LIGHTGRID_IRRADIANCE_SIZE;
+							const int yy = y + pj * LIGHTGRID_IRRADIANCE_SIZE;
+							for( int c = 0; c < 3; c++ )
+							{
+								irradianceAtlas[( yy * atlasWidth + xx ) * 3 + c] = floorHalf;
+							}
+						}
+					}
+				}
+			}
+			// ---- END TRACK J ----
 
 			for( int j = 0; j < tr.lightGridJobs.Num(); j++ )
 			{
 				calcLightGridPointParms_t* job = tr.lightGridJobs[ j ];
+
+				// TRACK J ( WP-J29 ): a light set's last bounce: the probe's tile ( before D5 ) as order-2 harmonics, 9 a channel
+				if( setPass != NULL && bounce == bounces - 1 )
+				{
+					R_LightSetsTakeTile( setPass, a, job->gridCoord[0] * gridStep[0] + job->gridCoord[1] * gridStep[1] + job->gridCoord[2] * gridStep[2], job->outBuffer );
+				}
 
 				for( int x = 0; x < LIGHTGRID_IRRADIANCE_SIZE; x++ )
 				{
@@ -4245,8 +4411,17 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			// TRACK J ( WP-J33, review stage 1, Neon N7 ): a ray bake's later bounce reads the bounce before from memory
 			// ( prevBounceAtlases ), not from the file or the loaded atlas, so its intermediate bounces write no file and
 			// reload nothing ( rayBounceBC6H reads the loaded atlas: it keeps both ); the last bounce writes as before
-			const bool rayIntermediate = useRays && !rayBounceBC6H && bounce + 1 < bounces;
-			if( !rayIntermediate )
+			const bool rayIntermediate = ( useRays && !rayBounceBC6H && bounce + 1 < bounces ) || setPass != NULL;	// TRACK J ( WP-J29 ): a set's pass writes no atlas
+			// ---- TRACK J ( WP-J29, review Opus 3 ): with light sets the base's last atlases are held and written after the last
+			// set pass, with the sets files and the .lightgrid: a stop in a set pass leaves the bake before whole ----
+			if( !rayIntermediate && setBake.sets.Num() > 0 )
+			{
+				heldAtlases[a].SetNum( atlasWidth * atlasHeight * 3 );
+				memcpy( heldAtlases[a].Ptr(), irradianceAtlas.Ptr(), heldAtlases[a].Num() * sizeof( halfFloat_t ) );
+				heldNames[a] = filename;
+				heldSizes[a].Set( atlasWidth, atlasHeight );
+			}
+			else if( !rayIntermediate )		// ---- END TRACK J ----
 			{
 				R_WriteEXR( filename.c_str(), irradianceAtlas.Ptr(), 3, atlasWidth, atlasHeight, "fs_basepath" );
 			}
@@ -4255,7 +4430,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			// the image cache takes a cached atlas whose recorded source time equals the new file's to the second, so the
 			// next bounce of a small map ( a bounce in a second or two ) reloaded the atlas the bounce before had read and
 			// bounce 3 repeated bounce 2. The cached copy goes, so the reload below reads this bounce's file
-			if( !rayIntermediate && area->lightGrid.irradianceImage != NULL )
+			if( !rayIntermediate && setBake.sets.Num() == 0 && area->lightGrid.irradianceImage != NULL )	// TRACK J ( WP-J29 ): held ones at the write
 			{
 				idStr cacheName = area->lightGrid.irradianceImage->GetName();
 				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
@@ -4277,7 +4452,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		// ---- TRACK J ( WP-J28 ) ----
 		// the atlases were just written: reload every one of them, not only the ones that are not loaded yet
 		// ( WP-J33 review stage 1, Neon N7: not after a ray bake's intermediate bounce, which wrote none )
-		if( !( useRays && !rayBounceBC6H && bounce + 1 < bounces ) )
+		if( !( useRays && !rayBounceBC6H && bounce + 1 < bounces ) && setPass == NULL && setBake.sets.Num() == 0 )	// TRACK J ( WP-J29 ): nor reloads any; with sets after them ( Opus 3 )
 		{
 			tr.primaryWorld->LoadLightGridImages( true );
 		}
@@ -4285,13 +4460,144 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 		stageTime = R_BakeStage( bake, BAKE_STAGE_RELOAD, stageTime );	//puncho - concurrency TB0
 	}
+	};	// TRACK J ( WP-J29 ): runBounces
+	runBounces( NULL );
+
+	// ---- TRACK J ( WP-J29 ): each light set alone, by rays, at its reference strength, within its reach ----
+	if( setBake.sets.Num() > 0 )
+	{
+		const int setStart = Sys_Milliseconds();
+		for( int s = 0; s < setBake.sets.Num(); s++ )
+		{
+			lightSetPass_t pass;
+			if( !R_LightSetsPassBegin( tr.primaryWorld, setBake, s, pass ) )
+			{
+				continue;		// no probe in its reach
+			}
+			rayBakeLightFilter_t setFilter;
+			setFilter.lightDefs = &setBake.sets[s].lights;
+			setFilter.lightsOnly = true;
+			setFilter.reference = true;
+			setFilter.quiet = true;
+			if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, false, &setFilter, !rayNoFilter, !rayNoSky, !raySeeClosedPortals, raySeeWorldBackFaces ? 0 : rayWorldBackAll ? 2 : 1 ) )
+			{
+				common->Error( "bakeLightGrids rays: light set %i's scene could not be built", s );
+			}
+			for( int a = 0; a < areaStoreFirst.Num(); a++ )
+			{
+				areaStoreFirst[a] = -1;
+				areaStoreCount[a] = 0;
+			}
+			census.storeNext = 0;
+			storeCapacity = pass.numProbes;
+			bounce0Store = NULL;
+			if( bounces > 1 && !rayNoShortcut )
+			{
+				bounce0Store = R_RayBakeBounce0Store( ( int64 )pass.numProbes * LIGHTGRID_BOUNCE0_FLOATS );
+				if( bounce0Store == NULL )
+				{
+					common->Error( "bakeLightGrids rays: no memory for light set %i's bounce-0 store ( %i probes )", s, pass.numProbes );
+				}
+			}
+			const idRenderLightLocal* first = tr.primaryWorld->lightDefs[setBake.sets[s].lights[0]];
+			common->Printf( "light set %i of %i ( key %08x, %i lights, the first #%i %s at ( %.0f %.0f %.0f ) ): %i probes in %i areas\n", s + 1, setBake.sets.Num(), ( unsigned int )setBake.sets[s].key,
+							setBake.sets[s].lights.Num(), setBake.sets[s].lights[0], first->lightShader->GetName(), first->parms.origin.x, first->parms.origin.y, first->parms.origin.z, pass.numProbes, pass.numAreas );
+			runBounces( &pass );
+			R_LightSetsPassEnd( setBake, s, pass );
+		}
+		R_RayBakeBounce0Store( 0 );
+		bounce0Store = NULL;		// review Qwen A4: the store just freed
+		common->Printf( "light sets: %i sets baked in %5.1f seconds\n", setBake.sets.Num(), ( Sys_Milliseconds() - setStart ) * 0.001f );
+		// review Opus 3: the files together after the last set pass. Carbon's review of the fixes 8, Neon's read of them 1: each
+		// under a temporary name first, every write checked ( an atlas's encode error reported, not raised ), then renamed into
+		// place, the .lightgrid last and only when every other file was; the world takes the new sets only then ( the sets before
+		// are kept aside: the files and the .lightgrid's block are written from the new ones )
+		lightSetsWorld_t* setsBefore = R_LightSetsDetach( tr.primaryWorld );
+		R_LightSetsInstall( tr.primaryWorld, setBake );
+		idStrList staged;		// final names, each written as "<name>.tmp"; the .lightgrid as gridStaged
+		bool written = R_LightSetsWriteStaged( tr.primaryWorld, baseName.c_str(), staged );
+		r_writeEXRReport = true;
+		for( int a = 0; a < heldAtlases.Num() && written; a++ )
+		{
+			if( heldAtlases[a].Num() == 0 )
+			{
+				continue;
+			}
+			staged.Append( heldNames[a] );
+			R_WriteEXR( va( "%s.tmp", heldNames[a].c_str() ), heldAtlases[a].Ptr(), 3, heldSizes[a].x, heldSizes[a].y, "fs_basepath" );
+			written = r_writeEXROk;
+			heldAtlases[a].Clear();
+		}
+		r_writeEXRReport = false;
+		const idStr gridStaged = va( "%s_lightsetstmp", baseName.c_str() );		// WriteLightGridsToFile sets the extension
+		const idStr gridStagedFile = va( "%s.%s", gridStaged.c_str(), LGRID_FILE_EXT );
+		if( written )
+		{
+			tr.primaryWorld->WriteLightGridsToFile( gridStaged.c_str() );
+			written = lightGridWriteOk;
+		}
+		int renamed = 0;		// staged's files renamed into place, in order; none after the first that fails
+		while( written && renamed < staged.Num() && fileSystem->RenameFile( va( "%s.tmp", staged[renamed].c_str() ), staged[renamed].c_str(), "fs_basepath" ) )
+		{
+			renamed++;
+		}
+		const bool gridRenamed = written && renamed == staged.Num() && fileSystem->RenameFile( gridStagedFile.c_str(), va( "%s.%s", baseName.c_str(), LGRID_FILE_EXT ), "fs_basepath" );
+		if( !gridRenamed )
+		{
+			for( int i = renamed; i < staged.Num(); i++ )
+			{
+				fileSystem->RemoveFile( va( "%s.tmp", staged[i].c_str() ) );
+			}
+			fileSystem->RemoveFile( gridStagedFile.c_str() );
+		}
+		// caches a new file makes stale: the atlases' image caches ( WP-J28's reason, above ) and the .lightgrid's binary cache,
+		// removed whatever renamed; the sets files of areas without sets now only with the new .lightgrid
+		for( int a = 0; a < heldNames.Num(); a++ )
+		{
+			const idImage* image = tr.primaryWorld->portalAreas[a].lightGrid.irradianceImage;
+			if( heldNames[a].Length() > 0 && image != NULL )
+			{
+				idStr cacheName = image->GetName();
+				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
+				idStr cacheFile;
+				idBinaryImage::GetGeneratedFileName( cacheFile, cacheName.c_str() );
+				fileSystem->RemoveFile( cacheFile.c_str() );
+			}
+		}
+		idStrStatic< MAX_OSPATH > gridCache = baseName.c_str();
+		gridCache.Insert( "generated/", 0 );
+		gridCache.SetFileExtension( LGRID_BINARYFILE_EXT );
+		fileSystem->RemoveFile( gridCache.c_str() );
+		if( !gridRenamed )
+		{
+			R_LightSetsCommit( tr.primaryWorld, setsBefore, false );
+			if( !written )
+			{
+				common->Error( "bakeLightGrids: a file of the bake with light sets could not be written in full; the files before are kept, and none of this bake's is ( load the map again )" );
+			}
+			common->Error( "bakeLightGrids: %i of this bake's %i files were renamed into place before one could not be ( the warning above names it ); the .lightgrid is the one before: bake again", renamed, staged.Num() + 1 );
+		}
+		R_LightSetsCommit( tr.primaryWorld, setsBefore, true );
+		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
+		tr.primaryWorld->LoadLightGridImages( true );
+	}
+	else
+	{
+		// none: the world's sets go, and their files
+		R_LightSetsInstall( tr.primaryWorld, setBake );
+		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
+	}
+	// ---- END TRACK J ----
 
 	int totalEnd = Sys_Milliseconds();
 
 	// everything went ok so let's save the configurations to disc
 	// so we can load the texture atlases with the correct subdivisions next time
-	filename.Format( "%s.lightgrid", baseName.c_str() );
-	tr.primaryWorld->WriteLightGridsToFile( filename );
+	if( setBake.sets.Num() == 0 )		// TRACK J ( WP-J29 ): with sets, written and renamed into place above ( Carbon's review of the fixes 8 )
+	{
+		filename.Format( "%s.lightgrid", baseName.c_str() );
+		tr.primaryWorld->WriteLightGridsToFile( filename );
+	}
 
 	stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );	//puncho - concurrency TB0
 
