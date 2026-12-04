@@ -284,7 +284,7 @@ void R_DeriveLightData( idRenderLightLocal* light )
 	{
 		light->lightShader = light->parms.shader;
 	}
-	else if( light->lightShader == NULL )
+	else	// TRACK J ( WP-J26, Carbon's review 6 ): every derive without a material takes its kind's default, as the engine's
 	{
 		light->lightShader = declManager->FindMaterial( light->parms.pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
 	}

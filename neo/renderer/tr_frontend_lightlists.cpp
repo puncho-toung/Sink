@@ -925,7 +925,8 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 		{
 			const float lightScale = viewLightScale * vLight->cullFade;
 			// TRACK J ( WP-J26 ): an emitter at emit_texture 1 is the sum of every stage that passes: the interaction pass draws each
-			// through the same curve with white images. With one stage passing the sum is that stage's colour, bit for bit
+			// through the same curve with white images. With one stage passing the sum is that stage's colour, bit for bit. Every passing
+			// stage was snapped as the interaction pass draws it ( R_SnapColorEmitterStages, Carbon's review 1 ): no negative channel is added
 			float red = regs[ reg[0] ];
 			float green = regs[ reg[1] ];
 			float blue = regs[ reg[2] ];

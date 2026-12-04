@@ -1341,9 +1341,15 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			{
 				continue;
 			}
+			const int* reg = stage->color.registers;
+			// TRACK J ( WP-J26, Carbon's review 1 ): a stage of an emitter at emit_texture 1 that lights nothing after R_BakeViewLight's
+			// snap is skipped, as the interaction pass skips it; the light's other stages are summed by their records
+			if( emitter && light->parms.emitter.textureMode == EMT_COLOR && regs[reg[0]] <= 0.0f && regs[reg[1]] <= 0.0f && regs[reg[2]] <= 0.0f )
+			{
+				continue;
+			}
 			recordLight_t rec = base;
 			int stageFlags = flags;
-			const int* reg = stage->color.registers;
 			if( blendLight )
 			{
 				// GL_Color clamps a blend light's colour to 0..1 ( BlendLight; part D, Neon D10 )

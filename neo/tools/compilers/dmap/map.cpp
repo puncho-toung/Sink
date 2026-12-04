@@ -806,10 +806,20 @@ static void ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t* rend
 	{
 		args->GetBool( "parallel", "0", renderLight->parallel );
 
-		args->GetString( "texture", "lights/squarelight1", &texture );
+		// TRACK J ( WP-J26, Carbon's review 4 and 6 ): at emit_texture 2 as the game's parse: the material EM_ResolveTextureMaterial found,
+		// or the light kind's default where the name does not resolve
+		if( EM_TakesLightTexture( renderLight->emitter ) )
+		{
+			renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( renderLight->pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
+		}
+		else
+		{
+			args->GetString( "texture", "lights/squarelight1", &texture );
 
-		// allow this to be NULL
-		renderLight->shader = declManager->FindMaterial( texture, false );
+			// allow this to be NULL
+			renderLight->shader = declManager->FindMaterial( texture, false );
+		}
+		// TRACK J end
 	}
 	else
 	{

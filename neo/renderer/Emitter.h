@@ -150,6 +150,7 @@ int		EM_EffectFromName( const char* name );
 
 // TRACK J ( WP-J26 ): the material an emitter at EMT_COLOR or EMT_PICTURE takes, and the refusal of a fog, blend or ambient one
 class idMaterial;
+int				EM_ParseTextureMode( const char* text, const char* lightName );	// exactly "0", "1" or "2"; else EMT_OWN, warned when lightName is not NULL
 bool			EM_TextureMaterialRefused( const idMaterial* material );
 const idMaterial* EM_ResolveTextureMaterial( const idDict* args, emitterData_t* e );
 // TRACK J end

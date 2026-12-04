@@ -534,10 +534,21 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	{
 		args->GetBool( "parallel", "0", renderLight->parallel );
 
-		args->GetString( "texture", "lights/squarelight1", &texture );
+		// TRACK J ( WP-J26, Carbon's review 4 and 6 ): at emit_texture 2 the material EM_ResolveTextureMaterial found, and where the name
+		// does not resolve the default R_DeriveLightData gives the light's kind: a NULL shader never equals the derived one, so
+		// UpdateLightDef's test failed on every update and an emit_effect or a fade derived the light anew each frame
+		if( EM_TakesLightTexture( renderLight->emitter ) )
+		{
+			renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( renderLight->pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
+		}
+		else
+		{
+			args->GetString( "texture", "lights/squarelight1", &texture );
 
-		// allow this to be NULL
-		renderLight->shader = declManager->FindMaterial( texture, false );
+			// allow this to be NULL
+			renderLight->shader = declManager->FindMaterial( texture, false );
+		}
+		// TRACK J end
 	}
 	//puncho end
 
@@ -1306,7 +1317,8 @@ void idLight::SetShader( const char* shadername )
 {
 	// ---- TRACK J ( WP-J26 ): at emit_texture 1 and 2 the material is the light's own, so a swap works as on a texture light
 	// ( setShader, mat_demonic, mtr_broken ). A fog, blend or ambient material is refused, warned, and the light keeps its own,
-	// since the light's mode cannot follow a swap ( a save holds both ); at 1 a name that does not resolve takes the parse's default
+	// since the light's mode cannot follow a swap ( a save holds both ); a name that does not resolve takes the parse's default ( at 2
+	// the light kind's, as R_DeriveLightData's: Carbon's review 4 )
 	if( EM_TakesLightTexture( renderLight.emitter ) )
 	{
 		const idMaterial* material = declManager->FindMaterial( shadername, false );
@@ -1319,6 +1331,10 @@ void idLight::SetShader( const char* shadername )
 		if( material == NULL && renderLight.emitter.textureMode == EMT_COLOR )
 		{
 			material = declManager->FindMaterial( "lights/defaultPointLight", false );
+		}
+		else if( material == NULL )
+		{
+			material = declManager->FindMaterial( renderLight.pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
 		}
 		renderLight.shader = material;
 		PresentLightDefChange();

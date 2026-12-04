@@ -299,16 +299,9 @@ static void EM_ParseBlock( const idDict* args, emitterData_t* e, bool allKeys )
 
 	e->energyClamp = args->GetBool( "emit_clamp", "1" );
 
-	// TRACK J ( WP-J26 ): every emitter reads it, whatever its shape. A value outside 0 to 2 is 0, warned; the material's
-	// refusal is EM_ResolveTextureMaterial's, which needs the decl manager
-	const char* textureText = args->GetString( "emit_texture", "" );
-	const int textureMode = atoi( textureText );
-	e->textureMode = ( byte )( ( textureMode >= EMT_OWN && textureMode < EMT_COUNT ) ? textureMode : EMT_OWN );
-	if( textureText[0] != '\0' && ( textureMode != e->textureMode || !idStr::IsNumeric( textureText ) ) )
-	{
-		idLib::Warning( "light '%s': %s '%s' not recognized; using '%d'", args->GetString( "name" ), "emit_texture", textureText, EMT_OWN );
-		e->textureMode = EMT_OWN;
-	}
+	// TRACK J ( WP-J26 ): every emitter reads it, whatever its shape; the material's refusal is EM_ResolveTextureMaterial's, which
+	// needs the decl manager
+	e->textureMode = ( byte )EM_ParseTextureMode( args->GetString( "emit_texture", "" ), args->GetString( "name" ) );
 	// TRACK J end
 
 	// a sun has no falloff curve ( G0 section 5 ), so its three curve keys are not read. The start's
@@ -483,6 +476,31 @@ void EM_WriteToDict( idDict* args, const emitterData_t& e, bool deleteWhenDisabl
 }
 
 // ---- TRACK J ( WP-J26 ): emit_texture's material ----
+/*
+================
+EM_ParseTextureMode
+
+emit_texture's text: exactly "0", "1" or "2" ( Carbon's review 5: "1.5", "+0", "-" or "2.9" read by atoi passed as a mode or as 0
+without a word ). Anything else is EMT_OWN, warned when lightName is not NULL ( the light editor reads the key again, unwarned ).
+================
+*/
+int EM_ParseTextureMode( const char* text, const char* lightName )
+{
+	if( text == NULL || text[0] == '\0' )
+	{
+		return EMT_OWN;
+	}
+	if( text[1] == '\0' && text[0] >= '0' && text[0] < '0' + EMT_COUNT )
+	{
+		return text[0] - '0';
+	}
+	if( lightName != NULL )
+	{
+		idLib::Warning( "light '%s': %s '%s' not recognized; using '%d'", lightName, "emit_texture", text, EMT_OWN );
+	}
+	return EMT_OWN;
+}
+
 /*
 ================
 EM_TextureMaterialRefused
