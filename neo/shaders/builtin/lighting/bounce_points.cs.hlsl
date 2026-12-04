@@ -6,7 +6,7 @@
 //
 // A point: its place p, its normal m ( on the light's side ), P ( rgb: the radiance of the lit patch it stands for times the
 // patch's area, in the grid's units ) and A ( the patch's area ). Toward a probe at x, texel direction n, v = ( p - x ) / r:
-//   added = P * max( 0, -m.v ) * max( 0, n.v ) * w( r ) / ( pi * max( r, floor )^2 + A ),  w( r ) = saturate( 1 - ( r / R )^4 )^2
+//   added = P * max( 0, -m.v ) * max( 0, n.v ) * w( r ) / ( pi * max( r, floor )^2 + A ),  w( r ) = 1 - smoothstep( 0.75, 1, r / R )
 // a Lambertian patch seen from the probe ( the grid holds ( 1 / pi ) x the cosine-weighted integral of radiance ); + A the exact
 // on-axis form of a disk of area A, never above the patch's own radiance; w takes the light to 0 at the reach R
 #include "vulkan.hlsli"
@@ -45,6 +45,7 @@ VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4>	u_Live	: register( u0 );
 #define BOUNCE_TILE 16
 #define BOUNCE_MASK_POINTS 64
 #define BOUNCE_PI 3.14159265358979
+#define BOUNCE_WINDOW_START 0.75		// the part of the reach at full light; the rest fades to 0
 
 float3 BouncePoint( uint index, float3 probe, float3 n )
 {
@@ -61,11 +62,11 @@ float3 BouncePoint( uint index, float3 probe, float3 n )
 	const float3 v = d / max( r, 1e-3 );
 	const float cosSend = max( 0.0, -dot( m, v ) );
 	const float cosRecv = max( 0.0, dot( n, v ) );
-	const float q = r / g_Bounce.reach;
-	const float q2 = q * q;
-	const float w = saturate( 1.0 - q2 * q2 );
+	// the window: full light to three quarters of the reach, then a smooth fade to 0 at the reach ( the director's choice, 2026-12-04:
+	// the old saturate( 1 - q^4 )^2 left the last lattice plane inside the reach lit and the next one dark, a straight line across a floor )
+	const float w = 1.0 - smoothstep( BOUNCE_WINDOW_START, 1.0, r / g_Bounce.reach );
 	const float rr = max( r, g_Bounce.minDistance );
-	return power * ( cosSend * cosRecv * w * w / ( BOUNCE_PI * rr * rr + pa.w ) );
+	return power * ( cosSend * cosRecv * w / ( BOUNCE_PI * rr * rr + pa.w ) );
 }
 
 [numthreads( BOUNCE_TILE, BOUNCE_TILE, 1 )]
