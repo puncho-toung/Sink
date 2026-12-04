@@ -101,7 +101,22 @@ static struct lightSetsGpu_t
 	nvrhi::BindingLayoutHandle		layout;
 	nvrhi::ComputePipelineHandle	pipelines[2];
 	nvrhi::BufferHandle				dirBuffer;		// float4 a tile texel: its direction, as the bake's job takes it
+	bool							dirsUp;			// dirBuffer written
 } lsGpu;
+
+// the back end's Shutdown: every handle given back while the device lives; made again at the next use
+void R_LightSetsShutdown()
+{
+	lsGpu.shaders[0] = nullptr;
+	lsGpu.shaders[1] = nullptr;
+	lsGpu.pipelines[0] = nullptr;
+	lsGpu.pipelines[1] = nullptr;
+	lsGpu.layout = nullptr;
+	lsGpu.dirBuffer = nullptr;
+	lsGpu.dirsUp = false;
+	lsGpu.tried = false;
+	lsGpu.ok = false;
+}
 
 // the tile texels' directions, as CalculateLightGridPointJob makes them ( NormalizedOctCoord, FromOctahedral )
 static void R_LightSetsTileDirs( idVec3 dirs[LIGHTSETS_TILE_TEXELS] )
@@ -1098,8 +1113,7 @@ void R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		return;
 	}
 	nvrhi::IDevice* device = deviceManager->GetDevice();
-	static bool dirsUp = false;
-	if( !dirsUp )
+	if( !lsGpu.dirsUp )
 	{
 		idVec3 dirs[LIGHTSETS_TILE_TEXELS];
 		R_LightSetsTileDirs( dirs );
@@ -1109,7 +1123,7 @@ void R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			d4[t].Set( dirs[t].x, dirs[t].y, dirs[t].z, 0.0f );
 		}
 		commandList->writeBuffer( lsGpu.dirBuffer, d4, sizeof( d4 ) );
-		dirsUp = true;
+		lsGpu.dirsUp = true;
 	}
 	commandList->beginMarker( "LightSets" );
 	for( int j = 0; j < cmd->numJobs; j++ )

@@ -339,6 +339,12 @@ void idRenderBackend::Shutdown()
 	backEnd.ClearCaches();
 	pipelineCache.Shutdown();
 
+	// ---- TRACK J ( WP-J29 ): the light sets' program, layout and buffer, before the device goes ( a static's destructor
+	// after it crashed the engine's exit ) ----
+	extern void R_LightSetsShutdown();
+	R_LightSetsShutdown();
+	// ---- END TRACK J ----
+
 	// ---- TRACK K ( WP-K1 ): the colour LUT's strips and table ----
 	colorLut.Shutdown();
 	// ---- END TRACK K ----
