@@ -4402,8 +4402,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 					common->Error( "bakeLightGrids rays: no memory for light set %i's bounce-0 store ( %i probes )", s, pass.numProbes );
 				}
 			}
-			common->Printf( "light set %i of %i ( key %08x, %i lights ): %i probes in %i areas\n", s + 1, setBake.sets.Num(), ( unsigned int )setBake.sets[s].key,
-							setBake.sets[s].lights.Num(), pass.numProbes, pass.numAreas );
+			const idRenderLightLocal* first = tr.primaryWorld->lightDefs[setBake.sets[s].lights[0]];
+			common->Printf( "light set %i of %i ( key %08x, %i lights, the first #%i %s at ( %.0f %.0f %.0f ) ): %i probes in %i areas\n", s + 1, setBake.sets.Num(), ( unsigned int )setBake.sets[s].key,
+							setBake.sets[s].lights.Num(), setBake.sets[s].lights[0], first->lightShader->GetName(), first->parms.origin.x, first->parms.origin.y, first->parms.origin.z, pass.numProbes, pass.numAreas );
 			runBounces( &pass );
 			R_LightSetsPassEnd( setBake, s, pass );
 		}

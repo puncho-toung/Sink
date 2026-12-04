@@ -807,7 +807,9 @@ void R_LightSetsFree( idRenderWorldLocal* world )
 		}
 		if( area.live != NULL )
 		{
+			R_ForgetBoundImage( area.live );
 			area.live->PurgeImage();
+			delete area.live;
 			area.live = NULL;
 		}
 		area.bindings = nullptr;
@@ -983,23 +985,15 @@ static bool R_LightSetsMakeLive( idRenderWorldLocal* world, lightSetArea_t& area
 	{
 		return false;
 	}
-	idImageOpts opts;
-	opts.format = FMT_RGBA16F;
-	opts.width = res.x;
-	opts.height = res.y;
-	opts.numLevels = 1;
-	opts.isUAV = true;
-	opts.isRenderTarget = true;		// idImage::AllocImage makes a UAV only of a render target ( Image_NVRHI.cpp, Neon's design read 4 )
-	idImage* live = globalImages->ScratchImage( va( "_lightSetsLive%i", area.areaNum ), &opts, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA );
-	if( live == NULL )
+	// a standalone image, as the portal sky's ( Framebuffer_NVRHI.cpp ): made here, never loaded from a file, not in the image
+	// manager's list ( reloadImages leaves it alone ); a render target, so that idImage makes it a UAV ( Image_NVRHI.cpp )
+	idImage* live = new idImage( va( "_lightSetsLive%i", area.areaNum ) );
+	live->DeferredPurgeImage();
+	live->GenerateImage( NULL, res.x, res.y, TF_LINEAR, TR_CLAMP, TD_RGBA16F, nullptr, true, true );
+	if( !live->GetTextureHandle() )
 	{
+		delete live;
 		return false;
-	}
-	const idVec2i liveRes = live->GetUploadResolution();
-	if( !live->IsLoaded() || liveRes.x != res.x || liveRes.y != res.y )
-	{
-		live->PurgeImage();
-		live->AllocImage( opts, TF_LINEAR, TR_CLAMP );
 	}
 	area.live = live;
 	area.probeBuffer = R_LightSetsBuffer( area.numTiles * 16, 16, "LightSets Tiles" );
@@ -1245,6 +1239,31 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 		R_LightSetsRebuildLights( world, lsw, view );
 	}
 	idList<float, TAG_RENDER> regs;
+	// the world's keyed lights that no set holds ( a key the bake did not see, or black at its reference )
+	{
+		int keyed = 0, held = 0, shown = 0;
+		for( int l = 0; l < world->lightDefs.Num(); l++ )
+		{
+			const idRenderLightLocal* light = world->lightDefs[l];
+			if( light == NULL || light->parms.bounceSet == 0 )
+			{
+				continue;
+			}
+			keyed++;
+			bool found = false;
+			for( int s = 0; s < lsw->sets.Num() && !found; s++ )
+			{
+				found = lsw->sets[s].lightDefs.FindIndex( l ) >= 0;
+			}
+			held += found ? 1 : 0;
+			if( !found && shown++ < 16 )
+			{
+				common->Printf( "keyed light #%i %s ( %.0f %.0f %.0f ) key %08x is in no set\n", l, light->lightShader ? light->lightShader->GetName() : "?",
+								light->parms.origin.x, light->parms.origin.y, light->parms.origin.z, ( unsigned int )light->parms.bounceSet );
+			}
+		}
+		common->Printf( "%i keyed lights now, %i of them in a set\n", keyed, held );
+	}
 	int live = 0;
 	int64 liveBytes = 0;
 	for( int a = 0; a < lsw->areas.Num(); a++ )
@@ -1275,4 +1294,71 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 		}
 		common->Printf( "\n" );
 	}
+}
+
+/*
+==================
+lightSetsDump
+
+A test: area N's live atlas read back ( a staging copy on a command list of its own, the device waited for ) and written as
+lightsets/<map>/area<N>_live.exr under fs_savepath, RGB halves as the GPU holds them; with the area's tile and term counts
+==================
+*/
+CONSOLE_COMMAND( lightSetsDump, "test: writes area N's live light-grid atlas as lightsets/<map>/area<N>_live.exr under fs_savepath", NULL )
+{
+	idRenderWorldLocal* world = tr.primaryWorld;
+	const int a = atoi( args.Argv( 1 ) );
+	if( world == NULL || world->lightSets == NULL || a < 0 || a >= world->lightSets->areas.Num() )
+	{
+		common->Printf( "lightSetsDump <area>: no light sets or no such area\n" );
+		return;
+	}
+	lightSetArea_t& area = world->lightSets->areas[a];
+	if( area.live == NULL || !area.live->GetTextureHandle() )
+	{
+		common->Printf( "lightSetsDump: area %i has no live atlas\n", a );
+		return;
+	}
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	nvrhi::TextureHandle tex = area.live->GetTextureHandle();
+	nvrhi::TextureDesc desc = tex->getDesc();
+	nvrhi::TextureDesc sdesc;
+	sdesc.width = desc.width;
+	sdesc.height = desc.height;
+	sdesc.format = desc.format;
+	sdesc.debugName = "LightSets Dump";
+	nvrhi::StagingTextureHandle staging = device->createStagingTexture( sdesc, nvrhi::CpuAccessMode::Read );
+	nvrhi::CommandListHandle cl = device->createCommandList();
+	cl->open();
+	cl->copyTexture( staging, nvrhi::TextureSlice(), tex, nvrhi::TextureSlice() );
+	cl->close();
+	device->executeCommandList( cl );
+	device->waitForIdle();
+	size_t rowPitch = 0;
+	const byte* data = ( const byte* )device->mapStagingTexture( staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch );
+	if( data == NULL )
+	{
+		common->Printf( "lightSetsDump: the read back failed\n" );
+		return;
+	}
+	idTempArray<halfFloat_t> rgb( desc.width * desc.height * 3 );
+	for( uint32 y = 0; y < desc.height; y++ )
+	{
+		const halfFloat_t* row = ( const halfFloat_t* )( data + y * rowPitch );
+		for( uint32 x = 0; x < desc.width; x++ )
+		{
+			for( int c = 0; c < 3; c++ )
+			{
+				rgb[( y * desc.width + x ) * 3 + c] = row[x * 4 + c];
+			}
+		}
+	}
+	device->unmapStagingTexture( staging );
+	idStrStatic< MAX_OSPATH > baseName = world->mapName;
+	baseName.StripFileExtension();
+	idStr name;
+	name.Format( "lightsets/%s/area%i_live%s.exr", baseName.c_str(), a, args.Argc() > 2 ? va( "_%s", args.Argv( 2 ) ) : "" );
+	R_WriteEXR( name.c_str(), rgb.Ptr(), 3, desc.width, desc.height, "fs_savepath" );
+	common->Printf( "lightSetsDump: area %i ( %i x %i, %i tiles, %i terms, %i sets, filled %i ) written to %s\n", a, desc.width, desc.height, area.numTiles, area.terms.Num(),
+					area.sets.Num(), area.filled ? 1 : 0, name.c_str() );
 }
