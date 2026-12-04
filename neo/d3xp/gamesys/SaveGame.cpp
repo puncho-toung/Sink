@@ -2269,6 +2269,8 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 	renderLight.bounceId = 0;				// WP-J29: the same ( its identity, derived again with the key )
 	renderLight.bouncePad = 0;
 	memset( renderLight.glowPad, 0, sizeof( renderLight.glowPad ) );
+	renderLight.fogAlbedoOwn = 0;			// TRACK J ( WP-J23 ): the same ( no key: the cvar's albedo; idLight reads its key again )
+	renderLight.glowPad2[0] = 0;
 	ReadMat3( renderLight.axis );
 	ReadVec3( renderLight.origin );
 
