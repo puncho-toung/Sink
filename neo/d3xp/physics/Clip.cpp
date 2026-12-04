@@ -1569,8 +1569,10 @@ models the segment's bounds touch, as TracePoint goes, but read-only. The clip m
 rays up to their world hits; a ray takes from that list the models ClipModelsTouchingBounds would give it ( the same box test ),
 and when two or more are left it gathers its own list as before, for their order ( of two equal hits the first listed wins ).
 So each ray traces the models it traced before, in the same order where the order can matter. A clip model of a render model is passed ( TraceRenderModel skins an actor's mesh on the CPU for each ray and
-writes the clip model's id ), and nothing is counted ( the tic's statistics are closed when the front end runs ). A clip model
-whose box the ray's line ahead of its start does not cross is not traced: it cannot be hit ( the same hits, fewer traces )
+writes the clip model's id ), and no statistic is counted ( the tic's are closed when the front end runs ). Not read-only: the
+gather's touch counts and the collision model's check counts are written as any trace writes them, so it runs only where nothing
+else traces, serially after the tic ( the review of WP-J30, Neon 13 ). A clip model whose box the ray's line ahead of its start
+does not cross is not traced: it cannot be hit ( the same hits, fewer traces )
 ============
 */
 // the half-line start + f x dir, f >= 0, meets the box grown by a unit ( a slab test ). A point trace hits a polygon only where
