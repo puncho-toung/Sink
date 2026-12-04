@@ -47,7 +47,7 @@ idCVar r_lightSetsTestChange( "r_lightSetsTestChange", "0", CVAR_RENDERER | CVAR
 idCVar r_lightSetsFormat( "r_lightSetsFormat", "0", CVAR_RENDERER | CVAR_INTEGER, "test of the live atlas's form ( the owner's choice, WP-J29 item 3 ): 0 = RGBA16F, 8 bytes a texel; 1 = R11G11B10F, 4 bytes a texel ( RGBA16F where the device cannot write it from a shader ); an area's atlas is made again in the new form at its next view", 0, 1 );
 idCVar r_lightSetsShowMix( "r_lightSetsShowMix", "0", CVAR_RENDERER | CVAR_BOOL, "print each frame's light-set jobs ( areas, filled, tiles )" );
 // ---- the owner's decision 38, its two cost questions ( the third builder ) ----
-idCVar r_lightSetsLiveTarget( "r_lightSetsLiveTarget", "1", CVAR_RENDERER | CVAR_BOOL, "test of the live atlas's texture ( decision 38 ( c ) ): 1 = a render target that a compute program writes ( as built ); 0 = written by the compute program and sampled only, resting as a shader resource between frames; an area's atlas is made again at its next view" );
+idCVar r_lightSetsLiveTarget( "r_lightSetsLiveTarget", "0", CVAR_RENDERER | CVAR_BOOL, "the live atlas's texture ( decision 38 ( c ) ): 0 = written by the compute program and sampled only, resting as a shader resource between frames ( the default: as a render target every live atlas changed state twice a frame, which the forward pass paid ); 1 = a render target too ( as built before ); an area's atlas is made again at its next view" );
 idCVar r_lightSetsZeroBaked( "r_lightSetsZeroBaked", "1", CVAR_RENDERER | CVAR_BOOL, "1 = an area whose every light set's weight is 0 ( its set lamps off ) draws its baked atlas, which the live copy then equals ( decision 38 ( a ) ); 0 = the live copy still ( the test of that equality, gate 4 )" );
 
 static const int LIGHTSETS_FILE_MAGIC = ( 'L' << 24 ) | ( 'S' << 16 ) | ( 'E' << 8 ) | 'T';
@@ -665,7 +665,7 @@ static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
 		area.liveImages[0] = NULL;
 		area.liveImages[1] = NULL;
 		area.liveMade = false;
-		area.liveTarget = true;
+		area.liveTarget = false;
 		area.gpuFailed = false;
 	}
 	lsw->lightsDirty = true;
@@ -1554,9 +1554,9 @@ static nvrhi::BufferHandle R_LightSetsBuffer( int bytes, int stride, const char*
 // them exists ( review 1 ); the tiles and terms go up at once
 static bool R_LightSetsMakeLive( lightSetArea_t& area, const idVec2i& res, textureUsage_t usage, bool target, nvrhi::ICommandList* commandList )
 {
-	// the area's image object ( R_LightSetsAreaUpload ) gets its texture, a UAV: as built a render target too ( idImage keeps its
-	// state as a render target between frames ); at r_lightSetsLiveTarget 0 sampled only, resting as a shader resource
-	// ( Image_NVRHI.cpp; decision 38 ( c ) )
+	// the area's image object ( R_LightSetsAreaUpload ) gets its texture, a UAV sampled only, resting as a shader resource
+	// between frames ( Image_NVRHI.cpp; decision 38 ( c ) ); at r_lightSetsLiveTarget 1 a render target too, as built before
+	// ( idImage keeps such a one as a render target between frames: two state changes a frame the forward pass paid )
 	idImage* live = area.liveImages[( usage == TD_R11G11B10F ) ? 1 : 0];
 	area.live = live;
 	if( live == NULL )
