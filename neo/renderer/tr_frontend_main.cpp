@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "RenderCommon.h"
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
+#include "RenderWorld_bounce.h"		// TRACK J ( WP-J30 )
 
 // TRACK J ( WP-J17 ): the projection's centre offsets ( GLMatrix.cpp ), for the cascades' split radius ( R_SetupSplitFrustums )
 extern idCVar r_centerX;
@@ -1276,6 +1277,12 @@ void R_RenderView( viewDef_t* parms )
 
 	// wait for any shadow volume jobs from the previous frame to finish
 	tr.frontEndJobList->Wait();
+
+	// ---- TRACK J ( WP-J30, WP-J31 ): the main view's bounce rays and points, serial: no front-end job runs here and the game's
+	// tic is over ( the game's trace reads its clip world ); the points go into the light grid with WP-J29's live atlases ----
+	const bounceFrame_t* bounceFrame = R_BounceCastView( tr.viewDef );
+	( void )bounceFrame;		// not written into the grid before WP-J29's live atlas is on this branch
+	// ---- END TRACK J ----
 
 	// RB: render worldspawn geometry to the software culling buffer
 	R_FillMaskedOcclusionBufferWithModels( tr.viewDef );
