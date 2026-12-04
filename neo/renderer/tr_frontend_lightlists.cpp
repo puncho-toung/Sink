@@ -805,7 +805,7 @@ static uint32 R_LightListRecordFlags( const viewLight_t* vLight, bool emitterDeb
 	const bool oneStage = shader->GetNumStages() == 1 || colorEmitter;
 	const bool emitter = R_LightUsesEmitterPath( vLight );	//puncho - reconcile: emitter in place of the math light
 	bool defaults = false;
-	if( oneStage )
+	if( oneStage && !emitter )		// TRACK J ( WP-J26, Neon's review 3 ): an emitter is never a default-texture light, and at 1 may have any stage count
 	{
 		// D39: the default textures of the light's own kind, by image pointer, projection and falloff both. The two
 		// default shaders share one projection image, so only the falloff tells them apart, and a projected light

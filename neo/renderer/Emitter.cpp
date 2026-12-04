@@ -301,11 +301,13 @@ static void EM_ParseBlock( const idDict* args, emitterData_t* e, bool allKeys )
 
 	// TRACK J ( WP-J26 ): every emitter reads it, whatever its shape. A value outside 0 to 2 is 0, warned; the material's
 	// refusal is EM_ResolveTextureMaterial's, which needs the decl manager
-	const int textureMode = args->GetInt( "emit_texture", "0" );
+	const char* textureText = args->GetString( "emit_texture", "" );
+	const int textureMode = atoi( textureText );
 	e->textureMode = ( byte )( ( textureMode >= EMT_OWN && textureMode < EMT_COUNT ) ? textureMode : EMT_OWN );
-	if( textureMode != e->textureMode )
+	if( textureText[0] != '\0' && ( textureMode != e->textureMode || !idStr::IsNumeric( textureText ) ) )
 	{
-		idLib::Warning( "light '%s': %s '%s' not recognized; using '%d'", args->GetString( "name" ), "emit_texture", args->GetString( "emit_texture" ), EMT_OWN );
+		idLib::Warning( "light '%s': %s '%s' not recognized; using '%d'", args->GetString( "name" ), "emit_texture", textureText, EMT_OWN );
+		e->textureMode = EMT_OWN;
 	}
 	// TRACK J end
 

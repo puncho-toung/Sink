@@ -546,13 +546,9 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	{
 		// one colour stage, no condition, no texture matrix; chosen here and not in the renderer, so
 		// the redundant-update test compares the same shader on every update
-		renderLight->shader = declManager->FindMaterial( "lights/defaultPointLight", false );
 		// TRACK J ( WP-J26 ): at emit_texture 1 the light's own material gives the colour ( its images are never sampled ); a name
-		// that does not resolve keeps the default above, never NULL
-		if( emitterTexture != NULL )
-		{
-			renderLight->shader = emitterTexture;
-		}
+		// that does not resolve takes the default, never NULL
+		renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( "lights/defaultPointLight", false );
 
 		// target, right, up, start and end were never read ( EC-01 ), so they are still the memset's
 		// zero; light_radius and light_center are read here and only here ( a spot reads no centre )

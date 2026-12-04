@@ -813,11 +813,7 @@ static void ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t* rend
 	}
 	else
 	{
-		renderLight->shader = declManager->FindMaterial( "lights/defaultPointLight", false );
-		if( emitterTexture != NULL )
-		{
-			renderLight->shader = emitterTexture;		// TRACK J ( WP-J26 ): emit_texture 1, as the game's parse
-		}
+		renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( "lights/defaultPointLight", false );		// TRACK J ( WP-J26 ): emit_texture 1, as the game's parse
 
 		// R_DeriveLightData ( renderlight.cpp ) builds a spot's cone from the range and the block
 		idVec3 radius;
