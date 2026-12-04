@@ -126,4 +126,10 @@ void	R_MediaLayerSetNoiseOffset( const double x, const double y );
 // tail or softness and the floor's softness, the density share ( the fallback box's gate: r_fieldFog 0 reads the same at rest )
 double	R_MediaLayerDensityAt( const mediaLayerCore_t& layer, const double p[3] );
 
+// lane L S1 ( the second review's Proposal 1 ( a ) ): the closed form of a box layer at its mean shape with no penumbra, rim or density
+// slot ( the self-shadow's blanket and plain boxes ), its edge noise the line clamp( noise0 + noise1 t, 0, 1 ) along p0 -> p1 ( 0.5, 0:
+// the mean shape; a tilted line: the billows' tangent plane ); w the softness, tail the ceiling's, reachRoot the GPU's look1.z
+double	R_MediaLayerSlabDepth( const mediaLayerCore_t& layer, const double p0[3], const double p1[3], const double w, const double tail,
+							   const double reachRoot, const double noise0, const double noise1 );
+
 #endif // !__MEDIALAYERS_H__

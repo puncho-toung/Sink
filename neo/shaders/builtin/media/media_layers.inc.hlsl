@@ -27,7 +27,7 @@
 #ifndef ML_MAX_STEPS
 #define ML_MAX_STEPS	16			// the step rule's cap: 4 for a short piece of a ray, 16 for a long segment ( a kernel of short pieces defines 4 first, M1b )
 #endif
-#define ML_MAX_KNOTS	16			// a box's ten rim kinks; a lying capsule's two borders and five crossings a region
+#define ML_MAX_KNOTS	16			// a box's ten rim kinks and four penumbra band edges ( lane L S1, ML_BAND_KNOTS ); a lying capsule's two borders and seven crossings a region
 // review L-12: the array of this size holds the knots alone ( the even steps are merged as the march goes, M1b ), and the CPU twin
 // keeps 24 of them ( MediaLayers.cpp, ML_MAX_KNOTS ): at most 24 here, where 16 steps made it 33 floats live across the march in
 // the look and field kernels. The kernels of 4 steps keep their 21 ( their blobs do not change )
@@ -73,6 +73,14 @@ static float	g_MediaTail = 0.0;					// the tail of the layer in work ( a box's; 
 #define ML_TOL( v )	( ( v ) * g_MediaTolScale )
 #else
 #define ML_TOL( v )	( v )
+#endif
+
+#if MEDIA_LAYERS_BILLOW
+// lane L S1 ( the billows, the second review's Proposal 2 ): in the self-shadow the edge noise of the layer whose top is shaded is the
+// noisy top's tangent plane at the shadow's start ( the field kernel's read ), clamped to the noise's range: n( x, y ) = saturate( n0 +
+// grad . ( ( x, y ) - anchor ) ) in the volume's frame. It rides in the density slots' lanes, which the self-shadow's mean shape leaves
+// unused ( Neon's review: no static state across the light loop ): shape1.xy the anchor, shape1.z n0, shape2.xy the gradient
+#define MEDIA_NOISE_PLANE	6
 #endif
 
 #if MEDIA_LAYERS_LOOK
@@ -226,6 +234,12 @@ bool MediaLayerRimByHeight( mediaLayerCore_t L )
 float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 {
 	const uint t3 = uint( L.noise3.x );
+#if MEDIA_LAYERS_BILLOW
+	if( t3 == MEDIA_NOISE_PLANE )
+	{
+		return saturate( L.shape1.z + dot( L.shape2.xy, float2( x, y ) - L.shape1.xy ) );
+	}
+#endif
 	if( t3 == MEDIA_NOISE_TEST )
 	{
 		return MediaLayerNoise( x, y, L.edge.z, L.edge.w, width );
@@ -241,6 +255,16 @@ float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 	return MediaSlotNoise( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ), MediaLayerSeed( L ), width );
 #endif
 }
+
+#if MEDIA_LAYERS_FIELD && FROXEL_MEDIA_BILLOWS
+// lane L S1 ( the billows ): a top noise's n and its gradient ( per unit of the volume's frame ) at a plan point, cut at width: the
+// same field as MediaLayerEdgeNoise's ( the blanket's world origin, the drift ); w 1 where it holds ( an fBm top ), else 0. The billows'
+// field kernel alone ( froxel_media_layers_field_billows.cs.hlsl )
+float4 MediaLayerEdgeNoiseGrad( mediaLayerCore_t L, float x, float y, float width )
+{
+	return MediaSlotNoiseGrad( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ) + g_MediaNoiseOffset - float2( L.info.w, 0.0 ), MediaLayerSeed( L ), width );
+}
+#endif
 
 #if MEDIA_LAYERS_LOOK
 // the look bite: the emitter's falloff curves ( emitter.inc.hlsl EMFalloffCurve, k = 4 ) on s, 0 at the outline, 1 inside the band
@@ -822,6 +846,17 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 	const int kind = int( L.shape.x );
 	const float3 seg = b - a;
 	const float rim = L.edge2.y;
+#if MEDIA_LAYERS_BILLOW
+	if( uint( L.noise3.x ) == MEDIA_NOISE_PLANE )
+	{
+		// lane L S1 ( Neon's review ): the billows' plane meets the noise's range at two lines: steps end there, so the march does not
+		// smear the clamped plane over a long step
+		const float nA = L.shape1.z + dot( L.shape2.xy, a.xy - L.shape1.xy );
+		const float dn = dot( L.shape2.xy, seg.xy );
+		MediaLayerAddLinearKnot( ts, count, nA, dn );
+		MediaLayerAddLinearKnot( ts, count, nA - 1.0, dn );
+	}
+#endif
 	if( kind == MEDIA_SHAPE_BOX )
 	{
 		if( rim > 0.0 )
@@ -841,8 +876,35 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 				MediaLayerAddLinearKnot( ts, count, sx * a.x - sy * a.y - ( e.x - e.y ), sx * seg.x - sy * seg.y );
 			}
 		}
+#if MEDIA_LAYERS_LOOK && ML_BAND_KNOTS
+		// lane L S1 ( review 2, finding 4 ): the penumbra bands' inner edges, where the sides' falloff reaches 1: steps end there, so a
+		// long ray ( the self-shadow's ) does not smear the band over a step of several bands ( MediaLayerSides: d = e - |x| = pen e ).
+		// ML_BAND_KNOTS: the self-shadow forms alone ( froxel_inject_shadow.cs.hlsl ); the field and look kernels' pieces are a slice long
+		// ( the S1 review's finding 4 )
+		if( L.look0.x > 0.0 && L.look0.x <= 1.0 )
+		{
+			const float bx = e.x - L.look0.x * e.x;		// 0 at a penumbra of 1: the falloff's kink at the middle
+			MediaLayerAddLinearKnot( ts, count, a.x - bx, seg.x );
+			MediaLayerAddLinearKnot( ts, count, a.x + bx, seg.x );
+		}
+		if( L.look0.y > 0.0 && L.look0.y <= 1.0 )
+		{
+			const float by = e.y - L.look0.y * e.y;
+			MediaLayerAddLinearKnot( ts, count, a.y - by, seg.y );
+			MediaLayerAddLinearKnot( ts, count, a.y + by, seg.y );
+		}
+#endif
 		return;
 	}
+#if MEDIA_LAYERS_LOOK && ML_BAND_KNOTS
+#define ML_KNOT_RADII	3		// lane L S1: the zone border, the rim's band and the penumbra's band
+#define ML_KNOT_NEAREST	6		// the nearest approach's candidate, after two a radius
+#define ML_KNOT_CANDS	7
+#else
+#define ML_KNOT_RADII	2
+#define ML_KNOT_NEAREST	4
+#define ML_KNOT_CANDS	5
+#endif
 	int numRegions = 1;
 	float regionX[3] = { 0.0, 0.0, 0.0 };
 	if( kind == MEDIA_SHAPE_CAPSULE_X )
@@ -865,8 +927,23 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 			continue;
 		}
 		const mediaLayerLine_t fr = MediaLayerLineFrame( P0, Q );
+#if MEDIA_LAYERS_LOOK && ML_BAND_KNOTS
+		float cand[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
+		float radii[3] = { -1.0, -1.0, -1.0 };
+		// lane L S1 ( review 2, finding 4 ): the penumbra band's inner edge, |P| = 1 - pen ( MediaLayerSides: the inset over the scale
+		// is 1 - |P| in the region's unit frame, on an ellipsoid, a standing capsule and a lying capsule's end and middle alike )
+		if( L.look0.x > 0.0 && L.look0.x < 1.0 )
+		{
+			radii[2] = 1.0 - L.look0.x;
+		}
+		if( L.look0.x > 0.0 )
+		{
+			cand[ML_KNOT_NEAREST] = -fr.s0 / fr.qn;		// the nearest approach, where a chord inside the band meets its falloff's peak ( Neon's review )
+		}
+#else
 		float cand[5] = { -1.0, -1.0, -1.0, -1.0, -1.0 };
 		float radii[2] = { -1.0, -1.0 };
+#endif
 		if( A > 0.0 )
 		{
 			const float st = ( 0.5 * A - reg.h0 ) / reg.ezp;
@@ -891,10 +968,10 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 			{
 				radii[1] = 1.0 - rim / scale;							// |P| at the band's inner edge
 			}
-			cand[4] = -fr.s0 / fr.qn;									// the nearest approach
+			cand[ML_KNOT_NEAREST] = -fr.s0 / fr.qn;						// the nearest approach
 		}
 		[unroll]
-		for( int k = 0; k < 2; k++ )
+		for( int k = 0; k < ML_KNOT_RADII; k++ )
 		{
 			if( radii[k] > 0.0 && fr.h < radii[k] )
 			{
@@ -904,7 +981,7 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 			}
 		}
 		[unroll]
-		for( int j = 0; j < 5; j++ )
+		for( int j = 0; j < ML_KNOT_CANDS; j++ )
 		{
 			const float t = cand[j];
 			if( t > 0.0 && t < 1.0 && MediaLayerRegion( L, a.x + t * seg.x ).index == reg.index )
@@ -1452,6 +1529,183 @@ float MediaLayerOpticalDepth( mediaLayerCore_t L, float3 p0, float3 p1, int maxS
 {
 	float2 occupied;
 	return MediaLayerOpticalDepthSpan( L, p0, p1, maxSteps, footprintH, footprintV, thicknessScale, stepInfo, occupied );
+}
+
+/*
+	Lane L S1 ( the second review's Proposal 1 ( a ) ): A PLAIN SLAB IN CLOSED FORM. A box layer at its mean shape with no penumbra,
+	rim, outline noise or density slot has the same floor and ceiling at every plan point ( MediaLayerRegion gives a box no dome,
+	MediaLayerChartStep linear surfaces ): its density depends on the height alone. The self-shadow takes such a layer ( the map's
+	blanket, a plain box ) here, not through the step march.
+
+	MediaLayerSlabEdge: the integral over t in [ 0, 1 ] of R( l0 + l1 t ), x = l0 + l1 t a surface's height less the ray's: R the
+	softness ramp clamp( x / w + 1/2, 0, 1 ) ( w = 0: the step x > 0 ), or with a tail ( a ceiling's, tail > 0 ) 1 for x >= 0,
+	exp( x / tail ) down to its end at x = -5.54 tail, 0 past it. Cut at its two kinks; on each piece R is constant, linear or the
+	exponential, closed at the piece's middle ( MediaLayerRampIntegral's and MediaLayerTailIntegral's own forms, m = 1 ).
+*/
+float MediaLayerSlabEdge( float l0, float l1, float w, float tail )
+{
+	const float2 kink = ( tail > 0.0 ) ? float2( -5.54 * tail, 0.0 ) : float2( -0.5 * w, 0.5 * w );
+	float2 r = float2( 1.0, 1.0 );
+	if( l1 != 0.0 )
+	{
+		const float2 k = ( kink - l0 ) / l1;
+		r = saturate( float2( min( k.x, k.y ), max( k.x, k.y ) ) );
+	}
+	float acc = 0.0;
+	float pa = 0.0;
+	[unroll]
+	for( int i = 0; i < 3; i++ )
+	{
+		const float pb = ( i < 2 ) ? r[i] : 1.0;
+		const float du = pb - pa;
+		if( du > 0.0 )
+		{
+			const float xm = l0 + l1 * ( 0.5 * ( pa + pb ) );
+			float part;
+			if( tail > 0.0 )
+			{
+				part = du;
+				if( xm < -5.54 * tail )
+				{
+					part = 0.0;
+				}
+				else if( xm < 0.0 )
+				{
+					const float z = 0.5 * l1 * du / tail;
+					const float az = abs( z );
+					float s0;
+					if( az > 0.2 )
+					{
+						s0 = ( 1.0 - exp( -2.0 * az ) ) / ( 2.0 * az );
+					}
+					else
+					{
+						s0 = 1.0 - az * ( 1.0 - az * ( ( 2.0 / 3.0 ) - az * ( ( 1.0 / 3.0 ) - az * ( ( 2.0 / 15.0 ) - az * ( 2.0 / 45.0 ) ) ) ) );
+					}
+					const float top = min( max( l0 + l1 * pa, l0 + l1 * pb ), 0.0 ) / tail;
+					part = clamp( exp( top ) * du * s0, 0.0, du );
+				}
+			}
+			else
+			{
+				part = ( w > 0.0 ) ? du * saturate( xm / w + 0.5 ) : ( ( xm > 0.0 ) ? du : 0.0 );
+			}
+			acc += part;
+			pa = pb;
+		}
+	}
+	return acc;
+}
+
+/*
+	MediaLayerSlabDepth: the optical depth ( the core's units: density share times length ) of such a layer along p0 -> p1. w the
+	softness ( the caller's widened one ), tail the ceiling's ( 0 none ), reachRoot 1 where the edge noise keeps its full reach to the
+	outline ( look1.z: its amount scales with the root of the thickness share ), noiseLine the edge noise along the segment as a line,
+	n( t ) = clamp( noiseLine.x + noiseLine.y t, 0, 1 ): ( 0.5, 0 ) is the mean shape ( MediaLayerEdgeNoise of a layer without a noise ), a
+	tilted line the billows' tangent plane. The segment is clipped to the layer's height range as the core clips it, cut where the
+	noise line meets 0 and 1; on each piece both surfaces are linear, and the ceiling's integral less the floor's is clamped at 0 where
+	the slab has a thickness ( a piece the line tears is cut where the ceiling meets the floor ), as MediaLayerStepIntegral takes a piece. Exact against the core's march of the same
+	mean shape ( the twin's R_MediaLayerSlabDepth against R_MediaLayerOpticalDepth, mediaLayersTest )
+*/
+float MediaLayerSlabDepth( mediaLayerCore_t L, float3 p0, float3 p1, float w, float tail, float reachRoot, float2 noiseLine )
+{
+	if( L.span.y <= L.span.x && L.edge.x == 0.0 && L.edge.y == 0.0 )
+	{
+		return 0.0;
+	}
+	const float reach = 0.5 * max( L.edge.x, L.edge.y ) * ( 1.0 + 2.0 * abs( L.edge2.x ) ) + 0.5 * w + 1e-3 + 5.54 * tail;
+	const float3 hi = L.shape.yzw + float3( 0.0, 0.0, reach );
+	const float3 tt = MediaLayerClipBox( p0, p1, -hi, hi );
+	if( tt.z <= 0.0 )
+	{
+		return 0.0;
+	}
+	const float3 a = p0 + tt.x * ( p1 - p0 );
+	const float3 seg = ( p0 + tt.y * ( p1 - p0 ) ) - a;
+	// the surfaces as MediaLayerAt makes them on a box: c0 = ez, the noise n less one half plus the bias, times the reach's share
+	const float c0 = L.shape.w;
+	const float span = 2.0 * c0;
+	const float cBase = -c0 + L.span.y * span;
+	const float fBase = -c0 + L.span.x * span;
+	float q = 0.0;
+	if( L.edge.x != 0.0 || L.edge.y != 0.0 )
+	{
+		const float share = saturate( span / ( L.edge.x + L.edge.y ) );
+		q = ( reachRoot > 0.5 ) ? sqrt( share ) : share;
+	}
+	// the noise line on the clipped segment, and where it meets 0 and 1
+	const float nA = noiseLine.x + noiseLine.y * tt.x;
+	const float dn = noiseLine.y * ( tt.y - tt.x );
+	if( dn == 0.0 )
+	{
+		// a level noise line ( the mean shape, every layer without the billows' plane ): one piece of constant thickness ( part 1's form,
+		// the timing's fast path: the general one below costs the self-shadow ~27 us in the blanket's view )
+		const float n = saturate( nA ) - 0.5 + L.edge2.x;
+		const float c = cBase + L.edge.x * q * n;
+		const float f = fBase - L.edge.y * q * n;
+		if( c - f <= 0.0 )
+		{
+			return 0.0;
+		}
+		const float ic = MediaLayerSlabEdge( c - a.z, -seg.z, w, tail );
+		const float jf = MediaLayerSlabEdge( f - a.z, -seg.z, w, 0.0 );
+		return L.span.z * length( seg ) * max( ic - jf, 0.0 );
+	}
+	float2 cuts = float2( 1.0, 1.0 );
+	if( dn != 0.0 )
+	{
+		const float2 k = ( float2( 0.0, 1.0 ) - nA ) / dn;
+		cuts = saturate( float2( min( k.x, k.y ), max( k.x, k.y ) ) );
+	}
+	float acc = 0.0;
+	float u0 = 0.0;
+	[loop]		// a loop, not three copies of two edge integrals ( the self-shadow inject's registers )
+	for( int i = 0; i < 3; i++ )
+	{
+		const float u1 = ( i < 2 ) ? cuts[i] : 1.0;
+		if( u1 > u0 )
+		{
+			const float2 n = saturate( nA + dn * float2( u0, u1 ) ) - 0.5 + L.edge2.x;
+			float2 c = cBase + L.edge.x * q * n;
+			float2 f = fBase - L.edge.y * q * n;
+			// the tear ( the ceiling under the floor ), as MediaLayerStepIntegral takes it: c - f is linear on the piece; its part where
+			// c > f is kept ( Neon's review of S1: a tilted line can tear a thin slab part of the way )
+			const float2 g = c - f;
+			float2 uu = float2( u0, u1 );
+			if( g.x > 0.0 || g.y > 0.0 )
+			{
+				if( g.x < 0.0 || g.y < 0.0 )
+				{
+					const float sTear = g.x / ( g.x - g.y );
+					const float uTear = clamp( lerp( u0, u1, sTear ), u0, u1 );		// Neon's second review: never past the piece by rounding
+					const float cTear = lerp( c.x, c.y, sTear );
+					const float fTear = lerp( f.x, f.y, sTear );
+					if( g.x <= 0.0 )
+					{
+						uu.x = uTear;
+						c.x = cTear;
+						f.x = fTear;
+					}
+					else
+					{
+						uu.y = uTear;
+						c.y = cTear;
+						f.y = fTear;
+					}
+				}
+				if( uu.y > uu.x )
+				{
+					const float dz = seg.z * ( uu.y - uu.x );
+					const float z0 = a.z + seg.z * uu.x;
+					const float ic = MediaLayerSlabEdge( c.x - z0, ( c.y - c.x ) - dz, w, tail );
+					const float jf = MediaLayerSlabEdge( f.x - z0, ( f.y - f.x ) - dz, w, 0.0 );
+					acc += ( uu.y - uu.x ) * max( ic - jf, 0.0 );
+				}
+			}
+			u0 = u1;
+		}
+	}
+	return L.span.z * length( seg ) * acc;
 }
 
 #endif // MEDIA_LAYERS_INC_HLSL

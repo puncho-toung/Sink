@@ -225,10 +225,12 @@ static void R_MediaSanitize( renderMedia_t& m )
 		l.bottom = R_MediaClamp( 0.0f, 1.0f, l.bottom );
 		l.top = R_MediaClamp( l.bottom, 1.0f, l.top );
 		l.density = R_MediaClamp( 0.0f, 64.0f, l.density );		// review S2-B12: the test key's density= is unbounded above
-		l.softness = Max( l.softness, 0.0f );
-		l.edgeTop = Max( l.edgeTop, 0.0f );
-		l.edgeBottom = Max( l.edgeBottom, 0.0f );
-		l.rim = Max( l.rim, 0.0f );
+		// lane L S1 ( the S1 review's finding 9 ): lengths bounded above as the tail is ( 4096 units ): a key of "1e39" parses to infinity,
+		// and the kernels' inf * 0 ( an amount times a share of 0 ) is NaN; NaN gives 0
+		l.softness = R_MediaClamp( 0.0f, 4096.0f, l.softness );
+		l.edgeTop = R_MediaClamp( 0.0f, 4096.0f, l.edgeTop );
+		l.edgeBottom = R_MediaClamp( 0.0f, 4096.0f, l.edgeBottom );
+		l.rim = R_MediaClamp( 0.0f, 4096.0f, l.rim );
 		l.interior = R_MediaClamp( 0.0f, 1.0f, l.interior );
 		l.noiseBias = R_MediaClamp( -0.5f, 0.5f, l.noiseBias );
 		l.element = idMath::ClampInt( -1, MAX_MEDIA_ELEMENTS - 1, l.element );
@@ -256,7 +258,7 @@ static void R_MediaSanitize( renderMedia_t& m )
 		l.penumbra[1] = R_MediaClamp( 0.0f, 1.0f, l.penumbra[1] );
 		l.falloff = idMath::ClampInt( 0, 2, l.falloff );
 		l.tail = ( l.tail > 1e-3f ) ? Min( l.tail, 4096.0f ) : 0.0f;		// no sub-millimetre tail ( Neon's review: 1 / tail )
-		l.outline = Max( l.outline, 0.0f );
+		l.outline = R_MediaClamp( 0.0f, 4096.0f, l.outline );		// lane L S1 ( finding 9 ): func_mediavolume's edge_noise sets it with the edge amounts
 		l.outlineCell = Max( l.outlineCell, 1.0f );
 		l.rimNoise = idMath::ClampInt( 0, 1, l.rimNoise );
 		l.topNoise = ( m.placement != MEDIA_PLACEMENT_NONE && l.topNoise != 0 && l.edgeTop > 0.0f ) ? 1 : 0;		// WP-B1b: a placement's alone
@@ -279,6 +281,42 @@ static void R_MediaSanitize( renderMedia_t& m )
 	if( !finite )
 	{
 		m.numLayers = 0;
+	}
+	else
+	{
+		// lane L S1 ( the S1 review's finding 8 ): the kernels take the frame's rows as unit axes at right angles ( MediaVolumeFrame, the
+		// self-shadow's winner cull ). A mapper's "rotation" with a scaled or skewed row ( rows up to 2 pass the test above ) made every
+		// kernel draw the volume squashed or stretched along that row ( by 1 / its length ) inside bounds the CPU grew by its length, and the
+		// winner cull skip winners whose outline the lamp's segment meets ( their hole then kept the blanket's shadow: darker ). Such a frame
+		// is made orthonormal: its up row's direction kept, the first row put at right angles to it, the second their cross product; the
+		// volume keeps its extents ( the brush or "size" ). A frame orthonormal to 1e-4 keeps its bits ( a rotation in float, angles= )
+		bool orthonormal = true;
+		for( int i = 0; i < 3; i++ )
+		{
+			for( int j = i; j < 3; j++ )
+			{
+				orthonormal = orthonormal && idMath::Fabs( ( m.axis[i] * m.axis[j] ) - ( ( i == j ) ? 1.0f : 0.0f ) ) <= 1e-4f;
+			}
+		}
+		if( !orthonormal )
+		{
+			idVec3 z = m.axis[2];
+			if( z.LengthSqr() < 1e-12f )
+			{
+				z.Set( 0.0f, 0.0f, 1.0f );		// no up row: the world's
+			}
+			z.Normalize();
+			idVec3 x = m.axis[0] - ( m.axis[0] * z ) * z;
+			if( x.LengthSqr() < 1e-12f )
+			{
+				idVec3 y;
+				z.NormalVectors( x, y );		// the first row along the up row, or none: any at right angles
+			}
+			x.Normalize();
+			m.axis[0] = x;
+			m.axis[1] = z.Cross( x );
+			m.axis[2] = z;
+		}
 	}
 	if( m.shape == MEDIA_SHAPE_CAPSULE_X )
 	{

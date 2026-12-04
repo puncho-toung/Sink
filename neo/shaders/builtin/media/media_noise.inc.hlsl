@@ -163,6 +163,49 @@ float MediaSlotNoise( float4 kind, float4 shape, float2 q, uint seed, float widt
 	return saturate( n + shape.w );
 }
 
+/*
+	Lane L S1 ( the billows, the second review's Proposal 2 ): an fBm slot's n and its gradient at q ( per unit of q ), the same sum as
+	MediaSlotNoise's ( MediaNoiseOctaves of MEDIA_NOISE_FBM, then n + bias saturated ): each octave's 0.5 + 0.5 v adds 0.5 f grad v
+	where it is not clamped, times its amplitude and fade; the gradient is 0 where the sum or the bias clamps it. x n, yz the gradient,
+	w 1 for an fBm slot; any other kind gives ( 0.5, 0, 0, 0 ) ( the caller keeps the mean top )
+*/
+float4 MediaSlotNoiseGrad( float4 kind, float4 shape, float2 q, uint seed, float width )
+{
+	if( uint( kind.x ) != MEDIA_NOISE_FBM )
+	{
+		return float4( 0.5, 0.0, 0.0, 0.0 );
+	}
+	const uint octaves = clamp( uint( kind.z ), 1u, 8u );
+	const float frequency = shape.x;
+	const float wanted = clamp( log2( 1.0 / max( frequency * 2.0 * width, 1e-6 ) ) + 1.0, 0.0, float( octaves ) );
+	float sum = 0.0;
+	float2 grad = float2( 0.0, 0.0 );
+	float total = 0.0;
+	float amplitude = 1.0;
+	float f = frequency;
+	for( uint o = 0; o < octaves; o++ )
+	{
+		total += amplitude;
+		const float fade = saturate( wanted - float( o ) );
+		if( fade > 0.0 )
+		{
+			const float3 g = MediaGradientNoise( q * f, seed + o );
+			const float v = 0.5 + 0.5 * g.x;
+			sum += amplitude * fade * ( saturate( v ) - 0.5 );
+			if( v > 0.0 && v < 1.0 )
+			{
+				grad += ( amplitude * fade * 0.5 * f ) * g.yz;
+			}
+		}
+		amplitude *= shape.y;
+		f *= 2.0;
+	}
+	const float inner = 0.5 + sum / max( total, 1e-6 );
+	const float outer = saturate( inner ) + shape.w;
+	const bool open = inner > 0.0 && inner < 1.0 && outer > 0.0 && outer < 1.0;
+	return float4( saturate( outer ), open ? grad / max( total, 1e-6 ) : float2( 0.0, 0.0 ), 1.0 );
+}
+
 // slots 1 and 2 ( density ) applied in order from v = 1, V4's operations; a curl slot warps the point the next reads
 float MediaDensitySlots( float4 kind1, float4 shape1, float4 kind2, float4 shape2, float2 q, uint seed, float width )
 {
