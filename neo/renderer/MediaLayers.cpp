@@ -52,8 +52,9 @@ static const int	ML_MAX_STEPS		= 64;		// the step rule's cap, whatever the calle
 static const int	ML_MAX_KNOTS		= 24;		// a box's ten rim kinks; a lying capsule's two borders and five crossings a region
 static const int	ML_MAX_CUTS			= 8;		// a piece's two ends and four roots; a step's two ends and two tear roots
 // lane L S1 ( the S1 review's finding 4 ): the march's knots at a penumbra band's inner edge, as the GPU's ML_BAND_KNOTS: the self-shadow
-// forms take them ( froxel_inject_shadow.cs.hlsl ). The twin follows the field and look kernels ( fogProbe, mediaLayersTest )
-#define ML_BAND_KNOTS		1
+// forms alone take them ( froxel_inject_shadow.cs.hlsl ). The twin follows the field and look kernels ( fogProbe, mediaLayersTest ), which
+// do not: 0. 1 gives a twin of the self-shadow's march
+#define ML_BAND_KNOTS		0
 
 // the layer as the march evaluates it: the softness widened by the vertical footprint, each noise cut by the step rule
 struct mediaLayerWork_t
