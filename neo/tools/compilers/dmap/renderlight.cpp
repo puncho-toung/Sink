@@ -295,7 +295,7 @@ void R_DeriveLightData( idRenderLightLocal* light )
 	// So lightCarve carves an emitter by the volume the engine gives it: an omni by the box round its
 	// bulb, a spot by its culling frustum from the bulb plane to the range. A sun is a parallel light
 	// and takes the path below, as in the engine
-	if( light->parms.emitter.enabled && light->parms.emitter.shape != EM_SUN )
+	if( EM_ShadesAsEmitter( light->parms.emitter ) && light->parms.emitter.shape != EM_SUN )		// TRACK J ( WP-J26 ): 2 carves as a texture light
 	{
 		const emitterData_t& em = light->parms.emitter;
 		const bool isSpot = ( em.shape == EM_SPOT );

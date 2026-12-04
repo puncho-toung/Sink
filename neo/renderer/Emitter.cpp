@@ -86,7 +86,8 @@ static const char* const emKeys[] =
 	"emit_effect",
 	"emit_effect_speed",
 	"emit_effect_amount",
-	"emit_effect_phase"
+	"emit_effect_phase",
+	"emit_texture"		// TRACK J ( WP-J26 )
 };
 
 static const int EM_NUM_SHAPES = EM_SUN + 1;
@@ -298,6 +299,16 @@ static void EM_ParseBlock( const idDict* args, emitterData_t* e, bool allKeys )
 
 	e->energyClamp = args->GetBool( "emit_clamp", "1" );
 
+	// TRACK J ( WP-J26 ): every emitter reads it, whatever its shape. A value outside 0 to 2 is 0, warned; the material's
+	// refusal is EM_ResolveTextureMaterial's, which needs the decl manager
+	const int textureMode = args->GetInt( "emit_texture", "0" );
+	e->textureMode = ( byte )( ( textureMode >= EMT_OWN && textureMode < EMT_COUNT ) ? textureMode : EMT_OWN );
+	if( textureMode != e->textureMode )
+	{
+		idLib::Warning( "light '%s': %s '%s' not recognized; using '%d'", args->GetString( "name" ), "emit_texture", args->GetString( "emit_texture" ), EMT_OWN );
+	}
+	// TRACK J end
+
 	// a sun has no falloff curve ( G0 section 5 ), so its three curve keys are not read. The start's
 	// upper limit (range - 1) is applied where the range is known, in the renderer, because scripts and
 	// snapshots change the radius after spawn
@@ -455,7 +466,62 @@ void EM_WriteToDict( idDict* args, const emitterData_t& e, bool deleteWhenDisabl
 	EM_SetFloat( args, "emit_effect_speed", e.effectSpeed );
 	EM_SetFloat( args, "emit_effect_amount", e.effectAmount );
 	EM_SetFloat( args, "emit_effect_phase", e.effectPhase );
+
+	// TRACK J ( WP-J26 ): written only where it is not its default and removed where it is, so an emitter saved today writes the
+	// text it wrote before the key existed
+	if( e.textureMode != EMT_OWN )
+	{
+		args->SetInt( "emit_texture", idMath::ClampInt( EMT_OWN, EMT_COUNT - 1, e.textureMode ) );
+	}
+	else
+	{
+		args->Set( "emit_texture", DELETE_VAL );
+	}
+	// TRACK J end
 }
+
+// ---- TRACK J ( WP-J26 ): emit_texture's material ----
+/*
+================
+EM_TextureMaterialRefused
+
+A fog, blend or ambient light material cannot be an emitter's: the interaction pass skips or re-routes such a light
+( RenderBackend.cpp's fog and blend passes, the light lists' record rule ), so at EMT_COLOR its colour would never reach the
+curve, and the converter sends those lights elsewhere ( WP-J22, WP-J23 ). NULL is not refused.
+================
+*/
+bool EM_TextureMaterialRefused( const idMaterial* material )
+{
+	return material != NULL && ( material->IsFogLight() || material->IsBlendLight() || material->IsAmbientLight() );
+}
+
+/*
+================
+EM_ResolveTextureMaterial
+
+After EM_ParseFromDict, by the game's parse and dmap's: the material of the "texture" key ( lights/squarelight1 when absent, as
+a texture light's ) when the block takes it, else NULL. A refused material sets the block back to EMT_OWN, warned, so the parse
+then reads the light as today's emitter. NULL also when the name does not resolve: the caller falls back as it would without it.
+================
+*/
+const idMaterial* EM_ResolveTextureMaterial( const idDict* args, emitterData_t* e )
+{
+	if( !EM_TakesLightTexture( *e ) )
+	{
+		return NULL;
+	}
+	const char* name = args->GetString( "texture", "lights/squarelight1" );
+	const idMaterial* material = declManager->FindMaterial( name, false );
+	if( EM_TextureMaterialRefused( material ) )
+	{
+		idLib::Warning( "light '%s': emit_texture %d refused: '%s' is a fog, blend or ambient light material; the emitter keeps its own colour",
+						args->GetString( "name" ), e->textureMode, name );
+		e->textureMode = EMT_OWN;
+		return NULL;
+	}
+	return material;
+}
+// ---- END TRACK J ----
 
 /*
 ================

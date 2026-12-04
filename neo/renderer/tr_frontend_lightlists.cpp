@@ -771,7 +771,10 @@ static uint32 R_LightListRecordFlags( const viewLight_t* vLight, bool emitterDeb
 	{
 		return 0;
 	}
-	for( int i = 0; i < shader->GetNumStages(); i++ )
+	// TRACK J ( WP-J26 ): an emitter at emit_texture 1 takes only the colours of its material's stages; no image of it is sampled,
+	// so a stage's texture matrix does not matter to it
+	const bool colorEmitter = R_LightUsesEmitterPath( vLight ) && vLight->lightDef->parms.emitter.textureMode == EMT_COLOR;
+	for( int i = 0; i < shader->GetNumStages() && !colorEmitter; i++ )
 	{
 		if( shader->GetStage( i )->texture.hasMatrix )
 		{
@@ -797,7 +800,9 @@ static uint32 R_LightListRecordFlags( const viewLight_t* vLight, bool emitterDeb
 
 	uint32 flags = ( vLight->pointLight ? RLF_POINT : 0 ) | ( vLight->parallel ? RLF_PARALLEL : 0 ) | ( vLight->isPrimarySun ? RLF_SUN : 0 );
 	// a record carries one colour, so only a light with one stage can be expressed by the loop
-	const bool oneStage = shader->GetNumStages() == 1;
+	// TRACK J ( WP-J26 ): at emit_texture 1 any number of stages: the interaction pass draws every stage that passes its condition
+	// through the same curve with white images, which is the sum of their colours, and R_LightListFlattenRecord sums them
+	const bool oneStage = shader->GetNumStages() == 1 || colorEmitter;
 	const bool emitter = R_LightUsesEmitterPath( vLight );	//puncho - reconcile: emitter in place of the math light
 	bool defaults = false;
 	if( oneStage )
@@ -919,9 +924,28 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 		else
 		{
 			const float lightScale = viewLightScale * vLight->cullFade;
+			// TRACK J ( WP-J26 ): an emitter at emit_texture 1 is the sum of every stage that passes: the interaction pass draws each
+			// through the same curve with white images. With one stage passing the sum is that stage's colour, bit for bit
+			float red = regs[ reg[0] ];
+			float green = regs[ reg[1] ];
+			float blue = regs[ reg[2] ];
+			if( ( flags & RLF_EMITTER ) != 0 && light->parms.emitter.textureMode == EMT_COLOR )
+			{
+				for( int s = stageNum + 1; s < shader->GetNumStages(); s++ )
+				{
+					const shaderStage_t* stage = shader->GetStage( s );
+					if( regs[ stage->conditionRegister ] == 0.0f )
+					{
+						continue;
+					}
+					red += regs[ stage->color.registers[0] ];
+					green += regs[ stage->color.registers[1] ];
+					blue += regs[ stage->color.registers[2] ];
+				}
+			}
 			// TRACK J ( WP-J10 ): w = the lamp ( 0 = a point, today ): its radius R, or on a parallel record sin of the sun's angular radius;
 			// the forward loop's representative point takes s = R / d, or w itself on RLF_PARALLEL
-			rec.color.Set( lightScale * regs[ reg[0] ], lightScale * regs[ reg[1] ], lightScale * regs[ reg[2] ], vLight->lampRadius );
+			rec.color.Set( lightScale * red, lightScale * green, lightScale * blue, vLight->lampRadius );
 		}
 	}
 	else

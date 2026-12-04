@@ -691,7 +691,9 @@ static void ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t* rend
 	// ( renderer/Emitter.cpp, compiled into rbdmap ). An emitter reads none of the five frustum vectors,
 	// so stale ones neither reject it nor shape it
 	EM_ParseFromDict( args, &renderLight->emitter );
-	const bool isEmitter = renderLight->emitter.enabled;
+	// TRACK J ( WP-J26 ): as the game's parse: emit_texture 1 and 2 take the "texture" material, 2 reads the texture light's keys
+	const idMaterial* emitterTexture = EM_ResolveTextureMaterial( args, &renderLight->emitter );
+	const bool isEmitter = EM_ShadesAsEmitter( renderLight->emitter );
 
 	gotTarget = gotUp = gotRight = false;
 	if( !isEmitter )
@@ -812,6 +814,10 @@ static void ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t* rend
 	else
 	{
 		renderLight->shader = declManager->FindMaterial( "lights/defaultPointLight", false );
+		if( emitterTexture != NULL )
+		{
+			renderLight->shader = emitterTexture;		// TRACK J ( WP-J26 ): emit_texture 1, as the game's parse
+		}
 
 		// R_DeriveLightData ( renderlight.cpp ) builds a spot's cone from the range and the block
 		idVec3 radius;
