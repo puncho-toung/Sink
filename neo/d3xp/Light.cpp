@@ -268,7 +268,8 @@ static unsigned int LightSetHashLook( unsigned int key, const idDict& args, cons
 }
 
 // from the spawn arguments alone ( rl: ParseSpawnArgsToRenderLight's result of the same args ), so that a load, after fades,
-// colour changes, damage or a break, gives the key the spawn gave
+// colour changes, damage or a break, gives the key the spawn gave; entityName is the map's name of the light ( the spawn
+// arguments' "name", which a script's setName leaves: Carbon's review of the fixes 3 ), the name the map's targets name
 static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const char* entityName )
 {
 	const idVec3 onColor( rl.shaderParms[SHADERPARM_RED], rl.shaderParms[SHADERPARM_GREEN], rl.shaderParms[SHADERPARM_BLUE] );
@@ -701,7 +702,7 @@ void idLight::UpdateChangeableSpawnArgs( const idDict* source )
 	//puncho end
 
 	gameEdit->ParseSpawnArgsToRenderLight( source ? source : &spawnArgs, &renderLight );
-	renderLight.bounceSet = LightBounceSetKey( source ? *source : spawnArgs, renderLight, name.c_str() );		// TRACK J ( WP-J29 ): an edit's key, from the parse just made
+	renderLight.bounceSet = LightBounceSetKey( source ? *source : spawnArgs, renderLight, ( source ? *source : spawnArgs ).GetString( "name", name.c_str() ) );		// TRACK J ( WP-J29 ): an edit's key, from the parse just made
 	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): its identity ( J29 review, Opus 1 )
 
 	//puncho start
@@ -940,7 +941,7 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	// time is spawn data, so it comes back from the restored spawnArgs instead of the constructor's 100
 	lightStyleFrameTime = spawnArgs.GetInt( "ls_frametime", "100" );
 	//puncho end
-	renderLight.bounceSet = LightBounceSetKey( spawnArgs, name.c_str() );		// TRACK J ( WP-J29 ): the spawn's key again
+	renderLight.bounceSet = LightBounceSetKey( spawnArgs, spawnArgs.GetString( "name", name.c_str() ) );		// TRACK J ( WP-J29 ): the spawn's key again
 	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): and its identity ( J29 review, Opus 1 )
 }
 
@@ -1020,7 +1021,7 @@ void idLight::Spawn()
 
 	// do the parsing the same way dmap and the editor do
 	gameEdit->ParseSpawnArgsToRenderLight( &spawnArgs, &renderLight );
-	renderLight.bounceSet = LightBounceSetKey( spawnArgs, renderLight, name.c_str() );		// TRACK J ( WP-J29 ): from the parse just made
+	renderLight.bounceSet = LightBounceSetKey( spawnArgs, renderLight, spawnArgs.GetString( "name", name.c_str() ) );		// TRACK J ( WP-J29 ): from the parse just made
 	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): its identity ( J29 review, Opus 1 )
 // jmarshall: Store the original light radius for the light style.
 	lightStyleBase = renderLight.lightRadius;
@@ -2321,15 +2322,15 @@ void idLight::Event_UpdateModelTarget()
 ================
 idLight::Event_SetName
 
-TRACK J ( WP-J29, Carbon's review of the fixes 3 ): a script's rename gives the light its light-set identity and key from the
-new name, as a load of a save would ( RestoreRenderLight ), so a new light given the old name later does not share an
-identity with this one
+TRACK J ( WP-J29, Carbon's review of the fixes 3 ): a script's rename gives the light its light-set identity from the new
+name, as a load of a save would ( RestoreRenderLight ), so a new light given the old name later does not share an identity
+with this one. Its key stays: a key reads the map's name ( the spawn arguments' ), so the light is found in its set by its
+place with its own key, and the load's warning does not take a map script's rename for an edit after the bake
 ================
 */
 void idLight::Event_SetName( const char* newname )
 {
 	SetName( newname );
-	renderLight.bounceSet = LightBounceSetKey( spawnArgs, name.c_str() );
 	renderLight.bounceId = LightBounceId( name.c_str() );
 	if( lightDefHandle != -1 )
 	{
