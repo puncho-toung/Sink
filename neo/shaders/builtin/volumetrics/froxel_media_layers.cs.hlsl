@@ -51,7 +51,7 @@ VK_IMAGE_FORMAT( "rgba8" ) RWTexture3D<float4> u_Span2 : register( u2 );		// M1c
 Texture2D<float> t_SceneDepth : register( t6 );					// WP-B1b: the depth the columns pass reads ( its column's centre pixel )
 Texture2D<float> t_SkyMask : register( t7 );
 // lane L S1 ( the billows ): per froxel, the noisy top whose layer holds fog here, read at the self-shadow's start ( pass 0's span middle on
-// the column's centre ray ): x its n, yz its gradient ( byte 128 is 0, +-127 is +-6 x the layer's base frequency ), w its volume's index + 1
+// the column's centre ray ): x its n, yz its gradient ( byte 128 is 0, +-127 is +-6 x the layer's base frequency ), w its layer's index + 1
 // over 255 ( 0: none, the mean top ); written where field.w is 1
 VK_IMAGE_FORMAT( "rgba8" ) RWTexture3D<float4> u_Billow : register( u3 );
 #endif
@@ -135,16 +135,23 @@ void FroxelBillowStore( uint3 froxelId, float2 stored, uint billowVolume, uint b
 		if( ng.w > 0.0 && ( ng.x != 0.5 || any( ng.yz != 0.0 ) ) )
 		{
 			const float2 code = clamp( round( ng.yz * ( 127.0 / ( 6.0 * max( L.edge.z, 1e-12 ) ) ) ), -127.0, 127.0 );
-			billow = float4( ng.x, ( 128.0 + code ) / 255.0, float( billowVolume + 1u ) / 255.0 );
+			billow = float4( ng.x, ( 128.0 + code ) / 255.0, float( billowLayer ) / 255.0 );		// Neon's second review: the layer itself
 		}
 	}
 	u_Billow[ froxelId ] = billow;
 }
-// the span's store, and in the field kernel the billows' plane read where the span puts the shadow's start ( the other kernels' text is the
-// store alone )
-#define FROXEL_SPAN_STORE( s )	{ const float2 stored_ = ( s ); u_Span[ froxelId ] = stored_; FroxelBillowStore( froxelId, stored_, billowVolume, billowLayer, ray, nearDepth, farDepth, centreDepth, footprintH ); }
+// the span's store; in the field kernel the stored span is kept for the billows' plane, read once at the end of main where the span puts the
+// shadow's start ( one copy of the noise in the kernel ); the other kernels' text is the store alone. Under M1b's union span
+// ( r_volumetricMediaSpanRule 0, a test form ) the plane is not read: nothing stored, the mean top
+#define FROXEL_SPAN_STORE( s )	{ storedSpan = ( s ); u_Span[ froxelId ] = storedSpan; }
+#define FROXEL_BILLOW_DECL		float2 storedSpan = float2( 0.0, 1.0 );
+#define FROXEL_BILLOW_NONE		if( layerConstants.field.w > 0.0 ) { u_Billow[ froxelId ] = float4( 0.0, 0.0, 0.0, 0.0 ); }
+#define FROXEL_BILLOW_STORE		FroxelBillowStore( froxelId, storedSpan, billowVolume, billowLayer, ray, nearDepth, farDepth, centreDepth, footprintH );
 #else
 #define FROXEL_SPAN_STORE( s )	u_Span[ froxelId ] = ( s )
+#define FROXEL_BILLOW_DECL
+#define FROXEL_BILLOW_NONE
+#define FROXEL_BILLOW_STORE
 #endif
 
 #if MEDIA_LAYERS_FIELD
@@ -577,7 +584,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 #endif
 			tau += tauLayer;
 #if MEDIA_LAYERS_FIELD
-			if( billowLayer == 0u && tauLayer > 0.0 && L.edge.x > 0.0 && uint( L.noise3.x ) == MEDIA_NOISE_FBM && L.look1.w > 0.5 )
+			if( billowLayer == 0u && l < 255u && tauLayer > 0.0 && L.edge.x > 0.0 && uint( L.noise3.x ) == MEDIA_NOISE_FBM && L.look1.w > 0.5 )		// index + 1 within a byte
 			{
 				billowLayer = l + 1u;
 				billowVolume = v;
@@ -644,11 +651,13 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	const float largest = max( medium.a, max( medium.r, max( medium.g, medium.b ) ) );
 	u_Media[ froxelId ] = medium * min( 1.0, froxel.viewUp.w / max( largest, 1e-20 ) );
 	// the span, rounded outward to the store's steps; the whole slice where another medium is or no layer is
+	FROXEL_BILLOW_DECL		// lane L S1
 	if( layerConstants.origin.w <= 0.0 )
 	{
 		// M1b's rule: the union of everything in the slice, one sample
 		const bool whole = other || occupied.y <= occupied.x;
-		FROXEL_SPAN_STORE( FROXEL_SPAN_FRONT( whole ? float2( 0.0, 1.0 ) : float2( floor( saturate( occupied.x ) * 255.0 ) / 255.0, ceil( saturate( occupied.y ) * 255.0 ) / 255.0 ) ) );		// lane L S1: and the billows' plane
+		FROXEL_SPAN_STORE( FROXEL_SPAN_FRONT( whole ? float2( 0.0, 1.0 ) : float2( floor( saturate( occupied.x ) * 255.0 ) / 255.0, ceil( saturate( occupied.y ) * 255.0 ) / 255.0 ) ) );
+		FROXEL_BILLOW_NONE		// lane L S1
 		return;
 	}
 	// M1c ( the unified design's 5.1 ): the other medium is a group over the whole slice. Beside two placed groups it adds its
@@ -717,4 +726,5 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const float t = min( medium.a, froxel.viewUp.w );
 		u_Media[ froxelId ] = float4( tint * t, t );
 	}
+	FROXEL_BILLOW_STORE		// lane L S1: the billows' plane at the shadow's start of the span just stored
 }

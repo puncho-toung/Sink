@@ -1652,10 +1652,10 @@ float MediaLayerSlabDepth( mediaLayerCore_t L, float3 p0, float3 p1, float w, fl
 			float2 uu = float2( u0, u1 );
 			if( g.x > 0.0 || g.y > 0.0 )
 			{
-				if( g.x <= 0.0 || g.y <= 0.0 )
+				if( g.x < 0.0 || g.y < 0.0 )
 				{
 					const float sTear = g.x / ( g.x - g.y );
-					const float uTear = lerp( u0, u1, sTear );
+					const float uTear = clamp( lerp( u0, u1, sTear ), u0, u1 );		// Neon's second review: never past the piece by rounding
 					const float cTear = lerp( c.x, c.y, sTear );
 					const float fTear = lerp( f.x, f.y, sTear );
 					if( g.x <= 0.0 )
@@ -1671,11 +1671,14 @@ float MediaLayerSlabDepth( mediaLayerCore_t L, float3 p0, float3 p1, float w, fl
 						f.y = fTear;
 					}
 				}
-				const float dz = seg.z * ( uu.y - uu.x );
-				const float z0 = a.z + seg.z * uu.x;
-				const float ic = MediaLayerSlabEdge( c.x - z0, ( c.y - c.x ) - dz, w, tail );
-				const float jf = MediaLayerSlabEdge( f.x - z0, ( f.y - f.x ) - dz, w, 0.0 );
-				acc += ( uu.y - uu.x ) * max( ic - jf, 0.0 );
+				if( uu.y > uu.x )
+				{
+					const float dz = seg.z * ( uu.y - uu.x );
+					const float z0 = a.z + seg.z * uu.x;
+					const float ic = MediaLayerSlabEdge( c.x - z0, ( c.y - c.x ) - dz, w, tail );
+					const float jf = MediaLayerSlabEdge( f.x - z0, ( f.y - f.x ) - dz, w, 0.0 );
+					acc += ( uu.y - uu.x ) * max( ic - jf, 0.0 );
+				}
 			}
 			u0 = u1;
 		}

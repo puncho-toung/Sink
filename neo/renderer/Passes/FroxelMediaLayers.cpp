@@ -316,6 +316,13 @@ bool FroxelMediaLayers::CheckSpan( nvrhi::ITexture* media )
 	// billows stay off ( BillowTexture's stand-in ), the fog does not
 	desc.debugName = "Fog/MediaBillow";
 	billow = device->createTexture( desc );
+	if( !span || !span2 )
+	{
+		span = nullptr;		// Neon's second review: nothing kept where the span volumes cannot be made
+		span2 = nullptr;
+		billow = nullptr;
+		return false;
+	}
 	if( !span2 )
 	{
 		span = nullptr;

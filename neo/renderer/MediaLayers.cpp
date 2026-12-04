@@ -1960,10 +1960,10 @@ double R_MediaLayerSlabDepth( const mediaLayerCore_t& L, const double p0[3], con
 			double ua = u0, ub = u1;
 			if( ga > 0.0 || gb > 0.0 )
 			{
-				if( ga <= 0.0 || gb <= 0.0 )
+				if( ga < 0.0 || gb < 0.0 )
 				{
 					const double sTear = ga / ( ga - gb );
-					const double uTear = u0 + ( u1 - u0 ) * sTear;
+					const double uTear = ML_Clamp( u0 + ( u1 - u0 ) * sTear, u0, u1 );
 					const double cTear = ca + ( cb - ca ) * sTear;
 					const double fTear = fa + ( fb - fa ) * sTear;
 					if( ga <= 0.0 )
@@ -1979,11 +1979,14 @@ double R_MediaLayerSlabDepth( const mediaLayerCore_t& L, const double p0[3], con
 						fb = fTear;
 					}
 				}
-				const double dz = seg[2] * ( ub - ua );
-				const double z0 = a[2] + seg[2] * ua;
-				const double ic = ML_SlabEdge( ca - z0, ( cb - ca ) - dz, w, tail );
-				const double jf = ML_SlabEdge( fa - z0, ( fb - fa ) - dz, w, 0.0 );
-				acc += ( ub - ua ) * ML_Max( ic - jf, 0.0 );
+				if( ub > ua )
+				{
+					const double dz = seg[2] * ( ub - ua );
+					const double z0 = a[2] + seg[2] * ua;
+					const double ic = ML_SlabEdge( ca - z0, ( cb - ca ) - dz, w, tail );
+					const double jf = ML_SlabEdge( fa - z0, ( fb - fa ) - dz, w, 0.0 );
+					acc += ( ub - ua ) * ML_Max( ic - jf, 0.0 );
+				}
 			}
 			u0 = u1;
 		}

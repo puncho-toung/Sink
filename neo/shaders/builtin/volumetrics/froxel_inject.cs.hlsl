@@ -91,12 +91,14 @@ Texture3D<float4>						t_ShadowBillow		: register( t23 );	// lane L S1: the bill
 // Lane L S1 ( the billows, the second review's Proposal 2; the owner's ruling 7 ): where the field kernel wrote a plane for this froxel
 // ( boundsParms.w carries 128 ), the first noisy top of the volume it names takes, in place of its mean top, the noisy top's tangent plane
 // at p ( the shadow's start, where the field kernel read it ), clamped to the noise's range: a billow's side facing the lamp has a shorter
-// path to it, the far side a longer one. Read here, per lamp, so that nothing more is live across the light loop ( Neon's review )
-float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId )
+// path to it, the far side a longer one. Read here, per lamp, so that nothing more is live across the light loop ( Neon's review ). Only
+// the first sample's pass ( firstPass ): the field kernel read the plane at its start; a second sample starts elsewhere and keeps the mean
+// top ( Neon's second review )
+float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool firstPass )
 {
 	const uint count = uint( froxel.boundsParms.w ) & 127u;
-	const float4 billow = ( uint( froxel.boundsParms.w ) >= 128u ) ? t_ShadowBillow[ froxelId ] : float4( 0.0, 0.0, 0.0, 0.0 );
-	const uint billowVolume = uint( billow.a * 255.0 + 0.5 );		// index + 1, 0 none
+	const float4 billow = ( firstPass && uint( froxel.boundsParms.w ) >= 128u ) ? t_ShadowBillow[ froxelId ] : float4( 0.0, 0.0, 0.0, 0.0 );
+	const uint billowLayer = uint( billow.a * 255.0 + 0.5 );		// the layer's index + 1, 0 none
 	const float3 d = lightPos - p;
 	const float len2 = max( dot( d, d ), 1e-6 );
 	float tau = 0.0;
@@ -180,11 +182,10 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId )
 		}
 		const uint first = uint( vol.info.x );
 		const uint last = first + uint( vol.info.y );
-		bool planeDue = v + 1u == billowVolume;		// lane L S1: this volume's first noisy top takes the plane
 		for( uint l = first; l < last && numPieces > 0; l++ )
 		{
 			mediaLayerCore_t L = MediaLayerFromStored( t_ShadowLayers[ l ], t_ShadowLayerLook[ 2 * l ], t_ShadowLayerLook[ 2 * l + 1 ] );
-			const bool plane = planeDue && L.edge.x > 0.0 && uint( L.noise3.x ) == MEDIA_NOISE_FBM && L.look1.w > 0.5;
+			const bool plane = l + 1u == billowLayer;		// lane L S1: the layer the field kernel read here takes the plane
 			const float sigmaT = t_ShadowElements[ uint( L.info.x ) ].sigma.a;
 			if( L.span.z <= 0.0 || sigmaT <= 0.0 )
 			{
@@ -202,8 +203,7 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId )
 			float2 edgeLine = float2( 0.5, 0.0 );
 			if( plane )
 			{
-				planeDue = false;
-				const float2 grad = ( billow.yz * 255.0 - 128.0 ) * ( 6.0 * L.edge.z / 127.0 );
+				const float2 grad = ( round( billow.yz * 255.0 ) - 128.0 ) * ( 6.0 * L.edge.z / 127.0 );
 				edgeLine = float2( billow.x, dot( grad, b.xy - a.xy ) );
 				L.noise3.x = MEDIA_NOISE_PLANE;		// the march reads the same plane ( MediaLayerEdgeNoise, the plane's knots )
 				L.shape1 = float4( a.xy, billow.x, 0.0 );
@@ -612,7 +612,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 						// sample ( Neon's read: one jitter for the whole screen would pulse the fog in lockstep )
 						if( ( any( light != lightBefore ) || any( change != changeBefore ) ) && ( t_LightRecords[ r ].flags & ( RLF_AMBIENT | RLF_PARALLEL | RLF_SUN ) ) == 0 )
 						{
-							const float T = FroxelMediaSelfShadow( shadowStart, t_LightRecords[ r ].originInvRadiusSq.xyz, froxelId );		// review L-7; lane L S1
+							const float T = FroxelMediaSelfShadow( shadowStart, t_LightRecords[ r ].originInvRadiusSq.xyz, froxelId, passIndex == 0 );		// review L-7; lane L S1
 							if( T < 1.0 )		// review S2-B11: at T = 1 a + ( b - a ) may round an ulp above b
 							{
 								light = lightBefore + ( light - lightBefore ) * T;
