@@ -472,6 +472,44 @@ static int R_BounceSortCandidates( const void* a, const void* b )
 	return ca->lightIndex - cb->lightIndex;		// a fixed order for equal lights ( a still frame repeats )
 }
 
+// an area's probes, their places and validity packed ( x, y, z, 1 valid / 0 not ): the grid's own points carry their
+// harmonics, about 300 bytes a probe, and the gather's walk over them was a cache miss a probe. Made again when the grid's list
+// moved or changed size ( a map load, a bake )
+struct bounceProbeCache_t
+{
+	const lightGridPoint_t*		source;
+	int							num;
+	idList<idVec4, TAG_RENDER>	probes;
+};
+
+static const idVec4* R_BounceAreaProbes( const LightGrid& grid, int area )
+{
+	static idList<bounceProbeCache_t, TAG_RENDER> caches;		// the front end's alone ( serial ), by area
+	if( caches.Num() <= area )
+	{
+		const int old = caches.Num();
+		caches.SetNum( area + 1 );
+		for( int i = old; i < caches.Num(); i++ )
+		{
+			caches[i].source = NULL;
+			caches[i].num = 0;
+		}
+	}
+	bounceProbeCache_t& c = caches[area];
+	if( c.source != grid.lightGridPoints.Ptr() || c.num != grid.lightGridPoints.Num() )
+	{
+		c.source = grid.lightGridPoints.Ptr();
+		c.num = grid.lightGridPoints.Num();
+		c.probes.SetNum( c.num );
+		for( int i = 0; i < c.num; i++ )
+		{
+			const lightGridPoint_t& gp = grid.lightGridPoints[i];
+			c.probes[i].Set( gp.origin.x, gp.origin.y, gp.origin.z, gp.valid ? 1.0f : 0.0f );
+		}
+	}
+	return c.probes.Ptr();
+}
+
 /*
 ==================
 R_BounceGather
@@ -523,6 +561,7 @@ static bounceFrame_t* R_BounceGather( idRenderWorldLocal* world, bounceRecord_t&
 		}
 		const LightGrid& grid = world->portalAreas[a].lightGrid;
 		const int numProbes = grid.lightGridPoints.Num();
+		const idVec4* packed = R_BounceAreaProbes( grid, a );
 		if( slotPass.Num() < numProbes )
 		{
 			const int old = slotPass.Num();
@@ -560,8 +599,11 @@ static bounceFrame_t* R_BounceGather( idRenderWorldLocal* world, bounceRecord_t&
 						{
 							continue;
 						}
-						const lightGridPoint_t& gp = grid.lightGridPoints[probe];
-						if( !gp.valid || ( gp.origin - at ).LengthSqr() >= reach * reach )
+						const idVec4& gp = packed[probe];
+						const float dx = gp.x - at.x;
+						const float dy = gp.y - at.y;
+						const float dz = gp.z - at.z;
+						if( gp.w == 0.0f || dx * dx + dy * dy + dz * dz >= reach * reach )
 						{
 							continue;
 						}
