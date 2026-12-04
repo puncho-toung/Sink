@@ -58,6 +58,9 @@ static const unsigned int BLGRID_MAGIC = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' <
 // that an engine without light sets reads neither; without sets both stay version 5, as before ----
 static const byte LGRID_VERSION_SETS = 6;
 static const unsigned int BLGRID_MAGIC_SETS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | LGRID_VERSION_SETS;
+// J29 review ( Opus 1 ): version 7 lists each set's lights ( identity and origin ); 6 still loads, its sets matched by key
+static const byte LGRID_VERSION_SETS_MEMBERS = 7;
+static const unsigned int BLGRID_MAGIC_SETS_MEMBERS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | LGRID_VERSION_SETS_MEMBERS;
 // ---- END TRACK J ----
 
 
@@ -747,7 +750,7 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 	}
 
 	// write file id and version
-	fp->WriteFloatString( "%s \"%i\"\n\n", LGRID_FILEID, R_LightSetsWorldHasSets( this ) ? LGRID_VERSION_SETS : BLGRID_VERSION );	// TRACK J ( WP-J29 )
+	fp->WriteFloatString( "%s \"%i\"\n\n", LGRID_FILEID, R_LightSetsWorldHasSets( this ) ? LGRID_VERSION_SETS_MEMBERS : BLGRID_VERSION );	// TRACK J ( WP-J29 )
 
 	// Bind the layout to the area order and bounds used by SetupLightGrid.
 	fp->WriteFloatString( "mapcrc 0x%08x\n\n", LightGridMapCRC( numPortalAreas, portalAreas ) );
@@ -846,16 +849,16 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 			file->ReadBig( storedCRC );
 		}
 		const int oldMagic = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | 4;
-		if( magic == BLGRID_MAGIC_SETS )		// TRACK J ( WP-J29 ): read as a version-5 cache, with its lightSets entry
+		if( magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS )		// TRACK J ( WP-J29 ): read as a version-5 cache, with its lightSets entry
 		{
 			file->ReadBig( storedCRC );
 		}
-		const bool stale = ( magic == BLGRID_MAGIC || magic == BLGRID_MAGIC_SETS ) && r_bakeStaleGuard.GetBool() && storedCRC != mapCRC;
+		const bool stale = ( magic == BLGRID_MAGIC || magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS ) && r_bakeStaleGuard.GetBool() && storedCRC != mapCRC;
 		if( stale )
 		{
 			common->Warning( "%s is out of date for this map; rebake", generatedFileName.c_str() );
 		}
-		if( !stale && ( magic == BLGRID_MAGIC || magic == BLGRID_MAGIC_SETS || magic == oldMagic ) && ( sourceTimeStamp == storedTimeStamp || sourceTimeStamp == 0 ) && ( numEntries > 0 ) )
+		if( !stale && ( magic == BLGRID_MAGIC || magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS || magic == oldMagic ) && ( sourceTimeStamp == storedTimeStamp || sourceTimeStamp == 0 ) && ( numEntries > 0 ) )
 		{
 			loaded = true;
 			if( magic == oldMagic )
@@ -873,9 +876,9 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 				{
 					ReadBinaryLightGridPoints( file );
 				}
-				else if( type == "lightsets" && magic == BLGRID_MAGIC_SETS )		// TRACK J ( WP-J29 )
+				else if( type == "lightsets" && ( magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS ) )		// TRACK J ( WP-J29 )
 				{
-					R_LightSetsReadBinary( file, this );
+					R_LightSetsReadBinary( file, this, magic == BLGRID_MAGIC_SETS_MEMBERS );
 				}
 				else
 				{
@@ -944,14 +947,14 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 			lightGridVersion = atoi( token );
 		}
 
-		if( lightGridVersion != LGRID_VERSION && lightGridVersion != 4 && lightGridVersion != 5 && lightGridVersion != LGRID_VERSION_SETS )	// TRACK J ( WP-J29 ): 6
+		if( lightGridVersion != LGRID_VERSION && lightGridVersion != 4 && lightGridVersion != 5 && lightGridVersion != LGRID_VERSION_SETS && lightGridVersion != LGRID_VERSION_SETS_MEMBERS )	// TRACK J ( WP-J29 ): 6, 7
 		{
 			common->Warning( "%s has version %i instead of %i", fileName.c_str(), lightGridVersion, LGRID_VERSION );
 			delete src;
 			return false;
 		}
 
-		if( lightGridVersion == 5 || lightGridVersion == LGRID_VERSION_SETS )	// TRACK J ( WP-J29 ): 6 too
+		if( lightGridVersion == 5 || lightGridVersion == LGRID_VERSION_SETS || lightGridVersion == LGRID_VERSION_SETS_MEMBERS )	// TRACK J ( WP-J29 ): 6 and 7 too
 		{
 			if( !src->ExpectTokenString( "mapcrc" ) || !src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token ) )
 			{
@@ -985,10 +988,10 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 				numEntries++;
 				continue;
 			}
-			// ---- TRACK J ( WP-J29 ): a version-6 file's light sets ----
-			if( token == "lightSets" && lightGridVersion == LGRID_VERSION_SETS )
+			// ---- TRACK J ( WP-J29 ): a version-6 or 7 file's light sets ( 7 lists each set's lights: J29 review, Opus 1 ) ----
+			if( token == "lightSets" && ( lightGridVersion == LGRID_VERSION_SETS || lightGridVersion == LGRID_VERSION_SETS_MEMBERS ) )
 			{
-				R_LightSetsParseBlock( src, outputFile, this );
+				R_LightSetsParseBlock( src, outputFile, this, lightGridVersion == LGRID_VERSION_SETS_MEMBERS );
 				numEntries++;
 				continue;
 			}
@@ -1003,7 +1006,7 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 		{
 			outputFile->Seek( 0, FS_SEEK_SET );
 
-			int magic = R_LightSetsWorldHasSets( this ) ? BLGRID_MAGIC_SETS : BLGRID_MAGIC;		// TRACK J ( WP-J29 )
+			int magic = R_LightSetsWorldHasSets( this ) ? BLGRID_MAGIC_SETS_MEMBERS : BLGRID_MAGIC;		// TRACK J ( WP-J29 ): the cache holds the members either way
 			outputFile->WriteBig( magic );
 			outputFile->WriteBig( sourceTimeStamp );
 			outputFile->WriteBig( numEntries );

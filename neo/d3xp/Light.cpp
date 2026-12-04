@@ -321,6 +321,15 @@ static int LightBounceSetKey( const idDict& args, const char* entityName )
 	gameEdit->ParseSpawnArgsToRenderLight( &args, &rl );
 	return LightBounceSetKey( args, rl, entityName );
 }
+
+// the light's identity in its set ( renderLight_t::bounceId; J29 review, Opus 1 ): its entity's name alone, so that an edit of
+// its colour or its keys after the bake leaves it in the set the bake put it in ( a rename is caught by its origin, the
+// renderer's second test ); never 0
+static int LightBounceId( const char* entityName )
+{
+	const unsigned int id = LightSetHash( LightSetHash( 2166136261u, "id:" ), entityName );
+	return ( id != 0 ) ? ( int )id : 1;
+}
 // ---- END TRACK J ----
 
 /*
@@ -663,6 +672,7 @@ void idLight::UpdateChangeableSpawnArgs( const idDict* source )
 
 	gameEdit->ParseSpawnArgsToRenderLight( source ? source : &spawnArgs, &renderLight );
 	renderLight.bounceSet = LightBounceSetKey( source ? *source : spawnArgs, renderLight, name.c_str() );		// TRACK J ( WP-J29 ): an edit's key, from the parse just made
+	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): its identity ( J29 review, Opus 1 )
 
 	//puncho start
 	if( wasEmitter || renderLight.emitter.enabled )
@@ -901,6 +911,7 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	lightStyleFrameTime = spawnArgs.GetInt( "ls_frametime", "100" );
 	//puncho end
 	renderLight.bounceSet = LightBounceSetKey( spawnArgs, name.c_str() );		// TRACK J ( WP-J29 ): the spawn's key again
+	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): and its identity ( J29 review, Opus 1 )
 }
 
 /*
@@ -980,6 +991,7 @@ void idLight::Spawn()
 	// do the parsing the same way dmap and the editor do
 	gameEdit->ParseSpawnArgsToRenderLight( &spawnArgs, &renderLight );
 	renderLight.bounceSet = LightBounceSetKey( spawnArgs, renderLight, name.c_str() );		// TRACK J ( WP-J29 ): from the parse just made
+	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): its identity ( J29 review, Opus 1 )
 // jmarshall: Store the original light radius for the light style.
 	lightStyleBase = renderLight.lightRadius;
 // jmarshall end

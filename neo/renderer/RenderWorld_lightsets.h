@@ -32,8 +32,9 @@ TRACK J ( WP-J29 ): light sets. The bounce light of the lights that change ( fli
 from the rest, one pass a set at the set's reference strength, and added back at run time times the set's present
 strength. Design: plans/renderer-upgrade/bounce-2026-11-27/00-PROPOSAL.md section 3; as built: jkl-2026-12-02/lanes/j/J29/.
 
-Files: the .lightgrid's version 6 holds a lightSets block ( each set's key, light count, probes, reference colour and reach
-areas ); each area a set reaches has env/<map>/area<N>_sets.bin ( a header with a checksum of the block's set table, then
+Files: the .lightgrid's version 7 holds a lightSets block ( each set's key, light count, probes, reference colour, reach
+areas and its lights' identities and origins; version 6, the same without the lights, still loads and matches lights by
+their key ); each area a set reaches has env/<map>/area<N>_sets.bin ( a header with a checksum of the block's set table, then
 for each probe a set reaches: the set and its light's order-2 harmonics, 27 half floats ). A version-5 file has no sets and
 loads as before.
 
@@ -57,11 +58,20 @@ struct lightSetTerm_t
 	float				sh[LIGHTSETS_TERMS * 3];
 };
 
+// a light of a set as the bake saw it ( J29 review, Opus 1 ): its identity ( renderLight_t::bounceId ) and its origin. The run
+// time takes a light into the set that lists it, by its identity or else by its origin, whatever its key says now
+struct lightSetMember_t
+{
+	int					id;
+	idVec3				origin;
+};
+
 // ---- the bake ----
 struct lightSetBakeSet_t
 {
 	int									key;		// renderLight_t::bounceSet
 	idList<int, TAG_RENDER>				lights;		// indexes into the world's lightDefs
+	idList<lightSetMember_t, TAG_RENDER>	members;	// the same lights' identities, in the same order
 	idList<int, TAG_RENDER>				areas;		// the reach: the areas the lights touch and their portal neighbours
 	idBounds							reach;		// the lights' bounds grown by LIGHTSET_REACH_GROWTH
 	int									numProbes;	// probes baked ( after the pass )
@@ -102,13 +112,17 @@ void		R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& ba
 // ---- the files ----
 bool		R_LightSetsWorldHasSets( const idRenderWorldLocal* world );
 void		R_LightSetsWriteBlock( idFile* fp, const idRenderWorldLocal* world );
-void		R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* world );
-void		R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world );
+// withMembers: a version-7 block ( and its cache ) lists each set's lights; a version-6 one does not, and its sets find their
+// lights by their key, as they were baked ( J29 review, Opus 1 )
+void		R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* world, bool withMembers );
+void		R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world, bool withMembers );
 // after the atlases: every area's sets file ( the areas the sets reach )
 void		R_LightSetsLoadTerms( idRenderWorldLocal* world );
 void		R_LightSetsFree( idRenderWorldLocal* world );
 // a light def was made, changed its key or went
 void		R_LightSetsLightsChanged( idRenderWorldLocal* world );
+// a light with this identity is listed in one of the world's sets ( RenderWorld.cpp: its changes rebuild the sets' lists )
+bool		R_LightSetsIsMember( const idRenderWorldLocal* world, int id );
 
 // ---- the run time ----
 struct lightSetsJob_t

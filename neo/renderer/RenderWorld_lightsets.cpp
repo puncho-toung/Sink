@@ -67,8 +67,9 @@ struct lightSetRun_t
 	// weight's divisor, from the file, so that a light whose material changed since ( a break's mtr_broken, a script's
 	// setShader, a save of either ) is weighed against what the bake lit, not against its new material ( J29 review 3 )
 	idList<int, TAG_RENDER>			areas;
+	idList<lightSetMember_t, TAG_RENDER>	members;	// the bake's lights ( version 7 ); none: a version-6 file, lights matched by key
 	// run time
-	idList<int, TAG_RENDER>			lightDefs;		// the world's lights with this key now
+	idList<int, TAG_RENDER>			lightDefs;		// the world's lights of this set now ( its members found, or its key )
 	idVec3							weight;
 	int								evalStamp;
 };
@@ -109,6 +110,10 @@ struct lightSetsWorld_t
 	int									evalStamp;
 	idList<float, TAG_RENDER>			regs;		// the front end's registers, kept ( J29 review 18 a: not a heap block a frame )
 	int									generation;	// R_LightSetsMake's count: a command made for a world's earlier sets is not run on its new ones
+	// every set's members in one list ( set, member ), hashed by identity ( R_LightSetsIndexMembers )
+	idList<idVec2i, TAG_RENDER>			memberRefs;
+	idHashIndex							memberHash;
+	bool								warned;		// the load's one warning about sets that found no light ( R_LightSetsRebuildLights )
 };
 
 // the GPU side shared by every world: the back end's alone ( J29 review 12: the front end reads none of it )
@@ -251,6 +256,13 @@ static float R_LightSetsMax3( const idVec3& v )
 	return Max( v.x, Max( v.y, v.z ) );
 }
 
+// a light's colour at its reference strength that a set can be weighed by: finite and not black ( J29 review, Opus 7: an
+// infinite or NaN one was written as "inf" / "nan", which the next load's lexer refused )
+static bool R_LightSetsUsableReference( const idVec3& ref )
+{
+	return !IsNAN( ref ) && R_LightSetsMax3( ref ) >= 0.001f;
+}
+
 // the colour a light lights with now ( or at its reference strength ): its stages that pass their condition, each channel
 // below 0.001 taken as 0 as R_AddSingleLight takes it; the scales after the registers ( r_lightScale, the cull fade ) are
 // left out: the baked base does not follow them
@@ -346,6 +358,9 @@ void R_LightSetsCollect( idRenderWorldLocal* world, const renderView_t& view, li
 		}
 		lightSetBakeSet_t& set = bake.sets[s];
 		set.lights.Append( l );
+		lightSetMember_t& member = set.members.Alloc();		// J29 review, Opus 1: the light as the file lists it
+		member.id = light->parms.bounceId;
+		member.origin = light->parms.origin;
 		set.refSum += R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, regs );		// J29 review 3
 		setLights++;
 
@@ -610,8 +625,42 @@ static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
 	lsw->lightsDirty = true;
 	lsw->evalStamp = 0;
 	lsw->generation = ++lsGeneration;
+	lsw->warned = false;
 	world->lightSets = lsw;
 	return lsw;
+}
+
+// every set's members in one list, hashed by identity ( J29 review, Opus 1 )
+static void R_LightSetsIndexMembers( lightSetsWorld_t* lsw )
+{
+	lsw->memberRefs.Clear();
+	lsw->memberHash.Clear();
+	for( int s = 0; s < lsw->sets.Num(); s++ )
+	{
+		for( int m = 0; m < lsw->sets[s].members.Num(); m++ )
+		{
+			lsw->memberHash.Add( lsw->sets[s].members[m].id, lsw->memberRefs.Append( idVec2i( s, m ) ) );
+		}
+	}
+	lsw->lightsDirty = true;
+}
+
+bool R_LightSetsIsMember( const idRenderWorldLocal* world, int id )
+{
+	const lightSetsWorld_t* lsw = ( world != NULL ) ? world->lightSets : NULL;
+	if( lsw == NULL || id == 0 )
+	{
+		return false;
+	}
+	for( int i = lsw->memberHash.First( id ); i != -1; i = lsw->memberHash.Next( i ) )
+	{
+		const idVec2i& ref = lsw->memberRefs[i];
+		if( lsw->sets[ref.x].members[ref.y].id == id )
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 // what goes up to the GPU, once: each tile's place in the atlas ( the bake's assembly: x by i and k, y by j ), each term's
@@ -721,9 +770,11 @@ void R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bak
 			run.numProbes = bake.sets[s].numProbes;
 			run.ref = bake.sets[s].refSum * ( 1.0f / Max( 1, run.numLights ) );		// J29 review 3
 			run.areas = bake.sets[s].areas;
+			run.members = bake.sets[s].members;		// J29 review, Opus 1
 			run.weight.Zero();
 			run.evalStamp = -1;
 		}
+		R_LightSetsIndexMembers( lsw );
 		for( int a = 0; a < bake.areaTerms.Num() && a < lsw->areas.Num(); a++ )
 		{
 			lsw->areas[a].terms = bake.areaTerms[a];
@@ -823,6 +874,12 @@ void R_LightSetsWriteBlock( idFile* fp, const idRenderWorldLocal* world )
 		{
 			fp->WriteFloatString( " %i", set.areas[i] );
 		}
+		// J29 review, Opus 1: the set's lights, each its identity and its origin ( version 7 )
+		fp->WriteFloatString( " /* members = */ %i", set.members.Num() );
+		for( int m = 0; m < set.members.Num(); m++ )
+		{
+			fp->WriteFloatString( " %u %.9g %.9g %.9g", ( unsigned int )set.members[m].id, set.members[m].origin.x, set.members[m].origin.y, set.members[m].origin.z );
+		}
 		fp->WriteFloatString( "\n" );
 	}
 	fp->WriteFloatString( "}\n\n" );
@@ -846,10 +903,19 @@ static void R_LightSetsWriteBinarySets( idFile* out, const lightSetsWorld_t* lsw
 		{
 			out->WriteBig( set.areas[i] );
 		}
+		// the cache of either version holds the members ( a version-6 file's none ): its magic is version 7's ( Opus 1 )
+		out->WriteBig( set.members.Num() );
+		for( int m = 0; m < set.members.Num(); m++ )
+		{
+			out->WriteBig( set.members[m].id );
+			out->WriteBig( set.members[m].origin.x );
+			out->WriteBig( set.members[m].origin.y );
+			out->WriteBig( set.members[m].origin.z );
+		}
 	}
 }
 
-void R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* world )
+void R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* world, bool withMembers )
 {
 	src->ExpectTokenString( "{" );
 	// one block of at least one set: the bake writes no other ( J29 review 4: a block of none made a cache whose magic said
@@ -894,17 +960,36 @@ void R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* 
 				return;
 			}
 		}
+		if( withMembers )		// J29 review, Opus 1
+		{
+			const int numMembers = src->ParseInt();
+			if( numMembers < 0 || numMembers > MAX_RENDER_LIGHT_DEFS )
+			{
+				src->Error( "lightSets: set %i has a bad light count %i", s, numMembers );
+				return;
+			}
+			set.members.SetNum( numMembers );
+			for( int m = 0; m < numMembers; m++ )
+			{
+				src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token );
+				set.members[m].id = ( int )token.GetUnsignedLongValue();
+				set.members[m].origin.x = src->ParseFloat();
+				set.members[m].origin.y = src->ParseFloat();
+				set.members[m].origin.z = src->ParseFloat();
+			}
+		}
 		set.weight.Zero();
 		set.evalStamp = -1;
 	}
 	src->ExpectTokenString( "}" );
+	R_LightSetsIndexMembers( lsw );
 	if( cacheOut != NULL )
 	{
 		R_LightSetsWriteBinarySets( cacheOut, lsw );
 	}
 }
 
-void R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world )
+void R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world, bool withMembers )
 {
 	int numSets = 0;
 	file->ReadBig( numSets );
@@ -947,9 +1032,28 @@ void R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world )
 				return;
 			}
 		}
+		if( withMembers )		// J29 review, Opus 1
+		{
+			int numMembers = 0;
+			file->ReadBig( numMembers );
+			if( numMembers < 0 || numMembers > MAX_RENDER_LIGHT_DEFS )
+			{
+				idLib::Error( "ReadBinaryLightSets: set %i has a bad light count %i", s, numMembers );
+				return;
+			}
+			set.members.SetNum( numMembers );
+			for( int m = 0; m < numMembers; m++ )
+			{
+				file->ReadBig( set.members[m].id );
+				file->ReadBig( set.members[m].origin.x );
+				file->ReadBig( set.members[m].origin.y );
+				file->ReadBig( set.members[m].origin.z );
+			}
+		}
 		set.weight.Zero();
 		set.evalStamp = -1;
 	}
+	R_LightSetsIndexMembers( lsw );
 }
 
 void R_LightSetsLoadTerms( idRenderWorldLocal* world )
@@ -1075,33 +1179,135 @@ The run time
 ===============================================================================
 */
 
+/*
+==================
+R_LightSetsRebuildLights
+
+Each set's lights now ( J29 review, Opus 1 ): a version-7 set takes the lights the bake listed, found by their identity
+( renderLight_t::bounceId, the entity's name ) or else, for a light whose name changed, by its origin; whatever its key,
+colour or name says now, a light stays in the set whose bounce the bake gave it. A version-6 set ( no members ) takes the
+lights with its key, as before. The first rebuild after a load warns once when a set found none of its lights or a light
+that changes is in no set: the grid was baked before those lights were edited.
+==================
+*/
+static bool R_LightSetsKeyedForSet( const idRenderLightLocal* light )
+{
+	return light->parms.bounceSet != 0 && light->parms.allowLightInViewID == 0 && light->lightShader != NULL && !light->lightShader->IsFogLight() && !light->lightShader->IsBlendLight();
+}
+
 static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_t* lsw, const renderView_t& view )
 {
 	idHashIndex keyHash;
+	bool anyKeyed = false;
 	for( int s = 0; s < lsw->sets.Num(); s++ )
 	{
 		lsw->sets[s].lightDefs.Clear();
-		keyHash.Add( lsw->sets[s].key, s );
+		if( lsw->sets[s].members.Num() == 0 )
+		{
+			keyHash.Add( lsw->sets[s].key, s );		// a version-6 set
+			anyKeyed = true;
+		}
 	}
-	for( int l = 0; l < world->lightDefs.Num(); l++ )
+	idList<bool, TAG_RENDER> taken;
+	taken.SetNum( world->lightDefs.Num() );
+	memset( taken.Ptr(), 0, taken.Num() * sizeof( bool ) );
+	idList<bool, TAG_RENDER> found;
+	found.SetNum( lsw->memberRefs.Num() );
+	memset( found.Ptr(), 0, found.Num() * sizeof( bool ) );
+	int unfound = found.Num();
+	// by identity
+	for( int l = 0; l < world->lightDefs.Num() && unfound > 0; l++ )
 	{
 		const idRenderLightLocal* light = world->lightDefs[l];
-		if( light == NULL || light->parms.bounceSet == 0 )
+		if( light == NULL || light->parms.bounceId == 0 )
 		{
 			continue;
 		}
-		for( int s = keyHash.First( light->parms.bounceSet ); s != -1; s = keyHash.Next( s ) )
+		for( int i = lsw->memberHash.First( light->parms.bounceId ); i != -1; i = lsw->memberHash.Next( i ) )
 		{
-			if( lsw->sets[s].key == light->parms.bounceSet )
+			const idVec2i& ref = lsw->memberRefs[i];
+			if( !found[i] && lsw->sets[ref.x].members[ref.y].id == light->parms.bounceId )
 			{
-				// as R_LightSetsCollect: a light black at its reference strength is the base's ( its material as it is now )
-				const idVec3 ref = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, lsw->regs );
-				if( R_LightSetsMax3( ref ) >= 0.001f )
-				{
-					lsw->sets[s].lightDefs.Append( l );
-				}
+				found[i] = true;
+				unfound--;
+				taken[l] = true;
+				lsw->sets[ref.x].lightDefs.Append( l );
 				break;
 			}
+		}
+	}
+	// a renamed light by its origin: only a light that changes ( a key ) and was not found by its name
+	for( int l = 0; l < world->lightDefs.Num() && unfound > 0; l++ )
+	{
+		const idRenderLightLocal* light = world->lightDefs[l];
+		if( light == NULL || taken[l] || light->parms.bounceId == 0 || !R_LightSetsKeyedForSet( light ) )
+		{
+			continue;
+		}
+		for( int i = 0; i < lsw->memberRefs.Num(); i++ )
+		{
+			const idVec2i& ref = lsw->memberRefs[i];
+			if( !found[i] && ( lsw->sets[ref.x].members[ref.y].origin - light->parms.origin ).LengthSqr() < 1.0f )
+			{
+				found[i] = true;
+				unfound--;
+				taken[l] = true;
+				lsw->sets[ref.x].lightDefs.Append( l );
+				break;
+			}
+		}
+	}
+	// a version-6 set by its key, as it was baked
+	if( anyKeyed )
+	{
+		for( int l = 0; l < world->lightDefs.Num(); l++ )
+		{
+			const idRenderLightLocal* light = world->lightDefs[l];
+			if( light == NULL || taken[l] || light->parms.bounceSet == 0 )
+			{
+				continue;
+			}
+			for( int s = keyHash.First( light->parms.bounceSet ); s != -1; s = keyHash.Next( s ) )
+			{
+				if( lsw->sets[s].key == light->parms.bounceSet && lsw->sets[s].members.Num() == 0 )
+				{
+					// as R_LightSetsCollect: a light black at its reference strength is the base's ( its material as it is now )
+					const idVec3 ref = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, lsw->regs );
+					if( R_LightSetsUsableReference( ref ) )
+					{
+						lsw->sets[s].lightDefs.Append( l );
+						taken[l] = true;
+					}
+					break;
+				}
+			}
+		}
+	}
+	// the load's one warning: a set none of whose lights is there, and lights that change but are in no set ( keyed, not
+	// black at their reference strength: those the bake keeps in the base )
+	if( !lsw->warned )
+	{
+		lsw->warned = true;
+		int emptySets = 0;
+		for( int s = 0; s < lsw->sets.Num(); s++ )
+		{
+			emptySets += ( lsw->sets[s].lightDefs.Num() == 0 ) ? 1 : 0;
+		}
+		int loose = 0;
+		for( int l = 0; l < world->lightDefs.Num(); l++ )
+		{
+			const idRenderLightLocal* light = world->lightDefs[l];
+			if( light == NULL || taken[l] || !R_LightSetsKeyedForSet( light ) )
+			{
+				continue;
+			}
+			const idVec3 ref = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, lsw->regs );
+			loose += R_LightSetsUsableReference( ref ) ? 1 : 0;
+		}
+		if( emptySets > 0 || loose > 0 )
+		{
+			common->Warning( "light sets: %i of %i sets found none of their lights, %i of the sets' %i lights are missing, and %i lights that change are in no set: the light grid was baked before these lights were edited ( or a light is hidden ); re-bake the grid",
+							 emptySets, lsw->sets.Num(), unfound, found.Num(), loose );
 		}
 	}
 	lsw->lightsDirty = false;

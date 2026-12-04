@@ -832,10 +832,12 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	bool wasParallel = false;
 	bool wasPrimarySun = false;
 	int wasBounceSet = 0;		// TRACK J ( WP-J29 )
+	int wasBounceId = 0;		// TRACK J ( WP-J29, review Opus 1 )
 	idRenderLightLocal* light = lightDefs[lightHandle];
 	if( light )
 	{
 		wasBounceSet = light->parms.bounceSet;		// TRACK J ( WP-J29 )
+		wasBounceId = light->parms.bounceId;
 		wasParallel = light->parms.parallel;
 		wasPrimarySun = light->parms.primarySun;
 
@@ -880,11 +882,16 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 
 	light->parms = *rlight;
 	light->lastModifiedFrameNum = tr.frameCount;
-	// ---- TRACK J ( WP-J29 ): the light sets' lists follow a set light made or a key changed ( a colour update does not ) ----
-	if( light->parms.bounceSet != wasBounceSet || ( created && light->parms.bounceSet != 0 ) || ( !justUpdate && light->parms.bounceSet != 0 ) )
+	// ---- TRACK J ( WP-J29 ): the light sets' lists follow a set light made or a key or identity changed ( a colour update does
+	// not ); a light the file lists counts whatever its key now ( review Opus 1 ) ----
 	{
 		extern void R_LightSetsLightsChanged( idRenderWorldLocal * world );
-		R_LightSetsLightsChanged( this );
+		extern bool R_LightSetsIsMember( const idRenderWorldLocal * world, int id );
+		const bool setLight = light->parms.bounceSet != 0 || R_LightSetsIsMember( this, light->parms.bounceId );
+		if( light->parms.bounceSet != wasBounceSet || light->parms.bounceId != wasBounceId || ( ( created || !justUpdate ) && setLight ) )
+		{
+			R_LightSetsLightsChanged( this );
+		}
 	}
 	// ---- END TRACK J ----
 
@@ -939,11 +946,14 @@ void idRenderWorldLocal::FreeLightDef( qhandle_t lightHandle )
 
 	// X0 ( D73 ): captured before the delete; the re-pick below must not touch the freed light
 	const bool wasParallel = light->parms.parallel;
-	// ---- TRACK J ( WP-J29 ): a set light that goes leaves the light sets' lists ----
-	if( light->parms.bounceSet != 0 )
+	// ---- TRACK J ( WP-J29 ): a set light that goes leaves the light sets' lists ( a listed one too, review Opus 1 ) ----
 	{
 		extern void R_LightSetsLightsChanged( idRenderWorldLocal * world );
-		R_LightSetsLightsChanged( this );
+		extern bool R_LightSetsIsMember( const idRenderWorldLocal * world, int id );
+		if( light->parms.bounceSet != 0 || R_LightSetsIsMember( this, light->parms.bounceId ) )
+		{
+			R_LightSetsLightsChanged( this );
+		}
 	}
 	// ---- END TRACK J ----
 
