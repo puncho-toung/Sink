@@ -450,11 +450,15 @@ static const int BOUNCE_FLUX_MAX_PLANES = 6;
 static const int BOUNCE_FLUX_MAX_VERTS = 32;
 
 // a point light's ray's hit as a plane: the hit, the surface's unit normal on the light's side; patchLimit > 0: an entity's box,
-// whose patch is a square of that area about the hit ( a monster hides only itself: its plane cuts no wall )
+// whose patch is a square of that area about the hit ( a monster hides only itself: its plane cuts no wall ); the bounds of the
+// area the hit lies in ( the surface lies in them, and a wall no ray hit stands at their edge in a box-shaped area ), areaMins.x >
+// areaMaxs.x: none known
 struct bounceFluxPlane_t
 {
 	idVec3				point;
 	idVec3				normal;
+	idVec3				areaMins;
+	idVec3				areaMaxs;
 	float				patchLimit;
 	bool				valid;
 };
@@ -517,7 +521,9 @@ static float R_BouncePolygonCosine( const idVec3* v, int n, const idVec3& normal
 
 // over the convex polygon v[0 .. n) on a plane of the given normal, height above lightAt: flux += the sum of lit x cos x dA, cos the
 // angle at the point between the normal and the light, litArea += the area where lit is not 0. The cosine's integral is exact
-// ( R_BouncePolygonCosine ); lit is its cos-weighted mean over the fan's triangles each cut in four, sampled at the quarters' centroids
+// ( R_BouncePolygonCosine ); lit is its cos-weighted mean over the fan's triangles, each cut in four and each quarter sampled at its
+// edges' middles ( nine points a triangle: its edges' quarter points, a twelfth of its area each, and the inner three, a sixth each;
+// exact for a quadratic light, where the quarters' centroids read a round light's wall 4 % high: lanes/j/J30/tools/energy_ref )
 static void R_BouncePolygonFlux( const idVec3* v, int n, const idVec3& normal, float height, const idVec3& lightAt, bounceLitFunc_t lit, const void* context,
 								 idVec3& flux, float& litArea )
 {
@@ -536,16 +542,19 @@ static void R_BouncePolygonFlux( const idVec3* v, int n, const idVec3& normal, f
 		const idVec3 ab = ( a + b ) * 0.5f;
 		const idVec3 bc = ( b + c ) * 0.5f;
 		const idVec3 ca = ( c + a ) * 0.5f;
-		const idVec3 samples[4] = { ( a + ab + ca ) * ( 1.0f / 3.0f ), ( ab + b + bc ) * ( 1.0f / 3.0f ), ( ca + bc + c ) * ( 1.0f / 3.0f ), ( ab + bc + ca ) * ( 1.0f / 3.0f ) };
-		for( int k = 0; k < 4; k++ )
+		const idVec3 samples[9] = { ( a + ab ) * 0.5f, ( ab + b ) * 0.5f, ( b + bc ) * 0.5f, ( bc + c ) * 0.5f, ( c + ca ) * 0.5f, ( ca + a ) * 0.5f,
+									( ab + bc ) * 0.5f, ( bc + ca ) * 0.5f, ( ca + ab ) * 0.5f
+								  };
+		for( int k = 0; k < 9; k++ )
 		{
+			const float w = ( k < 6 ) ? quarter * ( 1.0f / 3.0f ) : quarter * ( 2.0f / 3.0f );		// a twelfth and a sixth of the triangle
 			const float cosine = height / ( lightAt - samples[k] ).Length();
-			weights += cosine * quarter;
+			weights += cosine * w;
 			const idVec3 light = lit( context, samples[k] );
 			if( light.x > 0.0f || light.y > 0.0f || light.z > 0.0f )
 			{
-				weighted += light * ( cosine * quarter );
-				litArea += quarter;
+				weighted += light * ( cosine * w );
+				litArea += w;
 			}
 		}
 	}
@@ -562,16 +571,17 @@ R_BouncePointFlux
 A point light's light on the surfaces its six rays hit, with no light counted twice ( the review of WP-J30: Neon 3, Carbon 2 ).
 Each hit stands for its plane; a direction from the light belongs to the first of those planes it meets, so the part of plane i
 that point i sends is the plane cut to the light's box ( boxNormals . p + boxDists >= 0, six planes ) and to the light's side of
-every other wall plane ( a wall seen past another is behind it ). Two rays that hit one plane ( an oblique wall ) are one: the
-first sends its light, the other nothing. An entity's box ( patchLimit > 0 ) sends a square of its patch limit about the hit,
+every other wall plane ( a wall seen past another is behind it ) and to the bounds of its own area ( a wall no ray hit: the light
+past it is not counted on the plane behind ). Two rays that hit one plane ( an oblique wall ) are one: the first sends its light,
+the other nothing. An entity's box ( patchLimit > 0 ) sends a square of its patch limit about the hit,
 cut the same way, and cuts no wall: it hides only itself. extent: a distance from lightAt to every point of the box.
 
 flux[i] = the sum over that part of lit( q ) x cos( q ) dA, rgb ( the light the surface there takes in, the interaction shader's
 diffuse term without the albedo and the light scale ); litArea[i] = the part's area where lit is not 0. A missed ray, a plane the
 light is behind or a later copy: 0.
 
-For any room whose walls the rays all hit ( a box ) the parts tile the light's reach exactly; where a wall no ray hit stands
-nearer than the planes ( a concave room, an oblique wall between the axes ) the light past it counts on the plane behind:
+For a box-shaped area the parts tile the light's reach exactly, whatever walls the rays hit; where a wall no ray hit stands
+inside the area's bounds ( a concave room, an oblique wall between the axes ) the light past it counts on the plane behind:
 lanes/j/J30/tools/energy_ref measures both against the brute-force integral
 ==================
 */
@@ -625,9 +635,22 @@ static void R_BouncePointFlux( const idVec3& lightAt, const idVec3* boxNormals, 
 			count = R_BounceClipPolygon( polygon, count, boxNormals[b], boxDists[b], scratch );
 			SwapValues( polygon, scratch );
 		}
+		for( int b = 0; b < 3 && count >= 3 && plane.areaMins.x <= plane.areaMaxs.x; b++ )
+		{
+			// the area's bounds grown by a unit: the hit's own wall lies on them
+			idVec3 axis( 0.0f, 0.0f, 0.0f );
+			axis[b] = 1.0f;
+			count = R_BounceClipPolygon( polygon, count, axis, 1.0f - plane.areaMins[b], scratch );
+			SwapValues( polygon, scratch );
+			if( count >= 3 )
+			{
+				count = R_BounceClipPolygon( polygon, count, -axis, plane.areaMaxs[b] + 1.0f, scratch );
+				SwapValues( polygon, scratch );
+			}
+		}
 		for( int j = 0; j < numPlanes && count >= 3; j++ )
 		{
-			if( j == i || !planes[j].valid || first[j] != j || first[i] == j || planes[j].patchLimit > 0.0f || !( height[j] > 0.0f ) )
+			if( j == i || !planes[j].valid || first[j] != j || planes[j].patchLimit > 0.0f || !( height[j] > 0.0f ) )
 			{
 				continue;
 			}
@@ -1286,6 +1309,7 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 		const idMaterial* materials[9];
 		float cosines[9];
 		float distances[9];
+		int areaNums[9];
 		int albedoAt[9];
 		for( int q = 0; q < numTraced; q++ )
 		{
@@ -1318,6 +1342,19 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 			planes[q].normal = normal;
 			planes[q].patchLimit = hit.patchLimit;
 			planes[q].valid = true;
+			// the area on the light's side of the hit: a step back along the ray stays where the light came from ( a step along the
+			// normal could cross a door's or a monster's face into the room behind it: the review of WP-J30, Carbon 4 )
+			areaNums[q] = world->PointInArea( hit.point - ray.dir * BOUNCE_AREA_STEP );
+			if( areaNums[q] >= 0 && areaNums[q] < world->NumAreas() )
+			{
+				planes[q].areaMins = world->portalAreas[areaNums[q]].globalBounds[0];
+				planes[q].areaMaxs = world->portalAreas[areaNums[q]].globalBounds[1];
+			}
+			else
+			{
+				planes[q].areaMins.Set( 1.0f, 1.0f, 1.0f );
+				planes[q].areaMaxs.Set( -1.0f, -1.0f, -1.0f );
+			}
 			cosines[q] = cosine;
 			distances[q] = d;
 			materials[q] = ( hit.material == NULL && hit.entityHandle >= 0 ) ? R_BounceEntityMaterial( world, hit.entityHandle ) : hit.material;
@@ -1415,9 +1452,7 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 			{
 				continue;
 			}
-			// the area on the light's side of the hit: a step back along the ray stays where the light came from ( a step along the
-			// normal could cross a door's or a monster's face into the room behind it: the review of WP-J30, Carbon 4 )
-			const int areaNum = world->PointInArea( hit.point - ray.dir * BOUNCE_AREA_STEP );
+			const int areaNum = areaNums[q];
 			if( areaNum < 0 || areaNum >= world->NumAreas() || world->portalAreas[areaNum].lightGrid.lightGridPoints.Num() == 0 )
 			{
 				continue;		// outside every area, or an area without a grid
