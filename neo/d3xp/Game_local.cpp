@@ -1555,8 +1555,9 @@ Game_BounceTrace
 TRACK J ( WP-J30 ): the trace bounce light's rays take ( renderer/RenderWorld_bounce.cpp ), called by the renderer's front
 end after the tic: idClip::TraceBounce against the world, brush entities and actors' boxes, read-only. A hit on an entity
 answers with a patch limit, the largest face of the entity's bounds ( a monster across the room is not a wall ), and, where
-its box has no material, the material of the entity's first drawn surface with its skin applied: a monster in the beam
-bounces in its own colour
+its box has no material, the entity's render handle: the renderer takes the material of the entity's largest drawn surface
+as it draws it ( an MD5 model's surfaces are its meshes, which the game cannot see: the review of WP-J30, Carbon 5 ), so a
+monster in the beam bounces in its own colour
 ===================
 */
 static void Game_BounceHit( const trace_t& tr, bounceTraceHit_t& hit );
@@ -1577,13 +1578,15 @@ static void Game_BounceTrace( const idVec3* starts, const idVec3* ends, int numR
 	}
 }
 
-// a ray's hit: its place, normal and material, and on an entity the patch limit ( and its drawn material where its box has none )
+// a ray's hit: its place, normal and material, and on an entity the patch limit and, where its box has no material, its render
+// handle ( RenderWorld_bounce.cpp finds the material the entity is drawn with )
 static void Game_BounceHit( const trace_t& tr, bounceTraceHit_t& hit )
 {
 	hit.point = tr.endpos;
 	hit.normal = tr.c.normal;
 	hit.material = tr.c.material;
 	hit.patchLimit = 0.0f;
+	hit.entityHandle = -1;
 	if( tr.c.entityNum == ENTITYNUM_WORLD || tr.c.entityNum < 0 || tr.c.entityNum >= MAX_GENTITIES )
 	{
 		return;
@@ -1598,27 +1601,7 @@ static void Game_BounceHit( const trace_t& tr, bounceTraceHit_t& hit )
 	hit.patchLimit = Max( size.x * size.y, Max( size.y * size.z, size.x * size.z ) );
 	if( hit.material == NULL )
 	{
-		const renderEntity_t* re = ent->GetRenderEntity();
-		if( re != NULL && re->customShader != NULL )
-		{
-			hit.material = re->customShader;
-		}
-		else if( re != NULL && re->hModel != NULL )
-		{
-			for( int i = 0; i < re->hModel->NumSurfaces() && hit.material == NULL; i++ )
-			{
-				const modelSurface_t* surf = re->hModel->Surface( i );
-				const idMaterial* shader = ( surf != NULL ) ? surf->shader : NULL;
-				if( shader != NULL && re->customSkin != NULL )
-				{
-					shader = re->customSkin->RemapShaderBySkin( shader );
-				}
-				if( shader != NULL && shader->IsDrawn() )
-				{
-					hit.material = shader;
-				}
-			}
-		}
+		hit.entityHandle = ent->GetModelDefHandle();
 	}
 }
 

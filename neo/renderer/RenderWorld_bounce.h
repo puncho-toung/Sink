@@ -66,6 +66,7 @@ struct bounceArea_t
 struct bounceFrame_t
 {
 	int					stamp;			// tr.frameCount of the main view that cast them
+	float				reach;			// r_bounceReach when they were gathered ( the bounce program's too )
 	const bouncePoint_t*	points;
 	int					numPoints;
 	const bounceArea_t*	areas;
@@ -77,5 +78,9 @@ bool					R_BounceWanted( const viewDef_t* viewDef );
 // the main view's rays and points, serially in R_RenderView after tr.frontEndJobList->Wait(); NULL: not a casting view.
 // A frame with no point is still a frame ( numPoints 0 ): the tiles the last one lit go back
 const bounceFrame_t*	R_BounceCastView( viewDef_t* viewDef );
+// the packed lattices forgotten: a world's grid loaded, or a bake wrote it ( R_LightSetsEnsureWorld ); the front end's, no cast running
+void					R_BounceForgetLattices();
+// the renderer's shutdown: the front end's kept lists given back
+void					R_BounceShutdown();
 
 #endif /* !__RENDERWORLD_BOUNCE_H__ */

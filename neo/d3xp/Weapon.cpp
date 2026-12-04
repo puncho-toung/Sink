@@ -579,9 +579,9 @@ void idWeapon::Restore( idRestoreGame* savefile )
 
 	savefile->ReadRenderHandle( muzzleFlashHandle, "idWeapon::muzzleFlashHandle" );	//puncho - saves (P1-m10b)
 	savefile->ReadRenderLight( muzzleFlash );
-	// TRACK J ( WP-J30 ): bounce light's kind is not saved; the flashlight's own flag may come after this ( idPlayer::Restore ):
-	// the next UpdateFlashPosition writes it again
-	muzzleFlash.bounceKind = ( owner != NULL ) ? BounceKindWord( isPlayerFlashlight ? BOUNCE_KIND_FLASHLIGHT : BOUNCE_KIND_MUZZLE, owner->entityNumber ) : 0;
+	// TRACK J ( WP-J30 ): bounce light's kind is not saved; a projected light is a flashlight's beam whatever isPlayerFlashlight
+	// says yet ( idPlayer::Restore sets it later when the player comes after its weapon: the review of WP-J30, Carbon 10 )
+	muzzleFlash.bounceKind = ( owner != NULL ) ? BounceKindWord( ( isPlayerFlashlight || !muzzleFlash.pointLight ) ? BOUNCE_KIND_FLASHLIGHT : BOUNCE_KIND_MUZZLE, owner->entityNumber ) : 0;
 	if( muzzleFlashHandle >= 0 )
 	{
 		muzzleFlashHandle = gameRenderWorld->AddLightDef( &muzzleFlash );
@@ -1568,8 +1568,9 @@ void idWeapon::UpdateFlashPosition()
 	GetGlobalJointTransform( false, flashJointWorld, worldMuzzleFlash.origin, worldMuzzleFlash.axis );
 
 	// TRACK J ( WP-J30, WP-J31 ): bounce light; both lights, never in one view ( allowLightInViewID / suppressLightInViewID ),
-	// so a camera or third-person view takes the world one; the rays pass the owner
-	muzzleFlash.bounceKind = BounceKindWord( isPlayerFlashlight ? BOUNCE_KIND_FLASHLIGHT : BOUNCE_KIND_MUZZLE, owner->entityNumber );
+	// so a camera or third-person view takes the world one; the rays pass the owner. A projected light is a flashlight's beam: the
+	// classic flashlight ( ng_classicFlashlight ) is a weapon of its own, not isPlayerFlashlight ( the review of WP-J30, Neon 11 )
+	muzzleFlash.bounceKind = BounceKindWord( ( isPlayerFlashlight || !muzzleFlash.pointLight ) ? BOUNCE_KIND_FLASHLIGHT : BOUNCE_KIND_MUZZLE, owner->entityNumber );
 	worldMuzzleFlash.bounceKind = muzzleFlash.bounceKind;
 }
 

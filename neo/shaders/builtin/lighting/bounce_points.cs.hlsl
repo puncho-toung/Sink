@@ -47,6 +47,21 @@ VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4>	u_Live	: register( u0 );
 #define BOUNCE_PI 3.14159265358979
 #define BOUNCE_WINDOW_START 0.75		// the part of the reach at full light; the rest fades to 0
 
+// lightsets_mix.cs.hlsl's guards, the same arithmetic ( the review of WP-J30: Neon 7, Carbon 7 ): a texel held to the live format's
+// largest finite value and an ordered compare first, so a NaN or a negative becomes 0 ( SPIR-V FMin and FMax of a NaN are undefined );
+// a set's term never below 0, a NaN term 0
+float3 LiveClamp( float3 c )
+{
+	return float3( ( c.x > 0.0 ) ? min( c.x, LIVE_MAX.x ) : 0.0,
+				   ( c.y > 0.0 ) ? min( c.y, LIVE_MAX.y ) : 0.0,
+				   ( c.z > 0.0 ) ? min( c.z, LIVE_MAX.z ) : 0.0 );
+}
+
+float3 PositivePart( float3 e )
+{
+	return float3( ( e.x > 0.0 ) ? e.x : 0.0, ( e.y > 0.0 ) ? e.y : 0.0, ( e.z > 0.0 ) ? e.z : 0.0 );
+}
+
 float3 BouncePoint( uint index, float3 probe, float3 n )
 {
 	const uint at = ( g_Bounce.firstPoint + index ) * 3;
@@ -108,7 +123,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		{
 			e += float3( k[j], k[9 + j], k[18 + j] ) * bas[j];
 		}
-		c += t_Weights[asuint( k[27] )].rgb * max( e, 0.0 );
+		c += t_Weights[asuint( k[27] )].rgb * PositivePart( e );
 	}
 
 	// ---- the points that reach this probe ( the tile's mask: the same for the whole group ) ----
@@ -136,6 +151,6 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			c += BouncePoint( 32 + p, probe, n );
 		}
 	}
-	// held to the largest value the live format keeps finite ( as the mix )
-	u_Live[texel] = LIVE_TEXEL( min( c, LIVE_MAX ) );
+	// held to the largest value the live format keeps finite, NaN and below 0 to 0 ( as the mix )
+	u_Live[texel] = LIVE_TEXEL( LiveClamp( c ) );
 }

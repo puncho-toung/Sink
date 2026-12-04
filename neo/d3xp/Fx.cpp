@@ -527,6 +527,17 @@ void idEntityFx::Run( int time )
 						}
 					}
 				}
+				else if( fxaction.type == FX_LIGHT )
+				{
+					// TRACK J ( WP-J31 ): the kind again: a save restores the fx before the entities it is bound through may be bound, and a
+					// bind can come after the light ( the review of WP-J30: Neon 12, Carbon 10 )
+					const int kind = Fx_BounceKindWord( this );
+					if( useAction->renderLight.bounceKind != kind )
+					{
+						useAction->renderLight.bounceKind = kind;
+						gameRenderWorld->UpdateLightDef( useAction->lightDefHandle, &useAction->renderLight );
+					}
+				}
 				ApplyFade( fxaction, *useAction, time, actualStart );
 				break;
 			}

@@ -487,13 +487,15 @@ ID_INLINE int BounceKindWord( int kind, int ownerEntityNum )
 }
 
 // what the game's bounce trace answers: the hit's place, its surface normal, its material ( NULL: none known ) and, for a hit on
-// an entity's box, the largest area the patch a ray stands for may have there ( 0: no limit, the world )
+// an entity's box, the largest area the patch a ray stands for may have there ( 0: no limit, the world ) and the entity's render
+// handle, whose drawn surfaces give the material where its box has none ( an MD5 model's are its meshes: the renderer finds them )
 struct bounceTraceHit_t
 {
 	idVec3					point;
 	idVec3					normal;
 	const idMaterial*		material;
 	float					patchLimit;
+	int						entityHandle;	// the hit entity's render entity handle; -1: the world, or none
 	bool					hit;			// something was hit ( the fields above are set only then )
 };
 
