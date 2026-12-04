@@ -36,7 +36,7 @@ sections 4 and 5; the form built: jkl-2026-12-02/lanes/j/J30/DESIGN-NOTES.md.
 
 Each main view, serially in the front end ( R_RenderView, after the previous frame's shadow jobs are waited for and before
 R_AddLights ), the lights of the view's flood that carry a bounce kind ( renderLight_t::bounceKind, written by the game ) are
-ranked by their colour now over their distance from the eye, and the first r_bounceLights cast rays through the game's own
+ranked by their colour now over their distance from the eye ( the view's own flashlight before all ), and the first r_bounceLights cast rays through the game's own
 collision trace ( idRenderWorld::SetBounceTrace ): a projected light ( the flashlight ) nine through its frustum, from the view's
 own origin and axis when it is at the eye; a point light six along its axes. Each hit is a bounce point: the light the lit
 patch there sends ( its radiance, as a light-grid capture sees it, times its area ) and the patch's area. The points go to the
@@ -75,6 +75,7 @@ struct bounceCandidate_t
 	float				importance;
 	int					rays;			// -1: not taken
 	int					regs;			// its registers' first in bounceScratch.candidateRegs ( this cast's )
+	bool				first;			// the view's own flashlight: it takes its rays before every other light
 };
 
 struct bounceRecordPoint_t
@@ -710,6 +711,10 @@ static int R_BounceSortCandidates( const void* a, const void* b )
 {
 	const bounceCandidate_t* ca = ( const bounceCandidate_t* )a;
 	const bounceCandidate_t* cb = ( const bounceCandidate_t* )b;
+	if( ca->first != cb->first )
+	{
+		return ca->first ? -1 : 1;
+	}
 	if( ca->importance != cb->importance )
 	{
 		return ( ca->importance > cb->importance ) ? -1 : 1;
@@ -1292,6 +1297,10 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 		c.importance = brightest / Max( ( light->globalLightOrigin - view.vieworg ).Length(), BOUNCE_EYE_NEAR );
 		c.rays = -1;
 		c.regs = at;
+		// the player's flashlight first, always ( the director's choice, 2026-12-04, after the review of WP-J30, Carbon 9: sparks of colour 1 within
+		// 64 units of the eye tied or beat it and could take the eight lights' budget ); every other light by the ruled order, brightest and
+		// nearest first, for what is left
+		c.first = kind == BOUNCE_KIND_FLASHLIGHT && light->parms.allowLightInViewID != 0 && light->parms.allowLightInViewID == view.viewID;
 	}
 	if( rec.candidates.Num() > 1 )
 	{
@@ -1620,7 +1629,7 @@ CONSOLE_COMMAND( listBouncePoints, "lists the last main view's bounce lights and
 	for( int i = 0; i < rec.candidates.Num(); i++ )
 	{
 		const bounceCandidate_t& c = rec.candidates[i];
-		common->Printf( "bounce light %i: def %i kind %s colour %.6g %.6g %.6g importance %.6g rays %i\n", i, c.lightIndex, bounceKindNames[c.kind],
+		common->Printf( "bounce light %i: def %i kind %s%s colour %.6g %.6g %.6g importance %.6g rays %i\n", i, c.lightIndex, bounceKindNames[c.kind], c.first ? " ( first )" : "",
 						c.colour.x, c.colour.y, c.colour.z, c.importance, c.rays );
 	}
 	const bool listProbes = args.Argc() > 1 && !idStr::Icmp( args.Argv( 1 ), "probes" );
