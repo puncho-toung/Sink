@@ -523,7 +523,8 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	renderLight->forwardMode = ( byte )idMath::ClampInt( 0, 2, args->GetInt( "forward", "0" ) );
 	renderLight->volumetricMode = ( byte )idMath::ClampInt( 0, 2, args->GetInt( "volumetric", "0" ) );
 	renderLight->fogAlbedo = idMath::ClampFloat( 0.0f, 1.0f, args->GetFloat( "fog_albedo", "0" ) );
-	renderLight->fogAlbedoOwn = ( args->GetString( "fog_albedo", "" )[0] != '\0' ) ? 1 : 0;	// TRACK J ( WP-J23 ): without the key, r_volumetricFogLightAlbedo
+	float fogAlbedoKey = 0.0f;			// TRACK J ( WP-J23 ): without a key that reads as a number, r_volumetricFogLightAlbedo ( Neon's review 1 )
+	renderLight->fogAlbedoOwn = LightShapeKeyFloat( args, "fog_albedo", fogAlbedoKey ) ? 1 : 0;
 	renderLight->fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, args->GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight->fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, args->GetFloat( "fog_edge", "0" ) );
 	renderLight->noGlow = !args->GetBool( "emit_glow", "1" );		// WP-J21: the emitter's switch ( glowPad stays as the memset left it )
@@ -953,7 +954,8 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	renderLight.forwardMode = ( byte )idMath::ClampInt( 0, 2, spawnArgs.GetInt( "forward", "0" ) );
 	renderLight.volumetricMode = ( byte )idMath::ClampInt( 0, 2, spawnArgs.GetInt( "volumetric", "0" ) );
 	renderLight.fogAlbedo = idMath::ClampFloat( 0.0f, 1.0f, spawnArgs.GetFloat( "fog_albedo", "0" ) );
-	renderLight.fogAlbedoOwn = ( spawnArgs.GetString( "fog_albedo", "" )[0] != '\0' ) ? 1 : 0;	// TRACK J ( WP-J23 ): as at the spawn
+	float fogAlbedoKey = 0.0f;			// TRACK J ( WP-J23 ): as at the spawn
+	renderLight.fogAlbedoOwn = LightShapeKeyFloat( &spawnArgs, "fog_albedo", fogAlbedoKey ) ? 1 : 0;
 	renderLight.fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, spawnArgs.GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight.fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, spawnArgs.GetFloat( "fog_edge", "0" ) );
 	ParseLightShapeKeys( &spawnArgs, &renderLight );		// TRACK J ( WP-J10 ): the same for lamp_radius, sun_angle and shadow_softness
