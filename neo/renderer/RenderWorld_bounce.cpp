@@ -106,11 +106,23 @@ struct bounceRecordArea_t
 	int					numProbes;
 };
 
+// a hit that made no point, and why ( listBouncePoints: a gate can see a ray's fate )
+struct bounceRecordDrop_t
+{
+	int					lightIndex;
+	int					ray;
+	idVec3				point;
+	const idMaterial*	material;
+	int					entityHandle;
+	const char*			reason;
+};
+
 static struct bounceRecord_t
 {
 	int										frame;
 	idList<bounceCandidate_t, TAG_RENDER>	candidates;
 	idList<bounceRecordPoint_t, TAG_RENDER>	points;
+	idList<bounceRecordDrop_t, TAG_RENDER>	drops;
 	idList<bounceRecordArea_t, TAG_RENDER>	areas;
 	idList<int, TAG_RENDER>					probes;
 	idList<uint64, TAG_RENDER>				masks;
@@ -1166,6 +1178,33 @@ static const idMaterial* R_BounceEntityMaterial( const idRenderWorldLocal* world
 	return best;
 }
 
+static void R_BounceDrop( bounceRecord_t& rec, int lightIndex, int ray, const bounceTraceHit_t& hit, const idMaterial* material, const char* reason )
+{
+	bounceRecordDrop_t& drop = rec.drops.Alloc();
+	drop.lightIndex = lightIndex;
+	drop.ray = ray;
+	drop.point = hit.point;
+	drop.material = material;
+	drop.entityHandle = hit.entityHandle;
+	drop.reason = reason;
+}
+
+// a material's albedo in the cast's list, found once a cast ( it rests on the material, the view's time and its global parms )
+static int R_BounceAlbedoEntry( idList<bounceAlbedo_t, TAG_RENDER>& albedos, const idMaterial* material, float time, const float* globalParms )
+{
+	for( int k = 0; k < albedos.Num(); k++ )
+	{
+		if( albedos[k].material == material )
+		{
+			return k;
+		}
+	}
+	bounceAlbedo_t& entry = albedos.Alloc();
+	entry.material = material;
+	entry.known = R_BounceMaterialAlbedo( material, time, globalParms, bounceScratch.materialRegs, entry.albedo );
+	return albedos.Num() - 1;
+}
+
 // the light at a world point for R_BouncePointFlux
 struct bounceLitContext_t
 {
@@ -1198,6 +1237,7 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 	rec.frame = tr.frameCount;
 	rec.candidates.SetNum( 0 );
 	rec.points.SetNum( 0 );
+	rec.drops.SetNum( 0 );
 	rec.rays = 0;
 	rec.misses = 0;
 	rec.usTraces = 0;
@@ -1325,6 +1365,7 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 			idVec3 normal = hit.normal;
 			if( normal.Normalize() < 0.5f )		// unit here, whatever the trace gave ( the review of WP-J30, Neon 8 )
 			{
+				R_BounceDrop( rec, c.lightIndex, traced[q], hit, hit.material, "no normal" );
 				continue;
 			}
 			float cosine = -( normal * ray.dir );
@@ -1336,6 +1377,7 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 			const float d = ( hit.point - ray.start ) * ray.dir;
 			if( !( d > 1.0f ) )
 			{
+				R_BounceDrop( rec, c.lightIndex, traced[q], hit, hit.material, "at the start" );
 				continue;
 			}
 			planes[q].point = hit.point;
@@ -1357,24 +1399,14 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 			}
 			cosines[q] = cosine;
 			distances[q] = d;
-			materials[q] = ( hit.material == NULL && hit.entityHandle >= 0 ) ? R_BounceEntityMaterial( world, hit.entityHandle ) : hit.material;
-			int known = -1;
-			for( int k = 0; k < albedos.Num(); k++ )
+			// the hit's material, else, on an entity, the one it is drawn with ( a monster's box answers with the trace model's )
+			materials[q] = hit.material;
+			albedoAt[q] = R_BounceAlbedoEntry( albedos, materials[q], time, view.shaderParms );
+			if( !albedos[albedoAt[q]].known && hit.entityHandle >= 0 )
 			{
-				if( albedos[k].material == materials[q] )
-				{
-					known = k;
-					break;
-				}
+				materials[q] = R_BounceEntityMaterial( world, hit.entityHandle );
+				albedoAt[q] = R_BounceAlbedoEntry( albedos, materials[q], time, view.shaderParms );
 			}
-			if( known < 0 )
-			{
-				bounceAlbedo_t& entry = albedos.Alloc();
-				entry.material = materials[q];
-				entry.known = R_BounceMaterialAlbedo( materials[q], time, view.shaderParms, bounceScratch.materialRegs, entry.albedo );
-				known = albedos.Num() - 1;
-			}
-			albedoAt[q] = known;
 		}
 		// a point light: every hit's plane first, each with the light that falls on its own part ( no light counted twice )
 		idVec3 fluxes[9];
@@ -1400,8 +1432,13 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 		}
 		for( int q = 0; q < numTraced; q++ )
 		{
-			if( !planes[q].valid || !albedos[albedoAt[q]].known )
+			if( !planes[q].valid )
 			{
+				continue;
+			}
+			if( !albedos[albedoAt[q]].known )
+			{
+				R_BounceDrop( rec, c.lightIndex, traced[q], hits[q], materials[q], ( materials[q] == NULL ) ? "no material" : "no diffuse albedo" );
 				continue;		// a material without a known diffuse image sends nothing
 			}
 			const int r = traced[q];
@@ -1424,6 +1461,7 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 				const float depth = ( hit.point - ray.start ) * ray.axis;
 				if( depth < ray.depthStart || depth > ray.depthEnd )
 				{
+					R_BounceDrop( rec, c.lightIndex, r, hit, materials[q], "outside the frustum's depths" );
 					continue;
 				}
 				const float u = Max( ( depth - ray.depthStart ) * ray.depthScale, 1.0f / 16.0f );		// the falloff image's black edge texel
@@ -1450,11 +1488,13 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 			}
 			if( !R_BounceFinite( power ) || !( Max( power.x, Max( power.y, power.z ) ) > 0.0f ) || !( area > 0.0f ) || !( area * 0.0f == 0.0f ) )
 			{
+				R_BounceDrop( rec, c.lightIndex, r, hit, materials[q], "no light" );
 				continue;
 			}
 			const int areaNum = areaNums[q];
 			if( areaNum < 0 || areaNum >= world->NumAreas() || world->portalAreas[areaNum].lightGrid.lightGridPoints.Num() == 0 )
 			{
+				R_BounceDrop( rec, c.lightIndex, r, hit, materials[q], "no area with a grid" );
 				continue;		// outside every area, or an area without a grid
 			}
 			p.point.origin = hit.point;
@@ -1504,6 +1544,7 @@ void R_BounceShutdown()
 	bounceScratch.soa.Clear();
 	bounceRecord.candidates.Clear();
 	bounceRecord.points.Clear();
+	bounceRecord.drops.Clear();
 	bounceRecord.areas.Clear();
 	bounceRecord.probes.Clear();
 	bounceRecord.masks.Clear();
@@ -1608,6 +1649,12 @@ CONSOLE_COMMAND( listBouncePoints, "lists the last main view's bounce lights and
 						p.point.normal.x, p.point.normal.y, p.point.normal.z, p.material ? p.material->GetName() : "-",
 						p.albedo.x, p.albedo.y, p.albedo.z, p.lit.x, p.lit.y, p.lit.z, p.omega, p.distance, p.cosine, p.flux, p.patchLimit,
 						p.point.patchArea, p.point.power.x, p.point.power.y, p.point.power.z, p.probes );
+	}
+	for( int i = 0; i < rec.drops.Num(); i++ )
+	{
+		const bounceRecordDrop_t& drop = rec.drops[i];
+		common->Printf( "bounce drop %i: def %i ray %i at %.3f %.3f %.3f material %s entity %i: %s\n", i, drop.lightIndex, drop.ray, drop.point.x, drop.point.y, drop.point.z,
+						drop.material ? drop.material->GetName() : "-", drop.entityHandle, drop.reason );
 	}
 	// each area's probes as the gather gave them: their count and hash; listBouncePoints probes: every probe and its mask
 	for( int i = 0; i < rec.areas.Num(); i++ )
