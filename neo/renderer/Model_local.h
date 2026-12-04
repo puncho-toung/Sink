@@ -257,6 +257,22 @@ public:
 	void				ExportOBJ( idFile* objFile, idFile* mtlFile, ID_TIME_T* _timeStamp = NULL ) override;
 	// RB end
 
+	// ---- TRACK J ( WP-J30 ): the meshes' materials and sizes, for bounce light's material of a monster not instantiated this
+	// frame ( RenderWorld_bounce.cpp; the second review of WP-J30, Neon 11, Carbon 5 ) ----
+	int					NumMeshes() const
+	{
+		return meshes.Num();
+	}
+	const idMaterial*	MeshShader( int i ) const
+	{
+		return meshes[i].shader;
+	}
+	int					MeshTris( int i ) const
+	{
+		return meshes[i].numTris;
+	}
+	// ---- END TRACK J ----
+
 private:
 	idList<idMD5Joint, TAG_MODEL>	joints;
 	idList<idJointQuat, TAG_MODEL>	defaultPose;

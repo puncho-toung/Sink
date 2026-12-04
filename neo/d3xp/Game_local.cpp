@@ -1567,7 +1567,9 @@ static void Game_BounceTrace( const idVec3* starts, const idVec3* ends, int numR
 	trace_t traces[BOUNCE_TRACE_MAX_RAYS];
 	numRays = Min( numRays, BOUNCE_TRACE_MAX_RAYS );
 	const idEntity* pass = ( skipEntity >= 0 && skipEntity < MAX_GENTITIES ) ? gameLocal.entities[skipEntity] : NULL;
-	gameLocal.clip.TraceBounce( traces, starts, ends, numRays, MASK_SOLID | CONTENTS_OPAQUE | CONTENTS_BODY, pass );
+	// a corpse ( a ragdoll's bodies: CONTENTS_CORPSE ) too: a dead monster still lit sends its bounce, as a living one does ( the
+	// second review of WP-J30, Qwen D 3 )
+	gameLocal.clip.TraceBounce( traces, starts, ends, numRays, MASK_SOLID | CONTENTS_OPAQUE | CONTENTS_BODY | CONTENTS_CORPSE, pass );
 	for( int r = 0; r < numRays; r++ )
 	{
 		hits[r].hit = traces[r].fraction < 1.0f;
