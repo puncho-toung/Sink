@@ -245,7 +245,8 @@ bool idImage::SampleBounceThumb( float s, float t, idVec3& rgb ) const
 	return true;
 }
 
-// the upload's level: the smallest 2D level of the first layer the CPU can decode whole
+// the upload's level: of the first layer's 2D levels the CPU can decode whole, the largest one within 16 x 16 ( the copy keeps
+// it as it is ), else the smallest ( box-filtered down )
 static void R_BounceKeepFromUpload( idImage* image, const idBinaryImage& im, const idImageOpts& opts )
 {
 	if( opts.textureType != DTT_2D )
@@ -261,7 +262,17 @@ static void R_BounceKeepFromUpload( idImage* image, const idBinaryImage& im, con
 		{
 			continue;
 		}
-		if( pick < 0 || img.width * img.height < im.GetImageHeader( pick ).width * im.GetImageHeader( pick ).height )
+		if( pick < 0 )
+		{
+			pick = i;
+			continue;
+		}
+		const bimageImage_t& best = im.GetImageHeader( pick );
+		const bool fits = img.width <= BOUNCE_THUMB_MAX && img.height <= BOUNCE_THUMB_MAX;
+		const bool bestFits = best.width <= BOUNCE_THUMB_MAX && best.height <= BOUNCE_THUMB_MAX;
+		const int texels = img.width * img.height;
+		const int bestTexels = best.width * best.height;
+		if( fits ? ( !bestFits || texels > bestTexels ) : ( !bestFits && texels < bestTexels ) )
 		{
 			pick = i;
 		}

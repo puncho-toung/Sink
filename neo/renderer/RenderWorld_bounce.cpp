@@ -825,6 +825,23 @@ CONSOLE_COMMAND( listBouncePoints, "lists the last main view's bounce lights and
 		common->Printf( "bounce light %i: def %i kind %s colour %.6g %.6g %.6g importance %.6g rays %i\n", i, c.lightIndex, bounceKindNames[c.kind],
 						c.colour.x, c.colour.y, c.colour.z, c.importance, c.rays );
 	}
+	if( args.Argc() > 1 && tr.primaryWorld != NULL )
+	{
+		// listBouncePoints all: every light def that carries a bounce kind now
+		const idRenderWorldLocal* world = tr.primaryWorld;
+		for( int i = 0; i < world->lightDefs.Num(); i++ )
+		{
+			const idRenderLightLocal* light = world->lightDefs[i];
+			if( light == NULL || light->parms.bounceKind == 0 )
+			{
+				continue;
+			}
+			common->Printf( "bounce def %i: kind %i owner %i point %i at %.1f %.1f %.1f allow %i suppress %i shader %s parms %.3g %.3g %.3g\n", i,
+							light->parms.bounceKind & 0xff, ( ( light->parms.bounceKind >> 8 ) & 0xffff ) - 1, light->parms.pointLight ? 1 : 0,
+							light->parms.origin.x, light->parms.origin.y, light->parms.origin.z, light->parms.allowLightInViewID, light->parms.suppressLightInViewID,
+							light->lightShader ? light->lightShader->GetName() : "-", light->parms.shaderParms[0], light->parms.shaderParms[1], light->parms.shaderParms[2] );
+		}
+	}
 	for( int i = 0; i < rec.points.Num(); i++ )
 	{
 		const bounceRecordPoint_t& p = rec.points[i];
