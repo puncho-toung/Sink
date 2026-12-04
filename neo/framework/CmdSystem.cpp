@@ -893,6 +893,12 @@ void idCmdSystemLocal::ArgCompletion_FolderExtension( const idCmdArgs& args, voi
 				{
 					continue;
 				}
+				// TRACK J ( WP-J22 ): a relight patch is no map either
+				if( idStr::FindText( name, "_relight" ) != -1 )
+				{
+					continue;
+				}
+				// TRACK J end
 
 				name = args.Argv( 0 ) + ( " " + name );
 				completionParms.Append( name );

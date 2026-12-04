@@ -424,6 +424,10 @@ idCVar g_dormantCatchUpMinMs( "g_dormantCatchUpMinMs", "5000", CVAR_GAME | CVAR_
 idCVar g_dormantDistanceFirst( "g_dormantDistanceFirst", "1", CVAR_GAME | CVAR_BOOL, "1 = sleep by distance alone, connected or not: dormant_radius, else the world radius" );
 idCVar g_dormantWorldRadius( "g_dormantWorldRadius", "10240", CVAR_GAME | CVAR_FLOAT, "world dormancy radius when the worldspawn sets none (its dormant_radius 0 turns it off); read at map load" );
 //puncho end
+// TRACK J ( WP-J22 ): read by idMapFile::Parse by name ( idlib ), so the game, the AAS compiler and the editor's save read it alike;
+// rbdmap has no such cvar and never merges a relight patch. Not archived; 0 until the run's end ( ledger ruling 6 )
+idCVar g_relight( "g_relight", "0", CVAR_GAME | CVAR_BOOL, "1 = a map loads its lights as emitters from maps/<map>_relight.map ( the converted retail maps ), merged before the _extra_ents patches; read at map load. A save restores its lights as saved, so a game saved at one value and loaded at the other keeps its lights until the map loads again, and a world record drops the state of the lights the switch changed" );
+// TRACK J end
 
 // RB: new game mode vars
 idCVar ng_classicFlashlight(		"ng_classicFlashlight",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Classic flash light weapon" );
