@@ -65,8 +65,7 @@ void main( uint3 id : SV_DispatchThreadID )
 		const float w = outside ? 0.0 : MediaBillowFade( L, pb - pa, tc.footprint.w, tc.shape2.w, tc.shape1.z, tc.footprint.z );
 		const float dn = dot( tc.shape2.yz, ( pb - pa ).xy );
 		const float2 nl = float2( tc.shape2.x - dn * tStar, dn );
-		const float tau = ( w > 0.0 ) ? MediaBillowSlabDepth( L, pa, pb, L.span.w, tc.footprint.z, tc.footprint.w, nl, w )
-						  : MediaLayerSlabDepth( L, pa, pb, L.span.w, tc.footprint.z, tc.footprint.w, float2( 0.5, 0.0 ) );		// weight 0: the flat top
+		const float tau = MediaBillowSlabDepth( L, pa, pb, L.span.w, tc.footprint.z, tc.footprint.w, ( w > 0.0 ) ? nl : float2( 0.5, 0.0 ), w );		// as the inject: one call, weight 0 the flat top
 		u_Out[ id.x ] = float4( tau, tStar, w, outside ? 1.0 : 0.0 );
 		return;
 	}

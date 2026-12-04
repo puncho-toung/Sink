@@ -2023,7 +2023,9 @@ R_MediaTopNoiseGrad, R_MediaBillow* ( lane L B2, the billows rebuilt; the owner'
 The GPU's form in double: the map's texel ( MediaSlotNoiseGrad: froxel_billow_map.cs.hlsl ) and the self-shadow's billows on a plain slab
 ( media_layers.inc.hlsl MediaBillowShare, MediaBillowCross, MediaBillowFade, MediaBillowSlabDepth ): the plane where the segment crosses the
 mean top, weighted against the flat top by the segment's plan run across the relief band ( the S1 review's exitF ). mediaLayersTest's billow
-section holds the GPU's against these, and these against a brute force.
+section holds the GPU's against these, and these against their own contracts ( the crossing on the mean top, the weight against the
+elevation, the skip outside the top's reach exact, the blend exact ); the closed form they call is held against a brute force by its slab
+section.
 ====================
 */
 void R_MediaTopNoiseGrad( const double kind[4], const double shape[4], const double qx, const double qy, const uint32 seed, const double width,
@@ -2060,30 +2062,36 @@ bool R_MediaBillowOutside( const mediaLayerCore_t& L, const double a[3], const d
 	const double reach = 0.5 * L.edgeTop * ML_BillowShare( L, reachRoot );
 	const double below = cMean - reach - ( ( tail > 0.0 ) ? 0.0 : 0.5 * L.softness );
 	const double above = cMean + reach + ( ( tail > 0.0 ) ? 5.54 * tail : 0.5 * L.softness );
-	return ( L.edgeBottom == 0.0 && ML_Max( a[2], b[2] ) < below ) || ML_Min( a[2], b[2] ) > above;
+	const bool noTear = cMean - reach > -L.extents[2] + L.layerBottom * 2.0 * L.extents[2];		// Neon's review: the top's lowest reach over the floor
+	return ( L.edgeBottom == 0.0 && noTear && ML_Max( a[2], b[2] ) < below ) || ML_Min( a[2], b[2] ) > above;
 }
 
 double R_MediaBillowFade( const mediaLayerCore_t& L, const double seg[3], const double reachRoot, const double reliefShare, const double cell, const double tail )
 {
-	const double h = fabs( seg[2] );
-	if( !( h > 0.0 ) || !( cell > 0.0 ) )
+	const double denom = fabs( seg[2] ) * cell;
+	if( !( denom > 0.0 ) )
 	{
 		return 0.0;
 	}
 	const double band = ML_Max( L.edgeTop * ML_BillowShare( L, reachRoot ) * reliefShare, ( tail > 0.0 ) ? 0.5 * tail : L.softness );
-	return ML_Clamp( 1.5 - 1.5 * band * sqrt( seg[0] * seg[0] + seg[1] * seg[1] ) / ( h * cell ), 0.0, 1.0 );
+	return ML_Clamp( 1.5 - 1.5 * band * sqrt( seg[0] * seg[0] + seg[1] * seg[1] ) / denom, 0.0, 1.0 );
 }
 
 double R_MediaBillowSlabDepth( const mediaLayerCore_t& L, const double p0[3], const double p1[3], const double w, const double tail,
 							   const double reachRoot, const double noise0, const double noise1, const double fade )
 {
+	const double f = ML_Clamp( fade, 0.0, 1.0 );
+	if( f <= 0.0 )
+	{
+		return R_MediaLayerSlabDepth( L, p0, p1, w, tail, reachRoot, 0.5, 0.0 );
+	}
 	const double tilted = R_MediaLayerSlabDepth( L, p0, p1, w, tail, reachRoot, noise0, noise1 );
-	if( fade >= 1.0 )
+	if( f >= 1.0 )
 	{
 		return tilted;
 	}
 	const double level = R_MediaLayerSlabDepth( L, p0, p1, w, tail, reachRoot, 0.5, 0.0 );
-	return ( 1.0 - fade ) * level + fade * tilted;
+	return ( 1.0 - f ) * level + f * tilted;
 }
 
 /*
@@ -2909,7 +2917,7 @@ The self-shadow's billows on a plain slab as the inject composes them per piece 
 fetch and its edge band ): ( i ) the twin's crossing of the piece lies on the mean top where the piece meets it ( within 1e-9 of the larger of
 1 and the piece's height ) and at its nearer end where it does not; the weight against the piece's elevation, ( cell - band / tan el ) /
 ( 2/3 cell ) clamped ( within 1e-12 ); a piece the twin finds outside the top's reach gives the plane's closed form equal to the flat top's
-( within 1e-9 of the larger of 1 and tau: the skip is exact ); the blend lies between the two closed forms; ( ii ) the test kernel's
+( within 1e-9 of the larger of 1 and tau: the skip is exact ); the blend is ( 1 - w ) flat + w plane exactly ( 1e-12 ); ( ii ) the test kernel's
 crossing, weight, outside test and optical depth against the twin's on the same float inputs ( the crossing within 1e-2 units of height
 where the plane counts, the weight within 1e-5, the outside test equal where the twin's margin from either bound is over 1e-3 units, tau within
 1e-3 of the larger of 1 and tau and 1e-3 in transmittance ). The slab test's 600 cases ( ML_MakeSlabCases ) with a random plane ( n at the
@@ -2936,7 +2944,42 @@ static void ML_MakeBillowCases( idList<mediaBillowCase_t>& out )
 	{
 		mediaBillowCase_t& b = out.Alloc();
 		b.s = slabs[i];
-		const mediaLayerCore_t& L = b.s.c.L;
+		mediaLayerCore_t& L = b.s.c.L;
+		// Neon's review: the slab cases' periods never give the blanket's own keys ( no edgeBottom, a tail and a softness together ) nor a torn
+		// slab without edgeBottom; every third case is the blanket's, every seventh ( from 5 ) a thin slab whose top's lowest reach is under
+		// its floor, its segment low in it ( the outside test's tear guard )
+		if( i % 3 == 0 || i % 7 == 5 )
+		{
+			const bool blanket = ( i % 3 == 0 );
+			double d[3], len = 0.0;
+			for( int k = 0; k < 3; k++ )
+			{
+				d[k] = b.s.c.to[k] - b.s.c.from[k];
+				len += d[k] * d[k];
+			}
+			len = sqrt( len );
+			L.extents[2] = blanket ? 300.0 + 2000.0 * rnd.RandomFloat() : 4.0 + 4.0 * rnd.RandomFloat();
+			L.layerBottom = blanket ? 0.0 : 0.2;
+			L.layerTop = blanket ? 1.0 : 0.6;
+			L.edgeTop = blanket ? 8.0 + 40.0 * rnd.RandomFloat() : 16.0;
+			L.edgeBottom = 0.0;
+			L.noiseBias = blanket ? 0.0 : -0.3;
+			L.softness = blanket ? 12.0 : 6.0;
+			b.s.tail = blanket ? 4.0 + 60.0 * rnd.RandomFloat() : 8.0;
+			L.tail = b.s.tail;
+			b.s.reachRoot = 0.0;
+			const double top = -L.extents[2] + L.layerTop * 2.0 * L.extents[2];
+			const double fBase = -L.extents[2] + L.layerBottom * 2.0 * L.extents[2];
+			b.s.c.from[2] = blanket ? top + ( rnd.RandomFloat() - 0.7 ) * 150.0 : fBase - 2.0 + 4.0 * rnd.RandomFloat();
+			for( int k = 0; k < 3; k++ )
+			{
+				b.s.c.to[k] = b.s.c.from[k] + ( ( len > 0.0 ) ? d[k] : 0.0 );
+			}
+			if( !blanket )
+			{
+				b.s.c.to[2] = b.s.c.from[2] + 0.05 * ( b.s.c.to[2] - b.s.c.from[2] );		// nearly level, low in the slab
+			}
+		}
 		const double az = 2.0 * idMath::PI * rnd.RandomFloat();
 		const double slope = 2.0 * L.noiseFreq * rnd.RandomFloat();
 		b.nX = 0.25 + 0.5 * rnd.RandomFloat();
@@ -3054,16 +3097,12 @@ static void ML_BillowTest( const bool gpu )
 			worstOutside = ML_Max( worstOutside, ( err != err ) ? 1e30 : err );
 			overOutside += ( err <= 1e-9 ) ? 0 : 1;
 		}
-		// the blend between the flat top's and the plane's closed forms
-		if( w > 0.0 )
-		{
-			numWeighted++;
-			const double lo = ML_Min( level, tilted ) - 1e-12 * ML_Max( 1.0, fabs( tau ) );
-			const double hi = ML_Max( level, tilted ) + 1e-12 * ML_Max( 1.0, fabs( tau ) );
-			overBlend += ( tau >= lo && tau <= hi && tau >= 0.0 ) ? 0 : 1;
-		}
+		// the blend of the flat top's and the plane's closed forms by the weight, exactly ( Neon's review: a range check passed a wrong weight )
+		const double blend = ( w > 0.0 ) ? ( 1.0 - w ) * level + w * tilted : level;
+		numWeighted += ( w > 0.0 ) ? 1 : 0;
+		overBlend += ( fabs( tau - blend ) <= 1e-12 * ML_Max( 1.0, fabs( tau ) ) && tau >= 0.0 ) ? 0 : 1;
 	}
-	common->Printf( "mediaLayersTest billow: %d pieces ( %d cross the mean top, %d weighted, %d outside the top's reach ): the crossing worst %.3g ( %d over 1e-9 ), the weight against the elevation worst %.3g ( %d over 1e-12 ), the plane against the flat top outside worst %.3g ( %d over 1e-9 ), %d blends outside their two closed forms: %s\n",
+	common->Printf( "mediaLayersTest billow: %d pieces ( %d cross the mean top, %d weighted, %d outside the top's reach ): the crossing worst %.3g ( %d over 1e-9 ), the weight against the elevation worst %.3g ( %d over 1e-12 ), the plane against the flat top outside worst %.3g ( %d over 1e-9 ), %d blends not ( 1 - w ) flat + w plane: %s\n",
 					cases.Num(), numCross, numWeighted, numOutside, worstCross, overCross, worstFade, overFade, worstOutside, overOutside, overBlend,
 					( overCross == 0 && overFade == 0 && overOutside == 0 && overBlend == 0 && numWeighted > 0 && numOutside > 0 ) ? "PASS" : "FAIL" );
 	if( !gpu )
@@ -3076,6 +3115,7 @@ static void ML_BillowTest( const bool gpu )
 	idList<double> cpuWeight;
 	idList<int> cpuOutside;
 	idList<double> margin;
+	idList<double> pieceZ;		// the rounded piece's height ( Neon's review: the crossing's error on the GPU's own inputs )
 	for( int i = 0; i < cases.Num(); i++ )
 	{
 		mediaBillowCase_t b = cases[i];
@@ -3123,6 +3163,7 @@ static void ML_BillowTest( const bool gpu )
 		const double below = cMean - 0.5 * L.edgeTop * q - ( ( b.s.tail > 0.0 ) ? 0.0 : 0.5 * L.softness );
 		const double above = cMean + 0.5 * L.edgeTop * q + ( ( b.s.tail > 0.0 ) ? 5.54 * b.s.tail : 0.5 * L.softness );
 		margin.Append( ML_Min( fabs( ML_Max( pa[2], pb[2] ) - below ), fabs( ML_Min( pa[2], pb[2] ) - above ) ) );
+		pieceZ.Append( fabs( pb[2] - pa[2] ) );
 	}
 	idList<float> out;
 	if( !ML_RunGPU( gpuCases, out ) )
@@ -3138,10 +3179,7 @@ static void ML_BillowTest( const bool gpu )
 		const double err = fabs( g - cpu[i] ) / ML_Max( 1.0, fabs( cpu[i] ) );
 		const double errT = fabs( exp( -g ) - exp( -cpu[i] ) );
 		// the crossing as a height on the piece ( a nearly level piece's t* is ill-conditioned in float and its weight is 0 ), where the plane counts
-		double pa[3], pb[3];
-		mediaBillowCase_t b = cases[i];
-		ML_BillowPiece( b, pa, pb );
-		const double segZ = fabs( pb[2] - pa[2] );
+		const double segZ = pieceZ[i];
 		const double errX = ( cpuWeight[i] > 0.0 ) ? fabs( ( double )out[4 * i + 1] - cpuCross[i] ) * segZ : 0.0;
 		const double errW = fabs( ( double )out[4 * i + 2] - cpuWeight[i] );
 		const bool outsideOk = ( ( out[4 * i + 3] > 0.5f ) == ( cpuOutside[i] != 0 ) ) || margin[i] <= 1e-3;

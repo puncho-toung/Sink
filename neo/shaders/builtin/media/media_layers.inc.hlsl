@@ -1708,15 +1708,17 @@ float MediaBillowCross( mediaLayerCore_t L, float3 a, float3 b, float reachRoot 
 	return ( dz != 0.0 ) ? saturate( ( MediaBillowMeanTop( L, reachRoot ) - a.z ) / dz ) : 0.0;
 }
 
-// a -> b lies wholly under the band the top's noise can reach ( full fog whatever the top: the floor does not move with it ) or wholly over the
-// ceiling's reach ( no fog ): the plane and the flat top give the same depth there ( Neon's design read: no map fetch, no second closed form )
+// a -> b lies wholly under the band the top's noise can reach ( full fog whatever the top: the floor does not move with it, and the top's
+// lowest reach stays over the floor, so no tear ) or wholly over the ceiling's reach ( no fog ): the plane and the flat top give the same
+// depth there ( Neon's design read: no map fetch, no second closed form; its review: the tear's guard )
 bool MediaBillowOutside( mediaLayerCore_t L, float3 a, float3 b, float reachRoot, float tail )
 {
 	const float cMean = MediaBillowMeanTop( L, reachRoot );
 	const float reach = 0.5 * L.edge.x * MediaBillowShare( L, reachRoot );
 	const float below = cMean - reach - ( ( tail > 0.0 ) ? 0.0 : 0.5 * L.span.w );
 	const float above = cMean + reach + ( ( tail > 0.0 ) ? 5.54 * tail : 0.5 * L.span.w );
-	return ( L.edge.y == 0.0 && max( a.z, b.z ) < below ) || min( a.z, b.z ) > above;
+	const bool noTear = cMean - reach > -L.shape.w + L.span.x * 2.0 * L.shape.w;		// the floor's height ( MediaLayerSlabDepth's fBase )
+	return ( L.edge.y == 0.0 && noTear && max( a.z, b.z ) < below ) || min( a.z, b.z ) > above;
 }
 
 // the plane's weight from the segment's slope: its plan run across the band where the top's shape counts ( the relief: the edge amount's
@@ -1724,25 +1726,27 @@ bool MediaBillowOutside( mediaLayerCore_t L, float3 a, float3 b, float reachRoot
 // finest cell: 1 up to a third of the cell, 0 from the whole cell on; 0 for a level segment or no cell, 1 for a vertical one
 float MediaBillowFade( mediaLayerCore_t L, float3 seg, float reachRoot, float reliefShare, float cell, float tail )
 {
-	const float h = abs( seg.z );
-	if( !( h > 0.0 ) || !( cell > 0.0 ) )
+	const float denom = abs( seg.z ) * cell;
+	if( !( denom > 0.0 ) )		// a level segment, no cell, or their product under float's range ( Neon's review: no 0 / 0 )
 	{
 		return 0.0;
 	}
 	const float band = max( L.edge.x * MediaBillowShare( L, reachRoot ) * reliefShare, ( tail > 0.0 ) ? 0.5 * tail : L.span.w );
-	return saturate( 1.5 - 1.5 * band * length( seg.xy ) / ( h * cell ) );
+	return saturate( 1.5 - 1.5 * band * length( seg.xy ) / denom );
 }
 
 // the optical depth along p0 -> p1 with the noise line noiseLine ( the plane ) weighted by fade, the mean top by 1 - fade: two closed forms,
-// the level one skipped at fade 1 ( a loop: one copy of the closed form, the self-shadow's registers )
+// the level one skipped at fade 1, the plane's at fade 0 ( the flat top alone ). One call site of the closed form for every piece of the
+// billows' forms ( Neon's review: a second call with a line the compiler cannot fold doubled the code ), in a loop ( registers )
 float MediaBillowSlabDepth( mediaLayerCore_t L, float3 p0, float3 p1, float w, float tail, float reachRoot, float2 noiseLine, float fade )
 {
+	const float f = saturate( fade );
 	float tau = 0.0;
 	[loop]
-	for( int i = ( fade >= 1.0 ) ? 1 : 0; i < 2; i++ )
+	for( int i = ( f >= 1.0 ) ? 1 : 0; i < ( ( f > 0.0 ) ? 2 : 1 ); i++ )
 	{
 		const float2 nl = ( i == 0 ) ? float2( 0.5, 0.0 ) : noiseLine;
-		tau += ( ( i == 0 ) ? 1.0 - fade : fade ) * MediaLayerSlabDepth( L, p0, p1, w, tail, reachRoot, nl );
+		tau += ( ( i == 0 ) ? 1.0 - f : f ) * MediaLayerSlabDepth( L, p0, p1, w, tail, reachRoot, nl );
 	}
 	return tau;
 }

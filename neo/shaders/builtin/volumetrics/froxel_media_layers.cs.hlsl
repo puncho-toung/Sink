@@ -26,7 +26,7 @@ struct froxelLayerConstants_t
 						// ( WP-B1, the field kernel: w = the blanket's volume index + 1, 0 none )
 #endif
 #if MEDIA_LAYERS_FIELD
-	float4 field;		// WP-B1b: x 1 = the blanket's fast forms, y 1 = a top noise's cut octaves held, zw 0
+	float4 field;		// WP-B1b: x 1 = the blanket's fast forms, y 1 = a top noise's cut octaves held, z review L-19's cut height ( r_fieldFogCutHeight ), w 0
 #endif
 };
 

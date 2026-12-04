@@ -100,6 +100,7 @@ static bool billowMapCheckRequested = false;
 CONSOLE_COMMAND( fogBillowMap, "lane L B2: reads the map of the map-wide mist's top back after the next fog view whose billows run ( r_fieldFogBillows 1 ) and compares 4096 of its texels with the CPU twin's noise at their noise coordinates", NULL )
 {
 	billowMapCheckRequested = true;
+	common->Printf( "fogBillowMap: the map is copied in the next fog view whose billows run ( r_fieldFogBillows 1, the self-shadow on, the map-wide mist with a top noise ) and read three frames later\n" );
 }
 static idCVar r_fieldFogSurface( "r_fieldFogSurface", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M ( fog placements ): the fog slice that holds its column's centre pixel's surface is solved for that surface and its light sample kept in front of it, the slices beyond keep the whole slice; 0 = the plain mean over the whole slice ( the failing form, for gates ); 2 = WP-B1's form ( the column's farthest surface alone )", 0, 2 );
 // review L-19 ( the review lead's O1, for the owner ): how high a smaller placement takes a larger one's fog away inside its outline
@@ -146,6 +147,7 @@ FroxelMediaLayers::FroxelMediaLayers()
 	, billowMapSpacing( 0.0f )
 	, billowMapBuilds( 0 )
 	, billowCheckWait( 0 )
+	, billowCheckFrame( 0 )
 	, billowCheckSpacing( 0.0f )
 {
 	injectDescValid[0] = injectDescValid[1] = false;
@@ -589,7 +591,7 @@ void FroxelMediaLayers::BuildBillowMap( nvrhi::ICommandList* commandList )
 		billowMapValid = true;
 		billowMapBuilds++;
 	}
-	CheckBillowMapReadback( commandList );
+	CheckBillowMapReadback( commandList, true );
 }
 
 /*
@@ -602,10 +604,13 @@ q: the map kernel's addressing, its noise, its stored form ( n - 0.5, the gradie
 Thresholds: n within 1e-3, the gradient within 1e-3 of the base frequency.
 ========================
 */
-void FroxelMediaLayers::CheckBillowMapReadback( nvrhi::ICommandList* commandList )
+void FroxelMediaLayers::CheckBillowMapReadback( nvrhi::ICommandList* commandList, bool copy )
 {
-	if( billowCheckWait > 0 && --billowCheckWait == 0 && billowCheckStaging )
+	// the read: three frames after the copy ( Neon's review: frames, not billows views, and in every fog view, so that it never waits on a view
+	// whose billows stopped )
+	if( !copy && billowCheckWait > 0 && billowCheckStaging && tr.frameCount - billowCheckFrame >= 3 )
 	{
+		billowCheckWait = 0;
 		size_t rowPitch = 0;
 		const byte* data = ( const byte* )device->mapStagingTexture( billowCheckStaging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch );
 		if( data == NULL )
@@ -631,7 +636,10 @@ void FroxelMediaLayers::CheckBillowMapReadback( nvrhi::ICommandList* commandList
 			// the stored form back to n and the gradient per unit
 			const double gpu[3] = { F16toF32( texel[0] ) + 0.5, F16toF32( texel[1] ) * f0, F16toF32( texel[2] ) * f0 };
 			double n, gx, gy;
-			R_MediaTopNoiseGrad( kind, shape, billowCheckCorner[0] + ( i + 0.5 ) * billowCheckSpacing, billowCheckCorner[1] + ( j + 0.5 ) * billowCheckSpacing, seed,
+			// q as the map kernel works it, in float ( Neon's review: past 2^23 units the kernel's half texel rounds away )
+			const double qx = ( double )( ( float )billowCheckCorner[0] + ( ( float )i + 0.5f ) * billowCheckSpacing );
+			const double qy = ( double )( ( float )billowCheckCorner[1] + ( ( float )j + 0.5f ) * billowCheckSpacing );
+			R_MediaTopNoiseGrad( kind, shape, qx, qy, seed,
 								 2.0 * billowCheckSpacing, n, gx, gy );
 			const double eN = fabs( gpu[0] - n );
 			const double eG = Max( fabs( gpu[1] - gx ), fabs( gpu[2] - gy ) ) / f0;
@@ -643,7 +651,7 @@ void FroxelMediaLayers::CheckBillowMapReadback( nvrhi::ICommandList* commandList
 			if( s < 2 )
 			{
 				common->Printf( "fogBillowMap: texel ( %d, %d ) at q ( %.1f %.1f ): gpu n %.6f g ( %.6g %.6g ), twin n %.6f g ( %.6g %.6g )\n", i, j,
-								billowCheckCorner[0] + ( i + 0.5 ) * billowCheckSpacing, billowCheckCorner[1] + ( j + 0.5 ) * billowCheckSpacing, gpu[0], gpu[1], gpu[2], n, gx, gy );
+								qx, qy, gpu[0], gpu[1], gpu[2], n, gx, gy );
 			}
 			if( eN > worstN || eN != eN )
 			{
@@ -663,13 +671,15 @@ void FroxelMediaLayers::CheckBillowMapReadback( nvrhi::ICommandList* commandList
 		}
 		device->unmapStagingTexture( billowCheckStaging );
 		// a map that does not follow the noise fails too: its n must span the twin's ( the noise's range is about 0.5 at 3 octaves )
-		const bool spans = range[1] - range[0] > 0.5 * ( range[3] - range[2] ) && range[3] - range[2] > 0.1;
+		// ( unless the map's cut takes every octave: a noise whose base cell is under two texels, flat in both: Neon's review )
+		const bool allCut = 1.0 / f0 <= 2.0 * billowCheckSpacing;
+		const bool spans = allCut || ( range[1] - range[0] > 0.5 * ( range[3] - range[2] ) && range[3] - range[2] > 0.1 );
 		common->Printf( "fogBillowMap: map made %d times; corner q ( %.1f %.1f ), spacing %.0f, %d texels a side; %d texels against the twin's noise: worst n %.3g ( texel %d %d ), mean n %.3g, worst gradient %.3g of the base frequency, %d over 1e-3; n spans %.4f .. %.4f on the map, %.4f .. %.4f in the twin: %s\n",
 						billowMapBuilds, billowCheckCorner[0], billowCheckCorner[1], billowCheckSpacing, BILLOW_MAP_SIZE, samples, worstN, worstI, worstJ, sumN / samples, worstG, over,
 						range[0], range[1], range[2], range[3], ( over == 0 && spans ) ? "PASS" : "FAIL" );
 		return;
 	}
-	if( billowMapCheckRequested && billowCheckWait == 0 && billowMapValid && billowMap )
+	if( copy && billowMapCheckRequested && billowCheckWait == 0 && billowMapValid && billowMap )
 	{
 		billowMapCheckRequested = false;
 		if( !billowCheckStaging )
@@ -689,7 +699,8 @@ void FroxelMediaLayers::CheckBillowMapReadback( nvrhi::ICommandList* commandList
 		billowCheckCorner[1] = billowMapCorner[1];
 		billowCheckSpacing = billowMapSpacing;
 		memcpy( billowCheckNoise, billowMapNoise, sizeof( billowCheckNoise ) );
-		billowCheckWait = 3;
+		billowCheckWait = 1;
+		billowCheckFrame = tr.frameCount;
 		common->Printf( "fogBillowMap: the map copied ( made %d times so far ), read in three views\n", billowMapBuilds );
 	}
 }
@@ -727,6 +738,7 @@ void FroxelMediaLayers::ReleaseVolumes()
 	billowMapDirty = false;
 	billowCheckStaging = nullptr;
 	billowCheckWait = 0;
+	billowMapCheckRequested = false;		// Neon's review: a request does not outlive the volumes
 	kernelSet = nullptr;
 	injectSets[0] = injectSets[1] = nullptr;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
@@ -848,6 +860,7 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 	// here, so that the inject takes its billows' forms for the whole view or not at all ( the forms without the billows' code run then ). The
 	// map is made or kept, and its placement written, by CheckBillowMap ( before the inject, in this command list )
 	billowsRunning = fieldRunning && r_fieldFogBillows.GetBool() && ShadowForms() && CheckBillowMap( commandList, viewDef, mv );
+	CheckBillowMapReadback( commandList, false );		// fogBillowMap's read, where one waits
 	if( ( lookRunning || fieldRunning || ( running && r_volumetricMediaSelfShadow.GetBool() ) ) && mv->layerLook != NULL )		// the self-shadow forms read the look keys too
 	{
 		commandList->writeBuffer( layerLook, mv->layerLook, 2 * mv->numLayers * sizeof( idVec4 ) );

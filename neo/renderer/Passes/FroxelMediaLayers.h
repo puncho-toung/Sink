@@ -128,7 +128,7 @@ private:
 	// lane L B2: the map of the mist's top for this view ( made when the billows first run, again when the eye leaves its middle or a noise
 	// key changes ), and its placement this frame in Fog/MediaBillowParms; false where the view's billows cannot run
 	bool						CheckBillowMap( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, const mediaView_t* mv );
-	void						CheckBillowMapReadback( nvrhi::ICommandList* commandList );		// lane L B2: the console check fogBillowMap
+	void						CheckBillowMapReadback( nvrhi::ICommandList* commandList, bool copy );		// lane L B2: the console check fogBillowMap ( its copy, or its read )
 	bool						BillowForms() const;		// lane L B2: the map kernel and a billows' twin of every self-shadow form
 
 	nvrhi::IDevice*				device;
@@ -166,7 +166,8 @@ private:
 	float						billowMapNoise[6];		// the noise it holds: type, octaves, gain, metric, frequency, seed
 	int							billowMapBuilds;		// how many times it was made ( r_fieldFogBillows' check, fogBillowMap )
 	nvrhi::StagingTextureHandle	billowCheckStaging;		// fogBillowMap: the map read back
-	int							billowCheckWait;		// frames until the copy is read ( 0 none under way )
+	int							billowCheckWait;		// 1 while a copy waits to be read
+	int							billowCheckFrame;		// the frame of that copy ( tr.frameCount )
 	double						billowCheckCorner[2];	// the copied map's key
 	float						billowCheckSpacing;
 	float						billowCheckNoise[6];

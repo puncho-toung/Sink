@@ -270,13 +270,11 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool fir
 						edgeLine = billow.xy;
 						billowWeight = billow.z;
 					}
-					if( billowWeight > 0.0 )
-					{
-						tau += sigmaT * MediaBillowSlabDepth( L, pa, pb, L.span.w, L.look0.w, L.look1.z, edgeLine, billowWeight );
-					}
-					else
-#endif
+					// one call site of the closed form in these forms: weight 0 is the flat top's alone ( Neon's review )
+					tau += sigmaT * MediaBillowSlabDepth( L, pa, pb, L.span.w, L.look0.w, L.look1.z, edgeLine, billowWeight );
+#else
 					tau += sigmaT * MediaLayerSlabDepth( L, pa, pb, L.span.w, L.look0.w, L.look1.z, edgeLine );
+#endif
 				}
 				else
 				{
