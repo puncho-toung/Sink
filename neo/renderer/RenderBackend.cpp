@@ -168,13 +168,6 @@ void R_SsrLastFrameCounts( int counts[4] )
 {
 	memcpy( counts, ssrLastFrameCounts, sizeof( ssrLastFrameCounts ) );
 }
-// TRACK K ( bloodcost ): blood stages drawn with their mask stage's image ( the early out ), this frame and the last
-static int ssrBloodMaskedFrame = 0;
-static int ssrBloodMaskedLastFrame = 0;
-int R_SsrBloodMaskedLastFrame()
-{
-	return ssrBloodMaskedLastFrame;
-}
 // ---- TRACK K end ----
 
 /*
@@ -546,58 +539,6 @@ void idRenderBackend::BindVariableStageImage( const textureStage_t* texture, con
 
 extern idCVar r_ssrBloodTone;		// TRACK K ( WP-K6 ): Passes/SsrPass.cpp
 
-// ---- TRACK K ( bloodcost ): the blood stage's mask. Every blood decal draws a stage that writes only the destination's alpha
-// ( "maskcolor", its image's alpha ), then the blood stage, which blends gl_dst_alpha, gl_one: where that alpha is 0 the
-// blood stage's colour is multiplied by 0 and changes nothing. The stage loop keeps the stage it drew last in the surface in
-// hand where that stage wrote the alpha as exactly its image's alpha times its colour's ( RB_BloodMaskWriter ); the blood
-// stage drawn right after it in the same surface binds that image at t7 with the image's own sampler, and its pixels whose
-// sample is 0 end at once ( bumpyenvironment2.ps.hlsl ). Anything else binds white, which never ends a pixel ----
-static const drawSurf_t*		bloodMaskSurf = NULL;
-static const shaderStage_t*		bloodMaskStage = NULL;
-static idImage*					bloodMaskImage = NULL;
-static uint64					bloodMaskState = 0;
-
-/*
-================
-RB_BloodMaskWriter
-
-The stage just drawn wrote the destination's alpha as its image's alpha times its colour's alpha and changed nothing the
-blood stage's own draw tests: the plain texture program ( texture_color.ps.hlsl: no fog, no soft-particle form, both of which
-change the alpha ), replace with the alpha written, no depth write and no stencil, an explicit texgen without a texture
-matrix ( so its coordinates are the vertex's own, as the blood stage's ), a still image of two dimensions, a finite colour
-alpha of at least 0 ( so the shader's clip never discards ), no PSX texture warp
-================
-*/
-static bool RB_BloodMaskWriter( const shaderStage_t* pStage, const drawSurf_t* surf, uint64 stageGLState, float colorAlpha, int program )
-{
-	if( surf->space->isGuiSurface || pStage->newStage != NULL || pStage->texture.cinematic || pStage->texture.texgen != TG_EXPLICIT || pStage->texture.hasMatrix )
-	{
-		return false;
-	}
-	if( program != BUILTIN_TEXTURE_VERTEXCOLOR && program != BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED
-			&& program != BUILTIN_TEXTURE_VERTEXCOLOR_GLOW && program != BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_GLOW )
-	{
-		return false;
-	}
-	if( ( stageGLState & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS ) ) != ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_BLENDOP_ADD )
-			|| ( stageGLState & ( GLS_ALPHAMASK | GLS_OVERRIDE ) ) != 0 || ( stageGLState & GLS_DEPTHMASK ) == 0
-			|| ( stageGLState & ( GLS_STENCIL_FUNC_BITS | GLS_STENCIL_OP_BITS ) ) != 0 )
-	{
-		return false;
-	}
-	if( pStage->stencilStage != nullptr || pStage->privatePolygonOffset != 0.0f || !( colorAlpha >= 0.0f && colorAlpha <= 1.0e30f ) )
-	{
-		return false;
-	}
-	if( r_renderMode.GetInteger() == RENDERMODE_PSX )
-	{
-		return false;
-	}
-	const idImage* image = pStage->texture.image;
-	return image != NULL && image->IsLoaded() && !image->IsDefaulted() && image->GetOpts().textureType == DTT_2D;
-}
-// ---- TRACK K end ----
-
 /*
 ================
 idRenderBackend::PrepareStageTexturing
@@ -780,29 +721,6 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 
 			GL_SelectTexture( 6 );
 			viewDef->radianceImages[2]->Bind();
-
-			// ---- TRACK K ( bloodcost ): the mask stage's image where the stage drawn right before this one in this surface
-			// wrote the alpha this stage's blend reads ( gl_dst_alpha, gl_one ), with every state that decides which samples
-			// either draw covers the same; else white ----
-			{
-				idImage* maskImage = globalImages->whiteImage;
-				const uint64 blendBits = GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS;
-				const uint64 writeBits = GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_COLORMASK | GLS_ALPHAMASK;
-				// C8 ( Neon's review, 2 ): and the blood stage writes no alpha ( maskalpha ), so the destination's alpha its blend reads
-				// stays the mask stage's for every triangle of the surface
-				if( bloodMaskStage != NULL && bloodMaskSurf == surf && pStage != surf->material->GetStage( 0 ) && pStage - 1 == bloodMaskStage
-						&& ( glStateBits & blendBits ) == ( GLS_SRCBLEND_DST_ALPHA | GLS_DSTBLEND_ONE | GLS_BLENDOP_ADD )
-						&& ( glStateBits & GLS_ALPHAMASK ) != 0
-						&& ( ( glStateBits ^ bloodMaskState ) & ~writeBits ) == 0
-						&& pStage->stencilStage == nullptr && pStage->privatePolygonOffset == 0.0f )
-				{
-					maskImage = bloodMaskImage;
-					ssrBloodMaskedFrame++;
-				}
-				GL_SelectTexture( 7 );
-				maskImage->Bind();
-			}
-			// ---- TRACK K end ----
 
 			GL_SelectTexture( 0 );
 
@@ -5938,8 +5856,6 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			surfGLState |= GLS_POLYGON_OFFSET;
 		}
 
-		bloodMaskStage = NULL;		// TRACK K ( bloodcost ): a mask names a stage of the surface in hand only
-
 		for( int stage = 0; stage < shader->GetNumStages(); stage++ )
 		{
 			const shaderStage_t* pStage = shader->GetStage( stage );
@@ -6085,7 +6001,6 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 
 				// draw it
 				DrawElementsWithCounters( surf );
-				bloodMaskStage = NULL;		// TRACK K ( bloodcost ): a program of the material's own is no mask
 
 				// clear rpEnableSkinning if it was set
 				if( surf->jointCache && renderProgManager.ShaderHasOptionalSkinning() )
@@ -6348,17 +6263,6 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			// draw it
 			DrawElementsWithCounters( surf );
 
-			// ---- TRACK K ( bloodcost ): this stage as the next stage's mask, where it wrote the alpha as its image's ----
-			bloodMaskStage = NULL;
-			if( RB_BloodMaskWriter( pStage, surf, stageGLState, color[3], renderProgManager.CurrentProgram() ) )
-			{
-				bloodMaskSurf = surf;
-				bloodMaskStage = pStage;
-				bloodMaskImage = pStage->texture.image;
-				bloodMaskState = glStateBits;		// C8 ( Neon's review, 5 ): the bits GL_State set, as the blood stage's are read
-			}
-			// ---- TRACK K end ----
-
 			FinishStageTexturing( pStage, surf );
 
 			// unset privatePolygonOffset if necessary
@@ -6395,10 +6299,6 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 	}
 	// ---- END TRACK T ----
 	portalSkyStage = false;		// TRACK K ( review K-b, stage 2, 4 )
-	// TRACK K ( bloodcost, C8; Neon's review, 6 ): no mask is carried out of the stage loop
-	bloodMaskStage = NULL;
-	bloodMaskSurf = NULL;
-	bloodMaskImage = NULL;
 
 	renderLog.CloseBlock();
 	return i;
@@ -7936,8 +7836,6 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	// ---- TRACK K ( WP-K6 ) ----
 	memcpy( ssrLastFrameCounts, ssrFrameCounts, sizeof( ssrFrameCounts ) );
 	memset( ssrFrameCounts, 0, sizeof( ssrFrameCounts ) );
-	ssrBloodMaskedLastFrame = ssrBloodMaskedFrame;		// TRACK K ( bloodcost )
-	ssrBloodMaskedFrame = 0;
 	// ---- TRACK K end ----
 
 

@@ -1982,18 +1982,6 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[1].bindings[1].resourceHandle = ssrBloodChain;
 		}
 		// ---- TRACK K end ----
-		// ---- TRACK K ( bloodcost ): t7 the mask stage's image ( or white ), s2 that image's own sampler ----
-		idImage* maskImage = ( GetImageAt( 7 ) != NULL ) ? GetImageAt( 7 ) : globalImages->whiteImage;
-		if( desc[1].bindings.size() < 8 )
-		{
-			desc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 7, ( nvrhi::ITexture* )maskImage->GetTextureID() ) );
-		}
-		else
-		{
-			desc[1].bindings[7].resourceHandle = ( nvrhi::ITexture* )maskImage->GetTextureID();
-		}
-		nvrhi::ISampler* maskSampler = ( nvrhi::ISampler* )maskImage->GetSampler( samplerCache );
-		// ---- TRACK K end ----
 
 		if( R_UsePixelatedLook() )
 		{
@@ -2002,15 +1990,13 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				desc[2].bindings =
 				{
 					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
-					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
-					nvrhi::BindingSetItem::Sampler( 2, maskSampler )		// TRACK K ( bloodcost )
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler )
 				};
 			}
 			else
 			{
 				desc[2].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
 				desc[2].bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
-				desc[2].bindings[2].resourceHandle = maskSampler;		// TRACK K ( bloodcost )
 			}
 		}
 		else
@@ -2020,15 +2006,13 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				desc[2].bindings =
 				{
 					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
-					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
-					nvrhi::BindingSetItem::Sampler( 2, maskSampler )		// TRACK K ( bloodcost )
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler )
 				};
 			}
 			else
 			{
 				desc[2].bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
 				desc[2].bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
-				desc[2].bindings[2].resourceHandle = maskSampler;		// TRACK K ( bloodcost )
 			}
 		}
 	}

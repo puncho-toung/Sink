@@ -889,28 +889,17 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) )	// _currentDepth
 										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 4 ) )	// radiance cube map 1
 										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 5 ) )	// radiance cube map 2
-										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 6 ) )	// radiance cube map 3
-										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 7 ) );	// TRACK K ( bloodcost ): the mask stage's image
+										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 6 ) );	// radiance cube map 3
 
 	auto octahedronCubeBindingLayout = device->createBindingLayout( octahedronCubeBindingLayoutDesc );
 
-	// ---- TRACK K ( bloodcost ): the blood stage's samplers: the two every such layout has and the mask stage's image's own
-	// ( s2 ), so the blood stage samples that image exactly as the mask stage did ----
-	auto samplerThreeBindingLayoutDesc = nvrhi::BindingLayoutDesc()
-										 .setVisibility( nvrhi::ShaderType::Pixel )
-										 .addItem( nvrhi::BindingLayoutItem::Sampler( 0 ) )
-										 .addItem( nvrhi::BindingLayoutItem::Sampler( 1 ) )
-										 .addItem( nvrhi::BindingLayoutItem::Sampler( 2 ) );
-	auto samplerThreeBindingLayout = device->createBindingLayout( samplerThreeBindingLayoutDesc );
-	// ---- TRACK K end ----
-
 	bindingLayouts[BINDING_LAYOUT_OCTAHEDRON_CUBE] =
 	{
-		uniformsLayout( BINDING_LAYOUT_OCTAHEDRON_CUBE, false ),  octahedronCubeBindingLayout, samplerThreeBindingLayout
+		uniformsLayout( BINDING_LAYOUT_OCTAHEDRON_CUBE, false ),  octahedronCubeBindingLayout, samplerTwoBindingLayout
 	};
 	bindingLayouts[BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED] =
 	{
-		uniformsLayout( BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED, true ),  octahedronCubeBindingLayout, samplerThreeBindingLayout
+		uniformsLayout( BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED, true ),  octahedronCubeBindingLayout, samplerTwoBindingLayout
 	};
 
 	auto binkVideoLayoutItem = layoutTypeAttributes[BINDING_LAYOUT_BINK_VIDEO].cbStatic ? nvrhi::BindingLayoutItem::ConstantBuffer( 0 ) : nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 );
