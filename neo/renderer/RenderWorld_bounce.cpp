@@ -910,9 +910,12 @@ static int R_BounceSortInts( const void* a, const void* b )
 
 CONSOLE_COMMAND( bounceTimes, "bounce light's CPU time a cast: medians, 90th percentiles and largest over the last casts; bounceTimes reset", NULL )
 {
+	extern void R_BounceGpuTimes( int& count, const int*& us );		// RenderWorld_lightsets.cpp: the bounce passes' GPU times
+	extern void R_BounceGpuTimesReset();
 	if( args.Argc() > 1 && !idStr::Icmp( args.Argv( 1 ), "reset" ) )
 	{
 		bounceTimes.count = 0;
+		R_BounceGpuTimesReset();
 		common->Printf( "bounceTimes: reset\n" );
 		return;
 	}
@@ -930,6 +933,16 @@ CONSOLE_COMMAND( bounceTimes, "bounce light's CPU time a cast: medians, 90th per
 		memcpy( sorted.Ptr(), series[s], n * sizeof( int ) );
 		qsort( sorted.Ptr(), n, sizeof( int ), R_BounceSortInts );
 		common->Printf( "bounceTimes: %s over %i casts: median %i p90 %i max %i\n", names[s], n, sorted[n / 2], sorted[( n * 9 ) / 10], sorted[n - 1] );
+	}
+	int gn = 0;
+	const int* gus = NULL;
+	R_BounceGpuTimes( gn, gus );
+	if( gn > 0 )
+	{
+		idTempArray<int> g( gn );
+		memcpy( g.Ptr(), gus, gn * sizeof( int ) );
+		qsort( g.Ptr(), gn, sizeof( int ), R_BounceSortInts );
+		common->Printf( "bounceTimes: GPU us ( the bounce passes, a frame ) over %i frames: median %i p90 %i max %i\n", gn, g[gn / 2], g[( gn * 9 ) / 10], g[gn - 1] );
 	}
 }
 
