@@ -103,6 +103,16 @@ static struct bounceRecord_t
 	int										usTotal;
 } bounceRecord;
 
+// the last casts' CPU times on the thread that runs the front end, for bounceTimes ( the timing gate )
+static const int BOUNCE_TIME_FRAMES = 1024;
+static struct bounceTimes_t
+{
+	int					total[BOUNCE_TIME_FRAMES];
+	int					traces[BOUNCE_TIME_FRAMES];
+	int					rays[BOUNCE_TIME_FRAMES];
+	int					count;			// casts recorded since the last reset ( the ring holds the last BOUNCE_TIME_FRAMES )
+} bounceTimes;
+
 /*
 ==================
 R_BounceLinear
@@ -801,7 +811,50 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 	}
 	const bounceFrame_t* frame = R_BounceGather( world, rec );
 	rec.usTotal = ( int )( Sys_Microseconds() - start );
+	const int slot = bounceTimes.count % BOUNCE_TIME_FRAMES;
+	bounceTimes.total[slot] = rec.usTotal;
+	bounceTimes.traces[slot] = rec.usTraces;
+	bounceTimes.rays[slot] = rec.rays;
+	bounceTimes.count++;
 	return frame;
+}
+
+/*
+==================
+bounceTimes
+
+The timing gate's CPU side: over the last casts ( at most 1,024; bounceTimes reset starts again ), the medians, 90th percentiles
+and largest of the whole step's time and the traces' time, in microseconds, on the thread that runs the front end
+==================
+*/
+static int R_BounceSortInts( const void* a, const void* b )
+{
+	return *( const int* )a - *( const int* )b;
+}
+
+CONSOLE_COMMAND( bounceTimes, "bounce light's CPU time a cast: medians, 90th percentiles and largest over the last casts; bounceTimes reset", NULL )
+{
+	if( args.Argc() > 1 && !idStr::Icmp( args.Argv( 1 ), "reset" ) )
+	{
+		bounceTimes.count = 0;
+		common->Printf( "bounceTimes: reset\n" );
+		return;
+	}
+	const int n = Min( bounceTimes.count, BOUNCE_TIME_FRAMES );
+	if( n == 0 )
+	{
+		common->Printf( "bounceTimes: no cast recorded\n" );
+		return;
+	}
+	idTempArray<int> sorted( n );
+	const int* series[3] = { bounceTimes.total, bounceTimes.traces, bounceTimes.rays };
+	const char* names[3] = { "step us", "traces us", "rays" };
+	for( int s = 0; s < 3; s++ )
+	{
+		memcpy( sorted.Ptr(), series[s], n * sizeof( int ) );
+		qsort( sorted.Ptr(), n, sizeof( int ), R_BounceSortInts );
+		common->Printf( "bounceTimes: %s over %i casts: median %i p90 %i max %i\n", names[s], n, sorted[n / 2], sorted[( n * 9 ) / 10], sorted[n - 1] );
+	}
 }
 
 /*
