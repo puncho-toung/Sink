@@ -16,11 +16,14 @@ StructuredBuffer<float4>	t_Dirs		: register( t4 );	// a tile texel ( y * 16 + x 
 // the packed test form ( r_lightSetsFormat 1 ): R11G11B10F, 4 bytes a texel; alpha reads 1 without it
 VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3>	u_Live	: register( u0 );
 #define LIVE_TEXEL( c ) ( c )
+// the largest finite values: 11-bit red and green 65024, 10-bit blue 64512 ( Neon's fix check 4 )
+#define LIVE_MAX float3( 65024.0, 65024.0, 64512.0 )
 #else
 // the image format named, as the packed form's: without it the SPIR-V says Rgba32f, which an RGBA16F storage view does not
 // match ( validation level 2: "undefined values to the whole image" )
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4>	u_Live	: register( u0 );
 #define LIVE_TEXEL( c ) float4( c, 1.0 )
+#define LIVE_MAX float3( 65504.0, 65504.0, 65504.0 )
 #endif
 // *INDENT-ON*
 
@@ -31,7 +34,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID, uint3 
 {
 #if LIGHTSETS_FILL
 	const uint2 texel = dispatchId.xy;
-	u_Live[texel] = LIVE_TEXEL( t_Base.Load( int3( texel, 0 ) ).rgb );
+	u_Live[texel] = LIVE_TEXEL( min( t_Base.Load( int3( texel, 0 ) ).rgb, LIVE_MAX ) );
 #else
 	const uint4 tile = t_Tiles[groupId.x];
 	const uint2 texel = tile.xy + threadId.xy;
@@ -67,8 +70,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID, uint3 
 		}
 		c += t_Weights[asuint( k[27] )].rgb * max( e, 0.0 );
 	}
-	// held to the largest value both live formats keep finite ( R11G11B10F's 65024 ): an Inf texel would spread through the
-	// grid's filtering ( J29 review 6, a guard )
-	u_Live[texel] = LIVE_TEXEL( min( c, 65024.0 ) );
+	// held to the largest value the live format keeps finite: an Inf texel would spread through the grid's filtering ( J29
+	// review 6, a guard )
+	u_Live[texel] = LIVE_TEXEL( min( c, LIVE_MAX ) );
 #endif
 }

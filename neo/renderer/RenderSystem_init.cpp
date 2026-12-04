@@ -3926,6 +3926,12 @@ void idRenderSystemLocal::Shutdown()
 	// The one cleanup drains both job lists and releases its staging textures while the device is alive.
 	R_BakeEnd( false );
 
+	// ---- TRACK J ( WP-J29, Neon's fix check 1 ): every world's light-set atlases and buffers given back while the worlds are
+	// still listed and the images and the device live ( Clear() below empties the list before the back end's Shutdown ) ----
+	extern void R_LightSetsShutdownWorlds();
+	R_LightSetsShutdownWorlds();
+	// ---- END TRACK J ----
+
 	fonts.DeleteContents();
 
 	if( IsInitialized() )

@@ -125,6 +125,8 @@ struct lightSetsCommand_t
 	idRenderWorldLocal*	world;			// every job's area is this world's
 	int					generation;		// the world's sets the command was made for
 	bool				live;			// the view draws the live atlases ( r_lightSets, a bake's rule ); false: the baked ones
+	int					format;			// r_lightSetsFormat as the view read it ( Neon's fix check 9 )
+	int					stamp;			// the front end's: the view's weighing stamp ( R_LightSetsEmit adds the areas its surfaces draw from )
 	int					numJobs;
 	lightSetsJob_t*		jobs;
 };

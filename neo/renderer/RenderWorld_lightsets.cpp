@@ -85,7 +85,9 @@ struct lightSetArea_t
 	idList<idVec4, TAG_RENDER>		gpuTerms;
 	// ---- the back end's alone ( J29 review 1, 2, 11, 14 ): made, written and given back in R_LightSetsExecute, or by
 	// R_LightSetsReleaseArea at a point where no frame is in flight ( the world's free, a bake's end, the back end's Shutdown ) ----
-	idImage*						live;
+	idImage*						live;			// the image object, made and deleted where no frame is in flight ( R_LightSetsAreaUpload,
+	// R_LightSetsFree: Neon's fix check 2, no image list touched by the back end ); its texture is the back end's
+	bool							liveMade;		// its texture exists ( R_LightSetsMakeLive )
 	nvrhi::BufferHandle				probeBuffer;	// gpuTiles
 	nvrhi::BufferHandle				termBuffer;		// gpuTerms
 	nvrhi::BufferHandle				weightBuffer;	// float4 a set of the area
@@ -134,14 +136,14 @@ static void R_LightSetsReleaseArea( idRenderWorldLocal* world, lightSetArea_t& a
 	{
 		world->portalAreas[area.areaNum].lightGrid.liveIrradianceImage = NULL;
 	}
-	if( area.live != NULL )
+	if( area.live != NULL && area.liveMade )
 	{
 		R_ForgetBoundImage( area.live );
 		area.live->PurgeImage();
-		delete area.live;
-		area.live = NULL;
 		R_RaiseLightGridReloadFlag();
 	}
+	area.liveMade = false;
+	area.gpuFailed = false;		// made again at the next view that wants it ( Neon's fix check 10 )
 	area.bindings = nullptr;
 	area.probeBuffer = nullptr;
 	area.termBuffer = nullptr;
@@ -159,6 +161,16 @@ static void R_LightSetsReleaseWorld( idRenderWorldLocal* world )
 	for( int a = 0; a < world->lightSets->areas.Num(); a++ )
 	{
 		R_LightSetsReleaseArea( world, world->lightSets->areas[a] );
+	}
+}
+
+// idRenderSystemLocal::Shutdown, first: every world's atlases and buffers given back while the worlds are listed and the images
+// and the device live ( Neon's fix check 1: Clear() empties tr.worlds before the back end's Shutdown )
+void R_LightSetsShutdownWorlds()
+{
+	for( int i = 0; i < tr.worlds.Num(); i++ )
+	{
+		R_LightSetsReleaseWorld( tr.worlds[i] );
 	}
 }
 
@@ -587,6 +599,7 @@ static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
 		area.areaNum = a;
 		area.numTiles = 0;
 		area.live = NULL;
+		area.liveMade = false;
 		area.gpuFailed = false;
 	}
 	lsw->lightsDirty = true;
@@ -608,6 +621,13 @@ static void R_LightSetsAreaUpload( idRenderWorldLocal* world, lightSetsWorld_t* 
 		if( area.terms.Num() == 0 )
 		{
 			continue;
+		}
+		if( area.live == NULL )
+		{
+			// a standalone image, as the portal sky's ( Framebuffer_NVRHI.cpp ): never loaded from a file, not in the image manager's
+			// list ( reloadImages leaves it alone ); its texture made and given back by the back end
+			area.live = new idImage( va( "_lightSetsLive%i", area.areaNum ) );
+			area.live->DeferredPurgeImage();
 		}
 		const LightGrid& g = world->portalAreas[a].lightGrid;
 		const int gridStep1 = g.lightGridBounds[0];
@@ -1019,6 +1039,11 @@ void R_LightSetsFree( idRenderWorldLocal* world )
 		return;
 	}
 	R_LightSetsReleaseWorld( world );
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		delete lsw->areas[a].live;
+		lsw->areas[a].live = NULL;
+	}
 	delete lsw;
 	world->lightSets = NULL;
 }
@@ -1136,12 +1161,25 @@ static bool R_LightSetsGpuReady()
 	}
 	lsGpu.state = -1;
 	nvrhi::IDevice* device = deviceManager->GetDevice();
+	// the packed test form only where the device writes and samples R11G11B10F from a shader, and its programs alone may fail
+	// ( Neon's fix check 3: a device without it keeps RGBA16F )
+	const nvrhi::FormatSupport needPacked = nvrhi::FormatSupport::Texture | nvrhi::FormatSupport::ShaderSample | nvrhi::FormatSupport::ShaderUavStore | nvrhi::FormatSupport::RenderTarget;
+	lsGpu.packedOk = ( device->queryFormatSupport( nvrhi::Format::R11G11B10_FLOAT ) & needPacked ) == needPacked;
 	for( int i = 0; i < 4; i++ )
 	{
 		const int fill = i & 1;
 		const int packed = i >> 1;
+		if( packed && !lsGpu.packedOk )
+		{
+			continue;
+		}
 		const idList<shaderMacro_t> macros = { { "LIGHTSETS_FILL", fill ? "1" : "0" }, { "LIGHTSETS_PACKED", packed ? "1" : "0" } };
 		lsGpu.shaders[i] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/lighting/lightsets_mix", SHADER_STAGE_COMPUTE, va( "%s%s", fill ? "_fill" : "", packed ? "_packed" : "" ), macros, true, LAYOUT_DRAW_VERT ) );
+		if( !lsGpu.shaders[i] && packed )
+		{
+			lsGpu.packedOk = false;		// the RGBA16F form alone
+			continue;
+		}
 		if( !lsGpu.shaders[i] )
 		{
 			common->Warning( "light sets: the mix program is missing; the baked light grid is drawn" );
@@ -1168,14 +1206,22 @@ static bool R_LightSetsGpuReady()
 			return false;
 		}
 	}
-	const nvrhi::FormatSupport needPacked = nvrhi::FormatSupport::Texture | nvrhi::FormatSupport::ShaderUavStore;
-	lsGpu.packedOk = ( device->queryFormatSupport( nvrhi::Format::R11G11B10_FLOAT ) & needPacked ) == needPacked;
 	for( int i = 0; i < 4; i++ )
 	{
+		if( ( i >> 1 ) && !lsGpu.packedOk )
+		{
+			lsGpu.pipelines[i] = nullptr;
+			continue;
+		}
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { lsGpu.layout };
 		pipelineDesc.CS = lsGpu.shaders[i];
 		lsGpu.pipelines[i] = device->createComputePipeline( pipelineDesc );
+		if( !lsGpu.pipelines[i] && ( i >> 1 ) )
+		{
+			lsGpu.packedOk = false;
+			continue;
+		}
 		if( !lsGpu.pipelines[i] )
 		{
 			common->Warning( "light sets: no pipeline; the baked light grid is drawn" );
@@ -1217,10 +1263,13 @@ static nvrhi::BufferHandle R_LightSetsBuffer( int bytes, int stride, const char*
 // them exists ( review 1 ); the tiles and terms go up at once
 static bool R_LightSetsMakeLive( lightSetArea_t& area, const idVec2i& res, textureUsage_t usage, nvrhi::ICommandList* commandList )
 {
-	// a standalone image, as the portal sky's ( Framebuffer_NVRHI.cpp ): made here, never loaded from a file, not in the image
-	// manager's list ( reloadImages leaves it alone ); a render target, so that idImage makes it a UAV ( Image_NVRHI.cpp )
-	idImage* live = new idImage( va( "_lightSetsLive%i", area.areaNum ) );
-	live->DeferredPurgeImage();
+	// the area's image object ( R_LightSetsAreaUpload ) gets its texture: a render target, so that idImage makes it a UAV
+	// ( Image_NVRHI.cpp )
+	idImage* live = area.live;
+	if( live == NULL )
+	{
+		return false;
+	}
 	live->GenerateImage( NULL, res.x, res.y, TF_LINEAR, TR_CLAMP, usage, nullptr, true, true );
 	nvrhi::BufferHandle probeBuffer = R_LightSetsBuffer( area.numTiles * 16, 16, "LightSets Tiles" );
 	nvrhi::BufferHandle termBuffer = R_LightSetsBuffer( area.terms.Num() * LIGHTSETS_GPU_TERM * 16, 16, "LightSets Terms" );
@@ -1228,12 +1277,11 @@ static bool R_LightSetsMakeLive( lightSetArea_t& area, const idVec2i& res, textu
 	if( !live->GetTextureHandle() || !probeBuffer || !termBuffer || !weightBuffer )
 	{
 		live->PurgeImage();
-		delete live;
 		return false;
 	}
 	commandList->writeBuffer( probeBuffer, area.gpuTiles.Ptr(), area.numTiles * 16 );
 	commandList->writeBuffer( termBuffer, area.gpuTerms.Ptr(), area.terms.Num() * LIGHTSETS_GPU_TERM * 16 );
-	area.live = live;
+	area.liveMade = true;
 	area.probeBuffer = probeBuffer;
 	area.termBuffer = termBuffer;
 	area.weightBuffer = weightBuffer;
@@ -1242,6 +1290,8 @@ static bool R_LightSetsMakeLive( lightSetArea_t& area, const idVec2i& res, textu
 	area.gpuApplied.Clear();
 	return true;
 }
+
+static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw, lightSetArea_t& area, const renderView_t& view, lightSetsCommand_t* cmd );
 
 /*
 ==================
@@ -1271,6 +1321,8 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 	cmd->world = world;
 	cmd->generation = lsw->generation;
 	cmd->live = R_LightSetsWanted();
+	cmd->format = r_lightSetsFormat.GetInteger();
+	cmd->stamp = 0;
 	cmd->numJobs = 0;
 	cmd->jobs = NULL;
 	if( !cmd->live )
@@ -1283,18 +1335,38 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 		R_LightSetsRebuildLights( world, lsw, view );
 	}
 	const int stamp = ++lsw->evalStamp;
-	idList<float, TAG_RENDER>& regs = lsw->regs;
+	cmd->stamp = stamp;
+	cmd->jobs = ( lightSetsJob_t* )R_FrameAlloc( lsw->areasWithSets.Num() * sizeof( lightSetsJob_t ), FRAME_ALLOC_DRAW_COMMAND );
 	for( int i = 0; i < lsw->areasWithSets.Num(); i++ )
 	{
-		const lightSetArea_t& area = lsw->areas[lsw->areasWithSets[i]];
+		lightSetArea_t& area = lsw->areas[lsw->areasWithSets[i]];
 		if( world->GetAreaScreenRect( area.areaNum ).IsEmpty() )
 		{
-			continue;		// not in this view
+			continue;		// not in this view's flood ( R_LightSetsEmit adds an area its surfaces still draw from )
 		}
-		if( cmd->jobs == NULL )
+		R_LightSetsAddJob( world, lsw, area, view, cmd );
+	}
+	return cmd;
+}
+
+// the job of one area: its sets' weights now ( each set weighed once a view )
+static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw, lightSetArea_t& area, const renderView_t& view, lightSetsCommand_t* cmd )
+{
+	// once an area a view, within the list's room ( a subview's weighing between a view's two calls changes no job of it )
+	if( cmd->numJobs >= lsw->areasWithSets.Num() )
+	{
+		return;
+	}
+	for( int j = 0; j < cmd->numJobs; j++ )
+	{
+		if( cmd->jobs[j].areaNum == area.areaNum )
 		{
-			cmd->jobs = ( lightSetsJob_t* )R_FrameAlloc( lsw->areasWithSets.Num() * sizeof( lightSetsJob_t ), FRAME_ALLOC_DRAW_COMMAND );
+			return;
 		}
+	}
+	{
+		idList<float, TAG_RENDER>& regs = lsw->regs;
+		const int stamp = cmd->stamp;
 		idVec4* weights = ( idVec4* )R_FrameAlloc( area.sets.Num() * sizeof( idVec4 ), FRAME_ALLOC_DRAW_COMMAND );
 		for( int k = 0; k < area.sets.Num(); k++ )
 		{
@@ -1311,7 +1383,6 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 		job.numWeights = area.sets.Num();
 		job.weights = weights;
 	}
-	return cmd;
 }
 
 void R_LightSetsEmit( const lightSetsCommand_t* prepared )
@@ -1320,13 +1391,37 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 	{
 		return;
 	}
+	// Neon's fix check 6: an area out of the view's flood whose light grid a drawn surface still reads ( an entity across a
+	// portal: tr_frontend_addmodels.cpp takes the area of its centre ) gets its job too, so it is not drawn from stale weights
+	lightSetsCommand_t* p = const_cast<lightSetsCommand_t*>( prepared );
+	idRenderWorldLocal* world = p->world;
+	lightSetsWorld_t* lsw = world->lightSets;
+	if( p->live && lsw != NULL && lsw->generation == p->generation && tr.viewDef != NULL && p->jobs != NULL )
+	{
+		const portalArea_t* last = NULL;
+		for( int i = 0; i < tr.viewDef->numDrawSurfs; i++ )
+		{
+			const portalArea_t* a = tr.viewDef->drawSurfs[i]->area;
+			if( a == NULL || a == last )
+			{
+				continue;
+			}
+			last = a;
+			if( a->areaNum >= 0 && a->areaNum < lsw->areas.Num() && lsw->areas[a->areaNum].terms.Num() > 0 )
+			{
+				R_LightSetsAddJob( world, lsw, lsw->areas[a->areaNum], tr.viewDef->renderView, p );
+			}
+		}
+	}
 	lightSetsCommand_t* cmd = ( lightSetsCommand_t* )R_GetCommandBuffer( sizeof( *cmd ) );
 	cmd->commandId = RC_LIGHT_SETS;
-	cmd->world = prepared->world;
-	cmd->generation = prepared->generation;
-	cmd->live = prepared->live;
-	cmd->numJobs = prepared->numJobs;
-	cmd->jobs = prepared->jobs;
+	cmd->world = p->world;
+	cmd->generation = p->generation;
+	cmd->live = p->live;
+	cmd->format = p->format;
+	cmd->stamp = p->stamp;
+	cmd->numJobs = p->numJobs;
+	cmd->jobs = p->jobs;
 }
 
 /*
@@ -1354,7 +1449,14 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		R_LightSetsReleaseWorld( world );
 		return false;
 	}
-	if( cmd->numJobs == 0 || !R_LightSetsGpuReady() )
+	if( !R_LightSetsGpuReady() )
+	{
+		// no program ( a failed reloadShaders ): the baked atlases, not the live ones as they were ( Neon's fix check 7 )
+		lsLiveLatched = false;
+		R_LightSetsReleaseWorld( world );
+		return false;
+	}
+	if( cmd->numJobs == 0 )
 	{
 		return false;
 	}
@@ -1396,15 +1498,16 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			area.gpuFailed = true;
 			continue;
 		}
-		const textureUsage_t usage = ( r_lightSetsFormat.GetInteger() == 1 && lsGpu.packedOk ) ? TD_R11G11B10F : TD_RGBA16F;
-		if( area.live != NULL && ( area.live->GetUploadResolution().x != res.x || area.live->GetUploadResolution().y != res.y || area.live->GetUsage() != usage ) )
+		const textureUsage_t usage = ( cmd->format == 1 && lsGpu.packedOk ) ? TD_R11G11B10F : TD_RGBA16F;		// the view's word ( Neon's fix check 9 )
+		if( area.liveMade && ( area.live->GetUploadResolution().x != res.x || area.live->GetUploadResolution().y != res.y || area.live->GetUsage() != usage ) )
 		{
 			R_LightSetsReleaseArea( world, area );		// the baked atlas was loaded again at another size
 		}
-		touched = touched || area.live == NULL;
-		if( area.live == NULL && !R_LightSetsMakeLive( area, res, usage, commandList ) )
+		touched = touched || !area.liveMade;
+		if( !area.liveMade && !R_LightSetsMakeLive( area, res, usage, commandList ) )
 		{
 			common->Warning( "light sets: area %i's live atlas could not be made; its baked atlas is drawn", area.areaNum );
+			R_LightSetsReleaseArea( world, area );
 			area.gpuFailed = true;
 			continue;
 		}
@@ -1425,6 +1528,7 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			if( !area.bindings )
 			{
 				common->Warning( "light sets: area %i's binding set could not be made; its baked atlas is drawn", area.areaNum );
+				R_LightSetsReleaseArea( world, area );		// Neon's fix check 10: nothing kept unfilled
 				area.gpuFailed = true;
 				continue;
 			}
@@ -1531,7 +1635,7 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 	int64 liveBytes = 0;
 	for( int a = 0; a < lsw->areas.Num(); a++ )
 	{
-		if( lsw->areas[a].live != NULL )
+		if( lsw->areas[a].liveMade )
 		{
 			live++;
 			const idVec2i res = lsw->areas[a].live->GetUploadResolution();
@@ -1612,9 +1716,9 @@ CONSOLE_COMMAND( lightSetsDump, "test: writes area N's live light-grid atlas as 
 		return;
 	}
 	lightSetArea_t& area = world->lightSets->areas[a];
-	if( area.live == NULL || !area.live->GetTextureHandle() )
+	if( !area.liveMade || !area.live->GetTextureHandle() || !area.filledBase )
 	{
-		common->Printf( "lightSetsDump: area %i has no live atlas\n", a );
+		common->Printf( "lightSetsDump: area %i has no filled live atlas\n", a );
 		return;
 	}
 	nvrhi::IDevice* device = deviceManager->GetDevice();
