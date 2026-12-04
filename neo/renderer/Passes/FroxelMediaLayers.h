@@ -99,6 +99,7 @@ public:
 	bool						ShadowForms() const;
 	// the volumes the self-shadow forms read ( froxelConstants_t::boundsParms.w ), 0 where they do not run
 	float						ShadowVolumes() const;
+	nvrhi::ITexture*			BillowTexture() const;		// lane L S1: the billows' plane, or the stand-in the kernels never touch
 	nvrhi::IBindingSet*			InjectSet( bool glow );
 
 	// fogProbe: the CPU twin's exact mean of the probe's froxels ( per unit, rgb sigma_s and w sigma_t ), and its point sample
@@ -125,6 +126,8 @@ private:
 	nvrhi::BufferHandle			layers;
 	nvrhi::BufferHandle			elements;		// M1c: the view's element table ( t4 )
 	nvrhi::TextureHandle		span2;			// M1c: the second sample's span, its share, the rule ( RGBA8, u2 / t18 )
+	nvrhi::TextureHandle		billow;			// lane L S1: the billows' plane ( RGBA8, the field kernel's u3, the self-shadow forms' t23 )
+	bool						billowsRunning;	// lane L S1: latched in Begin ( r_fieldFogBillows, the field kernel, the self-shadow forms, a top noise )
 	nvrhi::TextureHandle		span;
 	nvrhi::BindingSetHandle		kernelSet;
 	nvrhi::IResource*			kernelSetKey[6];		// WP-B1b: and the depth and sky mask

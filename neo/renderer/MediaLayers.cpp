@@ -296,6 +296,60 @@ static double ML_SlotNoise( const double kind[4], const double shape[4], const d
 	return ML_Clamp( n + shape[3], 0.0, 1.0 );
 }
 
+/*
+====================
+ML_SlotNoiseGrad ( lane L S1, the billows )
+
+The GPU's MediaSlotNoiseGrad in double ( media_noise.inc.hlsl ): an fBm slot's n and its gradient per unit of q, the same sum as
+ML_SlotNoise's; 0 where the sum or the bias clamps it. Only an fBm slot ( valid false otherwise )
+====================
+*/
+static void ML_SlotNoiseGrad( const double kind[4], const double shape[4], const double qx, const double qy, const uint32 seed, const double width,
+							  double& n, double& gx, double& gy, bool& valid )
+{
+	n = 0.5;
+	gx = gy = 0.0;
+	valid = ( int )kind[0] == MEDIA_NOISE_FBM;
+	if( !valid )
+	{
+		return;
+	}
+	const int octaves = ML_Octaves( kind[2] );
+	const double frequency = shape[0];
+	const double wanted = ML_Clamp( log2( 1.0 / ML_Max( frequency * 2.0 * width, 1e-6 ) ) + 1.0, 0.0, ( double )octaves );
+	double sum = 0.0, sx = 0.0, sy = 0.0;
+	double total = 0.0;
+	double amplitude = 1.0;
+	double f = frequency;
+	for( int o = 0; o < octaves; o++ )
+	{
+		total += amplitude;
+		const double fade = ML_Clamp( wanted - o, 0.0, 1.0 );
+		if( fade > 0.0 )
+		{
+			double v, vx, vy;
+			ML_GradientNoise( qx * f, qy * f, seed + o, v, vx, vy );
+			const double u = 0.5 + 0.5 * v;
+			sum += amplitude * fade * ( ML_Clamp( u, 0.0, 1.0 ) - 0.5 );
+			if( u > 0.0 && u < 1.0 )
+			{
+				sx += amplitude * fade * 0.5 * f * vx;
+				sy += amplitude * fade * 0.5 * f * vy;
+			}
+		}
+		amplitude *= shape[1];
+		f *= 2.0;
+	}
+	const double inner = 0.5 + sum / ML_Max( total, 1e-6 );
+	const double outer = ML_Clamp( inner, 0.0, 1.0 ) + shape[3];
+	n = ML_Clamp( outer, 0.0, 1.0 );
+	if( inner > 0.0 && inner < 1.0 && outer > 0.0 && outer < 1.0 )
+	{
+		gx = sx / ML_Max( total, 1e-6 );
+		gy = sy / ML_Max( total, 1e-6 );
+	}
+}
+
 static bool ML_IsSlot( const double type )
 {
 	const int t = ( int )type;
@@ -2625,6 +2679,133 @@ static void ML_SlabTest( const bool gpu )
 					cpu.Num(), worstTau, worstCase, ( worstCase >= 0 ) ? cpu[worstCase] : 0.0, worstT, over, ( over == 0 ) ? "PASS" : "FAIL" );
 }
 
+/*
+====================
+ML_GradTest ( lane L S1, the billows )
+
+A top noise's n and gradient ( MediaSlotNoiseGrad, the field kernel's read for the billows' plane ): ( i ) the twin's analytic gradient
+against its own central difference of ML_SlotNoise ( 1e-4 of the base frequency; points where the sum is at its clamp are left out ),
+( ii ) the test kernel's against the twin's on the same float inputs ( n within 1e-4, the gradient within 1e-3 of the base frequency ).
+400 points to 5,000 units out, cells 24 to 200, 1 to 5 octaves, gains 0.4 to 0.7, cut widths 0 to 60, biases 0 and -0.15 to 0.15
+====================
+*/
+static void ML_GradTest( const bool gpu )
+{
+	struct gradCase_t
+	{
+		double kind[4];
+		double shape[4];
+		double q[2];
+		uint32 seed;
+		double width;
+	};
+	idList<gradCase_t> cases;
+	idRandom rnd( 1204 );
+	for( int i = 0; i < 400; i++ )
+	{
+		gradCase_t& c = cases.Alloc();
+		c.kind[0] = MEDIA_NOISE_FBM;
+		c.kind[1] = 0.0;
+		c.kind[2] = 1 + ( i % 5 );
+		c.kind[3] = 0.0;
+		c.shape[0] = 1.0 / ( 24.0 + 176.0 * rnd.RandomFloat() );
+		c.shape[1] = 0.4 + 0.3 * rnd.RandomFloat();
+		c.shape[2] = 0.0;
+		c.shape[3] = ( i % 4 == 3 ) ? 0.3 * ( rnd.RandomFloat() - 0.5 ) : 0.0;
+		c.q[0] = 10000.0 * ( rnd.RandomFloat() - 0.5 );
+		c.q[1] = 10000.0 * ( rnd.RandomFloat() - 0.5 );
+		c.seed = 7u + 131u * ( uint32 )( i % 9 );
+		c.width = ( i % 3 == 0 ) ? 0.0 : 60.0 * rnd.RandomFloat();
+	}
+	double worstFd = 0.0;
+	int numFd = 0, overFd = 0;
+	for( int i = 0; i < cases.Num(); i++ )
+	{
+		const gradCase_t& c = cases[i];
+		double n, gx, gy;
+		bool valid;
+		ML_SlotNoiseGrad( c.kind, c.shape, c.q[0], c.q[1], c.seed, c.width, n, gx, gy, valid );
+		if( n <= 1e-6 || n >= 1.0 - 1e-6 )
+		{
+			continue;		// at the clamp: the difference straddles its kink
+		}
+		const double h = 1e-4 / c.shape[0];
+		const double fx = ( ML_SlotNoise( c.kind, c.shape, c.q[0] + h, c.q[1], c.seed, c.width ) - ML_SlotNoise( c.kind, c.shape, c.q[0] - h, c.q[1], c.seed, c.width ) ) / ( 2.0 * h );
+		const double fy = ( ML_SlotNoise( c.kind, c.shape, c.q[0], c.q[1] + h, c.seed, c.width ) - ML_SlotNoise( c.kind, c.shape, c.q[0], c.q[1] - h, c.seed, c.width ) ) / ( 2.0 * h );
+		const double err = ML_Max( fabs( fx - gx ), fabs( fy - gy ) ) / c.shape[0];
+		worstFd = ML_Max( worstFd, ( err != err ) ? 1e30 : err );
+		numFd++;
+		if( !( err <= 1e-4 ) )
+		{
+			if( overFd < 8 )
+			{
+				common->Printf( "mediaLayersTest grad: case %d: analytic %.9g %.9g difference %.9g %.9g\n", i, gx, gy, fx, fy );
+			}
+			overFd++;
+		}
+	}
+	common->Printf( "mediaLayersTest grad: %d points, the twin's analytic gradient against its central difference: worst %.3g of the base frequency, %d over 1e-4: %s\n",
+					numFd, worstFd, overFd, ( overFd == 0 && numFd > 0 ) ? "PASS" : "FAIL" );
+	if( !gpu )
+	{
+		return;
+	}
+	idList<mediaLayerTestCaseGPU_t> gpuCases;
+	for( int i = 0; i < cases.Num(); i++ )
+	{
+		gradCase_t& c = cases[i];
+		for( int k = 0; k < 4; k++ )
+		{
+			c.kind[k] = ML_F( c.kind[k] );
+			c.shape[k] = ML_F( c.shape[k] );
+		}
+		c.q[0] = ML_F( c.q[0] );
+		c.q[1] = ML_F( c.q[1] );
+		c.width = ML_F( c.width );
+		mediaLayerTestCaseGPU_t& g = gpuCases.Alloc();
+		memset( &g, 0, sizeof( g ) );
+		g.footprint[1] = 2.0f;		// the test kernel's noise-gradient form
+		g.from[0] = ( float )c.q[0];
+		g.from[1] = ( float )c.q[1];
+		g.from[2] = ( float )c.seed;
+		g.to[3] = ( float )c.width;
+		for( int k = 0; k < 4; k++ )
+		{
+			g.noise1[k] = ( float )c.kind[k];
+			g.shape1[k] = ( float )c.shape[k];
+		}
+	}
+	idList<float> out;
+	if( !ML_RunGPU( gpuCases, out ) )
+	{
+		common->Printf( "mediaLayersTest grad gpu: NOT RUN\n" );
+		return;
+	}
+	double worstN = 0.0, worstG = 0.0;
+	int over = 0;
+	for( int i = 0; i < cases.Num(); i++ )
+	{
+		const gradCase_t& c = cases[i];
+		double n, gx, gy;
+		bool valid;
+		ML_SlotNoiseGrad( c.kind, c.shape, c.q[0], c.q[1], c.seed, c.width, n, gx, gy, valid );
+		const double en = fabs( ( double )out[4 * i] - n );
+		const double eg = ML_Max( fabs( ( double )out[4 * i + 1] - gx ), fabs( ( double )out[4 * i + 2] - gy ) ) / c.shape[0];
+		worstN = ML_Max( worstN, ( en != en ) ? 1e30 : en );
+		worstG = ML_Max( worstG, ( eg != eg ) ? 1e30 : eg );
+		if( !( en <= 1e-4 ) || !( eg <= 1e-3 ) || out[4 * i + 3] != 1.0f )
+		{
+			if( over < 8 )
+			{
+				common->Printf( "mediaLayersTest grad gpu: case %d: gpu %.7g %.7g %.7g cpu %.7g %.7g %.7g\n", i, out[4 * i], out[4 * i + 1], out[4 * i + 2], n, gx, gy );
+			}
+			over++;
+		}
+	}
+	common->Printf( "mediaLayersTest grad gpu: %d points, the test kernel against the twin: worst n %.3g, worst gradient %.3g of the base frequency, %d over: %s\n",
+					cases.Num(), worstN, worstG, over, ( over == 0 ) ? "PASS" : "FAIL" );
+}
+
 CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin against the model's fixed cases ( within 1e-9 ); 'gpu' also runs the test kernel against the CPU twin ( within 1e-4 in optical depth )", NULL )
 {
 	const double cpuBound = 1e-9;
@@ -2670,6 +2851,7 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 	if( args.Argc() < 2 || idStr::Icmp( args.Argv( 1 ), "gpu" ) != 0 )
 	{
 		ML_SlabTest( false );		// lane L S1: the closed form's CPU checks
+		ML_GradTest( false );		// lane L S1 ( the billows )
 		return;
 	}
 	// the table's cases rounded to float ( as M1a ), then M1c's cases ( made in float )
@@ -2864,4 +3046,5 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 	common->Printf( "mediaLayersTest m1c: gpu against the cpu twin, %d cases: worst %.3g, %d over %g, %d with other steps: %s; outside the band %d: %s\n",
 					m1c.Num(), worstGpu, overGpu, gpuBound, m1cSteps, ( overGpu == 0 && m1cSteps == 0 ) ? "PASS" : "FAIL", outsideBand, ( outsideBand == 0 ) ? "PASS" : "FAIL" );
 	ML_SlabTest( true );		// lane L S1
+	ML_GradTest( true );		// lane L S1 ( the billows )
 }

@@ -6,5 +6,6 @@
 #define FROXEL_MEDIA_SPAN 1
 #define FROXEL_MEDIA_SHADOW 1
 #define MEDIA_LAYERS_LOOK 1
+#define MEDIA_LAYERS_BILLOW 1		// lane L S1: the billows' plane ( the core's MEDIA_NOISE_PLANE )
 #define ML_MAX_STEPS 4
 #include "builtin/volumetrics/froxel_inject.cs.hlsl"

@@ -75,6 +75,14 @@ static float	g_MediaTail = 0.0;					// the tail of the layer in work ( a box's; 
 #define ML_TOL( v )	( v )
 #endif
 
+#if MEDIA_LAYERS_BILLOW
+// lane L S1 ( the billows, the second review's Proposal 2 ): in the self-shadow the edge noise of the layer whose top is shaded is the
+// noisy top's tangent plane at the shadow's start ( the field kernel's read ), clamped to the noise's range: n( x, y ) = saturate( n0 +
+// grad . ( ( x, y ) - anchor ) ) in the volume's frame. It rides in the density slots' lanes, which the self-shadow's mean shape leaves
+// unused ( Neon's review: no static state across the light loop ): shape1.xy the anchor, shape1.z n0, shape2.xy the gradient
+#define MEDIA_NOISE_PLANE	6
+#endif
+
 #if MEDIA_LAYERS_LOOK
 // the look bite: the layer as the view's buffer stores it ( mediaGpuLayer_t, 160 bytes, the M1c kernel's stride ); the look keys
 // come from a second buffer, two lanes a layer
@@ -226,6 +234,12 @@ bool MediaLayerRimByHeight( mediaLayerCore_t L )
 float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 {
 	const uint t3 = uint( L.noise3.x );
+#if MEDIA_LAYERS_BILLOW
+	if( t3 == MEDIA_NOISE_PLANE )
+	{
+		return saturate( L.shape1.z + dot( L.shape2.xy, float2( x, y ) - L.shape1.xy ) );
+	}
+#endif
 	if( t3 == MEDIA_NOISE_TEST )
 	{
 		return MediaLayerNoise( x, y, L.edge.z, L.edge.w, width );
@@ -241,6 +255,15 @@ float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 	return MediaSlotNoise( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ), MediaLayerSeed( L ), width );
 #endif
 }
+
+#if MEDIA_LAYERS_FIELD
+// lane L S1 ( the billows ): a top noise's n and its gradient ( per unit of the volume's frame ) at a plan point, cut at width: the
+// same field as MediaLayerEdgeNoise's ( the blanket's world origin, the drift ); w 1 where it holds ( an fBm top ), else 0
+float4 MediaLayerEdgeNoiseGrad( mediaLayerCore_t L, float x, float y, float width )
+{
+	return MediaSlotNoiseGrad( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ) + g_MediaNoiseOffset - float2( L.info.w, 0.0 ), MediaLayerSeed( L ), width );
+}
+#endif
 
 #if MEDIA_LAYERS_LOOK
 // the look bite: the emitter's falloff curves ( emitter.inc.hlsl EMFalloffCurve, k = 4 ) on s, 0 at the outline, 1 inside the band
@@ -822,6 +845,17 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 	const int kind = int( L.shape.x );
 	const float3 seg = b - a;
 	const float rim = L.edge2.y;
+#if MEDIA_LAYERS_BILLOW
+	if( uint( L.noise3.x ) == MEDIA_NOISE_PLANE )
+	{
+		// lane L S1 ( Neon's review ): the billows' plane meets the noise's range at two lines: steps end there, so the march does not
+		// smear the clamped plane over a long step
+		const float nA = L.shape1.z + dot( L.shape2.xy, a.xy - L.shape1.xy );
+		const float dn = dot( L.shape2.xy, seg.xy );
+		MediaLayerAddLinearKnot( ts, count, nA, dn );
+		MediaLayerAddLinearKnot( ts, count, nA - 1.0, dn );
+	}
+#endif
 	if( kind == MEDIA_SHAPE_BOX )
 	{
 		if( rim > 0.0 )

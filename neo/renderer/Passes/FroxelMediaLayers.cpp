@@ -56,6 +56,8 @@ static bool R_MediaViewHasTopNoise( const mediaView_t* mv )
 static idCVar r_fieldFogSurface( "r_fieldFogSurface", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M ( fog placements ): the fog slice that holds its column's centre pixel's surface is solved for that surface and its light sample kept in front of it, the slices beyond keep the whole slice; 0 = the plain mean over the whole slice ( the failing form, for gates ); 2 = WP-B1's form ( the column's farthest surface alone )", 0, 2 );
 // review L-19 ( the review lead's O1, for the owner ): how high a smaller placement takes a larger one's fog away inside its outline
 idCVar r_fieldFogCutHeight( "r_fieldFogCutHeight", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements ): 1 = a placement inside a larger one takes the larger one's fog away only up to its own top and tail ( a knee-deep pool in a room-high smoke leaves the smoke above it ); the map's blanket is still taken away at every height; 0 = at every height ( a shaft through the smoke to the ceiling, as built )" );
+// lane L S1: the owner's ruling 7 ( 2026-12-03 ), "Shade the billows: go on, shade the billows"
+static idCVar r_fieldFogBillows( "r_fieldFogBillows", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements, the owner's ruling 7: shade the billows ): with the self-shadow on, a lamp's light in the fog follows a top noise's billows: the field kernel reads the noisy top's slope where each froxel's shadow starts and the self-shadow tilts the top into that plane, so a billow's side facing the lamp has a shorter path to it ( lit ) and its far side a longer one ( darker ); 0 = the mean top ( a flat lid in the self-shadow )" );
 static idCVar r_volumetricMediaSpanSplit( "r_volumetricMediaSpanSplit", "0.2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M: two light samples where the weaker of two media in a slice holds more than this share of its scattering", 0.01f, 0.5f );
 
 float FroxelMediaLayers::SpanRule()
@@ -74,7 +76,7 @@ struct froxelLayerConstants_t
 	idVec4	origin;		// xyz the dispatch's first column, row and slice, w the span rule ( M1c )
 	idVec4	debug;		// M1c: x r_volumetricMediaDebug ( 2 density, 3 edge noise, 1 the samples' spans ), yzw 0
 	idVec4	look;		// the look bite ( read by the look kernel alone ): x steps, y the tolerance scale, z the held detail, w 0 ( WP-B1, the field kernel: the blanket's index + 1 )
-	idVec4	field;		// WP-B1b ( the field kernel alone ): x 1 = the blanket's fast forms ( r_fieldFogFast ), y 1 = a top noise's cut octaves held, zw 0
+	idVec4	field;		// WP-B1b ( the field kernel alone ): x 1 = the blanket's fast forms ( r_fieldFogFast ), y 1 = a top noise's cut octaves held, z the cut height, w lane L S1: 1 = the billows' plane is written ( u3 )
 };
 
 FroxelMediaLayers::FroxelMediaLayers()
@@ -89,6 +91,7 @@ FroxelMediaLayers::FroxelMediaLayers()
 	, lookRunning( false )
 	, fieldRunning( false )
 	, baseInject( false )
+	, billowsRunning( false )
 {
 	injectDescValid[0] = injectDescValid[1] = false;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
@@ -124,7 +127,8 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 		nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 2 ),
 		nvrhi::BindingLayoutItem::Texture_SRV( 6 ),		// WP-B1b: the field kernel's depth and sky mask ( the other kernels do not read them )
-		nvrhi::BindingLayoutItem::Texture_SRV( 7 )
+		nvrhi::BindingLayoutItem::Texture_SRV( 7 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 3 )		// lane L S1: the billows' plane ( the field kernel alone writes it )
 	};
 	layout = device->createBindingLayout( layoutDesc );
 	if( shader && layout )
@@ -235,6 +239,7 @@ void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout
 	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 20 ) );
 	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 21 ) );
 	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 22 ) );
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 23 ) );		// lane L S1: the billows' plane
 	shadowLayouts[g] = device->createBindingLayout( desc );
 	for( int c = 0; c < 2; c++ )
 	{
@@ -259,7 +264,15 @@ bool FroxelMediaLayers::ShadowForms() const
 
 float FroxelMediaLayers::ShadowVolumes() const
 {
-	return ShadowForms() ? ( float )view->numVolumes : 0.0f;
+	// lane L S1: plus 128 where the field kernel writes the billows' plane ( the volumes are at most 65 )
+	compile_time_assert( MAX_MEDIA_VIEW_VOLUMES + 1 < 128 );
+	return ShadowForms() ? ( float )( view->numVolumes + ( billowsRunning ? 128 : 0 ) ) : 0.0f;
+}
+
+// lane L S1: the texture the billows' plane goes to, or a stand-in of the same format the kernels never touch ( the second span volume )
+nvrhi::ITexture* FroxelMediaLayers::BillowTexture() const
+{
+	return billow ? billow.Get() : span2.Get();
 }
 
 int FroxelMediaLayers::ViewVolumes( const viewDef_t* viewDef, bool fogMedia )
@@ -299,6 +312,10 @@ bool FroxelMediaLayers::CheckSpan( nvrhi::ITexture* media )
 	desc.format = nvrhi::Format::RGBA8_UNORM;
 	desc.debugName = "Fog/MediaSpan2";
 	span2 = device->createTexture( desc );
+	// lane L S1: the billows' plane ( RGBA8, 4 bytes a froxel: a noisy top's n, its gradient, its volume ); where it cannot be made the
+	// billows stay off ( BillowTexture's stand-in ), the fog does not
+	desc.debugName = "Fog/MediaBillow";
+	billow = device->createTexture( desc );
 	if( !span2 )
 	{
 		span = nullptr;
@@ -320,6 +337,7 @@ void FroxelMediaLayers::Reset()
 {
 	lookRunning = false;
 	fieldRunning = false;		// WP-B1
+	billowsRunning = false;		// lane L S1
 	baseInject = false;		// WP-B1b
 	hold = false;
 	running = false;
@@ -332,6 +350,7 @@ void FroxelMediaLayers::ReleaseVolumes()
 {
 	span = nullptr;
 	span2 = nullptr;		// M1c
+	billow = nullptr;		// lane L S1
 	kernelSet = nullptr;
 	injectSets[0] = injectSets[1] = nullptr;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
@@ -448,6 +467,9 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 	fieldRunning = running && fieldPipeline != nullptr && mv->field;
 	// WP-B1b: form ( c ), an option to time: a view whose list is the blanket alone takes the inject's own forms
 	baseInject = fieldRunning && r_fieldFogBaseInject.GetBool() && !r_volumetricMediaSelfShadow.GetBool() && mv->blanket == 0 && mv->numVolumes == 1;		// not with the self-shadow forms ( Neon's review )
+	// lane L S1: the billows run where the field kernel and the self-shadow forms do; latched here, so that the inject's flag and the field
+	// kernel's agree for the whole view ( Neon's review )
+	billowsRunning = fieldRunning && r_fieldFogBillows.GetBool() && ShadowForms() && billow != nullptr && R_MediaViewHasTopNoise( mv );
 	if( ( lookRunning || fieldRunning || ( running && r_volumetricMediaSelfShadow.GetBool() ) ) && mv->layerLook != NULL )		// the self-shadow forms read the look keys too
 	{
 		commandList->writeBuffer( layerLook, mv->layerLook, 2 * mv->numLayers * sizeof( idVec4 ) );
@@ -476,7 +498,7 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 				 ( blanket ? view->blanketPlan.x : 0.0f ), ( blanket ? view->blanketPlan.y : 0.0f ) );		// WP-B1b: zw the blanket's plan origin in the world ( its noise stays put )
 	c.look.Set( ( float )idMath::ClampInt( 1, 16, r_volumetricMediaSteps.GetInteger() ), idMath::ClampFloat( 0.25f, 64.0f, r_volumetricMediaCutTolerance.GetFloat() ),
 				r_volumetricMediaDetail.GetBool() ? 1.0f : 0.0f, blanket ? ( float )view->numVolumes : 0.0f );
-	c.field.Set( r_fieldFogFast.GetBool() ? 1.0f : 0.0f, r_fieldFogNoiseHeld.GetBool() ? 1.0f : 0.0f, r_fieldFogCutHeight.GetBool() ? 1.0f : 0.0f, 0.0f );		// WP-B1b; z review L-19
+	c.field.Set( r_fieldFogFast.GetBool() ? 1.0f : 0.0f, r_fieldFogNoiseHeld.GetBool() ? 1.0f : 0.0f, r_fieldFogCutHeight.GetBool() ? 1.0f : 0.0f, billowsRunning ? 1.0f : 0.0f );		// WP-B1b; z review L-19; w lane L S1
 	commandList->writeBuffer( constants, &c, sizeof( c ) );
 	nvrhi::BindingSetDesc setDesc;
 	setDesc.bindings =
@@ -492,7 +514,8 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 		nvrhi::BindingSetItem::Texture_UAV( 1, span ),
 		nvrhi::BindingSetItem::Texture_UAV( 2, span2 ),
 		nvrhi::BindingSetItem::Texture_SRV( 6, ( depth != NULL ) ? depth : columns ),		// WP-B1b: read only with the skip on ( a depth then )
-		nvrhi::BindingSetItem::Texture_SRV( 7, ( skyMask != NULL ) ? skyMask : columns )
+		nvrhi::BindingSetItem::Texture_SRV( 7, ( skyMask != NULL ) ? skyMask : columns ),
+		nvrhi::BindingSetItem::Texture_UAV( 3, BillowTexture() )		// lane L S1 ( made with the span volume )
 	};
 	// the set is made again when a volume it names is another ( the grid changed )
 	nvrhi::IResource* const key[6] = { froxelConstants, columns, media, span.Get(), depth, skyMask };		// span2 is made with span
@@ -552,6 +575,7 @@ nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( bool glow )
 			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 20, layers ) );
 			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 21, layerLook ) );
 			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 22, elements ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 23, BillowTexture() ) );		// lane L S1
 			shadowSets[g] = device->createBindingSet( desc, shadowLayouts[g] );
 			shadowSetSpan[g] = span.Get();
 		}
