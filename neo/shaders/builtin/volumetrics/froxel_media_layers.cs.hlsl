@@ -584,7 +584,9 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 #endif
 			tau += tauLayer;
 #if MEDIA_LAYERS_FIELD
-			if( billowLayer == 0u && l < 255u && tauLayer > 0.0 && L.edge.x > 0.0 && uint( L.noise3.x ) == MEDIA_NOISE_FBM && L.look1.w > 0.5 )		// index + 1 within a byte
+			// only a layer the self-shadow takes in closed form ( a box with no soft sides and no rim: the blanket, a plain box ); index + 1 within a byte
+			if( billowLayer == 0u && l < 255u && tauLayer > 0.0 && L.edge.x > 0.0 && uint( L.noise3.x ) == MEDIA_NOISE_FBM && L.look1.w > 0.5
+					&& int( L.shape.x ) == MEDIA_SHAPE_BOX && L.look0.x <= 0.0 && L.look0.y <= 0.0 && L.edge2.y <= 0.0 )
 			{
 				billowLayer = l + 1u;
 				billowVolume = v;

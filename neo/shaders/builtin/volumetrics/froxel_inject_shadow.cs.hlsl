@@ -6,6 +6,7 @@
 #define FROXEL_MEDIA_SPAN 1
 #define FROXEL_MEDIA_SHADOW 1
 #define MEDIA_LAYERS_LOOK 1
-#define MEDIA_LAYERS_BILLOW 1		// lane L S1: the billows' plane ( the core's MEDIA_NOISE_PLANE )
+// lane L S1: the march's billows' plane ( MEDIA_LAYERS_BILLOW, the core's MEDIA_NOISE_PLANE ) is not compiled: it spilled 3 to 13 VGPRs
+// here; the plane goes to the closed form's layers alone ( the blanket, a plain box ). The march's form waits for a lighter core
 #define ML_MAX_STEPS 4
 #include "builtin/volumetrics/froxel_inject.cs.hlsl"

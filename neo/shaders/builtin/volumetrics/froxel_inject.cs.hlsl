@@ -220,9 +220,11 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool fir
 			{
 				const float2 grad = ( round( billow.yz * 255.0 ) - 128.0 ) * ( 6.0 * L.edge.z / 127.0 );
 				edgeLine = float2( billow.x, dot( grad, b.xy - a.xy ) );
+#if MEDIA_LAYERS_BILLOW
 				L.noise3.x = MEDIA_NOISE_PLANE;		// the march reads the same plane ( MediaLayerEdgeNoise, the plane's knots )
 				L.shape1 = float4( a.xy, billow.x, 0.0 );
 				L.shape2 = float4( grad, 0.0, 0.0 );
+#endif
 			}
 			[loop]
 			for( uint k = 0; k < numPieces; k++ )
