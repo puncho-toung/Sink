@@ -176,22 +176,34 @@ static void R_LightSetsReleaseWorld( idRenderWorldLocal* world )
 	}
 }
 
-// the back end, where it takes the light grid's reload flag ( RenderBackend_NVRHI.cpp CheckCVars; review Opus 8, Neon 5 b ):
-// every world's areas let go of the baked atlas they were filled from and of their binding set, which holds it; an area not
-// seen since a reloadImages or a bake's reload kept the old texture until it was seen again. Each fills again at its next view
+// the back end, each frame ( RenderBackend_NVRHI.cpp CheckCVars; review Opus 8, Neon 5 b ): an area whose baked atlas is
+// another texture than the one it was filled from ( a reloadImages, a bake's reload, a vid_restart ) lets go of the old one and
+// of its binding set, which holds it; an area not seen since kept the old texture until it was seen again. It fills again at
+// its next view. Only those areas ( Neon's third read, bite 14 items 1 and 3: the reload flag alone missed reloadImages, and
+// dropped every area's when one live atlas was given back )
 void R_LightSetsDropBaseReferences()
 {
 	for( int i = 0; i < tr.worlds.Num(); i++ )
 	{
-		lightSetsWorld_t* lsw = ( tr.worlds[i] != NULL ) ? tr.worlds[i]->lightSets : NULL;
+		idRenderWorldLocal* world = tr.worlds[i];
+		lightSetsWorld_t* lsw = ( world != NULL ) ? world->lightSets : NULL;
 		if( lsw == NULL )
 		{
 			continue;
 		}
-		for( int a = 0; a < lsw->areas.Num(); a++ )
+		for( int j = 0; j < lsw->areasWithSets.Num(); j++ )
 		{
-			lsw->areas[a].bindings = nullptr;
-			lsw->areas[a].filledBase = nullptr;
+			lightSetArea_t& area = lsw->areas[lsw->areasWithSets[j]];
+			if( !area.filledBase && !area.bindings )
+			{
+				continue;
+			}
+			idImage* base = ( area.areaNum < world->NumAreas() ) ? world->portalAreas[area.areaNum].lightGrid.irradianceImage : NULL;
+			if( base == NULL || area.filledBase.Get() != base->GetTextureHandle().Get() )
+			{
+				area.bindings = nullptr;
+				area.filledBase = nullptr;
+			}
 		}
 	}
 }
@@ -1139,6 +1151,7 @@ void R_LightSetsLoadTerms( idRenderWorldLocal* world )
 		// the file was written for the one the .lightgrid holds ( a sets file of another bake would fit other sets )
 		if( magic != LIGHTSETS_FILE_MAGIC || version != LIGHTSETS_FILE_VERSION || areaNum != a || num < 0 || ( int64 )num > ( int64 )numPoints * lsw->sets.Num() ||
 				( int64 )file->Length() != LIGHTSETS_FILE_HEADER + ( int64 )num * LIGHTSETS_FILE_TERM ||
+				gridBounds[0] <= 0 || gridBounds[1] <= 0 || gridBounds[2] <= 0 ||		// Neon's third read: a malformed grid's bounds
 				( int64 )gridBounds[0] * gridBounds[1] * gridBounds[2] != numPoints )		// review Qwen B1: a probe placed by the grid's bounds
 		{
 			common->Warning( "%s is not a light sets file of area %i ( or is cut short ); its sets are left out", name.c_str(), a );
@@ -1226,9 +1239,16 @@ lights with its key, as before. The first rebuild after a load warns once when a
 that changes is in no set: the grid was baked before those lights were edited.
 ==================
 */
+// a light that can carry a set's bounce: one the bake would bake ( R_LightSetsCollect's filter, the key aside ); a set's light
+// edited into a fog or blend light, or one kept to a view, is no longer taken into its set ( Neon's third read, bite 12 item 2 )
+static bool R_LightSetsCanCarry( const idRenderLightLocal* light )
+{
+	return light->parms.allowLightInViewID == 0 && light->lightShader != NULL && !light->lightShader->IsFogLight() && !light->lightShader->IsBlendLight();
+}
+
 static bool R_LightSetsKeyedForSet( const idRenderLightLocal* light )
 {
-	return light->parms.bounceSet != 0 && light->parms.allowLightInViewID == 0 && light->lightShader != NULL && !light->lightShader->IsFogLight() && !light->lightShader->IsBlendLight();
+	return light->parms.bounceSet != 0 && R_LightSetsCanCarry( light );
 }
 
 static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_t* lsw, const renderView_t& view )
@@ -1246,16 +1266,22 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 	}
 	idList<bool, TAG_RENDER> taken;
 	taken.SetNum( world->lightDefs.Num() );
-	memset( taken.Ptr(), 0, taken.Num() * sizeof( bool ) );
+	for( int l = 0; l < taken.Num(); l++ )		// ( not a memset: an empty list has no storage, Neon's third read )
+	{
+		taken[l] = false;
+	}
 	idList<bool, TAG_RENDER> found;
 	found.SetNum( lsw->memberRefs.Num() );
-	memset( found.Ptr(), 0, found.Num() * sizeof( bool ) );
+	for( int i = 0; i < found.Num(); i++ )
+	{
+		found[i] = false;
+	}
 	int unfound = found.Num();
 	// by identity
 	for( int l = 0; l < world->lightDefs.Num() && unfound > 0; l++ )
 	{
 		const idRenderLightLocal* light = world->lightDefs[l];
-		if( light == NULL || light->parms.bounceId == 0 )
+		if( light == NULL || light->parms.bounceId == 0 || !R_LightSetsCanCarry( light ) )
 		{
 			continue;
 		}
@@ -1272,7 +1298,8 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 			}
 		}
 	}
-	// a renamed light by its origin: only a light that changes ( a key ) and was not found by its name
+	// a renamed light by its origin: only a light that changes ( a key ) and was not found by its name; of the members not found
+	// within a unit of it, one of a set with its key first, else the nearest ( Neon's third read, bite 12 item 3 )
 	for( int l = 0; l < world->lightDefs.Num() && unfound > 0; l++ )
 	{
 		const idRenderLightLocal* light = world->lightDefs[l];
@@ -1280,17 +1307,27 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 		{
 			continue;
 		}
+		int best = -1;
+		float bestDist = 1.0f;
+		bool bestKeyed = false;
 		for( int i = 0; i < lsw->memberRefs.Num(); i++ )
 		{
 			const idVec2i& ref = lsw->memberRefs[i];
-			if( !found[i] && ( lsw->sets[ref.x].members[ref.y].origin - light->parms.origin ).LengthSqr() < 1.0f )
+			const float dist = ( lsw->sets[ref.x].members[ref.y].origin - light->parms.origin ).LengthSqr();
+			const bool keyed = lsw->sets[ref.x].key == light->parms.bounceSet;
+			if( !found[i] && dist < 1.0f && ( best == -1 || ( keyed && !bestKeyed ) || ( keyed == bestKeyed && dist < bestDist ) ) )
 			{
-				found[i] = true;
-				unfound--;
-				taken[l] = true;
-				lsw->sets[ref.x].lightDefs.Append( l );
-				break;
+				best = i;
+				bestDist = dist;
+				bestKeyed = keyed;
 			}
+		}
+		if( best != -1 )
+		{
+			found[best] = true;
+			unfound--;
+			taken[l] = true;
+			lsw->sets[lsw->memberRefs[best].x].lightDefs.Append( l );
 		}
 	}
 	// a version-6 set by its key, as it was baked
@@ -1342,8 +1379,9 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 		}
 		if( emptySets > 0 || loose > 0 )
 		{
-			common->Warning( "light sets: %i of %i sets found none of their lights, %i of the sets' %i lights are missing, and %i lights that change are in no set: the light grid was baked before these lights were edited ( or a light is hidden ); re-bake the grid",
-							 emptySets, lsw->sets.Num(), unfound, found.Num(), loose );
+			// a version-6 file lists no lights: no count of missing ones ( Neon's third read, bite 12 item 4 )
+			common->Warning( "light sets: %i of %i sets found none of their lights%s, and %i lights that change are in no set: the light grid was baked before these lights were edited ( or a light is hidden ); re-bake the grid",
+							 emptySets, lsw->sets.Num(), found.Num() > 0 ? va( ", %i of the sets' %i lights are missing", unfound, found.Num() ) : "", loose );
 		}
 	}
 	lsw->lightsDirty = false;
@@ -1754,7 +1792,7 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		}
 		const idVec2i res = base->GetUploadResolution();
 		if( res.x <= 0 || res.y <= 0 || ( res.x % LIGHTSETS_TILE ) != 0 || ( res.y % LIGHTSETS_TILE ) != 0 ||
-				res.x < grid.lightGridBounds[0] * grid.lightGridBounds[2] * LIGHTSETS_TILE || res.y < grid.lightGridBounds[1] * LIGHTSETS_TILE )	// review Opus 12: every tile inside
+				( int64 )res.x < ( int64 )grid.lightGridBounds[0] * grid.lightGridBounds[2] * LIGHTSETS_TILE || ( int64 )res.y < ( int64 )grid.lightGridBounds[1] * LIGHTSETS_TILE )	// review Opus 12: every tile inside
 		{
 			common->Warning( "light sets: area %i's atlas is %i x %i, not whole tiles; its baked atlas is drawn", area.areaNum, res.x, res.y );
 			area.gpuFailed = true;
@@ -1989,6 +2027,11 @@ CONSOLE_COMMAND( lightSetsDump, "test: writes area N's live light-grid atlas as 
 	{
 		common->Printf( "lightSetsDump: area %i has no filled live atlas\n", a );
 		return;
+	}
+	if( a < world->NumAreas() && world->portalAreas[a].lightGrid.liveIrradianceImage == NULL )
+	{
+		// Neon's third read, bite 15: every weight 0 ( r_lightSetsZeroBaked ) or not in the last view: the baked atlas is drawn
+		common->Printf( "lightSetsDump: area %i draws its baked atlas now; the live atlas written holds its last mix\n", a );
 	}
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	nvrhi::TextureHandle tex = area.live->GetTextureHandle();

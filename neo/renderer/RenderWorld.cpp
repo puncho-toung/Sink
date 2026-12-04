@@ -887,8 +887,9 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	{
 		extern void R_LightSetsLightsChanged( idRenderWorldLocal * world );
 		extern bool R_LightSetsIsMember( const idRenderWorldLocal * world, int id );
-		const bool setLight = light->parms.bounceSet != 0 || R_LightSetsIsMember( this, light->parms.bounceId );
-		if( light->parms.bounceSet != wasBounceSet || light->parms.bounceId != wasBounceId || ( ( created || !justUpdate ) && setLight ) )
+		// ( the member lookup only for a light made or reshaped: a colour update, every frame for a flickering lamp, does none )
+		if( light->parms.bounceSet != wasBounceSet || light->parms.bounceId != wasBounceId ||
+				( ( created || !justUpdate ) && ( light->parms.bounceSet != 0 || R_LightSetsIsMember( this, light->parms.bounceId ) ) ) )
 		{
 			R_LightSetsLightsChanged( this );
 		}

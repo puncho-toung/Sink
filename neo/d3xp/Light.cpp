@@ -253,6 +253,13 @@ static unsigned int LightSetHashLook( unsigned int key, const idDict& args, cons
 			key = LightSetHash( LightSetHash( key, "|" ), args.GetString( va( "shaderParm%d", p ), "" ) );
 		}
 	}
+	// an emitter's effect scales its colour each tic on its own curve, speed, amount and phase ( Neon's third read, bite 13
+	// item 1 ); a light without the emitter block hashes as before
+	if( rl.emitter.enabled )
+	{
+		const float effect[4] = { ( float )rl.emitter.effect, rl.emitter.effectSpeed, rl.emitter.effectAmount, rl.emitter.effectPhase };
+		key = LightSetHashFloats( LightSetHash( key, "|emit" ), effect, 4 );
+	}
 	return key;
 }
 
@@ -277,7 +284,7 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 		}
 		// a named bank ( J29 review, Qwen A2 ): one set a look within it ( material, colour, parms ), so that a bank of lamps of
 		// different colours gets one exact set a colour, not one weight averaged over all its lamps
-		key = ( idStr::Cmp( hand, "1" ) == 0 ) ? LightSetHash( LightSetHash( key, "own:" ), entityName ) : LightSetHashLook( LightSetHash( LightSetHash( key, "name:" ), hand ), args, rl );
+		key = ( idStr::Cmp( hand, "1" ) == 0 ) ? LightSetHash( LightSetHash( key, "own:" ), entityName ) : LightSetHashLook( LightSetHash( LightSetHash( LightSetHash( key, "name:" ), hand ), "|" ), args, rl );	// "|": no word and material run together ( Neon's third read )
 		return ( key != 0 ) ? ( int )key : 1;
 	}
 	if( args.GetString( "bind", "" )[0] != '\0' )

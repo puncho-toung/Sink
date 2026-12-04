@@ -3342,8 +3342,11 @@ void idRenderBackend::CheckCVars()
 	if( R_TakeLightGridReloadFlag() )
 	{
 		bindingCache.Clear();
-		// WP-J29 ( review Opus 8, Neon 5 b ): the light sets' areas drop the baked atlas they were filled from and its binding
-		// set too ( an area not seen since kept the old texture ); the next view of each fills it again
+	}
+	// WP-J29 ( review Opus 8, Neon 5 b, Neon's third read ): each frame, a light sets' area whose baked atlas is another texture
+	// than it was filled from drops the old one and its binding set ( an area not seen since kept the old texture ); it fills
+	// again at its next view
+	{
 		extern void R_LightSetsDropBaseReferences();
 		R_LightSetsDropBaseReferences();
 	}
