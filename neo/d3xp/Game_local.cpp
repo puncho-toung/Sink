@@ -1559,26 +1559,39 @@ its box has no material, the material of the entity's first drawn surface with i
 bounces in its own colour
 ===================
 */
-static bool Game_BounceTrace( const idVec3& start, const idVec3& end, int skipEntity, bounceTraceHit_t& hit )
+static void Game_BounceHit( const trace_t& tr, bounceTraceHit_t& hit );
+
+static void Game_BounceTrace( const idVec3* starts, const idVec3* ends, int numRays, int skipEntity, bounceTraceHit_t* hits )
 {
-	trace_t tr;
+	trace_t traces[BOUNCE_TRACE_MAX_RAYS];
+	numRays = Min( numRays, BOUNCE_TRACE_MAX_RAYS );
 	const idEntity* pass = ( skipEntity >= 0 && skipEntity < MAX_GENTITIES ) ? gameLocal.entities[skipEntity] : NULL;
-	if( !gameLocal.clip.TraceBounce( tr, start, end, MASK_SOLID | CONTENTS_OPAQUE | CONTENTS_BODY, pass ) )
+	gameLocal.clip.TraceBounce( traces, starts, ends, numRays, MASK_SOLID | CONTENTS_OPAQUE | CONTENTS_BODY, pass );
+	for( int r = 0; r < numRays; r++ )
 	{
-		return false;
+		hits[r].hit = traces[r].fraction < 1.0f;
+		if( hits[r].hit )
+		{
+			Game_BounceHit( traces[r], hits[r] );
+		}
 	}
+}
+
+// a ray's hit: its place, normal and material, and on an entity the patch limit ( and its drawn material where its box has none )
+static void Game_BounceHit( const trace_t& tr, bounceTraceHit_t& hit )
+{
 	hit.point = tr.endpos;
 	hit.normal = tr.c.normal;
 	hit.material = tr.c.material;
 	hit.patchLimit = 0.0f;
 	if( tr.c.entityNum == ENTITYNUM_WORLD || tr.c.entityNum < 0 || tr.c.entityNum >= MAX_GENTITIES )
 	{
-		return true;
+		return;
 	}
 	idEntity* ent = gameLocal.entities[tr.c.entityNum];
 	if( ent == NULL )
 	{
-		return true;
+		return;
 	}
 	const idBounds& box = ent->GetPhysics()->GetAbsBounds();
 	const idVec3 size = box[1] - box[0];
@@ -1607,7 +1620,6 @@ static bool Game_BounceTrace( const idVec3& start, const idVec3& end, int skipEn
 			}
 		}
 	}
-	return true;
 }
 
 /*

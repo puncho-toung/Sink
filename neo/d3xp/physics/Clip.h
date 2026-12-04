@@ -343,7 +343,8 @@ public:
 	bool					TraceBounds( trace_t& results, const idVec3& start, const idVec3& end, const idBounds& bounds,
 										 int contentMask, const idEntity* passEntity );
 	// TRACK J ( WP-J30 ): a point trace for bounce light, read-only: no render-model trace, no counts, no clip model's id written
-	bool					TraceBounce( trace_t& results, const idVec3& start, const idVec3& end, int contentMask, const idEntity* passEntity );
+	// numRays ( at most BOUNCE_TRACE_MAX_RAYS ) rays at once, results[i] for ray i: the clip models are gathered once for them all
+	void					TraceBounce( trace_t* results, const idVec3* starts, const idVec3* ends, int numRays, int contentMask, const idEntity* passEntity );
 
 	// clip versus a specific model
 	void					TranslationModel( trace_t& results, const idVec3& start, const idVec3& end,

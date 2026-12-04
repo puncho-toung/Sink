@@ -494,11 +494,15 @@ struct bounceTraceHit_t
 	idVec3					normal;
 	const idMaterial*		material;
 	float					patchLimit;
+	bool					hit;			// something was hit ( the fields above are set only then )
 };
 
-// the game's trace for bounce rays ( registered with idRenderWorld::SetBounceTrace ): from start to end, passing the entity
-// skipEntity ( -1 none ); true: something was hit. Called by the renderer's front end, serially, after the game's tic
-typedef bool ( *bounceTraceFunc_t )( const idVec3& start, const idVec3& end, int skipEntity, bounceTraceHit_t& hit );
+// the game's trace for bounce rays ( registered with idRenderWorld::SetBounceTrace ): numRays rays ( at most
+// BOUNCE_TRACE_MAX_RAYS ), ray i from starts[i] to ends[i], passing the entity skipEntity ( -1 none ); hits[i].hit true: ray i hit
+// something. A light's rays come in one call, so that the game shares the work they have in common. Called by the renderer's
+// front end, serially, after the game's tic
+const int BOUNCE_TRACE_MAX_RAYS = 16;
+typedef void ( *bounceTraceFunc_t )( const idVec3* starts, const idVec3* ends, int numRays, int skipEntity, bounceTraceHit_t* hits );
 // ---- END TRACK J ----
 
 

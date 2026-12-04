@@ -1563,9 +1563,12 @@ bool idClip::Translation( trace_t& results, const idVec3& start, const idVec3& e
 ============
 idClip::TraceBounce
 
-TRACK J ( WP-J30 ): the point trace bounce light's rays take ( the renderer's front end, through the function the game
-registers in Game_local.cpp, after the tic ): the world, then the clip models the segment's bounds touch, as TracePoint goes,
-but read-only. A clip model of a render model is passed ( TraceRenderModel skins an actor's mesh on the CPU for each ray and
+TRACK J ( WP-J30 ): the point traces a light's bounce rays take ( the renderer's front end, through the function the game
+registers in Game_local.cpp, after the tic ), all the rays of a light in one call: each ray against the world, then the clip
+models the segment's bounds touch, as TracePoint goes, but read-only. The clip models are gathered once, for the box of all the
+rays up to their world hits; a ray takes from that list the models ClipModelsTouchingBounds would give it ( the same box test ),
+and when two or more are left it gathers its own list as before, for their order ( of two equal hits the first listed wins ).
+So each ray traces the models it traced before, in the same order where the order can matter. A clip model of a render model is passed ( TraceRenderModel skins an actor's mesh on the CPU for each ray and
 writes the clip model's id ), and nothing is counted ( the tic's statistics are closed when the front end runs ). A clip model
 whose box the ray's line ahead of its start does not cross is not traced: it cannot be hit ( the same hits, fewer traces )
 ============
@@ -1609,46 +1612,94 @@ static bool BounceRayMeetsBox( const idVec3& start, const idVec3& dir, const idB
 	return true;
 }
 
-bool idClip::TraceBounce( trace_t& results, const idVec3& start, const idVec3& end, int contentMask, const idEntity* passEntity )
+void idClip::TraceBounce( trace_t* resultList, const idVec3* starts, const idVec3* ends, int numRays, int contentMask, const idEntity* passEntity )
 {
-	collisionModelManager->Translation( &results, start, end, NULL, mat3_identity, contentMask, 0, vec3_origin, mat3_default );
-	results.c.entityNum = ( results.fraction != 1.0f ) ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
-	if( results.fraction == 0.0f )
+	assert( numRays <= BOUNCE_TRACE_MAX_RAYS );
+	numRays = Min( numRays, BOUNCE_TRACE_MAX_RAYS );
+	// each ray against the world, and the box of each ray up to its world hit
+	idBounds rayBounds[BOUNCE_TRACE_MAX_RAYS];
+	idBounds allRays;
+	allRays.Clear();
+	for( int r = 0; r < numRays; r++ )
 	{
-		return true;
+		trace_t& results = resultList[r];
+		collisionModelManager->Translation( &results, starts[r], ends[r], NULL, mat3_identity, contentMask, 0, vec3_origin, mat3_default );
+		results.c.entityNum = ( results.fraction != 1.0f ) ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
+		if( results.fraction != 0.0f )
+		{
+			rayBounds[r].FromPointTranslation( starts[r], results.endpos - starts[r] );
+			allRays.AddBounds( rayBounds[r] );
+		}
 	}
-	idBounds traceBounds;
-	traceBounds.FromPointTranslation( start, results.endpos - start );
-	idScratchScope scratch( "idClip::TraceBounce" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	const int num = GetTraceClipModels( traceBounds, contentMask, passEntity, NULL, clipModelList, false );
-	scratch.Trim( clipModelList, num );
-	trace_t trace;
-	const idVec3 dir = end - start;
-	for( int i = 0; i < num; i++ )
+	if( allRays.IsCleared() )
 	{
-		idClipModel* touch = clipModelList[i];
-		if( touch == NULL || touch->renderModelHandle != -1 )
+		return;
+	}
+	idScratchScope scratch( "idClip::TraceBounce" );
+	idClipModel** shared = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
+	const int numShared = GetTraceClipModels( allRays, contentMask, passEntity, NULL, shared, false );
+	scratch.Trim( shared, numShared );
+	for( int r = 0; r < numRays; r++ )
+	{
+		trace_t& results = resultList[r];
+		if( results.fraction == 0.0f )
 		{
 			continue;
 		}
-		if( !BounceRayMeetsBox( start, dir, touch->GetAbsBounds() ) )
+		const idVec3& start = starts[r];
+		const idVec3& end = ends[r];
+		// the shared models whose box meets this ray's, as ClipModelsTouchingBounds_r tests a box against its bounds grown by
+		// vec3_boxEpsilon; at most one is kept, two mean the ray's own gather
+		const idVec3 lo = rayBounds[r][0] - vec3_boxEpsilon;
+		const idVec3 hi = rayBounds[r][1] + vec3_boxEpsilon;
+		idClipModel* own = NULL;
+		int numOwn = 0;
+		for( int i = 0; i < numShared && numOwn < 2; i++ )
 		{
-			continue;		// off the ray's line: nothing in it can be hit
-		}
-		collisionModelManager->Translation( &trace, start, end, NULL, mat3_identity, contentMask, touch->Handle(), touch->origin, touch->axis );
-		if( trace.fraction < results.fraction )
-		{
-			results = trace;
-			results.c.entityNum = touch->entity->entityNumber;
-			results.c.id = touch->id;
-			if( results.fraction == 0.0f )
+			const idClipModel* check = shared[i];
+			if( check == NULL || check->absBounds[0][0] > hi[0] || check->absBounds[1][0] < lo[0] || check->absBounds[0][1] > hi[1] ||
+					check->absBounds[1][1] < lo[1] || check->absBounds[0][2] > hi[2] || check->absBounds[1][2] < lo[2] )
 			{
-				break;
+				continue;
+			}
+			own = shared[i];
+			numOwn++;
+		}
+		idScratchScope rayScratch( "idClip::TraceBounce ray" );
+		idClipModel** clipModelList = &own;
+		int num = numOwn;
+		if( numOwn > 1 )
+		{
+			clipModelList = rayScratch.Alloc< idClipModel* >( MAX_GENTITIES );
+			num = GetTraceClipModels( rayBounds[r], contentMask, passEntity, NULL, clipModelList, false );
+			rayScratch.Trim( clipModelList, num );
+		}
+		trace_t trace;
+		const idVec3 dir = end - start;
+		for( int i = 0; i < num; i++ )
+		{
+			idClipModel* touch = clipModelList[i];
+			if( touch == NULL || touch->renderModelHandle != -1 )
+			{
+				continue;
+			}
+			if( !BounceRayMeetsBox( start, dir, touch->GetAbsBounds() ) )
+			{
+				continue;		// off the ray's line: nothing in it can be hit
+			}
+			collisionModelManager->Translation( &trace, start, end, NULL, mat3_identity, contentMask, touch->Handle(), touch->origin, touch->axis );
+			if( trace.fraction < results.fraction )
+			{
+				results = trace;
+				results.c.entityNum = touch->entity->entityNumber;
+				results.c.id = touch->id;
+				if( results.fraction == 0.0f )
+				{
+					break;
+				}
 			}
 		}
 	}
-	return ( results.fraction < 1.0f );
 }
 
 /*

@@ -983,6 +983,12 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 		regs.SetNum( Max( ( int )EXP_REG_NUM_PREDEFINED, shader->GetNumRegisters() ) );
 		shader->EvaluateRegisters( regs.Ptr(), light->parms.shaderParms, view.shaderParms, time, light->parms.referenceSound );
 		const int skipEntity = ( ( light->parms.bounceKind >> 8 ) & 0xffff ) - 1;
+		// the light's rays in one call ( the game shares the work they have in common )
+		idVec3 starts[9];
+		idVec3 ends[9];
+		int traced[9];
+		bounceTraceHit_t hits[9];
+		int numTraced = 0;
 		for( int r = 0; r < n; r++ )
 		{
 			const bounceRay_t& ray = lightRays[r];
@@ -990,12 +996,23 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 			{
 				continue;
 			}
-			bounceTraceHit_t hit;
-			const uint64 t0 = Sys_Microseconds();
-			const bool hitSomething = world->bounceTrace( ray.start, ray.start + ray.dir * ray.length, skipEntity, hit );
-			rec.usTraces += ( int )( Sys_Microseconds() - t0 );
+			starts[numTraced] = ray.start;
+			ends[numTraced] = ray.start + ray.dir * ray.length;
+			traced[numTraced++] = r;
+		}
+		const uint64 t0 = Sys_Microseconds();
+		if( numTraced > 0 )
+		{
+			world->bounceTrace( starts, ends, numTraced, skipEntity, hits );
+		}
+		rec.usTraces += ( int )( Sys_Microseconds() - t0 );
+		for( int q = 0; q < numTraced; q++ )
+		{
+			const int r = traced[q];
+			const bounceRay_t& ray = lightRays[r];
+			const bounceTraceHit_t& hit = hits[q];
 			rec.rays++;
-			if( !hitSomething )
+			if( !hit.hit )
 			{
 				rec.misses++;
 				continue;
