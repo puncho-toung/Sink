@@ -267,6 +267,14 @@ static unsigned int LightSetHashLook( unsigned int key, const idDict& args, cons
 	return key;
 }
 
+// a set of its own: the light's map name, and for a light named "" its origin too, so two unnamed lights are two sets
+// ( Neon's read of the fixes 7 )
+static unsigned int LightSetHashOwn( unsigned int key, const char* entityName, const renderLight_t& rl )
+{
+	key = LightSetHash( LightSetHash( key, "own:" ), entityName );
+	return ( entityName == NULL || entityName[0] == '\0' ) ? LightSetHashFloats( key, &rl.origin.x, 3 ) : key;
+}
+
 // from the spawn arguments alone ( rl: ParseSpawnArgsToRenderLight's result of the same args ), so that a load, after fades,
 // colour changes, damage or a break, gives the key the spawn gave; entityName is the map's name of the light ( the spawn
 // arguments' "name", which a script's setName leaves: Carbon's review of the fixes 3 ), the name the map's targets name
@@ -289,7 +297,7 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 		}
 		// a named bank ( J29 review, Qwen A2 ): one set a look within it ( material, colour, parms ), so that a bank of lamps of
 		// different colours gets one exact set a colour, not one weight averaged over all its lamps
-		key = ( idStr::Cmp( hand, "1" ) == 0 ) ? LightSetHash( LightSetHash( key, "own:" ), entityName ) : LightSetHashLook( LightSetHash( LightSetHash( LightSetHash( key, "name:" ), hand ), "|" ), args, rl );	// "|": no word and material run together ( Neon's third read )
+		key = ( idStr::Cmp( hand, "1" ) == 0 ) ? LightSetHashOwn( key, entityName, rl ) : LightSetHashLook( LightSetHash( LightSetHash( LightSetHash( key, "name:" ), hand ), "|" ), args, rl );	// "|": no word and material run together ( Neon's third read )
 		return ( key != 0 ) ? ( int )key : 1;
 	}
 	if( args.GetString( "bind", "" )[0] != '\0' )
@@ -327,7 +335,7 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 	const bool effect = rl.emitter.enabled && rl.emitter.effect != 0;
 	if( switched || effect || ( varies & idMaterial::LIGHT_STRENGTH_SOUND ) != 0 )
 	{
-		key = LightSetHash( LightSetHash( key, "own:" ), entityName );
+		key = LightSetHashOwn( key, entityName, rl );
 	}
 	else if( ( varies & idMaterial::LIGHT_STRENGTH_ANIMATED ) != 0 )
 	{

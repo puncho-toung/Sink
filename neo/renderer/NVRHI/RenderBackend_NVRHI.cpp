@@ -3342,6 +3342,13 @@ void idRenderBackend::CheckCVars()
 	if( R_TakeLightGridReloadFlag() )
 	{
 		bindingCache.Clear();
+		// TRACK J ( WP-J29, Neon's read of the fixes 2 ): the sets in hand too, as ClearCaches drops them: a slot no draw sets
+		// again ( a menu, a view without the grid ) kept the old atlas's set while its image was destroyed
+		for( int i = 0; i < currentBindingSets.Num(); i++ )
+		{
+			currentBindingSets[i] = nullptr;
+		}
+		ResetGraphicsStateCache();
 	}
 	// WP-J29 ( review Opus 8, Neon 5 b, Neon's third read ): each frame, a light sets' area whose baked atlas is another texture
 	// than it was filled from drops the old one and its binding set ( an area not seen since kept the old texture ); it fills

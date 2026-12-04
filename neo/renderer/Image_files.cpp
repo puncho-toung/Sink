@@ -637,6 +637,7 @@ R_WriteEXR
 ================
 */
 bool r_writeEXROk = false;		// TRACK J ( WP-J29 ): the last R_WriteEXR wrote its file in full
+bool r_writeEXRReport = false;	// TRACK J ( WP-J29 ): set by a caller that takes an encode error in r_writeEXROk ( a bake's staged write )
 
 void R_WriteEXR( const char* filename, const void* rgba16f, int channelsPerPixel, int width, int height, const char* basePath )
 {
@@ -855,7 +856,11 @@ void R_WriteEXR( const char* filename, const void* rgba16f, int channelsPerPixel
 	size_t size = SaveEXRImageToMemory( &image, &header, &buffer, &err );
 	if( size == 0 )
 	{
-		common->Error( "R_WriteEXR( %s ): Save EXR err: %s\n", filename, err );
+		if( !r_writeEXRReport )		// TRACK J ( WP-J29 )
+		{
+			common->Error( "R_WriteEXR( %s ): Save EXR err: %s\n", filename, err );
+		}
+		common->Warning( "R_WriteEXR( %s ): Save EXR err: %s", filename, err );
 		FreeEXRErrorMessage( err );
 		goto cleanup;
 	}

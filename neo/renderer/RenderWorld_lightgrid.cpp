@@ -64,6 +64,7 @@ static const unsigned int BLGRID_MAGIC_SETS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 
 // files into place only then ), and whether the last R_WriteEXR did ( Image_files.cpp )
 static bool lightGridWriteOk = false;
 extern bool r_writeEXROk;
+extern bool r_writeEXRReport;		// Neon's read of the fixes 1: an encode error reported in r_writeEXROk, not raised
 static const byte LGRID_VERSION_SETS_MEMBERS = 7;
 static const unsigned int BLGRID_MAGIC_SETS_MEMBERS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | LGRID_VERSION_SETS_MEMBERS;
 // ---- END TRACK J ----
@@ -4507,12 +4508,15 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		R_RayBakeBounce0Store( 0 );
 		bounce0Store = NULL;		// review Qwen A4: the store just freed
 		common->Printf( "light sets: %i sets baked in %5.1f seconds\n", setBake.sets.Num(), ( Sys_Milliseconds() - setStart ) * 0.001f );
-		// review Opus 3: the files together after the last set pass. Carbon's review of the fixes 8: each under a temporary name
-		// first, every write checked, and renamed into place only when all succeeded; a write error removes the temporary files
-		// and stops the bake with the files before whole. The .lightgrid lists the sets: they are the world's from here on
+		// review Opus 3: the files together after the last set pass. Carbon's review of the fixes 8, Neon's read of them 1: each
+		// under a temporary name first, every write checked ( an atlas's encode error reported, not raised ), then renamed into
+		// place, the .lightgrid last and only when every other file was; the world takes the new sets only then ( the sets before
+		// are kept aside: the files and the .lightgrid's block are written from the new ones )
+		lightSetsWorld_t* setsBefore = R_LightSetsDetach( tr.primaryWorld );
 		R_LightSetsInstall( tr.primaryWorld, setBake );
-		idStrList staged;		// final names; each written as "<name>.tmp", the .lightgrid as gridStaged
+		idStrList staged;		// final names, each written as "<name>.tmp"; the .lightgrid as gridStaged
 		bool written = R_LightSetsWriteStaged( tr.primaryWorld, baseName.c_str(), staged );
+		r_writeEXRReport = true;
 		for( int a = 0; a < heldAtlases.Num() && written; a++ )
 		{
 			if( heldAtlases[a].Num() == 0 )
@@ -4524,34 +4528,30 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			written = r_writeEXROk;
 			heldAtlases[a].Clear();
 		}
+		r_writeEXRReport = false;
 		const idStr gridStaged = va( "%s_lightsetstmp", baseName.c_str() );		// WriteLightGridsToFile sets the extension
+		const idStr gridStagedFile = va( "%s.%s", gridStaged.c_str(), LGRID_FILE_EXT );
 		if( written )
 		{
 			tr.primaryWorld->WriteLightGridsToFile( gridStaged.c_str() );
 			written = lightGridWriteOk;
 		}
-		if( !written )
+		int renamed = 0;		// staged's files renamed into place, in order; none after the first that fails
+		while( written && renamed < staged.Num() && fileSystem->RenameFile( va( "%s.tmp", staged[renamed].c_str() ), staged[renamed].c_str(), "fs_basepath" ) )
 		{
-			for( int i = 0; i < staged.Num(); i++ )
+			renamed++;
+		}
+		const bool gridRenamed = written && renamed == staged.Num() && fileSystem->RenameFile( gridStagedFile.c_str(), va( "%s.%s", baseName.c_str(), LGRID_FILE_EXT ), "fs_basepath" );
+		if( !gridRenamed )
+		{
+			for( int i = renamed; i < staged.Num(); i++ )
 			{
 				fileSystem->RemoveFile( va( "%s.tmp", staged[i].c_str() ) );
 			}
-			fileSystem->RemoveFile( va( "%s.%s", gridStaged.c_str(), LGRID_FILE_EXT ) );
-			common->Error( "bakeLightGrids: a file of the bake with light sets could not be written in full; the files before are kept, and none of this bake's is ( load the map again )" );
+			fileSystem->RemoveFile( gridStagedFile.c_str() );
 		}
-		bool renamed = true;
-		for( int i = 0; i < staged.Num(); i++ )
-		{
-			renamed = fileSystem->RenameFile( va( "%s.tmp", staged[i].c_str() ), staged[i].c_str(), "fs_basepath" ) && renamed;
-		}
-		renamed = fileSystem->RenameFile( va( "%s.%s", gridStaged.c_str(), LGRID_FILE_EXT ), va( "%s.%s", baseName.c_str(), LGRID_FILE_EXT ), "fs_basepath" ) && renamed;
-		if( !renamed )
-		{
-			common->Error( "bakeLightGrids: a file of the bake with light sets could not be renamed into place ( the warnings above name it ); bake again" );
-		}
-		// what the new files make stale: the sets files of areas without sets now, the atlases' image caches ( WP-J28's reason, above ),
-		// the .lightgrid's binary cache
-		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
+		// caches a new file makes stale: the atlases' image caches ( WP-J28's reason, above ) and the .lightgrid's binary cache,
+		// removed whatever renamed; the sets files of areas without sets now only with the new .lightgrid
 		for( int a = 0; a < heldNames.Num(); a++ )
 		{
 			const idImage* image = tr.primaryWorld->portalAreas[a].lightGrid.irradianceImage;
@@ -4568,6 +4568,17 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		gridCache.Insert( "generated/", 0 );
 		gridCache.SetFileExtension( LGRID_BINARYFILE_EXT );
 		fileSystem->RemoveFile( gridCache.c_str() );
+		if( !gridRenamed )
+		{
+			R_LightSetsCommit( tr.primaryWorld, setsBefore, false );
+			if( !written )
+			{
+				common->Error( "bakeLightGrids: a file of the bake with light sets could not be written in full; the files before are kept, and none of this bake's is ( load the map again )" );
+			}
+			common->Error( "bakeLightGrids: %i of this bake's %i files were renamed into place before one could not be ( the warning above names it ); the .lightgrid is the one before: bake again", renamed, staged.Num() + 1 );
+		}
+		R_LightSetsCommit( tr.primaryWorld, setsBefore, true );
+		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
 		tr.primaryWorld->LoadLightGridImages( true );
 	}
 	else

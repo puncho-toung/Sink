@@ -40,6 +40,13 @@ float3 LiveClamp( float3 c )
 				   ( c.z > 0.0 ) ? min( c.z, LIVE_MAX.z ) : 0.0 );
 }
 
+// a set's light at a texel, never below 0 ( a set sends no light that is negative ), and a NaN coefficient's term 0, so one bad
+// term does not wipe the texel's other light ( Neon's read of the fixes 9: max of a NaN is undefined as min's is )
+float3 PositivePart( float3 e )
+{
+	return float3( ( e.x > 0.0 ) ? e.x : 0.0, ( e.y > 0.0 ) ? e.y : 0.0, ( e.z > 0.0 ) ? e.z : 0.0 );
+}
+
 [numthreads( LIGHTSETS_TILE, LIGHTSETS_TILE, 1 )]
 void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID, uint3 dispatchId : SV_DispatchThreadID )
 {
@@ -79,7 +86,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID, uint3 
 		{
 			e += float3( k[j], k[9 + j], k[18 + j] ) * bas[j];
 		}
-		c += t_Weights[asuint( k[27] )].rgb * max( e, 0.0 );
+		c += t_Weights[asuint( k[27] )].rgb * PositivePart( e );
 	}
 	u_Live[texel] = LIVE_TEXEL( LiveClamp( c ) );
 #endif

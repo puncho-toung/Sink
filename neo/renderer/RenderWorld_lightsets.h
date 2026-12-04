@@ -33,8 +33,8 @@ from the rest, one pass a set at the set's reference strength, and added back at
 strength. Design: plans/renderer-upgrade/bounce-2026-11-27/00-PROPOSAL.md section 3; as built: jkl-2026-12-02/lanes/j/J29/.
 
 Files: the .lightgrid's version 7 holds a lightSets block ( each set's key, light count, probes, reference colour, reach
-areas and its lights' identities and origins; version 6, the same without the lights, still loads and matches lights by
-their key ); each area a set reaches has env/<map>/area<N>_sets.bin ( a header with a checksum of the block's set table, then
+areas and its lights' identities and origins; version 6, the same without the lights, loads with its sets holding no light
+and a warning to re-bake ); each area a set reaches has env/<map>/area<N>_sets.bin ( a header with a checksum of the block's set table, then
 for each probe a set reaches: the set and its light's order-2 harmonics, 27 half floats ). A version-5 file has no sets and
 loads as before.
 
@@ -109,14 +109,18 @@ void		R_LightSetsPassEnd( lightSetBake_t& bake, int set, lightSetPass_t& pass );
 // each area's sets file written as "<name>.tmp" and checked ( false: one was not written in full; staged lists the final names );
 // after the renames, the sets files of areas without sets removed
 void		R_LightSetsInstall( idRenderWorldLocal* world, const lightSetBake_t& bake );
+// the undo point ( Neon's read of the fixes 1 ): the world's sets before the bake taken aside, and either given back ( the new files
+// could not be written: the new sets go ) or freed ( the new files are in place )
+lightSetsWorld_t*	R_LightSetsDetach( idRenderWorldLocal* world );
+void		R_LightSetsCommit( idRenderWorldLocal* world, lightSetsWorld_t* before, bool keepNew );
 bool		R_LightSetsWriteStaged( const idRenderWorldLocal* world, const char* baseName, idStrList& staged );
 void		R_LightSetsRemoveStale( const idRenderWorldLocal* world, const char* baseName );
 
 // ---- the files ----
 bool		R_LightSetsWorldHasSets( const idRenderWorldLocal* world );
 void		R_LightSetsWriteBlock( idFile* fp, const idRenderWorldLocal* world );
-// withMembers: a version-7 block ( and its cache ) lists each set's lights; a version-6 one does not, and its sets find their
-// lights by their key, as they were baked ( J29 review, Opus 1 )
+// withMembers: a version-7 block ( and its cache ) lists each set's lights; a version-6 one does not, and its sets hold no light
+// ( Carbon's review of the fixes 2 )
 void		R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* world, bool withMembers );
 void		R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world, bool withMembers );
 // after the atlases: every area's sets file ( the areas the sets reach )
@@ -124,9 +128,18 @@ void		R_LightSetsLoadTerms( idRenderWorldLocal* world );
 void		R_LightSetsFree( idRenderWorldLocal* world );
 // a light with this identity is listed in one of the world's sets
 bool		R_LightSetsIsMember( const idRenderWorldLocal* world, int id );
-// RenderWorld.cpp: a light def made or changed ( the values before the change ), a light def about to go; the sets' lists are
-// rebuilt at the next view when the change can change what a set holds ( Carbon's review of the fixes, 7 )
-void		R_LightSetsLightUpdated( idRenderWorldLocal* world, const idRenderLightLocal* light, bool created, bool reshaped, int wasBounceSet, int wasBounceId, int wasAllowView, const idMaterial* wasShader );
+// RenderWorld.cpp: a light def made or changed, a light def about to go; the sets' lists are rebuilt at the next view when the
+// change can change what a set holds ( Carbon's review of the fixes, 7; Neon's read of them, 4 and 6 )
+struct lightSetsLightWas_t		// a light def's values before UpdateLightDef copies the new ones
+{
+	int					bounceSet;
+	int					bounceId;
+	int					allowLightInViewID;
+	const idMaterial*	shader;
+	idVec3				origin;
+	bool				effect;			// an emitter effect was on ( it moves the light's colour each tic: lightSetRun_t::varies )
+};
+void		R_LightSetsLightUpdated( idRenderWorldLocal* world, const idRenderLightLocal* light, bool created, const lightSetsLightWas_t& was );
 void		R_LightSetsLightFreed( idRenderWorldLocal* world, const idRenderLightLocal* light );
 
 // ---- the run time ----
@@ -135,7 +148,8 @@ struct lightSetsJob_t
 	int					areaNum;
 	int					numWeights;
 	const idVec4*		weights;		// frame memory, one a set of the area ( its sets' order )
-	bool				baked;			// every weight is 0 ( r_lightSetsZeroBaked ): the area draws its baked atlas, which then equals the live one
+	bool				baked;			// every weight is 0 and r_lightSetsZeroBaked: the area may draw its baked atlas ( R_LightSetsExecute decides )
+	bool				varies;			// a set of the area moves on its own: at weight 0 a half-form copy stays drawn ( it is not the baked atlas )
 };
 
 struct lightSetsCommand_t

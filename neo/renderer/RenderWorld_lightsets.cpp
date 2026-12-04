@@ -139,6 +139,7 @@ struct lightSetsWorld_t
 	idList<byte, TAG_RENDER>			heldBy;		// by lightDefs index at the last rebuild: LIGHTSET_HELD_*
 	idList<bool, TAG_RENDER>			found;		// by memberRefs index: a light holds the member
 	idList<lightSetPair_t, TAG_RENDER>	pairs;
+	idList<int, TAG_RENDER>				unfoundList;	// memberRefs indices no light holds, for the pass by place ( Neon's read of the fixes 6 )
 	int									unfound;	// members no light held at the last rebuild
 };
 
@@ -875,6 +876,25 @@ void R_LightSetsInstall( idRenderWorldLocal* world, const lightSetBake_t& bake )
 	R_LightSetsAreaUpload( world, lsw );
 }
 
+lightSetsWorld_t* R_LightSetsDetach( idRenderWorldLocal* world )
+{
+	lightSetsWorld_t* before = world->lightSets;
+	world->lightSets = NULL;		// R_LightSetsInstall's R_LightSetsMake then frees nothing
+	return before;
+}
+
+void R_LightSetsCommit( idRenderWorldLocal* world, lightSetsWorld_t* before, bool keepNew )
+{
+	lightSetsWorld_t* fresh = world->lightSets;
+	world->lightSets = keepNew ? before : fresh;
+	R_LightSetsFree( world );		// the one that goes, its live atlases given back with it
+	world->lightSets = keepNew ? fresh : before;
+	if( world->lightSets != NULL )
+	{
+		world->lightSets->lightsDirty = true;
+	}
+}
+
 // one sets file an area with sets, each under "<name>.tmp" ( its name appended to staged ), every byte written and drained
 // ( Carbon's review of the fixes 8: the bake renames its files into place only when every write succeeded ); false: one was
 // not. The temporary files written are in staged either way, for the caller to remove
@@ -919,7 +939,7 @@ bool R_LightSetsWriteStaged( const idRenderWorldLocal* world, const char* baseNa
 			}
 		}
 		// the length counts the bytes each write took; FlushChecked drains them ( off Windows ) and asks for a write error
-		const bool whole = fp->Length() == LIGHTSETS_FILE_HEADER + area.terms.Num() * LIGHTSETS_FILE_TERM && fp->FlushChecked();
+		const bool whole = ( int64 )fp->Length() == LIGHTSETS_FILE_HEADER + ( int64 )area.terms.Num() * LIGHTSETS_FILE_TERM && fp->FlushChecked();
 		fileSystem->CloseFile( fp );
 		if( !whole )
 		{
@@ -1236,12 +1256,13 @@ void R_LightSetsLoadTerms( idRenderWorldLocal* world )
 				halfFloat_t h = 0;
 				file->ReadBig( h );
 				term.sh[k] = F16toF32( h );
+				bad = bad || ( h & 0x7C00 ) == 0x7C00;		// an infinity or a NaN ( Neon's read of the fixes 9 )
 			}
 			bad = bad || term.probe < 0 || term.probe >= numPoints || term.set < 0 || term.set >= lsw->sets.Num();
 		}
 		if( bad )
 		{
-			common->Warning( "%s names a probe or a set that is not there; its sets are left out", name.c_str() );
+			common->Warning( "%s names a probe or a set that is not there, or holds a value that is not finite; its sets are left out", name.c_str() );
 			lsw->areas[a].terms.Clear();
 			continue;
 		}
@@ -1289,8 +1310,9 @@ R_LightSetsRebuildLights
 Each set's lights now ( J29 review, Opus 1 ): a set takes the lights the bake listed, found by their identity
 ( renderLight_t::bounceId, the entity's name ) or else, for a light whose name changed, by its origin; whatever its key,
 colour or name says now, a light stays in the set whose bounce the bake gave it. Each pass is global ( Carbon's review of
-the fixes, 1 and 3 ): every candidate pair of a light and a member is listed, and the pairs are taken nearest first, a pair
-whose set has the light's own key before any other, so no light takes a member because it comes first in lightDefs. A
+the fixes, 1 and 3 ): every candidate pair of a light and a member is listed, and the pairs are taken in this order: a pair
+whose set has the light's own key before any other, then the nearest, so no light takes a member because it comes first in
+lightDefs ( the identity pass too: two lights of one identity are a hash's collision, and its own key is the stronger sign ). A
 version-6 file lists no lights: its sets hold none, and the area draws its baked atlas until the grid is baked again ( the
 review's finding 2: its key matching is gone; version 6 was made only by this package's first builds ). The first rebuild
 after a load warns once when a set misses a light, a light took a missing light's member with another key, or a light that
@@ -1336,7 +1358,7 @@ static void R_LightSetsAddPair( lightSetsWorld_t* lsw, int l, const idRenderLigh
 	pair.light = l;
 	pair.member = member;
 	pair.otherKey = ( lsw->sets[lsw->memberRefs[member].x].key == light->parms.bounceSet ) ? 0 : 1;
-	pair.distSqr = distSqr;
+	pair.distSqr = ( distSqr >= 0.0f && distSqr < idMath::INFINITUM ) ? distSqr : idMath::INFINITUM;		// a NaN origin sorts last ( Neon 5: the sort needs an order )
 }
 
 // the listed pairs taken in their order, each light and each member once; returns how many were of another key
@@ -1407,6 +1429,14 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 	int otherKey = 0;
 	if( lsw->unfound > 0 )
 	{
+		lsw->unfoundList.SetNum( 0 );		// the members no light holds, once ( Neon's read of the fixes 6: not every member a light )
+		for( int i = 0; i < lsw->found.Num(); i++ )
+		{
+			if( !lsw->found[i] )
+			{
+				lsw->unfoundList.Append( i );
+			}
+		}
 		for( int l = 0; l < world->lightDefs.Num(); l++ )
 		{
 			const idRenderLightLocal* light = world->lightDefs[l];
@@ -1415,12 +1445,9 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 				continue;
 			}
 			const int firstPair = lsw->pairs.Num();
-			for( int i = 0; i < lsw->memberRefs.Num(); i++ )
+			for( int u = 0; u < lsw->unfoundList.Num(); u++ )
 			{
-				if( lsw->found[i] )
-				{
-					continue;
-				}
+				const int i = lsw->unfoundList[u];
 				const float distSqr = ( lsw->sets[lsw->memberRefs[i].x].members[lsw->memberRefs[i].y].origin - light->parms.origin ).LengthSqr();
 				if( distSqr < 1.0f )
 				{
@@ -1471,7 +1498,7 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 		{
 			common->Warning( "light sets: the light grid is version 6 and lists no set's lights: its %i sets are left out ( the baked atlas without their bounce is drawn ); re-bake the grid", lsw->sets.Num() );
 		}
-		else if( emptySets > 0 || otherKey > 0 || loose > 0 )
+		else if( emptySets > 0 || lsw->unfound > 0 || otherKey > 0 || loose > 0 )		// a lamp missing from a set of two dims it ( Neon 3 )
 		{
 			common->Warning( "light sets: %i of %i sets found none of their lights, %i of the sets' %i lights are missing, %i lights took a missing light's set at its place with another key, and %i lights that change are in no set: the light grid was baked before these lights were edited ( or a light is hidden ); re-bake the grid",
 							 emptySets, lsw->sets.Num(), lsw->unfound, lsw->memberRefs.Num(), otherKey, loose );
@@ -1489,7 +1516,7 @@ the change can change what a set holds, read from the last rebuild ( heldBy, unf
 that moves every tic ( bound to a mover, moved by a script ) or a colour update rebuilds nothing.
 ==================
 */
-void R_LightSetsLightUpdated( idRenderWorldLocal* world, const idRenderLightLocal* light, bool created, bool reshaped, int wasBounceSet, int wasBounceId, int wasAllowView, const idMaterial* wasShader )
+void R_LightSetsLightUpdated( idRenderWorldLocal* world, const idRenderLightLocal* light, bool created, const lightSetsLightWas_t& was )
 {
 	lightSetsWorld_t* lsw = ( world != NULL ) ? world->lightSets : NULL;
 	if( lsw == NULL || lsw->lightsDirty )
@@ -1498,26 +1525,30 @@ void R_LightSetsLightUpdated( idRenderWorldLocal* world, const idRenderLightLoca
 	}
 	const renderLight_t& p = light->parms;
 	const byte held = ( light->index >= 0 && light->index < lsw->heldBy.Num() ) ? lsw->heldBy[light->index] : LIGHTSET_HELD_NONE;
+	// what each test reads is named, not the engine's reshape flag: a light with no material fails its material test on every
+	// update, a colour change included ( Neon's read of the fixes 6 )
+	const bool keyed = p.bounceSet != 0;
+	const bool mayTake = keyed && lsw->unfound > 0;		// a keyed light that may take a member no light holds
 	bool dirty;
 	if( created )
 	{
-		// a listed identity, or a keyed light that may take a member no light holds
-		dirty = R_LightSetsIsMember( world, p.bounceId ) || ( p.bounceSet != 0 && lsw->unfound > 0 );
+		dirty = R_LightSetsIsMember( world, p.bounceId ) || mayTake;
 	}
-	else if( p.bounceSet != wasBounceSet || p.bounceId != wasBounceId || p.allowLightInViewID != wasAllowView )
+	else if( p.bounceSet != was.bounceSet || p.bounceId != was.bounceId || p.allowLightInViewID != was.allowLightInViewID )
 	{
 		// its key, identity or view: only a light a set holds, a keyed one or a listed identity
-		dirty = held != LIGHTSET_HELD_NONE || p.bounceSet != 0 || wasBounceSet != 0 || R_LightSetsIsMember( world, p.bounceId );
-	}
-	else if( reshaped )
-	{
-		// a light held by its place may have left it; one held by its identity leaves its set only by its material ( a fog or
-		// blend light now ); a keyed light no set holds may have come within a unit of a member no light holds
-		dirty = held == LIGHTSET_HELD_PLACE || ( held == LIGHTSET_HELD_ID && p.shader != wasShader ) || ( held == LIGHTSET_HELD_NONE && p.bounceSet != 0 && lsw->unfound > 0 );
+		dirty = held != LIGHTSET_HELD_NONE || keyed || was.bounceSet != 0 || R_LightSetsIsMember( world, p.bounceId );
 	}
 	else
 	{
-		dirty = false;		// a colour update
+		const bool shaderChanged = p.shader != was.shader;
+		const bool moved = p.origin != was.origin;
+		const bool effectChanged = ( p.emitter.enabled && p.emitter.effect != 0 ) != was.effect;
+		// a held light: by its material ( a fog or blend light now, or a reference colour that changed ) and its emitter effect
+		// ( the set's varies ); one held by its place also by moving. A light no set holds: a listed identity whose material can
+		// carry a set again ( Neon 4.1 ), a keyed one that moved or changed its material while a member is unfound
+		dirty = ( held != LIGHTSET_HELD_NONE && ( shaderChanged || effectChanged ) ) || ( held == LIGHTSET_HELD_PLACE && moved ) ||
+				( held == LIGHTSET_HELD_NONE && ( ( shaderChanged && R_LightSetsIsMember( world, p.bounceId ) ) || ( mayTake && ( moved || shaderChanged ) ) ) );
 	}
 	lsw->lightsDirty = dirty;
 }
@@ -1832,7 +1863,8 @@ static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw,
 		// decision 38 ( a ): every set of the area at 0: the baked atlas is drawn. In the full form the live copy equals it byte for
 		// byte ( gate 4 ); the half form rounds every texel of the area, so there the baked one is drawn only where no set of the
 		// area moves on its own: a flicker crossing 0 flipped the whole area between the two forms ( Carbon's review of the fixes 4 )
-		job.baked = !anyLight && r_lightSetsZeroBaked.GetBool() && ( cmd->format == 0 || !anyVaries );
+		job.baked = !anyLight && r_lightSetsZeroBaked.GetBool();
+		job.varies = anyVaries;		// R_LightSetsExecute decides with the form it really made ( Neon's read of the fixes 8 )
 	}
 }
 
@@ -1944,11 +1976,14 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			// was kept by an area that drew baked from then on ( Carbon's review of the fixes 5 )
 			R_LightSetsReleaseArea( world, area );
 		}
-		if( area.gpuFailed || job.numWeights != area.sets.Num() || job.baked )		// baked: decision 38 ( a ), every weight 0
+		// every weight 0: the baked atlas in the full form, which its copy equals; in the half form only where no set varies
+		// ( the form made here: a device without the half form draws baked as the full form does, Neon's read of the fixes 8 )
+		const bool drawBaked = job.baked && ( usage == TD_RGBA16F || !job.varies );
+		if( area.gpuFailed || job.numWeights != area.sets.Num() || drawBaked )		// baked: decision 38 ( a ), every weight 0
 		{
 			if( r_lightSetsShowMix.GetInteger() >= 2 )
 			{
-				common->Printf( "light sets: frame %i area %i draws baked%s; weight %g %g %g\n", tr.frameCount, area.areaNum, job.baked ? "" : " ( failed )", job.numWeights > 0 ? job.weights[0].x : 0.0f,
+				common->Printf( "light sets: frame %i area %i draws baked%s; weight %g %g %g\n", tr.frameCount, area.areaNum, drawBaked ? "" : " ( failed )", job.numWeights > 0 ? job.weights[0].x : 0.0f,
 								job.numWeights > 0 ? job.weights[0].y : 0.0f, job.numWeights > 0 ? job.weights[0].z : 0.0f );
 			}
 			continue;		// a live atlas keeps what it holds ( gpuApplied says what )
@@ -2134,12 +2169,7 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 		int movingSets = 0;
 		for( int s = 0; s < lsw->sets.Num(); s++ )
 		{
-			moving[s] = false;
-			for( int i = 0; i < lsw->sets[s].lightDefs.Num(); i++ )
-			{
-				const idRenderLightLocal* light = world->lightDefs[lsw->sets[s].lightDefs[i]];
-				moving[s] = moving[s] || ( light != NULL && light->lightShader != NULL && light->lightShader->LightStrengthVaries() != 0 );
-			}
+			moving[s] = lsw->sets[s].varies;		// the rebuild's ( Neon's read of the fixes 9 )
 			movingSets += moving[s] ? 1 : 0;
 		}
 		int movingAreas = 0;

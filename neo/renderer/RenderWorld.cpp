@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "RenderWorld_lightsets.h"		// TRACK J ( WP-J29 ): lightSetsLightWas_t
 // ---- TRACK V: the froxel fog's frontend hooks ----
 #include "VolumetricFog.h"
 // ---- END TRACK V ----
@@ -831,17 +832,22 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	// X0 ( D73 ): the two flags that steer the primary-sun pick, captured before the parms overwrite them
 	bool wasParallel = false;
 	bool wasPrimarySun = false;
-	int wasBounceSet = 0;		// TRACK J ( WP-J29 )
-	int wasBounceId = 0;		// TRACK J ( WP-J29, review Opus 1 )
-	int wasAllowView = 0;		// TRACK J ( WP-J29, Carbon's review of the fixes 7 )
-	const idMaterial* wasShader = NULL;
+	lightSetsLightWas_t lightSetsWas;		// TRACK J ( WP-J29, Carbon's review of the fixes 7, Neon's read of them 4 and 6 )
+	lightSetsWas.bounceSet = 0;
+	lightSetsWas.bounceId = 0;
+	lightSetsWas.allowLightInViewID = 0;
+	lightSetsWas.shader = NULL;
+	lightSetsWas.origin.Zero();
+	lightSetsWas.effect = false;
 	idRenderLightLocal* light = lightDefs[lightHandle];
 	if( light )
 	{
-		wasBounceSet = light->parms.bounceSet;		// TRACK J ( WP-J29 )
-		wasBounceId = light->parms.bounceId;
-		wasAllowView = light->parms.allowLightInViewID;
-		wasShader = light->parms.shader;
+		lightSetsWas.bounceSet = light->parms.bounceSet;
+		lightSetsWas.bounceId = light->parms.bounceId;
+		lightSetsWas.allowLightInViewID = light->parms.allowLightInViewID;
+		lightSetsWas.shader = light->parms.shader;
+		lightSetsWas.origin = light->parms.origin;
+		lightSetsWas.effect = light->parms.emitter.enabled && light->parms.emitter.effect != 0;
 		wasParallel = light->parms.parallel;
 		wasPrimarySun = light->parms.primarySun;
 
@@ -889,8 +895,7 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	// ---- TRACK J ( WP-J29 ): the light sets' lists follow a change that can change what a set holds ( a colour update, or a
 	// set light found by its identity that moves, does not: Carbon's review of the fixes 7 ) ----
 	{
-		extern void R_LightSetsLightUpdated( idRenderWorldLocal * world, const idRenderLightLocal * light, bool created, bool reshaped, int wasBounceSet, int wasBounceId, int wasAllowView, const idMaterial * wasShader );
-		R_LightSetsLightUpdated( this, light, created, !justUpdate, wasBounceSet, wasBounceId, wasAllowView, wasShader );
+		R_LightSetsLightUpdated( this, light, created, lightSetsWas );
 	}
 	// ---- END TRACK J ----
 
@@ -947,7 +952,6 @@ void idRenderWorldLocal::FreeLightDef( qhandle_t lightHandle )
 	const bool wasParallel = light->parms.parallel;
 	// ---- TRACK J ( WP-J29 ): a light a set holds that goes leaves the light sets' lists ----
 	{
-		extern void R_LightSetsLightFreed( idRenderWorldLocal * world, const idRenderLightLocal * light );
 		R_LightSetsLightFreed( this, light );
 	}
 	// ---- END TRACK J ----

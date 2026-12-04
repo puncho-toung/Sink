@@ -2181,6 +2181,12 @@ void R_BakeEnd( bool printStages )
 	// ---- TRACK J ( WP-J29, Carbon's review of the fixes 5 ): every live light-set atlas given back ( a probe bake made them in the
 	// full form ); the next view makes them in the play's form ----
 	{
+		// the GPU done with every list first: a probe bake's last frames, or a list an error left, may still sample them
+		// ( Neon's read of the fixes 2; a bake's end is rare, the wait costs nothing that matters )
+		if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
+		{
+			deviceManager->GetDevice()->waitForIdle();
+		}
 		extern void R_LightSetsBakeEnd();
 		R_LightSetsBakeEnd();
 	}
@@ -3936,6 +3942,10 @@ void idRenderSystemLocal::Shutdown()
 	// ---- TRACK J ( WP-J29, Neon's fix check 1 ): every world's light-set atlases and buffers given back while the worlds are
 	// still listed and the images and the device live ( Clear() below empties the list before the back end's Shutdown ) ----
 	extern void R_LightSetsShutdownWorlds();
+	if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
+	{
+		deviceManager->GetDevice()->waitForIdle();		// as at a bake's end ( Neon's read of the fixes 2 )
+	}
 	R_LightSetsShutdownWorlds();
 	// ---- END TRACK J ----
 
