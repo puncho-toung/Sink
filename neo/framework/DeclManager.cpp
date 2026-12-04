@@ -2747,6 +2747,13 @@ static const char* const FGD_PATTERN_CHOICES	= " =\n\t[\n"
 		"\t\t\"granular\" : \"Granular (stippled)\"\n"
 		"\t]\n";
 
+// TRACK J ( WP-J26 ): emit_texture's three values ( emitterTextureMode_t )
+static const char* const FGD_EMIT_TEXTURE_CHOICES	= " =\n\t[\n"
+		"\t\t0 : \"Its own colour\"\n"
+		"\t\t1 : \"The texture's colour\"\n"
+		"\t\t2 : \"The texture light's picture\"\n"
+		"\t]\n";
+
 //puncho start - emit_shape and emit_effect, the names EM_ParseFromDict accepts
 static const char* const FGD_EMIT_SHAPE_CHOICES	= " =\n\t[\n"
 		"\t\t\"omni\" : \"Omni\"\n"
@@ -2846,7 +2853,7 @@ static const fgdLightKey_t FGD_LIGHT_KEYS[] =
 	{ "noshadows",				"choices",	"0",					"The light casts no shadows",															FGD_BOOL_CHOICES },
 	{ "nospecular",				"choices",	"0",					"The light adds no specular highlights, diffuse only",									FGD_BOOL_CHOICES },
 	//puncho start - the emitter block ( G0 section 2 ); EM_ParseAllFromDict reads each of these keys
-	{ "emitter",				"choices",	"0",					"Shade from the lamp with a falloff curve instead of the light textures; texture, style and the spot vectors are then ignored",	FGD_BOOL_CHOICES },
+	{ "emitter",				"choices",	"0",					"Shade from the lamp with a falloff curve instead of the light textures; texture, style and the spot vectors are then ignored, except as emit_texture says",	FGD_BOOL_CHOICES },
 	{ "emit_shape",				"choices",	NULL,					"Emitter shape; without it a sun when parallel is 1, else an omni. A spot points along its rotation",	FGD_EMIT_SHAPE_CHOICES },
 	{ "emit_auto_range",		"choices",	"1",					"Editors only: the range follows intensity, size, start and falloff",					FGD_BOOL_CHOICES },
 	{ "emit_falloff",			"choices",	"invsquare_clamped",	"Emitter falloff curve from the bulb out to the range; a sun has none",					FGD_FALLOFF_CHOICES },
@@ -2863,7 +2870,9 @@ static const fgdLightKey_t FGD_LIGHT_KEYS[] =
 	{ "emit_effect",			"choices",	"none",					"Brightness effect: a predefined light style or a waveform",							FGD_EMIT_EFFECT_CHOICES },
 	{ "emit_effect_speed",		"float",	"1",					"Effect speed, 0 to 100",																NULL },
 	{ "emit_effect_amount",		"float",	"1",					"Effect amount, 0 to 1; 0 is a steady light",											NULL },
-	{ "emit_effect_phase",		"float",	"0",					"Effect phase, used modulo 1",															NULL }
+	{ "emit_effect_phase",		"float",	"0",					"Effect phase, used modulo 1",															NULL },
+	// TRACK J ( WP-J26 )
+	{ "emit_texture",			"choices",	"0",					"What the emitter takes from its texture: 0 = nothing ( its own colour ), 1 = the texture's colour ( flicker tables, sound, a broken stage, setShader ) through the falloff curve, 2 = drawn exactly as the texture light it is ( picture, frustum, turning matrix ): then the spot vectors, light_center and parallel are read and the curve, shape and pattern keys are not. A fog, blend or ambient texture is refused. Ignored without emitter 1",	FGD_EMIT_TEXTURE_CHOICES }
 	//puncho end
 };
 

@@ -106,11 +106,35 @@ struct emitterData_t
 
 	bool	enabled;
 	bool	energyClamp;
-	bool	_boolPad0;			// always 0
+	// TRACK J ( WP-J26 ): emit_texture, emitterTextureMode_t; was _boolPad0, so a block cleared or read from an older save is 0
+	byte	textureMode;
 	bool	_boolPad1;			// always 0
 };
 
 static_assert( sizeof( emitterData_t ) == 76, "emitterData_t must have no padding" );
+
+// TRACK J ( WP-J26 ): what emit_texture makes of the light's "texture" material. The game's parse, dmap's copy of it and the
+// light editor decide which keys they read by EM_ShadesAsEmitter; the renderer's R_LightUsesEmitterPath answers it for the block
+enum emitterTextureMode_t
+{
+	EMT_OWN		= 0,	// today's emitter: lights/defaultPointLight, its own colour, through its curve
+	EMT_COLOR	= 1,	// the material's colour ( tables, sound, parms, conditions ), through its curve; no image is sampled
+	EMT_PICTURE	= 2,	// the texture light it was, by today's path: frustum or box, picture, falloff image and stage matrix
+	EMT_COUNT
+};
+
+// shaded by the curve: an emitter at EMT_OWN or EMT_COLOR. At EMT_PICTURE every shaping key is the texture light's
+ID_INLINE bool EM_ShadesAsEmitter( const emitterData_t& e )
+{
+	return e.enabled && e.textureMode != EMT_PICTURE;
+}
+
+// the light's material is its "texture" key, not lights/defaultPointLight
+ID_INLINE bool EM_TakesLightTexture( const emitterData_t& e )
+{
+	return e.enabled && e.textureMode != EMT_OWN;
+}
+// TRACK J end
 
 void	EM_ParseFromDict( const idDict* args, emitterData_t* e );
 void	EM_ParseAllFromDict( const idDict* args, emitterData_t* e );	// every key, for the editors ( DP-EC-01 )
@@ -123,5 +147,12 @@ float	EM_AutoSize( const emitterData_t& e, float intensity, float range );
 bool	EM_RangeInStep( const emitterData_t& e, float intensity, float range );	// added 2026-11-11, choice 3
 const char* EM_EffectName( int effect );
 int		EM_EffectFromName( const char* name );
+
+// TRACK J ( WP-J26 ): the material an emitter at EMT_COLOR or EMT_PICTURE takes, and the refusal of a fog, blend or ambient one
+class idMaterial;
+int				EM_ParseTextureMode( const char* text, const char* lightName );	// exactly "0", "1" or "2"; else EMT_OWN, warned when lightName is not NULL
+bool			EM_TextureMaterialRefused( const idMaterial* material );
+const idMaterial* EM_ResolveTextureMaterial( const idDict* args, emitterData_t* e );
+// TRACK J end
 
 #endif

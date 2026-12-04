@@ -304,7 +304,7 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 	{
 		return 0;		// BL-7: baked where it spawns
 	}
-	if( args.GetInt( "style", "-1" ) >= 0 && !rl.emitter.enabled )
+	if( args.GetInt( "style", "-1" ) >= 0 && !EM_ShadesAsEmitter( rl.emitter ) )		// TRACK J ( WP-J26 ): at emit_texture 2 a style applies, as SharedThink
 	{
 		return 0;		// a light style animates the radius: no one bake of its bounce holds ( Neon's design read 6 )
 	}
@@ -314,10 +314,11 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 	{
 		radius = idMath::INFINITUM;
 	}
-	else if( rl.pointLight || rl.emitter.enabled )
+	else if( rl.pointLight || EM_ShadesAsEmitter( rl.emitter ) )
 	{
 		// an emitter spot is neither a point nor a parallel light and reads no light_target, light_start or light_end: its
-		// range is in lightRadius ( ParseSpawnArgsToRenderLight; J29 review, Qwen K1 )
+		// range is in lightRadius ( ParseSpawnArgsToRenderLight; J29 review, Qwen K1 ). TRACK J ( WP-J26 ): at emit_texture 2 a
+		// projected light has its frustum, as a texture light
 		radius = Max( rl.lightRadius.x, Max( rl.lightRadius.y, rl.lightRadius.z ) );
 	}
 	else
@@ -402,7 +403,11 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	// partial set neither rejects it nor costs it anything, and they stay zero. Its material is fixed
 	// below. A light without the key pays one lookup and then reads what it always read, in that order
 	EM_ParseFromDict( args, &renderLight->emitter );
-	const bool isEmitter = renderLight->emitter.enabled;
+	// TRACK J ( WP-J26 ): at emit_texture 1 and 2 the material is the "texture" key's ( a fog, blend or ambient one is refused: the
+	// block goes back to 0 ); at 2 the light reads every key a texture light reads, so isEmitter is the curve's test, not the flag's
+	const idMaterial* emitterTexture = EM_ResolveTextureMaterial( args, &renderLight->emitter );
+	const bool isEmitter = EM_ShadesAsEmitter( renderLight->emitter );
+	// TRACK J end
 
 	gotTarget = gotUp = gotRight = false;
 	if( !isEmitter )
@@ -529,10 +534,21 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	{
 		args->GetBool( "parallel", "0", renderLight->parallel );
 
-		args->GetString( "texture", "lights/squarelight1", &texture );
+		// TRACK J ( WP-J26, Carbon's review 4 and 6 ): at emit_texture 2 the material EM_ResolveTextureMaterial found, and where the name
+		// does not resolve the default R_DeriveLightData gives the light's kind: a NULL shader never equals the derived one, so
+		// UpdateLightDef's test failed on every update and an emit_effect or a fade derived the light anew each frame
+		if( EM_TakesLightTexture( renderLight->emitter ) )
+		{
+			renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( renderLight->pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
+		}
+		else
+		{
+			args->GetString( "texture", "lights/squarelight1", &texture );
 
-		// allow this to be NULL
-		renderLight->shader = declManager->FindMaterial( texture, false );
+			// allow this to be NULL
+			renderLight->shader = declManager->FindMaterial( texture, false );
+		}
+		// TRACK J end
 	}
 	//puncho end
 
@@ -541,7 +557,9 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	{
 		// one colour stage, no condition, no texture matrix; chosen here and not in the renderer, so
 		// the redundant-update test compares the same shader on every update
-		renderLight->shader = declManager->FindMaterial( "lights/defaultPointLight", false );
+		// TRACK J ( WP-J26 ): at emit_texture 1 the light's own material gives the colour ( its images are never sampled ); a name
+		// that does not resolve takes the default, never NULL
+		renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( "lights/defaultPointLight", false );
 
 		// target, right, up, start and end were never read ( EC-01 ), so they are still the memset's
 		// zero; light_radius and light_center are read here and only here ( a spot reads no centre )
@@ -1297,6 +1315,33 @@ idLight::SetShader
 */
 void idLight::SetShader( const char* shadername )
 {
+	// ---- TRACK J ( WP-J26 ): at emit_texture 1 and 2 the material is the light's own, so a swap works as on a texture light
+	// ( setShader, mat_demonic, mtr_broken ). A fog, blend or ambient material is refused, warned, and the light keeps its own,
+	// since the light's mode cannot follow a swap ( a save holds both ); a name that does not resolve takes the parse's default ( at 2
+	// the light kind's, as R_DeriveLightData's: Carbon's review 4 )
+	if( EM_TakesLightTexture( renderLight.emitter ) )
+	{
+		const idMaterial* material = declManager->FindMaterial( shadername, false );
+		if( EM_TextureMaterialRefused( material ) )
+		{
+			gameLocal.Warning( "light '%s': setShader( \"%s\" ) refused: a fog, blend or ambient material on an emitter at emit_texture %d",
+							   name.c_str(), shadername != NULL ? shadername : "", renderLight.emitter.textureMode );
+			return;
+		}
+		if( material == NULL && renderLight.emitter.textureMode == EMT_COLOR )
+		{
+			material = declManager->FindMaterial( "lights/defaultPointLight", false );
+		}
+		else if( material == NULL )
+		{
+			material = declManager->FindMaterial( renderLight.pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
+		}
+		renderLight.shader = material;
+		PresentLightDefChange();
+		return;
+	}
+	// ---- END TRACK J ----
+
 	//puncho start - an emitter keeps lights/defaultPointLight: the renderer relies on its one colour
 	// stage, and a texture is never sampled
 	if( renderLight.emitter.enabled )
@@ -1560,8 +1605,9 @@ void idLight::BecomeBroken( idEntity* activator )
 
 	//puncho start - an emitter ignores mtr_broken, so it goes dark by being switched off, for good ( G0
 	// section 4 ): the flag stops every path that would relight it. Not Off(): Off() stops whatever sound
-	// is playing, which here is the broken sound started just above
-	if( renderLight.emitter.enabled )
+	// is playing, which here is the broken sound started just above. TRACK J ( WP-J26 ): at emit_texture 1 and 2 the light breaks as a
+	// texture light does: SHADERPARM_MODE 1 above picks its material's broken stage, and mtr_broken swaps the material
+	if( renderLight.emitter.enabled && !EM_TakesLightTexture( renderLight.emitter ) )
 	{
 		emitterBroken = true;
 		currentLevel = 0;
@@ -1753,8 +1799,9 @@ void idLight::SharedThink()
 		renderLight.shaderParms[ SHADERPARM_BLUE ]	= effectBaseColor.z * brightness;
 	}
 
-	// "style" animates light_radius, which on an emitter is its range
-	const bool radiusStyled = ( !renderLight.emitter.enabled && lightStyle >= 0 && lightStyle < light_styles.Num() );
+	// "style" animates light_radius, which on an emitter is its range. TRACK J ( WP-J26 ): at emit_texture 2 the radius is a texture
+	// light's, and the style plays as on one
+	const bool radiusStyled = ( !EM_ShadesAsEmitter( renderLight.emitter ) && lightStyle >= 0 && lightStyle < light_styles.Num() );
 	//puncho end
 
 	// no radius style (or an index past the table): a light with an effect still keeps thinking and is

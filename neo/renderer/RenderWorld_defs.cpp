@@ -453,7 +453,9 @@ void R_DeriveLightData( idRenderLightLocal* light )
 	{
 		light->lightShader = light->parms.shader;
 	}
-	else if( light->lightShader == NULL )
+	// TRACK J ( WP-J26 ): every derive without a material picks its kind's default, so a light that loses its material ( a switch
+	// from emit_texture 0 or 1 to 2 with a texture that does not resolve, a script's setShader of none ) does not keep the old one
+	else
 	{
 		if( light->parms.pointLight )
 		{
@@ -500,7 +502,8 @@ void R_DeriveLightData( idRenderLightLocal* light )
 	// shade from a box round the bulb, so the pixel shader decodes one light-local position. A spot
 	// culls with a frustum whose apex sits behind the bulb, which puts the near plane on the bulb, and
 	// shadows with one whose apex is the bulb. A sun is a parallel light and takes the path below.
-	if( light->parms.emitter.enabled && light->parms.emitter.shape != EM_SUN )
+	// TRACK J ( WP-J26 ): an emitter at emit_texture 2 derives as the texture light it is drawn as, as R_LightUsesEmitterPath says
+	if( R_LightUsesEmitterPath( light->parms.emitter ) && light->parms.emitter.shape != EM_SUN )
 	{
 		const emitterData_t& em = light->parms.emitter;
 		const bool isSpot = ( em.shape == EM_SPOT );

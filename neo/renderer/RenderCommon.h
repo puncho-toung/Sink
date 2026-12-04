@@ -2619,11 +2619,13 @@ per-light debug marker, the per-light Optick scopes and every light counter rout
 tool can report a light into a bucket the shader did not use. There is no global switch.
 R_AddSingleLight runs before the view light exists and passes renderLight_t::emitter directly; the
 view light form tests the pointer R_AddSingleLight sets for an emitter only.
+TRACK J ( WP-J26 ): an emitter at emit_texture 2 ( EMT_PICTURE ) is not on the path: it is drawn as
+the texture light it was, everywhere this test decides ( the derive takes the same test ).
 ====================
 */
 ID_INLINE bool R_LightUsesEmitterPath( const emitterData_t& emitter )
 {
-	return emitter.enabled;
+	return EM_ShadesAsEmitter( emitter );		// TRACK J ( WP-J26 )
 }
 
 ID_INLINE bool R_LightUsesEmitterPath( const viewLight_t* vLight )
