@@ -343,7 +343,11 @@ bool TraceScreenSpaceRay(
 	// TRACK K ( bloodcost, C5 ): each sample's depth is loaded one sample ahead ( the first one here ), so the load's wait
 	// overlaps the sample before it; the same texel, read for the same sample, as before. The load after the last sample is
 	// not used ( off the view it reads 0 )
+	// C7: two samples ahead; the positions are the loop's own sums ( P0 + dP, then + dP ), so each load names the texel the
+	// sample it serves takes
 	float nextDepth = DepthOfPixel( int2( permute ? P0.yx : P0 ) );
+	const float2 secondP = P0 + dP;
+	float nextDepth2 = DepthOfPixel( int2( permute ? secondP.yx : secondP ) );
 	for( float2 P = P0;
 			( ( P.x * stepDir ) <= end ) &&
 			( stepCount < maxSteps ) &&
@@ -357,9 +361,11 @@ bool TraceScreenSpaceRay(
 			inside = false;
 			break;
 		}
-		const float sampleDepth = nextDepth;		// TRACK K ( bloodcost, C5 )
+		const float sampleDepth = nextDepth;		// TRACK K ( bloodcost, C5, C7 )
 		const float2 nextP = P + dP;
-		nextDepth = DepthOfPixel( int2( permute ? nextP.yx : nextP ) );
+		const float2 nextP2 = nextP + dP;
+		nextDepth = nextDepth2;
+		nextDepth2 = DepthOfPixel( int2( permute ? nextP2.yx : nextP2 ) );
 
 		// The depth range that the ray covers within this loop
 		// iteration.  Assume that the ray is moving in increasing z
