@@ -833,69 +833,83 @@ static void R_LightSetsAreaIndex( lightSetsWorld_t* lsw )
 	}
 }
 
-void R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bake, const char* baseName )
+// the bake's sets made the world's, in memory ( the .lightgrid's block and the run time read them ); none: the world's go
+void R_LightSetsInstall( idRenderWorldLocal* world, const lightSetBake_t& bake )
 {
-	lightSetsWorld_t* lsw = NULL;
-	int written = 0;
-	int removed = 0;
-	if( bake.sets.Num() > 0 )
-	{
-		lsw = R_LightSetsMake( world );
-		lsw->sets.SetNum( bake.sets.Num() );
-		for( int s = 0; s < bake.sets.Num(); s++ )
-		{
-			lightSetRun_t& run = lsw->sets[s];
-			run.key = bake.sets[s].key;
-			run.numLights = bake.sets[s].lights.Num();
-			run.numProbes = bake.sets[s].numProbes;
-			run.ref = bake.sets[s].refSum * ( 1.0f / Max( 1, run.numLights ) );		// J29 review 3
-			run.areas = bake.sets[s].areas;
-			run.members = bake.sets[s].members;		// J29 review, Opus 1
-			run.weight.Zero();
-			run.evalStamp = -1;
-		}
-		R_LightSetsIndexMembers( lsw );
-		for( int a = 0; a < bake.areaTerms.Num() && a < lsw->areas.Num(); a++ )
-		{
-			lsw->areas[a].terms = bake.areaTerms[a];
-		}
-		R_LightSetsAreaIndex( lsw );
-	}
-	else
+	if( bake.sets.Num() == 0 )
 	{
 		R_LightSetsFree( world );
+		return;
 	}
-
-	// one file an area with sets; an older bake's file of an area without them goes
-	const unsigned int tableCRC = ( lsw != NULL ) ? R_LightSetsTableCRC( lsw->sets ) : 0;
-	for( int a = 0; a < world->NumAreas(); a++ )
+	lightSetsWorld_t* lsw = R_LightSetsMake( world );
+	lsw->sets.SetNum( bake.sets.Num() );
+	for( int s = 0; s < bake.sets.Num(); s++ )
 	{
-		idStr name;
-		R_LightSetsFileName( name, baseName, a );
-		const lightSetArea_t* area = ( lsw != NULL ) ? &lsw->areas[a] : NULL;
-		if( area == NULL || area->terms.Num() == 0 )
+		lightSetRun_t& run = lsw->sets[s];
+		run.key = bake.sets[s].key;
+		run.numLights = bake.sets[s].lights.Num();
+		run.numProbes = bake.sets[s].numProbes;
+		run.ref = bake.sets[s].refSum * ( 1.0f / Max( 1, run.numLights ) );		// J29 review 3
+		run.areas = bake.sets[s].areas;
+		run.members = bake.sets[s].members;		// J29 review, Opus 1
+		run.weight.Zero();
+		run.evalStamp = -1;
+	}
+	R_LightSetsIndexMembers( lsw );
+	for( int a = 0; a < bake.areaTerms.Num() && a < lsw->areas.Num(); a++ )
+	{
+		lsw->areas[a].terms = bake.areaTerms[a];
+	}
+	R_LightSetsAreaIndex( lsw );
+	// the run time reads the halves the files hold, not the bake's floats
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		for( int t = 0; t < lsw->areas[a].terms.Num(); t++ )
 		{
-			if( fileSystem->GetTimestamp( name.c_str() ) != FILE_NOT_FOUND_TIMESTAMP )
+			for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
 			{
-				fileSystem->RemoveFile( name.c_str() );
-				removed++;
+				lsw->areas[a].terms[t].sh[k] = F16toF32( F32toF16( lsw->areas[a].terms[t].sh[k] ) );
 			}
+		}
+	}
+	R_LightSetsAreaUpload( world, lsw );
+}
+
+// one sets file an area with sets, each under "<name>.tmp" ( its name appended to staged ), every byte written and drained
+// ( Carbon's review of the fixes 8: the bake renames its files into place only when every write succeeded ); false: one was
+// not. The temporary files written are in staged either way, for the caller to remove
+bool R_LightSetsWriteStaged( const idRenderWorldLocal* world, const char* baseName, idStrList& staged )
+{
+	const lightSetsWorld_t* lsw = world->lightSets;
+	if( lsw == NULL )
+	{
+		return true;
+	}
+	const unsigned int tableCRC = R_LightSetsTableCRC( lsw->sets );
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		const lightSetArea_t& area = lsw->areas[a];
+		if( area.terms.Num() == 0 )
+		{
 			continue;
 		}
-		idFileLocal fp( fileSystem->OpenFileWrite( name.c_str(), "fs_basepath" ) );
+		idStr name;
+		R_LightSetsFileName( name, baseName, a );
+		staged.Append( name );
+		idFile* fp = fileSystem->OpenFileWrite( va( "%s.tmp", name.c_str() ), "fs_basepath" );
 		if( fp == NULL )
 		{
-			// review Qwen B4: the bake stops before any atlas or the .lightgrid is written, not with the old file left beside them
-			common->Error( "light sets: could not write %s; the bake stops ( no atlas and no .lightgrid written )", name.c_str() );
+			common->Warning( "light sets: could not open %s.tmp", name.c_str() );
+			return false;
 		}
 		fp->WriteBig( LIGHTSETS_FILE_MAGIC );
 		fp->WriteBig( LIGHTSETS_FILE_VERSION );
 		fp->WriteBig( a );
 		fp->WriteBig( tableCRC );
-		fp->WriteBig( area->terms.Num() );
-		for( int t = 0; t < area->terms.Num(); t++ )
+		fp->WriteBig( area.terms.Num() );
+		for( int t = 0; t < area.terms.Num(); t++ )
 		{
-			const lightSetTerm_t& term = area->terms[t];
+			const lightSetTerm_t& term = area.terms[t];
 			fp->WriteBig( term.probe );
 			fp->WriteBig( term.set );
 			for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
@@ -904,24 +918,38 @@ void R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bak
 				fp->WriteBig( h );
 			}
 		}
-		written++;
-	}
-	// the run time reads the halves the file holds, not the bake's floats
-	if( lsw != NULL )
-	{
-		for( int a = 0; a < lsw->areas.Num(); a++ )
+		// the length counts the bytes each write took; FlushChecked drains them ( off Windows ) and asks for a write error
+		const bool whole = fp->Length() == LIGHTSETS_FILE_HEADER + area.terms.Num() * LIGHTSETS_FILE_TERM && fp->FlushChecked();
+		fileSystem->CloseFile( fp );
+		if( !whole )
 		{
-			for( int t = 0; t < lsw->areas[a].terms.Num(); t++ )
-			{
-				for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
-				{
-					lsw->areas[a].terms[t].sh[k] = F16toF32( F32toF16( lsw->areas[a].terms[t].sh[k] ) );
-				}
-			}
+			common->Warning( "light sets: %s.tmp was not written in full", name.c_str() );
+			return false;
 		}
-		R_LightSetsAreaUpload( world, lsw );
 	}
-	common->Printf( "light sets: %i sets files written, %i older ones removed\n", written, removed );
+	return true;
+}
+
+// after the staged files are in place: the sets file of an area with no sets now ( an older bake's ) removed
+void R_LightSetsRemoveStale( const idRenderWorldLocal* world, const char* baseName )
+{
+	const lightSetsWorld_t* lsw = world->lightSets;
+	int removed = 0;
+	for( int a = 0; a < world->NumAreas(); a++ )
+	{
+		if( lsw != NULL && a < lsw->areas.Num() && lsw->areas[a].terms.Num() > 0 )
+		{
+			continue;
+		}
+		idStr name;
+		R_LightSetsFileName( name, baseName, a );
+		if( fileSystem->GetTimestamp( name.c_str() ) != FILE_NOT_FOUND_TIMESTAMP )
+		{
+			fileSystem->RemoveFile( name.c_str() );
+			removed++;
+		}
+	}
+	common->Printf( "light sets: %i sets, %i older sets files removed\n", ( lsw != NULL ) ? lsw->sets.Num() : 0, removed );
 }
 
 /*

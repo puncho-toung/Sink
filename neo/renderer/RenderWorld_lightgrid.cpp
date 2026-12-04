@@ -60,6 +60,10 @@ static const byte LGRID_VERSION_SETS = 6;
 static const unsigned int BLGRID_MAGIC_SETS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | LGRID_VERSION_SETS;
 // J29 review ( Opus 1 ): version 7 lists each set's lights ( identity and origin ); 6 still loads, but its sets hold no light and
 // the load warns to re-bake ( Carbon's review of the fixes 2: its key matching is gone )
+// Carbon's review of the fixes 8: whether the last WriteLightGridsToFile wrote its file in full ( a bake with light sets renames its
+// files into place only then ), and whether the last R_WriteEXR did ( Image_files.cpp )
+static bool lightGridWriteOk = false;
+extern bool r_writeEXROk;
 static const byte LGRID_VERSION_SETS_MEMBERS = 7;
 static const unsigned int BLGRID_MAGIC_SETS_MEMBERS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | LGRID_VERSION_SETS_MEMBERS;
 // ---- END TRACK J ----
@@ -744,6 +748,7 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 
 	common->Printf( "writing %s\n", name.c_str() );
 	fp = fileSystem->OpenFileWrite( name, "fs_basepath" );
+	lightGridWriteOk = fp != NULL;		// TRACK J ( WP-J29 )
 	if( !fp )
 	{
 		common->Warning( "idCollisionModelManagerLocal::WriteCollisionModelsToFile: Error opening file %s\n", name.c_str() );
@@ -763,6 +768,7 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 		WriteLightGrid( fp, area->lightGrid );
 	}
 	R_LightSetsWriteBlock( fp, this );		// TRACK J ( WP-J29 ): none without sets
+	lightGridWriteOk = fp->FlushChecked();		// TRACK J ( WP-J29, Carbon's review of the fixes 8 ): drained, no write error
 
 	fileSystem->CloseFile( fp );
 
@@ -4501,20 +4507,55 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		R_RayBakeBounce0Store( 0 );
 		bounce0Store = NULL;		// review Qwen A4: the store just freed
 		common->Printf( "light sets: %i sets baked in %5.1f seconds\n", setBake.sets.Num(), ( Sys_Milliseconds() - setStart ) * 0.001f );
-		// review Opus 3: the files together after the last set pass, the sets files first ( one that cannot be written stops the
-		// bake before any atlas, review Qwen B4 ), then the base's atlases, then the .lightgrid below
-		R_LightSetsWriteFiles( tr.primaryWorld, setBake, baseName.c_str() );
-		for( int a = 0; a < heldAtlases.Num(); a++ )
+		// review Opus 3: the files together after the last set pass. Carbon's review of the fixes 8: each under a temporary name
+		// first, every write checked, and renamed into place only when all succeeded; a write error removes the temporary files
+		// and stops the bake with the files before whole. The .lightgrid lists the sets: they are the world's from here on
+		R_LightSetsInstall( tr.primaryWorld, setBake );
+		idStrList staged;		// final names; each written as "<name>.tmp", the .lightgrid as gridStaged
+		bool written = R_LightSetsWriteStaged( tr.primaryWorld, baseName.c_str(), staged );
+		for( int a = 0; a < heldAtlases.Num() && written; a++ )
 		{
 			if( heldAtlases[a].Num() == 0 )
 			{
 				continue;
 			}
-			R_WriteEXR( heldNames[a].c_str(), heldAtlases[a].Ptr(), 3, heldSizes[a].x, heldSizes[a].y, "fs_basepath" );
+			staged.Append( heldNames[a] );
+			R_WriteEXR( va( "%s.tmp", heldNames[a].c_str() ), heldAtlases[a].Ptr(), 3, heldSizes[a].x, heldSizes[a].y, "fs_basepath" );
+			written = r_writeEXROk;
 			heldAtlases[a].Clear();
-			// the image cache of the atlas before goes, so the reload reads this file ( WP-J28's reason, above )
+		}
+		const idStr gridStaged = va( "%s_lightsetstmp", baseName.c_str() );		// WriteLightGridsToFile sets the extension
+		if( written )
+		{
+			tr.primaryWorld->WriteLightGridsToFile( gridStaged.c_str() );
+			written = lightGridWriteOk;
+		}
+		if( !written )
+		{
+			for( int i = 0; i < staged.Num(); i++ )
+			{
+				fileSystem->RemoveFile( va( "%s.tmp", staged[i].c_str() ) );
+			}
+			fileSystem->RemoveFile( va( "%s.%s", gridStaged.c_str(), LGRID_FILE_EXT ) );
+			common->Error( "bakeLightGrids: a file of the bake with light sets could not be written in full; the files before are kept, and none of this bake's is ( load the map again )" );
+		}
+		bool renamed = true;
+		for( int i = 0; i < staged.Num(); i++ )
+		{
+			renamed = fileSystem->RenameFile( va( "%s.tmp", staged[i].c_str() ), staged[i].c_str(), "fs_basepath" ) && renamed;
+		}
+		renamed = fileSystem->RenameFile( va( "%s.%s", gridStaged.c_str(), LGRID_FILE_EXT ), va( "%s.%s", baseName.c_str(), LGRID_FILE_EXT ), "fs_basepath" ) && renamed;
+		if( !renamed )
+		{
+			common->Error( "bakeLightGrids: a file of the bake with light sets could not be renamed into place ( the warnings above name it ); bake again" );
+		}
+		// what the new files make stale: the sets files of areas without sets now, the atlases' image caches ( WP-J28's reason, above ),
+		// the .lightgrid's binary cache
+		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
+		for( int a = 0; a < heldNames.Num(); a++ )
+		{
 			const idImage* image = tr.primaryWorld->portalAreas[a].lightGrid.irradianceImage;
-			if( image != NULL )
+			if( heldNames[a].Length() > 0 && image != NULL )
 			{
 				idStr cacheName = image->GetName();
 				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
@@ -4523,11 +4564,17 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				fileSystem->RemoveFile( cacheFile.c_str() );
 			}
 		}
+		idStrStatic< MAX_OSPATH > gridCache = baseName.c_str();
+		gridCache.Insert( "generated/", 0 );
+		gridCache.SetFileExtension( LGRID_BINARYFILE_EXT );
+		fileSystem->RemoveFile( gridCache.c_str() );
 		tr.primaryWorld->LoadLightGridImages( true );
 	}
 	else
 	{
-		R_LightSetsWriteFiles( tr.primaryWorld, setBake, baseName.c_str() );		// none: the world's sets go, and their files
+		// none: the world's sets go, and their files
+		R_LightSetsInstall( tr.primaryWorld, setBake );
+		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
 	}
 	// ---- END TRACK J ----
 
@@ -4535,8 +4582,11 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 	// everything went ok so let's save the configurations to disc
 	// so we can load the texture atlases with the correct subdivisions next time
-	filename.Format( "%s.lightgrid", baseName.c_str() );
-	tr.primaryWorld->WriteLightGridsToFile( filename );
+	if( setBake.sets.Num() == 0 )		// TRACK J ( WP-J29 ): with sets, written and renamed into place above ( Carbon's review of the fixes 8 )
+	{
+		filename.Format( "%s.lightgrid", baseName.c_str() );
+		tr.primaryWorld->WriteLightGridsToFile( filename );
+	}
 
 	stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );	//puncho - concurrency TB0
 

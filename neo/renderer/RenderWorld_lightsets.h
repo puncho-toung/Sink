@@ -105,9 +105,12 @@ bool		R_LightSetsPassBegin( idRenderWorldLocal* world, const lightSetBake_t& bak
 // a probe's tile of the set's last bounce ( LIGHTGRID_IRRADIANCE_SIZE^2 RGB16F, D5 off ) as quadratic harmonics ( 9 a channel )
 void		R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfFloat_t* tile );
 void		R_LightSetsPassEnd( lightSetBake_t& bake, int set, lightSetPass_t& pass );
-// writes each area's sets file ( removes those of areas without sets ) and gives the world the sets, for the .lightgrid's
-// block and the run time
-void		R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bake, const char* baseName );
+// the bake's end ( Carbon's review of the fixes 8 ): the world given the sets in memory ( the .lightgrid's block and the run time );
+// each area's sets file written as "<name>.tmp" and checked ( false: one was not written in full; staged lists the final names );
+// after the renames, the sets files of areas without sets removed
+void		R_LightSetsInstall( idRenderWorldLocal* world, const lightSetBake_t& bake );
+bool		R_LightSetsWriteStaged( const idRenderWorldLocal* world, const char* baseName, idStrList& staged );
+void		R_LightSetsRemoveStale( const idRenderWorldLocal* world, const char* baseName );
 
 // ---- the files ----
 bool		R_LightSetsWorldHasSets( const idRenderWorldLocal* world );

@@ -636,8 +636,11 @@ static void LoadEXR( const char* filename, unsigned char** pic, int* width, int*
 R_WriteEXR
 ================
 */
+bool r_writeEXROk = false;		// TRACK J ( WP-J29 ): the last R_WriteEXR wrote its file in full
+
 void R_WriteEXR( const char* filename, const void* rgba16f, int channelsPerPixel, int width, int height, const char* basePath )
 {
+	r_writeEXROk = false;		// TRACK J ( WP-J29 )
 #if 0
 	// miniexr.cpp - v0.2 - public domain - 2013 Aras Pranckevicius / Unity Technologies
 	//
@@ -857,7 +860,21 @@ void R_WriteEXR( const char* filename, const void* rgba16f, int channelsPerPixel
 		goto cleanup;
 	}
 
-	fileSystem->WriteFile( filename, buffer, size, basePath );
+	// ---- TRACK J ( WP-J29, Carbon's review of the fixes 8 ): r_writeEXROk says whether every byte reached the file, drained ( a
+	// light-grid bake with light sets renames its files into place only then ); as WriteFile otherwise ----
+	{
+		idFile* f = fileSystem->OpenFileWrite( filename, basePath );
+		r_writeEXROk = f != NULL && f->Write( buffer, ( int )size ) == ( int )size && f->FlushChecked();
+		if( f == NULL )
+		{
+			common->Printf( "Failed to open %s\n", filename );
+		}
+		else
+		{
+			fileSystem->CloseFile( f );
+		}
+	}
+	// ---- END TRACK J ----
 
 cleanup:
 	free( header.channels );
