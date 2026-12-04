@@ -9654,18 +9654,30 @@ static void SelfTestEmitTexture( LightSelfTest& test )
 				&& EM_ParseTextureMode( "", NULL ) == EMT_OWN,
 				"WP-J26 ( Carbon's review 5 ): emit_texture reads 0, 1 and 2 and nothing else" );
 
-	// Carbon's review 4: at 2 a texture that does not resolve gives the light kind's default material, the one R_DeriveLightData gives
+	// Carbon's review 4: at 2 a texture that does not resolve gives the light kind's default material, the one R_DeriveLightData gives.
+	// An empty name is the decl manager's "_emptyName", a default material once anything has asked for it with makeDefault: then the
+	// texture light's own, never NULL
 	idDict noTexturePoint = pointPicture;
-	noTexturePoint.Set( "texture", "" );
+	noTexturePoint.Set( "texture", "lights/jklj26_no_such_point" );
 	idDict noTextureSpot = projectedPicture;
 	noTextureSpot.Set( "texture", "lights/jklj26_no_such_material" );
+	idDict emptyPicture = pointPicture;
+	emptyPicture.Set( "texture", "" );
+	idDict emptyTexture = point;
+	emptyTexture.Set( "texture", "" );
 	renderLight_t noPoint;
 	renderLight_t noSpot;
+	renderLight_t emptyAtTwo;
+	renderLight_t emptyLight;
 	SelfTestParse( noTexturePoint, noPoint );
 	SelfTestParse( noTextureSpot, noSpot );
+	SelfTestParse( emptyPicture, emptyAtTwo );
+	SelfTestParse( emptyTexture, emptyLight );
+	const idMaterial* emptyWant = ( emptyLight.shader != NULL ) ? emptyLight.shader : declManager->FindMaterial( "lights/defaultPointLight" );
 	test.Check( noPoint.emitter.textureMode == EMT_PICTURE && noPoint.pointLight && noPoint.shader == declManager->FindMaterial( "lights/defaultPointLight" )
-				&& noSpot.emitter.textureMode == EMT_PICTURE && !noSpot.pointLight && noSpot.shader == declManager->FindMaterial( "lights/defaultProjectedLight" ),
-				"WP-J26 ( Carbon's review 4 ): at emit_texture 2 a texture that does not resolve is the light kind's default material" );
+				&& noSpot.emitter.textureMode == EMT_PICTURE && !noSpot.pointLight && noSpot.shader == declManager->FindMaterial( "lights/defaultProjectedLight" )
+				&& emptyAtTwo.emitter.textureMode == EMT_PICTURE && emptyAtTwo.shader == emptyWant,
+				"WP-J26 ( Carbon's review 4 ): at emit_texture 2 a texture that does not resolve is the light kind's default material, an empty one the texture light's" );
 }
 // ---- END TRACK J ----
 
