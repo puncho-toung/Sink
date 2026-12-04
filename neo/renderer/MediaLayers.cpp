@@ -3162,7 +3162,16 @@ static void ML_BillowTest( const bool gpu )
 		const double cMean = -L.extents[2] + L.layerTop * 2.0 * L.extents[2] + L.edgeTop * q * L.noiseBias;
 		const double below = cMean - 0.5 * L.edgeTop * q - ( ( b.s.tail > 0.0 ) ? 0.0 : 0.5 * L.softness );
 		const double above = cMean + 0.5 * L.edgeTop * q + ( ( b.s.tail > 0.0 ) ? 5.54 * b.s.tail : 0.5 * L.softness );
-		margin.Append( ML_Min( fabs( ML_Max( pa[2], pb[2] ) - below ), fabs( ML_Min( pa[2], pb[2] ) - above ) ) );
+		// the B2 review: only the bounds the test takes count ( below with no bottom noise, where the top's lowest reach clears the floor: that
+		// comparison's own margin too )
+		const double fBase = -L.extents[2] + L.layerBottom * 2.0 * L.extents[2];
+		const double tearMargin = fabs( ( cMean - 0.5 * L.edgeTop * q ) - fBase );
+		double belowMargin = 1e30;
+		if( L.edgeBottom == 0.0 )
+		{
+			belowMargin = ( cMean - 0.5 * L.edgeTop * q > fBase ) ? ML_Min( fabs( ML_Max( pa[2], pb[2] ) - below ), tearMargin ) : tearMargin;
+		}
+		margin.Append( ML_Min( belowMargin, fabs( ML_Min( pa[2], pb[2] ) - above ) ) );
 		pieceZ.Append( fabs( pb[2] - pa[2] ) );
 	}
 	idList<float> out;

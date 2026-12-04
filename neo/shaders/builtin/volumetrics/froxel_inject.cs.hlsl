@@ -84,16 +84,19 @@ StructuredBuffer<mediaGpuElement_t>		t_ShadowElements	: register( t22 );
 // lane L B2 ( the billows rebuilt, the owner's ruling 37 ): the map of the map-wide mist's top ( froxel_billow_map.cs.hlsl: n - 0.5 and the
 // gradient over the base frequency, at texel centres ) and its placement this frame ( renderer/Passes/FroxelMediaLayers.cpp, Fog/MediaBillowParms ): [ 0 ] xy the
 // map's corner in the blanket's frame, z texels a unit, w its size in texels; [ 1 ] x the blanket's layer index + 1 ( 0: no billows ), y the
-// relief share, z the finest cell in units, w the edge band in texels
+// relief share, z the finest cell in units, w the reach's fade band in units; [ 2 ] xy the eye's plan position in the blanket's frame, z the
+// reach in units ( the B2 fix: a radius the map covers through its whole remake cycle )
 Texture2D<float4>						t_ShadowBillowMap	: register( t23 );
 StructuredBuffer<float4>				t_ShadowBillowParms	: register( t24 );
 
 // the billows' plane for a piece pa -> pb of a lamp's shadow segment through the blanket's layer ( its frame ): x n at pa, y n's change to
 // pb, z the plane's weight ( 0: the flat top ). The plane is the map's at X, where the piece meets the mean top ( MediaBillowCross; per piece,
 // so that a piece beyond a winner's hole takes its own: Neon's design read ), read by one bilinear fetch ( s0, the light images' sampler,
-// linear; its border reads as the mean top, and the edge band keeps the fetch a texel inside ); the map holds n - 0.5 and the gradient over
-// the base frequency. The weight is MediaBillowFade's, faded to 0 over the map's edge band ( the flat top outside the map ); 0 without a
-// fetch where the piece lies wholly under the top's reach or over the ceiling's ( MediaBillowOutside: the same depth either way )
+// linear; its border reads as the mean top, and the reach keeps the fetch a texel inside ); the map holds n - 0.5 and the gradient over
+// the base frequency. The weight is MediaBillowFade's, faded to 0 by X's plan distance from the eye over the reach's outer band ( the flat
+// top beyond it ): a function of X and the eye alone, so that a remake of the map changes no weight ( the B2 review's remake pop: the first
+// fade was measured from the map's border, which a remake moves ); the map's inset stays as a safety clamp the reach never meets. 0 without
+// a fetch where the piece lies wholly under the top's reach or over the ceiling's ( MediaBillowOutside: the same depth either way )
 float3 FroxelBillowLine( mediaLayerCore_t L, float3 pa, float3 pb )
 {
 	if( MediaBillowOutside( L, pa, pb, L.look1.z, L.look0.w ) )
@@ -102,11 +105,14 @@ float3 FroxelBillowLine( mediaLayerCore_t L, float3 pa, float3 pb )
 	}
 	const float4 map = t_ShadowBillowParms[ 0 ];
 	const float4 fade = t_ShadowBillowParms[ 1 ];
+	const float4 eye = t_ShadowBillowParms[ 2 ];
 	const float3 seg = pb - pa;
 	const float tStar = MediaBillowCross( L, pa, pb, L.look1.z );
-	const float2 uv = ( pa.xy + tStar * seg.xy - map.xy ) * map.z;		// texels from the map's corner
+	const float2 X = pa.xy + tStar * seg.xy;
+	const float2 uv = ( X - map.xy ) * map.z;		// texels from the map's corner
 	const float inset = min( min( uv.x, uv.y ), map.w - max( uv.x, uv.y ) );
-	const float w = saturate( ( inset - 1.0 ) / fade.w ) * MediaBillowFade( L, seg, L.look1.z, fade.y, fade.z, L.look0.w );
+	const float reach = ( inset >= 1.0 ) ? saturate( ( eye.z - length( X - eye.xy ) ) / fade.w ) : 0.0;
+	const float w = reach * MediaBillowFade( L, seg, L.look1.z, fade.y, fade.z, L.look0.w );
 	if( !( w > 0.0 ) )
 	{
 		return float3( 0.5, 0.0, 0.0 );

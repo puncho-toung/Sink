@@ -1300,6 +1300,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	{
 		ProbeRead();
 	}
+	m_Layers.BillowMapRead();		// lane L B2 ( the review ): fogBillowMap's read, counted in fog views, before the early returns
 
 	// clear air: no medium in any froxel, so the kernels and the apply have nothing to do and the view stays unfogged
 	if( !FroxelHasMedium( viewDef ) )

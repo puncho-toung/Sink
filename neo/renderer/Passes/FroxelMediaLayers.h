@@ -117,6 +117,8 @@ public:
 	nvrhi::ITexture*			BillowMapTexture() const;	// lane L B2: the map of the mist's top, or a stand-in the kernels never read
 	// lane L B2: in the fog's media zone, before the inject: the map made where this view found it stale ( CheckBillowMap, in Begin )
 	void						BuildBillowMap( nvrhi::ICommandList* commandList );
+	// lane L B2 ( the review ): fogBillowMap's read, at the top of the fog pass's Render ( NUM_FRAME_DATA fog views after its copy )
+	void						BillowMapRead();
 	nvrhi::IBindingSet*			InjectSet( bool glow );
 
 	// fogProbe: the CPU twin's exact mean of the probe's froxels ( per unit, rgb sigma_s and w sigma_t ), and its point sample
@@ -128,8 +130,12 @@ private:
 	// lane L B2: the map of the mist's top for this view ( made when the billows first run, again when the eye leaves its middle or a noise
 	// key changes ), and its placement this frame in Fog/MediaBillowParms; false where the view's billows cannot run
 	bool						CheckBillowMap( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, const mediaView_t* mv );
-	void						CheckBillowMapReadback( nvrhi::ICommandList* commandList, bool copy );		// lane L B2: the console check fogBillowMap ( its copy, or its read )
+	void						BillowMapCopy( nvrhi::ICommandList* commandList );		// lane L B2: the console check fogBillowMap's copy
+	void						BillowMapRequestNotRun( const char* why );		// lane L B2: its request cleared where a view cannot take it
 	bool						BillowForms() const;		// lane L B2: the map kernel and a billows' twin of every self-shadow form
+	bool						InitBillows();				// lane L B2 ( the review ): those, made when the billows first run and after reloadShaders
+	void						ReleaseBillows();
+	void						ReleaseBillowMap();
 
 	nvrhi::IDevice*				device;
 	nvrhi::ShaderHandle			shader;
@@ -157,7 +163,11 @@ private:
 	nvrhi::BindingSetHandle		billowMapSet;
 	nvrhi::TextureHandle		billowMap;				// Fog/MediaBillowMap: RGBA16F, BILLOW_MAP_SIZE a side ( n - 0.5, the gradient / f0, 1 ), the self-shadow forms' t23
 	nvrhi::TextureHandle		billowMapNone;			// a 1 x 1 stand-in of its format for t23 before the map is made ( never read )
-	nvrhi::BufferHandle			billowParms;			// Fog/MediaBillowParms: two float4, the self-shadow forms' t24 ( froxel_inject.cs.hlsl )
+	nvrhi::BufferHandle			billowParms;			// Fog/MediaBillowParms: three float4, the self-shadow forms' t24 ( froxel_inject.cs.hlsl )
+	idVec4						billowParmsLast[3];		// what it holds ( written only where it changes )
+	bool						billowParmsWritten;
+	bool						billowsMade;			// InitBillows ran ( since the last reloadShaders )
+	int							billowShaderIndex;		// the map kernel's shader index: a new handle there is a reloadShaders
 	bool						billowMapValid;			// the map holds the key below
 	bool						billowMapDirty;			// this view makes it ( BuildBillowMap ), with these constants
 	billowMapConstants_t		billowMapPending;
@@ -166,8 +176,7 @@ private:
 	float						billowMapNoise[6];		// the noise it holds: type, octaves, gain, metric, frequency, seed
 	int							billowMapBuilds;		// how many times it was made ( r_fieldFogBillows' check, fogBillowMap )
 	nvrhi::StagingTextureHandle	billowCheckStaging;		// fogBillowMap: the map read back
-	int							billowCheckWait;		// 1 while a copy waits to be read
-	int							billowCheckFrame;		// the frame of that copy ( tr.frameCount )
+	int							billowCheckWait;		// the fog views left before a copy is read
 	double						billowCheckCorner[2];	// the copied map's key
 	float						billowCheckSpacing;
 	float						billowCheckNoise[6];
