@@ -103,55 +103,6 @@ float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCe
 
 
 
-// coarse (distances are from the probe centre, not the shading point)
-// returns a bent normal 
-#define NUM_AO_TAPS 6
-float LargeScaleDepthAO(float3 worldPos, float3 N, float3 probeCentre, float probeFarDist, out float3 bentNormal)
-{
-	// tangent basis around N
-    float3 up = (abs(N.z) < 0.999) ? float3(0, 0, 1) : float3(1, 0, 0);
-    float3 T = normalize(cross(up, N));
-    float3 Bt = cross(N, T);
-
-	// tangent-plane offsets; index 0 points straight up the normal
-    const float2 kernel[NUM_AO_TAPS] =
-    {
-        float2(0.00, 0.00),
-		float2(0.66, 0.00),
-		float2(-0.33, 0.57),
-		float2(-0.33, -0.57),
-		float2(0.30, 0.52),
-		float2(-0.60, -0.20),
-    };
-
-    const float radius = probeFarDist * 0.25;			// occlusion reach    (tunable)
-    const float falloff = probeFarDist * 0.25;			// transition softness (tunable)
-
-    float visSum = 0.0;
-    float wSum = 0.0;
-    float3 bent = float3(0, 0, 0);
-
-	[unroll]
-    for (int i = 0; i < NUM_AO_TAPS; i++)
-    {
-        float3 dir = normalize(N + T * kernel[i].x + Bt * kernel[i].y);
-        float w = saturate(dot3(dir, N));				// cosine weight
-
-        float3 p = worldPos + dir * radius;
-        float3 fromC = p - probeCentre;
-        float scnD = t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(fromC), 0).r;
-        float behind = length(fromC) - scnD;			// > 0 => p is past the surface => occluded
-        float vis = saturate(-behind / falloff);		// open space => ~1; behind geometry => 0
-
-        visSum += vis * w;
-        wSum += w;
-        bent += dir * (vis * w);
-    }
-
-    bentNormal = (wSum > 0.0) ? normalize(bent + N * 1e-4) : N;
-    return (wSum > 0.0) ? saturate(visSum / wSum) : 1.0;
-}
-
 // can this probe see worldPos? 1 = fully visible, -> 0 = behind geometry.
 // Bias keeps points lying ON a surface visible; fade softens the wall transition.
 float ProbeVisibility(TextureCube depthCube, float3 worldPos, float3 probePos, float probeFarDist)
@@ -499,15 +450,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * diffuseAO * ( pc.rpDiffuseModifier.xyz * 1.0 );
 	// ---- END TRACK J ----
 	
-	// large-scale AO folded into diffuse
-    if (pc.rpWobbleSkyX.w > 0.0)
-    {
-        float3 bentN;
-        float aoFarDist = length(pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz);
-		// the depth cube was captured at the nearest probe's origin (rpTexGen0S), not at the box centre
-        float largeAO = LargeScaleDepthAO(fragment.texcoord7.xyz, globalNormal, pc.rpTexGen0S.xyz, aoFarDist, bentN);
-        diffuseLight *= lerp(1.0, largeAO, 0.50); //third is tunable
-    }
+	// ---- TRACK J ( noLSAO ): the large-scale depth AO ( LargeScaleDepthAO: six taps of the nearest probe's depth cube, the diffuse ambient times lerp( 1, largeAO, 0.5 ) ) is removed by the owner's ruling 35 of 2026-12-03 ----
 
 	// cube: full chain, hardware seam filtering. No octahedral mip cap
     const float MAX_REFLECTION_LOD = float(NUM_RADIANCE_MIPS - 1);
