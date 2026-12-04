@@ -277,6 +277,10 @@ ID_INLINE void idImage::DeriveOpts()
 				opts.format = FMT_RGBA16F;
 				break;
 
+			case TD_R11G11B10F:		// TRACK J ( WP-J29 )
+				opts.format = FMT_R11G11B10F;
+				break;
+
 			case TD_RGBA16S:
 				opts.format = FMT_RGBA16S;
 				break;

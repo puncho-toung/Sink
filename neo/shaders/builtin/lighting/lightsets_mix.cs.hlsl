@@ -12,7 +12,14 @@ StructuredBuffer<uint4>		t_Tiles		: register( t1 );	// a tile: its texel x, y in
 StructuredBuffer<float4>	t_Terms		: register( t2 );	// 7 a term: 9 coefficients red, green, blue, then the set's slot ( uint bits )
 StructuredBuffer<float4>	t_Weights	: register( t3 );	// a slot: the set's weight now, rgb
 StructuredBuffer<float4>	t_Dirs		: register( t4 );	// a tile texel ( y * 16 + x ): its direction
+#if LIGHTSETS_PACKED
+// the packed test form ( r_lightSetsFormat 1 ): R11G11B10F, 4 bytes a texel; alpha reads 1 without it
+VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3>	u_Live	: register( u0 );
+#define LIVE_TEXEL( c ) ( c )
+#else
 RWTexture2D<float4>			u_Live		: register( u0 );
+#define LIVE_TEXEL( c ) float4( c, 1.0 )
+#endif
 // *INDENT-ON*
 
 #define LIGHTSETS_TILE 16
@@ -22,7 +29,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID, uint3 
 {
 #if LIGHTSETS_FILL
 	const uint2 texel = dispatchId.xy;
-	u_Live[texel] = float4( t_Base.Load( int3( texel, 0 ) ).rgb, 1.0 );
+	u_Live[texel] = LIVE_TEXEL( t_Base.Load( int3( texel, 0 ) ).rgb );
 #else
 	const uint4 tile = t_Tiles[groupId.x];
 	const uint2 texel = tile.xy + threadId.xy;
@@ -60,6 +67,6 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID, uint3 
 	}
 	// held to the largest value both live formats keep finite ( R11G11B10F's 65024 ): an Inf texel would spread through the
 	// grid's filtering ( J29 review 6, a guard )
-	u_Live[texel] = float4( min( c, 65024.0 ), 1.0 );
+	u_Live[texel] = LIVE_TEXEL( min( c, 65024.0 ) );
 #endif
 }

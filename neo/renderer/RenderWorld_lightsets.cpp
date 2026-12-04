@@ -43,6 +43,7 @@ extern DeviceManager* deviceManager;
 idCVar r_lightSets( "r_lightSets", "1", CVAR_RENDERER | CVAR_BOOL, "1 = the light sets' bounce added back to the light grid at each set's present strength ( a live copy of each area's atlas that holds sets ); 0 = the baked atlas ( without the sets' bounce ). A map baked without sets draws the same either way" );
 idCVar r_lightSetsForceWeight( "r_lightSetsForceWeight", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light set this weight ( 1 = its reference strength, 0 = off ); -1 = each set's own" );
 idCVar r_lightSetsTestChange( "r_lightSetsTestChange", "0", CVAR_RENDERER | CVAR_BOOL, "test: every set's weight moves by a thousandth each frame, so every area with sets is mixed every frame ( the mix pass's timing )" );
+idCVar r_lightSetsFormat( "r_lightSetsFormat", "0", CVAR_RENDERER | CVAR_INTEGER, "test of the live atlas's form ( the owner's choice, WP-J29 item 3 ): 0 = RGBA16F, 8 bytes a texel; 1 = R11G11B10F, 4 bytes a texel ( RGBA16F where the device cannot write it from a shader ); an area's atlas is made again in the new form at its next view", 0, 1 );
 idCVar r_lightSetsShowMix( "r_lightSetsShowMix", "0", CVAR_RENDERER | CVAR_BOOL, "print each frame's light-set jobs ( areas, filled, tiles )" );
 
 static const int LIGHTSETS_FILE_MAGIC = ( 'L' << 24 ) | ( 'S' << 16 ) | ( 'E' << 8 ) | 'T';
@@ -109,9 +110,10 @@ struct lightSetsWorld_t
 static struct lightSetsGpu_t
 {
 	int								state;			// 0 not tried, 1 ready, -1 failed ( said once )
-	nvrhi::ShaderHandle				shaders[2];		// 0 the mix, 1 the fill
+	nvrhi::ShaderHandle				shaders[4];		// packed * 2 + fill: 0 the mix, 1 the fill ( RGBA16F ); 2, 3 the same into R11G11B10F
 	nvrhi::BindingLayoutHandle		layout;
-	nvrhi::ComputePipelineHandle	pipelines[2];
+	nvrhi::ComputePipelineHandle	pipelines[4];
+	bool							packedOk;		// the device writes R11G11B10F from a shader
 	nvrhi::BufferHandle				dirBuffer;		// float4 a tile texel: its direction, as the bake's job takes it
 	bool							dirsUp;			// dirBuffer written
 } lsGpu;
@@ -168,10 +170,11 @@ void R_LightSetsShutdown()
 	{
 		R_LightSetsReleaseWorld( tr.worlds[i] );
 	}
-	lsGpu.shaders[0] = nullptr;
-	lsGpu.shaders[1] = nullptr;
-	lsGpu.pipelines[0] = nullptr;
-	lsGpu.pipelines[1] = nullptr;
+	for( int i = 0; i < 4; i++ )
+	{
+		lsGpu.shaders[i] = nullptr;
+		lsGpu.pipelines[i] = nullptr;
+	}
 	lsGpu.layout = nullptr;
 	lsGpu.dirBuffer = nullptr;
 	lsGpu.dirsUp = false;
@@ -183,10 +186,11 @@ void R_LightSetsShutdown()
 // next use; the layout, and so every area's binding set, stays
 void R_LightSetsResetPrograms()
 {
-	lsGpu.shaders[0] = nullptr;
-	lsGpu.shaders[1] = nullptr;
-	lsGpu.pipelines[0] = nullptr;
-	lsGpu.pipelines[1] = nullptr;
+	for( int i = 0; i < 4; i++ )
+	{
+		lsGpu.shaders[i] = nullptr;
+		lsGpu.pipelines[i] = nullptr;
+	}
 	lsGpu.state = 0;
 }
 
@@ -1132,11 +1136,13 @@ static bool R_LightSetsGpuReady()
 	}
 	lsGpu.state = -1;
 	nvrhi::IDevice* device = deviceManager->GetDevice();
-	for( int fill = 0; fill < 2; fill++ )
+	for( int i = 0; i < 4; i++ )
 	{
-		const idList<shaderMacro_t> macros = { { "LIGHTSETS_FILL", fill ? "1" : "0" } };
-		lsGpu.shaders[fill] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/lighting/lightsets_mix", SHADER_STAGE_COMPUTE, fill ? "_fill" : "", macros, true, LAYOUT_DRAW_VERT ) );
-		if( !lsGpu.shaders[fill] )
+		const int fill = i & 1;
+		const int packed = i >> 1;
+		const idList<shaderMacro_t> macros = { { "LIGHTSETS_FILL", fill ? "1" : "0" }, { "LIGHTSETS_PACKED", packed ? "1" : "0" } };
+		lsGpu.shaders[i] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/lighting/lightsets_mix", SHADER_STAGE_COMPUTE, va( "%s%s", fill ? "_fill" : "", packed ? "_packed" : "" ), macros, true, LAYOUT_DRAW_VERT ) );
+		if( !lsGpu.shaders[i] )
 		{
 			common->Warning( "light sets: the mix program is missing; the baked light grid is drawn" );
 			return false;
@@ -1162,13 +1168,15 @@ static bool R_LightSetsGpuReady()
 			return false;
 		}
 	}
-	for( int fill = 0; fill < 2; fill++ )
+	const nvrhi::FormatSupport needPacked = nvrhi::FormatSupport::Texture | nvrhi::FormatSupport::ShaderUavStore;
+	lsGpu.packedOk = ( device->queryFormatSupport( nvrhi::Format::R11G11B10_FLOAT ) & needPacked ) == needPacked;
+	for( int i = 0; i < 4; i++ )
 	{
 		nvrhi::ComputePipelineDesc pipelineDesc;
 		pipelineDesc.bindingLayouts = { lsGpu.layout };
-		pipelineDesc.CS = lsGpu.shaders[fill];
-		lsGpu.pipelines[fill] = device->createComputePipeline( pipelineDesc );
-		if( !lsGpu.pipelines[fill] )
+		pipelineDesc.CS = lsGpu.shaders[i];
+		lsGpu.pipelines[i] = device->createComputePipeline( pipelineDesc );
+		if( !lsGpu.pipelines[i] )
 		{
 			common->Warning( "light sets: no pipeline; the baked light grid is drawn" );
 			return false;
@@ -1207,13 +1215,13 @@ static nvrhi::BufferHandle R_LightSetsBuffer( int bytes, int stride, const char*
 
 // the area's live atlas and buffers, on the back end ( J29 review 11 ), made into locals and kept only when every one of
 // them exists ( review 1 ); the tiles and terms go up at once
-static bool R_LightSetsMakeLive( lightSetArea_t& area, const idVec2i& res, nvrhi::ICommandList* commandList )
+static bool R_LightSetsMakeLive( lightSetArea_t& area, const idVec2i& res, textureUsage_t usage, nvrhi::ICommandList* commandList )
 {
 	// a standalone image, as the portal sky's ( Framebuffer_NVRHI.cpp ): made here, never loaded from a file, not in the image
 	// manager's list ( reloadImages leaves it alone ); a render target, so that idImage makes it a UAV ( Image_NVRHI.cpp )
 	idImage* live = new idImage( va( "_lightSetsLive%i", area.areaNum ) );
 	live->DeferredPurgeImage();
-	live->GenerateImage( NULL, res.x, res.y, TF_LINEAR, TR_CLAMP, TD_RGBA16F, nullptr, true, true );
+	live->GenerateImage( NULL, res.x, res.y, TF_LINEAR, TR_CLAMP, usage, nullptr, true, true );
 	nvrhi::BufferHandle probeBuffer = R_LightSetsBuffer( area.numTiles * 16, 16, "LightSets Tiles" );
 	nvrhi::BufferHandle termBuffer = R_LightSetsBuffer( area.terms.Num() * LIGHTSETS_GPU_TERM * 16, 16, "LightSets Terms" );
 	nvrhi::BufferHandle weightBuffer = R_LightSetsBuffer( area.sets.Num() * 16, 16, "LightSets Weights" );
@@ -1388,12 +1396,13 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			area.gpuFailed = true;
 			continue;
 		}
-		if( area.live != NULL && ( area.live->GetUploadResolution().x != res.x || area.live->GetUploadResolution().y != res.y ) )
+		const textureUsage_t usage = ( r_lightSetsFormat.GetInteger() == 1 && lsGpu.packedOk ) ? TD_R11G11B10F : TD_RGBA16F;
+		if( area.live != NULL && ( area.live->GetUploadResolution().x != res.x || area.live->GetUploadResolution().y != res.y || area.live->GetUsage() != usage ) )
 		{
 			R_LightSetsReleaseArea( world, area );		// the baked atlas was loaded again at another size
 		}
 		touched = touched || area.live == NULL;
-		if( area.live == NULL && !R_LightSetsMakeLive( area, res, commandList ) )
+		if( area.live == NULL && !R_LightSetsMakeLive( area, res, usage, commandList ) )
 		{
 			common->Warning( "light sets: area %i's live atlas could not be made; its baked atlas is drawn", area.areaNum );
 			area.gpuFailed = true;
@@ -1435,15 +1444,16 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			commandList->writeBuffer( area.weightBuffer, job.weights, job.numWeights * sizeof( idVec4 ) );
 			nvrhi::ComputeState state;
 			state.bindings = { area.bindings };
+			const int packedIndex = ( area.live->GetUsage() == TD_R11G11B10F ) ? 2 : 0;
 			if( fill )
 			{
-				state.pipeline = lsGpu.pipelines[1];
+				state.pipeline = lsGpu.pipelines[packedIndex + 1];
 				commandList->setComputeState( state );
 				commandList->dispatch( res.x / LIGHTSETS_TILE, res.y / LIGHTSETS_TILE, 1 );
 			}
 			if( area.numTiles > 0 )
 			{
-				state.pipeline = lsGpu.pipelines[0];
+				state.pipeline = lsGpu.pipelines[packedIndex];
 				commandList->setComputeState( state );
 				commandList->dispatch( area.numTiles, 1, 1 );
 			}
@@ -1525,11 +1535,46 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 		{
 			live++;
 			const idVec2i res = lsw->areas[a].live->GetUploadResolution();
-			liveBytes += ( int64 )res.x * res.y * 8;
+			liveBytes += ( int64 )res.x * res.y * ( ( lsw->areas[a].live->GetUsage() == TD_R11G11B10F ) ? 4 : 8 );
 		}
 	}
 	common->Printf( "%i light sets; r_lightSets %i; %i of %i areas with sets have a live atlas ( %.1f MB )\n", lsw->sets.Num(), r_lightSets.GetInteger(), live,
 					lsw->areasWithSets.Num(), liveBytes / ( 1024.0 * 1024.0 ) );
+	// the item 3 ( c ) question: the areas a set reaches whose lights' colour moves with time ( a flicker, a pulse, a sound ):
+	// those would draw their live atlas every frame even if the baked atlas held the sets at their steady strength
+	{
+		idList<bool, TAG_RENDER> moving;
+		moving.SetNum( lsw->sets.Num() );
+		int movingSets = 0;
+		for( int s = 0; s < lsw->sets.Num(); s++ )
+		{
+			moving[s] = false;
+			for( int i = 0; i < lsw->sets[s].lightDefs.Num(); i++ )
+			{
+				const idRenderLightLocal* light = world->lightDefs[lsw->sets[s].lightDefs[i]];
+				moving[s] = moving[s] || ( light != NULL && light->lightShader != NULL && light->lightShader->LightStrengthVaries() != 0 );
+			}
+			movingSets += moving[s] ? 1 : 0;
+		}
+		int movingAreas = 0;
+		int64 movingTexels = 0, allTexels = 0;
+		for( int i = 0; i < lsw->areasWithSets.Num(); i++ )
+		{
+			const lightSetArea_t& area = lsw->areas[lsw->areasWithSets[i]];
+			bool m = false;
+			for( int k = 0; k < area.sets.Num() && !m; k++ )
+			{
+				m = moving[area.sets[k]];
+			}
+			const idImage* base = world->portalAreas[area.areaNum].lightGrid.irradianceImage;
+			const int64 texels = ( base != NULL ) ? ( int64 )base->GetUploadResolution().x * base->GetUploadResolution().y : 0;
+			allTexels += texels;
+			movingAreas += m ? 1 : 0;
+			movingTexels += m ? texels : 0;
+		}
+		common->Printf( "moving sets ( a light whose colour follows time, a table or a sound ): %i of %i; areas a moving set reaches: %i of %i with sets ( %.1f of %.1f M atlas texels )\n",
+						movingSets, lsw->sets.Num(), movingAreas, lsw->areasWithSets.Num(), movingTexels / 1e6, allTexels / 1e6 );
+	}
 	for( int s = 0; s < lsw->sets.Num(); s++ )
 	{
 		lightSetRun_t set = lsw->sets[s];		// a copy: the front end's weights are left alone

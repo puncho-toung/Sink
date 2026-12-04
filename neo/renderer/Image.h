@@ -256,6 +256,7 @@ typedef enum
 	TD_R8F,					// SP: RT only, added for ambient occlusion
 	TD_LDR,					// SP: RT only, added for SRGB render target when tonemapping
 	TD_DEPTH_STENCIL,       // SP: RT only, depth buffer and stencil buffer
+	TD_R11G11B10F,			// TRACK J ( WP-J29 ): RT and UAV only, the light sets' live atlas in its packed test form ( r_lightSetsFormat 1 )
 } textureUsage_t;
 
 // NOTE: be very careful when editing these because it might break older .bimage files or the lookup name

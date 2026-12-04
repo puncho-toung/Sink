@@ -552,7 +552,7 @@ void idImage::AllocImage()
 		textureDesc.componentMapping.b = nvrhi::ComponentSwizzle::Red;
 		textureDesc.componentMapping.a = nvrhi::ComponentSwizzle::Red;
 	}
-	else if( opts.format == FMT_R11G11B10F )
+	else if( opts.format == FMT_R11G11B10F && !opts.isUAV )	// TRACK J ( WP-J29 ): a storage view takes no swizzle ( the missing alpha reads 1 without it )
 	{
 		textureDesc.componentMapping.r = nvrhi::ComponentSwizzle::Red;
 		textureDesc.componentMapping.g = nvrhi::ComponentSwizzle::Green;
