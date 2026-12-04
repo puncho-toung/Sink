@@ -636,6 +636,7 @@ void idRenderWorldLocal::SetupLightGrid()
 	{
 		LoadLightGridImages();
 		R_LightSetsLoadTerms( this );		// TRACK J ( WP-J29 )
+		R_LightSetsEnsureWorld( this );		// TRACK J ( WP-J30 ): every area's live image objects, sets or none ( a bounce lights any )
 	}
 	else
 	{

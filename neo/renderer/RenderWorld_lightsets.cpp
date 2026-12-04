@@ -36,6 +36,7 @@ the fit of a set's tiles, the files ), the loader's side and the run time ( the 
 
 #include "RenderCommon.h"
 #include "RenderWorld_lightsets.h"
+#include "RenderWorld_bounce.h"		// TRACK J ( WP-J30 )
 
 #include <sys/DeviceManager.h>
 #include <nvrhi/utils.h>
@@ -105,6 +106,17 @@ struct lightSetArea_t
 	nvrhi::TextureHandle			filledBase;		// the baked atlas the live one was last filled from; NULL: not filled
 	idList<idVec4, TAG_RENDER>		gpuApplied;		// the weights the live atlas holds ( while filledBase )
 	bool							gpuFailed;		// its objects could not be made: the baked atlas is drawn ( said once )
+	// ---- TRACK J ( WP-J30, WP-J31 ): bounce light ----
+	// the front end's
+	bool							bounceSeen;		// it has had points since the world loaded or the bounce was last given back: it gets a job
+	int								bounceSlot;		// its entry in the world's bounce frame of bounceSlotStamp
+	int								bounceSlotStamp;
+	// the back end's
+	idList<int, TAG_RENDER>			bounceTiles;	// ascending: the probes whose tiles hold bounce ( the next bounce pass gives them back )
+	int								bounceStamp;	// the frame whose points they hold
+	int								bounceLastFrame;	// the last frame it held points ( an area without sets gives its copy back after 600 )
+	nvrhi::BindingSetHandle			bounceBindings;
+	// ---- END TRACK J ----
 };
 
 // a candidate pair of a matching pass of R_LightSetsRebuildLights ( Carbon's review of the fixes, 1 and 3 )
@@ -141,6 +153,11 @@ struct lightSetsWorld_t
 	idList<lightSetPair_t, TAG_RENDER>	pairs;
 	idList<int, TAG_RENDER>				unfoundList;	// memberRefs indices no light holds, for the pass by place ( Neon's read of the fixes 6 )
 	int									unfound;	// members no light held at the last rebuild
+	// ---- TRACK J ( WP-J30 ): the front end's: this frame's bounce points ( frame memory, valid while bounceStamp is the frame ) ----
+	const bounceFrame_t*				bounce;
+	int									bounceStamp;
+	bool								bounceEver;		// an area took points since the bounce was last given back
+	// ---- END TRACK J ----
 };
 
 // the GPU side shared by every world: the back end's alone ( J29 review 12: the front end reads none of it )
@@ -154,6 +171,17 @@ static struct lightSetsGpu_t
 	bool							packedTargetOk;	// and renders to it ( r_lightSetsLiveTarget 1 only: Carbon's review of the fixes 9 )
 	nvrhi::BufferHandle				dirBuffer;		// float4 a tile texel: its direction, as the bake's job takes it
 	bool							dirsUp;			// dirBuffer written
+	// ---- TRACK J ( WP-J30 ): the bounce program ( builtin/lighting/bounce_points.cs ) ----
+	int								bounceState;	// 0 not tried, 1 ready, -1 failed ( said once )
+	nvrhi::ShaderHandle				bounceShaders[2];		// RGBA16F, R11G11B10F
+	nvrhi::BindingLayoutHandle		bounceLayout;
+	nvrhi::ComputePipelineHandle	bouncePipelines[2];
+	nvrhi::BufferHandle				bounceTileBuffer;		// three uint4 a tile
+	nvrhi::BufferHandle				bouncePointBuffer;		// three float4 a point
+	nvrhi::TimerQueryHandle			bounceTimers[4];		// the bounce passes' GPU time, a ring ( bounceTimes )
+	int								bounceTimerNext;
+	bool							bounceTimerBusy[4];
+	// ---- END TRACK J ----
 } lsGpu;
 
 static int lsGeneration = 0;
@@ -186,6 +214,9 @@ static void R_LightSetsReleaseArea( idRenderWorldLocal* world, lightSetArea_t& a
 	area.weightBuffer = nullptr;
 	area.filledBase = nullptr;
 	area.gpuApplied.Clear();
+	area.bounceTiles.Clear();		// TRACK J ( WP-J30 ): a texture made again is filled whole
+	area.bounceStamp = 0;
+	area.bounceBindings = nullptr;
 }
 
 static void R_LightSetsReleaseWorld( idRenderWorldLocal* world )
@@ -215,10 +246,11 @@ void R_LightSetsDropBaseReferences()
 		{
 			continue;
 		}
-		for( int j = 0; j < lsw->areasWithSets.Num(); j++ )
+		// TRACK J ( WP-J30 ): every area, an area with a bounce but no sets too ( Neon's design read of WP-J30, 5 )
+		for( int j = 0; j < lsw->areas.Num(); j++ )
 		{
-			lightSetArea_t& area = lsw->areas[lsw->areasWithSets[j]];
-			if( !area.filledBase && !area.bindings )
+			lightSetArea_t& area = lsw->areas[j];
+			if( !area.filledBase && !area.bindings && !area.bounceBindings )
 			{
 				continue;
 			}
@@ -227,6 +259,8 @@ void R_LightSetsDropBaseReferences()
 			{
 				area.bindings = nullptr;
 				area.filledBase = nullptr;
+				area.bounceBindings = nullptr;		// it holds the old baked atlas too; the next fill writes every tile
+				area.bounceTiles.Clear();
 			}
 		}
 	}
@@ -260,6 +294,21 @@ void R_LightSetsShutdown()
 	lsGpu.dirsUp = false;
 	lsGpu.state = 0;
 	lsLiveLatched = false;
+	// TRACK J ( WP-J30 )
+	for( int i = 0; i < 2; i++ )
+	{
+		lsGpu.bounceShaders[i] = nullptr;
+		lsGpu.bouncePipelines[i] = nullptr;
+	}
+	for( int i = 0; i < 4; i++ )
+	{
+		lsGpu.bounceTimers[i] = nullptr;
+		lsGpu.bounceTimerBusy[i] = false;
+	}
+	lsGpu.bounceLayout = nullptr;
+	lsGpu.bounceTileBuffer = nullptr;
+	lsGpu.bouncePointBuffer = nullptr;
+	lsGpu.bounceState = 0;
 }
 
 // R_BakeEnd ( Carbon's review of the fixes 5 ): every world's live atlases given back at a bake's end, where no frame is in flight;
@@ -282,6 +331,13 @@ void R_LightSetsResetPrograms()
 		lsGpu.pipelines[i] = nullptr;
 	}
 	lsGpu.state = 0;
+	// TRACK J ( WP-J30 ): the bounce program too; its layout and buffers stay
+	for( int i = 0; i < 2; i++ )
+	{
+		lsGpu.bounceShaders[i] = nullptr;
+		lsGpu.bouncePipelines[i] = nullptr;
+	}
+	lsGpu.bounceState = 0;
 }
 
 // the tile texels' directions, as CalculateLightGridPointJob makes them ( NormalizedOctCoord, FromOctahedral )
@@ -701,7 +757,16 @@ static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
 		area.liveMade = false;
 		area.liveTarget = false;
 		area.gpuFailed = false;
+		// TRACK J ( WP-J30 )
+		area.bounceSeen = false;
+		area.bounceSlot = -1;
+		area.bounceSlotStamp = -1;
+		area.bounceStamp = 0;
+		area.bounceLastFrame = 0;
 	}
+	lsw->bounce = NULL;		// TRACK J ( WP-J30 )
+	lsw->bounceStamp = -1;
+	lsw->bounceEver = false;
 	lsw->lightsDirty = true;
 	lsw->evalStamp = 0;
 	lsw->generation = ++lsGeneration;
@@ -893,6 +958,7 @@ void R_LightSetsCommit( idRenderWorldLocal* world, lightSetsWorld_t* before, boo
 	{
 		world->lightSets->lightsDirty = true;
 	}
+	R_LightSetsEnsureWorld( world );		// TRACK J ( WP-J30 ): a bounce lights any area with a grid, sets or none
 }
 
 // one sets file an area with sets, each under "<name>.tmp" ( its name appended to staged ), every byte written and drained
@@ -1750,8 +1816,15 @@ static bool R_LightSetsMakeLive( lightSetArea_t& area, const idVec2i& res, textu
 		live->PurgeImage();
 		return false;
 	}
-	commandList->writeBuffer( probeBuffer, area.gpuTiles.Ptr(), area.numTiles * 16 );
-	commandList->writeBuffer( termBuffer, area.gpuTerms.Ptr(), area.terms.Num() * LIGHTSETS_GPU_TERM * 16 );
+	// TRACK J ( WP-J30 ): an area with a bounce and no sets has no tiles and no terms: no zero-size write ( Neon's design read 4 )
+	if( area.numTiles > 0 )
+	{
+		commandList->writeBuffer( probeBuffer, area.gpuTiles.Ptr(), area.numTiles * 16 );
+	}
+	if( area.terms.Num() > 0 )
+	{
+		commandList->writeBuffer( termBuffer, area.gpuTerms.Ptr(), area.terms.Num() * LIGHTSETS_GPU_TERM * 16 );
+	}
 	area.liveMade = true;
 	area.probeBuffer = probeBuffer;
 	area.termBuffer = termBuffer;
@@ -1784,7 +1857,13 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 	lightSetsWorld_t* lsw = world->lightSets;
 	// a view that draws no ambient reads no light grid ( a noBounce probe capture ): no command, the back end keeps what it has
 	// ( Carbon's review of the fixes 5 )
-	if( lsw == NULL || lsw->areasWithSets.Num() == 0 || ( viewDef->renderView.rdflags & RDF_NOAMBIENT ) != 0 )
+	if( lsw == NULL || ( viewDef->renderView.rdflags & RDF_NOAMBIENT ) != 0 )
+	{
+		return NULL;
+	}
+	// TRACK J ( WP-J30 ): a world without sets gets a command while the bounce is wanted, or once to give its bounce back
+	const bool bounceLive = R_BounceWanted( viewDef );
+	if( lsw->areasWithSets.Num() == 0 && !bounceLive && !lsw->bounceEver )
 	{
 		return NULL;
 	}
@@ -1793,7 +1872,43 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 	cmd->next = NULL;
 	cmd->world = world;
 	cmd->generation = lsw->generation;
-	cmd->live = R_LightSetsWanted();
+	// ---- TRACK J ( WP-J30 ): the sets' word and the bounce's apart; the main view casts this frame's points first ----
+	cmd->setsLive = R_LightSetsWanted();
+	cmd->bounceLive = bounceLive;
+	cmd->live = cmd->setsLive || bounceLive;
+	cmd->bounce = NULL;
+	cmd->maxJobs = bounceLive ? lsw->areas.Num() : lsw->areasWithSets.Num();
+	if( !bounceLive && lsw->bounceEver )
+	{
+		lsw->bounceEver = false;		// the back end gives back every area that holds bounce ( !bounceLive )
+		for( int a = 0; a < lsw->areas.Num(); a++ )
+		{
+			lsw->areas[a].bounceSeen = false;
+		}
+	}
+	if( bounceLive && viewDef->isMainView )
+	{
+		const bounceFrame_t* frame = R_BounceCastView( viewDef );
+		if( frame != NULL )
+		{
+			lsw->bounce = frame;
+			lsw->bounceStamp = frame->stamp;
+			for( int i = 0; i < frame->numAreas; i++ )
+			{
+				const int a = frame->areas[i].areaNum;
+				if( a >= 0 && a < lsw->areas.Num() )
+				{
+					lsw->areas[a].bounceSlot = i;
+					lsw->areas[a].bounceSlotStamp = frame->stamp;
+				}
+			}
+		}
+	}
+	if( bounceLive && lsw->bounce != NULL && lsw->bounceStamp == tr.frameCount )
+	{
+		cmd->bounce = lsw->bounce;		// this frame's: every view after the cast writes the same points
+	}
+	// ---- END TRACK J ----
 	// a probe bake ( the only bake that draws the live atlases ) takes the full-precision form, whatever the play's default:
 	// its probes keep the sets' bounce as exact as the baked atlas ( a Qwen scout's point, 2026-12-04 )
 	cmd->format = ( tr.bake != NULL ) ? 0 : r_lightSetsFormat.GetInteger();
@@ -1815,7 +1930,7 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 	}
 	const int stamp = ++lsw->evalStamp;
 	cmd->stamp = stamp;
-	cmd->jobs = ( lightSetsJob_t* )R_FrameAlloc( lsw->areasWithSets.Num() * sizeof( lightSetsJob_t ), FRAME_ALLOC_DRAW_COMMAND );
+	cmd->jobs = ( lightSetsJob_t* )R_FrameAlloc( Max( 1, cmd->maxJobs ) * sizeof( lightSetsJob_t ), FRAME_ALLOC_DRAW_COMMAND );
 	for( int i = 0; i < lsw->areasWithSets.Num(); i++ )
 	{
 		lightSetArea_t& area = lsw->areas[lsw->areasWithSets[i]];
@@ -1825,6 +1940,20 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 		}
 		R_LightSetsAddJob( world, lsw, area, view, cmd );
 	}
+	// ---- TRACK J ( WP-J30 ): the flood's areas with this frame's points, or with bounce from before ( a restore may be owed ) ----
+	if( bounceLive )
+	{
+		for( int a = 0; a < lsw->areas.Num(); a++ )
+		{
+			lightSetArea_t& area = lsw->areas[a];
+			const bool points = cmd->bounce != NULL && area.bounceSlotStamp == lsw->bounceStamp;
+			if( ( points || area.bounceSeen ) && cmd->marks[a] == 0 && !world->GetAreaScreenRect( a ).IsEmpty() )
+			{
+				R_LightSetsAddJob( world, lsw, area, view, cmd );
+			}
+		}
+	}
+	// ---- END TRACK J ----
 	return cmd;
 }
 
@@ -1833,7 +1962,7 @@ static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw,
 {
 	// once an area a view, within the list's room ( a subview's weighing between a view's two calls changes no job of it ); the
 	// command's byte an area says which have theirs ( review Opus 6 )
-	if( cmd->numJobs >= lsw->areasWithSets.Num() || cmd->marks[area.areaNum] != 0 )
+	if( cmd->numJobs >= cmd->maxJobs || cmd->marks[area.areaNum] != 0 )		// TRACK J ( WP-J30 ): the room for bounce areas too
 	{
 		return;
 	}
@@ -1841,12 +1970,17 @@ static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw,
 	{
 		idList<float, TAG_RENDER>& regs = lsw->regs;
 		const int stamp = cmd->stamp;
-		idVec4* weights = ( idVec4* )R_FrameAlloc( area.sets.Num() * sizeof( idVec4 ), FRAME_ALLOC_DRAW_COMMAND );
+		idVec4* weights = ( idVec4* )R_FrameAlloc( Max( 1, area.sets.Num() ) * sizeof( idVec4 ), FRAME_ALLOC_DRAW_COMMAND );
 		bool anyLight = false;
 		bool anyVaries = false;
 		for( int k = 0; k < area.sets.Num(); k++ )
 		{
 			lightSetRun_t& set = lsw->sets[area.sets[k]];
+			if( !cmd->setsLive )
+			{
+				weights[k].Set( 0.0f, 0.0f, 0.0f, 0.0f );		// TRACK J ( WP-J30 ): r_lightSets 0 with the bounce on: the sets count 0
+				continue;
+			}
 			if( set.evalStamp != stamp )
 			{
 				R_LightSetsWeight( world, set, view, regs );
@@ -1865,6 +1999,14 @@ static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw,
 		// area moves on its own: a flicker crossing 0 flipped the whole area between the two forms ( Carbon's review of the fixes 4 )
 		job.baked = !anyLight && r_lightSetsZeroBaked.GetBool();
 		job.varies = anyVaries;		// R_LightSetsExecute decides with the form it really made ( Neon's read of the fixes 8 )
+		// ---- TRACK J ( WP-J30 ): this frame's points of the area ----
+		job.bounceIndex = ( cmd->bounce != NULL && area.bounceSlotStamp == lsw->bounceStamp ) ? area.bounceSlot : -1;
+		if( job.bounceIndex >= 0 )
+		{
+			area.bounceSeen = true;
+			lsw->bounceEver = true;
+		}
+		// ---- END TRACK J ----
 	}
 }
 
@@ -1882,7 +2024,7 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 	if( p->live && lsw != NULL && lsw->generation == p->generation && tr.viewDef != NULL && p->jobs != NULL && p->marks != NULL )
 	{
 		const portalArea_t* last = NULL;
-		for( int i = 0; i < tr.viewDef->numDrawSurfs && p->numJobs < lsw->areasWithSets.Num(); i++ )		// ( every area with sets has its job: Carbon's review of the fixes 9 )
+		for( int i = 0; i < tr.viewDef->numDrawSurfs && p->numJobs < p->maxJobs; i++ )		// ( every area with sets has its job: Carbon's review of the fixes 9; TRACK J ( WP-J30 ): the bounce's areas too )
 		{
 			const portalArea_t* a = tr.viewDef->drawSurfs[i]->area;
 			if( a == NULL || a == last )
@@ -1890,7 +2032,8 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 				continue;
 			}
 			last = a;
-			if( a->areaNum >= 0 && a->areaNum < lsw->areas.Num() && p->marks[a->areaNum] == 0 && lsw->areas[a->areaNum].terms.Num() > 0 )
+			if( a->areaNum >= 0 && a->areaNum < lsw->areas.Num() && p->marks[a->areaNum] == 0 &&
+					( lsw->areas[a->areaNum].terms.Num() > 0 || ( p->bounceLive && lsw->areas[a->areaNum].bounceSeen ) ) )		// TRACK J ( WP-J30 )
 			{
 				R_LightSetsAddJob( world, lsw, lsw->areas[a->areaNum], tr.viewDef->renderView, p );
 			}
@@ -1907,6 +2050,383 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 	cmd->numJobs = p->numJobs;
 	cmd->jobs = p->jobs;
 	cmd->marks = NULL;		// the front end's alone
+	// TRACK J ( WP-J30 )
+	cmd->setsLive = p->setsLive;
+	cmd->bounceLive = p->bounceLive;
+	cmd->bounce = p->bounce;
+	cmd->maxJobs = p->maxJobs;
+}
+
+
+/*
+===============================================================================
+
+TRACK J ( WP-J30, WP-J31 ): bounce light from moving lights, in the same live atlases ( RenderWorld_bounce.cpp makes the
+points; bounce_points.cs writes them ). Per area of a command, after the fill and the mix: the tiles this frame's points reach,
+merged with the tiles that held bounce after the area's last bounce pass ( they go back to the mixed value ), each written whole
+from the baked atlas, the area's set terms at the weights its weight buffer holds ( the ones the mix wrote ) and the points. Nothing
+is read back from the live atlas: the bounce never adds onto itself.
+
+===============================================================================
+*/
+
+extern idCVar r_bounceReach;		// RenderWorld_bounce.cpp
+static const int BOUNCE_MAX_TILES = 32768;		// a command's tiles at most ( the tile buffer's room: 1.5 MB )
+static const int BOUNCE_IDLE_FRAMES = 600;		// an area without sets gives its copy back this many frames after its last point
+
+struct bounceConstants_t
+{
+	uint32		firstTile;
+	uint32		firstPoint;
+	uint32		numPoints;
+	float		reach;
+	float		minDistance;
+	float		pad[3];
+};
+
+// the GPU times of the last bounce passes, microseconds ( bounceTimes reads them; the back end's, the main thread's )
+static const int BOUNCE_GPU_FRAMES = 1024;
+static struct bounceGpuTimes_t
+{
+	int			us[BOUNCE_GPU_FRAMES];
+	int			count;
+} bounceGpuTimes;
+
+void R_BounceGpuTimes( int& count, const int*& us )
+{
+	count = Min( bounceGpuTimes.count, BOUNCE_GPU_FRAMES );
+	us = bounceGpuTimes.us;
+}
+
+void R_BounceGpuTimesReset()
+{
+	bounceGpuTimes.count = 0;
+}
+
+// the bounce program, its layout, its two buffers and its timers; false: no bounce drawn ( said once )
+static bool R_BounceGpuReady()
+{
+	if( lsGpu.bounceState != 0 )
+	{
+		return lsGpu.bounceState > 0;
+	}
+	lsGpu.bounceState = -1;
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	for( int packed = 0; packed < 2; packed++ )
+	{
+		if( packed && !lsGpu.packedOk )
+		{
+			continue;
+		}
+		const idList<shaderMacro_t> macros = { { "BOUNCE_PACKED", packed ? "1" : "0" } };
+		lsGpu.bounceShaders[packed] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/lighting/bounce_points", SHADER_STAGE_COMPUTE, packed ? "_packed" : "", macros, true, LAYOUT_DRAW_VERT ) );
+		if( !lsGpu.bounceShaders[packed] )
+		{
+			common->Warning( "bounce light: the bounce program is missing; no bounce light is drawn" );
+			return false;
+		}
+	}
+	if( !lsGpu.bounceLayout )
+	{
+		nvrhi::BindingLayoutDesc layoutDesc;
+		layoutDesc.visibility = nvrhi::ShaderType::Compute;
+		layoutDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::PushConstants( 0, sizeof( bounceConstants_t ) ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 3 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 5 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 0 )
+		};
+		lsGpu.bounceLayout = device->createBindingLayout( layoutDesc );
+		if( !lsGpu.bounceLayout )
+		{
+			common->Warning( "bounce light: no binding layout; no bounce light is drawn" );
+			return false;
+		}
+	}
+	for( int packed = 0; packed < 2; packed++ )
+	{
+		lsGpu.bouncePipelines[packed] = nullptr;
+		if( !lsGpu.bounceShaders[packed] )
+		{
+			continue;
+		}
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { lsGpu.bounceLayout };
+		pipelineDesc.CS = lsGpu.bounceShaders[packed];
+		lsGpu.bouncePipelines[packed] = device->createComputePipeline( pipelineDesc );
+		if( !lsGpu.bouncePipelines[packed] )
+		{
+			common->Warning( "bounce light: no pipeline; no bounce light is drawn" );
+			return false;
+		}
+	}
+	if( !lsGpu.bounceTileBuffer || !lsGpu.bouncePointBuffer )
+	{
+		lsGpu.bounceTileBuffer = R_LightSetsBuffer( BOUNCE_MAX_TILES * 48, 16, "Bounce Tiles" );
+		lsGpu.bouncePointBuffer = R_LightSetsBuffer( BOUNCE_MAX_POINTS * ( int )sizeof( bouncePoint_t ), 16, "Bounce Points" );
+		if( !lsGpu.bounceTileBuffer || !lsGpu.bouncePointBuffer )
+		{
+			common->Warning( "bounce light: no buffers; no bounce light is drawn" );
+			return false;
+		}
+	}
+	for( int i = 0; i < 4; i++ )
+	{
+		if( !lsGpu.bounceTimers[i] )
+		{
+			lsGpu.bounceTimers[i] = device->createTimerQuery();
+			lsGpu.bounceTimerBusy[i] = false;
+		}
+	}
+	lsGpu.bounceState = 1;
+	return true;
+}
+
+// the first term and the term count of a probe in an area's terms ( sorted by probe )
+static void R_BounceProbeTerms( const lightSetArea_t& area, int probe, int& first, int& count )
+{
+	int lo = 0;
+	int hi = area.terms.Num();
+	while( lo < hi )
+	{
+		const int mid = ( lo + hi ) >> 1;
+		if( area.terms[mid].probe < probe )
+		{
+			lo = mid + 1;
+		}
+		else
+		{
+			hi = mid;
+		}
+	}
+	first = lo;
+	while( lo < area.terms.Num() && area.terms[lo].probe == probe )
+	{
+		lo++;
+	}
+	count = lo - first;
+}
+
+/*
+==================
+R_BounceWriteArea
+
+One area's bounce pass ( the live atlas made, filled and mixed for this command ): the tiles this frame's points reach and the
+tiles that held bounce, ascending, each written whole by bounce_points.cs. wroteLive: the fill or the mix wrote the atlas in this
+command ( a UAV barrier first: NVRHI places none between two dispatches that write one UAV, Neon's design read 7 ). Skipped when
+this frame's points are in the atlas already ( an earlier view of the frame wrote them ) and nothing rewrote it. true: a dispatch
+==================
+*/
+static bool R_BounceWriteArea( idRenderWorldLocal* world, lightSetArea_t& area, idImage* base, const lightSetsCommand_t* cmd, const lightSetsJob_t& job,
+							   nvrhi::ICommandList* commandList, bool wroteLive, int& tileCursor, bool& pointsUp, bool& timing )
+{
+	const bounceFrame_t* frame = cmd->bounce;
+	const bounceArea_t* ba = ( frame != NULL && job.bounceIndex >= 0 && job.bounceIndex < frame->numAreas ) ? &frame->areas[job.bounceIndex] : NULL;
+	if( ba != NULL && ba->numProbes == 0 )
+	{
+		ba = NULL;
+	}
+	if( ba == NULL && area.bounceTiles.Num() == 0 )
+	{
+		return false;
+	}
+	if( ba != NULL && !wroteLive && area.bounceStamp == frame->stamp )
+	{
+		return false;
+	}
+	if( !R_BounceGpuReady() )
+	{
+		return false;
+	}
+	// the merge: the points' probes with their masks, the old bounce tiles with none
+	static idList<int, TAG_RENDER> tiles;
+	static idList<uint64, TAG_RENDER> masks;
+	tiles.SetNum( 0 );
+	masks.SetNum( 0 );
+	const int numNow = ( ba != NULL ) ? ba->numProbes : 0;
+	int i = 0;
+	int j = 0;
+	while( i < numNow || j < area.bounceTiles.Num() )
+	{
+		if( j >= area.bounceTiles.Num() || ( i < numNow && ba->probes[i] <= area.bounceTiles[j] ) )
+		{
+			if( j < area.bounceTiles.Num() && ba->probes[i] == area.bounceTiles[j] )
+			{
+				j++;
+			}
+			tiles.Append( ba->probes[i] );
+			masks.Append( ba->masks[i] );
+			i++;
+		}
+		else
+		{
+			tiles.Append( area.bounceTiles[j++] );
+			masks.Append( 0 );
+		}
+	}
+	if( tileCursor + tiles.Num() > BOUNCE_MAX_TILES )
+	{
+		common->Warning( "bounce light: more than %i tiles in one command; area %i's bounce is left out this frame", BOUNCE_MAX_TILES, area.areaNum );
+		return false;		// its tiles keep what they hold, bounceTiles unchanged: given back at a later pass
+	}
+	const LightGrid& grid = world->portalAreas[area.areaNum].lightGrid;
+	const int b0 = grid.lightGridBounds[0];
+	const int b1 = grid.lightGridBounds[1];
+	idTempArray<uint32> words( tiles.Num() * 12 );
+	for( int t = 0; t < tiles.Num(); t++ )
+	{
+		const int probe = tiles[t];
+		int first = 0;
+		int count = 0;
+		R_BounceProbeTerms( area, probe, first, count );
+		const idVec3& o = grid.lightGridPoints[probe].origin;
+		uint32* w = &words[t * 12];
+		w[0] = ( uint32 )( ( probe % b0 + ( probe / ( b0 * b1 ) ) * b0 ) * LIGHTSETS_TILE );		// R_LightSetsAreaUpload's place
+		w[1] = ( uint32 )( ( ( probe / b0 ) % b1 ) * LIGHTSETS_TILE );
+		w[2] = ( uint32 )first;
+		w[3] = ( uint32 )count;
+		memcpy( &w[4], &o.x, 4 );
+		memcpy( &w[5], &o.y, 4 );
+		memcpy( &w[6], &o.z, 4 );
+		w[7] = 0;
+		w[8] = ( uint32 )( masks[t] & 0xffffffffu );
+		w[9] = ( uint32 )( masks[t] >> 32 );
+		w[10] = 0;
+		w[11] = 0;
+	}
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	if( !area.bounceBindings )
+	{
+		nvrhi::BindingSetDesc setDesc;
+		setDesc.bindings =
+		{
+			nvrhi::BindingSetItem::PushConstants( 0, sizeof( bounceConstants_t ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, base->GetTextureHandle() ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, lsGpu.bounceTileBuffer ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, area.termBuffer ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 3, area.weightBuffer ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 4, lsGpu.dirBuffer ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 5, lsGpu.bouncePointBuffer ),
+			nvrhi::BindingSetItem::Texture_UAV( 0, area.live->GetTextureHandle() )
+		};
+		area.bounceBindings = device->createBindingSet( setDesc, lsGpu.bounceLayout );
+		if( !area.bounceBindings )
+		{
+			common->Warning( "bounce light: area %i's binding set could not be made; its bounce is left out", area.areaNum );
+			return false;
+		}
+	}
+	if( !timing )
+	{
+		// the frame's bounce passes timed together ( the first command's first pass to the last ): a free timer of the ring
+		for( int k = 0; k < 4 && !timing; k++ )
+		{
+			const int q = ( lsGpu.bounceTimerNext + k ) & 3;
+			if( lsGpu.bounceTimers[q] && !lsGpu.bounceTimerBusy[q] )
+			{
+				commandList->beginTimerQuery( lsGpu.bounceTimers[q] );
+				lsGpu.bounceTimerBusy[q] = true;
+				lsGpu.bounceTimerNext = q;
+				timing = true;
+			}
+		}
+	}
+	if( !pointsUp && frame != NULL && frame->numPoints > 0 )
+	{
+		commandList->writeBuffer( lsGpu.bouncePointBuffer, frame->points, Min( frame->numPoints, BOUNCE_MAX_POINTS ) * sizeof( bouncePoint_t ) );
+		pointsUp = true;
+	}
+	commandList->writeBuffer( lsGpu.bounceTileBuffer, words.Ptr(), tiles.Num() * 48, tileCursor * 48 );
+	if( wroteLive )
+	{
+		nvrhi::utils::TextureUavBarrier( commandList, area.live->GetTextureHandle() );
+	}
+	nvrhi::ComputeState state;
+	state.pipeline = lsGpu.bouncePipelines[( area.live->GetUsage() == TD_R11G11B10F ) ? 1 : 0];
+	state.bindings = { area.bounceBindings };
+	commandList->setComputeState( state );
+	bounceConstants_t constants;
+	memset( &constants, 0, sizeof( constants ) );
+	constants.firstTile = ( uint32 )tileCursor;
+	constants.firstPoint = ( ba != NULL ) ? ( uint32 )ba->firstPoint : 0;
+	constants.numPoints = ( ba != NULL ) ? ( uint32 )ba->numPoints : 0;
+	constants.reach = r_bounceReach.GetFloat();
+	constants.minDistance = 32.0f;
+	commandList->setPushConstants( &constants, sizeof( constants ) );
+	commandList->dispatch( tiles.Num(), 1, 1 );
+	tileCursor += tiles.Num();
+	// what the atlas holds now
+	area.bounceTiles.SetNum( numNow );
+	for( int k = 0; k < numNow; k++ )
+	{
+		area.bounceTiles[k] = ba->probes[k];
+	}
+	area.bounceStamp = ( ba != NULL ) ? frame->stamp : 0;
+	if( ba != NULL )
+	{
+		area.bounceLastFrame = frame->stamp;
+	}
+	if( r_lightSetsShowMix.GetBool() )
+	{
+		common->Printf( "bounce light: area %i, %i tiles ( %i reached now ), %i points\n", area.areaNum, tiles.Num(), numNow, ( ba != NULL ) ? ba->numPoints : 0 );
+	}
+	return true;
+}
+
+// the GPU timers that have finished, into the ring ( the back end, each command with bounce work )
+static void R_BounceGpuCollect()
+{
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	for( int q = 0; q < 4; q++ )
+	{
+		if( lsGpu.bounceTimerBusy[q] && lsGpu.bounceTimers[q] && device->pollTimerQuery( lsGpu.bounceTimers[q] ) )
+		{
+			const float seconds = device->getTimerQueryTime( lsGpu.bounceTimers[q] );
+			bounceGpuTimes.us[bounceGpuTimes.count % BOUNCE_GPU_FRAMES] = idMath::Ftoi( seconds * 1000000.0f );
+			bounceGpuTimes.count++;
+			device->resetTimerQuery( lsGpu.bounceTimers[q] );
+			lsGpu.bounceTimerBusy[q] = false;
+		}
+	}
+}
+
+/*
+==================
+R_LightSetsEnsureWorld
+==================
+*/
+void R_LightSetsEnsureWorld( idRenderWorldLocal* world )
+{
+	if( world == NULL )
+	{
+		return;
+	}
+	lightSetsWorld_t* lsw = world->lightSets;
+	if( lsw == NULL )
+	{
+		lsw = R_LightSetsMake( world );
+	}
+	for( int a = 0; a < lsw->areas.Num() && a < world->NumAreas(); a++ )
+	{
+		lightSetArea_t& area = lsw->areas[a];
+		if( world->portalAreas[a].lightGrid.lightGridPoints.Num() == 0 )
+		{
+			continue;
+		}
+		for( int f = 0; f < 2; f++ )
+		{
+			if( area.liveImages[f] == NULL )
+			{
+				area.liveImages[f] = new idImage( va( "_lightSetsLive%i%s", area.areaNum, f ? "_packed" : "" ) );		// as R_LightSetsAreaUpload's
+				area.liveImages[f]->DeferredPurgeImage();
+			}
+		}
+	}
 }
 
 /*
@@ -1941,6 +2461,26 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		R_LightSetsReleaseWorld( world );
 		return false;
 	}
+	// ---- TRACK J ( WP-J30 ): what the view's words give back, over every area, not only the view's ( Neon's design read 6 ):
+	// without the bounce ( r_bounceLights 0, the grid off, a bake's view ) every area that holds bounce and every copy of an area
+	// without sets; without the sets ( r_lightSets 0 ) the copies that hold no bounce, as J29 gave them back; with the bounce, a copy
+	// of an area without sets BOUNCE_IDLE_FRAMES after its last point ----
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		lightSetArea_t& area = lsw->areas[a];
+		if( !area.liveMade )
+		{
+			continue;
+		}
+		const bool noSets = area.sets.Num() == 0;
+		if( ( !cmd->bounceLive && ( area.bounceTiles.Num() > 0 || noSets ) ) ||
+				( !cmd->setsLive && !noSets && area.bounceTiles.Num() == 0 ) ||
+				( cmd->bounce != NULL && noSets && area.bounceTiles.Num() == 0 && cmd->bounce->stamp - area.bounceLastFrame > BOUNCE_IDLE_FRAMES ) )
+		{
+			R_LightSetsReleaseArea( world, area );
+		}
+	}
+	// ---- END TRACK J ----
 	if( cmd->numJobs == 0 )
 	{
 		return false;
@@ -1961,9 +2501,13 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		touched = true;
 	}
 	bool marked = false;
+	int bounceTileCursor = 0;		// TRACK J ( WP-J30 ): the command's tiles so far in the tile buffer
+	bool bouncePointsUp = false;	// the frame's points written into the point buffer by this command
+	bool bounceTiming = false;		// a GPU timer runs round this command's bounce passes
 	for( int j = 0; j < cmd->numJobs; j++ )
 	{
 		const lightSetsJob_t& job = cmd->jobs[j];
+		bool wroteLive = false;		// TRACK J ( WP-J30 ): the fill or the mix wrote the live atlas in this job
 		lightSetArea_t& area = lsw->areas[job.areaNum];
 		LightGrid& grid = world->portalAreas[area.areaNum].lightGrid;
 		grid.liveIrradianceImage = NULL;		// the baked atlas until this job is done
@@ -1978,7 +2522,11 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		}
 		// every weight 0: the baked atlas in the full form, which its copy equals; in the half form only where no set varies
 		// ( the form made here: a device without the half form draws baked as the full form does, Neon's read of the fixes 8 )
-		const bool drawBaked = job.baked && ( usage == TD_RGBA16F || !job.varies );
+		// TRACK J ( WP-J30 ): an area with this frame's points is drawn live ( its copy holds them ); r_lightSets 0 draws the
+		// baked atlas where no bounce is, whatever the form ( J29's switch: the baked atlas ). A baked area keeps its bounce tiles
+		// until it is next drawn live: the bounce pass gives them back then, after the mix ( Neon's design read 3 )
+		const bool hasPoints = cmd->bounce != NULL && job.bounceIndex >= 0 && job.bounceIndex < cmd->bounce->numAreas && cmd->bounce->areas[job.bounceIndex].numProbes > 0;
+		const bool drawBaked = job.baked && ( usage == TD_RGBA16F || !job.varies || !cmd->setsLive ) && !hasPoints;
 		if( area.gpuFailed || job.numWeights != area.sets.Num() || drawBaked )		// baked: decision 38 ( a ), every weight 0
 		{
 			if( r_lightSetsShowMix.GetInteger() >= 2 )
@@ -2047,7 +2595,10 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 				commandList->beginMarker( "LightSets" );
 				marked = true;
 			}
-			commandList->writeBuffer( area.weightBuffer, job.weights, job.numWeights * sizeof( idVec4 ) );
+			if( job.numWeights > 0 )		// TRACK J ( WP-J30 ): an area without sets has none ( no zero-size write )
+			{
+				commandList->writeBuffer( area.weightBuffer, job.weights, job.numWeights * sizeof( idVec4 ) );
+			}
 			nvrhi::ComputeState state;
 			state.bindings = { area.bindings };
 			const int packedIndex = ( area.live->GetUsage() == TD_R11G11B10F ) ? 2 : 0;
@@ -2056,6 +2607,10 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 				state.pipeline = lsGpu.pipelines[packedIndex + 1];
 				commandList->setComputeState( state );
 				commandList->dispatch( res.x / LIGHTSETS_TILE, res.y / LIGHTSETS_TILE, 1 );
+				wroteLive = true;		// TRACK J ( WP-J30 )
+				area.bounceTiles.Clear();		// the fill wrote every tile from the baked atlas
+				area.bounceStamp = 0;
+				area.bounceBindings = nullptr;	// it may hold the baked atlas it was filled from before
 			}
 			if( area.numTiles > 0 )
 			{
@@ -2069,6 +2624,7 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 				state.pipeline = lsGpu.pipelines[packedIndex];
 				commandList->setComputeState( state );
 				commandList->dispatch( area.numTiles, 1, 1 );
+				wroteLive = true;		// TRACK J ( WP-J30 )
 			}
 			area.gpuApplied.SetNum( job.numWeights );
 			for( int k = 0; k < job.numWeights; k++ )
@@ -2081,6 +2637,16 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 				common->Printf( "light sets: area %i %s%i tiles, %i sets\n", area.areaNum, fill ? "filled, " : "", area.numTiles, job.numWeights );
 			}
 		}
+		// ---- TRACK J ( WP-J30 ): the bounce pass, in a command made after this frame's cast ( one made before it, a portal sky's,
+		// leaves the bounce tiles as they are: last frame's, as J29's views drawn earlier see last frame's weights ) ----
+		if( cmd->bounce != NULL )
+		{
+			if( R_BounceWriteArea( world, area, base, cmd, job, commandList, wroteLive, bounceTileCursor, bouncePointsUp, bounceTiming ) )
+			{
+				touched = true;
+			}
+		}
+		// ---- END TRACK J ----
 		grid.liveIrradianceImage = area.live;
 		if( r_lightSetsShowMix.GetInteger() >= 2 )
 		{
@@ -2092,6 +2658,17 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 	{
 		commandList->endMarker();
 	}
+	// ---- TRACK J ( WP-J30 ): the bounce passes' timer ----
+	if( bounceTiming )
+	{
+		commandList->endTimerQuery( lsGpu.bounceTimers[lsGpu.bounceTimerNext] );
+		lsGpu.bounceTimerNext = ( lsGpu.bounceTimerNext + 1 ) & 3;
+	}
+	if( lsGpu.bounceState > 0 )
+	{
+		R_BounceGpuCollect();
+	}
+	// ---- END TRACK J ----
 	return touched || marked;
 }
 
