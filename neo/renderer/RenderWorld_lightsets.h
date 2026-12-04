@@ -143,6 +143,7 @@ struct lightSetsCommand_t
 	int					stamp;			// the front end's: the view's weighing stamp ( R_LightSetsEmit adds the areas its surfaces draw from )
 	int					numJobs;
 	lightSetsJob_t*		jobs;
+	byte*				marks;			// the front end's: one byte an area, 1 = it has its job ( review Opus 6: no walk of the jobs ); NULL on the back end
 };
 
 // in R_RenderView right after the area flood: the weights of the sets that reach an area this view sees ( frame memory );

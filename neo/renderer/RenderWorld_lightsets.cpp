@@ -172,6 +172,26 @@ static void R_LightSetsReleaseWorld( idRenderWorldLocal* world )
 	}
 }
 
+// the back end, where it takes the light grid's reload flag ( RenderBackend_NVRHI.cpp CheckCVars; review Opus 8, Neon 5 b ):
+// every world's areas let go of the baked atlas they were filled from and of their binding set, which holds it; an area not
+// seen since a reloadImages or a bake's reload kept the old texture until it was seen again. Each fills again at its next view
+void R_LightSetsDropBaseReferences()
+{
+	for( int i = 0; i < tr.worlds.Num(); i++ )
+	{
+		lightSetsWorld_t* lsw = ( tr.worlds[i] != NULL ) ? tr.worlds[i]->lightSets : NULL;
+		if( lsw == NULL )
+		{
+			continue;
+		}
+		for( int a = 0; a < lsw->areas.Num(); a++ )
+		{
+			lsw->areas[a].bindings = nullptr;
+			lsw->areas[a].filledBase = nullptr;
+		}
+	}
+}
+
 // idRenderSystemLocal::Shutdown, first: every world's atlases and buffers given back while the worlds are listed and the images
 // and the device live ( Neon's fix check 1: Clear() empties tr.worlds before the back end's Shutdown )
 void R_LightSetsShutdownWorlds()
@@ -327,11 +347,17 @@ void R_LightSetsCollect( idRenderWorldLocal* world, const renderView_t& view, li
 		const int key = light->parms.bounceSet;
 		bool setLight = enabled && key != 0 && light->parms.allowLightInViewID == 0 && !light->lightShader->IsFogLight() && !light->lightShader->IsBlendLight();
 		// a light black at its reference strength ( "1 - table", a stage whose condition fails at 1 ) cannot be weighed: it stays
-		// in the base, baked at the moment as before; the run time leaves it out of its set alike ( R_LightSetsRebuildLights )
-		if( setLight && R_LightSetsMax3( R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, regs ) ) < 0.001f )
+		// in the base, baked at the moment as before; so does one whose reference colour is not finite ( review Opus 7: it was
+		// written as "inf" or "nan" and the next load stopped )
+		idVec3 reference( 0.0f, 0.0f, 0.0f );
+		if( setLight )
 		{
-			setLight = false;
-			blackReference++;
+			reference = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, regs );
+			if( !R_LightSetsUsableReference( reference ) )
+			{
+				setLight = false;
+				blackReference++;
+			}
 		}
 		if( !setLight )
 		{
@@ -361,7 +387,7 @@ void R_LightSetsCollect( idRenderWorldLocal* world, const renderView_t& view, li
 		lightSetMember_t& member = set.members.Alloc();		// J29 review, Opus 1: the light as the file lists it
 		member.id = light->parms.bounceId;
 		member.origin = light->parms.origin;
-		set.refSum += R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, regs );		// J29 review 3
+		set.refSum += reference;		// J29 review 3
 		setLights++;
 
 		// the reach: the light's bounds grown, its areas and their portal neighbours ( closed or open: a door may open )
@@ -398,7 +424,7 @@ void R_LightSetsCollect( idRenderWorldLocal* world, const renderView_t& view, li
 	{
 		bake.sets[s].areas.SortWithTemplate( idSort_QuickDefault<int>() );
 	}
-	common->Printf( "light sets: %i sets of %i lights; %i lights in the base ( %i keyed but black at their reference strength )\n", bake.sets.Num(), setLights, bake.baseLights.Num(), blackReference );
+	common->Printf( "light sets: %i sets of %i lights; %i lights in the base ( %i keyed but black or not finite at their reference strength )\n", bake.sets.Num(), setLights, bake.baseLights.Num(), blackReference );
 }
 
 bool R_LightSetsPassBegin( idRenderWorldLocal* world, const lightSetBake_t& bake, int set, lightSetPass_t& pass )
@@ -421,7 +447,7 @@ bool R_LightSetsPassBegin( idRenderWorldLocal* world, const lightSetBake_t& bake
 		const int a = s.areas[i];
 		const LightGrid& grid = world->portalAreas[a].lightGrid;
 		const int num = grid.lightGridPoints.Num();
-		if( num == 0 )
+		if( num <= 0 )		// ( <= : GCC's bound warning on the memset below )
 		{
 			continue;
 		}
@@ -587,6 +613,9 @@ public:
 static void R_LightSetsFileName( idStr& name, const char* baseName, int area )
 {
 	name.Format( "env/%s/area%i_sets.bin", baseName, area );
+	// lower-cased as the atlases are ( review Opus 2: the file system folds the case of a file's name, never of a folder's, so a
+	// map loaded under another case found its atlases and not its sets files )
+	R_BakeImageName( name );
 }
 
 // the checksum of the set table a sets file was written for ( each set's key and light count, in order ): a sets file of
@@ -805,8 +834,8 @@ void R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bak
 		idFileLocal fp( fileSystem->OpenFileWrite( name.c_str(), "fs_basepath" ) );
 		if( fp == NULL )
 		{
-			common->Warning( "light sets: could not write %s", name.c_str() );
-			continue;
+			// review Qwen B4: the bake stops before any atlas or the .lightgrid is written, not with the old file left beside them
+			common->Error( "light sets: could not write %s; the bake stops ( no atlas and no .lightgrid written )", name.c_str() );
 		}
 		fp->WriteBig( LIGHTSETS_FILE_MAGIC );
 		fp->WriteBig( LIGHTSETS_FILE_VERSION );
@@ -1100,10 +1129,12 @@ void R_LightSetsLoadTerms( idRenderWorldLocal* world )
 		file->ReadBig( fileCRC );
 		file->ReadBig( num );
 		const int numPoints = world->portalAreas[a].lightGrid.lightGridPoints.Num();
+		const int* gridBounds = world->portalAreas[a].lightGrid.lightGridBounds;
 		// J29 review 4: the sizes in 64 bits, the file's length exact ( a short file left terms of zeros ), and the set table
 		// the file was written for the one the .lightgrid holds ( a sets file of another bake would fit other sets )
 		if( magic != LIGHTSETS_FILE_MAGIC || version != LIGHTSETS_FILE_VERSION || areaNum != a || num < 0 || ( int64 )num > ( int64 )numPoints * lsw->sets.Num() ||
-				( int64 )file->Length() != LIGHTSETS_FILE_HEADER + ( int64 )num * LIGHTSETS_FILE_TERM )
+				( int64 )file->Length() != LIGHTSETS_FILE_HEADER + ( int64 )num * LIGHTSETS_FILE_TERM ||
+				( int64 )gridBounds[0] * gridBounds[1] * gridBounds[2] != numPoints )		// review Qwen B1: a probe placed by the grid's bounds
 		{
 			common->Warning( "%s is not a light sets file of area %i ( or is cut short ); its sets are left out", name.c_str(), a );
 			continue;
@@ -1543,10 +1574,13 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 	cmd->stamp = 0;
 	cmd->numJobs = 0;
 	cmd->jobs = NULL;
+	cmd->marks = NULL;
 	if( !cmd->live )
 	{
 		return cmd;		// the back end gives the live atlases back and draws the baked ones ( review 10 a )
 	}
+	cmd->marks = ( byte* )R_FrameAlloc( lsw->areas.Num(), FRAME_ALLOC_DRAW_COMMAND );
+	memset( cmd->marks, 0, lsw->areas.Num() );
 	const renderView_t& view = viewDef->renderView;
 	if( lsw->lightsDirty )
 	{
@@ -1570,18 +1604,13 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 // the job of one area: its sets' weights now ( each set weighed once a view )
 static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw, lightSetArea_t& area, const renderView_t& view, lightSetsCommand_t* cmd )
 {
-	// once an area a view, within the list's room ( a subview's weighing between a view's two calls changes no job of it )
-	if( cmd->numJobs >= lsw->areasWithSets.Num() )
+	// once an area a view, within the list's room ( a subview's weighing between a view's two calls changes no job of it ); the
+	// command's byte an area says which have theirs ( review Opus 6 )
+	if( cmd->numJobs >= lsw->areasWithSets.Num() || cmd->marks[area.areaNum] != 0 )
 	{
 		return;
 	}
-	for( int j = 0; j < cmd->numJobs; j++ )
-	{
-		if( cmd->jobs[j].areaNum == area.areaNum )
-		{
-			return;
-		}
-	}
+	cmd->marks[area.areaNum] = 1;
 	{
 		idList<float, TAG_RENDER>& regs = lsw->regs;
 		const int stamp = cmd->stamp;
@@ -1614,7 +1643,7 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 	lightSetsCommand_t* p = const_cast<lightSetsCommand_t*>( prepared );
 	idRenderWorldLocal* world = p->world;
 	lightSetsWorld_t* lsw = world->lightSets;
-	if( p->live && lsw != NULL && lsw->generation == p->generation && tr.viewDef != NULL && p->jobs != NULL )
+	if( p->live && lsw != NULL && lsw->generation == p->generation && tr.viewDef != NULL && p->jobs != NULL && p->marks != NULL )
 	{
 		const portalArea_t* last = NULL;
 		for( int i = 0; i < tr.viewDef->numDrawSurfs; i++ )
@@ -1625,7 +1654,7 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 				continue;
 			}
 			last = a;
-			if( a->areaNum >= 0 && a->areaNum < lsw->areas.Num() && lsw->areas[a->areaNum].terms.Num() > 0 )
+			if( a->areaNum >= 0 && a->areaNum < lsw->areas.Num() && p->marks[a->areaNum] == 0 && lsw->areas[a->areaNum].terms.Num() > 0 )
 			{
 				R_LightSetsAddJob( world, lsw, lsw->areas[a->areaNum], tr.viewDef->renderView, p );
 			}
@@ -1640,6 +1669,7 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 	cmd->stamp = p->stamp;
 	cmd->numJobs = p->numJobs;
 	cmd->jobs = p->jobs;
+	cmd->marks = NULL;		// the front end's alone
 }
 
 /*
@@ -1710,7 +1740,8 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			continue;
 		}
 		const idVec2i res = base->GetUploadResolution();
-		if( res.x <= 0 || res.y <= 0 || ( res.x % LIGHTSETS_TILE ) != 0 || ( res.y % LIGHTSETS_TILE ) != 0 )
+		if( res.x <= 0 || res.y <= 0 || ( res.x % LIGHTSETS_TILE ) != 0 || ( res.y % LIGHTSETS_TILE ) != 0 ||
+				res.x < grid.lightGridBounds[0] * grid.lightGridBounds[2] * LIGHTSETS_TILE || res.y < grid.lightGridBounds[1] * LIGHTSETS_TILE )	// review Opus 12: every tile inside
 		{
 			common->Warning( "light sets: area %i's atlas is %i x %i, not whole tiles; its baked atlas is drawn", area.areaNum, res.x, res.y );
 			area.gpuFailed = true;
@@ -1956,6 +1987,11 @@ CONSOLE_COMMAND( lightSetsDump, "test: writes area N's live light-grid atlas as 
 	sdesc.debugName = "LightSets Dump";
 	nvrhi::StagingTextureHandle staging = device->createStagingTexture( sdesc, nvrhi::CpuAccessMode::Read );
 	nvrhi::CommandListHandle cl = device->createCommandList();
+	if( !staging || !cl )		// review Qwen D2
+	{
+		common->Printf( "lightSetsDump: no staging texture or command list\n" );
+		return;
+	}
 	cl->open();
 	cl->copyTexture( staging, nvrhi::TextureSlice(), tex, nvrhi::TextureSlice() );
 	cl->close();

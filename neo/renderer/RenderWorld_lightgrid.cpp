@@ -2202,6 +2202,8 @@ idStr R_BakeMoment( const renderView_t& view )
 		R_BakeMomentFloats( lightCrc, &p.emitter.size, 14 );
 		const int emitterBools[2] = { p.emitter.enabled ? 1 : 0, p.emitter.energyClamp ? 1 : 0 };
 		CRC32_UpdateChecksum( lightCrc, emitterBools, sizeof( emitterBools ) );
+		const int bounceInts[2] = { p.bounceSet, p.bounceId };		// TRACK J ( WP-J29, review Opus 12 ): a light's set and identity
+		CRC32_UpdateChecksum( lightCrc, bounceInts, sizeof( bounceInts ) );
 		const idMaterial* shader = ldef->lightShader;
 		if( shader != NULL )
 		{
@@ -3857,6 +3859,13 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J29 ): the bounces of one pass: the base ( setPass NULL, as before ) or one light set's ----
 	int storeCapacity = totalProcessedProbes;
+	// review Opus 3: the base pass's last atlases by area, held while sets are baked ( written with the sets files )
+	idList<idList<halfFloat_t, TAG_RENDER>, TAG_RENDER> heldAtlases;
+	idStrList heldNames;
+	idList<idVec2i, TAG_RENDER> heldSizes;
+	heldAtlases.SetNum( tr.primaryWorld->NumAreas() );
+	heldNames.SetNum( tr.primaryWorld->NumAreas() );
+	heldSizes.SetNum( tr.primaryWorld->NumAreas() );
 	auto runBounces = [&]( lightSetPass_t* setPass )
 	{
 	if( setPass != NULL )
@@ -3904,6 +3913,16 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			portalArea_t* area = &tr.primaryWorld->portalAreas[a];
 
+			// ---- TRACK J ( WP-J29, review Opus 4 ): a light set's pass skips an area out of its reach first, and sets up no grid:
+			// its masks index the points the base pass's last sweep left, which every sweep gives again ( 489 sweeps of the
+			// whole map on mc_underground's sets, each printing four lines an area ) ----
+			if( setPass != NULL && ( a >= setPass->counts.Num() || setPass->counts[a] == 0 ) )
+			{
+				continue;
+			}
+			if( setPass == NULL )
+			{
+			// ---- END TRACK J ----
 			area->lightGrid.SetupLightGrid( area->globalBounds, tr.primaryWorld->mapName, tr.primaryWorld, areaGridSizes[a], a, tr.primaryWorld->NumAreas(), areaGridLimits[a], true );
 			// ---- TRACK J ( WP-J33 ): rayValid's marks hold every bounce ( SetupLightGrid validates the points again ) ----
 			if( useRays )
@@ -3917,6 +3936,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				}
 			}
 			// ---- END TRACK J ----
+			}	// TRACK J ( WP-J29 ): no setup in a set's pass
 
 			stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );	//puncho - concurrency TB0
 
@@ -4384,7 +4404,16 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			// ( prevBounceAtlases ), not from the file or the loaded atlas, so its intermediate bounces write no file and
 			// reload nothing ( rayBounceBC6H reads the loaded atlas: it keeps both ); the last bounce writes as before
 			const bool rayIntermediate = ( useRays && !rayBounceBC6H && bounce + 1 < bounces ) || setPass != NULL;	// TRACK J ( WP-J29 ): a set's pass writes no atlas
-			if( !rayIntermediate )
+			// ---- TRACK J ( WP-J29, review Opus 3 ): with light sets the base's last atlases are held and written after the last
+			// set pass, with the sets files and the .lightgrid: a stop in a set pass leaves the bake before whole ----
+			if( !rayIntermediate && setBake.sets.Num() > 0 )
+			{
+				heldAtlases[a].SetNum( atlasWidth * atlasHeight * 3 );
+				memcpy( heldAtlases[a].Ptr(), irradianceAtlas.Ptr(), heldAtlases[a].Num() * sizeof( halfFloat_t ) );
+				heldNames[a] = filename;
+				heldSizes[a].Set( atlasWidth, atlasHeight );
+			}
+			else if( !rayIntermediate )		// ---- END TRACK J ----
 			{
 				R_WriteEXR( filename.c_str(), irradianceAtlas.Ptr(), 3, atlasWidth, atlasHeight, "fs_basepath" );
 			}
@@ -4393,7 +4422,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			// the image cache takes a cached atlas whose recorded source time equals the new file's to the second, so the
 			// next bounce of a small map ( a bounce in a second or two ) reloaded the atlas the bounce before had read and
 			// bounce 3 repeated bounce 2. The cached copy goes, so the reload below reads this bounce's file
-			if( !rayIntermediate && area->lightGrid.irradianceImage != NULL )
+			if( !rayIntermediate && setBake.sets.Num() == 0 && area->lightGrid.irradianceImage != NULL )	// TRACK J ( WP-J29 ): held ones at the write
 			{
 				idStr cacheName = area->lightGrid.irradianceImage->GetName();
 				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
@@ -4415,7 +4444,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		// ---- TRACK J ( WP-J28 ) ----
 		// the atlases were just written: reload every one of them, not only the ones that are not loaded yet
 		// ( WP-J33 review stage 1, Neon N7: not after a ray bake's intermediate bounce, which wrote none )
-		if( !( useRays && !rayBounceBC6H && bounce + 1 < bounces ) && setPass == NULL )	// TRACK J ( WP-J29 ): nor reloads any
+		if( !( useRays && !rayBounceBC6H && bounce + 1 < bounces ) && setPass == NULL && setBake.sets.Num() == 0 )	// TRACK J ( WP-J29 ): nor reloads any; with sets after them ( Opus 3 )
 		{
 			tr.primaryWorld->LoadLightGridImages( true );
 		}
@@ -4469,8 +4498,31 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			R_LightSetsPassEnd( setBake, s, pass );
 		}
 		R_RayBakeBounce0Store( 0 );
+		bounce0Store = NULL;		// review Qwen A4: the store just freed
 		common->Printf( "light sets: %i sets baked in %5.1f seconds\n", setBake.sets.Num(), ( Sys_Milliseconds() - setStart ) * 0.001f );
+		// review Opus 3: the files together after the last set pass, the sets files first ( one that cannot be written stops the
+		// bake before any atlas, review Qwen B4 ), then the base's atlases, then the .lightgrid below
 		R_LightSetsWriteFiles( tr.primaryWorld, setBake, baseName.c_str() );
+		for( int a = 0; a < heldAtlases.Num(); a++ )
+		{
+			if( heldAtlases[a].Num() == 0 )
+			{
+				continue;
+			}
+			R_WriteEXR( heldNames[a].c_str(), heldAtlases[a].Ptr(), 3, heldSizes[a].x, heldSizes[a].y, "fs_basepath" );
+			heldAtlases[a].Clear();
+			// the image cache of the atlas before goes, so the reload reads this file ( WP-J28's reason, above )
+			const idImage* image = tr.primaryWorld->portalAreas[a].lightGrid.irradianceImage;
+			if( image != NULL )
+			{
+				idStr cacheName = image->GetName();
+				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
+				idStr cacheFile;
+				idBinaryImage::GetGeneratedFileName( cacheFile, cacheName.c_str() );
+				fileSystem->RemoveFile( cacheFile.c_str() );
+			}
+		}
+		tr.primaryWorld->LoadLightGridImages( true );
 	}
 	else
 	{

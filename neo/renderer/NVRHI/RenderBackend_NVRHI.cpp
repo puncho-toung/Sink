@@ -3342,6 +3342,10 @@ void idRenderBackend::CheckCVars()
 	if( R_TakeLightGridReloadFlag() )
 	{
 		bindingCache.Clear();
+		// WP-J29 ( review Opus 8, Neon 5 b ): the light sets' areas drop the baked atlas they were filled from and its binding
+		// set too ( an area not seen since kept the old texture ); the next view of each fills it again
+		extern void R_LightSetsDropBaseReferences();
+		R_LightSetsDropBaseReferences();
 	}
 	// ---- END TRACK J ----
 	// anisotropic filtering ( the System Options panel's Texture Filtering row, the owner's word 2026-11-28 ): read where an
