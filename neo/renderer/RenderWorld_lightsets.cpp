@@ -181,6 +181,7 @@ static struct lightSetsGpu_t
 	nvrhi::TimerQueryHandle			bounceTimers[4];		// the bounce passes' GPU time, a ring ( bounceTimes )
 	int								bounceTimerNext;
 	bool							bounceTimerBusy[4];
+	int								bounceTimerFrame[4];	// tr.frameCount at its end: read two frames later ( submitted by then )
 	// ---- END TRACK J ----
 } lsGpu;
 
@@ -2384,7 +2385,8 @@ static void R_BounceGpuCollect()
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	for( int q = 0; q < 4; q++ )
 	{
-		if( lsGpu.bounceTimerBusy[q] && lsGpu.bounceTimers[q] && device->pollTimerQuery( lsGpu.bounceTimers[q] ) )
+		// only a timer ended two frames ago or more: its command list was submitted ( validation level 2: an unsubmitted query read )
+		if( lsGpu.bounceTimerBusy[q] && lsGpu.bounceTimers[q] && tr.frameCount - lsGpu.bounceTimerFrame[q] >= 2 && device->pollTimerQuery( lsGpu.bounceTimers[q] ) )
 		{
 			const float seconds = device->getTimerQueryTime( lsGpu.bounceTimers[q] );
 			bounceGpuTimes.us[bounceGpuTimes.count % BOUNCE_GPU_FRAMES] = idMath::Ftoi( seconds * 1000000.0f );
@@ -2662,6 +2664,7 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 	if( bounceTiming )
 	{
 		commandList->endTimerQuery( lsGpu.bounceTimers[lsGpu.bounceTimerNext] );
+		lsGpu.bounceTimerFrame[lsGpu.bounceTimerNext] = tr.frameCount;
 		lsGpu.bounceTimerNext = ( lsGpu.bounceTimerNext + 1 ) & 3;
 	}
 	if( lsGpu.bounceState > 0 )
