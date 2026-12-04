@@ -484,12 +484,45 @@ static int R_BounceClipPolygon( const idVec3* in, int n, const idVec3& normal, f
 	return m;
 }
 
-// over the convex polygon v[0 .. n) on a plane of the given normal: flux += the sum of lit x cos x dA, cos the angle at the point
-// between the normal and the light, litArea += the area where lit is not 0; its fan's triangles each cut in four at their edges'
-// middles, each quarter sampled at its centroid
-static void R_BouncePolygonFlux( const idVec3* v, int n, const idVec3& normal, const idVec3& lightAt, bounceLitFunc_t lit, const void* context,
+// the exact integral of cos over the convex polygon v[0 .. n) ( counter-clockwise about normal ) on a plane height above lightAt: height
+// times the integral of 1 / | q - lightAt | dA, a log and two arctangents an edge ( Wilton et al., 1984, the potential of a uniform
+// polygon ). R + l is taken as ( R^2 - l^2 ) / ( R - l ) where l < 0: a light near the plane would cancel it away in float
+static float R_BouncePolygonCosine( const idVec3* v, int n, const idVec3& normal, const idVec3& lightAt, float height )
+{
+	const idVec3 foot = lightAt - normal * height;
+	const float h2 = height * height;
+	float sum = 0.0f;
+	for( int i = 0; i < n; i++ )
+	{
+		const idVec3 a = v[i] - foot;
+		const idVec3 b = v[( i + 1 ) % n] - foot;
+		idVec3 l = b - a;
+		if( l.Normalize() < 1e-4f )
+		{
+			continue;
+		}
+		const idVec3 u = l.Cross( normal );		// the edge's outward normal in the plane
+		const float t0 = a * u;
+		const float lm = a * l;
+		const float lp = b * l;
+		const float r0 = t0 * t0 + h2;
+		const float rm = idMath::Sqrt( lm * lm + r0 );
+		const float rp = idMath::Sqrt( lp * lp + r0 );
+		const float em = ( lm >= 0.0f ) ? rm + lm : r0 / ( rm - lm );
+		const float ep = ( lp >= 0.0f ) ? rp + lp : r0 / ( rp - lp );
+		sum += t0 * idMath::Log( ep / em ) - height * ( idMath::ATan( t0 * lp / ( r0 + height * rp ) ) - idMath::ATan( t0 * lm / ( r0 + height * rm ) ) );
+	}
+	return height * sum;
+}
+
+// over the convex polygon v[0 .. n) on a plane of the given normal, height above lightAt: flux += the sum of lit x cos x dA, cos the
+// angle at the point between the normal and the light, litArea += the area where lit is not 0. The cosine's integral is exact
+// ( R_BouncePolygonCosine ); lit is its cos-weighted mean over the fan's triangles each cut in four, sampled at the quarters' centroids
+static void R_BouncePolygonFlux( const idVec3* v, int n, const idVec3& normal, float height, const idVec3& lightAt, bounceLitFunc_t lit, const void* context,
 								 idVec3& flux, float& litArea )
 {
+	idVec3 weighted( 0.0f, 0.0f, 0.0f );
+	float weights = 0.0f;
 	for( int i = 1; i + 1 < n; i++ )
 	{
 		const idVec3& a = v[0];
@@ -506,20 +539,19 @@ static void R_BouncePolygonFlux( const idVec3* v, int n, const idVec3& normal, c
 		const idVec3 samples[4] = { ( a + ab + ca ) * ( 1.0f / 3.0f ), ( ab + b + bc ) * ( 1.0f / 3.0f ), ( ca + bc + c ) * ( 1.0f / 3.0f ), ( ab + bc + ca ) * ( 1.0f / 3.0f ) };
 		for( int k = 0; k < 4; k++ )
 		{
+			const float cosine = height / ( lightAt - samples[k] ).Length();
+			weights += cosine * quarter;
 			const idVec3 light = lit( context, samples[k] );
-			if( !( light.x > 0.0f || light.y > 0.0f || light.z > 0.0f ) )
+			if( light.x > 0.0f || light.y > 0.0f || light.z > 0.0f )
 			{
-				continue;
-			}
-			const idVec3 toLight = lightAt - samples[k];
-			const float distance = toLight.Length();
-			const float cosine = ( distance > 0.0f ) ? ( normal * toLight ) / distance : 0.0f;
-			if( cosine > 0.0f )
-			{
-				flux += light * ( cosine * quarter );
+				weighted += light * ( cosine * quarter );
 				litArea += quarter;
 			}
 		}
+	}
+	if( weights > 0.0f )
+	{
+		flux += weighted * ( R_BouncePolygonCosine( v, n, normal, lightAt, height ) / weights );
 	}
 }
 
@@ -604,7 +636,7 @@ static void R_BouncePointFlux( const idVec3& lightAt, const idVec3* boxNormals, 
 		}
 		if( count >= 3 )
 		{
-			R_BouncePolygonFlux( polygon, count, n, lightAt, lit, context, flux[i], litArea[i] );
+			R_BouncePolygonFlux( polygon, count, n, height[i], lightAt, lit, context, flux[i], litArea[i] );
 		}
 	}
 }
