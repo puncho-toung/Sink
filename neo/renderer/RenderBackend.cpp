@@ -182,10 +182,12 @@ enum bakeScreenPass_t
 	BAKE_PASS_SSR_DEPTH,
 	BAKE_PASS_SSR_COLOUR,
 	BAKE_PASS_SSR_TRACE,
+	BAKE_PASS_GBUFFER,		// counted, not skipped: nothing in a grid capture reads it either ( a follow-up )
+	BAKE_PASS_POST_COPY,	// counted, not skipped: a post-process surface in the capture reads it
 	BAKE_PASS_COUNT
 };
 static int bakeScreenPassCounts[BAKE_PASS_COUNT];
-static const char* const bakeScreenPassNames[BAKE_PASS_COUNT] = { "capture views", "hiZ", "sceneCopy", "gtao", "ssrDepth", "ssrColour", "ssrTrace" };
+static const char* const bakeScreenPassNames[BAKE_PASS_COUNT] = { "capture views", "hiZ", "sceneCopy", "gtao", "ssrDepth", "ssrColour", "ssrTrace", "gbuffer", "postCopy" };
 
 static void R_BakeCountScreenPass( const viewDef_t* viewDef, bakeScreenPass_t pass )
 {
@@ -2951,6 +2953,10 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		return;
 	}
 	// ---- END TRACK J ----
+	if( fillGbuffer )
+	{
+		R_BakeCountScreenPass( viewDef, BAKE_PASS_GBUFFER );		// TRACK J ( bake prep, step 5; Neon's review B3: a grid capture after bounce 1 fills it )
+	}
 
 	// track F ( F2 ): in a view with light lists this pass is the forward pass ( the lit surfaces' ambient term and
 	// their listed lights in one draw ), timed as such: the HUD's Forward row
@@ -9292,6 +9298,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	if( processed < numDrawSurfs && !r_skipPostProcess.GetBool() )
 	{
 		OPTICK_GPU_EVENT( "Render_ShaderPassesPost" );
+		R_BakeCountScreenPass( viewDef, BAKE_PASS_POST_COPY );		// TRACK J ( bake prep, step 5; Neon's review B1: the copy a post-process surface of the view reads )
 
 		renderLog.OpenMainBlock( MRB_DRAW_SHADER_PASSES_POST );
 		int x = viewDef->viewport.x1;

@@ -1972,7 +1972,8 @@ void R_BakeScreenPasses( bool print );		// RenderBackend.cpp: prints the counts 
 
 float R_BakeSoundLevel()
 {
-	return idMath::ClampFloat( 0.0f, 1.0f, r_bakeSoundLevel.GetFloat() );
+	const float level = r_bakeSoundLevel.GetFloat();
+	return ( level >= 0.0f ) ? Min( level, 1.0f ) : 0.0f;		// a NaN is 0 ( Neon's review, a note )
 }
 // ---- END TRACK J ----
 
@@ -2266,6 +2267,7 @@ void R_BakeEnd( bool printStages )
 // RA2-04: idCommonLocal::Frame's catch, after an error unwound a command; nothing to do unless a bake was running
 void R_BakeEndAfterError()
 {
+	materialBakeSoundLevel = -1.0f;		// TRACK J ( bake prep, Neon's review A2 ): whatever unwound, the sound system's amplitude again
 	if( tr.bake != NULL )
 	{
 		common->Warning( "a bake was ended by an error; its settings are restored and what it held is freed" );

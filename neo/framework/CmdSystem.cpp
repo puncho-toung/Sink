@@ -741,6 +741,16 @@ void idCmdSystemLocal::ExecuteCommandBuffer()
 	while( textLength )
 	{
 
+		// ---- TRACK J ( bake prep, ruling 13; Neon's review D1 ): at 1, a frame that took a count off a wait runs nothing
+		// after it in that frame, also when that count was the last and an OS event runs the buffer again: the commands after
+		// `wait N` run N frames later, never N - 1 ----
+		if( com_waitPerFrame.GetBool() && cmdWaitLastFrame == idLib::frameNumber )
+		{
+			cmdWaitExtraRuns++;
+			break;
+		}
+		// ---- END TRACK J ----
+
 		if( wait )
 		{
 			// skip out while text still remains in buffer, leaving it for next frame
