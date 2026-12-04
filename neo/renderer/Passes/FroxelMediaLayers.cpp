@@ -53,32 +53,66 @@ static bool R_MediaViewHasTopNoise( const mediaView_t* mv )
 	}
 	return false;
 }
-// lane L S1 ( the S1 review's finding 6 ): a listed layer the billows take: the billows' field kernel's own test ( froxel_media_layers.cs.hlsl,
-// FROXEL_MEDIA_BILLOWS ): an fBm top noise with an amount, on a box with no soft sides and no rim ( the layers the self-shadow takes in closed
-// form: the blanket, a plain box ), fog in it ( a density share, its element's sigma_t ), an index the plane's byte holds. A map whose noisy
-// tops are all soft-sided placements ( func_mediavolume's defaults ) runs neither the billows' kernels nor their volume
-static bool R_MediaViewHasBillowLayer( const mediaView_t* mv )
+// lane L B2 ( the billows rebuilt, the owner's ruling 37 ): the map-wide mist's ( the blanket's ) layer when the billows take it, else -1: an
+// fBm top noise with an amount the noisy budget has not quieted ( its look lane w ), on a box with no soft sides and no rim ( the closed form's
+// layers, froxel_inject.cs.hlsl ), fog in it ( a density share, its element's sigma_t ). A placement's top keeps its mean top ( lanes/l/B2/
+// DESIGN.md, section 3 ): a view without the blanket's top noise runs neither the map nor the billows' forms
+static int R_MediaBlanketBillowLayer( const mediaView_t* mv )
 {
-	for( int l = 0; mv->layerLook != NULL && l < mv->numLayers && l < 255; l++ )
+	if( mv == NULL || mv->blanket < 0 || mv->blanket >= mv->numVolumes || mv->layerLook == NULL )
 	{
-		const mediaGpuLayer_t& L = mv->layers[l];
-		const idVec4& look0 = mv->layerLook[2 * l];
-		const idVec4& look1 = mv->layerLook[2 * l + 1];
-		const int element = ( int )L.info.x;
-		if( look1.w > 0.5f && L.edge.x > 0.0f && ( int )L.noise3.x == MEDIA_NOISE_FBM && ( int )L.shape.x == MEDIA_SHAPE_BOX
-				&& look0.x <= 0.0f && look0.y <= 0.0f && L.edge2.y <= 0.0f && L.span.z > 0.0f
-				&& element >= 0 && element < mv->numElements && mv->elements[element].sigma.w > 0.0f )
-		{
-			return true;
-		}
+		return -1;
 	}
-	return false;
+	const mediaGpuVolume_t& vol = mv->volumes[mv->blanket];
+	const int l = ( int )vol.info.x;
+	if( l < 0 || l >= mv->numLayers || ( int )vol.info.y < 1 )
+	{
+		return -1;
+	}
+	const mediaGpuLayer_t& L = mv->layers[l];
+	const idVec4& look0 = mv->layerLook[2 * l];
+	const idVec4& look1 = mv->layerLook[2 * l + 1];
+	const int element = ( int )L.info.x;
+	if( look1.w > 0.5f && L.edge.x > 0.0f && ( int )L.noise3.x == MEDIA_NOISE_FBM && ( int )L.shape.x == MEDIA_SHAPE_BOX
+			&& look0.x <= 0.0f && look0.y <= 0.0f && L.edge2.y <= 0.0f && L.span.z > 0.0f && L.edge.z > 0.0f
+			&& element >= 0 && element < mv->numElements && mv->elements[element].sigma.w > 0.0f )
+	{
+		return l;
+	}
+	return -1;
+}
+
+// lane L B2: the map's form ( lanes/l/B2/DESIGN.md ): BILLOW_MAP_SIZE texels a side, six texels a finest cell ( 4 units at the ruled 96 / 48 /
+// 24 ), remade when the eye's noise coordinate has moved BILLOW_MAP_MOVE texels from the map's centre. The B2 fix ( the review's remake pop ):
+// the plane's reach is a disc round the eye, BILLOW_MAP_REACH texels, that the map covers with a texel to spare through the whole remake
+// cycle ( 512 / 2 - 64 - 1 = 191: 764 units at the ruled keys ), the plane faded out over its outer BILLOW_MAP_EDGE texels; a remake moves
+// the map, never the reach ( lanes/l/B2/NOTES.md, the review's section )
+static const int BILLOW_MAP_SIZE = 512;
+static const int BILLOW_MAP_MOVE = 64;
+static const int BILLOW_MAP_REACH = BILLOW_MAP_SIZE / 2 - BILLOW_MAP_MOVE - 1;
+static const float BILLOW_MAP_EDGE = 16.0f;
+// the fade's relief band as a share of the edge amount ( edgeTop, the clamp's whole reach, the S1 review's EDGE ): the range the top noise's
+// n really takes ( max - min over 2,000,000 points, fBm of gain 0.5, by octaves 1 .. 8: lanes/l/B2/model/nrange.txt ). With half the tail as
+// the band's floor ( MediaBillowFade ) never worse than the flat top in every table of lanes/l/B2/model ( column M ); the clamp's whole reach
+// ( share 1 ) is too, but fades the billows out at steeper lamps where the amount is large
+static const float BILLOW_RELIEF_SHARE[8] = { 0.782f, 0.589f, 0.509f, 0.492f, 0.470f, 0.464f, 0.460f, 0.459f };
+
+// lane L B2: tests: the map made every view ( its cost in Fog_Media ), or each remake printed ( the remake gate finds its frames )
+static idCVar r_fieldFogBillowsRemake( "r_fieldFogBillowsRemake", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M ( tests of the billows ): 1 = the map of the map-wide mist's top is made again in every view whose billows run ( r_fieldFogBillows 1 ), so that its cost shows in the fog's media zone; 2 = as 0, and each time the map is made is printed; 0 = the map is made only when the eye has moved from the map's centre or a noise key changes", 0, 2 );
+
+// fogBillowMap: set by the console command, taken by the next fog view whose billows run ( the main thread, as fogProbe's flag )
+static bool billowMapCheckRequested = false;
+CONSOLE_COMMAND( fogBillowMap, "lane L B2: reads the map of the map-wide mist's top back after the next fog view whose billows run ( r_fieldFogBillows 1 ) and compares 4096 of its texels with the CPU twin's noise at their noise coordinates", NULL )
+{
+	billowMapCheckRequested = true;
+	common->Printf( "fogBillowMap: the map is copied in the next fog view whose billows run ( r_fieldFogBillows 1, the self-shadow on, the map-wide mist with a top noise ) and read %d fog views later\n", ( int )NUM_FRAME_DATA );
 }
 static idCVar r_fieldFogSurface( "r_fieldFogSurface", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "track M ( fog placements ): the fog slice that holds its column's centre pixel's surface is solved for that surface and its light sample kept in front of it, the slices beyond keep the whole slice; 0 = the plain mean over the whole slice ( the failing form, for gates ); 2 = WP-B1's form ( the column's farthest surface alone )", 0, 2 );
 // review L-19 ( the review lead's O1, for the owner ): how high a smaller placement takes a larger one's fog away inside its outline
 idCVar r_fieldFogCutHeight( "r_fieldFogCutHeight", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements ): 1 = a placement inside a larger one takes the larger one's fog away only up to its own top and tail ( a knee-deep pool in a room-high smoke leaves the smoke above it ); the map's blanket is still taken away at every height; 0 = at every height ( a shaft through the smoke to the ceiling, as built )" );
-// lane L S1: the owner's ruling 7 ( 2026-12-03 ), "Shade the billows: go on, shade the billows"
-static idCVar r_fieldFogBillows( "r_fieldFogBillows", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements, the owner's ruling 7: shade the billows ): with the self-shadow on, a lamp's light in the fog follows a top noise's billows: the field kernel reads the noisy top's slope where each froxel's shadow starts and the self-shadow tilts the top into that plane, so a billow's side facing the lamp has a shorter path to it ( lit ) and its far side a longer one ( darker ); 0 = the mean top ( a flat lid in the self-shadow )" );
+// lane L S1: the owner's ruling 7 ( 2026-12-03 ), "Shade the billows: go on, shade the billows"; lane L B2: ruling 37, "Shaded billows: rebuild
+// them the right way, then show me": the rebuilt form, off by default until the owner turns it on
+static idCVar r_fieldFogBillows( "r_fieldFogBillows", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "track M ( fog placements, the owner's rulings 7 and 37: shade the billows ): with the self-shadow on, a lamp's light in the map-wide mist follows its top noise's billows: a map of the top round the eye gives each lamp's shadow the top's slope where the shadow crosses the mist's mean top, so a billow's side facing the lamp has a shorter path to it ( lit ) and its far side a longer one ( darker ); faded to the flat top where the shadow runs so low that the slope would mislead; 0 = the mean top ( a flat lid in the self-shadow )" );
 static idCVar r_volumetricMediaSpanSplit( "r_volumetricMediaSpanSplit", "0.2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "track M: two light samples where the weaker of two media in a slice holds more than this share of its scattering", 0.01f, 0.5f );
 
 float FroxelMediaLayers::SpanRule()
@@ -113,11 +147,29 @@ FroxelMediaLayers::FroxelMediaLayers()
 	, fieldRunning( false )
 	, baseInject( false )
 	, billowsRunning( false )
+	, billowParmsWritten( false )
+	, billowsMade( false )
+	, billowShaderIndex( -1 )
+	, billowMapValid( false )
+	, billowMapDirty( false )
+	, billowMapSpacing( 0.0f )
+	, billowMapBuilds( 0 )
+	, billowCheckWait( 0 )
+	, billowMapProbeWait( 0 )
+	, billowCheckSpacing( 0.0f )
 {
 	injectDescValid[0] = injectDescValid[1] = false;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
 	shadowSetSpan[0] = shadowSetSpan[1] = NULL;
 	shadowSetBillow[0] = shadowSetBillow[1] = NULL;		// lane L S1
+	billowMapCorner[0] = billowMapCorner[1] = 0.0;		// lane L B2
+	memset( &billowMapPending, 0, sizeof( billowMapPending ) );
+	billowCheckCorner[0] = billowCheckCorner[1] = 0.0;
+	for( int i = 0; i < 6; i++ )
+	{
+		billowMapNoise[i] = 0.0f;
+		billowCheckNoise[i] = 0.0f;
+	}
 }
 
 /*
@@ -149,8 +201,7 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 		nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 2 ),
 		nvrhi::BindingLayoutItem::Texture_SRV( 6 ),		// WP-B1b: the field kernel's depth and sky mask ( the other kernels do not read them )
-		nvrhi::BindingLayoutItem::Texture_SRV( 7 ),
-		nvrhi::BindingLayoutItem::Texture_UAV( 3 )		// lane L S1: the billows' plane ( the billows' field kernel alone writes it )
+		nvrhi::BindingLayoutItem::Texture_SRV( 7 )
 	};
 	layout = device->createBindingLayout( layoutDesc );
 	if( shader && layout )
@@ -186,19 +237,22 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 	{
 		common->Warning( "VolumetricFogPass: the fog placements' kernel could not be made: placements draw with the look kernel ( no surface solve, no innermost rule, no blanket )" );
 	}
-	// lane L S1 ( the S1 review's finding 3 ): the field kernel that also writes the billows' plane ( froxel_media_layers_field_billows.cs ),
-	// on the same layout; the field kernel above holds none of the billows' code
-	fieldBillowShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_media_layers_field_billows", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
-	if( fieldBillowShader && layout )
+	// lane L B2 ( the billows rebuilt, the owner's ruling 37 ): the billows' kernels and buffers are made on the first view whose billows run
+	// ( InitBillows; the B2 review: not at every fog pass's making ); here only the 1 x 1 stand-in for t23, a 2D texture of the map's format
+	// that the self-shadow forms' sets name until the map is made ( the forms without the billows do not declare t23 )
+	nvrhi::TextureDesc noneDesc;
+	noneDesc.dimension = nvrhi::TextureDimension::Texture2D;
+	noneDesc.width = 1;
+	noneDesc.height = 1;
+	noneDesc.mipLevels = 1;
+	noneDesc.format = nvrhi::Format::RGBA16_FLOAT;
+	noneDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	noneDesc.keepInitialState = true;
+	noneDesc.debugName = "Fog/MediaBillowMapNone";
+	billowMapNone = device->createTexture( noneDesc );
+	if( !billowMapNone )
 	{
-		nvrhi::ComputePipelineDesc pipelineDesc;
-		pipelineDesc.bindingLayouts = { layout };
-		pipelineDesc.CS = fieldBillowShader;
-		fieldBillowPipeline = device->createComputePipeline( pipelineDesc );
-	}
-	if( fieldPipeline && !fieldBillowPipeline )
-	{
-		common->Warning( "VolumetricFogPass: the billows' field kernel could not be made: the billows are not shaded ( r_fieldFogBillows )" );
+		common->Warning( "VolumetricFogPass: the stand-in for the map of the mist's top could not be made: the placements' self-shadow is off" );
 	}
 	nvrhi::BufferDesc lookDesc;
 	lookDesc.byteSize = 2 * ( MAX_MEDIA_VIEW_VOLUMES + 1 ) * MAX_MEDIA_LAYERS * sizeof( idVec4 );		// WP-B1: and the blanket
@@ -252,6 +306,13 @@ The inject's span forms on the inject's own layout plus t17, the span volume ( o
 the glow layout ). shaders: the forms without and with clear air.
 ========================
 */
+// the self-shadow form's suffix and macros: clear air ( c ) and the glow ( g ) ( lane L B2: InitInject's and InitBillows' )
+static const char* R_ShadowFormName( int c, int g, idList<shaderMacro_t>& macros )
+{
+	macros = g ? idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" }, { "USE_GLOW", "1" } } ) : idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" } } );
+	return g ? ( c ? "_clearAir_glow" : "_glow" ) : ( c ? "_clearAir" : "" );
+}
+
 void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout, nvrhi::IShader* const shaders[2], bool glow )
 {
 	nvrhi::BindingLayoutDesc desc = injectLayout;
@@ -275,14 +336,16 @@ void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout
 	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 20 ) );
 	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 21 ) );
 	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 22 ) );
-	desc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 23 ) );		// lane L S1: the billows' plane ( their own forms alone read it )
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 23 ) );		// lane L S1 / B2: the map of the mist's top ( the billows' forms alone read it )
+	desc.bindings.push_back( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 24 ) );		// lane L B2: the map's placement ( the billows' forms alone )
 	shadowLayouts[g] = device->createBindingLayout( desc );
 	for( int c = 0; c < 2; c++ )
 	{
-		const idList<shaderMacro_t> macros = glow ? idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" }, { "USE_GLOW", "1" } } ) : idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" } } );
-		const char* suffix = glow ? ( c ? "_clearAir_glow" : "_glow" ) : ( c ? "_clearAir" : "" );
+		idList<shaderMacro_t> macros;
+		const char* suffix = R_ShadowFormName( c, g, macros );
 		nvrhi::ShaderHandle shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_shadow", SHADER_STAGE_COMPUTE, suffix, macros, true, LAYOUT_DRAW_VERT ) );
 		shadowPipelines[c][g] = nullptr;
+		shadowBillowPipelines[c][g] = nullptr;		// lane L B2: made by InitBillows when the billows first run
 		if( shadowLayouts[g] && shader )
 		{
 			nvrhi::ComputePipelineDesc pipelineDesc;
@@ -290,30 +353,153 @@ void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout
 			pipelineDesc.CS = shader;
 			shadowPipelines[c][g] = device->createComputePipeline( pipelineDesc );
 		}
-		// lane L S1 ( the S1 review's finding 3 ): the same form with the billows ( froxel_inject_shadow_billows.cs ), the same layout
-		nvrhi::ShaderHandle billowShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_shadow_billows", SHADER_STAGE_COMPUTE, suffix, macros, true, LAYOUT_DRAW_VERT ) );
-		shadowBillowPipelines[c][g] = nullptr;
-		if( shadowLayouts[g] && billowShader )
-		{
-			nvrhi::ComputePipelineDesc pipelineDesc;
-			pipelineDesc.bindingLayouts = { shadowLayouts[g] };
-			pipelineDesc.CS = billowShader;
-			shadowBillowPipelines[c][g] = device->createComputePipeline( pipelineDesc );
-		}
-		if( shadowPipelines[c][g] && !shadowBillowPipelines[c][g] )
-		{
-			common->Warning( "VolumetricFogPass: the billows' self-shadow form %s could not be made: the billows are not shaded ( r_fieldFogBillows )", suffix );
-		}
 	}
 }
 
 bool FroxelMediaLayers::ShadowForms() const
 {
-	return r_volumetricMediaSelfShadow.GetBool() && running && view != NULL && shadowPipelines[0][0] != nullptr;
+	return r_volumetricMediaSelfShadow.GetBool() && running && view != NULL && shadowPipelines[0][0] != nullptr && billowMapNone != nullptr;
 }
 
-// lane L S1: the billows' kernels, every one the view may take: the field kernel's, and a billows' twin of every self-shadow form there is
-// ( the glow forms' only where the glow forms were made )
+/*
+========================
+FroxelMediaLayers::InitBillows
+
+Lane L B2 ( the review's fixes ): the billows' kernels and buffers, made on the first view whose billows run rather than at every fog pass's
+making: the map kernel ( froxel_billow_map.cs ), its layout and constants, the map's placement ( Fog/MediaBillowParms, the self-shadow
+forms' t24 ) and a billows' twin of every self-shadow form there is ( froxel_inject_shadow_billows.cs, the same layouts; the glow forms'
+only where the glow forms were made ). Made again after reloadShaders: the shaders are looked up by their indices every view, and a new
+handle drops the kernels and the map ( the rest of the fog pass keeps the shaders it was made with until vid_restart or a map load ).
+False where they cannot be made ( warned once ).
+========================
+*/
+bool FroxelMediaLayers::InitBillows()
+{
+	if( billowsMade && billowShaderIndex >= 0 && renderProgManager.GetShader( billowShaderIndex ).Get() != billowMapShader.Get() )
+	{
+		ReleaseBillows();		// reloadShaders: the kernels of the old shaders go, and the map they made
+	}
+	if( billowsMade )
+	{
+		return BillowForms();
+	}
+	billowsMade = true;
+	const idList<shaderMacro_t> noMacros;
+	billowShaderIndex = renderProgManager.FindShader( "builtin/volumetrics/froxel_billow_map", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT );
+	billowMapShader = ( billowShaderIndex >= 0 ) ? renderProgManager.GetShader( billowShaderIndex ) : nvrhi::ShaderHandle();
+	nvrhi::BindingLayoutDesc mapLayoutDesc;
+	mapLayoutDesc.visibility = nvrhi::ShaderType::Compute;
+	mapLayoutDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 0 )
+	};
+	billowMapLayout = device->createBindingLayout( mapLayoutDesc );
+	if( billowMapShader && billowMapLayout )
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { billowMapLayout };
+		pipelineDesc.CS = billowMapShader;
+		billowMapPipeline = device->createComputePipeline( pipelineDesc );
+	}
+	nvrhi::BufferDesc mapConstantDesc;
+	mapConstantDesc.byteSize = sizeof( billowMapConstants_t );
+	mapConstantDesc.debugName = "Fog/MediaBillowMapConstants";
+	mapConstantDesc.isConstantBuffer = true;
+	mapConstantDesc.isVolatile = true;
+	mapConstantDesc.maxVersions = c_MaxRenderPassConstantBufferVersions;
+	billowMapConstants = device->createBuffer( mapConstantDesc );
+	nvrhi::BufferDesc parmsDesc;
+	parmsDesc.byteSize = 3 * sizeof( idVec4 );
+	parmsDesc.structStride = sizeof( idVec4 );
+	parmsDesc.debugName = "Fog/MediaBillowParms";
+	parmsDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	parmsDesc.keepInitialState = true;
+	billowParms = device->createBuffer( parmsDesc );
+	billowParmsWritten = false;
+	for( int g = 0; g < 2; g++ )
+	{
+		for( int c = 0; c < 2; c++ )
+		{
+			shadowBillowPipelines[c][g] = nullptr;
+			if( !shadowLayouts[g] || !shadowPipelines[c][g] )
+			{
+				continue;
+			}
+			idList<shaderMacro_t> macros;
+			const char* suffix = R_ShadowFormName( c, g, macros );
+			nvrhi::ShaderHandle billowShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_shadow_billows", SHADER_STAGE_COMPUTE, suffix, macros, true, LAYOUT_DRAW_VERT ) );
+			if( billowShader )
+			{
+				nvrhi::ComputePipelineDesc pipelineDesc;
+				pipelineDesc.bindingLayouts = { shadowLayouts[g] };
+				pipelineDesc.CS = billowShader;
+				shadowBillowPipelines[c][g] = device->createComputePipeline( pipelineDesc );
+			}
+		}
+	}
+	shadowSets[0] = shadowSets[1] = nullptr;		// made again naming the placement ( t24 )
+	const bool made = BillowForms();
+	if( !made )
+	{
+		// the B2 fix review ( Carbon 6.3 ): what was made goes; billowsMade stays, so that this is not tried again every view ( until a
+		// reloadShaders: the map kernel's handle is kept for that test )
+		ReleaseBillowKernels();
+		common->Warning( "VolumetricFogPass: the billows' kernels could not be made: the billows are not shaded ( r_fieldFogBillows )" );
+	}
+	return made;
+}
+
+// lane L B2: the billows' kernels, buffers and map dropped ( reloadShaders ), made again by InitBillows
+void FroxelMediaLayers::ReleaseBillows()
+{
+	ReleaseBillowMap();
+	ReleaseBillowKernels();
+	billowsMade = false;
+	billowShaderIndex = -1;
+	billowMapShader = nullptr;
+}
+
+// lane L B2: the billows' layout, pipelines and buffers ( not the map kernel's shader handle, InitBillows' reload test )
+void FroxelMediaLayers::ReleaseBillowKernels()
+{
+	billowMapLayout = nullptr;
+	billowMapPipeline = nullptr;
+	billowMapConstants = nullptr;
+	billowParms = nullptr;
+	billowParmsWritten = false;
+	for( int g = 0; g < 2; g++ )
+	{
+		for( int c = 0; c < 2; c++ )
+		{
+			shadowBillowPipelines[c][g] = nullptr;
+		}
+	}
+	shadowSets[0] = shadowSets[1] = nullptr;		// they name t24
+}
+
+// lane L B2: the map and its set dropped ( the volumes released, the switch back at 0, a view with no fog media, the kernels made again ),
+// and the self-shadow sets that name it ( the B2 fix review, Carbon 2: a set keeps its texture alive ). fogBillowMap's copy is its own
+// texture: a read under way finishes ( Carbon 4 )
+void FroxelMediaLayers::ReleaseBillowMap()
+{
+	if( billowMap && r_fieldFogBillowsRemake.GetInteger() == 2 )
+	{
+		// the test of the release ( r_fieldFogBillowsRemake 2 ): one reference kept for NUM_FRAME_DATA + 1 fog views, then dropped and the
+		// references left printed ( 0: the map is freed; more: something still holds it ) by BillowMapRead
+		billowMapProbe = billowMap;
+		billowMapProbeWait = ( int )NUM_FRAME_DATA + 1;
+	}
+	billowMap = nullptr;
+	billowMapSet = nullptr;
+	billowMapValid = false;
+	billowMapDirty = false;
+	shadowSets[0] = shadowSets[1] = nullptr;
+	shadowSetBillow[0] = shadowSetBillow[1] = NULL;
+}
+
+// lane L S1 / B2: the billows' kernels, every one the view may take: the map kernel and its buffers, and a billows' twin of every self-shadow
+// form there is ( the glow forms' only where the glow forms were made )
 bool FroxelMediaLayers::BillowForms() const
 {
 	for( int g = 0; g < 2; g++ )
@@ -326,7 +512,7 @@ bool FroxelMediaLayers::BillowForms() const
 			}
 		}
 	}
-	return fieldBillowPipeline != nullptr;
+	return billowMapPipeline != nullptr && billowMapConstants != nullptr && billowParms != nullptr && billowMapNone != nullptr;
 }
 
 float FroxelMediaLayers::ShadowVolumes() const
@@ -334,10 +520,11 @@ float FroxelMediaLayers::ShadowVolumes() const
 	return ShadowForms() ? ( float )view->numVolumes : 0.0f;
 }
 
-// lane L S1: the texture the billows' plane goes to, or a stand-in of the same format the kernels never touch ( the second span volume )
-nvrhi::ITexture* FroxelMediaLayers::BillowTexture() const
+// lane L B2: the map of the mist's top, or the 1 x 1 stand-in of its format the kernels never read ( the forms without the billows do not
+// declare t23; the billows' forms run only with the map ); both 2D ( the review: no 3D texture in the 2D slot )
+nvrhi::ITexture* FroxelMediaLayers::BillowMapTexture() const
 {
-	return billow ? billow.Get() : span2.Get();
+	return billowMap ? billowMap.Get() : billowMapNone.Get();
 }
 
 int FroxelMediaLayers::ViewVolumes( const viewDef_t* viewDef, bool fogMedia )
@@ -377,9 +564,6 @@ bool FroxelMediaLayers::CheckSpan( nvrhi::ITexture* media )
 	desc.format = nvrhi::Format::RGBA8_UNORM;
 	desc.debugName = "Fog/MediaSpan2";
 	span2 = device->createTexture( desc );
-	// lane L S1 ( the S1 review's finding 10 ): the billows' plane of the old size goes; CheckBillow makes it at this size when a view's
-	// billows run
-	billow = nullptr;
 	if( !span || !span2 )
 	{
 		span = nullptr;		// Neon's second review: nothing kept where the span volumes cannot be made
@@ -389,23 +573,289 @@ bool FroxelMediaLayers::CheckSpan( nvrhi::ITexture* media )
 	return true;
 }
 
-// lane L S1 ( the S1 review's finding 10 ): the billows' plane ( RGBA8, the span volumes' size, 4 bytes a froxel: a noisy top's n, its
-// gradient, its layer ), made the first time a view's billows run, not with the span volumes: a view with placements the billows never take
-// makes none. Released with the span volumes. Where it cannot be made the billows stay off ( BillowTexture's stand-in ), the fog does not
-bool FroxelMediaLayers::CheckBillow()
+/*
+========================
+FroxelMediaLayers::CheckBillowMap
+
+Lane L B2 ( the billows rebuilt, the owner's ruling 37 ): the map of the map-wide mist's top for this view ( lanes/l/B2/DESIGN.md ). Its
+texels hold the blanket's top noise at their centres in the noise's own plan coordinates q ( the field kernel's MediaLayerEdgeNoise: the
+blanket's frame xy + its plan origin - the drift lane, so q is the world's xy less the drift ), cut at two texels ( every octave at the ruled
+keys ): n - 0.5 and the gradient over the base frequency. The map is made when the billows first run, and again only when the eye's q has
+moved BILLOW_MAP_MOVE texels from the map's centre, a noise key changes or its texture is new ( r_fieldFogBillowsRemake 1: every view, a
+timing test ); its placement in the blanket's frame, the eye's plan position there and the reach ( BILLOW_MAP_REACH texels round the eye,
+which the map covers through the whole cycle ) are written where they change ( the frame is recentred on the render origin; the drift and
+the eye move them ). Here in Begin the view's key and placement are settled; BuildBillowMap makes the map inside the fog's media zone ( its
+time counts in Fog_Media ), before the inject. Released with the span volumes and when the switch goes back to 0. False where the view's
+billows cannot run: the forms without the billows then run, as with the switch at 0.
+========================
+*/
+bool FroxelMediaLayers::CheckBillowMap( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, const mediaView_t* mv )
 {
-	if( billow )
-	{
-		return true;
-	}
-	if( !span2 )
+	billowMapDirty = false;
+	const int l = R_MediaBlanketBillowLayer( mv );
+	if( l < 0 || viewDef == NULL || !InitBillows() )
 	{
 		return false;
 	}
-	nvrhi::TextureDesc desc = span2->getDesc();
-	desc.debugName = "Fog/MediaBillow";
-	billow = device->createTexture( desc );
-	return billow != nullptr;
+	const mediaGpuLayer_t& L = mv->layers[l];
+	// the noise the field kernel draws the top with ( MediaLayerEdgeNoise's slot: kind ( type, 0, octaves, metric ), shape ( frequency, gain ),
+	// the seed MediaLayerSeed ); edge.w is the seed's key
+	const float noise[6] = { L.noise3.x, L.noise3.y, L.noise3.z, L.noise3.w, L.edge.z, L.edge.w };
+	const int octaves = idMath::ClampInt( 1, 8, ( int )L.noise3.y );
+	const double finest = ( 1.0 / ( double )L.edge.z ) / ( double )( 1 << ( octaves - 1 ) );		// the finest cell, units
+	const float spacing = ( float )Min( Max( floor( finest / 6.0 + 0.5 ), 1.0 ), 32.0 );		// whole units, clamped before the cast ( the review )
+	// the cell the fade measures the run against: the finest the map holds ( octaves under two texels are cut: Neon's design read )
+	const double cell = Max( finest, 2.0 * ( double )spacing );
+	const double half = 0.5 * BILLOW_MAP_SIZE * ( double )spacing;
+	const double drift = ( double )L.info.w;
+	const double eyeQ[2] = { viewDef->renderView.vieworg.x - drift, viewDef->renderView.vieworg.y };		// the eye, not the render origin ( r_cameraRelative 0 )
+	bool remake = !billowMapValid || !billowMap || spacing != billowMapSpacing || memcmp( noise, billowMapNoise, sizeof( noise ) ) != 0 || r_fieldFogBillowsRemake.GetInteger() == 1;
+	for( int i = 0; i < 2 && !remake; i++ )
+	{
+		remake = fabs( eyeQ[i] - ( billowMapCorner[i] + half ) ) > BILLOW_MAP_MOVE * ( double )spacing;
+	}
+	if( remake )
+	{
+		if( !billowMap )
+		{
+			nvrhi::TextureDesc desc;
+			desc.dimension = nvrhi::TextureDimension::Texture2D;
+			desc.width = BILLOW_MAP_SIZE;
+			desc.height = BILLOW_MAP_SIZE;
+			desc.mipLevels = 1;
+			desc.format = nvrhi::Format::RGBA16_FLOAT;
+			desc.isUAV = true;
+			desc.initialState = nvrhi::ResourceStates::ShaderResource;
+			desc.keepInitialState = true;
+			desc.debugName = "Fog/MediaBillowMap";
+			billowMap = device->createTexture( desc );
+			billowMapSet = nullptr;
+			if( !billowMap )
+			{
+				billowMapValid = false;
+				return false;
+			}
+		}
+		if( !billowMapSet )
+		{
+			nvrhi::BindingSetDesc setDesc;
+			setDesc.bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 0, billowMapConstants ),
+				nvrhi::BindingSetItem::Texture_UAV( 0, billowMap )
+			};
+			billowMapSet = device->createBindingSet( setDesc, billowMapLayout );
+			if( !billowMapSet )
+			{
+				billowMapValid = false;
+				return false;
+			}
+		}
+		// centred on the eye's q snapped to a whole texel: a multiple of the spacing, whole units, rounded to float once so that the map kernel
+		// and the placement take the same corner ( the review; exact in float up to 2^24 )
+		for( int i = 0; i < 2; i++ )
+		{
+			billowMapCorner[i] = ( double )( float )( floor( eyeQ[i] / spacing + 0.5 ) * spacing - half );
+		}
+		billowMapSpacing = spacing;
+		memcpy( billowMapNoise, noise, sizeof( noise ) );
+		billowMapConstants_t& c = billowMapPending;
+		c.corner.Set( ( float )billowMapCorner[0], ( float )billowMapCorner[1], spacing, ( float )BILLOW_MAP_SIZE );
+		c.kind.Set( L.noise3.x, 0.0f, L.noise3.y, L.noise3.w );
+		c.shape.Set( L.edge.z, L.noise3.z, 0.0f, 0.0f );
+		c.cut.Set( 2.0f * spacing, 0.0f, 0.0f, 0.0f );
+		c.seed[0] = ( uint32 )Max( L.edge.w, 0.0f ) * 131u + 7u;		// MediaLayerSeed
+		c.seed[1] = c.seed[2] = c.seed[3] = 0;
+		billowMapDirty = true;
+		billowMapValid = false;		// until BuildBillowMap has made it ( a view that never reaches it makes it again )
+		if( r_fieldFogBillowsRemake.GetInteger() == 2 )
+		{
+			common->Printf( "billow map made: eye q ( %.2f %.2f ), corner q ( %.1f %.1f ), spacing %.0f\n", eyeQ[0], eyeQ[1], billowMapCorner[0], billowMapCorner[1], spacing );
+		}
+	}
+	// the placement in the blanket's frame this view: its xy is q less the plan origin plus the drift ( the field kernel's offset, its float
+	// lanes as the GPU takes them ), so the map's corner sits at q_corner - blanketPlan + ( drift, 0 ), worked in double; the eye's plan
+	// position in the same frame and the reach round it ( the B2 fix: the plane's fade is the eye's, not the map border's ). Written only
+	// where it changed ( the review )
+	idVec4 parms[3];
+	parms[0].Set( ( float )( billowMapCorner[0] - ( double )mv->blanketPlan.x + drift ), ( float )( billowMapCorner[1] - ( double )mv->blanketPlan.y ),
+				  1.0f / spacing, ( float )BILLOW_MAP_SIZE );
+	parms[1].Set( ( float )( l + 1 ), BILLOW_RELIEF_SHARE[octaves - 1], ( float )cell, BILLOW_MAP_EDGE * spacing );
+	parms[2].Set( ( float )( viewDef->renderView.vieworg.x - ( double )mv->blanketPlan.x ), ( float )( viewDef->renderView.vieworg.y - ( double )mv->blanketPlan.y ),
+				  ( float )BILLOW_MAP_REACH * spacing, 0.0f );
+	if( !billowParmsWritten || memcmp( parms, billowParmsLast, sizeof( parms ) ) != 0 )
+	{
+		commandList->writeBuffer( billowParms, parms, sizeof( parms ) );
+		memcpy( billowParmsLast, parms, sizeof( parms ) );
+		billowParmsWritten = true;
+	}
+	return true;
+}
+
+/*
+========================
+FroxelMediaLayers::BuildBillowMap
+
+Lane L B2: in the fog's media zone, before the inject: the map made where CheckBillowMap found it stale, then fogBillowMap's copy or read.
+========================
+*/
+void FroxelMediaLayers::BuildBillowMap( nvrhi::ICommandList* commandList )
+{
+	if( !billowsRunning )
+	{
+		return;
+	}
+	if( billowMapDirty )
+	{
+		commandList->writeBuffer( billowMapConstants, &billowMapPending, sizeof( billowMapPending ) );
+		nvrhi::ComputeState state;
+		state.pipeline = billowMapPipeline;
+		state.bindings = { billowMapSet };
+		commandList->setComputeState( state );
+		commandList->dispatch( ( BILLOW_MAP_SIZE + 7 ) / 8, ( BILLOW_MAP_SIZE + 7 ) / 8, 1 );
+		billowMapDirty = false;
+		billowMapValid = true;
+		billowMapBuilds++;
+	}
+	BillowMapCopy( commandList );
+}
+
+/*
+========================
+FroxelMediaLayers::BillowMapRead
+
+Lane L B2: the console check fogBillowMap. The map is copied to a staging texture in the billows' view after the request ( BillowMapCopy ),
+read NUM_FRAME_DATA fog views later ( BillowMapRead, at the top of the fog pass's Render, before its early returns: the review ) and compared
+with the CPU twin's noise ( R_MediaTopNoiseGrad: ML_SlotNoiseGrad in double, the map's cut width ) at 4,096 texels' q: the map kernel's
+addressing, its noise, its stored form ( n - 0.5, the gradient over the base frequency ) and the half precision. Thresholds: n within 1e-3,
+the gradient within 1e-3 of the base frequency. The staging texture is released after the read.
+========================
+*/
+void FroxelMediaLayers::BillowMapRead()
+{
+	if( billowMapProbe && --billowMapProbeWait <= 0 )
+	{
+		const unsigned long left = billowMapProbe.Reset();
+		common->Printf( "billow map released %d fog views ago: %lu other references left: %s\n", ( int )NUM_FRAME_DATA + 1, left, left == 0 ? "freed" : "STILL HELD" );
+	}
+	// fog views, each of a frame whose commands were handed to the GPU after the copy's ( fogProbe's count; not tr.frameCount, which a
+	// screenshot moves without a submission: the review )
+	if( billowCheckWait <= 0 || --billowCheckWait > 0 )
+	{
+		return;
+	}
+	if( !billowCheckStaging )
+	{
+		return;
+	}
+	{
+		size_t rowPitch = 0;
+		const byte* data = ( const byte* )device->mapStagingTexture( billowCheckStaging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch );
+		if( data == NULL )
+		{
+			common->Printf( "fogBillowMap: the map could not be read back: NOT RUN\n" );
+			billowCheckStaging = nullptr;
+			return;
+		}
+		const double kind[4] = { billowCheckNoise[0], 0.0, billowCheckNoise[1], billowCheckNoise[3] };
+		const double shape[4] = { billowCheckNoise[4], billowCheckNoise[2], 0.0, 0.0 };
+		const uint32 seed = ( uint32 )Max( billowCheckNoise[5], 0.0f ) * 131u + 7u;
+		const double f0 = Max( ( double )billowCheckNoise[4], 1e-12 );
+		double worstN = 0.0, worstG = 0.0, sumN = 0.0;
+		double range[4] = { 1e30, -1e30, 1e30, -1e30 };		// the map's n and the twin's over the samples ( a flat map would pass a flat twin )
+		int over = 0, worstI = -1, worstJ = -1;
+		const int samples = 4096;
+		for( int s = 0; s < samples; s++ )
+		{
+			// the texels by a multiplicative hash of the sample's number ( idRandom's few low bits cycled over too few texels here )
+			const uint32 h = ( uint32 )( s + 1 ) * 2654435761u;
+			const int i = ( int )( ( h >> 7 ) % ( uint32 )BILLOW_MAP_SIZE );
+			const int j = ( int )( ( h >> 19 ) % ( uint32 )BILLOW_MAP_SIZE );
+			const halfFloat_t* texel = ( const halfFloat_t* )( data + j * rowPitch ) + 4 * i;
+			// the stored form back to n and the gradient per unit
+			const double gpu[3] = { F16toF32( texel[0] ) + 0.5, F16toF32( texel[1] ) * f0, F16toF32( texel[2] ) * f0 };
+			double n, gx, gy;
+			// q as the map kernel works it, in float ( Neon's review: past 2^23 units the kernel's half texel rounds away )
+			const double qx = ( double )( ( float )billowCheckCorner[0] + ( ( float )i + 0.5f ) * billowCheckSpacing );
+			const double qy = ( double )( ( float )billowCheckCorner[1] + ( ( float )j + 0.5f ) * billowCheckSpacing );
+			R_MediaTopNoiseGrad( kind, shape, qx, qy, seed,
+								 2.0 * billowCheckSpacing, n, gx, gy );
+			const double eN = fabs( gpu[0] - n );
+			const double eG = Max( fabs( gpu[1] - gx ), fabs( gpu[2] - gy ) ) / f0;
+			sumN += eN;
+			range[0] = Min( range[0], gpu[0] );
+			range[1] = Max( range[1], gpu[0] );
+			range[2] = Min( range[2], n );
+			range[3] = Max( range[3], n );
+			if( s < 2 )
+			{
+				common->Printf( "fogBillowMap: texel ( %d, %d ) at q ( %.1f %.1f ): gpu n %.6f g ( %.6g %.6g ), twin n %.6f g ( %.6g %.6g )\n", i, j,
+								qx, qy, gpu[0], gpu[1], gpu[2], n, gx, gy );
+			}
+			if( eN > worstN || eN != eN )
+			{
+				worstI = i;
+				worstJ = j;
+			}
+			worstN = Max( worstN, ( eN != eN ) ? 1e30 : eN );
+			worstG = Max( worstG, ( eG != eG ) ? 1e30 : eG );
+			if( !( eN <= 1e-3 ) || !( eG <= 1e-3 ) )
+			{
+				if( over < 8 )
+				{
+					common->Printf( "fogBillowMap: texel ( %d, %d ): gpu n %.6f g ( %.6g %.6g ), twin n %.6f g ( %.6g %.6g )\n", i, j, gpu[0], gpu[1], gpu[2], n, gx, gy );
+				}
+				over++;
+			}
+		}
+		device->unmapStagingTexture( billowCheckStaging );
+		billowCheckStaging = nullptr;		// the review: not held after the read
+		// a map that does not follow the noise fails too: its n must span the twin's where the twin's spans more than 0.1 ( the noise's
+		// range is about 0.5 at 3 octaves; where the map's cut takes most of it, as at a noise scale between 2 and 2.5, the texels' match
+		// alone decides: the review )
+		const bool spans = !( range[3] - range[2] > 0.1 ) || range[1] - range[0] > 0.5 * ( range[3] - range[2] );
+		common->Printf( "fogBillowMap: map made %d times; corner q ( %.1f %.1f ), spacing %.0f, %d texels a side; %d texels against the twin's noise: worst n %.3g ( texel %d %d ), mean n %.3g, worst gradient %.3g of the base frequency, %d over 1e-3; n spans %.4f .. %.4f on the map, %.4f .. %.4f in the twin: %s\n",
+						billowMapBuilds, billowCheckCorner[0], billowCheckCorner[1], billowCheckSpacing, BILLOW_MAP_SIZE, samples, worstN, worstI, worstJ, sumN / samples, worstG, over,
+						range[0], range[1], range[2], range[3], ( over == 0 && spans ) ? "PASS" : "FAIL" );
+	}
+}
+
+// lane L B2 ( the review ): fogBillowMap's request answered and cleared in a fog view that cannot take it, as fogProbe's in clear air
+void FroxelMediaLayers::BillowMapRequestNotRun( const char* why )
+{
+	if( billowMapCheckRequested )
+	{
+		billowMapCheckRequested = false;
+		common->Printf( "fogBillowMap: %s: NOT RUN ( nothing to read )\n", why );
+	}
+}
+
+// lane L B2: fogBillowMap's copy, in the billows' view after the request ( BuildBillowMap, after the map is made )
+void FroxelMediaLayers::BillowMapCopy( nvrhi::ICommandList* commandList )
+{
+	if( billowMapCheckRequested && billowCheckWait == 0 && billowMapValid && billowMap )
+	{
+		billowMapCheckRequested = false;
+		if( !billowCheckStaging )
+		{
+			nvrhi::TextureDesc desc = billowMap->getDesc();
+			desc.isUAV = false;
+			desc.debugName = "Fog/MediaBillowMapStaging";
+			billowCheckStaging = device->createStagingTexture( desc, nvrhi::CpuAccessMode::Read );
+		}
+		if( !billowCheckStaging )
+		{
+			common->Printf( "fogBillowMap: no staging texture: NOT RUN\n" );
+			return;
+		}
+		commandList->copyTexture( billowCheckStaging, nvrhi::TextureSlice(), billowMap, nvrhi::TextureSlice() );
+		billowCheckCorner[0] = billowMapCorner[0];
+		billowCheckCorner[1] = billowMapCorner[1];
+		billowCheckSpacing = billowMapSpacing;
+		memcpy( billowCheckNoise, billowMapNoise, sizeof( billowCheckNoise ) );
+		billowCheckWait = ( int )NUM_FRAME_DATA;
+		common->Printf( "fogBillowMap: the map copied ( made %d times so far ), read in %d fog views\n", billowMapBuilds, ( int )NUM_FRAME_DATA );
+	}
 }
 
 /*
@@ -420,6 +870,11 @@ one box pair holds everything: the whole view's history is not read for a frame.
 */
 void FroxelMediaLayers::Reset()
 {
+	BillowMapRequestNotRun( "the view has no fog media" );		// lane L B2 ( the review ): a request does not wait past a view that cannot take it
+	if( billowMap )
+	{
+		ReleaseBillowMap();		// lane L B2 ( the fix review, Carbon 2 ): no map held through clear air ( made again when the billows run )
+	}
 	lookRunning = false;
 	fieldRunning = false;		// WP-B1
 	billowsRunning = false;		// lane L S1
@@ -435,7 +890,8 @@ void FroxelMediaLayers::ReleaseVolumes()
 {
 	span = nullptr;
 	span2 = nullptr;		// M1c
-	billow = nullptr;		// lane L S1
+	ReleaseBillowMap();		// lane L B2: the map of the mist's top goes with them ( made again when the billows next run )
+	billowMapCheckRequested = false;		// Neon's review: a request does not outlive the volumes
 	kernelSet = nullptr;
 	injectSets[0] = injectSets[1] = nullptr;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
@@ -553,10 +1009,20 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 	fieldRunning = running && fieldPipeline != nullptr && mv->field;
 	// WP-B1b: form ( c ), an option to time: a view whose list is the blanket alone takes the inject's own forms
 	baseInject = fieldRunning && r_fieldFogBaseInject.GetBool() && !r_volumetricMediaSelfShadow.GetBool() && mv->blanket == 0 && mv->numVolumes == 1;		// not with the self-shadow forms ( Neon's review )
-	// lane L S1: the billows run where the field kernel and the self-shadow forms do and a listed layer is one they take ( the S1 review's
-	// finding 6 ); latched here, so that the field kernel and the inject take their billows' forms for the whole view or neither does ( Neon's
-	// review; the review's finding 3: else the forms without the billows' code run ). Their plane is made the first time ( finding 10 )
-	billowsRunning = fieldRunning && r_fieldFogBillows.GetBool() && ShadowForms() && BillowForms() && R_MediaViewHasBillowLayer( mv ) && CheckBillow();
+	// lane L B2: the billows run where the field kernel and the self-shadow forms do and the map-wide mist has a top noise they take; latched
+	// here, so that the inject takes its billows' forms for the whole view or not at all ( the forms without the billows' code run then ). The
+	// map is made or kept, and its placement written, by CheckBillowMap ( before the inject, in this command list )
+	// the switch read once ( the B2 fix review, Carbon 1: a game script's sys.setcvar may run beside the back end )
+	const bool wantBillows = r_fieldFogBillows.GetBool();
+	billowsRunning = fieldRunning && wantBillows && ShadowForms() && CheckBillowMap( commandList, viewDef, mv );
+	if( !wantBillows && billowMap )
+	{
+		ReleaseBillowMap();		// the switch back at 0: the map's 2 MiB go ( the kernels stay; the self-shadow sets name the stand-in again )
+	}
+	if( !billowsRunning )
+	{
+		BillowMapRequestNotRun( "the billows do not run in this view ( r_fieldFogBillows 0, the self-shadow off, or no top noise on the map-wide mist )" );
+	}
 	if( ( lookRunning || fieldRunning || ( running && r_volumetricMediaSelfShadow.GetBool() ) ) && mv->layerLook != NULL )		// the self-shadow forms read the look keys too
 	{
 		commandList->writeBuffer( layerLook, mv->layerLook, 2 * mv->numLayers * sizeof( idVec4 ) );
@@ -601,18 +1067,17 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 		nvrhi::BindingSetItem::Texture_UAV( 1, span ),
 		nvrhi::BindingSetItem::Texture_UAV( 2, span2 ),
 		nvrhi::BindingSetItem::Texture_SRV( 6, ( depth != NULL ) ? depth : columns ),		// WP-B1b: read only with the skip on ( a depth then )
-		nvrhi::BindingSetItem::Texture_SRV( 7, ( skyMask != NULL ) ? skyMask : columns ),
-		nvrhi::BindingSetItem::Texture_UAV( 3, BillowTexture() )		// lane L S1: the billows' kernel alone declares it
+		nvrhi::BindingSetItem::Texture_SRV( 7, ( skyMask != NULL ) ? skyMask : columns )
 	};
-	// the set is made again when a volume it names is another ( the grid changed; lane L S1: the billows' plane made after the set )
-	nvrhi::IResource* const key[7] = { froxelConstants, columns, media, span.Get(), depth, skyMask, BillowTexture() };		// span2 is made with span
+	// the set is made again when a volume it names is another ( the grid changed )
+	nvrhi::IResource* const key[6] = { froxelConstants, columns, media, span.Get(), depth, skyMask };		// span2 is made with span
 	if( !kernelSet || memcmp( key, kernelSetKey, sizeof( key ) ) != 0 )
 	{
 		kernelSet = device->createBindingSet( setDesc, layout );
 		memcpy( kernelSetKey, key, sizeof( key ) );
 	}
 	nvrhi::ComputeState state;
-	state.pipeline = fieldRunning ? ( billowsRunning ? fieldBillowPipeline : fieldPipeline ) : ( lookRunning ? lookPipeline : pipeline );		// WP-B1; lane L S1 ( finding 3 )
+	state.pipeline = fieldRunning ? fieldPipeline : ( lookRunning ? lookPipeline : pipeline );		// WP-B1
 	state.bindings = { kernelSet };
 	commandList->setComputeState( state );
 	commandList->dispatch( groupsX, groupsY, slices );
@@ -653,7 +1118,7 @@ nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( bool glow )
 	if( ShadowForms() && shadowLayouts[g] )
 	{
 		// the look bite: the self-shadow forms' set, the span forms' and t19-t22
-		if( !shadowSets[g] || shadowSetSpan[g] != span.Get() || shadowSetBillow[g] != BillowTexture() )		// lane L S1: the billows' plane made later
+		if( !shadowSets[g] || shadowSetSpan[g] != span.Get() || shadowSetBillow[g] != BillowMapTexture() )		// lane L S1 / B2: the map made later
 		{
 			nvrhi::BindingSetDesc desc = injectDescs[g];
 			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 17, span ) );
@@ -662,10 +1127,12 @@ nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( bool glow )
 			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 20, layers ) );
 			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 21, layerLook ) );
 			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 22, elements ) );
-			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 23, BillowTexture() ) );		// lane L S1: the billows' forms alone read it
+			// lane L B2: the map of the mist's top and its placement ( the billows' forms alone read them )
+			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 23, BillowMapTexture() ) );
+			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 24, billowParms ? billowParms : layerLook ) );
 			shadowSets[g] = device->createBindingSet( desc, shadowLayouts[g] );
 			shadowSetSpan[g] = span.Get();
-			shadowSetBillow[g] = BillowTexture();
+			shadowSetBillow[g] = BillowMapTexture();
 		}
 		return shadowSets[g];
 	}
