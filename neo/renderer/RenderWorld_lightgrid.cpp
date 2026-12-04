@@ -2051,6 +2051,175 @@ float R_LightScaleForView( const viewDef_t* viewDef )
 
 /*
 ==================
+R_BakeMoment
+
+TRACK J ( bake prep, the owner's ruling 11 of 2026-12-03: "Bake moment: frozen moment as today, pinned" ): the moment a bake
+captures, for its `bake settings:` line ( R_BakePrintSettings ), so that two bakes can be proved to share it: the view's two
+game times, a CRC of every light def ( its slot, placement, shape, flags and modes, lamp, softness, sun, fog and emitter
+fields, parms, whether it has a sound emitter, shader name and the shader's registers evaluated at the view's time, with
+sound-driven expressions at the bake's level, as the bake draws them ), the count of lights whose shader reads `sound` and
+of those with no sound emitter ( they bake dark, as they are in play: review finding 3 ), and a CRC of every entity def ( its
+slot, model by name, origin, axis, parms, flags, view and light IDs, time group, its custom, reference and skin decls by
+name, whether it has a sound emitter, and its joints unless a deferred callback makes them: those are made from the frozen
+time when a view first needs them, so a bake would change them under the hash; Neon's review C1 ), as
+lanes/j/capture-repeat's diagnosis took them, and a CRC of the world: the view's global shader parms and every area
+portal's blocking bits ( a shut door ). Read on the main thread with the game stopped and its thread idle ( a console
+command ). -0 is hashed as 0. Not covered ( review finding 4 ): decals and overlays, in-world GUI state and the game's data;
+the re-bake script compares the binary and the shader blobs ( its pinned `build:` line )
+==================
+*/
+static void R_BakeMomentFloats( unsigned int& crc, const float* f, const int count )
+{
+	for( int i = 0; i < count; i++ )
+	{
+		const float v = ( f[i] == 0.0f ) ? 0.0f : f[i];
+		CRC32_UpdateChecksum( crc, &v, sizeof( v ) );
+	}
+}
+
+static void R_BakeMomentName( unsigned int& crc, const char* name )
+{
+	const char* s = ( name != NULL ) ? name : "";
+	CRC32_UpdateChecksum( crc, s, strlen( s ) + 1 );
+}
+
+// the bake's sound level while the moment is hashed, put back on every way out ( Neon's review A2: an error in a shader's
+// registers unwinds through here before R_BakeBegin, whose R_BakeEnd would otherwise never put it back ); the count of
+// `sound` expressions ( Material.cpp ) is off again on every way out too
+extern float materialBakeSoundLevel;
+extern int materialBakeSoundOps;
+struct bakeMomentSoundScope_t
+{
+	float before;
+	bakeMomentSoundScope_t()
+	{
+		extern float R_BakeSoundLevel();
+		before = materialBakeSoundLevel;
+		materialBakeSoundLevel = R_BakeSoundLevel();
+	}
+	~bakeMomentSoundScope_t()
+	{
+		materialBakeSoundLevel = before;
+		materialBakeSoundOps = -1;
+	}
+};
+
+// the emitter block's floats, size to effectPhase, are hashed as one run ( review finding 4 )
+static_assert( offsetof( emitterData_t, effectPhase ) - offsetof( emitterData_t, size ) == 13 * sizeof( float ), "emitterData_t's floats are not one run" );
+
+idStr R_BakeMoment( const renderView_t& view )
+{
+	bakeMomentSoundScope_t soundScope;
+
+	unsigned int lightCrc, entityCrc, worldCrc;
+	CRC32_InitChecksum( lightCrc );
+	CRC32_InitChecksum( entityCrc );
+	CRC32_InitChecksum( worldCrc );
+	int numLights = 0, numEntities = 0;
+	int numSoundLights = 0, numSoundLightsNoEmitter = 0;		// review finding 3: lights whose shader reads `sound`
+	const idRenderWorldLocal* world = tr.primaryWorld;
+	idList<float, TAG_RENDER> regs;
+	R_BakeMomentFloats( worldCrc, view.shaderParms, MAX_GLOBAL_SHADER_PARMS );
+	for( int i = 0; world != NULL && i < world->numInterAreaPortals; i++ )
+	{
+		CRC32_UpdateChecksum( worldCrc, &world->doublePortals[i].blockingBits, sizeof( int ) );
+	}
+	for( int i = 0; world != NULL && i < world->lightDefs.Num(); i++ )
+	{
+		const idRenderLightLocal* ldef = world->lightDefs[i];
+		if( ldef == NULL )
+		{
+			continue;
+		}
+		numLights++;
+		const renderLight_t& p = ldef->parms;
+		CRC32_UpdateChecksum( lightCrc, &i, sizeof( i ) );
+		R_BakeMomentFloats( lightCrc, p.origin.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.axis.ToFloatPtr(), 9 );
+		R_BakeMomentFloats( lightCrc, p.lightRadius.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.lightCenter.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.target.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.right.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.up.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.start.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.end.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( lightCrc, p.shaderParms, MAX_ENTITY_SHADER_PARMS );
+		const int flags[9] = { p.pointLight ? 1 : 0, p.parallel ? 1 : 0, p.noShadows ? 1 : 0, p.forceShadows ? 1 : 0, p.noSpecular ? 1 : 0,
+							   p.primarySun ? 1 : 0, p.allowLightInViewID, p.suppressLightInViewID, p.lightId
+							 };
+		CRC32_UpdateChecksum( lightCrc, flags, sizeof( flags ) );
+		// review finding 4: the modes, the lamp, softness, sun, fog and emitter fields a capture's shading and shadows read,
+		// the culling distances, and whether a sound emitter drives the light ( finding 3 )
+		const int lightModes[4] = { p.forwardMode, p.volumetricMode, p.noGlow ? 1 : 0, ( p.referenceSound != NULL ) ? 1 : 0 };
+		CRC32_UpdateChecksum( lightCrc, lightModes, sizeof( lightModes ) );
+		const float lightFields[8] = { p.fogAlbedo, p.fogEmissionBias, p.fogEdge, p.lampRadius, p.shadowSoftness, p.sunAngle, p.maxVisDist, p.minVisPixels };
+		R_BakeMomentFloats( lightCrc, lightFields, 8 );
+		const int emitterInts[4] = { p.emitter.shape, p.emitter.falloff, p.emitter.pattern, p.emitter.effect };
+		CRC32_UpdateChecksum( lightCrc, emitterInts, sizeof( emitterInts ) );
+		R_BakeMomentFloats( lightCrc, &p.emitter.size, 14 );
+		const int emitterBools[2] = { p.emitter.enabled ? 1 : 0, p.emitter.energyClamp ? 1 : 0 };
+		CRC32_UpdateChecksum( lightCrc, emitterBools, sizeof( emitterBools ) );
+		const idMaterial* shader = ldef->lightShader;
+		if( shader != NULL )
+		{
+			R_BakeMomentName( lightCrc, shader->GetName() );
+			regs.SetNum( Max( ( int )EXP_REG_NUM_PREDEFINED, shader->GetNumRegisters() ) );	// Neon's review C3: the predefined registers are always written
+			materialBakeSoundOps = 0;		// review finding 3: count this shader's `sound` expressions
+			shader->EvaluateRegisters( regs.Ptr(), p.shaderParms, view.shaderParms, view.time[0] * 0.001f, p.referenceSound );
+			if( materialBakeSoundOps > 0 )
+			{
+				numSoundLights++;
+				if( p.referenceSound == NULL )
+				{
+					numSoundLightsNoEmitter++;		// dark in play for good or until its sound starts: dark in the bake too
+				}
+			}
+			materialBakeSoundOps = -1;
+			R_BakeMomentFloats( lightCrc, regs.Ptr(), shader->GetNumRegisters() );
+		}
+	}
+	for( int i = 0; world != NULL && i < world->entityDefs.Num(); i++ )
+	{
+		const idRenderEntityLocal* edef = world->entityDefs[i];
+		if( edef == NULL )
+		{
+			continue;
+		}
+		numEntities++;
+		const renderEntity_t& p = edef->parms;
+		CRC32_UpdateChecksum( entityCrc, &i, sizeof( i ) );
+		R_BakeMomentFloats( entityCrc, p.origin.ToFloatPtr(), 3 );
+		R_BakeMomentFloats( entityCrc, p.axis.ToFloatPtr(), 9 );
+		R_BakeMomentFloats( entityCrc, p.shaderParms, MAX_ENTITY_SHADER_PARMS );
+		R_BakeMomentName( entityCrc, ( p.customShader != NULL ) ? p.customShader->GetName() : "" );
+		R_BakeMomentName( entityCrc, ( p.referenceShader != NULL ) ? p.referenceShader->GetName() : "" );
+		R_BakeMomentName( entityCrc, ( p.customSkin != NULL ) ? p.customSkin->GetName() : "" );
+		// review finding 4: the model by name ( a model swapped in place: broken, burnt, picked up ), the flags, view and light
+		// IDs a capture tests, the time group, whether a sound emitter drives it, and the depth hack, culling and LOD numbers
+		R_BakeMomentName( entityCrc, ( p.hModel != NULL ) ? p.hModel->Name() : "" );
+		const int entityFlags[14] = { p.noShadow ? 1 : 0, p.noSelfShadow ? 1 : 0, p.noDynamicInteractions ? 1 : 0, p.weaponDepthHack ? 1 : 0,
+									  p.noOverlays ? 1 : 0, p.noGlow ? 1 : 0, p.suppressSurfaceInViewID, p.allowSurfaceInViewID,
+									  p.suppressShadowInViewID, p.suppressShadowInLightID, p.timeGroup, p.numJoints,
+									  ( p.referenceSound != NULL ) ? 1 : 0, ( p.callback != NULL ) ? 1 : 0
+									};
+		CRC32_UpdateChecksum( entityCrc, entityFlags, sizeof( entityFlags ) );
+		const float entityFields[4] = { p.modelDepthHack, p.maxVisDist, p.minVisPixels, p.lodScale };
+		R_BakeMomentFloats( entityCrc, entityFields, 4 );
+		if( p.callback == NULL && p.joints != NULL && p.numJoints > 0 )
+		{
+			R_BakeMomentFloats( entityCrc, p.joints[0].ToFloatPtr(), p.numJoints * ( int )( sizeof( idJointMat ) / sizeof( float ) ) );
+		}
+	}
+	CRC32_FinishChecksum( lightCrc );
+	CRC32_FinishChecksum( entityCrc );
+	CRC32_FinishChecksum( worldCrc );
+
+	return va( "time %d %d lights %d crc %08x soundLights %d noEmitter %d entities %d crc %08x world crc %08x", view.time[0], view.time[1], numLights, lightCrc,
+			   numSoundLights, numSoundLightsNoEmitter, numEntities, entityCrc, worldCrc );
+}
+
+/*
+==================
 R_LightGridRayTexelCheck, R_LightGridRayArea, R_LightGridRayProbes, R_LightGridRayInfo, R_LightGridRayCompare
 
 The ray source in the bake ( bakeLightGrids rays; RenderWorld_lightgrid_rays.cpp traces ). A ray face texel's

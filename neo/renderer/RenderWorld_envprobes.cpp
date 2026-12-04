@@ -2037,9 +2037,31 @@ static const char* const bakeSettingsCVars[] =
 	"r_shadowMapSamples", "r_shadowMapSingleSide", "r_shadowMapFrustumFOV", "r_shadowMapPolygonFactor",
 	"r_shadowMapOccluderFacing", "r_shadowMapRegularDepthBiasScale", "r_shadowMapSunDepthBiasScale", "r_useLightAreaCulling",
 	"r_useLightScissors", "r_useAreasConnectedForShadowCulling", "r_lodMaterialDistance", "r_viewDistance", "r_renderMode",
-	"r_znear", "image_pixelLook"
+	"r_znear", "image_pixelLook",
+	// ---- TRACK J ( bake prep, the owner's rulings 11 to 13 of 2026-12-03 ): the moment ( the frame count of a wait, the
+	// game's tic and its stop ), the sound-driven lights' level, and the shadow cache a capture's shadows go through ----
+	"com_waitPerFrame", "com_fixedTic", "com_engineHz", "timescale", "g_stopTime", "r_bakeSoundLevel", "r_shadowCache"
+	// ---- END TRACK J ----
 };
 static const int bakeShadingCVarCount = 20;	// the first entries: the shading set and the two skips it shares
+// ---- TRACK J ( bake prep, Neon's review e ): more of what a capture or a ray bake reads ( drawing, culling, shadows, LOD,
+// occlusion, image loading, the subviews' finish ), on a second line: one print holds 4,096 bytes ----
+static const char* const bakeSettingsCVars2[] =
+{
+	"r_textureAnisotropy", "image_mipFilter", "image_lightDeband", "r_forceShadowMapsOnAlphaTestedSurfaces",
+	"r_lightKeys", "r_lampRadiusForce", "r_sunAngleForce", "r_showEmitters", "r_emitterEarlyOut", "r_distanceCull",
+	"r_cullDistanceScale", "r_cullPixelsScale", "r_cullFadeFraction", "r_skipNewAmbient", "r_skipInteractionFastPath",
+	"r_skipStaticInteractions", "r_skipDynamicInteractions", "r_skipPostProcess", "r_shadowMapLodBias",
+	"r_shadowSoftnessForce", "r_shadowSoftnessSunBias", "r_shadowSoftnessLocalBias", "r_vkShadowMapPolygonOffset",
+	"r_offsetfactor", "r_offsetunits", "r_offsetUnitsReversed", "r_useShadowSurfaceScissor", "r_lightAllBackFaces",
+	"r_useMaskedOcclusionCulling", "r_mocFixes", "r_mocOccluderMinPixels", "r_mocOccluderMaxDist", "r_mocTriangleBudget",
+	"r_mocSurfaceMargin", "r_modelLod", "r_modelLodPixels", "r_modelLodScale", "r_usePortals", "r_useEntityPortalCulling",
+	"r_useLightPortalCulling", "r_useLightPortalFlow", "r_cameraRelative", "r_useEntityCallbacks", "r_singleSurface",
+	"r_singleEnvprobe", "r_materialOverride", "r_probeNormalize", "r_ambientMultiBounce", "r_probeReflectionDim",
+	"r_bakeClearEmptyFaceDepth", "r_useNodeCommonChildren", "r_areaTangents", "r_exposure", "r_softParticles",
+	"r_useSSAO", "r_gtaoQuality", "r_forceSoundOpAmplitude"
+};
+// ---- END TRACK J ----
 
 // switches: the command's own switches as parsed, or NULL ( integration with WP-J33: bakeLightGrids names its ray switches )
 void R_BakePrintSettings( const char* bakeName, const renderView_t& view, const char* switches )
@@ -2058,7 +2080,26 @@ void R_BakePrintSettings( const char* bakeName, const renderView_t& view, const 
 	line += va( "; view: viewID %d cramZNear %d flipProjection %d time %d %d globalMaterial %s viewEyeBuffer %d stereoScreenSeparation %g",
 				view.viewID, view.cramZNear ? 1 : 0, view.flipProjection ? 1 : 0, view.time[0], view.time[1],
 				( view.globalMaterial != NULL ) ? view.globalMaterial->GetName() : "none", view.viewEyeBuffer, view.stereoScreenSeparation );
+	// ---- TRACK J ( bake prep, ruling 11: the frozen moment, pinned ): the moment the bake captures ( R_BakeMoment: the view's
+	// game times, a CRC of the light defs as drawn and one of the entity defs ), then, apart, how many extra runs of the command
+	// buffer came during waits ( OS events; com_waitPerFrame 1 lets them take no frame off a wait ) ----
+	extern idStr R_BakeMoment( const renderView_t& view );
+	extern int cmdWaitExtraRuns;
+	line += va( "; moment: %s; wait: extra command-buffer runs %d", R_BakeMoment( view ).c_str(), cmdWaitExtraRuns );
+	// ---- END TRACK J ----
 	common->Printf( "%s\n", line.c_str() );
+	// ---- TRACK J ( bake prep, Neon's review e ): the second line; a value that is empty or holds a space is quoted ----
+	idStr more;
+	more.Format( "%s: bake settings 2:", bakeName );
+	for( int i = 0; i < sizeof( bakeSettingsCVars2 ) / sizeof( bakeSettingsCVars2[0] ); i++ )
+	{
+		const idCVar* cvar = cvarSystem->Find( bakeSettingsCVars2[i] );
+		const char* value = ( cvar != NULL ) ? cvar->GetString() : "?";
+		const bool quote = ( value[0] == '\0' ) || ( strchr( value, ' ' ) != NULL );
+		more += va( quote ? " %s \"%s\"" : " %s %s", bakeSettingsCVars2[i], value );
+	}
+	common->Printf( "%s\n", more.c_str() );
+	// ---- END TRACK J ----
 }
 
 // the names of the shading set's cvars that are not at their defaults ( the ruled defaults: the backend's atRuledDefaults );
@@ -2571,7 +2612,12 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 
 	// ---- review J34-r2 ( stage 2, 1 ): the bake's inputs on record; a bounce bake only at the ruled shading defaults ( the
 	// ambient pass of its captures reads the shading set: the probes would hold one player's look options ) ----
-	R_BakePrintSettings( "bakeEnvironmentProbes", tr.primaryView->renderView, NULL );
+	// TRACK J ( bake prep, Neon's review e ): the probe bake names its switches too ( a noBounce bake printed the same line )
+	idStr probeSwitches;
+	probeSwitches.Format( "threads %i %i exactHalf %i exactGgx %i exactStream %i noPreviewBlit %i cpuBlur %i compareBlur %i serialEncode %i compareEncode %i noBounce %i dumpFaces %i testAbort %i",
+						  useThreads ? 1 : 0, numThreads, exactHalf ? 1 : 0, exactGgx ? 1 : 0, exactStream ? 1 : 0, noPreviewBlit ? 1 : 0, cpuBlur ? 1 : 0,
+						  compareBlur ? 1 : 0, serialEncode ? 1 : 0, compareEncode ? 1 : 0, noBounce ? 1 : 0, dumpFaces, testAbort );
+	R_BakePrintSettings( "bakeEnvironmentProbes", tr.primaryView->renderView, probeSwitches.c_str() );
 	if( !noBounce )
 	{
 		const idStr off = R_BakeShadingOffDefaults();

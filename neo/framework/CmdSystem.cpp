@@ -35,6 +35,15 @@ If you have questions concerning this license or the applicable additional terms
 	idCVar net_allowCheats( "net_allowCheats", "0", CVAR_BOOL | CVAR_NOCHEAT, "Allow cheats in multiplayer" );
 #endif
 
+// ---- TRACK J ( bake prep, the owner's ruling 13 of 2026-12-03: "The wait fix: take it, off by default, bake scripts turn it
+// on" ): the buffer runs once a frame and once more for every OS event of that frame ( idEventLoop::RunEventLoop ), and each
+// run took one count off `wait`, so `wait N` ran fewer than N frames whenever events arrived ( lanes/j/capture-repeat ).
+// At 1 a wait takes at most one count a frame ( idLib::frameNumber ); at 0 one count a run, as before. Not archived ----
+idCVar com_waitPerFrame( "com_waitPerFrame", "0", CVAR_SYSTEM | CVAR_BOOL, "1 = wait N waits N frames; 0 = one count each time the command buffer runs ( an OS event runs it once more in a frame ), as before" );
+static int cmdWaitLastFrame = -1;
+int cmdWaitExtraRuns = 0;		// buffer runs during a wait that were not the frame's first ( the bakes print it )
+// ---- END TRACK J ----
+
 /*
 ===============================================================================
 
@@ -732,10 +741,30 @@ void idCmdSystemLocal::ExecuteCommandBuffer()
 	while( textLength )
 	{
 
+		// ---- TRACK J ( bake prep, ruling 13; Neon's review D1 ): at 1, a frame that took a count off a wait runs nothing
+		// after it in that frame, also when that count was the last and an OS event runs the buffer again: the commands after
+		// `wait N` run N frames later, never N - 1 ----
+		if( com_waitPerFrame.GetBool() && cmdWaitLastFrame == idLib::frameNumber )
+		{
+			cmdWaitExtraRuns++;
+			break;
+		}
+		// ---- END TRACK J ----
+
 		if( wait )
 		{
 			// skip out while text still remains in buffer, leaving it for next frame
-			wait--;
+			// ---- TRACK J ( bake prep, ruling 13 ) ----
+			if( cmdWaitLastFrame == idLib::frameNumber )
+			{
+				cmdWaitExtraRuns++;
+			}
+			if( !com_waitPerFrame.GetBool() || cmdWaitLastFrame != idLib::frameNumber )
+			{
+				wait--;
+				cmdWaitLastFrame = idLib::frameNumber;
+			}
+			// ---- END TRACK J ----
 			break;
 		}
 

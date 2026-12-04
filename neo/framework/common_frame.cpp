@@ -1024,6 +1024,13 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 	}
 	// DG end
 
+	// ---- TRACK J ( bake prep, ruling 12; Neon's review A1 ): a bake's progress bar and print refreshes draw the player's
+	// view and the GUIs here, with the sound system's amplitude; the bake's fixed level ( Material.cpp ) is put back after ----
+	extern float materialBakeSoundLevel;
+	const float bakeSoundLevel = materialBakeSoundLevel;
+	materialBakeSoundLevel = -1.0f;
+	// ---- END TRACK J ----
+
 	// build all the draw commands without running a new game tic
 	Draw();
 	frameTiming.finishDrawTime = Sys_Microseconds();    // SRS - Added frame timing for out-of-sequence updates (e.g. used in timedemo "twice" mode)
@@ -1041,6 +1048,8 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 	// get the GPU busy with new commands
 	renderSystem->RenderCommandBuffers( cmd );
 	frameTiming.finishRenderTime = Sys_Microseconds();  // SRS - Added frame timing for out-of-sequence updates (e.g. used in timedemo "twice" mode)
+
+	materialBakeSoundLevel = bakeSoundLevel;		// TRACK J ( bake prep, ruling 12 )
 
 	insideUpdateScreen = false;
 }
