@@ -1529,6 +1529,7 @@ SsrPass::ImagesCommand
 ========================
 */
 void R_SsrLastFrameCounts( int counts[4] );		// TRACK K ( WP-K6 ): RenderBackend.cpp
+int R_SsrBloodMaskedLastFrame();					// TRACK K ( bloodcost ): RenderBackend.cpp
 
 void SsrPass::ImagesCommand()
 {
@@ -1544,6 +1545,7 @@ void SsrPass::ImagesCommand()
 	int counts[4];
 	R_SsrLastFrameCounts( counts );
 	common->Printf( "ssrImages: last frame: scene copies %i, 3D views without one %i; blood stages with the chain %i, with the probe alone %i\n", counts[0], counts[1], counts[2], counts[3] );
+	common->Printf( "ssrImages: last frame: blood stages with their mask stage's image ( the early out ) %i\n", R_SsrBloodMaskedLastFrame() );		// TRACK K ( bloodcost )
 #if defined( __linux__ )
 	R_PrintDrmMemory();
 #endif

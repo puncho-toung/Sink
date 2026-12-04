@@ -46,9 +46,14 @@ TextureCube t_RadianceCubeMap1	: register( t4 VK_DESCRIPTOR_SET( 1 ) );
 TextureCube t_RadianceCubeMap2	: register( t5 VK_DESCRIPTOR_SET( 1 ) );
 TextureCube t_RadianceCubeMap3	: register( t6 VK_DESCRIPTOR_SET( 1 ) );
 // ---- TRACK K end ----
+// ---- TRACK K ( bloodcost ): the material's mask stage's image ( the stage just before this one, which wrote the
+// destination's alpha this stage's blend reads ) with that image's own sampler; a white image where there is no such stage ----
+Texture2D t_Mask				: register( t7 VK_DESCRIPTOR_SET( 1 ) );
+// ---- TRACK K end ----
 
 SamplerState s_Material			: register( s0 VK_DESCRIPTOR_SET( 2 ) );
 SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 2 ) );
+SamplerState s_Mask				: register( s2 VK_DESCRIPTOR_SET( 2 ) );		// TRACK K ( bloodcost )
 
 struct PS_IN 
 {
@@ -484,7 +489,22 @@ float2 GetSampleVector( float3 reflectionVector )
 
 void main( PS_IN fragment, out PS_OUT result )
 {
+	// ---- TRACK K ( bloodcost ): a pixel the blend leaves as it is. This stage blends gl_dst_alpha, gl_one, and the stage drawn
+	// just before it in the same surface ( the back end checks: replace, alpha written, no texture matrix, the plain texture
+	// program, the same depth test ) wrote that alpha as its image's alpha times its colour's. Where the image's alpha is 0
+	// the destination's is 0 and the blend adds this stage's colour times 0: the pixel stays as it is whatever is computed
+	// here. The image is sampled as that stage sampled it ( the same coordinates, interpolated at the centroid, the image's
+	// own sampler ), so the test is that stage's own value, not an estimate. A white image, where no such stage is, never
+	// passes it. Both samples come before the branch: their mip levels come from the quad's neighbours, which must all
+	// still run ----
+	const float maskAlpha = t_Mask.Sample( s_Mask, fragment.texcoord0 ).a;
 	float4 bump = t_NormalMap.Sample( s_Material, fragment.texcoord0 ) * 2.0f - 1.0f;
+	if( maskAlpha == 0.0 )
+	{
+		result.color = float4( 0.0, 0.0, 0.0, 1.0 ) * fragment.color;
+		return;
+	}
+	// ---- TRACK K end ----
 
 	// RB begin
 	float3 localNormal;
