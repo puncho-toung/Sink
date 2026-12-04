@@ -582,7 +582,6 @@ static int R_BounceLatticeGather( const bounceLattice_t& lattice, const bouncePo
 			zMax = Max( zMax, s.zHi );
 		}
 	}
-	const int groups = padded / 4;
 	int written = 0;
 	for( int z = zMin; z <= zMax; z++ )
 	{
@@ -640,6 +639,7 @@ static int R_BounceLatticeGather( const bounceLattice_t& lattice, const bouncePo
 				uint64 mask = 0;
 				int any = 0;
 #if defined( USE_INTRINSICS_SSE )
+				const int groups = padded / 4;
 				const __m128 gx = _mm_set1_ps( gp.x );
 				const __m128 gy = _mm_set1_ps( gp.y );
 				const __m128 gz = _mm_set1_ps( gp.z );
