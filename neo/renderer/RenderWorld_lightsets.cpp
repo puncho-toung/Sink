@@ -70,9 +70,9 @@ struct lightSetRun_t
 	// weight's divisor, from the file, so that a light whose material changed since ( a break's mtr_broken, a script's
 	// setShader, a save of either ) is weighed against what the bake lit, not against its new material ( J29 review 3 )
 	idList<int, TAG_RENDER>			areas;
-	idList<lightSetMember_t, TAG_RENDER>	members;	// the bake's lights ( version 7 ); none: a version-6 file, lights matched by key
+	idList<lightSetMember_t, TAG_RENDER>	members;	// the bake's lights ( version 7 ); none: a version-6 file, whose sets hold no light
 	// run time
-	idList<int, TAG_RENDER>			lightDefs;		// the world's lights of this set now ( its members found, or its key )
+	idList<int, TAG_RENDER>			lightDefs;		// the world's lights of this set now ( its members found )
 	idVec3							weight;
 	int								evalStamp;
 };
@@ -105,6 +105,20 @@ struct lightSetArea_t
 	bool							gpuFailed;		// its objects could not be made: the baked atlas is drawn ( said once )
 };
 
+// a candidate pair of a matching pass of R_LightSetsRebuildLights ( Carbon's review of the fixes, 1 and 3 )
+struct lightSetPair_t
+{
+	int								light;			// lightDefs index
+	int								member;			// memberRefs index
+	int								otherKey;		// 0: the member's set has the light's key; 1: another
+	float							distSqr;		// from the member's origin at the bake
+};
+
+// how a light is held by its set ( lightSetsWorld_t::heldBy )
+static const byte LIGHTSET_HELD_NONE = 0;
+static const byte LIGHTSET_HELD_ID = 1;			// found by its identity
+static const byte LIGHTSET_HELD_PLACE = 2;		// found by its origin ( a renamed light )
+
 struct lightSetsWorld_t
 {
 	idList<lightSetRun_t, TAG_RENDER>	sets;
@@ -118,6 +132,12 @@ struct lightSetsWorld_t
 	idList<idVec2i, TAG_RENDER>			memberRefs;
 	idHashIndex							memberHash;
 	bool								warned;		// the load's one warning about sets that found no light ( R_LightSetsRebuildLights )
+	// R_LightSetsRebuildLights' result and scratch, kept from one rebuild to the next ( Carbon's review of the fixes, 7: no heap
+	// block a rebuild; R_LightSetsLightUpdated asks it whether a light's change can change what a set holds )
+	idList<byte, TAG_RENDER>			heldBy;		// by lightDefs index at the last rebuild: LIGHTSET_HELD_*
+	idList<bool, TAG_RENDER>			found;		// by memberRefs index: a light holds the member
+	idList<lightSetPair_t, TAG_RENDER>	pairs;
+	int									unfound;	// members no light held at the last rebuild
 };
 
 // the GPU side shared by every world: the back end's alone ( J29 review 12: the front end reads none of it )
@@ -672,6 +692,7 @@ static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
 	lsw->evalStamp = 0;
 	lsw->generation = ++lsGeneration;
 	lsw->warned = false;
+	lsw->unfound = 0;
 	world->lightSets = lsw;
 	return lsw;
 }
@@ -1212,14 +1233,6 @@ void R_LightSetsFree( idRenderWorldLocal* world )
 	world->lightSets = NULL;
 }
 
-void R_LightSetsLightsChanged( idRenderWorldLocal* world )
-{
-	if( world != NULL && world->lightSets != NULL )
-	{
-		world->lightSets->lightsDirty = true;
-	}
-}
-
 /*
 ===============================================================================
 
@@ -1232,11 +1245,15 @@ The run time
 ==================
 R_LightSetsRebuildLights
 
-Each set's lights now ( J29 review, Opus 1 ): a version-7 set takes the lights the bake listed, found by their identity
+Each set's lights now ( J29 review, Opus 1 ): a set takes the lights the bake listed, found by their identity
 ( renderLight_t::bounceId, the entity's name ) or else, for a light whose name changed, by its origin; whatever its key,
-colour or name says now, a light stays in the set whose bounce the bake gave it. A version-6 set ( no members ) takes the
-lights with its key, as before. The first rebuild after a load warns once when a set found none of its lights or a light
-that changes is in no set: the grid was baked before those lights were edited.
+colour or name says now, a light stays in the set whose bounce the bake gave it. Each pass is global ( Carbon's review of
+the fixes, 1 and 3 ): every candidate pair of a light and a member is listed, and the pairs are taken nearest first, a pair
+whose set has the light's own key before any other, so no light takes a member because it comes first in lightDefs. A
+version-6 file lists no lights: its sets hold none, and the area draws its baked atlas until the grid is baked again ( the
+review's finding 2: its key matching is gone; version 6 was made only by this package's first builds ). The first rebuild
+after a load warns once when a set misses a light, a light took a missing light's member with another key, or a light that
+changes is in no set: the grid was baked before those lights were edited.
 ==================
 */
 // a light that can carry a set's bounce: one the bake would bake ( R_LightSetsCollect's filter, the key aside ); a set's light
@@ -1251,34 +1268,80 @@ static bool R_LightSetsKeyedForSet( const idRenderLightLocal* light )
 	return light->parms.bounceSet != 0 && R_LightSetsCanCarry( light );
 }
 
+class idSort_LightSetPair : public idSort_Quick< lightSetPair_t, idSort_LightSetPair >
+{
+public:
+	int Compare( const lightSetPair_t& a, const lightSetPair_t& b ) const
+	{
+		if( a.otherKey != b.otherKey )
+		{
+			return a.otherKey - b.otherKey;
+		}
+		if( a.distSqr != b.distSqr )
+		{
+			return ( a.distSqr < b.distSqr ) ? -1 : 1;
+		}
+		if( a.light != b.light )
+		{
+			return a.light - b.light;
+		}
+		return a.member - b.member;
+	}
+};
+
+static void R_LightSetsAddPair( lightSetsWorld_t* lsw, int l, const idRenderLightLocal* light, int member, float distSqr )
+{
+	lightSetPair_t& pair = lsw->pairs.Alloc();
+	pair.light = l;
+	pair.member = member;
+	pair.otherKey = ( lsw->sets[lsw->memberRefs[member].x].key == light->parms.bounceSet ) ? 0 : 1;
+	pair.distSqr = distSqr;
+}
+
+// the listed pairs taken in their order, each light and each member once; returns how many were of another key
+static int R_LightSetsTakePairs( lightSetsWorld_t* lsw, byte how )
+{
+	lsw->pairs.SortWithTemplate( idSort_LightSetPair() );
+	int otherKey = 0;
+	for( int p = 0; p < lsw->pairs.Num(); p++ )
+	{
+		const lightSetPair_t& pair = lsw->pairs[p];
+		if( lsw->heldBy[pair.light] != LIGHTSET_HELD_NONE || lsw->found[pair.member] )
+		{
+			continue;
+		}
+		lsw->heldBy[pair.light] = how;
+		lsw->found[pair.member] = true;
+		lsw->unfound--;
+		lsw->sets[lsw->memberRefs[pair.member].x].lightDefs.Append( pair.light );
+		otherKey += pair.otherKey;
+	}
+	lsw->pairs.SetNum( 0 );		// the storage kept for the next pass
+	return otherKey;
+}
+
 static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_t* lsw, const renderView_t& view )
 {
-	idHashIndex keyHash;
-	bool anyKeyed = false;
 	for( int s = 0; s < lsw->sets.Num(); s++ )
 	{
-		lsw->sets[s].lightDefs.Clear();
-		if( lsw->sets[s].members.Num() == 0 )
-		{
-			keyHash.Add( lsw->sets[s].key, s );		// a version-6 set
-			anyKeyed = true;
-		}
+		lsw->sets[s].lightDefs.SetNum( 0 );
 	}
-	idList<bool, TAG_RENDER> taken;
-	taken.SetNum( world->lightDefs.Num() );
-	for( int l = 0; l < taken.Num(); l++ )		// ( not a memset: an empty list has no storage, Neon's third read )
+	// ( loops, not memsets: an empty list has no storage, Neon's third read )
+	lsw->heldBy.SetNum( world->lightDefs.Num() );
+	for( int l = 0; l < lsw->heldBy.Num(); l++ )
 	{
-		taken[l] = false;
+		lsw->heldBy[l] = LIGHTSET_HELD_NONE;
 	}
-	idList<bool, TAG_RENDER> found;
-	found.SetNum( lsw->memberRefs.Num() );
-	for( int i = 0; i < found.Num(); i++ )
+	lsw->found.SetNum( lsw->memberRefs.Num() );
+	for( int i = 0; i < lsw->found.Num(); i++ )
 	{
-		found[i] = false;
+		lsw->found[i] = false;
 	}
-	int unfound = found.Num();
-	// by identity
-	for( int l = 0; l < world->lightDefs.Num() && unfound > 0; l++ )
+	lsw->unfound = lsw->found.Num();
+	lsw->pairs.SetNum( 0 );
+
+	// by identity; two lights or two members of one identity ( a hash's collision ) pair by key, then by the nearest
+	for( int l = 0; l < world->lightDefs.Num(); l++ )
 	{
 		const idRenderLightLocal* light = world->lightDefs[l];
 		if( light == NULL || light->parms.bounceId == 0 || !R_LightSetsCanCarry( light ) )
@@ -1287,77 +1350,52 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 		}
 		for( int i = lsw->memberHash.First( light->parms.bounceId ); i != -1; i = lsw->memberHash.Next( i ) )
 		{
-			const idVec2i& ref = lsw->memberRefs[i];
-			if( !found[i] && lsw->sets[ref.x].members[ref.y].id == light->parms.bounceId )
+			const lightSetMember_t& member = lsw->sets[lsw->memberRefs[i].x].members[lsw->memberRefs[i].y];
+			if( member.id == light->parms.bounceId )
 			{
-				found[i] = true;
-				unfound--;
-				taken[l] = true;
-				lsw->sets[ref.x].lightDefs.Append( l );
-				break;
+				R_LightSetsAddPair( lsw, l, light, i, ( member.origin - light->parms.origin ).LengthSqr() );
 			}
 		}
 	}
-	// a renamed light by its origin: only a light that changes ( a key ) and was not found by its name; of the members not found
-	// within a unit of it, one of a set with its key first, else the nearest ( Neon's third read, bite 12 item 3 )
-	for( int l = 0; l < world->lightDefs.Num() && unfound > 0; l++ )
-	{
-		const idRenderLightLocal* light = world->lightDefs[l];
-		if( light == NULL || taken[l] || light->parms.bounceId == 0 || !R_LightSetsKeyedForSet( light ) )
-		{
-			continue;
-		}
-		int best = -1;
-		float bestDist = 1.0f;
-		bool bestKeyed = false;
-		for( int i = 0; i < lsw->memberRefs.Num(); i++ )
-		{
-			const idVec2i& ref = lsw->memberRefs[i];
-			const float dist = ( lsw->sets[ref.x].members[ref.y].origin - light->parms.origin ).LengthSqr();
-			const bool keyed = lsw->sets[ref.x].key == light->parms.bounceSet;
-			if( !found[i] && dist < 1.0f && ( best == -1 || ( keyed && !bestKeyed ) || ( keyed == bestKeyed && dist < bestDist ) ) )
-			{
-				best = i;
-				bestDist = dist;
-				bestKeyed = keyed;
-			}
-		}
-		if( best != -1 )
-		{
-			found[best] = true;
-			unfound--;
-			taken[l] = true;
-			lsw->sets[lsw->memberRefs[best].x].lightDefs.Append( l );
-		}
-	}
-	// a version-6 set by its key, as it was baked
-	if( anyKeyed )
+	R_LightSetsTakePairs( lsw, LIGHTSET_HELD_ID );
+
+	// by place: a keyed light no set holds, within a unit of a member no light holds, and not black at its reference
+	// strength ( a "1 - table" partner at a cross-fade's spot is the base's: it never takes its partner's member ). A light of
+	// another key may take a member ( a renamed "bounce_set 1" or switched light: its key is a hash of its name ), and each
+	// such take is counted in the load's warning: a deleted light replaced by a new one at its spot is never silent
+	int otherKey = 0;
+	if( lsw->unfound > 0 )
 	{
 		for( int l = 0; l < world->lightDefs.Num(); l++ )
 		{
 			const idRenderLightLocal* light = world->lightDefs[l];
-			if( light == NULL || taken[l] || light->parms.bounceSet == 0 )
+			if( light == NULL || lsw->heldBy[l] != LIGHTSET_HELD_NONE || !R_LightSetsKeyedForSet( light ) )
 			{
 				continue;
 			}
-			for( int s = keyHash.First( light->parms.bounceSet ); s != -1; s = keyHash.Next( s ) )
+			const int firstPair = lsw->pairs.Num();
+			for( int i = 0; i < lsw->memberRefs.Num(); i++ )
 			{
-				if( lsw->sets[s].key == light->parms.bounceSet && lsw->sets[s].members.Num() == 0 )
+				if( lsw->found[i] )
 				{
-					// as R_LightSetsCollect: a light black at its reference strength is the base's ( its material as it is now )
-					const idVec3 ref = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, lsw->regs );
-					if( R_LightSetsUsableReference( ref ) )
-					{
-						lsw->sets[s].lightDefs.Append( l );
-						taken[l] = true;
-					}
-					break;
+					continue;
+				}
+				const float distSqr = ( lsw->sets[lsw->memberRefs[i].x].members[lsw->memberRefs[i].y].origin - light->parms.origin ).LengthSqr();
+				if( distSqr < 1.0f )
+				{
+					R_LightSetsAddPair( lsw, l, light, i, distSqr );
 				}
 			}
+			if( lsw->pairs.Num() > firstPair && !R_LightSetsUsableReference( R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, lsw->regs ) ) )
+			{
+				lsw->pairs.SetNum( firstPair );
+			}
 		}
+		otherKey = R_LightSetsTakePairs( lsw, LIGHTSET_HELD_PLACE );
 	}
-	// the load's one warning: a set none of whose lights is there, and lights that change but are in no set ( keyed, not
-	// black at their reference strength: those the bake keeps in the base )
+
+	// the load's one warning: a set none of whose lights is there, a member taken by a light of another key, and lights that
+	// change but are in no set ( keyed, not black at their reference strength: those the bake keeps in the base )
 	if( !lsw->warned )
 	{
 		lsw->warned = true;
@@ -1370,21 +1408,75 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 		for( int l = 0; l < world->lightDefs.Num(); l++ )
 		{
 			const idRenderLightLocal* light = world->lightDefs[l];
-			if( light == NULL || taken[l] || !R_LightSetsKeyedForSet( light ) )
+			if( light == NULL || lsw->heldBy[l] != LIGHTSET_HELD_NONE || !R_LightSetsKeyedForSet( light ) )
 			{
 				continue;
 			}
 			const idVec3 ref = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, lsw->regs );
 			loose += R_LightSetsUsableReference( ref ) ? 1 : 0;
 		}
-		if( emptySets > 0 || loose > 0 )
+		if( lsw->memberRefs.Num() == 0 )
 		{
-			// a version-6 file lists no lights: no count of missing ones ( Neon's third read, bite 12 item 4 )
-			common->Warning( "light sets: %i of %i sets found none of their lights%s, and %i lights that change are in no set: the light grid was baked before these lights were edited ( or a light is hidden ); re-bake the grid",
-							 emptySets, lsw->sets.Num(), found.Num() > 0 ? va( ", %i of the sets' %i lights are missing", unfound, found.Num() ) : "", loose );
+			common->Warning( "light sets: the light grid is version 6 and lists no set's lights: its %i sets are left out ( the baked atlas without their bounce is drawn ); re-bake the grid", lsw->sets.Num() );
+		}
+		else if( emptySets > 0 || otherKey > 0 || loose > 0 )
+		{
+			common->Warning( "light sets: %i of %i sets found none of their lights, %i of the sets' %i lights are missing, %i lights took a missing light's set at its place with another key, and %i lights that change are in no set: the light grid was baked before these lights were edited ( or a light is hidden ); re-bake the grid",
+							 emptySets, lsw->sets.Num(), lsw->unfound, lsw->memberRefs.Num(), otherKey, loose );
 		}
 	}
 	lsw->lightsDirty = false;
+}
+
+/*
+==================
+R_LightSetsLightUpdated, R_LightSetsLightFreed
+
+RenderWorld.cpp's UpdateLightDef and FreeLightDef ( Carbon's review of the fixes, 7 ): the sets' lists are rebuilt only when
+the change can change what a set holds, read from the last rebuild ( heldBy, unfound ). A set light found by its identity
+that moves every tic ( bound to a mover, moved by a script ) or a colour update rebuilds nothing.
+==================
+*/
+void R_LightSetsLightUpdated( idRenderWorldLocal* world, const idRenderLightLocal* light, bool created, bool reshaped, int wasBounceSet, int wasBounceId, int wasAllowView, const idMaterial* wasShader )
+{
+	lightSetsWorld_t* lsw = ( world != NULL ) ? world->lightSets : NULL;
+	if( lsw == NULL || lsw->lightsDirty )
+	{
+		return;
+	}
+	const renderLight_t& p = light->parms;
+	const byte held = ( light->index >= 0 && light->index < lsw->heldBy.Num() ) ? lsw->heldBy[light->index] : LIGHTSET_HELD_NONE;
+	bool dirty;
+	if( created )
+	{
+		// a listed identity, or a keyed light that may take a member no light holds
+		dirty = R_LightSetsIsMember( world, p.bounceId ) || ( p.bounceSet != 0 && lsw->unfound > 0 );
+	}
+	else if( p.bounceSet != wasBounceSet || p.bounceId != wasBounceId || p.allowLightInViewID != wasAllowView )
+	{
+		// its key, identity or view: only a light a set holds, a keyed one or a listed identity
+		dirty = held != LIGHTSET_HELD_NONE || p.bounceSet != 0 || wasBounceSet != 0 || R_LightSetsIsMember( world, p.bounceId );
+	}
+	else if( reshaped )
+	{
+		// a light held by its place may have left it; one held by its identity leaves its set only by its material ( a fog or
+		// blend light now ); a keyed light no set holds may have come within a unit of a member no light holds
+		dirty = held == LIGHTSET_HELD_PLACE || ( held == LIGHTSET_HELD_ID && p.shader != wasShader ) || ( held == LIGHTSET_HELD_NONE && p.bounceSet != 0 && lsw->unfound > 0 );
+	}
+	else
+	{
+		dirty = false;		// a colour update
+	}
+	lsw->lightsDirty = dirty;
+}
+
+void R_LightSetsLightFreed( idRenderWorldLocal* world, const idRenderLightLocal* light )
+{
+	lightSetsWorld_t* lsw = ( world != NULL ) ? world->lightSets : NULL;
+	if( lsw != NULL && light->index >= 0 && light->index < lsw->heldBy.Num() && lsw->heldBy[light->index] != LIGHTSET_HELD_NONE )
+	{
+		lsw->lightsDirty = true;		// its set lets it go ( and its slot may be given to a new light )
+	}
 }
 
 /*
@@ -2001,7 +2093,8 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 		for( int i = 0; i < set.lightDefs.Num(); i++ )
 		{
 			const idRenderLightLocal* light = world->lightDefs[set.lightDefs[i]];
-			common->Printf( " #%i %s ( %.0f %.0f %.0f )", set.lightDefs[i], light->lightShader ? light->lightShader->GetName() : "?", light->parms.origin.x, light->parms.origin.y, light->parms.origin.z );
+			const bool byPlace = set.lightDefs[i] < lsw->heldBy.Num() && lsw->heldBy[set.lightDefs[i]] == LIGHTSET_HELD_PLACE;
+			common->Printf( " #%i %s ( %.0f %.0f %.0f )%s", set.lightDefs[i], light->lightShader ? light->lightShader->GetName() : "?", light->parms.origin.x, light->parms.origin.y, light->parms.origin.z, byPlace ? " by place" : "" );
 		}
 		common->Printf( "\n" );
 	}

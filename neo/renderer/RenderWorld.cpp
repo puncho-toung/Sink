@@ -833,11 +833,15 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	bool wasPrimarySun = false;
 	int wasBounceSet = 0;		// TRACK J ( WP-J29 )
 	int wasBounceId = 0;		// TRACK J ( WP-J29, review Opus 1 )
+	int wasAllowView = 0;		// TRACK J ( WP-J29, Carbon's review of the fixes 7 )
+	const idMaterial* wasShader = NULL;
 	idRenderLightLocal* light = lightDefs[lightHandle];
 	if( light )
 	{
 		wasBounceSet = light->parms.bounceSet;		// TRACK J ( WP-J29 )
 		wasBounceId = light->parms.bounceId;
+		wasAllowView = light->parms.allowLightInViewID;
+		wasShader = light->parms.shader;
 		wasParallel = light->parms.parallel;
 		wasPrimarySun = light->parms.primarySun;
 
@@ -882,17 +886,11 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 
 	light->parms = *rlight;
 	light->lastModifiedFrameNum = tr.frameCount;
-	// ---- TRACK J ( WP-J29 ): the light sets' lists follow a set light made or a key or identity changed ( a colour update does
-	// not ); a light the file lists counts whatever its key now ( review Opus 1 ) ----
+	// ---- TRACK J ( WP-J29 ): the light sets' lists follow a change that can change what a set holds ( a colour update, or a
+	// set light found by its identity that moves, does not: Carbon's review of the fixes 7 ) ----
 	{
-		extern void R_LightSetsLightsChanged( idRenderWorldLocal * world );
-		extern bool R_LightSetsIsMember( const idRenderWorldLocal * world, int id );
-		// ( the member lookup only for a light made or reshaped: a colour update, every frame for a flickering lamp, does none )
-		if( light->parms.bounceSet != wasBounceSet || light->parms.bounceId != wasBounceId ||
-				( ( created || !justUpdate ) && ( light->parms.bounceSet != 0 || R_LightSetsIsMember( this, light->parms.bounceId ) ) ) )
-		{
-			R_LightSetsLightsChanged( this );
-		}
+		extern void R_LightSetsLightUpdated( idRenderWorldLocal * world, const idRenderLightLocal * light, bool created, bool reshaped, int wasBounceSet, int wasBounceId, int wasAllowView, const idMaterial * wasShader );
+		R_LightSetsLightUpdated( this, light, created, !justUpdate, wasBounceSet, wasBounceId, wasAllowView, wasShader );
 	}
 	// ---- END TRACK J ----
 
@@ -947,14 +945,10 @@ void idRenderWorldLocal::FreeLightDef( qhandle_t lightHandle )
 
 	// X0 ( D73 ): captured before the delete; the re-pick below must not touch the freed light
 	const bool wasParallel = light->parms.parallel;
-	// ---- TRACK J ( WP-J29 ): a set light that goes leaves the light sets' lists ( a listed one too, review Opus 1 ) ----
+	// ---- TRACK J ( WP-J29 ): a light a set holds that goes leaves the light sets' lists ----
 	{
-		extern void R_LightSetsLightsChanged( idRenderWorldLocal * world );
-		extern bool R_LightSetsIsMember( const idRenderWorldLocal * world, int id );
-		if( light->parms.bounceSet != 0 || R_LightSetsIsMember( this, light->parms.bounceId ) )
-		{
-			R_LightSetsLightsChanged( this );
-		}
+		extern void R_LightSetsLightFreed( idRenderWorldLocal * world, const idRenderLightLocal * light );
+		R_LightSetsLightFreed( this, light );
 	}
 	// ---- END TRACK J ----
 

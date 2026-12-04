@@ -58,7 +58,8 @@ static const unsigned int BLGRID_MAGIC = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' <
 // that an engine without light sets reads neither; without sets both stay version 5, as before ----
 static const byte LGRID_VERSION_SETS = 6;
 static const unsigned int BLGRID_MAGIC_SETS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | LGRID_VERSION_SETS;
-// J29 review ( Opus 1 ): version 7 lists each set's lights ( identity and origin ); 6 still loads, its sets matched by key
+// J29 review ( Opus 1 ): version 7 lists each set's lights ( identity and origin ); 6 still loads, but its sets hold no light and
+// the load warns to re-bake ( Carbon's review of the fixes 2: its key matching is gone )
 static const byte LGRID_VERSION_SETS_MEMBERS = 7;
 static const unsigned int BLGRID_MAGIC_SETS_MEMBERS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | LGRID_VERSION_SETS_MEMBERS;
 // ---- END TRACK J ----

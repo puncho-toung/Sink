@@ -52,6 +52,9 @@ const idEventDef EV_Light_Off( "Off", NULL );
 const idEventDef EV_Light_FadeOut( "fadeOutLight", "f" );
 const idEventDef EV_Light_FadeIn( "fadeInLight", "f" );
 const idEventDef EV_Light_UpdateModelTarget( "<updateModelTarget>", NULL ); // RB
+// TRACK J ( WP-J29 ): idEntity's setName ( Entity.cpp's EV_SetName has no header: an event of the same name and format is one
+// event, idEventDef gives it the same number ), taken by idLight::Event_SetName
+const idEventDef EV_Light_SetName( "setName", "s" );
 
 CLASS_DECLARATION( idEntity, idLight )
 EVENT( EV_Light_SetShader,		idLight::Event_SetShader )
@@ -69,6 +72,7 @@ EVENT( EV_PostSpawn,			idLight::Event_SetSoundHandles )
 EVENT( EV_Light_FadeOut,		idLight::Event_FadeOut )
 EVENT( EV_Light_FadeIn,			idLight::Event_FadeIn )
 EVENT( EV_Light_UpdateModelTarget, idLight::Event_UpdateModelTarget )
+EVENT( EV_Light_SetName,		idLight::Event_SetName )		// TRACK J ( WP-J29 )
 END_CLASS
 
 CLASS_SCHEMA_KEYS( idLight, LIGHT_SCHEMA )	//puncho - P2b.2.5b: the FGD's rows and the row checks (Schema.h)
@@ -345,9 +349,14 @@ static int LightBounceSetKey( const idDict& args, const char* entityName )
 
 // the light's identity in its set ( renderLight_t::bounceId; J29 review, Opus 1 ): its entity's name alone, so that an edit of
 // its colour or its keys after the bake leaves it in the set the bake put it in ( a rename is caught by its origin, the
-// renderer's second test ); never 0
+// renderer's second test ); 0 = none, for an empty name ( a map's "name" "": no two lights share an identity by it, Carbon's
+// review of the fixes 3 ), else never 0
 static int LightBounceId( const char* entityName )
 {
+	if( entityName == NULL || entityName[0] == '\0' )
+	{
+		return 0;
+	}
 	const unsigned int id = LightSetHash( LightSetHash( 2166136261u, "id:" ), entityName );
 	return ( id != 0 ) ? ( int )id : 1;
 }
@@ -2305,5 +2314,25 @@ void idLight::Event_UpdateModelTarget()
 		//ent->UpdateVisuals();
 
 		SetFixtureBloom( modelTarget.GetEntity(), renderLight.noGlow, renderEntity.bloomStyle );		// WP-J27
+	}
+}
+
+/*
+================
+idLight::Event_SetName
+
+TRACK J ( WP-J29, Carbon's review of the fixes 3 ): a script's rename gives the light its light-set identity and key from the
+new name, as a load of a save would ( RestoreRenderLight ), so a new light given the old name later does not share an
+identity with this one
+================
+*/
+void idLight::Event_SetName( const char* newname )
+{
+	SetName( newname );
+	renderLight.bounceSet = LightBounceSetKey( spawnArgs, name.c_str() );
+	renderLight.bounceId = LightBounceId( name.c_str() );
+	if( lightDefHandle != -1 )
+	{
+		PresentLightDefChange();		// a hidden light ( no light def ) takes them when it is shown
 	}
 }

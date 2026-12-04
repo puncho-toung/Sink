@@ -119,10 +119,12 @@ void		R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world, bool withM
 // after the atlases: every area's sets file ( the areas the sets reach )
 void		R_LightSetsLoadTerms( idRenderWorldLocal* world );
 void		R_LightSetsFree( idRenderWorldLocal* world );
-// a light def was made, changed its key or went
-void		R_LightSetsLightsChanged( idRenderWorldLocal* world );
-// a light with this identity is listed in one of the world's sets ( RenderWorld.cpp: its changes rebuild the sets' lists )
+// a light with this identity is listed in one of the world's sets
 bool		R_LightSetsIsMember( const idRenderWorldLocal* world, int id );
+// RenderWorld.cpp: a light def made or changed ( the values before the change ), a light def about to go; the sets' lists are
+// rebuilt at the next view when the change can change what a set holds ( Carbon's review of the fixes, 7 )
+void		R_LightSetsLightUpdated( idRenderWorldLocal* world, const idRenderLightLocal* light, bool created, bool reshaped, int wasBounceSet, int wasBounceId, int wasAllowView, const idMaterial* wasShader );
+void		R_LightSetsLightFreed( idRenderWorldLocal* world, const idRenderLightLocal* light );
 
 // ---- the run time ----
 struct lightSetsJob_t
