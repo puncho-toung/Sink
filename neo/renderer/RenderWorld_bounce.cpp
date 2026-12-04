@@ -482,6 +482,11 @@ struct bounceProbeCache_t
 	idList<idVec4, TAG_RENDER>	probes;
 };
 
+static int R_BounceSortProbes( const void* a, const void* b )
+{
+	return *( const int* )a - *( const int* )b;
+}
+
 static const idVec4* R_BounceAreaProbes( const LightGrid& grid, int area )
 {
 	static idList<bounceProbeCache_t, TAG_RENDER> caches;		// the front end's alone ( serial ), by area
@@ -549,6 +554,7 @@ static bounceFrame_t* R_BounceGather( idRenderWorldLocal* world, bounceRecord_t&
 	static int pass = 0;
 	static idList<int, TAG_RENDER> found;
 	static idList<uint64, TAG_RENDER> foundMask;
+	static idList<int, TAG_RENDER> order;
 	int numAreas = 0;
 	for( int i = 0; i < numPoints; )
 	{
@@ -620,21 +626,23 @@ static bounceFrame_t* R_BounceGather( idRenderWorldLocal* world, bounceRecord_t&
 			}
 			rec.points[p].probes = reached;
 		}
-		// ascending probes, their masks with them ( insertion over a list in lattice order per point: nearly sorted )
-		for( int k = 1; k < found.Num(); k++ )
+		// ascending probes, their masks with them: the found list sorted ( each point appends in lattice order, the points
+		// interleave: an insertion sort of two hundred probes took 20 us )
+		order.SetNum( found.Num() );
+		for( int k = 0; k < found.Num(); k++ )
 		{
-			for( int m = k; m > 0 && found[m - 1] > found[m]; m-- )
-			{
-				SwapValues( found[m - 1], found[m] );
-				SwapValues( foundMask[m - 1], foundMask[m] );
-			}
+			order[k] = found[k];
+		}
+		if( order.Num() > 1 )
+		{
+			qsort( order.Ptr(), order.Num(), sizeof( int ), R_BounceSortProbes );
 		}
 		int* probes = ( int* )R_FrameAlloc( Max( 1, found.Num() ) * sizeof( int ), FRAME_ALLOC_DRAW_COMMAND );
 		uint64* masks = ( uint64* )R_FrameAlloc( Max( 1, found.Num() ) * sizeof( uint64 ), FRAME_ALLOC_DRAW_COMMAND );
-		if( found.Num() > 0 )
+		for( int k = 0; k < order.Num(); k++ )
 		{
-			memcpy( probes, found.Ptr(), found.Num() * sizeof( int ) );
-			memcpy( masks, foundMask.Ptr(), found.Num() * sizeof( uint64 ) );
+			probes[k] = order[k];
+			masks[k] = foundMask[slot[order[k]]];		// slot[] still names each found probe's place in found / foundMask
 		}
 		bounceArea_t& ba = areas[numAreas++];
 		ba.areaNum = a;
