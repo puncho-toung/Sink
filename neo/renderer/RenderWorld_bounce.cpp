@@ -61,6 +61,7 @@ static const float BOUNCE_EYE_NEAR = 64.0f;			// the ranking's floor on a light'
 static const float BOUNCE_FLASHLIGHT_AT_EYE = 64.0f;	// a projected light further from the eye than this is cast from its own place
 static const float BOUNCE_MIN_COSINE = 0.05f;		// a grazing hit's patch held finite
 static const int BOUNCE_PLANE_SAMPLES = 4;			// a point light's cross-section on the hit's plane: 4 x 4 samples over its box
+static const float BOUNCE_PROBE_MOVE = 32.0f;		// the most a bake moves a probe off its lattice spot, an axis ( R_FindValidLightGridOrigin: 18 )
 
 static const char* bounceKindNames[BOUNCE_KIND_COUNT] = { "none", "flashlight", "projectile", "explosion", "fx", "muzzle" };
 
@@ -586,19 +587,38 @@ static bounceFrame_t* R_BounceGather( idRenderWorldLocal* world, bounceRecord_t&
 		{
 			const idVec3& at = points[p].origin;
 			const uint64 bit = ( end - i <= BOUNCE_MASK_POINTS ) ? ( ( uint64 )1 << ( p - i ) ) : ~( uint64 )0;
-			int lo[3], hi[3];
-			for( int k = 0; k < 3; k++ )
-			{
-				const float size = grid.lightGridSize[k];
-				lo[k] = Max( 0, ( int )idMath::Floor( ( at[k] - reach - size - grid.lightGridOrigin[k] ) / size ) );
-				hi[k] = Min( bounds[k] - 1, ( int )idMath::Ceil( ( at[k] + reach + size - grid.lightGridOrigin[k] ) / size ) );
-			}
+			// the lattice spots within the reach grown by the most a bake moves a probe off its spot ( R_FindValidLightGridOrigin:
+			// 18 units an axis, 32 taken ), row by row inside that sphere ( about half the box's spots )
+			const idVec3 rel = at - grid.lightGridOrigin;
+			const float grown = reach + BOUNCE_PROBE_MOVE * 1.7320508f;
+			const float grown2 = grown * grown;
+			const idVec3& size = grid.lightGridSize;
+			const int zLo = Max( 0, ( int )idMath::Floor( ( rel.z - grown ) / size.z ) );
+			const int zHi = Min( bounds[2] - 1, ( int )idMath::Ceil( ( rel.z + grown ) / size.z ) );
 			int reached = 0;
-			for( int z = lo[2]; z <= hi[2]; z++ )
+			for( int z = zLo; z <= zHi; z++ )
 			{
-				for( int y = lo[1]; y <= hi[1]; y++ )
+				const float dz = z * size.z - rel.z;
+				const float restZ = grown2 - dz * dz;
+				if( restZ < 0.0f )
 				{
-					for( int x = lo[0]; x <= hi[0]; x++ )
+					continue;
+				}
+				const float ry = idMath::Sqrt( restZ );
+				const int yLo = Max( 0, ( int )idMath::Floor( ( rel.y - ry ) / size.y ) );
+				const int yHi = Min( bounds[1] - 1, ( int )idMath::Ceil( ( rel.y + ry ) / size.y ) );
+				for( int y = yLo; y <= yHi; y++ )
+				{
+					const float dy = y * size.y - rel.y;
+					const float restY = restZ - dy * dy;
+					if( restY < 0.0f )
+					{
+						continue;
+					}
+					const float rx = idMath::Sqrt( restY );
+					const int xLo = Max( 0, ( int )idMath::Floor( ( rel.x - rx ) / size.x ) );
+					const int xHi = Min( bounds[0] - 1, ( int )idMath::Ceil( ( rel.x + rx ) / size.x ) );
+					for( int x = xLo; x <= xHi; x++ )
 					{
 						const int probe = x + y * bounds[0] + z * bounds[0] * bounds[1];
 						if( probe >= numProbes )
