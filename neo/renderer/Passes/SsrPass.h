@@ -142,7 +142,12 @@ public:
 	// reader is the blood stage ) sets the view's sizes and makes the chain's image alone: no pyramid, no trace or resolve image
 	bool					BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced );
 	// the chain from the frame the tonemap or the shrink reads; frameIndex is the back end's frame counter
-	bool					BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex );
+	// TRACK K ( bloodcost ): levels: how many levels to make now ( 1: level 0 alone, which is all the blood stage reads );
+	// the rest wait, owed, until CompleteColor makes them from level 0 as BuildColor would have
+	bool					BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex, int levels = SSR_COLOR_LEVELS );
+	// TRACK K ( bloodcost ): the owed levels of the chain in the image, from its level 0 with the sizes it was made at;
+	// nothing where the chain is whole or none. The trace calls it before it reads the chain
+	void					CompleteColor( nvrhi::ICommandList* commandList );
 	// r_ssrDebug's picture at the render size; NULL where it could not be drawn
 	nvrhi::ITexture*		DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ );
 
@@ -233,6 +238,7 @@ private:
 	bool					MakeTracedImages();		// review K-b, stage 2, 5: _ssrDepth, _ssrTrace, _ssrResolved at the render size
 	void					SetViewSizes( int viewWidth, int viewHeight );
 	nvrhi::BindingSetHandle	ReduceSet( int pass, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int destMip );
+	bool					ColorLevel( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int level, int viewWidth, int viewHeight, int originX, int originY );	// TRACK K ( bloodcost )
 
 	nvrhi::DeviceHandle				m_Device;
 	bool							m_Valid;
@@ -282,6 +288,7 @@ private:
 	int								m_ColorSize[SSR_COLOR_LEVELS][2];
 	int								m_ColorFrame;			// the frame the chain was made in, -1 none
 	int								m_ColorViewport[4];		// the view it was made for
+	int								m_ColorLevels;			// TRACK K ( bloodcost ): the levels of it made, from 0 ( the rest owed )
 	int								m_ViewSize[2];			// this frame's view: its size, the levels' sizes follow it
 	int								m_ViewOrigin[2];
 	bool							m_Fresh;				// the chain's image is not cleared yet
