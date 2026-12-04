@@ -130,6 +130,7 @@ struct lightSetsJob_t
 	int					areaNum;
 	int					numWeights;
 	const idVec4*		weights;		// frame memory, one a set of the area ( its sets' order )
+	bool				baked;			// every weight is 0 ( r_lightSetsZeroBaked ): the area draws its baked atlas, which then equals the live one
 };
 
 struct lightSetsCommand_t
@@ -140,6 +141,7 @@ struct lightSetsCommand_t
 	int					generation;		// the world's sets the command was made for
 	bool				live;			// the view draws the live atlases ( r_lightSets, a bake's rule ); false: the baked ones
 	int					format;			// r_lightSetsFormat as the view read it ( Neon's fix check 9 )
+	bool				target;			// r_lightSetsLiveTarget as the view read it ( decision 38 ( c ) )
 	int					stamp;			// the front end's: the view's weighing stamp ( R_LightSetsEmit adds the areas its surfaces draw from )
 	int					numJobs;
 	lightSetsJob_t*		jobs;

@@ -588,6 +588,15 @@ void idImage::AllocImage()
 			textureDesc.setIsUAV( true );
 		}
 	}
+	// ---- TRACK J ( WP-J29, decision 38 ( c ) ): an image a compute program writes and draws sample, never a render target ( a
+	// light set's live atlas at r_lightSetsLiveTarget 0; no other idImage is made with isUAV alone ): it rests as a shader
+	// resource between command lists, its state kept, so a frame that does not write it places no barrier on it ----
+	else if( opts.isUAV )
+	{
+		textureDesc.setInitialState( nvrhi::ResourceStates::ShaderResource )
+		.setKeepInitialState( true );
+	}
+	// ---- END TRACK J ----
 
 	if( opts.textureType == DTT_2D )
 	{
