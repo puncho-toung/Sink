@@ -803,22 +803,16 @@ static bool TexturePickRefused( const LightInfo& light, const char* name )
 	return takesTexture && name[0] != '\0' && EM_TextureMaterialRefused( declManager->FindMaterial( name, false ) );
 }
 
-// an emit key that shapes the curve: not the switch, emit_texture, emit_glow ( WP-J21 ) or the effect's, which apply at 2 too
+// the emit keys that shape the curve: not the switch, emit_texture, emit_glow ( WP-J21 ) or the effect's, which apply at 2 too
+static const char* const LIGHT_CURVE_KEYS[] = { "emit_shape", "emit_auto_range", "emit_falloff", "emit_size", "emit_start", "emit_clamp", "emit_cone",
+												"emit_penumbra", "emit_square", "emit_pattern", "emit_pattern_strength", "emit_pattern_scale", "emit_pattern_phase"
+											  };
+
 static bool HasCurveKey( const idDict& d )
 {
-	static const char* const notCurve[] = { "emitter", "emit_texture", "emit_glow", "emit_effect", "emit_effect_speed", "emit_effect_amount", "emit_effect_phase" };
-	for( const idKeyValue* kv = d.MatchPrefix( "emit" ); kv != NULL; kv = d.MatchPrefix( "emit", kv ) )
+	for( int i = 0; i < ( int )( sizeof( LIGHT_CURVE_KEYS ) / sizeof( LIGHT_CURVE_KEYS[0] ) ); i++ )
 	{
-		bool curve = true;
-		for( int i = 0; i < ( int )( sizeof( notCurve ) / sizeof( notCurve[0] ) ); i++ )
-		{
-			if( kv->GetKey().Icmp( notCurve[i] ) == 0 )
-			{
-				curve = false;
-				break;
-			}
-		}
-		if( curve )
+		if( d.GetString( LIGHT_CURVE_KEYS[i] )[0] != '\0' )
 		{
 			return true;
 		}
@@ -827,17 +821,32 @@ static bool HasCurveKey( const idDict& d )
 }
 
 static const char* const LIGHT_FRUSTUM_KEYS[] = { "light_target", "light_right", "light_up", "light_start", "light_end" };
+// the keys a light's rotation is read from ( ParseSpawnArgsToRenderLight, FromDict ): a frustum's vectors are in that frame
+static const char* const LIGHT_ROTATION_KEYS[] = { "light_rotation", "rotation", "light_angles", "angles", "angle" };
 
-// the five frustum keys of 'from' that it has, in 'to' ( cleared first )
+// a texture light's shape as 'from' has it: its frustum keys and the rotation keys whose frame they are in, in 'to' ( cleared first;
+// nothing without light_right, light_target and light_up; an empty value, a deletion in a ToDict output, is not copied )
 static void CopyFrustumKeys( const idDict& from, idDict& to )
 {
 	to.Clear();
+	if( from.GetString( "light_right" )[0] == '\0' || from.GetString( "light_target" )[0] == '\0' || from.GetString( "light_up" )[0] == '\0' )
+	{
+		return;
+	}
 	for( int i = 0; i < ( int )( sizeof( LIGHT_FRUSTUM_KEYS ) / sizeof( LIGHT_FRUSTUM_KEYS[0] ) ); i++ )
 	{
-		const idKeyValue* kv = from.FindKey( LIGHT_FRUSTUM_KEYS[i] );
-		if( kv != NULL )
+		const char* value = from.GetString( LIGHT_FRUSTUM_KEYS[i] );
+		if( value[0] != '\0' )
 		{
-			to.Set( kv->GetKey(), kv->GetValue() );
+			to.Set( LIGHT_FRUSTUM_KEYS[i], value );
+		}
+	}
+	for( int i = 0; i < ( int )( sizeof( LIGHT_ROTATION_KEYS ) / sizeof( LIGHT_ROTATION_KEYS[0] ) ); i++ )
+	{
+		const char* value = from.GetString( LIGHT_ROTATION_KEYS[i] );
+		if( value[0] != '\0' )
+		{
+			to.Set( LIGHT_ROTATION_KEYS[i], value );
 		}
 	}
 }
@@ -856,8 +865,14 @@ static void SwitchToEmitter( LightInfo& light, const idDict& spawnArgs )
 	// whole block onto the light since ( ToDict at 2 ); its effect, which plays at 2, stays
 	const int keptTextureMode = EM_ParseTextureMode( spawnArgs.GetString( "emit_texture", "" ), NULL );
 	block.Delete( "emit_texture" );
-	const bool keptBlock = block.GetNumKeyVals() > 0 && !light.noCurveKeys;
-	const emitterData_t held = light.emitter;
+	// Carbon's review of the fixes 3: only a curve key makes a kept curve; effect keys alone are seeded around, the effect kept
+	const bool keptBlock = HasCurveKey( block ) && !light.noCurveKeys;
+	emitterData_t held = light.emitter;
+	if( !keptBlock && !light.noCurveKeys && block.GetNumKeyVals() > 0 )
+	{
+		block.Set( "emitter", "1" );
+		EM_ParseAllFromDict( &block, &held );
+	}
 	// TRACK J end
 
 	bool keptAutoRange = false;
@@ -873,7 +888,7 @@ static void SwitchToEmitter( LightInfo& light, const idDict& spawnArgs )
 	{
 		SeedEmitter( light.emitter, light.lightType );
 		light.autoRange = true;
-		if( light.noCurveKeys )		// TRACK J ( WP-J26 )
+		if( light.noCurveKeys || block.GetNumKeyVals() > 0 )		// TRACK J ( WP-J26 ): the effect a light at 2 plays, or its kept effect keys
 		{
 			light.emitter.effect = held.effect;
 			light.emitter.effectSpeed = held.effectSpeed;
@@ -940,8 +955,9 @@ static void SwitchToTexture( LightInfo& light )
 }
 
 // ---- TRACK J ( WP-J26 ): the emit_texture choice on an emitter. 0 and 1 differ only in the material that gives the colour, so the
-// shape stays; to 2 the light takes the texture light it will be drawn as ( SwitchToTexture: a spot gets the pyramid round its
-// cone ), from 2 the curve's shape back ( SwitchToEmitter: the kept emit keys, a spot's cone from its frustum ). The renderer then
+// shape stays; to 2 the light takes the texture light it will be drawn as ( the frustum in spawnArgs where it still fits the light,
+// else SwitchToTexture: a spot gets the pyramid round its cone ), from 2 the curve's shape back ( SwitchToEmitter: the kept emit
+// keys, a spot's cone from its frustum ). spawnArgs are LightEditor::SwitchKeys' in the panel and le_emitTexture. The renderer then
 // derives the light again ( RenderWorld.cpp's update test compares the mode ), so its box changes in r_showLights
 // returns the mode the light is at afterwards: 0 where the light's material is one the game refuses at 1 and 2 ( Neon's review 2 )
 static int SetEmitTexture( LightInfo& light, int mode, const idDict& spawnArgs )
@@ -958,12 +974,37 @@ static int SetEmitTexture( LightInfo& light, int mode, const idDict& spawnArgs )
 			// the texture light's keys still on the light ( a converted light keeps its frustum, WP-J22 ) are the light it was, and win
 			// over a shape made from the emitter's: read as FromDict reads a texture light, the emitter block and its editor flags kept
 			const idKeyValue* right = spawnArgs.FindKey( "light_right" );
-			if( right != NULL && right->GetValue().Length() > 0 && spawnArgs.FindKey( "light_target" ) != NULL && spawnArgs.FindKey( "light_up" ) != NULL )
+			const bool keptKeys = right != NULL && right->GetValue().Length() > 0 && spawnArgs.FindKey( "light_target" ) != NULL && spawnArgs.FindKey( "light_up" ) != NULL;
+			LightInfo shaped;
+			bool fits = false;
+			bool frustumRotation = false;
+			if( keptKeys )
 			{
 				idDict asTexture = spawnArgs;
 				asTexture.Set( "emitter", "0" );
-				LightInfo shaped;
 				shaped.FromDict( &asTexture );
+				// Carbon's review 3: the frustum's vectors are in the frame of the rotation keys beside them ( LightEditor::SwitchKeys gives
+				// the ones the light was selected with ). A light that is no spot aims nothing, so it takes the frustum in the rotation it
+				// has now; a spot that is still the frustum's own cone ( its rotation the frustum's, or the beam TextureSpotToEmitter made
+				// of that frustum ) takes the frustum with its rotation; a spot turned since keeps its aim and gets the pyramid round its cone
+				if( light.lightType != LIGHT_SPOT )
+				{
+					fits = true;
+				}
+				else if( light.angles.Compare( shaped.angles, 1e-2f ) )
+				{
+					fits = true;
+					frustumRotation = true;
+				}
+				else
+				{
+					LightInfo cone = shaped;
+					TextureSpotToEmitter( cone );
+					fits = frustumRotation = light.angles.Compare( cone.angles, 1e-2f );
+				}
+			}
+			if( fits )
+			{
 				light.SetLightType( shaped.lightType );		// Carbon's review 3: the block's shape with the type
 				light.lightTarget = shaped.lightTarget;
 				light.lightRight = shaped.lightRight;
@@ -971,9 +1012,11 @@ static int SetEmitTexture( LightInfo& light, int mode, const idDict& spawnArgs )
 				light.lightStart = shaped.lightStart;
 				light.lightEnd = shaped.lightEnd;
 				light.explicitStartEnd = shaped.explicitStartEnd;
-				// the rotation as the light has it now ( the preview has written an edit's onto the keys ), with the fixture's flag
-				light.angles = shaped.angles;
-				light.hasEntityRotation = shaped.hasEntityRotation;
+				if( frustumRotation )
+				{
+					light.angles = shaped.angles;		// with the fixture's flag, read from the same keys
+					light.hasEntityRotation = shaped.hasEntityRotation;
+				}
 				// an omni's centre is no spot's ( a type switch would bring a stale one back )
 				light.hasCenter = false;
 				light.lightCenter.Zero();
@@ -2120,6 +2163,15 @@ void LightInfo::ToDict( idDict* e )
 		{
 			e->Set( "emit_auto_range", autoRange ? "1" : "0" );
 		}
+		// TRACK J ( WP-J26, Carbon's review of the fixes 1 ): a light read at 2 without curve keys is written without them, as it was read:
+		// the parse's defaults written here became a curve of its own on the next read, and a switch to 0 or 1 kept them
+		if( pictureEmitter && noCurveKeys )
+		{
+			for( int i = 0; i < ( int )( sizeof( LIGHT_CURVE_KEYS ) / sizeof( LIGHT_CURVE_KEYS[0] ) ); i++ )
+			{
+				e->Set( LIGHT_CURVE_KEYS[i], DELETE_VAL );
+			}
+		}
 	}
 }
 
@@ -2192,11 +2244,10 @@ void LightEditor::Init( const idDict* dict, idEntity* light )
 		original.FromDict( dict );
 		cur.FromDict( dict );
 		CopyPrefixKeys( *dict, originalEmit, "emit" );
-		// TRACK J ( WP-J26, Carbon's review 3 ): a converted light's kept frustum keys, before the preview deletes them
-		if( cur.emitter.enabled )
-		{
-			CopyFrustumKeys( *dict, originalFrustum );
-		}
+		// TRACK J ( WP-J26, Carbon's review 3 ): the light's texture light shape ( a converted light's kept frustum keys, a picture
+		// emitter's or a texture spot's own ), before the preview deletes it at 0 or 1
+		CopyFrustumKeys( *dict, originalFrustum );
+		keptFrustum = originalFrustum;
 
 		gameEdit->EntityGetOrigin( light, entityPos );
 
@@ -2278,10 +2329,19 @@ void LightEditor::ShowPanel()
 	}
 }
 
-// TRACK J ( WP-J26, Carbon's review 3 ): the light's live keys with the frustum keys a converted light kept, as it was selected: the
-// preview's ToDict deletes those from an emitter at 0 or 1, and the switch to 2 must find the texture light it was
+// TRACK J ( WP-J26, Carbon's review 3 ): the light's live keys with the texture light's shape it had at selection ( CopyFrustumKeys: the
+// frustum and the rotation it is in ): the preview's ToDict deletes the frustum from an emitter at 0 or 1, and a spot emitter's
+// rotation is its beam's, so the switch to 2 must find the texture light it was. SetEmitTexture decides whether that shape still fits
 static void AddKeptFrustum( idDict& keys, const idDict& keptFrustum )
 {
+	if( keptFrustum.GetNumKeyVals() == 0 )
+	{
+		return;
+	}
+	for( int i = 0; i < ( int )( sizeof( LIGHT_ROTATION_KEYS ) / sizeof( LIGHT_ROTATION_KEYS[0] ) ); i++ )
+	{
+		keys.Delete( LIGHT_ROTATION_KEYS[i] );
+	}
 	for( int i = 0; i < keptFrustum.GetNumKeyVals(); i++ )
 	{
 		keys.Set( keptFrustum.GetKeyVal( i )->GetKey(), keptFrustum.GetKeyVal( i )->GetValue() );
@@ -2291,7 +2351,20 @@ static void AddKeptFrustum( idDict& keys, const idDict& keptFrustum )
 void LightEditor::SwitchKeys( idDict& keys ) const
 {
 	keys = *gameEdit->EntityGetSpawnArgs( lightEntity );
-	AddKeptFrustum( keys, originalFrustum );
+	AddKeptFrustum( keys, keptFrustum );
+}
+
+// Carbon's review of the fixes 2: the shape cur has as a texture light ( a picture emitter, or Source: Texture ), as ToDict writes it,
+// before a switch takes it to the curve: edits made at 2 since the selection are kept, and a point or sun leaves no frustum to bring back
+void LightEditor::KeepTextureShape()
+{
+	if( cur.emitter.enabled )
+	{
+		return;
+	}
+	idDict shape;
+	cur.ToDict( &shape );
+	CopyFrustumKeys( shape, keptFrustum );
 }
 
 // TRACK J ( WP-J26 ): le_emitTexture, the panel's "Light from" choice on the light le_select picked, applied as the panel applies an
@@ -2309,6 +2382,7 @@ bool LightEditor::CommandEmitTexture( int mode )
 		return false;
 	}
 	ShowPanel();		// the panel's state, as the choice is made there ( an easy mode's AUTO base would keep the shape before )
+	KeepTextureShape();
 	idDict keys;
 	SwitchKeys( keys );
 	const int applied = SetEmitTexture( cur, mode, keys );
@@ -2340,6 +2414,7 @@ void LightEditor::Reset()
 	original.Defaults();
 	originalEmit.Clear();
 	originalFrustum.Clear();		// TRACK J ( WP-J26 )
+	keptFrustum.Clear();
 	textureRefused.Clear();
 	cur.Defaults();
 
@@ -3117,8 +3192,15 @@ bool LightEditor::SaveChanges( bool flushNow, bool onlyThisLight )
 	originalEmit.Clear();
 	CopyPrefixKeys( *gameEdit->EntityGetSpawnArgs( lightEntity ), originalEmit, "emit" );
 	ApplyPrefixKeys( originalEmit, d, "emit" );
-	// TRACK J ( WP-J26 ): the commit wrote the light's frustum keys as ToDict has them ( none on an emitter at 0 or 1 )
-	originalFrustum.Clear();
+	// TRACK J ( WP-J26 ): the commit wrote the light's shape as ToDict has it ( none on an emitter at 0 or 1 ); a switch to 2 still finds
+	// the shape the light had as a texture light
+	idDict committed = *gameEdit->EntityGetSpawnArgs( lightEntity );
+	ApplyPrefixKeys( committed, d, "" );
+	CopyFrustumKeys( committed, originalFrustum );
+	if( !cur.emitter.enabled )
+	{
+		keptFrustum = originalFrustum;
+	}
 
 	if( flushNow )
 	{
@@ -3173,9 +3255,14 @@ void LightEditor::CancelChanges()
 		original.ToDict( &d );
 		RestorePrefixKeys( originalEmit, *gameEdit->EntityGetSpawnArgs( lightEntity ), d, "emit" );
 		// TRACK J ( WP-J26, Carbon's review 3 ): a converted light's kept frustum keys, which original's ToDict deletes on an emitter
-		for( int i = 0; i < originalFrustum.GetNumKeyVals(); i++ )
+		// at 0 or 1; the rotation is original's own
+		for( int i = 0; i < ( int )( sizeof( LIGHT_FRUSTUM_KEYS ) / sizeof( LIGHT_FRUSTUM_KEYS[0] ) ); i++ )
 		{
-			d.Set( originalFrustum.GetKeyVal( i )->GetKey(), originalFrustum.GetKeyVal( i )->GetValue() );
+			const char* kept = originalFrustum.GetString( LIGHT_FRUSTUM_KEYS[i] );
+			if( kept[0] != '\0' && d.GetString( LIGHT_FRUSTUM_KEYS[i] )[0] == '\0' )
+			{
+				d.Set( LIGHT_FRUSTUM_KEYS[i], kept );
+			}
 		}
 
 		gameEdit->EntityChangeSpawnArgs( lightEntity, &d );
@@ -4253,6 +4340,7 @@ void LightEditor::Draw()
 		if( ImGui::RadioButton( "Emitter##srcEmitter", emitterByKeys ) && !emitterByKeys && lightEntity != NULL )
 		{
 			// the emit keys a switch to Texture left on the light come back; a light without them is seeded
+			KeepTextureShape();		// TRACK J ( WP-J26, Carbon's review of the fixes 2 ): a later switch to 2 finds the texture light it was
 			SourceToEmitter( cur, *gameEdit->EntityGetSpawnArgs( lightEntity ) );		// TRACK J ( WP-J26 ): kept keys at 2 come back as the picture
 			changes = true;
 		}
@@ -4280,8 +4368,9 @@ void LightEditor::Draw()
 			int emitTexture = cur.pictureEmitter ? EMT_PICTURE : idMath::ClampInt( EMT_OWN, EMT_COUNT - 1, cur.emitter.textureMode );
 			if( ImGui::Combo( "Light from##emitTexture", &emitTexture, emitTextureNames, EMT_COUNT ) )
 			{
+				KeepTextureShape();		// Carbon's review 3 and of the fixes 2
 				idDict keys;
-				SwitchKeys( keys );		// Carbon's review 3
+				SwitchKeys( keys );
 				SetEmitTexture( cur, emitTexture, keys );
 				changes = true;
 			}
@@ -9575,7 +9664,8 @@ static void SelfTestEmitTexture( LightSelfTest& test )
 				"WP-J26: a fog material at emit_texture 2 is refused: the game and the editor read today's emitter" );
 
 	// Carbon's review 3, first case: a light read at 2 with no curve key ( emitter and emit_texture alone ) switched to 0 is seeded, its size
-	// fitted to its range, also after the preview has written its whole block onto the light
+	// fitted to its range, also after a preview ( which writes no curve keys for it: Carbon's review of the fixes 1, and the light read
+	// again has none ) or with curve keys on the light that were not read
 	idDict bare;
 	bare.Set( "classname", "light" );
 	bare.Set( "name", "j26_bare" );
@@ -9594,13 +9684,32 @@ static void SelfTestEmitTexture( LightSelfTest& test )
 	previewed.ToDict( &previewWritten );
 	idDict previewLive = bare;
 	SelfTestMerge( previewLive, previewWritten );
-	const bool previewHasCurve = previewLive.FindKey( "emit_size" ) != NULL;
-	SetEmitTexture( previewed, EMT_OWN, previewLive );
+	const bool previewNoCurve = SelfTestDeletes( previewWritten, "emit_size" ) && previewLive.FindKey( "emit_size" ) == NULL && previewLive.FindKey( "emit_shape" ) == NULL;
+	LightInfo reread;
+	reread.FromDict( &previewLive );
+	idDict polluted = previewLive;
+	polluted.Set( "emit_size", "96" );
+	polluted.Set( "emit_falloff", "invsquare_clamped" );
+	SetEmitTexture( previewed, EMT_OWN, polluted );
 	const float freshRange = EM_Range( fresh.lightRadius );
-	test.Check( freshFlag && previewHasCurve && fresh.emitter.enabled && fresh.emitter.textureMode == EMT_OWN && fresh.autoRange
+	test.Check( freshFlag && previewNoCurve && reread.noCurveKeys && fresh.emitter.enabled && fresh.emitter.textureMode == EMT_OWN && fresh.autoRange
 				&& EM_RangeInStep( fresh.emitter, LightIntensity( fresh ), freshRange ) && SelfTestNear( freshRange, 500.0f, 1e-3f )
 				&& previewed.autoRange && memcmp( &previewed.emitter, &fresh.emitter, sizeof( fresh.emitter ) ) == 0 && previewed.lightRadius == fresh.lightRadius,
-				"WP-J26 ( Carbon's review 3 ): a light read at 2 without curve keys comes to 0 seeded, auto range on, also after the preview wrote its block" );
+				"WP-J26 ( Carbon's review 3, of the fixes 1 ): a light read at 2 without curve keys is written without them and comes to 0 seeded, auto range on" );
+
+	// Carbon's review of the fixes 3: effect keys alone are no kept curve: the light is seeded, its effect kept
+	idDict effectOnly;
+	effectOnly.Set( "classname", "light" );
+	effectOnly.Set( "origin", "0 0 0" );
+	effectOnly.Set( "light_radius", "500 500 500" );
+	effectOnly.Set( "emitter", "0" );
+	effectOnly.Set( "emit_effect", "pulse" );
+	LightInfo effectLight;
+	effectLight.FromDict( &effectOnly );
+	SwitchToEmitter( effectLight, effectOnly );
+	test.Check( effectLight.emitter.enabled && effectLight.emitter.effect == EME_PULSE && effectLight.autoRange
+				&& EM_RangeInStep( effectLight.emitter, LightIntensity( effectLight ), EM_Range( effectLight.lightRadius ) ),
+				"WP-J26 ( Carbon's review of the fixes 3 ): a light with effect keys alone comes to the curve seeded, its effect kept" );
 
 	// Carbon's review 3, second case: a converted light at 1 that kept its frustum keys, edited first ( the preview's ToDict deletes them
 	// from the light ), then switched to 2: the kept keys give the texture light it was, a spot with no centre
@@ -9629,6 +9738,37 @@ static void SelfTestEmitTexture( LightSelfTest& test )
 	test.Check( editDeleted && editedBlock && edited.pictureEmitter && edited.lightType == LIGHT_SPOT && edited.emitter.shape == EM_SPOT && !edited.hasCenter
 				&& memcmp( &editedLight, &textureLight, sizeof( editedLight ) ) == 0,
 				"WP-J26 ( Carbon's review 3 ): a converted light edited at 1 and switched to 2 takes its kept frustum keys: the texture light it was" );
+
+	// the switch 2, 1, 2 on a light read at 2 ( a spot at 1 turns to its beam ): back at 2 the frustum it was read with, in its own
+	// rotation; a spot turned while at 1 keeps its aim and gets the pyramid round its cone
+	LightInfo toggled;
+	toggled.FromDict( &projectedPicture );
+	idDict toggledShape;
+	CopyFrustumKeys( projectedPicture, toggledShape );
+	SetEmitTexture( toggled, EMT_COLOR, projectedPicture );
+	idDict toggledWritten;
+	toggled.ToDict( &toggledWritten );
+	idDict toggledLive = projectedPicture;
+	SelfTestMerge( toggledLive, toggledWritten );
+	const bool toggledTurned = toggled.lightType == LIGHT_SPOT && !toggled.angles.Compare( ang_zero, 1e-2f );
+	LightInfo turned = toggled;
+	turned.angles.yaw += 30.0f;
+	const idAngles turnedAim = turned.angles;
+	idDict toggledKeys = toggledLive;
+	AddKeptFrustum( toggledKeys, toggledShape );
+	SetEmitTexture( toggled, EMT_PICTURE, toggledKeys );
+	SetEmitTexture( turned, EMT_PICTURE, toggledKeys );
+	idDict backWritten;
+	toggled.ToDict( &backWritten );
+	idDict backLive = toggledLive;
+	SelfTestMerge( backLive, backWritten );
+	renderLight_t backLight;
+	SelfTestParse( backLive, backLight );
+	const bool backBlock = backLight.emitter.enabled && backLight.emitter.textureMode == EMT_PICTURE;
+	backLight.emitter = textureLight.emitter;
+	test.Check( toggledTurned && toggledLive.FindKey( "light_target" ) == NULL && backBlock && memcmp( &backLight, &textureLight, sizeof( backLight ) ) == 0
+				&& turned.pictureEmitter && turned.angles.Compare( turnedAim ) && turned.lightTarget.x > 0.0f && turned.lightTarget.y == 0.0f && turned.lightTarget.z == 0.0f,
+				"WP-J26 ( Carbon's review 3 ): the switch 2, 1, 2 gives the texture light read at 2 back, in its rotation; a spot turned at 1 keeps its aim" );
 
 	// Carbon's review 2: the Texture combo refuses a fog material at 1 and 2, not at 0 or on a texture light
 	LightInfo pickPicture;
