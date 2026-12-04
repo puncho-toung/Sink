@@ -185,14 +185,24 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos )
 			L.noise1.x = MEDIA_NOISE_NONE;
 			L.noise2.x = MEDIA_NOISE_NONE;
 			L.look1.x = 0.0;
+			// lane L S1 ( review 2, Proposal 1 ( a ) ): a box at its mean shape with no penumbra and no rim ( the blanket, a plain box ) is a
+			// plain slab: its closed form, not the step march ( the same integral )
+			const bool slab = int( L.shape.x ) == MEDIA_SHAPE_BOX && L.look0.x <= 0.0 && L.look0.y <= 0.0 && L.edge2.y <= 0.0;
 			[loop]
 			for( uint k = 0; k < numPieces; k++ )
 			{
 				// a whole piece keeps the segment's own ends ( lerp at 1 may round off b: the picture with no winner stays as it was )
 				const float3 pa = ( pieces[k].x > 0.0 ) ? lerp( a, b, pieces[k].x ) : a;
 				const float3 pb = ( pieces[k].y < 1.0 ) ? lerp( a, b, pieces[k].y ) : b;
-				float3 stepInfo;
-				tau += sigmaT * MediaLayerOpticalDepth( L, pa, pb, ML_MAX_STEPS, 0.0, 0.0, 1.0, stepInfo );
+				if( slab )
+				{
+					tau += sigmaT * MediaLayerSlabDepth( L, pa, pb, L.span.w, L.look0.w, L.look1.z, float2( 0.5, 0.0 ) );
+				}
+				else
+				{
+					float3 stepInfo;
+					tau += sigmaT * MediaLayerOpticalDepth( L, pa, pb, ML_MAX_STEPS, 0.0, 0.0, 1.0, stepInfo );
+				}
 			}
 		}
 		if( tau >= 7.0 )

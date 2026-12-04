@@ -1115,6 +1115,20 @@ static void ML_PlanKnots( const mediaLayerCore_t& L, const double a[3], const do
 				ML_AddLinearKnot( sx * a[0] - sy * a[1] - ( ex - ey ), sx * seg[0] - sy * seg[1], out, count );
 			}
 		}
+		// lane L S1 ( review 2, finding 4 ): the penumbra bands' inner edges, where the sides' falloff reaches 1 ( the GPU's
+		// MediaLayerPlanKnots: ML_Sides' d = e - |x| = pen e )
+		if( L.penumbra[0] > 0.0 && L.penumbra[0] <= 1.0 )
+		{
+			const double bx = ex - L.penumbra[0] * ex;		// 0 at a penumbra of 1: the falloff's kink at the middle
+			ML_AddLinearKnot( a[0] - bx, seg[0], out, count );
+			ML_AddLinearKnot( a[0] + bx, seg[0], out, count );
+		}
+		if( L.penumbra[1] > 0.0 && L.penumbra[1] <= 1.0 )
+		{
+			const double by = ey - L.penumbra[1] * ey;
+			ML_AddLinearKnot( a[1] - by, seg[1], out, count );
+			ML_AddLinearKnot( a[1] + by, seg[1], out, count );
+		}
 		return;
 	}
 	int numRegions = 1;
@@ -1145,9 +1159,9 @@ static void ML_PlanKnots( const mediaLayerCore_t& L, const double a[3], const do
 		}
 		mediaLayerLine_t fr;
 		ML_LineFrame( P0, Q, fr );
-		double cand[5];
+		double cand[7];
 		int numCand = 0;
-		double radii[2];
+		double radii[3];
 		int numRadii = 0;
 		if( A > 0.0 )
 		{
@@ -1174,6 +1188,16 @@ static void ML_PlanKnots( const mediaLayerCore_t& L, const double a[3], const do
 				radii[numRadii++] = 1.0 - rim / scale;							// |P| at the band's inner edge
 			}
 			cand[numCand++] = -fr.s0 / fr.qn;									// the nearest approach
+		}
+		// lane L S1 ( review 2, finding 4 ): the penumbra band's inner edge, |P| = 1 - pen in the region's unit frame ( ML_Sides: the
+		// inset over the scale is 1 - |P| on an ellipsoid, a standing capsule and a lying capsule's ends and middle alike )
+		if( L.penumbra[0] > 0.0 && L.penumbra[0] < 1.0 )
+		{
+			radii[numRadii++] = 1.0 - L.penumbra[0];
+		}
+		if( L.penumbra[0] > 0.0 && rim <= 0.0 )
+		{
+			cand[numCand++] = -fr.s0 / fr.qn;		// the nearest approach ( a rim adds it above ), where a chord inside the band meets its peak
 		}
 		for( int k = 0; k < numRadii; k++ )
 		{
@@ -1761,6 +1785,159 @@ double R_MediaLayerDensityAt( const mediaLayerCore_t& layer, const double p[3] )
 }
 
 /*
+====================
+R_MediaLayerSlabDepth ( lane L S1, the second review's Proposal 1 ( a ) )
+
+The GPU's MediaLayerSlabDepth in double ( media_layers.inc.hlsl ): the optical depth of a box layer at its mean shape with no penumbra,
+rim or density slot, its edge noise a line along the segment ( n( t ) = clamp( noise0 + noise1 t, 0, 1 ); 0.5, 0 is the mean shape,
+a tilted line the billows' tangent plane ), in closed form: the segment clipped to the layer's height range as the core clips it, cut
+where the noise line meets 0 and 1; on each piece the ceiling's integral ( its tail, or its softness ramp ) less the floor's ( its ramp ),
+each cut at its kinks, clamped at 0 where the slab has a thickness at the piece's middle. reachRoot: the GPU's look1.z ( the edge noise's
+amount times the root of the thickness share ); the twin's core has no such key and takes 0. mediaLayersTest checks it against the
+twin's core ( the mean shape ), against a brute force ( a tilted line ) and against the GPU's
+====================
+*/
+static double ML_SlabEdge( const double l0, const double l1, const double w, const double tail )
+{
+	const double kink0 = ( tail > 0.0 ) ? -5.54 * tail : -0.5 * w;
+	const double kink1 = ( tail > 0.0 ) ? 0.0 : 0.5 * w;
+	double r[2] = { 1.0, 1.0 };
+	if( l1 != 0.0 )
+	{
+		const double k0 = ( kink0 - l0 ) / l1;
+		const double k1 = ( kink1 - l0 ) / l1;
+		r[0] = ML_Clamp( ML_Min( k0, k1 ), 0.0, 1.0 );
+		r[1] = ML_Clamp( ML_Max( k0, k1 ), 0.0, 1.0 );
+	}
+	double acc = 0.0;
+	double pa = 0.0;
+	for( int i = 0; i < 3; i++ )
+	{
+		const double pb = ( i < 2 ) ? r[i] : 1.0;
+		const double du = pb - pa;
+		if( du > 0.0 )
+		{
+			const double xm = l0 + l1 * ( 0.5 * ( pa + pb ) );
+			double part;
+			if( tail > 0.0 )
+			{
+				part = du;
+				if( xm < -5.54 * tail )
+				{
+					part = 0.0;
+				}
+				else if( xm < 0.0 )
+				{
+					// exp( x / tail ) over the piece: exp( xm / tail ) du sinh( z ) / z, z = l1 du / ( 2 tail ), written from the higher end
+					const double az = fabs( 0.5 * l1 * du / tail );
+					const double s0 = ( az > 0.0 ) ? -expm1( -2.0 * az ) / ( 2.0 * az ) : 1.0;
+					const double top = ML_Min( ML_Max( l0 + l1 * pa, l0 + l1 * pb ), 0.0 ) / tail;
+					part = ML_Clamp( exp( top ) * du * s0, 0.0, du );
+				}
+			}
+			else
+			{
+				part = ( w > 0.0 ) ? du * ML_Clamp( xm / w + 0.5, 0.0, 1.0 ) : ( ( xm > 0.0 ) ? du : 0.0 );
+			}
+			acc += part;
+			pa = pb;
+		}
+	}
+	return acc;
+}
+
+double R_MediaLayerSlabDepth( const mediaLayerCore_t& L, const double p0[3], const double p1[3], const double w, const double tail,
+							  const double reachRoot, const double noise0, const double noise1 )
+{
+	if( L.layerTop <= L.layerBottom && L.edgeTop == 0.0 && L.edgeBottom == 0.0 )
+	{
+		return 0.0;
+	}
+	const double reach = 0.5 * ML_Max( L.edgeTop, L.edgeBottom ) * ( 1.0 + 2.0 * fabs( L.noiseBias ) ) + 0.5 * w + 1e-3 + 5.54 * tail;
+	const double lo[3] = { -L.extents[0], -L.extents[1], -L.extents[2] - reach };
+	const double hi[3] = { L.extents[0], L.extents[1], L.extents[2] + reach };
+	double t0, t1;
+	if( !ML_ClipSegment( p0, p1, lo, hi, t0, t1 ) )
+	{
+		return 0.0;
+	}
+	double a[3], seg[3];
+	for( int k = 0; k < 3; k++ )
+	{
+		a[k] = p0[k] + t0 * ( p1[k] - p0[k] );
+		seg[k] = ( p0[k] + t1 * ( p1[k] - p0[k] ) ) - a[k];
+	}
+	const double c0 = L.extents[2];
+	const double span = 2.0 * c0;
+	const double cBase = -c0 + L.layerTop * span;
+	const double fBase = -c0 + L.layerBottom * span;
+	double q = 0.0;
+	if( L.edgeTop != 0.0 || L.edgeBottom != 0.0 )
+	{
+		const double share = ML_Clamp( span / ( L.edgeTop + L.edgeBottom ), 0.0, 1.0 );
+		q = ( reachRoot > 0.5 ) ? sqrt( share ) : share;
+	}
+	const double nA = noise0 + noise1 * t0;
+	const double dn = noise1 * ( t1 - t0 );
+	double cuts[2] = { 1.0, 1.0 };
+	if( dn != 0.0 )
+	{
+		const double k0 = ( 0.0 - nA ) / dn;
+		const double k1 = ( 1.0 - nA ) / dn;
+		cuts[0] = ML_Clamp( ML_Min( k0, k1 ), 0.0, 1.0 );
+		cuts[1] = ML_Clamp( ML_Max( k0, k1 ), 0.0, 1.0 );
+	}
+	double acc = 0.0;
+	double u0 = 0.0;
+	for( int i = 0; i < 3; i++ )
+	{
+		const double u1 = ( i < 2 ) ? cuts[i] : 1.0;
+		if( u1 > u0 )
+		{
+			const double na = ML_Clamp( nA + dn * u0, 0.0, 1.0 ) - 0.5 + L.noiseBias;
+			const double nb = ML_Clamp( nA + dn * u1, 0.0, 1.0 ) - 0.5 + L.noiseBias;
+			double ca = cBase + L.edgeTop * q * na;
+			double cb = cBase + L.edgeTop * q * nb;
+			double fa = fBase - L.edgeBottom * q * na;
+			double fb = fBase - L.edgeBottom * q * nb;
+			// the tear, as the GPU's: the part of the piece where c > f ( c - f linear here )
+			const double ga = ca - fa;
+			const double gb = cb - fb;
+			double ua = u0, ub = u1;
+			if( ga > 0.0 || gb > 0.0 )
+			{
+				if( ga <= 0.0 || gb <= 0.0 )
+				{
+					const double sTear = ga / ( ga - gb );
+					const double uTear = u0 + ( u1 - u0 ) * sTear;
+					const double cTear = ca + ( cb - ca ) * sTear;
+					const double fTear = fa + ( fb - fa ) * sTear;
+					if( ga <= 0.0 )
+					{
+						ua = uTear;
+						ca = cTear;
+						fa = fTear;
+					}
+					else
+					{
+						ub = uTear;
+						cb = cTear;
+						fb = fTear;
+					}
+				}
+				const double dz = seg[2] * ( ub - ua );
+				const double z0 = a[2] + seg[2] * ua;
+				const double ic = ML_SlabEdge( ca - z0, ( cb - ca ) - dz, w, tail );
+				const double jf = ML_SlabEdge( fa - z0, ( fb - fa ) - dz, w, 0.0 );
+				acc += ( ub - ua ) * ML_Max( ic - jf, 0.0 );
+			}
+			u0 = u1;
+		}
+	}
+	return L.density * sqrt( seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2] ) * acc;
+}
+
+/*
 ===============================================================================
 
 	mediaLayersTest: the CPU twin against the model's table, and the GPU test kernel against the CPU twin
@@ -2203,6 +2380,251 @@ static bool ML_RunGPU( const idList<mediaLayerTestCaseGPU_t>& cases, idList<floa
 	return true;
 }
 
+/*
+====================
+ML_SlabTest ( lane L S1 )
+
+The plain slab's closed form ( R_MediaLayerSlabDepth; the GPU's MediaLayerSlabDepth, which the self-shadow takes for the blanket and a
+plain box ): ( i ) the mean shape against the twin's own march ( the same integral: within 1e-9 of the larger of 1 and tau ); ( ii ) a
+tilted noise line ( the billows' plane ) against a brute force of 200,000 midpoints, on slabs thick enough that the ceiling's share never
+falls under the floor's ( 1e-4 ); ( iii ) the test kernel's closed form against the twin's on the same float inputs ( 1e-3 of the larger
+of 1 and tau, and 1e-3 in transmittance ). A fixed seed: the same 600 cases every run. Boxes as wide as the blanket ( 262,144 ) and
+small ones; tails 0 and 1 to 64, softness 0 to 24, noise amounts, biases; segments vertical, level, nearly level and any, 1 to 3,000 long
+====================
+*/
+struct mediaSlabCase_t
+{
+	mediaLayerCase_t	c;
+	double				tail;
+	double				reachRoot;
+	double				n0;
+	double				n1;
+};
+
+static void ML_MakeSlabCases( idList<mediaSlabCase_t>& out )
+{
+	idRandom rnd( 1203 );
+	for( int i = 0; i < 600; i++ )
+	{
+		mediaSlabCase_t& s = out.Alloc();
+		memset( &s, 0, sizeof( s ) );
+		mediaLayerCore_t& L = s.c.L;
+		L.shape = MEDIA_SHAPE_BOX;
+		const bool blanket = ( i % 5 ) == 0;
+		L.extents[0] = blanket ? 262144.0 : 40.0 + 2000.0 * rnd.RandomFloat();
+		L.extents[1] = blanket ? 262144.0 : 40.0 + 2000.0 * rnd.RandomFloat();
+		L.extents[2] = blanket ? 300.0 + 2000.0 * rnd.RandomFloat() : 4.0 + 200.0 * rnd.RandomFloat();
+		L.layerBottom = ( i % 3 == 0 ) ? 0.0 : 0.3 * rnd.RandomFloat();
+		L.layerTop = ( i % 3 == 0 ) ? 1.0 : 0.5 + 0.5 * rnd.RandomFloat();
+		L.density = 0.001 + 0.05 * rnd.RandomFloat();
+		L.softness = ( i % 4 == 0 ) ? 0.0 : 24.0 * rnd.RandomFloat();
+		L.edgeTop = ( i % 6 == 1 ) ? 0.0 : 16.0 * rnd.RandomFloat();
+		L.edgeBottom = ( i % 2 == 0 ) ? 0.0 : 4.0 * rnd.RandomFloat();
+		L.noiseBias = ( i % 3 == 2 ) ? 0.6 * ( rnd.RandomFloat() - 0.5 ) : 0.0;
+		L.noiseFreq = 1.0 / 96.0;
+		s.tail = ( ( i / 2 ) % 2 == 0 ) ? 1.0 + 63.0 * rnd.RandomFloat() : 0.0;
+		L.tail = s.tail;
+		s.reachRoot = ( i % 7 == 3 ) ? 1.0 : 0.0;
+		if( i % 10 == 7 )
+		{
+			// a thin slab the noise line tears part of the way ( Neon's review of S1 ): its ceiling dips under its floor
+			L.extents[2] = 4.0 + 4.0 * rnd.RandomFloat();
+			L.layerBottom = 0.2;
+			L.layerTop = 0.6;
+			L.edgeTop = 16.0;
+			L.noiseBias = -0.3;
+		}
+		const bool tilted = ( i % 4 ) >= 2 || ( i % 10 == 7 );
+		s.n0 = tilted ? -0.3 + 1.6 * rnd.RandomFloat() : 0.5;
+		s.n1 = tilted ? 4.0 * ( rnd.RandomFloat() - 0.5 ) : 0.0;
+		const double top = -L.extents[2] + L.layerTop * 2.0 * L.extents[2];
+		s.c.from[0] = ( 2.0 * rnd.RandomFloat() - 1.0 ) * ML_Min( L.extents[0], 3000.0 );
+		s.c.from[1] = ( 2.0 * rnd.RandomFloat() - 1.0 ) * ML_Min( L.extents[1], 3000.0 );
+		s.c.from[2] = top + ( rnd.RandomFloat() - 0.7 ) * 150.0;
+		const double len = 1.0 + 2999.0 * rnd.RandomFloat() * rnd.RandomFloat();
+		double d[3];
+		switch( i % 8 )
+		{
+			case 0: d[0] = 0.0; d[1] = 0.0; d[2] = 1.0; break;
+			case 1: d[0] = 0.0; d[1] = 0.0; d[2] = -1.0; break;
+			case 2: d[0] = 0.6; d[1] = 0.8; d[2] = 0.0; break;
+			case 3: d[0] = 0.8; d[1] = -0.6; d[2] = 1e-5; break;
+			default:
+			{
+				const double az = 2.0 * idMath::PI * rnd.RandomFloat();
+				const double el = DEG2RAD( -60.0 + 140.0 * rnd.RandomFloat() );
+				d[0] = cos( el ) * cos( az );
+				d[1] = cos( el ) * sin( az );
+				d[2] = sin( el );
+			}
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			s.c.to[k] = s.c.from[k] + len * d[k];
+		}
+		s.c.maxSteps = 4;
+	}
+}
+
+// the slab's density at a point of a -> b's parameter t, pointwise ( the brute force of a tilted noise line )
+static double ML_SlabPoint( const mediaSlabCase_t& s, const double t, double& thick )
+{
+	const mediaLayerCore_t& L = s.c.L;
+	double p[3];
+	for( int k = 0; k < 3; k++ )
+	{
+		p[k] = s.c.from[k] + t * ( s.c.to[k] - s.c.from[k] );
+	}
+	thick = 1e30;
+	if( fabs( p[0] ) > L.extents[0] || fabs( p[1] ) > L.extents[1] )
+	{
+		return 0.0;
+	}
+	const double span = 2.0 * L.extents[2];
+	double q = 0.0;
+	if( L.edgeTop != 0.0 || L.edgeBottom != 0.0 )
+	{
+		const double share = ML_Clamp( span / ( L.edgeTop + L.edgeBottom ), 0.0, 1.0 );
+		q = ( s.reachRoot > 0.5 ) ? sqrt( share ) : share;
+	}
+	const double n = ML_Clamp( s.n0 + s.n1 * t, 0.0, 1.0 ) - 0.5 + L.noiseBias;
+	const double c = -L.extents[2] + L.layerTop * span + L.edgeTop * q * n;
+	const double f = -L.extents[2] + L.layerBottom * span - L.edgeBottom * q * n;
+	thick = c - f;
+	const double w = L.softness;
+	auto ramp = [w]( const double x )
+	{
+		return ( w > 0.0 ) ? ML_Clamp( x / w + 0.5, 0.0, 1.0 ) : ( ( x > 0.0 ) ? 1.0 : 0.0 );
+	};
+	const double x = c - p[2];
+	const double ceiling = ( s.tail > 0.0 ) ? ( ( x >= 0.0 ) ? 1.0 : ( ( x >= -5.54 * s.tail ) ? exp( x / s.tail ) : 0.0 ) ) : ramp( x );
+	return L.density * ML_Max( ceiling - ramp( f - p[2] ), 0.0 );
+}
+
+static void ML_SlabTest( const bool gpu )
+{
+	idList<mediaSlabCase_t> cases;
+	ML_MakeSlabCases( cases );
+	double worstCore = 0.0, worstBrute = 0.0;
+	int numCore = 0, numCoreFog = 0, numBrute = 0, numTorn = 0, overCore = 0, overBrute = 0;
+	for( int i = 0; i < cases.Num(); i++ )
+	{
+		const mediaSlabCase_t& s = cases[i];
+		const mediaLayerCore_t& L = s.c.L;
+		const double slab = R_MediaLayerSlabDepth( L, s.c.from, s.c.to, L.softness, s.tail, s.reachRoot, s.n0, s.n1 );
+		if( s.n1 == 0.0 && s.n0 == 0.5 && s.reachRoot <= 0.5 )
+		{
+			const double core = R_MediaLayerOpticalDepth( L, s.c.from, s.c.to, 4, 0.0, 0.0, NULL, NULL, NULL );
+			const double err = fabs( slab - core ) / ML_Max( 1.0, fabs( core ) );
+			worstCore = ML_Max( worstCore, ( err != err ) ? 1e30 : err );
+			numCore++;
+			numCoreFog += ( core > 0.0 ) ? 1 : 0;
+			if( !( err <= 1e-9 ) )
+			{
+				if( overCore < 8 )
+				{
+					common->Printf( "mediaLayersTest slab: core case %d: slab %.17g core %.17g\n", i, slab, core );
+				}
+				overCore++;
+			}
+		}
+		// the brute force ( every case ), over the part of the segment inside the box's plan ( exact: the midpoints never straddle its
+		// sides ), where the slab is thick enough everywhere that the piecewise clamp and the pointwise one agree
+		const double lo[3] = { -L.extents[0], -L.extents[1], -1e30 };
+		const double hi[3] = { L.extents[0], L.extents[1], 1e30 };
+		double t0, t1;
+		if( !ML_ClipSegment( s.c.from, s.c.to, lo, hi, t0, t1 ) )
+		{
+			continue;
+		}
+		const int samples = 200000;
+		const double len = sqrt( ( s.c.to[0] - s.c.from[0] ) * ( s.c.to[0] - s.c.from[0] ) + ( s.c.to[1] - s.c.from[1] ) * ( s.c.to[1] - s.c.from[1] ) + ( s.c.to[2] - s.c.from[2] ) * ( s.c.to[2] - s.c.from[2] ) );
+		double sum = 0.0;
+		double thinnest = 1e30;
+		for( int j = 0; j < samples; j++ )
+		{
+			double thick;
+			sum += ML_SlabPoint( s, t0 + ( t1 - t0 ) * ( j + 0.5 ) / samples, thick );
+			thinnest = ML_Min( thinnest, thick );
+		}
+		if( s.tail > 0.0 && thinnest < 0.5 * L.softness + 1e-6 )
+		{
+			continue;		// with a tail the ceiling's share may fall under the floor's where the slab is thinner than half its softness
+		}
+		numTorn += ( thinnest < 0.0 ) ? 1 : 0;
+		const double brute = sum * len * ( t1 - t0 ) / samples;
+		const double err = fabs( slab - brute ) / ML_Max( 1.0, fabs( brute ) );
+		worstBrute = ML_Max( worstBrute, ( err != err ) ? 1e30 : err );
+		numBrute++;
+		if( !( err <= 1e-4 ) )
+		{
+			if( overBrute < 8 )
+			{
+				common->Printf( "mediaLayersTest slab: tilted case %d: slab %.12g brute %.12g\n", i, slab, brute );
+			}
+			overBrute++;
+		}
+	}
+	common->Printf( "mediaLayersTest slab: %d mean-shape cases ( %d with fog on the segment ), the closed form against the twin's march: worst %.3g of max( 1, tau ), %d over 1e-9: %s\n",
+					numCore, numCoreFog, worstCore, overCore, ( overCore == 0 && numCore > 0 ) ? "PASS" : "FAIL" );
+	common->Printf( "mediaLayersTest slab: %d cases ( mean shape and tilted lines, %d torn ) against a brute force of 200000 midpoints inside the plan: worst %.3g of max( 1, tau ), %d over 1e-4: %s\n",
+					numBrute, numTorn, worstBrute, overBrute, ( overBrute == 0 && numBrute > 0 ) ? "PASS" : "FAIL" );
+	if( !gpu )
+	{
+		return;
+	}
+	idList<mediaLayerTestCaseGPU_t> gpuCases;
+	idList<double> cpu;
+	for( int i = 0; i < cases.Num(); i++ )
+	{
+		mediaSlabCase_t s = cases[i];
+		ML_RoundCase( s.c );
+		s.tail = ML_F( s.tail );
+		s.c.L.tail = s.tail;
+		s.reachRoot = ML_F( s.reachRoot );
+		s.n0 = ML_F( s.n0 );
+		s.n1 = ML_F( s.n1 );
+		mediaLayerTestCaseGPU_t& g = gpuCases.Alloc();
+		ML_CaseToGPU( s.c, g );
+		g.footprint[1] = 1.0f;
+		g.footprint[2] = ( float )s.tail;
+		g.footprint[3] = ( float )s.reachRoot;
+		g.shape2[0] = ( float )s.n0;
+		g.shape2[1] = ( float )s.n1;
+		cpu.Append( R_MediaLayerSlabDepth( s.c.L, s.c.from, s.c.to, s.c.L.softness, s.tail, s.reachRoot, s.n0, s.n1 ) );
+	}
+	idList<float> out;
+	if( !ML_RunGPU( gpuCases, out ) )
+	{
+		common->Printf( "mediaLayersTest slab gpu: NOT RUN\n" );
+		return;
+	}
+	double worstTau = 0.0, worstT = 0.0;
+	int over = 0, worstCase = -1;
+	for( int i = 0; i < cpu.Num(); i++ )
+	{
+		const double g = ( double )out[4 * i];
+		const double err = fabs( g - cpu[i] ) / ML_Max( 1.0, fabs( cpu[i] ) );
+		const double errT = fabs( exp( -g ) - exp( -cpu[i] ) );
+		if( err > worstTau || err != err )
+		{
+			worstCase = i;
+		}
+		worstTau = ML_Max( worstTau, ( err != err ) ? 1e30 : err );
+		worstT = ML_Max( worstT, ( errT != errT ) ? 1e30 : errT );
+		if( !( err <= 1e-3 ) || !( errT <= 1e-3 ) )
+		{
+			if( over < 8 )
+			{
+				common->Printf( "mediaLayersTest slab gpu: case %d: gpu %.9g cpu %.9g\n", i, g, cpu[i] );
+			}
+			over++;
+		}
+	}
+	common->Printf( "mediaLayersTest slab gpu: %d cases, the test kernel's closed form against the twin's: worst %.3g of max( 1, tau ) ( case %d, tau %.6g ), worst %.3g in transmittance, %d over 1e-3: %s\n",
+					cpu.Num(), worstTau, worstCase, ( worstCase >= 0 ) ? cpu[worstCase] : 0.0, worstT, over, ( over == 0 ) ? "PASS" : "FAIL" );
+}
+
 CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin against the model's fixed cases ( within 1e-9 ); 'gpu' also runs the test kernel against the CPU twin ( within 1e-4 in optical depth )", NULL )
 {
 	const double cpuBound = 1e-9;
@@ -2247,6 +2669,7 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 
 	if( args.Argc() < 2 || idStr::Icmp( args.Argv( 1 ), "gpu" ) != 0 )
 	{
+		ML_SlabTest( false );		// lane L S1: the closed form's CPU checks
 		return;
 	}
 	// the table's cases rounded to float ( as M1a ), then M1c's cases ( made in float )
@@ -2440,4 +2863,5 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 					m1c.Num() - numExact, worstNoisy, overNoisy, ( overNoisy == 0 ) ? "PASS" : "FAIL" );
 	common->Printf( "mediaLayersTest m1c: gpu against the cpu twin, %d cases: worst %.3g, %d over %g, %d with other steps: %s; outside the band %d: %s\n",
 					m1c.Num(), worstGpu, overGpu, gpuBound, m1cSteps, ( overGpu == 0 && m1cSteps == 0 ) ? "PASS" : "FAIL", outsideBand, ( outsideBand == 0 ) ? "PASS" : "FAIL" );
+	ML_SlabTest( true );		// lane L S1
 }

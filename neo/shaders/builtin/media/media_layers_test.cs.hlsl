@@ -13,7 +13,7 @@ struct mediaLayerTestCase_t
 	float4	edge2;
 	float4	from;		// xyz p0, w the step cap
 	float4	to;			// xyz p1, w the horizontal footprint
-	float4	footprint;	// x the vertical footprint
+	float4	footprint;	// x the vertical footprint; lane L S1: y 1 = the plain slab's closed form ( MediaLayerSlabDepth ), z its tail, w its reachRoot
 	float4	info;		// M1c: the layer's new lanes ( mediaLayerCore_t )
 	float4	noise3;
 	float4	noise1;
@@ -49,6 +49,13 @@ void main( uint3 id : SV_DispatchThreadID )
 	L.shape1 = tc.shape1;
 	L.noise2 = tc.noise2;
 	L.shape2 = tc.shape2;
+	if( tc.footprint.y > 0.5 )
+	{
+		// lane L S1: the plain slab's closed form; its noise line in shape2.xy ( the slab reads no density slot )
+		const float slab = MediaLayerSlabDepth( L, tc.from.xyz, tc.to.xyz, L.span.w, tc.footprint.z, tc.footprint.w, tc.shape2.xy );
+		u_Out[ id.x ] = float4( slab, 0.0, 0.0, 0.0 );
+		return;
+	}
 	float3 stepInfo;
 	const float tau = MediaLayerOpticalDepth( L, tc.from.xyz, tc.to.xyz, int( tc.from.w ), tc.to.w, tc.footprint.x, 1.0, stepInfo );
 	u_Out[ id.x ] = float4( tau, stepInfo );
