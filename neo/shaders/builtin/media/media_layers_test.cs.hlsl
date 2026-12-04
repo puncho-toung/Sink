@@ -3,6 +3,7 @@
 // step count and the two noise cuts. A development blob: it is compiled from shaders_dev.cfg, not shaders.cfg.
 // Its only include is the layer core: that it compiles is the check that the core needs nothing of any other pass.
 
+#define ML_BILLOWS 1		// lane L B2: the billows' functions of the core ( the billows' self-shadow forms set it too )
 #include "builtin/media/media_layers.inc.hlsl"
 
 struct mediaLayerTestCase_t
@@ -49,6 +50,26 @@ void main( uint3 id : SV_DispatchThreadID )
 	L.shape1 = tc.shape1;
 	L.noise2 = tc.noise2;
 	L.shape2 = tc.shape2;
+	if( tc.footprint.y > 2.5 )
+	{
+		// lane L B2 ( the billows rebuilt ): the self-shadow's billows on a plain slab, as the inject composes them per piece
+		// ( froxel_inject.cs.hlsl FroxelBillowLine without the map's fetch and its edge band ): over the piece [ t0, t1 ] of from -> to, the
+		// test of a piece outside the top's reach, the crossing t* of the piece, the plane's weight, and the optical depth with the plane
+		// n = nX + g . ( p - X ).xy. shape2: x nX, yz g ( per unit ), w the relief share; shape1: xy the piece, z the finest cell;
+		// footprint.z the tail, .w reachRoot. Out: x tau, y t*, z the weight, w 1 where the piece is outside the top's reach
+		const float2 piece = tc.shape1.xy;
+		const float3 pa = ( piece.x > 0.0 ) ? lerp( tc.from.xyz, tc.to.xyz, piece.x ) : tc.from.xyz;
+		const float3 pb = ( piece.y < 1.0 ) ? lerp( tc.from.xyz, tc.to.xyz, piece.y ) : tc.to.xyz;
+		const bool outside = MediaBillowOutside( L, pa, pb, tc.footprint.w, tc.footprint.z );
+		const float tStar = MediaBillowCross( L, pa, pb, tc.footprint.w );
+		const float w = outside ? 0.0 : MediaBillowFade( L, pb - pa, tc.footprint.w, tc.shape2.w, tc.shape1.z, tc.footprint.z );
+		const float dn = dot( tc.shape2.yz, ( pb - pa ).xy );
+		const float2 nl = float2( tc.shape2.x - dn * tStar, dn );
+		const float tau = ( w > 0.0 ) ? MediaBillowSlabDepth( L, pa, pb, L.span.w, tc.footprint.z, tc.footprint.w, nl, w )
+						  : MediaLayerSlabDepth( L, pa, pb, L.span.w, tc.footprint.z, tc.footprint.w, float2( 0.5, 0.0 ) );		// weight 0: the flat top
+		u_Out[ id.x ] = float4( tau, tStar, w, outside ? 1.0 : 0.0 );
+		return;
+	}
 	if( tc.footprint.y > 1.5 )
 	{
 		// lane L S1 ( the billows ): an fBm slot's n and gradient ( MediaSlotNoiseGrad ): kind in noise1, shape in shape1, q from.xy,

@@ -42,6 +42,16 @@ struct froxelConstants_t;
 struct viewDef_t;
 struct mediaView_t;
 
+// lane L B2: the map kernel's constants ( froxel_billow_map.cs.hlsl billowMapConstants_t )
+struct billowMapConstants_t
+{
+	idVec4	corner;		// xy q at texel ( 0, 0 )'s corner, z the spacing, w the size
+	idVec4	kind;		// x type, y 0, z octaves, w metric
+	idVec4	shape;		// x frequency, y gain, zw 0
+	idVec4	cut;		// x the cut width ( two texels ), yzw 0
+	uint32	seed[4];	// x the seed ( MediaLayerSeed ), yzw 0
+};
+
 class FroxelMediaLayers
 {
 public:
@@ -104,7 +114,9 @@ public:
 	bool						ShadowForms() const;
 	// the volumes the self-shadow forms read ( froxelConstants_t::boundsParms.w ), 0 where they do not run
 	float						ShadowVolumes() const;
-	nvrhi::ITexture*			BillowTexture() const;		// lane L S1: the billows' plane, or the stand-in the kernels never touch
+	nvrhi::ITexture*			BillowMapTexture() const;	// lane L B2: the map of the mist's top, or a stand-in the kernels never read
+	// lane L B2: in the fog's media zone, before the inject: the map made where this view found it stale ( CheckBillowMap, in Begin )
+	void						BuildBillowMap( nvrhi::ICommandList* commandList );
 	nvrhi::IBindingSet*			InjectSet( bool glow );
 
 	// fogProbe: the CPU twin's exact mean of the probe's froxels ( per unit, rgb sigma_s and w sigma_t ), and its point sample
@@ -113,8 +125,11 @@ public:
 
 private:
 	bool						CheckSpan( nvrhi::ITexture* media );
-	bool						CheckBillow();				// lane L S1 ( the review's finding 10 ): the billows' plane, made when they first run
-	bool						BillowForms() const;		// lane L S1: the billows' field kernel and a billows' twin of every self-shadow form
+	// lane L B2: the map of the mist's top for this view ( made when the billows first run, again when the eye leaves its middle or a noise
+	// key changes ), and its placement this frame in Fog/MediaBillowParms; false where the view's billows cannot run
+	bool						CheckBillowMap( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, const mediaView_t* mv );
+	void						CheckBillowMapReadback( nvrhi::ICommandList* commandList );		// lane L B2: the console check fogBillowMap
+	bool						BillowForms() const;		// lane L B2: the map kernel and a billows' twin of every self-shadow form
 
 	nvrhi::IDevice*				device;
 	nvrhi::ShaderHandle			shader;
@@ -126,8 +141,6 @@ private:
 	bool						lookRunning;	// this view takes the look kernel
 	nvrhi::ShaderHandle			fieldShader;	// WP-B1: the kernel for fog placements ( froxel_media_layers_field.cs ), the same layout
 	nvrhi::ComputePipelineHandle fieldPipeline;
-	nvrhi::ShaderHandle			fieldBillowShader;		// lane L S1 ( the review's finding 3 ): the field kernel with the billows' plane
-	nvrhi::ComputePipelineHandle fieldBillowPipeline;	// ( froxel_media_layers_field_billows.cs ), the same layout
 	bool						fieldRunning;	// this view takes the field kernel
 	bool						baseInject;		// WP-B1b: r_fieldFogBaseInject and the blanket alone: the inject's own forms ( no span )
 	nvrhi::BufferHandle			constants;
@@ -135,11 +148,31 @@ private:
 	nvrhi::BufferHandle			layers;
 	nvrhi::BufferHandle			elements;		// M1c: the view's element table ( t4 )
 	nvrhi::TextureHandle		span2;			// M1c: the second sample's span, its share, the rule ( RGBA8, u2 / t18 )
-	nvrhi::TextureHandle		billow;			// lane L S1: the billows' plane ( RGBA8, the billows' field kernel's u3, their self-shadow forms' t23 )
-	bool						billowsRunning;	// lane L S1: latched in Begin ( r_fieldFogBillows, the field kernel, the self-shadow forms, a layer they take )
+	bool						billowsRunning;	// lane L S1 / B2: latched in Begin ( r_fieldFogBillows, the field kernel, the self-shadow forms, the mist's top noise, the map )
+	// lane L B2 ( the billows rebuilt, the owner's ruling 37 ): the map of the map-wide mist's top ( froxel_billow_map.cs ) and its placement
+	nvrhi::ShaderHandle			billowMapShader;
+	nvrhi::BindingLayoutHandle	billowMapLayout;		// b0 its constants, u0 the map
+	nvrhi::ComputePipelineHandle billowMapPipeline;
+	nvrhi::BufferHandle			billowMapConstants;
+	nvrhi::BindingSetHandle		billowMapSet;
+	nvrhi::TextureHandle		billowMap;				// Fog/MediaBillowMap: RGBA16F, BILLOW_MAP_SIZE a side ( n, dn/dx, dn/dy, 1 ), the self-shadow forms' t23
+	nvrhi::TextureHandle		billowMapNone;			// a 1 x 1 stand-in of its format for t23 before the map is made ( never read )
+	nvrhi::BufferHandle			billowParms;			// Fog/MediaBillowParms: two float4, the self-shadow forms' t24 ( froxel_inject.cs.hlsl )
+	bool						billowMapValid;			// the map holds the key below
+	bool						billowMapDirty;			// this view makes it ( BuildBillowMap ), with these constants
+	billowMapConstants_t		billowMapPending;
+	double						billowMapCorner[2];		// q at texel ( 0, 0 )'s corner ( the noise's own plan coordinates )
+	float						billowMapSpacing;		// units a texel
+	float						billowMapNoise[6];		// the noise it holds: type, octaves, gain, metric, frequency, seed
+	int							billowMapBuilds;		// how many times it was made ( r_fieldFogBillows' check, fogBillowMap )
+	nvrhi::StagingTextureHandle	billowCheckStaging;		// fogBillowMap: the map read back
+	int							billowCheckWait;		// frames until the copy is read ( 0 none under way )
+	double						billowCheckCorner[2];	// the copied map's key
+	float						billowCheckSpacing;
+	float						billowCheckNoise[6];
 	nvrhi::TextureHandle		span;
 	nvrhi::BindingSetHandle		kernelSet;
-	nvrhi::IResource*			kernelSetKey[7];		// WP-B1b: and the depth and sky mask; lane L S1: and the billows' texture ( made later )
+	nvrhi::IResource*			kernelSetKey[6];		// WP-B1b: and the depth and sky mask
 
 	nvrhi::BindingLayoutHandle	injectLayouts[2];			// [ glow ]
 	nvrhi::ComputePipelineHandle injectPipelines[2][2];		// [ clearAir ][ glow ]
@@ -148,7 +181,7 @@ private:
 	nvrhi::ComputePipelineHandle shadowBillowPipelines[2][2];	// lane L S1: the billows' self-shadow forms ( froxel_inject_shadow_billows.cs ), the same layouts
 	nvrhi::BindingSetHandle		shadowSets[2];
 	nvrhi::ITexture*			shadowSetSpan[2];
-	nvrhi::ITexture*			shadowSetBillow[2];		// lane L S1: the t23 the set names ( the billows' plane or its stand-in )
+	nvrhi::ITexture*			shadowSetBillow[2];		// lane L S1 / B2: the t23 the set names ( the map or its stand-in )
 	nvrhi::BindingSetDesc		injectDescs[2];
 	bool						injectDescValid[2];
 	nvrhi::BindingSetHandle		injectSets[2];

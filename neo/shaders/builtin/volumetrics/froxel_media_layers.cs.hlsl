@@ -26,7 +26,7 @@ struct froxelLayerConstants_t
 						// ( WP-B1, the field kernel: w = the blanket's volume index + 1, 0 none )
 #endif
 #if MEDIA_LAYERS_FIELD
-	float4 field;		// WP-B1b: x 1 = the blanket's fast forms, y 1 = a top noise's cut octaves held, z review L-19's cut height, w 0 ( lane L S1: the billows' plane is written by the billows' own kernel, which runs only where they do )
+	float4 field;		// WP-B1b: x 1 = the blanket's fast forms, y 1 = a top noise's cut octaves held, zw 0
 #endif
 };
 
@@ -50,13 +50,6 @@ VK_IMAGE_FORMAT( "rgba8" ) RWTexture3D<float4> u_Span2 : register( u2 );		// M1c
 #if MEDIA_LAYERS_FIELD
 Texture2D<float> t_SceneDepth : register( t6 );					// WP-B1b: the depth the columns pass reads ( its column's centre pixel )
 Texture2D<float> t_SkyMask : register( t7 );
-#endif
-#if MEDIA_LAYERS_FIELD && FROXEL_MEDIA_BILLOWS
-// lane L S1 ( the billows ): per froxel, the noisy top whose layer holds fog here, read at the self-shadow's start ( pass 0's span middle on
-// the column's centre ray ): x its n, yz its gradient ( byte 128 is 0, +-127 is +-2 x the layer's base frequency: the S1 review's finding 5,
-// a top noise's largest component is 1.9 x at 8 octaves ), w its layer's index + 1 over 255 ( 0: none, the mean top ). Only the billows'
-// own kernel declares and writes it ( froxel_media_layers_field_billows.cs.hlsl, the S1 review's finding 3 )
-VK_IMAGE_FORMAT( "rgba8" ) RWTexture3D<float4> u_Billow : register( u3 );
 #endif
 // *INDENT-ON*
 
@@ -113,46 +106,6 @@ float2 FroxelSpanStore( float2 span )
 {
 	return float2( floor( saturate( span.x ) * 255.0 ) / 255.0, ceil( saturate( span.y ) * 255.0 ) / 255.0 );
 }
-
-#if MEDIA_LAYERS_FIELD && FROXEL_MEDIA_BILLOWS
-// lane L S1 ( the billows ): the plane of the first noisy top that holds fog in this froxel ( volume v, layer l: index + 1, 0 none ), read at
-// the point the self-shadow starts from: the middle of the first sample's stored span on the centre ray ( its froxel's centre where the
-// span is the whole slice ), as froxel_inject.cs.hlsl takes it ( review L-7 ). stored: what u_Span holds ( reversed where two samples ).
-// The S1 review's finding 3: only the billows' own kernel has this code; the pass runs it only where the billows run
-void FroxelBillowStore( uint3 froxelId, float2 stored, uint billowVolume, uint billowLayer, float3 ray, float nearDepth, float farDepth, float centreDepth, float footprintH )
-{
-	float4 billow = float4( 0.0, 0.0, 0.0, 0.0 );
-	if( billowLayer != 0u )
-	{
-		const uint bl = billowLayer - 1u;
-		const mediaLayerCore_t L = MediaLayerFromStored( t_Layers[ bl ], t_LayerLook[ 2 * bl ], t_LayerLook[ 2 * bl + 1 ] );
-		g_MediaNoiseOffset = ( billowVolume + 1u == uint( layerConstants.look.w ) ) ? layerConstants.debug.zw : float2( 0.0, 0.0 );
-		const float2 s = ( stored.x > stored.y ) ? stored.yx : stored;
-		const float depth = ( s.x > 0.0 || s.y < 1.0 ) ? lerp( nearDepth, farDepth, 0.5 * ( s.x + s.y ) ) : centreDepth;
-		const float3 c = MediaVolumeFrame( t_Volumes[ billowVolume ], froxel.viewOrigin.xyz + depth * ray );
-		const float4 ng = MediaLayerEdgeNoiseGrad( L, c.x, c.y, footprintH );
-		// the noise faded out ( n 0.5, no slope ) is the mean top itself: nothing stored ( Neon's review: no quantised tilt )
-		if( ng.w > 0.0 && ( ng.x != 0.5 || any( ng.yz != 0.0 ) ) )
-		{
-			const float2 code = clamp( round( ng.yz * ( 127.0 / ( 2.0 * max( L.edge.z, 1e-12 ) ) ) ), -127.0, 127.0 );		// +-2 x the base frequency ( finding 5 )
-			billow = float4( ng.x, ( 128.0 + code ) / 255.0, float( billowLayer ) / 255.0 );		// Neon's second review: the layer itself
-		}
-	}
-	u_Billow[ froxelId ] = billow;
-}
-// the span's store; in the billows' kernel the stored span is kept for the billows' plane, read once at the end of main where the span puts
-// the shadow's start ( one copy of the noise in the kernel ); the other kernels' text is the store alone. Under M1b's union span
-// ( r_volumetricMediaSpanRule 0, a test form ) the plane is not read: nothing stored, the mean top
-#define FROXEL_SPAN_STORE( s )	{ storedSpan = ( s ); u_Span[ froxelId ] = storedSpan; }
-#define FROXEL_BILLOW_DECL		float2 storedSpan = float2( 0.0, 1.0 );
-#define FROXEL_BILLOW_NONE		u_Billow[ froxelId ] = float4( 0.0, 0.0, 0.0, 0.0 );
-#define FROXEL_BILLOW_STORE		FroxelBillowStore( froxelId, storedSpan, billowVolume, billowLayer, ray, nearDepth, farDepth, centreDepth, footprintH );
-#else
-#define FROXEL_SPAN_STORE( s )	u_Span[ froxelId ] = s		// the text before the billows ( an assignment: no parentheses needed )
-#define FROXEL_BILLOW_DECL
-#define FROXEL_BILLOW_NONE
-#define FROXEL_BILLOW_STORE
-#endif
 
 #if MEDIA_LAYERS_FIELD
 // WP-B1: a stored span kept in front of the column's surface ( solve, the share of the slice before it; 1 none ): its end rounded
@@ -380,10 +333,6 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 #if MEDIA_LAYERS_FIELD
 	// WP-B1: the blanket ( the map's placement ) is not in the group's mask: it meets every slab
 	uint blanketPending = ( layerConstants.look.w > 0.0 ) ? 1u : 0u;
-#if FROXEL_MEDIA_BILLOWS
-	uint billowLayer = 0u;		// lane L S1: the first layer with an fBm top noise that holds fog in this froxel ( index + 1 ), and its volume
-	uint billowVolume = 0u;
-#endif
 	[loop]
 	while( any( hits != 0 ) || blanketPending != 0 )
 	{
@@ -585,16 +534,6 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, 1.0, stepInfo, occ );
 #endif
 			tau += tauLayer;
-#if MEDIA_LAYERS_FIELD && FROXEL_MEDIA_BILLOWS
-			// only a layer the self-shadow takes in closed form ( a box with no soft sides and no rim: the blanket, a plain box ); index + 1 within a
-			// byte. renderer/Passes/FroxelMediaLayers.cpp R_MediaViewHasBillowLayer is this test on the CPU ( the S1 review's finding 6 )
-			if( billowLayer == 0u && l < 255u && tauLayer > 0.0 && L.edge.x > 0.0 && uint( L.noise3.x ) == MEDIA_NOISE_FBM && L.look1.w > 0.5
-					&& int( L.shape.x ) == MEDIA_SHAPE_BOX && L.look0.x <= 0.0 && L.look0.y <= 0.0 && L.edge2.y <= 0.0 )
-			{
-				billowLayer = l + 1u;
-				billowVolume = v;
-			}
-#endif
 			if( debugMode == 3 && tauLayer > 0.0 )
 			{
 				const float3 mid = 0.5 * ( a + b );
@@ -656,13 +595,11 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	const float largest = max( medium.a, max( medium.r, max( medium.g, medium.b ) ) );
 	u_Media[ froxelId ] = medium * min( 1.0, froxel.viewUp.w / max( largest, 1e-20 ) );
 	// the span, rounded outward to the store's steps; the whole slice where another medium is or no layer is
-	FROXEL_BILLOW_DECL		// lane L S1
 	if( layerConstants.origin.w <= 0.0 )
 	{
 		// M1b's rule: the union of everything in the slice, one sample
 		const bool whole = other || occupied.y <= occupied.x;
-		FROXEL_SPAN_STORE( FROXEL_SPAN_FRONT( whole ? float2( 0.0, 1.0 ) : float2( floor( saturate( occupied.x ) * 255.0 ) / 255.0, ceil( saturate( occupied.y ) * 255.0 ) / 255.0 ) ) );
-		FROXEL_BILLOW_NONE		// lane L S1
+		u_Span[ froxelId ] = FROXEL_SPAN_FRONT( whole ? float2( 0.0, 1.0 ) : float2( floor( saturate( occupied.x ) * 255.0 ) / 255.0, ceil( saturate( occupied.y ) * 255.0 ) / 255.0 ) );
 		return;
 	}
 	// M1c ( the unified design's 5.1 ): the other medium is a group over the whole slice. Beside two placed groups it adds its
@@ -708,21 +645,21 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	uint spanKind = 0;		// M1c debug 1: 0 the whole slice, 1 one span, 2 two samples
 	if( numGroups == 0 )
 	{
-		FROXEL_SPAN_STORE( FROXEL_SPAN_FRONT( float2( 0.0, 1.0 ) ) );
+		u_Span[ froxelId ] = FROXEL_SPAN_FRONT( float2( 0.0, 1.0 ) );
 	}
 	else if( numGroups == 2 && min( groupScatter.x, groupScatter.y ) > layerConstants.origin.w * total )
 	{
 		const float2 first = FROXEL_SPAN_FRONT( FroxelSpanStore( groups.xy ) );
 		// reversed; at least one step wide, so that it reads reversed
 		const float lo = min( first.x, 254.0 / 255.0 );
-		FROXEL_SPAN_STORE( float2( max( first.y, lo + 1.0 / 255.0 ), lo ) );
+		u_Span[ froxelId ] = float2( max( first.y, lo + 1.0 / 255.0 ), lo );
 		u_Span2[ froxelId ] = float4( FROXEL_SPAN_FRONT( FroxelSpanStore( groups.zw ) ), groupScatter.y / total, 0.0 );
 		spanKind = 2;
 	}
 	else
 	{
 		const float2 strong = ( numGroups == 2 && groupScatter.y > groupScatter.x ) ? groups.zw : groups.xy;
-		FROXEL_SPAN_STORE( FROXEL_SPAN_FRONT( FroxelSpanStore( strong ) ) );
+		u_Span[ froxelId ] = FROXEL_SPAN_FRONT( FroxelSpanStore( strong ) );
 		spanKind = ( strong.x > 0.0 || strong.y < 1.0 ) ? 1 : 0;
 	}
 	if( debugMode == 1 && medium.a > 0.0 )
@@ -731,5 +668,4 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const float t = min( medium.a, froxel.viewUp.w );
 		u_Media[ froxelId ] = float4( tint * t, t );
 	}
-	FROXEL_BILLOW_STORE		// lane L S1: the billows' plane at the shadow's start of the span just stored
 }

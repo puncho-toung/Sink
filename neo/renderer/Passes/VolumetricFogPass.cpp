@@ -1679,6 +1679,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		// the inject runs over it ( its first column and row rounded down to 8, as the inject's ) ----
 		if( m_LayersOn )
 		{
+			m_Layers.BuildBillowMap( commandList );		// lane L B2: the map of the mist's top, where the billows run and it is stale ( before the inject )
 			if( !m_BoundsOn )
 			{
 				m_Layers.Dispatch( commandList, m_ConstantBuffer, m_Columns, m_Media, m_NumMedia > 0, groupsX, groupsY, gridSlices, 0, 0, 0, skip ? columnsDepth : NULL, m_SkyMask );

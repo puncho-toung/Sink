@@ -81,7 +81,40 @@ StructuredBuffer<mediaLayerStored_t>	t_ShadowLayers		: register( t20 );
 StructuredBuffer<float4>				t_ShadowLayerLook	: register( t21 );
 StructuredBuffer<mediaGpuElement_t>		t_ShadowElements	: register( t22 );
 #if FROXEL_MEDIA_BILLOWS
-Texture3D<float4>						t_ShadowBillow		: register( t23 );	// lane L S1: the billows' plane per froxel ( froxel_media_layers.cs.hlsl u_Billow )
+// lane L B2 ( the billows rebuilt, the owner's ruling 37 ): the map of the map-wide mist's top ( froxel_billow_map.cs.hlsl: n, dn/dx, dn/dy
+// per unit, at texel centres ) and its placement this frame ( renderer/Passes/FroxelMediaLayers.cpp, Fog/MediaBillowParms ): [ 0 ] xy the
+// map's corner in the blanket's frame, z texels a unit, w its size in texels; [ 1 ] x the blanket's layer index + 1 ( 0: no billows ), y the
+// relief share, z the finest cell in units, w the edge band in texels
+Texture2D<float4>						t_ShadowBillowMap	: register( t23 );
+StructuredBuffer<float4>				t_ShadowBillowParms	: register( t24 );
+
+// the billows' plane for a piece pa -> pb of a lamp's shadow segment through the blanket's layer ( its frame ): x n at pa, y n's change to
+// pb, z the plane's weight ( 0: the flat top ). The plane is the map's at X, where the piece meets the mean top ( MediaBillowCross; per piece,
+// so that a piece beyond a winner's hole takes its own: Neon's design read ), read by one bilinear fetch ( s0, the light images' sampler,
+// linear; its border reads as the mean top, and the edge band keeps the fetch a texel inside ); the map holds n - 0.5 and the gradient over
+// the base frequency. The weight is MediaBillowFade's, faded to 0 over the map's edge band ( the flat top outside the map ); 0 without a
+// fetch where the piece lies wholly under the top's reach or over the ceiling's ( MediaBillowOutside: the same depth either way )
+float3 FroxelBillowLine( mediaLayerCore_t L, float3 pa, float3 pb )
+{
+	if( MediaBillowOutside( L, pa, pb, L.look1.z, L.look0.w ) )
+	{
+		return float3( 0.5, 0.0, 0.0 );
+	}
+	const float4 map = t_ShadowBillowParms[ 0 ];
+	const float4 fade = t_ShadowBillowParms[ 1 ];
+	const float3 seg = pb - pa;
+	const float tStar = MediaBillowCross( L, pa, pb, L.look1.z );
+	const float2 uv = ( pa.xy + tStar * seg.xy - map.xy ) * map.z;		// texels from the map's corner
+	const float inset = min( min( uv.x, uv.y ), map.w - max( uv.x, uv.y ) );
+	const float w = saturate( ( inset - 1.0 ) / fade.w ) * MediaBillowFade( L, seg, L.look1.z, fade.y, fade.z, L.look0.w );
+	if( !( w > 0.0 ) )
+	{
+		return float3( 0.5, 0.0, 0.0 );
+	}
+	const float3 m = t_ShadowBillowMap.SampleLevel( s_LightBorder, uv / map.w, 0.0 ).xyz;
+	const float dn = dot( m.yz * L.edge.z, seg.xy );
+	return float3( m.x + 0.5 - dn * tStar, dn, w );
+}
 #endif
 
 // the transmittance from p to a light at lightPos through the view's placed volumes ( boundsParms.w of them ): each layer's
@@ -90,19 +123,19 @@ Texture3D<float4>						t_ShadowBillow		: register( t23 );	// lane L S1: the bill
 // ( Neon's read: a field that does not change with the segment's length, so no bright ring behind a billow and nothing that
 // follows the jitter ); the rim, the penumbra and the tail are kept. Times its element's sigma_t; 1 where no volume's padded
 // sphere meets the segment.
-// Lane L S1 ( the billows, the second review's Proposal 2; the owner's ruling 7 ): in the billows' own forms ( FROXEL_MEDIA_BILLOWS,
-// froxel_inject_shadow_billows.cs.hlsl; the pass runs them only where the billows run: the S1 review's finding 3 ), the first noisy top of
-// the volume the field kernel's plane names takes, in place of its mean top, the noisy top's tangent plane at p ( the shadow's start, where
-// the field kernel read it ), clamped to the noise's range: a billow's side facing the lamp has a shorter path to it, the far side a longer
-// one. Read here, per lamp, so that nothing more is live across the light loop ( Neon's review ). Only the first sample's pass
-// ( firstPass ): the field kernel read the plane at its start; a second sample starts elsewhere and keeps the mean top ( Neon's second
-// review ). The other forms have none of this code
+// Lane L B2 ( the billows rebuilt; the owner's rulings 7, "Shade the billows: go on, shade the billows", and 37, "Shaded billows: rebuild
+// them the right way, then show me" ): in the billows' own forms ( FROXEL_MEDIA_BILLOWS, froxel_inject_shadow_billows.cs.hlsl; the pass runs
+// them only where the map holds ), the map-wide mist's layer takes, per piece, its optical depth with the noisy top's tangent plane where the
+// segment crosses the mean top ( FroxelBillowLine ) blended with the flat top's by the plane's weight ( MediaBillowSlabDepth ): a billow's
+// side facing the lamp has a shorter path to it, the far side a longer one, and never a worse model than the flat top ( the S1 review's
+// finding 1, "exitF" ). Every other layer, and a placement's top, keeps its mean top. froxelId and firstPass are not read ( the first form
+// read a plane per froxel at the first sample's start ); the other forms have none of this code
 float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool firstPass )
 {
 	const uint count = uint( froxel.boundsParms.w );
 #if FROXEL_MEDIA_BILLOWS
-	// the layer's index + 1 ( 0 none ) alone is live across the volumes; the plane itself is read where its layer comes ( registers )
-	const uint billowLayer = firstPass ? uint( t_ShadowBillow[ froxelId ].a * 255.0 + 0.5 ) : 0u;
+	// the blanket's layer index + 1 ( 0 none ), the same in every thread; the map is read where that layer comes ( registers )
+	const uint billowLayer = uint( t_ShadowBillowParms[ 1 ].x );
 #endif
 	const float3 d = lightPos - p;
 	const float len2 = max( dot( d, d ), 1e-6 );
@@ -225,18 +258,23 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool fir
 				const float3 pb = ( pieces[k].y < 1.0 ) ? lerp( a, b, pieces[k].y ) : b;
 				if( slab )
 				{
-					// lane L S1 ( the billows ): the edge noise along the piece as a line: the mean shape's 0.5, or, in the billows' forms for
-					// the layer the field kernel read here, the noisy top's plane anchored at a ( the shadow's start in the volume's frame ), its
-					// gradient decoded from byte 128 +- 127 over +-2 x the base frequency ( the S1 review's finding 5 ); read here, inside the
-					// closed form's branch ( registers )
+					// the edge noise along the piece as a line: the mean shape's 0.5. Lane L B2: in the billows' forms, for the map-wide mist's
+					// layer, the map's plane along a -> b cut to the piece, weighted against the mean top ( read here, inside the closed form's
+					// branch: registers )
 					float2 edgeLine = float2( 0.5, 0.0 );
 #if FROXEL_MEDIA_BILLOWS
+					float billowWeight = 0.0;
 					if( l + 1u == billowLayer )
 					{
-						const float4 billow = t_ShadowBillow[ froxelId ];
-						const float dn = dot( ( round( billow.yz * 255.0 ) - 128.0 ) * ( 2.0 * L.edge.z / 127.0 ), b.xy - a.xy );
-						edgeLine = float2( billow.x + dn * pieces[k].x, dn * ( pieces[k].y - pieces[k].x ) );
+						const float3 billow = FroxelBillowLine( L, pa, pb );
+						edgeLine = billow.xy;
+						billowWeight = billow.z;
 					}
+					if( billowWeight > 0.0 )
+					{
+						tau += sigmaT * MediaBillowSlabDepth( L, pa, pb, L.span.w, L.look0.w, L.look1.z, edgeLine, billowWeight );
+					}
+					else
 #endif
 					tau += sigmaT * MediaLayerSlabDepth( L, pa, pb, L.span.w, L.look0.w, L.look1.z, edgeLine );
 				}

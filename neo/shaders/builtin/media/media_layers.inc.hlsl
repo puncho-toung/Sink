@@ -75,14 +75,6 @@ static float	g_MediaTail = 0.0;					// the tail of the layer in work ( a box's; 
 #define ML_TOL( v )	( v )
 #endif
 
-#if MEDIA_LAYERS_BILLOW
-// lane L S1 ( the billows, the second review's Proposal 2 ): in the self-shadow the edge noise of the layer whose top is shaded is the
-// noisy top's tangent plane at the shadow's start ( the field kernel's read ), clamped to the noise's range: n( x, y ) = saturate( n0 +
-// grad . ( ( x, y ) - anchor ) ) in the volume's frame. It rides in the density slots' lanes, which the self-shadow's mean shape leaves
-// unused ( Neon's review: no static state across the light loop ): shape1.xy the anchor, shape1.z n0, shape2.xy the gradient
-#define MEDIA_NOISE_PLANE	6
-#endif
-
 #if MEDIA_LAYERS_LOOK
 // the look bite: the layer as the view's buffer stores it ( mediaGpuLayer_t, 160 bytes, the M1c kernel's stride ); the look keys
 // come from a second buffer, two lanes a layer
@@ -234,12 +226,6 @@ bool MediaLayerRimByHeight( mediaLayerCore_t L )
 float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 {
 	const uint t3 = uint( L.noise3.x );
-#if MEDIA_LAYERS_BILLOW
-	if( t3 == MEDIA_NOISE_PLANE )
-	{
-		return saturate( L.shape1.z + dot( L.shape2.xy, float2( x, y ) - L.shape1.xy ) );
-	}
-#endif
 	if( t3 == MEDIA_NOISE_TEST )
 	{
 		return MediaLayerNoise( x, y, L.edge.z, L.edge.w, width );
@@ -255,16 +241,6 @@ float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 	return MediaSlotNoise( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ), MediaLayerSeed( L ), width );
 #endif
 }
-
-#if MEDIA_LAYERS_FIELD && FROXEL_MEDIA_BILLOWS
-// lane L S1 ( the billows ): a top noise's n and its gradient ( per unit of the volume's frame ) at a plan point, cut at width: the
-// same field as MediaLayerEdgeNoise's ( the blanket's world origin, the drift ); w 1 where it holds ( an fBm top ), else 0. The billows'
-// field kernel alone ( froxel_media_layers_field_billows.cs.hlsl )
-float4 MediaLayerEdgeNoiseGrad( mediaLayerCore_t L, float x, float y, float width )
-{
-	return MediaSlotNoiseGrad( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ) + g_MediaNoiseOffset - float2( L.info.w, 0.0 ), MediaLayerSeed( L ), width );
-}
-#endif
 
 #if MEDIA_LAYERS_LOOK
 // the look bite: the emitter's falloff curves ( emitter.inc.hlsl EMFalloffCurve, k = 4 ) on s, 0 at the outline, 1 inside the band
@@ -846,17 +822,6 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 	const int kind = int( L.shape.x );
 	const float3 seg = b - a;
 	const float rim = L.edge2.y;
-#if MEDIA_LAYERS_BILLOW
-	if( uint( L.noise3.x ) == MEDIA_NOISE_PLANE )
-	{
-		// lane L S1 ( Neon's review ): the billows' plane meets the noise's range at two lines: steps end there, so the march does not
-		// smear the clamped plane over a long step
-		const float nA = L.shape1.z + dot( L.shape2.xy, a.xy - L.shape1.xy );
-		const float dn = dot( L.shape2.xy, seg.xy );
-		MediaLayerAddLinearKnot( ts, count, nA, dn );
-		MediaLayerAddLinearKnot( ts, count, nA - 1.0, dn );
-	}
-#endif
 	if( kind == MEDIA_SHAPE_BOX )
 	{
 		if( rim > 0.0 )
@@ -1707,5 +1672,80 @@ float MediaLayerSlabDepth( mediaLayerCore_t L, float3 p0, float3 p1, float w, fl
 	}
 	return L.span.z * length( seg ) * acc;
 }
+
+#if defined( ML_BILLOWS ) && ML_BILLOWS
+/*
+	Lane L B2 ( the billows rebuilt; the owner's ruling 37, "Shaded billows: rebuild them the right way, then show me" ): the self-shadow's
+	billows on a plain slab ( MediaLayerSlabDepth's layers ), from a map of the noisy top ( froxel_billow_map.cs.hlsl ), in the form of the
+	S1 review's finding 1 ( "exitF" ): the top's tangent plane taken where the shadow segment crosses the mean top, its optical depth faded to
+	the flat top's as the segment's plan run across the relief band grows from a third of the finest cell to the whole cell, so that it is
+	never worse than the flat top ( lanes/l/B2/model ). Compiled only where ML_BILLOWS is set ( the billows' self-shadow forms and the test
+	kernel ); the CPU twin's R_MediaBillow* are the same in double ( renderer/MediaLayers.cpp ).
+
+	MediaBillowShare: the share of the edge amounts the slab takes ( MediaLayerSlabDepth's q ).
+*/
+float MediaBillowShare( mediaLayerCore_t L, float reachRoot )
+{
+	if( L.edge.x == 0.0 && L.edge.y == 0.0 )
+	{
+		return 0.0;
+	}
+	const float share = saturate( 2.0 * L.shape.w / ( L.edge.x + L.edge.y ) );
+	return ( reachRoot > 0.5 ) ? sqrt( share ) : share;
+}
+
+// the layer's mean top in its frame ( MediaLayerSlabDepth's ceiling at n = 0.5, with the bias )
+float MediaBillowMeanTop( mediaLayerCore_t L, float reachRoot )
+{
+	return -L.shape.w + L.span.y * 2.0 * L.shape.w + L.edge.x * MediaBillowShare( L, reachRoot ) * L.edge2.x;
+}
+
+// where along a -> b ( the volume's frame ) the segment meets the layer's mean top, clamped to the segment: the end nearer the top where it
+// does not meet it; a level segment takes a
+float MediaBillowCross( mediaLayerCore_t L, float3 a, float3 b, float reachRoot )
+{
+	const float dz = b.z - a.z;
+	return ( dz != 0.0 ) ? saturate( ( MediaBillowMeanTop( L, reachRoot ) - a.z ) / dz ) : 0.0;
+}
+
+// a -> b lies wholly under the band the top's noise can reach ( full fog whatever the top: the floor does not move with it ) or wholly over the
+// ceiling's reach ( no fog ): the plane and the flat top give the same depth there ( Neon's design read: no map fetch, no second closed form )
+bool MediaBillowOutside( mediaLayerCore_t L, float3 a, float3 b, float reachRoot, float tail )
+{
+	const float cMean = MediaBillowMeanTop( L, reachRoot );
+	const float reach = 0.5 * L.edge.x * MediaBillowShare( L, reachRoot );
+	const float below = cMean - reach - ( ( tail > 0.0 ) ? 0.0 : 0.5 * L.span.w );
+	const float above = cMean + reach + ( ( tail > 0.0 ) ? 5.54 * tail : 0.5 * L.span.w );
+	return ( L.edge.y == 0.0 && max( a.z, b.z ) < below ) || min( a.z, b.z ) > above;
+}
+
+// the plane's weight from the segment's slope: its plan run across the band where the top's shape counts ( the relief: the edge amount's
+// share times reliefShare; or half the tail above it, or the softness where there is no tail, if larger: Neon's design read ) against the
+// finest cell: 1 up to a third of the cell, 0 from the whole cell on; 0 for a level segment or no cell, 1 for a vertical one
+float MediaBillowFade( mediaLayerCore_t L, float3 seg, float reachRoot, float reliefShare, float cell, float tail )
+{
+	const float h = abs( seg.z );
+	if( !( h > 0.0 ) || !( cell > 0.0 ) )
+	{
+		return 0.0;
+	}
+	const float band = max( L.edge.x * MediaBillowShare( L, reachRoot ) * reliefShare, ( tail > 0.0 ) ? 0.5 * tail : L.span.w );
+	return saturate( 1.5 - 1.5 * band * length( seg.xy ) / ( h * cell ) );
+}
+
+// the optical depth along p0 -> p1 with the noise line noiseLine ( the plane ) weighted by fade, the mean top by 1 - fade: two closed forms,
+// the level one skipped at fade 1 ( a loop: one copy of the closed form, the self-shadow's registers )
+float MediaBillowSlabDepth( mediaLayerCore_t L, float3 p0, float3 p1, float w, float tail, float reachRoot, float2 noiseLine, float fade )
+{
+	float tau = 0.0;
+	[loop]
+	for( int i = ( fade >= 1.0 ) ? 1 : 0; i < 2; i++ )
+	{
+		const float2 nl = ( i == 0 ) ? float2( 0.5, 0.0 ) : noiseLine;
+		tau += ( ( i == 0 ) ? 1.0 - fade : fade ) * MediaLayerSlabDepth( L, p0, p1, w, tail, reachRoot, nl );
+	}
+	return tau;
+}
+#endif
 
 #endif // MEDIA_LAYERS_INC_HLSL
