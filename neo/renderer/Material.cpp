@@ -77,10 +77,14 @@ typedef struct mtrParsingData_s
 idCVar r_forceSoundOpAmplitude( "r_forceSoundOpAmplitude", "0", CVAR_FLOAT, "Don't call into the sound system for amplitudes" );
 
 // ---- TRACK J ( bake prep, the owner's ruling 12 of 2026-12-03: "Sound-driven lights: bake them at a fixed level" ): the
-// value of every `sound` expression while a bake draws or traces, set by R_BakeBegin from r_bakeSoundLevel and put back to
-// -1 by R_BakeEnd ( and around the bake's moment hash ); below 0, outside a bake, the sound system's amplitude as before.
-// The game is stopped and its thread idle during a bake, so no player's view is drawn while it is set ----
+// value of every `sound` expression that has a sound emitter while a bake draws or traces, set by R_BakeBegin from
+// r_bakeSoundLevel and put back to -1 by R_BakeEnd ( and around the bake's moment hash ); below 0, outside a bake, the sound
+// system's amplitude as before. An expression with no emitter ( a lamp no sound drives, or one whose sound waits for its
+// trigger ) reads 0 in play, and so in a bake too ( review finding 3 ). The game is stopped and its thread idle during a
+// bake, so no player's view is drawn while it is set. materialBakeSoundOps counts the `sound` expressions evaluated while it
+// is 0 or more: R_BakeMoment sets it round one light's registers ( the main thread, a console command ); -1 otherwise ----
 float materialBakeSoundLevel = -1.0f;
+int materialBakeSoundOps = -1;
 // ---- END TRACK J ----
 
 // ---- TRACK S: counts the materials whose parsed data was thrown away ( a decl reload, a purge ): the
@@ -3973,7 +3977,12 @@ void idMaterial::EvaluateRegisters(
 			case OP_TYPE_SOUND:
 				if( materialBakeSoundLevel >= 0.0f )		// TRACK J ( bake prep, ruling 12 ): a bake's fixed level
 				{
-					registers[op->c] = materialBakeSoundLevel;
+					// review finding 3: only where a sound can drive it; with no emitter it reads 0, as in play ( below )
+					registers[op->c] = ( soundEmitter != NULL ) ? materialBakeSoundLevel : 0.0f;
+					if( materialBakeSoundOps >= 0 )
+					{
+						materialBakeSoundOps++;
+					}
 				}
 				else if( r_forceSoundOpAmplitude.GetFloat() > 0 )
 				{
