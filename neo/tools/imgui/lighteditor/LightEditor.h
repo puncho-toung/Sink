@@ -140,6 +140,10 @@ public:
 	// TRACK J ( WP-J26 ): an emitter at emit_texture 2, held as the texture light it is drawn as: emitter.enabled is false here, so
 	// every texture branch of the editor shapes it, and ToDict writes the block back enabled at 2 with the texture light's keys
 	bool		pictureEmitter;
+	// TRACK J ( WP-J26, Carbon's review 3 ): a light read at emit_texture 2 without a curve key of its own ( only emitter, emit_texture,
+	// emit_glow and the effect's ): its block holds the parse's defaults, and the preview writes them onto the light, so a switch to
+	// 0 or 1 seeds the curve as for a light that never had one. Cleared when it becomes an emitter on the curve
+	bool		noCurveKeys;
 
 	LightInfo();
 
@@ -248,6 +252,10 @@ private:
 
 	LightInfo			original;
 	idDict				originalEmit;	// the light's emitter and emit_* keys at selection or its last commit; Cancel puts back exactly these
+	// TRACK J ( WP-J26, Carbon's review 3 ): the frustum keys an emitter at 0 or 1 kept from its texture light ( a converted light ), as
+	// selected; the preview's ToDict deletes them from the light at the first edit, and the switch to 2 and Cancel take them from here
+	idDict				originalFrustum;
+	idStr				textureRefused;	// TRACK J ( WP-J26, Carbon's review 2 ): the material last refused in the Texture combo at 1 or 2
 	LightInfo			cur; // current status of the light
 	LightInfo			curNotMoving;
 
@@ -365,6 +373,7 @@ private:
 	bool				DrawFogTab();
 	bool				DrawBloomTab();		// WP-J27
 	bool				DrawTextureChoice();	// TRACK J ( WP-J26 ): the Texture combo and its image, a texture light's and an emitter's at emit_texture 1
+	void				SwitchKeys( idDict& keys ) const;	// TRACK J ( WP-J26, Carbon's review 3 ): the keys the "Light from" switch reads
 	static bool			FogMaterialItemsGetter( void* data, int idx, const char** out_text );
 
 	void				TempApplyChanges();

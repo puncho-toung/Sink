@@ -794,6 +794,55 @@ static bool LightTextureRefused( const LightInfo& light )
 	return light.strTexture.Length() > 0 && EM_TextureMaterialRefused( declManager->FindMaterial( light.strTexture, false ) );
 }
 
+// ---- TRACK J ( WP-J26, Carbon's review 2 and 3 ) ----
+// the Texture combo's pick refused: a fog, blend or ambient material on an emitter at emit_texture 1 or 2, which the game would draw
+// at 0 ( EM_ResolveTextureMaterial ) while the editor held 1 or 2
+static bool TexturePickRefused( const LightInfo& light, const char* name )
+{
+	const bool takesTexture = light.pictureEmitter || ( light.emitter.enabled && light.emitter.textureMode == EMT_COLOR );
+	return takesTexture && name[0] != '\0' && EM_TextureMaterialRefused( declManager->FindMaterial( name, false ) );
+}
+
+// an emit key that shapes the curve: not the switch, emit_texture, emit_glow ( WP-J21 ) or the effect's, which apply at 2 too
+static bool HasCurveKey( const idDict& d )
+{
+	static const char* const notCurve[] = { "emitter", "emit_texture", "emit_glow", "emit_effect", "emit_effect_speed", "emit_effect_amount", "emit_effect_phase" };
+	for( const idKeyValue* kv = d.MatchPrefix( "emit" ); kv != NULL; kv = d.MatchPrefix( "emit", kv ) )
+	{
+		bool curve = true;
+		for( int i = 0; i < ( int )( sizeof( notCurve ) / sizeof( notCurve[0] ) ); i++ )
+		{
+			if( kv->GetKey().Icmp( notCurve[i] ) == 0 )
+			{
+				curve = false;
+				break;
+			}
+		}
+		if( curve )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static const char* const LIGHT_FRUSTUM_KEYS[] = { "light_target", "light_right", "light_up", "light_start", "light_end" };
+
+// the five frustum keys of 'from' that it has, in 'to' ( cleared first )
+static void CopyFrustumKeys( const idDict& from, idDict& to )
+{
+	to.Clear();
+	for( int i = 0; i < ( int )( sizeof( LIGHT_FRUSTUM_KEYS ) / sizeof( LIGHT_FRUSTUM_KEYS[0] ) ); i++ )
+	{
+		const idKeyValue* kv = from.FindKey( LIGHT_FRUSTUM_KEYS[i] );
+		if( kv != NULL )
+		{
+			to.Set( kv->GetKey(), kv->GetValue() );
+		}
+	}
+}
+// ---- END TRACK J ----
+
 // the Emitter tab: the emit keys the light kept come back (emitter forced on), a light without them
 // gets the seed; a spot's frustum becomes its direction, cone and range
 static void SwitchToEmitter( LightInfo& light, const idDict& spawnArgs )
@@ -802,9 +851,17 @@ static void SwitchToEmitter( LightInfo& light, const idDict& spawnArgs )
 	CopyPrefixKeys( spawnArgs, block, "emit" );
 	block.Delete( "emitter" );
 	block.Delete( LIGHT_EMIT_GLOW_KEY );		// WP-J21: not the block's; the light keeps it as it is ( LightInfo::emitGlow )
+	// TRACK J ( WP-J26, Carbon's review 3 ): emit_texture is no curve key, so a light that kept only it ( a converted light at 2 ) is
+	// seeded; its mode comes back below. A light read at 2 without curve keys is seeded too, although the preview has written its
+	// whole block onto the light since ( ToDict at 2 ); its effect, which plays at 2, stays
+	const int keptTextureMode = EM_ParseTextureMode( spawnArgs.GetString( "emit_texture", "" ), NULL );
+	block.Delete( "emit_texture" );
+	const bool keptBlock = block.GetNumKeyVals() > 0 && !light.noCurveKeys;
+	const emitterData_t held = light.emitter;
+	// TRACK J end
 
 	bool keptAutoRange = false;
-	if( block.GetNumKeyVals() > 0 )
+	if( keptBlock )
 	{
 		block.Set( "emitter", "1" );
 		// every kept key, as FromDict reads them ( DP-EC-01 )
@@ -816,11 +873,19 @@ static void SwitchToEmitter( LightInfo& light, const idDict& spawnArgs )
 	{
 		SeedEmitter( light.emitter, light.lightType );
 		light.autoRange = true;
+		if( light.noCurveKeys )		// TRACK J ( WP-J26 )
+		{
+			light.emitter.effect = held.effect;
+			light.emitter.effectSpeed = held.effectSpeed;
+			light.emitter.effectAmount = held.effectAmount;
+			light.emitter.effectPhase = held.effectPhase;
+		}
 	}
 
 	// the light's first emitter block (no emit_effect yet) plays the flicker its style key gave it as a
-	// texture light; style stays on the light, so the Texture tab plays it again
-	if( spawnArgs.FindKey( "emit_effect" ) == NULL )
+	// texture light; style stays on the light, so the Texture tab plays it again. TRACK J ( WP-J26 ): a light read at 2 without curve
+	// keys has its effect in hand ( an emit_effect on the light may be the preview's )
+	if( light.noCurveKeys ? ( light.emitter.effect == EME_NONE ) : ( spawnArgs.FindKey( "emit_effect" ) == NULL ) )
 	{
 		light.emitter.effect = ( light.lightStyle >= 1 && light.lightStyle <= EME_STYLE_LAST ) ? light.lightStyle : EME_NONE;
 	}
@@ -829,15 +894,13 @@ static void SwitchToEmitter( LightInfo& light, const idDict& spawnArgs )
 	light.hasEmitterBlock = true;
 	// TRACK J ( WP-J26 ): an emitter on the curve: kept keys at emit_texture 2 come back as 1, the material's colour ( the panel's
 	// Source radio brings a picture emitter back whole before it gets here; SetEmitTexture sets the mode it was asked for )
-	if( light.emitter.textureMode == EMT_PICTURE )
-	{
-		light.emitter.textureMode = EMT_COLOR;
-	}
+	light.emitter.textureMode = ( byte )( ( keptTextureMode == EMT_PICTURE ) ? EMT_COLOR : keptTextureMode );
 	if( light.emitter.textureMode != EMT_OWN && LightTextureRefused( light ) )
 	{
 		light.emitter.textureMode = EMT_OWN;		// as the game reads it
 	}
 	light.pictureEmitter = false;
+	light.noCurveKeys = false;
 
 	if( light.lightType == LIGHT_SPOT )
 	{
@@ -847,7 +910,7 @@ static void SwitchToEmitter( LightInfo& light, const idDict& spawnArgs )
 	// a kept block is read as FromDict reads one (G0 5, "a hand-set range wins"): against the range the
 	// light has now, so a range set while it was a texture light is kept and the size does not move.
 	// A seeded block has no stored flag; the size fits the range it finds
-	if( block.GetNumKeyVals() > 0 )
+	if( keptBlock )
 	{
 		EmitterAutoRangeOnRead( light, keptAutoRange );
 	}
@@ -901,14 +964,19 @@ static int SetEmitTexture( LightInfo& light, int mode, const idDict& spawnArgs )
 				asTexture.Set( "emitter", "0" );
 				LightInfo shaped;
 				shaped.FromDict( &asTexture );
-				light.lightType = shaped.lightType;
+				light.SetLightType( shaped.lightType );		// Carbon's review 3: the block's shape with the type
 				light.lightTarget = shaped.lightTarget;
 				light.lightRight = shaped.lightRight;
 				light.lightUp = shaped.lightUp;
 				light.lightStart = shaped.lightStart;
 				light.lightEnd = shaped.lightEnd;
 				light.explicitStartEnd = shaped.explicitStartEnd;
+				// the rotation as the light has it now ( the preview has written an edit's onto the keys ), with the fixture's flag
 				light.angles = shaped.angles;
+				light.hasEntityRotation = shaped.hasEntityRotation;
+				// an omni's centre is no spot's ( a type switch would bring a stale one back )
+				light.hasCenter = false;
+				light.lightCenter.Zero();
 				light.emitter.enabled = false;
 				light.hasEmitterBlock = true;
 			}
@@ -936,7 +1004,7 @@ static int SetEmitTexture( LightInfo& light, int mode, const idDict& spawnArgs )
 // review 1 ); a material the game refuses at 2 brings back today's emitter instead ( review 2 ); else the Emitter switch
 static void SourceToEmitter( LightInfo& light, const idDict& spawnArgs )
 {
-	if( spawnArgs.GetInt( "emit_texture", "0" ) == EMT_PICTURE && !LightTextureRefused( light ) )
+	if( EM_ParseTextureMode( spawnArgs.GetString( "emit_texture", "" ), NULL ) == EMT_PICTURE && !LightTextureRefused( light ) )		// Carbon's review 5: as the game reads it
 	{
 		idDict block;
 		CopyPrefixKeys( spawnArgs, block, "emit" );
@@ -948,6 +1016,7 @@ static void SourceToEmitter( LightInfo& light, const idDict& spawnArgs )
 		light.emitter.textureMode = EMT_PICTURE;
 		light.hasEmitterBlock = true;
 		light.pictureEmitter = true;
+		light.noCurveKeys = light.noCurveKeys || !HasCurveKey( block );		// Carbon's review 3: read at 2 without them, or kept without them
 		return;
 	}
 	SwitchToEmitter( light, spawnArgs );
@@ -1298,6 +1367,7 @@ void LightInfo::Defaults()
 	autoRange = true;
 	hasEmitterBlock = false;
 	pictureEmitter = false;		// TRACK J ( WP-J26 )
+	noCurveKeys = false;
 
 	SetLightType( LIGHT_POINT );
 }
@@ -1318,6 +1388,7 @@ void LightInfo::RestoreKept( const LightInfo& kept )
 	autoRange = kept.autoRange;
 	hasEmitterBlock = kept.hasEmitterBlock;
 	pictureEmitter = kept.pictureEmitter;		// TRACK J ( WP-J26 ): a picture emitter's type switch is a texture light's, and it stays one
+	noCurveKeys = kept.noCurveKeys;
 	// V7: the fog keys too, as the editor kept them before it knew them
 	fogParm3 = kept.fogParm3;
 	fogParm3Read = kept.fogParm3Read;
@@ -1673,6 +1744,7 @@ void LightInfo::FromDict( const idDict* e )
 	// the game draws; at 2 the light is held as its texture light ( the frustum branch above has read its shape )
 	EM_ResolveTextureMaterial( e, &emitter );
 	pictureEmitter = emitter.enabled && emitter.textureMode == EMT_PICTURE;
+	noCurveKeys = pictureEmitter && !HasCurveKey( *e );		// Carbon's review 3
 	if( pictureEmitter )
 	{
 		emitter.enabled = false;
@@ -2120,6 +2192,11 @@ void LightEditor::Init( const idDict* dict, idEntity* light )
 		original.FromDict( dict );
 		cur.FromDict( dict );
 		CopyPrefixKeys( *dict, originalEmit, "emit" );
+		// TRACK J ( WP-J26, Carbon's review 3 ): a converted light's kept frustum keys, before the preview deletes them
+		if( cur.emitter.enabled )
+		{
+			CopyFrustumKeys( *dict, originalFrustum );
+		}
 
 		gameEdit->EntityGetOrigin( light, entityPos );
 
@@ -2201,6 +2278,22 @@ void LightEditor::ShowPanel()
 	}
 }
 
+// TRACK J ( WP-J26, Carbon's review 3 ): the light's live keys with the frustum keys a converted light kept, as it was selected: the
+// preview's ToDict deletes those from an emitter at 0 or 1, and the switch to 2 must find the texture light it was
+static void AddKeptFrustum( idDict& keys, const idDict& keptFrustum )
+{
+	for( int i = 0; i < keptFrustum.GetNumKeyVals(); i++ )
+	{
+		keys.Set( keptFrustum.GetKeyVal( i )->GetKey(), keptFrustum.GetKeyVal( i )->GetValue() );
+	}
+}
+
+void LightEditor::SwitchKeys( idDict& keys ) const
+{
+	keys = *gameEdit->EntityGetSpawnArgs( lightEntity );
+	AddKeptFrustum( keys, originalFrustum );
+}
+
 // TRACK J ( WP-J26 ): le_emitTexture, the panel's "Light from" choice on the light le_select picked, applied as the panel applies an
 // edit ( the renderer derives the light again )
 bool LightEditor::CommandEmitTexture( int mode )
@@ -2216,7 +2309,9 @@ bool LightEditor::CommandEmitTexture( int mode )
 		return false;
 	}
 	ShowPanel();		// the panel's state, as the choice is made there ( an easy mode's AUTO base would keep the shape before )
-	const int applied = SetEmitTexture( cur, mode, *gameEdit->EntityGetSpawnArgs( lightEntity ) );
+	idDict keys;
+	SwitchKeys( keys );
+	const int applied = SetEmitTexture( cur, mode, keys );
 	TempApplyChanges();
 	common->Printf( "le_emitTexture: '%s' at emit_texture %d%s\n", entityName.c_str(), applied, ( applied != mode ) ? " ( its material is refused at 1 and 2 )" : "" );
 	return applied == mode;
@@ -2244,6 +2339,8 @@ void LightEditor::Reset()
 
 	original.Defaults();
 	originalEmit.Clear();
+	originalFrustum.Clear();		// TRACK J ( WP-J26 )
+	textureRefused.Clear();
 	cur.Defaults();
 
 	lightEntity = NULL;
@@ -2406,22 +2503,31 @@ bool LightEditor::DrawTextureChoice()
 	bool changes = false;
 	if( ImGui::Combo( "Texture##texCombo", &currentTextureIndex, TextureItemsGetter, this, textureNames.Num() + 1 ) )
 	{
-		changes = true;
-
 		// -1 because 0 is "<No Texture>"
-		cur.strTexture = ( currentTextureIndex > 0 ) ? textureNames[currentTextureIndex - 1] : "";
-		LoadCurrentTexture();
+		const idStr picked = ( currentTextureIndex > 0 ) ? textureNames[currentTextureIndex - 1] : "";
+		// Carbon's review 2: an emitter at emit_texture 1 or 2 refuses a fog, blend or ambient material ( EM_ResolveTextureMaterial ), and
+		// the game would then draw it at 0 while the editor held 1 or 2: the pick is not taken, the light keeps its material
+		if( TexturePickRefused( cur, picked.c_str() ) )
+		{
+			textureRefused = picked;
+			SelectCurrentTexture();
+		}
+		else
+		{
+			changes = true;
+			textureRefused.Clear();
+			cur.strTexture = picked;
+			LoadCurrentTexture();
+		}
 	}
 	if( currentTextureIndex == 0 && cur.strTexture.Length() > 0 )
 	{
 		// a material the list does not hold ( no editor image ): said, so <No Texture> is not read as none
 		ImGui::TextDisabled( "The light's material is %s ( not in the list ).", cur.strTexture.c_str() );
 	}
-	// an emitter at emit_texture 1 or 2 refuses a fog, blend or ambient material ( EM_ResolveTextureMaterial ): said here, where it is chosen
-	if( ( cur.pictureEmitter || ( cur.emitter.enabled && cur.emitter.textureMode == EMT_COLOR ) ) && cur.strTexture.Length() > 0
-			&& EM_TextureMaterialRefused( declManager->FindMaterial( cur.strTexture, false ) ) )
+	if( textureRefused.Length() > 0 && TexturePickRefused( cur, textureRefused.c_str() ) )
 	{
-		ImGui::TextDisabled( "A fog, blend or ambient material is refused here: the game draws this light as an emitter of its own colour." );
+		ImGui::TextDisabled( "%s is a fog, blend or ambient material, which Light from 1 and 2 refuse: the light keeps its own.", textureRefused.c_str() );
 	}
 
 	if( currentTextureMaterial != nullptr && currentTexture != nullptr )
@@ -3011,6 +3117,8 @@ bool LightEditor::SaveChanges( bool flushNow, bool onlyThisLight )
 	originalEmit.Clear();
 	CopyPrefixKeys( *gameEdit->EntityGetSpawnArgs( lightEntity ), originalEmit, "emit" );
 	ApplyPrefixKeys( originalEmit, d, "emit" );
+	// TRACK J ( WP-J26 ): the commit wrote the light's frustum keys as ToDict has them ( none on an emitter at 0 or 1 )
+	originalFrustum.Clear();
 
 	if( flushNow )
 	{
@@ -3064,6 +3172,11 @@ void LightEditor::CancelChanges()
 		idDict d;
 		original.ToDict( &d );
 		RestorePrefixKeys( originalEmit, *gameEdit->EntityGetSpawnArgs( lightEntity ), d, "emit" );
+		// TRACK J ( WP-J26, Carbon's review 3 ): a converted light's kept frustum keys, which original's ToDict deletes on an emitter
+		for( int i = 0; i < originalFrustum.GetNumKeyVals(); i++ )
+		{
+			d.Set( originalFrustum.GetKeyVal( i )->GetKey(), originalFrustum.GetKeyVal( i )->GetValue() );
+		}
 
 		gameEdit->EntityChangeSpawnArgs( lightEntity, &d );
 		gameEdit->EntityUpdateChangeableSpawnArgs( lightEntity, NULL );
@@ -4167,12 +4280,20 @@ void LightEditor::Draw()
 			int emitTexture = cur.pictureEmitter ? EMT_PICTURE : idMath::ClampInt( EMT_OWN, EMT_COUNT - 1, cur.emitter.textureMode );
 			if( ImGui::Combo( "Light from##emitTexture", &emitTexture, emitTextureNames, EMT_COUNT ) )
 			{
-				SetEmitTexture( cur, emitTexture, *gameEdit->EntityGetSpawnArgs( lightEntity ) );
+				idDict keys;
+				SwitchKeys( keys );		// Carbon's review 3
+				SetEmitTexture( cur, emitTexture, keys );
 				changes = true;
 			}
 			ImGui::SetItemTooltip( "%s", "emit_texture. Its own colour ( 0 ): the emitter's colour through its curve. Its material's colour ( 1 ): the colour of the light's "
 								   "material ( flicker tables, sound, a broken stage, setShader ) through the curve; no image is drawn. Its material's picture ( 2 ): "
 								   "drawn exactly as the texture light it was ( its picture, frustum and turning matrix ); the curve, shape and pattern keys do not apply" );
+			// Carbon's review 2: at 0 with a material 1 and 2 refuse, the choice snaps back to 0; said here, and the Texture choice shows
+			// under Source so a light material can be picked
+			if( cur.emitter.enabled && cur.emitter.textureMode == EMT_OWN && LightTextureRefused( cur ) )
+			{
+				ImGui::TextDisabled( "Its material %s is a fog, blend or ambient one, which 1 and 2 refuse: pick a light material under Source first.", cur.strTexture.c_str() );
+			}
 		}
 		// ---- END TRACK J ----
 
@@ -4414,6 +4535,11 @@ void LightEditor::Draw()
 					if( cur.emitter.textureMode == EMT_COLOR )
 					{
 						ImGui::SeparatorText( "Colour from the material" );
+						changes |= DrawTextureChoice();
+					}
+					else if( LightTextureRefused( cur ) )		// Carbon's review 2: the way to a material 1 and 2 take
+					{
+						ImGui::SeparatorText( "Material for Light from 1 and 2" );
 						changes |= DrawTextureChoice();
 					}
 				}
@@ -9447,6 +9573,99 @@ static void SelfTestEmitTexture( LightSelfTest& test )
 	test.Check( refused.emitter.enabled && refused.emitter.textureMode == EMT_OWN && refused.shader == declManager->FindMaterial( "lights/defaultPointLight", false )
 				&& refusedInfo.emitter.enabled && !refusedInfo.pictureEmitter && refusedInfo.emitter.textureMode == EMT_OWN,
 				"WP-J26: a fog material at emit_texture 2 is refused: the game and the editor read today's emitter" );
+
+	// Carbon's review 3, first case: a light read at 2 with no curve key ( emitter and emit_texture alone ) switched to 0 is seeded, its size
+	// fitted to its range, also after the preview has written its whole block onto the light
+	idDict bare;
+	bare.Set( "classname", "light" );
+	bare.Set( "name", "j26_bare" );
+	bare.Set( "origin", "0 0 0" );
+	bare.Set( "light_radius", "500 500 500" );
+	bare.Set( "texture", "lights/fanlightgrate" );
+	bare.Set( "emitter", "1" );
+	bare.Set( "emit_texture", "2" );
+	LightInfo fresh;
+	fresh.FromDict( &bare );
+	const bool freshFlag = fresh.noCurveKeys;
+	SetEmitTexture( fresh, EMT_OWN, bare );
+	LightInfo previewed;
+	previewed.FromDict( &bare );
+	idDict previewWritten;
+	previewed.ToDict( &previewWritten );
+	idDict previewLive = bare;
+	SelfTestMerge( previewLive, previewWritten );
+	const bool previewHasCurve = previewLive.FindKey( "emit_size" ) != NULL;
+	SetEmitTexture( previewed, EMT_OWN, previewLive );
+	const float freshRange = EM_Range( fresh.lightRadius );
+	test.Check( freshFlag && previewHasCurve && fresh.emitter.enabled && fresh.emitter.textureMode == EMT_OWN && fresh.autoRange
+				&& EM_RangeInStep( fresh.emitter, LightIntensity( fresh ), freshRange ) && SelfTestNear( freshRange, 500.0f, 1e-3f )
+				&& previewed.autoRange && memcmp( &previewed.emitter, &fresh.emitter, sizeof( fresh.emitter ) ) == 0 && previewed.lightRadius == fresh.lightRadius,
+				"WP-J26 ( Carbon's review 3 ): a light read at 2 without curve keys comes to 0 seeded, auto range on, also after the preview wrote its block" );
+
+	// Carbon's review 3, second case: a converted light at 1 that kept its frustum keys, edited first ( the preview's ToDict deletes them
+	// from the light ), then switched to 2: the kept keys give the texture light it was, a spot with no centre
+	idDict keptCentre = colorKept;
+	keptCentre.Set( "light_center", "0 0 16" );
+	LightInfo edited;
+	edited.FromDict( &keptCentre );
+	idDict keptFrustum;
+	CopyFrustumKeys( keptCentre, keptFrustum );
+	idDict editWritten;
+	edited.ToDict( &editWritten );
+	idDict editLive = keptCentre;
+	SelfTestMerge( editLive, editWritten );
+	const bool editDeleted = editLive.FindKey( "light_target" ) == NULL && edited.hasCenter;
+	idDict switchKeys = editLive;
+	AddKeptFrustum( switchKeys, keptFrustum );
+	SetEmitTexture( edited, EMT_PICTURE, switchKeys );
+	idDict pictureWritten;
+	edited.ToDict( &pictureWritten );
+	idDict pictureLive = editLive;
+	SelfTestMerge( pictureLive, pictureWritten );
+	renderLight_t editedLight;
+	SelfTestParse( pictureLive, editedLight );
+	const bool editedBlock = editedLight.emitter.enabled && editedLight.emitter.textureMode == EMT_PICTURE;
+	editedLight.emitter = textureLight.emitter;
+	test.Check( editDeleted && editedBlock && edited.pictureEmitter && edited.lightType == LIGHT_SPOT && edited.emitter.shape == EM_SPOT && !edited.hasCenter
+				&& memcmp( &editedLight, &textureLight, sizeof( editedLight ) ) == 0,
+				"WP-J26 ( Carbon's review 3 ): a converted light edited at 1 and switched to 2 takes its kept frustum keys: the texture light it was" );
+
+	// Carbon's review 2: the Texture combo refuses a fog material at 1 and 2, not at 0 or on a texture light
+	LightInfo pickPicture;
+	pickPicture.FromDict( &projectedPicture );
+	LightInfo pickColor;
+	pickColor.FromDict( &colorKept );
+	LightInfo pickOwn;
+	pickOwn.FromDict( &omni );
+	LightInfo pickTexture;
+	pickTexture.FromDict( &projected );
+	test.Check( TexturePickRefused( pickPicture, "fogs/basicFog" ) && !TexturePickRefused( pickPicture, "lights/grate8" ) && !TexturePickRefused( pickPicture, "" )
+				&& TexturePickRefused( pickColor, "fogs/basicFog" ) && !TexturePickRefused( pickOwn, "fogs/basicFog" ) && !TexturePickRefused( pickTexture, "fogs/basicFog" ),
+				"WP-J26 ( Carbon's review 2 ): the Texture combo refuses a fog material at emit_texture 1 and 2 only" );
+
+	// Carbon's review 5: emit_texture is exactly 0, 1 or 2
+	static const char* const badModes[] = { "1.5", "2.9", "+0", "-", ".", "3", "01", "-1", "1 " };
+	bool badZero = true;
+	for( int i = 0; i < ( int )( sizeof( badModes ) / sizeof( badModes[0] ) ); i++ )
+	{
+		badZero &= EM_ParseTextureMode( badModes[i], NULL ) == EMT_OWN;
+	}
+	test.Check( badZero && EM_ParseTextureMode( "0", NULL ) == EMT_OWN && EM_ParseTextureMode( "1", NULL ) == EMT_COLOR && EM_ParseTextureMode( "2", NULL ) == EMT_PICTURE
+				&& EM_ParseTextureMode( "", NULL ) == EMT_OWN,
+				"WP-J26 ( Carbon's review 5 ): emit_texture reads 0, 1 and 2 and nothing else" );
+
+	// Carbon's review 4: at 2 a texture that does not resolve gives the light kind's default material, the one R_DeriveLightData gives
+	idDict noTexturePoint = pointPicture;
+	noTexturePoint.Set( "texture", "" );
+	idDict noTextureSpot = projectedPicture;
+	noTextureSpot.Set( "texture", "lights/jklj26_no_such_material" );
+	renderLight_t noPoint;
+	renderLight_t noSpot;
+	SelfTestParse( noTexturePoint, noPoint );
+	SelfTestParse( noTextureSpot, noSpot );
+	test.Check( noPoint.emitter.textureMode == EMT_PICTURE && noPoint.pointLight && noPoint.shader == declManager->FindMaterial( "lights/defaultPointLight" )
+				&& noSpot.emitter.textureMode == EMT_PICTURE && !noSpot.pointLight && noSpot.shader == declManager->FindMaterial( "lights/defaultProjectedLight" ),
+				"WP-J26 ( Carbon's review 4 ): at emit_texture 2 a texture that does not resolve is the light kind's default material" );
 }
 // ---- END TRACK J ----
 
