@@ -93,11 +93,26 @@ struct bounceRecordPoint_t
 	float				patchLimit;
 };
 
+// an area's share of the last main view's points, as the gather left it ( listBouncePoints: the proof that a change to the gather
+// keeps its result )
+struct bounceRecordArea_t
+{
+	int					area;
+	int					firstPoint;
+	int					numPoints;
+	int					firstProbe;		// in bounceRecord_t::probes / masks
+	int					numProbes;
+	uint32				hash;			// FNV-1a over the area's probes and masks, in order
+};
+
 static struct bounceRecord_t
 {
 	int										frame;
 	idList<bounceCandidate_t, TAG_RENDER>	candidates;
 	idList<bounceRecordPoint_t, TAG_RENDER>	points;
+	idList<bounceRecordArea_t, TAG_RENDER>	areas;
+	idList<int, TAG_RENDER>					probes;
+	idList<uint64, TAG_RENDER>				masks;
 	int										rays;
 	int										misses;
 	int										usTraces;
@@ -682,6 +697,47 @@ static bounceFrame_t* R_BounceGather( idRenderWorldLocal* world, bounceRecord_t&
 
 /*
 ==================
+R_BounceRecordAreas
+
+The frame's areas, probes and masks copied into the record for listBouncePoints, each area with a hash of its probes and masks
+in order ( FNV-1a over their bytes )
+==================
+*/
+static void R_BounceRecordAreas( const bounceFrame_t* frame, bounceRecord_t& rec )
+{
+	rec.areas.SetNum( 0 );
+	rec.probes.SetNum( 0 );
+	rec.masks.SetNum( 0 );
+	for( int i = 0; i < frame->numAreas; i++ )
+	{
+		const bounceArea_t& ba = frame->areas[i];
+		bounceRecordArea_t& ra = rec.areas.Alloc();
+		ra.area = ba.areaNum;
+		ra.firstPoint = ba.firstPoint;
+		ra.numPoints = ba.numPoints;
+		ra.firstProbe = rec.probes.Num();
+		ra.numProbes = ba.numProbes;
+		uint32 hash = 2166136261u;
+		for( int k = 0; k < ba.numProbes; k++ )
+		{
+			rec.probes.Append( ba.probes[k] );
+			rec.masks.Append( ba.masks[k] );
+			const byte* bytes[2] = { ( const byte* )&ba.probes[k], ( const byte* )&ba.masks[k] };
+			const int sizes[2] = { ( int )sizeof( int ), ( int )sizeof( uint64 ) };
+			for( int part = 0; part < 2; part++ )
+			{
+				for( int j = 0; j < sizes[part]; j++ )
+				{
+					hash = ( hash ^ bytes[part][j] ) * 16777619u;
+				}
+			}
+		}
+		ra.hash = hash;
+	}
+}
+
+/*
+==================
 R_BounceCastView
 ==================
 */
@@ -886,6 +942,7 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 	const uint64 end = Sys_Microseconds();
 	rec.usGather = ( int )( end - gatherStart );
 	rec.usTotal = ( int )( end - start );
+	R_BounceRecordAreas( frame, rec );		// after the timed step
 	const int slot = bounceTimes.count % BOUNCE_TIME_FRAMES;
 	bounceTimes.total[slot] = rec.usTotal;
 	bounceTimes.traces[slot] = rec.usTraces;
@@ -967,7 +1024,8 @@ CONSOLE_COMMAND( listBouncePoints, "lists the last main view's bounce lights and
 		common->Printf( "bounce light %i: def %i kind %s colour %.6g %.6g %.6g importance %.6g rays %i\n", i, c.lightIndex, bounceKindNames[c.kind],
 						c.colour.x, c.colour.y, c.colour.z, c.importance, c.rays );
 	}
-	if( args.Argc() > 1 && tr.primaryWorld != NULL )
+	const bool listProbes = args.Argc() > 1 && !idStr::Icmp( args.Argv( 1 ), "probes" );
+	if( args.Argc() > 1 && !listProbes && tr.primaryWorld != NULL )
 	{
 		// listBouncePoints all: every light def that carries a bounce kind now
 		const idRenderWorldLocal* world = tr.primaryWorld;
@@ -992,6 +1050,20 @@ CONSOLE_COMMAND( listBouncePoints, "lists the last main view's bounce lights and
 						p.point.normal.x, p.point.normal.y, p.point.normal.z, p.material ? p.material->GetName() : "-",
 						p.albedo.x, p.albedo.y, p.albedo.z, p.lit.x, p.lit.y, p.lit.z, p.omega, p.distance, p.cosine, p.flux, p.patchLimit,
 						p.point.patchArea, p.point.power.x, p.point.power.y, p.point.power.z, p.probes );
+	}
+	// each area's probes as the gather gave them: their count and hash; listBouncePoints probes: every probe and its mask
+	for( int i = 0; i < rec.areas.Num(); i++ )
+	{
+		const bounceRecordArea_t& ra = rec.areas[i];
+		common->Printf( "bounce area %i: area %i points %i .. %i probes %i hash %08x\n", i, ra.area, ra.firstPoint, ra.firstPoint + ra.numPoints - 1, ra.numProbes, ra.hash );
+		if( listProbes )
+		{
+			for( int k = 0; k < ra.numProbes; k++ )
+			{
+				const uint64 mask = rec.masks[ra.firstProbe + k];
+				common->Printf( "bounce probe %i: area %i probe %i mask %08x%08x\n", k, ra.area, rec.probes[ra.firstProbe + k], ( uint32 )( mask >> 32 ), ( uint32 )mask );
+			}
+		}
 	}
 }
 
