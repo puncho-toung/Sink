@@ -155,6 +155,7 @@ FroxelMediaLayers::FroxelMediaLayers()
 	, billowMapSpacing( 0.0f )
 	, billowMapBuilds( 0 )
 	, billowCheckWait( 0 )
+	, billowMapProbeWait( 0 )
 	, billowCheckSpacing( 0.0f )
 {
 	injectDescValid[0] = injectDescValid[1] = false;
@@ -441,6 +442,9 @@ bool FroxelMediaLayers::InitBillows()
 	const bool made = BillowForms();
 	if( !made )
 	{
+		// the B2 fix review ( Carbon 6.3 ): what was made goes; billowsMade stays, so that this is not tried again every view ( until a
+		// reloadShaders: the map kernel's handle is kept for that test )
+		ReleaseBillowKernels();
 		common->Warning( "VolumetricFogPass: the billows' kernels could not be made: the billows are not shaded ( r_fieldFogBillows )" );
 	}
 	return made;
@@ -450,9 +454,15 @@ bool FroxelMediaLayers::InitBillows()
 void FroxelMediaLayers::ReleaseBillows()
 {
 	ReleaseBillowMap();
+	ReleaseBillowKernels();
 	billowsMade = false;
 	billowShaderIndex = -1;
 	billowMapShader = nullptr;
+}
+
+// lane L B2: the billows' layout, pipelines and buffers ( not the map kernel's shader handle, InitBillows' reload test )
+void FroxelMediaLayers::ReleaseBillowKernels()
+{
 	billowMapLayout = nullptr;
 	billowMapPipeline = nullptr;
 	billowMapConstants = nullptr;
@@ -468,15 +478,24 @@ void FroxelMediaLayers::ReleaseBillows()
 	shadowSets[0] = shadowSets[1] = nullptr;		// they name t24
 }
 
-// lane L B2: the map, its set and fogBillowMap's copy dropped ( the volumes released, the switch back at 0, the kernels made again )
+// lane L B2: the map and its set dropped ( the volumes released, the switch back at 0, a view with no fog media, the kernels made again ),
+// and the self-shadow sets that name it ( the B2 fix review, Carbon 2: a set keeps its texture alive ). fogBillowMap's copy is its own
+// texture: a read under way finishes ( Carbon 4 )
 void FroxelMediaLayers::ReleaseBillowMap()
 {
+	if( billowMap && r_fieldFogBillowsRemake.GetInteger() == 2 )
+	{
+		// the test of the release ( r_fieldFogBillowsRemake 2 ): one reference kept for NUM_FRAME_DATA + 1 fog views, then dropped and the
+		// references left printed ( 0: the map is freed; more: something still holds it ) by BillowMapRead
+		billowMapProbe = billowMap;
+		billowMapProbeWait = ( int )NUM_FRAME_DATA + 1;
+	}
 	billowMap = nullptr;
 	billowMapSet = nullptr;
 	billowMapValid = false;
 	billowMapDirty = false;
-	billowCheckStaging = nullptr;
-	billowCheckWait = 0;
+	shadowSets[0] = shadowSets[1] = nullptr;
+	shadowSetBillow[0] = shadowSetBillow[1] = NULL;
 }
 
 // lane L S1 / B2: the billows' kernels, every one the view may take: the map kernel and its buffers, and a billows' twin of every self-shadow
@@ -714,6 +733,11 @@ the gradient within 1e-3 of the base frequency. The staging texture is released 
 */
 void FroxelMediaLayers::BillowMapRead()
 {
+	if( billowMapProbe && --billowMapProbeWait <= 0 )
+	{
+		const unsigned long left = billowMapProbe.Reset();
+		common->Printf( "billow map released %d fog views ago: %lu other references left: %s\n", ( int )NUM_FRAME_DATA + 1, left, left == 0 ? "freed" : "STILL HELD" );
+	}
 	// fog views, each of a frame whose commands were handed to the GPU after the copy's ( fogProbe's count; not tr.frameCount, which a
 	// screenshot moves without a submission: the review )
 	if( billowCheckWait <= 0 || --billowCheckWait > 0 )
@@ -802,7 +826,7 @@ void FroxelMediaLayers::BillowMapRequestNotRun( const char* why )
 	if( billowMapCheckRequested )
 	{
 		billowMapCheckRequested = false;
-		common->Printf( "fogBillowMap: %s: nothing to read\n", why );
+		common->Printf( "fogBillowMap: %s: NOT RUN ( nothing to read )\n", why );
 	}
 }
 
@@ -847,6 +871,10 @@ one box pair holds everything: the whole view's history is not read for a frame.
 void FroxelMediaLayers::Reset()
 {
 	BillowMapRequestNotRun( "the view has no fog media" );		// lane L B2 ( the review ): a request does not wait past a view that cannot take it
+	if( billowMap )
+	{
+		ReleaseBillowMap();		// lane L B2 ( the fix review, Carbon 2 ): no map held through clear air ( made again when the billows run )
+	}
 	lookRunning = false;
 	fieldRunning = false;		// WP-B1
 	billowsRunning = false;		// lane L S1
@@ -984,8 +1012,10 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 	// lane L B2: the billows run where the field kernel and the self-shadow forms do and the map-wide mist has a top noise they take; latched
 	// here, so that the inject takes its billows' forms for the whole view or not at all ( the forms without the billows' code run then ). The
 	// map is made or kept, and its placement written, by CheckBillowMap ( before the inject, in this command list )
-	billowsRunning = fieldRunning && r_fieldFogBillows.GetBool() && ShadowForms() && CheckBillowMap( commandList, viewDef, mv );
-	if( !r_fieldFogBillows.GetBool() && billowMap )
+	// the switch read once ( the B2 fix review, Carbon 1: a game script's sys.setcvar may run beside the back end )
+	const bool wantBillows = r_fieldFogBillows.GetBool();
+	billowsRunning = fieldRunning && wantBillows && ShadowForms() && CheckBillowMap( commandList, viewDef, mv );
+	if( !wantBillows && billowMap )
 	{
 		ReleaseBillowMap();		// the switch back at 0: the map's 2 MiB go ( the kernels stay; the self-shadow sets name the stand-in again )
 	}

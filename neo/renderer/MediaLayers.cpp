@@ -3162,14 +3162,13 @@ static void ML_BillowTest( const bool gpu )
 		const double cMean = -L.extents[2] + L.layerTop * 2.0 * L.extents[2] + L.edgeTop * q * L.noiseBias;
 		const double below = cMean - 0.5 * L.edgeTop * q - ( ( b.s.tail > 0.0 ) ? 0.0 : 0.5 * L.softness );
 		const double above = cMean + 0.5 * L.edgeTop * q + ( ( b.s.tail > 0.0 ) ? 5.54 * b.s.tail : 0.5 * L.softness );
-		// the B2 review: only the bounds the test takes count ( below with no bottom noise, where the top's lowest reach clears the floor: that
-		// comparison's own margin too )
+		// the B2 review: only the bounds the test takes count. Below, with no bottom noise, the test is noTear && maxZ < below, that is
+		// min( the top's lowest reach over the floor, below - maxZ ) > 0: only that minimum near 0 can flip ( the fix review, Carbon 5 )
 		const double fBase = -L.extents[2] + L.layerBottom * 2.0 * L.extents[2];
-		const double tearMargin = fabs( ( cMean - 0.5 * L.edgeTop * q ) - fBase );
 		double belowMargin = 1e30;
 		if( L.edgeBottom == 0.0 )
 		{
-			belowMargin = ( cMean - 0.5 * L.edgeTop * q > fBase ) ? ML_Min( fabs( ML_Max( pa[2], pb[2] ) - below ), tearMargin ) : tearMargin;
+			belowMargin = fabs( ML_Min( ( cMean - 0.5 * L.edgeTop * q ) - fBase, below - ML_Max( pa[2], pb[2] ) ) );
 		}
 		margin.Append( ML_Min( belowMargin, fabs( ML_Min( pa[2], pb[2] ) - above ) ) );
 		pieceZ.Append( fabs( pb[2] - pa[2] ) );

@@ -111,7 +111,12 @@ float3 FroxelBillowLine( mediaLayerCore_t L, float3 pa, float3 pb )
 	const float2 X = pa.xy + tStar * seg.xy;
 	const float2 uv = ( X - map.xy ) * map.z;		// texels from the map's corner
 	const float inset = min( min( uv.x, uv.y ), map.w - max( uv.x, uv.y ) );
-	const float reach = ( inset >= 1.0 ) ? saturate( ( eye.z - length( X - eye.xy ) ) / fade.w ) : 0.0;
+	// the clamp: both bilinear taps inside the map from 0.5 texels in; 0.75 keeps a quarter texel to spare ( the fix review, Carbon 7 )
+	const float reach = ( inset >= 0.75 ) ? saturate( ( eye.z - length( X - eye.xy ) ) / fade.w ) : 0.0;
+	if( !( reach > 0.0 ) )
+	{
+		return float3( 0.5, 0.0, 0.0 );		// past the reach: the flat top, without the fade's work ( Carbon 7 )
+	}
 	const float w = reach * MediaBillowFade( L, seg, L.look1.z, fade.y, fade.z, L.look0.w );
 	if( !( w > 0.0 ) )
 	{

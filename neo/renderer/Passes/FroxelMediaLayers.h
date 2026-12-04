@@ -119,6 +119,7 @@ public:
 	void						BuildBillowMap( nvrhi::ICommandList* commandList );
 	// lane L B2 ( the review ): fogBillowMap's read, at the top of the fog pass's Render ( NUM_FRAME_DATA fog views after its copy )
 	void						BillowMapRead();
+	void						BillowMapRequestNotRun( const char* why );		// lane L B2: its request answered NOT RUN where a fog view cannot take it
 	nvrhi::IBindingSet*			InjectSet( bool glow );
 
 	// fogProbe: the CPU twin's exact mean of the probe's froxels ( per unit, rgb sigma_s and w sigma_t ), and its point sample
@@ -131,11 +132,11 @@ private:
 	// key changes ), and its placement this frame in Fog/MediaBillowParms; false where the view's billows cannot run
 	bool						CheckBillowMap( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, const mediaView_t* mv );
 	void						BillowMapCopy( nvrhi::ICommandList* commandList );		// lane L B2: the console check fogBillowMap's copy
-	void						BillowMapRequestNotRun( const char* why );		// lane L B2: its request cleared where a view cannot take it
 	bool						BillowForms() const;		// lane L B2: the map kernel and a billows' twin of every self-shadow form
 	bool						InitBillows();				// lane L B2 ( the review ): those, made when the billows first run and after reloadShaders
 	void						ReleaseBillows();
 	void						ReleaseBillowMap();
+	void						ReleaseBillowKernels();
 
 	nvrhi::IDevice*				device;
 	nvrhi::ShaderHandle			shader;
@@ -177,6 +178,8 @@ private:
 	int							billowMapBuilds;		// how many times it was made ( r_fieldFogBillows' check, fogBillowMap )
 	nvrhi::StagingTextureHandle	billowCheckStaging;		// fogBillowMap: the map read back
 	int							billowCheckWait;		// the fog views left before a copy is read
+	nvrhi::TextureHandle		billowMapProbe;			// r_fieldFogBillowsRemake 2: the released map, held to count what else holds it
+	int							billowMapProbeWait;
 	double						billowCheckCorner[2];	// the copied map's key
 	float						billowCheckSpacing;
 	float						billowCheckNoise[6];

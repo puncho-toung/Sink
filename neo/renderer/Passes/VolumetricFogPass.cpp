@@ -1316,6 +1316,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// no sky mask for this view ( DrawSkyMask could not make one ): the apply will not run, so nothing is filled
 	if( m_SkyMaskView != viewDef || m_SkyMask == NULL )
 	{
+		m_Layers.BillowMapRequestNotRun( "the view has no sky mask" );		// lane L B2 ( the fix review, Carbon 4 )
 		return;
 	}
 
@@ -1385,6 +1386,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// ---- END TRACK J ----
 	if( !CheckVolumes( ( ( int )renderDesc.width + columnPixels - 1 ) / columnPixels, ( ( int )renderDesc.height + columnPixels - 1 ) / columnPixels, gridSlices ) || !CheckInjectSet() )
 	{
+		m_Layers.BillowMapRequestNotRun( "the fog's volumes could not be made" );		// lane L B2 ( the fix review, Carbon 4 )
 		return;
 	}
 	m_ColumnPixels = columnPixels;
