@@ -158,6 +158,13 @@ idImage::~idImage()
 
 	// SRS - if image found in deferred load list, remove it now to avoid problems later
 	DeferredPurgeImage();
+
+	// TRACK J ( WP-J30 ): bounce light's copy, kept across purges ( a reload overwrites it in place )
+	if( bounceThumb != NULL )
+	{
+		Mem_Free( bounceThumb );
+		bounceThumb = NULL;
+	}
 }
 
 /*

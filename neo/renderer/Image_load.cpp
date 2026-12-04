@@ -43,6 +43,236 @@ bool R_IntensityLightImageName( const char* name );	// BinaryImage.cpp, VB ( lig
 #if !defined( _WIN32 )
 	#include <sys/stat.h>			// TRACK J ( WP-J12c ), review fix F10: the exact name of a base on disk
 #endif
+#include "DXT/DXTCodec.h"		// TRACK J ( WP-J30 )
+
+/*
+===============================================================================
+
+TRACK J ( WP-J30 ): bounce light's CPU copies of an image ( RenderWorld_bounce.cpp reads them ). At each upload the smallest
+level the image holds ( a DXT level only with sides that are multiples of four, at most 256 x 256 texels ) is decoded as the
+shaders sample it: the format's component mapping ( Image_NVRHI.cpp ), a YCoCg-DXT5 level as plain DXT5 and then by
+global_inc.hlsl's ConvertYCoCgToRGB, no gamma change. Its mean is kept for every image the CPU can decode ( a material's
+albedo ), and, for the usages a light's projection or falloff image has ( TD_DEFAULT, TD_LIGHT, TD_LOOKUP_TABLE_* ), the level
+box-filtered to at most 16 x 16 texels. No shader reads anything new.
+
+===============================================================================
+*/
+
+static const int BOUNCE_THUMB_MAX = 16;
+static const int BOUNCE_DECODE_MAX_TEXELS = 256 * 256;
+
+// one level's texels as the shaders sample them, RGB 0 to 1, into out ( width x height x 3 floats ); false: not decoded
+static bool R_BounceDecodeLevel( const byte* pic, int width, int height, textureFormat_t format, textureColor_t colorFormat, float* out )
+{
+	const int n = width * height;
+	switch( format )
+	{
+		case FMT_RGBA8:
+			for( int i = 0; i < n; i++ )
+			{
+				out[i * 3 + 0] = pic[i * 4 + 0] * ( 1.0f / 255.0f );
+				out[i * 3 + 1] = pic[i * 4 + 1] * ( 1.0f / 255.0f );
+				out[i * 3 + 2] = pic[i * 4 + 2] * ( 1.0f / 255.0f );
+			}
+			return true;
+		case FMT_RGB565:
+			// as idBinaryImage writes it: the high byte first ( a .bimage load widens it to RGBA8 before the upload )
+			for( int i = 0; i < n; i++ )
+			{
+				const int v = ( pic[i * 2 + 0] << 8 ) | pic[i * 2 + 1];
+				out[i * 3 + 0] = ( ( v >> 11 ) & 31 ) * ( 1.0f / 31.0f );
+				out[i * 3 + 1] = ( ( v >> 5 ) & 63 ) * ( 1.0f / 63.0f );
+				out[i * 3 + 2] = ( v & 31 ) * ( 1.0f / 31.0f );
+			}
+			return true;
+		case FMT_INT8:		// red to every component
+		case FMT_LUM8:		// red to rgb
+			for( int i = 0; i < n; i++ )
+			{
+				out[i * 3 + 0] = out[i * 3 + 1] = out[i * 3 + 2] = pic[i] * ( 1.0f / 255.0f );
+			}
+			return true;
+		case FMT_L8A8:		// red to rgb, green to alpha
+			for( int i = 0; i < n; i++ )
+			{
+				out[i * 3 + 0] = out[i * 3 + 1] = out[i * 3 + 2] = pic[i * 2] * ( 1.0f / 255.0f );
+			}
+			return true;
+		case FMT_ALPHA:		// rgb one, red to alpha
+			for( int i = 0; i < n * 3; i++ )
+			{
+				out[i] = 1.0f;
+			}
+			return true;
+		case FMT_DXT1:
+		case FMT_DXT5:
+		{
+			if( ( colorFormat != CFM_DEFAULT && colorFormat != CFM_YCOCG_DXT5 ) || ( width & 3 ) != 0 || ( height & 3 ) != 0 )
+			{
+				return false;		// normal maps and the green-alpha forms carry no colour
+			}
+			idTempArray<byte> rgba( n * 4 );
+			idDxtDecoder dxt;
+			if( format == FMT_DXT1 )
+			{
+				dxt.DecompressImageDXT1( pic, rgba.Ptr(), width, height );
+			}
+			else
+			{
+				dxt.DecompressImageDXT5( pic, rgba.Ptr(), width, height );
+			}
+			for( int i = 0; i < n; i++ )
+			{
+				const byte* t = &rgba[i * 4];
+				float* o = &out[i * 3];
+				if( colorFormat == CFM_YCOCG_DXT5 )
+				{
+					// ConvertYCoCgToRGB on the sampled ( Co, Cg, scale, Y )
+					const float z = 1.0f / ( t[2] * ( 31.875f / 255.0f ) + 1.0f );
+					const float co = t[0] * ( 1.0f / 255.0f ) * z;
+					const float cg = t[1] * ( 1.0f / 255.0f ) * z;
+					const float y = t[3] * ( 1.0f / 255.0f );
+					o[0] = co - cg + y;
+					o[1] = cg - 0.50196078f * z + y;
+					o[2] = -co - cg + 1.00392156f * z + y;
+				}
+				else
+				{
+					o[0] = t[0] * ( 1.0f / 255.0f );
+					o[1] = t[1] * ( 1.0f / 255.0f );
+					o[2] = t[2] * ( 1.0f / 255.0f );
+				}
+			}
+			return true;
+		}
+		default:
+			return false;
+	}
+}
+
+void idImage::BounceKeepLevel( const byte* pic, int width, int height )
+{
+	if( pic == NULL || width <= 0 || height <= 0 || width * height > BOUNCE_DECODE_MAX_TEXELS )
+	{
+		return;
+	}
+	idTempArray<float> texels( width * height * 3 );
+	if( !R_BounceDecodeLevel( pic, width, height, opts.format, opts.colorFormat, texels.Ptr() ) )
+	{
+		return;
+	}
+	double sum[3] = { 0.0, 0.0, 0.0 };
+	for( int i = 0; i < width * height; i++ )
+	{
+		sum[0] += texels[i * 3 + 0];
+		sum[1] += texels[i * 3 + 1];
+		sum[2] += texels[i * 3 + 2];
+	}
+	const double inv = 1.0 / ( width * height );
+	bounceAverage.Set( ( float )( sum[0] * inv ), ( float )( sum[1] * inv ), ( float )( sum[2] * inv ) );
+	int known = 1;
+	if( usage == TD_DEFAULT || usage == TD_LIGHT || usage == TD_LOOKUP_TABLE_MONO || usage == TD_LOOKUP_TABLE_ALPHA ||
+			usage == TD_LOOKUP_TABLE_RGB1 || usage == TD_LOOKUP_TABLE_RGBA )
+	{
+		// box-filtered to at most 16 x 16: each thumb texel the mean of its block of the level
+		const int tw = Min( width, BOUNCE_THUMB_MAX );
+		const int th = Min( height, BOUNCE_THUMB_MAX );
+		if( bounceThumb == NULL )
+		{
+			bounceThumb = ( byte* )Mem_Alloc( BOUNCE_THUMB_MAX * BOUNCE_THUMB_MAX * 3, TAG_IMAGE );
+		}
+		for( int y = 0; y < th; y++ )
+		{
+			const int y0 = y * height / th;
+			const int y1 = ( y + 1 ) * height / th;
+			for( int x = 0; x < tw; x++ )
+			{
+				const int x0 = x * width / tw;
+				const int x1 = ( x + 1 ) * width / tw;
+				for( int c = 0; c < 3; c++ )
+				{
+					float s = 0.0f;
+					for( int yy = y0; yy < y1; yy++ )
+					{
+						for( int xx = x0; xx < x1; xx++ )
+						{
+							s += texels[( yy * width + xx ) * 3 + c];
+						}
+					}
+					s /= ( float )( ( y1 - y0 ) * ( x1 - x0 ) );
+					bounceThumb[( y * tw + x ) * 3 + c] = ( byte )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, s ) * 255.0f + 0.5f );
+				}
+			}
+		}
+		bounceThumbW = tw;
+		bounceThumbH = th;
+		known = 2;
+	}
+	bounceKnown.store( known, std::memory_order_release );		// last: the front end reads the flag first
+}
+
+bool idImage::GetBounceAverage( idVec3& mean ) const
+{
+	if( bounceKnown.load( std::memory_order_acquire ) == 0 )
+	{
+		return false;
+	}
+	mean = bounceAverage;
+	return true;
+}
+
+bool idImage::SampleBounceThumb( float s, float t, idVec3& rgb ) const
+{
+	if( bounceKnown.load( std::memory_order_acquire ) != 2 || bounceThumb == NULL )
+	{
+		return false;
+	}
+	// bilinear between texel centres, clamped to the edge texels ( the rays stay inside the light's own coordinates )
+	const float fx = idMath::ClampFloat( 0.0f, ( float )( bounceThumbW - 1 ), s * bounceThumbW - 0.5f );
+	const float fy = idMath::ClampFloat( 0.0f, ( float )( bounceThumbH - 1 ), t * bounceThumbH - 0.5f );
+	const int x0 = idMath::Ftoi( fx );
+	const int y0 = idMath::Ftoi( fy );
+	const int x1 = Min( x0 + 1, bounceThumbW - 1 );
+	const int y1 = Min( y0 + 1, bounceThumbH - 1 );
+	const float ax = fx - x0;
+	const float ay = fy - y0;
+	for( int c = 0; c < 3; c++ )
+	{
+		const float a = bounceThumb[( y0 * bounceThumbW + x0 ) * 3 + c] * ( 1.0f - ax ) + bounceThumb[( y0 * bounceThumbW + x1 ) * 3 + c] * ax;
+		const float b = bounceThumb[( y1 * bounceThumbW + x0 ) * 3 + c] * ( 1.0f - ax ) + bounceThumb[( y1 * bounceThumbW + x1 ) * 3 + c] * ax;
+		rgb[c] = ( a * ( 1.0f - ay ) + b * ay ) * ( 1.0f / 255.0f );
+	}
+	return true;
+}
+
+// the upload's level: the smallest 2D level of the first layer the CPU can decode whole
+static void R_BounceKeepFromUpload( idImage* image, const idBinaryImage& im, const idImageOpts& opts )
+{
+	if( opts.textureType != DTT_2D )
+	{
+		return;
+	}
+	const bool dxt = ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 );
+	int pick = -1;
+	for( int i = 0; i < im.NumImages(); i++ )
+	{
+		const bimageImage_t& img = im.GetImageHeader( i );
+		if( img.destZ != 0 || img.width * img.height > BOUNCE_DECODE_MAX_TEXELS || ( dxt && ( ( img.width & 3 ) != 0 || ( img.height & 3 ) != 0 ) ) )
+		{
+			continue;
+		}
+		if( pick < 0 || img.width * img.height < im.GetImageHeader( pick ).width * im.GetImageHeader( pick ).height )
+		{
+			pick = i;
+		}
+	}
+	if( pick >= 0 )
+	{
+		const bimageImage_t& img = im.GetImageHeader( pick );
+		image->BounceKeepLevel( im.GetImageData( pick ), img.width, img.height );
+	}
+}
+// ---- END TRACK J ----
 
 /*
 ================
@@ -417,6 +647,7 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 				int rowPitch = GetRowPitch( opts.format, img.width );
 				commandList->writeTexture( texture, img.destZ, img.level, data, rowPitch );
 			}
+			R_BounceKeepFromUpload( this, im, opts );		// TRACK J ( WP-J30 ): bounce light's CPU copies ( _white, _noFalloff, ... )
 
 			commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 			commandList->commitBarriers();
@@ -1434,6 +1665,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		commandList->writeTexture( texture, img.destZ, img.level, pic, GetRowPitch( opts.format, img.width ) );
 	}
 	// ---- END TRACK J ----
+	R_BounceKeepFromUpload( this, upload, opts );		// TRACK J ( WP-J30 ): bounce light's CPU copies
 	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 	commandList->commitBarriers();
 #else

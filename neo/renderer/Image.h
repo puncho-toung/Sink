@@ -416,6 +416,17 @@ public:
 		return usage;
 	}
 
+	// ---- TRACK J ( WP-J30 ): bounce light's CPU copies, kept at upload ( Image_load.cpp ) ----
+	// the mean of the texels as the shaders sample them ( the format's component mapping, a YCoCg level decoded ), raw, no
+	// gamma change; false: not known ( not uploaded yet, or a format the CPU does not decode: BC6H, BC7, normal maps, floats )
+	bool		GetBounceAverage( idVec3& mean ) const;
+	// a light's image ( usages TD_DEFAULT, TD_LIGHT, TD_LOOKUP_TABLE_* ) sampled at ( s, t ) from its copy of at most 16 x 16
+	// texels, bilinear, clamped to its edge texels; false: no copy ( rgb left as it was )
+	bool		SampleBounceThumb( float s, float t, idVec3& rgb ) const;
+	// the upload's hook: one level's bytes in the image's own format
+	void		BounceKeepLevel( const byte* pic, int width, int height );
+	// ---- END TRACK J ----
+
 	// ---- TRACK J ( WP-J12 ) ----
 	// its base was uploaded on the backend's first bind, which never bakes: the next level load, or reloadImages, makes
 	// its _nv side file on the main thread ( normalVarianceProbe loaded counts these )
@@ -565,6 +576,14 @@ private:
 	bool				normalVariancePackOwed = false;		// review fix F2: converted plain where packing may not write
 	bool				normalVariancePackFailed = false;	// review fix F4: a pack in place failed this session
 	bool				reloadAtLevelLoad = false;		// purged by BeginLevelLoad for a setting, loaded again by LoadLevelImages
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J30 ): written by the upload ( the main thread, or the back end's SetCurrentImage ), read by the front end
+	// ( the game thread ): the copy is allocated once and only overwritten, the flag published last ( release / acquire ) ----
+	idVec3				bounceAverage = vec3_zero;
+	byte*				bounceThumb = NULL;		// bounceThumbW x bounceThumbH x 3 bytes, at most 16 x 16; freed with the image
+	int					bounceThumbW = 0;
+	int					bounceThumbH = 0;
+	std::atomic<int>	bounceKnown { 0 };		// 1: bounceAverage holds; 2: the thumb holds too
 	// ---- END TRACK J ----
 	bool				defaulted;				// true if the default image was generated because a file couldn't be loaded
 	ID_TIME_T			sourceFileTime;			// the most recent of all images used in creation, for reloadImages command
