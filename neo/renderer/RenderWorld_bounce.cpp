@@ -56,7 +56,6 @@ idCVar r_bounceMuzzle( "r_bounceMuzzle", "1", CVAR_RENDERER | CVAR_BOOL, "1 = a 
 idCVar r_bounceTest( "r_bounceTest", "0", CVAR_RENDERER | CVAR_INTEGER, "test: 1 = every bounce point sends nothing, its tiles still written ( the energy gate's atlas before )", 0, 1 );
 idCVar r_bounceTestMapLights( "r_bounceTestMapLights", "0", CVAR_RENDERER | CVAR_BOOL, "test: the view's point map lights count as fx lights ( the budget's gate )" );
 
-static const float BOUNCE_MIN_DISTANCE = 32.0f;		// the design's floor ( the GPU's ): nothing near a point flares
 static const float BOUNCE_EYE_NEAR = 64.0f;			// the ranking's floor on a light's distance from the eye
 static const float BOUNCE_FLASHLIGHT_AT_EYE = 64.0f;	// a projected light further from the eye than this is cast from its own place
 static const float BOUNCE_MIN_COSINE = 0.05f;		// a grazing hit's patch held finite
@@ -956,9 +955,26 @@ struct bounceLatticeCache_t
 
 static idList<bounceLatticeCache_t, TAG_RENDER> bounceLattices;
 
-void R_BounceForgetLattices()
+// that world's entries only: another world's grid loading ( a menu's ) no longer throws the game world's away, and a freed world's
+// are given back with it ( the second review of WP-J30: Carbon 9, Neon 15 )
+void R_BounceForgetLattices( const idRenderWorldLocal* world )
 {
-	bounceLattices.Clear();
+	if( world == NULL )
+	{
+		bounceLattices.Clear();
+		return;
+	}
+	for( int i = 0; i < bounceLattices.Num(); i++ )
+	{
+		bounceLatticeCache_t& c = bounceLattices[i];
+		if( c.world == world )
+		{
+			c.world = NULL;
+			c.source = NULL;
+			c.lattice.numProbes = -1;
+			c.probes.Clear();
+		}
+	}
 }
 
 static const bounceLattice_t& R_BounceAreaLattice( const idRenderWorldLocal* world, const LightGrid& grid, int area )
@@ -1557,7 +1573,10 @@ void R_BounceShutdown()
 	bounceRecord.areas.Clear();
 	bounceRecord.probes.Clear();
 	bounceRecord.masks.Clear();
-	R_BounceForgetLattices();
+	R_BounceForgetLattices( NULL );
+	// the image copies later uploads replaced, given back while the allocator lives ( the game thread is stopped: no cast reads
+	// them ); the list's own memory too ( the second review of WP-J30: Neon 8, Carbon 8, Qwen C 3 )
+	idImage::FreeRetiredBounceCopies();
 }
 
 /*

@@ -99,8 +99,9 @@ static float R_BounceSrgbToLinear( float c )
 	static float table[1025];
 	static const bool made = R_BounceMakeSrgbTable( table );
 	( void )made;
-	const float x = idMath::ClampFloat( 0.0f, 1.0f, c ) * 1024.0f;
-	const int i = Min( idMath::Ftoi( x ), 1023 );
+	// a NaN as 0 ( ClampFloat passes it, and its index was INT_MIN: the second review of WP-J30, Neon 3 )
+	const float x = ( c > 0.0f ) ? ( ( c < 1.0f ) ? c * 1024.0f : 1024.0f ) : 0.0f;
+	const int i = idMath::ClampInt( 0, 1023, idMath::Ftoi( x ) );
 	const float f = x - i;
 	return table[i] * ( 1.0f - f ) + table[i + 1] * f;
 }
@@ -204,15 +205,31 @@ static bool R_BounceDecodeLevel( const byte* pic, int width, int height, texture
 	}
 }
 
+// the published copy retired, none in its place: an upload that keeps no copy ( a format the CPU does not decode, a level too large,
+// a file gone missing ) leaves no copy of what the image held before ( the second review of WP-J30: Neon 9, Carbon 6: the old colour
+// was bounced for ever )
+static void R_BounceRetireCopy( std::atomic<const imageBounceCopy_t*>& published )
+{
+	const imageBounceCopy_t* old = published.exchange( NULL, std::memory_order_acq_rel );
+	if( old != NULL )
+	{
+		idScopedCriticalSection lock( bounceRetiredLock );
+		bounceRetired.Append( old );
+		bounceRetiredCount.store( bounceRetired.Num(), std::memory_order_release );
+	}
+}
+
 void idImage::BounceKeepLevel( const byte* pic, int width, int height )
 {
 	if( pic == NULL || width <= 0 || height <= 0 || width * height > BOUNCE_DECODE_MAX_TEXELS )
 	{
+		R_BounceRetireCopy( bounceCopy );		// TRACK J ( WP-J30 )
 		return;
 	}
 	idTempArray<float> texels( width * height * 3 );
 	if( !R_BounceDecodeLevel( pic, width, height, opts.format, opts.colorFormat, texels.Ptr() ) )
 	{
+		R_BounceRetireCopy( bounceCopy );
 		return;
 	}
 	double sum[3] = { 0.0, 0.0, 0.0 };
@@ -317,11 +334,14 @@ bool idImage::SampleBounceThumb( float s, float t, idVec3& rgb ) const
 	const int w = copy->thumbW;
 	const int h = copy->thumbH;
 	const byte* thumb = copy->thumb;
-	// bilinear between texel centres, clamped to the edge texels ( the rays stay inside the light's own coordinates )
-	const float fx = idMath::ClampFloat( 0.0f, ( float )( w - 1 ), s * w - 0.5f );
-	const float fy = idMath::ClampFloat( 0.0f, ( float )( h - 1 ), t * h - 0.5f );
-	const int x0 = idMath::Ftoi( fx );
-	const int y0 = idMath::Ftoi( fy );
+	// bilinear between texel centres, clamped to the edge texels ( the rays stay inside the light's own coordinates ); a NaN reads
+	// the first texel ( ClampFloat passes it, and its index was INT_MIN: the second review of WP-J30, Neon 3 )
+	float fx = s * w - 0.5f;
+	float fy = t * h - 0.5f;
+	fx = ( fx > 0.0f ) ? ( ( fx < ( float )( w - 1 ) ) ? fx : ( float )( w - 1 ) ) : 0.0f;
+	fy = ( fy > 0.0f ) ? ( ( fy < ( float )( h - 1 ) ) ? fy : ( float )( h - 1 ) ) : 0.0f;
+	const int x0 = idMath::ClampInt( 0, w - 1, idMath::Ftoi( fx ) );
+	const int y0 = idMath::ClampInt( 0, h - 1, idMath::Ftoi( fy ) );
 	const int x1 = Min( x0 + 1, w - 1 );
 	const int y1 = Min( y0 + 1, h - 1 );
 	const float ax = fx - x0;
@@ -341,6 +361,7 @@ static void R_BounceKeepFromUpload( idImage* image, const idBinaryImage& im, con
 {
 	if( opts.textureType != DTT_2D )
 	{
+		image->BounceKeepLevel( NULL, 0, 0 );		// no copy, and none of what it held before ( the second review of WP-J30, Neon 9 )
 		return;
 	}
 	const bool dxt = ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 );
@@ -371,6 +392,10 @@ static void R_BounceKeepFromUpload( idImage* image, const idBinaryImage& im, con
 	{
 		const bimageImage_t& img = im.GetImageHeader( pick );
 		image->BounceKeepLevel( im.GetImageData( pick ), img.width, img.height );
+	}
+	else
+	{
+		image->BounceKeepLevel( NULL, 0, 0 );		// no level the CPU decodes: no copy of what it held before ( Neon 9 )
 	}
 }
 // ---- END TRACK J ----
@@ -1535,6 +1560,8 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			if( pic == NULL )
 			{
 				idLib::Warning( "Couldn't load image: %s : %s", GetName(), generatedName.c_str() );
+
+				BounceKeepLevel( NULL, 0, 0 );		// TRACK J ( WP-J30 ): a file gone missing on a reload keeps no copy of its old colour ( the second review, Neon 9 )
 
 				// create a default so it doesn't get continuously reloaded
 				opts.width = 8;

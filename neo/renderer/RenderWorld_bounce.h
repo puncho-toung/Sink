@@ -38,6 +38,7 @@ Not reached by the precompiled header.
 
 static const int BOUNCE_MAX_POINTS = 512;		// a frame's points at most ( the GPU buffer's room )
 static const int BOUNCE_MASK_POINTS = 64;		// an area's points a probe's mask can name; more: every point is tested
+static const float BOUNCE_MIN_DISTANCE = 32.0f;	// the design's floor on a point's distance from a probe ( bounce_points.cs ): nothing near a point flares
 
 // a bounce point as the GPU takes it ( three float4 )
 struct bouncePoint_t
@@ -78,8 +79,9 @@ bool					R_BounceWanted( const viewDef_t* viewDef );
 // the main view's rays and points, serially in R_RenderView after tr.frontEndJobList->Wait(); NULL: not a casting view.
 // A frame with no point is still a frame ( numPoints 0 ): the tiles the last one lit go back
 const bounceFrame_t*	R_BounceCastView( viewDef_t* viewDef );
-// the packed lattices forgotten: a world's grid loaded, or a bake wrote it ( R_LightSetsEnsureWorld ); the front end's, no cast running
-void					R_BounceForgetLattices();
+// a world's packed lattices forgotten ( NULL: every world's ): its grid loaded, a bake wrote it ( R_LightSetsEnsureWorld ), or the
+// world freed ( R_LightSetsFree ); the front end's, no cast running
+void					R_BounceForgetLattices( const idRenderWorldLocal* world );
 // the renderer's shutdown: the front end's kept lists given back
 void					R_BounceShutdown();
 
