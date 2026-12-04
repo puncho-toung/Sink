@@ -17,7 +17,9 @@ StructuredBuffer<float4>	t_Dirs		: register( t4 );	// a tile texel ( y * 16 + x 
 VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3>	u_Live	: register( u0 );
 #define LIVE_TEXEL( c ) ( c )
 #else
-RWTexture2D<float4>			u_Live		: register( u0 );
+// the image format named, as the packed form's: without it the SPIR-V says Rgba32f, which an RGBA16F storage view does not
+// match ( validation level 2: "undefined values to the whole image" )
+VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4>	u_Live	: register( u0 );
 #define LIVE_TEXEL( c ) float4( c, 1.0 )
 #endif
 // *INDENT-ON*
