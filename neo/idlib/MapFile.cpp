@@ -2000,11 +2000,12 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 			// _extra_ents ( hand edits, mods ) wins over it; merge-only, so a light it names that the map lacks is skipped, never
 			// appended. A mod that serves the map whole serves no relight patch of base's. It is below a writer's patch limit
 			// whenever the serving layer is ( WriteLevelEdits diffs the edits over it ), and it is part of the serving layer's digest
-			if( ( patchLayerLimit < 0 || mapLayer <= patchLayerLimit ) && RelightPatchInPlay( name, mapLayer ) )
+			if( ( patchLayerLimit < 0 || mapLayer <= patchLayerLimit ) && RelightWanted() && RelightPatchExists( name, mapLayer ) )
 			{
 				idMapFile relightMap;
 				relightMap.readLayer = mapLayer;
-				if( relightMap.Parse( name + "_relight", ignoreRegion, false, true ) )
+				// the .map only ( ignoreRegion: no .reg or .json form is looked for )
+				if( relightMap.Parse( name + "_relight", true, false, true ) )
 				{
 					if( layerEntitiesCRCs )
 					{
@@ -2012,6 +2013,7 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 						CRC32_UpdateChecksum( layerEntitiesCRC[mapLayer], &crc, sizeof( crc ) );
 					}
 					MergePatch( relightMap, mapLayer, true );
+					relightFileTime = relightMap.GetFileTime();
 				}
 			}
 			// TRACK J end
@@ -2123,7 +2125,11 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer, bool mergeOnly )
 		const int line = ( i < patch.entityLines.Num() ) ? patch.entityLines[i] : 0;
 		const char* classname = extraEnt->epairs.GetString( "classname", "no classname" );
 		idMapEntity* mapEnt = NULL;
-		mapPatchEntity_t& record = patchEntities.Alloc();	// P1-m3
+		// TRACK J ( WP-J22 ): a relight patch's entities are not merge records ( dmap's acoustic test and the use_aas advice read
+		// those as the patches' ); its counts are GetRelightMerged and GetRelightSkipped
+		mapPatchEntity_t relightRecord;
+		mapPatchEntity_t& record = mergeOnly ? relightRecord : patchEntities.Alloc();	// P1-m3
+		// TRACK J end
 		record.layer = layer;
 		record.file = patch.sourceName;
 		record.line = line;
@@ -2252,17 +2258,23 @@ static bool LayerHoldsPatch( const char* mapName, int layer )
 // ---- TRACK J ( WP-J22 ) ----
 /*
 ===============
-idMapFile::RelightPatchInPlay
+idMapFile::RelightWanted
 
-g_relight is a game cvar ( absent in rbdmap, which then never merges one ); 0 reads no file
+relightMode, else g_relight: a game cvar, absent in rbdmap, which then never merges a relight patch
 ===============
 */
-bool idMapFile::RelightPatchInPlay( const char* mapName, int mapLayer )
+bool idMapFile::RelightWanted() const
 {
-	if( !idLib::cvarSystem->GetCVarBool( "g_relight" ) )
-	{
-		return false;
-	}
+	return ( relightMode >= 0 ) ? ( relightMode != 0 ) : idLib::cvarSystem->GetCVarBool( "g_relight" );
+}
+
+/*
+===============
+idMapFile::RelightPatchExists
+===============
+*/
+bool idMapFile::RelightPatchExists( const char* mapName, int mapLayer )
+{
 	idFile* f = idLib::fileSystem->OpenFileReadFromLayer( va( "%s_relight.map", mapName ), Max( mapLayer, 0 ) );
 	if( f == NULL )
 	{
@@ -2286,15 +2298,6 @@ bool idMapFile::RefuseWholeMapWrite( const char* mapName, int exceptLayer )
 	idStr layers;
 	for( int layer = 0; layer < idLib::fileSystem->GetNumLayers(); layer++ )
 	{
-		// TRACK J ( WP-J22 ): a relight patch in play would be baked in too
-		if( layer != exceptLayer && RelightPatchInPlay( patchName, layer ) )
-		{
-			layers += layers.IsEmpty() ? "" : ", ";
-			layers += idLib::fileSystem->GetLayerName( layer );
-			layers += " ( relight )";
-			continue;
-		}
-		// TRACK J end
 		if( layer != exceptLayer && LayerHoldsPatch( patchName, layer ) )
 		{
 			layers += layers.IsEmpty() ? "" : ", ";
@@ -2320,6 +2323,15 @@ bool idMapFile::Write( const char* fileName, const char* ext, bool fromBasePath 
 	int i;
 	idStr qpath;
 	idFile* fp;
+
+	// TRACK J ( WP-J22 ): a map parsed with its relight patch is never written whole: the converted lights would stay in it at
+	// g_relight 0 ( the level editors' save diffs them into _extra_ents.map instead, WriteLevelEdits )
+	if( relightMerged >= 0 )
+	{
+		idLib::common->Warning( "%s is not written whole: it holds the lights of its relight patch ( %s_relight.map ); set g_relight 0 and load it again to write it", fileName, name.c_str() );
+		return false;
+	}
+	// TRACK J end
 
 	qpath = fileName;
 	qpath.SetFileExtension( ext );
@@ -2366,6 +2378,14 @@ bool idMapFile::WriteJSON( const char* fileName, const char* ext, bool fromBaseP
 	int i;
 	idStr qpath;
 	idFile* fp;
+
+	// TRACK J ( WP-J22 ): as Write
+	if( relightMerged >= 0 )
+	{
+		idLib::common->Warning( "%s is not written whole: it holds the lights of its relight patch ( %s_relight.map ); set g_relight 0 and load it again to write it", fileName, name.c_str() );
+		return false;
+	}
+	// TRACK J end
 
 	qpath = fileName;
 	qpath.SetFileExtension( ext );
@@ -2445,7 +2465,7 @@ bool idMapFile::WriteDiff( const idMapFile* otherMap, const char* fileName, cons
 	// neither address nor append again without a second copy at every load. They are matched by their key/values, each
 	// once, so a removed entity cannot pair one of them with another. With one layer every unnamed entity is written.
 	idList<unsigned int> unnamedChecksums;
-	if( idLib::fileSystem->GetNumLayers() > 1 )
+	if( idLib::fileSystem->GetNumLayers() > 1 || relightMerged >= 0 )	// TRACK J ( WP-J22 ): a relight base is a patch's base too
 	{
 		for( i = 1; i < entities.Num(); i++ )
 		{
@@ -2610,8 +2630,26 @@ bool idMapFile::WriteLevelEdits( const char* fileName )
 	idStr target = fileName;
 	target.StripFileExtension();
 	target.StripFileExtension();
+	// TRACK J ( WP-J22 ): whether this map was parsed with its relight patch, whatever g_relight says now ( Neon's design read B2 )
+	const bool relit = ( relightMerged >= 0 );
+	// TRACK J end
 	if( idLib::fileSystem->GetNumLayers() == 1 )
 	{
+		// TRACK J ( WP-J22 ): a map parsed with its relight patch is not written whole ( Write refuses it ), a glTF map's neither:
+		// the edits, with the _extra_ents.map they were merged with, go into _extra_ents.map as a diff over the map and its relight
+		// patch ( Parse with the patch limit 0 and the relight forced on merges the relight patch and no _extra_ents )
+		if( relit && target.Icmp( name ) == 0 )
+		{
+			idMapFile below;
+			below.SetRelightMode( 1 );
+			if( !below.Parse( name, false, false, false, 0 ) )
+			{
+				idLib::common->Warning( "%s: couldn't parse %s to diff the edits against", fileName, sourceName.c_str() );
+				return false;
+			}
+			return below.WriteDiff( this, va( "%s_extra_ents", name.c_str() ), ".map" );
+		}
+		// TRACK J end
 		if( gltfFormat )
 		{
 			idMapFile origFile;
@@ -2621,20 +2659,6 @@ bool idMapFile::WriteLevelEdits( const char* fileName )
 			}
 			return origFile.WriteDiff( this, va( "%s_extra_ents", name.c_str() ), ".map" );
 		}
-		// TRACK J ( WP-J22 ): with a relight patch in play the map is not written whole ( the converted lights would stay in it at
-		// g_relight 0 ): the edits, with the _extra_ents.map they were merged with, go into _extra_ents.map as a diff over the map
-		// and its relight patch ( Parse with the patch limit 0 merges the relight patch and no _extra_ents )
-		if( target.Icmp( name ) == 0 && RelightPatchInPlay( name, 0 ) )
-		{
-			idMapFile below;
-			if( !below.Parse( name, false, false, false, 0 ) )
-			{
-				idLib::common->Warning( "%s: couldn't parse %s to diff the edits against", fileName, sourceName.c_str() );
-				return false;
-			}
-			return below.WriteDiff( this, va( "%s_extra_ents", name.c_str() ), ".map" );
-		}
-		// TRACK J end
 		return Write( target, ".map" );
 	}
 	if( target.Icmp( name ) != 0 )
@@ -2669,9 +2693,9 @@ bool idMapFile::WriteLevelEdits( const char* fileName )
 	{
 		patched = LayerHoldsPatch( name, layer );
 	}
-	// TRACK J ( WP-J22 ): a relight patch in play is in the base below ( Parse merges it under the patch limit ), so the edits
-	// go into _extra_ents.map as a diff over the converted lights, never into a whole map that bakes them in
-	patched = patched || RelightPatchInPlay( name, mapLayer );
+	// TRACK J ( WP-J22 ): a map parsed with its relight patch keeps it in the base below ( the same relight state as this map's,
+	// whatever g_relight says now ), so the edits go into _extra_ents.map as a diff over the converted lights
+	patched = patched || relit;
 	// TRACK J end
 	if( !patched )
 	{
@@ -2679,6 +2703,7 @@ bool idMapFile::WriteLevelEdits( const char* fileName )
 	}
 
 	idMapFile below;
+	below.SetRelightMode( relit ? 1 : 0 );	// TRACK J ( WP-J22 )
 	if( !below.Parse( name, false, false, false, writeLayer ) )
 	{
 		idLib::common->Warning( "%s: couldn't parse %s to diff the edits against", fileName, sourceName.c_str() );
@@ -2940,14 +2965,29 @@ idMapFile::NeedsReload
 */
 bool idMapFile::NeedsReload()
 {
-	// TRACK J ( WP-J22 ): a flip of g_relight, or a relight patch come or gone, since the last Parse reloads the map, so the same
-	// map loaded again after the switch takes its lights from the new state
+	// TRACK J ( WP-J22 ): a flip of g_relight, a relight patch come or gone, or a newer one since the last Parse reloads the map,
+	// so the same map loaded again after the switch takes its lights from the new state
 	if( name.Length() && sourceName.Length() )
 	{
 		const int mapLayer = ( idLib::fileSystem->GetNumLayers() > 1 ) ? Max( idLib::fileSystem->GetFileLayer( sourceName ), 0 ) : 0;
-		if( ( relightMerged >= 0 ) != RelightPatchInPlay( name, mapLayer ) )
+		const bool inPlay = RelightWanted() && RelightPatchExists( name, mapLayer );
+		if( ( relightMerged >= 0 ) != inPlay )
 		{
 			return true;
+		}
+		if( inPlay )
+		{
+			ID_TIME_T time = FILE_NOT_FOUND_TIMESTAMP;
+			idFile* f = idLib::fileSystem->OpenFileReadFromLayer( va( "%s_relight.map", name.c_str() ), mapLayer );
+			if( f != NULL )
+			{
+				time = f->Timestamp();
+				idLib::fileSystem->CloseFile( f );
+			}
+			if( time > relightFileTime )
+			{
+				return true;
+			}
 		}
 	}
 	// TRACK J end

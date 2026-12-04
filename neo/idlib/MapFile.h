@@ -681,8 +681,14 @@ public:
 	{
 		return relightSkipped;
 	}
-	// whether Parse merges mapName's relight patch when mapLayer serves the map: g_relight is 1 and that layer holds the file
-	static bool				RelightPatchInPlay( const char* mapName, int mapLayer );
+	// whether mapLayer holds mapName's relight patch
+	static bool				RelightPatchExists( const char* mapName, int mapLayer );
+	// the next Parse's relight: -1 ( the default ) as g_relight says, 0 never, 1 whenever the serving layer holds a patch. The
+	// converter parses with 0; a level writer's diff base with the state its edited map was parsed in
+	void					SetRelightMode( int mode )
+	{
+		relightMode = mode;
+	}
 	// TRACK J end
 
 protected:
@@ -704,6 +710,9 @@ protected:
 	idList<unsigned int>	layerEntitiesCRC;	//puncho - content check (P1-A3b, K38): GetLayerEntitiesCRC per layer rank
 	int						relightMerged;		// TRACK J ( WP-J22 ): GetRelightMerged
 	int						relightSkipped;		// TRACK J ( WP-J22 ): GetRelightSkipped
+	int						relightMode;		// TRACK J ( WP-J22 ): SetRelightMode
+	ID_TIME_T				relightFileTime;	// TRACK J ( WP-J22 ): the merged relight patch's time, for NeedsReload
+	bool					RelightWanted() const;	// TRACK J ( WP-J22 ): relightMode, else g_relight
 
 private:
 	void					SetGeometryCRC();
@@ -724,6 +733,8 @@ ID_INLINE idMapFile::idMapFile()
 	readLayer = -1;		//puncho - MP-A5 (K41)
 	relightMerged = -1;	// TRACK J ( WP-J22 )
 	relightSkipped = 0;
+	relightMode = -1;
+	relightFileTime = 0;
 }
 
 #endif /* !__MAPFILE_H__ */

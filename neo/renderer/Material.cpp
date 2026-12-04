@@ -4011,7 +4011,8 @@ bool idMaterial::StageHasCondition( int stageNum ) const
 			return true;
 		}
 	}
-	return false;
+	// a constant: "if 0" ( folded ) is a condition that never passes; the stage without one has the constant 1
+	return reg < numRegisters && expressionRegisters != NULL && expressionRegisters[reg] != 1.0f;
 }
 // TRACK J end
 

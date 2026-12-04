@@ -64,10 +64,11 @@ enum relightForm_t
 	RF_SPOT,
 	RF_GLARE,
 	RF_AMBIENT,
+	RF_LEFT,		// left a texture light, warned: incomplete frustum keys, or a projected glare or ambient light
 	RF_COUNT
 };
 
-static const char* const relightFormNames[ RF_COUNT ] = { "fog", "already", "picture", "omni", "spot", "glare", "ambient" };
+static const char* const relightFormNames[ RF_COUNT ] = { "fog", "already", "picture", "omni", "spot", "glare", "ambient", "left" };
 
 static const int RELIGHT_OFFSETS = 3;
 static const float relightOffsets[ RELIGHT_OFFSETS ] = { 0.0f, 0.375f, 0.75f };
@@ -114,6 +115,7 @@ static idStr RL_ImageName( const char* imageName )
 {
 	idStr name = imageName;
 	name.ToLower();
+	name.BackSlashesToSlashes();
 	idStrList tokens;
 	idStr current;
 	for( int i = 0; i <= name.Length(); i++ )
@@ -249,6 +251,7 @@ static bool RL_LoadTable( relightTable_t& table )
 		}
 		else if( token == "material" )
 		{
+			image = NULL;
 			relightMaterialFactor_t& entry = table.materials.Alloc();
 			src.ReadToken( &token );
 			entry.name = token;
@@ -258,6 +261,7 @@ static bool RL_LoadTable( relightTable_t& table )
 		}
 		else if( token == "spot" )
 		{
+			image = NULL;
 			src.ExpectTokenString( "factor" );
 			table.spotFactor = src.ParseFloat();
 			src.ExpectTokenString( "start" );
@@ -321,12 +325,12 @@ static float RL_MaterialFactor( const relightTable_t& table, const char* name )
 ================
 RL_Number
 
-A float as short text: four decimals at most, trailing zeros dropped
+A float as short text: four decimals at most ( six for a rotation's entries ), trailing zeros dropped
 ================
 */
-static idStr RL_Number( float v )
+static idStr RL_Number( float v, int decimals = 4 )
 {
-	idStr s = va( "%.4f", v );
+	idStr s = va( "%.*f", decimals, v );
 	while( s.Length() > 1 && s[ s.Length() - 1 ] == '0' )
 	{
 		s.CapLength( s.Length() - 1 );
@@ -372,7 +376,17 @@ static void RL_StripComments( idStr& text )
 				i++;
 			}
 			i++;
+			out.Append( ' ' );	// a block comment parts two tokens
 			continue;
+		}
+		else if( text[i] == '"' )
+		{
+			// a quoted string is copied whole: a "//" inside it is no comment
+			out.Append( text[i++] );
+			while( i < text.Length() && text[i] != '"' && text[i] != '\n' )
+			{
+				out.Append( text[i++] );
+			}
 		}
 		if( i < text.Length() )
 		{
@@ -388,6 +402,10 @@ static bool RL_AppendFile( const char* path, idStr& text )
 	const int length = fileSystem->ReadFile( path, &buffer );
 	if( length <= 0 || buffer == NULL )
 	{
+		if( buffer != NULL )
+		{
+			fileSystem->FreeFile( buffer );	// an empty file still holds a buffer
+		}
 		return false;
 	}
 	idStr part( ( const char* )buffer );
@@ -479,6 +497,7 @@ static void RL_SetShaderNames( const char* mapPath, const idMapFile& map, idStrL
 		}
 		if( idStr::Cmpn( text.c_str() + p, "setShader", 9 ) == 0 && !( idStr::CharIsAlpha( text[p + 9] ) || idStr::CharIsNumeric( text[p + 9] ) || text[p + 9] == '_' ) )
 		{
+			name.ToLower();		// entity names match without case ( idMapFile::FindEntity )
 			names.AddUnique( name );
 		}
 	}
@@ -523,7 +542,14 @@ static int RL_ColourMode( const idMaterial* material, const idDict& args, const 
 	{
 		return 1;
 	}
-	if( setShaderNames.FindIndex( args.GetString( "name" ) ) >= 0 )
+	idStr lowerName = args.GetString( "name" );
+	lowerName.ToLower();
+	if( setShaderNames.FindIndex( lowerName ) >= 0 )
+	{
+		return 1;
+	}
+	// a spectrum light at 0 would lose its spectrum with its material ( Neon's design read B6 )
+	if( material->Spectrum() != 0 )
 	{
 		return 1;
 	}
@@ -565,6 +591,17 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 	{
 		return RF_ALREADY;
 	}
+	// a light with some of the three frustum vectors returns from the game's parse before its material ( "bad target info" )
+	const int frustumKeys = ( args.FindKey( "light_target" ) != NULL ) + ( args.FindKey( "light_up" ) != NULL ) + ( args.FindKey( "light_right" ) != NULL );
+	if( frustumKeys != 0 && frustumKeys != 3 )
+	{
+		note = "incomplete frustum keys ( bad target info ): left a texture light";
+		return RF_LEFT;
+	}
+	if( args.GetInt( "style", "-1" ) >= 0 )
+	{
+		note = "a style key, which an emitter at 0 or 1 does not play";
+	}
 
 	renderLight_t light;
 	gameEdit->ParseSpawnArgsToRenderLight( &args, &light );
@@ -590,6 +627,20 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 	if( material->IsBlendLight() || material->IsAmbientLight() )
 	{
 		const int form = material->IsBlendLight() ? RF_GLARE : RF_AMBIENT;
+		if( !light.pointLight )
+		{
+			// at 2 the blend or ambient material is refused ( WP-J26 ), and no omni form fits a frustum
+			note = "a projected glare or ambient light: left a texture light";
+			return RF_LEFT;
+		}
+		// what an emitter at 0 cannot carry for such a light ( its material is refused at 1 ): said, not converted
+		idStr lowerName = args.GetString( "name" );
+		lowerName.ToLower();
+		if( args.GetString( "mat_demonic" )[0] != '\0' || args.GetString( "mtr_broken" )[0] != '\0' || args.GetInt( "health" ) > 0 || args.GetBool( "break" ) ||
+				setShaderNames.FindIndex( lowerName ) >= 0 )
+		{
+			common->Warning( "relightMap: light '%s': a glare or ambient light that a material swap or a break changes; as an emitter the swap or the break's material is lost", args.GetString( "name" ) );
+		}
 		if( material->LightStrengthVaries() != 0 )
 		{
 			// WP-J26 refuses a blend or ambient material at 1: its colour-only copy
@@ -613,9 +664,10 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 		{
 			out.Set( "emit_texture", "1" );
 		}
+		const idVec3 glareRadius( Max( light.lightRadius.x, 1.0f ), Max( light.lightRadius.y, 1.0f ), Max( light.lightRadius.z, 1.0f ) );
 		out.Set( "light_center", "0 0 0" );
-		out.Set( "light_radius", RL_Vector( light.lightRadius ) );
-		RL_WriteCurve( out, curve, EM_Range( light.lightRadius ) );
+		out.Set( "light_radius", RL_Vector( glareRadius ) );
+		RL_WriteCurve( out, curve, EM_Range( glareRadius ) );
 		out.Set( "noshadows", "1" );
 		out.Set( "nospecular", "1" );
 		RL_WriteColour( out, args, light, curve.factor * RL_MaterialFactor( table, material->GetName() ) );
@@ -630,6 +682,12 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 	{
 		const shaderStage_t* stage = material->GetStage( i );
 		anyCondition = anyCondition || material->StageHasCondition( i );
+		if( stage->texture.cinematic != NULL )
+		{
+			// a video is a picture whatever its frames look like
+			images.Append( "( cinematic )" );
+			continue;
+		}
 		if( stage->texture.image == NULL )
 		{
 			continue;
@@ -683,7 +741,7 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 	mode = RL_ColourMode( material, args, setShaderNames );
 	// a material's own noShadows ( LightCastsShadows ) is lost at emit_texture 0, where the material is lights/defaultPointLight:
 	// the key carries it
-	const bool unshadowed = light.noShadows || !material->LightCastsShadows();
+	const bool unshadowed = light.noShadows || !material->LightCastsShadows() || material->Spectrum() != 0;	// a spectrum light never shadows ( RenderWorld.cpp )
 	if( mode == 0 && unshadowed && !light.noShadows )
 	{
 		out.Set( "noshadows", "1" );
@@ -705,7 +763,13 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 			{
 				out.Set( "emit_texture", "1" );
 			}
-			out.Set( "light_rotation", idStr( RL_Vector( axis[0] ) ) + " " + RL_Vector( axis[1] ) + " " + RL_Vector( axis[2] ) );
+			idStr rotation;
+			for( int i = 0; i < 9; i++ )
+			{
+				rotation += ( i > 0 ) ? " " : "";
+				rotation += RL_Number( axis[ i / 3 ][ i % 3 ], 6 );
+			}
+			out.Set( "light_rotation", rotation );
 			out.Set( "light_radius", RL_Vector( idVec3( range, range, range ) ) );
 			out.Set( "emit_cone", idStr( RL_Number( idMath::ClampFloat( 1.0f, 120.0f, spot.coneH ) ) ) + " " + RL_Number( idMath::ClampFloat( 1.0f, 120.0f, spot.coneV ) ) );
 			out.Set( "emit_falloff", "smooth" );
@@ -810,17 +874,19 @@ CONSOLE_COMMAND( relightMap, "relightMap <map> [list]: writes maps/<map>_relight
 		mapName = mapPath.c_str() + 5;
 	}
 
-	// the map as the game merges it with its _extra_ents, but never with a relight patch, whatever g_relight says
-	const bool relight = cvarSystem->GetCVarBool( "g_relight" );
-	cvarSystem->SetCVarBool( "g_relight", false );
+	// the map as the game merges it with its _extra_ents, but never with a relight patch, whatever g_relight says; and the map
+	// alone, to find each light an _extra_ents patch appends or sets a key the relight patch writes: such a patch merges after the
+	// relight patch and wins ( Neon's design read B1; the retail patches append no light and set only parallel, fog and sun keys )
 	idMapFile map;
-	const bool parsed = map.Parse( mapPath + ".map", false, false, false );
-	cvarSystem->SetCVarBool( "g_relight", relight );
-	if( !parsed || map.GetNumEntities() == 0 )
+	map.SetRelightMode( 0 );
+	idMapFile bare;
+	bare.SetRelightMode( 0 );
+	if( !map.Parse( mapPath + ".map", false, false, false ) || map.GetNumEntities() == 0 || !bare.Parse( mapPath + ".map", false, false, true ) )
 	{
 		common->Warning( "relightMap: couldn't parse %s.map", mapPath.c_str() );
 		return;
 	}
+	int overridden = 0;
 
 	idStrList setShaderNames;
 	RL_SetShaderNames( mapPath, map, setShaderNames );
@@ -852,9 +918,13 @@ CONSOLE_COMMAND( relightMap, "relightMap <map> [list]: writes maps/<map>_relight
 		idStr note;
 		const int form = RL_ConvertLight( table, args, setShaderNames, out, mode, note );
 		counts[ form ]++;
-		if( form != RF_FOG && form != RF_ALREADY )
+		if( form != RF_FOG && form != RF_ALREADY && form != RF_LEFT )
 		{
 			modes[ mode ]++;
+		}
+		if( form == RF_LEFT )
+		{
+			common->Warning( "relightMap: %s: light '%s': %s", mapPath.c_str(), name, note.c_str() );
 		}
 		if( list )
 		{
@@ -868,8 +938,27 @@ CONSOLE_COMMAND( relightMap, "relightMap <map> [list]: writes maps/<map>_relight
 		{
 			// a patch addresses an entity by name only
 			unnamed++;
+			modes[ mode ]--;
 			common->Warning( "relightMap: %s: an unnamed light at %s is left as it is", mapPath.c_str(), args.GetString( "origin" ) );
 			continue;
+		}
+		const idMapEntity* bareEnt = bare.FindEntity( name );
+		if( bareEnt == NULL )
+		{
+			unnamed++;
+			modes[ mode ]--;
+			common->Warning( "relightMap: %s: light '%s' is appended by an _extra_ents patch, which a relight patch cannot address: left as it is", mapPath.c_str(), name );
+			continue;
+		}
+		for( int i = 0; i < out.GetNumKeyVals(); i++ )
+		{
+			const idKeyValue* kv = out.GetKeyVal( i );
+			const char* merged = ent->epairs.GetString( kv->GetKey() );
+			if( idStr::Cmp( merged, bareEnt->epairs.GetString( kv->GetKey() ) ) != 0 && idStr::Cmp( merged, kv->GetValue() ) != 0 )
+			{
+				overridden++;
+				common->Warning( "relightMap: %s: an _extra_ents patch sets '%s' \"%s\" on light '%s', which wins over the relight patch's \"%s\"", mapPath.c_str(), kv->GetKey().c_str(), merged, name, kv->GetValue().c_str() );
+			}
 		}
 		text += va( "// entity %d ( %s )\n{\n\"name\" \"%s\"\n", written, relightFormNames[ form ], name );
 		for( int i = 0; i < out.GetNumKeyVals(); i++ )
@@ -892,10 +981,10 @@ CONSOLE_COMMAND( relightMap, "relightMap <map> [list]: writes maps/<map>_relight
 	idStr fullPath = f->GetFullPath();
 	fileSystem->CloseFile( f );
 
-	const int texture = unnamed;
-	common->Printf( "relight map: map %s lights %d emit0 %d emit1 %d emit2 %d fog %d texture %d spot %d glare %d ambient %d already %d setShader %d\n",
+	const int texture = unnamed + counts[ RF_LEFT ];
+	common->Printf( "relight map: map %s lights %d emit0 %d emit1 %d emit2 %d fog %d texture %d spot %d glare %d ambient %d already %d setShader %d overridden %d\n",
 					mapName.c_str(), lights, modes[0], modes[1], modes[2], counts[ RF_FOG ], texture, counts[ RF_SPOT ], counts[ RF_GLARE ], counts[ RF_AMBIENT ],
-					counts[ RF_ALREADY ], setShaderNames.Num() );
+					counts[ RF_ALREADY ], setShaderNames.Num(), overridden );
 	common->Printf( "relight map: wrote %d entities to %s\n", written, fullPath.c_str() );
 }
 // TRACK J end

@@ -3970,6 +3970,14 @@ int LightEditor::Flush( const char* onlyEntity )
 	{
 		common->Warning( "LightEditor: %s exists; keys it sets override the written lights at load", extraPath.c_str() );
 	}
+	// TRACK J ( WP-J22 ): so does a relight patch while g_relight is 1
+	idStrStatic< MAX_OSPATH > relightPath = gameEdit->MapGetFileName();
+	relightPath += "_relight.map";
+	if( fileSystem->ReadFile( relightPath, NULL ) >= 0 )
+	{
+		common->Warning( "LightEditor: %s exists; at g_relight 1 the keys it sets override the written lights at load", relightPath.c_str() );
+	}
+	// TRACK J end
 
 	idFile* src = fileSystem->OpenExplicitFileRead( fileSystem->RelativePathToOSPath( qpath, "fs_basepath" ) );
 	if( src == NULL )
