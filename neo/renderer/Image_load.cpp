@@ -48,12 +48,19 @@ bool R_IntensityLightImageName( const char* name );	// BinaryImage.cpp, VB ( lig
 /*
 ===============================================================================
 
-TRACK J ( WP-J30 ): bounce light's CPU copies of an image ( RenderWorld_bounce.cpp reads them ). At each upload the smallest
+TRACK J ( WP-J30 ): bounce light's CPU copy of an image ( RenderWorld_bounce.cpp reads it ). At each upload the smallest
 level the image holds ( a DXT level only with sides that are multiples of four, at most 256 x 256 texels ) is decoded as the
 shaders sample it: the format's component mapping ( Image_NVRHI.cpp ), a YCoCg-DXT5 level as plain DXT5 and then by
-global_inc.hlsl's ConvertYCoCgToRGB, no gamma change. Its mean is kept for every image the CPU can decode ( a material's
-albedo ), and, for the usages a light's projection or falloff image has ( TD_DEFAULT, TD_LIGHT, TD_LOOKUP_TABLE_* ), the level
-box-filtered to at most 16 x 16 texels. No shader reads anything new.
+global_inc.hlsl's ConvertYCoCgToRGB held to 0 .. 1, no gamma change. Its mean is kept for every image the CPU can decode, raw
+( a PBR map's metal ) and after each texel's sRGB to linear ( a diffuse map's albedo ), and, for the usages a light's projection
+or falloff image has ( TD_DEFAULT, TD_LIGHT, TD_LOOKUP_TABLE_* ), the level box-filtered to at most 16 x 16 texels. No shader
+reads anything new.
+
+The copy is made whole and published by one release store; it is never written after. The upload runs on the main thread ( a
+level load, or the back end's SetCurrentImage ) while the front end may read on the game thread: an upload of an image that
+has a copy publishes a new one and retires the old, which the front end frees at a point where no cast runs
+( idImage::FreeRetiredBounceCopies, from R_LightSetsUpdateView ). The review of WP-J30 ( Neon 1, Carbon 1 ): the old copy was
+rewritten in place while published.
 
 ===============================================================================
 */
@@ -61,10 +68,56 @@ box-filtered to at most 16 x 16 texels. No shader reads anything new.
 static const int BOUNCE_THUMB_MAX = 16;
 static const int BOUNCE_DECODE_MAX_TEXELS = 256 * 256;
 
+struct imageBounceCopy_t
+{
+	idVec3		average;			// the texels' mean, raw
+	idVec3		averageLinear;		// the texels' mean after each one's sRGB to linear
+	int			thumbW;				// 0: no thumb ( not a light's usage )
+	int			thumbH;
+	byte		thumb[1];			// thumbW x thumbH x 3 bytes: the block is allocated to fit
+};
+
+// copies later uploads replaced, freed by the front end between its casts; the upload's and the front end's, under the lock
+static idSysMutex				bounceRetiredLock;
+static idList<const imageBounceCopy_t*, TAG_IMAGE>	bounceRetired;
+static std::atomic<int>			bounceRetiredCount { 0 };
+
+// global_inc.hlsl's sRGBToLinearRGB on one channel held to 0 .. 1, by a table ( 1,024 steps and a lerp: the decoded texels are
+// 8-bit ); the table is made once, by whichever thread uploads first ( a function-local static's initialisation is serialised )
+static bool R_BounceMakeSrgbTable( float* table )
+{
+	for( int i = 0; i <= 1024; i++ )
+	{
+		const float v = i / 1024.0f;
+		table[i] = ( v <= 0.04045f ) ? v * ( 1.0f / 12.92f ) : idMath::Pow( ( v + 0.055f ) * ( 1.0f / 1.055f ), 2.4f );
+	}
+	return true;
+}
+
+static float R_BounceSrgbToLinear( float c )
+{
+	static float table[1025];
+	static const bool made = R_BounceMakeSrgbTable( table );
+	( void )made;
+	const float x = idMath::ClampFloat( 0.0f, 1.0f, c ) * 1024.0f;
+	const int i = Min( idMath::Ftoi( x ), 1023 );
+	const float f = x - i;
+	return table[i] * ( 1.0f - f ) + table[i + 1] * f;
+}
+
 // one level's texels as the shaders sample them, RGB 0 to 1, into out ( width x height x 3 floats ); false: not decoded
 static bool R_BounceDecodeLevel( const byte* pic, int width, int height, textureFormat_t format, textureColor_t colorFormat, float* out )
 {
 	const int n = width * height;
+	if( colorFormat == CFM_GREEN_ALPHA )
+	{
+		// rgb one, green to alpha ( Image_NVRHI.cpp's swizzle ), whatever the format
+		for( int i = 0; i < n * 3; i++ )
+		{
+			out[i] = 1.0f;
+		}
+		return true;
+	}
 	switch( format )
 	{
 		case FMT_RGBA8:
@@ -109,7 +162,7 @@ static bool R_BounceDecodeLevel( const byte* pic, int width, int height, texture
 		{
 			if( ( colorFormat != CFM_DEFAULT && colorFormat != CFM_YCOCG_DXT5 ) || ( width & 3 ) != 0 || ( height & 3 ) != 0 )
 			{
-				return false;		// normal maps and the green-alpha forms carry no colour
+				return false;		// normal maps carry no colour
 			}
 			idTempArray<byte> rgba( n * 4 );
 			idDxtDecoder dxt;
@@ -127,14 +180,15 @@ static bool R_BounceDecodeLevel( const byte* pic, int width, int height, texture
 				float* o = &out[i * 3];
 				if( colorFormat == CFM_YCOCG_DXT5 )
 				{
-					// ConvertYCoCgToRGB on the sampled ( Co, Cg, scale, Y )
+					// ConvertYCoCgToRGB on the sampled ( Co, Cg, scale, Y ); its rounding can leave 0 .. 1, which no texel the shaders
+					// light can ( the reviews of WP-J30: Neon 9, Carbon 8 )
 					const float z = 1.0f / ( t[2] * ( 31.875f / 255.0f ) + 1.0f );
 					const float co = t[0] * ( 1.0f / 255.0f ) * z;
 					const float cg = t[1] * ( 1.0f / 255.0f ) * z;
 					const float y = t[3] * ( 1.0f / 255.0f );
-					o[0] = co - cg + y;
-					o[1] = cg - 0.50196078f * z + y;
-					o[2] = -co - cg + 1.00392156f * z + y;
+					o[0] = idMath::ClampFloat( 0.0f, 1.0f, co - cg + y );
+					o[1] = idMath::ClampFloat( 0.0f, 1.0f, cg - 0.50196078f * z + y );
+					o[2] = idMath::ClampFloat( 0.0f, 1.0f, -co - cg + 1.00392156f * z + y );
 				}
 				else
 				{
@@ -162,84 +216,120 @@ void idImage::BounceKeepLevel( const byte* pic, int width, int height )
 		return;
 	}
 	double sum[3] = { 0.0, 0.0, 0.0 };
+	double sumLinear[3] = { 0.0, 0.0, 0.0 };
 	for( int i = 0; i < width * height; i++ )
 	{
-		sum[0] += texels[i * 3 + 0];
-		sum[1] += texels[i * 3 + 1];
-		sum[2] += texels[i * 3 + 2];
-	}
-	const double inv = 1.0 / ( width * height );
-	bounceAverage.Set( ( float )( sum[0] * inv ), ( float )( sum[1] * inv ), ( float )( sum[2] * inv ) );
-	int known = 1;
-	if( usage == TD_DEFAULT || usage == TD_LIGHT || usage == TD_LOOKUP_TABLE_MONO || usage == TD_LOOKUP_TABLE_ALPHA ||
-			usage == TD_LOOKUP_TABLE_RGB1 || usage == TD_LOOKUP_TABLE_RGBA )
-	{
-		// box-filtered to at most 16 x 16: each thumb texel the mean of its block of the level
-		const int tw = Min( width, BOUNCE_THUMB_MAX );
-		const int th = Min( height, BOUNCE_THUMB_MAX );
-		if( bounceThumb == NULL )
+		for( int c = 0; c < 3; c++ )
 		{
-			bounceThumb = ( byte* )Mem_Alloc( BOUNCE_THUMB_MAX * BOUNCE_THUMB_MAX * 3, TAG_IMAGE );
+			sum[c] += texels[i * 3 + c];
+			sumLinear[c] += R_BounceSrgbToLinear( texels[i * 3 + c] );
 		}
-		for( int y = 0; y < th; y++ )
+	}
+	const bool lightUsage = ( usage == TD_DEFAULT || usage == TD_LIGHT || usage == TD_LOOKUP_TABLE_MONO || usage == TD_LOOKUP_TABLE_ALPHA ||
+							  usage == TD_LOOKUP_TABLE_RGB1 || usage == TD_LOOKUP_TABLE_RGBA );
+	const int tw = lightUsage ? Min( width, BOUNCE_THUMB_MAX ) : 0;
+	const int th = lightUsage ? Min( height, BOUNCE_THUMB_MAX ) : 0;
+	imageBounceCopy_t* copy = ( imageBounceCopy_t* )Mem_Alloc( sizeof( imageBounceCopy_t ) + Max( 0, tw * th * 3 - 1 ), TAG_IMAGE );
+	const double inv = 1.0 / ( width * height );
+	copy->average.Set( ( float )( sum[0] * inv ), ( float )( sum[1] * inv ), ( float )( sum[2] * inv ) );
+	copy->averageLinear.Set( ( float )( sumLinear[0] * inv ), ( float )( sumLinear[1] * inv ), ( float )( sumLinear[2] * inv ) );
+	copy->thumbW = tw;
+	copy->thumbH = th;
+	copy->thumb[0] = 0;
+	// box-filtered to at most 16 x 16: each thumb texel the mean of its block of the level
+	for( int y = 0; y < th; y++ )
+	{
+		const int y0 = y * height / th;
+		const int y1 = ( y + 1 ) * height / th;
+		for( int x = 0; x < tw; x++ )
 		{
-			const int y0 = y * height / th;
-			const int y1 = ( y + 1 ) * height / th;
-			for( int x = 0; x < tw; x++ )
+			const int x0 = x * width / tw;
+			const int x1 = ( x + 1 ) * width / tw;
+			for( int c = 0; c < 3; c++ )
 			{
-				const int x0 = x * width / tw;
-				const int x1 = ( x + 1 ) * width / tw;
-				for( int c = 0; c < 3; c++ )
+				float s = 0.0f;
+				for( int yy = y0; yy < y1; yy++ )
 				{
-					float s = 0.0f;
-					for( int yy = y0; yy < y1; yy++ )
+					for( int xx = x0; xx < x1; xx++ )
 					{
-						for( int xx = x0; xx < x1; xx++ )
-						{
-							s += texels[( yy * width + xx ) * 3 + c];
-						}
+						s += texels[( yy * width + xx ) * 3 + c];
 					}
-					s /= ( float )( ( y1 - y0 ) * ( x1 - x0 ) );
-					bounceThumb[( y * tw + x ) * 3 + c] = ( byte )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, s ) * 255.0f + 0.5f );
 				}
+				s /= ( float )( ( y1 - y0 ) * ( x1 - x0 ) );
+				copy->thumb[( y * tw + x ) * 3 + c] = ( byte )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, s ) * 255.0f + 0.5f );
 			}
 		}
-		bounceThumbW = tw;
-		bounceThumbH = th;
-		known = 2;
 	}
-	bounceKnown.store( known, std::memory_order_release );		// last: the front end reads the flag first
+	// published whole; the copy it replaces may be read by a cast now: retired, not freed
+	const imageBounceCopy_t* old = bounceCopy.exchange( copy, std::memory_order_acq_rel );
+	if( old != NULL )
+	{
+		idScopedCriticalSection lock( bounceRetiredLock );
+		bounceRetired.Append( old );
+		bounceRetiredCount.store( bounceRetired.Num(), std::memory_order_release );
+	}
+}
+
+void idImage::FreeRetiredBounceCopies()
+{
+	if( bounceRetiredCount.load( std::memory_order_acquire ) == 0 )
+	{
+		return;
+	}
+	idScopedCriticalSection lock( bounceRetiredLock );
+	for( int i = 0; i < bounceRetired.Num(); i++ )
+	{
+		Mem_Free( ( void* )bounceRetired[i] );
+	}
+	bounceRetired.Clear();
+	bounceRetiredCount.store( 0, std::memory_order_release );
 }
 
 bool idImage::GetBounceAverage( idVec3& mean ) const
 {
-	if( bounceKnown.load( std::memory_order_acquire ) == 0 )
+	const imageBounceCopy_t* copy = bounceCopy.load( std::memory_order_acquire );
+	if( copy == NULL )
 	{
 		return false;
 	}
-	mean = bounceAverage;
+	mean = copy->average;
+	return true;
+}
+
+bool idImage::GetBounceAverageLinear( idVec3& mean ) const
+{
+	const imageBounceCopy_t* copy = bounceCopy.load( std::memory_order_acquire );
+	if( copy == NULL )
+	{
+		return false;
+	}
+	mean = copy->averageLinear;
 	return true;
 }
 
 bool idImage::SampleBounceThumb( float s, float t, idVec3& rgb ) const
 {
-	if( bounceKnown.load( std::memory_order_acquire ) != 2 || bounceThumb == NULL )
+	const imageBounceCopy_t* copy = bounceCopy.load( std::memory_order_acquire );
+	if( copy == NULL || copy->thumbW <= 0 || copy->thumbH <= 0 )
 	{
 		return false;
 	}
+	const int w = copy->thumbW;
+	const int h = copy->thumbH;
+	const byte* thumb = copy->thumb;
 	// bilinear between texel centres, clamped to the edge texels ( the rays stay inside the light's own coordinates )
-	const float fx = idMath::ClampFloat( 0.0f, ( float )( bounceThumbW - 1 ), s * bounceThumbW - 0.5f );
-	const float fy = idMath::ClampFloat( 0.0f, ( float )( bounceThumbH - 1 ), t * bounceThumbH - 0.5f );
+	const float fx = idMath::ClampFloat( 0.0f, ( float )( w - 1 ), s * w - 0.5f );
+	const float fy = idMath::ClampFloat( 0.0f, ( float )( h - 1 ), t * h - 0.5f );
 	const int x0 = idMath::Ftoi( fx );
 	const int y0 = idMath::Ftoi( fy );
-	const int x1 = Min( x0 + 1, bounceThumbW - 1 );
-	const int y1 = Min( y0 + 1, bounceThumbH - 1 );
+	const int x1 = Min( x0 + 1, w - 1 );
+	const int y1 = Min( y0 + 1, h - 1 );
 	const float ax = fx - x0;
 	const float ay = fy - y0;
 	for( int c = 0; c < 3; c++ )
 	{
-		const float a = bounceThumb[( y0 * bounceThumbW + x0 ) * 3 + c] * ( 1.0f - ax ) + bounceThumb[( y0 * bounceThumbW + x1 ) * 3 + c] * ax;
-		const float b = bounceThumb[( y1 * bounceThumbW + x0 ) * 3 + c] * ( 1.0f - ax ) + bounceThumb[( y1 * bounceThumbW + x1 ) * 3 + c] * ax;
+		const float a = thumb[( y0 * w + x0 ) * 3 + c] * ( 1.0f - ax ) + thumb[( y0 * w + x1 ) * 3 + c] * ax;
+		const float b = thumb[( y1 * w + x0 ) * 3 + c] * ( 1.0f - ax ) + thumb[( y1 * w + x1 ) * 3 + c] * ax;
 		rgb[c] = ( a * ( 1.0f - ay ) + b * ay ) * ( 1.0f / 255.0f );
 	}
 	return true;
