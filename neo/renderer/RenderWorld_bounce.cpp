@@ -61,7 +61,6 @@ static const float BOUNCE_EYE_NEAR = 64.0f;			// the ranking's floor on a light'
 static const float BOUNCE_FLASHLIGHT_AT_EYE = 64.0f;	// a projected light further from the eye than this is cast from its own place
 static const float BOUNCE_MIN_COSINE = 0.05f;		// a grazing hit's patch held finite
 static const int BOUNCE_PLANE_SAMPLES = 4;			// a point light's cross-section on the hit's plane: 4 x 4 samples over its box
-static const float BOUNCE_PROBE_MOVE = 32.0f;		// the most a bake moves a probe off its lattice spot, an axis ( R_FindValidLightGridOrigin: 18 )
 
 static const char* bounceKindNames[BOUNCE_KIND_COUNT] = { "none", "flashlight", "projectile", "explosion", "fx", "muzzle" };
 
@@ -488,24 +487,186 @@ static int R_BounceSortCandidates( const void* a, const void* b )
 	return ca->lightIndex - cb->lightIndex;		// a fixed order for equal lights ( a still frame repeats )
 }
 
-// an area's probes, their places and validity packed ( x, y, z, 1 valid / 0 not ): the grid's own points carry their
-// harmonics, about 300 bytes a probe, and the gather's walk over them was a cache miss a probe. Made again when the grid's list
-// moved or changed size ( a map load, a bake )
-struct bounceProbeCache_t
+// BOUNCE_LATTICE_GATHER begin ( lanes/j/J30/tools/gather_test: these two structs and the function are compiled alone against a
+// brute-force gather )
+// an area's lattice as the gather walks it: the grid's lattice ( origin, cell size, spots an axis ), each probe's place and
+// validity packed ( x, y, z, 1 valid / 0 not: the grid's own points carry their harmonics, about 300 bytes a probe, and a walk
+// over them took a cache miss a probe ), and the farthest any valid probe lies from its lattice spot ( the bake nudges a probe
+// out of solid: R_FindValidLightGridOrigin, at most 18 units an axis ). Made again when the grid changed ( a map load, a bake )
+struct bounceLattice_t
+{
+	idVec3						origin;
+	idVec3						size;
+	int							bounds[3];
+	int							numProbes;
+	const idVec4*				probes;
+	float						maxMove;
+};
+
+// one point's span of the lattice in the walk: its place from the lattice's origin, its planes, the rest of its grown reach
+// squared on the plane being walked, its spots on the row being walked
+struct bounceSpan_t
+{
+	idVec3						rel;
+	int							zLo, zHi;
+	int							yLo, yHi;
+	float						restZ;
+	int							xLo, xHi;
+};
+
+/*
+==================
+R_BounceLatticeGather
+
+The probes of one area that its points reach: every valid probe within reach of one of the points ( its distance to the point
+under reach ), in ascending lattice order, each with the mask of the points that reach it ( bit p for point p; with more than
+BOUNCE_MASK_POINTS points every bit ), and for each point the count of probes it reaches ( reached ).
+
+The lattice is a box of spots, so a point's probes are found directly: the spots within its reach grown by the lattice's
+largest probe move, plane by plane ( z ), row by row ( y ), the span of x on each row from the sphere's chord. The rows are
+walked in ascending order for all the points at once: each point marks its probes on a row of masks ( rowMasks, indexed by x ),
+then the row's marked probes are written in x order. The output is therefore ascending with no search and no sort, and each
+probe is written once.
+
+outProbes and outMasks hold at least numProbes entries, rowMasks at least bounds[0] and all 0 ( left all 0 ), spans numPoints.
+Returns the number of probes written
+==================
+*/
+static int R_BounceLatticeGather( const bounceLattice_t& lattice, const bouncePoint_t* points, int numPoints, float reach,
+								  int* outProbes, uint64* outMasks, int* reached, uint64* rowMasks, bounceSpan_t* spans )
+{
+	const int* bounds = lattice.bounds;
+	const idVec3& size = lattice.size;
+	const idVec3 inv( 1.0f / size.x, 1.0f / size.y, 1.0f / size.z );
+	const float grown = reach + lattice.maxMove + 1.0f;		// every spot whose probe can be within reach; 1 unit of rounding room
+	const float grown2 = grown * grown;
+	const float reach2 = reach * reach;
+	const int rowStride = bounds[0];
+	const int planeStride = bounds[0] * bounds[1];
+	const idVec4* probes = lattice.probes;
+	// a span's ends: the lowest spot at or above v and the highest at or below w, in spots, held to the lattice ( truncation is
+	// floor and the + 1 a ceiling for every v the walk keeps: below 0 the low end is 0 either way, a high end below 0 an empty span )
+	int zMin = bounds[2];
+	int zMax = -1;
+	for( int p = 0; p < numPoints; p++ )
+	{
+		bounceSpan_t& s = spans[p];
+		s.rel = points[p].origin - lattice.origin;
+		reached[p] = 0;
+		const float lo = ( s.rel.z - grown ) * inv.z;
+		const float hi = ( s.rel.z + grown ) * inv.z;
+		s.zLo = ( lo <= 0.0f ) ? 0 : ( int )lo;
+		s.zHi = ( hi < 0.0f ) ? -1 : Min( bounds[2] - 1, ( int )hi + 1 );
+		if( s.zLo <= s.zHi )
+		{
+			zMin = Min( zMin, s.zLo );
+			zMax = Max( zMax, s.zHi );
+		}
+	}
+	int written = 0;
+	for( int z = zMin; z <= zMax; z++ )
+	{
+		// the points whose grown sphere crosses this plane, and their rows on it
+		int yMin = bounds[1];
+		int yMax = -1;
+		for( int p = 0; p < numPoints; p++ )
+		{
+			bounceSpan_t& s = spans[p];
+			s.yLo = 0;
+			s.yHi = -1;
+			if( z < s.zLo || z > s.zHi )
+			{
+				continue;
+			}
+			const float dz = z * size.z - s.rel.z;
+			s.restZ = grown2 - dz * dz;
+			if( s.restZ < 0.0f )
+			{
+				continue;
+			}
+			const float ry = idMath::Sqrt( s.restZ );
+			const float lo = ( s.rel.y - ry ) * inv.y;
+			const float hi = ( s.rel.y + ry ) * inv.y;
+			s.yLo = ( lo <= 0.0f ) ? 0 : ( int )lo;
+			s.yHi = ( hi < 0.0f ) ? -1 : Min( bounds[1] - 1, ( int )hi + 1 );
+			if( s.yLo <= s.yHi )
+			{
+				yMin = Min( yMin, s.yLo );
+				yMax = Max( yMax, s.yHi );
+			}
+		}
+		for( int y = yMin; y <= yMax; y++ )
+		{
+			const int rowBase = y * rowStride + z * planeStride;
+			int xMin = bounds[0];
+			int xMax = -1;
+			for( int p = 0; p < numPoints; p++ )
+			{
+				bounceSpan_t& s = spans[p];
+				if( y < s.yLo || y > s.yHi )
+				{
+					continue;
+				}
+				const float dy = y * size.y - s.rel.y;
+				const float restY = s.restZ - dy * dy;
+				if( restY < 0.0f )
+				{
+					continue;
+				}
+				const float rx = idMath::Sqrt( restY );
+				const float lo = ( s.rel.x - rx ) * inv.x;
+				const float hi = ( s.rel.x + rx ) * inv.x;
+				const int xLo = ( lo <= 0.0f ) ? 0 : ( int )lo;
+				const int xHi = ( hi < 0.0f ) ? -1 : Min( Min( bounds[0] - 1, ( int )hi + 1 ), lattice.numProbes - 1 - rowBase );
+				if( xLo > xHi )
+				{
+					continue;
+				}
+				xMin = Min( xMin, xLo );
+				xMax = Max( xMax, xHi );
+				// this point's probes on the row: valid and within reach ( branch-free: the row is short and mixed )
+				const idVec3& at = points[p].origin;
+				const uint64 bit = ( numPoints <= BOUNCE_MASK_POINTS ) ? ( ( uint64 )1 << p ) : ~( uint64 )0;
+				int count = 0;
+				for( int x = xLo; x <= xHi; x++ )
+				{
+					const idVec4& gp = probes[rowBase + x];
+					const float ex = gp.x - at.x;
+					const float ey = gp.y - at.y;
+					const float ez = gp.z - at.z;
+					const bool in = ( gp.w != 0.0f ) & ( ex * ex + ey * ey + ez * ez < reach2 );
+					rowMasks[x] |= in ? bit : 0;
+					count += in ? 1 : 0;
+				}
+				reached[p] += count;
+			}
+			for( int x = xMin; x <= xMax; x++ )
+			{
+				if( rowMasks[x] != 0 )
+				{
+					outProbes[written] = rowBase + x;
+					outMasks[written] = rowMasks[x];
+					written++;
+					rowMasks[x] = 0;
+				}
+			}
+		}
+	}
+	return written;
+}
+// BOUNCE_LATTICE_GATHER end
+
+// the lattice of an area's grid, its packed probes made once ( the front end's alone: serial ), again when the grid changed
+struct bounceLatticeCache_t
 {
 	const lightGridPoint_t*		source;
-	int							num;
+	bounceLattice_t				lattice;
 	idList<idVec4, TAG_RENDER>	probes;
 };
 
-static int R_BounceSortProbes( const void* a, const void* b )
+static const bounceLattice_t& R_BounceAreaLattice( const LightGrid& grid, int area )
 {
-	return *( const int* )a - *( const int* )b;
-}
-
-static const idVec4* R_BounceAreaProbes( const LightGrid& grid, int area )
-{
-	static idList<bounceProbeCache_t, TAG_RENDER> caches;		// the front end's alone ( serial ), by area
+	static idList<bounceLatticeCache_t, TAG_RENDER> caches;
 	if( caches.Num() <= area )
 	{
 		const int old = caches.Num();
@@ -513,22 +674,43 @@ static const idVec4* R_BounceAreaProbes( const LightGrid& grid, int area )
 		for( int i = old; i < caches.Num(); i++ )
 		{
 			caches[i].source = NULL;
-			caches[i].num = 0;
+			caches[i].lattice.numProbes = -1;
 		}
 	}
-	bounceProbeCache_t& c = caches[area];
-	if( c.source != grid.lightGridPoints.Ptr() || c.num != grid.lightGridPoints.Num() )
+	bounceLatticeCache_t& c = caches[area];
+	bounceLattice_t& l = c.lattice;
+	if( c.source != grid.lightGridPoints.Ptr() || l.numProbes != grid.lightGridPoints.Num() || l.origin != grid.lightGridOrigin || l.size != grid.lightGridSize ||
+			l.bounds[0] != grid.lightGridBounds[0] || l.bounds[1] != grid.lightGridBounds[1] || l.bounds[2] != grid.lightGridBounds[2] )
 	{
 		c.source = grid.lightGridPoints.Ptr();
-		c.num = grid.lightGridPoints.Num();
-		c.probes.SetNum( c.num );
-		for( int i = 0; i < c.num; i++ )
+		l.origin = grid.lightGridOrigin;
+		l.size = grid.lightGridSize;
+		for( int k = 0; k < 3; k++ )
+		{
+			l.bounds[k] = grid.lightGridBounds[k];
+		}
+		l.numProbes = grid.lightGridPoints.Num();
+		l.maxMove = 0.0f;
+		c.probes.SetNum( l.numProbes );
+		const int rowStride = Max( 1, l.bounds[0] );
+		const int planeStride = Max( 1, l.bounds[0] * l.bounds[1] );
+		for( int i = 0; i < l.numProbes; i++ )
 		{
 			const lightGridPoint_t& gp = grid.lightGridPoints[i];
 			c.probes[i].Set( gp.origin.x, gp.origin.y, gp.origin.z, gp.valid ? 1.0f : 0.0f );
+			if( gp.valid )
+			{
+				// the probe's lattice spot, as CalculateLightGridPointPositions places it before a nudge
+				const int x = i % rowStride;
+				const int y = ( i / rowStride ) % Max( 1, l.bounds[1] );
+				const int z = i / planeStride;
+				const idVec3 spot = l.origin + idVec3( x * l.size[0], y * l.size[1], z * l.size[2] );
+				l.maxMove = Max( l.maxMove, ( gp.origin - spot ).Length() );
+			}
 		}
 	}
-	return c.probes.Ptr();
+	l.probes = c.probes.Ptr();		// the list may have moved when caches grew ( its elements are copied )
+	return l;
 }
 
 /*
@@ -536,8 +718,7 @@ static const idVec4* R_BounceAreaProbes( const LightGrid& grid, int area )
 R_BounceGather
 
 The frame's points in frame memory, grouped by the area each lies in, and for each area its valid probes within the reach of one
-of its points ( the area's lattice searched in the box of the reach plus a cell, for probes the bake moved; each probe once;
-ascending ), each with the mask of the area's points that reach it
+of its points ( R_BounceLatticeGather: each probe once, ascending ), each with the mask of the area's points that reach it
 ==================
 */
 static bounceFrame_t* R_BounceGather( idRenderWorldLocal* world, bounceRecord_t& rec )
@@ -564,13 +745,12 @@ static bounceFrame_t* R_BounceGather( idRenderWorldLocal* world, bounceRecord_t&
 	bouncePoint_t* points = ( bouncePoint_t* )R_FrameAlloc( numPoints * sizeof( bouncePoint_t ), FRAME_ALLOC_DRAW_COMMAND );
 	bounceArea_t* areas = ( bounceArea_t* )R_FrameAlloc( numPoints * sizeof( bounceArea_t ), FRAME_ALLOC_DRAW_COMMAND );
 	const float reach = r_bounceReach.GetFloat();
-	// the front end's alone ( serial ): a probe's slot in this area's list, by the area pass that set it
-	static idList<int, TAG_RENDER> slotPass;
-	static idList<int, TAG_RENDER> slot;
-	static int pass = 0;
+	// the front end's alone ( serial ): the gather's output and working rows, grown to the largest area met
 	static idList<int, TAG_RENDER> found;
-	static idList<uint64, TAG_RENDER> foundMask;
-	static idList<int, TAG_RENDER> order;
+	static idList<uint64, TAG_RENDER> foundMasks;
+	static idList<uint64, TAG_RENDER> rowMasks;
+	static idList<bounceSpan_t, TAG_RENDER> spans;
+	static idList<int, TAG_RENDER> reached;
 	int numAreas = 0;
 	for( int i = 0; i < numPoints; )
 	{
@@ -581,111 +761,42 @@ static bounceFrame_t* R_BounceGather( idRenderWorldLocal* world, bounceRecord_t&
 			points[end] = rec.points[end].point;
 			end++;
 		}
-		const LightGrid& grid = world->portalAreas[a].lightGrid;
-		const int numProbes = grid.lightGridPoints.Num();
-		const idVec4* packed = R_BounceAreaProbes( grid, a );
-		if( slotPass.Num() < numProbes )
+		const bounceLattice_t& lattice = R_BounceAreaLattice( world->portalAreas[a].lightGrid, a );
+		if( found.Num() < lattice.numProbes )
 		{
-			const int old = slotPass.Num();
-			slotPass.SetNum( numProbes );
-			slot.SetNum( numProbes );
-			for( int k = old; k < numProbes; k++ )
+			found.SetNum( lattice.numProbes );
+			foundMasks.SetNum( lattice.numProbes );
+		}
+		if( rowMasks.Num() < lattice.bounds[0] )
+		{
+			const int old = rowMasks.Num();
+			rowMasks.SetNum( lattice.bounds[0] );
+			for( int k = old; k < rowMasks.Num(); k++ )
 			{
-				slotPass[k] = 0;
+				rowMasks[k] = 0;
 			}
 		}
-		pass++;
-		found.SetNum( 0 );
-		foundMask.SetNum( 0 );
-		const int* bounds = grid.lightGridBounds;
+		if( spans.Num() < end - i )
+		{
+			spans.SetNum( end - i );
+			reached.SetNum( end - i );
+		}
+		const int numFound = R_BounceLatticeGather( lattice, points + i, end - i, reach, found.Ptr(), foundMasks.Ptr(), reached.Ptr(), rowMasks.Ptr(), spans.Ptr() );
 		for( int p = i; p < end; p++ )
 		{
-			const idVec3& at = points[p].origin;
-			const uint64 bit = ( end - i <= BOUNCE_MASK_POINTS ) ? ( ( uint64 )1 << ( p - i ) ) : ~( uint64 )0;
-			// the lattice spots within the reach grown by the most a bake moves a probe off its spot ( R_FindValidLightGridOrigin:
-			// 18 units an axis, 32 taken ), row by row inside that sphere ( about half the box's spots )
-			const idVec3 rel = at - grid.lightGridOrigin;
-			const float grown = reach + BOUNCE_PROBE_MOVE * 1.7320508f;
-			const float grown2 = grown * grown;
-			const idVec3& size = grid.lightGridSize;
-			const int zLo = Max( 0, ( int )idMath::Floor( ( rel.z - grown ) / size.z ) );
-			const int zHi = Min( bounds[2] - 1, ( int )idMath::Ceil( ( rel.z + grown ) / size.z ) );
-			int reached = 0;
-			for( int z = zLo; z <= zHi; z++ )
-			{
-				const float dz = z * size.z - rel.z;
-				const float restZ = grown2 - dz * dz;
-				if( restZ < 0.0f )
-				{
-					continue;
-				}
-				const float ry = idMath::Sqrt( restZ );
-				const int yLo = Max( 0, ( int )idMath::Floor( ( rel.y - ry ) / size.y ) );
-				const int yHi = Min( bounds[1] - 1, ( int )idMath::Ceil( ( rel.y + ry ) / size.y ) );
-				for( int y = yLo; y <= yHi; y++ )
-				{
-					const float dy = y * size.y - rel.y;
-					const float restY = restZ - dy * dy;
-					if( restY < 0.0f )
-					{
-						continue;
-					}
-					const float rx = idMath::Sqrt( restY );
-					const int xLo = Max( 0, ( int )idMath::Floor( ( rel.x - rx ) / size.x ) );
-					const int xHi = Min( bounds[0] - 1, ( int )idMath::Ceil( ( rel.x + rx ) / size.x ) );
-					for( int x = xLo; x <= xHi; x++ )
-					{
-						const int probe = x + y * bounds[0] + z * bounds[0] * bounds[1];
-						if( probe >= numProbes )
-						{
-							continue;
-						}
-						const idVec4& gp = packed[probe];
-						const float dx = gp.x - at.x;
-						const float dy = gp.y - at.y;
-						const float dz = gp.z - at.z;
-						if( gp.w == 0.0f || dx * dx + dy * dy + dz * dz >= reach * reach )
-						{
-							continue;
-						}
-						reached++;
-						if( slotPass[probe] != pass )
-						{
-							slotPass[probe] = pass;
-							slot[probe] = found.Append( probe );
-							foundMask.Append( 0 );
-						}
-						foundMask[slot[probe]] |= bit;
-					}
-				}
-			}
-			rec.points[p].probes = reached;
+			rec.points[p].probes = reached[p - i];
 		}
-		// ascending probes, their masks with them: the found list sorted ( each point appends in lattice order, the points
-		// interleave: an insertion sort of two hundred probes took 20 us )
-		order.SetNum( found.Num() );
-		for( int k = 0; k < found.Num(); k++ )
-		{
-			order[k] = found[k];
-		}
-		if( order.Num() > 1 )
-		{
-			qsort( order.Ptr(), order.Num(), sizeof( int ), R_BounceSortProbes );
-		}
-		int* probes = ( int* )R_FrameAlloc( Max( 1, found.Num() ) * sizeof( int ), FRAME_ALLOC_DRAW_COMMAND );
-		uint64* masks = ( uint64* )R_FrameAlloc( Max( 1, found.Num() ) * sizeof( uint64 ), FRAME_ALLOC_DRAW_COMMAND );
-		for( int k = 0; k < order.Num(); k++ )
-		{
-			probes[k] = order[k];
-			masks[k] = foundMask[slot[order[k]]];		// slot[] still names each found probe's place in found / foundMask
-		}
+		int* probes = ( int* )R_FrameAlloc( Max( 1, numFound ) * sizeof( int ), FRAME_ALLOC_DRAW_COMMAND );
+		uint64* masks = ( uint64* )R_FrameAlloc( Max( 1, numFound ) * sizeof( uint64 ), FRAME_ALLOC_DRAW_COMMAND );
+		memcpy( probes, found.Ptr(), numFound * sizeof( int ) );
+		memcpy( masks, foundMasks.Ptr(), numFound * sizeof( uint64 ) );
 		bounceArea_t& ba = areas[numAreas++];
 		ba.areaNum = a;
 		ba.firstPoint = i;
 		ba.numPoints = end - i;
 		ba.probes = probes;
 		ba.masks = masks;
-		ba.numProbes = found.Num();
+		ba.numProbes = numFound;
 		i = end;
 	}
 	frame->points = points;
