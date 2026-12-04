@@ -250,7 +250,7 @@ static void SplitAirLeaf_r( idBrushBSPNode* node, int added, airSplitWork_t& wor
 	plane.Zero();
 	plane[axis] = 1.0f;
 	plane.SetDist( dist );
-	if( !node->Split( plane, -1 ) )
+	if( !node->Split( plane, -1, aasCutSources ? aasCutSources->Add( AASCUT_AIR, -1, -1, plane ) : -1 ) )	//puncho - Phase 2C H3: an air split's source
 	{
 		work.stopsNoPlane++;
 		return;

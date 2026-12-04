@@ -1909,6 +1909,19 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 		}
 	}
 
+	//puncho start - Phase 2C H3: each entity and primitive keeps its place in the file as the editor numbers it
+	// (sinkbroom's "// entity N" / "// brush M"), before removeEntities, the func_group move and the terrain fold change
+	// the lists
+	for( i = 0; i < entities.Num(); i++ )
+	{
+		entities[i]->fileNumber = i;
+		for( j = 0; j < entities[i]->GetNumPrimitives(); j++ )
+		{
+			entities[i]->GetPrimitive( j )->SetFileNumbers( i, j );
+		}
+	}
+	//puncho end
+
 	SetGeometryCRC();
 
 	// if the map has a worldspawn

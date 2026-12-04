@@ -113,6 +113,16 @@ public:
 		dplane = p;
 	}
 	//puncho end
+	//puncho start - Phase 2C H3: the cut source of the side (idAASCutSources), -1 = none; copies and splits keep it
+	int						GetCutSource() const
+	{
+		return cutSource;
+	}
+	void					SetCutSource( int source )
+	{
+		cutSource = source;
+	}
+	//puncho end
 
 private:
 	int						flags;
@@ -120,6 +130,7 @@ private:
 	idPlane					plane;
 	idDPlane				dplane;		//puncho - Phase 2C P2.2: plane widened, or made or moved in double
 	idWinding* 				winding;
+	int						cutSource;	//puncho - Phase 2C H3
 };
 
 
@@ -210,6 +221,8 @@ public:
 	{
 		return next;
 	}
+	//puncho - Phase 2C H3 (F4): the brush in a message, as the mapper finds it (see Brush.cpp)
+	const char* 			EditorName() const;
 
 private:
 	mutable idBrush* 		next;				// next brush in list
@@ -333,5 +346,170 @@ private:
 	idStr					texture;
 	int						brushCount;
 };
+
+
+//===============================================================
+//
+//	idAASCutSources ( puncho - Phase 2C H3, "why is this AAS edge here" )
+//
+//	The source of every plane the AAS compiler cuts on: a map primitive's side, a bevel, the BSP's grid or midsplit, a
+//	gravity, ledge or air split cut, the outer bounds. A brush side carries its source through copies, splits and
+//	merges; a BSP node takes the source of its split, a portal its node's, a face its portal's, and each floor edge the
+//	source of the area's other face along it (AASBuild_vis.cpp). Where the sides of several map primitives lie on a
+//	split's plane the node keeps them as a group, and a face takes the one it stands against. Only built while the
+//	compiler writes the AAS visualizer's overlay (aas_visFile); aasCutSources is NULL otherwise and nothing is recorded.
+//
+//===============================================================
+
+// the core's numbers ( AasVis.h: aasvis::CutKind, PrimType, CUT_FLAG_*; AASBuild_vis.cpp asserts they agree )
+enum
+{
+	AASCUT_UNKNOWN, AASCUT_SIDE, AASCUT_BEVEL, AASCUT_PATCH, AASCUT_TERRAIN, AASCUT_GRID, AASCUT_MIDSPLIT, AASCUT_GRAVITY,
+	AASCUT_LEDGE, AASCUT_AIR, AASCUT_BOUNDS, AASCUT_NUM_KINDS
+};
+enum { AASCUTPRIM_BRUSH, AASCUTPRIM_PATCH, AASCUTPRIM_TERRAIN };
+#define AASCUT_FLAG_SHARED			1
+#define AASCUT_FLAG_OPEN			2
+
+// how the compile placed a primitive: the file's coordinates less parseOrigin (the entity origin the parser took off),
+// turned by axis and moved by origin
+typedef struct aasCutXform_s
+{
+	idVec3					parseOrigin;
+	idVec3					origin;
+	idMat3					axis;
+	bool					rotated;
+} aasCutXform_t;
+
+typedef struct aasCutPrim_s
+{
+	int						type;			// AASCUTPRIM_*
+	int						entity;			// the editor's numbers: idMapPrimitive::GetFileEntity, GetFilePrimitive; -1 = none
+	int						brush;
+	int						sides;			// as written ( a patch: 0 )
+	idBounds				bounds;			// the file's coordinates
+	idVec3					centroid;		// the mean of its distinct vertices, the file's coordinates ( aasvis::PointCentroid )
+	int						xform;			// into idAASCutSources::xforms
+	int						firstSource;	// its sides' sources follow AddPrim in the file's order ( a brush, terrain )
+} aasCutPrim_t;
+
+typedef struct aasCutSource_s
+{
+	int						kind;			// AASCUT_*
+	int						flags;			// AASCUT_FLAG_*
+	int						prim;			// into idAASCutSources::prims, -1 = none
+	int						side;			// the side in the file's order, -1 = none
+	idPlane					plane;			// what the core's Cut holds for the kind ( a side's: the file's coordinates )
+} aasCutSource_t;
+
+// one side of a map primitive on a split's plane, as the node held it
+typedef struct aasCutCandidate_s
+{
+	int						source;
+	idPlane					plane;			// the side's plane in the node ( expanded ), its normal out of the brush
+	idWinding* 				winding;
+	idBounds				bounds;
+} aasCutCandidate_t;
+
+// a map side that idBrush::TryMerge folded into another's coplanar side, before the expansion ( world coordinates )
+typedef struct aasCutMergePart_s
+{
+	int						source;
+	idPlane					plane;
+	idWinding* 				winding;
+	int						next;			// the next part of the same merged side, -1 = last
+} aasCutMergePart_t;
+
+// a bevel of a brush idBrushList::Merge joined from several map primitives: one bevel side stands for the whole joined
+// shape, so each floor edge on it names the member standing at the edge ( ResolveBevel )
+typedef struct aasCutBevel_s
+{
+	idPlane					plane;			// the bevel, world coordinates, before the box expansion
+	int						first;			// into idAASCutSources::bevelMembers and bevelRecords
+	int						num;
+} aasCutBevel_t;
+
+typedef struct aasCutGroup_s
+{
+	int						first;			// into idAASCutSources::candidates
+	int						num;
+	int						open;			// the source a face in open space takes ( the split's own )
+	int						flags;			// AASCUT_FLAG_SHARED when the candidates come from several primitives
+} aasCutGroup_t;
+
+// a node's, a portal's or a face's source: >= 0 a source, -1 none, <= -2 the group -2 - value
+#define AASCUT_GROUP( value )		( -2 - ( value ) )
+
+class idAASCutSources
+{
+public:
+	idAASCutSources();
+	~idAASCutSources();
+
+	int						AddXform( const idVec3& parseOrigin, const idVec3& origin, const idMat3& axis );
+	int						AddPrim( int type, int entity, int brush, int sides, const idBounds& fileBounds, const idVec3& fileCentroid, int xform );
+	int						Add( int kind, int prim, int side, const idPlane& plane, int flags = 0 );
+	// the plane of a world plane in the primitive's file coordinates
+	idPlane					FilePlane( int prim, const idPlane& worldPlane ) const;
+	// a BSP split on planeNum that FindSplitter took from chosen: the sides on the plane give the source
+	int						BrushSplit( const idBrushList& brushes, int planeNum, const idBrushSide* chosen );
+	// a grid or midsplit cut ( source ): the sides on its plane, if any, give a wall its source
+	int						GridSplit( const idBrushList& brushes, const idPlane& plane, int source );
+	// the source of a gravity cut at the rim of the floor whose source is floor ( one record a floor side; floor -1: the
+	// cut's own, one record for all, no primitive, no plane )
+	int						Gravity( int floor );
+	// the source a face of the value gives at the point, as Resolve, ResolveMerged and ResolveBevel give it, with no count
+	int						Pick( int value, const idVec3& point, const idVec3& towardArea, const idBounds& box, bool open = false );
+	// the source and flags a face of the value gives at a point of its edge; towardArea: the face's normal into the area
+	int						Resolve( int value, const idVec3& point, const idVec3& towardArea, bool open, int& flags, bool count = true );
+	// idBrush::TryMerge keeps kept for itself and other, coplanar: both sources stay, with their windings
+	void					MergeSides( const idBrushSide* kept, const idBrushSide* other );
+	// a source whose side took in others ( MergeSides ): the one whose side holds the point of the expanded plane
+	int						ResolveMerged( int source, const idVec3& point, const idBounds& box, bool count = true );
+	// the map primitives a brush's sides come from ( its own and the parts MergeSides kept ), once each
+	void					MergedMembers( const idList<idBrushSide*>& sides, idList<int>& members ) const;
+	// a bevel record of a brush joined from several members ( two or more ): ResolveBevel may name another member
+	void					BevelMembers( int record, const idPlane& worldPlane, const idList<int>& members );
+	// a bevel of a joined brush: the bevel of the member whose expanded side planes hold the point ( the own first )
+	int						ResolveBevel( int source, const idVec3& point, const idBounds& box, bool count = true );
+	// how far the point lies outside the primitive's side planes moved out by the box ( 0 inside; 1e29: no planes )
+	float					PrimDistance( int prim, const idVec3& point, const idBounds& box ) const;
+	// the distance from p to the winding on plane: 0 ( the plane's distance ) inside it, else to its nearest edge
+	static float			WindingDistance( const idWinding& w, const idPlane& plane, const idVec3& p );
+
+	idList<aasCutXform_t>	xforms;
+	idList<aasCutPrim_t>	prims;
+	idList<aasCutSource_t>	sources;
+	idList<aasCutGroup_t>	groups;
+	idList<aasCutCandidate_t> candidates;
+	idList<aasCutMergePart_t> mergeParts;
+	idList<int>				mergeFirst;				// per source: its first merge part, -1 = none
+	idList<int>				gravityOf;				// per floor source: its gravity cut record, -1 = none yet
+	idList<aasCutBevel_t>	bevels;
+	idList<int>				bevelMembers;			// per bevel: its members' prims
+	idList<int>				bevelRecords;			// parallel: that member's bevel record, -1 = none yet
+	idList<int>				bevelOf;				// per source: its bevel of a joined brush, -1 = none
+
+	// counts for the log
+	int						numBrushSplits;
+	int						numSharedSplits;		// brush splits whose plane held sides of several primitives
+	int						numGridGroups;			// grid or midsplit cuts on a plane sides of the node lie on
+	int						numResolved;			// group look-ups ( floor edges whose face had a group )
+	int						numResolvedOther;		// of those, a side other than the split's own
+	int						numMerged;				// sides TryMerge folded into others
+	int						numResolvedMerged;		// floor edges whose side took in others ( ResolveMerged )
+	int						numResolvedMergedOther;	// of those, another part than the side's own
+	int						numBevelGroups;			// bevels of brushes joined from several members
+	int						numResolvedBevel;		// floor edges on such a bevel ( ResolveBevel )
+	int						numResolvedBevelOther;	// of those, another member than the bevel's own
+	int						numLedgeFloor;			// ledges whose side names no primitive: named by their floor
+
+private:
+	int						lastXform;
+	int						gravitySource;
+	int						FromCandidates( int first, int open, bool alwaysGroup );
+};
+
+extern idAASCutSources* aasCutSources;	// NULL: no cut sources recorded ( Brush.cpp )
 
 #endif /* !__BRUSH_H__ */

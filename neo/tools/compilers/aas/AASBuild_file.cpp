@@ -318,6 +318,13 @@ bool idAASBuild::GetFaceForPortal( idBrushBSPPortal* portal, int side, int* face
 	{
 		*faceNum = file->faces.Num();
 	}
+	//puncho start - Phase 2C H3: the face keeps its portal's cut source ( AASBuild_vis.cpp, CaptureCutSources )
+	if( aasCutSources )
+	{
+		faceCutSource.AssureSize( file->faces.Num() + 1, -1 );
+		faceCutSource[file->faces.Num()] = portal->GetCutSource();
+	}
+	//puncho end
 	file->faces.Append( face );
 
 	return true;

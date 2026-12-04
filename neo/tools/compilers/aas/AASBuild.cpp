@@ -47,6 +47,8 @@ static void RouterFilesAfterAAS( const idStr& mapName, const char* aasType );
 
 #define BFL_PATCH		0x1000
 
+extern idCVar aas_visFile;	//puncho - Phase 2C H3: AASBuild_vis.cpp; the cut sources are recorded only for its overlay
+
 //===============================================================
 //
 //	idAASBuild
@@ -68,6 +70,12 @@ idAASBuild::idAASBuild()
 	numLedgeSubdivisions = 0;
 	ledgeMap = NULL;
 	forceSolidContents = false;	//puncho - Phase 2C H12
+	//puncho start - Phase 2C H3
+	brushMapFile = NULL;
+	cutTerrain = false;
+	visCuts = NULL;
+	faceCutSource.SetGranularity( 65536 );	// grown a face at a time in StoreFile
+	//puncho end
 }
 
 /*
@@ -103,6 +111,7 @@ void idAASBuild::Shutdown()
 		delete ledgeMap;
 		ledgeMap = NULL;
 	}
+	FreeCutSources();	//puncho - Phase 2C H3
 }
 
 /*
@@ -453,13 +462,39 @@ idBrushList idAASBuild::AddBrushesForMapBrush( const idMapBrush* mapBrush, const
 
 	if( !brush->FromSides( sideList ) )
 	{
-		common->Warning( "brush primitive %d on entity %d is degenerate", primitiveNum, entityNum );
+		//puncho - Phase 2C H3 (F4): the editor's numbers (and the entity's name)
+		common->Warning( "brush primitive %d on entity %d%s is degenerate", primitiveNum, entityNum, EditorEntityName( entityNum ).c_str() );
 		delete brush;
 		return brushList;
 	}
 
 	brush->SetEntityNum( entityNum );
 	brush->SetPrimitiveNum( primitiveNum );
+	//puncho start - Phase 2C H3: the cut sources of the brush's sides, side i the map's side i; the primitive and the
+	// planes in the file's coordinates (the brush is still at them, less the origin the parser took off)
+	if( aasCutSources )
+	{
+		const idVec3 parseOrigin = mapBrush->GetNumSides() > 0 ? mapBrush->GetSide( 0 )->GetOrigin() : vec3_origin;
+		const idBounds fileBounds( brush->GetBounds()[0] + parseOrigin, brush->GetBounds()[1] + parseOrigin );
+		idList<idVec3> corners;	// the corners of its sides' polygons, for the centroid
+		for( i = 0; i < brush->GetNumSides(); i++ )
+		{
+			const idWinding* w = brush->GetSide( i )->GetWinding();
+			for( int j = 0; w && j < w->GetNumPoints(); j++ )
+			{
+				corners.Append( ( *w )[j].ToVec3() + parseOrigin );
+			}
+		}
+		const int prim = aasCutSources->AddPrim( cutTerrain ? AASCUTPRIM_TERRAIN : AASCUTPRIM_BRUSH, entityNum, primitiveNum, mapBrush->GetNumSides(),
+							 fileBounds, CutCentroid( corners ), aasCutSources->AddXform( parseOrigin, origin, axis ) );
+		for( i = 0; i < brush->GetNumSides(); i++ )
+		{
+			idPlane filePlane = brush->GetSide( i )->GetPlane();
+			filePlane.TranslateSelf( parseOrigin );
+			brush->GetSide( i )->SetCutSource( aasCutSources->Add( cutTerrain ? AASCUT_TERRAIN : AASCUT_SIDE, prim, i, filePlane ) );
+		}
+	}
+	//puncho end
 	brush->Transform( origin, axis );
 	brushList.AddToTail( brush );
 
@@ -475,6 +510,7 @@ idBrushList idAASBuild::AddBrushesForMapPolygonMesh( const MapPolygonMesh* mapMe
 {
 	int contents = 0;
 	int validBrushes = 0;
+	int prim = -1;	//puncho - Phase 2C H3
 
 	idFixedWinding w;
 	idPlane plane;
@@ -520,6 +556,21 @@ idBrushList idAASBuild::AddBrushesForMapPolygonMesh( const MapPolygonMesh* mapMe
 				brush->SetEntityNum( entityNum );
 				brush->SetPrimitiveNum( primitiveNum );
 				brush->SetFlag( BFL_PATCH );
+				//puncho start - Phase 2C H3: one primitive for the mesh, every piece's sides its sources
+				if( aasCutSources && prim < 0 )
+				{
+					idBounds meshBounds;
+					meshBounds.Clear();
+					idList<idVec3> points;
+					for( int v = 0; v < verts.Num(); v++ )
+					{
+						meshBounds.AddPoint( verts[v].xyz );
+						points.Append( verts[v].xyz );
+					}
+					prim = aasCutSources->AddPrim( AASCUTPRIM_PATCH, entityNum, primitiveNum, 0, meshBounds, CutCentroid( points ), aasCutSources->AddXform( vec3_origin, origin, axis ) );
+				}
+				SetPieceCutSources( brush, prim );
+				//puncho end
 				brush->Transform( origin, axis );
 				brushList.AddToTail( brush );
 				validBrushes++;
@@ -533,7 +584,8 @@ idBrushList idAASBuild::AddBrushesForMapPolygonMesh( const MapPolygonMesh* mapMe
 
 	if( !validBrushes )
 	{
-		common->Warning( "map polygon primitive %d on entity %d is completely degenerate", primitiveNum, entityNum );
+		//puncho - Phase 2C H3 (F4)
+		common->Warning( "map polygon primitive %d on entity %d%s is completely degenerate", primitiveNum, entityNum, EditorEntityName( entityNum ).c_str() );
 	}
 
 	return brushList;
@@ -565,6 +617,23 @@ idBrushList idAASBuild::AddBrushesForMapPatch( const idMapPatch* mapPatch, const
 	}
 
 	mesh = idSurface_Patch( *mapPatch );
+
+	//puncho start - Phase 2C H3: the patch as one primitive (bounds of its control points, which the parser leaves in the
+	// file's coordinates); every piece's sides its sources
+	int prim = -1;
+	if( aasCutSources )
+	{
+		idBounds patchBounds;
+		patchBounds.Clear();
+		idList<idVec3> points;
+		for( i = 0; i < mapPatch->GetNumVertices(); i++ )
+		{
+			patchBounds.AddPoint( ( *mapPatch )[i].xyz );
+			points.Append( ( *mapPatch )[i].xyz );
+		}
+		prim = aasCutSources->AddPrim( AASCUTPRIM_PATCH, entityNum, primitiveNum, 0, patchBounds, CutCentroid( points ), aasCutSources->AddXform( vec3_origin, origin, axis ) );
+	}
+	//puncho end
 
 	// if the patch has an explicit number of subdivisions use it to avoid cracks
 	if( mapPatch->GetExplicitlySubdivided() )
@@ -611,6 +680,7 @@ idBrushList idAASBuild::AddBrushesForMapPatch( const idMapPatch* mapPatch, const
 						brush->SetEntityNum( entityNum );
 						brush->SetPrimitiveNum( primitiveNum );
 						brush->SetFlag( BFL_PATCH );
+						SetPieceCutSources( brush, prim );	//puncho - Phase 2C H3
 						brush->Transform( origin, axis );
 						brushList.AddToTail( brush );
 						validBrushes++;
@@ -636,6 +706,7 @@ idBrushList idAASBuild::AddBrushesForMapPatch( const idMapPatch* mapPatch, const
 						brush->SetEntityNum( entityNum );
 						brush->SetPrimitiveNum( primitiveNum );
 						brush->SetFlag( BFL_PATCH );
+						SetPieceCutSources( brush, prim );	//puncho - Phase 2C H3
 						brush->Transform( origin, axis );
 						brushList.AddToTail( brush );
 						validBrushes++;
@@ -666,6 +737,7 @@ idBrushList idAASBuild::AddBrushesForMapPatch( const idMapPatch* mapPatch, const
 					brush->SetEntityNum( entityNum );
 					brush->SetPrimitiveNum( primitiveNum );
 					brush->SetFlag( BFL_PATCH );
+					SetPieceCutSources( brush, prim );	//puncho - Phase 2C H3
 					brush->Transform( origin, axis );
 					brushList.AddToTail( brush );
 					validBrushes++;
@@ -680,7 +752,8 @@ idBrushList idAASBuild::AddBrushesForMapPatch( const idMapPatch* mapPatch, const
 
 	if( !validBrushes )
 	{
-		common->Warning( "patch primitive %d on entity %d is completely degenerate", primitiveNum, entityNum );
+		//puncho - Phase 2C H3 (F4)
+		common->Warning( "patch primitive %d on entity %d%s is completely degenerate", primitiveNum, entityNum, EditorEntityName( entityNum ).c_str() );
 	}
 
 	return brushList;
@@ -727,28 +800,87 @@ idBrushList idAASBuild::AddBrushesForMapEntity( const idMapEntity* mapEnt, int e
 		idMapPrimitive*	mapPrim;
 
 		mapPrim = mapEnt->GetPrimitive( i );
+		//puncho start - Phase 2C H3: the editor's numbers, not the loader's (F4, the cut sources): a func_group's
+		// primitive the loader moved into worldspawn keeps its group's; a brush the terrain fold made names its func_terrain
+		int fileEntity = mapPrim->GetFileEntity();
+		int filePrimitive = mapPrim->GetFilePrimitive();
+		const terrainProvenance_t* tp = ( entityNum == 0 && brushMapFile != NULL ) ? brushMapFile->GetTerrainProvenance( i ) : NULL;
+		cutTerrain = tp != NULL;
+		if( tp )
+		{
+			fileEntity = ( tp->tileEntity >= 0 && tp->tileEntity < brushMapFile->GetNumEntities() ) ? brushMapFile->GetEntity( tp->tileEntity )->GetFileNumber() : -1;
+			filePrimitive = -1;
+		}
+		//puncho end
 		if( mapPrim->GetType() == idMapPrimitive::TYPE_BRUSH )
 		{
-			brushList = AddBrushesForMapBrush( static_cast<idMapBrush*>( mapPrim ), origin, axis, entityNum, i, brushList );
+			brushList = AddBrushesForMapBrush( static_cast<idMapBrush*>( mapPrim ), origin, axis, fileEntity, filePrimitive, brushList );	//puncho - Phase 2C H3
 			continue;
 		}
 		if( mapPrim->GetType() == idMapPrimitive::TYPE_PATCH )
 		{
 			if( aasSettings->usePatches )
 			{
-				brushList = AddBrushesForMapPatch( static_cast<idMapPatch*>( mapPrim ), origin, axis, entityNum, i, brushList );
+				brushList = AddBrushesForMapPatch( static_cast<idMapPatch*>( mapPrim ), origin, axis, fileEntity, filePrimitive, brushList );	//puncho - Phase 2C H3
 			}
 			continue;
 		}
 		//HVG: Map polygon mesh support
 		if( mapPrim->GetType() == idMapPrimitive::TYPE_MESH )
 		{
-			brushList = AddBrushesForMapPolygonMesh( static_cast< MapPolygonMesh* >( mapPrim ), origin, axis, entityNum, i, brushList );
+			brushList = AddBrushesForMapPolygonMesh( static_cast< MapPolygonMesh* >( mapPrim ), origin, axis, fileEntity, filePrimitive, brushList );	//puncho - Phase 2C H3
 		}
 	}
+	cutTerrain = false;	//puncho - Phase 2C H3
 
 	return brushList;
 }
+
+//puncho start - Phase 2C H3
+/*
+============
+idAASBuild::SetPieceCutSources
+
+  the sources of a patch's or a mesh's AAS piece: each side as it stands before the compile places the piece
+============
+*/
+void idAASBuild::SetPieceCutSources( idBrush* brush, int prim )
+{
+	if( !aasCutSources || prim < 0 )
+	{
+		return;
+	}
+	for( int i = 0; i < brush->GetNumSides(); i++ )
+	{
+		brush->GetSide( i )->SetCutSource( aasCutSources->Add( AASCUT_PATCH, prim, -1, brush->GetSide( i )->GetPlane() ) );
+	}
+}
+
+/*
+============
+idAASBuild::EditorEntityName
+
+  " 'name'" for the map entity the editor numbers fileEntity when it has a name key, else nothing (F4)
+============
+*/
+idStr idAASBuild::EditorEntityName( int fileEntity ) const
+{
+	if( brushMapFile == NULL || fileEntity < 0 )
+	{
+		return idStr();
+	}
+	for( int i = 0; i < brushMapFile->GetNumEntities(); i++ )
+	{
+		const idMapEntity* ent = brushMapFile->GetEntity( i );
+		if( ent->GetFileNumber() == fileEntity )
+		{
+			const char* name = ent->epairs.GetString( "name" );
+			return name[0] ? idStr( va( " '%s'", name ) ) : idStr();
+		}
+	}
+	return idStr();
+}
+//puncho end
 
 //puncho start - Phase 2C H12: func_aas_solid (base/def/func.def), the per-type no-navigation brush entity
 static const idDict* FindEntityDefDict( const char* name, bool makeDefault );
@@ -815,6 +947,7 @@ idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushL
 
 	common->Printf( "[Brush Load]\n" );
 
+	brushMapFile = mapFile;	//puncho - Phase 2C H3
 	brushList = AddBrushesForMapEntity( mapFile->GetEntity( 0 ), 0, brushList );
 
 	for( i = 1; i < mapFile->GetNumEntities(); i++ )
@@ -827,7 +960,7 @@ idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushL
 		}
 		//puncho start - Phase 2C H12: a func_aas_solid is read for the types its aas_types key lists and for no other, so a
 		// type it does not list is compiled as without it (only the map's geometry CRC, in every type's file, holds its brushes)
-		else if( idStr::Icmp( classname, "func_aas_solid" ) == 0 && AASSolidListsType( mapFile->GetEntity( i ), i, aasSettings->fileExtension ) )
+		else if( idStr::Icmp( classname, "func_aas_solid" ) == 0 && AASSolidListsType( mapFile->GetEntity( i ), mapFile->GetEntity( i )->GetFileNumber(), aasSettings->fileExtension ) )	//puncho - Phase 2C H3 (F4): the editor's entity number
 		{
 			const int before = brushList.Num();
 			forceSolidContents = true;
@@ -839,6 +972,7 @@ idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushL
 	}
 
 	common->Printf( "%6d brushes\n", brushList.Num() );
+	brushMapFile = NULL;	//puncho - Phase 2C H3
 	//puncho - Phase 2C H12: only in the compile of a type a func_aas_solid lists
 	if( aasSolidBrushes > 0 )
 	{
@@ -954,6 +1088,8 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	Shutdown();
 
 	aasSettings = settings;
+	//puncho - Phase 2C H3: the cut sources are recorded while the compiler writes the overlay ( FreeCutSources frees them )
+	aasCutSources = aas_visFile.GetBool() ? new idAASCutSources() : NULL;
 
 	name = fileName;
 	name.SetFileExtension( "map" );
@@ -1150,6 +1286,7 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	// store the file from the bsp tree
 	StoreFile( bsp );
 	file->settings = *aasSettings;
+	CaptureCutSources();	//puncho - Phase 2C H3: before Optimize drops the walls' edges
 
 	//puncho - TC0
 	if( phaseTimes )
@@ -1243,6 +1380,7 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	{
 		WriteVisOverlay( name, mapFile, reach, false, treeDepth );	//puncho - Phase 2C K5 fix2: with the tree's depth
 	}
+	FreeCutSources();	//puncho - Phase 2C H3
 
 	// delete the map file
 	delete mapFile;

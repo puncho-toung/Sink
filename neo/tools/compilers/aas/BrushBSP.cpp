@@ -82,7 +82,7 @@ idCVar aas_bspBevelLast( "aas_bspBevelLast", "1", CVAR_TOOL | CVAR_BOOL, "the AA
 #define MIDSPLIT_SIDE_EPSILON			0.25f	// a brush bound this close to an axial side plane of the brush lies on it
 
 // the distance along axis of the brush's axial side plane nearest d (1e30 when it has none)
-static float MidSplitAxialSideDist( const idBrush* b, int axis, float d )
+static float MidSplitAxialSideDist( const idBrush* b, int axis, float d, const idBrushSide** bestSide = NULL )	//puncho - Phase 2C H3: bestSide
 {
 	float best = 1e30f;
 	for( int i = 0; i < b->GetNumSides(); i++ )
@@ -96,6 +96,10 @@ static float MidSplitAxialSideDist( const idBrush* b, int axis, float d )
 		if( idMath::Fabs( sideDist - d ) < idMath::Fabs( best - d ) )
 		{
 			best = sideDist;
+			if( bestSide )
+			{
+				*bestSide = b->GetSide( i );	//puncho - Phase 2C H3
+			}
 		}
 	}
 	return best;
@@ -153,6 +157,7 @@ idBrushBSPPortal::idBrushBSPPortal()
 	faceNum = 0;
 	meltSlot[0] = meltSlot[1] = -1;	//puncho - Phase 2C melt index
 	flags = 0;
+	cutSource = -1;	//puncho - Phase 2C H3
 }
 
 /*
@@ -299,6 +304,7 @@ int idBrushBSPPortal::Split( const idPlane& splitPlane, idBrushBSPPortal** front
 		( *front )->planeNum = planeNum;
 		( *front )->flags = flags;
 		( *front )->winding = frontWinding;
+		( *front )->cutSource = cutSource;	//puncho - Phase 2C H3
 	}
 	if( backWinding )
 	{
@@ -307,6 +313,7 @@ int idBrushBSPPortal::Split( const idPlane& splitPlane, idBrushBSPPortal** front
 		( *back )->planeNum = planeNum;
 		( *back )->flags = flags;
 		( *back )->winding = backWinding;
+		( *back )->cutSource = cutSource;	//puncho - Phase 2C H3
 	}
 
 	if( frontWinding && backWinding )
@@ -347,6 +354,7 @@ idBrushBSPNode::idBrushBSPNode()
 	occupied = 0;
 	mergedInto = NULL;	//puncho - Phase 2C P2.2
 	meltNode = NULL;	//puncho - Phase 2C melt index
+	cutSource = -1;	//puncho - Phase 2C H3
 }
 
 /*
@@ -501,7 +509,7 @@ bool idBrushBSPNode::MidWindingDouble( const idPlane& splitPlane, idWinding** mi
 idBrushBSPNode::Split
 ============
 */
-bool idBrushBSPNode::Split( const idPlane& splitPlane, int splitPlaneNum )
+bool idBrushBSPNode::Split( const idPlane& splitPlane, int splitPlaneNum, int splitCutSource )	//puncho - Phase 2C H3: splitCutSource
 {
 	int s, i;
 	idWinding* mid;
@@ -571,12 +579,14 @@ bool idBrushBSPNode::Split( const idPlane& splitPlane, int splitPlaneNum )
 	midPortal->plane = splitPlane;
 	midPortal->planeNum = splitPlaneNum;
 	midPortal->winding = mid;
+	midPortal->cutSource = splitCutSource;	//puncho - Phase 2C H3
 	midPortal->AddToNodes( newNodes[0], newNodes[1] );
 
 	// set new child nodes
 	children[0] = newNodes[0];
 	children[1] = newNodes[1];
 	plane = splitPlane;
+	cutSource = splitCutSource;	//puncho - Phase 2C H3
 
 	return true;
 }
@@ -813,6 +823,7 @@ idBrushBSP::idBrushBSP()
 	meltFlood = 0;	//puncho - Phase 2C melt index
 	meltVertices = NULL;	//puncho - Phase 2C melt index
 	mergeIndexed = false;	//puncho - Phase 2C wave 2
+	splitterSide = NULL;	//puncho - Phase 2C H3
 }
 
 /*
@@ -1113,6 +1124,7 @@ int idBrushBSP::FindSplitter( idBrushBSPNode* node, const idPlaneSet& planeList,
 					bestValue = value;
 					bestSplitter = planeNum;
 					bestStats = stats;
+					splitterSide = brush->GetSide( i );	//puncho - Phase 2C H3: the side the plane came from
 
 					for( b = node->brushList.Head(); b; b = b->Next() )
 					{
@@ -1291,6 +1303,12 @@ idBrushBSPNode* idBrushBSP::BuildBrushBSP_r( idBrushBSPNode* node, const idPlane
 	numSplits++;
 	numGridCellSplits++;
 
+	//puncho - Phase 2C H3: the split's cut source, from the sides on its plane before they are marked and split
+	if( aasCutSources )
+	{
+		node->cutSource = aasCutSources->BrushSplit( node->brushList, planeNum, splitterSide );
+	}
+
 	// mark all brush sides on the split plane as used
 	SetSplitterUsed( node, planeNum );
 
@@ -1383,6 +1401,7 @@ void idBrushBSP::BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode
 	float dist;
 	idBounds bounds;
 	idVec3 normal, halfSize;
+	const idBrushSide* midSide = NULL;	//puncho - Phase 2C H3: the side whose bound placed a midsplit
 
 	if( !node->brushList.Num() )
 	{
@@ -1404,6 +1423,7 @@ void idBrushBSP::BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode
 	{
 		float largest = ( float )Max( midSplitSize, MIDSPLIT_MIN_SIZE );
 		axis = 3;
+		midSide = NULL;	//puncho - Phase 2C H3
 		for( int a = 0; a < 3; a++ )
 		{
 			const float size = bounds[1][a] - bounds[0][a];
@@ -1414,6 +1434,7 @@ void idBrushBSP::BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode
 			const float mid = 0.5f * ( bounds[0][a] + bounds[1][a] );
 			float best = 1e30f;
 			float bestDist = mid;
+			const idBrushSide* bestSide = NULL;	//puncho - Phase 2C H3
 			for( idBrush* b = node->brushList.Head(); b; b = b->Next() )
 			{
 				for( int j = 0; j < 2; j++ )
@@ -1421,7 +1442,8 @@ void idBrushBSP::BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode
 					// a fragment's bound on another axis comes from its windings, which overshoot an earlier cut by about
 					// 0.1 (idBrush::Split): only a bound on an axial side of the brush is a candidate, at that side's plane
 					float d = b->GetBounds()[j][a];
-					const float sideDist = MidSplitAxialSideDist( b, a, d );
+					const idBrushSide* side = NULL;	//puncho - Phase 2C H3
+					const float sideDist = MidSplitAxialSideDist( b, a, d, &side );
 					if( idMath::Fabs( sideDist - d ) >= MIDSPLIT_SIDE_EPSILON )
 					{
 						continue;
@@ -1431,6 +1453,7 @@ void idBrushBSP::BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode
 					{
 						best = idMath::Fabs( d - mid );
 						bestDist = d;
+						bestSide = side;	//puncho - Phase 2C H3
 					}
 				}
 			}
@@ -1439,6 +1462,7 @@ void idBrushBSP::BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode
 				largest = size;
 				axis = a;
 				dist = bestDist;
+				midSide = bestSide;	//puncho - Phase 2C H3
 			}
 		}
 	}
@@ -1474,6 +1498,24 @@ void idBrushBSP::BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode
 	normal[axis] = 1.0f;
 	node->plane.SetNormal( normal );
 	node->plane.SetDist( midSplit ? dist : ( int ) dist );	//puncho - Phase 2C AAS-merge A: a brush bound as it is
+
+	//puncho start - Phase 2C H3: a midsplit names the side whose bound placed it; a wall on the cut's plane its own side
+	if( aasCutSources )
+	{
+		int source;
+		const int sideSource = midSide ? midSide->GetCutSource() : -1;
+		if( midSplit && sideSource >= 0 )
+		{
+			const aasCutSource_t s = aasCutSources->sources[sideSource];
+			source = aasCutSources->Add( AASCUT_MIDSPLIT, s.prim, s.side, s.plane );
+		}
+		else
+		{
+			source = aasCutSources->Add( midSplit ? AASCUT_MIDSPLIT : AASCUT_GRID, -1, -1, node->plane );
+		}
+		node->cutSource = aasCutSources->GridSplit( node->brushList, node->plane, source );
+	}
+	//puncho end
 
 	// allocate children
 	node->children[0] = new idBrushBSPNode();
@@ -1780,6 +1822,7 @@ void idBrushBSP::MakeNodePortal( idBrushBSPNode* node )
 	newPortal = new idBrushBSPPortal();
 	newPortal->plane = node->plane;
 	newPortal->winding = w;
+	newPortal->cutSource = node->cutSource;	//puncho - Phase 2C H3
 	newPortal->AddToNodes( node->children[0], node->children[1] );
 }
 
@@ -1988,6 +2031,7 @@ void idBrushBSP::MakeOutsidePortals()
 			p->plane.SetNormal( normal );
 			p->plane.SetDist( j ? -bounds[j][i] : bounds[j][i] );
 			p->winding = new idWinding( p->plane.Normal(), p->plane.Dist() );
+			p->cutSource = aasCutSources ? aasCutSources->Add( AASCUT_BOUNDS, -1, -1, p->plane ) : -1;	//puncho - Phase 2C H3
 			p->AddToNodes( root, outside );
 
 			n = j * 3 + i;
@@ -2288,7 +2332,10 @@ bool idBrushBSP::FloodFromEntities( const idMapFile* mapFile, int contents, cons
 	}
 	else if( outside->occupied )
 	{
-		common->Warning( "reached outside from entity %d (%s)", i, classname.c_str() );
+		//puncho - Phase 2C H3 (F4): the entity's place in the map file (sinkbroom's "// entity N") and its name
+		const idMapEntity* leaked = mapFile->GetEntity( i );
+		common->Warning( "reached outside from entity %d (%s%s%s)", leaked->GetFileNumber(), classname.c_str(), leaked->epairs.FindKey( "name" ) ? " " : "",
+						 leaked->epairs.GetString( "name" ) );
 	}
 
 	return ( inside && !outside->occupied );

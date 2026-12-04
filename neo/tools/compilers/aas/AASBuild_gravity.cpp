@@ -491,7 +491,8 @@ void idAASBuild::GravSubdivLeafNode( idBrushBSPNode* node )
 	// try all seperators in order from best to worst
 	for( i = 0; i < numSplitters; i++ )
 	{
-		if( node->Split( planeList[splitterOrder[i]], -1 ) )
+		//puncho - Phase 2C H3: a gravity cut's source ( every floor edge on it later names its own floor: CaptureCutSources )
+		if( node->Split( planeList[splitterOrder[i]], -1, aasCutSources ? aasCutSources->Gravity( -1 ) : -1 ) )
 		{
 			// we found a seperator that works
 			break;

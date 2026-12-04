@@ -64,6 +64,7 @@ public:
 	int						numSplitPlanes;
 	int						numPlanes;
 	idPlane					planes[8];
+	int						wallSource;		//puncho - Phase 2C H3: the cut source of the face beyond the ledge's edge, -1 = none
 
 public:
 	idLedge();
@@ -115,6 +116,12 @@ private:
 	idList<idLedge>			ledgeList;
 	idBrushMap* 			ledgeMap;
 	bool					forceSolidContents;	//puncho - Phase 2C H12: set by AddBrushesForMapFile while it reads a func_aas_solid that lists the type
+	//puncho start - Phase 2C H3: the cut sources (Brush.h, idAASCutSources; AASBuild_vis.cpp)
+	const idMapFile*		brushMapFile;		// the map AddBrushesForMapFile reads: the terrain fold's records, entity names
+	bool					cutTerrain;			// AddBrushesForMapEntity: the primitive is a brush the terrain fold made
+	idList<int>				faceCutSource;		// per file face: its portal's cut source ( StoreFile, while aasCutSources is set )
+	struct aasVisCuts_s*	visCuts;			// the floor edges' sources, taken before Optimize, for the overlay
+	//puncho end
 
 private:	// map loading
 	void					ParseProcNodes( idLexer* src );
@@ -128,6 +135,11 @@ private:	// map loading
 	idBrushList				AddBrushesForMapPolygonMesh( const MapPolygonMesh* mapMesh, const idVec3& origin, const idMat3& axis, int entityNum, int primitiveNum, idBrushList brushList );
 	idBrushList				AddBrushesForMapEntity( const idMapEntity* mapEnt, int entityNum, idBrushList brushList );
 	idBrushList				AddBrushesForMapFile( const idMapFile* mapFile, idBrushList brushList );
+	//puncho start - Phase 2C H3
+	void					SetPieceCutSources( idBrush* brush, int prim );
+	idStr					EditorEntityName( int fileEntity ) const;
+	static idVec3			CutCentroid( const idList<idVec3>& points );	// aasvis::PointCentroid ( AASBuild_vis.cpp )
+	//puncho end
 //puncho start - P2b.3.8
 	bool					CheckForEntities( const idMapFile* mapFile, idStrList& entityClassNames, bool useSeeds ) const;
 //puncho end - P2b.3.8
@@ -145,7 +157,7 @@ private:	// ledge subdivision
 	void					LedgeSubdivLeafNodes_r( idBrushBSPNode* node, const idLedge* ledge );
 	void					LedgeSubdiv( idBrushBSPNode* root );
 	bool					IsLedgeSide_r( idBrushBSPNode* node, idFixedWinding* w, const idPlane& plane, const idVec3& normal, const idVec3& origin, const float radius );
-	void					AddLedge( const idVec3& v1, const idVec3& v2, idBrushBSPNode* node );
+	void					AddLedge( const idVec3& v1, const idVec3& v2, idBrushBSPNode* node, int wallSource = -1 );	//puncho - Phase 2C H3: wallSource
 	void					FindLeafNodeLedges( idBrushBSPNode* root, idBrushBSPNode* node );
 	void					FindLedges_r( idBrushBSPNode* root, idBrushBSPNode* node );
 	void					LedgeSubdivision( idBrushBSP& bsp );
@@ -176,6 +188,10 @@ private:	// storing file
 
 private:	// the AAS visualizer's overlay (Phase 2C K5.4, AASBuild_vis.cpp)
 	void					WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile, const idAASReach& reach, bool refused, int treeDepth = 0 );
+	//puncho start - Phase 2C H3: the cut sources
+	void					CaptureCutSources();	// after StoreFile: each floor and ladder edge's source; frees the table
+	void					FreeCutSources();
+	//puncho end
 
 };
 

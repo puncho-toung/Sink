@@ -557,7 +557,8 @@ static bool AASVis_ReadOverlayBoxes( const char* name, unsigned int crc, int num
 	bool ok = false;
 	const char* end = text + length;
 	const char* head = strchr( text, '\n' );
-	if( head != NULL && idStr::Cmpn( text, "aasvis 1", 8 ) == 0 )
+	//puncho - Phase 2C H3: "aasvis 2" ( core issue 11 ) holds the same lines up to its problems, then the cut sources
+	if( head != NULL && head - text == 8 && ( idStr::Cmpn( text, "aasvis 1", 8 ) == 0 || idStr::Cmpn( text, "aasvis 2", 8 ) == 0 ) )
 	{
 		unsigned int fileCRC = 0;
 		const char* crcAt = strstr( head, " crc " );

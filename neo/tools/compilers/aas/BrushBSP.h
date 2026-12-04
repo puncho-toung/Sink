@@ -99,6 +99,11 @@ public:
 	{
 		return nodes[side];
 	}
+	//puncho - Phase 2C H3: the cut source of the plane the portal lies on (idAASCutSources: a source, -1, or a group)
+	int						GetCutSource() const
+	{
+		return cutSource;
+	}
 
 private:
 	idPlane					plane;			// portal plane
@@ -109,6 +114,7 @@ private:
 	int						flags;			// portal flags
 	int						faceNum;		// number of the face created for this portal
 	int						meltSlot[2];	//puncho - Phase 2C melt index: its place in the melt record of either node
+	int						cutSource;		//puncho - Phase 2C H3: its node's, kept through splits and merges
 };
 
 
@@ -186,7 +192,7 @@ public:
 	// returns side of the plane the node is on
 	int						PlaneSide( const idPlane& plane, float epsilon = ON_EPSILON ) const;
 	// split the leaf node with a plane
-	bool					Split( const idPlane& splitPlane, int splitPlaneNum );
+	bool					Split( const idPlane& splitPlane, int splitPlaneNum, int splitCutSource = -1 );	//puncho - Phase 2C H3: the cut's source
 
 
 private:
@@ -205,6 +211,7 @@ private:
 	int						occupied;		// true when portal is occupied
 	idBrushBSPNode* 		mergedInto;		//puncho - Phase 2C P2.2: the leaf node this leaf node was merged into
 	idBrushBSPMeltNode*		meltNode;		//puncho - Phase 2C melt index: the node's record while MeltPortals runs
+	int						cutSource;		//puncho - Phase 2C H3: the cut source of the split plane (idAASCutSources)
 };
 
 
@@ -293,6 +300,7 @@ private:
 	idList<int>				mergeFlags;			// per group's first portal: the group's size, and bit 30 when a portal has no skip contents behind it
 	idList<int>				mergeGroup;			// the mergeList indexes of one group, in list order
 	//puncho end
+	const idBrushSide*		splitterSide;		//puncho - Phase 2C H3: the side FindSplitter took its plane from
 
 	bool	( *BrushChopAllowed )( idBrush* b1, idBrush* b2 );
 	bool	( *BrushMergeAllowed )( idBrush* b1, idBrush* b2 );

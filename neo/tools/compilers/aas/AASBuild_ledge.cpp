@@ -46,6 +46,7 @@ idLedge::idLedge
 */
 idLedge::idLedge()
 {
+	wallSource = -1;	//puncho - Phase 2C H3
 }
 
 /*
@@ -58,6 +59,7 @@ idLedge::idLedge( const idVec3& v1, const idVec3& v2, const idVec3& gravityDir, 
 	start = v1;
 	end = v2;
 	node = n;
+	wallSource = -1;	//puncho - Phase 2C H3
 	numPlanes = 4;
 	planes[0].SetNormal( ( v1 - v2 ).Cross( gravityDir ) );
 	planes[0].Normalize();
@@ -260,7 +262,16 @@ void idAASBuild::LedgeSubdivFlood_r( idBrushBSPNode* node, const idLedge* ledge 
 				{
 					continue;
 				}
-				if( !node->Split( ledge->planes[i], -1 ) )
+				//puncho start - Phase 2C H3: a ledge cut's source names the brush of the face beyond the ledge's edge
+				int source = -1;
+				if( aasCutSources )
+				{
+					const aasCutSource_t* wall = ( ledge->wallSource >= 0 ) ? &aasCutSources->sources[ledge->wallSource] : NULL;
+					const bool named = wall && wall->prim >= 0;
+					source = aasCutSources->Add( AASCUT_LEDGE, named ? wall->prim : -1, ( named && wall->kind != AASCUT_BEVEL ) ? wall->side : -1, ledge->planes[i] );
+				}
+				//puncho end
+				if( !node->Split( ledge->planes[i], -1, source ) )	//puncho - Phase 2C H3: source
 				{
 					continue;
 				}
@@ -454,7 +465,7 @@ bool idAASBuild::IsLedgeSide_r( idBrushBSPNode* node, idFixedWinding* w, const i
 idAASBuild::AddLedge
 ============
 */
-void idAASBuild::AddLedge( const idVec3& v1, const idVec3& v2, idBrushBSPNode* node )
+void idAASBuild::AddLedge( const idVec3& v1, const idVec3& v2, idBrushBSPNode* node, int wallSource )	//puncho - Phase 2C H3: wallSource
 {
 	int i, j, merged;
 
@@ -504,6 +515,7 @@ void idAASBuild::AddLedge( const idVec3& v1, const idVec3& v2, idBrushBSPNode* n
 	if( merged == -1 )
 	{
 		ledgeList.Append( idLedge( v1, v2, aasSettings->gravityDir, node ) );
+		ledgeList[ledgeList.Num() - 1].wallSource = wallSource;	//puncho - Phase 2C H3
 	}
 }
 
@@ -572,7 +584,50 @@ void idAASBuild::FindLeafNodeLedges( idBrushBSPNode* root, idBrushBSPNode* node 
 				continue;
 			}
 
-			AddLedge( v1, v2, node );
+			//puncho start - Phase 2C H3: the source of the leaf's other face along the edge ( the side at the drop ), for
+			// the cuts: of the portals whose plane holds both ends, the one nearest the edge's middle, touching it ( 0.1 u ),
+			// resolved there; when that names no primitive ( a gravity cut, the grid, nothing ), the floor whose rim the
+			// ledge is: the floor portal's source at the edge's middle
+			int wallSource = -1;
+			if( aasCutSources )
+			{
+				const idVec3 middle = 0.5f * ( v1 + v2 );
+				idBrushBSPPortal* wall = NULL;
+				int s2, wallSide = 0;
+				float wallDist = 0.1f;
+				for( idBrushBSPPortal* p2 = node->GetPortals(); p2; p2 = p2->Next( s2 ) )
+				{
+					s2 = ( p2->GetNode( 1 ) == node );
+					if( p2 != p1 && idMath::Fabs( p2->GetPlane().Distance( v1 ) ) < 0.1f && idMath::Fabs( p2->GetPlane().Distance( v2 ) ) < 0.1f )
+					{
+						const float d = idAASCutSources::WindingDistance( *p2->GetWinding(), p2->GetPlane(), middle );
+						if( d <= wallDist )
+						{
+							wallDist = d;
+							wall = p2;
+							wallSide = s2;
+						}
+					}
+				}
+				if( wall )
+				{
+					// the portal's plane faces its node 0: into this leaf when the leaf is node 0
+					const idVec3 towardLeaf = wallSide ? -wall->GetPlane().Normal() : wall->GetPlane().Normal();
+					const bool open = !( wall->GetNode( !wallSide )->GetContents() & AREACONTENTS_SOLID );
+					wallSource = aasCutSources->Pick( wall->GetCutSource(), middle, towardLeaf, aasSettings->boundingBoxes[0], open );
+				}
+				if( wallSource < 0 || aasCutSources->sources[wallSource].prim < 0 )
+				{
+					const int floorSource = aasCutSources->Pick( p1->GetCutSource(), middle, -plane.Normal(), aasSettings->boundingBoxes[0] );
+					if( floorSource >= 0 && aasCutSources->sources[floorSource].prim >= 0 )
+					{
+						wallSource = floorSource;
+						aasCutSources->numLedgeFloor++;
+					}
+				}
+			}
+			AddLedge( v1, v2, node, wallSource );
+			//puncho end
 		}
 
 		if( w != p1->GetWinding() )

@@ -57,6 +57,7 @@ void AASVis_InitFill( aasVisFill_t& how )
 	how.reachCap = MAX_REACH_PER_AREA;
 	how.airTrigger = 1024;
 	how.cacheKB = 2731;
+	how.cuts = NULL;	//puncho - Phase 2C H3
 }
 
 /*
@@ -176,6 +177,16 @@ void AASVis_FillData( idAASFile* file, const char* mapName, const char* type, un
 	data.areas.resize( numAreas );
 	std::vector<aasvis::Vec3> starts;
 	std::vector<uint32_t> loop, loopSizes;
+	//puncho start - Phase 2C H3: the compiler's cut sources go along every floor vertex entry ( Data::floorCuts )
+	const aasVisCuts_t* cuts = ( how.cuts != NULL && how.cuts->areaSlot.size() == ( size_t )numAreas ) ? how.cuts : NULL;
+	int64_t unknownCut = -1;		// the index of an "unknown" record, made when an edge has no source
+	std::vector<std::array<uint32_t, 3>> faceEdges;	// a face's edges: both vertex numbers ( smaller first ) and the edge's place
+	if( cuts != NULL )
+	{
+		data.prims = cuts->prims;
+		data.cuts = cuts->cuts;
+	}
+	//puncho end
 	for( int i = 0; i < numAreas; i++ )
 	{
 		const aasArea_t& area = file->GetArea( i );
@@ -214,6 +225,22 @@ void AASVis_FillData( idAASFile* file, const char* mapName, const char* type, un
 			{
 				continue;	// a face whose edges close no loop ( 3 of 282,036 on the om64k hull )
 			}
+			//puncho start - Phase 2C H3: each polygon edge's source, found by the face edge with its two vertices
+			const uint32_t slot = cuts ? ( uint32_t )( cuts->areaSlot[i] + j ) : UINT32_MAX;
+			const bool faceCuts = cuts && slot < cuts->slotFirst.size() && cuts->slotFirst[slot] != UINT32_MAX &&
+								  ( size_t )cuts->slotFirst[slot] + ( size_t )face.numEdges <= cuts->edgeCut.size();
+			if( cuts )
+			{
+				faceEdges.clear();
+				for( uint32_t k = 0; faceCuts && k < ( uint32_t )face.numEdges; k++ )
+				{
+					uint32_t v0, v1;
+					edgeEnds( k, v0, v1 );
+					faceEdges.push_back( { Min( v0, v1 ), Max( v0, v1 ), k } );
+				}
+				std::sort( faceEdges.begin(), faceEdges.end() );
+			}
+			//puncho end
 			// one polygon a loop: a face of loops touching at a vertex ( a figure 8 ) gives several
 			size_t at = 0;
 			for( const uint32_t size : loopSizes )
@@ -224,6 +251,25 @@ void AASVis_FillData( idAASFile* file, const char* mapName, const char* type, un
 				floor.count = size;
 				data.floorVerts.insert( data.floorVerts.end(), loop.begin() + ( ptrdiff_t )at, loop.begin() + ( ptrdiff_t )( at + size ) );
 				data.floors.push_back( floor );
+				//puncho start - Phase 2C H3
+				for( uint32_t t = 0; cuts && t < size; t++ )
+				{
+					const uint32_t a = loop[at + t], b = loop[at + ( t + 1 ) % size];
+					const std::array<uint32_t, 3> key = { Min( a, b ), Max( a, b ), 0 };
+					const auto it = std::lower_bound( faceEdges.begin(), faceEdges.end(), key );
+					if( it != faceEdges.end() && ( *it )[0] == key[0] && ( *it )[1] == key[1] )
+					{
+						data.floorCuts.push_back( cuts->edgeCut[cuts->slotFirst[slot] + ( *it )[2]] );
+						continue;
+					}
+					if( unknownCut < 0 )
+					{
+						unknownCut = ( int64_t )data.cuts.size();
+						data.cuts.push_back( aasvis::Cut() );	// kind unknown
+					}
+					data.floorCuts.push_back( ( uint32_t )unknownCut );
+				}
+				//puncho end
 				at += size;
 			}
 		}

@@ -83,6 +83,7 @@ idBrushSide::idBrushSide()
 	flags = 0;
 	planeNum = -1;
 	winding = NULL;
+	cutSource = -1;	//puncho - Phase 2C H3
 }
 
 /*
@@ -97,6 +98,7 @@ idBrushSide::idBrushSide( const idPlane& plane, int planeNum )
 	this->dplane.FromPlane( plane );	//puncho - Phase 2C P2.2
 	this->planeNum = planeNum;
 	this->winding = NULL;
+	this->cutSource = -1;	//puncho - Phase 2C H3
 }
 
 /*
@@ -124,6 +126,7 @@ idBrushSide* idBrushSide::Copy() const
 	side = new idBrushSide( plane, planeNum );
 	side->flags = flags;
 	side->dplane = dplane;	//puncho - Phase 2C P2.2
+	side->cutSource = cutSource;	//puncho - Phase 2C H3
 	if( winding )
 	{
 		side->winding = winding->Copy();
@@ -156,6 +159,7 @@ int idBrushSide::Split( const idPlane& splitPlane, idBrushSide** front, idBrushS
 		( *front )->winding = frontWinding;
 		( *front )->flags = flags;
 		( *front )->dplane = dplane;	//puncho - Phase 2C P2.2
+		( *front )->cutSource = cutSource;	//puncho - Phase 2C H3
 	}
 
 	if( backWinding )
@@ -164,6 +168,7 @@ int idBrushSide::Split( const idPlane& splitPlane, idBrushSide** front, idBrushS
 		( *back )->winding = backWinding;
 		( *back )->flags = flags;
 		( *back )->dplane = dplane;	//puncho - Phase 2C P2.2
+		( *back )->cutSource = cutSource;	//puncho - Phase 2C H3
 	}
 
 	if( frontWinding && backWinding )
@@ -417,7 +422,7 @@ void idBrush::BoundBrush( const idBrush* original )
 			bm->WriteBrush( original );
 			delete bm;
 		}
-		common->Error( "idBrush::BoundBrush: brush %d on entity %d without windings", primitiveNum, entityNum );
+		common->Error( "idBrush::BoundBrush: %s without windings", EditorName() );	//puncho - Phase 2C H3 (F4)
 	}
 
 	for( i = 0; i < 3; i++ )
@@ -430,7 +435,7 @@ void idBrush::BoundBrush( const idBrush* original )
 				bm->WriteBrush( original );
 				delete bm;
 			}
-			common->Error( "idBrush::BoundBrush: brush %d on entity %d is unbounded", primitiveNum, entityNum );
+			common->Error( "idBrush::BoundBrush: %s is unbounded", EditorName() );	//puncho - Phase 2C H3 (F4)
 		}
 	}
 }
@@ -770,6 +775,11 @@ bool idBrush::TryMerge( const idBrush* brush, const idPlaneSet& planeList )
 		if( j < GetNumSides() )
 		{
 			sides[j]->flags &= brush->GetSide( i )->GetFlags();
+			//puncho - Phase 2C H3: the side kept stands for both now; each keeps its own cut source and winding
+			if( aasCutSources && sides[j]->GetPlaneNum() == brush->GetSide( i )->GetPlaneNum() )
+			{
+				aasCutSources->MergeSides( sides[j], brush->GetSide( i ) );
+			}
 			continue;
 		}
 		sides.Append( brush->GetSide( i )->Copy() );
@@ -965,8 +975,8 @@ int idBrush::Split( const idPlane& plane, int planeNum, idBrush** front, idBrush
 		else if( mid->IsHuge() )
 		{
 			// if the winding is huge then the brush is unbounded
-			common->Warning( "brush %d on entity %d is unbounded"
-							 "( %1.2f %1.2f %1.2f )-( %1.2f %1.2f %1.2f )-( %1.2f %1.2f %1.2f )", primitiveNum, entityNum,
+			common->Warning( "%s is unbounded"	//puncho - Phase 2C H3 (F4)
+							 "( %1.2f %1.2f %1.2f )-( %1.2f %1.2f %1.2f )-( %1.2f %1.2f %1.2f )", EditorName(),
 							 bounds[0][0], bounds[0][1], bounds[0][2], bounds[1][0], bounds[1][1], bounds[1][2],
 							 bounds[1][0] - bounds[0][0], bounds[1][1] - bounds[0][1], bounds[1][2] - bounds[0][2] );
 			delete mid;
@@ -1085,6 +1095,58 @@ idBrush::AddBevelsForAxialBox
 */
 #define BRUSH_BEVEL_EPSILON		0.1f
 
+//puncho start - Phase 2C H3
+/*
+============
+BevelCutSource
+
+  A bevel's cut source: a bevel of the primitive whose side it bevels ( from ), else of the first side that reaches its
+  plane; the plane before the box expansion, in that primitive's file coordinates. -1 when nothing is recorded. A brush
+  idBrushList::Merge joined from several map primitives ( members, filled at the first bevel ) keeps them with the
+  record, so each floor edge on the bevel names the member standing at it ( idAASCutSources::ResolveBevel ).
+============
+*/
+static int BevelCutSource( const idList<idBrushSide*>& sides, const idBrushSide* from, const idPlane& plane, idList<int>& members )
+{
+	if( !aasCutSources )
+	{
+		return -1;
+	}
+	int source = from ? from->GetCutSource() : -1;
+	for( int i = 0; i < sides.Num() && source < 0; i++ )
+	{
+		const idWinding* w = sides[i]->GetWinding();
+		if( sides[i]->GetCutSource() < 0 || !w )
+		{
+			continue;
+		}
+		for( int j = 0; j < w->GetNumPoints(); j++ )
+		{
+			if( plane.Distance( ( *w )[j].ToVec3() ) > -BRUSH_BEVEL_EPSILON )
+			{
+				source = sides[i]->GetCutSource();
+				break;
+			}
+		}
+	}
+	if( source < 0 )
+	{
+		return -1;
+	}
+	const int prim = aasCutSources->sources[source].prim;
+	const int record = aasCutSources->Add( AASCUT_BEVEL, prim, -1, aasCutSources->FilePlane( prim, plane ) );
+	if( members.Num() == 0 )
+	{
+		aasCutSources->MergedMembers( sides, members );
+	}
+	if( members.Num() > 1 )
+	{
+		aasCutSources->BevelMembers( record, plane, members );
+	}
+	return record;
+}
+//puncho end
+
 void idBrush::AddBevelsForAxialBox()
 {
 	int axis, dir, i, j, k, l, order;
@@ -1093,6 +1155,7 @@ void idBrush::AddBevelsForAxialBox()
 	idVec3 normal, vec;
 	idWinding* w, *w2;
 	float d, minBack;
+	idList<int> cutMembers;	//puncho - Phase 2C H3: the map primitives of the brush's sides, for BevelCutSource
 
 	assert( windingsValid );
 
@@ -1131,6 +1194,7 @@ void idBrush::AddBevelsForAxialBox()
 				plane.SetDist( dir * bounds[( dir == 1 )][axis] );
 				newSide = new idBrushSide( plane, -1 );
 				newSide->SetFlag( SFL_BEVEL );
+				newSide->SetCutSource( BevelCutSource( sides, NULL, plane, cutMembers ) );	//puncho - Phase 2C H3
 				sides.Append( newSide );
 			}
 		}
@@ -1239,6 +1303,7 @@ void idBrush::AddBevelsForAxialBox()
 					// add this plane
 					newSide = new idBrushSide( plane, -1 );
 					newSide->SetFlag( SFL_BEVEL );
+					newSide->SetCutSource( BevelCutSource( sides, side, plane, cutMembers ) );	//puncho - Phase 2C H3
 					sides.Append( newSide );
 				}
 			}
@@ -1281,7 +1346,7 @@ void idBrush::ExpandForAxialBox( const idBounds& bounds )
 
 	if( !CreateWindings() )
 	{
-		common->Error( "idBrush::ExpandForAxialBox: brush %d on entity %d imploded", primitiveNum, entityNum );
+		common->Error( "idBrush::ExpandForAxialBox: %s imploded", EditorName() );	//puncho - Phase 2C H3 (F4)
 	}
 
 	/*
@@ -1987,3 +2052,649 @@ void idBrushMap::WriteBrushList( const idBrushList& brushList )
 		WriteBrush( b );
 	}
 }
+
+//puncho start - Phase 2C H3: the cut sources ( Brush.h )
+/*
+============
+idBrush::EditorName
+
+  The brush in a message as the mapper finds it in sinkbroom: "brush M on entity N" in the editor's numbering ( the
+  "// entity N" / "// brush M" comments of the exported map: entities in file order, brushes and patches counted together
+  in their entity ). A brush the terrain fold made names its func_terrain.
+============
+*/
+const char* idBrush::EditorName() const
+{
+	if( entityNum >= 0 && primitiveNum >= 0 )
+	{
+		return va( "brush %d on entity %d", primitiveNum, entityNum );
+	}
+	if( entityNum >= 0 )
+	{
+		return va( "a brush the terrain fold made from entity %d", entityNum );
+	}
+	return "a brush the map file does not hold";
+}
+
+idAASCutSources* aasCutSources = NULL;
+
+/*
+============
+idAASCutSources::idAASCutSources
+============
+*/
+idAASCutSources::idAASCutSources()
+{
+	lastXform = -1;
+	gravitySource = -1;
+	numBrushSplits = numSharedSplits = numGridGroups = numResolved = numResolvedOther = 0;
+	numMerged = numResolvedMerged = numResolvedMergedOther = 0;
+	numBevelGroups = numResolvedBevel = numResolvedBevelOther = numLedgeFloor = 0;
+	xforms.SetGranularity( 64 );
+	prims.SetGranularity( 4096 );
+	sources.SetGranularity( 16384 );
+	groups.SetGranularity( 1024 );
+	candidates.SetGranularity( 4096 );
+	mergeParts.SetGranularity( 4096 );
+	mergeFirst.SetGranularity( 16384 );
+	bevels.SetGranularity( 1024 );
+	bevelMembers.SetGranularity( 4096 );
+	bevelRecords.SetGranularity( 4096 );
+	bevelOf.SetGranularity( 16384 );
+}
+
+/*
+============
+idAASCutSources::~idAASCutSources
+============
+*/
+idAASCutSources::~idAASCutSources()
+{
+	for( int i = 0; i < candidates.Num(); i++ )
+	{
+		delete candidates[i].winding;
+	}
+	for( int i = 0; i < mergeParts.Num(); i++ )
+	{
+		delete mergeParts[i].winding;
+	}
+}
+
+/*
+============
+idAASCutSources::AddXform
+============
+*/
+int idAASCutSources::AddXform( const idVec3& parseOrigin, const idVec3& origin, const idMat3& axis )
+{
+	if( lastXform >= 0 )
+	{
+		const aasCutXform_t& x = xforms[lastXform];
+		if( x.parseOrigin == parseOrigin && x.origin == origin && x.axis == axis )
+		{
+			return lastXform;
+		}
+	}
+	aasCutXform_t x;
+	x.parseOrigin = parseOrigin;
+	x.origin = origin;
+	x.axis = axis;
+	x.rotated = axis.IsRotated();
+	lastXform = xforms.Append( x );
+	return lastXform;
+}
+
+/*
+============
+idAASCutSources::AddPrim
+============
+*/
+int idAASCutSources::AddPrim( int type, int entity, int brush, int sides, const idBounds& fileBounds, const idVec3& fileCentroid, int xform )
+{
+	aasCutPrim_t p;
+	p.type = type;
+	p.entity = entity;
+	p.brush = brush;
+	p.sides = sides;
+	p.bounds = fileBounds;
+	p.centroid = fileCentroid;
+	p.xform = xform;
+	p.firstSource = sources.Num();
+	return prims.Append( p );
+}
+
+/*
+============
+idAASCutSources::Add
+============
+*/
+int idAASCutSources::Add( int kind, int prim, int side, const idPlane& plane, int flags )
+{
+	aasCutSource_t s;
+	s.kind = kind;
+	s.flags = flags;
+	s.prim = prim;
+	s.side = side;
+	s.plane = plane;
+	return sources.Append( s );
+}
+
+/*
+============
+idAASCutSources::Gravity
+============
+*/
+int idAASCutSources::Gravity( int floor )
+{
+	if( floor < 0 || sources[floor].prim < 0 )
+	{
+		if( gravitySource < 0 )
+		{
+			idPlane none;
+			none.Zero();
+			gravitySource = Add( AASCUT_GRAVITY, -1, -1, none );
+		}
+		return gravitySource;
+	}
+	gravityOf.AssureSize( sources.Num(), -1 );
+	if( gravityOf[floor] < 0 )
+	{
+		const aasCutSource_t f = sources[floor];
+		gravityOf[floor] = Add( AASCUT_GRAVITY, f.prim, f.kind == AASCUT_BEVEL ? -1 : f.side, f.plane );
+	}
+	return gravityOf[floor];
+}
+
+/*
+============
+idAASCutSources::Pick
+============
+*/
+int idAASCutSources::Pick( int value, const idVec3& point, const idVec3& towardArea, const idBounds& box, bool open )
+{
+	int flags;
+	return ResolveBevel( ResolveMerged( Resolve( value, point, towardArea, open, flags, false ), point, box, false ), point, box, false );
+}
+
+/*
+============
+idAASCutSources::FilePlane
+
+  undoes the compile's placement ( idBrush::Transform: turned by axis, moved by origin ) and puts back the origin the
+  parser took off
+============
+*/
+idPlane idAASCutSources::FilePlane( int prim, const idPlane& worldPlane ) const
+{
+	if( prim < 0 || prims[prim].xform < 0 )
+	{
+		return worldPlane;
+	}
+	const aasCutXform_t& x = xforms[prims[prim].xform];
+	idPlane p = worldPlane;
+	p.TranslateSelf( -x.origin );
+	if( x.rotated )
+	{
+		p.RotateSelf( vec3_origin, x.axis.Transpose() );
+	}
+	p.TranslateSelf( x.parseOrigin );
+	return p;
+}
+
+/*
+============
+idAASCutSources::FromCandidates
+
+  candidates from first on are the sides on a split's plane, own sides before bevels: none or one primitive's gives no
+  group ( the split's own source, or that primitive's own side when the split took a bevel ), several primitives' a
+  group with their windings, its face in open space taking the split's own side ( an own side over a bevel );
+  alwaysGroup ( a grid or midsplit cut ): a group whenever a side lies on the plane
+============
+*/
+int idAASCutSources::FromCandidates( int first, int open, bool alwaysGroup )
+{
+	int num = candidates.Num() - first;
+	bool several = false;
+	for( int i = first + 1; i < candidates.Num() && !several; i++ )
+	{
+		several = sources[candidates[i].source].prim != sources[candidates[first].source].prim;
+	}
+	if( num == 0 || ( !several && !alwaysGroup ) )
+	{
+		// one primitive: the split's own source, or that primitive's side for a bevel the split took
+		const int one = ( num > 0 && ( open < 0 || sources[open].kind == AASCUT_BEVEL ) ) ? candidates[first].source : open;
+		candidates.SetNum( first );
+		return one;
+	}
+	aasCutGroup_t g;
+	g.first = first;
+	g.num = num;
+	g.open = ( open < 0 || ( sources[open].kind == AASCUT_BEVEL && sources[candidates[first].source].kind != AASCUT_BEVEL ) ) ? candidates[first].source : open;
+	g.flags = several ? AASCUT_FLAG_SHARED : 0;
+	for( int i = first; i < candidates.Num(); i++ )
+	{
+		candidates[i].winding = candidates[i].winding->Copy();
+	}
+	return AASCUT_GROUP( groups.Append( g ) );
+}
+
+/*
+============
+idAASCutSources::BrushSplit
+
+  The sides of the node's brushes on the split's plane, either way round ( a split side, one made by cutting a brush,
+  never counts ), the map's own sides before the bevels: one primitive's give its source ( its own side over a bevel ),
+  several primitives' a group, and each face on the plane later takes the side or bevel it stands against ( Resolve ).
+  This only reads the brushes: the BSP is the same with or without it.
+============
+*/
+int idAASCutSources::BrushSplit( const idBrushList& brushes, int planeNum, const idBrushSide* chosen )
+{
+	numBrushSplits++;
+	const int first = candidates.Num();
+	for( int pass = 0; pass < 2; pass++ )	// the map's own sides first, then the bevels
+	{
+		for( idBrush* b = brushes.Head(); b; b = b->Next() )
+		{
+			for( int i = 0; i < b->GetNumSides(); i++ )
+			{
+				idBrushSide* side = b->GetSide( i );
+				if( ( side->GetFlags() & SFL_SPLIT ) || side->GetCutSource() < 0 || !side->GetWinding() || ( ( side->GetPlaneNum() ^ planeNum ) >> 1 ) )
+				{
+					continue;
+				}
+				if( ( ( side->GetFlags() & SFL_BEVEL ) != 0 ) != ( pass == 1 ) )
+				{
+					continue;
+				}
+				aasCutCandidate_t c;
+				c.source = side->GetCutSource();
+				c.plane = side->GetPlane();
+				c.winding = const_cast<idWinding*>( side->GetWinding() );	// copied only for a group
+				side->GetWinding()->GetBounds( c.bounds );
+				candidates.Append( c );
+			}
+		}
+	}
+	const int source = FromCandidates( first, chosen ? chosen->GetCutSource() : -1, false );
+	if( source < -1 )
+	{
+		numSharedSplits++;
+	}
+	return source;
+}
+
+/*
+============
+idAASCutSources::GridSplit
+
+  A grid or midsplit cut: the sides of the node's brushes on its plane ( compared as CreatePlaneList compares, the
+  plane numbers are made later ) let a wall on it name its brush; a face in open space keeps the cut's own source.
+============
+*/
+int idAASCutSources::GridSplit( const idBrushList& brushes, const idPlane& plane, int source )
+{
+	const int first = candidates.Num();
+	for( int pass = 0; pass < 2; pass++ )	// the map's own sides first, then the bevels
+	{
+		for( idBrush* b = brushes.Head(); b; b = b->Next() )
+		{
+			if( idMath::Fabs( b->GetBounds().PlaneDistance( plane ) ) > 0.1f )
+			{
+				continue;	// no side of the brush can lie on the plane
+			}
+			for( int i = 0; i < b->GetNumSides(); i++ )
+			{
+				idBrushSide* side = b->GetSide( i );
+				if( ( side->GetFlags() & SFL_SPLIT ) || side->GetCutSource() < 0 || !side->GetWinding() ||
+						( ( ( side->GetFlags() & SFL_BEVEL ) != 0 ) != ( pass == 1 ) ) )
+				{
+					continue;
+				}
+				if( !side->GetPlane().Compare( plane, 0.00001f, 0.01f ) && !side->GetPlane().Compare( -plane, 0.00001f, 0.01f ) )
+				{
+					continue;
+				}
+				aasCutCandidate_t c;
+				c.source = side->GetCutSource();
+				c.plane = side->GetPlane();
+				c.winding = const_cast<idWinding*>( side->GetWinding() );
+				side->GetWinding()->GetBounds( c.bounds );
+				candidates.Append( c );
+			}
+		}
+	}
+	if( candidates.Num() == first )
+	{
+		return source;
+	}
+	numGridGroups++;
+	return FromCandidates( first, source, true );
+}
+
+/*
+============
+CutWindingDistance
+
+  how far the point is from the winding ( on its plane: 0 inside )
+============
+*/
+static float CutWindingDistance( const idWinding& w, const idPlane& plane, const idVec3& p )
+{
+	const idVec3& n = plane.Normal();
+	const idVec3 q = p - plane.Distance( p ) * n;
+	int left = 0, right = 0;
+	float best = 1e30f;
+	for( int i = 0; i < w.GetNumPoints(); i++ )
+	{
+		const idVec3 a = w[i].ToVec3();
+		const idVec3 b = w[( i + 1 ) % w.GetNumPoints()].ToVec3();
+		const idVec3 ab = b - a;
+		// inside, q is on one side of every edge ( either way round, whichever way the winding runs )
+		const float turn = ab.Cross( q - a ) * n;
+		left += turn > 0.01f ? 1 : 0;
+		right += turn < -0.01f ? 1 : 0;
+		const float len2 = ab.LengthSqr();
+		float t = len2 > 0.0f ? ( ( p - a ) * ab ) / len2 : 0.0f;
+		t = idMath::ClampFloat( 0.0f, 1.0f, t );
+		const float d = ( p - ( a + t * ab ) ).Length();
+		if( d < best )
+		{
+			best = d;
+		}
+	}
+	return ( left == 0 || right == 0 ) ? idMath::Fabs( plane.Distance( p ) ) : best;
+}
+
+/*
+============
+idAASCutSources::WindingDistance
+============
+*/
+float idAASCutSources::WindingDistance( const idWinding& w, const idPlane& plane, const idVec3& p )
+{
+	return CutWindingDistance( w, plane, p );
+}
+
+/*
+============
+idAASCutSources::Resolve
+
+  A face in open space takes the cut's own source; a wall the side of the group it stands against: of the sides facing
+  the area ( a side of a brush across the plane faces away ), the one nearest the point, inside its winding at 0.
+============
+*/
+int idAASCutSources::Resolve( int value, const idVec3& point, const idVec3& towardArea, bool open, int& flags, bool count )
+{
+	flags = open ? AASCUT_FLAG_OPEN : 0;
+	if( value >= -1 )
+	{
+		return value;
+	}
+	const aasCutGroup_t& g = groups[AASCUT_GROUP( value )];
+	flags |= g.flags;
+	numResolved += count ? 1 : 0;
+	if( open )
+	{
+		return g.open;
+	}
+	int best = -1;
+	float bestDist = 1e30f;
+	for( int facing = 1; facing >= 0 && best < 0; facing-- )
+	{
+		for( int i = g.first; i < g.first + g.num; i++ )
+		{
+			const aasCutCandidate_t& c = candidates[i];
+			if( facing && c.plane.Normal() * towardArea <= 0.0f )
+			{
+				continue;
+			}
+			// the bounds' distance is no more than the winding's: a winding farther off cannot win
+			if( best >= 0 && c.bounds.Expand( bestDist ).ContainsPoint( point ) == false )
+			{
+				continue;
+			}
+			const float d = CutWindingDistance( *c.winding, c.plane, point );
+			if( d < bestDist )
+			{
+				bestDist = d;
+				best = c.source;
+			}
+		}
+	}
+	if( best < 0 )
+	{
+		best = g.open;
+	}
+	if( best != g.open && count )
+	{
+		numResolvedOther++;
+	}
+	return best;
+}
+
+/*
+============
+idAASCutSources::MergeSides
+
+  idBrush::TryMerge keeps one side for two coplanar ones of the brushes it joins: the kept side's source then stands
+  for a list of parts, each map side with its winding as the merge found it ( before the box expansion ), so a face
+  on the joined side can still name the map side it stands against ( ResolveMerged ). A list joined in again moves
+  over whole.
+============
+*/
+void idAASCutSources::MergeSides( const idBrushSide* kept, const idBrushSide* other )
+{
+	const int ks = kept->GetCutSource();
+	const int os = other->GetCutSource();
+	if( ks < 0 || os < 0 || ks == os || !kept->GetWinding() || !other->GetWinding() )
+	{
+		return;
+	}
+	mergeFirst.AssureSize( sources.Num(), -1 );
+	numMerged++;
+	if( mergeFirst[ks] < 0 )
+	{
+		aasCutMergePart_t p;
+		p.source = ks;
+		p.plane = kept->GetPlane();
+		p.winding = kept->GetWinding()->Copy();
+		p.next = -1;
+		mergeFirst[ks] = mergeParts.Append( p );
+	}
+	int last = mergeFirst[ks];
+	while( mergeParts[last].next >= 0 )
+	{
+		last = mergeParts[last].next;
+	}
+	if( mergeFirst[os] >= 0 )
+	{
+		mergeParts[last].next = mergeFirst[os];	// the other side took in others before: its parts move over
+		mergeFirst[os] = -1;
+		return;
+	}
+	aasCutMergePart_t p;
+	p.source = os;
+	p.plane = other->GetPlane();
+	p.winding = other->GetWinding()->Copy();
+	p.next = -1;
+	mergeParts[last].next = mergeParts.Append( p );
+}
+
+/*
+============
+idAASCutSources::ResolveMerged
+
+  the part of a merged side whose winding holds the point, taken back from the expanded plane by the expansion's move
+  ( ExpandForAxialBox moves a plane by v: v[j] = box[0][j] where the normal is above 0, else box[1][j] ); the nearest
+  part when none holds it
+============
+*/
+int idAASCutSources::ResolveMerged( int source, const idVec3& point, const idBounds& box, bool count )
+{
+	if( source < 0 || source >= mergeFirst.Num() || mergeFirst[source] < 0 )
+	{
+		return source;
+	}
+	numResolvedMerged += count ? 1 : 0;
+	int best = source;
+	float bestDist = 1e30f;
+	for( int i = mergeFirst[source]; i >= 0; i = mergeParts[i].next )
+	{
+		const aasCutMergePart_t& p = mergeParts[i];
+		idVec3 v;
+		for( int j = 0; j < 3; j++ )
+		{
+			v[j] = p.plane.Normal()[j] > 0.0f ? box[0][j] : box[1][j];
+		}
+		const float d = CutWindingDistance( *p.winding, p.plane, point + v );
+		if( d < bestDist )
+		{
+			bestDist = d;
+			best = p.source;
+		}
+	}
+	if( best != source && count )
+	{
+		numResolvedMergedOther++;
+	}
+	return best;
+}
+
+/*
+============
+idAASCutSources::MergedMembers
+============
+*/
+void idAASCutSources::MergedMembers( const idList<idBrushSide*>& sides, idList<int>& members ) const
+{
+	members.Clear();
+	for( int i = 0; i < sides.Num(); i++ )
+	{
+		const int s = sides[i]->GetCutSource();
+		if( s < 0 || ( sides[i]->GetFlags() & SFL_BEVEL ) )
+		{
+			continue;
+		}
+		if( sources[s].prim >= 0 )
+		{
+			members.AddUnique( sources[s].prim );
+		}
+		for( int m = ( s < mergeFirst.Num() ) ? mergeFirst[s] : -1; m >= 0; m = mergeParts[m].next )
+		{
+			if( sources[mergeParts[m].source].prim >= 0 )
+			{
+				members.AddUnique( sources[mergeParts[m].source].prim );
+			}
+		}
+	}
+}
+
+/*
+============
+idAASCutSources::BevelMembers
+============
+*/
+void idAASCutSources::BevelMembers( int record, const idPlane& worldPlane, const idList<int>& members )
+{
+	aasCutBevel_t b;
+	b.plane = worldPlane;
+	b.first = bevelMembers.Num();
+	b.num = members.Num();
+	for( int i = 0; i < members.Num(); i++ )
+	{
+		bevelMembers.Append( members[i] );
+		bevelRecords.Append( members[i] == sources[record].prim ? record : -1 );
+	}
+	bevelOf.AssureSize( sources.Num(), -1 );
+	bevelOf[record] = bevels.Append( b );
+	numBevelGroups++;
+}
+
+/*
+============
+idAASCutSources::PrimDistance
+
+  the primitive's side planes back in world coordinates ( FilePlane undone ) and moved out by the box as
+  idBrush::ExpandForAxialBox moves them: the point's largest distance in front of them
+============
+*/
+float idAASCutSources::PrimDistance( int prim, const idVec3& point, const idBounds& box ) const
+{
+	const aasCutPrim_t& p = prims[prim];
+	float worst = 0.0f;
+	bool any = false;
+	for( int i = 0; i < p.sides && p.firstSource + i < sources.Num(); i++ )
+	{
+		const aasCutSource_t& s = sources[p.firstSource + i];
+		if( s.prim != prim || s.side != i )
+		{
+			break;
+		}
+		idPlane w = s.plane;
+		if( p.xform >= 0 )
+		{
+			const aasCutXform_t& x = xforms[p.xform];
+			w.TranslateSelf( -x.parseOrigin );
+			if( x.rotated )
+			{
+				w.RotateSelf( vec3_origin, x.axis );
+			}
+			w.TranslateSelf( x.origin );
+		}
+		float d = w.Distance( point );
+		for( int j = 0; j < 3; j++ )
+		{
+			d += w.Normal()[j] * ( w.Normal()[j] > 0.0f ? box[0][j] : box[1][j] );
+		}
+		if( !any || d > worst )
+		{
+			worst = d;
+			any = true;
+		}
+	}
+	return any ? Max( worst, 0.0f ) : 1e29f;
+}
+
+/*
+============
+idAASCutSources::ResolveBevel
+
+  a bevel side of a joined brush spans every member: the edge names the bevel of the member whose expanded side planes
+  hold the point, the bevel's own member on a tie ( 0.01 u ); that member's record made the first time
+============
+*/
+int idAASCutSources::ResolveBevel( int source, const idVec3& point, const idBounds& box, bool count )
+{
+	if( source < 0 || source >= bevelOf.Num() || bevelOf[source] < 0 )
+	{
+		return source;
+	}
+	const aasCutBevel_t b = bevels[bevelOf[source]];
+	const int own = sources[source].prim;
+	numResolvedBevel += count ? 1 : 0;
+	int best = -1;
+	float bestDist = 1e30f;
+	for( int i = b.first; i < b.first + b.num; i++ )
+	{
+		const float d = PrimDistance( bevelMembers[i], point, box );
+		if( d < bestDist - 0.01f || ( bevelMembers[i] == own && d < bestDist + 0.01f ) )
+		{
+			bestDist = d;
+			best = i;
+		}
+	}
+	if( best < 0 || bevelMembers[best] == own )
+	{
+		return source;
+	}
+	if( bevelRecords[best] < 0 )
+	{
+		const int prim = bevelMembers[best];
+		const int record = Add( AASCUT_BEVEL, prim, -1, FilePlane( prim, b.plane ) );
+		bevelRecords[best] = record;
+	}
+	numResolvedBevelOther += count ? 1 : 0;
+	return bevelRecords[best];
+}
+//puncho end

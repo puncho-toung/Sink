@@ -76,9 +76,29 @@ public:
 	{
 		return type;
 	}
+	//puncho start - Phase 2C H3: where the map file held the primitive, in the editor's numbering (sinkbroom's
+	// "// entity N" / "// brush M": the entity's place in the file, the primitive's in its entity, brushes and patches
+	// counted together, from 0); -1 = not from the map file (a brush the terrain fold made). It stays with the primitive
+	// when the loader moves a func_group's primitives into worldspawn.
+	int						GetFileEntity() const
+	{
+		return fileEntity;
+	}
+	int						GetFilePrimitive() const
+	{
+		return filePrimitive;
+	}
+	void					SetFileNumbers( int entity, int primitive )
+	{
+		fileEntity = entity;
+		filePrimitive = primitive;
+	}
+	//puncho end
 
 protected:
 	int						type;
+	int						fileEntity = -1;	//puncho - Phase 2C H3
+	int						filePrimitive = -1;	//puncho - Phase 2C H3
 };
 
 
@@ -549,11 +569,20 @@ public:
 	}
 	unsigned int			GetGeometryCRC() const;
 	void					RemovePrimitiveData();
+	//puncho start - Phase 2C H3: the entity's place in the map file (sinkbroom's "// entity N"); -1 = not from the map
+	// file (an entity a layer patch appended). Entities a worldspawn removeEntities key removes shift the loader's index,
+	// not this.
+	int						GetFileNumber() const
+	{
+		return fileNumber;
+	}
+	//puncho end
 
 protected:
 	void					CalculateBrushOrigin();
 
 	idList<idMapPrimitive*, TAG_IDLIB_LIST_MAP>	primitives;
+	int						fileNumber = -1;	//puncho - Phase 2C H3
 };
 
 

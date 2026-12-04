@@ -45,6 +45,19 @@ If you have questions concerning this license or the applicable additional terms
 class idAASFile;
 class idMapFile;
 
+//puncho start - Phase 2C H3: the compiler's cut sources ( rbdmap only, tools/compilers/aas/AASBuild_vis.cpp ). An area's
+// face slots are its face list in order; Optimize keeps every area's list and each floor and ladder face's edge order, so
+// what was taken before it still holds after it.
+typedef struct aasVisCuts_s
+{
+	std::vector<aasvis::Prim>	prims;
+	std::vector<aasvis::Cut>	cuts;
+	std::vector<int32_t>		areaSlot;		// per area: its first face slot ( where its face list began before Optimize )
+	std::vector<uint32_t>		slotFirst;		// per face slot: its first edge source in edgeCut; UINT32_MAX = none ( no floor or ladder )
+	std::vector<uint32_t>		edgeCut;		// each floor or ladder face's edge sources, in the face's edge order: into cuts
+} aasVisCuts_t;
+//puncho end
+
 typedef struct aasVisFill_s
 {
 	const idMapFile* 		mapFile;		// the seeds come from its entities; NULL = none
@@ -56,6 +69,7 @@ typedef struct aasVisFill_s
 	unsigned int			reachCap;		// the cap the compiler held the file against ( aas_fault 8: 256 )
 	unsigned int			airTrigger;		// aas_airSplitTrigger of the compile; 0 = unknown
 	unsigned int			cacheKB;		// aas_routingCacheKB
+	const aasVisCuts_t*		cuts;			//puncho - Phase 2C H3: the compiler's cut sources; NULL = none ( the game )
 } aasVisFill_t;
 
 void	AASVis_InitFill( aasVisFill_t& how );
