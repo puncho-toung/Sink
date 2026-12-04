@@ -1629,6 +1629,21 @@ float MediaLayerSlabDepth( mediaLayerCore_t L, float3 p0, float3 p1, float w, fl
 	// the noise line on the clipped segment, and where it meets 0 and 1
 	const float nA = noiseLine.x + noiseLine.y * tt.x;
 	const float dn = noiseLine.y * ( tt.y - tt.x );
+	if( dn == 0.0 )
+	{
+		// a level noise line ( the mean shape, every layer without the billows' plane ): one piece of constant thickness ( part 1's form,
+		// the timing's fast path: the general one below costs the self-shadow ~27 us in the blanket's view )
+		const float n = saturate( nA ) - 0.5 + L.edge2.x;
+		const float c = cBase + L.edge.x * q * n;
+		const float f = fBase - L.edge.y * q * n;
+		if( c - f <= 0.0 )
+		{
+			return 0.0;
+		}
+		const float ic = MediaLayerSlabEdge( c - a.z, -seg.z, w, tail );
+		const float jf = MediaLayerSlabEdge( f - a.z, -seg.z, w, 0.0 );
+		return L.span.z * length( seg ) * max( ic - jf, 0.0 );
+	}
 	float2 cuts = float2( 1.0, 1.0 );
 	if( dn != 0.0 )
 	{

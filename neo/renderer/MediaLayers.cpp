@@ -1933,6 +1933,20 @@ double R_MediaLayerSlabDepth( const mediaLayerCore_t& L, const double p0[3], con
 	}
 	const double nA = noise0 + noise1 * t0;
 	const double dn = noise1 * ( t1 - t0 );
+	if( dn == 0.0 )
+	{
+		// a level noise line: one piece of constant thickness ( the GPU's fast path )
+		const double n = ML_Clamp( nA, 0.0, 1.0 ) - 0.5 + L.noiseBias;
+		const double c = cBase + L.edgeTop * q * n;
+		const double f = fBase - L.edgeBottom * q * n;
+		if( c - f <= 0.0 )
+		{
+			return 0.0;
+		}
+		const double ic = ML_SlabEdge( c - a[2], -seg[2], w, tail );
+		const double jf = ML_SlabEdge( f - a[2], -seg[2], w, 0.0 );
+		return L.density * sqrt( seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2] ) * ML_Max( ic - jf, 0.0 );
+	}
 	double cuts[2] = { 1.0, 1.0 };
 	if( dn != 0.0 )
 	{
