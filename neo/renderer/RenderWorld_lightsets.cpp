@@ -38,6 +38,7 @@ the fit of a set's tiles, the files ), the loader's side and the run time ( the 
 #include "RenderWorld_lightsets.h"
 
 #include <sys/DeviceManager.h>
+#include <nvrhi/utils.h>
 extern DeviceManager* deviceManager;
 
 idCVar r_lightSets( "r_lightSets", "1", CVAR_RENDERER | CVAR_BOOL, "1 = the light sets' bounce added back to the light grid at each set's present strength ( a live copy of each area's atlas that holds sets ); 0 = the baked atlas ( without the sets' bounce ). A map baked without sets draws the same either way" );
@@ -1568,6 +1569,13 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			}
 			if( area.numTiles > 0 )
 			{
+				// the mix writes over texels the fill wrote, with the same binding set, and NVRHI places no barrier when only the
+				// pipeline changes: a UAV barrier orders the two writes, as the ray bake's passes do ( J29 review, Qwen D-n1;
+				// setComputeState commits it )
+				if( fill )
+				{
+					nvrhi::utils::TextureUavBarrier( commandList, area.live->GetTextureHandle() );
+				}
 				state.pipeline = lsGpu.pipelines[packedIndex];
 				commandList->setComputeState( state );
 				commandList->dispatch( area.numTiles, 1, 1 );

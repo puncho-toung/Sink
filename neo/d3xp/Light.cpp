@@ -267,8 +267,10 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 	{
 		radius = idMath::INFINITUM;
 	}
-	else if( rl.pointLight )
+	else if( rl.pointLight || rl.emitter.enabled )
 	{
+		// an emitter spot is neither a point nor a parallel light and reads no light_target, light_start or light_end: its
+		// range is in lightRadius ( ParseSpawnArgsToRenderLight; J29 review, Qwen K1 )
 		radius = Max( rl.lightRadius.x, Max( rl.lightRadius.y, rl.lightRadius.z ) );
 	}
 	else
