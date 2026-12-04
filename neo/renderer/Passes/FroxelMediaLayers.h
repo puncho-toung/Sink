@@ -155,7 +155,7 @@ private:
 	nvrhi::ComputePipelineHandle billowMapPipeline;
 	nvrhi::BufferHandle			billowMapConstants;
 	nvrhi::BindingSetHandle		billowMapSet;
-	nvrhi::TextureHandle		billowMap;				// Fog/MediaBillowMap: RGBA16F, BILLOW_MAP_SIZE a side ( n, dn/dx, dn/dy, 1 ), the self-shadow forms' t23
+	nvrhi::TextureHandle		billowMap;				// Fog/MediaBillowMap: RGBA16F, BILLOW_MAP_SIZE a side ( n - 0.5, the gradient / f0, 1 ), the self-shadow forms' t23
 	nvrhi::TextureHandle		billowMapNone;			// a 1 x 1 stand-in of its format for t23 before the map is made ( never read )
 	nvrhi::BufferHandle			billowParms;			// Fog/MediaBillowParms: two float4, the self-shadow forms' t24 ( froxel_inject.cs.hlsl )
 	bool						billowMapValid;			// the map holds the key below

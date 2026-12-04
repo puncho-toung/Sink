@@ -81,8 +81,8 @@ StructuredBuffer<mediaLayerStored_t>	t_ShadowLayers		: register( t20 );
 StructuredBuffer<float4>				t_ShadowLayerLook	: register( t21 );
 StructuredBuffer<mediaGpuElement_t>		t_ShadowElements	: register( t22 );
 #if FROXEL_MEDIA_BILLOWS
-// lane L B2 ( the billows rebuilt, the owner's ruling 37 ): the map of the map-wide mist's top ( froxel_billow_map.cs.hlsl: n, dn/dx, dn/dy
-// per unit, at texel centres ) and its placement this frame ( renderer/Passes/FroxelMediaLayers.cpp, Fog/MediaBillowParms ): [ 0 ] xy the
+// lane L B2 ( the billows rebuilt, the owner's ruling 37 ): the map of the map-wide mist's top ( froxel_billow_map.cs.hlsl: n - 0.5 and the
+// gradient over the base frequency, at texel centres ) and its placement this frame ( renderer/Passes/FroxelMediaLayers.cpp, Fog/MediaBillowParms ): [ 0 ] xy the
 // map's corner in the blanket's frame, z texels a unit, w its size in texels; [ 1 ] x the blanket's layer index + 1 ( 0: no billows ), y the
 // relief share, z the finest cell in units, w the edge band in texels
 Texture2D<float4>						t_ShadowBillowMap	: register( t23 );
