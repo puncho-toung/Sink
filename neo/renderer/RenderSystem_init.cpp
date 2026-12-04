@@ -2178,6 +2178,13 @@ void R_BakeEnd( bool printStages )
 	// ---- TRACK J ( WP-J34 ): on every way out of a bake; printed after an error too ----
 	R_EnvprobeBakeRelease( true );
 	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J29, Carbon's review of the fixes 5 ): every live light-set atlas given back ( a probe bake made them in the
+	// full form ); the next view makes them in the play's form ----
+	{
+		extern void R_LightSetsBakeEnd();
+		R_LightSetsBakeEnd();
+	}
+	// ---- END TRACK J ----
 	for( int j = 0; j < 6; j++ )
 	{
 		if( bake->probeFaces[j] != NULL )

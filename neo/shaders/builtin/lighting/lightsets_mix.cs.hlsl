@@ -29,12 +29,23 @@ VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4>	u_Live	: register( u0 );
 
 #define LIGHTSETS_TILE 16
 
+// a texel the live format keeps: each channel held to its largest finite value ( an Inf would spread through the grid's
+// filtering, J29 review 6 ), and an ordered compare first, so a NaN or a negative becomes 0, which min alone does not do ( SPIR-V
+// FMin of a NaN is undefined; the sets' coefficients come from a file: Carbon's review of the fixes 6 ). Scalar selects: no
+// vector ternary, whatever the HLSL version
+float3 LiveClamp( float3 c )
+{
+	return float3( ( c.x > 0.0 ) ? min( c.x, LIVE_MAX.x ) : 0.0,
+				   ( c.y > 0.0 ) ? min( c.y, LIVE_MAX.y ) : 0.0,
+				   ( c.z > 0.0 ) ? min( c.z, LIVE_MAX.z ) : 0.0 );
+}
+
 [numthreads( LIGHTSETS_TILE, LIGHTSETS_TILE, 1 )]
 void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID, uint3 dispatchId : SV_DispatchThreadID )
 {
 #if LIGHTSETS_FILL
 	const uint2 texel = dispatchId.xy;
-	u_Live[texel] = LIVE_TEXEL( min( t_Base.Load( int3( texel, 0 ) ).rgb, LIVE_MAX ) );
+	u_Live[texel] = LIVE_TEXEL( LiveClamp( t_Base.Load( int3( texel, 0 ) ).rgb ) );
 #else
 	const uint4 tile = t_Tiles[groupId.x];
 	const uint2 texel = tile.xy + threadId.xy;
@@ -70,8 +81,6 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID, uint3 
 		}
 		c += t_Weights[asuint( k[27] )].rgb * max( e, 0.0 );
 	}
-	// held to the largest value the live format keeps finite: an Inf texel would spread through the grid's filtering ( J29
-	// review 6, a guard )
-	u_Live[texel] = LIVE_TEXEL( min( c, LIVE_MAX ) );
+	u_Live[texel] = LIVE_TEXEL( LiveClamp( c ) );
 #endif
 }

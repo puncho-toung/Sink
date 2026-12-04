@@ -45,7 +45,7 @@ idCVar r_lightSets( "r_lightSets", "1", CVAR_RENDERER | CVAR_BOOL, "1 = the ligh
 idCVar r_lightSetsForceWeight( "r_lightSetsForceWeight", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light set this weight ( 1 = its reference strength, 0 = off ); -1 = each set's own" );
 idCVar r_lightSetsTestChange( "r_lightSetsTestChange", "0", CVAR_RENDERER | CVAR_BOOL, "test: every set's weight moves by a thousandth each frame, so every area with sets is mixed every frame ( the mix pass's timing )" );
 idCVar r_lightSetsFormat( "r_lightSetsFormat", "1", CVAR_RENDERER | CVAR_INTEGER, "the live atlas's form ( the owner's decision 38: \"half size, about 14 us a frame\" ): 1 = R11G11B10F, 4 bytes a texel, the default ( RGBA16F where the device cannot write it from a shader ); 0 = RGBA16F, 8 bytes a texel, full precision; an area's atlas is made again in the new form at its next view", 0, 1 );
-idCVar r_lightSetsShowMix( "r_lightSetsShowMix", "0", CVAR_RENDERER | CVAR_BOOL, "print each frame's light-set jobs ( areas, filled, tiles )" );
+idCVar r_lightSetsShowMix( "r_lightSetsShowMix", "0", CVAR_RENDERER | CVAR_INTEGER, "print each frame's light-set jobs: 1 = each mix ( areas, filled, tiles ); 2 = also the atlas each job's area draws, every frame ( live, baked ), and its weights" );
 // ---- the owner's decision 38, its two cost questions ( the third builder ) ----
 idCVar r_lightSetsLiveTarget( "r_lightSetsLiveTarget", "0", CVAR_RENDERER | CVAR_BOOL, "the live atlas's texture ( decision 38 ( c ) ): 0 = written by the compute program and sampled only, resting as a shader resource between frames ( the default: as a render target every live atlas changed state twice a frame, which the forward pass paid ); 1 = a render target too ( as built before ); an area's atlas is made again at its next view" );
 idCVar r_lightSetsZeroBaked( "r_lightSetsZeroBaked", "1", CVAR_RENDERER | CVAR_BOOL, "1 = an area whose every light set's weight is 0 ( its set lamps off ) draws its baked atlas, which the live copy then equals ( decision 38 ( a ) ); 0 = the live copy still ( the test of that equality, gate 4 )" );
@@ -75,6 +75,8 @@ struct lightSetRun_t
 	idList<int, TAG_RENDER>			lightDefs;		// the world's lights of this set now ( its members found )
 	idVec3							weight;
 	int								evalStamp;
+	bool							varies;			// a light of it moves its strength on its own ( a time, table or sound material, an emitter's
+	// effect ), found at the rebuild: at weight 0 its areas keep their live copy in the half form ( R_LightSetsAddJob )
 };
 
 struct lightSetArea_t
@@ -148,6 +150,7 @@ static struct lightSetsGpu_t
 	nvrhi::BindingLayoutHandle		layout;
 	nvrhi::ComputePipelineHandle	pipelines[4];
 	bool							packedOk;		// the device writes R11G11B10F from a shader
+	bool							packedTargetOk;	// and renders to it ( r_lightSetsLiveTarget 1 only: Carbon's review of the fixes 9 )
 	nvrhi::BufferHandle				dirBuffer;		// float4 a tile texel: its direction, as the bake's job takes it
 	bool							dirsUp;			// dirBuffer written
 } lsGpu;
@@ -256,6 +259,16 @@ void R_LightSetsShutdown()
 	lsGpu.dirsUp = false;
 	lsGpu.state = 0;
 	lsLiveLatched = false;
+}
+
+// R_BakeEnd ( Carbon's review of the fixes 5 ): every world's live atlases given back at a bake's end, where no frame is in flight;
+// a probe bake made them in the full form whatever the play's form, and an area that drew its baked atlas from then on kept them
+void R_LightSetsBakeEnd()
+{
+	for( int i = 0; i < tr.worlds.Num(); i++ )
+	{
+		R_LightSetsReleaseWorld( tr.worlds[i] );
+	}
 }
 
 // reloadShaders ( idRenderBackend::ResetPipelineCache, J29 review 16 ): the programs and pipelines found and made again at the
@@ -1394,6 +1407,17 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 		otherKey = R_LightSetsTakePairs( lsw, LIGHTSET_HELD_PLACE );
 	}
 
+	for( int s = 0; s < lsw->sets.Num(); s++ )
+	{
+		lightSetRun_t& set = lsw->sets[s];
+		set.varies = false;
+		for( int i = 0; i < set.lightDefs.Num(); i++ )
+		{
+			const idRenderLightLocal* light = world->lightDefs[set.lightDefs[i]];
+			set.varies = set.varies || ( light->lightShader != NULL && light->lightShader->LightStrengthVaries() != 0 ) || ( light->parms.emitter.enabled && light->parms.emitter.effect != 0 );
+		}
+	}
+
 	// the load's one warning: a set none of whose lights is there, a member taken by a light of another key, and lights that
 	// change but are in no set ( keyed, not black at their reference strength: those the bake keeps in the base )
 	if( !lsw->warned )
@@ -1546,8 +1570,10 @@ static bool R_LightSetsGpuReady()
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	// the packed test form only where the device writes and samples R11G11B10F from a shader, and its programs alone may fail
 	// ( Neon's fix check 3: a device without it keeps RGBA16F )
-	const nvrhi::FormatSupport needPacked = nvrhi::FormatSupport::Texture | nvrhi::FormatSupport::ShaderSample | nvrhi::FormatSupport::ShaderUavStore | nvrhi::FormatSupport::RenderTarget;
-	lsGpu.packedOk = ( device->queryFormatSupport( nvrhi::Format::R11G11B10_FLOAT ) & needPacked ) == needPacked;
+	const nvrhi::FormatSupport needPacked = nvrhi::FormatSupport::Texture | nvrhi::FormatSupport::ShaderSample | nvrhi::FormatSupport::ShaderUavStore;
+	const nvrhi::FormatSupport packedSupport = device->queryFormatSupport( nvrhi::Format::R11G11B10_FLOAT );
+	lsGpu.packedOk = ( packedSupport & needPacked ) == needPacked;
+	lsGpu.packedTargetOk = ( packedSupport & nvrhi::FormatSupport::RenderTarget ) == nvrhi::FormatSupport::RenderTarget;
 	for( int i = 0; i < 4; i++ )
 	{
 		const int fill = i & 1;
@@ -1697,7 +1723,9 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 	}
 	idRenderWorldLocal* world = static_cast<idRenderWorldLocal*>( viewDef->renderWorld );
 	lightSetsWorld_t* lsw = world->lightSets;
-	if( lsw == NULL || lsw->areasWithSets.Num() == 0 )
+	// a view that draws no ambient reads no light grid ( a noBounce probe capture ): no command, the back end keeps what it has
+	// ( Carbon's review of the fixes 5 )
+	if( lsw == NULL || lsw->areasWithSets.Num() == 0 || ( viewDef->renderView.rdflags & RDF_NOAMBIENT ) != 0 )
 	{
 		return NULL;
 	}
@@ -1756,6 +1784,7 @@ static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw,
 		const int stamp = cmd->stamp;
 		idVec4* weights = ( idVec4* )R_FrameAlloc( area.sets.Num() * sizeof( idVec4 ), FRAME_ALLOC_DRAW_COMMAND );
 		bool anyLight = false;
+		bool anyVaries = false;
 		for( int k = 0; k < area.sets.Num(); k++ )
 		{
 			lightSetRun_t& set = lsw->sets[area.sets[k]];
@@ -1766,13 +1795,16 @@ static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw,
 			}
 			weights[k].Set( set.weight.x, set.weight.y, set.weight.z, 0.0f );
 			anyLight = anyLight || set.weight.x != 0.0f || set.weight.y != 0.0f || set.weight.z != 0.0f;
+			anyVaries = anyVaries || set.varies;
 		}
 		lightSetsJob_t& job = cmd->jobs[cmd->numJobs++];
 		job.areaNum = area.areaNum;
 		job.numWeights = area.sets.Num();
 		job.weights = weights;
-		// decision 38 ( a ): every set of the area at 0, the live copy equals the baked atlas ( gate 4 ): the baked one is drawn
-		job.baked = !anyLight && r_lightSetsZeroBaked.GetBool();
+		// decision 38 ( a ): every set of the area at 0: the baked atlas is drawn. In the full form the live copy equals it byte for
+		// byte ( gate 4 ); the half form rounds every texel of the area, so there the baked one is drawn only where no set of the
+		// area moves on its own: a flicker crossing 0 flipped the whole area between the two forms ( Carbon's review of the fixes 4 )
+		job.baked = !anyLight && r_lightSetsZeroBaked.GetBool() && ( cmd->format == 0 || !anyVaries );
 	}
 }
 
@@ -1790,7 +1822,7 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 	if( p->live && lsw != NULL && lsw->generation == p->generation && tr.viewDef != NULL && p->jobs != NULL && p->marks != NULL )
 	{
 		const portalArea_t* last = NULL;
-		for( int i = 0; i < tr.viewDef->numDrawSurfs; i++ )
+		for( int i = 0; i < tr.viewDef->numDrawSurfs && p->numJobs < lsw->areasWithSets.Num(); i++ )		// ( every area with sets has its job: Carbon's review of the fixes 9 )
 		{
 			const portalArea_t* a = tr.viewDef->drawSurfs[i]->area;
 			if( a == NULL || a == last )
@@ -1875,8 +1907,22 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		lightSetArea_t& area = lsw->areas[job.areaNum];
 		LightGrid& grid = world->portalAreas[area.areaNum].lightGrid;
 		grid.liveIrradianceImage = NULL;		// the baked atlas until this job is done
+		// the view's word ( Neon's fix check 9 ); the half form needs no render target unless the live atlas is one ( Carbon's
+		// review of the fixes 9 )
+		const textureUsage_t usage = ( cmd->format == 1 && lsGpu.packedOk && ( !cmd->target || lsGpu.packedTargetOk ) ) ? TD_R11G11B10F : TD_RGBA16F;
+		if( area.liveMade && ( area.live->GetUsage() != usage || area.liveTarget != cmd->target ) )
+		{
+			// another form, given back here even when the job draws the baked atlas: a probe bake's full form, or a test form,
+			// was kept by an area that drew baked from then on ( Carbon's review of the fixes 5 )
+			R_LightSetsReleaseArea( world, area );
+		}
 		if( area.gpuFailed || job.numWeights != area.sets.Num() || job.baked )		// baked: decision 38 ( a ), every weight 0
 		{
+			if( r_lightSetsShowMix.GetInteger() >= 2 )
+			{
+				common->Printf( "light sets: frame %i area %i draws baked%s; weight %g %g %g\n", tr.frameCount, area.areaNum, job.baked ? "" : " ( failed )", job.numWeights > 0 ? job.weights[0].x : 0.0f,
+								job.numWeights > 0 ? job.weights[0].y : 0.0f, job.numWeights > 0 ? job.weights[0].z : 0.0f );
+			}
 			continue;		// a live atlas keeps what it holds ( gpuApplied says what )
 		}
 		idImage* base = grid.irradianceImage;
@@ -1892,10 +1938,9 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			area.gpuFailed = true;
 			continue;
 		}
-		const textureUsage_t usage = ( cmd->format == 1 && lsGpu.packedOk ) ? TD_R11G11B10F : TD_RGBA16F;		// the view's word ( Neon's fix check 9 )
-		if( area.liveMade && ( area.live->GetUploadResolution().x != res.x || area.live->GetUploadResolution().y != res.y || area.live->GetUsage() != usage || area.liveTarget != cmd->target ) )
+		if( area.liveMade && ( area.live->GetUploadResolution().x != res.x || area.live->GetUploadResolution().y != res.y ) )
 		{
-			R_LightSetsReleaseArea( world, area );		// the baked atlas was loaded again at another size ( or a test form changed )
+			R_LightSetsReleaseArea( world, area );		// the baked atlas was loaded again at another size
 		}
 		touched = touched || !area.liveMade;
 		if( !area.liveMade && !R_LightSetsMakeLive( area, res, usage, cmd->target, commandList ) )
@@ -1974,6 +2019,11 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			}
 		}
 		grid.liveIrradianceImage = area.live;
+		if( r_lightSetsShowMix.GetInteger() >= 2 )
+		{
+			common->Printf( "light sets: frame %i area %i draws live ( %s ); weight %g %g %g\n", tr.frameCount, area.areaNum, ( area.live->GetUsage() == TD_R11G11B10F ) ? "half" : "full",
+							job.weights[0].x, job.weights[0].y, job.weights[0].z );
+		}
 	}
 	if( marked )
 	{
@@ -2033,18 +2083,21 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 		common->Printf( "%i keyed lights now, %i of them in a set\n", keyed, held );
 	}
 	int live = 0;
+	int liveFull = 0;
 	int64 liveBytes = 0;
 	for( int a = 0; a < lsw->areas.Num(); a++ )
 	{
 		if( lsw->areas[a].liveMade )
 		{
 			live++;
+			const bool half = lsw->areas[a].live->GetUsage() == TD_R11G11B10F;
+			liveFull += half ? 0 : 1;
 			const idVec2i res = lsw->areas[a].live->GetUploadResolution();
-			liveBytes += ( int64 )res.x * res.y * ( ( lsw->areas[a].live->GetUsage() == TD_R11G11B10F ) ? 4 : 8 );
+			liveBytes += ( int64 )res.x * res.y * ( half ? 4 : 8 );
 		}
 	}
-	common->Printf( "%i light sets; r_lightSets %i; %i of %i areas with sets have a live atlas ( %.1f MB )\n", lsw->sets.Num(), r_lightSets.GetInteger(), live,
-					lsw->areasWithSets.Num(), liveBytes / ( 1024.0 * 1024.0 ) );
+	common->Printf( "%i light sets; r_lightSets %i; %i of %i areas with sets have a live atlas, %i of them in the full form ( %.2f MB )\n", lsw->sets.Num(), r_lightSets.GetInteger(), live,
+					lsw->areasWithSets.Num(), liveFull, liveBytes / ( 1024.0 * 1024.0 ) );
 	// the item 3 ( c ) question: the areas a set reaches whose lights' colour moves with time ( a flicker, a pulse, a sound ):
 	// those would draw their live atlas every frame even if the baked atlas held the sets at their steady strength
 	{
