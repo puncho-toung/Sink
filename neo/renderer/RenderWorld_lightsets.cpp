@@ -87,7 +87,9 @@ struct lightSetArea_t
 	// R_LightSetsReleaseArea at a point where no frame is in flight ( the world's free, a bake's end, the back end's Shutdown ) ----
 	idImage*						live;			// the image object, made and deleted where no frame is in flight ( R_LightSetsAreaUpload,
 	// R_LightSetsFree: Neon's fix check 2, no image list touched by the back end ); its texture is the back end's
-	bool							liveMade;		// its texture exists ( R_LightSetsMakeLive )
+	idImage*						liveImages[2];	// the objects of the two forms ( RGBA16F, R11G11B10F ): an idImage keeps the format of its first
+	// texture ( DeriveOpts derives it only when none is set ), so each form has its own; live is the one whose texture is made
+	bool							liveMade;		// live's texture exists ( R_LightSetsMakeLive )
 	nvrhi::BufferHandle				probeBuffer;	// gpuTiles
 	nvrhi::BufferHandle				termBuffer;		// gpuTerms
 	nvrhi::BufferHandle				weightBuffer;	// float4 a set of the area
@@ -599,6 +601,8 @@ static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
 		area.areaNum = a;
 		area.numTiles = 0;
 		area.live = NULL;
+		area.liveImages[0] = NULL;
+		area.liveImages[1] = NULL;
 		area.liveMade = false;
 		area.gpuFailed = false;
 	}
@@ -622,12 +626,15 @@ static void R_LightSetsAreaUpload( idRenderWorldLocal* world, lightSetsWorld_t* 
 		{
 			continue;
 		}
-		if( area.live == NULL )
+		for( int f = 0; f < 2; f++ )
 		{
-			// a standalone image, as the portal sky's ( Framebuffer_NVRHI.cpp ): never loaded from a file, not in the image manager's
-			// list ( reloadImages leaves it alone ); its texture made and given back by the back end
-			area.live = new idImage( va( "_lightSetsLive%i", area.areaNum ) );
-			area.live->DeferredPurgeImage();
+			if( area.liveImages[f] == NULL )
+			{
+				// a standalone image, as the portal sky's ( Framebuffer_NVRHI.cpp ): never loaded from a file, not in the image
+				// manager's list ( reloadImages leaves it alone ); its texture made and given back by the back end
+				area.liveImages[f] = new idImage( va( "_lightSetsLive%i%s", area.areaNum, f ? "_packed" : "" ) );
+				area.liveImages[f]->DeferredPurgeImage();
+			}
 		}
 		const LightGrid& g = world->portalAreas[a].lightGrid;
 		const int gridStep1 = g.lightGridBounds[0];
@@ -1041,7 +1048,10 @@ void R_LightSetsFree( idRenderWorldLocal* world )
 	R_LightSetsReleaseWorld( world );
 	for( int a = 0; a < lsw->areas.Num(); a++ )
 	{
-		delete lsw->areas[a].live;
+		delete lsw->areas[a].liveImages[0];
+		delete lsw->areas[a].liveImages[1];
+		lsw->areas[a].liveImages[0] = NULL;
+		lsw->areas[a].liveImages[1] = NULL;
 		lsw->areas[a].live = NULL;
 	}
 	delete lsw;
@@ -1265,7 +1275,8 @@ static bool R_LightSetsMakeLive( lightSetArea_t& area, const idVec2i& res, textu
 {
 	// the area's image object ( R_LightSetsAreaUpload ) gets its texture: a render target, so that idImage makes it a UAV
 	// ( Image_NVRHI.cpp )
-	idImage* live = area.live;
+	idImage* live = area.liveImages[( usage == TD_R11G11B10F ) ? 1 : 0];
+	area.live = live;
 	if( live == NULL )
 	{
 		return false;
