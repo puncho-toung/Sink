@@ -137,6 +137,9 @@ public:
 	emitterData_t	emitter;			// the emitter and emit_* keys; disabled on a texture light
 	bool		autoRange;			// emit_auto_range, read by the editors only
 	bool		hasEmitterBlock;	// the light carries emit keys, kept while it is a texture light
+	// TRACK J ( WP-J26 ): an emitter at emit_texture 2, held as the texture light it is drawn as: emitter.enabled is false here, so
+	// every texture branch of the editor shapes it, and ToDict writes the block back enabled at 2 with the texture light's keys
+	bool		pictureEmitter;
 
 	LightInfo();
 
@@ -361,6 +364,7 @@ private:
 	void				SelectCurrentTexture();	// V7: the Texture tab's combo index of cur.strTexture, and its image
 	bool				DrawFogTab();
 	bool				DrawBloomTab();		// WP-J27
+	bool				DrawTextureChoice();	// TRACK J ( WP-J26 ): the Texture combo and its image, a texture light's and an emitter's at emit_texture 1
 	static bool			FogMaterialItemsGetter( void* data, int idx, const char** out_text );
 
 	void				TempApplyChanges();
@@ -449,6 +453,10 @@ public:
 
 	bool				KeyEvent( int keyNum, bool down );
 	void				ShowPanel();			// TRACK J ( J-d editor, V1 ): out of easy mode, for le_panel
+	// TRACK J ( WP-J26 ): le_emitTexture and le_save, the capture rig's hands on the panel: the emit_texture choice on the selected
+	// light, applied, and the panel's save ( Ctrl+S ). False, said, without a selected light or ( the first ) on a texture light
+	bool				CommandEmitTexture( int mode );
+	bool				CommandSave();
 	void				RunFrame();
 	void				Open();
 	void				Close();
