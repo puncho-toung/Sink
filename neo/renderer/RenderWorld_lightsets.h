@@ -1,0 +1,135 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+
+#ifndef __RENDERWORLD_LIGHTSETS_H__
+#define __RENDERWORLD_LIGHTSETS_H__
+
+/*
+===============================================================================
+
+TRACK J ( WP-J29 ): light sets. The bounce light of the lights that change ( flicker, switch, fade, break ) is baked apart
+from the rest, one pass a set at the set's reference strength, and added back at run time times the set's present
+strength. Design: plans/renderer-upgrade/bounce-2026-11-27/00-PROPOSAL.md section 3; as built: jkl-2026-12-02/lanes/j/J29/.
+
+Files: the .lightgrid's version 6 holds a lightSets block ( each set's key, light count, probes and reach areas ); each
+area a set reaches has env/<map>/area<N>_sets.bin ( for each probe a set reaches: the set and its light's order-2
+harmonics, 27 half floats ). A version-5 file has no sets and loads as before.
+
+Run time: an area with sets gets a live RGBA16F copy of its atlas, rewritten by builtin/lighting/lightsets_mix.cs in a
+frame where a set's weight changed; LightGrid::GetIrradianceImage returns it while r_lightSets is 1.
+
+Not reached by the precompiled header.
+
+===============================================================================
+*/
+
+// one set at one probe: the set's irradiance there at its reference strength, in the tile's units ( what the atlas holds ),
+// before D5: a channel's E( n ) = sum of sh[ channel * 9 + k ] x basis k of n, the basis 1, x, y, z, xy, yz, xz, x^2 - y^2,
+// 3 z^2 - 1 ( the span of the harmonics of order 2; RenderWorld_lightsets.cpp R_LightSetsBasis, lightsets_mix.cs )
+static const int LIGHTSETS_TERMS = 9;
+struct lightSetTerm_t
+{
+	int					probe;			// index into the area's lightGridPoints
+	int					set;			// index into the world's sets
+	float				sh[LIGHTSETS_TERMS * 3];
+};
+
+// ---- the bake ----
+struct lightSetBakeSet_t
+{
+	int									key;		// renderLight_t::bounceSet
+	idList<int, TAG_RENDER>				lights;		// indexes into the world's lightDefs
+	idList<int, TAG_RENDER>				areas;		// the reach: the areas the lights touch and their portal neighbours
+	idBounds							reach;		// the lights' bounds grown by LIGHTSET_REACH_GROWTH
+	int									numProbes;	// probes baked ( after the pass )
+};
+
+struct lightSetBake_t
+{
+	idList<lightSetBakeSet_t, TAG_RENDER>	sets;
+	idList<int, TAG_RENDER>					baseLights;	// every other light: the base pass's filter
+	idList<idList<lightSetTerm_t, TAG_RENDER>, TAG_RENDER>	areaTerms;	// by area, after every pass
+};
+
+struct lightSetPass_t
+{
+	int									set;
+	idList<idList<byte, TAG_RENDER>, TAG_RENDER>	masks;		// by area, by grid point: in the set's reach
+	idList<int, TAG_RENDER>				counts;		// by area: points in reach
+	int									numProbes;
+	int									numAreas;
+	idList<idList<lightSetTerm_t, TAG_RENDER>, TAG_RENDER>	terms;	// by area
+};
+
+static const float LIGHTSET_REACH_GROWTH = 128.0f;
+
+// the sets of the world's lights ( their bounceSet keys ) and the base's lights; enabled false: no sets ( every light in
+// the base, as before ), printed why
+void		R_LightSetsCollect( idRenderWorldLocal* world, const renderView_t& view, lightSetBake_t& bake, bool enabled );
+// the set's reach in the grids as the base pass left them; false: no probe in reach
+bool		R_LightSetsPassBegin( idRenderWorldLocal* world, const lightSetBake_t& bake, int set, lightSetPass_t& pass );
+// a probe's tile of the set's last bounce ( LIGHTGRID_IRRADIANCE_SIZE^2 RGB16F, D5 off ) as quadratic harmonics ( 9 a channel )
+void		R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfFloat_t* tile );
+void		R_LightSetsPassEnd( lightSetBake_t& bake, int set, lightSetPass_t& pass );
+// writes each area's sets file ( removes those of areas without sets ) and gives the world the sets, for the .lightgrid's
+// block and the run time
+void		R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bake, const char* baseName );
+
+// ---- the files ----
+bool		R_LightSetsWorldHasSets( const idRenderWorldLocal* world );
+void		R_LightSetsWriteBlock( idFile* fp, const idRenderWorldLocal* world );
+void		R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* world );
+void		R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world );
+// after the atlases: every area's sets file ( the areas the sets reach )
+void		R_LightSetsLoadTerms( idRenderWorldLocal* world );
+void		R_LightSetsFree( idRenderWorldLocal* world );
+// a light def was made, changed its key or went
+void		R_LightSetsLightsChanged( idRenderWorldLocal* world );
+
+// ---- the run time ----
+// in R_RenderView after the area flood: the weights of the sets that reach an area in view, the live atlases made, and a
+// render command for the back end where a weight changed
+void		R_LightSetsUpdateView( viewDef_t* viewDef );
+
+struct lightSetsJob_t
+{
+	void*				area;			// the world's lightSetArea_t
+	bool				fill;			// copy the whole baked atlas first
+	int					numWeights;
+	const idVec4*		weights;		// frame memory, one a set of the area
+};
+
+struct lightSetsCommand_t
+{
+	renderCommand_t		commandId;
+	renderCommand_t* 	next;
+	int					numJobs;
+	lightSetsJob_t*		jobs;
+	idRenderWorldLocal*	world;			// every job's area is this world's
+};
+
+// the back end, on its command list: the jobs of one command
+void		R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* commandList );
+
+#endif /* !__RENDERWORLD_LIGHTSETS_H__ */

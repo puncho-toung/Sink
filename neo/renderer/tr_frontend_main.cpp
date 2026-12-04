@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
 
 // TRACK J ( WP-J17 ): the projection's centre offsets ( GLMatrix.cpp ), for the cascades' split radius ( R_SetupSplitFrustums )
 extern idCVar r_centerX;
@@ -1252,6 +1253,9 @@ void R_RenderView( viewDef_t* parms )
 	const uint64 findViewStart = Sys_Microseconds();
 	static_cast<idRenderWorldLocal*>( parms->renderWorld )->FindViewLightsAndEntities();
 	tr.pc.usFindView += Sys_Microseconds() - findViewStart;
+	// ---- TRACK J ( WP-J29 ): the light sets' weights for the areas this view sees; their atlases rewritten before it draws ----
+	R_LightSetsUpdateView( tr.viewDef );
+	// ---- END TRACK J ----
 	if( r_showOpenStats.GetBool() )
 	{
 		for( const viewEntity_t* entity = tr.viewDef->viewEntitys; entity != NULL; entity = entity->next )

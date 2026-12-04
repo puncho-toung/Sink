@@ -230,6 +230,7 @@ idRenderWorldLocal::idRenderWorldLocal
 */
 idRenderWorldLocal::idRenderWorldLocal()
 {
+	lightSets = NULL;		// TRACK J ( WP-J29 )
 	mapName.Clear();
 	mapTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
 
@@ -830,9 +831,11 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	// X0 ( D73 ): the two flags that steer the primary-sun pick, captured before the parms overwrite them
 	bool wasParallel = false;
 	bool wasPrimarySun = false;
+	int wasBounceSet = 0;		// TRACK J ( WP-J29 )
 	idRenderLightLocal* light = lightDefs[lightHandle];
 	if( light )
 	{
+		wasBounceSet = light->parms.bounceSet;		// TRACK J ( WP-J29 )
 		wasParallel = light->parms.parallel;
 		wasPrimarySun = light->parms.primarySun;
 
@@ -877,6 +880,13 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 
 	light->parms = *rlight;
 	light->lastModifiedFrameNum = tr.frameCount;
+	// ---- TRACK J ( WP-J29 ): the light sets' lists follow a set light made or a key changed ( a colour update does not ) ----
+	if( light->parms.bounceSet != wasBounceSet || ( created && light->parms.bounceSet != 0 ) || ( !justUpdate && light->parms.bounceSet != 0 ) )
+	{
+		extern void R_LightSetsLightsChanged( idRenderWorldLocal * world );
+		R_LightSetsLightsChanged( this );
+	}
+	// ---- END TRACK J ----
 
 	// new for BFG edition: force noShadows on spectrum lights so teleport spawns
 	// don't cause such a slowdown.  Hell writing shouldn't be shadowed anyway...
@@ -929,6 +939,13 @@ void idRenderWorldLocal::FreeLightDef( qhandle_t lightHandle )
 
 	// X0 ( D73 ): captured before the delete; the re-pick below must not touch the freed light
 	const bool wasParallel = light->parms.parallel;
+	// ---- TRACK J ( WP-J29 ): a set light that goes leaves the light sets' lists ----
+	if( light->parms.bounceSet != 0 )
+	{
+		extern void R_LightSetsLightsChanged( idRenderWorldLocal * world );
+		R_LightSetsLightsChanged( this );
+	}
+	// ---- END TRACK J ----
 
 	R_ShadowCacheNotifyLight( light, NULL, SC_FREE );
 	R_FreeLightDefDerivedData( light );

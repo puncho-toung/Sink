@@ -63,7 +63,7 @@ after the device is idle and its garbage is collected, and prints what any other
 extern DeviceManager* deviceManager;
 
 // part C: the bake's view lights and records ( tr_frontend_addlights.cpp, tr_frontend_lightlists.cpp, TRACK J blocks )
-bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view, float* regs, viewEmitter_t* emitter, viewLight_t* vLight );
+bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view, float* regs, viewEmitter_t* emitter, viewLight_t* vLight, bool reference = false );	// TRACK J ( WP-J29 ): reference
 void R_LightListBakeRecord( const viewLight_t* vLight, float lightScale, recordLight_t& rec );
 void RB_GetShaderTextureMatrix( const float* shaderRegisters, const textureStage_t* texture, float matrix[16] );
 void RB_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float* textureMatrix );
@@ -1283,7 +1283,9 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 		regs.SetNum( Max( 1, lightShader->GetNumRegisters() ) );
 		viewLight_t vLight;
 		viewEmitter_t vEmitter;
-		if( !R_BakeViewLight( light, view, regs.Ptr(), &vEmitter, &vLight ) )
+		// TRACK J ( WP-J29 ): a light set's pass lights the set's lights at their reference strength; blend lights as they are
+		const bool reference = filter != NULL && filter->reference && filter->lightDefs != NULL && !blendLight && filter->lightDefs->FindIndex( l ) >= 0;
+		if( !R_BakeViewLight( light, view, regs.Ptr(), &vEmitter, &vLight, reference ) )
 		{
 			stats.lightsDropped++;
 			continue;
@@ -1995,7 +1997,7 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	{
 		common->Printf( "rays: light filter: %i lights taken, %i left out%s\n", filter->lightDefs->Num(), rb.stats.lightsFiltered,
 						rb.lightsOnly ? "; the lights alone through the chain ( no unlit stage, additive surface or fog colour adds )" : "" );
-		for( int l = 0; l < world->lightDefs.Num(); l++ )
+		for( int l = 0; l < world->lightDefs.Num() && !filter->quiet; l++ )		// TRACK J ( WP-J29 ): quiet
 		{
 			const idRenderLightLocal* light = world->lightDefs[l];
 			if( light != NULL && light->lightShader != NULL )

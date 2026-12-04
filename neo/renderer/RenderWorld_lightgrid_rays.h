@@ -63,6 +63,8 @@ struct rayBakeLightFilter_t
 {
 	const idList<int, TAG_RENDER>*	lightDefs;	// indexes into the world's lightDefs
 	bool							lightsOnly;
+	bool							reference;	// TRACK J ( WP-J29 ): the listed lights at their reference strength ( a light set's pass )
+	bool							quiet;		// TRACK J ( WP-J29 ): no line a light ( a light set's passes: hundreds a map )
 };
 
 struct rayBakeTimes_t

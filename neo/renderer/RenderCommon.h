@@ -1220,6 +1220,7 @@ enum renderCommand_t
 	RC_COPY_RENDER,
 	RC_POST_PROCESS,		// postfx after scene rendering is done but before GUI rendering
 	RC_CRT_POST_PROCESS,	// CRT simulation after everything has been rendered on the final swapchain image
+	RC_LIGHT_SETS,			// TRACK J ( WP-J29 ): the light sets' live atlases rewritten ( RenderWorld_lightsets.cpp ) before the view that asked
 };
 
 struct emptyCommand_t

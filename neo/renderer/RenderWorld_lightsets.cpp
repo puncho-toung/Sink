@@ -1,0 +1,1278 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+
+/*
+===============================================================================
+
+TRACK J ( WP-J29 ): light sets ( RenderWorld_lightsets.h says what they are ). The bake's side ( the sets, their reach,
+the fit of a set's tiles, the files ), the loader's side and the run time ( the weights, the live atlases, the mix ).
+
+===============================================================================
+*/
+
+#include "precompiled.h"
+#pragma hdrstop
+
+#include "RenderCommon.h"
+#include "RenderWorld_lightsets.h"
+
+#include <sys/DeviceManager.h>
+extern DeviceManager* deviceManager;
+
+idCVar r_lightSets( "r_lightSets", "1", CVAR_RENDERER | CVAR_BOOL, "1 = the light sets' bounce added back to the light grid at each set's present strength ( a live copy of each area's atlas that holds sets ); 0 = the baked atlas ( without the sets' bounce ). A map baked without sets draws the same either way" );
+idCVar r_lightSetsForceWeight( "r_lightSetsForceWeight", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light set this weight ( 1 = its reference strength, 0 = off ); -1 = each set's own" );
+idCVar r_lightSetsTestChange( "r_lightSetsTestChange", "0", CVAR_RENDERER | CVAR_BOOL, "test: every set's weight moves by a thousandth each frame, so every area with sets is mixed every frame ( the mix pass's timing )" );
+idCVar r_lightSetsShowMix( "r_lightSetsShowMix", "0", CVAR_RENDERER | CVAR_BOOL, "print each frame's light-set jobs ( areas, filled, tiles )" );
+
+static const int LIGHTSETS_FILE_MAGIC = ( 'L' << 24 ) | ( 'S' << 16 ) | ( 'E' << 8 ) | 'T';
+static const int LIGHTSETS_FILE_VERSION = 1;
+static const int LIGHTSETS_GPU_TERM = 7;		// float4 a term on the GPU: 27 coefficients and the slot
+static const int LIGHTSETS_TILE = LIGHTGRID_IRRADIANCE_SIZE;
+static const int LIGHTSETS_TILE_TEXELS = LIGHTSETS_TILE * LIGHTSETS_TILE;
+
+idVec2 NormalizedOctCoord( int x, int y, const int probeWithBorderSide );	// RenderWorld_envprobes.cpp: the bake's tile layout
+
+// ---- the world's sets ( the files' contents and the run time's state ) ----
+struct lightSetRun_t
+{
+	int								key;
+	int								numLights;		// at the bake: the weight's divisor ( a light that went takes its share )
+	int								numProbes;
+	idList<int, TAG_RENDER>			areas;
+	// run time
+	idList<int, TAG_RENDER>			lightDefs;		// the world's lights with this key now
+	idList<idVec3, TAG_RENDER>		refs;			// each one's colour at its reference strength
+	idVec3							weight;
+	int								evalStamp;
+};
+
+struct lightSetArea_t
+{
+	int								areaNum;
+	idList<lightSetTerm_t, TAG_RENDER>	terms;		// sorted by probe
+	idList<int, TAG_RENDER>			sets;			// the sets of the terms, each once; a term's set is an index into this list on the GPU
+	idList<idVec4, TAG_RENDER>		applied;		// the weights the live atlas holds
+	bool							filled;
+	int								numTiles;
+	idImage*						live;
+	nvrhi::BufferHandle				probeBuffer;	// uint4 a tile: x, y, first term, terms
+	nvrhi::BufferHandle				termBuffer;		// float4 x 4 a term: red, green, blue ( c, x, y, z ), the set's slot
+	nvrhi::BufferHandle				weightBuffer;	// float4 a set of the area
+	nvrhi::BindingSetHandle			bindings;
+	nvrhi::ITexture*				boundBase;
+};
+
+struct lightSetsWorld_t
+{
+	idList<lightSetRun_t, TAG_RENDER>	sets;
+	idList<lightSetArea_t, TAG_RENDER>	areas;		// by area number
+	idList<int, TAG_RENDER>				areasWithSets;
+	bool								lightsDirty;
+	int									evalStamp;
+};
+
+// the GPU side shared by every world
+static struct lightSetsGpu_t
+{
+	bool							tried;
+	bool							ok;
+	nvrhi::ShaderHandle				shaders[2];		// 0 the mix, 1 the fill
+	nvrhi::BindingLayoutHandle		layout;
+	nvrhi::ComputePipelineHandle	pipelines[2];
+	nvrhi::BufferHandle				dirBuffer;		// float4 a tile texel: its direction, as the bake's job takes it
+} lsGpu;
+
+// the tile texels' directions, as CalculateLightGridPointJob makes them ( NormalizedOctCoord, FromOctahedral )
+static void R_LightSetsTileDirs( idVec3 dirs[LIGHTSETS_TILE_TEXELS] )
+{
+	for( int y = 0; y < LIGHTSETS_TILE; y++ )
+	{
+		for( int x = 0; x < LIGHTSETS_TILE; x++ )
+		{
+			idVec2 oct = NormalizedOctCoord( x, y, LIGHTSETS_TILE );
+			dirs[y * LIGHTSETS_TILE + x].FromOctahedral( oct );
+		}
+	}
+}
+
+bool R_LightSetsLive()
+{
+	// a light-grid bake reads and writes the baked atlases only ( its captures and its bounces ); a probe bake reads the live
+	// ones whatever r_lightSets says, so that its probes hold the sets' bounce at the bake's moment ( Neon's design read 5 )
+	if( tr.bake != NULL )
+	{
+		return !tr.bake->lightGridCapture;
+	}
+	return r_lightSets.GetBool();
+}
+
+static float R_LightSetsMax3( const idVec3& v )
+{
+	return Max( v.x, Max( v.y, v.z ) );
+}
+
+// the colour a light lights with now ( or at its reference strength ): its stages that pass their condition, each channel
+// below 0.001 taken as 0 as R_AddSingleLight takes it; the scales after the registers ( r_lightScale, the cull fade ) are
+// left out: the baked base does not follow them
+static idVec3 R_LightSetsLightColor( const idRenderLightLocal* light, float time, const float* globalParms, bool reference, idList<float, TAG_RENDER>& regs )
+{
+	const idMaterial* shader = light->lightShader;
+	idVec3 sum( 0.0f, 0.0f, 0.0f );
+	if( shader == NULL || shader->GetNumStages() <= 0 )
+	{
+		return sum;
+	}
+	regs.SetNum( Max( ( int )EXP_REG_NUM_PREDEFINED, shader->GetNumRegisters() ) );
+	if( reference )
+	{
+		shader->EvaluateRegistersReference( regs.Ptr(), light->parms.shaderParms, globalParms, time );
+	}
+	else
+	{
+		shader->EvaluateRegisters( regs.Ptr(), light->parms.shaderParms, globalParms, time, light->parms.referenceSound );
+	}
+	for( int s = 0; s < shader->GetNumStages(); s++ )
+	{
+		const shaderStage_t* stage = shader->GetStage( s );
+		if( !regs[stage->conditionRegister] )
+		{
+			continue;
+		}
+		for( int c = 0; c < 3; c++ )
+		{
+			const float v = regs[stage->color.registers[c]];
+			sum[c] += ( v < 0.001f ) ? 0.0f : v;
+		}
+	}
+	return sum;
+}
+
+/*
+===============================================================================
+
+The bake
+
+===============================================================================
+*/
+
+void R_LightSetsCollect( idRenderWorldLocal* world, const renderView_t& view, lightSetBake_t& bake, bool enabled )
+{
+	bake.sets.Clear();
+	bake.baseLights.Clear();
+	bake.areaTerms.Clear();
+
+	idHashIndex keyHash;
+	int setLights = 0;
+	int blackReference = 0;
+	idList<float, TAG_RENDER> regs;
+	for( int l = 0; l < world->lightDefs.Num(); l++ )
+	{
+		const idRenderLightLocal* light = world->lightDefs[l];
+		if( light == NULL || light->lightShader == NULL )
+		{
+			continue;
+		}
+		const int key = light->parms.bounceSet;
+		bool setLight = enabled && key != 0 && light->parms.allowLightInViewID == 0 && !light->lightShader->IsFogLight() && !light->lightShader->IsBlendLight();
+		// a light black at its reference strength ( "1 - table", a stage whose condition fails at 1 ) cannot be weighed: it stays
+		// in the base, baked at the moment as before; the run time leaves it out of its set alike ( R_LightSetsRebuildLights )
+		if( setLight && R_LightSetsMax3( R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, regs ) ) < 0.001f )
+		{
+			setLight = false;
+			blackReference++;
+		}
+		if( !setLight )
+		{
+			bake.baseLights.Append( l );
+			continue;
+		}
+		int s;
+		for( s = keyHash.First( key ); s != -1; s = keyHash.Next( s ) )
+		{
+			if( bake.sets[s].key == key )
+			{
+				break;
+			}
+		}
+		if( s == -1 )
+		{
+			s = bake.sets.Num();
+			lightSetBakeSet_t& ns = bake.sets.Alloc();
+			ns.key = key;
+			ns.reach.Clear();
+			ns.numProbes = 0;
+			keyHash.Add( key, s );
+		}
+		lightSetBakeSet_t& set = bake.sets[s];
+		set.lights.Append( l );
+		setLights++;
+
+		// the reach: the light's bounds grown, its areas and their portal neighbours ( closed or open: a door may open )
+		idBounds grown = light->globalLightBounds;
+		grown.ExpandSelf( LIGHTSET_REACH_GROWTH );
+		set.reach.AddBounds( grown );
+		for( const areaReference_t* ref = light->references; ref != NULL; ref = ref->ownerNext )
+		{
+			if( ref->area == NULL )
+			{
+				continue;
+			}
+			set.areas.AddUnique( ref->area->areaNum );
+			for( const portal_t* p = ref->area->portals; p != NULL; p = p->next )
+			{
+				if( p->intoArea >= 0 && p->intoArea < world->NumAreas() )
+				{
+					set.areas.AddUnique( p->intoArea );
+				}
+			}
+		}
+	}
+	if( !enabled )
+	{
+		int keyed = 0;
+		for( int l = 0; l < world->lightDefs.Num(); l++ )
+		{
+			keyed += ( world->lightDefs[l] != NULL && world->lightDefs[l]->parms.bounceSet != 0 ) ? 1 : 0;
+		}
+		common->Printf( "light sets: none baked ( noLightSets, a light filter, rayBounceBC6H, harmonics or exactSh ); %i keyed lights in the base\n", keyed );
+		return;
+	}
+	for( int s = 0; s < bake.sets.Num(); s++ )
+	{
+		bake.sets[s].areas.SortWithTemplate( idSort_QuickDefault<int>() );
+	}
+	common->Printf( "light sets: %i sets of %i lights; %i lights in the base ( %i keyed but black at their reference strength )\n", bake.sets.Num(), setLights, bake.baseLights.Num(), blackReference );
+}
+
+bool R_LightSetsPassBegin( idRenderWorldLocal* world, const lightSetBake_t& bake, int set, lightSetPass_t& pass )
+{
+	const lightSetBakeSet_t& s = bake.sets[set];
+	pass.set = set;
+	pass.numProbes = 0;
+	pass.numAreas = 0;
+	pass.masks.SetNum( world->NumAreas() );
+	pass.counts.SetNum( world->NumAreas() );
+	pass.terms.SetNum( world->NumAreas() );
+	for( int a = 0; a < world->NumAreas(); a++ )
+	{
+		pass.masks[a].Clear();
+		pass.counts[a] = 0;
+		pass.terms[a].Clear();
+	}
+	for( int i = 0; i < s.areas.Num(); i++ )
+	{
+		const int a = s.areas[i];
+		const LightGrid& grid = world->portalAreas[a].lightGrid;
+		const int num = grid.lightGridPoints.Num();
+		if( num == 0 )
+		{
+			continue;
+		}
+		pass.masks[a].SetNum( num );
+		memset( pass.masks[a].Ptr(), 0, num );
+		int count = 0;
+		for( int p = 0; p < num; p++ )
+		{
+			const lightGridPoint_t& pt = grid.lightGridPoints[p];
+			if( pt.valid && s.reach.ContainsPoint( pt.origin ) )
+			{
+				pass.masks[a][p] = 1;
+				count++;
+			}
+		}
+		pass.counts[a] = count;
+		pass.numProbes += count;
+		pass.numAreas += ( count > 0 ) ? 1 : 0;
+	}
+	return pass.numProbes > 0;
+}
+
+/*
+==================
+R_LightSetsTakeTile
+
+The least-squares fit of a probe's tile by the nine quadratic functions of the direction ( the span of the harmonics of
+order 2: LIGHTSETS_TERMS a channel, R_LightSetsBasis ), over the tile's 12 x 12 interior texels in the directions the
+bake gives them ( the border repeats them ), less the valid floor every bake texel has ( a probe the set does not light
+holds nothing ). The mix evaluates it at every texel of the tile, its border's too.
+==================
+*/
+static void R_LightSetsBasis( const idVec3& n, double b[LIGHTSETS_TERMS] )
+{
+	b[0] = 1.0;
+	b[1] = n.x;
+	b[2] = n.y;
+	b[3] = n.z;
+	b[4] = ( double )n.x * n.y;
+	b[5] = ( double )n.y * n.z;
+	b[6] = ( double )n.x * n.z;
+	b[7] = ( double )n.x * n.x - ( double )n.y * n.y;
+	b[8] = 3.0 * n.z * n.z - 1.0;
+}
+
+void R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfFloat_t* tile )
+{
+	static bool ready = false;
+	static idVec3 dirs[LIGHTSETS_TILE_TEXELS];
+	static double inverse[LIGHTSETS_TERMS][LIGHTSETS_TERMS];
+	const int border = LIGHTGRID_IRRADIANCE_BORDER_SIZE;
+	if( !ready )
+	{
+		R_LightSetsTileDirs( dirs );
+		idMatX m;
+		m.SetSize( LIGHTSETS_TERMS, LIGHTSETS_TERMS );
+		m.Zero();
+		for( int y = border; y < LIGHTSETS_TILE - border; y++ )
+		{
+			for( int x = border; x < LIGHTSETS_TILE - border; x++ )
+			{
+				double bas[LIGHTSETS_TERMS];
+				R_LightSetsBasis( dirs[y * LIGHTSETS_TILE + x], bas );
+				for( int r = 0; r < LIGHTSETS_TERMS; r++ )
+				{
+					for( int c = 0; c < LIGHTSETS_TERMS; c++ )
+					{
+						m[r][c] += ( float )( bas[r] * bas[c] );
+					}
+				}
+			}
+		}
+		if( !m.InverseSelf() )
+		{
+			common->Error( "light sets: the tile's fit has no inverse" );
+		}
+		for( int r = 0; r < LIGHTSETS_TERMS; r++ )
+		{
+			for( int c = 0; c < LIGHTSETS_TERMS; c++ )
+			{
+				inverse[r][c] = m[r][c];
+			}
+		}
+		ready = true;
+	}
+
+	double rhs[3][LIGHTSETS_TERMS];
+	memset( rhs, 0, sizeof( rhs ) );
+	for( int y = border; y < LIGHTSETS_TILE - border; y++ )
+	{
+		for( int x = border; x < LIGHTSETS_TILE - border; x++ )
+		{
+			const int t = y * LIGHTSETS_TILE + x;
+			double bas[LIGHTSETS_TERMS];
+			R_LightSetsBasis( dirs[t], bas );
+			for( int ch = 0; ch < 3; ch++ )
+			{
+				const double v = Max( 0.0f, F16toF32( tile[t * 3 + ch] ) - LIGHTGRID_VALID_FLOOR );
+				for( int k = 0; k < LIGHTSETS_TERMS; k++ )
+				{
+					rhs[ch][k] += v * bas[k];
+				}
+			}
+		}
+	}
+	lightSetTerm_t term;
+	term.probe = probe;
+	term.set = pass->set;
+	float largest = 0.0f;
+	for( int ch = 0; ch < 3; ch++ )
+	{
+		for( int r = 0; r < LIGHTSETS_TERMS; r++ )
+		{
+			double x = 0.0;
+			for( int k = 0; k < LIGHTSETS_TERMS; k++ )
+			{
+				x += inverse[r][k] * rhs[ch][k];
+			}
+			term.sh[ch * LIGHTSETS_TERMS + r] = ( float )x;
+			largest = Max( largest, idMath::Fabs( term.sh[ch * LIGHTSETS_TERMS + r] ) );
+		}
+	}
+	if( largest < 1e-6f )
+	{
+		return;		// the set sends nothing here
+	}
+	pass->terms[area].Append( term );
+}
+
+void R_LightSetsPassEnd( lightSetBake_t& bake, int set, lightSetPass_t& pass )
+{
+	if( bake.areaTerms.Num() < pass.terms.Num() )
+	{
+		bake.areaTerms.SetNum( pass.terms.Num() );
+	}
+	int kept = 0;
+	for( int a = 0; a < pass.terms.Num(); a++ )
+	{
+		for( int t = 0; t < pass.terms[a].Num(); t++ )
+		{
+			bake.areaTerms[a].Append( pass.terms[a][t] );
+			kept++;
+		}
+	}
+	bake.sets[set].numProbes = kept;
+	common->Printf( "light set %i: %i of %i probes lit\n", set + 1, kept, pass.numProbes );
+}
+
+class idSort_LightSetTerm : public idSort_Quick< lightSetTerm_t, idSort_LightSetTerm >
+{
+public:
+	int Compare( const lightSetTerm_t& a, const lightSetTerm_t& b ) const
+	{
+		if( a.probe != b.probe )
+		{
+			return a.probe - b.probe;
+		}
+		return a.set - b.set;
+	}
+};
+
+static void R_LightSetsFileName( idStr& name, const char* baseName, int area )
+{
+	name.Format( "env/%s/area%i_sets.bin", baseName, area );
+}
+
+static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
+{
+	R_LightSetsFree( world );
+	lightSetsWorld_t* lsw = new( TAG_RENDER ) lightSetsWorld_t;
+	lsw->areas.SetNum( world->NumAreas() );
+	for( int a = 0; a < world->NumAreas(); a++ )
+	{
+		lightSetArea_t& area = lsw->areas[a];
+		area.areaNum = a;
+		area.filled = false;
+		area.numTiles = 0;
+		area.live = NULL;
+		area.boundBase = NULL;
+	}
+	lsw->lightsDirty = true;
+	lsw->evalStamp = 0;
+	world->lightSets = lsw;
+	return lsw;
+}
+
+// the areas' sets, each set once, and the tile count
+static void R_LightSetsAreaIndex( lightSetsWorld_t* lsw )
+{
+	lsw->areasWithSets.Clear();
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		lightSetArea_t& area = lsw->areas[a];
+		area.sets.Clear();
+		area.numTiles = 0;
+		if( area.terms.Num() == 0 )
+		{
+			continue;
+		}
+		area.terms.SortWithTemplate( idSort_LightSetTerm() );
+		int lastProbe = -1;
+		for( int t = 0; t < area.terms.Num(); t++ )
+		{
+			area.sets.AddUnique( area.terms[t].set );
+			if( area.terms[t].probe != lastProbe )
+			{
+				area.numTiles++;
+				lastProbe = area.terms[t].probe;
+			}
+		}
+		area.applied.SetNum( area.sets.Num() );
+		lsw->areasWithSets.Append( a );
+	}
+}
+
+void R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bake, const char* baseName )
+{
+	lightSetsWorld_t* lsw = NULL;
+	int written = 0;
+	int removed = 0;
+	if( bake.sets.Num() > 0 )
+	{
+		lsw = R_LightSetsMake( world );
+		lsw->sets.SetNum( bake.sets.Num() );
+		for( int s = 0; s < bake.sets.Num(); s++ )
+		{
+			lightSetRun_t& run = lsw->sets[s];
+			run.key = bake.sets[s].key;
+			run.numLights = bake.sets[s].lights.Num();
+			run.numProbes = bake.sets[s].numProbes;
+			run.areas = bake.sets[s].areas;
+			run.weight.Zero();
+			run.evalStamp = -1;
+		}
+		for( int a = 0; a < bake.areaTerms.Num() && a < lsw->areas.Num(); a++ )
+		{
+			lsw->areas[a].terms = bake.areaTerms[a];
+		}
+		R_LightSetsAreaIndex( lsw );
+	}
+	else
+	{
+		R_LightSetsFree( world );
+	}
+
+	// one file an area with sets; an older bake's file of an area without them goes
+	for( int a = 0; a < world->NumAreas(); a++ )
+	{
+		idStr name;
+		R_LightSetsFileName( name, baseName, a );
+		const lightSetArea_t* area = ( lsw != NULL ) ? &lsw->areas[a] : NULL;
+		if( area == NULL || area->terms.Num() == 0 )
+		{
+			if( fileSystem->GetTimestamp( name.c_str() ) != FILE_NOT_FOUND_TIMESTAMP )
+			{
+				fileSystem->RemoveFile( name.c_str() );
+				removed++;
+			}
+			continue;
+		}
+		idFileLocal fp( fileSystem->OpenFileWrite( name.c_str(), "fs_basepath" ) );
+		if( fp == NULL )
+		{
+			common->Warning( "light sets: could not write %s", name.c_str() );
+			continue;
+		}
+		fp->WriteBig( LIGHTSETS_FILE_MAGIC );
+		fp->WriteBig( LIGHTSETS_FILE_VERSION );
+		fp->WriteBig( a );
+		fp->WriteBig( area->terms.Num() );
+		for( int t = 0; t < area->terms.Num(); t++ )
+		{
+			const lightSetTerm_t& term = area->terms[t];
+			fp->WriteBig( term.probe );
+			fp->WriteBig( term.set );
+			for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
+			{
+				const halfFloat_t h = F32toF16( term.sh[k] );
+				fp->WriteBig( h );
+			}
+		}
+		written++;
+	}
+	// the run time reads the halves the file holds, not the bake's floats
+	if( lsw != NULL )
+	{
+		for( int a = 0; a < lsw->areas.Num(); a++ )
+		{
+			for( int t = 0; t < lsw->areas[a].terms.Num(); t++ )
+			{
+				for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
+				{
+					lsw->areas[a].terms[t].sh[k] = F16toF32( F32toF16( lsw->areas[a].terms[t].sh[k] ) );
+				}
+			}
+		}
+	}
+	common->Printf( "light sets: %i sets files written, %i older ones removed\n", written, removed );
+}
+
+/*
+===============================================================================
+
+The files
+
+===============================================================================
+*/
+
+bool R_LightSetsWorldHasSets( const idRenderWorldLocal* world )
+{
+	return world->lightSets != NULL && world->lightSets->sets.Num() > 0;
+}
+
+void R_LightSetsWriteBlock( idFile* fp, const idRenderWorldLocal* world )
+{
+	if( !R_LightSetsWorldHasSets( world ) )
+	{
+		return;
+	}
+	const lightSetsWorld_t* lsw = world->lightSets;
+	fp->WriteFloatString( "lightSets { /* numSets = */ %i\n", lsw->sets.Num() );
+	for( int s = 0; s < lsw->sets.Num(); s++ )
+	{
+		const lightSetRun_t& set = lsw->sets[s];
+		fp->WriteFloatString( "\t/* key = */ %u /* lights = */ %i /* probes = */ %i /* areas = */ %i", ( unsigned int )set.key, set.numLights, set.numProbes, set.areas.Num() );
+		for( int i = 0; i < set.areas.Num(); i++ )
+		{
+			fp->WriteFloatString( " %i", set.areas[i] );
+		}
+		fp->WriteFloatString( "\n" );
+	}
+	fp->WriteFloatString( "}\n\n" );
+}
+
+static void R_LightSetsWriteBinarySets( idFile* out, const lightSetsWorld_t* lsw )
+{
+	out->WriteString( "lightSets" );
+	out->WriteBig( lsw->sets.Num() );
+	for( int s = 0; s < lsw->sets.Num(); s++ )
+	{
+		const lightSetRun_t& set = lsw->sets[s];
+		out->WriteBig( set.key );
+		out->WriteBig( set.numLights );
+		out->WriteBig( set.numProbes );
+		out->WriteBig( set.areas.Num() );
+		for( int i = 0; i < set.areas.Num(); i++ )
+		{
+			out->WriteBig( set.areas[i] );
+		}
+	}
+}
+
+void R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* world )
+{
+	src->ExpectTokenString( "{" );
+	const int numSets = src->ParseInt();
+	if( numSets < 0 || numSets > MAX_RENDER_LIGHT_DEFS )
+	{
+		src->Error( "lightSets: bad set count %i", numSets );
+		return;
+	}
+	lightSetsWorld_t* lsw = R_LightSetsMake( world );
+	lsw->sets.SetNum( numSets );
+	for( int s = 0; s < numSets; s++ )
+	{
+		lightSetRun_t& set = lsw->sets[s];
+		idToken token;
+		src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token );
+		set.key = ( int )token.GetUnsignedLongValue();
+		set.numLights = src->ParseInt();
+		set.numProbes = src->ParseInt();
+		const int numAreas = src->ParseInt();
+		if( numAreas < 0 || numAreas > world->NumAreas() )
+		{
+			src->Error( "lightSets: set %i has a bad area count %i", s, numAreas );
+			return;
+		}
+		set.areas.SetNum( numAreas );
+		for( int i = 0; i < numAreas; i++ )
+		{
+			set.areas[i] = src->ParseInt();
+			if( set.areas[i] < 0 || set.areas[i] >= world->NumAreas() )
+			{
+				src->Error( "lightSets: set %i names a bad area %i", s, set.areas[i] );
+				return;
+			}
+		}
+		set.weight.Zero();
+		set.evalStamp = -1;
+	}
+	src->ExpectTokenString( "}" );
+	if( cacheOut != NULL )
+	{
+		R_LightSetsWriteBinarySets( cacheOut, lsw );
+	}
+}
+
+void R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world )
+{
+	int numSets = 0;
+	file->ReadBig( numSets );
+	if( numSets < 0 || numSets > MAX_RENDER_LIGHT_DEFS )
+	{
+		idLib::Error( "ReadBinaryLightSets: bad set count %i", numSets );
+		return;
+	}
+	lightSetsWorld_t* lsw = R_LightSetsMake( world );
+	lsw->sets.SetNum( numSets );
+	for( int s = 0; s < numSets; s++ )
+	{
+		lightSetRun_t& set = lsw->sets[s];
+		int numAreas = 0;
+		file->ReadBig( set.key );
+		file->ReadBig( set.numLights );
+		file->ReadBig( set.numProbes );
+		file->ReadBig( numAreas );
+		if( numAreas < 0 || numAreas > world->NumAreas() )
+		{
+			idLib::Error( "ReadBinaryLightSets: set %i has a bad area count %i", s, numAreas );
+			return;
+		}
+		set.areas.SetNum( numAreas );
+		for( int i = 0; i < numAreas; i++ )
+		{
+			file->ReadBig( set.areas[i] );
+		}
+		set.weight.Zero();
+		set.evalStamp = -1;
+	}
+}
+
+void R_LightSetsLoadTerms( idRenderWorldLocal* world )
+{
+	lightSetsWorld_t* lsw = world->lightSets;
+	if( lsw == NULL || lsw->sets.Num() == 0 )
+	{
+		return;
+	}
+	idStrStatic< MAX_OSPATH > baseName = world->mapName;
+	baseName.StripFileExtension();
+	idList<bool, TAG_RENDER> wanted;
+	wanted.SetNum( world->NumAreas() );
+	memset( wanted.Ptr(), 0, wanted.Num() * sizeof( bool ) );
+	for( int s = 0; s < lsw->sets.Num(); s++ )
+	{
+		for( int i = 0; i < lsw->sets[s].areas.Num(); i++ )
+		{
+			wanted[lsw->sets[s].areas[i]] = true;
+		}
+	}
+	int files = 0;
+	int terms = 0;
+	for( int a = 0; a < world->NumAreas(); a++ )
+	{
+		lsw->areas[a].terms.Clear();
+		if( !wanted[a] )
+		{
+			continue;
+		}
+		idStr name;
+		R_LightSetsFileName( name, baseName.c_str(), a );
+		idFileLocal file( fileSystem->OpenFileRead( name.c_str() ) );
+		if( file == NULL )
+		{
+			continue;		// a set that lights no probe of this area
+		}
+		int magic = 0, version = 0, areaNum = -1, num = 0;
+		file->ReadBig( magic );
+		file->ReadBig( version );
+		file->ReadBig( areaNum );
+		file->ReadBig( num );
+		const int numPoints = world->portalAreas[a].lightGrid.lightGridPoints.Num();
+		if( magic != LIGHTSETS_FILE_MAGIC || version != LIGHTSETS_FILE_VERSION || areaNum != a || num < 0 || num > numPoints * lsw->sets.Num() )
+		{
+			common->Warning( "%s is not a light sets file of area %i; its sets are left out", name.c_str(), a );
+			continue;
+		}
+		lsw->areas[a].terms.SetNum( num );
+		bool bad = false;
+		for( int t = 0; t < num; t++ )
+		{
+			lightSetTerm_t& term = lsw->areas[a].terms[t];
+			file->ReadBig( term.probe );
+			file->ReadBig( term.set );
+			for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
+			{
+				halfFloat_t h = 0;
+				file->ReadBig( h );
+				term.sh[k] = F16toF32( h );
+			}
+			bad = bad || term.probe < 0 || term.probe >= numPoints || term.set < 0 || term.set >= lsw->sets.Num();
+		}
+		if( bad )
+		{
+			common->Warning( "%s names a probe or a set that is not there; its sets are left out", name.c_str() );
+			lsw->areas[a].terms.Clear();
+			continue;
+		}
+		files++;
+		terms += num;
+	}
+	R_LightSetsAreaIndex( lsw );
+	common->Printf( "light sets: %i sets, %i areas, %i probe terms ( %i files )\n", lsw->sets.Num(), lsw->areasWithSets.Num(), terms, files );
+}
+
+void R_LightSetsFree( idRenderWorldLocal* world )
+{
+	lightSetsWorld_t* lsw = world->lightSets;
+	if( lsw == NULL )
+	{
+		return;
+	}
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		lightSetArea_t& area = lsw->areas[a];
+		if( a < world->NumAreas() )
+		{
+			world->portalAreas[a].lightGrid.liveIrradianceImage = NULL;
+		}
+		if( area.live != NULL )
+		{
+			area.live->PurgeImage();
+			area.live = NULL;
+		}
+		area.bindings = nullptr;
+		area.probeBuffer = nullptr;
+		area.termBuffer = nullptr;
+		area.weightBuffer = nullptr;
+	}
+	delete lsw;
+	world->lightSets = NULL;
+}
+
+void R_LightSetsLightsChanged( idRenderWorldLocal* world )
+{
+	if( world != NULL && world->lightSets != NULL )
+	{
+		world->lightSets->lightsDirty = true;
+	}
+}
+
+/*
+===============================================================================
+
+The run time
+
+===============================================================================
+*/
+
+static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_t* lsw, const renderView_t& view )
+{
+	idHashIndex keyHash;
+	for( int s = 0; s < lsw->sets.Num(); s++ )
+	{
+		lsw->sets[s].lightDefs.Clear();
+		lsw->sets[s].refs.Clear();
+		keyHash.Add( lsw->sets[s].key, s );
+	}
+	idList<float, TAG_RENDER> regs;
+	for( int l = 0; l < world->lightDefs.Num(); l++ )
+	{
+		const idRenderLightLocal* light = world->lightDefs[l];
+		if( light == NULL || light->parms.bounceSet == 0 )
+		{
+			continue;
+		}
+		for( int s = keyHash.First( light->parms.bounceSet ); s != -1; s = keyHash.Next( s ) )
+		{
+			if( lsw->sets[s].key == light->parms.bounceSet )
+			{
+				const idVec3 ref = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, regs );
+				if( R_LightSetsMax3( ref ) >= 0.001f )		// as R_LightSetsCollect: a light black at its reference is the base's
+				{
+					lsw->sets[s].lightDefs.Append( l );
+					lsw->sets[s].refs.Append( ref );
+				}
+				break;
+			}
+		}
+	}
+	lsw->lightsDirty = false;
+}
+
+static void R_LightSetsWeight( idRenderWorldLocal* world, lightSetRun_t& set, const renderView_t& view, idList<float, TAG_RENDER>& regs )
+{
+	idVec3 sum( 0.0f, 0.0f, 0.0f );
+	for( int i = 0; i < set.lightDefs.Num(); i++ )
+	{
+		const idRenderLightLocal* light = world->lightDefs[set.lightDefs[i]];
+		if( light == NULL )
+		{
+			continue;
+		}
+		const idVec3 now = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, false, regs );
+		const idVec3& ref = set.refs[i];
+		for( int c = 0; c < 3; c++ )
+		{
+			sum[c] += ( ref[c] > 1e-6f ) ? Max( 0.0f, now[c] ) / ref[c] : 0.0f;
+		}
+	}
+	set.weight = sum * ( 1.0f / Max( 1, set.numLights ) );
+	if( r_lightSetsForceWeight.GetFloat() >= 0.0f )
+	{
+		set.weight.Set( r_lightSetsForceWeight.GetFloat(), r_lightSetsForceWeight.GetFloat(), r_lightSetsForceWeight.GetFloat() );
+	}
+	if( r_lightSetsTestChange.GetBool() )
+	{
+		set.weight *= ( tr.frameCount & 1 ) ? 1.001f : 1.0f;
+	}
+}
+
+// the GPU side: the program, its layout and the directions
+static bool R_LightSetsGpuReady()
+{
+	if( lsGpu.tried )
+	{
+		return lsGpu.ok;
+	}
+	lsGpu.tried = true;
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	for( int fill = 0; fill < 2; fill++ )
+	{
+		const idList<shaderMacro_t> macros = { { "LIGHTSETS_FILL", fill ? "1" : "0" } };
+		lsGpu.shaders[fill] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/lighting/lightsets_mix", SHADER_STAGE_COMPUTE, fill ? "_fill" : "", macros, true, LAYOUT_DRAW_VERT ) );
+		if( !lsGpu.shaders[fill] )
+		{
+			common->Warning( "light sets: the mix program is missing; the baked light grid is drawn" );
+			return false;
+		}
+	}
+	nvrhi::BindingLayoutDesc layoutDesc;
+	layoutDesc.visibility = nvrhi::ShaderType::Compute;
+	layoutDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 3 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 0 )
+	};
+	lsGpu.layout = device->createBindingLayout( layoutDesc );
+	if( !lsGpu.layout )
+	{
+		return false;
+	}
+	for( int fill = 0; fill < 2; fill++ )
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { lsGpu.layout };
+		pipelineDesc.CS = lsGpu.shaders[fill];
+		lsGpu.pipelines[fill] = device->createComputePipeline( pipelineDesc );
+		if( !lsGpu.pipelines[fill] )
+		{
+			return false;
+		}
+	}
+	nvrhi::BufferDesc dirDesc;
+	dirDesc.byteSize = LIGHTSETS_TILE_TEXELS * sizeof( idVec4 );
+	dirDesc.structStride = sizeof( idVec4 );
+	dirDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	dirDesc.keepInitialState = true;
+	dirDesc.debugName = "LightSets Dirs";
+	lsGpu.dirBuffer = device->createBuffer( dirDesc );
+	if( !lsGpu.dirBuffer )
+	{
+		return false;
+	}
+	lsGpu.ok = true;
+	return true;
+}
+
+static nvrhi::BufferHandle R_LightSetsBuffer( int bytes, int stride, const char* name )
+{
+	nvrhi::BufferDesc desc;
+	desc.byteSize = Max( bytes, stride );
+	desc.structStride = stride;
+	desc.initialState = nvrhi::ResourceStates::ShaderResource;
+	desc.keepInitialState = true;
+	desc.debugName = name;
+	return deviceManager->GetDevice()->createBuffer( desc );
+}
+
+// the area's live atlas and buffers, in the front end ( their contents go up on the back end's command list )
+static bool R_LightSetsMakeLive( idRenderWorldLocal* world, lightSetArea_t& area )
+{
+	const LightGrid& grid = world->portalAreas[area.areaNum].lightGrid;
+	idImage* base = grid.irradianceImage;
+	if( base == NULL || base->IsDefaulted() )
+	{
+		return false;
+	}
+	const idVec2i res = base->GetUploadResolution();
+	if( res.x <= 0 || res.y <= 0 || ( res.x % LIGHTSETS_TILE ) != 0 || ( res.y % LIGHTSETS_TILE ) != 0 )
+	{
+		return false;
+	}
+	idImageOpts opts;
+	opts.format = FMT_RGBA16F;
+	opts.width = res.x;
+	opts.height = res.y;
+	opts.numLevels = 1;
+	opts.isUAV = true;
+	opts.isRenderTarget = true;		// idImage::AllocImage makes a UAV only of a render target ( Image_NVRHI.cpp, Neon's design read 4 )
+	idImage* live = globalImages->ScratchImage( va( "_lightSetsLive%i", area.areaNum ), &opts, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA );
+	if( live == NULL )
+	{
+		return false;
+	}
+	const idVec2i liveRes = live->GetUploadResolution();
+	if( !live->IsLoaded() || liveRes.x != res.x || liveRes.y != res.y )
+	{
+		live->PurgeImage();
+		live->AllocImage( opts, TF_LINEAR, TR_CLAMP );
+	}
+	area.live = live;
+	area.probeBuffer = R_LightSetsBuffer( area.numTiles * 16, 16, "LightSets Tiles" );
+	area.termBuffer = R_LightSetsBuffer( area.terms.Num() * LIGHTSETS_GPU_TERM * 16, 16, "LightSets Terms" );
+	area.weightBuffer = R_LightSetsBuffer( area.sets.Num() * 16, 16, "LightSets Weights" );
+	area.bindings = nullptr;
+	area.boundBase = NULL;
+	area.filled = false;
+	return area.probeBuffer && area.termBuffer && area.weightBuffer;
+}
+
+void R_LightSetsUpdateView( viewDef_t* viewDef )
+{
+	if( viewDef == NULL || viewDef->renderWorld == NULL )
+	{
+		return;
+	}
+	idRenderWorldLocal* world = static_cast<idRenderWorldLocal*>( viewDef->renderWorld );
+	lightSetsWorld_t* lsw = world->lightSets;
+	if( lsw == NULL || lsw->areasWithSets.Num() == 0 || !R_LightSetsLive() )
+	{
+		return;
+	}
+	if( lsGpu.tried && !lsGpu.ok )
+	{
+		return;		// the back end could not make the program ( it said so once ): the baked atlases
+	}
+	const renderView_t& view = viewDef->renderView;
+	if( lsw->lightsDirty )
+	{
+		R_LightSetsRebuildLights( world, lsw, view );
+	}
+	const int stamp = ++lsw->evalStamp;
+	idList<float, TAG_RENDER> regs;
+
+	lightSetsJob_t* jobs = NULL;
+	int numJobs = 0;
+	for( int i = 0; i < lsw->areasWithSets.Num(); i++ )
+	{
+		lightSetArea_t& area = lsw->areas[lsw->areasWithSets[i]];
+		if( world->GetAreaScreenRect( area.areaNum ).IsEmpty() )
+		{
+			continue;		// not in this view
+		}
+		if( area.live == NULL && !R_LightSetsMakeLive( world, area ) )
+		{
+			continue;
+		}
+		bool changed = !area.filled;
+		for( int k = 0; k < area.sets.Num(); k++ )
+		{
+			lightSetRun_t& set = lsw->sets[area.sets[k]];
+			if( set.evalStamp != stamp )
+			{
+				R_LightSetsWeight( world, set, view, regs );
+				set.evalStamp = stamp;
+			}
+			const idVec4 w( set.weight.x, set.weight.y, set.weight.z, 0.0f );
+			if( changed || w != area.applied[k] )
+			{
+				changed = true;
+			}
+		}
+		if( !changed )
+		{
+			continue;
+		}
+		if( jobs == NULL )
+		{
+			jobs = ( lightSetsJob_t* )R_FrameAlloc( lsw->areasWithSets.Num() * sizeof( lightSetsJob_t ), FRAME_ALLOC_DRAW_COMMAND );
+		}
+		lightSetsJob_t& job = jobs[numJobs++];
+		idVec4* weights = ( idVec4* )R_FrameAlloc( area.sets.Num() * sizeof( idVec4 ), FRAME_ALLOC_DRAW_COMMAND );
+		for( int k = 0; k < area.sets.Num(); k++ )
+		{
+			const idVec3& w = lsw->sets[area.sets[k]].weight;
+			weights[k].Set( w.x, w.y, w.z, 0.0f );
+			area.applied[k] = weights[k];
+		}
+		job.area = &area;
+		job.fill = !area.filled;
+		job.numWeights = area.sets.Num();
+		job.weights = weights;
+		area.filled = true;
+	}
+	if( numJobs == 0 )
+	{
+		return;
+	}
+	lightSetsCommand_t* cmd = ( lightSetsCommand_t* )R_GetCommandBuffer( sizeof( *cmd ) );
+	cmd->commandId = RC_LIGHT_SETS;
+	cmd->numJobs = numJobs;
+	cmd->jobs = jobs;
+	cmd->world = world;
+}
+
+void R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* commandList )
+{
+	idRenderWorldLocal* world = cmd->world;
+	if( world == NULL || world->lightSets == NULL || !R_LightSetsGpuReady() )
+	{
+		return;
+	}
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	static bool dirsUp = false;
+	if( !dirsUp )
+	{
+		idVec3 dirs[LIGHTSETS_TILE_TEXELS];
+		R_LightSetsTileDirs( dirs );
+		idVec4 d4[LIGHTSETS_TILE_TEXELS];
+		for( int t = 0; t < LIGHTSETS_TILE_TEXELS; t++ )
+		{
+			d4[t].Set( dirs[t].x, dirs[t].y, dirs[t].z, 0.0f );
+		}
+		commandList->writeBuffer( lsGpu.dirBuffer, d4, sizeof( d4 ) );
+		dirsUp = true;
+	}
+	commandList->beginMarker( "LightSets" );
+	for( int j = 0; j < cmd->numJobs; j++ )
+	{
+		const lightSetsJob_t& job = cmd->jobs[j];
+		lightSetArea_t& area = *static_cast<lightSetArea_t*>( job.area );
+		LightGrid& grid = world->portalAreas[area.areaNum].lightGrid;
+		idImage* base = grid.irradianceImage;
+		if( base == NULL || area.live == NULL || !base->GetTextureHandle() || !area.live->GetTextureHandle() )
+		{
+			continue;
+		}
+		if( job.fill )
+		{
+			// the tiles and the terms, once
+			idTempArray<uint32> tiles( area.numTiles * 4 );
+			idTempArray<idVec4> terms( area.terms.Num() * LIGHTSETS_GPU_TERM );
+			const idVec2i res = base->GetUploadResolution();
+			const LightGrid& g = grid;
+			const int gridStep1 = g.lightGridBounds[0];
+			const int gridStep2 = g.lightGridBounds[0] * g.lightGridBounds[1];
+			int tile = -1;
+			int lastProbe = -1;
+			for( int t = 0; t < area.terms.Num(); t++ )
+			{
+				const lightSetTerm_t& term = area.terms[t];
+				if( term.probe != lastProbe )
+				{
+					tile++;
+					lastProbe = term.probe;
+					// the atlas's place of a probe ( the bake's assembly: x by i and k, y by j )
+					const int i = term.probe % gridStep1;
+					const int jj = ( term.probe / gridStep1 ) % g.lightGridBounds[1];
+					const int k = term.probe / gridStep2;
+					tiles[tile * 4 + 0] = ( uint32 )( ( i + k * gridStep1 ) * LIGHTSETS_TILE );
+					tiles[tile * 4 + 1] = ( uint32 )( jj * LIGHTSETS_TILE );
+					tiles[tile * 4 + 2] = ( uint32 )t;
+					tiles[tile * 4 + 3] = 0;
+					assert( ( int )tiles[tile * 4 + 0] < res.x && ( int )tiles[tile * 4 + 1] < res.y );
+				}
+				tiles[tile * 4 + 3]++;
+				// 27 coefficients ( red, green, blue: LIGHTSETS_TERMS each ) and the set's slot as uint bits: 7 float4
+				const int slot = area.sets.FindIndex( term.set );
+				float packed[LIGHTSETS_GPU_TERM * 4];
+				memset( packed, 0, sizeof( packed ) );
+				for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
+				{
+					packed[k] = term.sh[k];
+				}
+				const uint32 slotU = ( uint32 )slot;
+				memcpy( &packed[LIGHTSETS_TERMS * 3], &slotU, sizeof( slotU ) );
+				for( int q = 0; q < LIGHTSETS_GPU_TERM; q++ )
+				{
+					terms[t * LIGHTSETS_GPU_TERM + q].Set( packed[q * 4 + 0], packed[q * 4 + 1], packed[q * 4 + 2], packed[q * 4 + 3] );
+				}
+			}
+			commandList->writeBuffer( area.probeBuffer, tiles.Ptr(), area.numTiles * 16 );
+			commandList->writeBuffer( area.termBuffer, terms.Ptr(), area.terms.Num() * LIGHTSETS_GPU_TERM * 16 );
+		}
+		commandList->writeBuffer( area.weightBuffer, job.weights, job.numWeights * sizeof( idVec4 ) );
+
+		if( !area.bindings || area.boundBase != base->GetTextureHandle().Get() )
+		{
+			nvrhi::BindingSetDesc setDesc;
+			setDesc.bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, base->GetTextureHandle() ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, area.probeBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, area.termBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 3, area.weightBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 4, lsGpu.dirBuffer ),
+				nvrhi::BindingSetItem::Texture_UAV( 0, area.live->GetTextureHandle() )
+			};
+			area.bindings = device->createBindingSet( setDesc, lsGpu.layout );
+			area.boundBase = base->GetTextureHandle().Get();
+			if( !area.bindings )
+			{
+				continue;
+			}
+		}
+		const idVec2i res = base->GetUploadResolution();
+		nvrhi::ComputeState state;
+		state.bindings = { area.bindings };
+		if( job.fill )
+		{
+			state.pipeline = lsGpu.pipelines[1];
+			commandList->setComputeState( state );
+			commandList->dispatch( res.x / LIGHTSETS_TILE, res.y / LIGHTSETS_TILE, 1 );
+		}
+		if( area.numTiles > 0 )
+		{
+			state.pipeline = lsGpu.pipelines[0];
+			commandList->setComputeState( state );
+			commandList->dispatch( area.numTiles, 1, 1 );
+		}
+		grid.liveIrradianceImage = area.live;
+		if( r_lightSetsShowMix.GetBool() )
+		{
+			common->Printf( "light sets: area %i %s%i tiles, %i sets\n", area.areaNum, job.fill ? "filled, " : "", area.numTiles, job.numWeights );
+		}
+	}
+	commandList->endMarker();
+}
+
+/*
+==================
+listLightSets
+==================
+*/
+CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key, its lights now, its probes and areas, its weight now", NULL )
+{
+	idRenderWorldLocal* world = tr.primaryWorld;
+	if( world == NULL || world->lightSets == NULL || world->lightSets->sets.Num() == 0 )
+	{
+		common->Printf( "no light sets: the map's light grid was baked without them ( or has none )\n" );
+		return;
+	}
+	lightSetsWorld_t* lsw = world->lightSets;
+	renderView_t view;
+	memset( &view, 0, sizeof( view ) );
+	if( tr.primaryView != NULL )
+	{
+		view = tr.primaryView->renderView;
+	}
+	if( lsw->lightsDirty )
+	{
+		R_LightSetsRebuildLights( world, lsw, view );
+	}
+	idList<float, TAG_RENDER> regs;
+	int live = 0;
+	int64 liveBytes = 0;
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		if( lsw->areas[a].live != NULL )
+		{
+			live++;
+			const idVec2i res = lsw->areas[a].live->GetUploadResolution();
+			liveBytes += ( int64 )res.x * res.y * 8;
+		}
+	}
+	common->Printf( "%i light sets; r_lightSets %i; %i of %i areas with sets have a live atlas ( %.1f MB )\n", lsw->sets.Num(), r_lightSets.GetInteger(), live,
+					lsw->areasWithSets.Num(), liveBytes / ( 1024.0 * 1024.0 ) );
+	for( int s = 0; s < lsw->sets.Num(); s++ )
+	{
+		lightSetRun_t& set = lsw->sets[s];
+		R_LightSetsWeight( world, set, view, regs );
+		common->Printf( "set %i: key %08x, %i probes, areas", s, ( unsigned int )set.key, set.numProbes );
+		for( int i = 0; i < set.areas.Num(); i++ )
+		{
+			common->Printf( " %i", set.areas[i] );
+		}
+		common->Printf( "; weight now %.3f %.3f %.3f; lights %i of %i baked:", set.weight.x, set.weight.y, set.weight.z, set.lightDefs.Num(), set.numLights );
+		for( int i = 0; i < set.lightDefs.Num(); i++ )
+		{
+			const idRenderLightLocal* light = world->lightDefs[set.lightDefs[i]];
+			common->Printf( " #%i %s ( %.0f %.0f %.0f )", set.lightDefs[i], light->lightShader ? light->lightShader->GetName() : "?", light->parms.origin.x, light->parms.origin.y, light->parms.origin.z );
+		}
+		common->Printf( "\n" );
+	}
+}
