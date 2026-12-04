@@ -1078,9 +1078,9 @@ void idClip::ClipModelsTouchingBounds_r( const struct clipSector_s* node, listPa
 idClip::ClipModelsTouchingBounds
 ================
 */
-int idClip::ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const
+int idClip::ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount, bool counted ) const
 {
-	const uint64 queryStart = BeginQuery();
+	const uint64 queryStart = counted ? BeginQuery() : 0;		// TRACK J ( WP-J30 ): TraceBounce counts nothing
 	listParms_t parms;
 
 	if(	bounds[0][0] > bounds[1][0] ||
@@ -1089,7 +1089,10 @@ int idClip::ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, i
 	{
 		// we should not go through the tree for degenerate or backwards bounds
 		assert( false );
-		EndQuery( queryStart );
+		if( counted )
+		{
+			EndQuery( queryStart );
+		}
 		return 0;
 	}
 
@@ -1119,6 +1122,11 @@ int idClip::ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, i
 		gameLocal.Printf( "touchCount wrapped: %d clip models cleared in %d us\n", cleared, ( int )( Sys_Microseconds() - start ) );
 	}
 	ClipModelsTouchingBounds_r( clipSectors, parms );
+
+	if( !counted )
+	{
+		return parms.count;		// TRACK J ( WP-J30 )
+	}
 
 	//puncho start - ai-harness: one gather per sector walk, its candidates by count
 	numGathers++;
@@ -1185,13 +1193,13 @@ idClip::GetTraceClipModels
                             friendly minions out of each other's sweeps, plans/ai-avoidance/00-PLAN.md §3.2 )
 ====================
 */
-int idClip::GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList ) const
+int idClip::GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList, bool counted ) const
 {
 	int i, num;
 	idClipModel*	cm;
 	idEntity* passOwner;
 
-	num = ClipModelsTouchingBounds( bounds, contentMask, clipModelList, MAX_GENTITIES );
+	num = ClipModelsTouchingBounds( bounds, contentMask, clipModelList, MAX_GENTITIES, counted );
 
 	//puncho start - ai-avoidance (WP-A3): one compare per candidate, before the pass entity tests; point traces pass
 	// mdl NULL and are not touched. Counted for the think-loop census
@@ -1548,6 +1556,53 @@ bool idClip::Translation( trace_t& results, const idVec3& start, const idVec3& e
 	mapStats.numTrmQueries += trmQueries;	//puncho - ai-harness
 
 	EndQuery( queryStart );
+	return ( results.fraction < 1.0f );
+}
+
+/*
+============
+idClip::TraceBounce
+
+TRACK J ( WP-J30 ): the point trace bounce light's rays take ( the renderer's front end, through the function the game
+registers in Game_local.cpp, after the tic ): the world, then the clip models the segment's bounds touch, as TracePoint goes,
+but read-only. A clip model of a render model is passed ( TraceRenderModel skins an actor's mesh on the CPU for each ray and
+writes the clip model's id ), and nothing is counted ( the tic's statistics are closed when the front end runs )
+============
+*/
+bool idClip::TraceBounce( trace_t& results, const idVec3& start, const idVec3& end, int contentMask, const idEntity* passEntity )
+{
+	collisionModelManager->Translation( &results, start, end, NULL, mat3_identity, contentMask, 0, vec3_origin, mat3_default );
+	results.c.entityNum = ( results.fraction != 1.0f ) ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
+	if( results.fraction == 0.0f )
+	{
+		return true;
+	}
+	idBounds traceBounds;
+	traceBounds.FromPointTranslation( start, results.endpos - start );
+	idScratchScope scratch( "idClip::TraceBounce" );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
+	const int num = GetTraceClipModels( traceBounds, contentMask, passEntity, NULL, clipModelList, false );
+	scratch.Trim( clipModelList, num );
+	trace_t trace;
+	for( int i = 0; i < num; i++ )
+	{
+		idClipModel* touch = clipModelList[i];
+		if( touch == NULL || touch->renderModelHandle != -1 )
+		{
+			continue;
+		}
+		collisionModelManager->Translation( &trace, start, end, NULL, mat3_identity, contentMask, touch->Handle(), touch->origin, touch->axis );
+		if( trace.fraction < results.fraction )
+		{
+			results = trace;
+			results.c.entityNum = touch->entity->entityNumber;
+			results.c.id = touch->id;
+			if( results.fraction == 0.0f )
+			{
+				break;
+			}
+		}
+	}
 	return ( results.fraction < 1.0f );
 }
 

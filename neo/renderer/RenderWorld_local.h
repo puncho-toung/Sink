@@ -298,6 +298,7 @@ public:
 	virtual bool			ModelTrace( modelTrace_t& trace, qhandle_t entityHandle, const idVec3& start, const idVec3& end, const float radius ) const;
 	virtual bool			Trace( modelTrace_t& trace, const idVec3& start, const idVec3& end, const float radius, bool skipDynamic = true, bool skipPlayer = false ) const;
 	virtual bool			FastWorldTrace( modelTrace_t& trace, const idVec3& start, const idVec3& end ) const;
+	virtual void			SetBounceTrace( bounceTraceFunc_t trace );		// TRACK J ( WP-J30 )
 
 	virtual void			DebugClearLines( int time );
 	virtual void			DebugLine( const idVec4& color, const idVec3& start, const idVec3& end, const int lifetime = 0, const bool depthTest = false );
@@ -516,6 +517,10 @@ public:
 	void					ParseLightGridPoints( idLexer* src, idFile* fileOut );
 	void					ReadBinaryLightGridPoints( idFile* file );
 // RB end
+
+	// ---- TRACK J ( WP-J30 ): the game's trace for bounce rays ( SetBounceTrace; NULL: none ) ----
+	bounceTraceFunc_t		bounceTrace;
+	// ---- END TRACK J ----
 };
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,

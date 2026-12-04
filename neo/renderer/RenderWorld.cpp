@@ -232,6 +232,7 @@ idRenderWorldLocal::idRenderWorldLocal
 idRenderWorldLocal::idRenderWorldLocal()
 {
 	lightSets = NULL;		// TRACK J ( WP-J29 )
+	bounceTrace = NULL;		// TRACK J ( WP-J30 )
 	mapName.Clear();
 	mapTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
 
@@ -2207,6 +2208,18 @@ void idRenderWorldLocal::RecurseProcBSP_r( modelTrace_t* results, int parentNode
 	mid[2] = p1[2] + frac * ( p2[2] - p1[2] );
 	RecurseProcBSP_r( results, nodeNum, node->children[side], p1f, midf, p1, mid );
 	RecurseProcBSP_r( results, nodeNum, node->children[side ^ 1], midf, p2f, mid, p2 );
+}
+
+/*
+==================
+idRenderWorldLocal::SetBounceTrace
+
+TRACK J ( WP-J30 ): the game's trace for bounce rays ( RenderWorld_bounce.cpp )
+==================
+*/
+void idRenderWorldLocal::SetBounceTrace( bounceTraceFunc_t trace )
+{
+	bounceTrace = trace;
 }
 
 /*

@@ -1550,6 +1550,68 @@ void idGameLocal::PopulateEnvironmentProbes()
 
 /*
 ===================
+Game_BounceTrace
+
+TRACK J ( WP-J30 ): the trace bounce light's rays take ( renderer/RenderWorld_bounce.cpp ), called by the renderer's front
+end after the tic: idClip::TraceBounce against the world, brush entities and actors' boxes, read-only. A hit on an entity
+answers with a patch limit, the largest face of the entity's bounds ( a monster across the room is not a wall ), and, where
+its box has no material, the material of the entity's first drawn surface with its skin applied: a monster in the beam
+bounces in its own colour
+===================
+*/
+static bool Game_BounceTrace( const idVec3& start, const idVec3& end, int skipEntity, bounceTraceHit_t& hit )
+{
+	trace_t tr;
+	const idEntity* pass = ( skipEntity >= 0 && skipEntity < MAX_GENTITIES ) ? gameLocal.entities[skipEntity] : NULL;
+	if( !gameLocal.clip.TraceBounce( tr, start, end, MASK_SOLID | CONTENTS_OPAQUE | CONTENTS_BODY, pass ) )
+	{
+		return false;
+	}
+	hit.point = tr.endpos;
+	hit.normal = tr.c.normal;
+	hit.material = tr.c.material;
+	hit.patchLimit = 0.0f;
+	if( tr.c.entityNum == ENTITYNUM_WORLD || tr.c.entityNum < 0 || tr.c.entityNum >= MAX_GENTITIES )
+	{
+		return true;
+	}
+	idEntity* ent = gameLocal.entities[tr.c.entityNum];
+	if( ent == NULL )
+	{
+		return true;
+	}
+	const idBounds& box = ent->GetPhysics()->GetAbsBounds();
+	const idVec3 size = box[1] - box[0];
+	hit.patchLimit = Max( size.x * size.y, Max( size.y * size.z, size.x * size.z ) );
+	if( hit.material == NULL )
+	{
+		const renderEntity_t* re = ent->GetRenderEntity();
+		if( re != NULL && re->customShader != NULL )
+		{
+			hit.material = re->customShader;
+		}
+		else if( re != NULL && re->hModel != NULL )
+		{
+			for( int i = 0; i < re->hModel->NumSurfaces() && hit.material == NULL; i++ )
+			{
+				const modelSurface_t* surf = re->hModel->Surface( i );
+				const idMaterial* shader = ( surf != NULL ) ? surf->shader : NULL;
+				if( shader != NULL && re->customSkin != NULL )
+				{
+					shader = re->customSkin->RemapShaderBySkin( shader );
+				}
+				if( shader != NULL && shader->IsDrawn() )
+				{
+					hit.material = shader;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+/*
+===================
 idGameLocal::InitFromNewMap
 ===================
 */
@@ -1577,6 +1639,7 @@ void idGameLocal::InitFromNewMap( const char* mapName, idRenderWorld* renderWorl
 
 	gameRenderWorld = renderWorld;
 	gameSoundWorld = soundWorld;
+	gameRenderWorld->SetBounceTrace( Game_BounceTrace );		// TRACK J ( WP-J30 )
 
 	if( common->IsMultiplayer() )
 	{
@@ -1664,6 +1727,7 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 
 	gameRenderWorld = renderWorld;
 	gameSoundWorld = soundWorld;
+	gameRenderWorld->SetBounceTrace( Game_BounceTrace );		// TRACK J ( WP-J30 )
 
 	SetScriptFPS( com_engineHz_latched );
 
@@ -2181,6 +2245,10 @@ void idGameLocal::MapShutdown()
 
 	mapFileName.Clear();
 
+	if( gameRenderWorld != NULL )
+	{
+		gameRenderWorld->SetBounceTrace( NULL );		// TRACK J ( WP-J30 ): no clip world to trace
+	}
 	gameRenderWorld = NULL;
 	gameSoundWorld = NULL;
 

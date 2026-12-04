@@ -579,6 +579,9 @@ void idWeapon::Restore( idRestoreGame* savefile )
 
 	savefile->ReadRenderHandle( muzzleFlashHandle, "idWeapon::muzzleFlashHandle" );	//puncho - saves (P1-m10b)
 	savefile->ReadRenderLight( muzzleFlash );
+	// TRACK J ( WP-J30 ): bounce light's kind is not saved; the flashlight's own flag may come after this ( idPlayer::Restore ):
+	// the next UpdateFlashPosition writes it again
+	muzzleFlash.bounceKind = ( owner != NULL ) ? BounceKindWord( isPlayerFlashlight ? BOUNCE_KIND_FLASHLIGHT : BOUNCE_KIND_MUZZLE, owner->entityNumber ) : 0;
 	if( muzzleFlashHandle >= 0 )
 	{
 		muzzleFlashHandle = gameRenderWorld->AddLightDef( &muzzleFlash );
@@ -586,6 +589,7 @@ void idWeapon::Restore( idRestoreGame* savefile )
 
 	savefile->ReadRenderHandle( worldMuzzleFlashHandle, "idWeapon::worldMuzzleFlashHandle" );	//puncho - saves (P1-m10b)
 	savefile->ReadRenderLight( worldMuzzleFlash );
+	worldMuzzleFlash.bounceKind = muzzleFlash.bounceKind;		// TRACK J ( WP-J30 )
 	if( worldMuzzleFlashHandle >= 0 )
 	{
 		worldMuzzleFlashHandle = gameRenderWorld->AddLightDef( &worldMuzzleFlash );
@@ -1562,6 +1566,11 @@ void idWeapon::UpdateFlashPosition()
 
 	// put the world muzzle flash on the end of the joint, no matter what
 	GetGlobalJointTransform( false, flashJointWorld, worldMuzzleFlash.origin, worldMuzzleFlash.axis );
+
+	// TRACK J ( WP-J30, WP-J31 ): bounce light; both lights, never in one view ( allowLightInViewID / suppressLightInViewID ),
+	// so a camera or third-person view takes the world one; the rays pass the owner
+	muzzleFlash.bounceKind = BounceKindWord( isPlayerFlashlight ? BOUNCE_KIND_FLASHLIGHT : BOUNCE_KIND_MUZZLE, owner->entityNumber );
+	worldMuzzleFlash.bounceKind = muzzleFlash.bounceKind;
 }
 
 /*
