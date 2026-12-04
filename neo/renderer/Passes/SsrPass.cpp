@@ -61,6 +61,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	: m_Device( device )
 	, m_Valid( false )
 	, m_ColorFrame( -1 )
+	, m_ColorLevels( 0 )		// TRACK K ( bloodcost )
 	, m_Fresh( false )
 	, m_ColorSupported( false )
 	, m_NumSets( 0 )
@@ -365,6 +366,7 @@ void SsrPass::ReleaseImages()
 	m_NumSets = 0;
 	m_NextSet = 0;
 	m_ColorFrame = -1;
+	m_ColorLevels = 0;		// TRACK K ( bloodcost, C8; Neon's review, 7 )
 	m_RenderSize[0] = m_RenderSize[1] = 0;
 	m_ResolvedZero = false;
 	m_Sleeping = false;
@@ -615,9 +617,44 @@ pixels inside it; each level after it the mean of its children weighted by the v
 one BuildDepth took this frame; a frame of another size than the images makes nothing
 ========================
 */
-bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex )
+// TRACK K ( bloodcost ): one level of the chain ( BuildColor's loop body as it was ): level 0 from the frame, each level
+// after it from the one above; viewWidth, viewHeight the view the chain is made for, origin its top-left ( level 0 only )
+bool SsrPass::ColorLevel( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int level, int viewWidth, int viewHeight, int originX, int originY )
+{
+	const int pass = ( level == 0 ) ? 2 : 3;
+	nvrhi::BindingSetHandle set = ( level == 0 ) ? ReduceSet( 2, frame, 0, m_Color, 0 ) : ReduceSet( 3, m_Color, level - 1, m_Color, level );
+	if( !set )
+	{
+		return false;
+	}
+	ssrReduceConstants_t constants;
+	memset( &constants, 0, sizeof( constants ) );
+	constants.srcSize[0] = ( level == 0 ) ? viewWidth : m_ColorSize[level - 1][0];
+	constants.srcSize[1] = ( level == 0 ) ? viewHeight : m_ColorSize[level - 1][1];
+	constants.srcSize[2] = viewWidth;
+	constants.srcSize[3] = viewHeight;
+	constants.dstSize[0] = m_ColorSize[level][0];
+	constants.dstSize[1] = m_ColorSize[level][1];
+	constants.dstSize[2] = level;
+	constants.origin[0] = ( level == 0 ) ? originX : 0;
+	constants.origin[1] = ( level == 0 ) ? originY : 0;
+	constants.ceiling = SSR_COLOR_CEILING;
+	constants.testScrub = r_ssrTestScrub.GetBool() ? 1.0f : 0.0f;
+
+	nvrhi::ComputeState state;
+	state.pipeline = m_ReducePipelines[pass];
+	state.bindings = { set };
+	commandList->setComputeState( state );
+	commandList->setPushConstants( &constants, sizeof( constants ) );
+	// the level and its border column and row ( the shader writes them as copies of the last ones )
+	commandList->dispatch( ( constants.dstSize[0] + 1 + 7 ) / 8, ( constants.dstSize[1] + 1 + 7 ) / 8, 1 );
+	return true;
+}
+
+bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex, int levels )
 {
 	m_ColorFrame = -1;
+	m_ColorLevels = 0;		// TRACK K ( bloodcost )
 	if( !m_Valid || frame == NULL || !m_Color )
 	{
 		return false;
@@ -630,45 +667,55 @@ bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* fra
 
 	SsrColorSizes( m_ViewSize[0], m_ViewSize[1], m_ColorSize );
 
+	// ---- TRACK K ( bloodcost ): levels 0 .. levels - 1 now; a view whose only reader is the blood stage, which reads level 0
+	// alone, leaves the rest owed ( CompleteColor ), so a frame of such views makes one dispatch, not six ----
+	levels = idMath::ClampInt( 1, SSR_COLOR_LEVELS, levels );
 	commandList->beginMarker( "SSR_Color" );
-	for( int level = 0; level < SSR_COLOR_LEVELS; level++ )
+	for( int level = 0; level < levels; level++ )
 	{
-		const int pass = ( level == 0 ) ? 2 : 3;
-		nvrhi::BindingSetHandle set = ( level == 0 ) ? ReduceSet( 2, frame, 0, m_Color, 0 ) : ReduceSet( 3, m_Color, level - 1, m_Color, level );
-		if( !set )
+		if( !ColorLevel( commandList, frame, level, m_ViewSize[0], m_ViewSize[1], m_ViewOrigin[0], m_ViewOrigin[1] ) )
 		{
 			commandList->endMarker();
 			return false;
 		}
-		ssrReduceConstants_t constants;
-		memset( &constants, 0, sizeof( constants ) );
-		constants.srcSize[0] = ( level == 0 ) ? m_ViewSize[0] : m_ColorSize[level - 1][0];
-		constants.srcSize[1] = ( level == 0 ) ? m_ViewSize[1] : m_ColorSize[level - 1][1];
-		constants.srcSize[2] = m_ViewSize[0];
-		constants.srcSize[3] = m_ViewSize[1];
-		constants.dstSize[0] = m_ColorSize[level][0];
-		constants.dstSize[1] = m_ColorSize[level][1];
-		constants.dstSize[2] = level;
-		constants.origin[0] = ( level == 0 ) ? m_ViewOrigin[0] : 0;
-		constants.origin[1] = ( level == 0 ) ? m_ViewOrigin[1] : 0;
-		constants.ceiling = SSR_COLOR_CEILING;
-		constants.testScrub = r_ssrTestScrub.GetBool() ? 1.0f : 0.0f;
-
-		nvrhi::ComputeState state;
-		state.pipeline = m_ReducePipelines[pass];
-		state.bindings = { set };
-		commandList->setComputeState( state );
-		commandList->setPushConstants( &constants, sizeof( constants ) );
-		// the level and its border column and row ( the shader writes them as copies of the last ones )
-		commandList->dispatch( ( constants.dstSize[0] + 1 + 7 ) / 8, ( constants.dstSize[1] + 1 + 7 ) / 8, 1 );
 	}
 	commandList->endMarker();
+	m_ColorLevels = levels;
+	// ---- TRACK K end ----
 	m_ColorFrame = frameIndex;
 	m_ColorViewport[0] = m_ViewOrigin[0];
 	m_ColorViewport[1] = m_ViewOrigin[1];
 	m_ColorViewport[2] = m_ViewSize[0];
 	m_ColorViewport[3] = m_ViewSize[1];
 	return true;
+}
+
+/*
+========================
+SsrPass::CompleteColor
+
+TRACK K ( bloodcost ): the levels BuildColor left owed, from the image's level 0 and the sizes the chain was made at
+( m_ColorSize, the view in m_ColorViewport ): the same dispatches with the same constants on the same level 0, so the same
+texels as a whole BuildColor; they run later, in the frame that first reads them ( the trace )
+========================
+*/
+void SsrPass::CompleteColor( nvrhi::ICommandList* commandList )
+{
+	if( !m_Valid || !m_Color || m_ColorFrame < 0 || m_ColorLevels <= 0 || m_ColorLevels >= SSR_COLOR_LEVELS )
+	{
+		return;
+	}
+	commandList->beginMarker( "SSR_ColorOwed" );
+	for( int level = m_ColorLevels; level < SSR_COLOR_LEVELS; level++ )
+	{
+		if( !ColorLevel( commandList, NULL, level, m_ColorViewport[2], m_ColorViewport[3], 0, 0 ) )
+		{
+			m_ColorFrame = -1;		// a chain with a level missing is no chain
+			break;
+		}
+	}
+	commandList->endMarker();
+	m_ColorLevels = SSR_COLOR_LEVELS;
 }
 
 /*
@@ -683,6 +730,13 @@ between the trace's writes and the resolve's reads, and between the resolve's wr
 bool SsrPass::TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals )
 {
 	if( !m_Valid || !m_Depth || !m_Color || !m_Trace || !m_Resolved || hiZ == NULL || normals == NULL )
+	{
+		return false;
+	}
+	// TRACK K ( bloodcost ): the chain's owed levels ( a frame before whose views read its level 0 alone ), which the trace's
+	// blur reads; then the chain is whole as before
+	CompleteColor( commandList );
+	if( m_ColorFrame < 0 )
 	{
 		return false;
 	}
@@ -1369,6 +1423,7 @@ idCVar r_ssrTraceSteps( "r_ssrTraceSteps", "48", CVAR_RENDERER | CVAR_INTEGER | 
 idCVar r_ssrBloodTone( "r_ssrBloodTone", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the blood stage's reflection strength ( texgen reflect2 ): 0 the old curve ( sRGBToLinearRGB of the reflection, clamped at 1; the default ); 1 a non-metal's Fresnel ( Schlick roughness form, F0 0.04, at most 0.85 at grazing, the horizon fade ) on the linear reflection, as the forward shader weights any non-metal", 0, 1 );
 // ---- TRACK K end ----
 idCVar r_ssrTestScrub( "r_ssrTestScrub", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K4: the colour chain's first reduction reads a NaN at pixel ( 0, 0 ), +Inf at ( 2, 0 ) and -1 at ( 4, 0 ) of the frame, which its scrub must turn into 0, the ceiling and 0" );
+idCVar r_ssrTestColorOwed( "r_ssrTestColorOwed", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of lane K bloodcost: every view makes the colour chain's level 0 alone, as a view whose only reader is the blood stage does, so each view that traces makes levels 1-5 itself from last frame's level 0 before it reads them ( CompleteColor ); the pictures are those of 0" );
 idCVar r_ssrDebugLevel( "r_ssrDebugLevel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "r_ssrDebug's level: the depth pyramid's pixel level 0 ( the depth ) to 7, the colour chain's 0 to 5", 0, 7 );
 
 /*

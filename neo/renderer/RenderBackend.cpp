@@ -7216,6 +7216,7 @@ extern idCVar r_ssr;
 extern idCVar r_ssrDebug;
 extern idCVar r_ssrDebugLevel;
 extern idCVar r_ssrIdleSkip;		// K5b, form A
+extern idCVar r_ssrTestColorOwed;	// TRACK K ( bloodcost ): a gate of the owed levels
 
 /*
 ==================
@@ -7351,7 +7352,11 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 	OPTICK_GPU_EVENT( "Render_SsrColor" );
 	renderLog.OpenMainBlock( MRB_SSR_COLOR );
 	renderLog.OpenBlock( "Render_SsrColor" );
-	ssrPass->BuildColor( commandList, frame, ssrFrameIndex );
+	// TRACK K ( bloodcost ): a view that traces ( or dumps ) makes the whole chain; a view whose only reader is the blood
+	// stage makes level 0, the one level it reads, and leaves the rest owed to the next view that traces ( CompleteColor )
+	// r_ssrTestColorOwed ( a gate ): every view leaves them owed, so every view that traces makes them first
+	const bool wholeChain = ( ssrView && !r_ssrTestColorOwed.GetBool() ) || ssrPass->DumpArmed();
+	ssrPass->BuildColor( commandList, frame, ssrFrameIndex, wholeChain ? SSR_COLOR_LEVELS : 1 );
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( MRB_SSR_COLOR );
 	if( ssrPass->DumpArmed() )

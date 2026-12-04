@@ -69,13 +69,21 @@ struct PS_OUT
 // *INDENT-ON*
 
 
-float3 ReconstructPositionCS( int2 hitPixel )
+// ---- TRACK K ( bloodcost, C4, C5, C11 ): the reconstruction in parts: the depth load ( DepthOfPixel, so the march can load a
+// sample ahead ), the clip-space point ( ClipOfDepth ), the camera-space point ( CameraOfClip ); ReconstructPositionCS joins
+// them with the same arithmetic as before, and a march sample takes its depth alone and its x and y only where it tests the
+// start's surface ----
+// TRACK K ( bloodcost, C5 ): the depth load alone, so the march can load its next sample's depth a sample ahead
+float DepthOfPixel( int2 hitPixel )
 {
 	// Load returns 0 for any value accessed out of bounds
 	// TRACK K ( WP-K6 ): hitPixel counts the viewport's pixels; the render-size images hold the view at its origin
 	// ( rpWobbleSkyY.w, rpWobbleSkyZ.w: viewport x1, y1; r_screenFraction puts it off the corner )
-	float depth = texelFetch( t_Depth, hitPixel + int2( pc.rpWobbleSkyY.w, pc.rpWobbleSkyZ.w ), 0 ).r;
+	return texelFetch( t_Depth, hitPixel + int2( pc.rpWobbleSkyY.w, pc.rpWobbleSkyZ.w ), 0 ).r;
+}
 
+float4 ClipOfDepth( int2 hitPixel, float depth )
+{
 	float2 uv = ( float2( hitPixel ) + 0.5 ) * pc.rpWindowCoord.xy;	// TRACK K ( WP-K6 ): the texel's centre ( defect 8 )
 
 	// derive clip space from the depth buffer and screen position
@@ -83,8 +91,18 @@ float3 ReconstructPositionCS( int2 hitPixel )
 	float3 ndc = float3( uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, SkyGuardedDepth( depth, pc.rpProjectionMatrixZ ) );
 	float clipW = -pc.rpProjectionMatrixZ.w / ( -pc.rpProjectionMatrixZ.z - ndc.z );
 
-	float4 clip = float4( ndc * clipW, clipW );
+	return float4( ndc * clipW, clipW );
+}
 
+float4 ClipOfPixel( int2 hitPixel )
+{
+	return ClipOfDepth( hitPixel, DepthOfPixel( hitPixel ) );
+}
+
+// C8 ( Neon's review, 3 ): the second half, the inverse projection and the vector division as they were, so a march sample
+// takes its point by the same expression as before ( C4's depth-alone form saved nothing and is gone )
+float3 CameraOfClip( float4 clip )
+{
 	// camera space position
 	float4 csP;
 	csP.x = dot4( pc.rpShadowMatrices[0], clip );
@@ -97,6 +115,20 @@ float3 ReconstructPositionCS( int2 hitPixel )
 
 	return csP.xyz;
 }
+
+float3 ReconstructPositionCS( int2 hitPixel )
+{
+	return CameraOfClip( ClipOfPixel( hitPixel ) );
+}
+
+// C8 ( Neon's review, 4 ): a load ahead of the march clamps its position into the view: a sample the march takes lies in
+// it ( the loop leaves first ), so its texel is the same; the one after the last may lie outside, and then reads a texel
+// that is not used rather than an out-of-bounds one
+float PrefetchDepth( float2 p )
+{
+	return DepthOfPixel( int2( clamp( p, float2( 0.0, 0.0 ), pc.rpWindowCoord.zw - 1.0 ) ) );
+}
+// ---- TRACK K end ----
 
 
 float DistanceSquared( float2 a, float2 b )
@@ -317,6 +349,11 @@ bool TraceScreenSpaceRay(
 	bool carriedFront = false;
 	bool crossHit = false;
 	float crossIndex = 0.0;
+	// TRACK K ( bloodcost, C5 ): each sample's depth is loaded one sample ahead ( the first one here ), so the load's wait
+	// overlaps the sample before it; the same texel, read for the same sample, as before ( the position is the loop's own
+	// sum, P + dP ). The load after the last sample is not used ( C8: clamped into the view ). C9: one ahead, not C7's two,
+	// which saved nothing more
+	float nextDepth = PrefetchDepth( permute ? P0.yx : P0 );
 	for( float2 P = P0;
 			( ( P.x * stepDir ) <= end ) &&
 			( stepCount < maxSteps ) &&
@@ -330,6 +367,9 @@ bool TraceScreenSpaceRay(
 			inside = false;
 			break;
 		}
+		const float sampleDepth = nextDepth;		// TRACK K ( bloodcost, C5, C9 )
+		const float2 nextP = P + dP;
+		nextDepth = PrefetchDepth( permute ? nextP.yx : nextP );
 
 		// The depth range that the ray covers within this loop
 		// iteration.  Assume that the ray is moving in increasing z
@@ -352,12 +392,22 @@ bool TraceScreenSpaceRay(
 		//hitPixel.x = pc.rpWindowCoord.z - hitPixel.x;
 		//hitPixel.y = pc.rpWindowCoord.w - hitPixel.y;
 
-		const float3 scenePoint = ReconstructPositionCS( hitPixel );
-		sceneZMax = scenePoint.z;
+		// TRACK K ( bloodcost, C11 ): the sample's camera-space depth alone ( the w and z rows ); its x and y, the same rows over
+		// the same w, only where the ray is not wholly in front of it, the one place they are read. C4 had this and it saved
+		// nothing while the march waited on its loads; with each load a sample ahead ( C5 ) the march's arithmetic counts.
+		// On RADV the code is the base's: x and y each fuse with the start's subtraction, z does not, as before
+		const float4 sceneClip = ClipOfDepth( hitPixel, sampleDepth );		// TRACK K ( bloodcost, C5 )
+		const float sceneW = dot4( pc.rpShadowMatrices[3], sceneClip );
+		sceneZMax = dot4( pc.rpShadowMatrices[2], sceneClip ) / sceneW;
 		// TRACK K ( review K-b, 4a; stage 2, 1: low AND facing as the plane )
 		// only where it matters: a sample the ray is wholly in front of neither stops the march nor starts a bisection, so its
 		// normal is not read ( the cost: about 90 us on K6's blood floor at 1080p when every low sample read it )
-		sceneOnPlane = !( rayZMin > sceneZMax ) && OnStartSurface( scenePoint, hitPixel, rayStart, planeNormal, planeTolerance, planeNormalWS );
+		sceneOnPlane = false;
+		if( !( rayZMin > sceneZMax ) )
+		{
+			const float3 scenePoint = float3( dot4( pc.rpShadowMatrices[0], sceneClip ) / sceneW, dot4( pc.rpShadowMatrices[1], sceneClip ) / sceneW, sceneZMax );
+			sceneOnPlane = OnStartSurface( scenePoint, hitPixel, rayStart, planeNormal, planeTolerance, planeNormalWS );
+		}
 
 		// ---- TRACK K ( review K-b, 4a, the second cause ): the crossing inside the stride ----
 		bool crossTried = false;		// review K-b, stage 2, 8
@@ -482,6 +532,55 @@ float2 GetSampleVector( float3 reflectionVector )
 	return normalizedOctCoordZeroOne;
 }
 
+// ---- TRACK K ( bloodcost, C3 ): the probe's colour along the world mirror direction, the parallax box correction by the
+// portal area's bounds where the view uses a local cube map; main's own code before, moved here unchanged ----
+float3 ProbeRadiance( float3 globalPosition, float3 reflectionVector )
+{
+	// TRACK K ( WP-K6 ): directions into the cube maps ( defect 12 ), not octahedral coordinates
+	float3 probeDir = reflectionVector;
+
+	float3 rayStart = globalPosition;
+
+#if 1
+	// parallax box correction using portal area bounds
+	float hitScale = 0.0;
+	float3 bounds[2];
+	bounds[0].x = pc.rpWobbleSkyX.x;
+	bounds[0].y = pc.rpWobbleSkyX.y;
+	bounds[0].z = pc.rpWobbleSkyX.z;
+
+	bounds[1].x = pc.rpWobbleSkyY.x;
+	bounds[1].y = pc.rpWobbleSkyY.y;
+	bounds[1].z = pc.rpWobbleSkyY.z;
+
+	// we can't start inside the box so move this outside and use the reverse path
+	rayStart += reflectionVector * 10000.0;
+
+	// only do a box <-> ray intersection test if we use a local cubemap
+	if( ( pc.rpWobbleSkyX.w > 0.0 ) && AABBRayIntersection( bounds, rayStart, -reflectionVector, hitScale ) )
+	{
+		float3 hitPoint = rayStart - reflectionVector * hitScale;
+
+		// pc.rpWobbleSkyZ is cubemap center
+#if 1
+		probeDir = hitPoint - pc.rpWobbleSkyZ.xyz;		// TRACK K ( WP-K6 ): a direction into the cubes
+#else
+		// this should look better but only works in the case all 3 probes are in this area bbox
+		octCoord0 = GetSampleVector( hitPoint - pc.rpTexGen0S.xyz );
+		octCoord1 = GetSampleVector( hitPoint - pc.rpTexGen0T.xyz );
+		octCoord2 = GetSampleVector( hitPoint - pc.rpTexGen0Q.xyz );
+#endif
+	}
+#endif
+
+	const float mip = 0;
+	float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.x;
+	radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.y;
+	radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.z;
+	return radiance;
+}
+// ---- TRACK K end ----
+
 void main( PS_IN fragment, out PS_OUT result )
 {
 	float4 bump = t_NormalMap.Sample( s_Material, fragment.texcoord0 ) * 2.0f - 1.0f;
@@ -534,48 +633,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 reflectionVector = reflect( globalView, globalNormal );
 	reflectionVector = normalize( reflectionVector );
 
-	// TRACK K ( WP-K6 ): directions into the cube maps ( defect 12 ), not octahedral coordinates
-	float3 probeDir = reflectionVector;
 	const float3 mirrorWS = reflectionVector;		// the world mirror direction, for the horizon fade
 
-	float3 rayStart = globalPosition;
-
-#if 1
-	// parallax box correction using portal area bounds
-	float hitScale = 0.0;
-	float3 bounds[2];
-	bounds[0].x = pc.rpWobbleSkyX.x;
-	bounds[0].y = pc.rpWobbleSkyX.y;
-	bounds[0].z = pc.rpWobbleSkyX.z;
-
-	bounds[1].x = pc.rpWobbleSkyY.x;
-	bounds[1].y = pc.rpWobbleSkyY.y;
-	bounds[1].z = pc.rpWobbleSkyY.z;
-
-	// we can't start inside the box so move this outside and use the reverse path
-	rayStart += reflectionVector * 10000.0;
-
-	// only do a box <-> ray intersection test if we use a local cubemap
-	if( ( pc.rpWobbleSkyX.w > 0.0 ) && AABBRayIntersection( bounds, rayStart, -reflectionVector, hitScale ) )
-	{
-		float3 hitPoint = rayStart - reflectionVector * hitScale;
-
-		// pc.rpWobbleSkyZ is cubemap center
-#if 1
-		probeDir = hitPoint - pc.rpWobbleSkyZ.xyz;		// TRACK K ( WP-K6 ): a direction into the cubes
-#else
-		// this should look better but only works in the case all 3 probes are in this area bbox
-		octCoord0 = GetSampleVector( hitPoint - pc.rpTexGen0S.xyz );
-		octCoord1 = GetSampleVector( hitPoint - pc.rpTexGen0T.xyz );
-		octCoord2 = GetSampleVector( hitPoint - pc.rpTexGen0Q.xyz );
-#endif
-	}
-#endif
-
-	const float mip = 0;
-	float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.x;
-	radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.y;
-	radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.z;
+	// TRACK K ( bloodcost, C3 ): the probe's colour is taken after the screen trace ( ProbeRadiance, the same arithmetic ), so
+	// its three values are not held through the march
+	float3 rayStart;
 
 #if USE_SSR
 	// Screen Space Reflections
@@ -650,6 +712,8 @@ void main( PS_IN fragment, out PS_OUT result )
 						   geoNormalWS );		// review K-b, stage 2, 1
 	}
 
+	float3 radiance = ProbeRadiance( globalPosition, mirrorWS );		// TRACK K ( bloodcost, C3 )
+
 	// the hit pixel's own surface ( the ray's point can lie up to the thickness behind it ), not the sky
 	// review K-b ( Neon's K6 review, 2 ): a hit off the viewport or on the sky is no hit ( the test only skipped the
 	// reconstruction before, and the ray's own point went on to the chain )
@@ -709,6 +773,8 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 	}
 	// ---- TRACK K end ----
+#else
+	float3 radiance = ProbeRadiance( globalPosition, mirrorWS );		// TRACK K ( bloodcost, C3 )
 #endif
 
 	// give it a red blood tint
