@@ -9229,8 +9229,18 @@ static bool SelfTestPictureRoundTrip( const idDict& picture, idDict& merged )
 	renderLight_t b;
 	SelfTestParse( picture, a );
 	SelfTestParse( merged, b );
-	return info.pictureEmitter && !info.emitter.enabled && memcmp( &a, &b, sizeof( a ) ) == 0
-		   && idStr::Cmp( merged.GetString( "emitter" ), "1" ) == 0 && idStr::Cmp( merged.GetString( "emit_texture" ), "2" ) == 0;
+	// the block's other fields follow the editor's light type ( emit_shape "spot" on a projected light ) and shape nothing at 2
+	const bool blockOK = b.emitter.enabled && b.emitter.textureMode == EMT_PICTURE;
+	b.emitter = a.emitter;
+	const bool same = memcmp( &a, &b, sizeof( a ) ) == 0;
+	const bool keys = idStr::Cmp( merged.GetString( "emitter" ), "1" ) == 0 && idStr::Cmp( merged.GetString( "emit_texture" ), "2" ) == 0;
+	if( !( info.pictureEmitter && !info.emitter.enabled && blockOK && same && keys ) )
+	{
+		common->Printf( "le_selfTest WP-J26 round trip of '%s': held as picture %d, block %d, same render light %d, keys %d\n", picture.GetString( "name" ),
+						info.pictureEmitter ? 1 : 0, blockOK ? 1 : 0, same ? 1 : 0, keys ? 1 : 0 );
+		return false;
+	}
+	return true;
 }
 
 static void SelfTestEmitTexture( LightSelfTest& test )
