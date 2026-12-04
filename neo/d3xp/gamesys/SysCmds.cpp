@@ -366,6 +366,84 @@ CONSOLE_COMMAND( reloadScript2, "Doesn't thow an error...  Use this when switchi
 	}
 }
 
+// ---- TRACK J ( WP-J22 ): the census of WP-J22's gate 1, independent of the converter: what spawned, by the render light ----
+/*
+===================
+relightCensus
+
+Every spawned light by its render light: an emitter by emit_texture ( 0, 1, 2 ), and among 0 and 1 the spots, those whose texture
+key names a blend ( glare ) or ambient material or a colour-only copy ( relight/ ); a fog light; else a texture light left. With
+"list" each texture light left is named. The last line is the map's relight merge and the merged entities' CRC
+===================
+*/
+CONSOLE_COMMAND( relightCensus, "relightCensus [list]: the spawned lights by emitter flag, emit_texture and kind, and the texture lights left ( WP-J22 )", 0 )
+{
+	const bool list = ( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "list" ) == 0 );
+	int lights = 0, fog = 0, texture = 0, spot = 0, glare = 0, ambient = 0, copy = 0;
+	int emit[ EMT_COUNT ] = { 0 };
+	for( int i = 0; i < MAX_GENTITIES; i++ )
+	{
+		const idEntity* ent = gameLocal.entities[ i ];
+		if( ent == NULL || !ent->IsType( idLight::Type ) )
+		{
+			continue;
+		}
+		const renderLight_t& rl = static_cast<const idLight*>( ent )->GetRenderLight();
+		lights++;
+		if( rl.emitter.enabled )
+		{
+			const int mode = idMath::ClampInt( 0, EMT_COUNT - 1, rl.emitter.textureMode );
+			emit[ mode ]++;
+			if( mode != EMT_PICTURE )
+			{
+				const char* textureName = ent->spawnArgs.GetString( "texture", "lights/squarelight1" );
+				const idMaterial* textureMaterial = declManager->FindMaterial( textureName, false );
+				spot += ( rl.emitter.shape == EM_SPOT ) ? 1 : 0;
+				if( textureMaterial != NULL && textureMaterial->IsBlendLight() )
+				{
+					glare++;
+				}
+				else if( textureMaterial != NULL && textureMaterial->IsAmbientLight() )
+				{
+					ambient++;
+				}
+				else if( idStr::Icmpn( textureName, "relight/", 8 ) == 0 )
+				{
+					copy++;
+				}
+			}
+		}
+		else if( rl.shader != NULL && rl.shader->IsFogLight() )
+		{
+			fog++;
+		}
+		else
+		{
+			texture++;
+			if( list )
+			{
+				gameLocal.Printf( "relight census: texture light '%s' %s\n", ent->GetName(), ( rl.shader != NULL ) ? rl.shader->GetName() : "( no material )" );
+			}
+		}
+	}
+	const idMapFile* mapFile = gameLocal.GetLevelMap();
+	gameLocal.Printf( "relight census: map %s g_relight %d lights %d emit0 %d emit1 %d emit2 %d fog %d texture %d spot %d glare %d ambient %d copy %d\n",
+					  ( mapFile != NULL ) ? mapFile->GetName() : "none", cvarSystem->GetCVarBool( "g_relight" ) ? 1 : 0, lights, emit[ EMT_OWN ], emit[ EMT_COLOR ],
+					  emit[ EMT_PICTURE ], fog, texture, spot, glare, ambient, copy );
+	if( mapFile != NULL )
+	{
+		int appended = 0;
+		const idList<mapPatchEntity_t>& records = mapFile->GetPatchEntities();
+		for( int i = 0; i < records.Num(); i++ )
+		{
+			appended += ( records[i].result == MAP_PATCH_APPENDED && idStr::FindText( records[i].file, "_relight" ) >= 0 ) ? 1 : 0;
+		}
+		gameLocal.Printf( "relight census: merge relight merged %d skipped %d appended %d; entities %d crc %08x\n", mapFile->GetRelightMerged(), mapFile->GetRelightSkipped(),
+						  appended, mapFile->GetNumEntities(), mapFile->GetEntitiesCRC() );
+	}
+}
+// ---- END TRACK J ----
+
 /*
 ===================
 Cmd_Script_f

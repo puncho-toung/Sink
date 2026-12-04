@@ -543,6 +543,47 @@ const idMaterial* EM_ResolveTextureMaterial( const idDict* args, emitterData_t* 
 }
 // ---- END TRACK J ----
 
+// ---- TRACK J ( WP-J22 ) ----
+/*
+================
+EM_FromTextureLight
+
+The light editor's reading of a texture spot ( TextureSpotToEmitter, moved here unchanged so the retail maps' converter reads a
+frustum as the editor does ): the beam is the target, the left axis minus the right vector made perpendicular to it; the cone from
+the frustum's slopes; the range out to the far plane past the near one.
+================
+*/
+bool EM_FromTextureLight( const idVec3& target, const idVec3& right, const idVec3& up, const idVec3& start, const idVec3& end, bool explicitStartEnd, emitterFrustumSpot_t& spot )
+{
+	const float targetLength = target.Length();
+	if( targetLength < 1e-3f )
+	{
+		return false;
+	}
+
+	const idVec3 n = target / targetLength;
+	const idVec3 nearPoint = explicitStartEnd ? start : vec3_zero;
+	const idVec3 farPoint = explicitStartEnd ? end : target;
+	const float zNear = Max( nearPoint * n, 8.0f );
+	const float zFar = Max( farPoint * n, 16.0f );
+
+	idVec3 left = n * ( right * n ) - right;
+	if( left.LengthSqr() < 1e-6f )
+	{
+		idVec3 unusedUp;
+		n.OrthogonalBasis( left, unusedUp );
+	}
+	left.Normalize();
+
+	spot.beamFrame = idMat3( n, left, n.Cross( left ) );
+	spot.coneH = RAD2DEG( 2.0f * idMath::ATan( right.Length() / targetLength ) );
+	spot.coneV = RAD2DEG( 2.0f * idMath::ATan( up.Length() / targetLength ) );
+	spot.range = zNear + zFar;
+	spot.zNear = zNear;
+	return true;
+}
+// ---- END TRACK J ----
+
 /*
 ================
 EM_Range

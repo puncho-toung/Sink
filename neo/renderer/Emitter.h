@@ -155,4 +155,21 @@ bool			EM_TextureMaterialRefused( const idMaterial* material );
 const idMaterial* EM_ResolveTextureMaterial( const idDict* args, emitterData_t* e );
 // TRACK J end
 
+// TRACK J ( WP-J22 ): a texture spot's frustum read as an emitter spot, for the light editor's switch to Emitter and the retail maps'
+// converter ( relightMap ) alike. target, right, up, and start and end when explicitStartEnd, are in the light's own frame. False,
+// nothing filled, when there is no beam ( a target shorter than 1e-3 ). beamFrame: the beam's frame in the light's ( rows: the beam,
+// its left, its up ), so the spot's axis is beamFrame * the light's axis; coneH, coneV: full angles in degrees, unclamped; range:
+// the near plane plus the far plane, so a start at zNear leaves the far plane's length to the curve; zNear: the near plane, at
+// least 8, the emitter's start where an explicit light_start left a lit gap in front of the lamp
+struct emitterFrustumSpot_t
+{
+	idMat3	beamFrame;
+	float	coneH;
+	float	coneV;
+	float	range;
+	float	zNear;
+};
+bool	EM_FromTextureLight( const idVec3& target, const idVec3& right, const idVec3& up, const idVec3& start, const idVec3& end, bool explicitStartEnd, emitterFrustumSpot_t& spot );
+// TRACK J end
+
 #endif
