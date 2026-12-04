@@ -69,9 +69,10 @@ struct PS_OUT
 // *INDENT-ON*
 
 
-// ---- TRACK K ( bloodcost, C4 ): the reconstruction in two halves, so the march can take a sample's camera-space depth
-// alone and its x and y only where it tests the start's surface. ClipOfPixel is the first half as it was ( the depth load,
-// the texel's centre, the clip-space point ); ReconstructPositionCS joins the halves with the same arithmetic as before ----
+// ---- TRACK K ( bloodcost, C4, C5, C11 ): the reconstruction in parts: the depth load ( DepthOfPixel, so the march can load a
+// sample ahead ), the clip-space point ( ClipOfDepth ), the camera-space point ( CameraOfClip ); ReconstructPositionCS joins
+// them with the same arithmetic as before, and a march sample takes its depth alone and its x and y only where it tests the
+// start's surface ----
 // TRACK K ( bloodcost, C5 ): the depth load alone, so the march can load its next sample's depth a sample ahead
 float DepthOfPixel( int2 hitPixel )
 {
@@ -391,12 +392,22 @@ bool TraceScreenSpaceRay(
 		//hitPixel.x = pc.rpWindowCoord.z - hitPixel.x;
 		//hitPixel.y = pc.rpWindowCoord.w - hitPixel.y;
 
-		const float3 scenePoint = CameraOfClip( ClipOfDepth( hitPixel, sampleDepth ) );		// TRACK K ( bloodcost, C5, C8 )
-		sceneZMax = scenePoint.z;
+		// TRACK K ( bloodcost, C11 ): the sample's camera-space depth alone ( the w and z rows ); its x and y, the same rows over
+		// the same w, only where the ray is not wholly in front of it, the one place they are read. C4 had this and it saved
+		// nothing while the march waited on its loads; with each load a sample ahead ( C5 ) the march's arithmetic counts.
+		// On RADV the code is the base's: x and y each fuse with the start's subtraction, z does not, as before
+		const float4 sceneClip = ClipOfDepth( hitPixel, sampleDepth );		// TRACK K ( bloodcost, C5 )
+		const float sceneW = dot4( pc.rpShadowMatrices[3], sceneClip );
+		sceneZMax = dot4( pc.rpShadowMatrices[2], sceneClip ) / sceneW;
 		// TRACK K ( review K-b, 4a; stage 2, 1: low AND facing as the plane )
 		// only where it matters: a sample the ray is wholly in front of neither stops the march nor starts a bisection, so its
 		// normal is not read ( the cost: about 90 us on K6's blood floor at 1080p when every low sample read it )
-		sceneOnPlane = !( rayZMin > sceneZMax ) && OnStartSurface( scenePoint, hitPixel, rayStart, planeNormal, planeTolerance, planeNormalWS );
+		sceneOnPlane = false;
+		if( !( rayZMin > sceneZMax ) )
+		{
+			const float3 scenePoint = float3( dot4( pc.rpShadowMatrices[0], sceneClip ) / sceneW, dot4( pc.rpShadowMatrices[1], sceneClip ) / sceneW, sceneZMax );
+			sceneOnPlane = OnStartSurface( scenePoint, hitPixel, rayStart, planeNormal, planeTolerance, planeNormalWS );
+		}
 
 		// ---- TRACK K ( review K-b, 4a, the second cause ): the crossing inside the stride ----
 		bool crossTried = false;		// review K-b, stage 2, 8
