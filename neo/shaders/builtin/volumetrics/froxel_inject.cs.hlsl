@@ -130,6 +130,21 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool fir
 			const uint wb = firstbitlow( winners[ ww ] );
 			winners[ ww ] &= ~( 1u << wb );
 			const mediaGpuVolume_t u = t_ShadowVolumes[ ww * 32 + wb ];
+			{
+				// lane L S1 ( the 16-placement view over 1.2 ms after the closed form ): a winner whose outline the segment's plan never meets
+				// cuts nothing; its outline lies inside its padded sphere's disc about its own up axis ( frame[2] ), so a segment whose
+				// projection along that axis misses the disc is left before the two frame transforms and the clip ( the same pieces )
+				const float3 zw = u.frame[2].xyz;
+				const float3 a0 = p - u.sphere.xyz;
+				const float3 pa = a0 - dot( a0, zw ) * zw;
+				const float3 pd = d - dot( d, zw ) * zw;
+				const float pdd = dot( pd, pd );
+				const float3 q = pa + ( ( pdd > 1e-12 ) ? saturate( -dot( pa, pd ) / pdd ) : 0.0 ) * pd;
+				if( dot( q, q ) > 1.0001 * u.sphere.w * u.sphere.w )		// a hair of margin against rounding at the disc's edge
+				{
+					continue;
+				}
+			}
 			const uint wl = uint( u.info.x );
 			const float2 ext = t_ShadowLayers[ wl ].shape.yz;
 			const float cutTop = cutHeight ? u.cut.x : 1e30;		// review S2: the CPU's, over every layer
