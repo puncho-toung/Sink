@@ -208,15 +208,29 @@ static bool R_BounceDecodeLevel( const byte* pic, int width, int height, texture
 // the published copy retired, none in its place: an upload that keeps no copy ( a format the CPU does not decode, a level too large,
 // a file gone missing ) leaves no copy of what the image held before ( the second review of WP-J30: Neon 9, Carbon 6: the old colour
 // was bounced for ever )
-static void R_BounceRetireCopy( std::atomic<const imageBounceCopy_t*>& published )
+static void R_BounceRetireCopy( std::atomic<const imageBounceCopy_t*>& published, const imageBounceCopy_t* replacement = NULL )
 {
-	const imageBounceCopy_t* old = published.exchange( NULL, std::memory_order_acq_rel );
+	const imageBounceCopy_t* old = published.exchange( replacement, std::memory_order_acq_rel );
 	if( old != NULL )
 	{
 		idScopedCriticalSection lock( bounceRetiredLock );
 		bounceRetired.Append( old );
 		bounceRetiredCount.store( bounceRetired.Num(), std::memory_order_release );
 	}
+}
+
+// a copy of black: an image whose file is missing ( the GPU samples its cleared texture ). The game thread's cast learns that an image is
+// defaulted from its published copy alone ( the third review of WP-J30, Neon 1: it read idImage::defaulted, which the load writes, clears
+// and writes again while the cast runs )
+static const imageBounceCopy_t* R_BounceBlackCopy()
+{
+	imageBounceCopy_t* copy = ( imageBounceCopy_t* )Mem_Alloc( sizeof( imageBounceCopy_t ) + 2, TAG_IMAGE );
+	copy->average.Zero();
+	copy->averageLinear.Zero();
+	copy->thumbW = 1;
+	copy->thumbH = 1;
+	copy->thumb[0] = copy->thumb[1] = copy->thumb[2] = 0;
+	return copy;
 }
 
 void idImage::BounceKeepLevel( const byte* pic, int width, int height )
@@ -1561,7 +1575,9 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			{
 				idLib::Warning( "Couldn't load image: %s : %s", GetName(), generatedName.c_str() );
 
-				BounceKeepLevel( NULL, 0, 0 );		// TRACK J ( WP-J30 ): a file gone missing on a reload keeps no copy of its old colour ( the second review, Neon 9 )
+				// TRACK J ( WP-J30 ): a file gone missing keeps no copy of its old colour ( the second review, Neon 9 ): a copy of black, what
+				// the GPU samples, published before anything else here changes ( the third review, Neon 1 )
+				R_BounceRetireCopy( bounceCopy, R_BounceBlackCopy() );
 
 				// create a default so it doesn't get continuously reloaded
 				opts.width = 8;

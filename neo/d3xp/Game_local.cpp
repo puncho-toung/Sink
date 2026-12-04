@@ -1601,6 +1601,9 @@ static void Game_BounceHit( const trace_t& tr, bounceTraceHit_t& hit )
 	const idBounds& box = ent->GetPhysics()->GetAbsBounds();
 	const idVec3 size = box[1] - box[0];
 	hit.patchLimit = Max( size.x * size.y, Max( size.y * size.z, size.x * size.z ) );
+	// an entity stays an entity ( a patch limit of 0 is the world's ): a cleared or flat box takes a unit square, never an infinity
+	// ( the third review of WP-J30, Neon 10 )
+	hit.patchLimit = ( hit.patchLimit >= 1.0f && hit.patchLimit < 1e12f ) ? hit.patchLimit : 1.0f;
 	hit.entityHandle = ent->GetModelDefHandle();		// a monster's box answers with the trace model's material, which draws nothing
 }
 

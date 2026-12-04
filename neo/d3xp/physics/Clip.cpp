@@ -1614,6 +1614,18 @@ static bool BounceRayMeetsBox( const idVec3& start, const idVec3& dir, const idB
 	return true;
 }
 
+// TRACK J ( the third review of WP-J30, Neon 5 ): a model the bounce trace's mask takes only as a corpse counts while it is a dead
+// actor's body drawn whole: not a nonsolid moveable ( CONTENTS_CORPSE too ), a gibbed body, a hidden one or one burning away
+static bool BounceCorpseCounts( idEntity* ent )
+{
+	if( ent == NULL || !ent->IsType( idActor::Type ) || ent->IsHidden() || static_cast<idActor*>( ent )->IsGibbed() )
+	{
+		return false;
+	}
+	const renderEntity_t* re = ent->GetRenderEntity();
+	return re == NULL || !( re->shaderParms[ SHADERPARM_TIME_OF_DEATH ] > 0.0f );
+}
+
 void idClip::TraceBounce( trace_t* resultList, const idVec3* starts, const idVec3* ends, int numRays, int contentMask, const idEntity* passEntity )
 {
 	assert( numRays <= BOUNCE_TRACE_MAX_RAYS );
@@ -1684,6 +1696,10 @@ void idClip::TraceBounce( trace_t* resultList, const idVec3* starts, const idVec
 			if( touch == NULL || touch->renderModelHandle != -1 )
 			{
 				continue;
+			}
+			if( ( touch->GetContents() & contentMask & ~CONTENTS_CORPSE ) == 0 && !BounceCorpseCounts( touch->GetEntity() ) )
+			{
+				continue;		// taken only as a corpse, and not a dead actor's body drawn whole
 			}
 			if( !BounceRayMeetsBox( start, dir, touch->GetAbsBounds() ) )
 			{

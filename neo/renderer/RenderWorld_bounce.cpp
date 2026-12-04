@@ -232,9 +232,10 @@ static bool R_BounceMaterialAlbedo( const idMaterial* material, float time, cons
 		}
 	}
 	idVec3 mean;
-	// a defaulted image ( its file missing ) is drawn black or as the default pattern: no albedo ( the second review of WP-J30,
-	// Carbon 6 )
-	if( diffuse == NULL || diffuse->texture.image == NULL || diffuse->texture.image->IsDefaulted() || !diffuse->texture.image->GetBounceAverageLinear( mean ) )
+	// a defaulted image ( its file missing ) carries a copy of black, what the GPU samples: no albedo ( the second review of WP-J30,
+	// Carbon 6; the third, Neon 1: the copy, published atomically, not idImage::defaulted, which the load rewrites while the cast runs;
+	// under com_developer 1 the default pattern is drawn, and its copy bounces as drawn )
+	if( diffuse == NULL || diffuse->texture.image == NULL || !diffuse->texture.image->GetBounceAverageLinear( mean ) )
 	{
 		return false;
 	}
@@ -243,7 +244,7 @@ static bool R_BounceMaterialAlbedo( const idMaterial* material, float time, cons
 		albedo[c] = R_BounceSaturate( mean[c] ) * R_BounceSaturate( r[diffuse->color.registers[c]] );
 	}
 	idVec3 rmao;
-	if( specular != NULL && specular->texture.image != NULL && !specular->texture.image->IsDefaulted() &&
+	if( specular != NULL && specular->texture.image != NULL &&
 			( specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAO || specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAOD ) &&
 			specular->texture.image->GetBounceAverage( rmao ) )
 	{
@@ -253,16 +254,12 @@ static bool R_BounceMaterialAlbedo( const idMaterial* material, float time, cons
 }
 
 // a light image's value at ( s, t ) from its CPU copy; an image without a copy ( too large without mips, a format the CPU does not
-// decode ) counts its mean, and one with neither counts 1 ( the review of WP-J30, Neon 9 ); a defaulted image ( its file missing ) 0,
-// as the cleared texture the GPU samples ( the second review of WP-J30, Carbon 6 )
+// decode ) counts its mean, and one with neither counts 1 ( the review of WP-J30, Neon 9 ); a defaulted image ( its file missing ) carries
+// a copy of black, as the cleared texture the GPU samples ( the second review of WP-J30, Carbon 6; the third, Neon 1: read from the copy,
+// not from idImage::defaulted )
 static void R_BounceSampleLightImage( const idImage* image, float s, float t, idVec3& rgb )
 {
 	rgb.Set( 1.0f, 1.0f, 1.0f );
-	if( image != NULL && image->IsDefaulted() )
-	{
-		rgb.Zero();
-		return;
-	}
 	if( image != NULL && !image->SampleBounceThumb( s, t, rgb ) )
 	{
 		image->GetBounceAverage( rgb );
@@ -572,9 +569,9 @@ static float R_BouncePolygonCosine( const idVec3* v, int n, const idVec3& normal
 }
 
 // the point of the convex polygon v[0 .. n) ( counter-clockwise about normal ) nearest p, a point of its plane: p where it lies inside
-static idVec3 R_BounceNearestOnPolygon( const idVec3* v, int n, const idVec3& normal, const idVec3& p )
+static idVec3 R_BounceNearestOnPolygon( const idVec3* v, int n, const idVec3& normal, const idVec3& p, bool& inside )
 {
-	bool inside = true;
+	inside = true;
 	float bestDist = idMath::INFINITUM;
 	idVec3 best = v[0];
 	for( int i = 0; i < n; i++ )
@@ -611,11 +608,16 @@ dA, cos the angle at the point between the normal and the light; litArea += the 
 
 The polygon is fanned from the point of it nearest the light's foot ( the foot itself where it lies inside ), where cos peaks; each
 fan triangle's cosine integral is exact ( R_BouncePolygonCosine ) and its light the cos-weighted mean of nine samples placed in
-polar form about the fan's apex, three Gauss points across the far edge and three along each ray, uniform in s = sqrt( r^2 + H^2 ),
-H the light's distance from the apex: cos dA = h ds dtheta exactly where the apex is the foot, so every sample weighs alike and no
-one sample beside the foot weighs for the whole polygon. The second review of WP-J30 ( Neon 2, Carbon 1 ): the fan from a corner
-with the samples fixed in the triangles read a light a unit from a wall 2 to 10 times high where a sample fell on its foot and far
-low where none did; lanes/j/J30/tools/energy_ref measures the lights 1, 4 and 16 units from a wall and a floor
+polar form about the fan's apex: three Gauss points across the far edge, uniform in u with l = r0 sinh( u ) ( l the place along the
+edge from the apex's perpendicular foot on it, r0 the apex's distance from it with H beside: r0^2 = t0^2 + H^2 ), and three along
+each ray, uniform in s = sqrt( r^2 + H^2 ), H the light's distance from the apex. Then dA = t0 s1 s / ( s1 + H ) du ds ( s1 the far
+edge's s ), and where the apex is the foot cos = h / s, so a sample weighs h t0 s1 / ( s1 + h ), within a factor 2 of uniform in u
+and s: no sample beside the foot weighs for the triangle. The
+second review of WP-J30 ( Neon 2, Carbon 1 ): the fan from a corner with the samples fixed in the triangles read a light a unit from
+a wall 2 to 10 times high where a sample fell on its foot. The third ( Neon 3 ): the far edge cut evenly in its length put 98 % of
+the weight on the samples beside the foot when the edge passed close to it ( a light's radial falloff read 18 % high, `polytest`
+A_triangle ). The third ( Neon 4 ): s1 - H and s^2 - H^2 are taken as D^2 / ( s1 + H ) and from it, without the cancellation that
+dropped a small patch far from the foot ( lanes/j/J30/tools/energy_ref/polytest.cpp )
 ==================
 */
 static void R_BouncePolygonFlux( const idVec3* v, int n, const idVec3& normal, float height, const idVec3& lightAt, bounceLitFunc_t lit, const void* context,
@@ -626,7 +628,8 @@ static void R_BouncePolygonFlux( const idVec3* v, int n, const idVec3& normal, f
 		return;
 	}
 	const idVec3 foot = lightAt - normal * height;
-	const idVec3 apex = R_BounceNearestOnPolygon( v, n, normal, foot );
+	bool inside = false;
+	const idVec3 apex = R_BounceNearestOnPolygon( v, n, normal, foot, inside );
 	const float h2 = height * height;
 	const float H2 = h2 + ( apex - foot ).LengthSqr();		// the light's distance from the apex, squared
 	const float H = idMath::Sqrt( H2 );
@@ -635,39 +638,55 @@ static void R_BouncePolygonFlux( const idVec3* v, int n, const idVec3& normal, f
 		const idVec3& b = v[i];
 		const idVec3& c = v[( i + 1 ) % n];
 		const float twice = ( ( b - apex ).Cross( c - apex ) ) * normal;		// twice the triangle's area, signed
-		if( !( twice > 1e-6f ) )
+		const float edgeLength = ( c - b ).Length();
+		if( !( twice > 1e-6f ) || !( edgeLength > 1e-6f ) )
 		{
 			continue;		// the edge the apex lies on, or a sliver
 		}
-		const idVec3 triangle[3] = { apex, b, c };
-		const float exact = R_BouncePolygonCosine( triangle, 3, normal, lightAt, height );
-		if( !( exact > 0.0f ) )
+		// a triangle small beside the light's distance ( every corner within H / 4 of the apex: the cosine changes by a few percent over
+		// it ) takes its cosine from the samples below, where the exact form's logs and arctangents cancel in float ( a 0.1-unit patch 500
+		// away read 2 times or nothing: the third review, Neon 4, `polytest` far_patch )
+		const bool small = Max( ( b - apex ).LengthSqr(), ( c - apex ).LengthSqr() ) < 0.0625f * H2;
+		float exact = 0.0f;
+		if( !small )
 		{
-			continue;
-		}
-		// a point apex + lambda ( q( t ) - apex ), q( t ) = b + t ( c - b ): dA = twice x lambda dlambda dt; with s^2 = lambda^2 |D|^2 + H^2,
-		// lambda dlambda = s ds / |D|^2
-		idVec3 weighted( 0.0f, 0.0f, 0.0f );
-		float weights = 0.0f;
-		float lightArea = 0.0f;
-		for( int j = 0; j < 3; j++ )
-		{
-			const idVec3 D = ( b + ( c - b ) * bounceGaussNodes[j] ) - apex;
-			const float D2 = D.LengthSqr();
-			if( !( D2 > 1e-8f ) )
+			const idVec3 triangle[3] = { apex, b, c };
+			exact = R_BouncePolygonCosine( triangle, 3, normal, lightAt, height );
+			if( !( exact > 0.0f ) )
 			{
 				continue;
 			}
-			const float s1 = idMath::Sqrt( D2 + H2 );
-			const float ds = s1 - H;
+		}
+		// the far edge from its point nearest the apex: l along it, t0 the apex's distance from its line, l = r0 sinh( u ), so s1 = r0 cosh( u )
+		// and dl = s1 du; a point apex + lambda D, D = q( l ) - apex: dA = t0 dl lambda dlambda, lambda dlambda = s ds / D^2, D^2 = s1^2 - H^2
+		const idVec3 e = ( c - b ) * ( 1.0f / edgeLength );
+		const float t0 = twice / edgeLength;
+		const float r0 = idMath::Sqrt( t0 * t0 + H2 );
+		const float lm = ( b - apex ) * e;
+		const float um = asinhf( lm / r0 );
+		const float du = asinhf( ( ( c - apex ) * e ) / r0 ) - um;
+		idVec3 weighted( 0.0f, 0.0f, 0.0f );
+		float weights = 0.0f;
+		float areaSum = 0.0f;
+		float lightArea = 0.0f;
+		for( int j = 0; j < 3; j++ )
+		{
+			const float u = um + du * bounceGaussNodes[j];
+			const float l = r0 * sinhf( u );
+			const float s1 = r0 * coshf( u );
+			const idVec3 D = b + e * ( l - lm ) - apex;
+			const float D2 = t0 * t0 + l * l;
+			const float sum = s1 + H;
+			const float span = D2 / sum;		// s1 - H without the cancellation ( the third review, Neon 4 )
 			for( int k = 0; k < 3; k++ )
 			{
-				const float s = H + ds * bounceGaussNodes[k];
-				const float lambda = idMath::Sqrt( Max( 0.0f, s * s - H2 ) / D2 );
+				const float s = H + span * bounceGaussNodes[k];
+				const float lambda = idMath::Sqrt( bounceGaussNodes[k] * ( s + H ) / sum );		// sqrt( s^2 - H^2 ) / |D|, never above 1
 				const idVec3 q = apex + D * lambda;
-				const float areaWeight = twice * bounceGaussWeights[j] * bounceGaussWeights[k] * ds * s / D2;
-				const float w = areaWeight * height / idMath::Sqrt( ( q - foot ).LengthSqr() + h2 );		// x cos
+				const float areaWeight = t0 * du * bounceGaussWeights[j] * bounceGaussWeights[k] * s * s1 / sum;
+				const float w = areaWeight * height / ( inside ? s : idMath::Sqrt( ( q - foot ).LengthSqr() + h2 ) );		// x cos ( h / s where the apex is the foot )
 				weights += w;
+				areaSum += areaWeight;
 				const idVec3 light = lit( context, q );
 				if( light.x > 0.0f || light.y > 0.0f || light.z > 0.0f )
 				{
@@ -676,10 +695,10 @@ static void R_BouncePolygonFlux( const idVec3* v, int n, const idVec3& normal, f
 				}
 			}
 		}
-		if( weights > 0.0f )
+		if( weights > 0.0f && areaSum > 0.0f )
 		{
-			flux += weighted * ( exact / weights );
-			litArea += lightArea;
+			flux += weighted * ( small ? 1.0f : exact / weights );
+			litArea += 0.5f * twice * ( lightArea / areaSum );		// the lit share of the triangle's area ( three points in u do not sum its area )
 		}
 	}
 }
@@ -713,10 +732,11 @@ static void R_BouncePointFlux( const idVec3& lightAt, const idVec3* boxNormals, 
 {
 	numPlanes = Min( numPlanes, BOUNCE_FLUX_MAX_PLANES );
 	// each plane's first copy among the hits ( a plane two rays hit is one: the world's with the world's, an entity's with its own ),
-	// the light's height above it, the copy that sends its light ( the first whose albedo is known ) and whether it cuts
+	// the light's height above it, the copy that sends its light ( the first whose albedo is known ) and the copy that cuts ( the first
+	// drawn world surface: its own plane cuts, not a clip brush's half a unit off it: the third review of WP-J30, Neon 8 )
 	int first[BOUNCE_FLUX_MAX_PLANES];
 	int sender[BOUNCE_FLUX_MAX_PLANES];
-	bool cuts[BOUNCE_FLUX_MAX_PLANES];
+	int cutter[BOUNCE_FLUX_MAX_PLANES];
 	float height[BOUNCE_FLUX_MAX_PLANES];
 	for( int i = 0; i < numPlanes; i++ )
 	{
@@ -724,7 +744,7 @@ static void R_BouncePointFlux( const idVec3& lightAt, const idVec3* boxNormals, 
 		litArea[i] = 0.0f;
 		first[i] = i;
 		sender[i] = -1;
-		cuts[i] = false;
+		cutter[i] = -1;
 		height[i] = planes[i].valid ? planes[i].normal * ( lightAt - planes[i].point ) : 0.0f;
 		for( int j = 0; j < i && first[i] == i; j++ )
 		{
@@ -741,21 +761,20 @@ static void R_BouncePointFlux( const idVec3& lightAt, const idVec3* boxNormals, 
 			{
 				sender[root] = i;
 			}
-			cuts[root] = cuts[root] || ( planes[i].cuts && planes[i].patchLimit <= 0.0f );
+			if( planes[i].cuts && planes[i].patchLimit <= 0.0f && cutter[root] < 0 )
+			{
+				cutter[root] = i;
+			}
 		}
 	}
 	for( int r = 0; r < numPlanes; r++ )
 	{
 		const int i = sender[r];
-		if( first[r] != r || i < 0 || !( height[r] >= BOUNCE_FLUX_MIN_HEIGHT ) )
+		if( first[r] != r || i < 0 || !( height[i] >= BOUNCE_FLUX_MIN_HEIGHT ) )
 		{
-			continue;		// not a plane's first copy, no copy that sends, or the light in the plane or behind it
+			continue;		// not a plane's first copy, no copy that sends, or the light in the sending copy's plane or behind it
 		}
 		const bounceFluxPlane_t& plane = planes[i];		// the sending copy's plane ( its copies lie within half a unit of it )
-		if( !( height[i] >= BOUNCE_FLUX_MIN_HEIGHT ) )
-		{
-			continue;
-		}
 		const idVec3& n = plane.normal;
 		idVec3 e1 = ( idMath::Fabs( n.x ) < 0.6f ) ? idVec3( 0.0f, n.z, -n.y ) : idVec3( -n.z, 0.0f, n.x );
 		e1.Normalize();
@@ -792,11 +811,12 @@ static void R_BouncePointFlux( const idVec3& lightAt, const idVec3* boxNormals, 
 		}
 		for( int j = 0; j < numPlanes && count >= 3; j++ )
 		{
-			if( j == r || !planes[j].valid || first[j] != j || !cuts[j] || !( height[j] > 0.0f ) )
+			const int k = ( j != r && first[j] == j ) ? cutter[j] : -1;
+			if( k < 0 || !( height[k] > 0.0f ) )
 			{
 				continue;		// its own plane, a later copy, a plane that hides nothing, or one the light is behind
 			}
-			count = R_BounceClipPolygon( polygon, count, planes[j].normal, -( planes[j].normal * planes[j].point ), scratch );
+			count = R_BounceClipPolygon( polygon, count, planes[k].normal, -( planes[k].normal * planes[k].point ), scratch );
 			SwapValues( polygon, scratch );
 		}
 		if( count >= 3 )
@@ -1321,23 +1341,22 @@ static const idMaterial* R_BounceEntityMaterial( const idRenderWorldLocal* world
 	const idMaterial* best = NULL;
 	int bestTris = -1;
 	const idRenderModel* model = def->parms.hModel;
+	// an MD5 model's meshes as they are loaded, whose materials its instance takes with the skin applied: always ( not instantiated
+	// since its model changed, a monster's first frame or one out of every view and light: the second review of WP-J30, Neon 11, Carbon 5;
+	// an instance cached before a skin change lacks the meshes the old skin hid: the third, Neon 9 )
+	const idRenderModelMD5* md5 = dynamic_cast<const idRenderModelMD5*>( model );
+	if( md5 != NULL )
+	{
+		for( int i = 0; i < md5->NumMeshes(); i++ )
+		{
+			R_BounceEntityConsider( def, md5->MeshShader( i ), md5->MeshTris( i ), albedos, time, globalParms, best, bestTris );
+		}
+		return best;
+	}
+	// another dynamic model's instance where it has one, else its own surfaces ( a glTF model's: the third review, Neon 9 )
 	if( model != NULL && model->IsDynamicModel() != DM_STATIC && def->cachedDynamicModel != NULL )
 	{
 		model = def->cachedDynamicModel;
-	}
-	else if( model != NULL && model->IsDynamicModel() != DM_STATIC )
-	{
-		// not instantiated since its model changed ( a monster's first frame, one out of every view and light ): an MD5 model's
-		// meshes as they are loaded, whose materials the instance takes ( the second review of WP-J30: Neon 11, Carbon 5 )
-		const idRenderModelMD5* md5 = dynamic_cast<const idRenderModelMD5*>( model );
-		if( md5 != NULL )
-		{
-			for( int i = 0; i < md5->NumMeshes(); i++ )
-			{
-				R_BounceEntityConsider( def, md5->MeshShader( i ), md5->MeshTris( i ), albedos, time, globalParms, best, bestTris );
-			}
-		}
-		return best;
 	}
 	if( model == NULL )
 	{
@@ -1600,7 +1619,7 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 			// entity with no render handle a key of its own )
 			planes[q].entity = ( hit.patchLimit > 0.0f ) ? ( ( hit.entityHandle >= 0 ) ? hit.entityHandle : -2 - q ) : -1;
 			planes[q].sends = albedos[albedoAt[q]].known;
-			planes[q].cuts = hit.patchLimit <= 0.0f && hit.material != NULL && hit.material->IsDrawn();
+			planes[q].cuts = hit.patchLimit <= 0.0f && hit.material != NULL && hit.material->IsDrawn() && hit.material->Coverage() != MC_TRANSLUCENT;		// world glass hides nothing ( the third review, Neon 10 )
 		}
 		// a point light: every hit's plane first, each with the light that falls on its own part ( no light counted twice )
 		idVec3 fluxes[9];

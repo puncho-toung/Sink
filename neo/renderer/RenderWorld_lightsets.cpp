@@ -300,6 +300,12 @@ void R_LightSetsDropBaseReferences()
 			idImage* base = ( area.areaNum < world->NumAreas() ) ? world->portalAreas[area.areaNum].lightGrid.irradianceImage : NULL;
 			if( base == NULL || area.filledBase.Get() != base->GetTextureHandle().Get() )
 			{
+				// TRACK J ( the third review of WP-J30, Neon 7 ): the copy holds the old atlas and maybe its bounce: the baked one is drawn
+				// until the area's next job fills it again ( it stayed bound, its bounce tiles forgotten, while the area was out of view )
+				if( area.areaNum >= 0 && area.areaNum < world->NumAreas() )
+				{
+					world->portalAreas[area.areaNum].lightGrid.liveIrradianceImage = NULL;
+				}
 				area.bindings = nullptr;
 				area.filledBase = nullptr;
 				area.bounceBindings = nullptr;		// it holds the old baked atlas too; the next fill writes every tile
@@ -2376,11 +2382,25 @@ static int R_BounceWriteArea( idRenderWorldLocal* world, lightSetArea_t& area, i
 	const LightGrid& grid = world->portalAreas[area.areaNum].lightGrid;
 	const int b0 = grid.lightGridBounds[0];
 	const int b1 = grid.lightGridBounds[1];
+	const int b2 = grid.lightGridBounds[2];
 	// every probe within the grid as it stands ( a bake that set the grid up again in place under a command made before it: the
-	// second review of WP-J30, Qwen A 2 )
+	// second review of WP-J30, Qwen A 2 ), within the lattice, and its tile within the live atlas: nothing is written outside it ( the
+	// third review, Neon 2: a grid whose list outran its lattice, or a lattice of no planes, placed a tile past the atlas )
+	const idVec2i liveRes = area.live->GetUploadResolution();
+	if( b0 <= 0 || b1 <= 0 || b2 <= 0 )
+	{
+		return -1;
+	}
 	for( int t = 0; t < tiles.Num(); t++ )
 	{
-		if( tiles[t] < 0 || tiles[t] >= grid.lightGridPoints.Num() || b0 <= 0 || b1 <= 0 )
+		const int probe = tiles[t];
+		if( probe < 0 || probe >= grid.lightGridPoints.Num() || ( int64 )probe >= ( int64 )b0 * b1 * b2 )
+		{
+			return -1;
+		}
+		const int64 x = ( int64 )( probe % b0 + ( probe / ( b0 * b1 ) ) * b0 ) * LIGHTSETS_TILE;
+		const int64 y = ( int64 )( ( probe / b0 ) % b1 ) * LIGHTSETS_TILE;
+		if( x + LIGHTSETS_TILE > liveRes.x || y + LIGHTSETS_TILE > liveRes.y )
 		{
 			return -1;
 		}
@@ -2580,8 +2600,9 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 	// never given back by a bounce pass ( the review of WP-J30: Neon 2, Carbon 3: the copy was kept for ever, and under
 	// r_lightSetsZeroBaked 0 freed and made again each frame ). The idle frames are counted by any command, one made before the cast
 	// ( a portal sky's ) or without a cast ( a camera view ) too: its frame is the front end's ( the second review of WP-J30, Neon 7 );
-	// a set area's copy under r_lightSets 0 that holds no bounce goes back at once ( Neon 7, Carbon 3: it was kept up to 600 frames
-	// with nothing in it to draw ). The front end stamps the same areas seen at its cast ( bounceSeenFrame ), so an area this
+	// a set area's copy under r_lightSets 0 that never held bounce goes back at once ( Neon 7, Carbon 3: it was kept up to 600 frames
+	// with nothing in it to draw; one that held bounce waits its idle frames, or a pass that could not run once made and freed it frame by
+	// frame: the third review, Neon 6 ). The front end stamps the same areas seen at its cast ( bounceSeenFrame ), so an area this
 	// keeps gets its job while it is drawn ----
 	if( cmd->bounce != NULL )
 	{
@@ -2603,7 +2624,7 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		}
 		const bool kept = area.sets.Num() > 0 && cmd->setsLive;		// the sets keep it ( J29's rules )
 		if( ( !cmd->bounceLive && ( area.bounceTiles.Num() > 0 || area.sets.Num() == 0 ) ) ||
-				( cmd->bounceLive && !kept && ( ( area.sets.Num() > 0 && area.bounceTiles.Num() == 0 ) || cmd->frame - area.bounceLastFrame > BOUNCE_IDLE_FRAMES ) ) )
+				( cmd->bounceLive && !kept && ( ( area.sets.Num() > 0 && area.bounceTiles.Num() == 0 && area.bounceLastFrame == 0 ) || cmd->frame - area.bounceLastFrame > BOUNCE_IDLE_FRAMES ) ) )
 		{
 			R_LightSetsReleaseArea( world, area );
 		}
@@ -2655,7 +2676,8 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		// sets and any area under r_lightSets 0 draw the baked atlas whatever r_lightSetsZeroBaked says ( it tests the sets' copy, and
 		// these have none to keep: the review of WP-J30, Neon 2 ). A baked area keeps its bounce tiles until it is next drawn live,
 		// when a bounce pass gives them back after the mix ( Neon's design read 3 ), or until its copy is given back
-		const bool hasPoints = cmd->bounce != NULL && job.bounceIndex >= 0 && job.bounceIndex < cmd->bounce->numAreas && cmd->bounce->areas[job.bounceIndex].numProbes > 0;
+		// ( a bounce program that failed to load: no points drawn, so no copy made for them: the third review of WP-J30, Neon 6 )
+		const bool hasPoints = lsGpu.bounceState >= 0 && cmd->bounce != NULL && job.bounceIndex >= 0 && job.bounceIndex < cmd->bounce->numAreas && cmd->bounce->areas[job.bounceIndex].numProbes > 0;
 		// a command made before this frame's cast ( a portal sky's ) draws the copy that holds last frame's bounce as it stands, as
 		// J29's views drawn earlier see last frame's weights ( the second review of WP-J30, Carbon 3: such a view drew the area baked,
 		// without the bounce the main view drew a frame earlier )
@@ -2678,7 +2700,8 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		}
 		const idVec2i res = base->GetUploadResolution();
 		if( res.x <= 0 || res.y <= 0 || ( res.x % LIGHTSETS_TILE ) != 0 || ( res.y % LIGHTSETS_TILE ) != 0 ||
-				( int64 )res.x < ( int64 )grid.lightGridBounds[0] * grid.lightGridBounds[2] * LIGHTSETS_TILE || ( int64 )res.y < ( int64 )grid.lightGridBounds[1] * LIGHTSETS_TILE )	// review Opus 12: every tile inside
+				( int64 )res.x < ( int64 )grid.lightGridBounds[0] * grid.lightGridBounds[2] * LIGHTSETS_TILE || ( int64 )res.y < ( int64 )grid.lightGridBounds[1] * LIGHTSETS_TILE ||	// review Opus 12: every tile inside
+			grid.lightGridBounds[0] <= 0 || grid.lightGridBounds[1] <= 0 || grid.lightGridBounds[2] <= 0 )		// TRACK J ( the third review of WP-J30, Neon 2 ): a lattice with no planes passed the size test
 		{
 			common->Warning( "light sets: area %i's atlas is %i x %i, not whole tiles; its baked atlas is drawn", area.areaNum, res.x, res.y );
 			area.gpuFailed = true;
