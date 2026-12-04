@@ -3937,8 +3937,10 @@ int idMaterial::LightStrengthVaries() const
 	{
 		return 0;
 	}
-	idTempArray<byte> reads( numRegisters );
-	memset( reads.Ptr(), 0, numRegisters );
+	// room for the predefined registers whatever numRegisters says ( J29 review 8; a parsed material always has them )
+	const int numReads = Max( ( int )EXP_REG_NUM_PREDEFINED, numRegisters );
+	idTempArray<byte> reads( numReads );
+	memset( reads.Ptr(), 0, numReads );
 	reads[EXP_REG_TIME] = LIGHT_STRENGTH_ANIMATED;
 	for( int g = EXP_REG_GLOBAL0; g <= EXP_REG_GLOBAL7; g++ )
 	{

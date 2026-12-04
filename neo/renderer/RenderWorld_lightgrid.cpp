@@ -755,6 +755,14 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 	R_LightSetsWriteBlock( fp, this );		// TRACK J ( WP-J29 ): none without sets
 
 	fileSystem->CloseFile( fp );
+
+	// ---- TRACK J ( WP-J29, review 4 ): the binary cache of the file before goes with it ( its time stamp is the only check
+	// the load makes, a second's resolution ) ----
+	idStrStatic< MAX_OSPATH > generatedFileName = name.c_str();
+	generatedFileName.Insert( "generated/", 0 );
+	generatedFileName.SetFileExtension( LGRID_BINARYFILE_EXT );
+	fileSystem->RemoveFile( generatedFileName.c_str() );
+	// ---- END TRACK J ----
 }
 
 void idRenderWorldLocal::WriteLightGrid( idFile* fp, const LightGrid& lightGrid )

@@ -182,11 +182,16 @@ static unsigned int LightSetHashFloats( unsigned int h, const float* f, int n )
 	return h;
 }
 
-// the names another entity of the loaded map targets ( any "target*" key ), cached for the map file
+// the names another entity of the loaded map targets ( any "target*" key, matched as idGameLocal::GetTargets matches the
+// keys and FindEntity the names ), cached for the map file: its address, name, file time, geometry and entity count ( J29
+// review 5: a map loaded again, or another one at the same address, builds the list again )
 static bool LightSetIsTargeted( const char* name )
 {
 	static const idMapFile* cachedMap = NULL;
 	static int cachedEntities = -1;
+	static idStr cachedName;
+	static ID_TIME_T cachedTime = 0;
+	static unsigned int cachedCRC = 0;
 	static idStrList targetNames;
 	static idHashIndex targetHash;
 	const idMapFile* map = gameLocal.GetLoadedMap();
@@ -194,10 +199,13 @@ static bool LightSetIsTargeted( const char* name )
 	{
 		return false;
 	}
-	if( map != cachedMap || map->GetNumEntities() != cachedEntities )
+	if( map != cachedMap || map->GetNumEntities() != cachedEntities || map->GetFileTime() != cachedTime || map->GetGeometryCRC() != cachedCRC || cachedName.Cmp( map->GetName() ) != 0 )
 	{
 		cachedMap = map;
 		cachedEntities = map->GetNumEntities();
+		cachedTime = map->GetFileTime();
+		cachedCRC = map->GetGeometryCRC();
+		cachedName = map->GetName();
 		targetNames.Clear();
 		targetHash.Clear();
 		for( int e = 0; e < map->GetNumEntities(); e++ )
@@ -223,12 +231,10 @@ static bool LightSetIsTargeted( const char* name )
 	return false;
 }
 
-// from the spawn arguments alone ( a parse of their own ), so that a load, after fades, colour changes, damage or a break,
-// gives the key the spawn gave
-static int LightBounceSetKey( const idDict& args, const char* entityName )
+// from the spawn arguments alone ( rl: ParseSpawnArgsToRenderLight's result of the same args ), so that a load, after fades,
+// colour changes, damage or a break, gives the key the spawn gave
+static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const char* entityName )
 {
-	renderLight_t rl;
-	gameEdit->ParseSpawnArgsToRenderLight( &args, &rl );
 	const idVec3 onColor( rl.shaderParms[SHADERPARM_RED], rl.shaderParms[SHADERPARM_GREEN], rl.shaderParms[SHADERPARM_BLUE] );
 	const bool breakable = args.GetInt( "health", "0" ) != 0;
 	const idMaterial* shader = rl.shader;
@@ -284,12 +290,20 @@ static int LightBounceSetKey( const idDict& args, const char* entityName )
 	}
 	else if( ( varies & idMaterial::LIGHT_STRENGTH_ANIMATED ) != 0 )
 	{
-		// the same material and the same parm keys as written ( shaderParm4's absent default is the spawn time )
+		// the same material and the same parms: 3, 5, 6 and 7 as parsed ( an absent key and its default written out are one
+		// set, J29 review 8 ), 4 and 8 to 11 as written ( shaderParm4's absent default is the spawn time; the parse leaves 8 to 11 )
 		key = LightSetHash( LightSetHash( key, "anim:" ), shader->GetName() );
 		key = LightSetHashFloats( key, &onColor.x, 3 );
 		for( int p = 3; p < MAX_ENTITY_SHADER_PARMS; p++ )
 		{
-			key = LightSetHash( LightSetHash( key, "|" ), args.GetString( va( "shaderParm%d", p ), "" ) );
+			if( p == 3 || ( p >= 5 && p <= 7 ) )
+			{
+				key = LightSetHashFloats( LightSetHash( key, "|" ), &rl.shaderParms[p], 1 );
+			}
+			else
+			{
+				key = LightSetHash( LightSetHash( key, "|" ), args.GetString( va( "shaderParm%d", p ), "" ) );
+			}
 		}
 	}
 	else
@@ -297,6 +311,13 @@ static int LightBounceSetKey( const idDict& args, const char* entityName )
 		return 0;
 	}
 	return ( key != 0 ) ? ( int )key : 1;
+}
+
+static int LightBounceSetKey( const idDict& args, const char* entityName )
+{
+	renderLight_t rl;
+	gameEdit->ParseSpawnArgsToRenderLight( &args, &rl );
+	return LightBounceSetKey( args, rl, entityName );
 }
 // ---- END TRACK J ----
 
@@ -639,7 +660,7 @@ void idLight::UpdateChangeableSpawnArgs( const idDict* source )
 	//puncho end
 
 	gameEdit->ParseSpawnArgsToRenderLight( source ? source : &spawnArgs, &renderLight );
-	renderLight.bounceSet = LightBounceSetKey( source ? *source : spawnArgs, name.c_str() );		// TRACK J ( WP-J29 ): an edit's key
+	renderLight.bounceSet = LightBounceSetKey( source ? *source : spawnArgs, renderLight, name.c_str() );		// TRACK J ( WP-J29 ): an edit's key, from the parse just made
 
 	//puncho start
 	if( wasEmitter || renderLight.emitter.enabled )
@@ -956,7 +977,7 @@ void idLight::Spawn()
 
 	// do the parsing the same way dmap and the editor do
 	gameEdit->ParseSpawnArgsToRenderLight( &spawnArgs, &renderLight );
-	renderLight.bounceSet = LightBounceSetKey( spawnArgs, name.c_str() );		// TRACK J ( WP-J29 )
+	renderLight.bounceSet = LightBounceSetKey( spawnArgs, renderLight, name.c_str() );		// TRACK J ( WP-J29 ): from the parse just made
 // jmarshall: Store the original light radius for the light style.
 	lightStyleBase = renderLight.lightRadius;
 // jmarshall end

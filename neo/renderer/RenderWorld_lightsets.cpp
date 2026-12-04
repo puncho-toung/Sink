@@ -46,7 +46,9 @@ idCVar r_lightSetsTestChange( "r_lightSetsTestChange", "0", CVAR_RENDERER | CVAR
 idCVar r_lightSetsShowMix( "r_lightSetsShowMix", "0", CVAR_RENDERER | CVAR_BOOL, "print each frame's light-set jobs ( areas, filled, tiles )" );
 
 static const int LIGHTSETS_FILE_MAGIC = ( 'L' << 24 ) | ( 'S' << 16 ) | ( 'E' << 8 ) | 'T';
-static const int LIGHTSETS_FILE_VERSION = 1;
+static const int LIGHTSETS_FILE_VERSION = 2;		// 2: the header names the set table's checksum ( J29 review 4 )
+static const int LIGHTSETS_FILE_HEADER = 5 * 4;		// magic, version, area, the set table's checksum, terms
+static const int LIGHTSETS_FILE_TERM = 4 + 4 + LIGHTSETS_TERMS * 3 * 2;	// probe, set, 27 halfs
 static const int LIGHTSETS_GPU_TERM = 7;		// float4 a term on the GPU: 27 coefficients and the slot
 static const int LIGHTSETS_TILE = LIGHTGRID_IRRADIANCE_SIZE;
 static const int LIGHTSETS_TILE_TEXELS = LIGHTSETS_TILE * LIGHTSETS_TILE;
@@ -59,10 +61,12 @@ struct lightSetRun_t
 	int								key;
 	int								numLights;		// at the bake: the weight's divisor ( a light that went takes its share )
 	int								numProbes;
+	idVec3							ref;			// the mean of its lights' colours at their reference strength at the bake: the
+	// weight's divisor, from the file, so that a light whose material changed since ( a break's mtr_broken, a script's
+	// setShader, a save of either ) is weighed against what the bake lit, not against its new material ( J29 review 3 )
 	idList<int, TAG_RENDER>			areas;
 	// run time
 	idList<int, TAG_RENDER>			lightDefs;		// the world's lights with this key now
-	idList<idVec3, TAG_RENDER>		refs;			// each one's colour at its reference strength
 	idVec3							weight;
 	int								evalStamp;
 };
@@ -90,6 +94,7 @@ struct lightSetsWorld_t
 	idList<int, TAG_RENDER>				areasWithSets;
 	bool								lightsDirty;
 	int									evalStamp;
+	idList<float, TAG_RENDER>			regs;		// the front end's registers, kept ( J29 review 18 a: not a heap block a frame )
 };
 
 // the GPU side shared by every world
@@ -237,10 +242,12 @@ void R_LightSetsCollect( idRenderWorldLocal* world, const renderView_t& view, li
 			ns.key = key;
 			ns.reach.Clear();
 			ns.numProbes = 0;
+			ns.refSum.Zero();
 			keyHash.Add( key, s );
 		}
 		lightSetBakeSet_t& set = bake.sets[s];
 		set.lights.Append( l );
+		set.refSum += R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, regs );		// J29 review 3
 		setLights++;
 
 		// the reach: the light's bounds grown, its areas and their portal neighbours ( closed or open: a door may open )
@@ -409,7 +416,7 @@ void R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfF
 	lightSetTerm_t term;
 	term.probe = probe;
 	term.set = pass->set;
-	float largest = 0.0f;
+	bool stored = false;
 	for( int ch = 0; ch < 3; ch++ )
 	{
 		for( int r = 0; r < LIGHTSETS_TERMS; r++ )
@@ -420,12 +427,13 @@ void R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfF
 				x += inverse[r][k] * rhs[ch][k];
 			}
 			term.sh[ch * LIGHTSETS_TERMS + r] = ( float )x;
-			largest = Max( largest, idMath::Fabs( term.sh[ch * LIGHTSETS_TERMS + r] ) );
+			// the file keeps halfs ( F32toF16 saturates at 65504 and flushes what is under 2^-14 to 0, DrawVert.h )
+			stored = stored || F32toF16( term.sh[ch * LIGHTSETS_TERMS + r] ) != 0;
 		}
 	}
-	if( largest < 1e-6f )
+	if( !stored )
 	{
-		return;		// the set sends nothing here
+		return;		// the set sends nothing here that the file can hold ( J29 review 6: a term of zeros on disk was kept )
 	}
 	pass->terms[area].Append( term );
 }
@@ -465,6 +473,23 @@ public:
 static void R_LightSetsFileName( idStr& name, const char* baseName, int area )
 {
 	name.Format( "env/%s/area%i_sets.bin", baseName, area );
+}
+
+// the checksum of the set table a sets file was written for ( each set's key and light count, in order ): a sets file of
+// another bake ( other sets, or the same in another order ) is refused at the load ( J29 review 4 )
+static unsigned int R_LightSetsTableCRC( const idList<lightSetRun_t, TAG_RENDER>& sets )
+{
+	unsigned int crc;
+	CRC32_InitChecksum( crc );
+	const int num = sets.Num();
+	CRC32_UpdateChecksum( crc, &num, sizeof( num ) );
+	for( int s = 0; s < sets.Num(); s++ )
+	{
+		CRC32_UpdateChecksum( crc, &sets[s].key, sizeof( sets[s].key ) );
+		CRC32_UpdateChecksum( crc, &sets[s].numLights, sizeof( sets[s].numLights ) );
+	}
+	CRC32_FinishChecksum( crc );
+	return crc;
 }
 
 static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
@@ -531,6 +556,7 @@ void R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bak
 			run.key = bake.sets[s].key;
 			run.numLights = bake.sets[s].lights.Num();
 			run.numProbes = bake.sets[s].numProbes;
+			run.ref = bake.sets[s].refSum * ( 1.0f / Max( 1, run.numLights ) );		// J29 review 3
 			run.areas = bake.sets[s].areas;
 			run.weight.Zero();
 			run.evalStamp = -1;
@@ -547,6 +573,7 @@ void R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bak
 	}
 
 	// one file an area with sets; an older bake's file of an area without them goes
+	const unsigned int tableCRC = ( lsw != NULL ) ? R_LightSetsTableCRC( lsw->sets ) : 0;
 	for( int a = 0; a < world->NumAreas(); a++ )
 	{
 		idStr name;
@@ -570,6 +597,7 @@ void R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bak
 		fp->WriteBig( LIGHTSETS_FILE_MAGIC );
 		fp->WriteBig( LIGHTSETS_FILE_VERSION );
 		fp->WriteBig( a );
+		fp->WriteBig( tableCRC );
 		fp->WriteBig( area->terms.Num() );
 		for( int t = 0; t < area->terms.Num(); t++ )
 		{
@@ -625,7 +653,8 @@ void R_LightSetsWriteBlock( idFile* fp, const idRenderWorldLocal* world )
 	for( int s = 0; s < lsw->sets.Num(); s++ )
 	{
 		const lightSetRun_t& set = lsw->sets[s];
-		fp->WriteFloatString( "\t/* key = */ %u /* lights = */ %i /* probes = */ %i /* areas = */ %i", ( unsigned int )set.key, set.numLights, set.numProbes, set.areas.Num() );
+		fp->WriteFloatString( "\t/* key = */ %u /* lights = */ %i /* probes = */ %i /* ref = */ %.9g %.9g %.9g /* areas = */ %i", ( unsigned int )set.key, set.numLights, set.numProbes,
+							  set.ref.x, set.ref.y, set.ref.z, set.areas.Num() );
 		for( int i = 0; i < set.areas.Num(); i++ )
 		{
 			fp->WriteFloatString( " %i", set.areas[i] );
@@ -645,6 +674,9 @@ static void R_LightSetsWriteBinarySets( idFile* out, const lightSetsWorld_t* lsw
 		out->WriteBig( set.key );
 		out->WriteBig( set.numLights );
 		out->WriteBig( set.numProbes );
+		out->WriteBig( set.ref.x );
+		out->WriteBig( set.ref.y );
+		out->WriteBig( set.ref.z );
 		out->WriteBig( set.areas.Num() );
 		for( int i = 0; i < set.areas.Num(); i++ )
 		{
@@ -656,8 +688,15 @@ static void R_LightSetsWriteBinarySets( idFile* out, const lightSetsWorld_t* lsw
 void R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* world )
 {
 	src->ExpectTokenString( "{" );
+	// one block of at least one set: the bake writes no other ( J29 review 4: a block of none made a cache whose magic said
+	// there were none and whose entries held one; a second block replaced the first and wrote a second entry )
+	if( world->lightSets != NULL )
+	{
+		src->Error( "lightSets: a second lightSets block" );
+		return;
+	}
 	const int numSets = src->ParseInt();
-	if( numSets < 0 || numSets > MAX_RENDER_LIGHT_DEFS )
+	if( numSets <= 0 || numSets > MAX_RENDER_LIGHT_DEFS )
 	{
 		src->Error( "lightSets: bad set count %i", numSets );
 		return;
@@ -672,6 +711,9 @@ void R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* 
 		set.key = ( int )token.GetUnsignedLongValue();
 		set.numLights = src->ParseInt();
 		set.numProbes = src->ParseInt();
+		set.ref.x = src->ParseFloat();
+		set.ref.y = src->ParseFloat();
+		set.ref.z = src->ParseFloat();
 		const int numAreas = src->ParseInt();
 		if( numAreas < 0 || numAreas > world->NumAreas() )
 		{
@@ -702,7 +744,12 @@ void R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world )
 {
 	int numSets = 0;
 	file->ReadBig( numSets );
-	if( numSets < 0 || numSets > MAX_RENDER_LIGHT_DEFS )
+	if( world->lightSets != NULL )
+	{
+		idLib::Error( "ReadBinaryLightSets: a second lightSets entry" );
+		return;
+	}
+	if( numSets <= 0 || numSets > MAX_RENDER_LIGHT_DEFS )
 	{
 		idLib::Error( "ReadBinaryLightSets: bad set count %i", numSets );
 		return;
@@ -716,6 +763,9 @@ void R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world )
 		file->ReadBig( set.key );
 		file->ReadBig( set.numLights );
 		file->ReadBig( set.numProbes );
+		file->ReadBig( set.ref.x );
+		file->ReadBig( set.ref.y );
+		file->ReadBig( set.ref.z );
 		file->ReadBig( numAreas );
 		if( numAreas < 0 || numAreas > world->NumAreas() )
 		{
@@ -726,6 +776,12 @@ void R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world )
 		for( int i = 0; i < numAreas; i++ )
 		{
 			file->ReadBig( set.areas[i] );
+			// as the text's parse ( J29 review 4: R_LightSetsLoadTerms indexes by it )
+			if( set.areas[i] < 0 || set.areas[i] >= world->NumAreas() )
+			{
+				idLib::Error( "ReadBinaryLightSets: set %i names a bad area %i", s, set.areas[i] );
+				return;
+			}
 		}
 		set.weight.Zero();
 		set.evalStamp = -1;
@@ -753,6 +809,7 @@ void R_LightSetsLoadTerms( idRenderWorldLocal* world )
 	}
 	int files = 0;
 	int terms = 0;
+	const unsigned int tableCRC = R_LightSetsTableCRC( lsw->sets );
 	for( int a = 0; a < world->NumAreas(); a++ )
 	{
 		lsw->areas[a].terms.Clear();
@@ -768,14 +825,24 @@ void R_LightSetsLoadTerms( idRenderWorldLocal* world )
 			continue;		// a set that lights no probe of this area
 		}
 		int magic = 0, version = 0, areaNum = -1, num = 0;
+		unsigned int fileCRC = 0;
 		file->ReadBig( magic );
 		file->ReadBig( version );
 		file->ReadBig( areaNum );
+		file->ReadBig( fileCRC );
 		file->ReadBig( num );
 		const int numPoints = world->portalAreas[a].lightGrid.lightGridPoints.Num();
-		if( magic != LIGHTSETS_FILE_MAGIC || version != LIGHTSETS_FILE_VERSION || areaNum != a || num < 0 || num > numPoints * lsw->sets.Num() )
+		// J29 review 4: the sizes in 64 bits, the file's length exact ( a short file left terms of zeros ), and the set table
+		// the file was written for the one the .lightgrid holds ( a sets file of another bake would fit other sets )
+		if( magic != LIGHTSETS_FILE_MAGIC || version != LIGHTSETS_FILE_VERSION || areaNum != a || num < 0 || ( int64 )num > ( int64 )numPoints * lsw->sets.Num() ||
+				( int64 )file->Length() != LIGHTSETS_FILE_HEADER + ( int64 )num * LIGHTSETS_FILE_TERM )
 		{
-			common->Warning( "%s is not a light sets file of area %i; its sets are left out", name.c_str(), a );
+			common->Warning( "%s is not a light sets file of area %i ( or is cut short ); its sets are left out", name.c_str(), a );
+			continue;
+		}
+		if( fileCRC != tableCRC )
+		{
+			common->Warning( "%s was written for other light sets than %s.lightgrid holds ( a sets file of another bake ); its sets are left out", name.c_str(), baseName.c_str() );
 			continue;
 		}
 		lsw->areas[a].terms.SetNum( num );
@@ -858,10 +925,8 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 	for( int s = 0; s < lsw->sets.Num(); s++ )
 	{
 		lsw->sets[s].lightDefs.Clear();
-		lsw->sets[s].refs.Clear();
 		keyHash.Add( lsw->sets[s].key, s );
 	}
-	idList<float, TAG_RENDER> regs;
 	for( int l = 0; l < world->lightDefs.Num(); l++ )
 	{
 		const idRenderLightLocal* light = world->lightDefs[l];
@@ -873,11 +938,11 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 		{
 			if( lsw->sets[s].key == light->parms.bounceSet )
 			{
-				const idVec3 ref = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, regs );
-				if( R_LightSetsMax3( ref ) >= 0.001f )		// as R_LightSetsCollect: a light black at its reference is the base's
+				// as R_LightSetsCollect: a light black at its reference strength is the base's ( its material as it is now )
+				const idVec3 ref = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, true, lsw->regs );
+				if( R_LightSetsMax3( ref ) >= 0.001f )
 				{
 					lsw->sets[s].lightDefs.Append( l );
-					lsw->sets[s].refs.Append( ref );
 				}
 				break;
 			}
@@ -886,6 +951,16 @@ static void R_LightSetsRebuildLights( idRenderWorldLocal* world, lightSetsWorld_
 	lsw->lightsDirty = false;
 }
 
+/*
+==================
+R_LightSetsWeight
+
+The set's strength now against the bake's: per channel the sum of its lights' colours now over the bake's reference colour
+( the file's, J29 review 3 ), divided by the count of lights the set had at the bake or has now, whichever is more ( a
+light that went takes its share; a light spawned since with the same key cannot raise the set above its lights' own
+strength, J29 review 7 ). The test cvars are left out in a bake ( J29 review 10 b ).
+==================
+*/
 static void R_LightSetsWeight( idRenderWorldLocal* world, lightSetRun_t& set, const renderView_t& view, idList<float, TAG_RENDER>& regs )
 {
 	idVec3 sum( 0.0f, 0.0f, 0.0f );
@@ -897,13 +972,20 @@ static void R_LightSetsWeight( idRenderWorldLocal* world, lightSetRun_t& set, co
 			continue;
 		}
 		const idVec3 now = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, false, regs );
-		const idVec3& ref = set.refs[i];
 		for( int c = 0; c < 3; c++ )
 		{
-			sum[c] += ( ref[c] > 1e-6f ) ? Max( 0.0f, now[c] ) / ref[c] : 0.0f;
+			sum[c] += Max( 0.0f, now[c] );
 		}
 	}
-	set.weight = sum * ( 1.0f / Max( 1, set.numLights ) );
+	const float lights = ( float )Max( 1, Max( set.numLights, set.lightDefs.Num() ) );
+	for( int c = 0; c < 3; c++ )
+	{
+		set.weight[c] = ( set.ref[c] > 1e-6f ) ? sum[c] / ( lights * set.ref[c] ) : 0.0f;
+	}
+	if( tr.bake != NULL )
+	{
+		return;
+	}
 	if( r_lightSetsForceWeight.GetFloat() >= 0.0f )
 	{
 		set.weight.Set( r_lightSetsForceWeight.GetFloat(), r_lightSetsForceWeight.GetFloat(), r_lightSetsForceWeight.GetFloat() );
@@ -1042,7 +1124,7 @@ void R_LightSetsUpdateView( viewDef_t* viewDef )
 		R_LightSetsRebuildLights( world, lsw, view );
 	}
 	const int stamp = ++lsw->evalStamp;
-	idList<float, TAG_RENDER> regs;
+	idList<float, TAG_RENDER>& regs = lsw->regs;
 
 	lightSetsJob_t* jobs = NULL;
 	int numJobs = 0;
@@ -1293,9 +1375,9 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 					lsw->areasWithSets.Num(), liveBytes / ( 1024.0 * 1024.0 ) );
 	for( int s = 0; s < lsw->sets.Num(); s++ )
 	{
-		lightSetRun_t& set = lsw->sets[s];
+		lightSetRun_t set = lsw->sets[s];		// a copy: the front end's weights are left alone
 		R_LightSetsWeight( world, set, view, regs );
-		common->Printf( "set %i: key %08x, %i probes, areas", s, ( unsigned int )set.key, set.numProbes );
+		common->Printf( "set %i: key %08x, %i probes, ref %.3f %.3f %.3f, areas", s, ( unsigned int )set.key, set.numProbes, set.ref.x, set.ref.y, set.ref.z );
 		for( int i = 0; i < set.areas.Num(); i++ )
 		{
 			common->Printf( " %i", set.areas[i] );

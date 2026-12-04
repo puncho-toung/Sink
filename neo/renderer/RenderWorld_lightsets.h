@@ -32,9 +32,10 @@ TRACK J ( WP-J29 ): light sets. The bounce light of the lights that change ( fli
 from the rest, one pass a set at the set's reference strength, and added back at run time times the set's present
 strength. Design: plans/renderer-upgrade/bounce-2026-11-27/00-PROPOSAL.md section 3; as built: jkl-2026-12-02/lanes/j/J29/.
 
-Files: the .lightgrid's version 6 holds a lightSets block ( each set's key, light count, probes and reach areas ); each
-area a set reaches has env/<map>/area<N>_sets.bin ( for each probe a set reaches: the set and its light's order-2
-harmonics, 27 half floats ). A version-5 file has no sets and loads as before.
+Files: the .lightgrid's version 6 holds a lightSets block ( each set's key, light count, probes, reference colour and reach
+areas ); each area a set reaches has env/<map>/area<N>_sets.bin ( a header with a checksum of the block's set table, then
+for each probe a set reaches: the set and its light's order-2 harmonics, 27 half floats ). A version-5 file has no sets and
+loads as before.
 
 Run time: an area with sets gets a live RGBA16F copy of its atlas, rewritten by builtin/lighting/lightsets_mix.cs in a
 frame where a set's weight changed; LightGrid::GetIrradianceImage returns it while r_lightSets is 1.
@@ -63,6 +64,7 @@ struct lightSetBakeSet_t
 	idList<int, TAG_RENDER>				areas;		// the reach: the areas the lights touch and their portal neighbours
 	idBounds							reach;		// the lights' bounds grown by LIGHTSET_REACH_GROWTH
 	int									numProbes;	// probes baked ( after the pass )
+	idVec3								refSum;		// the sum of the lights' colours at their reference strength at the bake ( J29 review 3 )
 };
 
 struct lightSetBake_t
