@@ -788,8 +788,11 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 				idImage* maskImage = globalImages->whiteImage;
 				const uint64 blendBits = GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_BLENDOP_BITS;
 				const uint64 writeBits = GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_COLORMASK | GLS_ALPHAMASK;
+				// C8 ( Neon's review, 2 ): and the blood stage writes no alpha ( maskalpha ), so the destination's alpha its blend reads
+				// stays the mask stage's for every triangle of the surface
 				if( bloodMaskStage != NULL && bloodMaskSurf == surf && pStage != surf->material->GetStage( 0 ) && pStage - 1 == bloodMaskStage
 						&& ( glStateBits & blendBits ) == ( GLS_SRCBLEND_DST_ALPHA | GLS_DSTBLEND_ONE | GLS_BLENDOP_ADD )
+						&& ( glStateBits & GLS_ALPHAMASK ) != 0
 						&& ( ( glStateBits ^ bloodMaskState ) & ~writeBits ) == 0
 						&& pStage->stencilStage == nullptr && pStage->privatePolygonOffset == 0.0f )
 				{
@@ -6352,7 +6355,7 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				bloodMaskSurf = surf;
 				bloodMaskStage = pStage;
 				bloodMaskImage = pStage->texture.image;
-				bloodMaskState = stageGLState;
+				bloodMaskState = glStateBits;		// C8 ( Neon's review, 5 ): the bits GL_State set, as the blood stage's are read
 			}
 			// ---- TRACK K end ----
 
@@ -6392,6 +6395,10 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 	}
 	// ---- END TRACK T ----
 	portalSkyStage = false;		// TRACK K ( review K-b, stage 2, 4 )
+	// TRACK K ( bloodcost, C8; Neon's review, 6 ): no mask is carried out of the stage loop
+	bloodMaskStage = NULL;
+	bloodMaskSurf = NULL;
+	bloodMaskImage = NULL;
 
 	renderLog.CloseBlock();
 	return i;

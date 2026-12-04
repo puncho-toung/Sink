@@ -366,6 +366,7 @@ void SsrPass::ReleaseImages()
 	m_NumSets = 0;
 	m_NextSet = 0;
 	m_ColorFrame = -1;
+	m_ColorLevels = 0;		// TRACK K ( bloodcost, C8; Neon's review, 7 )
 	m_RenderSize[0] = m_RenderSize[1] = 0;
 	m_ResolvedZero = false;
 	m_Sleeping = false;

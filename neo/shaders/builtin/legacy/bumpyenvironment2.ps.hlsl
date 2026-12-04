@@ -103,10 +103,10 @@ float4 ClipOfPixel( int2 hitPixel )
 	return ClipOfDepth( hitPixel, DepthOfPixel( hitPixel ) );
 }
 
-float3 ReconstructPositionCS( int2 hitPixel )
+// C8 ( Neon's review, 3 ): the second half, the inverse projection and the vector division as they were, so a march sample
+// takes its point by the same expression as before ( C4's depth-alone form saved nothing and is gone )
+float3 CameraOfClip( float4 clip )
 {
-	float4 clip = ClipOfPixel( hitPixel );
-
 	// camera space position
 	float4 csP;
 	csP.x = dot4( pc.rpShadowMatrices[0], clip );
@@ -118,6 +118,19 @@ float3 ReconstructPositionCS( int2 hitPixel )
 	//csP.z = abs( csP.z );	// this is still negative Z like for OpenGL
 
 	return csP.xyz;
+}
+
+float3 ReconstructPositionCS( int2 hitPixel )
+{
+	return CameraOfClip( ClipOfPixel( hitPixel ) );
+}
+
+// C8 ( Neon's review, 4 ): a load ahead of the march clamps its position into the view: a sample the march takes lies in
+// it ( the loop leaves first ), so its texel is the same; the one after the last may lie outside, and then reads a texel
+// that is not used rather than an out-of-bounds one
+float PrefetchDepth( float2 p )
+{
+	return DepthOfPixel( int2( clamp( p, float2( 0.0, 0.0 ), pc.rpWindowCoord.zw - 1.0 ) ) );
 }
 // ---- TRACK K end ----
 
@@ -345,9 +358,9 @@ bool TraceScreenSpaceRay(
 	// not used ( off the view it reads 0 )
 	// C7: two samples ahead; the positions are the loop's own sums ( P0 + dP, then + dP ), so each load names the texel the
 	// sample it serves takes
-	float nextDepth = DepthOfPixel( int2( permute ? P0.yx : P0 ) );
+	float nextDepth = PrefetchDepth( permute ? P0.yx : P0 );
 	const float2 secondP = P0 + dP;
-	float nextDepth2 = DepthOfPixel( int2( permute ? secondP.yx : secondP ) );
+	float nextDepth2 = PrefetchDepth( permute ? secondP.yx : secondP );
 	for( float2 P = P0;
 			( ( P.x * stepDir ) <= end ) &&
 			( stepCount < maxSteps ) &&
@@ -365,7 +378,7 @@ bool TraceScreenSpaceRay(
 		const float2 nextP = P + dP;
 		const float2 nextP2 = nextP + dP;
 		nextDepth = nextDepth2;
-		nextDepth2 = DepthOfPixel( int2( permute ? nextP2.yx : nextP2 ) );
+		nextDepth2 = PrefetchDepth( permute ? nextP2.yx : nextP2 );
 
 		// The depth range that the ray covers within this loop
 		// iteration.  Assume that the ray is moving in increasing z
@@ -388,20 +401,12 @@ bool TraceScreenSpaceRay(
 		//hitPixel.x = pc.rpWindowCoord.z - hitPixel.x;
 		//hitPixel.y = pc.rpWindowCoord.w - hitPixel.y;
 
-		// TRACK K ( bloodcost, C4 ): the sample's camera-space depth alone; its x and y ( the same rows over the same w ) only
-		// where the ray is not wholly in front of it, the one place they are read
-		const float4 sceneClip = ClipOfDepth( hitPixel, sampleDepth );		// TRACK K ( bloodcost, C5 )
-		const float sceneW = dot4( pc.rpShadowMatrices[3], sceneClip );
-		sceneZMax = dot4( pc.rpShadowMatrices[2], sceneClip ) / sceneW;
+		const float3 scenePoint = CameraOfClip( ClipOfDepth( hitPixel, sampleDepth ) );		// TRACK K ( bloodcost, C5, C8 )
+		sceneZMax = scenePoint.z;
 		// TRACK K ( review K-b, 4a; stage 2, 1: low AND facing as the plane )
 		// only where it matters: a sample the ray is wholly in front of neither stops the march nor starts a bisection, so its
 		// normal is not read ( the cost: about 90 us on K6's blood floor at 1080p when every low sample read it )
-		sceneOnPlane = false;
-		if( !( rayZMin > sceneZMax ) )
-		{
-			const float3 scenePoint = float3( dot4( pc.rpShadowMatrices[0], sceneClip ) / sceneW, dot4( pc.rpShadowMatrices[1], sceneClip ) / sceneW, sceneZMax );
-			sceneOnPlane = OnStartSurface( scenePoint, hitPixel, rayStart, planeNormal, planeTolerance, planeNormalWS );
-		}
+		sceneOnPlane = !( rayZMin > sceneZMax ) && OnStartSurface( scenePoint, hitPixel, rayStart, planeNormal, planeTolerance, planeNormalWS );
 
 		// ---- TRACK K ( review K-b, 4a, the second cause ): the crossing inside the stride ----
 		bool crossTried = false;		// review K-b, stage 2, 8
