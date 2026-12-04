@@ -1566,9 +1566,49 @@ idClip::TraceBounce
 TRACK J ( WP-J30 ): the point trace bounce light's rays take ( the renderer's front end, through the function the game
 registers in Game_local.cpp, after the tic ): the world, then the clip models the segment's bounds touch, as TracePoint goes,
 but read-only. A clip model of a render model is passed ( TraceRenderModel skins an actor's mesh on the CPU for each ray and
-writes the clip model's id ), and nothing is counted ( the tic's statistics are closed when the front end runs )
+writes the clip model's id ), and nothing is counted ( the tic's statistics are closed when the front end runs ). A clip model
+whose box the ray's line ahead of its start does not cross is not traced: it cannot be hit ( the same hits, fewer traces )
 ============
 */
+// the half-line start + f x dir, f >= 0, meets the box grown by a unit ( a slab test ). A point trace hits a polygon only where
+// the line crosses it ( idCollisionModelManagerLocal::TranslatePointThroughPolygon: the Pluecker test of the line against the
+// polygon's edges ) at or ahead of the stop point, which may lie past the segment's end by the clip epsilon over the cosine;
+// the polygon lies in the clip model's box, which Link grew by vec3_boxEpsilon. So a model whose grown box the half-line
+// misses has nothing the trace could hit
+static bool BounceRayMeetsBox( const idVec3& start, const idVec3& dir, const idBounds& box )
+{
+	float lo = 0.0f;
+	float hi = idMath::INFINITUM;
+	for( int k = 0; k < 3; k++ )
+	{
+		const float b0 = box[0][k] - 1.0f;
+		const float b1 = box[1][k] + 1.0f;
+		if( idMath::Fabs( dir[k] ) < 1e-20f )
+		{
+			// parallel to the slab ( below this the line moves under 1e-14 units across it for every crossing a trace can report )
+			if( start[k] < b0 || start[k] > b1 )
+			{
+				return false;
+			}
+			continue;
+		}
+		const float inv = 1.0f / dir[k];
+		float t0 = ( b0 - start[k] ) * inv;
+		float t1 = ( b1 - start[k] ) * inv;
+		if( t0 > t1 )
+		{
+			SwapValues( t0, t1 );
+		}
+		lo = Max( lo, t0 );
+		hi = Min( hi, t1 );
+		if( lo > hi )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 bool idClip::TraceBounce( trace_t& results, const idVec3& start, const idVec3& end, int contentMask, const idEntity* passEntity )
 {
 	collisionModelManager->Translation( &results, start, end, NULL, mat3_identity, contentMask, 0, vec3_origin, mat3_default );
@@ -1584,12 +1624,17 @@ bool idClip::TraceBounce( trace_t& results, const idVec3& start, const idVec3& e
 	const int num = GetTraceClipModels( traceBounds, contentMask, passEntity, NULL, clipModelList, false );
 	scratch.Trim( clipModelList, num );
 	trace_t trace;
+	const idVec3 dir = end - start;
 	for( int i = 0; i < num; i++ )
 	{
 		idClipModel* touch = clipModelList[i];
 		if( touch == NULL || touch->renderModelHandle != -1 )
 		{
 			continue;
+		}
+		if( !BounceRayMeetsBox( start, dir, touch->GetAbsBounds() ) )
+		{
+			continue;		// off the ray's line: nothing in it can be hit
 		}
 		collisionModelManager->Translation( &trace, start, end, NULL, mat3_identity, contentMask, touch->Handle(), touch->origin, touch->axis );
 		if( trace.fraction < results.fraction )
