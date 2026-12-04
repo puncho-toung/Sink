@@ -100,6 +100,7 @@ static struct bounceRecord_t
 	int										rays;
 	int										misses;
 	int										usTraces;
+	int										usGather;
 	int										usTotal;
 } bounceRecord;
 
@@ -109,6 +110,7 @@ static struct bounceTimes_t
 {
 	int					total[BOUNCE_TIME_FRAMES];
 	int					traces[BOUNCE_TIME_FRAMES];
+	int					gather[BOUNCE_TIME_FRAMES];
 	int					rays[BOUNCE_TIME_FRAMES];
 	int					count;			// casts recorded since the last reset ( the ring holds the last BOUNCE_TIME_FRAMES )
 } bounceTimes;
@@ -809,11 +811,15 @@ const bounceFrame_t* R_BounceCastView( viewDef_t* viewDef )
 			rec.points.Append( p );
 		}
 	}
+	const uint64 gatherStart = Sys_Microseconds();
 	const bounceFrame_t* frame = R_BounceGather( world, rec );
-	rec.usTotal = ( int )( Sys_Microseconds() - start );
+	const uint64 end = Sys_Microseconds();
+	rec.usGather = ( int )( end - gatherStart );
+	rec.usTotal = ( int )( end - start );
 	const int slot = bounceTimes.count % BOUNCE_TIME_FRAMES;
 	bounceTimes.total[slot] = rec.usTotal;
 	bounceTimes.traces[slot] = rec.usTraces;
+	bounceTimes.gather[slot] = rec.usGather;
 	bounceTimes.rays[slot] = rec.rays;
 	bounceTimes.count++;
 	return frame;
@@ -847,9 +853,9 @@ CONSOLE_COMMAND( bounceTimes, "bounce light's CPU time a cast: medians, 90th per
 		return;
 	}
 	idTempArray<int> sorted( n );
-	const int* series[3] = { bounceTimes.total, bounceTimes.traces, bounceTimes.rays };
-	const char* names[3] = { "step us", "traces us", "rays" };
-	for( int s = 0; s < 3; s++ )
+	const int* series[4] = { bounceTimes.total, bounceTimes.traces, bounceTimes.gather, bounceTimes.rays };
+	const char* names[4] = { "step us", "traces us", "probes us", "rays" };
+	for( int s = 0; s < 4; s++ )
 	{
 		memcpy( sorted.Ptr(), series[s], n * sizeof( int ) );
 		qsort( sorted.Ptr(), n, sizeof( int ), R_BounceSortInts );
@@ -869,8 +875,8 @@ cross-section's sum, A its lit cells
 CONSOLE_COMMAND( listBouncePoints, "lists the last main view's bounce lights and points ( r_bounceLights )", NULL )
 {
 	const bounceRecord_t& rec = bounceRecord;
-	common->Printf( "bounce frame %i ( now %i ): %i candidates, %i rays, %i misses, %i points; traces %i us, the whole step %i us; r_bounceLights %i r_bouncePoints %i r_bounceReach %g r_bounceTest %i\n",
-					rec.frame, tr.frameCount, rec.candidates.Num(), rec.rays, rec.misses, rec.points.Num(), rec.usTraces, rec.usTotal,
+	common->Printf( "bounce frame %i ( now %i ): %i candidates, %i rays, %i misses, %i points; traces %i us, probes %i us, the whole step %i us; r_bounceLights %i r_bouncePoints %i r_bounceReach %g r_bounceTest %i\n",
+					rec.frame, tr.frameCount, rec.candidates.Num(), rec.rays, rec.misses, rec.points.Num(), rec.usTraces, rec.usGather, rec.usTotal,
 					r_bounceLights.GetInteger(), r_bouncePoints.GetInteger(), r_bounceReach.GetFloat(), r_bounceTest.GetInteger() );
 	for( int i = 0; i < rec.candidates.Num(); i++ )
 	{
