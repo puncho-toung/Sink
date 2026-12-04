@@ -1668,7 +1668,7 @@ void idClip::TraceBounce( trace_t* resultList, const idVec3* starts, const idVec
 		idScratchScope rayScratch( "idClip::TraceBounce ray" );
 		idClipModel** clipModelList = &own;
 		int num = numOwn;
-		if( numOwn > 1 )
+		if( numOwn > 1 || numShared >= MAX_GENTITIES )		// a full shared list may have dropped models: the ray's own gather
 		{
 			clipModelList = rayScratch.Alloc< idClipModel* >( MAX_GENTITIES );
 			num = GetTraceClipModels( rayBounds[r], contentMask, passEntity, NULL, clipModelList, false );

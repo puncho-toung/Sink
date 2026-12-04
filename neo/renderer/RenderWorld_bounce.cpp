@@ -551,7 +551,8 @@ static int R_BounceLatticeGather( const bounceLattice_t& lattice, const bouncePo
 	float* py = soa + padded;
 	float* pz = soa + 2 * padded;
 	// a span's ends: the lowest spot at or above v and the highest at or below w, in spots, held to the lattice ( truncation is
-	// floor and the + 1 a ceiling for every v the walk keeps: below 0 the low end is 0 either way, a high end below 0 an empty span )
+	// floor and the + 1 a ceiling for every v the walk keeps: below 0 the low end is 0 either way, a high end below 0 an empty span;
+	// held in float before the conversion, so a far point or a tiny cell cannot overflow an int )
 	int zMin = bounds[2];
 	int zMax = -1;
 	for( int p = 0; p < padded; p++ )
@@ -570,12 +571,12 @@ static int R_BounceLatticeGather( const bounceLattice_t& lattice, const bouncePo
 		s.rel = at - lattice.origin;
 		float lo = ( s.rel.z - grown ) * inv.z;
 		float hi = ( s.rel.z + grown ) * inv.z;
-		s.zLo = ( lo <= 0.0f ) ? 0 : ( int )lo;
-		s.zHi = ( hi < 0.0f ) ? -1 : Min( bounds[2] - 1, ( int )hi + 1 );
+		s.zLo = ( lo <= 0.0f ) ? 0 : ( lo >= ( float )bounds[2] ) ? bounds[2] : ( int )lo;
+		s.zHi = ( hi < 0.0f ) ? -1 : ( hi >= ( float )bounds[2] ) ? bounds[2] - 1 : Min( bounds[2] - 1, ( int )hi + 1 );
 		lo = ( s.rel.x - grown ) * inv.x;
 		hi = ( s.rel.x + grown ) * inv.x;
-		s.xLo = ( lo <= 0.0f ) ? 0 : ( int )lo;
-		s.xHi = ( hi < 0.0f ) ? -1 : Min( bounds[0] - 1, ( int )hi + 1 );
+		s.xLo = ( lo <= 0.0f ) ? 0 : ( lo >= ( float )bounds[0] ) ? bounds[0] : ( int )lo;
+		s.xHi = ( hi < 0.0f ) ? -1 : ( hi >= ( float )bounds[0] ) ? bounds[0] - 1 : Min( bounds[0] - 1, ( int )hi + 1 );
 		if( s.zLo <= s.zHi && s.xLo <= s.xHi )
 		{
 			zMin = Min( zMin, s.zLo );
@@ -606,8 +607,8 @@ static int R_BounceLatticeGather( const bounceLattice_t& lattice, const bouncePo
 			const float ry = idMath::Sqrt( restZ );
 			const float lo = ( s.rel.y - ry ) * inv.y;
 			const float hi = ( s.rel.y + ry ) * inv.y;
-			s.yLo = ( lo <= 0.0f ) ? 0 : ( int )lo;
-			s.yHi = ( hi < 0.0f ) ? -1 : Min( bounds[1] - 1, ( int )hi + 1 );
+			s.yLo = ( lo <= 0.0f ) ? 0 : ( lo >= ( float )bounds[1] ) ? bounds[1] : ( int )lo;
+			s.yHi = ( hi < 0.0f ) ? -1 : ( hi >= ( float )bounds[1] ) ? bounds[1] - 1 : Min( bounds[1] - 1, ( int )hi + 1 );
 			if( s.yLo <= s.yHi )
 			{
 				yMin = Min( yMin, s.yLo );
