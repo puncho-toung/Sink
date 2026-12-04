@@ -1422,6 +1422,7 @@ idCVar r_ssrTraceSteps( "r_ssrTraceSteps", "48", CVAR_RENDERER | CVAR_INTEGER | 
 idCVar r_ssrBloodTone( "r_ssrBloodTone", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the blood stage's reflection strength ( texgen reflect2 ): 0 the old curve ( sRGBToLinearRGB of the reflection, clamped at 1; the default ); 1 a non-metal's Fresnel ( Schlick roughness form, F0 0.04, at most 0.85 at grazing, the horizon fade ) on the linear reflection, as the forward shader weights any non-metal", 0, 1 );
 // ---- TRACK K end ----
 idCVar r_ssrTestScrub( "r_ssrTestScrub", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of WP-K4: the colour chain's first reduction reads a NaN at pixel ( 0, 0 ), +Inf at ( 2, 0 ) and -1 at ( 4, 0 ) of the frame, which its scrub must turn into 0, the ceiling and 0" );
+idCVar r_ssrTestColorOwed( "r_ssrTestColorOwed", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, a gate of lane K bloodcost: every view makes the colour chain's level 0 alone, as a view whose only reader is the blood stage does, so each view that traces makes levels 1-5 itself from last frame's level 0 before it reads them ( CompleteColor ); the pictures are those of 0" );
 idCVar r_ssrDebugLevel( "r_ssrDebugLevel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "r_ssrDebug's level: the depth pyramid's pixel level 0 ( the depth ) to 7, the colour chain's 0 to 5", 0, 7 );
 
 /*
