@@ -93,7 +93,12 @@ public:
 	void						MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem );
 	nvrhi::IComputePipeline*	InjectPipeline( bool clearAir, bool glow ) const
 	{
-		return ShadowForms() ? shadowPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get() : injectPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get();
+		if( ShadowForms() )
+		{
+			// lane L S1 ( the review's finding 3 ): the billows' own forms only where the billows run ( BillowForms holds all four then )
+			return billowsRunning ? shadowBillowPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get() : shadowPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get();
+		}
+		return injectPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get();
 	}
 	// the look bite: the inject's span forms with the fog's self-shadow ( r_volumetricMediaSelfShadow, a view with volumes )
 	bool						ShadowForms() const;
@@ -108,6 +113,8 @@ public:
 
 private:
 	bool						CheckSpan( nvrhi::ITexture* media );
+	bool						CheckBillow();				// lane L S1 ( the review's finding 10 ): the billows' plane, made when they first run
+	bool						BillowForms() const;		// lane L S1: the billows' field kernel and a billows' twin of every self-shadow form
 
 	nvrhi::IDevice*				device;
 	nvrhi::ShaderHandle			shader;
@@ -119,6 +126,8 @@ private:
 	bool						lookRunning;	// this view takes the look kernel
 	nvrhi::ShaderHandle			fieldShader;	// WP-B1: the kernel for fog placements ( froxel_media_layers_field.cs ), the same layout
 	nvrhi::ComputePipelineHandle fieldPipeline;
+	nvrhi::ShaderHandle			fieldBillowShader;		// lane L S1 ( the review's finding 3 ): the field kernel with the billows' plane
+	nvrhi::ComputePipelineHandle fieldBillowPipeline;	// ( froxel_media_layers_field_billows.cs ), the same layout
 	bool						fieldRunning;	// this view takes the field kernel
 	bool						baseInject;		// WP-B1b: r_fieldFogBaseInject and the blanket alone: the inject's own forms ( no span )
 	nvrhi::BufferHandle			constants;
@@ -126,18 +135,20 @@ private:
 	nvrhi::BufferHandle			layers;
 	nvrhi::BufferHandle			elements;		// M1c: the view's element table ( t4 )
 	nvrhi::TextureHandle		span2;			// M1c: the second sample's span, its share, the rule ( RGBA8, u2 / t18 )
-	nvrhi::TextureHandle		billow;			// lane L S1: the billows' plane ( RGBA8, the field kernel's u3, the self-shadow forms' t23 )
-	bool						billowsRunning;	// lane L S1: latched in Begin ( r_fieldFogBillows, the field kernel, the self-shadow forms, a top noise )
+	nvrhi::TextureHandle		billow;			// lane L S1: the billows' plane ( RGBA8, the billows' field kernel's u3, their self-shadow forms' t23 )
+	bool						billowsRunning;	// lane L S1: latched in Begin ( r_fieldFogBillows, the field kernel, the self-shadow forms, a layer they take )
 	nvrhi::TextureHandle		span;
 	nvrhi::BindingSetHandle		kernelSet;
-	nvrhi::IResource*			kernelSetKey[6];		// WP-B1b: and the depth and sky mask
+	nvrhi::IResource*			kernelSetKey[7];		// WP-B1b: and the depth and sky mask; lane L S1: and the billows' texture ( made later )
 
 	nvrhi::BindingLayoutHandle	injectLayouts[2];			// [ glow ]
 	nvrhi::ComputePipelineHandle injectPipelines[2][2];		// [ clearAir ][ glow ]
 	nvrhi::BindingLayoutHandle	shadowLayouts[2];			// the look bite: the self-shadow forms ( t19-t22 more ), [ glow ]
 	nvrhi::ComputePipelineHandle shadowPipelines[2][2];		// [ clearAir ][ glow ]
+	nvrhi::ComputePipelineHandle shadowBillowPipelines[2][2];	// lane L S1: the billows' self-shadow forms ( froxel_inject_shadow_billows.cs ), the same layouts
 	nvrhi::BindingSetHandle		shadowSets[2];
 	nvrhi::ITexture*			shadowSetSpan[2];
+	nvrhi::ITexture*			shadowSetBillow[2];		// lane L S1: the t23 the set names ( the billows' plane or its stand-in )
 	nvrhi::BindingSetDesc		injectDescs[2];
 	bool						injectDescValid[2];
 	nvrhi::BindingSetHandle		injectSets[2];

@@ -51,6 +51,9 @@ static const double ML_PI				= 3.14159265358979323846;
 static const int	ML_MAX_STEPS		= 64;		// the step rule's cap, whatever the caller asks
 static const int	ML_MAX_KNOTS		= 24;		// a box's ten rim kinks; a lying capsule's two borders and five crossings a region
 static const int	ML_MAX_CUTS			= 8;		// a piece's two ends and four roots; a step's two ends and two tear roots
+// lane L S1 ( the S1 review's finding 4 ): the march's knots at a penumbra band's inner edge, as the GPU's ML_BAND_KNOTS: the self-shadow
+// forms take them ( froxel_inject_shadow.cs.hlsl ). The twin follows the field and look kernels ( fogProbe, mediaLayersTest )
+#define ML_BAND_KNOTS		1
 
 // the layer as the march evaluates it: the softness widened by the vertical footprint, each noise cut by the step rule
 struct mediaLayerWork_t
@@ -1169,6 +1172,7 @@ static void ML_PlanKnots( const mediaLayerCore_t& L, const double a[3], const do
 				ML_AddLinearKnot( sx * a[0] - sy * a[1] - ( ex - ey ), sx * seg[0] - sy * seg[1], out, count );
 			}
 		}
+#if ML_BAND_KNOTS
 		// lane L S1 ( review 2, finding 4 ): the penumbra bands' inner edges, where the sides' falloff reaches 1 ( the GPU's
 		// MediaLayerPlanKnots: ML_Sides' d = e - |x| = pen e )
 		if( L.penumbra[0] > 0.0 && L.penumbra[0] <= 1.0 )
@@ -1183,6 +1187,7 @@ static void ML_PlanKnots( const mediaLayerCore_t& L, const double a[3], const do
 			ML_AddLinearKnot( a[1] - by, seg[1], out, count );
 			ML_AddLinearKnot( a[1] + by, seg[1], out, count );
 		}
+#endif
 		return;
 	}
 	int numRegions = 1;
@@ -1243,6 +1248,7 @@ static void ML_PlanKnots( const mediaLayerCore_t& L, const double a[3], const do
 			}
 			cand[numCand++] = -fr.s0 / fr.qn;									// the nearest approach
 		}
+#if ML_BAND_KNOTS
 		// lane L S1 ( review 2, finding 4 ): the penumbra band's inner edge, |P| = 1 - pen in the region's unit frame ( ML_Sides: the
 		// inset over the scale is 1 - |P| on an ellipsoid, a standing capsule and a lying capsule's ends and middle alike )
 		if( L.penumbra[0] > 0.0 && L.penumbra[0] < 1.0 )
@@ -1253,6 +1259,7 @@ static void ML_PlanKnots( const mediaLayerCore_t& L, const double a[3], const do
 		{
 			cand[numCand++] = -fr.s0 / fr.qn;		// the nearest approach ( a rim adds it above ), where a chord inside the band meets its peak
 		}
+#endif
 		for( int k = 0; k < numRadii; k++ )
 		{
 			if( fr.h < radii[k] )

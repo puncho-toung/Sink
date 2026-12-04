@@ -8,5 +8,8 @@
 #define MEDIA_LAYERS_LOOK 1
 // lane L S1: the march's billows' plane ( MEDIA_LAYERS_BILLOW, the core's MEDIA_NOISE_PLANE ) is not compiled: it spilled 3 to 13 VGPRs
 // here; the plane goes to the closed form's layers alone ( the blanket, a plain box ). The march's form waits for a lighter core
+// lane L S1 ( review 2, finding 4 ): the march's knots at a penumbra band's inner edge, here alone, where a lamp's segment is long; the field
+// and look kernels' pieces are a slice long and keep the march as it was ( the S1 review's finding 4 )
+#define ML_BAND_KNOTS 1
 #define ML_MAX_STEPS 4
 #include "builtin/volumetrics/froxel_inject.cs.hlsl"

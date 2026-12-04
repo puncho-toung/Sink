@@ -27,7 +27,7 @@
 #ifndef ML_MAX_STEPS
 #define ML_MAX_STEPS	16			// the step rule's cap: 4 for a short piece of a ray, 16 for a long segment ( a kernel of short pieces defines 4 first, M1b )
 #endif
-#define ML_MAX_KNOTS	16			// a box's ten rim kinks and four penumbra band edges ( lane L S1 ); a lying capsule's two borders and seven crossings a region
+#define ML_MAX_KNOTS	16			// a box's ten rim kinks and four penumbra band edges ( lane L S1, ML_BAND_KNOTS ); a lying capsule's two borders and seven crossings a region
 // review L-12: the array of this size holds the knots alone ( the even steps are merged as the march goes, M1b ), and the CPU twin
 // keeps 24 of them ( MediaLayers.cpp, ML_MAX_KNOTS ): at most 24 here, where 16 steps made it 33 floats live across the march in
 // the look and field kernels. The kernels of 4 steps keep their 21 ( their blobs do not change )
@@ -256,9 +256,10 @@ float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 #endif
 }
 
-#if MEDIA_LAYERS_FIELD
+#if MEDIA_LAYERS_FIELD && FROXEL_MEDIA_BILLOWS
 // lane L S1 ( the billows ): a top noise's n and its gradient ( per unit of the volume's frame ) at a plan point, cut at width: the
-// same field as MediaLayerEdgeNoise's ( the blanket's world origin, the drift ); w 1 where it holds ( an fBm top ), else 0
+// same field as MediaLayerEdgeNoise's ( the blanket's world origin, the drift ); w 1 where it holds ( an fBm top ), else 0. The billows'
+// field kernel alone ( froxel_media_layers_field_billows.cs.hlsl )
 float4 MediaLayerEdgeNoiseGrad( mediaLayerCore_t L, float x, float y, float width )
 {
 	return MediaSlotNoiseGrad( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ) + g_MediaNoiseOffset - float2( L.info.w, 0.0 ), MediaLayerSeed( L ), width );
@@ -875,9 +876,11 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 				MediaLayerAddLinearKnot( ts, count, sx * a.x - sy * a.y - ( e.x - e.y ), sx * seg.x - sy * seg.y );
 			}
 		}
-#if MEDIA_LAYERS_LOOK
+#if MEDIA_LAYERS_LOOK && ML_BAND_KNOTS
 		// lane L S1 ( review 2, finding 4 ): the penumbra bands' inner edges, where the sides' falloff reaches 1: steps end there, so a
-		// long ray ( the self-shadow's ) does not smear the band over a step of several bands ( MediaLayerSides: d = e - |x| = pen e )
+		// long ray ( the self-shadow's ) does not smear the band over a step of several bands ( MediaLayerSides: d = e - |x| = pen e ).
+		// ML_BAND_KNOTS: the self-shadow forms alone ( froxel_inject_shadow.cs.hlsl ); the field and look kernels' pieces are a slice long
+		// ( the S1 review's finding 4 )
 		if( L.look0.x > 0.0 && L.look0.x <= 1.0 )
 		{
 			const float bx = e.x - L.look0.x * e.x;		// 0 at a penumbra of 1: the falloff's kink at the middle
@@ -893,10 +896,14 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 #endif
 		return;
 	}
-#if MEDIA_LAYERS_LOOK
+#if MEDIA_LAYERS_LOOK && ML_BAND_KNOTS
 #define ML_KNOT_RADII	3		// lane L S1: the zone border, the rim's band and the penumbra's band
+#define ML_KNOT_NEAREST	6		// the nearest approach's candidate, after two a radius
+#define ML_KNOT_CANDS	7
 #else
 #define ML_KNOT_RADII	2
+#define ML_KNOT_NEAREST	4
+#define ML_KNOT_CANDS	5
 #endif
 	int numRegions = 1;
 	float regionX[3] = { 0.0, 0.0, 0.0 };
@@ -920,7 +927,7 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 			continue;
 		}
 		const mediaLayerLine_t fr = MediaLayerLineFrame( P0, Q );
-#if MEDIA_LAYERS_LOOK
+#if MEDIA_LAYERS_LOOK && ML_BAND_KNOTS
 		float cand[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 		float radii[3] = { -1.0, -1.0, -1.0 };
 		// lane L S1 ( review 2, finding 4 ): the penumbra band's inner edge, |P| = 1 - pen ( MediaLayerSides: the inset over the scale
@@ -931,7 +938,7 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 		}
 		if( L.look0.x > 0.0 )
 		{
-			cand[2 * 3] = -fr.s0 / fr.qn;		// the nearest approach, where a chord inside the band meets its falloff's peak ( Neon's review )
+			cand[ML_KNOT_NEAREST] = -fr.s0 / fr.qn;		// the nearest approach, where a chord inside the band meets its falloff's peak ( Neon's review )
 		}
 #else
 		float cand[5] = { -1.0, -1.0, -1.0, -1.0, -1.0 };
@@ -961,7 +968,7 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 			{
 				radii[1] = 1.0 - rim / scale;							// |P| at the band's inner edge
 			}
-			cand[2 * ML_KNOT_RADII] = -fr.s0 / fr.qn;					// the nearest approach
+			cand[ML_KNOT_NEAREST] = -fr.s0 / fr.qn;						// the nearest approach
 		}
 		[unroll]
 		for( int k = 0; k < ML_KNOT_RADII; k++ )
@@ -974,7 +981,7 @@ void MediaLayerPlanKnots( mediaLayerCore_t L, float3 a, float3 b, inout float ts
 			}
 		}
 		[unroll]
-		for( int j = 0; j < 2 * ML_KNOT_RADII + 1; j++ )
+		for( int j = 0; j < ML_KNOT_CANDS; j++ )
 		{
 			const float t = cand[j];
 			if( t > 0.0 && t < 1.0 && MediaLayerRegion( L, a.x + t * seg.x ).index == reg.index )
