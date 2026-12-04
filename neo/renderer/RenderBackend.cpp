@@ -8003,8 +8003,10 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 
 			// ---- TRACK J ( WP-J29 ): the light sets' live atlases, before the view that asked draws ----
 			case RC_LIGHT_SETS:
-				R_LightSetsExecute( ( const lightSetsCommand_t* )cmds, commandList );
-				ResetGraphicsStateCache();
+				if( R_LightSetsExecute( ( const lightSetsCommand_t* )cmds, commandList ) )
+				{
+					ResetGraphicsStateCache();		// only after a dispatch: a view whose atlases are as they were changes no state
+				}
 				break;
 			// ---- END TRACK J ----
 

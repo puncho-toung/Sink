@@ -1219,7 +1219,8 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 
 				for( areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
 				{
-					idImage* lightGridImage = ref->area->lightGrid.GetIrradianceImage();
+					// TRACK J ( WP-J29, review 13 ): the baked atlas, read by the front end's jobs; the live copy is the back end's
+					idImage* lightGridImage = ref->area->lightGrid.irradianceImage;
 
 					if( surfaceArea == ref->area->areaNum && ref->area->lightGrid.lightGridPoints.Num() && lightGridImage != NULL && !lightGridImage->IsDefaulted() )
 					{
@@ -1234,7 +1235,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				{
 					for( areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
 					{
-						idImage* lightGridImage = ref->area->lightGrid.GetIrradianceImage();
+						idImage* lightGridImage = ref->area->lightGrid.irradianceImage;		// TRACK J ( WP-J29, review 13 )
 
 						if( ref->area->lightGrid.lightGridPoints.Num() && lightGridImage != NULL && !lightGridImage->IsDefaulted() )
 						{

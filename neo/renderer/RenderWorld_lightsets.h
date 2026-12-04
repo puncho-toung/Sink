@@ -38,7 +38,8 @@ for each probe a set reaches: the set and its light's order-2 harmonics, 27 half
 loads as before.
 
 Run time: an area with sets gets a live RGBA16F copy of its atlas, rewritten by builtin/lighting/lightsets_mix.cs in a
-frame where a set's weight changed; LightGrid::GetIrradianceImage returns it while r_lightSets is 1.
+frame where a set's weight changed; LightGrid::GetIrradianceImage returns it while the views say r_lightSets is 1. The
+front end weighs the sets; the back end alone makes, fills, mixes and gives back the GPU objects ( J29 review 11 ).
 
 Not reached by the precompiled header.
 
@@ -110,28 +111,31 @@ void		R_LightSetsFree( idRenderWorldLocal* world );
 void		R_LightSetsLightsChanged( idRenderWorldLocal* world );
 
 // ---- the run time ----
-// in R_RenderView after the area flood: the weights of the sets that reach an area in view, the live atlases made, and a
-// render command for the back end where a weight changed
-void		R_LightSetsUpdateView( viewDef_t* viewDef );
-
 struct lightSetsJob_t
 {
-	void*				area;			// the world's lightSetArea_t
-	bool				fill;			// copy the whole baked atlas first
+	int					areaNum;
 	int					numWeights;
-	const idVec4*		weights;		// frame memory, one a set of the area
+	const idVec4*		weights;		// frame memory, one a set of the area ( its sets' order )
 };
 
 struct lightSetsCommand_t
 {
 	renderCommand_t		commandId;
 	renderCommand_t* 	next;
+	idRenderWorldLocal*	world;			// every job's area is this world's
+	int					generation;		// the world's sets the command was made for
+	bool				live;			// the view draws the live atlases ( r_lightSets, a bake's rule ); false: the baked ones
 	int					numJobs;
 	lightSetsJob_t*		jobs;
-	idRenderWorldLocal*	world;			// every job's area is this world's
 };
 
-// the back end, on its command list: the jobs of one command
-void		R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* commandList );
+// in R_RenderView right after the area flood: the weights of the sets that reach an area this view sees ( frame memory );
+// NULL: the world has no sets. R_LightSetsEmit sends it just before the view's own draw command
+lightSetsCommand_t*	R_LightSetsUpdateView( viewDef_t* viewDef );
+void		R_LightSetsEmit( const lightSetsCommand_t* prepared );
+
+// the back end, on its command list: the live atlases of one command's areas made, filled and mixed where needed; true: it
+// set compute state
+bool		R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* commandList );
 
 #endif /* !__RENDERWORLD_LIGHTSETS_H__ */

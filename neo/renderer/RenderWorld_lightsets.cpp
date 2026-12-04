@@ -76,15 +76,22 @@ struct lightSetArea_t
 	int								areaNum;
 	idList<lightSetTerm_t, TAG_RENDER>	terms;		// sorted by probe
 	idList<int, TAG_RENDER>			sets;			// the sets of the terms, each once; a term's set is an index into this list on the GPU
-	idList<idVec4, TAG_RENDER>		applied;		// the weights the live atlas holds
-	bool							filled;
 	int								numTiles;
+	// what goes up to the GPU, made once from the terms ( R_LightSetsAreaUpload, the slots looked up there: J29 review 18 c ):
+	// uint4 a tile ( its texel x, y in the atlas, its first term, its terms ), LIGHTSETS_GPU_TERM float4 a term ( 27
+	// coefficients: red, green, blue, 9 each; then the set's slot as uint bits )
+	idList<uint32, TAG_RENDER>		gpuTiles;
+	idList<idVec4, TAG_RENDER>		gpuTerms;
+	// ---- the back end's alone ( J29 review 1, 2, 11, 14 ): made, written and given back in R_LightSetsExecute, or by
+	// R_LightSetsReleaseArea at a point where no frame is in flight ( the world's free, a bake's end, the back end's Shutdown ) ----
 	idImage*						live;
-	nvrhi::BufferHandle				probeBuffer;	// uint4 a tile: x, y, first term, terms
-	nvrhi::BufferHandle				termBuffer;		// float4 x 4 a term: red, green, blue ( c, x, y, z ), the set's slot
+	nvrhi::BufferHandle				probeBuffer;	// gpuTiles
+	nvrhi::BufferHandle				termBuffer;		// gpuTerms
 	nvrhi::BufferHandle				weightBuffer;	// float4 a set of the area
 	nvrhi::BindingSetHandle			bindings;
-	nvrhi::ITexture*				boundBase;
+	nvrhi::TextureHandle			filledBase;		// the baked atlas the live one was last filled from; NULL: not filled
+	idList<idVec4, TAG_RENDER>		gpuApplied;		// the weights the live atlas holds ( while filledBase )
+	bool							gpuFailed;		// its objects could not be made: the baked atlas is drawn ( said once )
 };
 
 struct lightSetsWorld_t
@@ -95,13 +102,13 @@ struct lightSetsWorld_t
 	bool								lightsDirty;
 	int									evalStamp;
 	idList<float, TAG_RENDER>			regs;		// the front end's registers, kept ( J29 review 18 a: not a heap block a frame )
+	int									generation;	// R_LightSetsMake's count: a command made for a world's earlier sets is not run on its new ones
 };
 
-// the GPU side shared by every world
+// the GPU side shared by every world: the back end's alone ( J29 review 12: the front end reads none of it )
 static struct lightSetsGpu_t
 {
-	bool							tried;
-	bool							ok;
+	int								state;			// 0 not tried, 1 ready, -1 failed ( said once )
 	nvrhi::ShaderHandle				shaders[2];		// 0 the mix, 1 the fill
 	nvrhi::BindingLayoutHandle		layout;
 	nvrhi::ComputePipelineHandle	pipelines[2];
@@ -109,9 +116,58 @@ static struct lightSetsGpu_t
 	bool							dirsUp;			// dirBuffer written
 } lsGpu;
 
-// the back end's Shutdown: every handle given back while the device lives; made again at the next use
+static int lsGeneration = 0;
+// the back end's: what the last light sets command said ( J29 review 13: the atlas a draw binds follows the word the view's
+// command carried, not the cvar as it is when the back end runs )
+static bool lsLiveLatched = false;
+
+// RenderWorld_lightgrid.cpp ( WP-J28's flag ): the back end drops its binding cache at the next frame ( J29 review 15 )
+void R_RaiseLightGridReloadFlag();
+
+// an area's live atlas and buffers given back ( the back end, or no frame in flight ); the binding sets the draws cached with
+// the atlas are dropped at the next frame
+static void R_LightSetsReleaseArea( idRenderWorldLocal* world, lightSetArea_t& area )
+{
+	if( area.areaNum >= 0 && area.areaNum < world->NumAreas() )
+	{
+		world->portalAreas[area.areaNum].lightGrid.liveIrradianceImage = NULL;
+	}
+	if( area.live != NULL )
+	{
+		R_ForgetBoundImage( area.live );
+		area.live->PurgeImage();
+		delete area.live;
+		area.live = NULL;
+		R_RaiseLightGridReloadFlag();
+	}
+	area.bindings = nullptr;
+	area.probeBuffer = nullptr;
+	area.termBuffer = nullptr;
+	area.weightBuffer = nullptr;
+	area.filledBase = nullptr;
+	area.gpuApplied.Clear();
+}
+
+static void R_LightSetsReleaseWorld( idRenderWorldLocal* world )
+{
+	if( world == NULL || world->lightSets == NULL )
+	{
+		return;
+	}
+	for( int a = 0; a < world->lightSets->areas.Num(); a++ )
+	{
+		R_LightSetsReleaseArea( world, world->lightSets->areas[a] );
+	}
+}
+
+// the back end's Shutdown: every handle given back while the device lives, every world's too ( J29 review 16 ); made again
+// at the next use
 void R_LightSetsShutdown()
 {
+	for( int i = 0; i < tr.worlds.Num(); i++ )
+	{
+		R_LightSetsReleaseWorld( tr.worlds[i] );
+	}
 	lsGpu.shaders[0] = nullptr;
 	lsGpu.shaders[1] = nullptr;
 	lsGpu.pipelines[0] = nullptr;
@@ -119,8 +175,19 @@ void R_LightSetsShutdown()
 	lsGpu.layout = nullptr;
 	lsGpu.dirBuffer = nullptr;
 	lsGpu.dirsUp = false;
-	lsGpu.tried = false;
-	lsGpu.ok = false;
+	lsGpu.state = 0;
+	lsLiveLatched = false;
+}
+
+// reloadShaders ( idRenderBackend::ResetPipelineCache, J29 review 16 ): the programs and pipelines found and made again at the
+// next use; the layout, and so every area's binding set, stays
+void R_LightSetsResetPrograms()
+{
+	lsGpu.shaders[0] = nullptr;
+	lsGpu.shaders[1] = nullptr;
+	lsGpu.pipelines[0] = nullptr;
+	lsGpu.pipelines[1] = nullptr;
+	lsGpu.state = 0;
 }
 
 // the tile texels' directions, as CalculateLightGridPointJob makes them ( NormalizedOctCoord, FromOctahedral )
@@ -136,15 +203,28 @@ static void R_LightSetsTileDirs( idVec3 dirs[LIGHTSETS_TILE_TEXELS] )
 	}
 }
 
+// which atlas LightGrid::GetIrradianceImage gives ( the back end's draws, the debug views, the ray bake ): a light-grid bake
+// reads and writes the baked atlases only ( its captures and its bounces ); a probe bake reads the live ones whatever
+// r_lightSets says, so that its probes hold the sets' bounce at the bake's moment ( Neon's design read 5 ); else the word
+// of the last light sets command
 bool R_LightSetsLive()
 {
-	// a light-grid bake reads and writes the baked atlases only ( its captures and its bounces ); a probe bake reads the live
-	// ones whatever r_lightSets says, so that its probes hold the sets' bounce at the bake's moment ( Neon's design read 5 )
 	if( tr.bake != NULL )
 	{
 		return !tr.bake->lightGridCapture;
 	}
-	return r_lightSets.GetBool();
+	return lsLiveLatched;
+}
+
+// the front end's word for a view: the bake's rule, else r_lightSets; no live atlas where the grid is not drawn ( J29 review
+// 10 c )
+static bool R_LightSetsWanted()
+{
+	if( tr.bake != NULL )
+	{
+		return !tr.bake->lightGridCapture;
+	}
+	return r_lightSets.GetBool() && r_useLightGrid.GetBool();
 }
 
 static float R_LightSetsMax3( const idVec3& v )
@@ -501,15 +581,67 @@ static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
 	{
 		lightSetArea_t& area = lsw->areas[a];
 		area.areaNum = a;
-		area.filled = false;
 		area.numTiles = 0;
 		area.live = NULL;
-		area.boundBase = NULL;
+		area.gpuFailed = false;
 	}
 	lsw->lightsDirty = true;
 	lsw->evalStamp = 0;
+	lsw->generation = ++lsGeneration;
 	world->lightSets = lsw;
 	return lsw;
+}
+
+// what goes up to the GPU, once: each tile's place in the atlas ( the bake's assembly: x by i and k, y by j ), each term's
+// coefficients and its set's slot in the area's list
+static void R_LightSetsAreaUpload( idRenderWorldLocal* world, lightSetsWorld_t* lsw )
+{
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		lightSetArea_t& area = lsw->areas[a];
+		area.gpuTiles.Clear();
+		area.gpuTerms.Clear();
+		if( area.terms.Num() == 0 )
+		{
+			continue;
+		}
+		const LightGrid& g = world->portalAreas[a].lightGrid;
+		const int gridStep1 = g.lightGridBounds[0];
+		const int gridStep2 = g.lightGridBounds[0] * g.lightGridBounds[1];
+		area.gpuTiles.SetNum( area.numTiles * 4 );
+		area.gpuTerms.SetNum( area.terms.Num() * LIGHTSETS_GPU_TERM );
+		int tile = -1;
+		int lastProbe = -1;
+		for( int t = 0; t < area.terms.Num(); t++ )
+		{
+			const lightSetTerm_t& term = area.terms[t];
+			if( term.probe != lastProbe )
+			{
+				tile++;
+				lastProbe = term.probe;
+				const int i = term.probe % gridStep1;
+				const int jj = ( term.probe / gridStep1 ) % g.lightGridBounds[1];
+				const int k = term.probe / gridStep2;
+				area.gpuTiles[tile * 4 + 0] = ( uint32 )( ( i + k * gridStep1 ) * LIGHTSETS_TILE );
+				area.gpuTiles[tile * 4 + 1] = ( uint32 )( jj * LIGHTSETS_TILE );
+				area.gpuTiles[tile * 4 + 2] = ( uint32 )t;
+				area.gpuTiles[tile * 4 + 3] = 0;
+			}
+			area.gpuTiles[tile * 4 + 3]++;
+			float packed[LIGHTSETS_GPU_TERM * 4];
+			memset( packed, 0, sizeof( packed ) );
+			for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
+			{
+				packed[k] = term.sh[k];
+			}
+			const uint32 slotU = ( uint32 )area.sets.FindIndex( term.set );
+			memcpy( &packed[LIGHTSETS_TERMS * 3], &slotU, sizeof( slotU ) );
+			for( int q = 0; q < LIGHTSETS_GPU_TERM; q++ )
+			{
+				area.gpuTerms[t * LIGHTSETS_GPU_TERM + q].Set( packed[q * 4 + 0], packed[q * 4 + 1], packed[q * 4 + 2], packed[q * 4 + 3] );
+			}
+		}
+	}
 }
 
 // the areas' sets, each set once, and the tile count
@@ -536,7 +668,6 @@ static void R_LightSetsAreaIndex( lightSetsWorld_t* lsw )
 				lastProbe = area.terms[t].probe;
 			}
 		}
-		area.applied.SetNum( area.sets.Num() );
 		lsw->areasWithSets.Append( a );
 	}
 }
@@ -625,6 +756,7 @@ void R_LightSetsWriteFiles( idRenderWorldLocal* world, const lightSetBake_t& bak
 				}
 			}
 		}
+		R_LightSetsAreaUpload( world, lsw );
 	}
 	common->Printf( "light sets: %i sets files written, %i older ones removed\n", written, removed );
 }
@@ -870,9 +1002,11 @@ void R_LightSetsLoadTerms( idRenderWorldLocal* world )
 		terms += num;
 	}
 	R_LightSetsAreaIndex( lsw );
+	R_LightSetsAreaUpload( world, lsw );
 	common->Printf( "light sets: %i sets, %i areas, %i probe terms ( %i files )\n", lsw->sets.Num(), lsw->areasWithSets.Num(), terms, files );
 }
 
+// the world's free, its light grid set up again, a bake's new sets: points where no frame is in flight
 void R_LightSetsFree( idRenderWorldLocal* world )
 {
 	lightSetsWorld_t* lsw = world->lightSets;
@@ -880,25 +1014,7 @@ void R_LightSetsFree( idRenderWorldLocal* world )
 	{
 		return;
 	}
-	for( int a = 0; a < lsw->areas.Num(); a++ )
-	{
-		lightSetArea_t& area = lsw->areas[a];
-		if( a < world->NumAreas() )
-		{
-			world->portalAreas[a].lightGrid.liveIrradianceImage = NULL;
-		}
-		if( area.live != NULL )
-		{
-			R_ForgetBoundImage( area.live );
-			area.live->PurgeImage();
-			delete area.live;
-			area.live = NULL;
-		}
-		area.bindings = nullptr;
-		area.probeBuffer = nullptr;
-		area.termBuffer = nullptr;
-		area.weightBuffer = nullptr;
-	}
+	R_LightSetsReleaseWorld( world );
 	delete lsw;
 	world->lightSets = NULL;
 }
@@ -961,6 +1077,15 @@ light that went takes its share; a light spawned since with the same key cannot 
 strength, J29 review 7 ). The test cvars are left out in a bake ( J29 review 10 b ).
 ==================
 */
+// a weight the mix can take: 0 to the half's largest, a NaN as 0 ( NaN keys: the GPU would spread a NaN over the tile )
+static void R_LightSetsFiniteWeight( idVec3& w )
+{
+	for( int c = 0; c < 3; c++ )
+	{
+		w[c] = ( w[c] > 0.0f ) ? Min( w[c], 65504.0f ) : 0.0f;
+	}
+}
+
 static void R_LightSetsWeight( idRenderWorldLocal* world, lightSetRun_t& set, const renderView_t& view, idList<float, TAG_RENDER>& regs )
 {
 	idVec3 sum( 0.0f, 0.0f, 0.0f );
@@ -974,7 +1099,7 @@ static void R_LightSetsWeight( idRenderWorldLocal* world, lightSetRun_t& set, co
 		const idVec3 now = R_LightSetsLightColor( light, view.time[0] * 0.001f, view.shaderParms, false, regs );
 		for( int c = 0; c < 3; c++ )
 		{
-			sum[c] += Max( 0.0f, now[c] );
+			sum[c] += ( now[c] > 0.0f ) ? now[c] : 0.0f;		// a NaN colour ( a NaN key ) adds nothing
 		}
 	}
 	const float lights = ( float )Max( 1, Max( set.numLights, set.lightDefs.Num() ) );
@@ -984,6 +1109,7 @@ static void R_LightSetsWeight( idRenderWorldLocal* world, lightSetRun_t& set, co
 	}
 	if( tr.bake != NULL )
 	{
+		R_LightSetsFiniteWeight( set.weight );
 		return;
 	}
 	if( r_lightSetsForceWeight.GetFloat() >= 0.0f )
@@ -994,16 +1120,17 @@ static void R_LightSetsWeight( idRenderWorldLocal* world, lightSetRun_t& set, co
 	{
 		set.weight *= ( tr.frameCount & 1 ) ? 1.001f : 1.0f;
 	}
+	R_LightSetsFiniteWeight( set.weight );
 }
 
-// the GPU side: the program, its layout and the directions
+// the GPU side: the program, its layout and the directions ( the back end )
 static bool R_LightSetsGpuReady()
 {
-	if( lsGpu.tried )
+	if( lsGpu.state != 0 )
 	{
-		return lsGpu.ok;
+		return lsGpu.state > 0;
 	}
-	lsGpu.tried = true;
+	lsGpu.state = -1;
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	for( int fill = 0; fill < 2; fill++ )
 	{
@@ -1015,21 +1142,25 @@ static bool R_LightSetsGpuReady()
 			return false;
 		}
 	}
-	nvrhi::BindingLayoutDesc layoutDesc;
-	layoutDesc.visibility = nvrhi::ShaderType::Compute;
-	layoutDesc.bindings =
-	{
-		nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 3 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
-		nvrhi::BindingLayoutItem::Texture_UAV( 0 )
-	};
-	lsGpu.layout = device->createBindingLayout( layoutDesc );
 	if( !lsGpu.layout )
 	{
-		return false;
+		nvrhi::BindingLayoutDesc layoutDesc;
+		layoutDesc.visibility = nvrhi::ShaderType::Compute;
+		layoutDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 3 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 0 )
+		};
+		lsGpu.layout = device->createBindingLayout( layoutDesc );
+		if( !lsGpu.layout )
+		{
+			common->Warning( "light sets: no binding layout; the baked light grid is drawn" );
+			return false;
+		}
 	}
 	for( int fill = 0; fill < 2; fill++ )
 	{
@@ -1039,21 +1170,27 @@ static bool R_LightSetsGpuReady()
 		lsGpu.pipelines[fill] = device->createComputePipeline( pipelineDesc );
 		if( !lsGpu.pipelines[fill] )
 		{
+			common->Warning( "light sets: no pipeline; the baked light grid is drawn" );
 			return false;
 		}
 	}
-	nvrhi::BufferDesc dirDesc;
-	dirDesc.byteSize = LIGHTSETS_TILE_TEXELS * sizeof( idVec4 );
-	dirDesc.structStride = sizeof( idVec4 );
-	dirDesc.initialState = nvrhi::ResourceStates::ShaderResource;
-	dirDesc.keepInitialState = true;
-	dirDesc.debugName = "LightSets Dirs";
-	lsGpu.dirBuffer = device->createBuffer( dirDesc );
 	if( !lsGpu.dirBuffer )
 	{
-		return false;
+		nvrhi::BufferDesc dirDesc;
+		dirDesc.byteSize = LIGHTSETS_TILE_TEXELS * sizeof( idVec4 );
+		dirDesc.structStride = sizeof( idVec4 );
+		dirDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+		dirDesc.keepInitialState = true;
+		dirDesc.debugName = "LightSets Dirs";
+		lsGpu.dirBuffer = device->createBuffer( dirDesc );
+		lsGpu.dirsUp = false;
+		if( !lsGpu.dirBuffer )
+		{
+			common->Warning( "light sets: no direction buffer; the baked light grid is drawn" );
+			return false;
+		}
 	}
-	lsGpu.ok = true;
+	lsGpu.state = 1;
 	return true;
 }
 
@@ -1068,55 +1205,69 @@ static nvrhi::BufferHandle R_LightSetsBuffer( int bytes, int stride, const char*
 	return deviceManager->GetDevice()->createBuffer( desc );
 }
 
-// the area's live atlas and buffers, in the front end ( their contents go up on the back end's command list )
-static bool R_LightSetsMakeLive( idRenderWorldLocal* world, lightSetArea_t& area )
+// the area's live atlas and buffers, on the back end ( J29 review 11 ), made into locals and kept only when every one of
+// them exists ( review 1 ); the tiles and terms go up at once
+static bool R_LightSetsMakeLive( lightSetArea_t& area, const idVec2i& res, nvrhi::ICommandList* commandList )
 {
-	const LightGrid& grid = world->portalAreas[area.areaNum].lightGrid;
-	idImage* base = grid.irradianceImage;
-	if( base == NULL || base->IsDefaulted() )
-	{
-		return false;
-	}
-	const idVec2i res = base->GetUploadResolution();
-	if( res.x <= 0 || res.y <= 0 || ( res.x % LIGHTSETS_TILE ) != 0 || ( res.y % LIGHTSETS_TILE ) != 0 )
-	{
-		return false;
-	}
 	// a standalone image, as the portal sky's ( Framebuffer_NVRHI.cpp ): made here, never loaded from a file, not in the image
 	// manager's list ( reloadImages leaves it alone ); a render target, so that idImage makes it a UAV ( Image_NVRHI.cpp )
 	idImage* live = new idImage( va( "_lightSetsLive%i", area.areaNum ) );
 	live->DeferredPurgeImage();
 	live->GenerateImage( NULL, res.x, res.y, TF_LINEAR, TR_CLAMP, TD_RGBA16F, nullptr, true, true );
-	if( !live->GetTextureHandle() )
+	nvrhi::BufferHandle probeBuffer = R_LightSetsBuffer( area.numTiles * 16, 16, "LightSets Tiles" );
+	nvrhi::BufferHandle termBuffer = R_LightSetsBuffer( area.terms.Num() * LIGHTSETS_GPU_TERM * 16, 16, "LightSets Terms" );
+	nvrhi::BufferHandle weightBuffer = R_LightSetsBuffer( area.sets.Num() * 16, 16, "LightSets Weights" );
+	if( !live->GetTextureHandle() || !probeBuffer || !termBuffer || !weightBuffer )
 	{
+		live->PurgeImage();
 		delete live;
 		return false;
 	}
+	commandList->writeBuffer( probeBuffer, area.gpuTiles.Ptr(), area.numTiles * 16 );
+	commandList->writeBuffer( termBuffer, area.gpuTerms.Ptr(), area.terms.Num() * LIGHTSETS_GPU_TERM * 16 );
 	area.live = live;
-	area.probeBuffer = R_LightSetsBuffer( area.numTiles * 16, 16, "LightSets Tiles" );
-	area.termBuffer = R_LightSetsBuffer( area.terms.Num() * LIGHTSETS_GPU_TERM * 16, 16, "LightSets Terms" );
-	area.weightBuffer = R_LightSetsBuffer( area.sets.Num() * 16, 16, "LightSets Weights" );
+	area.probeBuffer = probeBuffer;
+	area.termBuffer = termBuffer;
+	area.weightBuffer = weightBuffer;
 	area.bindings = nullptr;
-	area.boundBase = NULL;
-	area.filled = false;
-	return area.probeBuffer && area.termBuffer && area.weightBuffer;
+	area.filledBase = nullptr;
+	area.gpuApplied.Clear();
+	return true;
 }
 
-void R_LightSetsUpdateView( viewDef_t* viewDef )
+/*
+==================
+R_LightSetsUpdateView
+
+The front end, in R_RenderView right after the area flood ( a subview's flood changes the screen rects ): the weights of the
+sets that reach an area this view sees, one job an area, every view ( the back end decides what to mix: J29 review 2, 14 );
+the command is sent by R_LightSetsEmit just before the view's own draw command, after its subviews' ( review 9 ). The front
+end makes, reads and writes no GPU object ( review 11, 12, 13 ). NULL: the world has no sets.
+==================
+*/
+lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 {
 	if( viewDef == NULL || viewDef->renderWorld == NULL )
 	{
-		return;
+		return NULL;
 	}
 	idRenderWorldLocal* world = static_cast<idRenderWorldLocal*>( viewDef->renderWorld );
 	lightSetsWorld_t* lsw = world->lightSets;
-	if( lsw == NULL || lsw->areasWithSets.Num() == 0 || !R_LightSetsLive() )
+	if( lsw == NULL || lsw->areasWithSets.Num() == 0 )
 	{
-		return;
+		return NULL;
 	}
-	if( lsGpu.tried && !lsGpu.ok )
+	lightSetsCommand_t* cmd = ( lightSetsCommand_t* )R_FrameAlloc( sizeof( *cmd ), FRAME_ALLOC_DRAW_COMMAND );
+	cmd->commandId = RC_LIGHT_SETS;
+	cmd->next = NULL;
+	cmd->world = world;
+	cmd->generation = lsw->generation;
+	cmd->live = R_LightSetsWanted();
+	cmd->numJobs = 0;
+	cmd->jobs = NULL;
+	if( !cmd->live )
 	{
-		return;		// the back end could not make the program ( it said so once ): the baked atlases
+		return cmd;		// the back end gives the live atlases back and draws the baked ones ( review 10 a )
 	}
 	const renderView_t& view = viewDef->renderView;
 	if( lsw->lightsDirty )
@@ -1125,21 +1276,18 @@ void R_LightSetsUpdateView( viewDef_t* viewDef )
 	}
 	const int stamp = ++lsw->evalStamp;
 	idList<float, TAG_RENDER>& regs = lsw->regs;
-
-	lightSetsJob_t* jobs = NULL;
-	int numJobs = 0;
 	for( int i = 0; i < lsw->areasWithSets.Num(); i++ )
 	{
-		lightSetArea_t& area = lsw->areas[lsw->areasWithSets[i]];
+		const lightSetArea_t& area = lsw->areas[lsw->areasWithSets[i]];
 		if( world->GetAreaScreenRect( area.areaNum ).IsEmpty() )
 		{
 			continue;		// not in this view
 		}
-		if( area.live == NULL && !R_LightSetsMakeLive( world, area ) )
+		if( cmd->jobs == NULL )
 		{
-			continue;
+			cmd->jobs = ( lightSetsJob_t* )R_FrameAlloc( lsw->areasWithSets.Num() * sizeof( lightSetsJob_t ), FRAME_ALLOC_DRAW_COMMAND );
 		}
-		bool changed = !area.filled;
+		idVec4* weights = ( idVec4* )R_FrameAlloc( area.sets.Num() * sizeof( idVec4 ), FRAME_ALLOC_DRAW_COMMAND );
 		for( int k = 0; k < area.sets.Num(); k++ )
 		{
 			lightSetRun_t& set = lsw->sets[area.sets[k]];
@@ -1148,53 +1296,62 @@ void R_LightSetsUpdateView( viewDef_t* viewDef )
 				R_LightSetsWeight( world, set, view, regs );
 				set.evalStamp = stamp;
 			}
-			const idVec4 w( set.weight.x, set.weight.y, set.weight.z, 0.0f );
-			if( changed || w != area.applied[k] )
-			{
-				changed = true;
-			}
+			weights[k].Set( set.weight.x, set.weight.y, set.weight.z, 0.0f );
 		}
-		if( !changed )
-		{
-			continue;
-		}
-		if( jobs == NULL )
-		{
-			jobs = ( lightSetsJob_t* )R_FrameAlloc( lsw->areasWithSets.Num() * sizeof( lightSetsJob_t ), FRAME_ALLOC_DRAW_COMMAND );
-		}
-		lightSetsJob_t& job = jobs[numJobs++];
-		idVec4* weights = ( idVec4* )R_FrameAlloc( area.sets.Num() * sizeof( idVec4 ), FRAME_ALLOC_DRAW_COMMAND );
-		for( int k = 0; k < area.sets.Num(); k++ )
-		{
-			const idVec3& w = lsw->sets[area.sets[k]].weight;
-			weights[k].Set( w.x, w.y, w.z, 0.0f );
-			area.applied[k] = weights[k];
-		}
-		job.area = &area;
-		job.fill = !area.filled;
+		lightSetsJob_t& job = cmd->jobs[cmd->numJobs++];
+		job.areaNum = area.areaNum;
 		job.numWeights = area.sets.Num();
 		job.weights = weights;
-		area.filled = true;
 	}
-	if( numJobs == 0 )
+	return cmd;
+}
+
+void R_LightSetsEmit( const lightSetsCommand_t* prepared )
+{
+	if( prepared == NULL )
 	{
 		return;
 	}
 	lightSetsCommand_t* cmd = ( lightSetsCommand_t* )R_GetCommandBuffer( sizeof( *cmd ) );
 	cmd->commandId = RC_LIGHT_SETS;
-	cmd->numJobs = numJobs;
-	cmd->jobs = jobs;
-	cmd->world = world;
+	cmd->world = prepared->world;
+	cmd->generation = prepared->generation;
+	cmd->live = prepared->live;
+	cmd->numJobs = prepared->numJobs;
+	cmd->jobs = prepared->jobs;
 }
 
-void R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* commandList )
+/*
+==================
+R_LightSetsExecute
+
+The back end, on its command list, before the view that sent the command draws. Keeps the word the view gave ( live or
+baked ); for each area the view sees: makes the live atlas at its first use, fills it again from the baked atlas whenever
+that is another texture than it was filled from ( a reloadImages, a bake's reload, a vid_restart: review 14; a size that
+changed makes it again ), and mixes it when a weight differs from what it holds. true: it recorded anything ( the graphics
+state cache is reset after it ).
+==================
+*/
+bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* commandList )
 {
 	idRenderWorldLocal* world = cmd->world;
-	if( world == NULL || world->lightSets == NULL || !R_LightSetsGpuReady() )
+	lightSetsWorld_t* lsw = ( world != NULL ) ? world->lightSets : NULL;
+	if( lsw == NULL || lsw->generation != cmd->generation )
 	{
-		return;
+		return false;		// the world's sets went or were made again since the view
+	}
+	lsLiveLatched = cmd->live;
+	if( !cmd->live )
+	{
+		R_LightSetsReleaseWorld( world );
+		return false;
+	}
+	if( cmd->numJobs == 0 || !R_LightSetsGpuReady() )
+	{
+		return false;
 	}
 	nvrhi::IDevice* device = deviceManager->GetDevice();
+	bool touched = false;		// anything recorded on the command list
 	if( !lsGpu.dirsUp )
 	{
 		idVec3 dirs[LIGHTSETS_TILE_TEXELS];
@@ -1206,68 +1363,44 @@ void R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		}
 		commandList->writeBuffer( lsGpu.dirBuffer, d4, sizeof( d4 ) );
 		lsGpu.dirsUp = true;
+		touched = true;
 	}
-	commandList->beginMarker( "LightSets" );
+	bool marked = false;
 	for( int j = 0; j < cmd->numJobs; j++ )
 	{
 		const lightSetsJob_t& job = cmd->jobs[j];
-		lightSetArea_t& area = *static_cast<lightSetArea_t*>( job.area );
+		lightSetArea_t& area = lsw->areas[job.areaNum];
 		LightGrid& grid = world->portalAreas[area.areaNum].lightGrid;
-		idImage* base = grid.irradianceImage;
-		if( base == NULL || area.live == NULL || !base->GetTextureHandle() || !area.live->GetTextureHandle() )
+		grid.liveIrradianceImage = NULL;		// the baked atlas until this job is done
+		if( area.gpuFailed || job.numWeights != area.sets.Num() )
 		{
 			continue;
 		}
-		if( job.fill )
+		idImage* base = grid.irradianceImage;
+		if( base == NULL || base->IsDefaulted() || !base->GetTextureHandle() )
 		{
-			// the tiles and the terms, once
-			idTempArray<uint32> tiles( area.numTiles * 4 );
-			idTempArray<idVec4> terms( area.terms.Num() * LIGHTSETS_GPU_TERM );
-			const idVec2i res = base->GetUploadResolution();
-			const LightGrid& g = grid;
-			const int gridStep1 = g.lightGridBounds[0];
-			const int gridStep2 = g.lightGridBounds[0] * g.lightGridBounds[1];
-			int tile = -1;
-			int lastProbe = -1;
-			for( int t = 0; t < area.terms.Num(); t++ )
-			{
-				const lightSetTerm_t& term = area.terms[t];
-				if( term.probe != lastProbe )
-				{
-					tile++;
-					lastProbe = term.probe;
-					// the atlas's place of a probe ( the bake's assembly: x by i and k, y by j )
-					const int i = term.probe % gridStep1;
-					const int jj = ( term.probe / gridStep1 ) % g.lightGridBounds[1];
-					const int k = term.probe / gridStep2;
-					tiles[tile * 4 + 0] = ( uint32 )( ( i + k * gridStep1 ) * LIGHTSETS_TILE );
-					tiles[tile * 4 + 1] = ( uint32 )( jj * LIGHTSETS_TILE );
-					tiles[tile * 4 + 2] = ( uint32 )t;
-					tiles[tile * 4 + 3] = 0;
-					assert( ( int )tiles[tile * 4 + 0] < res.x && ( int )tiles[tile * 4 + 1] < res.y );
-				}
-				tiles[tile * 4 + 3]++;
-				// 27 coefficients ( red, green, blue: LIGHTSETS_TERMS each ) and the set's slot as uint bits: 7 float4
-				const int slot = area.sets.FindIndex( term.set );
-				float packed[LIGHTSETS_GPU_TERM * 4];
-				memset( packed, 0, sizeof( packed ) );
-				for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
-				{
-					packed[k] = term.sh[k];
-				}
-				const uint32 slotU = ( uint32 )slot;
-				memcpy( &packed[LIGHTSETS_TERMS * 3], &slotU, sizeof( slotU ) );
-				for( int q = 0; q < LIGHTSETS_GPU_TERM; q++ )
-				{
-					terms[t * LIGHTSETS_GPU_TERM + q].Set( packed[q * 4 + 0], packed[q * 4 + 1], packed[q * 4 + 2], packed[q * 4 + 3] );
-				}
-			}
-			commandList->writeBuffer( area.probeBuffer, tiles.Ptr(), area.numTiles * 16 );
-			commandList->writeBuffer( area.termBuffer, terms.Ptr(), area.terms.Num() * LIGHTSETS_GPU_TERM * 16 );
+			continue;
 		}
-		commandList->writeBuffer( area.weightBuffer, job.weights, job.numWeights * sizeof( idVec4 ) );
-
-		if( !area.bindings || area.boundBase != base->GetTextureHandle().Get() )
+		const idVec2i res = base->GetUploadResolution();
+		if( res.x <= 0 || res.y <= 0 || ( res.x % LIGHTSETS_TILE ) != 0 || ( res.y % LIGHTSETS_TILE ) != 0 )
+		{
+			common->Warning( "light sets: area %i's atlas is %i x %i, not whole tiles; its baked atlas is drawn", area.areaNum, res.x, res.y );
+			area.gpuFailed = true;
+			continue;
+		}
+		if( area.live != NULL && ( area.live->GetUploadResolution().x != res.x || area.live->GetUploadResolution().y != res.y ) )
+		{
+			R_LightSetsReleaseArea( world, area );		// the baked atlas was loaded again at another size
+		}
+		touched = touched || area.live == NULL;
+		if( area.live == NULL && !R_LightSetsMakeLive( area, res, commandList ) )
+		{
+			common->Warning( "light sets: area %i's live atlas could not be made; its baked atlas is drawn", area.areaNum );
+			area.gpuFailed = true;
+			continue;
+		}
+		const bool fill = area.filledBase.Get() != base->GetTextureHandle().Get();
+		if( fill || !area.bindings )
 		{
 			nvrhi::BindingSetDesc setDesc;
 			setDesc.bindings =
@@ -1280,34 +1413,58 @@ void R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 				nvrhi::BindingSetItem::Texture_UAV( 0, area.live->GetTextureHandle() )
 			};
 			area.bindings = device->createBindingSet( setDesc, lsGpu.layout );
-			area.boundBase = base->GetTextureHandle().Get();
 			if( !area.bindings )
 			{
+				common->Warning( "light sets: area %i's binding set could not be made; its baked atlas is drawn", area.areaNum );
+				area.gpuFailed = true;
 				continue;
 			}
 		}
-		const idVec2i res = base->GetUploadResolution();
-		nvrhi::ComputeState state;
-		state.bindings = { area.bindings };
-		if( job.fill )
+		bool changed = fill || area.gpuApplied.Num() != job.numWeights;
+		for( int k = 0; k < job.numWeights && !changed; k++ )
 		{
-			state.pipeline = lsGpu.pipelines[1];
-			commandList->setComputeState( state );
-			commandList->dispatch( res.x / LIGHTSETS_TILE, res.y / LIGHTSETS_TILE, 1 );
+			changed = job.weights[k] != area.gpuApplied[k];
 		}
-		if( area.numTiles > 0 )
+		if( changed )
 		{
-			state.pipeline = lsGpu.pipelines[0];
-			commandList->setComputeState( state );
-			commandList->dispatch( area.numTiles, 1, 1 );
+			if( !marked )
+			{
+				commandList->beginMarker( "LightSets" );
+				marked = true;
+			}
+			commandList->writeBuffer( area.weightBuffer, job.weights, job.numWeights * sizeof( idVec4 ) );
+			nvrhi::ComputeState state;
+			state.bindings = { area.bindings };
+			if( fill )
+			{
+				state.pipeline = lsGpu.pipelines[1];
+				commandList->setComputeState( state );
+				commandList->dispatch( res.x / LIGHTSETS_TILE, res.y / LIGHTSETS_TILE, 1 );
+			}
+			if( area.numTiles > 0 )
+			{
+				state.pipeline = lsGpu.pipelines[0];
+				commandList->setComputeState( state );
+				commandList->dispatch( area.numTiles, 1, 1 );
+			}
+			area.gpuApplied.SetNum( job.numWeights );
+			for( int k = 0; k < job.numWeights; k++ )
+			{
+				area.gpuApplied[k] = job.weights[k];
+			}
+			area.filledBase = base->GetTextureHandle();
+			if( r_lightSetsShowMix.GetBool() )
+			{
+				common->Printf( "light sets: area %i %s%i tiles, %i sets\n", area.areaNum, fill ? "filled, " : "", area.numTiles, job.numWeights );
+			}
 		}
 		grid.liveIrradianceImage = area.live;
-		if( r_lightSetsShowMix.GetBool() )
-		{
-			common->Printf( "light sets: area %i %s%i tiles, %i sets\n", area.areaNum, job.fill ? "filled, " : "", area.numTiles, job.numWeights );
-		}
 	}
-	commandList->endMarker();
+	if( marked )
+	{
+		commandList->endMarker();
+	}
+	return touched || marked;
 }
 
 /*
@@ -1437,15 +1594,35 @@ CONSOLE_COMMAND( lightSetsDump, "test: writes area N's live light-grid atlas as 
 		common->Printf( "lightSetsDump: the read back failed\n" );
 		return;
 	}
+	// the atlas's own format ( J29 review 17 ): RGBA16F halfs as they are; R11G11B10F's 11- and 10-bit floats have the half's
+	// exponent and bias, so their bits shifted up are the halfs
 	idTempArray<halfFloat_t> rgb( desc.width * desc.height * 3 );
+	const bool packed = desc.format == nvrhi::Format::R11G11B10_FLOAT;
+	if( !packed && desc.format != nvrhi::Format::RGBA16_FLOAT )
+	{
+		device->unmapStagingTexture( staging );
+		common->Printf( "lightSetsDump: the live atlas's format is neither RGBA16F nor R11G11B10F\n" );
+		return;
+	}
 	for( uint32 y = 0; y < desc.height; y++ )
 	{
 		const halfFloat_t* row = ( const halfFloat_t* )( data + y * rowPitch );
+		const uint32* row32 = ( const uint32* )( data + y * rowPitch );
 		for( uint32 x = 0; x < desc.width; x++ )
 		{
-			for( int c = 0; c < 3; c++ )
+			halfFloat_t* out = &rgb[( y * desc.width + x ) * 3];
+			if( packed )
 			{
-				rgb[( y * desc.width + x ) * 3 + c] = row[x * 4 + c];
+				const uint32 v = row32[x];
+				out[0] = ( halfFloat_t )( ( v & 0x7ff ) << 4 );
+				out[1] = ( halfFloat_t )( ( ( v >> 11 ) & 0x7ff ) << 4 );
+				out[2] = ( halfFloat_t )( ( ( v >> 22 ) & 0x3ff ) << 5 );
+			}
+			else
+			{
+				out[0] = row[x * 4 + 0];
+				out[1] = row[x * 4 + 1];
+				out[2] = row[x * 4 + 2];
 			}
 		}
 	}
@@ -1456,5 +1633,5 @@ CONSOLE_COMMAND( lightSetsDump, "test: writes area N's live light-grid atlas as 
 	name.Format( "lightsets/%s/area%i_live%s.exr", baseName.c_str(), a, args.Argc() > 2 ? va( "_%s", args.Argv( 2 ) ) : "" );
 	R_WriteEXR( name.c_str(), rgb.Ptr(), 3, desc.width, desc.height, "fs_savepath" );
 	common->Printf( "lightSetsDump: area %i ( %i x %i, %i tiles, %i terms, %i sets, filled %i ) written to %s\n", a, desc.width, desc.height, area.numTiles, area.terms.Num(),
-					area.sets.Num(), area.filled ? 1 : 0, name.c_str() );
+					area.sets.Num(), area.filledBase ? 1 : 0, name.c_str() );
 }

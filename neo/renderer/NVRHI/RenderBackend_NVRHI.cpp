@@ -3864,5 +3864,9 @@ void idRenderBackend::ResetPipelineCache()
 	lightDiffShowPipeline = nullptr;
 	lightDiffReducePipeline = nullptr;
 	// ---- END TRACK F ----
+	// ---- TRACK J ( WP-J29, review 16 ): and the light sets' mix ( RenderWorld_lightsets.cpp ), found again at its next use ----
+	extern void R_LightSetsResetPrograms();
+	R_LightSetsResetPrograms();
+	// ---- END TRACK J ----
 }
 

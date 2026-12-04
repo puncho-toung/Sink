@@ -58,6 +58,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID, uint3 
 		}
 		c += t_Weights[asuint( k[27] )].rgb * max( e, 0.0 );
 	}
-	u_Live[texel] = float4( c, 1.0 );
+	// held to the largest value both live formats keep finite ( R11G11B10F's 65024 ): an Inf texel would spread through the
+	// grid's filtering ( J29 review 6, a guard )
+	u_Live[texel] = float4( min( c, 65024.0 ), 1.0 );
 #endif
 }

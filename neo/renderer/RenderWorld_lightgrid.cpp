@@ -81,6 +81,12 @@ bool R_TakeLightGridReloadFlag()
 	return f;
 }
 // ---- END TRACK J ----
+// ---- TRACK J ( WP-J29, review 15 ): a light set's live atlas given back raises it too ( RenderWorld_lightsets.cpp ) ----
+void R_RaiseLightGridReloadFlag()
+{
+	lightGridImagesReloaded = true;
+}
+// ---- END TRACK J ----
 static const int MAX_LIGHTGRID_ATLAS_EDGE = 16384;
 
 static const int MAX_LIGHTGRID_ATLAS_SIZE	= 2048;
@@ -4266,7 +4272,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			{
 				calcLightGridPointParms_t* job = tr.lightGridJobs[ j ];
 
-				// TRACK J ( WP-J29 ): a light set's last bounce: the probe's tile ( before D5 ) as L1 harmonics
+				// TRACK J ( WP-J29 ): a light set's last bounce: the probe's tile ( before D5 ) as order-2 harmonics, 9 a channel
 				if( setPass != NULL && bounce == bounces - 1 )
 				{
 					R_LightSetsTakeTile( setPass, a, job->gridCoord[0] * gridStep[0] + job->gridCoord[1] * gridStep[1] + job->gridCoord[2] * gridStep[2], job->outBuffer );
