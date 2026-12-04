@@ -173,6 +173,7 @@ struct lightSetsCommand_t
 	bool				bounceLive;		// the bounce wanted ( r_bounceLights, the grid, no bake ); false: the back end gives back what holds bounce
 	const bounceFrame_t*	bounce;		// this frame's points, once the frame's main view has cast them; NULL: this command writes no bounce
 	int					maxJobs;		// the jobs' room
+	int					frame;			// tr.frameCount when the front end made it ( the back end reads no tr.frameCount )
 	// ---- END TRACK J ----
 };
 

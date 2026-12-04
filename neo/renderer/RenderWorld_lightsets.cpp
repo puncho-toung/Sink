@@ -108,13 +108,14 @@ struct lightSetArea_t
 	bool							gpuFailed;		// its objects could not be made: the baked atlas is drawn ( said once )
 	// ---- TRACK J ( WP-J30, WP-J31 ): bounce light ----
 	// the front end's
-	bool							bounceSeen;		// it has had points since the world loaded or the bounce was last given back: it gets a job
+	int								bounceSeenFrame;	// the last frame it had points ( 0: none since the bounce was last given back ): it gets a
+	// job while its live atlas may still be drawn ( R_LightSetsBounceSeen )
 	int								bounceSlot;		// its entry in the world's bounce frame of bounceSlotStamp
 	int								bounceSlotStamp;
 	// the back end's
 	idList<int, TAG_RENDER>			bounceTiles;	// ascending: the probes whose tiles hold bounce ( the next bounce pass gives them back )
 	int								bounceStamp;	// the frame whose points they hold
-	int								bounceLastFrame;	// the last frame it held points ( an area without sets gives its copy back after 600 )
+	int								bounceLastFrame;	// the last frame it had points ( a copy the sets do not keep goes back BOUNCE_IDLE_FRAMES after )
 	nvrhi::BindingSetHandle			bounceBindings;
 	// ---- END TRACK J ----
 };
@@ -189,6 +190,17 @@ static int lsGeneration = 0;
 // the back end's: what the last light sets command said ( J29 review 13: the atlas a draw binds follows the word the view's
 // command carried, not the cvar as it is when the back end runs )
 static bool lsLiveLatched = false;
+
+// TRACK J ( WP-J30 ): a live atlas the sets do not keep ( an area without sets, every area under r_lightSets 0 ) is given back this
+// many frames after its last bounce point, so a beam that sweeps across an area does not make and free its copy frame by frame
+static const int BOUNCE_IDLE_FRAMES = 600;
+
+// the front end's: the area had points recently enough that its live atlas may still be drawn and wants a job each view ( the back
+// end gives a copy the sets do not keep back BOUNCE_IDLE_FRAMES after its last point; a few frames' room for the back end's lag )
+static bool R_LightSetsBounceSeen( const lightSetArea_t& area )
+{
+	return area.bounceSeenFrame > 0 && tr.frameCount - area.bounceSeenFrame <= BOUNCE_IDLE_FRAMES + 8;
+}
 
 // RenderWorld_lightgrid.cpp ( WP-J28's flag ): the back end drops its binding cache at the next frame ( J29 review 15 )
 void R_RaiseLightGridReloadFlag();
@@ -310,6 +322,7 @@ void R_LightSetsShutdown()
 	lsGpu.bounceTileBuffer = nullptr;
 	lsGpu.bouncePointBuffer = nullptr;
 	lsGpu.bounceState = 0;
+	R_BounceShutdown();
 }
 
 // R_BakeEnd ( Carbon's review of the fixes 5 ): every world's live atlases given back at a bake's end, where no frame is in flight;
@@ -759,7 +772,7 @@ static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
 		area.liveTarget = false;
 		area.gpuFailed = false;
 		// TRACK J ( WP-J30 )
-		area.bounceSeen = false;
+		area.bounceSeenFrame = 0;
 		area.bounceSlot = -1;
 		area.bounceSlotStamp = -1;
 		area.bounceStamp = 0;
@@ -906,6 +919,7 @@ void R_LightSetsInstall( idRenderWorldLocal* world, const lightSetBake_t& bake )
 	if( bake.sets.Num() == 0 )
 	{
 		R_LightSetsFree( world );
+		R_LightSetsEnsureWorld( world );		// TRACK J ( WP-J30 ): the bounce's record again ( the review of WP-J30, Neon 5 )
 		return;
 	}
 	lightSetsWorld_t* lsw = R_LightSetsMake( world );
@@ -1850,6 +1864,8 @@ end makes, reads and writes no GPU object ( review 11, 12, 13 ). NULL: the world
 */
 lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 {
+	// TRACK J ( WP-J30 ): the front end, serial, before this view's cast: no cast holds an image copy a later upload replaced
+	idImage::FreeRetiredBounceCopies();
 	if( viewDef == NULL || viewDef->renderWorld == NULL )
 	{
 		return NULL;
@@ -1878,13 +1894,14 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 	cmd->bounceLive = bounceLive;
 	cmd->live = cmd->setsLive || bounceLive;
 	cmd->bounce = NULL;
+	cmd->frame = tr.frameCount;
 	cmd->maxJobs = bounceLive ? lsw->areas.Num() : lsw->areasWithSets.Num();
 	if( !bounceLive && lsw->bounceEver )
 	{
 		lsw->bounceEver = false;		// the back end gives back every area that holds bounce ( !bounceLive )
 		for( int a = 0; a < lsw->areas.Num(); a++ )
 		{
-			lsw->areas[a].bounceSeen = false;
+			lsw->areas[a].bounceSeenFrame = 0;
 		}
 	}
 	if( bounceLive && viewDef->isMainView )
@@ -1948,7 +1965,7 @@ lightSetsCommand_t* R_LightSetsUpdateView( viewDef_t* viewDef )
 		{
 			lightSetArea_t& area = lsw->areas[a];
 			const bool points = cmd->bounce != NULL && area.bounceSlotStamp == lsw->bounceStamp;
-			if( ( points || area.bounceSeen ) && cmd->marks[a] == 0 && !world->GetAreaScreenRect( a ).IsEmpty() )
+			if( ( points || R_LightSetsBounceSeen( area ) ) && cmd->marks[a] == 0 && !world->GetAreaScreenRect( a ).IsEmpty() )
 			{
 				R_LightSetsAddJob( world, lsw, area, view, cmd );
 			}
@@ -2004,7 +2021,7 @@ static void R_LightSetsAddJob( idRenderWorldLocal* world, lightSetsWorld_t* lsw,
 		job.bounceIndex = ( cmd->bounce != NULL && area.bounceSlotStamp == lsw->bounceStamp ) ? area.bounceSlot : -1;
 		if( job.bounceIndex >= 0 )
 		{
-			area.bounceSeen = true;
+			area.bounceSeenFrame = tr.frameCount;
 			lsw->bounceEver = true;
 		}
 		// ---- END TRACK J ----
@@ -2033,8 +2050,11 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 				continue;
 			}
 			last = a;
+			// TRACK J ( WP-J30 ): an area with bounce too, this frame's points included ( an area seen first by this view's draws:
+			// the review of WP-J30, Neon 15 )
 			if( a->areaNum >= 0 && a->areaNum < lsw->areas.Num() && p->marks[a->areaNum] == 0 &&
-					( lsw->areas[a->areaNum].terms.Num() > 0 || ( p->bounceLive && lsw->areas[a->areaNum].bounceSeen ) ) )		// TRACK J ( WP-J30 )
+					( lsw->areas[a->areaNum].terms.Num() > 0 || ( p->bounceLive && ( R_LightSetsBounceSeen( lsw->areas[a->areaNum] ) ||
+							( p->bounce != NULL && lsw->areas[a->areaNum].bounceSlotStamp == lsw->bounceStamp ) ) ) ) )
 			{
 				R_LightSetsAddJob( world, lsw, lsw->areas[a->areaNum], tr.viewDef->renderView, p );
 			}
@@ -2056,6 +2076,7 @@ void R_LightSetsEmit( const lightSetsCommand_t* prepared )
 	cmd->bounceLive = p->bounceLive;
 	cmd->bounce = p->bounce;
 	cmd->maxJobs = p->maxJobs;
+	cmd->frame = p->frame;
 }
 
 
@@ -2073,7 +2094,6 @@ is read back from the live atlas: the bounce never adds onto itself.
 
 extern idCVar r_bounceReach;		// RenderWorld_bounce.cpp
 static const int BOUNCE_MAX_TILES = 32768;		// a command's tiles at most ( the tile buffer's room: 1.5 MB )
-static const int BOUNCE_IDLE_FRAMES = 600;		// an area without sets gives its copy back this many frames after its last point
 
 struct bounceConstants_t
 {
@@ -2278,7 +2298,8 @@ static bool R_BounceWriteArea( idRenderWorldLocal* world, lightSetArea_t& area, 
 	const LightGrid& grid = world->portalAreas[area.areaNum].lightGrid;
 	const int b0 = grid.lightGridBounds[0];
 	const int b1 = grid.lightGridBounds[1];
-	idTempArray<uint32> words( tiles.Num() * 12 );
+	static idList<uint32, TAG_RENDER> words;		// the back end's alone, kept ( no heap block an area a frame: the review of WP-J30, Neon 17 )
+	words.SetNum( tiles.Num() * 12 );
 	for( int t = 0; t < tiles.Num(); t++ )
 	{
 		const int probe = tiles[t];
@@ -2356,7 +2377,7 @@ static bool R_BounceWriteArea( idRenderWorldLocal* world, lightSetArea_t& area, 
 	constants.firstTile = ( uint32 )tileCursor;
 	constants.firstPoint = ( ba != NULL ) ? ( uint32 )ba->firstPoint : 0;
 	constants.numPoints = ( ba != NULL ) ? ( uint32 )ba->numPoints : 0;
-	constants.reach = r_bounceReach.GetFloat();
+	constants.reach = ( frame != NULL ) ? frame->reach : r_bounceReach.GetFloat();		// the gather's ( no point: unused )
 	constants.minDistance = 32.0f;
 	commandList->setPushConstants( &constants, sizeof( constants ) );
 	commandList->dispatch( tiles.Num(), 1, 1 );
@@ -2379,14 +2400,15 @@ static bool R_BounceWriteArea( idRenderWorldLocal* world, lightSetArea_t& area, 
 	return true;
 }
 
-// the GPU timers that have finished, into the ring ( the back end, each command with bounce work )
-static void R_BounceGpuCollect()
+// the GPU timers that have finished, into the ring ( the back end, each command with bounce work; frame: the command's, not
+// tr.frameCount, which the front end moves on: the review of WP-J30, Carbon 11 )
+static void R_BounceGpuCollect( int frame )
 {
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	for( int q = 0; q < 4; q++ )
 	{
 		// only a timer ended two frames ago or more: its command list was submitted ( validation level 2: an unsubmitted query read )
-		if( lsGpu.bounceTimerBusy[q] && lsGpu.bounceTimers[q] && tr.frameCount - lsGpu.bounceTimerFrame[q] >= 2 && device->pollTimerQuery( lsGpu.bounceTimers[q] ) )
+		if( lsGpu.bounceTimerBusy[q] && lsGpu.bounceTimers[q] && frame - lsGpu.bounceTimerFrame[q] >= 2 && device->pollTimerQuery( lsGpu.bounceTimers[q] ) )
 		{
 			const float seconds = device->getTimerQueryTime( lsGpu.bounceTimers[q] );
 			bounceGpuTimes.us[bounceGpuTimes.count % BOUNCE_GPU_FRAMES] = idMath::Ftoi( seconds * 1000000.0f );
@@ -2408,6 +2430,7 @@ void R_LightSetsEnsureWorld( idRenderWorldLocal* world )
 	{
 		return;
 	}
+	R_BounceForgetLattices();		// the grid was loaded or baked: its probes may have moved in place ( the review of WP-J30, Neon 10 )
 	lightSetsWorld_t* lsw = world->lightSets;
 	if( lsw == NULL )
 	{
@@ -2463,10 +2486,24 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		R_LightSetsReleaseWorld( world );
 		return false;
 	}
-	// ---- TRACK J ( WP-J30 ): what the view's words give back, over every area, not only the view's ( Neon's design read 6 ):
-	// without the bounce ( r_bounceLights 0, the grid off, a bake's view ) every area that holds bounce and every copy of an area
-	// without sets; without the sets ( r_lightSets 0 ) the copies that hold no bounce, as J29 gave them back; with the bounce, a copy
-	// of an area without sets BOUNCE_IDLE_FRAMES after its last point ----
+	// ---- TRACK J ( WP-J30 ): what the view's words give back, over every area, not only the view's ( Neon's design read 6 ).
+	// Without the bounce ( r_bounceLights 0, the grid off, a bake's view ) every area that holds bounce and every copy of an area
+	// without sets. With it, a copy the sets do not keep ( an area without sets; any area under r_lightSets 0 ) BOUNCE_IDLE_FRAMES
+	// after its last point, whatever its tiles hold: such an area without points draws its baked atlas ( below ), so its tiles are
+	// never given back by a bounce pass ( the review of WP-J30: Neon 2, Carbon 3: the copy was kept for ever, and under
+	// r_lightSetsZeroBaked 0 freed and made again each frame ). Decided only by a command with this frame's points: one made before
+	// the cast ( a portal sky's ) does not know which areas have them ----
+	if( cmd->bounce != NULL )
+	{
+		for( int i = 0; i < cmd->bounce->numAreas; i++ )
+		{
+			const bounceArea_t& ba = cmd->bounce->areas[i];
+			if( ba.numProbes > 0 && ba.areaNum >= 0 && ba.areaNum < lsw->areas.Num() )
+			{
+				lsw->areas[ba.areaNum].bounceLastFrame = cmd->bounce->stamp;
+			}
+		}
+	}
 	for( int a = 0; a < lsw->areas.Num(); a++ )
 	{
 		lightSetArea_t& area = lsw->areas[a];
@@ -2474,10 +2511,9 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		{
 			continue;
 		}
-		const bool noSets = area.sets.Num() == 0;
-		if( ( !cmd->bounceLive && ( area.bounceTiles.Num() > 0 || noSets ) ) ||
-				( !cmd->setsLive && !noSets && area.bounceTiles.Num() == 0 ) ||
-				( cmd->bounce != NULL && noSets && area.bounceTiles.Num() == 0 && cmd->bounce->stamp - area.bounceLastFrame > BOUNCE_IDLE_FRAMES ) )
+		const bool kept = area.sets.Num() > 0 && cmd->setsLive;		// the sets keep it ( J29's rules )
+		if( ( !cmd->bounceLive && ( area.bounceTiles.Num() > 0 || area.sets.Num() == 0 ) ) ||
+				( cmd->bounce != NULL && !kept && cmd->bounce->stamp - area.bounceLastFrame > BOUNCE_IDLE_FRAMES ) )
 		{
 			R_LightSetsReleaseArea( world, area );
 		}
@@ -2524,11 +2560,12 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 		}
 		// every weight 0: the baked atlas in the full form, which its copy equals; in the half form only where no set varies
 		// ( the form made here: a device without the half form draws baked as the full form does, Neon's read of the fixes 8 )
-		// TRACK J ( WP-J30 ): an area with this frame's points is drawn live ( its copy holds them ); r_lightSets 0 draws the
-		// baked atlas where no bounce is, whatever the form ( J29's switch: the baked atlas ). A baked area keeps its bounce tiles
-		// until it is next drawn live: the bounce pass gives them back then, after the mix ( Neon's design read 3 )
+		// TRACK J ( WP-J30 ): an area with this frame's points is drawn live ( its copy holds them ). Without them, an area without
+		// sets and any area under r_lightSets 0 draw the baked atlas whatever r_lightSetsZeroBaked says ( it tests the sets' copy, and
+		// these have none to keep: the review of WP-J30, Neon 2 ). A baked area keeps its bounce tiles until it is next drawn live,
+		// when a bounce pass gives them back after the mix ( Neon's design read 3 ), or until its copy is given back
 		const bool hasPoints = cmd->bounce != NULL && job.bounceIndex >= 0 && job.bounceIndex < cmd->bounce->numAreas && cmd->bounce->areas[job.bounceIndex].numProbes > 0;
-		const bool drawBaked = job.baked && ( usage == TD_RGBA16F || !job.varies || !cmd->setsLive ) && !hasPoints;
+		const bool drawBaked = !hasPoints && ( area.sets.Num() == 0 || !cmd->setsLive || ( job.baked && ( usage == TD_RGBA16F || !job.varies ) ) );
 		if( area.gpuFailed || job.numWeights != area.sets.Num() || drawBaked )		// baked: decision 38 ( a ), every weight 0
 		{
 			if( r_lightSetsShowMix.GetInteger() >= 2 )
@@ -2639,9 +2676,11 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 				common->Printf( "light sets: area %i %s%i tiles, %i sets\n", area.areaNum, fill ? "filled, " : "", area.numTiles, job.numWeights );
 			}
 		}
-		// ---- TRACK J ( WP-J30 ): the bounce pass, in a command made after this frame's cast ( one made before it, a portal sky's,
-		// leaves the bounce tiles as they are: last frame's, as J29's views drawn earlier see last frame's weights ) ----
-		if( cmd->bounce != NULL )
+		// ---- TRACK J ( WP-J30 ): the bounce pass. A command made after this frame's cast writes its points and gives back the tiles
+		// they left. One made before it ( a portal sky's ) leaves last frame's bounce as it is when nothing rewrote the atlas, as J29's
+		// views drawn earlier see last frame's weights; tiles from an older frame, or under a fill or a mix this command made, go back
+		// to the mixed value ( the review of WP-J30: Neon 6, Carbon 3: they were drawn stale, or torn against the new weights ) ----
+		if( cmd->bounce != NULL || ( area.bounceTiles.Num() > 0 && ( wroteLive || area.bounceStamp != cmd->frame - 1 ) ) )
 		{
 			if( R_BounceWriteArea( world, area, base, cmd, job, commandList, wroteLive, bounceTileCursor, bouncePointsUp, bounceTiming ) )
 			{
@@ -2664,15 +2703,39 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 	if( bounceTiming )
 	{
 		commandList->endTimerQuery( lsGpu.bounceTimers[lsGpu.bounceTimerNext] );
-		lsGpu.bounceTimerFrame[lsGpu.bounceTimerNext] = tr.frameCount;
+		lsGpu.bounceTimerFrame[lsGpu.bounceTimerNext] = cmd->frame;
 		lsGpu.bounceTimerNext = ( lsGpu.bounceTimerNext + 1 ) & 3;
 	}
 	if( lsGpu.bounceState > 0 )
 	{
-		R_BounceGpuCollect();
+		R_BounceGpuCollect( cmd->frame );
 	}
 	// ---- END TRACK J ----
 	return touched || marked;
+}
+
+// TRACK J ( WP-J30 ): every live atlas, an area's without sets too, and the bounce tiles they hold ( the back end's state, read
+// between frames ): the live-atlas count of the review fixes' walk
+static void R_LightSetsPrintLive( const lightSetsWorld_t* lsw )
+{
+	int withSets = 0;
+	int withoutSets = 0;
+	int tiles = 0;
+	int64 bytes = 0;
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		const lightSetArea_t& area = lsw->areas[a];
+		if( !area.liveMade )
+		{
+			continue;
+		}
+		( area.sets.Num() > 0 ? withSets : withoutSets )++;
+		tiles += area.bounceTiles.Num();
+		const idVec2i res = area.live->GetUploadResolution();
+		bytes += ( int64 )res.x * res.y * ( ( area.live->GetUsage() == TD_R11G11B10F ) ? 4 : 8 );
+	}
+	common->Printf( "live atlases: %i ( %i of areas with sets, %i of areas without ), %.2f MB; bounce tiles held %i; frame %i\n", withSets + withoutSets,
+					withSets, withoutSets, bytes / ( 1024.0 * 1024.0 ), tiles, tr.frameCount );
 }
 
 /*
@@ -2686,6 +2749,10 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 	if( world == NULL || world->lightSets == NULL || world->lightSets->sets.Num() == 0 )
 	{
 		common->Printf( "no light sets: the map's light grid was baked without them ( or has none )\n" );
+		if( world != NULL && world->lightSets != NULL )
+		{
+			R_LightSetsPrintLive( world->lightSets );		// TRACK J ( WP-J30 ): the bounce's ( the review of WP-J30, Neon 18 )
+		}
 		return;
 	}
 	lightSetsWorld_t* lsw = world->lightSets;
@@ -2730,7 +2797,7 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 	int64 liveBytes = 0;
 	for( int a = 0; a < lsw->areas.Num(); a++ )
 	{
-		if( lsw->areas[a].liveMade )
+		if( lsw->areas[a].liveMade && lsw->areas[a].sets.Num() > 0 )		// TRACK J ( WP-J30 ): the bounce's apart, below
 		{
 			live++;
 			const bool half = lsw->areas[a].live->GetUsage() == TD_R11G11B10F;
@@ -2741,6 +2808,7 @@ CONSOLE_COMMAND( listLightSets, "lists the light sets of the map: each set's key
 	}
 	common->Printf( "%i light sets; r_lightSets %i; %i of %i areas with sets have a live atlas, %i of them in the full form ( %.2f MB )\n", lsw->sets.Num(), r_lightSets.GetInteger(), live,
 					lsw->areasWithSets.Num(), liveFull, liveBytes / ( 1024.0 * 1024.0 ) );
+	R_LightSetsPrintLive( lsw );		// TRACK J ( WP-J30 )
 	// the item 3 ( c ) question: the areas a set reaches whose lights' colour moves with time ( a flicker, a pulse, a sound ):
 	// those would draw their live atlas every frame even if the baked atlas held the sets at their steady strength
 	{
