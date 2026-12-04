@@ -1172,6 +1172,7 @@ void LightInfo::Defaults()
 	fogAlbedo = 0.0f;
 	fogEmission = 1.0f;
 	fogEdge = 0.0f;
+	memset( bounceSet, 0, sizeof( bounceSet ) );		// WP-J29: no bounce_set key
 	lampRadius = 0.0f;			// WP-J10: the lamp's size and the shadow's softness
 	shadowSoftnessOwn = false;
 	shadowSoftness = 1.0f;
@@ -1216,6 +1217,7 @@ void LightInfo::RestoreKept( const LightInfo& kept )
 	fogAlbedo = kept.fogAlbedo;
 	fogEmission = kept.fogEmission;
 	fogEdge = kept.fogEdge;
+	memcpy( bounceSet, kept.bounceSet, sizeof( bounceSet ) );		// WP-J29: and the light's set
 	lampRadius = kept.lampRadius;				// WP-J10: and the lamp's size and the shadow's softness
 	shadowSoftnessOwn = kept.shadowSoftnessOwn;
 	shadowSoftness = kept.shadowSoftness;
@@ -1480,6 +1482,8 @@ void LightInfo::FromDict( const idDict* e )
 	// number reads 0; a shadow_softness of 0 or less, empty or not a number is no key at all, which is a state of its own,
 	// because without the key the softness follows the lamp's radius ( 1 when that is 0 )
 	float lampRead = 0.0f;
+	memset( bounceSet, 0, sizeof( bounceSet ) );		// TRACK J ( WP-J29 ): the key as written
+	idStr::Copynz( bounceSet, e->GetString( "bounce_set", "" ), sizeof( bounceSet ) );
 	lampRadius = LightShapeKeyFloat( e, "lamp_radius", lampRead ) ? idMath::ClampFloat( 0.0f, 256.0f, lampRead ) : 0.0f;
 	float softnessRead = 1.0f;
 	shadowSoftnessOwn = LightShapeKeyFloat( e, "shadow_softness", softnessRead ) && softnessRead > 0.0f;
@@ -1836,6 +1840,7 @@ void LightInfo::ToDict( idDict* e )
 	e->Set( "fog_emission", ( fogEmission != 1.0f ) ? idStr( fogEmission ).c_str() : DELETE_VAL );
 	e->Set( "fog_edge", ( fogEdge > 0.0f ) ? idStr( fogEdge ).c_str() : DELETE_VAL );
 	e->Set( "lamp_radius", ( lampRadius > 0.0f ) ? idStr( lampRadius ).c_str() : DELETE_VAL );		// WP-J10
+	e->Set( "bounce_set", ( bounceSet[0] != '\0' ) ? bounceSet : DELETE_VAL );		// WP-J29
 	e->Set( "shadow_softness", shadowSoftnessOwn ? idStr( shadowSoftness ).c_str() : DELETE_VAL );
 	e->Set( "sun_angle", ( sunAngle > 0.0f ) ? idStr( sunAngle ).c_str() : DELETE_VAL );
 	// TRACK J ( J-d editor ): a sun whose dict had sun_azimuth or sun_elevation gets both, from the direction the editor holds
@@ -4264,6 +4269,10 @@ void LightEditor::Draw()
 						changes |= LightBloomSlider( "Lamp radius", cur.lampRadius, 0.0f, 256.0f, 0.0f, "%.1f units",
 													 "The lamp's size: widens the highlight and, unless the light has its own shadow softness, softens the shadow ( never sharper than a point ). 0 = a point. Keep it below the distance to the nearest surface: a surface inside the radius takes a broad sheen. Costs a little GPU time where the light is drawn per light", true );
 					}
+
+					// TRACK J ( WP-J29 ): the light's set in the baked light grid ( the key as written; Light.cpp LightBounceSetKey )
+					changes |= ImGui::InputText( "Bounce set", cur.bounceSet, sizeof( cur.bounceSet ) );
+					ImGui::SetItemTooltip( "%s", "Empty: automatic ( a light that flickers, pulses with a sound, starts off, can be broken or is the target of another entity bakes its bounce apart, added back at its strength of the moment ). 0: baked in with the still lights. 1: baked apart on its own. Any other word: baked apart with every light of that word, as one bank. Takes effect at the next light-grid bake" );
 
 					// rough edges: without shadows the softness has nothing to soften; the rows are off and say why
 					ImGui::BeginDisabled( !cur.castShadows );

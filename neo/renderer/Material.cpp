@@ -3909,6 +3909,99 @@ void idMaterial::EvaluateRegisters(
 	const float		floatTime,
 	idSoundEmitter* soundEmitter ) const
 {
+	EvaluateRegistersMode( registers, localShaderParms, globalShaderParms, floatTime, soundEmitter, false );		// TRACK J ( WP-J29 )
+}
+
+// ---- TRACK J ( WP-J29 ): a light's reference strength ( Material.h ) ----
+void idMaterial::EvaluateRegistersReference(
+	float* 			registers,
+	const float		localShaderParms[MAX_ENTITY_SHADER_PARMS],
+	const float		globalShaderParms[MAX_GLOBAL_SHADER_PARMS],
+	const float		floatTime ) const
+{
+	EvaluateRegistersMode( registers, localShaderParms, globalShaderParms, floatTime, NULL, true );
+}
+
+/*
+===============
+idMaterial::LightStrengthVaries
+
+Which of a light's inputs can change the colour or the condition of one of its stages: each register is marked by what it
+reads ( the time and the global parms; a sound ), carried through every op in order ( an op's result reads what its inputs
+read; a table reads what its index reads ). The parms are not marked: a light's parms change only when the game sets them.
+===============
+*/
+int idMaterial::LightStrengthVaries() const
+{
+	if( numRegisters <= 0 || numStages <= 0 )
+	{
+		return 0;
+	}
+	idTempArray<byte> reads( numRegisters );
+	memset( reads.Ptr(), 0, numRegisters );
+	reads[EXP_REG_TIME] = LIGHT_STRENGTH_ANIMATED;
+	for( int g = EXP_REG_GLOBAL0; g <= EXP_REG_GLOBAL7; g++ )
+	{
+		reads[g] = LIGHT_STRENGTH_ANIMATED;
+	}
+	for( int i = 0; i < numOps; i++ )
+	{
+		const expOp_t& op = ops[i];
+		if( op.c < 0 || op.c >= numRegisters )
+		{
+			continue;
+		}
+		byte r = 0;
+		switch( op.opType )
+		{
+			case OP_TYPE_TABLE:
+				r = ( op.b >= 0 && op.b < numRegisters ) ? reads[op.b] : 0;		// a is the table's index, not a register
+				break;
+			case OP_TYPE_SOUND:
+				r = LIGHT_STRENGTH_SOUND;
+				break;
+			default:
+				r = ( ( op.a >= 0 && op.a < numRegisters ) ? reads[op.a] : 0 ) | ( ( op.b >= 0 && op.b < numRegisters ) ? reads[op.b] : 0 );
+				break;
+		}
+		reads[op.c] |= r;
+	}
+	int varies = 0;
+	for( int s = 0; s < numStages; s++ )
+	{
+		const shaderStage_t& stage = stages[s];
+		if( stage.conditionRegister >= 0 && stage.conditionRegister < numRegisters )
+		{
+			varies |= reads[stage.conditionRegister];
+		}
+		for( int c = 0; c < 3; c++ )
+		{
+			const int reg = stage.color.registers[c];
+			if( reg >= 0 && reg < numRegisters )
+			{
+				varies |= reads[reg];
+			}
+		}
+	}
+	return varies;
+}
+
+/*
+===============
+idMaterial::EvaluateRegistersMode
+
+EvaluateRegisters' body; reference: the light's reference strength ( EvaluateRegistersReference )
+===============
+*/
+void idMaterial::EvaluateRegistersMode(
+	float* 			registers,
+	const float		localShaderParms[MAX_ENTITY_SHADER_PARMS],
+	const float		globalShaderParms[MAX_GLOBAL_SHADER_PARMS],
+	const float		floatTime,
+	idSoundEmitter* soundEmitter,
+	const bool		reference ) const
+{
+// ---- END TRACK J ----
 
 	int		i, b;
 	expOp_t*	op;
@@ -3941,6 +4034,18 @@ void idMaterial::EvaluateRegisters(
 	registers[EXP_REG_GLOBAL5] = globalShaderParms[5];
 	registers[EXP_REG_GLOBAL6] = globalShaderParms[6];
 	registers[EXP_REG_GLOBAL7] = globalShaderParms[7];
+	// ---- TRACK J ( WP-J29 ): the reference strength: the light's colour and every global parm at 1 ----
+	if( reference )
+	{
+		registers[EXP_REG_PARM0] = 1.0f;
+		registers[EXP_REG_PARM1] = 1.0f;
+		registers[EXP_REG_PARM2] = 1.0f;
+		for( int g = EXP_REG_GLOBAL0; g <= EXP_REG_GLOBAL7; g++ )
+		{
+			registers[g] = 1.0f;
+		}
+	}
+	// ---- END TRACK J ----
 
 	op = ops;
 	for( i = 0 ; i < numOps ; i++, op++ )
@@ -3966,12 +4071,21 @@ void idMaterial::EvaluateRegisters(
 				break;
 			case OP_TYPE_TABLE:
 			{
+				if( reference )		// TRACK J ( WP-J29 ): every table at 1
+				{
+					registers[op->c] = 1.0f;
+					break;
+				}
 				const idDeclTable* table = static_cast<const idDeclTable*>( declManager->DeclByIndex( DECL_TABLE, op->a ) );
 				registers[op->c] = table->TableLookup( registers[op->b] );
 			}
 			break;
 			case OP_TYPE_SOUND:
-				if( materialBakeSoundLevel >= 0.0f )		// TRACK J ( bake prep, ruling 12 ): a bake's fixed level
+				if( reference )		// TRACK J ( WP-J29 ): every sound at 1
+				{
+					registers[op->c] = 1.0f;
+				}
+				else if( materialBakeSoundLevel >= 0.0f )		// TRACK J ( bake prep, ruling 12 ): a bake's fixed level
 				{
 					registers[op->c] = materialBakeSoundLevel;
 				}

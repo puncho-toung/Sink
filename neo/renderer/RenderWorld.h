@@ -326,6 +326,12 @@ typedef struct renderLight_s
 	float					shadowSoftness;		// spawnarg "shadow_softness": the shadow's softness, 0.4 to 4, 1 = today's edge; 0 = the key is absent: from lamp_radius, or 1 when that is 0
 	float					sunAngle;			// spawnarg "sun_angle", a parallel light ( a sun ) only: its angular diameter in degrees, 0 to 30 ( 0 = a point, today; the real sun about 0.53 ); widens the highlight as a lamp does and, when "shadow_softness" is absent, softens the cascades' shadow
 	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J29 ): the light's set: 0 = its bounce is in the baked base ( a cleared render light, as today ); else the
+	// key of the light set it belongs to ( idLight's rules and the "bounce_set" key, d3xp/Light.cpp ): the bake gives the set's
+	// bounce a pass of its own and the run time adds it back times the set's present strength. Not in the save stream: idLight
+	// derives it again on a load ----
+	int						bounceSet;
+	// ---- END TRACK J ----
 	idVec3					lightRadius;		// xyz radius for point lights
 	idVec3					lightCenter;		// offset the lighting direction for shading and
 	// shadows, relative to origin
