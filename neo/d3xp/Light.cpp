@@ -152,7 +152,9 @@ static void ParseSunAimKeys( const idDict* args, renderLight_t* renderLight )
 // recommended" ) ----
 // The key of a light's set ( renderLight_t::bounceSet ), from its spawn arguments and the map, the same at a spawn and at a
 // load ( RestoreRenderLight: the key is not in the save stream ). 0 = the light's bounce stays in the baked base.
-//   bounce_set "0": the base. "1": a set of its own. Any other value: one set for every light with that value.
+//   bounce_set "0": the base. "1": a set of its own. Any other value: a bank: one set for its lights of one material,
+//   colour and parms ( a bank of lamps of two colours makes two sets, J29 review A2: one weight is exact only for lights whose
+//   strength now against their reference strength is the same ).
 //   Without the key: a light bound to a mover stays in the base ( BL-7 ); so does a faint one ( a radius under 96 units, or its
 //   colour's brightest channel under 0.1, BL-4 ); a switched light ( start_off, breakable, or the target of another entity of
 //   the map ) and a sound-driven one get a set of their own; a light whose material's colour or condition reads the time, a
@@ -231,6 +233,29 @@ static bool LightSetIsTargeted( const char* name )
 	return false;
 }
 
+// what sets a light's strength now against its reference strength: its material, its colour and its parms ( 3, 5, 6 and 7
+// as parsed, so that an absent key and its default written out are one set, J29 review 8; 4 and 8 to 11 as written:
+// shaderParm4's absent default is the spawn time, the parse leaves 8 to 11 ). Lights equal in these, switched together,
+// keep one ratio of colour now to colour at reference, which is what one weight a set needs to be exact
+static unsigned int LightSetHashLook( unsigned int key, const idDict& args, const renderLight_t& rl )
+{
+	const idVec3 onColor( rl.shaderParms[SHADERPARM_RED], rl.shaderParms[SHADERPARM_GREEN], rl.shaderParms[SHADERPARM_BLUE] );
+	key = LightSetHash( key, ( rl.shader != NULL ) ? rl.shader->GetName() : "" );
+	key = LightSetHashFloats( key, &onColor.x, 3 );
+	for( int p = 3; p < MAX_ENTITY_SHADER_PARMS; p++ )
+	{
+		if( p == 3 || ( p >= 5 && p <= 7 ) )
+		{
+			key = LightSetHashFloats( LightSetHash( key, "|" ), &rl.shaderParms[p], 1 );
+		}
+		else
+		{
+			key = LightSetHash( LightSetHash( key, "|" ), args.GetString( va( "shaderParm%d", p ), "" ) );
+		}
+	}
+	return key;
+}
+
 // from the spawn arguments alone ( rl: ParseSpawnArgsToRenderLight's result of the same args ), so that a load, after fades,
 // colour changes, damage or a break, gives the key the spawn gave
 static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const char* entityName )
@@ -250,7 +275,9 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 		{
 			return 0;
 		}
-		key = ( idStr::Cmp( hand, "1" ) == 0 ) ? LightSetHash( LightSetHash( key, "own:" ), entityName ) : LightSetHash( LightSetHash( key, "name:" ), hand );
+		// a named bank ( J29 review, Qwen A2 ): one set a look within it ( material, colour, parms ), so that a bank of lamps of
+		// different colours gets one exact set a colour, not one weight averaged over all its lamps
+		key = ( idStr::Cmp( hand, "1" ) == 0 ) ? LightSetHash( LightSetHash( key, "own:" ), entityName ) : LightSetHashLook( LightSetHash( LightSetHash( key, "name:" ), hand ), args, rl );
 		return ( key != 0 ) ? ( int )key : 1;
 	}
 	if( args.GetString( "bind", "" )[0] != '\0' )
@@ -292,21 +319,8 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 	}
 	else if( ( varies & idMaterial::LIGHT_STRENGTH_ANIMATED ) != 0 )
 	{
-		// the same material and the same parms: 3, 5, 6 and 7 as parsed ( an absent key and its default written out are one
-		// set, J29 review 8 ), 4 and 8 to 11 as written ( shaderParm4's absent default is the spawn time; the parse leaves 8 to 11 )
-		key = LightSetHash( LightSetHash( key, "anim:" ), shader->GetName() );
-		key = LightSetHashFloats( key, &onColor.x, 3 );
-		for( int p = 3; p < MAX_ENTITY_SHADER_PARMS; p++ )
-		{
-			if( p == 3 || ( p >= 5 && p <= 7 ) )
-			{
-				key = LightSetHashFloats( LightSetHash( key, "|" ), &rl.shaderParms[p], 1 );
-			}
-			else
-			{
-				key = LightSetHash( LightSetHash( key, "|" ), args.GetString( va( "shaderParm%d", p ), "" ) );
-			}
-		}
+		// the same material, colour and parms ( LightSetHashLook: lamps that flicker in step )
+		key = LightSetHashLook( LightSetHash( key, "anim:" ), args, rl );
 	}
 	else
 	{
