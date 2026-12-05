@@ -489,6 +489,46 @@ enum
 class idEntity;
 class idMD5Anim;
 
+#if defined( USE_SOUND_MIXER )
+//puncho - DLE3b (R-DLE-3): the sound editor's speaker selection: the world epoch the handle was minted
+// in and the spawn id of a live idSound (generation << GENTITYNUM_BITS | slot, as in idEntityPtr); the
+// editor never keeps an entity pointer, and 0/0 is no speaker
+struct dleSpeakerHandle_t
+{
+	unsigned int	worldEpoch;
+	int				spawnId;
+};
+
+//puncho - DLE r2 (AXDLEB-9, -11): one saved speaker as the replaced map file now holds it, frozen at the replace so a
+// reconcile or its retry never reads the draft: an append's every pair in file order, or an update's written keys
+struct dleMapCommit_t
+{
+	bool			append;			// the block was appended as the file's last entity
+	int				ordinal;		// its entity number in the file, and so in the loaded map
+	idStr			classname;
+	idStr			name;			// "" for an unnamed block
+	idVec3			fromOrigin;		// an update's block origin before the write, its identity in the loaded map
+	idDict			keys;			// "" deletes a key (an update only)
+};
+
+//puncho - DLE6 (R-DLE-8): a speaker's distance inputs as the game holds them, read in the game tic for the inspector's RAW
+// query and its channel acquire; metres and engine dB, 0 absent
+struct dleSpeakerDistance_t
+{
+	idSoundWorld*	world;			// the game's sound world
+	idSoundEmitter*	emitter;		// the speaker's emitter, NULL while it has none (then RAW only, and no SPEAKER edit)
+	float			legacyMinM;		// the effective stock pair: the speaker's s_mindistance/s_maxdistance, else the shader's
+	float			legacyMaxM;
+	float			speakerM;		// the installed s_energy
+	float			shaderM;		// the shader's energy keyword
+	float			volumeDb;		// the installed s_volume, 0 Inherit
+	float			shaderDb;		// the shader's own dB
+	bool			bypass;			// global: unity at any distance
+	idVec3			origin;			// the sound's origin, for the listener's distance
+	idStr			definition;		// the shader's canonical name, "" for none
+};
+#endif
+
 // FIXME: this interface needs to be reworked but it properly separates code for the time being
 class idGameEdit
 {
@@ -580,6 +620,40 @@ public:
 	virtual bool				MapIsGLTF() const;
 	//puncho - P1-m3: the map file as the game loaded it, merged patches and their log included, NULL with no map; never parses
 	virtual const idMapFile*	MapGetLoadedFile() const;
+
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE3b (R-DLE-3): the sound editor's typed-handle bridge, appended so the existing vtable
+	// order is unchanged: mint, resolve and pick a speaker by world epoch and spawn id, never by pointer
+	virtual bool				MakeSpeakerHandle( idEntity* candidate, dleSpeakerHandle_t& out ) const;
+	virtual idEntity*			ResolveSpeaker( const dleSpeakerHandle_t& h ) const;
+	virtual bool				PickSpeakerFromView( dleSpeakerHandle_t& out ) const;
+	//puncho - DLE3f (R-DLE-3): apply the caller-owned key diffs to the resolved speaker, then forward
+	// the playback action to it
+	virtual bool				EditSpeakerPlayback( const dleSpeakerHandle_t& h, const idDict* keyDiffs, int action );
+	//puncho - DLE3c (R-DLE-3): the panel's speaker list: every registered live idSound that MakeSpeakerHandle
+	// accepts, its handle and runtime name into the caller's arrays of max, and the count written back
+	virtual int					ListSpeakers( dleSpeakerHandle_t* handles, idStr* names, int max ) const;
+	//puncho - DLE r2 (AXDLEB-13): the speaker's playback now: a voice of its own playing, a repeat posted
+	virtual bool				GetSpeakerPlayback( const dleSpeakerHandle_t& h, bool& playing, bool& timerOn ) const;
+	//puncho - DLE r2 (AXDLEB-13): a discard's restore: the changed keys (re-read only when given), then the captured
+	// voice and repeat; the listener identity is kept
+	virtual bool				RestoreSpeakerPlayback( const dleSpeakerHandle_t& h, const idDict* keyDiffs, bool playing, bool timerOn );
+	//puncho - DLE r2 (AXDLEB-2, -9, -11): the frozen record reconciled into the loaded map without a parse and the live
+	// speaker's spawn origin published
+	//puncho - DLE r4 (DR-611): an appended speaker is bound to no world-store row: the file holds it, and gameplay saves
+	// are refused until the map loads again
+	virtual bool				MapCommitSpeaker( const dleMapCommit_t& commit, const dleSpeakerHandle_t& h, idStr& why );
+	//puncho - DLE r3 (AXDLEBR-1): the limits a save checks before its rename; appended last in the guarded block (DR-586)
+	//puncho - DLE r4 (DR-611): the file's own only: an append's ordinal within the map's 65535 entities (the world-store
+	// row, slot and reservation checks went with the binding)
+	virtual bool				MapPreflightSpeaker( const dleSpeakerHandle_t& h, bool append, idStr& why ) const;
+	//puncho - DLE6 (R-DLE-8): the resolved speaker's distance inputs; false when the handle does not resolve
+	//puncho - DLE6 (R-DLE-9): its reach and dB keys changed live ('keys': s_energy and s_volume, "" removes one): the keys
+	// and refSound staged, the SPEAKER edit sent only for a bound emitter, both installed only on true, so the loop keeps
+	// its sample and clock; false changes nothing and says why. Appended last in the guarded block (DR-586)
+	virtual bool				GetSpeakerDistance( const dleSpeakerHandle_t& h, dleSpeakerDistance_t& out ) const;
+	virtual bool				EditSpeakerDistance( const dleSpeakerHandle_t& h, const idDict& keys, idStr& why );
+#endif
 
 };
 

@@ -288,6 +288,71 @@ static bool AcousticWrite_Validate( const acousticMesh_t& mesh, const acousticMe
 	return true;
 }
 
+/*
+==================
+AcousticWrite_Statics
+
+TE7f (TE7F-DESIGN 1): MSH_STATICS' bytes from the mesh's places, map order: the head, the records, the names; out empty
+for a map without one (no section: the file is the twelve sections it was before). Past SND_STATICS_MAX records the
+rest are left out with a warning. Tested by SndStaticsValid, the game's and the bake's own test; false names a breach
+==================
+*/
+static bool AcousticWrite_Statics( const acousticMesh_t& mesh, idList<byte>& out )
+{
+	out.Clear();
+	const int numStatics = Min( mesh.staticPlaces.Num(), SND_STATICS_MAX );
+	if( numStatics == 0 )
+	{
+		return true;
+	}
+	if( mesh.staticPlaces.Num() > numStatics )
+	{
+		common->Warning( "acoustics: %i statics, the first %i recorded for play", mesh.staticPlaces.Num(), numStatics );
+	}
+	int nameBytes = 1;
+	for( int s = 0; s < numStatics; s++ )
+	{
+		nameBytes += mesh.staticPlaces[s].name.Length() + 1;
+	}
+	const int size = SND_SIZE_STATICS_HEAD + SND_SIZE_MESH_STATIC * numStatics + nameBytes;
+	out.SetNum( size );
+	memset( out.Ptr(), 0, ( size_t )size );
+	sndStaticsHead_t& head = *( sndStaticsHead_t* )out.Ptr();
+	head.version = SND_STATICS_VERSION;
+	head.numStatics = ( uint32 )numStatics;
+	head.nameBytes = ( uint32 )nameBytes;
+	sndMeshStatic_t* records = ( sndMeshStatic_t* )( out.Ptr() + SND_SIZE_STATICS_HEAD );
+	char* names = ( char* )( records + numStatics );
+	int at = 1;		// byte 0 is ""
+	for( int s = 0; s < numStatics; s++ )
+	{
+		const acousticStaticPlace_t& place = mesh.staticPlaces[s];
+		sndMeshStatic_t& record = records[s];
+		record.nameOffset = ( uint32 )at;
+		memcpy( names + at, place.name.c_str(), ( size_t )place.name.Length() + 1 );
+		at += place.name.Length() + 1;
+		for( int k = 0; k < 3; k++ )
+		{
+			record.origin[k] = place.origin[k];
+			record.bounds[0][k] = place.bounds[0][k];
+			record.bounds[1][k] = place.bounds[1][k];
+			for( int j = 0; j < 3; j++ )
+			{
+				record.axis[k][j] = place.axis[k][j];
+			}
+		}
+		record.kind = place.kind;
+		record.flags = place.flags;
+	}
+	sndStaticsView_t view;
+	if( !SndStaticsValid( out.Ptr(), ( uint32 )size, view ) )
+	{
+		common->Warning( "acoustics: MSH_STATICS fails its own test (SndStaticsValid)" );
+		return false;
+	}
+	return true;
+}
+
 // count records of recordSize bytes, copied as they are; the builder zeroes the space and pads after it
 static void AcousticWrite_AddRecords( sndFileBuilder_t& b, uint32 id, uint32 recordSize, const void* records, int count )
 {
@@ -326,6 +391,33 @@ static const char* AcousticWrite_SectionName( uint32 id )
 			return acousticBakeNames[k];
 		}
 	}
+#if defined( USE_SOUND_MIXER ) || defined( DMAP )
+	//puncho: R1b2a (EX2-5): SndBakeStep1 names the two sections in these builds
+	if( id == BAK_ZONE_ENERGY || id == BAK_ZONE_IR )
+	{
+		return id == BAK_ZONE_ENERGY ? "BAK_ZONE_ENERGY" : "BAK_ZONE_IR";
+	}
+	//puncho - PB1: and the two room sections
+	if( id == BAK_PROBE_ROOMS || id == BAK_ROOMS )
+	{
+		return id == BAK_PROBE_ROOMS ? "BAK_PROBE_ROOMS" : "BAK_ROOMS";
+	}
+	//puncho - PB3: and the openings
+	if( id == BAK_ROOM_OPENINGS )
+	{
+		return "BAK_ROOM_OPENINGS";
+	}
+	//puncho - TE2: and the echoes
+	if( id == BAK_PROBE_ECHOES )
+	{
+		return "BAK_PROBE_ECHOES";
+	}
+	//puncho - TE7f: and the statics
+	if( id == BAK_STATICS )
+	{
+		return "BAK_STATICS";
+	}
+#endif
 	return "section";
 }
 
@@ -340,6 +432,8 @@ them has a higher id), the string table's leading "", the dev head, step1Bytes; 
 the step 1 sections (SndBakeStep1: sizes, indices, finite floats, the strings), so a file that passes here passes the
 game's test of the step 1 sections (review F4-1). The loader's header tests (toolVersion, numBands, the settings'
 ranges) are not run here.
+In the mixer engine and rbdmap, NULL also means an unsupported revision with either layout: its sections are not
+checked, and the caller's own revision test must reject it (Stage A's stale test, the freshness test's stamps).
 ==================
 */
 const char* AcousticBakeUnreadable( const byte* data, int length )
@@ -392,30 +486,111 @@ const char* AcousticBakeUnreadable( const byte* data, int length )
 	}
 
 	// the step 1 sections and BAK_DEVCHECK in their places; their sizes are SndBakeStep1's test below
-	for( int k = 0; k < ACOUSTIC_BAKE_STEP1; k++ )
+	//puncho: R1b2a (R-R1-19, R-R1-21): the layout is the directory's in every build: BAK_ZONE_ENERGY and BAK_ZONE_IR
+	// between BAK_STRINGS and BAK_DEVCHECK, or neither; one alone is unreadable with the missing one's name. No build reads
+	// their bytes here; their counts are tested here, as the off engine's SndBakeStep1 skips both sections
+	const sndSection_t* energy = SndFile_FindSection( data, BAK_ZONE_ENERGY );
+	const sndSection_t* ir = SndFile_FindSection( data, BAK_ZONE_IR );
+	if( ( energy == NULL ) != ( ir == NULL ) )
+	{
+		return energy == NULL ? "BAK_ZONE_ENERGY" : "BAK_ZONE_IR";
+	}
+	if( ir != NULL && ( energy->count != 0 || ir->count != 0 ) )
+	{
+		return energy->count != 0 ? "BAK_ZONE_ENERGY" : "BAK_ZONE_IR";
+	}
+	//puncho - PB1: BAK_PROBE_ROOMS and BAK_ROOMS, records, both directly after BAK_ZONE_IR or neither; BAK_DEVCHECK then
+	// follows BAK_ROOMS and step 1 ends with it. Their sizes are tested here (the off engine's SndBakeStep1 skips them);
+	// which revision needs them is SndBakeStep1's test below
+	const sndSection_t* probeRooms = SndFile_FindSection( data, BAK_PROBE_ROOMS );
+	const sndSection_t* rooms = SndFile_FindSection( data, BAK_ROOMS );
+	if( ( probeRooms == NULL ) != ( rooms == NULL ) )
+	{
+		return probeRooms == NULL ? "BAK_PROBE_ROOMS" : "BAK_ROOMS";
+	}
+	if( rooms != NULL )
+	{
+		if( ir == NULL || probeRooms != ir + 1 || ( uint64 )probeRooms->size != ( uint64 )probeRooms->count * SND_SIZE_PROBE_ROOM )
+		{
+			return "BAK_PROBE_ROOMS";
+		}
+		if( rooms != ir + 2 || ( uint64 )rooms->size != ( uint64 )rooms->count * SND_SIZE_BAKE_ROOM )
+		{
+			return "BAK_ROOMS";
+		}
+	}
+	//puncho - PB3: BAK_ROOM_OPENINGS, records, directly after BAK_ROOMS when present (a revision-3 bake has none: its
+	// revision makes it stale, not unreadable); step 1 then ends with it. Which revision needs it is SndBakeStep1's test
+	const sndSection_t* openings = SndFile_FindSection( data, BAK_ROOM_OPENINGS );
+	if( openings != NULL && ( rooms == NULL || openings != rooms + 1 || ( uint64 )openings->size != ( uint64 )openings->count * SND_SIZE_BAKE_OPENING ) )
+	{
+		return "BAK_ROOM_OPENINGS";
+	}
+	//puncho - TE2 (TE-DESIGN D9): BAK_PROBE_ECHOES, bytes, directly after BAK_ROOM_OPENINGS when present (optional: a bake
+	// without it, build 152's or one with acoustic_echoes 0, is readable); step 1 then ends with it. Its bytes are
+	// SndBakeStep1's test below (the off engine's skips it)
+	const sndSection_t* echoes = SndFile_FindSection( data, BAK_PROBE_ECHOES );
+	if( echoes != NULL && ( openings == NULL || echoes != openings + 1 || echoes->count != 0 ) )
+	{
+		return "BAK_PROBE_ECHOES";
+	}
+	//puncho - TE7f (TE7F-DESIGN 1): BAK_STATICS, bytes, directly after BAK_PROBE_ECHOES (or BAK_ROOM_OPENINGS without it) when
+	// present (optional: a bake of a map without statics, or of an older build, is readable); step 1 then ends with it. Its
+	// bytes are SndBakeStep1's test below
+	const sndSection_t* statics = SndFile_FindSection( data, BAK_STATICS );
+	if( statics != NULL && ( openings == NULL || statics != ( ( echoes != NULL ) ? echoes : openings ) + 1 || statics->count != 0 ) )
+	{
+		return "BAK_STATICS";
+	}
+	const sndSection_t* tail = ( statics != NULL ) ? statics : ( ( echoes != NULL ) ? echoes : ( ( openings != NULL ) ? openings : ( ( rooms != NULL ) ? rooms : ir ) ) );	//puncho - TE2: echoes; TE7f: statics
+#if defined( USE_SOUND_MIXER ) || defined( DMAP )
+	const bool supported = SndBakeRevisionSupported( header->bakerRevision );
+#endif
+	const int required = ir != NULL ? ACOUSTIC_BAKE_DEVCHECK : ACOUSTIC_BAKE_STEP1;
+	for( int k = 0; k < required; k++ )
 	{
 		if( k >= numSections || directory[k].id != acousticBakeIds[k] )
 		{
 			return acousticBakeNames[k];
 		}
 	}
-	// the string table starts with ""; the dev section holds at least its head
+	// the string table starts with ""; the dev section holds at least its head and, in the two-section layout, follows
+	// BAK_ZONE_IR directly (the mixer's nine-id order)
+	//puncho - PB1: or BAK_ROOMS, in the mixer's eleven-id order (tail above)
+#if defined( USE_SOUND_MIXER ) || defined( DMAP )
+	const sndSection_t& strings = *SndFile_FindSection( data, BAK_STRINGS );
+#else
 	const sndSection_t& strings = directory[ACOUSTIC_BAKE_STRINGS];
+#endif
 	if( strings.size < 1 || data[strings.offset] != 0 )
 	{
 		return acousticBakeNames[ACOUSTIC_BAKE_STRINGS];
 	}
-	if( directory[ACOUSTIC_BAKE_DEVCHECK].size < SND_SIZE_DEV_HEAD )
+	const sndSection_t* devcheck = SndFile_FindSection( data, BAK_DEVCHECK );
+	if( devcheck == NULL || devcheck->size < SND_SIZE_DEV_HEAD )
 	{
 		return acousticBakeNames[ACOUSTIC_BAKE_DEVCHECK];
 	}
-	if( header->step1Bytes != ( ( strings.offset + strings.size + 15 ) & ~15u ) || header->step1Bytes > ( uint32 )length )
+	if( ir != NULL && devcheck != tail + 1 )	//puncho - PB1: after BAK_ROOMS when the rooms are there; PB3: after the openings; TE2: or the echoes
+	{
+		return acousticBakeNames[ACOUSTIC_BAKE_DEVCHECK];
+	}
+	const sndSection_t* last = tail != NULL ? tail : &strings;	//puncho - PB1
+	if( header->step1Bytes != ( ( ( uint64 )last->offset + last->size + 15 ) & ~( uint64 )15 ) || header->step1Bytes > ( uint32 )length )
 	{
 		return "step1Bytes";
 	}
 
 	// the game loader's test; its conditions (magic, version, numSections, the directory inside step1Bytes,
 	// step1Bytes inside the file) hold here
+#if defined( USE_SOUND_MIXER ) || defined( DMAP )
+	//puncho: RA2-4. An unsupported revision with the legacy layout is readable here; Stage A's stale test and the
+	// freshness test's stamps remove or rebake it (R-R1-6), as before R1a2. Its content is not read past this point.
+	if( !supported )
+	{
+		return NULL;
+	}
+#endif
 	sndBakeStep1_t step1;
 	const uint32 unsound = SndBakeStep1( data, ( int )header->step1Bytes, length, step1 );
 	if( unsound != 0 )
@@ -492,11 +667,48 @@ AcousticWrite_Restamp
 
 R-SB1b-27 step 3: a new .sndbake through the builder. The old header with the four stamps of the new .sndmesh; the
 areas, cells, probes and zones byte for byte; the doors with their name offsets rewritten into BAK_STRINGS, rebuilt
-from the new door names in door order; BAK_DEVCHECK as dev (built from the new .sndmesh); any section above 0x180
-copied unchanged (SEAMS D-26). inputHash, settings, toolVersion, numBands and bakerRevision stay. After the rename
+from the new door names in door order; BAK_DEVCHECK as dev (built from the new .sndmesh); every other section after
+BAK_STRINGS, BAK_ZONE_ENERGY and BAK_ZONE_IR included, copied unchanged (SEAMS D-26). inputHash, settings,
+toolVersion, numBands and bakerRevision stay. After the rename
 the path is read back and must be the bytes written (review F4-2).
 ==================
 */
+//puncho: R1a2. The builder can move on every Add: retain only source offsets.
+//puncho: R1b2a (R-R1-21, R-R1-23): in every build; the off engine restamps by id through it
+//puncho - TE2 (TE-DESIGN D9): BAK_PROBE_ECHOES is one of the sections copied here, byte for byte with its count (0), before
+// BAK_DEVCHECK's SndFile_EndStep1, so a restamp keeps it inside step 1; its bytes hold no file offset, so the move of every
+// section after a rebuilt BAK_STRINGS leaves them valid. The restamp's SndBakeStep1 below tests it again
+//puncho - TE7f r1 (AXTE7F-O-2): BAK_STATICS is written as this mesh's MSH_STATICS (statics, staticsBytes) where both have one, so a
+// static renamed with no change of geometry is restamped under its new name; where only one has it the copy stands and the bake's
+// skip rebakes (the restamp keeps the section count)
+static void AcousticWrite_CopyTail( sndFileBuilder_t& b, const byte* data, const byte* dev, uint32 devBytes, const byte* statics, uint32 staticsBytes )
+{
+	const sndFileHeader_t* old = ( const sndFileHeader_t* )data;
+	const sndSection_t* directory = ( const sndSection_t* )( data + SND_HEADER_SIZE );
+	for( uint32 k = 0; k < old->numSections; k++ )
+	{
+		const sndSection_t& section = directory[k];
+		if( section.id <= BAK_STRINGS )
+		{
+			continue;
+		}
+		if( section.id == BAK_DEVCHECK )
+		{
+			SndFile_EndStep1( b );
+			memcpy( SndFile_AddBlob( b, section.id, devBytes ), dev, devBytes );
+		}
+		else if( section.id == BAK_STATICS && staticsBytes > 0 )
+		{
+			memcpy( SndFile_AddBlob( b, section.id, staticsBytes ), statics, staticsBytes );	//puncho - TE7f r1
+		}
+		else
+		{
+			memcpy( SndFile_AddBlob( b, section.id, section.size ), data + section.offset, section.size );
+			( ( sndSection_t* )( b.data + SND_HEADER_SIZE ) )[b.nextSection - 1].count = section.count;
+		}
+	}
+}
+
 static acousticRestamp_t AcousticWrite_Restamp( const acousticMesh_t& mesh, const sndFileHeader_t& meshHeader, const idList<byte>& dev,
 		const byte* data, const char* bakePath )
 {
@@ -520,11 +732,18 @@ static acousticRestamp_t AcousticWrite_Restamp( const acousticMesh_t& mesh, cons
 		nameOffsets[d] = AcousticWrite_AddString( strings, mesh.doors[d].name.c_str() );
 	}
 
+	idList<byte> statics;	//puncho - TE7f r1 (AXTE7F-O-2): this mesh's MSH_STATICS bytes (none: the old section is copied)
+	if( !AcousticWrite_Statics( mesh, statics ) )
+	{
+		statics.Clear();
+	}
 	// the file's size before the builder starts: past its limit the builder raises an Error (review F4R-5)
 	int64 fileSize = SND_HEADER_SIZE + ( int64 )numSections * SND_SECTION_SIZE;
 	for( int k = 0; k < numSections; k++ )
 	{
-		const int64 size = ( k == ACOUSTIC_BAKE_STRINGS ) ? strings.Num() : ( ( k == ACOUSTIC_BAKE_DEVCHECK ) ? dev.Num() : ( int64 )directory[k].size );
+		//puncho: R1b2a (R-R1-21): by id in every build
+		const int64 size = directory[k].id == BAK_STRINGS ? strings.Num() : ( directory[k].id == BAK_DEVCHECK ? dev.Num() :
+						   ( ( directory[k].id == BAK_STATICS && statics.Num() > 0 ) ? statics.Num() : ( int64 )directory[k].size ) );	//puncho - TE7f r1
 		fileSize += ( size + 15 ) & ~( int64 )15;
 	}
 	if( fileSize > SND_FILE_MAX_SIZE )
@@ -554,33 +773,23 @@ static acousticRestamp_t AcousticWrite_Restamp( const acousticMesh_t& mesh, cons
 		}
 	}
 	memcpy( SndFile_AddBlob( b, BAK_STRINGS, ( uint32 )strings.Num() ), strings.Ptr(), strings.Num() );
-	SndFile_EndStep1( b );
-
-	memcpy( SndFile_AddBlob( b, BAK_DEVCHECK, ( uint32 )dev.Num() ), dev.Ptr(), dev.Num() );
-
-	// SEAMS D-26: a section the restamp does not know, as it was; a size that is no multiple of its count goes in as
-	// bytes and gets its old count written into the directory
-	for( int k = ACOUSTIC_BAKE_STEP1; k < numSections; k++ )
-	{
-		const sndSection_t& section = directory[k];
-		byte* out;
-		if( section.count != 0 && ( section.size % section.count ) == 0 )
-		{
-			out = ( byte* )SndFile_AddSection( b, section.id, section.size / section.count, section.count );
-		}
-		else
-		{
-			out = ( byte* )SndFile_AddBlob( b, section.id, section.size );
-			( ( sndSection_t* )( b.data + SND_HEADER_SIZE ) )[b.nextSection - 1].count = section.count;
-		}
-		memcpy( out, data + section.offset, section.size );
-	}
+	//puncho: R1b2a (R-R1-21): one tail for every build, by id; a record-only restamp is byte-equal to the old off tail's
+	AcousticWrite_CopyTail( b, data, dev.Ptr(), ( uint32 )dev.Num(), statics.Ptr(), ( uint32 )statics.Num() );	//puncho - TE7f r1
 
 	b.header->compileId = meshHeader.compileId;
 	b.header->mapGeometryCRC = meshHeader.mapGeometryCRC;
 	b.header->entityKeysCRC = meshHeader.entityKeysCRC;
 	b.header->materialHash = meshHeader.materialHash;
 
+#if defined( USE_SOUND_MIXER ) || defined( DMAP )
+	//puncho: validate the rebuilt step 1 before the atomic writer can replace the old file.
+	sndBakeStep1_t parsed;
+	if( SndBakeStep1( b.data, ( int )b.header->step1Bytes, b.size, parsed ) != 0 )
+	{
+		SndFile_Free( b );
+		return ACOUSTIC_RESTAMP_FAILED;
+	}
+#endif
 	acousticRestamp_t result = ACOUSTIC_RESTAMP_FAILED;
 	if( SndFile_Finish( b, bakePath ) )
 	{
@@ -611,8 +820,10 @@ or a restamp that does not open as the file written (review F4-2). The caller th
 the .sndmesh of this compile included (ruled, F4-4).
 ==================
 */
+//puncho - PB4 (D9): roomLimits, the limits this .sndmesh asks for (SndResolveRoomLimits): an old bake cut by others is stale
+// by its inputHash (SndBakeInputHashRooms), so its rooms are not restamped as this map's
 static bool AcousticWrite_OldBake( const acousticMesh_t& mesh, const sndFileHeader_t& meshHeader, const acousticMeshRecords_t& records,
-								   int numCells, int numProbes )
+								   int numCells, int numProbes, const sndRoomLimits_t& roomLimits )
 {
 	idStr bakePath;
 	bakePath.Format( "%s.sndbake", dmapGlobals.mapFileBase );
@@ -648,16 +859,22 @@ static bool AcousticWrite_OldBake( const acousticMesh_t& mesh, const sndFileHead
 	// step 1 proved every section's place, so the directory is indexed
 	const sndFileHeader_t* old = ( const sndFileHeader_t* )data;
 	const sndSection_t* directory = ( const sndSection_t* )( data + SND_HEADER_SIZE );
+#if defined( USE_SOUND_MIXER ) || defined( DMAP )
+	const sndSection_t& oldDoors = *SndFile_FindSection( data, BAK_DOORS );
+	const sndSection_t& oldStrings = *SndFile_FindSection( data, BAK_STRINGS );
+#else
 	const sndSection_t& oldDoors = directory[ACOUSTIC_BAKE_DOORS];
 	const sndSection_t& oldStrings = directory[ACOUSTIC_BAKE_STRINGS];
-	const sndSection_t& oldDev = directory[ACOUSTIC_BAKE_DEVCHECK];
+#endif
+	//puncho: R1b2a (R-R1-21): by id in every build; AcousticBakeUnreadable has already required and validated devcheck.
+	const sndSection_t& oldDev = *SndFile_FindSection( data, BAK_DEVCHECK );
 
 	// 2. needs a new bake: another baker, another input, or a layout that is not the new mesh's
-	if( old->bakerRevision != SND_BAKER_REVISION_BAKE )
+	if( old->bakerRevision != SND_BAKER_REVISION_BAKE )	//puncho: R1b2a (R-R1-18): one revision, one line for every build
 	{
 		field = "bakerRevision";
 	}
-	else if( SndBakeInputHash( meshHeader.inputHash, old->settings ) != old->inputHash )
+	else if( SndBakeInputHashRooms( meshHeader.inputHash, old->settings, roomLimits ) != old->inputHash )	//puncho - PB4: with the room limits
 	{
 		field = "inputHash";
 	}
@@ -843,14 +1060,87 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 		common->Warning( "acoustics: acoustic_duration '%s' is not a finite number, ignored", worldspawn.GetString( "acoustic_duration" ) );
 		meshSettings.rawDuration = 0.0f;
 	}
-	meshSettings.reserved = 0;
+	//puncho - PB1: worldspawn acoustic_rooms (default 1; 0 one room a zone) for the bake (SndResolveRooms): 0 absent, so a
+	// map without the key writes the bytes it wrote before; 1 the key non-zero; -1 the key's 0
+	const char* roomsText = worldspawn.GetString( "acoustic_rooms" );
+	const int roomsValue = worldspawn.GetInt( "acoustic_rooms", 1 );
+	meshSettings.rawRooms = ( roomsText[0] == '\0' ) ? 0 : ( ( roomsValue != 0 ) ? 1 : -1 );
+	//puncho start - PB4 (D9): the room limits' keys, raw, 0 absent (a float not finite is absent too, with a warning
+	// below); MSH_SETTINGS carries them only when one is not 0, so a map without them writes the bytes it wrote before
+	static const char* const roomLimitKeys[8] = { "acoustic_roomDecayRatio", "acoustic_roomLateDb", "acoustic_roomSizeRatio",
+		"acoustic_roomMinProbes", "acoustic_roomMax", "acoustic_roomMapMax", "acoustic_roomFoldByRecord", "acoustic_openingReach" };
+	sndMeshRoomLimits_t roomLimitsRaw;
+	memset( &roomLimitsRaw, 0, sizeof( roomLimitsRaw ) );
+	float* const roomFloats[3] = { &roomLimitsRaw.rawDecayRatio, &roomLimitsRaw.rawLateDb, &roomLimitsRaw.rawSizeRatio };
+	int32* const roomInts[5] = { &roomLimitsRaw.rawMinProbes, &roomLimitsRaw.rawMax, &roomLimitsRaw.rawMapMax, &roomLimitsRaw.rawFoldByRecord,
+								  &roomLimitsRaw.rawOpeningReach };
+	bool roomNotFinite[3] = { false, false, false };
+	for( int i = 0; i < 3; i++ )
+	{
+		*roomFloats[i] = worldspawn.GetFloat( roomLimitKeys[i], 0.0f );
+		if( IEEE_FLT_IS_NAN( *roomFloats[i] ) || IEEE_FLT_IS_INF( *roomFloats[i] ) )
+		{
+			common->Warning( "acoustics: %s '%s' is not a finite number, ignored", roomLimitKeys[i], worldspawn.GetString( roomLimitKeys[i] ) );
+			*roomFloats[i] = 0.0f;
+			roomNotFinite[i] = true;
+		}
+	}
+	for( int i = 0; i < 5; i++ )
+	{
+		*roomInts[i] = worldspawn.GetInt( roomLimitKeys[3 + i], 0 );
+	}
+	//puncho - PB4r1 (DR-700): the fold's default is on, so its key's 0 must reach the bake: as acoustic_rooms, 0 absent, 1
+	// the key not 0, -1 the key's 0. foldRead keeps the value read, for the warning below
+	const int32 foldRead = roomLimitsRaw.rawFoldByRecord;
+	if( worldspawn.GetString( roomLimitKeys[6] )[0] != '\0' )
+	{
+		roomLimitsRaw.rawFoldByRecord = ( foldRead != 0 ) ? 1 : -1;
+	}
+	const bool roomLimitsSet = roomLimitsRaw.rawDecayRatio != 0.0f || roomLimitsRaw.rawLateDb != 0.0f || roomLimitsRaw.rawSizeRatio != 0.0f ||
+							   roomLimitsRaw.rawMinProbes != 0 || roomLimitsRaw.rawMax != 0 || roomLimitsRaw.rawMapMax != 0 || roomLimitsRaw.rawFoldByRecord != 0 ||
+							   roomLimitsRaw.rawOpeningReach != 0;
+	sndRoomLimits_t roomLimits;
+	SndResolveRoomLimits( roomLimitsSet ? &roomLimitsRaw : NULL, roomLimits );
+	//puncho end
+	//puncho start - TE2 (TE-DESIGN D9): worldspawn acoustic_echoes (default 1; 0 writes no BAK_PROBE_ECHOES) for the bake
+	// (SndResolveEchoes): as acoustic_rooms, 0 absent, 1 the key not 0, -1 the key's 0. MSH_SETTINGS carries it after the
+	// room limits (zeros, the defaults, without a room key) only when the key is set, so a map without it writes the bytes
+	// it wrote before; outside every input hash, as the other raw words
+	sndMeshEchoKeys_t echoKeysRaw;
+	memset( &echoKeysRaw, 0, sizeof( echoKeysRaw ) );
+	const char* echoesText = worldspawn.GetString( "acoustic_echoes" );
+	const int echoesValue = worldspawn.GetInt( "acoustic_echoes", 1 );
+	echoKeysRaw.rawEchoes = ( echoesText[0] == '\0' ) ? 0 : ( ( echoesValue != 0 ) ? 1 : -1 );
+	const bool echoKeySet = ( echoKeysRaw.rawEchoes != 0 );
+	//puncho end
+	//puncho start - TE7f (TE7F-DESIGN 1): MSH_STATICS after MSH_STRINGS, only where the map has a static play can place
+	idList<byte> staticsBytes;
+	if( !AcousticWrite_Statics( mesh, staticsBytes ) )
+	{
+		AcousticPhaseEnd( DP_ACOUSTIC_WRITE, writeStart );
+		return AcousticWrite_Fail();
+	}
+	const int numMeshSections = ACOUSTIC_MESH_SECTIONS + ( staticsBytes.Num() > 0 ? 1 : 0 );
+	if( mesh.staticPlaces.Num() > 0 || mesh.numStaticTriangles > 0 || mesh.numInlined > 0 )
+	{
+		int brushes = 0, scaled = 0;
+		for( int s = 0; s < mesh.staticPlaces.Num(); s++ )
+		{
+			brushes += ( mesh.staticPlaces[s].kind == SND_STATIC_BRUSHES ) ? 1 : 0;
+			scaled += ( mesh.staticPlaces[s].flags & SND_STATIC_SCALED ) != 0 ? 1 : 0;
+		}
+		common->Printf( "acoustics: %s statics for play: %i recorded (%i brushes, traced; %i collision, counted; %i scaled, skipped), "
+						"%i static triangles and %i inlined not recorded\n", AcousticWrite_MapName(), mesh.staticPlaces.Num(), brushes,
+						mesh.staticPlaces.Num() - brushes, scaled, mesh.numStaticTriangles, mesh.numInlined );
+	}
+	//puncho end
 
 	// the file's size before the builder starts: past its limit the builder raises an Error, which would end rbdmap
 	// with the new .proc beside the old acoustic files (review F4-3)
 	{
 		const int64 sizes[ACOUSTIC_MESH_SECTIONS] =
 		{
-			SND_SIZE_MESH_SETTINGS,
+			echoKeySet ? SND_SIZE_MESH_SETTINGS_ECHOES : ( roomLimitsSet ? SND_SIZE_MESH_SETTINGS_ROOMS : SND_SIZE_MESH_SETTINGS ),	//puncho - PB4; TE2: 88 B with the echo key
 			( int64 )SND_SIZE_MATERIAL * records.materials.Num(),
 			( int64 )SND_SIZE_MESH_VERT * mesh.verts.Num(),
 			( int64 )SND_SIZE_MESH_TRI * mesh.tris.Num(),
@@ -863,11 +1153,12 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 			( int64 )SND_SIZE_DEV_ENTITY * records.entities.Num(),
 			( int64 )records.strings.Num()
 		};
-		int64 fileSize = SND_HEADER_SIZE + ( int64 )ACOUSTIC_MESH_SECTIONS * SND_SECTION_SIZE;
+		int64 fileSize = SND_HEADER_SIZE + ( int64 )numMeshSections * SND_SECTION_SIZE;	//puncho - TE7f: with MSH_STATICS' entry
 		for( int i = 0; i < ACOUSTIC_MESH_SECTIONS; i++ )
 		{
 			fileSize += ( sizes[i] + 15 ) & ~( int64 )15;
 		}
+		fileSize += ( ( int64 )staticsBytes.Num() + 15 ) & ~( int64 )15;	//puncho - TE7f
 		if( fileSize > SND_FILE_MAX_SIZE )
 		{
 			common->Warning( "acoustics: the .sndmesh would be %lld bytes, over the format's limit of %lld", fileSize, SND_FILE_MAX_SIZE );
@@ -877,8 +1168,27 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 	}
 
 	sndFileBuilder_t b;
-	SndFile_Begin( b, SND_MAGIC_MESH, ACOUSTIC_MESH_SECTIONS );
-	AcousticWrite_AddRecords( b, MSH_SETTINGS, SND_SIZE_MESH_SETTINGS, &meshSettings, 1 );
+	SndFile_Begin( b, SND_MAGIC_MESH, numMeshSections );	//puncho - TE7f: 13 with MSH_STATICS
+	//puncho start - PB4: one record either way; with a room key set it is the settings, then the room limits
+	//puncho - TE2: with acoustic_echoes set, the settings, the room limits (zeros without a room key) and the echo key
+	if( echoKeySet )
+	{
+		byte* settingsRecord = ( byte* )SndFile_AddSection( b, MSH_SETTINGS, SND_SIZE_MESH_SETTINGS_ECHOES, 1 );
+		memcpy( settingsRecord, &meshSettings, SND_SIZE_MESH_SETTINGS );
+		memcpy( settingsRecord + SND_SIZE_MESH_SETTINGS, &roomLimitsRaw, SND_SIZE_MESH_ROOM_LIMITS );
+		memcpy( settingsRecord + SND_SIZE_MESH_SETTINGS_ROOMS, &echoKeysRaw, SND_SIZE_MESH_ECHO_KEYS );
+	}
+	else if( roomLimitsSet )
+	{
+		byte* settingsRecord = ( byte* )SndFile_AddSection( b, MSH_SETTINGS, SND_SIZE_MESH_SETTINGS_ROOMS, 1 );
+		memcpy( settingsRecord, &meshSettings, SND_SIZE_MESH_SETTINGS );
+		memcpy( settingsRecord + SND_SIZE_MESH_SETTINGS, &roomLimitsRaw, SND_SIZE_MESH_ROOM_LIMITS );
+	}
+	else
+	{
+		AcousticWrite_AddRecords( b, MSH_SETTINGS, SND_SIZE_MESH_SETTINGS, &meshSettings, 1 );
+	}
+	//puncho end
 	AcousticWrite_AddRecords( b, MSH_MATERIALS, SND_SIZE_MATERIAL, records.materials.Ptr(), records.materials.Num() );
 	{
 		sndMeshVert_t* verts = ( sndMeshVert_t* )SndFile_AddSection( b, MSH_VERTS, SND_SIZE_MESH_VERT, ( uint32 )mesh.verts.Num() );
@@ -922,6 +1232,10 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 	AcousticWrite_AddRecords( b, MSH_DOORS, SND_SIZE_MESH_DOOR, records.doors.Ptr(), records.doors.Num() );
 	AcousticWrite_AddRecords( b, MSH_ENTITIES, SND_SIZE_DEV_ENTITY, records.entities.Ptr(), records.entities.Num() );
 	memcpy( SndFile_AddBlob( b, MSH_STRINGS, ( uint32 )records.strings.Num() ), records.strings.Ptr(), records.strings.Num() );
+	if( staticsBytes.Num() > 0 )
+	{
+		memcpy( SndFile_AddBlob( b, MSH_STATICS, ( uint32 )staticsBytes.Num() ), staticsBytes.Ptr(), staticsBytes.Num() );	//puncho - TE7f
+	}
 
 	// (4) the header; step1Bytes, toolVersion and numBands stay 0 in a .sndmesh
 	sndFileHeader_t& header = *b.header;
@@ -963,6 +1277,43 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 	{
 		common->Warning( "acoustics: acoustic_duration '%s' read as %g, using %g", durationText, meshSettings.rawDuration, meshHeader.settings.duration );
 	}
+	//puncho - PB1: acoustic_rooms is 0 or 1; anything else is read as atoi reads it, non-zero as 1
+	if( roomsText[0] != '\0' && ( !AcousticWrite_IsPlainInteger( roomsText ) || ( roomsValue != 0 && roomsValue != 1 ) ) )
+	{
+		common->Warning( "acoustics: acoustic_rooms '%s' read as %i, using %i", roomsText, roomsValue, SndResolveRooms( meshSettings.rawRooms ) );
+	}
+	//puncho - TE2: acoustic_echoes likewise
+	if( echoesText[0] != '\0' && ( !AcousticWrite_IsPlainInteger( echoesText ) || ( echoesValue != 0 && echoesValue != 1 ) ) )
+	{
+		common->Warning( "acoustics: acoustic_echoes '%s' read as %i, using %i", echoesText, echoesValue, SndResolveEchoes( &echoKeysRaw ) );
+	}
+	//puncho start - PB4 (D9): the room limits, one warning per key as above: text not a number, text that reads as 0
+	// (absent), a value rounded to its step (hundredths, 0.01 dB) or clamped to its range, a fold word not 0 or 1
+	{
+		const int32 usedSteps[3] = { roomLimits.decayRatio, roomLimits.lateSteps, roomLimits.sizeRatio };
+		for( int i = 0; i < 3; i++ )
+		{
+			const char* text = worldspawn.GetString( roomLimitKeys[i] );
+			const double asked = ( double )*roomFloats[i] * 100.0;
+			if( text[0] != '\0' && !roomNotFinite[i] && ( !idStr::IsNumeric( text ) || *roomFloats[i] == 0.0f || fabs( asked - ( double )usedSteps[i] ) > 1e-3 ) )
+			{
+				common->Warning( "acoustics: %s '%s' read as %g, using %.2f", roomLimitKeys[i], text, *roomFloats[i], ( double )usedSteps[i] / 100.0 );
+			}
+		}
+		const int32 usedCounts[5] = { roomLimits.minProbes, roomLimits.maxPerZone, roomLimits.maxPerMap, roomLimits.foldByRecord, roomLimits.openingReach };
+		for( int i = 0; i < 5; i++ )
+		{
+			const char* text = worldspawn.GetString( roomLimitKeys[3 + i] );
+			// the fold word's 0 is not a count read as absent
+			//puncho - PB4r1 (DR-700): the fold's 0 turns it off (its word -1; on is the default); compared as read (foldRead)
+			const int32 readValue = ( i == 3 ) ? foldRead : *roomInts[i];
+			if( text[0] != '\0' && ( !AcousticWrite_IsPlainInteger( text ) || ( readValue == 0 && i != 3 ) || readValue != usedCounts[i] ) )
+			{
+				common->Warning( "acoustics: %s '%s' read as %i, using %i", roomLimitKeys[3 + i], text, readValue, usedCounts[i] );
+			}
+		}
+	}
+	//puncho end
 
 	// (5) the .sndmesh, atomically; then the old bake
 	idStr meshPath;
@@ -975,7 +1326,7 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 		return AcousticWrite_Fail();
 	}
 
-	const bool kept = AcousticWrite_OldBake( mesh, meshHeader, records, cells.Num(), probes.Num() );
+	const bool kept = AcousticWrite_OldBake( mesh, meshHeader, records, cells.Num(), probes.Num(), roomLimits );	//puncho - PB4
 	AcousticPhaseEnd( DP_ACOUSTIC_WRITE, writeStart );
 	return kept;
 }

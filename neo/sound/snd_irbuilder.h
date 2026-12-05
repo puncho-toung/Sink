@@ -4,10 +4,15 @@
 
 #include <stdint.h>
 
-//puncho - the director (DR-265): the 1.0 s cap of DR-253 is the engine's; a listening demo may be built at another
-// cap to put it to the ear (WP-C2 R-C2-1)
+//puncho - the director (DR-265): the 1.0 s cap of DR-253 is the engine's; a listening demo may be built at another cap to put it to the ear (WP-C2 R-C2-1). Off builds: B1's cap.
+// Mixer builds: B1 keeps PlanRecord's literal 100 (R-R1-5), the bake plans to PlanHistogram's 400, and this must equal SND_CONV_MAX_PARTITIONS (snd_reverbmix.cpp:8).
+#ifdef USE_SOUND_MIXER
+#define SND_IR_ROOM_PARTITIONS	400	//puncho: DR-471, equal to SND_CONV_ROOM_PARTITIONS
+#else
+#define SND_IR_ROOM_PARTITIONS	100
+#endif
 #ifndef SND_IR_MAX_PARTITIONS_CAP
-#define SND_IR_MAX_PARTITIONS_CAP	100
+#define SND_IR_MAX_PARTITIONS_CAP	SND_IR_ROOM_PARTITIONS
 #endif
 
 enum
@@ -29,6 +34,59 @@ struct sndIRRecord_t
 	float	lateDelay;
 };
 
+#if defined( USE_SOUND_MIXER ) || defined( DMAP )
+//puncho: DR-434, standalone validation needs the scale bound without the a1 DSP API.
+static constexpr float SND_IR_MAX_STORED_SCALE = 65536.0f;
+#endif
+
+#ifdef USE_SOUND_MIXER
+//puncho: R1a1, borrowed input only during BeginHistogram/PlanHistogram.
+struct sndIRHistogram_t
+{
+	const float*	bins[3];
+	int				numBins;
+	float			continuationEnergy[3];
+};
+struct sndIRPlan_t { int numPartitions; bool tailCapped; };
+struct sndIRLevel_t
+{
+	double energy, db, recordOffsetDb;
+	bool silent, recordLevelValid, offsetValid;
+};
+//puncho: R1b1 (DR-446), the stored IR's borrowed views; the factory is in snd_acousticfile.h.
+enum sndIRBakeKind_t { SND_IR_BAKE_B1 = 0, SND_IR_BAKE_NONE = 1, SND_IR_BAKE_B2 = 2 };
+struct sndBakeStep1_t;
+struct sndIRStoredMap_t;
+struct sndIRStoredView_t
+{
+	sndIRStoredView_t();
+	bool IsValid() const;
+private:
+	friend struct sndIRStoredMap_t;
+	friend class idSoundIRBuilder;
+	const unsigned char* samples;
+	unsigned int sampleBytes, seed;
+	int numPartitions;
+	bool valid, tailCapped;
+	sndIRLevel_t early, late;
+};
+inline unsigned int SndIR_ValidateStoredMap( const unsigned char* block,
+	int step1Bytes, int fileBytes, sndBakeStep1_t& parsed, sndIRStoredMap_t& out );
+struct sndIRStoredMap_t
+{
+	sndIRStoredMap_t();
+	bool IsValid() const;
+	int NumZones() const;
+	bool GetZoneIR( int zone, sndIRStoredView_t& out ) const;
+private:
+	friend unsigned int SndIR_ValidateStoredMap( const unsigned char*, int, int,
+		sndBakeStep1_t&, sndIRStoredMap_t& );
+	const unsigned char* section;
+	unsigned int sectionBytes;
+	int numZones;
+};
+#endif
+
 // Two RBJ sections; each a row contains a1 and a2, with a0 normalized to one.
 void SndIR_Butterworth4( bool highPass, double frequency, float b[2][3], float a[2][2] );
 
@@ -43,6 +101,19 @@ public:
 	int			NumPartitions() const { return numPartitions; }
 	int			PartitionsDone() const { return partitionsDone; }
 	bool		NextPartition( float* left, float* right );
+#ifdef USE_SOUND_MIXER
+	//puncho: Pure plans; levels become available only after the final emission.
+	static void	PlanRecord( const sndIRRecord_t&, sndIRPlan_t& );
+	static bool	PlanHistogram( const sndIRRecord_t&, const sndIRHistogram_t&, sndIRPlan_t& );
+	static bool	PlanStored( const sndIRStoredView_t&, sndIRPlan_t& );
+	static bool	ReadStoredLevels( const sndIRStoredView_t&, sndIRLevel_t&, sndIRLevel_t& );
+	bool		BeginStored( const sndIRStoredView_t& );
+	bool		BeginHistogram( const sndIRRecord_t&, const sndIRHistogram_t&, unsigned int seed );
+	bool		WasTailCapped() const;
+	bool		GetEarlyLevels( sndIRLevel_t& out ) const;
+	bool		GetLateLevels( sndIRLevel_t& out ) const;
+	const unsigned char* EncodedPartition() const;
+#endif
 
 private:
 	sndIRRecord_t	record;
@@ -58,6 +129,18 @@ private:
 	int				lateStart;
 	int				numPartitions;
 	int				partitionsDone;
+#ifdef USE_SOUND_MIXER
+	//puncho: B saved bins and the first continuation; no input pointer survives Begin.
+	void			InitStreams( unsigned int zoneSeed );
+	float			histogram[3][401];
+	unsigned char	encoded[1772];
+	sndIRLevel_t	levels[2];
+	int				numBins;	// Negative after a codec failure, until the next Begin.
+	bool			histogramMode, tailCapped, levelsReady, encodedReady;
+	//puncho: R1b1 (DR-446), the borrowed stored partitions; set only by BeginStored.
+	const unsigned char*	storedSamples;
+	bool			storedMode;
+#endif
 };
 
 #endif

@@ -33,11 +33,53 @@ If you have questions concerning this license or the applicable additional terms
 #if defined( USE_SOUND_MIXER )
 #include "../snd_mixlink.h"
 #include "../snd_reverbmix.h"
+#include "../snd_roomsend.h"	//puncho - R3b3 round 2 (AXR3b3S-7): the merge record's identities, the capture's records
 // Included by snd_local.h after xaudio2.h and the sample/voice declarations.
 #include "../XAudio2/XA2_SoundSink.h"
 
 class idSoundReverb;
 struct reverbCarrierFrame_t;
+
+//puncho start - R3b3 (R-R3-49, R-R3-50, R-R3-52; DR-570 ruling 4): the wants of one room serial, merged at its first
+// ordinary tick and passed again by its fence ticks, the last tick's wants for the capture, and the overlay's figures.
+// Main thread only; the hardware's member roomMerge (its definition here so that the member is complete)
+struct mixerRoomMerge_t
+{
+	unsigned int	serial;							// the reverb's room serial merged; 0 none (R3a3's wants pass as built)
+	int				numWants;
+	sndRoomWant_t	wants[SND_ROOM_MAX_WANTS];
+	int				count[SND_ROOM_MAX_WANTS];		// each want's eligible candidates, its frozen source power and the
+	double			sumW2[SND_ROOM_MAX_WANTS];		// matched residual of its slot (both acoustic power)
+	double			residual[SND_ROOM_MAX_WANTS];
+	int				numTickWants;
+	sndRoomWant_t	tickWants[SND_ROOM_MAX_WANTS];
+	int				numFed, reverbOnly;
+	bool			pending, pFailed;
+	//puncho start - R3b3 round 2 (AXR3b3S-7, AXR3b3S-8): the merge's evidence for the capture (each slot's inputs and the
+	// identity its residual was matched under, the status, map and epoch it read), the allocation counts before the
+	// slot patch, P's silent completion, and the candidate zones the 16 wants left out (the first 8, in zone order)
+	struct slot_t
+	{
+		sndRoomPubIdentity_t	id;
+		unsigned int			incarnation, statusIncarnation;
+		int						state, zone, fadeOut, tail;
+		float					level, residual;
+	};
+	slot_t				slots[SND_MIX_MAX_ROOMS];
+	unsigned long long	statusSequence, acknowledged, published;
+	unsigned int		mapSerial, epoch;
+	int					allocated, awaiting;
+	int					numBeyond;
+	int					beyondZone[8], beyondCount[8];
+	float				beyondScore[8];
+	//puncho - R3b3 round 3 (AXR3b3S2-5): those 8 are one page of them (beyondPage, numBeyondShown on it), each with its
+	// frozen source power and matched residual as a kept want has them
+	int					beyondPage, numBeyondShown;
+	double				beyondPower[8], beyondResidual[8];
+	bool				pSilent;
+	//puncho end
+};
+//puncho end
 
 class idSoundHardware_Mixer
 {
@@ -63,8 +105,17 @@ public:
 	bool				SupportsReverbCarrier() const { return sink.IsOpen(); }
 	bool				AcquireReverbCarrier();
 	bool				ReleaseIdleReverbGraph() { return false; }
-	bool				ReverbCarrierLive() const { return reverbOut[0].live || reverbOut[1].live; }
-	int					ReverbBusVoiceCount() const { return ( reverbOut[0].live != 0 ) + ( reverbOut[1].live != 0 ); }
+	//puncho - R2c (R-R2-37): the carrier is the room pool; live is any published room entry live
+	bool				ReverbCarrierLive() const { return ReverbBusVoiceCount() != 0; }
+	int					ReverbBusVoiceCount() const
+	{
+		int live = 0;
+		for( int i = 0; i < SND_MIX_MAX_ROOMS; i++ )
+		{
+			live += roomOut[i].live != 0;
+		}
+		return live;
+	}
 	void				SubmitReverbFrame( const reverbCarrierFrame_t& frame );
 	void				BeginReverbMap( idSoundReverb* owner );
 	void				EndReverbMap( bool soundCarried );
@@ -103,7 +154,19 @@ private:
 	friend class idSoundVoice_Mixer;
 	void				ShutAndWait();
 	void				PublishFrame( bool tickRoom = true );
-	void				TickReverb();
+	//puncho - R3b3 round 2 (AXR3b3S-7): a stage-3 publication's merge, slot and command evidence
+	void				CaptureRoomEvidence( sndRoomCapPub_t& pub, const sndMixFrame_t& frame, bool pSilent, int allocated, int awaiting );
+	void				TickReverb( bool allowIRSlice );	//puncho: R1b2: false loads no partition (the fence publish)
+	void				FormatRoomLine( char* line, int size ) const;	//puncho - R2c (R-R2-38): overlay and print
+	//puncho - R2c r4 (DR-526): the map's blocks made and touched where the capacity is set, freed with the map
+	void				ReserveRooms();
+	void				FreeRoomReserve();
+	//puncho - R2c r5 (DR-528): every pool block locked in memory from its making to its free, so that the load's
+	// working-set trim leaves it; a failed lock is counted and the block used unlocked
+	//puncho - R2c r6 (DR-529): both over the block's arena alone (bytes of it), rounded up to whole pages
+	void				LockRoomBlock( void* block, size_t bytes );
+	void				FreeRoomBlock( void* block, size_t bytes );	// unlocked, then freed; NULL: nothing
+	unsigned long long	RoomBytes() const;	// attached and reserved
 	void				PrepareSettings( const float* values );
 #ifndef ID_RETAIL
 	static void			TestStall_f( const idCmdArgs& args );
@@ -132,11 +195,52 @@ private:
 	idSoundReverb*		reverbOwner;
 	//puncho - C4-R: main-thread state, kept entries alone cross the link.
 	idSoundReverbMix		reverbMix;
-	void*				reverbMemory[2];
-	sndMixReverb_t		reverbOut[2];
+	//puncho - R2c (R-R2-30): the room pool's blocks and entries, today's mode (one room, the listener's)
+	//puncho - R2c r6 (DR-529): each block (here and in roomReserve) as Mem_Alloc16 made it, kept for its free;
+	// Attach, the lock and the unlock take the page-aligned arena inside it (MX_SoundHardware.cpp's Mixer_RoomArena)
+	void*				roomMemory[SND_MIX_MAX_ROOMS];	// the block attached to each slot; NULL: detached
+	sndMixRoom_t		roomOut[SND_MIX_MAX_ROOMS];		// TickRooms' entries, published whole as frame.rooms
+	mixerRoomMerge_t	roomMerge;						//puncho - R3b3 (DR-570 ruling 4): this serial's merged wants
+	int					roomCapacity;		// the map's longest room in partitions; 0: no bake, every slot retires
+	int					roomCount;			// s_acousticRooms at the begin hook
+	//puncho - R2c r5 (DR-527): the count the last reserve covered; a slot below it with no reserve block was refused
+	int					roomReservedCount;
+	int					prevOwnZone;		// the own room held until the listener's new room is live; -1: none
+	int					usableSlots;		// attached, below roomCount, of roomCapacity
+	unsigned char*		roomZoneFailed;		// ( numZones + 7 ) / 8 bytes for this map; NULL: none
+	bool				roomWarned;			// a take failed on this map
+	bool				roomPrepared;		// false: the bits could not be allocated, the map makes no wants
+	bool				roomBootstrap;		// the own room first: takes stop at one usable slot until it is ready
+	//puncho - R2c r5 (DR-527): the last take's two cycle queries succeeded and the counter's rate was validated
+	bool				roomTakeThreadValid;
+	//puncho - R2c (DR-501, DR-507): the times the overlay's medians read, rings of the last updates and blocks
+	unsigned int		roomWorkUs[64];		// updates that took or loaded
+	unsigned int		roomLoadUs[64];		//puncho - R2c r2 (AXCS-5): updates that loaded, without the takes
+	unsigned int		roomWorkCount;		// writes so far; the ring holds the last 64
+	unsigned int		roomLoadCount;
+	//puncho - R2c r2 (AXCS-5): every block the pull mixes, written by the audio thread (relaxed), read at a print
+	std::atomic<unsigned int>	roomBlockUs[64];
+	std::atomic<unsigned int>	roomBlockCount;
+	unsigned int		roomTakeUs;			// the last take, unrounded
+	//puncho - R2c r4 (DR-526): slot i's block of roomCapacity, made and every page touched at the begin hook or a
+	// restart's Init, held detached until its take attaches it; NULL: none held
+	void*				roomReserve[SND_MIX_MAX_ROOMS];
+	unsigned int		roomAllocUs;		// the last take's Mem_Alloc16 alone (none held); 0 when it made none (r5)
+	unsigned int		roomAttachUs;		// the last take's Attach alone; 0 when it did not run (r5)
+	unsigned int		roomTakeThreadUs;	// the last take on its thread's own clock; printed only where it is valid (r5)
+	unsigned int		roomReserveUs;		// the last reserve: its allocations and first touch
+	unsigned int		roomUnreservedTakes;	// this map's takes beyond the reserved count, allocating as before (r5)
+	//puncho - R2c r5 (DR-528): this map's failed locks (warned at the first); the reserve's block size, for its unlock
+	unsigned int		roomLockFailures;
+	size_t				roomReserveBlockBytes;
+	unsigned long long	roomPeakBytes;		// attached and reserved, the largest since the begin hook
+	uint64				clockBaseUs;		// Init's engine clock and time-stamp counter: the thread clock's rate
+	uint64				clockBaseTicks;
 	unsigned int		reverbMapSerial;
 	uint64				reverbTickUs;
 	unsigned int		reverbMaxTickUs;
+	int					reverbRefusedSeen;		//puncho: R1b2 (DR-458): the bridge's refusal count already warned about
+	unsigned int		reverbRefusedSerial;	// the map serial of the last warning
 	idDebugGraph*		vuMeterRMS;
 	idDebugGraph*		vuMeterPeak;
 	int					lastResetTime;

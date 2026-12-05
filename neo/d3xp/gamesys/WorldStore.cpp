@@ -562,6 +562,15 @@ void idWorldStore::Commit( bool leaving )
 		{
 			continue;
 		}
+#if defined( USE_SOUND_MIXER )
+		//puncho - DLE r5 (AXDLEBR3-4): a speaker the sound editor placed, saved or not, is never a created entity, whatever
+		// persist_lifetime or dropped it inherits: its block is the map's once saved, and an ordinary map spawn replaces it
+		// at the next reload or restart (a second, restored copy would stand beside that spawn and enter every later save)
+		if( idSound::DleEditorPlaced( ent ) )
+		{
+			continue;
+		}
+#endif
 		createdCandidate_t row;
 		row.ent = ent;
 		row.id = ent->worldCreatedId;

@@ -433,6 +433,9 @@ void idGameEdit::ParseSpawnArgsToRefSound( const idDict* args, refSound_t* refSo
 	refSound->parms.maxDistance = args->GetFloat( "s_maxdistance" );
 	refSound->parms.volume = args->GetFloat( "s_volume" );
 	refSound->parms.shakes = args->GetFloat( "s_shakes" );
+#if defined( USE_SOUND_MIXER )
+	refSound->parms.energy = args->GetFloat( "s_energy" );	//puncho - DL2 (R-DL-4): the speaker's raw reach, metres
+#endif
 
 	args->GetVector( "origin", "0 0 0", refSound->origin );
 
@@ -1116,6 +1119,20 @@ void idEntity::Restore( idRestoreGame* savefile )
 
 	savefile->ReadRenderHandle( modelDefHandle, "idEntity::modelDefHandle" );	//puncho - saves (P1-m10b)
 	savefile->ReadRefSound( refSound );
+#if defined( USE_SOUND_MIXER )
+	//puncho start - DL3r (R-DL-5): an untagged save holds no raw, so the old owner's s_energy epair is its speaker's again
+	// (as ParseSpawnArgsToRefSound reads it), once the refSound is rebound. The emitter takes it as the entity's own
+	// update would; UpdateEmitter re-resolves its channels only on a changed raw, so only the inheritors move
+	if( !savefile->TaggedRecords() )
+	{
+		refSound.parms.energy = spawnArgs.GetFloat( "s_energy" );
+		if( refSound.referenceSound != NULL && refSound.parms.energy != 0.0f )
+		{
+			refSound.referenceSound->UpdateEmitter( refSound.origin, refSound.listenerId, &refSound.parms );
+		}
+	}
+	//puncho end
+#endif
 
 	ENTITY_BIND_SCHEMA( SCHEMA_RESTORE, ( *this ) )	//puncho - schema (P1-A1a)
 

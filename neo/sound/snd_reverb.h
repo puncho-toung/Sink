@@ -44,6 +44,23 @@ struct reverbBlendRecord_t;		// R-SB4-34's table, one per probe then one per are
 struct reverbPortalOpen_t;		// open[], one per double portal (C-SB67); snd_reverb.cpp
 struct reverbFloodArea_t;		// the flood's record of one visited area and the entries it settled; snd_reverb.cpp
 struct reverbFloodOffer_t;		// an entry offered to an area, waiting in the flood's frontier; snd_reverb.cpp
+#if defined( USE_SOUND_MIXER )
+//puncho start - R3a3 (R-R3-76): the preparation's frozen input. pool is read only for GetBuiltLevels on the main thread;
+// liveZones are the zones of LIVE instances not closing (at most 6); lastLiveP and usableSlots are the hardware's;
+// zoneFailed is the pool's failure bits (NULL none); decode an SND_MIX_DECODE_*; suit the enviro suit
+//puncho - R3b3 round 3 (AXR3b3S2-3): roomPrepared and bootstrap, the hardware's two latches as this first ordinary tick
+// reads them before its TickRooms (the capture head's RSH_I_ROOM_PREPARED and RSH_I_BOOTSTRAP)
+class idSoundReverbMix;
+struct sndRoomWant_t;
+struct sndRoomPrepIn_t { unsigned int mapSerial; const idSoundReverbMix* pool; const int* liveZones; int numLiveZones; int lastLiveP;
+	int usableSlots; const unsigned char* zoneFailed; int decode; bool suit; bool roomPrepared; bool bootstrap; };
+struct reverbRoomTrack_t;		// R-R3-79: one a zone, the smoothers, the plain track and the last route; snd_reverb.cpp
+struct reverbRoomRecord_t;		// R-R3-87 (not retail): one resolved zone of the last preparation; snd_reverb.cpp
+struct reverbRoomCapture_t;		// R-R3-87 (not retail): the last preparation's own inputs, wants and send; snd_reverb.cpp
+struct sndRoomTrackOut_t;
+//puncho end
+struct reverbRoomCandidate_t;	// R3b1 (R-R3-40): one a zone, this serial's source sums; snd_reverb.cpp
+#endif
 
 class idSoundReverb
 {
@@ -56,6 +73,9 @@ public:
 	void					Update();					// W1: the arm, the lookup, the zone, the arm walk
 	void					Tick( int nowMs );			// the back end's update (R-SB4-6, R-SB4-7); SB4-Z fills it
 	void					OnCarrierReacquired();		// the back end's Init after a device restart (R-SB4-32)
+	//puncho - PB4 (AXPB2BC-3): listAcoustics' count of P's waits behind a blocked segment past 2 s, and the longest
+	int						TakeBlockedWaits() const { return takeBlockedWaits; }
+	float					TakeBlockedWaitMaxMs() const { return takeBlockedWaitMaxMs; }
 
 	// what SB4-Z and the log read. Written only by Update and the hooks; the last lookup's values stay while held
 	float					target[ REVERB_NUM_TARGETS ];	// R-SB4-13, in R-SB4-33's order
@@ -77,10 +97,226 @@ public:
 	bool					armThisUpdate;		// the last update ran the arm: the load cut's, or the deferred one
 	bool					held;				// R-SB4-9: the last update had no area (or one the bake lacks); no lookup, targets and zone kept
 
+#if defined( USE_SOUND_MIXER )
+	//puncho start - R3a3 (R-R3-75 to R-R3-88): the room tracks and their wants, main thread only. Update gives each
+	// update a serial, its snap decision and P before the emitter loop; the hardware's update tick prepares once a serial
+	int						PrepareRooms( const sndRoomPrepIn_t& in, sndRoomWant_t* wants, int capacity );	// R-R3-76
+	int						CachedRoomWants( sndRoomWant_t* wants, int capacity ) const;	// this serial's, for a fence tick
+	//puncho - R3b3 (DR-570 ruling 2): a zone's track values of this serial for its want (early, late, filter, encode)
+	bool					RoomTrackWant( int zone, sndRoomWant_t& w ) const;
+	bool					SnappedThisUpdate( int zone ) const;	// R-R3-84: the decision of the current serial
+	float					ZoneRouteEnergy( int zone ) const;		// R-R3-85: 1 for P, 10^( levelDb / 10 ); 0 unresolved
+	//puncho - R3b3 round 3 (U1, DR-574): and 1 for the last preparation's P (roomPrepP) until the next one resolves it
+	int						PhysicalZone() const;					// R-R3-77: P, the listener's area's zone; -1 none
+	//puncho - TE2: the probe the listener's place takes at L (Reverb_FirstClearProbe of P's nearest, by traces, no memo):
+	// s_acousticsShow 64's probe; -1 with no P, no world model or none seen
+	//puncho - TE2r1: AXTE2P-3: PB5's segment memo answers when it holds P and L bit for bit, else TE3's, which a trace here
+	// fills (so a still listener traces nothing): not const
+	int						ListenerProbe( const idVec3& L );
+	void					ResetRooms();			// s_restart: P -1, every track, cache and decision cleared
+	void					NoteRoomSend( int slot, int lastLiveP );	// R-R3-87: the slot after the tick (not retail)
+	bool					GetRoomTrackView( int zone, float& levelDb, float& alphaDeg, float& rho ) const;	// R-R3-88
+	void					ListRoomTracks() const;	// R-R3-87: s_listRoomTracks (not retail)
+	//puncho end
+	//puncho start - PB5: the early reflections by place (s_acousticEarlyPlace, snd_roomsend.h's SndRoomPlace_*). The source
+	// half's target for a source's probe in the sound's room, dB: 0 with the switch off, no probe, a probe of another room,
+	// or a level not valid. The listener half's extra on a room: P's, SndRoomPlace_Extra of its glided correction (Update);
+	// 0 for every other room and with the switch off. Main thread only
+	static bool				EarlyPlaceOn();
+	float					SourcePlaceDb( int room, int probe ) const;
+	float					ListenerPlaceExtra( int room ) const;
+	//puncho end
+	//puncho start - TE3: the listener's room's traced echoes (s_acousticEarlyEchoes; snd_mixer.h's SndMixEarly_Fill). The set
+	// Update last made for P's probe at the listener's point and facing, into out (its slot and incarnation the caller's);
+	// false, out untouched, for any other room, with the switch off, no probe seen or no tap inside 80 ms at his point.
+	// Main thread only
+	static bool				EarlyEchoesOn();
+	bool					ListenerEchoes( int room, sndMixEarly_t& out ) const;
+	//puncho - TE4 (TE-DESIGN D7): a sound's weight in the echoes, w = D / sqrt( r^2 + D^2 ) for a sound whose own room is room
+	// at distanceM metres from the listener, D the set's mean tap path (echoPathM); 0 for any other room, with the switch
+	// off or no set. Main thread only
+	float					ListenerEchoWeight( int room, float distanceM ) const;
+	//puncho end
+	//puncho start - R3b1 (R-R3-31, R-R3-37, R-R3-40, R-R3-41): the room sends' adapters, main thread only. A false
+	// return writes zeros; the epoch and both ids only grow (0 is never one)
+	bool					RoomLevels( int zone, float& early, float& late ) const;	// the two energy ratios
+	bool					RoomLevelFlags( int zone, bool& earlyOffset, bool& lateOffset, bool& actual ) const;	// for R5
+	bool					RoomLevelSource( int zone, float& early, float& late, int& kind, unsigned int& incarnation ) const;	//puncho - R3b2 r3: provenance
+	unsigned int			RoomSourceEpoch() const;	// up at the begin hook, the end hook or detach, OnCarrierReacquired
+	unsigned int			RoomSerial() const;			// this update's serial, for AddRoomCandidate
+	uint64					NextRoomEmitterId();
+	static uint64			NextRoomChannelId();		// process-monotonic, before any world or emitter
+	bool					AddRoomCandidate( unsigned int serial, int zone, float sourceWetPower );	// R-R3-40
+	bool					RoomCandidate( unsigned int serial, int zone, double& sumW2, int& count, bool& hasEligibleSource ) const;
+	float					RoomMaxPortalM2() const;	// Smax of the begin hook's pass; 0 none
+	float					RoomMapReach( const float listener[3] ) const;	// M in units; FLT_MAX without portal bounds
+	sndRoomPubIdentity_t*	RoomPubIdentity( int slot );	// R-R3-49: six, cleared at each epoch and at s_restart
+	bool					RoomCaptureEnabled() const;
+	sndRoomCapHead_t*		RoomCaptureHead();				// R-R3-37: NULL while the capture is off
+	sndRoomCapCand_t*		AppendRoomCaptureCandidate();	// a cleared record; NULL when off, or full (truncated)
+	sndRoomCapZone_t*		AppendRoomCaptureZone();
+	sndRoomCapPub_t*		AppendRoomCapturePublication();
+	//puncho - R3b3 round 2 (AXR3b3S-7): the snapshot's candidate and zone records so far, for the hardware's evidence
+	// (each command's candidate, each zone row's matched residual and score); NULL and 0 while the capture is off
+	const sndRoomCapCand_t*	RoomCaptureCandidates( int& count ) const;
+	sndRoomCapZone_t*		RoomCaptureZones( int& count );
+	void					ListRoomSends( int capture );	// s_listRoomSends: -1 prints, 0 or 1 sets the capture
+	//puncho end
+#endif
+
 private:
 #if defined( USE_SOUND_MIXER )
 	friend class idSoundHardware_Mixer; //puncho - C4-R: main-thread caller takes and clears the cut once.
 	bool mixerCutPending;
+	//puncho start - R3a3 (C-R3-8): one TAG_AUDIO block per map, made by the begin hook, zeroed, freed by FreeTables
+	void					AllocRoomTables( const idSoundAcoustics& bake );
+	byte*					roomTables;
+	reverbRoomTrack_t*		roomTracks;			// numRoomZones
+	const sndRoomTrackOut_t**	roomOuts;		// numRoomZones: this serial's outputs, NULL for a zone not resolved
+	int*					roomList;			// numRoomZones: the zones of a preparation, each once
+	unsigned char*			roomStoredValid;	// numRoomZones: B2's stored levels, bit 0 early, bit 1 late (the begin hook)
+	//puncho - TE7a2b (TE7-DESIGN D8): numRoomZones x SND_MIX_EARLY_NEAR_BINS: each room's M_k, partition k's energy of its
+	// stored response in roomEarly's unit (both ears over 2), decoded once a room by the begin hook on a B2 bake with echo
+	// probes; NULL on any other (UpdateListenerEchoes then cuts every bin by build 161's one g)
+	//puncho - TE7e: NULL now makes no set (SndMixEarly_Fill needs the bins; build 161's one g is gone)
+	double*					roomEarlyBins;
+	sndRoomWant_t*			roomWants;			// SND_ROOM_MAX_WANTS: the cache of roomPrepSerial
+	reverbRoomRecord_t*		roomRecords;		// not retail: SND_ROOM_MAX_RECORDS
+	reverbRoomCapture_t*	roomCapture;		// not retail
+	int						numRoomZones;		// the bake's NumZones(); 0 without the block; //puncho - PB2a: its rooms (records), not its groups
+	int						numRoomWants;
+	int						physicalZone;		// P; held in no area
+	int						roomPrepP;			//puncho - R3b3 round 3 (U1): the last preparation's P; -1 none, cut, arm
+	unsigned int			roomSerial;			// one a reaching update; 1 at the begin hook, so 0 + 1 is never a serial
+	unsigned int			roomPrepSerial;		// the serial last prepared
+	unsigned int			roomPrepCount;		// preparations on this map
+	bool					roomSnapAll;		// this serial's cut or arm
+	//puncho end
+	//puncho start - R3b1 (R-R3-31, R-R3-37, R-R3-40, R-R3-41, C-R3-15): the levels and the candidate sums in the per-map
+	// block (numRoomZones each); the epoch, the ids, Smax and the portal bounds; the capture's own opt-in block
+	void					RoomEpochEvent();			// the epoch up, the publication identities and candidates cleared
+	void					RoomLevelPass();			// the begin hook's O(Z) pass: B2's stored levels, B1's record estimate
+	void					RoomLevelStep( const sndRoomLevelIn_t& in, sndRoomLevelCache_t& cache );	// the step, captured
+	bool					RoomEligible( int zone ) const;	// this frozen serial's hasEligibleSource
+	void					RoomPrepareSends( const sndRoomPrepIn_t& in, int listed );	// B1's refresh, the capture's part
+	sndRoomLevelCache_t*	roomLevels;
+	reverbRoomCandidate_t*	roomCands;
+	unsigned int			roomEpoch;
+	unsigned int			roomCandSerial;		// the serial whose candidates are open; 0 none
+	uint64					roomEmitterIds;
+	sndRoomPortalGeometry_t	roomPortal;			// AXR3b1S-8: Smax, the bounds, unknown geometry latched
+	bool					roomCandFrozen;		// set by this serial's first preparation; no add after it
+	bool					roomCapEnabled;
+	bool					roomCapTruncated;
+	bool					roomCapStepsPending;	// AXR3b1S-6: the epoch event's level steps, kept for the next head
+	byte*					roomCapBlock;		// Mem_Alloc16 at s_listRoomSends capture 1, freed at capture 0 or the detach
+	sndRoomCapHead_t*		roomCapHead;
+	sndRoomCapCand_t*		roomCapCands;
+	sndRoomCapZone_t*		roomCapZones;
+	sndRoomCapPub_t*		roomCapPubs;
+	sndRoomCapLevelStep_t*	roomCapSteps;
+	int						roomCapCount[4];	// candidates, zones, publications, level steps
+	sndRoomPubIdentity_t	roomPubIdentity[SND_ROOM_PUB_IDENTITIES];
+	//puncho end
+	//puncho start - PB5: the listener half. placeListener.db glides (0.5 dB an update) toward the early dB of P's nearest
+	// probe the listener sees, less P's record (UpdateListenerPlace, at the end of Update); placeListener.room is the room it
+	// is of (-1 none: the next value snaps); placeListener.probe the probe (-1 none); placeListenerPrintDb the target last
+	// printed (s_acousticRoomDebug). placeSegment* is the probe's segment memo, as the take's: the same room from the same
+	// point (bit for bit) has the same answer, so a still listener traces nothing. All forgotten with the map's tables
+	void					UpdateListenerPlace( const idVec3& L, bool cut );
+	//puncho - PB5r1 (AXPB5M-1): the three as one plain record (snd_roomsend.h's SndRoomPlace_Listener*), the test's own;
+	// Update forgets it with the switch off at its top and at a cut before its held return
+	sndRoomPlaceListener_t	placeListener;
+	float					placeListenerPrintDb;
+	bool					placeWasOn;			//puncho - PB5r1 (AXPB5C-2): the switch at the last preparation
+	float					placeSegmentL[3];
+	int						placeSegmentRoom;
+	int						placeSegmentProbe;
+	//puncho end
+	//puncho start - TE3: the listener's echoes. UpdateListenerEchoes (the end of Update, after UpdateListenerPlace) makes
+	// echoSet for P and the first of P's nearest probes he sees (PB5's rule), at his point and facing; the same room, probe,
+	// point and facing (bit for bit) make nothing. echoSerial is the set's identity, up at each new room or probe (never 0).
+	// echoSegment* is the probe's segment memo, as PB5's, whose answer it takes when PB5 traced the same point. echoPrint*
+	// is the line last printed (s_acousticRoomDebug). All forgotten with the map's tables but echoSerial
+	//puncho - TE3r1: AXTE3P-1 (with AXTE3C-2, AXTE3M-2): echoSerial rises at a cut and at a jump past REVERB_ECHO_JUMP units
+	// too; ForgetEchoes drops the set (the switch off at Update's top, a cut or the switch off while held, s_restart), so no
+	// held room republishes an old point's set. echoHold is the share's hold the set was made with (a change remakes it)
+	//puncho - TE4 (D7): echoPathM is the set's D in metres (SndMixEarly_Fill's info.path), the emitters' weights' scale
+	void					UpdateListenerEchoes( const idVec3& L, bool cut );
+	void					ForgetEchoes();
+	//puncho start - TE7a3 r1: AXTE7A3-O-1 (a): under s_acousticRoomDebug 1, every edge, corner, pair and series tap of the set last
+	// made traced leg by leg at his point, REVERB_ECHO_LEG_TRACES legs an update (UpdateEchoLegs), then one line of the blocked
+	// counts by window and kind. echoLegIn holds the set's chains (filled only while the debug is on)
+	void					UpdateEchoLegs();
+	sndMixEchoIn_t			echoLegIn[SND_MIX_EARLY_TAPS];
+	float					echoLegL[3];
+	int						echoLegCount;		// the set's taps; echoLegNext reaches it when every leg is traced
+	int						echoLegWindowA;
+	int						echoLegNext;
+	int						echoLegRoom;
+	int						echoLegTraced[2][4];	// [ window A, B ][ edge, corner, pair, series ]: taps traced
+	int						echoLegBlocked[2][4];	// of them, with a leg blocked
+	int						echoLegPlayDropped[2];	//puncho - TE7d: the set's non-mirror taps play dropped by their legs, by window
+	int						echoLegPrintDropped[2];	//puncho - TE7f r0 (AXTE7E-M-1): those of the set the slice's copy was taken from
+	int						echoLegPlayNext;		//puncho - TE7d: the leg test's turn (as echoSeenNext the ring's)
+	//puncho end
+	sndMixEarly_t			echoSet;
+	int						echoRoom;			// the room echoSet was made for; -1 none
+	int						echoProbe;			// its probe; -1 none
+	unsigned int			echoSerial;
+	float					echoL[3];
+	float					echoAxis[9];
+	float					echoSegmentL[3];
+	int						echoSegmentRoom;
+	int						echoSegmentProbe;
+	//puncho - TE7b r1: AXTE7A2B-P-3: the doorway fallback's memo: the probe it took for this room and point (-1: none)
+	float					echoFallbackL[3];
+	int						echoFallbackRoom;
+	int						echoFallbackProbe;
+	//puncho - TE7f r2 (AXTE7F-P-4): the borrowed floor's memo, as the fallback's: P's nearest probes (SND_ROOM_TAKE_PROBES, 4:
+	// snd_reverb.cpp checks) for this room and point (-1: none held)
+	float					echoBorrowL[3];
+	int						echoBorrowRoom;
+	int						echoBorrowFound;
+	int						echoBorrowNearest[4];
+	int						echoPrintRoom;
+	int						echoPrintProbe;
+	float					echoPrintMs;
+	float					echoPrintCut;
+	float					echoHold;			//puncho - TE3r1 (the director's): s_acousticEarlyEchoesShare at the set
+	float					echoPathM;			//puncho - TE4: D, metres; 0 none
+	//puncho - TE5 (traps 3, 4; TE3's C-2): echoSerial no longer rises at a new probe: the taps of one plane chain keep their
+	// key across it (echoKeys, SndMixEarly_Keys; reset with the serial). echoGlideMs is the updates' smoothed interval (the
+	// line glides over it). echoSeen* are the order-1 taps' verdicts at echoSeenL (by key: SND_MIX_EARLY_SEEN, _HIDDEN, _OFF;
+	// 0 none), traced at most REVERB_ECHO_SEEN_TRACES an update from echoSeenNext on, echoSeenPending while some are left;
+	// echoSeenMode is s_acousticEarlyEchoesSeen at the set (a change remakes it); echoPrintUnseen the count last printed
+	//puncho - TE5r1: AXTE5C-1: echoSeenL is now each tap's own, echoSeenAt (a tap's ring is proved in one update, one tap an
+	// update), with echoSeenOffset its median clear offset (the surface it plays off, units behind its plane);
+	// echoPrintMoved the count of taps moved off their plane last printed
+	//puncho - TE5r2: AXTE5P-2: the verdicts (echoSeenAt, _Offset, _Verdict) now live in echoKeys, by chain, beside each
+	// chain's key: up to SND_MIX_EARLY_KEYS chains, not the last set's. AXTE5P-1: echoInfo is the fill's for the set in
+	// play (the debug line's, when a wakeup only proved a tap and left the set as it was)
+	sndMixEarlyKeys_t		echoKeys;
+	float					echoGlideMs;
+	sndMixEarlyInfo_t		echoInfo;
+	int						echoSeenNext;
+	bool					echoSeenPending;
+	bool					echoSeenMode;
+	int						echoPrintUnseen;
+	int						echoPrintMoved;
+	//puncho - TE7b (TE7-DESIGN D9): echoRest is s_acousticEarlyEchoesRest at the set (a change remakes it); echoRestSets the sets
+	// made by place on this map, echoRestBitten those of them in which the h hold took a bin, echoPrintBitten the count last
+	// printed (s_acousticRoomDebug)
+	bool					echoRest;
+	bool					echoSmooth;			//puncho - TE7b r1: AXTE7A2B-O-1: s_acousticEarlyEchoesSmooth at the set
+	bool					echoFloor;			//puncho - TE7f: s_acousticEarlyEchoesFloor at the set (a change remakes it, memo and all)
+	uint32					echoPrintFloor;		//puncho - TE7f: the floor counts last printed, packed (TE7f r1: unsigned, the lender apart)
+	int						echoPrintBorrowed;	//puncho - TE7f r1 (AXTE7F-M-4): the lender last printed
+	int						echoBorrowed;		//puncho - TE7f: the set in play's borrowed floor tap (its section index), -1 none
+	int						echoRestSets;
+	int						echoRestBitten;
+	int						echoPrintBitten;
+	//puncho end
 #endif
 	void					FreeTables();		// the one release of the per-map tables; also forgets the map
 
@@ -101,6 +337,19 @@ private:
 	bool						armPending;		// the begin hook ran; the next update of the playing world arms or refuses (section 9)
 	bool						walkPending;	// the next armed update of the playing world walks the voices (R-SB4-30)
 	bool						areaCapWarned;	// the flood's area cap has warned on this map
+	//puncho - PB2br1 (AXPB2BP-2): the take's last segment test (Reverb_TakeSegment): its room, the listener and the answer.
+	// It traces the world model alone, which a map never moves, so the same room from the same point gives the same
+	// answer; forgotten at every begin hook (room -1)
+	float						takeSegmentL[3];
+	int							takeSegmentRoom;
+	bool						takeSegmentClear;
+	//puncho start - PB4 (AXPB2BC-3): how often, on this map, P's candidate of its own group waited behind a blocked segment
+	// past REVERB_TAKE_BLOCKED_MS after the dwell (an L-shaped room, pillars: the 4 nearest probes hidden), each wait once,
+	// and the longest such wait; listAcoustics prints them. Zeroed with the map's tables
+	int							takeBlockedWaits;
+	float						takeBlockedWaitMaxMs;
+	bool						takeBlockedCounted;		// this candidate's wait is counted
+	//puncho end
 };
 
 #endif /* !__SND_REVERB_H__ */

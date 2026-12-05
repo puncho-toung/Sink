@@ -2,6 +2,9 @@
 #pragma hdrstop
 #include "Game_local.h"
 #include <float.h>
+#if defined( USE_SOUND_MIXER )
+#include "../tools/imgui/soundeditor/SoundEditor.h"	//puncho - DLE2f (R-DLE-4): the transition's forced close
+#endif
 
 int idGameLocal::GetPlayerOrigins( idVec3* origins, int maxOrigins ) const
 {
@@ -306,6 +309,16 @@ void idGameLocal::CommitMapTransition()
 	{
 		return;
 	}
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE2f (R-DLE-4): the forced close sits here, not in RunFrame: partyTransition is file-static to this
+	// translation unit, and IsMapTransitionActive() is also true during the arrival, so only the pending test at
+	// the capture boundary sees the departure; RunFrame calls this on every game tic, so a departure raised on any
+	// tic of a frame is closed (draft discarded, mode 2 and the sound bit cleared, noclip restored) before capture
+	if( ImGuiTools::SoundEditor::Instance().IsSessionOpen() )
+	{
+		SoundEditorCloseSession( true );
+	}
+#endif
 	const uint64 carryStart = Sys_Microseconds();
 	partyTransition.pending = false;
 	partyTransition.active = true;

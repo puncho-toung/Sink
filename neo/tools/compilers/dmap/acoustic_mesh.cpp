@@ -1289,6 +1289,107 @@ static int AcousticMesh_EmitEntity( acousticBuild_t& build, int entity, idList<c
 	return 0;
 }
 
+//puncho start - TE7f (TE7F-DESIGN 1)
+/*
+============
+AcousticMesh_PlaceStatic
+
+TE7f (TE7F-DESIGN 1): after (c) emitted the entity, a `static brushes` or `static collision` entity still in (it kept a
+triangle) gets its MSH_STATICS record: the .cm model's name (model, else name, else CollisionModelForMapEntity's own),
+where the game spawns it (origin plus the origin brush's offset for brushes; a model static has none), its spawn axis
+with each row taken to unit length (a row off unit length, or two rows not square, is a scale or skew the collision
+manager cannot apply: SND_STATIC_SCALED, which play skips), and the box of its triangles [firstTri, end) taken into its
+own space and placed back (idBounds::FromTransformedBounds, as play places the .cm model's box). A static with a float
+that is not finite is left out with a warning. Static triangles and inlined statics are counted only.
+============
+*/
+static void AcousticMesh_PlaceStatic( acousticBuild_t& build, int entity, int firstTri )
+{
+	acousticMesh_t& mesh = build.mesh;
+	const int reason = build.verdicts[entity].reason;
+	if( reason == AR_STATIC_TRIANGLES )
+	{
+		mesh.numStaticTriangles++;
+		return;
+	}
+	if( reason == AR_INLINED )
+	{
+		mesh.numInlined++;
+		return;
+	}
+	if( ( reason != AR_STATIC_BRUSHES && reason != AR_STATIC_COLLISION ) || mesh.tris.Num() <= firstTri )
+	{
+		return;
+	}
+
+	const idDict& epairs = mesh.mapFile->GetEntity( entity )->epairs;
+	acousticStaticPlace_t place;
+	place.name = epairs.GetString( "model" );
+	if( place.name.IsEmpty() )
+	{
+		place.name = epairs.GetString( "name" );
+	}
+	if( place.name.IsEmpty() )
+	{
+		place.name = "unnamed inline model";
+	}
+	place.kind = ( reason == AR_STATIC_BRUSHES ) ? SND_STATIC_BRUSHES : SND_STATIC_COLLISION;
+	place.flags = 0;
+
+	idMat3 axis;
+	idVec3 origin, pivot;
+	AcousticMesh_EntityTransform( entity, axis, origin, pivot );
+	if( reason != AR_STATIC_BRUSHES )
+	{
+		pivot.Zero();	// a model static: the game adds no origin brush offset (it has no brush)
+	}
+	place.origin = origin + pivot;
+	for( int r = 0; r < 3; r++ )
+	{
+		const float length = axis[r].Length();
+		if( !( length > 0.0f ) )
+		{
+			AcousticMesh_Warn( build, "entity %i '%s': its axis has a zero row; not recorded for play", entity, place.name.c_str() );
+			return;
+		}
+		place.flags |= ( idMath::Fabs( length - 1.0f ) > 1e-3f ) ? SND_STATIC_SCALED : 0;
+		place.axis[r] = axis[r] / length;
+	}
+	for( int r = 0; r < 3; r++ )
+	{
+		place.flags |= ( idMath::Fabs( place.axis[r] * place.axis[( r + 1 ) % 3] ) > 1e-3f ) ? SND_STATIC_SCALED : 0;
+	}
+
+	// w = m * axis + origin (idLib's row vector), so for a rotation m's component r is row r . ( w - origin )
+	idBounds own;
+	own.Clear();
+	for( int t = firstTri; t < mesh.tris.Num(); t++ )
+	{
+		for( int k = 0; k < 3; k++ )
+		{
+			const idVec3 d = mesh.verts[mesh.tris[t].v[k]] - place.origin;
+			own.AddPoint( idVec3( place.axis[0] * d, place.axis[1] * d, place.axis[2] * d ) );
+		}
+	}
+	place.bounds.FromTransformedBounds( own, place.origin, place.axis );
+
+	const float* floats[3] = { place.origin.ToFloatPtr(), place.axis.ToFloatPtr(), place.bounds[0].ToFloatPtr() };
+	const int counts[3] = { 3, 9, 6 };
+	for( int f = 0; f < 3; f++ )
+	{
+		for( int i = 0; i < counts[f]; i++ )
+		{
+			if( IEEE_FLT_IS_NAN( floats[f][i] ) || IEEE_FLT_IS_INF( floats[f][i] ) )
+			{
+				AcousticMesh_Warn( build, "entity %i '%s': its place is not finite; not recorded for play", entity, place.name.c_str() );
+				return;
+			}
+		}
+	}
+	mesh.staticPlaces.Append( place );
+}
+//puncho end
+
 /*
 ============
 AcousticMesh_Check
@@ -2390,6 +2491,9 @@ bool AcousticStageA()
 	mesh.brushPlanes.SetGranularity( 1024 );
 	mesh.brushes.SetGranularity( 256 );
 	mesh.statics.SetGranularity( 256 );		//puncho - SB1b-P; staticTris doubles: AcousticReserveOne
+	mesh.staticPlaces.SetGranularity( 256 );	//puncho - TE7f
+	mesh.numStaticTriangles = 0;
+	mesh.numInlined = 0;
 	build.numWarnings = 0;
 	build.numKeyOut = 0;
 	build.materialOverflow = false;
@@ -2446,7 +2550,9 @@ bool AcousticStageA()
 	idList<const uBrush_t*> byPrimitive;
 	for( int e = 0; e < numEntities; e++ )
 	{
+		const int firstTri = mesh.tris.Num();	//puncho - TE7f: its triangles, for its place
 		build.verdicts[e].numTris = AcousticMesh_EmitEntity( build, e, byPrimitive );
+		AcousticMesh_PlaceStatic( build, e, firstTri );
 	}
 	if( build.materialOverflow )
 	{

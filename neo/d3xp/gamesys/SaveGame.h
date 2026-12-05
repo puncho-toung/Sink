@@ -135,6 +135,11 @@ private:
 
 	idList<const idClass*>	objects;
 	int						version;
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL3r (R-DL-5): version is the wire's decoded base (BuildVersion.h); the raw wire and its records' layout
+	int						wire;
+	bool					taggedRecords;
+#endif
 
 	idStreamTrace* 			streamTrace;	//puncho - stream-trace (P1-A1c): NULL unless the checker armed this save
 	//puncho start - P2b.1.10k: always between the stream and its file, and under an armed trace's own counter: the
@@ -220,6 +225,13 @@ public:
 	{
 		return version;
 	}
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL3r (R-DL-5): whether the records carry DL's raws (a tagged wire); GetBuildNumber is the decoded base
+	bool					TaggedRecords() const
+	{
+		return taggedRecords;
+	}
+#endif
 
 	//puncho start - stream-trace (P1-A1c, K1): the restore driver's pseudo-scopes (<program>, <events>)
 	void					BeginTraceScope( const char* name );
@@ -232,6 +244,10 @@ private:
 	idList<idClass*, TAG_SAVEGAMES>		objects;
 	int						version;
 	int						stringTableOffset;
+#if defined( USE_SOUND_MIXER )
+	int						wire;				//puncho - DL3r (R-DL-5): as idSaveGame's
+	bool					taggedRecords;
+#endif
 
 	idStreamTrace* 			streamTrace;	//puncho - stream-trace (P1-A1c): NULL unless the checker armed this restore
 

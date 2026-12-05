@@ -36,6 +36,14 @@ If you have questions concerning this license or the applicable additional terms
 extern idCVar com_concurrencyStats; //puncho - P0
 #include "../idlib/MapInline.h"	//puncho - P2b.1.10b: dmap's inline rule, shared
 
+#if defined( USE_SOUND_MIXER )
+#include "../tools/imgui/soundeditor/SoundEditor.h"	// puncho - DLE2e (R-DLE-4): the map teardown's forced close
+//puncho - DLE r5 (AXDLEB-4): idlib's record of the file one parse read (Lexer.cpp), declared where it is used: idlib is
+// built without USE_SOUND_MIXER and exports it with no header change
+void	Lexer_ArmSourceRecord();
+bool	Lexer_TakeSourceRecord( idStr& path, int& length, unsigned int& crc );
+#endif
+
 #ifdef GAME_DLL
 
 	idSys* 						sys = NULL;
@@ -516,6 +524,28 @@ the session may have written some data to the file already
 */
 bool idGameLocal::SaveGame( idFile* f, idFile* strings, int& storeBytes, int& objectBytes )
 {
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE r5 (AXDLEBR3-3): the shared serializer's own edited-world guard (DR-611), before the world store commits
+	// or a byte is written: once Save Map published a speaker in this map load, no entry serializes this world (the save,
+	// testSave, testSaveRoundTrip and the trace commands alike); the caller sees the refusal and loads nothing
+	if( ImGuiTools::SoundEditor::Instance().MapEdited() )
+	{
+		storeBytes = 0;
+		objectBytes = 0;
+		Warning( "the save was refused: the map was edited: reload it before saving the game" );
+		return false;
+	}
+	//puncho - DLE r6 (AXDLEBR4-8): the same refusal for an unsaved draft, before the world store commits or a byte is
+	// written: a diagnostic save would snapshot the draft and a round trip's load would make the placed speaker
+	// persistent; a held gameplay save reaches this entry only at its replay, when the draft is already resolved
+	if( ImGuiTools::SoundEditor::Instance().IsDirty() )
+	{
+		storeBytes = 0;
+		objectBytes = 0;
+		Warning( "the save was refused: the sound editor has unsaved edits" );
+		return false;
+	}
+#endif
 	// The save commits the current map's record first; that commit leaves corpses over the cap out of the record and
 	// never deletes them from the game being saved.
 	worldStore.PrepareSave();
@@ -533,7 +563,13 @@ bool idGameLocal::SaveGame( idFile* f, idFile* strings, int& storeBytes, int& ob
 		}
 	}
 
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL3g (R-DL-5): the stream's version is the wire the details carry (BuildVersion.h's one switch): untagged
+	// BUILD_NUMBER until DL3r's codecs, then tagged, writes and reads together
+	idSaveGame savegame( f, strings, CurrentSaveWire() );
+#else
 	idSaveGame savegame( f, strings, BUILD_NUMBER );
+#endif
 
 	if( g_flushSave.GetBool() == true )
 	{
@@ -793,7 +829,12 @@ void idGameLocal::GetSaveGameDetails( idSaveGameDetails& gameDetails )
 	gameDetails.descriptors.SetInt( SAVEGAME_DETAIL_FIELD_EXPANSION, expansionType );
 	gameDetails.descriptors.Set( SAVEGAME_DETAIL_FIELD_MAP, mapPrettyName );
 	gameDetails.descriptors.Set( SAVEGAME_DETAIL_FIELD_MAP_LOCATE, locationStr );
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL3g (R-DL-5): the stream's own wire, which every gate decodes and Common hands to the restore
+	gameDetails.descriptors.SetInt( SAVEGAME_DETAIL_FIELD_SAVE_VERSION, CurrentSaveWire() );
+#else
 	gameDetails.descriptors.SetInt( SAVEGAME_DETAIL_FIELD_SAVE_VERSION, BUILD_NUMBER );
+#endif
 	gameDetails.descriptors.SetInt( SAVEGAME_DETAIL_FIELD_DIFFICULTY, g_skill.GetInteger() );
 	gameDetails.descriptors.SetInt( SAVEGAME_DETAIL_FIELD_PLAYTIME, playTime );
 	//puncho - MP-A5 (K44): the mod list in order and, per layer, the decl name counts and digests; the load check refuses a
@@ -1035,6 +1076,10 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 {
 	common->LoadPhase( LOAD_MAP_PARSE );
 	bool sameMap = ( mapFile && idStr::Icmp( mapFileName, mapName ) == 0 );
+#if defined( USE_SOUND_MIXER )
+	bool parsedMap = false;	//puncho - DLE r4 (AXDLEB-4): the sound editor's identity is taken from a parse
+	ImGuiTools::dleParsedSource_t parsedSource;	//puncho - DLE r5 (AXDLEB-4): what that parse read, from its lexer
+#endif
 
 	// clear the sound system
 	gameSoundWorld->ClearAllSoundEmitters();
@@ -1054,16 +1099,34 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 			delete mapFile;
 		}
 		mapFile = new( TAG_GAME ) idMapFile;
+#if defined( USE_SOUND_MIXER )
+		Lexer_ArmSourceRecord();	//puncho - DLE r5 (AXDLEB-4): the parse's lexer records the file it reads
+#endif
 		//puncho - MP-A5 (K41): only multiplayer's content check reads the per-layer entity CRCs
 		if( !mapFile->Parse( idStr( mapName ) + ".map", false, false, false, -1, common->IsMultiplayer() ) )
 		{
+#if defined( USE_SOUND_MIXER )
+			Lexer_TakeSourceRecord( parsedSource.path, parsedSource.length, parsedSource.crc );	//puncho - DLE r5: disarmed
+#endif
 			delete mapFile;
 			mapFile = NULL;
 			Error( "Couldn't load %s", mapName );
 		}
+#if defined( USE_SOUND_MIXER )
+		//puncho - DLE r5 (AXDLEB-4): the handle path, length and buffer CRC32 of exactly the bytes this parse read
+		parsedSource.valid = Lexer_TakeSourceRecord( parsedSource.path, parsedSource.length, parsedSource.crc );
+#endif
 		mapLandmarks.ReadMapData( mapFile );	//puncho - P2b.1.1b: the tables come with each parse of the map
+#if defined( USE_SOUND_MIXER )
+		parsedMap = true;
+#endif
 	}
 	mapFileName = mapFile->GetName();
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE r4 (AXDLEB-4): the sound editor keeps the physical file and the content this parse read (an editor's
+	// reparse through GetLevelMap never replaces them), so Save Map writes only into the file the world was built from
+	ImGuiTools::SoundEditor::Instance().RecordLevelSource( parsedMap, parsedSource );	//puncho - DLE r5: the parse's record
+#endif
 	ReadAISquads();	//puncho - ai-avoidance (WP-A7): before the monsters spawn and look their squad up
 
 	// map-only helpers (idDeclEntityDef::IsMapOnlyClass) lose their primitives; the geometry CRC was taken at parse
@@ -1245,6 +1308,19 @@ idGameLocal::LocalMapRestart
 void idGameLocal::LocalMapRestart()
 {
 	GameVerify_MapShutdown(); //puncho - P0: a restart also discards the scenario's bound map
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE2g (R-DLE-4): a local restart retires the old world exactly like a map teardown: the
+	// generation advances whether or not a session is open, and a live one is force-closed (draft discarded,
+	// mode 2 and the sound bit cleared, noclip restored) before the world store commits the current map
+	//puncho - DLE r2 (AXDLEB-6): the forced close first, while the outgoing epoch still resolves the speaker it rolls
+	// back; then the world retires (its held saves and queued command go) before anything can reuse it
+	if( ImGuiTools::SoundEditor::Instance().IsSessionOpen() )
+	{
+		SoundEditorCloseSession( true );
+	}
+	//puncho - DLE r3 (AXDLEB-9): a restart keeps the in-memory map, so a saved speaker's pending record stays (false)
+	ImGuiTools::SoundEditor::Instance().AdvanceWorldGeneration( false );
+#endif
 	worldStore.CommitCurrentMap();
 	int i;	//puncho - identity (P1-A2)
 
@@ -1599,6 +1675,23 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	idEntity* ent;
 	idDict si;
 
+#if defined( USE_SOUND_MIXER )
+	//puncho start - DL3g (R-DL-5): the direct loader's gate, before anything is torn down or read: the raw wire must
+	// decode to a base this build accepts (BuildVersion.h; no mixer tag until DL3r's codecs). The restore reads the
+	// records by the raw wire; gameplay compares the decoded base
+	int saveBase;
+	const saveWireClass_t wireClass = SaveWire_Classify( saveGameVersion, saveBase );
+	if( !SaveWire_Accepted( wireClass ) )
+	{
+		Warning( "InitFromSaveGame: save version %d (0x%08x) is %s and is refused", saveGameVersion,
+				 ( unsigned int )saveGameVersion, SaveWire_ClassName( wireClass ) );
+		return false;
+	}
+	const int saveWire = saveGameVersion;
+	saveGameVersion = saveBase;
+	//puncho end
+#endif
+
 	if( mapFileName.Length() )
 	{
 		MapShutdown();
@@ -1625,7 +1718,11 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	idFile_SaveGamePipelined* pipelineFile = pipeline.file;
 	//puncho end
 	pipelineFile->OpenForReading( saveGameFile );
+#if defined( USE_SOUND_MIXER )
+	idRestoreGame savegame( pipelineFile, stringTableFile, saveWire );	//puncho - DL3g (R-DL-5): the raw wire
+#else
 	idRestoreGame savegame( pipelineFile, stringTableFile, saveGameVersion );
+#endif
 
 	// Create the list of all objects in the game
 	savegame.CreateObjects();
@@ -1991,6 +2088,20 @@ idGameLocal::MapShutdown
 void idGameLocal::MapShutdown()
 {
 	GameVerify_MapShutdown(); //puncho - P0: map changes cannot continue a started scenario
+
+#if defined( USE_SOUND_MIXER )
+	// puncho - DLE2e (R-DLE-4): every map teardown retires the old world: the generation advances whether or
+	// not a session is open, and a live one is force-closed (draft discarded, mode 2 and the sound bit cleared,
+	// noclip restored) before the transition carry commits
+	//puncho - DLE r2 (AXDLEB-6): the forced close first, while the outgoing epoch still resolves the speaker it rolls
+	// back (an accepted load takes this path too); then the world retires before anything can reuse it
+	if( ImGuiTools::SoundEditor::Instance().IsSessionOpen() )
+	{
+		SoundEditorCloseSession( true );
+	}
+	//puncho - DLE r3 (AXDLEB-9): a teardown: the next load reads the file again, so a pending record is released (true)
+	ImGuiTools::SoundEditor::Instance().AdvanceWorldGeneration( true );
+#endif
 	//puncho - transitions (stage 3 review): host and clients carry their speakers' emitters here, at the pre-delete
 	// boundary of an accepted transition load; the host no longer detaches them at commit, where a refused change left
 	// them playing ownerless
@@ -3110,6 +3221,15 @@ void idGameLocal::RunFrame( idUserCmdMgr& cmdMgr, gameReturn_t& ret )
 			//puncho start - camera-relative WP-CRV: walkTics moves the player here, before the PVS and the think loop
 			GameVerify_BeginTic();
 			//puncho end
+#if defined( USE_SOUND_MIXER )
+			//puncho - DLE r2 (AXDLEB-1): the sound editor's queued command, on the first tic of each rendered frame: the
+			// open session forces this tic onto the main thread before sound Render; CommitMapTransition still checks a
+			// departure on every tic, outside this latch
+			if( com_editors & EDITOR_SOUND )
+			{
+				ImGuiTools::SoundEditor::Instance().RunTic();
+			}
+#endif
 
 			// create a merged pvs for all players
 			SetupPlayerPVS();
@@ -4059,11 +4179,21 @@ idMapFile* idGameLocal::GetLevelMap()
 	}
 
 	mapFile = new( TAG_GAME ) idMapFile;
+#if defined( USE_SOUND_MIXER )
+	Lexer_ArmSourceRecord();	//puncho - DLE r5 (AXDLEB-4): this reparse's lexer records the file it reads
+#endif
 	if( !mapFile->Parse( mapFileName ) )
 	{
 		delete mapFile;
 		mapFile = NULL;
 	}
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE r4 (AXDLEB-4): an editor's reparse: the running world's source identity stays the gameplay parse's
+	//puncho - DLE r5 (AXDLEB-4): its own record is kept for a later load that reuses this object
+	ImGuiTools::dleParsedSource_t reparsed;
+	reparsed.valid = Lexer_TakeSourceRecord( reparsed.path, reparsed.length, reparsed.crc ) && mapFile != NULL;
+	ImGuiTools::SoundEditor::Instance().NoteLevelReparse( reparsed );
+#endif
 
 	return mapFile;
 }
@@ -4304,7 +4434,16 @@ void idGameLocal::RunDebugInfo()
 
 	if( g_editEntityMode.GetBool() )
 	{
-		editEntities->DisplayEntities();
+#if defined( USE_SOUND_MIXER )
+		//puncho - DLE2h (R-DLE-2): the legacy mode-2 walk resolves every speaker's shader and resets light cvars,
+		// so while a sound session is open it is skipped; the panel's own display stands instead
+		if( !ImGuiTools::SoundEditor::Instance().IsSessionOpen() )
+		{
+#endif
+			editEntities->DisplayEntities();
+#if defined( USE_SOUND_MIXER )
+		}
+#endif
 	}
 
 	if( g_showCollisionWorld.GetBool() )
@@ -5044,6 +5183,15 @@ void idGameLocal::UnregisterEntity( idEntity* ent )
 	// D32: the light editor holds a raw pointer to the selected light; outside the editEntities
 	// test because editEntities can already be gone (MapClear, LocalMapRestart never recreates it)
 	ImGuiTools::LightEditorEntityRemoved( ent );
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE2h (R-DLE-2): the sound editor's removal hook; a no-op while nothing is selected
+	//puncho - DLE r2 (AXDLEB-12, -22): the generation and packed spawn id while the slot still holds this entity (the
+	// base destructor no longer knows its type); a closed editor costs one bit test
+	if( ( com_editors & EDITOR_SOUND ) && ent->entityNumber >= 0 && ent->entityNumber < MAX_GENTITIES && entities[ ent->entityNumber ] == ent )
+	{
+		ImGuiTools::SoundEditor::Instance().OnSpeakerRemoved( ImGuiTools::SoundEditor::Instance().WorldGeneration(), GetSpawnId( ent ) );
+	}
+#endif
 
 	if( editEntities )
 	{

@@ -200,8 +200,21 @@ public:
 	}
 	int		GetSaveVersion() const
 	{
+#if defined( USE_SOUND_MIXER )
+		//puncho - DL3g (R-DL-5): the wire's base, or SAVE_WIRE_REFUSED (above BUILD_NUMBER) for one this build refuses
+		// (BuildVersion.h): both session gates and the three menu views compare it with BUILD_NUMBER as before
+		return SaveWire_Base( descriptors.GetInt( SAVEGAME_DETAIL_FIELD_SAVE_VERSION, 0 ) );
+#else
+		return descriptors.GetInt( SAVEGAME_DETAIL_FIELD_SAVE_VERSION, 0 );
+#endif
+	}
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL3g (R-DL-5): the raw wire as saved, which Common hands to the restore to decode again
+	int		GetSaveWire() const
+	{
 		return descriptors.GetInt( SAVEGAME_DETAIL_FIELD_SAVE_VERSION, 0 );
 	}
+#endif
 
 public:
 	idDict				descriptors;						// [in] Descriptors available to be shown on the save/load screen.  Each game can define their own, e.g. Difficulty, level, map, score, time.

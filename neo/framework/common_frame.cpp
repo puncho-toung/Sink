@@ -34,6 +34,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "Common_local.h"
 #include "Prefetch.h"
 #include "../renderer/Image.h"
+#if defined( USE_SOUND_MIXER )
+#include "../tools/imgui/soundeditor/SoundEditor.h"	//puncho - DLE r3 (AXDLEBR-5, -8): the sound editor's frame boundary
+#endif
 
 // RB begin
 #if defined(USE_DOOMCLASSIC)
@@ -458,6 +461,14 @@ int idGameThread::Run()
 	return 0;
 }
 
+#if defined( USE_SOUND_MIXER )
+//puncho - DLE r2 (AXDLEB-18): the frame's threading decision, taken once before the swap and kept through the game
+// run and the second buffer stage: a departure's forced close can clear the last editor bit inside the serial tic,
+// and a second decision read then would skip FinishCommandBuffers and submit NULL; an editor bit set between the
+// swap and the run still makes the run serial, as before
+static bool frameRunsSerial = true;
+#endif
+
 /*
 ===============
 idGameThread::RunGameAndDraw
@@ -481,7 +492,12 @@ gameReturn_t idGameThread::RunGameAndDraw( int numGameFrames_, idUserCmdMgr& use
 
 	// start the thread going
 	// foresthale 2014-05-12: also check com_editors as many of them are not particularly thread-safe (editLights for example)
+#if defined( USE_SOUND_MIXER )
+	frameRunsSerial = frameRunsSerial || com_editors != 0;
+	if( frameRunsSerial )
+#else
 	if( !com_smp.GetBool() || com_editors != 0 )
+#endif
 	{
 		// run it in the main thread so PIX profiling catches everything
 		Run();
@@ -861,6 +877,12 @@ extern idCVar com_forceGenericSIMD;
 extern idCVar com_pause;
 extern idCVar com_activeApp;
 
+#if defined( USE_SOUND_MIXER )
+//puncho - DLE r3 (AXDLEBR-8): the held saves' replay at the frame boundary; its body is Common_load.cpp's, beside the
+// save entry it calls
+void DleRunPostedSaves();
+#endif
+
 /*
 =================
 idCommonLocal::Frame
@@ -900,6 +922,14 @@ void idCommonLocal::Frame()
 		WriteConfiguration();
 
 		eventLoop->RunEventLoop();
+
+#if defined( USE_SOUND_MIXER )
+		//puncho - DLE r3 (AXDLEBR-5, -8): the sound editor's main-thread boundary, after this frame's events and console
+		// commands and before its game tic: a focus loss drops the panel's queued input and gives the panel its cursor
+		// back, and a held save the editor released runs here (one a frame), never through the command buffer
+		ImGuiTools::SoundEditor::Instance().ObserveFocus( com_activeApp.GetBool() );
+		DleRunPostedSaves();
+#endif
 
 		//puncho - P0: console commands have run; capture once for this frame's sites
 		const bool concurrencyStats = com_concurrencyStats.GetBool();
@@ -982,7 +1012,12 @@ void idCommonLocal::Frame()
 		const emptyCommand_t* renderCommands = NULL;
 
 		// foresthale 2014-05-12: also check com_editors as many of them are not particularly thread-safe (editLights for example)
+#if defined( USE_SOUND_MIXER )
+		frameRunsSerial = !com_smp.GetBool() || com_editors != 0;
+		if( !frameRunsSerial )
+#else
 		if( com_smp.GetBool() && com_editors == 0 )
+#endif
 		{
 			renderCommands = renderSystem->SwapCommandBuffers( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
 		}
@@ -1262,7 +1297,11 @@ void idCommonLocal::Frame()
 		frameTiming.startRenderTime = Sys_Microseconds();
 
 		// foresthale 2014-05-12: also check com_editors as many of them are not particularly thread-safe (editLights for example)
+#if defined( USE_SOUND_MIXER )
+		if( frameRunsSerial )
+#else
 		if( !com_smp.GetBool() || com_editors != 0 )
+#endif
 		{
 			// in non-smp mode, run the commands we just generated, instead of
 			// frame-delayed ones from a background thread
@@ -1406,6 +1445,12 @@ void idCommonLocal::Frame()
 		// kill loading gui
 		delete loadGUI;
 		loadGUI = NULL;
+
+		//puncho - DLE6r2 (AXR2M-R1-2): an error that unwound a load (a damaged save among them) skips the frame's own
+		// clear of the load's file pointers after ExecuteMapChange; they would point at the dead load's files, and the next
+		// map or New Game would read them as a save to restore
+		mapSpawnData.savegameFile = NULL;
+		mapSpawnData.stringTableFile = NULL;
 
 		// drop back to main menu
 		LeaveGame();

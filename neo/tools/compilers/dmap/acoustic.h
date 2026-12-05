@@ -81,6 +81,18 @@ struct acousticEntity_t
 	uint32					crc;
 };																		// 56 B
 
+//puncho - TE7f (TE7F-DESIGN 1): one `static brushes` or `static collision` entity in the mesh, map order, as MSH_STATICS
+// records it for play (snd_acousticfile.h's sndMeshStatic_t)
+struct acousticStaticPlace_t
+{
+	idStr					name;		// the .cm model's: model, else name (CollisionModelForMapEntity's)
+	idVec3					origin;		// the origin key plus the origin brush's offset: where the game spawns it
+	idMat3					axis;		// the spawn axis, each row taken to unit length
+	idBounds				bounds;		// its kept triangles taken into its own space, that box placed: world
+	uint32					kind;		// SND_STATIC_BRUSHES, SND_STATIC_COLLISION
+	uint32					flags;		// SND_STATIC_SCALED
+};
+
 struct acousticMeshSettings_t
 {
 	int32					sealDoorways;
@@ -101,6 +113,10 @@ struct acousticMesh_t
 	idList<acousticBrush_t>		brushes;		// one per brush of a `static brushes` entity
 	idList<acousticStaticTri_t>	staticTris;		// SB1b-P rule 6: every triangle of statics' records, before the cull
 	idList<acousticStatic_t>	statics;		// one per such static, map order; never written to a file
+	//puncho - TE7f (TE7F-DESIGN 1): MSH_STATICS' records, map order, and the statics in the mesh it cannot record
+	idList<acousticStaticPlace_t>	staticPlaces;
+	int32						numStaticTriangles;	// `static triangles`: no collision model play could place
+	int32						numInlined;			// drawn into the world; their clip model is their own, not model 0's
 	uint32 entityKeysCRC, materialHash;			// header fields (K-SB4)
 	uint32 scriptCRC;							// separate value, never folded in
 	int32						numAreas;		// uEntities[0].numAreas
@@ -224,6 +240,13 @@ uint64	SndHash64End( MD5_CTX& ctx );
 // then rays clamped to [32, 1048576] and rounded up to a multiple of 32, the ceiling to [1, 256], the duration to
 // [0.1, 4.0] s
 void	SndResolveStageB( sndSettings_t& settings, bool fast, int32 rawRays, int32 rawBounces, float rawDuration );
+//puncho - PB1: MSH_SETTINGS.rawRooms resolved, the one reader of worldspawn acoustic_rooms for the bake: 1 rooms by
+// rays (absent, or the key non-zero), 0 one room a zone (the key's 0, written -1)
+int		SndResolveRooms( int32 rawRooms );
+//puncho - PB4 (D9): the .sndbake inputHash with the resolved room limits (SndResolveRoomLimits, snd_acousticfile.h):
+// SndBakeInputHash itself when they are the defaults, else the limits' bytes hashed after it; the bake, its skip and Stage
+// A's old-bake test all call it
+uint64	SndBakeInputHashRooms( uint64 meshHash, const sndSettings_t& settings, const sndRoomLimits_t& limits );
 
 //puncho - SB1b-P: shared readers of a file in memory. SndFile_PayloadCRC: CRC32 over the whole buffer with the four
 // bytes of payloadCRC taken as 0; length >= SND_HEADER_SIZE. SndFile_FindSection: the directory entry with that id

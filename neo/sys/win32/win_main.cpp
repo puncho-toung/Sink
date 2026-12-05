@@ -944,6 +944,45 @@ typedef HRESULT( WINAPI* SHGetKnownFolderPath_t )( const GUID& rfid, DWORD dwFla
 // around this problem.
 const GUID FOLDERID_SavedGames_IdTech5 = { 0x4c5c32ff, 0xbb9d, 0x43b0, { 0xb5, 0xb4, 0x2d, 0x72, 0xe5, 0x4e, 0xaa, 0xa4 } };
 
+#if defined( USE_SOUND_MIXER )
+//puncho start - DLE r5 (AXDLEBR3-1): the default save root in the one encoding the exact-path calls take, UTF-8. The bytes
+// Sys_DefaultSavePath returns are the CRT's wcstombs of the known folder (each UTF-16 unit up to U+00FF one byte, else the
+// ANSI Documents fallback), which fs_savepath and every other engine open under the root keep using; read as UTF-8 they
+// name another folder (a folder Jo + U+00C3 U+00A9 is read as Jo + U+00E9) or none. The same folder is converted once more
+// here, from the same UTF-16 answer, and kept with the bytes it stands for
+static char dleSavePathBytes[ MAX_PATH ];
+static char dleSavePathUTF8[ MAX_OSPATH ];
+#if !defined( WC_ERR_INVALID_CHARS )
+	#define WC_ERR_INVALID_CHARS	0x00000080	// winnls.h's, declared only from WINVER 0x0600 (every Windows this runs on)
+#endif
+
+// the UTF-8 form of 'folder' followed by 'below'; "" when it has none or does not fit
+static void DleKeepSavePath( const wchar_t* folder, const char* below )
+{
+	dleSavePathUTF8[ 0 ] = '\0';
+	const int bytes = WideCharToMultiByte( CP_UTF8, WC_ERR_INVALID_CHARS, folder, -1, dleSavePathUTF8, sizeof( dleSavePathUTF8 ),
+										   NULL, NULL );
+	if( bytes <= 0 || bytes - 1 + strlen( below ) >= sizeof( dleSavePathUTF8 ) )
+	{
+		dleSavePathUTF8[ 0 ] = '\0';
+		return;
+	}
+	strcat( dleSavePathUTF8, below );
+}
+
+// the UTF-8 form of the default save root for exactly the bytes Sys_DefaultSavePath last returned, NULL for any other
+// bytes (a root the user set is the engine's own encoding already), "" when that folder has no UTF-8 form
+const char* Sys_DefaultSavePathExact( const char* bytes )
+{
+	if( bytes == NULL || dleSavePathBytes[ 0 ] == '\0' || idStr::Cmp( bytes, dleSavePathBytes ) != 0 )
+	{
+		return NULL;
+	}
+	return dleSavePathUTF8;
+}
+//puncho end
+#endif
+
 /*
 ==============
 Sys_DefaultSavePath
@@ -953,6 +992,10 @@ const char* Sys_DefaultSavePath()
 {
 	static char savePath[ MAX_PATH ];
 	memset( savePath, 0, MAX_PATH );
+#if defined( USE_SOUND_MIXER )
+	dleSavePathBytes[ 0 ] = '\0';	//puncho - DLE r5 (AXDLEBR3-1)
+	dleSavePathUTF8[ 0 ] = '\0';
+#endif
 
 	HMODULE hShell = LoadLibrary( "shell32.dll" );
 	if( hShell )
@@ -974,6 +1017,13 @@ const char* Sys_DefaultSavePath()
 				{
 					savePath[0] = 0;
 				}
+#if defined( USE_SOUND_MIXER )
+				//puncho - DLE r5 (AXDLEBR3-1): the folder those bytes name, from the same UTF-16 path
+				if( savePath[0] != 0 )
+				{
+					DleKeepSavePath( path, "" );
+				}
+#endif
 				CoTaskMemFree( path );
 			}
 		}
@@ -990,9 +1040,32 @@ const char* Sys_DefaultSavePath()
 #endif
 		// RB end
 		strcat( savePath, "\\My Games" );
+#if defined( USE_SOUND_MIXER )
+		//puncho - DLE r5 (AXDLEBR3-1): the wide fallback: the same Documents folder from its UTF-16 call
+		wchar_t documents[ MAX_PATH ];
+		if( SUCCEEDED( SHGetFolderPathW( NULL, CSIDL_PERSONAL | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, documents ) ) )
+		{
+			DleKeepSavePath( documents, "\\My Games" );
+		}
+#endif
 	}
 
 	strcat( savePath, SAVE_PATH );
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE r5 (AXDLEBR3-1): the UTF-8 form ends as the bytes do, and is kept for exactly those bytes
+	if( dleSavePathUTF8[ 0 ] != '\0' )
+	{
+		if( strlen( dleSavePathUTF8 ) + strlen( SAVE_PATH ) < sizeof( dleSavePathUTF8 ) )
+		{
+			strcat( dleSavePathUTF8, SAVE_PATH );
+		}
+		else
+		{
+			dleSavePathUTF8[ 0 ] = '\0';
+		}
+	}
+	idStr::Copynz( dleSavePathBytes, savePath, sizeof( dleSavePathBytes ) );
+#endif
 
 	return savePath;
 }

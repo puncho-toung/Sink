@@ -33,7 +33,14 @@ If you have questions concerning this license or the applicable additional terms
 #include "../snd_local.h"
 #include "../snd_acousticfile.h"
 #include "../snd_acoustics.h"
+#include "../snd_roomroute.h"	//puncho - R3a3 (R-R3-83): SndRoomSend_After
+#include "../snd_occlusion.h"	//puncho - R3b3 (R-R3-50): RoomPrepareNeighbours
 #include <xmmintrin.h>
+//puncho - R2c r4 (DR-526): a thread clock for the take on Windows on x86 (QueryThreadCycleTime counts the thread's
+// cycles of the time-stamp counter); elsewhere none, and the room line prints no thread time
+#if defined( _WIN32 ) && defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_IX86 ) )
+	#define MIXER_THREAD_CLOCK
+#endif
 
 idCVar s_showLevelMeter( "s_showLevelMeter", "0", CVAR_BOOL | CVAR_ARCHIVE, "Show VU meter" );
 idCVar s_meterTopTime( "s_meterTopTime", "1000", CVAR_INTEGER | CVAR_ARCHIVE, "Peak hold in milliseconds" );
@@ -45,6 +52,430 @@ extern idCVar s_debugHardware;
 extern idCVar s_smoothMaxDtMs;
 static idOverlayHandle mixerOverlay;
 static idOverlayHandle reverbOverlay; //puncho - C4-R: a separate line, not the nearly full first buffer.
+//puncho - DL4 r2 (AXDL4-6): the first publication made with the recording open (the stock law's: the energy law closes
+// or refuses it first), 0 while none is open. The recording's L rows take a status the mixer made from it on, never one
+// held from before the recording (a level meter left on keeps its own gate, firstMeterSequence)
+static unsigned long long mixRecordMeterSequence = 0;
+//puncho - DL4 r3 (AXDL4R-8): forgotten at the link's initialization (an s_restart keeps the recording open while the
+// sequences start again from 0) and at each open and close of a recording (a new name in one update), so the next
+// publication with a recording open takes it again
+void Mixer_ResetRecordMeter()
+{
+	mixRecordMeterSequence = 0;
+}
+//puncho - DL8b2 (carried row 35, the restart timing): whether a closing request has anything to fade. The last published
+// frame carried a command with the energy pair (main thread, PublishFrame), or the last block's output carries the energy
+// law (the callback, idSoundMixer::OutputEnergy after each Block). Neither: a stock stream, closed at once as build 129
+// closed it, with no request and no wait
+static bool						mixerPublishedEnergy;
+static std::atomic< unsigned int >	mixerOutputEnergy;
+#ifndef ID_RETAIL
+//puncho start - DL8b2 (AXDL5AR-4, carried row 15): s_mixTestSpare [ms], the spare's own test voice, not retail. Armed by
+// the command; the first hardware Update after it with exactly one slot free and the other 127 slots playing takes that
+// slot and starts a silent loop on it (mixerTestSparePcm: static, the program's own, so no fence or free can reach its
+// sample) under the playing world's latch, for ms (500 by default), then stops and frees it; a later winner meets no free
+// slot meanwhile. Update prints its start, the first consumed status with its generation playing beside 127 others (128
+// mixed: "witnessed") and its end; an arm with no such update in 10 s lapses, said so. Init forgets a voice in play
+static short				mixerTestSparePcm[SND_MIX_BLOCK * 10];
+struct mixerTestSpare_t
+{
+	int				askedMs;	// armed with this length; 0 none
+	int				armedMs;	// Sys_Milliseconds at the arm
+	int				slot;		// the voice's slot; -1 none
+	int				startMs;
+	bool			witnessed;
+};
+static mixerTestSpare_t		mixerTestSpare = { 0, 0, -1, 0, false };
+//puncho end
+#endif
+//puncho - R2c (R-R2-31, DR-375): the rooms a map may hold at once, read at each begin hook; not archived
+idCVar s_acousticRooms( "s_acousticRooms", "4", CVAR_SOUND | CVAR_INTEGER, "Room slots of a baked map, read at map load", 1, SND_MIX_MAX_ROOMS );
+static const int ROOM_LIVE_BUDGET = 800;	//puncho - R2c (R-R2-34, DR-501): CostUnits, the pool's liveBudget
+//puncho - TE7a2b (DR-718): six long rooms at s_acousticRooms 6 still fit beside the near input's one reservation
+static_assert( SND_MIX_MAX_ROOMS * SND_CONV_SHORT_PARTITIONS + SND_CONV_NEAR_UNITS <= ROOM_LIVE_BUDGET,
+			   "TE7a2b: 6 x 128 + 32 = 800: six long rooms and P's near input in the pool's budget" );
+
+//puncho start - R3b3 (R-R3-49, R-R3-50, R-R3-52): the merge's record is the hardware's member roomMerge (DR-570 ruling 4,
+// mixerRoomMerge_t in MX_SoundHardware.h)
+unsigned int SndOcc_FloodInspections();		// snd_occlusion.cpp: the current flood's edge inspections (AXR3b2T2-2)
+
+// a zone's terminal failure, read only with the map's bits, a zone inside their extent and the map prepared
+static bool Mixer_ZoneFailed( const int zone, const int numZones, const unsigned char* bits )
+{
+	return bits != NULL && zone >= 0 && zone < numZones && ( ( bits[zone >> 3] >> ( zone & 7 ) ) & 1 ) != 0;
+}
+
+//puncho - R3b3 round 2 (AXR3b3S-1): a zone's build completed with both levels silent (a zero-partition IR) is its
+// outcome, not a pending one: READY until its admission makes it LIVE, nothing waits for it meanwhile
+static bool Mixer_ZoneSilentDone( const idSoundReverbMix& pool, const unsigned int mapSerial, const int zone, const int numZones )
+{
+	sndIRLevel_t early, late;
+	return zone >= 0 && zone < numZones && pool.GetBuiltLevels( mapSerial, zone, early, late, NULL ) && early.silent && late.silent;
+}
+
+// R-R3-49: a slot's status level is its room's residual only under its publication identity: LIVE and not closing on
+// this map, the identity's epoch, zone and incarnation the slot's and the status's, and the status's sequence inside
+// the identity's published range and acknowledged; any other is 0, never a guess from a reused slot
+static double Mixer_RoomResidual( const sndRoomPubIdentity_t* id, const sndMixRoom_t& entry, const int state, const int zone,
+								  const sndMixRoomStatus_t& status, const unsigned long long statusSequence, const unsigned long long acknowledged,
+								  const unsigned long long published, const unsigned int mapSerial, const unsigned int epoch )
+{
+	if( id == NULL || id->used == 0 || state != SND_ROOM_LIVE || entry.fadeOut != 0 || epoch == 0 || id->epoch != epoch ||
+			id->mapSerial != mapSerial || id->zone != zone || id->incarnation != entry.incarnation || status.incarnation != entry.incarnation ||
+			statusSequence < id->firstSequence || statusSequence > id->lastSequence || statusSequence > acknowledged ||
+			acknowledged > published || status.tail < 0 || !SndRoomSend_Finite( status.level ) || status.level < 0.0f )
+	{
+		return 0.0;
+	}
+	return ( double )status.level;
+}
+
+/*
+========================
+Mixer_MergeRoomWants
+
+R-R3-49, R-R3-50: at a serial's first ordinary tick, its frozen source sums (every eligible candidate, before voice
+selection) and one status snapshot's matched residuals give each source-fed zone its acoustic score; R3b1's merge
+then orders HOLD P, the previous HOLD, FED by score, the other live rooms RING, the candidate and the two-portal
+neighbours. Each kept want takes its zone's track values from R3a3's wants; a FED zone R3a3 did not want takes its own
+track's (RoomTrackWant: the preparation tracks every FED zone, DR-570); any other zone R3a3 did not want has none (0).
+Any other tick passes that merge again: no candidate pass, accumulation, status read or preparation
+========================
+*/
+static int Mixer_MergeRoomWants( idSoundReverb& reverb, const idSoundReverbMix& pool, const sndMixRoom_t* rooms, const sndMixStatus_t& status,
+								 const unsigned long long acknowledged, const unsigned long long published, const unsigned int mapSerial, const int lastLiveP,
+								 const int usableSlots, const bool pFailed, const bool ordinary, const int* liveZones, const int numLive, const int numZones,
+								 idSoundOcclusion* occ, const int listenerArea, const idVec3& listenerPos, sndRoomWant_t* wants, const int numBase,
+								 mixerRoomMerge_t& m )	//puncho - PB2b: listenerPos, for the neighbours by place
+{
+	const unsigned int serial = reverb.RoomSerial();
+	if( serial == 0 )
+	{
+		m.serial = 0;
+		m.numWants = m.numFed = 0;
+		return numBase;		// the rooms unarmed: R3a3's wants as its builder made them
+	}
+	if( ordinary && m.serial != serial )
+	{
+		m.serial = serial;
+		const int P = ( reverb.PhysicalZone() >= 0 && reverb.PhysicalZone() < numZones ) ? reverb.PhysicalZone() : -1;
+		const bool pLive = P >= 0 && pool.SlotOfZone( P ) >= 0;
+		//puncho - R3b3 round 2 (AXR3b3S-1): P completed silent holds no previous room for a fallback
+		m.pSilent = Mixer_ZoneSilentDone( pool, mapSerial, P, numZones );
+		const bool pPending = SndRoomWants_Pending( P >= 0, pLive || m.pSilent, pFailed );
+		const bool prevLive = lastLiveP >= 0 && pool.SlotOfZone( lastLiveP ) >= 0;
+		double slotResidual[SND_MIX_MAX_ROOMS];
+		for( int s = 0; s < SND_MIX_MAX_ROOMS; s++ )
+		{
+			slotResidual[s] = Mixer_RoomResidual( reverb.RoomPubIdentity( s ), rooms[s], pool.State( s ), pool.Zone( s ), status.rooms[s],
+												  status.sequence, acknowledged, published, mapSerial, reverb.RoomSourceEpoch() );
+			//puncho - R3b3 round 2 (AXR3b3S-7): its inputs and identity as the residual read them, for the capture
+			mixerRoomMerge_t::slot_t& e = m.slots[s];
+			const sndRoomPubIdentity_t* id = reverb.RoomPubIdentity( s );
+			memset( &e.id, 0, sizeof( e.id ) );
+			if( id != NULL )
+			{
+				e.id = *id;
+			}
+			e.incarnation = rooms[s].incarnation;
+			e.statusIncarnation = status.rooms[s].incarnation;
+			e.state = pool.State( s );
+			e.zone = pool.Zone( s );
+			e.fadeOut = rooms[s].fadeOut;
+			e.tail = status.rooms[s].tail;
+			e.level = status.rooms[s].level;
+			e.residual = ( float )slotResidual[s];		// exact: a status level or 0
+		}
+		m.statusSequence = status.sequence;
+		m.acknowledged = acknowledged;
+		m.published = published;
+		m.mapSerial = mapSerial;
+		m.epoch = reverb.RoomSourceEpoch();
+		// the source-fed zones' best 16 by score, ties the lower zone: no FED want past them can be kept
+		int fedZones[SND_ROOMMERGE_MAX_WANTS];
+		float fedScores[SND_ROOMMERGE_MAX_WANTS];
+		int numFed = 0;
+		for( int z = 0; z < numZones; z++ )
+		{
+			double sumW2 = 0.0;
+			int count = 0;
+			bool hasSource = false;
+			if( !reverb.RoomCandidate( serial, z, sumW2, count, hasSource ) || !SndRoomWants_Fed( hasSource, sumW2 ) )
+			{
+				continue;
+			}
+			double residual = 0.0;
+			for( int s = 0; s < SND_MIX_MAX_ROOMS; s++ )
+			{
+				residual += ( pool.Zone( s ) == z ) ? slotResidual[s] : 0.0;
+			}
+			float score;
+			if( !SndRoomScore_Acoustic( sumW2, residual, score ) )
+			{
+				continue;		// no score for zero power, never log( 0 )
+			}
+			if( numFed == SND_ROOMMERGE_MAX_WANTS && !( score > fedScores[numFed - 1] ) )
+			{
+				continue;
+			}
+			int at = ( numFed < SND_ROOMMERGE_MAX_WANTS ) ? numFed++ : numFed - 1;
+			while( at > 0 && fedScores[at - 1] < score )
+			{
+				fedZones[at] = fedZones[at - 1];
+				fedScores[at] = fedScores[at - 1];
+				at--;
+			}
+			fedZones[at] = z;
+			fedScores[at] = score;
+		}
+		int candidate = -1;
+		for( int j = 0; j < numBase && candidate < 0; j++ )
+		{
+			candidate = ( wants[j].kind == SND_ROOM_WANT_PREPARE ) ? wants[j].zone : -1;
+		}
+		int neighbours[SND_ROOMNBR_MAX_ZONES];
+		//puncho - PB2b (trap 3): and the rooms by the listener's 27 cells, P left out
+		const int numNeighbours = ( occ != NULL && listenerArea >= 0 ) ? occ->RoomPrepareNeighbours( listenerArea, listenerPos, P, neighbours ) : 0;
+		sndRoomMergeIn_t mi;
+		mi.P = P;
+		mi.prevHold = SndRoomWants_PrevHold( lastLiveP, P, prevLive, usableSlots, pPending, true ) ? lastLiveP : -1;
+		mi.fedZones = fedZones;
+		mi.fedScores = fedScores;
+		mi.numFed = numFed;
+		mi.liveZones = liveZones;
+		mi.numLive = numLive;
+		mi.candidate = candidate;
+		mi.neighbours = neighbours;
+		mi.numNeighbours = numNeighbours;
+		mi.numZones = numZones;
+		sndRoomMergeWant_t merged[SND_ROOMMERGE_MAX_WANTS];
+		m.numWants = SndRoomWants_Merge( mi, merged, SND_ROOMMERGE_MAX_WANTS );
+		m.numFed = 0;
+		for( int k = 0; k < m.numWants; k++ )
+		{
+			sndRoomWant_t& w = m.wants[k];
+			memset( &w, 0, sizeof( w ) );
+			w.filterCoef = 1.0f;
+			bool based = false;
+			for( int j = 0; j < numBase; j++ )
+			{
+				if( wants[j].zone == merged[k].zone )
+				{
+					w = wants[j];		// R3a3's track values, the first (the higher kind) of the zone
+					based = true;
+					break;
+				}
+			}
+			if( !based && merged[k].kind == SND_ROOM_WANT_FED )
+			{
+				//puncho - R3b3 (DR-570 ruling 2): a FED zone R3a3 did not want: its own track of this serial's preparation
+				reverb.RoomTrackWant( merged[k].zone, w );
+			}
+			w.zone = merged[k].zone;
+			w.kind = merged[k].kind;
+			bool hasSource = false;
+			m.count[k] = 0;
+			m.sumW2[k] = m.residual[k] = 0.0;
+			reverb.RoomCandidate( serial, w.zone, m.sumW2[k], m.count[k], hasSource );
+			for( int s = 0; s < SND_MIX_MAX_ROOMS; s++ )
+			{
+				m.residual[k] += ( pool.Zone( s ) == w.zone ) ? slotResidual[s] : 0.0;
+			}
+			//puncho - R3b3 round 2 (AXR3b3S-6): every kept want's score from its frozen sum and matched residual, HOLD and
+			// RING too (a FED one's is its rank's, the same expression); no power: -200, never log( 0 )
+			SndRoomScore_Acoustic( m.sumW2[k], m.residual[k], w.score );
+			m.numFed += ( w.kind == SND_ROOM_WANT_FED ) ? 1 : 0;
+		}
+		//puncho start - R3b3 round 2 (AXR3b3S-7, AXR3b3S-8): every zone with candidates: its matched residual, score and
+		// want kind (-1 none) in this serial's capture row, and the overlay's zones the wants left out
+		int numRows = 0;
+		sndRoomCapZone_t* rows = reverb.RoomCaptureZones( numRows );
+		//puncho - R3b3 round 3 (AXR3b3S2-5): the overlay pages them, 8 a page and the next page every 64 serials
+		//puncho - R3b3 round 4 (AXR3b3S3-3): over this merge's count, counted first by the pass's own test (round 3 took
+		// the last merge's, so a count that shrank showed a page past it, and none of its zones, for one merge)
+		int numBeyond = 0;
+		for( int z = 0; z < numZones; z++ )
+		{
+			double sumW2 = 0.0;
+			int count = 0;
+			bool hasSource = false;
+			reverb.RoomCandidate( serial, z, sumW2, count, hasSource );
+			int kind = -1;
+			for( int k = 0; k < m.numWants && kind < 0; k++ )
+			{
+				kind = ( m.wants[k].zone == z ) ? m.wants[k].kind : -1;
+			}
+			numBeyond += ( kind < 0 && count > 0 ) ? 1 : 0;
+		}
+		const int pages = ( numBeyond + 7 ) / 8;
+		m.beyondPage = ( pages > 1 ) ? ( int )( ( serial >> 6 ) % ( unsigned int )pages ) : 0;
+		m.numBeyondShown = 0;
+		m.numBeyond = 0;
+		for( int z = 0; z < numZones; z++ )
+		{
+			double sumW2 = 0.0;
+			int count = 0;
+			bool hasSource = false;
+			reverb.RoomCandidate( serial, z, sumW2, count, hasSource );
+			if( count <= 0 )
+			{
+				continue;
+			}
+			double residual = 0.0;
+			for( int s = 0; s < SND_MIX_MAX_ROOMS; s++ )
+			{
+				residual += ( pool.Zone( s ) == z ) ? slotResidual[s] : 0.0;
+			}
+			float score;
+			const bool scored = SndRoomScore_Acoustic( sumW2, residual, score );
+			int kind = -1;
+			for( int k = 0; k < m.numWants && kind < 0; k++ )
+			{
+				kind = ( m.wants[k].zone == z ) ? m.wants[k].kind : -1;
+			}
+			for( int r = 0; r < numRows; r++ )
+			{
+				if( rows[r].u[RSZ_U_ROOM_SERIAL] == serial && rows[r].i[RSZ_I_ZONE] == z )
+				{
+					rows[r].d[RSZ_D_RESIDUAL] = residual;
+					rows[r].i[RSZ_I_HAS_SCORE] = scored ? 1 : 0;
+					rows[r].f[RSZ_F_SCORE] = score;
+					rows[r].i[RSZ_I_WANT_KIND] = kind;
+				}
+			}
+			if( kind < 0 && count > 0 )
+			{
+				if( m.numBeyond / 8 == m.beyondPage )
+				{
+					const int b = m.numBeyond & 7;
+					m.beyondZone[b] = z;
+					m.beyondCount[b] = count;
+					m.beyondScore[b] = score;
+					m.beyondPower[b] = sumW2;
+					m.beyondResidual[b] = residual;
+					m.numBeyondShown = b + 1;
+				}
+				m.numBeyond++;
+			}
+		}
+		assert( m.numBeyond == numBeyond );	//puncho - R3b3 round 4 (AXR3b3S3-3): the two passes count alike
+		//puncho end
+	}
+	if( m.serial == 0 )
+	{
+		return numBase;		// a fence tick before this map's first merge
+	}
+	for( int k = 0; k < m.numWants; k++ )
+	{
+		wants[k] = m.wants[k];
+	}
+	return m.numWants;
+}
+
+// R-R3-54: one publication's post-tick rooms with their input status, its first 8 failure bytes, the commands of every
+// voice not OFF as the frame carries them (after the slot patch), and the wants of its tick
+static void Mixer_CapturePublication( sndRoomCapPub_t& pub, const sndMixFrame_t& frame, const idSoundReverbMix& pool, const sndMixRoom_t* rooms,
+									  const sndMixStatus_t& status, const mixerRoomMerge_t& m, const unsigned char* bits, const int numZones )
+{
+	pub.u[RSP_U_STATUS_SEQUENCE] = status.sequence;
+	for( int b = 0; b < 8; b++ )
+	{
+		pub.i[RSP_I_FAILED_BITS_0 + b] = ( bits != NULL && b < ( numZones + 7 ) / 8 ) ? bits[b] : -1;
+	}
+	for( int s = 0; s < SND_ROOMCAP_PUB_ROOMS && s < SND_MIX_MAX_ROOMS; s++ )
+	{
+		sndRoomCapRoom_t& r = pub.rooms[s];
+		r.i[RSR_I_ZONE] = pool.Zone( s );
+		r.i[RSR_I_STATE] = pool.State( s );
+		r.i[RSR_I_PUB_INCARNATION] = ( int )rooms[s].incarnation;
+		r.i[RSR_I_LIVE] = rooms[s].live;
+		r.i[RSR_I_FADE_OUT] = rooms[s].fadeOut;
+		r.i[RSR_I_TAIL] = status.rooms[s].tail;
+		r.i[RSR_I_DRAINED] = status.rooms[s].drained;
+		r.i[RSR_I_FADED] = status.rooms[s].faded;
+		r.i[RSR_I_STATUS_INCARNATION] = ( int )status.rooms[s].incarnation;
+		r.f[RSR_F_IN_GAIN] = rooms[s].inGain;
+		r.f[RSR_F_EARLY] = rooms[s].earlyGain;
+		r.f[RSR_F_LATE] = rooms[s].lateGain;
+		r.f[RSR_F_FILTER] = rooms[s].filterCoef;
+		r.f[RSR_F_LEVEL] = status.rooms[s].level;
+		//puncho - R3b3 part 1f (AXR3b3T-4): the post-tick map's own answer for the row's zone, the one PublishFrame's
+		// routing read (its fed bit, not the input gain a send of 0 or past 4 zeroes)
+		r.f[RSR_F_SLOT_FED] = ( pool.SlotOfZone( pool.Zone( s ) ) == s ) ? 1.0f : 0.0f;
+	}
+	int n = 0;
+	for( int i = 0; i < SND_MIX_MAX_VOICES; i++ )
+	{
+		const sndVoiceCmd_t& v = frame.voices[i];
+		if( v.state == SND_VOICE_OFF )
+		{
+			continue;
+		}
+		if( n == SND_ROOMCAP_PUB_COMMANDS )
+		{
+			pub.i[RSP_I_NUM_COMMANDS] = -1;		// overflow: the reader refuses the capture
+			break;
+		}
+		sndRoomCapCommand_t& c = pub.commands[n++];
+		c.i[RSM_I_VOICE_SLOT] = i;
+		c.i[RSM_I_GENERATION] = ( int )v.generation;
+		c.i[RSM_I_STATE] = v.state;
+		c.i[RSM_I_START] = v.startFrame;
+		c.i[RSM_I_SAMPLE_FRAMES] = v.leadin.numFrames;	// R3b3 round 2 (AXR3b3S-7): the id is CaptureRoomEvidence's
+		c.i[RSM_I_SEND_SLOTS] = v.sendSlots;
+		c.i[RSM_I_TAP] = v.tap;
+		c.i[RSM_I_CANDIDATE] = -1;
+		c.f[RSM_F_DRY_GAIN] = v.dryGain;
+		c.f[RSM_F_OWN_GAIN] = v.sendGain;
+		c.f[RSM_F_COUPLED_GAIN] = v.coupledGain;
+		c.f[RSM_F_PITCH] = v.pitch;
+		c.f[RSM_F_FILTER] = v.filterCoef;
+		for( int k = 0; k < 2 * SND_VOICE_MAX_OUT; k++ )
+		{
+			c.f[RSM_F_MATRIX_0 + k] = v.matrix[k / SND_VOICE_MAX_OUT][k % SND_VOICE_MAX_OUT];
+		}
+	}
+	if( pub.i[RSP_I_NUM_COMMANDS] != -1 )
+	{
+		pub.i[RSP_I_NUM_COMMANDS] = n;
+	}
+	pub.i[RSP_I_NUM_WANTS] = Min( m.numTickWants, ( int )SND_ROOMCAP_PUB_WANTS );
+	for( int k = 0; k < pub.i[RSP_I_NUM_WANTS]; k++ )
+	{
+		const sndRoomWant_t& w = m.tickWants[k];
+		sndRoomCapWant_t& c = pub.wants[k];
+		c.i[RSW_I_ZONE] = w.zone;
+		c.i[RSW_I_KIND] = w.kind;
+		c.f[RSW_F_SCORE] = w.score;
+		c.f[RSW_F_EARLY] = w.earlyGain;
+		c.f[RSW_F_LATE] = w.lateGain;
+		c.f[RSW_F_FILTER] = w.filterCoef;
+		for( int e = 0; e < 8; e++ )
+		{
+			c.f[RSW_F_ENCODE_0 + e] = w.encode[e / 4][e % 4];
+		}
+	}
+}
+//puncho end
+//puncho - R2c r6 (DR-529): a pool arena owns its pages. A Windows lock is per page and not counted, so an arena that
+// shared a page with another block lost that page's lock at the other's unlock, and the load's trim paged it out.
+// Each block is over-allocated with Mem_Alloc16 by a page, its arena aligned to a page inside it, and only the arena's
+// range rounded up to whole pages is locked and unlocked: no other allocation holds a byte on those pages. The engine
+// gives no page size (no call in sys_public.h or idLib), so 4,096: the page of Windows on x86, x64 and ARM64, the one
+// system where the lock acts (posix's Sys_LockMemory is a stub).
+static const size_t ROOM_PAGE_BYTES = 4096;
+static size_t Mixer_RoomPages( size_t bytes )	// an arena's locked range: its bytes rounded up to whole pages
+{
+	return ( bytes + ROOM_PAGE_BYTES - 1 ) & ~( ROOM_PAGE_BYTES - 1 );
+}
+static size_t Mixer_RoomBacking( size_t bytes )	// the block Mem_Alloc16 makes for an arena: its pages and one more
+{
+	return Mixer_RoomPages( bytes ) + ROOM_PAGE_BYTES;
+}
+static void* Mixer_RoomArena( void* block )	// the block's first page boundary, under a page into it; NULL: NULL
+{
+	return ( void* )( ( ( uintptr_t )block + ROOM_PAGE_BYTES - 1 ) & ~( uintptr_t )( ROOM_PAGE_BYTES - 1 ) );
+}
 #ifndef ID_RETAIL
 idCVar s_mixTestNoRoomMemory( "s_mixTestNoRoomMemory", "0", CVAR_SOUND | CVAR_BOOL, "Test a baked map with room allocation refused" );
 idCVar s_mixTestDump( "s_mixTestDump", "0", CVAR_BOOL, "Dump mixer commands beside s_mixRecord's CSV" );
@@ -214,11 +645,36 @@ idSoundHardware_Mixer::idSoundHardware_Mixer() : gate( 1 ), inBlock( 0 ), pulls(
 	memset( &masterCoefs, 0, sizeof( masterCoefs ) );
 	memset( &lastStatus, 0, sizeof( lastStatus ) );
 	reverbOwner = NULL;
-	memset( reverbMemory, 0, sizeof( reverbMemory ) );
-	memset( reverbOut, 0, sizeof( reverbOut ) );
+	memset( roomMemory, 0, sizeof( roomMemory ) );
+	memset( roomOut, 0, sizeof( roomOut ) );
+	memset( &roomMerge, 0, sizeof( roomMerge ) );	//puncho - R3b3: zero as the file-scope record it replaces started
+	roomCapacity = roomCount = usableSlots = 0;
+	prevOwnZone = -1;
+	roomZoneFailed = NULL;
+	roomWarned = roomBootstrap = false;
+	roomPrepared = true;
+	memset( roomWorkUs, 0, sizeof( roomWorkUs ) );
+	memset( roomLoadUs, 0, sizeof( roomLoadUs ) );
+	roomWorkCount = roomLoadCount = 0;
+	for( int i = 0; i < 64; i++ )
+	{
+		roomBlockUs[i].store( 0, std::memory_order_relaxed );
+	}
+	roomBlockCount.store( 0, std::memory_order_relaxed );
+	roomTakeUs = 0;
+	memset( roomReserve, 0, sizeof( roomReserve ) );
+	roomAllocUs = roomAttachUs = roomTakeThreadUs = roomReserveUs = roomUnreservedTakes = 0;
+	roomPeakBytes = 0;
+	roomReservedCount = 0;
+	roomTakeThreadValid = false;
+	roomLockFailures = 0;
+	roomReserveBlockBytes = 0;
+	clockBaseUs = clockBaseTicks = 0;
 	reverbMapSerial = 0;
 	reverbTickUs = 0;
 	reverbMaxTickUs = 0;
+	reverbRefusedSeen = 0;
+	reverbRefusedSerial = ~0u;
 	vuMeterRMS = vuMeterPeak = NULL;
 	lastResetTime = streamChannels = 0;
 	memset( blockTimes, 0, sizeof( blockTimes ) );
@@ -266,6 +722,14 @@ void idSoundHardware_Mixer::Init()
 	testHoldMS.store( 0 );
 #endif
 	Sys_Microseconds();	// initialise the clock divisor before XAudio2 can pull
+	//puncho - R3a3 (R-R3-77, AXR3a3S-5): P -1, no track, no cache and no lastLiveP after a restart, failed ones too
+	prevOwnZone = -1;
+	//puncho - R3b3 round 3 (AXR3b3S2-4): and no merge, so the new epoch's first fence passes no old want
+	memset( &roomMerge, 0, sizeof( roomMerge ) );
+	if( reverbOwner != NULL )
+	{
+		reverbOwner->ResetRooms();
+	}
 	if( !sink.Open( this ) )
 	{
 		Shutdown();
@@ -280,9 +744,20 @@ void idSoundHardware_Mixer::Init()
 		return;
 	}
 	//puncho - C4-R: Init runs behind the shut/wait gate, before a new sequence domain.
-	if( reverbMemory[0] != NULL ) { reverbMix.ReclaimAll(); }
-	memset( reverbOut, 0, sizeof( reverbOut ) );
+	//puncho - R2c (R-R2-36): the pool's Init once, detached; a restart keeps the map's targets and failure bits, and
+	// later updates attach the slots again, the own room first when a bake is current
+	reverbMix.Init();
+	reverbMix.ReclaimAll();
+	memset( roomOut, 0, sizeof( roomOut ) );
+	roomBootstrap =roomPrepared && roomCapacity > 0 && reverbOwner != NULL && reverbOwner->acoustics != NULL;
+	//puncho - R2c r4 (DR-526): the memory a restart takes again is the reserve, made here; the takes allocate nothing
+	ReserveRooms();
+#if defined( MIXER_THREAD_CLOCK )
+	clockBaseUs = Sys_Microseconds();
+	clockBaseTicks = __rdtsc();
+#endif
 	link.Init();
+	mixRecordMeterSequence = 0;	//puncho - DL4 r3 (AXDL4R-8): the new link's sequences start again
 	freeHead = 0;
 	freeCount = SND_MIX_MAX_VOICES;
 	for( int i = 0; i < SND_MIX_MAX_VOICES; i++ )
@@ -293,6 +768,13 @@ void idSoundHardware_Mixer::Init()
 		memset( &voices[i].leadinView, 0, sizeof( voices[i].leadinView ) );
 		memset( &voices[i].loopView, 0, sizeof( voices[i].loopView ) );
 		voices[i].started = voices[i].noMeter = false;
+		voices[i].ClearRoom();	//puncho - R3b3 round 2 (AXR3b3S-3): a device reset keeps no room command
+		//puncho - DL8b1 (AXDL7R-4): a new link's sequences start again, so no kept life, reclaimed generation, life's first
+		// publication or reservation survives it (an acknowledged old stop at sequence 4 reopened at the new 3)
+		memset( voices[i].kept, 0, sizeof( voices[i].kept ) );
+		voices[i].reclaimed = 0;
+		voices[i].startSequence = 0;
+		voices[i].reserved = 0;
 	}
 	stopSequence = 0;
 	vuMeterRMS = console->CreateGraph( sink.OutputChannels() );
@@ -323,6 +805,11 @@ void idSoundHardware_Mixer::Init()
 	memset( meterPeakTimes, 0, sizeof( meterPeakTimes ) );
 	resetSerial++;
 	streamChannels = sink.OutputChannels();
+	mixerOutputEnergy.store( 0u, std::memory_order_release );	//puncho - DL8b2 (carried row 35): the new stream's, none yet
+#ifndef ID_RETAIL
+	mixerTestSpare.slot = -1;	//puncho - DL8b2 (AXDL5AR-4): the voices above start again; a test voice in play is gone
+	mixerTestSpare.askedMs = 0;
+#endif
 	memset( &lastStatus, 0, sizeof( lastStatus ) );
 	memset( blockTimes, 0, sizeof( blockTimes ) );
 	blockTimeIndex = lateBlocks = 0;
@@ -348,17 +835,73 @@ void idSoundHardware_Mixer::ShutAndWait()
 
 void idSoundHardware_Mixer::Shutdown()
 {
+	//puncho - DL6 r2 (AXDL6-4, R-DL-11): a restart's or a shutdown's declick on the still-open sink, before the gate
+	// closes it. Gate 2 asks the next pull to play the mixer's declick of its last block's output (its dry and wet
+	// returns; zeros unless the energy law played into it) in place of a Block, once (the pull moves the gate to 3), and
+	// every later pull zeros; the gate closes once two more pulls have followed that one, or after 100 ms where the
+	// sink stopped pulling. Restart's Mute publishes nothing, so the last block is the old stream's as it played
+	//puncho - DL6 r3 (AXDL6R-4): the wait counts from the request's own claim, not from pulls read before the request
+	// (three healthy pulls there closed the sink with no declick): the claiming pull, then the two that acknowledge its
+	// buffer's submission and drain (snd_mixer.h's SND_MIX_GATE_*); the limit runs from the request, for a lost sink
+	//puncho - DL8b2 (carried row 35): against build 129 (before DL6), every restart and quit on an open sink waited for
+	// this request, about three pulls (30 ms) or 100 ms, under either law: a stock stream played zeros meanwhile, its
+	// already-queued audio played on and the restart came later. Now only a stream the energy law may still play into
+	// asks (mixerPublishedEnergy, mixerOutputEnergy): a stock one goes straight to ShutAndWait, as build 129 did.
+	// AXDL6R2-1: the request's submission and drain are the sink's witness of its own claimed buffer (ResetClosing before
+	// the request, idSoundMixer::GateSink), never later pulls; a refused submission ends the wait (no fade reached the
+	// device) and says so; the 100 ms limit stays for a sink that stopped pulling
+	const bool energyMayPlay = mixerPublishedEnergy || mixerOutputEnergy.load( std::memory_order_acquire ) != 0;
+	const bool openStream = sink.IsOpen() && gate.load( std::memory_order_seq_cst ) == 0;
+	if( openStream && energyMayPlay )
+	{
+		sink.ResetClosing();
+		gate.store( SND_MIX_GATE_ASKED, std::memory_order_seq_cst );
+		const uint64 askedUs = Sys_Microseconds();	// after the request, so a preemption before it shortens nothing
+		unsigned int closing = SND_MIX_GATE_ASKED;
+		for( ;; )
+		{
+			closing = idSoundMixer::GateSink( gate.load( std::memory_order_seq_cst ), sink.Closing() );
+			if( idSoundMixer::GateWaitDone( closing, Sys_Microseconds() - askedUs ) )
+			{
+				break;
+			}
+			Sys_Sleep( 1 );
+		}
+		if( closing == SND_MIX_GATE_REFUSED )
+		{
+			idLib::Warning( "sound mixer: the device refused the closing fade's buffer; the stream closed without its declick" );
+		}
+		if( s_debugHardware.GetBool() )
+		{
+			idLib::Printf( "mixer close: the energy law may play into the stream: its declick %s, %llu us after the request\n",
+						   closing == SND_MIX_GATE_DRAINED ? "played out (OnBufferEnd) or nothing to fade" : closing == SND_MIX_GATE_REFUSED ?
+						   "refused" : "not witnessed (the 100 ms limit)", ( unsigned long long )( Sys_Microseconds() - askedUs ) );
+		}
+	}
+	else if( openStream && s_debugHardware.GetBool() )
+	{
+		idLib::Printf( "mixer close: a stock stream: closed at once, no request (as build 129)\n" );
+	}
 	ShutAndWait();
 	//puncho - C4-R: no callback can retain either instance beyond this point.
-	if( reverbMemory[0] != NULL )
+	//puncho - R2c (R-R2-36): every slot FREE, then each attached block detached and freed before the class goes
+	reverbMix.ReclaimAll();
+	memset( roomOut, 0, sizeof( roomOut ) );
+	for( int i = 0; i < SND_MIX_MAX_ROOMS; i++ )
 	{
-		reverbMix.ReclaimAll();
-		memset( reverbOut, 0, sizeof( reverbOut ) );
-		reverbMix.Shutdown();
-		Mem_Free16( reverbMemory[0] );
-		Mem_Free16( reverbMemory[1] );
-		reverbMemory[0] = reverbMemory[1] = NULL;
+		if( roomMemory[i] != NULL )
+		{
+			//puncho - R2c r5 (DR-528): its size taken before Detach clears the capacity; unlocked, then freed
+			const size_t blockBytes = idSoundConvolver::MemoryBytes( reverbMix.Capacity( i ) );
+			//puncho - R2c r6 (DR-529): the slot holds the block's arena
+			verify( reverbMix.Detach( i ) == Mixer_RoomArena( roomMemory[i] ) );
+			FreeRoomBlock( roomMemory[i], blockBytes );
+			roomMemory[i] = NULL;
+		}
 	}
+	FreeRoomReserve();	//puncho - R2c r4 (DR-526): the blocks no take attached
+	reverbMix.Shutdown();
+	usableSlots = 0;
 	reverbTickUs = 0;
 #ifndef ID_RETAIL
 	if( testHoldStartUs.load() != 0 )
@@ -388,55 +931,592 @@ void idSoundHardware_Mixer::Shutdown()
 	// CO-12: slots and their free list survive the samples freed after this call.
 }
 
-void idSoundHardware_Mixer::TickReverb()
+//puncho - R2c (DR-501): the middle and the largest of a ring's filled entries; main thread, at a print only
+static unsigned int Mixer_RingMedian( const unsigned int ring[64], unsigned int count, unsigned int& largest )
+{
+	unsigned int sorted[64];
+	const int n = count < 64 ? ( int )count : 64;
+	largest = 0;
+	for( int i = 0; i < n; i++ )
+	{
+		int j = i;
+		for( ; j > 0 && sorted[j - 1] > ring[i]; j-- )
+		{
+			sorted[j] = sorted[j - 1];
+		}
+		sorted[j] = ring[i];
+		largest = Max( largest, ring[i] );
+	}
+	return n > 0 ? sorted[n / 2] : 0;
+}
+
+void idSoundHardware_Mixer::TickReverb( bool allowIRSlice )
 {
 	//puncho - C4-R: Update and a sample-fence publish use the same snapshot rules.
-	if( reverbMemory[0] != NULL )
+	//puncho - R2c (R-R2-33): every tick, whatever is attached, after the caller's status read: at most one obsolete slot
+	// detached and freed; in an ordinary update at most one take, which loads nothing in its update; a fence tick takes
+	// and loads nothing; then exactly one TickRooms.
+	const uint64 nowUs = Sys_Microseconds();
+	const idSoundAcoustics* bake = reverbOwner != NULL ? reverbOwner->acoustics : NULL;
+	const int numZones = bake != NULL && roomPrepared ? bake->NumZones() : 0;	// a map without its bits makes no wants
+	//puncho - R3a3 (R-R3-83): the room HELD first is P's, the listener's area's zone, for the latch below
+	const int zone = numZones > 0 && reverbOwner->PhysicalZone() >= 0 && reverbOwner->PhysicalZone() < numZones ? reverbOwner->PhysicalZone() : -1;
+	usableSlots = 0;
+	for( int i = 0; i < roomCount; i++ )
 	{
-		const uint64 nowUs = Sys_Microseconds();
-		sndReverbMixIn_t in = {};
-		in.zone = in.candidate = -1;
-		in.published = link.Published();
-		in.acknowledged = link.Acknowledged();
-		in.statusSequence = lastStatus.sequence;
-		memcpy( in.tail, lastStatus.reverbTail, sizeof( in.tail ) );
-		in.mapSerial = reverbMapSerial;
-		in.dtMs = reverbTickUs == 0 ? 0.0f : idMath::ClampFloat( 0.0f, s_smoothMaxDtMs.GetFloat(), ( float )( nowUs - reverbTickUs ) * 0.001f );
-		reverbTickUs = nowUs;
-		in.send = s_acousticReverbSend.GetFloat();
-		in.fadeMs = s_acousticReverbFadeMs.GetFloat();
-		in.returnGain = streamChannels == 1 ? 0.7071f : 1.0f;
-		if( reverbOwner != NULL )
+		usableSlots += roomMemory[i] != NULL && reverbMix.Capacity( i ) == roomCapacity;
+	}
+	bool took = false;
+	const int slot = reverbMix.ResizeCandidate( roomCapacity, roomCount );
+	//puncho - R2c r5 (DR-527): a slot below the reserved count with no reserve block was refused at the reserve:
+	// the map has fewer rooms, and no update takes or allocates for that slot until the next reserve
+	const bool refused = slot >= 0 && slot < roomReservedCount && roomReserve[slot] == NULL;
+	if( slot >= 0 && roomMemory[slot] != NULL )
+	{
+		// FREE, attached and obsolete: its block goes back
+		//puncho - R2c r5 (DR-528): its size taken before Detach clears the capacity; unlocked, then freed
+		const size_t blockBytes = idSoundConvolver::MemoryBytes( reverbMix.Capacity( slot ) );
+		//puncho - R2c r6 (DR-529): the slot holds the block's arena
+		verify( reverbMix.Detach( slot ) == Mixer_RoomArena( roomMemory[slot] ) );
+		FreeRoomBlock( roomMemory[slot], blockBytes );
+		roomMemory[slot] = NULL;
+	}
+	else if( slot >= 0 && allowIRSlice && roomPrepared && !refused && !( roomBootstrap && usableSlots > 0 ) )
+	{
+		// the bootstrap latch: the own room first, so no second slot until it is ready
+		took = true;
+		const uint64 takeUs = Sys_Microseconds();
+#if defined( MIXER_THREAD_CLOCK )
+		//puncho - R2c r5 (DR-527): each cycle query's result checked; a failed one gives the take no thread time
+		ULONG64 takeCycles = 0;
+		const bool takeCyclesRead = QueryThreadCycleTime( GetCurrentThread(), &takeCycles ) != 0;
+#endif
+		//puncho - R2c r4 (DR-526): the slot's reserve block, made and touched at the hook; with none held (a count raised
+		// in a map: a slot beyond the reserved count) the take allocates as before, counted apart
+		void* memory = roomReserve[slot];
+		const bool reserved = memory != NULL;
+		//puncho - R2c r5 (DR-527): allocUs and attachUs each bracket their own call alone; 0 where it was not made
+		roomAllocUs = roomAttachUs = 0;
+		if( !reserved )
 		{
-			const idSoundAcoustics* bake = reverbOwner->acoustics;
-			if( bake != NULL )
+			roomUnreservedTakes++;
+			bool take = true;
+#ifndef ID_RETAIL
+			take = !s_mixTestNoRoomMemory.GetBool();
+#endif
+			if( take )
 			{
-				// The builder consumes seven floats, not the record's eighth roomSize field.
-				static_assert( offsetof( sndReverb_t, decayTime ) == 0 && offsetof( sndReverb_t, earlyDb ) == 12 &&
-					offsetof( sndReverb_t, lateDb ) == 16 && offsetof( sndReverb_t, preDelay ) == 20 &&
-					offsetof( sndReverb_t, lateDelay ) == 24 && sizeof( sndReverb_t ) == 32, "room record layout" );
-				in.zones = ( const float* )bake->GetZones();
-				in.numZones = bake->NumZones();
-				in.zoneStride = sizeof( sndReverb_t );
+				const uint64 allocUs = Sys_Microseconds();
+				//puncho - R2c r6 (DR-529): over-allocated by a page, as a reserve block is
+				memory = Mem_Alloc16( Mixer_RoomBacking( idSoundConvolver::MemoryBytes( roomCapacity ) ), TAG_AUDIO );
+				roomAllocUs = ( unsigned int )( Sys_Microseconds() - allocUs );
 			}
-			in.zone = reverbOwner->zone;
-			in.candidate = reverbOwner->candidate;
-			in.heard = reverbOwner->world == soundSystemLocal.currentSoundWorld;
-			in.cut = reverbOwner->mixerCutPending;
-			reverbOwner->mixerCutPending = false;
+			if( memory != NULL )
+			{
+				//puncho - R2c r5 (DR-527): held from here, so the peak counts it before Attach can fail
+				roomPeakBytes = Max( roomPeakBytes, RoomBytes() + idSoundConvolver::MemoryBytes( roomCapacity ) );
+				//puncho - R2c r5 (DR-528): locked as a reserve block is
+				LockRoomBlock( memory, idSoundConvolver::MemoryBytes( roomCapacity ) );
+			}
 		}
-		reverbMix.Tick( in, reverbOut );
-		reverbMaxTickUs = Max( reverbMaxTickUs, ( unsigned int )( Sys_Microseconds() - nowUs ) );
+		bool attached = false;
+		if( memory != NULL )
+		{
+			const uint64 attachUs = Sys_Microseconds();
+			//puncho - R2c r6 (DR-529): the slot gets the block's arena
+			attached = reverbMix.Attach( slot, Mixer_RoomArena( memory ), roomCapacity );
+			roomAttachUs = ( unsigned int )( Sys_Microseconds() - attachUs );
+		}
+		if( attached )
+		{
+			roomMemory[slot] = memory;
+			roomReserve[slot] = NULL;
+			usableSlots++;
+		}
+		else
+		{
+			// a reserve block stays held for the slot's next take
+			if( !reserved )
+			{
+				FreeRoomBlock( memory, idSoundConvolver::MemoryBytes( roomCapacity ) );
+			}
+			if( !roomWarned )
+			{
+				roomWarned = true;
+				idLib::Warning( "sound mixer: no memory for room slot %d (%d partitions): fewer rooms on this map; with none it plays dry",
+								slot, roomCapacity );
+			}
+		}
+#if defined( MIXER_THREAD_CLOCK )
+		ULONG64 doneCycles = 0;
+		const bool doneCyclesRead = QueryThreadCycleTime( GetCurrentThread(), &doneCycles ) != 0;
+#endif
+		const uint64 doneUs = Sys_Microseconds();
+		roomTakeUs = ( unsigned int )( doneUs - takeUs );
+#if defined( MIXER_THREAD_CLOCK )
+		// the thread's cycles count at the time-stamp counter's rate, that rate taken against the engine's clock since Init
+		//puncho - R2c r5 (DR-527): the rate is used only when validated: at least 100 ms since Init's base, and
+		// 100 to 10,000 counter cycles a microsecond (0.1 to 10 GHz); else, or with a failed query, no thread time
+		const uint64 sinceUs = doneUs - clockBaseUs;
+		const double cyclesPerUs = sinceUs > 0 ? ( double )( __rdtsc() - clockBaseTicks ) / ( double )sinceUs : 0.0;
+		roomTakeThreadValid = takeCyclesRead && doneCyclesRead && sinceUs >= 100000 && cyclesPerUs >= 100.0 && cyclesPerUs <= 10000.0;
+		roomTakeThreadUs = roomTakeThreadValid ? ( unsigned int )( ( double )( doneCycles - takeCycles ) / cyclesPerUs ) : 0;
+#endif
+	}
+
+	sndReverbMixIn_t in = {};
+	in.bakeKind = SND_IR_BAKE_NONE;	//puncho: R1b2 (SR12-1): explicit here; a zero input would be B1
+	in.noIRSlice = !allowIRSlice;
+	in.noSlice = !allowIRSlice || took;
+	in.published = link.Published();
+	in.acknowledged = link.Acknowledged();
+	in.statusSequence = lastStatus.sequence;
+	in.roomStatus = lastStatus.rooms;
+	in.mapSerial = reverbMapSerial;
+	in.zoneFailedSerial = reverbMapSerial;	//puncho - R2c r2 (AXCS-6): every tick, an empty or unprepared map's too
+	in.dtMs = reverbTickUs == 0 ? 0.0f : idMath::ClampFloat( 0.0f, s_smoothMaxDtMs.GetFloat(), ( float )( nowUs - reverbTickUs ) * 0.001f );
+	reverbTickUs = nowUs;
+	in.send = s_acousticReverbSend.GetFloat();
+	in.maxLive = roomCount;
+	in.liveBudget = ROOM_LIVE_BUDGET;
+	in.targetCapacity = roomCapacity;
+	in.targetCount = roomCount;
+	sndRoomWant_t wants[SND_ROOM_MAX_WANTS];	//puncho - R3a3 (R-R3-82): one a zone, at most the pool reads
+	if( reverbOwner != NULL )
+	{
+		in.heard = reverbOwner->world == soundSystemLocal.currentSoundWorld;
+		in.cut = reverbOwner->mixerCutPending;
+		reverbOwner->mixerCutPending = false;
+		//puncho - TE7a2b (DR-717, DR-718): the near input's price is the pool's to keep while the echoes can play
+		in.echoes = idSoundReverb::EarlyEchoesOn() && reverbOwner->acoustics != NULL && reverbOwner->acoustics->NumEchoProbes() > 0;
+	}
+	if( in.cut )
+	{
+		prevOwnZone = -1;	// a cut drops the held room with the rest, as today's call did
+		//puncho - R3b3 (R-R3-49): and the publication identities; each slot's next publication starts its own anew
+		for( int s = 0; s < SND_MIX_MAX_ROOMS && reverbOwner != NULL; s++ )
+		{
+			sndRoomPubIdentity_t* id = reverbOwner->RoomPubIdentity( s );
+			if( id != NULL )
+			{
+				memset( id, 0, sizeof( *id ) );
+			}
+		}
+	}
+	//puncho start - R3b3 round 4 (AXR3b3S3-1): the capture head's two latches from the first ordinary tick of its open
+	// snapshot, before the zone and preparation guards (round 3 wrote them past both, so a snapshot with no room tracks,
+	// no zones or no arm showed 0/0) and before this tick's TickRooms can clear the bootstrap. The head's prepared field
+	// is 0 only as opened, or as written from a latch 0, which holds the bootstrap 0 to the snapshot's end (every hook
+	// or reset that sets a latch closes the snapshot first): a later tick can only write 0/0 over it again
+	sndRoomCapHead_t* head = ( allowIRSlice && reverbOwner != NULL ) ? reverbOwner->RoomCaptureHead() : NULL;
+	if( head != NULL && head->u[RSH_U_ROOM_SERIAL] != 0 && head->u[RSH_U_ROOM_SERIAL] == reverbOwner->roomSerial &&
+			head->i[RSH_I_ROOM_PREPARED] == 0 )
+	{
+		head->i[RSH_I_ROOM_PREPARED] = roomPrepared ? 1 : 0;
+		head->i[RSH_I_BOOTSTRAP] = roomBootstrap ? 1 : 0;
+	}
+	//puncho end
+	if( numZones > 0 )
+	{
+		// The builder consumes seven floats, not the record's eighth roomSize field.
+		static_assert( offsetof( sndReverb_t, decayTime ) == 0 && offsetof( sndReverb_t, earlyDb ) == 12 &&
+			offsetof( sndReverb_t, lateDb ) == 16 && offsetof( sndReverb_t, preDelay ) == 20 &&
+			offsetof( sndReverb_t, lateDelay ) == 24 && sizeof( sndReverb_t ) == 32, "room record layout" );
+		in.zones = ( const float* )bake->GetZones();
+		in.numZones = numZones;
+		in.zoneStride = sizeof( sndReverb_t );
+		in.bakeKind = bake->GetIRBakeKind();	//puncho: R1b2: B1 or B2 for a loaded bake
+		in.storedIR = bake->GetStoredIR();		// NULL unless B2
+		in.zoneFailed = roomZoneFailed;
+		in.zoneFailedBytes = ( numZones + 7 ) / 8;
+		//puncho - R3a3 (R-R3-76, R-R3-82): one want a zone from the room tracks (HOLD P, HOLD the room P left while P's is
+		// not live, RING the other live rooms, PREPARE step 1's candidate), prepared once a serial in an update's tick
+		// after the take; a fence tick prepares nothing and passes that serial's wants again. lastLiveP is prevOwnZone
+		int liveZones[SND_MIX_MAX_ROOMS];
+		int numLive = 0;
+		for( int i = 0; i < SND_MIX_MAX_ROOMS; i++ )
+		{
+			if( reverbMix.State( i ) == SND_ROOM_LIVE && roomOut[i].fadeOut == 0 )
+			{
+				liveZones[numLive++] = reverbMix.Zone( i );
+			}
+		}
+		if( allowIRSlice )
+		{
+			sndRoomPrepIn_t prep;
+			prep.mapSerial = reverbMapSerial;
+			prep.pool = &reverbMix;
+			prep.liveZones = liveZones;
+			prep.numLiveZones = numLive;
+			prep.lastLiveP = prevOwnZone;
+			prep.usableSlots = usableSlots;
+			prep.zoneFailed = roomZoneFailed;
+			prep.decode = streamChannels == 1 ? SND_MIX_DECODE_MONO : SND_MIX_DECODE_STEREO;
+			prep.suit = reverbOwner->world->enviroSuitActive;
+			//puncho - R3b3 round 4 (AXR3b3S3-1): the head takes the latches above now and nothing reads these two; they
+			// stay filled, never indeterminate, until snd_reverb.h drops them
+			prep.roomPrepared = roomPrepared;	//puncho - R3b3 round 3 (AXR3b3S2-3): the capture head's, before TickRooms
+			prep.bootstrap = roomBootstrap;
+			in.numWants = reverbOwner->PrepareRooms( prep, wants, SND_ROOM_MAX_WANTS );
+		}
+		else
+		{
+			in.numWants = reverbOwner->CachedRoomWants( wants, SND_ROOM_MAX_WANTS );
+		}
+		//puncho - R3b3 (R-R3-49, R-R3-50): merged with this serial's frozen candidates at its first ordinary tick
+		in.numWants = Mixer_MergeRoomWants( *reverbOwner, reverbMix, roomOut, lastStatus, link.Acknowledged(), link.Published(),
+											reverbMapSerial, prevOwnZone, usableSlots, Mixer_ZoneFailed( zone, numZones, roomZoneFailed ), allowIRSlice,
+											liveZones, numLive, numZones, reverbOwner->world->occlusion, reverbOwner->world->listener.area,
+											reverbOwner->world->listener.pos, wants, in.numWants, roomMerge );	//puncho - PB2b: the listener's position
+		in.wants = wants;
+	}
+	roomMerge.numTickWants = in.numWants;	//puncho - R3b3 (R-R3-54): the wants this tick passed, for the capture
+	for( int k = 0; k < in.numWants; k++ )
+	{
+		roomMerge.tickWants[k] = wants[k];
+	}
+	int before[SND_MIX_MAX_ROOMS], beforeZone[SND_MIX_MAX_ROOMS];
+	for( int i = 0; i < SND_MIX_MAX_ROOMS; i++ )
+	{
+		before[i] = reverbMix.State( i );
+		beforeZone[i] = reverbMix.Zone( i );
+	}
+	reverbMix.TickRooms( in, roomOut );
+	const unsigned int tickUs = ( unsigned int )( Sys_Microseconds() - nowUs );
+	if( zone >= 0 )
+	{
+		// After the tick: P's room live or failed releases the latch, as does P's room loaded and waiting for admission.
+		//puncho - R3a3 (R-R3-83): the hold of the room before it ends in the publication (SndRoomSend_After)
+		const bool failedNow = roomZoneFailed != NULL && ( ( roomZoneFailed[zone >> 3] >> ( zone & 7 ) ) & 1 ) != 0;
+		const bool live = reverbMix.SlotOfZone( zone ) >= 0;
+		bool ready = live || failedNow;
+		for( int i = 0; i < SND_MIX_MAX_ROOMS && !ready; i++ )
+		{
+			ready = reverbMix.State( i ) == SND_ROOM_READY && reverbMix.Zone( i ) == zone;
+		}
+		roomBootstrap = roomBootstrap && !ready;
+	}
+	// The overlay's medians: an update that took, or loaded (a room LOADING, or one FREE or LOADING before now READY).
+	//puncho - R2c r3 (AXCS2-5): or a READY slot now another zone's: a short room replaced it and loaded whole in this tick
+	bool loaded = false;
+	for( int i = 0; i < SND_MIX_MAX_ROOMS && !in.noSlice; i++ )
+	{
+		const int state = reverbMix.State( i );
+		loaded |= state == SND_ROOM_LOADING ||
+				  ( state == SND_ROOM_READY && ( before[i] == SND_ROOM_FREE || before[i] == SND_ROOM_LOADING ||
+												 beforeZone[i] != reverbMix.Zone( i ) ) );
+	}
+	if( took || loaded )
+	{
+		roomWorkUs[roomWorkCount++ & 63] = tickUs;
+	}
+	if( loaded )
+	{
+		roomLoadUs[roomLoadCount++ & 63] = tickUs;	//puncho - R2c r2 (AXCS-5): the loads apart (a take loads nothing)
+	}
+	//puncho: R1b2 (PX5-1): the room's work, taken before the warning's print
+	reverbMaxTickUs = Max( reverbMaxTickUs, tickUs );
+	//puncho: R1b2 (DR-458): a stored room longer than the room capacity plays dry; said once per map
+	if( reverbMix.RefusedRooms() != reverbRefusedSeen )
+	{
+		reverbRefusedSeen = reverbMix.RefusedRooms();
+		if( reverbRefusedSerial != reverbMapSerial )
+		{
+			reverbRefusedSerial = reverbMapSerial;
+			idLib::Warning( "sound mixer: room %d needs %d partitions, more than the %d the room holds: it plays dry (DR-458)",
+							reverbMix.LastRefusedZone(), reverbMix.LastRefusedPartitions(), roomCapacity );
+		}
 	}
 }
+
+//puncho start - R3b3 round 2 (AXR3b3S-7): what an isolated stage-3 capture needs to check its commands and scores:
+// the merge's inputs a slot with the identity it matched, its status and counts, P's silent completion, the
+// allocation counts before the slot patch, the tick's prepared and bootstrap state, and a command's voice side (its
+// sample's name hash, room stamp, sends before the patch, wet-only mark) and candidate (same voice slot and generation)
+void idSoundHardware_Mixer::CaptureRoomEvidence( sndRoomCapPub_t& pub, const sndMixFrame_t& frame, const bool pSilent, const int allocated,
+		const int awaiting )
+{
+	const mixerRoomMerge_t& m = roomMerge;
+	pub.u[RSP_U_M_SERIAL] = m.serial;
+	pub.u[RSP_U_M_STATUS_SEQUENCE] = m.statusSequence;
+	pub.u[RSP_U_M_ACKNOWLEDGED] = m.acknowledged;
+	pub.u[RSP_U_M_PUBLISHED] = m.published;
+	pub.i[RSP_I_M_MAP_SERIAL] = ( int )m.mapSerial;
+	pub.i[RSP_I_M_EPOCH] = ( int )m.epoch;
+	pub.i[RSP_I_M_NUM_WANTS] = m.numWants;
+	pub.i[RSP_I_M_NUM_FED] = m.numFed;
+	pub.i[RSP_I_P_SILENT] = pSilent ? 1 : 0;
+	pub.i[RSP_I_ALLOCATED] = allocated;
+	pub.i[RSP_I_AWAITING] = awaiting;
+	pub.i[RSP_I_ROOM_PREPARED] = roomPrepared ? 1 : 0;
+	pub.i[RSP_I_BOOTSTRAP] = roomBootstrap ? 1 : 0;
+	for( int s = 0; s < SND_ROOMCAP_PUB_ROOMS && s < SND_MIX_MAX_ROOMS && m.serial != 0; s++ )
+	{
+		const mixerRoomMerge_t::slot_t& e = m.slots[s];
+		sndRoomCapRoom_t& r = pub.rooms[s];
+		r.i[RSR_I_M_STATE] = e.state;
+		r.i[RSR_I_M_ZONE] = e.zone;
+		r.i[RSR_I_M_INCARNATION] = ( int )e.incarnation;
+		r.i[RSR_I_M_FADE_OUT] = e.fadeOut;
+		r.i[RSR_I_M_STATUS_INCARNATION] = ( int )e.statusIncarnation;
+		r.i[RSR_I_M_TAIL] = e.tail;
+		r.i[RSR_I_ID_USED] = e.id.used;
+		r.i[RSR_I_ID_EPOCH] = ( int )e.id.epoch;
+		r.i[RSR_I_ID_MAP_SERIAL] = ( int )e.id.mapSerial;
+		r.i[RSR_I_ID_ZONE] = e.id.zone;
+		r.i[RSR_I_ID_INCARNATION] = ( int )e.id.incarnation;
+		r.u[RSR_U_ID_FIRST] = e.id.firstSequence;
+		r.u[RSR_U_ID_LAST] = e.id.lastSequence;
+		r.f[RSR_F_M_LEVEL] = e.level;
+		r.f[RSR_F_M_RESIDUAL] = e.residual;
+	}
+	int candidateOf[SND_MIX_MAX_VOICES];
+	for( int i = 0; i < SND_MIX_MAX_VOICES; i++ )
+	{
+		candidateOf[i] = -1;
+	}
+	int numCands = 0;
+	const sndRoomCapCand_t* cands = reverbOwner->RoomCaptureCandidates( numCands );
+	for( int k = 0; k < numCands; k++ )
+	{
+		const sndRoomCapCand_t& c = cands[k];
+		const int slot = c.i[RSC_I_VOICE_SLOT];
+		if( c.u[RSC_U_ROOM_SERIAL] == reverbOwner->RoomSerial() && c.i[RSC_I_ADMITTED] == 1 && c.i[RSC_I_VOICE_STATE] != SND_VOICE_OFF &&
+				slot >= 0 && slot < SND_MIX_MAX_VOICES && c.i[RSC_I_VOICE_GENERATION] == ( int )frame.voices[slot].generation )
+		{
+			candidateOf[slot] = k;
+		}
+	}
+	const int numCommands = ( pub.i[RSP_I_NUM_COMMANDS] < 0 ) ? SND_ROOMCAP_PUB_COMMANDS : pub.i[RSP_I_NUM_COMMANDS];
+	for( int n = 0; n < numCommands; n++ )
+	{
+		sndRoomCapCommand_t& c = pub.commands[n];
+		const int i = c.i[RSM_I_VOICE_SLOT];
+		if( i < 0 || i >= SND_MIX_MAX_VOICES )
+		{
+			continue;
+		}
+		const idSoundVoice_Mixer& v = voices[i];
+#ifndef ID_RETAIL
+		c.i[RSM_I_SAMPLE_ID] = v.sampleIds[frame.voices[i].startInLoop != 0 ? 1 : 0];
+#else
+		c.i[RSM_I_SAMPLE_ID] = 0;	//puncho - R3b3 round 3 (C-R3-15, DR-573): retail keeps no sample hash a voice
+#endif
+		c.i[RSM_I_CANDIDATE] = candidateOf[i];
+		c.i[RSM_I_ROOM_SOURCE_ZONE] = v.roomMode ? v.roomSourceZone : -1;
+		c.i[RSM_I_ROOM_EPOCH] = ( int )v.roomEpoch;
+		c.i[RSM_I_ROOM_SERIAL] = ( int )v.roomSerial;
+		c.f[RSM_F_CMD_OWN] = v.command.sendGain;
+		c.f[RSM_F_CMD_COUPLED] = v.command.coupledGain;
+		c.f[RSM_F_WET_ONLY] = v.RoomDrySilent() ? 1.0f : 0.0f;
+	}
+}
+//puncho end
+
+//puncho start - DL5a (R-DL-9, AXDLS4-1; WP-DL section 8): the non-retail PublishFrame observer DL6 and DL7 take. Each
+// publication's slot-patched frame is copied while it is owned and stamped with the sequence Publish returned, then
+// handed to the observer on the main thread after Publish. One observer at a time; NULL clears it. The copy is this
+// static frame: nothing is allocated, and no publication copies anything while none is set
+static_assert( SND_ROOMPUB_SLOT_NONE == SND_VOICE_SLOT_NONE, "DL5a: snd_roomsend.h's routing names no slot as the command does" );
+#ifndef ID_RETAIL
+typedef void ( *sndMixFrameObserver_t )( void* ctx, const sndMixFrame_t& frame );
+static sndMixFrameObserver_t	mixerFrameObserver;
+static void*					mixerFrameObserverCtx;
+static sndMixFrame_t			mixerObservedFrame;
+
+void Mixer_SetFrameObserver( const sndMixFrameObserver_t observer, void* const ctx )
+{
+	mixerFrameObserver = observer;
+	mixerFrameObserverCtx = ctx;
+}
+#endif
+//puncho end
+
+//puncho start - DL5a r2 (AXDL5A-4): each voice slot's own send as the last publication routed it, ordinary and fence
+// alike (SndRoomOwnPub_Write, main thread), which a channel's next estimate reads for the voice it holds before it
+// seeds a doorway's carry: a skip's stamp 0, a stale stamp, a command not playing (a failed Start) or no own slot after
+// the tick route none. Every publication writes all 128 records; nothing is allocated
+static sndRoomOwnPub_t		mixerRoomOwnPub[SND_MIX_MAX_VOICES];
+static const idSoundVoice*	mixerRoomOwnVoices;
+
+bool Mixer_RoomWindowPublished( const idSoundVoice* voice, const int zone, const unsigned int epoch, const unsigned int serial,
+								unsigned int& generation )
+{
+	generation = 0;
+	if( voice == NULL || mixerRoomOwnVoices == NULL )
+	{
+		return false;
+	}
+	const uintptr_t at = ( uintptr_t )voice;
+	const uintptr_t base = ( uintptr_t )mixerRoomOwnVoices;
+	if( at < base || at >= base + sizeof( idSoundVoice ) * SND_MIX_MAX_VOICES || ( at - base ) % sizeof( idSoundVoice ) != 0 )
+	{
+		return false;
+	}
+	const sndRoomOwnPub_t& p = mixerRoomOwnPub[( at - base ) / sizeof( idSoundVoice )];
+	generation = p.generation;
+	return SndRoomOwnPub_Matches( p, zone, epoch, serial );
+}
+//puncho end
+
+#ifndef ID_RETAIL
+//puncho start - DL5a r2 (AXDL5A-7; A-DL-8): the run's callback timing for DL8, not retail. Each publication counts the
+// commands it plays: at 127 or more (every slot but the insertion spare) whether a slot is still free, and whether every
+// stop published before it was consumed (the spare fenced: a start on it meets no unconsumed stop); nothing is allocated
+//puncho - DL5a r3 (AXDL5AR-3): the run is the callback's own (mixerTimingRun, written by PullBlock alone). At each block's
+// end PullBlock applies a reset the main thread asked for (mixerTimingAsked, a count), counts the block whole (its 0.5 ms
+// bin, the last holding 31.5 ms and over, strictly over 10,000 us, the max, the block), then publishes the run as one
+// snapshot under mixerTimingSequence, odd while it writes (relaxed atomics between a release fence and a release store).
+// s_mixerTiming takes a snapshot only when the sequence was even and unchanged across its copy, so a print never mixes
+// two blocks or a reset; one asked and not yet applied prints as pending. The span timed is BeginBlock to the callback's
+// end: the mix, the status, EndBlock (the stock status's blockUs stays BeginBlock and the mix)
+static const int MIXER_TIMING_BINS = 64;
+static const unsigned int MIXER_TIMING_BIN_US = 500;
+static const int MIXER_TIMING_OVER = MIXER_TIMING_BINS;			// the snapshot's words: the bins, then these four
+static const int MIXER_TIMING_MAX = MIXER_TIMING_BINS + 1;
+static const int MIXER_TIMING_BLOCKS = MIXER_TIMING_BINS + 2;
+static const int MIXER_TIMING_RUN = MIXER_TIMING_BINS + 3;		// the reset count the run began at
+static const int MIXER_TIMING_WORDS = MIXER_TIMING_BINS + 4;
+static unsigned int					mixerTimingRun[MIXER_TIMING_WORDS];			// the callback's
+static std::atomic< unsigned int >	mixerTimingAsked;							// resets asked (main thread)
+static std::atomic< unsigned int >	mixerTimingSequence;						// odd while the callback writes
+static std::atomic< unsigned int >	mixerTimingSnapshot[MIXER_TIMING_WORDS];
+static unsigned int		mixerSparePublications, mixerSpareWinners, mixerSpareFree, mixerSpareFenced;	// main thread
+//puncho start - DL8b2 (carried row 21, DR-590 (3), DR-591): the sound update's time, main thread, each Render's once: from
+// the playing world's update start (its smoothLastUpdateUs, taken as its Update begins) to the end of the hardware's
+// PublishFrame, so the world's emitters, admission and channel updates and the hardware's room tick and publication.
+// A hardware Update with no world update since the last one (StopAllSounds', no playing world) is not one. 100 us bins,
+// the last holding 6.3 ms and over; reset with the block timing (s_mixerTiming reset)
+static const int			MIXER_UPDATE_BINS = 64;
+static const unsigned int	MIXER_UPDATE_BIN_US = 100;
+static unsigned int			mixerUpdateBins[MIXER_UPDATE_BINS];
+static unsigned int			mixerUpdateCount, mixerUpdateMaxUs;
+static unsigned long long	mixerUpdateSumUs;
+static uint64				mixerUpdateEndUs;	// the last hardware Update's measured end, all Updates
+//puncho end
+//puncho - DL8b2 (AXDL5AR-4, carried row 15): the spare's test voice's command (its state with the file's other statics)
+CONSOLE_COMMAND( s_mixTestSpare, "plays a silent test voice in the spare slot beside 127 playing ones; arg: milliseconds (500)", NULL )
+{
+	const int ms = ( args.Argc() >= 2 ) ? atoi( args.Argv( 1 ) ) : 500;
+	mixerTestSpare.askedMs = Max( 1, ms );
+	mixerTestSpare.armedMs = Sys_Milliseconds();
+	common->Printf( "s_mixTestSpare: armed for %d ms; it starts at the first update with one slot free and 127 playing\n",
+					mixerTestSpare.askedMs );
+}
+//puncho end
+
+// the callback, at its block's end
+static void MixerTiming_Block( const unsigned int elapsedUs )
+{
+	unsigned int* const w = mixerTimingRun;
+	const unsigned int asked = mixerTimingAsked.load( std::memory_order_acquire );
+	if( w[MIXER_TIMING_RUN] != asked )
+	{
+		memset( w, 0, sizeof( mixerTimingRun ) );
+		w[MIXER_TIMING_RUN] = asked;
+	}
+	w[Min( elapsedUs / MIXER_TIMING_BIN_US, ( unsigned int )( MIXER_TIMING_BINS - 1 ) )]++;
+	w[MIXER_TIMING_OVER] += ( elapsedUs > 10000 ) ? 1u : 0u;
+	w[MIXER_TIMING_MAX] = Max( w[MIXER_TIMING_MAX], elapsedUs );
+	w[MIXER_TIMING_BLOCKS]++;
+	const unsigned int sequence = mixerTimingSequence.load( std::memory_order_relaxed );
+	mixerTimingSequence.store( sequence + 1, std::memory_order_relaxed );
+	std::atomic_thread_fence( std::memory_order_release );
+	for( int k = 0; k < MIXER_TIMING_WORDS; k++ )
+	{
+		mixerTimingSnapshot[k].store( w[k], std::memory_order_relaxed );
+	}
+	mixerTimingSequence.store( sequence + 2, std::memory_order_release );
+}
+
+// the main thread: one whole snapshot; false when the callback was writing at every try
+static bool MixerTiming_Read( unsigned int out[MIXER_TIMING_WORDS] )
+{
+	for( int tries = 0; tries < 1000; tries++ )
+	{
+		const unsigned int sequence = mixerTimingSequence.load( std::memory_order_acquire );
+		if( ( sequence & 1u ) != 0 )
+		{
+			continue;
+		}
+		for( int k = 0; k < MIXER_TIMING_WORDS; k++ )
+		{
+			out[k] = mixerTimingSnapshot[k].load( std::memory_order_relaxed );
+		}
+		std::atomic_thread_fence( std::memory_order_acquire );
+		if( mixerTimingSequence.load( std::memory_order_relaxed ) == sequence )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+CONSOLE_COMMAND( s_mixerTiming, "prints the run's mixer block times (500 us bins, > 10 ms) and the spare at 127 winners; reset starts a run", NULL )
+{
+	if( args.Argc() == 2 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 )
+	{
+		mixerTimingAsked.fetch_add( 1, std::memory_order_release );
+		mixerSparePublications = mixerSpareWinners = mixerSpareFree = mixerSpareFenced = 0;
+		memset( mixerUpdateBins, 0, sizeof( mixerUpdateBins ) );	//puncho - DL8b2 (carried row 21): the update timer too
+		mixerUpdateCount = mixerUpdateMaxUs = 0;
+		mixerUpdateSumUs = 0;
+		common->Printf( "s_mixerTiming: a new run, from the callback's next block\n" );
+		return;
+	}
+	unsigned int w[MIXER_TIMING_WORDS];
+	if( !MixerTiming_Read( w ) )
+	{
+		common->Printf( "s_mixerTiming: the callback was writing at every try; ask again\n" );
+		return;
+	}
+	const unsigned int asked = mixerTimingAsked.load( std::memory_order_acquire );
+	const bool pending = ( w[MIXER_TIMING_RUN] != asked );
+	if( pending )
+	{
+		memset( w, 0, sizeof( w ) );	// the run asked for has no block yet
+	}
+	unsigned int binned = 0;
+	idStr bins;
+	for( int b = 0; b < MIXER_TIMING_BINS; b++ )
+	{
+		binned += w[b];
+		if( w[b] != 0 )
+		{
+			bins += va( " [%u us] %u", ( unsigned int )b * MIXER_TIMING_BIN_US, w[b] );
+		}
+	}
+	common->Printf( "s_mixerTiming: %u blocks (%u binned), max %u us, %u over 10000 us, each BeginBlock to the callback's end; run %u%s; "
+					"bins from:%s\n", w[MIXER_TIMING_BLOCKS], binned, w[MIXER_TIMING_MAX], w[MIXER_TIMING_OVER], asked,
+					pending ? " (reset pending: no block since)" : "", bins.c_str() );
+	common->Printf( "s_mixerTiming: %u publications, %u at 127 winners or more, %u of them with a free slot, %u fenced\n",
+					mixerSparePublications, mixerSpareWinners, mixerSpareFree, mixerSpareFenced );
+	//puncho - DL8b2 (carried row 21): the sound update's run, the same reset (check_dl.py's "update")
+	unsigned int updateBinned = 0;
+	idStr updateBins;
+	for( int b = 0; b < MIXER_UPDATE_BINS; b++ )
+	{
+		updateBinned += mixerUpdateBins[b];
+		if( mixerUpdateBins[b] != 0 )
+		{
+			updateBins += va( " [%u us] %u", ( unsigned int )b * MIXER_UPDATE_BIN_US, mixerUpdateBins[b] );
+		}
+	}
+	common->Printf( "s_mixerTiming: sound update: %u updates (%u binned), mean %u us, max %u us, each the world's update start to "
+					"the publication; bins from:%s\n", mixerUpdateCount, updateBinned,
+					mixerUpdateCount != 0 ? ( unsigned int )( mixerUpdateSumUs / mixerUpdateCount ) : 0u, mixerUpdateMaxUs,
+					updateBins.c_str() );
+}
+//puncho end
+#endif
 
 void idSoundHardware_Mixer::PublishFrame( bool tickRoom )
 {
 	// FenceSamples can publish without Update. Its frame needs its own room tick too.
-	if( tickRoom && reverbMemory[0] != NULL )
+	if( tickRoom )	//puncho - R2c (R-R2-33): whatever is attached
 	{
 		lastStatus = link.ReadStatus();
-		TickReverb();
+		TickReverb( false );	//puncho: R1b2: the fence publish loads no partition
 	}
 	sndMixFrame_t& frame = link.WriteFrame();
 	frame.sequence = 0;	// Publish supplies the sequence.
@@ -461,22 +1541,251 @@ void idSoundHardware_Mixer::PublishFrame( bool tickRoom )
 	frame.reserved[0] = frame.reserved[1] = 0;
 	frame.hdr = hdrParms;
 	frame.master = masterCoefs;
-	memcpy( frame.reverb, reverbOut, sizeof( frame.reverb ) ); //puncho - C4-R: preserve indices and nonlive entries too.
+	//puncho - R2c (R-R2-35): the pool's entries whole, at their indices, live or not; the bus decoded for the stream.
+	//puncho - R2d3 (R-R2-40): the frame has no legacy entries left to clear
+	memcpy( frame.rooms, roomOut, sizeof( frame.rooms ) );
+	frame.roomDecode = streamChannels == 1 ? SND_MIX_DECODE_MONO : SND_MIX_DECODE_STEREO;
+	memset( frame.roomReserved, 0, sizeof( frame.roomReserved ) );
+	// Every voice's own send goes to the listener's room after TickRooms, else to the room held before it; slot + 1 in
+	// bits 0 to 3, SND_VOICE_SLOT_NONE with no room (0 would be the unread shared row's work, DR-519); no coupled slot,
+	// no tap.
+	//puncho - R3a3 (R-R3-83): in every publication, fence ticks too: P's room once it is LIVE and fed, else lastLiveP's
+	// (prevOwnZone), else none; lastLiveP becomes P there. A room that goes LIVE in this tick is fed in this publication
+	const int zone = reverbOwner != NULL && reverbOwner->acoustics != NULL ? reverbOwner->PhysicalZone() : -1;
+	//puncho start - R3b3 (R-R3-50): P's terminal failure (its bits read under their guards) clears lastLiveP before this
+	// publication, so no later one feeds the room before P; a completion in this tick feeds P's own slot at once
+	const int numZones = ( roomPrepared && zone >= 0 ) ? reverbOwner->acoustics->NumZones() : 0;
+	const bool pFailed = Mixer_ZoneFailed( zone, numZones, roomZoneFailed );
+	const int pSlot = zone >= 0 ? reverbMix.SlotOfZone( zone ) : -1;
+	prevOwnZone = SndRoomSend_NextLastLiveP( prevOwnZone, zone, false, pFailed && pSlot < 0 );
+	//puncho end
+	//puncho - PB5: the listener's place correction on P's live slot (idSoundReverb::ListenerPlaceExtra: 0 with the switch
+	// off), 0 on every other slot; the mixer ramps each slot's across a block from the value it last applied
+	for( int r = 0; r < SND_MIX_MAX_ROOMS; r++ )
+	{
+		frame.rooms[r].earlyPlace = 0;
+	}
+	if( reverbOwner != NULL && pSlot >= 0 && pSlot < SND_MIX_MAX_ROOMS )
+	{
+		frame.rooms[pSlot].earlyPlace = SndVoice_PlaceQ( reverbOwner->ListenerPlaceExtra( zone ) );
+	}
+	//puncho - TE3: P's traced echoes on P's live slot only (idSoundReverb::ListenerEchoes: none with the switch off, no probe
+	// seen or no tap inside 80 ms at his point); every other publication, fence ticks too, carries none, so the mixer's line
+	// crosses out and the slot's cut returns to 1
+	memset( &frame.early, 0, sizeof( frame.early ) );
+	frame.early.cut = 1.0f;
+	if( reverbOwner != NULL && pSlot >= 0 && pSlot < SND_MIX_MAX_ROOMS && frame.rooms[pSlot].live && frame.rooms[pSlot].convolver != NULL &&
+			reverbOwner->ListenerEchoes( zone, frame.early ) )
+	{
+		frame.early.slot = ( unsigned char )( pSlot + 1 );
+		frame.early.incarnation = frame.rooms[pSlot].incarnation;
+	}
+	const int ownSlot = SndRoomSend_After( zone, zone >= 0 ? reverbMix.SlotOfZone( zone ) : -1,
+										   prevOwnZone >= 0 ? reverbMix.SlotOfZone( prevOwnZone ) : -1, prevOwnZone );
+	if( reverbOwner != NULL )
+	{
+		reverbOwner->NoteRoomSend( ownSlot, prevOwnZone );
+	}
+	const int own = ownSlot >= 0 ? ownSlot + 1 : SND_VOICE_SLOT_NONE;
+	const unsigned char sendSlots = ( unsigned char )( ( SND_VOICE_SLOT_NONE << 4 ) | own );
+	//puncho start - R3b3 (R-R3-48): from the same post-tick map, a room-path voice's own send (pre-filter, tap 1) goes to
+	// its source zone's LIVE fed slot, never P's in its place; its coupled send to P's slot, else to the still-pending
+	// fallback's unless that is the source's own room, else none. A send with no slot is 0 and names no row
+	// (SND_VOICE_SLOT_NONE, DR-519); a global or stale voice has none. A legacy voice keeps the line above
+	const bool roomsOn = reverbOwner != NULL && reverbOwner->acoustics != NULL;
+	//puncho - R3b3 round 2 (AXR3b3S-1): P completed silent ends the fallback in this publication, before its slot is LIVE
+	const bool pSilent = Mixer_ZoneSilentDone( reverbMix, reverbMapSerial, zone, numZones );
+	const bool fallbackAllowed = SndRoomWants_Pending( zone >= 0 && zone < numZones, pSlot >= 0 || pSilent, pFailed );
+	const int fallbackSlot = ( fallbackAllowed && prevOwnZone >= 0 ) ? reverbMix.SlotOfZone( prevOwnZone ) : -1;
+	int reverbOnly = 0, allocated = 0, awaiting = 0;
+	mixerRoomOwnVoices = voices;	//puncho - DL5a r2 (AXDL5A-4): the slots the records below are kept for
+	bool energyTagged = false;	//puncho - DL8b2 (carried row 35): this frame's commands, for Shutdown's request
 	for( int i = 0; i < SND_MIX_MAX_VOICES; i++ )
 	{
 		frame.voices[i] = voices[i].command;
+		frame.voices[i].sendSlots = sendSlots;
+		frame.voices[i].tap = 0;
+		frame.voices[i].coupledGain = 0.0f;
+		energyTagged = energyTagged || frame.voices[i].lawEndpoint == SND_VOICE_LAW_ENERGY;
+		SndRoomOwnPub_Write( mixerRoomOwnPub[i], false, false, -1, 0, 0, 0, 0 );	//puncho - DL5a r2 (AXDL5A-4): none yet
+		if( !voices[i].roomMode )
+		{
+			frame.voices[i].earlyPlace = 0;	//puncho - PB5: a legacy send to P's slot never carries a place (a fence's copy too)
+			frame.voices[i].echoWeight = 0;	//puncho - TE4: nor an echo weight
+			continue;
+		}
+		const sndVoiceCmd_t& c = voices[i].command;
+		sndVoiceCmd_t& v = frame.voices[i];
+		//puncho - R3b3 round 2 (AXR3b3S-3): only a command stamped with this epoch and serial routes, in fence copies too;
+		// a stale one (an epoch event's reused zone numbers, a serial its channel was not updated in) sends nothing
+		//puncho - DL5a (R-DL-9): the stamp test and the routing are snd_roomsend.h's, which dltest room runs; a skipped
+		// commit's stamp is 0, a source of unknown membership has no zone, and the dry is never touched
+		const bool stampCurrent = SndRoomPub_StampCurrent( roomsOn, voices[i].roomEpoch, voices[i].roomSerial,
+								  roomsOn ? reverbOwner->RoomSourceEpoch() : 0, roomsOn ? reverbOwner->RoomSerial() : 0 );
+		const int sourceZone = stampCurrent ? voices[i].roomSourceZone : -1;
+		sndRoomPubVoice_t routed;
+		SndRoomPub_Voice( stampCurrent, sourceZone, zone, ( sourceZone >= 0 ) ? reverbMix.SlotOfZone( sourceZone ) : -1, pSlot,
+						  prevOwnZone, fallbackSlot, fallbackAllowed, c.sendGain, c.coupledGain, routed );
+		v.sendSlots = routed.sendSlots;
+		v.sendGain = routed.sendGain;
+		v.coupledGain = routed.coupledGain;
+		v.tap = routed.tap;
+		//puncho - PB5r1 (AXPB5M-2): an own send this publication does not route (a stale stamp, no zone, no live slot, no
+		// gain) carries no early correction either, so no earlier life's or earlier route's value is ever published
+		if( !stampCurrent || ( routed.sendSlots & 15 ) == SND_ROOMPUB_SLOT_NONE || routed.sendGain == 0.0f )
+		{
+			v.earlyPlace = 0;
+		}
+		//puncho - TE4 (D7): an echo weight only on an own send this publication routes to the slot its early record names (P's
+		// live slot with the set: its source zone is P), so a stale stamp, a send not routed or another room's slot carries none
+		if( !stampCurrent || routed.sendGain == 0.0f || frame.early.slot == 0 || ( routed.sendSlots & 15 ) != frame.early.slot )
+		{
+			v.echoWeight = 0;
+		}
+		//puncho - DL5a r2 (AXDL5A-4): what this publication routed of the voice's own send, under its stamp and generation
+		SndRoomOwnPub_Write( mixerRoomOwnPub[i], stampCurrent, c.state == SND_VOICE_PLAY, sourceZone, routed.sendSlots, voices[i].roomEpoch,
+							 voices[i].roomSerial, c.generation );
+		reverbOnly += ( c.state == SND_VOICE_PLAY && c.dryGain == 0.0f && ( v.sendGain > 0.0f || v.coupledGain > 0.0f ) ) ? 1 : 0;
+		//puncho - R3b3 round 2 (AXR3b3S-8): counted before the slot patch too, so a wet-only voice awaiting its slot counts
+		const bool allocatedWet = c.state == SND_VOICE_PLAY && c.dryGain == 0.0f && ( c.sendGain > 0.0f || c.coupledGain > 0.0f );
+		allocated += allocatedWet ? 1 : 0;
+		awaiting += ( allocatedWet && !( v.sendGain > 0.0f || v.coupledGain > 0.0f ) ) ? 1 : 0;
 	}
+	mixerPublishedEnergy = energyTagged;	//puncho - DL8b2 (carried row 35): published below, unconditionally
+#ifndef ID_RETAIL
+	//puncho - DL5a r2 (AXDL5A-7): the spare beside 127 winners, counted on this publication's commands
+	int playing = 0;
+	for( int i = 0; i < SND_MIX_MAX_VOICES; i++ )
+	{
+		playing += ( frame.voices[i].state == SND_VOICE_PLAY ) ? 1 : 0;
+	}
+	mixerSparePublications++;
+	if( playing >= SND_MIX_MAX_VOICES - 1 )
+	{
+		mixerSpareWinners++;
+		mixerSpareFree += ( freeCount > 0 ) ? 1u : 0u;
+		mixerSpareFenced += ( freeCount > 0 && link.Acknowledged() >= stopSequence ) ? 1u : 0u;
+	}
+#endif
+	roomMerge.reverbOnly = reverbOnly;
+	roomMerge.allocated = allocated;
+	roomMerge.awaiting = awaiting;
+	roomMerge.pending = fallbackAllowed;
+	roomMerge.pFailed = pFailed;
+	roomMerge.pSilent = pSilent;	//puncho - R3b3 round 2 (AXR3b3S-8): the overlay's terminal outcome, this publication's
+	// R-R3-54: this publication's actual commands, rooms and wants, in the snapshot of the serial it publishes
+	sndRoomCapPub_t* pub = NULL;
+	if( roomsOn && reverbOwner->RoomCaptureEnabled() && reverbOwner->RoomSerial() != 0 )
+	{
+		const sndRoomCapHead_t* head = reverbOwner->RoomCaptureHead();
+		if( head != NULL && head->u[RSH_U_ROOM_SERIAL] == reverbOwner->RoomSerial() )
+		{
+			pub = reverbOwner->AppendRoomCapturePublication();
+		}
+	}
+	if( pub != NULL )
+	{
+		Mixer_CapturePublication( *pub, frame, reverbMix, roomOut, lastStatus, roomMerge, roomZoneFailed, numZones );
+		pub->u[RSP_U_ROOM_SERIAL] = reverbOwner->RoomSerial();
+		pub->u[RSP_U_MAP_SERIAL] = reverbMapSerial;
+		pub->u[RSP_U_LINK_EPOCH] = reverbOwner->RoomSourceEpoch();
+		pub->i[RSP_I_FENCE] = tickRoom ? 1 : 0;
+		pub->i[RSP_I_DESTINATION] = pSlot;
+		pub->i[RSP_I_INPUT_STATUS] = ( lastStatus.sequence <= link.Acknowledged() && link.Acknowledged() <= link.Published() ) ? 1 : 0;
+		pub->i[RSP_I_INPUT_STATUS + 1] = fallbackAllowed ? fallbackSlot : -1;		// the coupled fallback's slot, -1 none
+		pub->i[RSP_I_INPUT_STATUS + 2] = prevOwnZone;
+		pub->i[RSP_I_INPUT_STATUS + 3] = zone;
+		pub->i[RSP_I_INPUT_STATUS + 4] = pFailed ? 1 : 0;
+		pub->i[RSP_I_INPUT_STATUS + 5] = reverbOnly;
+		CaptureRoomEvidence( *pub, frame, pSilent, allocated, awaiting );	//puncho - R3b3 round 2 (AXR3b3S-7)
+	}
+	//puncho end
 	assert( frame.numOut >= 1 && frame.numOut <= SND_MIX_MAX_OUT && frame.numOut == streamChannels );
 	assert( frame.lfeOut >= -1 && frame.lfeOut < frame.numOut && ( frame.numOut != 1 || frame.lfeOut == -1 ) );
 	assert( frame.wetOut[0] >= 0 && frame.wetOut[0] < frame.numOut && frame.wetOut[0] != frame.lfeOut );
 	assert( frame.wetOut[1] >= 0 && frame.wetOut[1] < frame.numOut && frame.wetOut[1] != frame.lfeOut );
 	frame.publishUs = ( unsigned int )Sys_Microseconds();
+#ifndef ID_RETAIL
+	//puncho - DL5a (AXDLS4-1): an observer's copy, taken while the frame is owned and stamped with the sequence below
+	sndMixFrame_t* const observed = ( mixerFrameObserver != NULL ) ? &mixerObservedFrame : NULL;
+	const unsigned long long sequence = SndRoomObserve_Publish( frame, observed, [this]() { return link.Publish(); } );
+	if( observed != NULL )
+	{
+		mixerFrameObserver( mixerFrameObserverCtx, *observed );
+	}
+#else
 	const unsigned long long sequence = link.Publish();
+#endif
+	//puncho start - R3b3 (R-R3-49): each LIVE slot's publication identity from the entry actually published and its
+	// sequence; a new map, epoch, zone or incarnation starts it anew (its first sequence this one)
+	for( int s = 0; s < SND_MIX_MAX_ROOMS && roomsOn; s++ )
+	{
+		sndRoomPubIdentity_t* id = reverbOwner->RoomPubIdentity( s );
+		if( id == NULL || roomOut[s].live == 0 || reverbMix.State( s ) != SND_ROOM_LIVE )
+		{
+			continue;
+		}
+		const unsigned int epoch = reverbOwner->RoomSourceEpoch();
+		if( id->used == 0 || id->mapSerial != reverbMapSerial || id->epoch != epoch || id->zone != reverbMix.Zone( s ) ||
+				id->incarnation != roomOut[s].incarnation )
+		{
+			memset( id, 0, sizeof( *id ) );
+			id->used = 1;
+			id->mapSerial = reverbMapSerial;
+			id->epoch = epoch;
+			id->zone = reverbMix.Zone( s );
+			id->incarnation = roomOut[s].incarnation;
+			id->firstSequence = sequence;
+		}
+		id->lastSequence = sequence;
+	}
+	if( pub != NULL )
+	{
+		pub->u[RSP_U_PUB_SEQUENCE] = sequence;
+	}
+	//puncho end
 	if( meters && firstMeterSequence == 0 )
 	{
 		firstMeterSequence = sequence;
 	}
+	if( soundSystemLocal.mixRecordFile != NULL && mixRecordMeterSequence == 0 )
+	{
+		mixRecordMeterSequence = sequence;	//puncho - DL4 r2 (AXDL4-6): the recording's first publication
+	}
 }
+
+//puncho start - R3b3 round 4 (AXR3b3S3-2): the room line's HUD copy in overlay lines. The overlay breaks only at '\n'
+// (DrawOverlayText) and draws from x 0 in the small font, SMALLCHAR_WIDTH virtual units a column, on a virtual screen
+// half the native width (GetVirtualWidth): 80 columns are SCREEN_WIDTH's 640 units, whole on 1280 pixels and wider.
+// The separating space before an entry that would pass the last column becomes the '\n'. No entry is split, the length
+// is the line's (its 2,048 B buffer holds it), and the entries and their order stay the console print's
+static const int MIXER_OVERLAY_COLUMNS = SCREEN_WIDTH / SMALLCHAR_WIDTH;
+
+static void Mixer_BreakOverlayLines( char* text, const int columns )
+{
+	int lineStart = 0;		// the overlay line's first character
+	int lastSpace = -1;		// its last separating space, -1 none (a line's leading space is not one)
+	for( int i = 0; text[i] != '\0'; i++ )
+	{
+		if( text[i] == '\n' )
+		{
+			lineStart = i + 1;
+			lastSpace = -1;
+			continue;
+		}
+		if( text[i] == ' ' && i > lineStart )
+		{
+			lastSpace = i;
+		}
+		if( i - lineStart >= columns && lastSpace >= 0 )
+		{
+			text[lastSpace] = '\n';		// the line before it is at most columns long: i - 1 still fitted
+			lineStart = lastSpace + 1;
+			lastSpace = -1;
+		}
+	}
+}
+//puncho end
 
 void idSoundHardware_Mixer::Update()
 {
@@ -527,7 +1836,7 @@ void idSoundHardware_Mixer::Update()
 	const float masterGain = soundSystem->IsMuted() ? 0.0f : DBtoLinear( s_volume_dB.GetFloat() );
 	sink.SetMasterVolume( masterGain );
 	lastStatus = link.ReadStatus();
-	if( reverbMemory[0] != NULL ) { TickReverb(); }
+	TickReverb( true );	//puncho - R2c (R-R2-33): whatever is attached
 	showMixer = s_showMixer.GetInteger();
 	const bool perfEnabled = s_showPerfData.GetBool();
 	const bool showLevels = s_showLevelMeter.GetBool();
@@ -537,10 +1846,103 @@ void idSoundHardware_Mixer::Update()
 		firstMeterSequence = 0;
 	}
 	meters = nextMeters;
+	if( soundSystemLocal.mixRecordFile == NULL )
+	{
+		mixRecordMeterSequence = 0;	//puncho - DL4 r2 (AXDL4-6): no recording open, none of its publications
+	}
+#ifndef ID_RETAIL
+	//puncho start - DL8b2 (AXDL5AR-4, carried row 15): the spare's test voice (s_mixTestSpare): its witness in the
+	// status just read, its end, or its start on the spare beside 127 playing slots, published below
+	if( mixerTestSpare.slot >= 0 )
+	{
+		idSoundVoice& voice = voices[mixerTestSpare.slot];
+		const sndMixVoiceStatus_t& seen = lastStatus.voices[mixerTestSpare.slot];
+		if( !mixerTestSpare.witnessed && seen.generation == voice.command.generation && seen.playing != 0 &&
+				lastStatus.voicesMixed >= SND_MIX_MAX_VOICES )
+		{
+			mixerTestSpare.witnessed = true;
+			idLib::Printf( "s_mixTestSpare: slot %d generation %u consumed playing in block %u (sequence %llu): %d voices mixed\n",
+						   mixerTestSpare.slot, voice.command.generation, lastStatus.blocks, lastStatus.sequence, lastStatus.voicesMixed );
+		}
+		if( Sys_Milliseconds() - mixerTestSpare.startMs >= mixerTestSpare.askedMs )
+		{
+			idLib::Printf( "s_mixTestSpare: slot %d generation %u stopped after %d ms; 128 mixed %s\n", mixerTestSpare.slot,
+						   voice.command.generation, Sys_Milliseconds() - mixerTestSpare.startMs,
+						   mixerTestSpare.witnessed ? "witnessed" : "NOT witnessed" );
+			FreeVoice( &voice );
+			mixerTestSpare.slot = -1;
+			mixerTestSpare.askedMs = 0;
+		}
+	}
+	else if( mixerTestSpare.askedMs > 0 )
+	{
+		int playing = 0;
+		for( int i = 0; i < SND_MIX_MAX_VOICES; i++ )
+		{
+			playing += ( voices[i].started && voices[i].command.state == SND_VOICE_PLAY ) ? 1 : 0;
+		}
+		if( freeCount == 1 && playing == SND_MIX_MAX_VOICES - 1 && gate.load( std::memory_order_seq_cst ) == 0 )
+		{
+			idSoundVoice& voice = voices[freeSlots[freeHead]];
+			freeHead = ( freeHead + 1 ) % SND_MIX_MAX_VOICES;
+			freeCount--;
+			voice.Create( NULL, NULL );	// no sample: the views are the static silent loop's
+			sndSampleView_t& view = voice.leadinView;
+			view.data = ( const unsigned char* )mixerTestSparePcm;
+			view.numFrames = SND_MIX_BLOCK * 10;
+			view.rate = SND_MIX_SAMPLE_RATE;
+			view.channels = 1;
+			view.format = SND_SAMPLE_PCM16;
+			voice.loopView = view;
+			voice.SetPosition( vec3_zero );
+			voice.SetCenterChannel( 0.0f );
+			voice.SetGain( 1.0f );
+			voice.SetPitch( 1.0f );
+			voice.SetInnerRadius( 0.0f );
+			voice.SetOcclusion( 0.0f );
+			voice.SetReverbSend( 0.0f );
+			const idSoundWorldLocal* world = soundSystemLocal.currentSoundWorld;
+			const bool energy = world != NULL && world->distanceLaw != SND_DISTANCE_MODE_STOCK;
+			voice.SetLaw( energy ? SND_VOICE_LAW_ENERGY : SND_VOICE_LAW_STOCK, world != NULL ? world->distanceLawSerial : 0u );
+			voice.SetAir( 0.0f );
+			voice.Start( 0, 0 );
+			mixerTestSpare.slot = voice.slot;
+			mixerTestSpare.startMs = Sys_Milliseconds();
+			mixerTestSpare.witnessed = false;
+			idLib::Printf( "s_mixTestSpare: started slot %d generation %u beside %d playing, law %d, at publication %llu\n", voice.slot,
+						   voice.command.generation, playing, energy ? 1 : 0, link.Published() + 1u );
+		}
+		else if( Sys_Milliseconds() - mixerTestSpare.armedMs > 10000 )
+		{
+			idLib::Printf( "s_mixTestSpare: lapsed: no update in 10 s with one slot free and 127 playing (now %d free, %d playing)\n",
+						   freeCount, playing );
+			mixerTestSpare.askedMs = 0;
+		}
+	}
+	//puncho end
+#endif
 	const bool measurePublish = showMixer != 0 || perfEnabled;
 	const uint64 publishStart = measurePublish ? Sys_Microseconds() : 0;
 	PublishFrame( false );
 	publishUs = measurePublish ? ( unsigned int )( Sys_Microseconds() - publishStart ) : 0;
+#ifndef ID_RETAIL
+	//puncho - DL8b2 (carried row 21): this Render's sound update, the playing world's update start to the publication
+	{
+		const uint64 endUs = Sys_Microseconds();
+		const idSoundWorldLocal* world = soundSystemLocal.currentSoundWorld;
+		if( world != NULL && world->smoothLastUpdateUs != 0 && world->smoothLastUpdateUs > mixerUpdateEndUs &&
+				endUs >= world->smoothLastUpdateUs )
+		{
+			const uint64 spanUs = endUs - world->smoothLastUpdateUs;
+			const unsigned int us = ( spanUs > 0xffffffffull ) ? 0xffffffffu : ( unsigned int )spanUs;
+			mixerUpdateBins[Min( us / MIXER_UPDATE_BIN_US, ( unsigned int )( MIXER_UPDATE_BINS - 1 ) )]++;
+			mixerUpdateCount++;
+			mixerUpdateSumUs += us;
+			mixerUpdateMaxUs = Max( mixerUpdateMaxUs, us );
+		}
+		mixerUpdateEndUs = endUs;
+	}
+#endif
 
 	const int now = ( showMixer || perfEnabled || showLevels ) ? Sys_Milliseconds() : 0;
 	const bool printPerf = ( showMixer || perfEnabled ) && now - lastPerfPrintTime >= 1000;
@@ -560,7 +1962,7 @@ void idSoundHardware_Mixer::Update()
 		{
 			idStr::snPrintf( scene, sizeof( scene ), "%.1f", lastStatus.sceneDb );
 		}
-		char line[512];
+		char line[640];	//puncho - DL8b2 (carried row 14): 512 B before the glitch fields
 		idStr::snPrintf( line, sizeof( line ),
 			"mixer: mixed=%d skipped=%d scene=%s top=%.1f factor=%.5f compDb=%.2f limitDb=%.2f peak=%.5f blockUs=%u maxUs=%u maxPublishWaitUs=%u late=%u waitUs=%u latencyFrames=%d publishUs=%u blocks=%u seq=%llu",
 			lastStatus.voicesMixed, lastStatus.voicesSkipped, scene, lastStatus.windowTopDb, lastStatus.windowFactor,
@@ -569,9 +1971,15 @@ void idSoundHardware_Mixer::Update()
 			sink.LatencyFrames(), publishUs, lastStatus.blocks, lastStatus.sequence );
 		if( showMixer == 2 )
 		{
+			//puncho - DL8b2 (carried row 14, AXDL8A-5): the device's glitches since the program began (the sink's events:
+			// the engine's dropouts, short passes, refused buffers, voice errors), for check_dl.py's "endpoint device"
+			idSoundSink_XAudio2::glitches_t glitches;
+			sink.Glitches( glitches );
 			const int used = strlen( line );
-			idStr::snPrintf( line + used, sizeof( line ) - used, " fences=%u waits=%u sumWaitUs=%llu maxWaitUs=%llu stalls=%u pulls=%u",
-				fences, fenceWaits, ( unsigned long long )fenceWaitUs, ( unsigned long long )maxFenceWaitUs, stalls, pulls.load() );
+			idStr::snPrintf( line + used, sizeof( line ) - used, " fences=%u waits=%u sumWaitUs=%llu maxWaitUs=%llu stalls=%u pulls=%u"
+				" glitches=%u (device %u short %u refused %u errors %u)", fences, fenceWaits, ( unsigned long long )fenceWaitUs,
+				( unsigned long long )maxFenceWaitUs, stalls, pulls.load(), glitches.Total(), glitches.device, glitches.shortPasses,
+				glitches.refused, glitches.errors );
 		}
 		if( showMixer )
 		{
@@ -581,16 +1989,17 @@ void idSoundHardware_Mixer::Update()
 		{
 			idLib::Printf( "%s\n", line );
 		}
-		char roomLine[256];
-		idStr::snPrintf( roomLine, sizeof( roomLine ),
-			"room: zone=%d candidate=%d state/zone=%d/%d,%d/%d in=%.5f,%.5f tail=%d,%d memory=%d tickMaxUs=%u",
-			reverbOwner && reverbOwner->acoustics ? reverbOwner->zone : -1,
-			reverbOwner && reverbOwner->acoustics ? reverbOwner->candidate : -1, //puncho - RM2-5: no bake, no displayed room.
-			reverbMix.State( 0 ), reverbMix.Zone( 0 ), reverbMix.State( 1 ), reverbMix.Zone( 1 ),
-			reverbOut[0].inGain, reverbOut[1].inGain, lastStatus.reverbTail[0], lastStatus.reverbTail[1],
-			reverbMemory[0] != NULL ? 1 : 0, reverbMaxTickUs );
-		if( showMixer ) { console->PrintOverlay( reverbOverlay, JUSTIFY_LEFT, "%s", roomLine ); }
+		//puncho - R3b3 round 3 (AXR3b3S2-5): 2,048 B, for 16 wants and a beyond page of 8 with a want's fields
+		char roomLine[2048];	//puncho - R2c (R-R2-38): the pool's line; R3a3 (R-R3-88) its tracks; R3b3 (R-R3-52) wants
+		FormatRoomLine( roomLine, sizeof( roomLine ) );
 		if( printPerf ) { idLib::Printf( "%s\n", roomLine ); }
+		//puncho - R3b3 round 4 (AXR3b3S3-2): the HUD's copy broken into overlay lines after the print, which keeps its two
+		// rows (the rig's scripts read the console's room line as them)
+		if( showMixer )
+		{
+			Mixer_BreakOverlayLines( roomLine, MIXER_OVERLAY_COLUMNS );
+			console->PrintOverlay( reverbOverlay, JUSTIFY_LEFT, "%s", roomLine );
+		}
 		if( printPerf )
 		{
 			lastPerfPrintTime = now;
@@ -621,7 +2030,8 @@ void idSoundHardware_Mixer::Update()
 		rms[i] = lastStatus.outRms[i] * masterGain;
 		peak[i] = lastStatus.outPeak[i] * masterGain;
 	}
-	if( soundSystemLocal.mixRecordFile != NULL )
+	//puncho - DL4 r2 (AXDL4-6): only a status the mixer made from the recording's first publication on
+	if( soundSystemLocal.mixRecordFile != NULL && mixRecordMeterSequence != 0 && lastStatus.sequence >= mixRecordMeterSequence )
 	{
 		MixRecord_Levels( rms, peak, streamChannels );
 	}
@@ -653,9 +2063,24 @@ idSoundVoice* idSoundHardware_Mixer::AllocateVoice( const idSoundSample* leadinS
 	{
 		return NULL;
 	}
-	idSoundVoice* voice = &voices[freeSlots[freeHead]];
-	freeHead = ( freeHead + 1 ) % SND_MIX_MAX_VOICES;
-	freeCount--;
+	//puncho - DL8b1 (DR-631, DR-632): the first free slot no winner's reservation holds (MX_SoundVoice.cpp's Reserve;
+	// the head whenever none is reserved, as under a law held), or the head when every free slot is reserved
+	int k = 0;
+	while( k < freeCount && voices[freeSlots[( freeHead + k ) % SND_MIX_MAX_VOICES]].reserved != 0 )
+	{
+		k++;
+	}
+	k = ( k < freeCount ) ? k : 0;
+	idSoundVoice* voice = &voices[freeSlots[( freeHead + k ) % SND_MIX_MAX_VOICES]];
+	if( k == 0 )
+	{
+		freeHead = ( freeHead + 1 ) % SND_MIX_MAX_VOICES;
+		freeCount--;
+	}
+	else
+	{
+		SndDistanceKept_Take( freeSlots, SND_MIX_MAX_VOICES, freeHead, freeCount, k );
+	}
 	voice->Create( leadinSample, loopingSample );
 	return voice;
 }
@@ -800,7 +2225,42 @@ void idSoundHardware_Mixer::PullBlock( float* out, int numOut )
 	inBlock.store( 1, std::memory_order_seq_cst );
 	if( gate.load( std::memory_order_seq_cst ) != 0 || numOut != streamChannels )
 	{
-		memset( out, 0, SND_MIX_BLOCK * numOut * sizeof( float ) );
+		//puncho - DL6 r2 (AXDL6-4): the first pull after Shutdown asked for the declick plays it (Shutdown's comment)
+		// r3 (AXDL6R-4): the request's next two pulls step its gate on (idSoundMixer::GatePull): the sink's callbacks are
+		// serial (PullBlock, then SubmitSourceBuffer), so the first enters after the declick's buffer was submitted, the
+		// second after a pass that drained it
+		//puncho - DL8b2 (AXDL6R-5): the stream's dimensions are read only once this pull has claimed an asked request
+		// (gate 2 to 3): Shutdown armed it on an open stream and writes nothing while it waits. Any other closed pull (gate
+		// 1: Init's or ShutAndWait's; a request already claimed) plays zeros and reads nothing more; round 3 read
+		// streamChannels first, at gate 1 too, while Init could be writing it. AXDL6R2-1: the claim marks its block for the
+		// sink, which witnesses that block's submission and end; a claim with nothing to fade (no energy output, other
+		// outputs) has nothing to drain
+		unsigned int closing = gate.load( std::memory_order_seq_cst );
+		bool declick = false;
+		const unsigned int next = idSoundMixer::GatePull( closing, &declick );
+		bool played = false;
+		if( declick && gate.compare_exchange_strong( closing, next, std::memory_order_seq_cst ) )
+		{
+			if( numOut == streamChannels )
+			{
+				const unsigned int oldCSR = _mm_getcsr();
+				_mm_setcsr( oldCSR | 0x8040 );
+				played = mixer.Declick( out, numOut );
+				_mm_setcsr( oldCSR );
+			}
+			if( played )
+			{
+				sink.MarkClosing();
+			}
+			else
+			{
+				gate.store( SND_MIX_GATE_DRAINED, std::memory_order_seq_cst );
+			}
+		}
+		if( !played )
+		{
+			memset( out, 0, SND_MIX_BLOCK * numOut * sizeof( float ) );
+		}
 		inBlock.store( 0, std::memory_order_seq_cst );
 		return;
 	}
@@ -835,6 +2295,7 @@ void idSoundHardware_Mixer::PullBlock( float* out, int numOut )
 	sndMixStatus_t& status = link.WriteStatus();
 	mixer.Block( frame, status, out );
 	const unsigned int elapsed = ( unsigned int )( Sys_Microseconds() - start );
+	mixerOutputEnergy.store( mixer.OutputEnergy() ? 1u : 0u, std::memory_order_release );	//puncho - DL8b2 (carried row 35)
 	blockTimes[blockTimeIndex] = elapsed;
 	blockTimeIndex = ( blockTimeIndex + 1 ) % 100;
 	unsigned int maximum = 0;
@@ -843,6 +2304,11 @@ void idSoundHardware_Mixer::PullBlock( float* out, int numOut )
 		maximum = Max( maximum, blockTimes[i] );
 	}
 	lateBlocks += elapsed > 5000 ? 1 : 0;
+	//puncho - R2c r2 (AXCS-5): every consumed block for the overlay's median, not one a status read
+	const unsigned int blockCount = roomBlockCount.load( std::memory_order_relaxed );
+	roomBlockUs[blockCount & 63].store( elapsed, std::memory_order_relaxed );
+	//puncho - R2d3 (DR-524, AXCS2-8): released after its cell, so a reader that acquires the count sees the cell
+	roomBlockCount.store( blockCount + 1, std::memory_order_release );
 	status.blockUs = elapsed;
 	status.maxBlockUs = maximum;
 	status.lateBlocks = lateBlocks;
@@ -869,6 +2335,8 @@ void idSoundHardware_Mixer::PullBlock( float* out, int numOut )
 	{
 		testHoldEndUs.store( Sys_Microseconds() );
 	}
+	//puncho - DL5a r3 (AXDL5AR-3): the run's block, timed from BeginBlock to here, counted and published at its end
+	MixerTiming_Block( ( unsigned int )( Sys_Microseconds() - start ) );
 #endif
 	inBlock.store( 0, std::memory_order_seq_cst );
 }
@@ -877,28 +2345,8 @@ void idSoundHardware_Mixer::PullBlock( float* out, int numOut )
 bool idSoundHardware_Mixer::AcquireReverbCarrier()
 {
 	assert( idLib::IsMainThread() );
-	if( !sink.IsOpen() ) { return false; }
-	if( reverbMemory[0] != NULL ) { return true; }
-	bool take = true;
-#ifndef ID_RETAIL
-	take = !s_mixTestNoRoomMemory.GetBool();
-#endif
-	if( take )
-	{
-		const size_t bytes = idSoundConvolver::MemoryBytes( SND_CONV_MAX_PARTITIONS );
-		reverbMemory[0] = Mem_Alloc16( bytes, TAG_AUDIO );
-		reverbMemory[1] = Mem_Alloc16( bytes, TAG_AUDIO );
-		if( reverbMemory[0] != NULL && reverbMemory[1] != NULL && reverbMix.Init( reverbMemory[0], reverbMemory[1] ) )
-		{
-			reverbTickUs = 0;
-			return true;
-		}
-	}
-	Mem_Free16( reverbMemory[0] );
-	Mem_Free16( reverbMemory[1] );
-	reverbMemory[0] = reverbMemory[1] = NULL;
-	idLib::Warning( "sound mixer: no memory for the room, baked occlusion retained, playing dry" );
-	return true;
+	//puncho - R2c (R-R2-37): nothing is taken here; later updates attach the pool's slots (R-R2-33)
+	return sink.IsOpen();
 }
 
 void idSoundHardware_Mixer::SubmitReverbFrame( const reverbCarrierFrame_t& frame )
@@ -910,15 +2358,170 @@ void idSoundHardware_Mixer::BeginReverbMap( idSoundReverb* owner )
 {
 	reverbMapSerial++; //puncho - C4-R: records have a new lifetime.
 	reverbOwner = owner;
+	//puncho - R2c (R-R2-32): the pool's targets for this map. The capacity is the longest room by R1's chains, a B2 zone
+	// whose plan fails counting 0 and never planned as B1, held to what a slot may hold; 0 with no bake, no zones or all
+	// silent. R6b3 later closes the rooms here first; R2c keeps today's immediate gate (DR-408).
+	const idSoundAcoustics* bake = owner != NULL ? owner->acoustics : NULL;
+	const int numZones = bake != NULL ? bake->NumZones() : 0;
+	const sndIRBakeKind_t kind = bake != NULL ? bake->GetIRBakeKind() : SND_IR_BAKE_NONE;
+	int capacity = 0;
+	int planFailures = 0;
+	for( int z = 0; z < numZones; z++ )
+	{
+		sndIRPlan_t plan = {};
+		if( kind == SND_IR_BAKE_B2 )
+		{
+			sndIRStoredView_t view;
+			if( !bake->GetZoneIR( z, view ) || !idSoundIRBuilder::PlanStored( view, plan ) )
+			{
+				plan.numPartitions = 0;
+				planFailures++;
+			}
+		}
+		else if( kind == SND_IR_BAKE_B1 )
+		{
+			sndIRRecord_t record;
+			memcpy( &record, &bake->GetZones()[z], sizeof( record ) );	// the record's first seven floats
+			idSoundIRBuilder::PlanRecord( record, plan );
+		}
+		capacity = Max( capacity, plan.numPartitions );
+	}
+	if( planFailures > 0 )
+	{
+		idLib::Warning( "sound mixer: %d of %d stored rooms could not be planned; they play dry", planFailures, numZones );
+	}
+	roomCapacity = Min( capacity, SND_CONV_MAX_PARTITIONS );
+	roomCount = idMath::ClampInt( 1, SND_MIX_MAX_ROOMS, s_acousticRooms.GetInteger() );
+	roomWarned = false;
+	prevOwnZone = -1;
+	//puncho - R3b3 (DR-571 ruling 3): the merge record starts anew with the map, so the new map's first merge is never
+	// skipped as the old map's serial (its wants would pass for that serial)
+	memset( &roomMerge, 0, sizeof( roomMerge ) );
+	Mem_Free( roomZoneFailed );	// NULL after the end hook; a begin hook without one leaves nothing behind
+	roomZoneFailed = NULL;
+	const int failedBytes = ( numZones + 7 ) / 8;
+	if( failedBytes > 0 )
+	{
+		roomZoneFailed = ( unsigned char* )Mem_Alloc( failedBytes, TAG_AUDIO );
+		if( roomZoneFailed != NULL )
+		{
+			memset( roomZoneFailed, 0, failedBytes );
+		}
+	}
+	// Without its bits a map makes no wants and takes nothing: the pool rings out and the occlusion stays.
+	roomPrepared = failedBytes == 0 || roomZoneFailed != NULL;
+	roomBootstrap = roomPrepared && roomCapacity > 0;
+	//puncho - R2c r4 (DR-526): the map's blocks now, in its load; the peak counts what the old map still holds
+	roomPeakBytes = 0;
+	roomUnreservedTakes = 0;
+	roomLockFailures = 0;	//puncho - R2c r5 (DR-528): counted, and warned once, per map
+	ReserveRooms();
 }
 
 void idSoundHardware_Mixer::EndReverbMap( bool soundCarried )
 {
+	reverbMix.CancelSource();	//puncho - R2c (R-R2-32): no LOADING room and no builder view outlives the bake's bytes
 	reverbMapSerial++; //puncho - C4-R: a carried owner can remain, its records cannot.
 	if( !soundCarried )
 	{
 		reverbOwner = NULL;
 	}
+	//puncho - R2c (R-R2-32): every slot obsolete; later updates retire them
+	roomCapacity = 0;
+	FreeRoomReserve();	//puncho - R2c r4 (DR-526): the blocks no take attached go now; attached ones retire as before
+	Mem_Free( roomZoneFailed );
+	roomZoneFailed = NULL;
+	roomPrepared = true;
+	roomBootstrap = false;
+	prevOwnZone = -1;
+	//puncho - R3b3 round 3 (AXR3b3S2-4): the map's merge goes with it: no retired want is passed or shown after the end
+	memset( &roomMerge, 0, sizeof( roomMerge ) );
+}
+
+//puncho - R2c r4 (DR-526): the map's blocks, made where the capacity is set (the begin hook, in the map's load, and a
+// restart's Init) and every page touched here, so that a take allocates nothing and faults no page in; a slot kept
+// across an equal capacity needs none. What the reserve held goes first. A refused block warns as a failed take did,
+// and s_mixTestNoRoomMemory refuses every block.
+//puncho - R2c r5 (DR-527): a refused block's slot gets no memory until the next reserve, the map fewer rooms
+void idSoundHardware_Mixer::ReserveRooms()
+{
+	FreeRoomReserve();
+	const uint64 startUs = Sys_Microseconds();
+	const size_t bytes = roomPrepared ? idSoundConvolver::MemoryBytes( roomCapacity ) : 0;	// 0: no takes on this map
+	//puncho - R2c r5 (DR-527): the count this reserve covers, none on a map with no takes; a slot below it with no
+	// block was refused
+	roomReservedCount = bytes != 0 ? roomCount : 0;
+	roomReserveBlockBytes = bytes;	//puncho - R2c r5 (DR-528): for the unlock
+	bool refuse = false;
+#ifndef ID_RETAIL
+	refuse = s_mixTestNoRoomMemory.GetBool();
+#endif
+	for( int i = 0; i < roomCount && bytes != 0; i++ )
+	{
+		if( roomMemory[i] != NULL && reverbMix.Capacity( i ) == roomCapacity )
+		{
+			continue;
+		}
+		//puncho - R2c r6 (DR-529): the block over-allocated by a page; its arena, page-aligned inside it, touched and locked
+		roomReserve[i] = refuse ? NULL : Mem_Alloc16( Mixer_RoomBacking( bytes ), TAG_AUDIO );
+		if( roomReserve[i] != NULL )
+		{
+			memset( Mixer_RoomArena( roomReserve[i] ), 0, bytes );
+			//puncho - R2c r5 (DR-528): every page touched, then held in memory for the block's life
+			LockRoomBlock( roomReserve[i], bytes );
+		}
+		else if( !roomWarned )
+		{
+			roomWarned = true;
+			idLib::Warning( "sound mixer: no memory for room slot %d (%d partitions): fewer rooms on this map; with none it plays dry",
+							i, roomCapacity );
+		}
+	}
+	roomReserveUs = ( unsigned int )( Sys_Microseconds() - startUs );
+	roomPeakBytes = Max( roomPeakBytes, RoomBytes() );
+}
+
+void idSoundHardware_Mixer::FreeRoomReserve()
+{
+	for( int i = 0; i < SND_MIX_MAX_ROOMS; i++ )
+	{
+		FreeRoomBlock( roomReserve[i], roomReserveBlockBytes );
+		roomReserve[i] = NULL;
+	}
+}
+
+//puncho - R2c r5 (DR-528): a pool block locked in memory for its life, so that the working-set trim at the end of a
+// load (Common_load.cpp's Sys_SetPhysicalWorkMemory( -1, -1 )) leaves it resident; a failed lock is counted and the
+// block used unlocked, warned at the map's first
+void idSoundHardware_Mixer::LockRoomBlock( void* block, size_t bytes )
+{
+	//puncho - R2c r6 (DR-529): the block's arena alone, its bytes rounded up to whole pages
+	if( !Sys_LockMemory( Mixer_RoomArena( block ), ( int )Mixer_RoomPages( bytes ) ) && roomLockFailures++ == 0 )
+	{
+		idLib::Warning( "sound mixer: room memory not locked (%d bytes): used unlocked; the load's trim may page it out", ( int )bytes );
+	}
+}
+
+//puncho - R2c r5 (DR-528): every free of a pool block: unlocked first (a block whose lock failed too, harmlessly)
+void idSoundHardware_Mixer::FreeRoomBlock( void* block, size_t bytes )
+{
+	if( block != NULL )
+	{
+		//puncho - R2c r6 (DR-529): the pages LockRoomBlock locked, then the block as Mem_Alloc16 made it
+		Sys_UnlockMemory( Mixer_RoomArena( block ), ( int )Mixer_RoomPages( bytes ) );
+		Mem_Free16( block );
+	}
+}
+
+unsigned long long idSoundHardware_Mixer::RoomBytes() const
+{
+	unsigned long long bytes = 0;
+	for( int i = 0; i < SND_MIX_MAX_ROOMS; i++ )
+	{
+		bytes += reverbMix.Capacity( i ) != 0 ? idSoundConvolver::MemoryBytes( reverbMix.Capacity( i ) ) : 0;
+		bytes += roomReserve[i] != NULL ? idSoundConvolver::MemoryBytes( roomCapacity ) : 0;
+	}
+	return bytes;
 }
 
 void idSoundHardware_Mixer::DetachReverb( const idSoundReverb* owner )
@@ -929,14 +2532,129 @@ void idSoundHardware_Mixer::DetachReverb( const idSoundReverb* owner )
 	}
 }
 
+//puncho - R2c (R-R2-38, DR-501, DR-507): the zone, the candidate, the targets, the latch, the update's largest time, the
+// medians of the taking or loading updates, of the loading ones alone (r2, AXCS-5) and of every mixed block, and every
+// slot's state/zone/capacity/inGain/tail/drained
+void idSoundHardware_Mixer::FormatRoomLine( char* line, int size ) const
+{
+	const bool baked = reverbOwner != NULL && reverbOwner->acoustics != NULL;	//puncho - RM2-5: no bake, no displayed room.
+	unsigned int workMax = 0, loadMax = 0, blockMax = 0;
+	const unsigned int workMedian = Mixer_RingMedian( roomWorkUs, roomWorkCount, workMax );
+	const unsigned int loadMedian = Mixer_RingMedian( roomLoadUs, roomLoadCount, loadMax );
+	//puncho - R2d3 (DR-524, AXCS2-8): the count acquired before the copy, so in the first 64 blocks every counted
+	// cell is a written one
+	const unsigned int blockCount = roomBlockCount.load( std::memory_order_acquire );
+	// a copy of the pull's ring; an entry written during the copy is the next block's, which a median may take
+	unsigned int blocks[64];
+	for( int i = 0; i < 64; i++ )
+	{
+		blocks[i] = roomBlockUs[i].load( std::memory_order_relaxed );
+	}
+	const unsigned int blockMedian = Mixer_RingMedian( blocks, blockCount, blockMax );
+	unsigned long long bytes = 0;
+	for( int i = 0; i < SND_MIX_MAX_ROOMS; i++ )
+	{
+		bytes += reverbMix.Capacity( i ) != 0 ? idSoundConvolver::MemoryBytes( reverbMix.Capacity( i ) ) : 0;
+	}
+	int used = idStr::snPrintf( line, size,
+		"room: zone=%d candidate=%d capacity=%d count=%d usable=%d latch=%d prepared=%d prev=%d bytes=%llu takeUs=%u "
+		"tickMaxUs=%u workUs=%u/%u loadUs=%u/%u blockUs=%u/%u slots",
+		baked ? reverbOwner->zone : -1, baked ? reverbOwner->candidate : -1, roomCapacity, roomCount, usableSlots,
+		roomBootstrap ? 1 : 0, roomPrepared ? 1 : 0, prevOwnZone, bytes, roomTakeUs, reverbMaxTickUs, workMedian, workMax,
+		loadMedian, loadMax, blockMedian, blockMax );
+	for( int i = 0; i < SND_MIX_MAX_ROOMS && used < size - 1; i++ )
+	{
+		used += idStr::snPrintf( line + used, size - used, " %d/%d/%d/%.3f/%d/%d", reverbMix.State( i ), reverbMix.Zone( i ),
+			reverbMix.Capacity( i ), roomOut[i].inGain, lastStatus.rooms[i].tail, lastStatus.rooms[i].drained );
+	}
+	//puncho - R2c r4 (DR-526): after the slots, the last take's block and Attach apart, the last reserve's time, the bytes
+	// it holds now, the largest attached and reserved since the begin hook, this map's takes with no reserve block; last,
+	// where the platform has a thread clock, the last take on its thread's own clock
+	if( used < size - 1 )
+	{
+		used += idStr::snPrintf( line + used, size - used, " allocUs=%u attachUs=%u reserveUs=%u reserveBytes=%llu peakBytes=%llu unreserved=%u",
+			roomAllocUs, roomAttachUs, roomReserveUs, RoomBytes() - bytes, roomPeakBytes, roomUnreservedTakes );
+	}
+#if defined( MIXER_THREAD_CLOCK )
+	//puncho - R2c r5 (DR-527): only for a last take whose queries succeeded and whose rate was validated
+	if( used < size - 1 && roomTakeThreadValid )
+	{
+		used += idStr::snPrintf( line + used, size - used, " takeThreadUs=%u", roomTakeThreadUs );
+	}
+#endif
+	//puncho - R2c r5 (DR-528): last, this map's failed locks of pool blocks
+	if( used < size - 1 )
+	{
+		used += idStr::snPrintf( line + used, size - used, " lockFailed=%u", roomLockFailures );
+	}
+	//puncho - R3a3 (R-R3-88): after it, P / lastLiveP / OWN, then each slot's zone track: level dB / width deg / rho
+	// ("-" for a zone with no track); the fields before are R2c's and R2d3's, unchanged
+	if( used < size - 1 )
+	{
+		used += idStr::snPrintf( line + used, size - used, " P/lastLiveP/OWN=%d/%d/%d tracks", baked ? reverbOwner->PhysicalZone() : -1,
+			prevOwnZone, baked ? reverbOwner->zone : -1 );
+	}
+	for( int i = 0; i < SND_MIX_MAX_ROOMS && used < size - 1; i++ )
+	{
+		float levelDb, alphaDeg, rho;
+		if( baked && reverbOwner->GetRoomTrackView( reverbMix.Zone( i ), levelDb, alphaDeg, rho ) )
+		{
+			used += idStr::snPrintf( line + used, size - used, " %.1f/%.1f/%.3f", levelDb, alphaDeg, rho );
+		}
+		else
+		{
+			used += idStr::snPrintf( line + used, size - used, " -" );
+		}
+	}
+	//puncho - R3b3 (R-R3-52): the room sends: reverb-only voices, P's fallback pending, P failed; each merged want as
+	// zone kind (H F R P) score dB / candidates / source power dB / residual dB / source IR (a actual, e estimated, - none)
+	const mixerRoomMerge_t& m = roomMerge;
+	if( used < size - 1 )
+	{
+		// AXR3b2T2-2: the flood's edge inspections against 4E
+		//puncho - R3b3 round 2 (AXR3b3S-8): reverbOnly the allocated wet-only voices before the slot patch, awaiting those
+		// with no slot yet, heard those with one; P's outcome: f failed, s completed silent, p pending, - neither
+		used += idStr::snPrintf( line + used, size - used,
+			"\n rooms: reverbOnly=%d awaiting=%d heard=%d pending=%d failed=%d P=%c flood=%u/4x%d fed=%d wants", m.allocated, m.awaiting,
+			m.reverbOnly, m.pending ? 1 : 0, m.pFailed ? 1 : 0, m.pFailed ? 'f' : ( m.pSilent ? 's' : ( m.pending ? 'p' : '-' ) ),
+			SndOcc_FloodInspections(), baked ? reverbOwner->acoustics->NumEdges() : 0, m.numFed );
+	}
+	for( int k = 0; k < m.numWants && m.serial != 0 && used < size - 1; k++ )
+	{
+		const sndRoomWant_t& w = m.wants[k];
+		bool earlyOffset = false, lateOffset = false, actual = false;
+		const bool levels = baked && reverbOwner->RoomLevelFlags( w.zone, earlyOffset, lateOffset, actual );
+		used += idStr::snPrintf( line + used, size - used, " %d%c%.1f/%d/%.1f/%.1f/%c", w.zone, "HFRP"[w.kind & 3], w.score, m.count[k],
+			m.sumW2[k] > 0.0 ? 10.0 * log10( m.sumW2[k] ) : -999.0, m.residual[k] > 0.0 ? 10.0 * log10( m.residual[k] ) : -999.0,
+			levels ? ( actual ? 'a' : 'e' ) : '-' );
+	}
+	//puncho - R3b3 round 2 (AXR3b3S-8): the candidate zones the wants left out, their count and the first 8 as
+	// zone/candidates/score dB
+	//puncho - R3b3 round 3 (AXR3b3S2-5): a page of them (page n of pages), each with a kept want's fields as zone B score
+	// dB / candidates / source power dB / residual dB / source IR, the power and residual frozen by the merge
+	if( m.serial != 0 && used < size - 1 )
+	{
+		used += idStr::snPrintf( line + used, size - used, " beyond=%d", m.numBeyond );
+	}
+	if( m.serial != 0 && m.numBeyond > 0 && used < size - 1 )
+	{
+		used += idStr::snPrintf( line + used, size - used, " page=%d/%d", m.beyondPage + 1, ( m.numBeyond + 7 ) / 8 );
+	}
+	for( int k = 0; k < m.numBeyondShown && m.serial != 0 && used < size - 1; k++ )
+	{
+		bool earlyOffset = false, lateOffset = false, actual = false;
+		const bool levels = baked && reverbOwner->RoomLevelFlags( m.beyondZone[k], earlyOffset, lateOffset, actual );
+		used += idStr::snPrintf( line + used, size - used, " %dB%.1f/%d/%.1f/%.1f/%c", m.beyondZone[k], m.beyondScore[k], m.beyondCount[k],
+			m.beyondPower[k] > 0.0 ? 10.0 * log10( m.beyondPower[k] ) : -999.0,
+			m.beyondResidual[k] > 0.0 ? 10.0 * log10( m.beyondResidual[k] ) : -999.0, levels ? ( actual ? 'a' : 'e' ) : '-' );
+	}
+}
+
 void idSoundHardware_Mixer::PrintReverbVoices() const
 {
-	idLib::Printf( "room: zone=%d candidate=%d state/zone=%d/%d,%d/%d in=%.5f,%.5f tail=%d,%d memory=%d tickMaxUs=%u\n",
-		reverbOwner && reverbOwner->acoustics ? reverbOwner->zone : -1,
-		reverbOwner && reverbOwner->acoustics ? reverbOwner->candidate : -1, //puncho - RM2-5: match the overlay.
-		reverbMix.State( 0 ), reverbMix.Zone( 0 ), reverbMix.State( 1 ), reverbMix.Zone( 1 ),
-		reverbOut[0].inGain, reverbOut[1].inGain, lastStatus.reverbTail[0], lastStatus.reverbTail[1],
-		reverbMemory[0] != NULL ? 1 : 0, reverbMaxTickUs );
+	char line[2048];	//puncho - R3a3 (R-R3-88): the room line's tracks; R3b3 (R-R3-52): its wants; round 3: 2,048 B
+	FormatRoomLine( line, sizeof( line ) );
+	idLib::Printf( "%s\n", line );
 }
 
 bool idSoundHardware_Mixer::GetActiveVoiceCounts( uint32& sourceVoices, uint32& submixVoices ) const

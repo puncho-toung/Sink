@@ -21,7 +21,10 @@
 idCVar s_acoustics( "s_acoustics", "1", CVAR_INTEGER | CVAR_ARCHIVE, "baked room acoustics: 0 off, 1 on, 2 on and every off line but 's_acoustics 0' a warning; read at map load", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
 
 //puncho - SB3-T: neither tool is archived or network-synced (R-SB3-16, R-SB3-18)
-idCVar s_acousticsShow( "s_acousticsShow", "0", CVAR_INTEGER, "draw baked acoustics: 1 probes, 2 cells, 4 zones, 8 doors, 16 plugs" );
+//puncho - PB1: bit 32, each probe in its room's colour and each room's id at its centroid
+//puncho - PB3: and the doorways between rooms (BAK_ROOM_OPENINGS) in white
+//puncho - TE2: bit 64, the listener's probe's traced echoes (BAK_PROBE_ECHOES): reflection points, joined, with the delay
+idCVar s_acousticsShow( "s_acousticsShow", "0", CVAR_INTEGER, "draw baked acoustics: 1 probes, 2 cells, 4 zones, 8 doors, 16 plugs, 32 rooms and openings, 64 the listener probe's echoes" );
 idCVar s_acousticsLog( "s_acousticsLog", "", 0, "write acousticslog/<plain name>.csv under fs_savepath; empty closes the log" );
 
 static const int SND_ACOUSTICS_READ_CHUNK = 1024 * 1024;	// step 6 reads the block in 1 MB pieces, the pacifier between
@@ -354,8 +357,9 @@ void idSoundWorldLocal::ListAcoustics( const idCmdArgs& args ) const
 	}
 	const idSoundAcoustics& a = *acoustics;
 	const sndFileHeader_t& h = a.GetHeader();
-	common->Printf( "armed %d file %s.sndbake step1Bytes %u length %llu\n", a.IsArmed() ? 1 : 0, a.GetMapName(), h.step1Bytes,
-					( unsigned long long )SND_HEADER_SIZE + h.payloadSize );
+	//puncho: R1b2a (SL1R-4): block, the bytes the load holds (in the off engine, to the end of BAK_STRINGS)
+	common->Printf( "armed %d file %s.sndbake step1Bytes %u block %d length %llu\n", a.IsArmed() ? 1 : 0, a.GetMapName(), h.step1Bytes,
+					a.blockBytes, ( unsigned long long )SND_HEADER_SIZE + h.payloadSize );
 	common->Printf( "magic 0x%08x version %u compileId 0x%016llx mapGeometryCRC 0x%08x\n", h.magic, h.version,
 					( unsigned long long )h.compileId, h.mapGeometryCRC );
 	common->Printf( "bakerRevision 0x%08x toolVersion 0x%08x numBands %u entityKeysCRC 0x%08x materialHash 0x%08x inputHash 0x%016llx\n",
@@ -373,6 +377,24 @@ void idSoundWorldLocal::ListAcoustics( const idCmdArgs& args ) const
 	}
 	common->Printf( "areas %d cells %d probes %d zones %d doors %d strings %d bytes\n",
 					a.NumAreas(), a.NumCells(), a.NumProbes(), a.NumZones(), a.NumDoors(), a.doorStringBytes );
+	//puncho - PB1: the rooms, a line of their own so the line above keeps its form
+	//puncho - PB2a: and the groups beside them (the zone builder's zones; the zones line above counts the records, rooms)
+	common->Printf( "rooms %d groups %d probeRooms %d %s\n", a.NumRooms(), a.NumGroups(), a.NumProbeRooms(),
+					a.NumRooms() == 0 ? "(none loaded)" : ( ( a.GetRooms()[0].flags & SND_ROOM_BY_RAYS ) != 0 ? "(by rays)" : "(one a zone)" ) );
+	//puncho - PB3: the doorways, a line of their own, then one each with "openings" as the argument
+	common->Printf( "openings %d\n", a.NumOpenings() );
+	//puncho - TE2: the echoes, a line of their own
+	//puncho - TE7a1: and the section's version and T's bins (version 2)
+	common->Printf( "echoes probes %d planes %d taps %d%s version %u bins %d\n", a.NumEchoProbes(), a.NumEchoPlanes(), a.NumEchoTaps(),
+					a.NumEchoProbes() == 0 ? " (none loaded)" : "", a.EchoVersion(), a.EchoNumBins() );
+	//puncho - PB4 (AXPB2BC-3): a line of its own: the listener's waits behind a blocked segment on this map (L-shaped rooms)
+	common->Printf( "room takes: %d waits blocked past 2 s after the dwell, the longest %.0f ms\n", reverb.TakeBlockedWaits(), reverb.TakeBlockedWaitMaxMs() );
+	for( int i = 0; i < a.NumOpenings() && idStr::Icmp( args.Argv( 1 ), "openings" ) == 0; i++ )
+	{
+		const sndBakeOpening_t& o = a.GetOpenings()[i];
+		common->Printf( "opening %d rooms %d %d door %d areaM2 %.6g centre %.6g %.6g %.6g normal %.6g %.6g %.6g points %d\n", i, o.roomA, o.roomB, o.door,
+						o.areaM2, o.centre[0], o.centre[1], o.centre[2], o.normal[0], o.normal[1], o.normal[2], o.numPoints );
+	}
 	common->Printf( "graph areas %d portals %d edges %d MaxAreaEdges %d area %d\n",
 					a.NumAreas(), a.NumPortals(), a.NumEdges(), a.MaxAreaEdges(), a.MaxAreaEdgesArea() );
 	// DR-209: the states, like the log frame, belong to SB4-Z.
@@ -434,9 +456,9 @@ void ListAcoustics_f( const idCmdArgs& args )
 	//puncho - SB3-T (TL8-2): usage and hardware counts belong to the command, with or without a loaded bake/world.
 	if( args.Argc() > 2 || ( args.Argc() == 2 && idStr::Icmp( args.Argv( 1 ), "areas" ) != 0
 			&& idStr::Icmp( args.Argv( 1 ), "zones" ) != 0 && idStr::Icmp( args.Argv( 1 ), "doors" ) != 0
-			&& idStr::Icmp( args.Argv( 1 ), "portals" ) != 0 ) )
+			&& idStr::Icmp( args.Argv( 1 ), "portals" ) != 0 && idStr::Icmp( args.Argv( 1 ), "openings" ) != 0 ) )	//puncho - PB3: openings
 	{
-		common->Printf( "usage: listAcoustics [areas|zones|doors|portals]\n" );
+		common->Printf( "usage: listAcoustics [areas|zones|doors|portals|openings]\n" );	//puncho - PB3: openings
 	}
 	const idSoundWorldLocal* world = soundSystemLocal.acousticsGameWorld;
 	if( world != NULL )
@@ -609,6 +631,199 @@ static sndAcousticsMesh_t* SndAcoustics_ReadMesh( const idSoundAcoustics& acoust
 	return mesh;
 }
 
+//puncho start - PB2b (D6, trap 3): the rooms by place. The room sections are taken only whole (a room a probe); the
+// lattice is the blend's, S and Sz as float (snd_reverb.cpp's cellSize, cellSizeZ)
+int idSoundAcoustics::RoomOfPoint( const int area, const idVec3& pos ) const
+{
+	if( numRooms <= 0 || numProbeRooms != numProbes )
+	{
+		return -1;
+	}
+	const sndSettings_t& s = GetSettings();
+	return SndRoomOfPoint( areas, numAreas, cells, probes, numProbes, probeRooms, ( float )s.probeSpacing, ( float )s.probeSpacingZ, area,
+						   pos.ToFloatPtr() );
+}
+
+//puncho - PB5: the probe RoomOfPoint's rule finds (snd_acousticfile.h's SndProbeOfPoint), -1 none; with or without rooms
+int idSoundAcoustics::ProbeOfPoint( const int area, const idVec3& pos ) const
+{
+	const sndSettings_t& s = GetSettings();
+	return SndProbeOfPoint( areas, numAreas, cells, probes, numProbes, ( float )s.probeSpacing, ( float )s.probeSpacingZ, area, pos.ToFloatPtr() );
+}
+
+int idSoundAcoustics::RoomNearestProbes( const int room, const idVec3& pos, int out[SND_ROOM_TAKE_PROBES] ) const
+{
+	if( numRooms <= 0 || numProbeRooms != numProbes )
+	{
+		return 0;
+	}
+	return SndRoomNearestProbes( probes, numProbes, probeRooms, room, pos.ToFloatPtr(), out );
+}
+
+int idSoundAcoustics::RoomsNearPoint( const int area, const idVec3& pos, const int exclude, int* list, const int count, const int max ) const
+{
+	if( numRooms <= 0 || numProbeRooms != numProbes )
+	{
+		return count;
+	}
+	const sndSettings_t& s = GetSettings();
+	return SndRoomsNearPoint( areas, numAreas, cells, probes, numProbes, probeRooms, ( float )s.probeSpacing, ( float )s.probeSpacingZ, area,
+							  pos.ToFloatPtr(), exclude, list, count, max );
+}
+//puncho end
+
+//puncho start - TE7f (TE7F-DESIGN 1)
+/*
+========================
+idSoundAcoustics::PlaceStatics
+
+TE7f (TE7F-DESIGN 1): once, from the reverb's first update with a collision map (it loads after the acoustics). Each
+`static brushes` record, in file order: its name looked up among the collision manager's models (GetNumModels,
+GetModelName, compared as the manager's own lookup, case-insensitive); found exactly once and unscaled, the model's
+box placed by the record's origin and axis (idBounds::FromTransformedBounds, as the map compiler placed its own) must lie
+within 1 unit of the record's box on all six faces, else the bake is stale for it. A static not found, found twice, of
+another box or past SND_STATICS_TRACED_MAX is not traced; each refusal its line (the first 8, then one line for the
+rest), and one line counts them all. `static collision` and scaled records are counted. Main thread (the update's)
+========================
+*/
+void idSoundAcoustics::PlaceStatics()
+{
+	staticsPlaced = true;
+	if( statics.numStatics <= 0 || collisionModelManager == NULL )
+	{
+		return;
+	}
+	int numBrushes = 0;
+	for( int s = 0; s < statics.numStatics; s++ )
+	{
+		numBrushes += ( statics.records[s].kind == SND_STATIC_BRUSHES && ( statics.records[s].flags & SND_STATIC_SCALED ) == 0 ) ? 1 : 0;
+	}
+	const int numModels = collisionModelManager->GetNumModels();
+	idHashIndex byName;
+	byName.Clear( idMath::CeilPowerOfTwo( Max( numModels, 64 ) ), Max( numModels, 1 ) );
+	for( int m = 0; m < numModels; m++ )
+	{
+		byName.Add( idStr::IHash( collisionModelManager->GetModelName( m ) ), m );
+	}
+	if( numBrushes > 0 )
+	{
+		placedStatics = ( sndPlacedStatic_t* )Mem_Alloc16( sizeof( sndPlacedStatic_t ) * Min( numBrushes, SND_STATICS_TRACED_MAX ), TAG_AUDIO );
+		//puncho - TE7f r1 (AXTE7F-M-3): no memory: none placed, model 0's traces alone, said once (as the load's other allocations)
+		if( placedStatics == NULL )
+		{
+			common->Warning( "acoustics: %s statics: no memory for %d placed statics; none is traced", mapName.c_str(), Min( numBrushes, SND_STATICS_TRACED_MAX ) );
+			return;
+		}
+	}
+	static const int SND_STATIC_WARNINGS = 8;
+	int collision = 0, scaled = 0, refused = 0, capped = 0;
+	for( int s = 0; s < statics.numStatics; s++ )
+	{
+		const sndMeshStatic_t& record = statics.records[s];
+		const char* name = statics.names + record.nameOffset;	// SndStaticsValid: terminated inside the names
+		if( record.kind != SND_STATIC_BRUSHES )
+		{
+			collision++;
+			continue;
+		}
+		if( ( record.flags & SND_STATIC_SCALED ) != 0 )
+		{
+			scaled++;
+			continue;
+		}
+		int model = -1, found = 0;
+		for( int m = byName.First( idStr::IHash( name ) ); m != -1; m = byName.Next( m ) )
+		{
+			if( idStr::Icmp( collisionModelManager->GetModelName( m ), name ) == 0 )
+			{
+				model = m;
+				found++;
+			}
+		}
+		const idVec3 origin( record.origin[0], record.origin[1], record.origin[2] );
+		const idMat3 axis( record.axis[0][0], record.axis[0][1], record.axis[0][2], record.axis[1][0], record.axis[1][1], record.axis[1][2],
+						   record.axis[2][0], record.axis[2][1], record.axis[2][2] );
+		const idBounds box( idVec3( record.bounds[0][0], record.bounds[0][1], record.bounds[0][2] ), idVec3( record.bounds[1][0], record.bounds[1][1], record.bounds[1][2] ) );
+		idBounds own, placed;
+		const bool hasBox = ( found == 1 && collisionModelManager->GetModelBounds( model, own ) );
+		if( hasBox )
+		{
+			placed.FromTransformedBounds( own, origin, axis );
+		}
+		bool agrees = hasBox;
+		for( int k = 0; k < 3 && agrees; k++ )
+		{
+			agrees = idMath::Fabs( placed[0][k] - box[0][k] ) <= 1.0f && idMath::Fabs( placed[1][k] - box[1][k] ) <= 1.0f;
+		}
+		if( !agrees )
+		{
+			if( refused < SND_STATIC_WARNINGS )
+			{
+				if( found != 1 )
+				{
+					common->Warning( "acoustics: %s static %d '%s' is %s among the %d collision models; it is not traced", mapName.c_str(), s, name,
+									 found == 0 ? "not found" : "found more than once", numModels );
+				}
+				else
+				{
+					common->Warning( "acoustics: %s static %d '%s': the collision model's box placed at ( %.1f %.1f %.1f ) is ( %.1f %.1f %.1f ) to ( %.1f %.1f %.1f ), "
+									 "the bake's ( %.1f %.1f %.1f ) to ( %.1f %.1f %.1f ): a stale bake; it is not traced", mapName.c_str(), s, name, origin.x,
+									 origin.y, origin.z, placed[0].x, placed[0].y, placed[0].z, placed[1].x, placed[1].y, placed[1].z, box[0].x, box[0].y,
+									 box[0].z, box[1].x, box[1].y, box[1].z );
+				}
+			}
+			refused++;
+			continue;
+		}
+		if( numPlacedStatics >= SND_STATICS_TRACED_MAX )
+		{
+			capped++;
+			continue;
+		}
+		sndPlacedStatic_t& to = placedStatics[numPlacedStatics++];
+		to.bounds = box;
+		to.axis = axis;
+		to.origin = origin;
+		to.model = model;
+	}
+	if( refused > SND_STATIC_WARNINGS )
+	{
+		common->Warning( "acoustics: %s %d more statics are refused; they are not traced", mapName.c_str(), refused - SND_STATIC_WARNINGS );
+	}
+	common->Printf( "acoustics: %s statics: %d of %d traced with model 0 (%d refused, %d past the cap of %d); %d static collision and %d scaled counted, "
+					"not traced\n", mapName.c_str(), numPlacedStatics, statics.numStatics, refused, capped, SND_STATICS_TRACED_MAX, collision, scaled );
+}
+//puncho end
+
+//puncho start - PB1: a room's colour for bit 32, the same for one id on every frame and run. The hue steps by the golden
+// ratio's fraction, so ids next to each other (rooms next to each other, mostly) land far apart on the wheel
+static idVec4 SndAcoustics_RoomColor( int room )
+{
+	const float turns = ( float )room * 0.618034f;
+	const float hue = ( turns - floorf( turns ) ) * 6.0f;
+	const int sector = Min( ( int )hue, 5 );
+	const float f = hue - ( float )sector;
+	const float low = 0.2f;						// saturation 0.8, value 1
+	const float down = 1.0f - 0.8f * f;
+	const float up = 1.0f - 0.8f * ( 1.0f - f );
+	switch( sector )
+	{
+		case 0:
+			return idVec4( 1.0f, up, low, 1.0f );
+		case 1:
+			return idVec4( down, 1.0f, low, 1.0f );
+		case 2:
+			return idVec4( low, 1.0f, up, 1.0f );
+		case 3:
+			return idVec4( low, down, 1.0f, 1.0f );
+		case 4:
+			return idVec4( up, low, 1.0f, 1.0f );
+		default:
+			return idVec4( 1.0f, low, down, 1.0f );
+	}
+}
+//puncho end
+
 void idSoundWorldLocal::DrawAcoustics( int show )
 {
 	if( renderWorld == NULL )
@@ -773,6 +988,167 @@ void idSoundWorldLocal::DrawAcoustics( int show )
 			acousticsDrawBoxes++;
 		}
 	}
+	//puncho start - PB1: bit 32, the rooms the bake cut: each probe a box in its room's colour, each room's id at its
+	// centroid, within the range and the shared budgets of the bits above. Nothing to draw without the two sections
+	if( ( show & 32 ) != 0 && gate->NumRooms() > 0 && gate->NumProbeRooms() == gate->NumProbes() )
+	{
+		//puncho - PB2b: the listener's room taken (P) is labelled in white, marked "(P)", text twice the size
+#if defined( USE_SOUND_MIXER )
+		const int listenerRoom = reverb.PhysicalZone();
+#else
+		const int listenerRoom = -1;
+#endif
+		const idBounds box( idVec3( -4.0f ), idVec3( 4.0f ) );
+		for( int p = 0; p < gate->NumProbes() && acousticsDrawBoxes < 512; p++ )
+		{
+			const sndBakeProbe_t& probe = gate->GetProbes()[p];
+			const idVec3 pos( probe.position[0], probe.position[1], probe.position[2] );
+			if( ( pos - listener.pos ).LengthSqr() > rangeSqr )
+			{
+				continue;
+			}
+			renderWorld->DebugBounds( SndAcoustics_RoomColor( gate->GetProbeRooms()[p] ), box, pos, lifetime );
+			acousticsDrawBoxes++;
+		}
+		for( int r = 0; r < gate->NumRooms() && acousticsDrawTexts < 64; r++ )
+		{
+			const sndBakeRoom_t& room = gate->GetRooms()[r];
+			const idVec3 pos( room.centroid[0], room.centroid[1], room.centroid[2] );
+			if( room.probeCount == 0 || ( pos - listener.pos ).LengthSqr() > rangeSqr )
+			{
+				continue;
+			}
+			const bool taken = ( r == listenerRoom );	//puncho - PB2b
+			idStr::snPrintf( text, sizeof( text ), "room %d zone %d probes %d%s", r, room.zone, room.probeCount, taken ? " (P)" : "" );
+			renderWorld->DrawText( text, pos, taken ? 0.4f : 0.2f, taken ? colorWhite : SndAcoustics_RoomColor( r ), listener.axis, 1, lifetime );
+			acousticsDrawTexts++;
+		}
+		//puncho - PB3: each doorway's winding in white and its two rooms at its centre, within the same range and budgets
+		for( int i = 0; i < gate->NumOpenings() && acousticsDrawBoxes < 512; i++ )
+		{
+			const sndBakeOpening_t& o = gate->GetOpenings()[i];
+			const idVec3 centre( o.centre[0], o.centre[1], o.centre[2] );
+			if( ( centre - listener.pos ).LengthSqr() > rangeSqr )
+			{
+				continue;
+			}
+			for( int p = 0; p < o.numPoints; p++ )
+			{
+				const float* a = o.points[p];
+				const float* b = o.points[( p + 1 ) % o.numPoints];
+				renderWorld->DebugLine( colorWhite, idVec3( a[0], a[1], a[2] ), idVec3( b[0], b[1], b[2] ), lifetime );
+			}
+			acousticsDrawBoxes++;
+			if( acousticsDrawTexts < 64 )
+			{
+				idStr::snPrintf( text, sizeof( text ), "opening %d rooms %d %d", i, o.roomA, o.roomB );
+				renderWorld->DrawText( text, centre, 0.15f, colorWhite, listener.axis, 1, lifetime );
+				acousticsDrawTexts++;
+			}
+		}
+	}
+	//puncho end
+	//puncho start - TE2 (the TE2 row): bit 64, the listener's probe's echoes: the probe the listener's place takes (the first
+	// of P's nearest he sees, idSoundReverb::ListenerProbe), else the nearest probe; a white box on it with its id; for each
+	// kept tap its reflection points on the walls (the chain unfolded from the probe: order 1 one point, order 2 two, and so
+	// on), joined in bounce order, in a colour by order (1 red, 2 yellow, 3 green, more cyan), its delay in samples at its
+	// first point. Within the shared budgets of the bits above. Nothing to draw without the section
+	if( ( show & 64 ) != 0 && gate->NumEchoProbes() == gate->NumProbes() && gate->NumProbes() > 0 )
+	{
+#if defined( USE_SOUND_MIXER )
+		int probe = reverb.ListenerProbe( listener.pos );
+#else
+		int probe = -1;
+#endif
+		if( probe < 0 || probe >= gate->NumProbes() )
+		{
+			probe = -1;		//puncho - TE2r1: AXTE2M-2: the search below starts from none
+			float best = 0.0f;
+			for( int p = 0; p < gate->NumProbes(); p++ )
+			{
+				const float* q = gate->GetProbes()[p].position;
+				const float distSqr = ( idVec3( q[0], q[1], q[2] ) - listener.pos ).LengthSqr();
+				if( probe < 0 || distSqr < best )
+				{
+					probe = p;
+					best = distSqr;
+				}
+			}
+		}
+		const sndBakeProbe_t& bakeProbe = gate->GetProbes()[probe];
+		const idVec3 origin( bakeProbe.position[0], bakeProbe.position[1], bakeProbe.position[2] );
+		//puncho - TE7a1: either version's record; a version 2 probe draws window B's taps too (the late count after the +)
+		sndEchoProbeView_t record;
+		gate->GetEchoProbe( probe, record );
+		if( acousticsDrawBoxes < 512 )
+		{
+			renderWorld->DebugBounds( colorWhite, idBounds( idVec3( -4.0f ), idVec3( 4.0f ) ), origin, lifetime );
+			acousticsDrawBoxes++;
+		}
+		if( acousticsDrawTexts < 64 )
+		{
+			idStr::snPrintf( text, sizeof( text ), "echo probe %d taps %d+%d share %.2f", probe, record.numTaps, record.numLate, record.share );
+			renderWorld->DrawText( text, origin + idVec3( 0.0f, 0.0f, 8.0f ), 0.2f, colorWhite, listener.axis, 1, lifetime );
+			acousticsDrawTexts++;
+		}
+		const idBounds dot( idVec3( -2.0f ), idVec3( 2.0f ) );
+		for( int n = 0; n < record.numTaps + record.numLate && acousticsDrawBoxes < 512; n++ )
+		{
+			const sndBakeEchoTap_t& tap = gate->GetEchoTaps()[record.firstTap + n];
+			const int order = tap.order;
+			// the images of the probe along the chain, then each reflection where the line from the one after it (the probe
+			// for the last) to its image meets its plane (SndBakeEchoesValid proved the chain's planes and the order; TE7e: SndBakeEchoes2Valid)
+			idVec3 images[SND_ECHO_MAX_ORDER + 1];
+			idVec3 points[SND_ECHO_MAX_ORDER];
+			images[0] = origin;
+			for( int b = 0; b < order; b++ )
+			{
+				const sndBakeEchoPlane_t& plane = gate->GetEchoPlanes()[tap.planes[( tap.kind == SND_ECHO_SERIES ) ? ( b & 1 ) : b]];
+				const idVec3 normal( plane.normal[0], plane.normal[1], plane.normal[2] );
+				images[b + 1] = images[b] - ( 2.0f * ( normal * images[b] - plane.dist ) ) * normal;
+			}
+			idVec3 from = origin;
+			bool unfolded = true;
+			for( int b = order - 1; b >= 0 && unfolded; b-- )
+			{
+				const sndBakeEchoPlane_t& plane = gate->GetEchoPlanes()[tap.planes[( tap.kind == SND_ECHO_SERIES ) ? ( b & 1 ) : b]];
+				const idVec3 normal( plane.normal[0], plane.normal[1], plane.normal[2] );
+				const idVec3 toward = images[b + 1] - from;
+				const float across = normal * toward;
+				unfolded = ( fabsf( across ) > 1e-6f );
+				if( unfolded )
+				{
+					points[b] = from + ( ( plane.dist - normal * from ) / across ) * toward;
+					from = points[b];
+				}
+			}
+			if( !unfolded )
+			{
+				continue;
+			}
+			const idVec4& color = ( order == 1 ) ? colorRed : ( ( order == 2 ) ? colorYellow : ( ( order == 3 ) ? colorGreen : colorCyan ) );
+			//puncho - TE2r1: AXTE2P-3: each distinct bounce point once, each box counted against the cap: a mirror's, an edge's
+			// and a corner's points are one (an edge's and a corner's coincide on it), a pair's and a series' two (a series
+			// bounces between the same two feet), joined by one line
+			const int distinct = ( tap.kind == SND_ECHO_PAIR || tap.kind == SND_ECHO_SERIES ) ? 2 : 1;
+			for( int b = 0; b < distinct && acousticsDrawBoxes < 512; b++ )
+			{
+				renderWorld->DebugBounds( color, dot, points[b], lifetime );
+				acousticsDrawBoxes++;
+				if( b > 0 )
+				{
+					renderWorld->DebugLine( color, points[b - 1], points[b], lifetime );
+				}
+			}
+			if( acousticsDrawTexts < 64 )
+			{
+				idStr::snPrintf( text, sizeof( text ), "%d", ( int )tap.delay );
+				renderWorld->DrawText( text, points[0], 0.15f, color, listener.axis, 1, lifetime );
+				acousticsDrawTexts++;
+			}
+		}
+	}
+	//puncho end
 }
 //puncho end
 
@@ -809,6 +1185,29 @@ static void SndAcoustics_SectionStale( char* state, int stateSize, uint32 id )
 		case BAK_DEVCHECK:
 			name = "BAK_DEVCHECK";
 			break;
+#ifdef USE_SOUND_MIXER
+		case BAK_ZONE_ENERGY:	//puncho: R1b1 round 2 (QV3-E1): the factory can name the two B2 sections
+			name = "BAK_ZONE_ENERGY";
+			break;
+		case BAK_ZONE_IR:
+			name = "BAK_ZONE_IR";
+			break;
+		case BAK_PROBE_ROOMS:	//puncho - PB1: and the two room sections
+			name = "BAK_PROBE_ROOMS";
+			break;
+		case BAK_ROOMS:
+			name = "BAK_ROOMS";
+			break;
+		case BAK_ROOM_OPENINGS:	//puncho - PB3
+			name = "BAK_ROOM_OPENINGS";
+			break;
+		case BAK_PROBE_ECHOES:	//puncho - TE2
+			name = "BAK_PROBE_ECHOES";
+			break;
+		case BAK_STATICS:		//puncho - TE7f
+			name = "BAK_STATICS";
+			break;
+#endif
 	}
 	if( name != NULL )
 	{
@@ -847,9 +1246,9 @@ static void SndAcoustics_StaleRecord( char* state, int stateSize, const char* fi
 ========================
 SndAcoustics_CRCFileRange
 
-R-SB3-9.4: feeds the file's bytes [from, to) to crc through one 4 KB stack chunk. Nothing is read or sought when
-the range is empty; the seek is made only when filePos, the file's position, is not already at from. The CRC takes
-only what a read returned whole. False after a failed seek or a short read (filePos is then not to be trusted).
+R-SB3-9.4: feeds the file's bytes [from, to) to crc through one 64 KB static chunk (main thread only). Nothing is
+read or sought when the range is empty; the seek is made only when filePos, the file's position, is not already at
+from. The CRC takes only what a read returned whole. False after a failed seek or a short read (filePos untrusted).
 ========================
 */
 static bool SndAcoustics_CRCFileRange( idFile* file, int& filePos, int from, int to, unsigned int& crc )
@@ -866,7 +1265,7 @@ static bool SndAcoustics_CRCFileRange( idFile* file, int& filePos, int from, int
 		}
 		filePos = from;
 	}
-	byte chunk[4096];
+	static byte chunk[65536];	//puncho: R1b2a (SL1-6): 64 KB; static, as the load runs on the main thread only
 	while( filePos < to )
 	{
 		const int bytes = Min( to - filePos, ( int )sizeof( chunk ) );
@@ -1177,8 +1576,8 @@ static bool SndAcoustics_WorkingTree( idFile* file, int fileLength, const byte* 
 		}
 
 		// R-SB3-9.4 payloadCRC, working tree only: the whole file with its own 4 bytes as 0, in file order. The block
-		// and this section come from memory; only the bytes outside both are read: a gap before the section (none in
-		// a file the builder wrote) and what lies after it, its padding (W4-7)
+		// and this section come from memory; only the bytes outside both are read: the gap before the section (in the
+		// off engine a two-section file's 0x107 and 0x108, R1b2a) and what lies after it, its padding (W4-7)
 		if( full )
 		{
 			static const byte zero[4] = { 0, 0, 0, 0 };
@@ -1264,6 +1663,9 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 	const sndBakeDoor_t*	doors = NULL;
 	const char*				doorStrings = NULL;
 	int						numAreas = 0, numCells = 0, numProbes = 0, numZones = 0, numDoors = 0, doorStringBytes = 0;
+#ifdef USE_SOUND_MIXER
+	sndIRStoredMap_t		storedIR;	//puncho: R1b1, step 7's factory; borrows the block the object adopts at step 10
+#endif
 
 	state[0] = '\0';
 	do
@@ -1306,7 +1708,7 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		{
 			staleField = "version";
 		}
-		else if( header.bakerRevision != SND_BAKER_REVISION_BAKE )
+		else if( header.bakerRevision != SND_BAKER_REVISION_BAKE )	//puncho: R1b2a (R-R1-18): one revision, one line for both engines
 		{
 			staleField = "bakerRevision";
 		}
@@ -1359,7 +1761,25 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		}
 
 		// step 6: the step 1 block, in place (R-SB3-5)
+#ifdef USE_SOUND_MIXER
 		const int step1Bytes = ( int )header.step1Bytes;
+#else
+		//puncho: R1b2a (R-R1-21): the off engine reads the record part only: the directory, then the block to the 16-aligned
+		// end of BAK_STRINGS (a two-section file's two sections stay on disk). Step 5 put the directory inside the file.
+		sndSection_t recordDirectory[SND_MAX_SECTIONS];
+		const int directoryBytes = SND_SECTION_SIZE * ( int )header.numSections;
+		if( file->Read( recordDirectory, directoryBytes ) != directoryBytes )
+		{
+			idStr::Copynz( state, "off (stale: payloadSize)", sizeof( state ) );
+			break;
+		}
+		const int step1Bytes = ( int )SndBakeRecordExtent( header, recordDirectory );
+		if( step1Bytes == 0 )
+		{
+			idStr::Copynz( state, "off (stale: step1Bytes)", sizeof( state ) );
+			break;
+		}
+#endif
 		block = ( byte* )Mem_Alloc16( step1Bytes, TAG_AUDIO );
 		if( block == NULL )
 		{
@@ -1368,7 +1788,12 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		}
 		acousticsLoadBlock = block;		//puncho SB3-W (W4-3): reachable from the world until step 10 hands it on
 		memcpy( block, &header, SND_HEADER_SIZE );
+#ifdef USE_SOUND_MIXER
 		int done = SND_HEADER_SIZE;
+#else
+		memcpy( block + SND_HEADER_SIZE, recordDirectory, directoryBytes );
+		int done = SND_HEADER_SIZE + directoryBytes;
+#endif
 		while( done < step1Bytes )
 		{
 			const int chunk = Min( step1Bytes - done, SND_ACOUSTICS_READ_CHUNK );
@@ -1390,7 +1815,12 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		// most SND_MAX_SECTIONS, the directory inside step1Bytes, step1Bytes inside the file). Then the two tests
 		// against this render world
 		sndBakeStep1_t step1;
+#ifdef USE_SOUND_MIXER
+		//puncho: R1b1 (R-R1-11): the factory runs this one SndBakeStep1 scan and publishes the stored map only on success.
+		const uint32 badSection = SndIR_ValidateStoredMap( block, step1Bytes, fileLength, step1, storedIR );
+#else
 		const uint32 badSection = SndBakeStep1( block, step1Bytes, fileLength, step1 );
+#endif
 		if( badSection != 0 )
 		{
 			SndAcoustics_SectionStale( state, sizeof( state ), badSection );
@@ -1555,6 +1985,37 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		it->numZones = numZones;
 		it->numDoors = numDoors;
 		it->doorStringBytes = doorStringBytes;
+		//puncho - PB1: the two room sections step 7 validated (NULL and 0 in the off engine and a record-only file)
+		it->probeRooms = step1.probeRooms;
+		it->numProbeRooms = step1.numProbeRooms;
+		it->rooms = step1.rooms;
+		it->numRooms = step1.numRooms;
+		it->numGroups = step1.numGroups;	//puncho - PB2a: the routes' count; numZones is the records' (rooms with the room sections)
+		it->openings = step1.openings;		//puncho - PB3: the doorways step 7 validated (NULL and 0 with the rooms' sections)
+		it->numOpenings = step1.numOpenings;
+		//puncho - TE2: the echoes step 7 validated (NULL and 0 without BAK_PROBE_ECHOES and in the off engine)
+		it->numEchoProbes = step1.numEchoProbes;
+		it->echoPlanes = step1.echoPlanes;
+		it->numEchoPlanes = step1.numEchoPlanes;
+		it->echoTaps = step1.echoTaps;
+		it->numEchoTaps = step1.numEchoTaps;
+		//puncho - TE7a1: either version's records (SndBakeEchoProbeRead reads them); TE7e: version 2's
+		it->echoVersion = step1.echoVersion;
+		it->echoProbeRecords = step1.echoProbeRecords;
+		it->echoProbeBytes = step1.echoProbeBytes;
+		it->echoNumBins = step1.echoNumBins;
+		it->statics = step1.statics;	//puncho - TE7f: placed at the first update the collision map is up (PlaceStatics)
+		//puncho - TE2r1: AXTE2C-2: a section of an echo version this build does not read plays as none, said once a load
+		//puncho - TE7a1: this build reads versions 1 and 2
+		//puncho - TE7e (DR-736): version 2 alone; a version 1 bake (builds 156 to 160) takes this line
+		if( step1.echoSkippedVersion != 0 )
+		{
+			common->Warning( "acoustics: %s: BAK_PROBE_ECHOES version %u is not one this build reads (%d): the map plays without "
+							 "traced echoes until it is rebaked", mapName, step1.echoSkippedVersion, SND_BAKE_ECHO_VERSION );
+		}
+#ifdef USE_SOUND_MIXER
+		it->AdoptStoredIR( storedIR );	//puncho: R1b1, borrows it->block; DeleteAcoustics frees both
+#endif
 		it->graph = graph;			//puncho SB3-W: step 9's graph, freed with the object by DeleteAcoustics
 		it->edges = graphEdges;
 		it->areaEdges = graphAreas;
@@ -1653,6 +2114,7 @@ void idSoundWorldLocal::DeleteAcoustics( idSoundAcoustics* it )
 	{
 		Mem_Free16( it->mesh );
 	}
+	Mem_Free16( it->placedStatics );	//puncho - TE7f: NULL until PlaceStatics
 	Mem_Free16( it->graph );
 	Mem_Free16( it->block );
 	delete it;

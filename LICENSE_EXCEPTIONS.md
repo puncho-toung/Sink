@@ -743,6 +743,7 @@ You can copy, modify, distribute and perform the work, even for commercial purpo
 PFFFT, a pretty fast FFT (the engine's convolution reverb)
 -----------------------------------------------------------------------------
 neo/libs/pffft/*
+Local change: check setup allocations and free partial setup on failure to prevent allocation-failure crashes.
 
 Copyright (c) 2020  Dario Mambro ( dario.mambro@gmail.com )
 Copyright (c) 2019  Hayati Ayguen ( h_ayguen@web.de )

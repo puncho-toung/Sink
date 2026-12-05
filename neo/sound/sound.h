@@ -69,6 +69,11 @@ typedef struct
 	float					shakes;
 	int						soundShaderFlags;		// SSF_* bit flags
 	int						soundClass;				// for global fading of sounds
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL2 (R-DL-4): the raw reach in metres, 0 absent: a shader's own, a speaker's (s_energy) or a channel's.
+	// Never an effective value; a zero in a partial ModifySound leaves the channel's raw as it was
+	float					energy;
+#endif
 } soundShaderParms_t;
 
 // sound classes are used to fade most sounds down inside cinematics, leaving dialog
@@ -248,6 +253,22 @@ public:
 
 	virtual void			SetSlowmoSpeed( float speed ) = 0;
 	virtual void			SetEnviroSuit( bool active ) = 0;
+
+	//puncho - DLvt (AXDLEB-21, DR-586): moved after the last virtuals; idlib is built without USE_SOUND_MIXER
+#if defined( USE_SOUND_MIXER )
+	//puncho start - DL3g (R-DL-5): the codec entry points, given the save's raw wire (BuildVersion.h), which picks the
+	// records' layout. Until DL3r's codecs they are the legacy records: no production gate lets a tagged wire reach them
+	// DLvt: the class's last virtuals (DR-586); renamed Wire because MSVC groups overloads of one name in the vtable
+	virtual void			WriteToSaveGameWire( idFile* savefile, const int /* saveWire */ )
+	{
+		WriteToSaveGame( savefile );
+	}
+	virtual void			ReadFromSaveGameWire( idFile* savefile, const int /* saveWire */ )
+	{
+		ReadFromSaveGame( savefile );
+	}
+	//puncho end
+#endif
 };
 
 
@@ -272,6 +293,127 @@ typedef struct
 	int						start44kHzTime;
 	int						current44kHzTime;
 } soundDecoderInfo_t;
+
+#if defined( USE_SOUND_MIXER )
+//puncho start - DL2 (R-DL-3, R-DL-4; AXDLS-1, AXDLS2-2 to -4): the distance law's editor interface, frozen at DL2's end
+// (DL2 r2: evidence/step5/lanes/DL/impl12r2/DL2-editor-contract.md). Metres and engine dB; every call on the serial game
+// thread. A false return refuses the whole call and changes nothing but the channel identities a lookup brings up to the
+// room epoch (AXDL12-3). snd_distance.h holds the law (its numbers asserted equal)
+enum sndDistanceLayer_t
+{
+	SND_DISTANCE_FROM_CHANNEL = 0,	// the raw arrays and skippedMask's bits hold the first four, in this order
+	SND_DISTANCE_FROM_SPEAKER,
+	SND_DISTANCE_FROM_DEFINITION,	// DL's runtime row for the shader's canonical name (DLE's sidecar), empty at start
+	SND_DISTANCE_FROM_SHADER,
+	SND_DISTANCE_FROM_INFERRED		// twice max, or twice near where that is not above near
+};
+
+enum sndDistanceQueryKind_t
+{
+	SND_DISTANCE_QUERY_RAW = 0,		// a stopped speaker or a definition: legacy pair, raws, definition name
+	SND_DISTANCE_QUERY_RESOLVED,	// a prior result's pair, radii and layer, for plots and fixed vectors
+	SND_DISTANCE_QUERY_ACQUIRE,		// the emitter's live channel at an ordinal (virtual ones too): its channelId
+	SND_DISTANCE_QUERY_CHANNEL		// that channel again by channelId; an expired id is refused
+};
+
+enum sndDistanceEditTarget_t
+{
+	SND_DISTANCE_EDIT_DEFINITION = 0,	// DL's row for a canonical shader name: energy only
+	SND_DISTANCE_EDIT_SPEAKER,			// an emitter's own parms, the playing channels' inherited fields with them
+	SND_DISTANCE_EDIT_CHANNEL			// one live channel by channelId
+};
+
+enum sndEnergyOp_t
+{
+	SND_ENERGY_UNCHANGED = 0,		// metres ignored: a zeroed patch leaves the raw as it was
+	SND_ENERGY_SET = 1,				// finite metres above 0, kept even at or below near
+	SND_ENERGY_CLEAR = 2			// removes the addressed layer only
+};
+
+static const int SND_DISTANCE_FIELD_VOLUME	= BIT( 0 );	// sndDistanceEdit_t::fields: only the set bits write
+static const int SND_DISTANCE_FIELD_NEAR	= BIT( 1 );
+static const int SND_DISTANCE_FIELD_MAX		= BIT( 2 );
+
+struct sndEnergyPatch_t
+{
+	sndEnergyOp_t			op;
+	float					metres;
+};
+
+struct sndEnergyPreset_t					// engine-owned, immutable, valid for the sound system's lifetime
+{
+	const char*				name;
+	float					metres;
+};
+
+struct sndDistanceQuery_t
+{
+	sndDistanceQueryKind_t	kind;
+	int						mode;				// 0 stock, 1 energy
+	double					distanceM;			// where to evaluate, metres from the listener
+	bool					bypass;				// RAW, RESOLVED: global or listener-owned (unity at valid geometry)
+	float					legacyMinM;			// RAW, RESOLVED: the original effective minDistance and maxDistance
+	float					legacyMaxM;
+	float					channelM;			// RAW: raws, 0 absent
+	float					speakerM;
+	float					shaderM;
+	const char*				definitionName;		// RAW: the canonical shader name whose DL row is the definition raw
+	double					nearM;				// RESOLVED: r, M, E, K and layer as a prior result gave them
+	double					maxM;
+	double					reachM;
+	double					kneeM;
+	int						layer;
+	//puncho - DL2 r2 (AXDL12-5): RESOLVED carries a prior result's provenance back through as it was given
+	float					rawM[4];			// RESOLVED: channel, speaker, definition, shader, as the prior result
+	int						skippedMask;		// RESOLVED: the prior result's
+	int						ordinal;			// ACQUIRE: 0 up to the emitter's live channels
+	const idSoundWorld*		world;				// ACQUIRE, CHANNEL: a registered world
+	const idSoundEmitter*	emitter;			// ACQUIRE, CHANNEL: an emitter of that world
+	uint64					channelId;			// CHANNEL: from ACQUIRE
+};
+
+struct sndDistanceResult_t
+{
+	double					legacyMinM;			// the original pair stock mode evaluates, never repaired (AXDLS2-4)
+	double					legacyMaxM;
+	double					nearM;				// r
+	double					maxM;				// M, the stock endpoint
+	double					reachM;				// E; doubles, as an inferred 2M can pass float range (AXDLS2-4)
+	double					kneeM;				// K
+	double					amplitude;			// the dry multiplier at distanceM, 0 to 1
+	uint64					channelId;			// ACQUIRE, CHANNEL: the allocation answered, never 0
+	const idSoundShader*	shader;				// ACQUIRE, CHANNEL
+	float					rawM[4];			// channel, speaker, definition, shader as stored; 0 absent
+	int						layer;				// sndDistanceLayer_t that gave E
+	int						skippedMask;		// raws finite and above 0 but at or below near: bit ( 1 << layer )
+	//puncho - DL2 r2 (AXDL12-6): stock's endpoint is its -120 dB, its floor too; exactZero alone tells the two apart
+	float					attenuationDb;		// engine dB at distanceM; stock -120 at and past max, energy -999 at E
+	float					pathM;				// with hasPath
+	float					appliedDryDb;		// with hasAppliedDry
+	int						logicalChannel;		// ACQUIRE, CHANNEL
+	int						startTime;
+	bool					exactZero;			// geometric silence: at or past max (stock) or reach (energy)
+	bool					bypass;
+	bool					hasVoice;			// ACQUIRE, CHANNEL: false for a virtual channel
+	bool					hasPath;			// the dry's path length; false until DL4a publishes its chosen path
+	bool					hasAppliedDry;		// the gain last set on the channel's voice, post-cushion, in engine dB
+};
+
+struct sndDistanceEdit_t
+{
+	sndDistanceEditTarget_t	target;
+	sndEnergyPatch_t		energy;
+	int						fields;				// SPEAKER, CHANNEL: SND_DISTANCE_FIELD_* bits
+	float					volumeDb;			// 0 inherits; on a CHANNEL edit 0 gives the field back to the speaker
+	float					nearM;
+	float					maxM;
+	const char*				definitionName;		// DEFINITION: the canonical shader name, copied
+	idSoundWorld*			world;				// SPEAKER, CHANNEL: a registered world
+	idSoundEmitter*			emitter;			// SPEAKER, CHANNEL: an emitter of that world
+	uint64					channelId;			// CHANNEL: from ACQUIRE
+};
+//puncho end
+#endif
 
 
 class idSoundSystem
@@ -339,6 +481,16 @@ public:
 
 	// prints memory info
 	virtual void			PrintMemInfo( MemInfo_t* mi ) = 0;
+
+	//puncho - DLvt (AXDLEB-21, DR-586): moved after PrintMemInfo, the last virtual; idlib is built without the define
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL2 (R-DL-3, R-DL-4): the distance law's editor interface (sndDistanceQuery_t above). RefreshDistance
+	// checks every edit before it applies any; the caller installs its game fields (spawnArgs, refSound) only on true
+	// DLvt: the class's last virtuals (DR-586)
+	virtual bool			QueryDistance( const sndDistanceQuery_t& in, sndDistanceResult_t& out ) const = 0;
+	virtual const sndEnergyPreset_t* GetEnergyPresets( int& count ) const = 0;
+	virtual bool			RefreshDistance( const sndDistanceEdit_t* edits, int count ) = 0;
+#endif
 };
 
 extern idSoundSystem*	soundSystem;

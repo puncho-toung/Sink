@@ -26,6 +26,9 @@ static const idSoundWorldLocal* mixRecordWorld = NULL;
 #if defined( USE_SOUND_MIXER )
 //puncho - C3e-C: StopAllSounds may also call hardware.Update before the next Render.
 static uint64 mixRecordLevelsFrame = ~( uint64 )0;
+//puncho - DL4 r2 (AXDL4-6): the frame's L row, staged until its F row writes it first (MixRecord_Frame); a close drops it
+static char mixRecordLevelsRow[512];
+static int mixRecordLevelsBytes = 0;
 #ifndef ID_RETAIL
 extern idCVar s_mixTestDump;
 static idFile* mixCommandFile = NULL;
@@ -151,6 +154,8 @@ void MixRecord_Close()
 {
 #if defined( USE_SOUND_MIXER )
 	mixRecordLevelsFrame = ~( uint64 )0;
+	mixRecordLevelsBytes = 0;	//puncho - DL4 r2 (AXDL4-6): no L of an unfinished frame reaches the file
+	Mixer_ResetRecordMeter();	//puncho - DL4 r3 (AXDL4R-8): no publication of this recording carries to the next
 #ifndef ID_RETAIL
 	MixRecord_CloseCommands();
 #endif
@@ -382,8 +387,88 @@ void idSoundWorldLocal::MixRecord_World( const idStaticList< idActiveChannel, MA
 #endif
 }
 
+#if defined( USE_SOUND_MIXER )
+/*
+========================
+MixRecord_DistanceLaw
+
+//puncho - DL4a (R-DL-13): the recorder's rows are the stock law's only. law: the playing world's latch (its update's
+top, before its gather), s_distanceLaw with none. Under the energy law an open recording closes where it stands, after
+its last whole frame (the F row the previous Render wrote) with its command stream, and s_mixRecord is cleared; none
+opens under it. Back at stock a recording starts afresh with a new s_mixRecord (the same name writes over the file)
+========================
+*/
+extern idCVar s_distanceLaw;
+//puncho start - TE3 (trap 11): the recorder carries no traced echo (the frame's early record is not in its rows), so a
+// replay of a recording made with s_acousticEarlyEchoes 1 would silently differ: an open recording closes where it stands,
+// after its last whole frame, and none opens while the switch is on, each with one warning and s_mixRecord cleared. Every
+// caller of the law's test (the update's top, the level and frame rows) asks this one too
+extern idCVar s_acousticEarlyEchoes;
+static bool MixRecord_EarlyEchoes()
+{
+	if( !s_acousticEarlyEchoes.GetBool() )
+	{
+		return true;
+	}
+	if( soundSystemLocal.mixRecordFile != NULL )
+	{
+		idLib::Warning( "s_mixRecord: mixrecord/%s.csv closed after %llu frames, before the first with s_acousticEarlyEchoes 1: the recorder "
+						"does not carry the traced echoes; set s_acousticEarlyEchoes 0 and s_mixRecord again for a new recording", mixRecordName,
+						( unsigned long long )mixRecordFrame );
+		MixRecord_Close();
+		s_mixRecord.SetString( "" );
+	}
+	else if( s_mixRecord.GetString()[0] != '\0' )
+	{
+		idLib::Warning( "s_mixRecord: refused with s_acousticEarlyEchoes 1: the recorder does not carry the traced echoes; set "
+						"s_acousticEarlyEchoes 0 first" );
+		MixRecord_Close();
+		s_mixRecord.SetString( "" );
+	}
+	return false;
+}
+//puncho end
+
+bool MixRecord_DistanceLaw( const int law )
+{
+	if( law == SND_DISTANCE_MODE_STOCK )
+	{
+		return MixRecord_EarlyEchoes();	//puncho - TE3: and no traced echoes
+	}
+	if( soundSystemLocal.mixRecordFile != NULL )
+	{
+		idLib::Warning( "s_mixRecord: mixrecord/%s.csv closed after %llu frames, before the first under s_distanceLaw %d: it holds "
+						"the stock law's rows only; set s_distanceLaw 0 and s_mixRecord again for a new recording", mixRecordName,
+						( unsigned long long )mixRecordFrame, law );
+		MixRecord_Close();
+		s_mixRecord.SetString( "" );
+	}
+	else if( s_mixRecord.GetString()[0] != '\0' )
+	{
+		idLib::Warning( "s_mixRecord: refused under s_distanceLaw %d: the recorder writes the stock law's rows only; set "
+						"s_distanceLaw 0 first", law );
+		MixRecord_Close();
+		s_mixRecord.SetString( "" );
+	}
+	return false;
+}
+
+static int MixRecord_LawNow()
+{
+	const idSoundWorldLocal* world = soundSystemLocal.currentSoundWorld;
+	return ( world != NULL ) ? world->distanceLaw : ( ( s_distanceLaw.GetInteger() == SND_DISTANCE_MODE_ENERGY ) ?
+			SND_DISTANCE_MODE_ENERGY : SND_DISTANCE_MODE_STOCK );
+}
+#endif
+
 void MixRecord_Levels( const float* rms, const float* peak, int channels )
 {
+#if defined( USE_SOUND_MIXER )
+	if( !MixRecord_DistanceLaw( MixRecord_LawNow() ) )	//puncho - DL4a (R-DL-13): no level row under the law
+	{
+		return;
+	}
+#endif
 	if( soundSystemLocal.mixRecordFile == NULL || idStr::Cmp( s_mixRecord.GetString(), mixRecordName ) != 0 )
 	{
 		return;
@@ -415,11 +500,25 @@ void MixRecord_Levels( const float* rms, const float* peak, int channels )
 		}
 	}
 	row[bytes++] = '\n';
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL4 r2 (AXDL4-6): staged until this frame's F row. A standalone hardware update (StopAllSounds') writes it
+	// after the frame's last F; a close before the next F (the energy law's, at the next update's top) then drops it,
+	// so the file ends at a whole frame
+	memcpy( mixRecordLevelsRow, row, bytes );
+	mixRecordLevelsBytes = bytes;
+#else
 	MixRecord_AppendRow( row, bytes );
+#endif
 }
 
 void MixRecord_Frame()
 {
+#if defined( USE_SOUND_MIXER )
+	if( !MixRecord_DistanceLaw( MixRecord_LawNow() ) )	//puncho - DL4a (R-DL-13): closed or refused under the law
+	{
+		return;
+	}
+#endif
 	const char* name = s_mixRecord.GetString();
 	if( name[0] == '\0' )
 	{
@@ -473,6 +572,9 @@ void MixRecord_Frame()
 		}
 		mixRecordBuffer = ( char* )Mem_Alloc( MIX_RECORD_BUFFER_SIZE, TAG_AUDIO );
 		idStr::Copynz( mixRecordName, name, sizeof( mixRecordName ) );
+#if defined( USE_SOUND_MIXER )
+		Mixer_ResetRecordMeter();	//puncho - DL4 r3 (AXDL4R-8): its L rows from its own first publication on
+#endif
 		if( mixRecordBuffer == NULL )
 		{
 			idLib::Warning( "s_mixRecord: could not allocate the 256 KB buffer" );
@@ -527,6 +629,18 @@ void MixRecord_Frame()
 	}
 	bytes += length;
 	row[bytes++] = '\n';
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL4 r2 (AXDL4-6): the frame's staged L row, then its F
+	if( mixRecordLevelsBytes > 0 )
+	{
+		const int staged = mixRecordLevelsBytes;
+		mixRecordLevelsBytes = 0;
+		if( !MixRecord_AppendRow( mixRecordLevelsRow, staged ) )
+		{
+			return;
+		}
+	}
+#endif
 	if( MixRecord_AppendRow( row, bytes ) )
 	{
 		mixRecordFrame++;

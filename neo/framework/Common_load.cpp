@@ -38,6 +38,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "../sys/sys_lobby_backend.h"
 #include "Prefetch.h"
 #include "../renderer/Image.h"
+#if defined( USE_SOUND_MIXER )
+#include "../tools/imgui/soundeditor/SoundEditor.h"	//puncho - DLE2g (R-DLE-4): the held save and its replay
+#endif
 
 
 #define LAUNCH_TITLE_DOOM_EXECUTABLE		"doom1.exe"
@@ -1510,6 +1513,18 @@ void idCommonLocal::ScrubSaveGameFileName( idStr& saveFileName ) const
 	}
 }
 
+#if defined( USE_SOUND_MIXER )
+//puncho - DL3 r2 (AXDL3-1): the game name a tagged save's payload carries, its own wire after the map name; the off build
+// and DL3g refuse the name before any record. An untagged payload keeps GAME_NAME and no wire, today's bytes
+static const char* const TAGGED_SAVE_GAME_NAME = GAME_NAME " (mixer save)";
+#endif
+
+#if defined( USE_SOUND_MIXER )
+//puncho - DLE r2 (AXDLEB-7): SaveGame refused only because a save is still in the pipeline: the sound editor's replays of
+// a named save and an autosave run back to back, and the second must wait for the first instead of being lost
+static bool dleSaveRefusedBusy = false;
+#endif
+
 /*
 ===============
 idCommonLocal::SaveGame
@@ -1525,6 +1540,9 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	if( pipelineFile != NULL )
 	{
 		// We're already in the middle of a save. Leave us alone.
+#if defined( USE_SOUND_MIXER )
+		dleSaveRefusedBusy = true;
+#endif
 		return false;
 	}
 
@@ -1550,6 +1568,58 @@ bool idCommonLocal::SaveGame( const char* saveName )
 		common->Printf( "You must be alive to save the game\n" );
 		return false;
 	}
+
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE r3 (AXDLEBR-3): the name must fit both 64-byte fixed buffers the save fills: the slot name (the details
+	// below take it unscrubbed, the save processor scrubbed) and the slot's prefixed directory; an idStrStatic that
+	// overflows release-asserts, so a name that does not fit is refused here, before a hold is taken or either buffer
+	// is assigned, and no slot is touched
+	{
+		idStr slot = saveName;
+		ScrubSaveGameFileName( slot );
+		if( idStr::Length( saveName ) >= MAX_FOLDER_NAME_LENGTH
+				|| GetSaveFolder( idSaveGameManager::PACKAGE_GAME ).Length() + slot.Length() >= MAX_FOLDER_NAME_LENGTH )
+		{
+			common->Printf( "The save of %s was refused: a save name holds at most %d characters\n", slot.c_str(),
+							MAX_FOLDER_NAME_LENGTH - 1 - GetSaveFolder( idSaveGameManager::PACKAGE_GAME ).Length() );
+			Dialog().ShowSaveIndicator( false );
+			return false;
+		}
+	}
+
+	//puncho - DLE r4 (DR-611): once the sound editor's Save Map has published a speaker in this map load (reconciled,
+	// pending or unverified), the map file holds what the world's gameplay state does not: every gameplay save is
+	// refused until the next map load, a held one at its replay too (it was asked before the commit)
+	if( ImGuiTools::SoundEditor::Instance().MapEdited() )
+	{
+		common->Printf( "The save of %s was refused: the map was edited: reload it before saving the game\n", saveName );
+		Dialog().ShowSaveIndicator( false );
+		return false;
+	}
+
+	//puncho - DLE2g (R-DLE-4): a dirty sound-editor draft holds the save: its slot and the current world
+	// generation are kept, the refusal returns false so the command never prints "Saved", and the editor's
+	// close posts the replay that runs it through this same entry
+	//puncho - DLE r2 (AXDLEB-7, -8): one hold per scrubbed slot (the slot SaveGame writes), so a named save and an
+	// autosave both wait; the menu's "Saving" indicator is cleared, as a finished save's HandleCommonErrors clears it,
+	// so it cannot keep the input the draft needs
+	//puncho - DLE r3 (AXDLEB-9): the gate holds with the session closed too
+	if( ImGuiTools::SoundEditor::Instance().IsDirty() )
+	{
+		idStr slot = saveName;
+		ScrubSaveGameFileName( slot );
+		if( ImGuiTools::SoundEditor::Instance().DeferSave( slot ) )
+		{
+			common->Printf( "The save of %s waits for %s\n", slot.c_str(), ImGuiTools::SoundEditor::Instance().DirtyReason() );
+		}
+		else
+		{
+			common->Printf( "The save of %s was refused: the sound editor already holds %d saves\n", slot.c_str(), ImGuiTools::DLE_MAX_HELD_SAVES );
+		}
+		Dialog().ShowSaveIndicator( false );
+		return false;
+	}
+#endif
 
 	soundWorld->Pause();
 	soundSystem->SetPlayingSoundWorld( menuSoundWorld );
@@ -1585,11 +1655,24 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	// Game Name / Version / Map Name / Persistant Player Info
 
 	// game
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL3 r2 (AXDL3-1): the payload names its records' layout itself: the details are a separate rename
+	const int saveWire = CurrentSaveWire();
+	const bool taggedPayload = SaveWire_TaggedRecords( saveWire );
+	const char* gamename = taggedPayload ? TAGGED_SAVE_GAME_NAME : GAME_NAME;
+#else
 	const char* gamename = GAME_NAME;
+#endif
 	saveFile.WriteString( gamename );
 
 	// map
 	saveFile.WriteString( currentMapName );
+#if defined( USE_SOUND_MIXER )
+	if( taggedPayload )
+	{
+		saveFile.WriteInt( saveWire );	//puncho - DL3 r2 (AXDL3-1): the records' wire (idGameLocal::SaveGame's)
+	}
+#endif
 
 	saveFile.WriteBool( consoleUsed );
 
@@ -1664,6 +1747,20 @@ static bool CheckSaveLayers( const idDict& saved, idStr& refusal )
 	//puncho - P0-m5: the oldest save this build loads, the first whose details hold the mod list and the layer rows
 	const int OLDEST_LOADABLE_SAVE_VERSION = BUILD_NUMBER_SAVE_VERSION_MOD_LAYERS;
 	const int saveVersion = saved.GetInt( SAVEGAME_DETAIL_FIELD_SAVE_VERSION, 0 );
+#if defined( USE_SOUND_MIXER )
+	//puncho start - DL3g (R-DL-5): the raw wire, decoded (BuildVersion.h); a refused one is named by its class. A tagged
+	// wire is refused until DL3r's codecs: this build would read its records as legacy ones
+	int saveBase;
+	const saveWireClass_t wireClass = SaveWire_Classify( saveVersion, saveBase );
+	if( !SaveWire_Accepted( wireClass ) )
+	{
+		refusal.Format( "save version %d (0x%08x) is %s; this build loads versions %d to %d, %s", saveVersion,
+						( unsigned int )saveVersion, SaveWire_ClassName( wireClass ), OLDEST_LOADABLE_SAVE_VERSION,
+						BUILD_NUMBER, SAVE_WIRE_TAGGED_CODECS_READY ? "untagged or mixer-tagged" : "untagged only" );
+		return false;
+	}
+	//puncho end
+#endif
 	if( saveVersion < OLDEST_LOADABLE_SAVE_VERSION )
 	{
 		refusal.Format( "save version %d predates the mod list in the save header (version %d)", saveVersion, OLDEST_LOADABLE_SAVE_VERSION );
@@ -1975,15 +2072,50 @@ void idCommonLocal::OnLoadFilesCompleted( idSaveLoadParms& parms )
 		idStr gamename;
 		idStr mapname;
 
+#if defined( USE_SOUND_MIXER )
+		//puncho - DL3g (R-DL-5): the raw wire goes to the restore, which decodes it again; the test below still refuses
+		// every wire GetSaveVersion refuses (SAVE_WIRE_REFUSED is above BUILD_NUMBER)
+		mapSpawnData.savegameVersion = parms.description.GetSaveWire();
+#else
 		mapSpawnData.savegameVersion = parms.description.GetSaveVersion();
+#endif
 		mapSpawnData.savegameFile->ReadString( gamename );
 		mapSpawnData.savegameFile->ReadString( mapname );
 
+#if defined( USE_SOUND_MIXER )
+		//puncho start - DL3 r2 (AXDL3-1): a tagged payload's own wire follows its map name (idCommonLocal::SaveGame)
+		const bool taggedPayload = ( gamename == TAGGED_SAVE_GAME_NAME );
+		int payloadWire = 0;
+		if( taggedPayload )
+		{
+			mapSpawnData.savegameFile->ReadInt( payloadWire );
+		}
+		//puncho end
+		if( ( ( gamename != GAME_NAME ) && !taggedPayload ) || ( mapname.IsEmpty() ) || ( parms.description.GetSaveVersion() > BUILD_NUMBER ) )
+#else
 		if( ( gamename != GAME_NAME ) || ( mapname.IsEmpty() ) || ( parms.description.GetSaveVersion() > BUILD_NUMBER ) )
+#endif
 		{
 			// if this isn't a savegame for the correct game, abort loadgame
 			common->Warning( "Attempted to load an invalid savegame" );
 		}
+#if defined( USE_SOUND_MIXER )
+		//puncho start - DL3 r2 (AXDL3-1): the payload's wire against the one the restore is given (the details'), before
+		// any record. An overwrite renames the strings, the payload and the details one by one, so a stop between them,
+		// or a rename that only warns, leaves one save's records beside another's details. A legacy payload holds no wire
+		// and needs untagged details
+		//puncho - DL3 r3 (AXDL3R-1): a crafted or damaged save may pair the mixer name with a legacy embedded wire matching the
+		// details' wire and decode with the legacy codec
+		else if( taggedPayload ? ( payloadWire != mapSpawnData.savegameVersion || !SaveWire_TaggedRecords( payloadWire ) ) : SaveWire_TaggedRecords( mapSpawnData.savegameVersion ) )
+		{
+			common->Warning( "Save '%s' is refused: its payload holds %s, its details save version %d (0x%08x); the two are from different saves (an overwrite stopped between its renames)%s",	//puncho - DL3 r3 (AXDL3R-1): the added %s appends the note below
+							 parms.description.slotName.c_str(), taggedPayload ? va( "save version %d (0x%08x)", payloadWire, ( unsigned int )payloadWire ) :
+							 "untagged records with no version", mapSpawnData.savegameVersion, ( unsigned int )mapSpawnData.savegameVersion,	//puncho - DL3 r3 (AXDL3R-1): that note, non-empty only for a mixer name with an untagged wire
+							 //puncho - DL3 r3 (AXDL3R-1): the payload's name says a mixer save, its wire does not
+							 ( taggedPayload && !SaveWire_TaggedRecords( payloadWire ) ) ? "; the payload's name says a mixer save but its wire is untagged" : "" );
+		}
+		//puncho end
+#endif
 		else
 		{
 			common->DPrintf( "loading savegame\n" );
@@ -2086,6 +2218,83 @@ CONSOLE_COMMAND_SHIP( saveGame, "saves a game", NULL )
 		common->Printf( "Saved: %s\n", savename );
 	}
 }
+
+/*
+===============
+DleReplaySave_f
+===============
+*/
+#if defined( USE_SOUND_MIXER )
+//puncho - DLE r3 (AXDLEBR-8): one posted hold run through the normal save entry: dle_replaySave's body, which the frame
+// boundary now calls directly. A save still in the pipeline keeps the hold posted for the next frame, with no attempt
+// limit and no command buffer, so an accepted save is never lost while the backend stays busy; any other refusal
+// printed its reason and leaves the slot untouched
+static void DleRunHeldSave( int id )
+{
+	idStr slot;
+	const int consumed = ImGuiTools::SoundEditor::Instance().ConsumeHeldSave( id, slot );
+	if( consumed == -1 )
+	{
+		common->Printf( "dle_replaySave %d: the sound editor posted no such save\n", id );
+		return;
+	}
+	if( consumed == -2 )
+	{
+		common->Printf( "The held save %d was dropped: the world changed while it waited; its slot is untouched\n", id );
+		return;
+	}
+	if( consumed == 0 )
+	{
+		common->Printf( "The held save of %d waits again for %s\n", id, ImGuiTools::SoundEditor::Instance().DirtyReason() );
+		return;
+	}
+
+	//puncho - DLE2g (R-DLE-4): the draft resolved in the same world; the normal save entry revalidates the
+	// rest, and on success the command prints the same Saved line as the saveGame command
+	dleSaveRefusedBusy = false;
+	if( commonLocal.SaveGame( slot ) )
+	{
+		common->Printf( "Saved: %s\n", slot.c_str() );
+		return;
+	}
+
+	//puncho - DLE r2 (AXDLEB-7): a save still in the pipeline: held again and replayed a frame later, at most 600 times;
+	// any other refusal printed its reason above and leaves the slot untouched
+	//puncho - DLE r3 (AXDLEBR-8): posted again for the frame boundary, for as long as the pipeline stays busy
+	const int again = dleSaveRefusedBusy ? ImGuiTools::SoundEditor::Instance().RepostHeldSave( slot ) : -1;
+	if( again > 0 )
+	{
+		return;
+	}
+	common->Printf( "The held save of %s was not written; its slot is untouched\n", slot.c_str() );
+}
+
+//puncho - DLE r3 (AXDLEBR-8): the frame boundary's replay (common_frame.cpp, after the frame's events and console
+// commands, outside the game tic): the first hold the editor posted, one a frame, so a cfg's waits see it run and a
+// second save finds the first one's pipeline instead of racing it
+void DleRunPostedSaves()
+{
+	const int id = ImGuiTools::SoundEditor::Instance().FirstPostedSave();
+	if( id > 0 )
+	{
+		DleRunHeldSave( id );
+	}
+}
+
+//puncho - DLE2g (R-DLE-4): the editor posts this once both draft scopes resolved; DLE r2 (AXDLEB-7): it carries only a
+// hold's bounded id, and runs only a hold the editor posted under it, in the world it was asked in, exactly once
+//puncho - DLE r3 (AXDLEBR-8): the editor no longer posts it (the frame boundary runs its holds); a cfg or the console
+// can still run a posted hold by id at once, and a made-up id still runs nothing
+CONSOLE_COMMAND_SHIP( dle_replaySave, "runs a save the sound editor held while a draft was unsaved (posted by the editor)", NULL )
+{
+	if( args.Argc() != 2 )
+	{
+		common->Printf( "usage: dle_replaySave <hold id>\n" );
+		return;
+	}
+	DleRunHeldSave( atoi( args.Argv( 1 ) ) );
+}
+#endif
 
 /*
 ==================

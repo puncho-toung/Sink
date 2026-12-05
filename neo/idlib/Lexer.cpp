@@ -2208,6 +2208,40 @@ int idLexer::NumLinesCrossed()
 	return idLexer::line - idLexer::lastline;
 }
 
+//puncho start - DLE r5 (AXDLEB-4): the record of the file one parse read, for the sound editor's Save Map: armed on one
+// thread around one idMapFile::Parse, the first file LoadFile reads there leaves the path of its handle, its length and
+// the CRC32 of the buffer the lexer parses; the game takes it right after the parse, so the identity is never a second
+// open of the file (a same-second export in between, or a touched time, cannot change it). Here because only LoadFile
+// holds that handle and buffer; idlib has no USE_SOUND_MIXER, so it is unguarded, and nothing is computed until armed
+static thread_local bool			lexerSourceArmed = false;
+static thread_local bool			lexerSourceTaken = false;
+static thread_local bool			lexerSourceWhole = false;
+static thread_local int				lexerSourceLength = 0;
+static thread_local unsigned int	lexerSourceCRC = 0;
+static thread_local char			lexerSourcePath[ 1024 ];
+
+void Lexer_ArmSourceRecord()
+{
+	lexerSourceArmed = true;
+	lexerSourceTaken = false;
+	lexerSourceWhole = false;
+	lexerSourceLength = 0;
+	lexerSourceCRC = 0;
+	lexerSourcePath[ 0 ] = '\0';
+}
+
+// the record of the first file read since the arm, and the arm released: false when no file was read, or not whole
+bool Lexer_TakeSourceRecord( idStr& path, int& length, unsigned int& crc )
+{
+	const bool whole = lexerSourceArmed && lexerSourceTaken && lexerSourceWhole;
+	lexerSourceArmed = false;
+	path = whole ? lexerSourcePath : "";
+	length = whole ? lexerSourceLength : 0;
+	crc = whole ? lexerSourceCRC : 0;
+	return whole;
+}
+//puncho end
+
 /*
 ================
 idLexer::LoadFile
@@ -2249,9 +2283,21 @@ int idLexer::LoadFile( const char* filename, bool OSPath )
 	length = fp->Length();
 	buf = ( char* ) Mem_Alloc( length + 1, TAG_IDLIB_LEXER );
 	buf[length] = '\0';
-	fp->Read( buf, length );
+	const int lengthRead = fp->Read( buf, length );	//puncho - DLE r5 (AXDLEB-4): the record below needs the whole file
 	idLexer::fileTime = fp->Timestamp();
 	idLexer::filename = fp->GetFullPath();
+	//puncho - DLE r5 (AXDLEB-4): an armed parse's first file: its handle's path, its length and its buffer's CRC32
+	if( lexerSourceArmed && !lexerSourceTaken )
+	{
+		lexerSourceTaken = true;
+		lexerSourceWhole = ( lengthRead == length && length >= 0 && idLexer::filename.Length() < ( int )sizeof( lexerSourcePath ) );
+		if( lexerSourceWhole )
+		{
+			idStr::Copynz( lexerSourcePath, idLexer::filename.c_str(), sizeof( lexerSourcePath ) );
+			lexerSourceLength = length;
+			lexerSourceCRC = CRC32_BlockChecksum( buf, length );
+		}
+	}
 	idLib::fileSystem->CloseFile( fp );
 
 	idLexer::buffer = buf;

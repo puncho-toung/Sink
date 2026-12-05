@@ -31,6 +31,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 
+#if defined( USE_SOUND_MIXER )
+#include "../tools/imgui/soundeditor/SoundEditor.h"	// puncho - DLE3b (R-DLE-3): the session's world epoch
+#endif
+
 
 /*
 ===============================================================================
@@ -1614,3 +1618,357 @@ void idGameEdit::MapEntityTranslate( const char* name, const idVec3& v ) const
 		}
 	}
 }
+
+#if defined( USE_SOUND_MIXER )
+
+/*
+================
+idGameEdit::MakeSpeakerHandle
+================
+*/
+//puncho - DLE3b (R-DLE-3): the editor never keeps an entity pointer; the handle freezes the current
+// world epoch and the candidate's spawn id, and is only minted for a registered live idSound
+bool idGameEdit::MakeSpeakerHandle( idEntity* candidate, dleSpeakerHandle_t& out ) const
+{
+	out.worldEpoch = 0;
+	out.spawnId = 0;
+	if( !candidate || gameLocal.entities[ candidate->entityNumber ] != candidate
+		|| !candidate->IsType( idSound::Type ) )
+	{
+		return false;
+	}
+	out.worldEpoch = ImGuiTools::SoundEditor::Instance().WorldGeneration();
+	out.spawnId = gameLocal.GetSpawnId( candidate );
+	return true;
+}
+
+/*
+================
+idGameEdit::ResolveSpeaker
+================
+*/
+//puncho - DLE3b (R-DLE-3): a handle is only good in the world it was minted in, for the exact entity
+// generation it names (the generation starts at 1 and only grows, so the unsigned compare is lossless);
+// the result is resolved right before use and never cached
+idEntity* idGameEdit::ResolveSpeaker( const dleSpeakerHandle_t& h ) const
+{
+	int slot = h.spawnId & ( ( 1 << GENTITYNUM_BITS ) - 1 );
+	idEntity* ent = gameLocal.entities[ slot ];
+	if( h.worldEpoch != ( unsigned int ) ImGuiTools::SoundEditor::Instance().WorldGeneration()
+		|| !ent
+		|| gameLocal.spawnIds[ slot ] != ( h.spawnId >> GENTITYNUM_BITS )
+		|| !ent->IsType( idSound::Type ) )
+	{
+		return NULL;
+	}
+	return ent;
+}
+
+/*
+================
+idGameEdit::PickSpeakerFromView
+================
+*/
+//puncho - DLE3b (R-DLE-3): the pick traces 4096 units from the local player's eye along the view axis,
+// typed for idSound so a light in front does not stop it; a miss leaves the selection to the caller
+bool idGameEdit::PickSpeakerFromView( dleSpeakerHandle_t& out ) const
+{
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( !player )
+	{
+		return false;
+	}
+	idVec3 eye;
+	idMat3 viewAxis;
+	player->GetViewPos( eye, viewAxis );
+	idVec3 end = eye + viewAxis[0] * 4096.0f;
+	idEntity* ent = gameLocal.FindTraceEntity( eye, end, idSound::Type, player );
+	if( !ent )
+	{
+		return false;
+	}
+	return MakeSpeakerHandle( ent, out );
+}
+
+/*
+================
+idGameEdit::EditSpeakerPlayback
+================
+*/
+//puncho - DLE3f (R-DLE-3): the playback bridge: resolve right before use, apply only the caller-owned
+// key diffs so unrelated spawn args survive, then forward the action to the verified speaker
+bool idGameEdit::EditSpeakerPlayback( const dleSpeakerHandle_t& h, const idDict* keyDiffs, int action )
+{
+	idEntity* ent = ResolveSpeaker( h );
+	//puncho - DLE6 (AXDLEB-23): the action is checked before any key diff is installed, so an unknown one changes nothing;
+	// a known one always succeeds in the speaker, so the diffs are published only with an action that runs
+	if( !ent || action < idSound::DLE_SPEAKER_PLAY || action > idSound::DLE_SPEAKER_RECONCILE )
+	{
+		return false;
+	}
+	if( keyDiffs )
+	{
+		EntityChangeSpawnArgs( ent, keyDiffs );
+	}
+	return static_cast< idSound* >( ent )->EditSpeakerPlayback( action );
+}
+
+/*
+================
+idGameEdit::ListSpeakers
+================
+*/
+//puncho - DLE3c (R-DLE-3): the panel's speaker list; every registered live idSound that MakeSpeakerHandle
+// accepts is written as its handle and runtime name, never more than max; DLE r2 (AXDLEB-22): the count returned
+// is every such speaker, so a caller tells a truncated list by a total above max
+int idGameEdit::ListSpeakers( dleSpeakerHandle_t* handles, idStr* names, int max ) const
+{
+	int written = 0;
+	int total = 0;
+	dleSpeakerHandle_t h;
+
+	if( !handles || !names || max <= 0 )
+	{
+		return 0;
+	}
+	for( int i = 0; i < MAX_GENTITIES; i++ )
+	{
+		idEntity* ent = gameLocal.entities[ i ];
+		if( !ent || !MakeSpeakerHandle( ent, h ) )
+		{
+			continue;
+		}
+		total++;
+		if( written < max )
+		{
+			handles[ written ] = h;
+			names[ written ] = ent->GetName();
+			written++;
+		}
+	}
+	return total;
+}
+
+/*
+================
+idGameEdit::GetSpeakerPlayback
+================
+*/
+//puncho - DLE r2 (AXDLEB-13): the playback a selection captures for its discard
+bool idGameEdit::GetSpeakerPlayback( const dleSpeakerHandle_t& h, bool& playing, bool& timerOn ) const
+{
+	playing = false;
+	timerOn = false;
+	idEntity* ent = ResolveSpeaker( h );
+	if( !ent )
+	{
+		return false;
+	}
+	static_cast< idSound* >( ent )->GetEditorPlayback( playing, timerOn );
+	return true;
+}
+
+/*
+================
+idGameEdit::RestoreSpeakerPlayback
+================
+*/
+//puncho - DLE r2 (AXDLEB-13): resolve right before use, put back only the caller's changed keys, then the captured
+// playback; a pose-only discard passes no keys and re-reads nothing
+bool idGameEdit::RestoreSpeakerPlayback( const dleSpeakerHandle_t& h, const idDict* keyDiffs, bool playing, bool timerOn )
+{
+	idEntity* ent = ResolveSpeaker( h );
+	if( !ent )
+	{
+		return false;
+	}
+	if( keyDiffs )
+	{
+		EntityChangeSpawnArgs( ent, keyDiffs );
+	}
+	static_cast< idSound* >( ent )->RestoreEditorPlayback( keyDiffs != NULL, playing, timerOn );
+	return true;
+}
+
+/*
+================
+idGameEdit::MapCommitSpeaker
+================
+*/
+//puncho - DLE r2 (AXDLEB-2, -9, -11): the loaded map is gameLocal's own object, handed out const so reports cannot
+// edit it; this is its one writer, and it never calls GetLevelMap, whose reparse of a stripped map deletes it with
+// its patch log and the ordinals the world store indexes. Only the frozen record is applied, and the block must
+// then hold exactly what the file holds; an earlier attempt that applied it already is accepted, never repeated
+bool idGameEdit::MapCommitSpeaker( const dleMapCommit_t& c, const dleSpeakerHandle_t& h, idStr& why )
+{
+	idMapFile* map = ( idMapFile* )gameLocal.GetLoadedMap();
+	if( map == NULL )
+	{
+		why = "no map is loaded: reload the map";
+		return false;
+	}
+
+	idMapEntity* mapEnt = NULL;
+	if( c.append )
+	{
+		if( c.ordinal == map->GetNumEntities() )
+		{
+			if( map->FindEntity( c.name.c_str() ) != NULL )
+			{
+				why.Format( "the loaded map already holds an entity named '%s': reload the map", c.name.c_str() );
+				return false;
+			}
+			mapEnt = new( TAG_GAME ) idMapEntity();
+			mapEnt->epairs = c.keys;
+			map->AddEntity( mapEnt );
+		}
+		else if( c.ordinal >= 0 && c.ordinal < map->GetNumEntities() )
+		{
+			mapEnt = map->GetEntity( c.ordinal );
+		}
+		else
+		{
+			why.Format( "the loaded map holds %d entities and the file held %d before the append: reload the map",
+						map->GetNumEntities(), c.ordinal );
+			return false;
+		}
+	}
+	else
+	{
+		if( c.ordinal < 0 || c.ordinal >= map->GetNumEntities() )
+		{
+			why.Format( "the loaded map has no entity %d: reload the map", c.ordinal );
+			return false;
+		}
+		mapEnt = map->GetEntity( c.ordinal );
+
+		// the block before the write, or after an earlier attempt applied the record
+		idBounds nearBounds( c.fromOrigin );
+		nearBounds.ExpandSelf( 0.125f );
+		const idVec3 blockOrigin = mapEnt->epairs.GetVector( "origin", "0 0 0" );
+		const idKeyValue* written = c.keys.FindKey( "origin" );
+		const bool atWritten = ( written != NULL && idStr::Cmp( mapEnt->epairs.GetString( "origin" ), written->GetValue() ) == 0 );
+		if( idStr::Icmp( mapEnt->epairs.GetString( "classname" ), c.classname ) != 0
+				|| idStr::Icmp( mapEnt->epairs.GetString( "name" ), c.name ) != 0
+				|| ( !nearBounds.ContainsPoint( blockOrigin ) && !atWritten ) )
+		{
+			why.Format( "the loaded map's entity %d is no longer the saved speaker: reload the map", c.ordinal );
+			return false;
+		}
+		for( int i = 0; i < c.keys.GetNumKeyVals(); i++ )
+		{
+			const idKeyValue* kv = c.keys.GetKeyVal( i );
+			if( kv->GetValue().IsEmpty() )
+			{
+				mapEnt->epairs.Delete( kv->GetKey() );
+			}
+			else
+			{
+				mapEnt->epairs.Set( kv->GetKey(), kv->GetValue() );
+			}
+		}
+	}
+
+	// one exact result: an append's pairs equal the record's in order, an update's written keys hold their values
+	bool exact = true;
+	if( c.append )
+	{
+		exact = ( mapEnt->epairs.GetNumKeyVals() == c.keys.GetNumKeyVals() );
+		for( int i = 0; exact && i < c.keys.GetNumKeyVals(); i++ )
+		{
+			exact = ( mapEnt->epairs.GetKeyVal( i )->GetKey().Cmp( c.keys.GetKeyVal( i )->GetKey() ) == 0
+					  && mapEnt->epairs.GetKeyVal( i )->GetValue().Cmp( c.keys.GetKeyVal( i )->GetValue() ) == 0 );
+		}
+	}
+	else
+	{
+		for( int i = 0; exact && i < c.keys.GetNumKeyVals(); i++ )
+		{
+			const idKeyValue* kv = c.keys.GetKeyVal( i );
+			const idKeyValue* now = mapEnt->epairs.FindKey( kv->GetKey() );
+			exact = kv->GetValue().IsEmpty() ? ( now == NULL ) : ( now != NULL && now->GetValue().Cmp( kv->GetValue() ) == 0 );
+		}
+	}
+	if( !exact )
+	{
+		why.Format( "the loaded map's entity %d does not hold what the file holds: reload the map", c.ordinal );
+		return false;
+	}
+
+	// the live speaker: the written origin becomes its spawn origin and its pose
+	//puncho - DLE r4 (DR-611): an appended speaker is bound to no world-store row, alive or gone: a gameplay save, the
+	// only thing that would carry such a row, is refused until the map loads again, and the next load spawns the speaker
+	// from the file as authored content; round 2's TrackSpawn and round 3's row for a vanished speaker are gone
+	idEntity* ent = ResolveSpeaker( h );
+	if( ent != NULL )
+	{
+		const idKeyValue* origin = c.keys.FindKey( "origin" );
+		if( origin != NULL && !origin->GetValue().IsEmpty() )
+		{
+			ent->spawnArgs.Set( "origin", origin->GetValue() );
+			const idVec3 pose = c.keys.GetVector( "origin" );
+			if( pose != ent->GetPhysics()->GetOrigin() )
+			{
+				ent->SetOrigin( pose );
+				ent->UpdateSound();
+			}
+		}
+	}
+	return true;
+}
+
+/*
+================
+idGameEdit::MapPreflightSpeaker
+================
+*/
+//puncho - DLE r3 (AXDLEBR-1): what the commit and every later load of the map need, checked before the save writes a
+// byte: BeginSpawn refuses a map past 65535 entities and the removed bits index ordinals in 16 bits, so an append needs
+// room under that
+//puncho - DLE r4 (DR-611): only that limit of the file's own: no editor speaker takes a world-store row, so the row,
+// slot and reservation checks went with the binding
+bool idGameEdit::MapPreflightSpeaker( const dleSpeakerHandle_t& h, bool append, idStr& why ) const
+{
+	const idMapFile* map = gameLocal.GetLoadedMap();
+	if( map == NULL || ResolveSpeaker( h ) == NULL )
+	{
+		why = "no map is loaded or the speaker no longer resolves: the .map was not written";
+		return false;
+	}
+	if( append && map->GetNumEntities() >= MAX_WORLD_MAP_ORDINALS - 1 )
+	{
+		why.Format( "the map holds %d entities, the most a map may: the .map was not written", map->GetNumEntities() );
+		return false;
+	}
+	return true;
+}
+
+/*
+================
+idGameEdit::GetSpeakerDistance, idGameEdit::EditSpeakerDistance
+================
+*/
+//puncho - DLE6 (R-DLE-8, R-DLE-9): resolved right before use, then the speaker's own distance inputs or its live edit
+bool idGameEdit::GetSpeakerDistance( const dleSpeakerHandle_t& h, dleSpeakerDistance_t& out ) const
+{
+	idEntity* ent = ResolveSpeaker( h );
+	if( !ent )
+	{
+		return false;
+	}
+	static_cast< idSound* >( ent )->DleGetDistance( out );
+	return true;
+}
+
+bool idGameEdit::EditSpeakerDistance( const dleSpeakerHandle_t& h, const idDict& keys, idStr& why )
+{
+	idEntity* ent = ResolveSpeaker( h );
+	if( !ent )
+	{
+		why = "the selected speaker no longer resolves";
+		return false;
+	}
+	return static_cast< idSound* >( ent )->DleEditDistance( keys, why );
+}
+
+#endif

@@ -549,7 +549,7 @@ file(GLOB TINYEXR_INCLUDES libs/tinyexr/*.h)
 file(GLOB MIKKTSPACE_INCLUDES libs/mikktspace/*.h)
 file(GLOB MIKKTSPACE_SOURCES libs/mikktspace/*.c)
 
-#puncho - C1-K (WP-C1 R-C1-2): PFFFT, vendored unchanged for the engine's convolver. C files, compiled outside
+#puncho - C1-K (WP-C1 R-C1-2): PFFFT, vendored but for R-R4-10's setup checks (SOURCE.txt). C files, compiled outside
 # the precompiled header (below). Its NEON path needs the define; without it an ARM64 build gets the scalar path.
 file(GLOB PFFFT_INCLUDES libs/pffft/*.h libs/pffft/simd/*.h)
 file(GLOB PFFFT_SOURCES libs/pffft/*.c)
@@ -630,6 +630,8 @@ set(SOUND_MIXER_INCLUDES
 	sound/snd_mixer.h
 	sound/snd_mixlink.h
 	sound/snd_reverbmix.h
+	sound/snd_roomroute.h
+	sound/snd_roomsend.h
 	sound/Mixer/MX_SoundVoice.h
 	sound/Mixer/MX_SoundHardware.h
 	sound/XAudio2/XA2_SoundSink.h
@@ -641,6 +643,7 @@ set(SOUND_MIXER_SOURCES
 	sound/snd_mixer.cpp
 	sound/snd_mixlink.cpp
 	sound/snd_reverbmix.cpp
+	sound/snd_roomroute.cpp
 	sound/Mixer/MX_SoundVoice.cpp
 	sound/Mixer/MX_SoundHardware.cpp
 	sound/XAudio2/XA2_SoundSink.cpp
@@ -650,9 +653,9 @@ set(SOUND_MIXER_SOURCES
 # puncho - WP-C3b R-C3b-14, WP-C3e R-C3e-1: the three plain files' results were shown with a multiply and an add
 # never fused; that is their own option in every configuration, whatever the build's flags become.
 if(MSVC)
-	set_source_files_properties(sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+	set_source_files_properties(sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
 else()
-	set_source_files_properties(sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+	set_source_files_properties(sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 	
 set(OPENAL_INCLUDES
@@ -856,6 +859,9 @@ file(GLOB IMGUI_EDITOR_SOURCES tools/imgui/*.cpp)
 file(GLOB IMGUI_EDITOR_LIGHT_INCLUDES tools/imgui/lighteditor/*.h)
 file(GLOB IMGUI_EDITOR_LIGHT_SOURCES tools/imgui/lighteditor/*.cpp)
 
+file(GLOB IMGUI_EDITOR_SOUND_INCLUDES tools/imgui/soundeditor/*.h)
+file(GLOB IMGUI_EDITOR_SOUND_SOURCES tools/imgui/soundeditor/*.cpp)
+
 file(GLOB IMGUI_EDITOR_UTIL_INCLUDES tools/imgui/util/*.h)
 file(GLOB IMGUI_EDITOR_UTIL_SOURCES tools/imgui/util/*.cpp)
 
@@ -1050,6 +1056,9 @@ source_group("tools\\imgui" FILES ${IMGUI_EDITOR_SOURCES})
 source_group("tools\\imgui\\lighteditor" FILES ${IMGUI_EDITOR_LIGHT_INCLUDES})
 source_group("tools\\imgui\\lighteditor" FILES ${IMGUI_EDITOR_LIGHT_SOURCES})
 
+source_group("tools\\imgui\\soundeditor" FILES ${IMGUI_EDITOR_SOUND_INCLUDES})
+source_group("tools\\imgui\\soundeditor" FILES ${IMGUI_EDITOR_SOUND_SOURCES})
+
 source_group("tools\\imgui\\util" FILES ${IMGUI_EDITOR_UTIL_INCLUDES})
 source_group("tools\\imgui\\util" FILES ${IMGUI_EDITOR_UTIL_SOURCES})
 
@@ -1091,6 +1100,7 @@ set(RBDOOM3_INCLUDES
 			${TOOLS_INCLUDES}
 			${IMGUI_EDITOR_INCLUDES}
 			${IMGUI_EDITOR_LIGHT_INCLUDES}
+			${IMGUI_EDITOR_SOUND_INCLUDES}
 			${IMGUI_EDITOR_UTIL_INCLUDES}
 			
 			${GAMED3XP_INCLUDES}
@@ -1132,6 +1142,7 @@ set(RBDOOM3_SOURCES
 			
 			${IMGUI_EDITOR_SOURCES}
 			${IMGUI_EDITOR_LIGHT_SOURCES}
+			${IMGUI_EDITOR_SOUND_SOURCES}
 			${IMGUI_EDITOR_UTIL_SOURCES}
 			
 			${GAMED3XP_SOURCES}
@@ -1303,7 +1314,7 @@ if(MSVC)
 		set(RBDOOM3_PRECOMPILED_SOURCES ${RBDOOM3_SOURCES})
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
 		#puncho - C1-K, C2-I, H1-W, M1-K (EC-2): PFFFT is C, and the four step 3 files include no precompiled.h
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp)
+		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/libs/zlib/minizip/ioapi.c)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTDecoder.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder.cpp)
@@ -1464,7 +1475,7 @@ else()
 		set(RBDOOM3_PRECOMPILED_SOURCES ${RBDOOM3_SOURCES})
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
 		#puncho - C1-K, C2-I, H1-W, M1-K (EC-2): PFFFT is C, and the four step 3 files include no precompiled.h
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp)
+		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/libs/zlib/minizip/ioapi.c)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTDecoder.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder.cpp)

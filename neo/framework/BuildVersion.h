@@ -65,3 +65,124 @@ const int BUILD_NUMBER_SAVE_VERSION_EMITTERS = 1431; // light emitters (plans/li
 const int BUILD_NUMBER_SAVE_VERSION_NO_MATH_LIGHTS = 1432; // light emitters, batch G: WriteRenderLight no longer writes the math light block; saves from 1404 to 1431 hold it, and ReadRenderLight reads and drops it
 const int BUILD_NUMBER = BUILD_NUMBER_SAVE_VERSION_NO_MATH_LIGHTS;
 const int BUILD_NUMBER_MINOR = 0;
+
+//puncho start - DL3g (R-DL-5): the mixer build's save wire, MD13 as WP-DL applies it. The distance law's tagged sound
+// records (DL3r) are marked by BUILD_NUMBER_SAVE_VERSION_MIXER_TAG over an unchanged BUILD_NUMBER, so the off build keeps
+// its number and its bytes, and its "> BUILD_NUMBER" gates refuse a tagged save before the first record. A wire is the
+// details' saveVersion and the stream's version: bits 0 to 15 its base build, bit 30 the tag, bits 16 to 29 no tag this
+// build knows, bit 31 never set
+#if defined( USE_SOUND_MIXER )
+const int BUILD_NUMBER_SAVE_VERSION_MIXER_TAG = 1 << 30;
+//puncho - DL8b1 (AXDL5BR-1, DR-621): the tagged records' second revision, only with the tag: each sound world emitter
+// record carries its emitter's creation, relative to the oldest saved (snd_world.cpp), so a load keeps the law's order
+// of equal voices. A tag alone is the first revision, read in slot order; a mixer build before this one refuses bit 29
+const int BUILD_NUMBER_SAVE_VERSION_MIXER_BIRTHS = 1 << 29;
+//puncho - DL8b2 r2 (AXDL8B2-1): the tagged records' third revision, only over the second (the tag and bit 29): each sound
+// world channel record ends with its playback phase at the saved sound time and the pitch in force there (snd_world.cpp,
+// snd_distance.h's SndDistancePhase_Saved), so a load keeps every pitch change before the save. A mixer build before
+// this one refuses bit 28 as unknown, as one before DL8b1 refuses bit 29
+const int BUILD_NUMBER_SAVE_VERSION_MIXER_PHASES = 1 << 28;
+const int SAVE_WIRE_BASE_MASK = 0xffff;
+static_assert( BUILD_NUMBER <= SAVE_WIRE_BASE_MASK, "a base build must fit below the wire's tag bits" );
+// the one switch: false until DL3r lands both codecs (refSound's and the sound world's); then every production gate
+// accepts the tag and CurrentSaveWire writes it, in the same build
+//puncho - DL3r (R-DL-5): both codecs are in (idSaveGame::WriteRefSound, idSoundWorldLocal::WriteToSaveGame, their readers)
+const bool SAVE_WIRE_TAGGED_CODECS_READY = true;
+// a tagged record's soundShaderFlags carry these over SSF_* (bits 0 to 11; snd_world.cpp checks): bit 30 says a raw
+// energy float follows soundClass (refSound, a world emitter, a channel); a channel's bits 27 to 29 are its explicit
+// volume, near and max (SND_DISTANCE_FIELD_* << 27), set for equal values too. A reader strips them all
+const int SAVE_WIRE_FLAG_ENERGY = 1 << 30;
+const int SAVE_WIRE_EXPLICIT_SHIFT = 27;
+const int SAVE_WIRE_FLAGS = SAVE_WIRE_FLAG_ENERGY | ( 7 << SAVE_WIRE_EXPLICIT_SHIFT );
+// what GetSaveVersion gives for a refused wire: above every base, so each existing "> BUILD_NUMBER" gate refuses it
+const int SAVE_WIRE_REFUSED = 0x7fffffff;
+
+enum saveWireClass_t
+{
+	SAVE_WIRE_UNTAGGED = 0,	// a base from BUILD_NUMBER_SAVE_VERSION_MOD_LAYERS to BUILD_NUMBER: the legacy records
+	SAVE_WIRE_TAGGED,		// the mixer tag over such a base: the tagged records
+	SAVE_WIRE_OLD,			// a base below BUILD_NUMBER_SAVE_VERSION_MOD_LAYERS, none (0) included
+	SAVE_WIRE_FUTURE,		// a base above BUILD_NUMBER
+	SAVE_WIRE_UNKNOWN,		// any bit from 16 to 29 (DL8b1: but 29 over the tag; DL8b2 r2: and 28 over both)
+	SAVE_WIRE_NEGATIVE		// bit 31
+};
+
+// pure and blind to the switch, so a tag decodes in isolation: the wire's class, its base when untagged or tagged, else 0
+inline saveWireClass_t SaveWire_Classify( const int wire, int& base )
+{
+	base = 0;
+	if( wire < 0 )
+	{
+		return SAVE_WIRE_NEGATIVE;
+	}
+	//puncho - DL8b1 (AXDL5BR-1): bit 29 is known over the tag only
+	const int known = ( ( wire & BUILD_NUMBER_SAVE_VERSION_MIXER_TAG ) != 0 ) ? BUILD_NUMBER_SAVE_VERSION_MIXER_BIRTHS : 0;
+	//puncho - DL8b2 r2 (AXDL8B2-1): and bit 28 over the tag and bit 29 only (the tag and bit 28 alone: unknown)
+	const int knownPhases = ( ( wire & known ) != 0 ) ? BUILD_NUMBER_SAVE_VERSION_MIXER_PHASES : 0;
+	if( ( wire & ~( BUILD_NUMBER_SAVE_VERSION_MIXER_TAG | known | knownPhases | SAVE_WIRE_BASE_MASK ) ) != 0 )
+	{
+		return SAVE_WIRE_UNKNOWN;
+	}
+	const int wireBase = wire & SAVE_WIRE_BASE_MASK;
+	if( wireBase < BUILD_NUMBER_SAVE_VERSION_MOD_LAYERS )
+	{
+		return SAVE_WIRE_OLD;
+	}
+	if( wireBase > BUILD_NUMBER )
+	{
+		return SAVE_WIRE_FUTURE;
+	}
+	base = wireBase;
+	return ( ( wire & BUILD_NUMBER_SAVE_VERSION_MIXER_TAG ) != 0 ) ? SAVE_WIRE_TAGGED : SAVE_WIRE_UNTAGGED;
+}
+
+// the refusals' words (Common's CheckSaveLayers and the game's direct loader)
+inline const char* SaveWire_ClassName( const saveWireClass_t wireClass )
+{
+	static const char* const names[] = { "untagged", "tagged", "old", "future", "unknown", "negative" };
+	return ( wireClass >= SAVE_WIRE_UNTAGGED && wireClass <= SAVE_WIRE_NEGATIVE ) ? names[wireClass] : "?";
+}
+
+// every production gate's test: an untagged wire, or a tagged one once the codecs are ready
+inline bool SaveWire_Accepted( const saveWireClass_t wireClass )
+{
+	return ( wireClass == SAVE_WIRE_UNTAGGED ) || ( wireClass == SAVE_WIRE_TAGGED && SAVE_WIRE_TAGGED_CODECS_READY );
+}
+
+// idSaveGameDetails::GetSaveVersion's value: an accepted wire's base, else SAVE_WIRE_REFUSED
+inline int SaveWire_Base( const int wire )
+{
+	int base;
+	return SaveWire_Accepted( SaveWire_Classify( wire, base ) ) ? base : SAVE_WIRE_REFUSED;
+}
+
+//puncho - DL3r (R-DL-5): the records' layout a wire reads and writes; the tagged one only for an accepted tag
+inline bool SaveWire_TaggedRecords( const int wire )
+{
+	int base;
+	const saveWireClass_t wireClass = SaveWire_Classify( wire, base );
+	return wireClass == SAVE_WIRE_TAGGED && SaveWire_Accepted( wireClass );
+}
+
+//puncho - DL8b1 (AXDL5BR-1): the tagged records of the second revision: each emitter record's relative creation
+inline bool SaveWire_Births( const int wire )
+{
+	return SaveWire_TaggedRecords( wire ) && ( wire & BUILD_NUMBER_SAVE_VERSION_MIXER_BIRTHS ) != 0;
+}
+
+//puncho - DL8b2 r2 (AXDL8B2-1): the tagged records of the third revision (the births too): each channel record's phase
+inline bool SaveWire_Phases( const int wire )
+{
+	return SaveWire_Births( wire ) && ( wire & BUILD_NUMBER_SAVE_VERSION_MIXER_PHASES ) != 0;
+}
+
+// the wire this build writes, as the details' saveVersion and as the stream's version
+//puncho - DL8b1 (AXDL5BR-1): the tag's second revision (bit 29) with it
+//puncho - DL8b2 r2 (AXDL8B2-1): and its third (bit 28)
+inline int CurrentSaveWire()
+{
+	return SAVE_WIRE_TAGGED_CODECS_READY ? ( BUILD_NUMBER_SAVE_VERSION_MIXER_TAG | BUILD_NUMBER_SAVE_VERSION_MIXER_BIRTHS |
+			BUILD_NUMBER_SAVE_VERSION_MIXER_PHASES | BUILD_NUMBER ) : BUILD_NUMBER;
+}
+#endif
+//puncho end

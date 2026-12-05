@@ -243,6 +243,9 @@ public:
 	virtual declType_t			GetDeclTypeFromName( const char* typeName ) const;
 	virtual const idDecl* 		FindType( declType_t type, const char* name, bool makeDefault = true );
 	virtual const idDecl* 		DeclByIndex( declType_t type, int index, bool forceParse = true );
+#if defined( USE_SOUND_MIXER )
+	virtual int					CopySoundNames( idList<idStr>& names );
+#endif
 
 	virtual const idDecl*		FindDeclWithoutParsing( declType_t type, const char* name, bool makeDefault = true );
 	virtual void				ReloadFile( const char* filename, bool force );
@@ -322,6 +325,9 @@ private:
 	static void					ListDeclConflicts_f( const idCmdArgs& args );	//puncho - MP-A5 (K23)
 	static void					ReloadDecls_f( const idCmdArgs& args );
 	static void					TouchDecl_f( const idCmdArgs& args );
+#if defined( USE_SOUND_MIXER )
+	static void					CheckSoundNames_f( const idCmdArgs& args );
+#endif
 	// RB begin
 	static void                 ExportEntityDefsToBlender_f( const idCmdArgs& args );
 	static void                 ExportMaterialsToBlender_f( const idCmdArgs& args );
@@ -1183,6 +1189,9 @@ void idDeclManagerLocal::Init()
 	cmdSystem->AddCommand( "listMaterials", idListDecls_f<DECL_MATERIAL>, CMD_FL_SYSTEM, "lists materials", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 	cmdSystem->AddCommand( "listSkins", idListDecls_f<DECL_SKIN>, CMD_FL_SYSTEM, "lists skins", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 	cmdSystem->AddCommand( "listSoundShaders", idListDecls_f<DECL_SOUND>, CMD_FL_SYSTEM, "lists sound shaders", idCmdSystem::ArgCompletion_String<listDeclStrings> );
+#if defined( USE_SOUND_MIXER )
+	cmdSystem->AddCommand( "dle_checkNames", CheckSoundNames_f, CMD_FL_SYSTEM, "checks the sound editor's name copy against the decl registry (dle_checkNames [wrong])" );
+#endif
 
 	cmdSystem->AddCommand( "listEntityDefs", idListDecls_f<DECL_ENTITYDEF>, CMD_FL_SYSTEM, "lists entity defs", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 	cmdSystem->AddCommand( "listFX", idListDecls_f<DECL_FX>, CMD_FL_SYSTEM, "lists FX systems", idCmdSystem::ArgCompletion_String<listDeclStrings> );
@@ -1801,6 +1810,100 @@ const idDecl* idDeclManagerLocal::DeclByIndex( declType_t type, int index, bool 
 
 	return decl->self;
 }
+
+#if defined( USE_SOUND_MIXER )
+/*
+===================
+idDeclManagerLocal::CopySoundNames
+===================
+*/
+int idDeclManagerLocal::CopySoundNames( idList<idStr>& names )
+{
+	int count = linearLists[ DECL_SOUND ].Num();
+
+	names.Clear();
+	for( int i = 0; i < count; i++ )
+	{
+		names.Append( linearLists[ DECL_SOUND ][ i ]->name );
+	}
+	return names.Num();
+}
+
+/*
+===================
+idDeclManagerLocal::CheckSoundNames_f
+===================
+*/
+void idDeclManagerLocal::CheckSoundNames_f( const idCmdArgs& args )
+{
+	bool wrongMode = ( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "wrong" ) == 0 );
+	idList<idStr> names;
+	int count = declManagerLocal.GetNumDecls( DECL_SOUND );
+	int wrappersBefore = 0;
+	int parsedBefore = 0;
+	int wrappersAfter = 0;
+	int parsedAfter = 0;
+
+	for( int i = 0; i < count; i++ )
+	{
+		idDeclLocal* decl = declManagerLocal.linearLists[ DECL_SOUND ][ i ];
+		if( decl->self != NULL )
+		{
+			wrappersBefore++;
+		}
+		if( decl->declState != DS_UNPARSED )
+		{
+			parsedBefore++;
+		}
+	}
+
+	if( wrongMode )
+	{
+		//puncho - DLE1 (R-DLE-1): planted fault - the default forceParse in DeclByIndex parses every entry
+		for( int i = 0; i < count; i++ )
+		{
+			names.Append( declManagerLocal.DeclByIndex( DECL_SOUND, i )->GetName() );
+		}
+	}
+	else
+	{
+		declManagerLocal.CopySoundNames( names );
+	}
+
+	for( int i = 0; i < count; i++ )
+	{
+		idDeclLocal* decl = declManagerLocal.linearLists[ DECL_SOUND ][ i ];
+		if( decl->self != NULL )
+		{
+			wrappersAfter++;
+		}
+		if( decl->declState != DS_UNPARSED )
+		{
+			parsedAfter++;
+		}
+	}
+
+	int firstMismatch = -1;
+	for( int i = 0; i < count; i++ )
+	{
+		if( i >= names.Num() || idStr::Cmp( declManagerLocal.linearLists[ DECL_SOUND ][ i ]->name.c_str(), names[ i ].c_str() ) != 0 )
+		{
+			firstMismatch = i;
+			break;
+		}
+	}
+
+	bool pass = ( names.Num() == count ) && ( firstMismatch == -1 ) && ( wrappersBefore == wrappersAfter ) && ( parsedBefore == parsedAfter );
+	if( wrongMode )
+	{
+		common->Printf( "dle_checkNames wrong: %i names of %i; wrappers %i -> %i; parsed %i -> %i; first mismatch %i: %s\n", names.Num(), count, wrappersBefore, wrappersAfter, parsedBefore, parsedAfter, firstMismatch, pass ? "PASS" : "FAIL" );
+	}
+	else
+	{
+		common->Printf( "dle_checkNames: %i names of %i; wrappers %i -> %i; parsed %i -> %i; first mismatch %i: %s\n", names.Num(), count, wrappersBefore, wrappersAfter, parsedBefore, parsedAfter, firstMismatch, pass ? "PASS" : "FAIL" );
+	}
+}
+#endif
 
 /*
 ===================

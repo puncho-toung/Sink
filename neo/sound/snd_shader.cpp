@@ -192,6 +192,12 @@ bool idSoundShader::ParseShader( idLexer& src )
 	parms.shakes = 0;
 	parms.soundShaderFlags = 0;
 	parms.soundClass = 0;
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL2 (R-DL-4): no energy until the text gives one; every parse, a default's too, has Render resolve the
+	// playing channels again before the world's next update (none is walked here, inside the decl manager)
+	parms.energy = 0.0f;
+	soundSystemLocal.distanceParseSerial++;
+#endif
 
 	speakerMask = 0;
 	altSound = NULL;
@@ -260,6 +266,43 @@ bool idSoundShader::ParseShader( idLexer& src )
 		{
 			parms.volume = src.ParseFloat();
 		}
+#if defined( USE_SOUND_MIXER )
+		//puncho start - DL2 (R-DL-4): the raw reach in metres, finite and above 0, kept even at or below minDistance. A
+		// malformed value warns once and leaves the energy absent: a value on this line is read, a negative one with its
+		// sign; any other token on the line is read again by this loop (a keyword, a brace), and so is the next line
+		else if( !token.Icmp( "energy" ) )
+		{
+			idToken value;
+			parms.energy = 0.0f;
+			if( !src.ReadTokenOnLine( &value ) )
+			{
+				src.Warning( "energy without a value in metres" );
+			}
+			else if( value.type == TT_PUNCTUATION && value == "-" )
+			{
+				idToken number;
+				if( src.ReadTokenOnLine( &number ) && number.type != TT_NUMBER )
+				{
+					src.UnreadToken( &number );
+				}
+				src.Warning( "energy must be above 0 metres" );
+			}
+			else if( value.type != TT_NUMBER )
+			{
+				src.UnreadToken( &value );
+				src.Warning( "energy expects metres, found '%s'", value.c_str() );
+			}
+			else if( !SndDistance_RawValid( value.GetFloatValue() ) )
+			{
+				src.Warning( "energy must be finite and above 0 metres, found '%s'", value.c_str() );
+			}
+			else
+			{
+				parms.energy = value.GetFloatValue();
+			}
+		}
+		//puncho end
+#endif
 		// leadinVolume is used to allow light breaking leadin sounds to be much louder than the broken loop
 		else if( !token.Icmp( "leadinVolume" ) )
 		{

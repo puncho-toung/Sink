@@ -40,6 +40,11 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../../renderer/Emitter.h"
 
+//puncho - DLE4a (R-DLE-5): the speaker splice API this file's scan and rewrite machinery now backs
+#if defined( USE_SOUND_MIXER )
+#include "../util/PointEntitySplice.h"
+#endif // USE_SOUND_MIXER
+
 // plan 3.7: easy mode tunables (tool-only: not networked, not saved in savegames)
 idCVar le_traceDist( "le_traceDist", "8192", CVAR_TOOL | CVAR_FLOAT, "light editor: aim trace length in units", 64.0f, 131072.0f );
 idCVar le_showLegend( "le_showLegend", "1", CVAR_TOOL | CVAR_BOOL | CVAR_ARCHIVE, "light editor: show the easy mode legend (H toggles)" );
@@ -6605,6 +6610,514 @@ static void SelfTestOpenMode( LightSelfTest& test )
 #endif // !ID_RETAIL
 
 } //namespace ImGuiTools
+
+//puncho - DLE4a (R-DLE-5): the strict one-point splice for speakers; defined at global scope as the header
+// declares it, reusing the light editor's scan, rewrite and append by qualified name; its locator never
+// uses LightMapLocate, whose ordinal tie policy the speaker locator must not inherit
+#if defined( USE_SOUND_MIXER )
+
+//puncho - DLE r2 (AXDLEB-5): the largest map text the splice takes; every length below, the output's included, stays
+// far inside an int, so no sum or growth can wrap before idStr's Fill
+static const int SPEAKER_SPLICE_MAX_TEXT = 1 << 28;
+
+//puncho - DLE r2 (AXDLEB-5): a key or value the splice can write so the engine reads back exactly it: no quote, line
+// break or control byte (the format has no escapes) and no trailing blank (idMapEntity::Parse strips it)
+static bool SpeakerSpliceValueOk( const idStr& s, bool emptyOk )
+{
+	const int len = s.Length();
+	if( len == 0 )
+	{
+		return emptyOk;
+	}
+	if( len > MAX_STRING_CHARS || ( unsigned char )s[ len - 1 ] <= ' ' )
+	{
+		return false;
+	}
+	for( int i = 0; i < len; i++ )
+	{
+		const unsigned char c = ( unsigned char )s[ i ];
+		if( c == '"' || ( c < ' ' && c != '\t' ) )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+//puncho - DLE r2 (AXDLEB-5): the whole text read the way idLexer reads it, refusing what the quote-only scan cannot
+// follow: a NUL, a block comment (the scan would rewrite a pair inside it), an unquoted token at entity level (an
+// unquoted name the scan cannot see), a string that does not close on its line, and a text with no entity at all;
+// primitive data inside a nested block and the leading "Version <n>" header are the only unquoted tokens
+static bool SpeakerSpliceCheckText( const idStr& text, idStr& why )
+{
+	const int len = text.Length();
+	if( len < 0 || len > SPEAKER_SPLICE_MAX_TEXT )
+	{
+		why.Format( "the map text is %d bytes, beyond the splice's %d", len, SPEAKER_SPLICE_MAX_TEXT );
+		return false;
+	}
+	const char* s = text.c_str();
+	if( memchr( s, 0, len ) != NULL )
+	{
+		why = "the map text holds a NUL byte";
+		return false;
+	}
+
+	int depth = 0;
+	int line = 1;
+	int blocks = 0;
+	int headerTokens = 0;
+	//puncho - DLE r3 (AXDLEB-5): an entity's strings in the engine's pairing: a key, then its value on the same line
+	bool valueNext = false;
+	bool identityKey = false;
+	for( int i = 0; i < len; i++ )
+	{
+		const char c = s[ i ];
+		if( c == '\n' )
+		{
+			line++;
+			valueNext = false;	// a pair never spans lines: the engine reads the next line's string as a key
+			continue;
+		}
+		if( ( unsigned char )c <= ' ' )
+		{
+			continue;
+		}
+		if( c == '/' && i + 1 < len && s[ i + 1 ] == '/' )
+		{
+			while( i + 1 < len && s[ i + 1 ] != '\n' )
+			{
+				i++;
+			}
+			continue;
+		}
+		if( c == '/' && i + 1 < len && s[ i + 1 ] == '*' )
+		{
+			why.Format( "line %d: a block comment, which the splice does not read", line );
+			return false;
+		}
+		if( c == '"' )
+		{
+			int j = i + 1;
+			while( j < len && s[ j ] != '"' && s[ j ] != '\n' )
+			{
+				j++;
+			}
+			if( j >= len || s[ j ] != '"' )
+			{
+				why.Format( "line %d: a string that does not close on its line", line );
+				return false;
+			}
+			//puncho - DLE r3 (AXDLEB-5): idMapEntity::Parse strips an entity key's and value's trailing blanks, the
+			// scan, the duplicate check and the rewrite compare them as written; so a padded key, or a padded class, name
+			// or origin value (the locator's and the name check's), is refused before any of them reads the text
+			if( depth == 1 )
+			{
+				const bool padded = ( j > i + 1 && ( unsigned char )s[ j - 1 ] <= ' ' );
+				if( !valueNext )
+				{
+					if( padded )
+					{
+						why.Format( "line %d: an entity key with trailing blanks, which the engine strips", line );
+						return false;
+					}
+					const int keyLen = j - i - 1;
+					identityKey = ( keyLen == 9 && idStr::Icmpn( s + i + 1, "classname", 9 ) == 0 )
+								  || ( keyLen == 4 && idStr::Icmpn( s + i + 1, "name", 4 ) == 0 )
+								  || ( keyLen == 6 && idStr::Icmpn( s + i + 1, "origin", 6 ) == 0 );
+				}
+				else if( padded && identityKey )
+				{
+					why.Format( "line %d: a class, name or origin value with trailing blanks, which the engine strips", line );
+					return false;
+				}
+				valueNext = !valueNext;
+			}
+			i = j;
+			continue;
+		}
+		if( c == '{' )
+		{
+			blocks += ( depth == 0 ) ? 1 : 0;
+			depth++;
+			valueNext = false;
+			continue;
+		}
+		if( c == '}' )
+		{
+			if( depth == 0 )
+			{
+				why.Format( "line %d: a '}' with no '{'", line );
+				return false;
+			}
+			depth--;
+			valueNext = false;
+			continue;
+		}
+
+		// an unquoted token runs to a blank, a quote, a brace or a comment
+		int j = i;
+		while( j < len && ( unsigned char )s[ j ] > ' ' && s[ j ] != '"' && s[ j ] != '{' && s[ j ] != '}'
+				&& !( s[ j ] == '/' && j + 1 < len && ( s[ j + 1 ] == '/' || s[ j + 1 ] == '*' ) ) )
+		{
+			j++;
+		}
+		if( depth >= 2 )
+		{
+			i = j - 1;
+			continue;
+		}
+		if( depth == 0 && blocks == 0 && headerTokens < 2 )
+		{
+			const bool versionWord = ( headerTokens == 0 && j - i == 7 && idStr::Icmpn( s + i, "Version", 7 ) == 0 );
+			bool number = ( headerTokens == 1 );
+			for( int k = i; number && k < j; k++ )
+			{
+				number = ( ( s[ k ] >= '0' && s[ k ] <= '9' ) || s[ k ] == '.' );
+			}
+			if( versionWord || number )
+			{
+				headerTokens++;
+				i = j - 1;
+				continue;
+			}
+		}
+		idStr token;
+		token.CopyRange( s, i, Min( j, i + 32 ) );
+		why.Format( "line %d: an unquoted token '%s' %s", line, token.c_str(), ( depth == 0 ) ? "between entities" : "in an entity" );
+		return false;
+	}
+	if( depth != 0 )
+	{
+		why = "the map text ends inside a block";
+		return false;
+	}
+	if( blocks == 0 )
+	{
+		why = "the map text holds no entity, not even worldspawn";
+		return false;
+	}
+	return true;
+}
+
+//puncho - DLE r2 (AXDLEB-5): a key the request touches, or an identity key, that the block holds twice: the engine
+// reads the last, the rewrite would change both, so the block is refused; 'key' receives the first such key
+static bool SpeakerBlockDuplicates( const idStr& text, const ImGuiTools::LightMapBlock& block, const pointSpliceRequest_t& req, idStr& key )
+{
+	static const char* const identity[ 3 ] = { "classname", "name", "origin" };
+	const char* s = text.c_str();
+	idStrList seen;
+	idStr current;
+	int depth = 0;
+	bool isKey = true;
+	for( int i = block.start + 1; i < block.end - 1; i++ )
+	{
+		const char c = s[ i ];
+		if( c == '/' && s[ i + 1 ] == '/' )
+		{
+			while( i + 1 < block.end - 1 && s[ i + 1 ] != '\n' )
+			{
+				i++;
+			}
+			continue;
+		}
+		if( c == '{' || c == '}' )
+		{
+			depth += ( c == '{' ) ? 1 : -1;
+			continue;
+		}
+		if( c != '"' )
+		{
+			continue;
+		}
+		int j = i + 1;
+		while( s[ j ] != '"' )
+		{
+			j++;
+		}
+		if( depth == 0 )
+		{
+			if( isKey )
+			{
+				current.CopyRange( s, i + 1, j );
+				bool touched = ( req.keys.FindKey( current ) != NULL );
+				for( int k = 0; k < 3 && !touched; k++ )
+				{
+					touched = ( current.Icmp( identity[ k ] ) == 0 );
+				}
+				if( touched )
+				{
+					for( int k = 0; k < seen.Num(); k++ )
+					{
+						if( seen[ k ].Icmp( current ) == 0 )
+						{
+							key = current;
+							return true;
+						}
+					}
+					seen.Append( current );
+				}
+			}
+			isKey = !isKey;
+		}
+		i = j;
+	}
+	return false;
+}
+
+//puncho - DLE r3 (AXDLEB-4): every key the update touches against the loaded level's ('req.before': present with its
+// value, or absent): the block must agree, its values read as the engine reads them (trailing blanks stripped), else
+// the file changed since the load and the update would overwrite a change nobody saw; 'key' receives the first that
+// differs. The block holds no touched key twice (SpeakerBlockDuplicates ran first)
+static bool SpeakerBlockMatchesBefore( const idStr& text, const ImGuiTools::LightMapBlock& block, const pointSpliceRequest_t& req, idStr& key )
+{
+	const char* s = text.c_str();
+	idList<bool> seen;
+	seen.SetNum( req.keys.GetNumKeyVals() );
+	for( int k = 0; k < seen.Num(); k++ )
+	{
+		seen[ k ] = false;
+	}
+	idStr current;
+	idStr value;
+	int touched = -1;
+	int depth = 0;
+	bool isKey = true;
+	for( int i = block.start + 1; i < block.end - 1; i++ )
+	{
+		const char c = s[ i ];
+		if( c == '/' && s[ i + 1 ] == '/' )
+		{
+			while( i + 1 < block.end - 1 && s[ i + 1 ] != '\n' )
+			{
+				i++;
+			}
+			continue;
+		}
+		if( c == '{' || c == '}' )
+		{
+			depth += ( c == '{' ) ? 1 : -1;
+			continue;
+		}
+		if( c != '"' )
+		{
+			continue;
+		}
+		int j = i + 1;
+		while( s[ j ] != '"' )
+		{
+			j++;
+		}
+		if( depth == 0 )
+		{
+			if( isKey )
+			{
+				current.CopyRange( s, i + 1, j );
+				touched = req.keys.FindKeyIndex( current );
+			}
+			else if( touched >= 0 )
+			{
+				value.CopyRange( s, i + 1, j );
+				value.StripTrailingWhitespace();
+				seen[ touched ] = true;
+				const idKeyValue* loaded = req.before.FindKey( current );
+				if( loaded == NULL || loaded->GetValue().Cmp( value ) != 0 )
+				{
+					key = current;
+					return false;
+				}
+			}
+			isKey = !isKey;
+		}
+		i = j;
+	}
+	for( int k = 0; k < seen.Num(); k++ )
+	{
+		if( !seen[ k ] && req.before.FindKey( req.keys.GetKeyVal( k )->GetKey() ) != NULL )
+		{
+			key = req.keys.GetKeyVal( k )->GetKey();
+			return false;
+		}
+	}
+	return true;
+}
+
+pointSpliceStatus_t SpliceSpeakerPoint( const idStr& text, const pointSpliceRequest_t& req, idStr& out, int& ordinal, idStr& why )
+{
+	ordinal = -1;
+	why.Clear();
+
+	//puncho - DLE r2 (AXDLEB-5): the request first: every written key and value must read back exactly, an update
+	// never rewrites the identity keys, an append writes exactly its class and name
+	if( !SpeakerSpliceValueOk( req.classname, false ) || !SpeakerSpliceValueOk( req.name, !req.append ) )
+	{
+		why = "the speaker's class or name cannot be written as the map reads it";
+		return POINT_SPLICE_UNSUPPORTED;
+	}
+	for( int k = 0; k < req.keys.GetNumKeyVals(); k++ )
+	{
+		const idKeyValue* kv = req.keys.GetKeyVal( k );
+		if( !SpeakerSpliceValueOk( kv->GetKey(), false ) || !SpeakerSpliceValueOk( kv->GetValue(), !req.append ) )
+		{
+			why.Format( "the key '%s' cannot be written as the map reads it", kv->GetKey().c_str() );
+			return POINT_SPLICE_UNSUPPORTED;
+		}
+		const bool identityKey = ( kv->GetKey().Icmp( "classname" ) == 0 || kv->GetKey().Icmp( "name" ) == 0 );
+		if( identityKey && ( !req.append || kv->GetValue().Icmp( ( kv->GetKey().Icmp( "name" ) == 0 ) ? req.name : req.classname ) != 0 ) )
+		{
+			why.Format( "the request changes the block's '%s'", kv->GetKey().c_str() );
+			return POINT_SPLICE_UNSUPPORTED;
+		}
+	}
+
+	//puncho - DLE r2 (AXDLEB-5): then the text, read the way the engine reads it
+	if( !SpeakerSpliceCheckText( text, why ) )
+	{
+		return POINT_SPLICE_UNSUPPORTED;
+	}
+
+	idList<ImGuiTools::LightMapBlock> blocks;
+	if( !ImGuiTools::LightMapScan( text, blocks ) )
+	{
+		// unbalanced braces or a broken string
+		why = "the map text could not be scanned";
+		return POINT_SPLICE_MALFORMED;
+	}
+
+	// the file's own line endings, as the light's rewrite takes them
+	const char* eol = ( text.Find( "\r\n" ) >= 0 ) ? "\r\n" : "\n";
+
+	// the strict locator: a named update and an append count the name's blocks, an unnamed update the
+	// blocks of the class at the origin; the first is remembered, the rest only counted
+	int found = -1;
+	int count = 0;
+	for( int b = 0; b < blocks.Num(); b++ )
+	{
+		const ImGuiTools::LightMapBlock& block = blocks[ b ];
+		bool match;
+		if( req.append || !req.name.IsEmpty() )
+		{
+			// the name case: the update locates by it, the append refuses to take it while a block has it
+			match = ( block.hasName && block.name.Icmp( req.name ) == 0 );
+		}
+		else
+		{
+			// the unnamed case: class and on-disk origin; a tie is refused, never broken by an ordinal
+			const bool sameClass = ( block.classname.Icmp( req.classname ) == 0 );
+			const bool nearOrigin = ImGuiTools::LightMapOriginNear( req.diskOrigin, block.origin );
+			match = ( !block.hasName && sameClass && nearOrigin );
+		}
+		if( !match )
+		{
+			continue;
+		}
+		count++;
+		if( count == 1 )
+		{
+			found = b;
+		}
+	}
+
+	if( req.append )
+	{
+		if( count > 0 )
+		{
+			// some block already has the name
+			why.Format( "the map already has an entity named '%s'", req.name.c_str() );
+			return POINT_SPLICE_AMBIGUOUS;
+		}
+
+		// a new block of the class with the name and the keys, the rest of the text byte for byte
+		ImGuiTools::LightCommit commit;
+		commit.classname = req.classname;
+		commit.name = req.name;
+		commit.dict = req.keys;
+		idStr result = text;
+		if( result.Length() > 0 && result[ result.Length() - 1 ] != '\n' )
+		{
+			result += eol;
+		}
+		ImGuiTools::LightMapAppendBlock( commit, eol, result );
+		out = result;
+		ordinal = blocks.Num();
+		return POINT_SPLICE_APPENDED;
+	}
+
+	if( count == 0 )
+	{
+		why = "no block of the speaker's name, or of its class at its origin, is in the map";
+		return POINT_SPLICE_NOT_FOUND;
+	}
+	if( count > 1 )
+	{
+		why.Format( "%d blocks match the speaker", count );
+		return POINT_SPLICE_AMBIGUOUS;
+	}
+
+	const ImGuiTools::LightMapBlock& block = blocks[ found ];
+	if( !req.name.IsEmpty() && block.classname.Icmp( req.classname ) != 0 )
+	{
+		// the name sits on a block of another class
+		why.Format( "the name '%s' sits on a '%s' block", req.name.c_str(), block.classname.c_str() );
+		return POINT_SPLICE_AMBIGUOUS;
+	}
+	//puncho - DLE r2 (AXDLEB-10): a named block is the speaker only at the origin it spawned from
+	if( !req.name.IsEmpty() && !ImGuiTools::LightMapOriginNear( req.diskOrigin, block.origin ) )
+	{
+		why.Format( "'%s' moved in the map file since it was loaded", req.name.c_str() );
+		return POINT_SPLICE_NOT_FOUND;
+	}
+	if( block.nested || block.broken )
+	{
+		// brushes or patches inside, or a key without its value on its line
+		why = "the block holds primitives or a key without its value on its line";
+		return POINT_SPLICE_REFUSED;
+	}
+	idStr dupKey;
+	if( SpeakerBlockDuplicates( text, block, req, dupKey ) )
+	{
+		why.Format( "the block holds '%s' twice", dupKey.c_str() );
+		return POINT_SPLICE_UNSUPPORTED;
+	}
+	//puncho - DLE r3 (AXDLEB-4): the touched keys must still be what the level loaded, absence included
+	if( req.checkBefore && !SpeakerBlockMatchesBefore( text, block, req, dupKey ) )
+	{
+		why.Format( "the file's '%s' is not what the level loaded: the map changed on disk since the load", dupKey.c_str() );
+		return POINT_SPLICE_REFUSED;
+	}
+
+	//puncho - DLE r2 (AXDLEB-10): an unnamed block moved onto another unnamed block of its class would tie on reload
+	const idKeyValue* moved = req.keys.FindKey( "origin" );
+	if( req.name.IsEmpty() && moved != NULL && !moved->GetValue().IsEmpty() )
+	{
+		idVec3 destination;
+		destination.Zero();
+		sscanf( moved->GetValue().c_str(), "%f %f %f", &destination.x, &destination.y, &destination.z );
+		for( int b = 0; b < blocks.Num(); b++ )
+		{
+			if( b != found && !blocks[ b ].hasName && blocks[ b ].classname.Icmp( req.classname ) == 0
+					&& ImGuiTools::LightMapOriginNear( destination, blocks[ b ].origin ) )
+			{
+				why.Format( "another unnamed %s sits at the destination", req.classname.c_str() );
+				return POINT_SPLICE_AMBIGUOUS;
+			}
+		}
+	}
+
+	// everything outside the one block is copied byte for byte
+	idStr result;
+	result.Fill( ' ', text.Length() + 4096 );
+	result.Empty();
+	idStr key;
+	idList<bool> foundKeys;
+	result.Append( text.c_str(), block.start );
+	ImGuiTools::LightMapRewriteBlock( text, block, req.keys, eol, key, foundKeys, result );
+	result.Append( text.c_str() + block.end, text.Length() - block.end );
+	out = result;
+	ordinal = block.ordinal;
+	return POINT_SPLICE_UPDATED;
+}
+#endif // USE_SOUND_MIXER
 
 #if !defined( ID_RETAIL )
 CONSOLE_COMMAND( le_selfTest, "checks the easy-mode light geometry contracts and the map splice", NULL )

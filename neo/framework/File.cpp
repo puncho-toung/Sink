@@ -666,7 +666,8 @@ int idFile::ReadFloat( float& value )
  */
 int idFile::ReadBool( bool& value )
 {
-	unsigned char c;
+	//puncho - DLE6r2 (AXR2M-1): the read may touch nothing at the end of a file, so an EOF read gives false
+	unsigned char c = 0;
 	int result = ReadUnsignedChar( c );
 	value = c ? true : false;
 	return result;
@@ -679,7 +680,8 @@ int idFile::ReadBool( bool& value )
  */
 int idFile::ReadString( idStr& string )
 {
-	int len;
+	//puncho - DLE6r2 (AXR2M-1): len may stay uninitialized at the end of a file, so an EOF read gives an empty string
+	int len = 0;
 	int result = 0;
 
 	ReadInt( len );

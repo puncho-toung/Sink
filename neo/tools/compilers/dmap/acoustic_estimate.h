@@ -109,10 +109,33 @@ int		AcousticBuildZones( const acousticAreaSums_t& sums, const sndReverb_t* area
 // ceiling path; a zone with no probe takes the empty record. Then each area with no probe takes its zone's
 // record. isolatedAreas is cleared and gets, ascending, every area with no probe whose zone has no probe (it
 // took the empty record): SB2-B prints the warning.
-void	AcousticZoneRecords( const acousticAreaSums_t& sums, const int* areaZone, int numZones, sndReverb_t* zoneReverb, sndReverb_t* areaReverb, idList<int>& isolatedAreas );
+void	AcousticZoneRecords( const acousticAreaSums_t& sums, const int* areaZone, int numZones, sndReverb_t* zoneReverb, sndReverb_t* areaReverb, idList<int>& isolatedAreas
+#ifdef USE_SOUND_MIXER
+	//puncho: optional packed R-R1-7 records, numZones * (16 + 12 * numBins) bytes.
+	, byte* shapes = NULL
+#endif
+	);
+
+#ifdef USE_SOUND_MIXER
+//puncho - PB2a: AcousticZoneRecords' estimate of one zone, for any set of probes (a room's): sum holds their histograms
+// summed as a zone's are (each area's probes in probe order, those area sums added in ascending area order, double) and
+// is divided by count here; segments and segmentMm summed, the shortest ceiling path. Fills reverb and the packed
+// R-R1-7 shape ( 16 + 12 * numBins bytes, NULL none); count 0 takes the empty record and a zero shape, as a zone with no
+// probe. The same sum gives the zone's bytes exactly. Returns the flag bits
+uint32	AcousticEstimateSum( double* sum, int count, int numBins, uint64 segments, uint64 segmentMm, uint64 ceilingPathMm, sndReverb_t& reverb, byte* shape );
+#endif
 
 // 5. R-SB2-23. transmission = the door's plug material's three energy fractions; lossDb = clamp(
 // -10 log10( max( t, 1e-6 ) ), 0, 60 ) dB, quantised to 0.01 dB. The rest of BAK_DOORS is SB2-B's.
 void	AcousticDoorLoss( const float transmission[SND_NUM_BANDS], float lossDb[SND_NUM_BANDS] );
+
+#if defined( USE_SOUND_MIXER ) && !defined( DMAP )
+//puncho: R1a2. Plan/preflight before file allocation; writer borrows packed shapes/plans.
+struct sndFileBuilder_t;
+bool AcousticBake_PlanIR( const sndReverb_t* zones, const byte* shapes, int numZones, int numBins,
+	int64 oldBytes, sndIRPlan_t* plans, uint64& sumP );
+bool AcousticBake_WriteIR( sndFileBuilder_t& b, const sndReverb_t* zones, const byte* shapes,
+	int numZones, int numBins, const sndIRPlan_t* plans, uint64 sumP );
+#endif
 
 #endif /* !__ACOUSTIC_ESTIMATE_H__ */

@@ -86,7 +86,14 @@ idSaveGame::idSaveGame( idFile* savefile, idFile* stringTableFile, int saveVersi
 	counter.file = savefile;
 	file = &counter;
 	stringFile = stringTableFile;
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL3r (R-DL-5): saveVersion is the wire (CurrentSaveWire); Save code compares its decoded base
+	wire = saveVersion;
+	taggedRecords = SaveWire_TaggedRecords( saveVersion );
+	version = taggedRecords ? ( saveVersion & SAVE_WIRE_BASE_MASK ) : saveVersion;
+#else
 	version = saveVersion;
+#endif
 	objectBytes = 0;	//puncho - P2b.1.10k
 
 	// Put NULL at the start of the list so we can skip over it.
@@ -1103,6 +1110,23 @@ void idSaveGame::WriteRefSound( const refSound_t& refSound )
 	WriteFloat( refSound.parms.maxDistance );
 	WriteFloat( refSound.parms.volume );
 	WriteFloat( refSound.parms.shakes );
+#if defined( USE_SOUND_MIXER )
+	//puncho start - DL3r (R-DL-5): a tagged record flags a raw energy (the speaker's s_energy) and writes it after
+	// soundClass; no live SSF_* bit may sit where the wire's go (BuildVersion.h)
+	if( taggedRecords )
+	{
+		assert( ( refSound.parms.soundShaderFlags & SAVE_WIRE_FLAGS ) == 0 );
+		const bool hasEnergy = ( refSound.parms.energy != 0.0f );
+		WriteInt( ( refSound.parms.soundShaderFlags & ~SAVE_WIRE_FLAGS ) | ( hasEnergy ? SAVE_WIRE_FLAG_ENERGY : 0 ) );
+		WriteInt( refSound.parms.soundClass );
+		if( hasEnergy )
+		{
+			WriteFloat( refSound.parms.energy );
+		}
+		return;
+	}
+	//puncho end
+#endif
 	WriteInt( refSound.parms.soundShaderFlags );
 	WriteInt( refSound.parms.soundClass );
 }
@@ -1288,14 +1312,24 @@ void idSaveGame::WriteSoundCommands()
 	{
 		streamTrace->BeginScope( "<sound>" );
 		const int start = streamTrace->Tell();
+#if defined( USE_SOUND_MIXER )
+		//puncho - DLvt (AXDLEB-21, DR-586): renamed Wire, the base's last virtual
+		gameSoundWorld->WriteToSaveGameWire( file, wire );	//puncho - DL3r (R-DL-5): the records' layout by the wire
+#else
 		gameSoundWorld->WriteToSaveGame( file );
+#endif
 		streamTrace->Opaque( start );
 		streamTrace->EndScope();
 		return;
 	}
 	//puncho end
 
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLvt (AXDLEB-21, DR-586): renamed Wire, the base's last virtual
+	gameSoundWorld->WriteToSaveGameWire( file, wire );	//puncho - DL3r (R-DL-5): as the traced call
+#else
 	gameSoundWorld->WriteToSaveGame( file );
+#endif
 }
 
 /*
@@ -1323,7 +1357,15 @@ idRestoreGame::idRestoreGame( idFile* savefile, idFile* stringTableFile, int sav
 {
 	file = savefile;
 	stringFile = stringTableFile;
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL3r (R-DL-5): saveVersion is the raw wire every gate accepted (Game_local's InitFromSaveGame); Restore
+	// code compares its decoded base, and the records are read in the wire's layout
+	wire = saveVersion;
+	taggedRecords = SaveWire_TaggedRecords( saveVersion );
+	version = taggedRecords ? ( saveVersion & SAVE_WIRE_BASE_MASK ) : saveVersion;
+#else
 	version = saveVersion;
+#endif
 
 	//puncho start - stream-trace (P1-A1c, K1): an armed trace sees every byte from here on
 	streamTrace = idStreamTrace::armed;
@@ -1384,7 +1426,8 @@ void idRestoreGame::CreateObjects
 */
 void idRestoreGame::CreateObjects()
 {
-	int i, num;
+	//puncho - DLE6r2 (AXR2M-R1-2): a read at the end of a file leaves num as it was: 0, never stack contents
+	int i, num = 0;
 	idStr classname;
 	idTypeInfo* type;
 
@@ -2340,6 +2383,21 @@ void idRestoreGame::ReadRefSound( refSound_t& refSound )
 	ReadFloat( refSound.parms.shakes );
 	ReadInt( refSound.parms.soundShaderFlags );
 	ReadInt( refSound.parms.soundClass );
+#if defined( USE_SOUND_MIXER )
+	//puncho start - DL3r (R-DL-5): a tagged record's raw follows soundClass when its flag says so, and the wire's bits
+	// never reach the game; an untagged record holds none (idEntity::Restore takes the old owner's s_energy again)
+	refSound.parms.energy = 0.0f;
+	if( taggedRecords )
+	{
+		const int wireBits = refSound.parms.soundShaderFlags & SAVE_WIRE_FLAGS;
+		refSound.parms.soundShaderFlags &= ~SAVE_WIRE_FLAGS;
+		if( ( wireBits & SAVE_WIRE_FLAG_ENERGY ) != 0 )
+		{
+			ReadFloat( refSound.parms.energy );
+		}
+	}
+	//puncho end
+#endif
 }
 
 /*
@@ -2526,12 +2584,22 @@ void idRestoreGame::ReadSoundCommands()
 	{
 		streamTrace->BeginScope( "<sound>" );
 		const int start = streamTrace->Tell();
+#if defined( USE_SOUND_MIXER )
+		//puncho - DLvt (AXDLEB-21, DR-586): renamed Wire, the base's last virtual
+		gameSoundWorld->ReadFromSaveGameWire( file, wire );	//puncho - DL3r (R-DL-5): the records' layout by the wire
+#else
 		gameSoundWorld->ReadFromSaveGame( file );
+#endif
 		streamTrace->Opaque( start );
 		streamTrace->EndScope();
 		return;
 	}
 	//puncho end
 
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLvt (AXDLEB-21, DR-586): renamed Wire, the base's last virtual
+	gameSoundWorld->ReadFromSaveGameWire( file, wire );	//puncho - DL3r (R-DL-5): as the traced call
+#else
 	gameSoundWorld->ReadFromSaveGame( file );
+#endif
 }

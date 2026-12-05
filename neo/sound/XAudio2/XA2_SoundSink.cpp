@@ -305,7 +305,8 @@ void idSoundSink_XAudio2::ListDevices( const idCmdArgs& args )
 // RB end
 }
 
-idSoundSink_XAudio2::idSoundSink_XAudio2() : lost( false )
+//puncho - DL8b2: no closing buffer, no glitch yet (the counts run for the program's life, across restarts)
+idSoundSink_XAudio2::idSoundSink_XAudio2() : lost( false ), closing( SND_MIX_CLOSE_NONE ), shortPasses( 0 ), refused( 0 ), errors( 0 )
 {
 	owner = NULL;
 	pXAudio2 = NULL;
@@ -314,6 +315,7 @@ idSoundSink_XAudio2::idSoundSink_XAudio2() : lost( false )
 	buffers = NULL;
 	nextBuffer = outputChannels = channelMask = 0;
 	classicInitialized = false;
+	deviceGlitchesClosed = 0;
 }
 
 bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
@@ -321,6 +323,7 @@ bool idSoundSink_XAudio2::Open( idSoundHardware_Mixer* owner_ )
 	assert( pXAudio2 == NULL );
 	owner = owner_;
 	lost.store( false, std::memory_order_seq_cst );
+	closing.store( SND_MIX_CLOSE_NONE, std::memory_order_seq_cst );	//puncho - DL8b2 (AXDL6R2-1): no request's buffer
 	DWORD xAudioCreateFlags = 0;
 
 // RB: not available on Windows 8 SDK
@@ -586,6 +589,10 @@ void idSoundSink_XAudio2::Close()
 	}
 	if( pXAudio2 != NULL )
 	{
+		//puncho - DL8b2 (carried row 14): this engine's dropouts kept before it goes, so the count runs on across restarts
+		XAUDIO2_PERFORMANCE_DATA data = {};
+		pXAudio2->GetPerformanceData( &data );
+		deviceGlitchesClosed += data.GlitchesSinceEngineStarted;
 		pXAudio2->Release();
 		pXAudio2 = NULL;
 	}
@@ -635,9 +642,58 @@ void STDMETHODCALLTYPE idSoundSink_XAudio2::OnVoiceProcessingPassStart( UINT32 b
 	}
 	float* out = buffers + nextBuffer * SND_MIX_BLOCK * outputChannels;
 	nextBuffer = ( nextBuffer + 1 ) % 4;
+	const UINT32 blockBytes = ( UINT32 )( SND_MIX_BLOCK * outputChannels * sizeof( float ) );
+	//puncho - DL8b2 (carried row 14): a pass that asks more than the one block a pull gives leaves the voice short
+	if( bytesRequired > blockBytes )
+	{
+		shortPasses.fetch_add( 1, std::memory_order_relaxed );
+	}
 	owner->PullBlock( out, outputChannels );
 	XAUDIO2_BUFFER buffer = {};
-	buffer.AudioBytes = SND_MIX_BLOCK * outputChannels * sizeof( float );
+	buffer.AudioBytes = blockBytes;
 	buffer.pAudioData = ( const BYTE* )out;
-	pSourceVoice->SubmitSourceBuffer( &buffer );
+	//puncho - DL8b2 (AXDL6R2-1): the block a closing request's claiming pull filled (PullBlock marked it) goes with the
+	// closing tag, and its submission's result is recorded; a refused submission of any block is a missing buffer
+	const bool closingBlock = closing.load( std::memory_order_seq_cst ) == SND_MIX_CLOSE_CLAIMED;
+	buffer.pContext = closingBlock ? ( void* )&closing : NULL;
+	const HRESULT submitted = pSourceVoice->SubmitSourceBuffer( &buffer );
+	if( FAILED( submitted ) )
+	{
+		refused.fetch_add( 1, std::memory_order_relaxed );
+	}
+	if( closingBlock )
+	{
+		closing.store( SUCCEEDED( submitted ) ? SND_MIX_CLOSE_SUBMITTED : SND_MIX_CLOSE_REFUSED, std::memory_order_seq_cst );
+	}
 }
+
+//puncho start - DL8b2 (AXDL6R2-1): the closing buffer played out (its tag); round 3 read a later pull as its drain
+void STDMETHODCALLTYPE idSoundSink_XAudio2::OnBufferEnd( void* context )
+{
+	if( context == ( void* )&closing )
+	{
+		unsigned int submitted = SND_MIX_CLOSE_SUBMITTED;
+		closing.compare_exchange_strong( submitted, SND_MIX_CLOSE_PLAYED, std::memory_order_seq_cst );
+	}
+}
+
+// carried row 14: the voice's own error, counted with the device's glitches
+void STDMETHODCALLTYPE idSoundSink_XAudio2::OnVoiceError( void*, HRESULT )
+{
+	errors.fetch_add( 1, std::memory_order_relaxed );
+}
+
+void idSoundSink_XAudio2::Glitches( glitches_t& out ) const
+{
+	out.device = deviceGlitchesClosed;
+	if( pXAudio2 != NULL )
+	{
+		XAUDIO2_PERFORMANCE_DATA data = {};
+		pXAudio2->GetPerformanceData( &data );
+		out.device += data.GlitchesSinceEngineStarted;
+	}
+	out.shortPasses = shortPasses.load( std::memory_order_relaxed );
+	out.refused = refused.load( std::memory_order_relaxed );
+	out.errors = errors.load( std::memory_order_relaxed );
+}
+//puncho end

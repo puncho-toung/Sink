@@ -307,6 +307,26 @@ public:
 	// that one is BFG without Doom 1 & 2 and without multiplayer
 	virtual bool			IsDoom2019() const = 0;
 	// RB end
+#if defined( USE_SOUND_MIXER )
+	//puncho start - DLE5 (R-DLE-7, AXDLEB-3): exact-path calls for the sound editor's verified saves; the last virtuals of
+	// the class and mixer only (DR-586: idlib and rbdmap compile this interface without the define, so no earlier slot
+	// moves). Each takes one full OS path, touches nothing at any other path or root, and on a failure sets osError to
+	// the OS's code (GetLastError or errno), 0 on success
+	// Opens OSPath for reading. On NULL, absent is true only when the OS said the file, or a directory on its path, does
+	// not exist: a NULL from OpenExplicitFileRead proves nothing (a denied, locked or directory path fails the same way)
+	virtual idFile*			OpenExplicitFileReadStatus( const char* OSPath, bool& absent, int& osError ) = 0;
+	// Creates OSPath for writing only where nothing is (CREATE_NEW, O_EXCL), making its missing directories first; NULL
+	// when the path is taken or the create failed, so a file another writer made is never opened or truncated
+	virtual idFile*			OpenExplicitFileWriteNew( const char* OSPath, int& osError ) = 0;
+	// Deletes the one file at OSPath: never a directory, never another root's copy (RemoveFile deletes the relative
+	// path under both roots); true when it was deleted
+	virtual bool			RemoveExplicitFile( const char* OSPath, int& osError ) = 0;
+	//puncho - DLE r4 (AXDLE5-1, -2): renames the one file at fromOSPath to toOSPath through the same path conversion as
+	// the three calls above (an ANSI rename reads the same bytes as another path); 'replace' false never overwrites a
+	// file at toOSPath, so one that appeared there refuses the rename; true when renamed. The last virtual (DR-586)
+	virtual bool			RenameExplicitFile( const char* fromOSPath, const char* toOSPath, bool replace, int& osError ) = 0;
+	//puncho end
+#endif
 };
 
 extern idFileSystem* 		fileSystem;

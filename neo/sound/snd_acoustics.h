@@ -38,6 +38,19 @@ struct sndPortalEdge_t					// 72 bytes, one per directed portal; static_assert
 struct sndPortalArea_t { int32 firstEdge; int32 numEdges; };   // 8 bytes
 enum sndDoorUse_t { SND_DOOR_USED = 0, SND_DOOR_MISMATCH = 1, SND_DOOR_SHADOWED = 2 };
 
+//puncho start - TE7f (TE7F-DESIGN 1): a static the echoes' traces see beside model 0 (snd_reverb.cpp's SndStatics_Translation):
+// a BAK_STATICS `static brushes` record whose .cm model play found once by name, unscaled, its box placed by the record
+// within 1 unit of the record's. The rest of the records are counted only (idSoundAcoustics::PlaceStatics)
+#define SND_STATICS_TRACED_MAX	1024		// placed and traced at most; past it counted
+struct sndPlacedStatic_t					// 76 bytes
+{
+	idBounds          bounds;				// the record's: world
+	idMat3            axis;					// the record's
+	idVec3            origin;				// the record's
+	int32             model;				// the .cm model's handle (cmHandle_t)
+};
+//puncho end
+
 static_assert( sizeof( sndPortalEdge_t ) == 72, "sndPortalEdge_t is 72 B" );
 static_assert( sizeof( sndPortalArea_t ) == 8, "sndPortalArea_t is 8 B" );
 
@@ -52,8 +65,53 @@ public:
 	const int32*             GetCells() const;
 	int                      NumProbes() const;
 	const sndBakeProbe_t*    GetProbes() const;
+	//puncho - PB2a: the records BAK_ZONES holds, and the responses: one a room with the room sections (room z < NumGroups()
+	// is group z's main room, the rest follow), else one a group. Everything per room is sized by it
 	int                      NumZones() const;
 	const sndReverb_t*       GetZones() const;
+	//puncho - PB2a: the groups (the zone builder's zones; BAK_AREAS.zone): everything that routes is keyed by them
+	int                      NumGroups() const;
+	//puncho - PB1: the rooms cut by the bake's rays; 0 and NULL when the file has none (the off engine never reads them)
+	int                      NumProbeRooms() const;             // NumProbes() or 0
+	const int32*             GetProbeRooms() const;             // each probe's room, in GetProbes() order
+	int                      NumRooms() const;
+	const sndBakeRoom_t*     GetRooms() const;
+	//puncho - PB3: the doorways between rooms of one group (BAK_ROOM_OPENINGS); 0 and NULL without the room sections
+	int                      NumOpenings() const;
+	const sndBakeOpening_t*  GetOpenings() const;
+	//puncho start - TE2 (TE-DESIGN D5): the probes' traced echoes (BAK_PROBE_ECHOES); 0 and NULL when the file has none (a
+	// bake with acoustic_echoes 0, an older bake) and always in the off engine
+	//puncho - TE7e (DR-736): and for a version 1 section (builds 156 to 160): none, until the map is rebaked
+	int                      NumEchoProbes() const;             // NumProbes() or 0
+	int                      NumEchoPlanes() const;
+	const sndBakeEchoPlane_t* GetEchoPlanes() const;            // the planes the taps name
+	int                      NumEchoTaps() const;
+	const sndBakeEchoTap_t*  GetEchoTaps() const;               // each probe's run [firstTap, firstTap + numTaps); TE7a1: + numLate
+	//puncho end
+	//puncho start - TE7a1 (TE7-DESIGN D4): either version's probe record through one view (snd_acousticfile.h's
+	// SndBakeEchoProbeRead): its run's first tap, window A's count (version 1: all), window B's (version 1: 0), the share,
+	// the early sums (version 1's stored, version 2's from T's bins 0..7) and version 2's T
+	//puncho - TE7e: version 2's record alone
+	uint32                   EchoVersion() const;               // SND_BAKE_ECHO_VERSION; 0 without echoes
+	int                      EchoNumBins() const;               // T's bins a band; 0 without echoes
+	bool                     GetEchoProbe( int probe, sndEchoProbeView_t& out ) const;	// false, out zeroed, with none or out of range
+	//puncho end
+	//puncho start - TE7f (TE7F-DESIGN 1): BAK_STATICS' records (0 without it: the map plays as build 172) and the statics placed
+	// from them once the collision map is up. The map's collision models load after the acoustics (idGameLocal::LoadMap), so
+	// the reverb's first update that can trace calls PlaceStatics; until then, and with none placed, the traces are model 0's
+	int                      NumStaticRecords() const;
+	bool                     StaticsPending() const;            // records not yet placed
+	void                     PlaceStatics();                    // once; finds, checks and places them, one console line
+	int                      NumPlacedStatics() const;
+	const sndPlacedStatic_t* GetPlacedStatics() const;
+	//puncho end
+	//puncho start - PB2b (D6, trap 3): the rooms by place, snd_acousticfile.h's plain rules on this bake's sections
+	int                      RoomOfPoint( int area, const idVec3& pos ) const;	// -1 with no room sections: callers do as before
+	int                      ProbeOfPoint( int area, const idVec3& pos ) const;	//puncho - PB5: the probe that rule finds, -1 none
+	int                      GroupOfRoom( int room ) const;		// BAK_ROOMS.zone; with no room sections the room itself; -1 out of range
+	int                      RoomNearestProbes( int room, const idVec3& pos, int out[SND_ROOM_TAKE_PROBES] ) const;
+	int                      RoomsNearPoint( int area, const idVec3& pos, int exclude, int* list, int count, int max ) const;
+	//puncho end
 	int                      NumDoors() const;
 	const sndBakeDoor_t*     GetDoors() const;
 	const char*              GetDoorName( int door ) const;     // "" when out of range
@@ -69,18 +127,41 @@ public:
 	bool                     IsArmed() const;
 	const char*              GetMapName() const;
 	uint64                   GetCompileId() const;
+#ifdef USE_SOUND_MIXER
+	//puncho: R1b1 (R-R1-11, DR-446): NONE until a load, then B1 or B2; the stored map only for B2.
+	sndIRBakeKind_t          GetIRBakeKind() const;
+	const sndIRStoredMap_t*  GetStoredIR() const;
+	bool                     GetZoneIR( int zone, sndIRStoredView_t& out ) const;
+#endif
 private:
 	friend class idSoundWorldLocal;     // SB3's load, free, ListenerPass and tools
 	byte*  block;  int blockBytes;     // step 1 block, Mem_Alloc16
 	const sndBakeArea_t*  areas;  const int32* cells;  const sndBakeProbe_t* probes;
 	const sndReverb_t*    zones;  const sndBakeDoor_t* doors;  const char* doorStrings;
 	int    numAreas, numCells, numProbes, numZones, numDoors, doorStringBytes;
+	//puncho - PB1: into the block, as the sections above; set at step 10 of the load
+	const int32*          probeRooms = NULL;  const sndBakeRoom_t* rooms = NULL;
+	int    numProbeRooms = 0, numRooms = 0;
+	const sndBakeOpening_t* openings = NULL;  int numOpenings = 0;	//puncho - PB3: as the room sections
+	//puncho - TE2: as the openings, set at step 10 of the load
+	const sndBakeEchoPlane_t* echoPlanes = NULL;  const sndBakeEchoTap_t* echoTaps = NULL;	//puncho - TE7e: version 1's echoProbes gone
+	int    numEchoProbes = 0, numEchoPlanes = 0, numEchoTaps = 0;
+	//puncho - TE7a1: the version, either version's probe records and their size, version 2's T bins (sndBakeStep1_t's)
+	uint32 echoVersion = 0;  const byte* echoProbeRecords = NULL;  int echoProbeBytes = 0, echoNumBins = 0;
+	int    numGroups = 0;                //puncho - PB2a: SndBakeStep1's, set at step 10 of the load
+	//puncho - TE7f: BAK_STATICS (into the block, set at step 10) and the placed statics (Mem_Alloc16, freed by DeleteAcoustics)
+	sndStaticsView_t statics = {};  sndPlacedStatic_t* placedStatics = NULL;  int numPlacedStatics = 0;  bool staticsPlaced = false;
 	byte*  graph;                       // one Mem_Alloc16: edges, area records, states, door uses
 	sndPortalEdge_t* edges;  sndPortalArea_t* areaEdges;  uint8* states;  uint8* doorUse;
 	int    numEdges, numPortals, maxAreaEdges, maxAreaEdgesArea;
 	bool   statesChanged, armed;
 	void*  mesh;                        //puncho - SB3-T (OP8-6): .sndmesh for bit 16, NULL until asked; refusal holds &acousticsMeshRefused, never freed
 	idStrStatic< MAX_OSPATH > mapName;
+#ifdef USE_SOUND_MIXER
+	void             AdoptStoredIR( const sndIRStoredMap_t& map );	//puncho: R1b1 round 2 (DR-448): step 10's adoption, in one place
+	sndIRBakeKind_t  irBakeKind = SND_IR_BAKE_NONE;	//puncho: R1b1, set by the load (step 10)
+	sndIRStoredMap_t storedIR;					// borrows block; freed with it by DeleteAcoustics
+#endif
 };
 
 // the accessors are inline: SB4's and SA3's gated lines read them every frame
@@ -133,6 +214,150 @@ ID_INLINE const sndReverb_t* idSoundAcoustics::GetZones() const
 {
 	return zones;
 }
+
+//puncho - PB2a
+ID_INLINE int idSoundAcoustics::NumGroups() const
+{
+	return numGroups;
+}
+
+//puncho start - PB1
+ID_INLINE int idSoundAcoustics::NumProbeRooms() const
+{
+	return numProbeRooms;
+}
+
+ID_INLINE const int32* idSoundAcoustics::GetProbeRooms() const
+{
+	return probeRooms;
+}
+
+ID_INLINE int idSoundAcoustics::NumRooms() const
+{
+	return numRooms;
+}
+
+ID_INLINE const sndBakeRoom_t* idSoundAcoustics::GetRooms() const
+{
+	return rooms;
+}
+
+//puncho - PB3
+ID_INLINE int idSoundAcoustics::NumOpenings() const
+{
+	return numOpenings;
+}
+
+ID_INLINE const sndBakeOpening_t* idSoundAcoustics::GetOpenings() const
+{
+	return openings;
+}
+//puncho end
+
+//puncho start - TE2
+ID_INLINE int idSoundAcoustics::NumEchoProbes() const
+{
+	return numEchoProbes;
+}
+
+ID_INLINE int idSoundAcoustics::NumEchoPlanes() const
+{
+	return numEchoPlanes;
+}
+
+ID_INLINE const sndBakeEchoPlane_t* idSoundAcoustics::GetEchoPlanes() const
+{
+	return echoPlanes;
+}
+
+ID_INLINE int idSoundAcoustics::NumEchoTaps() const
+{
+	return numEchoTaps;
+}
+
+ID_INLINE const sndBakeEchoTap_t* idSoundAcoustics::GetEchoTaps() const
+{
+	return echoTaps;
+}
+//puncho end
+
+//puncho start - TE7a1
+ID_INLINE uint32 idSoundAcoustics::EchoVersion() const
+{
+	return echoVersion;
+}
+
+ID_INLINE int idSoundAcoustics::EchoNumBins() const
+{
+	return echoNumBins;
+}
+
+ID_INLINE bool idSoundAcoustics::GetEchoProbe( const int probe, sndEchoProbeView_t& out ) const
+{
+	if( echoProbeRecords == NULL || probe < 0 || probe >= numEchoProbes )
+	{
+		memset( &out, 0, sizeof( out ) );
+		return false;
+	}
+	SndBakeEchoProbeRead( echoProbeRecords, echoProbeBytes, echoNumBins, probe, out );
+	return true;
+}
+//puncho end
+
+//puncho start - TE7f
+ID_INLINE int idSoundAcoustics::NumStaticRecords() const
+{
+	return statics.numStatics;
+}
+
+ID_INLINE bool idSoundAcoustics::StaticsPending() const
+{
+	return !staticsPlaced && statics.numStatics > 0;
+}
+
+ID_INLINE int idSoundAcoustics::NumPlacedStatics() const
+{
+	return numPlacedStatics;
+}
+
+ID_INLINE const sndPlacedStatic_t* idSoundAcoustics::GetPlacedStatics() const
+{
+	return placedStatics;
+}
+//puncho end
+
+//puncho - PB2b: the load proved every BAK_ROOMS.zone a group (SndBakeRoomsValid)
+ID_INLINE int idSoundAcoustics::GroupOfRoom( const int room ) const
+{
+	if( rooms != NULL )
+	{
+		return ( room >= 0 && room < numRooms ) ? rooms[room].zone : -1;
+	}
+	return ( room >= 0 && room < numGroups ) ? room : -1;
+}
+
+#ifdef USE_SOUND_MIXER
+ID_INLINE sndIRBakeKind_t idSoundAcoustics::GetIRBakeKind() const
+{
+	return irBakeKind;
+}
+
+ID_INLINE const sndIRStoredMap_t* idSoundAcoustics::GetStoredIR() const
+{
+	return ( irBakeKind == SND_IR_BAKE_B2 && storedIR.IsValid() ) ? &storedIR : NULL;
+}
+
+ID_INLINE bool idSoundAcoustics::GetZoneIR( int zone, sndIRStoredView_t& out ) const
+{
+	return irBakeKind == SND_IR_BAKE_B2 && storedIR.GetZoneIR( zone, out );
+}
+
+ID_INLINE void idSoundAcoustics::AdoptStoredIR( const sndIRStoredMap_t& map )
+{
+	storedIR = map;
+	irBakeKind = map.IsValid() ? SND_IR_BAKE_B2 : SND_IR_BAKE_B1;
+}
+#endif
 
 ID_INLINE int idSoundAcoustics::NumDoors() const
 {
