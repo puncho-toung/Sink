@@ -240,8 +240,10 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				const float2 bumpUV = RB_StageUV( st, I.bumpS, I.bumpT );
 				const float2 baseUV = RB_StageUV( st, I.diffuseS, I.diffuseT );
 				const float2 specUV = RB_StageUV( st, I.specularS, I.specularT );
-				const float4 bumpMap = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleGrad( s_Material, bumpUV,
-									   float2( dot( I.bumpS.xy, stDx ), dot( I.bumpT.xy, stDx ) ), float2( dot( I.bumpS.xy, stDy ), dot( I.bumpT.xy, stDy ) ) );
+				// the bump's step across one texel of the capture, kept for T1 below
+				const float2 bumpDx = float2( dot( I.bumpS.xy, stDx ), dot( I.bumpT.xy, stDx ) );
+				const float2 bumpDy = float2( dot( I.bumpS.xy, stDy ), dot( I.bumpT.xy, stDy ) );
+				const float4 bumpMap = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleGrad( s_Material, bumpUV, bumpDx, bumpDy );
 				const float4 YCoCG = t_Tex2D[NonUniformResourceIndex( I.images.y )].SampleGrad( s_Material, baseUV,
 									 float2( dot( I.diffuseS.xy, stDx ), dot( I.diffuseT.xy, stDx ) ), float2( dot( I.diffuseS.xy, stDy ), dot( I.diffuseT.xy, stDy ) ) );
 				const float4 specMapSRGB = t_Tex2D[NonUniformResourceIndex( I.images.z )].SampleGrad( s_Material, specUV,
@@ -252,15 +254,26 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				localNormal.xy = bumpMap.wy - 0.5;
 				localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 				localNormal = normalize( localNormal );
-				const float xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );		// the _def rows: J12 on by ruling
-
-				// its own view-dependent contrast, 0.8 to 1.2
+				// the _def rows' widening: T1 on ( the owner's defaults of 2026-12-05 ) and J12 on, round. T1 from the bump read again one
+				// capture texel along each axis, as lightgrid_shade.cs.hlsl forms it ( a capture takes the screen derivatives ), at the
+				// default strength ( r_specularAAStrength 1: 1 / ( 2 pi ) )
+				float3 t1X, t1Y;
 				{
-					const float3 globalNormalPre = normalize( localNormal.x * T + localNormal.y * B + localNormal.z * N );
-					const float NdotV = saturate( dot( globalNormalPre, globalView ) );
-					localNormal.xy *= lerp( 0.8, 1.2, 1.0 - NdotV );
-					localNormal = normalize( localNormal );
+					const float4 bumpX = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleGrad( s_Material, bumpUV + bumpDx, bumpDx, bumpDy );
+					const float4 bumpY = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleGrad( s_Material, bumpUV + bumpDy, bumpDx, bumpDy );
+					t1X.xy = bumpX.wy - 0.5;
+					t1X.z = sqrt( abs( dot( t1X.xy, t1X.xy ) - 0.25 ) );
+					t1Y.xy = bumpY.wy - 0.5;
+					t1Y.z = sqrt( abs( dot( t1Y.xy, t1Y.xy ) - 0.25 ) );
+					t1X = normalize( t1X ) - localNormal;
+					t1Y = normalize( t1Y ) - localNormal;
 				}
+				const float t1Kernel = min( 2.0 * 0.15915494 * ( dot( t1X, t1X ) + dot( t1Y, t1Y ) ), 0.18 );
+				const float xSpecAdd = min( t1Kernel + NormalVarianceKernel( bumpMap.x ), 0.18 );
+
+				// the _def rows' flat contrast ( r_normalContrastScale 0, the owner's defaults of 2026-12-05 ): the block's last
+				// normalize, as ambient_lightgrid_IBL.ps.hlsl's _def arm keeps it
+				localNormal = normalize( localNormal );
 				const float3 globalNormal = normalize( localNormal.x * T + localNormal.y * B + localNormal.z * N );
 				const float vDotN = saturate( dot( globalView, globalNormal ) );
 
@@ -282,7 +295,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 					// the other ( USE_PBR 0: KENNY_PBR )
 					ao = 1.0;
 					diffuseColor = diffuseMap;
-					PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
+					PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, 0.3 );		// the _def rows' metal ramp: r_legacyMetalRamp's default
 					roughness = ApplySpecularAA( roughness, xSpecAdd );
 				}
 

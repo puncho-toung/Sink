@@ -124,7 +124,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float4 bumpMap = t_Normal.Sample( s_Material, bumpUV );
 	float4 specMapSRGB = t_Specular.Sample( s_Material, specUV );
 
-#if MS_LIVE
+#if MS_LIVE || MS_DEF
 	float3 fwdLocalNormal;
 	fwdLocalNormal.xy = bumpMap.wy - 0.5;
 	fwdLocalNormal.z = sqrt( abs( dot( fwdLocalNormal.xy, fwdLocalNormal.xy ) - 0.25 ) );
@@ -147,7 +147,9 @@ void main( PS_IN fragment, out PS_OUT result )
 		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 	}
 #elif MS_DEF
-	float xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );
+	// the _def rows: J12 on ( 2026-12-01 ) and T1 on ( the owner's defaults of 2026-12-05; its strength in the _ext arm's lane )
+	float xSpecAdd = SpecularAAKernel( fwdLocalNormal, pc.rpShadingTune.w );
+	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
 
 #if USE_PBR
@@ -172,11 +174,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
+#elif MS_DEF
+	// the _def rows: the metal ramp on ( the owner's defaults of 2026-12-05 ), its width in the _ext arm's lane
+	PBRFromSpecmap( specMapSRGB.rgb, specularColorL, roughness, pc.rpShadingTune.z );
+	roughness = ApplySpecularAA( roughness, xSpecAdd );
 #else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColorL, roughness );
-#if MS_DEF
-	roughness = ApplySpecularAA( roughness, xSpecAdd );
-#endif
 #endif
 #endif
 
@@ -201,6 +204,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	cLocal = normalize( cLocal );
 	const float3 globalPosition = fragment.texcoord7.xyz;
 	const float3 globalView = normalize( pc.rpGlobalEyePos.xyz - globalPosition );
+#if MS_DEF
+	// the _def rows ( the owner's defaults of 2026-12-05 ): no bump contrast; the block's last normalize kept, as forward.ps.hlsl's
+	cLocal = normalize( cLocal );
+#else
 	{
 		float3 nPre;
 		nPre.x = dot3( cLocal, fragment.texcoord4 );
@@ -220,6 +227,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		cLocal.xy *= lerp( cMin, cMax, grazing );
 		cLocal = normalize( cLocal );
 	}
+#endif
 	float3 cNormal;
 	cNormal.x = dot3( cLocal, fragment.texcoord4 );
 	cNormal.y = dot3( cLocal, fragment.texcoord5 );

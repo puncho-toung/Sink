@@ -144,8 +144,8 @@ float EstimateLegacyRoughness( float3 specMapSRGB )
 // Kennedith98 begin
 // takes a gamma-space specular texture
 // outputs F0 color and roughness for PBR
-// ---- MS ( S4 ) ----
-#if MS_LIVE
+// ---- MS ( S4 ); the _def rows take the ramp too since the owner's defaults of 2026-12-05 ( r_legacyMetalRamp 0.3 ) ----
+#if MS_LIVE || MS_DEF
 void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness, float metalRamp )
 #else
 void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness )
@@ -183,6 +183,11 @@ void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness )
 #if MS_LIVE
 	const float metalW = clamp( metalRamp, 0.0, 0.3 );
 	float metallic = ( metalW > 0.0 ) ? smoothstep( 0.7 - metalW, 0.7 + metalW, glossiness ) : step( 0.7, glossiness );
+#elif MS_DEF
+	// the _def rows: the ramp on ( the backend binds them only at a width above 0 ); the width is the caller's, the lane the
+	// _ext arm reads ( rpShadingTune.z ), so the defaults draw the _ext arm's arithmetic
+	const float metalW = clamp( metalRamp, 0.0, 0.3 );
+	float metallic = smoothstep( 0.7 - metalW, 0.7 + metalW, glossiness );
 #else
 	float metallic = step( 0.7, glossiness );
 #endif
@@ -315,9 +320,13 @@ float DiffuseModelFactor( int model, float value, float NdotL, float NdotV, floa
 	}
 	return 1.0;
 }
+#endif
 // ---- MS ( T1 ) ----
 // sigma2: the filter's screen-space variance, 1 / ( 2 pi ) = 0.15915494 at strength 1 ( Tokuyoshi's ), times
-// r_specularAAStrength ( rpShadingTune.w, 2026-11-30 ); the widening stays capped at 0.18
+// r_specularAAStrength ( rpShadingTune.w, 2026-11-30 ); the widening stays capped at 0.18. The _def rows too since the
+// owner's defaults of 2026-12-05 ( T1 on ); not the light-grid bake by rays ( RB_SCENE ), compute programs with no screen
+// derivatives ( lightgrid_shade.cs.hlsl and lightgrid_bounce.cs.hlsl form the same kernel from their footprint )
+#if MS_LIVE || ( MS_DEF && !defined( RB_SCENE ) )
 float SpecularAAKernel( float3 n, float sigma2 )
 {
 	const float3 du = ddx( n );

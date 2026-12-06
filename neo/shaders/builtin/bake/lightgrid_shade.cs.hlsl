@@ -266,7 +266,6 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			s.viewTS = normalize( viewTSRaw );
 			s.bakeGeomNormal = geomN;
 			s.bakeHitId = tri;
-			const float llGrazing = 1.0 - saturate( s.viewTS.z );
 
 			const uint lastInter = surf.lights.z + numInter;
 			for( uint g = surf.lights.z; g < lastInter; g++ )
@@ -290,8 +289,10 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				const float2 bumpUV = RB_StageUV( st, I.bumpS, I.bumpT );
 				const float2 baseUV = RB_StageUV( st, I.diffuseS, I.diffuseT );
 				const float2 specUV = RB_StageUV( st, I.specularS, I.specularT );
-				const float4 bumpMap = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleGrad( s_Material, bumpUV,
-									   float2( dot( I.bumpS.xy, stDx ), dot( I.bumpT.xy, stDx ) ), float2( dot( I.bumpS.xy, stDy ), dot( I.bumpT.xy, stDy ) ) );
+				// the bump's step across one texel of the capture, kept for T1 below
+				const float2 bumpDx = float2( dot( I.bumpS.xy, stDx ), dot( I.bumpT.xy, stDx ) );
+				const float2 bumpDy = float2( dot( I.bumpS.xy, stDy ), dot( I.bumpT.xy, stDy ) );
+				const float4 bumpMap = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleGrad( s_Material, bumpUV, bumpDx, bumpDy );
 				const float4 YCoCG = t_Tex2D[NonUniformResourceIndex( I.images.y )].SampleGrad( s_Material, baseUV,
 									 float2( dot( I.diffuseS.xy, stDx ), dot( I.diffuseT.xy, stDx ) ), float2( dot( I.diffuseS.xy, stDy ), dot( I.diffuseT.xy, stDy ) ) );
 				const float4 specMapSRGB = t_Tex2D[NonUniformResourceIndex( I.images.z )].SampleGrad( s_Material, specUV,
@@ -303,16 +304,28 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 				localNormal = normalize( localNormal );
 				const float3 llLocalNormal = localNormal;
-				// the _def rows: Distant Bump Roughness on by ruling, round
-				const float xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );
+				// the _def rows' widening: T1 on ( the owner's defaults of 2026-12-05 ) and Distant Bump Roughness on, round. A capture's
+				// T1 takes the screen derivatives of the decoded normal ( BRDF.inc.hlsl, SpecularAAKernel ); a compute program has none,
+				// so the bump is read again one capture texel along each axis ( two more reads, a bake's own ) and the normal's
+				// steps formed as a pixel quad forms them, at the default strength ( r_specularAAStrength 1: 1 / ( 2 pi ) )
+				float3 t1X, t1Y;
+				{
+					const float4 bumpX = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleGrad( s_Material, bumpUV + bumpDx, bumpDx, bumpDy );
+					const float4 bumpY = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleGrad( s_Material, bumpUV + bumpDy, bumpDx, bumpDy );
+					t1X.xy = bumpX.wy - 0.5;
+					t1X.z = sqrt( abs( dot( t1X.xy, t1X.xy ) - 0.25 ) );
+					t1Y.xy = bumpY.wy - 0.5;
+					t1Y.z = sqrt( abs( dot( t1Y.xy, t1Y.xy ) - 0.25 ) );
+					t1X = normalize( t1X ) - localNormal;
+					t1Y = normalize( t1Y ) - localNormal;
+				}
+				const float t1Kernel = min( 2.0 * 0.15915494 * ( dot( t1X, t1X ) + dot( t1Y, t1Y ) ), 0.18 );
+				const float xSpecAdd = min( t1Kernel + NormalVarianceKernel( bumpMap.x ), 0.18 );
 
-				// the light loop's LL_SURFACE, forward.ps.hlsl's lines
-				float3 llNormal = llLocalNormal;
-				llNormal.xy *= lerp( 0.8, 1.2, llGrazing );
-				s.nPlain = normalize( llNormal );
-				llNormal = llLocalNormal;
-				llNormal.xy *= lerp( 0.8, 1.0, llGrazing );
-				s.nShadowed = normalize( llNormal );
+				// the light loop's LL_SURFACE, forward.ps.hlsl's lines: the _def rows' flat contrast ( r_normalContrastScale 0, the
+				// owner's defaults of 2026-12-05 ), one normal for both bodies
+				s.nPlain = normalize( llLocalNormal );
+				s.nShadowed = s.nPlain;
 				s.vdotNPlain = clamp( dot( s.viewTS, s.nPlain ), 0.0, 1.0 );
 				s.vdotNShadowed = clamp( dot( s.viewTS, s.nShadowed ), 0.0, 1.0 );
 #if USE_PBR
@@ -325,7 +338,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				float llRoughness;
 				s.diffuseColor = diffuseMap;
 				s.diffuseNoSpecular = diffuseMap;
-				PBRFromSpecmap( specMapSRGB.rgb, s.specularColor, llRoughness );
+				PBRFromSpecmap( specMapSRGB.rgb, s.specularColor, llRoughness, 0.3 );		// the _def rows' metal ramp: r_legacyMetalRamp's default
 				llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
 #endif
 				s.rr = llRoughness * llRoughness;

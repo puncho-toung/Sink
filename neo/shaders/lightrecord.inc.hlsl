@@ -261,6 +261,10 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			N_lit = normalize( lerp( n, float3( 0.0, 0.0, 1.0 ), blend ) );
 		}
 		ldotN = saturate( dot( N_lit, lightVector ) );
+#elif MS_DEF
+		// the _def rows ( and the light-grid bake by rays, compiled as them ): r_horizonBendStrength 0 by the owner's defaults of
+		// 2026-12-05, no bend ( the _ext arm's test fails at 0 )
+		ldotN = saturate( dot( n, lightVector ) );
 #else
 		const float horizonBlendStrength = 2.5;
 		const float horizonBlendOffset = 0.15;

@@ -84,9 +84,12 @@ idCVar r_useValidationLayers( "r_useValidationLayers", "1", CVAR_INTEGER | CVAR_
 // RB: disabled 16x MSAA
 // ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); the owner's list: 1 SSAA, 2 TAA. A config saved
 // with 2 keeps TAA, one saved with SMAA ( 1 ) runs SSAA ----
-// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: 3 "Yes" is MSAA + TAA ( until now SSAA + TAA ), the default, at
+// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: 3 "Yes" is MSAA + TAA ( until now SSAA + TAA ), the default until 2026-12-05, at
 // r_msaa 4 ( the owner's "4x (over the bound)" ); 4 is MSAA alone. A config saved with 3 now runs MSAA + TAA ----
-idCVar r_antiAliasing( "r_antiAliasing", "3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( MSAA + TAA, r_msaa )\n 4 = MSAA ( alone, r_msaa )", 0, ANTI_ALIASING_MSAA );
+// the owner's defaults of 2026-12-05 ( his graphics settings as the defaults ): MSAA alone ( 4 ), always v-sync ( 2 ), borderless
+// full screen ( -2 ); with r_bloomGlow 0.35 and the shading set's r_specularAA 1, r_legacyMetalRamp 0.3, r_normalContrastScale 0,
+// r_horizonBendStrength 0, r_horizonBendOffset 0 ( the _def rows hold them )
+idCVar r_antiAliasing( "r_antiAliasing", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( MSAA + TAA, r_msaa )\n 4 = MSAA ( alone, r_msaa; the default )", 0, ANTI_ALIASING_MSAA );
 idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "supersampling's factor an axis, 1 to 2 in quarters ( the System Options panel's 2x is 1.5, its 4x 2 ): the scene is drawn at this times the window's size and shrunk before the tonemap. Acts at r_antiAliasing 1 only", 1.0f, 2.0f );
 idCVar r_supersampleMaxPixels( "r_supersampleMaxPixels", "34000000", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most render pixels supersampling draws; the factor is lowered a quarter at a time until the render size fits it and 16384 ( or the device's largest texture ) a side", 1, 1 << 28 );
 idCVar r_msaa( "r_msaa", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "MSAA's samples a pixel: 2, 4 or 8 ( the System Options panel's Samples ); 3 counts as 2, 5 to 7 as 4. Acts at r_antiAliasing 3 ( Yes: MSAA + TAA ) and 4 ( MSAA alone ); a count the graphics card cannot make falls back to its largest, said once on the console", 2, 8 );
@@ -97,7 +100,7 @@ idCVar r_vidMode( "r_vidMode", "0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER,
 idCVar r_displayRefresh( "r_displayRefresh", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NOCHEAT, "optional display refresh rate option for vid mode", 0.0f, 240.0f );
 // SRS - redefined mode -2 to be borderless fullscreen, implemented borderless modes -2 and -1 for Windows and linux/macOS (SDL)
 // DG: add mode -2 for SDL, also defaulting to windowed mode, as that causes less trouble on linux
-idCVar r_fullscreen( "r_fullscreen", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "-2 = borderless fullscreen, -1 = borderless window, 0 = windowed, 1 = full screen on monitor 1, 2 = full screen on monitor 2, etc" );
+idCVar r_fullscreen( "r_fullscreen", "-2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "-2 = borderless fullscreen, -1 = borderless window, 0 = windowed, 1 = full screen on monitor 1, 2 = full screen on monitor 2, etc" );
 // DG end
 idCVar r_customWidth( "r_customWidth", "1280", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "custom screen width. set r_vidMode to -1 to activate" );
 idCVar r_customHeight( "r_customHeight", "720", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "custom screen height. set r_vidMode to -1 to activate" );
@@ -148,7 +151,7 @@ idCVar r_cameraRelative( "r_cameraRelative", "1", CVAR_RENDERER | CVAR_INTEGER |
 // reports the compile-time switch only: set/+set can override a ROM cvar, so nothing may test it ( test ID_REVERSED_Z )
 idCVar r_reversedZ( "r_reversedZ", ID_REVERSED_Z ? "1" : "0", CVAR_RENDERER | CVAR_ROM | CVAR_NEW, "reports whether this build uses reversed-Z (compile-time)" );
 
-idCVar r_swapInterval( "r_swapInterval", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "0 = tear, 1 = swap-tear where available, 2 = always v-sync" );
+idCVar r_swapInterval( "r_swapInterval", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "0 = tear, 1 = swap-tear where available, 2 = always v-sync" );
 
 idCVar r_gamma( "r_gamma", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "changes gamma tables", 0.5f, 3.0f );
 idCVar r_brightness( "r_brightness", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "changes gamma tables", 0.5f, 2.0f );
@@ -350,11 +353,11 @@ idCVar r_diffuseChanRetro( "r_diffuseChanRetro", "1", CVAR_RENDERER | CVAR_FLOAT
 idCVar r_diffuseBurleyRenorm( "r_diffuseBurleyRenorm", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Burley diffuse: 0 = Disney 2012, 1 = Frostbite energy-renormalised" );
 // ---- END MS ----
 // ---- MS ( S-b2 BUMP ) ----
-idCVar r_normalContrastScale( "r_normalContrastScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "scales view-dependent bump contrast distance from 1 ( 0 = flat 1, 1 = today, 2 = doubled )", 0.0f, 2.0f );
+idCVar r_normalContrastScale( "r_normalContrastScale", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "scales view-dependent bump contrast distance from 1 ( 0 = flat 1, the default since 2026-12-05; 1 = the contrast before, 2 = doubled )", 0.0f, 2.0f );
 // ---- END MS ----
 // ---- MS ( S-b2 BEND ) ----
-idCVar r_horizonBendStrength( "r_horizonBendStrength", "2.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal strength on shadow-mapped lights ( 0 = off, 2.5 = today )", 0.0f, 5.0f );
-idCVar r_horizonBendOffset( "r_horizonBendOffset", "0.15", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal N.L threshold on shadow-mapped lights ( 0.15 = today )", 0.0f, 0.5f );
+idCVar r_horizonBendStrength( "r_horizonBendStrength", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal strength on shadow-mapped lights ( 0 = off, the default since 2026-12-05; 2.5 = the bend before )", 0.0f, 5.0f );
+idCVar r_horizonBendOffset( "r_horizonBendOffset", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal N.L threshold on shadow-mapped lights ( 0 by default since 2026-12-05, with the strength 0; 0.15 = the bend before )", 0.0f, 0.5f );
 // ---- END MS ----
 // ---- MS ( S2 ) ----
 idCVar r_lightFacingGate( "r_lightFacingGate", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S2: fade direct diffuse and specular out within 7 deg past geometric terminator ( N_geo.L < 0 )" );
@@ -363,10 +366,10 @@ idCVar r_lightFacingGate( "r_lightFacingGate", "1", CVAR_RENDERER | CVAR_BOOL | 
 idCVar r_diffuseSpecularShare( "r_diffuseSpecularShare", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S3: direct PBR diffuse yields to highlight by ( 1 - F ) for Lambert, Oren-Nayar and Minnaert" );
 // ---- END MS ----
 // ---- MS ( S4 ) ----
-idCVar r_legacyMetalRamp( "r_legacyMetalRamp", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "S4: Doom 3 specular-map metal threshold smoothstep half-width ( 0 = hard step, up to 0.3 )", 0.0f, 0.3f );
+idCVar r_legacyMetalRamp( "r_legacyMetalRamp", "0.3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "S4: Doom 3 specular-map metal threshold smoothstep half-width ( 0 = hard step, up to 0.3, the default since 2026-12-05 )", 0.0f, 0.3f );
 // ---- END MS ----
 // ---- MS ( T1 ) ----
-idCVar r_specularAA( "r_specularAA", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "T1: isotropic shading-normal specular antialiasing ( Tokuyoshi NDF filter )" );
+idCVar r_specularAA( "r_specularAA", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "T1: isotropic shading-normal specular antialiasing ( Tokuyoshi NDF filter; on by default since 2026-12-05 )" );
 idCVar r_specularAAStrength( "r_specularAAStrength", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "T1's strength: scales the filter's screen-space variance ( 1 = Tokuyoshi's 1 / 2pi ); higher calms bumpy highlights' sparkle further, spreading fine glints into a sheen of about the same average brightness", 0.25f, 2.0f );
 // ---- END MS ----
 // ---- MS ( A2 ) ----

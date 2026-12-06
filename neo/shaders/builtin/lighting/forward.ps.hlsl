@@ -385,7 +385,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
 	const float vdContrastMax = 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w;
-#else
+#elif !MS_DEF
     const float vdContrastMin = 0.8;
     const float vdContrastMax = 1.2;
 #endif
@@ -393,12 +393,17 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	const float vdContrastMin = 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w;
 	const float vdContrastMax = 1.0 + ( 1.4 - 1.0 ) * pc.rpShading.w;
-#else
+#elif !MS_DEF
     const float vdContrastMin = 1.0;
     const float vdContrastMax = 1.4;
 #endif
 #endif
 	// ---- END MS ----
+#if MS_DEF
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1. What is left of the
+	// block below is its last normalize, kept so the defaults draw what the _ext arm draws at 0
+	localNormal = normalize( localNormal );
+#else
 	{
 		
         float3 globalNormalPre;
@@ -413,6 +418,7 @@ void main( PS_IN fragment, out PS_OUT result )
         localNormal.xy *= contrast;
         localNormal = normalize(localNormal);
     }
+#endif
 
     float3 globalNormal;
     globalNormal.x = dot3(localNormal, fragment.texcoord4);
@@ -453,11 +459,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 #elif MS_DEF
-	// the _def rows ( 2026-12-01 ): Distant Bump Roughness on by ruling, round ( the _ext arm's bit 16, bit 32 off ), T1 off
-	// ( its kernel 0 ): the same widening for the ambient terms and the light loop, with no switch read
-	float xSpecAdd = 0.0;
+	// the _def rows: Distant Bump Roughness on, round ( the _ext arm's bit 16, bit 32 off; 2026-12-01 ), and T1 on ( bit 8,
+	// the owner's defaults of 2026-12-05; its strength in the lane the _ext arm reads, from the normal before the contrast as
+	// there ): the same widening for the ambient terms and the light loop, with no switch read
+	float xSpecAdd = SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w );
 #if !defined(USE_NORMAL_FMT_RGB8)
-	xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );
+	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
 #endif
 	// ---- END MS / TRACK J ----
@@ -544,7 +551,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float roughness;
 
 	// ---- MS ( S4 ) ----
-#if MS_LIVE
+#if MS_LIVE || MS_DEF
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
 #else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
@@ -1011,6 +1018,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float llGrazing = 1.0 - saturate( llSurface.viewTS.z );
 	float3 llNormal = llLocalNormal;
 	// ---- MS ( S-b2 BUMP ) ----
+#if MS_DEF
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1 on both bodies: one
+	// normal, normalised as the _ext arm normalises its two at 0
+	llSurface.nPlain = normalize( llNormal );
+	llSurface.nShadowed = llSurface.nPlain;
+#else
 #if MS_LIVE
 	llNormal.xy *= lerp( 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w, 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w, llGrazing );
 #else
@@ -1023,8 +1036,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	llNormal.xy *= lerp( 0.8, 1.0, llGrazing );
 #endif
-	// ---- END MS ----
 	llSurface.nShadowed = normalize( llNormal );
+#endif
+	// ---- END MS ----
 	llSurface.vdotNPlain = clamp( dot( llSurface.viewTS, llSurface.nPlain ), 0.0, 1.0 );
 	llSurface.vdotNShadowed = clamp( dot( llSurface.viewTS, llSurface.nShadowed ), 0.0, 1.0 );
 	// the interaction shaders' material ( their roughness is not the ambient term's under USE_PBR )
@@ -1051,7 +1065,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.diffuseColor = diffuseMap;
 	llSurface.diffuseNoSpecular = diffuseMap;
 	// ---- MS ( S4 ) ----
-#if MS_LIVE
+#if MS_LIVE || MS_DEF
 	PBRFromSpecmap( specMapSRGB.rgb, llSurface.specularColor, llRoughness, pc.rpShadingTune.z );
 #else
 	PBRFromSpecmap( specMapSRGB.rgb, llSurface.specularColor, llRoughness );

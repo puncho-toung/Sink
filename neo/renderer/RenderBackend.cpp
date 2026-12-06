@@ -364,6 +364,15 @@ static const float negOne[4] = { -1, -1, -1, -1 };
 // latched once per view in DrawViewInternal, so a mid-frame cvar flip never mixes _ext bindings with rpShading.z bit 4
 static bool shadingAnisoView = false;
 // ---- END MS ----
+// ---- TRACK K ( the owner's defaults, 2026-12-05 ): which lit program set a frame takes, for shadingSetInfo. The set the last
+// main 3D view latched ( 0 plain, 1 _ext, 2 _def, -1 none yet ) and that view's lit draws by the set they bound ( an
+// anisotropic material, a lamp's legacy draw or a reflection-tagged one take _ext in any view ) ----
+static int shadingSetLastMain = -1;
+static int shadingSetDraws[3] = { 0, 0, 0 };			// the view being drawn ( counted since its latch )
+static int shadingSetDrawsLastMain[3] = { 0, 0, 0 };
+static int shadingSetView = -1;							// the set the view being drawn latched
+static bool shadingSetViewMain = false;
+// ---- TRACK K end ----
 
 /*
 ================
@@ -2228,12 +2237,18 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin ) )	// TRACK K ( WP-K5 ): ssrTwin
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
+		shadingSetDraws[1]++;		// TRACK K ( the owner's defaults ): shadingSetInfo
 	}
 	else if( ( useIBL || setInteractionShader ) && shadingDefView )
 	{
 		// the ruled defaults ( 2026-11-30, J12 since 2026-12-01 ): the _def row, which holds no other option's code. The
 		// ambient programs have theirs too since J12 ( its round widening ); interactionAmbient has none and keeps its row
 		renderProgManager.BindShader_ShadingDefTwin();
+		shadingSetDraws[2]++;		// TRACK K ( the owner's defaults ): shadingSetInfo
+	}
+	else if( useIBL || setInteractionShader )
+	{
+		shadingSetDraws[0]++;		// TRACK K ( the owner's defaults ): shadingSetInfo, a plain row
 	}
 	// ---- END MS ----
 	// ---- TRACK K ( WP-K5 ): the _ext row's SSR twin, which reads the resolved reflections ( t26 ) ----
@@ -8758,25 +8773,47 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		}
 		// ---- END MS ----
 
-		// The three sets ( 2026-11-30, the Fable consult B; J12 added 2026-12-01 ). The ruled defaults are: S2 and S3 on,
-		// Distant Bump Roughness ( J12 ) on and round ( its stretched mode J12b off ), T1 off, the Lambert diffuse model, bump
-		// contrast 1, horizon bend 2.5 at 0.15, no metal ramp.
-		// - exactly the ruled defaults: the _def rows ( the on options as constants, no other option's code or registers );
-		// - S2, S3 and J12 off, everything else as ruled: today's plain rows;
+		// The three sets ( 2026-11-30, the Fable consult B; J12 added 2026-12-01; the owner's defaults 2026-12-05 ). The defaults
+		// are: S2 and S3 on, Distant Bump Roughness ( J12 ) on and round ( its stretched mode J12b off ), the Lambert diffuse model,
+		// and since 2026-12-05 the owner's settings ( "Update the defaults to use all of my current graphics settings as the default
+		// settings" ): T1 on, the metal ramp on ( 0.3 ), no bump contrast ( 0 ), no horizon bend ( strength 0 ).
+		// - the defaults: the _def rows ( the on options as constants, no other option's code or registers ). A switch decides
+		//   the set; the values the _ext twins read from a lane ride in the same lane: T1's strength ( rpShadingTune.w ), the
+		//   ramp's width ( .z, held at the default 0.3 here ). The bend's offset does nothing at strength 0 in any set;
+		// - S2, S3 and J12 off, everything else as the plain rows hold it ( the code before the options: T1 off, no ramp, bump
+		//   contrast 1, horizon bend 2.5 at 0.15 ): the plain rows;
 		// - any other state ( the stretched mode among them ), or r_shadingExtForce: the _ext twins with every option live.
 		// Bit 4 ( A2 ) is per draw, not per view: an anisotropic material's draw takes _ext in DrawSingleInteraction
-		const bool othersAsRuled = ( diffuseModel == 0 )
+		const bool othersAsDefault = ( diffuseModel == 0 )
+			&& ( contrastScale <= 0.0f )
+			&& ( bendStrength <= 0.0f )
+			&& ( ( switchBits & 8 ) != 0 )
+			&& ( idMath::Fabs( metalRamp - 0.3f ) <= 1e-5f );
+		const bool othersAsPlain = ( diffuseModel == 0 )
 			&& ( idMath::Fabs( contrastScale - 1.0f ) <= 1e-5f )
 			&& ( idMath::Fabs( bendStrength - 2.5f ) <= 1e-5f )
 			&& ( idMath::Fabs( bendOffset - 0.15f ) <= 1e-5f )
 			&& ( ( switchBits & 8 ) == 0 )
 			&& ( metalRamp <= 0.0f );
 		const int ruledBits = 1 | 2 | 16 | 32;			// S2, S3, J12, J12b
-		const int ruledOnBits = 1 | 2 | 16;				// the ruled defaults: S2, S3 and J12 on, J12b off
-		const bool atRuledDefaults = othersAsRuled && ( switchBits & ruledBits ) == ruledOnBits;
-		const bool atToday = othersAsRuled && ( switchBits & ruledBits ) == 0;
+		const int ruledOnBits = 1 | 2 | 16;				// the defaults: S2, S3 and J12 on, J12b off
+		const bool atRuledDefaults = othersAsDefault && ( switchBits & ruledBits ) == ruledOnBits;
+		const bool atToday = othersAsPlain && ( switchBits & ruledBits ) == 0;
 		shadingDefView = !r_shadingExtForce.GetBool() && atRuledDefaults;
 		shadingExtView = r_shadingExtForce.GetBool() || !( atRuledDefaults || atToday );
+		// ---- TRACK K ( the owner's defaults, 2026-12-05 ): shadingSetInfo's record of the last main 3D view ----
+		// the view before this one is complete: kept when it was a main view
+		if( shadingSetViewMain )
+		{
+			shadingSetLastMain = shadingSetView;
+			shadingSetDrawsLastMain[0] = shadingSetDraws[0];
+			shadingSetDrawsLastMain[1] = shadingSetDraws[1];
+			shadingSetDrawsLastMain[2] = shadingSetDraws[2];
+		}
+		shadingSetDraws[0] = shadingSetDraws[1] = shadingSetDraws[2] = 0;
+		shadingSetView = shadingExtView ? 1 : ( shadingDefView ? 2 : 0 );
+		shadingSetViewMain = _viewDef->isMainView;
+		// ---- TRACK K end ----
 
 		const float shading[4] = { ( float )diffuseModel, modelValue, ( float )switchBits, contrastScale };
 		// w: T1's filter variance, Tokuyoshi's 1 / ( 2 pi ) times r_specularAAStrength ( 2026-11-30 ); S2's steepness, which held
@@ -10307,3 +10344,14 @@ void idRenderBackend::CRTPostProcess()
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock();
 }
+
+// ---- TRACK K ( the owner's defaults, 2026-12-05 ): which lit program set a frame takes ----
+CONSOLE_COMMAND( shadingSetInfo, "prints the lit program set the last main 3D view took ( _def at the defaults, plain, or the _ext twins with every shading option live ) and its lit draws by the set they bound", NULL )
+{
+	static const char* const names[3] = { "plain", "_ext", "_def" };
+	common->Printf( "shadingSetInfo: lastMainView %s draws plain %d ext %d def %d; r_shadingExtForce %d r_specularAA %d r_legacyMetalRamp %g r_normalContrastScale %g r_horizonBendStrength %g r_horizonBendOffset %g\n",
+					( shadingSetLastMain >= 0 ) ? names[shadingSetLastMain] : "none", shadingSetDrawsLastMain[0], shadingSetDrawsLastMain[1], shadingSetDrawsLastMain[2],
+					r_shadingExtForce.GetInteger(), r_specularAA.GetInteger(), r_legacyMetalRamp.GetFloat(), r_normalContrastScale.GetFloat(),
+					r_horizonBendStrength.GetFloat(), r_horizonBendOffset.GetFloat() );
+}
+// ---- TRACK K end ----
