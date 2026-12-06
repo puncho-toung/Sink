@@ -672,8 +672,12 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 		SetVertexParm( RENDERPARM_TEXGEN_0_T, viewDef->probePositionsRel[1].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_TEXGEN_0_Q, viewDef->probePositionsRel[2].ToFloatPtr() );
 
-		// specular cubemap blend weights
-		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, viewDef->radianceImageBlends.ToFloatPtr() );
+		// specular cubemap blend weights (.w carries Tokuyoshi T1 specular AA variance for blood SSR)
+		idVec4 bloodBlends = viewDef->radianceImageBlends;
+		bloodBlends.w = r_specularAA.GetBool()
+						? ( 0.15915494f * idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() ) )
+						: 0.0f;
+		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, bloodBlends.ToFloatPtr() );
 
 		// general SSR parms
 		idVec4 ssrParms;
@@ -5915,8 +5919,11 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 		uint64 surfGLState = surf->extraGLState | cullMode;
 
 		// TRACK K ( review K-b, stage 2, 4 ): this surface's stages bind the portal sky's own capture for _currentRender
-		// ( SetCurrentImage ); cleared after the loop
-		portalSkyStage = ( shader->GetSort() == SS_PORTAL_SKY );
+		// ( SetCurrentImage ); cleared after the loop. Only 3D opaque portal-sky surfaces qualify: Doom 3 BFG 2D fullscreen
+		// FX ( grabber warp, berserk bloodorb, blendBack, etc. ) also specify `sort portalSky` + `translucent` + `_currentRender`
+		// so Material::FinishSurfaces won't promote them above SS_POST_PROCESS; those must read the screen _currentRender
+		portalSkyStage = ( shader->GetSort() == SS_PORTAL_SKY ) && viewDef->viewEntitys != NULL && !viewDef->is2Dgui
+						 && !surf->space->isGuiSurface && shader->Coverage() != MC_TRANSLUCENT;
 
 		// set polygon offset if necessary
 
@@ -7368,10 +7375,9 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 	OPTICK_GPU_EVENT( "Render_SsrColor" );
 	renderLog.OpenMainBlock( MRB_SSR_COLOR );
 	renderLog.OpenBlock( "Render_SsrColor" );
-	// TRACK K ( bloodcost ): a view that traces ( or dumps ) makes the whole chain; a view whose only reader is the blood
-	// stage makes level 0, the one level it reads, and leaves the rest owed to the next view that traces ( CompleteColor )
-	// r_ssrTestColorOwed ( a gate ): every view leaves them owed, so every view that traces makes them first
-	const bool wholeChain = ( ssrView && !r_ssrTestColorOwed.GetBool() ) || ssrPass->DumpArmed();
+	// TRACK K ( bloodcost ): build all colour levels when tracing SSR or when blood specular AA needs mips;
+	// r_ssrTestColorOwed still leaves levels 1-5 owed for CompleteColor testing
+	const bool wholeChain = ( ( ssrView || r_specularAA.GetBool() ) && !r_ssrTestColorOwed.GetBool() ) || ssrPass->DumpArmed();
 	ssrPass->BuildColor( commandList, frame, ssrFrameIndex, wholeChain ? SSR_COLOR_LEVELS : 1 );
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( MRB_SSR_COLOR );
@@ -9205,6 +9211,11 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_STAGES );
 	}
+	if( ssrChainView && _viewDef->ssrBlood && r_useSSR.GetBool() && r_specularAA.GetBool() && r_ssrTestColorOwed.GetBool() && ssrPass != NULL )
+	{
+		ssrPass->CompleteColor( commandList );
+		ResetGraphicsStateCache();
+	}
 	int processed = 0;
 	const bool drawShaderPasses = !r_skipShaderPasses.GetBool();
 	float guiScreenOffset = 0.0f;
@@ -9504,7 +9515,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		{
 			toneMapPass->SimpleRender( commandList, parms, viewDef, shrunkFrame, globalFramebuffers.ldrFBO->GetApiObject() );
 		}
-		else if( R_UseTemporalAA() )
+		else if( taaResolvedThisView )
 		{
 			toneMapPass->SimpleRender( commandList, parms, viewDef, globalImages->taaResolvedImage->GetTextureHandle(), globalFramebuffers.ldrFBO->GetApiObject() );
 		}
@@ -9887,30 +9898,68 @@ void idRenderBackend::CopyRender( const void* data )
 	{
 		renderLog.OpenBlock( cmd->image->GetName() );
 
-		BlitParameters blitParms;
-		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-		nvrhi::IFramebuffer* framebuffer = globalFramebuffers.postProcFBO->GetApiObject();
-		if( cmd->image == globalImages->accumImage )
+		nvrhi::ITexture* srcTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+		if( srcTexture != NULL )
 		{
-			framebuffer = globalFramebuffers.accumFBO->GetApiObject();
-		}
-		// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's capture goes into its own picture ( R_PortalSkyCopy ), which
-		// a portal-sky stage binds for _currentRender; where it cannot be made, into _currentRender as before and the sky
-		// draws the last capture or black ----
-		if( idStr::Icmp( cmd->image->GetName(), "_portalSkyRender" ) == 0 )
-		{
-			Framebuffer* skyCopy = R_PortalSkyCopy();
-			if( skyCopy != NULL )
+			const nvrhi::TextureDesc& srcDesc = srcTexture->getDesc();
+			const float srcW = ( float )srcDesc.width;
+			const float srcH = ( float )srcDesc.height;
+
+			BlitParameters blitParms;
+			blitParms.sourceTexture = srcTexture;
+			nvrhi::IFramebuffer* framebuffer = NULL;
+			if( cmd->image == globalImages->accumImage )
 			{
-				framebuffer = skyCopy->GetApiObject();
-				portalSkyCaptured = true;
-				portalSkyValid = true;
+				framebuffer = globalFramebuffers.accumFBO->GetApiObject();
+			}
+			// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's capture goes into its own picture ( R_PortalSkyCopy ), which
+			// a portal-sky stage binds for _currentRender; where it cannot be made, into _currentRender as before and the sky
+			// draws the last capture or black ----
+			else if( idStr::Icmp( cmd->image->GetName(), "_portalSkyRender" ) == 0 )
+			{
+				Framebuffer* skyCopy = R_PortalSkyCopy();
+				if( skyCopy != NULL )
+				{
+					framebuffer = skyCopy->GetApiObject();
+					portalSkyCaptured = true;
+					portalSkyValid = true;
+				}
+				else
+				{
+					framebuffer = globalFramebuffers.postProcFBO->GetApiObject();
+				}
+				if( cmd->imageWidth != ( int )srcW || cmd->imageHeight != ( int )srcH )
+				{
+					blitParms.sourceBox = idVec4( ( float )cmd->x / srcW, ( float )cmd->y / srcH,
+												  ( float )cmd->imageWidth / srcW, ( float )cmd->imageHeight / srcH );
+				}
+			}
+			else if( cmd->image == globalImages->currentRenderImage || cmd->image == globalImages->originalCurrentRenderImage )
+			{
+				framebuffer = globalFramebuffers.postProcFBO->GetApiObject();
+			}
+			else
+			{
+				// remoteRenderMap / mirrorRenderMap / xrayRenderMap into its own render-target framebuffer,
+				// cropping the subview region inside _currentRenderLDR and flipping Y for Doom 3 camera materials
+				framebuffer = Framebuffer::CaptureTargetFBO( cmd->image, cmd->imageWidth, cmd->imageHeight );
+				if( framebuffer != NULL )
+				{
+					const float sx = ( float )cmd->x / srcW;
+					const float sy = ( float )cmd->y / srcH;
+					const float sw = ( float )cmd->imageWidth / srcW;
+					const float sh = ( float )cmd->imageHeight / srcH;
+					blitParms.sourceBox = idVec4( sx, sy + sh, sw, -sh );
+				}
+			}
+			// ---- TRACK K end ----
+			if( framebuffer != NULL )
+			{
+				blitParms.targetFramebuffer = framebuffer;
+				blitParms.targetViewport = nvrhi::Viewport( ( float )cmd->imageWidth, ( float )cmd->imageHeight );
+				commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 			}
 		}
-		// ---- TRACK K end ----
-		blitParms.targetFramebuffer = framebuffer;
-		blitParms.targetViewport = nvrhi::Viewport( cmd->imageWidth, cmd->imageHeight );
-		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 
 		cmd->image->CopyFramebuffer( cmd->x, cmd->y, cmd->imageWidth, cmd->imageHeight );
 
@@ -9919,13 +9968,12 @@ void idRenderBackend::CopyRender( const void* data )
 
 	if( cmd->clearColorAfterCopy )
 	{
-		nvrhi::IFramebuffer* framebuffer = globalFramebuffers.postProcFBO->GetApiObject();
-		if( cmd->image == globalImages->accumImage )
-		{
-			framebuffer = globalFramebuffers.accumFBO->GetApiObject();
-		}
-		nvrhi::utils::ClearColorAttachment( commandList, framebuffer, 0, nvrhi::Color( 0.f ) );
+		nvrhi::IFramebuffer* clearFB = ( cmd->image == globalImages->accumImage )
+										   ? globalFramebuffers.accumFBO->GetApiObject()
+										   : globalFramebuffers.ldrFBO->GetApiObject();
+		nvrhi::utils::ClearColorAttachment( commandList, clearFB, 0, nvrhi::Color( 0.f ) );
 	}
+	ResetGraphicsStateCache();
 
 	renderLog.CloseBlock();
 }

@@ -316,8 +316,91 @@ Framebuffer* R_PortalSkyCopy()
 }
 // ---- TRACK K end ----
 
+// ---- Package 1 (Item 5): dynamic capture target cache for CopyRender (remoteRenderMap, mirrorRenderMap, xrayRenderMap) ----
+struct captureTargetEntry_t
+{
+	idImage*					image;
+	nvrhi::ITexture*			texture;
+	nvrhi::FramebufferHandle	fb;
+};
+
+static idList< captureTargetEntry_t > captureTargetCache;
+
+static void R_CaptureTargetsFree()
+{
+	captureTargetCache.Clear();
+}
+
+nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, int height )
+{
+	if( image == NULL || width < 1 || height < 1 )
+	{
+		return NULL;
+	}
+
+	nvrhi::ITexture* tex = image->GetTextureHandle().Get();
+	bool valid = ( tex != NULL );
+	if( valid )
+	{
+		const nvrhi::TextureDesc& desc = tex->getDesc();
+		valid = desc.isRenderTarget
+				&& ( int )desc.width == width
+				&& ( int )desc.height == height
+				&& desc.mipLevels == 1
+				&& desc.sampleCount == 1
+				&& desc.format == nvrhi::Format::RGBA8_UNORM;
+	}
+
+	if( !valid )
+	{
+		R_ForgetBoundImage( image );
+		for( int i = captureTargetCache.Num() - 1; i >= 0; i-- )
+		{
+			if( captureTargetCache[i].image == image )
+			{
+				captureTargetCache.RemoveIndex( i );
+			}
+		}
+		image->PurgeImage();
+		image->DeferredPurgeImage();
+		image->opts.format = FMT_NONE;
+		image->opts.colorFormat = CFM_DEFAULT;
+		image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true, false, 1 );
+		backEnd.ResetGraphicsStateCache();
+		tex = image->GetTextureHandle().Get();
+		if( tex == NULL )
+		{
+			return NULL;
+		}
+	}
+
+	for( int i = 0; i < captureTargetCache.Num(); i++ )
+	{
+		if( captureTargetCache[i].image == image )
+		{
+			if( captureTargetCache[i].texture == tex && captureTargetCache[i].fb )
+			{
+				return captureTargetCache[i].fb.Get();
+			}
+			captureTargetCache[i].texture = tex;
+			captureTargetCache[i].fb = deviceManager->GetDevice()->createFramebuffer(
+				nvrhi::FramebufferDesc().addColorAttachment( tex ) );
+			return captureTargetCache[i].fb.Get();
+		}
+	}
+
+	captureTargetEntry_t entry;
+	entry.image = image;
+	entry.texture = tex;
+	entry.fb = deviceManager->GetDevice()->createFramebuffer(
+		nvrhi::FramebufferDesc().addColorAttachment( tex ) );
+	captureTargetCache.Append( entry );
+	return entry.fb.Get();
+}
+
 void Framebuffer::Shutdown()
 {
+	R_CaptureTargetsFree();
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
 	// ---- TRACK J ( WP-J17 ): MSAA's targets; the count decided again when they are made next ----
@@ -335,6 +418,7 @@ void Framebuffer::Shutdown()
 void Framebuffer::ResizeFramebuffers( bool reloadImages )
 {
 	backEnd.ClearCaches();
+	R_CaptureTargetsFree();
 
 	// RB: FIXME I think allocating new Framebuffers lead to a memory leak
 	framebuffers.DeleteContents( true );
@@ -521,6 +605,7 @@ void Framebuffer::ReloadImages()
 	globalImages->accumImage->Reload( false, backEnd.commandList );
 	backEnd.commandList->close();
 	deviceManager->GetDevice()->executeCommandList( backEnd.commandList );
+	R_CaptureTargetsFree();
 }
 
 void Framebuffer::Bind()

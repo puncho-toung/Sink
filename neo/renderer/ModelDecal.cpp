@@ -162,6 +162,53 @@ void idRenderModelDecal::CreateDecalFromWinding( const idWinding& w, const idMat
 
 	int firstVert = decal.numVerts;
 
+	idVec3 normal( 0.0f, 0.0f, 1.0f );
+	if( w.GetNumPoints() >= 3 )
+	{
+		idVec3 areaNormal( 0.0f, 0.0f, 0.0f );
+		for( int i = 2; i < w.GetNumPoints(); i++ )
+		{
+			areaNormal += ( w[i].ToVec3() - w[0].ToVec3() ).Cross( w[i - 1].ToVec3() - w[0].ToVec3() );
+		}
+		if( areaNormal.LengthSqr() >= 1e-12f )
+		{
+			areaNormal.Normalize();
+			normal = areaNormal;
+		}
+	}
+
+	idVec3 tangent;
+	idVec3 bitangent;
+	normal.NormalVectors( tangent, bitangent );
+	float biTangentSign = ( ( normal.Cross( tangent ) * bitangent ) < 0.0f ) ? -1.0f : 1.0f;
+
+	for( int i = 2; i < w.GetNumPoints(); i++ )
+	{
+		const idVec3 d0 = w[i - 1].ToVec3() - w[0].ToVec3();
+		const idVec3 d1 = w[i].ToVec3() - w[0].ToVec3();
+		const float ds0 = w[i - 1].s - w[0].s;
+		const float dt0 = w[i - 1].t - w[0].t;
+		const float ds1 = w[i].s - w[0].s;
+		const float dt1 = w[i].t - w[0].t;
+		const float area = ds0 * dt1 - dt0 * ds1;
+		if( idMath::Fabs( area ) > 1e-20f )
+		{
+			const float inva = ( area < 0.0f ) ? -1.0f : 1.0f;
+			idVec3 t = ( d0 * dt1 - d1 * dt0 ) * inva;
+			idVec3 b = ( d1 * ds0 - d0 * ds1 ) * inva;
+			t -= normal * ( t * normal );
+			b -= normal * ( b * normal );
+			if( t.LengthSqr() > 1e-12f && b.LengthSqr() > 1e-12f )
+			{
+				t.Normalize();
+				b.Normalize();
+				tangent = t;
+				biTangentSign = ( ( normal.Cross( tangent ) * b ) < 0.0f ) ? -1.0f : 1.0f;
+				break;
+			}
+		}
+	}
+
 	// create the vertices
 	for( int i = 0; i < w.GetNumPoints(); i++ )
 	{
@@ -174,6 +221,9 @@ void idRenderModelDecal::CreateDecalFromWinding( const idWinding& w, const idMat
 		decal.verts[decal.numVerts].Clear();
 		decal.verts[decal.numVerts].xyz = w[i].ToVec3();
 		decal.verts[decal.numVerts].SetTexCoord( w[i].s, w[i].t );
+		decal.verts[decal.numVerts].SetNormal( normal );
+		decal.verts[decal.numVerts].SetTangent( tangent );
+		decal.verts[decal.numVerts].SetBiTangentSign( biTangentSign );
 		decal.numVerts++;
 	}
 
