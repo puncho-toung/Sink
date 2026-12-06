@@ -534,7 +534,7 @@ float2 GetSampleVector( float3 reflectionVector )
 
 // ---- TRACK K ( bloodcost, C3 ): the probe's colour along the world mirror direction, the parallax box correction by the
 // portal area's bounds where the view uses a local cube map; main's own code before, moved here unchanged ----
-float3 ProbeRadiance( float3 globalPosition, float3 reflectionVector )
+float3 ProbeRadiance( float3 globalPosition, float3 reflectionVector, float mip )
 {
 	// TRACK K ( WP-K6 ): directions into the cube maps ( defect 12 ), not octahedral coordinates
 	float3 probeDir = reflectionVector;
@@ -573,7 +573,6 @@ float3 ProbeRadiance( float3 globalPosition, float3 reflectionVector )
 	}
 #endif
 
-	const float mip = 0;
 	float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.x;
 	radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.y;
 	radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, probeDir, mip ).rgb * pc.rpLocalLightOrigin.z;
@@ -712,7 +711,25 @@ void main( PS_IN fragment, out PS_OUT result )
 						   geoNormalWS );		// review K-b, stage 2, 1
 	}
 
-	float3 radiance = ProbeRadiance( globalPosition, mirrorWS );		// TRACK K ( bloodcost, C3 )
+	// Specular AA (Tokuyoshi T1 normal variance + reflection divergence): computed post-march in uniform
+	// control flow so bloodRoughness/reflSpread are not held live across the SSR ray-march loop.
+	const float specAASigma2 = pc.rpLocalLightOrigin.w;
+	float bloodRoughness = 0.0;
+	float reflSpread = 0.0;
+	if( specAASigma2 > 0.0 )
+	{
+		const float3 gnDx = ddx( globalNormal );
+		const float3 gnDy = ddy( globalNormal );
+		const float specAAKernel = min( 2.0 * specAASigma2 * ( dot( gnDx, gnDx ) + dot( gnDy, gnDy ) ), 0.18 );
+		const float3 rDx = ddx( mirrorWS );
+		const float3 rDy = ddy( mirrorWS );
+		reflSpread = sqrt( max( dot( rDx, rDx ) + dot( rDy, rDy ), 0.0 ) );
+		const float r0 = 0.04;
+		const float r0_4 = r0 * r0 * r0 * r0;
+		bloodRoughness = sqrt( sqrt( saturate( r0_4 + specAAKernel ) ) );
+	}
+
+	float3 radiance = ProbeRadiance( globalPosition, mirrorWS, clamp( bloodRoughness * 9.0, 0.0, 9.0 ) );		// TRACK K ( bloodcost, C3 )
 
 	// the hit pixel's own surface ( the ray's point can lie up to the thickness behind it ), not the sky
 	// review K-b ( Neon's K6 review, 2 ): a hit off the viewport or on the sky is no hit ( the test only skipped the
@@ -764,7 +781,17 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float awayFade = saturate( -rayDir.z * 10.0 );
 			const float weight = edge * edge * ( 3.0 - 2.0 * edge ) * distanceFade * frontFace * awayFade;
 
-			const float3 hitRadiance = t_ScreenColor.SampleLevel( s_LinearClamp, q * pc.rpJitterTexOffset.zw, 0 ).rgb;
+			float colorMip = 0.0;
+			if( specAASigma2 > 0.0 )
+			{
+				const float alpha = bloodRoughness * bloodRoughness;
+				const float tanHalf = alpha * sqrt( 0.41421356 / max( 1.0 - 1.41421356 * alpha * alpha, 0.05 ) );
+				const float tanLobe = max( tanHalf, 0.5 * reflSpread );
+				const float pixelsPerUnit = abs( pc.rpShadowMatrices[5].y );
+				const float radiusPixels = travel * tanLobe * pixelsPerUnit * ( chainSize.y * pc.rpWindowCoord.y ) / max( prevClip.w, 1e-3 );
+				colorMip = clamp( log2( max( 2.0 * radiusPixels, 1.0 ) ), 0.0, 5.0 );
+			}
+			const float3 hitRadiance = t_ScreenColor.SampleLevel( s_LinearClamp, q * pc.rpJitterTexOffset.zw, colorMip ).rgb;
 			// only finite, non-negative colour ( the chain is scrubbed; a positive test lets no NaN through )
 			if( weight > 0.0 && all( hitRadiance >= 0.0 ) && all( hitRadiance <= 65504.0 ) )
 			{
@@ -774,7 +801,18 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 	// ---- TRACK K end ----
 #else
-	float3 radiance = ProbeRadiance( globalPosition, mirrorWS );		// TRACK K ( bloodcost, C3 )
+	const float specAASigma2 = pc.rpLocalLightOrigin.w;
+	float bloodRoughness = 0.0;
+	if( specAASigma2 > 0.0 )
+	{
+		const float3 gnDx = ddx( globalNormal );
+		const float3 gnDy = ddy( globalNormal );
+		const float specAAKernel = min( 2.0 * specAASigma2 * ( dot( gnDx, gnDx ) + dot( gnDy, gnDy ) ), 0.18 );
+		const float r0 = 0.04;
+		const float r0_4 = r0 * r0 * r0 * r0;
+		bloodRoughness = sqrt( sqrt( saturate( r0_4 + specAAKernel ) ) );
+	}
+	float3 radiance = ProbeRadiance( globalPosition, mirrorWS, clamp( bloodRoughness * 9.0, 0.0, 9.0 ) );		// TRACK K ( bloodcost, C3 )
 #endif
 
 	// give it a red blood tint

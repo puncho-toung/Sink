@@ -3508,6 +3508,8 @@ void idRenderBackend::ClearCaches()
 	}
 	ssrBloodChain = NULL;
 	ssrBloodChainLast = NULL;
+	portalSkyCaptured = false;
+	portalSkyValid = false;
 	ResetGraphicsStateCache();
 	// ---- TRACK K end ----
 	ssBloomView = false;
