@@ -1281,11 +1281,39 @@ idCVar s_occlusionRays( "s_occlusionRays", "2", CVAR_SOUND | CVAR_INTEGER, "same
 idCVar s_occlusionRayRadius( "s_occlusionRayRadius", "48", CVAR_SOUND | CVAR_FLOAT, "side-ray radius in Doom units", 0.0f, 128.0f );
 idCVar s_occlusionWallScale( "s_occlusionWallScale", "1", CVAR_SOUND | CVAR_FLOAT, "scale of wall loss in dB before the route loss clamp", 0.0f, 2.0f );
 idCVar s_occlusionShowRays( "s_occlusionShowRays", "0", CVAR_SOUND | CVAR_INTEGER, "draw same-area wall rays and counted hits", 0, 1, idCmdSystem::ArgCompletion_Integer<0, 1> );
+//puncho - TE7g (TE7G-DESIGN 1): the func_static walls the bake recorded and play placed (BAK_STATICS) in the same-area wall rays;
+// 0 is build 175's model 0 alone. A bake without the record places none and plays as build 175 at either value. Not on the echoes
+idCVar s_acousticWallStatics( "s_acousticWallStatics", "1", CVAR_SOUND | CVAR_BOOL, "same-area wall rays also meet the func_static walls the bake recorded: 0 model 0 alone (build 175)" );
 
 static const float SND_WALL_NEAR = 16.0f;
 static const float SND_WALL_PULL = 2.0f;
 static const float SND_WALL_OWN = 8.0f;
 static const int SND_WALL_MAX_SEGMENTS = 4;
+static const int SND_WALL_MAX_TRACES = 8;	//puncho - TE7g (rule B): forward traces a ray at most; the 4 above count model 0's hits
+
+/*
+========================
+idSoundOcclusion::WallTrace
+
+TE7g (TE7G-DESIGN 1): every point trace of the wall rays, counted: model 0's against CONTENTS_SOLID (build 175's call), or
+with s_acousticWallStatics and a placed static the union of model 0 and the statics (SndStatics_Translation, the echoes'
+trace). Returns which answered: -1 model 0 (or nothing), else the placed static's index
+TE7g r1 (AXTE7G-P-3): trace.c is valid only when trace.fraction < 1; a miss carries an earlier call's contact (the collision
+manager's own work area), which no caller reads
+========================
+*/
+int idSoundOcclusion::WallTrace( trace_t& trace, const idVec3& start, const idVec3& end )
+{
+	wallCounts[2]++;
+	if( !wallStatics )
+	{
+		collisionModelManager->Translation( &trace, start, end, NULL, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
+		return -1;
+	}
+	const int model = SndStatics_Translation( trace, start, end, acoustics, ( wallGathered >= 0 ) ? wallGather : NULL, wallGathered );	//puncho - TE7g (step 4)
+	wallCounts[3] += ( model >= 0 ) ? 1 : 0;
+	return model;
+}
 
 /*
 ========================
@@ -1293,6 +1321,20 @@ idSoundOcclusion::TraceWallRay
 
 The reverse trace tests air between faces without the CM point-contents test.
 The advance crosses the actual plane, not CM's epsilon-backed stopping point.
+TE7g (TE7G-DESIGN 1): every trace is WallTrace's, so a placed static's face is crossed as a wall's, with its own material
+and no thickness. A run is the faces met from a crossing reached through air to the next; an inner hit of another model
+than the last hit's (a trim on a wall, the wall under it) raises the run's loss to its lossiest face per band (rule A).
+SND_WALL_MAX_SEGMENTS counts model 0's forward hits, SND_WALL_MAX_TRACES all of them (rule B). A sound inside the static
+the ray last entered through air (no model 0 face in that run, and no exit face from the ray's end back to its crossing)
+takes none of that run's loss, nor its hit (rule C). A ray no static answers runs build 175's traces exactly
+TE7g r1: a run's hit is counted at its first counting face, the raise's too (AXTE7G-O-1); rule C first traces that static
+alone from past its box back to the sound, and a sound it does not close round keeps the run (AXTE7G-O-2). Limits, carried:
+the step past a static's face (to 0.5 units) steps over a world face nearer behind it, as build 175 with a worldspawn patch on
+a wall (AXTE7G-O-3); a static's exit face inside a world brush proves air to a later hit in that brush, and a two-sided static
+sheet, air and a wall read as one run, the second as in build 175 (AXTE7G-O-4); any face of that static past the sound and
+facing away from the ear reads as closing round it, a far sheet or a closed part (a booth of one static with a one-sided front
+pane plays its sound open), and a solid of two statics, the sound's reached through the other flush on it, never takes rule C
+(AXTE7G-O-5)
 ========================
 */
 template< bool draw >
@@ -1311,12 +1353,21 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 	idVec3 previousCrossing = start;
 	idVec3 previousNormal = vec3_origin;
 	float previousDist = 0.0f;
-	for( int segment = 0; segment < SND_WALL_MAX_SEGMENTS; segment++ )
+	//puncho start - TE7g: the run entered last through air (the loss it added, its model, whether it counted a hit and met a
+	// model 0 face), the last forward hit's model, model 0's forward hits
+	float run[2] = { 0.0f, 0.0f };
+	int runModel = -1;
+	bool runHit = false;
+	bool runWorld = false;
+	int previousModel = -1;
+	int worldHits = 0;
+	for( int segment = 0; segment < SND_WALL_MAX_TRACES && worldHits < SND_WALL_MAX_SEGMENTS; segment++ )
 	{
 		trace_t forward;
-		collisionModelManager->Translation( &forward, from, end, NULL, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
-		wallCounts[2]++;
+		const int model = WallTrace( forward, from, end );
 		if( forward.fraction >= 1.0f ) { break; }
+		worldHits += ( model < 0 ) ? 1 : 0;
+		//puncho end
 		const contactInfo_t& contact = forward.c;
 		const float alongNormal = contact.normal * direction;
 		if( !SndWall_Finite( alongNormal ) || alongNormal >= 0.0f ) { return false; }
@@ -1332,15 +1383,27 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 			{
 				trace_t back;
 				// The step may have left the brush at an edge. Reach its previous crossing.
-				collisionModelManager->Translation( &back, forward.endpos, previousCrossing, NULL, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
-				wallCounts[2]++;
+				WallTrace( back, forward.endpos, previousCrossing );	//puncho - TE7g: a static's exit face too
 				// A two-sided face's reversed polygon is still the same plane, not air.
 				throughAir = back.fraction < 1.0f && !( back.c.normal.Compare( -previousNormal, 0.000001f ) &&
 					idMath::Fabs( back.c.dist + previousDist ) < 0.01f );
 			}
 		}
+		//puncho start - TE7g (rule A): a crossing through air starts a run; an inner hit of another model than the last hit's
+		// lies in it (no air between: a gap under the trace's back-off is no gap). Inner hits within one model stay dropped
+		if( throughAir )
+		{
+			run[0] = run[1] = 0.0f;
+			runModel = model;
+			runHit = false;
+			runWorld = false;
+		}
+		runWorld = runWorld || ( model < 0 );
+		const bool raise = !throughAir && model != previousModel;
+		previousModel = model;
+		//puncho end
 		int materialSource, preset;
-		if( throughAir && AcousticMaterialPasses( contact.material, materialSource, preset ) &&
+		if( ( throughAir || raise ) && AcousticMaterialPasses( contact.material, materialSource, preset ) &&	//puncho - TE7g: || raise
 			idMath::Fabs( contact.normal * source - contact.dist ) > SND_WALL_OWN )
 		{
 			acousticNumbers_t numbers;
@@ -1349,16 +1412,26 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 			{
 				return false;
 			}
-			sum[0] += surface[0];
-			sum[1] += surface[1];
-			if( draw )
+			//puncho - TE7g: the run's loss raised to its lossiest face per band; a crossing through air (run 0) adds its whole
+			for( int b = 0; b < 2; b++ )
 			{
-				renderWorld->DebugLine( hits == 0 ? colorGreen : colorRed, drawn, onPlane, 20 );
-				renderWorld->DebugLine( colorYellow, onPlane - idVec3( 3.0f, 0.0f, 0.0f ), onPlane + idVec3( 3.0f, 0.0f, 0.0f ), 20 );
-				renderWorld->DebugLine( colorYellow, onPlane - idVec3( 0.0f, 0.0f, 3.0f ), onPlane + idVec3( 0.0f, 0.0f, 3.0f ), 20 );
-				drawn = onPlane;
+				const float more = Max( 0.0f, surface[b] - run[b] );
+				sum[b] += more;
+				run[b] += more;
 			}
-			hits++;
+			if( !runHit )	//puncho - TE7g r1 (AXTE7G-O-1): the run's first counting face, a raise's too (was: through air only)
+			{
+				if( draw )
+				{
+					renderWorld->DebugLine( hits == 0 ? colorGreen : colorRed, drawn, onPlane, 20 );
+					const idVec4& mark = ( model >= 0 ) ? colorCyan : colorYellow;	//puncho - TE7g: a static's contact in cyan
+					renderWorld->DebugLine( mark, onPlane - idVec3( 3.0f, 0.0f, 0.0f ), onPlane + idVec3( 3.0f, 0.0f, 0.0f ), 20 );
+					renderWorld->DebugLine( mark, onPlane - idVec3( 0.0f, 0.0f, 3.0f ), onPlane + idVec3( 0.0f, 0.0f, 3.0f ), 20 );
+					drawn = onPlane;
+				}
+				hits++;
+				runHit = true;
+			}
 		}
 		// Inner polygons must not replace the hit whose outward face proves air.
 		// A hit reached through air is kept even when it adds no acoustic loss.
@@ -1373,6 +1446,42 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 		if( advance >= ( end - from ) * direction ) { break; }
 		from += advance * direction;
 	}
+	//puncho start - TE7g (rule C): the sound's own static (speakers sit inside brush machines); a world wall keeps today's rule,
+	// SND_WALL_OWN. A zero-length trace would be CM's point test
+	if( runModel >= 0 && !runWorld && ( run[0] > 0.0f || run[1] > 0.0f ) && !end.Compare( previousCrossing ) )
+	{
+		trace_t back;
+		WallTrace( back, end, previousCrossing );
+		//puncho start - TE7g r1 (AXTE7G-O-2): no exit face back to the crossing is a sound inside a closed static or one behind a
+		// one-sided sheet (a patch, brush sides with no .cm polygon). That static alone, traced from where the ray's line leaves its
+		// placed box grown 1 unit (at least 1 unit past the sound) back to the sound, shows a closed static's far face; a sheet
+		// before the sound shows none, and the run keeps its loss and hit. Counted as a static's trace
+		if( back.fraction >= 1.0f )
+		{
+			const sndPlacedStatic_t& own = acoustics->GetPlacedStatics()[runModel];
+			float leave = idMath::INFINITUM;
+			for( int k = 0; k < 3; k++ )
+			{
+				if( idMath::Fabs( direction[k] ) > 1e-6f )
+				{
+					const float side = ( direction[k] > 0.0f ) ? own.bounds[1][k] + 1.0f : own.bounds[0][k] - 1.0f;
+					leave = Min( leave, ( side - end[k] ) / direction[k] );
+				}
+			}
+			trace_t closed;
+			collisionModelManager->Translation( &closed, end + Max( leave, 1.0f ) * direction, end, NULL, mat3_identity, CONTENTS_SOLID, own.model, own.origin, own.axis );
+			wallCounts[2]++;
+			wallCounts[3]++;
+			if( closed.fraction < 1.0f )
+			{
+				sum[0] = Max( 0.0f, sum[0] - run[0] );
+				sum[1] = Max( 0.0f, sum[1] - run[1] );
+				hits -= runHit ? 1 : 0;
+			}
+		}
+		//puncho end
+	}
+	//puncho end
 	if( draw )
 	{
 		renderWorld->DebugLine( hits == 0 ? colorGreen : colorRed, drawn, end, 20 );
@@ -1414,7 +1523,10 @@ void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
 			wallScale = ( float )atof( s_occlusionWallScale.GetDefaultString() );
 		}
 		wallShow = s_occlusionShowRays.GetBool();
-		for( int i = 0; i < 3; i++ )
+		//puncho - TE7g: the reverb placed the statics before this update's BeginFrame, on this thread; none placed (a bake
+		// without BAK_STATICS, an unarmed reverb): build 175's calls
+		wallStatics = s_acousticWallStatics.GetBool() && acoustics->NumPlacedStatics() > 0;
+		for( int i = 0; i < 4; i++ )	//puncho - TE7g: 4
 		{
 			wallCounts[i] = 0;
 		}
@@ -1423,6 +1535,34 @@ void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
 	idVec3 direction = emitter.origin - world.listener.pos;
 	const float distance = direction.Normalize();
 	if( !SndWall_Finite( distance ) || distance <= SND_WALL_NEAR ) { return; }
+	//puncho start - TE7g (step 4): the placed statics whose box meets the box of this sound's rays, gathered once for its four:
+	// every trace below (the side rays' ends and their offset traces too) lies within the radius of the listener or the sound,
+	// and a static's own test grows a trace's box by a unit (a second unit spares the rounding). In placed order, so a tie
+	// keeps the static it kept; past SND_WALL_GATHER_MAX, all of them
+	wallGathered = -1;
+	if( wallStatics )
+	{
+		idBounds rays;
+		rays.Clear();
+		rays.AddPoint( world.listener.pos );
+		rays.AddPoint( emitter.origin );
+		rays.ExpandSelf( wallRadius + 2.0f );
+		const sndPlacedStatic_t* statics = acoustics->GetPlacedStatics();
+		int gathered = 0;
+		for( int s = 0, count = acoustics->NumPlacedStatics(); s < count && gathered <= SND_WALL_GATHER_MAX; s++ )
+		{
+			if( statics[s].bounds.IntersectsBounds( rays ) )
+			{
+				if( gathered < SND_WALL_GATHER_MAX )
+				{
+					wallGather[gathered] = s;
+				}
+				gathered++;
+			}
+		}
+		wallGathered = ( gathered <= SND_WALL_GATHER_MAX ) ? gathered : -1;
+	}
+	//puncho end
 	float loss[4][2] = {};
 	int hits;
 	wallCounts[0]++;
@@ -1446,8 +1586,7 @@ void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
 				for( int e = 0; e < 2; e++ )
 				{
 					trace_t offset;
-					collisionModelManager->Translation( &offset, ends[e], ends[e] + offsets[ray], NULL, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
-					wallCounts[2]++;
+					WallTrace( offset, ends[e], ends[e] + offsets[ray] );	//puncho - TE7g: so an end is not pushed through a static
 					idVec3 moved = offset.endpos - ends[e];
 					const float length = moved.Normalize();
 					ends[e] += Max( 0.0f, length - SND_WALL_PULL ) * moved;
@@ -1473,11 +1612,14 @@ void idSoundOcclusion::ListWallRays( const idSoundWorldLocal& world )
 	const idSoundOcclusion* wall = world.occlusion;
 	const bool read = wall != NULL && wall->wallUpdateUs != 0;
 	const bool current = read && wall->wallUpdateUs == world.smoothLastUpdateUs;
-	common->Printf( "wall rays %d radius %.6g scale %.6g%s emitters %d blocked %d traces %d\n",
+	//puncho - TE7g: and the traces a static answered (with rule C's closing traces into one, a miss too: AXTE7G-O-6), only with
+	// s_acousticWallStatics on and statics placed (as read)
+	common->Printf( "wall rays %d radius %.6g scale %.6g%s emitters %d blocked %d traces %d%s\n",
 		read ? wall->wallRays : s_occlusionRays.GetInteger(),
 		read ? wall->wallRadius : s_occlusionRayRadius.GetFloat(),
 		read ? wall->wallScale : s_occlusionWallScale.GetFloat(), read ? " (as read)" : " (not read)",
-		current ? wall->wallCounts[0] : 0, current ? wall->wallCounts[1] : 0, current ? wall->wallCounts[2] : 0 );
+		current ? wall->wallCounts[0] : 0, current ? wall->wallCounts[1] : 0, current ? wall->wallCounts[2] : 0,
+		( read && wall->wallStatics ) ? va( " statics %d", current ? wall->wallCounts[3] : 0 ) : "" );
 }
 #endif
 

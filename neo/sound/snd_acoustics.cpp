@@ -680,10 +680,11 @@ idSoundAcoustics::PlaceStatics
 TE7f (TE7F-DESIGN 1): once, from the reverb's first update with a collision map (it loads after the acoustics). Each
 `static brushes` record, in file order: its name looked up among the collision manager's models (GetNumModels,
 GetModelName, compared as the manager's own lookup, case-insensitive); found exactly once and unscaled, the model's
-box placed by the record's origin and axis (idBounds::FromTransformedBounds, as the map compiler placed its own) must lie
-within 1 unit of the record's box on all six faces, else the bake is stale for it. A static not found, found twice, of
-another box or past SND_STATICS_TRACED_MAX is not traced; each refusal its line (the first 8, then one line for the
-rest), and one line counts them all. `static collision` and scaled records are counted. Main thread (the update's)
+box placed by the record's origin and axis (idBounds::FromTransformedBounds, as the map compiler placed its own)
+grown 1 unit must hold the record's box (puncho - TE7g; TE7f: equal to it within 1 unit), else the static is misplaced;
+the placed model's box is kept. A static not found, found twice, misplaced or past SND_STATICS_TRACED_MAX is not traced; each
+refusal its line (the first 8, then one line for the rest), and one line counts them all. `static collision` and scaled
+records are counted. Main thread (the update's)
 ========================
 */
 void idSoundAcoustics::PlaceStatics()
@@ -750,10 +751,13 @@ void idSoundAcoustics::PlaceStatics()
 		{
 			placed.FromTransformedBounds( own, origin, axis );
 		}
+		//puncho - TE7g (TE7G-DESIGN 2): the record's box inside the placed model's grown 1 unit, not equal to it: Stage A's box is
+		// the box of the triangles the mesh kept (the cull and the material screen drop some the .cm model holds), and a stale
+		// bake is refused whole at the load (mapGeometryCRC, entityKeysCRC); this check proves the placing
 		bool agrees = hasBox;
 		for( int k = 0; k < 3 && agrees; k++ )
 		{
-			agrees = idMath::Fabs( placed[0][k] - box[0][k] ) <= 1.0f && idMath::Fabs( placed[1][k] - box[1][k] ) <= 1.0f;
+			agrees = box[0][k] >= placed[0][k] - 1.0f && box[1][k] <= placed[1][k] + 1.0f;
 		}
 		if( !agrees )
 		{
@@ -767,7 +771,7 @@ void idSoundAcoustics::PlaceStatics()
 				else
 				{
 					common->Warning( "acoustics: %s static %d '%s': the collision model's box placed at ( %.1f %.1f %.1f ) is ( %.1f %.1f %.1f ) to ( %.1f %.1f %.1f ), "
-									 "the bake's ( %.1f %.1f %.1f ) to ( %.1f %.1f %.1f ): a stale bake; it is not traced", mapName.c_str(), s, name, origin.x,
+									 "the bake's ( %.1f %.1f %.1f ) to ( %.1f %.1f %.1f ) reaches out of it: misplaced; it is not traced", mapName.c_str(), s, name, origin.x,	//puncho - TE7g
 									 origin.y, origin.z, placed[0].x, placed[0].y, placed[0].z, placed[1].x, placed[1].y, placed[1].z, box[0].x, box[0].y,
 									 box[0].z, box[1].x, box[1].y, box[1].z );
 				}
@@ -781,7 +785,7 @@ void idSoundAcoustics::PlaceStatics()
 			continue;
 		}
 		sndPlacedStatic_t& to = placedStatics[numPlacedStatics++];
-		to.bounds = box;
+		to.bounds = placed;		//puncho - TE7g: the placed model's box, what the trace can hit (the trace's cull)
 		to.axis = axis;
 		to.origin = origin;
 		to.model = model;

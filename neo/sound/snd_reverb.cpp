@@ -368,67 +368,7 @@ static bool Reverb_TakeHysteresis( void* ctx )
 	return take;
 }
 
-//puncho start - TE7f (TE7F-DESIGN 1): the echoes' one point trace, for the probe pick, the ring, the legs and the on-wall rays:
-// model 0 as before, then each static the bake took in and play placed (idSoundAcoustics::PlaceStatics) whose world box,
-// grown by a unit, meets the segment's, by the same call at its record's place, CONTENTS_SOLID whatever its solid key says
-// (the bake took its brushes); the least fraction is kept with its contact (Translation gives the contact in world space).
-// Six compares a static a trace; with none placed (a bake without BAK_STATICS: every map baked before TE7f) model 0's alone
-static void SndStatics_Translation( trace_t& trace, const idVec3& start, const idVec3& end, const idSoundAcoustics* acoustics )
-{
-	collisionModelManager->Translation( &trace, start, end, NULL, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
-	const int count = acoustics->NumPlacedStatics();
-	if( count <= 0 )
-	{
-		return;
-	}
-	const sndPlacedStatic_t* statics = acoustics->GetPlacedStatics();
-	idBounds segment;
-	segment.Clear();
-	segment.AddPoint( start );
-	segment.AddPoint( end );
-	segment.ExpandSelf( 1.0f );
-	//puncho - TE7f c1 (the 1,024-static run): a box the segment's box meets is then tested against the segment itself, by slabs,
-	// over [0, the least fraction so far]: a slanted ray's box meets many a static the ray passes far from, and one met only
-	// beyond the first hit cannot be nearer (the box is grown by a unit, so no static the trace would hit is passed over)
-	const idVec3 dir = end - start;
-	float inverse[3];
-	for( int k = 0; k < 3; k++ )
-	{
-		inverse[k] = ( idMath::Fabs( dir[k] ) > 1e-6f ) ? 1.0f / dir[k] : 0.0f;
-	}
-	for( int s = 0; s < count; s++ )
-	{
-		const sndPlacedStatic_t& placed = statics[s];
-		if( placed.bounds[0].x > segment[1].x || placed.bounds[1].x < segment[0].x || placed.bounds[0].y > segment[1].y ||
-				placed.bounds[1].y < segment[0].y || placed.bounds[0].z > segment[1].z || placed.bounds[1].z < segment[0].z )
-		{
-			continue;
-		}
-		float enter = 0.0f, leave = trace.fraction;
-		for( int k = 0; k < 3 && enter <= leave; k++ )
-		{
-			if( inverse[k] == 0.0f )
-			{
-				continue;		// along the slab: the box test above has it inside (start's coordinate is end's)
-			}
-			const float a = ( placed.bounds[0][k] - 1.0f - start[k] ) * inverse[k];
-			const float b = ( placed.bounds[1][k] + 1.0f - start[k] ) * inverse[k];
-			enter = Max( enter, Min( a, b ) );
-			leave = Min( leave, Max( a, b ) );
-		}
-		if( enter > leave )
-		{
-			continue;
-		}
-		trace_t hit;
-		collisionModelManager->Translation( &hit, start, end, NULL, mat3_identity, CONTENTS_SOLID, placed.model, placed.origin, placed.axis );
-		if( hit.fraction < trace.fraction )
-		{
-			trace = hit;
-		}
-	}
-}
-//puncho end
+//puncho - TE7g (TE7G-DESIGN 1): TE7f's echo trace, SndStatics_Translation, moved to snd_acoustics.h (one body with the wall rays)
 
 //puncho - PB5: the take's trace loop made a function of its own (PB2b's, unchanged), for the listener's place too: the first of
 // room's SND_ROOM_TAKE_PROBES nearest probes (RoomNearestProbes, nearest first) the segment from L reaches, by the wall

@@ -839,6 +839,7 @@ static inline int SndDistanceRoute_InternChain( sndDistanceChains_t& chains, con
 #endif
 
 static const int SND_OCC_MAX_LABELS = 1024;		// R-SA3-6: the label pool, 64 KB; the flood stops when it is full
+static const int SND_WALL_GATHER_MAX = 128;		//puncho - TE7g (step 4): the statics one sound's wall rays gather; past it all
 
 // R-SA3-6: a route from an area toward the listener, leaving the area through one exit edge. 64 bytes
 struct sndOccLabel_t
@@ -982,9 +983,14 @@ private:
 	float					wallRadius = 48.0f;
 	float					wallScale = 1.0f;
 	bool					wallShow = false;
-	int						wallCounts[3] = {}; // emitters, blocked centre rays, all point traces
+	bool					wallStatics = false;	//puncho - TE7g: s_acousticWallStatics and a placed static, read with the cvars
+	int						wallCounts[4] = {}; // emitters, blocked centre rays, all point traces; //puncho - TE7g: those a static answered, and rule C's closing traces into one (AXTE7G-O-6)
+	//puncho - TE7g (step 4): the placed statics near one sound's rays, gathered once for its four (ResolveWalls); -1: all
+	int						wallGathered = -1;
+	int						wallGather[SND_WALL_GATHER_MAX];
 
 	void					ResolveWalls( idSoundEmitterLocal& emitter );
+	int						WallTrace( trace_t& trace, const idVec3& start, const idVec3& end );	//puncho - TE7g: -1 model 0, else the static
 	bool					WallRay( const idVec3& start, const idVec3& end, const idVec3& source,
 								idRenderWorld* renderWorld, float loss[2], int& hits );
 	template< bool draw >
