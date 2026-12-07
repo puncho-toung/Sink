@@ -2211,6 +2211,12 @@ idStr R_BakeMoment( const renderView_t& view )
 		R_BakeMomentFloats( lightCrc, &p.emitter.size, 14 );
 		const int emitterBools[2] = { p.emitter.enabled ? 1 : 0, p.emitter.energyClamp ? 1 : 0 };
 		CRC32_UpdateChecksum( lightCrc, emitterBools, sizeof( emitterBools ) );
+		// TRACK J ( WP-J26 ): emit_texture, hashed only where it is not 0, so every moment pinned before the key keeps its value
+		if( p.emitter.textureMode != EMT_OWN )
+		{
+			const int textureMode = p.emitter.textureMode;
+			CRC32_UpdateChecksum( lightCrc, &textureMode, sizeof( textureMode ) );
+		}
 		const int bounceInts[2] = { p.bounceSet, p.bounceId };		// TRACK J ( WP-J29, review Opus 12 ): a light's set and identity
 		CRC32_UpdateChecksum( lightCrc, bounceInts, sizeof( bounceInts ) );
 		const idMaterial* shader = ldef->lightShader;
@@ -3675,6 +3681,12 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				{
 					break;
 				}
+			}
+			// TRACK J ( WP-J26 ): an emitter at emit_texture 1 draws its material through the curve, at 2 as a texture light; hashed only
+			// where it is not 0, so every hash printed before the key keeps its value ( the emitter block itself is not in this hash )
+			if( ldef->parms.emitter.enabled && ldef->parms.emitter.textureMode != EMT_OWN )
+			{
+				hash = ( hash ^ ( byte )( 0x40 + ldef->parms.emitter.textureMode ) ) * 16777619u;
 			}
 		}
 		idLib::Printf( "bake world: game time %i ms ( group 1: %i ), %i light defs, lights hash %08x\n", tr.primaryView->renderView.time[0], tr.primaryView->renderView.time[1], numLights, hash );

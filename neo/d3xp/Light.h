@@ -262,10 +262,10 @@ private:
 	void			PresentLightDefChange();
 	void			PresentModelDefChange();
 	//puncho start - a broken emitter: nothing relights it. A light that is no longer an emitter ( an editor
-	// switched it to Texture ) behaves as a texture light again
+	// switched it to Texture ) behaves as a texture light again; so does one at emit_texture 1 or 2 ( TRACK J, WP-J26 )
 	bool			EmitterIsBroken() const
 	{
-		return emitterBroken && renderLight.emitter.enabled;
+		return emitterBroken && renderLight.emitter.enabled && !EM_TakesLightTexture( renderLight.emitter );
 	}
 	//puncho end
 	//puncho start - P2b.2.5b: LIGHT_SCHEMA's HAND rows (K8)

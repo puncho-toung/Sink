@@ -191,11 +191,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 #elif MS_DEF
-	// the _def rows ( 2026-12-01 ): Distant Bump Roughness on by ruling, round ( the _ext arm's bit 16, bit 32 off ), T1 off
-	// ( its kernel 0 ): the same widening, with no switch read
-	float xSpecAdd = 0.0;
+	// the _def rows: Distant Bump Roughness on, round ( the _ext arm's bit 16, bit 32 off; 2026-12-01 ), and T1 on ( bit 8,
+	// the owner's defaults of 2026-12-05; its strength in the lane the _ext arm reads ): the same widening, no switch read
+	float xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
 #if !USE_NORMAL_FMT_RGB8
-	xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );
+	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
 #endif
 	// ---- END MS / TRACK J ----
@@ -208,11 +208,12 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
 	const float vdContrastMax = 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w;
-#else
+#elif !MS_DEF
     const float vdContrastMin = 0.8; // contrast head-on  (1.0 = no change, <1 flattens, >1 amplifies)
     const float vdContrastMax = 1.0; // contrast at grazing
 #endif
 	// ---- END MS ----
+#if !MS_DEF
 {
         float NdotV = saturate(viewVector.z);
         float grazing = 1.0 - NdotV; // 0 head-on, 1 grazing
@@ -220,17 +221,23 @@ void main( PS_IN fragment, out PS_OUT result )
         localNormal.xy *= contrast;
         localNormal = normalize(localNormal);
     }
-	
+#else
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1. What is left of the
+	// block is its normalize, kept so the defaults draw what the _ext arm draws at 0
+	localNormal = normalize( localNormal );
+#endif
+
 	// Horizon-bent normal to tame stylistic deep normal premature shadowing
 	// ---- MS ( S-b2 BEND ) ----
 #if MS_LIVE
 	const float horizonBlendStrength = pc.rpShadingTune.x;
 	const float horizonBlendOffset = pc.rpShadingTune.y;
-#else
+#elif !MS_DEF
     const float horizonBlendStrength = 2.5;
     const float horizonBlendOffset = 0.15;
 #endif
 
+#if !MS_DEF
     float NbL = dot3(localNormal, lightVector);
     float NgL = lightVector.z;
 
@@ -247,6 +254,10 @@ void main( PS_IN fragment, out PS_OUT result )
     );
         N_lit = normalize(lerp(localNormal, float3(0.0, 0.0, 1.0), blend));
     }
+#else
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_horizonBendStrength 0, no bend ( the _ext arm's test fails at 0 )
+    const float3 N_lit = localNormal;
+#endif
 	// ---- END MS ----
 
     float ldotN = saturate(dot3(N_lit, lightVector));
@@ -673,7 +684,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float roughness;
 
 	// ---- MS ( S4 ) ----
-#if MS_LIVE
+#if MS_LIVE || MS_DEF
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
 #else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );

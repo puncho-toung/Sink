@@ -691,7 +691,9 @@ static void ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t* rend
 	// ( renderer/Emitter.cpp, compiled into rbdmap ). An emitter reads none of the five frustum vectors,
 	// so stale ones neither reject it nor shape it
 	EM_ParseFromDict( args, &renderLight->emitter );
-	const bool isEmitter = renderLight->emitter.enabled;
+	// TRACK J ( WP-J26 ): as the game's parse: emit_texture 1 and 2 take the "texture" material, 2 reads the texture light's keys
+	const idMaterial* emitterTexture = EM_ResolveTextureMaterial( args, &renderLight->emitter );
+	const bool isEmitter = EM_ShadesAsEmitter( renderLight->emitter );
 
 	gotTarget = gotUp = gotRight = false;
 	if( !isEmitter )
@@ -804,14 +806,24 @@ static void ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t* rend
 	{
 		args->GetBool( "parallel", "0", renderLight->parallel );
 
-		args->GetString( "texture", "lights/squarelight1", &texture );
+		// TRACK J ( WP-J26, Carbon's review 4 and 6 ): at emit_texture 2 as the game's parse: the material EM_ResolveTextureMaterial found,
+		// or the light kind's default where the name does not resolve
+		if( EM_TakesLightTexture( renderLight->emitter ) )
+		{
+			renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( renderLight->pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
+		}
+		else
+		{
+			args->GetString( "texture", "lights/squarelight1", &texture );
 
-		// allow this to be NULL
-		renderLight->shader = declManager->FindMaterial( texture, false );
+			// allow this to be NULL
+			renderLight->shader = declManager->FindMaterial( texture, false );
+		}
+		// TRACK J end
 	}
 	else
 	{
-		renderLight->shader = declManager->FindMaterial( "lights/defaultPointLight", false );
+		renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( "lights/defaultPointLight", false );		// TRACK J ( WP-J26 ): emit_texture 1, as the game's parse
 
 		// R_DeriveLightData ( renderlight.cpp ) builds a spot's cone from the range and the block
 		idVec3 radius;

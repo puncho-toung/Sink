@@ -224,12 +224,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 #elif MS_DEF
-	// the _def rows ( 2026-12-01 ): Distant Bump Roughness on by ruling ( the _ext arm's bit 16 ), T1 off ( its kernel 0 ):
-	// the same round widening of the ambient and probe roughness, with no switch read ( the stretched mode shapes the direct
-	// lights' highlights only )
-	float xSpecAdd = 0.0;
+	// the _def rows: Distant Bump Roughness on ( the _ext arm's bit 16; 2026-12-01 ) and T1 on ( bit 8, the owner's defaults of
+	// 2026-12-05; its strength in the lane the _ext arm reads ): the same round widening of the ambient and probe roughness,
+	// with no switch read ( the stretched mode shapes the direct lights' highlights only )
+	float xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
 #if !defined(USE_NORMAL_FMT_RGB8)
-	xSpecAdd = min( NormalVarianceKernel( bumpMap.x ), 0.18 );
+	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
 #endif
 	// ---- END MS / TRACK J ----
@@ -239,18 +239,23 @@ void main( PS_IN fragment, out PS_OUT result )
     float3 globalPosition = fragment.texcoord7.xyz;
     float3 globalView = normalize(pc.rpGlobalEyePos.xyz - globalPosition);
 
-	// View-dependent normal contrast 
+	// View-dependent normal contrast
 	// ---- MS ( S-b2 BUMP ) ----
 #if MS_LIVE
 	const float vdContrastMin = 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w;
 	const float vdContrastMax = 1.0 + ( 1.4 - 1.0 ) * pc.rpShading.w;
-#else
+#elif !MS_DEF
     const float vdContrastMin = 1.0;
     const float vdContrastMax = 1.4;
 #endif
 	// ---- END MS ----
+#if MS_DEF
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1. What is left of the
+	// block below is its last normalize, kept so the defaults draw what the _ext arm draws at 0
+	localNormal = normalize( localNormal );
+#else
 	{
-		
+
         float3 globalNormalPre;
         globalNormalPre.x = dot3(localNormal, fragment.texcoord4);
         globalNormalPre.y = dot3(localNormal, fragment.texcoord5);
@@ -263,6 +268,7 @@ void main( PS_IN fragment, out PS_OUT result )
         localNormal.xy *= contrast;
         localNormal = normalize(localNormal);
     }
+#endif
 
     float3 globalNormal;
     globalNormal.x = dot3(localNormal, fragment.texcoord4);
@@ -352,7 +358,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float roughness;
 
 	// ---- MS ( S4 ) ----
-#if MS_LIVE
+#if MS_LIVE || MS_DEF
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
 #else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );

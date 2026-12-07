@@ -866,7 +866,8 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 				rlight->emitter.enabled == light->parms.emitter.enabled &&
 				rlight->emitter.shape == light->parms.emitter.shape &&
 				rlight->emitter.tanHalfH == light->parms.emitter.tanHalfH &&
-				rlight->emitter.tanHalfV == light->parms.emitter.tanHalfV )
+				rlight->emitter.tanHalfV == light->parms.emitter.tanHalfV &&
+				rlight->emitter.textureMode == light->parms.emitter.textureMode )		// TRACK J ( WP-J26 ): 2 derives as a texture light
 		{
 			justUpdate = true;
 		}

@@ -132,4 +132,19 @@ double	R_MediaLayerDensityAt( const mediaLayerCore_t& layer, const double p[3] )
 double	R_MediaLayerSlabDepth( const mediaLayerCore_t& layer, const double p0[3], const double p1[3], const double w, const double tail,
 							   const double reachRoot, const double noise0, const double noise1 );
 
+// lane L B2 ( the billows rebuilt, the owner's ruling 37 ): an fBm top noise's n and gradient per unit at q ( the GPU's MediaSlotNoiseGrad;
+// kind ( type, 0, octaves, metric ), shape ( frequency, gain, 0, bias ) ): the map's texel, fogBillowMap's twin
+void	R_MediaTopNoiseGrad( const double kind[4], const double shape[4], const double qx, const double qy, const uint32 seed, const double width,
+							 double& n, double& gx, double& gy );
+// lane L B2: the billows' self-shadow on a plain slab in double ( media_layers.inc.hlsl MediaBillowCross, MediaBillowOutside, MediaBillowFade,
+// MediaBillowSlabDepth ): where a -> b meets the mean top ( clamped to the segment ), whether a -> b lies wholly under the top's reach or over the
+// ceiling's ( the plane changes nothing there ), the plane's weight from the segment's plan run across the band where the top's shape counts
+// against the finest cell, and the optical depth with the noise line weighted by fade against the mean top's
+double	R_MediaBillowCross( const mediaLayerCore_t& layer, const double a[3], const double b[3], const double reachRoot );
+bool	R_MediaBillowOutside( const mediaLayerCore_t& layer, const double a[3], const double b[3], const double reachRoot, const double tail );
+double	R_MediaBillowFade( const mediaLayerCore_t& layer, const double seg[3], const double reachRoot, const double reliefShare, const double cell,
+						   const double tail );
+double	R_MediaBillowSlabDepth( const mediaLayerCore_t& layer, const double p0[3], const double p1[3], const double w, const double tail,
+								const double reachRoot, const double noise0, const double noise1, const double fade );
+
 #endif // !__MEDIALAYERS_H__

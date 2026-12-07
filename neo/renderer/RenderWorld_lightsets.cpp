@@ -474,6 +474,10 @@ static idVec3 R_LightSetsLightColor( const idRenderLightLocal* light, float time
 	{
 		shader->EvaluateRegisters( regs.Ptr(), light->parms.shaderParms, globalParms, time, light->parms.referenceSound );
 	}
+	// TRACK J ( WP-J26, Carbon's review of the fixes 4 ): an emitter at emit_texture 1 is snapped in place, stage by stage, as its view
+	// light is ( R_AddSingleLight's snap, then R_SnapColorEmitterStages ): a register one stage's colour shares with a later stage's
+	// condition ( a bare parm ) then reads as the interaction pass reads it
+	const bool snapInPlace = R_LightUsesEmitterPath( light->parms.emitter ) && light->parms.emitter.textureMode == EMT_COLOR;
 	for( int s = 0; s < shader->GetNumStages(); s++ )
 	{
 		const shaderStage_t* stage = shader->GetStage( s );
@@ -485,6 +489,10 @@ static idVec3 R_LightSetsLightColor( const idRenderLightLocal* light, float time
 		{
 			const float v = regs[stage->color.registers[c]];
 			sum[c] += ( v < 0.001f ) ? 0.0f : v;
+			if( snapInPlace && v < 0.001f )
+			{
+				regs[stage->color.registers[c]] = 0.0f;
+			}
 		}
 	}
 	return sum;

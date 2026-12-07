@@ -325,6 +325,44 @@ static void R_TranslateViewLight( viewLight_t* vLight, const idVec3d& origin )
 	}
 }
 
+// ---- TRACK J ( WP-J26, Carbon's review 1 ) ----
+/*
+===================
+R_SnapColorEmitterStages
+
+An emitter at emit_texture 1 is the sum of its stages that pass their condition: the interaction pass draws each through one
+curve, and the light lists, the froxel fog's record, the ray bake and the light sets' weight add them up. The snap of
+R_AddSingleLight and R_BakeViewLight stops at the first stage that lights, so a later stage could still be negative or under
+0.001: the interaction pass skips one whose three channels are all at most 0 and draws a negative channel of the others, while a
+sum adds every one. Snapping every passing stage after 'firstLit' the same way gives each reader the colours the interaction pass
+draws. Other lights keep today's snap.
+===================
+*/
+static void R_SnapColorEmitterStages( const idRenderLightLocal* light, const idMaterial* lightShader, float* regs, int firstLit )
+{
+	if( !R_LightUsesEmitterPath( light->parms.emitter ) || light->parms.emitter.textureMode != EMT_COLOR )
+	{
+		return;
+	}
+	for( int s = firstLit + 1; s < lightShader->GetNumStages(); s++ )
+	{
+		const shaderStage_t* stage = lightShader->GetStage( s );
+		if( !regs[ stage->conditionRegister ] )
+		{
+			continue;
+		}
+		const int* registers = stage->color.registers;
+		for( int c = 0; c < 3; c++ )
+		{
+			if( regs[ registers[c] ] < 0.001f )
+			{
+				regs[ registers[c] ] = 0.0f;
+			}
+		}
+	}
+}
+// ---- END TRACK J ----
+
 /*
 ===================
 R_AddSingleLight
@@ -483,6 +521,7 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			// create a shadow for it
 			return;
 		}
+		R_SnapColorEmitterStages( light, lightShader, lightRegs, lightStageNum );		// TRACK J ( WP-J26, Carbon's review 1 )
 	}
 
 
@@ -1519,6 +1558,7 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 		{
 			return false;
 		}
+		R_SnapColorEmitterStages( light, lightShader, regs, lightStageNum );		// TRACK J ( WP-J26, Carbon's review 1 ): as R_AddSingleLight
 	}
 
 	vLight->globalLightOrigin = light->globalLightOrigin;

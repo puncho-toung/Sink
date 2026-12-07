@@ -51,7 +51,7 @@ static const optionChoice_t choicesAnisotropy[] =
 
 // ---- TRACK J ( WP-J32 ): SMAA removed and supersampling built ( the owner's word, plan row 367 ). Off is the value 0, set
 // from the console: shown, not offered ( the panel's Left / Right step takes a list in any order ) ----
-// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: the Method row is Yes ( MSAA + TAA, the default ), MSAA, SSAA,
+// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: the Method row is Yes ( MSAA + TAA; the default until 2026-12-05, then MSAA, the owner's setting ), MSAA, SSAA,
 // TAA; the Samples row ( r_msaa ) for Yes and MSAA, the Supersampling row for SSAA alone ----
 static const optionChoice_t choicesAntiAliasing[] =
 {
@@ -423,7 +423,7 @@ static void BuildTable()
 	Choice( "Bloom From", "r_bloomSource", choicesBloomSource ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Emitters and Fog: only what gives light glows ( lamps, screens, fire, flashes, and fog a light lights ), by the same threshold and strength. Everything Bright: anything above the threshold glows, lit walls and highlights included." );
 	Slider( "Strength", "r_bloomGlow", 0.0f, 1.0f, 0.01f, "%.2f" ).Summary( "Strength" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "How bright the glow is; 0 draws none. The owner's setting is 0.24." );
+	.Desc( "How bright the glow is; 0 draws none. 0.35, the owner's setting, is the default." );
 	Slider( "Tail", "r_bloomGlowTail", 0.25f, 1.0f, 0.01f, "%.2f" ).Summary( "Tail" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How far the glow reaches: low is a tight glow, 1 a wide halo. The owner's setting is 0.34. Under Fourier Bloom: the shaped glow's share of the bloom ( a third at 0.34 ); Spike Length or Glow Radius sets its reach." );
 	Toggle( "Fourier Bloom", "r_bloomFFT" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
@@ -528,14 +528,14 @@ static void BuildTable()
 	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );
 	// ---- MS ( P1 ) ----
 	Slider( "Doom 3 Metal Blend", "r_legacyMetalRamp", 0.0f, 0.3f, 0.01f, "%.2f" )
-	.Desc( "Softens the Doom 3 specular-map metal threshold into a smooth ramp of this half-width so surfaces do not flip sharply across mips; 0 is today's hard step." );
+	.Desc( "Softens the Doom 3 specular-map metal threshold into a smooth ramp of this half-width so surfaces do not flip sharply across mips; 0.3, the widest, is the default; 0 is the old hard step." );
 	// ---- END MS ----
 	Slider( "View-Dependent Bump Contrast", "r_normalContrastScale", 0.0f, 2.0f, 0.05f, "%.2f" )
-	.Desc( "Scales how much bump contrast changes from head-on to grazing ( not a plain bump strength ): 1 is today, 0 removes the view dependence ( a flat 1 ), 2 doubles it ( flatter head-on, stronger at grazing )." );
+	.Desc( "Scales how much bump contrast changes from head-on to grazing ( not a plain bump strength ): 0, the default, removes the view dependence ( a flat 1 ); 1 is the old contrast, 2 doubles it ( flatter head-on, stronger at grazing )." );
 	Slider( "Horizon Bend Strength", "r_horizonBendStrength", 0.0f, 5.0f, 0.1f, "%.1f" )
-	.Desc( "Bends steep bump normals toward the surface normal near a light's horizon to soften premature self-shadowing; acts on lights with a shadow map only. 0 turns it off; 2.5 is today." );
+	.Desc( "Bends steep bump normals toward the surface normal near a light's horizon to soften premature self-shadowing; acts on lights with a shadow map only. 0, the default, turns it off; 2.5 is the old bend." );
 	Slider( "Horizon Bend Offset", "r_horizonBendOffset", 0.0f, 0.5f, 0.01f, "%.2f" )
-	.Desc( "How far above the light's horizon the normal bend begins on shadow-mapped lights: higher starts bending earlier; 0.15 is today." );
+	.Desc( "How far above the light's horizon the normal bend begins on shadow-mapped lights: higher starts bending earlier; 0 by default ( the bend is off ), 0.15 with the old bend." );
 	// ---- END MS ----
 
 	AddSection( "Shadows", 1 );

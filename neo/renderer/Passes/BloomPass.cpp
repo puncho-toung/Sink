@@ -51,7 +51,7 @@ static idCVar r_bloomCeiling( "r_bloomCeiling", "256", CVAR_RENDERER | CVAR_FLOA
 // r_bloomStrength and r_bloomTail ( a config that still sets them makes three cvars nothing reads ). r_bloomGlow and
 // r_bloomGlowTail keep their names, so that a saved config keeps the player's look; they have external linkage for
 // the System Options screen's two bars ( MenuScreen_Shell_SystemOptions.cpp )
-idCVar r_bloomGlow( "r_bloomGlow", "0.24", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: the glow's brightness ( 0 = none; the System Options bar Bloom Strength runs from 0 to 1 )", 0.0f, 4.0f );
+idCVar r_bloomGlow( "r_bloomGlow", "0.35", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: the glow's brightness ( 0 = none; the System Options bar Bloom Strength runs from 0 to 1 )", 0.0f, 4.0f );
 idCVar r_bloomGlowTail( "r_bloomGlowTail", "0.34", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: each level's weight against the one above; 1 = a wide inverse-square halo, 0.5 = a tight inverse-cube one ( the System Options bar Bloom Tail sets it )", 0.25f, 1.0f );
 static idCVar r_bloomThreshold( "r_bloomThreshold", "1.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: a pixel glows by what its largest channel has above this, in exposed units ( a lit wall is about 1, a lamp 2 to 8 )", 0.01f, 1024.0f );
 static idCVar r_bloomThresholdKnee( "r_bloomThresholdKnee", "0.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the soft knee round the threshold, as a share of it ( 0 = a hard edge )", 0.0f, 1.0f );

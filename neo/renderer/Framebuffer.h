@@ -61,6 +61,7 @@ public:
 	static Framebuffer*		Find( const char* name );
 	static void				ResizeFramebuffers( bool reloadImages = true );
 	static void				ReloadImages();
+	static nvrhi::IFramebuffer* CaptureTargetFBO( idImage* image, int width, int height );
 
 	void					Bind();
 	bool					IsBound();

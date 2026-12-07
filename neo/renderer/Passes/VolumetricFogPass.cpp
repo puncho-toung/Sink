@@ -1300,6 +1300,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	{
 		ProbeRead();
 	}
+	m_Layers.BillowMapRead();		// lane L B2 ( the review ): fogBillowMap's read, counted in fog views, before the early returns
 
 	// clear air: no medium in any froxel, so the kernels and the apply have nothing to do and the view stays unfogged
 	if( !FroxelHasMedium( viewDef ) )
@@ -1315,6 +1316,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// no sky mask for this view ( DrawSkyMask could not make one ): the apply will not run, so nothing is filled
 	if( m_SkyMaskView != viewDef || m_SkyMask == NULL )
 	{
+		m_Layers.BillowMapRequestNotRun( "the view has no sky mask" );		// lane L B2 ( the fix review, Carbon 4 )
 		return;
 	}
 
@@ -1384,6 +1386,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// ---- END TRACK J ----
 	if( !CheckVolumes( ( ( int )renderDesc.width + columnPixels - 1 ) / columnPixels, ( ( int )renderDesc.height + columnPixels - 1 ) / columnPixels, gridSlices ) || !CheckInjectSet() )
 	{
+		m_Layers.BillowMapRequestNotRun( "the fog's volumes could not be made" );		// lane L B2 ( the fix review, Carbon 4 )
 		return;
 	}
 	m_ColumnPixels = columnPixels;
@@ -1679,6 +1682,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		// the inject runs over it ( its first column and row rounded down to 8, as the inject's ) ----
 		if( m_LayersOn )
 		{
+			m_Layers.BuildBillowMap( commandList );		// lane L B2: the map of the mist's top, where the billows run and it is stale ( before the inject )
 			if( !m_BoundsOn )
 			{
 				m_Layers.Dispatch( commandList, m_ConstantBuffer, m_Columns, m_Media, m_NumMedia > 0, groupsX, groupsY, gridSlices, 0, 0, 0, skip ? columnsDepth : NULL, m_SkyMask );
