@@ -214,6 +214,10 @@ void idProjectile::Restore( idRestoreGame* savefile )
 
 	if( lightDefHandle >= 0 )
 	{
+		if( renderLight.lightRadius[0] > 0.0f )
+		{
+			Game_ConfigureDynamicOmniEmitter( renderLight );
+		}
 		lightDefHandle = gameRenderWorld->AddLightDef( &renderLight );
 	}
 }
@@ -275,6 +279,7 @@ void idProjectile::Create( idEntity* owner, const idVec3& start, const idVec3& d
 		renderLight.shaderParms[1] = light_color[1];
 		renderLight.shaderParms[2] = light_color[2];
 		renderLight.shaderParms[3] = 1.0f;
+		Game_ConfigureDynamicOmniEmitter( renderLight );
 	}
 
 	spawnArgs.GetVector( "light_offset", "0 0 0", lightOffset );
@@ -1226,6 +1231,7 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 		renderLight.shaderParms[SHADERPARM_BLUE] = lightColor.z;
 		renderLight.shaderParms[SHADERPARM_ALPHA] = 1.0f;
 		renderLight.shaderParms[SHADERPARM_TIMEOFFSET] = -MS2SEC( gameLocal.time );
+		Game_ConfigureDynamicOmniEmitter( renderLight );
 
 		// Midnight ctf
 		if( gameLocal.mpGame.IsGametypeFlagBased() && gameLocal.serverInfo.GetBool( "si_midnight" ) )

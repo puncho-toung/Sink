@@ -8689,3 +8689,171 @@ bool idGameLocal::RefusesMapWithPeers() const
 {
 	return net_refuseMapWithPeers.GetBool();
 }
+
+/*
+================
+Game_ClearDynamicEmitterState
+
+Clears stale emitter fields (and forced shadow override) when a previously
+upgraded dynamic light falls back to legacy rendering or a refused material.
+================
+*/
+static void Game_ClearDynamicEmitterState( renderLight_t& rl )
+{
+	if( rl.emitter.enabled )
+	{
+		memset( &rl.emitter, 0, sizeof( rl.emitter ) );
+		rl.forceShadows = false;
+	}
+}
+
+/*
+================
+Game_ComputeSpotBeamFrame
+
+Computes the local orthonormal frame rotating joint-space projected frustum axes
+into emitter +X forward, along with range and clamped horizontal/vertical angles.
+================
+*/
+bool Game_ComputeSpotBeamFrame( const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float& outRange, float& outConeH, float& outConeV )
+{
+	outBeamFrame.Identity();
+	outRange = 1280.0f;
+	outConeH = 60.0f;
+	outConeV = 60.0f;
+
+	const float targetLen = target.Length();
+	if( targetLen < 1e-3f )
+	{
+		return false;
+	}
+
+	outRange = Max( targetLen, 16.0f );
+	const idVec3 n = target / targetLen;
+	const idVec3 rightPerp = right - n * ( right * n );
+	const idVec3 upPerp = up - n * ( up * n );
+
+	idVec3 left = -rightPerp;
+	if( left.LengthSqr() < 1e-6f )
+	{
+		if( upPerp.LengthSqr() >= 1e-6f )
+		{
+			left = upPerp.Cross( n );
+		}
+		if( left.LengthSqr() < 1e-6f )
+		{
+			idVec3 unusedUp;
+			n.OrthogonalBasis( left, unusedUp );
+		}
+	}
+	left.Normalize();
+	outBeamFrame = idMat3( n, left, n.Cross( left ) );
+	outConeH = idMath::ClampFloat( 1.0f, 120.0f, RAD2DEG( 2.0f * idMath::ATan( rightPerp.Length() / targetLen ) ) );
+	outConeV = idMath::ClampFloat( 1.0f, 120.0f, RAD2DEG( 2.0f * idMath::ATan( upPerp.Length() / targetLen ) ) );
+	return true;
+}
+
+/*
+================
+Game_ConfigureDynamicOmniEmitter
+
+Upgrades a dynamic game light to an EM_OMNI emitter when g_dynamicEmitterLights
+is enabled and the material is not fog/blend/ambient. Clears any stale emitter
+state when disabled, refused, or zero-range, and returns true if active.
+================
+*/
+bool Game_ConfigureDynamicOmniEmitter( renderLight_t& rl, float sizeFraction, bool castShadows )
+{
+	if( !g_dynamicEmitterLights.GetBool() || EM_TextureMaterialRefused( rl.shader ) )
+	{
+		Game_ClearDynamicEmitterState( rl );
+		return false;
+	}
+	const float range = EM_Range( rl.lightRadius );
+	if( !( range > 0.0f ) )
+	{
+		Game_ClearDynamicEmitterState( rl );
+		return false;
+	}
+	const bool spectrum = ( rl.shader != NULL && rl.shader->Spectrum() );
+	rl.pointLight = true;
+	rl.noShadows = !castShadows || spectrum;
+	rl.forceShadows = castShadows && !spectrum;
+	rl.volumetricMode = 0;
+
+	memset( &rl.emitter, 0, sizeof( rl.emitter ) );
+	rl.emitter.enabled = true;
+	rl.emitter.shape = EM_OMNI;
+	rl.emitter.falloff = EMF_INVSQUARE_CLAMPED;
+	rl.emitter.size = Max( range * sizeFraction, 1.0f );
+	rl.emitter.start = 0.0f;
+	rl.emitter.coneH = 60.0f;
+	rl.emitter.coneV = 60.0f;
+	rl.emitter.tanHalfH = 0.577350259f;
+	rl.emitter.tanHalfV = 0.577350259f;
+	rl.emitter.penumbra = 0.2f;
+	rl.emitter.squareness = 2.0f;
+	rl.emitter.patternScale = 1.0f;
+	rl.emitter.effectSpeed = 1.0f;
+	rl.emitter.effectAmount = 1.0f;
+	rl.emitter.energyClamp = true;
+	rl.emitter.textureMode = ( rl.shader != NULL ) ? EMT_COLOR : EMT_OWN;
+	return true;
+}
+
+/*
+================
+Game_ConfigureDynamicSpotEmitter
+
+Converts a legacy projected light frustum (target/right/up in joint space) to a
+shadow-casting EM_SPOT emitter along +X, returning the local beam rotation frame.
+Returns true if configured as an emitter, false if disabled or material refused.
+================
+*/
+bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float sizeFraction, float penumbra )
+{
+	outBeamFrame.Identity();
+	if( !g_dynamicEmitterLights.GetBool() || EM_TextureMaterialRefused( rl.shader ) )
+	{
+		Game_ClearDynamicEmitterState( rl );
+		return false;
+	}
+
+	float range = 1280.0f;
+	float coneH = 60.0f;
+	float coneV = 60.0f;
+	Game_ComputeSpotBeamFrame( target, right, up, outBeamFrame, range, coneH, coneV );
+	const float tanHalfH = idMath::Tan( DEG2RAD( coneH * 0.5f ) );
+	const float tanHalfV = idMath::Tan( DEG2RAD( coneV * 0.5f ) );
+	const bool spectrum = ( rl.shader != NULL && rl.shader->Spectrum() );
+
+	rl.pointLight = false;
+	rl.noShadows = spectrum;
+	rl.forceShadows = !spectrum;
+	rl.volumetricMode = 0;
+	rl.lightRadius.Set( range, range, range );
+	rl.target.Set( range, 0.0f, 0.0f );
+	rl.right.Set( 0.0f, -range * tanHalfH, 0.0f );
+	rl.up.Set( 0.0f, 0.0f, range * tanHalfV );
+	rl.end = rl.target;
+	rl.start.Zero();
+
+	memset( &rl.emitter, 0, sizeof( rl.emitter ) );
+	rl.emitter.enabled = true;
+	rl.emitter.shape = EM_SPOT;
+	rl.emitter.falloff = EMF_INVSQUARE_CLAMPED;
+	rl.emitter.size = Max( range * sizeFraction, 1.0f );
+	rl.emitter.start = 0.0f;
+	rl.emitter.coneH = coneH;
+	rl.emitter.coneV = coneV;
+	rl.emitter.tanHalfH = tanHalfH;
+	rl.emitter.tanHalfV = tanHalfV;
+	rl.emitter.penumbra = idMath::ClampFloat( 0.0f, 1.0f, penumbra );
+	rl.emitter.squareness = 2.0f;
+	rl.emitter.patternScale = 1.0f;
+	rl.emitter.effectSpeed = 1.0f;
+	rl.emitter.effectAmount = 1.0f;
+	rl.emitter.energyClamp = true;
+	rl.emitter.textureMode = ( rl.shader != NULL ) ? EMT_COLOR : EMT_OWN;
+	return true;
+}

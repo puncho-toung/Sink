@@ -980,6 +980,14 @@ void idExplodingBarrel::Restore( idRestoreGame* savefile )
 
 	if( lightDefHandle != -1 )
 	{
+		const bool wasEmitter = light.emitter.enabled;
+		if( Game_ConfigureDynamicOmniEmitter( light ) && !wasEmitter && state != BURNING &&
+				( light.shader == NULL || idStr::Icmp( light.shader->GetName(), "lights/impflash" ) == 0 ) )
+		{
+			light.shaderParms[ SHADERPARM_RED ] = 2.0f;
+			light.shaderParms[ SHADERPARM_GREEN ] = 1.3f;
+			light.shaderParms[ SHADERPARM_BLUE ] = 0.4f;
+		}
 		lightDefHandle = gameRenderWorld->AddLightDef( &light );
 	}
 	if( particleModelDefHandle != -1 )
@@ -1031,9 +1039,18 @@ void idExplodingBarrel::UpdateLight()
 			}
 			light.origin = physicsObj.GetAbsBounds().GetCenter();
 			light.axis = mat3_identity;
-			light.shaderParms[ SHADERPARM_RED ] = pct;
-			light.shaderParms[ SHADERPARM_GREEN ] = pct;
-			light.shaderParms[ SHADERPARM_BLUE ] = pct;
+			if( light.emitter.enabled && ( light.shader == NULL || idStr::Icmp( light.shader->GetName(), "lights/impflash" ) == 0 ) )
+			{
+				light.shaderParms[ SHADERPARM_RED ] = pct;
+				light.shaderParms[ SHADERPARM_GREEN ] = pct * 0.65f;
+				light.shaderParms[ SHADERPARM_BLUE ] = pct * 0.2f;
+			}
+			else
+			{
+				light.shaderParms[ SHADERPARM_RED ] = pct;
+				light.shaderParms[ SHADERPARM_GREEN ] = pct;
+				light.shaderParms[ SHADERPARM_BLUE ] = pct;
+			}
 			light.shaderParms[ SHADERPARM_ALPHA ] = pct;
 			gameRenderWorld->UpdateLightDef( lightDefHandle, &light );
 		}
@@ -1199,6 +1216,13 @@ void idExplodingBarrel::AddLight( const char* name, bool burn )
 	light.shaderParms[ SHADERPARM_GREEN ] = 2.0f;
 	light.shaderParms[ SHADERPARM_BLUE ] = 2.0f;
 	light.shaderParms[ SHADERPARM_ALPHA ] = 2.0f;
+	if( Game_ConfigureDynamicOmniEmitter( light ) &&
+			( light.shader == NULL || idStr::Icmp( light.shader->GetName(), "lights/impflash" ) == 0 ) )
+	{
+		light.shaderParms[ SHADERPARM_RED ] = 2.0f;
+		light.shaderParms[ SHADERPARM_GREEN ] = 1.3f;
+		light.shaderParms[ SHADERPARM_BLUE ] = 0.4f;
+	}
 	lightDefHandle = gameRenderWorld->AddLightDef( &light );
 	lightTime = gameLocal.serverTime;
 	BecomeActive( TH_THINK );
