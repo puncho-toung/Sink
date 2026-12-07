@@ -265,6 +265,7 @@ idSoundChannel::idSoundChannel()
 	distanceExplicit = 0;
 	distanceResolved = false;
 	ResetRoute( vec3_zero, 0.0f );	//puncho - DL4a (R-DL-6): no route until an update of the law
+	memset( &coupledOcclusion, 0, sizeof( coupledOcclusion ) );	//puncho - CR3 r2 (AXCR-O-6): snaps when the pole starts
 	routeSeen = false;
 	//puncho - DL4 r2 (AXDL4-9, AXDL4-2, AXDL4-3): no route held yet, no dry the law silenced; the path excess snaps first
 	routeFound = false;
@@ -791,6 +792,10 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 
 	int startOffset = 0;
 	bool issueStart = false;
+#if defined( USE_SOUND_MIXER )
+	reverbSourceNote_t sourceNote;	//puncho - TE8: filled where this channel is a blocked sound of his room; noted after its voice's update
+	bool sourceNoted = false;
+#endif
 
 	if( hardwareVoice == NULL )
 	{
@@ -919,6 +924,9 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 	//puncho - R-E6-12, the place H1, one run: the target (0.5 with the enviro suit, else 0), a later lane's line, the
 	// step, the set. XAudio2 never ramps a filter change, so the low-pass glides here
 	occTarget = soundWorld->enviroSuitActive ? 0.5f : 0.0f;
+#if defined( USE_SOUND_MIXER )
+	float coupledTarget = occTarget;	//puncho - CR3 r2 (AXCR-O-6): the coupled send's own pole's, the dry's but its route's
+#endif
 	//puncho - H1: SA3 takes Max( occTarget, portalOcclusion ) for occluded channels under if ( gated ) below
 	// H1: SA3, then SB4
 	if( gated )
@@ -927,6 +935,7 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 		{
 #if defined( USE_SOUND_MIXER )
 			occTarget = Max( occTarget, energy ? routeOcclusion : emitter->portalOcclusion );	//puncho - DL4a (R-DL-6)
+			coupledTarget = Max( coupledTarget, energy ? routePathOcclusion : emitter->portalOcclusion );	//puncho - CR3 r2
 #else
 			occTarget = Max( occTarget, emitter->portalOcclusion );	//puncho - SA3-E (R-SA3-20): E6 owns the filter step
 #endif
@@ -989,6 +998,34 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 								( soundShader != NULL ) ? soundShader->GetName() : "", roomRec.sourceZone, emitter->roomPlace,
 								emitterIsListener ? 0.0f : emitter->directDistance, echoWeight );
 			}
+			//puncho start - TE8 (TE8-DESIGN-R1 1): a sound of his room a wall muffles (its route's loss under the energy law, the
+			// same-area wall rays' in his area) with its own send routed and its dry not silent: a note for the source echoes. Its
+			// dry's level with no distance, excess or carry is the dry less UpdateVolume's straight term ( B( I( d ) ) + B( T( p ) ) ),
+			// excess and carry (the cushion and the add in), so the line plays the dry this sound would play at a path's length
+			if( echoOwnRoom && !emitterIsListener && !global && roomRec.law.energy && routeLossDb > 0.0f && roomRec.out.sourceSend > 0.0f &&
+					volumeDB > DB_SILENCE && reverb.NoteSourceEchoWanted( roomRec.sourceZone ) )
+			{
+				memset( &sourceNote, 0, sizeof( sourceNote ) );
+				sourceNote.emitter = emitter;
+				sourceNote.channel = logicalChannel;
+				sourceNote.emitterIndex = emitter->index;
+				sourceNote.born = emitter->admitBorn;		//puncho - TE8 r1 (AXTE8-O-5): the holder's identity with emitter and channel
+				sourceNote.shader = ( soundShader != NULL ) ? soundShader->GetName() : "";
+				for( int k = 0; k < 3; k++ )
+				{
+					sourceNote.origin[k] = emitter->origin[k];
+				}
+				sourceNote.lossDb = routeLossDb;
+				sourceNote.send = roomRec.out.sourceSend;
+				const double inverseDb = 6.0 * log2( SndDistanceRoute_Inverse( distance, emitter->directDistance ) );
+				sourceNote.shaderDb = ( float )( ( double )volumeDB + volumeAdd - inverseDb - dryTaperDb - excessDB.value - dryCarryDb );
+				sourceNote.innerUnits = parms.minDistance * METERS_TO_DOOM;
+				sourceNote.echoWeight = echoWeight;
+				sourceNote.law = distance;
+				sourceNote.unclamped = ( unsigned char )( ( parms.soundShaderFlags & SSF_UNCLAMPED ) != 0 );
+				sourceNoted = true;
+			}
+			//puncho end
 			//puncho - R3b3 (R-R3-47): the sends Evaluate made above; the publication picks their slots after its tick
 			//puncho - R3b3 round 2 (AXR3b3S-3, AXR3b3S-2): stamped with the record's epoch and serial, and whether the
 			// world admitted the channel by its wet alone (the next update's excess then starts as from no voice)
@@ -1028,6 +1065,7 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 	hardwareVoice->SetLaw( energy ? SND_VOICE_LAW_ENERGY : SND_VOICE_LAW_STOCK, soundWorld->distanceLawSerial );
 	double airPathM = 0.0;
 	bool airPath = SndDistance_AirPath( emitter->directDistance, routeM, occluded, !routeNoPath, airPathM );
+	const bool airDry = airPath;	//puncho - CR3 r2 (AXCR-O-6): the dry's own route gave the air
 	//puncho - DL7 r2 (AXDL7-2): with the dry's route failed while the coupled send plays, the shared pole's air is that
 	// send's: the route this update's record verified out of the source area (Snd_CoupledRouteM). The own send's tap stays
 	// ahead of the pole
@@ -1041,6 +1079,29 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 #endif
 	occlusion.Step( occTarget, soundWorld->filterAlpha, soundWorld->filterParms, snap );
 	hardwareVoice->SetOcclusion( occlusion.value );
+#if defined( USE_SOUND_MIXER )
+	//puncho start - CR3 r2 (AXCR-O-6, DR-777): D4 in spectrum. With the route legs on (s_occlusionRouteWalls, a baked map)
+	// under the law the coupled send takes no filter from them: its own pole glides as the dry's (the same step and snap)
+	// toward the low-pass of the route picked without their wall loss, with that route's air (routePathM; the dry's
+	// fallback where the dry's route failed). The switch at 0 sets none: the voice's coupled send is build 179's
+	const bool coupledPole = energy && soundWorld->occlusion != NULL && ( s_occlusionRouteWalls.GetInteger() & 3 ) != 0;
+	float coupledAirDb = 0.0f;
+	if( coupledPole )
+	{
+		coupledOcclusion.Step( coupledTarget, soundWorld->filterAlpha, soundWorld->filterParms, snap );
+		double coupledAirM = airPathM;
+		const bool coupledAir = airDry ? SndDistance_AirPath( emitter->directDistance, routePathM, occluded, !routeNoPath, coupledAirM ) :
+								airPath;
+		coupledAirDb = ( float )SndDistance_AirLossDb( s_distanceAir.GetBool(), soundWorld->distanceLaw, global || emitterIsListener,
+					   coupledAir, distance.nearM, coupledAirM );
+	}
+	else
+	{
+		coupledOcclusion.Invalidate();
+	}
+	hardwareVoice->SetCoupledPole( coupledPole, coupledOcclusion.value, coupledAirDb );
+	//puncho end
+#endif
 
 	if( issueStart )
 	{
@@ -1057,6 +1118,16 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 	{
 		hardwareVoice->Update();
 	}
+#if defined( USE_SOUND_MIXER )
+	//puncho - TE8: the note after the voice's Start or Update, so the voice the publication reads is the one this update set
+	//puncho - CR3 r5 (AXG-C-1, DR-786): and only a voice that can still play: started (a voice allocated past its sample's end
+	// never starts), and a one-shot inside its length (the channel lives 100 ms past it)
+	if( sourceNoted && hardwareVoice->HasStarted() && ( IsLooping() || currentTime - startTime < leadinSample->LengthInMsec() ) )
+	{
+		sourceNote.voice = hardwareVoice;
+		soundWorld->reverb.NoteSourceEcho( sourceNote );
+	}
+#endif
 #if defined( USE_SOUND_MIXER ) && !defined( ID_RETAIL )
 	if( gated )
 	{
@@ -1206,9 +1277,12 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 		// listener's flood (PickFrom, its miss no path); the dry is kept either way. The physical excess is stepped here
 		// only, from this observation, gliding only on consecutive ones from one endpoint (SndRoomLaw_PathNext)
 		const int pathSource = SndRoomLaw_PathSource( occluded, emitter->roomDryArea, emitter->roomArea, zone >= 0 && !own && !bypass );
-		double pM = occluded ? ( double )routeM : dM;
+		//puncho - CR3 r1 (AXCR-O-1, CR3-DESIGN D4, DR-770): what enters his room through the doorway is the source room's
+		// sound, not the ray under a wall inside either room: the route picked without the legs' loss, its p and its loss
+		// (routeM and routeLossDb wherever no leg was charged)
+		double pM = occluded ? ( double )routePathM : dM;
 		bool pathRouted = !occluded || !routeNoPath;
-		float pathLossDb = routeLossDb;
+		float pathLossDb = routePathLossDb;
 		if( pathSource == SND_ROOMLAW_PATH_RESOLVE )
 		{
 			pathRouted = false;
@@ -1592,6 +1666,13 @@ void idSoundEmitterLocal::Init( int i, idSoundWorldLocal* sw )
 	roomEmitterId = 0;
 	SndWalk_Clear( walk );		//puncho - DL4b (R-DL-7): not rooted
 	roomDryArea = -1;			//puncho - DL5a r2 (AXDL5A-3): no dry resolved yet
+	memset( legCarry, 0, sizeof( legCarry ) );	//puncho - CR3 r1 (AXCR-P-1): no route leg held
+	//puncho - CR3 r5 (AXG-C-4 (1)): an unused slot's keys none (edge 0 is a real portal edge: a zeroed slot would match a route over it)
+	for( int k = 0; k < 3; k++ )
+	{
+		legCarry[k].exitEdge = -1;
+		legCarry[k].rootEdge = -1;
+	}
 #endif
 
 	memset( &parms, 0, sizeof( parms ) );
@@ -2837,7 +2918,10 @@ void idSoundEmitterLocal::ShareRoute( const bool withLoss, const int key )
 			chan->routeOrigin = origin;
 			chan->routeM = directDistance;
 			chan->routeLossDb = 0.0f;
+			chan->routePathM = chan->routeM;		//puncho - CR3 r1 (AXCR-O-1): no leg charged
+			chan->routePathLossDb = chan->routeLossDb;
 			chan->routeOcclusion = 0.0f;
+			chan->routePathOcclusion = 0.0f;		//puncho - CR3 r2 (AXCR-O-6)
 			chan->routeNoPath = !directValid;
 			chan->routeKey = directValid ? 0 : -1;
 			continue;
@@ -2845,7 +2929,11 @@ void idSoundEmitterLocal::ShareRoute( const bool withLoss, const int key )
 		chan->routeOrigin = spatializedOrigin;
 		chan->routeM = Max( spatializedDistance, directDistance );
 		chan->routeLossDb = withLoss ? portalLossDb : 0.0f;
+		//puncho - CR3 r1 (AXCR-O-1): the same; a baked route's pick replaces both (ResolveChannelRoutes)
+		chan->routePathM = chan->routeM;
+		chan->routePathLossDb = chan->routeLossDb;
 		chan->routeOcclusion = withLoss ? portalOcclusion : 0.0f;
+		chan->routePathOcclusion = chan->routeOcclusion;	//puncho - CR3 r2 (AXCR-O-6): the same
 		chan->routeNoPath = noPath || !routeValid || !( chan->routeM < chan->routeRangeM );
 		chan->routeKey = chan->routeNoPath ? -1 : key;
 	}

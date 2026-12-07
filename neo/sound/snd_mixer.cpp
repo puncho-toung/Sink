@@ -132,6 +132,49 @@ struct sndMixLine_t
 	int				tail;
 };
 //puncho end
+//puncho start - TE8 (TE8-DESIGN 3; DR-762, DR-763): a source line. One chosen voice's own order-1 echoes on his set's slot,
+// beside the listener's line: its row (that voice's own send once more at ( 1 + e ) its feed, min( u, sqrt( q / sigma ) )) at the
+// listener's place and the slot's input gain, split by the listener line's band sections into one three-band ring, read by up to
+// SND_MIX_SOURCE_TAPS taps a set by key with the line's glide and five-block crossover (SndMix_LineStep and SndMix_LineRead, the
+// listener line's own), into the slot's outputs at its early gain. No late ring, no near input: its taps end at 80 ms
+#define SND_MIX_SOURCE_POOL			( 2 * SND_MIX_SOURCE_TAPS )	// a set in play and one crossing out
+struct sndMixSrcLine_t
+{
+	float			ring[3][2 * SND_MIX_EARLY_RING];
+	float			state[SND_MIX_EARLY_SECTIONS][2];
+	float			row[SND_MIX_BLOCK];		// the voice's source send and its release's share; zero between blocks
+	//puncho - CR3 r5 (AXG-N-4): its input, bands and sum are sndMixSrcScratch_t's, one for the four lines
+	sndMixLineTap_t	taps[SND_MIX_SOURCE_POOL];
+	unsigned char	slotOf[SND_MIX_SOURCE_TAPS];	// as the listener line's
+	unsigned int	serial;			// the set in play; 0: none (every tap crossing out)
+	unsigned int	incarnation;	// the slot's at the line's start
+	unsigned int	generation;		// the voice it hears (its command's); with voice -1 none
+	int				voice;			// its mixer slot while the frame's set is in play; -1 none
+	int				slot;			// -1: idle (nothing read, no work)
+	int				head;
+	int				tail;			// as the listener line's: blocks its ring may still hold a sample a tap reads
+	unsigned int	used;			// the room slots' bits its row took a send or a release on this block
+	float			glide;
+	float			inGain;			// the slot's input and early gains last applied
+	float			earlyGain;
+	float			u, q, hold;		// this block's words for its voice: q held by SndMixSource_Q (0: the voice's w as build 176)
+	float			feed;			// min( u, sqrt( q / sigma ) ): the voice's source send over its ( 1 + e ) own send
+	//puncho - TE8 r1 (AXTE8-O-1, P-2; DR-765's split): the cap's q, the record's whenever the line hears its voice; q above (the root's
+	// term and the feed) is it only while sigma is over 0, else 0
+	float			qCap;
+	unsigned char	fresh;
+	unsigned char	reserved[3];
+};
+//puncho - CR3 r5 (AXG-N-4, DR-786): the source lines' one scratch (each line held its own: 10,584 B a line). Each array lives inside
+// one SndMix_SourceInput or SndMix_SourceOut call alone (the input written whole before the split reads it, the bands before the
+// ring takes them, the sum cleared before the taps add to it), and the lines run one after another in the room stage
+struct sndMixSrcScratch_t
+{
+	float			input[SND_MIX_BLOCK];
+	float			bands[3][SND_MIX_BLOCK];
+	float			sum[2][SND_MIX_BLOCK];
+};
+//puncho end
 #endif
 
 #if defined( USE_SOUND_MIXER )
@@ -143,7 +186,8 @@ struct sndMixLine_t
 // from the frame after the last live one
 struct sndMixResidual_t
 {
-	float			pcm[3][SND_VOICE_RELEASE_FRAMES];	// L, R after the one-pole, the mono tap before it; newest last
+	//puncho - CR3 r2 (AXCR-O-6): and the coupled send's own pole's row (pcm[3], its newest poleKept frames)
+	float			pcm[4][SND_VOICE_RELEASE_FRAMES];	// L, R after the one-pole, the mono tap before it; newest last
 	sndVoicePaths_t	paths;			// the gains at the join, on their rows and sources (r2: a join's held paths too)
 	float			windowGain;		// the end window's gain at the newest frame, folded into the release
 	unsigned int	generation;		// the voice the PCM is of
@@ -164,6 +208,13 @@ struct sndMixResidual_t
 	//puncho - TE4 (D7): and its echo send's share (w ( 1 + e ); 0 none), on the tap line's row where its slot has one
 	float			echoRatio;
 	float			lateRatio;		//puncho - TE7a3 (D8): and its late send's (w; 0 none), on the line's late row
+	//puncho - TE8: and its source send's (( 1 + e ) feed; 0 none), on source line srcLine's row (-1 none)
+	float			srcRatio;
+	int				srcLine;
+	//puncho - CR3 r2 (AXCR-O-6): the newest poleKept frames of pcm[3] hold the coupled send's own pole's row of the same
+	// frames, as tapKept counts the tap's; a coupled path on the pole (sendTap 2) reflects those
+	unsigned char	poleKept;
+	unsigned char	poleReserved[3];
 };
 #endif
 
@@ -212,6 +263,13 @@ struct sndMixMemory_t
 	unsigned char	probeFirst;
 	unsigned char	probeReserved[3];
 	sndMixLine_t	line;			//puncho - TE3: P's tap line (at the end, DR-586)
+	//puncho - TE8: the source lines, frame record i on line i, and the line + 1 each slot's voice last sent a source gain to (0 none)
+	sndMixSrcLine_t	source[SND_MIX_SOURCE_LINES];
+	sndMixSrcScratch_t	sourceScratch;		//puncho - CR3 r5 (AXG-N-4): their one scratch
+	unsigned char	srcFed[SND_MIX_MAX_VOICES];
+	//puncho - CR3 r3 (AXCR-P-9, DR-779): each voice's coupled send's own pole's row, as tapRows (round 2's one shared row is
+	// gone with its pass): SndVoice_RenderTap makes it in the render stage, Keep, EndWindow and MixRooms read it in the mix
+	float			poleRows[SND_MIX_MAX_VOICES][SND_MIX_BLOCK];
 #endif
 };
 
@@ -245,6 +303,11 @@ bool idSoundMixer::Init( void* memory )
 	SndIR_Butterworth4( false, 8000.0, line.b + 4, line.a + 4 );
 	SndIR_Butterworth4( true, 8000.0, line.b + 6, line.a + 6 );
 	line.slot = -1;
+	for ( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )	//puncho - TE8: every source line idle (they split by the line's sections)
+	{
+		( (sndMixMemory_t*)memory )->source[i].slot = -1;
+		( (sndMixMemory_t*)memory )->source[i].voice = -1;
+	}
 #endif
 	storage = memory;
 	return true;
@@ -272,6 +335,7 @@ static void SndMix_RetireRooms( sndVoiceState_t& voice )
 		voice.earlyGain = 0.0f;		//puncho - PB5: the own send's early correction goes with it
 		voice.echoGain = 0.0f;		//puncho - TE4: and its echo send
 		voice.echoLateGain = 0.0f;	//puncho - TE7a3: and its late send
+		voice.srcGain = 0.0f;		//puncho - TE8: and its source send
 		voice.ownIncarnation = 0;
 		own = SND_VOICE_SLOT_NONE;
 	}
@@ -279,6 +343,9 @@ static void SndMix_RetireRooms( sndVoiceState_t& voice )
 	voice.coupledIncarnation = 0;
 	voice.sendSlots = (unsigned char)own;	// the coupled send's slot 0: none
 	voice.tap = 0;
+#if defined( USE_SOUND_MIXER )
+	voice.coupledPole = 0;		//puncho - CR3 r2 (AXCR-O-6): with the tap it stood on (a pole is applied only with the tap)
+#endif
 }
 
 //puncho - R2a r2 (DR-485): a send still to finish; a retired 15 at zero gain and a room slot at zero gain are none.
@@ -295,10 +362,19 @@ static bool SndMix_RoomSendOutstanding( const sndVoiceState_t& voice, const unsi
 }
 
 #if defined( USE_SOUND_MIXER )
+//puncho - CR3 r3 (AXCR-P-9, DR-779): voice v's coupled send's own pole's row with its tap row (NULL none) while its command asks
+// for the pole or its send still stands on it (round 2's test); the render stage and the mix ask it of the same state (nothing
+// writes the voice between them), so the row RenderTap made is the one the mix reads
+static float* SndMix_PoleRow( sndMixMemory_t& memory, const sndVoiceCmd_t& cmd, int v, const float* tapRow )
+{
+	return tapRow != NULL && ( cmd.coupledPole != 0 || memory.slots[v].voice.coupledPole != 0 ) ? memory.poleRows[v] : NULL;
+}
+
 //puncho - DL6 (R-DL-11): the frames a voice played in this block, raw (before an end window), kept after the older ones;
 // a new generation or a start's or resume's block starts afresh, so the PCM is always one run the voice played
+//puncho - CR3 r2 (AXCR-O-6): and the coupled send's own pole's row (NULL none) as pcm[3], counted by poleKept as the tap's
 static void SndMix_Keep( sndMixResidual_t& r, const sndVoiceState_t& voice, int channels, bool protectedVoice,
-	const float* scratch, const float* tap )
+	const float* scratch, const float* tap, const float* pole )
 {
 	const int live = voice.liveFrames, keep = SND_VOICE_RELEASE_FRAMES;
 	if ( r.generation != voice.generation || voice.edgeIn )
@@ -312,9 +388,9 @@ static void SndMix_Keep( sndMixResidual_t& r, const sndVoiceState_t& voice, int 
 	}
 	const int fresh = live < keep ? live : keep;
 	const int old = r.count + fresh > keep ? keep - fresh : r.count;
-	for ( int c = 0; c < 3; c++ )
+	for ( int c = 0; c < 4; c++ )
 	{
-		const float* source = c < channels ? scratch + c * SND_VOICE_BLOCK : c == 2 ? tap : NULL;
+		const float* source = c < channels ? scratch + c * SND_VOICE_BLOCK : c == 2 ? tap : c == 3 ? pole : NULL;
 		if ( source == NULL )
 		{
 			continue;
@@ -333,6 +409,8 @@ static void SndMix_Keep( sndMixResidual_t& r, const sndVoiceState_t& voice, int 
 	// were the tap (round 2 counted none once an older frame was not); a block without the tap keeps none
 	const int tapOld = r.tapKept < old ? r.tapKept : old;
 	r.tapKept = (unsigned char)( tap != NULL ? fresh + tapOld : 0 );
+	const int poleOld = r.poleKept < old ? r.poleKept : old;	//puncho - CR3 r2 (AXCR-O-6)
+	r.poleKept = (unsigned char)( pole != NULL ? fresh + poleOld : 0 );
 	r.count = old + fresh;
 	r.channels = (unsigned char)channels;
 	r.protectedVoice = (unsigned char)protectedVoice;
@@ -340,7 +418,8 @@ static void SndMix_Keep( sndMixResidual_t& r, const sndVoiceState_t& voice, int 
 
 // A release armed from the voice's applied state as it stands; false without its PCM.
 //puncho - DL6 r2 (AXDL6-4): a cut no longer arms one (its old output is declicked downstream, SndMix_Declick)
-static bool SndMix_Arm( sndMixResidual_t& r, const sndVoiceState_t& voice )
+//puncho - TE8: srcLine the source line its source send was on (-1 none)
+static bool SndMix_Arm( sndMixResidual_t& r, const sndVoiceState_t& voice, const int srcLine )
 {
 	r.releasing = 0;
 	if ( r.generation != voice.generation || r.count <= 0 )
@@ -356,6 +435,7 @@ static bool SndMix_Arm( sndMixResidual_t& r, const sndVoiceState_t& voice )
 	r.paths.sendGain[3] = voice.coupledGain;
 	r.paths.sendIncarnation[3] = voice.coupledIncarnation;
 	r.paths.sendSlot[3] = (unsigned char)( voice.sendSlots >> 4 );
+	r.paths.sendTap[3] = (unsigned char)( voice.coupledPole != 0 ? 2 : 0 );	//puncho - CR3 r2 (AXCR-O-6): its source as applied
 	//puncho - PB5r1 (AXPB5C-1): an outgoing voice's applied early product over its applied own gain
 	r.earlyRatio = voice.sendGain != 0.0f ? voice.earlyGain / voice.sendGain : 0.0f;
 	r.earlyRatio = isfinite( r.earlyRatio ) ? r.earlyRatio : 0.0f;
@@ -364,6 +444,9 @@ static bool SndMix_Arm( sndMixResidual_t& r, const sndVoiceState_t& voice )
 	r.echoRatio = isfinite( r.echoRatio ) ? r.echoRatio : 0.0f;
 	r.lateRatio = voice.sendGain != 0.0f ? voice.echoLateGain / voice.sendGain : 0.0f;	//puncho - TE7a3
 	r.lateRatio = isfinite( r.lateRatio ) ? r.lateRatio : 0.0f;
+	r.srcRatio = voice.sendGain != 0.0f && srcLine >= 0 ? voice.srcGain / voice.sendGain : 0.0f;	//puncho - TE8
+	r.srcRatio = isfinite( r.srcRatio ) ? r.srcRatio : 0.0f;
+	r.srcLine = r.srcRatio != 0.0f ? srcLine : -1;
 	r.phase = 0.0f;			//puncho - DL6 r3 (AXDL6R-3): a fresh release, the window's last gain folded as before
 	r.windowPhase = -1.0f;
 	r.releasing = 1;
@@ -388,9 +471,11 @@ static inline float SndMix_WindowAt( const sndMixResidual_t& r, int k )
 //puncho - PB5r1 (AXPB5C-1): and the own send's paths (0, 1) again at earlyRatio times their gain on earlyRows (NULL none),
 // bits into earlyUsed; the room rows' sums are as before, term for term
 //puncho - TE4 (D7): and at echoRatio times their gain on echoRows (the tap line's row on its slot, NULL elsewhere)
+//puncho - TE8: and at srcRatio times their gain on srcRows (its source line's row on that line's slot, NULL elsewhere; NULL none),
+// bits into srcUsed
 static void SndMix_Release( sndMixResidual_t& r, int offset, float* const* rows, int numOut, float* const* roomRows,
 	const unsigned int* roomIncarnation, unsigned int* rowsUsed, float* const* earlyRows, unsigned int* earlyUsed,
-	float* const* echoRows, unsigned int* echoUsed, float* const* lateRows )
+	float* const* echoRows, unsigned int* echoUsed, float* const* lateRows, float* const* srcRows = NULL, unsigned int* srcUsed = NULL )
 {
 	const int newest = SND_VOICE_RELEASE_FRAMES - 1;
 	r.releasing = 0;
@@ -420,7 +505,9 @@ static void SndMix_Release( sndMixResidual_t& r, int offset, float* const* rows,
 		{
 			continue;
 		}
-		const bool tapped = r.paths.sendTap[s] != 0 && r.tapKept != 0;
+		//puncho - CR3 r2 (AXCR-O-6): a coupled path on its own pole (sendTap 2) reflects that row's kept frames
+		const bool poled = r.paths.sendTap[s] == 2 && r.poleKept != 0;
+		const bool tapped = r.paths.sendTap[s] == 1 && r.tapKept != 0;
 		float* row = roomRows[slot - 1];
 		float* const early = s < 2 && earlyRows != NULL && r.earlyRatio != 0.0f ? earlyRows[slot - 1] : NULL;	//puncho - PB5r1
 		const float earlyGain = gain * r.earlyRatio;
@@ -428,11 +515,13 @@ static void SndMix_Release( sndMixResidual_t& r, int offset, float* const* rows,
 		const float echoGain = gain * r.echoRatio;
 		float* const late = s < 2 && lateRows != NULL && r.lateRatio != 0.0f ? lateRows[slot - 1] : NULL;	//puncho - TE7a3
 		const float lateGain = gain * r.lateRatio;
+		float* const src = s < 2 && srcRows != NULL && srcUsed != NULL && r.srcRatio != 0.0f ? srcRows[slot - 1] : NULL;	//puncho - TE8
+		const float srcGain = gain * r.srcRatio;
 		for ( int k = 0; k < SND_VOICE_RELEASE_FRAMES; k++ )
 		{
-			const int at = SndVoice_Reflect( k, tapped ? r.tapKept : r.count, newest );
+			const int at = SndVoice_Reflect( k, poled ? r.poleKept : tapped ? r.tapKept : r.count, newest );
 			const float window = SndMix_WindowAt( r, k );
-			const float sample = tapped ? r.pcm[2][at] * window : r.channels == 2 ?
+			const float sample = poled ? r.pcm[3][at] * window : tapped ? r.pcm[2][at] * window : r.channels == 2 ?
 				0.5f * ( r.pcm[0][at] * window + r.pcm[1][at] * window ) : r.pcm[0][at] * window;
 			const float release = SndVoice_ReleaseGain( r.phase + (float)k );
 			row[offset + k] += sample * ( gain * release );
@@ -448,6 +537,14 @@ static void SndMix_Release( sndMixResidual_t& r, int offset, float* const* rows,
 			{
 				late[offset + k] += sample * ( lateGain * release );	//puncho - TE7a3
 			}
+			if ( src != NULL )
+			{
+				src[offset + k] += sample * ( srcGain * release );	//puncho - TE8
+			}
+		}
+		if ( src != NULL )
+		{
+			*srcUsed |= 1u << ( slot - 1 );		//puncho - TE8
 		}
 		*rowsUsed |= 1u << ( slot - 1 );
 		*earlyUsed |= early != NULL ? 1u << ( slot - 1 ) : 0u;	//puncho - PB5r1
@@ -694,54 +791,61 @@ static int SndMix_LineSettle( sndMixLine_t& line, const sndMixEarly_t& early )
 // tap of its key and this serial (first the one it took last block), crossing out or not, which is in the set again and
 // takes its targets; a key with none takes a free line tap, crossing in (with none free it waits a block). A line tap
 // that no frame tap claims crosses out from where it stands, its delay and gains gliding on to their last targets
-static void SndMix_LineMatch( sndMixLine_t& line, const sndMixEarly_t& early )
+//puncho - TE8: the match on any pool (count line taps, slotOf a frame tap's hint) so a source line's set matches the same way;
+// frame taps from numEarly on are window B's (none for a source line). The listener line's call is SndMix_LineMatch, unchanged
+static void SndMix_TapsMatch( sndMixLineTap_t* taps, const int count, unsigned char* slotOf, const unsigned int serial, const sndMixEarlyTap_t* frameTaps,
+	const int numTaps, const int numEarly, const int blocks )
 {
-	const int blocks = SndMix_LineSettle( line, early );
-	for ( int s = 0; s < SND_MIX_LINE_TAPS; s++ )
+	for ( int s = 0; s < count; s++ )
 	{
-		line.taps[s].claimed = 0;
+		taps[s].claimed = 0;
 	}
-	for ( int t = 0; t < early.numTaps; t++ )
+	for ( int t = 0; t < numTaps; t++ )
 	{
-		const sndMixEarlyTap_t& in = early.taps[t];
+		const sndMixEarlyTap_t& in = frameTaps[t];
 		//puncho - TE7a4 (D10): and only in its window: a chain that crosses 70 ms between probes changes rows, so it crosses over
-		const unsigned char late = (unsigned char)( t >= (int)line.numEarly );
-		int s = line.slotOf[t];
-		if ( s >= SND_MIX_LINE_TAPS || !line.taps[s].live || line.taps[s].claimed || line.taps[s].serial != line.serial ||
-			line.taps[s].key != in.key || line.taps[s].late != late )
+		const unsigned char late = (unsigned char)( t >= numEarly );
+		int s = slotOf[t];
+		if ( s >= count || !taps[s].live || taps[s].claimed || taps[s].serial != serial || taps[s].key != in.key || taps[s].late != late )
 		{
 			s = -1;
-			for ( int u = 0; u < SND_MIX_LINE_TAPS && s < 0; u++ )
+			for ( int u = 0; u < count && s < 0; u++ )
 			{
-				const sndMixLineTap_t& tap = line.taps[u];
-				s = tap.live && !tap.claimed && tap.serial == line.serial && tap.key == in.key && tap.late == late ? u : -1;
+				const sndMixLineTap_t& tap = taps[u];
+				s = tap.live && !tap.claimed && tap.serial == serial && tap.key == in.key && tap.late == late ? u : -1;
 			}
 		}
 		if ( s >= 0 )
 		{
-			SndMix_LineAim( line.taps[s], in, blocks );
+			SndMix_LineAim( taps[s], in, blocks );
 		}
 		else
 		{
-			for ( int u = 0; u < SND_MIX_LINE_TAPS && s < 0; u++ )
+			for ( int u = 0; u < count && s < 0; u++ )
 			{
-				s = line.taps[u].live ? -1 : u;
+				s = taps[u].live ? -1 : u;
 			}
 			if ( s < 0 )
 			{
-				line.slotOf[t] = SND_MIX_LINE_NONE;
+				slotOf[t] = SND_MIX_LINE_NONE;
 				continue;
 			}
-			SndMix_LineTake( line.taps[s], in, line.serial, false );
-			line.taps[s].late = late;		//puncho - TE7a4
+			SndMix_LineTake( taps[s], in, serial, false );
+			taps[s].late = late;		//puncho - TE7a4
 		}
-		line.taps[s].claimed = 1;
-		line.slotOf[t] = (unsigned char)s;
+		taps[s].claimed = 1;
+		slotOf[t] = (unsigned char)s;
 	}
-	for ( int s = 0; s < SND_MIX_LINE_TAPS; s++ )
+	for ( int s = 0; s < count; s++ )
 	{
-		line.taps[s].in = (unsigned char)( line.taps[s].live && line.taps[s].claimed );
+		taps[s].in = (unsigned char)( taps[s].live && taps[s].claimed );
 	}
+}
+
+static void SndMix_LineMatch( sndMixLine_t& line, const sndMixEarly_t& early )
+{
+	const int blocks = SndMix_LineSettle( line, early );
+	SndMix_TapsMatch( line.taps, SND_MIX_LINE_TAPS, line.slotOf, line.serial, early.taps, early.numTaps, (int)line.numEarly, blocks );	//puncho - TE8
 }
 
 /*
@@ -950,13 +1054,14 @@ static void SndMix_LineInput( sndMixLine_t& line, const bool fed, const float pl
 // 4-point weights (SndMixEarly_Weights), times the six gains at n, g0 + ( n + 1 ) step (g0 itself where no gain ramps, the
 // steady case), into the sums. SndMix_LineRead's scalar twin: its expressions, in its order
 //puncho - TE7a4 (D10): from either ring (ring: the line's or its late ring)
-static inline void SndMix_LineSample( const sndMixLine_t& line, const float ( *ring )[2 * SND_MIX_EARLY_RING], const int n, const float d,
+//puncho - TE8: the ring's head in place of the line (a source line reads its own ring the same way)
+static inline void SndMix_LineSample( const int head, const float ( *ring )[2 * SND_MIX_EARLY_RING], const int n, const float d,
 	const float g0[2][3], const float step[2][3], const bool ramp, float* sumA, float* sumB )
 {
 	const int whole = (int)d;
 	float w[4];
 	SndMixEarly_Weights( d - (float)whole, w );
-	const int i = ( line.head + n - whole - 2 + SND_MIX_EARLY_RING ) & ( SND_MIX_EARLY_RING - 1 );
+	const int i = ( head + n - whole - 2 + SND_MIX_EARLY_RING ) & ( SND_MIX_EARLY_RING - 1 );
 	float x[3];
 	for ( int b = 0; b < 3; b++ )
 	{
@@ -1002,7 +1107,7 @@ a few blocks of four a block at a walk), the same float expressions as SndMix_Li
 give the same bits; the rest, and the block's last sample, by SndMix_LineSample. The 4-point read's x[ i - 1 ] .. x[ i + 2 ]
 of four samples are four contiguous loads (the ring is written twice, so no read wraps)
 */
-static void SndMix_LineRead( const sndMixLine_t& line, const float ( *ring )[2 * SND_MIX_EARLY_RING], const float x0, const float x1,
+static void SndMix_LineRead( const int head, const float ( *ring )[2 * SND_MIX_EARLY_RING], const float x0, const float x1,
 	const float g0[2][3], const float step[2][3], float* sumA, float* sumB )
 {
 	const float dStep = ( x1 - x0 ) / (float)SND_MIX_BLOCK;
@@ -1025,7 +1130,7 @@ static void SndMix_LineRead( const sndMixLine_t& line, const float ( *ring )[2 *
 		float w[4];
 		SndMixEarly_Weights( x1 - (float)whole, w );
 		const __m128 w0 = _mm_set1_ps( w[0] ), w1 = _mm_set1_ps( w[1] ), w2 = _mm_set1_ps( w[2] ), w3 = _mm_set1_ps( w[3] );
-		const int start = ( line.head - whole - 2 + SND_MIX_EARLY_RING ) & ( SND_MIX_EARLY_RING - 1 );
+		const int start = ( head - whole - 2 + SND_MIX_EARLY_RING ) & ( SND_MIX_EARLY_RING - 1 );
 		for ( ; n + 4 < SND_MIX_BLOCK; n += 4 )
 		{
 			const __m128 k = _mm_add_ps( _mm_set1_ps( (float)n ), count );
@@ -1055,7 +1160,7 @@ static void SndMix_LineRead( const sndMixLine_t& line, const float ( *ring )[2 *
 			{
 				for ( int j = 0; j < 4; j++ )
 				{
-					SndMix_LineSample( line, ring, n + j, x0 + (float)( n + j + 1 ) * dStep, g0, step, ramp, sumA, sumB );
+					SndMix_LineSample( head, ring, n + j, x0 + (float)( n + j + 1 ) * dStep, g0, step, ramp, sumA, sumB );
 				}
 				continue;
 			}
@@ -1066,7 +1171,7 @@ static void SndMix_LineRead( const sndMixLine_t& line, const float ( *ring )[2 *
 			const __m128 w1 = _mm_mul_ps( f, _mm_add_ps( _mm_mul_ps( f, _mm_add_ps( _mm_mul_ps( minusThreeHalves, f ), two ) ), half ) );
 			const __m128 w2 = _mm_add_ps( _mm_mul_ps( ff, _mm_sub_ps( _mm_mul_ps( threeHalves, f ), fiveHalves ) ), one );
 			const __m128 w3 = _mm_mul_ps( f, _mm_sub_ps( _mm_mul_ps( f, _mm_add_ps( _mm_mul_ps( minusHalf, f ), one ) ), half ) );
-			const int start = ( line.head + n - whole - 2 + SND_MIX_EARLY_RING ) & ( SND_MIX_EARLY_RING - 1 );
+			const int start = ( head + n - whole - 2 + SND_MIX_EARLY_RING ) & ( SND_MIX_EARLY_RING - 1 );
 			__m128 x[3];
 			for ( int b = 0; b < 3; b++ )
 			{
@@ -1081,7 +1186,7 @@ static void SndMix_LineRead( const sndMixLine_t& line, const float ( *ring )[2 *
 	for ( ; n < SND_MIX_BLOCK; n++ )
 	{
 		const float d = x0 == x1 || n == SND_MIX_BLOCK - 1 ? x1 : x0 + (float)( n + 1 ) * dStep;
-		SndMix_LineSample( line, ring, n, d, g0, step, ramp, sumA, sumB );
+		SndMix_LineSample( head, ring, n, d, g0, step, ramp, sumA, sumB );
 	}
 }
 
@@ -1104,12 +1209,14 @@ static inline float SndMix_LineLate( const float d )
 }
 //puncho end
 
-//puncho - TE7a3 (D7): returns whether the tap read into the late sum
-static bool SndMix_LineTap( sndMixLine_t& line, sndMixLineTap_t& tap, const double omega, const double decay, const bool read )
+//puncho - TE8: the tap's block step (its fade, gains and delay glide) apart from the read, so a source line's taps step the same
+// way: g0 and step the gains across the block (times the fade), g1 its end's, x0 the delay at its start; returns whether the tap
+// sounds at either end. The expressions and their order are SndMix_LineTap's, unchanged
+static inline bool SndMix_LineStep( sndMixLineTap_t& tap, const double omega, const double decay, float* x0Out, float g0[2][3], float step[2][3],
+	float g1[2][3] )
 {
 	const int fade = tap.in ? ( tap.fade < SND_MIX_EARLY_FADE_BLOCKS ? tap.fade + 1 : tap.fade ) : ( tap.fade > 0 ? tap.fade - 1 : 0 );
 	const float f0 = (float)tap.fade / (float)SND_MIX_EARLY_FADE_BLOCKS, f1 = (float)fade / (float)SND_MIX_EARLY_FADE_BLOCKS;
-	float g0[2][3], step[2][3], g1[2][3];
 	bool sounds = false;
 	for ( int o = 0; o < 2; o++ )
 	{
@@ -1148,6 +1255,15 @@ static bool SndMix_LineTap( sndMixLine_t& line, sndMixLineTap_t& tap, const doub
 	{
 		tap.live = 0;
 	}
+	*x0Out = x0;
+	return sounds;
+}
+
+//puncho - TE7a3 (D7): returns whether the tap read into the late sum
+static bool SndMix_LineTap( sndMixLine_t& line, sndMixLineTap_t& tap, const double omega, const double decay, const bool read )
+{
+	float x0, g0[2][3], step[2][3], g1[2][3];
+	const bool sounds = SndMix_LineStep( tap, omega, decay, &x0, g0, step, g1 );	//puncho - TE8: its step, unchanged
 	if ( !sounds || !read )
 	{
 		return false;
@@ -1159,12 +1275,12 @@ static bool SndMix_LineTap( sndMixLine_t& line, sndMixLineTap_t& tap, const doub
 	const float ( *ring )[2 * SND_MIX_EARLY_RING] = tap.late ? line.lateRing : line.ring;	//puncho - TE7a4: window B's ring
 	if ( b0 == 0.0f && b1 == 0.0f )
 	{
-		SndMix_LineRead( line, ring, x0, tap.delay, g0, step, line.sum[0], line.sum[1] );
+		SndMix_LineRead( line.head, ring, x0, tap.delay, g0, step, line.sum[0], line.sum[1] );
 		return false;
 	}
 	if ( b0 == 1.0f && b1 == 1.0f )
 	{
-		SndMix_LineRead( line, ring, x0, tap.delay, g0, step, line.lateSum[0], line.lateSum[1] );
+		SndMix_LineRead( line.head, ring, x0, tap.delay, g0, step, line.lateSum[0], line.lateSum[1] );
 		return true;
 	}
 	float e0[2][3], eStep[2][3], l0[2][3], lStep[2][3];
@@ -1178,8 +1294,8 @@ static bool SndMix_LineTap( sndMixLine_t& line, sndMixLineTap_t& tap, const doub
 			lStep[o][b] = (float)( ( (double)g1[o][b] * b1 - l0[o][b] ) / SND_MIX_BLOCK );
 		}
 	}
-	SndMix_LineRead( line, ring, x0, tap.delay, e0, eStep, line.sum[0], line.sum[1] );
-	SndMix_LineRead( line, ring, x0, tap.delay, l0, lStep, line.lateSum[0], line.lateSum[1] );
+	SndMix_LineRead( line.head, ring, x0, tap.delay, e0, eStep, line.sum[0], line.sum[1] );
+	SndMix_LineRead( line.head, ring, x0, tap.delay, l0, lStep, line.lateSum[0], line.lateSum[1] );
 	return true;
 	//puncho end
 }
@@ -1244,6 +1360,297 @@ static void SndMix_LineOut( sndMixLine_t& line, const float earlyGain, const flo
 	if ( live == 0 && line.serial == 0 )
 	{
 		line.slot = -1;
+	}
+}
+//puncho end
+
+//puncho start - TE8 (TE8-DESIGN 3; DR-763): the source lines' steps, each the listener line's own on a line of its own. The plan,
+// once a block before the voices (the voice it hears and its words: they set that voice's sends, w_eff and root this block); the
+// input and the output at the room stage, after the slot's convolver and the listener line (they feed no convolver)
+
+// The record's glide held as SndMix_LineSettle holds the early record's; returns the gains' glide in whole blocks
+static int SndMix_SourceSettle( sndMixSrcLine_t& line, const sndMixSource_t& src )
+{
+	const double glide = src.glide == 0 ? SND_MIX_LINE_GLIDE : (double)src.glide;
+	line.glide = (float)( glide < SND_MIX_LINE_MIN_GLIDE ? SND_MIX_LINE_MIN_GLIDE : glide > SND_MIX_LINE_MAX_GLIDE ? SND_MIX_LINE_MAX_GLIDE : glide );
+	return ( (int)line.glide + SND_MIX_BLOCK - 1 ) / SND_MIX_BLOCK;
+}
+
+/*
+SndMix_SourcePlan: frame record src against source line. SndMix_LinePlan's rules on the record (a request: serial not 0, its slot
+live with its incarnation, 1 to SND_MIX_SOURCE_TAPS taps): its slot gone ends it at once; idle, it starts on a request, snapped (its
+ring is empty and its input fades in across its first block); the same serial's set is matched by key, another serial crosses
+every tap over once the pool has room, none crosses every tap out and the line goes idle when none is left. While the record's set
+is the one in play the line hears the record's voice of its generation (none: no voice; the generation 0 too), its q held by
+SndMixSource_Q (0 without a sigma: the line would play nothing of it) and its feed min( u, sqrt( q / sigma ) ): the share q of the
+voice's early energy its taps play, which its root gives up (SndVoice_EchoExtra). Else no voice, q 0: build 176's w and root
+TE8 r1 (DR-765's split): qCap, the record's q held, whenever the line hears its voice (sigma 0 too): the voice's w_eff; q (the root's
+term and the feed) is qCap while sigma is over 0, else 0
+*/
+static void SndMix_SourcePlan( sndMixSrcLine_t& line, const sndMixSource_t& src, const sndMixFrame_t& frame )
+{
+	line.used = 0;
+	const int numTaps = src.numTaps;
+	const int want = src.serial != 0 && src.slot >= 1 && src.slot <= SND_MIX_MAX_ROOMS && numTaps >= 1 && numTaps <= SND_MIX_SOURCE_TAPS ?
+		src.slot - 1 : -1;
+	const bool wantLive = want >= 0 && frame.rooms[want].live && frame.rooms[want].convolver != NULL &&
+		frame.rooms[want].incarnation == src.incarnation;
+	if ( line.slot >= 0 )
+	{
+		const sndMixRoom_t& room = frame.rooms[line.slot];
+		if ( !room.live || room.convolver == NULL || room.incarnation != line.incarnation )
+		{
+			line.slot = -1;
+		}
+	}
+	if ( line.slot < 0 )
+	{
+		if ( wantLive )
+		{
+			memset( line.ring, 0, sizeof( line.ring ) );
+			memset( line.state, 0, sizeof( line.state ) );
+			memset( line.row, 0, sizeof( line.row ) );
+			memset( line.taps, 0, sizeof( line.taps ) );
+			memset( line.slotOf, SND_MIX_LINE_NONE, sizeof( line.slotOf ) );
+			line.serial = src.serial;
+			SndMix_SourceSettle( line, src );
+			for ( int t = 0; t < numTaps; t++ )
+			{
+				SndMix_LineTake( line.taps[t], src.taps[t], line.serial, true );
+				line.slotOf[t] = (unsigned char)t;
+			}
+			line.head = 0;
+			line.slot = want;
+			line.incarnation = src.incarnation;
+			line.fresh = 1;
+			line.tail = 0;
+		}
+	}
+	else if ( wantLive && want == line.slot )
+	{
+		int vacant = 0;
+		for ( int s = 0; s < SND_MIX_SOURCE_POOL && src.serial != line.serial; s++ )
+		{
+			vacant += line.taps[s].live ? 0 : 1;
+		}
+		if ( src.serial == line.serial || vacant >= numTaps )
+		{
+			line.serial = src.serial;
+			SndMix_TapsMatch( line.taps, SND_MIX_SOURCE_POOL, line.slotOf, line.serial, src.taps, numTaps, numTaps, SndMix_SourceSettle( line, src ) );
+		}
+	}
+	else if ( line.serial != 0 )
+	{
+		for ( int s = 0; s < SND_MIX_SOURCE_POOL; s++ )
+		{
+			line.taps[s].in = 0;
+		}
+		line.serial = 0;
+	}
+	const bool heard = line.slot >= 0 && line.serial != 0 && line.serial == src.serial && src.generation != 0 && src.voice < SND_MIX_MAX_VOICES;
+	line.voice = heard ? (int)src.voice : -1;
+	line.generation = heard ? src.generation : 0u;
+	const float sigma = heard && src.sigma > 0.0f && src.sigma <= FLT_MAX ? src.sigma : 0.0f;
+	line.u = !( src.u > 0.0f ) ? 0.0f : src.u < 1.0f ? src.u : 1.0f;
+	line.hold = src.hold;
+	//puncho - TE8 r1 (DR-765's split): the cap takes the record's q whenever the voice is heard, so w_eff glides back over q's fall
+	// when the last tap goes silent; the root's term and the feed only while a tap plays (sigma over 0)
+	line.qCap = heard ? SndMixSource_Q( src.q, line.u, line.hold ) : 0.0f;
+	line.q = sigma > 0.0f ? line.qCap : 0.0f;
+	const float feed = line.q > 0.0f ? sqrtf( line.q / sigma ) : 0.0f;
+	line.feed = feed < line.u ? feed : line.u;
+}
+
+#if SND_MIX_LINE_SSE2
+// SndMixEarly_Split's three chains at once, sample by sample, in four lanes: sections 0, 2 and 6 (each band's first), then 1, 3
+// and 7, then 4 and 5 (band 1's last two, lanes 0 and 2 idle at 0); band 0 and 2 off the second stage, band 1 off the fourth. Each
+// lane's expressions are the scalar split's in its order, so the bands and the state are its bits (mixhost: 4,000 blocks of noise,
+// none differs); about 2 us a block where the split, one band after another with its state in memory, takes about 6
+static void SndMix_SplitLanes( const float b[SND_MIX_EARLY_SECTIONS][3], const float a[SND_MIX_EARLY_SECTIONS][2],
+	float state[SND_MIX_EARLY_SECTIONS][2], const float* in, float* const bands[3] )
+{
+	static const int stages[4][3] = { { 0, 2, 6 }, { 1, 3, 7 }, { -1, 4, -1 }, { -1, 5, -1 } };
+	__m128 b0[4], b1[4], b2[4], a0[4], a1[4], s0[4], s1[4];
+	for ( int g = 0; g < 4; g++ )
+	{
+		float c[7][4];
+		memset( c, 0, sizeof( c ) );
+		for ( int l = 0; l < 3; l++ )
+		{
+			const int s = stages[g][l];
+			if ( s >= 0 )
+			{
+				c[0][l] = b[s][0];
+				c[1][l] = b[s][1];
+				c[2][l] = b[s][2];
+				c[3][l] = a[s][0];
+				c[4][l] = a[s][1];
+				c[5][l] = state[s][0];
+				c[6][l] = state[s][1];
+			}
+		}
+		b0[g] = _mm_loadu_ps( c[0] );
+		b1[g] = _mm_loadu_ps( c[1] );
+		b2[g] = _mm_loadu_ps( c[2] );
+		a0[g] = _mm_loadu_ps( c[3] );
+		a1[g] = _mm_loadu_ps( c[4] );
+		s0[g] = _mm_loadu_ps( c[5] );
+		s1[g] = _mm_loadu_ps( c[6] );
+	}
+	for ( int i = 0; i < SND_MIX_BLOCK; i++ )
+	{
+		__m128 value = _mm_set1_ps( in[i] );
+		__m128 second = value;
+		for ( int g = 0; g < 4; g++ )
+		{
+			const __m128 output = _mm_add_ps( _mm_mul_ps( b0[g], value ), s0[g] );
+			s0[g] = _mm_add_ps( _mm_sub_ps( _mm_mul_ps( b1[g], value ), _mm_mul_ps( a0[g], output ) ), s1[g] );
+			s1[g] = _mm_sub_ps( _mm_mul_ps( b2[g], value ), _mm_mul_ps( a1[g], output ) );
+			second = g == 1 ? output : second;
+			value = output;
+		}
+		float outer[4], inner[4];
+		_mm_storeu_ps( outer, second );
+		_mm_storeu_ps( inner, value );
+		bands[0][i] = outer[0];
+		bands[1][i] = inner[1];
+		bands[2][i] = outer[2];
+	}
+	for ( int g = 0; g < 4; g++ )
+	{
+		float t0[4], t1[4];
+		_mm_storeu_ps( t0, s0[g] );
+		_mm_storeu_ps( t1, s1[g] );
+		for ( int l = 0; l < 3; l++ )
+		{
+			const int s = stages[g][l];
+			if ( s >= 0 )
+			{
+				state[s][0] = t0[l];
+				state[s][1] = t1[l];
+			}
+		}
+	}
+}
+#endif
+
+// SndMix_LineInput's steps on the source line's row: times 1 + p where the slot's early input takes the listener's place, at the
+// slot's input gain ramped from the applied, the fresh line's onset; split by the listener line's sections (b, a) into its ring;
+// the row cleared after a fed read; at rest zeros while its tail lasts, then nothing
+//puncho - CR3 r5 (AXG-N-4): the input and the bands in the lines' one scratch
+static void SndMix_SourceInput( sndMixSrcLine_t& line, sndMixSrcScratch_t& scratch, const float b[SND_MIX_EARLY_SECTIONS][3],
+	const float a[SND_MIX_EARLY_SECTIONS][2], const float place0, const float place1, const bool placed, const float inGain )
+{
+	const bool fed = ( ( line.used >> line.slot ) & 1 ) != 0;
+	const float from = line.fresh ? inGain : line.inGain;
+	line.inGain = inGain;
+	bool rest = !fed;
+	for ( int s = 0; s < SND_MIX_EARLY_SECTIONS && rest; s++ )
+	{
+		rest = line.state[s][0] == 0.0f && line.state[s][1] == 0.0f;
+	}
+	if ( rest )
+	{
+		for ( int band = 0; band < 3 && line.tail > 0; band++ )
+		{
+			float* const ring = line.ring[band];
+			for ( int n = 0; n < SND_MIX_BLOCK; n++ )
+			{
+				const int i = ( line.head + n ) & ( SND_MIX_EARLY_RING - 1 );
+				ring[i] = ring[i + SND_MIX_EARLY_RING] = 0.0f;
+			}
+		}
+		return;
+	}
+	const double step = ( (double)inGain - from ) / SND_MIX_BLOCK;
+	const double placeStep = ( (double)place1 - place0 ) / SND_MIX_BLOCK;
+	for ( int n = 0; n < SND_MIX_BLOCK; n++ )
+	{
+		float x = line.row[n];
+		if ( placed )
+		{
+			x *= 1.0f + ( n == SND_MIX_BLOCK - 1 ? place1 : (float)( place0 + ( n + 1 ) * placeStep ) );
+		}
+		x *= from == inGain ? inGain : (float)( from + step * ( n + 1 ) );
+		scratch.input[n] = line.fresh ? x * ( (float)( n + 1 ) / (float)SND_MIX_BLOCK ) : x;
+	}
+	if ( fed )
+	{
+		memset( line.row, 0, sizeof( line.row ) );
+	}
+	float* const bands[3] = { scratch.bands[0], scratch.bands[1], scratch.bands[2] };
+#if SND_MIX_LINE_SSE2
+	SndMix_SplitLanes( b, a, line.state, scratch.input, bands );
+#else
+	SndMixEarly_Split( b, a, line.state, scratch.input, bands, SND_MIX_BLOCK );
+#endif
+	for ( int s = 0; s < SND_MIX_EARLY_SECTIONS; s++ )
+	{
+		for ( int k = 0; k < 2; k++ )
+		{
+			line.state[s][k] = fabsf( line.state[s][k] ) < 1e-30f ? 0.0f : line.state[s][k];
+		}
+	}
+	// both copies of the ring as two whole spans each (the block's samples to the ring's end, the rest from its start)
+	const int first = SND_MIX_EARLY_RING - line.head < SND_MIX_BLOCK ? SND_MIX_EARLY_RING - line.head : SND_MIX_BLOCK;
+	for ( int band = 0; band < 3; band++ )
+	{
+		float* const ring = line.ring[band];
+		memcpy( ring + line.head, scratch.bands[band], first * sizeof( float ) );
+		memcpy( ring + line.head + SND_MIX_EARLY_RING, scratch.bands[band], first * sizeof( float ) );
+		if ( first < SND_MIX_BLOCK )
+		{
+			memcpy( ring, scratch.bands[band] + first, ( SND_MIX_BLOCK - first ) * sizeof( float ) );
+			memcpy( ring + SND_MIX_EARLY_RING, scratch.bands[band] + first, ( SND_MIX_BLOCK - first ) * sizeof( float ) );
+		}
+	}
+	line.tail = SND_MIX_EARLY_TAIL_BLOCKS + 1;
+}
+
+// SndMix_LineOut's steps on the source line: every live tap a block along (SndMix_LineStep), read where it sounds while the tail
+// lasts (SndMix_LineRead), the sum at the slot's early gain ramped from the applied into its outputs a and b; the head moves on a
+// block it read; crossed out to none with no tap left, the line goes idle
+//puncho - CR3 r5 (AXG-N-4): the sum in the lines' one scratch
+static void SndMix_SourceOut( sndMixSrcLine_t& line, sndMixSrcScratch_t& scratch, const float earlyGain, float* outA, float* outB )
+{
+	const bool read = line.tail > 0;
+	if ( read )
+	{
+		memset( scratch.sum, 0, sizeof( scratch.sum ) );
+	}
+	const double omega = 1.0 / ( line.glide > 0.0f ? (double)line.glide : SND_MIX_LINE_GLIDE );
+	const double decay = exp( -SND_MIX_BLOCK * omega );
+	int live = 0;
+	for ( int s = 0; s < SND_MIX_SOURCE_POOL; s++ )
+	{
+		sndMixLineTap_t& tap = line.taps[s];
+		if ( !tap.live )
+		{
+			continue;
+		}
+		float x0, g0[2][3], step[2][3], g1[2][3];
+		if ( SndMix_LineStep( tap, omega, decay, &x0, g0, step, g1 ) && read )
+		{
+			SndMix_LineRead( line.head, line.ring, x0, tap.delay, g0, step, scratch.sum[0], scratch.sum[1] );
+		}
+		live += tap.live;
+	}
+	const float from = line.fresh ? earlyGain : line.earlyGain;
+	const double step = ( (double)earlyGain - from ) / SND_MIX_BLOCK;
+	for ( int n = 0; read && n < SND_MIX_BLOCK; n++ )
+	{
+		const float gain = from == earlyGain ? earlyGain : (float)( from + step * ( n + 1 ) );
+		outA[n] += scratch.sum[0][n] * gain;
+		outB[n] += scratch.sum[1][n] * gain;
+	}
+	line.earlyGain = earlyGain;
+	line.fresh = 0;
+	line.tail = read ? line.tail - 1 : 0;
+	line.head = read ? ( line.head + SND_MIX_BLOCK ) & ( SND_MIX_EARLY_RING - 1 ) : line.head;
+	if ( live == 0 && line.serial == 0 )
+	{
+		line.slot = -1;
+		line.voice = -1;
 	}
 }
 //puncho end
@@ -1353,6 +1760,12 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 		memset( memory.rooms, 0, sizeof( memory.rooms ) );
 #if defined( USE_SOUND_MIXER )
 		memory.line.slot = -1;	//puncho - TE3: and the tap line, which a new frame's request starts afresh
+		for ( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )	//puncho - TE8: and the source lines
+		{
+			memory.source[i].slot = -1;
+			memory.source[i].voice = -1;
+		}
+		memset( memory.srcFed, 0, sizeof( memory.srcFed ) );
 #endif
 		for ( int r = 0; r < SND_MIX_MAX_ROOMS; r++ )
 		{
@@ -1396,7 +1809,7 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 		memory.law[v].endpoint = cmd.lawEndpoint;
 		memory.law[v].serial = cmd.lawSerial;
 		if ( !same && played && slot.voice.active && !slot.voice.ended &&
-			( energyBefore || cmd.lawEndpoint == SND_VOICE_LAW_ENERGY ) && SndMix_Arm( memory.residuals[v], slot.voice ) )
+			( energyBefore || cmd.lawEndpoint == SND_VOICE_LAW_ENERGY ) && SndMix_Arm( memory.residuals[v], slot.voice, memory.srcFed[v] - 1 ) )
 		{
 			lawFlags[v] |= SND_MIX_RELEASE_REFLECTED;
 		}
@@ -1443,7 +1856,7 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 #if defined( USE_SOUND_MIXER )
 		//puncho - DL6 (R-DL-11): a loop lost under a voice the energy law played into the last block: released from its PCM
 		if ( lostAtEntry[v] && memory.slots[v].voice.lawRelease && !memory.slots[v].voice.edgeIn &&
-			SndMix_Arm( memory.residuals[v], memory.slots[v].voice ) )
+			SndMix_Arm( memory.residuals[v], memory.slots[v].voice, memory.srcFed[v] - 1 ) )
 		{
 			lawFlags[v] |= SND_MIX_RELEASE_REFLECTED;
 		}
@@ -1454,8 +1867,10 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 		// R-R2-7: the tap's own row; r2 (AXR2S-3): also while the applied source is the tap, for its crossfade out
 		if ( scratchRow[v] >= 0 && ( frame.voices[v].tap == 1 || memory.slots[v].voice.tap != 0 ) )
 		{
+			//puncho - CR3 r3 (AXCR-P-9, DR-779): and the coupled send's own pole's row, made in the dry's one-pole loop
 			meanSquare[v] = SndVoice_RenderTap( memory.slots[v].voice, frame.voices[v], memory.fetch,
-				memory.scratch[scratchRow[v]], memory.tapRows[v] );
+				memory.scratch[scratchRow[v]], memory.tapRows[v]
+				SND_VOICE_POLE_ARG( SndMix_PoleRow( memory, frame.voices[v], v, memory.tapRows[v] ) ) );
 		}
 		else if ( scratchRow[v] >= 0 )
 		{
@@ -1566,6 +1981,23 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 		echoSlot = memory.line.serial != 0 ? memory.line.slot + 1 : 0;	//puncho - TE5: a serial in play (TE4: the set's taps)
 		echoRefill = memory.line.refill;
 	}
+	//puncho - TE8: and the source lines', each its row on its slot (NULL on the others; all NULL while idle, the switch's 0)
+	// and the line each voice slot is named by (-1 none)
+	float* srcRowsOf[SND_MIX_SOURCE_LINES][SND_MIX_MAX_ROOMS] = {};
+	signed char srcNamed[SND_MIX_MAX_VOICES];
+	memset( srcNamed, -1, sizeof( srcNamed ) );
+	for ( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+	{
+		SndMix_SourcePlan( memory.source[i], frame.source[i], frame );
+		if ( memory.source[i].slot >= 0 )
+		{
+			srcRowsOf[i][memory.source[i].slot] = memory.source[i].row;
+		}
+		if ( memory.source[i].slot >= 0 && memory.source[i].voice >= 0 && memory.source[i].voice < SND_MIX_MAX_VOICES )
+		{
+			srcNamed[memory.source[i].voice] = (signed char)i;
+		}
+	}
 #endif
 	//puncho end
 #if defined( USE_SOUND_MIXER )
@@ -1576,8 +2008,12 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 		sndMixResidual_t& r = memory.residuals[v];
 		if ( r.releasing )
 		{
+			//puncho - TE8: and its source share into the line its source send was on, while that line runs
+			sndMixSrcLine_t* const srcOut = r.srcLine >= 0 && r.srcLine < SND_MIX_SOURCE_LINES && memory.source[r.srcLine].slot >= 0 ?
+				&memory.source[r.srcLine] : NULL;
 			SndMix_Release( r, 0, r.protectedVoice ? protectedRows : mixWorld, frame.numOut, roomRows, roomIncarnation,
-				&rowsUsed, earlyRows, &earlyUsed, echoRows, &echoUsed, hasLate ? lateRows : NULL );	//puncho - TE7a3 r1: AXTE7A3-M-1	//puncho - PB5r1 (AXPB5C-1): its early share too; TE4: its echo; TE7a3: its late
+				&rowsUsed, earlyRows, &earlyUsed, echoRows, &echoUsed, hasLate ? lateRows : NULL,
+				srcOut != NULL ? srcRowsOf[r.srcLine] : NULL, srcOut != NULL ? &srcOut->used : NULL );	//puncho - TE7a3 r1: AXTE7A3-M-1	//puncho - PB5r1 (AXPB5C-1): its early share too; TE4: its echo; TE7a3: its late
 			lawFlags[v] |= SND_MIX_RELEASE_REFLECTED;
 		}
 	}
@@ -1594,17 +2030,51 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 		sndMixSlot_t& slot = memory.slots[v];
 		const bool protectedVoice = ( cmd.flags & SND_VOICEFLAG_PROTECTED ) != 0;
 		const float factor = protectedVoice ? 1.0f : status.windowFactor;
+		//puncho start - TE8 (DR-762, DR-763): the source line that hears this voice (its record's voice and generation, while its set
+		// plays), else the one its source send still stands on, which that send ramps out into. Where the line hears it on its own
+		// slot: q (its words', the frame's float), the feed, and w_eff from q and the command's byte w (never requantised), which every
+		// reader of its w takes (the echo send, the late share, the root, a join's ratios). Else q 0: build 176's w and root
+		float* const* srcRows = NULL;
+		unsigned int* srcUsed = NULL;
+		float srcQ = 0.0f, srcFeed = 0.0f, srcWeight = -1.0f;	//puncho - TE8 r1: srcWeight -1, no cap
+#if defined( USE_SOUND_MIXER )
+		int srcLine = srcNamed[v];
+		const bool srcHeard = srcLine >= 0 && memory.source[srcLine].generation == cmd.generation;
+		srcLine = srcHeard ? srcLine : -1;
+		if ( !srcHeard && memory.srcFed[v] >= 1 && memory.srcFed[v] <= SND_MIX_SOURCE_LINES && slot.voice.srcGain != 0.0f &&
+			memory.source[memory.srcFed[v] - 1].slot >= 0 )
+		{
+			srcLine = memory.srcFed[v] - 1;
+		}
+		if ( srcLine >= 0 )
+		{
+			sndMixSrcLine_t& line = memory.source[srcLine];
+			srcRows = srcRowsOf[srcLine];
+			srcUsed = &line.used;
+			//puncho - TE8 r1 (DR-765's split): the cap from qCap whenever the line hears the voice on its own slot; the root's term and the
+			// feed from q (0 while no tap plays)
+			const bool own = srcHeard && ( cmd.sendSlots & 15 ) == line.slot + 1;
+			srcQ = own ? line.q : 0.0f;
+			srcFeed = srcQ > 0.0f ? line.feed : 0.0f;
+			srcWeight = own && line.qCap > 0.0f ? SndMixSource_Weight( SndVoice_EchoWeight( cmd.echoWeight ), line.u, line.qCap, line.hold ) : -1.0f;
+		}
+#endif
+		//puncho end
 #if defined( USE_SOUND_MIXER )
 		//puncho - DL6 (R-DL-11): the PCM as rendered kept for a later release under either law, then an energy end's
 		// window over it (or a tiny end's join); the window's last gain is folded into a release from this PCM
 		float* const tapRow = cmd.tap == 1 || slot.voice.tap ? memory.tapRows[v] : NULL;
+		//puncho - CR3 r2 (AXCR-O-6, DR-777): the coupled send's own pole from the tap as rendered, while the command asks for it
+		// or the send still stands on it, then kept and windowed beside the dry and the tap (MixRooms' row; NULL none)
+		//puncho - CR3 r3 (AXCR-P-9, DR-779): the row RenderTap made in the render stage (round 2's pass here is gone)
+		float* const poleRow = SndMix_PoleRow( memory, cmd, v, tapRow );
 		const unsigned int rowsBefore = rowsUsed;	// r3 (AXDL6R-1): rowsUsed holds this voice's own rows until its end
 		rowsUsed = 0;
 		SndMix_Keep( memory.residuals[v], slot.voice, cmd.leadin.channels, protectedVoice, memory.scratch[scratchRow[v]],
-			tapRow );
+			tapRow, poleRow );
 		bool join = false;
 		memory.residuals[v].windowGain = SndVoice_EndWindow( slot.voice, cmd.leadin.channels, memory.scratch[scratchRow[v]],
-			tapRow, &join );
+			tapRow, &join, poleRow );
 		lawFlags[v] |= ( slot.voice.eofOn ? SND_MIX_RELEASE_WINDOW : 0 ) | ( join ? SND_MIX_RELEASE_TINY : 0 ) |
 			( last[v] && slot.voice.lawRelease ? SND_MIX_RELEASE_STOP : 0 );
 #endif
@@ -1622,8 +2092,12 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			slot.voice.earlyGain = 0.0f;	//puncho - PB5: and its early correction
 			slot.voice.echoGain = 0.0f;		//puncho - TE4: and its echo send
 			slot.voice.echoLateGain = 0.0f;	//puncho - TE7a3: and its late send
+			slot.voice.srcGain = 0.0f;		//puncho - TE8: and its source send
 			slot.voice.sendSlots = slot.voice.tap = 0;
 			slot.voice.ownIncarnation = slot.voice.coupledIncarnation = 0;
+#if defined( USE_SOUND_MIXER )
+			slot.voice.coupledPole = 0;		//puncho - CR3 r2 (AXCR-O-6): and its coupled send's pole
+#endif
 		}
 #if defined( USE_SOUND_MIXER )
 		//puncho - DL6 r2 (AXDL6-2, -3): a join holds each path at its gain at the last live frame (none live: as applied
@@ -1663,10 +2137,11 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			//puncho - TE4 (D7): with its cut and its echo send by its weight where its slot is the tap line's
 			SndVoice_MixEarly( slot.voice, cmd, memory.scratch[scratchRow[v]], cmd.tap == 1 || slot.voice.tap ? memory.tapRows[v] : NULL,
 				factor, last[v] != 0, lostAtEntry[v] ? noRooms : earlyRows, roomIncarnation, &earlyUsed, echoSlot, echoRefill,
-				lostAtEntry[v] ? noRooms : echoRows, &echoUsed, hasLate && !lostAtEntry[v] ? lateRows : NULL, &lateLaw );	//puncho - TE7a3 r1: AXTE7A3-M-1	//puncho - TE7a3: the late row; TE7a4: its law
+				lostAtEntry[v] ? noRooms : echoRows, &echoUsed, hasLate && !lostAtEntry[v] ? lateRows : NULL, &lateLaw,	//puncho - TE7a3 r1: AXTE7A3-M-1	//puncho - TE7a3: the late row; TE7a4: its law
+				srcRows != NULL && lostAtEntry[v] ? noRooms : srcRows, srcFeed, srcQ, srcWeight, srcUsed );	//puncho - TE8: its source line's row and words
 			SndVoice_MixRooms( slot.voice, cmd, memory.scratch[scratchRow[v]], cmd.tap == 1 || slot.voice.tap ? memory.tapRows[v] : NULL,
 				factor, last[v] != 0, protectedVoice ? protectedRows : mixWorld, frame.numOut, NULL,
-				lostAtEntry[v] ? noRooms : roomRows, roomIncarnation, &rowsUsed );
+				lostAtEntry[v] ? noRooms : roomRows, roomIncarnation, &rowsUsed SND_VOICE_POLE_ARG( poleRow ) );	//puncho - CR3 r2: its pole's row
 			if ( lostAtEntry[v] )
 			{
 				SndMix_RetireRooms( slot.voice );
@@ -1681,12 +2156,17 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			//puncho - PB5r1 (AXPB5C-1): the join's own paths carry the command's place extra into the early row, as
 			// SndVoice_MixEarly carried it to the last live frame (0 with none or no room)
 			//puncho - TE4 (D7): its extra and echo share as SndVoice_MixEarly took them (PB5's e and none at w 0)
-			residual.earlyRatio = SndVoice_EchoExtra( cmd, cmd.sendSlots & 15, echoSlot, echoRefill, &residual.echoRatio );
-			residual.lateRatio = SndVoice_EchoLate( cmd, cmd.sendSlots & 15, echoSlot, lateLaw.ratio2 );	//puncho - TE7a3: no place factor; TE7a4: w_l, and the near late share c
+			//puncho - TE8 (DR-763): with the voice's w_eff and q where its line plays, and its source share ( 1 + e ) feed
+			residual.earlyRatio = SndVoice_EchoExtra( cmd, cmd.sendSlots & 15, echoSlot, echoRefill, &residual.echoRatio, srcQ, srcWeight );
+			residual.lateRatio = SndVoice_EchoLate( cmd, cmd.sendSlots & 15, echoSlot, lateLaw.ratio2, srcQ, srcWeight );	//puncho - TE7a3: no place factor; TE7a4: w_l, and the near late share c
+			residual.srcRatio = srcRows != NULL && !lostAtEntry[v] ? ( 1.0f + SndVoice_PlaceExtra( cmd.earlyPlace ) ) * srcFeed : 0.0f;
+			residual.srcLine = residual.srcRatio != 0.0f ? srcLine : -1;
 			SndMix_Release( residual, slot.voice.liveFrames, protectedVoice ? protectedRows : mixWorld, frame.numOut, roomRows,
 				roomIncarnation, &rowsUsed, lostAtEntry[v] ? NULL : earlyRows, &earlyUsed, lostAtEntry[v] ? NULL : echoRows, &echoUsed,
-				hasLate && !lostAtEntry[v] ? lateRows : NULL );	//puncho - TE7a3 r1: AXTE7A3-M-1
+				hasLate && !lostAtEntry[v] ? lateRows : NULL, residual.srcLine >= 0 ? srcRows : NULL, residual.srcLine >= 0 ? srcUsed : NULL );	//puncho - TE7a3 r1: AXTE7A3-M-1
 		}
+		//puncho - TE8: the line its source send now stands on (a release from that send goes there)
+		memory.srcFed[v] = (unsigned char)( slot.voice.srcGain != 0.0f && srcLine >= 0 ? srcLine + 1 : 0 );
 		//puncho - DL6 r3 (AXDL6R-1): the room rows this voice fed are the energy law's where it played under that law; then
 		// the earlier voices' rows back
 		//puncho - DL8b2 (AXDL6R2-2): from this voice's own energy contribution only: it played under the law (lawRelease)
@@ -1823,6 +2303,16 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 		{
 			SndMix_LineOut( memory.line, SndRoom_CleanGain( room.earlyGain ), SndRoom_CleanGain( room.lateGain ), outputs[0], outputs[1] );	//puncho - TE7a3
 		}
+		//puncho - TE8: and each source line on this slot, its input and its taps, into the same outputs at the early gain
+		for ( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+		{
+			sndMixSrcLine_t& line = memory.source[i];
+			if ( line.slot == r )
+			{
+				SndMix_SourceInput( line, memory.sourceScratch, memory.line.b, memory.line.a, place0, place1, placed, inGain );
+				SndMix_SourceOut( line, memory.sourceScratch, SndRoom_CleanGain( room.earlyGain ), outputs[0], outputs[1] );
+			}
+		}
 #endif
 		//puncho end
 		result.tail = room.convolver->TailBlocksLeft();
@@ -1901,6 +2391,10 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 		//puncho - TE3r1: AXTE3P-2: and for the tap line's echoes in flight on this slot (its own tail), so the energy mark,
 		// OutputEnergy() and the pool's drained ring all wait for them
 		result.drained = result.drained && !( memory.line.slot == r && memory.line.tail > 0 );
+		for ( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )	//puncho - TE8: and for the source lines' on it
+		{
+			result.drained = result.drained && !( memory.source[i].slot == r && memory.source[i].tail > 0 );
+		}
 #endif
 #if defined( USE_SOUND_MIXER )
 		//puncho - DL6 r3 (AXDL6R-1): an energy-law feed marks this incarnation; while the mark stands this block's return is

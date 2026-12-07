@@ -56,7 +56,9 @@
 //puncho - PB3: 4, the mixer's layout gains BAK_ROOM_OPENINGS after BAK_ROOMS (step 1 ends with it); every old bake is stale
 //puncho - PB5 (DR-699): 5, no layout change: PB4 changed what a keyless map bakes (openings at reach 2, re-measured
 // openings) and how its rooms play, and PB4r1 the reach-2 pairs and the fold's default, so every older bake is stale
-#define SND_BAKER_REVISION_B	5
+//puncho - CR1 (DR-768): 6, no layout change: a room is cut at its necks (acoustic_roomNeck, on by default), so a keyless map's
+// rooms, records, responses and openings can change; every older bake is stale
+#define SND_BAKER_REVISION_B	6
 // .sndmesh.bakerRevision = A; .sndbake.bakerRevision = this
 #define SND_BAKER_REVISION_BAKE	( ( SND_BAKER_REVISION_B << 16 ) | SND_BAKER_REVISION_A )
 #define SND_TOOL_VERSION	0x00040801	// Steam Audio 4.8.1, as STEAMAUDIO_VERSION packs it; the bake asserts the two equal when it lands (SEAMS D-36)
@@ -190,10 +192,14 @@ struct sndMeshRoomLimits_t
 // bytes, one record; a map without the key writes the 40 or 72 B it wrote before. Outside every input hash: the bake's
 // skip compares BAK_PROBE_ECHOES' presence with it instead (acoustic_bake.cpp), so a keyless map, and one whose key is 0,
 // keep build 152's bytes
+//puncho - CR1 (DR-768): and worldspawn acoustic_roomNeck in the first reserved word: the record is there when either key is
+// set. Its word: 0 absent (the default, 0.25), -1 the key's 0 (no neck test, the rooms as build 178), else the ratio in
+// hundredths, rounded and clamped by Stage A to SND_ROOM_NECK_MIN..MAX (SndResolveRoomNeck). A keyless .sndmesh is unchanged
 struct sndMeshEchoKeys_t
 {
 	int32		rawEchoes;				// acoustic_echoes
-	int32		reserved[3];			// 0
+	int32		rawNeck;				// acoustic_roomNeck, hundredths //puncho - CR1: was reserved[0]
+	int32		reserved[2];			// 0
 };
 //puncho end
 
@@ -210,7 +216,14 @@ struct sndRoomLimits_t
 	int32		maxPerMap;
 	int32		foldByRecord;			// 0 or 1
 	int32		openingReach;			// 1 or 2: openings only from links of the 26 cells round a probe, or of the 124 (2 cells)
+	//puncho - CR1 (DR-768, CR-DESIGN 3): a clear link inside one zone is a neck when 100 through <= neck * side at both ends
+	int32		neck;					// hundredths, SND_ROOM_NECK_MIN..MAX; 0 no neck test
 };
+//puncho start - CR1 (DR-768): acoustic_roomNeck, the share of each end's free section a neck's straight-through section is at most
+#define SND_ROOM_NECK_DEFAULT			25			// 0.25
+#define SND_ROOM_NECK_MIN				5			// 0.05 to 0.60; the key's 0 turns the test off
+#define SND_ROOM_NECK_MAX				60
+//puncho end
 #define SND_ROOM_DECAY_RATIO_DEFAULT	120			// 1.2
 #define SND_ROOM_DECAY_RATIO_MIN		105			// 1.05 to 2.00
 #define SND_ROOM_DECAY_RATIO_MAX		200
@@ -368,8 +381,21 @@ ID_INLINE int32 SndRoomLimit_Count( const int32 raw, const int32 fallback, const
 {
 	return ( raw == 0 ) ? fallback : ( ( raw < low ) ? low : ( ( raw > high ) ? high : raw ) );
 }
-ID_INLINE void SndResolveRoomLimits( const sndMeshRoomLimits_t* raw, sndRoomLimits_t& limits )
+//puncho - CR1 (DR-768): acoustic_roomNeck from the echo-key record (keys NULL: a .sndmesh without it): absent the default,
+// the key's 0 (-1) no test, any other word clamped to SND_ROOM_NECK_MIN..MAX
+ID_INLINE int32 SndResolveRoomNeck( const sndMeshEchoKeys_t* keys )
 {
+	if( keys == NULL || keys->rawNeck == 0 )
+	{
+		return SND_ROOM_NECK_DEFAULT;
+	}
+	return ( keys->rawNeck == -1 ) ? 0 : SndRoomLimit_Count( keys->rawNeck, SND_ROOM_NECK_DEFAULT, SND_ROOM_NECK_MIN, SND_ROOM_NECK_MAX );
+}
+//puncho - CR1 (DR-768): keys, the .sndmesh's echo-key record when it has one, gives limits.neck (SndResolveRoomNeck); every
+// caller that reads a .sndmesh passes it, so the bake, its skip and Stage A hash the same limits
+ID_INLINE void SndResolveRoomLimits( const sndMeshRoomLimits_t* raw, sndRoomLimits_t& limits, const sndMeshEchoKeys_t* keys = NULL )
+{
+	limits.neck			= SndResolveRoomNeck( keys );	//puncho - CR1: before the return below, which keeps the other defaults
 	limits.decayRatio	= SND_ROOM_DECAY_RATIO_DEFAULT;
 	limits.lateSteps	= SND_ROOM_LATE_STEPS_DEFAULT;
 	limits.sizeRatio	= SND_ROOM_SIZE_RATIO_DEFAULT;
@@ -666,7 +692,7 @@ static_assert( offsetof( sndMeshRoomLimits_t, rawMapMax ) == 20, "sndMeshRoomLim
 static_assert( offsetof( sndMeshRoomLimits_t, rawFoldByRecord ) == 24, "sndMeshRoomLimits_t layout" );
 static_assert( offsetof( sndMeshRoomLimits_t, rawOpeningReach ) == 28, "sndMeshRoomLimits_t layout" );
 static_assert( SND_SIZE_MESH_SETTINGS_ROOMS == SND_SIZE_MESH_SETTINGS + SND_SIZE_MESH_ROOM_LIMITS, "MSH_SETTINGS with the room limits" );
-static_assert( sizeof( sndRoomLimits_t ) == 8 * sizeof( int32 ), "sndRoomLimits_t has no padding" );
+static_assert( sizeof( sndRoomLimits_t ) == 9 * sizeof( int32 ), "sndRoomLimits_t has no padding" );	//puncho - CR1: and the neck
 //puncho end
 
 static_assert( sizeof( sndMaterial_t ) == SND_SIZE_MATERIAL, "sndMaterial_t is 32 B" );
@@ -770,6 +796,7 @@ static_assert( offsetof( sndBakeOpening_t, areaM2 ) + sizeof( float ) * ( 7 + 3 
 //puncho start - TE2: the echo key's record and BAK_PROBE_ECHOES' four records, no padding (trap 5: the builder zeroes them)
 static_assert( sizeof( sndMeshEchoKeys_t ) == SND_SIZE_MESH_ECHO_KEYS, "sndMeshEchoKeys_t is 16 B" );
 static_assert( offsetof( sndMeshEchoKeys_t, rawEchoes ) == 0, "sndMeshEchoKeys_t layout" );
+static_assert( offsetof( sndMeshEchoKeys_t, rawNeck ) == 4, "sndMeshEchoKeys_t layout" );	//puncho - CR1
 static_assert( SND_SIZE_MESH_SETTINGS_ECHOES == SND_SIZE_MESH_SETTINGS_ROOMS + SND_SIZE_MESH_ECHO_KEYS, "MSH_SETTINGS with the echo key" );
 static_assert( sizeof( sndBakeEchoHead_t ) == SND_SIZE_ECHO_HEAD, "sndBakeEchoHead_t is 32 B" );
 static_assert( offsetof( sndBakeEchoHead_t, version ) == 0, "sndBakeEchoHead_t layout" );

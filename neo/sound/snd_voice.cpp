@@ -472,6 +472,68 @@ static void SndVoice_Filter( sndVoiceState_t& state, float target, int channels,
 	state.filterCoef = target;
 }
 
+#if defined( USE_SOUND_MIXER )
+//puncho start - CR3 r3 (AXCR-P-9, DR-779): the dry's one-pole with the coupled send's own pole (snd_voice.h, RenderTap's pole).
+// Both filtering: the pole's chain in the loop of the dry's first channel, then the second channel as SndVoice_Filter runs it;
+// each chain keeps its own expressions in its own order, so the rows are build 182's SndVoice_Filter and SndVoice_CoupledPole
+// bit for bit. Either chain open at both ends: each on its own as there (an open pole's row is the tap)
+static void SndVoice_FilterPole( sndVoiceState_t& state, float target, int channels, int live, float* scratch, float poleTarget,
+	const float* tap, float* pole )
+{
+	const float before = state.filterCoef, poleBefore = state.coupledFilterCoef;
+	state.coupledFilterCoef = poleTarget;
+	memcpy( pole + live, tap + live, ( SND_VOICE_BLOCK - live ) * sizeof( float ) );	// past the live frames: the tap's zeros
+	if ( poleBefore == 1.0f && poleTarget == 1.0f )
+	{
+		memcpy( pole, tap, live * sizeof( float ) );
+		state.coupledZ = tap[SND_VOICE_BLOCK - 1];
+		SndVoice_Filter( state, target, channels, live, scratch );
+		return;
+	}
+	const float poleDelta = ( poleTarget - poleBefore ) / 441.0f;
+	float poleZ = state.coupledZ;
+	if ( before == 1.0f && target == 1.0f )
+	{
+		for ( int n = 0; n < live; n++ )
+		{
+			const float poleCoef = n == SND_VOICE_BLOCK - 1 ? poleTarget : poleBefore + (float)( n + 1 ) * poleDelta;
+			poleZ += poleCoef * ( tap[n] - poleZ );
+			pole[n] = poleZ;
+		}
+		state.coupledZ = poleZ;
+		SndVoice_Filter( state, target, channels, live, scratch );
+		return;
+	}
+	const float delta = ( target - before ) / 441.0f;
+	float z = state.z[0];
+	for ( int n = 0; n < live; n++ )
+	{
+		const float coef = n == SND_VOICE_BLOCK - 1 ? target : before + (float)( n + 1 ) * delta;
+		const float poleCoef = n == SND_VOICE_BLOCK - 1 ? poleTarget : poleBefore + (float)( n + 1 ) * poleDelta;
+		z += coef * ( scratch[n] - z );
+		poleZ += poleCoef * ( tap[n] - poleZ );
+		scratch[n] = z;
+		pole[n] = poleZ;
+	}
+	state.z[0] = z;
+	state.coupledZ = poleZ;
+	if ( channels == 2 )
+	{
+		float* right = scratch + SND_VOICE_BLOCK;
+		float zr = state.z[1];
+		for ( int n = 0; n < live; n++ )
+		{
+			const float coef = n == SND_VOICE_BLOCK - 1 ? target : before + (float)( n + 1 ) * delta;
+			zr += coef * ( right[n] - zr );
+			right[n] = zr;
+		}
+		state.z[1] = zr;
+	}
+	state.filterCoef = target;
+}
+//puncho end
+#endif
+
 static float SndVoice_Measure( const float* scratch, int channels )
 {
 	float sum = 0.0f;
@@ -483,8 +545,24 @@ static float SndVoice_Measure( const float* scratch, int channels )
 }
 
 //puncho - R2a (R-R2-5): Render's steps; the tap is the mono sum between the resampler and the one-pole.
-float SndVoice_RenderTap( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, float* fetch, float* scratch, float* tap )
+float SndVoice_RenderTap( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, float* fetch, float* scratch, float* tap SND_VOICE_POLE_ROW )
 {
+#if defined( USE_SOUND_MIXER )
+	//puncho start - CR3 r3 (AXCR-P-9, DR-779): the pole's target (the command's, else the one last applied, its send ramping
+	// out), and its start where the last block did not apply it: round 2's SndVoice_CoupledPole's rules, moved here
+	assert( pole == NULL || tap != NULL );
+	float poleTarget = 1.0f;
+	if ( pole != NULL )
+	{
+		poleTarget = cmd.coupledPole != 0 ? SndVoice_Coef( cmd.coupledFilterCoef ) : state.coupledFilterCoef;
+		if ( state.coupledPole == 0 )
+		{
+			state.coupledZ = 0.0f;
+			state.coupledFilterCoef = poleTarget;
+		}
+	}
+	//puncho end
+#endif
 	if ( state.inLoop && !SndVoice_HasLoop( cmd ) )
 	{
 		state.ended = true;
@@ -500,6 +578,13 @@ float SndVoice_RenderTap( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, floa
 #if defined( USE_SOUND_MIXER )
 		state.liveFrames = 0;	//puncho - DL6 (R-DL-11): nothing played, no end ahead
 		state.eofFrames = -1;
+		if ( pole != NULL )
+		{
+			//puncho - CR3 r3 (AXCR-P-9): the pole's row zero as the tap; its state as round 2's pass left it over no live frame
+			memset( pole, 0, SND_VOICE_BLOCK * sizeof( float ) );
+			state.coupledZ = state.coupledFilterCoef == 1.0f && poleTarget == 1.0f ? 0.0f : state.coupledZ;
+			state.coupledFilterCoef = poleTarget;
+		}
 #endif
 		return 0.0f;
 	}
@@ -530,13 +615,21 @@ float SndVoice_RenderTap( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, floa
 			tap[n] = right == NULL ? scratch[n] : 0.5f * ( scratch[n] + right[n] );
 		}
 	}
+#if defined( USE_SOUND_MIXER )
+	if ( pole != NULL )
+	{
+		//puncho - CR3 r3 (AXCR-P-9, DR-779): the dry's one-pole and the coupled send's own pole, in one loop where both filter
+		SndVoice_FilterPole( state, SndVoice_Coef( cmd.filterCoef ), cmd.leadin.channels, plan.live, scratch, poleTarget, tap, pole );
+		return SndVoice_Measure( scratch, cmd.leadin.channels );
+	}
+#endif
 	SndVoice_Filter( state, SndVoice_Coef( cmd.filterCoef ), cmd.leadin.channels, plan.live, scratch );
 	return SndVoice_Measure( scratch, cmd.leadin.channels );
 }
 
 float SndVoice_Render( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, float* fetch, float* scratch )
 {
-	return SndVoice_RenderTap( state, cmd, fetch, scratch, NULL );
+	return SndVoice_RenderTap( state, cmd, fetch, scratch, NULL SND_VOICE_POLE_ARG( NULL ) );	//puncho - CR3 r3: no pole
 }
 
 // The same ramp operates on one dry channel or the send's mono sum.
@@ -701,7 +794,7 @@ static void SndVoice_AddRelease( const float* left, const float* right, float* r
 	}
 }
 
-float SndVoice_EndWindow( sndVoiceState_t& state, int channels, float* scratch, float* tap, bool* join )
+float SndVoice_EndWindow( sndVoiceState_t& state, int channels, float* scratch, float* tap, bool* join, float* pole )
 {
 	static_assert( 2 * SND_VOICE_RELEASE_FRAMES <= SND_VOICE_BLOCK, "DL6: a tiny end and its join fit one block" );
 	*join = false;
@@ -758,6 +851,10 @@ float SndVoice_EndWindow( sndVoiceState_t& state, int channels, float* scratch, 
 		{
 			tap[n] *= gain;
 		}
+		if ( pole != NULL )
+		{
+			pole[n] *= gain;	//puncho - CR3 r2 (AXCR-O-6): the coupled send's own pole's row, as the tap
+		}
 	}
 	state.eofOn = 1;
 	state.eofK = k0 + (float)live < zeroAt ? k0 + (float)live : zeroAt;
@@ -765,6 +862,8 @@ float SndVoice_EndWindow( sndVoiceState_t& state, int channels, float* scratch, 
 	*join = ahead < SND_VOICE_BLOCK && k0 + (float)( ahead + 1 ) < zeroAt;
 	return gain;
 }
+
+//puncho - CR3 r3 (AXCR-P-9, DR-779): round 2's SndVoice_CoupledPole stood here; its pole is SndVoice_FilterPole's (above)
 
 //puncho - DL6 r2 (AXDL6-2, -3): the gain SndVoice_Add applies at frame n (0 to 440) of a ramp, in its own expressions so
 // a join's first frame is the last frame played exactly; n -1: the gain applied before the block
@@ -1084,7 +1183,7 @@ static void SndVoice_SendN( const float* left, const float* right, const float* 
 
 void SndVoice_MixRooms( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const float* scratch, const float* tap, float factor,
 	bool last, float* const* rows, int numOut, float* legacySend, float* const* roomRows,
-	const unsigned int* roomIncarnation, unsigned int* rowsUsed )
+	const unsigned int* roomIncarnation, unsigned int* rowsUsed SND_VOICE_POLE_PARAM )
 {
 	const bool edgeIn = state.edgeIn;
 	const int own0 = state.sendSlots & 15, own1 = cmd.sendSlots & 15;
@@ -1114,6 +1213,19 @@ void SndVoice_MixRooms( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 	SndVoice_Mix( state, cmd, scratch, factor, last, rows, numOut, NULL );
 	const bool tapped = cmd.tap != 0 && tap != NULL, wasTapped = state.tap != 0 && tap != NULL;
 	const float* right = cmd.leadin.channels == 2 ? scratch + SND_VOICE_BLOCK : NULL;
+	//puncho start - CR3 r2 (AXCR-O-6, DR-777): the coupled send's sources, this block's and the one last applied: its own
+	// pole's row where the command asks for it with its tap and the row is given, else the filtered mono sum (build 179's)
+#if defined( USE_SOUND_MIXER )
+	const bool poled = cmd.coupledPole != 0 && cmd.tap != 0 && pole != NULL, wasPoled = state.coupledPole != 0 && pole != NULL;
+#else
+	const float* const pole = NULL;
+	const bool poled = false, wasPoled = false;
+#endif
+	const float* const coupledLeft = poled ? pole : scratch;
+	const float* const coupledRight = poled ? NULL : right;
+	const float* const coupledOldLeft = wasPoled ? pole : scratch;
+	const float* const coupledOldRight = wasPoled ? NULL : right;
+	//puncho end
 #if defined( USE_SOUND_MIXER )
 	//puncho - DL6 (R-DL-11): the energy law's stop: each applied send leaves its applied row from its applied source
 	// (a slot reloaded under it was zeroed above), once; the calls below then add nothing
@@ -1128,7 +1240,7 @@ void SndVoice_MixRooms( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 		}
 		if ( coupledRow != NULL && coupledGain0 != 0.0f )
 		{
-			SndVoice_AddRelease( scratch, right, coupledRow, coupledGain0 );
+			SndVoice_AddRelease( coupledOldLeft, coupledOldRight, coupledRow, coupledGain0 );	//puncho - CR3 r2: its applied source
 			*rowsUsed |= SndVoice_SlotBit( coupled0 );
 		}
 		ownGain0 = coupledGain0 = 0.0f;
@@ -1137,9 +1249,12 @@ void SndVoice_MixRooms( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 	SndVoice_Send( tapped ? tap : scratch, tapped ? NULL : right, wasTapped ? tap : scratch, wasTapped ? NULL : right,
 		SndVoice_SlotRow( own0, legacySend, roomRows ), SndVoice_SlotRow( own1, legacySend, roomRows ), own0, own1, ownGain0,
 		ownGain1, edgeIn, last, rowsUsed );
-	SndVoice_Send( scratch, right, scratch, right, SndVoice_SlotRow( coupled0, NULL, roomRows ),
+	SndVoice_Send( coupledLeft, coupledRight, coupledOldLeft, coupledOldRight, SndVoice_SlotRow( coupled0, NULL, roomRows ),	//puncho - CR3 r2
 		SndVoice_SlotRow( coupled1, NULL, roomRows ), coupled0, coupled1, coupledGain0, coupledGain1, edgeIn, last, rowsUsed );
 	state.tap = (unsigned char)tapped;
+#if defined( USE_SOUND_MIXER )
+	state.coupledPole = (unsigned char)poled;	//puncho - CR3 r2
+#endif
 	state.sendGain = ownGain1;
 	state.coupledGain = coupledGain1;
 	state.ownIncarnation = SndVoice_SlotBit( own1 ) ? roomIncarnation[own1 - 1] : 0u;
@@ -1156,7 +1271,7 @@ void SndVoice_MixRooms( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 void SndVoice_MixEarly( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const float* scratch, const float* tap, float factor,
 	bool last, float* const* earlyRows, const unsigned int* roomIncarnation, unsigned int* earlyUsed,
 	int echoSlot, float echoRefill, float* const* echoRows, unsigned int* echoUsed, float* const* lateRows,
-	const sndVoiceLate_t* late )
+	const sndVoiceLate_t* late, float* const* srcRows, float srcFeed, float srcQ, float srcWeight, unsigned int* srcUsed )
 {
 	//puncho - TE7a4 (D10): the near late rows beside the late taps' (NULL: none, both)
 	//puncho - TE7d r3: AXTE7A4-P-2: one late row (c = w_l), the late taps' and partitions 8..15's
@@ -1164,16 +1279,19 @@ void SndVoice_MixEarly( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 	float early0 = state.earlyGain;
 	float echo0 = state.echoGain;	//puncho - TE4
 	float late0 = lateRows != NULL ? state.echoLateGain : 0.0f;	//puncho - TE7a3: no late row, no late send
+	float src0 = srcRows != NULL ? state.srcGain : 0.0f;	//puncho - TE8: no source row, no source send
 	if ( !SndVoice_SlotBit( own0 ) || roomIncarnation[own0 - 1] != state.ownIncarnation )
 	{
 		early0 = 0.0f;
 		echo0 = 0.0f;
 		late0 = 0.0f;
+		src0 = 0.0f;		//puncho - TE8
 	}
 	float echoShare = 0.0f;
 	//puncho - TE7a2b (D6, trap 11): the refill's extra, inside its bound in a debug build (snd_voice.h)
-	const float extra = SndVoice_EchoExtra( cmd, own1, echoSlot, echoRefill, &echoShare );
-	assert( extra >= SND_VOICE_ECHO_MIN_EXTRA && extra <= SND_VOICE_ECHO_MAX_EXTRA );
+	//puncho - TE8 (DR-763): a holder whose line plays takes its w_eff and q (SND_VOICE_SOURCE_MIN_EXTRA its least)
+	const float extra = SndVoice_EchoExtra( cmd, own1, echoSlot, echoRefill, &echoShare, srcQ, srcWeight );
+	assert( extra >= ( srcQ > 0.0f ? SND_VOICE_SOURCE_MIN_EXTRA : SND_VOICE_ECHO_MIN_EXTRA ) && extra <= SND_VOICE_ECHO_MAX_EXTRA );
 	float early1 = SndRoom_CleanGain( cmd.sendGain ) * factor * extra;
 	if ( last || !isfinite( early1 ) || !SndVoice_SlotBit( own1 ) )
 	{
@@ -1186,16 +1304,24 @@ void SndVoice_MixEarly( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 	}
 	//puncho - TE7a3 (D8): the late send, the own gains times w where the line offers its late row
 	//puncho - TE7a4 (D10): times w_l, and the near late send times c (SndVoice_EchoLate on the set's late words)
-	const float lateShare = late != NULL ? SndVoice_EchoLate( cmd, own1, echoSlot, late->ratio2 ) : SndVoice_EchoLate( cmd, own1, echoSlot );
+	const float lateShare = late != NULL ? SndVoice_EchoLate( cmd, own1, echoSlot, late->ratio2, srcQ, srcWeight ) :
+		SndVoice_EchoLate( cmd, own1, echoSlot, 1.0f, srcQ, srcWeight );	//puncho - TE8 (DR-763): w_eff for a holder
 	float late1 = lateRows != NULL ? SndRoom_CleanGain( cmd.sendGain ) * factor * lateShare : 0.0f;
 	if ( last || !isfinite( late1 ) || !SndVoice_SlotBit( own1 ) )
 	{
 		late1 = 0.0f;
 	}
+	//puncho - TE8: the source send, the own gains times ( 1 + e ) its line's feed, where the mixer gives the voice its line's row
+	float src1 = srcRows != NULL ? SndRoom_CleanGain( cmd.sendGain ) * factor * ( 1.0f + SndVoice_PlaceExtra( cmd.earlyPlace ) ) * srcFeed : 0.0f;
+	if ( last || !isfinite( src1 ) || !SndVoice_SlotBit( own1 ) )
+	{
+		src1 = 0.0f;
+	}
 	state.earlyGain = early1;
 	state.echoGain = echo1;
 	state.echoLateGain = late1;
-	if ( early0 == 0.0f && early1 == 0.0f && echo0 == 0.0f && echo1 == 0.0f && late0 == 0.0f && late1 == 0.0f )
+	state.srcGain = src1;		//puncho - TE8
+	if ( early0 == 0.0f && early1 == 0.0f && echo0 == 0.0f && echo1 == 0.0f && late0 == 0.0f && late1 == 0.0f && src0 == 0.0f && src1 == 0.0f )
 	{
 		return;		// no place or echo applied or asked: today's work, no row, no bit
 	}
@@ -1224,6 +1350,13 @@ void SndVoice_MixEarly( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 		{
 			SndVoice_AddRelease( wasTapped ? tap : scratch, wasTapped ? NULL : right, lateRow, late0 );
 			*echoUsed |= SndVoice_SlotBit( own0 );
+		}
+		//puncho - TE8: and the source send its line's row
+		float* const srcRow = srcRows != NULL ? SndVoice_SlotRow( own0, NULL, srcRows ) : NULL;
+		if ( srcRow != NULL && src0 != 0.0f )
+		{
+			SndVoice_AddRelease( wasTapped ? tap : scratch, wasTapped ? NULL : right, srcRow, src0 );
+			*srcUsed |= SndVoice_SlotBit( own0 );
 		}
 		return;
 	}
@@ -1263,6 +1396,15 @@ void SndVoice_MixEarly( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 		g1[rows] = late1;
 		used[rows++] = echoUsed;
 	}
+	//puncho - TE8: the source send, the fourth row (SND_VOICE_FUSED_ROWS 4)
+	if ( src0 != 0.0f || src1 != 0.0f )
+	{
+		row0[rows] = SndVoice_SlotRow( own0, NULL, srcRows );
+		row1[rows] = SndVoice_SlotRow( own1, NULL, srcRows );
+		g0[rows] = src0;
+		g1[rows] = src1;
+		used[rows++] = srcUsed;
+	}
 	if ( rows == 0 )	//puncho - TE7d r3: AXTE7A3R2-P-1
 	{
 		return;
@@ -1280,25 +1422,27 @@ void SndVoice_MixEarly( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 
 #if defined( USE_SOUND_MIXER )
 //puncho - DL6 r2 (AXDL6-2, -3): a send path, kept where its slot is a room slot and its gain not 0
-static void SndVoice_SetPath( sndVoicePaths_t& paths, int i, int slot, float gain, bool tap, const unsigned int* roomIncarnation )
+//puncho - CR3 r2 (AXCR-O-6): source, a sendTap value (0 the filtered sum, 1 the tap, 2 the coupled send's own pole's row)
+static void SndVoice_SetPath( sndVoicePaths_t& paths, int i, int slot, float gain, unsigned char source, const unsigned int* roomIncarnation )
 {
 	if ( SndVoice_SlotBit( slot ) != 0u && gain != 0.0f )
 	{
 		paths.sendGain[i] = gain;
 		paths.sendIncarnation[i] = roomIncarnation[slot - 1];
 		paths.sendSlot[i] = (unsigned char)slot;
-		paths.sendTap[i] = (unsigned char)tap;
+		paths.sendTap[i] = source;
 	}
 }
 
 // One send's paths at frame n as SndVoice_Send takes them: one row from the new source, or the old source out of its row
 // and the new into its row
-static void SndVoice_SendPaths( int s0, int s1, float g0, float g1, bool sameSource, bool tapped, bool wasTapped, bool edgeIn,
+//puncho - CR3 r2 (AXCR-O-6): the sources as sendTap values, so the coupled send's own pole is one
+static void SndVoice_SendPaths( int s0, int s1, float g0, float g1, bool sameSource, unsigned char tapped, unsigned char wasTapped, bool edgeIn,
 	bool last, int n, const unsigned int* roomIncarnation, sndVoicePaths_t& paths, int first )
 {
 	float gains[2] = { 0.0f, 0.0f };
 	int slots[2] = { s0, s1 };
-	bool taps[2] = { wasTapped, tapped };
+	unsigned char taps[2] = { wasTapped, tapped };
 	if ( s0 == s1 && ( sameSource || edgeIn ) )
 	{
 		gains[1] = SndVoice_AddGain( g0, g1, edgeIn, last, n );
@@ -1364,16 +1508,20 @@ void SndVoice_PathsAt( const sndVoiceState_t& state, const sndVoiceCmd_t& cmd, f
 		coupledGain1 = 0.0f;
 	}
 	const bool tapped = cmd.tap != 0 && tapRow, wasTapped = state.tap != 0 && tapRow;
+	//puncho - CR3 r2 (AXCR-O-6): the coupled send's sources as SndVoice_MixRooms takes them (the mixer makes the pole's row
+	// with the tap's, while the command asks for it or the send stands on it): 2 its own pole's row, 0 the filtered sum
+	const unsigned char poled = (unsigned char)( cmd.coupledPole != 0 && cmd.tap != 0 && tapRow ? 2 : 0 );
+	const unsigned char wasPoled = (unsigned char)( state.coupledPole != 0 && tapRow ? 2 : 0 );
 	if ( release )
 	{
 		// the stop: each applied send from its applied source on its applied row
 		SndVoice_SetPath( paths, 0, own0, ownGain0 * stop, wasTapped, roomIncarnation );
-		SndVoice_SetPath( paths, 2, coupled0, coupledGain0 * stop, false, roomIncarnation );
+		SndVoice_SetPath( paths, 2, coupled0, coupledGain0 * stop, wasPoled, roomIncarnation );
 		return;
 	}
 	SndVoice_SendPaths( own0, own1, ownGain0, ownGain1, tapped == wasTapped, tapped, wasTapped, edgeIn, last, n,
 		roomIncarnation, paths, 0 );
-	SndVoice_SendPaths( coupled0, coupled1, coupledGain0, coupledGain1, true, false, false, edgeIn, last, n, roomIncarnation,
-		paths, 2 );
+	SndVoice_SendPaths( coupled0, coupled1, coupledGain0, coupledGain1, poled == wasPoled, poled, wasPoled, edgeIn, last, n,
+		roomIncarnation, paths, 2 );
 }
 #endif

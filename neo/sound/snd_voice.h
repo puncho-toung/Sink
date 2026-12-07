@@ -64,6 +64,12 @@ struct sndVoiceCmd_t			// main-thread request; plain data, copied whole
 	// SND_VOICE_ECHO_ONE a unit (SndVoice_EchoQ, SndVoice_EchoWeight): 0 is none, today's
 	unsigned char	echoWeight;
 	int				startFrame;		// first frame in the sample the start lies in
+#if defined( USE_SOUND_MIXER )
+	//puncho - CR3 r2 (AXCR-O-6, DR-777): the coupled send's own one-pole coefficient, read only with coupledPole set. In the
+	// x64 alignment gap before the sample views (startFrame ends at 12, leadin's pointer starts at 16), so the command, the
+	// frame and every host keep their layouts; 0 without the pole, as the gap was
+	float			coupledFilterCoef;
+#endif
 	sndSampleView_t	leadin;			// sample played before the loop
 	sndSampleView_t	loop;			// SND_SAMPLE_NONE means none; same channels/format as leadin
 	float			pitch;			// playback-rate multiplier
@@ -84,12 +90,18 @@ struct sndVoiceCmd_t			// main-thread request; plain data, copied whole
 	// under and that law's serial (DL4a's latch); zero is stock. DL7 fills them; the mixer adopts them in a consumed block
 	uint32_t		lawSerial;
 	uint8_t			lawEndpoint;	// SND_VOICE_LAW_*
-	uint8_t			lawReserved[3];
+	//puncho - CR3 r2 (AXCR-O-6, DR-777): was lawReserved[0]. 1: the coupled send takes the tap (the mono sum before the
+	// one-pole) through a one-pole of its own at coupledFilterCoef (SndVoice_RenderTap's pole //puncho - CR3 r3); 0: build 179's coupled send, the
+	// dry's filtered mono sum. Set with the room sends only, so a pole always has its tap (tap 1)
+	uint8_t			coupledPole;
+	uint8_t			lawReserved[2];
 #endif
 };
 #if defined( USE_SOUND_MIXER )
 static_assert( sizeof( sndVoiceCmd_t ) == 224 && offsetof( sndVoiceCmd_t, lawSerial ) == 216 &&
 	offsetof( sndVoiceCmd_t, lawEndpoint ) == 220, "DL6: the law fields follow the room fields (R-DL-11)" );
+static_assert( offsetof( sndVoiceCmd_t, coupledFilterCoef ) == 12 && offsetof( sndVoiceCmd_t, leadin ) == 16 &&
+	offsetof( sndVoiceCmd_t, coupledPole ) == 221, "CR3 r2: the coupled pole in the gap and a reserved byte, every offset kept" );
 #else
 static_assert( sizeof( sndVoiceCmd_t ) == 216, "the command's layout (R-R2-4)" );	//puncho - R2a
 #endif
@@ -163,9 +175,33 @@ static inline float SndVoice_EchoWeight( const unsigned char q )
 #define SND_VOICE_ECHO_MAX_REFILL	( 1.5f )			// 2.5 - 1 (TE7b r1: DR-722)
 #define SND_VOICE_ECHO_MIN_EXTRA	( -0.6221f )		// 0.5 x 0.75593 - 1, a float's slack (TE7b r1: DR-722)
 #define SND_VOICE_ECHO_MAX_EXTRA	( 1.4808f )			// 2 x 1.24035 - 1, a float's slack
-static inline float SndVoice_EchoExtra( const sndVoiceCmd_t& cmd, const int own, const int echoSlot, const float echoRefill, float* echo )
+//puncho start - TE8 (DR-762, DR-763): a voice whose own source line plays (srcQ, the share it plays, over 0; the mixer's, held by
+// snd_mixer.h's SndMixSource_Q) takes srcWeight (SndMixSource_Weight's w_eff) for its w in his set and q out of the root:
+// kappa = -w a + sqrt( 1 + 2 w^2 a + w^2 a^2 - q ), its first 80 ms the room's with its line's q in them. The root stays over
+// 0.09 (DR-763's bound) and kappa over 0, so the extra is -1 .. SND_VOICE_ECHO_MAX_EXTRA (SND_VOICE_SOURCE_MIN_EXTRA). srcQ 0:
+// build 176's branches below, untouched
+//puncho - TE8 r1 (AXTE8-O-1, P-2; DR-765's split): the branch is taken on srcWeight (0 or over: the cap applies, the line hearing
+// the voice with a q over 0; -1: none), the root's term on srcQ apart (0 while the line's taps play nothing), so w_eff can glide
+// back over q's fall with nothing taken from the root
+#define SND_VOICE_SOURCE_MIN_EXTRA	( -1.0f )
+//puncho end
+static inline float SndVoice_EchoExtra( const sndVoiceCmd_t& cmd, const int own, const int echoSlot, const float echoRefill, float* echo,
+	const float srcQ = 0.0f, const float srcWeight = -1.0f )
 {
 	const float e = SndVoice_PlaceExtra( cmd.earlyPlace );
+	//puncho start - TE8 (DR-763): the holder's branch, a test on the cap (never a subtraction of 0 in build 176's branch)
+	if ( srcWeight >= 0.0f )
+	{
+		const float a = echoRefill != echoRefill ? 0.0f : echoRefill < SND_VOICE_ECHO_MIN_REFILL ? SND_VOICE_ECHO_MIN_REFILL :
+			echoRefill > SND_VOICE_ECHO_MAX_REFILL ? SND_VOICE_ECHO_MAX_REFILL : echoRefill;
+		const float w = echoSlot >= 1 && own == echoSlot ? ( srcWeight < 1.0f ? srcWeight : 1.0f ) : 0.0f;
+		const float wa = w * a;
+		const float root = 1.0f + wa * ( 2.0f * w + wa ) - ( srcQ > 0.0f ? srcQ : 0.0f );
+		const float kappa = sqrtf( root > 0.0f ? root : 0.0f ) - wa;
+		*echo = ( 1.0f + e ) * w;
+		return ( 1.0f + e ) * ( kappa > 0.0f ? kappa : 0.0f ) - 1.0f;
+	}
+	//puncho end
 	const float w = ( echoSlot >= 1 && own == echoSlot ) ? SndVoice_EchoWeight( cmd.echoWeight ) : 0.0f;
 	if ( w == 0.0f )
 	{
@@ -193,14 +229,20 @@ static inline float SndVoice_EchoExtra( const sndVoiceCmd_t& cmd, const int own,
 // command's byte, ratio2 = ( D_e / D_l )^2 the set's. Under SND_VOICE_ECHO_MIN it is 0, as w is
 //puncho - TE7e: TE7a4's near late share c, the root of the late span's quadratic over the set's three late words, went at TE7d r3
 // (the words retired, c = w_l, below); its derivation is TE7a4's report's
-static inline float SndVoice_EchoLate( const sndVoiceCmd_t& cmd, const int own, const int echoSlot, const float ratio2 = 1.0f )	//puncho - TE7d r3: AXTE7A4-P-2: the refill's words and c retired (c = w_l: the near late row is the late taps' row)
+static inline float SndVoice_EchoLate( const sndVoiceCmd_t& cmd, const int own, const int echoSlot, const float ratio2 = 1.0f,
+	const float srcQ = 0.0f, const float srcWeight = -1.0f )	//puncho - TE7d r3: AXTE7A4-P-2: the refill's words and c retired (c = w_l: the near late row is the late taps' row)
 {
-	const float w = ( echoSlot >= 1 && own == echoSlot ) ? SndVoice_EchoWeight( cmd.echoWeight ) : 0.0f;
+	//puncho - TE8 (DR-763): a holder whose line plays reads its w_eff here too; else the command's byte, as before
+	//puncho - TE8 r1 (DR-765's split): capped by srcWeight (0 or over), as SndVoice_EchoExtra; srcQ is the root's alone
+	( void )srcQ;
+	const bool capped = srcWeight >= 0.0f;
+	const float w = ( echoSlot >= 1 && own == echoSlot ) ? ( capped ? ( srcWeight < 1.0f ? srcWeight : 1.0f ) :
+		SndVoice_EchoWeight( cmd.echoWeight ) ) : 0.0f;
 	float wl = 0.0f;
 	if ( w > 0.0f )
 	{
 		const float r2 = ratio2 >= 0.0f && ratio2 <= 1e6f ? ratio2 : 1.0f;		// not a number: 1 (w_l = w)
-		wl = cmd.echoWeight == SND_VOICE_ECHO_ONE ? 1.0f : 1.0f / sqrtf( 1.0f + r2 * ( 1.0f / ( w * w ) - 1.0f ) );
+		wl = !capped && cmd.echoWeight == SND_VOICE_ECHO_ONE ? 1.0f : 1.0f / sqrtf( 1.0f + r2 * ( 1.0f / ( w * w ) - 1.0f ) );
 		wl = wl >= SND_VOICE_ECHO_MIN ? ( wl < 1.0f ? wl : 1.0f ) : 0.0f;
 	}
 	//puncho - TE7a4/TE7d r1: AXTE7A4-O-1 (DR-730): c = w_l outright. TE7a4's root took the late shaping by
@@ -253,6 +295,9 @@ struct sndVoiceState_t
 	//puncho - TE7a3 (D8): and its late send as last applied (the own gain times w, no place factor) on the line's late row,
 	// cleared with echoGain
 	float			echoLateGain;
+	//puncho - TE8: and its source send as last applied (the own gain times ( 1 + e ) times its line's feed) on its source line's
+	// row, cleared with echoGain
+	float			srcGain;
 #if defined( USE_SOUND_MIXER )
 	//puncho - DL6 (R-DL-11): an end under the energy law. The mixer sets lawRelease before Render; Render and
 	// SndVoice_EndWindow keep the rest. All zero after Start
@@ -261,7 +306,13 @@ struct sndVoiceState_t
 	float			eofK;			// the end window's position at the last frame played, while eofOn
 	unsigned char	eofOn;			// the end window has begun
 	unsigned char	lawRelease;		// 1: an end in this block takes the energy law's release
-	unsigned char	reserved4[2];
+	//puncho - CR3 r2 (AXCR-O-6, DR-777): was reserved4[0]. The coupled send's source as last applied: 1 its own pole's row
+	// (SndVoice_MixRooms), 0 the filtered mono sum; and that pole's history and the coefficient it last applied
+	// (SndVoice_CoupledPole; //puncho - CR3 r3: SndVoice_RenderTap's pole). All zero after Start
+	unsigned char	coupledPole;
+	unsigned char	reserved4[1];
+	float			coupledZ;
+	float			coupledFilterCoef;
 #endif
 };
 
@@ -283,7 +334,20 @@ void	SndVoice_Start( sndVoiceState_t& state, const sndVoiceCmd_t& cmd );
 float	SndVoice_Render( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, float* fetch, float* scratch );
 //puncho - R2a (R-R2-5): Render, and when tap is not NULL its 441 floats get the mono sum (one channel as it is, two halved
 // and summed) after the resampler and before the one-pole; every exit writes it. Render is RenderTap( ..., NULL ).
-float	SndVoice_RenderTap( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, float* fetch, float* scratch, float* tap );
+//puncho start - CR3 r3 (AXCR-P-9, DR-779): the mixer build's pole, the coupled send's own pole's row (441 floats, NULL none;
+// given only with tap): the tap through a one-pole of the command's coupledFilterCoef, made in the loop of the dry's first
+// channel's one-pole (two independent chains in one loop: each is bound by its own latency, so the second costs about
+// nothing), ramped across the block from the coefficient last applied over the live frames (after them the tap's zeros).
+// A pole the last block did not apply (state.coupledPole 0: a start, a resume, a switch) starts at history 0 at its own
+// coefficient (its send ramps in from 0, so nothing steps); a command without it holds the coefficient last applied while
+// its send ramps out of the row. Every exit writes it. The off build keeps the signature (its object's audited name)
+#if defined( USE_SOUND_MIXER )
+#define SND_VOICE_POLE_ROW			, float* pole
+#else
+#define SND_VOICE_POLE_ROW
+#endif
+float	SndVoice_RenderTap( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, float* fetch, float* scratch, float* tap SND_VOICE_POLE_ROW );
+//puncho end
 // rows: numOut rows of 441 floats; send: one row of 441 floats, or NULL.
 // last applies the edge out and arms the next edge in; active, position and filter history are preserved.
 void	SndVoice_Mix( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const float* scratch, float factor,
@@ -291,9 +355,20 @@ void	SndVoice_Mix( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const float
 //puncho - R2a (R-R2-6): Mix's dry rows, then the own send (from tap when cmd.tap and tap are set) into legacySend or a room
 // row by cmd.sendSlots bits 0-3, then the coupled send (bits 4-7). roomRows: SND_VOICE_SEND_ROWS rows of 441 floats;
 // roomIncarnation: each slot's incarnation; rowsUsed gets bit r for each room row added to with a gain not 0 at either end.
+//puncho - CR3 r2 (AXCR-O-6, DR-777): the mixer build's pole, the coupled send's own pole's row for this block
+// (SndVoice_RenderTap's, NULL none; //puncho - CR3 r3: was SndVoice_CoupledPole's): with the command's coupledPole and tap the coupled send takes it in place of the
+// filtered mono sum, a change of source crossfading as a slot change does; NULL, or no pole asked or applied, is build 179's
+// call. The off build keeps its signature (its object's audited name), as snd_local.h's SND_ROOM_UPDATE_PARAM does
+#if defined( USE_SOUND_MIXER )
+#define SND_VOICE_POLE_PARAM		, const float* pole
+#define SND_VOICE_POLE_ARG( a )		, a
+#else
+#define SND_VOICE_POLE_PARAM
+#define SND_VOICE_POLE_ARG( a )
+#endif
 void	SndVoice_MixRooms( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const float* scratch, const float* tap, float factor,
 			bool last, float* const* rows, int numOut, float* legacySend, float* const* roomRows,
-			const unsigned int* roomIncarnation, unsigned int* rowsUsed );
+			const unsigned int* roomIncarnation, unsigned int* rowsUsed SND_VOICE_POLE_PARAM );
 //puncho - PB5 (WP-R5 R-R5-2, cut): the own send's early correction, called just before SndVoice_MixRooms with its own
 // arguments, the state as it stands: the own send's path again (its slot and source switches, edges, the energy law's
 // stop) at the gains times the command's extra (SndVoice_PlaceExtra( cmd.earlyPlace )), ramped from the applied product
@@ -306,10 +381,17 @@ void	SndVoice_MixRooms( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const 
 // PB5's call bit for bit, no echo row touched
 //puncho - TE7a2b (D6): echoRefill (the set's refill a) in place of echoCut: the extra is SndVoice_EchoExtra's refill
 //puncho - TE7e: TE7b r1's echoCut beside it (a one-cut set's g) gone with that set
+//puncho - TE8 (DR-762, DR-763): and the voice's own source line, where it holds one: srcRows (a row for the line's slot, NULL for
+// the others; NULL: none) takes the own send's path a fourth time at the own gains times ( 1 + e ) srcFeed, ramped from
+// state.srcGain, bits into srcUsed; srcQ and srcWeight (the line's share and the voice's w_eff) go to SndVoice_EchoExtra and
+// SndVoice_EchoLate. srcQ 0 and no source gain applied or asked: build 176's call bit for bit
+//puncho - TE8 r1 (DR-765's split): srcWeight -1 (none) or w_eff; srcQ the root's term (0 where nothing plays). srcWeight -1 and no
+// source gain applied or asked: build 176's call bit for bit
 void	SndVoice_MixEarly( sndVoiceState_t& state, const sndVoiceCmd_t& cmd, const float* scratch, const float* tap, float factor,
 			bool last, float* const* earlyRows, const unsigned int* roomIncarnation, unsigned int* earlyUsed,
 			int echoSlot, float echoRefill, float* const* echoRows, unsigned int* echoUsed,
-			float* const* lateRows = NULL, const sndVoiceLate_t* late = NULL );	//puncho - TE7a3: the line's late row (NULL: none), bits into echoUsed
+			float* const* lateRows = NULL, const sndVoiceLate_t* late = NULL,	//puncho - TE7a3: the line's late row (NULL: none), bits into echoUsed
+			float* const* srcRows = NULL, float srcFeed = 0.0f, float srcQ = 0.0f, float srcWeight = -1.0f, unsigned int* srcUsed = NULL );
 #if defined( USE_SOUND_MIXER )
 //puncho - DL6 (R-DL-11): the release's gain k frames after its join: 1 at k <= 0, 0 from k = 131 on.
 static inline float SndVoice_ReleaseGain( float k )
@@ -334,7 +416,10 @@ static inline int SndVoice_Reflect( int k, int count, int newest )
 // their last level and join asks for the join: that level folded into a release from the caller's owned PCM past the
 // last live frame, each path held at its gain there (SndVoice_PathsAt); a start's or resume's tiny end keeps its
 // attack as rendered. An end beyond the block and a release begins nothing
-float	SndVoice_EndWindow( sndVoiceState_t& state, int channels, float* scratch, float* tap, bool* join );
+//puncho - CR3 r2 (AXCR-O-6): pole, the coupled send's own pole's row (NULL none), windowed beside the tap
+float	SndVoice_EndWindow( sndVoiceState_t& state, int channels, float* scratch, float* tap, bool* join, float* pole );
+//puncho - CR3 r3 (AXCR-P-9, DR-779): round 2's SndVoice_CoupledPole (a second pass over the tap after Render) is gone: the
+// pole is made in SndVoice_RenderTap's one-pole loop (above)
 //puncho - DL6 r2 (AXDL6-2, -3): the gain each path of the next SndVoice_Mix (rooms 0) or SndVoice_MixRooms (rooms 1)
 // applies at frame n of its block, n -1 the gain applied before it; send 0 and 1 the own send's old and new source, 2
 // and 3 the coupled send's. A slot outside 1 to 6 or a gain 0 is no path. Called before that call, with its arguments
@@ -344,7 +429,7 @@ struct sndVoicePaths_t
 	float			sendGain[4];
 	unsigned int	sendIncarnation[4];	// the room slot's incarnation the path feeds
 	unsigned char	sendSlot[4];		// a sendSlots nibble
-	unsigned char	sendTap[4];			// 1: the path's source is the tap
+	unsigned char	sendTap[4];			// 1: the path's source is the tap; //puncho - CR3 r2: 2: the coupled send's own pole's row
 };
 void	SndVoice_PathsAt( const sndVoiceState_t& state, const sndVoiceCmd_t& cmd, float factor, bool last, bool rooms,
 			bool tapRow, const unsigned int* roomIncarnation, int n, sndVoicePaths_t& paths );

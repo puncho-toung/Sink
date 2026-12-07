@@ -14,6 +14,8 @@
 	//puncho - PB3: and BAK_ROOM_OPENINGS, measured inside AcousticRooms_Build while its links live (D7)
 	A room never leaves its zone. With acoustic_rooms 0 (in.byRays 0) each zone is one room, room z is zone z, and no
 	link is traced.
+	//puncho - CR1 (DR-768): by rays, a room step 4 made is then cut at its necks (in.limits->neck, acoustic_roomNeck):
+	clear links whose straight-through free section is at most that share of the free section at each end
 
 	The bodies are in acoustic_rooms.cpp, built only in the engine with USE_STEAMAUDIO_BAKE, as the estimator's.
 
@@ -45,6 +47,20 @@ struct acousticLink_t
 	int32				b;
 	int32				type;		// acousticLinkType_t
 };
+
+//puncho start - CR1 (DR-768, CR-DESIGN 3): a neck link the cut parted a room at, for the log: its probes, their rooms after
+// the ids (equal when a later step joined the two parts again) and its three counts of the window's 81 samples
+struct acousticNeckCut_t
+{
+	int32				a;			// a < b
+	int32				b;
+	int32				roomA;		// out.probeRoom[a]
+	int32				roomB;		// out.probeRoom[b]
+	int32				through;	// a + o to b + o clear, both sides clear
+	int32				sideA;		// a to a + o clear
+	int32				sideB;		// b to b + o clear
+};
+//puncho end
 
 struct acousticRoomsInput_t
 {
@@ -109,6 +125,16 @@ struct acousticRooms_t
 	int					numReachOpenings;
 	int					numReachSpans;		//puncho - PB4r1 (AXPB4C-1): pairs left out across a third room's probe
 	//puncho end
+	//puncho start - CR1 (DR-768, CR-DESIGN 3): the neck test (4a) and the cut (4b), for the log
+	int					neckRatio;			// limits.neck: hundredths, 0 no test
+	int					numNeckTested;		// clear links inside one zone, each tested
+	int					numNecks;			// of them, necks
+	int					numNeckRoomsCut;	// step 4's rooms the cut parted
+	int					numNeckParts;		// the parts they became
+	int					numNeckSmallJoined;	// parts under the least probes joined to a neighbouring part
+	acousticNeckCut_t*	neckCuts;			// numNeckCuts, ascending ( a, b ): the neck links between two parts of a cut room
+	int					numNeckCuts;
+	//puncho end
 };
 
 // fills out; its arrays are TAG_TOOLS, freed by AcousticRooms_Free. out need not be zeroed first
@@ -132,6 +158,8 @@ int		AcousticRooms_AreaRecords( const acousticRooms_t& rooms, int numZones, cons
 void	AcousticRooms_Free( acousticRooms_t& out );
 // the bake log: the link counts, each zone's room count, each room's id, zone, probes, lowest probe, mid decay, late
 // level and centroid
+//puncho - CR1 (DR-768): and the necks: the counts, each cut's neck links, each pair of rooms a cut parted with its openings'
+// area and the coupling figures k1, k2, K from the two rooms' records (printed, never deciding)
 //puncho - PB2b (AXPB2AC-3): records, when given, are the ones the file holds (AcousticRooms_Records'); else the log's
 // own estimate of each room's mean (roomReverb)
 void	AcousticRooms_Print( const char* mapName, const acousticRooms_t& rooms, int numZones, const sndReverb_t* records = NULL );

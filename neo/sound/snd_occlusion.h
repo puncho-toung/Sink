@@ -349,6 +349,10 @@ static inline float SndRoomShadow_Energy( const sndRoomShadow_t& s, const int zo
 class idSoundAcoustics;
 class idSoundWorldLocal;
 class idSoundEmitterLocal;
+class idSoundChannel;			//puncho - CR3: the route legs' reference channel (snd_local.h)
+struct sndPlacedStatic_t;		//puncho - CR3: the leg memo's placed statics (snd_acoustics.h)
+struct sndRouteLeg_t;			//puncho - CR3 r1 (AXCR-P-1): an emitter's route leg carry (snd_local.h)
+struct sndRouteLegCarry_t;
 struct sndPortalEdge_t;
 struct sndOccLogSlot_t;		//puncho - SA3-E (DR-193): private 32-byte log scratch, defined in the source
 #if defined( USE_SOUND_MIXER )
@@ -363,6 +367,8 @@ struct sndRoomFloodState_t;
 struct sndRoomFloodParms_t;		//puncho - PB3r1 (AXPB3P-2)
 struct sndRoomWetBoundIn_t;		//puncho - R3b2: snd_roomsend.h
 struct sndRoomWetBoundOut_t;
+//puncho - CR3 (DR-772 (1)): the dry route's legs take the wall loss: 1 first legs, 2 last legs; 0 is build 179 (snd_occlusion.cpp)
+extern idCVar s_occlusionRouteWalls;
 // a statement only the mixer build compiles, written on a line of snd_occlusion.cpp that is there already: no line may
 // be added above that file's last profile event, whose line number goes into the object of both builds (DR-322)
 #define SND_OCC_MIXER_ONLY( statement )	statement
@@ -389,6 +395,12 @@ struct sndDistanceRoutes_t			// an emitter's complete routes of this update, in 
 	float		lastPoint[SND_DLROUTE_MAX][3];		// on the listener-adjacent portal, units
 	int			key[SND_DLROUTE_MAX];				//puncho - DL4 r2 (AXDL4-3): each route's identity, 1 + its exit edge
 	int			num;
+	//puncho - CR3 r1 (AXCR-O-1, CR3-DESIGN D4): each route's clamped low band without its legs' wall loss, loss[ k ][0] itself
+	// with no leg (build 179's value bit for bit): the coupled send's pick (ResolveChannelRoutes, idSoundChannel::routePathM)
+	float		bareLowDb[SND_DLROUTE_MAX];
+	//puncho - CR3 r2 (AXCR-O-6, DR-777): and its clamped mid band without them, loss[ k ][1] itself with no leg, so the pick
+	// without the legs sees both bands without them: its low-pass (idSoundChannel::routePathOcclusion) is build 179's
+	float		bareMidDb[SND_DLROUTE_MAX];
 };
 struct sndDistanceRoutePick_t		// one channel's route: what it pans, filters and attenuates by
 {
@@ -988,6 +1000,63 @@ private:
 	//puncho - TE7g (step 4): the placed statics near one sound's rays, gathered once for its four (ResolveWalls); -1: all
 	int						wallGathered = -1;
 	int						wallGather[SND_WALL_GATHER_MAX];
+	//puncho start - CR3 (CR3-DESIGN D1 to D3, D6; DR-772): the dry route's legs. legCounts: legs traced, of them blocked, their
+	// point traces, legs a memo entry answered (this update's, beside wallCounts); //puncho - CR3 r1: legs the budget deferred.
+	// The memo (DR-772 (3), fallback b): a leg's result by its two ends; an entry counts while its stamp is wallMemoStamp, which
+	// moves whenever an input of the leg rays does (the wall cvars, the loss clamp, the placed statics). 20 KB
+	//puncho - CR3 r1 (AXCR-P-2): 4-way sets, 128 x 4 (the ends' hash & 127), so two live legs of one slot no longer evict each
+	// other; a miss takes a way of an old stamp, else the set's least recently used. (DR-775) every leg with its side rays
+	struct sndWallLegMemo_t
+	{
+		float				ends[6];			// near, far
+		float				mean[2];			// WallLeg's, 0 when it fitted none
+		uint32				stamp;				// 0: empty
+		uint16				traces;				//puncho - CR3 r1 (AXCR-P-1): its point traces, a carry's estimate
+		uint8				fitted;				// WallLeg's result
+		uint8				rank;				//puncho - CR3 r1 (AXCR-P-2): 0 the set's most recently used way, 3 the least
+	};
+	static const int		SND_WALL_MEMO_SETS = 128;
+	static const int		SND_WALL_MEMO_WAYS = 4;
+	int						legCounts[6] = {};		//puncho - CR3 r2 (AXCR-O-8): [5] new legs: memo misses with no carry
+	uint32					wallMemoStamp = 0;
+	float					wallMemoInputs[4] = {};		// rays, radius, scale, the loss clamp: as the stamp was taken
+	bool					wallMemoStatics = false;
+	const sndPlacedStatic_t*	wallMemoPlaced = NULL;
+	int						wallMemoNumPlaced = 0;
+	sndWallLegMemo_t		wallMemo[SND_WALL_MEMO_SETS * SND_WALL_MEMO_WAYS] = {};
+	//puncho start - CR3 r1 (AXCR-P-1, AX-CR-PERF 3): the leg trace budget (s_occlusionRouteWallTraces) an update. A memo miss
+	// traces a starting voice's leg held nowhere at once, outside the budget; a new leg (no carry) while the update's budget
+	// traces are under the budget; a moved leg (its carry's ends moved) once its age reaches legGate and its last count fits
+	// what is left of half the budget (or nothing was traced yet). Any other plays its carry (sndRouteLeg_t), a new one
+	// nothing, until its turn. Ages count updates (legUpdate), never the clock
+	uint32					legUpdate = 0;			// this update's number, from a count every occlusion object shares
+	uint32					legValidFrom = 0;		// a carry holds from this update on: set when wallMemoStamp moves
+	int						legBudget = 0;			// the cvar as read this update; 0 no limit
+	int						legBudgetTraces = 0;	// this update's leg traces the budget counts
+	int						legGate = 1;			// 1 to 1024 (CR3 r2): +1 after an update that refused a moved leg, -1 after one that did not (//puncho - CR3 r3: halved, at least 1)
+	bool					legRefused = false;		// this update refused a moved leg past the gate
+	//puncho - CR3 r4 (AXCR-O-12 = AXCR-P-12): the seen word's clock (sndRouteLeg_t::seen): BeginFrame's count of this object's
+	// armed updates, a clean flood's too, so it runs through a silence, where legUpdate stands still
+	uint32					seenClock = 0;
+	//puncho end
+	//puncho start - CR3 r2 (AXCR-O-7 = AXCR-P-6): the gate's top is SND_LEG_GATE_MAX 1024 (it follows the queue), and what
+	// ListWallRays shows of the queue: the oldest moved leg this update deferred (updates since its carry was traced or
+	// answered) and the distinct moved legs it deferred (by their ends' hash, up to SND_LEG_WAIT_MAX)
+	static const int		SND_LEG_WAIT_MAX = 128;
+	int						legOldest = 0;
+	int						legWaiting = 0;
+	uint32					legWaitHash[SND_LEG_WAIT_MAX] = {};
+	//puncho end
+
+	void					RefreshWalls( const idSoundWorldLocal& world );
+	bool					WallLeg( const idVec3& start, const idVec3& end, const idVec3& source, idRenderWorld* renderWorld,
+									 bool& blocked, float mean[2] );
+	bool					RouteLeg( const idVec3& start, const idVec3& end, idRenderWorld* renderWorld, bool starting,
+									  sndRouteLeg_t& carry, float mean[2] );
+	bool					RouteHeard( const idSoundEmitterLocal& emitter, const float gainDb[], float distance, float lowDb ) const;
+	void					RouteLegs( idSoundEmitterLocal& emitter, const sndOccLabel_t& label, const idVec3& point,
+									   const idVec3& lastPoint, const float bendAt[3], int mask, bool starting, int& held, float loss[3] );
+	//puncho end
 
 	void					ResolveWalls( idSoundEmitterLocal& emitter );
 	int						WallTrace( trace_t& trace, const idVec3& start, const idVec3& end );	//puncho - TE7g: -1 model 0, else the static

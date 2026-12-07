@@ -1024,6 +1024,9 @@ ID_FORCE_INLINE void idSoundWorldLocal::UpdateBody( idSoundAcoustics* gate, bool
 	{
 		idSoundVoice::Unreserve();	//puncho - DL8b1: a reservation no winner took lasts no longer than these updates
 	}
+	//puncho - TE8: the source echoes, once the channels' updates above have noted the blocked sounds of his room (ungated, or
+	// with the switch off, none are noted and every line goes free)
+	reverb.UpdateSourceEchoes( listener.pos );
 #endif
 	if( showVoices )
 	{
@@ -2500,14 +2503,17 @@ static void DistanceRoute_List( idSoundWorldLocal* w )
 				// valid); "unobserved" otherwise (unbaked, gated, no room): never a zero or an older value as the path's
 				const bool coupledSeen = chan->pathSeen.serial != 0 && chan->pathSeen.serial == w->reverb.RoomSerial() &&
 										 chan->pathSeen.epoch == w->reverb.RoomSourceEpoch() && chan->pathExcessDB.valid;
+				//puncho - CR3 r2 (AXCR-O-6, DR-777): and the coupled send's filter, its own pole's target with the route legs on
+				// (the pick without their loss: build 179's filter), the dry's with them off (its pole is the dry's)
 				idLib::Printf( "emitter %d channel %d %s: d %.2f r %.2f E %.2f range %.2f p %.2f%s key %d bearing ( %.0f %.0f %.0f ) loss "
-							   "%.2f filter %.3f excess %.2f carry %.2f to %.2f coupled excess %s dry %.2f dB%s voice %s\n", e,
+							   "%.2f filter %.3f excess %.2f carry %.2f to %.2f coupled excess %s coupled filter %.3f dry %.2f dB%s voice %s\n", e,
 							   chan->logicalChannel, chan->soundShader->GetName(), emitter->directDistance, chan->distance.nearM,
 							   chan->distance.reachM, chan->routeRangeM, chan->routeM, !chan->routeObserved ? " (not gathered)" :
 							   ( chan->routeNoPath ? " (no path)" : "" ), chan->routeKey, chan->routeOrigin.x, chan->routeOrigin.y,
 							   chan->routeOrigin.z, chan->routeLossDb, chan->routeOcclusion, chan->excessDB.value, chan->dryCarryDb,
-							   chan->excessTargetDB, coupledSeen ? va( "%.2f", chan->pathExcessDB.value ) : "unobserved", chan->volumeDB,
-							   chan->drySilent ? " (silent)" : "",
+							   chan->excessTargetDB, coupledSeen ? va( "%.2f", chan->pathExcessDB.value ) : "unobserved",
+							   ( ( s_occlusionRouteWalls.GetInteger() & 3 ) != 0 && w->occlusion != NULL ) ? chan->routePathOcclusion :
+							   chan->routeOcclusion, chan->volumeDB, chan->drySilent ? " (silent)" : "",
 							   ( voice == NULL ) ? "none" : ( voice->RoomDrySilent() ? "wet-only" : "dry" ) );
 				if( emitter->walk.sourceArea >= 0 )
 				{

@@ -19,6 +19,10 @@
 //puncho - PB4 (D9): the limits are the map's keys (in.limits); step 5 may fold by the rooms' mean raw records (the doorway
 // strip); the cap's folds from a list sorted once a pass (AXPB1P-5); openings also between probes two cells apart
 // (acoustic_openingReach), the rooms unchanged
+//puncho - CR1 (DR-768, CR-DESIGN 3): (4a) the neck test of every clear link inside one zone, while the grid lives (a window of
+// 9 x 9 offsets, one probe spacing either way, each side and straight through traced); (4b) each room step 4 made cut along
+// its necks when every part keeps limits.minProbes (acoustic_roomMinProbes); step 5b never joins a pair across a neck the cut
+// parted. acoustic_roomNeck 0: no test, no cut, the grid's box as before: build 178's rooms
 #include "precompiled.h"
 #pragma hdrstop
 
@@ -62,6 +66,13 @@ static const int64	ROOM_GRID_MAX_ENTRIES	= 1 << 24;	// triangle references over 
 static const int64	ROOM_MAX_COUNT			= 0x7fffffff / 2;
 static const int	ROOM_QUERY_MAX			= 0x7fffffff;
 static const double	ROOM_GRID_MARGIN		= 1.0;		// units past the clearance round the linked probes (AXPB1P-1)
+//puncho start - CR1 (DR-768, CR-DESIGN 3): the neck test's window, i and j in -ROOM_NECK_HALF..ROOM_NECK_HALF at a step of a
+// quarter of the probe spacing: one spacing either way, 81 samples; a link's mark in Room_ByRays' neck array
+static const int	ROOM_NECK_HALF			= 4;
+static const int	ROOM_NECK_SAMPLES		= ( 2 * ROOM_NECK_HALF + 1 ) * ( 2 * ROOM_NECK_HALF + 1 );
+static const byte	ROOM_NECK				= 1;		// a neck
+static const byte	ROOM_NECK_CUT			= 2;		// a neck between two parts the cut made rooms of
+//puncho end
 
 /*
 ===============================================================================
@@ -586,6 +597,66 @@ static int Room_ClearSegments( roomGrid_t& grid, const sndMeshProbe_t& from, con
 	}
 	return clear;
 }
+
+//puncho start - CR1 (DR-768, CR-DESIGN 3)
+/*
+==================
+Room_NeckTest
+
+(4a) one clear link from probe a to probe b. u and v are the bundle's two directions (Room_LinkBundle's, unit), h a
+quarter of the probe spacing; over the window's offsets o = i h u + j h v, i and j in -ROOM_NECK_HALF..ROOM_NECK_HALF:
+sideA when a to a + o is clear (RoomGrid_Segment 0: a door plug blocks as a wall does), sideB likewise from b, through
+when both are and a + o to b + o is clear. through h^2 is the free area straight through the link, sideA h^2 and sideB
+h^2 the free sections its two ends see in the same window. A neck when 100 through <= neck * sideA and 100 through <=
+neck * sideB (neck in hundredths, integers). counts gets through, sideA and sideB. Two probes at one point: no neck
+==================
+*/
+static bool Room_NeckTest( roomGrid_t& grid, const sndMeshProbe_t& from, const sndMeshProbe_t& to, double h, int neck, int counts[3] )
+{
+	double a[3], b[3];
+	for( int k = 0; k < 3; k++ )
+	{
+		a[k] = from.position[k];
+		b[k] = to.position[k];
+	}
+	counts[0] = counts[1] = counts[2] = 0;
+	double u[3], v[3];
+	if( !Room_LinkBundle( a, b, 1.0, u, v ) )
+	{
+		return false;
+	}
+	for( int i = -ROOM_NECK_HALF; i <= ROOM_NECK_HALF; i++ )
+	{
+		for( int j = -ROOM_NECK_HALF; j <= ROOM_NECK_HALF; j++ )
+		{
+			const double stepU = ( double )i * h;
+			const double stepV = ( double )j * h;
+			double atA[3], atB[3];
+			for( int k = 0; k < 3; k++ )
+			{
+				const double o = stepU * u[k] + stepV * v[k];
+				atA[k] = a[k] + o;
+				atB[k] = b[k] + o;
+			}
+			const bool sideA = ( RoomGrid_Segment( grid, a, atA ) == 0 );
+			const bool sideB = ( RoomGrid_Segment( grid, b, atB ) == 0 );
+			counts[1] += sideA ? 1 : 0;
+			counts[2] += sideB ? 1 : 0;
+			if( sideA && sideB && RoomGrid_Segment( grid, atA, atB ) == 0 )
+			{
+				counts[0]++;
+				//puncho - CR3 r5 (AXG-N-6, DR-786): past neck * ROOM_NECK_SAMPLES / 100 through, no side count (at most
+				// ROOM_NECK_SAMPLES) can make it a neck: the answer is false, and only a cut link's counts are read (for the log)
+				if( 100 * counts[0] > neck * ROOM_NECK_SAMPLES )
+				{
+					return false;
+				}
+			}
+		}
+	}
+	return 100 * counts[0] <= neck * counts[1] && 100 * counts[0] <= neck * counts[2];
+}
+//puncho end
 
 /*
 ===============================================================================
@@ -1137,7 +1208,10 @@ strip of 1 to 3 probes meets its own side here before step 5 can fold it into th
 clear link inside a zone); sum and mean are Room_EstimateMean's scratch
 ==================
 */
-static void Room_RecordMerge( const acousticRoomsInput_t& in, roomBuild_t& build, int numAdj, double* sum, float* mean, acousticRooms_t& out )
+//puncho - CR1 (DR-768, CR-DESIGN 3): neck, Room_ByRays' mark a link: a pair is never collected across a ROOM_NECK_CUT link,
+// or the parts the cut made (within every limit on their raw records, as te_stairs' twins) would join again at once
+static void Room_RecordMerge( const acousticRoomsInput_t& in, roomBuild_t& build, int numAdj, double* sum, float* mean, acousticRooms_t& out,
+							  const byte* neck )
 {
 	const int numProbes = build.numProbes;
 	const int* zone = build.zone;
@@ -1150,7 +1224,7 @@ static void Room_RecordMerge( const acousticRoomsInput_t& in, roomBuild_t& build
 	for( int i = 0; i < out.numLinks; i++ )
 	{
 		const acousticLink_t& link = out.links[i];
-		if( link.type != ACOUSTIC_LINK_CLEAR || zone[link.a] != zone[link.b] || rootOf[link.a] == rootOf[link.b] )
+		if( link.type != ACOUSTIC_LINK_CLEAR || zone[link.a] != zone[link.b] || rootOf[link.a] == rootOf[link.b] || neck[i] == ROOM_NECK_CUT )	//puncho - CR1
 		{
 			continue;
 		}
@@ -1189,6 +1263,136 @@ static void Room_RecordMerge( const acousticRoomsInput_t& in, roomBuild_t& build
 		out.numRecordMerges++;
 	}
 }
+
+//puncho start - CR1 (DR-768, CR-DESIGN 3): the cut's parts, a union-find of their own: the lower root kept (a part's root is its
+// lowest probe), the probe counts summed; false when a and b lie in one part already
+static bool Room_PartJoin( int* part, int* partProbes, int a, int b )
+{
+	const int rootA = Room_Find( part, a );
+	const int rootB = Room_Find( part, b );
+	if( rootA == rootB )
+	{
+		return false;
+	}
+	part[Max( rootA, rootB )] = Min( rootA, rootB );
+	partProbes[Min( rootA, rootB )] += partProbes[Max( rootA, rootB )];
+	return true;
+}
+
+/*
+==================
+Room_NeckCut
+
+(4b) each room step 4 made splits into the parts its clear links that are no necks connect (connection only, no likeness).
+In a room of two parts or more a part under minProbes joins the part across its lowest-numbered neck link: the links are
+walked in ascending ( a, b ), each joining a part still under minProbes to the one across it, until a pass joins none (a
+room is connected by its clear links, so a small part always has such a link). A room left with two parts or more becomes
+them: each part a room of build's union, its root its lowest probe, its spread its probes' own (step 3's, probeSpread), its
+member chain ascending; its zone counts the parts less one more rooms. Each neck link between two parts is marked
+ROOM_NECK_CUT. A room with no neck inside it, or whose necks leave one part of minProbes or more, is left as step 4 left it
+==================
+*/
+static void Room_NeckCut( roomBuild_t& build, const acousticLink_t* links, int numLinks, byte* neck, const roomSpread_t* probeSpread, int minProbes,
+						  acousticRooms_t& out )
+{
+	const int numProbes = build.numProbes;
+	idTempArray<int> roomOf( ( unsigned int )Max( numProbes, 1 ) );		// each probe's room after step 4
+	idTempArray<int> part( ( unsigned int )Max( numProbes, 1 ) );
+	idTempArray<int> partProbes( ( unsigned int )Max( numProbes, 1 ) );
+	idTempArray<int> roomParts( ( unsigned int )Max( numProbes, 1 ) );		// at each room's root
+	for( int p = 0; p < numProbes; p++ )
+	{
+		roomOf[p] = Room_Find( build.parent, p );
+		part[p] = p;
+		partProbes[p] = 1;
+		roomParts[p] = 0;
+	}
+	// the parts: the clear links that are no necks, inside one room (so inside one zone)
+	for( int i = 0; i < numLinks; i++ )
+	{
+		const acousticLink_t& link = links[i];
+		if( link.type == ACOUSTIC_LINK_CLEAR && neck[i] == 0 && roomOf[link.a] == roomOf[link.b] )
+		{
+			Room_PartJoin( part.Ptr(), partProbes.Ptr(), link.a, link.b );
+		}
+	}
+	bool anySplit = false;
+	for( int p = 0; p < numProbes; p++ )
+	{
+		if( Room_Find( part.Ptr(), p ) == p )
+		{
+			roomParts[roomOf[p]]++;
+			anySplit = anySplit || roomParts[roomOf[p]] > 1;
+		}
+	}
+	if( !anySplit )
+	{
+		return;
+	}
+	// the small parts join across their lowest-numbered neck link
+	for( bool joined = true; joined; )
+	{
+		joined = false;
+		for( int i = 0; i < numLinks; i++ )
+		{
+			const acousticLink_t& link = links[i];
+			if( neck[i] == 0 || roomOf[link.a] != roomOf[link.b] )
+			{
+				continue;
+			}
+			const int rootA = Room_Find( part.Ptr(), link.a );
+			const int rootB = Room_Find( part.Ptr(), link.b );
+			if( rootA == rootB || ( partProbes[rootA] >= minProbes && partProbes[rootB] >= minProbes ) )
+			{
+				continue;
+			}
+			Room_PartJoin( part.Ptr(), partProbes.Ptr(), link.a, link.b );
+			roomParts[roomOf[link.a]]--;
+			out.numNeckSmallJoined++;
+			joined = true;
+		}
+	}
+	// the rooms left in two parts or more become them, their members walked ascending: a part's root comes first
+	for( int r = 0; r < numProbes; r++ )
+	{
+		if( roomOf[r] == r && roomParts[r] > 1 )
+		{
+			out.numNeckRoomsCut++;
+			out.numNeckParts += roomParts[r];
+			build.zoneRooms[build.zone[r]] += roomParts[r] - 1;
+		}
+	}
+	for( int p = 0; p < numProbes; p++ )
+	{
+		if( roomParts[roomOf[p]] < 2 )
+		{
+			continue;
+		}
+		const int root = Room_Find( part.Ptr(), p );
+		build.nextMember[p] = -1;
+		build.parent[p] = root;
+		if( root == p )
+		{
+			build.spread[p] = probeSpread[p];		// probes 1, lastMember p
+			continue;
+		}
+		roomSpread_t& s = build.spread[root];
+		Room_MergeSpread( s, probeSpread[p] );
+		s.probes++;
+		build.nextMember[s.lastMember] = p;
+		s.lastMember = p;
+	}
+	for( int i = 0; i < numLinks; i++ )
+	{
+		const acousticLink_t& link = links[i];
+		if( neck[i] != 0 && roomOf[link.a] == roomOf[link.b] && roomParts[roomOf[link.a]] > 1 &&
+				Room_Find( part.Ptr(), link.a ) != Room_Find( part.Ptr(), link.b ) )
+		{
+			neck[i] = ROOM_NECK_CUT;
+		}
+	}
+}
+//puncho end
 
 // the rooms' order after the zones' own: by zone, then lowest probe
 struct roomExtra_t
@@ -1252,6 +1456,17 @@ static const char* Room_ByRays( const acousticRoomsInput_t& in, const sndRoomLim
 	}
 	idSortRoomLink().Sort( out.links, ( unsigned int )out.numLinks );
 
+	//puncho start - CR1 (DR-768, CR-DESIGN 3): each link's mark (0, ROOM_NECK, ROOM_NECK_CUT) and, for each one tested, its three
+	// counts packed ( through << 16 ) | ( sideA << 8 ) | sideB (each at most ROOM_NECK_SAMPLES) for the log
+	//puncho - CR3 r5 (AXG-N-6): whole for a neck (every cut link is one); a link Room_NeckTest ends early keeps partial counts, never read
+	idTempArray<byte> neck( ( unsigned int )Max( out.numLinks, 1 ) );
+	idTempArray<int> neckCounts( ( unsigned int )Max( out.numLinks, 1 ) );
+	memset( neck.Ptr(), 0, ( size_t )Max( out.numLinks, 1 ) * sizeof( byte ) );
+	memset( neckCounts.Ptr(), 0, ( size_t )Max( out.numLinks, 1 ) * sizeof( int ) );
+	const double neckStep = 0.25 * ( double )in.spacing[0];		// h = S / 4
+	out.neckRatio = limits.neck;
+	//puncho end
+
 	// (1) the grid over the linked probes, widened by the clearance and a margin (every segment end inside it), and
 	// (2b) the links traced in ascending ( a, b ). No link: no grid
 	if( out.numLinks > 0 )
@@ -1270,7 +1485,10 @@ static const char* Room_ByRays( const acousticRoomsInput_t& in, const sndRoomLim
 				boxMaxs[k] = Max( boxMaxs[k], Max( ( double )in.probes[out.links[i].a].position[k], ( double )in.probes[out.links[i].b].position[k] ) );
 			}
 		}
-		const double widen = ( double )in.clearance + ROOM_GRID_MARGIN;
+		//puncho - CR1 (DR-768): with the neck test on, past the window's reach too (|o| <= ROOM_NECK_HALF h sqrt( 2 )), so every
+		// window point lies inside and no triangle a window segment can meet is left out; off, the box of build 178
+		const double clearance = ( double )in.clearance;
+		const double widen = ( ( limits.neck > 0 ) ? Max( clearance, ( double )ROOM_NECK_HALF * neckStep * sqrt( 2.0 ) ) : clearance ) + ROOM_GRID_MARGIN;
 		for( int k = 0; k < 3; k++ )
 		{
 			boxMins[k] -= widen;
@@ -1291,6 +1509,24 @@ static const char* Room_ByRays( const acousticRoomsInput_t& in, const sndRoomLim
 			out.numDoor += ( link.type == ACOUSTIC_LINK_DOOR ) ? 1 : 0;
 			out.numBlocked += ( link.type == ACOUSTIC_LINK_BLOCKED ) ? 1 : 0;
 		}
+		//puncho start - CR1 (DR-768, CR-DESIGN 3): (4a) every clear link inside one zone, ascending ( a, b ), while the grid lives
+		if( limits.neck > 0 )
+		{
+			for( int i = 0; i < out.numLinks; i++ )
+			{
+				const acousticLink_t& link = out.links[i];
+				if( link.type != ACOUSTIC_LINK_CLEAR || zone[link.a] != zone[link.b] )
+				{
+					continue;
+				}
+				int counts[3];
+				neck[i] = Room_NeckTest( grid, in.probes[link.a], in.probes[link.b], neckStep, limits.neck, counts ) ? ROOM_NECK : 0;
+				neckCounts[i] = ( counts[0] << 16 ) | ( counts[1] << 8 ) | counts[2];
+				out.numNeckTested++;
+				out.numNecks += ( neck[i] != 0 ) ? 1 : 0;
+			}
+		}
+		//puncho end
 	}
 
 	// the clear links inside one zone, both ways. Walking the links in ( a, b ) order puts each probe's lower
@@ -1373,6 +1609,12 @@ static const char* Room_ByRays( const acousticRoomsInput_t& in, const sndRoomLim
 		s.probes = 1;
 		s.lastMember = p;
 	}
+	//puncho - CR1 (DR-768): each probe's own spread as step 3 left it, which the cut rebuilds a part's from; kept only with a neck
+	idTempArray<roomSpread_t> probeSpread( ( unsigned int )( ( out.numNecks > 0 ) ? Max( numProbes, 1 ) : 1 ) );
+	if( out.numNecks > 0 )
+	{
+		memcpy( probeSpread.Ptr(), spread.Ptr(), ( size_t )numProbes * sizeof( roomSpread_t ) );
+	}
 
 	// (4) the similar merge: the clear links inside a zone by ( decay ratio, a, b ), the union's spread tested
 	idTempArray<int> parent( ( unsigned int )Max( numProbes, 1 ) );
@@ -1432,9 +1674,16 @@ static const char* Room_ByRays( const acousticRoomsInput_t& in, const sndRoomLim
 		}
 	}
 
+	//puncho - CR1 (DR-768, CR-DESIGN 3): (4b) the cut of step 4's rooms along their necks; then 5b, 5, 5b, 6, 7 and the openings
+	// as before, 5b never across a link the cut parted
+	if( out.numNecks > 0 )
+	{
+		Room_NeckCut( build, out.links, out.numLinks, neck.Ptr(), probeSpread.Ptr(), limits.minProbes, out );
+	}
+
 	//puncho - PB1r2 (AXPB1C-R1-1): step 5b before step 5 as well: a doorway strip of 1 to 3 probes merges with its own
 	// side on its raw record first, so step 5's fold by the smoothed spread (which the far tail pulls) never takes it over
-	Room_RecordMerge( in, build, numAdj, sum.Ptr(), mean.Ptr(), out );
+	Room_RecordMerge( in, build, numAdj, sum.Ptr(), mean.Ptr(), out, neck.Ptr() );	//puncho - CR1: the marks
 
 	// (5) rooms under ROOM_MIN_PROBES fold into their most alike linked neighbour, passes in ascending root until
 	// one folds none
@@ -1495,7 +1744,7 @@ static const char* Room_ByRays( const acousticRoomsInput_t& in, const sndRoomLim
 	}
 
 	//puncho - PB1r2 (AXPB1C-R1-1): step 5b again after step 5, as before; the first call is above, before step 5
-	Room_RecordMerge( in, build, numAdj, sum.Ptr(), mean.Ptr(), out );
+	Room_RecordMerge( in, build, numAdj, sum.Ptr(), mean.Ptr(), out, neck.Ptr() );	//puncho - CR1: the marks
 
 	// (6) the cap: each zone to ROOM_MAX_PER_ZONE, then the map to ROOM_MAX_PER_MAP (never under one room a zone). A
 	// zone with no probe keeps its own room
@@ -1559,6 +1808,32 @@ static const char* Room_ByRays( const acousticRoomsInput_t& in, const sndRoomLim
 	}
 	assert( numZones + numExtra == numRooms );
 	out.numRooms = numZones + numExtra;	//puncho - PB1r1: the count in out, the return is the refusal
+	//puncho start - CR1 (DR-768): the neck links the cut parted a room at, with their rooms now and their counts, for the log
+	int numCuts = 0;
+	for( int i = 0; i < out.numLinks; i++ )
+	{
+		numCuts += ( neck[i] == ROOM_NECK_CUT ) ? 1 : 0;
+	}
+	if( numCuts > 0 )
+	{
+		out.neckCuts = ( acousticNeckCut_t* )Mem_ClearedAlloc( ( size_t )numCuts * sizeof( acousticNeckCut_t ), TAG_TOOLS );
+		for( int i = 0; i < out.numLinks; i++ )
+		{
+			if( neck[i] != ROOM_NECK_CUT )
+			{
+				continue;
+			}
+			acousticNeckCut_t& cut = out.neckCuts[out.numNeckCuts++];
+			cut.a = out.links[i].a;
+			cut.b = out.links[i].b;
+			cut.roomA = out.probeRoom[cut.a];
+			cut.roomB = out.probeRoom[cut.b];
+			cut.through = neckCounts[i] >> 16;
+			cut.sideA = ( neckCounts[i] >> 8 ) & 0xff;
+			cut.sideB = neckCounts[i] & 0xff;
+		}
+	}
+	//puncho end
 	return NULL;
 }
 
@@ -2625,6 +2900,7 @@ void AcousticRooms_Free( acousticRooms_t& out )
 	Mem_Free( out.links );
 	Mem_Free( out.openings );	//puncho - PB3
 	Mem_Free( out.openingOpenRays );	//puncho - PB3r1
+	Mem_Free( out.neckCuts );			//puncho - CR1
 	memset( &out, 0, sizeof( out ) );
 }
 
@@ -2707,6 +2983,65 @@ void AcousticRooms_Print( const char* mapName, const acousticRooms_t& rooms, int
 								rooms.rooms[r].probeCount );
 			}
 		}
+		//puncho start - CR1 (DR-768, CR-DESIGN 3): the necks. The counts; each neck link the cut parted a room at; then each pair
+		// of rooms a cut parted (once, by its first link; none where a later step joined the parts again) with its openings' area
+		// S and the coupling figures, printed and never deciding: A = 0.544 l^3 / T m^2 from its record's room size l (the traced
+		// mean free path) and mid decay T (Eyring's exponent 0.0403 l / T over a cube's 13.5 l^2), k = S / ( S + A ) each way,
+		// K = sqrt( k1 k2 )
+		if( rooms.neckRatio > 0 )
+		{
+			common->Printf( "bakeAcoustics: %s necks at %.2f: %i clear links inside a zone tested, %i necks; %i rooms cut into %i parts, %i small parts joined back\n",
+							mapName, rooms.neckRatio / 100.0, rooms.numNeckTested, rooms.numNecks, rooms.numNeckRoomsCut, rooms.numNeckParts, rooms.numNeckSmallJoined );
+		}
+		else
+		{
+			common->Printf( "bakeAcoustics: %s necks: no test (acoustic_roomNeck 0)\n", mapName );
+		}
+		for( int c = 0; c < rooms.numNeckCuts; c++ )
+		{
+			const acousticNeckCut_t& cut = rooms.neckCuts[c];
+			common->Printf( "bakeAcoustics: %s neck link %i-%i rooms %i %i: through %i, sides %i and %i of %i\n", mapName, cut.a, cut.b, cut.roomA, cut.roomB,
+							cut.through, cut.sideA, cut.sideB, ROOM_NECK_SAMPLES );
+		}
+		for( int c = 0; c < rooms.numNeckCuts; c++ )
+		{
+			const int roomA = Min( rooms.neckCuts[c].roomA, rooms.neckCuts[c].roomB );
+			const int roomB = Max( rooms.neckCuts[c].roomA, rooms.neckCuts[c].roomB );
+			bool printed = ( roomA == roomB );
+			for( int d = 0; d < c && !printed; d++ )
+			{
+				printed = Min( rooms.neckCuts[d].roomA, rooms.neckCuts[d].roomB ) == roomA && Max( rooms.neckCuts[d].roomA, rooms.neckCuts[d].roomB ) == roomB;
+			}
+			if( printed )
+			{
+				continue;
+			}
+			double areaM2 = 0.0;
+			int numOpenings = 0;
+			for( int i = 0; i < rooms.numOpenings; i++ )
+			{
+				if( rooms.openings[i].roomA == roomA && rooms.openings[i].roomB == roomB )
+				{
+					areaM2 += rooms.openings[i].areaM2;
+					numOpenings++;
+				}
+			}
+			double absorption[2], k[2];
+			for( int s = 0; s < 2; s++ )
+			{
+				const sndReverb_t& reverb = ( records != NULL ) ? records[( s == 0 ) ? roomA : roomB] : rooms.roomReverb[( s == 0 ) ? roomA : roomB];
+				const double l = reverb.roomSize;
+				const double T = reverb.decayTime[1];
+				absorption[s] = ( T > 0.0 ) ? 0.544 * l * l * l / T : 0.0;
+				k[s] = ( areaM2 + absorption[s] > 0.0 ) ? areaM2 / ( areaM2 + absorption[s] ) : 0.0;
+			}
+			const double coupling = sqrt( k[0] * k[1] );
+			// "m2", not "m^2": the console reads ^2 as a colour (the PB3 opening line loses it so)
+			common->Printf( "bakeAcoustics: %s cut rooms %i and %i (%i and %i probes): %i openings, %.3f m2; A %.2f and %.2f m2, k %.3f and %.3f, K %.3f (%.1f dB)\n",
+							mapName, roomA, roomB, rooms.rooms[roomA].probeCount, rooms.rooms[roomB].probeCount, numOpenings, areaM2, absorption[0], absorption[1],
+							k[0], k[1], coupling, ( coupling > 0.0 ) ? 10.0 * log10( coupling ) : -999.0 );
+		}
+		//puncho end
 	}
 	//puncho end
 }

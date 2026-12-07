@@ -288,7 +288,8 @@ SndBakeInputHashRooms
 
 The .sndbake inputHash with the room limits: SndBakeInputHash when every limit is its default (a map without the room
 keys keeps its bytes), else H64 over the same 56 bytes, then the 32 bytes of the resolved limits (//puncho - PB4r1
-(AXPB4C-4): sizeof( sndRoomLimits_t ), eight words; the comment said 28). The room words lie
+(AXPB4C-4): sizeof( sndRoomLimits_t ), eight words; the comment said 28) //puncho - CR1 (DR-768): now 36, nine words
+with acoustic_roomNeck's (a map whose only key is the neck's hashes them too, so its bake is stale when it changes). The room words lie
 outside the .sndmesh input hash and Stage A's restamp keeps an old bake's rooms, so a bake cut by other limits is stale
 by this word: Stage A removes it (inputHash) and the bake's skip refuses it. One definition for the bake, its skip and
 Stage A, in every build (the off engine's bake records the limits it was asked for too)

@@ -481,6 +481,7 @@ void idSoundOcclusion::BeginFrame( const idSoundAcoustics& acousticsIn, const id
 	muffleScale = muffle;	//puncho - DR-206: not a flood input
 	SND_OCC_MIXER_ONLY( ClearZoneRanges(); )	//puncho - WP-R3a12 R3a2 (R-R3-15): every BeginFrame, a clean flood's too
 	SND_OCC_MIXER_ONLY( dlChains.frame++; )	//puncho - DL4 r4 (AXDL4R2-3): the chain intern's update, a clean flood's too
+	SND_OCC_MIXER_ONLY( seenClock++; )		//puncho - CR3 r4 (AXCR-O-12 = AXCR-P-12): the seen word's clock, every armed update, a clean flood's too
 	// D-46: PortalStatesChanged is this update's, not a first-frame flag; D-49 makes the first frame dirty by the area
 	if( !lossCvarsChanged && !acousticsIn.PortalStatesChanged() && listenerArea == lastListenerArea && listenerPos.Compare( lastListenerPos ) )
 	{
@@ -720,6 +721,43 @@ void idSoundOcclusion::ResolveEmitter( idSoundEmitterLocal& emitter, const int s
 			sndOccRoute_t route[3];
 			const sndPortalEdge_t* edges = acoustics->GetEdges();
 			const float lossLimit = GetMaxLossDb();
+#if defined( USE_SOUND_MIXER )
+			//puncho start - CR3 (CR3-DESIGN D1, D6; DR-772 (1)): which legs take the wall rays (none while the rays are off)
+			int legMask = s_occlusionRouteWalls.GetInteger() & 3;
+			if( legMask != 0 )
+			{
+				RefreshWalls( world );
+				legMask = ( wallRays != 0 ) ? legMask : 0;
+			}
+			//puncho - CR3 r1 (AXCR-O-2): the -60 dB skip scores a route for every occluded positional channel (those
+			// ResolveChannelRoutes picks for), each by its own curve, range and gain: the source gain with fades its body sums
+			// at this update's time (UpdateVolume's, RouteRanges'). (AXCR-P-1) starting: such a channel's excess has not
+			// stepped since it started, so its dry snaps to its first target; a listener cut's snap is not a start (every
+			// setviewpos is one)
+			float legGainDb[MAX_CHANNELS_PER_EMITTER];
+			bool legStarting = false;
+			int legHeld = 0;	// the emitter's route carries this update's routes took (RouteLegs)
+			const int legTime = ( legMask != 0 ) ? emitter.soundWorld->GetSoundTime() : 0;
+			for( int i = 0; i < emitter.channels.Num() && legMask != 0; i++ )
+			{
+				const idSoundChannel* chan = emitter.channels[i];
+				float fadeDB = chan->parms.volume;
+				fadeDB += chan->volumeFade.GetVolume( legTime );
+				fadeDB += world.volumeFade.GetVolume( legTime );
+				fadeDB += world.pauseFade.GetVolume( legTime );
+				fadeDB += world.areaFade.GetVolume( legTime );
+				if( chan->parms.soundClass >= 0 && chan->parms.soundClass < SOUND_MAX_CLASSES )
+				{
+					fadeDB += world.soundClassFade[chan->parms.soundClass].GetVolume( legTime );
+				}
+				legGainDb[i] = fadeDB;
+				//puncho - CR3 r2 (AXCR-O-8): a map load's cut (its reasons hold LCUT_LOAD: the update the occlusion arms) is a
+				// start, so no routed sound starts at its level without the legs; a setviewpos cut still is not
+				legStarting = legStarting || ( ( chan->parms.soundShaderFlags & ( SSF_GLOBAL | SSF_NO_OCCLUSION ) ) == 0 &&
+											   !chan->excessDB.valid && ( !world.listenerCut || ( world.listenerCutReasons & LCUT_LOAD ) != 0 ) );
+			}
+			//puncho end
+#endif
 			// Step 3: the settled-label order is fixed by SA3-F. Rejected routes do not reorder the survivors.
 			for( int i = 0; i < count; i++ )
 			{
@@ -754,10 +792,12 @@ void idSoundOcclusion::ResolveEmitter( idSoundEmitterLocal& emitter, const int s
 				r.lastPoint = lastPoint;
 				r.dist = distance;
 				memcpy( r.loss, l.loss, sizeof( r.loss ) );
+				SND_OCC_MIXER_ONLY( float bendAt[3] = {}; )	//puncho - CR3: the bend at point alone (DR-772 (2))
 				if( segment >= SND_OCC_MIN_SEGMENT )
 				{
 					incoming /= segment;
 					Bend( incoming, dirOut, r.loss );
+					SND_OCC_MIXER_ONLY( if( legMask != 0 ) { Bend( incoming, dirOut, bendAt ); } )	//puncho - CR3: the same call, apart
 				}
 				const float scale = DoorwayScale( edges[ l.exitEdge ], emitter.origin, point );
 				if( scale < 1.0f )
@@ -777,6 +817,17 @@ void idSoundOcclusion::ResolveEmitter( idSoundEmitterLocal& emitter, const int s
 					}
 					doorwayScaled = true;	// D-6: only the emitter-side scale, never the root's listener-side scale
 				}
+#if defined( USE_SOUND_MIXER )
+				//puncho - CR3 (CR3-DESIGN D1 to D3, DR-772): the legs' wall loss, before the clamp, on a route a channel hears
+				// above -60 dB without it (D6; r1, AXCR-O-2: any channel); the route's clamped low band without them is kept for
+				// the coupled send (D4)
+				const float bareLowDb = Min( r.loss[0], lossLimit );
+				const float bareMidDb = Min( r.loss[1], lossLimit );	//puncho - CR3 r2 (AXCR-O-6): and its mid band
+				if( legMask != 0 && RouteHeard( emitter, legGainDb, distance, bareLowDb ) )
+				{
+					RouteLegs( emitter, l, point, lastPoint, bendAt, legMask, legStarting, legHeld, r.loss );	//puncho - CR3 r1: (a) dropped
+				}
+#endif
 				for( int b = 0; b < 3; b++ )
 				{
 					r.loss[b] = Min( r.loss[b], lossLimit );
@@ -787,6 +838,8 @@ void idSoundOcclusion::ResolveEmitter( idSoundEmitterLocal& emitter, const int s
 				{
 					const int k = dlRoutes.num++;
 					dlRoutes.distM[k] = r.dist * DOOM_TO_METERS;
+					dlRoutes.bareLowDb[k] = bareLowDb;	//puncho - CR3 r1 (AXCR-O-1, D4): = loss[ k ][0] with no leg
+					dlRoutes.bareMidDb[k] = bareMidDb;	//puncho - CR3 r2 (AXCR-O-6): = loss[ k ][1] with no leg
 					//puncho - DL4 r3 (AXDL4R-2): the route's identity is its whole chain, each label's exit edge from
 					// this area's to the listener's (DL4 r2's exit edge alone was shared by two branches merging at it)
 					int dlChain[SND_OCC_MAX_HOPS];
@@ -1014,6 +1067,28 @@ void idSoundOcclusion::ResolveChannelRoutes( idSoundEmitterLocal& emitter, const
 	const float at[3] = { listener.x, listener.y, listener.z };
 	//puncho - DL4 r2 (AXDL4-7, AXDL4-3): each p at least the straight metres; the key of the route each channel takes
 	SndDistanceRoute_PickChannels( curves, ranges, want, count, found, emitter.directDistance, at, GetMuffle(), GetMinCutoff(), picks );
+	//puncho start - CR3 (CR3-DESIGN D4): with a leg's loss on any route, each channel's pick again on the routes without it,
+	// the coupled send's (snd_emitter.cpp, UpdateRoomSource). //puncho - CR3 r1 (AXCR-O-1): its p and its loss, not the
+	// difference of the two picks' losses: when the legs move the best route, the two picks are two routes. Both picks test
+	// each route's p against the same ranges, so they find a route or none together; the low bands are build 179's bit for bit
+	sndDistanceRoutePick_t bare[MAX_CHANNELS_PER_EMITTER];
+	bool walls = false;
+	for( int k = 0; k < found.num && k < SND_DLROUTE_MAX; k++ )
+	{
+		//puncho - CR3 r2 (AXCR-O-6): a leg's loss on either band (the pick's filter reads the mid)
+		walls = walls || ( found.bareLowDb[k] != found.loss[k][0] ) || ( found.bareMidDb[k] != found.loss[k][1] );
+	}
+	if( walls )
+	{
+		sndDistanceRoutes_t without = found;
+		for( int k = 0; k < found.num && k < SND_DLROUTE_MAX; k++ )
+		{
+			without.loss[k][0] = found.bareLowDb[k];
+			without.loss[k][1] = found.bareMidDb[k];	//puncho - CR3 r2 (AXCR-O-6): both bands without the legs
+		}
+		SndDistanceRoute_PickChannels( curves, ranges, want, count, without, emitter.directDistance, at, GetMuffle(), GetMinCutoff(), bare );
+	}
+	//puncho end
 	for( int i = 0; i < count; i++ )
 	{
 		if( !want[i] )
@@ -1030,6 +1105,10 @@ void idSoundOcclusion::ResolveChannelRoutes( idSoundEmitterLocal& emitter, const
 			chan->routeM = pick.distM;
 			chan->routeLossDb = pick.lossDb;
 			chan->routeOcclusion = pick.occlusion;
+			const sndDistanceRoutePick_t& path = walls ? bare[i] : pick;	//puncho - CR3 r1 (AXCR-O-1): the coupled send's
+			chan->routePathM = path.distM;
+			chan->routePathLossDb = path.lossDb;
+			chan->routePathOcclusion = path.occlusion;	//puncho - CR3 r2 (AXCR-O-6): its own pole's low-pass
 		}
 	}
 }
@@ -1134,6 +1213,8 @@ void idSoundOcclusion::PickFrom( const idSoundEmitterLocal& emitter, const int a
 			found.loss[k][b] = Min( loss[b], lossLimit );
 			found.lastPoint[k][b] = lastPoint[b];
 		}
+		found.bareLowDb[k] = found.loss[k][0];	//puncho - CR3 r1 (AXCR-O-1): no leg on these routes
+		found.bareMidDb[k] = found.loss[k][1];	//puncho - CR3 r2 (AXCR-O-6)
 	}
 	const idVec3& listener = world.listener.pos;
 	const float at[3] = { listener.x, listener.y, listener.z };
@@ -1290,6 +1371,17 @@ static const float SND_WALL_PULL = 2.0f;
 static const float SND_WALL_OWN = 8.0f;
 static const int SND_WALL_MAX_SEGMENTS = 4;
 static const int SND_WALL_MAX_TRACES = 8;	//puncho - TE7g (rule B): forward traces a ray at most; the 4 above count model 0's hits
+//puncho start - CR3 (CR3-DESIGN D1 to D3, DR-772 (1)): the wall rays on a route's first leg (its exit point to the sound) and
+// last leg (the listener to its lastPoint), a bitmask; 0 is build 179 sample for sample
+idCVar s_occlusionRouteWalls( "s_occlusionRouteWalls", "3", CVAR_SOUND | CVAR_INTEGER, "the dry route's legs take the wall rays' loss: 0 none (build 179), 1 first legs, 2 last legs, 3 both", 0, 3, idCmdSystem::ArgCompletion_Integer<0, 3> );
+static const float SND_LEG_MOVE = 2.0f;		// D2: a first leg starts this far from its portal toward the sound, off the jamb
+//puncho end
+//puncho start - CR3 r1 (AXCR-P-1, AX-CR-PERF 3): the route legs' point traces an update a memo miss may start (a started leg
+// runs whole); the rest wait on their last result. A starting voice's new legs trace outside it. 0: no limit
+idCVar s_occlusionRouteWallTraces( "s_occlusionRouteWallTraces", "48", CVAR_SOUND | CVAR_INTEGER, "route leg wall traces an update before the rest wait on their last result: 0 no limit", 0, 100000 );
+static const int SND_LEG_GATE_MAX = 1024;	// the age gate's top, updates //puncho - CR3 r2 (AXCR-O-7 = P-6): 32 starved the legs late in the emitter order; the gate follows the queue
+static uint32 sndLegUpdates = 0;			// the leg updates of every occlusion object, so no carry outlives its object's stamp
+//puncho end
 
 /*
 ========================
@@ -1502,12 +1594,14 @@ bool idSoundOcclusion::WallRay( const idVec3& start, const idVec3& end, const id
 
 /*
 ========================
-idSoundOcclusion::ResolveWalls
+idSoundOcclusion::RefreshWalls
+
+//puncho - CR3: ResolveWalls' first block, once an update, for the route legs too. The leg memo's stamp moves when an input
+of the leg rays did since it was taken: the rays, their radius and scale, the loss clamp, the statics switch, the placed set
 ========================
 */
-void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
+void idSoundOcclusion::RefreshWalls( const idSoundWorldLocal& world )
 {
-	const idSoundWorldLocal& world = *emitter.soundWorld;
 	if( wallUpdateUs != world.smoothLastUpdateUs )
 	{
 		wallUpdateUs = world.smoothLastUpdateUs;
@@ -1529,12 +1623,64 @@ void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
 		for( int i = 0; i < 4; i++ )	//puncho - TE7g: 4
 		{
 			wallCounts[i] = 0;
+			legCounts[i] = 0;	//puncho - CR3
 		}
+		//puncho start - CR3 r1 (AXCR-P-1): the leg update, the budget, and the gate from the last update's refusals
+		legCounts[4] = 0;
+		legUpdate = ++sndLegUpdates;
+		legBudget = Max( 0, s_occlusionRouteWallTraces.GetInteger() );
+		legBudgetTraces = 0;
+		//puncho - CR3 r3 (AXCR-O-10, DR-779): after an update that refused no moved leg the gate halves (at least 1), in place
+		// of falling by 1: a lone moved leg after a busy stretch no longer waits on an idle budget; the round robin holds
+		legGate = legRefused ? Min( legGate + 1, SND_LEG_GATE_MAX ) : Max( legGate / 2, 1 );
+		legRefused = false;
+		//puncho end
+		legCounts[5] = 0;		//puncho - CR3 r2 (AXCR-O-7, AXCR-O-8): the new legs, the queue's oldest and its distinct legs
+		legOldest = 0;
+		legWaiting = 0;
+		//puncho start - CR3 (DR-772 (3)): the leg memo holds while every input of the leg rays stands; a wrapped stamp empties it
+		const sndPlacedStatic_t* placed = acoustics->GetPlacedStatics();
+		const int numPlaced = acoustics->NumPlacedStatics();
+		const float inputs[4] = { ( float )wallRays, wallRadius, wallScale, GetMaxLossDb() };
+		if( wallMemoStamp == 0 || memcmp( inputs, wallMemoInputs, sizeof( inputs ) ) != 0 || wallStatics != wallMemoStatics ||
+				placed != wallMemoPlaced || numPlaced != wallMemoNumPlaced )
+		{
+			//puncho - CR3 r1 (AXCR-P-2): the first stamp too, so that each set's ways start ranked by their order
+			if( wallMemoStamp == 0 || ++wallMemoStamp == 0 )
+			{
+				memset( wallMemo, 0, sizeof( wallMemo ) );
+				for( int i = 0; i < SND_WALL_MEMO_SETS * SND_WALL_MEMO_WAYS; i++ )
+				{
+					wallMemo[i].rank = ( uint8 )( i % SND_WALL_MEMO_WAYS );
+				}
+				wallMemoStamp = 1;
+			}
+			legValidFrom = legUpdate;	//puncho - CR3 r1 (AXCR-P-1): the carries are cleared where the memo is
+			memcpy( wallMemoInputs, inputs, sizeof( inputs ) );
+			wallMemoStatics = wallStatics;
+			wallMemoPlaced = placed;
+			wallMemoNumPlaced = numPlaced;
+		}
+		//puncho end
 	}
-	if( wallRays == 0 ) { return; }
-	idVec3 direction = emitter.origin - world.listener.pos;
-	const float distance = direction.Normalize();
-	if( !SndWall_Finite( distance ) || distance <= SND_WALL_NEAR ) { return; }
+}
+
+/*
+========================
+idSoundOcclusion::WallLeg
+
+//puncho - CR3 (CR3-DESIGN D2): ResolveWalls' ray block from start to end: the placed statics gathered for the box of the two
+ends, the centre ray and, when it counts a hit, the three side rays (//puncho - CR3 r1, DR-775: on every leg again, fallback a
+dropped); source is the end whose own faces within SND_WALL_OWN do not count. blocked: the centre ray counted a hit. True when
+every ray held and mean (SndWall_Mean) is written
+========================
+*/
+bool idSoundOcclusion::WallLeg( const idVec3& start, const idVec3& end, const idVec3& source, idRenderWorld* renderWorld,
+								bool& blocked, float mean[2] )
+{
+	blocked = false;
+	idVec3 direction = end - start;
+	direction.Normalize();
 	//puncho start - TE7g (step 4): the placed statics whose box meets the box of this sound's rays, gathered once for its four:
 	// every trace below (the side rays' ends and their offset traces too) lies within the radius of the listener or the sound,
 	// and a static's own test grows a trace's box by a unit (a second unit spares the rounding). In placed order, so a tie
@@ -1544,8 +1690,8 @@ void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
 	{
 		idBounds rays;
 		rays.Clear();
-		rays.AddPoint( world.listener.pos );
-		rays.AddPoint( emitter.origin );
+		rays.AddPoint( start );		//puncho - CR3: the leg's ends (the listener and the sound for a same-area sound)
+		rays.AddPoint( end );
 		rays.ExpandSelf( wallRadius + 2.0f );
 		const sndPlacedStatic_t* statics = acoustics->GetPlacedStatics();
 		int gathered = 0;
@@ -1565,21 +1711,20 @@ void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
 	//puncho end
 	float loss[4][2] = {};
 	int hits;
-	wallCounts[0]++;
-	if( !WallRay( world.listener.pos, emitter.origin, emitter.origin, world.renderWorld, loss[0], hits ) ) { return; }
-	if( hits == 0 ) { return; }
-	wallCounts[1]++;
+	if( !WallRay( start, end, source, renderWorld, loss[0], hits ) ) { return false; }
+	if( hits == 0 ) { return false; }
+	blocked = true;
 	int count = 1;
 	if( wallRays == 2 )
 	{
-		if( !SndWall_Finite( wallRadius ) ) { return; }
+		if( !SndWall_Finite( wallRadius ) ) { return false; }
 		idVec3 right = direction.Cross( idVec3( 0.0f, 0.0f, 1.0f ) );
 		if( right.Normalize() < 0.01f ) { right.Set( 1.0f, 0.0f, 0.0f ); }
 		const idVec3 up = right.Cross( direction );
 		const idVec3 offsets[3] = { right * wallRadius, right * -wallRadius, up * wallRadius };
 		for( int ray = 0; ray < 3; ray++ )
 		{
-			idVec3 ends[2] = { world.listener.pos, emitter.origin };
+			idVec3 ends[2] = { start, end };
 			// Radius zero must not turn Translation into its point-contents special case.
 			if( wallRadius > 0.0f )
 			{
@@ -1592,12 +1737,324 @@ void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
 					ends[e] += Max( 0.0f, length - SND_WALL_PULL ) * moved;
 				}
 			}
-			if( !WallRay( ends[0], ends[1], emitter.origin, world.renderWorld, loss[count], hits ) ) { return; }
+			if( !WallRay( ends[0], ends[1], source, renderWorld, loss[count], hits ) ) { return false; }
 			count++;
 		}
 	}
-	SndWall_Targets( loss, count, GetMuffle(), GetMinCutoff(), emitter.portalLossDb, emitter.portalOcclusion );
+	return SndWall_Mean( loss, count, mean );
 }
+
+/*
+========================
+idSoundOcclusion::ResolveWalls
+
+//puncho - CR3 (CR3-DESIGN D2): the cvars (RefreshWalls), then WallLeg from the listener to the sound and the fit of build 179
+(SndWall_Targets' two halves, bit for bit)
+========================
+*/
+void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
+{
+	const idSoundWorldLocal& world = *emitter.soundWorld;
+	RefreshWalls( world );
+	if( wallRays == 0 ) { return; }
+	idVec3 direction = emitter.origin - world.listener.pos;
+	const float distance = direction.Normalize();
+	if( !SndWall_Finite( distance ) || distance <= SND_WALL_NEAR ) { return; }
+	wallCounts[0]++;
+	bool blocked;
+	float mean[2];
+	const bool fitted = WallLeg( world.listener.pos, emitter.origin, emitter.origin, world.renderWorld, blocked, mean );
+	wallCounts[1] += blocked ? 1 : 0;
+	if( fitted )
+	{
+		SndWall_Fit( mean, GetMuffle(), GetMinCutoff(), emitter.portalLossDb, emitter.portalOcclusion );
+	}
+}
+
+//puncho start - CR3 (CR3-DESIGN D1 to D3, D6; DR-772)
+/*
+========================
+idSoundOcclusion::RouteLeg
+
+DR-772 (3), fallback (b): WallLeg from start to end with end its source (both legs' rule), answered from the memo when an entry
+of this stamp holds the same two ends (model 0 and the placed statics never move); drawn rays (s_occlusionShowRays) always
+trace. Its traces count in legCounts, not wallCounts. True when mean is written (WallLeg's result, the memo's or the carry's).
+//puncho - CR3 r1: the ends' set of 4 ways (AXCR-P-2), its way made the most recently used. A miss under the budget (AXCR-P-1):
+a leg carry holds no result for (new) traces at once when starting, outside the budget, else while this update's budget
+traces are under it; a held (moved) leg traces once its age reaches legGate and its last count fits what is left of half
+the budget, or nothing was traced yet (a leg over half still gets its turn as the oldest). Any other waits (legCounts[4]):
+mean is its carry's, a new leg's none. carry takes every result this update gives
+========================
+*/
+bool idSoundOcclusion::RouteLeg( const idVec3& start, const idVec3& end, idRenderWorld* renderWorld, const bool starting,
+								 sndRouteLeg_t& carry, float mean[2] )
+{
+	const float ends[6] = { start.x, start.y, start.z, end.x, end.y, end.z };
+	uint32 hash = 2166136261u;		// FNV-1a over the two ends' bytes
+	const byte* bytes = ( const byte* )ends;
+	for( int i = 0; i < ( int )sizeof( ends ); i++ )
+	{
+		hash = ( hash ^ bytes[i] ) * 16777619u;
+	}
+	sndWallLegMemo_t* set = &wallMemo[ ( hash & ( SND_WALL_MEMO_SETS - 1 ) ) * SND_WALL_MEMO_WAYS ];
+	int way = -1;
+	for( int w = 0; w < SND_WALL_MEMO_WAYS && way < 0 && !wallShow; w++ )
+	{
+		if( set[w].stamp == wallMemoStamp && memcmp( set[w].ends, ends, sizeof( ends ) ) == 0 )
+		{
+			way = w;
+		}
+	}
+	const bool held = carry.update != 0 && carry.update >= legValidFrom;
+	//puncho start - CR3 r2 (AXCR-O-8, AXCR-P-5): a starting voice's leg traces at once, outside the budget, unless its carry was
+	// seen in the previous update (pad, //puncho - CR3 r3: seen: the leg update of its last lookup, a hit, a trace or a deferral): an idle emitter's
+	// carry is its last sound's, another origin and ear
+	//puncho - CR3 r3 (AXCR-P-10 = AXCR-O-11, DR-779): the 16-bit seen word in place of the byte (no wrap at 256 updates)
+	//puncho - CR3 r4 (AXCR-O-12 = AXCR-P-12, DR-783): the seen word from seenClock, which BeginFrame advances every armed
+	// update: legUpdate stands still while no sound resolves legs, so after a silent idle a restart read "seen last update"
+	const bool exempt = starting && !( held && carry.seen == ( uint16 )( seenClock - 1u ) );
+	legCounts[5] += ( way < 0 && !held ) ? 1 : 0;
+	carry.seen = ( uint16 )seenClock;
+	//puncho end
+	if( way < 0 && legBudget > 0 && !wallShow && !exempt )
+	{
+		bool trace = legBudgetTraces < legBudget;
+		if( held )
+		{
+			const bool aged = legUpdate - carry.update >= ( uint32 )legGate;
+			trace = aged && ( legBudgetTraces == 0 || legBudgetTraces + carry.traces <= legBudget / 2 );
+			legRefused = legRefused || ( aged && !trace );
+		}
+		if( !trace )
+		{
+			legCounts[4]++;
+			//puncho start - CR3 r2 (AXCR-O-7): the queue as ListWallRays shows it: the oldest moved leg waiting, and the distinct
+			// moved legs waiting (a leg shared by several emitters' routes is one)
+			if( held )
+			{
+				legOldest = Max( legOldest, ( int )( legUpdate - carry.update ) );
+				int w = 0;
+				while( w < legWaiting && legWaitHash[w] != hash )
+				{
+					w++;
+				}
+				if( w == legWaiting && legWaiting < SND_LEG_WAIT_MAX )
+				{
+					legWaitHash[legWaiting++] = hash;
+				}
+			}
+			//puncho end
+			mean[0] = carry.mean[0];
+			mean[1] = carry.mean[1];
+			return held && carry.fitted != 0;
+		}
+	}
+	if( way >= 0 )
+	{
+		legCounts[3]++;
+		mean[0] = set[way].mean[0];
+		mean[1] = set[way].mean[1];
+	}
+	else
+	{
+		const int traces = wallCounts[2];
+		const int statics = wallCounts[3];
+		bool blocked;
+		const bool fitted = WallLeg( start, end, end, renderWorld, blocked, mean );
+		const int made = wallCounts[2] - traces;
+		legCounts[0]++;
+		legCounts[1] += blocked ? 1 : 0;
+		legCounts[2] += made;
+		legBudgetTraces += exempt ? 0 : made;	//puncho - CR3 r2 (AXCR-P-5)
+		wallCounts[2] = traces;
+		wallCounts[3] = statics;
+		if( !fitted )
+		{
+			mean[0] = mean[1] = 0.0f;
+		}
+		// a way of an old stamp, else the set's least recently used
+		for( int w = 0; w < SND_WALL_MEMO_WAYS && way < 0; w++ )
+		{
+			way = ( set[w].stamp != wallMemoStamp ) ? w : way;
+		}
+		for( int w = 0; w < SND_WALL_MEMO_WAYS && way < 0; w++ )
+		{
+			way = ( set[w].rank == SND_WALL_MEMO_WAYS - 1 ) ? w : way;
+		}
+		sndWallLegMemo_t& memo = set[way];
+		memcpy( memo.ends, ends, sizeof( ends ) );
+		memo.mean[0] = mean[0];
+		memo.mean[1] = mean[1];
+		memo.stamp = wallMemoStamp;
+		memo.traces = ( uint16 )Min( made, 65535 );
+		memo.fitted = fitted ? 1 : 0;
+	}
+	const uint8 rank = set[way].rank;	// the ways' ranks stay 0 to 3, each once (RefreshWalls ranks them by their order)
+	for( int w = 0; w < SND_WALL_MEMO_WAYS; w++ )
+	{
+		if( set[w].rank < rank )
+		{
+			set[w].rank++;
+		}
+	}
+	set[way].rank = 0;
+	carry.mean[0] = mean[0];
+	carry.mean[1] = mean[1];
+	carry.update = legUpdate;
+	carry.traces = ( uint8 )Min( ( int )set[way].traces, 255 );	//puncho - CR3 r3 (AXCR-P-10): a byte, held (a leg traces at most 74)
+	carry.fitted = set[way].fitted;
+	return set[way].fitted != 0;
+}
+
+/*
+========================
+idSoundOcclusion::RouteHeard
+
+D6 (DR-772 reading 1): false when the route's low-band loss without legs leaves the dry at or under -60 dB, such a route
+is not traced. //puncho - CR3 r1 (AXCR-O-2): every occluded positional channel's dry, each by its own curve, range and gain
+(gainDb, ResolveEmitter's): under the law its gain + B( I T )( p ) less the loss (p at least the straight metres; none at or
+past the channel's range), the stock curve's otherwise. No such channel: false. Evaluations only, no trace
+========================
+*/
+bool idSoundOcclusion::RouteHeard( const idSoundEmitterLocal& emitter, const float gainDb[], const float distance, const float lowDb ) const
+{
+	const float metres = distance * DOOM_TO_METERS;
+	const bool energy = ( emitter.soundWorld->distanceLaw != SND_DISTANCE_MODE_STOCK );
+	const double pM = Max( ( double )metres, ( double )emitter.directDistance );
+	for( int i = 0; i < emitter.channels.Num(); i++ )
+	{
+		const idSoundChannel* chan = emitter.channels[i];
+		if( ( chan->parms.soundShaderFlags & ( SSF_GLOBAL | SSF_NO_OCCLUSION ) ) != 0 )
+		{
+			continue;
+		}
+		if( energy )
+		{
+			sndDistanceEval_t e;
+			if( pM < ( double )chan->routeRangeM && SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, chan->distance, pM, false, e ) &&
+					!e.exactZero && gainDb[i] + 6.0 * log2( e.amplitude ) - lowDb > SND_DLROUTE_FLOOR_DB )
+			{
+				return true;
+			}
+		}
+		else if( gainDb[i] + SoundDistanceDB( metres, chan->parms.minDistance, chan->parms.maxDistance ) - lowDb > SND_DLROUTE_FLOOR_DB )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// DR-772 (2): a charged leg adds per band only what it exceeds the route's bend at the leg's own portal by (the jamb that
+// turns the route is the wall the ray meets); the high band takes the mid's mean, as the log's
+static void SndLeg_Add( const float mean[2], const float bend[3], float loss[3] )
+{
+	const float leg[3] = { mean[0], mean[1], mean[1] };
+	for( int b = 0; b < 3; b++ )
+	{
+		loss[b] += Max( 0.0f, leg[b] - bend[b] );
+	}
+}
+
+/*
+========================
+idSoundOcclusion::RouteLegs
+
+D1 to D3: a kept route's first leg (mask 1: its exit point, moved SND_LEG_MOVE toward the sound, to the sound) and last leg
+(mask 2: the listener to lastPoint), each over SND_WALL_NEAR, through RouteLeg; each adds to loss (before the clamp) past
+its portal's bend: bendAt at point, the same for lastPoint on one hop, else the bend the flood made at lastPoint, its hop-2
+label's turn from the root's direction (ExtendTo's call again on the same two labels). Legs between portals are not traced.
+//puncho - CR3 r1 (DR-775): the side rays on every route again (fallback a dropped). (AXCR-P-1) the route's legs carry in the
+emitter's entry of its exit and root edges (the hop-1 label's exit edge), else in the entry no route of this update holds
+(held, a bit an entry) whose legs are the oldest, emptied first; starting: RouteLeg's
+========================
+*/
+void idSoundOcclusion::RouteLegs( idSoundEmitterLocal& emitter, const sndOccLabel_t& label, const idVec3& point,
+								  const idVec3& lastPoint, const float bendAt[3], const int mask, const bool starting, int& held, float loss[3] )
+{
+	const idSoundWorldLocal& world = *emitter.soundWorld;
+	const sndOccLabel_t* root = &label;
+	while( root->hops > 1 )
+	{
+		root = &labels[ root->parent ];
+	}
+	int slot = -1;
+	for( int k = 0; k < 3 && slot < 0; k++ )
+	{
+		const sndRouteLegCarry_t& c = emitter.legCarry[k];
+		slot = ( ( held & BIT( k ) ) == 0 && c.exitEdge == label.exitEdge && c.rootEdge == root->exitEdge ) ? k : slot;
+	}
+	//puncho start - CR3 r2 (AXCR-O-8): only the root edge changed (his area; an area settles one label per exit edge, so the exit
+	// edge is the route's own in an update): the first leg, which barely depends on his area, keeps its carry and plays it as
+	// a moved leg until its turn; the last leg's is cleared, a new leg
+	for( int k = 0; k < 3 && slot < 0; k++ )
+	{
+		sndRouteLegCarry_t& c = emitter.legCarry[k];
+		if( ( held & BIT( k ) ) == 0 && c.exitEdge == label.exitEdge )
+		{
+			slot = k;
+			c.rootEdge = root->exitEdge;
+			memset( &c.leg[1], 0, sizeof( c.leg[1] ) );
+		}
+	}
+	//puncho end
+	if( slot < 0 )
+	{
+		uint32 oldest = 0;
+		for( int k = 0; k < 3; k++ )
+		{
+			const sndRouteLegCarry_t& c = emitter.legCarry[k];
+			const uint32 newest = Max( c.leg[0].update, c.leg[1].update );
+			if( ( held & BIT( k ) ) == 0 && ( slot < 0 || newest < oldest ) )
+			{
+				slot = k;
+				oldest = newest;
+			}
+		}
+		assert( slot >= 0 );	// at most 3 routes an update
+		memset( &emitter.legCarry[slot], 0, sizeof( emitter.legCarry[slot] ) );
+		emitter.legCarry[slot].exitEdge = label.exitEdge;
+		emitter.legCarry[slot].rootEdge = root->exitEdge;
+	}
+	held |= BIT( slot );
+	sndRouteLegCarry_t& carry = emitter.legCarry[slot];
+	float mean[2];
+	if( ( mask & 1 ) != 0 )
+	{
+		idVec3 toSound = emitter.origin - point;
+		const float length = toSound.Normalize();
+		if( SndWall_Finite( length ) && length > SND_WALL_NEAR &&
+				RouteLeg( point + SND_LEG_MOVE * toSound, emitter.origin, world.renderWorld, starting, carry.leg[0], mean ) )
+		{
+			SndLeg_Add( mean, bendAt, loss );
+		}
+	}
+	if( ( mask & 2 ) != 0 )
+	{
+		const float length = ( lastPoint - world.listener.pos ).Length();
+		if( SndWall_Finite( length ) && length > SND_WALL_NEAR &&
+				RouteLeg( world.listener.pos, lastPoint, world.renderWorld, starting, carry.leg[1], mean ) )
+		{
+			float bendLast[3] = { bendAt[0], bendAt[1], bendAt[2] };
+			if( label.hops > 1 )
+			{
+				const sndOccLabel_t* at = &label;
+				while( at->hops > 2 )
+				{
+					at = &labels[ at->parent ];
+				}
+				const sndOccLabel_t& root = labels[ at->parent ];
+				bendLast[0] = bendLast[1] = bendLast[2] = 0.0f;
+				if( ( at->point - root.point ).Length() >= SND_OCC_MIN_SEGMENT )
+				{
+					Bend( at->dirOut, root.dirOut, bendLast );
+				}
+			}
+			SndLeg_Add( mean, bendLast, loss );
+		}
+	}
+}
+//puncho end
 
 /*
 ========================
@@ -1614,12 +2071,20 @@ void idSoundOcclusion::ListWallRays( const idSoundWorldLocal& world )
 	const bool current = read && wall->wallUpdateUs == world.smoothLastUpdateUs;
 	//puncho - TE7g: and the traces a static answered (with rule C's closing traces into one, a miss too: AXTE7G-O-6), only with
 	// s_acousticWallStatics on and statics placed (as read)
-	common->Printf( "wall rays %d radius %.6g scale %.6g%s emitters %d blocked %d traces %d%s\n",
+	//puncho - CR3: and the route legs (traced, blocked, their traces, answered by the memo) while s_occlusionRouteWalls is on;
+	//puncho - CR3 r1 (AXCR-P-1): and those the trace budget deferred
+	//puncho - CR3 r2 (AXCR-O-7, AXCR-O-8): and the new legs (memo misses with no carry), the distinct moved legs deferred and
+	// the oldest of them (updates since its carry was traced or answered)
+	common->Printf( "wall rays %d radius %.6g scale %.6g%s emitters %d blocked %d traces %d%s%s\n",
 		read ? wall->wallRays : s_occlusionRays.GetInteger(),
 		read ? wall->wallRadius : s_occlusionRayRadius.GetFloat(),
 		read ? wall->wallScale : s_occlusionWallScale.GetFloat(), read ? " (as read)" : " (not read)",
 		current ? wall->wallCounts[0] : 0, current ? wall->wallCounts[1] : 0, current ? wall->wallCounts[2] : 0,
-		( read && wall->wallStatics ) ? va( " statics %d", current ? wall->wallCounts[3] : 0 ) : "" );
+		( read && wall->wallStatics ) ? va( " statics %d", current ? wall->wallCounts[3] : 0 ) : "",
+		( s_occlusionRouteWalls.GetInteger() != 0 ) ? va( " legs %d blocked %d traces %d memo %d deferred %d new %d waiting %d oldest %d",
+				current ? wall->legCounts[0] : 0, current ? wall->legCounts[1] : 0, current ? wall->legCounts[2] : 0,
+				current ? wall->legCounts[3] : 0, current ? wall->legCounts[4] : 0, current ? wall->legCounts[5] : 0,
+				current ? wall->legWaiting : 0, current ? wall->legOldest : 0 ) : "" );
 }
 #endif
 

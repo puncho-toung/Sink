@@ -62,9 +62,9 @@ public:
 	static bool			FormatsMatch( const idWaveFile::waveFmt_t& a, const idWaveFile::waveFmt_t& b );
 	uint32				GetSampleRate() const { return leadinView.rate; }
 	static int			GetSurroundLfe() { return dstLFE; }
+	bool				HasStarted() const { return started; }	//puncho - CR3 r5 (AXG-C-1): out of ID_RETAIL, the source echoes' note asks it
 #ifndef ID_RETAIL
 	const sndVoiceCmd_t& GetCommand() const { return command; }
-	bool				HasStarted() const { return started; }
 	int					GetStartOffsetMS() const { return startOffsetMS; }
 	float				GetLastOcclusion() const { return lastOcclusion; }
 	int					GetSlot() const { return slot; }	//puncho - R3b3 round 2 (AXR3b3S-7): the capture's association
@@ -159,6 +159,25 @@ public:
 private:
 	double				phaseMs;
 	bool				phaseSet;
+	//puncho end
+	//puncho start - CR3 r2 (AXCR-O-6, DR-777): at the class's end (DR-586). The coupled send's own pole: with the route legs on
+	// under the energy law the channel sets it beside its targets (on, the low-pass of its route picked without the legs' wall
+	// loss as a glided occlusion, and that route's air); Update fits it as the dry's pole (the air's fit cached on its two
+	// inputs) and commits it with the room sends (command.coupledPole, coupledFilterCoef). Off: build 179's coupled send
+public:
+	void				SetCoupledPole( bool on, float occlusion, float airLossDb )
+	{
+		coupledPoleOn = on;
+		coupledOcclusion = occlusion;
+		coupledAirLossDb = airLossDb;
+	}
+private:
+	bool				coupledPoleOn;
+	float				coupledOcclusion;	// 1000 / cutoff Hz, as the dry's occlusion
+	float				coupledAirLossDb;	// ell, dB at 8 kHz; 0 none
+	float				coupledAirIn;		// the cache, as airCoefIn's: the pole and ell the fit was made from (-1: none), the fit
+	float				coupledAirLoss;
+	float				coupledAirOut;
 	//puncho end
 };
 

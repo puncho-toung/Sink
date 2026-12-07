@@ -73,6 +73,12 @@ idCVar s_acousticEarlyEchoesSmooth( "s_acousticEarlyEchoesSmooth", "1", CVAR_SOU
 // heard stairs (switch 1 against 0). Not archived
 idCVar s_acousticEarlyEchoesFloor( "s_acousticEarlyEchoesFloor", "1", CVAR_SOUND | CVAR_BOOL,
 								   "1: the floor echo plays off the floor under the listener (stairs), borrowed from a nearby probe where his has none; 0: as baked" );
+//puncho - TE8 (TE8-DESIGN 5, TE8-DESIGN-R1 1; DR-762): source-side echoes, off by default until the owner has heard them. 1: up to
+// four sounds of his room a wall muffles each play their own order-1 echoes off his room's walls, from the sound's own point (it
+// needs s_acousticEarlyEchoes 1 and a set of his); 0: no note, no trace, every line free: every sample is build 176's. Read
+// once an update. Not archived
+idCVar s_acousticSourceEchoes( "s_acousticSourceEchoes", "0", CVAR_SOUND | CVAR_BOOL,
+							   "1: sounds a wall muffles in the listener's room also play their own echoes off the room's walls (needs s_acousticEarlyEchoes 1)" );
 idCVar s_acousticRoomGlideMs( "s_acousticRoomGlideMs", "300", CVAR_SOUND | CVAR_FLOAT, "ms a room's role takes to glide", 50.0f, 2000.0f );
 //puncho - R3b1 (R-R3-38): not archived; read and validated finite by R3b2's collection
 idCVar s_acousticRoomCoupled( "s_acousticRoomCoupled", "0.5", CVAR_SOUND | CVAR_FLOAT, "share of a foreign room's sound sent into the listener's room", 0.0f, 1.0f );
@@ -465,6 +471,7 @@ void idSoundReverb::Init( idSoundWorldLocal* soundWorld )
 	echoLegPlayNext = 0;		//puncho - TE7d
 	echoPrintRoom = -1;
 	echoPrintProbe = -1;
+	sourceRoom = -1;			//puncho - CR3 r5 (AXG-C-2): no source line, no room of theirs
 #endif
 }
 
@@ -525,6 +532,7 @@ void idSoundReverb::FreeTables()
 	placeSegmentRoom = -1;
 	//puncho - TE3: the echo set and its segment answer are the map's (the serial runs on, so no later set repeats one)
 	ForgetEchoes();		//puncho - TE4r1: AXTE4M-3: the one forget (D and TE5's keys and verdicts with the set)
+	FreeSourceEchoes();	//puncho - TE8: and the source lines (their serial runs on)
 	echoSegmentRoom = -1;
 	echoFallbackRoom = -1;		//puncho - TE7b r1: AXTE7A2B-P-3
 	echoBorrowRoom = -1;		//puncho - TE7f r2 (AXTE7F-P-4)
@@ -2952,6 +2960,674 @@ void idSoundReverb::UpdateListenerEchoes( const idVec3& L, const bool cut )
 }
 //puncho end
 
+//puncho start - TE8 (TE8-DESIGN 1 to 5, TE8-DESIGN-R1 1 to 4; DR-760, DR-762, DR-763): source-side echoes, the main thread's half.
+// The lines' states, the proofs' budget (48 traces an update over every line, 3 a tap; a new holder's taps first, 36 at most, so
+// one new shot is proved in the update that starts it), a holder's hold (silent 1 s, or a challenger at twice its score), and
+// DR-763's share played s = q / ( u^2 h ): up over the taps' five-block crossover, down over half a second, so his slaps never
+// flicker back as a tap's verdict flips or a holder gives way
+#define REVERB_SOURCE_FREE			0
+#define REVERB_SOURCE_HELD			1
+#define REVERB_SOURCE_RELEASED		2
+#define REVERB_SOURCE_TRACES		48
+#define REVERB_SOURCE_FRESH_TRACES	36
+#define REVERB_SOURCE_SILENT_MS		1000.0f
+#define REVERB_SOURCE_CHALLENGE		2.0f
+#define REVERB_SOURCE_RISE_MS		( 1000.0f * SND_MIX_EARLY_FADE_BLOCKS * SND_MIX_BLOCK / SND_MIX_RATE )
+#define REVERB_SOURCE_FALL_MS		500.0f
+#define REVERB_SOURCE_CANDIDATES	( 2 * SND_ROOM_TAKE_PROBES * SND_ECHO_V2_MAX_TAPS )
+// a tap's verdict: 0 never proved
+#define REVERB_SOURCE_CLEAR			1
+#define REVERB_SOURCE_LEG			2		// a leg blocked
+#define REVERB_SOURCE_OFF_WALL		3		// no surface within SND_MIX_SOURCE_PARALLEL of its plane at its point: the wall has ended
+
+bool idSoundReverb::SourceEchoesOn()
+{
+	return s_acousticSourceEchoes.GetBool() && EarlyEchoesOn();
+}
+
+bool idSoundReverb::NoteSourceEchoWanted( const int sourceZone ) const
+{
+	return SourceEchoesOn() && acoustics != NULL && roomEarlyBins != NULL && sourceZone >= 0 && sourceZone == echoRoom && echoSet.numTaps > 0;
+}
+
+void idSoundReverb::NoteSourceEcho( const reverbSourceNote_t& note )
+{
+	if( numSourceNotes < REVERB_SOURCE_NOTES )
+	{
+		sourceNotes[numSourceNotes++] = note;
+	}
+}
+
+void idSoundReverb::FreeSourceEchoes()
+{
+	memset( sourceLines, 0, sizeof( sourceLines ) );
+	numSourceNotes = 0;
+	sourceTraces = 0;
+	sourceTraceSum = 0;			//puncho - TE8 r1 (AXTE8-P-4)
+	sourceTraceUpdates = 0;
+	sourceRoom = -1;			//puncho - CR3 r5 (AXG-C-2): the lines belong to no room
+}
+
+// u from a wall loss: the share of the dry's energy the wall took, sqrt( 1 - 10^( -loss / 10 ) )
+static float Reverb_SourceU( const float lossDb )
+{
+	const double t = lossDb > 0.0f ? pow( 10.0, -0.1 * lossDb ) : 1.0;
+	return ( float )sqrt( t < 1.0 ? 1.0 - t : 0.0 );
+}
+
+// One tap's three traces (TE8-DESIGN 3, TE8-DESIGN-R1 4): its legs and its on-wall ray by SndStatics_Translation; the traces it
+// took are added to *traces
+static unsigned char Reverb_SourceProof( const double plane[4], const double S[3], const double L[3], const idSoundAcoustics* acoustics,
+		int* traces )
+{
+	double image[3], X[3], d = 0.0, side = 0.0;
+	if( !SndMixSource_Foot( plane, S, L, image, X, &d, &side ) )
+	{
+		return REVERB_SOURCE_LEG;
+	}
+	double legs[2][2][3], wall[2][3];
+	const int count = SndMixSource_Legs( plane, S, L, X, side, legs, wall );
+	for( int i = 0; i < count; i++ )
+	{
+		trace_t trace;
+		SndStatics_Translation( trace, idVec3( ( float )legs[i][0][0], ( float )legs[i][0][1], ( float )legs[i][0][2] ),
+								idVec3( ( float )legs[i][1][0], ( float )legs[i][1][1], ( float )legs[i][1][2] ), acoustics );
+		( *traces )++;
+		if( trace.fraction < 1.0f )
+		{
+			return REVERB_SOURCE_LEG;
+		}
+	}
+	trace_t trace;
+	SndStatics_Translation( trace, idVec3( ( float )wall[0][0], ( float )wall[0][1], ( float )wall[0][2] ),
+							idVec3( ( float )wall[1][0], ( float )wall[1][1], ( float )wall[1][2] ), acoustics );
+	( *traces )++;
+	const double along = trace.fraction < 1.0f ? fabs( trace.c.normal[0] * plane[0] + trace.c.normal[1] * plane[1] + trace.c.normal[2] * plane[2] ) : 0.0;
+	return along > SND_MIX_SOURCE_PARALLEL ? REVERB_SOURCE_CLEAR : REVERB_SOURCE_OFF_WALL;
+}
+
+// A tap's energy at S and L as the fill moves it, its bands summed (the candidates' ranking)
+static double Reverb_SourceMoved( const sndBakeEchoTap_t& tap, const double d, const double dMin )
+{
+	const double his = d * SND_MIX_EARLY_METRES > dMin ? d * SND_MIX_EARLY_METRES : dMin;
+	const double at = tap.length * SND_MIX_EARLY_METRES > dMin ? tap.length * SND_MIX_EARLY_METRES : dMin;
+	double e = 0.0;
+	for( int b = 0; b < 3; b++ )
+	{
+		const double moved = at * at / ( his * his ) * exp( -sndMixEarlyAir[b] * ( d - tap.length ) * SND_MIX_EARLY_METRES );
+		const double ratio = moved < SND_MIX_EARLY_MAX_RETIME ? moved : SND_MIX_EARLY_MAX_RETIME;
+		e += tap.energy[b] > 0.0f && tap.energy[b] <= FLT_MAX && ratio > 0.0 ? tap.energy[b] * ratio : 0.0;
+	}
+	return e;
+}
+
+/*
+========================
+idSoundReverb::UpdateSourceEchoes
+
+TE8 (TE8-DESIGN 1 to 5, TE8-DESIGN-R1 1 to 4; DR-762, DR-763). After the emitter pass, with his set made this update (P its
+room). Off (the switch, his set, the map): every line free at once, the notes dropped, nothing traced. Else:
+- A held line whose holder was noted takes its note; unheard, its silence counts and at REVERB_SOURCE_SILENT_MS it is released.
+- Each noted sound holding no line, its wall loss over SND_MIX_SOURCE_MIN_LOSS, in falling score (send x u): a free line takes
+  it (a new serial, fresh); else the weakest held line whose score it reaches REVERB_SOURCE_CHALLENGE times over is released
+  for it (it takes that line once its share has fallen to 0, if it is still a challenger then).
+- Each heard line's candidates: the mirror taps of P's SND_ROOM_TAKE_PROBES probes nearest S, then of those nearest L, both
+  windows; a plane with S and L not on one side is none (SndMixSource_Foot); one tap a plane, the strongest at S and L; the
+  first SND_MIX_SOURCE_PROVED by that energy (a stable sort: ties keep their order). A plane's verdict carries over from the
+  line's last set.
+- The proofs, REVERB_SOURCE_TRACES an update over every line: a fresh line's never-proved taps first (at most
+  REVERB_SOURCE_FRESH_TRACES), then every held line's never-proved taps, then the stale ones (proved at another S or L) by
+  turns. Only a tap that can play is proved (its delay past the 2 ms floor and inside 80 ms); a stale one keeps its verdict.
+- The fill (SndMixSource_Fill) at S and L: each tap re-timed every update, its gain the dry the sound plays at the tap's path
+  (the energy law with its taper at d, the ear's share toward the image) over its own send, held to his set's hold.
+- The share s: toward sigma held / h where the line holds a sound whose taps play, else 0; up over REVERB_SOURCE_RISE_MS, down
+  over REVERB_SOURCE_FALL_MS; a released line at 0 goes free.
+s_acousticRoomDebug 1 prints a line a holder when its serial or its playing taps change
+TE8 r1 (DR-765): a holder is its emitter, channel and the emitter's creation (O-5); each note's score made once (P-5); a challenger
+releases at most one line, and none while a line released for a challenger still falls (O-2); the candidates memoised by P, S and
+L, L's nearest probes made once an update (P-3); SND_MIX_SOURCE_PROVED (12) kept and proved, the strongest SND_MIX_SOURCE_TAPS (8)
+playing ones carried (P-1, (a')); the stale taps' turn read once (O-4); the dry made for clear taps alone (P-3)
+========================
+*/
+void idSoundReverb::UpdateSourceEchoes( const idVec3& L )
+{
+	const bool on = SourceEchoesOn() && acoustics != NULL && roomEarlyBins != NULL && echoRoom >= 0 && echoSet.numTaps > 0 &&
+					collisionModelManager != NULL && collisionModelManager->GetNumModels() > 0 && SndFloatsFinite( L.ToFloatPtr(), ( int )sizeof( L ) );
+	if( !on )
+	{
+		bool any = false;
+		for( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+		{
+			any = any || sourceLines[i].state != REVERB_SOURCE_FREE;
+		}
+		if( any )
+		{
+			FreeSourceEchoes();
+		}
+		numSourceNotes = 0;
+		return;
+	}
+	const int P = echoRoom;
+	//puncho start - CR3 r5 (AXG-C-2, DR-786): the lines are the room's they were taken in. Once P changes no sound of that room is
+	// noted again (NoteSourceEchoWanted), so its holders would sit unheard for a second and keep this room's blocked sounds off every
+	// line: they are cleared here, before the notes are matched (sourceLines alone: the walk's trace record runs on). The mixer's
+	// lines then cross out on the old room's slot, and this room's sounds take free lines in this update
+	if( P != sourceRoom )
+	{
+		memset( sourceLines, 0, sizeof( sourceLines ) );
+		sourceRoom = P;
+	}
+	//puncho end
+	const float dt = dtMs > 0.0f ? dtMs : 1000.0f / 60.0f;
+	sourceTraces = 0;
+	memcpy( sourceL, L.ToFloatPtr(), sizeof( sourceL ) );
+	// his set's hold (s_acousticEarlyEchoesShare, finite-checked at the set) and P's sum M_k over bins 0..7
+	const double hold = echoHold < SND_MIX_EARLY_MIN_SHARE ? SND_MIX_EARLY_MIN_SHARE : echoHold > SND_MIX_SOURCE_MAX_HOLD ? SND_MIX_SOURCE_MAX_HOLD : echoHold;
+	const double* const bins = roomEarlyBins + ( size_t )P * SND_MIX_EARLY_BINS;
+	double roomSum = 0.0;
+	for( int k = 0; k < SND_MIX_EARLY_NEAR_BINS; k++ )
+	{
+		roomSum += bins[k] > 0.0 && bins[k] <= DBL_MAX ? bins[k] : 0.0;
+	}
+	// the holders heard this update
+	bool noteHeld[REVERB_SOURCE_NOTES];
+	memset( noteHeld, 0, sizeof( noteHeld ) );
+	for( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+	{
+		reverbSourceLine_t& line = sourceLines[i];
+		line.heard = false;
+		line.fresh = false;
+		line.traced = 0;
+		if( line.state == REVERB_SOURCE_FREE )
+		{
+			continue;
+		}
+		for( int n = 0; n < numSourceNotes && !line.heard; n++ )
+		{
+			//puncho - TE8 r1 (AXTE8-O-5): and the emitter's creation
+			if( sourceNotes[n].emitter == line.note.emitter && sourceNotes[n].channel == line.note.channel && sourceNotes[n].born == line.note.born )
+			{
+				line.note = sourceNotes[n];
+				line.heard = true;
+				noteHeld[n] = true;
+			}
+		}
+		line.silentMs = line.heard ? 0.0f : line.silentMs + dt;
+		if( line.heard )
+		{
+			line.u = Reverb_SourceU( line.note.lossDb );
+			line.score = line.note.send * line.u;
+		}
+		if( line.state == REVERB_SOURCE_HELD && line.silentMs >= REVERB_SOURCE_SILENT_MS )
+		{
+			line.state = REVERB_SOURCE_RELEASED;
+		}
+	}
+	// the challengers, by falling score (a note's order breaks a tie)
+	//puncho - TE8 r1 (AXTE8-P-5): each note's score once, before the sort
+	int order[REVERB_SOURCE_NOTES];
+	float noteScore[REVERB_SOURCE_NOTES];
+	int challengers = 0;
+	for( int n = 0; n < numSourceNotes; n++ )
+	{
+		if( noteHeld[n] || !( sourceNotes[n].lossDb > SND_MIX_SOURCE_MIN_LOSS ) )
+		{
+			continue;
+		}
+		const float score = sourceNotes[n].send * Reverb_SourceU( sourceNotes[n].lossDb );
+		noteScore[n] = score;
+		int at = challengers++;
+		while( at > 0 && noteScore[order[at - 1]] < score )
+		{
+			order[at] = order[at - 1];
+			at--;
+		}
+		order[at] = n;
+	}
+	//puncho - TE8 r1 (AXTE8-O-2): a challenger releases at most one line, and none is released while a line released for a challenger
+	// still falls: one loud blocked sound never strips every holder
+	bool challengeFalling = false;
+	for( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+	{
+		challengeFalling = challengeFalling || ( sourceLines[i].state == REVERB_SOURCE_RELEASED && sourceLines[i].challenged );
+	}
+	for( int c = 0; c < challengers; c++ )
+	{
+		const reverbSourceNote_t& note = sourceNotes[order[c]];
+		const float score = noteScore[order[c]];
+		int take = -1;
+		for( int i = 0; i < SND_MIX_SOURCE_LINES && take < 0; i++ )
+		{
+			take = sourceLines[i].state == REVERB_SOURCE_FREE ? i : -1;
+		}
+		if( take >= 0 )
+		{
+			reverbSourceLine_t& line = sourceLines[take];
+			memset( &line, 0, sizeof( line ) );
+			line.state = REVERB_SOURCE_HELD;
+			line.note = note;
+			line.heard = true;
+			line.fresh = true;
+			line.u = Reverb_SourceU( note.lossDb );
+			line.score = score;
+			sourceSerial = ( sourceSerial + 1u == 0u ) ? 1u : sourceSerial + 1u;
+			line.serial = sourceSerial;
+			continue;
+		}
+		int weakest = -1;
+		for( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+		{
+			const reverbSourceLine_t& line = sourceLines[i];
+			if( line.state == REVERB_SOURCE_HELD && ( weakest < 0 || line.score < sourceLines[weakest].score ) )
+			{
+				weakest = i;
+			}
+		}
+		if( !challengeFalling && weakest >= 0 && score >= REVERB_SOURCE_CHALLENGE * sourceLines[weakest].score )
+		{
+			sourceLines[weakest].state = REVERB_SOURCE_RELEASED;
+			sourceLines[weakest].challenged = true;
+			challengeFalling = true;
+		}
+	}
+	// each heard line's candidates, their verdicts carried by plane
+	const float minDistance = acoustics->GetSettings().irradianceMinDistance;
+	const double dMin = ( minDistance > 0.0f && minDistance <= 1000.0f ) ? minDistance : 0.0;
+	const sndBakeEchoTap_t* const allTaps = acoustics->GetEchoTaps();
+	const sndBakeEchoPlane_t* const planes = acoustics->GetEchoPlanes();
+	const double at[3] = { L.x, L.y, L.z };
+	//puncho - TE8 r1 (AXTE8-P-3): L's nearest probes once an update (made at the first line that needs them)
+	int nearL[SND_ROOM_TAKE_PROBES];
+	int foundL = -1;
+	for( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+	{
+		reverbSourceLine_t& line = sourceLines[i];
+		if( line.state == REVERB_SOURCE_FREE || !line.heard )
+		{
+			continue;
+		}
+		//puncho - TE8 r1 (AXTE8-P-3): the memo. The candidates are a function of P, S, L and the bake alone (dMin is the map's), so a line
+		// whose P, S and L are those it made them at keeps its kept list (its verdicts carried as they stand): bit for bit the list a
+		// remaking gives. Any change of the three makes them again
+		if( line.memoValid && line.memoP == P && memcmp( line.memoS, line.note.origin, sizeof( line.memoS ) ) == 0 &&
+				memcmp( line.memoL, sourceL, sizeof( line.memoL ) ) == 0 )
+		{
+			continue;
+		}
+		line.memoValid = true;
+		line.memoP = P;
+		memcpy( line.memoS, line.note.origin, sizeof( line.memoS ) );
+		memcpy( line.memoL, sourceL, sizeof( line.memoL ) );
+		const double S[3] = { line.note.origin[0], line.note.origin[1], line.note.origin[2] };
+		const idVec3 Sv( line.note.origin[0], line.note.origin[1], line.note.origin[2] );
+		int probes[2 * SND_ROOM_TAKE_PROBES];
+		int numProbes = 0;
+		if( foundL < 0 )
+		{
+			foundL = acoustics->RoomNearestProbes( P, L, nearL );
+		}
+		for( int side = 0; side < 2; side++ )
+		{
+			int nearS[SND_ROOM_TAKE_PROBES];
+			const int found = side == 0 ? acoustics->RoomNearestProbes( P, Sv, nearS ) : foundL;
+			const int* const nearest = side == 0 ? nearS : nearL;
+			for( int k = 0; k < found; k++ )
+			{
+				bool have = false;
+				for( int j = 0; j < numProbes && !have; j++ )
+				{
+					have = probes[j] == nearest[k];
+				}
+				if( !have )
+				{
+					probes[numProbes++] = nearest[k];
+				}
+			}
+		}
+		int candPlane[REVERB_SOURCE_CANDIDATES], candTap[REVERB_SOURCE_CANDIDATES];
+		double candEnergy[REVERB_SOURCE_CANDIDATES];
+		int numCands = 0;
+		for( int j = 0; j < numProbes; j++ )
+		{
+			sndEchoProbeView_t view;
+			if( !acoustics->GetEchoProbe( probes[j], view ) )
+			{
+				continue;
+			}
+			const int count = view.numTaps + ( view.numLate > 0 ? view.numLate : 0 );
+			for( int k = 0; k < count; k++ )
+			{
+				const sndBakeEchoTap_t& tap = allTaps[view.firstTap + k];
+				if( tap.kind != SND_ECHO_MIRROR )
+				{
+					continue;
+				}
+				const sndBakeEchoPlane_t& plane = planes[tap.planes[0]];
+				const double p[4] = { plane.normal[0], plane.normal[1], plane.normal[2], plane.dist };
+				double image[3], X[3], d = 0.0, side = 0.0;
+				if( !SndMixSource_Foot( p, S, at, image, X, &d, &side ) )
+				{
+					continue;		// TE8-DESIGN-R1 4: the side test before the ranking
+				}
+				const double e = Reverb_SourceMoved( tap, d, dMin );
+				int c = 0;
+				while( c < numCands && candPlane[c] != ( int )tap.planes[0] )
+				{
+					c++;
+				}
+				if( c < numCands )
+				{
+					if( e > candEnergy[c] )
+					{
+						candTap[c] = view.firstTap + k;
+						candEnergy[c] = e;
+					}
+					continue;
+				}
+				if( numCands < REVERB_SOURCE_CANDIDATES )
+				{
+					candPlane[numCands] = tap.planes[0];
+					candTap[numCands] = view.firstTap + k;
+					candEnergy[numCands] = e;
+					numCands++;
+				}
+			}
+		}
+		// the strongest SND_MIX_SOURCE_PROVED, a stable insertion of each into the kept list (TE8 r1: 12 proved, 8 carried)
+		int kept[SND_MIX_SOURCE_PROVED];
+		int numKept = 0;
+		for( int c = 0; c < numCands; c++ )
+		{
+			int pos = numKept;
+			while( pos > 0 && candEnergy[kept[pos - 1]] < candEnergy[c] )
+			{
+				pos--;
+			}
+			if( pos >= SND_MIX_SOURCE_PROVED )
+			{
+				continue;
+			}
+			const int last = numKept < SND_MIX_SOURCE_PROVED ? numKept : SND_MIX_SOURCE_PROVED - 1;
+			for( int m = last; m > pos; m-- )
+			{
+				kept[m] = kept[m - 1];
+			}
+			kept[pos] = c;
+			numKept = numKept < SND_MIX_SOURCE_PROVED ? numKept + 1 : numKept;
+		}
+		reverbSourceTap_t next[SND_MIX_SOURCE_PROVED];
+		memset( next, 0, sizeof( next ) );
+		for( int t = 0; t < numKept; t++ )
+		{
+			next[t].plane = candPlane[kept[t]];
+			next[t].tap = candTap[kept[t]];
+			for( int o = 0; o < line.numTaps; o++ )
+			{
+				if( line.taps[o].plane == next[t].plane )
+				{
+					next[t].verdict = line.taps[o].verdict;
+					memcpy( next[t].provedS, line.taps[o].provedS, sizeof( next[t].provedS ) );
+					memcpy( next[t].provedL, line.taps[o].provedL, sizeof( next[t].provedL ) );
+				}
+			}
+		}
+		memcpy( line.taps, next, sizeof( line.taps ) );
+		line.numTaps = numKept;
+	}
+	// the proofs: a fresh line's never-proved taps, every held line's never-proved taps, the stale ones by turns
+	int freshLine = -1;
+	for( int i = 0; i < SND_MIX_SOURCE_LINES && freshLine < 0; i++ )
+	{
+		freshLine = sourceLines[i].fresh ? i : -1;
+	}
+	//puncho - TE8 r1 (AXTE8-O-4): each line's turn read once, at pass 2's start, so its stale taps are proved from it in turn
+	int turnAt[SND_MIX_SOURCE_LINES];
+	for( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+	{
+		turnAt[i] = sourceLines[i].turn;
+	}
+	for( int pass = 0; pass < 3; pass++ )
+	{
+		const int budget = pass == 0 ? REVERB_SOURCE_FRESH_TRACES : REVERB_SOURCE_TRACES;
+		for( int k = 0; k < SND_MIX_SOURCE_PROVED * SND_MIX_SOURCE_LINES; k++ )
+		{
+			// pass 0: the fresh line alone, in tap order; pass 1: each line in turn, in tap order; pass 2: line by line, each from its turn
+			const int i = pass == 0 ? freshLine : k % SND_MIX_SOURCE_LINES;
+			if( i < 0 || ( pass == 0 && k >= SND_MIX_SOURCE_PROVED ) )
+			{
+				break;
+			}
+			reverbSourceLine_t& line = sourceLines[i];
+			const int slot = pass == 0 ? k : k / SND_MIX_SOURCE_LINES;
+			if( line.state != REVERB_SOURCE_HELD || !line.heard || slot >= line.numTaps )
+			{
+				continue;
+			}
+			const int t = pass == 2 ? ( turnAt[i] + slot ) % line.numTaps : slot;
+			reverbSourceTap_t& tap = line.taps[t];
+			const bool stale = tap.verdict == 0 || memcmp( tap.provedS, line.note.origin, sizeof( tap.provedS ) ) != 0 ||
+							   memcmp( tap.provedL, sourceL, sizeof( tap.provedL ) ) != 0;
+			if( !stale || ( pass < 2 && tap.verdict != 0 ) || ( pass == 2 && tap.verdict == 0 ) )
+			{
+				continue;
+			}
+			const sndBakeEchoPlane_t& plane = planes[tap.plane];
+			const double p[4] = { plane.normal[0], plane.normal[1], plane.normal[2], plane.dist };
+			const double S[3] = { line.note.origin[0], line.note.origin[1], line.note.origin[2] };
+			double image[3], X[3], d = 0.0, side = 0.0;
+			if( !SndMixSource_Foot( p, S, at, image, X, &d, &side ) )
+			{
+				continue;
+			}
+			const double r = sqrt( ( S[0] - at[0] ) * ( S[0] - at[0] ) + ( S[1] - at[1] ) * ( S[1] - at[1] ) + ( S[2] - at[2] ) * ( S[2] - at[2] ) );
+			const double delay = ( d - r ) * SND_MIX_EARLY_METRES / SND_MIX_EARLY_SPEED * SND_MIX_EARLY_RATE;
+			if( !( delay > SND_MIX_EARLY_FLOOR ) || delay > SND_MIX_EARLY_MAX_DELAY )
+			{
+				continue;		// it cannot play here: not traced
+			}
+			if( sourceTraces + 3 > REVERB_SOURCE_TRACES || ( pass == 0 && line.traced + 3 > budget ) )
+			{
+				break;
+			}
+			const int before = sourceTraces;
+			tap.verdict = Reverb_SourceProof( p, S, at, acoustics, &sourceTraces );
+			line.traced += sourceTraces - before;
+			memcpy( tap.provedS, line.note.origin, sizeof( tap.provedS ) );
+			memcpy( tap.provedL, sourceL, sizeof( tap.provedL ) );
+			if( pass == 2 )
+			{
+				line.turn = ( t + 1 ) % line.numTaps;
+			}
+		}
+	}
+	sourceTraceSum += sourceTraces;		//puncho - TE8 r1 (AXTE8-P-4)
+	sourceTraceUpdates++;
+	// the fill, the share and the print
+	float facing[3][3];
+	for( int k = 0; k < 3; k++ )
+	{
+		for( int j = 0; j < 3; j++ )
+		{
+			facing[k][j] = world->listener.axis[k][j];
+		}
+	}
+	for( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+	{
+		reverbSourceLine_t& line = sourceLines[i];
+		if( line.state == REVERB_SOURCE_FREE )
+		{
+			continue;
+		}
+		if( line.heard )
+		{
+			const double S[3] = { line.note.origin[0], line.note.origin[1], line.note.origin[2] };
+			sndMixSourceIn_t in[SND_MIX_SOURCE_PROVED];
+			memset( in, 0, sizeof( in ) );
+			for( int t = 0; t < line.numTaps; t++ )
+			{
+				const sndBakeEchoPlane_t& plane = planes[line.taps[t].plane];
+				const sndBakeEchoTap_t& tap = allTaps[line.taps[t].tap];
+				in[t].plane[0] = plane.normal[0];
+				in[t].plane[1] = plane.normal[1];
+				in[t].plane[2] = plane.normal[2];
+				in[t].plane[3] = plane.dist;
+				for( int b = 0; b < 3; b++ )
+				{
+					in[t].energy[b] = tap.energy[b];
+				}
+				in[t].length = tap.length;
+				in[t].key = ( unsigned int )line.taps[t].plane + 1u;
+				in[t].valid = line.taps[t].verdict == REVERB_SOURCE_CLEAR ? 1 : 0;
+				// the dry this sound plays at the tap's path (the energy law's I T at d with no wall loss, held as DryTarget holds the
+				// dry), the ear's share toward its image, over its own send as published
+				//puncho - TE8 r1 (AXTE8-P-3): for a clear tap only (the fill reads no other tap's dryOverSend)
+				double image[3], X[3], d = 0.0, side = 0.0;
+				if( !in[t].valid || !SndMixSource_Foot( in[t].plane, S, at, image, X, &d, &side ) || !( line.note.send > 0.0f ) )
+				{
+					continue;
+				}
+				sndDistanceEval_t law;
+				if( !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, line.note.law, d * SND_MIX_EARLY_METRES, false, law ) || law.exactZero )
+				{
+					continue;
+				}
+				double dry = pow( 2.0, ( line.note.shaderDb + 6.0 * log2( law.amplitude ) ) / 6.0 );
+				dry = !line.note.unclamped && dry > 1.0 ? 1.0 : dry;
+				const double toward[3] = { image[0] - at[0], image[1] - at[1], image[2] - at[2] };
+				const double rel[2] = { facing[0][0] * toward[0] + facing[0][1] * toward[1] + facing[0][2] * toward[2],
+										facing[1][0] * toward[0] + facing[1][1] * toward[1] + facing[1][2] * toward[2]
+									  };
+				const double ratio = dry * sqrt( SndMixSource_EarPan( rel, line.note.innerUnits ) ) / line.note.send;
+				in[t].dryOverSend = ratio <= DBL_MAX ? ratio : 0.0;
+			}
+			Reverb_MakeEchoBands();		// made at the load; a fallback that never runs
+			SndMixSource_Fill( in, line.numTaps, S, at, facing, dMin, hold, roomSum, reverbEchoBands, line.out, line.info );
+			//puncho - TE8 r1 (AXTE8-P-1, DR-765: (a')): the strongest SND_MIX_SOURCE_TAPS playing taps carried; past them a tap is
+			// filled again as not valid, so sigma and the hold count what the line plays (none dropped: the fill stands as made)
+			if( SndMixSource_Carry( in, line.numTaps, line.info, line.carried ) < line.info.playing )
+			{
+				for( int t = 0; t < line.numTaps; t++ )
+				{
+					in[t].valid = in[t].valid && line.carried[t] ? 1 : 0;
+				}
+				SndMixSource_Fill( in, line.numTaps, S, at, facing, dMin, hold, roomSum, reverbEchoBands, line.out, line.info );
+			}
+			line.hold = ( float )hold;
+		}
+		// DR-763's share: toward sigma held / h where a held sound's taps play, else 0
+		const float target = line.state == REVERB_SOURCE_HELD && line.heard && line.info.playing > 0 && line.hold > 0.0f ?
+							 ( float )( line.info.held / line.hold ) : 0.0f;
+		const float up = dt / REVERB_SOURCE_RISE_MS, down = dt / REVERB_SOURCE_FALL_MS;
+		line.s = target > line.s ? ( line.s + up < target ? line.s + up : target ) : ( line.s - down > target ? line.s - down : target );
+		line.s = line.s > 1.0f ? 1.0f : line.s < 0.0f ? 0.0f : line.s;
+		if( s_acousticRoomDebug.GetInteger() != 0 && ( line.serial != line.printSerial || line.info.playing != line.printPlaying ) )
+		{
+			line.printSerial = line.serial;
+			line.printPlaying = line.info.playing;
+			common->Printf( "source echoes: line %d serial %u %s, emitter %d channel %d (%s) at %.0f %.0f %.0f: loss %.2f dB, u %.3f, %d taps, %d play "
+							"(nearest %.1f ms), sigma %.3f held %.3f, s %.3f, traces %d\n", i, line.serial, line.state == REVERB_SOURCE_HELD ? "held" :
+							"released", line.note.emitterIndex, line.note.channel, line.note.shader != NULL ? line.note.shader : "", line.note.origin[0],
+							line.note.origin[1], line.note.origin[2], line.note.lossDb, line.u, line.numTaps, line.info.playing, line.info.nearest >= 0.0 ?
+							line.info.nearest * 1000.0 / SND_MIX_EARLY_RATE : -1.0, line.info.sigma, line.info.held, line.s, line.traced );
+		}
+		if( line.state == REVERB_SOURCE_RELEASED && line.s <= 0.0f )
+		{
+			const unsigned int serial = line.serial;
+			memset( &line, 0, sizeof( line ) );
+			line.printSerial = serial;		// so the next holder of this line prints
+		}
+	}
+	numSourceNotes = 0;
+}
+
+// TE8 (step 3): line i's record. q = s u^2 h (DR-763: ( u fade )^2 sigma held, s being fade^2 sigma held / h, slewed); an unheard
+// holder's line keeps its taps and falling share but no voice (none feeds it: its voice may be another sound's by now)
+bool idSoundReverb::SourceEcho( const int i, sndMixSource_t& out, const void** voice ) const
+{
+	memset( &out, 0, sizeof( out ) );
+	*voice = NULL;
+	if( i < 0 || i >= SND_MIX_SOURCE_LINES || sourceLines[i].state == REVERB_SOURCE_FREE || sourceLines[i].serial == 0 )
+	{
+		return false;
+	}
+	const reverbSourceLine_t& line = sourceLines[i];
+	out.serial = line.serial;
+	out.u = line.u;
+	out.hold = line.hold;
+	out.sigma = ( float )line.info.held;
+	out.q = SndMixSource_Q( line.s * line.u * line.u * line.hold, line.u, line.hold );
+	//puncho - TE8 r1 (AXTE8-P-1): SND_MIX_SOURCE_TAPS of the line's taps, the playing ones first (the carried: SndMixSource_Carry), then
+	// silent ones in kept order while room remains (a tap gone silent keeps its key and glides to 0, as before)
+	int numOut = 0;
+	for( int pass = 0; pass < 2; pass++ )
+	{
+		for( int t = 0; t < line.numTaps && numOut < SND_MIX_SOURCE_TAPS; t++ )
+		{
+			const sndMixEarlyTap_t& tap = line.out[t];
+			const bool plays = tap.gain[0][0] != 0.0f || tap.gain[0][1] != 0.0f || tap.gain[0][2] != 0.0f || tap.gain[1][0] != 0.0f ||
+							   tap.gain[1][1] != 0.0f || tap.gain[1][2] != 0.0f;
+			if( plays == ( pass == 0 ) )
+			{
+				out.taps[numOut++] = tap;
+			}
+		}
+	}
+	out.numTaps = ( unsigned char )numOut;
+	out.glide = echoSet.glide;
+	*voice = line.heard ? line.note.voice : NULL;
+	return true;
+}
+
+// listSourceEchoes: each line as the last update left it, field by field (the rig's comparison with te8/oracle/source.py)
+void idSoundReverb::ListSourceEchoes() const
+{
+	//puncho - TE8 r1 (AXTE8-P-4): and the traces and updates since the lines were last freed (a walk's record)
+	//puncho - CR3 r5 (AXG-C-5): the record's counts 64-bit
+	common->Printf( "listSourceEchoes: s_acousticSourceEchoes %d, P %d, L %.3f %.3f %.3f, traces %d, refill %.4f; %lld traces over %lld updates\n",
+					s_acousticSourceEchoes.GetInteger(), echoRoom, sourceL[0], sourceL[1], sourceL[2], sourceTraces, echoSet.refill, sourceTraceSum,
+					sourceTraceUpdates );
+	for( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+	{
+		const reverbSourceLine_t& line = sourceLines[i];
+		if( line.state == REVERB_SOURCE_FREE )
+		{
+			continue;
+		}
+		const float w = SndVoice_EchoWeight( SndVoice_EchoQ( line.note.echoWeight ) );
+		const float q = SndMixSource_Q( line.s * line.u * line.u * line.hold, line.u, line.hold );
+		const float wEff = SndMixSource_Weight( w, line.u, q, line.hold );
+		const float a = echoSet.refill;
+		const float qRoot = line.info.held > 0.0 ? q : 0.0f;	//puncho - TE8 r1 (DR-765's split): the root takes q only while a tap plays
+		common->Printf( "source line %d serial %u %s%s: emitter %d channel %d (%s) S %.3f %.3f %.3f loss %.3f u %.5f send %.6f shader %.3f dB "
+						"unclamped %d inner %.2f w %.5f w_eff %.5f q %.9g s %.5f h %.3f radicand %.4f; %d taps, %d play, sigma %.9g held %.9g, traced %d\n", i,
+						line.serial, line.state == REVERB_SOURCE_HELD ? "held" : "released", line.heard ? "" : " (unheard)", line.note.emitterIndex,
+						line.note.channel, line.note.shader != NULL ? line.note.shader : "", line.note.origin[0], line.note.origin[1], line.note.origin[2],
+						line.note.lossDb, line.u, line.note.send, line.note.shaderDb, line.note.unclamped, line.note.innerUnits, w, wEff, q, line.s, line.hold,
+						1.0f + 2.0f * wEff * wEff * a + wEff * wEff * a * a - qRoot, line.numTaps, line.info.playing, line.info.sigma, line.info.held, line.traced );
+		for( int t = 0; t < line.numTaps; t++ )
+		{
+			const sndMixEarlyTap_t& out = line.out[t];
+			const bool here = memcmp( line.taps[t].provedS, line.note.origin, sizeof( line.taps[t].provedS ) ) == 0 &&
+							  memcmp( line.taps[t].provedL, sourceL, sizeof( line.taps[t].provedL ) ) == 0;
+			common->Printf( "source tap %d %d: plane %d tap %d key %u verdict %d%s delay %.4f gains %.7g %.7g %.7g %.7g %.7g %.7g\n", i, t, line.taps[t].plane,
+							line.taps[t].tap, out.key, line.taps[t].verdict, line.taps[t].verdict != 0 && !here ? " (stale)" : "", out.delay, out.gain[0][0],
+							out.gain[0][1], out.gain[0][2], out.gain[1][0], out.gain[1][1], out.gain[1][2] );
+		}
+	}
+}
+
+CONSOLE_COMMAND( listSourceEchoes, "the source echoes' lines (s_acousticSourceEchoes): holders, taps, verdicts, gains", NULL )
+{
+	idSoundWorldLocal* w = soundSystemLocal.currentSoundWorld;
+	if( w == NULL )
+	{
+		common->Printf( "listSourceEchoes: no playing sound world\n" );
+		return;
+	}
+	w->reverb.ListSourceEchoes();
+}
+//puncho end
+
 float idSoundReverb::ZoneRouteEnergy( const int zoneIndex ) const
 {
 	if( zoneIndex < 0 || zoneIndex >= numRoomZones )
@@ -3023,6 +3699,7 @@ void idSoundReverb::ResetRooms()
 	//puncho - TE3: the next update makes a new set (its segment answer kept)
 	//puncho - TE3r1: AXTE3P-1: the set dropped whole and the print reset, so s_acousticRoomDebug prints after s_restart
 	ForgetEchoes();
+	FreeSourceEchoes();		//puncho - TE8: and the source lines
 	echoPrintRoom = -1;
 	echoPrintProbe = -1;
 	roomPrepP = -1;		//puncho - R3b3 round 3 (U1)

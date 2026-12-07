@@ -845,7 +845,7 @@ static acousticSkip_t AcousticBake_UpToDate( const char* map, const acousticBake
 #endif
 		//puncho - PB4 (D9): the room limits this .sndmesh asks for are in the inputHash compared
 		sndRoomLimits_t roomLimits;
-		SndResolveRoomLimits( mesh.roomLimits, roomLimits );
+		SndResolveRoomLimits( mesh.roomLimits, roomLimits, mesh.echoKeys );	//puncho - CR1: and acoustic_roomNeck
 		if( stamps && AcousticBake_SettingsMatch( bake, meshHeader, settings, roomLimits ) )
 		{
 			skip = ACOUSTIC_SKIP_ASKED;
@@ -1698,14 +1698,16 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 		//puncho start - PB4 (D9): the room limits from the .sndmesh's MSH_SETTINGS (the defaults without the keys), logged
 		// as used when the rooms are cut by rays
 		sndRoomLimits_t roomLimits;
-		SndResolveRoomLimits( mesh.roomLimits, roomLimits );
+		SndResolveRoomLimits( mesh.roomLimits, roomLimits, mesh.echoKeys );	//puncho - CR1: and acoustic_roomNeck
 		roomsIn.limits = &roomLimits;
 		if( roomsIn.byRays != 0 )
 		{
-			common->Printf( "bakeAcoustics: %s room limits (%s): decay ratio %.2f, late %.2f dB, size ratio %.2f, rooms under %i probes fold %s, at most %i rooms a zone and %i a map, openings sought across %i cells\n",
+			//puncho - CR1 (DR-768): and the neck ratio, or "no neck test" for the key's 0
+			common->Printf( "bakeAcoustics: %s room limits (%s): decay ratio %.2f, late %.2f dB, size ratio %.2f, rooms under %i probes fold %s, at most %i rooms a zone and %i a map, openings sought across %i cells, %s %.2f\n",
 							mapName, SndRoomLimitsDefault( roomLimits ) ? "the defaults" : "the map's keys", roomLimits.decayRatio / 100.0, roomLimits.lateSteps / 100.0,
 							roomLimits.sizeRatio / 100.0, roomLimits.minProbes, ( roomLimits.foldByRecord != 0 ) ? "by their mean raw records" : "by their smoothed records",
-							roomLimits.maxPerZone, roomLimits.maxPerMap, roomLimits.openingReach );
+							roomLimits.maxPerZone, roomLimits.maxPerMap, roomLimits.openingReach, ( roomLimits.neck > 0 ) ? "rooms cut at necks of" : "no neck test, ratio",
+							roomLimits.neck / 100.0 );
 		}
 		//puncho end
 		const int roomsStartMs = Sys_Milliseconds();
@@ -2095,7 +2097,7 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 	header.materialHash = meshHeader.materialHash;
 	//puncho - PB4 (D9): with the room limits asked, SndBakeInputHash itself when they are the defaults
 	sndRoomLimits_t roomLimits;
-	SndResolveRoomLimits( mesh.roomLimits, roomLimits );
+	SndResolveRoomLimits( mesh.roomLimits, roomLimits, mesh.echoKeys );	//puncho - CR1: and acoustic_roomNeck
 	header.inputHash = SndBakeInputHashRooms( meshHeader.inputHash, settings, roomLimits );
 	header.settings = settings;
 

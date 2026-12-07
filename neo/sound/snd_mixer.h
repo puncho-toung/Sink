@@ -184,6 +184,41 @@ static_assert( sizeof( sndMixEarlyTap_t ) == 32 && sizeof( sndMixEarly_t ) == 16
 			   "TE3, TE5, TE7a2b, TE7a3, TE7a4, TE7e: the frame's early record" );
 //puncho end
 
+//puncho start - TE8 (TE8-DESIGN 3; DR-763): a source line's record in the frame, after the early record (the mixer build only).
+// serial: the line's identity (a new holder, a new value; 0: none, the line crosses out). voice and generation: the mixer slot and
+// command generation of the voice that feeds it, the holder's, resolved at the publication (the line hears that voice's own send
+// alone, and only while its generation stands). slot and incarnation: his set's room slot + 1 and its incarnation, as the early
+// record's. u: the weight its wall loss gives it. q: the share it plays, ( u fade )^2 sigma held (DR-763: slewed on the main
+// thread, so the root and w_eff take the same number the line plays). sigma: its taps' held share; hold: h. The mixer feeds the
+// line at min( u, sqrt( q / sigma ) ) of the voice's own send; q 0 leaves the voice's w and root as build 176 had them. taps: the
+// fill's, by key (the plane's id + 1), as the early record's
+//puncho - TE8 r1 (AXTE8-P-1, DR-765: (a')): the record and the mixer carry SND_MIX_SOURCE_TAPS (8) taps a line, its playing ones
+// first; the main thread still proves SND_MIX_SOURCE_PROVED (12) candidates and plays the 8 strongest valid (SndMixSource_Carry).
+// AXTE8-O-1, P-2 (DR-765's split): the cap (w_eff) takes q whenever the line hears its voice; the root's term and the feed take q
+// only while sigma is over 0 (what plays), so his slaps come back over q's fall when the last tap goes silent
+#define SND_MIX_SOURCE_LINES		4
+#define SND_MIX_SOURCE_TAPS			8
+#define SND_MIX_SOURCE_PROVED		12
+struct sndMixSource_t
+{
+	unsigned int		serial;
+	unsigned int		generation;
+	unsigned int		incarnation;
+	unsigned char		voice;
+	unsigned char		slot;
+	unsigned char		numTaps;
+	unsigned char		reserved;
+	unsigned short		glide;			// as the early record's: the updates' interval, samples (0: 60 a second)
+	unsigned short		reserved2;
+	float				u;
+	float				q;
+	float				sigma;
+	float				hold;
+	sndMixEarlyTap_t	taps[SND_MIX_SOURCE_TAPS];
+};
+static_assert( sizeof( sndMixSource_t ) == 292 && offsetof( sndMixSource_t, taps ) == 36, "TE8 r1: a source line's record (8 taps)" );
+//puncho end
+
 //puncho - R2a (R-R2-3): what a room slot did in one block
 struct sndMixRoomStatus_t
 {
@@ -218,6 +253,7 @@ struct sndMixFrame_t					// everything one block needs; plain data, copied whole
 	sndVoiceCmd_t		voices[SND_MIX_MAX_VOICES];
 #if defined( USE_SOUND_MIXER )
 	sndMixEarly_t		early;			//puncho - TE3 (trap 11): after the commands, which stay at 552; the mixer build only
+	sndMixSource_t		source[SND_MIX_SOURCE_LINES];	//puncho - TE8: after the early record, which stays at 29,224
 # endif
 };
 //puncho - DL8a (AXDL6-9): the frame's layout checked at compile time (mixhost's runtime check computes the offset it
@@ -229,10 +265,13 @@ struct sndMixFrame_t					// everything one block needs; plain data, copied whole
 //puncho - TE7a3 (trap 12): 29,224 + 1,624 = 30,848 B (8-aligned, 241 x 128); the commands and the record's start stay
 //puncho - TE7a4 (trap 12): 29,224 + 1,648 = 30,872 B (8-aligned); TE7d r3: 29,224 + 1,632 = 30,856 B
 //puncho - TE7e: 29,224 + 1,628 = 30,852 B, 30,856 B 8-aligned (4 B of tail padding); the record's start stays
+//puncho - TE8: and the four source lines' records at 30,852: 30,852 + 4 x 420 = 32,532 B, 32,536 B 8-aligned
+//puncho - TE8 r1: 8 taps a record: 30,852 + 4 x 292 = 32,020 B, 32,024 B 8-aligned
 static_assert( offsetof( sndMixFrame_t, voices ) == 552 && SND_MIX_MAX_VOICES == 128 &&
 			   sizeof( sndMixFrame_t::voices ) == SND_MIX_MAX_VOICES * sizeof( sndVoiceCmd_t ), "DL8a: the frame's commands" );
 #if defined( USE_SOUND_MIXER )
-static_assert( offsetof( sndMixFrame_t, early ) == 29224 && sizeof( sndMixFrame_t ) == 30856, "TE3, TE5, TE7a2b, TE7a3, TE7a4: the mixer build's frame (224 B commands, the early record)" );
+static_assert( offsetof( sndMixFrame_t, early ) == 29224 && offsetof( sndMixFrame_t, source ) == 30852 && sizeof( sndMixFrame_t ) == 32024,
+			   "TE3, TE5, TE7a2b, TE7a3, TE7a4, TE8: the mixer build's frame (224 B commands, the early record, the source lines)" );
 #else
 static_assert( sizeof( sndMixFrame_t ) == 28200, "DL8a: the off build's frame (216 B commands)" );
 # endif
@@ -1920,6 +1959,315 @@ static inline void SndMixEarly_Fill( const sndMixEchoIn_t* taps, int numTaps, co
 	out.lateRatio2 = ratio > 0.0 && ratio <= 1e3 ? (float)( ratio * ratio ) : 1.0f;
 	out.numEarly = (unsigned int)( windowA < 0 || windowA > count ? count : windowA );
 	//puncho end
+}
+//puncho end
+
+//puncho start - TE8 (TE8-DESIGN 2, 3; TE8-DESIGN-R1 1, 2, 4; DR-760, DR-762, DR-763): source-side echoes. Up to
+// SND_MIX_SOURCE_LINES sounds in his room that a wall muffles (their wall loss over SND_MIX_SOURCE_MIN_LOSS) each play their own
+// order-1 echoes on a small line of their own: the sound's own point S mirrored in the planes the bake's mirror taps name, the
+// path proved by its own legs, its level the dry this sound would play at the path's length times the wall (no fixed gain).
+// The rules here are pure, shared with the offline host (echo_bins) and ported by the oracle (te8/oracle/source.py --r1);
+// SND_MIX_SOURCE_LINES and SND_MIX_SOURCE_TAPS are with the frame's record (sndMixSource_t), above
+#define SND_MIX_SOURCE_MIN_LOSS		3.0f		// dB: a new holder's wall loss over this (u over 0.71)
+#define SND_MIX_SOURCE_OFF			0.0625		// units: S and L each over this far off a plane (1/16)
+#define SND_MIX_SOURCE_PULL			1.0			// units: a leg's ends off S, L and the wall
+#define SND_MIX_SOURCE_WALL			2.0			// units: the on-wall ray's reach out of the wall and behind it
+#define SND_MIX_SOURCE_PARALLEL		0.95		// the on-wall ray's hit, within this of the plane's normal
+//puncho - DR-763: the root 1 + 2 w^2 a + w^2 a^2 - q keeps over 0.09 + s u^2 ( 0.91 - h ) only while the hold h is 0.91 or under
+#define SND_MIX_SOURCE_MAX_HOLD		0.91
+
+// The mirror path of S in one plane (unit normal, then normal . x on it): S and L on one side, each over SND_MIX_SOURCE_OFF off
+// it; image the image of S in it, X where the image-to-L line meets it, d the path |image - L| (units), side +1 or -1 the side
+// they stand on. False: no such path (the side test, before any ranking: TE8-DESIGN-R1 4)
+static inline bool SndMixSource_Foot( const double plane[4], const double S[3], const double L[3], double image[3], double X[3], double* d,
+									  double* side )
+{
+	const double hs = plane[0] * S[0] + plane[1] * S[1] + plane[2] * S[2] - plane[3];
+	const double hl = plane[0] * L[0] + plane[1] * L[1] + plane[2] * L[2] - plane[3];
+	if ( !( fabs( hs ) > SND_MIX_SOURCE_OFF && fabs( hl ) > SND_MIX_SOURCE_OFF ) || ( hs > 0.0 ) != ( hl > 0.0 ) )
+	{
+		return false;
+	}
+	const double t = hs / ( hs + hl );
+	double length = 0.0;
+	for ( int k = 0; k < 3; k++ )
+	{
+		image[k] = S[k] - 2.0 * hs * plane[k];
+		X[k] = image[k] + ( L[k] - image[k] ) * t;
+		length += ( L[k] - image[k] ) * ( L[k] - image[k] );
+	}
+	*d = sqrt( length );
+	*side = hl > 0.0 ? 1.0 : -1.0;
+	return *d > 0.0;
+}
+
+// TE8-DESIGN-R1 4: the path's legs and its on-wall ray as the caller traces them (three Translations a tap). Each leg's wall end
+// is X moved SND_MIX_SOURCE_PULL off the wall along its normal toward S and L (1 unit off the plane at any angle, clear of the
+// trace's 0.25); its other end S or L pulled SND_MIX_SOURCE_PULL toward it; a leg SND_MIX_SOURCE_PULL x 2 long or less is not
+// traced. legs[ n ] from, to: S's leg first; returns their count, 0 to 2. wall: the on-wall ray, SND_MIX_SOURCE_WALL out of X
+// to as far behind it; a hit within SND_MIX_SOURCE_PARALLEL of the plane's normal keeps the tap (no hit: the wall has ended)
+static inline int SndMixSource_Legs( const double plane[4], const double S[3], const double L[3], const double X[3], const double side,
+									 double legs[2][2][3], double wall[2][3] )
+{
+	double foot[3];
+	for ( int k = 0; k < 3; k++ )
+	{
+		foot[k] = X[k] + SND_MIX_SOURCE_PULL * side * plane[k];
+		wall[0][k] = X[k] + SND_MIX_SOURCE_WALL * side * plane[k];
+		wall[1][k] = X[k] - SND_MIX_SOURCE_WALL * side * plane[k];
+	}
+	int count = 0;
+	for ( int leg = 0; leg < 2; leg++ )
+	{
+		const double* const point = leg == 0 ? S : L;		// the leg's far end; its other end is the foot
+		double away[3];
+		double length = 0.0;
+		for ( int k = 0; k < 3; k++ )
+		{
+			away[k] = foot[k] - point[k];
+			length += away[k] * away[k];
+		}
+		length = sqrt( length );
+		if ( !( length > 2.0 * SND_MIX_SOURCE_PULL ) )
+		{
+			continue;
+		}
+		for ( int k = 0; k < 3; k++ )
+		{
+			const double pulled = point[k] + away[k] / length * SND_MIX_SOURCE_PULL;
+			legs[count][0][k] = leg == 0 ? pulled : foot[k];	// S's leg from S, L's leg toward L: the order the design names
+			legs[count][1][k] = leg == 0 ? foot[k] : pulled;
+		}
+		count++;
+	}
+	return count;
+}
+
+// A mono sound's dry to stereo as idSoundVoice_Base::CalculateSurround spreads it (FL and FR at 45 degrees, the linear pan of
+// SND_CONSTANT_POWER_PAN 0, the omni level 1 / 2 inside the inner radius): its two gains' mean square, an ear's share of the dry's
+// energy, for a source at rel (units, his frame: x forward, y left) and the shader's inner radius (units). The source taps' a and
+// b keep the ears' mean at 1, so a tap is played as the dry the sound would play from its image times this
+static inline double SndMixSource_EarPan( const double rel[2], const double inner )
+{
+	const double square = rel[0] * rel[0] + rel[1] * rel[1];
+	if ( square <= 0.01 )
+	{
+		return 0.25;		// on top of him: both outputs at the omni level 0.5
+	}
+	const double distance = sqrt( square );
+	const double x = rel[0] / distance, y = rel[1] / distance;
+	const double spread = inner > 0.0 && distance < inner ? distance / inner : 1.0;
+	const double omni = 0.5 * ( 1.0 - spread );
+	const double c = 0.70710678118654752440;
+	const double dots[2] = { c * x + c * y, c * x - c * y };
+	const int a = dots[1] > dots[0] ? 1 : 0;
+	const double toA = sqrt( ( c - x ) * ( c - x ) + ( ( a == 0 ? c : -c ) - y ) * ( ( a == 0 ? c : -c ) - y ) );
+	const double toB = sqrt( ( c - x ) * ( c - x ) + ( ( a == 0 ? -c : c ) - y ) * ( ( a == 0 ? -c : c ) - y ) );
+	const double gainA = toB / ( toA + toB ) * spread + omni, gainB = toA / ( toA + toB ) * spread + omni;
+	return 0.5 * ( gainA * gainA + gainB * gainB );
+}
+
+// One candidate tap as the fill reads it: its plane, the baked mirror tap's energy (the shapes' unit, 0 dB is 4 pi E = 1) and
+// path at its probe (units), the dry this sound plays at the candidate's path (A_dry( d ), the energy law's at d with no wall
+// loss, times the ear's share SndMixSource_EarPan gives toward the image) over the send as played (the line is fed by the send),
+// its key (never 0) and whether its legs and on-wall ray proved it clear at this S and L (0: silent, its energy kept out)
+struct sndMixSourceIn_t
+{
+	double				plane[4];
+	double				energy[3];
+	double				length;
+	double				dryOverSend;
+	unsigned int		key;
+	int					valid;
+};
+
+// What one source set came to: the played energy of its taps over the room's (sigma, before and after the hold), their scale by
+// the hold, the taps that play and the nearest delay among them
+struct sndMixSourceInfo_t
+{
+	double				sigma;			// the taps' played energy at a unit send over sum M_k (P's bins 0..7), before the hold
+	double				held;			// after it: at most the hold
+	double				scale;			// the hold's amplitude on every tap; 1: not held
+	int					playing;		// taps with a gain not 0
+	double				nearest;		// their least delay, samples; -1 none
+	double				played[SND_MIX_SOURCE_PROVED];	//puncho - TE8 r1: each tap's played energy before the hold (0: silent)
+};
+
+/*
+SndMixSource_Fill: a source set at S and L (units), his frame axis (rows forward, left, up) from count candidates (at most
+SND_MIX_SOURCE_PROVED, index for index into taps; TE8 r1). Each: its path (SndMixSource_Foot; none, a dropped tap at the line's end), its
+delay ( d - r ) / c past the direct (r = |S - L|), samples; past SND_MIX_EARLY_MAX_DELAY (80 ms) none; under 2 ms none and to 3 ms
+the floor's ramp (SndMixEarly_DelayFade); a tap not valid silent at its delay. Its energy a band as SndMixEarly_Fill moves a tap
+to the path: e x max( Dp, dMin )^2 / max( d, dMin )^2 x exp( -air ( d - Dp ) ), held to SND_MIX_EARLY_MAX_RETIME; its gain a band
+dryOverSend x sqrt( 4 pi e' ) x max( d, dMin ) (the bake's energy with its 1 m spreading taken out: the wall's reflectance and the
+air, at the dry the sound plays at d; TE8-DESIGN-R1 2), raised by what the line's read takes from the band at its fraction,
+times the floor's fade; panned by ( image - L ) in his frame, y held to SND_MIX_EARLY_MAX_PAN, a sqrt( 1 + y ) and b sqrt( 1 - y ).
+sigma: the taps' played energy (an ear's mean: each tap's bands and their cross terms as the line plays them) over roomSum,
+held to maxShare (SND_MIX_EARLY_MIN_SHARE .. SND_MIX_SOURCE_MAX_HOLD) by one scale on every tap. The taps' keys are the caller's
+*/
+static inline void SndMixSource_Fill( const sndMixSourceIn_t* in, const int count, const double S[3], const double L[3],
+									  const float axis[3][3], const double dMin, const double maxShare, const double roomSum,
+									  const sndMixEarlyBands_t& bands, sndMixEarlyTap_t* taps, sndMixSourceInfo_t& info )
+{
+	const double fourPi = 12.56637061435917295384;
+	memset( &info, 0, sizeof( info ) );
+	info.scale = 1.0;
+	info.nearest = -1.0;
+	const int n = count < 0 ? 0 : count > SND_MIX_SOURCE_PROVED ? SND_MIX_SOURCE_PROVED : count;	//puncho - TE8 r1: the proved candidates
+	const double r = sqrt( ( S[0] - L[0] ) * ( S[0] - L[0] ) + ( S[1] - L[1] ) * ( S[1] - L[1] ) + ( S[2] - L[2] ) * ( S[2] - L[2] ) );
+	double played = 0.0;
+	for ( int t = 0; t < n; t++ )
+	{
+		sndMixEarlyTap_t& tap = taps[t];
+		memset( tap.gain, 0, sizeof( tap.gain ) );
+		tap.key = in[t].key;
+		tap.delay = SND_MIX_EARLY_MAX_DELAY;
+		double image[3], X[3], d = 0.0, side = 0.0;
+		if ( !SndMixSource_Foot( in[t].plane, S, L, image, X, &d, &side ) )
+		{
+			continue;		// dropped: silent at the line's end
+		}
+		const double delay = ( d - r ) * SND_MIX_EARLY_METRES / SND_MIX_EARLY_SPEED * SND_MIX_EARLY_RATE;
+		tap.delay = (float)( !( delay > 0.0 ) ? 0.0 : delay > SND_MIX_EARLY_MAX_DELAY ? SND_MIX_EARLY_MAX_DELAY : delay );
+		const double fade = in[t].valid && delay <= SND_MIX_EARLY_MAX_DELAY ? SndMixEarly_DelayFade( delay ) : 0.0;
+		if ( !( fade > 0.0 ) || !( in[t].dryOverSend > 0.0 && in[t].dryOverSend <= DBL_MAX ) )
+		{
+			continue;		// silent at its delay, its line tap gliding on
+		}
+		const double his = d * SND_MIX_EARLY_METRES > dMin ? d * SND_MIX_EARLY_METRES : dMin;
+		const double at = in[t].length * SND_MIX_EARLY_METRES > dMin ? in[t].length * SND_MIX_EARLY_METRES : dMin;
+		double amp[3];
+		for ( int b = 0; b < 3; b++ )
+		{
+			const double moved = at * at / ( his * his ) * exp( -sndMixEarlyAir[b] * ( d - in[t].length ) * SND_MIX_EARLY_METRES );
+			const double ratio = moved < SND_MIX_EARLY_MAX_RETIME ? moved : SND_MIX_EARLY_MAX_RETIME;
+			const double e = in[t].energy[b] > 0.0 && in[t].energy[b] <= DBL_MAX && ratio > 0.0 ? in[t].energy[b] * ratio : 0.0;
+			amp[b] = in[t].dryOverSend * sqrt( fourPi * e ) * his;
+			const double heard = SndMixEarly_Cross( bands, b, b, tap.delay, tap.delay );
+			amp[b] *= heard > 0.0 ? sqrt( SndMixEarly_Corr( bands, b, b, 0 ) / heard ) * fade : 0.0;
+		}
+		const double left = ( axis[1][0] * ( image[0] - L[0] ) + axis[1][1] * ( image[1] - L[1] ) + axis[1][2] * ( image[2] - L[2] ) ) / d;
+		const double y = left > SND_MIX_EARLY_MAX_PAN ? SND_MIX_EARLY_MAX_PAN : left < -SND_MIX_EARLY_MAX_PAN ? -SND_MIX_EARLY_MAX_PAN : left;
+		const double pan[2] = { sqrt( 1.0 + y ), sqrt( 1.0 - y ) };
+		double energy = 0.0;
+		for ( int j = 0; j < 3; j++ )
+		{
+			for ( int k = 0; k < 3; k++ )
+			{
+				energy += amp[j] * amp[k] * SndMixEarly_Cross( bands, j, k, tap.delay, tap.delay );	// the ears' mean: a^2 + b^2 = 2
+			}
+		}
+		if ( !( energy > 0.0 && energy <= DBL_MAX ) )
+		{
+			continue;
+		}
+		for ( int o = 0; o < 2; o++ )
+		{
+			for ( int b = 0; b < 3; b++ )
+			{
+				tap.gain[o][b] = (float)( pan[o] * amp[b] );
+			}
+		}
+		played += energy;
+		info.played[t] = energy;		//puncho - TE8 r1
+		info.playing++;
+		info.nearest = info.nearest < 0.0 || delay < info.nearest ? delay : info.nearest;
+	}
+	const double hold = !( maxShare >= SND_MIX_EARLY_MIN_SHARE ) ? SND_MIX_EARLY_MIN_SHARE : maxShare > SND_MIX_SOURCE_MAX_HOLD ?
+		SND_MIX_SOURCE_MAX_HOLD : maxShare;
+	info.sigma = roomSum > 0.0 && roomSum <= DBL_MAX && played <= DBL_MAX ? played / roomSum : 0.0;
+	if ( !( info.sigma > 0.0 && info.sigma <= DBL_MAX ) )
+	{
+		for ( int t = 0; t < n; t++ )
+		{
+			memset( taps[t].gain, 0, sizeof( taps[t].gain ) );	// no room level, or nothing plays: no tap sounds, each at its delay
+		}
+		memset( info.played, 0, sizeof( info.played ) );	//puncho - TE8 r1
+		info.sigma = 0.0;
+		info.playing = 0;
+		info.nearest = -1.0;
+		return;
+	}
+	info.held = info.sigma > hold ? hold : info.sigma;
+	info.scale = info.sigma > hold ? sqrt( hold / info.sigma ) : 1.0;
+	for ( int t = 0; t < n && info.scale != 1.0; t++ )
+	{
+		for ( int o = 0; o < 2; o++ )
+		{
+			for ( int b = 0; b < 3; b++ )
+			{
+				taps[t].gain[o][b] = (float)( taps[t].gain[o][b] * info.scale );
+			}
+		}
+	}
+}
+
+//puncho start - TE8 r1 (AXTE8-P-1, DR-765: (a')): the taps a line carries, of a fill's count candidates: its playing taps' strongest
+// SND_MIX_SOURCE_TAPS by their played energy (info.played), a tie to the lower key (the plane's id + 1). carried[ t ] 1 for each;
+// returns how many. Refilled with only these valid, sigma and the hold count what the line plays
+static inline int SndMixSource_Carry( const sndMixSourceIn_t* in, const int count, const sndMixSourceInfo_t& info, unsigned char* carried )
+{
+	const int n = count < 0 ? 0 : count > SND_MIX_SOURCE_PROVED ? SND_MIX_SOURCE_PROVED : count;
+	int taken = 0;
+	for ( int t = 0; t < n; t++ )
+	{
+		carried[t] = 0;
+	}
+	for ( int k = 0; k < SND_MIX_SOURCE_TAPS; k++ )
+	{
+		int best = -1;
+		for ( int t = 0; t < n; t++ )
+		{
+			if ( carried[t] || !( info.played[t] > 0.0 ) )
+			{
+				continue;
+			}
+			best = best < 0 || info.played[t] > info.played[best] || ( info.played[t] == info.played[best] && in[t].key < in[best].key ) ? t : best;
+		}
+		if ( best < 0 )
+		{
+			break;
+		}
+		carried[best] = 1;
+		taken++;
+	}
+	return taken;
+}
+//puncho end
+
+// DR-763: the share a holder's line plays is q = ( u fade )^2 sigma held, at most u^2 h; a value the frame carries is held to
+// 0 .. u^2 h (not a number: 0), h to SND_MIX_EARLY_MIN_SHARE .. SND_MIX_SOURCE_MAX_HOLD, u to 0 .. 1
+static inline float SndMixSource_Q( const float q, const float u, const float h )
+{
+	const float uu = !( u > 0.0f ) ? 0.0f : u >= 1.0f ? 1.0f : u * u;
+	const float hh = !( h >= (float)SND_MIX_EARLY_MIN_SHARE ) ? (float)SND_MIX_EARLY_MIN_SHARE : h > (float)SND_MIX_SOURCE_MAX_HOLD ?
+		(float)SND_MIX_SOURCE_MAX_HOLD : h;
+	const float top = uu * hh;
+	return !( q > 0.0f ) ? 0.0f : q < top ? q : top;
+}
+
+// DR-763: a holder's weight in his set while its line plays. q (SndMixSource_Q's) 0: w, build 176's, by this branch. Else
+// s = q / ( u^2 h ), 0 .. 1, and w_eff^2 = w^2 - s max( 0, w^2 - ( 1 - u^2 ) ): his set gives up for this voice what its line plays,
+// so the root 1 + 2 w_eff^2 a + w_eff^2 a^2 - q stays at least 0.09 + s u^2 ( 0.91 - h ) (the code's own bound, 1 + 2 w^2 a + w^2 a^2
+// >= 1 - 0.91 w^2). Every reader of the voice's w takes this one value: the echo send, the late share, the root and the release
+static inline float SndMixSource_Weight( const float w, const float u, const float q, const float h )
+{
+	if ( !( q > 0.0f ) )
+	{
+		return w;
+	}
+	const float uu = !( u > 0.0f ) ? 0.0f : u >= 1.0f ? 1.0f : u * u;
+	const float hh = !( h >= (float)SND_MIX_EARLY_MIN_SHARE ) ? (float)SND_MIX_EARLY_MIN_SHARE : h > (float)SND_MIX_SOURCE_MAX_HOLD ?
+		(float)SND_MIX_SOURCE_MAX_HOLD : h;
+	if ( !( uu > 0.0f ) )
+	{
+		return w;
+	}
+	const float s0 = q / ( uu * hh );
+	const float s = s0 < 1.0f ? s0 : 1.0f;
+	const float over = w * w - ( 1.0f - uu );
+	const float w2 = w * w - s * ( over > 0.0f ? over : 0.0f );
+	return w2 > 0.0f ? sqrtf( w2 ) : 0.0f;
 }
 //puncho end
 

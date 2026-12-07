@@ -1580,6 +1580,27 @@ void idSoundHardware_Mixer::PublishFrame( bool tickRoom )
 		frame.early.slot = ( unsigned char )( pSlot + 1 );
 		frame.early.incarnation = frame.rooms[pSlot].incarnation;
 	}
+	//puncho start - TE8 (TE8-DESIGN 3, step 3): the source lines' records, on his set's slot only (none without it: the mixer's
+	// lines then cross out), each line's voice resolved here: its mixer slot and command generation as this publication carries
+	// them (none for a holder not heard this update)
+	memset( frame.source, 0, sizeof( frame.source ) );
+	for( int i = 0; i < SND_MIX_SOURCE_LINES && frame.early.slot != 0 && reverbOwner != NULL; i++ )
+	{
+		const void* heard = NULL;
+		if( !reverbOwner->SourceEcho( i, frame.source[i], &heard ) )
+		{
+			continue;
+		}
+		frame.source[i].slot = frame.early.slot;
+		frame.source[i].incarnation = frame.early.incarnation;
+		const idSoundVoice_Mixer* const voice = static_cast< const idSoundVoice* >( heard );
+		if( voice != NULL && voice->slot >= 0 && voice->slot < SND_MIX_MAX_VOICES )
+		{
+			frame.source[i].voice = ( unsigned char )voice->slot;
+			frame.source[i].generation = voice->command.generation;
+		}
+	}
+	//puncho end
 	const int ownSlot = SndRoomSend_After( zone, zone >= 0 ? reverbMix.SlotOfZone( zone ) : -1,
 										   prevOwnZone >= 0 ? reverbMix.SlotOfZone( prevOwnZone ) : -1, prevOwnZone );
 	if( reverbOwner != NULL )

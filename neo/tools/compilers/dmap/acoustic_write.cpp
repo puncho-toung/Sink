@@ -1099,8 +1099,7 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 	const bool roomLimitsSet = roomLimitsRaw.rawDecayRatio != 0.0f || roomLimitsRaw.rawLateDb != 0.0f || roomLimitsRaw.rawSizeRatio != 0.0f ||
 							   roomLimitsRaw.rawMinProbes != 0 || roomLimitsRaw.rawMax != 0 || roomLimitsRaw.rawMapMax != 0 || roomLimitsRaw.rawFoldByRecord != 0 ||
 							   roomLimitsRaw.rawOpeningReach != 0;
-	sndRoomLimits_t roomLimits;
-	SndResolveRoomLimits( roomLimitsSet ? &roomLimitsRaw : NULL, roomLimits );
+	//puncho - CR1 (DR-768): the limits are resolved below, after the echo-key record that holds acoustic_roomNeck
 	//puncho end
 	//puncho start - TE2 (TE-DESIGN D9): worldspawn acoustic_echoes (default 1; 0 writes no BAK_PROBE_ECHOES) for the bake
 	// (SndResolveEchoes): as acoustic_rooms, 0 absent, 1 the key not 0, -1 the key's 0. MSH_SETTINGS carries it after the
@@ -1111,7 +1110,21 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 	const char* echoesText = worldspawn.GetString( "acoustic_echoes" );
 	const int echoesValue = worldspawn.GetInt( "acoustic_echoes", 1 );
 	echoKeysRaw.rawEchoes = ( echoesText[0] == '\0' ) ? 0 : ( ( echoesValue != 0 ) ? 1 : -1 );
-	const bool echoKeySet = ( echoKeysRaw.rawEchoes != 0 );
+	//puncho start - CR1 (DR-768, CR-DESIGN 3): worldspawn acoustic_roomNeck (default 0.25; 0 no neck test, the rooms as build
+	// 178) in the same record's rawNeck: 0 absent, -1 the key's 0, else hundredths rounded and clamped to 5..60 (SndRoomLimit_Steps;
+	// a value not finite is absent, with a warning below). The record is written when either key is set, so a map with neither
+	// writes the bytes it wrote before
+	const char* neckText = worldspawn.GetString( "acoustic_roomNeck" );
+	const float neckValue = worldspawn.GetFloat( "acoustic_roomNeck", 0.0f );
+	const bool neckNotFinite = IEEE_FLT_IS_NAN( neckValue ) || IEEE_FLT_IS_INF( neckValue );
+	if( neckText[0] != '\0' && !neckNotFinite )
+	{
+		echoKeysRaw.rawNeck = ( neckValue == 0.0f ) ? -1 : SndRoomLimit_Steps( neckValue, SND_ROOM_NECK_DEFAULT, SND_ROOM_NECK_MIN, SND_ROOM_NECK_MAX );
+	}
+	const bool echoKeySet = ( echoKeysRaw.rawEchoes != 0 ) || ( echoKeysRaw.rawNeck != 0 );
+	sndRoomLimits_t roomLimits;
+	SndResolveRoomLimits( roomLimitsSet ? &roomLimitsRaw : NULL, roomLimits, &echoKeysRaw );
+	//puncho end
 	//puncho end
 	//puncho start - TE7f (TE7F-DESIGN 1): MSH_STATICS after MSH_STRINGS, only where the map has a static play can place
 	idList<byte> staticsBytes;
@@ -1287,6 +1300,16 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 	{
 		common->Warning( "acoustics: acoustic_echoes '%s' read as %i, using %i", echoesText, echoesValue, SndResolveEchoes( &echoKeysRaw ) );
 	}
+	//puncho start - CR1 (DR-768): acoustic_roomNeck as the room limits' floats: not finite, not a number, or rounded or clamped
+	if( neckNotFinite )
+	{
+		common->Warning( "acoustics: acoustic_roomNeck '%s' is not a finite number, ignored", neckText );
+	}
+	else if( neckText[0] != '\0' && ( !idStr::IsNumeric( neckText ) || ( neckValue != 0.0f && fabs( ( double )neckValue * 100.0 - ( double )roomLimits.neck ) > 1e-3 ) ) )
+	{
+		common->Warning( "acoustics: acoustic_roomNeck '%s' read as %g, using %.2f", neckText, neckValue, ( double )roomLimits.neck / 100.0 );
+	}
+	//puncho end
 	//puncho start - PB4 (D9): the room limits, one warning per key as above: text not a number, text that reads as 0
 	// (absent), a value rounded to its step (hundredths, 0.01 dB) or clamped to its range, a fold word not 0 or 1
 	{

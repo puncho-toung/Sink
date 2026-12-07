@@ -556,11 +556,24 @@ public:
 	int						dryRouteKey;
 	float					dryTaperDb;
 	idSoundSmooth			pathExcessDB;
+	//puncho - CR3 r1 (AXCR-O-1, CR3-DESIGN D4): the coupled send's path, p (metres) and the combined low-band loss of the
+	// channel's pick on the routes without the legs' wall loss (ResolveChannelRoutes), build 179's route whichever route
+	// the legs make the dry's; routeM and routeLossDb themselves wherever no leg was charged (ResetRoute, ShareRoute)
+	float					routePathM;
+	float					routePathLossDb;
+	//puncho - CR3 r2 (AXCR-O-6, DR-777): and that pick's low-pass target (both bands without the legs): the coupled send's own
+	// pole's (UpdateHardwareBody), routeOcclusion itself wherever no leg was charged; coupledOcclusion glides it as occlusion
+	// glides the dry's, while the pole is on (all zero at construction and invalid while off, so it snaps when it starts)
+	float					routePathOcclusion;
+	idSoundSmooth			coupledOcclusion;
 	void					ResetRoute( const idVec3& from, const float directM )
 	{
 		routeOrigin = from;
 		routeM = directM;
 		routeLossDb = 0.0f;
+		routePathM = directM;		//puncho - CR3 r1
+		routePathLossDb = 0.0f;
+		routePathOcclusion = 0.0f;	//puncho - CR3 r2
 		routeOcclusion = 0.0f;
 		routeRangeM = 0.0f;
 		routeNoPath = false;
@@ -880,6 +893,33 @@ extern const idVec3 soundSolidRetryOffsets[ SOUND_SOLID_RETRIES ];
 void SmoothLog_Close();
 void SmoothLog_WriteFailed();	// the log stops on a failed row: a console line, s_smoothLog cleared, the file closed
 
+#if defined( USE_SOUND_MIXER )
+//puncho start - CR3 r1 (AXCR-P-1, AX-CR-PERF 3): a route leg's last result, which it plays while the leg trace budget
+// (s_occlusionRouteWallTraces) defers it (snd_occlusion.cpp's RouteLeg). 16 B
+struct sndRouteLeg_t
+{
+	float					mean[2];		// WallLeg's two-band mean; 0 when it fitted none
+	uint32					update;			// the leg update when it was traced or the memo answered it; 0 none
+	//puncho - CR3 r3 (AXCR-P-10 = AXCR-O-11, DR-779): traces a byte (was 16 bits: a leg traces at most 74, held to 255), and
+	// round 2's byte pad (its leg update's low 8 bits, which aliased every 256 updates) the 16-bit seen word in the room it
+	// left: no growth, the alias every 65,536 updates (18.2 min at 60 Hz)
+	uint8					traces;			// its point traces when last traced (at most 255): the budget's estimate of a moved leg
+	uint8					fitted;			// WallLeg's result
+	uint16					seen;			// the seen clock at its last lookup (a hit, a trace or a deferral), its low 16 bits (//puncho - CR3 r4: was the leg update)
+};
+static_assert( sizeof( sndRouteLeg_t ) == 16, "CR3 r3: the leg carry keeps its 16 B" );	//puncho - CR3 r3
+// one route of an emitter, by its exit and root edges (the sound's and the listener's portals): its first leg and its last
+// leg (a one-hop route's last leg ends at this emitter's own slid point). A leg holds a result only from the occlusion's
+// legValidFrom on, so a zeroed entry holds none. 40 B
+struct sndRouteLegCarry_t
+{
+	int						exitEdge;
+	int						rootEdge;
+	sndRouteLeg_t			leg[2];			// first, last
+};
+//puncho end
+#endif
+
 /*
 ================================================
 idSoundEmitterLocal
@@ -986,6 +1026,9 @@ public:
 	unsigned long long	admitBorn;
 	//puncho - DL8b1 (AXDL4R2-2): the walk's second pass in its world's update, after every emitter's (snd_emitter.cpp)
 	void			WalkAgain();
+	//puncho - CR3 r1 (AXCR-P-1): the route legs' carries, one a route kept (at most 3 an update; a route of new edges takes
+	// the entry no route of this update holds whose legs are the oldest). Init clears them. 120 B
+	sndRouteLegCarry_t	legCarry[3];
 #endif
 
 	// sound emitters are only allocated by the soundWorld block allocator

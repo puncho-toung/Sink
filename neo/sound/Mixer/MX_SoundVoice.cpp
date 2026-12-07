@@ -73,6 +73,13 @@ idSoundVoice_Mixer::idSoundVoice_Mixer()
 	reserved = 0;
 	phaseMs = 0.0;	//puncho - DL8b2 (AXDL8B1-1): no phase given
 	phaseSet = false;
+	//puncho - CR3 r2 (AXCR-O-6): no coupled pole, no air, no fit cached
+	coupledPoleOn = false;
+	coupledOcclusion = 0.0f;
+	coupledAirLossDb = 0.0f;
+	coupledAirIn = -1.0f;
+	coupledAirLoss = 0.0f;
+	coupledAirOut = 1.0f;
 }
 
 bool idSoundVoice_Mixer::FormatsMatch( const idWaveFile::waveFmt_t& a, const idWaveFile::waveFmt_t& b )
@@ -317,6 +324,8 @@ bool idSoundVoice_Mixer::Update()
 	command.tap = 0;
 	command.earlyPlace = 0;		//puncho - PB5: the legacy send has none
 	command.echoWeight = 0;		//puncho - TE4: nor any echo weight
+	command.coupledPole = 0;	//puncho - CR3 r2 (AXCR-O-6): nor a coupled send's own pole (0 in both, the bytes as before)
+	command.coupledFilterCoef = 0.0f;
 	if( roomMode )
 	{
 		command.sendGain = roomSource;
@@ -324,6 +333,28 @@ bool idSoundVoice_Mixer::Update()
 		command.tap = 1;
 		command.earlyPlace = SndVoice_PlaceQ( roomEarlyPlace );	//puncho - PB5: the own send's early correction
 		command.echoWeight = SndVoice_EchoQ( roomEchoWeight );	//puncho - TE4: its weight in the traced echoes
+		//puncho start - CR3 r2 (AXCR-O-6, DR-777): the coupled send's own pole, fitted as the dry's above (its stock law, then
+		// its route's air), taken by the mixer from the tap ahead of the dry's pole while a coupled send plays (a send ramping
+		// out of it keeps the pole's last coefficient in the mixer)
+		if( coupledPoleOn && roomCoupled > 0.0f )
+		{
+			float coef = SoundFilterFrequency( 1000.0f / Max( 0.01f, coupledOcclusion ), ( float )SND_MIX_SAMPLE_RATE );
+			if( coupledAirLossDb > 0.0f )
+			{
+				if( coef != coupledAirIn || coupledAirLossDb != coupledAirLoss )
+				{
+					coupledAirIn = coef;
+					coupledAirLoss = coupledAirLossDb;
+					coupledAirOut = SndDistance_AirPole( coef, ( double )coupledAirLossDb );
+				}
+				coef = coupledAirOut;
+			}
+			// only where it differs from the dry's (a leg's filter on the dry): equal, the dry's pole is the send's own, so the
+			// send stays the dry's filtered sum (build 179's bit for bit) and the mixer runs no second pole (about 1.1 us a block)
+			command.coupledPole = ( coef != command.filterCoef ) ? 1 : 0;
+			command.coupledFilterCoef = ( command.coupledPole != 0 ) ? coef : 0.0f;
+		}
+		//puncho end
 	}
 	//puncho - DL7 (R-DL-12, the DL6 handoff): the pair these targets were set under (DL4a's latch), committed with them;
 	// a fence's copy of the command keeps it

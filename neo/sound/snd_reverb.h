@@ -60,6 +60,81 @@ struct reverbRoomCapture_t;		// R-R3-87 (not retail): the last preparation's own
 struct sndRoomTrackOut_t;
 //puncho end
 struct reverbRoomCandidate_t;	// R3b1 (R-R3-40): one a zone, this serial's source sums; snd_reverb.cpp
+//puncho start - TE8 (TE8-DESIGN 1 to 3, TE8-DESIGN-R1 1 to 4; DR-762, DR-763): source-side echoes, the main thread's state.
+// A note is one channel the emitter pass found blocked in his room this update (idSoundChannel::UpdateHardwareBody, after its
+// voice's Start or Update): the channel (emitter and logical channel: an identity, never read through), its point, its wall
+// loss, its own send as published, the dry's level with no distance, excess or carry (the shader's and its fades, the add in),
+// the energy law it plays by, the pan's inner radius, its weight in his set, and its voice (an idSoundVoice the publication
+// reads the mixer slot and generation of: the design's "resolved at publication"; never read here)
+#define REVERB_SOURCE_NOTES			128
+struct reverbSourceNote_t
+{
+	const void*				emitter;
+	const void*				voice;
+	int						channel;
+	int						emitterIndex;		// for the print alone
+	const char*				shader;				// the decl's name, this update only (the print)
+	float					origin[3];
+	float					lossDb;
+	float					send;
+	float					shaderDb;
+	float					innerUnits;
+	float					echoWeight;			// ListenerEchoWeight's w (the command takes it as SndVoice_EchoQ's byte)
+	sndDistanceResolved_t	law;
+	unsigned char			unclamped;
+	unsigned char			reserved[3];
+	//puncho - TE8 r1 (AXTE8-O-5): the emitter's creation (AllocSoundEmitter's admitBorn), with emitter and channel the holder's
+	// identity: an emitter freed and its object reused is another holder. Not its index: a live emitter's index moves when another
+	// is freed (snd_world.cpp, the last one takes the freed one's place); not the voice's generation: each shot is a new one
+	unsigned long long		born;
+};
+// One candidate tap of a line: the section's plane and the mirror tap chosen on it (index into the section's taps), and its
+// verdict (REVERB_SOURCE_*) with the points it was proved at; a verdict outlives the set's changes by plane (a tap that leaves
+// and comes back while the holder stands keeps it)
+struct reverbSourceTap_t
+{
+	int						plane;
+	int						tap;
+	float					provedS[3];
+	float					provedL[3];
+	unsigned char			verdict;
+	unsigned char			reserved[3];
+};
+// A line: free, held (its holder's taps proved and filled each update it is heard) or released (a holder losing the line to a
+// challenger, or unheard 1 s: its share falls to 0 over REVERB_SOURCE_FALL_MS, then it is free). s is
+// DR-763's share played, q / ( u^2 h ), slewed: up over the taps' crossover (REVERB_SOURCE_RISE_MS), down over
+// REVERB_SOURCE_FALL_MS. serial: the line's identity in the frame (a new holder, a new value; 0 free)
+//puncho - TE8 r1 (AXTE8-O-3): the switch's going (or his set's, or the map's) frees every line at once, with no fall
+//puncho - TE8 r1 (AXTE8-P-1): SND_MIX_SOURCE_PROVED candidates proved and filled, the strongest SND_MIX_SOURCE_TAPS playing ones
+// carried (carried[]); AXTE8-P-3: the candidates memoised by P, S and L (memo*), made again on any change of them
+struct reverbSourceLine_t
+{
+	reverbSourceNote_t		note;				// the holder's last note
+	reverbSourceTap_t		taps[SND_MIX_SOURCE_PROVED];
+	sndMixEarlyTap_t		out[SND_MIX_SOURCE_PROVED];	// the fill's taps (silent ones included); the record takes the carried first
+	unsigned char			carried[SND_MIX_SOURCE_PROVED];
+	float					memoS[3];			// the S, L and P its candidates were made at (memoValid)
+	float					memoL[3];
+	int						memoP;
+	sndMixSourceInfo_t		info;
+	unsigned int			serial;
+	int						numTaps;
+	int						state;				// REVERB_SOURCE_FREE, _HELD, _RELEASED
+	int						turn;				// the stale taps' turn
+	float					score;				// send x u at the last note
+	float					silentMs;			// since the holder was last noted
+	float					u;
+	float					s;
+	float					hold;				// h the set was filled under
+	int						traced;				// traces this update (the print)
+	bool					fresh;				// held this update: its taps go first
+	bool					heard;				// noted this update
+	bool					challenged;			// released for a challenger
+	bool					memoValid;			//puncho - TE8 r1 (AXTE8-P-3): memoS, memoL and memoP made its candidates
+	int						printPlaying;		// what the debug line last printed
+	unsigned int			printSerial;
+};
+//puncho end
 #endif
 
 class idSoundReverb
@@ -136,6 +211,20 @@ public:
 	// at distanceM metres from the listener, D the set's mean tap path (echoPathM); 0 for any other room, with the switch
 	// off or no set. Main thread only
 	float					ListenerEchoWeight( int room, float distanceM ) const;
+	//puncho end
+	//puncho start - TE8 (TE8-DESIGN 3, 5; TE8-DESIGN-R1 1; DR-762, DR-763): source-side echoes (s_acousticSourceEchoes, default 0;
+	// it needs s_acousticEarlyEchoes 1 and a set of his: their lines play on his set's slot). SourceEchoesOn: the switch as this
+	// update reads it. NoteSourceEcho: the emitter pass's note of one blocked channel of P (NoteSourceEchoWanted first: P, the
+	// switch and his set). UpdateSourceEchoes: after the emitter pass, the lines' choice, proofs, fill and share (nothing with the
+	// switch off: no note, no trace, every line free at once). ListSourceEchoes: listSourceEchoes' print. Main thread only
+	static bool				SourceEchoesOn();
+	bool					NoteSourceEchoWanted( int sourceZone ) const;
+	void					NoteSourceEcho( const reverbSourceNote_t& note );
+	void					UpdateSourceEchoes( const idVec3& L );
+	void					ListSourceEchoes() const;
+	//puncho - TE8 (step 3): line i's record for the frame (its voice, slot and incarnation the publication's), and the voice that
+	// feeds it this update (an idSoundVoice; NULL: none, its holder not heard); false: the line is free
+	bool					SourceEcho( int line, sndMixSource_t& out, const void** voice ) const;
 	//puncho end
 	//puncho start - R3b1 (R-R3-31, R-R3-37, R-R3-40, R-R3-41): the room sends' adapters, main thread only. A false
 	// return writes zeros; the epoch and both ids only grow (0 is never one)
@@ -316,6 +405,23 @@ private:
 	int						echoRestSets;
 	int						echoRestBitten;
 	int						echoPrintBitten;
+	//puncho end
+	//puncho start - TE8: the lines and this update's notes (UpdateSourceEchoes empties the notes); sourceSerial the lines'
+	// identities (never 0); sourceTraces this update's traces over every line; sourceL the point the lines were last filled at
+	void					FreeSourceEchoes();
+	reverbSourceLine_t		sourceLines[SND_MIX_SOURCE_LINES];
+	reverbSourceNote_t		sourceNotes[REVERB_SOURCE_NOTES];
+	int						numSourceNotes;
+	unsigned int			sourceSerial;
+	int						sourceTraces;
+	float					sourceL[3];
+	//puncho - TE8 r1 (AXTE8-P-4): the traces and the updates the lines ran since they were last freed (listSourceEchoes prints them:
+	// a walk's record)
+	//puncho - CR3 r5 (AXG-C-5): 64-bit, so a soak at the trace cap never overflows the print (int: 8.6 days at 60 Hz)
+	int64					sourceTraceSum;
+	int64					sourceTraceUpdates;
+	//puncho - CR3 r5 (AXG-C-2): the room P the lines were taken in (-1 none: FreeSourceEchoes and Init); a change of P clears them
+	int						sourceRoom;
 	//puncho end
 #endif
 	void					FreeTables();		// the one release of the per-map tables; also forgets the map

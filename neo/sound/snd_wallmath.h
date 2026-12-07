@@ -59,17 +59,15 @@ static inline bool SndWall_RayTotal( const float sum[2], const float scale, cons
 	return true;
 }
 
-// On any invalid input or intermediate, both emitter targets remain direct.
-static inline bool SndWall_Targets( const float loss[][2], const int count, const float muffle,
-	const float minCutoff, float& level, float& occlusion )
+//puncho - CR3 (CR3-DESIGN D2): the power mean of the 1 or 4 rays in each band, SndWall_Targets' first half split out for the
+// route legs (snd_occlusion.cpp's WallLeg); false on any invalid ray or intermediate, combined then unwritten
+static inline bool SndWall_Mean( const float loss[][2], const int count, float combined[2] )
 {
-	level = occlusion = 0.0f;
-	if( ( count != 1 && count != 4 ) || !SndWall_Finite( muffle ) || !SndWall_Finite( minCutoff ) ||
-		muffle < 0.0f || minCutoff <= 0.0f )
+	if( count != 1 && count != 4 )
 	{
 		return false;
 	}
-	float combined[2];
+	float mean[2];
 	for( int b = 0; b < 2; b++ )
 	{
 		float power = 0.0f;
@@ -85,13 +83,26 @@ static inline bool SndWall_Targets( const float loss[][2], const int count, cons
 		{
 			return false;
 		}
-		combined[b] = -10.0f * log10f( power / count );
-		if( !SndWall_Finite( combined[b] ) )
+		mean[b] = -10.0f * log10f( power / count );
+		if( !SndWall_Finite( mean[b] ) )
 		{
 			return false;
 		}
 		// Clear rays produce positive zero, including the all-clear case.
-		if( combined[b] <= 0.0f ) { combined[b] = 0.0f; }
+		if( mean[b] <= 0.0f ) { mean[b] = 0.0f; }
+	}
+	combined[0] = mean[0];
+	combined[1] = mean[1];
+	return true;
+}
+
+//puncho - CR3: SndWall_Targets' second half, the level and the low-pass fitted from the two bands' means
+static inline bool SndWall_Fit( const float combined[2], const float muffle, const float minCutoff, float& level, float& occlusion )
+{
+	level = occlusion = 0.0f;
+	if( !SndWall_Finite( muffle ) || !SndWall_Finite( minCutoff ) || muffle < 0.0f || minCutoff <= 0.0f )
+	{
+		return false;
 	}
 	const float delta = muffle * ( combined[1] - combined[0] );
 	if( !SndWall_Finite( delta ) ) { return false; }
@@ -111,6 +122,21 @@ static inline bool SndWall_Targets( const float loss[][2], const int count, cons
 	level = combined[0];
 	occlusion = filter;
 	return true;
+}
+
+// On any invalid input or intermediate, both emitter targets remain direct.
+//puncho - CR3: the two halves above, in their order of build 179 (the cvars tested first), bit for bit its results
+static inline bool SndWall_Targets( const float loss[][2], const int count, const float muffle,
+	const float minCutoff, float& level, float& occlusion )
+{
+	level = occlusion = 0.0f;
+	if( ( count != 1 && count != 4 ) || !SndWall_Finite( muffle ) || !SndWall_Finite( minCutoff ) ||
+		muffle < 0.0f || minCutoff <= 0.0f )
+	{
+		return false;
+	}
+	float combined[2];
+	return SndWall_Mean( loss, count, combined ) && SndWall_Fit( combined, muffle, minCutoff, level, occlusion );
 }
 
 #endif /* !__SND_WALLMATH_H__ */
