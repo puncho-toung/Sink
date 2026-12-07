@@ -929,6 +929,7 @@ const idEventDef EV_RestoreInfluence( "<RestoreInfluece>" );
 const idEventDef EV_GatherEntities( "<GatherEntities>" );
 const idEventDef EV_Flash( "<Flash>", "fd" );
 const idEventDef EV_ClearFlash( "<ClearFlash>", "f" );
+const idEventDef EV_DeltaXPhaseStep( "<deltaXPhaseStep>", "d" );
 
 CLASS_DECLARATION( idTarget, idTarget_SetInfluence )
 EVENT( EV_Activate,	idTarget_SetInfluence::Event_Activate )
@@ -936,7 +937,166 @@ EVENT( EV_RestoreInfluence,	idTarget_SetInfluence::Event_RestoreInfluence )
 EVENT( EV_GatherEntities, idTarget_SetInfluence::Event_GatherEntities )
 EVENT( EV_Flash, idTarget_SetInfluence::Event_Flash )
 EVENT( EV_ClearFlash, idTarget_SetInfluence::Event_ClearFlash )
+EVENT( EV_DeltaXPhaseStep, idTarget_SetInfluence::Event_DeltaXPhaseStep )
 END_CLASS
+
+static bool DeltaX_IsMap()
+{
+	const char* mapName = gameLocal.GetMapName();
+	return idStr::Icmp( mapName, "maps/game/deltax" ) == 0 || idStr::Icmp( mapName, "maps/game/deltax.map" ) == 0;
+}
+
+static int DeltaX_ZoneForName( const char* entName )
+{
+	if( entName == NULL )
+	{
+		return 0;
+	}
+	if( idStr::Icmp( entName, "delta3_influence" ) == 0 )
+	{
+		return 1;
+	}
+	if( idStr::Icmp( entName, "admin_influence" ) == 0 )
+	{
+		return 2;
+	}
+	if( idStr::Icmp( entName, "delta2b_influence" ) == 0 )
+	{
+		return 3;
+	}
+	if( idStr::Icmp( entName, "d4_influence" ) == 0 )
+	{
+		return 4;
+	}
+	return 0;
+}
+
+static void DeltaX_TriggerNamed( const char* entName, idEntity* activator )
+{
+	idEntity* ent = gameLocal.FindEntity( entName );
+	if( ent != NULL )
+	{
+		ent->ProcessEvent( &EV_Activate, activator );
+	}
+}
+
+static void DeltaX_SetEntityHidden( const char* entName, bool hide )
+{
+	idEntity* ent = gameLocal.FindEntity( entName );
+	if( ent != NULL )
+	{
+		if( hide )
+		{
+			ent->Hide();
+		}
+		else
+		{
+			ent->Show();
+		}
+	}
+}
+
+static void DeltaX_SetPrefixHidden( const char* prefix, bool hide )
+{
+	const int prefixLen = idStr::Length( prefix );
+	for( idEntity* ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
+	{
+		if( idStr::Icmpn( ent->name.c_str(), prefix, prefixLen ) == 0 )
+		{
+			if( hide )
+			{
+				ent->Hide();
+			}
+			else
+			{
+				ent->Show();
+			}
+		}
+	}
+}
+
+static void DeltaX_SetZoneProps( int zone, bool phaseOn, bool playAudio, idEntity* activator )
+{
+	switch( zone )
+	{
+		case 1:
+		{
+			DeltaX_SetPrefixHidden( "bj_del3_emit", !phaseOn );
+			DeltaX_SetPrefixHidden( "del3_skel", !phaseOn );
+			DeltaX_SetEntityHidden( "bj_del3_blood1", !phaseOn );
+			DeltaX_SetEntityHidden( "bj_del3_blood2", !phaseOn );
+			static const char* const slNames[3] = { "bj_del3_sl1", "bj_del3_sl2", "bj_del3_sl3" };
+			for( int i = 0; i < 3; i++ )
+			{
+				idEntity* sl = gameLocal.FindEntity( slNames[i] );
+				if( sl != NULL && sl->IsType( idLight::Type ) )
+				{
+					idLight* light = static_cast<idLight*>( sl );
+					if( phaseOn )
+					{
+						light->On();
+					}
+					else
+					{
+						light->Off();
+					}
+				}
+			}
+			if( playAudio )
+			{
+				if( phaseOn )
+				{
+					DeltaX_TriggerNamed( "delta3_influence_speaker1", activator );
+					DeltaX_TriggerNamed( "bj_del3_sound1", activator );
+					DeltaX_TriggerNamed( "bj_del3_sound2", activator );
+					DeltaX_TriggerNamed( "bj_del3_sound3", activator );
+					DeltaX_TriggerNamed( "bj_del3_sound4", activator );
+				}
+				else
+				{
+					DeltaX_TriggerNamed( "delta3_influence_speaker2", activator );
+				}
+			}
+			break;
+		}
+		case 2:
+		{
+			DeltaX_SetPrefixHidden( "bj_ad_emit", !phaseOn );
+			DeltaX_SetPrefixHidden( "ad_skel", !phaseOn );
+			if( playAudio && phaseOn )
+			{
+				DeltaX_TriggerNamed( "bj_ad_sound1", activator );
+				DeltaX_TriggerNamed( "bj_ad_sound2", activator );
+				DeltaX_TriggerNamed( "bj_ad_sound3", activator );
+				DeltaX_TriggerNamed( "bj_ad_sound4", activator );
+			}
+			break;
+		}
+		case 3:
+		{
+			DeltaX_SetPrefixHidden( "bj_d2b_emit", !phaseOn );
+			DeltaX_SetPrefixHidden( "del2b_skel", !phaseOn );
+			if( playAudio && phaseOn )
+			{
+				DeltaX_TriggerNamed( "bj_d2b_sound1", activator );
+				DeltaX_TriggerNamed( "bj_d2b_sound2", activator );
+				DeltaX_TriggerNamed( "bj_d2b_sound3", activator );
+				DeltaX_TriggerNamed( "bj_d2b_sound4", activator );
+				DeltaX_TriggerNamed( "bj_d2b_sound5", activator );
+			}
+			break;
+		}
+		case 4:
+		{
+			DeltaX_SetPrefixHidden( "bj_d4_emit", !phaseOn );
+			DeltaX_SetEntityHidden( "d4_white1", phaseOn );
+			DeltaX_SetEntityHidden( "d4_white2", phaseOn );
+			break;
+		}
+		default:
+			break;
+	}
+}
 
 /*
 ================
@@ -1222,6 +1382,89 @@ void idTarget_SetInfluence::Event_GatherEntities()
 	temp = spawnArgs.GetString( "switchToView" );
 	switchToCamera = ( temp.Length() ) ? gameLocal.FindEntity( temp ) : NULL;
 
+	if( g_restoreBfgEffects.GetBool() && DeltaX_IsMap() )
+	{
+		const int zone = DeltaX_ZoneForName( name.c_str() );
+		if( zone == 1 )
+		{
+			DeltaX_SetEntityHidden( "bj_del3_blood2", true );
+		}
+		else if( zone == 3 )
+		{
+			DeltaX_SetPrefixHidden( "del2b_skel", true );
+		}
+	}
+
+}
+
+/*
+================
+idTarget_SetInfluence::StartDeltaXPhasing
+================
+*/
+void idTarget_SetInfluence::StartDeltaXPhasing()
+{
+	if( !g_restoreBfgEffects.GetBool() || !DeltaX_IsMap() || DeltaX_ZoneForName( name.c_str() ) == 0 )
+	{
+		return;
+	}
+	CancelEvents( &EV_DeltaXPhaseStep );
+	PostEventMS( &EV_DeltaXPhaseStep, 0, 1 );
+}
+
+/*
+================
+idTarget_SetInfluence::StopDeltaXPhasing
+================
+*/
+void idTarget_SetInfluence::StopDeltaXPhasing()
+{
+	const int zone = DeltaX_ZoneForName( name.c_str() );
+	CancelEvents( &EV_DeltaXPhaseStep );
+	if( zone != 0 )
+	{
+		DeltaX_SetZoneProps( zone, false, false, this );
+	}
+}
+
+/*
+================
+idTarget_SetInfluence::Event_DeltaXPhaseStep
+================
+*/
+void idTarget_SetInfluence::Event_DeltaXPhaseStep( int phaseOn )
+{
+	const int zone = DeltaX_ZoneForName( name.c_str() );
+	if( zone == 0 || !DeltaX_IsMap() )
+	{
+		return;
+	}
+
+	idEntity* activator = gameLocal.GetLocalPlayer();
+	if( activator == NULL )
+	{
+		activator = this;
+	}
+
+	if( phaseOn != 0 )
+	{
+		if( !g_restoreBfgEffects.GetBool() )
+		{
+			return;
+		}
+		ProcessEvent( &EV_Activate, activator );
+		DeltaX_SetZoneProps( zone, true, true, activator );
+		PostEventSec( &EV_DeltaXPhaseStep, 4.0f, 0 );
+	}
+	else
+	{
+		DeltaX_SetZoneProps( zone, false, true, activator );
+		if( g_restoreBfgEffects.GetBool() )
+		{
+			const float waitSec = ( zone == 2 ) ? ( gameLocal.random.RandomFloat() * 4.0f + 2.0f ) : ( gameLocal.random.RandomFloat() * 5.0f + 1.0f );
+			PostEventSec( &EV_DeltaXPhaseStep, waitSec, 1 );
+		}
+	}
 }
 
 /*

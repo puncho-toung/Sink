@@ -78,6 +78,7 @@ idCVar g_dynamicBounceVpls(			"g_dynamicBounceVpls",		"1",			CVAR_GAME | CVAR_AR
 idCVar g_bounceVplMax(				"g_bounceVplMax",			"6",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum simultaneous dynamic bounce VPL emitters", 0, 16 );
 idCVar g_bounceVplMaxShadows(		"g_bounceVplMaxShadows",	"2",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum dynamic bounce VPL emitters that cast shadow maps", 0, 16 );
 idCVar g_bounceVplGain(				"g_bounceVplGain",			"2.8",			CVAR_GAME | CVAR_ARCHIVE | CVAR_FLOAT, "intensity multiplier for dynamic bounce VPL emitters", 0.0f, 8.0f );
+idCVar g_restoreBfgEffects(		"g_restoreBfgEffects",		"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "restore removed Doom 3: BFG Edition environmental effects such as Delta X phasing" );
 idCVar g_bloodEffects(				"g_bloodEffects",			"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show blood splats, sprays and gibs" );
 idCVar g_monsters(					"g_monsters",				"1",			CVAR_GAME | CVAR_BOOL, "" );
 idCVar g_decals(					"g_decals",					"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show decals such as bullet holes" );

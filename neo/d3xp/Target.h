@@ -368,12 +368,16 @@ public:
 
 	void				Spawn();
 
+	void				StartDeltaXPhasing();
+	void				StopDeltaXPhasing();
+
 private:
 	void				Event_Activate( idEntity* activator );
 	void				Event_RestoreInfluence();
 	void				Event_GatherEntities();
 	void				Event_Flash( float flash, int out );
 	void				Event_ClearFlash( float flash );
+	void				Event_DeltaXPhaseStep( int phaseOn );
 	void				Think();
 
 	idList<int, TAG_TARGET>			lightList;

@@ -894,6 +894,42 @@ void idLight::Save( idSaveGame* savefile ) const
 	LIGHT_SCHEMA( SCHEMA_SAVE, ( *this ) )	//puncho - P2b.2.5b: the list is in Light.h
 }
 
+static bool Light_IsWelderLightName( const char* entName )
+{
+	return entName != NULL && idStr::Icmpn( entName, "weld", 4 ) == 0 && idStr::FindText( entName, "_light", false ) >= 0;
+}
+
+static void Light_ApplyWelderEmitterConfig( idLight* self, const idDict& spawnArgs, const idStr& name, renderLight_t& renderLight, idVec3& lightStyleBase, bool isRestore )
+{
+	if( !Light_IsWelderLightName( name.c_str() ) )
+	{
+		return;
+	}
+	gameLocal.dynamicBounce.RegisterExtraSource( self );
+	if( g_dynamicEmitterLights.GetBool() )
+	{
+		renderLight.lightRadius.x = Max( renderLight.lightRadius.x, 192.0f );
+		renderLight.lightRadius.y = Max( renderLight.lightRadius.y, 192.0f );
+		renderLight.lightRadius.z = Max( renderLight.lightRadius.z, 192.0f );
+		lightStyleBase = renderLight.lightRadius;
+		Game_ConfigureDynamicOmniEmitter( renderLight, 0.22f, true );
+	}
+	else if( isRestore )
+	{
+		idVec3 origRad;
+		spawnArgs.GetVector( "light_radius", "64 64 64", origRad );
+		renderLight.lightRadius = origRad;
+		lightStyleBase = origRad;
+		Game_ConfigureDynamicOmniEmitter( renderLight, 0.22f, true );
+		renderLight.noShadows = spawnArgs.GetBool( "noshadows", "0" );
+	}
+}
+
+bool idLight::IsDynamicWelderLight() const
+{
+	return g_dynamicEmitterLights.GetBool() && lightDefHandle != -1 && renderLight.emitter.enabled && Light_IsWelderLightName( name.c_str() );
+}
+
 /*
 ================
 idLight::Restore
@@ -920,6 +956,8 @@ void idLight::Restore( idRestoreGame* savefile )
 	}
 
 	lightDefHandle = -1;
+
+	Light_ApplyWelderEmitterConfig( this, spawnArgs, name, renderLight, lightStyleBase, true );
 
 	SetLightLevel();
 }
@@ -1052,6 +1090,8 @@ void idLight::Spawn()
 // jmarshall: Store the original light radius for the light style.
 	lightStyleBase = renderLight.lightRadius;
 // jmarshall end
+
+	Light_ApplyWelderEmitterConfig( this, spawnArgs, name, renderLight, lightStyleBase, false );
 
 	// we need the origin and axis relative to the physics origin/axis
 	localLightOrigin = ( renderLight.origin - GetPhysics()->GetOrigin() ) * GetPhysics()->GetAxis().Transpose();

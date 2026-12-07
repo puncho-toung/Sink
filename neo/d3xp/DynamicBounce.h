@@ -27,6 +27,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 struct renderView_s;
 class idPlayer;
+class idEntity;
 
 /*
 ===============================================================================
@@ -52,8 +53,15 @@ public:
 	void					Clear();
 	void					Shutdown();
 	void					Update( const struct renderView_s* view, idPlayer* player );
+	void					RegisterExtraSource( idEntity* ent );
 
 private:
+	struct extraSource_t
+	{
+		int					entNum;
+		int					spawnId;
+	};
+
 	struct bounceSlot_t
 	{
 		uint64				sourceKey;
@@ -73,9 +81,11 @@ private:
 	};
 
 	bounceSlot_t			slots[MAX_SLOTS];
+	idList<extraSource_t, TAG_GAME> extraSources;
 	int						lastViewTimeMs;
 
 	void					FreeSlot( bounceSlot_t& slot );
+	void					FreeSlots();
 	void					PushSlotLight( bounceSlot_t& slot );
 };
 
