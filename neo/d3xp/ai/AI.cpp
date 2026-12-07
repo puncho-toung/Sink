@@ -1122,6 +1122,10 @@ void idAI::InitMuzzleFlash()
 	worldMuzzleFlash.lightRadius[0] = flashRadius;
 	worldMuzzleFlash.lightRadius[1]	= flashRadius;
 	worldMuzzleFlash.lightRadius[2]	= flashRadius;
+	if( flashRadius > 0.0f )
+	{
+		Game_ConfigureDynamicOmniEmitter( worldMuzzleFlash );
+	}
 
 	worldMuzzleFlashHandle = -1;
 }
@@ -6317,6 +6321,7 @@ void idAI::TriggerWeaponEffects( const idVec3& muzzle )
 
 		if( worldMuzzleFlash.lightRadius.x > 0.0f )
 		{
+			worldMuzzleFlash.origin = org;
 			worldMuzzleFlash.axis = axis;
 			worldMuzzleFlash.shaderParms[SHADERPARM_TIMEOFFSET] = -MS2SEC( gameLocal.time );
 			if( worldMuzzleFlashHandle != - 1 )

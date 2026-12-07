@@ -122,7 +122,14 @@ void idEntityFx::Restore( idRestoreGame* savefile )
 		if( hasObject )
 		{
 			savefile->ReadRenderLight( actions[i].renderLight );
-			actions[i].renderLight.volumetricMode = actions[i].renderLight.noShadows ? 1 : 0;	// as Run made it: the save stream holds no fog key
+			if( !Game_ConfigureDynamicOmniEmitter( actions[i].renderLight ) )
+			{
+				if( fxEffect != NULL && i < fxEffect->events.Num() )
+				{
+					actions[i].renderLight.noShadows = fxEffect->events[i].noshadows;
+				}
+				actions[i].renderLight.volumetricMode = actions[i].renderLight.noShadows ? 1 : 0;	// as Run made it: the save stream holds no fog key
+			}
 			actions[i].lightDefHandle = gameRenderWorld->AddLightDef( &actions[i].renderLight );
 		}
 		else
@@ -491,7 +498,7 @@ void idEntityFx::Run( int time )
 						useAction->renderLight.shaderParms[ SHADERPARM_TIMEOFFSET ] = -MS2SEC( time );
 						useAction->renderLight.referenceSound = refSound.referenceSound;
 						useAction->renderLight.pointLight = true;
-						if( fxaction.noshadows )
+						if( !Game_ConfigureDynamicOmniEmitter( useAction->renderLight ) && fxaction.noshadows )
 						{
 							useAction->renderLight.noShadows = true;
 							useAction->renderLight.volumetricMode = 1;		// a light the game makes without shadows lights the froxel fog whole ( renderLight_t::volumetricMode )

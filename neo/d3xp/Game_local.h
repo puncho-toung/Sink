@@ -1422,4 +1422,8 @@ const int	CINEMATIC_SKIP_DELAY	= SEC2MS( 2.0f );
 void GameVerify_Shutdown();
 void GameVerify_MapShutdown(); //puncho - P0: abort an already-started scenario before map teardown
 
+bool Game_ComputeSpotBeamFrame( const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float& outRange, float& outConeH, float& outConeV );
+bool Game_ConfigureDynamicOmniEmitter( renderLight_t& rl, float sizeFraction = 0.22f, bool castShadows = true );
+bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float sizeFraction = 0.20f, float penumbra = 0.50f );
+
 #endif	/* !__GAME_LOCAL_H__ */

@@ -299,6 +299,7 @@ private:
 
 	renderLight_t			worldMuzzleFlash;	// positioned on world weapon bone
 	int						worldMuzzleFlashHandle;
+	idMat3					flashBeamFrame;		// joint-local beam rotation into emitter +X axis
 
 	float					fraccos;
 	float					fraccos2;
