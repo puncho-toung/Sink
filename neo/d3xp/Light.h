@@ -183,6 +183,7 @@ public:
 	{
 		return lightDefHandle;
 	}
+	bool			IsDynamicWelderLight() const;
 	void			SetLightParent( idEntity* lparent )
 	{
 		lightParent = lparent;

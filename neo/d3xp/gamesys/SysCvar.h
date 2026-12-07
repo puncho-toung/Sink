@@ -50,6 +50,7 @@ extern idCVar	g_dynamicBounceVpls;
 extern idCVar	g_bounceVplMax;
 extern idCVar	g_bounceVplMaxShadows;
 extern idCVar	g_bounceVplGain;
+extern idCVar	g_restoreBfgEffects;
 
 extern idCVar	g_disasm;
 extern idCVar	g_debugBounds;

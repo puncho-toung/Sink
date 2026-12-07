@@ -1433,6 +1433,13 @@ void idGameLocal::MapPopulate( const int* slotGenBeforeRestart )	//puncho - iden
 	}
 	// parse the key/value pairs and spawn entities
 	SpawnMapEntities();
+	for( idEntity* ent = spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
+	{
+		if( ent->IsType( idFuncEmitter::Type ) )
+		{
+			static_cast<idFuncEmitter*>( ent )->InitSparkLight();
+		}
+	}
 	program.PrintCapacity();	//puncho - MP-A5 (K42): the script image against its caps at every load, map script included
 
 	// mark location entities in all connected areas
@@ -1981,6 +1988,10 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	for( idEntity* ent = spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
 	{
 		GrowMaxObstacleRadius( ent );
+		if( ent->IsType( idFuncEmitter::Type ) )
+		{
+			static_cast<idFuncEmitter*>( ent )->InitSparkLight();
+		}
 	}
 	//puncho end
 

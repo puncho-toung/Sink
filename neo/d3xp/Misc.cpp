@@ -1971,6 +1971,24 @@ idFuncEmitter::idFuncEmitter
 idFuncEmitter::idFuncEmitter()
 {
 	hidden = false;
+	sparkLightHandle = -1;
+	memset( &sparkLight, 0, sizeof( sparkLight ) );
+	hasSparkLight = false;
+	sparkLightCastShadows = false;
+}
+
+/*
+===============
+idFuncEmitter::~idFuncEmitter
+===============
+*/
+idFuncEmitter::~idFuncEmitter()
+{
+	if( sparkLightHandle != -1 )
+	{
+		gameRenderWorld->FreeLightDef( sparkLightHandle );
+		sparkLightHandle = -1;
+	}
 }
 
 /*
@@ -1994,6 +2012,168 @@ void idFuncEmitter::Spawn()
 
 /*
 ===============
+idFuncEmitter::InitSparkLight
+
+Restores flickering emitter light on short-circuited spark func_emitter entities
+that lack a dedicated flickering map light nearby.
+===============
+*/
+void idFuncEmitter::InitSparkLight()
+{
+	if( sparkLightHandle != -1 )
+	{
+		gameRenderWorld->FreeLightDef( sparkLightHandle );
+		sparkLightHandle = -1;
+	}
+	hasSparkLight = false;
+	sparkLightCastShadows = false;
+
+	if( !g_dynamicEmitterLights.GetBool() )
+	{
+		return;
+	}
+
+	const char* mdl = spawnArgs.GetString( "model", "" );
+	idVec3 color;
+	bool castShadows = true;
+	if( idStr::Icmp( mdl, "sparks_wires.prt" ) == 0 ||
+			idStr::Icmp( mdl, "sparks_wires_b.prt" ) == 0 ||
+			idStr::Icmp( mdl, "sparks.prt" ) == 0 )
+	{
+		color.Set( 1.0f, 0.85f, 0.55f );
+		castShadows = true;
+	}
+	else if( idStr::Icmp( mdl, "electric1.prt" ) == 0 )
+	{
+		color.Set( 0.65f, 0.82f, 1.0f );
+		castShadows = true;
+	}
+	else if( idStr::Icmp( mdl, "commoutside_railarc.prt" ) == 0 )
+	{
+		color.Set( 0.65f, 0.82f, 1.0f );
+		castShadows = false;
+	}
+	else
+	{
+		return;
+	}
+
+	const idVec3& myOrigin = GetPhysics()->GetOrigin();
+	for( idEntity* ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
+	{
+		if( !ent->IsType( idLight::Type ) )
+		{
+			continue;
+		}
+		if( ( ent->GetPhysics()->GetOrigin() - myOrigin ).LengthSqr() > Square( 64.0f ) )
+		{
+			continue;
+		}
+		const char* tex = ent->spawnArgs.GetString( "texture", "" );
+		if( idStr::FindText( tex, "flicker", false ) >= 0 ||
+				idStr::FindText( tex, "roundfire", false ) >= 0 ||
+				idStr::FindText( tex, "blinky", false ) >= 0 ||
+				idStr::FindText( tex, "spark", false ) >= 0 ||
+				idStr::FindText( tex, "broken", false ) >= 0 ||
+				idStr::FindText( tex, "strobe", false ) >= 0 ||
+				idStr::FindText( tex, "sound", false ) >= 0 )
+		{
+			return;
+		}
+	}
+
+	memset( &sparkLight, 0, sizeof( sparkLight ) );
+	sparkLight.origin = myOrigin;
+	sparkLight.axis = GetPhysics()->GetAxis();
+	sparkLight.lightRadius.Set( 128.0f, 128.0f, 128.0f );
+	sparkLight.shader = declManager->FindMaterial( "lights/square_flicker2", false );
+	sparkLight.shaderParms[ SHADERPARM_RED ] = color.x;
+	sparkLight.shaderParms[ SHADERPARM_GREEN ] = color.y;
+	sparkLight.shaderParms[ SHADERPARM_BLUE ] = color.z;
+	sparkLight.shaderParms[ SHADERPARM_TIMESCALE ] = 1.6f;
+	sparkLight.shaderParms[ SHADERPARM_TIMEOFFSET ] = -( float )( entityNumber % 17 ) * 0.37f;
+	sparkLight.pointLight = true;
+	if( !Game_ConfigureDynamicOmniEmitter( sparkLight, 0.22f, castShadows ) )
+	{
+		return;
+	}
+
+	sparkLightCastShadows = castShadows;
+	hasSparkLight = true;
+	if( sparkLightCastShadows )
+	{
+		gameLocal.dynamicBounce.RegisterExtraSource( this );
+	}
+	UpdateSparkLight();
+}
+
+/*
+===============
+idFuncEmitter::UpdateSparkLight
+===============
+*/
+void idFuncEmitter::UpdateSparkLight()
+{
+	const bool wantActive = hasSparkLight && g_dynamicEmitterLights.GetBool() && !hidden && !fl.hidden;
+	if( wantActive )
+	{
+		sparkLight.origin = GetPhysics()->GetOrigin();
+		sparkLight.axis = GetPhysics()->GetAxis();
+		if( sparkLightHandle == -1 )
+		{
+			sparkLightHandle = gameRenderWorld->AddLightDef( &sparkLight );
+		}
+		else
+		{
+			gameRenderWorld->UpdateLightDef( sparkLightHandle, &sparkLight );
+		}
+	}
+	else if( sparkLightHandle != -1 )
+	{
+		gameRenderWorld->FreeLightDef( sparkLightHandle );
+		sparkLightHandle = -1;
+	}
+}
+
+/*
+===============
+idFuncEmitter::Hide
+===============
+*/
+void idFuncEmitter::Hide()
+{
+	idStaticEntity::Hide();
+	UpdateSparkLight();
+}
+
+/*
+===============
+idFuncEmitter::Show
+===============
+*/
+void idFuncEmitter::Show()
+{
+	idStaticEntity::Show();
+	UpdateSparkLight();
+}
+
+/*
+===============
+idFuncEmitter::Think
+===============
+*/
+void idFuncEmitter::Think()
+{
+	idStaticEntity::Think();
+	if( hasSparkLight && GetBindMaster() != NULL && !hidden && !fl.hidden &&
+			( GetPhysics()->GetOrigin() != sparkLight.origin || GetPhysics()->GetAxis() != sparkLight.axis ) )
+	{
+		UpdateSparkLight();
+	}
+}
+
+/*
+===============
 idFuncEmitter::Save
 ===============
 */
@@ -2010,6 +2190,10 @@ idFuncEmitter::Restore
 void idFuncEmitter::Restore( idRestoreGame* savefile )
 {
 	savefile->ReadBool( hidden );
+	sparkLightHandle = -1;
+	memset( &sparkLight, 0, sizeof( sparkLight ) );
+	hasSparkLight = false;
+	sparkLightCastShadows = false;
 }
 
 /*
@@ -2031,6 +2215,7 @@ void idFuncEmitter::Event_Activate( idEntity* activator )
 		hidden = true;
 	}
 	UpdateVisuals();
+	UpdateSparkLight();
 }
 
 /*
@@ -2059,6 +2244,7 @@ void idFuncEmitter::ReadFromSnapshot( const idBitMsg& msg )
 	{
 		UpdateVisuals();
 	}
+	UpdateSparkLight();
 }
 
 /*

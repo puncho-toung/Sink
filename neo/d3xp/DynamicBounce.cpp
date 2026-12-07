@@ -474,6 +474,10 @@ void idDynamicBounceSystem::Clear()
 	{
 		slots[i].lightDefHandle = -1;
 	}
+	if( extraSources.Num() > 0 )
+	{
+		extraSources.Clear();
+	}
 	lastViewTimeMs = -1;
 }
 
@@ -487,13 +491,43 @@ void idDynamicBounceSystem::FreeSlot( bounceSlot_t& slot )
 	slot.lightDefHandle = -1;
 }
 
-void idDynamicBounceSystem::Shutdown()
+void idDynamicBounceSystem::FreeSlots()
 {
 	for( int i = 0; i < MAX_SLOTS; i++ )
 	{
 		FreeSlot( slots[i] );
 	}
 	lastViewTimeMs = -1;
+}
+
+void idDynamicBounceSystem::Shutdown()
+{
+	FreeSlots();
+	if( extraSources.Num() > 0 )
+	{
+		extraSources.Clear();
+	}
+}
+
+void idDynamicBounceSystem::RegisterExtraSource( idEntity* ent )
+{
+	if( ent == NULL || ent->entityNumber < 0 || ent->entityNumber >= MAX_GENTITIES )
+	{
+		return;
+	}
+	const int entNum = ent->entityNumber;
+	const int spawnId = gameLocal.spawnIds[entNum];
+	for( int i = 0; i < extraSources.Num(); i++ )
+	{
+		if( extraSources[i].entNum == entNum && extraSources[i].spawnId == spawnId )
+		{
+			return;
+		}
+	}
+	extraSource_t src;
+	src.entNum = entNum;
+	src.spawnId = spawnId;
+	extraSources.Append( src );
 }
 
 void idDynamicBounceSystem::PushSlotLight( bounceSlot_t& slot )
@@ -574,7 +608,7 @@ void idDynamicBounceSystem::Update( const renderView_t* view, idPlayer* player )
 	const int maxVpls = idMath::ClampInt( 0, MAX_SLOTS, g_bounceVplMax.GetInteger() );
 	if( !g_dynamicEmitterLights.GetBool() || !g_dynamicBounceVpls.GetBool() || maxVpls <= 0 || gameRenderWorld == NULL || view == NULL )
 	{
-		Shutdown();
+		FreeSlots();
 		return;
 	}
 
@@ -664,6 +698,37 @@ void idDynamicBounceSystem::Update( const renderView_t* view, idPlayer* player )
 			for( int i = 0; i < acts.Num() && i < 220; i++ )
 			{
 				TryAddSource( sources, numSources, baseKey | ( uint64 )( 16 + i ), acts[i].renderLight, acts[i].lightDefHandle, ent, false, view, timeSec );
+			}
+		}
+	}
+
+	for( int i = 0; i < extraSources.Num(); i++ )
+	{
+		const int entNum = extraSources[i].entNum;
+		if( entNum < 0 || entNum >= MAX_GENTITIES || gameLocal.spawnIds[entNum] != extraSources[i].spawnId )
+		{
+			continue;
+		}
+		idEntity* ent = gameLocal.entities[entNum];
+		if( ent == NULL )
+		{
+			continue;
+		}
+		const uint64 baseKey = MakeEntitySourceBaseKey( ent );
+		if( ent->IsType( idLight::Type ) )
+		{
+			const idLight* light = static_cast<const idLight*>( ent );
+			if( light->IsDynamicWelderLight() )
+			{
+				TryAddSource( sources, numSources, baseKey | 1ULL, light->GetRenderLight(), light->GetLightDefHandle(), ent, false, view, timeSec );
+			}
+		}
+		else if( ent->IsType( idFuncEmitter::Type ) )
+		{
+			const idFuncEmitter* fe = static_cast<const idFuncEmitter*>( ent );
+			if( fe->HasBounceSparkLight() )
+			{
+				TryAddSource( sources, numSources, baseKey | 1ULL, fe->GetSparkLight(), fe->GetSparkLightDefHandle(), ent, false, view, timeSec );
 			}
 		}
 	}
