@@ -2687,6 +2687,19 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 	// discard anything currently on the list (this triggers SwapBuffers)
 	tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
 
+	// ---- TRACK J ( WP-J30 ): no probe takes run-time bounce: every live light-set atlas given back, the GPU idle first, before the
+	// first capture. The frame the swap above dropped may have held the one give-back of an r_bounceLights 0 set just before ( the
+	// second review of WP-J30, Neon 1 ); the captures make the sets' copies again, without bounce ( no bounce is cast in a bake ) ----
+	if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
+	{
+		deviceManager->GetDevice()->waitForIdle();
+	}
+	{
+		extern void R_LightSetsBakeBegin();
+		R_LightSetsBakeBegin();
+	}
+	// ---- END TRACK J ----
+
 	stageTime = R_BakeStage( bake, BAKE_STAGE_CLOSEOUT, stageTime );	//puncho - concurrency TB0
 
 	tr.takingEnvprobe = true;

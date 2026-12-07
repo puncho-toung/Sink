@@ -36,6 +36,10 @@ If you have questions concerning this license or the applicable additional terms
 idCVar g_testSpawnView( "g_testSpawnView", "", CVAR_GAME, "one-shot testmap origin yaw pitch; not archived" );
 
 idCVar flashlight_batteryDrainTimeMS( "flashlight_batteryDrainTimeMS", "30000", CVAR_INTEGER, "amount of time (in MS) it takes for full battery to drain (-1 == no battery drain)" );
+idCVar g_testFlashlight( "g_testFlashlight", "0", CVAR_GAME | CVAR_BOOL, "test ( TRACK J, WP-J30's gates ): 1 = the player's flashlight is switched on and kept on; not archived" );
+// TRACK J ( WP-J31's gates ): a fight without keys
+idCVar g_testFire( "g_testFire", "0", CVAR_GAME | CVAR_BOOL, "test ( TRACK J, WP-J31's gates ): 1 = the player's attack button is held; not archived" );
+idCVar g_testWeapon( "g_testWeapon", "", CVAR_GAME, "test ( TRACK J, WP-J31's gates ): a weapon def the player holds ( weapon_rocketlauncher ... ) is selected; empty = none; not archived" );
 idCVar flashlight_batteryChargeTimeMS( "flashlight_batteryChargeTimeMS", "3000", CVAR_INTEGER, "amount of time (in MS) it takes to fully recharge battery" );
 idCVar flashlight_minActivatePercent( "flashlight_minActivatePercent", ".25", CVAR_FLOAT, "( 0.0 - 1.0 ) minimum amount of battery (%) needed to turn on flashlight" );
 idCVar flashlight_batteryFlickerPercent( "flashlight_batteryFlickerPercent", ".1", CVAR_FLOAT, "chance of flickering when battery is low" );
@@ -5790,15 +5794,19 @@ void idPlayer::Weapon_Combat()
 	AI_WEAPON_FIRED = false;
 	if( !influenceActive )
 	{
-		if( ( usercmd.buttons & BUTTON_ATTACK ) && !weaponGone )
+		// TRACK J ( WP-J31's gates ): g_testFire holds the button; its release ends the attack as a key's would
+		static bool testFireWas = false;
+		const bool testFire = g_testFire.GetBool() && !common->IsMultiplayer();
+		if( ( ( usercmd.buttons & BUTTON_ATTACK ) || testFire ) && !weaponGone )
 		{
 			FireWeapon();
 		}
-		else if( oldButtons & BUTTON_ATTACK )
+		else if( ( oldButtons & BUTTON_ATTACK ) || testFireWas )
 		{
 			AI_ATTACK_HELD = false;
 			weapon.GetEntity()->EndAttack();
 		}
+		testFireWas = testFire;
 	}
 
 	// update our ammo clip in our inventory
@@ -6081,7 +6089,21 @@ void idPlayer::UpdateFlashlight()
 		ng_classicFlashlight.ClearModified();
 	}
 
-
+	// ---- TRACK J ( WP-J30 ): a test: the flashlight on without a key, as IMPULSE_16 switches it ( the gates' pictures ) ----
+	if( g_testFlashlight.GetBool() && !flashlight.GetEntity()->lightOn && !common->IsMultiplayer() )
+	{
+		FlashlightOn();
+	}
+	// WP-J31's gates: the weapon g_testWeapon names, once the player holds it
+	if( g_testWeapon.GetString()[0] != '\0' && !common->IsMultiplayer() )
+	{
+		const int testSlot = SlotForWeapon( g_testWeapon.GetString() );
+		if( testSlot >= 0 && idealWeapon.Get() != testSlot && ( inventory.weapons & ( 1 << testSlot ) ) != 0 )
+		{
+			SelectWeapon( testSlot, true );
+		}
+	}
+	// ---- END TRACK J ----
 
 	// Don't update the flashlight if dead in MP.
 	// Otherwise you can see a floating flashlight worldmodel near player's skeletons.

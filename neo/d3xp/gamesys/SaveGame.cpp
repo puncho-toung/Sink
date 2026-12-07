@@ -2267,7 +2267,7 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 	renderLight.sunAngle = 0.0f;			// WP-J10: the same ( a point )
 	renderLight.bounceSet = 0;				// WP-J29: the same ( the baked base; idLight::RestoreRenderLight derives its key again )
 	renderLight.bounceId = 0;				// WP-J29: the same ( its identity, derived again with the key )
-	renderLight.bouncePad = 0;
+	renderLight.bounceKind = 0;				// WP-J30: the same ( no bounce until its owner's next update )
 	memset( renderLight.glowPad, 0, sizeof( renderLight.glowPad ) );
 	ReadMat3( renderLight.axis );
 	ReadVec3( renderLight.origin );

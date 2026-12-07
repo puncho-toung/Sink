@@ -338,7 +338,10 @@ typedef struct renderLight_s
 	// each set's lights by it and by their origin, and the run time finds a set's lights by either, so a light keeps its baked
 	// set after its colour, its keys or its name change. Not in the save stream: idLight derives it again on a load
 	int						bounceId;
-	int						bouncePad;			// always 0: the struct stays a multiple of 8 bytes with no gap for the memcmp
+	// TRACK J ( WP-J30 ): WP-J29's pad word: bounce light: the kind of moving light this is ( bounceKind_t, low 8 bits ) and the
+	// entity number + 1 of its owner, which the bounce rays pass ( bits 8 to 23 ); 0 = no bounce. Written by the owner before each
+	// update, not saved. The struct stays a multiple of 8 bytes with no gap for the memcmp
+	int						bounceKind;
 	// ---- END TRACK J ----
 	idVec3					lightRadius;		// xyz radius for point lights
 	idVec3					lightCenter;		// offset the lighting direction for shading and
@@ -463,6 +466,47 @@ typedef struct modelTrace_s
 	const renderEntity_t* 	entity;				// render entity that was hit
 	int						jointNumber;		// md5 joint nearest to the hit triangle
 } modelTrace_t;
+
+// ---- TRACK J ( WP-J30, WP-J31 ): bounce light from moving lights ( renderer/RenderWorld_bounce.cpp ) ----
+// renderLight_t::bounceKind's low 8 bits
+enum bounceKind_t
+{
+	BOUNCE_KIND_NONE = 0,
+	BOUNCE_KIND_FLASHLIGHT,		// the player's flashlight
+	BOUNCE_KIND_PROJECTILE,		// a projectile's light in flight
+	BOUNCE_KIND_EXPLOSION,		// a projectile's explosion light
+	BOUNCE_KIND_FX,				// an fx action's light, not bound to a mover
+	BOUNCE_KIND_MUZZLE,			// a weapon's or a monster's muzzle flash
+	BOUNCE_KIND_COUNT
+};
+
+// a bounceKind word: the kind and the entity the rays pass ( -1: none )
+ID_INLINE int BounceKindWord( int kind, int ownerEntityNum )
+{
+	return ( kind & 0xff ) | ( ( ( ownerEntityNum + 1 ) & 0xffff ) << 8 );
+}
+
+// what the game's bounce trace answers: the hit's place, its surface normal, its material ( NULL: none known ) and, for a hit on
+// an entity's box, the largest area the patch a ray stands for may have there ( 0: no limit, the world ) and the entity's render
+// handle, whose drawn surfaces give the material where the hit's own gives no albedo ( a monster's box answers with the trace
+// model's material; an MD5 model's surfaces are its meshes: the renderer finds them )
+struct bounceTraceHit_t
+{
+	idVec3					point;
+	idVec3					normal;
+	const idMaterial*		material;
+	float					patchLimit;
+	int						entityHandle;	// the hit entity's render entity handle; -1: the world, or none
+	bool					hit;			// something was hit ( the fields above are set only then )
+};
+
+// the game's trace for bounce rays ( registered with idRenderWorld::SetBounceTrace ): numRays rays ( at most
+// BOUNCE_TRACE_MAX_RAYS ), ray i from starts[i] to ends[i], passing the entity skipEntity ( -1 none ); hits[i].hit true: ray i hit
+// something. A light's rays come in one call, so that the game shares the work they have in common. Called by the renderer's
+// front end, serially, after the game's tic
+const int BOUNCE_TRACE_MAX_RAYS = 16;
+typedef void ( *bounceTraceFunc_t )( const idVec3* starts, const idVec3* ends, int numRays, int skipEntity, bounceTraceHit_t* hits );
+// ---- END TRACK J ----
 
 
 static const int NUM_PORTAL_ATTRIBUTES = 3;
@@ -630,6 +674,9 @@ public:
 
 	// Traces vs the world model bsp tree.
 	virtual bool			FastWorldTrace( modelTrace_t& trace, const idVec3& start, const idVec3& end ) const = 0;
+
+	// TRACK J ( WP-J30 ): the trace the front end casts bounce rays with ( the game's collision; NULL: no bounce light )
+	virtual void			SetBounceTrace( bounceTraceFunc_t trace ) = 0;
 
 	//-------------- Demo Control  -----------------
 

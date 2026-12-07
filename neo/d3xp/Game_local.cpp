@@ -1550,6 +1550,65 @@ void idGameLocal::PopulateEnvironmentProbes()
 
 /*
 ===================
+Game_BounceTrace
+
+TRACK J ( WP-J30 ): the trace bounce light's rays take ( renderer/RenderWorld_bounce.cpp ), called by the renderer's front
+end after the tic: idClip::TraceBounce against the world, brush entities and actors' boxes, read-only. A hit on an entity
+answers with a patch limit, the largest face of the entity's bounds ( a monster across the room is not a wall ), and the
+entity's render handle: where the hit's material gives no albedo ( a monster's box answers with the trace model's ), the
+renderer takes the material of the entity's largest drawn surface as it draws it ( an MD5 model's surfaces are its meshes, which the game cannot see: the review of WP-J30, Carbon 5 ), so a
+monster in the beam bounces in its own colour
+===================
+*/
+static void Game_BounceHit( const trace_t& tr, bounceTraceHit_t& hit );
+
+static void Game_BounceTrace( const idVec3* starts, const idVec3* ends, int numRays, int skipEntity, bounceTraceHit_t* hits )
+{
+	trace_t traces[BOUNCE_TRACE_MAX_RAYS];
+	numRays = Min( numRays, BOUNCE_TRACE_MAX_RAYS );
+	const idEntity* pass = ( skipEntity >= 0 && skipEntity < MAX_GENTITIES ) ? gameLocal.entities[skipEntity] : NULL;
+	// a corpse ( a ragdoll's bodies: CONTENTS_CORPSE ) too: a dead monster still lit sends its bounce, as a living one does ( the
+	// second review of WP-J30, Qwen D 3 )
+	gameLocal.clip.TraceBounce( traces, starts, ends, numRays, MASK_SOLID | CONTENTS_OPAQUE | CONTENTS_BODY | CONTENTS_CORPSE, pass );
+	for( int r = 0; r < numRays; r++ )
+	{
+		hits[r].hit = traces[r].fraction < 1.0f;
+		if( hits[r].hit )
+		{
+			Game_BounceHit( traces[r], hits[r] );
+		}
+	}
+}
+
+// a ray's hit: its place, normal and material, and on an entity the patch limit and its render handle ( RenderWorld_bounce.cpp
+// finds the material the entity is drawn with where the hit's own gives no albedo )
+static void Game_BounceHit( const trace_t& tr, bounceTraceHit_t& hit )
+{
+	hit.point = tr.endpos;
+	hit.normal = tr.c.normal;
+	hit.material = tr.c.material;
+	hit.patchLimit = 0.0f;
+	hit.entityHandle = -1;
+	if( tr.c.entityNum == ENTITYNUM_WORLD || tr.c.entityNum < 0 || tr.c.entityNum >= MAX_GENTITIES )
+	{
+		return;
+	}
+	idEntity* ent = gameLocal.entities[tr.c.entityNum];
+	if( ent == NULL )
+	{
+		return;
+	}
+	const idBounds& box = ent->GetPhysics()->GetAbsBounds();
+	const idVec3 size = box[1] - box[0];
+	hit.patchLimit = Max( size.x * size.y, Max( size.y * size.z, size.x * size.z ) );
+	// an entity stays an entity ( a patch limit of 0 is the world's ): a cleared or flat box takes a unit square, never an infinity
+	// ( the third review of WP-J30, Neon 10 )
+	hit.patchLimit = ( hit.patchLimit >= 1.0f && hit.patchLimit < 1e12f ) ? hit.patchLimit : 1.0f;
+	hit.entityHandle = ent->GetModelDefHandle();		// a monster's box answers with the trace model's material, which draws nothing
+}
+
+/*
+===================
 idGameLocal::InitFromNewMap
 ===================
 */
@@ -1577,6 +1636,7 @@ void idGameLocal::InitFromNewMap( const char* mapName, idRenderWorld* renderWorl
 
 	gameRenderWorld = renderWorld;
 	gameSoundWorld = soundWorld;
+	gameRenderWorld->SetBounceTrace( Game_BounceTrace );		// TRACK J ( WP-J30 )
 
 	if( common->IsMultiplayer() )
 	{
@@ -1664,6 +1724,7 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 
 	gameRenderWorld = renderWorld;
 	gameSoundWorld = soundWorld;
+	gameRenderWorld->SetBounceTrace( Game_BounceTrace );		// TRACK J ( WP-J30 )
 
 	SetScriptFPS( com_engineHz_latched );
 
@@ -2181,6 +2242,10 @@ void idGameLocal::MapShutdown()
 
 	mapFileName.Clear();
 
+	if( gameRenderWorld != NULL )
+	{
+		gameRenderWorld->SetBounceTrace( NULL );		// TRACK J ( WP-J30 ): no clip world to trace
+	}
 	gameRenderWorld = NULL;
 	gameSoundWorld = NULL;
 

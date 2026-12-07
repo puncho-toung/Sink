@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "RenderCommon.h"
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
+#include "RenderWorld_bounce.h"		// TRACK J ( WP-J30 )
 
 // TRACK J ( WP-J17 ): the projection's centre offsets ( GLMatrix.cpp ), for the cascades' split radius ( R_SetupSplitFrustums )
 extern idCVar r_centerX;
@@ -1257,10 +1258,6 @@ void R_RenderView( viewDef_t* parms )
 	const uint64 findViewStart = Sys_Microseconds();
 	static_cast<idRenderWorldLocal*>( parms->renderWorld )->FindViewLightsAndEntities();
 	tr.pc.usFindView += Sys_Microseconds() - findViewStart;
-	// ---- TRACK J ( WP-J29 ): the light sets' weights for the areas this view sees, taken after its flood ( a subview's flood
-	// changes the screen rects ); sent just before its own draw command, after its subviews' ( review 9 ) ----
-	const lightSetsCommand_t* lightSetsCmd = R_LightSetsUpdateView( tr.viewDef );
-	// ---- END TRACK J ----
 	if( r_showOpenStats.GetBool() )
 	{
 		for( const viewEntity_t* entity = tr.viewDef->viewEntitys; entity != NULL; entity = entity->next )
@@ -1276,6 +1273,13 @@ void R_RenderView( viewDef_t* parms )
 
 	// wait for any shadow volume jobs from the previous frame to finish
 	tr.frontEndJobList->Wait();
+
+	// ---- TRACK J ( WP-J29, WP-J30 ): the light sets' weights for the areas this view sees, taken after its flood ( a subview's flood
+	// changes the screen rects ) and after the previous frame's shadow jobs ( WP-J30: the main view casts its bounce rays here,
+	// serially: no front-end job runs and the game's tic is over, the game's trace reads its clip world ); sent just before its own
+	// draw command, after its subviews' ( review 9 ) ----
+	const lightSetsCommand_t* lightSetsCmd = R_LightSetsUpdateView( tr.viewDef );
+	// ---- END TRACK J ----
 
 	// RB: render worldspawn geometry to the software culling buffer
 	R_FillMaskedOcclusionBufferWithModels( tr.viewDef );

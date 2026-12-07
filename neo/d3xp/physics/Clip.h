@@ -342,6 +342,9 @@ public:
 										int contentMask, const idEntity* passEntity );
 	bool					TraceBounds( trace_t& results, const idVec3& start, const idVec3& end, const idBounds& bounds,
 										 int contentMask, const idEntity* passEntity );
+	// TRACK J ( WP-J30 ): a point trace for bounce light, read-only: no render-model trace, no counts, no clip model's id written
+	// numRays ( at most BOUNCE_TRACE_MAX_RAYS ) rays at once, results[i] for ray i: the clip models are gathered once for them all
+	void					TraceBounce( trace_t* results, const idVec3* starts, const idVec3* ends, int numRays, int contentMask, const idEntity* passEntity );
 
 	// clip versus a specific model
 	void					TranslationModel( trace_t& results, const idVec3& start, const idVec3& end,
@@ -366,7 +369,8 @@ public:
 
 	// get entities/clip models within or touching the given bounds
 	int						EntitiesTouchingBounds( const idBounds& bounds, int contentMask, idEntity** entityList, int maxCount ) const;
-	int						ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const;
+	// TRACK J ( WP-J30 ): counted false: none of the gather counts or the query time ( idClip::TraceBounce )
+	int						ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount, bool counted = true ) const;
 
 	const idBounds& 		GetWorldBounds() const;
 	idClipModel* 			DefaultClipModel();
@@ -412,7 +416,7 @@ private:
 	struct clipSector_s* 	CreateClipSectors_r( const int depth, const idBounds& bounds, idVec3& maxSector );
 	void					ClipModelsTouchingBounds_r( const struct clipSector_s* node, struct listParms_s& parms ) const;
 	const idTraceModel* 	TraceModelForClipModel( const idClipModel* mdl ) const;
-	int						GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList ) const;	//puncho - ai-avoidance (WP-A3): mdl is the moving model, its group skips candidates
+	int						GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList, bool counted = true ) const;	//puncho - ai-avoidance (WP-A3): mdl is the moving model, its group skips candidates
 	void					TraceRenderModel( trace_t& trace, const idVec3& start, const idVec3& end, const float radius, const idMat3& axis, idClipModel* touch ) const;
 };
 

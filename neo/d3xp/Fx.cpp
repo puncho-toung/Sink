@@ -31,6 +31,21 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 
+// ---- TRACK J ( WP-J31 ): bounce light: an fx light's kind word; none when the fx is bound, at any depth, to a mover ( the owner's
+// row 359: a light on a mover gets no bounce points ), the rays passing the fx ----
+static int Fx_BounceKindWord( const idEntity* fx )
+{
+	for( const idEntity* master = fx->GetBindMaster(); master != NULL; master = master->GetBindMaster() )
+	{
+		if( master->IsType( idMover::Type ) || master->IsType( idMover_Binary::Type ) || master->IsType( idMover_Periodic::Type ) )
+		{
+			return 0;
+		}
+	}
+	return BounceKindWord( BOUNCE_KIND_FX, fx->entityNumber );
+}
+// ---- END TRACK J ----
+
 /*
 ===============================================================================
 
@@ -123,6 +138,7 @@ void idEntityFx::Restore( idRestoreGame* savefile )
 		{
 			savefile->ReadRenderLight( actions[i].renderLight );
 			actions[i].renderLight.volumetricMode = actions[i].renderLight.noShadows ? 1 : 0;	// as Run made it: the save stream holds no fog key
+			actions[i].renderLight.bounceKind = Fx_BounceKindWord( this );		// TRACK J ( WP-J31 ): as Run made it
 			actions[i].lightDefHandle = gameRenderWorld->AddLightDef( &actions[i].renderLight );
 		}
 		else
@@ -491,6 +507,7 @@ void idEntityFx::Run( int time )
 						useAction->renderLight.shaderParms[ SHADERPARM_TIMEOFFSET ] = -MS2SEC( time );
 						useAction->renderLight.referenceSound = refSound.referenceSound;
 						useAction->renderLight.pointLight = true;
+						useAction->renderLight.bounceKind = Fx_BounceKindWord( this );		// TRACK J ( WP-J31 )
 						if( fxaction.noshadows )
 						{
 							useAction->renderLight.noShadows = true;
@@ -508,6 +525,17 @@ void idEntityFx::Run( int time )
 								laction2.renderEntity.noShadow = true;
 							}
 						}
+					}
+				}
+				else if( fxaction.type == FX_LIGHT )
+				{
+					// TRACK J ( WP-J31 ): the kind again: a save restores the fx before the entities it is bound through may be bound, and a
+					// bind can come after the light ( the review of WP-J30: Neon 12, Carbon 10 )
+					const int kind = Fx_BounceKindWord( this );
+					if( useAction->renderLight.bounceKind != kind )
+					{
+						useAction->renderLight.bounceKind = kind;
+						gameRenderWorld->UpdateLightDef( useAction->lightDefHandle, &useAction->renderLight );
 					}
 				}
 				ApplyFade( fxaction, *useAction, time, actualStart );

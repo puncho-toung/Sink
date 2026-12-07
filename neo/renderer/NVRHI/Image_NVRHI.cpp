@@ -158,6 +158,14 @@ idImage::~idImage()
 
 	// SRS - if image found in deferred load list, remove it now to avoid problems later
 	DeferredPurgeImage();
+
+	// TRACK J ( WP-J30 ): bounce light's copy, kept across purges; an image is deleted only where no material uses it, so no cast
+	// reads it now
+	const imageBounceCopy_t* copy = bounceCopy.exchange( NULL, std::memory_order_acq_rel );
+	if( copy != NULL )
+	{
+		Mem_Free( ( void* )copy );
+	}
 }
 
 /*
