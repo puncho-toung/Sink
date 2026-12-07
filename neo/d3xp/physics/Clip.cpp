@@ -1078,9 +1078,9 @@ void idClip::ClipModelsTouchingBounds_r( const struct clipSector_s* node, listPa
 idClip::ClipModelsTouchingBounds
 ================
 */
-int idClip::ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount, bool counted ) const
+int idClip::ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const
 {
-	const uint64 queryStart = counted ? BeginQuery() : 0;		// TRACK J ( WP-J30 ): TraceBounce counts nothing
+	const uint64 queryStart = BeginQuery();
 	listParms_t parms;
 
 	if(	bounds[0][0] > bounds[1][0] ||
@@ -1089,10 +1089,7 @@ int idClip::ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, i
 	{
 		// we should not go through the tree for degenerate or backwards bounds
 		assert( false );
-		if( counted )
-		{
-			EndQuery( queryStart );
-		}
+		EndQuery( queryStart );
 		return 0;
 	}
 
@@ -1122,11 +1119,6 @@ int idClip::ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, i
 		gameLocal.Printf( "touchCount wrapped: %d clip models cleared in %d us\n", cleared, ( int )( Sys_Microseconds() - start ) );
 	}
 	ClipModelsTouchingBounds_r( clipSectors, parms );
-
-	if( !counted )
-	{
-		return parms.count;		// TRACK J ( WP-J30 )
-	}
 
 	//puncho start - ai-harness: one gather per sector walk, its candidates by count
 	numGathers++;
@@ -1193,13 +1185,13 @@ idClip::GetTraceClipModels
                             friendly minions out of each other's sweeps, plans/ai-avoidance/00-PLAN.md §3.2 )
 ====================
 */
-int idClip::GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList, bool counted ) const
+int idClip::GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList ) const
 {
 	int i, num;
 	idClipModel*	cm;
 	idEntity* passOwner;
 
-	num = ClipModelsTouchingBounds( bounds, contentMask, clipModelList, MAX_GENTITIES, counted );
+	num = ClipModelsTouchingBounds( bounds, contentMask, clipModelList, MAX_GENTITIES );
 
 	//puncho start - ai-avoidance (WP-A3): one compare per candidate, before the pass entity tests; point traces pass
 	// mdl NULL and are not touched. Counted for the think-loop census
@@ -1557,167 +1549,6 @@ bool idClip::Translation( trace_t& results, const idVec3& start, const idVec3& e
 
 	EndQuery( queryStart );
 	return ( results.fraction < 1.0f );
-}
-
-/*
-============
-idClip::TraceBounce
-
-TRACK J ( WP-J30 ): the point traces a light's bounce rays take ( the renderer's front end, through the function the game
-registers in Game_local.cpp, after the tic ), all the rays of a light in one call: each ray against the world, then the clip
-models the segment's bounds touch, as TracePoint goes, but read-only. The clip models are gathered once, for the box of all the
-rays up to their world hits; a ray takes from that list the models ClipModelsTouchingBounds would give it ( the same box test ),
-and when two or more are left it gathers its own list as before, for their order ( of two equal hits the first listed wins ).
-So each ray traces the models it traced before, in the same order where the order can matter. A clip model of a render model is passed ( TraceRenderModel skins an actor's mesh on the CPU for each ray and
-writes the clip model's id ), and no statistic is counted ( the tic's are closed when the front end runs ). Not read-only: the
-gather's touch counts and the collision model's check counts are written as any trace writes them, so it runs only where nothing
-else traces, serially after the tic ( the review of WP-J30, Neon 13 ). A clip model whose box the ray's line ahead of its start
-does not cross is not traced: it cannot be hit ( the same hits, fewer traces )
-============
-*/
-// the half-line start + f x dir, f >= 0, meets the box grown by a unit ( a slab test ). A point trace hits a polygon only where
-// the line crosses it ( idCollisionModelManagerLocal::TranslatePointThroughPolygon: the Pluecker test of the line against the
-// polygon's edges ) at or ahead of the stop point, which may lie past the segment's end by the clip epsilon over the cosine;
-// the polygon lies in the clip model's box, which Link grew by vec3_boxEpsilon. So a model whose grown box the half-line
-// misses has nothing the trace could hit
-static bool BounceRayMeetsBox( const idVec3& start, const idVec3& dir, const idBounds& box )
-{
-	float lo = 0.0f;
-	float hi = idMath::INFINITUM;
-	for( int k = 0; k < 3; k++ )
-	{
-		const float b0 = box[0][k] - 1.0f;
-		const float b1 = box[1][k] + 1.0f;
-		if( idMath::Fabs( dir[k] ) < 1e-20f )
-		{
-			// parallel to the slab ( below this the line moves under 1e-14 units across it for every crossing a trace can report )
-			if( start[k] < b0 || start[k] > b1 )
-			{
-				return false;
-			}
-			continue;
-		}
-		const float inv = 1.0f / dir[k];
-		float t0 = ( b0 - start[k] ) * inv;
-		float t1 = ( b1 - start[k] ) * inv;
-		if( t0 > t1 )
-		{
-			SwapValues( t0, t1 );
-		}
-		lo = Max( lo, t0 );
-		hi = Min( hi, t1 );
-		if( lo > hi )
-		{
-			return false;
-		}
-	}
-	return true;
-}
-
-// TRACK J ( the third review of WP-J30, Neon 5 ): a model the bounce trace's mask takes only as a corpse counts while it is a dead
-// actor's body drawn whole: not a nonsolid moveable ( CONTENTS_CORPSE too ), a gibbed body, a hidden one or one burning away
-static bool BounceCorpseCounts( idEntity* ent )
-{
-	if( ent == NULL || !ent->IsType( idActor::Type ) || ent->IsHidden() || static_cast<idActor*>( ent )->IsGibbed() )
-	{
-		return false;
-	}
-	const renderEntity_t* re = ent->GetRenderEntity();
-	return re == NULL || !( re->shaderParms[ SHADERPARM_TIME_OF_DEATH ] > 0.0f );
-}
-
-void idClip::TraceBounce( trace_t* resultList, const idVec3* starts, const idVec3* ends, int numRays, int contentMask, const idEntity* passEntity )
-{
-	assert( numRays <= BOUNCE_TRACE_MAX_RAYS );
-	numRays = Min( numRays, BOUNCE_TRACE_MAX_RAYS );
-	// each ray against the world, and the box of each ray up to its world hit
-	idBounds rayBounds[BOUNCE_TRACE_MAX_RAYS];
-	idBounds allRays;
-	allRays.Clear();
-	for( int r = 0; r < numRays; r++ )
-	{
-		trace_t& results = resultList[r];
-		collisionModelManager->Translation( &results, starts[r], ends[r], NULL, mat3_identity, contentMask, 0, vec3_origin, mat3_default );
-		results.c.entityNum = ( results.fraction != 1.0f ) ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
-		if( results.fraction != 0.0f )
-		{
-			rayBounds[r].FromPointTranslation( starts[r], results.endpos - starts[r] );
-			allRays.AddBounds( rayBounds[r] );
-		}
-	}
-	if( allRays.IsCleared() )
-	{
-		return;
-	}
-	idScratchScope scratch( "idClip::TraceBounce" );
-	idClipModel** shared = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	const int numShared = GetTraceClipModels( allRays, contentMask, passEntity, NULL, shared, false );
-	scratch.Trim( shared, numShared );
-	for( int r = 0; r < numRays; r++ )
-	{
-		trace_t& results = resultList[r];
-		if( results.fraction == 0.0f )
-		{
-			continue;
-		}
-		const idVec3& start = starts[r];
-		const idVec3& end = ends[r];
-		// the shared models whose box meets this ray's, as ClipModelsTouchingBounds_r tests a box against its bounds grown by
-		// vec3_boxEpsilon; at most one is kept, two mean the ray's own gather
-		const idVec3 lo = rayBounds[r][0] - vec3_boxEpsilon;
-		const idVec3 hi = rayBounds[r][1] + vec3_boxEpsilon;
-		idClipModel* own = NULL;
-		int numOwn = 0;
-		for( int i = 0; i < numShared && numOwn < 2; i++ )
-		{
-			const idClipModel* check = shared[i];
-			if( check == NULL || check->absBounds[0][0] > hi[0] || check->absBounds[1][0] < lo[0] || check->absBounds[0][1] > hi[1] ||
-					check->absBounds[1][1] < lo[1] || check->absBounds[0][2] > hi[2] || check->absBounds[1][2] < lo[2] )
-			{
-				continue;
-			}
-			own = shared[i];
-			numOwn++;
-		}
-		idScratchScope rayScratch( "idClip::TraceBounce ray" );
-		idClipModel** clipModelList = &own;
-		int num = numOwn;
-		if( numOwn > 1 || numShared >= MAX_GENTITIES )		// a full shared list may have dropped models: the ray's own gather
-		{
-			clipModelList = rayScratch.Alloc< idClipModel* >( MAX_GENTITIES );
-			num = GetTraceClipModels( rayBounds[r], contentMask, passEntity, NULL, clipModelList, false );
-			rayScratch.Trim( clipModelList, num );
-		}
-		trace_t trace;
-		const idVec3 dir = end - start;
-		for( int i = 0; i < num; i++ )
-		{
-			idClipModel* touch = clipModelList[i];
-			if( touch == NULL || touch->renderModelHandle != -1 )
-			{
-				continue;
-			}
-			if( ( touch->GetContents() & contentMask & ~CONTENTS_CORPSE ) == 0 && !BounceCorpseCounts( touch->GetEntity() ) )
-			{
-				continue;		// taken only as a corpse, and not a dead actor's body drawn whole
-			}
-			if( !BounceRayMeetsBox( start, dir, touch->GetAbsBounds() ) )
-			{
-				continue;		// off the ray's line: nothing in it can be hit
-			}
-			collisionModelManager->Translation( &trace, start, end, NULL, mat3_identity, contentMask, touch->Handle(), touch->origin, touch->axis );
-			if( trace.fraction < results.fraction )
-			{
-				results = trace;
-				results.c.entityNum = touch->entity->entityNumber;
-				results.c.id = touch->id;
-				if( results.fraction == 0.0f )
-				{
-					break;
-				}
-			}
-		}
-	}
 }
 
 /*

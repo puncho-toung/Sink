@@ -579,9 +579,6 @@ void idWeapon::Restore( idRestoreGame* savefile )
 
 	savefile->ReadRenderHandle( muzzleFlashHandle, "idWeapon::muzzleFlashHandle" );	//puncho - saves (P1-m10b)
 	savefile->ReadRenderLight( muzzleFlash );
-	// TRACK J ( WP-J30 ): bounce light's kind is not saved; a projected light is a flashlight's beam whatever isPlayerFlashlight
-	// says yet ( idPlayer::Restore sets it later when the player comes after its weapon: the review of WP-J30, Carbon 10 )
-	muzzleFlash.bounceKind = ( owner != NULL ) ? BounceKindWord( ( isPlayerFlashlight || !muzzleFlash.pointLight ) ? BOUNCE_KIND_FLASHLIGHT : BOUNCE_KIND_MUZZLE, owner->entityNumber ) : 0;
 	if( muzzleFlashHandle >= 0 )
 	{
 		muzzleFlashHandle = gameRenderWorld->AddLightDef( &muzzleFlash );
@@ -589,7 +586,6 @@ void idWeapon::Restore( idRestoreGame* savefile )
 
 	savefile->ReadRenderHandle( worldMuzzleFlashHandle, "idWeapon::worldMuzzleFlashHandle" );	//puncho - saves (P1-m10b)
 	savefile->ReadRenderLight( worldMuzzleFlash );
-	worldMuzzleFlash.bounceKind = muzzleFlash.bounceKind;		// TRACK J ( WP-J30 )
 	if( worldMuzzleFlashHandle >= 0 )
 	{
 		worldMuzzleFlashHandle = gameRenderWorld->AddLightDef( &worldMuzzleFlash );
@@ -1566,12 +1562,6 @@ void idWeapon::UpdateFlashPosition()
 
 	// put the world muzzle flash on the end of the joint, no matter what
 	GetGlobalJointTransform( false, flashJointWorld, worldMuzzleFlash.origin, worldMuzzleFlash.axis );
-
-	// TRACK J ( WP-J30, WP-J31 ): bounce light; both lights, never in one view ( allowLightInViewID / suppressLightInViewID ),
-	// so a camera or third-person view takes the world one; the rays pass the owner. A projected light is a flashlight's beam: the
-	// classic flashlight ( ng_classicFlashlight ) is a weapon of its own, not isPlayerFlashlight ( the review of WP-J30, Neon 11 )
-	muzzleFlash.bounceKind = BounceKindWord( ( isPlayerFlashlight || !muzzleFlash.pointLight ) ? BOUNCE_KIND_FLASHLIGHT : BOUNCE_KIND_MUZZLE, owner->entityNumber );
-	worldMuzzleFlash.bounceKind = muzzleFlash.bounceKind;
 }
 
 /*

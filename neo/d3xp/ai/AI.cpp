@@ -1122,7 +1122,6 @@ void idAI::InitMuzzleFlash()
 	worldMuzzleFlash.lightRadius[0] = flashRadius;
 	worldMuzzleFlash.lightRadius[1]	= flashRadius;
 	worldMuzzleFlash.lightRadius[2]	= flashRadius;
-	worldMuzzleFlash.bounceKind = BounceKindWord( BOUNCE_KIND_MUZZLE, entityNumber );		// TRACK J ( WP-J31 ): bounce light, passing the monster
 
 	worldMuzzleFlashHandle = -1;
 }

@@ -150,10 +150,7 @@ struct lightSetsJob_t
 	const idVec4*		weights;		// frame memory, one a set of the area ( its sets' order )
 	bool				baked;			// every weight is 0 and r_lightSetsZeroBaked: the area may draw its baked atlas ( R_LightSetsExecute decides )
 	bool				varies;			// a set of the area moves on its own: at weight 0 a half-form copy stays drawn ( it is not the baked atlas )
-	int					bounceIndex;	// TRACK J ( WP-J30 ): the area's entry in the command's bounce frame; -1 none
 };
-
-struct bounceFrame_t;		// TRACK J ( WP-J30 ): RenderWorld_bounce.h
 
 struct lightSetsCommand_t
 {
@@ -168,18 +165,7 @@ struct lightSetsCommand_t
 	int					numJobs;
 	lightSetsJob_t*		jobs;
 	byte*				marks;			// the front end's: one byte an area, 1 = it has its job ( review Opus 6: no walk of the jobs ); NULL on the back end
-	// ---- TRACK J ( WP-J30, WP-J31 ): bounce light from moving lights in the same live atlases ----
-	bool				setsLive;		// the sets' word ( r_lightSets, a bake's rule ); live = setsLive || bounceLive
-	bool				bounceLive;		// the bounce wanted ( r_bounceLights, the grid, no bake ); false: the back end gives back what holds bounce
-	const bounceFrame_t*	bounce;		// this frame's points, once the frame's main view has cast them; NULL: this command writes no bounce
-	int					maxJobs;		// the jobs' room
-	int					frame;			// tr.frameCount when the front end made it ( the back end reads no tr.frameCount )
-	// ---- END TRACK J ----
 };
-
-// TRACK J ( WP-J30 ): the world's light sets record and every area's live image objects, sets or none ( a bounce lights any area
-// with a grid ): after the grid loads and after a bake's sets are installed; no frame in flight
-void		R_LightSetsEnsureWorld( idRenderWorldLocal* world );
 
 // in R_RenderView right after the area flood: the weights of the sets that reach an area this view sees ( frame memory );
 // NULL: the world has no sets. R_LightSetsEmit sends it just before the view's own draw command

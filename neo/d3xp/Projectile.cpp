@@ -214,7 +214,6 @@ void idProjectile::Restore( idRestoreGame* savefile )
 
 	if( lightDefHandle >= 0 )
 	{
-		renderLight.bounceKind = BounceKindWord( ( lightEndTime > 0 ) ? BOUNCE_KIND_EXPLOSION : BOUNCE_KIND_PROJECTILE, entityNumber );	// TRACK J ( WP-J31 ): not saved
 		lightDefHandle = gameRenderWorld->AddLightDef( &renderLight );
 	}
 }
@@ -595,9 +594,6 @@ void idProjectile::AddParticlesAndLight()
 	{
 		renderLight.origin = GetPhysics()->GetOrigin() + GetPhysics()->GetAxis() * lightOffset;
 		renderLight.axis = GetPhysics()->GetAxis();
-		// TRACK J ( WP-J31 ): bounce light: the flight light, or after Explode ( which sets lightEndTime ) the explosion's; the rays
-		// pass the projectile
-		renderLight.bounceKind = BounceKindWord( ( lightEndTime > 0 ) ? BOUNCE_KIND_EXPLOSION : BOUNCE_KIND_PROJECTILE, entityNumber );
 		if( ( lightDefHandle != -1 ) )
 		{
 			if( lightEndTime > 0 && gameLocal.time <= lightEndTime )

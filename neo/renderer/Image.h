@@ -298,8 +298,6 @@ extern idCVar image_normalVariance;		// NormalVariance.cpp, the engine's only: r
 
 #define	MAX_IMAGE_NAME	256
 
-struct imageBounceCopy_t;		// TRACK J ( WP-J30 ): bounce light's CPU copy of an image ( Image_load.cpp )
-
 class idImage
 {
 	friend class Framebuffer;
@@ -417,21 +415,6 @@ public:
 	{
 		return usage;
 	}
-
-	// ---- TRACK J ( WP-J30 ): bounce light's CPU copy, kept at upload ( Image_load.cpp ); the front end reads it ----
-	// the mean of the texels as the shaders sample them ( the format's component mapping, a YCoCg level decoded ), raw, no
-	// gamma change; false: not known ( not uploaded yet, or a format the CPU does not decode: BC6H, BC7, normal maps, floats )
-	bool		GetBounceAverage( idVec3& mean ) const;
-	// the same texels' mean after each one's sRGB to linear: a diffuse map's albedo as the interaction shaders read it
-	bool		GetBounceAverageLinear( idVec3& mean ) const;
-	// a light's image ( usages TD_DEFAULT, TD_LIGHT, TD_LOOKUP_TABLE_* ) sampled at ( s, t ) from its copy of at most 16 x 16
-	// texels, bilinear, clamped to its edge texels; false: no copy ( rgb left as it was )
-	bool		SampleBounceThumb( float s, float t, idVec3& rgb ) const;
-	// the upload's hook: one level's bytes in the image's own format
-	void		BounceKeepLevel( const byte* pic, int width, int height );
-	// the front end, at a point where no bounce cast runs: frees the copies later uploads replaced
-	static void	FreeRetiredBounceCopies();
-	// ---- END TRACK J ----
 
 	// ---- TRACK J ( WP-J12 ) ----
 	// its base was uploaded on the backend's first bind, which never bakes: the next level load, or reloadImages, makes
@@ -582,13 +565,6 @@ private:
 	bool				normalVariancePackOwed = false;		// review fix F2: converted plain where packing may not write
 	bool				normalVariancePackFailed = false;	// review fix F4: a pack in place failed this session
 	bool				reloadAtLevelLoad = false;		// purged by BeginLevelLoad for a setting, loaded again by LoadLevelImages
-	// ---- END TRACK J ----
-	// ---- TRACK J ( WP-J30 ): bounce light's CPU copy ( Image_load.cpp ). Made whole by an upload ( the main thread, or the back
-	// end's SetCurrentImage while the front end runs on the game thread ), published by one release store and never written after:
-	// an upload of a known image publishes a new copy and retires the old one, which the front end frees between its casts
-	// ( FreeRetiredBounceCopies ), so no reader ever sees a copy being written ( the review of WP-J30: Neon 1, Carbon 1 ). A purge
-	// keeps it: the image's texels at its last upload. Freed with the image ----
-	std::atomic<const imageBounceCopy_t*>	bounceCopy { NULL };
 	// ---- END TRACK J ----
 	bool				defaulted;				// true if the default image was generated because a file couldn't be loaded
 	ID_TIME_T			sourceFileTime;			// the most recent of all images used in creation, for reloadImages command

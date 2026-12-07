@@ -636,7 +636,6 @@ void idRenderWorldLocal::SetupLightGrid()
 	{
 		LoadLightGridImages();
 		R_LightSetsLoadTerms( this );		// TRACK J ( WP-J29 )
-		R_LightSetsEnsureWorld( this );		// TRACK J ( WP-J30 ): every area's live image objects, sets or none ( a bounce lights any )
 	}
 	else
 	{
@@ -3544,20 +3543,6 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	// ---- TRACK J ( WP-J28 ) ----
 	bake->bounceGain = bounceGain;
 	bake->lightGridCapture = true;
-	// ---- END TRACK J ----
-	// ---- TRACK J ( WP-J30, the third review, Neon 2 ): before any grid is set up again in place, the game thread done, the pending frame
-	// dropped ( its light sets command was made against the grids as they are now ), the GPU idle and every live light-set atlas given
-	// back, as bakeEnvironmentProbes does: a progress bar's screen update ran that frame's command against grids already changed ----
-	commonLocal.WaitGameThread();
-	tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
-	if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
-	{
-		deviceManager->GetDevice()->waitForIdle();
-	}
-	{
-		extern void R_LightSetsBakeBegin();
-		R_LightSetsBakeBegin();
-	}
 	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J7 ) ----
 	// the owner's choice: -harmonics keeps today's SH tile; the default makes the tile straight from the faces
