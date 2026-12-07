@@ -36,8 +36,187 @@ If you have questions concerning this license or the applicable additional terms
 #include "../framework/Common_local.h"
 #include "RenderCommon.h"
 #include "NormalVariance.h"		// TRACK J ( WP-J12 )
+#include "DXT/DXTCodec.h"
 #include "../framework/Prefetch.h"	// TRACK J ( WP-J12c ), fix check 2: prefetchServing
 #include <atomic>
+
+static const int BOUNCE_DECODE_MAX_TEXELS = 256 * 256;
+
+static bool R_BounceMakeSrgbTable( float* table )
+{
+	for( int i = 0; i <= 1024; i++ )
+	{
+		const float v = i / 1024.0f;
+		table[i] = ( v <= 0.04045f ) ? v * ( 1.0f / 12.92f ) : idMath::Pow( ( v + 0.055f ) * ( 1.0f / 1.055f ), 2.4f );
+	}
+	return true;
+}
+
+static float R_BounceSrgbToLinear( float c )
+{
+	static float table[1025];
+	static const bool made = R_BounceMakeSrgbTable( table );
+	( void )made;
+	const float x = ( c > 0.0f ) ? ( ( c < 1.0f ) ? c * 1024.0f : 1024.0f ) : 0.0f;
+	const int i = idMath::ClampInt( 0, 1023, idMath::Ftoi( x ) );
+	const float f = x - i;
+	return table[i] * ( 1.0f - f ) + table[i + 1] * f;
+}
+
+static bool R_BounceDecodeLevel( const byte* pic, int width, int height, textureFormat_t format, textureColor_t colorFormat, float* out )
+{
+	const int n = width * height;
+	if( colorFormat == CFM_GREEN_ALPHA )
+	{
+		for( int i = 0; i < n * 3; i++ )
+		{
+			out[i] = 1.0f;
+		}
+		return true;
+	}
+	switch( format )
+	{
+		case FMT_RGBA8:
+			for( int i = 0; i < n; i++ )
+			{
+				out[i * 3 + 0] = pic[i * 4 + 0] * ( 1.0f / 255.0f );
+				out[i * 3 + 1] = pic[i * 4 + 1] * ( 1.0f / 255.0f );
+				out[i * 3 + 2] = pic[i * 4 + 2] * ( 1.0f / 255.0f );
+			}
+			return true;
+		case FMT_RGB565:
+			for( int i = 0; i < n; i++ )
+			{
+				const int v = ( pic[i * 2 + 0] << 8 ) | pic[i * 2 + 1];
+				out[i * 3 + 0] = ( ( v >> 11 ) & 31 ) * ( 1.0f / 31.0f );
+				out[i * 3 + 1] = ( ( v >> 5 ) & 63 ) * ( 1.0f / 63.0f );
+				out[i * 3 + 2] = ( v & 31 ) * ( 1.0f / 31.0f );
+			}
+			return true;
+		case FMT_INT8:
+		case FMT_LUM8:
+			for( int i = 0; i < n; i++ )
+			{
+				out[i * 3 + 0] = out[i * 3 + 1] = out[i * 3 + 2] = pic[i] * ( 1.0f / 255.0f );
+			}
+			return true;
+		case FMT_L8A8:
+			for( int i = 0; i < n; i++ )
+			{
+				out[i * 3 + 0] = out[i * 3 + 1] = out[i * 3 + 2] = pic[i * 2] * ( 1.0f / 255.0f );
+			}
+			return true;
+		case FMT_ALPHA:
+			for( int i = 0; i < n * 3; i++ )
+			{
+				out[i] = 1.0f;
+			}
+			return true;
+		case FMT_DXT1:
+		case FMT_DXT5:
+		{
+			if( ( colorFormat != CFM_DEFAULT && colorFormat != CFM_YCOCG_DXT5 ) || ( width & 3 ) != 0 || ( height & 3 ) != 0 )
+			{
+				return false;
+			}
+			idTempArray<byte> rgba( n * 4 );
+			idDxtDecoder dxt;
+			if( format == FMT_DXT1 )
+			{
+				dxt.DecompressImageDXT1( pic, rgba.Ptr(), width, height );
+			}
+			else
+			{
+				dxt.DecompressImageDXT5( pic, rgba.Ptr(), width, height );
+			}
+			for( int i = 0; i < n; i++ )
+			{
+				const byte* t = &rgba[i * 4];
+				float* o = &out[i * 3];
+				if( colorFormat == CFM_YCOCG_DXT5 )
+				{
+					const float z = 1.0f / ( t[2] * ( 31.875f / 255.0f ) + 1.0f );
+					const float co = t[0] * ( 1.0f / 255.0f ) * z;
+					const float cg = t[1] * ( 1.0f / 255.0f ) * z;
+					const float y = t[3] * ( 1.0f / 255.0f );
+					o[0] = idMath::ClampFloat( 0.0f, 1.0f, co - cg + y );
+					o[1] = idMath::ClampFloat( 0.0f, 1.0f, cg - 0.50196078f * z + y );
+					o[2] = idMath::ClampFloat( 0.0f, 1.0f, -co - cg + 1.00392156f * z + y );
+				}
+				else
+				{
+					o[0] = t[0] * ( 1.0f / 255.0f );
+					o[1] = t[1] * ( 1.0f / 255.0f );
+					o[2] = t[2] * ( 1.0f / 255.0f );
+				}
+			}
+			return true;
+		}
+		default:
+			return false;
+	}
+}
+
+void idImage::BounceKeepLevel( const byte* pic, int width, int height )
+{
+	if( pic == NULL || width <= 0 || height <= 0 || width * height > BOUNCE_DECODE_MAX_TEXELS )
+	{
+		ClearBounceAverage();
+		return;
+	}
+	idTempArray<float> texels( width * height * 3 );
+	if( !R_BounceDecodeLevel( pic, width, height, opts.format, opts.colorFormat, texels.Ptr() ) )
+	{
+		ClearBounceAverage();
+		return;
+	}
+	double sum[3] = { 0.0, 0.0, 0.0 };
+	double sumLinear[3] = { 0.0, 0.0, 0.0 };
+	for( int i = 0; i < width * height; i++ )
+	{
+		for( int c = 0; c < 3; c++ )
+		{
+			sum[c] += texels[i * 3 + c];
+			sumLinear[c] += R_BounceSrgbToLinear( texels[i * 3 + c] );
+		}
+	}
+	const double inv = 1.0 / ( double )( width * height );
+	const idVec3 avgRaw( ( float )( sum[0] * inv ), ( float )( sum[1] * inv ), ( float )( sum[2] * inv ) );
+	const idVec3 avgLinear( ( float )( sumLinear[0] * inv ), ( float )( sumLinear[1] * inv ), ( float )( sumLinear[2] * inv ) );
+	SetBounceAverage( avgRaw, avgLinear );
+}
+
+static void R_BounceKeepFromUpload( idImage* image, const idBinaryImage& im, const idImageOpts& opts )
+{
+	if( opts.textureType != DTT_2D )
+	{
+		image->ClearBounceAverage();
+		return;
+	}
+	const bool dxt = ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 );
+	int pick = -1;
+	for( int i = 0; i < im.NumImages(); i++ )
+	{
+		const bimageImage_t& img = im.GetImageHeader( i );
+		if( img.destZ != 0 || img.width * img.height > BOUNCE_DECODE_MAX_TEXELS || ( dxt && ( ( img.width & 3 ) != 0 || ( img.height & 3 ) != 0 ) ) )
+		{
+			continue;
+		}
+		if( pick < 0 || img.width * img.height < im.GetImageHeader( pick ).width * im.GetImageHeader( pick ).height )
+		{
+			pick = i;
+		}
+	}
+	if( pick >= 0 )
+	{
+		const bimageImage_t& img = im.GetImageHeader( pick );
+		image->BounceKeepLevel( im.GetImageData( pick ), img.width, img.height );
+	}
+	else
+	{
+		image->ClearBounceAverage();
+	}
+}
 
 bool R_IntensityLightImageName( const char* name );	// BinaryImage.cpp, VB ( light image banding )
 #if !defined( _WIN32 )
@@ -382,6 +561,7 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 	// RB: allow pic == NULL for internal framebuffer images
 	if( pic == NULL || opts.textureType == DTT_2D_MULTISAMPLE )
 	{
+		ClearBounceAverage();
 		AllocImage();
 		isLoaded = true;
 	}
@@ -401,6 +581,8 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 
 		// don't show binarize info for generated images
 		common->LoadPacifierBinarizeEnd();
+
+		R_BounceKeepFromUpload( this, im, opts );
 
 		AllocImage();
 
@@ -494,6 +676,7 @@ void idImage::GenerateCubeImage( const byte* pic[6], int size, textureFilter_t f
 
 	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 	commandList->commitBarriers();
+	ClearBounceAverage();
 #else
 	/*
 	for( int i = 0; i < im.NumImages(); i++ )
@@ -1221,6 +1404,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 
 				// default it again because it was unset by AllocImage().PurgeImage()
 				defaulted = true;
+				SetBounceAverage( vec3_zero, vec3_zero );
 
 				// clear the data so it's not left uninitialized
 				idTempArray<byte> clear( opts.width * opts.height * 4 );
@@ -1436,6 +1620,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	// ---- END TRACK J ----
 	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 	commandList->commitBarriers();
+	R_BounceKeepFromUpload( this, upload, opts );
 #else
 	/*
 	for( int i = 0; i < im.NumImages(); i++ )

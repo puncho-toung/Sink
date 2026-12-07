@@ -671,6 +671,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/AimAssist.h
 	d3xp/BrittleFracture.h
 	d3xp/Camera.h
+	d3xp/DynamicBounce.h
 	d3xp/Entity.h
 	d3xp/EntityHot.h
 	d3xp/Game_interest.h
@@ -711,6 +712,7 @@ set(GAMED3XP_SOURCES
 	d3xp/AimAssist.cpp
 	d3xp/BrittleFracture.cpp
 	d3xp/Camera.cpp
+	d3xp/DynamicBounce.cpp
 	d3xp/Entity.cpp
 	d3xp/EntityPasses.cpp
 	d3xp/EnvironmentProbe.cpp

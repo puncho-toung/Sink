@@ -81,6 +81,7 @@ If you have questions concerning this license or the applicable additional terms
 #define EMP_CAUSTIC     3
 #define EMP_BANDED      4
 #define EMP_GRANULAR    5
+#define EMP_OPTICAL     6
 
 // Ceiling for the energy-clamp-OFF (HDR) path
 // Below fp16 overflow (65504) with generous headroom for the specular term
@@ -312,6 +313,40 @@ float3 EMPattern(float3 p, float3 footprint, float t, int kind, float strength, 
     return lerp(float3(1.0, 1.0, 1.0), result, fade);
 }
 
+// Beam-space optical lens / reflector pattern for spots (and fallback 2D plane for omni/sun).
+// Output is kept in [0, 1] so energyClamp never clips hotspot or diffraction rings near walls.
+float3 EMOpticalPattern( float2 uv, float uvStep, float strength, float scale, float phase )
+{
+	float r = length( uv );
+	float ang = ( r > 1e-4 ) ? atan2( uv.y, ( r > 1e-4 ) ? uv.x : 1.0 ) : 0.0;
+	float s = max( scale, 0.01 );
+	float st = saturate( strength );
+
+	// Low-frequency reflector double-lobe (always active, no distance pop)
+	float hotspot = exp( -r * r * 7.5 );
+	float ringDist = ( r - 0.42 ) / 0.09;
+	float darkRing = exp( -( ringDist * ringDist ) );
+	float spill = 0.68 + 0.32 * hotspot - 0.14 * darkRing;
+
+	// Anti-aliased concentric Fresnel/diffraction rings + subtle angular lens warp
+	float ringFade = saturate( 1.0 - uvStep * s * 16.0 );
+	float ringEnv = smoothstep( 0.06, 0.24, r ) * ( 1.0 - smoothstep( 0.78, 0.99, r ) );
+	float rings = ( 0.65 * cos( r * 22.0 * s + phase ) + 0.35 * cos( r * 44.0 * s - phase * 1.37 ) ) * ringEnv * ringFade;
+	float imperfEnv = smoothstep( 0.08, 0.35, r ) * ( 1.0 - smoothstep( 0.82, 1.0, r ) );
+	float imperf = ( 0.55 * cos( 2.0 * ang + 0.7 + r * 5.0 * s )
+				   + 0.30 * sin( 3.0 * ang - 1.1 - r * 7.5 * s )
+				   + 0.15 * cos( 5.0 * ang + r * 11.0 * s + phase ) ) * imperfEnv * ringFade;
+	float luma = saturate( spill + rings * 0.16 + imperf * 0.10 );
+
+	// Subtle chromatic dispersion near outer lens rim
+	float rimBand = smoothstep( 0.58, 0.88, r ) * ( 1.0 - smoothstep( 0.92, 1.0, r ) );
+	float edgeShift = smoothstep( 0.74, 0.96, r ) * 2.0 - 1.0;
+	float3 chroma = float3( 1.0 + 0.06 * ( 1.0 - r ) - 0.14 * edgeShift * rimBand, 1.0, 1.0 - 0.04 * ( 1.0 - r ) + 0.16 * edgeShift * rimBand );
+	float3 opticalRGB = saturate( luma * chroma );
+
+	return lerp( float3( 1.0, 1.0, 1.0 ), opticalRGB, st );
+}
+
 
 
 // ENERGY CLAMP for PBR compatibility.
@@ -412,15 +447,33 @@ bool EMEvaluateFootprint(
 	[branch]
 	if( EMHasPattern( flags, pattern ) )
 	{
-		// the position scaled to radius.x units on all three axes; a spot's radii are equal
-		float3 patternPos = p * EMPatternAxisScale( flags );
-		float patternT = t;
-		[branch]
-		if( patternId == EMP_BANDED )
+		if( patternId == EMP_OPTICAL )
 		{
-			patternT = length( patternPos );
+			if( emShape == EM_SPOT )
+			{
+				float safeA = max( p.x, 1e-4 );
+				float2 optUV = float2( p.y * cotH / safeA, p.z * cotV / safeA );
+				float optStep = length( float2( patternFootprint.y * cotH + abs( optUV.x ) * patternFootprint.x,
+												patternFootprint.z * cotV + abs( optUV.y ) * patternFootprint.x ) / safeA );
+				patternRGB = EMOpticalPattern( optUV, optStep, pStrength, pScale, pPhase );
+			}
+			else
+			{
+				patternRGB = EMOpticalPattern( p.yz, length( patternFootprint ), pStrength, pScale, pPhase );
+			}
 		}
-		patternRGB = EMPattern( patternPos, patternFootprint, patternT, patternId, pStrength, pScale, pPhase );
+		else
+		{
+			// the position scaled to radius.x units on all three axes; a spot's radii are equal
+			float3 patternPos = p * EMPatternAxisScale( flags );
+			float patternT = t;
+			[branch]
+			if( patternId == EMP_BANDED )
+			{
+				patternT = length( patternPos );
+			}
+			patternRGB = EMPattern( patternPos, patternFootprint, patternT, patternId, pStrength, pScale, pPhase );
+		}
 	}
 
 	// FALLOFF AND MASK

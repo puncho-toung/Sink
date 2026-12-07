@@ -253,6 +253,7 @@ void idGameLocal::Clear()
 	locationEntities = NULL;
 	smokeParticles = NULL;
 	editEntities = NULL;
+	dynamicBounce.Clear();
 	entityHash.Clear( 1024, MAX_GENTITIES );
 	cinematicSkipTime = 0;
 	cinematicStopTime = 0;
@@ -1562,6 +1563,7 @@ void idGameLocal::InitFromNewMap( const char* mapName, idRenderWorld* renderWorl
 	{
 		MapShutdown();
 	}
+	dynamicBounce.Shutdown();
 
 	if( !common->IsGameDrivenLoad() )
 	{
@@ -1657,6 +1659,7 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	{
 		MapShutdown();
 	}
+	dynamicBounce.Shutdown();
 
 	Printf( "------- Game Map Init SaveGame -------\n" );
 
@@ -2158,6 +2161,7 @@ void idGameLocal::MapShutdown()
 	{
 		smokeParticles->Shutdown();
 	}
+	dynamicBounce.Shutdown();
 
 	pvs.Shutdown();
 
@@ -8810,7 +8814,7 @@ shadow-casting EM_SPOT emitter along +X, returning the local beam rotation frame
 Returns true if configured as an emitter, false if disabled or material refused.
 ================
 */
-bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float sizeFraction, float penumbra )
+bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float sizeFraction, float penumbra, float opticalStrength )
 {
 	outBeamFrame.Identity();
 	if( !g_dynamicEmitterLights.GetBool() || EM_TextureMaterialRefused( rl.shader ) )
@@ -8850,6 +8854,11 @@ bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, 
 	rl.emitter.tanHalfV = tanHalfV;
 	rl.emitter.penumbra = idMath::ClampFloat( 0.0f, 1.0f, penumbra );
 	rl.emitter.squareness = 2.0f;
+	if( opticalStrength > 0.0f && g_flashlightOpticalPattern.GetBool() )
+	{
+		rl.emitter.pattern = EMP_OPTICAL;
+		rl.emitter.patternStrength = idMath::ClampFloat( 0.0f, 1.0f, opticalStrength );
+	}
 	rl.emitter.patternScale = 1.0f;
 	rl.emitter.effectSpeed = 1.0f;
 	rl.emitter.effectAmount = 1.0f;

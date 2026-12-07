@@ -443,6 +443,14 @@ public:
 	virtual float			DormantRadiusScale() const;
 	virtual void			DormantCatchUp( int elapsedMs );
 	idActor*					GetEnemy() const;
+	const renderLight_t&	GetWorldMuzzleFlash() const
+	{
+		return worldMuzzleFlash;
+	}
+	int						GetWorldMuzzleFlashHandle() const
+	{
+		return worldMuzzleFlashHandle;
+	}
 	//puncho - P0: read the current movement values without running movement or script code
 	const idMoveState&		GetMoveStateForDigest() const { return move; }
 	int						GetEnemySpawnIdForDigest() const { return enemy.GetSpawnId(); }

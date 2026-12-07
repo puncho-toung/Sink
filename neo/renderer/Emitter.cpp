@@ -55,7 +55,7 @@ static const char* const emFalloffNames[] =
 
 static const char* const emPatternNames[] =
 {
-	"none", "subsurface", "ice", "caustic", "banded", "granular"
+	"none", "subsurface", "ice", "caustic", "banded", "granular", "optical"
 };
 
 static const char* const emEffectNames[] =
@@ -92,7 +92,7 @@ static const char* const emKeys[] =
 
 static const int EM_NUM_SHAPES = EM_SUN + 1;
 static const int EM_NUM_FALLOFFS = EMF_INVSQUARE_CLAMPED + 1;
-static const int EM_NUM_PATTERNS = EMP_GRANULAR + 1;
+static const int EM_NUM_PATTERNS = EMP_OPTICAL + 1;
 static const int EM_NUM_KEYS = sizeof( emKeys ) / sizeof( emKeys[ 0 ] );
 
 static_assert( sizeof( emShapeNames ) / sizeof( emShapeNames[ 0 ] ) == EM_NUM_SHAPES, "one name per emitterShape_t" );

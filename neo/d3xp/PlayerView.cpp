@@ -484,6 +484,8 @@ void idPlayerView::SingleView( const renderView_t* view, idMenuHandler_HUD* hudM
 	// The only term today is the test cvar
 	hackedView.exposureStops = g_testViewExposure.GetFloat();
 
+	gameLocal.dynamicBounce.Update( &hackedView, player );
+
 	// process the frame
 	fxManager->Process( &hackedView );
 

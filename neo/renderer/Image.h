@@ -32,6 +32,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef IMAGE_H_
 #define IMAGE_H_
 
+#include <atomic>
+
 enum textureType_t
 {
 	// RB: renamed to DDT_ to solve conflict with AMD compressonator
@@ -416,6 +418,53 @@ public:
 		return usage;
 	}
 
+	// Wait-free CPU bounce average (packed bits: 63 = valid, 0..29 = raw 3x10-bit, 30..59 = linear 3x10-bit)
+	void		SetBounceAverage( const idVec3& avgRaw, const idVec3& avgLinear )
+	{
+		uint64 packed = ( 1ULL << 63 );
+		for( int c = 0; c < 3; c++ )
+		{
+			const float vr = ( avgRaw[c] > 0.0f ) ? ( ( avgRaw[c] < 1.0f ) ? avgRaw[c] : 1.0f ) : 0.0f;
+			const float vl = ( avgLinear[c] > 0.0f ) ? ( ( avgLinear[c] < 1.0f ) ? avgLinear[c] : 1.0f ) : 0.0f;
+			const uint64 qr = ( uint64 )idMath::Ftoi( vr * 1023.0f + 0.5f ) & 1023ULL;
+			const uint64 ql = ( uint64 )idMath::Ftoi( vl * 1023.0f + 0.5f ) & 1023ULL;
+			packed |= ( qr << ( c * 10 ) );
+			packed |= ( ql << ( 30 + c * 10 ) );
+		}
+		bounceAveragePacked.store( packed, std::memory_order_release );
+	}
+	void		ClearBounceAverage()
+	{
+		bounceAveragePacked.store( 0ULL, std::memory_order_release );
+	}
+	bool		GetBounceAverage( idVec3& avgRaw ) const
+	{
+		const uint64 packed = bounceAveragePacked.load( std::memory_order_acquire );
+		if( ( packed & ( 1ULL << 63 ) ) == 0 )
+		{
+			return false;
+		}
+		for( int c = 0; c < 3; c++ )
+		{
+			avgRaw[c] = ( float )( ( packed >> ( c * 10 ) ) & 1023ULL ) * ( 1.0f / 1023.0f );
+		}
+		return true;
+	}
+	bool		GetBounceAverageLinear( idVec3& avgLinear ) const
+	{
+		const uint64 packed = bounceAveragePacked.load( std::memory_order_acquire );
+		if( ( packed & ( 1ULL << 63 ) ) == 0 )
+		{
+			return false;
+		}
+		for( int c = 0; c < 3; c++ )
+		{
+			avgLinear[c] = ( float )( ( packed >> ( 30 + c * 10 ) ) & 1023ULL ) * ( 1.0f / 1023.0f );
+		}
+		return true;
+	}
+	void		BounceKeepLevel( const byte* pic, int width, int height );
+
 	// ---- TRACK J ( WP-J12 ) ----
 	// its base was uploaded on the backend's first bind, which never bakes: the next level load, or reloadImages, makes
 	// its _nv side file on the main thread ( normalVarianceProbe loaded counts these )
@@ -566,6 +615,7 @@ private:
 	bool				normalVariancePackFailed = false;	// review fix F4: a pack in place failed this session
 	bool				reloadAtLevelLoad = false;		// purged by BeginLevelLoad for a setting, loaded again by LoadLevelImages
 	// ---- END TRACK J ----
+	std::atomic<uint64>	bounceAveragePacked { 0 };
 	bool				defaulted;				// true if the default image was generated because a file couldn't be loaded
 	ID_TIME_T			sourceFileTime;			// the most recent of all images used in creation, for reloadImages command
 	ID_TIME_T			binaryFileTime;			// the time stamp of the binary file

@@ -496,10 +496,12 @@ Upgrades a projected weapon light to an EM_SPOT emitter or cleanly restores
 legacy frustum fields and joint-space axis if a 1-save is loaded with the cvar off.
 ================
 */
-static void Weapon_ConfigureOrRestoreSpotEmitter( renderLight_t& rl, const idVec3& flashTarget, const idVec3& flashRight, const idVec3& flashUp, float flashRadius, idMat3& outBeamFrame )
+static void Weapon_ConfigureOrRestoreSpotEmitter( renderLight_t& rl, const idVec3& flashTarget, const idVec3& flashRight, const idVec3& flashUp, float flashRadius, bool isFlashlight, idMat3& outBeamFrame )
 {
 	const bool wasSpot = rl.emitter.enabled && rl.emitter.shape == EM_SPOT;
-	if( Game_ConfigureDynamicSpotEmitter( rl, flashTarget, flashRight, flashUp, outBeamFrame ) )
+	const float penumbra = isFlashlight ? 0.34f : 0.50f;
+	const float opticalStrength = isFlashlight ? 0.85f : 0.0f;
+	if( Game_ConfigureDynamicSpotEmitter( rl, flashTarget, flashRight, flashUp, outBeamFrame, 0.20f, penumbra, opticalStrength ) )
 	{
 		if( !wasSpot )
 		{
@@ -628,9 +630,10 @@ void idWeapon::Restore( idRestoreGame* savefile )
 		const idVec3 flashUp = weaponDef->dict.GetVector( "flashUp" );
 		const idVec3 flashRight = weaponDef->dict.GetVector( "flashRight" );
 		const float flashRadius = ( float )weaponDef->dict.GetInt( "flashRadius" );
-		Weapon_ConfigureOrRestoreSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashRadius, flashBeamFrame );
+		const bool isFlashlightDef = isPlayerFlashlight || idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0;
+		Weapon_ConfigureOrRestoreSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, flashBeamFrame );
 		idMat3 worldFrame;
-		Weapon_ConfigureOrRestoreSpotEmitter( worldMuzzleFlash, flashTarget, flashRight, flashUp, flashRadius, worldFrame );
+		Weapon_ConfigureOrRestoreSpotEmitter( worldMuzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, worldFrame );
 	}
 	else if( muzzleFlash.pointLight )
 	{
@@ -1268,11 +1271,12 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 
 	if( !flashPointLight )
 	{
+		const bool isFlashlightDef = isPlayerFlashlight || idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0;
 		muzzleFlash.target								= flashTarget;
 		muzzleFlash.up									= flashUp;
 		muzzleFlash.right								= flashRight;
 		muzzleFlash.end									= flashTarget;
-		Game_ConfigureDynamicSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashBeamFrame );
+		Game_ConfigureDynamicSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashBeamFrame, 0.20f, isFlashlightDef ? 0.34f : 0.50f, isFlashlightDef ? 0.85f : 0.0f );
 	}
 	else if( flashRadius > 0.0f )
 	{
@@ -1656,6 +1660,7 @@ void idWeapon::UpdateFlashPosition()
 	// put the world muzzle flash on the end of the joint, no matter what
 	GetGlobalJointTransform( false, flashJointWorld, worldMuzzleFlash.origin, worldMuzzleFlash.axis );
 
+	const bool isFlashlightDef = isPlayerFlashlight || ( weaponDef != NULL && idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0 );
 	if( muzzleFlash.emitter.enabled )
 	{
 		const bool spectrum = ( muzzleFlash.shader != NULL && muzzleFlash.shader->Spectrum() );
@@ -1664,6 +1669,14 @@ void idWeapon::UpdateFlashPosition()
 		if( muzzleFlash.emitter.shape == EM_SPOT )
 		{
 			muzzleFlash.axis = flashBeamFrame * muzzleFlash.axis;
+			if( isFlashlightDef )
+			{
+				const bool wantOptical = g_flashlightOpticalPattern.GetBool();
+				muzzleFlash.emitter.penumbra = 0.34f;
+				muzzleFlash.emitter.pattern = wantOptical ? EMP_OPTICAL : EMP_NONE;
+				muzzleFlash.emitter.patternStrength = wantOptical ? 0.85f : 0.0f;
+				muzzleFlash.emitter.patternScale = 1.0f;
+			}
 		}
 	}
 	if( worldMuzzleFlash.emitter.enabled )
@@ -1674,6 +1687,14 @@ void idWeapon::UpdateFlashPosition()
 		if( worldMuzzleFlash.emitter.shape == EM_SPOT )
 		{
 			worldMuzzleFlash.axis = flashBeamFrame * worldMuzzleFlash.axis;
+			if( isFlashlightDef )
+			{
+				const bool wantOptical = g_flashlightOpticalPattern.GetBool();
+				worldMuzzleFlash.emitter.penumbra = 0.34f;
+				worldMuzzleFlash.emitter.pattern = wantOptical ? EMP_OPTICAL : EMP_NONE;
+				worldMuzzleFlash.emitter.patternStrength = wantOptical ? 0.85f : 0.0f;
+				worldMuzzleFlash.emitter.patternScale = 1.0f;
+			}
 		}
 	}
 }

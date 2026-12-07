@@ -127,6 +127,7 @@ compile_time_assert( MAX_EVENTS >= MAX_GENTITIES / 2 );	//puncho - R1.1: the eve
 #include "Pvs.h"
 #include "Leaderboards.h"
 #include "MultiplayerGame.h"
+#include "DynamicBounce.h"
 
 
 class idWeapon;
@@ -673,6 +674,7 @@ public:
 
 	idSmokeParticles* 		smokeParticles;			// global smoke trails
 	idEditEntities* 		editEntities;			// in game editing
+	idDynamicBounceSystem	dynamicBounce;			// pooled dynamic bounce VPL emitters
 
 	int						cinematicSkipTime;		// don't allow skipping cinemetics until this time has passed so player doesn't skip out accidently from a firefight
 	int						cinematicStopTime;		// cinematics have several camera changes, so keep track of when we stop them so that we don't reset cinematicSkipTime unnecessarily
@@ -1424,6 +1426,6 @@ void GameVerify_MapShutdown(); //puncho - P0: abort an already-started scenario 
 
 bool Game_ComputeSpotBeamFrame( const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float& outRange, float& outConeH, float& outConeV );
 bool Game_ConfigureDynamicOmniEmitter( renderLight_t& rl, float sizeFraction = 0.22f, bool castShadows = true );
-bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float sizeFraction = 0.20f, float penumbra = 0.50f );
+bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float sizeFraction = 0.20f, float penumbra = 0.50f, float opticalStrength = 0.0f );
 
 #endif	/* !__GAME_LOCAL_H__ */

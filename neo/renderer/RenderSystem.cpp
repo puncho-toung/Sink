@@ -1119,3 +1119,70 @@ void idRenderSystemLocal::DrawCRTPostFX()
 	crtPostProcessCommand_t* cmd = ( crtPostProcessCommand_t* )R_GetCommandBuffer( sizeof( *cmd ) );
 	cmd->commandId = RC_CRT_POST_PROCESS;
 }
+
+static float R_BounceClampUnit( float v )
+{
+	return ( v > 0.0f ) ? ( ( v < 1.0f ) ? v : 1.0f ) : 0.0f;
+}
+
+bool R_GetMaterialBounceAlbedo( const idMaterial* material, float timeSec, const float* globalParms, idVec3& outAlbedo, float& outMetallic, const float* entityParms )
+{
+	outAlbedo.Zero();
+	outMetallic = 0.0f;
+	if( material == NULL || material->GetNumRegisters() <= 0 || material->GetNumStages() <= 0 )
+	{
+		return false;
+	}
+
+	static const float unitEntityParms[MAX_ENTITY_SHADER_PARMS] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	static const float zeroGlobalParms[MAX_GLOBAL_SHADER_PARMS] = {};
+	const float* eParms = ( entityParms != NULL ) ? entityParms : unitEntityParms;
+	const float* gParms = ( globalParms != NULL ) ? globalParms : zeroGlobalParms;
+
+	const int numRegs = Max( ( int )EXP_REG_NUM_PREDEFINED, material->GetNumRegisters() );
+	float stackRegs[256];
+	idTempArray<float> heapRegs( ( numRegs > 256 ) ? numRegs : 0 );
+	float* regs = ( numRegs <= 256 ) ? stackRegs : heapRegs.Ptr();
+
+	material->EvaluateRegisters( regs, eParms, gParms, timeSec, NULL );
+
+	const shaderStage_t* diffuse = NULL;
+	const shaderStage_t* specular = NULL;
+	for( int s = 0; s < material->GetNumStages(); s++ )
+	{
+		const shaderStage_t* stage = material->GetStage( s );
+		if( !regs[stage->conditionRegister] )
+		{
+			continue;
+		}
+		if( stage->lighting == SL_DIFFUSE && diffuse == NULL )
+		{
+			diffuse = stage;
+		}
+		else if( stage->lighting == SL_SPECULAR && specular == NULL )
+		{
+			specular = stage;
+		}
+	}
+
+	idVec3 mean;
+	if( diffuse == NULL || diffuse->texture.image == NULL || !diffuse->texture.image->GetBounceAverageLinear( mean ) )
+	{
+		return false;
+	}
+
+	for( int c = 0; c < 3; c++ )
+	{
+		outAlbedo[c] = R_BounceClampUnit( mean[c] ) * R_BounceClampUnit( regs[diffuse->color.registers[c]] );
+	}
+
+	idVec3 rmao;
+	if( specular != NULL && specular->texture.image != NULL &&
+		( specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAO || specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAOD ) &&
+		specular->texture.image->GetBounceAverage( rmao ) )
+	{
+		outMetallic = R_BounceClampUnit( rmao.y );
+	}
+
+	return outAlbedo.x > 0.0f || outAlbedo.y > 0.0f || outAlbedo.z > 0.0f;
+}
