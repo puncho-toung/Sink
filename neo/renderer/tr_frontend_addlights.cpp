@@ -584,8 +584,8 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			cotV = Max( radius.z, 1.0f ) / radiusX;
 		}
 
-		// the pattern is in world units: emit_pattern_scale 1 is what a light of radius 256 showed
-		const float patternScale = em.patternScale * radiusX * ( 1.0f / 256.0f );
+		// the pattern is in world units: emit_pattern_scale 1 is what a light of radius 256 showed (optical keeps angular units)
+		const float patternScale = ( em.pattern == EMP_OPTICAL ) ? em.patternScale : ( em.patternScale * radiusX * ( 1.0f / 256.0f ) );
 
 		// 8 and above selects the emitter path; 16 more allows the early-out
 		const int showEmitters = idMath::ClampInt( 0, 4, r_showEmitters.GetInteger() );
@@ -1597,7 +1597,7 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 			cotH = Max( radius.y, 1.0f ) / radiusX;
 			cotV = Max( radius.z, 1.0f ) / radiusX;
 		}
-		const float patternScale = em.patternScale * radiusX * ( 1.0f / 256.0f );
+		const float patternScale = ( em.pattern == EMP_OPTICAL ) ? em.patternScale : ( em.patternScale * radiusX * ( 1.0f / 256.0f ) );
 		const int showEmitters = idMath::ClampInt( 0, 4, r_showEmitters.GetInteger() );
 		const float emMode = ( float )( 8 + showEmitters + ( r_emitterEarlyOut.GetBool() ? 16 : 0 ) );
 		const float emIds = ( float )( em.shape + 8 * em.falloff + 64 * em.pattern );

@@ -273,6 +273,14 @@ public:
 	void					SetStability( bool stability );
 	void					StartBurning();
 	void					StopBurning();
+	const renderLight_t&	GetRenderLight() const
+	{
+		return light;
+	}
+	qhandle_t				GetLightDefHandle() const
+	{
+		return lightDefHandle;
+	}
 
 	virtual void			ClientThink( const int curTime, const float fraction, const bool predict );
 	virtual void			Think();

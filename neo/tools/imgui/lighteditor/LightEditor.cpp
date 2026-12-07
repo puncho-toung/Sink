@@ -1249,7 +1249,8 @@ static bool DrawEmitterControls( LightInfo& light )
 		"Ice (cool noise)",
 		"Caustic (sharp noise)",
 		"Banded (sine rings)",
-		"Granular (stippled)"
+		"Granular (stippled)",
+		"Optical (lens rings)"
 	};
 	int patternIdx = idMath::ClampInt( 0, IM_ARRAYSIZE( patternOptions ) - 1, em.pattern );
 	if( ImGui::Combo( "Pattern", &patternIdx, patternOptions, IM_ARRAYSIZE( patternOptions ) ) )
@@ -1263,7 +1264,7 @@ static bool DrawEmitterControls( LightInfo& light )
 		// in world units (G0 5, "Pattern position"): the scale does not follow the range or the box
 		// TRACK J ( J-d editor, the sliders ): a slider over the engine's range, typed values clamped ( a typed 0 or -5 reached the shader )
 		changed |= ImGui::SliderFloat( "Pattern Scale", &em.patternScale, 0.01f, 64.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic );
-		ImGui::SetItemTooltip( "1 is the reference size, fixed in the world: an ice cell is about 32 units across,\na caustic cell 43, a granular cell 8, a banded ring repeats every 80. 2 halves them." );
+		ImGui::SetItemTooltip( "1 is the reference size, fixed in the world: an ice cell is about 32 units across,\na caustic cell 43, a granular cell 8, a banded ring repeats every 80, optical scales lens ring density. 2 halves them." );
 		// a drag without ends: 100 units of slider were some sixteen turns of a ring, half a unit a pixel
 		changed |= ImGui::DragFloat( "Pattern Phase", &em.patternPhase, 0.05f, 0.0f, 0.0f, "%.2f" );
 		ImGui::SetItemTooltip( "%s", "Shifts the pattern: drag for a fine shift, it has no end" );

@@ -63,6 +63,7 @@ enum emitterPattern_t : int
 	EMP_CAUSTIC = 3,
 	EMP_BANDED = 4,
 	EMP_GRANULAR = 5,
+	EMP_OPTICAL = 6,
 };
 
 // 0 = none; 1..11 = predef_lightstyles[ n ] of renderer/Material.h; then the three waveforms

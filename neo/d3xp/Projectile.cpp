@@ -168,6 +168,32 @@ void idProjectile::Save( idSaveGame* savefile ) const
 
 /*
 ================
+Projectile_EnforceMinEmitterRadius
+
+Clamps light-emitting projectile and explosion radii up to g_projectileMinLightRadius
+(default 128u) when g_dynamicEmitterLights is enabled.
+================
+*/
+static void Projectile_EnforceMinEmitterRadius( renderLight_t& rl )
+{
+	if( !g_dynamicEmitterLights.GetBool() || !rl.emitter.enabled )
+	{
+		return;
+	}
+	const float maxAxis = Max( rl.lightRadius[0], Max( rl.lightRadius[1], rl.lightRadius[2] ) );
+	if( !( maxAxis > 0.0f ) )
+	{
+		return;
+	}
+	const float minR = Max( g_projectileMinLightRadius.GetFloat(), 0.0f );
+	if( maxAxis < minR )
+	{
+		rl.lightRadius *= ( minR / maxAxis );
+	}
+}
+
+/*
+================
 idProjectile::Restore
 ================
 */
@@ -214,9 +240,10 @@ void idProjectile::Restore( idRestoreGame* savefile )
 
 	if( lightDefHandle >= 0 )
 	{
-		if( renderLight.lightRadius[0] > 0.0f )
+		if( renderLight.lightRadius[0] > 0.0f || renderLight.lightRadius[1] > 0.0f || renderLight.lightRadius[2] > 0.0f )
 		{
 			Game_ConfigureDynamicOmniEmitter( renderLight );
+			Projectile_EnforceMinEmitterRadius( renderLight );
 		}
 		lightDefHandle = gameRenderWorld->AddLightDef( &renderLight );
 	}
@@ -280,6 +307,7 @@ void idProjectile::Create( idEntity* owner, const idVec3& start, const idVec3& d
 		renderLight.shaderParms[2] = light_color[2];
 		renderLight.shaderParms[3] = 1.0f;
 		Game_ConfigureDynamicOmniEmitter( renderLight );
+		Projectile_EnforceMinEmitterRadius( renderLight );
 	}
 
 	spawnArgs.GetVector( "light_offset", "0 0 0", lightOffset );
@@ -1232,6 +1260,7 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 		renderLight.shaderParms[SHADERPARM_ALPHA] = 1.0f;
 		renderLight.shaderParms[SHADERPARM_TIMEOFFSET] = -MS2SEC( gameLocal.time );
 		Game_ConfigureDynamicOmniEmitter( renderLight );
+		Projectile_EnforceMinEmitterRadius( renderLight );
 
 		// Midnight ctf
 		if( gameLocal.mpGame.IsGametypeFlagBased() && gameLocal.serverInfo.GetBool( "si_midnight" ) )

@@ -666,4 +666,6 @@ enum fogLightStatus_t
 fogLightStatus_t R_VolumetricFogLightStatus( qhandle_t lightDefHandle );
 // ---- END TRACK V ----
 
+bool R_GetMaterialBounceAlbedo( const idMaterial* material, float timeSec, const float* globalParms, idVec3& outAlbedo, float& outMetallic, const float* entityParms = NULL );
+
 #endif /* !__RENDERER_H__ */

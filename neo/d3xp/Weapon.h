@@ -192,6 +192,38 @@ public:
 	{
 		return worldModel.GetEntity();
 	}
+	const renderLight_t&	GetMuzzleFlashLight() const
+	{
+		return muzzleFlash;
+	}
+	int						GetMuzzleFlashHandle() const
+	{
+		return muzzleFlashHandle;
+	}
+	const renderLight_t&	GetWorldMuzzleFlashLight() const
+	{
+		return worldMuzzleFlash;
+	}
+	int						GetWorldMuzzleFlashHandle() const
+	{
+		return worldMuzzleFlashHandle;
+	}
+	const renderLight_t&	GetNozzleGlowLight() const
+	{
+		return nozzleGlow;
+	}
+	int						GetNozzleGlowHandle() const
+	{
+		return nozzleGlowHandle;
+	}
+	const idHashTable<WeaponLight_t>& GetWeaponLights() const
+	{
+		return weaponLights;
+	}
+	bool					IsFlashlightLight() const
+	{
+		return isPlayerFlashlight || ( weaponDef != NULL && idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0 );
+	}
 
 	virtual void			WriteToSnapshot( idBitMsg& msg ) const;
 	virtual void			ReadFromSnapshot( const idBitMsg& msg );

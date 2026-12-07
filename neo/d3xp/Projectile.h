@@ -86,6 +86,14 @@ public :
 	{
 		return launchedFromGrabber;
 	}
+	const renderLight_t&	GetRenderLight() const
+	{
+		return renderLight;
+	}
+	qhandle_t				GetLightDefHandle() const
+	{
+		return lightDefHandle;
+	}
 
 	static void				DefaultDamageEffect( idEntity* soundEnt, const idDict& projectileDef, const trace_t& collision, const idVec3& velocity );
 	static bool				ClientPredictionCollide( idEntity* soundEnt, const idDict& projectileDef, const trace_t& collision, const idVec3& velocity, bool addDamageEffect );
