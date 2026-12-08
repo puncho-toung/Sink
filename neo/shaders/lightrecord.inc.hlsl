@@ -323,27 +323,13 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// derivatives, which main takes once outside every loop, and the directions of the three planes. Nothing
 	// here takes a derivative, so the call stands BEHIND the volume's return: a pixel outside an emitter's
 	// volume pays nothing for it
-	float3 lightFalloffRGB;
-	float3 lightProjRGB;
-	bool emOn = false;
-	if( ( L.flags & RLF_EMITTER ) != 0 )
+	const bool emOn = ( ( L.flags & RLF_EMITTER ) != 0 ) && ( int( L.emitter[0].x + 0.5 ) >= 8 );
+	// EMShouldEarlyOut is the same test as the core's emEarlyOut ( mode 24 and falloff * mask 0 ), without the
+	// pattern: interactionSM.ps.hlsl returns black there before its shadow taps ( r_emitterEarlyOut ), and the
+	// light is zero there on both bodies, so leaving here skips the taps and changes nothing
+	if( emOn && EMShouldEarlyOut( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), L.emitter[0], L.emitter[1] ) )
 	{
-		float3 emFootprint = float3( 0.0, 0.0, 0.0 );
-		if( EMHasPattern( L.emitter[0], L.emitter[2] ) )			// only a pattern reads the footprint
-		{
-			const float3 emAxis = 2.0 * EMPatternAxisScale( L.emitter[0] );
-			const float3 emDx = LL_EmitterPatternStep( L, s.dPdx ) * emAxis;
-			const float3 emDy = LL_EmitterPatternStep( L, s.dPdy ) * emAxis;
-			emFootprint = abs( emDx ) + abs( emDy );
-		}
-		bool emEarlyOut;
-		emOn = EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
-		// emEarlyOut: interactionSM.ps.hlsl returns black there before its shadow taps ( r_emitterEarlyOut ); the
-		// light is zero there on both bodies, so leaving here skips the taps and changes nothing
-		if( emEarlyOut )
-		{
-			return float3( 0.0, 0.0, 0.0 );
-		}
+		return float3( 0.0, 0.0, 0.0 );
 	}
 	//puncho end
 
@@ -352,6 +338,12 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #ifndef LL_BAKE_RAYTRACE
 // ---- END TRACK J ----
 	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir ) : 1.0;
+	// F2: the taps were the cost, and every term below is multiplied by shadow, so a point wholly in shadow
+	// adds nothing ( the same exit the bake has below )
+	if( shadow <= 0.0 )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
 // ---- TRACK J ( WP-J33 ) ----
 #else
 	// WP-J33 review stage 2 ( half B, 2 ): a bake pays for a shadow ray, not for taps: the light's two images first, the same
@@ -430,10 +422,26 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 	// ---- END TRACK J ----
 
-	// the light's colour at the pixel: an emitter's curve ( taken above ), or the default
+	// the light's colour at the pixel: an emitter's curve, or the default
 	// projection and falloff images of the light's kind through the black-bordered sampler. The images' mip is chosen
-	// from the texgens' own derivatives ( the loop may not take implicit ones )
-	if( !emOn )	//puncho - reconcile: emitter in place of the math light
+	// from the texgens' own derivatives ( the loop may not take implicit ones ). The emitter's core stands HERE,
+	// behind the shadow taps: its early-out was taken above by EMShouldEarlyOut, so nothing of it crosses them
+	float3 lightFalloffRGB;
+	float3 lightProjRGB;
+	if( emOn )	//puncho - reconcile: emitter in place of the math light
+	{
+		float3 emFootprint = float3( 0.0, 0.0, 0.0 );
+		if( EMHasPattern( L.emitter[0], L.emitter[2] ) )			// only a pattern reads the footprint
+		{
+			const float3 emAxis = 2.0 * EMPatternAxisScale( L.emitter[0] );
+			const float3 emDx = LL_EmitterPatternStep( L, s.dPdx ) * emAxis;
+			const float3 emDy = LL_EmitterPatternStep( L, s.dPdy ) * emAxis;
+			emFootprint = abs( emDx ) + abs( emDy );
+		}
+		bool emEarlyOut;
+		EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
+	}
+	else
 	{
 		const float invQ = 1.0 / projQ;
 		const float2 projUV = float2( projS, projT ) * invQ;

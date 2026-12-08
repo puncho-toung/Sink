@@ -286,7 +286,8 @@ idCVar r_useVirtualScreenResolution( "r_useVirtualScreenResolution", "0", CVAR_R
 // frontend, the backend and Console.cpp.
 idCVar r_profileLights( "r_profileLights", "1", CVAR_RENDERER | CVAR_INTEGER, "per-light profiler events: 0 = off, 1 = emitters only, 2 = all lights; requires an OPTICK=ON build", 0, 2 );
 idCVar r_showEmitters( "r_showEmitters", "0", CVAR_RENDERER | CVAR_INTEGER, "emitter debug view: 0 = off, 1 = falloff t, 2 = spot mask, 3 = pattern RGB, 4 = red where the volume is drawn but the light is zero", 0, 4 );
-idCVar r_emitterEarlyOut( "r_emitterEarlyOut", "0", CVAR_RENDERER | CVAR_BOOL, "emitter pixels outside the lit shape return black before the shadow taps" );
+idCVar r_emitterEarlyOut( "r_emitterEarlyOut", "1", CVAR_RENDERER | CVAR_BOOL, "emitter pixels outside the lit shape return black before the shadow taps" );
+idCVar r_emitterTightSpotBounds( "r_emitterTightSpotBounds", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "intersect spot-emitter world bounds and screen scissor with the tight cone-sphere OBB" );
 //puncho end
 
 // RB: shadow mapping parameters

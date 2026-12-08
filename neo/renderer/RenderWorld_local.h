@@ -391,6 +391,7 @@ public:
 	int lazyInteractionCount = 0;
 	uint64 lazyInteractionTotalUs = 0;
 	nvrhi::CommandListHandle lazyInteractionCommands;
+	int						tightSpotBoundsState;		// tracks r_emitterTightSpotBounds && r_showEmitters == 0 across static spot re-derives
 
 	//-----------------------
 	// RenderWorld_load.cpp

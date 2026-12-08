@@ -678,6 +678,54 @@ static void R_AddSingleLight( viewLight_t* vLight )
 		vLight->scissorRect.zmin = projected[0][2];
 		vLight->scissorRect.zmax = projected[1][2];
 
+		if( r_emitterTightSpotBounds.GetBool() && r_showEmitters.GetInteger() == 0 && vLight->emitter != NULL && vLight->emitter->shape == EM_SPOT )
+		{
+			idBounds tightLocalBounds;
+			if( R_ComputeTightEmitterSpotLocalBounds( light, tightLocalBounds ) )
+			{
+				idRenderMatrix lightToWorld;
+				idRenderMatrix::CreateFromOriginAxis( ( idVec3d( light->parms.origin ) - viewDef->renderOrigin ).ToVec3(), light->parms.axis, lightToWorld );
+				idRenderMatrix tightMVP;
+				idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, lightToWorld, tightMVP );
+
+				idBounds tightProjected;
+				if( r_useLightScissors.GetInteger() == 1 )
+				{
+					idRenderMatrix::ProjectedBounds( tightProjected, tightMVP, tightLocalBounds );
+				}
+				else if( r_useLightScissors.GetInteger() == 2 )
+				{
+					idRenderMatrix::ProjectedNearClippedBounds( tightProjected, tightMVP, tightLocalBounds );
+				}
+				else
+				{
+					idRenderMatrix::ProjectedFullyClippedBounds( tightProjected, tightMVP, tightLocalBounds );
+				}
+
+				if( tightProjected[0][2] >= tightProjected[1][2] )
+				{
+					vLight->scissorRect.Clear();
+					return;
+				}
+
+				idScreenRect tightScissorRect;
+				tightScissorRect.x1 = idMath::Ftoi( tightProjected[0][0] * screenWidth );
+				tightScissorRect.x2 = idMath::Ftoi( tightProjected[1][0] * screenWidth );
+				tightScissorRect.y1 = idMath::Ftoi( tightProjected[0][1] * screenHeight );
+				tightScissorRect.y2 = idMath::Ftoi( tightProjected[1][1] * screenHeight );
+				tightScissorRect.Expand();
+
+				vLight->scissorRect.Intersect( tightScissorRect );
+				vLight->scissorRect.zmin = Max( vLight->scissorRect.zmin, tightProjected[0][2] );
+				vLight->scissorRect.zmax = Min( vLight->scissorRect.zmax, tightProjected[1][2] );
+				if( vLight->scissorRect.IsEmpty() || vLight->scissorRect.zmin >= vLight->scissorRect.zmax )
+				{
+					vLight->scissorRect.Clear();
+					return;
+				}
+			}
+		}
+
 		const bool viewInsideLight = !idRenderMatrix::CullPointToMVP( light->baseLightProject, viewDef->renderView.vieworg, true ) ||
 			( ( r_mocFixes.GetInteger() & 4 ) && ( vLight->pointLight || vLight->parallel ) &&
 			R_MocNearBounds( light->globalLightBounds, vec3_origin, mat3_identity, viewDef ) );

@@ -148,6 +148,16 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 	}
 	L = t_LightRecords[ r ];		// a light switched off has no bit in the take mask, and a fog light goes to FroxelAddFogLight: neither is here
 
+	// The emitter's falloff and beam before the shadow: outside the lamp an emitter gives nothing, and the
+	// test costs no pattern noise. weight 0, NOT -1: the froxel is inside the light's volume, so FroxelAddRecord
+	// still runs its history clipping here, as it did when the core's emEarlyOut took this exit further down
+	const bool emOn = ( ( L.flags & RLF_EMITTER ) != 0 ) && ( int( L.emitter[0].x + 0.5 ) >= 8 );
+	if( emOn && EMShouldEarlyOut( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), L.emitter[0], L.emitter[1] ) )
+	{
+		weight = 0.0;
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
 	// the share of the light that reaches the sample through its shadow ( FroxelShadowShare ); an ambient light has none
 	const float3 toLight = L.originInvRadiusSq.xyz - s.position;
 	float taken = 1.0;
@@ -167,8 +177,7 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 	// how far the pattern's position moves across the froxel's three edges
 	float3 lightFalloffRGB;
 	float3 lightProjRGB;
-	bool emOn = false;
-	if( ( L.flags & RLF_EMITTER ) != 0 )
+	if( emOn )
 	{
 		float3 emFootprint = float3( 0.0, 0.0, 0.0 );
 		if( EMHasPattern( L.emitter[0], L.emitter[2] ) )			// only a pattern reads the footprint
@@ -180,14 +189,16 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 			emFootprint = ( abs( emX ) + abs( emY ) + abs( emZ ) ) * emAxis;
 		}
 		bool emEarlyOut;
-		emOn = EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
+		// emOn is already true here ( EMEvaluateFootprint returns true exactly when mode >= 8, which is emOn ),
+		// so its return is not taken; the early-out it reports is the same test EMShouldEarlyOut ran above
+		EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
 		if( emEarlyOut )
 		{
 			weight = 0.0;
 			return float3( 0.0, 0.0, 0.0 );							// the light is zero there
 		}
 	}
-	if( !emOn )
+	else
 	{
 		lightProjRGB = t_DefaultProjection.SampleLevel( s_LightBorder, float2( projS, projT ) / projQ, 0.0 ).xyz;
 		if( ( L.flags & RLF_POINT ) != 0 )

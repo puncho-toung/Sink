@@ -257,6 +257,7 @@ idRenderWorldLocal::idRenderWorldLocal()
 	interactionMismatches.SetValue( 0 );
 	interactionTableWidth = 0;
 	interactionTableHeight = 0;
+	tightSpotBoundsState = -1;
 
 	for( int i = 0; i < decals.Num(); i++ )
 	{
@@ -1536,6 +1537,21 @@ void idRenderWorldLocal::RenderScene( const renderView_t* renderView )
 	tr.primaryWorld = this;
 	tr.primaryRenderView = *renderView;
 	tr.primaryView = parms;
+
+	// Re-derive spot-emitter globalLightBounds if r_emitterTightSpotBounds or r_showEmitters != 0 changed
+	const int wantTightSpotBounds = ( r_emitterTightSpotBounds.GetBool() && r_showEmitters.GetInteger() == 0 ) ? 1 : 0;
+	if( tightSpotBoundsState != wantTightSpotBounds )
+	{
+		tightSpotBoundsState = wantTightSpotBounds;
+		for( int i = 0; i < lightDefs.Num(); i++ )
+		{
+			idRenderLightLocal* light = lightDefs[i];
+			if( light != NULL && R_LightUsesEmitterPath( light->parms.emitter ) && light->parms.emitter.shape == EM_SPOT )
+			{
+				R_DeriveLightData( light );
+			}
+		}
+	}
 
 	// rendering this view may cause other views to be rendered
 	// for mirrors / portals / shadows / environment maps
