@@ -1820,6 +1820,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 
 	m_RenderedView = viewDef;
 	m_RenderedFogLights = takeFogLights;		// V5: the apply tells the backend, whose FogAllLights then skips the fog pass for them
+	backEnd.ResetGraphicsStateCache();
 }
 
 /*

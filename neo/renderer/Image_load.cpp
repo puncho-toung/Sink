@@ -602,6 +602,7 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 
 			commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 			commandList->commitBarriers();
+			backEnd.ResetGraphicsStateCache();
 		}
 #else
 		/*
@@ -676,6 +677,7 @@ void idImage::GenerateCubeImage( const byte* pic[6], int size, textureFilter_t f
 
 	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 	commandList->commitBarriers();
+	backEnd.ResetGraphicsStateCache();
 	ClearBounceAverage();
 #else
 	/*
@@ -1620,6 +1622,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	// ---- END TRACK J ----
 	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 	commandList->commitBarriers();
+	backEnd.ResetGraphicsStateCache();
 	R_BounceKeepFromUpload( this, upload, opts );
 #else
 	/*
@@ -1698,6 +1701,7 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 
 		commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 		commandList->commitBarriers();
+		backEnd.ResetGraphicsStateCache();
 #else
 		/*
 		for( int i = 0; i < 6; i++ )
@@ -1728,6 +1732,7 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 			//commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 
 			commandList->commitBarriers();
+			backEnd.ResetGraphicsStateCache();
 		}
 #else
 		if( opts.textureType != DTT_2D || usage != TD_LOOKUP_TABLE_RGBA )

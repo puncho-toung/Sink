@@ -625,13 +625,13 @@ void idWeapon::Restore( idRestoreGame* savefile )
 	savefile->ReadRenderLight( worldMuzzleFlash );
 
 	flashBeamFrame.Identity();
+	const bool isFlashlightDef = isPlayerFlashlight || ( weaponDef != NULL && idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0 );
 	if( !muzzleFlash.pointLight && weaponDef != NULL )
 	{
 		const idVec3 flashTarget = weaponDef->dict.GetVector( "flashTarget" );
 		const idVec3 flashUp = weaponDef->dict.GetVector( "flashUp" );
 		const idVec3 flashRight = weaponDef->dict.GetVector( "flashRight" );
 		const float flashRadius = ( float )weaponDef->dict.GetInt( "flashRadius" );
-		const bool isFlashlightDef = isPlayerFlashlight || idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0;
 		Weapon_ConfigureOrRestoreSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, flashBeamFrame );
 		idMat3 worldFrame;
 		Weapon_ConfigureOrRestoreSpotEmitter( worldMuzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, worldFrame );
@@ -641,8 +641,11 @@ void idWeapon::Restore( idRestoreGame* savefile )
 		Game_ConfigureDynamicOmniEmitter( muzzleFlash );
 		Game_ConfigureDynamicOmniEmitter( worldMuzzleFlash );
 	}
-	muzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
-	worldMuzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
+	if( !isFlashlightDef )
+	{
+		muzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
+		worldMuzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
+	}
 	if( muzzleFlashHandle >= 0 )
 	{
 		muzzleFlashHandle = gameRenderWorld->AddLightDef( &muzzleFlash );
@@ -1275,9 +1278,9 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 	muzzleFlash.lightRadius[1]							= flashRadius;
 	muzzleFlash.lightRadius[2]							= flashRadius;
 
+	const bool isFlashlightDef = isPlayerFlashlight || idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0;
 	if( !flashPointLight )
 	{
-		const bool isFlashlightDef = isPlayerFlashlight || idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0;
 		muzzleFlash.target								= flashTarget;
 		muzzleFlash.up									= flashUp;
 		muzzleFlash.right								= flashRight;
@@ -1288,7 +1291,10 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 	{
 		Game_ConfigureDynamicOmniEmitter( muzzleFlash );
 	}
-	muzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
+	if( !isFlashlightDef )
+	{
+		muzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
+	}
 
 	// the world muzzle flash is the same, just positioned differently
 	worldMuzzleFlash = muzzleFlash;

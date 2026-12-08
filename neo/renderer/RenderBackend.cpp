@@ -4632,21 +4632,15 @@ static ID_INLINE int R_CountActiveBits6( const byte mask )
 
 // S2: returns bitmask of active cube faces whose conservative camera-space pyramid intersects the 5-plane
 // camera frustum (Left, Right, Bottom, Top, + camera eye plane with >= -pad tolerance).
-static byte R_ShadowComputeAllocatedSides( const viewLight_t* vLight, const idVec3d& renderOrigin, const idPlane planes[5],
+static byte R_ShadowComputeAllocatedSides( const viewLight_t* vLight, const idPlane planes[5],
 										  const float faceTan, const float pad, const byte activeMask )
 {
 	if( activeMask == 0 )
 	{
 		return 0;
 	}
-	const idBounds& worldBounds = vLight->lightDef->globalLightBounds;
 	idBounds lightRelBounds;
-	lightRelBounds[0].x = ( float )( ( double )worldBounds[0].x - renderOrigin.x );
-	lightRelBounds[0].y = ( float )( ( double )worldBounds[0].y - renderOrigin.y );
-	lightRelBounds[0].z = ( float )( ( double )worldBounds[0].z - renderOrigin.z );
-	lightRelBounds[1].x = ( float )( ( double )worldBounds[1].x - renderOrigin.x );
-	lightRelBounds[1].y = ( float )( ( double )worldBounds[1].y - renderOrigin.y );
-	lightRelBounds[1].z = ( float )( ( double )worldBounds[1].z - renderOrigin.z );
+	idRenderMatrix::ProjectedBounds( lightRelBounds, vLight->inverseBaseLightProject, bounds_zeroOneCube, false );
 	const idBounds expandedBounds = lightRelBounds.Expand( pad );
 	const idVec3& lightOrg = vLight->globalLightOrigin;
 
@@ -4701,7 +4695,7 @@ static byte R_ShadowComputeAllocatedSides( const viewLight_t* vLight, const idVe
 			faceBox.AddPoint( verts[k] );
 		}
 		faceBox.IntersectSelf( expandedBounds );
-		if( faceBox.IsCleared() )
+		if( faceBox[0].x > faceBox[1].x || faceBox[0].y > faceBox[1].y || faceBox[0].z > faceBox[1].z )
 		{
 			continue;
 		}
@@ -4884,10 +4878,10 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			&& vLight->shadowOp == 0 && !vLight->shadowFullGather;
 		if( s2Eligible )
 		{
-			const byte activeMask = ( snapshot && vLight->shadowCasterBits != NULL )
+			const byte activeMask = ( snapshot && vLight->shadowCasterBits != NULL && vLight->localShadows == NULL )
 				? vLight->shadowActiveSides
-				: ( ( vLight->globalShadows != NULL ) ? 0x3F : 0x00 );
-			vLight->shadowAllocatedSides = R_ShadowComputeAllocatedSides( vLight, viewDef->renderOrigin, s2Planes, s2FaceTan, s2Pad, activeMask );
+				: ( ( vLight->globalShadows != NULL || vLight->localShadows != NULL ) ? 0x3F : 0x00 );
+			vLight->shadowAllocatedSides = R_ShadowComputeAllocatedSides( vLight, s2Planes, s2FaceTan, s2Pad, activeMask );
 		}
 
 		const idMaterial* lightShader = vLight->lightShader;
@@ -9706,6 +9700,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// current block, so an unnamed close after it would close the bloom's block a second time and leave
 		// this timer open. The tonemap block's time therefore INCLUDES the chain; the chain alone is MRB_BLOOM ----
 		renderLog.CloseMainBlock( MRB_TONE_MAP_PASS );
+		ResetGraphicsStateCache();
 		// ---- END TRACK G ----
 	}
 	// ---- TRACK K ( WP-K4 ): r_ssrDebug's picture over the view's place in the window ----
