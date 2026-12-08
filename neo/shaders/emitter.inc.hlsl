@@ -506,8 +506,8 @@ bool EMEvaluateFootprint(
 	float mask;
 	EMEvaluateFalloffMask( tc2, tc3, emShape, falloffId, cotH, cotV, k, inner, squareness, penumbra, p, t, falloff, mask );
 
-	// r_emitterEarlyOut is on by default (only debug views suppress it): skip pattern evaluation when falloff * mask is zero, and
-	// both conditions are uniform
+	// r_emitterEarlyOut is on by default (only debug views suppress it): skip pattern evaluation when falloff * mask is zero
+	// (mode gate is uniform; falloff * mask <= 0.0 is per-pixel)
 	earlyOut = false;
 	[branch]
 	if( earlyOutAllowed && debugMode == 0 && ( falloff * mask <= 0.0 ) )

@@ -151,11 +151,18 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 	// The emitter's falloff and beam before the shadow: outside the lamp an emitter gives nothing, and the
 	// test costs no pattern noise. weight 0, NOT -1: the froxel is inside the light's volume, so FroxelAddRecord
 	// still runs its history clipping here, as it did when the core's emEarlyOut took this exit further down
-	const bool emOn = ( ( L.flags & RLF_EMITTER ) != 0 ) && ( int( L.emitter[0].x + 0.5 ) >= 8 );
-	if( emOn && EMShouldEarlyOut( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), L.emitter[0], L.emitter[1] ) )
+	bool emOn = false;
+	if( ( L.flags & RLF_EMITTER ) != 0 )
 	{
-		weight = 0.0;
-		return float3( 0.0, 0.0, 0.0 );
+		emOn = ( int( L.emitter[0].x + 0.5 ) >= 8 );
+	}
+	if( emOn )
+	{
+		if( EMShouldEarlyOut( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), L.emitter[0], L.emitter[1] ) )
+		{
+			weight = 0.0;
+			return float3( 0.0, 0.0, 0.0 );
+		}
 	}
 
 	// the share of the light that reaches the sample through its shadow ( FroxelShadowShare ); an ambient light has none
@@ -189,14 +196,8 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 			emFootprint = ( abs( emX ) + abs( emY ) + abs( emZ ) ) * emAxis;
 		}
 		bool emEarlyOut;
-		// emOn is already true here ( EMEvaluateFootprint returns true exactly when mode >= 8, which is emOn ),
-		// so its return is not taken; the early-out it reports is the same test EMShouldEarlyOut ran above
+		// emOn is already true here and EMShouldEarlyOut already exited above before FroxelShadowShare
 		EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
-		if( emEarlyOut )
-		{
-			weight = 0.0;
-			return float3( 0.0, 0.0, 0.0 );							// the light is zero there
-		}
 	}
 	else
 	{

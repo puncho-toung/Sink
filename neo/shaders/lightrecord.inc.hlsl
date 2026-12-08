@@ -323,13 +323,20 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// derivatives, which main takes once outside every loop, and the directions of the three planes. Nothing
 	// here takes a derivative, so the call stands BEHIND the volume's return: a pixel outside an emitter's
 	// volume pays nothing for it
-	const bool emOn = ( ( L.flags & RLF_EMITTER ) != 0 ) && ( int( L.emitter[0].x + 0.5 ) >= 8 );
+	bool emOn = false;
+	if( ( L.flags & RLF_EMITTER ) != 0 )
+	{
+		emOn = ( int( L.emitter[0].x + 0.5 ) >= 8 );
+	}
 	// EMShouldEarlyOut is the same test as the core's emEarlyOut ( mode 24 and falloff * mask 0 ), without the
 	// pattern: interactionSM.ps.hlsl returns black there before its shadow taps ( r_emitterEarlyOut ), and the
 	// light is zero there on both bodies, so leaving here skips the taps and changes nothing
-	if( emOn && EMShouldEarlyOut( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), L.emitter[0], L.emitter[1] ) )
+	if( emOn )
 	{
-		return float3( 0.0, 0.0, 0.0 );
+		if( EMShouldEarlyOut( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), L.emitter[0], L.emitter[1] ) )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
 	}
 	//puncho end
 

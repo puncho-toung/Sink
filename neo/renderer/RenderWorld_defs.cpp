@@ -417,24 +417,24 @@ bool R_ComputeTightEmitterSpotLocalBounds( const idRenderLightLocal* light, idBo
 		return false;
 	}
 	const emitterData_t& em = light->parms.emitter;
-	if( em.squareness <= 0.0f )
+	if( !( em.squareness > 0.0f ) || !( em.tanHalfH >= 0.0f ) || !( em.tanHalfV >= 0.0f ) )
 	{
 		return false;
 	}
 	const idMat3& ax = light->parms.axis;
-	if( idMath::Fabs( ax[0].LengthSqr() - 1.0f ) > 1e-3f ||
-		idMath::Fabs( ax[1].LengthSqr() - 1.0f ) > 1e-3f ||
-		idMath::Fabs( ax[2].LengthSqr() - 1.0f ) > 1e-3f ||
-		idMath::Fabs( ax[0] * ax[1] ) > 1e-3f ||
-		idMath::Fabs( ax[0] * ax[2] ) > 1e-3f ||
-		idMath::Fabs( ax[1] * ax[2] ) > 1e-3f )
+	if( !( idMath::Fabs( ax[0].LengthSqr() - 1.0f ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[1].LengthSqr() - 1.0f ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[2].LengthSqr() - 1.0f ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[0] * ax[1] ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[0] * ax[2] ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[1] * ax[2] ) <= 1e-3f ) )
 	{
 		return false;
 	}
 	const float range = Max( EM_Range( light->parms.lightRadius ), 1.0f );
 	const float start = idMath::ClampFloat( 0.0f, range - 1.0f, em.start );
 	const float inner = start / range;
-	if( 1.0f - inner < 1e-3f )
+	if( !( 1.0f - inner >= 1e-3f ) )
 	{
 		return false;
 	}
