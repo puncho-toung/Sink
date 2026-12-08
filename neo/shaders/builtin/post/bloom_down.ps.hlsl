@@ -102,7 +102,8 @@ float3 BloomGlowPixel( float3 c, float E )
 	const float K = g_Bloom.srcInvSize.z;
 	const float B = max( c.r, max( c.g, c.b ) ) * E;
 	float soft = clamp( B - T + K, 0.0, 2.0 * K );
-	soft = soft * soft / ( 4.0 * K + 1e-5 );
+	const float denom4K = 4.0 * K + 1e-5;
+	soft = soft * soft / denom4K;
 	const float over = max( soft, B - T );
 	return c * saturate( over / max( B, 1e-5 ) );
 }
@@ -161,19 +162,22 @@ float BloomFogNoGlow( float2 screenUV, float viewDepth )
 #endif
 
 #if FIRST >= 3 && FIRST <= 4
-// WP-J21: a footprint pixel as the gate left it, rel in the view rectangle's pixels: the gate's est through a tile whose
-// flag is 1, else 0. What a tile of flag 0 holds from an earlier frame is never read
-float3 BloomGatedPixel( int2 rel, int2 org )
+bool BloomTileFlag( int2 q, int2 splitCoord, bool allLit, uint f00, uint f10, uint f01, uint f11 )
 {
-	return ( t_Flags.Load( int3( rel >> 4, 0 ) ) != 0u ) ? t_Source.Load( int3( org + rel, 0 ) ).rgb : float3( 0.0, 0.0, 0.0 );
+	if( allLit )
+	{
+		return true;
+	}
+	const uint row0 = ( q.x >= splitCoord.x ) ? f10 : f00;
+	const uint row1 = ( q.x >= splitCoord.x ) ? f11 : f01;
+	return ( ( q.y >= splitCoord.y ) ? row1 : row0 ) != 0u;
 }
 
 // WP-J27, the hot-pixel boost: a pixel's light in the wide levels' source times the boost the gate wrote beside it ( its
 // alpha; 1 where its slot has none, so the light keeps its bits ), the boosted pixel held to the ceiling by one factor for
 // its three channels ( its colour kept ). The core, level 0, is not boosted
-float3 BloomBoosted( float3 light, int2 rel, int2 org )
+float3 BloomBoostValue( float3 light, float boost )
 {
-	const float boost = ( t_Flags.Load( int3( rel >> 4, 0 ) ) != 0u ) ? t_Source.Load( int3( org + rel, 0 ) ).a : 1.0;
 	if( !( boost > 1.0 ) )
 	{
 		return light;
@@ -200,20 +204,6 @@ void main(
 	const float2 invSize = g_Bloom.srcInvSize.xy;
 
 #if BLOOM_FIRST_PASS
-	// The exposure factor of the knee, once per pixel: the same factor ConvertToLDR applies to a luminance.
-	// The tonemap shader's own rule for a non-positive adapted luminance, written so that a NaN fails the test
-	// too and takes the fallback, and a floor under it: the fallback once came from a cvar with no range, and an E of Inf times
-	// a tap of luminance 0 would be a NaN. The factor is held to a finite bound too, since r_exposure has no
-	// enforced range and an infinite factor times a tap of 0 would be a NaN in the knee's weight and in the
-	// glow's share
-	float adapted = asfloat( t_Exposure[0] );
-	if( !( adapted > 0.0 ) )
-	{
-		adapted = g_Bloom.exposure.y;
-	}
-	const float E = min( g_Bloom.exposure.x / max( adapted, 0.0001 ), 1.0e9 );
-	const float knee = g_Bloom.srcInvSize.w;
-
 	// The first pass. Each of the thirteen taps is the mean of four frame pixels, and the footprint's thirty-six frame
 	// pixels are read one by one: pixel ( i, j ), named gij, is the one at c + ( i - 3, j - 3 ) in the rectangle's pixel
 	// indices ( the tap at c + d is the mean of the pixels c + d - 1 and c + d along either axis ), and a pixel beyond
@@ -226,33 +216,67 @@ void main(
 	const int2 org = int2( origin );
 #if FIRST >= 3 && FIRST <= 4
 	// WP-J21: where no tile under the footprint holds light that passed the gate there is nothing to add ( the footprint
-	// spans at most two tiles an axis, so its corners' tiles are all of them )
+	// spans at most two tiles an axis, so its corners' tiles are all of them; reuse those four corner flags for all
+	// thirty-six pixels and the four centre boosts )
+	const int2 lo = clamp( base, int2( 0, 0 ), last ) >> 4;
+	const int2 hi = clamp( base + int2( 5, 5 ), int2( 0, 0 ), last ) >> 4;
+	const uint f00 = t_Flags.Load( int3( lo, 0 ) );
+	const uint f10 = ( hi.x != lo.x ) ? t_Flags.Load( int3( hi.x, lo.y, 0 ) ) : f00;
+	const uint f01 = ( hi.y != lo.y ) ? t_Flags.Load( int3( lo.x, hi.y, 0 ) ) : f00;
+	const uint f11 = ( hi.x != lo.x && hi.y != lo.y ) ? t_Flags.Load( int3( hi, 0 ) ) : ( ( hi.x != lo.x ) ? f10 : f01 );
+	[branch]
+	if( ( f00 | f10 | f01 | f11 ) == 0u )
 	{
-		const int2 lo = clamp( base, int2( 0, 0 ), last ) >> 4;
-		const int2 hi = clamp( base + int2( 5, 5 ), int2( 0, 0 ), last ) >> 4;
-		[branch]
-		if( ( t_Flags.Load( int3( lo, 0 ) ) | t_Flags.Load( int3( hi.x, lo.y, 0 ) ) | t_Flags.Load( int3( lo.x, hi.y, 0 ) ) | t_Flags.Load( int3( hi, 0 ) ) ) == 0u )
-		{
-			o_rgba = float4( 0.0, 0.0, 0.0, 1.0 );
-			o_wide = float4( 0.0, 0.0, 0.0, 1.0 );
-			return;
-		}
+		o_rgba = float4( 0.0, 0.0, 0.0, 1.0 );
+		o_wide = float4( 0.0, 0.0, 0.0, 1.0 );
+		return;
 	}
+	const bool allLit = ( f00 != 0u ) && ( f10 != 0u ) && ( f01 != 0u ) && ( f11 != 0u );
+	const int2 splitCoord = hi << 4;
 #endif
 	// The thirty-six pixels, each loaded and scrubbed, and the largest channel among them
 	float top = 0.0;
 #if FIRST >= 3 && FIRST <= 4
-#define BLOOM_PIXEL( i, j ) const float3 v##i##j = BloomScrub3( BloomGatedPixel( clamp( base + int2( i, j ), int2( 0, 0 ), last ), org ) ); top = max( top, max( v##i##j.r, max( v##i##j.g, v##i##j.b ) ) )
+#define BLOOM_PIXEL( i, j ) float3 v##i##j = float3( 0.0, 0.0, 0.0 ); \
+	{ \
+		const int2 q = clamp( base + int2( i, j ), int2( 0, 0 ), last ); \
+		if( BloomTileFlag( q, splitCoord, allLit, f00, f10, f01, f11 ) ) \
+		{ \
+			v##i##j = min( t_Source.Load( int3( org + q, 0 ) ).rgb, g_Bloom.exposure.z ); \
+			top = max( top, max( v##i##j.r, max( v##i##j.g, v##i##j.b ) ) ); \
+		} \
+	}
+#define BLOOM_CENTER_PIXEL( i, j ) float3 v##i##j = float3( 0.0, 0.0, 0.0 ); float b##i##j = 1.0; \
+	{ \
+		const int2 q = clamp( base + int2( i, j ), int2( 0, 0 ), last ); \
+		if( BloomTileFlag( q, splitCoord, allLit, f00, f10, f01, f11 ) ) \
+		{ \
+			const float4 px = t_Source.Load( int3( org + q, 0 ) ); \
+			v##i##j = min( px.rgb, g_Bloom.exposure.z ); \
+			b##i##j = px.a; \
+			top = max( top, max( v##i##j.r, max( v##i##j.g, v##i##j.b ) ) ); \
+		} \
+	}
 #else
-#define BLOOM_PIXEL( i, j ) const float3 v##i##j = BloomScrub3( t_Source.Load( int3( org + clamp( base + int2( i, j ), int2( 0, 0 ), last ), 0 ) ).rgb ); top = max( top, max( v##i##j.r, max( v##i##j.g, v##i##j.b ) ) )
+#define BLOOM_PIXEL( i, j ) float3 v##i##j = BloomScrub3( t_Source.Load( int3( org + clamp( base + int2( i, j ), int2( 0, 0 ), last ), 0 ) ).rgb ); top = max( top, max( v##i##j.r, max( v##i##j.g, v##i##j.b ) ) )
+#define BLOOM_CENTER_PIXEL( i, j ) BLOOM_PIXEL( i, j )
 #endif
 	BLOOM_PIXEL( 0, 0 ); BLOOM_PIXEL( 1, 0 ); BLOOM_PIXEL( 2, 0 ); BLOOM_PIXEL( 3, 0 ); BLOOM_PIXEL( 4, 0 ); BLOOM_PIXEL( 5, 0 );
 	BLOOM_PIXEL( 0, 1 ); BLOOM_PIXEL( 1, 1 ); BLOOM_PIXEL( 2, 1 ); BLOOM_PIXEL( 3, 1 ); BLOOM_PIXEL( 4, 1 ); BLOOM_PIXEL( 5, 1 );
-	BLOOM_PIXEL( 0, 2 ); BLOOM_PIXEL( 1, 2 ); BLOOM_PIXEL( 2, 2 ); BLOOM_PIXEL( 3, 2 ); BLOOM_PIXEL( 4, 2 ); BLOOM_PIXEL( 5, 2 );
-	BLOOM_PIXEL( 0, 3 ); BLOOM_PIXEL( 1, 3 ); BLOOM_PIXEL( 2, 3 ); BLOOM_PIXEL( 3, 3 ); BLOOM_PIXEL( 4, 3 ); BLOOM_PIXEL( 5, 3 );
+	BLOOM_PIXEL( 0, 2 ); BLOOM_PIXEL( 1, 2 ); BLOOM_CENTER_PIXEL( 2, 2 ); BLOOM_CENTER_PIXEL( 3, 2 ); BLOOM_PIXEL( 4, 2 ); BLOOM_PIXEL( 5, 2 );
+	BLOOM_PIXEL( 0, 3 ); BLOOM_PIXEL( 1, 3 ); BLOOM_CENTER_PIXEL( 2, 3 ); BLOOM_CENTER_PIXEL( 3, 3 ); BLOOM_PIXEL( 4, 3 ); BLOOM_PIXEL( 5, 3 );
 	BLOOM_PIXEL( 0, 4 ); BLOOM_PIXEL( 1, 4 ); BLOOM_PIXEL( 2, 4 ); BLOOM_PIXEL( 3, 4 ); BLOOM_PIXEL( 4, 4 ); BLOOM_PIXEL( 5, 4 );
 	BLOOM_PIXEL( 0, 5 ); BLOOM_PIXEL( 1, 5 ); BLOOM_PIXEL( 2, 5 ); BLOOM_PIXEL( 3, 5 ); BLOOM_PIXEL( 4, 5 ); BLOOM_PIXEL( 5, 5 );
 #undef BLOOM_PIXEL
+#undef BLOOM_CENTER_PIXEL
+
+	// The exposure factor after the t_Flags early-out ( and before the threshold branch )
+	float adapted = asfloat( t_Exposure[0] );
+	if( !( adapted > 0.0 ) )
+	{
+		adapted = g_Bloom.exposure.y;
+	}
+	const float E = min( g_Bloom.exposure.x / max( adapted, 0.0001 ), 1.0e9 );
 
 	// Review O2-4: most of a frame is under the threshold, and such a texel has nothing to add. BloomGlowPixel keeps
 	// a share above 0 only of a pixel whose B - T + K is above 0 ( the knee's lower end ); the test below is that
@@ -266,24 +290,44 @@ void main(
 		o_wide = float4( 0.0, 0.0, 0.0, 1.0 );
 		return;
 	}
+	const float knee = g_Bloom.srcInvSize.w;
 
 #if FIRST == 2 || FIRST == 4
-	// WP-G4: the thirty-six pixels' depths, read behind the test above, so only where the footprint holds light. A
-	// pixel of the view weapon is black to the bloom: its light and its luminance are taken times 0, a world pixel's
-	// times 1 ( the same bits )
-#define BLOOM_DEPTH( i, j ) const float z##i##j = t_Depth.Load( int3( org + clamp( base + int2( i, j ), int2( 0, 0 ), last ), 0 ) )
-	BLOOM_DEPTH( 0, 0 ); BLOOM_DEPTH( 1, 0 ); BLOOM_DEPTH( 2, 0 ); BLOOM_DEPTH( 3, 0 ); BLOOM_DEPTH( 4, 0 ); BLOOM_DEPTH( 5, 0 );
-	BLOOM_DEPTH( 0, 1 ); BLOOM_DEPTH( 1, 1 ); BLOOM_DEPTH( 2, 1 ); BLOOM_DEPTH( 3, 1 ); BLOOM_DEPTH( 4, 1 ); BLOOM_DEPTH( 5, 1 );
-	BLOOM_DEPTH( 0, 2 ); BLOOM_DEPTH( 1, 2 ); BLOOM_DEPTH( 2, 2 ); BLOOM_DEPTH( 3, 2 ); BLOOM_DEPTH( 4, 2 ); BLOOM_DEPTH( 5, 2 );
-	BLOOM_DEPTH( 0, 3 ); BLOOM_DEPTH( 1, 3 ); BLOOM_DEPTH( 2, 3 ); BLOOM_DEPTH( 3, 3 ); BLOOM_DEPTH( 4, 3 ); BLOOM_DEPTH( 5, 3 );
-	BLOOM_DEPTH( 0, 4 ); BLOOM_DEPTH( 1, 4 ); BLOOM_DEPTH( 2, 4 ); BLOOM_DEPTH( 3, 4 ); BLOOM_DEPTH( 4, 4 ); BLOOM_DEPTH( 5, 4 );
-	BLOOM_DEPTH( 0, 5 ); BLOOM_DEPTH( 1, 5 ); BLOOM_DEPTH( 2, 5 ); BLOOM_DEPTH( 3, 5 ); BLOOM_DEPTH( 4, 5 ); BLOOM_DEPTH( 5, 5 );
-#undef BLOOM_DEPTH
-	// each pixel's light ( the share above the threshold ) and its luminance BEFORE the threshold
-#define BLOOM_LIT( i, j ) const float m##i##j = BloomWorldPixel( z##i##j ); const float3 g##i##j = BloomGlowPixel( v##i##j, E ) * m##i##j; const float l##i##j = dot( v##i##j, float3( 0.2126, 0.7152, 0.0722 ) ) * m##i##j
+	// WP-G4: always load the four centre depths ( needed by BloomNearness and centre weapon mask ); guard the
+	// thirty-two outer depth reads under tailDepth.w != 0.0 so distance-tail-only frames skip 32 depth loads
+#define BLOOM_DEPTH_READ( i, j ) t_Depth.Load( int3( org + clamp( base + int2( i, j ), int2( 0, 0 ), last ), 0 ) )
+	const float z22 = BLOOM_DEPTH_READ( 2, 2 );
+	const float z32 = BLOOM_DEPTH_READ( 3, 2 );
+	const float z23 = BLOOM_DEPTH_READ( 2, 3 );
+	const float z33 = BLOOM_DEPTH_READ( 3, 3 );
+	const float m22 = BloomWorldPixel( z22 );
+	const float m32 = BloomWorldPixel( z32 );
+	const float m23 = BloomWorldPixel( z23 );
+	const float m33 = BloomWorldPixel( z33 );
+	float m00 = 1.0, m10 = 1.0, m20 = 1.0, m30 = 1.0, m40 = 1.0, m50 = 1.0;
+	float m01 = 1.0, m11 = 1.0, m21 = 1.0, m31 = 1.0, m41 = 1.0, m51 = 1.0;
+	float m02 = 1.0, m12 = 1.0,                                 m42 = 1.0, m52 = 1.0;
+	float m03 = 1.0, m13 = 1.0,                                 m43 = 1.0, m53 = 1.0;
+	float m04 = 1.0, m14 = 1.0, m24 = 1.0, m34 = 1.0, m44 = 1.0, m54 = 1.0;
+	float m05 = 1.0, m15 = 1.0, m25 = 1.0, m35 = 1.0, m45 = 1.0, m55 = 1.0;
+	[branch]
+	if( g_Bloom.tailDepth.w != 0.0 )
+	{
+#define BLOOM_WM( i, j ) m##i##j = BloomWorldPixel( BLOOM_DEPTH_READ( i, j ) )
+		BLOOM_WM( 0, 0 ); BLOOM_WM( 1, 0 ); BLOOM_WM( 2, 0 ); BLOOM_WM( 3, 0 ); BLOOM_WM( 4, 0 ); BLOOM_WM( 5, 0 );
+		BLOOM_WM( 0, 1 ); BLOOM_WM( 1, 1 ); BLOOM_WM( 2, 1 ); BLOOM_WM( 3, 1 ); BLOOM_WM( 4, 1 ); BLOOM_WM( 5, 1 );
+		BLOOM_WM( 0, 2 ); BLOOM_WM( 1, 2 );                                     BLOOM_WM( 4, 2 ); BLOOM_WM( 5, 2 );
+		BLOOM_WM( 0, 3 ); BLOOM_WM( 1, 3 );                                     BLOOM_WM( 4, 3 ); BLOOM_WM( 5, 3 );
+		BLOOM_WM( 0, 4 ); BLOOM_WM( 1, 4 ); BLOOM_WM( 2, 4 ); BLOOM_WM( 3, 4 ); BLOOM_WM( 4, 4 ); BLOOM_WM( 5, 4 );
+		BLOOM_WM( 0, 5 ); BLOOM_WM( 1, 5 ); BLOOM_WM( 2, 5 ); BLOOM_WM( 3, 5 ); BLOOM_WM( 4, 5 ); BLOOM_WM( 5, 5 );
+#undef BLOOM_WM
+	}
+#undef BLOOM_DEPTH_READ
+	// each pixel's luminance BEFORE the threshold and its light in place ( freeing the unscrubbed v registers )
+#define BLOOM_LIT( i, j ) const float l##i##j = dot( v##i##j, float3( 0.2126, 0.7152, 0.0722 ) ) * m##i##j; v##i##j = BloomGlowPixel( v##i##j, E ) * m##i##j
 #else
-	// each pixel's light ( the share above the threshold ) and its luminance BEFORE the threshold
-#define BLOOM_LIT( i, j ) const float3 g##i##j = BloomGlowPixel( v##i##j, E ); const float l##i##j = dot( v##i##j, float3( 0.2126, 0.7152, 0.0722 ) )
+	// each pixel's luminance BEFORE the threshold and its light in place ( freeing the unscrubbed v registers )
+#define BLOOM_LIT( i, j ) const float l##i##j = dot( v##i##j, float3( 0.2126, 0.7152, 0.0722 ) ); v##i##j = BloomGlowPixel( v##i##j, E )
 #endif
 	BLOOM_LIT( 0, 0 ); BLOOM_LIT( 1, 0 ); BLOOM_LIT( 2, 0 ); BLOOM_LIT( 3, 0 ); BLOOM_LIT( 4, 0 ); BLOOM_LIT( 5, 0 );
 	BLOOM_LIT( 0, 1 ); BLOOM_LIT( 1, 1 ); BLOOM_LIT( 2, 1 ); BLOOM_LIT( 3, 1 ); BLOOM_LIT( 4, 1 ); BLOOM_LIT( 5, 1 );
@@ -297,31 +341,31 @@ void main(
 	// threshold, so the firefly bound is the knee's own for level 0 ( review O3-9: the wide levels' source
 	// below weighs each of its four pixels by itself, so a lone pixel brighter than the knee is cut harder in the
 	// tail than in the core )
-	const float3 ctr = 0.25 * ( g22 + g32 + g23 + g33 );
+	const float3 ctr = 0.25 * ( v22 + v32 + v23 + v33 );
 	const float wctr = BloomKneeWeightL( 0.25 * ( l22 + l32 + l23 + l33 ), knee, E );
-	const float3 i00 = 0.25 * ( g11 + g21 + g12 + g22 );
+	const float3 i00 = 0.25 * ( v11 + v21 + v12 + v22 );
 	const float wi00 = BloomKneeWeightL( 0.25 * ( l11 + l21 + l12 + l22 ), knee, E );
-	const float3 i10 = 0.25 * ( g31 + g41 + g32 + g42 );
+	const float3 i10 = 0.25 * ( v31 + v41 + v32 + v42 );
 	const float wi10 = BloomKneeWeightL( 0.25 * ( l31 + l41 + l32 + l42 ), knee, E );
-	const float3 i01 = 0.25 * ( g13 + g23 + g14 + g24 );
+	const float3 i01 = 0.25 * ( v13 + v23 + v14 + v24 );
 	const float wi01 = BloomKneeWeightL( 0.25 * ( l13 + l23 + l14 + l24 ), knee, E );
-	const float3 i11 = 0.25 * ( g33 + g43 + g34 + g44 );
+	const float3 i11 = 0.25 * ( v33 + v43 + v34 + v44 );
 	const float wi11 = BloomKneeWeightL( 0.25 * ( l33 + l43 + l34 + l44 ), knee, E );
-	const float3 xm2 = 0.25 * ( g02 + g12 + g03 + g13 );
+	const float3 xm2 = 0.25 * ( v02 + v12 + v03 + v13 );
 	const float wxm2 = BloomKneeWeightL( 0.25 * ( l02 + l12 + l03 + l13 ), knee, E );
-	const float3 xp2 = 0.25 * ( g42 + g52 + g43 + g53 );
+	const float3 xp2 = 0.25 * ( v42 + v52 + v43 + v53 );
 	const float wxp2 = BloomKneeWeightL( 0.25 * ( l42 + l52 + l43 + l53 ), knee, E );
-	const float3 ym2 = 0.25 * ( g20 + g30 + g21 + g31 );
+	const float3 ym2 = 0.25 * ( v20 + v30 + v21 + v31 );
 	const float wym2 = BloomKneeWeightL( 0.25 * ( l20 + l30 + l21 + l31 ), knee, E );
-	const float3 yp2 = 0.25 * ( g24 + g34 + g25 + g35 );
+	const float3 yp2 = 0.25 * ( v24 + v34 + v25 + v35 );
 	const float wyp2 = BloomKneeWeightL( 0.25 * ( l24 + l34 + l25 + l35 ), knee, E );
-	const float3 xm2ym2 = 0.25 * ( g00 + g10 + g01 + g11 );
+	const float3 xm2ym2 = 0.25 * ( v00 + v10 + v01 + v11 );
 	const float wxm2ym2 = BloomKneeWeightL( 0.25 * ( l00 + l10 + l01 + l11 ), knee, E );
-	const float3 xp2ym2 = 0.25 * ( g40 + g50 + g41 + g51 );
+	const float3 xp2ym2 = 0.25 * ( v40 + v50 + v41 + v51 );
 	const float wxp2ym2 = BloomKneeWeightL( 0.25 * ( l40 + l50 + l41 + l51 ), knee, E );
-	const float3 xm2yp2 = 0.25 * ( g04 + g14 + g05 + g15 );
+	const float3 xm2yp2 = 0.25 * ( v04 + v14 + v05 + v15 );
 	const float wxm2yp2 = BloomKneeWeightL( 0.25 * ( l04 + l14 + l05 + l15 ), knee, E );
-	const float3 xp2yp2 = 0.25 * ( g44 + g54 + g45 + g55 );
+	const float3 xp2yp2 = 0.25 * ( v44 + v54 + v45 + v55 );
 	const float wxp2yp2 = BloomKneeWeightL( 0.25 * ( l44 + l54 + l45 + l55 ), knee, E );
 
 	// the five boxes
@@ -337,17 +381,17 @@ void main(
 	// clamped ones ), so the wide levels hold each pixel's light times that pixel's nearness wherever a lamp
 	// stands; this box is no filter by itself and is followed by level 1's thirteen taps. With every lit pixel near
 	// and none the view weapon's ( and in FIRST 1, where the nearness is 1 ) the two permutations write the same bits
-	float3 s22 = g22;
-	float3 s32 = g32;
-	float3 s23 = g23;
-	float3 s33 = g33;
+	float3 s22 = v22;
+	float3 s32 = v32;
+	float3 s23 = v23;
+	float3 s33 = v33;
 #if FIRST == 2 || FIRST == 4
 	// each of the four pixels' light times its own nearness ( its depth was read above ). A pixel without light is 0
 	// times a finite nearness, 0
-	s22 = g22 * BloomNearness( z22 );
-	s32 = g32 * BloomNearness( z32 );
-	s23 = g23 * BloomNearness( z23 );
-	s33 = g33 * BloomNearness( z33 );
+	s22 = v22 * BloomNearness( z22 );
+	s32 = v32 * BloomNearness( z32 );
+	s23 = v23 * BloomNearness( z23 );
+	s33 = v33 * BloomNearness( z33 );
 #endif
 #if FIRST >= 3 && FIRST <= 4
 	// WP-J27: the four pixels' boost, after the nearness ( a far lamp's tail stays short ), where the gate wrote one
@@ -355,10 +399,10 @@ void main(
 	[branch]
 	if( g_Bloom.tailDist.w > 0.0 )
 	{
-		s22 = BloomBoosted( s22, clamp( base + int2( 2, 2 ), int2( 0, 0 ), last ), org );
-		s32 = BloomBoosted( s32, clamp( base + int2( 3, 2 ), int2( 0, 0 ), last ), org );
-		s23 = BloomBoosted( s23, clamp( base + int2( 2, 3 ), int2( 0, 0 ), last ), org );
-		s33 = BloomBoosted( s33, clamp( base + int2( 3, 3 ), int2( 0, 0 ), last ), org );
+		s22 = BloomBoostValue( s22, b22 );
+		s32 = BloomBoostValue( s32, b32 );
+		s23 = BloomBoostValue( s23, b23 );
+		s33 = BloomBoostValue( s33, b33 );
 	}
 #endif
 	o_wide.rgb = BloomBox( s22, BloomKneeWeightL( l22, knee, E ), s32, BloomKneeWeightL( l32, knee, E ), s23, BloomKneeWeightL( l23, knee, E ), s33, BloomKneeWeightL( l33, knee, E ) );

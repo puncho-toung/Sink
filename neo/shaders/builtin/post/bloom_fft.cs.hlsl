@@ -66,16 +66,41 @@ VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Result : register( u2 );
 static const float BLOOM_FFT_PI = 3.14159265358979;
 
 #if PASS != 0
-// the three channels' rows or columns, one complex value a cell. The columns' passes ( 3, 4, 6 ) hold a column of H cells,
-// at most half the longest row: review R2-F1, PASS 6 with its sum stays at 24 KB, under D3D12's 32 KB
-#if PASS == 3 || PASS == 4 || PASS == 6
-groupshared float2 s_Fft[3][BLOOM_FFT_MAX / 2];
+#if FFT_Q == 0
+#define BLOOM_FFT_W 256u
+#define BLOOM_FFT_H 128u
+#define BLOOM_FFT_LOGW 8u
+#define BLOOM_FFT_LOGH 7u
+#define BLOOM_FFT_RTHREADS 128u
+#define BLOOM_FFT_CTHREADS 64u
+#elif FFT_Q == 1
+#define BLOOM_FFT_W 512u
+#define BLOOM_FFT_H 256u
+#define BLOOM_FFT_LOGW 9u
+#define BLOOM_FFT_LOGH 8u
+#define BLOOM_FFT_RTHREADS 256u
+#define BLOOM_FFT_CTHREADS 128u
 #else
-groupshared float2 s_Fft[3][BLOOM_FFT_MAX];
+#define BLOOM_FFT_W 1024u
+#define BLOOM_FFT_H 512u
+#define BLOOM_FFT_LOGW 10u
+#define BLOOM_FFT_LOGH 9u
+#define BLOOM_FFT_RTHREADS 256u
+#define BLOOM_FFT_CTHREADS 256u
+#endif
+
+// the three channels' rows or columns, one complex value a cell. The columns' passes ( 3, 4, 6 ) hold a column of H cells,
+// specialized per quality FFT_Q ( 0/1/2 ) so Q0/Q1 drop LDS usage and match butterfly thread counts
+#if PASS == 3 || PASS == 4 || PASS == 6
+#define BLOOM_FFT_PASS_THREADS BLOOM_FFT_CTHREADS
+groupshared float2 s_Fft[3][BLOOM_FFT_H];
+#else
+#define BLOOM_FFT_PASS_THREADS BLOOM_FFT_RTHREADS
+groupshared float2 s_Fft[3][BLOOM_FFT_W];
 #endif
 #if PASS == 6
 // WP-J27: the classes' products summed, a column ( H is at most half the longest transform )
-groupshared float2 s_Acc[3][BLOOM_FFT_MAX / 2];
+groupshared float2 s_Acc[3][BLOOM_FFT_H];
 #endif
 
 float2 CMul( float2 a, float2 b )
@@ -103,7 +128,7 @@ void FftDif( uint tid, uint n, uint logN, float sign )
 	for( uint stage = logN; stage >= 1u; stage-- )
 	{
 		const uint halfSpan = 1u << ( stage - 1u );
-		for( uint b = tid; b < ( n >> 1u ); b += BLOOM_FFT_THREADS )
+		for( uint b = tid; b < ( n >> 1u ); b += BLOOM_FFT_PASS_THREADS )
 		{
 			const uint j = b & ( halfSpan - 1u );
 			const uint i0 = ( ( b >> ( stage - 1u ) ) << stage ) | j;
@@ -128,7 +153,7 @@ void FftDit( uint tid, uint n, uint logN, float sign )
 	for( uint stage = 1u; stage <= logN; stage++ )
 	{
 		const uint halfSpan = 1u << ( stage - 1u );
-		for( uint b = tid; b < ( n >> 1u ); b += BLOOM_FFT_THREADS )
+		for( uint b = tid; b < ( n >> 1u ); b += BLOOM_FFT_PASS_THREADS )
 		{
 			const uint j = b & ( halfSpan - 1u );
 			const uint i0 = ( ( b >> ( stage - 1u ) ) << stage ) | j;
@@ -154,7 +179,7 @@ void FftDit( uint tid, uint n, uint logN, float sign )
 // Writes row y0's bins and, where it is run, row y1's
 void UnpackRows( uint tid, uint W, uint logW, uint y0, uint y1, bool writeB, uint slice )
 {
-	for( uint k = tid; k <= ( W >> 1u ); k += BLOOM_FFT_THREADS )
+	for( uint k = tid; k <= ( W >> 1u ); k += BLOOM_FFT_PASS_THREADS )
 	{
 		const uint sk = BitReverse( k, logW );
 		const uint sn = BitReverse( ( W - k ) & ( W - 1u ), logW );
@@ -182,30 +207,71 @@ void UnpackRows( uint tid, uint W, uint logW, uint y0, uint y1, bool writeB, uin
 #endif
 
 #if PASS == 1
-// The picture's cell ( x, y ): the source level under a tent one cell wide on either side, divided by s^2 ( R8-1 ): the
-// tents of neighbouring cells sum to 1 over every source texel, so the field's sum times s^2 is the level's sum exactly,
-// wherever a small lamp stands. Texels beyond the level's rectangle hold no light of the view and are not read. WP-J27:
-// where the light is split ( split ), each texel counts times its class's share, the dot product of its four slots' shares
-// with the class's mask; the classes' masks sum to 1 over the slots, so the classes' inputs sum to the whole light
-float3 BloomFftInput( uint x, uint y, bool split, float4 mask )
+// The picture's row pair ( x, y0 ) and ( x, y1 ): the source level under a tent one cell wide on either side,
+// sharing t_Source and t_Shares loads across the overlapping y span of the two adjacent rows
+void BloomFftInputPair( uint x, uint y0, uint y1, bool hasB, bool split, float4 mask, out float3 outA, out float3 outB )
 {
 	const float s = g_Fft.source.x;
-	const float2 u = ( float2( x, y ) + 0.5 ) * s;
-	const int2 lo = max( int2( ceil( u - s - 0.5 ) ), int2( 0, 0 ) );
-	const int2 hi = min( int2( floor( u + s - 0.5 ) ), int2( g_Fft.image.zw ) - int2( 1, 1 ) );
-	float3 sum = float3( 0.0, 0.0, 0.0 );
-	[loop]
-	for( int ty = lo.y; ty <= hi.y && ty <= lo.y + 6; ty++ )
+	const int maxTx = ( int )g_Fft.image.z - 1;
+	const int maxTy = ( int )g_Fft.image.w - 1;
+	const float ux = ( ( float )x + 0.5 ) * s;
+	const int lox = max( ( int )ceil( ux - s - 0.5 ), 0 );
+	const int hix = min( min( ( int )floor( ux + s - 0.5 ), maxTx ), lox + 6 );
+
+	const float u0y = ( ( float )y0 + 0.5 ) * s;
+	const int lo0 = max( ( int )ceil( u0y - s - 0.5 ), 0 );
+	const int hi0 = min( min( ( int )floor( u0y + s - 0.5 ), maxTy ), lo0 + 6 );
+	const bool valid0 = ( lo0 <= hi0 );
+
+	float u1y = 0.0;
+	int lo1 = 0;
+	int hi1 = -1;
+	if( hasB )
 	{
-		const float wy = max( 1.0 - abs( ( float )ty + 0.5 - u.y ) / s, 0.0 );
+		u1y = ( ( float )y1 + 0.5 ) * s;
+		lo1 = max( ( int )ceil( u1y - s - 0.5 ), 0 );
+		hi1 = min( min( ( int )floor( u1y + s - 0.5 ), maxTy ), lo1 + 6 );
+	}
+	const bool valid1 = hasB && ( lo1 <= hi1 );
+
+	float3 sum0 = float3( 0.0, 0.0, 0.0 );
+	float3 sum1 = float3( 0.0, 0.0, 0.0 );
+	if( lox <= hix && ( valid0 || valid1 ) )
+	{
+		const int loY = ( valid0 && valid1 ) ? min( lo0, lo1 ) : ( valid0 ? lo0 : lo1 );
+		const int hiY = ( valid0 && valid1 ) ? max( hi0, hi1 ) : ( valid0 ? hi0 : hi1 );
 		[loop]
-		for( int tx = lo.x; tx <= hi.x && tx <= lo.x + 6; tx++ )
+		for( int ty = loY; ty <= hiY; ty++ )
 		{
-			const float3 t = t_Source.Load( int3( tx, ty, 0 ) ).rgb * ( wy * max( 1.0 - abs( ( float )tx + 0.5 - u.x ) / s, 0.0 ) );
-			sum += split ? t * dot( t_Shares.Load( int3( tx, ty, 0 ) ), mask ) : t;
+			const bool in0 = valid0 && ( ty >= lo0 ) && ( ty <= hi0 );
+			const bool in1 = valid1 && ( ty >= lo1 ) && ( ty <= hi1 );
+			if( !in0 && !in1 )
+			{
+				continue;
+			}
+			const float wy0 = in0 ? max( 1.0 - abs( ( float )ty + 0.5 - u0y ) / s, 0.0 ) : 0.0;
+			const float wy1 = in1 ? max( 1.0 - abs( ( float )ty + 0.5 - u1y ) / s, 0.0 ) : 0.0;
+			[loop]
+			for( int tx = lox; tx <= hix; tx++ )
+			{
+				const float wx = max( 1.0 - abs( ( float )tx + 0.5 - ux ) / s, 0.0 );
+				const float3 src = t_Source.Load( int3( tx, ty, 0 ) ).rgb;
+				const float share = split ? dot( t_Shares.Load( int3( tx, ty, 0 ) ), mask ) : 1.0;
+				if( in0 )
+				{
+					const float3 t0 = src * ( wy0 * wx );
+					sum0 += split ? t0 * share : t0;
+				}
+				if( in1 )
+				{
+					const float3 t1 = src * ( wy1 * wx );
+					sum1 += split ? t1 * share : t1;
+				}
+			}
 		}
 	}
-	return sum * g_Fft.source.y;
+	outA = sum0 * g_Fft.source.y;
+	outB = sum1 * g_Fft.source.y;
 }
 #endif
 
@@ -319,12 +385,12 @@ void main( uint3 id : SV_DispatchThreadID )
 
 #elif PASS == 1 || PASS == 2
 
-[numthreads( BLOOM_FFT_THREADS, 1, 1 )]
+[numthreads( BLOOM_FFT_PASS_THREADS, 1, 1 )]
 void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 {
 	const uint tid = gtid.x;
-	const uint W = g_Fft.field.x;
-	const uint logW = g_Fft.field.z;
+	const uint W = BLOOM_FFT_W;
+	const uint logW = BLOOM_FFT_LOGW;
 	const uint y0 = gid.x * 2u;
 	const uint y1 = y0 + 1u;
 #if PASS == 1
@@ -334,25 +400,22 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	const uint slice = gid.y;
 	const bool split = g_Fft.classes.x > 1u;
 	const float4 mask = g_Fft.classMask[ min( slice, ( uint )( BLOOM_FFT_CLASSES - 1 ) ) ];
-	for( uint x = tid; x < W; x += BLOOM_FFT_THREADS )
+	const bool hasB = y1 < gh;
+	for( uint x = tid; x < W; x += BLOOM_FFT_PASS_THREADS )
 	{
 		float3 a = float3( 0.0, 0.0, 0.0 );
 		float3 b = float3( 0.0, 0.0, 0.0 );
 		if( x < gw )
 		{
-			a = BloomFftInput( x, y0, split, mask );
-			if( y1 < gh )
-			{
-				b = BloomFftInput( x, y1, split, mask );
-			}
+			BloomFftInputPair( x, y0, y1, hasB, split, mask, a, b );
 		}
 		s_Fft[0][x] = float2( a.r, b.r );
 		s_Fft[1][x] = float2( a.g, b.g );
 		s_Fft[2][x] = float2( a.b, b.b );
 	}
-	const bool writeB = y1 < gh;
+	const bool writeB = hasB;
 #else
-	for( uint x = tid; x < W; x += BLOOM_FFT_THREADS )
+	for( uint x = tid; x < W; x += BLOOM_FFT_PASS_THREADS )
 	{
 		const float3 a = t_Kernel.Load( int3( x, y0, 0 ) ).rgb;
 		const float3 b = t_Kernel.Load( int3( x, y1, 0 ) ).rgb;
@@ -370,17 +433,17 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 
 #elif PASS == 3 || PASS == 4 || PASS == 6
 
-[numthreads( BLOOM_FFT_THREADS, 1, 1 )]
+[numthreads( BLOOM_FFT_PASS_THREADS, 1, 1 )]
 void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 {
 	const uint tid = gtid.x;
 	const uint k = gid.x;
-	const uint H = g_Fft.field.y;
-	const uint logH = g_Fft.field.w;
+	const uint H = BLOOM_FFT_H;
+	const uint logH = BLOOM_FFT_LOGH;
 #if PASS == 3
 	// one class: the column forward, times the kernel's spectrum, and back
 	const uint rows = g_Fft.image.y;		// rows from gh on hold no light
-	for( uint y = tid; y < H; y += BLOOM_FFT_THREADS )
+	for( uint y = tid; y < H; y += BLOOM_FFT_PASS_THREADS )
 	{
 		float4 rg = float4( 0.0, 0.0, 0.0, 0.0 );
 		float2 bb = float2( 0.0, 0.0 );
@@ -395,20 +458,20 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	}
 	GroupMemoryBarrierWithGroupSync();
 	FftDif( tid, H, logH, -1.0 );
-	// times the kernel's spectrum, read at the bin each slot holds; one divide by W x H for the two transforms back
-	// and by the kernel's sum, its spectrum's first bin: the kernel's energy is 1, its centre included
+	// times the kernel's spectrum ( stored in bit-reversed slot order s by PASS 4; row 0 stays DC );
+	// one divide by W x H for the two transforms back and by the kernel's sum
 	const float3 total = t_KernelSpec.Load( int4( 0, 0, 0, 0 ) ).rgb;
-	const float3 norm = 1.0 / ( ( float )g_Fft.field.x * ( float )H * max( total, float3( 1e-30, 1e-30, 1e-30 ) ) );
-	for( uint s = tid; s < H; s += BLOOM_FFT_THREADS )
+	const float3 norm = 1.0 / ( ( float )BLOOM_FFT_W * ( float )H * max( total, float3( 1e-30, 1e-30, 1e-30 ) ) );
+	for( uint s = tid; s < H; s += BLOOM_FFT_PASS_THREADS )
 	{
-		const float3 ks = t_KernelSpec.Load( int4( k, BitReverse( s, logH ), 0, 0 ) ).rgb * norm;
+		const float3 ks = t_KernelSpec.Load( int4( k, s, 0, 0 ) ).rgb * norm;
 		s_Fft[0][s] *= ks.r;
 		s_Fft[1][s] *= ks.g;
 		s_Fft[2][s] *= ks.b;
 	}
 	GroupMemoryBarrierWithGroupSync();
 	FftDit( tid, H, logH, 1.0 );
-	for( uint y = tid; y < rows; y += BLOOM_FFT_THREADS )
+	for( uint y = tid; y < rows; y += BLOOM_FFT_PASS_THREADS )
 	{
 		u_SpecRG[ uint3( k, y, 0 ) ] = float4( s_Fft[0][y], s_Fft[1][y] );
 		u_SpecB[ uint3( k, y, 0 ) ] = s_Fft[2][y];
@@ -420,7 +483,7 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	const uint classes = clamp( g_Fft.classes.x, 1u, ( uint )BLOOM_FFT_CLASSES );
 	for( uint c = 0; c < classes; c++ )
 	{
-		for( uint y = tid; y < H; y += BLOOM_FFT_THREADS )
+		for( uint y = tid; y < H; y += BLOOM_FFT_PASS_THREADS )
 		{
 			float4 rg = float4( 0.0, 0.0, 0.0, 0.0 );
 			float2 bb = float2( 0.0, 0.0 );
@@ -435,14 +498,13 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 		}
 		GroupMemoryBarrierWithGroupSync();
 		FftDif( tid, H, logH, -1.0 );
-		// times the kernel's spectrum, read at the bin each slot holds; one divide by W x H for the two transforms back
-		// and by the kernel's sum, its spectrum's first bin: the kernel's energy is 1, its centre included
+		// times the kernel's spectrum ( stored in bit-reversed slot order s by PASS 4; row 0 stays DC )
 		const uint kernelSlice = g_Fft.classKernel[c];
 		const float3 total = t_KernelSpec.Load( int4( 0, 0, kernelSlice, 0 ) ).rgb;
-		const float3 norm = 1.0 / ( ( float )g_Fft.field.x * ( float )H * max( total, float3( 1e-30, 1e-30, 1e-30 ) ) );
-		for( uint s = tid; s < H; s += BLOOM_FFT_THREADS )
+		const float3 norm = 1.0 / ( ( float )BLOOM_FFT_W * ( float )H * max( total, float3( 1e-30, 1e-30, 1e-30 ) ) );
+		for( uint s = tid; s < H; s += BLOOM_FFT_PASS_THREADS )
 		{
-			const float3 ks = t_KernelSpec.Load( int4( k, BitReverse( s, logH ), kernelSlice, 0 ) ).rgb * norm;
+			const float3 ks = t_KernelSpec.Load( int4( k, s, kernelSlice, 0 ) ).rgb * norm;
 			const float2 p0 = s_Fft[0][s] * ks.r;
 			const float2 p1 = s_Fft[1][s] * ks.g;
 			const float2 p2 = s_Fft[2][s] * ks.b;
@@ -452,7 +514,7 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 		}
 		GroupMemoryBarrierWithGroupSync();
 	}
-	for( uint s = tid; s < H; s += BLOOM_FFT_THREADS )
+	for( uint s = tid; s < H; s += BLOOM_FFT_PASS_THREADS )
 	{
 		s_Fft[0][s] = s_Acc[0][s];
 		s_Fft[1][s] = s_Acc[1][s];
@@ -460,14 +522,14 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	}
 	GroupMemoryBarrierWithGroupSync();
 	FftDit( tid, H, logH, 1.0 );
-	for( uint y = tid; y < rows; y += BLOOM_FFT_THREADS )
+	for( uint y = tid; y < rows; y += BLOOM_FFT_PASS_THREADS )
 	{
 		u_SpecRG[ uint3( k, y, 0 ) ] = float4( s_Fft[0][y], s_Fft[1][y] );
 		u_SpecB[ uint3( k, y, 0 ) ] = s_Fft[2][y];
 	}
 #else
 	// the kernel's columns: the scratch slice 0 the kernel's rows left
-	for( uint y = tid; y < H; y += BLOOM_FFT_THREADS )
+	for( uint y = tid; y < H; y += BLOOM_FFT_PASS_THREADS )
 	{
 		const float4 rg = u_SpecRG[ uint3( k, y, 0 ) ];
 		const float2 bb = u_SpecB[ uint3( k, y, 0 ) ];
@@ -477,23 +539,22 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	}
 	GroupMemoryBarrierWithGroupSync();
 	FftDif( tid, H, logH, -1.0 );
-	// the kernel's spectrum in natural order ( a real, even kernel has a real spectrum ), into the slice of the kernel
-	// being made ( classes.y )
-	for( uint s = tid; s < H; s += BLOOM_FFT_THREADS )
+	// the kernel's spectrum written in bit-reversed slot order s for coalesced PASS 3/6 reads ( a real, even kernel has a real spectrum )
+	for( uint s = tid; s < H; s += BLOOM_FFT_PASS_THREADS )
 	{
-		u_KernelSpec[ uint3( k, BitReverse( s, logH ), g_Fft.classes.y ) ] = float4( s_Fft[0][s].x, s_Fft[1][s].x, s_Fft[2][s].x, 0.0 );
+		u_KernelSpec[ uint3( k, s, g_Fft.classes.y ) ] = float4( s_Fft[0][s].x, s_Fft[1][s].x, s_Fft[2][s].x, 0.0 );
 	}
 #endif
 }
 
 #elif PASS == 5
 
-[numthreads( BLOOM_FFT_THREADS, 1, 1 )]
+[numthreads( BLOOM_FFT_PASS_THREADS, 1, 1 )]
 void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 {
 	const uint tid = gtid.x;
-	const uint W = g_Fft.field.x;
-	const uint logW = g_Fft.field.z;
+	const uint W = BLOOM_FFT_W;
+	const uint logW = BLOOM_FFT_LOGW;
 	const uint halfW = W >> 1u;
 	const uint gw = g_Fft.image.x;
 	const uint gh = g_Fft.image.y;
@@ -501,7 +562,7 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	const uint y1 = y0 + 1u;
 	const bool hasB = y1 < gh;
 	// the pair's full spectrum, z = A + i B, into bit-reversed slots; the upper bins are the lower ones' conjugates
-	for( uint k = tid; k < W; k += BLOOM_FFT_THREADS )
+	for( uint k = tid; k < W; k += BLOOM_FFT_PASS_THREADS )
 	{
 		const uint kk = ( k <= halfW ) ? k : W - k;
 		const float4 arg = u_SpecRG[ uint3( kk, y0, 0 ) ];
@@ -527,7 +588,7 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	}
 	GroupMemoryBarrierWithGroupSync();
 	FftDit( tid, W, logW, 1.0 );
-	for( uint x = tid; x < gw; x += BLOOM_FFT_THREADS )
+	for( uint x = tid; x < gw; x += BLOOM_FFT_PASS_THREADS )
 	{
 		// the rounding of the transforms leaves tiny negatives where there is no light
 		u_Result[ uint2( x, y0 ) ] = float4( max( float3( s_Fft[0][x].x, s_Fft[1][x].x, s_Fft[2][x].x ), 0.0 ), 1.0 );
