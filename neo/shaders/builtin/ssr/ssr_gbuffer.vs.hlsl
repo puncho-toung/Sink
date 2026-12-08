@@ -22,9 +22,173 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 ===========================================================================
 */
 
-// TRACK K ( WP-K4 ): the vertex stage of the G-buffer's ROUGHNESS program is the forward program's own vertex stage, so
-// the pixel stage gets the forward's interpolants bit for bit: the texture coordinates ( with the PSX divide ), the
-// vertex frame, the position and the vertex colour, and the roughness it writes is the forward's. Its position is the
-// forward's too, which draws with the depth test EQUAL against the same prepass. ShaderMake does not follow includes:
-// after a change to forward.vs.hlsl rebuild every blob ( BLOBS=1 ) or touch this file
-#include "builtin/lighting/forward.vs.hlsl"
+// TRACK K ( WP-K4 ): lean vertex stage for ssr_gbuffer ( replacing forward.vs.hlsl include ).
+// Keeps bit-identical clip position ( dot4 rpMVPmatrix + psxVertexJitter ) for EQUAL prepass depth,
+// and drops unused texcoord8/9 ( plus texcoord1/7 when SSR_CENSUS == 0 ).
+#include "global_inc.hlsl"
+#include "renderParmSet9.inc.hlsl"
+
+// *INDENT-OFF*
+#if USE_GPU_SKINNING
+StructuredBuffer<float4> matrices : register( t11 );
+#endif
+
+struct VS_IN
+{
+	float4 position	: POSITION;
+	float2 texcoord	: TEXCOORD0;
+	float4 normal	: NORMAL;
+	float4 tangent	: TANGENT;
+	float4 color	: COLOR0;
+	float4 color2	: COLOR1;
+};
+
+struct VS_OUT
+{
+	float4 position		: SV_Position;
+	float4 texcoord0	: TEXCOORD0_centroid;
+#if SSR_CENSUS
+	float4 texcoord1	: TEXCOORD1_centroid;
+#endif
+	float4 texcoord2	: TEXCOORD2_centroid;
+	centroid float4 texcoord4	: TEXCOORD4_centroid;
+	centroid float4 texcoord5	: TEXCOORD5_centroid;
+	centroid float4 texcoord6	: TEXCOORD6_centroid;
+#if SSR_CENSUS
+	float4 texcoord7	: TEXCOORD7_centroid;
+#endif
+	float4 color		: COLOR0;
+};
+// *INDENT-ON*
+
+void main( VS_IN vertex, out VS_OUT result )
+{
+	float4 vNormal = vertex.normal * 2.0 - 1.0;
+	float4 vTangent = vertex.tangent * 2.0 - 1.0;
+	float3 vBitangent = cross( vNormal.xyz, vTangent.xyz ) * vTangent.w;
+
+#if USE_GPU_SKINNING
+	const float w0 = vertex.color2.x;
+	const float w1 = vertex.color2.y;
+	const float w2 = vertex.color2.z;
+	const float w3 = vertex.color2.w;
+
+	float4 matX, matY, matZ;
+	int joint = int( vertex.color.x * 255.1 * 3.0 );
+	matX = matrices[int( joint + 0 )] * w0;
+	matY = matrices[int( joint + 1 )] * w0;
+	matZ = matrices[int( joint + 2 )] * w0;
+
+	joint = int( vertex.color.y * 255.1 * 3.0 );
+	matX += matrices[int( joint + 0 )] * w1;
+	matY += matrices[int( joint + 1 )] * w1;
+	matZ += matrices[int( joint + 2 )] * w1;
+
+	joint = int( vertex.color.z * 255.1 * 3.0 );
+	matX += matrices[int( joint + 0 )] * w2;
+	matY += matrices[int( joint + 1 )] * w2;
+	matZ += matrices[int( joint + 2 )] * w2;
+
+	joint = int( vertex.color.w * 255.1 * 3.0 );
+	matX += matrices[int( joint + 0 )] * w3;
+	matY += matrices[int( joint + 1 )] * w3;
+	matZ += matrices[int( joint + 2 )] * w3;
+
+	float3 normal;
+	normal.x = dot3( matX, vNormal );
+	normal.y = dot3( matY, vNormal );
+	normal.z = dot3( matZ, vNormal );
+	normal = normalize( normal );
+
+	float3 tangent;
+	tangent.x = dot3( matX, vTangent );
+	tangent.y = dot3( matY, vTangent );
+	tangent.z = dot3( matZ, vTangent );
+	tangent = normalize( tangent );
+
+	float3 bitangent;
+	bitangent.x = dot3( matX, vBitangent );
+	bitangent.y = dot3( matY, vBitangent );
+	bitangent.z = dot3( matZ, vBitangent );
+	bitangent = normalize( bitangent );
+
+	float4 modelPosition;
+	modelPosition.x = dot4( matX, vertex.position );
+	modelPosition.y = dot4( matY, vertex.position );
+	modelPosition.z = dot4( matZ, vertex.position );
+	modelPosition.w = 1.0;
+#else
+	float4 modelPosition = vertex.position;
+	float3 normal = vNormal.xyz;
+	float3 tangent = vTangent.xyz;
+	float3 bitangent = vBitangent.xyz;
+#endif
+
+	result.position.x = dot4( modelPosition, pc.rpMVPmatrixX );
+	result.position.y = dot4( modelPosition, pc.rpMVPmatrixY );
+	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
+	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
+
+	result.position.xyz = psxVertexJitter( pc.rpPSXDistortions, pc.rpProjectionMatrixW, result.position );
+
+	float4 defaultTexCoord = float4( 0.0f, 0.5f, 0.0f, 1.0f );
+
+	result.texcoord0 = defaultTexCoord;
+	result.texcoord0.x = dot4( vertex.texcoord.xy, pc.rpBumpMatrixS );
+	result.texcoord0.y = dot4( vertex.texcoord.xy, pc.rpBumpMatrixT );
+
+#if SSR_CENSUS
+	result.texcoord1 = defaultTexCoord;
+	result.texcoord1.x = dot4( vertex.texcoord.xy, pc.rpDiffuseMatrixS );
+	result.texcoord1.y = dot4( vertex.texcoord.xy, pc.rpDiffuseMatrixT );
+#endif
+
+	result.texcoord2 = defaultTexCoord;
+	result.texcoord2.x = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixS );
+	result.texcoord2.y = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixT );
+
+	if( pc.rpPSXDistortions.z > 0.0 )
+	{
+		float distance = length( pc.rpLocalViewOrigin - modelPosition );
+		float warp = psxAffineWarp( distance );
+
+		result.texcoord0.z = warp;
+		result.texcoord0.xy *= warp;
+#if SSR_CENSUS
+		result.texcoord1.xy *= warp;
+#endif
+		result.texcoord2.xy *= warp;
+	}
+
+	result.texcoord4 = defaultTexCoord;
+	result.texcoord5 = defaultTexCoord;
+	result.texcoord6 = defaultTexCoord;
+
+	result.texcoord4.x = dot3( tangent, pc.rpModelMatrixX );
+	result.texcoord5.x = dot3( tangent, pc.rpModelMatrixY );
+	result.texcoord6.x = dot3( tangent, pc.rpModelMatrixZ );
+
+	result.texcoord4.y = dot3( bitangent, pc.rpModelMatrixX );
+	result.texcoord5.y = dot3( bitangent, pc.rpModelMatrixY );
+	result.texcoord6.y = dot3( bitangent, pc.rpModelMatrixZ );
+
+	result.texcoord4.z = dot3( normal, pc.rpModelMatrixX );
+	result.texcoord5.z = dot3( normal, pc.rpModelMatrixY );
+	result.texcoord6.z = dot3( normal, pc.rpModelMatrixZ );
+
+#if SSR_CENSUS
+	float4 worldPosition;
+	worldPosition.x = dot4( modelPosition, pc.rpModelMatrixX );
+	worldPosition.y = dot4( modelPosition, pc.rpModelMatrixY );
+	worldPosition.z = dot4( modelPosition, pc.rpModelMatrixZ );
+	worldPosition.w = dot4( modelPosition, pc.rpModelMatrixW );
+	result.texcoord7 = worldPosition;
+	result.texcoord7.w = result.position.w;
+#endif
+
+#if USE_GPU_SKINNING
+	result.color = float4( 1.0f, 1.0f, 1.0f, 1.0f );
+#else
+	result.color = ( swizzleColor( vertex.color ) * pc.rpVertexColorModulate ) + pc.rpVertexColorAdd;
+#endif
+}

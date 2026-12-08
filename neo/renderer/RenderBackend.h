@@ -181,6 +181,7 @@ public:
 
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
 	void				ResetGraphicsStateCache();
+	void				InvalidateBoundImageSlot( int unit );
 
 private:
 	//puncho - callers test the flag captured by ExecuteBackEndCommands.
@@ -230,7 +231,7 @@ private:
 	void				AmbientPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool fillGbuffer );
 
 	// ---- X0: renderer upgrade seams ----
-	void				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent );
+	bool				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent );
 	// ---- END X0 ----
 
 	void				SetupShadowMapMatrices( viewLight_t* vLight, int side, idRenderMatrix& lightProjectionRenderMatrix, idRenderMatrix& lightViewRenderMatrix );
@@ -498,6 +499,18 @@ private:
 	bool							ssrChainView;			// WP-K6: ssrView, or a view whose blood stage reads the chain ( the pyramid and the chain, no trace )
 	nvrhi::ITexture*				ssrBloodChain;			// WP-K6: the chain the blood stage in hand binds at t1 ( PrepareStageTexturing ), else NULL
 	nvrhi::ITexture*				ssrBloodChainLast;		// WP-K6: the t1 the last blood draw named; a change forces the sets to be built again
+	// Wave 4 (H8a): per-view cached blood SSR matrices/parms (cleared on DrawViewInternal entry)
+	const viewDef_t*				bloodViewCached;
+	bool							bloodPrevClipComputed;
+	idVec4							bloodProbeMins;
+	idVec4							bloodProbeMaxs;
+	idVec4							bloodProbeCenter;
+	idVec4							bloodBlendsParms;
+	idVec4							bloodSsrParms;
+	idRenderMatrix					bloodViewMatrix;
+	idRenderMatrix					bloodScreenSpace;
+	idRenderMatrix					bloodPrevClipFromView;
+	idVec4							bloodChainParms;
 	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
 	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
 	void							SsrViewEnd( const viewDef_t* _viewDef );
@@ -684,7 +697,10 @@ private:
 	// was cleared and holds what passes the gate ( the bloom reads it ). Both are set where the view binds _hdr ----
 	bool							glowGateView;
 	bool							glowMaskWritten;
+	bool							glowMaskCleared;		// Wave 4 (H7): pre-cleared once before MRB_DRAW_SHADER_PASSES
+	int								prevFillGbufferSvc;		// Wave 4 (H5): last vertexColor sent during fillGbuffer
 	bool							GlowStagePasses( const idMaterial* shader, const shaderStage_t* pStage, const drawSurf_t* surf, uint64 stageGLState ) const;
+	bool							ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs, int numDrawSurfs, int stereoEye ) const;
 	// ---- END WP-J21 ----
 	// ---- WP-J27: the sources' own blooms ( renderBloomStyle_t ). An emitting stage of an entity with a style of its own writes
 	// its slot into the glow mask ( texture_color's glow twin: green = the luminance times the slot ); the bloom gives each slot

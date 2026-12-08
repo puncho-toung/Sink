@@ -39,7 +39,6 @@ struct PS_IN
 {
 	float4 position		: SV_Position;
 	float3 texcoord0	: TEXCOORD0_centroid;
-	float3 texcoord1	: TEXCOORD1_centroid;
 	float3 texcoord2	: TEXCOORD2_centroid;
 	float3 texcoord3	: TEXCOORD3_centroid;
 	float3 texcoord4	: TEXCOORD4_centroid;
@@ -55,13 +54,11 @@ struct PS_OUT
 void main( PS_IN fragment, out PS_OUT result )
 {
 	float2 bumpUV = fragment.texcoord0.xy;
-	float2 specUV = fragment.texcoord1.xy;
 
 	// PSX affine texture mapping
 	if( pc.rpPSXDistortions.z > 0.0 )
 	{
 		bumpUV /= fragment.texcoord0.z;
-		specUV /= fragment.texcoord0.z;
 	}
 
 	float4 bump = t_NormalMap.Sample( s_Sampler, bumpUV ) * 2.0f - 1.0f;

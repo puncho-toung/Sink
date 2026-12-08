@@ -64,6 +64,7 @@ idCVar r_joinDraws( "r_joinDraws", "1", CVAR_RENDERER | CVAR_BOOL, "draw neighbo
 idCVar r_depthOnlyPrepass( "r_depthOnlyPrepass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (M1/M2): draw MSAA Pass-1 and single-sampled Pass-2 opaque prepass on depth-only FBO with PS=nullptr, weapon-first" );
 idCVar r_coalescePostBlits( "r_coalescePostBlits", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (T4): coalesce redundant ldrImage->swapchain blits, guard ldrImage->postProcFBO copy, skip unscaled SS_SUBVIEW tonemap, and skip idle CRTPostProcess" );
 idCVar r_hiZFastDispatch( "r_hiZFastDispatch", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H1): fix per-pass Hi-Z dispatch scaling, clear _cszBuffer once per resize, and cap mips dynamically to actual consumers" );
+idCVar r_stagePassOptimize( "r_stagePassOptimize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H2/H3/H4/H5/H7/H8a): skip redundant G-buffer clears/parms/passes, coalesce empty stage splits, pre-clear glow mask, and cache blood SSR matrices" );
 
 /*
 ==================
@@ -652,117 +653,92 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 	}
 	else if( pStage->texture.texgen == TG_REFLECT_CUBE2 )
 	{
-		// the bounds, their centre and the positions are relative to the render origin; cleared
-		// bounds ( .w = 0 ) were never converted, and the shaders then read none of them
-		idVec4 probeMins, probeMaxs, probeCenter;
+		// Wave 4 (H8a): per-view blood SSR parms/matrices computed once per viewDef instead of per stage
+		const bool cacheBlood = r_stagePassOptimize.GetBool();
+		if( !cacheBlood || bloodViewCached != viewDef )
+		{
+			bloodProbeMins[0] = viewDef->probeBoundsRel[0][0];
+			bloodProbeMins[1] = viewDef->probeBoundsRel[0][1];
+			bloodProbeMins[2] = viewDef->probeBoundsRel[0][2];
+			bloodProbeMins[3] = viewDef->probeBoundsRel.IsCleared() ? 0.0f : 1.0f;
 
-		probeMins[0] = viewDef->probeBoundsRel[0][0];
-		probeMins[1] = viewDef->probeBoundsRel[0][1];
-		probeMins[2] = viewDef->probeBoundsRel[0][2];
-		probeMins[3] = viewDef->probeBoundsRel.IsCleared() ? 0.0f : 1.0f;
+			bloodProbeMaxs[0] = viewDef->probeBoundsRel[1][0];
+			bloodProbeMaxs[1] = viewDef->probeBoundsRel[1][1];
+			bloodProbeMaxs[2] = viewDef->probeBoundsRel[1][2];
+			bloodProbeMaxs[3] = ( float )viewDef->viewport.x1;
 
-		probeMaxs[0] = viewDef->probeBoundsRel[1][0];
-		probeMaxs[1] = viewDef->probeBoundsRel[1][1];
-		probeMaxs[2] = viewDef->probeBoundsRel[1][2];
-		probeMaxs[3] = ( float )viewDef->viewport.x1;		// TRACK K ( WP-K6 ): the viewport's origin in the render-size images ( r_screenFraction )
+			idVec3 center = viewDef->probeBoundsRel.GetCenter();
+			bloodProbeCenter.Set( center.x, center.y, center.z, ( float )viewDef->viewport.y1 );
 
-		idVec3 center = viewDef->probeBoundsRel.GetCenter();
-		probeCenter.Set( center.x, center.y, center.z, ( float )viewDef->viewport.y1 );		// TRACK K ( WP-K6 ): w was 1, read by nothing
+			bloodBlendsParms = viewDef->radianceImageBlends;
+			bloodBlendsParms.w = r_specularAA.GetBool()
+								 ? ( 0.15915494f * idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() ) )
+								 : 0.0f;
 
-		SetVertexParm( RENDERPARM_WOBBLESKY_X, probeMins.ToFloatPtr() );
-		SetVertexParm( RENDERPARM_WOBBLESKY_Y, probeMaxs.ToFloatPtr() );
-		SetVertexParm( RENDERPARM_WOBBLESKY_Z, probeCenter.ToFloatPtr() );
+			bloodSsrParms.x = idMath::ClampFloat( 1.0f, 64.0f, r_ssrStride.GetFloat() );
+			if( R_ViewIsScaled( viewDef ) )
+			{
+				bloodSsrParms.x *= viewDef->superSample;
+			}
+			bloodSsrParms.y = idMath::ClampFloat( 0.1f, 1000.0f, r_ssrMaxDistance.GetFloat() );
+			bloodSsrParms.z = idMath::ClampFloat( 0.05f, 32.0f, r_ssrZThickness.GetFloat() );
+			bloodSsrParms.w = idMath::ClampFloat( 0.0f, 1.0f, r_ssrJitter.GetFloat() );
+
+			idRenderMatrix::Transpose( *( idRenderMatrix* ) viewDef->worldSpace.modelViewMatrix, bloodViewMatrix );
+
+			ALIGNTYPE16 const idRenderMatrix matClipToUvzw(
+				0.5f,  0.0f, 0.0f, 0.5f,
+				0.0f,  -0.5f, 0.0f, 0.5f,
+				0.0f,  0.0f, 1.0f, 0.0f,
+				0.0f,  0.0f, 0.0f, 1.0f
+			);
+
+			const int w = viewDef->viewport.x2 + 1 - viewDef->viewport.x1;
+			const int h = viewDef->viewport.y2 + 1 - viewDef->viewport.y1;
+
+			ALIGNTYPE16 const idRenderMatrix screenScale(
+				w,  0.0f, 0.0f, 0.0f,
+				0.0f, h, 0.0f, 0.0f,
+				0.0f,  0.0f, 1.0f, 0.0f,
+				0.0f,  0.0f, 0.0f, 1.0f
+			);
+
+			idRenderMatrix screenSpaceScaled;
+			idRenderMatrix::Multiply( screenScale, matClipToUvzw, screenSpaceScaled );
+			idRenderMatrix::Multiply( screenSpaceScaled, viewDef->projectionRenderMatrix, bloodScreenSpace );
+
+			bloodViewCached = viewDef;
+			bloodPrevClipComputed = false;
+		}
+
+		SetVertexParm( RENDERPARM_WOBBLESKY_X, bloodProbeMins.ToFloatPtr() );
+		SetVertexParm( RENDERPARM_WOBBLESKY_Y, bloodProbeMaxs.ToFloatPtr() );
+		SetVertexParm( RENDERPARM_WOBBLESKY_Z, bloodProbeCenter.ToFloatPtr() );
 
 		SetVertexParm( RENDERPARM_TEXGEN_0_S, viewDef->probePositionsRel[0].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_TEXGEN_0_T, viewDef->probePositionsRel[1].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_TEXGEN_0_Q, viewDef->probePositionsRel[2].ToFloatPtr() );
 
-		// specular cubemap blend weights (.w carries Tokuyoshi T1 specular AA variance for blood SSR)
-		idVec4 bloodBlends = viewDef->radianceImageBlends;
-		bloodBlends.w = r_specularAA.GetBool()
-						? ( 0.15915494f * idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() ) )
-						: 0.0f;
-		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, bloodBlends.ToFloatPtr() );
+		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, bloodBlendsParms.ToFloatPtr() );
 
-		// general SSR parms
-		idVec4 ssrParms;
-		ssrParms.x = idMath::ClampFloat( 1.0f, 64.0f, r_ssrStride.GetFloat() );		// TRACK K ( WP-K6 ): bounded ( Neon's review, 6 )
-		// ---- TRACK J ( WP-J32 ): the march's stride is in the scene's pixels: in a scaled view the stride times the factor, so a
-		// reflection reaches as far across the screen as at factor 1 ( 2.5 ) ----
-		if( R_ViewIsScaled( viewDef ) )
-		{
-			ssrParms.x *= viewDef->superSample;
-		}
-		// ---- END TRACK J ----
-		// TRACK K ( WP-K6 ): bounded ( Neon's review, 6 ): a stride under 1 stalls the march, a thickness of a metre hits at once
-		ssrParms.y = idMath::ClampFloat( 0.1f, 1000.0f, r_ssrMaxDistance.GetFloat() );
-		ssrParms.z = idMath::ClampFloat( 0.05f, 32.0f, r_ssrZThickness.GetFloat() );
-		ssrParms.w = idMath::ClampFloat( 0.0f, 1.0f, r_ssrJitter.GetFloat() );
-
-		// ---- TRACK K ( WP-K6 ): x the march's steps, r_ssrMaxSteps ( upstream sent r_ssrMaxDistance, defect 2 ); y 1 on a
-		// translucent material, which blends its bump onto the surface beneath ( defect 6 ); z the frame for an animated
-		// jitter ( defect 10 ); w the strength's form, r_ssrBloodTone ----
 		idVec4 jitterTexScale;
 		jitterTexScale.x = idMath::ClampFloat( 1.0f, 1000.0f, r_ssrMaxSteps.GetFloat() );
 		jitterTexScale.y = ( surf->material->Coverage() == MC_TRANSLUCENT ) ? 1.0f : 0.0f;
 		jitterTexScale.z = ( float )( tr.frameCount % 64 );
 		jitterTexScale.w = ( r_ssrBloodTone.GetInteger() != 0 ) ? 1.0f : 0.0f;
 		SetFragmentParm( RENDERPARM_JITTERTEXSCALE, jitterTexScale.ToFloatPtr() ); // rpJitterTexScale
-		// ---- TRACK K end ----
 
-		renderProgManager.SetUniformValue( RENDERPARM_GLOBALLIGHTORIGIN, ssrParms.ToFloatPtr() );
+		renderProgManager.SetUniformValue( RENDERPARM_GLOBALLIGHTORIGIN, bloodSsrParms.ToFloatPtr() );
 
 		// allow reconstruction of depth buffer value to full view space position
 		SetVertexParms( RENDERPARM_SHADOW_MATRIX_0_X, viewDef->unprojectionToCameraRenderMatrix[0], 4 );
 
-		// we need to rotate the normals from world space to view space
-		idRenderMatrix viewMatrix;
-		idRenderMatrix::Transpose( *( idRenderMatrix* ) viewDef->worldSpace.modelViewMatrix, viewMatrix );
 		// ---- TRACK K ( WP-K6 ): the shader turns a WORLD normal into view space: the view's matrix, not the space's ( defect 3:
 		// right on the world, wrong on movers and monsters ); FinishStageTexturing puts the space's back ----
-		SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, viewMatrix[0], 4 );
+		SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, bloodViewMatrix[0], 4 );
 		// ---- TRACK K end ----
 
-		// this is the main requirement for the DDA SSR algorithm next to the linear z buffer
-		// we need clip space [-1..1] -> window space [0..1] -> to texture space [0..w|h]
-		ALIGNTYPE16 const idRenderMatrix matClipToUvzw(
-			0.5f,  0.0f, 0.0f, 0.5f,
-			0.0f,  -0.5f, 0.0f, 0.5f,
-			0.0f,  0.0f, 1.0f, 0.0f,
-			0.0f,  0.0f, 0.0f, 1.0f
-		);
-
-		// should this be the viewport width / height instead?
-		// ---- TRACK J ( WP-J32 ): the size of the pixels the march addresses ( the depth's, the copy's ): in a scaled view the
-		// render size; in every other view the window's, as before, a view at factor 1 drawing in window pixels from the
-		// images' corner in any frame ( a texture subview, a capture ) ----
-		int w = renderSystem->GetWidth();
-		int h = renderSystem->GetHeight();
-		if( R_ViewIsScaled( viewDef ) )
-		{
-			R_SupersampleImageSize( false, w, h );
-		}
-		// ---- END TRACK J ----
-		// ---- TRACK K ( WP-K6 ): the viewport's size, which is what rpWindowCoord holds and the shader addresses pixels by
-		// ( defect 11 ) ----
-		w = viewDef->viewport.x2 + 1 - viewDef->viewport.x1;
-		h = viewDef->viewport.y2 + 1 - viewDef->viewport.y1;
-		// ---- TRACK K end ----
-
-		ALIGNTYPE16 const idRenderMatrix screenScale(
-			w,  0.0f, 0.0f, 0.0f,
-			0.0f, h, 0.0f, 0.0f,
-			0.0f,  0.0f, 1.0f, 0.0f,
-			0.0f,  0.0f, 0.0f, 1.0f
-		);
-
-		idRenderMatrix screenSpaceScaled;
-		idRenderMatrix::Multiply( screenScale, matClipToUvzw, screenSpaceScaled );
-
-		idRenderMatrix screenSpace;
-		idRenderMatrix::Multiply( screenSpaceScaled, viewDef->projectionRenderMatrix, screenSpace );
-
-		SetVertexParms( RENDERPARM_SHADOW_MATRIX_1_X, screenSpace[0], 4 );
+		SetVertexParms( RENDERPARM_SHADOW_MATRIX_1_X, bloodScreenSpace[0], 4 );
 
 		// see if there is also a bump map specified
 		const shaderStage_t* bumpStage = surf->material->GetBumpStage();
@@ -812,30 +788,40 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 			// the sets are built only when the binding context changes: a new t1 must force it ( Neon's design read, E1 )
 			if( ssrBloodChain != ssrBloodChainLast )
 			{
-				ResetGraphicsStateCache();
+				if( cacheBlood )
+				{
+					InvalidateBoundImageSlot( 1 );
+				}
+				else
+				{
+					ResetGraphicsStateCache();
+				}
 				ssrBloodChainLast = ssrBloodChain;
 			}
 			if( ssrBloodChain != NULL )
 			{
-				const int historyIndex = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
-				const idVec3d d = viewDef->renderOrigin - prevRenderOrigin[historyIndex];
-				idRenderMatrix translation;
-				translation.Identity();
-				translation[0][3] = float( d.x );
-				translation[1][3] = float( d.y );
-				translation[2][3] = float( d.z );
-				idRenderMatrix prevTranslatedMvp;
-				idRenderMatrix::Multiply( prevMVP[historyIndex], translation, prevTranslatedMvp );
-				idRenderMatrix worldFromView;
-				idRenderMatrix::Inverse( viewMatrix, worldFromView );
-				idRenderMatrix prevClipFromView;
-				idRenderMatrix::Multiply( prevTranslatedMvp, worldFromView, prevClipFromView );
-				SetVertexParms( RENDERPARM_SHADOW_MATRIX_2_X, prevClipFromView[0], 4 );
+				if( !cacheBlood || !bloodPrevClipComputed )
+				{
+					const int historyIndex = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
+					const idVec3d d = viewDef->renderOrigin - prevRenderOrigin[historyIndex];
+					idRenderMatrix translation;
+					translation.Identity();
+					translation[0][3] = float( d.x );
+					translation[1][3] = float( d.y );
+					translation[2][3] = float( d.z );
+					idRenderMatrix prevTranslatedMvp;
+					idRenderMatrix::Multiply( prevMVP[historyIndex], translation, prevTranslatedMvp );
+					idRenderMatrix worldFromView;
+					idRenderMatrix::Inverse( bloodViewMatrix, worldFromView );
+					idRenderMatrix::Multiply( prevTranslatedMvp, worldFromView, bloodPrevClipFromView );
 
-				const int* chainView = ssrPass->GetColorViewport();
-				const nvrhi::TextureDesc& chainDesc = ssrBloodChain->getDesc();
-				const idVec4 chainParms( ( float )chainView[2], ( float )chainView[3], 1.0f / ( 2.0f * ( float )chainDesc.width ), 1.0f / ( 2.0f * ( float )chainDesc.height ) );
-				SetFragmentParm( RENDERPARM_JITTERTEXOFFSET, chainParms.ToFloatPtr() );
+					const int* chainView = ssrPass->GetColorViewport();
+					const nvrhi::TextureDesc& chainDesc = ssrBloodChain->getDesc();
+					bloodChainParms.Set( ( float )chainView[2], ( float )chainView[3], 1.0f / ( 2.0f * ( float )chainDesc.width ), 1.0f / ( 2.0f * ( float )chainDesc.height ) );
+					bloodPrevClipComputed = true;
+				}
+				SetVertexParms( RENDERPARM_SHADOW_MATRIX_2_X, bloodPrevClipFromView[0], 4 );
+				SetFragmentParm( RENDERPARM_JITTERTEXOFFSET, bloodChainParms.ToFloatPtr() );
 				pc.c_ssrBloodStages++;
 				ssrFrameCounts[2]++;
 			}
@@ -1476,7 +1462,8 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 		for( int wNum = surfNum; wNum < numDrawSurfs; wNum++ )
 		{
 			const drawSurf_t* surf = drawSurfs[ wNum ];
-			if( !surf->space->weaponDepthHack || surf->material->Coverage() != MC_OPAQUE )
+			const materialCoverage_t cov = surf->material->Coverage();
+			if( !surf->space->weaponDepthHack || cov == MC_TRANSLUCENT || cov == MC_PERFORATED )
 			{
 				continue;
 			}
@@ -1683,26 +1670,46 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			return;
 		}
 
+		const bool gbufferOnly = !useIBL && !setInteractionShader;
+		const bool optGbuffer = gbufferOnly && r_stagePassOptimize.GetBool();
+
 		// bump matrix
 		SetVertexParm( RENDERPARM_BUMPMATRIX_S, din->bumpMatrix[0].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_BUMPMATRIX_T, din->bumpMatrix[1].ToFloatPtr() );
 
-		// diffuse matrix
-		SetVertexParm( RENDERPARM_DIFFUSEMATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
-		SetVertexParm( RENDERPARM_DIFFUSEMATRIX_T, din->diffuseMatrix[1].ToFloatPtr() );
+		if( !optGbuffer || ( ssrRoughSurf && ssrCensusView ) )
+		{
+			// diffuse matrix
+			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
+			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_T, din->diffuseMatrix[1].ToFloatPtr() );
+			SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, din->diffuseColor.ToFloatPtr() );
+		}
 
-		// specular matrix
-		SetVertexParm( RENDERPARM_SPECULARMATRIX_S, din->specularMatrix[0].ToFloatPtr() );
-		SetVertexParm( RENDERPARM_SPECULARMATRIX_T, din->specularMatrix[1].ToFloatPtr() );
+		if( !optGbuffer || ssrRoughSurf )
+		{
+			// specular matrix
+			SetVertexParm( RENDERPARM_SPECULARMATRIX_S, din->specularMatrix[0].ToFloatPtr() );
+			SetVertexParm( RENDERPARM_SPECULARMATRIX_T, din->specularMatrix[1].ToFloatPtr() );
 
-		RB_SetVertexColorParms( din->vertexColor );
+			// ---- MS ( A2 ) ----
+			idVec4 specMod = din->specularColor;
+			specMod[3] = ( !specularIsBlack && din->surf != NULL && din->surf->material != NULL ) ? din->surf->material->GetAnisotropy() : 0.0f;
+			SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
+			// ---- END MS ----
+		}
 
-		SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, din->diffuseColor.ToFloatPtr() );
-		// ---- MS ( A2 ) ----
-		idVec4 specMod = din->specularColor;
-		specMod[3] = ( !specularIsBlack && din->surf != NULL && din->surf->material != NULL ) ? din->surf->material->GetAnisotropy() : 0.0f;
-		SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
-		// ---- END MS ----
+		if( optGbuffer )
+		{
+			if( din->vertexColor != SVC_IGNORE || prevFillGbufferSvc != SVC_IGNORE )
+			{
+				RB_SetVertexColorParms( din->vertexColor );
+				prevFillGbufferSvc = din->vertexColor;
+			}
+		}
+		else
+		{
+			RB_SetVertexColorParms( din->vertexColor );
+		}
 	}
 
 	const textureUsage_t specUsage = din->specularImage->GetUsage();
@@ -2336,17 +2343,25 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 	// ---- TRACK K end ----
 
+	const bool optGbufferBind = !useIBL && !setInteractionShader && r_stagePassOptimize.GetBool();
+
 	// texture 0 will be the per-surface bump map
 	GL_SelectTexture( INTERACTION_TEXUNIT_BUMP );
 	din->bumpImage->Bind();
 
-	// texture 1 is the per-surface specular map
-	GL_SelectTexture( INTERACTION_TEXUNIT_SPECULARMIX );
-	din->specularImage->Bind();
+	// texture 1 is the per-surface specular map (unused in plain fillGbuffer)
+	if( !optGbufferBind || ssrRoughSurf )
+	{
+		GL_SelectTexture( INTERACTION_TEXUNIT_SPECULARMIX );
+		din->specularImage->Bind();
+	}
 
-	// texture 2 is the per-surface diffuse map
-	GL_SelectTexture( INTERACTION_TEXUNIT_BASECOLOR );
-	din->diffuseImage->Bind();
+	// texture 2 is the per-surface diffuse map (unused unless ssrCensusView in fillGbuffer)
+	if( !optGbufferBind || ( ssrRoughSurf && ssrCensusView ) )
+	{
+		GL_SelectTexture( INTERACTION_TEXUNIT_BASECOLOR );
+		din->diffuseImage->Bind();
+	}
 
 	DrawElementsWithCounters( din->surf );
 
@@ -2390,6 +2405,19 @@ static void RB_SetupForFastPathInteractions( const idVec4& diffuseColor, const i
 	specMod[3] = 0.0f;
 	SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
 	// ---- END MS ----
+}
+
+static void RB_SetupForFastPathGBuffer( int& prevFillGbufferSvc )
+{
+	const idVec4 sMatrix( 1, 0, 0, 0 );
+	const idVec4 tMatrix( 0, 1, 0, 0 );
+	SetVertexParm( RENDERPARM_BUMPMATRIX_S, sMatrix.ToFloatPtr() );
+	SetVertexParm( RENDERPARM_BUMPMATRIX_T, tMatrix.ToFloatPtr() );
+	if( prevFillGbufferSvc != SVC_IGNORE )
+	{
+		RB_SetVertexColorParms( SVC_IGNORE );
+		prevFillGbufferSvc = SVC_IGNORE;
+	}
 }
 
 /*
@@ -3100,7 +3128,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	windowCoordParm[3] = h;
 	renderProgManager.SetUniformValue( RENDERPARM_WINDOWCOORD, windowCoordParm ); // rpWindowCoord
 
-	if( fillGbuffer )
+	if( fillGbuffer && !r_stagePassOptimize.GetBool() )
 	{
 		commandList->clearTextureFloat( globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		ResetGraphicsStateCache();
@@ -3218,6 +3246,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 
 	// setup renderparms assuming we will be drawing trivial surfaces first
 	RB_SetupForFastPathInteractions( diffuseColor, specularColor );
+	prevFillGbufferSvc = SVC_IGNORE;
 
 	for( int i = 0; i < numDrawSurfs; i++ )
 	{
@@ -3306,10 +3335,13 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 
 			SetVertexParms( RENDERPARM_MODELMATRIX_X, modelMatrix[0], 4 );
 
-			// RB: if we want to store the normals in camera space so we need the model -> camera matrix
-			float modelViewMatrixTranspose[16];
-			R_MatrixTranspose( drawSurf->space->modelViewMatrix, modelViewMatrixTranspose );
-			SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, modelViewMatrixTranspose, 4 );
+			if( !fillGbuffer || !r_stagePassOptimize.GetBool() )
+			{
+				// RB: if we want to store the normals in camera space so we need the model -> camera matrix
+				float modelViewMatrixTranspose[16];
+				R_MatrixTranspose( drawSurf->space->modelViewMatrix, modelViewMatrixTranspose );
+				SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, modelViewMatrixTranspose, 4 );
+			}
 		}
 
 		/*
@@ -3390,7 +3422,15 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 			// track F ( F2 ): the surfaces come in sort order here, not fast path first as in RenderInteractions, so
 			// a surface of the slow path drawn before this one left ITS texture matrices, vertex colour and modifiers
 			// behind. The forward loop multiplies its lights by those modifiers. ( r_skipInteractionFastPath 0 only )
-			RB_SetupForFastPathInteractions( diffuseColor, specularColor );
+			if( fillGbuffer && !ssrRoughSurf && r_stagePassOptimize.GetBool() )
+			{
+				RB_SetupForFastPathGBuffer( prevFillGbufferSvc );
+			}
+			else
+			{
+				RB_SetupForFastPathInteractions( diffuseColor, specularColor );
+				prevFillGbufferSvc = SVC_IGNORE;
+			}
 #if BLEND_NORMALS
 			GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );	// and the state: a vertex-coloured surface of the slow path leaves the additive one
 #endif
@@ -3593,7 +3633,7 @@ MRB_FORWARD_TRANSLUCENT. A view that lists no such surface returns before any of
 RDF_NOAMBIENT view lists nothing ( C5 ), so its glass keeps the legacy pass's light.
 ==================
 */
-void idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent )
+bool idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent )
 {
 	// ---- TRACK F ( F2 ): the forward program's lanes and images of this view ----
 	const lightListView_t* llv = viewDef->lightListView;
@@ -3603,7 +3643,7 @@ void idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 		// F4: only a view with lists has listed glass; the legacy pass's switches hold for the forward glass too
 		if( !viewDef->listsBuilt || llv == NULL || r_skipInteractions.GetBool() || r_skipTranslucent.GetBool() )
 		{
-			return;
+			return false;
 		}
 		// the glass sorts last: R_SortDrawSurfs orders the view's surfaces by drawSurf_t::sort, the material's sort for
 		// every 3D surface, so only the tail of sort SS_FAR and above is scanned, and only it goes to the loop
@@ -3619,7 +3659,7 @@ void idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 		}
 		if( !anyGlass )
 		{
-			return;
+			return false;
 		}
 		// the legacy pass's translucent chains, drawn just before, left their last light's scissor behind
 		ResetViewportAndScissorToDefaultCamera( viewDef );
@@ -3674,6 +3714,7 @@ void idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 	forwardTranslucent = translucent;			// F4: the glass's call takes only the listed glass ( AmbientPass, DrawSingleInteraction )
 	AmbientPass( drawSurfs + glassFirst, numDrawSurfs - glassFirst, false );
 	forwardTranslucent = false;
+	return true;
 }
 
 // RB end
@@ -6546,16 +6587,20 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				if( !glowMaskWritten )
 				{
 					glowMaskWritten = true;
-					if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
+					if( !glowMaskCleared )
 					{
-						// TRACK J ( WP-J17 ): the multisampled mask, resolved into _glowMask with the colour ( MsaaResolveColor )
-						commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+						glowMaskCleared = true;
+						if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
+						{
+							// TRACK J ( WP-J17 ): the multisampled mask, resolved into _glowMask with the colour ( MsaaResolveColor )
+							commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+						}
+						else
+						{
+							commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+						}
+						ResetGraphicsStateCache();
 					}
-					else
-					{
-						commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-					}
-					ResetGraphicsStateCache();
 				}
 				Framebuffer* glowFramebuffer = ( msaaActive && globalFramebuffers.msaaGlowFBO != NULL ) ? globalFramebuffers.msaaGlowFBO : globalFramebuffers.hdrGlowFBO;		// TRACK J ( WP-J17 )
 				if( Framebuffer::GetActiveFramebuffer() != glowFramebuffer )
@@ -6665,6 +6710,129 @@ bool idRenderBackend::GlowStagePasses( const idMaterial* shader, const shaderSta
 	}
 	// review R1-7: the "never" list as the parse's, with the state the gui stage draws with
 	return !R_GlowStageNever( pStage, stageGLState );
+}
+
+bool idRenderBackend::ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs, int numDrawSurfs, int stereoEye ) const
+{
+	if( !glowGateView || r_skipShaderPasses.GetBool() || ( viewDef->viewEntitys && r_skipAmbient.GetBool() ) )
+	{
+		return false;
+	}
+	for( int i = 0; i < numDrawSurfs; i++ )
+	{
+		const drawSurf_t* surf = drawSurfs[i];
+		const idMaterial* shader = surf->material;
+		if( !shader->HasAmbient() || shader->IsPortalSky() || surf->numIndexes == 0 || shader->SuppressInSubview() )
+		{
+			continue;
+		}
+		if( viewDef->isXraySubview && surf->space->entityDef && surf->space->xrayIndex != 2 )
+		{
+			continue;
+		}
+		if( shader->GetSort() >= SS_POST_PROCESS && !currentRenderCopied )
+		{
+			break;
+		}
+		const int shaderStereoEye = shader->GetStereoEye();
+		const bool isEyeValid = stereoRender_swapEyes.GetBool() ? ( shaderStereoEye == stereoEye ) : ( shaderStereoEye != stereoEye );
+		if( ( stereoEye != 0 ) && ( shaderStereoEye != 0 ) && isEyeValid )
+		{
+			continue;
+		}
+		if( surf->space->noGlow )
+		{
+			continue;
+		}
+		const float* regs = surf->shaderRegisters;
+		uint64 cullMode = surf->extraGLState & GLS_CULL_BITS;
+		if( cullMode == 0 )
+		{
+			cullMode = GLS_CULL_FRONTSIDED;
+		}
+		const uint64 surfGLState = surf->extraGLState | cullMode;
+		for( int stage = 0; stage < shader->GetNumStages(); stage++ )
+		{
+			const shaderStage_t* pStage = shader->GetStage( stage );
+			if( regs[ pStage->conditionRegister ] == 0 || pStage->lighting != SL_AMBIENT || pStage->newStage != NULL )
+			{
+				continue;
+			}
+			if( pStage->texture.texgen == TG_REFLECT_CUBE2 && ( R_LightGridCaptureView( viewDef ) || R_ProbeCaptureView( viewDef ) ) )
+			{
+				continue;
+			}
+			uint64 stageGLState = surfGLState;
+			if( ( surfGLState & GLS_OVERRIDE ) == 0 )
+			{
+				stageGLState |= pStage->drawStateBits;
+			}
+			if( ( stageGLState & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE ) )
+			{
+				continue;
+			}
+			const float r = regs[ pStage->color.registers[0] ];
+			const float g = regs[ pStage->color.registers[1] ];
+			const float b = regs[ pStage->color.registers[2] ];
+			const float a = regs[ pStage->color.registers[3] ];
+			if( ( stageGLState & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE )
+					&& r <= 0 && g <= 0 && b <= 0 )
+			{
+				continue;
+			}
+			if( ( stageGLState & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
+					&& a <= 0 )
+			{
+				continue;
+			}
+			if( GlowStagePasses( shader, pStage, surf, stageGLState ) )
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool R_ViewHasTranslucentInteractions( const viewDef_t* viewDef )
+{
+	if( r_skipInteractions.GetBool() || r_skipTranslucent.GetBool() || viewDef->viewLights == NULL )
+	{
+		return false;
+	}
+	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( vLight->translucentInteractions == NULL || vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() )
+		{
+			continue;
+		}
+		for( const drawSurf_t* walk = vLight->translucentInteractions; walk != NULL; walk = walk->nextOnLight )
+		{
+			if( walk->material->GetSort() >= SS_FAR )
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool R_ViewHasForwardTranslucent( const viewDef_t* viewDef, const drawSurf_t* const* drawSurfs, int numDrawSurfs )
+{
+	if( !viewDef->listsBuilt || viewDef->lightListView == NULL || r_skipInteractions.GetBool() || r_skipTranslucent.GetBool() )
+	{
+		return false;
+	}
+	int i = numDrawSurfs;
+	while( i > 0 && drawSurfs[i - 1]->sort >= SS_FAR )
+	{
+		i--;
+		if( R_ForwardTranslucentSurf( drawSurfs[i] ) )
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -8923,6 +9091,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	glowGateView = is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && globalFramebuffers.hdrGlowFBO != NULL
 				   && BloomPass::GateWantedForView( _viewDef );
 	glowMaskWritten = false;
+	glowMaskCleared = false;
+	bloodViewCached = NULL;
 	// ---- END WP-J21 ----
 	// WP-J27: a new view for the styles' slots ( a slot is this view's once a stage of it draws )
 	if( glowGateView )
@@ -9270,9 +9440,12 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// the fog's sky mask ( V1, D52 ); it opens no main block
 	if( volumetricFogPass && fogEligible )
 	{
-		OPTICK_GPU_EVENT( "Render_FogSkyMask" );
-		volumetricFogPass->DrawSkyMask( commandList, _viewDef );
-		ResetGraphicsStateCache();
+		if( !r_stagePassOptimize.GetBool() || volumetricFogPass->HasMedium( _viewDef ) )
+		{
+			OPTICK_GPU_EVENT( "Render_FogSkyMask" );
+			volumetricFogPass->DrawSkyMask( commandList, _viewDef );
+			ResetGraphicsStateCache();
+		}
 	}
 
 	//-------------------------------------------------
@@ -9338,7 +9511,18 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_GBUFFER );
 	}
-	if( is3D )
+	const bool optStages = r_stagePassOptimize.GetBool();
+	const bool needGtaoGbuffer = r_useSSAO.GetBool() && gtaoPass != NULL && gtaoPass->IsValid()
+								 && !_viewDef->isSubview && _viewDef->viewEntitys != NULL
+								 && !( _viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) );
+	const bool needSsrGbuffer = ssrView || ssrChainView || ssrCensusView;
+	const bool needBloodGbuffer = _viewDef->hasBumpyEnv2 || _viewDef->ssrBlood;
+	const bool needRetroGbuffer = _viewDef->isMainView && r_renderMode.GetInteger() != RENDERMODE_DOOM && !_viewDef->targetRender;
+	const bool needDebugGbuffer = ( r_showDepth.GetInteger() != 0 ) || r_ssaoDebug.GetBool();
+	const bool needGbuffer = is3D && ( !optStages
+									   || ( !( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
+											&& ( needGtaoGbuffer || needSsrGbuffer || needBloodGbuffer || needRetroGbuffer || needDebugGbuffer ) ) );
+	if( needGbuffer )
 	{
 		//OPTICK_EVENT( "Render_GeometryBuffer" );
 		OPTICK_GPU_EVENT( "Render_GeometryBuffer" );
@@ -9400,15 +9584,23 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	if( fogEligible )
 	{
-		// froxel inject, resolve, integrate ( V1 ). The pair stays even while the pass is NULL: the block's HUD row
-		OPTICK_GPU_EVENT( "Render_Volumetrics" );
-		renderLog.OpenMainBlock( MRB_VOLUMETRICS );
-		if( volumetricFogPass )
+		if( !optStages || ( volumetricFogPass != NULL && volumetricFogPass->HasMedium( _viewDef ) ) )
 		{
-			volumetricFogPass->Render( commandList, _viewDef );
+			// froxel inject, resolve, integrate ( V1 ). The pair stays even while the pass is NULL: the block's HUD row
+			OPTICK_GPU_EVENT( "Render_Volumetrics" );
+			renderLog.OpenMainBlock( MRB_VOLUMETRICS );
+			if( volumetricFogPass )
+			{
+				volumetricFogPass->Render( commandList, _viewDef );
+			}
+			renderLog.CloseMainBlock( MRB_VOLUMETRICS );
+			ResetGraphicsStateCache();
 		}
-		renderLog.CloseMainBlock( MRB_VOLUMETRICS );
-		ResetGraphicsStateCache();
+		else if( volumetricFogPass != NULL )
+		{
+			volumetricFogPass->RunIdleBookkeeping( _viewDef );
+			froxelApplied = true;
+		}
 	}
 
 	// ---- TRACK J ( WP-J17 ): the lit passes, stages, translucents, particles and fog lights of a multisampled main view draw
@@ -9537,8 +9729,28 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	int processed = 0;
 	const bool drawShaderPasses = !r_skipShaderPasses.GetBool();
 	float guiScreenOffset = 0.0f;
+	const bool willApplyFog = is3D && !froxelApplied && ( !optStages || ( volumetricFogPass != NULL && volumetricFogPass->CanApply( _viewDef ) ) );
+	const bool hasTransInteractions = is3D && ( !optStages || R_ViewHasTranslucentInteractions( _viewDef ) );
+	const bool hasFwdTranslucent = is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
+								   && ( !optStages || R_ViewHasForwardTranslucent( _viewDef, drawSurfs, numDrawSurfs ) );
+	const bool needMidStageSplit = is3D && ( !optStages || willApplyFog || hasTransInteractions || hasFwdTranslucent );
+
 	if( drawShaderPasses )
 	{
+		if( optStages && glowGateView && !glowMaskCleared && ViewHasActiveGlowStage( drawSurfs, numDrawSurfs, stereoEye ) )
+		{
+			glowMaskCleared = true;
+			if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
+			{
+				commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+			}
+			else
+			{
+				commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+			}
+			ResetGraphicsStateCache();
+		}
+
 		OPTICK_GPU_EVENT( "Render_GenericShaderPasses" );
 
 		// one pair spans the first call, the slot below and the resumed call ( D70 ); the blocks nested in it
@@ -9553,8 +9765,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		{
 			guiScreenOffset = stereoEye * _viewDef->renderView.stereoScreenSeparation;
 		}
-		// every 3D view stops at its first blended surface ( sort >= SS_FAR )
-		processed = DrawShaderPasses( drawSurfs, numDrawSurfs, guiScreenOffset, stereoEye, is3D );
+		// every 3D view stops at its first blended surface ( sort >= SS_FAR ) only when mid-stage passes will run
+		processed = DrawShaderPasses( drawSurfs, numDrawSurfs, guiScreenOffset, stereoEye, needMidStageSplit );
 	}
 
 	if( is3D )
@@ -9564,7 +9776,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		{
 			MarkBackendPass( BP_VOLUMETRICS_APPLY );
 		}
-		if( !froxelApplied )
+		if( willApplyFog )
 		{
 			// the fog apply ( V1 ): once per fog-eligible view, also when the shader passes are skipped
 			OPTICK_GPU_EVENT( "Render_VolumetricsApply" );
@@ -9575,39 +9787,51 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			}
 			renderLog.CloseMainBlock( MRB_VOLUMETRICS_APPLY );
 			froxelApplied = true;
+			ResetGraphicsStateCache();
 		}
-		// even an empty main-block pair ends the Vulkan render pass ( S69 )
-		ResetGraphicsStateCache();
+		else if( !optStages )
+		{
+			// even an empty main-block pair ends the Vulkan render pass ( S69 )
+			ResetGraphicsStateCache();
+		}
 
 		//puncho - reconcile: account for the renderer upgrade pass.
 		if( concurrencyStats )
 		{
 			MarkBackendPass( BP_INTER_TRANSLUCENT );
 		}
+		if( hasTransInteractions )
 		{
 			// lit translucent light, after the apply ( D83 )
 			OPTICK_GPU_EVENT( "Render_Interactions_Translucent" );
 			renderLog.OpenMainBlock( MRB_DRAW_INTERACTIONS_TRANSLUCENT );
 			DrawTranslucentInteractions( _viewDef );
 			renderLog.CloseMainBlock( MRB_DRAW_INTERACTIONS_TRANSLUCENT );
+			// F4 ( D70 b ): the forward glass draws after this pair, so the pair is followed by a reset of its own
+			ResetGraphicsStateCache();
 		}
-		// F4 ( D70 b ): the forward glass draws after this pair, so the pair is followed by a reset of its own
-		ResetGraphicsStateCache();
 		//puncho - reconcile: account for the renderer upgrade pass.
 		if( concurrencyStats )
 		{
 			MarkBackendPass( BP_FORWARD_TRANSLUCENT );
 		}
+		if( hasFwdTranslucent )
 		{
 			OPTICK_GPU_EVENT( "Render_ForwardTranslucent" );
 			// probe bakes keep the ambient pass ( D6 ); an RDF_NOAMBIENT view lists nothing ( C5 ), so ForwardPass draws
 			// nothing there and its glass keeps the legacy light drawn above ( F4 )
 			if( !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
 			{
-				ForwardPass( drawSurfs, numDrawSurfs, true );		// F4: the listed glass, in MRB_FORWARD_TRANSLUCENT
+				if( ForwardPass( drawSurfs, numDrawSurfs, true ) || !optStages )
+				{
+					ResetGraphicsStateCache();
+				}
+			}
+			else if( !optStages )
+			{
+				ResetGraphicsStateCache();
 			}
 		}
-		ResetGraphicsStateCache();
 	}
 
 	//puncho - reconcile: charge the resumed shader stages to the original interval.
@@ -9617,7 +9841,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	if( drawShaderPasses )
 	{
-		if( processed < numDrawSurfs )
+		if( ( !optStages || needMidStageSplit ) && processed < numDrawSurfs )
 		{
 			OPTICK_GPU_EVENT( "Render_GenericShaderPasses" );
 			processed += DrawShaderPasses( drawSurfs + processed, numDrawSurfs - processed, guiScreenOffset, stereoEye, false );

@@ -55,19 +55,21 @@ SamplerState s_LinearClamp		: register( s2 VK_DESCRIPTOR_SET( 3 ) );
 RWByteAddressBuffer u_Census	: register( u0 VK_DESCRIPTOR_SET( 3 ) );
 #endif
 
-// the forward pixel stage's input ( forward.ps.hlsl ), which ssr_gbuffer.vs.hlsl writes
+// lean vertex stage output ( ssr_gbuffer.vs.hlsl )
 struct PS_IN
 {
 	float4 position		: SV_Position;
 	float4 texcoord0	: TEXCOORD0_centroid;
+#if SSR_CENSUS
 	float4 texcoord1	: TEXCOORD1_centroid;
+#endif
 	float4 texcoord2	: TEXCOORD2_centroid;
 	centroid float4 texcoord4	: TEXCOORD4_centroid;
 	centroid float4 texcoord5	: TEXCOORD5_centroid;
 	centroid float4 texcoord6	: TEXCOORD6_centroid;
+#if SSR_CENSUS
 	float4 texcoord7	: TEXCOORD7_centroid;
-	centroid float4 texcoord8	: TEXCOORD8_centroid;
-	centroid float4 texcoord9	: TEXCOORD9_centroid;
+#endif
 	float4 color		: COLOR0;
 };
 

@@ -3528,6 +3528,8 @@ void idRenderBackend::ClearCaches()
 	}
 	ssrBloodChain = NULL;
 	ssrBloodChainLast = NULL;
+	bloodViewCached = NULL;
+	bloodPrevClipComputed = false;
 	portalSkyCaptured = false;
 	portalSkyValid = false;
 	ResetGraphicsStateCache();
@@ -3563,6 +3565,14 @@ void idRenderBackend::ResetGraphicsStateCache()
 {
 	currentPipeline = nullptr;
 	prevBindingLayoutType = -1;
+}
+
+void idRenderBackend::InvalidateBoundImageSlot( int unit )
+{
+	if( unit >= 0 && unit < prevContext.imageParms.Num() )
+	{
+		prevContext.imageParms[unit] = NULL;
+	}
 }
 
 /*
@@ -3740,6 +3750,8 @@ idRenderBackend::idRenderBackend()
 	ssrChainView = false;		// WP-K6
 	ssrBloodChain = NULL;		// WP-K6
 	ssrBloodChainLast = NULL;	// WP-K6
+	bloodViewCached = NULL;
+	bloodPrevClipComputed = false;
 	ssrFrameIndex = 0;
 	// ---- TRACK K end ----
 	froxelFogParmsWindowWritten = false;
@@ -3762,6 +3774,8 @@ idRenderBackend::idRenderBackend()
 	portalSkyStage = false;
 	glowGateView = false;		// WP-J21: set for each view where it binds _hdr
 	glowMaskWritten = false;
+	glowMaskCleared = false;
+	prevFillGbufferSvc = -1;
 	froxelGlowView = false;		// WP-J21: set by the fog's apply
 	froxelNoGlowVolume = NULL;
 	viewHistoryCut = false;
