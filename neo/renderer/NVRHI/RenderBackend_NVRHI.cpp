@@ -3573,6 +3573,7 @@ void idRenderBackend::InvalidateBoundImageSlot( int unit )
 	{
 		prevContext.imageParms[unit] = NULL;
 	}
+	prevBindingLayoutType = -1;
 }
 
 /*

@@ -3113,6 +3113,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	const renderLogMainBlock_t litBlock = forwardTranslucent ? MRB_FORWARD_TRANSLUCENT : ( ( viewDef->listsBuilt && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0 ) ? MRB_FORWARD_PASS : MRB_AMBIENT_PASS );
 	renderLog.OpenMainBlock( fillGbuffer ? MRB_FILL_GEOMETRY_BUFFER : litBlock );
 	renderLog.OpenBlock( fillGbuffer ? "Fill_GeometryBuffer" : ( forwardTranslucent ? "Render_ForwardTranslucent" : "Render_AmbientPass" ), colorBlue );
+	ResetGraphicsStateCache();
 
 	// make sure rpWindowCoord is set even without post processing surfaces in the view
 	int x = viewDef->viewport.x1;
@@ -3128,7 +3129,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	windowCoordParm[3] = h;
 	renderProgManager.SetUniformValue( RENDERPARM_WINDOWCOORD, windowCoordParm ); // rpWindowCoord
 
-	if( fillGbuffer && !r_stagePassOptimize.GetBool() )
+	if( fillGbuffer )
 	{
 		commandList->clearTextureFloat( globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		ResetGraphicsStateCache();
@@ -4993,15 +4994,15 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		}
 	}
 
-	if( inputSizes.Num() == 0 )
+	if( inputSizes.Num() == 0 && r_shadowCacheInstancedCopy.GetBool() )
 	{
 		for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 		{
-			if( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() || !R_ViewLightIsLit( vLight ) )
+			if( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() )
 			{
 				continue;
 			}
-			if( !R_ViewLightHasShadowMap( vLight ) )
+			if( !R_ViewLightIsLit( vLight ) || !R_ViewLightHasShadowMap( vLight ) )
 			{
 				vLight->imageSize.x = vLight->imageSize.y = -1;
 				continue;
@@ -5128,18 +5129,21 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 	// ---- TRACK S / Wave 4e: Collect and group static-cache copies by source texture on CPU before opening the atlas render pass ----
 	byte* tileCopied = NULL;
+	idList<shadowCacheCopyConstants_t> sortedCopiesList;
 	shadowCacheCopyConstants_t* sortedCopies = NULL;
 	nvrhi::ITexture* copySrcTex[6] = {};
 	int groupStart[6] = {};
 	int groupCount[6] = {};
 	int totalCopies = 0;
-	if( snapshot && viewDef->numShadowOps > 0 )
+	if( snapshot && viewDef->numShadowOps > 0 && inputSizes.Num() > 0 )
 	{
 		tileCopied = ( byte* )_alloca( inputSizes.Num() );
 		memset( tileCopied, 0, inputSizes.Num() );
 
-		shadowCacheCopyConstants_t* rawCopies = ( shadowCacheCopyConstants_t* )_alloca( sizeof( shadowCacheCopyConstants_t ) * inputSizes.Num() );
-		byte* rawSlots = ( byte* )_alloca( inputSizes.Num() );
+		idList<shadowCacheCopyConstants_t> rawCopies;
+		rawCopies.SetNum( inputSizes.Num() );
+		idList<byte> rawSlots;
+		rawSlots.SetNum( inputSizes.Num() );
 
 		int tileIndex = 0;
 		for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
@@ -5218,7 +5222,8 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 		if( totalCopies > 0 )
 		{
-			sortedCopies = ( shadowCacheCopyConstants_t* )_alloca( sizeof( shadowCacheCopyConstants_t ) * totalCopies );
+			sortedCopiesList.SetNum( totalCopies );
+			sortedCopies = sortedCopiesList.Ptr();
 			int cursor[6];
 			int running = 0;
 			for( int slot = 0; slot < 6; slot++ )
@@ -8917,9 +8922,9 @@ void idRenderBackend::BuildHierarchicalDepth()
 	if( fastHiZ )
 	{
 		maxLOD = 0;
-		if( hiZForceAllMips )
+		if( hiZForceAllMips || r_showDepth.GetInteger() != 0 )
 		{
-			maxLOD = MAX_HIERARCHICAL_ZBUFFERS - 1;
+			maxLOD = MAX_HIERARCHICAL_ZBUFFERS;
 		}
 		else if( viewDef != NULL )
 		{
@@ -9493,7 +9498,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
 		float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 		const bool debugClear = R_DebugClearColor( clear );
-		if( !r_depthOnlyPrepass.GetBool() && !debugClear )
+		if( ( !r_depthOnlyPrepass.GetBool() || msaaSeed ) && !debugClear )
 		{
 			clear[3] = 0.0f;
 		}
@@ -9631,7 +9636,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	const bool needSsrGbuffer = ssrView || ssrChainView || ssrCensusView;
 	const bool needBloodGbuffer = _viewDef->hasBumpyEnv2 || _viewDef->ssrBlood;
 	const bool needRetroGbuffer = _viewDef->isMainView && r_renderMode.GetInteger() != RENDERMODE_DOOM && !_viewDef->targetRender;
-	const bool needDebugGbuffer = ( r_showDepth.GetInteger() != 0 ) || r_ssaoDebug.GetBool();
+	const bool needDebugGbuffer = ( r_showDepth.GetInteger() != 0 ) || r_ssaoDebug.GetBool() || ( tr.testImage != NULL );
 	const bool needGbuffer = is3D && ( !optStages
 									   || ( !( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
 											&& ( needGtaoGbuffer || needSsrGbuffer || needBloodGbuffer || needRetroGbuffer || needDebugGbuffer ) ) );
@@ -9918,6 +9923,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			// lit translucent light, after the apply ( D83 )
 			OPTICK_GPU_EVENT( "Render_Interactions_Translucent" );
 			renderLog.OpenMainBlock( MRB_DRAW_INTERACTIONS_TRANSLUCENT );
+			ResetGraphicsStateCache();
 			DrawTranslucentInteractions( _viewDef );
 			renderLog.CloseMainBlock( MRB_DRAW_INTERACTIONS_TRANSLUCENT );
 			// F4 ( D70 b ): the forward glass draws after this pair, so the pair is followed by a reset of its own
@@ -9960,6 +9966,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			processed += DrawShaderPasses( drawSurfs + processed, numDrawSurfs - processed, guiScreenOffset, stereoEye, false );
 		}
 		renderLog.CloseMainBlock( MRB_DRAW_SHADER_PASSES );
+		ResetGraphicsStateCache();
 	}
 	// ---- TRACK V ( V5 ): the fog lights and the post-process surfaces draw unfogged, as before V5: a post-process
 	// surface reads the picture, which the apply fogged already. A fog probe under way reads the picture first ----
@@ -10245,7 +10252,6 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 			ResetGraphicsStateCache();
-			swapchainNeedsBlit = false;
 		}
 	}
 	else
@@ -10698,7 +10704,7 @@ void idRenderBackend::PostProcess( const void* data )
 	postProcessCommand_t* cmd = ( postProcessCommand_t* )data;
 	const bool coalesce = r_coalescePostBlits.GetBool();
 	const bool retroActive = r_renderMode.GetInteger() > 0 && !R_ViewIsScaled( cmd->viewDef );
-	bool needPostProcCopy = !coalesce || ( tr.testImage != NULL );
+	bool needPostProcCopy = !coalesce || ( tr.testImage != NULL ) || ( r_useCRTPostFX.GetInteger() > 0 );
 	if( !needPostProcCopy )
 	{
 		for( const emptyCommand_t* next = ( const emptyCommand_t* )cmd->next; next != NULL; next = ( const emptyCommand_t* )next->next )

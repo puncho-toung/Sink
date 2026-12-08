@@ -222,11 +222,6 @@ void MipMapGenPass::Dispatch( nvrhi::ICommandList* commandList, int maxLOD )
 {
 	assert( m_Texture );
 
-	if( maxLOD == 0 )
-	{
-		return;
-	}
-
 	uint nmipLevels = m_Texture->getDesc().mipLevels;
 	if( maxLOD > 0 && maxLOD < ( int )nmipLevels )
 	{

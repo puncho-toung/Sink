@@ -121,6 +121,7 @@ struct shadowCacheCopyBatchConstants_t
 static_assert( sizeof( shadowCacheCopyBatchConstants_t ) == 16, "laid out as shaders/shadow_cache_copy.cb.h" );
 
 extern idCVar r_shadowCacheInstancedCopy;
+extern idCVar r_shadowCacheResetOnReload;
 
 // S3a: the cache atlas is handed out in cells of the smallest shadow map
 #define SHADOWCACHE_CELL			128		// shadowMapResolutions[ MAX_SHADOWMAP_RESOLUTIONS - 1 ]

@@ -46,6 +46,7 @@ idCVar r_shadowCacheBudget( "r_shadowCacheBudget", "10000", CVAR_RENDERER | CVAR
 idCVar r_shadowCacheFlush( "r_shadowCacheFlush", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "set to 1 to throw every cached shadow map and its place away once; the engine sets it back to 0" );
 idCVar r_shadowCacheDebug( "r_shadowCacheDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "S5: where the shadow cache's texels came from: 1 = the primary sun's cascade maps as stored, in panels at the bottom of the screen ( their depth in red; on D3D12 a grey panel ), the places drawn in the last views coloured ( blue a build in full, yellow a strip, green a repair, a magenta frame an addition, cyan a heal; a white cross at the window's first texel ), 2 = also the cache atlas of the local lights while r_shadowCache is 2 ( this frame's reused maps framed green )", 0, 2 );
 idCVar r_shadowCacheInstancedCopy( "r_shadowCacheInstancedCopy", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "batch shadow-cache tile copies into instanced draws per source texture and use a depth-only triangle clear" );
+idCVar r_shadowCacheResetOnReload( "r_shadowCacheResetOnReload", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "reset shadow cache state and sun windows on same-map reload (worldSerial)" );
 
 extern idCVar r_useAreasConnectedForShadowCulling;		// tr_frontend_addlights.cpp
 extern idCVar r_forceShadowMapsOnAlphaTestedSurfaces;	// tr_frontend_addmodels.cpp
@@ -465,7 +466,8 @@ static void R_ShadowCacheSunWindows( viewDef_t* viewDef, const viewLight_t* sun 
 	// a new map starts a new reference: the game keeps one render world for every map, so its pointer
 	// alone never changes
 	const int mapHash = viewDef->renderWorld->mapName.FileNameHash();
-	if( shadowCacheSun.world != viewDef->renderWorld || shadowCacheSun.mapHash != mapHash || shadowCacheSun.mapTimeStamp != viewDef->renderWorld->mapTimeStamp || shadowCacheSun.worldSerial != viewDef->renderWorld->shadowCacheWorldSerial )
+	if( shadowCacheSun.world != viewDef->renderWorld || shadowCacheSun.mapHash != mapHash || shadowCacheSun.mapTimeStamp != viewDef->renderWorld->mapTimeStamp
+			|| ( r_shadowCacheResetOnReload.GetBool() && shadowCacheSun.worldSerial != viewDef->renderWorld->shadowCacheWorldSerial ) )
 	{
 		memset( &shadowCacheSun, 0, sizeof( shadowCacheSun ) );
 		shadowCacheSun.world = viewDef->renderWorld;
@@ -1408,7 +1410,8 @@ static void R_ShadowCacheBeginView( const viewDef_t* viewDef )
 	shadowCacheState_t& s = shadowCacheState;
 	const idRenderWorldLocal* world = viewDef->renderWorld;
 	const int mapHash = world->mapName.FileNameHash();
-	if( s.world != world || s.mapHash != mapHash || s.mapTimeStamp != world->mapTimeStamp || s.worldSerial != world->shadowCacheWorldSerial )
+	if( s.world != world || s.mapHash != mapHash || s.mapTimeStamp != world->mapTimeStamp
+			|| ( r_shadowCacheResetOnReload.GetBool() && s.worldSerial != world->shadowCacheWorldSerial ) )
 	{
 		s.world = world;
 		s.mapHash = mapHash;
@@ -3544,6 +3547,10 @@ void idRenderBackend::ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target,
 		};
 		shadowCacheCopyInstLayout = device->createBindingLayout( layoutDesc );
 	}
+	if( !shadowCacheCopyInstVS || !shadowCacheCopyInstPS || !shadowCacheCopyInstLayout )
+	{
+		return;
+	}
 
 	const nvrhi::FramebufferInfo& info = target->getFramebufferInfo();
 	if( !shadowCacheCopyInstPipeline || !( shadowCacheCopyInstPipelineInfo == info ) )
@@ -3562,6 +3569,10 @@ void idRenderBackend::ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target,
 		shadowCacheCopyInstPipeline = device->createGraphicsPipeline( psoDesc, target );
 		shadowCacheCopyInstPipelineInfo = info;
 	}
+	if( !shadowCacheCopyInstPipeline )
+	{
+		return;
+	}
 
 	nvrhi::BindingSetDesc bindingSetDesc;
 	bindingSetDesc.bindings =
@@ -3571,6 +3582,10 @@ void idRenderBackend::ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target,
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, shadowCacheCopyInstanceBuffer )
 	};
 	nvrhi::BindingSetHandle bindingSet = bindingCache.GetOrCreateBindingSet( bindingSetDesc, shadowCacheCopyInstLayout );
+	if( !bindingSet )
+	{
+		return;
+	}
 
 	const nvrhi::Viewport viewport( 0.0f, ( float )atlasSize, 0.0f, ( float )atlasSize, 0.0f, 1.0f );
 
@@ -3616,6 +3631,10 @@ void idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0,
 	{
 		shadowCacheClearVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/shadow_cache_clear", SHADER_STAGE_VERTEX, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT ) );
 	}
+	if( !shadowCacheClearVS )
+	{
+		return;
+	}
 
 	const nvrhi::FramebufferInfo& info = target->getFramebufferInfo();
 	if( !shadowCacheClearPipeline || !( shadowCacheClearPipelineInfo == info ) )
@@ -3632,6 +3651,10 @@ void idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0,
 
 		shadowCacheClearPipeline = device->createGraphicsPipeline( psoDesc, target );
 		shadowCacheClearPipelineInfo = info;
+	}
+	if( !shadowCacheClearPipeline )
+	{
+		return;
 	}
 
 	const nvrhi::Viewport viewport( ( float )x0, ( float )x1, ( float )y0, ( float )y1, 0.0f, 1.0f );

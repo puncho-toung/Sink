@@ -1744,7 +1744,9 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	}
 	// WP-K6: the blood stage reads the chain, so a view that draws it builds the chain ( not a GUI's )
 	// review K-b ( Neon's K6 review, 10 ): nor a depth-hacked one, which the back end draws in the probe form
-	if( drawSurf->material != NULL && drawSurf->material->HasActiveSsrBloodStage( drawSurf->shaderRegisters ) )
+	extern idCVar r_stagePassOptimize;
+	if( drawSurf->material != NULL
+			&& ( r_stagePassOptimize.GetBool() ? drawSurf->material->HasActiveSsrBloodStage( drawSurf->shaderRegisters ) : drawSurf->material->HasSsrBloodStage() ) )
 	{
 		viewDef->hasBumpyEnv2 = true;
 		if( drawSurf->space != NULL && !drawSurf->space->isGuiSurface

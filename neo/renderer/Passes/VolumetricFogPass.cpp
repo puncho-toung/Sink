@@ -1296,21 +1296,8 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 {
 	RunIdleBookkeeping( viewDef );
 
-	// clear air: no medium in any froxel, so the kernels and the apply have nothing to do and the view stays unfogged
-	if( !FroxelHasMedium( viewDef ) )
+	if( !FroxelHasMedium( viewDef ) || m_SkyMaskView != viewDef || m_SkyMask == NULL )
 	{
-		if( fogProbeRequested )
-		{
-			fogProbeRequested = false;
-			common->Printf( "fogprobe: the air is clear ( no global fog, no medium, no fog light taken ), there is nothing to read\n" );
-		}
-		m_Layers.Reset();		// TRACK M ( review L-9 ): no stale volumes or held span forms when the fog wakes up later
-		return;
-	}
-	// no sky mask for this view ( DrawSkyMask could not make one ): the apply will not run, so nothing is filled
-	if( m_SkyMaskView != viewDef || m_SkyMask == NULL )
-	{
-		m_Layers.BillowMapRequestNotRun( "the view has no sky mask" );		// lane L B2 ( the fix review, Carbon 4 )
 		return;
 	}
 
@@ -2769,6 +2756,8 @@ void VolumetricFogPass::RunIdleBookkeeping( const viewDef_t* viewDef )
 	m_Layers.BillowMapRead();		// lane L B2 ( the review ): fogBillowMap's read, counted in fog views, before the early returns
 	if( !FroxelHasMedium( viewDef ) )
 	{
+		m_SkyMask = NULL;
+		m_SkyMaskView = NULL;
 		if( fogProbeRequested )
 		{
 			fogProbeRequested = false;

@@ -1773,7 +1773,12 @@ void idRenderProgManager::LoadAllShaders()
 
 	for( int i = 0; i < renderProgs.Num(); ++i )
 	{
-		if( renderProgs[i].vertexShaderIndex == -1 || renderProgs[i].fragmentShaderIndex == -1 )
+		if( renderProgs[i].computeShaderIndex != -1 )
+		{
+			LoadComputeProgram( i, renderProgs[i].computeShaderIndex );
+			continue;
+		}
+		if( renderProgs[i].vertexShaderIndex == -1 )
 		{
 			// RB: skip reloading because we didn't load it initially
 			continue;

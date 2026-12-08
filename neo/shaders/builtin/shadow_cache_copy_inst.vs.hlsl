@@ -8,7 +8,7 @@
 
 #else
 
-cbuffer g_Batch : register( b0 )
+cbuffer c_Batch : register( b0 )
 {
 	ShadowCacheCopyBatchConstants g_Batch;
 }

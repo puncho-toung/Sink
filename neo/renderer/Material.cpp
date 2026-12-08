@@ -3685,12 +3685,14 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			const shaderStage_t* pStage = &pd->parseStages[i];
 			hasBump |= ( pStage->lighting == SL_BUMP );
 			hasReflect2 |= ( pStage->texture.texgen == TG_REFLECT_CUBE2 );
-			readsCurrent |= ( pStage->texture.image == globalImages->originalCurrentRenderImage );
+			readsCurrent |= ( pStage->texture.image == globalImages->originalCurrentRenderImage
+							  || pStage->texture.image == globalImages->currentRenderImage );
 			if( pStage->newStage )
 			{
 				for( int j = 0 ; j < pStage->newStage->numFragmentProgramImages ; j++ )
 				{
-					readsCurrent |= ( pStage->newStage->fragmentProgramImages[j] == globalImages->originalCurrentRenderImage );
+					readsCurrent |= ( pStage->newStage->fragmentProgramImages[j] == globalImages->originalCurrentRenderImage
+									  || pStage->newStage->fragmentProgramImages[j] == globalImages->currentRenderImage );
 				}
 			}
 		}

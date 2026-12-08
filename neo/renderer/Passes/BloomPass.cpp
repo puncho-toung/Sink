@@ -1300,7 +1300,7 @@ struct BloomGateConstants
 {
 	int		rect[4];		// xy the view rectangle's origin in the frame, zw its size
 	idVec4	params;			// x the cap's factor; WP-J27: y 1 = write the blocks' slot sums; z the hot level, w the threshold ( exposed, the bias divided out )
-	idVec4	expo;			// WP-J27: x the exposure scale, y the fallback adapted luminance, TONEMAP_ADAPTED_LUMINANCE since WP-J1 ( the first pass's E ); zw 0
+	idVec4	expo;			// WP-J27: x the exposure scale, y the fallback adapted luminance, TONEMAP_ADAPTED_LUMINANCE since WP-J1 ( the first pass's E ); z 1 = expo.y constant, w 0
 	idVec4	slotGain;		// WP-J27: each style slot's strength
 	idVec4	slotBoost;		// WP-J27: each slot's hot boost in stops ( 0: none )
 };
@@ -2114,6 +2114,7 @@ void BloomPass::FftRender( nvrhi::ICommandList* commandList, const int* levelW, 
 	const int W = ( int )constants.field[0];
 	const int H = ( int )constants.field[1];
 	const int quality = idMath::ClampInt( 0, BLOOM_FFT_QUALITIES - 1, ( int )constants.field[2] - 8 );
+	assert( W == ( 256 << quality ) && H == ( 128 << quality ) );
 	const int bins = W / 2 + 1;
 	const int pairs = ( ( int )constants.image[1] + 1 ) / 2;
 	const int classes = idMath::ClampInt( 1, BLOOM_FFT_CLASSES, ( int )constants.classes[0] );
