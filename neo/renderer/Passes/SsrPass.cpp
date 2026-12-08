@@ -32,6 +32,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 extern idCVar r_ssrTestScrub;
 extern idCVar r_ssrTestHitPosition;		// TRACK K ( WP-K5 )
+idCVar r_ssrReduceFused( "r_ssrReduceFused", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H6/M4): fuse _ssrDepth 7->2 and _ssrColor 6->2 LDS SPD dispatches" );
 
 compile_time_assert( sizeof( ssrReduceConstants_t ) == 64 );
 
@@ -66,6 +67,8 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	, m_ColorSupported( false )
 	, m_NumSets( 0 )
 	, m_NextSet( 0 )
+	, m_NumMultiSets( 0 )
+	, m_NextMultiSet( 0 )
 	, m_CensusFrame( -1 )
 	, m_DumpFrame( -1 )
 {
@@ -78,6 +81,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	memset( m_DepthSize, 0, sizeof( m_DepthSize ) );
 	memset( m_ColorSize, 0, sizeof( m_ColorSize ) );
 	memset( m_SetKeys, 0, sizeof( m_SetKeys ) );
+	memset( m_MultiSetKeys, 0, sizeof( m_MultiSetKeys ) );
 	memset( m_TraceSetInputs, 0, sizeof( m_TraceSetInputs ) );		// TRACK K ( WP-K5 )
 	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
 	m_RenderOrigin.Zero();
@@ -91,9 +95,9 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	m_ResolvedZero = false;
 	m_FreshTraced = false;		// review K-b, stage 2, 5
 
-	static const char* passSuffixes[4] = { "_depth0", "_depth", "_color0", "_color" };
-	static const char* passValues[4] = { "0", "1", "2", "3" };
-	for( int pass = 0; pass < 4; pass++ )
+	static const char* passSuffixes[8] = { "_depth0", "_depth", "_color0", "_color", "_depth0_3", "_depth4_6", "_color0_3", "_color4_5" };
+	static const char* passValues[8] = { "0", "1", "2", "3", "4", "5", "6", "7" };
+	for( int pass = 0; pass < 8; pass++ )
 	{
 		const idList<shaderMacro_t> macros = { { "PASS", passValues[pass] } };
 		m_ReduceShaders[pass] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/ssr/ssr_reduce", SHADER_STAGE_COMPUTE, passSuffixes[pass], macros, true, LAYOUT_DRAW_VERT ) );
@@ -126,6 +130,23 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	};
 	m_ReduceLayout = m_Device->createBindingLayout( reduceDesc );
 
+	for( int uavCount = 2; uavCount <= 4; uavCount++ )
+	{
+		nvrhi::BindingLayoutDesc multiDesc;
+		multiDesc.visibility = nvrhi::ShaderType::Compute;
+		multiDesc.bindings.push_back( nvrhi::BindingLayoutItem::PushConstants( 0, sizeof( ssrReduceConstants_t ) ) );
+		multiDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) );
+		for( int u = 0; u < uavCount; u++ )
+		{
+			multiDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_UAV( u ) );
+		}
+		m_ReduceMultiLayouts[uavCount - 2] = m_Device->createBindingLayout( multiDesc );
+		if( !m_ReduceMultiLayouts[uavCount - 2] )
+		{
+			return;
+		}
+	}
+
 	nvrhi::BindingLayoutDesc debugDesc;
 	debugDesc.visibility = nvrhi::ShaderType::Compute;
 	debugDesc.bindings =
@@ -140,10 +161,12 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		return;
 	}
 
-	for( int pass = 0; pass < 4; pass++ )
+	static const int multiPassUavCount[4] = { 4, 3, 4, 2 };	// PASS 4, 5, 6, 7
+	for( int pass = 0; pass < 8; pass++ )
 	{
 		nvrhi::ComputePipelineDesc pipelineDesc;
-		pipelineDesc.bindingLayouts = { m_ReduceLayout };
+		nvrhi::BindingLayoutHandle layout = ( pass < 4 ) ? m_ReduceLayout : m_ReduceMultiLayouts[multiPassUavCount[pass - 4] - 2];
+		pipelineDesc.bindingLayouts = { layout };
 		pipelineDesc.CS = m_ReduceShaders[pass];
 		m_ReducePipelines[pass] = m_Device->createComputePipeline( pipelineDesc );
 		if( !m_ReducePipelines[pass] )
@@ -365,6 +388,12 @@ void SsrPass::ReleaseImages()
 	}
 	m_NumSets = 0;
 	m_NextSet = 0;
+	for( int i = 0; i < MAX_MULTI_SETS; i++ )
+	{
+		m_MultiSets[i] = nullptr;
+	}
+	m_NumMultiSets = 0;
+	m_NextMultiSet = 0;
 	m_ColorFrame = -1;
 	m_ColorLevels = 0;		// TRACK K ( bloodcost, C8; Neon's review, 7 )
 	m_RenderSize[0] = m_RenderSize[1] = 0;
@@ -521,6 +550,50 @@ nvrhi::BindingSetHandle SsrPass::ReduceSet( int pass, nvrhi::ITexture* source, i
 	return set;
 }
 
+nvrhi::BindingSetHandle SsrPass::ReduceMultiSet( int uavCount, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int baseDestMip )
+{
+	for( int i = 0; i < m_NumMultiSets; i++ )
+	{
+		const multiSetKey_t& k = m_MultiSetKeys[i];
+		if( k.uavCount == uavCount && k.source == source && k.sourceMip == sourceMip && k.dest == dest && k.baseDestMip == baseDestMip )
+		{
+			return m_MultiSets[i];
+		}
+	}
+	nvrhi::BindingSetDesc setDesc;
+	setDesc.bindings =
+	{
+		nvrhi::BindingSetItem::PushConstants( 0, sizeof( ssrReduceConstants_t ) ),
+		nvrhi::BindingSetItem::Texture_SRV( 0, source, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( sourceMip, 1, 0, 1 ) )
+	};
+	for( int u = 0; u < uavCount; u++ )
+	{
+		setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( u, dest, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( baseDestMip + u, 1, 0, 1 ) ) );
+	}
+	nvrhi::BindingSetHandle set = m_Device->createBindingSet( setDesc, m_ReduceMultiLayouts[uavCount - 2] );
+	if( !set )
+	{
+		return nullptr;
+	}
+	int index;
+	if( m_NumMultiSets < MAX_MULTI_SETS )
+	{
+		index = m_NumMultiSets++;
+	}
+	else
+	{
+		index = m_NextMultiSet;
+		m_NextMultiSet = ( m_NextMultiSet + 1 ) % MAX_MULTI_SETS;
+	}
+	m_MultiSets[index] = set;
+	m_MultiSetKeys[index].uavCount = uavCount;
+	m_MultiSetKeys[index].source = source;
+	m_MultiSetKeys[index].sourceMip = sourceMip;
+	m_MultiSetKeys[index].dest = dest;
+	m_MultiSetKeys[index].baseDestMip = baseDestMip;
+	return set;
+}
+
 /*
 ========================
 SsrPass::BuildDepth
@@ -577,32 +650,77 @@ bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ
 		commandList->endMarker();
 		return true;
 	}
-	for( int level = 0; level < SSR_DEPTH_LEVELS; level++ )
+	if( r_ssrReduceFused.GetBool() )
 	{
-		const int pass = ( level == 0 ) ? 0 : 1;
-		nvrhi::BindingSetHandle set = ( level == 0 ) ? ReduceSet( 0, hiZ, 0, m_Depth, 0 ) : ReduceSet( 1, m_Depth, level - 1, m_Depth, level );
-		if( !set )
+		// H6: 2-pass LDS SPD (levels 1..4 then levels 5..7)
+		nvrhi::BindingSetHandle set0 = ReduceMultiSet( 4, hiZ, 0, m_Depth, 0 );
+		nvrhi::BindingSetHandle set1 = ReduceMultiSet( 3, m_Depth, 3, m_Depth, 4 );
+		if( !set0 || !set1 )
 		{
 			commandList->endMarker();
 			return false;
 		}
 		ssrReduceConstants_t constants;
 		memset( &constants, 0, sizeof( constants ) );
-		constants.srcSize[0] = ( level == 0 ) ? vw : m_DepthSize[level - 1][0];
-		constants.srcSize[1] = ( level == 0 ) ? vh : m_DepthSize[level - 1][1];
+		constants.srcSize[0] = vw;
+		constants.srcSize[1] = vh;
 		constants.srcSize[2] = vw;
 		constants.srcSize[3] = vh;
-		constants.dstSize[0] = m_DepthSize[level][0];
-		constants.dstSize[1] = m_DepthSize[level][1];
-		constants.origin[0] = ( level == 0 ) ? viewport.x1 : 0;
-		constants.origin[1] = ( level == 0 ) ? viewport.y1 : 0;
+		constants.dstSize[0] = m_DepthSize[0][0];
+		constants.dstSize[1] = m_DepthSize[0][1];
+		constants.origin[0] = viewport.x1;
+		constants.origin[1] = viewport.y1;
 
-		nvrhi::ComputeState state;
-		state.pipeline = m_ReducePipelines[pass];
-		state.bindings = { set };
-		commandList->setComputeState( state );
+		nvrhi::ComputeState state0;
+		state0.pipeline = m_ReducePipelines[4];
+		state0.bindings = { set0 };
+		commandList->setComputeState( state0 );
 		commandList->setPushConstants( &constants, sizeof( constants ) );
-		commandList->dispatch( ( constants.dstSize[0] + 7 ) / 8, ( constants.dstSize[1] + 7 ) / 8, 1 );
+		commandList->dispatch( m_DepthSize[0][0] / 8, m_DepthSize[0][1] / 8, 1 );
+
+		constants.srcSize[0] = m_DepthSize[3][0];
+		constants.srcSize[1] = m_DepthSize[3][1];
+		constants.dstSize[0] = m_DepthSize[4][0];
+		constants.dstSize[1] = m_DepthSize[4][1];
+		constants.origin[0] = 0;
+		constants.origin[1] = 0;
+
+		nvrhi::ComputeState state1;
+		state1.pipeline = m_ReducePipelines[5];
+		state1.bindings = { set1 };
+		commandList->setComputeState( state1 );
+		commandList->setPushConstants( &constants, sizeof( constants ) );
+		commandList->dispatch( m_DepthSize[3][0] / 8, m_DepthSize[3][1] / 8, 1 );
+	}
+	else
+	{
+		for( int level = 0; level < SSR_DEPTH_LEVELS; level++ )
+		{
+			const int pass = ( level == 0 ) ? 0 : 1;
+			nvrhi::BindingSetHandle set = ( level == 0 ) ? ReduceSet( 0, hiZ, 0, m_Depth, 0 ) : ReduceSet( 1, m_Depth, level - 1, m_Depth, level );
+			if( !set )
+			{
+				commandList->endMarker();
+				return false;
+			}
+			ssrReduceConstants_t constants;
+			memset( &constants, 0, sizeof( constants ) );
+			constants.srcSize[0] = ( level == 0 ) ? vw : m_DepthSize[level - 1][0];
+			constants.srcSize[1] = ( level == 0 ) ? vh : m_DepthSize[level - 1][1];
+			constants.srcSize[2] = vw;
+			constants.srcSize[3] = vh;
+			constants.dstSize[0] = m_DepthSize[level][0];
+			constants.dstSize[1] = m_DepthSize[level][1];
+			constants.origin[0] = ( level == 0 ) ? viewport.x1 : 0;
+			constants.origin[1] = ( level == 0 ) ? viewport.y1 : 0;
+
+			nvrhi::ComputeState state;
+			state.pipeline = m_ReducePipelines[pass];
+			state.bindings = { set };
+			commandList->setComputeState( state );
+			commandList->setPushConstants( &constants, sizeof( constants ) );
+			commandList->dispatch( ( constants.dstSize[0] + 7 ) / 8, ( constants.dstSize[1] + 7 ) / 8, 1 );
+		}
 	}
 	commandList->endMarker();
 	return true;
@@ -671,12 +789,59 @@ bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* fra
 	// alone, leaves the rest owed ( CompleteColor ), so a frame of such views makes one dispatch, not six ----
 	levels = idMath::ClampInt( 1, SSR_COLOR_LEVELS, levels );
 	commandList->beginMarker( "SSR_Color" );
-	for( int level = 0; level < levels; level++ )
+	if( r_ssrReduceFused.GetBool() && levels == SSR_COLOR_LEVELS )
 	{
-		if( !ColorLevel( commandList, frame, level, m_ViewSize[0], m_ViewSize[1], m_ViewOrigin[0], m_ViewOrigin[1] ) )
+		// M4: 2-pass LDS SPD (levels 0..3 then levels 4..5), interior tiles write edge+1 border duplicates
+		nvrhi::BindingSetHandle set0 = ReduceMultiSet( 4, frame, 0, m_Color, 0 );
+		nvrhi::BindingSetHandle set1 = ReduceMultiSet( 2, m_Color, 3, m_Color, 4 );
+		if( !set0 || !set1 )
 		{
 			commandList->endMarker();
 			return false;
+		}
+		ssrReduceConstants_t constants;
+		memset( &constants, 0, sizeof( constants ) );
+		constants.srcSize[0] = m_ViewSize[0];
+		constants.srcSize[1] = m_ViewSize[1];
+		constants.srcSize[2] = m_ViewSize[0];
+		constants.srcSize[3] = m_ViewSize[1];
+		constants.dstSize[0] = m_ColorSize[0][0];
+		constants.dstSize[1] = m_ColorSize[0][1];
+		constants.origin[0] = m_ViewOrigin[0];
+		constants.origin[1] = m_ViewOrigin[1];
+		constants.ceiling = SSR_COLOR_CEILING;
+		constants.testScrub = r_ssrTestScrub.GetBool() ? 1.0f : 0.0f;
+
+		nvrhi::ComputeState state0;
+		state0.pipeline = m_ReducePipelines[6];
+		state0.bindings = { set0 };
+		commandList->setComputeState( state0 );
+		commandList->setPushConstants( &constants, sizeof( constants ) );
+		commandList->dispatch( ( m_ColorSize[0][0] + 7 ) / 8, ( m_ColorSize[0][1] + 7 ) / 8, 1 );
+
+		constants.srcSize[0] = m_ColorSize[3][0];
+		constants.srcSize[1] = m_ColorSize[3][1];
+		constants.dstSize[0] = m_ColorSize[4][0];
+		constants.dstSize[1] = m_ColorSize[4][1];
+		constants.origin[0] = 0;
+		constants.origin[1] = 0;
+
+		nvrhi::ComputeState state1;
+		state1.pipeline = m_ReducePipelines[7];
+		state1.bindings = { set1 };
+		commandList->setComputeState( state1 );
+		commandList->setPushConstants( &constants, sizeof( constants ) );
+		commandList->dispatch( ( m_ColorSize[4][0] + 7 ) / 8, ( m_ColorSize[4][1] + 7 ) / 8, 1 );
+	}
+	else
+	{
+		for( int level = 0; level < levels; level++ )
+		{
+			if( !ColorLevel( commandList, frame, level, m_ViewSize[0], m_ViewSize[1], m_ViewOrigin[0], m_ViewOrigin[1] ) )
+			{
+				commandList->endMarker();
+				return false;
+			}
 		}
 	}
 	commandList->endMarker();

@@ -63,6 +63,7 @@ idCVar r_joinDraws( "r_joinDraws", "1", CVAR_RENDERER | CVAR_BOOL, "draw neighbo
 // Wave 4 cvars ( default on, toggleable 0 for A/B and #off gates )
 idCVar r_depthOnlyPrepass( "r_depthOnlyPrepass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (M1/M2): draw MSAA Pass-1 and single-sampled Pass-2 opaque prepass on depth-only FBO with PS=nullptr, weapon-first" );
 idCVar r_coalescePostBlits( "r_coalescePostBlits", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (T4): coalesce redundant ldrImage->swapchain blits, guard ldrImage->postProcFBO copy, skip unscaled SS_SUBVIEW tonemap, and skip idle CRTPostProcess" );
+idCVar r_hiZFastDispatch( "r_hiZFastDispatch", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H1): fix per-pass Hi-Z dispatch scaling, clear _cszBuffer once per resize, and cap mips dynamically to actual consumers" );
 
 /*
 ==================
@@ -8613,9 +8614,17 @@ void idRenderBackend::BuildHierarchicalDepth()
 	renderLog.OpenMainBlock( MRB_FILL_HIZ_BUFFER );
 	renderLog.OpenBlock( "Render_HiZ" );
 
-	// cleared to the far plane; the mip reduction keeps the farthest depth ( MODE_MAX, or
-	// MODE_MIN under reversed-Z, picked in the BUILTIN_MIPMAPGEN_CS table entry )
-	commandList->clearTextureFloat( globalImages->hierarchicalZbufferImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
+	const bool fastHiZ = r_hiZFastDispatch.GetBool();
+	if( !fastHiZ || !hiZCleared )
+	{
+		// cleared to the far plane; the mip reduction keeps the farthest depth ( MODE_MAX, or
+		// MODE_MIN under reversed-Z, picked in the BUILTIN_MIPMAPGEN_CS table entry )
+		commandList->clearTextureFloat( globalImages->hierarchicalZbufferImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
+		if( fastHiZ )
+		{
+			hiZCleared = true;
+		}
+	}
 
 	commonPasses.BlitTexture(
 		commandList,
@@ -8623,7 +8632,41 @@ void idRenderBackend::BuildHierarchicalDepth()
 		globalImages->currentDepthImage->GetTextureHandle(),
 		&bindingCache );
 
-	hiZGenPass->Dispatch( commandList, MAX_HIERARCHICAL_ZBUFFERS );
+	int maxLOD = MAX_HIERARCHICAL_ZBUFFERS;
+	if( fastHiZ )
+	{
+		maxLOD = 0;
+		if( hiZForceAllMips )
+		{
+			maxLOD = MAX_HIERARCHICAL_ZBUFFERS - 1;
+		}
+		else if( viewDef != NULL )
+		{
+			const bool fogViewEligible = viewDef->isMainView && viewDef->viewEntitys
+										 && !( viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_NOAMBIENT | RDF_NOFOG ) );
+			if( !R_ViewIsScaled( viewDef ) && fogViewEligible && volumetricFogPass != NULL
+					&& BloomPass::FogGlowWantedForView( viewDef ) && volumetricFogPass->HasMedium( viewDef ) )
+			{
+				maxLOD = Max( maxLOD, 2 );
+			}
+			if( R_ViewIsScaled( viewDef ) && bloomPass != NULL && BloomPass::WantedForView( viewDef ) )
+			{
+				const int srcW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+				const int srcH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+				const int dstW = viewDef->windowRect.x2 - viewDef->windowRect.x1 + 1;
+				const int dstH = viewDef->windowRect.y2 - viewDef->windowRect.y1 + 1;
+				if( srcW == 2 * dstW && srcH == 2 * dstH )
+				{
+					maxLOD = Max( maxLOD, 3 );
+				}
+			}
+		}
+	}
+
+	if( maxLOD > 0 )
+	{
+		hiZGenPass->Dispatch( commandList, maxLOD );
+	}
 
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock();

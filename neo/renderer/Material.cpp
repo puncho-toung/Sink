@@ -4558,6 +4558,29 @@ fail:
 	fastPathSpecularImage = NULL;
 }
 
+bool idMaterial::HasActiveSsrBloodStage( const float* regs ) const
+{
+	if( !ssrBloodStage )
+	{
+		return false;
+	}
+	if( regs == NULL )
+	{
+		return true;
+	}
+	for( int i = 0; i < numStages; i++ )
+	{
+		const shaderStage_t* pStage = &stages[i];
+		if( pStage->lighting == SL_AMBIENT && pStage->texture.texgen == TG_REFLECT_CUBE2
+				&& regs[pStage->conditionRegister] != 0.0f
+				&& ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) != ( GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE ) )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 /*
 =============
 idMaterial::SetCanForwardList

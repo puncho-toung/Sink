@@ -1048,6 +1048,7 @@ public:
 	{
 		return ssrBloodStage;
 	}
+	bool				HasActiveSsrBloodStage( const float* regs ) const;
 	// ---- TRACK K end ----
 	// WP-J21: the material's own glow word ( glowKey_t ); each stage's mark is in shaderStage_t::glowMark
 	int					GetGlowKey() const

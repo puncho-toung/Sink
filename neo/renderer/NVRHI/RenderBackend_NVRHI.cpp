@@ -238,6 +238,8 @@ void idRenderBackend::Init()
 	// ---- END TRACK J ----
 	msaaDepthOnlyEligible = false;
 	swapchainNeedsBlit = false;
+	hiZCleared = false;
+	hiZForceAllMips = false;
 
 	// X0: the froxel fog parms - a volatile constant buffer, zeroed at the start of every 3D view ( D66 ).
 	// Created here ( not in ClearCaches ): it does not depend on the render size, and the device and
@@ -2945,6 +2947,7 @@ void idRenderBackend::GL_StartFrame()
 		}
 
 		hiZGenPass = new MipMapGenPass( deviceManager->GetDevice(), globalImages->hierarchicalZbufferImage->GetTextureHandle() );
+		hiZCleared = false;
 	}
 
 	if( !toneMapPass )
@@ -3457,6 +3460,7 @@ void idRenderBackend::ClearCaches()
 		delete hiZGenPass;
 		hiZGenPass = nullptr;
 	}
+	hiZCleared = false;
 
 	// ---- GTAO ( 2026-12-03 ) ----
 	if( gtaoPass )
@@ -3748,6 +3752,8 @@ idRenderBackend::idRenderBackend()
 	// ---- END TRACK J ----
 	msaaDepthOnlyEligible = false;
 	swapchainNeedsBlit = false;
+	hiZCleared = false;
+	hiZForceAllMips = false;
 	taaResolvedThisView = false;
 	ssSceneCopyBound = false;
 	// ---- END TRACK J ----

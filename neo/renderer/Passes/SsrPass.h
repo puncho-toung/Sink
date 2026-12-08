@@ -238,14 +238,16 @@ private:
 	bool					MakeTracedImages();		// review K-b, stage 2, 5: _ssrDepth, _ssrTrace, _ssrResolved at the render size
 	void					SetViewSizes( int viewWidth, int viewHeight );
 	nvrhi::BindingSetHandle	ReduceSet( int pass, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int destMip );
+	nvrhi::BindingSetHandle	ReduceMultiSet( int uavCount, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int baseDestMip );
 	bool					ColorLevel( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int level, int viewWidth, int viewHeight, int originX, int originY );	// TRACK K ( bloodcost )
 
 	nvrhi::DeviceHandle				m_Device;
 	bool							m_Valid;
 
-	nvrhi::ShaderHandle				m_ReduceShaders[4];		// PASS 0 .. 3
-	nvrhi::ComputePipelineHandle	m_ReducePipelines[4];
+	nvrhi::ShaderHandle				m_ReduceShaders[8];		// PASS 0 .. 3 single-level, 4 .. 7 fused SPD
+	nvrhi::ComputePipelineHandle	m_ReducePipelines[8];
 	nvrhi::BindingLayoutHandle		m_ReduceLayout;
+	nvrhi::BindingLayoutHandle		m_ReduceMultiLayouts[3];	// 2, 3, 4 UAVs ( indexed by uavCount - 2 )
 	nvrhi::ShaderHandle				m_DebugShaders[3];		// MODE 1 .. 3
 	nvrhi::ComputePipelineHandle	m_DebugPipelines[3];
 	nvrhi::BindingLayoutHandle		m_DebugLayout;
@@ -309,6 +311,20 @@ private:
 	setKey_t						m_SetKeys[MAX_SETS];
 	int								m_NumSets;
 	int								m_NextSet;				// the slot a full table gives up next
+
+	static const int				MAX_MULTI_SETS = 16;
+	struct multiSetKey_t
+	{
+		int					uavCount;
+		nvrhi::ITexture*	source;
+		int					sourceMip;
+		nvrhi::ITexture*	dest;
+		int					baseDestMip;
+	};
+	nvrhi::BindingSetHandle			m_MultiSets[MAX_MULTI_SETS];
+	multiSetKey_t					m_MultiSetKeys[MAX_MULTI_SETS];
+	int								m_NumMultiSets;
+	int								m_NextMultiSet;
 
 	// the census
 	nvrhi::BufferHandle				m_CensusBuffer;

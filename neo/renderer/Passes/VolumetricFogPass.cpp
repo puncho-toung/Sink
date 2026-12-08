@@ -1294,15 +1294,7 @@ furnace radiance alone; the resolve copies.
 */
 void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDef )
 {
-	ZonesRead();				// V6: once a frame ( DrawSkyMask's call came first where the view has a sky mask )
-	m_RenderedView = NULL;
-
-	// a probe's copy is read some fog views after it was made
-	if( m_ProbeWait > 0 && --m_ProbeWait == 0 )
-	{
-		ProbeRead();
-	}
-	m_Layers.BillowMapRead();		// lane L B2 ( the review ): fogBillowMap's read, counted in fog views, before the early returns
+	RunIdleBookkeeping( viewDef );
 
 	// clear air: no medium in any froxel, so the kernels and the apply have nothing to do and the view stays unfogged
 	if( !FroxelHasMedium( viewDef ) )
@@ -2754,6 +2746,42 @@ set's real constants ( D66 ) and hands the integrated volume to the backend's fo
 the graphics state cache behind it.
 ========================
 */
+bool VolumetricFogPass::HasMedium( const viewDef_t* viewDef ) const
+{
+	return FroxelHasMedium( viewDef );
+}
+
+bool VolumetricFogPass::CanApply( const viewDef_t* viewDef ) const
+{
+	return m_RenderedView == viewDef && m_SkyMaskView == viewDef && m_SkyMask != NULL;
+}
+
+void VolumetricFogPass::RunIdleBookkeeping( const viewDef_t* viewDef )
+{
+	ZonesRead();				// V6: once a frame ( DrawSkyMask's call came first where the view has a sky mask )
+	m_RenderedView = NULL;
+
+	// a probe's copy is read some fog views after it was made
+	if( m_ProbeWait > 0 && --m_ProbeWait == 0 )
+	{
+		ProbeRead();
+	}
+	m_Layers.BillowMapRead();		// lane L B2 ( the review ): fogBillowMap's read, counted in fog views, before the early returns
+	if( !FroxelHasMedium( viewDef ) )
+	{
+		if( fogProbeRequested )
+		{
+			fogProbeRequested = false;
+			common->Printf( "fogprobe: the air is clear ( no global fog, no medium, no fog light taken ), there is nothing to read\n" );
+		}
+		m_Layers.Reset();		// TRACK M ( review L-9 ): no stale volumes or held span forms when the fog wakes up later
+	}
+	else if( m_SkyMaskView != viewDef || m_SkyMask == NULL )
+	{
+		m_Layers.BillowMapRequestNotRun( "the view has no sky mask" );		// lane L B2 ( the fix review, Carbon 4 )
+	}
+}
+
 void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t* viewDef )
 {
 	if( m_RenderedView != viewDef || m_SkyMaskView != viewDef || m_SkyMask == NULL )

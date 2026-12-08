@@ -1744,10 +1744,14 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	}
 	// WP-K6: the blood stage reads the chain, so a view that draws it builds the chain ( not a GUI's )
 	// review K-b ( Neon's K6 review, 10 ): nor a depth-hacked one, which the back end draws in the probe form
-	if( drawSurf->material != NULL && drawSurf->material->HasSsrBloodStage() && drawSurf->space != NULL && !drawSurf->space->isGuiSurface
-			&& !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f )
+	if( drawSurf->material != NULL && drawSurf->material->HasActiveSsrBloodStage( drawSurf->shaderRegisters ) )
 	{
-		viewDef->ssrBlood = true;
+		viewDef->hasBumpyEnv2 = true;
+		if( drawSurf->space != NULL && !drawSurf->space->isGuiSurface
+				&& !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f )
+		{
+			viewDef->ssrBlood = true;
+		}
 	}
 	// ---- TRACK K end ----
 }
@@ -1817,6 +1821,7 @@ void R_AddModels()
 	tr.viewDef->maxDrawSurfs = 0;	// will be set to INITIAL_DRAWSURFS on R_LinkDrawSurfToView
 	tr.viewDef->readsSceneCopy = false;	// TRACK J ( WP-J32 ): set again by R_LinkDrawSurfToView ( a subview copies its parent's )
 	tr.viewDef->readsCurrentRender = false;
+	tr.viewDef->hasBumpyEnv2 = false;
 
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{

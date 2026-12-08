@@ -671,6 +671,8 @@ private:
 	bool							shadingDefView;		// 2026-11-30: exactly the ruled defaults: the _def rows ( never with shadingExtView )
 	// ---- END MS ----
 	MipMapGenPass*					hiZGenPass;
+	bool							hiZCleared;
+	bool							hiZForceAllMips;
 	TonemapPass*					toneMapPass;
 	// ---- TRACK G: the bloom of the main view; made and deleted by the backend's GL_StartFrame and ClearCaches ----
 	// the bloom's direct NVRHI draws count themselves in the concurrency stats, as the fog's do
@@ -716,6 +718,10 @@ public:
 	void				SetCurrentImage( idImage* image );
 	idImage*			GetCurrentImage();
 	idImage*			GetImageAt( int index );
+	void				SetHiZForceAllMips( bool force )
+	{
+		hiZForceAllMips = force;
+	}
 	CommonRenderPasses& GetCommonPasses()
 	{
 		return commonPasses;
