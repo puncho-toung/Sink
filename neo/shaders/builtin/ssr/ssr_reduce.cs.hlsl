@@ -151,8 +151,9 @@ groupshared float3 s_ColorB[4][4];
 
 int2 SsrColorLevelDim( int vw, int vh, int level )
 {
-	const int shift = level + 1;
-	return int2( max( 1, ( vw + ( 1 << shift ) - 1 ) >> shift ), max( 1, ( vh + ( 1 << shift ) - 1 ) >> shift ) );
+	const uint shift = uint( level + 1 );
+	const int step = int( 1u << shift );
+	return int2( max( 1, ( vw + step - 1 ) >> shift ), max( 1, ( vh + step - 1 ) >> shift ) );
 }
 
 #define SSR_WRITE_COLOR( tex, p, sz, val ) \
