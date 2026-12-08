@@ -150,6 +150,7 @@ struct globalFramebuffers_t
 	Framebuffer*				shadowAtlasFBO;
 	Framebuffer*				shadowFBO[MAX_SHADOWMAP_RESOLUTIONS][6];
 	Framebuffer*				hdrFBO;
+	Framebuffer*				hdrDepthFBO;	// depth-only single-sampled _currentDepth target
 	Framebuffer*				hdrGlowFBO;		// WP-J21: _hdr with the glow mask as a second target; NULL without independent blend ( the gate is then off )
 	Framebuffer*				ldrFBO;
 	Framebuffer*				postProcFBO; // HDR16 used by 3D effects like heatHaze
@@ -186,6 +187,7 @@ struct globalFramebuffers_t
 	// the post process; _currentDepth and _currentNormals come from a single-sampled prepass and G-buffer pass of their own
 	// ( phase B ). NULL and 0 at a count of 1 ----
 	Framebuffer*				msaaFBO;			// colour + depth
+	Framebuffer*				msaaDepthFBO;		// depth-only multisampled prepass target ( _msaaDepth )
 	Framebuffer*				msaaGlowFBO;		// colour + glow mask + depth, where _hdrGlow exists
 	Framebuffer*				msaaColorFBO;		// colour alone: the seed's blit target ( an in-place subview's picture )
 	Framebuffer*				msaaResolveFBO[2];	// the colour resolve's targets: _currentRenderHDR, + _glowMask ( 1 )

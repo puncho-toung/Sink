@@ -236,6 +236,8 @@ void idRenderBackend::Init()
 	msaaSubviewDrew = false;
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
+	msaaDepthOnlyEligible = false;
+	swapchainNeedsBlit = false;
 
 	// X0: the froxel fog parms - a volatile constant buffer, zeroed at the start of every 3D view ( D66 ).
 	// Created here ( not in ClearCaches ): it does not depend on the render size, and the device and
@@ -3434,6 +3436,7 @@ void idRenderBackend::MsaaClearCaches()
 	msaaCopyTarget = NULL;		// deleted with the framebuffer list
 	msaaActive = false;
 	depthFillMask = 0;
+	msaaDepthOnlyEligible = false;
 }
 
 /*
@@ -3664,6 +3667,7 @@ void idRenderBackend::SetBuffer( const void* data )
 		OPTICK_GPU_EVENT( "Render_ClearBuffer" );
 
 		GL_Clear( true, false, false, 0, debugClear[0], debugClear[1], debugClear[2], debugClear[3], true, true );
+		swapchainNeedsBlit = true;
 	}
 
 	renderLog.CloseBlock();
@@ -3742,6 +3746,8 @@ idRenderBackend::idRenderBackend()
 	msaaSubviewDrew = false;
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
+	msaaDepthOnlyEligible = false;
+	swapchainNeedsBlit = false;
 	taaResolvedThisView = false;
 	ssSceneCopyBound = false;
 	// ---- END TRACK J ----

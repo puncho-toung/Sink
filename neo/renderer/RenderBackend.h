@@ -538,6 +538,8 @@ private:
 	// alone: the colour resolve overwrites the view's _currentRenderHDR before anything reads it ), else 0; the depth fill's
 	// draws take it into their state ( FillDepthBufferFast, FillDepthBufferGeneric )
 	uint64							depthFillMask;
+	bool							msaaDepthOnlyEligible;
+	bool							swapchainNeedsBlit;
 	// an in-place subview ( a mirror or portal of sort SS_SUBVIEW ) drew its picture into _currentRenderHDR since the last
 	// main view: the next multisampled main view seeds its colour from it, inside msaaSubviewRect ( window pixels, the union
 	// of the subviews' scissors )

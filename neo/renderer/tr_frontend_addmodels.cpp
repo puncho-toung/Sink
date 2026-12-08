@@ -1729,6 +1729,10 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	{
 		viewDef->readsSceneCopy = true;
 	}
+	if( drawSurf->material != NULL && drawSurf->material->ReadsCurrentRender() )
+	{
+		viewDef->readsCurrentRender = true;
+	}
 	// ---- END TRACK J ----
 	// ---- TRACK K ( WP-K4 ): the view holds a surface that opts in to screen-space reflections; without it the back end
 	// records none of their passes. A translucent one is not in the G-buffer and does not count ----
@@ -1812,6 +1816,7 @@ void R_AddModels()
 	tr.viewDef->numDrawSurfs = 0;	// clear the ambient surface list
 	tr.viewDef->maxDrawSurfs = 0;	// will be set to INITIAL_DRAWSURFS on R_LinkDrawSurfToView
 	tr.viewDef->readsSceneCopy = false;	// TRACK J ( WP-J32 ): set again by R_LinkDrawSurfToView ( a subview copies its parent's )
+	tr.viewDef->readsCurrentRender = false;
 
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{

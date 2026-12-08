@@ -141,6 +141,7 @@ void idMaterial::CommonInit()
 	refCount = 0;
 	portalSky = false;
 	readsSceneCopy = false;		// TRACK J ( WP-J32 )
+	readsCurrentRender = false;
 	ssrBloodStage = false;		// TRACK K ( WP-K6 )
 	glowKey = GLOW_KEY_NONE;		// WP-J21
 	// ---- TRACK T ( WP-T2 ) ----
@@ -3678,18 +3679,18 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	{
 		bool hasBump = false;
 		bool hasReflect2 = false;
-		bool readsCurrentRender = false;
+		bool readsCurrent = false;
 		for( i = 0 ; i < numStages ; i++ )
 		{
 			const shaderStage_t* pStage = &pd->parseStages[i];
 			hasBump |= ( pStage->lighting == SL_BUMP );
 			hasReflect2 |= ( pStage->texture.texgen == TG_REFLECT_CUBE2 );
-			readsCurrentRender |= ( pStage->texture.image == globalImages->originalCurrentRenderImage );
+			readsCurrent |= ( pStage->texture.image == globalImages->originalCurrentRenderImage );
 			if( pStage->newStage )
 			{
 				for( int j = 0 ; j < pStage->newStage->numFragmentProgramImages ; j++ )
 				{
-					readsCurrentRender |= ( pStage->newStage->fragmentProgramImages[j] == globalImages->originalCurrentRenderImage );
+					readsCurrent |= ( pStage->newStage->fragmentProgramImages[j] == globalImages->originalCurrentRenderImage );
 				}
 			}
 		}
@@ -3699,7 +3700,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		// No material reads the first copy any more; r_supersampleCopyAlways still makes it ( a test switch ) ----
 		ssrBloodStage = hasReflect2 && hasBump;
 		readsSceneCopy = false;
-		( void )readsCurrentRender;
+		readsCurrentRender = readsCurrent;
 		// ---- TRACK K end ----
 	}
 	// ---- END TRACK J ----

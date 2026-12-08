@@ -1024,6 +1024,7 @@ struct viewDef_t
 	idScreenRect		windowRect;				// the view's place in the window, in window pixels
 	float				superSample;			// the view's factor an axis: 1, or 1.25 to 2 in quarters
 	bool				readsSceneCopy;			// a surface of the view reads the first copy of the screen ( set by R_LinkDrawSurfToView )
+	bool				readsCurrentRender;		// a surface of the view reads _currentRender ( set by R_LinkDrawSurfToView )
 	// ---- END TRACK J ----
 	// ---- TRACK K ( WP-K4 ) ----
 	bool				ssrSurfaces;			// a surface of the view has a material with the keyword "ssr" and is not translucent ( set by R_LinkDrawSurfToView, cleared by R_RenderView )

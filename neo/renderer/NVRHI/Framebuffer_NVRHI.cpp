@@ -106,6 +106,7 @@ static void R_MsaaRelease()
 	msaaDepthTexture = nullptr;
 	msaaGlowTexture = nullptr;
 	globalFramebuffers.msaaFBO = NULL;		// the framebuffers are deleted with the framebuffer list
+	globalFramebuffers.msaaDepthFBO = NULL;
 	globalFramebuffers.msaaGlowFBO = NULL;
 	globalFramebuffers.msaaColorFBO = NULL;
 	for( int i = 0; i < 2; i++ )
@@ -172,6 +173,9 @@ static void R_MsaaMake()
 	globalFramebuffers.msaaFBO = new Framebuffer( "_msaa",
 			nvrhi::FramebufferDesc()
 			.addColorAttachment( msaaColorTexture )
+			.setDepthAttachment( msaaDepthTexture ) );
+	globalFramebuffers.msaaDepthFBO = new Framebuffer( "_msaaDepth",
+			nvrhi::FramebufferDesc()
 			.setDepthAttachment( msaaDepthTexture ) );
 	globalFramebuffers.msaaColorFBO = new Framebuffer( "_msaaColor",
 			nvrhi::FramebufferDesc()
@@ -498,6 +502,10 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 	globalFramebuffers.hdrFBO = new Framebuffer( "_hdr",
 			nvrhi::FramebufferDesc()
 			.addColorAttachment( globalImages->currentRenderHDRImage->texture )
+			.setDepthAttachment( globalImages->currentDepthImage->texture ) );
+
+	globalFramebuffers.hdrDepthFBO = new Framebuffer( "_hdrDepth",
+			nvrhi::FramebufferDesc()
 			.setDepthAttachment( globalImages->currentDepthImage->texture ) );
 
 	// ---- WP-J21: the frame, the glow mask as a second target and the same depth: bound for the stage loop's calls in a

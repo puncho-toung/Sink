@@ -869,6 +869,8 @@ enum
 	BUILTIN_FORWARD_LIGHTGRID_PBR_XSSR,
 	BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_XSSR,
 	// ---- TRACK K end ----
+	BUILTIN_DEPTH_ONLY,
+	BUILTIN_DEPTH_ONLY_SKINNED,
 	MAX_BUILTINS
 };
 
@@ -1288,6 +1290,16 @@ public:
 	void	BindShader_DepthSkinned()
 	{
 		BindShader_Builtin( BUILTIN_DEPTH_SKINNED );
+	}
+
+	void	BindShader_DepthOnly()
+	{
+		BindShader_Builtin( BUILTIN_DEPTH_ONLY );
+	}
+
+	void	BindShader_DepthOnlySkinned()
+	{
+		BindShader_Builtin( BUILTIN_DEPTH_ONLY_SKINNED );
 	}
 
 	void	BindShader_BlendLight()

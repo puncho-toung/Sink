@@ -60,6 +60,10 @@ idCVar r_aoMicroShadows( "r_aoMicroShadows", "1", CVAR_RENDERER | CVAR_FLOAT | C
 // track F ( F7k ): neighbouring draws of one static vertex block whose index ranges touch, drawn as one
 idCVar r_joinDraws( "r_joinDraws", "1", CVAR_RENDERER | CVAR_BOOL, "draw neighbouring surfaces of one static vertex block whose indexes touch as one draw ( the depth pre-pass, shadow maps, the G-buffer fill ); 0 = a draw each" );
 
+// Wave 4 cvars ( default on, toggleable 0 for A/B and #off gates )
+idCVar r_depthOnlyPrepass( "r_depthOnlyPrepass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (M1/M2): draw MSAA Pass-1 and single-sampled Pass-2 opaque prepass on depth-only FBO with PS=nullptr, weapon-first" );
+idCVar r_coalescePostBlits( "r_coalescePostBlits", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (T4): coalesce redundant ldrImage->swapchain blits, guard ldrImage->postProcFBO copy, skip unscaled SS_SUBVIEW tonemap, and skip idle CRTPostProcess" );
+
 /*
 ==================
 RB_JoinTouching
@@ -1377,6 +1381,108 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 	// we will defer drawing until all opaque surfaces are done
 	GL_State( GLS_DEFAULT | depthFillMask );		// TRACK J ( WP-J17 )
 
+	const bool weaponFirst = r_depthOnlyPrepass.GetBool();
+	const bool depthOnlyOpaque = weaponFirst
+		&& ( ( msaaActive && msaaDepthOnlyEligible && globalFramebuffers.msaaDepthFBO != NULL )
+			 || ( !msaaActive && depthFillMask == ( GLS_COLORMASK | GLS_ALPHAMASK ) && globalFramebuffers.hdrDepthFBO != NULL ) );
+	Framebuffer* restoreFBO = Framebuffer::GetActiveFramebuffer();
+	Framebuffer* depthOnlyFBO = msaaActive ? globalFramebuffers.msaaDepthFBO : globalFramebuffers.hdrDepthFBO;
+	bool depthOnlyBound = false;
+
+	auto drawOpaqueRun = [&]( int& idx, const drawSurf_t* surf, bool onlyWeapon )
+	{
+		if( depthOnlyOpaque && !depthOnlyBound )
+		{
+			depthOnlyFBO->Bind();
+			ResetGraphicsStateCache();
+			GL_State( GLS_DEFAULT );
+			depthOnlyBound = true;
+			currentSpace = NULL;
+		}
+
+		// set mvp matrix
+		if( surf->space != currentSpace )
+		{
+			RB_SetMVP( surf->space->mvp );
+			currentSpace = surf->space;
+		}
+
+		renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
+
+		if( depthOnlyOpaque )
+		{
+			if( surf->jointCache )
+			{
+				renderProgManager.BindShader_DepthOnlySkinned();
+			}
+			else
+			{
+				renderProgManager.BindShader_DepthOnly();
+			}
+		}
+		else
+		{
+			if( surf->jointCache )
+			{
+				renderProgManager.BindShader_DepthSkinned();
+			}
+			else
+			{
+				renderProgManager.BindShader_Depth();
+			}
+		}
+
+		// must render with less-equal for Z-Cull to work properly
+		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
+
+		// track F ( F7k ): with the next opaque surfaces of its static vertex block whose indexes touch, as one draw; no
+		// material is compared because this loop sets no per-material state for an opaque surface ( the MVP of its space
+		// and the depth shader only: review O2-S S-7 )
+		vertCacheHandle_t runIndexCache = surf->indexCache;
+		int runNumIndexes = surf->numIndexes;
+		while( idx + 1 < numDrawSurfs )
+		{
+			const drawSurf_t* next = drawSurfs[ idx + 1 ];
+			const materialCoverage_t nextCoverage = next->material->Coverage();
+			if( nextCoverage == MC_TRANSLUCENT || nextCoverage == MC_PERFORATED
+					|| ( weaponFirst && ( ( bool )next->space->weaponDepthHack != onlyWeapon ) )
+					|| !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
+			{
+				break;
+			}
+			idx++;
+		}
+
+		// draw it solid
+		if( runNumIndexes != surf->numIndexes )
+		{
+			drawSurf_t joined = *surf;
+			joined.indexCache = runIndexCache;
+			joined.numIndexes = runNumIndexes;
+			DrawElementsWithCounters( &joined );
+		}
+		else
+		{
+			DrawElementsWithCounters( surf );
+		}
+
+		renderLog.CloseBlock();
+	};
+
+	// M2: draw weaponDepthHack opaque surfaces first for early-Z occlusion of background world
+	if( weaponFirst )
+	{
+		for( int wNum = surfNum; wNum < numDrawSurfs; wNum++ )
+		{
+			const drawSurf_t* surf = drawSurfs[ wNum ];
+			if( !surf->space->weaponDepthHack || surf->material->Coverage() != MC_OPAQUE )
+			{
+				continue;
+			}
+			drawOpaqueRun( wNum, surf, true );
+		}
+	}
+
 	// continue checking past the subview surfaces
 	for( ; surfNum < numDrawSurfs; surfNum++ )
 	{
@@ -1395,66 +1501,33 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 			numPerforatedSurfaces++;
 			continue;
 		}
-
-		// set polygon offset?
-
-		// set mvp matrix
-		if( surf->space != currentSpace )
+		if( weaponFirst && surf->space->weaponDepthHack )
 		{
-			RB_SetMVP( surf->space->mvp );
-			currentSpace = surf->space;
+			continue;
 		}
 
-		renderLog.OpenBlock( shader->GetName(), colorMdGrey );
+		drawOpaqueRun( surfNum, surf, false );
+	}
 
-		if( surf->jointCache )
-		{
-			renderProgManager.BindShader_DepthSkinned();
-		}
-		else
-		{
-			renderProgManager.BindShader_Depth();
-		}
-
-		// must render with less-equal for Z-Cull to work properly
-		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
-
-		// track F ( F7k ): with the next opaque surfaces of its static vertex block whose indexes touch, as one draw; no
-		// material is compared because this loop sets no per-material state for an opaque surface ( the MVP of its space
-		// and the depth shader only: review O2-S S-7 )
-		vertCacheHandle_t runIndexCache = surf->indexCache;
-		int runNumIndexes = surf->numIndexes;
-		while( surfNum + 1 < numDrawSurfs )
-		{
-			const drawSurf_t* next = drawSurfs[ surfNum + 1 ];
-			const materialCoverage_t nextCoverage = next->material->Coverage();
-			if( nextCoverage == MC_TRANSLUCENT || nextCoverage == MC_PERFORATED || !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
-			{
-				break;
-			}
-			surfNum++;
-		}
-
-		// draw it solid
-		if( runNumIndexes != surf->numIndexes )
-		{
-			drawSurf_t joined = *surf;
-			joined.indexCache = runIndexCache;
-			joined.numIndexes = runNumIndexes;
-			DrawElementsWithCounters( &joined );
-		}
-		else
-		{
-			DrawElementsWithCounters( surf );
-		}
-
-		renderLog.CloseBlock();
+	if( depthOnlyBound )
+	{
+		restoreFBO->Bind();
+		ResetGraphicsStateCache();
+		currentSpace = NULL;
+		GL_State( GLS_DEFAULT | depthFillMask );
 	}
 
 	// draw all perforated surfaces with the general code path
 	if( numPerforatedSurfaces > 0 )
 	{
+		const uint64 savedDepthFillMask = depthFillMask;
+		if( depthOnlyOpaque && msaaActive )
+		{
+			// MSAA color was cleared to (0,0,0,1); mask color/alpha writes so A2C retains attachment 0 without color overwrite
+			depthFillMask = GLS_COLORMASK | GLS_ALPHAMASK;
+		}
 		FillDepthBufferGeneric( perforatedSurfaces, numPerforatedSurfaces );
+		depthFillMask = savedDepthFillMask;
 	}
 
 	renderLog.CloseBlock();
@@ -8124,6 +8197,7 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	// SRS - Save glConfig.timerQueryAvailable state so it can be disabled for RC_DRAW_VIEW_GUI then restored after it is finished
 	const bool timerQueryAvailable = glConfig.timerQueryAvailable;
 	drawView3D = false;
+	swapchainNeedsBlit = false;
 
 	for( ; cmds != NULL; cmds = ( const emptyCommand_t* )cmds->next )
 	{
@@ -8217,6 +8291,22 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 				common->Error( "ExecuteBackEndCommands: bad commandId" );
 				break;
 		}
+	}
+
+	if( r_coalescePostBlits.GetBool() && swapchainNeedsBlit )
+	{
+		OPTICK_GPU_EVENT( "Blit_Rendered2SwapChain" );
+		renderLog.OpenBlock( "Blit_Rendered2SwapChain", colorBlue );
+
+		BlitParameters blitParms;
+		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+		blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
+		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		ResetGraphicsStateCache();
+		swapchainNeedsBlit = false;
+
+		renderLog.CloseBlock();
 	}
 
 	DrawFlickerBox();
@@ -9070,12 +9160,17 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		rect.Expand();		// a pixel each way
 		msaaSubviewRect.Union( rect );
 	}
+	msaaDepthOnlyEligible = false;
 	if( msaaView )
 	{
 		globalFramebuffers.msaaFBO->Bind();
-		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else black
-		float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-		R_DebugClearColor( clear );
+		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
+		float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		const bool debugClear = R_DebugClearColor( clear );
+		if( !r_depthOnlyPrepass.GetBool() && !debugClear )
+		{
+			clear[3] = 0.0f;
+		}
 		GL_Clear( true, true, true, STENCIL_SHADOW_TEST_VALUE, clear[0], clear[1], clear[2], clear[3] );
 		if( msaaSeed )
 		{
@@ -9094,9 +9189,11 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		}
 		ResetGraphicsStateCache();
 		msaaActive = true;
+		msaaDepthOnlyEligible = !msaaSeed && !debugClear;
 	}
 	// ---- END TRACK J ----
 	FillDepthBufferFast( drawSurfs, numDrawSurfs );
+	msaaDepthOnlyEligible = false;
 
 	// ---- TRACK J ( WP-J17 ): a multisampled main view draws its prepass a second time, single-sampled into _currentDepth
 	// ( cleared with the view above ), and its fog sky mask, Hi-Z and G-buffer normals from that depth as every other view
@@ -9670,13 +9767,19 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// tonemapping: convert back from HDR to LDR range
 	//-------------------------------------------------
 
+	const bool inPlaceSubview = _viewDef->isSubview
+								&& _viewDef->subviewSurface != NULL
+								&& _viewDef->subviewSurface->material != NULL
+								&& _viewDef->subviewSurface->material->GetSort() == SS_SUBVIEW;
+	const bool skipInPlaceSubviewOutput = r_coalescePostBlits.GetBool() && inPlaceSubview && !r_subviewOnly.GetBool();
+
 	//puncho
 	if( concurrencyStats )
 	{
 		MarkBackendPass( BP_TONEMAP );
 	}
 	// TRACK J ( WP-J32 ): not in a scaled subview ( above )
-	if( is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && !_viewDef->targetRender && !( scaledView && _viewDef->isSubview ) )
+	if( is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && !_viewDef->targetRender && !skipInPlaceSubviewOutput && !( scaledView && _viewDef->isSubview ) )
 	{
 		OPTICK_GPU_EVENT( "Render_ToneMapPass" );
 
@@ -9762,69 +9865,80 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 			ResetGraphicsStateCache();
+			swapchainNeedsBlit = false;
 		}
 	}
 	else
 	{
-		OPTICK_GPU_EVENT( "Blit_Rendered2SwapChain" );
-		renderLog.OpenBlock( "Blit_Rendered2SwapChain", colorBlue );
-
-		// copy LDR result to DX12 / Vulkan swapchain image
-#if 0
-		if( vrSystem->IsActive() )
+		if( r_coalescePostBlits.GetBool() )
 		{
-			uint32_t swapChainIndex = deviceManager->GetCurrentBackBufferIndex();
-
-			globalFramebuffers.swapFramebuffers[ swapChainIndex ]->Bind();
-
-			int width = globalFramebuffers.swapFramebuffers[ swapChainIndex ]->GetWidth();
-			int height = globalFramebuffers.swapFramebuffers[ swapChainIndex ]->GetHeight();
-
-			// set the window clipping
-			GL_Viewport( 0, 0, width, width );
-			GL_Scissor( 0, 0, width, height );
-
-			renderProgManager.BindShader_TextureVertexColor_sRGB();
-			//renderProgManager.BindShader_Screen();
-
-			currentSpace = NULL;
-			RB_SetMVP( renderMatrix_fullscreen );
-
-			renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, vec4_zero.ToFloatPtr() );
-
-			float texS[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
-			float texT[4] = { 0.0f, 1.0f, 0.0f, 0.0f };
-			renderProgManager.SetRenderParm( RENDERPARM_TEXTUREMATRIX_S, texS );
-			renderProgManager.SetRenderParm( RENDERPARM_TEXTUREMATRIX_T, texT );
-
-			float texGenEnabled[4] = { 0, 0, 0, 0 };
-			renderProgManager.SetRenderParm( RENDERPARM_TEXGEN_0_ENABLED, texGenEnabled );
-			RB_SetVertexColorParms( SVC_IGNORE );
-
-			GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_CULL_TWOSIDED );
-
-			GL_SelectTexture( 0 );
-			globalImages->ldrImage->Bind();
-
-			DrawElementsWithCounters( &unitSquareSurface );
-
-			ResetViewportAndScissorToDefaultCamera( _viewDef );
+			if( !_viewDef->targetRender && !skipInPlaceSubviewOutput && !( scaledView && _viewDef->isSubview ) )
+			{
+				swapchainNeedsBlit = true;
+			}
 		}
 		else
-#endif
-			//if( stereoEye == 1 || stereoEye == 0 )
-			// TRACK J ( WP-J32 ): not in a scaled mirror or portal subview, which left _ldr as it was ( above )
-			if( !( scaledView && _viewDef->isSubview ) )
-			{
-				BlitParameters blitParms;
-				blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-				blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
-				blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
-				commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
-				ResetGraphicsStateCache();
-			}
+		{
+			OPTICK_GPU_EVENT( "Blit_Rendered2SwapChain" );
+			renderLog.OpenBlock( "Blit_Rendered2SwapChain", colorBlue );
 
-		renderLog.CloseBlock();
+			// copy LDR result to DX12 / Vulkan swapchain image
+#if 0
+			if( vrSystem->IsActive() )
+			{
+				uint32_t swapChainIndex = deviceManager->GetCurrentBackBufferIndex();
+
+				globalFramebuffers.swapFramebuffers[ swapChainIndex ]->Bind();
+
+				int width = globalFramebuffers.swapFramebuffers[ swapChainIndex ]->GetWidth();
+				int height = globalFramebuffers.swapFramebuffers[ swapChainIndex ]->GetHeight();
+
+				// set the window clipping
+				GL_Viewport( 0, 0, width, width );
+				GL_Scissor( 0, 0, width, height );
+
+				renderProgManager.BindShader_TextureVertexColor_sRGB();
+				//renderProgManager.BindShader_Screen();
+
+				currentSpace = NULL;
+				RB_SetMVP( renderMatrix_fullscreen );
+
+				renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, vec4_zero.ToFloatPtr() );
+
+				float texS[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+				float texT[4] = { 0.0f, 1.0f, 0.0f, 0.0f };
+				renderProgManager.SetRenderParm( RENDERPARM_TEXTUREMATRIX_S, texS );
+				renderProgManager.SetRenderParm( RENDERPARM_TEXTUREMATRIX_T, texT );
+
+				float texGenEnabled[4] = { 0, 0, 0, 0 };
+				renderProgManager.SetRenderParm( RENDERPARM_TEXGEN_0_ENABLED, texGenEnabled );
+				RB_SetVertexColorParms( SVC_IGNORE );
+
+				GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_CULL_TWOSIDED );
+
+				GL_SelectTexture( 0 );
+				globalImages->ldrImage->Bind();
+
+				DrawElementsWithCounters( &unitSquareSurface );
+
+				ResetViewportAndScissorToDefaultCamera( _viewDef );
+			}
+			else
+#endif
+				//if( stereoEye == 1 || stereoEye == 0 )
+				// TRACK J ( WP-J32 ): not in a scaled mirror or portal subview, which left _ldr as it was ( above )
+				if( !( scaledView && _viewDef->isSubview ) )
+				{
+					BlitParameters blitParms;
+					blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+					blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+					blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
+					commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+					ResetGraphicsStateCache();
+				}
+
+			renderLog.CloseBlock();
+		}
 	}
 
 	renderLog.CloseBlock();
@@ -10153,6 +10267,10 @@ void idRenderBackend::CopyRender( const void* data )
 										   ? globalFramebuffers.accumFBO->GetApiObject()
 										   : globalFramebuffers.ldrFBO->GetApiObject();
 		nvrhi::utils::ClearColorAttachment( commandList, clearFB, 0, nvrhi::Color( 0.f ) );
+		if( cmd->image != globalImages->accumImage )
+		{
+			swapchainNeedsBlit = true;
+		}
 	}
 	ResetGraphicsStateCache();
 
@@ -10192,15 +10310,47 @@ void idRenderBackend::PostProcess( const void* data )
 		blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
 		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 		ResetGraphicsStateCache();
+		swapchainNeedsBlit = false;
 
+		return;
+	}
+
+	postProcessCommand_t* cmd = ( postProcessCommand_t* )data;
+	const bool coalesce = r_coalescePostBlits.GetBool();
+	const bool retroActive = r_renderMode.GetInteger() > 0 && !R_ViewIsScaled( cmd->viewDef );
+	bool needPostProcCopy = !coalesce || ( tr.testImage != NULL );
+	if( !needPostProcCopy )
+	{
+		for( const emptyCommand_t* next = ( const emptyCommand_t* )cmd->next; next != NULL; next = ( const emptyCommand_t* )next->next )
+		{
+			if( next->commandId == RC_COPY_RENDER )
+			{
+				const copyRenderCommand_t* copyCmd = ( const copyRenderCommand_t* )next;
+				if( copyCmd->image == globalImages->currentRenderImage || copyCmd->image == globalImages->originalCurrentRenderImage )
+				{
+					break;
+				}
+			}
+			else if( next->commandId == RC_DRAW_VIEW_GUI || next->commandId == RC_DRAW_VIEW_3D )
+			{
+				const viewDef_t* nv = ( ( const drawSurfsCommand_t* )next )->viewDef;
+				if( nv != NULL && nv->readsCurrentRender )
+				{
+					needPostProcCopy = true;
+					break;
+				}
+			}
+		}
+	}
+
+	if( coalesce && !retroActive && !needPostProcCopy )
+	{
 		return;
 	}
 
 	renderLog.OpenMainBlock( MRB_POSTPROCESS );
 	renderLog.OpenBlock( "Render_PostProcessing", colorBlue );
 
-	// resolve the scaled rendering to a temporary texture
-	postProcessCommand_t* cmd = ( postProcessCommand_t* )data;
 	// TRACK J ( WP-J32 ): after a scaled view's shrink its picture is in its place in the window
 	const idScreenRect& viewport = R_ViewWindowRect( cmd->viewDef );
 
@@ -10400,26 +10550,37 @@ void idRenderBackend::PostProcess( const void* data )
 
 		// Draw
 		DrawElementsWithCounters( &unitSquareSurface );
+		if( coalesce )
+		{
+			swapchainNeedsBlit = true;
+		}
 	}
 
 	GL_SelectTexture( 0 );
 	renderProgManager.Unbind();
 
+	if( !coalesce || needPostProcCopy )
 	{
 		OPTICK_GPU_EVENT( "Blit_FilmicPostFX" );
 
-		// copy LDR result to DX12 / Vulkan swapchain image
 		BlitParameters blitParms;
-		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
-		blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
-		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		if( !coalesce )
+		{
+			// copy LDR result to DX12 / Vulkan swapchain image
+			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+			blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+			blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
+			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		}
 
-		// copy LDR result to postProcFBO which is HDR but also used by postFX
-		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-		blitParms.targetFramebuffer = globalFramebuffers.postProcFBO->GetApiObject();
-		blitParms.targetViewport = nvrhi::Viewport( viewport.x1, viewport.x2, viewport.y1, viewport.y2, viewport.zmin, viewport.zmax );
-		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		if( needPostProcCopy )
+		{
+			// copy LDR result to postProcFBO which is HDR but also used by postFX
+			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+			blitParms.targetFramebuffer = globalFramebuffers.postProcFBO->GetApiObject();
+			blitParms.targetViewport = nvrhi::Viewport( viewport.x1, viewport.x2, viewport.y1, viewport.y2, viewport.zmin, viewport.zmax );
+			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		}
 		ResetGraphicsStateCache();
 	}
 
@@ -10433,6 +10594,12 @@ void idRenderBackend::PostProcess( const void* data )
 void idRenderBackend::CRTPostProcess()
 {
 #define CRT_QUARTER_RES 0
+
+	const bool coalesce = r_coalescePostBlits.GetBool();
+	if( coalesce && r_useCRTPostFX.GetInteger() <= 0 )
+	{
+		return;
+	}
 
 	nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
 	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
@@ -10555,11 +10722,16 @@ void idRenderBackend::CRTPostProcess()
 
 		// Draw
 		DrawElementsWithCounters( &unitSquareSurface );
+		if( coalesce )
+		{
+			swapchainNeedsBlit = true;
+		}
 	}
 
 	//GL_SelectTexture( 0 );
 	//renderProgManager.Unbind();
 
+	if( !coalesce )
 	{
 		OPTICK_GPU_EVENT( "Blit_CRTPostFX" );
 
