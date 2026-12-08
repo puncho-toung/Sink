@@ -234,6 +234,8 @@ void idRenderLog::OpenMainBlock( renderLogMainBlock_t block )
 		if( !timerUsed[ timerIndex ] )
 		{
 			commandList->beginTimerQuery( timerQueries[ timerIndex ] );
+			//puncho - a timer query ends the active render pass on Vulkan, so the cached graphics state is gone
+			backEnd.ResetGraphicsStateCache();
 		}
 	}
 }
@@ -279,6 +281,8 @@ void idRenderLog::CloseMainBlock( int _block )
 		{
 			commandList->endTimerQuery( timerQueries[ timerIndex ] );
 			timerUsed[ timerIndex ] = true;
+			//puncho - a timer query ends the active render pass on Vulkan, so the cached graphics state is gone
+			backEnd.ResetGraphicsStateCache();
 		}
 	}
 

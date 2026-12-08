@@ -1758,6 +1758,7 @@ public:
 	bool									CommitConstantBuffer( nvrhi::ICommandList* commandList, bool bindingLayoutTypeChanged );
 
 	void									CommitPushConstants( nvrhi::ICommandList* commandList, int bindingLayoutType );
+	bool									PushConstantsDirty( int bindingLayoutType ) const;
 	void									CheckFrameCommits();	// F3: once a frame, by the backend ( GL_EndFrame )
 
 	ID_INLINE nvrhi::IBuffer*				ConstantBuffer()

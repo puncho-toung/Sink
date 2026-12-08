@@ -33,7 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "PipelineCache.h"
 
 //puncho - held off until the alternating-key frame-time gate has passed.
-idCVar r_usePipelineMemo( "r_usePipelineMemo", "0", CVAR_RENDERER | CVAR_BOOL, "reuse the last pipeline lookup when state caching is enabled" );
+idCVar r_usePipelineMemo( "r_usePipelineMemo", "1", CVAR_RENDERER | CVAR_BOOL, "reuse the last pipeline lookup when state caching is enabled" );
 
 
 PipelineCache::PipelineCache()
@@ -51,6 +51,10 @@ void PipelineCache::Init( nvrhi::DeviceHandle deviceHandle )
 
 void PipelineCache::Shutdown()
 {
+	//puncho - invalidate before the pipelines that own the memo's pointer are released.
+	memoValid = false;
+	memoPipeline = nullptr;
+
 	// SRS - Remove reference to nvrhi::IDevice, otherwise won't clean up properly on shutdown
 	device = nullptr;
 }

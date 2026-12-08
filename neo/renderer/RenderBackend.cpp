@@ -2508,10 +2508,17 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 			for( int i = 0; i < 6; i++ )
 			{
-				shadowOffsets[ i ].x = vLight->imageAtlasOffset[ i ].x * ( 1.0f / r_shadowMapAtlasSize.GetInteger() );
-				shadowOffsets[ i ].y = vLight->imageAtlasOffset[ i ].y * ( 1.0f / r_shadowMapAtlasSize.GetInteger() );
-				shadowOffsets[ i ].z = 0.0f;
-				shadowOffsets[ i ].w = 0.0f;
+				if( vLight->imageAtlasOffset[ i ].x == -1 || vLight->imageAtlasOffset[ i ].y == -1 )
+				{
+					shadowOffsets[ i ].Set( 0.0f, 0.0f, 0.0f, 0.0f );
+				}
+				else
+				{
+					shadowOffsets[ i ].x = vLight->imageAtlasOffset[ i ].x * ( 1.0f / r_shadowMapAtlasSize.GetInteger() );
+					shadowOffsets[ i ].y = vLight->imageAtlasOffset[ i ].y * ( 1.0f / r_shadowMapAtlasSize.GetInteger() );
+					shadowOffsets[ i ].z = 0.0f;
+					shadowOffsets[ i ].w = 0.0f;
+				}
 			}
 
 			SetVertexParms( RENDERPARM_SHADOW_ATLAS_OFFSET_0, &shadowOffsets[0][0], 6 );
@@ -2768,8 +2775,20 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 					}
 					else if( vLight->pointLight )
 					{
+						static const float alwaysLitShadowMVP[16] =
+						{
+							0.0f, 0.0f, 0.0f,  0.0f,
+							0.0f, 0.0f, 0.0f,  0.0f,
+							0.0f, 0.0f, 0.0f, -1.0f,
+							0.0f, 0.0f, 0.0f,  1.0f
+						};
 						for( int i = 0; i < 6; i++ )
 						{
+							if( r_useShadowAtlas.GetBool() && ( vLight->imageAtlasOffset[ i ].x == -1 || vLight->imageAtlasOffset[ i ].y == -1 ) )
+							{
+								SetVertexParms( ( renderParm_t )( RENDERPARM_SHADOW_MATRIX_0_X + i * 4 ), alwaysLitShadowMVP, 4 );
+								continue;
+							}
 							idRenderMatrix modelToShadowMatrix;
 							idRenderMatrix::Multiply( vLight->shadowV[i], modelMatrix, modelToShadowMatrix );
 
@@ -3010,6 +3029,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	if( fillGbuffer )
 	{
 		commandList->clearTextureFloat( globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+		ResetGraphicsStateCache();
 	}
 
 	// RB: TODO remove this
@@ -4185,9 +4205,6 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 			if( vLight->parallel )
 			{
 				// cascaded sun light shadowmap
-				idRenderMatrix MVP;
-				idRenderMatrix::Multiply( renderMatrix_clipSpaceToWindowSpace, clipMVP, MVP );
-
 				RB_SetMVP( clipMVP );
 			}
 			else if( side < 0 )
@@ -4355,16 +4372,7 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 	renderLog.OpenBlock( "Render_ShadowMaps", colorBrown );
 
 	renderProgManager.BindShader_Depth();
-
-	GL_SelectTexture( 0 );
-	globalImages->blackImage->Bind();
-
-	uint64 glState = 0;
-
-	// the actual stencil func will be set in the draw code, but we need to make sure it isn't
-	// disabled here, and that the value will get reset for the interactions without looking
-	// like a no-change-required
-	GL_State( glState | GLS_POLYGON_OFFSET );
+	bool lastSkinned = false;
 
 	const float polygonFactor = r_shadowMapPolygonFactor.GetFloat();
 	float polygonOffset = r_dxShadowMapPolygonOffset.GetFloat();
@@ -4373,23 +4381,24 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 		polygonOffset = r_vkShadowMapPolygonOffset.GetFloat();
 	}
 
+	uint64 cullBits = GLS_CULL_TWOSIDED;
 	switch( r_shadowMapOccluderFacing.GetInteger() )
 	{
 		case 0:
-			GL_State( ( glStateBits & ~( GLS_CULL_MASK ) ) | GLS_CULL_FRONTSIDED );
+			cullBits = GLS_CULL_FRONTSIDED;
 			GL_PolygonOffset( polygonFactor, polygonOffset );
 			break;
 
 		case 1:
-			GL_State( ( glStateBits & ~( GLS_CULL_MASK ) ) | GLS_CULL_BACKSIDED );
+			cullBits = GLS_CULL_BACKSIDED;
 			GL_PolygonOffset( -polygonFactor, -polygonOffset );
 			break;
 
 		default:
-			GL_State( ( glStateBits & ~( GLS_CULL_MASK ) ) | GLS_CULL_TWOSIDED );
 			GL_PolygonOffset( polygonFactor, polygonOffset );
 			break;
 	}
+	GL_State( GLS_POLYGON_OFFSET | cullBits );
 
 	idRenderMatrix lightProjectionRenderMatrix;
 	idRenderMatrix lightViewRenderMatrix;
@@ -4437,6 +4446,7 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 		if( att.texture )
 		{
 			commandList->clearDepthStencilTexture( att.texture, nvrhi::TextureSubresourceSet().setArraySlices( slice, 1 ), true, 1.f, false, 0x80 );
+			ResetGraphicsStateCache();
 		}
 	}
 
@@ -4445,20 +4455,9 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 	// process the chain of shadows with the current rendering state
 	currentSpace = NULL;
 
-	int numDrawSurfs = 0;
-	for( const drawSurf_t* drawSurf = drawSurfs; drawSurf != NULL; drawSurf = drawSurf->nextOnLight )
-	{
-		numDrawSurfs++;
-	}
-
-	//puncho - stack (2R R4.3): one pointer for every caster of this light, from the back end's own list. It was taken
-	// from the main thread's stack, and a light's chain of casters has no limit. The list grows by doubling
-	if( numDrawSurfs > perforatedScratch.Num() )
-	{
-		perforatedScratch.SetNum( idMath::CeilPowerOfTwo( Max( numDrawSurfs, 1024 ) ) );
-	}
-	const drawSurf_t** perforatedSurfaces = perforatedScratch.Ptr();
+	//puncho - stack (2R R4.3): single-pass dynamic growth into perforatedScratch without pre-counting
 	int numPerforatedSurfaces = 0;
+	const bool logSurfs = r_logLevel.GetInteger() > 0;
 
 	int casterIndex = -1;
 	for( const drawSurf_t* drawSurf = drawSurfs; drawSurf != NULL; drawSurf = drawSurf->nextOnLight )
@@ -4499,8 +4498,11 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 		if( shader->Coverage() == MC_PERFORATED )
 		{
 			// save for later drawing
-			perforatedSurfaces[ numPerforatedSurfaces ] = drawSurf;
-			numPerforatedSurfaces++;
+			if( numPerforatedSurfaces >= perforatedScratch.Num() )
+			{
+				perforatedScratch.SetNum( Max( perforatedScratch.Num() * 2, 1024 ) );
+			}
+			perforatedScratch[ numPerforatedSurfaces++ ] = drawSurf;
 			continue;
 		}
 
@@ -4520,9 +4522,6 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 			if( vLight->parallel )
 			{
 				// cascaded sun light shadowmap
-				idRenderMatrix MVP;
-				idRenderMatrix::Multiply( renderMatrix_clipSpaceToWindowSpace, clipMVP, MVP );
-
 				RB_SetMVP( clipMVP );
 			}
 			else if( side < 0 )
@@ -4542,15 +4541,23 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 			currentSpace = drawSurf->space;
 		}
 
-		renderLog.OpenBlock( shader->GetName(), colorMdGrey );
-
-		if( drawSurf->jointCache )
+		if( logSurfs )
 		{
-			renderProgManager.BindShader_DepthSkinned();
+			renderLog.OpenBlock( shader->GetName(), colorMdGrey );
 		}
-		else
+
+		const bool skinned = ( drawSurf->jointCache != 0 );
+		if( skinned != lastSkinned )
 		{
-			renderProgManager.BindShader_Depth();
+			if( skinned )
+			{
+				renderProgManager.BindShader_DepthSkinned();
+			}
+			else
+			{
+				renderProgManager.BindShader_Depth();
+			}
+			lastSkinned = skinned;
 		}
 
 		// must render with less-equal for Z-Cull to work properly
@@ -4589,13 +4596,16 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 			DrawElementsWithCounters( runFirst , true );
 		}
 
-		renderLog.CloseBlock();
+		if( logSurfs )
+		{
+			renderLog.CloseBlock();
+		}
 	}
 
 	// draw all perforated surfaces with the general code path
 	if( numPerforatedSurfaces > 0 )
 	{
-		ShadowMapPassPerforated( perforatedSurfaces, numPerforatedSurfaces, vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
+		ShadowMapPassPerforated( perforatedScratch.Ptr(), numPerforatedSurfaces, vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
 	}
 
 	renderLog.CloseBlock();
@@ -4617,6 +4627,105 @@ public:
 	}
 	const idList<idVec2i>* inputSizes;
 };
+
+static ID_INLINE int R_CountActiveBits6( const byte mask )
+{
+	int c = 0;
+	for( int s = 0; s < 6; s++ )
+	{
+		c += ( mask >> s ) & 1;
+	}
+	return c;
+}
+
+// S2: returns bitmask of active cube faces whose conservative camera-space pyramid intersects the 5-plane
+// camera frustum (Left, Right, Bottom, Top, + camera eye plane with >= -pad tolerance).
+static byte R_ShadowComputeAllocatedSides( const viewLight_t* vLight, const idPlane planes[5],
+										  const float faceTan, const float pad, const byte activeMask )
+{
+	if( activeMask == 0 )
+	{
+		return 0;
+	}
+	idBounds lightRelBounds;
+	idRenderMatrix::ProjectedBounds( lightRelBounds, vLight->inverseBaseLightProject, bounds_zeroOneCube, false );
+	const idBounds expandedBounds = lightRelBounds.Expand( pad );
+	const idVec3& lightOrg = vLight->globalLightOrigin;
+
+	byte allocMask = 0;
+	for( int s = 0; s < 6; s++ )
+	{
+		const byte bit = ( byte )( 1u << s );
+		if( ( activeMask & bit ) == 0 )
+		{
+			continue;
+		}
+		const int axis = s >> 1;
+		const bool neg = ( s & 1 ) != 0;
+		const int u = ( axis + 1 ) % 3;
+		const int v = ( axis + 2 ) % 3;
+		const float r_s = neg ? ( lightOrg[axis] - lightRelBounds[0][axis] ) : ( lightRelBounds[1][axis] - lightOrg[axis] );
+		const float d = Max( r_s, 0.0f ) + pad;
+		const float spread = d * faceTan;
+
+		idVec3 verts[5];
+		verts[0] = lightOrg;
+		for( int k = 1; k <= 4; k++ )
+		{
+			verts[k] = lightOrg;
+			verts[k][axis] += neg ? -d : d;
+			verts[k][u] += ( ( k & 1 ) != 0 ) ? spread : -spread;
+			verts[k][v] += ( ( k & 2 ) != 0 ) ? spread : -spread;
+		}
+
+		bool culled = false;
+		for( int p = 0; p < 5; p++ )
+		{
+			if( planes[p].Distance( verts[0] ) < -pad
+				&& planes[p].Distance( verts[1] ) < -pad
+				&& planes[p].Distance( verts[2] ) < -pad
+				&& planes[p].Distance( verts[3] ) < -pad
+				&& planes[p].Distance( verts[4] ) < -pad )
+			{
+				culled = true;
+				break;
+			}
+		}
+		if( culled )
+		{
+			continue;
+		}
+
+		idBounds faceBox;
+		faceBox.Clear();
+		for( int k = 0; k < 5; k++ )
+		{
+			faceBox.AddPoint( verts[k] );
+		}
+		faceBox.IntersectSelf( expandedBounds );
+		if( faceBox[0].x > faceBox[1].x || faceBox[0].y > faceBox[1].y || faceBox[0].z > faceBox[1].z )
+		{
+			continue;
+		}
+		for( int p = 0; p < 5; p++ )
+		{
+			const idVec3 pMax(
+				( planes[p][0] >= 0.0f ) ? faceBox[1][0] : faceBox[0][0],
+				( planes[p][1] >= 0.0f ) ? faceBox[1][1] : faceBox[0][1],
+				( planes[p][2] >= 0.0f ) ? faceBox[1][2] : faceBox[0][2] );
+			if( planes[p].Distance( pMax ) < -pad )
+			{
+				culled = true;
+				break;
+			}
+		}
+		if( !culled )
+		{
+			allocMask |= bit;
+		}
+	}
+	return allocMask;
+}
 
 void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 {
@@ -4687,6 +4796,32 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	if( attDepth.texture )
 	{
 		commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
+		ResetGraphicsStateCache();
+	}
+
+	// S2: 5-plane camera-space frustum for uncached omni cube-face culling
+	const bool s2CullEnabled = r_shadowFaceFrustumCull.GetBool();
+	idPlane s2Planes[5];
+	float s2FaceTan = 1.0f;
+	const float s2Pad = 4.0f;
+	if( s2CullEnabled )
+	{
+		idPlane relFrustum[6];
+		idRenderMatrix::GetFrustumPlanes( relFrustum, viewDef->worldSpace.unjitteredMVP, false, true );
+		for( int p = 0; p < 4; p++ )
+		{
+			s2Planes[p] = relFrustum[p];
+		}
+		const idVec3 relViewOrg(
+			( float )( ( double )viewDef->renderView.vieworg.x - viewDef->renderOrigin.x ),
+			( float )( ( double )viewDef->renderView.vieworg.y - viewDef->renderOrigin.y ),
+			( float )( ( double )viewDef->renderView.vieworg.z - viewDef->renderOrigin.z ) );
+		idVec3 viewFwd = viewDef->renderView.viewaxis[0];
+		viewFwd.Normalize();
+		s2Planes[4].SetNormal( viewFwd );
+		s2Planes[4].FitThroughPoint( relViewOrg );
+		const float fov = snapshot ? skipSet.shadowMapFrustumFOV : r_shadowMapFrustumFOV.GetFloat();
+		s2FaceTan = Max( 1.0f, idMath::Tan( DEG2RAD( Min( fov, 170.0f ) * 0.5f ) ) ) * 1.05f;
 	}
 
 	//
@@ -4697,7 +4832,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	idList<idVec2i>	inputSizes;
 	//idStrList		inputNames;
 
-	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 	{
 		if( vLight->lightShader->IsFogLight() )
 		{
@@ -4746,10 +4881,26 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			sideStop = 0;
 		}
 
+		vLight->shadowAllocatedSides = 0x3F;
+		const bool s2Eligible = s2CullEnabled && !vLight->parallel && vLight->pointLight && singleSide == -1
+			&& vLight->shadowOp == 0 && !vLight->shadowFullGather;
+		if( s2Eligible )
+		{
+			const byte activeMask = ( snapshot && vLight->shadowCasterBits != NULL && vLight->localShadows == NULL )
+				? vLight->shadowActiveSides
+				: ( ( vLight->globalShadows != NULL || vLight->localShadows != NULL ) ? 0x3F : 0x00 );
+			vLight->shadowAllocatedSides = R_ShadowComputeAllocatedSides( vLight, s2Planes, s2FaceTan, s2Pad, activeMask );
+		}
+
 		const idMaterial* lightShader = vLight->lightShader;
 
 		for( ; side < sideStop ; side++ )
 		{
+			if( s2Eligible && ( vLight->shadowAllocatedSides & ( 1u << side ) ) == 0 )
+			{
+				continue;
+			}
+
 			idVec2i size( shadowMapResolutions[ vLight->shadowLOD ], shadowMapResolutions[ vLight->shadowLOD ] );
 			inputSizes.Append( size );
 
@@ -4893,7 +5044,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			{
 				continue;
 			}
-			const int numSides = vLight->parallel ? numCascades : ( ( vLight->pointLight && singleSide == -1 ) ? 6 : 1 );
+			const int numSides = vLight->parallel ? numCascades : ( ( vLight->pointLight && singleSide == -1 ) ? R_CountActiveBits6( vLight->shadowAllocatedSides ) : 1 );
 			if( vLight->shadowOp == 0 )
 			{
 				tileIndex += numSides;		// drawn without the cache
@@ -5043,6 +5194,18 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		//vLight->imageSize.x = shadowMapResolutions[ vLight->shadowLOD ];
 		//vLight->imageSize.y = shadowMapResolutions[ vLight->shadowLOD ];
 
+		if( !vLight->parallel && vLight->pointLight && singleSide == -1 && ( vLight->shadowAllocatedSides & 0x3F ) == 0 )
+		{
+			vLight->imageSize.x = -1;
+			vLight->imageSize.y = -1;
+			for( int s = 0; s < 6; s++ )
+			{
+				vLight->imageAtlasOffset[ s ].Set( -1, -1 );
+			}
+			renderLog.CloseBlock();
+			continue;
+		}
+
 		vLight->imageSize.x = outputSizes[ shadowIndex ];
 		vLight->imageSize.y = outputSizes[ shadowIndex ];
 
@@ -5051,6 +5214,11 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		for( ; side < sideStop ; side++ )
 		{
 			int slice = Max( 0, side );
+			if( !vLight->parallel && vLight->pointLight && singleSide == -1 && ( vLight->shadowAllocatedSides & ( 1u << slice ) ) == 0 )
+			{
+				vLight->imageAtlasOffset[ slice ].Set( -1, -1 );
+				continue;
+			}
 
 			vLight->imageAtlasOffset[ slice ].x = outputPositions[ shadowIndex ].x;
 			vLight->imageAtlasOffset[ slice ].y = outputPositions[ shadowIndex ].y;
@@ -6995,6 +7163,7 @@ void idRenderBackend::DrawMotionVectors()
 	globalFramebuffers.taaMotionVectorsFBO->Bind();
 
 	commandList->clearTextureFloat( globalImages->taaMotionVectorsImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.f ) );
+	ResetGraphicsStateCache();
 
 	// in stereo rendering, each eye needs to get a separate previous frame mvp
 	int mvpIndex = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
@@ -8432,6 +8601,7 @@ static bool R_HDRShotCopy( nvrhi::ICommandList* commandList, const viewDef_t* vi
 		}
 	}
 	commandList->copyTexture( hdrShotTexture, nvrhi::TextureSlice().setSize( shotW, shotH, 1 ), src, nvrhi::TextureSlice().setOrigin( shotX, shotY, 0 ).setSize( shotW, shotH, 1 ) );
+	backEnd.ResetGraphicsStateCache();
 	hdrShotCopied = true;
 	hdrShotWanted = false;		// one copy a request: an error that leaves the command before its release cannot start a copy every frame
 	return true;
@@ -9538,6 +9708,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// current block, so an unnamed close after it would close the bloom's block a second time and leave
 		// this timer open. The tonemap block's time therefore INCLUDES the chain; the chain alone is MRB_BLOOM ----
 		renderLog.CloseMainBlock( MRB_TONE_MAP_PASS );
+		ResetGraphicsStateCache();
 		// ---- END TRACK G ----
 	}
 	// ---- TRACK K ( WP-K4 ): r_ssrDebug's picture over the view's place in the window ----
@@ -9590,6 +9761,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
 			blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+			ResetGraphicsStateCache();
 		}
 	}
 	else
@@ -9649,6 +9821,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 				blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
 				blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
 				commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+				ResetGraphicsStateCache();
 			}
 
 		renderLog.CloseBlock();
@@ -10018,6 +10191,7 @@ void idRenderBackend::PostProcess( const void* data )
 		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
 		blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
 		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		ResetGraphicsStateCache();
 
 		return;
 	}
@@ -10062,6 +10236,7 @@ void idRenderBackend::PostProcess( const void* data )
 
 		blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetWidth(), renderSystem->GetHeight() );
 		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		ResetGraphicsStateCache();
 
 		globalFramebuffers.smaaBlendFBO->Bind();
 
@@ -10245,6 +10420,7 @@ void idRenderBackend::PostProcess( const void* data )
 		blitParms.targetFramebuffer = globalFramebuffers.postProcFBO->GetApiObject();
 		blitParms.targetViewport = nvrhi::Viewport( viewport.x1, viewport.x2, viewport.y1, viewport.y2, viewport.zmin, viewport.zmax );
 		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		ResetGraphicsStateCache();
 	}
 
 	GL_SelectTexture( 0 );
@@ -10303,6 +10479,7 @@ void idRenderBackend::CRTPostProcess()
 
 			blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetWidth(), renderSystem->GetHeight() );
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+			ResetGraphicsStateCache();
 
 			GL_SelectTexture( 0 );
 			globalImages->smaaBlendImage->Bind();
@@ -10392,6 +10569,7 @@ void idRenderBackend::CRTPostProcess()
 		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
 		blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
 		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		ResetGraphicsStateCache();
 	}
 
 	GL_SelectTexture( 0 );

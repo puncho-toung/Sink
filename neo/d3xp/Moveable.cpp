@@ -988,6 +988,7 @@ void idExplodingBarrel::Restore( idRestoreGame* savefile )
 			light.shaderParms[ SHADERPARM_GREEN ] = 1.3f;
 			light.shaderParms[ SHADERPARM_BLUE ] = 0.4f;
 		}
+		light.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 		lightDefHandle = gameRenderWorld->AddLightDef( &light );
 	}
 	if( particleModelDefHandle != -1 )
@@ -1223,6 +1224,7 @@ void idExplodingBarrel::AddLight( const char* name, bool burn )
 		light.shaderParms[ SHADERPARM_GREEN ] = 1.3f;
 		light.shaderParms[ SHADERPARM_BLUE ] = 0.4f;
 	}
+	light.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 	lightDefHandle = gameRenderWorld->AddLightDef( &light );
 	lightTime = gameLocal.serverTime;
 	BecomeActive( TH_THINK );

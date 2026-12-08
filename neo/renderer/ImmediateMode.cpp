@@ -202,6 +202,10 @@ void fhImmediateMode::End()
 	args.vertexCount = drawVertsUsed;
 	commandList->drawIndexed( args );
 
+	//puncho - the graphics state was set directly, bypassing the backend's cache, so the next
+	// backend draw must not assume its cached pipeline, buffers or binding sets are still bound
+	backEnd.ResetGraphicsStateCache();
+
 	// RB: added stats
 	backEnd.pc.c_drawElements++;
 	backEnd.pc.c_drawIndexes += drawVertsUsed;

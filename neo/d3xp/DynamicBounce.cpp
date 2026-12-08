@@ -561,7 +561,7 @@ void idDynamicBounceSystem::PushSlotLight( bounceSlot_t& slot )
 	rl.noGlow = true;
 	rl.lampRadius = slot.lampRadius;
 	rl.shadowSoftness = slot.castsShadow ? 3.5f : 0.0f;
-	rl.dynamicShadowFlags = RL_DYNSHADOW_LOD256 | RL_DYNSHADOW_FAST_PCF;
+	rl.dynamicShadowFlags = RL_DYNSHADOW_LOD256 | RL_DYNSHADOW_FAST_PCF | RL_DYNSHADOW_TRANSIENT;
 
 	rl.lightRadius.Set( slot.range, slot.range, slot.range );
 	rl.target.Set( slot.range, 0.0f, 0.0f );

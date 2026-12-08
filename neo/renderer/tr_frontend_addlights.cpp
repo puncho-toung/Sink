@@ -544,6 +544,7 @@ static void R_AddSingleLight( viewLight_t* vLight )
 	vLight->isPrimarySun = light->isPrimarySun;	// X0 ( D73 ): the world picked its sun; the view light copies the flag
 	vLight->recordNumber = -1;					// X0: no record until F1 numbers the lights (the allocation is cleared, so the other X0 fields are already zero)
 	vLight->lightCenter = light->parms.lightCenter;
+	vLight->shadowAllocatedSides = 0x3F;		// S2: all cube faces enabled until ShadowAtlasPass culls empty/outside ones (keep shadowActiveSides 0)
 	// RB end
 
 	//puncho start - an emitter's part of the view light, for an emitter only: every other light keeps the
@@ -1501,20 +1502,10 @@ void R_OptimizeViewLightsList()
 			{
 				surfRect.Union( surf->scissorRect );
 			}
-			for( surf = vLight->localShadows; surf != NULL; surf = surf->nextOnLight )
-			{
-				surf->scissorRect.Intersect( surfRect );
-			}
-
 			for( surf = vLight->localInteractions; surf != NULL; surf = surf->nextOnLight )
 			{
 				surfRect.Union( surf->scissorRect );
 			}
-			for( surf = vLight->globalShadows; surf != NULL; surf = surf->nextOnLight )
-			{
-				surf->scissorRect.Intersect( surfRect );
-			}
-
 			for( surf = vLight->translucentInteractions; surf != NULL; surf = surf->nextOnLight )
 			{
 				surfRect.Union( surf->scissorRect );

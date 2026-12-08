@@ -126,6 +126,12 @@ float FroxelShadowShare( recordLight_t L, FROXEL_SAMPLE s, float4 P, float3 toLi
 		const float lit = ( froxel.shadowParms.w > 0.0 ) ? t_ShadowAtlas.SampleCmpLevelZero( s_ShadowCompare, coord.xy, coord.z ) : 1.0;
 		return keyed ? lit : lit * ( 1.0 - fade );
 	}
+	// S2: an intentionally culled face of an uncached omni light ( -3.0 when the light has other placed faces,
+	// -0.5 when all faces were culled ) reads as unshadowed rather than an unplaced/unknown tile.
+	if( R.atlasRect.z < -2.5 || ( R.atlasRect.z < 0.0 && R.atlasRect.z > -0.75 ) )
+	{
+		return keyed ? 1.0 : 1.0 - fade;
+	}
 	return keyed ? 1.0 : 0.0;
 }
 

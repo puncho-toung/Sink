@@ -682,6 +682,10 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 
 		renderProgManager.CommitPushConstants( commandList, bindingLayoutType );
 	}
+	else if( renderProgManager.PushConstantsDirty( bindingLayoutType ) )
+	{
+		renderProgManager.CommitPushConstants( commandList, bindingLayoutType );
+	}
 
 	// ---- TRACK F ( F3 ): the forward layouts' per-draw lane ----
 	// rpSurfLights is a push-constant range of its own, so a listing surface's lane takes no version of the render
@@ -3039,6 +3043,9 @@ void idRenderBackend::GL_StartFrame()
 	{
 		froxelVolume = froxelDummyVolume;
 	}
+
+	// S6: start each frame's command list with clean cached graphics state
+	ResetGraphicsStateCache();
 }
 
 /*
@@ -3274,6 +3281,12 @@ void idRenderBackend::GL_Clear( bool color, bool depth, bool stencil, byte stenc
 			commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, depth, 1.0f, stencil, stencilValue );
 #endif
 		}
+	}
+
+	// S6: clear calls end the active Vulkan render pass
+	if( color || depth || stencil )
+	{
+		ResetGraphicsStateCache();
 	}
 }
 
@@ -3828,6 +3841,7 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 	{
 		// TODO(Stephen): Fix me.
 		image->ActuallyLoadImage( true, commandList );
+		ResetGraphicsStateCache();
 	}
 
 	// ---- TRACK J ( WP-J32 ): in a scaled view, after either copy of the screen, _currentRender is the render-size copy

@@ -205,7 +205,9 @@ and the volumetrics come with positions relative to the view's renderOrigin, whi
 take ): parallel and point maps clipSpaceToWindowSpace x shadowP x shadowV, a spot map shadowP x shadowV. Every
 row of a light without a placed shadow map, and every row while the atlas is off or shadows are skipped, has
 atlasRect.z = -1. A face or cascade that was not drawn, of a light whose maps are placed, has -2: the forward loop
-keeps the shadow-map body for that light and looks nothing up there. Everything is uploaded here, before the first
+keeps the shadow-map body for that light and looks nothing up there. An S2-culled face of an uncached omni light
+has -3 when the light still has placed maps and -0.5 when no map of the light is placed: the forward loop matches
+legacy shading ( shadow body vs plain ), while fog treats both as unshadowed instead of unknown. Everything is uploaded here, before the first
 pass that reads it ( the fog inject, then the forward pass ).
 ====================
 */
@@ -257,38 +259,42 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 		for( int s = 0; s < count; s++ )
 		{
 			shadowRow_t& row = lightListRows[first + s];
-			idRenderMatrix shadowClip;
-			idRenderMatrix::Multiply( vLight->shadowP[s], vLight->shadowV[s], shadowClip );
-			if( vLight->pointLight || vLight->parallel )
-			{
-				idRenderMatrix shadowWindow;
-				idRenderMatrix::Multiply( renderMatrix_clipSpaceToWindowSpace, shadowClip, shadowWindow );
-				memcpy( row.worldToShadow, shadowWindow[0], sizeof( row.worldToShadow ) );
-			}
-			else
-			{
-				memcpy( row.worldToShadow, shadowClip[0], sizeof( row.worldToShadow ) );	// a spot map's P carries the window-space step already
-			}
-			// TRACK J ( WP-J10 ): a softened point or spot light's receivers are tested nearer ( R_SoftShadowDepthShift, RenderCommon.h:
-			// a constant number of map texels at every distance ), as its legacy matrices are; the froxel fog reads the same rows. The
-			// sun's bias grows in rpShadowBias.x instead; a light without halvings keeps its row, bit for bit
-			if( !vLight->parallel )
-			{
-				R_SoftShadowDepthShift( row.worldToShadow[2].ToFloatPtr(), row.worldToShadow[3].ToFloatPtr(), vLight->shadowSoftHalvings );
-			}
 			const float w = R_ShadowRowW( viewDef, vLight, s, count );
 			const bool drawn = vLight->parallel ? ( s < atlasCascades ) : ( !vLight->pointLight || atlasSingleSide == -1 || s == atlasSingleSide );
 			const bool placed = atlas && drawn && vLight->ImageAtlasPlaced() && vLight->imageAtlasOffset[s].x != -1 && vLight->imageAtlasOffset[s].y != -1;
 			if( placed )
 			{
+				idRenderMatrix shadowClip;
+				idRenderMatrix::Multiply( vLight->shadowP[s], vLight->shadowV[s], shadowClip );
+				if( vLight->pointLight || vLight->parallel )
+				{
+					idRenderMatrix shadowWindow;
+					idRenderMatrix::Multiply( renderMatrix_clipSpaceToWindowSpace, shadowClip, shadowWindow );
+					memcpy( row.worldToShadow, shadowWindow[0], sizeof( row.worldToShadow ) );
+				}
+				else
+				{
+					memcpy( row.worldToShadow, shadowClip[0], sizeof( row.worldToShadow ) );	// a spot map's P carries the window-space step already
+				}
+				// TRACK J ( WP-J10 ): a softened point or spot light's receivers are tested nearer ( R_SoftShadowDepthShift, RenderCommon.h:
+				// a constant number of map texels at every distance ), as its legacy matrices are; the froxel fog reads the same rows. The
+				// sun's bias grows in rpShadowBias.x instead; a light without halvings keeps its row, bit for bit
+				if( !vLight->parallel )
+				{
+					R_SoftShadowDepthShift( row.worldToShadow[2].ToFloatPtr(), row.worldToShadow[3].ToFloatPtr(), vLight->shadowSoftHalvings );
+				}
 				row.atlasRect.Set( vLight->imageAtlasOffset[s].x * invAtlasSize, vLight->imageAtlasOffset[s].y * invAtlasSize, vLight->imageSize.x * invAtlasSize, w );
 			}
 			else
 			{
-				// -2: the light's maps have places and the legacy pass binds its shadow-map program for the whole
-				// light, but this face or cascade was not drawn: the forward loop keeps that program's body there,
-				// unshadowed. -1: the light has no placed map: the plain body
-				row.atlasRect.Set( 0.0f, 0.0f, ( atlas && vLight->ImageAtlasPlaced() ) ? -2.0f : -1.0f, w );
+				// -2: placed light, skipped face/cascade -> shadow-map body, unknown in fog; -1: unplaced light, unknown in fog.
+				// S2: -3 (placed light) and -0.5 (unplaced light) preserve LL_RecordShadowBody parity with legacy while telling fog "unshadowed".
+				const bool s2Culled = atlas && !vLight->parallel && vLight->pointLight && vLight->shadowOp == 0 && atlasSingleSide == -1
+					&& ( ( vLight->shadowAllocatedSides & ( 1u << s ) ) == 0 );
+				const float sentinel = ( atlas && vLight->ImageAtlasPlaced() )
+					? ( s2Culled ? -3.0f : -2.0f )
+					: ( s2Culled ? -0.5f : -1.0f );
+				row.atlasRect.Set( 0.0f, 0.0f, sentinel, w );
 			}
 		}
 	}

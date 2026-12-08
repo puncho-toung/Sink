@@ -295,7 +295,8 @@ enum renderLightDynamicShadowFlags_t
 {
 	RL_DYNSHADOW_NONE		= 0,
 	RL_DYNSHADOW_LOD256		= BIT( 0 ),	// cap shadow map resolution to r_dynamicShadowMaxSize (default 256)
-	RL_DYNSHADOW_FAST_PCF	= BIT( 1 )	// use r_dynamicShadowSamples Vogel PCF taps (default 8)
+	RL_DYNSHADOW_FAST_PCF	= BIT( 1 ),	// use r_dynamicShadowSamples Vogel PCF taps (default 8)
+	RL_DYNSHADOW_TRANSIENT	= BIT( 2 )	// S-SPLIT: transient dynamic light; keep out of shadow cache
 };
 
 typedef struct renderLight_s

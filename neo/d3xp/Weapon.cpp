@@ -612,6 +612,7 @@ void idWeapon::Restore( idRestoreGame* savefile )
 	{
 		guiLight.noShadows = false;
 	}
+	guiLight.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 	if( guiLightHandle >= 0 )
 	{
 		guiLightHandle = gameRenderWorld->AddLightDef( &guiLight );
@@ -624,13 +625,13 @@ void idWeapon::Restore( idRestoreGame* savefile )
 	savefile->ReadRenderLight( worldMuzzleFlash );
 
 	flashBeamFrame.Identity();
+	const bool isFlashlightDef = isPlayerFlashlight || ( weaponDef != NULL && idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0 );
 	if( !muzzleFlash.pointLight && weaponDef != NULL )
 	{
 		const idVec3 flashTarget = weaponDef->dict.GetVector( "flashTarget" );
 		const idVec3 flashUp = weaponDef->dict.GetVector( "flashUp" );
 		const idVec3 flashRight = weaponDef->dict.GetVector( "flashRight" );
 		const float flashRadius = ( float )weaponDef->dict.GetInt( "flashRadius" );
-		const bool isFlashlightDef = isPlayerFlashlight || idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0;
 		Weapon_ConfigureOrRestoreSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, flashBeamFrame );
 		idMat3 worldFrame;
 		Weapon_ConfigureOrRestoreSpotEmitter( worldMuzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, worldFrame );
@@ -639,6 +640,11 @@ void idWeapon::Restore( idRestoreGame* savefile )
 	{
 		Game_ConfigureDynamicOmniEmitter( muzzleFlash );
 		Game_ConfigureDynamicOmniEmitter( worldMuzzleFlash );
+	}
+	if( !isFlashlightDef )
+	{
+		muzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
+		worldMuzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 	}
 	if( muzzleFlashHandle >= 0 )
 	{
@@ -722,6 +728,7 @@ void idWeapon::Restore( idRestoreGame* savefile )
 		nozzleGlow.noShadows = true;
 		nozzleGlow.volumetricMode = 1;				// as UpdateNozzleFx made it: the save stream holds no fog key
 	}
+	nozzleGlow.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 	if( nozzleGlowHandle >= 0 )
 	{
 		nozzleGlowHandle = gameRenderWorld->AddLightDef( &nozzleGlow );
@@ -804,6 +811,7 @@ void idWeapon::Restore( idRestoreGame* savefile )
 			newLight.light.noShadows = true;
 			newLight.light.volumetricMode = 1;			// as GetWeaponDef made it: the save stream holds no fog key
 		}
+		newLight.light.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 		if( newLight.lightHandle >= 0 )
 		{
 			newLight.lightHandle = gameRenderWorld->AddLightDef( &newLight.light );
@@ -1172,6 +1180,7 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 		guiLight.lightRadius[0] = guiLight.lightRadius[1] = guiLight.lightRadius[2] = 3;
 		guiLight.pointLight = true;
 		Game_ConfigureDynamicOmniEmitter( guiLight, 0.22f, false );
+		guiLight.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 	}
 
 	// setup the view model
@@ -1269,9 +1278,9 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 	muzzleFlash.lightRadius[1]							= flashRadius;
 	muzzleFlash.lightRadius[2]							= flashRadius;
 
+	const bool isFlashlightDef = isPlayerFlashlight || idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0;
 	if( !flashPointLight )
 	{
-		const bool isFlashlightDef = isPlayerFlashlight || idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0;
 		muzzleFlash.target								= flashTarget;
 		muzzleFlash.up									= flashUp;
 		muzzleFlash.right								= flashRight;
@@ -1281,6 +1290,10 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 	else if( flashRadius > 0.0f )
 	{
 		Game_ConfigureDynamicOmniEmitter( muzzleFlash );
+	}
+	if( !isFlashlightDef )
+	{
+		muzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 	}
 
 	// the world muzzle flash is the same, just positioned differently
@@ -1490,6 +1503,7 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 				newLight.light.volumetricMode = 1;		// a light the game makes without shadows lights the froxel fog whole ( renderLight_t::volumetricMode )
 			}
 
+			newLight.light.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 			newLight.light.allowLightInViewID = owner->entityNumber + 1;
 
 			weaponLights.Set( name.c_str(), newLight );
@@ -2365,6 +2379,7 @@ void idWeapon::UpdateNozzleFx()
 			nozzleGlow.noShadows = true;
 			nozzleGlow.volumetricMode = 1;			// a light the game makes without shadows lights the froxel fog whole ( renderLight_t::volumetricMode )
 		}
+		nozzleGlow.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 		GetGlobalJointTransform( true, ventLightJointView, nozzleGlow.origin, nozzleGlow.axis );
 		nozzleGlowHandle = gameRenderWorld->AddLightDef( &nozzleGlow );
 	}
