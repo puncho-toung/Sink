@@ -575,6 +575,17 @@ private:
 	nvrhi::FramebufferInfo			shadowCacheCopyPipelineInfo[2];	// what each pipeline was made for
 	nvrhi::TextureHandle			shadowCacheCopySource;			// S3b: the source image of the last copy draw, and its binding set, kept while the source stays the same
 	nvrhi::BindingSetHandle			shadowCacheCopyBindingSet;
+	// ---- Wave 4e: batched instanced shadow-cache copy & dedicated depth-only clear ----
+	nvrhi::ShaderHandle				shadowCacheCopyInstVS;
+	nvrhi::ShaderHandle				shadowCacheCopyInstPS;
+	nvrhi::BindingLayoutHandle		shadowCacheCopyInstLayout;
+	nvrhi::GraphicsPipelineHandle	shadowCacheCopyInstPipeline;
+	nvrhi::FramebufferInfo			shadowCacheCopyInstPipelineInfo;
+	nvrhi::BufferHandle				shadowCacheCopyInstanceBuffer;
+	int								shadowCacheCopyInstanceCapacity;
+	nvrhi::ShaderHandle				shadowCacheClearVS;
+	nvrhi::GraphicsPipelineHandle	shadowCacheClearPipeline;
+	nvrhi::FramebufferInfo			shadowCacheClearPipelineInfo;
 	int								shadowCacheTargetSerial;		// in the names of the cache's framebuffers, so a stale one is never found again
 	// S3a: the serial of the static map last drawn at each place of the cache images ( R_ShadowCacheSlot ),
 	// 0 = none; only the backend writes it ( D74 )
@@ -606,6 +617,9 @@ public:
 private:
 
 	void				ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const struct shadowCacheCopyConstants_t& constants, const struct shadowCacheRect_t* clearRect = NULL );
+	void				ShadowCacheUploadCopyInstances( const struct shadowCacheCopyConstants_t* instances, int count );
+	void				ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target, int atlasSize, nvrhi::ITexture* source, uint32 baseInstance, uint32 instanceCount );
+	void				ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0, int x1, int y0, int y1 );
 	Framebuffer*		ShadowCacheTarget( int which, bool* recreated );		// which: -1 the cache atlas, 0..4 a cascade map
 	void				ShadowCacheDrawStaticMaps();
 	void				ShadowCacheClearCaches();

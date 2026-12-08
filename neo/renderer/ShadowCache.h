@@ -112,6 +112,16 @@ struct shadowCacheCopyConstants_t
 
 static_assert( sizeof( shadowCacheCopyConstants_t ) == 32, "laid out as shaders/shadow_cache_copy.cb.h" );
 
+struct shadowCacheCopyBatchConstants_t
+{
+	float	invAtlasSize[2];
+	uint32	baseInstance;
+	uint32	pad;
+};
+static_assert( sizeof( shadowCacheCopyBatchConstants_t ) == 16, "laid out as shaders/shadow_cache_copy.cb.h" );
+
+extern idCVar r_shadowCacheInstancedCopy;
+
 // S3a: the cache atlas is handed out in cells of the smallest shadow map
 #define SHADOWCACHE_CELL			128		// shadowMapResolutions[ MAX_SHADOWMAP_RESOLUTIONS - 1 ]
 #define SHADOWCACHE_MAX_CELLS		4096	// ( 8192 / 128 ) squared: the cells of the largest cache atlas

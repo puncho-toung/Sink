@@ -247,6 +247,7 @@ idRenderWorldLocal::idRenderWorldLocal()
 	numInterAreaPortals = 0;
 
 	nextUniqueId = 1;			// X0 ( D44 ): 0 means "never assigned", so the ids start at 1
+	shadowCacheWorldSerial = 0;
 
 	interactionTable = NULL;
 	interactionIndex = NULL;

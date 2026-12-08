@@ -4878,42 +4878,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	}
 	// ---- END TRACK S ----
 
-	//OPTICK_EVENT( "Render_ShadowAtlas" );
-
-	nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
-	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
-	{
-		commandObject = nvrhi::ObjectTypes::VK_CommandBuffer;
-	}
-	OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
-	OPTICK_GPU_EVENT( "Render_ShadowAtlas" );
-
-	renderLog.OpenMainBlock( MRB_SHADOW_ATLAS_PASS );
-	renderLog.OpenBlock( "Render_ShadowAtlas", colorYellow );
-
-	GL_SelectTexture( 0 );
-
-	Framebuffer* previousFramebuffer = Framebuffer::GetActiveFramebuffer();
-
-	globalFramebuffers.shadowAtlasFBO->Bind();
-
-	GL_ViewportAndScissor( 0, 0, r_shadowMapAtlasSize.GetInteger(), r_shadowMapAtlasSize.GetInteger() );
-
-	/*
-	const nvrhi::FramebufferAttachment& attColor = currentFrameBuffer->GetApiObject()->getDesc().colorAttachments[0];
-	if( attColor.texture )
-	{
-		commandList->clearTextureFloat( attColor.texture, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-	}
-	*/
-
-	const nvrhi::FramebufferAttachment& attDepth = currentFrameBuffer->GetApiObject()->getDesc().depthAttachment;
-	if( attDepth.texture )
-	{
-		commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
-		ResetGraphicsStateCache();
-	}
-
+	// ---- Wave 4e: Defer shadowAtlasFBO bind, clear, and MRB_SHADOW_ATLAS_PASS until after CPU tile collection ----
 	// S2: 5-plane camera-space frustum for uncached omni cube-face culling
 	const bool s2CullEnabled = r_shadowFaceFrustumCull.GetBool();
 	idPlane s2Planes[5];
@@ -5028,6 +4993,40 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		}
 	}
 
+	if( inputSizes.Num() == 0 )
+	{
+		for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+		{
+			if( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() || !R_ViewLightIsLit( vLight ) )
+			{
+				continue;
+			}
+			if( !R_ViewLightHasShadowMap( vLight ) )
+			{
+				vLight->imageSize.x = vLight->imageSize.y = -1;
+				continue;
+			}
+			if( !vLight->parallel && vLight->pointLight && singleSide == -1 && ( vLight->shadowAllocatedSides & 0x3F ) == 0 )
+			{
+				vLight->imageSize.x = -1;
+				vLight->imageSize.y = -1;
+				for( int s = 0; s < 6; s++ )
+				{
+					vLight->imageAtlasOffset[s].Set( -1, -1 );
+				}
+			}
+		}
+		if( snapshot && viewDef->numShadowOps > 0 )
+		{
+			renderProgManager.Unbind();
+			GL_State( GLS_DEFAULT );
+			SetFragmentParm( RENDERPARM_ALPHA_TEST, vec4_zero.ToFloatPtr() );
+			ResetViewportAndScissorToDefaultCamera( _viewDef );
+			GL_SelectTexture( 0 );
+		}
+		return;
+	}
+
 	idList<idVec2i>	outputPositions;
 	idList<int>		outputSizes;
 	//idVec2i	totalSize;
@@ -5083,6 +5082,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 	tileMap.Clear();
 
+	const int atlasSize = r_shadowMapAtlasSize.GetInteger();
 	for( int i = 0; i < inputSizes.Num(); i++ )
 	{
 		shadowIndex = sizeRemap[i];
@@ -5103,7 +5103,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		}
 		else
 		{
-			int imageSize = tile.size * r_shadowMapAtlasSize.GetInteger();
+			int imageSize = tile.size * atlasSize;
 			outputSizes[ shadowIndex ] = imageSize;
 
 			// convert from [-1..-1] -> [0..1] and flip y
@@ -5112,8 +5112,8 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			uvPos.y = tile.position.y * 0.5f + 0.5f;
 
 			idVec2i iPos;
-			iPos.x = uvPos.x * r_shadowMapAtlasSize.GetInteger();
-			iPos.y = uvPos.y * r_shadowMapAtlasSize.GetInteger();
+			iPos.x = uvPos.x * atlasSize;
+			iPos.y = uvPos.y * atlasSize;
 
 			// RB: this is really odd but necessary
 			iPos.x -= imageSize * 0.5f;
@@ -5126,29 +5126,22 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		}
 	}
 
-	// ---- TRACK S ( S3b ): every copy of this view before any light is drawn, so that the copies follow one
-	// another on one pipeline and the engine's state cache is reset once instead of once per unit ( reviews
-	// SF P1, S3aF P2 ). The tiles are disjoint and the atlas was cleared above, so it makes no difference to
-	// the image whether a unit's copy comes before another unit's active casters. tileCopied[] says, per tile
-	// in the order of the collection loop above, whether its static map was copied; a tile that was not ( it
-	// did not fit, there is no cache image, or the map the frontend expects is not in the cache ) is drawn
-	// from the chain in the light loop below, as for a light without a cache. The four tests and the sides
-	// must stay in step with the two other loops of this function
+	// ---- TRACK S / Wave 4e: Collect and group static-cache copies by source texture on CPU before opening the atlas render pass ----
 	byte* tileCopied = NULL;
-	if( snapshot && viewDef->numShadowOps > 0 && inputSizes.Num() > 0 )
+	shadowCacheCopyConstants_t* sortedCopies = NULL;
+	nvrhi::ITexture* copySrcTex[6] = {};
+	int groupStart[6] = {};
+	int groupCount[6] = {};
+	int totalCopies = 0;
+	if( snapshot && viewDef->numShadowOps > 0 )
 	{
-		//puncho - reconcile: account for the renderer upgrade pass.
-		if( concurrencyStats )
-		{
-			MarkBackendPass( BP_SHADOW_CACHE );
-		}
 		tileCopied = ( byte* )_alloca( inputSizes.Num() );
 		memset( tileCopied, 0, inputSizes.Num() );
 
-		renderLog.OpenBlock( "Render_ShadowCacheCopies", colorYellow );
+		shadowCacheCopyConstants_t* rawCopies = ( shadowCacheCopyConstants_t* )_alloca( sizeof( shadowCacheCopyConstants_t ) * inputSizes.Num() );
+		byte* rawSlots = ( byte* )_alloca( inputSizes.Num() );
 
 		int tileIndex = 0;
-		int numCopies = 0;
 		for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 		{
 			if( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() )
@@ -5175,7 +5168,8 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 				}
 				const shadowCacheOp_t& cacheOp = viewDef->shadowOps[vLight->shadowOp - 1 + slice];
 				idImage* cacheImage = ( cacheOp.target < 0 ) ? globalImages->shadowCacheAtlasImage : globalImages->shadowCacheCascadeImage[cacheOp.target];
-				if( cacheImage->GetTextureHandle().Get() == NULL )
+				nvrhi::ITexture* tex = cacheImage->GetTextureHandle().Get();
+				if( tex == NULL )
 				{
 					// no cache image to copy from ( none yet, given back, or failed to create ): the static pass skipped the unit too
 					continue;
@@ -5198,6 +5192,9 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 					continue;
 				}
 
+				assert( cacheOp.target >= -1 && cacheOp.target < SHADOWCACHE_MAX_CASCADES );
+				const int slot = ( cacheOp.target < 0 ) ? 0 : ( 1 + cacheOp.target );
+
 				shadowCacheCopyConstants_t constants;
 				memset( &constants, 0, sizeof( constants ) );
 				constants.tileOrigin[0] = outputPositions[tileIndex].x;
@@ -5209,19 +5206,135 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 				// S4: a cascade's map is in toroidal storage and the draw unwraps it; every other unit's wrap is ( 0, 0 )
 				constants.wrap[0] = cacheOp.wrap[0];
 				constants.wrap[1] = cacheOp.wrap[1];
-				ShadowCacheCopyDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), 0, cacheImage->GetTextureHandle().Get(), constants );
+
+				rawCopies[totalCopies] = constants;
+				rawSlots[totalCopies] = ( byte )slot;
+				copySrcTex[slot] = tex;
+				groupCount[slot]++;
+				totalCopies++;
 				tileCopied[tileIndex] = 1;
-				numCopies++;
 			}
+		}
+
+		if( totalCopies > 0 )
+		{
+			sortedCopies = ( shadowCacheCopyConstants_t* )_alloca( sizeof( shadowCacheCopyConstants_t ) * totalCopies );
+			int cursor[6];
+			int running = 0;
+			for( int slot = 0; slot < 6; slot++ )
+			{
+				groupStart[slot] = running;
+				cursor[slot] = running;
+				running += groupCount[slot];
+			}
+			for( int i = 0; i < totalCopies; i++ )
+			{
+				const int slot = rawSlots[i];
+				sortedCopies[cursor[slot]++] = rawCopies[i];
+			}
+		}
+	}
+
+	//OPTICK_EVENT( "Render_ShadowAtlas" );
+
+	nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
+	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
+	{
+		commandObject = nvrhi::ObjectTypes::VK_CommandBuffer;
+	}
+	OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
+	OPTICK_GPU_EVENT( "Render_ShadowAtlas" );
+
+	renderLog.OpenMainBlock( MRB_SHADOW_ATLAS_PASS );
+	renderLog.OpenBlock( "Render_ShadowAtlas", colorYellow );
+
+	// Upload instance table and pre-transition source cache images BEFORE binding shadowAtlasFBO or clearing depth
+	if( totalCopies > 0 )
+	{
+		if( r_shadowCacheInstancedCopy.GetBool() )
+		{
+			ShadowCacheUploadCopyInstances( sortedCopies, totalCopies );
+		}
+		bool anyBarrier = false;
+		for( int slot = 0; slot < 6; slot++ )
+		{
+			if( groupCount[slot] > 0 && copySrcTex[slot] != NULL )
+			{
+				commandList->setTextureState( copySrcTex[slot], nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ), nvrhi::ResourceStates::ShaderResource );
+				anyBarrier = true;
+			}
+		}
+		if( anyBarrier )
+		{
+			commandList->commitBarriers();
+		}
+	}
+
+	GL_SelectTexture( 0 );
+
+	Framebuffer* previousFramebuffer = Framebuffer::GetActiveFramebuffer();
+
+	globalFramebuffers.shadowAtlasFBO->Bind();
+
+	GL_ViewportAndScissor( 0, 0, atlasSize, atlasSize );
+
+	/*
+	const nvrhi::FramebufferAttachment& attColor = currentFrameBuffer->GetApiObject()->getDesc().colorAttachments[0];
+	if( attColor.texture )
+	{
+		commandList->clearTextureFloat( attColor.texture, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+	}
+	*/
+
+	const nvrhi::FramebufferAttachment& attDepth = currentFrameBuffer->GetApiObject()->getDesc().depthAttachment;
+	if( attDepth.texture )
+	{
+		commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
+		ResetGraphicsStateCache();
+	}
+
+	// ---- TRACK S ( S3b ): every copy of this view before any light is drawn, so that the copies follow one
+	// another on one pipeline and the engine's state cache is reset once instead of once per unit ( reviews
+	// SF P1, S3aF P2 ). ----
+	if( snapshot && viewDef->numShadowOps > 0 )
+	{
+		//puncho - reconcile: account for the renderer upgrade pass.
+		if( concurrencyStats )
+		{
+			MarkBackendPass( BP_SHADOW_CACHE );
+		}
+
+		renderLog.OpenBlock( "Render_ShadowCacheCopies", colorYellow );
+
+		if( totalCopies > 0 )
+		{
+			if( r_shadowCacheInstancedCopy.GetBool() )
+			{
+				for( int slot = 0; slot < 6; slot++ )
+				{
+					if( groupCount[slot] > 0 )
+					{
+						ShadowCacheCopyInstancedDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), atlasSize, copySrcTex[slot], ( uint32 )groupStart[slot], ( uint32 )groupCount[slot] );
+					}
+				}
+			}
+			else
+			{
+				for( int slot = 0; slot < 6; slot++ )
+				{
+					for( int k = 0; k < groupCount[slot]; k++ )
+					{
+						ShadowCacheCopyDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), 0, copySrcTex[slot], sortedCopies[groupStart[slot] + k] );
+					}
+				}
+			}
+
+			// the copies set the device's state behind the engine's back ( D34 )
+			ResetGraphicsStateCache();
 		}
 
 		renderLog.CloseBlock();
 
-		if( numCopies > 0 )
-		{
-			// the copies set the device's state behind the engine's back ( D34 )
-			ResetGraphicsStateCache();
-		}
 		//puncho - reconcile: active casters and fallback maps belong to the atlas.
 		if( concurrencyStats )
 		{

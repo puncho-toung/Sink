@@ -3704,6 +3704,7 @@ idRenderBackend::idRenderBackend()
 	shadowAtlasFailedHighWater = 0;
 	// ---- TRACK S: shadow cache ----
 	shadowCacheTargetSerial = 0;
+	shadowCacheCopyInstanceCapacity = 0;
 	memset( shadowCacheBuilt, 0, sizeof( shadowCacheBuilt ) );
 	shadowCacheMisses = 0;
 	shadowCacheHeals = 0;

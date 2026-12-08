@@ -915,6 +915,7 @@ dump all the interactions
 */
 void idRenderWorldLocal::FreeDefs()
 {
+	shadowCacheWorldSerial++;
 	generateAllInteractionsCalled = false;
 
 	FreeInteractionIndex();
