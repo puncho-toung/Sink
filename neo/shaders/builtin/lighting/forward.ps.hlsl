@@ -285,7 +285,7 @@ float J35_ProbeReflectionGuard( float surfaceLum, float3 n, float3 pixelBlend, f
 // lane takes no version of the render parms' buffer. Only this stage reads it
 struct llSurfLights_t
 {
-	float4 rpSurfLights;		// x = the first pool word, y = the run length, z = the path, w = the run's features ( LLF_*; no permutation reads them yet )
+	float4 rpSurfLights;		// x = the first pool word, y = the run length, z = the path, w = the run's features ( LLF_*; F3 reads LLF_SHADOWED )
 };
 
 VK_PUSH_CONSTANT ConstantBuffer<llSurfLights_t> pcSurf :
@@ -1083,7 +1083,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 #endif
 	llSurface.rr = llRoughness * llRoughness;
-	llSurface.rrrr = llSurface.rr * llSurface.rr;
+	const float llRrrr = llSurface.rr * llSurface.rr;
 	// ---- TRACK J ( WP-J9 ) ----
 #if USE_PBR
 	// the AO microshadow's cone for every light of the loop, from the material's own occlusion ( the specular image's blue,
@@ -1092,7 +1092,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( pc.rpPSXDistortions.w > 0.0 )
 	{
-		llSurface.microCone = LK_MicroShadowCone( specMapSRGB.b, llSurface.rrrr );
+		llSurface.microCone = LK_MicroShadowCone( specMapSRGB.b, llRrrr );
 	}
 #endif
 	// ---- END TRACK J ----
@@ -1104,7 +1104,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.nvAlphaY = 0.0;
 	if( nvStretched )
 	{
-		NormalVarianceAlphas( llSurface.rrrr, xSpecAdd, nvWideX, nvWideY, llSurface.nvAlphaX, llSurface.nvAlphaY );
+		NormalVarianceAlphas( llRrrr, xSpecAdd, nvWideX, nvWideY, llSurface.nvAlphaX, llSurface.nvAlphaY );
 	}
 #endif
 	// ---- END TRACK J ----
@@ -1112,7 +1112,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// S1's roughness and A2's frame are formed per light in LL_EvaluateRecord, inside their branches
 	// ---- END MS ----
 	// ---- MS ( S-a F3 ) ----
-	llSurface.energy = 1.0 + llSurface.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0 );
+	llSurface.energyFactor = 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0;
 	// ---- END MS ----
 	// the ambient pass's modifiers hold the surface's stage colours times r_lightScale, which a record's colour holds too
 	llSurface.diffuseStage = pc.rpDiffuseModifier.xyz * pc.rpForwardView.z;
@@ -1120,12 +1120,20 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.vertexColor = fragment.color.rgb;
 	// The shadow filter's set-up, once per pixel. interactionSM.ps.hlsl's BlueNoise: the shadow disk's rotation, from
 	// the pixel alone. Its frac( x ) is written x - floor( x ) here: main has a local variable named frac
-	const float llNoise = t_Jitter.SampleLevel( s_PointWrap, fragment.position.xy * pc.rpShadowFilter.z, 0 ).r + c_goldenRatioConjugate * pc.rpShadowFilter.w;
-	// ---- MS ( S-a F2 ) ----
-	const float llVogelPhi = llNoise - floor( llNoise );
-	sincos( llVogelPhi, llSurface.vogelSinPhi, llSurface.vogelCosPhi );
-	llSurface.vogelInvSqrtSamples = rsqrt( max( pc.rpShadowFilter.x, 1.0 ) );
-	// ---- END MS ----
+	// Wave 3 ( F3 ): gate t_Jitter / sincos / rsqrt on uniform LLF_SHADOWED and active forward loop
+	llSurface.vogelSinPhi = 0.0;
+	llSurface.vogelCosPhi = 1.0;
+	llSurface.vogelInvSqrtSamples = 0.0;
+	[branch]
+	if( pc.rpForwardView.w == 0.0 && ( uint( pcSurf.rpSurfLights.w ) & LLF_SHADOWED ) != 0u )
+	{
+		const float llNoise = t_Jitter.SampleLevel( s_PointWrap, fragment.position.xy * pc.rpShadowFilter.z, 0 ).r + c_goldenRatioConjugate * pc.rpShadowFilter.w;
+		// ---- MS ( S-a F2 ) ----
+		const float llVogelPhi = llNoise - floor( llNoise );
+		sincos( llVogelPhi, llSurface.vogelSinPhi, llSurface.vogelCosPhi );
+		llSurface.vogelInvSqrtSamples = rsqrt( max( pc.rpShadowFilter.x, 1.0 ) );
+		// ---- END MS ----
+	}
 	llSurface.viewDepth = llViewZ;								// F4: the sun's cascade, chosen on the depth the bins use
 	if( pc.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
 	{

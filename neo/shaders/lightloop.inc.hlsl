@@ -1,6 +1,5 @@
-// lightloop.inc.hlsl - the forward pass's two light loops ( track F; the F0 merge's lightloop.hlsli, whose text
-// from the first constant below to the end of the file is unchanged, so the merge's emulated-wave tests of that
-// file are tests of this one: tools/asm/check_loop.py of the run compares the two ).
+// lightloop.inc.hlsl - the forward pass's light loop ( track F; unified under Wave 3 F7 around a single
+// LL_EvaluateRecord call site ).
 //
 // It is the shader half of the light-list core in renderer/tr_frontend_lightlists.cpp and must agree with it bit
 // for bit: LL_BinIndex is R_LightListBinIndex, LL_WordMask is R_LightListWordMask, the bin's .x and .y are the
@@ -9,7 +8,7 @@
 //   t_LightPool[ 0 ]            0: the record index of the sun, so the list loop can evaluate it on the Z-bin path
 //   t_LightPool[ 1 .. 32 ]      the shared all-ones mask ( LLP_ZBIN_ALL: the pool was full )
 //   a list-path surface         count words, one ascending record index each, from rpSurfLights.x
-//   a Z-bin surface             words-per-tile words from rpSurfLights.x: bit r set when the model job listed record r
+//   a Z-bin surface             words-per-surf words from rpSurfLights.x: bit r set when the model job listed record r
 //
 // The includer provides:
 //   LL_SURFACE                                  the per-pixel surface data, everything hoisted out of the loop
@@ -49,92 +48,126 @@ uint LL_WordMask( uint w, uint lo, uint hi )
 	return ( 0xFFFFFFFFu >> uint( 31 - ( last - first ) ) ) << uint( first );
 }
 
-// The list loop: the run is the same for every pixel of the draw, so the counter, the pool entry and the record are
-// wave-uniform ( scalar loads ). Per light: one pool fetch, then the record.
-float3 LL_ListLoop( uint first, uint count, LL_SURFACE s )
-{
-	float3 lit = float3( 0.0f, 0.0f, 0.0f );
-	for( uint i = 0; i < count; ++i )
-	{
-		lit += LL_EvaluateRecord( t_LightPool[ first + i ], s );
-	}
-	return lit;
-}
-
-// One clustered range of the Z-bin loop, under the surface's mask. With wave ops the word range and each word's bits
-// are the wave's union, so every record index the wave visits is uniform; each lane's own bits decide whether it
-// evaluates ( the correctness: the wave ops are only the speed ). A word the surface lists nothing in is skipped on a
-// uniform test before its tile word is read.
-float3 LL_ZBinRange( uint maskFirst, uint tileBase, uint bin, LL_SURFACE s, float3 lit )
-{
-	const uint lo = bin & 0xFFFFu;
-	const uint hi = bin >> 16;
-#if USE_WAVE_OPS
-	const uint waveLo = WaveReadLaneFirst( WaveActiveMin( lo ) );
-	const uint waveHi = WaveReadLaneFirst( WaveActiveMax( hi ) );
-#else
-	const uint waveLo = lo;
-	const uint waveHi = hi;
-#endif
-	if( waveLo > waveHi )
-	{
-		return lit;												// every lane's range is empty ( uniform with wave ops )
-	}
-	for( uint w = waveLo / 32; w <= waveHi / 32; ++w )
-	{
-		const uint surfMask = t_LightPool[ maskFirst + w ];		// a uniform index: one scalar load per word
-		if( surfMask != 0 )
-		{
-			const uint mine = t_LightTileBits[ tileBase + w ] & LL_WordMask( w, lo, hi ) & surfMask;
-#if USE_WAVE_OPS
-			uint wave = WaveReadLaneFirst( WaveActiveBitOr( mine ) );
-#else
-			uint wave = mine;
-#endif
-			while( wave != 0 )
-			{
-				const uint bit = firstbitlow( wave );
-				wave &= wave - 1;
-				if( ( mine & ( 1u << bit ) ) != 0 )
-				{
-					lit += LL_EvaluateRecord( w * 32 + bit, s );
-				}
-			}
-		}
-	}
-	return lit;
-}
-
-// The Z-bin loop: one bin read, then the narrow range and the wide range ( a wide light never stretches the narrow
-// range, so each range spans few words ). The fog-only range ( .z ) is the volumetrics' and is never read here.
-float3 LL_ZBinLoop( uint maskFirst, uint2 pixel, float viewZ, LL_SURFACE s, float3 lit )
-{
-	const uint2 tile = pixel / ll_tileSize;
-	const uint tileBase = ( tile.y * ll_tilesX + tile.x ) * ll_wordsPerTile;
-	const uint4 bin = t_LightBins[ LL_BinIndex( viewZ ) ];
-	for( uint range = 0; range < 2; ++range )					// a loop, not two calls: one inlined copy of the light
-	{
-		lit = LL_ZBinRange( maskFirst, tileBase, ( range == 0 ) ? bin.x : bin.y, s, lit );
-	}
-	return lit;
-}
-
-// rpSurfLights: x = first, y = count, z = path ( asuint ). The list loop runs on both paths, so the light is inlined
-// twice, not three times: on the list path it walks the run; on the Z-bin path it walks nothing, or the one pool word
-// that holds 0 when bit 0 of the surface's mask says the sun is listed. Then the Z-bin loop adds its candidates.
+// rpSurfLights: x = first, y = count, z = path ( asuint ). Wave 3 ( F7 ): unified state-machine outer loop feeding
+// a single LL_EvaluateRecord( r, s ) call site across LLP_LIST, the sun ( record 0 ), narrow, and wide ranges,
+// keeping all WaveActive* intrinsics strictly in wave-uniform control flow ( USE_WAVE_OPS 1 and 0 both supported ).
 float3 LL_AccumulateLights( uint path, uint first, uint count, uint2 pixel, float viewZ, LL_SURFACE s )
 {
-	uint listFirst = first;
+	const bool isList = ( path == LLP_LIST );
+	uint tileBase = 0u;
+	uint2 binXY = uint2( 0x0000FFFFu, 0x0000FFFFu );
+	uint phase = 0u;											// 0 = list run ( or sun on Z-bin ), 1 = narrow range, 2 = wide range, 3 = done
+	uint listIdx = 0u;
 	uint listCount = count;
-	if( path != LLP_LIST )
+	if( !isList )
 	{
-		listFirst = LL_POOL_SUN;
-		listCount = t_LightPool[ first ] & 1u;
+		const uint2 tile = pixel / ll_tileSize;
+		tileBase = ( tile.y * ll_tilesX + tile.x ) * ll_wordsPerTile;
+		const uint4 bin = t_LightBins[ LL_BinIndex( viewZ ) ];
+		binXY = bin.xy;
+		listCount = t_LightPool[ first ] & 1u;					// 1 when bit 0 of the surface's mask lists record 0 ( the sun )
+		if( listCount == 0u )
+		{
+			phase = 1u;
+		}
 	}
-	float3 lit = LL_ListLoop( listFirst, listCount, s );
-	if( path != LLP_LIST )
+	else if( listCount == 0u )
 	{
-		lit = LL_ZBinLoop( first, pixel, viewZ, s, lit );
+		return float3( 0.0f, 0.0f, 0.0f );
+	}
+
+	uint w = 1u;												// next word in [ w, endW ]; w > endW signals "start next range"
+	uint endW = 0u;
+	uint curW = 0u;
+	uint mine = 0u;
+	uint wave = 0u;
+	float3 lit = float3( 0.0f, 0.0f, 0.0f );
+
+	[loop]
+	for( ;; )
+	{
+		uint r = 0u;
+		bool active = false;
+
+		if( phase == 0u )
+		{
+			r = isList ? t_LightPool[ first + listIdx ] : 0u;
+			active = true;
+			listIdx++;
+			if( listIdx >= listCount )
+			{
+				phase = isList ? 3u : 1u;
+			}
+		}
+		else
+		{
+			// Strictly wave-uniform control flow for every WaveActive* under USE_WAVE_OPS 1:
+			// phase, w, endW, curW, wave, and surfMask are all wave-uniform.
+			while( wave == 0u )
+			{
+				if( w > endW )
+				{
+					if( phase >= 3u )
+					{
+						break;
+					}
+					const uint rangeBits = ( phase == 1u ) ? binXY.x : binXY.y;
+					const uint lo = rangeBits & 0xFFFFu;
+					const uint hi = rangeBits >> 16;
+#if USE_WAVE_OPS
+					const uint waveLo = WaveReadLaneFirst( WaveActiveMin( lo ) );
+					const uint waveHi = WaveReadLaneFirst( WaveActiveMax( hi ) );
+#else
+					const uint waveLo = lo;
+					const uint waveHi = hi;
+#endif
+					phase++;
+					if( waveLo <= waveHi )
+					{
+						w = waveLo / 32u;
+						endW = waveHi / 32u;
+					}
+					continue;
+				}
+				const uint surfMask = t_LightPool[ first + w ];
+				curW = w;
+				w++;
+				if( surfMask != 0u )
+				{
+					// phase was incremented on range start: 2 = narrow ( binXY.x ), 3 = wide ( binXY.y )
+					const uint rangeBits = ( phase == 2u ) ? binXY.x : binXY.y;
+					const uint lo = rangeBits & 0xFFFFu;
+					const uint hi = rangeBits >> 16;
+					mine = t_LightTileBits[ tileBase + curW ] & LL_WordMask( curW, lo, hi ) & surfMask;
+#if USE_WAVE_OPS
+					wave = WaveReadLaneFirst( WaveActiveBitOr( mine ) );
+#else
+					wave = mine;
+#endif
+				}
+				else
+				{
+					mine = 0u;
+				}
+			}
+			if( wave == 0u )
+			{
+				break;
+			}
+			const uint bit = firstbitlow( wave );
+			wave &= wave - 1u;
+			r = curW * 32u + bit;
+			active = ( ( mine & ( 1u << bit ) ) != 0u );
+		}
+
+		if( active )
+		{
+			lit += LL_EvaluateRecord( r, s );
+		}
+		if( isList && phase >= 3u )
+		{
+			break;
+		}
 	}
 	return lit;
 }

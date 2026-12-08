@@ -57,13 +57,12 @@ struct LL_SURFACE
 	float	vdotNPlain;
 	float	vdotNShadowed;
 	// ---- MS ( S-a F3 ) ----
-	float3	energy;					// multiscatter energy compensation ( independent of vdotN )
+	float	energyFactor;			// Wave 3 ( F6 ): scalar 1 / max( EnvBRDFEnergyApprox, 1e-3 ) - 1; energy = 1 + specularColor * energyFactor
 	// ---- END MS ----
 	float3	diffuseColor;			// the interaction shaders' material
 	float3	diffuseNoSpecular;		// its diffuse colour under a light with nospecular ( see LL_EvaluateRecord )
 	float3	specularColor;
 	float	rr;						// roughness^2
-	float	rrrr;
 	// ---- MS ( S1, A2; review fix ) ----
 	// No field of the _ext programs: S1's roughness is sqrt( rr ) and A2's frame is formed per light from the
 	// constant buffer and the body's normal, inside their own branches, so the default path carries no extra
@@ -236,7 +235,8 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 // ---- TRACK J ( WP-J33 ): the bake decides the body from the record ( every shadow-casting light is shadowed by rays ) ----
 #ifndef LL_BAKE_RAYTRACE
 // ---- END TRACK J ----
-	const bool shadowBody = LL_RecordShadowBody( L.shadowRow );
+	// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
+	const bool shadowBody = ( ( L.flags & RLF_SHADOW_BODY ) != 0u );
 // ---- TRACK J ( WP-J33 ) ----
 #else
 	const bool shadowBody = LL_BakeShadowBody( L );
@@ -395,6 +395,9 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	const float hdotN = clamp( dot( halfAngleVector, n ), 0.0, 1.0 );
 	const float vdotH = clamp( dot( s.viewTS, halfAngleVector ), 0.0, 1.0 );
 
+	// Wave 3 ( F6 ): recompute rrrr after shadow early-out instead of keeping it in LL_SURFACE across PCF taps
+	const float rrrr = s.rr * s.rr;
+
 	// ---- TRACK J ( WP-J10 ): the lamp's highlight, Karis's representative point ( BRDF.inc.hlsl, LampSpecHalfVector ). The record's
 	// color.w holds the lamp: its radius R, s = R / d, or on the sun's record ( RLF_PARALLEL ) s itself, sin of its angular radius.
 	// lampOn is uniform per record: a light without a lamp runs today's code below, untouched ( D, F and the half vector as they
@@ -424,7 +427,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		float3 lampH;
 		float lampHdotN;
 		LampSpecHalfVector( lightVector, s.viewTS, n, vdotN, lampS, lampH, lampHdotN, lampVdotH );
-		lampD = LampSpecD( s.rr, s.rrrr, lampHdotN, lampS, shadowBody ? PI : 3.14159f );
+		lampD = LampSpecD( s.rr, rrrr, lampHdotN, lampS, shadowBody ? PI : 3.14159f );
 #endif
 	}
 	// ---- END TRACK J ----
@@ -564,13 +567,13 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			[branch]
 			if( lampOn )
 			{
-				D = LampSpecD( s.rr, s.rrrr, lampHdotN, lampS, shadowBody ? PI : 3.14159f );
+				D = LampSpecD( s.rr, rrrr, lampHdotN, lampS, shadowBody ? PI : 3.14159f );
 			}
 			else
 			// ---- END TRACK J ----
 			{
-				const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
-				D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
+				const float D_denom = ( hdotN * hdotN ) * ( rrrr - 1.0 ) + 1.0;
+				D = shadowBody ? rrrr / ( PI * D_denom * D_denom ) : rrrr / ( 3.14159f * D_denom * D_denom );
 			}
 		}
 		Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
@@ -586,8 +589,8 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	else
 	// ---- END TRACK J ----
 	{
-		const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
-		D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
+		const float D_denom = ( hdotN * hdotN ) * ( rrrr - 1.0 ) + 1.0;
+		D = shadowBody ? rrrr / ( PI * D_denom * D_denom ) : rrrr / ( 3.14159f * D_denom * D_denom );
 	}
 	const float Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
 #endif
@@ -612,7 +615,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 	// ---- END TRACK J ----
 	// ---- MS ( S-a F3 ) ----
-	specularLight *= s.energy;
+	specularLight *= ( 1.0 + s.specularColor * s.energyFactor );
 	// ---- END MS ----
 	// A light with nospecular: the legacy pass skips the surface's specular stage for it, draws the interaction with
 	// the black image as its specular map and so, that image's usage not being a PBR one, with the program that is

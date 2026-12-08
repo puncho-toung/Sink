@@ -220,6 +220,12 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 	}
 	const lightListTables_t& t = llv->tables;
 
+	// Wave 3 ( F4 ): clear hoisted shadowBody bit before recomputing for idempotency
+	for( int r = 0; r < viewDef->numRecordLights; r++ )
+	{
+		viewDef->recordLights[r].flags &= ~RLF_SHADOW_BODY;
+	}
+
 	const int numRows = Min( viewDef->numShadowRows, MAX_RECORD_LIGHTS * 6 );
 	memset( lightListRows, 0, numRows * sizeof( shadowRow_t ) );
 	for( int i = 0; i < numRows; i++ )
@@ -296,6 +302,11 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 					: ( s2Culled ? -0.5f : -1.0f );
 				row.atlasRect.Set( 0.0f, 0.0f, sentinel, w );
 			}
+		}
+		// Wave 3 ( F4 ): match LL_RecordShadowBody( L.shadowRow ) on lightListRows[first].atlasRect.z
+		if( count > 0 && ( lightListRows[first].atlasRect.z >= 0.0f || lightListRows[first].atlasRect.z < -1.5f ) )
+		{
+			viewDef->recordLights[record].flags |= RLF_SHADOW_BODY;
 		}
 	}
 

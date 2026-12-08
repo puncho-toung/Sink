@@ -284,6 +284,7 @@ void R_LightListNumber( const lightListLight_t* lights, int numLights, lightList
 	t.firstWide = Max( t.firstWide, 1 );
 	t.firstFogOnly = Max( t.firstFogOnly, t.firstWide );
 	t.wordsPerTile = ( t.numRecords + 31 ) / 32;
+	t.wordsPerSurf = ( t.firstFogOnly + 31 ) / 32;
 
 	// 3. bins: walking records in index order, the first to reach a bin is its lo and the last its hi, per class
 	for( int b = 0; b < numBins * LL_BIN_STRIDE; b++ )
@@ -404,14 +405,14 @@ int R_LightListCandidates( const lightListTables_t& t, const uint32* tileBits, c
 R_LightListFinishRun
 
 The job appended the surface's record indices in the order its contacted lights came. This writes
-the surface's mask ( wordsPerTile words: bit r set when the job listed r ) and rewrites the run from
+the surface's mask ( wordsPerSurf words: bit r set when the job listed r ) and rewrites the run from
 the mask, so the run is an ascending set whatever the job appended: both loops then shade in the
 same order, and a pair listed twice is shaded once. Returns the run's length.
 ====================
 */
 int R_LightListFinishRun( const lightListTables_t& t, uint16* run, int count, uint32* mask )
 {
-	for( int w = 0; w < t.wordsPerTile; w++ )
+	for( int w = 0; w < t.wordsPerSurf; w++ )
 	{
 		mask[w] = 0;
 	}
@@ -426,7 +427,7 @@ int R_LightListFinishRun( const lightListTables_t& t, uint16* run, int count, ui
 		mask[ r >> 5 ] |= 1u << ( r & 31 );
 	}
 	int num = 0;
-	for( int w = 0; w < t.wordsPerTile; w++ )
+	for( int w = 0; w < t.wordsPerSurf; w++ )
 	{
 		for( uint32 m = mask[w]; m != 0; m &= m - 1 )
 		{
@@ -479,6 +480,9 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 		return LLP_LIST;
 	}
 
+	const float invSpanX = ( float )p.width / ( p.tanRight - p.tanLeft );
+	const float invSpanY = ( float )p.height / ( p.tanTop - p.tanBottom );
+
 	// the samples: cell centres of a 4 x 4 grid ( plane ) or 4 x 4 x 4 ( box ), each weighted by its projected area
 	idVec3 normal( 0.0f, 0.0f, 0.0f );
 	if( shape.numEdges == 2 )
@@ -486,32 +490,149 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 		normal = shape.edges[0].Cross( shape.edges[1] );
 		normal.Normalize();
 	}
+
+	// Wave 3 ( F10 ): corner-bounds fast-out for off-screen / behind-near / single-tile-and-bin shapes
+	if( shape.numEdges >= 0 && shape.numEdges <= 3 )
+	{
+		const int numCorners = 1 << shape.numEdges;
+		float zMin = shape.origin.z;
+		float zMax = shape.origin.z;
+		float minX = 1e30f;
+		float maxX = -1e30f;
+		float minY = 1e30f;
+		float maxY = -1e30f;
+		for( int c = 0; c < numCorners; c++ )
+		{
+			idVec3 corner = shape.origin;
+			if( ( c & 1 ) != 0 )
+			{
+				corner += shape.edges[0];
+			}
+			if( ( c & 2 ) != 0 )
+			{
+				corner += shape.edges[1];
+			}
+			if( ( c & 4 ) != 0 )
+			{
+				corner += shape.edges[2];
+			}
+			if( corner.z < zMin )
+			{
+				zMin = corner.z;
+			}
+			if( corner.z > zMax )
+			{
+				zMax = corner.z;
+			}
+			if( corner.z > p.zNear )
+			{
+				const float invZ = 1.0f / corner.z;
+				const float cx = ( corner.x * invZ - p.tanLeft ) * invSpanX;
+				const float cy = ( p.tanTop - corner.y * invZ ) * invSpanY;
+				if( cx < minX )
+				{
+					minX = cx;
+				}
+				if( cx > maxX )
+				{
+					maxX = cx;
+				}
+				if( cy < minY )
+				{
+					minY = cy;
+				}
+				if( cy > maxY )
+				{
+					maxY = cy;
+				}
+			}
+		}
+		if( zMax <= p.zNear )
+		{
+			*how = LLH_UNSAMPLED | unknown;
+			return ( n <= p.unsampledMax ) ? LLP_LIST : LLP_ZBIN;
+		}
+		if( zMin > p.zNear )
+		{
+			if( maxX < -1e-4f || minX >= ( float )p.width + 1e-4f || maxY < -1e-4f || minY >= ( float )p.height + 1e-4f )
+			{
+				*how = LLH_UNSAMPLED | unknown;
+				return ( n <= p.unsampledMax ) ? LLP_LIST : LLP_ZBIN;
+			}
+			if( minX >= 0.0f && maxX < ( float )p.width && minY >= 0.0f && maxY < ( float )p.height )
+			{
+				const int tx0 = Min( t.tilesX - 1, ( int )minX / p.tileSize );
+				const int tx1 = Min( t.tilesX - 1, ( int )maxX / p.tileSize );
+				const int ty0 = Min( t.tilesY - 1, ( int )minY / p.tileSize );
+				const int ty1 = Min( t.tilesY - 1, ( int )maxY / p.tileSize );
+				const int b0 = R_LightListBinIndex( t, zMin );
+				const int b1 = R_LightListBinIndex( t, zMax );
+				if( tx0 == tx1 && ty0 == ty1 && b0 == b1 )
+				{
+					if( shape.numEdges == 2 && !( idMath::Fabs( normal * ( shape.origin + ( shape.edges[0] + shape.edges[1] ) * 0.5f ) ) > 0.0f ) )
+					{
+						*how = LLH_UNSAMPLED | unknown;
+						return ( n <= p.unsampledMax ) ? LLP_LIST : LLP_ZBIN;
+					}
+					const uint32* bin = t.bins + b0 * LL_BIN_STRIDE;
+					const uint32* words = tileBits + ( ty0 * t.tilesX + tx0 ) * t.wordsPerTile;
+					int candidates = 0;
+					for( int range = 0; range < 2; range++ )
+					{
+						const int lo = ( int )( bin[range] & 0xFFFFu );
+						const int hi = ( int )( bin[range] >> 16 );
+						if( lo > hi )
+						{
+							continue;
+						}
+						for( int w = lo >> 5; w <= ( hi >> 5 ); w++ )
+						{
+							const uint32 sm = mask[w];
+							if( sm != 0u )
+							{
+								candidates += R_LightListBitCount( words[w] & R_LightListWordMask( w, lo, hi ) & sm );
+							}
+						}
+					}
+					*how = LLH_SAMPLED | unknown;
+					return ( ( float )n <= p.fetchCost + ( float )candidates ) ? LLP_LIST : LLP_ZBIN;
+				}
+			}
+		}
+	}
+
 	float sum = 0.0f;
 	float weights = 0.0f;
+	const idVec3 step0 = shape.edges[0] * 0.25f;
+	const idVec3 step1 = shape.edges[1] * 0.25f;
+	const idVec3 step2 = ( shape.numEdges == 3 ) ? ( shape.edges[2] * 0.25f ) : vec3_origin;
+	idVec3 qBase = shape.origin + ( step0 + step1 ) * 0.5f;
+	if( shape.numEdges == 3 )
+	{
+		qBase += step2 * 0.5f;
+	}
 	const int layers = ( shape.numEdges == 3 ) ? 4 : 1;
 	for( int k = 0; k < layers; k++ )
 	{
+		const idVec3 qLayer = qBase + step2 * ( float )k;
 		for( int j = 0; j < 4; j++ )
 		{
-			for( int i = 0; i < 4; i++ )
+			idVec3 q = qLayer + step1 * ( float )j;
+			for( int i = 0; i < 4; i++, q += step0 )
 			{
-				idVec3 q = shape.origin + shape.edges[0] * ( ( ( float )i + 0.5f ) * 0.25f ) + shape.edges[1] * ( ( ( float )j + 0.5f ) * 0.25f );
-				if( shape.numEdges == 3 )
-				{
-					q += shape.edges[2] * ( ( ( float )k + 0.5f ) * 0.25f );
-				}
 				if( q.z <= p.zNear )
 				{
 					continue;
 				}
-				const float x = ( q.x / q.z - p.tanLeft ) / ( p.tanRight - p.tanLeft ) * ( float )p.width;
-				const float y = ( p.tanTop - q.y / q.z ) / ( p.tanTop - p.tanBottom ) * ( float )p.height;
+				const float invZ = 1.0f / q.z;
+				const float x = ( q.x * invZ - p.tanLeft ) * invSpanX;
+				const float y = ( p.tanTop - q.y * invZ ) * invSpanY;
 				if( !( x >= 0.0f && x < ( float )p.width && y >= 0.0f && y < ( float )p.height ) )
 				{
 					continue;
 				}
-				const float z3 = q.z * q.z * q.z;
-				const float weight = ( ( shape.numEdges == 3 ) ? q.Length() : idMath::Fabs( normal * q ) ) / z3;
+				const float invZ3 = invZ * invZ * invZ;
+				const float weight = ( ( shape.numEdges == 3 ) ? q.Length() : idMath::Fabs( normal * q ) ) * invZ3;
 				const uint32* bin = t.bins + R_LightListBinIndex( t, q.z ) * LL_BIN_STRIDE;
 				const uint32* words = tileBits + ( ( ( int )y / p.tileSize ) * t.tilesX + ( int )x / p.tileSize ) * t.wordsPerTile;
 				int candidates = 0;
@@ -519,9 +640,17 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 				{
 					const int lo = ( int )( bin[range] & 0xFFFFu );
 					const int hi = ( int )( bin[range] >> 16 );
-					for( int w = lo >> 5; w <= ( hi >> 5 ) && lo <= hi; w++ )
+					if( lo > hi )
 					{
-						candidates += R_LightListBitCount( words[w] & R_LightListWordMask( w, lo, hi ) & mask[w] );
+						continue;
+					}
+					for( int w = lo >> 5; w <= ( hi >> 5 ); w++ )
+					{
+						const uint32 sm = mask[w];
+						if( sm != 0u )
+						{
+							candidates += R_LightListBitCount( words[w] & R_LightListWordMask( w, lo, hi ) & sm );
+						}
 					}
 				}
 				sum += weight * ( float )candidates;
@@ -552,7 +681,7 @@ R_LightListPack
 
 Serial, in draw order. Pool word 0 holds 0 ( the sun's record index, which the list loop reads on the
 Z-bin path ) and words [ 1, 33 ) are the shared all-ones mask. A list-path run is copied after them,
-one word per record index; a Z-bin surface gets its mask, wordsPerTile words.
+one word per record index; a Z-bin surface gets its mask, wordsPerSurf words.
 The pool full: a run that does not fit becomes its mask ( at most 32 words ); a mask that does not
 fit points at the all-ones mask, where the surface keeps every light it lists and may gain others
 ( loud: counted, the glue warns, the path view paints it magenta ) - never a dropped light. Every
@@ -610,11 +739,11 @@ void R_LightListPack( const lightListTables_t& t, lightListSurface_t** surfs, in
 			stats.poolOverflow++;					// the run does not fit: its mask may
 			surf.path = LLP_ZBIN;
 		}
-		if( used + t.wordsPerTile <= t.parms.poolCap )
+		if( used + t.wordsPerSurf <= t.parms.poolCap )
 		{
 			surf.path = LLP_ZBIN;
 			surf.first = ( uint32 )used;
-			for( int w = 0; w < t.wordsPerTile; w++ )
+			for( int w = 0; w < t.wordsPerSurf; w++ )
 			{
 				pool[used + w] = 0;
 			}
@@ -622,7 +751,7 @@ void R_LightListPack( const lightListTables_t& t, lightListSurface_t** surfs, in
 			{
 				pool[ used + ( surf.run[i] >> 5 ) ] |= 1u << ( surf.run[i] & 31 );
 			}
-			used += t.wordsPerTile;
+			used += t.wordsPerSurf;
 			stats.zbinSurfs++;
 			continue;
 		}
@@ -1711,7 +1840,7 @@ void R_BuildLightLists()
 		if( s != NULL && s->run != NULL )
 		{
 			surfs[numSurfs++] = s;
-			poolWords += Max( ( int )s->count, t.wordsPerTile );				// whichever of the run and the mask it ends up with
+			poolWords += Max( ( int )s->count, t.wordsPerSurf );				// whichever of the run and the mask it ends up with
 		}
 	}
 	// the pool is sized by what this view can use, not at its cap: R_FrameAlloc clears what it hands out
