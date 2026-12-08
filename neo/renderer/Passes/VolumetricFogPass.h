@@ -92,6 +92,9 @@ public:
 	void	Apply( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );		// the composite
 	void	DebugTools( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// track V's debug overlay, called from DBG_RenderDebugTools
 	bool	ProbeStageTranslucent( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// V5: a probe's centre pixel behind the translucents; true where it copied
+	bool	HasMedium( const viewDef_t* viewDef ) const;
+	bool	CanApply( const viewDef_t* viewDef ) const;
+	void	RunIdleBookkeeping( const viewDef_t* viewDef );
 
 private:
 	struct kernel_t

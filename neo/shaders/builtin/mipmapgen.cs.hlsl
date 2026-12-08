@@ -142,6 +142,9 @@ groupshared VALUE_TYPE s_ReductionData[GROUP_SIZE][GROUP_SIZE];
 			u_output[level - 1][groupIdx.xy * outGroupSize + threadIdx.xy] = value;
 		}
 
-		GroupMemoryBarrierWithGroupSync();
+		if( level < g_MipMapGen.numLODs )
+		{
+			GroupMemoryBarrierWithGroupSync();
+		}
 	}
 }

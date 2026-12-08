@@ -343,6 +343,7 @@ public:
 	idList<struct idRenderMediaLocal*, TAG_RENDER>	mediaDefs;		// TRACK M ( WP-M1b ): placed fog volumes, NULL where freed
 
 	int						nextUniqueId;			// X0 ( D44 ): source of the defs' uniqueId; 1 in the constructor, never reset by InitFromMap
+	int						shadowCacheWorldSerial;	// Wave 4: incremented in FreeDefs() so same-map/same-world reloads flush shadow cache state
 
 	// lazy once-per-map cache of <mapbase>.shprobes
 	idList<shProbeEntry_t>	shProbeEntries;

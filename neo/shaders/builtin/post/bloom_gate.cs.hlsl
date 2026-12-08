@@ -35,7 +35,7 @@ struct BloomGateConstants
 {
 	int4	rect;		// xy the view rectangle's origin in the frame, zw its size ( pixels )
 	float4	params;		// x the cap's factor ( 1.002 ); y 1 = write the blocks' slot sums; z the hot level, w the threshold ( exposed, the bias divided out )
-	float4	expo;		// x the exposure scale exp2( r_exposure + the main view's offset ), y the fallback adapted luminance ( 0.5, WP-J1; the first pass's E ); zw 0
+	float4	expo;		// x the exposure scale exp2( r_exposure + the main view's offset ), y the fallback adapted luminance ( 0.5, WP-J1; the first pass's E ); z 1 = expo.y holds constant adapted luminance; w 0
 	float4	slotGain;	// each slot's strength
 	float4	slotBoost;	// each slot's boost in stops ( 0: none )
 };
@@ -52,19 +52,22 @@ VK_IMAGE_FORMAT( "rgba32f" ) RWTexture2D<float4> u_Share : register( u2 );
 #define GATE_TILE 16
 #define GATE_APRON 8
 #define GATE_REGION 32		// the tile and its apron on either side
+#define GATE_MASK_DIM 28	// [2..29]
+#define GATE_F_DIM 26		// [3..28]
+#define GATE_CORE_DIM 18	// [7..24]
 #define GATE_BLOCK 4		// a block of the share sums: a texel of level 1
 #define GATE_SLOTS 4		// BLOOM_STYLE_SLOTS
 
 static const float3 GATE_LUMA = float3( 0.2126, 0.7152, 0.0722 );
 static const float GATE_NO_FLOOR = 65504.0;
 
-groupshared float s_Mask[GATE_REGION][GATE_REGION];		// [y][x], the mask over the tile +- 8
-groupshared float s_F[GATE_REGION][GATE_REGION];		// F over the tile +- 6 ( GATE_NO_FLOOR where masked )
-groupshared float s_RowMin[GATE_REGION][GATE_TILE];		// F's least over +- 5 along x, for the tile's columns
+groupshared float s_Mask[GATE_MASK_DIM][GATE_MASK_DIM];		// [y-2][x-2], the mask over [2..29]^2
+groupshared float s_F[GATE_F_DIM][GATE_F_DIM];				// F over [3..28]^2 ( GATE_NO_FLOOR where masked )
+groupshared float s_RowMin[GATE_F_DIM][GATE_TILE];			// F's least over +- 5 along x, rows [3..28], for the tile's columns
 #if STYLES
-groupshared uint s_Slot[GATE_REGION][GATE_REGION];		// the slot each mask value was drawn with
-groupshared float s_W[GATE_TILE * GATE_TILE];			// each pixel's light into the shares
-groupshared uint s_WSlot[GATE_TILE * GATE_TILE];		// and its slot
+groupshared uint s_Slot[GATE_CORE_DIM][GATE_CORE_DIM];		// the slot each mask value was drawn with over [7..24]^2
+groupshared float s_W[GATE_TILE * GATE_TILE];				// each pixel's light into the shares
+groupshared uint s_WSlot[GATE_TILE * GATE_TILE];			// and its slot
 #endif
 groupshared uint s_Found;
 
@@ -115,16 +118,16 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	}
 	GroupMemoryBarrierWithGroupSync();
 
-	// 1. the mask over the tile +- 8, four texels a thread; whether any is lit
+	// 1a. load the 18x18 core [7..24]^2 and check whether any mask pixel affecting the 16x16 tile is lit
 	uint found = 0u;
-	for( uint k = tid; k < GATE_REGION * GATE_REGION; k += GATE_TILE * GATE_TILE )
+	for( uint k = tid; k < GATE_CORE_DIM * GATE_CORE_DIM; k += GATE_TILE * GATE_TILE )
 	{
-		const int rx = ( int )( k % GATE_REGION );
-		const int ry = ( int )( k / GATE_REGION );
+		const int rx = ( int )( k % GATE_CORE_DIM ) + 7;
+		const int ry = ( int )( k / GATE_CORE_DIM ) + 7;
 		const float2 m = t_Mask.Load( GatePixel( tileOrigin + int2( rx, ry ) - GATE_APRON ) ).rg;
-		s_Mask[ry][rx] = m.x;
+		s_Mask[ry - 2][rx - 2] = m.x;
 #if STYLES
-		s_Slot[ry][rx] = GateSlot( m );
+		s_Slot[ry - 7][rx - 7] = GateSlot( m );
 #endif
 		found |= ( m.x > 0.0 ) ? 1u : 0u;
 	}
@@ -159,11 +162,32 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 		u_Flags[ gid.xy ] = 1u;
 	}
 
-	// 2. F over the tile +- 6 ( region 2 to 29 ): the frame's luminance where the mask widened over 3 x 3 is 0
-	for( uint k = tid; k < 28u * 28u; k += GATE_TILE * GATE_TILE )
+	// 1b. remaining mask apron [2..29]^2 \ [7..24]^2 ( 460 texels, .r only ) needed by Step 2's 3x3 widening
+	for( uint k = tid; k < 460u; k += GATE_TILE * GATE_TILE )
 	{
-		const int rx = ( int )( k % 28u ) + 2;
-		const int ry = ( int )( k / 28u ) + 2;
+		int rx, ry;
+		if( k < 280u )
+		{
+			const uint r = k / 28u;
+			ry = ( int )( ( r < 5u ) ? ( r + 2u ) : ( r + 20u ) );
+			rx = ( int )( k % 28u ) + 2;
+		}
+		else
+		{
+			const uint m = k - 280u;
+			const uint col = m % 10u;
+			ry = ( int )( m / 10u ) + 7;
+			rx = ( int )( ( col < 5u ) ? ( col + 2u ) : ( col + 20u ) );
+		}
+		s_Mask[ry - 2][rx - 2] = t_Mask.Load( GatePixel( tileOrigin + int2( rx, ry ) - GATE_APRON ) ).r;
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	// 2. F over [3..28]^2 ( 26 x 26 ): skip frame load when widened mask > 0
+	for( uint k = tid; k < GATE_F_DIM * GATE_F_DIM; k += GATE_TILE * GATE_TILE )
+	{
+		const int rx = ( int )( k % GATE_F_DIM ) + 3;
+		const int ry = ( int )( k / GATE_F_DIM ) + 3;
 		float wide = 0.0;
 		[unroll]
 		for( int dy = -1; dy <= 1; dy++ )
@@ -171,16 +195,21 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 			[unroll]
 			for( int dx = -1; dx <= 1; dx++ )
 			{
-				wide = max( wide, s_Mask[ry + dy][rx + dx] );
+				wide = max( wide, s_Mask[ry + dy - 2][rx + dx - 2] );
 			}
 		}
-		const float3 c = GateScrub( t_Frame.Load( GatePixel( tileOrigin + int2( rx, ry ) - GATE_APRON ) ).rgb );
-		s_F[ry][rx] = ( wide > 0.0 ) ? GATE_NO_FLOOR : dot( c, GATE_LUMA );
+		float fVal = GATE_NO_FLOOR;
+		if( !( wide > 0.0 ) )
+		{
+			const float3 c = GateScrub( t_Frame.Load( GatePixel( tileOrigin + int2( rx, ry ) - GATE_APRON ) ).rgb );
+			fVal = dot( c, GATE_LUMA );
+		}
+		s_F[ry - 3][rx - 3] = fVal;
 	}
 	GroupMemoryBarrierWithGroupSync();
 
 	// 3. the least F over +- 5 along x, rows 3 to 28 ( the tile +- 5 ), the tile's sixteen columns
-	for( uint k = tid; k < 26u * GATE_TILE; k += GATE_TILE * GATE_TILE )
+	for( uint k = tid; k < GATE_F_DIM * GATE_TILE; k += GATE_TILE * GATE_TILE )
 	{
 		const int cx = ( int )( k % GATE_TILE );
 		const int ry = ( int )( k / GATE_TILE ) + 3;
@@ -188,14 +217,13 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 		[unroll]
 		for( int dx = -5; dx <= 5; dx++ )
 		{
-			v = min( v, s_F[ry][cx + GATE_APRON + dx] );
+			v = min( v, s_F[ry - 3][cx + 5 + dx] );
 		}
-		s_RowMin[ry][cx] = v;
+		s_RowMin[ry - 3][cx] = v;
 	}
 	GroupMemoryBarrierWithGroupSync();
 
-	// 4. this thread's pixel: the floor over +- 5 along y, the cap, est. A pixel beyond the view writes nothing and adds
-	// nothing to its block ( every thread reaches the barrier below )
+	// 4. this thread's pixel: compute 3x3 wide mask (and slot) first; unmasked pixels fast-out (0,0,0,1)
 	const int2 own = int2( gtid.xy );
 	const int2 p = tileOrigin + own;
 	const bool inside = all( p < g_Gate.rect.zw );
@@ -203,16 +231,6 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	uint slot = 0u;
 	if( inside )
 	{
-		float floorL = GATE_NO_FLOOR;
-		[unroll]
-		for( int dy = -5; dy <= 5; dy++ )
-		{
-			floorL = min( floorL, s_RowMin[own.y + GATE_APRON + dy][own.x] );
-		}
-		if( floorL >= GATE_NO_FLOOR )
-		{
-			floorL = 0.0;
-		}
 		float wide = 0.0;
 		[unroll]
 		for( int wy = -1; wy <= 1; wy++ )
@@ -220,53 +238,70 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 			[unroll]
 			for( int wx = -1; wx <= 1; wx++ )
 			{
-				const float mv = s_Mask[own.y + GATE_APRON + wy][own.x + GATE_APRON + wx];
+				const float mv = s_Mask[own.y + 6 + wy][own.x + 6 + wx];
 #if STYLES
 				if( mv > wide )
 				{
 					wide = mv;
-					slot = s_Slot[own.y + GATE_APRON + wy][own.x + GATE_APRON + wx];
+					slot = s_Slot[own.y + 1 + wy][own.x + 1 + wx];
 				}
 #else
 				wide = max( wide, mv );
 #endif
 			}
 		}
-		const float m = g_Gate.params.x * wide;
-		const float3 R = GateScrub( t_Frame.Load( int3( g_Gate.rect.xy + p, 0 ) ).rgb );
-		const float L = dot( R, GATE_LUMA );
-		const float e = min( max( 0.0, L - floorL ), m );
-		float3 est = ( e >= L ) ? R : R * ( e / max( L, 1e-30 ) );
-
-		// WP-J27: the slot's strength, then its boost from the pixel's exposed brightness ( its largest channel times E, the
-		// first pass's measure ) against the threshold and the hot level
-		est *= GateSlotValue( g_Gate.slotGain, slot );
-		const float stops = GateSlotValue( g_Gate.slotBoost, slot );
-		float boost = 1.0;
-#if STYLES
-		const bool measure = true;		// the sums want every pixel's light above the threshold
-#else
-		const bool measure = stops > 0.0;
-#endif
-		if( measure )
+		if( wide > 0.0 )
 		{
-			float adapted = asfloat( t_Exposure[0] );
-			if( !( adapted > 0.0 ) )
+			float floorL = GATE_NO_FLOOR;
+			[unroll]
+			for( int dy = -5; dy <= 5; dy++ )
 			{
-				adapted = g_Gate.expo.y;
+				floorL = min( floorL, s_RowMin[own.y + 5 + dy][own.x] );
 			}
-			const float E = min( g_Gate.expo.x / max( adapted, 0.0001 ), 1.0e9 );
-			const float B = max( est.r, max( est.g, est.b ) ) * E;
-			const float T = g_Gate.params.w;
-			if( stops > 0.0 && B > T )
+			if( floorL >= GATE_NO_FLOOR )
 			{
-				float s = saturate( log2( B / T ) / log2( g_Gate.params.z / T ) );
-				s = s * s * ( 3.0 - 2.0 * s );
-				boost = exp2( stops * s );
+				floorL = 0.0;
 			}
-			weight = max( 0.0, B - T ) * boost;
+			const float m = g_Gate.params.x * wide;
+			const float3 R = GateScrub( t_Frame.Load( int3( g_Gate.rect.xy + p, 0 ) ).rgb );
+			const float L = dot( R, GATE_LUMA );
+			const float e = min( max( 0.0, L - floorL ), m );
+			float3 est = ( e >= L ) ? R : R * ( e / max( L, 1e-30 ) );
+
+			// WP-J27: the slot's strength, then its boost from the pixel's exposed brightness ( its largest channel times E, the
+			// first pass's measure ) against the threshold and the hot level
+			est *= GateSlotValue( g_Gate.slotGain, slot );
+			const float stops = GateSlotValue( g_Gate.slotBoost, slot );
+			float boost = 1.0;
+#if STYLES
+			const bool measure = true;		// the sums want every pixel's light above the threshold
+#else
+			const bool measure = stops > 0.0;
+#endif
+			if( measure )
+			{
+				float adapted = ( g_Gate.expo.z > 0.0 ) ? g_Gate.expo.y : asfloat( t_Exposure[0] );
+				if( !( adapted > 0.0 ) )
+				{
+					adapted = g_Gate.expo.y;
+				}
+				const float E = min( g_Gate.expo.x / max( adapted, 0.0001 ), 1.0e9 );
+				const float B = max( est.r, max( est.g, est.b ) ) * E;
+				const float T = g_Gate.params.w;
+				if( stops > 0.0 && B > T )
+				{
+					float s = saturate( log2( B / T ) / log2( g_Gate.params.z / T ) );
+					s = s * s * ( 3.0 - 2.0 * s );
+					boost = exp2( stops * s );
+				}
+				weight = max( 0.0, B - T ) * boost;
+			}
+			u_Gated[ uint2( g_Gate.rect.xy + p ) ] = float4( est, boost );
 		}
-		u_Gated[ uint2( g_Gate.rect.xy + p ) ] = float4( est, boost );
+		else
+		{
+			u_Gated[ uint2( g_Gate.rect.xy + p ) ] = float4( 0.0, 0.0, 0.0, 1.0 );
+		}
 	}
 
 #if STYLES

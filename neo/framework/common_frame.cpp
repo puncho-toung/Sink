@@ -513,9 +513,12 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 	// TRACK J ( WP-J32 ): in the header's order
 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuSupersampleMicroseconds() );
 	// TRACK J ( WP-J17 ): in the header's order
+	const uint64 shaderPassRaw = GetRendererGpuShaderPassMicroseconds();
+	const uint64 shaderPassNested = ( shaderPassRaw > 0 ) ? ( GetRendererGpuVolumetricsApplyMicroseconds() + GetRendererGpuInteractionsTranslucentMicroseconds() + GetRendererGpuForwardTranslucentMicroseconds() ) : 0;
+	const uint64 shaderPassSelf = ( shaderPassRaw > shaderPassNested ) ? ( shaderPassRaw - shaderPassNested ) : 0;
 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%i,%i", ( unsigned long long )GetRendererGpuGeometryMicroseconds(),
 							   ( unsigned long long )GetRendererGpuHiZMicroseconds(), ( unsigned long long )GetRendererGpuSSAOMicroseconds(),
-							   ( unsigned long long )GetRendererGpuInteractionsMicroseconds(), ( unsigned long long )GetRendererGpuShaderPassMicroseconds(),
+							   ( unsigned long long )GetRendererGpuInteractionsMicroseconds(), ( unsigned long long )shaderPassSelf,
 							   ( unsigned long long )GetRendererGpuFogAllLightsMicroseconds(), ( unsigned long long )GetRendererGpuMsaaDepthMicroseconds(),
 							   ( unsigned long long )GetRendererGpuMsaaResolveMicroseconds(), stats_backend.c_msaaSamples, stats_backend.c_msaaSeeded );
 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu", ( unsigned long long )GetRendererGpuMsaaCopyMicroseconds(),

@@ -1037,6 +1037,10 @@ public:
 	{
 		return readsSceneCopy;
 	}
+	bool				ReadsCurrentRender() const
+	{
+		return readsCurrentRender;
+	}
 	// ---- END TRACK J ----
 	// ---- TRACK K ( WP-K6 ): the material draws the blood stage ( a reflect2 stage over a bump stage ), which reads WP-K5's
 	// colour chain: a view that draws it builds the chain ( viewDef_t::ssrBlood ) ----
@@ -1044,6 +1048,7 @@ public:
 	{
 		return ssrBloodStage;
 	}
+	bool				HasActiveSsrBloodStage( const float* regs ) const;
 	// ---- TRACK K end ----
 	// WP-J21: the material's own glow word ( glowKey_t ); each stage's mark is in shaderStage_t::glowMark
 	int					GetGlowKey() const
@@ -1191,6 +1196,7 @@ private:
 	bool				suppressInSubview;
 	bool				portalSky;
 	bool				readsSceneCopy;		// TRACK J ( WP-J32 ): ReadsSceneCopy
+	bool				readsCurrentRender;	// stage references _currentRender
 	bool				ssrBloodStage;		// TRACK K ( WP-K6 ): HasSsrBloodStage
 	bool				canForwardList;		// F11 Phase 1: single static interaction eligible for forward light lists
 	int					refCount;

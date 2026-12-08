@@ -247,6 +247,7 @@ idRenderWorldLocal::idRenderWorldLocal()
 	numInterAreaPortals = 0;
 
 	nextUniqueId = 1;			// X0 ( D44 ): 0 means "never assigned", so the ids start at 1
+	shadowCacheWorldSerial = 0;
 
 	interactionTable = NULL;
 	interactionIndex = NULL;
@@ -1519,6 +1520,8 @@ void idRenderWorldLocal::RenderScene( const renderView_t* renderView )
 	parms->windowRect = parms->viewport;
 	parms->superSample = 1.0f;
 	parms->readsSceneCopy = false;
+	parms->readsCurrentRender = false;
+	parms->hasBumpyEnv2 = false;
 	if( tr.superSampleQuarters > 4 && !( parms->renderView.rdflags & RDF_IRRADIANCE ) )
 	{
 		idScreenRect& windowRect = parms->windowRect;

@@ -236,6 +236,10 @@ void idRenderBackend::Init()
 	msaaSubviewDrew = false;
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
+	msaaDepthOnlyEligible = false;
+	swapchainNeedsBlit = false;
+	hiZCleared = false;
+	hiZForceAllMips = false;
 
 	// X0: the froxel fog parms - a volatile constant buffer, zeroed at the start of every 3D view ( D66 ).
 	// Created here ( not in ClearCaches ): it does not depend on the render size, and the device and
@@ -2943,6 +2947,7 @@ void idRenderBackend::GL_StartFrame()
 		}
 
 		hiZGenPass = new MipMapGenPass( deviceManager->GetDevice(), globalImages->hierarchicalZbufferImage->GetTextureHandle() );
+		hiZCleared = false;
 	}
 
 	if( !toneMapPass )
@@ -3434,6 +3439,7 @@ void idRenderBackend::MsaaClearCaches()
 	msaaCopyTarget = NULL;		// deleted with the framebuffer list
 	msaaActive = false;
 	depthFillMask = 0;
+	msaaDepthOnlyEligible = false;
 }
 
 /*
@@ -3454,6 +3460,7 @@ void idRenderBackend::ClearCaches()
 		delete hiZGenPass;
 		hiZGenPass = nullptr;
 	}
+	hiZCleared = false;
 
 	// ---- GTAO ( 2026-12-03 ) ----
 	if( gtaoPass )
@@ -3521,6 +3528,8 @@ void idRenderBackend::ClearCaches()
 	}
 	ssrBloodChain = NULL;
 	ssrBloodChainLast = NULL;
+	bloodViewCached = NULL;
+	bloodPrevClipComputed = false;
 	portalSkyCaptured = false;
 	portalSkyValid = false;
 	ResetGraphicsStateCache();
@@ -3555,6 +3564,15 @@ engine's cache does not describe; after this call the next engine draw sets its 
 void idRenderBackend::ResetGraphicsStateCache()
 {
 	currentPipeline = nullptr;
+	prevBindingLayoutType = -1;
+}
+
+void idRenderBackend::InvalidateBoundImageSlot( int unit )
+{
+	if( unit >= 0 && unit < prevContext.imageParms.Num() )
+	{
+		prevContext.imageParms[unit] = NULL;
+	}
 	prevBindingLayoutType = -1;
 }
 
@@ -3664,6 +3682,7 @@ void idRenderBackend::SetBuffer( const void* data )
 		OPTICK_GPU_EVENT( "Render_ClearBuffer" );
 
 		GL_Clear( true, false, false, 0, debugClear[0], debugClear[1], debugClear[2], debugClear[3], true, true );
+		swapchainNeedsBlit = true;
 	}
 
 	renderLog.CloseBlock();
@@ -3686,6 +3705,7 @@ idRenderBackend::idRenderBackend()
 	shadowAtlasFailedHighWater = 0;
 	// ---- TRACK S: shadow cache ----
 	shadowCacheTargetSerial = 0;
+	shadowCacheCopyInstanceCapacity = 0;
 	memset( shadowCacheBuilt, 0, sizeof( shadowCacheBuilt ) );
 	shadowCacheMisses = 0;
 	shadowCacheHeals = 0;
@@ -3732,6 +3752,8 @@ idRenderBackend::idRenderBackend()
 	ssrChainView = false;		// WP-K6
 	ssrBloodChain = NULL;		// WP-K6
 	ssrBloodChainLast = NULL;	// WP-K6
+	bloodViewCached = NULL;
+	bloodPrevClipComputed = false;
 	ssrFrameIndex = 0;
 	// ---- TRACK K end ----
 	froxelFogParmsWindowWritten = false;
@@ -3742,6 +3764,10 @@ idRenderBackend::idRenderBackend()
 	msaaSubviewDrew = false;
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
+	msaaDepthOnlyEligible = false;
+	swapchainNeedsBlit = false;
+	hiZCleared = false;
+	hiZForceAllMips = false;
 	taaResolvedThisView = false;
 	ssSceneCopyBound = false;
 	// ---- END TRACK J ----
@@ -3750,6 +3776,8 @@ idRenderBackend::idRenderBackend()
 	portalSkyStage = false;
 	glowGateView = false;		// WP-J21: set for each view where it binds _hdr
 	glowMaskWritten = false;
+	glowMaskCleared = false;
+	prevFillGbufferSvc = -1;
 	froxelGlowView = false;		// WP-J21: set by the fog's apply
 	froxelNoGlowVolume = NULL;
 	viewHistoryCut = false;

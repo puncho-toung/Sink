@@ -471,8 +471,10 @@ CONSOLE_COMMAND( dumpHiZ, "builds one frame and writes one Hi-Z mip as a PFM, ch
 		return;
 	}
 
+	backEnd.SetHiZForceAllMips( true );
 	R_VerifyBuildFrame();
 	R_VerifyDrawFrame();
+	backEnd.SetHiZForceAllMips( false );
 
 	nvrhi::ITexture* hiZ = globalImages->hierarchicalZbufferImage->GetTextureHandle();
 

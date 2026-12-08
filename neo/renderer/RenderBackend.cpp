@@ -60,6 +60,12 @@ idCVar r_aoMicroShadows( "r_aoMicroShadows", "1", CVAR_RENDERER | CVAR_FLOAT | C
 // track F ( F7k ): neighbouring draws of one static vertex block whose index ranges touch, drawn as one
 idCVar r_joinDraws( "r_joinDraws", "1", CVAR_RENDERER | CVAR_BOOL, "draw neighbouring surfaces of one static vertex block whose indexes touch as one draw ( the depth pre-pass, shadow maps, the G-buffer fill ); 0 = a draw each" );
 
+// Wave 4 cvars ( default on, toggleable 0 for A/B and #off gates )
+idCVar r_depthOnlyPrepass( "r_depthOnlyPrepass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (M1/M2): draw MSAA Pass-1 and single-sampled Pass-2 opaque prepass on depth-only FBO with PS=nullptr, weapon-first" );
+idCVar r_coalescePostBlits( "r_coalescePostBlits", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (T4): coalesce redundant ldrImage->swapchain blits, guard ldrImage->postProcFBO copy, skip unscaled SS_SUBVIEW tonemap, and skip idle CRTPostProcess" );
+idCVar r_hiZFastDispatch( "r_hiZFastDispatch", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H1): fix per-pass Hi-Z dispatch scaling, clear _cszBuffer once per resize, and cap mips dynamically to actual consumers" );
+idCVar r_stagePassOptimize( "r_stagePassOptimize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H2/H3/H4/H5/H7/H8a): skip redundant G-buffer clears/parms/passes, coalesce empty stage splits, pre-clear glow mask, and cache blood SSR matrices" );
+
 /*
 ==================
 RB_JoinTouching
@@ -647,117 +653,92 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 	}
 	else if( pStage->texture.texgen == TG_REFLECT_CUBE2 )
 	{
-		// the bounds, their centre and the positions are relative to the render origin; cleared
-		// bounds ( .w = 0 ) were never converted, and the shaders then read none of them
-		idVec4 probeMins, probeMaxs, probeCenter;
+		// Wave 4 (H8a): per-view blood SSR parms/matrices computed once per viewDef instead of per stage
+		const bool cacheBlood = r_stagePassOptimize.GetBool();
+		if( !cacheBlood || bloodViewCached != viewDef )
+		{
+			bloodProbeMins[0] = viewDef->probeBoundsRel[0][0];
+			bloodProbeMins[1] = viewDef->probeBoundsRel[0][1];
+			bloodProbeMins[2] = viewDef->probeBoundsRel[0][2];
+			bloodProbeMins[3] = viewDef->probeBoundsRel.IsCleared() ? 0.0f : 1.0f;
 
-		probeMins[0] = viewDef->probeBoundsRel[0][0];
-		probeMins[1] = viewDef->probeBoundsRel[0][1];
-		probeMins[2] = viewDef->probeBoundsRel[0][2];
-		probeMins[3] = viewDef->probeBoundsRel.IsCleared() ? 0.0f : 1.0f;
+			bloodProbeMaxs[0] = viewDef->probeBoundsRel[1][0];
+			bloodProbeMaxs[1] = viewDef->probeBoundsRel[1][1];
+			bloodProbeMaxs[2] = viewDef->probeBoundsRel[1][2];
+			bloodProbeMaxs[3] = ( float )viewDef->viewport.x1;
 
-		probeMaxs[0] = viewDef->probeBoundsRel[1][0];
-		probeMaxs[1] = viewDef->probeBoundsRel[1][1];
-		probeMaxs[2] = viewDef->probeBoundsRel[1][2];
-		probeMaxs[3] = ( float )viewDef->viewport.x1;		// TRACK K ( WP-K6 ): the viewport's origin in the render-size images ( r_screenFraction )
+			idVec3 center = viewDef->probeBoundsRel.GetCenter();
+			bloodProbeCenter.Set( center.x, center.y, center.z, ( float )viewDef->viewport.y1 );
 
-		idVec3 center = viewDef->probeBoundsRel.GetCenter();
-		probeCenter.Set( center.x, center.y, center.z, ( float )viewDef->viewport.y1 );		// TRACK K ( WP-K6 ): w was 1, read by nothing
+			bloodBlendsParms = viewDef->radianceImageBlends;
+			bloodBlendsParms.w = r_specularAA.GetBool()
+								 ? ( 0.15915494f * idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() ) )
+								 : 0.0f;
 
-		SetVertexParm( RENDERPARM_WOBBLESKY_X, probeMins.ToFloatPtr() );
-		SetVertexParm( RENDERPARM_WOBBLESKY_Y, probeMaxs.ToFloatPtr() );
-		SetVertexParm( RENDERPARM_WOBBLESKY_Z, probeCenter.ToFloatPtr() );
+			bloodSsrParms.x = idMath::ClampFloat( 1.0f, 64.0f, r_ssrStride.GetFloat() );
+			if( R_ViewIsScaled( viewDef ) )
+			{
+				bloodSsrParms.x *= viewDef->superSample;
+			}
+			bloodSsrParms.y = idMath::ClampFloat( 0.1f, 1000.0f, r_ssrMaxDistance.GetFloat() );
+			bloodSsrParms.z = idMath::ClampFloat( 0.05f, 32.0f, r_ssrZThickness.GetFloat() );
+			bloodSsrParms.w = idMath::ClampFloat( 0.0f, 1.0f, r_ssrJitter.GetFloat() );
+
+			idRenderMatrix::Transpose( *( idRenderMatrix* ) viewDef->worldSpace.modelViewMatrix, bloodViewMatrix );
+
+			ALIGNTYPE16 const idRenderMatrix matClipToUvzw(
+				0.5f,  0.0f, 0.0f, 0.5f,
+				0.0f,  -0.5f, 0.0f, 0.5f,
+				0.0f,  0.0f, 1.0f, 0.0f,
+				0.0f,  0.0f, 0.0f, 1.0f
+			);
+
+			const int w = viewDef->viewport.x2 + 1 - viewDef->viewport.x1;
+			const int h = viewDef->viewport.y2 + 1 - viewDef->viewport.y1;
+
+			ALIGNTYPE16 const idRenderMatrix screenScale(
+				w,  0.0f, 0.0f, 0.0f,
+				0.0f, h, 0.0f, 0.0f,
+				0.0f,  0.0f, 1.0f, 0.0f,
+				0.0f,  0.0f, 0.0f, 1.0f
+			);
+
+			idRenderMatrix screenSpaceScaled;
+			idRenderMatrix::Multiply( screenScale, matClipToUvzw, screenSpaceScaled );
+			idRenderMatrix::Multiply( screenSpaceScaled, viewDef->projectionRenderMatrix, bloodScreenSpace );
+
+			bloodViewCached = viewDef;
+			bloodPrevClipComputed = false;
+		}
+
+		SetVertexParm( RENDERPARM_WOBBLESKY_X, bloodProbeMins.ToFloatPtr() );
+		SetVertexParm( RENDERPARM_WOBBLESKY_Y, bloodProbeMaxs.ToFloatPtr() );
+		SetVertexParm( RENDERPARM_WOBBLESKY_Z, bloodProbeCenter.ToFloatPtr() );
 
 		SetVertexParm( RENDERPARM_TEXGEN_0_S, viewDef->probePositionsRel[0].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_TEXGEN_0_T, viewDef->probePositionsRel[1].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_TEXGEN_0_Q, viewDef->probePositionsRel[2].ToFloatPtr() );
 
-		// specular cubemap blend weights (.w carries Tokuyoshi T1 specular AA variance for blood SSR)
-		idVec4 bloodBlends = viewDef->radianceImageBlends;
-		bloodBlends.w = r_specularAA.GetBool()
-						? ( 0.15915494f * idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() ) )
-						: 0.0f;
-		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, bloodBlends.ToFloatPtr() );
+		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, bloodBlendsParms.ToFloatPtr() );
 
-		// general SSR parms
-		idVec4 ssrParms;
-		ssrParms.x = idMath::ClampFloat( 1.0f, 64.0f, r_ssrStride.GetFloat() );		// TRACK K ( WP-K6 ): bounded ( Neon's review, 6 )
-		// ---- TRACK J ( WP-J32 ): the march's stride is in the scene's pixels: in a scaled view the stride times the factor, so a
-		// reflection reaches as far across the screen as at factor 1 ( 2.5 ) ----
-		if( R_ViewIsScaled( viewDef ) )
-		{
-			ssrParms.x *= viewDef->superSample;
-		}
-		// ---- END TRACK J ----
-		// TRACK K ( WP-K6 ): bounded ( Neon's review, 6 ): a stride under 1 stalls the march, a thickness of a metre hits at once
-		ssrParms.y = idMath::ClampFloat( 0.1f, 1000.0f, r_ssrMaxDistance.GetFloat() );
-		ssrParms.z = idMath::ClampFloat( 0.05f, 32.0f, r_ssrZThickness.GetFloat() );
-		ssrParms.w = idMath::ClampFloat( 0.0f, 1.0f, r_ssrJitter.GetFloat() );
-
-		// ---- TRACK K ( WP-K6 ): x the march's steps, r_ssrMaxSteps ( upstream sent r_ssrMaxDistance, defect 2 ); y 1 on a
-		// translucent material, which blends its bump onto the surface beneath ( defect 6 ); z the frame for an animated
-		// jitter ( defect 10 ); w the strength's form, r_ssrBloodTone ----
 		idVec4 jitterTexScale;
 		jitterTexScale.x = idMath::ClampFloat( 1.0f, 1000.0f, r_ssrMaxSteps.GetFloat() );
 		jitterTexScale.y = ( surf->material->Coverage() == MC_TRANSLUCENT ) ? 1.0f : 0.0f;
 		jitterTexScale.z = ( float )( tr.frameCount % 64 );
 		jitterTexScale.w = ( r_ssrBloodTone.GetInteger() != 0 ) ? 1.0f : 0.0f;
 		SetFragmentParm( RENDERPARM_JITTERTEXSCALE, jitterTexScale.ToFloatPtr() ); // rpJitterTexScale
-		// ---- TRACK K end ----
 
-		renderProgManager.SetUniformValue( RENDERPARM_GLOBALLIGHTORIGIN, ssrParms.ToFloatPtr() );
+		renderProgManager.SetUniformValue( RENDERPARM_GLOBALLIGHTORIGIN, bloodSsrParms.ToFloatPtr() );
 
 		// allow reconstruction of depth buffer value to full view space position
 		SetVertexParms( RENDERPARM_SHADOW_MATRIX_0_X, viewDef->unprojectionToCameraRenderMatrix[0], 4 );
 
-		// we need to rotate the normals from world space to view space
-		idRenderMatrix viewMatrix;
-		idRenderMatrix::Transpose( *( idRenderMatrix* ) viewDef->worldSpace.modelViewMatrix, viewMatrix );
 		// ---- TRACK K ( WP-K6 ): the shader turns a WORLD normal into view space: the view's matrix, not the space's ( defect 3:
 		// right on the world, wrong on movers and monsters ); FinishStageTexturing puts the space's back ----
-		SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, viewMatrix[0], 4 );
+		SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, bloodViewMatrix[0], 4 );
 		// ---- TRACK K end ----
 
-		// this is the main requirement for the DDA SSR algorithm next to the linear z buffer
-		// we need clip space [-1..1] -> window space [0..1] -> to texture space [0..w|h]
-		ALIGNTYPE16 const idRenderMatrix matClipToUvzw(
-			0.5f,  0.0f, 0.0f, 0.5f,
-			0.0f,  -0.5f, 0.0f, 0.5f,
-			0.0f,  0.0f, 1.0f, 0.0f,
-			0.0f,  0.0f, 0.0f, 1.0f
-		);
-
-		// should this be the viewport width / height instead?
-		// ---- TRACK J ( WP-J32 ): the size of the pixels the march addresses ( the depth's, the copy's ): in a scaled view the
-		// render size; in every other view the window's, as before, a view at factor 1 drawing in window pixels from the
-		// images' corner in any frame ( a texture subview, a capture ) ----
-		int w = renderSystem->GetWidth();
-		int h = renderSystem->GetHeight();
-		if( R_ViewIsScaled( viewDef ) )
-		{
-			R_SupersampleImageSize( false, w, h );
-		}
-		// ---- END TRACK J ----
-		// ---- TRACK K ( WP-K6 ): the viewport's size, which is what rpWindowCoord holds and the shader addresses pixels by
-		// ( defect 11 ) ----
-		w = viewDef->viewport.x2 + 1 - viewDef->viewport.x1;
-		h = viewDef->viewport.y2 + 1 - viewDef->viewport.y1;
-		// ---- TRACK K end ----
-
-		ALIGNTYPE16 const idRenderMatrix screenScale(
-			w,  0.0f, 0.0f, 0.0f,
-			0.0f, h, 0.0f, 0.0f,
-			0.0f,  0.0f, 1.0f, 0.0f,
-			0.0f,  0.0f, 0.0f, 1.0f
-		);
-
-		idRenderMatrix screenSpaceScaled;
-		idRenderMatrix::Multiply( screenScale, matClipToUvzw, screenSpaceScaled );
-
-		idRenderMatrix screenSpace;
-		idRenderMatrix::Multiply( screenSpaceScaled, viewDef->projectionRenderMatrix, screenSpace );
-
-		SetVertexParms( RENDERPARM_SHADOW_MATRIX_1_X, screenSpace[0], 4 );
+		SetVertexParms( RENDERPARM_SHADOW_MATRIX_1_X, bloodScreenSpace[0], 4 );
 
 		// see if there is also a bump map specified
 		const shaderStage_t* bumpStage = surf->material->GetBumpStage();
@@ -807,30 +788,40 @@ void idRenderBackend::PrepareStageTexturing( const shaderStage_t* pStage,  const
 			// the sets are built only when the binding context changes: a new t1 must force it ( Neon's design read, E1 )
 			if( ssrBloodChain != ssrBloodChainLast )
 			{
-				ResetGraphicsStateCache();
+				if( cacheBlood )
+				{
+					InvalidateBoundImageSlot( 1 );
+				}
+				else
+				{
+					ResetGraphicsStateCache();
+				}
 				ssrBloodChainLast = ssrBloodChain;
 			}
 			if( ssrBloodChain != NULL )
 			{
-				const int historyIndex = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
-				const idVec3d d = viewDef->renderOrigin - prevRenderOrigin[historyIndex];
-				idRenderMatrix translation;
-				translation.Identity();
-				translation[0][3] = float( d.x );
-				translation[1][3] = float( d.y );
-				translation[2][3] = float( d.z );
-				idRenderMatrix prevTranslatedMvp;
-				idRenderMatrix::Multiply( prevMVP[historyIndex], translation, prevTranslatedMvp );
-				idRenderMatrix worldFromView;
-				idRenderMatrix::Inverse( viewMatrix, worldFromView );
-				idRenderMatrix prevClipFromView;
-				idRenderMatrix::Multiply( prevTranslatedMvp, worldFromView, prevClipFromView );
-				SetVertexParms( RENDERPARM_SHADOW_MATRIX_2_X, prevClipFromView[0], 4 );
+				if( !cacheBlood || !bloodPrevClipComputed )
+				{
+					const int historyIndex = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
+					const idVec3d d = viewDef->renderOrigin - prevRenderOrigin[historyIndex];
+					idRenderMatrix translation;
+					translation.Identity();
+					translation[0][3] = float( d.x );
+					translation[1][3] = float( d.y );
+					translation[2][3] = float( d.z );
+					idRenderMatrix prevTranslatedMvp;
+					idRenderMatrix::Multiply( prevMVP[historyIndex], translation, prevTranslatedMvp );
+					idRenderMatrix worldFromView;
+					idRenderMatrix::Inverse( bloodViewMatrix, worldFromView );
+					idRenderMatrix::Multiply( prevTranslatedMvp, worldFromView, bloodPrevClipFromView );
 
-				const int* chainView = ssrPass->GetColorViewport();
-				const nvrhi::TextureDesc& chainDesc = ssrBloodChain->getDesc();
-				const idVec4 chainParms( ( float )chainView[2], ( float )chainView[3], 1.0f / ( 2.0f * ( float )chainDesc.width ), 1.0f / ( 2.0f * ( float )chainDesc.height ) );
-				SetFragmentParm( RENDERPARM_JITTERTEXOFFSET, chainParms.ToFloatPtr() );
+					const int* chainView = ssrPass->GetColorViewport();
+					const nvrhi::TextureDesc& chainDesc = ssrBloodChain->getDesc();
+					bloodChainParms.Set( ( float )chainView[2], ( float )chainView[3], 1.0f / ( 2.0f * ( float )chainDesc.width ), 1.0f / ( 2.0f * ( float )chainDesc.height ) );
+					bloodPrevClipComputed = true;
+				}
+				SetVertexParms( RENDERPARM_SHADOW_MATRIX_2_X, bloodPrevClipFromView[0], 4 );
+				SetFragmentParm( RENDERPARM_JITTERTEXOFFSET, bloodChainParms.ToFloatPtr() );
 				pc.c_ssrBloodStages++;
 				ssrFrameCounts[2]++;
 			}
@@ -1377,6 +1368,109 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 	// we will defer drawing until all opaque surfaces are done
 	GL_State( GLS_DEFAULT | depthFillMask );		// TRACK J ( WP-J17 )
 
+	const bool weaponFirst = r_depthOnlyPrepass.GetBool();
+	const bool depthOnlyOpaque = weaponFirst
+		&& ( ( msaaActive && msaaDepthOnlyEligible && globalFramebuffers.msaaDepthFBO != NULL )
+			 || ( !msaaActive && depthFillMask == ( GLS_COLORMASK | GLS_ALPHAMASK ) && globalFramebuffers.hdrDepthFBO != NULL ) );
+	Framebuffer* restoreFBO = Framebuffer::GetActiveFramebuffer();
+	Framebuffer* depthOnlyFBO = msaaActive ? globalFramebuffers.msaaDepthFBO : globalFramebuffers.hdrDepthFBO;
+	bool depthOnlyBound = false;
+
+	auto drawOpaqueRun = [&]( int& idx, const drawSurf_t* surf, bool onlyWeapon )
+	{
+		if( depthOnlyOpaque && !depthOnlyBound )
+		{
+			depthOnlyFBO->Bind();
+			ResetGraphicsStateCache();
+			GL_State( GLS_DEFAULT );
+			depthOnlyBound = true;
+			currentSpace = NULL;
+		}
+
+		// set mvp matrix
+		if( surf->space != currentSpace )
+		{
+			RB_SetMVP( surf->space->mvp );
+			currentSpace = surf->space;
+		}
+
+		renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
+
+		if( depthOnlyOpaque )
+		{
+			if( surf->jointCache )
+			{
+				renderProgManager.BindShader_DepthOnlySkinned();
+			}
+			else
+			{
+				renderProgManager.BindShader_DepthOnly();
+			}
+		}
+		else
+		{
+			if( surf->jointCache )
+			{
+				renderProgManager.BindShader_DepthSkinned();
+			}
+			else
+			{
+				renderProgManager.BindShader_Depth();
+			}
+		}
+
+		// must render with less-equal for Z-Cull to work properly
+		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
+
+		// track F ( F7k ): with the next opaque surfaces of its static vertex block whose indexes touch, as one draw; no
+		// material is compared because this loop sets no per-material state for an opaque surface ( the MVP of its space
+		// and the depth shader only: review O2-S S-7 )
+		vertCacheHandle_t runIndexCache = surf->indexCache;
+		int runNumIndexes = surf->numIndexes;
+		while( idx + 1 < numDrawSurfs )
+		{
+			const drawSurf_t* next = drawSurfs[ idx + 1 ];
+			const materialCoverage_t nextCoverage = next->material->Coverage();
+			if( nextCoverage == MC_TRANSLUCENT || nextCoverage == MC_PERFORATED
+					|| ( weaponFirst && ( ( bool )next->space->weaponDepthHack != onlyWeapon ) )
+					|| !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
+			{
+				break;
+			}
+			idx++;
+		}
+
+		// draw it solid
+		if( runNumIndexes != surf->numIndexes )
+		{
+			drawSurf_t joined = *surf;
+			joined.indexCache = runIndexCache;
+			joined.numIndexes = runNumIndexes;
+			DrawElementsWithCounters( &joined );
+		}
+		else
+		{
+			DrawElementsWithCounters( surf );
+		}
+
+		renderLog.CloseBlock();
+	};
+
+	// M2: draw weaponDepthHack opaque surfaces first for early-Z occlusion of background world
+	if( weaponFirst )
+	{
+		for( int wNum = surfNum; wNum < numDrawSurfs; wNum++ )
+		{
+			const drawSurf_t* surf = drawSurfs[ wNum ];
+			const materialCoverage_t cov = surf->material->Coverage();
+			if( !surf->space->weaponDepthHack || cov == MC_TRANSLUCENT || cov == MC_PERFORATED )
+			{
+				continue;
+			}
+			drawOpaqueRun( wNum, surf, true );
+		}
+	}
+
 	// continue checking past the subview surfaces
 	for( ; surfNum < numDrawSurfs; surfNum++ )
 	{
@@ -1395,66 +1489,33 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 			numPerforatedSurfaces++;
 			continue;
 		}
-
-		// set polygon offset?
-
-		// set mvp matrix
-		if( surf->space != currentSpace )
+		if( weaponFirst && surf->space->weaponDepthHack )
 		{
-			RB_SetMVP( surf->space->mvp );
-			currentSpace = surf->space;
+			continue;
 		}
 
-		renderLog.OpenBlock( shader->GetName(), colorMdGrey );
+		drawOpaqueRun( surfNum, surf, false );
+	}
 
-		if( surf->jointCache )
-		{
-			renderProgManager.BindShader_DepthSkinned();
-		}
-		else
-		{
-			renderProgManager.BindShader_Depth();
-		}
-
-		// must render with less-equal for Z-Cull to work properly
-		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
-
-		// track F ( F7k ): with the next opaque surfaces of its static vertex block whose indexes touch, as one draw; no
-		// material is compared because this loop sets no per-material state for an opaque surface ( the MVP of its space
-		// and the depth shader only: review O2-S S-7 )
-		vertCacheHandle_t runIndexCache = surf->indexCache;
-		int runNumIndexes = surf->numIndexes;
-		while( surfNum + 1 < numDrawSurfs )
-		{
-			const drawSurf_t* next = drawSurfs[ surfNum + 1 ];
-			const materialCoverage_t nextCoverage = next->material->Coverage();
-			if( nextCoverage == MC_TRANSLUCENT || nextCoverage == MC_PERFORATED || !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
-			{
-				break;
-			}
-			surfNum++;
-		}
-
-		// draw it solid
-		if( runNumIndexes != surf->numIndexes )
-		{
-			drawSurf_t joined = *surf;
-			joined.indexCache = runIndexCache;
-			joined.numIndexes = runNumIndexes;
-			DrawElementsWithCounters( &joined );
-		}
-		else
-		{
-			DrawElementsWithCounters( surf );
-		}
-
-		renderLog.CloseBlock();
+	if( depthOnlyBound )
+	{
+		restoreFBO->Bind();
+		ResetGraphicsStateCache();
+		currentSpace = NULL;
+		GL_State( GLS_DEFAULT | depthFillMask );
 	}
 
 	// draw all perforated surfaces with the general code path
 	if( numPerforatedSurfaces > 0 )
 	{
+		const uint64 savedDepthFillMask = depthFillMask;
+		if( depthOnlyOpaque && msaaActive )
+		{
+			// MSAA color was cleared to (0,0,0,1); mask color/alpha writes so A2C retains attachment 0 without color overwrite
+			depthFillMask = GLS_COLORMASK | GLS_ALPHAMASK;
+		}
 		FillDepthBufferGeneric( perforatedSurfaces, numPerforatedSurfaces );
+		depthFillMask = savedDepthFillMask;
 	}
 
 	renderLog.CloseBlock();
@@ -1609,26 +1670,46 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			return;
 		}
 
+		const bool gbufferOnly = !useIBL && !setInteractionShader;
+		const bool optGbuffer = gbufferOnly && r_stagePassOptimize.GetBool();
+
 		// bump matrix
 		SetVertexParm( RENDERPARM_BUMPMATRIX_S, din->bumpMatrix[0].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_BUMPMATRIX_T, din->bumpMatrix[1].ToFloatPtr() );
 
-		// diffuse matrix
-		SetVertexParm( RENDERPARM_DIFFUSEMATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
-		SetVertexParm( RENDERPARM_DIFFUSEMATRIX_T, din->diffuseMatrix[1].ToFloatPtr() );
+		if( !optGbuffer || ( ssrRoughSurf && ssrCensusView ) )
+		{
+			// diffuse matrix
+			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
+			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_T, din->diffuseMatrix[1].ToFloatPtr() );
+			SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, din->diffuseColor.ToFloatPtr() );
+		}
 
-		// specular matrix
-		SetVertexParm( RENDERPARM_SPECULARMATRIX_S, din->specularMatrix[0].ToFloatPtr() );
-		SetVertexParm( RENDERPARM_SPECULARMATRIX_T, din->specularMatrix[1].ToFloatPtr() );
+		if( !optGbuffer || ssrRoughSurf )
+		{
+			// specular matrix
+			SetVertexParm( RENDERPARM_SPECULARMATRIX_S, din->specularMatrix[0].ToFloatPtr() );
+			SetVertexParm( RENDERPARM_SPECULARMATRIX_T, din->specularMatrix[1].ToFloatPtr() );
 
-		RB_SetVertexColorParms( din->vertexColor );
+			// ---- MS ( A2 ) ----
+			idVec4 specMod = din->specularColor;
+			specMod[3] = ( !specularIsBlack && din->surf != NULL && din->surf->material != NULL ) ? din->surf->material->GetAnisotropy() : 0.0f;
+			SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
+			// ---- END MS ----
+		}
 
-		SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, din->diffuseColor.ToFloatPtr() );
-		// ---- MS ( A2 ) ----
-		idVec4 specMod = din->specularColor;
-		specMod[3] = ( !specularIsBlack && din->surf != NULL && din->surf->material != NULL ) ? din->surf->material->GetAnisotropy() : 0.0f;
-		SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
-		// ---- END MS ----
+		if( optGbuffer )
+		{
+			if( din->vertexColor != SVC_IGNORE || prevFillGbufferSvc != SVC_IGNORE )
+			{
+				RB_SetVertexColorParms( din->vertexColor );
+				prevFillGbufferSvc = din->vertexColor;
+			}
+		}
+		else
+		{
+			RB_SetVertexColorParms( din->vertexColor );
+		}
 	}
 
 	const textureUsage_t specUsage = din->specularImage->GetUsage();
@@ -2262,17 +2343,25 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 	// ---- TRACK K end ----
 
+	const bool optGbufferBind = !useIBL && !setInteractionShader && r_stagePassOptimize.GetBool();
+
 	// texture 0 will be the per-surface bump map
 	GL_SelectTexture( INTERACTION_TEXUNIT_BUMP );
 	din->bumpImage->Bind();
 
-	// texture 1 is the per-surface specular map
-	GL_SelectTexture( INTERACTION_TEXUNIT_SPECULARMIX );
-	din->specularImage->Bind();
+	// texture 1 is the per-surface specular map (unused in plain fillGbuffer)
+	if( !optGbufferBind || ssrRoughSurf )
+	{
+		GL_SelectTexture( INTERACTION_TEXUNIT_SPECULARMIX );
+		din->specularImage->Bind();
+	}
 
-	// texture 2 is the per-surface diffuse map
-	GL_SelectTexture( INTERACTION_TEXUNIT_BASECOLOR );
-	din->diffuseImage->Bind();
+	// texture 2 is the per-surface diffuse map (unused unless ssrCensusView in fillGbuffer)
+	if( !optGbufferBind || ( ssrRoughSurf && ssrCensusView ) )
+	{
+		GL_SelectTexture( INTERACTION_TEXUNIT_BASECOLOR );
+		din->diffuseImage->Bind();
+	}
 
 	DrawElementsWithCounters( din->surf );
 
@@ -2316,6 +2405,19 @@ static void RB_SetupForFastPathInteractions( const idVec4& diffuseColor, const i
 	specMod[3] = 0.0f;
 	SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
 	// ---- END MS ----
+}
+
+static void RB_SetupForFastPathGBuffer( int& prevFillGbufferSvc )
+{
+	const idVec4 sMatrix( 1, 0, 0, 0 );
+	const idVec4 tMatrix( 0, 1, 0, 0 );
+	SetVertexParm( RENDERPARM_BUMPMATRIX_S, sMatrix.ToFloatPtr() );
+	SetVertexParm( RENDERPARM_BUMPMATRIX_T, tMatrix.ToFloatPtr() );
+	if( prevFillGbufferSvc != SVC_IGNORE )
+	{
+		RB_SetVertexColorParms( SVC_IGNORE );
+		prevFillGbufferSvc = SVC_IGNORE;
+	}
 }
 
 /*
@@ -3011,6 +3113,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	const renderLogMainBlock_t litBlock = forwardTranslucent ? MRB_FORWARD_TRANSLUCENT : ( ( viewDef->listsBuilt && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0 ) ? MRB_FORWARD_PASS : MRB_AMBIENT_PASS );
 	renderLog.OpenMainBlock( fillGbuffer ? MRB_FILL_GEOMETRY_BUFFER : litBlock );
 	renderLog.OpenBlock( fillGbuffer ? "Fill_GeometryBuffer" : ( forwardTranslucent ? "Render_ForwardTranslucent" : "Render_AmbientPass" ), colorBlue );
+	ResetGraphicsStateCache();
 
 	// make sure rpWindowCoord is set even without post processing surfaces in the view
 	int x = viewDef->viewport.x1;
@@ -3144,6 +3247,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 
 	// setup renderparms assuming we will be drawing trivial surfaces first
 	RB_SetupForFastPathInteractions( diffuseColor, specularColor );
+	prevFillGbufferSvc = SVC_IGNORE;
 
 	for( int i = 0; i < numDrawSurfs; i++ )
 	{
@@ -3232,10 +3336,13 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 
 			SetVertexParms( RENDERPARM_MODELMATRIX_X, modelMatrix[0], 4 );
 
-			// RB: if we want to store the normals in camera space so we need the model -> camera matrix
-			float modelViewMatrixTranspose[16];
-			R_MatrixTranspose( drawSurf->space->modelViewMatrix, modelViewMatrixTranspose );
-			SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, modelViewMatrixTranspose, 4 );
+			if( !fillGbuffer || !r_stagePassOptimize.GetBool() )
+			{
+				// RB: if we want to store the normals in camera space so we need the model -> camera matrix
+				float modelViewMatrixTranspose[16];
+				R_MatrixTranspose( drawSurf->space->modelViewMatrix, modelViewMatrixTranspose );
+				SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, modelViewMatrixTranspose, 4 );
+			}
 		}
 
 		/*
@@ -3316,7 +3423,15 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 			// track F ( F2 ): the surfaces come in sort order here, not fast path first as in RenderInteractions, so
 			// a surface of the slow path drawn before this one left ITS texture matrices, vertex colour and modifiers
 			// behind. The forward loop multiplies its lights by those modifiers. ( r_skipInteractionFastPath 0 only )
-			RB_SetupForFastPathInteractions( diffuseColor, specularColor );
+			if( fillGbuffer && !ssrRoughSurf && r_stagePassOptimize.GetBool() )
+			{
+				RB_SetupForFastPathGBuffer( prevFillGbufferSvc );
+			}
+			else
+			{
+				RB_SetupForFastPathInteractions( diffuseColor, specularColor );
+				prevFillGbufferSvc = SVC_IGNORE;
+			}
 #if BLEND_NORMALS
 			GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );	// and the state: a vertex-coloured surface of the slow path leaves the additive one
 #endif
@@ -3519,7 +3634,7 @@ MRB_FORWARD_TRANSLUCENT. A view that lists no such surface returns before any of
 RDF_NOAMBIENT view lists nothing ( C5 ), so its glass keeps the legacy pass's light.
 ==================
 */
-void idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent )
+bool idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent )
 {
 	// ---- TRACK F ( F2 ): the forward program's lanes and images of this view ----
 	const lightListView_t* llv = viewDef->lightListView;
@@ -3529,7 +3644,7 @@ void idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 		// F4: only a view with lists has listed glass; the legacy pass's switches hold for the forward glass too
 		if( !viewDef->listsBuilt || llv == NULL || r_skipInteractions.GetBool() || r_skipTranslucent.GetBool() )
 		{
-			return;
+			return false;
 		}
 		// the glass sorts last: R_SortDrawSurfs orders the view's surfaces by drawSurf_t::sort, the material's sort for
 		// every 3D surface, so only the tail of sort SS_FAR and above is scanned, and only it goes to the loop
@@ -3545,7 +3660,7 @@ void idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 		}
 		if( !anyGlass )
 		{
-			return;
+			return false;
 		}
 		// the legacy pass's translucent chains, drawn just before, left their last light's scissor behind
 		ResetViewportAndScissorToDefaultCamera( viewDef );
@@ -3600,6 +3715,7 @@ void idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 	forwardTranslucent = translucent;			// F4: the glass's call takes only the listed glass ( AmbientPass, DrawSingleInteraction )
 	AmbientPass( drawSurfs + glassFirst, numDrawSurfs - glassFirst, false );
 	forwardTranslucent = false;
+	return true;
 }
 
 // RB end
@@ -4763,42 +4879,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	}
 	// ---- END TRACK S ----
 
-	//OPTICK_EVENT( "Render_ShadowAtlas" );
-
-	nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
-	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
-	{
-		commandObject = nvrhi::ObjectTypes::VK_CommandBuffer;
-	}
-	OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
-	OPTICK_GPU_EVENT( "Render_ShadowAtlas" );
-
-	renderLog.OpenMainBlock( MRB_SHADOW_ATLAS_PASS );
-	renderLog.OpenBlock( "Render_ShadowAtlas", colorYellow );
-
-	GL_SelectTexture( 0 );
-
-	Framebuffer* previousFramebuffer = Framebuffer::GetActiveFramebuffer();
-
-	globalFramebuffers.shadowAtlasFBO->Bind();
-
-	GL_ViewportAndScissor( 0, 0, r_shadowMapAtlasSize.GetInteger(), r_shadowMapAtlasSize.GetInteger() );
-
-	/*
-	const nvrhi::FramebufferAttachment& attColor = currentFrameBuffer->GetApiObject()->getDesc().colorAttachments[0];
-	if( attColor.texture )
-	{
-		commandList->clearTextureFloat( attColor.texture, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-	}
-	*/
-
-	const nvrhi::FramebufferAttachment& attDepth = currentFrameBuffer->GetApiObject()->getDesc().depthAttachment;
-	if( attDepth.texture )
-	{
-		commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
-		ResetGraphicsStateCache();
-	}
-
+	// ---- Wave 4e: Defer shadowAtlasFBO bind, clear, and MRB_SHADOW_ATLAS_PASS until after CPU tile collection ----
 	// S2: 5-plane camera-space frustum for uncached omni cube-face culling
 	const bool s2CullEnabled = r_shadowFaceFrustumCull.GetBool();
 	idPlane s2Planes[5];
@@ -4913,6 +4994,40 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		}
 	}
 
+	if( inputSizes.Num() == 0 && r_shadowCacheInstancedCopy.GetBool() )
+	{
+		for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+		{
+			if( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() )
+			{
+				continue;
+			}
+			if( !R_ViewLightIsLit( vLight ) || !R_ViewLightHasShadowMap( vLight ) )
+			{
+				vLight->imageSize.x = vLight->imageSize.y = -1;
+				continue;
+			}
+			if( !vLight->parallel && vLight->pointLight && singleSide == -1 && ( vLight->shadowAllocatedSides & 0x3F ) == 0 )
+			{
+				vLight->imageSize.x = -1;
+				vLight->imageSize.y = -1;
+				for( int s = 0; s < 6; s++ )
+				{
+					vLight->imageAtlasOffset[s].Set( -1, -1 );
+				}
+			}
+		}
+		if( snapshot && viewDef->numShadowOps > 0 )
+		{
+			renderProgManager.Unbind();
+			GL_State( GLS_DEFAULT );
+			SetFragmentParm( RENDERPARM_ALPHA_TEST, vec4_zero.ToFloatPtr() );
+			ResetViewportAndScissorToDefaultCamera( _viewDef );
+			GL_SelectTexture( 0 );
+		}
+		return;
+	}
+
 	idList<idVec2i>	outputPositions;
 	idList<int>		outputSizes;
 	//idVec2i	totalSize;
@@ -4968,6 +5083,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 	tileMap.Clear();
 
+	const int atlasSize = r_shadowMapAtlasSize.GetInteger();
 	for( int i = 0; i < inputSizes.Num(); i++ )
 	{
 		shadowIndex = sizeRemap[i];
@@ -4988,7 +5104,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		}
 		else
 		{
-			int imageSize = tile.size * r_shadowMapAtlasSize.GetInteger();
+			int imageSize = tile.size * atlasSize;
 			outputSizes[ shadowIndex ] = imageSize;
 
 			// convert from [-1..-1] -> [0..1] and flip y
@@ -4997,8 +5113,8 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			uvPos.y = tile.position.y * 0.5f + 0.5f;
 
 			idVec2i iPos;
-			iPos.x = uvPos.x * r_shadowMapAtlasSize.GetInteger();
-			iPos.y = uvPos.y * r_shadowMapAtlasSize.GetInteger();
+			iPos.x = uvPos.x * atlasSize;
+			iPos.y = uvPos.y * atlasSize;
 
 			// RB: this is really odd but necessary
 			iPos.x -= imageSize * 0.5f;
@@ -5011,29 +5127,25 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		}
 	}
 
-	// ---- TRACK S ( S3b ): every copy of this view before any light is drawn, so that the copies follow one
-	// another on one pipeline and the engine's state cache is reset once instead of once per unit ( reviews
-	// SF P1, S3aF P2 ). The tiles are disjoint and the atlas was cleared above, so it makes no difference to
-	// the image whether a unit's copy comes before another unit's active casters. tileCopied[] says, per tile
-	// in the order of the collection loop above, whether its static map was copied; a tile that was not ( it
-	// did not fit, there is no cache image, or the map the frontend expects is not in the cache ) is drawn
-	// from the chain in the light loop below, as for a light without a cache. The four tests and the sides
-	// must stay in step with the two other loops of this function
+	// ---- TRACK S / Wave 4e: Collect and group static-cache copies by source texture on CPU before opening the atlas render pass ----
 	byte* tileCopied = NULL;
+	idList<shadowCacheCopyConstants_t> sortedCopiesList;
+	shadowCacheCopyConstants_t* sortedCopies = NULL;
+	nvrhi::ITexture* copySrcTex[6] = {};
+	int groupStart[6] = {};
+	int groupCount[6] = {};
+	int totalCopies = 0;
 	if( snapshot && viewDef->numShadowOps > 0 && inputSizes.Num() > 0 )
 	{
-		//puncho - reconcile: account for the renderer upgrade pass.
-		if( concurrencyStats )
-		{
-			MarkBackendPass( BP_SHADOW_CACHE );
-		}
 		tileCopied = ( byte* )_alloca( inputSizes.Num() );
 		memset( tileCopied, 0, inputSizes.Num() );
 
-		renderLog.OpenBlock( "Render_ShadowCacheCopies", colorYellow );
+		idList<shadowCacheCopyConstants_t> rawCopies;
+		rawCopies.SetNum( inputSizes.Num() );
+		idList<byte> rawSlots;
+		rawSlots.SetNum( inputSizes.Num() );
 
 		int tileIndex = 0;
-		int numCopies = 0;
 		for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 		{
 			if( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() )
@@ -5060,7 +5172,8 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 				}
 				const shadowCacheOp_t& cacheOp = viewDef->shadowOps[vLight->shadowOp - 1 + slice];
 				idImage* cacheImage = ( cacheOp.target < 0 ) ? globalImages->shadowCacheAtlasImage : globalImages->shadowCacheCascadeImage[cacheOp.target];
-				if( cacheImage->GetTextureHandle().Get() == NULL )
+				nvrhi::ITexture* tex = cacheImage->GetTextureHandle().Get();
+				if( tex == NULL )
 				{
 					// no cache image to copy from ( none yet, given back, or failed to create ): the static pass skipped the unit too
 					continue;
@@ -5083,6 +5196,9 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 					continue;
 				}
 
+				assert( cacheOp.target >= -1 && cacheOp.target < SHADOWCACHE_MAX_CASCADES );
+				const int slot = ( cacheOp.target < 0 ) ? 0 : ( 1 + cacheOp.target );
+
 				shadowCacheCopyConstants_t constants;
 				memset( &constants, 0, sizeof( constants ) );
 				constants.tileOrigin[0] = outputPositions[tileIndex].x;
@@ -5094,19 +5210,136 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 				// S4: a cascade's map is in toroidal storage and the draw unwraps it; every other unit's wrap is ( 0, 0 )
 				constants.wrap[0] = cacheOp.wrap[0];
 				constants.wrap[1] = cacheOp.wrap[1];
-				ShadowCacheCopyDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), 0, cacheImage->GetTextureHandle().Get(), constants );
+
+				rawCopies[totalCopies] = constants;
+				rawSlots[totalCopies] = ( byte )slot;
+				copySrcTex[slot] = tex;
+				groupCount[slot]++;
+				totalCopies++;
 				tileCopied[tileIndex] = 1;
-				numCopies++;
 			}
+		}
+
+		if( totalCopies > 0 )
+		{
+			sortedCopiesList.SetNum( totalCopies );
+			sortedCopies = sortedCopiesList.Ptr();
+			int cursor[6];
+			int running = 0;
+			for( int slot = 0; slot < 6; slot++ )
+			{
+				groupStart[slot] = running;
+				cursor[slot] = running;
+				running += groupCount[slot];
+			}
+			for( int i = 0; i < totalCopies; i++ )
+			{
+				const int slot = rawSlots[i];
+				sortedCopies[cursor[slot]++] = rawCopies[i];
+			}
+		}
+	}
+
+	//OPTICK_EVENT( "Render_ShadowAtlas" );
+
+	nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
+	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
+	{
+		commandObject = nvrhi::ObjectTypes::VK_CommandBuffer;
+	}
+	OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
+	OPTICK_GPU_EVENT( "Render_ShadowAtlas" );
+
+	renderLog.OpenMainBlock( MRB_SHADOW_ATLAS_PASS );
+	renderLog.OpenBlock( "Render_ShadowAtlas", colorYellow );
+
+	// Upload instance table and pre-transition source cache images BEFORE binding shadowAtlasFBO or clearing depth
+	if( totalCopies > 0 )
+	{
+		if( r_shadowCacheInstancedCopy.GetBool() )
+		{
+			ShadowCacheUploadCopyInstances( sortedCopies, totalCopies );
+		}
+		bool anyBarrier = false;
+		for( int slot = 0; slot < 6; slot++ )
+		{
+			if( groupCount[slot] > 0 && copySrcTex[slot] != NULL )
+			{
+				commandList->setTextureState( copySrcTex[slot], nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ), nvrhi::ResourceStates::ShaderResource );
+				anyBarrier = true;
+			}
+		}
+		if( anyBarrier )
+		{
+			commandList->commitBarriers();
+		}
+	}
+
+	GL_SelectTexture( 0 );
+
+	Framebuffer* previousFramebuffer = Framebuffer::GetActiveFramebuffer();
+
+	globalFramebuffers.shadowAtlasFBO->Bind();
+
+	GL_ViewportAndScissor( 0, 0, atlasSize, atlasSize );
+
+	/*
+	const nvrhi::FramebufferAttachment& attColor = currentFrameBuffer->GetApiObject()->getDesc().colorAttachments[0];
+	if( attColor.texture )
+	{
+		commandList->clearTextureFloat( attColor.texture, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+	}
+	*/
+
+	const nvrhi::FramebufferAttachment& attDepth = currentFrameBuffer->GetApiObject()->getDesc().depthAttachment;
+	if( attDepth.texture )
+	{
+		commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
+		ResetGraphicsStateCache();
+	}
+
+	// ---- TRACK S ( S3b ): every copy of this view before any light is drawn, so that the copies follow one
+	// another on one pipeline and the engine's state cache is reset once instead of once per unit ( reviews
+	// SF P1, S3aF P2 ). ----
+	if( snapshot && viewDef->numShadowOps > 0 )
+	{
+		//puncho - reconcile: account for the renderer upgrade pass.
+		if( concurrencyStats )
+		{
+			MarkBackendPass( BP_SHADOW_CACHE );
+		}
+
+		renderLog.OpenBlock( "Render_ShadowCacheCopies", colorYellow );
+
+		if( totalCopies > 0 )
+		{
+			if( r_shadowCacheInstancedCopy.GetBool() )
+			{
+				for( int slot = 0; slot < 6; slot++ )
+				{
+					if( groupCount[slot] > 0 )
+					{
+						ShadowCacheCopyInstancedDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), atlasSize, copySrcTex[slot], ( uint32 )groupStart[slot], ( uint32 )groupCount[slot] );
+					}
+				}
+			}
+			else
+			{
+				for( int slot = 0; slot < 6; slot++ )
+				{
+					for( int k = 0; k < groupCount[slot]; k++ )
+					{
+						ShadowCacheCopyDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), 0, copySrcTex[slot], sortedCopies[groupStart[slot] + k] );
+					}
+				}
+			}
+
+			// the copies set the device's state behind the engine's back ( D34 )
+			ResetGraphicsStateCache();
 		}
 
 		renderLog.CloseBlock();
 
-		if( numCopies > 0 )
-		{
-			// the copies set the device's state behind the engine's back ( D34 )
-			ResetGraphicsStateCache();
-		}
 		//puncho - reconcile: active casters and fallback maps belong to the atlas.
 		if( concurrencyStats )
 		{
@@ -6472,16 +6705,20 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				if( !glowMaskWritten )
 				{
 					glowMaskWritten = true;
-					if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
+					if( !glowMaskCleared )
 					{
-						// TRACK J ( WP-J17 ): the multisampled mask, resolved into _glowMask with the colour ( MsaaResolveColor )
-						commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+						glowMaskCleared = true;
+						if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
+						{
+							// TRACK J ( WP-J17 ): the multisampled mask, resolved into _glowMask with the colour ( MsaaResolveColor )
+							commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+						}
+						else
+						{
+							commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+						}
+						ResetGraphicsStateCache();
 					}
-					else
-					{
-						commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-					}
-					ResetGraphicsStateCache();
 				}
 				Framebuffer* glowFramebuffer = ( msaaActive && globalFramebuffers.msaaGlowFBO != NULL ) ? globalFramebuffers.msaaGlowFBO : globalFramebuffers.hdrGlowFBO;		// TRACK J ( WP-J17 )
 				if( Framebuffer::GetActiveFramebuffer() != glowFramebuffer )
@@ -6591,6 +6828,129 @@ bool idRenderBackend::GlowStagePasses( const idMaterial* shader, const shaderSta
 	}
 	// review R1-7: the "never" list as the parse's, with the state the gui stage draws with
 	return !R_GlowStageNever( pStage, stageGLState );
+}
+
+bool idRenderBackend::ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs, int numDrawSurfs, int stereoEye ) const
+{
+	if( !glowGateView || r_skipShaderPasses.GetBool() || ( viewDef->viewEntitys && r_skipAmbient.GetBool() ) )
+	{
+		return false;
+	}
+	for( int i = 0; i < numDrawSurfs; i++ )
+	{
+		const drawSurf_t* surf = drawSurfs[i];
+		const idMaterial* shader = surf->material;
+		if( !shader->HasAmbient() || shader->IsPortalSky() || surf->numIndexes == 0 || shader->SuppressInSubview() )
+		{
+			continue;
+		}
+		if( viewDef->isXraySubview && surf->space->entityDef && surf->space->xrayIndex != 2 )
+		{
+			continue;
+		}
+		if( shader->GetSort() >= SS_POST_PROCESS && !currentRenderCopied )
+		{
+			break;
+		}
+		const int shaderStereoEye = shader->GetStereoEye();
+		const bool isEyeValid = stereoRender_swapEyes.GetBool() ? ( shaderStereoEye == stereoEye ) : ( shaderStereoEye != stereoEye );
+		if( ( stereoEye != 0 ) && ( shaderStereoEye != 0 ) && isEyeValid )
+		{
+			continue;
+		}
+		if( surf->space->noGlow )
+		{
+			continue;
+		}
+		const float* regs = surf->shaderRegisters;
+		uint64 cullMode = surf->extraGLState & GLS_CULL_BITS;
+		if( cullMode == 0 )
+		{
+			cullMode = GLS_CULL_FRONTSIDED;
+		}
+		const uint64 surfGLState = surf->extraGLState | cullMode;
+		for( int stage = 0; stage < shader->GetNumStages(); stage++ )
+		{
+			const shaderStage_t* pStage = shader->GetStage( stage );
+			if( regs[ pStage->conditionRegister ] == 0 || pStage->lighting != SL_AMBIENT || pStage->newStage != NULL )
+			{
+				continue;
+			}
+			if( pStage->texture.texgen == TG_REFLECT_CUBE2 && ( R_LightGridCaptureView( viewDef ) || R_ProbeCaptureView( viewDef ) ) )
+			{
+				continue;
+			}
+			uint64 stageGLState = surfGLState;
+			if( ( surfGLState & GLS_OVERRIDE ) == 0 )
+			{
+				stageGLState |= pStage->drawStateBits;
+			}
+			if( ( stageGLState & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE ) )
+			{
+				continue;
+			}
+			const float r = regs[ pStage->color.registers[0] ];
+			const float g = regs[ pStage->color.registers[1] ];
+			const float b = regs[ pStage->color.registers[2] ];
+			const float a = regs[ pStage->color.registers[3] ];
+			if( ( stageGLState & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE )
+					&& r <= 0 && g <= 0 && b <= 0 )
+			{
+				continue;
+			}
+			if( ( stageGLState & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
+					&& a <= 0 )
+			{
+				continue;
+			}
+			if( GlowStagePasses( shader, pStage, surf, stageGLState ) )
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool R_ViewHasTranslucentInteractions( const viewDef_t* viewDef )
+{
+	if( r_skipInteractions.GetBool() || r_skipTranslucent.GetBool() || viewDef->viewLights == NULL )
+	{
+		return false;
+	}
+	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( vLight->translucentInteractions == NULL || vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() )
+		{
+			continue;
+		}
+		for( const drawSurf_t* walk = vLight->translucentInteractions; walk != NULL; walk = walk->nextOnLight )
+		{
+			if( walk->material->GetSort() >= SS_FAR )
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool R_ViewHasForwardTranslucent( const viewDef_t* viewDef, const drawSurf_t* const* drawSurfs, int numDrawSurfs )
+{
+	if( !viewDef->listsBuilt || viewDef->lightListView == NULL || r_skipInteractions.GetBool() || r_skipTranslucent.GetBool() )
+	{
+		return false;
+	}
+	int i = numDrawSurfs;
+	while( i > 0 && drawSurfs[i - 1]->sort >= SS_FAR )
+	{
+		i--;
+		if( R_ForwardTranslucentSurf( drawSurfs[i] ) )
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -8124,6 +8484,7 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	// SRS - Save glConfig.timerQueryAvailable state so it can be disabled for RC_DRAW_VIEW_GUI then restored after it is finished
 	const bool timerQueryAvailable = glConfig.timerQueryAvailable;
 	drawView3D = false;
+	swapchainNeedsBlit = false;
 
 	for( ; cmds != NULL; cmds = ( const emptyCommand_t* )cmds->next )
 	{
@@ -8217,6 +8578,22 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 				common->Error( "ExecuteBackEndCommands: bad commandId" );
 				break;
 		}
+	}
+
+	if( r_coalescePostBlits.GetBool() && swapchainNeedsBlit )
+	{
+		OPTICK_GPU_EVENT( "Blit_Rendered2SwapChain" );
+		renderLog.OpenBlock( "Blit_Rendered2SwapChain", colorBlue );
+
+		BlitParameters blitParms;
+		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+		blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
+		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		ResetGraphicsStateCache();
+		swapchainNeedsBlit = false;
+
+		renderLog.CloseBlock();
 	}
 
 	DrawFlickerBox();
@@ -8523,9 +8900,17 @@ void idRenderBackend::BuildHierarchicalDepth()
 	renderLog.OpenMainBlock( MRB_FILL_HIZ_BUFFER );
 	renderLog.OpenBlock( "Render_HiZ" );
 
-	// cleared to the far plane; the mip reduction keeps the farthest depth ( MODE_MAX, or
-	// MODE_MIN under reversed-Z, picked in the BUILTIN_MIPMAPGEN_CS table entry )
-	commandList->clearTextureFloat( globalImages->hierarchicalZbufferImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
+	const bool fastHiZ = r_hiZFastDispatch.GetBool();
+	if( !fastHiZ || !hiZCleared )
+	{
+		// cleared to the far plane; the mip reduction keeps the farthest depth ( MODE_MAX, or
+		// MODE_MIN under reversed-Z, picked in the BUILTIN_MIPMAPGEN_CS table entry )
+		commandList->clearTextureFloat( globalImages->hierarchicalZbufferImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
+		if( fastHiZ )
+		{
+			hiZCleared = true;
+		}
+	}
 
 	commonPasses.BlitTexture(
 		commandList,
@@ -8533,7 +8918,41 @@ void idRenderBackend::BuildHierarchicalDepth()
 		globalImages->currentDepthImage->GetTextureHandle(),
 		&bindingCache );
 
-	hiZGenPass->Dispatch( commandList, MAX_HIERARCHICAL_ZBUFFERS );
+	int maxLOD = MAX_HIERARCHICAL_ZBUFFERS;
+	if( fastHiZ )
+	{
+		maxLOD = 0;
+		if( hiZForceAllMips || r_showDepth.GetInteger() != 0 )
+		{
+			maxLOD = MAX_HIERARCHICAL_ZBUFFERS;
+		}
+		else if( viewDef != NULL )
+		{
+			const bool fogViewEligible = viewDef->isMainView && viewDef->viewEntitys
+										 && !( viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_NOAMBIENT | RDF_NOFOG ) );
+			if( !R_ViewIsScaled( viewDef ) && fogViewEligible && volumetricFogPass != NULL
+					&& BloomPass::FogGlowWantedForView( viewDef ) && volumetricFogPass->HasMedium( viewDef ) )
+			{
+				maxLOD = Max( maxLOD, 2 );
+			}
+			if( R_ViewIsScaled( viewDef ) && bloomPass != NULL && BloomPass::WantedForView( viewDef ) )
+			{
+				const int srcW = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+				const int srcH = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+				const int dstW = viewDef->windowRect.x2 - viewDef->windowRect.x1 + 1;
+				const int dstH = viewDef->windowRect.y2 - viewDef->windowRect.y1 + 1;
+				if( srcW == 2 * dstW && srcH == 2 * dstH )
+				{
+					maxLOD = Max( maxLOD, 3 );
+				}
+			}
+		}
+	}
+
+	if( maxLOD > 0 )
+	{
+		hiZGenPass->Dispatch( commandList, maxLOD );
+	}
 
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock();
@@ -8790,6 +9209,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	glowGateView = is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && globalFramebuffers.hdrGlowFBO != NULL
 				   && BloomPass::GateWantedForView( _viewDef );
 	glowMaskWritten = false;
+	glowMaskCleared = false;
+	bloodViewCached = NULL;
 	// ---- END WP-J21 ----
 	// WP-J27: a new view for the styles' slots ( a slot is this view's once a stage of it draws )
 	if( glowGateView )
@@ -9070,12 +9491,17 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		rect.Expand();		// a pixel each way
 		msaaSubviewRect.Union( rect );
 	}
+	msaaDepthOnlyEligible = false;
 	if( msaaView )
 	{
 		globalFramebuffers.msaaFBO->Bind();
-		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else black
-		float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-		R_DebugClearColor( clear );
+		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
+		float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		const bool debugClear = R_DebugClearColor( clear );
+		if( ( !r_depthOnlyPrepass.GetBool() || msaaSeed ) && !debugClear )
+		{
+			clear[3] = 0.0f;
+		}
 		GL_Clear( true, true, true, STENCIL_SHADOW_TEST_VALUE, clear[0], clear[1], clear[2], clear[3] );
 		if( msaaSeed )
 		{
@@ -9094,9 +9520,11 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		}
 		ResetGraphicsStateCache();
 		msaaActive = true;
+		msaaDepthOnlyEligible = !msaaSeed && !debugClear;
 	}
 	// ---- END TRACK J ----
 	FillDepthBufferFast( drawSurfs, numDrawSurfs );
+	msaaDepthOnlyEligible = false;
 
 	// ---- TRACK J ( WP-J17 ): a multisampled main view draws its prepass a second time, single-sampled into _currentDepth
 	// ( cleared with the view above ), and its fog sky mask, Hi-Z and G-buffer normals from that depth as every other view
@@ -9130,9 +9558,12 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// the fog's sky mask ( V1, D52 ); it opens no main block
 	if( volumetricFogPass && fogEligible )
 	{
-		OPTICK_GPU_EVENT( "Render_FogSkyMask" );
-		volumetricFogPass->DrawSkyMask( commandList, _viewDef );
-		ResetGraphicsStateCache();
+		if( !r_stagePassOptimize.GetBool() || volumetricFogPass->HasMedium( _viewDef ) )
+		{
+			OPTICK_GPU_EVENT( "Render_FogSkyMask" );
+			volumetricFogPass->DrawSkyMask( commandList, _viewDef );
+			ResetGraphicsStateCache();
+		}
 	}
 
 	//-------------------------------------------------
@@ -9198,7 +9629,18 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_GBUFFER );
 	}
-	if( is3D )
+	const bool optStages = r_stagePassOptimize.GetBool();
+	const bool needGtaoGbuffer = r_useSSAO.GetBool() && gtaoPass != NULL && gtaoPass->IsValid()
+								 && !_viewDef->isSubview && _viewDef->viewEntitys != NULL
+								 && !( _viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) );
+	const bool needSsrGbuffer = ssrView || ssrChainView || ssrCensusView;
+	const bool needBloodGbuffer = _viewDef->hasBumpyEnv2 || _viewDef->ssrBlood;
+	const bool needRetroGbuffer = _viewDef->isMainView && r_renderMode.GetInteger() != RENDERMODE_DOOM && !_viewDef->targetRender;
+	const bool needDebugGbuffer = ( r_showDepth.GetInteger() != 0 ) || r_ssaoDebug.GetBool() || ( tr.testImage != NULL );
+	const bool needGbuffer = is3D && ( !optStages
+									   || ( !( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
+											&& ( needGtaoGbuffer || needSsrGbuffer || needBloodGbuffer || needRetroGbuffer || needDebugGbuffer ) ) );
+	if( needGbuffer )
 	{
 		//OPTICK_EVENT( "Render_GeometryBuffer" );
 		OPTICK_GPU_EVENT( "Render_GeometryBuffer" );
@@ -9260,15 +9702,23 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	if( fogEligible )
 	{
-		// froxel inject, resolve, integrate ( V1 ). The pair stays even while the pass is NULL: the block's HUD row
-		OPTICK_GPU_EVENT( "Render_Volumetrics" );
-		renderLog.OpenMainBlock( MRB_VOLUMETRICS );
-		if( volumetricFogPass )
+		if( !optStages || ( volumetricFogPass != NULL && volumetricFogPass->HasMedium( _viewDef ) ) )
 		{
-			volumetricFogPass->Render( commandList, _viewDef );
+			// froxel inject, resolve, integrate ( V1 ). The pair stays even while the pass is NULL: the block's HUD row
+			OPTICK_GPU_EVENT( "Render_Volumetrics" );
+			renderLog.OpenMainBlock( MRB_VOLUMETRICS );
+			if( volumetricFogPass )
+			{
+				volumetricFogPass->Render( commandList, _viewDef );
+			}
+			renderLog.CloseMainBlock( MRB_VOLUMETRICS );
+			ResetGraphicsStateCache();
 		}
-		renderLog.CloseMainBlock( MRB_VOLUMETRICS );
-		ResetGraphicsStateCache();
+		else if( volumetricFogPass != NULL )
+		{
+			volumetricFogPass->RunIdleBookkeeping( _viewDef );
+			froxelApplied = true;
+		}
 	}
 
 	// ---- TRACK J ( WP-J17 ): the lit passes, stages, translucents, particles and fog lights of a multisampled main view draw
@@ -9397,8 +9847,28 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	int processed = 0;
 	const bool drawShaderPasses = !r_skipShaderPasses.GetBool();
 	float guiScreenOffset = 0.0f;
+	const bool willApplyFog = is3D && !froxelApplied && ( !optStages || ( volumetricFogPass != NULL && volumetricFogPass->CanApply( _viewDef ) ) );
+	const bool hasTransInteractions = is3D && ( !optStages || R_ViewHasTranslucentInteractions( _viewDef ) );
+	const bool hasFwdTranslucent = is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
+								   && ( !optStages || R_ViewHasForwardTranslucent( _viewDef, drawSurfs, numDrawSurfs ) );
+	const bool needMidStageSplit = is3D && ( !optStages || willApplyFog || hasTransInteractions || hasFwdTranslucent );
+
 	if( drawShaderPasses )
 	{
+		if( optStages && glowGateView && !glowMaskCleared && ViewHasActiveGlowStage( drawSurfs, numDrawSurfs, stereoEye ) )
+		{
+			glowMaskCleared = true;
+			if( msaaActive && globalFramebuffers.msaaGlowMask != NULL )
+			{
+				commandList->clearTextureFloat( globalFramebuffers.msaaGlowMask, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+			}
+			else
+			{
+				commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+			}
+			ResetGraphicsStateCache();
+		}
+
 		OPTICK_GPU_EVENT( "Render_GenericShaderPasses" );
 
 		// one pair spans the first call, the slot below and the resumed call ( D70 ); the blocks nested in it
@@ -9413,8 +9883,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		{
 			guiScreenOffset = stereoEye * _viewDef->renderView.stereoScreenSeparation;
 		}
-		// every 3D view stops at its first blended surface ( sort >= SS_FAR )
-		processed = DrawShaderPasses( drawSurfs, numDrawSurfs, guiScreenOffset, stereoEye, is3D );
+		// every 3D view stops at its first blended surface ( sort >= SS_FAR ) only when mid-stage passes will run
+		processed = DrawShaderPasses( drawSurfs, numDrawSurfs, guiScreenOffset, stereoEye, needMidStageSplit );
 	}
 
 	if( is3D )
@@ -9424,7 +9894,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		{
 			MarkBackendPass( BP_VOLUMETRICS_APPLY );
 		}
-		if( !froxelApplied )
+		if( willApplyFog )
 		{
 			// the fog apply ( V1 ): once per fog-eligible view, also when the shader passes are skipped
 			OPTICK_GPU_EVENT( "Render_VolumetricsApply" );
@@ -9435,39 +9905,52 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			}
 			renderLog.CloseMainBlock( MRB_VOLUMETRICS_APPLY );
 			froxelApplied = true;
+			ResetGraphicsStateCache();
 		}
-		// even an empty main-block pair ends the Vulkan render pass ( S69 )
-		ResetGraphicsStateCache();
+		else if( !optStages )
+		{
+			// even an empty main-block pair ends the Vulkan render pass ( S69 )
+			ResetGraphicsStateCache();
+		}
 
 		//puncho - reconcile: account for the renderer upgrade pass.
 		if( concurrencyStats )
 		{
 			MarkBackendPass( BP_INTER_TRANSLUCENT );
 		}
+		if( hasTransInteractions )
 		{
 			// lit translucent light, after the apply ( D83 )
 			OPTICK_GPU_EVENT( "Render_Interactions_Translucent" );
 			renderLog.OpenMainBlock( MRB_DRAW_INTERACTIONS_TRANSLUCENT );
+			ResetGraphicsStateCache();
 			DrawTranslucentInteractions( _viewDef );
 			renderLog.CloseMainBlock( MRB_DRAW_INTERACTIONS_TRANSLUCENT );
+			// F4 ( D70 b ): the forward glass draws after this pair, so the pair is followed by a reset of its own
+			ResetGraphicsStateCache();
 		}
-		// F4 ( D70 b ): the forward glass draws after this pair, so the pair is followed by a reset of its own
-		ResetGraphicsStateCache();
 		//puncho - reconcile: account for the renderer upgrade pass.
 		if( concurrencyStats )
 		{
 			MarkBackendPass( BP_FORWARD_TRANSLUCENT );
 		}
+		if( hasFwdTranslucent )
 		{
 			OPTICK_GPU_EVENT( "Render_ForwardTranslucent" );
 			// probe bakes keep the ambient pass ( D6 ); an RDF_NOAMBIENT view lists nothing ( C5 ), so ForwardPass draws
 			// nothing there and its glass keeps the legacy light drawn above ( F4 )
 			if( !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
 			{
-				ForwardPass( drawSurfs, numDrawSurfs, true );		// F4: the listed glass, in MRB_FORWARD_TRANSLUCENT
+				if( ForwardPass( drawSurfs, numDrawSurfs, true ) || !optStages )
+				{
+					ResetGraphicsStateCache();
+				}
+			}
+			else if( !optStages )
+			{
+				ResetGraphicsStateCache();
 			}
 		}
-		ResetGraphicsStateCache();
 	}
 
 	//puncho - reconcile: charge the resumed shader stages to the original interval.
@@ -9477,12 +9960,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	if( drawShaderPasses )
 	{
-		if( processed < numDrawSurfs )
+		if( ( !optStages || needMidStageSplit ) && processed < numDrawSurfs )
 		{
 			OPTICK_GPU_EVENT( "Render_GenericShaderPasses" );
 			processed += DrawShaderPasses( drawSurfs + processed, numDrawSurfs - processed, guiScreenOffset, stereoEye, false );
 		}
 		renderLog.CloseMainBlock( MRB_DRAW_SHADER_PASSES );
+		ResetGraphicsStateCache();
 	}
 	// ---- TRACK V ( V5 ): the fog lights and the post-process surfaces draw unfogged, as before V5: a post-process
 	// surface reads the picture, which the apply fogged already. A fog probe under way reads the picture first ----
@@ -9670,13 +10154,19 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// tonemapping: convert back from HDR to LDR range
 	//-------------------------------------------------
 
+	const bool inPlaceSubview = _viewDef->isSubview
+								&& _viewDef->subviewSurface != NULL
+								&& _viewDef->subviewSurface->material != NULL
+								&& _viewDef->subviewSurface->material->GetSort() == SS_SUBVIEW;
+	const bool skipInPlaceSubviewOutput = r_coalescePostBlits.GetBool() && inPlaceSubview && !r_subviewOnly.GetBool();
+
 	//puncho
 	if( concurrencyStats )
 	{
 		MarkBackendPass( BP_TONEMAP );
 	}
 	// TRACK J ( WP-J32 ): not in a scaled subview ( above )
-	if( is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && !_viewDef->targetRender && !( scaledView && _viewDef->isSubview ) )
+	if( is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && !_viewDef->targetRender && !skipInPlaceSubviewOutput && !( scaledView && _viewDef->isSubview ) )
 	{
 		OPTICK_GPU_EVENT( "Render_ToneMapPass" );
 
@@ -9766,65 +10256,75 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	else
 	{
-		OPTICK_GPU_EVENT( "Blit_Rendered2SwapChain" );
-		renderLog.OpenBlock( "Blit_Rendered2SwapChain", colorBlue );
-
-		// copy LDR result to DX12 / Vulkan swapchain image
-#if 0
-		if( vrSystem->IsActive() )
+		if( r_coalescePostBlits.GetBool() )
 		{
-			uint32_t swapChainIndex = deviceManager->GetCurrentBackBufferIndex();
-
-			globalFramebuffers.swapFramebuffers[ swapChainIndex ]->Bind();
-
-			int width = globalFramebuffers.swapFramebuffers[ swapChainIndex ]->GetWidth();
-			int height = globalFramebuffers.swapFramebuffers[ swapChainIndex ]->GetHeight();
-
-			// set the window clipping
-			GL_Viewport( 0, 0, width, width );
-			GL_Scissor( 0, 0, width, height );
-
-			renderProgManager.BindShader_TextureVertexColor_sRGB();
-			//renderProgManager.BindShader_Screen();
-
-			currentSpace = NULL;
-			RB_SetMVP( renderMatrix_fullscreen );
-
-			renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, vec4_zero.ToFloatPtr() );
-
-			float texS[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
-			float texT[4] = { 0.0f, 1.0f, 0.0f, 0.0f };
-			renderProgManager.SetRenderParm( RENDERPARM_TEXTUREMATRIX_S, texS );
-			renderProgManager.SetRenderParm( RENDERPARM_TEXTUREMATRIX_T, texT );
-
-			float texGenEnabled[4] = { 0, 0, 0, 0 };
-			renderProgManager.SetRenderParm( RENDERPARM_TEXGEN_0_ENABLED, texGenEnabled );
-			RB_SetVertexColorParms( SVC_IGNORE );
-
-			GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_CULL_TWOSIDED );
-
-			GL_SelectTexture( 0 );
-			globalImages->ldrImage->Bind();
-
-			DrawElementsWithCounters( &unitSquareSurface );
-
-			ResetViewportAndScissorToDefaultCamera( _viewDef );
+			if( !_viewDef->targetRender && !skipInPlaceSubviewOutput && !( scaledView && _viewDef->isSubview ) )
+			{
+				swapchainNeedsBlit = true;
+			}
 		}
 		else
-#endif
-			//if( stereoEye == 1 || stereoEye == 0 )
-			// TRACK J ( WP-J32 ): not in a scaled mirror or portal subview, which left _ldr as it was ( above )
-			if( !( scaledView && _viewDef->isSubview ) )
-			{
-				BlitParameters blitParms;
-				blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-				blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
-				blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
-				commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
-				ResetGraphicsStateCache();
-			}
+		{
+			OPTICK_GPU_EVENT( "Blit_Rendered2SwapChain" );
+			renderLog.OpenBlock( "Blit_Rendered2SwapChain", colorBlue );
 
-		renderLog.CloseBlock();
+			// copy LDR result to DX12 / Vulkan swapchain image
+#if 0
+			if( vrSystem->IsActive() )
+			{
+				uint32_t swapChainIndex = deviceManager->GetCurrentBackBufferIndex();
+
+				globalFramebuffers.swapFramebuffers[ swapChainIndex ]->Bind();
+
+				int width = globalFramebuffers.swapFramebuffers[ swapChainIndex ]->GetWidth();
+				int height = globalFramebuffers.swapFramebuffers[ swapChainIndex ]->GetHeight();
+
+				// set the window clipping
+				GL_Viewport( 0, 0, width, width );
+				GL_Scissor( 0, 0, width, height );
+
+				renderProgManager.BindShader_TextureVertexColor_sRGB();
+				//renderProgManager.BindShader_Screen();
+
+				currentSpace = NULL;
+				RB_SetMVP( renderMatrix_fullscreen );
+
+				renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, vec4_zero.ToFloatPtr() );
+
+				float texS[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+				float texT[4] = { 0.0f, 1.0f, 0.0f, 0.0f };
+				renderProgManager.SetRenderParm( RENDERPARM_TEXTUREMATRIX_S, texS );
+				renderProgManager.SetRenderParm( RENDERPARM_TEXTUREMATRIX_T, texT );
+
+				float texGenEnabled[4] = { 0, 0, 0, 0 };
+				renderProgManager.SetRenderParm( RENDERPARM_TEXGEN_0_ENABLED, texGenEnabled );
+				RB_SetVertexColorParms( SVC_IGNORE );
+
+				GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_CULL_TWOSIDED );
+
+				GL_SelectTexture( 0 );
+				globalImages->ldrImage->Bind();
+
+				DrawElementsWithCounters( &unitSquareSurface );
+
+				ResetViewportAndScissorToDefaultCamera( _viewDef );
+			}
+			else
+#endif
+				//if( stereoEye == 1 || stereoEye == 0 )
+				// TRACK J ( WP-J32 ): not in a scaled mirror or portal subview, which left _ldr as it was ( above )
+				if( !( scaledView && _viewDef->isSubview ) )
+				{
+					BlitParameters blitParms;
+					blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+					blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+					blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
+					commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+					ResetGraphicsStateCache();
+				}
+
+			renderLog.CloseBlock();
+		}
 	}
 
 	renderLog.CloseBlock();
@@ -10153,6 +10653,10 @@ void idRenderBackend::CopyRender( const void* data )
 										   ? globalFramebuffers.accumFBO->GetApiObject()
 										   : globalFramebuffers.ldrFBO->GetApiObject();
 		nvrhi::utils::ClearColorAttachment( commandList, clearFB, 0, nvrhi::Color( 0.f ) );
+		if( cmd->image != globalImages->accumImage )
+		{
+			swapchainNeedsBlit = true;
+		}
 	}
 	ResetGraphicsStateCache();
 
@@ -10192,15 +10696,47 @@ void idRenderBackend::PostProcess( const void* data )
 		blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
 		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 		ResetGraphicsStateCache();
+		swapchainNeedsBlit = false;
 
+		return;
+	}
+
+	postProcessCommand_t* cmd = ( postProcessCommand_t* )data;
+	const bool coalesce = r_coalescePostBlits.GetBool();
+	const bool retroActive = r_renderMode.GetInteger() > 0 && !R_ViewIsScaled( cmd->viewDef );
+	bool needPostProcCopy = !coalesce || ( tr.testImage != NULL ) || ( r_useCRTPostFX.GetInteger() > 0 );
+	if( !needPostProcCopy )
+	{
+		for( const emptyCommand_t* next = ( const emptyCommand_t* )cmd->next; next != NULL; next = ( const emptyCommand_t* )next->next )
+		{
+			if( next->commandId == RC_COPY_RENDER )
+			{
+				const copyRenderCommand_t* copyCmd = ( const copyRenderCommand_t* )next;
+				if( copyCmd->image == globalImages->currentRenderImage || copyCmd->image == globalImages->originalCurrentRenderImage )
+				{
+					break;
+				}
+			}
+			else if( next->commandId == RC_DRAW_VIEW_GUI || next->commandId == RC_DRAW_VIEW_3D )
+			{
+				const viewDef_t* nv = ( ( const drawSurfsCommand_t* )next )->viewDef;
+				if( nv != NULL && nv->readsCurrentRender )
+				{
+					needPostProcCopy = true;
+					break;
+				}
+			}
+		}
+	}
+
+	if( coalesce && !retroActive && !needPostProcCopy )
+	{
 		return;
 	}
 
 	renderLog.OpenMainBlock( MRB_POSTPROCESS );
 	renderLog.OpenBlock( "Render_PostProcessing", colorBlue );
 
-	// resolve the scaled rendering to a temporary texture
-	postProcessCommand_t* cmd = ( postProcessCommand_t* )data;
 	// TRACK J ( WP-J32 ): after a scaled view's shrink its picture is in its place in the window
 	const idScreenRect& viewport = R_ViewWindowRect( cmd->viewDef );
 
@@ -10400,26 +10936,37 @@ void idRenderBackend::PostProcess( const void* data )
 
 		// Draw
 		DrawElementsWithCounters( &unitSquareSurface );
+		if( coalesce )
+		{
+			swapchainNeedsBlit = true;
+		}
 	}
 
 	GL_SelectTexture( 0 );
 	renderProgManager.Unbind();
 
+	if( !coalesce || needPostProcCopy )
 	{
 		OPTICK_GPU_EVENT( "Blit_FilmicPostFX" );
 
-		// copy LDR result to DX12 / Vulkan swapchain image
 		BlitParameters blitParms;
-		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
-		blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
-		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		if( !coalesce )
+		{
+			// copy LDR result to DX12 / Vulkan swapchain image
+			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+			blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+			blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
+			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		}
 
-		// copy LDR result to postProcFBO which is HDR but also used by postFX
-		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-		blitParms.targetFramebuffer = globalFramebuffers.postProcFBO->GetApiObject();
-		blitParms.targetViewport = nvrhi::Viewport( viewport.x1, viewport.x2, viewport.y1, viewport.y2, viewport.zmin, viewport.zmax );
-		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		if( needPostProcCopy )
+		{
+			// copy LDR result to postProcFBO which is HDR but also used by postFX
+			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+			blitParms.targetFramebuffer = globalFramebuffers.postProcFBO->GetApiObject();
+			blitParms.targetViewport = nvrhi::Viewport( viewport.x1, viewport.x2, viewport.y1, viewport.y2, viewport.zmin, viewport.zmax );
+			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+		}
 		ResetGraphicsStateCache();
 	}
 
@@ -10433,6 +10980,12 @@ void idRenderBackend::PostProcess( const void* data )
 void idRenderBackend::CRTPostProcess()
 {
 #define CRT_QUARTER_RES 0
+
+	const bool coalesce = r_coalescePostBlits.GetBool();
+	if( coalesce && r_useCRTPostFX.GetInteger() <= 0 )
+	{
+		return;
+	}
 
 	nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
 	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
@@ -10555,11 +11108,16 @@ void idRenderBackend::CRTPostProcess()
 
 		// Draw
 		DrawElementsWithCounters( &unitSquareSurface );
+		if( coalesce )
+		{
+			swapchainNeedsBlit = true;
+		}
 	}
 
 	//GL_SelectTexture( 0 );
 	//renderProgManager.Unbind();
 
+	if( !coalesce )
 	{
 		OPTICK_GPU_EVENT( "Blit_CRTPostFX" );
 

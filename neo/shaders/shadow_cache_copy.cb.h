@@ -32,4 +32,11 @@ struct ShadowCacheCopyConstants
 	int		tileRes;		// the rectangle's size in the target; smaller than res when the tile is a reduced copy ( D43 )
 };
 
+struct ShadowCacheCopyBatchConstants
+{
+	float2	invAtlasSize;	// 1.0 / atlas resolution
+	uint	baseInstance;	// first entry in StructuredBuffer for this source texture
+	uint	pad;
+};
+
 #endif // SHADOW_CACHE_COPY_CB_H

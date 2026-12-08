@@ -222,25 +222,23 @@ void MipMapGenPass::Dispatch( nvrhi::ICommandList* commandList, int maxLOD )
 {
 	assert( m_Texture );
 
-	commandList->beginMarker( "MipMapGen::Dispatch" );
-
 	uint nmipLevels = m_Texture->getDesc().mipLevels;
 	if( maxLOD > 0 && maxLOD < ( int )nmipLevels )
 	{
 		nmipLevels = maxLOD + 1;
 	}
+	if( nmipLevels <= 1 )
+	{
+		return;
+	}
 
-	uint npasses = ( uint32_t )ceilf( ( float )nmipLevels / ( float )NUM_LODS );
+	commandList->beginMarker( "MipMapGen::Dispatch" );
 
-	uint width = m_Texture->getDesc().width,
-		 height = m_Texture->getDesc().height;
-
-	width = ( width + GROUP_SIZE - 1 ) / GROUP_SIZE;
-	height = ( height + GROUP_SIZE - 1 ) / GROUP_SIZE;
+	const nvrhi::TextureDesc& textureDesc = m_Texture->getDesc();
 
 	for( uint i = 0; i < MAX_PASSES; ++i )
 	{
-		if( i * NUM_LODS >= nmipLevels )
+		if( i * NUM_LODS + 1 >= nmipLevels )
 		{
 			break;
 		}
@@ -249,6 +247,11 @@ void MipMapGenPass::Dispatch( nvrhi::ICommandList* commandList, int maxLOD )
 		constants.numLODs = Min( nmipLevels - i * NUM_LODS - 1, ( uint32_t )NUM_LODS );
 		constants.dispatch = i;
 
+		const uint srcMip = i * NUM_LODS;
+		const uint mipW = Max( 1u, ( uint )textureDesc.width >> srcMip );
+		const uint mipH = Max( 1u, ( uint )textureDesc.height >> srcMip );
+		const uint dispatchW = ( mipW + GROUP_SIZE - 1 ) / GROUP_SIZE;
+		const uint dispatchH = ( mipH + GROUP_SIZE - 1 ) / GROUP_SIZE;
 
 		if( !pcEnabled )
 		{
@@ -265,7 +268,7 @@ void MipMapGenPass::Dispatch( nvrhi::ICommandList* commandList, int maxLOD )
 			commandList->setPushConstants( &constants, sizeof( constants ) );
 		}
 
-		commandList->dispatch( width, height );
+		commandList->dispatch( dispatchW, dispatchH );
 	}
 
 	commandList->endMarker(); // "MipMapGen::Dispatch"

@@ -181,6 +181,7 @@ public:
 
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
 	void				ResetGraphicsStateCache();
+	void				InvalidateBoundImageSlot( int unit );
 
 private:
 	//puncho - callers test the flag captured by ExecuteBackEndCommands.
@@ -230,7 +231,7 @@ private:
 	void				AmbientPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool fillGbuffer );
 
 	// ---- X0: renderer upgrade seams ----
-	void				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent );
+	bool				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent );
 	// ---- END X0 ----
 
 	void				SetupShadowMapMatrices( viewLight_t* vLight, int side, idRenderMatrix& lightProjectionRenderMatrix, idRenderMatrix& lightViewRenderMatrix );
@@ -498,6 +499,18 @@ private:
 	bool							ssrChainView;			// WP-K6: ssrView, or a view whose blood stage reads the chain ( the pyramid and the chain, no trace )
 	nvrhi::ITexture*				ssrBloodChain;			// WP-K6: the chain the blood stage in hand binds at t1 ( PrepareStageTexturing ), else NULL
 	nvrhi::ITexture*				ssrBloodChainLast;		// WP-K6: the t1 the last blood draw named; a change forces the sets to be built again
+	// Wave 4 (H8a): per-view cached blood SSR matrices/parms (cleared on DrawViewInternal entry)
+	const viewDef_t*				bloodViewCached;
+	bool							bloodPrevClipComputed;
+	idVec4							bloodProbeMins;
+	idVec4							bloodProbeMaxs;
+	idVec4							bloodProbeCenter;
+	idVec4							bloodBlendsParms;
+	idVec4							bloodSsrParms;
+	idRenderMatrix					bloodViewMatrix;
+	idRenderMatrix					bloodScreenSpace;
+	idRenderMatrix					bloodPrevClipFromView;
+	idVec4							bloodChainParms;
 	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
 	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
 	void							SsrViewEnd( const viewDef_t* _viewDef );
@@ -538,6 +551,8 @@ private:
 	// alone: the colour resolve overwrites the view's _currentRenderHDR before anything reads it ), else 0; the depth fill's
 	// draws take it into their state ( FillDepthBufferFast, FillDepthBufferGeneric )
 	uint64							depthFillMask;
+	bool							msaaDepthOnlyEligible;
+	bool							swapchainNeedsBlit;
 	// an in-place subview ( a mirror or portal of sort SS_SUBVIEW ) drew its picture into _currentRenderHDR since the last
 	// main view: the next multisampled main view seeds its colour from it, inside msaaSubviewRect ( window pixels, the union
 	// of the subviews' scissors )
@@ -560,6 +575,17 @@ private:
 	nvrhi::FramebufferInfo			shadowCacheCopyPipelineInfo[2];	// what each pipeline was made for
 	nvrhi::TextureHandle			shadowCacheCopySource;			// S3b: the source image of the last copy draw, and its binding set, kept while the source stays the same
 	nvrhi::BindingSetHandle			shadowCacheCopyBindingSet;
+	// ---- Wave 4e: batched instanced shadow-cache copy & dedicated depth-only clear ----
+	nvrhi::ShaderHandle				shadowCacheCopyInstVS;
+	nvrhi::ShaderHandle				shadowCacheCopyInstPS;
+	nvrhi::BindingLayoutHandle		shadowCacheCopyInstLayout;
+	nvrhi::GraphicsPipelineHandle	shadowCacheCopyInstPipeline;
+	nvrhi::FramebufferInfo			shadowCacheCopyInstPipelineInfo;
+	nvrhi::BufferHandle				shadowCacheCopyInstanceBuffer;
+	int								shadowCacheCopyInstanceCapacity;
+	nvrhi::ShaderHandle				shadowCacheClearVS;
+	nvrhi::GraphicsPipelineHandle	shadowCacheClearPipeline;
+	nvrhi::FramebufferInfo			shadowCacheClearPipelineInfo;
 	int								shadowCacheTargetSerial;		// in the names of the cache's framebuffers, so a stale one is never found again
 	// S3a: the serial of the static map last drawn at each place of the cache images ( R_ShadowCacheSlot ),
 	// 0 = none; only the backend writes it ( D74 )
@@ -591,6 +617,9 @@ public:
 private:
 
 	void				ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const struct shadowCacheCopyConstants_t& constants, const struct shadowCacheRect_t* clearRect = NULL );
+	void				ShadowCacheUploadCopyInstances( const struct shadowCacheCopyConstants_t* instances, int count );
+	void				ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target, int atlasSize, nvrhi::ITexture* source, uint32 baseInstance, uint32 instanceCount );
+	void				ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0, int x1, int y0, int y1 );
 	Framebuffer*		ShadowCacheTarget( int which, bool* recreated );		// which: -1 the cache atlas, 0..4 a cascade map
 	void				ShadowCacheDrawStaticMaps();
 	void				ShadowCacheClearCaches();
@@ -669,6 +698,8 @@ private:
 	bool							shadingDefView;		// 2026-11-30: exactly the ruled defaults: the _def rows ( never with shadingExtView )
 	// ---- END MS ----
 	MipMapGenPass*					hiZGenPass;
+	bool							hiZCleared;
+	bool							hiZForceAllMips;
 	TonemapPass*					toneMapPass;
 	// ---- TRACK G: the bloom of the main view; made and deleted by the backend's GL_StartFrame and ClearCaches ----
 	// the bloom's direct NVRHI draws count themselves in the concurrency stats, as the fog's do
@@ -680,7 +711,10 @@ private:
 	// was cleared and holds what passes the gate ( the bloom reads it ). Both are set where the view binds _hdr ----
 	bool							glowGateView;
 	bool							glowMaskWritten;
+	bool							glowMaskCleared;		// Wave 4 (H7): pre-cleared once before MRB_DRAW_SHADER_PASSES
+	int								prevFillGbufferSvc;		// Wave 4 (H5): last vertexColor sent during fillGbuffer
 	bool							GlowStagePasses( const idMaterial* shader, const shaderStage_t* pStage, const drawSurf_t* surf, uint64 stageGLState ) const;
+	bool							ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs, int numDrawSurfs, int stereoEye ) const;
 	// ---- END WP-J21 ----
 	// ---- WP-J27: the sources' own blooms ( renderBloomStyle_t ). An emitting stage of an entity with a style of its own writes
 	// its slot into the glow mask ( texture_color's glow twin: green = the luminance times the slot ); the bloom gives each slot
@@ -714,6 +748,10 @@ public:
 	void				SetCurrentImage( idImage* image );
 	idImage*			GetCurrentImage();
 	idImage*			GetImageAt( int index );
+	void				SetHiZForceAllMips( bool force )
+	{
+		hiZForceAllMips = force;
+	}
 	CommonRenderPasses& GetCommonPasses()
 	{
 		return commonPasses;

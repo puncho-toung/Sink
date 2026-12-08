@@ -87,10 +87,18 @@ float3 ConvertToLDR( float3 color )
 		return 0;
 	}
 
-	float adaptedLuminance = asfloat( t_Exposure[0] );
-	if( adaptedLuminance <= 0 )
+	float adaptedLuminance;
+	if( g_ToneMapping.minAdaptedLuminance == g_ToneMapping.maxAdaptedLuminance )
 	{
 		adaptedLuminance = g_ToneMapping.minAdaptedLuminance;
+	}
+	else
+	{
+		adaptedLuminance = asfloat( t_Exposure[0] );
+		if( adaptedLuminance <= 0 )
+		{
+			adaptedLuminance = g_ToneMapping.minAdaptedLuminance;
+		}
 	}
 
 	float scaledLuminance = g_ToneMapping.exposureScale * srcLuminance / adaptedLuminance;
@@ -433,7 +441,15 @@ void main(
 	}
 	else
 	{
-		bloom = BloomBSpline( t_Bloom, s_ColorLUTSampler, bloomT, float2( 0.0, 0.0 ), g_ToneMapping.bloomRect.zw, g_ToneMapping.bloomScale.zw );
+		[branch]
+		if( g_ToneMapping.bloomScale.x == 0.5 )
+		{
+			bloom = BloomBSplineHalf( t_Bloom, s_ColorLUTSampler, bloomT, float2( 0.0, 0.0 ), g_ToneMapping.bloomRect.zw, g_ToneMapping.bloomScale.zw );
+		}
+		else
+		{
+			bloom = BloomBSpline( t_Bloom, s_ColorLUTSampler, bloomT, float2( 0.0, 0.0 ), g_ToneMapping.bloomRect.zw, g_ToneMapping.bloomScale.zw );
+		}
 	}
 	HdrColor.rgb = HdrColor.rgb * g_ToneMapping.bloomMix.x + bloom * g_ToneMapping.bloomMix.y;
 #endif

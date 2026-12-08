@@ -59,6 +59,7 @@ and ClearCaches.
 
 #define BLOOM_MAX_LEVELS 9
 #define BLOOM_FFT_PASSES 7		// bloom_fft.cs.hlsl's PASS 0 to 5, and WP-J27's 6 ( the columns of a light split into classes )
+#define BLOOM_FFT_QUALITIES 3	// FFT_Q 0, 1, 2 ( 256, 512, 1024 )
 
 extern idCVar r_bloom;
 
@@ -115,7 +116,7 @@ private:
 	bool				FftCheckField( int fieldW, int fieldH, int slices );
 	bool				FftCheckSourceSet( nvrhi::ITexture* source );
 	bool				FftCheckReentry();
-	void				FftDispatch( nvrhi::ICommandList* commandList, int pass, nvrhi::IBindingSet* bindingSet, int groupsX, int groupsY );
+	void				FftDispatch( nvrhi::ICommandList* commandList, int pass, int quality, nvrhi::IBindingSet* bindingSet, int groupsX, int groupsY );
 	void				FftRender( nvrhi::ICommandList* commandList, const int* levelW, const int* levelH, const BloomFftConstants& constants,
 								   const BloomFftConstants* classKernels, int fftLevel, int viewW, int viewH );
 
@@ -265,11 +266,11 @@ private:
 	// draws into level 0 ). A device that refuses any part leaves m_FftDead set and the bloom on the chain
 	bool							m_FftTried;		// FftInit ran
 	bool							m_FftDead;		// a part could not be made: the chain serves
-	nvrhi::ShaderHandle				m_FftCS[ BLOOM_FFT_PASSES ];
+	nvrhi::ShaderHandle				m_FftCS[ BLOOM_FFT_QUALITIES ][ BLOOM_FFT_PASSES ];
 	nvrhi::ShaderHandle				m_FftReentryPS;
 	nvrhi::BindingLayoutHandle		m_FftLayouts[ BLOOM_FFT_PASSES ];
 	nvrhi::BindingLayoutHandle		m_FftReentryLayout;
-	nvrhi::ComputePipelineHandle	m_FftPipelines[ BLOOM_FFT_PASSES ];
+	nvrhi::ComputePipelineHandle	m_FftPipelines[ BLOOM_FFT_QUALITIES ][ BLOOM_FFT_PASSES ];
 	nvrhi::BufferHandle				m_FftConstantBuffer;
 	nvrhi::GraphicsPipelineHandle	m_FftReentryPipeline;	// made with the chain, against level 0's framebuffer, ONE, ONE
 	int								m_FftW;			// the field the textures were made for ( 0: none )

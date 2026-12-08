@@ -1024,10 +1024,12 @@ struct viewDef_t
 	idScreenRect		windowRect;				// the view's place in the window, in window pixels
 	float				superSample;			// the view's factor an axis: 1, or 1.25 to 2 in quarters
 	bool				readsSceneCopy;			// a surface of the view reads the first copy of the screen ( set by R_LinkDrawSurfToView )
+	bool				readsCurrentRender;		// a surface of the view reads _currentRender ( set by R_LinkDrawSurfToView )
 	// ---- END TRACK J ----
 	// ---- TRACK K ( WP-K4 ) ----
 	bool				ssrSurfaces;			// a surface of the view has a material with the keyword "ssr" and is not translucent ( set by R_LinkDrawSurfToView, cleared by R_RenderView )
 	bool				ssrBlood;				// WP-K6: a surface of the view draws the blood stage ( reflect2 over bump ), which reads the chain ( the same )
+	bool				hasBumpyEnv2;			// any active bumpyenvironment2 stage (including weapon/probe) that may sample _currentNormals
 	// ---- TRACK K end ----
 	// ---- TRACK J ( WP-J17 ): the view's projection takes TAA's jitter: the frame runs TAA and the view is not a capture
 	// ( R_SetupProjectionMatrix; the offset itself may be 0 at r_taaJitter 0 ). The shadow filter rotates and SSAO reads the

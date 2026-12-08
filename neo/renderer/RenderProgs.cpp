@@ -1518,6 +1518,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_FORWARD_LIGHTGRID_PBR_XSSR, "builtin/ssr/forward_ssr", "_lightgrid_PBR_xssr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR },
 		{ BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_XSSR, "builtin/ssr/forward_ssr", "_lightgrid_PBR_skinned_xssr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR_SKINNED },
 		// ---- TRACK K end ----
+		{ BUILTIN_DEPTH_ONLY, "builtin/depth", "", { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_CONSTANT_BUFFER_ONLY ) } }, false, SHADER_STAGE_VERTEX, LAYOUT_DRAW_VERT, BINDING_LAYOUT_CONSTANT_BUFFER_ONLY },
+		{ BUILTIN_DEPTH_ONLY_SKINNED, "builtin/depth", "_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED ) } }, true, SHADER_STAGE_VERTEX, LAYOUT_DRAW_VERT, BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED },
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -1573,7 +1575,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 		idLib::Printf( "Loading shader program %s\n", prog.name.c_str() );
 
-		if( vIndex > -1 && fIndex > -1 )
+		if( vIndex > -1 && ( fIndex > -1 || ( builtins[i].stages & SHADER_STAGE_FRAGMENT ) == 0 ) )
 		{
 			LoadProgram( i, vIndex, fIndex );
 		}
@@ -1599,6 +1601,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		renderProgs[builtinShaders[BUILTIN_BUMPY_ENVIRONMENT2_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_BUMPY_ENVIRONMENT2_SSR_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_DEPTH_SKINNED]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_DEPTH_ONLY_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_BLENDLIGHT_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_FOG_SKINNED]].usesJoints = true;
 
@@ -1770,7 +1773,12 @@ void idRenderProgManager::LoadAllShaders()
 
 	for( int i = 0; i < renderProgs.Num(); ++i )
 	{
-		if( renderProgs[i].vertexShaderIndex == -1 || renderProgs[i].fragmentShaderIndex == -1 )
+		if( renderProgs[i].computeShaderIndex != -1 )
+		{
+			LoadComputeProgram( i, renderProgs[i].computeShaderIndex );
+			continue;
+		}
+		if( renderProgs[i].vertexShaderIndex == -1 )
 		{
 			// RB: skip reloading because we didn't load it initially
 			continue;

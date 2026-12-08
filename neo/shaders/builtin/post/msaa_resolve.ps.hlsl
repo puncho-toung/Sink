@@ -135,25 +135,20 @@ void main( in float4 position : SV_Position, out PS_OUT result )
 {
 	const int2 pixel = int2( position.xy );
 
-	float3 colors[SAMPLE_COUNT];
-	float3 mean = float3( 0.0, 0.0, 0.0 );
-	float3 least = float3( 1e30, 1e30, 1e30 );
-	float3 largest = float3( 0.0, 0.0, 0.0 );
+	float4 raw[SAMPLE_COUNT];
 	float alpha = 0.0;
-	bool alike = true;
+	bool rawAlike = true;
 
 	[unroll]
 	for( int s = 0; s < SAMPLE_COUNT; s++ )
 	{
-		const float4 c = t_Color.Load( pixel, s );
-		colors[s] = ResolveScrub( c.rgb );
-		mean += colors[s];
-		least = min( least, colors[s] );
-		largest = max( largest, colors[s] );
-		alpha += c.a;
-		alike = alike && all( colors[s] == colors[0] );
+		raw[s] = t_Color.Load( pixel, s );
+		alpha += raw[s].a;
+		if( s > 0 )
+		{
+			rawAlike = rawAlike && all( asuint( raw[s].rgb ) == asuint( raw[0].rgb ) );
+		}
 	}
-	mean *= ( 1.0 / SAMPLE_COUNT );
 	alpha *= ( 1.0 / SAMPLE_COUNT );
 
 #if RESOLVE_GLOW
@@ -176,44 +171,107 @@ void main( in float4 position : SV_Position, out PS_OUT result )
 	const bool glowing = false;
 #endif
 
-	float3 resolved = alike ? colors[0] : mean;
-	if( g_Resolve.weightMode > 1.5 && !alike && !glowing )
+	float3 resolved;
+	[branch]
+	if( rawAlike )
 	{
-		// matched to the tone curve; samples that show alike take the plain mean
-		float3 display[SAMPLE_COUNT];
-		float3 displayMean = float3( 0.0, 0.0, 0.0 );
-		float spread = 0.0;
-		[unroll]
-		for( int s = 0; s < SAMPLE_COUNT; s++ )
-		{
-			display[s] = ResolveToDisplay( colors[s] );
-			displayMean += display[s];
-		}
-		displayMean *= ( 1.0 / SAMPLE_COUNT );
-		[unroll]
-		for( int s = 1; s < SAMPLE_COUNT; s++ )
-		{
-			const float3 d = abs( display[s] - display[0] );
-			spread = max( spread, max( d.r, max( d.g, d.b ) ) );
-		}
-		if( spread > ( 1.0 / 1024.0 ) )
-		{
-			resolved = clamp( ResolveFromDisplay( displayMean ), least, largest );
-		}
+		resolved = ResolveScrub( raw[0].rgb );
 	}
-	else if( g_Resolve.weightMode > 0.5 && g_Resolve.weightMode < 1.5 && !alike )
+	else
 	{
-		// the timing prototype's weight, for comparison
-		float3 sum = float3( 0.0, 0.0, 0.0 );
-		float weights = 0.0;
+		float3 colors[SAMPLE_COUNT];
+		float3 mean = float3( 0.0, 0.0, 0.0 );
+		float3 least = float3( 1e30, 1e30, 1e30 );
+		float3 largest = float3( 0.0, 0.0, 0.0 );
+		bool alike = true;
+
 		[unroll]
 		for( int s = 0; s < SAMPLE_COUNT; s++ )
 		{
-			const float w = 1.0 / ( 1.0 + g_Resolve.weightExposure * max( colors[s].r, max( colors[s].g, colors[s].b ) ) );
-			sum += colors[s] * w;
-			weights += w;
+			colors[s] = ResolveScrub( raw[s].rgb );
+			mean += colors[s];
+			least = min( least, colors[s] );
+			largest = max( largest, colors[s] );
+			if( s > 0 )
+			{
+				alike = alike && all( colors[s] == colors[0] );
+			}
 		}
-		resolved = sum / weights;
+		mean *= ( 1.0 / SAMPLE_COUNT );
+
+		resolved = alike ? colors[0] : mean;
+		if( g_Resolve.weightMode > 1.5 && !alike && !glowing )
+		{
+			// matched to the tone curve; edge pixels with <= 2 unique sample values invoke ResolveToDisplay twice
+			float3 secondColor = colors[0];
+			int count0 = 1;
+			int count1 = 0;
+			bool twoColors = true;
+			[unroll]
+			for( int s = 1; s < SAMPLE_COUNT; s++ )
+			{
+				if( all( colors[s] == colors[0] ) )
+				{
+					count0++;
+				}
+				else if( count1 == 0 || all( colors[s] == secondColor ) )
+				{
+					secondColor = colors[s];
+					count1++;
+				}
+				else
+				{
+					twoColors = false;
+				}
+			}
+			float3 displayMean;
+			float spread = 0.0;
+			[branch]
+			if( twoColors )
+			{
+				const float3 d0 = ResolveToDisplay( colors[0] );
+				const float3 d1 = ResolveToDisplay( secondColor );
+				displayMean = ( d0 * ( float )count0 + d1 * ( float )count1 ) * ( 1.0 / SAMPLE_COUNT );
+				const float3 d = abs( d1 - d0 );
+				spread = max( d.r, max( d.g, d.b ) );
+			}
+			else
+			{
+				float3 display[SAMPLE_COUNT];
+				displayMean = float3( 0.0, 0.0, 0.0 );
+				[unroll]
+				for( int s = 0; s < SAMPLE_COUNT; s++ )
+				{
+					display[s] = ResolveToDisplay( colors[s] );
+					displayMean += display[s];
+				}
+				displayMean *= ( 1.0 / SAMPLE_COUNT );
+				[unroll]
+				for( int s = 1; s < SAMPLE_COUNT; s++ )
+				{
+					const float3 d = abs( display[s] - display[0] );
+					spread = max( spread, max( d.r, max( d.g, d.b ) ) );
+				}
+			}
+			if( spread > ( 1.0 / 1024.0 ) )
+			{
+				resolved = clamp( ResolveFromDisplay( displayMean ), least, largest );
+			}
+		}
+		else if( g_Resolve.weightMode > 0.5 && g_Resolve.weightMode < 1.5 && !alike )
+		{
+			// the timing prototype's weight, for comparison
+			float3 sum = float3( 0.0, 0.0, 0.0 );
+			float weights = 0.0;
+			[unroll]
+			for( int s = 0; s < SAMPLE_COUNT; s++ )
+			{
+				const float w = 1.0 / ( 1.0 + g_Resolve.weightExposure * max( colors[s].r, max( colors[s].g, colors[s].b ) ) );
+				sum += colors[s] * w;
+				weights += w;
+			}
+			resolved = sum / weights;
+		}
 	}
 
 	result.color = float4( resolved, alpha );
