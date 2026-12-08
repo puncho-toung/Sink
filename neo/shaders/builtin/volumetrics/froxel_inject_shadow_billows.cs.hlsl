@@ -4,6 +4,7 @@
 // without it hold none of the billows' code ( r_fieldFogBillows 0, and every view without the map-wide mist's top noise, runs those forms ).
 // renderer/Passes/FroxelMediaLayers.cpp runs these only where the map of the mist's top ( froxel_billow_map.cs.hlsl ) holds for the view.
 
+// Wave 5A: include-stamp for direct shadow-cache sampling (t15).
 #define FROXEL_MEDIA_BILLOWS 1
 #define ML_BILLOWS 1
 #include "builtin/volumetrics/froxel_inject_shadow.cs.hlsl"

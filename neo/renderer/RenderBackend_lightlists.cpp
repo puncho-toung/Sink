@@ -234,6 +234,8 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 	}
 	const bool atlas = r_useShadowAtlas.GetInteger() != 0 && !r_skipShadows.GetBool();
 	const float invAtlasSize = 1.0f / ( float )r_shadowMapAtlasSize.GetInteger();
+	nvrhi::ITexture* cacheTex = R_ShadowCacheAtlasTexture();
+	const float invCacheSize = ( cacheTex != NULL && cacheTex->getDesc().width > 0 ) ? ( 1.0f / ( float )cacheTex->getDesc().width ) : invAtlasSize;
 	// what the atlas pass drew, read the way it reads it: a cascade or a face it left out has no map, whatever the
 	// frontend gave rows to ( the frontend counted the cascades one frame earlier )
 	const shadowSkipSet_t& skipSet = viewDef->shadowSkipSet;
@@ -267,7 +269,7 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 			shadowRow_t& row = lightListRows[first + s];
 			const float w = R_ShadowRowW( viewDef, vLight, s, count );
 			const bool drawn = vLight->parallel ? ( s < atlasCascades ) : ( !vLight->pointLight || atlasSingleSide == -1 || s == atlasSingleSide );
-			const bool placed = atlas && drawn && vLight->ImageAtlasPlaced() && vLight->imageAtlasOffset[s].x != -1 && vLight->imageAtlasOffset[s].y != -1;
+			const bool placed = atlas && drawn && vLight->ImageAtlasPlaced() && vLight->IsSidePlaced( s );
 			if( placed )
 			{
 				idRenderMatrix shadowClip;
@@ -289,13 +291,19 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 				{
 					R_SoftShadowDepthShift( row.worldToShadow[2].ToFloatPtr(), row.worldToShadow[3].ToFloatPtr(), vLight->shadowSoftHalvings );
 				}
-				row.atlasRect.Set( vLight->imageAtlasOffset[s].x * invAtlasSize, vLight->imageAtlasOffset[s].y * invAtlasSize, vLight->imageSize.x * invAtlasSize, w );
+				const bool directCache = vLight->IsSideDirectCache( s );
+				const idVec2i origin = vLight->SideAtlasOrigin( s );
+				const float invTarget = directCache ? invCacheSize : invAtlasSize;
+				row.atlasRect.Set( origin.x * invTarget + ( directCache ? 2.0f : 0.0f ),
+								   origin.y * invTarget,
+								   vLight->imageSize.x * invTarget,
+								   w );
 			}
 			else
 			{
 				// -2: placed light, skipped face/cascade -> shadow-map body, unknown in fog; -1: unplaced light, unknown in fog.
 				// S2: -3 (placed light) and -0.5 (unplaced light) preserve LL_RecordShadowBody parity with legacy while telling fog "unshadowed".
-				const bool s2Culled = atlas && !vLight->parallel && vLight->pointLight && vLight->shadowOp == 0 && atlasSingleSide == -1
+				const bool s2Culled = atlas && !vLight->parallel && vLight->pointLight && atlasSingleSide == -1
 					&& ( ( vLight->shadowAllocatedSides & ( 1u << s ) ) == 0 );
 				const float sentinel = ( atlas && vLight->ImageAtlasPlaced() )
 					? ( s2Culled ? -3.0f : -2.0f )

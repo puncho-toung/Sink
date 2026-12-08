@@ -50,6 +50,7 @@ Texture2D				t_LightFalloff		: register( t3 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D				t_LightProjection	: register( t4 VK_DESCRIPTOR_SET( 2 ) );
 #if USE_SHADOW_ATLAS
 Texture2D				t_ShadowAtlas		: register( t5 VK_DESCRIPTOR_SET( 2 ) );
+Texture2D				t_ShadowCacheAtlas	: register( t7 VK_DESCRIPTOR_SET( 2 ) );
 #else
 Texture2DArray<float>	t_ShadowMapArray	: register( t5 VK_DESCRIPTOR_SET( 2 ) );
 #endif
@@ -522,6 +523,20 @@ void main( PS_IN fragment, out PS_OUT result )
 	rot.y = sin( random );
 
 	float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
+	const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
+	const bool useCache = ( atlasOff.x >= 1.5 );
+	const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
+	float tileScale = pc.rpJitterTexScale.y;
+	if( useCache )
+	{
+		tileScale *= pc.rpShadowCascadeFar.y;
+		shadowTexelSize *= pc.rpShadowCascadeFar.y;
+	}
+	const float clampPad = useCache ? pc.rpShadowCascadeFar.w : pc.rpShadowCascadeFar.z;
+	const bool tileClamp = ( clampPad > 0.0 );
+	const float2 clampMin = tileClamp ? ( rectOrigin + clampPad ) : float2( -3.4e38, -3.4e38 );
+	const float2 clampMax = tileClamp ? ( rectOrigin + tileScale - clampPad ) : float2( 3.4e38, 3.4e38 );
+	const float2 shadowTexcoordAtlas = shadowTexcoord.xy * tileScale + rectOrigin;
 	for( int si = 0; si < 12; si++ )
 	{
 		float2 jitter = poissonDisk[si];
@@ -529,12 +544,11 @@ void main( PS_IN fragment, out PS_OUT result )
 		jitterRotated.x = jitter.x * rot.x - jitter.y * rot.y;
 		jitterRotated.y = jitter.x * rot.y + jitter.y * rot.x;
 
-		// [0 .. 1] -> rectangle in atlas transform
-		float2 shadowTexcoordAtlas = shadowTexcoord.xy * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
+		float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas.xy + jitterRotated * shadowTexelSize, clampMin, clampMax );
 
-		float2 shadowTexcoordJittered = shadowTexcoordAtlas.xy + jitterRotated * shadowTexelSize;
-
-		shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
+		shadow += useCache
+			? t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver )
+			: t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
 	}
 
 	shadow *= stepSize;
@@ -562,18 +576,48 @@ void main( PS_IN fragment, out PS_OUT result )
 		float vogelSinPhi, vogelCosPhi;
 		sincos( vogelPhi, vogelSinPhi, vogelCosPhi );
 		float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
+#if USE_SHADOW_ATLAS
+		const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
+		const bool useCache = ( atlasOff.x >= 1.5 );
+		const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
+		float tileScale = pc.rpJitterTexScale.y;
+		if( useCache )
+		{
+			tileScale *= pc.rpShadowCascadeFar.y;
+			shadowTexelSize *= pc.rpShadowCascadeFar.y;
+		}
+		const float clampPad = useCache ? pc.rpShadowCascadeFar.w : pc.rpShadowCascadeFar.z;
+		const bool tileClamp = ( clampPad > 0.0 );
+		const float2 clampMin = tileClamp ? ( rectOrigin + clampPad ) : float2( -3.4e38, -3.4e38 );
+		const float2 clampMax = tileClamp ? ( rectOrigin + tileScale - clampPad ) : float2( 3.4e38, 3.4e38 );
+		const float2 shadowTexcoordAtlas = shadowTexcoord.xy * tileScale + rectOrigin;
+		[branch]
+		if( useCache )
+		{
+			for( uint si = 0u; si < sampleCount; ++si )
+			{
+				float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+				float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
+				shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+			}
+		}
+		else
+		{
+			for( uint si = 0u; si < sampleCount; ++si )
+			{
+				float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+				float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
+				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+			}
+		}
+#else
 		for( uint si = 0u; si < sampleCount; ++si )
 		{
 			float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-#if USE_SHADOW_ATLAS
-			float2 shadowTexcoordAtlas = shadowTexcoord.xy * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
-			float2 shadowTexcoordJittered = shadowTexcoordAtlas + jitter * shadowTexelSize;
-			shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
-#else
 			float3 shadowTexcoordJittered = float3( shadowTexcoord.xy + jitter * shadowTexelSize, shadowTexcoord.w );
 			shadow += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
-#endif
 		}
+#endif
 		shadow *= ( 1.0 / max( float( sampleCount ), 1.0 ) );
 	}
 	// ---- END MS ----
@@ -586,10 +630,24 @@ void main( PS_IN fragment, out PS_OUT result )
 	uvShadow.x = shadowTexcoord.x;
 	uvShadow.y = shadowTexcoord.y;
 
-	// [0 .. 1] -> rectangle in atlas transform
-	uvShadow = uvShadow * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
+	const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
+	const bool useCache = ( atlasOff.x >= 1.5 );
+	const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
+	float tileScale = pc.rpJitterTexScale.y;
+	if( useCache )
+	{
+		tileScale *= pc.rpShadowCascadeFar.y;
+	}
+	const float clampPad = useCache ? pc.rpShadowCascadeFar.w : pc.rpShadowCascadeFar.z;
+	uvShadow = uvShadow * tileScale + rectOrigin;
+	if( clampPad > 0.0 )
+	{
+		uvShadow = clamp( uvShadow, rectOrigin + clampPad, rectOrigin + tileScale - clampPad );
+	}
 
-	float shadow = t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, uvShadow.xy, receiver );
+	float shadow = useCache
+		? t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, uvShadow.xy, receiver )
+		: t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, uvShadow.xy, receiver );
 #else
 	float3 uvzShadow;
 	uvzShadow.x = shadowTexcoord.x;

@@ -3,6 +3,7 @@
 // was. Each light record's addition to a sample ( not the sun's ) is dimmed by the placed volumes' fog between the sample and
 // the light ( renderer/Passes/FroxelMediaLayers.cpp runs it with r_volumetricMediaSelfShadow 1 ).
 
+// Wave 5A: include-stamp for direct shadow-cache sampling (t15).
 #define FROXEL_MEDIA_SPAN 1
 #define FROXEL_MEDIA_SHADOW 1
 #define MEDIA_LAYERS_LOOK 1

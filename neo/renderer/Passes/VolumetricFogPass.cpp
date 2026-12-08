@@ -814,7 +814,8 @@ void VolumetricFogPass::InitInject()
 		nvrhi::BindingLayoutItem::Texture_SRV( 11 ),
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 12 ),
 		nvrhi::BindingLayoutItem::Texture_SRV( 13 ),			// V4: the media volume
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 14 )	// V4: the boxes where a medium moved
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 14 ),	// V4: the boxes where a medium moved
+		nvrhi::BindingLayoutItem::Texture_SRV( 15 )				// Wave 5A: _shadowCacheAtlas ( or _shadowMapAtlas fallback )
 	};
 	m_Inject.layout = m_Device->createBindingLayout( layoutDesc );
 
@@ -919,13 +920,14 @@ them does not exist: the view then gets no fog.
 bool VolumetricFogPass::CheckInjectSet()
 {
 	nvrhi::ITexture* shadowAtlas = ( nvrhi::ITexture* )globalImages->shadowAtlasImage->GetTextureID();
-	nvrhi::IResource* key[9] =
+	nvrhi::ITexture* shadowCacheAtlas = R_ShadowCacheAtlasTexture();
+	nvrhi::IResource* key[10] =
 	{
 		backEnd.recordLightsBuffer.Get(), backEnd.shadowRowsBuffer.Get(), backEnd.zBinsBuffer.Get(), backEnd.tileBitsBuffer.Get(),
 		R_ForwardDefaultLightImage( 0 ), R_ForwardDefaultLightImage( 1 ), R_ForwardDefaultLightImage( 2 ), shadowAtlas,
-		backEnd.vanishedPrevBuffer.Get()
+		backEnd.vanishedPrevBuffer.Get(), shadowCacheAtlas
 	};
-	for( int i = 0; i < 9; i++ )
+	for( int i = 0; i < 10; i++ )
 	{
 		if( key[i] == NULL )
 		{
@@ -959,7 +961,8 @@ bool VolumetricFogPass::CheckInjectSet()
 		nvrhi::BindingSetItem::Texture_SRV( 11, m_Columns ),
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 12, m_CasterBounds ),
 		nvrhi::BindingSetItem::Texture_SRV( 13, m_Media ),
-		nvrhi::BindingSetItem::StructuredBuffer_SRV( 14, m_MediaMoved )
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 14, m_MediaMoved ),
+		nvrhi::BindingSetItem::Texture_SRV( 15, shadowCacheAtlas )
 	};
 	m_Inject.bindingSet = m_Device->createBindingSet( injectDesc, m_Inject.layout );
 	memcpy( m_InjectSetKey, key, sizeof( key ) );
@@ -1565,6 +1568,8 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// one texel of the shadow atlas ( it is square ): the share keeps a lookup one texel inside its row's tile
 	nvrhi::ITexture* atlas = ( nvrhi::ITexture* )globalImages->shadowAtlasImage->GetTextureID();
 	constants.ambient[0].w = ( atlas != NULL ) ? 1.0f / ( float )atlas->getDesc().width : 0.0f;
+	nvrhi::ITexture* cacheAtlas = R_ShadowCacheAtlasTexture();
+	constants.ambient[1].w = ( cacheAtlas != NULL ) ? 1.0f / ( float )cacheAtlas->getDesc().width : constants.ambient[0].w;
 	const idVec3d originDelta = viewDef->renderOrigin - backEnd.prevRenderOrigin[ historyEye ];
 	constants.jitter.Set( jitter.x, jitter.y, jitter.z, historyValid ? 1.0f : 0.0f );
 	constants.historyParms.Set( historyWeight, Min( historyWeight, idMath::ClampFloat( 0.0f, 0.98f, r_volumetricFogHistoryClipWeight.GetFloat() ) ), 0.25f,

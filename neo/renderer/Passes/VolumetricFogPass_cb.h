@@ -58,7 +58,7 @@ struct froxelConstants_t
 	idVec4	viewUp;			// xyz = its up axis, w = the bound of a stored coefficient
 	idVec4	tileParms;		// the light lists' tiles: x = a tile's side in pixels, y = the tiles in a row, z = the rows, w = the words of a tile
 	idVec4	binParms;		// x = the light lists' Z-bins per unit of view distance, y = the bin count, z = a column's side in pixels, w = the near plane's distance
-	idVec4	ambient[9];		// rgb = the view's blended SH radiance, each band times the phase function's weight and the surfaces' ambient scale; ambient[0].w = one texel of the shadow atlas ( V3 )
+	idVec4	ambient[9];		// rgb = the view's blended SH radiance, each band times the phase function's weight and the surfaces' ambient scale; ambient[0].w = one texel of the shadow atlas ( V3 ), ambient[1].w = one texel of _shadowCacheAtlas ( Wave 5A )
 	// V3: the shadows
 	idVec4	shadowParms;	// x = the sun's depth bias scale, y = every other light's ( the legacy pass's: a receiver's depth times it ), z = a parallel light's rows ( its cascades: every parallel light's are the view's splits ), w = 1 where the inject looks shadows up ( r_volumetricFogShadows )
 	// V3: the history

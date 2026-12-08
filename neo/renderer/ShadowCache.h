@@ -122,6 +122,9 @@ static_assert( sizeof( shadowCacheCopyBatchConstants_t ) == 16, "laid out as sha
 
 extern idCVar r_shadowCacheInstancedCopy;
 extern idCVar r_shadowCacheResetOnReload;
+extern idCVar r_shadowCacheDirectSample;
+extern idCVar r_shadowCacheS2Cull;
+extern idCVar r_shadowTileClamp;
 
 // S3a: the cache atlas is handed out in cells of the smallest shadow map
 #define SHADOWCACHE_CELL			128		// shadowMapResolutions[ MAX_SHADOWMAP_RESOLUTIONS - 1 ]

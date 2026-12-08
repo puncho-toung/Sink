@@ -637,7 +637,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 							 .addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 20 ) )		// tile bits
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 21 ) )					// default projection image
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 22 ) )					// point default falloff
-							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 23 ) );				// projected default falloff
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 23 ) )					// projected default falloff
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 24 ) );					// shadow cache atlas
 	auto forwardLayout = device->createBindingLayout( forwardLayoutDesc );
 
 	auto samplerTwoBindingLayoutDesc = nvrhi::BindingLayoutDesc()
@@ -739,7 +740,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) ) // light falloff
 										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 4 ) ) // light projection
 										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 5 ) ) // shadow map array
-										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 6 ) ); // jitter
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 6 ) ) // jitter
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 7 ) ); // shadow cache atlas
 
 	auto interactionSmBindingLayout = device->createBindingLayout( interactionSmBindingLayoutDesc );
 

@@ -47,6 +47,9 @@ idCVar r_shadowCacheFlush( "r_shadowCacheFlush", "0", CVAR_RENDERER | CVAR_BOOL 
 idCVar r_shadowCacheDebug( "r_shadowCacheDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "S5: where the shadow cache's texels came from: 1 = the primary sun's cascade maps as stored, in panels at the bottom of the screen ( their depth in red; on D3D12 a grey panel ), the places drawn in the last views coloured ( blue a build in full, yellow a strip, green a repair, a magenta frame an addition, cyan a heal; a white cross at the window's first texel ), 2 = also the cache atlas of the local lights while r_shadowCache is 2 ( this frame's reused maps framed green )", 0, 2 );
 idCVar r_shadowCacheInstancedCopy( "r_shadowCacheInstancedCopy", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "batch shadow-cache tile copies into instanced draws per source texture and use a depth-only triangle clear" );
 idCVar r_shadowCacheResetOnReload( "r_shadowCacheResetOnReload", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "reset shadow cache state and sun windows on same-map reload (worldSerial)" );
+idCVar r_shadowCacheDirectSample( "r_shadowCacheDirectSample", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Sample static cached local shadow maps directly from _shadowCacheAtlas when a face has no active casters" );
+idCVar r_shadowCacheS2Cull( "r_shadowCacheS2Cull", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Frustum-cull off-frustum faces of cached omni lights from dynamic atlas placement and copies (static cache builds stay complete)" );
+idCVar r_shadowTileClamp( "r_shadowTileClamp", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Clamp shadow PCF taps inside each shadow atlas tile to prevent cross-tile bleed" );
 
 extern idCVar r_useAreasConnectedForShadowCulling;		// tr_frontend_addlights.cpp
 extern idCVar r_forceShadowMapsOnAlphaTestedSurfaces;	// tr_frontend_addmodels.cpp
@@ -3337,6 +3340,9 @@ void idRenderBackend::ShadowCacheClearCaches()
 	shadowCacheCopyInstanceCapacity = 0;
 	shadowCacheClearVS = nullptr;
 	shadowCacheClearPipeline = nullptr;
+	shadowCacheDirectSampleView = false;
+	shadowCacheAtlasViewTex = nullptr;
+	shadowAtlasClearedTex = nullptr;
 	// S3a: the cache images may be new ones: no stamp may match until a map is drawn again
 	memset( shadowCacheBuilt, 0, sizeof( shadowCacheBuilt ) );
 }

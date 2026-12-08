@@ -3,5 +3,6 @@
 // placed volumes ( renderer/Passes/FroxelMediaLayers.cpp ): the depth jitter is narrowed into the span of the slice the
 // volumes' layers occupy ( t17 ), and a placed volume's moved box is met by the slice's piece of the column's ray.
 
+// Wave 5A: include-stamp for direct shadow-cache sampling (t15).
 #define FROXEL_MEDIA_SPAN 1
 #include "builtin/volumetrics/froxel_inject.cs.hlsl"
