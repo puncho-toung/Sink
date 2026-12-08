@@ -306,6 +306,7 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 		// Wave 3 ( F4 ): match LL_RecordShadowBody( L.shadowRow ) on lightListRows[first].atlasRect.z
 		if( count > 0 && ( lightListRows[first].atlasRect.z >= 0.0f || lightListRows[first].atlasRect.z < -1.5f ) )
 		{
+			assert( ( t.features[record] & LLF_SHADOWED ) != 0 );
 			viewDef->recordLights[record].flags |= RLF_SHADOW_BODY;
 		}
 	}

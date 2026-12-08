@@ -492,7 +492,7 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 	}
 
 	// Wave 3 ( F10 ): corner-bounds fast-out for off-screen / behind-near / single-tile-and-bin shapes
-	if( shape.numEdges >= 0 && shape.numEdges <= 3 )
+	if( shape.numEdges == 2 || shape.numEdges == 3 )
 	{
 		const int numCorners = 1 << shape.numEdges;
 		float zMin = shape.origin.z;
@@ -501,6 +501,7 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 		float maxX = -1e30f;
 		float minY = 1e30f;
 		float maxY = -1e30f;
+		bool allFinite = true;
 		for( int c = 0; c < numCorners; c++ )
 		{
 			idVec3 corner = shape.origin;
@@ -515,6 +516,11 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 			if( ( c & 4 ) != 0 )
 			{
 				corner += shape.edges[2];
+			}
+			if( !( corner.x == corner.x && corner.y == corner.y && corner.z == corner.z ) )
+			{
+				allFinite = false;
+				break;
 			}
 			if( corner.z < zMin )
 			{
@@ -547,12 +553,12 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 				}
 			}
 		}
-		if( zMax <= p.zNear )
+		if( allFinite && zMax <= p.zNear )
 		{
 			*how = LLH_UNSAMPLED | unknown;
 			return ( n <= p.unsampledMax ) ? LLP_LIST : LLP_ZBIN;
 		}
-		if( zMin > p.zNear )
+		if( allFinite && zMin > p.zNear )
 		{
 			if( maxX < -1e-4f || minX >= ( float )p.width + 1e-4f || maxY < -1e-4f || minY >= ( float )p.height + 1e-4f )
 			{
@@ -605,7 +611,7 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 	float weights = 0.0f;
 	const idVec3 step0 = shape.edges[0] * 0.25f;
 	const idVec3 step1 = shape.edges[1] * 0.25f;
-	const idVec3 step2 = ( shape.numEdges == 3 ) ? ( shape.edges[2] * 0.25f ) : vec3_origin;
+	const idVec3 step2 = ( shape.numEdges == 3 ) ? ( shape.edges[2] * 0.25f ) : idVec3( 0.0f, 0.0f, 0.0f );
 	idVec3 qBase = shape.origin + ( step0 + step1 ) * 0.5f;
 	if( shape.numEdges == 3 )
 	{
