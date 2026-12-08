@@ -257,6 +257,7 @@ idRenderWorldLocal::idRenderWorldLocal()
 	interactionMismatches.SetValue( 0 );
 	interactionTableWidth = 0;
 	interactionTableHeight = 0;
+	tightSpotBoundsState = -1;
 
 	for( int i = 0; i < decals.Num(); i++ )
 	{
@@ -798,6 +799,29 @@ void R_PickPrimarySun( idRenderWorldLocal* world )
 
 /*
 =================
+R_SpotTightBoundsEligible
+
+Predicate matching R_ComputeTightEmitterSpotLocalBounds so UpdateLightDef re-derives
+globalLightBounds if start or squareness crosses its tightening threshold.
+=================
+*/
+static bool R_SpotTightBoundsEligible( const renderLight_t& rl )
+{
+	if( !R_LightUsesEmitterPath( rl.emitter ) || rl.emitter.shape != EM_SPOT )
+	{
+		return false;
+	}
+	if( !( rl.emitter.squareness > 0.0f ) || !( rl.emitter.tanHalfH >= 0.0f ) || !( rl.emitter.tanHalfV >= 0.0f ) )
+	{
+		return false;
+	}
+	const float range = Max( EM_Range( rl.lightRadius ), 1.0f );
+	const float start = idMath::ClampFloat( 0.0f, range - 1.0f, rl.emitter.start );
+	return ( 1.0f - start / range ) >= 1e-3f;
+}
+
+/*
+=================
 UpdateLightDef
 
 The generation of all the derived interaction data will
@@ -867,7 +891,8 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 				rlight->emitter.shape == light->parms.emitter.shape &&
 				rlight->emitter.tanHalfH == light->parms.emitter.tanHalfH &&
 				rlight->emitter.tanHalfV == light->parms.emitter.tanHalfV &&
-				rlight->emitter.textureMode == light->parms.emitter.textureMode )		// TRACK J ( WP-J26 ): 2 derives as a texture light
+				rlight->emitter.textureMode == light->parms.emitter.textureMode &&		// TRACK J ( WP-J26 ): 2 derives as a texture light
+				R_SpotTightBoundsEligible( *rlight ) == R_SpotTightBoundsEligible( light->parms ) )
 		{
 			justUpdate = true;
 		}
@@ -1536,6 +1561,26 @@ void idRenderWorldLocal::RenderScene( const renderView_t* renderView )
 	tr.primaryWorld = this;
 	tr.primaryRenderView = *renderView;
 	tr.primaryView = parms;
+
+	// Re-derive spot-emitter globalLightBounds if r_emitterTightSpotBounds or r_showEmitters != 0 changed
+	const int wantTightSpotBounds = ( r_emitterTightSpotBounds.GetBool() && r_showEmitters.GetInteger() == 0 ) ? 1 : 0;
+	if( tightSpotBoundsState != wantTightSpotBounds )
+	{
+		const int prevTightState = tightSpotBoundsState;
+		tightSpotBoundsState = wantTightSpotBounds;
+		for( int i = 0; i < lightDefs.Num(); i++ )
+		{
+			idRenderLightLocal* light = lightDefs[i];
+			if( light != NULL && R_LightUsesEmitterPath( light->parms.emitter ) && light->parms.emitter.shape == EM_SPOT )
+			{
+				R_DeriveLightData( light );
+				if( prevTightState != -1 )
+				{
+					light->lastShapeFrameNum = tr.frameCount;
+				}
+			}
+		}
+	}
 
 	// rendering this view may cause other views to be rendered
 	// for mirrors / portals / shadows / environment maps

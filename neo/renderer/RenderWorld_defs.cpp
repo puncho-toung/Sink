@@ -409,6 +409,46 @@ void R_EmitterSpotShadowProject( const emitterData_t& em, float range, float pul
 
 	idRenderMatrix::Multiply( localProject, inverseBulbMatrix, shadowProject );
 }
+
+bool R_ComputeTightEmitterSpotLocalBounds( const idRenderLightLocal* light, idBounds& outLocalBounds )
+{
+	if( light == NULL || !R_LightUsesEmitterPath( light->parms.emitter ) || light->parms.emitter.shape != EM_SPOT )
+	{
+		return false;
+	}
+	const emitterData_t& em = light->parms.emitter;
+	if( !( em.squareness > 0.0f ) || !( em.tanHalfH >= 0.0f ) || !( em.tanHalfV >= 0.0f ) )
+	{
+		return false;
+	}
+	const idMat3& ax = light->parms.axis;
+	if( !( idMath::Fabs( ax[0].LengthSqr() - 1.0f ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[1].LengthSqr() - 1.0f ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[2].LengthSqr() - 1.0f ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[0] * ax[1] ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[0] * ax[2] ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[1] * ax[2] ) <= 1e-3f ) )
+	{
+		return false;
+	}
+	const float range = Max( EM_Range( light->parms.lightRadius ), 1.0f );
+	const float start = idMath::ClampFloat( 0.0f, range - 1.0f, em.start );
+	const float inner = start / range;
+	if( !( 1.0f - inner >= 1e-3f ) )
+	{
+		return false;
+	}
+	const float tanH = Max( em.tanHalfH, 1e-4f );
+	const float tanV = Max( em.tanHalfV, 1e-4f );
+	const float sinHalfH = ( tanH >= 1e10f ) ? 1.0f : ( tanH * idMath::InvSqrt( 1.0f + tanH * tanH ) );
+	const float sinHalfV = ( tanV >= 1e10f ) ? 1.0f : ( tanV * idMath::InvSqrt( 1.0f + tanV * tanV ) );
+	const float eps = Max( 0.25f, range * 2e-3f );
+	const float maxY = range * sinHalfH + eps;
+	const float maxZ = range * sinHalfV + eps;
+	outLocalBounds[0].Set( -eps, -maxY, -maxZ );
+	outLocalBounds[1].Set( range + eps, maxY, maxZ );
+	return true;
+}
 //puncho end
 
 /*
@@ -595,6 +635,18 @@ void R_DeriveLightData( idRenderLightLocal* light )
 		}
 
 		idRenderMatrix::ProjectedBounds( light->globalLightBounds, light->inverseBaseLightProject, bounds_zeroOneCube, false );
+		if( isSpot && r_emitterTightSpotBounds.GetBool() && r_showEmitters.GetInteger() == 0 )
+		{
+			idBounds tightLocalBounds;
+			if( R_ComputeTightEmitterSpotLocalBounds( light, tightLocalBounds ) )
+			{
+				idRenderMatrix lightToWorld;
+				idRenderMatrix::CreateFromOriginAxis( light->parms.origin, light->parms.axis, lightToWorld );
+				idBounds tightWorldBounds;
+				idRenderMatrix::ProjectedBounds( tightWorldBounds, lightToWorld, tightLocalBounds, false );
+				light->globalLightBounds.IntersectSelf( tightWorldBounds );
+			}
+		}
 		return;
 	}
 	//puncho end

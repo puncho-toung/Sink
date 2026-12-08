@@ -1794,6 +1794,7 @@ extern idCVar r_useShadowAtlas;				// temporary for perf testing: pack shadow ma
 extern idCVar r_profileLights;				// per-light Optick events: 0 off, 1 emitters, 2 all lights
 extern idCVar r_showEmitters;				// emitter debug view: 0 off, 1 falloff t, 2 spot mask, 3 pattern, 4 unlit inside the volume
 extern idCVar r_emitterEarlyOut;			// emitter pixels the light cannot reach skip the shadow taps
+extern idCVar r_emitterTightSpotBounds;		// intersect spot-emitter world bounds and screen scissor with the tight cone-sphere OBB
 //puncho end
 
 extern idCVar r_skipStaticInteractions;		// skip interactions created at level load
@@ -2505,6 +2506,7 @@ void R_DeriveLightData( idRenderLightLocal* light );
 // RenderWorld_defs.cpp, called by R_DeriveLightData and by le_selfTest ( RV2-EL-01: a renderer
 // function, so declared here and not in the public Emitter.h )
 void R_EmitterSpotShadowProject( const emitterData_t& em, float range, float pullBack, const idRenderMatrix& inverseApexMatrix, idRenderMatrix& shadowProject );
+bool R_ComputeTightEmitterSpotLocalBounds( const idRenderLightLocal* light, idBounds& outLocalBounds );
 //puncho end
 
 // Called by the editor and dmap to operate on light volumes

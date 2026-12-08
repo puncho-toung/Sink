@@ -195,7 +195,8 @@ void EMVoronoiF12(float3 p, out float f1, out float f2)
 // pop against the engine's hard volume clip (triangle culling + scissor).
 float EMFalloffCurve(float t, int kind, float k, float inner)
 {
-    float u = saturate((t - inner) / max(1.0 - inner, 1e-3));
+    const float denom = max( 1.0 - inner, 1e-3 );
+    const float u = ( t >= 1.0 && ( 1.0 - inner ) >= 1e-3 ) ? 1.0 : saturate( ( t - inner ) / denom );
 
     if (kind == EMF_LINEAR)
     {
@@ -232,10 +233,13 @@ float EMFalloffCurve(float t, int kind, float k, float inner)
 
 
 // SPOT SHAPE (superellipse / Lame curve) -- unchanged, this was correct.
+// R3a-10: a penumbra of 0 or less ( or one that cancels against 1.0 ) leaves smoothstep's edges unordered,
+// which is undefined in SPIR-V, so the hard edge is taken as a select and the smooth edge keeps its lower
+// bound at 1e-4 below 1.0
 float EMSpotMask(float2 uv, float k, float penumbra)
 {
     float r = pow(pow(abs(uv.x), k) + pow(abs(uv.y), k), 1.0 / k);
-    return 1.0 - smoothstep(1.0 - penumbra, 1.0, r);
+    return ( penumbra <= 0.0 ) ? ( ( r < 1.0 ) ? 1.0 : 0.0 ) : ( 1.0 - smoothstep( 1.0 - max( penumbra, 1e-4 ), 1.0, r ) );
 }
 
 
@@ -380,6 +384,71 @@ float3 EMPatternAxisScale( float4 flags )
 	return ( emShape == EM_SPOT ) ? float3( 1.0, 1.0, 1.0 ) : float3( 1.0, flags.z, flags.w );
 }
 
+// The lamp's falloff curve and beam mask alone: no pattern, no energy clamp, no debug view. EMEvaluateFootprint
+// combines these with the pattern below, and EMShouldEarlyOut tests their product ahead of a caller's shadows
+// and pattern noise. The same math as the core had, in one place so the two cannot drift
+void EMEvaluateFalloffMask(
+	float4 tc2, float4 tc3,
+	int emShape, int falloffId,
+	float cotH, float cotV,
+	float k, float inner, float squareness, float penumbra,
+	out float3 p, out float t, out float falloff, out float mask )
+{
+	// POSITION. An emitter's texgens are a box, which is affine, so tc3.w and tc2.w are exactly 1 and
+	// the position needs no divide (G0 section 5). EMEvaluate ( below ) and the footprint that
+	// LL_EvaluateRecord forms ( lightrecord.inc.hlsl ) repeat this mapping, 2 * texgen - 1 and then the
+	// pattern's axis scale: change all three together
+	p = float3( 2.0 * tc3.x - 1.0, 2.0 * tc3.y - 1.0, 2.0 * tc2.x - 1.0 );
+
+	t = saturate( length( p ) );
+
+	falloff = ( emShape != EM_SUN ) ? EMFalloffCurve( t, falloffId, k, inner ) : 1.0;
+
+	mask = 1.0;
+	if( emShape == EM_SPOT )
+	{
+		// the divide is guarded and the zero behind the bulb is a select, not a branch
+		float a = p.x;
+		float safeA = max( a, 1e-4 );
+		float2 uv = float2( p.y * cotH / safeA, p.z * cotV / safeA );
+
+		float beam;
+		if( abs( squareness - 2.0 ) < 1e-3 )
+		{
+			// a round beam needs no pow(). R3a-10: the same penumbra guard as EMSpotMask
+			const float rr = length( uv );
+			beam = ( penumbra <= 0.0 ) ? ( ( rr < 1.0 ) ? 1.0 : 0.0 ) : ( 1.0 - smoothstep( 1.0 - max( penumbra, 1e-4 ), 1.0, rr ) );
+		}
+		else
+		{
+			beam = EMSpotMask( uv, squareness, penumbra );
+		}
+
+		mask = ( a > 0.0 ) ? beam : 0.0;
+	}
+}
+
+// Fast pre-shadow outside-emitter test for Forward+ and froxels: evaluates only falloff and
+// beam mask without pattern noise/Voronoi. mode 24 = 8 (emitter) + 16 (earlyOutAllowed) + 0 (debug off).
+bool EMShouldEarlyOut( float4 tc2, float4 tc3, float4 flags, float4 shape )
+{
+	if( int( flags.x + 0.5 ) != 24 )
+	{
+		return false;
+	}
+	int ids = int( flags.y + 0.5 );
+	int emShape = ids & 7;
+	if( emShape == EM_SUN )
+	{
+		return false;
+	}
+	int falloffId = ( ids >> 3 ) & 7;
+	float3 p;
+	float t, falloff, mask;
+	EMEvaluateFalloffMask( tc2, tc3, emShape, falloffId, flags.z, flags.w, shape.x, shape.y, shape.z, shape.w, p, t, falloff, mask );
+	return ( falloff * mask <= 0.0 );
+}
+
 // The core ( F3, D61 ). True when the emitter path ran. Outputs are linear.
 // earlyOut is true when the caller may return black before the shadow taps.
 // patternFootprint is the sampling step of the pattern's position, per axis ( EMPattern's footprint ). The
@@ -428,16 +497,26 @@ bool EMEvaluateFootprint(
 	float pPhase = pattern.z;
 	bool energyClamp = pattern.w > 0.5;
 
-	// POSITION. An emitter's texgens are a box, which is affine, so tc3.w and tc2.w are exactly 1 and
-	// the position needs no divide (G0 section 5). EMEvaluate ( below ) and the footprint that
-	// LL_EvaluateRecord forms ( lightrecord.inc.hlsl ) repeat this mapping, 2 * texgen - 1 and then the
-	// pattern's axis scale: change all three together
+	// POSITION, FALLOFF AND MASK first: their product is what the early-out below tests, so a pixel outside
+	// the beam or past the end of the curve pays nothing for the pattern noise that follows. The mapping is
+	// EMEvaluateFalloffMask's now, which EMShouldEarlyOut ( above ) runs the same way ( the comment stands there )
 	float3 p;
-	p.x = 2.0 * tc3.x - 1.0;
-	p.y = 2.0 * tc3.y - 1.0;
-	p.z = 2.0 * tc2.x - 1.0;
+	float t;
+	float falloff;
+	float mask;
+	EMEvaluateFalloffMask( tc2, tc3, emShape, falloffId, cotH, cotV, k, inner, squareness, penumbra, p, t, falloff, mask );
 
-	float t = saturate( length( p ) );
+	// r_emitterEarlyOut is on by default (only debug views suppress it): skip pattern evaluation when falloff * mask is zero
+	// (mode gate is uniform; falloff * mask <= 0.0 is per-pixel)
+	earlyOut = false;
+	[branch]
+	if( earlyOutAllowed && debugMode == 0 && ( falloff * mask <= 0.0 ) )
+	{
+		lightFalloffRGB = float3( 0.0, 0.0, 0.0 );
+		lightProjRGB = float3( 0.0, 0.0, 0.0 );
+		earlyOut = true;
+		return true;
+	}
 
 	// PATTERN. patternId and pStrength belong to the light, so a light without a pattern pays for none of
 	// this and only banded pays for the length (DP-E4-03). The pattern's footprint is the caller's
@@ -476,50 +555,11 @@ bool EMEvaluateFootprint(
 		}
 	}
 
-	// FALLOFF AND MASK
-	float falloff = 1.0;
-	float mask = 1.0;
-
-	if( emShape != EM_SUN )
-	{
-		falloff = EMFalloffCurve( t, falloffId, k, inner );
-	}
-
-	if( emShape == EM_SPOT )
-	{
-		// the divide is guarded and the zero behind the bulb is a select, not a branch
-		float a = p.x;
-		float safeA = max( a, 1e-4 );
-		float2 uv = float2( p.y * cotH / safeA, p.z * cotV / safeA );
-
-		float beam;
-		if( abs( squareness - 2.0 ) < 1e-3 )
-		{
-			// a round beam needs no pow()
-			beam = 1.0 - smoothstep( 1.0 - penumbra, 1.0, length( uv ) );
-		}
-		else
-		{
-			beam = EMSpotMask( uv, squareness, penumbra );
-		}
-
-		mask = ( a > 0.0 ) ? beam : 0.0;
-	}
-
 	// COMBINE: clamp the curve, then the patterned curve
 	float3 falloffRGB = EMEnergyClamp( float3( falloff, falloff, falloff ), energyClamp );
 
 	lightFalloffRGB = EMEnergyClamp( falloffRGB * patternRGB, energyClamp );
 	lightProjRGB = float3( mask, mask, mask );
-
-	// the early-out is a debug cvar, off by default: only an allowed early-out pays for its test, and
-	// both conditions are uniform
-	earlyOut = false;
-	[branch]
-	if( earlyOutAllowed && debugMode == 0 )
-	{
-		earlyOut = ( falloff * mask <= 0.0 );
-	}
 
 	// DEBUG (r_showEmitters). Output still passes through the BRDF, shadow and colour, so this is a
 	// field over lit surfaces, not a flat overlay

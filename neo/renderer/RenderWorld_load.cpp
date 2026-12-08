@@ -47,6 +47,7 @@ void idRenderWorldLocal::FreeWorld()
 {
 	// this will free all the lightDefs and entityDefs
 	FreeDefs();
+	tightSpotBoundsState = -1;
 
 	// ---- TRACK J ( WP-J29 ): the light sets and their live atlases, before the areas go ----
 	extern void R_LightSetsFree( idRenderWorldLocal* world );
