@@ -353,12 +353,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	beyondCascades = ( viewZ > pc.rpShadowCascadeFar.x );
 #endif
 
-	// S2: a culled face leaves its atlas offset negative (and shadow matrix stale): skip sampling cleanly
-	bool skipShadowLookup = beyondCascades;
-#if USE_SHADOW_ATLAS
-	skipShadowLookup = skipShadowLookup || ( pc.rpShadowAtlasOffsets[ shadowIndex ].x < 0.0 );
-#endif
-
 #if 0
 	if( shadowIndex == 0 )
 	{
@@ -407,7 +401,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	//bias = clamp( bias, 0, 0.01 );
 	float bias = 0.001;
 
-	shadowTexcoord.xyz /= ( shadowTexcoord.w != 0.0 ? shadowTexcoord.w : 1.0 );
+	shadowTexcoord.xyz /= shadowTexcoord.w;
 
 	// receiver / occluder terminology like in ESM
 	float receiver = shadowTexcoord.z * pc.rpScreenCorrectionFactor.w;
@@ -528,29 +522,22 @@ void main( PS_IN fragment, out PS_OUT result )
 	rot.y = sin( random );
 
 	float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
-	if( !skipShadowLookup )
+	for( int si = 0; si < 12; si++ )
 	{
-		for( int si = 0; si < 12; si++ )
-		{
-			float2 jitter = poissonDisk[si];
-			float2 jitterRotated;
-			jitterRotated.x = jitter.x * rot.x - jitter.y * rot.y;
-			jitterRotated.y = jitter.x * rot.y + jitter.y * rot.x;
+		float2 jitter = poissonDisk[si];
+		float2 jitterRotated;
+		jitterRotated.x = jitter.x * rot.x - jitter.y * rot.y;
+		jitterRotated.y = jitter.x * rot.y + jitter.y * rot.x;
 
-			// [0 .. 1] -> rectangle in atlas transform
-			float2 shadowTexcoordAtlas = shadowTexcoord.xy * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
+		// [0 .. 1] -> rectangle in atlas transform
+		float2 shadowTexcoordAtlas = shadowTexcoord.xy * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
 
-			float2 shadowTexcoordJittered = shadowTexcoordAtlas.xy + jitterRotated * shadowTexelSize;
+		float2 shadowTexcoordJittered = shadowTexcoordAtlas.xy + jitterRotated * shadowTexelSize;
 
-			shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
-		}
-
-		shadow *= stepSize;
+		shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
 	}
-	else
-	{
-		shadow = 1.0;
-	}
+
+	shadow *= stepSize;
 
 
 #else
@@ -567,7 +554,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	//float vogelPhi = InterleavedGradientNoiseAnim( fragment.position.xy, pc.rpJitterTexOffset.w );
 
 	// ---- MS ( S-a F2 ) ----
-	if( !skipShadowLookup )
+	if( !beyondCascades )
 	{
 		float vogelPhi = BlueNoise( fragment.position.xy, 1.0 );
 		const uint sampleCount = min( uint( numSamples ), 64u );
@@ -595,19 +582,14 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 
 #if USE_SHADOW_ATLAS
-	float shadow = 1.0;
+	float2 uvShadow;
+	uvShadow.x = shadowTexcoord.x;
+	uvShadow.y = shadowTexcoord.y;
 
-	if( !skipShadowLookup )
-	{
-		float2 uvShadow;
-		uvShadow.x = shadowTexcoord.x;
-		uvShadow.y = shadowTexcoord.y;
+	// [0 .. 1] -> rectangle in atlas transform
+	uvShadow = uvShadow * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
 
-		// [0 .. 1] -> rectangle in atlas transform
-		uvShadow = uvShadow * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
-
-		shadow = t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, uvShadow.xy, receiver );
-	}
+	float shadow = t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, uvShadow.xy, receiver );
 #else
 	float3 uvzShadow;
 	uvzShadow.x = shadowTexcoord.x;
@@ -651,8 +633,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	// allow shadows to fade out
 	shadow = saturate( max( shadow, pc.rpJitterTexScale.z ) );
 
-	// past the last sun cascade or S2-culled face the lookup was skipped: fully lit
-	if( skipShadowLookup )
+	// past the last sun cascade the lookup was skipped: fully lit
+	if( beyondCascades )
 	{
 		shadow = 1.0;
 	}

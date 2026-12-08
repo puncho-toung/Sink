@@ -2510,7 +2510,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			{
 				if( vLight->imageAtlasOffset[ i ].x == -1 || vLight->imageAtlasOffset[ i ].y == -1 )
 				{
-					shadowOffsets[ i ].Set( -1.0f, -1.0f, 0.0f, 0.0f );
+					shadowOffsets[ i ].Set( 0.0f, 0.0f, 0.0f, 0.0f );
 				}
 				else
 				{
@@ -2775,10 +2775,18 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 					}
 					else if( vLight->pointLight )
 					{
+						static const float alwaysLitShadowMVP[16] =
+						{
+							0.0f, 0.0f, 0.0f,  0.0f,
+							0.0f, 0.0f, 0.0f,  0.0f,
+							0.0f, 0.0f, 0.0f, -1.0f,
+							0.0f, 0.0f, 0.0f,  1.0f
+						};
 						for( int i = 0; i < 6; i++ )
 						{
 							if( r_useShadowAtlas.GetBool() && ( vLight->imageAtlasOffset[ i ].x == -1 || vLight->imageAtlasOffset[ i ].y == -1 ) )
 							{
+								SetVertexParms( ( renderParm_t )( RENDERPARM_SHADOW_MATRIX_0_X + i * 4 ), alwaysLitShadowMVP, 4 );
 								continue;
 							}
 							idRenderMatrix modelToShadowMatrix;
