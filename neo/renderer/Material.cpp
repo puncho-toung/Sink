@@ -153,6 +153,7 @@ void idMaterial::CommonInit()
 	fastPathBumpImage = NULL;
 	fastPathDiffuseImage = NULL;
 	fastPathSpecularImage = NULL;
+	canForwardList = false;
 	deformDecl = NULL;
 
 	decalInfo.stayTime = 10000;
@@ -3805,6 +3806,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 
 	// See if the material is trivial for the fast path
 	SetFastPathImages();
+	SetCanForwardList();
 
 	pd = NULL;	// the pointer will be invalid after exiting this function
 
@@ -4553,6 +4555,194 @@ fail:
 	fastPathBumpImage = NULL;
 	fastPathDiffuseImage = NULL;
 	fastPathSpecularImage = NULL;
+}
+
+/*
+=============
+idMaterial::SetCanForwardList
+
+F11 Phase 1: determine whether this material draws a single static bump+diffuse(+specular)
+interaction that the Forward+ pass can shade identically to legacy DrawInteractions,
+ignoring SL_AMBIENT and SL_COVERAGE stages so dynamic ambient stages (e.g. time-scrolling
+glows or GUIs) do not force static interaction stages onto the slow path.
+SetFastPathImages() is kept unchanged for legacy interaction passes.
+=============
+*/
+void idMaterial::SetCanForwardList()
+{
+	canForwardList = false;
+	if( fastPathBumpImage != NULL )
+	{
+		canForwardList = true;
+		return;
+	}
+	if( numStages <= 0 || stages == NULL || numRegisters <= 0 || expressionRegisters == NULL )
+	{
+		return;
+	}
+
+	// Side-effect-free constant propagation matching EvaluateRegistersMode without reading
+	// dynamic tables, sounds, entity parms, global parms, or time.
+	idTempArray<byte> regConst( numRegisters );
+	idTempArray<float> regVal( numRegisters );
+	const int predefCount = Min( ( int )EXP_REG_NUM_PREDEFINED, numRegisters );
+	for( int r = 0; r < predefCount; r++ )
+	{
+		regConst[r] = 0;
+		regVal[r] = 0.0f;
+	}
+	for( int r = predefCount; r < numRegisters; r++ )
+	{
+		regConst[r] = 1;
+		regVal[r] = expressionRegisters[r];
+	}
+
+	for( int i = 0; i < numOps; i++ )
+	{
+		const expOp_t& op = ops[i];
+		if( op.c < 0 || op.c >= numRegisters )
+		{
+			continue;
+		}
+		if( op.opType == OP_TYPE_SOUND || op.opType == OP_TYPE_TABLE )
+		{
+			regConst[op.c] = 0;
+			continue;
+		}
+		if( op.a < 0 || op.a >= numRegisters || op.b < 0 || op.b >= numRegisters
+				|| !regConst[op.a] || !regConst[op.b] )
+		{
+			regConst[op.c] = 0;
+			continue;
+		}
+		const float va = regVal[op.a];
+		const float vb = regVal[op.b];
+		float res = 0.0f;
+		switch( op.opType )
+		{
+			case OP_TYPE_ADD:
+				res = va + vb;
+				break;
+			case OP_TYPE_SUBTRACT:
+				res = va - vb;
+				break;
+			case OP_TYPE_MULTIPLY:
+				res = va * vb;
+				break;
+			case OP_TYPE_DIVIDE:
+				if( vb == 0.0f )
+				{
+					regConst[op.c] = 0;
+					continue;
+				}
+				res = va / vb;
+				break;
+			case OP_TYPE_MOD:
+			{
+				if( !( idMath::Fabs( va ) < 2147483520.0f && idMath::Fabs( vb ) < 2147483520.0f ) )
+				{
+					regConst[op.c] = 0;
+					continue;
+				}
+				int b = ( int )vb;
+				b = ( b != 0 ) ? b : 1;
+				res = ( float )( ( int )va % b );
+				break;
+			}
+			case OP_TYPE_GT:
+				res = ( va > vb ) ? 1.0f : 0.0f;
+				break;
+			case OP_TYPE_GE:
+				res = ( va >= vb ) ? 1.0f : 0.0f;
+				break;
+			case OP_TYPE_LT:
+				res = ( va < vb ) ? 1.0f : 0.0f;
+				break;
+			case OP_TYPE_LE:
+				res = ( va <= vb ) ? 1.0f : 0.0f;
+				break;
+			case OP_TYPE_EQ:
+				res = ( va == vb ) ? 1.0f : 0.0f;
+				break;
+			case OP_TYPE_NE:
+				res = ( va != vb ) ? 1.0f : 0.0f;
+				break;
+			case OP_TYPE_AND:
+				res = ( va && vb ) ? 1.0f : 0.0f;
+				break;
+			case OP_TYPE_OR:
+				res = ( va || vb ) ? 1.0f : 0.0f;
+				break;
+			default:
+				regConst[op.c] = 0;
+				continue;
+		}
+		regConst[op.c] = 1;
+		regVal[op.c] = res;
+	}
+
+	int bumpCount = 0;
+	int diffuseCount = 0;
+	int specCount = 0;
+	for( int stageIdx = 0; stageIdx < numStages; stageIdx++ )
+	{
+		const shaderStage_t* s = &stages[stageIdx];
+		if( s->lighting == SL_AMBIENT || s->lighting == SL_COVERAGE )
+		{
+			continue;
+		}
+		if( s->newStage != NULL || s->texture.image == NULL || s->texture.cinematic != NULL
+				|| s->texture.dynamic != DI_STATIC || s->texture.texgen != TG_EXPLICIT
+				|| s->texture.hasMatrix || s->vertexColor != SVC_IGNORE )
+		{
+			return;
+		}
+		if( s->conditionRegister < 0 || s->conditionRegister >= numRegisters
+				|| !regConst[s->conditionRegister]
+				|| !( regVal[s->conditionRegister] == regVal[s->conditionRegister] && regVal[s->conditionRegister] != 0.0f ) )
+		{
+			return;
+		}
+		for( int c = 0; c < 4; c++ )
+		{
+			const int reg = s->color.registers[c];
+			if( reg < 0 || reg >= numRegisters || !regConst[reg]
+					|| !( idMath::Fabs( regVal[reg] - 1.0f ) <= 0.1f ) )
+			{
+				return;
+			}
+		}
+		switch( s->lighting )
+		{
+			case SL_BUMP:
+				if( bumpCount != 0 || diffuseCount != 0 || specCount != 0 )
+				{
+					return;
+				}
+				bumpCount++;
+				break;
+			case SL_DIFFUSE:
+				if( bumpCount != 1 || diffuseCount != 0 )
+				{
+					return;
+				}
+				diffuseCount++;
+				break;
+			case SL_SPECULAR:
+				if( bumpCount != 1 || specCount != 0 )
+				{
+					return;
+				}
+				specCount++;
+				break;
+			default:
+				return;
+		}
+	}
+	if( bumpCount == 1 && diffuseCount == 1 && specCount <= 1 )
+	{
+		canForwardList = true;
+	}
 }
 
 // RB begin

@@ -853,6 +853,7 @@ idCVar r_lightListLog( "r_lightListLog", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_N
 idCVar r_lightListStrict( "r_lightListStrict", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a full table of the light lists ( record cap, pool ) or an unknown forward tag is a FatalError instead of a warning ( developer machines )" );
 idCVar r_lightListCapture( "r_lightListCapture", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "copy the next listing view's builder input for lightListBench and lightListDump, then clear" );
 idCVar r_forwardMaterials( "r_forwardMaterials", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "1 = every material the forward pass can draw ( one bump, one diffuse and at most one specular stage, no texture matrix, no vertex colour ) lists its lights, with or without the forward keyword" );
+idCVar r_forwardExpandMaterials( "r_forwardExpandMaterials", "1", CVAR_RENDERER | CVAR_BOOL, "admit static single-interaction materials with dynamic ambient stages to forward light lists ( F11 Phase 1 )" );
 idCVar r_showLightDiff( "r_showLightDiff", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = twin mode: a listed pair also keeps its lit surface, so the legacy pass lights it and the forward pass adds no light ( the legacy image, with the lists built beside it ); 2 = the difference view: the lit passes are drawn twice, forward and legacy, the screen shows their difference times r_lightDiffScale and the HUD its mean and maximum; lit translucents are drawn after the fog apply and are in neither picture", 0, 2 );
 
 static bool lightListSaidNoAtlas = false;		// the console says once that the lists need the shadow atlas
@@ -1394,6 +1395,7 @@ void R_NumberRecordLights()
 	llv->lists = wantLists;
 	llv->showMode = r_showLightLists.GetInteger();
 	llv->allMaterials = r_forwardMaterials.GetBool();							// read here, once: the model jobs read the view, not the cvars
+	llv->expandMaterials = r_forwardExpandMaterials.GetBool();
 	llv->twin = r_showLightDiff.GetInteger() != 0;
 	llv->diff = r_showLightDiff.GetInteger() == 2;
 	llv->log = r_lightListLog.GetBool();
@@ -1524,6 +1526,11 @@ under the blended decals that may lie over it ( the owner's decision of 2026-11-
 F5: a test added here needs its reason in R_LightListCensus, which would count it as an unlinked surface.
 ====================
 */
+static ID_INLINE bool R_LightListMaterialEligible( const lightListView_t* llv, const idMaterial* shader )
+{
+	return llv->expandMaterials ? shader->CanForwardList() : ( shader->GetFastPathBumpImage() != NULL );
+}
+
 int R_LightListTakePair( const viewDef_t* viewDef, const viewLight_t* vLight, const idMaterial* shader, drawSurf_t* baseDrawSurf, int maxLights )
 {
 	const lightListView_t* llv = viewDef->lightListView;
@@ -1536,7 +1543,7 @@ int R_LightListTakePair( const viewDef_t* viewDef, const viewLight_t* vLight, co
 	{
 		return LL_PAIR_LEGACY;													// no record, a fog-only record, or a sun that is not listed
 	}
-	if( !( llv->allMaterials || shader->TestMaterialFlag( MF_FORWARD ) ) || shader->GetFastPathBumpImage() == NULL )
+	if( !( llv->allMaterials || shader->TestMaterialFlag( MF_FORWARD ) ) || !R_LightListMaterialEligible( llv, shader ) )
 	{
 		return LL_PAIR_LEGACY;													// the forward pass does not draw it
 	}
@@ -1759,7 +1766,7 @@ static void R_LightListCensus( const viewDef_t* viewDef, const lightListView_t* 
 					// the material's and the surface's side, R_LightListTakePair's tests: the slow path, the decal ( a
 					// ruling ), then the keyword ( a switch ), as on the light's side
 					const idMaterial* shader = walk->material;
-					if( shader->GetFastPathBumpImage() == NULL )
+					if( !R_LightListMaterialEligible( llv, shader ) )
 					{
 						why = LLW_SLOW_PATH;
 					}

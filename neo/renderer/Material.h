@@ -570,6 +570,10 @@ public:
 	{
 		return fastPathSpecularImage;
 	};
+	bool				CanForwardList() const
+	{
+		return canForwardList;
+	}
 
 	// get a specific stage
 	const shaderStage_t* GetStage( const int index ) const
@@ -1102,6 +1106,7 @@ private:
 	void				AddImplicitStages( const textureRepeat_t trpDefault = TR_REPEAT );
 	void				CheckForConstantRegisters();
 	void				SetFastPathImages();
+	void				SetCanForwardList();
 
 	// TRACK J ( WP-J29 ): EvaluateRegisters' body, with the reference strength when reference is true
 	void				EvaluateRegistersMode( float* registers, const float localShaderParms[MAX_ENTITY_SHADER_PARMS], const float globalShaderParms[MAX_GLOBAL_SHADER_PARMS],
@@ -1187,6 +1192,7 @@ private:
 	bool				portalSky;
 	bool				readsSceneCopy;		// TRACK J ( WP-J32 ): ReadsSceneCopy
 	bool				ssrBloodStage;		// TRACK K ( WP-K6 ): HasSsrBloodStage
+	bool				canForwardList;		// F11 Phase 1: single static interaction eligible for forward light lists
 	int					refCount;
 	int					glowKey;			// WP-J21: the material's word, glowKey_t
 	// ---- TRACK T ( WP-T2 ) ----
