@@ -179,10 +179,10 @@ static void Projectile_EnforceMinEmitterRadius( renderLight_t& rl )
 {
 	if( !g_dynamicEmitterLights.GetBool() || !rl.emitter.enabled )
 	{
-		rl.dynamicShadowFlags = RL_DYNSHADOW_NONE;
+		rl.dynamicShadowFlags = RL_DYNSHADOW_TRANSIENT;
 		return;
 	}
-	rl.dynamicShadowFlags = RL_DYNSHADOW_LOD256 | RL_DYNSHADOW_FAST_PCF;
+	rl.dynamicShadowFlags = RL_DYNSHADOW_LOD256 | RL_DYNSHADOW_FAST_PCF | RL_DYNSHADOW_TRANSIENT;
 	const float maxAxis = Max( rl.lightRadius[0], Max( rl.lightRadius[1], rl.lightRadius[2] ) );
 	if( !( maxAxis > 0.0f ) )
 	{

@@ -1126,6 +1126,7 @@ void idAI::InitMuzzleFlash()
 	{
 		Game_ConfigureDynamicOmniEmitter( worldMuzzleFlash );
 	}
+	worldMuzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 
 	worldMuzzleFlashHandle = -1;
 }
@@ -6324,6 +6325,7 @@ void idAI::TriggerWeaponEffects( const idVec3& muzzle )
 			worldMuzzleFlash.origin = org;
 			worldMuzzleFlash.axis = axis;
 			worldMuzzleFlash.shaderParms[SHADERPARM_TIMEOFFSET] = -MS2SEC( gameLocal.time );
+			worldMuzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 			if( worldMuzzleFlashHandle != - 1 )
 			{
 				gameRenderWorld->UpdateLightDef( worldMuzzleFlashHandle, &worldMuzzleFlash );

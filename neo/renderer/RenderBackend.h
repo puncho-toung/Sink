@@ -180,6 +180,7 @@ public:
 	static void			ImGui_RenderDrawLists( ImDrawData* draw_data );
 
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
+	void				ResetGraphicsStateCache();
 
 private:
 	//puncho - callers test the flag captured by ExecuteBackEndCommands.
@@ -230,7 +231,6 @@ private:
 
 	// ---- X0: renderer upgrade seams ----
 	void				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent );
-	void				ResetGraphicsStateCache();
 	// ---- END X0 ----
 
 	void				SetupShadowMapMatrices( viewLight_t* vLight, int side, idRenderMatrix& lightProjectionRenderMatrix, idRenderMatrix& lightViewRenderMatrix );

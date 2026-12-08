@@ -315,6 +315,8 @@ idCVar r_vkShadowMapPolygonOffset( "r_vkShadowMapPolygonOffset", "1", CVAR_RENDE
 idCVar r_shadowMapOccluderFacing( "r_shadowMapOccluderFacing", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "0 = front faces, 1 = back faces, 2 = twosided" );
 idCVar r_shadowMapRegularDepthBiasScale( "r_shadowMapRegularDepthBiasScale", "0.999", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "shadowmap bias to fight shadow acne for point and spot lights" );
 idCVar r_shadowMapSunDepthBiasScale( "r_shadowMapSunDepthBiasScale", "0.999", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "shadowmap bias to fight shadow acne for cascaded shadow mapping with parallel lights" );
+idCVar r_shadowFaceFrustumCull( "r_shadowFaceFrustumCull", "1", CVAR_RENDERER | CVAR_BOOL, "cull empty and camera-frustum-outside cube faces of uncached omni shadow lights" );
+idCVar r_shadowCacheTransientBypass( "r_shadowCacheTransientBypass", "1", CVAR_RENDERER | CVAR_BOOL, "keep transient dynamic lights out of the shadow cache and prioritize evicting them first" );
 
 // RB: HDR parameters
 idCVar r_hdrKey( "r_hdrKey", "0.015", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "magic exposure key that works well with Doom 3 maps" );

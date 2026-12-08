@@ -623,6 +623,7 @@ void VolumetricFogPass::ZoneBegin( nvrhi::ICommandList* commandList, fogZone_t z
 		return;
 	}
 	commandList->beginTimerQuery( m_ZoneQueries[ slot ][ zone ] );
+	backEnd.ResetGraphicsStateCache();
 	m_ZoneOpen[ zone ] = true;
 }
 
@@ -634,6 +635,7 @@ void VolumetricFogPass::ZoneEnd( nvrhi::ICommandList* commandList, fogZone_t zon
 	}
 	const int slot = m_ZoneReadFrame % ( int )NUM_FRAME_DATA;
 	commandList->endTimerQuery( m_ZoneQueries[ slot ][ zone ] );
+	backEnd.ResetGraphicsStateCache();
 	m_ZoneOpen[ zone ] = false;
 	m_ZoneUsed[ slot ][ zone ] = true;
 }
@@ -1542,9 +1544,13 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		const int count = Min( ( int )llv->rowsOfRecord[r], 6 );
 		for( int s = 0; s < count; s++ )
 		{
-			if( first >= 0 && first + s < numRows && rows[first + s].atlasRect.z >= 0.0f )
+			if( first >= 0 && first + s < numRows )
 			{
-				bits |= ( byte )( 1 << s );
+				const float z = rows[first + s].atlasRect.z;
+				if( z >= 0.0f || z < -2.5f || z > -0.75f )
+				{
+					bits |= ( byte )( 1 << s );
+				}
 			}
 		}
 		fogBits[r] = bits;
@@ -2904,6 +2910,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	args.instanceCount = 1;
 	args.vertexCount = 3;
 	commandList->draw( args );
+	backEnd.ResetGraphicsStateCache();
 	// a direct NVRHI draw goes past DrawElementsWithCounters
 	if( backEnd.concurrencyStats )
 	{

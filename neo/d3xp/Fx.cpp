@@ -182,6 +182,7 @@ void idEntityFx::Restore( idRestoreGame* savefile )
 				}
 				actions[i].renderLight.volumetricMode = actions[i].renderLight.noShadows ? 1 : 0;	// as Run made it: the save stream holds no fog key
 			}
+			actions[i].renderLight.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 			actions[i].lightDefHandle = gameRenderWorld->AddLightDef( &actions[i].renderLight );
 		}
 		else
@@ -557,6 +558,7 @@ void idEntityFx::Run( int time )
 							useAction->renderLight.noShadows = true;
 							useAction->renderLight.volumetricMode = 1;		// a light the game makes without shadows lights the froxel fog whole ( renderLight_t::volumetricMode )
 						}
+						useAction->renderLight.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 						useAction->lightDefHandle = gameRenderWorld->AddLightDef( &useAction->renderLight );
 					}
 					if( fxaction.noshadows )

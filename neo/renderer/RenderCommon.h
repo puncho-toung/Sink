@@ -501,6 +501,7 @@ struct viewLight_t
 	// ---- TRACK J ( WP-J10 ): in the struct's 2-byte tail padding, after a pointer, an int and two bytes on every ABI ( it keeps its 1264 bytes ) ----
 	byte			shadowSoftHalvings;		// the halvings the softness drew the map below its picked size ( 0 = today ); the light's receiver bias grows with them ( R_SoftShadowBiasScale on a sun, R_SoftShadowDepthShift elsewhere )
 	// ---- END TRACK J ----
+	byte			shadowAllocatedSides;	// S2: cube faces of an uncached omni light selected for atlas placement ( 0x3F = all )
 };
 
 //puncho start - reconcile: 1264 bytes with X0/track S, still ten 128-byte frame units ( 1280 );
@@ -1790,6 +1791,8 @@ extern idCVar r_useShadowDepthBounds;		// use depth bounds test on individual sh
 // RB begin
 extern idCVar r_useShadowAtlas;				// temporary for perf testing: pack shadow maps into big atlas
 // RB end
+extern idCVar r_shadowFaceFrustumCull;		// S2: cull empty/outside cube faces of uncached omni lights
+extern idCVar r_shadowCacheTransientBypass;	// S-SPLIT: keep transient lights out of shadow cache
 //puncho start
 extern idCVar r_profileLights;				// per-light Optick events: 0 off, 1 emitters, 2 all lights
 extern idCVar r_showEmitters;				// emitter debug view: 0 off, 1 falloff t, 2 spot mask, 3 pattern, 4 unlit inside the volume
