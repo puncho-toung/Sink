@@ -179,10 +179,34 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 			// wider than today's; a softness above 1 is a smaller map, picked on the CPU
 			const float filterStep = pc.rpShadowFilter.y * spotDir.w;
 			shadow = 0.0;
-			for( uint si = 0u; si < sampleCount; ++si )
+			// Wave 3 ( F5 ): branch on wave-uniform sampleCount for unrolled 8/16-tap PCF, keeping runtime fallback
+			[branch]
+			if( sampleCount == 8u )
 			{
-				const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
+				[unroll]
+				for( uint si = 0u; si < 8u; ++si )
+				{
+					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+					shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
+				}
+			}
+			else if( sampleCount == 16u )
+			{
+				[unroll]
+				for( uint si = 0u; si < 16u; ++si )
+				{
+					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+					shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
+				}
+			}
+			else
+			{
+				[loop]
+				for( uint si = 0u; si < sampleCount; ++si )
+				{
+					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+					shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
+				}
 			}
 			shadow *= stepSize;
 			// ---- END MS ----
