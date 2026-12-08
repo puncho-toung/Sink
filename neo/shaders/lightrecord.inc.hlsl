@@ -166,6 +166,8 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 		// or cascade was not drawn while the light's maps have places. The shadow-map body then, unshadowed
 		if( R.atlasRect.z >= 0.0 && !beyondCascades )
 		{
+			const bool useCache = LL_ShadowRowUsesCache( R );
+			const float2 rectOrigin = LL_ShadowRowOrigin( R );
 			// the receiver's depth times the legacy pass's bias scale, the sun's or every other light's
 			const float3 shadowCoord = LL_ShadowRowCoord( R, P, parallel ? pc.rpShadowBias.x : pc.rpShadowBias.y );
 			const float receiver = shadowCoord.z;
@@ -177,35 +179,93 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 			const float stepSize = 1.0 / max( float( sampleCount ), 1.0 );
 			// TRACK J ( WP-J10 ): the light's step share ( the record's spotDir.w, 1 = today, 0.4 to 1 ): the taps never spread
 			// wider than today's; a softness above 1 is a smaller map, picked on the CPU
-			const float filterStep = pc.rpShadowFilter.y * spotDir.w;
-			shadow = 0.0;
-			// Wave 3 ( F5 ): branch on wave-uniform sampleCount for unrolled 8/16-tap PCF, keeping runtime fallback
-			[branch]
-			if( sampleCount == 8u )
+			float filterStep = pc.rpShadowFilter.y * spotDir.w;
+			if( useCache )
 			{
-				[unroll]
-				for( uint si = 0u; si < 8u; ++si )
-				{
-					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-					shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
-				}
+				filterStep *= pc.rpRecordCounts.x;
 			}
-			else if( sampleCount == 16u )
+			const bool tileClamp = ( pc.rpRecordCounts.w > 0.5 );
+			bool needsClamp = false;
+			if( tileClamp )
 			{
-				[unroll]
-				for( uint si = 0u; si < 16u; ++si )
+				const float clampPad = useCache ? pc.rpRecordCounts.z : pc.rpRecordCounts.y;
+				const float clampMargin = filterStep * 1.001 + clampPad;
+				needsClamp = !( all( shadowTexcoordAtlas >= rectOrigin + clampMargin )
+							 && all( shadowTexcoordAtlas <= rectOrigin + R.atlasRect.z - clampMargin ) );
+			}
+			shadow = 0.0;
+			// Wave 3 ( F5 ): branch on wave-uniform sampleCount for unrolled 8/16-tap PCF, keeping runtime fallback.
+			// Wave 5A: branch outside sample loops on useCache so static cached faces read t_ShadowCacheAtlas directly;
+			// interior pixels (!needsClamp) run the unclamped unrolled 8/16-tap loops with zero clamp VGPR/VALU overhead,
+			// while tile-border pixels (needsClamp) route through the clamped [loop] path for exact R2-08 protection.
+			[branch]
+			if( useCache )
+			{
+				[branch]
+				if( !needsClamp && sampleCount == 16u )
 				{
-					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-					shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
+					[unroll]
+					for( uint si = 0u; si < 16u; ++si )
+					{
+						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+						shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
+					}
+				}
+				else
+				{
+					const float clampPad = pc.rpRecordCounts.z;
+					const float2 clampMin = rectOrigin + clampPad;
+					const float2 clampMax = rectOrigin + R.atlasRect.z - clampPad;
+					[loop]
+					for( uint si = 0u; si < sampleCount; ++si )
+					{
+						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+						float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
+						if( tileClamp )
+						{
+							tapUV = clamp( tapUV, clampMin, clampMax );
+						}
+						shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, tapUV, receiver );
+					}
 				}
 			}
 			else
 			{
-				[loop]
-				for( uint si = 0u; si < sampleCount; ++si )
+				[branch]
+				if( !needsClamp && sampleCount == 8u )
 				{
-					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-					shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
+					[unroll]
+					for( uint si = 0u; si < 8u; ++si )
+					{
+						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+						shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
+					}
+				}
+				else if( !needsClamp && sampleCount == 16u )
+				{
+					[unroll]
+					for( uint si = 0u; si < 16u; ++si )
+					{
+						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+						shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
+					}
+				}
+				else
+				{
+					const float clampPad = pc.rpRecordCounts.y;
+					const float2 clampMin = rectOrigin + clampPad;
+					const float2 clampMax = rectOrigin + R.atlasRect.z - clampPad;
+					[loop]
+					for( uint si = 0u; si < sampleCount; ++si )
+					{
+						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+						float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
+						if( tileClamp )
+						{
+							tapUV = clamp( tapUV, clampMin, clampMax );
+						}
+						shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, tapUV, receiver );
+					}
 				}
 			}
 			shadow *= stepSize;

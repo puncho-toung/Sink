@@ -120,10 +120,18 @@ float FroxelShadowShare( recordLight_t L, FROXEL_SAMPLE s, float4 P, float3 toLi
 		{
 			return keyed ? 1.0 : 1.0 - fade;
 		}
+		const bool useCache = LL_ShadowRowUsesCache( R );
+		const float2 rectOrigin = LL_ShadowRowOrigin( R );
 		float3 coord = LL_ShadowRowCoord( R, Q, parallel ? froxel.shadowParms.x : froxel.shadowParms.y );
-		const float2 texel = froxel.ambient[0].ww;
-		coord.xy = clamp( coord.xy, R.atlasRect.xy + texel, R.atlasRect.xy + R.atlasRect.z - texel );
-		const float lit = ( froxel.shadowParms.w > 0.0 ) ? t_ShadowAtlas.SampleCmpLevelZero( s_ShadowCompare, coord.xy, coord.z ) : 1.0;
+		const float2 texel = useCache ? froxel.ambient[1].ww : froxel.ambient[0].ww;
+		coord.xy = clamp( coord.xy, rectOrigin + texel, rectOrigin + R.atlasRect.z - texel );
+		float lit = 1.0;
+		if( froxel.shadowParms.w > 0.0 )
+		{
+			lit = useCache
+				? t_ShadowCacheAtlas.SampleCmpLevelZero( s_ShadowCompare, coord.xy, coord.z )
+				: t_ShadowAtlas.SampleCmpLevelZero( s_ShadowCompare, coord.xy, coord.z );
+		}
 		return keyed ? lit : lit * ( 1.0 - fade );
 	}
 	// S2: an intentionally culled face of an uncached omni light ( -3.0 when the light has other placed faces,

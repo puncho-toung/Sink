@@ -127,6 +127,7 @@ void RB_SetVertexColorParms( stageVertexColor_t svc );
 // projected light's. The froxel fog's inject binds the same three ( VolumetricFogPass::CheckInjectSet ): one
 // function for both passes, so that the fog and the walls cannot read different images
 nvrhi::ITexture* R_ForwardDefaultLightImage( int which );
+nvrhi::ITexture* R_ShadowCacheAtlasTexture();
 // ---- END TRACK F ----
 
 /*
@@ -240,6 +241,7 @@ private:
 	void				ShadowMapsForLightNoAtlas( const viewLight_t* vLight, Framebuffer* previousFramebuffer );
 
 	void				ShadowAtlasPass( const viewDef_t* _viewDef );
+	void				TransitionShadowCacheAtlasForSampling();
 
 	void				DrawMotionVectors();
 	void				TemporalAAPass( const viewDef_t* _viewDef );
@@ -614,7 +616,14 @@ public:
 	unsigned int					shadowCacheHeals;				// S4: scrolls drawn as a whole window because the build they expected was not in the map; R_ShadowCachePublish hands the count to the frontend's log
 	unsigned int					shadowCacheMissed[128];			// S3a: the serials of the last 128 missed copies: miss n is at index n & 127 ( a point light that misses takes six ); the frontend's copy is checked against this width by a static_assert in ShadowCache.cpp
 	void							ShadowCacheDebugDraw();			// S5: r_shadowCacheDebug's panels, drawn with the debug tools ( R_ShadowCacheDebugTools calls it )
+	nvrhi::ITexture*				GetShadowCacheAtlasViewTexture() const
+	{
+		return shadowCacheAtlasViewTex;
+	}
 private:
+	bool							shadowCacheDirectSampleView;
+	nvrhi::ITexture*				shadowCacheAtlasViewTex;
+	nvrhi::ITexture*				shadowAtlasClearedTex;
 
 	void				ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const struct shadowCacheCopyConstants_t& constants, const struct shadowCacheRect_t* clearRect = NULL );
 	void				ShadowCacheUploadCopyInstances( const struct shadowCacheCopyConstants_t* instances, int count );

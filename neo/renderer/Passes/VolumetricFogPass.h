@@ -203,9 +203,9 @@ private:
 	int								m_JitterIndex;		// the fog views so far: the jitter's place in its sequence
 
 	// what the inject's set was made for besides the pass's own objects: the light lists' four tables, the three
-	// light images, the shadow atlas and the list of vanished lights, which belong to the engine and can be made
-	// again under a living pass
-	nvrhi::IResource*				m_InjectSetKey[9];
+	// light images, the shadow atlas, the list of vanished lights ( V3 ) and the shadow cache atlas, which belong to
+	// the engine and can be made again under a living pass
+	nvrhi::IResource*				m_InjectSetKey[10];
 
 	// the apply: one triangle over the view, blended into the view's colour target
 	nvrhi::ShaderHandle				m_ApplyVS;

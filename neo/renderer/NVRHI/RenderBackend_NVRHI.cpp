@@ -240,6 +240,9 @@ void idRenderBackend::Init()
 	swapchainNeedsBlit = false;
 	hiZCleared = false;
 	hiZForceAllMips = false;
+	shadowCacheDirectSampleView = false;
+	shadowCacheAtlasViewTex = nullptr;
+	shadowAtlasClearedTex = nullptr;
 
 	// X0: the froxel fog parms - a volatile constant buffer, zeroed at the start of every 3D view ( D66 ).
 	// Created here ( not in ClearCaches ): it does not depend on the render size, and the device and
@@ -745,6 +748,24 @@ nvrhi::ITexture* R_ForwardDefaultLightImage( int which )		// declared in RenderB
 		image = globalImages->whiteImage;
 	}
 	return ( nvrhi::ITexture* )image->GetTextureID();
+}
+
+nvrhi::ITexture* R_ShadowCacheAtlasTexture()
+{
+	nvrhi::ITexture* viewTex = backEnd.GetShadowCacheAtlasViewTexture();
+	if( viewTex != nullptr )
+	{
+		return viewTex;
+	}
+	if( globalImages->shadowAtlasImage != NULL && globalImages->shadowAtlasImage->IsLoaded() )
+	{
+		nvrhi::ITexture* tex = globalImages->shadowAtlasImage->GetTextureHandle().Get();
+		if( tex != NULL )
+		{
+			return tex;
+		}
+	}
+	return ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 }
 
 void idRenderBackend::GetCurrentBindingLayout( int type )
@@ -1321,7 +1342,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() )
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, R_ShadowCacheAtlasTexture() )
 			};
 		}
 		else
@@ -1331,6 +1353,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
 			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
 			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[4].resourceHandle = R_ShadowCacheAtlasTexture();
 		}
 
 		// samplers: 3
@@ -1425,7 +1448,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() )
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, R_ShadowCacheAtlasTexture() )
 			};
 		}
 		else
@@ -1435,6 +1459,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
 			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
 			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[4].resourceHandle = R_ShadowCacheAtlasTexture();
 		}
 
 		// samplers: 3
@@ -2174,8 +2199,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				// ---- TRACK F: the three default light images ( D39 ) ----
 				nvrhi::BindingSetItem::Texture_SRV( 21, R_ForwardDefaultLightImage( 0 ) ),
 				nvrhi::BindingSetItem::Texture_SRV( 22, R_ForwardDefaultLightImage( 1 ) ),
-				nvrhi::BindingSetItem::Texture_SRV( 23, R_ForwardDefaultLightImage( 2 ) )
+				nvrhi::BindingSetItem::Texture_SRV( 23, R_ForwardDefaultLightImage( 2 ) ),
 				// ---- END TRACK F ----
+				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() )
 			};
 		}
 		else
@@ -2202,6 +2228,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[17].resourceHandle = R_ForwardDefaultLightImage( 1 );
 			bindings[18].resourceHandle = R_ForwardDefaultLightImage( 2 );
 			// ---- END TRACK F ----
+			bindings[19].resourceHandle = R_ShadowCacheAtlasTexture();
 		}
 
 		if( R_UsePixelatedLook() )
@@ -2316,8 +2343,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				// ---- TRACK F: the three default light images ( D39 ) ----
 				nvrhi::BindingSetItem::Texture_SRV( 21, R_ForwardDefaultLightImage( 0 ) ),
 				nvrhi::BindingSetItem::Texture_SRV( 22, R_ForwardDefaultLightImage( 1 ) ),
-				nvrhi::BindingSetItem::Texture_SRV( 23, R_ForwardDefaultLightImage( 2 ) )
+				nvrhi::BindingSetItem::Texture_SRV( 23, R_ForwardDefaultLightImage( 2 ) ),
 				// ---- END TRACK F ----
+				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() )
 			};
 		}
 		else
@@ -2344,6 +2372,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[17].resourceHandle = R_ForwardDefaultLightImage( 1 );
 			bindings[18].resourceHandle = R_ForwardDefaultLightImage( 2 );
 			// ---- END TRACK F ----
+			bindings[19].resourceHandle = R_ShadowCacheAtlasTexture();
 		}
 
 		if( R_UsePixelatedLook() )
@@ -2677,7 +2706,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() )
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, R_ShadowCacheAtlasTexture() )
 			};
 		}
 		else
@@ -2687,6 +2717,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
 			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
 			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[4].resourceHandle = R_ShadowCacheAtlasTexture();
 		}
 
 		// samplers: 3
@@ -2789,7 +2820,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() )
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, R_ShadowCacheAtlasTexture() )
 			};
 		}
 		else
@@ -2799,6 +2831,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
 			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
 			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[4].resourceHandle = R_ShadowCacheAtlasTexture();
 		}
 
 		// samplers: 3
@@ -3713,6 +3746,9 @@ idRenderBackend::idRenderBackend()
 	shadowCacheNumMarks = 0;		// S5
 	shadowCacheDebugFrame = 0;
 	shadowCacheDebugWasOn = false;
+	shadowCacheDirectSampleView = false;
+	shadowCacheAtlasViewTex = nullptr;
+	shadowAtlasClearedTex = nullptr;
 	// ---- END TRACK S ----
 	// ---- TRACK F: light lists ( the handles construct themselves empty ) ----
 	lightListTileBitsWords = 0;
@@ -3768,6 +3804,9 @@ idRenderBackend::idRenderBackend()
 	swapchainNeedsBlit = false;
 	hiZCleared = false;
 	hiZForceAllMips = false;
+	shadowCacheDirectSampleView = false;
+	shadowCacheAtlasViewTex = nullptr;
+	shadowAtlasClearedTex = nullptr;
 	taaResolvedThisView = false;
 	ssSceneCopyBound = false;
 	// ---- END TRACK J ----

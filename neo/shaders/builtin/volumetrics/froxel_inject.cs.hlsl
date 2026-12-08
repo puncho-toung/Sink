@@ -62,6 +62,7 @@ Texture2D<float>				t_Columns			: register( t11 );	// V3: the farthest surface o
 StructuredBuffer<float4>		t_CasterBounds		: register( t12 );	// V3: by record, the boxes where a caster that changed shadows ( froxelView_t; RLF_FOG_CASTERMOVED )
 Texture3D<float4>				t_Media				: register( t13 );	// V4: sigma_s ( rgb ) and sigma_t per froxel, times the store scale ( froxel_media.cs.hlsl )
 StructuredBuffer<float4>		t_MediaMoved		: register( t14 );	// V4: by medium that moved, its last and its present bounds in this view's relative frame ( min, max, min, max )
+Texture2D						t_ShadowCacheAtlas	: register( t15 );	// Wave 5A: direct static shadow cache atlas ( or fallback shadow atlas )
 #if defined( USE_GLOW ) && USE_GLOW
 // WP-J21, the fog's glow: the luminance of the part of what is stored in u_Injected that never glows ( the ambient, the
 // medium's own term, the fog lights' emission, and the light of lights at emit_glow 0 ), in the same units and scale

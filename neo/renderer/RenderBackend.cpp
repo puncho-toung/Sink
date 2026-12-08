@@ -2589,18 +2589,33 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 		if( r_useShadowAtlas.GetBool() && vLight->ImageAtlasPlaced() )
 		{
+			const int atlasSz = r_shadowMapAtlasSize.GetInteger();
+			nvrhi::ITexture* cacheTex = R_ShadowCacheAtlasTexture();
+			const int cacheSz = ( cacheTex != NULL && cacheTex->getDesc().width > 0 ) ? ( int )cacheTex->getDesc().width : atlasSz;
+			const float invAtlas = 1.0f / ( float )atlasSz;
+			const float invCache = 1.0f / ( float )cacheSz;
+			const bool tileClamp = r_shadowTileClamp.GetBool();
+
+			// cascadeFar[0] preserves viewDef->shadowCascadeFar for parallel lights; [1..3] carry cache scaling & R2-08 clamp pads for all atlas lights
+			float cascadeFar[4];
+			cascadeFar[0] = vLight->parallel ? viewDef->shadowCascadeFar : 0.0f;
+			cascadeFar[1] = ( float )atlasSz * invCache;
+			cascadeFar[2] = tileClamp ? ( 0.55f * invAtlas ) : 0.0f;
+			cascadeFar[3] = tileClamp ? ( 0.55f * invCache ) : 0.0f;
+			SetFragmentParm( RENDERPARM_SHADOWCASCADEFAR, cascadeFar );
+
 			// screen power of two correction factor
 			float screenCorrectionParm[4];
 			screenCorrectionParm[0] = 1.0f / ( JITTER_SIZE * shadowMapSamples ) ;
 			screenCorrectionParm[1] = 1.0f / JITTER_SIZE;
-			screenCorrectionParm[2] = 1.0f / r_shadowMapAtlasSize.GetInteger(); // atlas sample scale
+			screenCorrectionParm[2] = invAtlas; // atlas sample scale
 			screenCorrectionParm[3] = vLight->parallel ? R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), vLight->shadowSoftHalvings ) : r_shadowMapRegularDepthBiasScale.GetFloat();	// TRACK J ( WP-J10 ): a softened sun's bias grows ( a local light's in its matrices )
 			SetFragmentParm( RENDERPARM_SCREENCORRECTIONFACTOR, screenCorrectionParm ); // rpScreenCorrectionFactor
 
 			float jitterTexScale[4];
 			// TRACK J ( WP-J10 ): times the light's step share ( 1 = today ); interactionSM's taps take x as their step
 			jitterTexScale[0] = r_shadowMapJitterScale.GetFloat() * jitterSampleScale * vLight->ShadowStepScale();	// TODO shadow buffer size fraction shadowMapSize / maxShadowMapSize
-			jitterTexScale[1] = vLight->imageSize.x / float( r_shadowMapAtlasSize.GetInteger() );
+			jitterTexScale[1] = vLight->imageSize.x * invAtlas;
 			jitterTexScale[2] = vLight->shadowFadeOut;
 			jitterTexScale[3] = shadowMapSamples;
 			SetFragmentParm( RENDERPARM_JITTERTEXSCALE, jitterTexScale ); // rpJitterTexScale
@@ -2610,14 +2625,17 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 			for( int i = 0; i < 6; i++ )
 			{
-				if( vLight->imageAtlasOffset[ i ].x == -1 || vLight->imageAtlasOffset[ i ].y == -1 )
+				if( !vLight->IsSidePlaced( i ) )
 				{
 					shadowOffsets[ i ].Set( 0.0f, 0.0f, 0.0f, 0.0f );
 				}
 				else
 				{
-					shadowOffsets[ i ].x = vLight->imageAtlasOffset[ i ].x * ( 1.0f / r_shadowMapAtlasSize.GetInteger() );
-					shadowOffsets[ i ].y = vLight->imageAtlasOffset[ i ].y * ( 1.0f / r_shadowMapAtlasSize.GetInteger() );
+					const bool directCache = vLight->IsSideDirectCache( i );
+					const idVec2i origin = vLight->SideAtlasOrigin( i );
+					const float invTarget = directCache ? invCache : invAtlas;
+					shadowOffsets[ i ].x = origin.x * invTarget + ( directCache ? 2.0f : 0.0f );
+					shadowOffsets[ i ].y = origin.y * invTarget;
 					shadowOffsets[ i ].z = 0.0f;
 					shadowOffsets[ i ].w = 0.0f;
 				}
@@ -2886,7 +2904,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 						};
 						for( int i = 0; i < 6; i++ )
 						{
-							if( r_useShadowAtlas.GetBool() && ( vLight->imageAtlasOffset[ i ].x == -1 || vLight->imageAtlasOffset[ i ].y == -1 ) )
+							if( r_useShadowAtlas.GetBool() && !vLight->IsSidePlaced( i ) )
 							{
 								SetVertexParms( ( renderParm_t )( RENDERPARM_SHADOW_MATRIX_0_X + i * 4 ), alwaysLitShadowMVP, 4 );
 								continue;
@@ -3704,6 +3722,20 @@ bool idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 										1.0f / globalImages->blueNoiseImage256->GetUploadWidth(), R_ShadowFilterRotates( viewDef ) ? ( float )( tr.frameCount % 64 ) : 0.0f		// TRACK J ( WP-J17 )
 									  };
 		renderProgManager.SetUniformValue( RENDERPARM_SHADOWFILTER, shadowFilter );
+		const int atlasSz = r_shadowMapAtlasSize.GetInteger();
+		nvrhi::ITexture* cacheTex = R_ShadowCacheAtlasTexture();
+		const int cacheSz = ( cacheTex != NULL && cacheTex->getDesc().width > 0 ) ? ( int )cacheTex->getDesc().width : atlasSz;
+		const float invAtlas = 1.0f / ( float )atlasSz;
+		const float invCache = 1.0f / ( float )cacheSz;
+		const bool tileClamp = r_shadowTileClamp.GetBool();
+		const float recordCounts[4] =
+		{
+			( float )atlasSz * invCache,
+			tileClamp ? ( 0.55f * invAtlas ) : 0.0f,
+			tileClamp ? ( 0.55f * invCache ) : 0.0f,
+			tileClamp ? 1.0f : 0.0f
+		};
+		renderProgManager.SetUniformValue( RENDERPARM_RECORDCOUNTS, recordCounts );
 		// the forward layout reads units 5 and 6 at every draw
 		GL_SelectTexture( INTERACTION_TEXUNIT_SHADOWMAPS );
 		globalImages->shadowAtlasImage->Bind();
@@ -4548,6 +4580,7 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 	}
 	else if( atlas )
 	{
+		assert( !vLight->IsSideDirectCache( slice ) );
 		globalFramebuffers.shadowAtlasFBO->Bind();
 
 		GL_ViewportAndScissor( vLight->imageAtlasOffset[slice].x, vLight->imageAtlasOffset[slice].y, vLight->imageSize.x, vLight->imageSize.y );
@@ -4843,8 +4876,21 @@ static byte R_ShadowComputeAllocatedSides( const viewLight_t* vLight, const idPl
 	return allocMask;
 }
 
+void idRenderBackend::TransitionShadowCacheAtlasForSampling()
+{
+	if( shadowCacheDirectSampleView && shadowCacheAtlasViewTex != nullptr )
+	{
+		commandList->setTextureState( shadowCacheAtlasViewTex, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ), nvrhi::ResourceStates::ShaderResource );
+		commandList->commitBarriers();
+		ResetGraphicsStateCache();
+	}
+}
+
 void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 {
+	shadowCacheDirectSampleView = false;
+	shadowCacheAtlasViewTex = nullptr;
+
 	// ---- TRACK S ( S2a ): the frontend's snapshot ( D36 ). With a valid one the pass takes from it what must
 	// match the frontend's own data: the cascade count, the single-side setting, the caster bits. Whether shadows
 	// and the atlas are on is read from the cvars here, as every other backend reader of them does ( the
@@ -4858,6 +4904,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 	if( r_skipShadows.GetBool() || !r_useShadowAtlas.GetBool() || viewDef->viewLights == NULL )
 	{
+		TransitionShadowCacheAtlasForSampling();
 		return;
 	}
 
@@ -4879,9 +4926,18 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	}
 	// ---- END TRACK S ----
 
+	nvrhi::ITexture* cacheAtlasTex = ( r_shadowCacheDirectSample.GetBool() && r_shadowCache.GetInteger() >= 2
+									   && globalImages->shadowCacheAtlasImage != NULL && globalImages->shadowCacheAtlasImage->IsLoaded() )
+									 ? globalImages->shadowCacheAtlasImage->GetTextureHandle().Get()
+									 : nullptr;
+	const bool directSampleEnabled = ( cacheAtlasTex != nullptr );
+	shadowCacheDirectSampleView = directSampleEnabled;
+	shadowCacheAtlasViewTex = cacheAtlasTex;
+
 	// ---- Wave 4e: Defer shadowAtlasFBO bind, clear, and MRB_SHADOW_ATLAS_PASS until after CPU tile collection ----
-	// S2: 5-plane camera-space frustum for uncached omni cube-face culling
+	// S2: 5-plane camera-space frustum for uncached (and Wave 5A cached) omni cube-face culling
 	const bool s2CullEnabled = r_shadowFaceFrustumCull.GetBool();
+	const bool s2CachedEnabled = s2CullEnabled && r_shadowCacheS2Cull.GetBool();
 	idPlane s2Planes[5];
 	float s2FaceTan = 1.0f;
 	const float s2Pad = 4.0f;
@@ -4936,6 +4992,11 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			continue;
 		}
 
+		for( int s = 0; s < 6; s++ )
+		{
+			vLight->imageAtlasOffset[ s ].Set( -1, -1 );
+		}
+
 		int	side, sideStop;
 
 		if( vLight->parallel )
@@ -4963,26 +5024,50 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		}
 
 		vLight->shadowAllocatedSides = 0x3F;
-		const bool s2Eligible = s2CullEnabled && !vLight->parallel && vLight->pointLight && singleSide == -1
-			&& vLight->shadowOp == 0 && !vLight->shadowFullGather;
-		if( s2Eligible )
+		const bool s2UncachedEligible = s2CullEnabled && !vLight->parallel && vLight->pointLight && singleSide == -1
+										&& vLight->shadowOp == 0 && !vLight->shadowFullGather;
+		const bool s2CachedEligible = s2CachedEnabled && !vLight->parallel && vLight->pointLight && singleSide == -1
+									  && vLight->shadowOp != 0;
+		if( s2UncachedEligible )
 		{
 			const byte activeMask = ( snapshot && vLight->shadowCasterBits != NULL && vLight->localShadows == NULL )
-				? vLight->shadowActiveSides
-				: ( ( vLight->globalShadows != NULL || vLight->localShadows != NULL ) ? 0x3F : 0x00 );
+									? vLight->shadowActiveSides
+									: ( ( vLight->globalShadows != NULL || vLight->localShadows != NULL ) ? 0x3F : 0x00 );
 			vLight->shadowAllocatedSides = R_ShadowComputeAllocatedSides( vLight, s2Planes, s2FaceTan, s2Pad, activeMask );
 		}
+		else if( s2CachedEligible )
+		{
+			// Cached omni faces hold static casters even when shadowActiveSides == 0: frustum-cull only.
+			vLight->shadowAllocatedSides = R_ShadowComputeAllocatedSides( vLight, s2Planes, s2FaceTan, s2Pad, 0x3F );
+		}
 
+		const int lodSize = shadowMapResolutions[ vLight->shadowLOD ];
 		const idMaterial* lightShader = vLight->lightShader;
 
 		for( ; side < sideStop ; side++ )
 		{
-			if( s2Eligible && ( vLight->shadowAllocatedSides & ( 1u << side ) ) == 0 )
+			const int slice = Max( 0, side );
+			if( ( s2UncachedEligible || s2CachedEligible ) && ( vLight->shadowAllocatedSides & ( 1u << slice ) ) == 0 )
 			{
 				continue;
 			}
 
-			idVec2i size( shadowMapResolutions[ vLight->shadowLOD ], shadowMapResolutions[ vLight->shadowLOD ] );
+			if( directSampleEnabled && snapshot && vLight->shadowOp != 0 && !vLight->parallel )
+			{
+				const int bit = 1 << slice;
+				if( ( vLight->shadowActiveSides & bit ) == 0 )
+				{
+					const shadowCacheOp_t& cacheOp = viewDef->shadowOps[ vLight->shadowOp - 1 + slice ];
+					if( cacheOp.target < 0 && cacheOp.size == lodSize && cacheOp.serial != 0
+							&& shadowCacheBuilt[ R_ShadowCacheSlot( cacheOp ) ] == cacheOp.serial )
+					{
+						vLight->SetSideDirectCache( slice, cacheOp.x, cacheOp.y );
+						continue;
+					}
+				}
+			}
+
+			idVec2i size( lodSize, lodSize );
 			inputSizes.Append( size );
 
 			//if( size.x >= 1024 )
@@ -4994,8 +5079,9 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		}
 	}
 
-	if( inputSizes.Num() == 0 && r_shadowCacheInstancedCopy.GetBool() )
+	if( inputSizes.Num() == 0 && ( r_shadowCacheInstancedCopy.GetBool() || directSampleEnabled ) )
 	{
+		bool viewAnyDirectCache = false;
 		for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 		{
 			if( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() )
@@ -5015,8 +5101,73 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 				{
 					vLight->imageAtlasOffset[s].Set( -1, -1 );
 				}
+				continue;
+			}
+
+			int side, sideStop;
+			if( vLight->parallel )
+			{
+				side = 0;
+				sideStop = numCascades;
+			}
+			else if( vLight->pointLight )
+			{
+				if( singleSide != -1 )
+				{
+					side = singleSide;
+					sideStop = side + 1;
+				}
+				else
+				{
+					side = 0;
+					sideStop = 6;
+				}
+			}
+			else
+			{
+				side = -1;
+				sideStop = 0;
+			}
+
+			bool anyDirectCache = false;
+			for( int s = side; s < sideStop; s++ )
+			{
+				const int slice = Max( 0, s );
+				if( vLight->IsSideDirectCache( slice ) )
+				{
+					anyDirectCache = true;
+					idRenderMatrix lightProjectionRenderMatrix;
+					idRenderMatrix lightViewRenderMatrix;
+					SetupShadowMapMatrices( vLight, s, lightProjectionRenderMatrix, lightViewRenderMatrix );
+				}
+			}
+			if( anyDirectCache )
+			{
+				viewAnyDirectCache = true;
+				const int lodSize = shadowMapResolutions[ vLight->shadowLOD ];
+				vLight->imageSize.x = lodSize;
+				vLight->imageSize.y = lodSize;
+				if( R_ViewLightLightsOnlyFog( vLight ) )
+				{
+					pc.c_shadowAtlasFogOnlyLights++;
+				}
+			}
+			else
+			{
+				vLight->imageSize.x = vLight->imageSize.y = -1;
 			}
 		}
+		if( viewAnyDirectCache && globalFramebuffers.shadowAtlasFBO != NULL && globalFramebuffers.shadowAtlasFBO->GetApiObject() != NULL )
+		{
+			const nvrhi::FramebufferAttachment& attDepth = globalFramebuffers.shadowAtlasFBO->GetApiObject()->getDesc().depthAttachment;
+			if( attDepth.texture != NULL && attDepth.texture != shadowAtlasClearedTex )
+			{
+				commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
+				ResetGraphicsStateCache();
+				shadowAtlasClearedTex = attDepth.texture;
+			}
+		}
+		TransitionShadowCacheAtlasForSampling();
 		if( snapshot && viewDef->numShadowOps > 0 )
 		{
 			renderProgManager.Unbind();
@@ -5156,17 +5307,51 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			{
 				continue;
 			}
-			const int numSides = vLight->parallel ? numCascades : ( ( vLight->pointLight && singleSide == -1 ) ? R_CountActiveBits6( vLight->shadowAllocatedSides ) : 1 );
-			if( vLight->shadowOp == 0 )
+
+			int side, sideStop;
+			if( vLight->parallel )
 			{
-				tileIndex += numSides;		// drawn without the cache
-				continue;
+				side = 0;
+				sideStop = numCascades;
 			}
-			// a cached light is the primary sun, a point light with six faces or a spot light: its tiles
-			// are in side order, and so are its ops
-			for( int slice = 0; slice < numSides; slice++, tileIndex++ )
+			else if( vLight->pointLight )
 			{
-				if( outputPositions[tileIndex].x == -1 || outputPositions[tileIndex].y == -1 )
+				if( singleSide != -1 )
+				{
+					side = singleSide;
+					sideStop = side + 1;
+				}
+				else
+				{
+					side = 0;
+					sideStop = 6;
+				}
+			}
+			else
+			{
+				side = -1;
+				sideStop = 0;
+			}
+
+			// Walk sides in the exact same order as Loop 1 so tileIndex tracks inputSizes while slice indexes shadowOps.
+			for( ; side < sideStop; side++ )
+			{
+				const int slice = Max( 0, side );
+				if( !vLight->parallel && vLight->pointLight && singleSide == -1 && ( vLight->shadowAllocatedSides & ( 1u << slice ) ) == 0 )
+				{
+					continue;
+				}
+				if( vLight->IsSideDirectCache( slice ) )
+				{
+					continue;
+				}
+
+				const int curTile = tileIndex++;
+				if( vLight->shadowOp == 0 )
+				{
+					continue;		// drawn without the cache
+				}
+				if( outputPositions[curTile].x == -1 || outputPositions[curTile].y == -1 )
 				{
 					continue;		// didn't fit into the atlas: the light loop counts it
 				}
@@ -5188,7 +5373,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 					continue;
 				}
 
-				if( cacheOp.size != outputSizes[tileIndex] )
+				if( cacheOp.size != outputSizes[curTile] )
 				{
 					// a cached map is shown only at the tile's own size ( copied reduced it keeps the polygon
 					// offset of its own texels and shows acne ). The frontend asks for nothing else; should it
@@ -5201,12 +5386,12 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 				shadowCacheCopyConstants_t constants;
 				memset( &constants, 0, sizeof( constants ) );
-				constants.tileOrigin[0] = outputPositions[tileIndex].x;
-				constants.tileOrigin[1] = outputPositions[tileIndex].y;
+				constants.tileOrigin[0] = outputPositions[curTile].x;
+				constants.tileOrigin[1] = outputPositions[curTile].y;
 				constants.sourceOrigin[0] = cacheOp.x;
 				constants.sourceOrigin[1] = cacheOp.y;
 				constants.res = cacheOp.size;
-				constants.tileRes = outputSizes[tileIndex];
+				constants.tileRes = outputSizes[curTile];
 				// S4: a cascade's map is in toroidal storage and the draw unwraps it; every other unit's wrap is ( 0, 0 )
 				constants.wrap[0] = cacheOp.wrap[0];
 				constants.wrap[1] = cacheOp.wrap[1];
@@ -5216,9 +5401,10 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 				copySrcTex[slot] = tex;
 				groupCount[slot]++;
 				totalCopies++;
-				tileCopied[tileIndex] = 1;
+				tileCopied[curTile] = 1;
 			}
 		}
+		assert( tileIndex == inputSizes.Num() );
 
 		if( totalCopies > 0 )
 		{
@@ -5296,6 +5482,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	{
 		commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
 		ResetGraphicsStateCache();
+		shadowAtlasClearedTex = attDepth.texture;
 	}
 
 	// ---- TRACK S ( S3b ): every copy of this view before any light is drawn, so that the copies follow one
@@ -5439,8 +5626,9 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			continue;
 		}
 
-		vLight->imageSize.x = outputSizes[ shadowIndex ];
-		vLight->imageSize.y = outputSizes[ shadowIndex ];
+		const int lodSize = shadowMapResolutions[ vLight->shadowLOD ];
+		vLight->imageSize.x = lodSize;
+		vLight->imageSize.y = lodSize;
 
 		bool imageFitsIntoAtlas = true;
 
@@ -5452,7 +5640,15 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 				vLight->imageAtlasOffset[ slice ].Set( -1, -1 );
 				continue;
 			}
+			if( vLight->IsSideDirectCache( slice ) )
+			{
+				idRenderMatrix lightProjectionRenderMatrix;
+				idRenderMatrix lightViewRenderMatrix;
+				SetupShadowMapMatrices( vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
+				continue;
+			}
 
+			assert( outputSizes[ shadowIndex ] == lodSize );
 			vLight->imageAtlasOffset[ slice ].x = outputPositions[ shadowIndex ].x;
 			vLight->imageAtlasOffset[ slice ].y = outputPositions[ shadowIndex ].y;
 
@@ -5529,6 +5725,8 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		renderLog.CloseBlock();
 	}
 
+	assert( shadowIndex == inputSizes.Num() );
+
 	pc.c_shadowAtlasFailed += failedNum;
 	if( failedNum > shadowAtlasFailedHighWater )
 	{
@@ -5559,6 +5757,8 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock();
+
+	TransitionShadowCacheAtlasForSampling();
 }
 
 /*

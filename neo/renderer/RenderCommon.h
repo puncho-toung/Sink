@@ -472,6 +472,25 @@ struct viewLight_t
 	{
 		return ( imageSize.x != -1 ) && ( imageSize.y != -1 );
 	}
+	static const int		SHADOW_ATLAS_DIRECT_CACHE_FLAG = ( 1 << 30 );
+	bool					IsSidePlaced( int s ) const
+	{
+		return ( imageAtlasOffset[s].x != -1 ) && ( imageAtlasOffset[s].y != -1 );
+	}
+	bool					IsSideDirectCache( int s ) const
+	{
+		return ( imageAtlasOffset[s].x >= SHADOW_ATLAS_DIRECT_CACHE_FLAG ) && ( imageAtlasOffset[s].y >= 0 );
+	}
+	idVec2i					SideAtlasOrigin( int s ) const
+	{
+		return idVec2i( IsSideDirectCache( s ) ? ( imageAtlasOffset[s].x - SHADOW_ATLAS_DIRECT_CACHE_FLAG ) : imageAtlasOffset[s].x,
+						imageAtlasOffset[s].y );
+	}
+	void					SetSideDirectCache( int s, int cacheX, int cacheY )
+	{
+		imageAtlasOffset[s].x = cacheX + SHADOW_ATLAS_DIRECT_CACHE_FLAG;
+		imageAtlasOffset[s].y = cacheY;
+	}
 
 	//puncho - reconcile: emitter in place of the math light; retain every X0/track S field.
 	// ---- X0: viewLight_t fields (renderer upgrade seams) ----

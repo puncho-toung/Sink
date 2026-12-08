@@ -72,6 +72,16 @@ float3 LL_EmitterPatternStep( recordLight_t L, float3 d )
 	return float3( dot( d, L.lightProject[0].xyz ), dot( d, L.lightProject[1].xyz ), dot( d, L.lightProject[3].xyz ) );
 }
 
+bool LL_ShadowRowUsesCache( shadowRow_t R )
+{
+	return R.atlasRect.x >= 1.5;
+}
+
+float2 LL_ShadowRowOrigin( shadowRow_t R )
+{
+	return float2( R.atlasRect.x >= 1.5 ? ( R.atlasRect.x - 2.0 ) : R.atlasRect.x, R.atlasRect.y );
+}
+
 // A shadow row's lookup of the point P ( the relative frame, w = 1 ), as the legacy pass forms it
 // ( interactionSM.ps.hlsl ): the atlas coordinate in xy, the receiver's depth times biasScale in z. The row must have a
 // place in the atlas ( atlasRect.z >= 0 )
@@ -83,7 +93,7 @@ float3 LL_ShadowRowCoord( shadowRow_t R, float4 P, float biasScale )
 	shadowTexcoord.z = dot( P, R.worldToShadow[2] );
 	shadowTexcoord.w = dot( P, R.worldToShadow[3] );
 	shadowTexcoord.xyz /= shadowTexcoord.w;
-	return float3( shadowTexcoord.xy * R.atlasRect.z + R.atlasRect.xy, shadowTexcoord.z * biasScale );
+	return float3( shadowTexcoord.xy * R.atlasRect.z + LL_ShadowRowOrigin( R ), shadowTexcoord.z * biasScale );
 }
 
 #endif // LIGHTRECORD_CORE_INC_HLSL
