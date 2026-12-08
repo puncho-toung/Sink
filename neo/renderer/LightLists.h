@@ -430,6 +430,7 @@ struct lightListView_t
 	int						showMode;			// r_showLightLists, read once per view: rpZBinScale.w
 	bool					lists;				// surfaces may be listed in this view; false: records and bins only
 	bool					allMaterials;		// r_forwardMaterials, read once per view: every material the forward pass can draw is listed, with or without the keyword
+	bool					expandMaterials;	// r_forwardExpandMaterials ( F11 Phase 1 ), read once per view: admit static single-interaction materials with dynamic ambient stages
 	bool					twin;				// r_showLightDiff, read once per view: a listed pair keeps its lit surface, marked LLH_TWIN ( D49 )
 	bool					diff;				// r_showLightDiff 2: the backend draws the lit passes twice and shows their difference ( D49, D79 )
 	bool					log;				// r_lightListLog, for the backend's own line

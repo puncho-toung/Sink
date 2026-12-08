@@ -853,6 +853,7 @@ idCVar r_lightListLog( "r_lightListLog", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_N
 idCVar r_lightListStrict( "r_lightListStrict", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a full table of the light lists ( record cap, pool ) or an unknown forward tag is a FatalError instead of a warning ( developer machines )" );
 idCVar r_lightListCapture( "r_lightListCapture", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "copy the next listing view's builder input for lightListBench and lightListDump, then clear" );
 idCVar r_forwardMaterials( "r_forwardMaterials", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "1 = every material the forward pass can draw ( one bump, one diffuse and at most one specular stage, no texture matrix, no vertex colour ) lists its lights, with or without the forward keyword" );
+idCVar r_forwardExpandMaterials( "r_forwardExpandMaterials", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "admit static single-interaction materials with dynamic ambient stages to forward light lists ( F11 Phase 1 )" );
 idCVar r_showLightDiff( "r_showLightDiff", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = twin mode: a listed pair also keeps its lit surface, so the legacy pass lights it and the forward pass adds no light ( the legacy image, with the lists built beside it ); 2 = the difference view: the lit passes are drawn twice, forward and legacy, the screen shows their difference times r_lightDiffScale and the HUD its mean and maximum; lit translucents are drawn after the fog apply and are in neither picture", 0, 2 );
 
 static bool lightListSaidNoAtlas = false;		// the console says once that the lists need the shadow atlas
@@ -877,7 +878,7 @@ enum lightListWhy_t
 	LLW_COOKIE,				// a texture light whose projection or falloff is not its kind's default ( D39 )
 	LLW_MATRIX,				// a light stage with a texture matrix ( D57 )
 	LLW_AMBIENT,			// an ambient light
-	LLW_SLOW_PATH,			// a material without fast-path images ( stages, a texture matrix, vertex colour )
+	LLW_SLOW_PATH,			// a material ineligible for forward listing ( fast-path images, or CanForwardList() when r_forwardExpandMaterials is on )
 	LLW_DECAL,				// a lit decal: translucent below SS_FAR, lit before the fog apply ( D83 )
 	LLW_PARALLEL,			// a parallel light that is not the primary sun, or an emitter sun ( D42, row 32 )
 	LLW_KINDS,				// r_forwardLightKinds leaves the light's kind out
@@ -1394,6 +1395,7 @@ void R_NumberRecordLights()
 	llv->lists = wantLists;
 	llv->showMode = r_showLightLists.GetInteger();
 	llv->allMaterials = r_forwardMaterials.GetBool();							// read here, once: the model jobs read the view, not the cvars
+	llv->expandMaterials = r_forwardExpandMaterials.GetBool();
 	llv->twin = r_showLightDiff.GetInteger() != 0;
 	llv->diff = r_showLightDiff.GetInteger() == 2;
 	llv->log = r_lightListLog.GetBool();
@@ -1504,6 +1506,11 @@ void R_NumberRecordLights()
 	R_LightListCapture( llv );
 }
 
+static ID_INLINE bool R_LightListMaterialEligible( const lightListView_t* llv, const idMaterial* shader )
+{
+	return llv->expandMaterials ? shader->CanForwardList() : ( shader->GetFastPathBumpImage() != NULL );
+}
+
 /*
 ====================
 R_LightListTakePair
@@ -1516,8 +1523,9 @@ not linked to the view ( a deform made other surfaces ). maxLights bounds the ru
 count of lights to visit ( review O2-11 ). The job reads the view's tables, final since the first hook, and writes only its own surface.
 
 The forward pass draws a surface once, with one bump, one diffuse and one specular image and no texture matrix or
-vertex colour: the materials the engine keeps fast-path images for ( idMaterial::SetFastPathImages; the property,
-not the cvar r_skipInteractionFastPath ). Every other material keeps the legacy pass, whatever its keyword says.
+vertex colour: either fast-path materials ( idMaterial::SetFastPathImages; the property, not the cvar
+r_skipInteractionFastPath ), or ( when r_forwardExpandMaterials is on, F11 Phase 1 ) any material passing
+idMaterial::CanForwardList(). Every other material keeps the legacy pass, whatever its keyword says.
 F4: a translucent surface too when its sort is SS_FAR or above: ForwardPass( translucent ) draws it after the fog
 apply ( D50, D83 ). A lit decal ( translucent below SS_FAR ) keeps the legacy pass, which lights it before the apply,
 under the blended decals that may lie over it ( the owner's decision of 2026-11-12, D83 as amended ).
@@ -1536,7 +1544,7 @@ int R_LightListTakePair( const viewDef_t* viewDef, const viewLight_t* vLight, co
 	{
 		return LL_PAIR_LEGACY;													// no record, a fog-only record, or a sun that is not listed
 	}
-	if( !( llv->allMaterials || shader->TestMaterialFlag( MF_FORWARD ) ) || shader->GetFastPathBumpImage() == NULL )
+	if( !( llv->allMaterials || shader->TestMaterialFlag( MF_FORWARD ) ) || !R_LightListMaterialEligible( llv, shader ) )
 	{
 		return LL_PAIR_LEGACY;													// the forward pass does not draw it
 	}
@@ -1759,7 +1767,7 @@ static void R_LightListCensus( const viewDef_t* viewDef, const lightListView_t* 
 					// the material's and the surface's side, R_LightListTakePair's tests: the slow path, the decal ( a
 					// ruling ), then the keyword ( a switch ), as on the light's side
 					const idMaterial* shader = walk->material;
-					if( shader->GetFastPathBumpImage() == NULL )
+					if( !R_LightListMaterialEligible( llv, shader ) )
 					{
 						why = LLW_SLOW_PATH;
 					}
