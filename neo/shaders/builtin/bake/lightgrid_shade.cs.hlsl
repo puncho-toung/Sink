@@ -342,7 +342,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
 #endif
 				s.rr = llRoughness * llRoughness;
-				s.rrrr = s.rr * s.rr;
+				const float llRrrr = s.rr * s.rr;
 				// ---- TRACK J ( WP-J9 at the GTAO merge ): the microshadow's cone, forward.ps.hlsl's fill ( a capture's
 				// interaction.ps / interactionSM.ps form the same cone from the same texel and roughness ) ----
 #if USE_PBR
@@ -350,11 +350,11 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				[branch]
 				if( LL_BakeMicroShadowStrength() > 0.0 )
 				{
-					s.microCone = LK_MicroShadowCone( specMapSRGB.b, s.rrrr );
+					s.microCone = LK_MicroShadowCone( specMapSRGB.b, llRrrr );
 				}
 #endif
 				// ---- END TRACK J ----
-				s.energy = 1.0 + s.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0 );
+				s.energyFactor = 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0;
 				s.diffuseStage = I.diffuseColor.rgb;
 				s.specularStage = I.specularColor.rgb;
 				s.vertexColor = vcol.rgb * I.vertexColor.x + I.vertexColor.y;

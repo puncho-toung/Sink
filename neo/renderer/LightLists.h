@@ -59,7 +59,9 @@ enum
 	RLF_FOG_NOCASTER		= BIT( 12 ),	// V3: a light that casts shadows has no caster in the view and a shadow LOD: the froxel inject takes it unshadowed, times its fade ( row 50 )
 	RLF_FOG_CASTERMOVED		= BIT( 13 ),	// V3: an entity among the light's casters changed this frame: the froxel fog's history is clipped where it shadows ( the fog's caster boxes )
 	// bit 14 is WP-J11's, bits 15 to 25 WP-J16's
-	RLF_FOG_NOGLOW			= BIT( 26 )		// WP-J21: the light's spawnarg "emit_glow" 0 ( renderLight_t::noGlow ): its fog gives the bloom no glow
+	RLF_FOG_NOGLOW			= BIT( 26 ),	// WP-J21: the light's spawnarg "emit_glow" 0 ( renderLight_t::noGlow ): its fog gives the bloom no glow
+	// bit 27 is L1's RLF_LIGHTFROXEL
+	RLF_SHADOW_BODY			= BIT( 28 )		// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
 };
 
 const int MAX_RECORD_LIGHTS = 1024;
@@ -263,7 +265,8 @@ struct lightListTables_t
 	lightListParms_t	parms;
 	int					tilesX;
 	int					tilesY;
-	int					wordsPerTile;	// ( numRecords + 31 ) / 32: bit i is record i; also the words of a surface's mask
+	int					wordsPerTile;	// ( numRecords + 31 ) / 32: bit i is record i in t_LightTileBits
+	int					wordsPerSurf;	// Wave 3 ( F10 ): ( firstFogOnly + 31 ) / 32 ( >= 1 ): words of a surface's mask in t_LightPool
 	float				binScale;		// bins per unit of view distance
 	int					numRecords;		// record 0 included
 	int					firstWide;		// records [ 1, firstWide ) are narrow clustered, [ firstWide, firstFogOnly ) wide
