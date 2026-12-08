@@ -131,7 +131,7 @@ bool LL_RecordShadowBody( int shadowRow )
 // along the view axis, which picks the sun's cascade; vogelInvSqrtSamples, vogelSinPhi and vogelCosPhi are the filter's
 // set-up at the pixel ( LL_SURFACE ). A function of its own so that a pass without a surface can take a light's shadow
 // alone ( not the froxel inject, which cannot include this file )
-float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float stepScale )
+float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir )
 {
 	// the shadow rows: one for a projected light, six for a point light, one per cascade for the sun. A row without a
 	// place leaves the light unshadowed there; a light none of whose maps has a place is on the plain body, as the
@@ -172,15 +172,17 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 			const float receiver = shadowCoord.z;
 			const float2 shadowTexcoordAtlas = shadowCoord.xy;
 			// ---- MS ( S-a F2 ) ----
-			const uint sampleCount = min( uint( pc.rpShadowFilter.x ), 64u );
+			const bool useRecordSamples = ( spotDir.x > 0.0 );
+			const uint sampleCount = useRecordSamples ? min( uint( spotDir.x ), 64u ) : min( uint( pc.rpShadowFilter.x ), 64u );
+			const float invSqrtSamples = useRecordSamples ? spotDir.y : vogelInvSqrtSamples;
 			const float stepSize = 1.0 / max( float( sampleCount ), 1.0 );
 			// TRACK J ( WP-J10 ): the light's step share ( the record's spotDir.w, 1 = today, 0.4 to 1 ): the taps never spread
 			// wider than today's; a softness above 1 is a smaller map, picked on the CPU
-			const float filterStep = pc.rpShadowFilter.y * stepScale;
+			const float filterStep = pc.rpShadowFilter.y * spotDir.w;
 			shadow = 0.0;
 			for( uint si = 0u; si < sampleCount; ++si )
 			{
-				const float2 jitter = VogelDiskOffset( si, vogelInvSqrtSamples, vogelSinPhi, vogelCosPhi );
+				const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
 				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * filterStep, receiver );
 			}
 			shadow *= stepSize;
@@ -349,7 +351,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 // ---- TRACK J ( WP-J33 ): the shadow by a shadow ray ----
 #ifndef LL_BAKE_RAYTRACE
 // ---- END TRACK J ----
-	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir.w ) : 1.0;
+	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir ) : 1.0;
 // ---- TRACK J ( WP-J33 ) ----
 #else
 	// WP-J33 review stage 2 ( half B, 2 ): a bake pays for a shadow ray, not for taps: the light's two images first, the same

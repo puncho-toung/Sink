@@ -2439,7 +2439,15 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 		// default high quality
 		float jitterSampleScale = 1.0f;
-		float shadowMapSamples = r_shadowMapSamples.GetInteger();
+		float shadowMapSamples = ( float )r_shadowMapSamples.GetInteger();
+		if( ( vLight->lightDef->parms.dynamicShadowFlags & RL_DYNSHADOW_FAST_PCF ) != 0 )
+		{
+			const int dynCap = r_dynamicShadowSamples.GetInteger();
+			if( dynCap > 0 && dynCap < ( int )shadowMapSamples )
+			{
+				shadowMapSamples = ( float )dynCap;
+			}
+		}
 
 		float jitterTexOffset[4];
 		jitterTexOffset[0] = 1.0f / globalImages->blueNoiseImage256->GetUploadWidth();

@@ -2269,6 +2269,7 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 	renderLight.bounceId = 0;				// WP-J29: the same ( its identity, derived again with the key )
 	renderLight.bouncePad = 0;
 	memset( renderLight.glowPad, 0, sizeof( renderLight.glowPad ) );
+	renderLight.dynamicShadowFlags = RL_DYNSHADOW_NONE;
 	ReadMat3( renderLight.axis );
 	ReadVec3( renderLight.origin );
 

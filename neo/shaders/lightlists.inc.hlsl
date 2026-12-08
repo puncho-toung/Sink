@@ -10,7 +10,7 @@ struct recordLight_t			// 192 bytes, the relative frame ( everything minus the v
 {
 	float4	originInvRadiusSq;	// xyz = the shading origin, w = 1 / r^2 of the binning sphere
 	float4	color;				// rgb = the light stage's colour x r_lightScale x cullFade, w = the lamp ( WP-J10: R, or sin of a sun's angular radius on RLF_PARALLEL; 0 = a point; a fog light's record holds its fog distance here )
-	float4	spotDir;			// xyz unread; w = the shadow filter's step share ( WP-J10: 1 = today, 0.4 to 1 )
+	float4	spotDir;			// x = per-record PCF sample count override ( 0 = use rpShadowFilter.x ), y = 1 / sqrt( x ) when x > 0, z = 0; w = the shadow filter's step share ( WP-J10: 1 = today, 0.4 to 1 )
 	int		shadowRow;			// the first of the light's shadow rows; -1 = none
 	uint	channelMask;
 	uint	flags;				// RLF_*

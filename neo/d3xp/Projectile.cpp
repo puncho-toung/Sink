@@ -92,6 +92,7 @@ idProjectile::idProjectile() :
 {
 	owner				= NULL;
 	lightDefHandle		= -1;
+	shadowBudgetGranted	= false;
 	thrust				= 0.0f;
 	thrust_end			= 0;
 	smokeFly			= NULL;
@@ -178,8 +179,10 @@ static void Projectile_EnforceMinEmitterRadius( renderLight_t& rl )
 {
 	if( !g_dynamicEmitterLights.GetBool() || !rl.emitter.enabled )
 	{
+		rl.dynamicShadowFlags = RL_DYNSHADOW_NONE;
 		return;
 	}
+	rl.dynamicShadowFlags = RL_DYNSHADOW_LOD256 | RL_DYNSHADOW_FAST_PCF;
 	const float maxAxis = Max( rl.lightRadius[0], Max( rl.lightRadius[1], rl.lightRadius[2] ) );
 	if( !( maxAxis > 0.0f ) )
 	{
@@ -293,6 +296,7 @@ void idProjectile::Restore( idRestoreGame* savefile )
 	}
 
 	const bool hasLightRadius = ( renderLight.lightRadius[0] > 0.0f || renderLight.lightRadius[1] > 0.0f || renderLight.lightRadius[2] > 0.0f );
+	shadowBudgetGranted = false;
 	if( !g_dynamicEmitterLights.GetBool() && renderLight.shader == NULL )
 	{
 		lightDefHandle = -1;
@@ -307,6 +311,10 @@ void idProjectile::Restore( idRestoreGame* savefile )
 	{
 		if( hasLightRadius )
 		{
+			if( renderLight.emitter.enabled )
+			{
+				renderLight.noShadows = false;
+			}
 			Game_ConfigureDynamicOmniEmitter( renderLight );
 			Projectile_EnforceMinEmitterRadius( renderLight );
 		}
@@ -457,6 +465,7 @@ void idProjectile::FreeLightDef()
 		gameRenderWorld->FreeLightDef( lightDefHandle );
 		lightDefHandle = -1;
 	}
+	shadowBudgetGranted = false;
 }
 
 /*
@@ -1380,6 +1389,7 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 		renderLight.shaderParms[SHADERPARM_BLUE] = lightColor.z;
 		renderLight.shaderParms[SHADERPARM_ALPHA] = 1.0f;
 		renderLight.shaderParms[SHADERPARM_TIMEOFFSET] = -MS2SEC( gameLocal.time );
+		renderLight.noShadows = false;
 		Game_ConfigureDynamicOmniEmitter( renderLight );
 		Projectile_EnforceMinEmitterRadius( renderLight );
 
@@ -3651,4 +3661,113 @@ void idHomingProjectile::SetSeekPos( idVec3 pos )
 void idHomingProjectile::Event_SetEnemy( idEntity* ent )
 {
 	SetEnemy( ent );
+}
+
+/*
+================
+idProjectile::UpdateShadowBudget
+
+Caps simultaneous shadow-casting dynamic projectile emitters to the top g_projectileMaxShadows
+closest/brightest lights in the view; remaining active projectiles stay unshadowed.
+================
+*/
+void idProjectile::UpdateShadowBudget( const renderView_t* view )
+{
+	if( !g_dynamicEmitterLights.GetBool() || view == NULL || gameRenderWorld == NULL )
+	{
+		return;
+	}
+
+	struct projShadowCandidate_t
+	{
+		idProjectile*	proj;
+		float			score;
+		int				entityNumber;
+	};
+
+	idList<projShadowCandidate_t> candidates;
+	for( idEntity* ent = gameLocal.activeEntities.Next(); ent != NULL; ent = ent->activeNode.Next() )
+	{
+		if( !ent->IsType( idProjectile::Type ) )
+		{
+			continue;
+		}
+		idProjectile* proj = static_cast<idProjectile*>( ent );
+		renderLight_t& rl = proj->renderLight;
+		if( proj->lightDefHandle == -1 || !rl.emitter.enabled )
+		{
+			continue;
+		}
+		if( rl.shader != NULL && rl.shader->Spectrum() )
+		{
+			continue;
+		}
+		if( ( rl.suppressLightInViewID && rl.suppressLightInViewID == view->viewID ) ||
+			( rl.allowLightInViewID && rl.allowLightInViewID != view->viewID ) )
+		{
+			continue;
+		}
+		const float range = Max( rl.lightRadius.x, Max( rl.lightRadius.y, rl.lightRadius.z ) );
+		if( !( range > 0.0f ) )
+		{
+			continue;
+		}
+
+		const float r = Max( rl.shaderParms[SHADERPARM_RED], 0.0f );
+		const float g = Max( rl.shaderParms[SHADERPARM_GREEN], 0.0f );
+		const float b = Max( rl.shaderParms[SHADERPARM_BLUE], 0.0f );
+		const float maxCol = Max( r, Max( g, b ) );
+		float score = 0.0f;
+		if( maxCol > 1e-4f )
+		{
+			const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+			const float brightness = Max( luma, 0.5f * maxCol );
+			const idVec3 toProj = rl.origin - view->vieworg;
+			const float dist = toProj.Length();
+			score = brightness * range / Max( dist, 48.0f );
+			if( ( toProj * view->viewaxis[0] ) < -range )
+			{
+				score *= 0.25f;
+			}
+			if( proj->shadowBudgetGranted && !rl.noShadows )
+			{
+				score *= 1.15f;
+			}
+		}
+
+		projShadowCandidate_t cand;
+		cand.proj = proj;
+		cand.score = score;
+		cand.entityNumber = proj->entityNumber;
+		candidates.Append( cand );
+	}
+
+	for( int i = 1; i < candidates.Num(); i++ )
+	{
+		const projShadowCandidate_t key = candidates[i];
+		int j = i - 1;
+		while( j >= 0 && ( candidates[j].score < key.score ||
+			( candidates[j].score == key.score && candidates[j].entityNumber > key.entityNumber ) ) )
+		{
+			candidates[j + 1] = candidates[j];
+			j--;
+		}
+		candidates[j + 1] = key;
+	}
+
+	const int maxShadows = idMath::ClampInt( 0, 32, g_projectileMaxShadows.GetInteger() );
+	for( int i = 0; i < candidates.Num(); i++ )
+	{
+		const bool wantShadow = ( i < maxShadows && candidates[i].score > 0.0f );
+		const bool wantNoShadows = !wantShadow;
+		const bool wantForceShadows = wantShadow;
+		candidates[i].proj->shadowBudgetGranted = wantShadow;
+		renderLight_t& rl = candidates[i].proj->renderLight;
+		if( rl.noShadows != wantNoShadows || rl.forceShadows != wantForceShadows )
+		{
+			rl.noShadows = wantNoShadows;
+			rl.forceShadows = wantForceShadows;
+			gameRenderWorld->UpdateLightDef( candidates[i].proj->lightDefHandle, &rl );
+		}
+	}
 }

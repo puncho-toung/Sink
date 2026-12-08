@@ -916,6 +916,17 @@ static void R_AddSingleLight( viewLight_t* vLight )
 				float stepScale = 1.0f;
 				lod = R_LightSoftnessLevel( softness, picked, smallest, stepScale );
 				vLight->SetShadowStepScale( stepScale );
+				if( ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_LOD256 ) != 0 )
+				{
+					const int maxSize = r_dynamicShadowMaxSize.GetInteger();
+					if( maxSize > 0 )
+					{
+						while( lod < MAX_SHADOWMAP_RESOLUTIONS - 1 && shadowMapResolutions[ lod ] > maxSize )
+						{
+							lod++;
+						}
+					}
+				}
 				int halvings = 0;
 				while( ( shadowMapResolutions[ picked ] >> halvings ) > shadowMapResolutions[ lod ] )
 				{

@@ -954,8 +954,21 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 		stageNum = 0;															// no live stage: a black record
 	}
 	// no cone term: the projection planes shape a projected light, so scale 0 and bias 1 on every record
-	// TRACK J ( WP-J10 ): w = the shadow filter's step as a share of today's ( 1 = today ), read by the forward loop's taps
-	rec.spotDir.Set( 0.0f, 0.0f, 0.0f, vLight->ShadowStepScale() );
+	// TRACK J ( WP-J10 ): w = the shadow filter's step as a share of today's ( 1 = today ), read by the forward loop's taps;
+	// xy = optional dynamic PCF sample count override and 1 / sqrt( samples ) when RL_DYNSHADOW_FAST_PCF is set
+	float dynSamples = 0.0f;
+	float dynInvSqrtSamples = 0.0f;
+	if( ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_FAST_PCF ) != 0 )
+	{
+		const int baseSamples = idMath::ClampInt( 1, 64, r_shadowMapSamples.GetInteger() );
+		const int dynCap = r_dynamicShadowSamples.GetInteger();
+		if( dynCap > 0 && dynCap < baseSamples )
+		{
+			dynSamples = ( float )dynCap;
+			dynInvSqrtSamples = idMath::InvSqrt( dynSamples );
+		}
+	}
+	rec.spotDir.Set( dynSamples, dynInvSqrtSamples, 0.0f, vLight->ShadowStepScale() );
 	rec.shadowRow = -1;
 	const int spectrum = shader->Spectrum();
 	rec.channelMask = ( spectrum > 0 ) ? ( 1u << Min( spectrum + 1, 31 ) ) : 1u;

@@ -74,6 +74,7 @@ idCVar g_projectileLights(			"g_projectileLights",		"1",			CVAR_GAME | CVAR_ARCH
 idCVar g_dynamicEmitterLights(		"g_dynamicEmitterLights",	"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "use dynamic shadow-casting emitter lights for flashlight, muzzle flashes, projectiles, and FX" );
 idCVar g_flashlightOpticalPattern(	"g_flashlightOpticalPattern", "1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "enable procedural optical lens rings and reflector pattern on the flashlight emitter" );
 idCVar g_projectileMinLightRadius(	"g_projectileMinLightRadius", "128",		CVAR_GAME | CVAR_ARCHIVE | CVAR_FLOAT, "minimum emission radius (world units) for light-emitting projectiles", 0.0f, 512.0f );
+idCVar g_projectileMaxShadows(		"g_projectileMaxShadows",	"3",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum simultaneous dynamic projectile emitters that cast shadow maps (closest/brightest win; remainder stay unshadowed)", 0, 32 );
 idCVar g_dynamicBounceVpls(			"g_dynamicBounceVpls",		"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "enable dynamic bounced-light VPL emitters from flashlight, projectiles, and explosions" );
 idCVar g_bounceVplMax(				"g_bounceVplMax",			"6",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum simultaneous dynamic bounce VPL emitters", 0, 16 );
 idCVar g_bounceVplMaxShadows(		"g_bounceVplMaxShadows",	"2",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum dynamic bounce VPL emitters that cast shadow maps", 0, 16 );
