@@ -1904,6 +1904,8 @@ ID_INLINE bool R_ShadowFilterRotates( const viewDef_t* viewDef )
 // ---- END TRACK J ----
 extern idCVar r_bakeClearEmptyFaceDepth;		//puncho - concurrency D14
 extern idCVar r_shadowMapSamples;
+extern idCVar r_dynamicShadowMaxSize;
+extern idCVar r_dynamicShadowSamples;
 // ---- MS ( S-b1 EXT ) ----
 extern idCVar r_shadingExtForce;
 // ---- END MS ----

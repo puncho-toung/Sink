@@ -291,6 +291,13 @@ typedef struct renderEntity_s
 } renderEntity_t;
 
 
+enum renderLightDynamicShadowFlags_t
+{
+	RL_DYNSHADOW_NONE		= 0,
+	RL_DYNSHADOW_LOD256		= BIT( 0 ),	// cap shadow map resolution to r_dynamicShadowMaxSize (default 256)
+	RL_DYNSHADOW_FAST_PCF	= BIT( 1 )	// use r_dynamicShadowSamples Vogel PCF taps (default 8)
+};
+
 typedef struct renderLight_s
 {
 	idMat3					axis;				// rotation vectors, must be unit length
@@ -319,7 +326,8 @@ typedef struct renderLight_s
 	byte					volumetricMode;		// spawnarg "volumetric": 0 = default ( the froxel fog takes the light where its shadow is known ), 1 = also where it has no shadow map, 2 = never
 	// ---- WP-J21: the emitter's switch, a full group of its own so the redundant-update memcmp sees no gap ----
 	bool					noGlow;				// spawnarg "emit_glow" 0: the light's fog never glows in the bloom ( RLF_FOG_NOGLOW ) and its visual model writes no glow mask ( renderEntity_t::noGlow ); stored inverted so that a cleared render light glows, the default 1
-	byte					glowPad[3];			// always 0, as a cleared render light has it
+	byte					glowPad[2];			// always 0, as a cleared render light has it
+	byte					dynamicShadowFlags;	// RL_DYNSHADOW_* (0 = static/hero default); not serialized in savegames
 	// ---- END WP-J21 ----
 	float					fogAlbedo;			// spawnarg "fog_albedo" ( V4 ): a fog light's scattering albedo in the froxel fog, 0 to 1: the share of its fog that scatters the lights and the ambient; 0 = it scatters nothing, as the fog pass draws it
 	float					fogEmissionBias;	// spawnarg "fog_emission" ( V7 ) minus 1: how strongly a fog light's froxel fog glows with its colour, 0 to 8, 1 by default ( as the fog pass draws it ); stored less 1 so that a cleared render light keeps the default

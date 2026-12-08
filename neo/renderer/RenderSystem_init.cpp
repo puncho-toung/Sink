@@ -301,6 +301,8 @@ idCVar r_shadowMapRandomizeJitter( "r_shadowMapRandomizeJitter", "1", CVAR_RENDE
 //puncho - concurrency D14: off keeps today's bake output, where a face with nothing to draw keeps the previous face's depth
 idCVar r_bakeClearEmptyFaceDepth( "r_bakeClearEmptyFaceDepth", "1", CVAR_RENDERER | CVAR_BOOL, "1 = an environment-probe face with nothing to draw clears its depth, as a view that draws does" );
 idCVar r_shadowMapSamples( "r_shadowMapSamples", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1, 4, 12 or 16", 1, 64 );
+idCVar r_dynamicShadowMaxSize( "r_dynamicShadowMaxSize", "256", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "maximum shadow map resolution for dynamic projectile and bounce lights (0 = uncapped)", 0, 1024 );
+idCVar r_dynamicShadowSamples( "r_dynamicShadowSamples", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "Vogel PCF shadow samples for dynamic projectile and bounce lights (0 = use r_shadowMapSamples)", 0, 64 );
 idCVar r_shadowMapSplits( "r_shadowMapSplits", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "number of splits for cascaded shadow mapping with parallel lights", 0, 4 );
 idCVar r_shadowMapSplitWeight( "r_shadowMapSplitWeight", "0.9", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 idCVar r_shadowMapSplitFar( "r_shadowMapSplitFar", "10000", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "far distance of the last sun shadow cascade in world units; beyond it surfaces are lit without a shadow lookup", 1000.0f, 1000000.0f );

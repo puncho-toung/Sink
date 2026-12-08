@@ -78,7 +78,7 @@ struct alignas( 16 ) recordLight_t
 {
 	idVec4		originInvRadiusSq;	// xyz = relative shading origin ( globalLightOrigin, already relative, rev 4.2 ), w = 1 / r^2 of the sphere centred there that encloses the light's bounds ( the binning sphere ); RLF_PARALLEL records: w = 0, no sphere ( rev 4.2, see below )
 	idVec4		color;				// rgb = evaluated stage colour x r_lightScale x cullFade, applied ONCE ( linear; D58 as amended, rev 4.2 ), w = the lamp ( WP-J10, vLight->lampRadius: its radius R, or on an RLF_PARALLEL record sin of the sun's angular radius; 0 = a point, today; the forward loop's highlight ). RLF_FOGLIGHT records ( D81 ): rgb = the RAW stage colour, no light scale, w = the fog distance D ( colour alpha, 500 when alpha <= 1 ), as FogPass reads them
-	idVec4		spotDir;			// xyz = 0, unread; w = the shadow filter's step share ( WP-J10, vLight->ShadowStepScale(): 1 = today, 0.4 to 1; the forward loop's taps )
+	idVec4		spotDir;			// x = per-record PCF sample count override ( 0 = use rpShadowFilter.x ), y = 1 / sqrt( x ) when x > 0, z = 0; w = the shadow filter's step share ( WP-J10, vLight->ShadowStepScale(): 1 = today, 0.4 to 1; the forward loop's taps )
 	int			shadowRow;			// first row of this light's shadow rows; -1 = unshadowed
 	uint32		channelMask;		// bit 0 = default; spectrum lights set bit ( 1 + spectrum )
 	uint32		flags;				// RLF_SUN, RLF_POINT, RLF_PARALLEL, RLF_EMITTER, RLF_DEFAULT_TEXTURES ( D39 ), RLF_CLUSTERED ( may be listed, D40 ), RLF_AMBIENT and RLF_FOGLIGHT ( inject only, D26, D40 ), RLF_NOSPECULAR, RLF_MOVED_THIS_FRAME, RLF_FOG_NOSHADOW and RLF_FOG_OFF ( the inject's, V2 ), RLF_FOG_NOCASTER and RLF_FOG_CASTERMOVED ( the inject's, V3 ), RLF_FOG_NOGLOW ( the bloom's, WP-J21 )

@@ -46,6 +46,7 @@ extern idCVar	g_muzzleFlash;
 extern idCVar	g_dynamicEmitterLights;
 extern idCVar	g_flashlightOpticalPattern;
 extern idCVar	g_projectileMinLightRadius;
+extern idCVar	g_projectileMaxShadows;
 extern idCVar	g_dynamicBounceVpls;
 extern idCVar	g_bounceVplMax;
 extern idCVar	g_bounceVplMaxShadows;

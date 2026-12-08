@@ -8720,6 +8720,7 @@ static void Game_ClearDynamicEmitterState( renderLight_t& rl )
 		memset( &rl.emitter, 0, sizeof( rl.emitter ) );
 		rl.forceShadows = false;
 	}
+	rl.dynamicShadowFlags = RL_DYNSHADOW_NONE;
 }
 
 /*
