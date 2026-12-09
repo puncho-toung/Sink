@@ -1984,6 +1984,12 @@ extern idCVar r_ambientMultiBounce;
 // ---- TRACK J ( WP-J35 ) ----
 extern idCVar r_probeReflectionDim;
 // ---- END TRACK J ----
+// ---- WP-R1 / WP-R2 ( Wave 1B ) ----
+extern idCVar r_probeSpecularCullThreshold;
+extern idCVar r_probeRoughMarchCap;
+extern idCVar r_shHemisphereOcclusion;
+extern idCVar r_lightGridConeSteer;
+// ---- END WP-R1 / WP-R2 ----
 // ---- MS ( S1 ) ----
 extern idCVar r_diffuseModel;
 extern idCVar r_diffuseOrenNayarScale;

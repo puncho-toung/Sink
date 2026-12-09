@@ -320,6 +320,44 @@ float DiffuseModelFactor( int model, float value, float NdotL, float NdotV, floa
 	}
 	return 1.0;
 }
+
+// ---- WP-R2 ( Wave 1B ): precomputed Chan diffuse for the multi-light loops ( forward.ps.hlsl and lightrecord.inc.hlsl ).
+// DiffuseModelFactor above stays for the single-light interaction stages; this splits the roughness-only terms ( gamma, t, the
+// retro bump's scale and exponent ) out of the per-light body so a loop forms them once a pixel. Same arithmetic as model 3 ----
+struct ChanDiffusePrecomp
+{
+	float t;
+	float fbScale;
+	float fbExp;
+};
+
+ChanDiffusePrecomp ChanDiffusePrecompute( float r )
+{
+	const float rough = saturate( r );
+	const float alpha = rough * rough;
+	const float a2 = clamp( alpha * alpha, 1e-6, 1.0 );
+	const float gamma = saturate( log2( 2.0 / a2 - 1.0 ) / 18.0 );
+	ChanDiffusePrecomp p;
+	p.t = saturate( 2.2 * gamma - 0.5 );
+	p.fbScale = ( 34.5 * gamma - 59.0 ) * gamma + 24.5;
+	p.fbExp = -max( 73.2 * gamma - 21.2, 8.9 );
+	return p;
+}
+
+float ChanDiffuseFactorPrecomp( float value, float NdotL, float NdotV, float LdotH, float NdotH, float t, float fbScale, float fbExp )
+{
+	const float nl = saturate( NdotL );
+	const float nv = saturate( NdotV );
+	const float lh = saturate( LdotH );
+	const float nh = saturate( NdotH );
+	const float f0 = lh + Pow5( 1.0 - lh );
+	const float f1 = ( 1.0 - 0.75 * Pow5( 1.0 - nl ) ) * ( 1.0 - 0.75 * Pow5( 1.0 - nv ) );
+	const float fd = lerp( f0, f1, t );
+	const float fb = fbScale * lh * exp2( fbExp * sqrt( nh ) );
+	const float g = fd + clamp( value, 0.0, 1.0 ) * fb;
+	return clamp( g, 0.0, 4.0 );
+}
+// ---- END WP-R2 ----
 #endif
 // ---- MS ( T1 ) ----
 // sigma2: the filter's screen-space variance, 1 / ( 2 pi ) = 0.15915494 at strength 1 ( Tokuyoshi's ), times
@@ -826,6 +864,93 @@ float3 EnvironmentBRDFApprox( float roughness, float vdotN, float3 specularColor
 	return specularColor * AB.x + AB.y;
 }
 */
+
+// ---- WP-R2 ( Wave 1B ): Roughton ( SIGGRAPH 2024, ATVI-TR-24-01 p. 53 ) SH -> HLSH hemisphere/cone multiply ----
+// Input sh[9] holds RBDOOM's stored L2 radiance SH divided by PI; output Ca/c/iZ evaluates E(n)/PI directly.
+// Outside MS_LIVE so both the _def and _ext rows can call it ( the lightgrid bake and ssr/bumpyenvironment stages leave it alone )
+struct HLSHRGB
+{
+	float3 Ca;
+	float3 cx;
+	float3 cy;
+	float3 cz;
+	float3 iZ;
+};
+
+HLSHRGB SH_ProjectToHLSHConeMultiplyRGB( float3 sh[9], float3 N, float cosAlpha )
+{
+	const float cosAlpha2 = cosAlpha * cosAlpha;
+	const float cosAlpha3 = cosAlpha2 * cosAlpha;
+	const float cosAlpha4 = cosAlpha2 * cosAlpha2;
+
+	const float3 Nsh = float3( -N.y, N.z, -N.x );
+	const float3 l1VectorR = float3( sh[1].r, sh[2].r, sh[3].r );
+	const float3 l1VectorG = float3( sh[1].g, sh[2].g, sh[3].g );
+	const float3 l1VectorB = float3( sh[1].b, sh[2].b, sh[3].b );
+	const float3 l1Dot = float3( dot( Nsh, l1VectorR ), dot( Nsh, l1VectorG ), dot( Nsh, l1VectorB ) );
+
+	const float3 l1TangentComponentsR = l1VectorR - l1Dot.r * Nsh;
+	const float3 l1TangentComponentsG = l1VectorG - l1Dot.g * Nsh;
+	const float3 l1TangentComponentsB = l1VectorB - l1Dot.b * Nsh;
+
+	const float x2 = N.x * N.x;
+	const float y2 = N.y * N.y;
+	const float z2 = N.z * N.z;
+	const float y0 = 1.0 / ( 2.0 * sqrt( PI ) );
+	const float sqrt15Over4Pi = sqrt( 15.0 / ( 4.0 * PI ) );
+	const float inDir4 = sqrt15Over4Pi * ( N.y * N.x );
+	const float inDir5 = -sqrt15Over4Pi * ( N.y * N.z );
+	const float inDir6 = sqrt( 5.0 / ( 16.0 * PI ) ) * ( 3.0 * z2 - 1.0 );
+	const float inDir7 = -sqrt15Over4Pi * ( N.x * N.z );
+	const float inDir8 = sqrt( 15.0 / ( 16.0 * PI ) ) * ( x2 - y2 );
+
+	const float3 pZ2 = ( inDir4 * sh[4] + inDir5 * sh[5] + inDir6 * sh[6] + inDir7 * sh[7] + inDir8 * sh[8] ) * sqrt( 4.0 * PI / 5.0 );
+
+	const float3 iZ = sh[0] * ( 1.0 - cosAlpha2 ) * y0
+		+ ( 2.0 / 3.0 ) * ( 1.0 - cosAlpha3 ) * sqrt( 0.75 / PI ) * l1Dot
+		+ 0.25 * ( 1.0 + 2.0 * cosAlpha2 - 3.0 * cosAlpha4 ) * 0.5 * sqrt( 5.0 / PI ) * pZ2;
+
+	float3 Ca = ( 1.0 / ( 4096.0 * sqrt( PI ) ) ) * ( 1024.0 + cosAlpha * ( -1767.0 + cosAlpha * ( 512.0 + 21.0 * cosAlpha * ( 10.0 + cosAlpha2 ) ) ) ) * sh[0];
+	Ca += ( 1.0 / ( 8192.0 * sqrt( 3.0 * PI ) ) ) * ( 2203.0 + cosAlpha2 * ( -5301.0 + cosAlpha * ( 2048.0 + 105.0 * cosAlpha * ( 9.0 + cosAlpha2 ) ) ) ) * l1Dot;
+	Ca += ( sqrt( 5.0 ) / ( 8192.0 * sqrt( PI ) ) ) * ( -448.0 + cosAlpha * ( 1767.0 + cosAlpha * ( -512.0 + 3.0 * cosAlpha * ( -659.0 + cosAlpha * ( 256.0 + 119.0 * cosAlpha + 15.0 * cosAlpha3 ) ) ) ) ) * pZ2;
+
+	const float Nxyz = 2.0 * N.x * N.y * N.z;
+	const float Ny2MinusNx2 = y2 - x2;
+	float3 l2Components[3];
+	l2Components[0] = -Nxyz * sh[7] + N.y * z2 * sqrt( 3.0 ) * sh[6] - ( 2.0 * y2 - 1.0 ) * ( N.z * sh[5] - N.x * sh[4] ) - ( Ny2MinusNx2 - 1.0 ) * N.y * sh[8];
+	l2Components[1] = -Nxyz * sh[4] + N.z * ( 1.0 - z2 ) * sqrt( 3.0 ) * sh[6] + ( 2.0 * z2 - 1.0 ) * ( N.x * sh[7] + N.y * sh[5] ) + Ny2MinusNx2 * N.z * sh[8];
+	l2Components[2] = -Nxyz * sh[5] + N.x * z2 * sqrt( 3.0 ) * sh[6] - ( 2.0 * x2 - 1.0 ) * ( N.z * sh[7] - N.y * sh[4] ) - ( Ny2MinusNx2 + 1.0 ) * N.x * sh[8];
+
+	const float l1TangentComponentsScale = ( 1.0 / ( 4096.0 * sqrt( 3.0 * PI ) ) ) * ( cosAlpha - 1.0 ) * ( cosAlpha - 1.0 ) * ( 2573.0 + cosAlpha * ( 2074.0 + 105.0 * cosAlpha * ( 6.0 + cosAlpha * ( 2.0 + cosAlpha ) ) ) );
+	float3 tangentComponents[3];
+	tangentComponents[0] = l1TangentComponentsScale * float3( l1TangentComponentsR[0], l1TangentComponentsG[0], l1TangentComponentsB[0] );
+	tangentComponents[1] = l1TangentComponentsScale * float3( l1TangentComponentsR[1], l1TangentComponentsG[1], l1TangentComponentsB[1] );
+	tangentComponents[2] = l1TangentComponentsScale * float3( l1TangentComponentsR[2], l1TangentComponentsG[2], l1TangentComponentsB[2] );
+
+	const float l2TangentComponentsScale = ( sqrt( 15.0 ) / ( 2048.0 * sqrt( PI ) ) ) * ( 176.0 + cosAlpha2 * ( -256.0 + cosAlpha * ( -105.0 + cosAlpha * ( 128.0 + 42.0 * cosAlpha + 15.0 * cosAlpha3 ) ) ) );
+	tangentComponents[0] += l2TangentComponentsScale * l2Components[0];
+	tangentComponents[1] += l2TangentComponentsScale * l2Components[1];
+	tangentComponents[2] += l2TangentComponentsScale * l2Components[2];
+
+	const float3 iZMinusCa = iZ - Ca;
+	tangentComponents[0] += iZMinusCa * Nsh.x;
+	tangentComponents[1] += iZMinusCa * Nsh.y;
+	tangentComponents[2] += iZMinusCa * Nsh.z;
+
+	HLSHRGB result;
+	result.Ca = Ca;
+	result.cx = -tangentComponents[2];
+	result.cy = -tangentComponents[0];
+	result.cz = tangentComponents[1];
+	result.iZ = iZ;
+	return result;
+}
+
+float3 HLSH_Evaluate( HLSHRGB h, float3 n )
+{
+	return h.Ca + n.x * h.cx + n.y * h.cy + n.z * h.cz;
+}
+// ---- END WP-R2 ----
 
 
 

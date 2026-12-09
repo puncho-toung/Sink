@@ -61,13 +61,17 @@ SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 3 ) ); // (Clamp) 
 // ---- TRACK K end ----
 
 float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCentre,
-								  float probeFarDist, float roughness, out float occlusion, out float hitDist)
+								  float probeFarDist, float roughness, bool roughMarchCap, out float occlusion, out float hitDist)
 {
     occlusion = 1.0;
     hitDist = probeFarDist;
 
 	// the lookup is blurry anyway
-    const int steps = (int) lerp(16.0, 4.0, roughness);
+    int steps = (int) lerp(16.0, 4.0, roughness);
+    if( roughMarchCap && roughness > 0.65 )
+    {
+        steps = 2;
+    }
     const float stepLen = probeFarDist / max((float) steps, 1.0);
 
     float3 rayPos = worldPos + reflDir * (stepLen * 0.5);
@@ -414,6 +418,14 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	ao = min( ao,  t_Ssao.Sample( s_LinearClamp, screenTexCoord ).r );
 
+	// ---- WP-R1 / WP-R2 ( Wave 1B ): the ambient flags and the geometric normal, hoisted so the SH HLSH and the specular
+	// gates below all read them ( ambientFlags rode rpWobbleSkyY.w before; Ng is texcoord4/5/6.z normalised ) ----
+	const uint ambientFlags = ( uint )( pc.rpWobbleSkyY.w + 0.5 );
+	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+	const float lenNg = length( rawNg );
+	const float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
+	// ---- END WP-R1 / WP-R2 ----
+
 	// evaluate diffuse IBL
     // Matches the bake's normalization: it stored shEvaluateDiffuse(...) / PI
 	// (RenderWorld_envprobes), so divide by PI here too or be PI x too bright.
@@ -423,9 +435,22 @@ void main( PS_IN fragment, out PS_OUT result )
     {
         sh[i] = pc.rpSHIrradiance[i].rgb;
     }
-    
-    float3 irradiance = max(shEvaluateDiffuseL2RGB(sh, globalNormal) / 3.14159265, 0.0);
-    
+	// ---- WP-R2 ( Wave 1B ): r_ambientHLSH ( bit 7 ): the half-Lambert spherical-harmonic fit on the shading normal,
+	// instead of the raw L2 diffuse. The z term, blocked by the hemisphere the geometric normal hides, goes to the diffuse
+	// colour, so a wall in shadow keeps its bounce rather than going flat ----
+    float3 irradiance;
+    [branch]
+    if( ( ambientFlags & 64u ) != 0u )
+    {
+        const HLSHRGB hlsh = SH_ProjectToHLSHConeMultiplyRGB( sh, Ng, 0.0 );
+        const float hemiBlocked = saturate( ( 1.0 - dot( Ng, globalNormal ) ) * 0.5 );
+        irradiance = max( HLSH_Evaluate( hlsh, globalNormal ), 0.0 ) + saturate( diffuseColor ) * max( hlsh.iZ, 0.0 ) * hemiBlocked;
+    }
+    else
+    {
+        irradiance = max( shEvaluateDiffuseL2RGB( sh, globalNormal ) / 3.14159265, 0.0 );
+    }
+
     float2 envBRDF = t_BrdfLut.SampleLevel(s_LinearClamp, float2(max(vDotN, 0.0), roughness), 0).rg;	// MS ( S-b1 C1 ): one mip, no derivative
 
 	// multiple-scattering energy compensation - Fdez-Aguera
@@ -439,11 +464,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	// energy left for diffuse after specular takes its full (multiscatter) share - replaces kD
     float3 diffuseEnergy = float3(1.0, 1.0, 1.0) - specularScatter;
 
-	// ---- TRACK J ( WP-J8 ) ----
-	const uint ambientFlags = ( uint )( pc.rpWobbleSkyY.w + 0.5 );
+	// ---- TRACK J ( WP-J8 ) + WP-R2 ( Wave 1B ): the diffuse AO. ambientFlags is hoisted above the SH lookup.
+	// bit 5 ( 16 ) = Stewart-Langer physical multi-bounce; bit 2 ( 2 ) = Jimenez fit clamped below scalar AO ----
 	float3 diffuseAO = float3( ao, ao, ao );
 	[branch]
-	if( ( ambientFlags & 2u ) != 0u )
+	if( ( ambientFlags & 16u ) != 0u )
+	{
+		diffuseAO = ao / max( 1.0 - saturate( diffuseColor ) * ( 1.0 - ao ), 1e-4 );
+	}
+	else if( ( ambientFlags & 2u ) != 0u )
 	{
 		float3 mbRho = saturate( diffuseColor );
 		float3 mbA = 2.0404 * mbRho - 0.3324;
@@ -506,64 +535,105 @@ void main( PS_IN fragment, out PS_OUT result )
 	// its parallax march, the probes' visibility and the three cube taps are skipped. The same arithmetic where it runs ----
 	const bool probesActive = ( pc.rpWobbleSkyX.w > 0.0 );
 	const float probeFarDist = probesActive ? length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz ) : 0.0;
+	// ---- WP-R1 / WP-R2 ( Wave 1B ): the specular gates hoisted above the march, so Stage A can price the probe before it is fetched ----
+	// Gate specular IBL by local irradiance independent of ambient slider,
+	float irradianceLum = dot( irradiance, float3( 0.2126, 0.7152, 0.0722 ) );
+	// Tunable: irradiance level below which specular IBL begins to fade.
+	const float specGateThreshold = 0.005;
+	float specGate = smoothstep( 0.0, specGateThreshold, irradianceLum );
+	// Gate dielectric IBL specular to kill bleed in dim areas,
+#if USE_PBR
+	float specVisibility = lerp( specGate, 1.0, metallic );
+#else
+	float metalnessSignal = saturate( ( max( max( specularColor.r, specularColor.g ), specularColor.b ) - 0.04 ) / 0.96 );
+	float specVisibility = lerp( specGate, 1.0, metalnessSignal );
+#endif
+	float specAO = ComputeSpecularAO( vDotN, ao, roughness );
+	// Marmoset Horizon Fade trick ( Ng hoisted above the SH lookup )
+	const half horizonFade = 1.3;
+	half horiz = saturate( 1.0 + horizonFade * min( dot3( reflectionVector, globalNormal ), dot3( reflectionVector, Ng ) ) );
+	horiz *= horiz;
+	// ---- WP-RETRO ( Wave 1A ): involutory ray horizon fade and grazing attenuation ----
+#if MS_LIVE
+	half retroHoriz = 1.0;
+	[branch]
+	if( retroOn )
+	{
+		retroHoriz = saturate( 1.0 + horizonFade * min( dot3( retroRay, globalNormal ), dot3( retroRay, Ng ) ) );
+		retroHoriz *= retroHoriz;
+		[branch]
+		if( retroFull )
+		{
+			horiz = retroHoriz * retroAtten;
+		}
+	}
+#endif
+	// ---- END WP-RETRO ----
+	// ---- WP-R2 ( Wave 1B ): the probe early-cull controls ( rpWobbleSkyZ.w and ambientFlags ) ----
+	const float probeCullThresh = pc.rpWobbleSkyZ.w;
+	const bool probeCullOn = ( probeCullThresh > 0.0 );
+	const bool roughMarchCap = ( ( ambientFlags & 32u ) != 0u );
 #if USE_SSR
 	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
 	const bool ssrProbeShare = ssrTap.a < 1.0;
-    if ( probesActive && ssrProbeShare )
+	const float probeShare = saturate( 1.0 - ssrTap.a );
 #else
-    if ( probesActive )
+	const bool ssrProbeShare = true;
+	const float probeShare = 1.0;
 #endif
-	// ---- TRACK K end ----
-    {
-        float reflHitDist;
-		// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
-        reflDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, MS_REFL_RAY,
-											 pc.rpTexGen0S.xyz, probeFarDist, roughness, reflOcclusion, reflHitDist );
-
-		// distant reflected geometry blurs with roughness (optional)
-        mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
-
-		// The march walked along reflectionVector from the fragment, so hitPos sits on that ray. re-project it into each probe. On a miss,
-		// reflHitDist == probeFarDist and this becomes correct finite-distance parallax.
-        float3 hitPos = fragment.texcoord7.xyz + MS_REFL_RAY * reflHitDist;
-#undef MS_REFL_RAY
-        dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize(hitPos - pc.rpTexGen0S.xyz ) : reflDir;
-        dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize(hitPos - pc.rpTexGen0T.xyz ) : reflDir;
-        dir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize(hitPos - pc.rpTexGen0Q.xyz ) : reflDir;
-
-        float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
-        float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
-        float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
-
-        float3 w = blend * float3(v1, v2, v3);
-        float s = w.x + w.y + w.z;
-        blend = (s > 0.02) ? (w / s) : blend;
-    }
-
-	// per-probe directions and visibility-weighted blend replace the shared lookup
-#if USE_SSR	// TRACK K ( K5b, form G )
+#if MS_LIVE
+	const float maxHoriz = ( retroOn && !retroFull ) ? max( float( horiz ), float( retroHoriz * retroAtten ) ) : float( horiz );
+#else
+	const float maxHoriz = float( horiz );
+#endif
+	// ---- Stage A: price the probe with zero cubemap taps. This program has no J35: the SH is the view's alone, so there are
+	// no per-probe harmonics to fold and the upper bound is the weight itself ----
+	const float3 maxProbeW_A = specularScatter * pc.rpSpecularModifier.xyz * maxHoriz * fragment.color.rgb * ( specVisibility * specAO * probeShare );
+	const bool passStageA = !probeCullOn || ( max( maxProbeW_A.r, max( maxProbeW_A.g, maxProbeW_A.b ) ) > probeCullThresh );
+	// ---- Stage B: the probes' visibility, then the march and the three taps ----
+	[branch]
+	if( passStageA && probesActive && ssrProbeShare )
+	{
+		float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
+		float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
+		float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
+		float3 w = blend * float3( v1, v2, v3 );
+		float s = w.x + w.y + w.z;
+		blend = ( s > 0.02 ) ? ( w / s ) : blend;
+	}
 	float3 radiance = float3( 0.0, 0.0, 0.0 );
 	[branch]
-	if( ssrProbeShare )
+	if( passStageA && ssrProbeShare )
 	{
+		[branch]
+		if( probesActive )
+		{
+			float reflHitDist;
+			// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
+			reflDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, MS_REFL_RAY, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, reflOcclusion, reflHitDist );
+			// distant reflected geometry blurs with roughness (optional)
+			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
+			// the march walked along the reflection ray from the fragment, so hitPos sits on that ray; re-project it into each probe
+			float3 hitPos = fragment.texcoord7.xyz + MS_REFL_RAY * reflHitDist;
+#undef MS_REFL_RAY
+			dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0S.xyz ) : reflDir;
+			dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0T.xyz ) : reflDir;
+			dir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0Q.xyz ) : reflDir;
+		}
 		radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
 		radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
 		radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
 	}
-#else
-    float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
-    radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
-    radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
-#endif
 
-	// ---- WP-RETRO ( Wave 1A ): a blended material: the involutory ray's own parallax-corrected probe tap ----
+	// ---- WP-RETRO ( Wave 1A ): a blended material: the involutory ray's own parallax-corrected probe tap ( a full-weight
+	// draw took its own through the chain above ) ----
 #if MS_LIVE
 	float3 retroRadiance = float3( 0.0, 0.0, 0.0 );
 	float retroOcclusion = 1.0;
 #if USE_SSR
-	const bool retroBlend = retroOn && ( retroWeight < 0.995 ) && ssrProbeShare;
+	const bool retroBlend = passStageA && retroOn && ( retroWeight < 0.995 ) && ssrProbeShare;
 #else
-	const bool retroBlend = retroOn && ( retroWeight < 0.995 );
+	const bool retroBlend = passStageA && retroOn && ( retroWeight < 0.995 );
 #endif
 	[branch]
 	if( retroBlend )
@@ -576,7 +646,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		if( probesActive )
 		{
 			float retroHitDist;
-			const float3 rDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, retroOcclusion, retroHitDist );
+			const float3 rDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, retroOcclusion, retroHitDist );
 			retroMip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( retroHitDist / probeFarDist ) * 2.0 );
 			const float3 retroHitPos = fragment.texcoord7.xyz + retroRay * retroHitDist;
 			rDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0S.xyz ) : rDir;
@@ -597,51 +667,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	return;
 #endif
 
-	// Gate specular IBL by local lightgrid irradiance independent of ambient slider,
-    float irradianceLum = dot(irradiance, float3(0.2126, 0.7152, 0.0722));
-
-	// Tunable: irradiance level below which specular IBL begins to fade.
-    const float specGateThreshold = 0.005;
-    float specGate = smoothstep(0.0, specGateThreshold, irradianceLum);
-
-	// Gate dielectric IBL specular to kill bleed in dim areas, 
-#if USE_PBR
-	float specVisibility = lerp( specGate, 1.0, metallic );
-#else
-    float metalnessSignal = saturate((max(max(specularColor.r, specularColor.g), specularColor.b) - 0.04) / 0.96);
-    float specVisibility = lerp(specGate, 1.0, metalnessSignal);
-#endif
-
-    float specAO = ComputeSpecularAO(vDotN, ao, roughness);
-    float3 specularLight = radiance * specularScatter * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
-
-	// Marmoset Horizon Fade trick
-    // ---- TRACK J ( WP-J6 ) ----
-    float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
-    float lenNg = length( rawNg );
-    float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
-    const half horizonFade = 1.3;
-    half horiz = saturate( 1.0 + horizonFade * min( dot3( reflectionVector, globalNormal ), dot3( reflectionVector, Ng ) ) );
-    horiz *= horiz;
-    // ---- END TRACK J ----
-	//horiz = clamp( horiz, 0.0, 1.0 );
-
-	// ---- WP-RETRO ( Wave 1A ): involutory ray horizon fade and grazing attenuation ----
-#if MS_LIVE
-	half retroHoriz = 1.0;
-	[branch]
-	if( retroOn )
-	{
-		retroHoriz = saturate( 1.0 + horizonFade * min( dot3( retroRay, globalNormal ), dot3( retroRay, Ng ) ) );
-		retroHoriz *= retroHoriz;
-		[branch]
-		if( retroFull )
-		{
-			horiz = retroHoriz * retroAtten;
-		}
-	}
-#endif
-	// ---- END WP-RETRO ----
+	float3 specularLight = radiance * specularScatter * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
 
 	//float3 lightColor = sRGBToLinearRGB( pc.rpAmbientColor.rgb );
 	float3 lightColor = ( pc.rpAmbientColor.rgb );

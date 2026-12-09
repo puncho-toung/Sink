@@ -77,6 +77,13 @@ struct LL_SURFACE
 	float	nvAlphaY;
 #endif
 	// ---- END TRACK J ----
+	// ---- WP-R2 ( Wave 1B ): the Chan diffuse precompute for the multi-light loop ( BRDF.inc.hlsl ); the bake's raytrace path has no loop ----
+#if MS_LIVE && !defined( LL_BAKE_RAYTRACE )
+	float	chanT;
+	float	chanFbScale;
+	float	chanFbExp;
+#endif
+	// ---- END WP-R2 ----
 	float3	diffuseStage;			// the surface's stage colours: the legacy modifiers without the light's colour
 	float3	specularStage;
 	float3	vertexColor;
@@ -734,7 +741,14 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	{
 		const float nvLit = saturate( dot( s.viewTS, N_lit ) );
 		const float nhLit = saturate( dot( halfAngleVector, N_lit ) );
-		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, nvLit, dot( lightVector, s.viewTS ), vdotH, nhLit, sqrt( s.rr ) );
+		if( diffuseModel == 3 )
+		{
+			diffuseLight *= ChanDiffuseFactorPrecomp( pc.rpShading.y, ldotN, nvLit, vdotH, nhLit, s.chanT, s.chanFbScale, s.chanFbExp );
+		}
+		else
+		{
+			diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, nvLit, dot( lightVector, s.viewTS ), vdotH, nhLit, sqrt( s.rr ) );
+		}
 	}
 #elif MS_DEF
 	float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;		// S2 and S3 scale it below

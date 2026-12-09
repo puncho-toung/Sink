@@ -1970,6 +1970,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		probeMaxs[1] = viewDef->probeBoundsRel[1][1];
 		probeMaxs[2] = viewDef->probeBoundsRel[1][2];
 		// ---- TRACK J ( WP-J8 ) ----
+		const int multiBounce = r_ambientMultiBounce.GetInteger();
 		int ambientFlags = 0;
 		if( !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
 		{
@@ -1977,7 +1978,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			{
 				ambientFlags |= 1;
 			}
-			if( r_ambientMultiBounce.GetBool() )
+			if( multiBounce == 1 )
 			{
 				ambientFlags |= 2;
 			}
@@ -1988,12 +1989,31 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 				ambientFlags |= ( probeDim == 2 ) ? ( 4 | 8 ) : 4;
 			}
 			// ---- END TRACK J ----
+			// ---- WP-R1 / WP-R2 ( Wave 1B ): Stewart-Langer AO ( 16 ), rough march cap ( 32 ), SH HLSH ( 64 ), cone steer ( 128 ) ----
+			if( multiBounce >= 2 )
+			{
+				ambientFlags |= 16;
+			}
+			if( r_probeRoughMarchCap.GetBool() )
+			{
+				ambientFlags |= 32;
+			}
+			if( r_shHemisphereOcclusion.GetBool() )
+			{
+				ambientFlags |= 64;
+			}
+			if( r_lightGridConeSteer.GetBool() )
+			{
+				ambientFlags |= 128;
+			}
+			// ---- END WP-R1 / WP-R2 ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
 
 		idVec3 center = viewDef->probeBoundsRel.GetCenter();
-		probeCenter.Set( center.x, center.y, center.z, 1.0f );
+		const float probeCullThresh = !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) ? Max( 0.0f, r_probeSpecularCullThreshold.GetFloat() ) : 0.0f;
+		probeCenter.Set( center.x, center.y, center.z, probeCullThresh );
 
 		SetVertexParm( RENDERPARM_WOBBLESKY_X, probeMins.ToFloatPtr() );
 		SetVertexParm( RENDERPARM_WOBBLESKY_Y, probeMaxs.ToFloatPtr() );
@@ -2123,6 +2143,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		probeMaxs[1] = viewDef->probeBoundsRel[1][1];
 		probeMaxs[2] = viewDef->probeBoundsRel[1][2];
 		// ---- TRACK J ( WP-J8 ) ----
+		const int multiBounce = r_ambientMultiBounce.GetInteger();
 		int ambientFlags = 0;
 		if( !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
 		{
@@ -2130,16 +2151,35 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			{
 				ambientFlags |= 1;
 			}
-			if( r_ambientMultiBounce.GetBool() )
+			if( multiBounce == 1 )
 			{
 				ambientFlags |= 2;
 			}
+			// ---- WP-R1 / WP-R2 ( Wave 1B ): Stewart-Langer AO ( 16 ), rough march cap ( 32 ), SH HLSH ( 64 ), cone steer ( 128 ) ----
+			if( multiBounce >= 2 )
+			{
+				ambientFlags |= 16;
+			}
+			if( r_probeRoughMarchCap.GetBool() )
+			{
+				ambientFlags |= 32;
+			}
+			if( r_shHemisphereOcclusion.GetBool() )
+			{
+				ambientFlags |= 64;
+			}
+			if( r_lightGridConeSteer.GetBool() )
+			{
+				ambientFlags |= 128;
+			}
+			// ---- END WP-R1 / WP-R2 ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
 
 		idVec3 center = viewDef->probeBoundsRel.GetCenter();
-		probeCenter.Set( center.x, center.y, center.z, 1.0f );
+		const float probeCullThresh = !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) ? Max( 0.0f, r_probeSpecularCullThreshold.GetFloat() ) : 0.0f;
+		probeCenter.Set( center.x, center.y, center.z, probeCullThresh );
 
 		SetVertexParm( RENDERPARM_WOBBLESKY_X, probeMins.ToFloatPtr() );
 		SetVertexParm( RENDERPARM_WOBBLESKY_Y, probeMaxs.ToFloatPtr() );
