@@ -38,6 +38,7 @@ struct BloomGateConstants
 	float4	expo;		// x the exposure scale exp2( r_exposure + the main view's offset ), y the fallback adapted luminance ( 0.5, WP-J1; the first pass's E ); z 1 = expo.y holds constant adapted luminance; w 0
 	float4	slotGain;	// each slot's strength
 	float4	slotBoost;	// each slot's boost in stops ( 0: none )
+	int4	glowRect;	// Wave 5B (M7): inclusive view-relative [x1, y1, x2, y2] of emitting stages
 };
 VK_PUSH_CONSTANT ConstantBuffer<BloomGateConstants> g_Gate : register( b0 );
 
@@ -112,6 +113,33 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 #if STYLES
 	const bool shares = g_Gate.params.y > 0.5;
 #endif
+	// Wave 5B (M7): if Step 1a's clamped [tileOrigin - 1, tileOrigin + 16] region does not intersect glowRect,
+	// no mask texel affecting this tile was drawn -> emit empty flag / share blocks and skip LDS + mask reads
+	const int2 maxView = max( g_Gate.rect.zw - int2( 1, 1 ), int2( 0, 0 ) );
+	const int2 step1aMin = clamp( tileOrigin - int2( 1, 1 ), int2( 0, 0 ), maxView );
+	const int2 step1aMax = clamp( tileOrigin + int2( GATE_TILE, GATE_TILE ), int2( 0, 0 ), maxView );
+	if( g_Gate.glowRect.x > g_Gate.glowRect.z || g_Gate.glowRect.y > g_Gate.glowRect.w
+		|| step1aMax.x < g_Gate.glowRect.x || step1aMin.x > g_Gate.glowRect.z
+		|| step1aMax.y < g_Gate.glowRect.y || step1aMin.y > g_Gate.glowRect.w )
+	{
+		if( tid == 0u )
+		{
+			u_Flags[ gid.xy ] = 0u;
+		}
+#if STYLES
+		if( shares && tid < ( GATE_TILE / GATE_BLOCK ) * ( GATE_TILE / GATE_BLOCK ) )
+		{
+			const int2 block = ( tileOrigin / GATE_BLOCK ) + int2( tid % ( GATE_TILE / GATE_BLOCK ), tid / ( GATE_TILE / GATE_BLOCK ) );
+			uint sw, sh;
+			u_Share.GetDimensions( sw, sh );
+			if( all( uint2( block ) < uint2( sw, sh ) ) )
+			{
+				u_Share[ uint2( block ) ] = float4( 0.0, 0.0, 0.0, 0.0 );
+			}
+		}
+#endif
+		return;
+	}
 	if( tid == 0u )
 	{
 		s_Found = 0u;

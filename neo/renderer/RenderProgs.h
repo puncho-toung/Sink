@@ -555,6 +555,8 @@ enum
 	BUILTIN_TAA_RESOLVE,
 	// TRACK J ( WP-J17 ): the dead MSAA variants of the TAA resolve removed ( TAA runs on MSAA's resolved picture )
 	BUILTIN_TAA_RESOLVE_SHARPEN,		// TAA REPAIR: the resolve with the sharpening of what is shown ( USE_SHARPEN 1 )
+	BUILTIN_TAA_RESOLVE_SSR,			// Wave 5B (M6): TAA resolve fused with _ssrColor mips 0..3
+	BUILTIN_TAA_RESOLVE_SHARPEN_SSR,	// Wave 5B (M6): TAA resolve + sharpen fused with _ssrColor mips 0..3
 
 	BUILTIN_DEEP_GBUFFER_RADIOSITY_SSGI,
 	BUILTIN_DEEP_GBUFFER_RADIOSITY_BLUR,

@@ -65,6 +65,9 @@ idCVar r_depthOnlyPrepass( "r_depthOnlyPrepass", "1", CVAR_RENDERER | CVAR_BOOL 
 idCVar r_coalescePostBlits( "r_coalescePostBlits", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (T4): coalesce redundant ldrImage->swapchain blits, guard ldrImage->postProcFBO copy, skip unscaled SS_SUBVIEW tonemap, and skip idle CRTPostProcess" );
 idCVar r_hiZFastDispatch( "r_hiZFastDispatch", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H1): fix per-pass Hi-Z dispatch scaling, clear _cszBuffer once per resize, and cap mips dynamically to actual consumers" );
 idCVar r_stagePassOptimize( "r_stagePassOptimize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H2/H3/H4/H5/H7/H8a): skip redundant G-buffer clears/parms/passes, coalesce empty stage splits, pre-clear glow mask, and cache blood SSR matrices" );
+// Wave 5B cvars ( default on, toggleable 0 for A/B and #off gates )
+idCVar r_ssrFuseResolve( "r_ssrFuseResolve", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 5B (M6): fuse _ssrColor mips 0..3 into TAA resolve" );
+idCVar r_glowRectOptimize( "r_glowRectOptimize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 5B (M7): skip glow mask loads in msaa_resolve and tile dispatches in bloom_gate outside emitting stages' scissor union" );
 
 /*
 ==================
@@ -6920,6 +6923,27 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 						ResetGraphicsStateCache();
 					}
 				}
+				if( !r_useScissor.GetBool() || surf->scissorRect.IsEmpty() )
+				{
+					idScreenRect glowSurfRect;
+					glowSurfRect.x1 = viewDef->viewport.x1;
+					glowSurfRect.y1 = viewDef->viewport.y1;
+					glowSurfRect.x2 = viewDef->viewport.x2;
+					glowSurfRect.y2 = viewDef->viewport.y2;
+					glowMaskRect.Union( glowSurfRect );
+				}
+				else
+				{
+					idScreenRect glowSurfRect;
+					glowSurfRect.x1 = Max( ( int )viewDef->viewport.x1, viewDef->viewport.x1 + surf->scissorRect.x1 );
+					glowSurfRect.x2 = Min( ( int )viewDef->viewport.x2, viewDef->viewport.x1 + surf->scissorRect.x2 );
+					glowSurfRect.y1 = Max( ( int )viewDef->viewport.y1, viewDef->viewport.y2 - surf->scissorRect.y2 );
+					glowSurfRect.y2 = Min( ( int )viewDef->viewport.y2, viewDef->viewport.y2 - surf->scissorRect.y1 );
+					if( !glowSurfRect.IsEmpty() )
+					{
+						glowMaskRect.Union( glowSurfRect );
+					}
+				}
 				Framebuffer* glowFramebuffer = ( msaaActive && globalFramebuffers.msaaGlowFBO != NULL ) ? globalFramebuffers.msaaGlowFBO : globalFramebuffers.hdrGlowFBO;		// TRACK J ( WP-J17 )
 				if( Framebuffer::GetActiveFramebuffer() != glowFramebuffer )
 				{
@@ -7877,7 +7901,18 @@ void idRenderBackend::TemporalAAPass( const viewDef_t* _viewDef )
 		params.sharpen *= R_SupersampleSharpenScale( _viewDef->superSample );
 	}
 	// ---- END TRACK J ----
-	taaPass->TemporalResolve( commandList, params, prevViewsValid, _viewDef );
+	// Wave 5B (M6): fuse _ssrColor mips 0..3 into TAA resolve when eligible; drop cached binding sets if _ssrColor was released
+	nvrhi::ITexture* ssrColorTex = ( ssrPass != NULL ) ? ssrPass->GetColor() : NULL;
+	if( ssrColorTex == NULL )
+	{
+		taaPass->ClearSsrCache();
+	}
+	const bool taaWillFuseSsr = CanFuseSsrColor( globalImages->taaResolvedImage->GetTextureHandle(), _viewDef );
+	const bool fusedSsr = taaPass->TemporalResolve( commandList, params, prevViewsValid, _viewDef, taaWillFuseSsr ? ssrColorTex : NULL );
+	if( fusedSsr )
+	{
+		ssrColorPrebuiltMips = 4;
+	}
 	prevViewsValid = true;
 	taaResolvedThisView = true;		// TRACK J ( WP-J32 ): the shrink reads _taaResolved
 
@@ -7977,6 +8012,7 @@ extern idCVar r_ssrDebug;
 extern idCVar r_ssrDebugLevel;
 extern idCVar r_ssrIdleSkip;		// K5b, form A
 extern idCVar r_ssrTestColorOwed;	// TRACK K ( bloodcost ): a gate of the owed levels
+extern idCVar r_ssrTestScrub;
 
 /*
 ==================
@@ -8115,7 +8151,17 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 	// TRACK K ( bloodcost ): build all colour levels when tracing SSR or when blood specular AA needs mips;
 	// r_ssrTestColorOwed still leaves levels 1-5 owed for CompleteColor testing
 	const bool wholeChain = ( ( ssrView || r_specularAA.GetBool() ) && !r_ssrTestColorOwed.GetBool() ) || ssrPass->DumpArmed();
-	ssrPass->BuildColor( commandList, frame, ssrFrameIndex, wholeChain ? SSR_COLOR_LEVELS : 1 );
+	if( wholeChain && ssrColorPrebuiltMips == 4 )
+	{
+		if( !ssrPass->FinishFusedColor( commandList, ssrFrameIndex ) )
+		{
+			ssrPass->BuildColor( commandList, frame, ssrFrameIndex, SSR_COLOR_LEVELS );
+		}
+	}
+	else
+	{
+		ssrPass->BuildColor( commandList, frame, ssrFrameIndex, wholeChain ? SSR_COLOR_LEVELS : 1 );
+	}
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( MRB_SSR_COLOR );
 	if( ssrPass->DumpArmed() )
@@ -8856,7 +8902,9 @@ struct msaaResolveConstants_t
 	float		weightMode;				// r_msaaResolve
 	float		weightExposure;			// the tonemap's exposure scale ( mode 1 )
 	float		pad[3];
+	int			glowRect[4];			// Wave 5B (M7): inclusive [x1, y1, x2, y2] of emitting stages in top-down pixels
 };
+compile_time_assert( sizeof( msaaResolveConstants_t ) == 48 );
 
 // TRACK J ( WP-J17 ): the index of a count in the shader and pipeline tables
 static int R_MsaaCountIndex( const int samples )
@@ -9032,26 +9080,50 @@ sample whole. _hdr is bound behind it: everything after draws single-sampled, th
 too, against the single-sampled prepass's depth, as in every other view. Timed as MRB_MSAA_RESOLVE
 ==================
 */
+bool idRenderBackend::CanFuseSsrColor( nvrhi::ITexture* frame, const viewDef_t* _viewDef ) const
+{
+	return r_ssrFuseResolve.GetBool() && ssrChainView && ssrPass != NULL
+		   && ssrPass->ReduceFusedEnabled() && !ssrPass->Sleeping()
+		   && ( ( ssrView || r_specularAA.GetBool() ) || ssrPass->DumpArmed() )
+		   && !r_ssrTestScrub.GetBool() && !r_ssrTestColorOwed.GetBool()
+		   && ssrPass->CanFuseColor( frame, _viewDef->viewport );
+}
+
 void idRenderBackend::MsaaResolveColor( const viewDef_t* _viewDef )
 {
 	msaaActive = false;
 
 	const int c = R_MsaaCountIndex( globalFramebuffers.msaaSamples );
 	const int glow = ( glowMaskWritten && globalFramebuffers.msaaGlowMask != NULL && globalFramebuffers.msaaResolveFBO[1] != NULL ) ? 1 : 0;
+
+	ToneMappingParameters toneParms;
+	msaaResolveConstants_t constants;
+	memset( &constants, 0, sizeof( constants ) );
+	constants.weightExposure = R_ViewExposureScale( _viewDef );
+	constants.toneExposure = constants.weightExposure / TONEMAP_ADAPTED_LUMINANCE;
+	constants.whitePointInvSquared = 1.0f / ( toneParms.whitePoint * toneParms.whitePoint );
+	constants.maxRadiance = Max( r_taaMaxRadiance.GetFloat(), 1.0f );
+	constants.weightMode = ( float )idMath::ClampInt( 0, 2, r_msaaResolve.GetInteger() );
+	if( glow && r_glowRectOptimize.GetBool() && !glowMaskRect.IsEmpty() )
+	{
+		constants.glowRect[0] = glowMaskRect.x1;
+		constants.glowRect[1] = glowMaskRect.y1;
+		constants.glowRect[2] = glowMaskRect.x2;
+		constants.glowRect[3] = glowMaskRect.y2;
+	}
+	else
+	{
+		constants.glowRect[0] = 0;
+		constants.glowRect[1] = 0;
+		constants.glowRect[2] = 0x3fffffff;
+		constants.glowRect[3] = 0x3fffffff;
+	}
+
 	Framebuffer* target = globalFramebuffers.msaaResolveFBO[glow];
 
 	nvrhi::IGraphicsPipeline* pipeline = ( target != NULL ) ? R_MsaaResolvePipeline( msaaResolvePipeline[c][glow], msaaResolvePipelineFailed[c][glow], msaaResolveVS, msaaResolvePS[c][glow], msaaResolveLayout, target, "colour resolve" ) : NULL;
 	if( pipeline != NULL )
 	{
-		ToneMappingParameters toneParms;
-		msaaResolveConstants_t constants;
-		memset( &constants, 0, sizeof( constants ) );
-		constants.weightExposure = R_ViewExposureScale( _viewDef );
-		constants.toneExposure = constants.weightExposure / TONEMAP_ADAPTED_LUMINANCE;
-		constants.whitePointInvSquared = 1.0f / ( toneParms.whitePoint * toneParms.whitePoint );
-		constants.maxRadiance = Max( r_taaMaxRadiance.GetFloat(), 1.0f );
-		constants.weightMode = ( float )idMath::ClampInt( 0, 2, r_msaaResolve.GetInteger() );
-
 		nvrhi::BindingSetDesc bindingSetDesc;
 		bindingSetDesc.bindings =
 		{
@@ -9263,6 +9335,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// X0 ( H10 ): the previous main-view state ( prevMVP, prevRenderOrigin ) is shared by TAA, motion blur and the
 	// fog history. The camera cut is decided once, here, so every reader in this view agrees on it.
 	viewHistoryCut = false;
+	ssrColorPrebuiltMips = 0;
 	const bool keepsViewHistory = _viewDef->isMainView && _viewDef->viewEntitys
 								  && !( _viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) );
 	const int historyIndex = ( _viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
@@ -9410,6 +9483,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 				   && BloomPass::GateWantedForView( _viewDef );
 	glowMaskWritten = false;
 	glowMaskCleared = false;
+	glowMaskRect.Clear();
 	bloodViewCached = NULL;
 	// ---- END WP-J21 ----
 	// WP-J27: a new view for the styles' slots ( a slot is this view's once a stage of it draws )

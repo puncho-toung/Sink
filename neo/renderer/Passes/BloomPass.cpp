@@ -122,6 +122,7 @@ idCVar r_bloomSource( "r_bloomSource", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_
 // WP-J21, the fog's glow ( row 337 ): under r_bloomSource 1 the light the froxel fog scatters from lights glows, its ambient
 // and a fog light's own colour do not. A developer's switch to compare, no look value ( row 335 )
 static idCVar r_bloomFogGlow( "r_bloomFogGlow", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "bloom: 1 = under r_bloomSource 1 the froxel fog's light from lights glows ( a developer's switch )" );
+static idCVar r_bloomFftRadix4( "r_bloomFftRadix4", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 5B (T3): use mixed Radix-4/Radix-2 butterflies in bloom_fft" );
 
 // 1 forces the chain's format to RGBA16_FLOAT even where the device can draw into, blend into and filter
 // R11G11B10F ( to compare the two formats )
@@ -609,6 +610,7 @@ BloomPass::BloomPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	, m_ProbeFogGlow( 0 )
 	, m_FftTried( false )
 	, m_FftDead( false )
+	, m_FftRadix4Last( false )
 	, m_FftW( 0 )
 	, m_FftH( 0 )
 	, m_FftSlices( 1 )
@@ -1303,7 +1305,9 @@ struct BloomGateConstants
 	idVec4	expo;			// WP-J27: x the exposure scale, y the fallback adapted luminance, TONEMAP_ADAPTED_LUMINANCE since WP-J1 ( the first pass's E ); z 1 = expo.y constant, w 0
 	idVec4	slotGain;		// WP-J27: each style slot's strength
 	idVec4	slotBoost;		// WP-J27: each slot's hot boost in stops ( 0: none )
+	int		glowRect[4];	// Wave 5B (M7): inclusive view-relative [x1, y1, x2, y2] of emitting stages
 };
+compile_time_assert( sizeof( BloomGateConstants ) == 96 );
 
 // the share pass's push constants ( bloom_share.cs.hlsl's BloomShareConstants )
 struct BloomShareConstants
@@ -1417,6 +1421,7 @@ bool BloomPass::GateInit()
 		common->Warning( "BloomPass: the device could not make the gate's pipeline or layouts, the bloom takes everything bright ( r_bloomSource 0 )" );
 		return false;
 	}
+
 	m_GateDead = false;
 	return true;
 }
@@ -1671,6 +1676,7 @@ bool BloomPass::FftInit()
 			return false;
 		}
 	}
+	bool r4Missing = false;
 	for( int q = 0; q < BLOOM_FFT_QUALITIES; q++ )
 	{
 		for( int pass = 1; pass < BLOOM_FFT_PASSES; pass++ )
@@ -1681,6 +1687,12 @@ bool BloomPass::FftInit()
 			{
 				common->Warning( "BloomPass: the convolution's shaders are missing, the bloom keeps the chain" );
 				return false;
+			}
+			const idList<shaderMacro_t> r4Macros = { { "PASS", va( "%d", pass ) }, { "FFT_Q", va( "%d", q ) }, { "RADIX4", "1" } };
+			m_FftCSRadix4[q][pass] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/bloom_fft", SHADER_STAGE_COMPUTE, va( "_p%dq%d_r4", pass, q ), r4Macros, true, LAYOUT_DRAW_VERT ) );
+			if( !m_FftCSRadix4[q][pass] )
+			{
+				r4Missing = true;
 			}
 		}
 	}
@@ -1749,7 +1761,20 @@ bool BloomPass::FftInit()
 				common->Warning( "BloomPass: the device could not make the convolution's pipelines, the bloom keeps the chain" );
 				return false;
 			}
+			if( m_FftCSRadix4[q][pass] )
+			{
+				pipelineDesc.CS = m_FftCSRadix4[q][pass];
+				m_FftPipelinesRadix4[q][pass] = m_Device->createComputePipeline( pipelineDesc );
+				if( !m_FftPipelinesRadix4[q][pass] )
+				{
+					r4Missing = true;
+				}
+			}
 		}
+	}
+	if( r4Missing )
+	{
+		common->Warning( "BloomPass: one or more Radix-4 FFT shaders or pipelines failed to load, falling back to Radix-2" );
 	}
 
 	nvrhi::BindingLayoutDesc reentryDesc;
@@ -1995,7 +2020,8 @@ bool BloomPass::FftCheckReentry()
 void BloomPass::FftDispatch( nvrhi::ICommandList* commandList, int pass, int quality, nvrhi::IBindingSet* bindingSet, int groupsX, int groupsY )
 {
 	nvrhi::ComputeState state;
-	state.pipeline = m_FftPipelines[ ( pass == 0 ) ? 0 : quality ][ pass ];
+	nvrhi::IComputePipeline* r4 = ( pass >= 1 && r_bloomFftRadix4.GetBool() ) ? m_FftPipelinesRadix4[quality][pass].Get() : nullptr;
+	state.pipeline = ( r4 != nullptr ) ? r4 : m_FftPipelines[ ( pass == 0 ) ? 0 : quality ][ pass ].Get();
 	state.bindings = { bindingSet };
 	commandList->setComputeState( state );
 	commandList->dispatch( groupsX, groupsY, 1 );
@@ -2119,6 +2145,13 @@ void BloomPass::FftRender( nvrhi::ICommandList* commandList, const int* levelW, 
 	const int pairs = ( ( int )constants.image[1] + 1 ) / 2;
 	const int classes = idMath::ClampInt( 1, BLOOM_FFT_CLASSES, ( int )constants.classes[0] );
 	m_FftSerial++;
+
+	const bool radix4 = r_bloomFftRadix4.GetBool();
+	if( radix4 != m_FftRadix4Last )
+	{
+		memset( m_FftKernelValid, 0, sizeof( m_FftKernelValid ) );
+		m_FftRadix4Last = radix4;
+	}
 
 	if( m_FftFresh )
 	{
@@ -2749,6 +2782,37 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 		gateConstants.rect[1] = vy;
 		gateConstants.rect[2] = vw;
 		gateConstants.rect[3] = vh;
+		if( r_glowRectOptimize.GetBool() && !backEnd.ssBloomView )
+		{
+			if( !maskWritten )
+			{
+				gateConstants.glowRect[0] = 1;
+				gateConstants.glowRect[1] = 1;
+				gateConstants.glowRect[2] = -1;
+				gateConstants.glowRect[3] = -1;
+			}
+			else if( backEnd.glowMaskRect.IsEmpty() )
+			{
+				gateConstants.glowRect[0] = 0;
+				gateConstants.glowRect[1] = 0;
+				gateConstants.glowRect[2] = vw - 1;
+				gateConstants.glowRect[3] = vh - 1;
+			}
+			else
+			{
+				gateConstants.glowRect[0] = Max( 0, backEnd.glowMaskRect.x1 - vx );
+				gateConstants.glowRect[1] = Max( 0, backEnd.glowMaskRect.y1 - vy );
+				gateConstants.glowRect[2] = Min( vw - 1, backEnd.glowMaskRect.x2 - vx );
+				gateConstants.glowRect[3] = Min( vh - 1, backEnd.glowMaskRect.y2 - vy );
+			}
+		}
+		else
+		{
+			gateConstants.glowRect[0] = 0;
+			gateConstants.glowRect[1] = 0;
+			gateConstants.glowRect[2] = vw - 1;
+			gateConstants.glowRect[3] = vh - 1;
+		}
 		// WP-J27: the hot level and the threshold as the first pass compares them ( exposed, the bias divided out ), the level
 		// above the threshold; the blocks' slot sums where the convolution splits the light
 		const float hotLevel = Max( hotLevelSet / biasGain, firstThreshold * 1.01f );

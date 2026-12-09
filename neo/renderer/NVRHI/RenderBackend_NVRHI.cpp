@@ -3035,6 +3035,10 @@ void idRenderBackend::GL_StartFrame()
 	if( ssrPass && !r_ssr.GetBool() )
 	{
 		ssrPass->ReleaseImages();
+		if( taaPass )
+		{
+			taaPass->ClearSsrCache();
+		}
 	}
 	// ---- TRACK K end ----
 
@@ -3471,6 +3475,7 @@ void idRenderBackend::MsaaClearCaches()
 	msaaResolveLayout = nullptr;
 	msaaCopyTarget = NULL;		// deleted with the framebuffer list
 	msaaActive = false;
+	ssrColorPrebuiltMips = 0;
 	depthFillMask = 0;
 	msaaDepthOnlyEligible = false;
 }
@@ -3816,6 +3821,8 @@ idRenderBackend::idRenderBackend()
 	glowGateView = false;		// WP-J21: set for each view where it binds _hdr
 	glowMaskWritten = false;
 	glowMaskCleared = false;
+	glowMaskRect.Clear();
+	ssrColorPrebuiltMips = 0;
 	prevFillGbufferSvc = -1;
 	froxelGlowView = false;		// WP-J21: set by the fog's apply
 	froxelNoGlowVolume = NULL;

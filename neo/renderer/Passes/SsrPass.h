@@ -148,6 +148,10 @@ public:
 	// TRACK K ( bloodcost ): the owed levels of the chain in the image, from its level 0 with the sizes it was made at;
 	// nothing where the chain is whole or none. The trace calls it before it reads the chain
 	void					CompleteColor( nvrhi::ICommandList* commandList );
+	// Wave 5B (M6): fuse mips 0..3 into TAA resolve or compute MSAA resolve, then finish mips 4..5 via PASS 7
+	bool					CanFuseColor( nvrhi::ITexture* frame, const idScreenRect& viewport ) const;
+	bool					FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex );
+	bool					ReduceFusedEnabled() const;
 	// r_ssrDebug's picture at the render size; NULL where it could not be drawn
 	nvrhi::ITexture*		DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ );
 

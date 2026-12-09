@@ -2100,6 +2100,8 @@ bool R_UseTemporalAA();
 // Framebuffer::ResizeFramebuffers ( R_MsaaTargetsMade ), again wherever the two differ ( R_MsaaTargetsStale ) ----
 extern idCVar r_msaa;
 extern idCVar r_msaaAlphaToCoverage;
+extern idCVar r_ssrFuseResolve;
+extern idCVar r_glowRectOptimize;
 int R_MsaaFrameInUse();				// the front end's count for the frame being built
 int R_MsaaHeldSamples();			// the back end's: what the targets are to be made for
 bool R_MsaaSetHeld( const int samples );		// true where that changed
