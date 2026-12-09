@@ -518,8 +518,8 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	const float znear = ( viewDef->renderView.cramZNear ) ? ( r_znear.GetFloat() * 0.25f ) : r_znear.GetFloat();
 
 	// if the entity wasn't seen through a portal chain, it was added just for light shadows
-	const bool modelIsVisible = !vEntity->scissorRect.IsEmpty();
-	const bool addInteractions = modelIsVisible && ( !viewDef->isXraySubview || entityDef->parms.xrayIndex == 2 );
+	bool modelIsVisible = !vEntity->scissorRect.IsEmpty();
+	bool addInteractions = modelIsVisible && ( !viewDef->isXraySubview || entityDef->parms.xrayIndex == 2 );
 	const int entityIndex = entityDef->index;
 
 	//---------------------------
@@ -725,46 +725,6 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		}
 	}
 
-	// add the lightweight blood decal surfaces if the model is directly visible
-	if( modelIsVisible && lodLevel == 0 )
-	{
-		assert( !vEntity->scissorRect.IsEmpty() );
-
-		if( entityDef->decals != NULL && !r_skipDecals.GetBool() )
-		{
-			entityDef->decals->CreateDeferredDecals( model );
-
-			unsigned int numDrawSurfs = entityDef->decals->GetNumDecalDrawSurfs();
-			for( unsigned int i = 0; i < numDrawSurfs; i++ )
-			{
-				drawSurf_t* decalDrawSurf = entityDef->decals->CreateDecalDrawSurf( vEntity, i );
-				if( decalDrawSurf != NULL )
-				{
-					decalDrawSurf->linkChain = NULL;
-					decalDrawSurf->nextOnLight = vEntity->drawSurfs;
-					vEntity->drawSurfs = decalDrawSurf;
-				}
-			}
-		}
-
-		if( entityDef->overlays != NULL && !r_skipOverlays.GetBool() )
-		{
-			entityDef->overlays->CreateDeferredOverlays( model );
-
-			unsigned int numDrawSurfs = entityDef->overlays->GetNumOverlayDrawSurfs();
-			for( unsigned int i = 0; i < numDrawSurfs; i++ )
-			{
-				drawSurf_t* overlayDrawSurf = entityDef->overlays->CreateOverlayDrawSurf( vEntity, model, i );
-				if( overlayDrawSurf != NULL )
-				{
-					overlayDrawSurf->linkChain = NULL;
-					overlayDrawSurf->nextOnLight = vEntity->drawSurfs;
-					vEntity->drawSurfs = overlayDrawSurf;
-				}
-			}
-		}
-	}
-
 	//---------------------------
 	// copy matrix related stuff for back-end use
 	// and setup a render matrix for faster culling
@@ -815,6 +775,135 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	const idVec3 eye = renderOrigin.IsZero() ? viewDef->renderView.vieworg : ( idVec3d( viewDef->renderView.vieworg ) - renderOrigin ).ToVec3();
 	R_GlobalPointToLocal( vEntity->modelMatrixRel, eye, vEntity->localViewOrigin );
 	const idVec3& localViewOrigin = vEntity->localViewOrigin;
+
+#if defined(USE_INTRINSICS_SSE)
+	const bool mocEnabled = r_useMaskedOcclusionCulling.GetBool() &&
+							tr.maskedOcclusionCulling != NULL &&
+							!viewDef->isMirror &&
+							!viewDef->isSubview &&
+							!renderEntity->weaponDepthHack &&
+							renderEntity->modelDepthHack == 0.0f;
+	unsigned int mocWidth = 0, mocHeight = 0;
+	mocNearCamera_t mocCam;
+	idVec3 localMargin( vec3_zero );
+	if( modelIsVisible && mocEnabled )
+	{
+		tr.maskedOcclusionCulling->GetResolution( mocWidth, mocHeight );
+		R_MocNearCamera( renderEntity->origin, renderEntity->axis, viewDef->renderView.vieworg, R_MocNearRadius( viewDef ), mocCam );
+		const float margin = Max( 0.0f, r_mocSurfaceMargin.GetFloat() );
+		localMargin = mocCam.invPerpScale * margin;
+
+		// Entity-level MOC pre-test for static multi-surface non-world entities (skips decals, overlays,
+		// and all per-surface base/lit/MOC work while leaving shadow-caster generation untouched).
+		if( !model->IsStaticWorldModel() &&
+				model->NumSurfaces() >= 2 &&
+				source->IsDynamicModel() == DM_STATIC &&
+				model->IsDynamicModel() == DM_STATIC &&
+				( renderEntity->customShader == NULL || renderEntity->customShader->Deform() == DFRM_NONE ) )
+		{
+			bool anyDeformSurface = false;
+			for( int s = 0; s < model->NumSurfaces(); s++ )
+			{
+				const idMaterial* sShader = model->Surface( s )->shader;
+				if( sShader == NULL )
+				{
+					continue;
+				}
+				if( renderEntity->customSkin != NULL )
+				{
+					sShader = renderEntity->customSkin->RemapShaderBySkin( sShader );
+					if( sShader == NULL )
+					{
+						continue;
+					}
+				}
+				if( sShader->Deform() != DFRM_NONE )
+				{
+					anyDeformSurface = true;
+					break;
+				}
+			}
+
+			if( !anyDeformSurface )
+			{
+				idBounds entityBounds = model->Bounds( renderEntity );
+				entityBounds.AddBounds( entityDef->localReferenceBounds );
+				if( !entityBounds.IsCleared() )
+				{
+					if( margin > 0.0f )
+					{
+						entityBounds[0] -= localMargin;
+						entityBounds[1] += localMargin;
+					}
+					const bool viewInsideEntity = ( r_mocFixes.GetInteger() & 4 ) ?
+						R_MocBoxNearCamera( entityBounds, mocCam ) : entityBounds.ContainsPoint( localViewOrigin );
+					if( !viewInsideEntity )
+					{
+						vEntity->mocTests += 1;
+						vEntity->mocIndexes += 36;
+						vEntity->mocVerts += 8;
+
+						idRenderMatrix invProjectMVPMatrix;
+						idRenderMatrix::OffsetScaleForBounds( vEntity->unjitteredMVP, entityBounds, invProjectMVPMatrix );
+
+						if( !R_MocTestBox( invProjectMVPMatrix, tr.maskedUnitCubeVerts, entityBounds,
+								vEntity->scissorRect, viewDef->viewport.GetWidth(), viewDef->viewport.GetHeight(),
+								znear, mocCam.determinant, mocWidth, mocHeight ) )
+						{
+							vEntity->mocCulled += 1;
+							modelIsVisible = false;
+							addInteractions = false;
+							if( numContactedLights == 0 )
+							{
+								return;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+#endif
+
+	// add the lightweight blood decal surfaces if the model is directly visible
+	if( modelIsVisible && lodLevel == 0 )
+	{
+		assert( !vEntity->scissorRect.IsEmpty() );
+
+		if( entityDef->decals != NULL && !r_skipDecals.GetBool() )
+		{
+			entityDef->decals->CreateDeferredDecals( model );
+
+			unsigned int numDrawSurfs = entityDef->decals->GetNumDecalDrawSurfs();
+			for( unsigned int i = 0; i < numDrawSurfs; i++ )
+			{
+				drawSurf_t* decalDrawSurf = entityDef->decals->CreateDecalDrawSurf( vEntity, i );
+				if( decalDrawSurf != NULL )
+				{
+					decalDrawSurf->linkChain = NULL;
+					decalDrawSurf->nextOnLight = vEntity->drawSurfs;
+					vEntity->drawSurfs = decalDrawSurf;
+				}
+			}
+		}
+
+		if( entityDef->overlays != NULL && !r_skipOverlays.GetBool() )
+		{
+			entityDef->overlays->CreateDeferredOverlays( model );
+
+			unsigned int numDrawSurfs = entityDef->overlays->GetNumOverlayDrawSurfs();
+			for( unsigned int i = 0; i < numDrawSurfs; i++ )
+			{
+				drawSurf_t* overlayDrawSurf = entityDef->overlays->CreateOverlayDrawSurf( vEntity, model, i );
+				if( overlayDrawSurf != NULL )
+				{
+					overlayDrawSurf->linkChain = NULL;
+					overlayDrawSurf->nextOnLight = vEntity->drawSurfs;
+					vEntity->drawSurfs = overlayDrawSurf;
+				}
+			}
+		}
+	}
 
 	// ---- TRACK F: each surface's own lights ( F7, row 197 ( b ) ) ----
 	// A contacted light with a live static interaction is in the list of exactly the surfaces it reaches
@@ -1004,89 +1093,33 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		//}
 
 #if defined(USE_INTRINSICS_SSE)
-
-		const idBounds& mocBounds = gpuSkinned ? entityDef->localReferenceBounds : tri->bounds;
-		const bool viewInsideSurface = ( r_mocFixes.GetInteger() & 4 ) ?
-			R_MocNearBounds( mocBounds, renderEntity->origin, renderEntity->axis, viewDef ) : tri->bounds.ContainsPoint( localViewOrigin );
-
-		//if( viewInsideSurface && idStr::Cmp( shaderName, "models/weapons/berserk/fist") != 0 )
-		//{
-		//	vEntity->mocTests += 1;
-		//
-		//	tr.viewDef->renderWorld->DebugBounds( colorCyan, tri->bounds, renderEntity->origin );
-		//}
-
-		// RB: test surface visibility by drawing the triangles of the bounds
-		if( surfaceDirectlyVisible && r_useMaskedOcclusionCulling.GetBool() && !viewInsideSurface && !viewDef->isMirror && !viewDef->isSubview )		// review O2-9
+		if( surfaceDirectlyVisible && mocEnabled && shader->IsDrawn() )
 		{
-			if( //!model->IsStaticWorldModel() &&
-				!renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f )
-			{
-				idVec4 triVerts[8];
+			idBounds surfaceBounds = gpuSkinned ? entityDef->localReferenceBounds : tri->bounds;
 
+			// renderer upgrade F6: off its own occluder depth ( r_mocSurfaceMargin ), expanded before near-camera test
+			// and scaled per local axis for uniform world-space margin.
+			if( r_mocSurfaceMargin.GetFloat() > 0.0f )
+			{
+				surfaceBounds[0] -= localMargin;
+				surfaceBounds[1] += localMargin;
+			}
+
+			const bool viewInsideSurface = ( r_mocFixes.GetInteger() & 4 ) ?
+				R_MocBoxNearCamera( surfaceBounds, mocCam ) : tri->bounds.ContainsPoint( localViewOrigin );
+
+			if( !viewInsideSurface )
+			{
+				vEntity->mocTests += 1;
 				vEntity->mocIndexes += 36;
 				vEntity->mocVerts += 8;
 
-				idBounds surfaceBounds;
-#if 1
-				if( gpuSkinned )
-				{
-					surfaceBounds = vEntity->entityDef->localReferenceBounds;
-				}
-				else
-#endif
-				{
-					surfaceBounds = tri->bounds;
-				}
-
-				// renderer upgrade F6: off its own occluder depth ( r_mocSurfaceMargin )
-				if( r_mocSurfaceMargin.GetFloat() > 0.0f )
-				{
-					surfaceBounds.ExpandSelf( r_mocSurfaceMargin.GetFloat() );
-				}
-
-				// F1 ( impl/BUILD-AND-G0.md 10 ): like the light test, this test is formed in the
-				// render-origin frame, the same frame the occluders are rasterised in, not from
-				// renderEntity->origin times worldCullUnjitteredMVP. The absolute product cancels two
-				// world-sized translations in float, and far from the map origin a surface box whose face
-				// lies on an occluder lands behind it and is culled. At r_cameraRelative 0 the origin is
-				// zero and both products are the same bits.
-				idVec3 relativeOrigin = renderEntity->origin;
-				if( !renderOrigin.IsZero() )
-				{
-					// only the translation moves, subtracted in double from the entity origin
-					relativeOrigin.x = float( double( renderEntity->origin.x ) - renderOrigin.x );
-					relativeOrigin.y = float( double( renderEntity->origin.y ) - renderOrigin.y );
-					relativeOrigin.z = float( double( renderEntity->origin.z ) - renderOrigin.z );
-				}
-				idRenderMatrix modelRenderMatrix;
-				idRenderMatrix::CreateFromOriginAxis( relativeOrigin, renderEntity->axis, modelRenderMatrix );
-
-				idRenderMatrix inverseBaseModelProject;
-				idRenderMatrix::OffsetScaleForBounds( modelRenderMatrix, surfaceBounds, inverseBaseModelProject );
-
 				idRenderMatrix invProjectMVPMatrix;
-				idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, inverseBaseModelProject, invProjectMVPMatrix );
+				idRenderMatrix::OffsetScaleForBounds( vEntity->unjitteredMVP, surfaceBounds, invProjectMVPMatrix );
 
-				vEntity->mocTests += 1;
-
-				// NOTE: unit cube instead of zeroToOne cube
-				idVec4* verts = tr.maskedUnitCubeVerts;
-				for( int i = 0; i < 8; i++ )
-				{
-					// transform to clip space
-					invProjectMVPMatrix.TransformPoint( verts[i], triVerts[i] );
-				}
-
-
-				// backface none so objects are still visible where we run into
-#if MOC_MULTITHREADED
-				tr.maskedOcclusionThreaded->SetMatrix( NULL );
-				MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionThreaded->TestTriangles( ( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, MaskedOcclusionCulling::BACKFACE_NONE );
-#else
-				MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestTriangles( ( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, NULL, MaskedOcclusionCulling::BACKFACE_NONE );
-#endif
-				if( result != MaskedOcclusionCulling::VISIBLE )
+				if( !R_MocTestBox( invProjectMVPMatrix, tr.maskedUnitCubeVerts, surfaceBounds,
+						vEntity->scissorRect, viewDef->viewport.GetWidth(), viewDef->viewport.GetHeight(),
+						znear, mocCam.determinant, mocWidth, mocHeight ) )
 				{
 					vEntity->mocCulled += 1;
 					surfaceDirectlyVisible = false;

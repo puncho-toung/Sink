@@ -40,32 +40,194 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 #include "Model_local.h"
 
-bool R_MocNearBounds( const idBounds& bounds, const idVec3& origin, const idMat3& axis, const viewDef_t* view )
+float R_MocNearRadius( const viewDef_t* view )
 {
 	const idRenderMatrix& projection = view->unjitteredProjectionRenderMatrix;
 	const float zNear = r_znear.GetFloat() * ( view->renderView.cramZNear ? 0.25f : 1.0f );
 	const float tx = ( 1.0f + idMath::Fabs( projection[0][2] ) ) / projection[0][0];
 	const float ty = ( 1.0f + idMath::Fabs( projection[1][2] ) ) / projection[1][1];
-	const float radius = zNear * idMath::Sqrt( 1.0f + tx * tx + ty * ty );
+	return zNear * idMath::Sqrt( 1.0f + tx * tx + ty * ty );
+}
+
+void R_MocNearCamera( const idVec3& origin, const idMat3& axis, const idVec3& vieworg, float nearRadius, mocNearCamera_t& out )
+{
 	const float determinant = axis[0] * axis[1].Cross( axis[2] );
+	out.determinant = determinant;
 	if( idMath::Fabs( determinant ) < 1e-10f )
 	{
-		return true;
+		out.degenerate = true;
+		out.localEye.Zero();
+		out.localReach.Zero();
+		out.invPerpScale.Zero();
+		return;
 	}
-	const idVec3 delta = view->renderView.vieworg - origin;
+	out.degenerate = false;
+	const float absDet = idMath::Fabs( determinant );
+	const idVec3 delta = vieworg - origin;
 	for( int i = 0; i < 3; i++ )
 	{
 		// Solve the scaled model axis rather than assuming an orthonormal rotation.
 		const idVec3 normal = axis[( i + 1 ) % 3].Cross( axis[( i + 2 ) % 3] );
-		const float eye = ( delta * normal ) / determinant;
-		const float reach = radius * normal.Length() / idMath::Fabs( determinant );
-		if( eye < bounds[0][i] - reach || eye > bounds[1][i] + reach )
+		out.localEye[i] = ( delta * normal ) / determinant;
+		const float invScale = normal.Length() / absDet;
+		out.invPerpScale[i] = invScale;
+		out.localReach[i] = nearRadius * invScale;
+	}
+}
+
+bool R_MocBoxNearCamera( const idBounds& bounds, const mocNearCamera_t& cam )
+{
+	if( cam.degenerate )
+	{
+		return true;
+	}
+	for( int i = 0; i < 3; i++ )
+	{
+		if( cam.localEye[i] < bounds[0][i] - cam.localReach[i] || cam.localEye[i] > bounds[1][i] + cam.localReach[i] )
 		{
 			return false;
 		}
 	}
 	return true;
 }
+
+bool R_MocNearBounds( const idBounds& bounds, const idVec3& origin, const idMat3& axis, const viewDef_t* view )
+{
+	mocNearCamera_t cam;
+	R_MocNearCamera( origin, axis, view->renderView.vieworg, R_MocNearRadius( view ), cam );
+	return R_MocBoxNearCamera( bounds, cam );
+}
+
+#if defined(USE_INTRINSICS_SSE)
+bool R_MocTestBox( const idRenderMatrix& boxToClip, const idVec4* cubeVerts, const idBounds& localBounds,
+				   const idScreenRect& scissorRect, int viewWidth, int viewHeight, float zNear,
+				   float axisDet, unsigned int mocWidth, unsigned int mocHeight )
+{
+	if( tr.maskedOcclusionCulling == NULL || mocWidth == 0 || mocHeight == 0 )
+	{
+		return true;
+	}
+
+	idVec4 triVerts[8];
+	float wmin = idMath::INFINITUM;
+	float ndcMinX = idMath::INFINITUM, ndcMinY = idMath::INFINITUM;
+	float ndcMaxX = -idMath::INFINITUM, ndcMaxY = -idMath::INFINITUM;
+	unsigned int clipMask = 0;
+
+	for( int i = 0; i < 8; i++ )
+	{
+		boxToClip.TransformPoint( cubeVerts[i], triVerts[i] );
+		const float x = triVerts[i].x;
+		const float y = triVerts[i].y;
+		const float w = triVerts[i].w;
+		wmin = Min( wmin, w );
+
+		if( w <= zNear )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_NEAR;
+		}
+		if( x < -w )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_LEFT;
+		}
+		if( x > w )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_RIGHT;
+		}
+		if( y < -w )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_BOTTOM;
+		}
+		if( y > w )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_TOP;
+		}
+		if( w > zNear )
+		{
+			const float invW = 1.0f / w;
+			const float nx = x * invW;
+			const float ny = y * invW;
+			ndcMinX = Min( ndcMinX, nx );
+			ndcMaxX = Max( ndcMaxX, nx );
+			ndcMinY = Min( ndcMinY, ny );
+			ndcMaxY = Max( ndcMaxY, ny );
+		}
+	}
+
+	// Broadphase TestRect when all 8 corners sit in front of zNear.
+	// Dilate by 1 full MOC pixel (2 / mocDim in NDC) so TAA jitter, half-res rasterization,
+	// and TestRect cvttps truncation cannot falsely cull thin or subpixel geometry.
+	if( wmin > zNear )
+	{
+		const float dilX = 2.0f / float( mocWidth );
+		const float dilY = 2.0f / float( mocHeight );
+		float rectMinX = Max( -1.0f, ndcMinX - dilX );
+		float rectMaxX = Min( 1.0f, ndcMaxX + dilX );
+		float rectMinY = Max( -1.0f, ndcMinY - dilY );
+		float rectMaxY = Min( 1.0f, ndcMaxY + dilY );
+
+		if( !scissorRect.IsEmpty() && viewWidth > 0 && viewHeight > 0 )
+		{
+			const float scisMinX = -1.0f + 2.0f * float( scissorRect.x1 - 1 ) / float( viewWidth ) - dilX;
+			const float scisMaxX = -1.0f + 2.0f * float( scissorRect.x2 + 2 ) / float( viewWidth ) + dilX;
+			const float scisMinY = -1.0f + 2.0f * float( scissorRect.y1 - 1 ) / float( viewHeight ) - dilY;
+			const float scisMaxY = -1.0f + 2.0f * float( scissorRect.y2 + 2 ) / float( viewHeight ) + dilY;
+			rectMinX = Max( rectMinX, scisMinX );
+			rectMaxX = Min( rectMaxX, scisMaxX );
+			rectMinY = Max( rectMinY, scisMinY );
+			rectMaxY = Min( rectMaxY, scisMaxY );
+		}
+
+		if( rectMinX >= rectMaxX || rectMinY >= rectMaxY )
+		{
+			return false;
+		}
+
+#if MOC_MULTITHREADED
+		if( tr.maskedOcclusionThreaded->TestRect( rectMinX, rectMinY, rectMaxX, rectMaxY, wmin ) != MaskedOcclusionCulling::VISIBLE )
+#else
+		if( tr.maskedOcclusionCulling->TestRect( rectMinX, rectMinY, rectMaxX, rectMaxY, wmin ) != MaskedOcclusionCulling::VISIBLE )
+#endif
+		{
+			return false;
+		}
+	}
+
+	int degenerateAxes = 0;
+	for( int a = 0; a < 3; a++ )
+	{
+		if( ( localBounds[1][a] - localBounds[0][a] ) <= 1e-4f )
+		{
+			degenerateAxes++;
+		}
+	}
+	if( degenerateAxes >= 2 )
+	{
+		// 1D line or 0D point box passed TestRect; zero-area triangles would falsely return OCCLUDED.
+		return true;
+	}
+
+	MaskedOcclusionCulling::BackfaceWinding bfWinding;
+	if( degenerateAxes == 1 || idMath::Fabs( axisDet ) < 1e-10f )
+	{
+		bfWinding = MaskedOcclusionCulling::BACKFACE_NONE;
+	}
+	else
+	{
+		bfWinding = ( axisDet > 0.0f ) ? MaskedOcclusionCulling::BACKFACE_CCW : MaskedOcclusionCulling::BACKFACE_CW;
+	}
+
+#if MOC_MULTITHREADED
+	tr.maskedOcclusionThreaded->SetMatrix( NULL );
+	const MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionThreaded->TestTriangles(
+				( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, bfWinding, ( MaskedOcclusionCulling::ClipPlanes )clipMask );
+#else
+	const MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestTriangles(
+				( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, NULL, bfWinding, ( MaskedOcclusionCulling::ClipPlanes )clipMask );
+#endif
+	return result == MaskedOcclusionCulling::VISIBLE;
+}
+#endif
 
 static const float CHECK_BOUNDS_EPSILON = 1.0f;
 
@@ -166,7 +328,7 @@ static bool R_MocHasEnabledStage( const idMaterial* shader, const renderEntity_t
 			renderEntity->referenceShader->EvaluateRegisters( refRegs, renderEntity->shaderParms,
 					viewDef->renderView.shaderParms,
 					viewDef->renderView.time[renderEntity->timeGroup] * 0.001f, renderEntity->referenceSound );
-			const shaderStage_t* pStage = renderEntity->referenceShader->GetStage( 0 );
+			const shaderStage_t* pStage = ( renderEntity->referenceShader->GetNumStages() > 0 ) ? renderEntity->referenceShader->GetStage( 0 ) : NULL;
 			memcpy( generatedShaderParms, renderEntity->shaderParms, sizeof( generatedShaderParms ) );
 			if( pStage != NULL )
 			{

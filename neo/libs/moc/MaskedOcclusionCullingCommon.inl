@@ -510,6 +510,7 @@ public:
 		triMask &= ~outMask;
 	}
 
+	template<int TEST_Z>
 	FORCE_INLINE void ClipTriangleAndAddToBuffer( __mw* vtxX, __mw* vtxY, __mw* vtxW, __m128* clippedTrisBuffer, int& clipWriteIdx, unsigned int& triMask, unsigned int triClipMask, ClipPlanes clipPlaneMask )
 	{
 		if( !triClipMask )
@@ -529,105 +530,110 @@ public:
 		__m128 vtxBuf[2][8];
 
 #if CLIPPING_PRESERVES_ORDER != 0
-		unsigned int clipMask = triClipMask & triMask;
-		unsigned int clipAndStraddleMask = ( straddleMask[0] | straddleMask[1] | straddleMask[2] | straddleMask[3] | straddleMask[4] ) & clipMask;
-		// no clipping needed after all - early out
-		if( clipAndStraddleMask == 0 )
+		if( !TEST_Z )
 		{
-			return;
-		}
-		while( clipMask )
-		{
-			// Find and setup next triangle to clip
-			unsigned int triIdx = find_clear_lsb( &clipMask );
-			unsigned int triBit = ( 1U << triIdx );
-			assert( triIdx < SIMD_LANES );
-
-			int bufIdx = 0;
-			int nClippedVerts = 3;
-			for( int i = 0; i < 3; i++ )
+			unsigned int clipMask = triClipMask & triMask;
+			unsigned int clipAndStraddleMask = ( straddleMask[0] | straddleMask[1] | straddleMask[2] | straddleMask[3] | straddleMask[4] ) & clipMask;
+			// no clipping needed after all - early out
+			if( clipAndStraddleMask == 0 )
 			{
-				vtxBuf[0][i] = _mm_setr_ps( simd_f32( vtxX[i] )[triIdx], simd_f32( vtxY[i] )[triIdx], simd_f32( vtxW[i] )[triIdx], 1.0f );
+				return;
 			}
-
-			// Clip triangle with straddling planes.
-			for( int i = 0; i < 5; ++i )
+			while( clipMask )
 			{
-				if( ( straddleMask[i] & triBit ) && ( clipPlaneMask & ( 1 << i ) ) ) // <- second part maybe not needed?
-				{
-					nClippedVerts = ClipPolygon( vtxBuf[bufIdx ^ 1], vtxBuf[bufIdx], mCSFrustumPlanes[i], nClippedVerts );
-					bufIdx ^= 1;
-				}
-			}
+				// Find and setup next triangle to clip
+				unsigned int triIdx = find_clear_lsb( &clipMask );
+				unsigned int triBit = ( 1U << triIdx );
+				assert( triIdx < SIMD_LANES );
 
-			if( nClippedVerts >= 3 )
-			{
-				// Write all triangles into the clip buffer and process them next loop iteration
-				clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
-				clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][1];
-				clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][2];
-				clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
-				for( int i = 2; i < nClippedVerts - 1; i++ )
-				{
-					clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
-					clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][i];
-					clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][i + 1];
-					clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
-				}
-			}
-		}
-		// since all triangles were copied to clip buffer for next iteration, skip further processing
-		triMask = 0;
-#else
-		unsigned int clipMask = ( straddleMask[0] | straddleMask[1] | straddleMask[2] | straddleMask[3] | straddleMask[4] ) & ( triClipMask & triMask );
-		while( clipMask )
-		{
-			// Find and setup next triangle to clip
-			unsigned int triIdx = find_clear_lsb( &clipMask );
-			unsigned int triBit = ( 1U << triIdx );
-			assert( triIdx < SIMD_LANES );
-
-			int bufIdx = 0;
-			int nClippedVerts = 3;
-			for( int i = 0; i < 3; i++ )
-			{
-				vtxBuf[0][i] = _mm_setr_ps( simd_f32( vtxX[i] )[triIdx], simd_f32( vtxY[i] )[triIdx], simd_f32( vtxW[i] )[triIdx], 1.0f );
-			}
-
-			// Clip triangle with straddling planes.
-			for( int i = 0; i < 5; ++i )
-			{
-				if( ( straddleMask[i] & triBit ) && ( clipPlaneMask & ( 1 << i ) ) )
-				{
-					nClippedVerts = ClipPolygon( vtxBuf[bufIdx ^ 1], vtxBuf[bufIdx], mCSFrustumPlanes[i], nClippedVerts );
-					bufIdx ^= 1;
-				}
-			}
-
-			if( nClippedVerts >= 3 )
-			{
-				// Write the first triangle back into the list of currently processed triangles
+				int bufIdx = 0;
+				int nClippedVerts = 3;
 				for( int i = 0; i < 3; i++ )
 				{
-					simd_f32( vtxX[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[0];
-					simd_f32( vtxY[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[1];
-					simd_f32( vtxW[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[2];
+					vtxBuf[0][i] = _mm_setr_ps( simd_f32( vtxX[i] )[triIdx], simd_f32( vtxY[i] )[triIdx], simd_f32( vtxW[i] )[triIdx], 1.0f );
 				}
-				// Write the remaining triangles into the clip buffer and process them next loop iteration
-				for( int i = 2; i < nClippedVerts - 1; i++ )
+
+				// Clip triangle with straddling planes.
+				for( int i = 0; i < 5; ++i )
 				{
+					if( ( straddleMask[i] & triBit ) && ( clipPlaneMask & ( 1 << i ) ) ) // <- second part maybe not needed?
+					{
+						nClippedVerts = ClipPolygon( vtxBuf[bufIdx ^ 1], vtxBuf[bufIdx], mCSFrustumPlanes[i], nClippedVerts );
+						bufIdx ^= 1;
+					}
+				}
+
+				if( nClippedVerts >= 3 )
+				{
+					// Write all triangles into the clip buffer and process them next loop iteration
 					clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
-					clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][i];
-					clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][i + 1];
+					clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][1];
+					clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][2];
 					clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
+					for( int i = 2; i < nClippedVerts - 1; i++ )
+					{
+						clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
+						clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][i];
+						clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][i + 1];
+						clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
+					}
 				}
 			}
-			else // Kill triangles that was removed by clipping
+			// since all triangles were copied to clip buffer for next iteration, skip further processing
+			triMask = 0;
+		}
+		else
+#endif
+		{
+			unsigned int clipMask = ( straddleMask[0] | straddleMask[1] | straddleMask[2] | straddleMask[3] | straddleMask[4] ) & ( triClipMask & triMask );
+			while( clipMask )
 			{
-				triMask &= ~triBit;
+				// Find and setup next triangle to clip
+				unsigned int triIdx = find_clear_lsb( &clipMask );
+				unsigned int triBit = ( 1U << triIdx );
+				assert( triIdx < SIMD_LANES );
+
+				int bufIdx = 0;
+				int nClippedVerts = 3;
+				for( int i = 0; i < 3; i++ )
+				{
+					vtxBuf[0][i] = _mm_setr_ps( simd_f32( vtxX[i] )[triIdx], simd_f32( vtxY[i] )[triIdx], simd_f32( vtxW[i] )[triIdx], 1.0f );
+				}
+
+				// Clip triangle with straddling planes.
+				for( int i = 0; i < 5; ++i )
+				{
+					if( ( straddleMask[i] & triBit ) && ( clipPlaneMask & ( 1 << i ) ) )
+					{
+						nClippedVerts = ClipPolygon( vtxBuf[bufIdx ^ 1], vtxBuf[bufIdx], mCSFrustumPlanes[i], nClippedVerts );
+						bufIdx ^= 1;
+					}
+				}
+
+				if( nClippedVerts >= 3 )
+				{
+					// Write the first triangle back into the list of currently processed triangles
+					for( int i = 0; i < 3; i++ )
+					{
+						simd_f32( vtxX[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[0];
+						simd_f32( vtxY[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[1];
+						simd_f32( vtxW[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[2];
+					}
+					// Write the remaining triangles into the clip buffer and process them next loop iteration
+					for( int i = 2; i < nClippedVerts - 1; i++ )
+					{
+						clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
+						clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][i];
+						clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][i + 1];
+						clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
+					}
+				}
+				else // Kill triangles that was removed by clipping
+				{
+					triMask &= ~triBit;
+				}
 			}
 		}
-#endif
 	}
 
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1672,7 +1678,7 @@ public:
 			__mw vtxX[3], vtxY[3], vtxW[3];
 			unsigned int triMask = SIMD_ALL_LANES_MASK;
 
-			GatherTransformClip<FAST_GATHER>( clipHead, clipTail, numLanes, nTris, triIndex, vtxX, vtxY, vtxW, inVtx, inTrisPtr, vtxLayout, modelToClipMatrix, clipTriBuffer, triMask, clipPlaneMask );
+			GatherTransformClip<TEST_Z, FAST_GATHER>( clipHead, clipTail, numLanes, nTris, triIndex, vtxX, vtxY, vtxW, inVtx, inTrisPtr, vtxLayout, modelToClipMatrix, clipTriBuffer, triMask, clipPlaneMask );
 
 			if( triMask == 0x0 )
 			{
@@ -1957,7 +1963,7 @@ public:
 			unsigned int triMask = SIMD_ALL_LANES_MASK;
 			__mw vtxX[3], vtxY[3], vtxW[3];
 
-			GatherTransformClip<FAST_GATHER>( clipHead, clipTail, numLanes, nTris, triIndex, vtxX, vtxY, vtxW, inVtx, inTrisPtr, vtxLayout, modelToClipMatrix, clipTriBuffer, triMask, clipPlaneMask );
+			GatherTransformClip<0, FAST_GATHER>( clipHead, clipTail, numLanes, nTris, triIndex, vtxX, vtxY, vtxW, inVtx, inTrisPtr, vtxLayout, modelToClipMatrix, clipTriBuffer, triMask, clipPlaneMask );
 
 			if( triMask == 0x0 )
 			{
@@ -2065,7 +2071,7 @@ public:
 		}
 	}
 
-	template<int FAST_GATHER>
+	template<int TEST_Z, int FAST_GATHER>
 	void GatherTransformClip( int& clipHead, int& clipTail, int& numLanes, int nTris, int& triIndex, __mw* vtxX, __mw* vtxY, __mw* vtxW, const float* inVtx, const unsigned int*& inTrisPtr, const VertexLayout& vtxLayout, const float* modelToClipMatrix, __m128* clipTriBuffer, unsigned int& triMask, ClipPlanes clipPlaneMask )
 	{
 		//////////////////////////////////////////////////////////////////////////////
@@ -2079,15 +2085,20 @@ public:
 			clippedTris = min( clippedTris, SIMD_LANES );
 
 #if CLIPPING_PRESERVES_ORDER != 0
-			// if preserving order, don't mix clipped and new triangles, handle the clip buffer fully
-			// and then continue gathering; this is not as efficient - ideally we want to gather
-			// at the end (if clip buffer has less than SIMD_LANES triangles) but that requires
-			// more modifications below - something to do in the future.
-			numLanes = 0;
-#else
-			// Fill out SIMD registers by fetching more triangles.
-			numLanes = max( 0, min( SIMD_LANES - clippedTris, nTris - triIndex ) );
+			if( !TEST_Z )
+			{
+				// if preserving order, don't mix clipped and new triangles, handle the clip buffer fully
+				// and then continue gathering; this is not as efficient - ideally we want to gather
+				// at the end (if clip buffer has less than SIMD_LANES triangles) but that requires
+				// more modifications below - something to do in the future.
+				numLanes = 0;
+			}
+			else
 #endif
+			{
+				// Fill out SIMD registers by fetching more triangles.
+				numLanes = max( 0, min( SIMD_LANES - clippedTris, nTris - triIndex ) );
+			}
 
 			if( numLanes > 0 )
 			{
@@ -2148,7 +2159,7 @@ public:
 
 		if( clipPlaneMask != ClipPlanes::CLIP_PLANE_NONE )
 		{
-			ClipTriangleAndAddToBuffer( vtxX, vtxY, vtxW, clipTriBuffer, clipHead, triMask, triClipMask, clipPlaneMask );
+			ClipTriangleAndAddToBuffer<TEST_Z>( vtxX, vtxY, vtxW, clipTriBuffer, clipHead, triMask, triClipMask, clipPlaneMask );
 		}
 	}
 
