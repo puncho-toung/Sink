@@ -230,6 +230,7 @@ private:
 
 	// RB
 	void				AmbientPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool fillGbuffer );
+	bool				IsComplementVertexBlend( const idMaterial* mat, const float* regs, const idVec4& diffuseColor, const idVec4& specularColor );
 	void				SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum );
 
 	// ---- X0: renderer upgrade seams ----

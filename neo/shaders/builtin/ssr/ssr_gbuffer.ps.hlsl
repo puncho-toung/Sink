@@ -180,6 +180,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 
 	float3 globalNormal;
+	float3 unbentGlobalNormal = float3( 0.0, 0.0, 1.0 );
 	float3 fixGlobalPosition = float3( 0.0, 0.0, 0.0 );
 	float3 fixGlobalView = float3( 0.0, 0.0, 1.0 );
 	[branch]
@@ -206,7 +207,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		fixGlobalView = ( vv2 > 1e-12 ) ? ( viewVec * rsqrt( vv2 ) ) : float3( 0.0, 0.0, 1.0 );
 
 		float3 localNormal = fwdLocalNormal;
-#if MS_LIVE
+#if !MS_DEF
 		{
 			float3 nPre;
 			nPre.x = dot3( localNormal, fragment.texcoord4.xyz );
@@ -215,13 +216,13 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float nPre2 = dot( nPre, nPre );
 			nPre = ( nPre2 > 1e-12 ) ? ( nPre * rsqrt( nPre2 ) ) : float3( 0.0, 0.0, 1.0 );
 			const float grazing = 1.0 - saturate( dot3( nPre, fixGlobalView ) );
-#if SSR_CENSUS
 			const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
+#if MS_LIVE
 			const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
 			const float cMax = 1.0 + ( ( gridSurf ? 1.2 : 1.4 ) - 1.0 ) * pc.rpShading.w;
 #else
-			const float cMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
-			const float cMax = 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w;
+			const float cMin = gridSurf ? 0.8 : 1.0;
+			const float cMax = gridSurf ? 1.2 : 1.4;
 #endif
 			localNormal.xy *= lerp( cMin, cMax, grazing );
 			localNormal = normalize( localNormal );
@@ -232,6 +233,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		globalNormal.z = dot3( localNormal, fragment.texcoord6.xyz );
 		const float gn2 = dot( globalNormal, globalNormal );
 		globalNormal = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0, 0.0, 1.0 );
+		unbentGlobalNormal = globalNormal;
 
 #if MS_LIVE
 		const float anisoAmt = ( ( shadingSwitches & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
@@ -262,7 +264,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// over the bound, and a spare )
 	float3 globalPosition = fixGlobalPosition;
 	float3 globalView = fixGlobalView;
-	float3 cNormal = globalNormal;
+	float3 cNormal = unbentGlobalNormal;
 	[branch]
 	if( !gbufFix )
 	{

@@ -61,13 +61,7 @@ void main( uint3 dispatchThreadId : SV_DispatchThreadID )
 	uint zLast = min( ( froxel.boxMin.w > 0.0 ) ? uint( max( froxel.boxMax.z, 0.0 ) ) : ( gridSlices - 1u ), 127u );
 	if( froxel.skipParms.x > 0.0 )
 	{
-		const float reach = FroxelColumnReach( t_Columns, col );
-		if( reach < 0.0 )
-		{
-			u_SliceMask[ col ] = uint4( 0u, 0u, 0u, 0u );
-			return;
-		}
-		zLast = min( zLast, uint( floor( reach ) ) );
+		zLast = min( zLast, uint( floor( FroxelColumnReach( t_Columns, col ) ) ) );
 	}
 	if( zFirst > zLast )
 	{
@@ -89,13 +83,14 @@ void main( uint3 dispatchThreadId : SV_DispatchThreadID )
 		}
 	}
 
-	// Conservative jitter-padded frustum-sphere overlap for RLF_FOGLIGHT records
-	const uint numRecords = min( uint( froxel.gridSize.w ), 256u );
+	// Conservative jitter-padded frustum-sphere overlap for RLF_FOGLIGHT records (up to MAX_RECORD_LIGHTS = 1024)
+	const uint numRecords = min( uint( froxel.gridSize.w ), 1024u );
 	if( froxel.mediaParms2.w > 0.0 && numRecords > 1u )
 	{
 		const float2 latMin = FroxelColumnLateral( float2( col ) - 0.5 );
 		const float2 latMax = FroxelColumnLateral( float2( col ) + 1.5 );
 		const uint numWords = ( numRecords + 31u ) / 32u;
+		bool fillAll = false;
 		for( uint w = 0u; w < numWords; w++ )
 		{
 			uint bits = froxel.takeMask[ w >> 2u ][ w & 3u ];
@@ -118,9 +113,10 @@ void main( uint3 dispatchThreadId : SV_DispatchThreadID )
 					continue;
 				}
 				const float4 sphere = rec.originInvRadiusSq;
-				if( sphere.w <= 0.0 )
+				if( sphere.w <= 1e-20 )
 				{
 					mask |= SliceMaskRangeBits( zFirst, zLast );
+					fillAll = true;
 					break;
 				}
 				const float r2 = 1.001 / sphere.w;
@@ -150,6 +146,10 @@ void main( uint3 dispatchThreadId : SV_DispatchThreadID )
 				{
 					mask |= SliceMaskRangeBits( sLo, sHi );
 				}
+			}
+			if( fillAll )
+			{
+				break;
 			}
 		}
 	}

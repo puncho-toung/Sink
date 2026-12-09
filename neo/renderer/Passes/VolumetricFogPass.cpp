@@ -715,8 +715,8 @@ void VolumetricFogPass::InitKernel( kernel_t& kernel, const char* shaderName, bo
 	{
 		layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) );
 	}
-	layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) );	// WP-R3: the slice mask ( dummy when off )
 	layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_UAV( 0 ) );
+	layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) );	// WP-R3: the slice mask ( matches RebuildSliceMaskSets order )
 	kernel.layout = m_Device->createBindingLayout( layoutDesc );
 
 	nvrhi::ComputePipelineDesc pipelineDesc;
@@ -1864,9 +1864,31 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		constants.boxMax.w = 1.0f + ( float )( ( m_Layers.View()->blanket >= 0 ) ? m_Layers.View()->blanket : 127 );
 	}
 	// WP-R3: r3Parms.x turns on the slice-occupancy mask in resolve, integrate and inject ( lazy allocated only when on and <= 128 slices );
-	// r3Parms.y turns on the wave-cull inject. Both 0 ( the default ) leave the picture byte-for-byte unchanged
+	// build/verify m_SliceMaskSet BEFORE writing constants.r3Parms so a binding-set allocation failure falls back to 0 cleanly
 	const bool wantSliceMask = clearAir && r_volumetricFogSliceMask.GetBool() && gridSlices <= 128 && r_volumetricFogDebug.GetInteger() == 0 && m_SliceMaskKernel.pipeline != nullptr;
-	const bool sliceMaskActive = CheckSliceMask( m_GridWidth, m_GridHeight, wantSliceMask );
+	bool sliceMaskActive = CheckSliceMask( m_GridWidth, m_GridHeight, wantSliceMask );
+	if( sliceMaskActive )
+	{
+		nvrhi::IResource* maskKey[4] = { m_Media.Get(), m_Columns.Get(), backEnd.recordLightsBuffer.Get(), m_SliceMask.Get() };
+		if( !m_SliceMaskSet || memcmp( maskKey, m_SliceMaskSetKey, sizeof( maskKey ) ) != 0 )
+		{
+			nvrhi::BindingSetDesc maskDesc;
+			maskDesc.bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
+				nvrhi::BindingSetItem::Texture_SRV( 0, m_Media ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, m_Columns ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, backEnd.recordLightsBuffer ),
+				nvrhi::BindingSetItem::Texture_UAV( 0, m_SliceMask )
+			};
+			m_SliceMaskSet = m_Device->createBindingSet( maskDesc, m_SliceMaskKernel.layout );
+			memcpy( m_SliceMaskSetKey, maskKey, sizeof( maskKey ) );
+		}
+		if( !m_SliceMaskSet )
+		{
+			sliceMaskActive = CheckSliceMask( m_GridWidth, m_GridHeight, false );
+		}
+	}
 	if( !m_Inject.bindingSet && !CheckInjectSet() )
 	{
 		m_Layers.BillowMapRequestNotRun( "the fog's inject binding set could not be made" );
@@ -1933,29 +1955,11 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// WP-R3: build the 128-bit per-column slice occupancy mask once per column before inject/resolve/integrate read it
 	if( sliceMaskActive )
 	{
-		nvrhi::IResource* maskKey[4] = { m_Media.Get(), m_Columns.Get(), backEnd.recordLightsBuffer.Get(), m_SliceMask.Get() };
-		if( !m_SliceMaskSet || memcmp( maskKey, m_SliceMaskSetKey, sizeof( maskKey ) ) != 0 )
-		{
-			nvrhi::BindingSetDesc maskDesc;
-			maskDesc.bindings =
-			{
-				nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
-				nvrhi::BindingSetItem::Texture_SRV( 0, m_Media ),
-				nvrhi::BindingSetItem::Texture_SRV( 1, m_Columns ),
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, backEnd.recordLightsBuffer ),
-				nvrhi::BindingSetItem::Texture_UAV( 0, m_SliceMask )
-			};
-			m_SliceMaskSet = m_Device->createBindingSet( maskDesc, m_SliceMaskKernel.layout );
-			memcpy( m_SliceMaskSetKey, maskKey, sizeof( maskKey ) );
-		}
-		if( m_SliceMaskSet )
-		{
-			OPTICK_GPU_EVENT( "Fog_SliceMask" );
-			state.pipeline = m_SliceMaskKernel.pipeline;
-			state.bindings = { m_SliceMaskSet };
-			commandList->setComputeState( state );
-			commandList->dispatch( groupsX, groupsY, 1 );
-		}
+		OPTICK_GPU_EVENT( "Fog_SliceMask" );
+		state.pipeline = m_SliceMaskKernel.pipeline;
+		state.bindings = { m_SliceMaskSet };
+		commandList->setComputeState( state );
+		commandList->dispatch( groupsX, groupsY, 1 );
 	}
 	// WP-J21: the glow forms, in a view under the bloom's gate with the fog's glow on and every part of them there
 	const bool glow = !m_GlowDead && m_InjectGlowSet && m_IntegrateGlowSets[ 1 - m_ResolvedIndex ] && BloomPass::FogGlowWantedForView( viewDef );

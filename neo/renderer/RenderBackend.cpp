@@ -1657,19 +1657,109 @@ static bool RB_InteractionWillDraw( const drawInteraction_t* din )
 	{
 		return false;
 	}
+	const idImage* diffImg = din->diffuseImage;
+	const idImage* specImg = din->specularImage;
+	idVec4 specCol = din->specularColor;
 	if( r_skipDiffuse.GetInteger() == 3 )
 	{
-		return true;
+		diffImg = globalImages->redClayImage;
+		specImg = globalImages->plasticSpecImage;
+		specCol = colorWhite;
 	}
-	const idImage* diffImg = ( r_skipDiffuse.GetInteger() == 2 ) ? globalImages->whiteImage
-		: ( ( din->diffuseImage == NULL || r_skipDiffuse.GetInteger() > 0 ) ? globalImages->blackDiffuseImage : din->diffuseImage );
-	const idImage* specImg = ( din->specularImage == NULL || r_skipSpecular.GetBool() || ( din->vLight && din->vLight->lightShader->IsAmbientLight() ) )
-		? globalImages->blackImage : din->specularImage;
+	else if( r_skipDiffuse.GetInteger() == 2 )
+	{
+		diffImg = globalImages->whiteImage;
+	}
+	else if( diffImg == NULL || r_skipDiffuse.GetInteger() > 0 )
+	{
+		diffImg = globalImages->blackDiffuseImage;
+	}
+	if( specImg == NULL || r_skipSpecular.GetBool() || ( din->vLight && din->vLight->lightShader->IsAmbientLight() ) )
+	{
+		specImg = globalImages->blackImage;
+	}
 	const bool diffuseIsBlack = ( diffImg == globalImages->blackImage )
 								|| ( ( din->diffuseColor[0] <= 0 ) && ( din->diffuseColor[1] <= 0 ) && ( din->diffuseColor[2] <= 0 ) );
 	const bool specularIsBlack = ( specImg == globalImages->blackImage )
-								 || ( ( din->specularColor[0] <= 0 ) && ( din->specularColor[1] <= 0 ) && ( din->specularColor[2] <= 0 ) );
+								 || ( ( specCol[0] <= 0 ) && ( specCol[1] <= 0 ) && ( specCol[2] <= 0 ) );
 	return !( diffuseIsBlack && specularIsBlack );
+}
+
+bool idRenderBackend::IsComplementVertexBlend( const idMaterial* mat, const float* regs, const idVec4& diffuseColor, const idVec4& specularColor )
+{
+	drawInteraction_t sim = {};
+	sim.diffuseColor.Set( 1.0f, 1.0f, 1.0f, 1.0f );
+	sim.specularColor.Set( 0.0f, 0.0f, 0.0f, 0.0f );
+	sim.vertexColor = SVC_IGNORE;
+
+	int drawnCount = 0;
+	bool sawModulate = false;
+	bool sawInverse = false;
+	bool allComplement = true;
+
+	auto flushSim = [&]()
+	{
+		if( !RB_InteractionWillDraw( &sim ) )
+		{
+			return;
+		}
+		drawnCount++;
+		if( sim.vertexColor == SVC_MODULATE )
+		{
+			sawModulate = true;
+		}
+		else if( sim.vertexColor == SVC_INVERSE_MODULATE )
+		{
+			sawInverse = true;
+		}
+		else
+		{
+			allComplement = false;
+		}
+	};
+
+	for( int s = 0; s < mat->GetNumStages(); s++ )
+	{
+		const shaderStage_t* st = mat->GetStage( s );
+		if( !regs[ st->conditionRegister ] )
+		{
+			continue;
+		}
+		switch( st->lighting )
+		{
+			case SL_BUMP:
+				if( sim.bumpImage != NULL )
+				{
+					flushSim();
+				}
+				sim.bumpImage = st->texture.image;
+				sim.diffuseImage = NULL;
+				sim.specularImage = NULL;
+				break;
+			case SL_DIFFUSE:
+				if( sim.diffuseImage != NULL )
+				{
+					flushSim();
+				}
+				sim.diffuseImage = st->texture.image;
+				sim.vertexColor = st->vertexColor;
+				SetupInteractionStage( st, regs, diffuseColor.ToFloatPtr(), sim.diffuseMatrix, sim.diffuseColor.ToFloatPtr() );
+				break;
+			case SL_SPECULAR:
+				if( sim.specularImage != NULL )
+				{
+					flushSim();
+				}
+				sim.specularImage = st->texture.image;
+				sim.vertexColor = st->vertexColor;
+				SetupInteractionStage( st, regs, specularColor.ToFloatPtr(), sim.specularMatrix, sim.specularColor.ToFloatPtr() );
+				break;
+			default:
+				break;
+		}
+	}
+	flushSim();
+	return drawnCount == 2 && allComplement && sawModulate && sawInverse;
 }
 
 void idRenderBackend::SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum )
@@ -1814,23 +1904,31 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	{
 		const bool ssrPbr = ( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD );
 		int ssrSet = shadingExtView ? 1 : ( shadingDefView ? 2 : 0 );
-		// ---- WP-R0 ( Wave 1A ): an anisotropic "ssr" draw in the _def view takes the _xset row too, so the
+		// ---- WP-R0 ( Wave 1A ): an anisotropic "ssr" draw takes the _xset row too, so the
 		// G-buffer's bent normal matches the forward's MS_LIVE one ( ssr_gbuffer.ps.hlsl ) ----
-		if( r_gbufferNormalFix.GetBool() && shadingAnisoView && din->surf->material != NULL
-			&& din->surf->material->GetAnisotropy() != 0.0f && ssrSet == 2 )
+		if( r_gbufferNormalFix.GetBool() && shadingAnisoView && din->surf != NULL && din->surf->material != NULL
+			&& din->surf->material->GetAnisotropy() != 0.0f && ssrSet != 1 )
 		{
 			ssrSet = 1;
 		}
 		// ---- END WP-R0 ----
 		renderProgManager.BindShader_SsrGBuffer( din->surf->jointCache != 0, ssrPbr, ssrSet, ssrCensusView );
-		if( ssrCensusView )
+		if( ssrCensusView || r_gbufferNormalFix.GetBool() )
 		{
 			memcpy( ssrSavedLane.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LOCALLIGHTORIGIN ), sizeof( idVec4 ) );
 			const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
-			// z: the material is tagged in a view that traces, so the census rows write its roughness; every other material
-			// keeps the plain program's 1 there ( Neon's review, 1 )
-			const bool ssrTagged = ssrView && din->surf->material->TestMaterialFlag( MF_SSR );
-			const idVec4 lane( ssrGridSurf ? 1.0f : 0.0f, ( float )ssrPass->CensusSlot( din->surf->material ), ssrTagged ? 1.0f : 0.0f, 0.0f );
+			idVec4 lane = ssrSavedLane;
+			if( ssrCensusView )
+			{
+				// z: the material is tagged in a view that traces, so the census rows write its roughness; every other material
+				// keeps the plain program's 1 there ( Neon's review, 1 )
+				const bool ssrTagged = ssrView && din->surf->material->TestMaterialFlag( MF_SSR );
+				lane = idVec4( ssrGridSurf ? 1.0f : 0.0f, ( float )ssrPass->CensusSlot( din->surf->material ), ssrTagged ? 1.0f : 0.0f, 0.0f );
+			}
+			else
+			{
+				lane[0] = ssrGridSurf ? 1.0f : 0.0f;
+			}
 			renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, lane.ToFloatPtr() );
 		}
 	}
@@ -2464,7 +2562,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	DrawElementsWithCounters( din->surf );
 
 	// ---- TRACK K ( WP-K4 ) ----
-	if( ssrRoughSurf && ssrCensusView && !useIBL && !setInteractionShader )
+	if( ssrRoughSurf && ( ssrCensusView || r_gbufferNormalFix.GetBool() ) && !useIBL && !setInteractionShader )
 	{
 		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, ssrSavedLane.ToFloatPtr() );
 	}
@@ -3606,31 +3704,10 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		// draw a normal opaque surface
 		bool didDraw = false;
 
-		// ---- WP-R0 ( Wave 1A ): a complementary vertex-blend surface ( an active stage modulates by the vertex
-		// colour, another inverse-modulates: the two weights sum to 1 ) has its G-buffer interactions weighted and
-		// added; every other surface's first interaction overwrites the clear ( the shaders' rpPSXDistortions.w ) ----
-		bool hasModulate = false;
-		bool hasInverseModulate = false;
-		if( gbufNormalFix )
-		{
-			for( int s = 0; s < surfaceMaterial->GetNumStages(); s++ )
-			{
-				const shaderStage_t* pStage = surfaceMaterial->GetStage( s );
-				if( surfaceRegs[ pStage->conditionRegister ] == 0 )
-				{
-					continue;
-				}
-				if( pStage->vertexColor == SVC_MODULATE )
-				{
-					hasModulate = true;
-				}
-				else if( pStage->vertexColor == SVC_INVERSE_MODULATE )
-				{
-					hasInverseModulate = true;
-				}
-			}
-		}
-		const bool hasComplementBlend = hasModulate && hasInverseModulate;
+		// ---- WP-R0 ( Wave 1A ): a complementary vertex-blend surface ( active matching modulate & inverse-modulate
+		// diffuse or specular stages ) has its G-buffer interactions weighted and added; every other surface's first
+		// interaction overwrites the clear ( the shaders' rpPSXDistortions.w ) ----
+		const bool hasComplementBlend = gbufNormalFix && IsComplementVertexBlend( surfaceMaterial, surfaceRegs, diffuseColor, specularColor );
 		if( gbufNormalFix )
 		{
 			const float wantW = hasComplementBlend ? -2.0f : -1.0f;

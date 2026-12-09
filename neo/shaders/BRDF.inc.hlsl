@@ -602,6 +602,15 @@ float3 RetroDirectSpecular(
 	float retroDisp;
 	RetroDecodeParms( packedRetro, retroWeight, retroFalloff, retroDisp );
 
+	// Fade retroreflective contribution cleanly as vdotN -> 0 (matches LampGrazingFade) so
+	// back-facing bump normals with clamped vdotN == 0 cannot mirror V to -V and cause backlit HDR fireflies.
+	const float grazingFade = saturate( vdotN * 8.0 );
+	[branch]
+	if( grazingFade <= 0.0 )
+	{
+		return ( retroWeight >= 0.995 ) ? float3( 0.0, 0.0, 0.0 ) : lerp( specularFwd, float3( 0.0, 0.0, 0.0 ), retroWeight );
+	}
+
 	const float3 viewRetro = 2.0 * vdotN * n - V;
 	const float3 brRaw = L + viewRetro;
 	const float brLen2 = dot( brRaw, brRaw );
@@ -636,7 +645,8 @@ float3 RetroDirectSpecular(
 
 	const float TdotBr = retroAniso ? dot( anisoT, brUsed ) : 0.0;
 	const float BdotBr = retroAniso ? dot( anisoB, brUsed ) : 0.0;
-	const float VisRetro = retroAniso
+	// Preserve WP-J12b Fix F1: only material anisotropy switches to exact Smith aniso visibility.
+	const float VisRetro = ( aniso != 0.0 )
 		? Visibility_SmithGGXAniso( vdotN, ldotN, dot( anisoT, viewRetro ), dot( anisoB, viewRetro ), dot( anisoT, L ), dot( anisoB, L ), ax, ay )
 		: VisFwd;
 
@@ -713,7 +723,7 @@ float3 RetroDirectSpecular(
 		DV = float3( drVis, drVis, drVis );
 	}
 
-	const float3 specRetro = DV * RetroFresnelAtten( specularColor, vpDotBr, retroFalloff ) * ldotN * specMod * kennyScale * energyCompensation;
+	const float3 specRetro = DV * RetroFresnelAtten( specularColor, vpDotBr, retroFalloff ) * ldotN * specMod * kennyScale * energyCompensation * grazingFade;
 	return ( retroWeight >= 0.995 ) ? specRetro : lerp( specularFwd, specRetro, retroWeight );
 }
 

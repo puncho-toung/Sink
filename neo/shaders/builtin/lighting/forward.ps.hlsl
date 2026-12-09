@@ -906,7 +906,11 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	float3 retroRadiance = float3( 0.0, 0.0, 0.0 );
 	float retroOcclusion = 1.0;
+#if USE_SSR
+	const bool retroBlend = retroOn && ( retroWeight < 0.995 ) && ssrProbeShare;
+#else
 	const bool retroBlend = retroOn && ( retroWeight < 0.995 );
+#endif
 	[branch]
 	if( retroBlend )
 	{

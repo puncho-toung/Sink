@@ -3040,9 +3040,17 @@ void idMaterial::ParseMaterial( idLexer& src )
 				float sign = 1.0f;
 				if( token.type == TT_PUNCTUATION && ( token == "-" || token == "+" ) )
 				{
+					const idStr signTok = token;
 					sign = ( token == "-" ) ? -1.0f : 1.0f;
 					if( !src.ReadTokenOnLine( &token ) )
 					{
+						common->Warning( "material '%s': trailing '%s' in retroreflective %s", GetName(), signTok.c_str(), names[k] );
+						break;
+					}
+					if( token.type != TT_NUMBER )
+					{
+						common->Warning( "material '%s': unexpected '%s %s' in retroreflective %s", GetName(), signTok.c_str(), token.c_str(), names[k] );
+						src.UnreadToken( &token );
 						break;
 					}
 				}
@@ -3792,7 +3800,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 
 	// ---- WP-RETRO ( Wave 1A ): the retro lobe and the screen-space reflections both claim the specular: a retro
 	// material keeps its lobe and loses the word "ssr" ( Phase 3: MF_PPR / MF_DUAL_LAYER will be guarded here too ) ----
-	if( TestMaterialFlag( MF_RETROREFLECTIVE ) && TestMaterialFlag( MF_SSR ) )
+	if( TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f && TestMaterialFlag( MF_SSR ) )
 	{
 		common->Warning( "material '%s': the keyword 'retroreflective' replaces the specular the keyword 'ssr' reflects; 'ssr' ignored", GetName() );
 		ClearMaterialFlag( MF_SSR );
