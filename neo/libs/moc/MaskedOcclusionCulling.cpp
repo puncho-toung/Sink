@@ -251,15 +251,13 @@ template<> FORCE_INLINE __m128i simd_cast<__m128i>( __m128i A )
 
 #define MAKE_ACCESSOR(name, simd_type, base_type, is_const, elements) \
 	FORCE_INLINE is_const base_type * name(is_const simd_type &a) { \
-		union accessor { simd_type m_native; base_type m_array[elements]; }; \
-		is_const accessor *acs = reinterpret_cast<is_const accessor*>(&a); \
-		return acs->m_array; \
+		return reinterpret_cast<is_const base_type*>(&a); \
 	}
 
-MAKE_ACCESSOR( simd_f32, __m128, float, , 4 )
-MAKE_ACCESSOR( simd_f32, __m128, float, const, 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, , 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, const, 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, , 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, const, 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, , 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, const, 4 )
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Specialized SSE input assembly function for general vertex gather

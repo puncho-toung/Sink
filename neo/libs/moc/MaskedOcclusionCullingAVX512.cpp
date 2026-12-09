@@ -190,25 +190,23 @@ template<> FORCE_INLINE __m512i simd_cast<__m512i>( __m512i A )
 
 #define MAKE_ACCESSOR(name, simd_type, base_type, is_const, elements) \
 	FORCE_INLINE is_const base_type * name(is_const simd_type &a) { \
-		union accessor { simd_type m_native; base_type m_array[elements]; }; \
-		is_const accessor *acs = reinterpret_cast<is_const accessor*>(&a); \
-		return acs->m_array; \
+		return reinterpret_cast<is_const base_type*>(&a); \
 	}
 
-MAKE_ACCESSOR( simd_f32, __m128, float, , 4 )
-MAKE_ACCESSOR( simd_f32, __m128, float, const, 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, , 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, const, 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, , 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, const, 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, , 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, const, 4 )
 
-MAKE_ACCESSOR( simd_f32, __m256, float, , 8 )
-MAKE_ACCESSOR( simd_f32, __m256, float, const, 8 )
-MAKE_ACCESSOR( simd_i32, __m256i, int, , 8 )
-MAKE_ACCESSOR( simd_i32, __m256i, int, const, 8 )
+MAKE_ACCESSOR( simd_f32, __m256, moc_may_alias_f32, , 8 )
+MAKE_ACCESSOR( simd_f32, __m256, moc_may_alias_f32, const, 8 )
+MAKE_ACCESSOR( simd_i32, __m256i, moc_may_alias_i32, , 8 )
+MAKE_ACCESSOR( simd_i32, __m256i, moc_may_alias_i32, const, 8 )
 
-MAKE_ACCESSOR( simd_f32, __m512, float, , 16 )
-MAKE_ACCESSOR( simd_f32, __m512, float, const, 16 )
-MAKE_ACCESSOR( simd_i32, __m512i, int, , 16 )
-MAKE_ACCESSOR( simd_i32, __m512i, int, const, 16 )
+MAKE_ACCESSOR( simd_f32, __m512, moc_may_alias_f32, , 16 )
+MAKE_ACCESSOR( simd_f32, __m512, moc_may_alias_f32, const, 16 )
+MAKE_ACCESSOR( simd_i32, __m512i, moc_may_alias_i32, , 16 )
+MAKE_ACCESSOR( simd_i32, __m512i, moc_may_alias_i32, const, 16 )
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Specialized AVX input assembly function for general vertex gather
