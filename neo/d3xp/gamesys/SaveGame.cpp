@@ -2179,6 +2179,7 @@ void idRestoreGame::ReadRenderEntity( renderEntity_t& renderEntity )
 	// visual model in its Restore and on its modelTarget by an event once every object is restored; every other entity gets
 	// the defaults: it glows, with the view's bloom ( a cleared style )
 	renderEntity.noGlow = false;
+	renderEntity.entityFlags = RE_FLAG_NONE;		// H7: not in save stream; clear to default on restore
 	memset( &renderEntity.bloomStyle, 0, sizeof( renderEntity.bloomStyle ) );
 	ReadModel( renderEntity.hModel );
 

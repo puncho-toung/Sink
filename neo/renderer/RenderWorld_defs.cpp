@@ -1308,6 +1308,13 @@ R_CheckForEntityDefsUsingModel
 */
 void R_CheckForEntityDefsUsingModel( idRenderModel* model )
 {
+	// ---- TRACK S: this free reaches no notify call ----
+	//puncho - H7: the whole cache used to be thrown away for any entity on this model, even one that could
+	// never have been in a static map ( no shadow, skinned, or H7-flagged ). Collect whether at least one
+	// of them could have lived there, and invalidate once after the loops
+	bool invalidateShadowCache = false;
+	// ---- END TRACK S ----
+
 	for( int j = 0; j < tr.worlds.Num(); j++ )
 	{
 		idRenderWorldLocal* rw = tr.worlds[j];
@@ -1323,12 +1330,23 @@ void R_CheckForEntityDefsUsingModel( idRenderModel* model )
 			{
 				//assert( 0 );
 				// this should never happen but Radiant messes it up all the time so just free the derived data
-				// ---- TRACK S: this free reaches no notify call ----
-				R_ShadowCacheInvalidateAll();
-				// ---- END TRACK S ----
+				// the model is still alive here ( the caller deletes it after this call ), so the cacheable test
+				// may ask it. A callback entity is included: it may have been drawn into a map before it gained
+				// the callback
+				if( !def->parms.noShadow && def->parms.joints == NULL &&
+					( def->parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0 &&
+					( def->parms.callback != NULL || R_ShadowCacheEntityCacheable( def ) ) )
+				{
+					invalidateShadowCache = true;
+				}
 				R_FreeEntityDefDerivedData( def, false, false );
 			}
 		}
+	}
+
+	if( invalidateShadowCache )
+	{
+		R_ShadowCacheInvalidateAll();
 	}
 }
 

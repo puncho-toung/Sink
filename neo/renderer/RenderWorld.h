@@ -205,6 +205,15 @@ ID_INLINE bool R_BloomStyleIsView( const renderBloomStyle_t& style )
 // ---- END WP-J27 ----
 
 
+enum renderEntityFlags_t
+{
+	RE_FLAG_NONE					= 0,
+	RE_FLAG_NO_STATIC_SHADOW_CACHE	= BIT( 0 ),	// H7: exclude from r_shadowCache 2 static shadow maps (destructibles, adaptive subdiv)
+	RE_FLAG_STRUCTURAL_OCCLUDER		= BIT( 1 ),	// H7: admit intact non-world structural occluder to MOC isStructuralOpaque
+	RE_FLAG_GPU_CLOTH				= BIT( 2 ),	// H7: GPU-simulated cloth panel (excluded from static shadow cache and MOC)
+	RE_FLAG_DEBRIS_PIECE			= BIT( 3 )	// H7: transient debris shard (excluded from static shadow cache, MOC, and WP-PPR0)
+};
+
 typedef struct renderEntity_s
 {
 	idRenderModel* 			hModel;				// this can only be null if callback is set
@@ -280,6 +289,7 @@ typedef struct renderEntity_s
 	bool					noOverlays;				// force no overlays on this model
 	bool					skipMotionBlur;			// Mask out this object during motion blur
 	bool					noGlow;					// WP-J21: the model writes no glow mask, so none of its stages reaches the bloom; set by idLight on its visual model from the light's spawnarg "emit_glow" 0 ( a cleared entity glows ); it takes one of the two bytes before forceUpdate, so the struct keeps its size
+	byte					entityFlags;			// H7: RE_FLAG_* bitmask (0 = default; occupies remaining padding byte before forceUpdate, 0 B growth; not serialized in savegames)
 	int						forceUpdate;			// force an update (NOTE: not a bool to keep this struct a multiple of 4 bytes)
 	int						timeGroup;
 	int						xrayIndex;

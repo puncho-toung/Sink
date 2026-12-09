@@ -538,7 +538,12 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 		}
 
 		const bool isExplicitOccluder = shader->IsOccluder();
-		const bool isStructuralOpaque = isStaticWorld && shader->IsDrawn() && shader->Coverage() == MC_OPAQUE &&
+		// H7: an intact non-world structural piece ( RE_FLAG_STRUCTURAL_OCCLUDER on a static model ) joins
+		// the world's own opaque surfaces as an occluder; cloth and debris are excluded even if flagged
+		const bool isStructuralFlagged = !isDynamicModel &&
+			( renderEntity->entityFlags & RE_FLAG_STRUCTURAL_OCCLUDER ) != 0 &&
+			( renderEntity->entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0;
+		const bool isStructuralOpaque = ( isStaticWorld || isStructuralFlagged ) && shader->IsDrawn() && shader->Coverage() == MC_OPAQUE &&
 										  !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f &&
 										  shader->Deform() == DFRM_NONE && !shader->TestMaterialFlag( MF_POLYGONOFFSET ) &&
 										  !shader->IsPortalSky() && !shader->HasSubview();
@@ -757,7 +762,13 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 			{
 				continue;
 			}
+			// H7: an intact non-world structural piece carries RE_FLAG_STRUCTURAL_OCCLUDER so its opaque
+			// surfaces can occlude; a cloth panel or a debris shard is excluded even if it carries the flag
+			const bool isStructuralFlagged = ( parms.hModel->IsDynamicModel() == DM_STATIC ) &&
+				( parms.entityFlags & RE_FLAG_STRUCTURAL_OCCLUDER ) != 0 &&
+				( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0;
 			if( !( parms.hModel->IsStaticWorldModel() ||
+					isStructuralFlagged ||
 					parms.hModel->ModelHasOccluderSurfaces() ||
 					( parms.customShader != NULL && parms.customShader->IsOccluder() ) ||
 					( parms.customSkin != NULL && parms.customSkin->HasOccluderMapping() ) ) )

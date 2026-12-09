@@ -1782,6 +1782,12 @@ bool R_ShadowCacheEntityCacheable( const idRenderEntityLocal* def )
 	{
 		return false;
 	}
+	// H7: the game flags an entity whose geometry moves on its own ( a destructible, an adaptive-subdiv
+	// surface, GPU cloth, a debris shard ) so its shadow is never left in a static map
+	if( ( parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
+	{
+		return false;
+	}
 	if( model->NumLods() > 0 )
 	{
 		return false;
@@ -3212,7 +3218,8 @@ void R_ShadowCacheNotifyEntity( const idRenderEntityLocal* def, const renderEnti
 	// or is skinned, is in no static map. Only fields are read, never the model. An entity with a callback
 	// is NOT left out: one that gained its callback on the fast path of UpdateEntityDef ( which reaches no
 	// hook ) may still be in a map, and this call is then the first to know
-	if( def->parms.noShadow || def->parms.joints != NULL )
+	if( def->parms.noShadow || def->parms.joints != NULL ||
+		( def->parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
 	{
 		return;
 	}
