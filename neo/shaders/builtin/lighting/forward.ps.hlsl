@@ -109,13 +109,16 @@ float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCe
 
 	// the lookup is blurry anyway
     int steps = (int) lerp(16.0, 4.0, roughness);
-    if( roughMarchCap && roughness > 0.65 )
+    float stepLen = probeFarDist / max((float) steps, 1.0);
+    float seedDist = stepLen * 0.5;
+    if( roughMarchCap )
     {
-        steps = 2;
+        steps = max( 2, (int) lerp( 16.0, 2.0, saturate( roughness / 0.75 ) ) );
+        seedDist = min( ( probeFarDist / (float) steps ) * 0.5, probeFarDist * 0.0625 );
+        stepLen = ( probeFarDist - seedDist ) / (float) steps;
     }
-    const float stepLen = probeFarDist / max((float) steps, 1.0);
 
-    float3 rayPos = worldPos + reflDir * (stepLen * 0.5);
+    float3 rayPos = worldPos + reflDir * seedDist;
 
     float3 dSeed = rayPos - probeCentre;
     float prevDiff = length(dSeed) - t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(dSeed), 0).r;
@@ -265,7 +268,7 @@ float J35_ProbeReflectionGuardUpperBound( float surfaceLum, float3 e, float eBle
 	{
 		if( cameraBlend[i] > 0.0 )
 		{
-			if( has[i] > 0.0 )
+			if( has[i] > 0.0 && e[i] >= 0.0 )
 			{
 				minActiveE = min( minActiveE, e[i] );
 				activeCount++;
@@ -283,7 +286,7 @@ float J35_ProbeReflectionGuardUpperBound( float surfaceLum, float3 e, float eBle
 	if( withD2 )
 	{
 		const float eCamera = max( dot( e, cameraBlend ), eBlendRaw + pc.rpSHIrradiance[3].w );
-		if( eCamera > 0.0 || dot( has, cameraBlend ) > 0.0 )
+		if( eCamera >= 0.0 && ( eCamera > 0.0 || dot( has, cameraBlend ) > 0.0 ) )
 		{
 			factor = min( factor, saturate( ( surfaceLum * ( 1.0 - 1.0 / 4096.0 ) ) / max( eCamera, 1e-4 ) ) );
 		}
@@ -659,6 +662,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// evaluate diffuse IBL
 #if USE_LIGHTGRID
+	// ---- WP-R2 ( Wave 1B ): r_lightGridConeSteer ( bit 128 ): steer octahedral lookup toward Ng by AO, clamp dot >= -0.1 ----
 	float3 gridNormal = globalNormal;
 	[branch]
 	if( ( ambientFlags & 128u ) != 0u )
@@ -669,9 +673,9 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float gnd = dot( gridNormal, Ng );
 		if( gnd < -0.1 )
 		{
-			const float3 projected = gridNormal - ( gnd + 0.1 ) * Ng;
-			const float prLen2 = dot( projected, projected );
-			gridNormal = ( prLen2 > 1e-12 ) ? ( projected * rsqrt( prLen2 ) ) : Ng;
+			const float3 tangent = gridNormal - gnd * Ng;
+			const float tLen2 = dot( tangent, tangent );
+			gridNormal = ( tLen2 > 1e-12 ) ? ( tangent * ( sqrt( 1.0 - 0.1 * 0.1 ) * rsqrt( tLen2 ) ) - 0.1 * Ng ) : Ng;
 		}
 	}
 	float2 normalizedOctCoord = octEncode( gridNormal );
@@ -991,9 +995,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float probeShare = 1.0;
 #endif
 #if MS_LIVE
-	const float maxHoriz = ( retroOn && !retroFull ) ? max( float( horiz ), float( retroHoriz * retroAtten ) ) : float( horiz );
+	const bool retroBlend = retroOn && ( retroWeight < 0.995 );
+	const float probeHorizShare = retroBlend
+		? ( float( horiz ) * probeShare * ( 1.0 - retroWeight ) + float( retroHoriz * retroAtten ) * retroWeight )
+		: ( float( horiz ) * probeShare );
+	const bool needProbeSample = ssrProbeShare || retroBlend;
 #else
-	const float maxHoriz = float( horiz );
+	const float probeHorizShare = float( horiz ) * probeShare;
+	const bool needProbeSample = ssrProbeShare;
 #endif
 	// ---- Stage A: price the probe with zero cubemap taps ----
 	float3 j35E = float3( 0.0, 0.0, 0.0 );
@@ -1011,11 +1020,11 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 	}
 #endif
-	const float3 maxProbeW_A = specularScatter * pc.rpSpecularModifier.xyz * maxHoriz * fragment.color.rgb * ( specVisibility * j35Upper * specAO * probeShare );
+	const float3 maxProbeW_A = specularScatter * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * specAO );
 	const bool passStageA = !probeCullOn || ( max( maxProbeW_A.r, max( maxProbeW_A.g, maxProbeW_A.b ) ) > probeCullThresh );
 	// ---- Stage B: the probes' visibility, the exact guard, then the march and the three taps ----
 	[branch]
-	if( passStageA && probesActive && ssrProbeShare )
+	if( passStageA && probesActive && needProbeSample )
 	{
 		float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
 		float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
@@ -1031,7 +1040,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		specVisibility *= J35_ProbeReflectionGuardFromE( irradianceLum, j35E, j35EBlendRaw, blend, pc.rpLocalLightOrigin.xyz, ( ambientFlags & 1u ) != 0u, j35RawRatio );
 	}
 #endif
-	const float3 maxProbeW_B = specularScatter * pc.rpSpecularModifier.xyz * maxHoriz * fragment.color.rgb * ( specVisibility * specAO * probeShare );
+	const float3 maxProbeW_B = specularScatter * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * specAO );
 	const bool passStageB = passStageA && ( !probeCullOn || ( max( maxProbeW_B.r, max( maxProbeW_B.g, maxProbeW_B.b ) ) > probeCullThresh ) );
 	float3 radiance = float3( 0.0, 0.0, 0.0 );
 	[branch]
@@ -1062,13 +1071,8 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	float3 retroRadiance = float3( 0.0, 0.0, 0.0 );
 	float retroOcclusion = 1.0;
-#if USE_SSR
-	const bool retroBlend = passStageB && retroOn && ( retroWeight < 0.995 ) && ssrProbeShare;
-#else
-	const bool retroBlend = passStageB && retroOn && ( retroWeight < 0.995 );
-#endif
 	[branch]
-	if( retroBlend )
+	if( passStageB && retroBlend )
 	{
 		float3 rDir1 = retroRay;
 		float3 rDir2 = retroRay;

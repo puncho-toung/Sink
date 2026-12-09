@@ -2060,7 +2060,7 @@ static const char* const bakeSettingsCVars2[] =
 	"r_useMaskedOcclusionCulling", "r_mocFixes", "r_mocOccluderMinPixels", "r_mocOccluderMaxDist", "r_mocTriangleBudget",
 	"r_mocSurfaceMargin", "r_modelLod", "r_modelLodPixels", "r_modelLodScale", "r_usePortals", "r_useEntityPortalCulling",
 	"r_useLightPortalCulling", "r_useLightPortalFlow", "r_cameraRelative", "r_useEntityCallbacks", "r_singleSurface",
-	"r_singleEnvprobe", "r_materialOverride", "r_probeNormalize", "r_ambientMultiBounce", "r_probeReflectionDim",
+	"r_singleEnvprobe", "r_materialOverride", "r_probeNormalize", "r_ambientMultiBounce", "r_probeReflectionDim", "r_probeSpecularCullThreshold", "r_probeRoughMarchCap",
 	"r_bakeClearEmptyFaceDepth", "r_useNodeCommonChildren", "r_areaTangents", "r_exposure", "r_softParticles",
 	"r_useSSAO", "r_gtaoQuality", "r_forceSoundOpAmplitude",
 	// ---- WP-J34 ( Wave 1B ): whether a map loads its lights as emitters ( maps/<map>_relight.map ) so which lights a bake sees at all ( d3xp/gamesys/SysCvar.cpp ) ----

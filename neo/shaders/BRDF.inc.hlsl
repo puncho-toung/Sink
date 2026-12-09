@@ -866,7 +866,7 @@ float3 EnvironmentBRDFApprox( float roughness, float vdotN, float3 specularColor
 */
 
 // ---- WP-R2 ( Wave 1B ): Roughton ( SIGGRAPH 2024, ATVI-TR-24-01 p. 53 ) SH -> HLSH hemisphere/cone multiply ----
-// Input sh[9] holds RBDOOM's stored L2 radiance SH divided by PI; output Ca/c/iZ evaluates E(n)/PI directly.
+// Input sh[9] holds RBDOOM's raw stored L2 radiance SH (not divided by PI); output divides by PI so HLSH_Evaluate returns E(n)/PI directly.
 // Outside MS_LIVE so both the _def and _ext rows can call it ( the lightgrid bake and ssr/bumpyenvironment stages leave it alone )
 struct HLSHRGB
 {

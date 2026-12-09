@@ -2012,7 +2012,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		// ---- END TRACK J ----
 
 		idVec3 center = viewDef->probeBoundsRel.GetCenter();
-		const float probeCullThresh = !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) ? Max( 0.0f, r_probeSpecularCullThreshold.GetFloat() ) : 0.0f;
+		const float probeCullThresh = ( !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) && r_probeReflectionDim.GetInteger() != 2 ) ? Max( 0.0f, r_probeSpecularCullThreshold.GetFloat() ) : 0.0f;
 		probeCenter.Set( center.x, center.y, center.z, probeCullThresh );
 
 		SetVertexParm( RENDERPARM_WOBBLESKY_X, probeMins.ToFloatPtr() );
@@ -2168,17 +2168,14 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			{
 				ambientFlags |= 64;
 			}
-			if( r_lightGridConeSteer.GetBool() )
-			{
-				ambientFlags |= 128;
-			}
+			// bit 128 (r_lightGridConeSteer) is lightgrid-only
 			// ---- END WP-R1 / WP-R2 ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
 
 		idVec3 center = viewDef->probeBoundsRel.GetCenter();
-		const float probeCullThresh = !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) ? Max( 0.0f, r_probeSpecularCullThreshold.GetFloat() ) : 0.0f;
+		const float probeCullThresh = ( !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) && r_probeReflectionDim.GetInteger() != 2 ) ? Max( 0.0f, r_probeSpecularCullThreshold.GetFloat() ) : 0.0f;
 		probeCenter.Set( center.x, center.y, center.z, probeCullThresh );
 
 		SetVertexParm( RENDERPARM_WOBBLESKY_X, probeMins.ToFloatPtr() );

@@ -351,9 +351,9 @@ idCVar r_ambientMultiBounce( "r_ambientMultiBounce", "1", CVAR_RENDERER | CVAR_I
 idCVar r_probeReflectionDim( "r_probeReflectionDim", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J35: dim each probe reflection on a light-grid surface by the grid's light there over the three probes' light for the same normal, per pixel ( never brightens; with r_probeNormalize 1 it keeps D2's ratio too ); 0 = off ( D2 as built ), 2 = debug view of the unclamped ratio ( blue: no data )", 0, 2 );
 // ---- END TRACK J ----
 // ---- WP-R1 / WP-R2 ( Wave 1B ) ----
-idCVar r_probeSpecularCullThreshold( "r_probeSpecularCullThreshold", "0.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-R1: early-cull envprobe depth march and cubemap fetches when max upper-bound probe contribution <= threshold ( 0 = off )", 0.0f, 0.1f );
-idCVar r_probeRoughMarchCap( "r_probeRoughMarchCap", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R1: cap ParallaxCorrectAndOcclude to 2 steps when roughness > 0.65" );
-idCVar r_shHemisphereOcclusion( "r_shHemisphereOcclusion", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: project non-lightgrid L2 SH ambient onto geometric normal hemisphere (Roughton HLSH Gram) with free self-bounce" );
+idCVar r_probeSpecularCullThreshold( "r_probeSpecularCullThreshold", "0.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-R1: weight-space heuristic to early-cull envprobe depth march and cubemap fetches when max weight <= threshold ( 0 = off )", 0.0f, 0.1f );
+idCVar r_probeRoughMarchCap( "r_probeRoughMarchCap", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R1: smoothly reduce ParallaxCorrectAndOcclude march steps down to 2 on rough surfaces" );
+idCVar r_shHemisphereOcclusion( "r_shHemisphereOcclusion", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: project non-lightgrid L2 SH ambient onto geometric normal hemisphere (Roughton HLSH Gram) with free self-bounce (adds albedo-tinted bounce on strongly bumped surfaces)" );
 idCVar r_lightGridConeSteer( "r_lightGridConeSteer", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: steer lightgrid octahedral lookup normal by AO visibility toward geometric normal and clamp above geometric horizon" );
 // ---- END WP-R1 / WP-R2 ----
 // ---- MS ( S1 ) ----

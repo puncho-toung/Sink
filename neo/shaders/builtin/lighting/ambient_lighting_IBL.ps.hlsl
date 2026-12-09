@@ -68,13 +68,16 @@ float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCe
 
 	// the lookup is blurry anyway
     int steps = (int) lerp(16.0, 4.0, roughness);
-    if( roughMarchCap && roughness > 0.65 )
+    float stepLen = probeFarDist / max((float) steps, 1.0);
+    float seedDist = stepLen * 0.5;
+    if( roughMarchCap )
     {
-        steps = 2;
+        steps = max( 2, (int) lerp( 16.0, 2.0, saturate( roughness / 0.75 ) ) );
+        seedDist = min( ( probeFarDist / (float) steps ) * 0.5, probeFarDist * 0.0625 );
+        stepLen = ( probeFarDist - seedDist ) / (float) steps;
     }
-    const float stepLen = probeFarDist / max((float) steps, 1.0);
 
-    float3 rayPos = worldPos + reflDir * (stepLen * 0.5);
+    float3 rayPos = worldPos + reflDir * seedDist;
 
     float3 dSeed = rayPos - probeCentre;
     float prevDiff = length(dSeed) - t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(dSeed), 0).r;
@@ -435,9 +438,8 @@ void main( PS_IN fragment, out PS_OUT result )
     {
         sh[i] = pc.rpSHIrradiance[i].rgb;
     }
-	// ---- WP-R2 ( Wave 1B ): r_ambientHLSH ( bit 7 ): the half-Lambert spherical-harmonic fit on the shading normal,
-	// instead of the raw L2 diffuse. The z term, blocked by the hemisphere the geometric normal hides, goes to the diffuse
-	// colour, so a wall in shadow keeps its bounce rather than going flat ----
+	// ---- WP-R2 ( Wave 1B ): r_shHemisphereOcclusion ( bit 64 ): Roughton HLSH Gram projection on Ng hemisphere with free self-bounce.
+	// The blocked-hemisphere bounce (iZ) is tinted by diffuse colour so bumped/creased walls keep ambient bounce instead of going flat ----
     float3 irradiance;
     [branch]
     if( ( ambientFlags & 64u ) != 0u )
@@ -571,7 +573,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END WP-RETRO ----
 	// ---- WP-R2 ( Wave 1B ): the probe early-cull controls ( rpWobbleSkyZ.w and ambientFlags ) ----
 	const float probeCullThresh = pc.rpWobbleSkyZ.w;
-	const bool probeCullOn = ( probeCullThresh > 0.0 );
+	const bool probeCullOn = ( probeCullThresh > 0.0 ) && ( ( ambientFlags & 8u ) == 0u );
 	const bool roughMarchCap = ( ( ambientFlags & 32u ) != 0u );
 #if USE_SSR
 	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
@@ -582,17 +584,22 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float probeShare = 1.0;
 #endif
 #if MS_LIVE
-	const float maxHoriz = ( retroOn && !retroFull ) ? max( float( horiz ), float( retroHoriz * retroAtten ) ) : float( horiz );
+	const bool retroBlend = retroOn && ( retroWeight < 0.995 );
+	const float probeHorizShare = retroBlend
+		? ( float( horiz ) * probeShare * ( 1.0 - retroWeight ) + float( retroHoriz * retroAtten ) * retroWeight )
+		: ( float( horiz ) * probeShare );
+	const bool needProbeSample = ssrProbeShare || retroBlend;
 #else
-	const float maxHoriz = float( horiz );
+	const float probeHorizShare = float( horiz ) * probeShare;
+	const bool needProbeSample = ssrProbeShare;
 #endif
 	// ---- Stage A: price the probe with zero cubemap taps. This program has no J35: the SH is the view's alone, so there are
 	// no per-probe harmonics to fold and the upper bound is the weight itself ----
-	const float3 maxProbeW_A = specularScatter * pc.rpSpecularModifier.xyz * maxHoriz * fragment.color.rgb * ( specVisibility * specAO * probeShare );
+	const float3 maxProbeW_A = specularScatter * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * specAO );
 	const bool passStageA = !probeCullOn || ( max( maxProbeW_A.r, max( maxProbeW_A.g, maxProbeW_A.b ) ) > probeCullThresh );
 	// ---- Stage B: the probes' visibility, then the march and the three taps ----
 	[branch]
-	if( passStageA && probesActive && ssrProbeShare )
+	if( passStageA && probesActive && needProbeSample )
 	{
 		float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
 		float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
@@ -630,13 +637,8 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	float3 retroRadiance = float3( 0.0, 0.0, 0.0 );
 	float retroOcclusion = 1.0;
-#if USE_SSR
-	const bool retroBlend = passStageA && retroOn && ( retroWeight < 0.995 ) && ssrProbeShare;
-#else
-	const bool retroBlend = passStageA && retroOn && ( retroWeight < 0.995 );
-#endif
 	[branch]
-	if( retroBlend )
+	if( passStageA && retroBlend )
 	{
 		float3 rDir1 = retroRay;
 		float3 rDir2 = retroRay;

@@ -355,7 +355,25 @@ int LightGrid::CountValidGridPoints() const
 // the rest of a bake switch after its name must be a number; anything else is refused with a warning
 static bool R_BakeSwitchNumber( const idStr& rest, const char* name )
 {
-	if( rest.Length() > 0 && ( idStr::CharIsNumeric( rest[0] ) || rest[0] == '.' ) )
+	int dots = 0;
+	bool hasDigit = false;
+	for( int k = 0; k < rest.Length(); k++ )
+	{
+		if( idStr::CharIsNumeric( rest[k] ) )
+		{
+			hasDigit = true;
+		}
+		else if( rest[k] == '.' && dots == 0 )
+		{
+			dots++;
+		}
+		else
+		{
+			hasDigit = false;
+			break;
+		}
+	}
+	if( hasDigit )
 	{
 		return true;
 	}

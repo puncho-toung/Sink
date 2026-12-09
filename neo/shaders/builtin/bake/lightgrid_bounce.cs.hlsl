@@ -304,9 +304,9 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				const float gnd = dot( bounceNormal, geomN );
 				if( gnd < -0.05 )
 				{
-					const float3 clamped = bounceNormal - ( gnd + 0.05 ) * geomN;
-					const float cl2 = dot( clamped, clamped );
-					bounceNormal = ( cl2 > 1e-12 ) ? ( clamped * rsqrt( cl2 ) ) : geomN;
+					const float3 tangent = bounceNormal - gnd * geomN;
+					const float tLen2 = dot( tangent, tangent );
+					bounceNormal = ( tLen2 > 1e-12 ) ? ( tangent * ( sqrt( 1.0 - 0.05 * 0.05 ) * rsqrt( tLen2 ) ) - 0.05 * geomN ) : geomN;
 				}
 				const float3 irradiance = RB_GridIrradiance( G, P, bounceNormal );
 				// ---- END WP-R2 ----
