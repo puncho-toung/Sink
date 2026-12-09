@@ -527,7 +527,7 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	renderLight->fogAlbedoOwn = LightShapeKeyFloat( args, "fog_albedo", fogAlbedoKey ) ? 1 : 0;
 	renderLight->fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, args->GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight->fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, args->GetFloat( "fog_edge", "0" ) );
-	renderLight->noGlow = !args->GetBool( "emit_glow", "1" );		// WP-J21: the emitter's switch ( glowPad stays as the memset left it )
+	renderLight->noGlow = !args->GetBool( "emit_glow", "1" );		// WP-J21: the emitter's switch ( packed alongside mediaShadows, fogAlbedoOwn, and dynamicShadowFlags )
 	//puncho start - an emitter reads neither parallel ( the emitter branch sets it from the shape, and the
 	// emitter parse reads the key when it needs it ) nor texture, whose material is fixed below: a light
 	// that kept its texture key would otherwise load that material and its images for nothing ( G0

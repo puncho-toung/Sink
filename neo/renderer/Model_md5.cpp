@@ -1023,6 +1023,10 @@ void idRenderModelMD5::LoadModel()
 	// parse num joints
 	parser.ExpectTokenString( "numJoints" );
 	num  = parser.ParseInt();
+	if( num < 0 || num > 256 )
+	{
+		parser.Error( "idRenderModelMD5::LoadModel: invalid numJoints %d (max 256)", num );
+	}
 	joints.SetGranularity( 1 );
 	joints.SetNum( num );
 	defaultPose.SetGranularity( 1 );

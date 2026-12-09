@@ -588,15 +588,18 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 
 			// if we have a callback function and the bounds, origin, axis and model match,
 			// then we can leave the references as they are
-			if( re->callback )
+			if( re->callback != NULL && def->parms.callback != NULL )
 			{
 
 				bool axisMatch = ( re->axis == def->parms.axis );
 				bool originMatch = ( re->origin == def->parms.origin );
 				bool boundsMatch = ( re->bounds == def->localReferenceBounds );
 				bool modelMatch = ( re->hModel == def->parms.hModel );
+				bool cacheKeysMatch = ( def->parms.entityFlags == re->entityFlags ) &&
+									  ( def->parms.noShadow == re->noShadow ) &&
+									  ( def->parms.joints == re->joints );
 
-				if( boundsMatch && originMatch && axisMatch && modelMatch )
+				if( boundsMatch && originMatch && axisMatch && modelMatch && cacheKeysMatch )
 				{
 					// only clear the dynamic model and interaction surfaces if they exist
 					c_callbackUpdate++;

@@ -841,6 +841,11 @@ static void	R_DuplicateMirroredVertexes( srfTriangles_t* tri )
 		return;
 	}
 
+	if( totalVerts > 65536 )
+	{
+		common->Error( "R_DuplicateMirroredVertexes: totalVerts (%d) exceeds 16-bit triIndex_t limit (65536)", totalVerts );
+	}
+
 	// now create the new list
 	R_AllocStaticTriSurfMirroredVerts( tri, tri->numMirroredVerts );
 	R_ResizeStaticTriSurfVerts( tri, totalVerts );

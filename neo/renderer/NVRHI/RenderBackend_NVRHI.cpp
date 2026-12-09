@@ -771,6 +771,22 @@ nvrhi::ITexture* R_ShadowCacheAtlasTexture()
 void idRenderBackend::GetCurrentBindingLayout( int type )
 {
 	constexpr auto numBoneMatrices = 768;
+	const uint64 maxJointBytes = static_cast<uint64>( sizeof( idVec4 ) ) * numBoneMatrices;
+	nvrhi::BufferRange jointBufferRange( currentJointOffset, maxJointBytes );
+	if( currentJointBuffer != nullptr )
+	{
+		const uint64 jointBufferBytes = currentJointBuffer->getDesc().byteSize;
+		if( currentJointOffset < jointBufferBytes )
+		{
+			const uint64 remainingJointBytes = jointBufferBytes - currentJointOffset;
+			jointBufferRange.byteSize = ( remainingJointBytes < maxJointBytes ) ? remainingJointBytes : maxJointBytes;
+		}
+		else
+		{
+			// Degenerate offset: keep range in bounds with non-zero byteSize when buffer is non-empty.
+			jointBufferRange = nvrhi::BufferRange( 0, ( jointBufferBytes < maxJointBytes ) ? jointBufferBytes : maxJointBytes );
+		}
+	}
 	auto& desc = pendingBindingSetDescs[type];
 
 	if( desc.Num() == 0 )
@@ -857,7 +873,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -865,7 +881,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -913,7 +929,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -921,7 +937,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 	}
 	else if( type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL )
@@ -1022,7 +1038,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -1030,7 +1046,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -1211,7 +1227,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -1219,7 +1235,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		// materials: 1
@@ -1410,7 +1426,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -1418,7 +1434,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		// materials: 1
@@ -1559,7 +1575,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -1567,7 +1583,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -1648,7 +1664,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -1656,7 +1672,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -1900,7 +1916,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -1908,7 +1924,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -1964,7 +1980,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				desc[0].bindings =
 				{
 					uniformsBindingSetItem,
-					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 				};
 			}
 			else
@@ -1972,7 +1988,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				auto& bindings = desc[0].bindings;
 				bindings[0] = uniformsBindingSetItem;
 				bindings[1].resourceHandle = currentJointBuffer;
-				bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+				bindings[1].range = jointBufferRange;
 			}
 		}
 		else
@@ -2292,7 +2308,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
 				nvrhi::BindingSetItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) )	// F3: the per-draw lane, last as in uniformsLayout
 			};
 		}
@@ -2301,7 +2317,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -2535,7 +2551,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -2575,7 +2591,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -2583,7 +2599,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -2782,7 +2798,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, nvrhi::BufferRange( currentJointOffset, sizeof( idVec4 ) * numBoneMatrices ) )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 			};
 		}
 		else
@@ -2790,7 +2806,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = nvrhi::BufferRange{ currentJointOffset, sizeof( idVec4 )* numBoneMatrices };
+			bindings[1].range = jointBufferRange;
 		}
 
 		// materials: 1

@@ -1736,6 +1736,10 @@ void idRenderModelGLTF::LoadModel()
 	}
 
 	num = bones.Num();
+	if( num < 0 || num > 256 )
+	{
+		common->Error( "idRenderModelGLTF::LoadModel: %s has invalid bone count %d (max 256)", Name(), num );
+	}
 	md5joints.SetGranularity( 1 );
 	md5joints.SetNum( num );
 	defaultPose.SetGranularity( 1 );

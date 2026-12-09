@@ -2198,8 +2198,13 @@ idList<float>& gltfData::GetAccessorView( gltfAccessor* accessor )
 		gltfBuffer* attrbuff = attrData->BufferList()[attrBv->buffer];
 		assert( sizeof( float ) == accessor->typeSize );
 
+		const byte* rawData = attrData->GetData( attrBv->buffer );
+		if( rawData == nullptr )
+		{
+			common->FatalError( "gltfData::GetAccessorView(float): missing buffer data for buffer %d", attrBv->buffer );
+		}
 		idFile_Memory bin = idFile_Memory( "GetAccessorView(float)",
-										   ( const char* )( ( attrData->GetData( attrBv->buffer ) + attrBv->byteOffset + accessor->byteOffset ) ), attrBv->byteLength );
+										   ( const char* )( rawData + attrBv->byteOffset + accessor->byteOffset ), attrBv->byteLength );
 
 		floatView = new idList<float>( 16 );
 		floatView->AssureSize( accessor->count );
@@ -2225,8 +2230,13 @@ idList<idMat4>& gltfData::GetAccessorViewMat( gltfAccessor* accessor )
 		gltfBuffer* attrbuff = attrData->BufferList()[attrBv->buffer];
 		assert( sizeof( float ) == accessor->typeSize );
 
+		const byte* rawData = attrData->GetData( attrBv->buffer );
+		if( rawData == nullptr )
+		{
+			common->FatalError( "gltfData::GetAccessorViewMat: missing buffer data for buffer %d", attrBv->buffer );
+		}
 		idFile_Memory bin = idFile_Memory( "GetAccessorView(idMat4*)",
-										   ( const char* )( ( attrData->GetData( attrBv->buffer ) + attrBv->byteOffset + accessor->byteOffset ) ), attrBv->byteLength );
+										   ( const char* )( rawData + attrBv->byteOffset + accessor->byteOffset ), attrBv->byteLength );
 
 		size_t elementSize = accessor->typeSize * 16;
 		matView = new idList<idMat4>( 16 );
@@ -2256,8 +2266,13 @@ idList<idVec3*>& gltfData::GetAccessorView( gltfAccessor* accessor )
 		gltfBuffer* attrbuff = attrData->BufferList()[attrBv->buffer];
 		assert( sizeof( float ) == accessor->typeSize );
 
+		const byte* rawData = attrData->GetData( attrBv->buffer );
+		if( rawData == nullptr )
+		{
+			common->FatalError( "gltfData::GetAccessorView(idVec3*): missing buffer data for buffer %d", attrBv->buffer );
+		}
 		idFile_Memory bin = idFile_Memory( "GetAccessorView(idVec3*)",
-										   ( const char* )( ( attrData->GetData( attrBv->buffer ) + attrBv->byteOffset + accessor->byteOffset ) ), attrBv->byteLength );
+										   ( const char* )( rawData + attrBv->byteOffset + accessor->byteOffset ), attrBv->byteLength );
 
 		vecView = new idList<idVec3*>( 16 );
 		vecView->AssureSizeAlloc( accessor->count, idListNewElement<idVec3> );
@@ -2288,8 +2303,13 @@ idList<idQuat*>& gltfData::GetAccessorView( gltfAccessor* accessor )
 		gltfBuffer* attrbuff = attrData->BufferList()[attrBv->buffer];
 		assert( sizeof( float ) == accessor->typeSize );
 
+		const byte* rawData = attrData->GetData( attrBv->buffer );
+		if( rawData == nullptr )
+		{
+			common->FatalError( "gltfData::GetAccessorView(idQuat*): missing buffer data for buffer %d", attrBv->buffer );
+		}
 		idFile_Memory bin = idFile_Memory( "GetAccessorView(idQuat*)",
-										   ( const char* )( ( attrData->GetData( attrBv->buffer ) + attrBv->byteOffset + accessor->byteOffset ) ), attrBv->byteLength );
+										   ( const char* )( rawData + attrBv->byteOffset + accessor->byteOffset ), attrBv->byteLength );
 
 		quatView = new idList<idQuat*>( 16 );
 		quatView->AssureSizeAlloc( accessor->count, idListNewElement<idQuat> );

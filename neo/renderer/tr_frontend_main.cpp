@@ -281,8 +281,8 @@ static void R_SortDrawSurfs( drawSurf_t** drawSurfs, const int numDrawSurfs )
 		return;
 	}
 
-	// the keys come from frame memory. They were taken from the stack: 8 bytes a surface, half of the Game/Draw thread's
-	// 1 MiB at the old 65k cap, 2 MiB at 262,144
+	// the keys come from frame memory (MAX_FRAME_MEMORY = 128 MiB). They were moved off the stack because at
+	// 8 bytes a surface, 65k took 512 KiB (half of a 1 MiB thread stack) and 262,144 takes 2 MiB
 	uint64* indices = ( uint64* )R_FrameAlloc( numDrawSurfs * sizeof( indices[0] ), FRAME_ALLOC_DRAW_SURFACE_POINTER );
 
 	// sort the draw surfs in descending key order ( the quicksort below puts larger keys first ), so:
@@ -295,9 +295,9 @@ static void R_SortDrawSurfs( drawSurf_t** drawSurfs, const int numDrawSurfs )
 	{
 		float sort = SS_POST_PROCESS - drawSurfs[i]->sort;
 		assert( sort >= 0.0f );
-		if( sort <= 0.0f )
+		if( !( sort > 0.0f ) )
 		{
-			sort = 0.0f;	// ensure positive +0.0f sign bit so (sortBits >> 2) stays strictly non-negative
+			sort = 0.0f;	// ensure positive +0.0f sign bit (and clamp NaN) so (sortBits >> 2) stays strictly non-negative
 		}
 		uint32 sortBits = 0;
 		memcpy( &sortBits, &sort, sizeof( sortBits ) );

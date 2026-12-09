@@ -606,7 +606,7 @@ record: its ids.w stays 0.
 TRACK J ( WP-J23 ): a fog light without the key ( renderLight_t::fogAlbedoOwn 0: the retail maps' fog lights, and every
 fog light an effect or a script makes ) scatters r_volumetricFogLightAlbedo; a key, where set, wins, 0 included. The glow
 stays 1, so the fog keeps its colour and the albedo adds what it scatters: the lamps' light inside it and the ambient's.
-A value that is not a number reads 0.
+A value that is not a number falls back to r_volumetricFogLightAlbedo.
 ====================
 */
 // ---- TRACK J ( WP-J23 ): the albedo of the fog lights that have no key; the default is provisional, the owner's pick

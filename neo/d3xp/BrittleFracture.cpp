@@ -282,7 +282,7 @@ void idBrittleFracture::Spawn()
 		{
 			const modelSurface_t* surf = model->Surface( i );
 
-			if( idStr( surf->shader->GetName() ) == "textures/smf/window_scratch" )
+			if( surf != NULL && surf->shader != NULL && idStr( surf->shader->GetName() ) == "textures/smf/window_scratch" )
 			{
 				isXraySurface = true;
 				break;
@@ -395,9 +395,14 @@ bool idBrittleFracture::UpdateRenderEntity( renderEntity_s* renderEntity, const 
 	// FIXME: re-use model surfaces
 	renderEntity->hModel->InitEmpty( brittleFracture_SnapshotName );
 
+	const idMaterial* surfMaterial = ( material != NULL ) ? material : declManager->FindMaterial( "_default" );
+	const idMaterial* surfDecalMaterial = ( decalMaterial != NULL ) ? decalMaterial : declManager->FindMaterial( "_default" );
+	const bool createBackSides = ( surfMaterial != NULL ) && surfMaterial->ShouldCreateBackSides();
+	const bool createDecalBackSides = ( surfDecalMaterial != NULL ) && surfDecalMaterial->ShouldCreateBackSides();
+
 	// allocate triangle surfaces for the fractures and decals
-	tris = renderEntity->hModel->AllocSurfaceTriangles( numTris * 3, material->ShouldCreateBackSides() ? numTris * 6 : numTris * 3 );
-	decalTris = renderEntity->hModel->AllocSurfaceTriangles( numDecalTris * 3, decalMaterial->ShouldCreateBackSides() ? numDecalTris * 6 : numDecalTris * 3 );
+	tris = renderEntity->hModel->AllocSurfaceTriangles( numTris * 3, createBackSides ? numTris * 6 : numTris * 3 );
+	decalTris = renderEntity->hModel->AllocSurfaceTriangles( numDecalTris * 3, createDecalBackSides ? numDecalTris * 6 : numDecalTris * 3 );
 
 	for( i = 0; i < shards.Num(); i++ )
 	{
@@ -459,7 +464,7 @@ bool idBrittleFracture::UpdateRenderEntity( renderEntity_s* renderEntity, const 
 			tris->indexes[tris->numIndexes++] = tris->numVerts - 2;
 			tris->indexes[tris->numIndexes++] = tris->numVerts - 1;
 
-			if( material->ShouldCreateBackSides() )
+			if( createBackSides )
 			{
 
 				tris->indexes[tris->numIndexes++] = tris->numVerts - 2;
@@ -506,7 +511,7 @@ bool idBrittleFracture::UpdateRenderEntity( renderEntity_s* renderEntity, const 
 				decalTris->indexes[decalTris->numIndexes++] = decalTris->numVerts - 2;
 				decalTris->indexes[decalTris->numIndexes++] = decalTris->numVerts - 1;
 
-				if( decalMaterial->ShouldCreateBackSides() )
+				if( createDecalBackSides )
 				{
 
 					decalTris->indexes[decalTris->numIndexes++] = decalTris->numVerts - 2;
@@ -524,13 +529,13 @@ bool idBrittleFracture::UpdateRenderEntity( renderEntity_s* renderEntity, const 
 	SIMDProcessor->MinMax( decalTris->bounds[0], decalTris->bounds[1], decalTris->verts, decalTris->numVerts );
 
 	memset( &surface, 0, sizeof( surface ) );
-	surface.shader = material;
+	surface.shader = surfMaterial;
 	surface.id = 0;
 	surface.geometry = tris;
 	renderEntity->hModel->AddSurface( surface );
 
 	memset( &surface, 0, sizeof( surface ) );
-	surface.shader = decalMaterial;
+	surface.shader = surfDecalMaterial;
 	surface.id = 1;
 	surface.geometry = decalTris;
 	renderEntity->hModel->AddSurface( surface );
@@ -1286,16 +1291,17 @@ void idBrittleFracture::CreateFractures( const idRenderModel* renderModel )
 	for( int surfNum = 0; surfNum < renderModel->NumSurfaces(); surfNum++ )
 	{
 		const modelSurface_t* surf = renderModel->Surface( surfNum );
-		if( surf == NULL || surf->geometry == NULL )
+		if( surf == NULL || surf->geometry == NULL || surf->shader == NULL || !surf->shader->IsDrawn() )
 		{
 			continue;
 		}
-		if( material == NULL && surf->shader != NULL )
+		if( material == NULL )
 		{
 			material = surf->shader;
 		}
 
-		if( isXraySurface )
+		const bool isXraySurf = ( idStr( surf->shader->GetName() ) == "textures/smf/window_scratch" );
+		if( isXraySurf )
 		{
 			if( surf->geometry->numVerts < 4 )
 			{

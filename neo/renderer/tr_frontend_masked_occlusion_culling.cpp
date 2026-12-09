@@ -413,6 +413,10 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 	{
 		return;
 	}
+	if( ( renderEntity->entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
+	{
+		return;
+	}
 
 	SCOPED_PROFILE_EVENT( "R_RenderSingleModel" );
 
@@ -539,8 +543,9 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 
 		const bool isExplicitOccluder = shader->IsOccluder();
 		// H7: an intact non-world structural piece ( RE_FLAG_STRUCTURAL_OCCLUDER on a static model ) joins
-		// the world's own opaque surfaces as an occluder; cloth and debris are excluded even if flagged
+		// the world's own opaque surfaces as an occluder; cloth, debris, callbacks, skinned, and LOD models are excluded
 		const bool isStructuralFlagged = !isDynamicModel &&
+			renderEntity->callback == NULL && renderEntity->joints == NULL && model->NumLods() == 0 &&
 			( renderEntity->entityFlags & RE_FLAG_STRUCTURAL_OCCLUDER ) != 0 &&
 			( renderEntity->entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0;
 		const bool isStructuralOpaque = ( isStaticWorld || isStructuralFlagged ) && shader->IsDrawn() && shader->Coverage() == MC_OPAQUE &&
@@ -762,9 +767,14 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 			{
 				continue;
 			}
+			if( ( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
+			{
+				continue;
+			}
 			// H7: an intact non-world structural piece carries RE_FLAG_STRUCTURAL_OCCLUDER so its opaque
-			// surfaces can occlude; a cloth panel or a debris shard is excluded even if it carries the flag
-			const bool isStructuralFlagged = ( parms.hModel->IsDynamicModel() == DM_STATIC ) &&
+			// surfaces can occlude; cloth, debris, callbacks, skinned, and LOD models are excluded
+			const bool isStructuralFlagged = parms.callback == NULL && parms.joints == NULL &&
+				( parms.hModel->IsDynamicModel() == DM_STATIC ) && parms.hModel->NumLods() == 0 &&
 				( parms.entityFlags & RE_FLAG_STRUCTURAL_OCCLUDER ) != 0 &&
 				( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0;
 			if( !( parms.hModel->IsStaticWorldModel() ||

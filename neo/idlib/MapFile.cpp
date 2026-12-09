@@ -2265,7 +2265,11 @@ relightMode, else g_relight: a game cvar, absent in rbdmap, which then never mer
 */
 bool idMapFile::RelightWanted() const
 {
+#if defined( DMAP )
+	return false;
+#else
 	return ( relightMode >= 0 ) ? ( relightMode != 0 ) : idLib::cvarSystem->GetCVarBool( "g_relight" );
+#endif
 }
 
 /*
