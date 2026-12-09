@@ -94,18 +94,32 @@ template<typename T> FORCE_INLINE T min( const T& a, const T& b )
 // Vertex fetch utility function, need to be in global namespace due to template specialization
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+template<int SSE_PART> FORCE_INLINE void VtxFetch4Part( __mw* v, const unsigned int* inTrisPtr, int triVtx, const float* inVtx, int numLanes )
+{
+	for( int k = 0; k < 4; k++ )
+	{
+		int lane = 4 * SSE_PART + k;
+		int safeLane = ( lane < numLanes ) ? lane : 0;
+		__m128 ld = _mm_loadu_ps( &inVtx[inTrisPtr[safeLane * 3 + triVtx] << 2] );
+		v[k] = _mmw_insertf32x4_ps( v[k], ld, SSE_PART );
+	}
+}
+
+template<> FORCE_INLINE void VtxFetch4Part<0>( __mw* v, const unsigned int* inTrisPtr, int triVtx, const float* inVtx, int numLanes )
+{
+	for( int k = 0; k < 4; k++ )
+	{
+		int safeLane = ( k < numLanes ) ? k : 0;
+		__m128 ld = _mm_loadu_ps( &inVtx[inTrisPtr[safeLane * 3 + triVtx] << 2] );
+		v[k] = _mmw_castps128_ps( ld );
+	}
+}
+
 template<int N> FORCE_INLINE void VtxFetch4( __mw* v, const unsigned int* inTrisPtr, int triVtx, const float* inVtx, int numLanes )
 {
 	// Fetch 4 vectors (matching 1 sse part of the SIMD register), and continue to the next
 	const int ssePart = ( SIMD_LANES / 4 ) - N;
-	for( int k = 0; k < 4; k++ )
-	{
-		int lane = 4 * ssePart + k;
-		if( numLanes > lane )
-		{
-			v[k] = _mmw_insertf32x4_ps( v[k], _mm_loadu_ps( &inVtx[inTrisPtr[lane * 3 + triVtx] << 2] ), ssePart );
-		}
-	}
+	VtxFetch4Part<ssePart>( v, inTrisPtr, triVtx, inVtx, numLanes );
 	VtxFetch4 < N - 1 > ( v, inTrisPtr, triVtx, inVtx, numLanes );
 }
 
@@ -201,6 +215,11 @@ public:
 		// is only an estimate (not conservative). It's advicable to stay well below the limit.
 		assert( width < ( ( 1U << 31 ) - 1U ) / ( ( 1U << FP_BITS ) * ( TILE_HEIGHT + ( unsigned int )( GUARD_BAND_PIXEL_SIZE + 1.0f ) ) ) - ( 2U * ( unsigned int )( GUARD_BAND_PIXEL_SIZE + 1.0f ) ) );
 #endif
+
+		if( mMaskedHiZBuffer != nullptr && mWidth == ( int )width && mHeight == ( int )height )
+		{
+			return;
+		}
 
 		// Delete current masked hierarchical Z buffer
 		if( mMaskedHiZBuffer != nullptr )
@@ -683,11 +702,11 @@ public:
 	// Common SSE/AVX input assembly functions, note that there are specialized gathers for the general case in the SSE/AVX specific files
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+	template<int FAST_GATHER>
 	FORCE_INLINE void GatherVerticesFast( __mw* vtxX, __mw* vtxY, __mw* vtxW, const float* inVtx, const unsigned int* inTrisPtr, int numLanes )
 	{
 		// This function assumes that the vertex layout is four packed x, y, z, w-values.
-		// Since the layout is known we can get some additional performance by using a
-		// more optimized gather strategy.
+		// FAST_GATHER == 1 selects offset 12 (w); FAST_GATHER == 2 selects offset 8 (z).
 		assert( numLanes >= 1 );
 
 		// Gather vertices
@@ -706,7 +725,7 @@ public:
 
 			vtxX[i] = _mmw_shuffle_ps( swz[0], swz[1], 0x88 );
 			vtxY[i] = _mmw_shuffle_ps( swz[0], swz[1], 0xDD );
-			vtxW[i] = _mmw_shuffle_ps( swz[2], swz[3], 0xDD );
+			vtxW[i] = _mmw_shuffle_ps( swz[2], swz[3], ( FAST_GATHER == 2 ) ? 0x88 : 0xDD );
 		}
 	}
 
@@ -1634,7 +1653,10 @@ public:
 
 #if PRECISE_COVERAGE != 0
 		int originalRoundingMode = _MM_GET_ROUNDING_MODE();
-		_MM_SET_ROUNDING_MODE( _MM_ROUND_NEAREST );
+		if( originalRoundingMode != _MM_ROUND_NEAREST )
+		{
+			_MM_SET_ROUNDING_MODE( _MM_ROUND_NEAREST );
+		}
 #endif
 
 		int clipHead = 0;
@@ -1702,14 +1724,20 @@ public:
 			if( TEST_Z && cullResult == CullingResult::VISIBLE )
 			{
 #if PRECISE_COVERAGE != 0
-				_MM_SET_ROUNDING_MODE( originalRoundingMode );
+				if( originalRoundingMode != _MM_ROUND_NEAREST )
+				{
+					_MM_SET_ROUNDING_MODE( originalRoundingMode );
+				}
 #endif
 				return CullingResult::VISIBLE;
 			}
 		}
 
 #if PRECISE_COVERAGE != 0
-		_MM_SET_ROUNDING_MODE( originalRoundingMode );
+		if( originalRoundingMode != _MM_ROUND_NEAREST )
+		{
+			_MM_SET_ROUNDING_MODE( originalRoundingMode );
+		}
 #endif
 		return ( CullingResult )cullResult;
 	}
@@ -1721,6 +1749,10 @@ public:
 		if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 12 )
 		{
 			retVal = ( CullingResult )RenderTriangles<0, 1>( inVtx, inTris, nTris, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+		}
+		else if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 8 )
+		{
+			retVal = ( CullingResult )RenderTriangles<0, 2>( inVtx, inTris, nTris, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
 		}
 		else
 		{
@@ -1744,6 +1776,10 @@ public:
 		if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 12 )
 		{
 			retVal = ( CullingResult )RenderTriangles<1, 1>( inVtx, inTris, nTris, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+		}
+		else if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 8 )
+		{
+			retVal = ( CullingResult )RenderTriangles<1, 2>( inVtx, inTris, nTris, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
 		}
 		else
 		{
@@ -1894,14 +1930,17 @@ public:
 		return CullingResult::OCCLUDED;
 	}
 
-	template<bool FAST_GATHER>
+	template<int FAST_GATHER>
 	FORCE_INLINE void BinTriangles( const float* inVtx, const unsigned int* inTris, int nTris, TriList* triLists, unsigned int nBinsW, unsigned int nBinsH, const float* modelToClipMatrix, BackfaceWinding bfWinding, ClipPlanes clipPlaneMask, const VertexLayout& vtxLayout )
 	{
 		assert( mMaskedHiZBuffer != nullptr );
 
 #if PRECISE_COVERAGE != 0
 		int originalRoundingMode = _MM_GET_ROUNDING_MODE();
-		_MM_SET_ROUNDING_MODE( _MM_ROUND_NEAREST );
+		if( originalRoundingMode != _MM_ROUND_NEAREST )
+		{
+			_MM_SET_ROUNDING_MODE( _MM_ROUND_NEAREST );
+		}
 #endif
 
 		STATS_ADD( mStats.mOccluders.mNumProcessedTriangles, nTris );
@@ -2003,7 +2042,10 @@ public:
 			}
 		}
 #if PRECISE_COVERAGE != 0
-		_MM_SET_ROUNDING_MODE( originalRoundingMode );
+		if( originalRoundingMode != _MM_ROUND_NEAREST )
+		{
+			_MM_SET_ROUNDING_MODE( originalRoundingMode );
+		}
 #endif
 	}
 
@@ -2011,11 +2053,15 @@ public:
 	{
 		if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 12 )
 		{
-			BinTriangles<true>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+			BinTriangles<1>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+		}
+		else if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 8 )
+		{
+			BinTriangles<2>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
 		}
 		else
 		{
-			BinTriangles<false>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+			BinTriangles<0>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
 		}
 	}
 
@@ -2047,7 +2093,7 @@ public:
 			{
 				if( FAST_GATHER )
 				{
-					GatherVerticesFast( vtxX, vtxY, vtxW, inVtx, inTrisPtr, numLanes );
+					GatherVerticesFast<FAST_GATHER>( vtxX, vtxY, vtxW, inVtx, inTrisPtr, numLanes );
 				}
 				else
 				{
@@ -2083,7 +2129,7 @@ public:
 
 			if( FAST_GATHER )
 			{
-				GatherVerticesFast( vtxX, vtxY, vtxW, inVtx, inTrisPtr, numLanes );
+				GatherVerticesFast<FAST_GATHER>( vtxX, vtxY, vtxW, inVtx, inTrisPtr, numLanes );
 			}
 			else
 			{

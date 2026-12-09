@@ -2770,8 +2770,22 @@ idVec3 R_ClosestPointOnLineSegment( const idVec3& point, const idVec3& lineStart
 	return lineStart + t * lineDirection;
 }
 
-void R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri )
+void R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri, bool forceRefresh )
 {
+	if( forceRefresh )
+	{
+		if( tri->mocVerts != NULL && !tri->referencedVerts )
+		{
+			Mem_Free( tri->mocVerts );
+			tri->mocVerts = NULL;
+		}
+		if( tri->mocIndexes != NULL && !tri->referencedIndexes )
+		{
+			Mem_Free( tri->mocIndexes );
+			tri->mocIndexes = NULL;
+		}
+	}
+
 	//assert( tri->mocVerts == NULL );
 	if( tri->mocVerts == NULL )
 	{

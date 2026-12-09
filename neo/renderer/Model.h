@@ -329,6 +329,12 @@ public:
 	{
 		return true;
 	};
+
+	// returns true if the model has any explicit occluder surfaces
+	virtual bool				ModelHasOccluderSurfaces() const
+	{
+		return false;
+	};
 };
 
 #endif /* !__MODEL_H__ */

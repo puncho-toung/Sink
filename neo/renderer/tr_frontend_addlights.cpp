@@ -380,7 +380,7 @@ Add any precomputed shadow volumes.
 ===================
 */
 static bool R_SpotLightMocArgs( const idRenderMatrix& unjitteredMVP, const idRenderMatrix& inverseBaseLightProject,
-								   const idScreenRect& scissor, int viewWidth, int viewHeight, float zNear, float ndcRect[4], float& wmin )
+								   float absOriginDistance, const idScreenRect& scissor, int viewWidth, int viewHeight, float zNear, float ndcRect[4], float& wmin )
 {
 	idRenderMatrix cubeToClip;
 	idRenderMatrix::Multiply( unjitteredMVP, inverseBaseLightProject, cubeToClip );
@@ -406,9 +406,11 @@ static bool R_SpotLightMocArgs( const idRenderMatrix& unjitteredMVP, const idRen
 
 	// float error: a far corner comes out of terms of size |position| / n that cancel. The suite measures at most
 	// 19 * 2^-24 * ( |position| + w ) * ( n + f ) / n with the engine's Inverse; test 32 of those nearer.
-	// Corner 0, ( 0, 0, 0 ), lies on the near face, next to the light's origin.
-	const float position = idVec3( inverseBaseLightProject[0][3], inverseBaseLightProject[1][3], inverseBaseLightProject[2][3] ).Length() /
-						   inverseBaseLightProject[3][3];
+	// Corner 0, ( 0, 0, 0 ), lies on the near face, next to the light's origin. Use Max(rel, abs) so camera-relative
+	// translation doesn't understate single-precision cancellation error inside Inverse(baseLightProject).
+	const float relPosition = idVec3( inverseBaseLightProject[0][3], inverseBaseLightProject[1][3], inverseBaseLightProject[2][3] ).Length() /
+							  inverseBaseLightProject[3][3];
+	const float position = Max( relPosition, absOriginDistance );
 	wmin -= 32.0f * 5.9604645e-8f * ( position + wmin ) * ( nearWeight / farWeight );
 	if( wmin <= zNear )
 	{
@@ -829,7 +831,10 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			{
 				float rect[4], depth;
 				const float zNear = r_znear.GetFloat() * ( viewDef->renderView.cramZNear ? 0.25f : 1.0f );
-				if( R_SpotLightMocArgs( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject,
+				const float absW = light->inverseBaseLightProject[3][3];
+				const float absOriginDist = ( idMath::Fabs( absW ) > 1e-10f ) ?
+					( idVec3( light->inverseBaseLightProject[0][3], light->inverseBaseLightProject[1][3], light->inverseBaseLightProject[2][3] ).Length() / idMath::Fabs( absW ) ) : 0.0f;
+				if( R_SpotLightMocArgs( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject, absOriginDist,
 					vLight->scissorRect, viewDef->viewport.GetWidth(), viewDef->viewport.GetHeight(), zNear, rect, depth ) )
 				{
 					vLight->mocSpotTests++;
@@ -862,15 +867,18 @@ static void R_AddSingleLight( viewLight_t* vLight )
 				//zmin = 2.0f * zmin -1.0f;
 				zmin = 1.0 - zmin; // reverse depth
 #endif
-				float wmin2 = ( 1.0 / zmin );
-				wmin2 *= wmin;
-				wmin2 = Max( wmin2, 0.0f );
-
-				MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestRect( x1, y1, x2, y2, wmin2 );
-				if( result != MaskedOcclusionCulling::VISIBLE )
+				if( zmin > 0.0f )
 				{
-					vLight->mocCulled += 1;
-					return;
+					float wmin2 = ( 1.0 / zmin );
+					wmin2 *= wmin;
+					wmin2 = Max( wmin2, 0.0f );
+
+					MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestRect( x1, y1, x2, y2, wmin2 );
+					if( result != MaskedOcclusionCulling::VISIBLE )
+					{
+						vLight->mocCulled += 1;
+						return;
+					}
 				}
 			}
 		}

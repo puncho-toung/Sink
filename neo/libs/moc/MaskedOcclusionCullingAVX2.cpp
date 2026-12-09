@@ -90,6 +90,7 @@ typedef __m256i __mwi;
 #define _mmw_ceil_ps(x)             _mm256_round_ps(x, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC)
 #define _mmw_shuffle_ps             _mm256_shuffle_ps
 #define _mmw_insertf32x4_ps         _mm256_insertf128_ps
+#define _mmw_castps128_ps           _mm256_castps128_ps256
 #define _mmw_cvtepi32_ps            _mm256_cvtepi32_ps
 #define _mmw_blendv_epi32(a,b,c)    simd_cast<__mwi>(_mmw_blendv_ps(simd_cast<__mw>(a), simd_cast<__mw>(b), simd_cast<__mw>(c)))
 
