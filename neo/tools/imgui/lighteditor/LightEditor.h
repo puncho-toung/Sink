@@ -118,7 +118,8 @@ public:
 	float		fogParm3;
 	idStr		fogParm3Read;	// the key's text as read, empty when the light had none: ToDict writes it back unless the tab edited a fog light's density
 	bool		fogParm3Edited;
-	float		fogAlbedo;		// spawnarg "fog_albedo", 0 to 1
+	bool		fogAlbedoOwn;	// TRACK J ( WP-J23 ): spawnarg "fog_albedo" is on the light ( 0 included ); without it the fog scatters r_volumetricFogLightAlbedo
+	float		fogAlbedo;		// spawnarg "fog_albedo", 0 to 1; written only where fogAlbedoOwn
 	float		fogEmission;	// spawnarg "fog_emission", the glow, 0 to 8, 1 by default
 	float		fogEdge;		// spawnarg "fog_edge", soft sides in units, 0 = hard
 	int			volumetricMode;	// spawnarg "volumetric": 0 = automatic, 1 = always, 2 = never

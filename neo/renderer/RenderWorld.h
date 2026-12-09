@@ -325,12 +325,15 @@ typedef struct renderLight_s
 	bool					primarySun;			// spawnarg "primarySun": this parallel light is the map's sun ( D42, D73 )
 	byte					forwardMode;		// spawnarg "forward": 0 = default, 1 = force the light list, 2 = force legacy
 	byte					volumetricMode;		// spawnarg "volumetric": 0 = default ( the froxel fog takes the light where its shadow is known ), 1 = also where it has no shadow map, 2 = never
-	// ---- WP-J21: the emitter's switch, a full group of its own so the redundant-update memcmp sees no gap ----
+	// ---- WP-J21 / WP-J23 / WP-L1: four single-byte fields packed together so redundant-update memcmp sees no padding gap ----
 	bool					noGlow;				// spawnarg "emit_glow" 0: the light's fog never glows in the bloom ( RLF_FOG_NOGLOW ) and its visual model writes no glow mask ( renderEntity_t::noGlow ); stored inverted so that a cleared render light glows, the default 1
-	byte					glowPad[2];			// always 0, as a cleared render light has it
+	byte					mediaShadows;		// WP-L1: reserved 0 in Phase 0 ( replaces glowPad[0] )
+	// TRACK J ( WP-J23 ): 1 = the light has a spawnarg "fog_albedo" and fogAlbedo is that key's; 0 ( a cleared render light, the
+	// key absent ) = a fog light scatters r_volumetricFogLightAlbedo in the froxel fog ( R_VolumetricFogLightRecord )
+	byte					fogAlbedoOwn;
 	byte					dynamicShadowFlags;	// RL_DYNSHADOW_* (0 = static/hero default); not serialized in savegames
 	// ---- END WP-J21 ----
-	float					fogAlbedo;			// spawnarg "fog_albedo" ( V4 ): a fog light's scattering albedo in the froxel fog, 0 to 1: the share of its fog that scatters the lights and the ambient; 0 = it scatters nothing, as the fog pass draws it
+	float					fogAlbedo;			// spawnarg "fog_albedo" ( V4 ): a fog light's scattering albedo in the froxel fog, 0 to 1: the share of its fog that scatters the lights and the ambient; 0 = it scatters nothing, as the fog pass draws it. Read only where fogAlbedoOwn ( WP-J23 ); 0 without the key
 	float					fogEmissionBias;	// spawnarg "fog_emission" ( V7 ) minus 1: how strongly a fog light's froxel fog glows with its colour, 0 to 8, 1 by default ( as the fog pass draws it ); stored less 1 so that a cleared render light keeps the default
 	float					fogEdge;			// spawnarg "fog_edge" ( V7 ): soft sides: within this many units of a fog light's faces, all but its fog plane's ( an unrotated box's top, a projected light's far face ), its froxel fog thins to nothing; 0 = hard sides, up to 4,096
 	// ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness; a cleared render light draws today's light ----

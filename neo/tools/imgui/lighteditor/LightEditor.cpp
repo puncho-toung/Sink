@@ -1374,6 +1374,7 @@ void LightInfo::Defaults()
 	fogParm3 = 1.0f;
 	fogParm3Read = "";
 	fogParm3Edited = false;
+	fogAlbedoOwn = false;		// TRACK J ( WP-J23 )
 	fogAlbedo = 0.0f;
 	fogEmission = 1.0f;
 	fogEdge = 0.0f;
@@ -1423,6 +1424,7 @@ void LightInfo::RestoreKept( const LightInfo& kept )
 	fogParm3 = kept.fogParm3;
 	fogParm3Read = kept.fogParm3Read;
 	fogParm3Edited = kept.fogParm3Edited;
+	fogAlbedoOwn = kept.fogAlbedoOwn;			// TRACK J ( WP-J23 )
 	fogAlbedo = kept.fogAlbedo;
 	fogEmission = kept.fogEmission;
 	fogEdge = kept.fogEdge;
@@ -1684,7 +1686,11 @@ void LightInfo::FromDict( const idDict* e )
 	fogParm3 = e->GetFloat( "shaderParm3", "1" );
 	fogParm3Read = e->GetString( "shaderParm3", "" );
 	fogParm3Edited = false;
-	fogAlbedo = idMath::ClampFloat( 0.0f, 1.0f, e->GetFloat( "fog_albedo", "0" ) );
+	// TRACK J ( WP-J23 ): own where the key reads as a number, as idLight reads it ( d3xp/Light.cpp; Neon's review 1 ): an empty,
+	// non-numeric or NaN key is no key ( the cvar's albedo ), so it is deleted at the next write
+	float fogAlbedoRead = 0.0f;
+	fogAlbedoOwn = LightShapeKeyFloat( e, "fog_albedo", fogAlbedoRead );
+	fogAlbedo = fogAlbedoOwn ? idMath::ClampFloat( 0.0f, 1.0f, fogAlbedoRead ) : 0.0f;
 	fogEmission = idMath::ClampFloat( 0.0f, 8.0f, e->GetFloat( "fog_emission", "1" ) );
 	fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, e->GetFloat( "fog_edge", "0" ) );
 	// ---- TRACK J ( WP-J10 ): read as idLight::ParseLightShapeKeys reads them ( d3xp/Light.cpp ): a lamp_radius that is not a
@@ -2054,7 +2060,8 @@ void LightInfo::ToDict( idDict* e )
 	// V7: a fog key only where it is not its default, deleted where it is, as forward; shaderParm3 is the density the Fog tab
 	// set on a fog light, else its text as read ( on another light the material's, often a time scale; none stays none ), so a
 	// Cancel, a revert to a checkpoint or a material change puts back what the light had ( reviews O2-1 to O2-3 )
-	e->Set( "fog_albedo", ( fogAlbedo > 0.0f ) ? idStr( fogAlbedo ).c_str() : DELETE_VAL );
+	// TRACK J ( WP-J23 ): fog_albedo where the light has its own, 0 included ( without it the cvar's albedo applies, not 0 )
+	e->Set( "fog_albedo", fogAlbedoOwn ? idStr( fogAlbedo ).c_str() : DELETE_VAL );
 	e->Set( "fog_emission", ( fogEmission != 1.0f ) ? idStr( fogEmission ).c_str() : DELETE_VAL );
 	e->Set( "fog_edge", ( fogEdge > 0.0f ) ? idStr( fogEdge ).c_str() : DELETE_VAL );
 	e->Set( "lamp_radius", ( lampRadius > 0.0f ) ? idStr( lampRadius ).c_str() : DELETE_VAL );		// WP-J10
@@ -2767,7 +2774,29 @@ bool LightEditor::DrawFogTab()
 
 	// the medium in the volumetric fog
 	ImGui::SeparatorText( "In the volumetric fog" );
-	changed |= DrawFogAlbedoControl( cur.fogAlbedo );
+	// TRACK J ( WP-J23 ): a light without the key scatters the fog lights' default ( r_volumetricFogLightAlbedo ); its own albedo
+	// starts at that value, so ticking the box changes nothing until the slider moves
+	{
+		const float cvarAlbedo = cvarSystem->GetCVarFloat( "r_volumetricFogLightAlbedo" );
+		const float defaultAlbedo = IEEE_FLT_IS_NAN( cvarAlbedo ) ? 0.0f : idMath::ClampFloat( 0.0f, 1.0f, cvarAlbedo );		// as the record reads it
+		if( ImGui::Checkbox( "Own albedo", &cur.fogAlbedoOwn ) )
+		{
+			if( cur.fogAlbedoOwn )
+			{
+				cur.fogAlbedo = defaultAlbedo;
+			}
+			changed = true;
+		}
+		ImGui::SetItemTooltip( "%s", "fog_albedo on this light, 0 to 1: the share of its fog that scatters the lamps inside it and the ambient. Without it the light takes the default for fog lights ( r_volumetricFogLightAlbedo )" );
+		if( cur.fogAlbedoOwn )
+		{
+			changed |= DrawFogAlbedoControl( cur.fogAlbedo );
+		}
+		else
+		{
+			ImGui::TextWrapped( "Albedo: %.2f, the default for fog lights ( r_volumetricFogLightAlbedo ).", defaultAlbedo );
+		}
+	}
 	// TRACK J ( J-d editor, the sliders ): the whole range of each key on a logarithmic track ( the top quarter of Glow and
 	// fifteen sixteenths of Soft sides could only be typed ), typed values clamped; PanelGuardEdits takes a nan back
 	changed |= ImGui::SliderFloat( "Glow", &cur.fogEmission, 0.0f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic );
@@ -8424,13 +8453,46 @@ static void SelfTestFogKeys( LightSelfTest& test )
 	plain.Set( "classname", "light" );
 	plain.Set( "light_radius", "128 128 128" );
 	plain.Set( "texture", "fogs/basicFog" );
-	plain.Set( "fog_albedo", "0" );
 	plain.Set( "fog_emission", "1" );
 	plain.Set( "fog_edge", "0" );
 	plain.Set( "volumetric", "0" );
 	SelfTestRoundTrip( plain, first, second, written );
 	test.Check( SelfTestDeletes( written, "fog_albedo" ) && SelfTestDeletes( written, "fog_emission" ) && SelfTestDeletes( written, "fog_edge" )
-				&& SelfTestDeletes( written, "volumetric" ), "V7 FK-02: a default writes no key and deletes a stale one" );
+				&& SelfTestDeletes( written, "volumetric" ) && !first.fogAlbedoOwn && !second.fogAlbedoOwn,
+				"V7 FK-02: a default writes no key and deletes a stale one ( WP-J23: a light without fog_albedo has none of its own )" );
+
+	// TRACK J ( WP-J23 ): fog_albedo 0 is the light's own ( no longer the default: that is r_volumetricFogLightAlbedo ) and
+	// round trips as 0
+	plain.Set( "fog_albedo", "0" );
+	const bool zeroSame = SelfTestRoundTrip( plain, first, second, written );
+	test.Check( zeroSame && first.fogAlbedoOwn && second.fogAlbedoOwn && first.fogAlbedo == 0.0f && idStr::Cmp( written.GetString( "fog_albedo" ), "0" ) == 0,
+				"WP-J23 FK-02b: fog_albedo 0 is kept as the light's own and written back as 0" );
+	// Neon's review 2: the own box unticked deletes the key; the editor and the game's parse agree on what is a key of the
+	// light's own ( absent, empty, not a number and NaN are none: the cvar's albedo ), and on its value where it is
+	first.fogAlbedoOwn = false;
+	written.Clear();
+	first.ToDict( &written );
+	const bool untickDeletes = SelfTestDeletes( written, "fog_albedo" );
+	static const char* albedoTexts[] = { NULL, "", "0", "0.6", "1.5", "-2", "nan", "abc", "0.25abc" };
+	static const bool albedoOwn[] = { false, false, true, true, true, true, false, false, true };
+	bool parity = true;
+	for( int i = 0; i < 9; i++ )
+	{
+		idDict d = plain;
+		if( albedoTexts[i] != NULL )
+		{
+			d.Set( "fog_albedo", albedoTexts[i] );
+		}
+		LightInfo read;
+		read.FromDict( &d );
+		renderLight_t parsed;
+		memset( &parsed, 0, sizeof( parsed ) );
+		gameEdit->ParseSpawnArgsToRenderLight( &d, &parsed );
+		parity &= read.fogAlbedoOwn == albedoOwn[i] && ( parsed.fogAlbedoOwn != 0 ) == albedoOwn[i]
+				  && ( !albedoOwn[i] || read.fogAlbedo == parsed.fogAlbedo );
+	}
+	test.Check( untickDeletes && parity, "WP-J23 FK-02c: unticking Own albedo deletes fog_albedo; the editor and the game read the same keys as the light's own, with the same value" );
+	plain.Delete( "fog_albedo" );
 
 	idDict texture;
 	texture.Set( "classname", "light" );
@@ -8482,8 +8544,14 @@ static void SelfTestFogKeys( LightSelfTest& test )
 
 	first.FromDict( &fog );
 	first.DefaultProjected();
-	test.Check( first.fogParm3 == 600.0f && first.fogAlbedo == 0.6f && first.fogEmission == 0.5f && first.fogEdge == 64.0f && first.volumetricMode == 2,
-				"V7 FK-08: a type switch keeps the fog keys" );
+	// WP-J23 ( Neon's review 2 ): and the albedo's own flag, also for an own 0
+	idDict fogZero = fog;
+	fogZero.Set( "fog_albedo", "0" );
+	second.FromDict( &fogZero );
+	second.DefaultProjected();
+	test.Check( first.fogParm3 == 600.0f && first.fogAlbedo == 0.6f && first.fogEmission == 0.5f && first.fogEdge == 64.0f && first.volumetricMode == 2
+				&& first.fogAlbedoOwn && second.fogAlbedoOwn && second.fogAlbedo == 0.0f,
+				"V7 FK-08: a type switch keeps the fog keys ( WP-J23: an own albedo, 0 included )" );
 
 	// review CN3-4: "Make it a fog light" writes the texture ( and an emitter's kind ) and no fog key, no shaderParm3
 	// review O2-5: the whole written dict before and after; only the texture may differ

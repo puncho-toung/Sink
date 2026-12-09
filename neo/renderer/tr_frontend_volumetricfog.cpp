@@ -603,15 +603,26 @@ the planes are world-unit planes in the relative frame, scout SV ): emitter[2] t
 ( lightProject[0], [0] - [2], [1], [1] - [2] ), emitter[1].w that of the falloff's near face ( lightProject[3] at 0; its
 far face at 1 is the fog plane, which keeps its ramp ); a degenerate plane leaves the sides hard. Nothing for any other
 record: its ids.w stays 0.
+TRACK J ( WP-J23 ): a fog light without the key ( renderLight_t::fogAlbedoOwn 0: the retail maps' fog lights, and every
+fog light an effect or a script makes ) scatters r_volumetricFogLightAlbedo; a key, where set, wins, 0 included. The glow
+stays 1, so the fog keeps its colour and the albedo adds what it scatters: the lamps' light inside it and the ambient's.
+A value that is not a number reads 0.
 ====================
 */
+// ---- TRACK J ( WP-J23 ): the albedo of the fog lights that have no key; the default is provisional, the owner's pick
+// from the sheet of 0.3, 0.6 and 0.9 ( plan row 344 ) ----
+static idCVar r_volumetricFogLightAlbedo( "r_volumetricFogLightAlbedo", "0.3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the scattering albedo of a fog light without a fog_albedo key in the froxel fog, 0 to 1: the share of its fog that scatters the lamps inside it and the ambient, added to the fog's own colour; 0 = it scatters nothing, as the fog pass draws it. A light's fog_albedo key wins", 0.0f, 1.0f );
+// ---- TRACK J end ----
 void R_VolumetricFogLightRecord( const viewLight_t* vLight, uint32 recordFlags, recordLight_t& rec )
 {
 	if( ( recordFlags & RLF_FOGLIGHT ) == 0 )
 	{
 		return;
 	}
-	rec.ids.w = idMath::ClampFloat( 0.0f, 1.0f, vLight->lightDef->parms.fogAlbedo );
+	// TRACK J ( WP-J23 ): the key's albedo where the light has one, else the cvar's
+	const renderLight_t& lightParms = vLight->lightDef->parms;
+	const float albedo = lightParms.fogAlbedoOwn ? lightParms.fogAlbedo : r_volumetricFogLightAlbedo.GetFloat();
+	rec.ids.w = IEEE_FLT_IS_NAN( albedo ) ? 0.0f : idMath::ClampFloat( 0.0f, 1.0f, albedo );
 	rec.emitter[0] = vLight->fogPlane.ToVec4();
 	float share = 1.0f;
 	float alpha = 0.0f;			// V5: the verdict below reads it too

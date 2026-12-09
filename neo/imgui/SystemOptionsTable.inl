@@ -641,6 +641,10 @@ static void BuildTable()
 	.Desc( "How far the fog grid reaches, in units; there is no volumetric fog beyond it. Longer spreads the same slices thinner." );
 	Slider( "Glow Direction", "r_volumetricFogAnisotropy", -0.9f, 0.9f, 0.05f, "%.2f" ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )
 	.Desc( "Above 0, lit fog is brighter looking toward the light ( strong shafts and halos ); 0 is the same from every side; below 0, brighter looking away." );
+	// ---- TRACK J ( WP-J23 ): the albedo of the fog lights without a fog_albedo key ----
+	Slider( "Fog Light Scatter", "r_volumetricFogLightAlbedo", 0.0f, 1.0f, 0.05f, "%.2f" ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )
+	.Desc( "How much of a fog light's fog scatters the light of the lamps inside it and the ambient light, on top of its own colour: 0 draws it as the classic fog pass does ( colour only ). A light's own fog_albedo key wins." );
+	// ---- TRACK J end ----
 	Slider( "Smoothing", "r_volumetricFogHistoryWeight", 0.0f, 0.95f, 0.05f, "%.2f" ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )
 	.Desc( "The share of last frame's fog kept: higher is smooth and steady, lower follows moving lights faster and is noisier." );
 	Toggle( "Fog Shadows", "r_volumetricFogShadows" ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )

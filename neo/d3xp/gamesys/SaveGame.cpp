@@ -2268,7 +2268,8 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 	renderLight.bounceSet = 0;				// WP-J29: the same ( the baked base; idLight::RestoreRenderLight derives its key again )
 	renderLight.bounceId = 0;				// WP-J29: the same ( its identity, derived again with the key )
 	renderLight.bouncePad = 0;
-	memset( renderLight.glowPad, 0, sizeof( renderLight.glowPad ) );
+	renderLight.mediaShadows = 0;			// WP-L1: reserved 0 in Phase 0
+	renderLight.fogAlbedoOwn = 0;			// TRACK J ( WP-J23 ): the same ( no key: the cvar's albedo; idLight reads its key again )
 	renderLight.dynamicShadowFlags = RL_DYNSHADOW_NONE;
 	ReadMat3( renderLight.axis );
 	ReadVec3( renderLight.origin );
