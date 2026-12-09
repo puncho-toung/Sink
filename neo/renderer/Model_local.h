@@ -118,6 +118,10 @@ public:
 	{
 		return hasShadowCastingSurfaces;
 	};
+	virtual bool				ModelHasOccluderSurfaces() const
+	{
+		return hasOccluderSurfaces;
+	};
 
 	void						MakeDefaultModel();
 
@@ -163,6 +167,7 @@ protected:
 	bool						hasDrawingSurfaces;
 	bool						hasInteractingSurfaces;
 	bool						hasShadowCastingSurfaces;
+	bool						hasOccluderSurfaces;
 	ID_TIME_T					timeStamp;
 	ID_TIME_T					declTimeStamp;			// RB: only != 0 if initialized from modelDef
 	idStr						declModelDefName;		// RB

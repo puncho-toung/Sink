@@ -380,7 +380,7 @@ Add any precomputed shadow volumes.
 ===================
 */
 static bool R_SpotLightMocArgs( const idRenderMatrix& unjitteredMVP, const idRenderMatrix& inverseBaseLightProject,
-								   const idScreenRect& scissor, int viewWidth, int viewHeight, float zNear, float ndcRect[4], float& wmin )
+								   float absOriginDistance, const idScreenRect& scissor, int viewWidth, int viewHeight, float zNear, float ndcRect[4], float& wmin )
 {
 	idRenderMatrix cubeToClip;
 	idRenderMatrix::Multiply( unjitteredMVP, inverseBaseLightProject, cubeToClip );
@@ -406,9 +406,11 @@ static bool R_SpotLightMocArgs( const idRenderMatrix& unjitteredMVP, const idRen
 
 	// float error: a far corner comes out of terms of size |position| / n that cancel. The suite measures at most
 	// 19 * 2^-24 * ( |position| + w ) * ( n + f ) / n with the engine's Inverse; test 32 of those nearer.
-	// Corner 0, ( 0, 0, 0 ), lies on the near face, next to the light's origin.
-	const float position = idVec3( inverseBaseLightProject[0][3], inverseBaseLightProject[1][3], inverseBaseLightProject[2][3] ).Length() /
-						   inverseBaseLightProject[3][3];
+	// Corner 0, ( 0, 0, 0 ), lies on the near face, next to the light's origin. Use Max(rel, abs) so camera-relative
+	// translation doesn't understate single-precision cancellation error inside Inverse(baseLightProject).
+	const float relPosition = idVec3( inverseBaseLightProject[0][3], inverseBaseLightProject[1][3], inverseBaseLightProject[2][3] ).Length() /
+							  inverseBaseLightProject[3][3];
+	const float position = Max( relPosition, absOriginDistance );
 	wmin -= 32.0f * 5.9604645e-8f * ( position + wmin ) * ( nearWeight / farWeight );
 	if( wmin <= zNear )
 	{
@@ -736,9 +738,6 @@ static void R_AddSingleLight( viewLight_t* vLight )
 
 		if( r_useMaskedOcclusionCulling.GetBool() && !viewInsideLight && !viewDef->isMirror && !viewDef->isSubview )
 		{
-			idVec4 triVerts[8];
-			unsigned int triIndices[] = { 0, 1, 2 };
-
 			vLight->mocIndexes += 36;
 			vLight->mocVerts += 8;
 
@@ -749,87 +748,56 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			// EC-03 ( G0 section 7, "The corner work runs once" ): the branch's condition is computed once, here,
 			// and a light that takes R_SpotLightMocArgs skips the corner block, whose triVerts and wmin only the
 			// other two branches read. The counters count what they counted
-			const bool spotMocArgs = !( vLight->pointLight || vLight->parallel ) &&
+			const bool isPointOrParallel = ( vLight->pointLight || vLight->parallel );
+			const bool spotMocArgs = !isPointOrParallel &&
 									 ( ( r_mocFixes.GetInteger() & 1 ) || ( vLight->emitter != NULL && vLight->emitter->shape == EM_SPOT ) );
-			float wmin = idMath::INFINITUM;
 			vLight->mocTests += 1;
 
-			if( !spotMocArgs )
+			if( isPointOrParallel )
 			{
-				//puncho end
 				idRenderMatrix invProjectMVPMatrix;
-
-				// draw light volume 1 percentage bigger to avoid flickering
-				// right before entering the volume with the camera
-				const float mocLightScale = ( r_mocFixes.GetInteger() & 4 ) ? 1.0f : 0.99f;
-				// F1 ( impl/BUILD-AND-G0.md 10 ): this test is formed in the render-origin frame, the relative
-				// inverse ( vLight->, translated by R_TranslateViewLight ) times the relative unjittered MVP, not
-				// light-> times worldCullUnjitteredMVP like the culls above. The absolute product cancels two
-				// world-sized translations in float, and at 120000 units a light volume whose face lies on an
-				// occluder ( a spot light ending on the floor ) lands behind it and is culled; the old build does
-				// the same. At r_cameraRelative 0 the origin is zero and both products are the same bits.
-				idRenderMatrix scaledInverseBaseLightProject = vLight->inverseBaseLightProject;
-				scaledInverseBaseLightProject[0][0] *= mocLightScale;
-				scaledInverseBaseLightProject[0][1] *= mocLightScale;
-				scaledInverseBaseLightProject[0][2] *= mocLightScale;
-
-				scaledInverseBaseLightProject[1][0] *= mocLightScale;
-				scaledInverseBaseLightProject[1][1] *= mocLightScale;
-				scaledInverseBaseLightProject[1][2] *= mocLightScale;
-
-				scaledInverseBaseLightProject[2][0] *= mocLightScale;
-				scaledInverseBaseLightProject[2][1] *= mocLightScale;
-				scaledInverseBaseLightProject[2][2] *= mocLightScale;
-
-				idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, scaledInverseBaseLightProject, invProjectMVPMatrix );
-
-				// NOTE: zeroToOne cube is only for lights and models need the unit cube
-				idVec4* verts = tr.maskedZeroOneCubeVerts;
-				for( int i = 0; i < 8; i++ )
+				if( r_mocFixes.GetInteger() & 4 )
 				{
-					// transform to clip space
-					invProjectMVPMatrix.TransformPoint( verts[i], triVerts[i] );
-
-					float w = triVerts[i].w;
-					if( i == 0 )
-					{
-						wmin = w;
-					}
-					else if( w < wmin )
-					{
-						wmin = w;
-					}
+					idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject, invProjectMVPMatrix );
 				}
-				//puncho start
-			}
-			//puncho end
+				else
+				{
+					idRenderMatrix scaledInverseBaseLightProject = vLight->inverseBaseLightProject;
+					for( int r = 0; r < 3; r++ )
+					{
+						scaledInverseBaseLightProject[r][0] *= 0.99f;
+						scaledInverseBaseLightProject[r][1] *= 0.99f;
+						scaledInverseBaseLightProject[r][2] *= 0.99f;
+					}
+					idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, scaledInverseBaseLightProject, invProjectMVPMatrix );
+				}
 
-			if( vLight->pointLight || vLight->parallel )
-			{
-#if 1
-				// backface none so objects are still visible where we run into
-#if MOC_MULTITHREADED
-				tr.maskedOcclusionThreaded->SetMatrix( NULL );
-				MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionThreaded->TestTriangles( ( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, MaskedOcclusionCulling::BACKFACE_NONE );
-#else
-				MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestTriangles( ( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, NULL, MaskedOcclusionCulling::BACKFACE_NONE );
-#endif
-				if( result != MaskedOcclusionCulling::VISIBLE )
+				const idRenderMatrix& m = vLight->inverseBaseLightProject;
+				const idVec3 r0( m[0][0], m[0][1], m[0][2] );
+				const idVec3 r1( m[1][0], m[1][1], m[1][2] );
+				const idVec3 r2( m[2][0], m[2][1], m[2][2] );
+				const float det = r0 * r1.Cross( r2 );
+
+				unsigned int mocWidth = 0, mocHeight = 0;
+				tr.maskedOcclusionCulling->GetResolution( mocWidth, mocHeight );
+				const float zNear = r_znear.GetFloat() * ( viewDef->renderView.cramZNear ? 0.25f : 1.0f );
+
+				if( !R_MocTestBox( invProjectMVPMatrix, tr.maskedZeroOneCubeVerts, bounds_zeroOneCube,
+						vLight->scissorRect, viewDef->viewport.GetWidth(), viewDef->viewport.GetHeight(),
+						zNear, det, mocWidth, mocHeight ) )
 				{
 					vLight->mocCulled += 1;
 					return;
 				}
-#else
-				// draw for debugging
-				tr.maskedOcclusionCulling->RenderTriangles( ( float* )triVerts, triIndices, 1, NULL, MaskedOcclusionCulling::BACKFACE_NONE );
-				maskVisible = true;
-#endif
 			}
 			else if( spotMocArgs )	//puncho - emitter occlusion (RV-C-EI-01, EC-03): was r_mocFixes & 1 alone
 			{
 				float rect[4], depth;
 				const float zNear = r_znear.GetFloat() * ( viewDef->renderView.cramZNear ? 0.25f : 1.0f );
-				if( R_SpotLightMocArgs( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject,
+				const float absW = light->inverseBaseLightProject[3][3];
+				const float absOriginDist = ( idMath::Fabs( absW ) > 1e-10f ) ?
+					( idVec3( light->inverseBaseLightProject[0][3], light->inverseBaseLightProject[1][3], light->inverseBaseLightProject[2][3] ).Length() / idMath::Fabs( absW ) ) : 0.0f;
+				if( R_SpotLightMocArgs( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject, absOriginDist,
 					vLight->scissorRect, viewDef->viewport.GetWidth(), viewDef->viewport.GetHeight(), zNear, rect, depth ) )
 				{
 					vLight->mocSpotTests++;
@@ -844,7 +812,32 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			}
 			else
 			{
-				// scissor test alternative
+				// legacy scissor test alternative (r_mocFixes 0 non-emitter spotlights)
+				idRenderMatrix invProjectMVPMatrix;
+				if( r_mocFixes.GetInteger() & 4 )
+				{
+					idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject, invProjectMVPMatrix );
+				}
+				else
+				{
+					idRenderMatrix scaledInverseBaseLightProject = vLight->inverseBaseLightProject;
+					for( int r = 0; r < 3; r++ )
+					{
+						scaledInverseBaseLightProject[r][0] *= 0.99f;
+						scaledInverseBaseLightProject[r][1] *= 0.99f;
+						scaledInverseBaseLightProject[r][2] *= 0.99f;
+					}
+					idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, scaledInverseBaseLightProject, invProjectMVPMatrix );
+				}
+
+				float wmin = idMath::INFINITUM;
+				idVec4* verts = tr.maskedZeroOneCubeVerts;
+				for( int i = 0; i < 8; i++ )
+				{
+					idVec4 clip;
+					invProjectMVPMatrix.TransformPoint( verts[i], clip );
+					wmin = Min( wmin, clip.w );
+				}
 
 				// source scissor rectangle has GL convention and starts in the lower left corner
 				// convert to NDC values
@@ -862,15 +855,18 @@ static void R_AddSingleLight( viewLight_t* vLight )
 				//zmin = 2.0f * zmin -1.0f;
 				zmin = 1.0 - zmin; // reverse depth
 #endif
-				float wmin2 = ( 1.0 / zmin );
-				wmin2 *= wmin;
-				wmin2 = Max( wmin2, 0.0f );
-
-				MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestRect( x1, y1, x2, y2, wmin2 );
-				if( result != MaskedOcclusionCulling::VISIBLE )
+				if( zmin > 0.0f )
 				{
-					vLight->mocCulled += 1;
-					return;
+					float wmin2 = ( 1.0 / zmin );
+					wmin2 *= wmin;
+					wmin2 = Max( wmin2, 0.0f );
+
+					MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestRect( x1, y1, x2, y2, wmin2 );
+					if( result != MaskedOcclusionCulling::VISIBLE )
+					{
+						vLight->mocCulled += 1;
+						return;
+					}
 				}
 			}
 		}

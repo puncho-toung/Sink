@@ -596,7 +596,7 @@ float idConsoleLocal::DrawFPS( float y )
 								commonLocal.stats_frontend.c_mocCulledLights,
 								commonLocal.stats_frontend.c_mocCulledSurfaces,
 								commonLocal.stats_frontend.c_mocVerts,
-								commonLocal.stats_frontend.c_mocIndexes );
+								commonLocal.stats_frontend.c_mocIndexes / 3 );
 			const performanceCounters_t& open = commonLocal.stats_frontend;
 			ImGui::TextColored( colorLtGrey, "OPEN: cull:%i/%i lights:%i fade:%i refs:%i max:%i mismatch:%i LOD:%i/%i/%i trisSaved:%i",
 				open.c_cullDistEntities, open.c_cullPixelEntities, open.c_cullLights, open.c_fadedLights,

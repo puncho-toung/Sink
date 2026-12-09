@@ -851,6 +851,16 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 		file->ReadBig( meshes[i].surfaceNum );
 	}
 
+	hasOccluderSurfaces = false;
+	for( int i = 0; i < meshes.Num(); i++ )
+	{
+		if( meshes[i].shader != NULL && meshes[i].shader->IsOccluder() )
+		{
+			hasOccluderSurfaces = true;
+			break;
+		}
+	}
+
 	return true;
 }
 
@@ -1053,10 +1063,15 @@ void idRenderModelMD5::LoadModel()
 	}
 	SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), joints.Num() );
 
+	hasOccluderSurfaces = false;
 	for( int i = 0; i < meshes.Num(); i++ )
 	{
 		parser.ExpectTokenString( "mesh" );
 		meshes[i].ParseMesh( parser, defaultPose.Num(), poseMat );
+		if( meshes[i].shader != NULL && meshes[i].shader->IsOccluder() )
+		{
+			hasOccluderSurfaces = true;
+		}
 	}
 
 	// calculate the bounds of the model
@@ -1560,6 +1575,7 @@ which can regenerate the data with LoadModel()
 void idRenderModelMD5::PurgeModel()
 {
 	purged = true;
+	hasOccluderSurfaces = false;
 	joints.Clear();
 	defaultPose.Clear();
 	meshes.Clear();

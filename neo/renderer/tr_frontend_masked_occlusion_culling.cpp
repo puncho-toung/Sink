@@ -40,32 +40,194 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 #include "Model_local.h"
 
-bool R_MocNearBounds( const idBounds& bounds, const idVec3& origin, const idMat3& axis, const viewDef_t* view )
+float R_MocNearRadius( const viewDef_t* view )
 {
 	const idRenderMatrix& projection = view->unjitteredProjectionRenderMatrix;
 	const float zNear = r_znear.GetFloat() * ( view->renderView.cramZNear ? 0.25f : 1.0f );
 	const float tx = ( 1.0f + idMath::Fabs( projection[0][2] ) ) / projection[0][0];
 	const float ty = ( 1.0f + idMath::Fabs( projection[1][2] ) ) / projection[1][1];
-	const float radius = zNear * idMath::Sqrt( 1.0f + tx * tx + ty * ty );
+	return zNear * idMath::Sqrt( 1.0f + tx * tx + ty * ty );
+}
+
+void R_MocNearCamera( const idVec3& origin, const idMat3& axis, const idVec3& vieworg, float nearRadius, mocNearCamera_t& out )
+{
 	const float determinant = axis[0] * axis[1].Cross( axis[2] );
+	out.determinant = determinant;
 	if( idMath::Fabs( determinant ) < 1e-10f )
 	{
-		return true;
+		out.degenerate = true;
+		out.localEye.Zero();
+		out.localReach.Zero();
+		out.invPerpScale.Zero();
+		return;
 	}
-	const idVec3 delta = view->renderView.vieworg - origin;
+	out.degenerate = false;
+	const float absDet = idMath::Fabs( determinant );
+	const idVec3 delta = vieworg - origin;
 	for( int i = 0; i < 3; i++ )
 	{
 		// Solve the scaled model axis rather than assuming an orthonormal rotation.
 		const idVec3 normal = axis[( i + 1 ) % 3].Cross( axis[( i + 2 ) % 3] );
-		const float eye = ( delta * normal ) / determinant;
-		const float reach = radius * normal.Length() / idMath::Fabs( determinant );
-		if( eye < bounds[0][i] - reach || eye > bounds[1][i] + reach )
+		out.localEye[i] = ( delta * normal ) / determinant;
+		const float invScale = normal.Length() / absDet;
+		out.invPerpScale[i] = invScale;
+		out.localReach[i] = nearRadius * invScale;
+	}
+}
+
+bool R_MocBoxNearCamera( const idBounds& bounds, const mocNearCamera_t& cam )
+{
+	if( cam.degenerate )
+	{
+		return true;
+	}
+	for( int i = 0; i < 3; i++ )
+	{
+		if( cam.localEye[i] < bounds[0][i] - cam.localReach[i] || cam.localEye[i] > bounds[1][i] + cam.localReach[i] )
 		{
 			return false;
 		}
 	}
 	return true;
 }
+
+bool R_MocNearBounds( const idBounds& bounds, const idVec3& origin, const idMat3& axis, const viewDef_t* view )
+{
+	mocNearCamera_t cam;
+	R_MocNearCamera( origin, axis, view->renderView.vieworg, R_MocNearRadius( view ), cam );
+	return R_MocBoxNearCamera( bounds, cam );
+}
+
+#if defined(USE_INTRINSICS_SSE)
+bool R_MocTestBox( const idRenderMatrix& boxToClip, const idVec4* cubeVerts, const idBounds& localBounds,
+				   const idScreenRect& scissorRect, int viewWidth, int viewHeight, float zNear,
+				   float axisDet, unsigned int mocWidth, unsigned int mocHeight )
+{
+	if( tr.maskedOcclusionCulling == NULL || mocWidth == 0 || mocHeight == 0 )
+	{
+		return true;
+	}
+
+	idVec4 triVerts[8];
+	float wmin = idMath::INFINITUM;
+	float ndcMinX = idMath::INFINITUM, ndcMinY = idMath::INFINITUM;
+	float ndcMaxX = -idMath::INFINITUM, ndcMaxY = -idMath::INFINITUM;
+	unsigned int clipMask = 0;
+
+	for( int i = 0; i < 8; i++ )
+	{
+		boxToClip.TransformPoint( cubeVerts[i], triVerts[i] );
+		const float x = triVerts[i].x;
+		const float y = triVerts[i].y;
+		const float w = triVerts[i].w;
+		wmin = Min( wmin, w );
+
+		if( w <= zNear )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_NEAR;
+		}
+		if( x < -w )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_LEFT;
+		}
+		if( x > w )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_RIGHT;
+		}
+		if( y < -w )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_BOTTOM;
+		}
+		if( y > w )
+		{
+			clipMask |= MaskedOcclusionCulling::CLIP_PLANE_TOP;
+		}
+		if( w > zNear )
+		{
+			const float invW = 1.0f / w;
+			const float nx = x * invW;
+			const float ny = y * invW;
+			ndcMinX = Min( ndcMinX, nx );
+			ndcMaxX = Max( ndcMaxX, nx );
+			ndcMinY = Min( ndcMinY, ny );
+			ndcMaxY = Max( ndcMaxY, ny );
+		}
+	}
+
+	// Broadphase TestRect when all 8 corners sit in front of zNear.
+	// Dilate by 1 full MOC pixel (2 / mocDim in NDC) so TAA jitter, half-res rasterization,
+	// and TestRect cvttps truncation cannot falsely cull thin or subpixel geometry.
+	if( wmin > zNear )
+	{
+		const float dilX = 2.0f / float( mocWidth );
+		const float dilY = 2.0f / float( mocHeight );
+		float rectMinX = Max( -1.0f, ndcMinX - dilX );
+		float rectMaxX = Min( 1.0f, ndcMaxX + dilX );
+		float rectMinY = Max( -1.0f, ndcMinY - dilY );
+		float rectMaxY = Min( 1.0f, ndcMaxY + dilY );
+
+		if( !scissorRect.IsEmpty() && viewWidth > 0 && viewHeight > 0 )
+		{
+			const float scisMinX = -1.0f + 2.0f * float( scissorRect.x1 - 1 ) / float( viewWidth ) - dilX;
+			const float scisMaxX = -1.0f + 2.0f * float( scissorRect.x2 + 2 ) / float( viewWidth ) + dilX;
+			const float scisMinY = -1.0f + 2.0f * float( scissorRect.y1 - 1 ) / float( viewHeight ) - dilY;
+			const float scisMaxY = -1.0f + 2.0f * float( scissorRect.y2 + 2 ) / float( viewHeight ) + dilY;
+			rectMinX = Max( rectMinX, scisMinX );
+			rectMaxX = Min( rectMaxX, scisMaxX );
+			rectMinY = Max( rectMinY, scisMinY );
+			rectMaxY = Min( rectMaxY, scisMaxY );
+		}
+
+		if( rectMinX >= rectMaxX || rectMinY >= rectMaxY )
+		{
+			return false;
+		}
+
+#if MOC_MULTITHREADED
+		if( tr.maskedOcclusionThreaded->TestRect( rectMinX, rectMinY, rectMaxX, rectMaxY, wmin ) != MaskedOcclusionCulling::VISIBLE )
+#else
+		if( tr.maskedOcclusionCulling->TestRect( rectMinX, rectMinY, rectMaxX, rectMaxY, wmin ) != MaskedOcclusionCulling::VISIBLE )
+#endif
+		{
+			return false;
+		}
+	}
+
+	int degenerateAxes = 0;
+	for( int a = 0; a < 3; a++ )
+	{
+		if( ( localBounds[1][a] - localBounds[0][a] ) <= 1e-4f )
+		{
+			degenerateAxes++;
+		}
+	}
+	if( degenerateAxes >= 2 )
+	{
+		// 1D line or 0D point box passed TestRect; zero-area triangles would falsely return OCCLUDED.
+		return true;
+	}
+
+	MaskedOcclusionCulling::BackfaceWinding bfWinding;
+	if( degenerateAxes == 1 || idMath::Fabs( axisDet ) < 1e-10f )
+	{
+		bfWinding = MaskedOcclusionCulling::BACKFACE_NONE;
+	}
+	else
+	{
+		bfWinding = ( axisDet > 0.0f ) ? MaskedOcclusionCulling::BACKFACE_CCW : MaskedOcclusionCulling::BACKFACE_CW;
+	}
+
+#if MOC_MULTITHREADED
+	tr.maskedOcclusionThreaded->SetMatrix( NULL );
+	const MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionThreaded->TestTriangles(
+				( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, bfWinding, ( MaskedOcclusionCulling::ClipPlanes )clipMask );
+#else
+	const MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestTriangles(
+				( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, NULL, bfWinding, ( MaskedOcclusionCulling::ClipPlanes )clipMask );
+#endif
+	return result == MaskedOcclusionCulling::VISIBLE;
+}
+#endif
 
 static const float CHECK_BOUNDS_EPSILON = 1.0f;
 
@@ -80,9 +242,10 @@ viewEntity_t* R_SortViewEntities( viewEntity_t* vEntities )
 
 	// We want to avoid having a single AddModel for something complex be
 	// the last thing processed and hurt the parallel occupancy, so
-	// sort dynamic models first, _area models second, then everything else.
+	// sort dynamic models first, _area models second (preserving nearest-first portal order via areasTail), then everything else.
 	viewEntity_t* dynamics = NULL;
 	viewEntity_t* areas = NULL;
+	viewEntity_t* areasTail = NULL;
 	viewEntity_t* others = NULL;
 	for( viewEntity_t* vEntity = vEntities; vEntity != NULL; )
 	{
@@ -96,6 +259,10 @@ viewEntity_t* R_SortViewEntities( viewEntity_t* vEntities )
 		else if( model->IsStaticWorldModel() )
 		{
 			vEntity->next = areas;
+			if( areasTail == NULL )
+			{
+				areasTail = vEntity;
+			}
 			areas = vEntity;
 		}
 		else
@@ -109,12 +276,12 @@ viewEntity_t* R_SortViewEntities( viewEntity_t* vEntities )
 	// concatenate the lists
 	viewEntity_t* all = others;
 
-	for( viewEntity_t* vEntity = areas; vEntity != NULL; )
+	if( areas != NULL )
 	{
-		viewEntity_t* next = vEntity->next;
-		vEntity->next = all;
-		all = vEntity;
-		vEntity = next;
+		// portal flood prepended nearest-first, so vEntities was farthest-first;
+		// prepending onto areas reversed it once to nearest-first -> splice directly without reversing again
+		areasTail->next = all;
+		all = areas;
 	}
 
 	for( viewEntity_t* vEntity = dynamics; vEntity != NULL; )
@@ -128,32 +295,115 @@ viewEntity_t* R_SortViewEntities( viewEntity_t* vEntities )
 	return all;
 }
 
+#if defined(USE_INTRINSICS_SSE)
+struct mocOccluderCandidate_t
+{
+	srfTriangles_t*							tri;
+	idRenderMatrix							mvpT;
+	float									sortDistSqr;
+	float									negBoundsDiagSqr;
+	int										isWorldArea;
+	int										orderIndex;
+	bool									isDynamic;
+	MaskedOcclusionCulling::BackfaceWinding	bfWinding;
+};
+
+static bool R_MocHasEnabledStage( const idMaterial* shader, const renderEntity_t* renderEntity, const viewDef_t* viewDef )
+{
+	const int numStages = shader->GetNumStages();
+	if( numStages <= 0 )
+	{
+		return false;
+	}
+
+	const float* regs = shader->ConstantRegisters();
+	float evaluatedRegs[MAX_EXPRESSION_REGISTERS];
+	if( regs == NULL )
+	{
+		const float* shaderParms = renderEntity->shaderParms;
+		float generatedShaderParms[MAX_ENTITY_SHADER_PARMS];
+		if( unlikely( renderEntity->referenceShader != NULL ) )
+		{
+			float refRegs[MAX_EXPRESSION_REGISTERS];
+			renderEntity->referenceShader->EvaluateRegisters( refRegs, renderEntity->shaderParms,
+					viewDef->renderView.shaderParms,
+					viewDef->renderView.time[renderEntity->timeGroup] * 0.001f, renderEntity->referenceSound );
+			const shaderStage_t* pStage = ( renderEntity->referenceShader->GetNumStages() > 0 ) ? renderEntity->referenceShader->GetStage( 0 ) : NULL;
+			memcpy( generatedShaderParms, renderEntity->shaderParms, sizeof( generatedShaderParms ) );
+			if( pStage != NULL )
+			{
+				generatedShaderParms[0] = refRegs[pStage->color.registers[0]];
+				generatedShaderParms[1] = refRegs[pStage->color.registers[1]];
+				generatedShaderParms[2] = refRegs[pStage->color.registers[2]];
+			}
+			shaderParms = generatedShaderParms;
+		}
+		shader->EvaluateRegisters( evaluatedRegs, shaderParms, viewDef->renderView.shaderParms,
+								   viewDef->renderView.time[renderEntity->timeGroup] * 0.001f, renderEntity->referenceSound );
+		regs = evaluatedRegs;
+	}
+
+	for( int stage = 0; stage < numStages; stage++ )
+	{
+		if( regs[shader->GetStage( stage )->conditionRegister] != 0.0f )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static const idMaterial* R_MocResolveSurfaceShader( const idMaterial* shader, const renderEntity_t* renderEntity )
+{
+	if( shader == NULL )
+	{
+		return NULL;
+	}
+
+	if( renderEntity->customShader != NULL )
+	{
+		if( shader->Deform() != DFRM_NONE )
+		{
+			return NULL;
+		}
+		shader = renderEntity->customShader;
+	}
+	else if( renderEntity->customSkin != NULL )
+	{
+		shader = renderEntity->customSkin->RemapShaderBySkin( shader );
+		if( shader == NULL )
+		{
+			return NULL;
+		}
+		if( !shader->IsDrawn() && !shader->SurfaceCastsShadow() && !shader->IsOccluder() )
+		{
+			return NULL;
+		}
+	}
+
+	if( tr.primaryRenderView.globalMaterial != NULL )
+	{
+		shader = tr.primaryRenderView.globalMaterial;
+	}
+	return shader;
+}
+#endif
+
 
 /*
 ===================
-R_RenderSingleModel
+R_CollectModelOccluders
 
-May be run in parallel.
-
-Here is where dynamic models actually get instantiated, and necessary
-interaction surfaces get created. This is all done on a sort-by-model
-basis to keep source data in cache (most likely L2) as any interactions
-and shadows are generated, since dynamic models will typically be lit by
-two or more lights.
+Collects candidate occluder surfaces for front-to-back MOC fill.
 ===================
 */
 #if defined(USE_INTRINSICS_SSE)
-void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
+static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCandidate_t>& candidates )
 {
-	// we will add all interaction surfs here, to be chained to the lights in later serial code
-	vEntity->drawSurfs = NULL;
-
-	// globals we really should pass in...
 	const viewDef_t* viewDef = tr.viewDef;
 
 	idRenderEntityLocal* entityDef = vEntity->entityDef;
 	const renderEntity_t* renderEntity = &entityDef->parms;
-	const idRenderWorldLocal* world = entityDef->world;
 
 	if( viewDef->isXraySubview && entityDef->parms.xrayIndex == 1 )
 	{
@@ -164,20 +414,10 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 		return;
 	}
 
-	//puncho - a fixed name: the profiler makes one description a call site, so a model's or a material's name passed here
-	// labelled every later one with the first's
 	SCOPED_PROFILE_EVENT( "R_RenderSingleModel" );
 
-	// calculate the znear for testing whether or not the view is inside a shadow projection
-	const float znear = ( viewDef->renderView.cramZNear ) ? ( r_znear.GetFloat() * 0.25f ) : r_znear.GetFloat();
-
 	// if the entity wasn't seen through a portal chain, it was added just for light shadows
-	const bool modelIsVisible = !vEntity->scissorRect.IsEmpty();
-	const bool addInteractions = modelIsVisible && ( !viewDef->isXraySubview || entityDef->parms.xrayIndex == 2 );
-	const int entityIndex = entityDef->index;
-
-	// if we aren't visible we don't need to do anything else
-	if( !modelIsVisible )
+	if( vEntity->scissorRect.IsEmpty() )
 	{
 		return;
 	}
@@ -191,9 +431,14 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 		return;
 	}
 
+	const float det = renderEntity->axis[0] * renderEntity->axis[1].Cross( renderEntity->axis[2] );
+	if( idMath::Fabs( det ) < 1e-10f )
+	{
+		return;
+	}
+
 	//---------------------------
-	// copy matrix related stuff for back-end use
-	// and setup a render matrix for faster culling
+	// setup relative modelView / unjitteredMVP / cullMVP (jittered mvp is unused in MOC)
 	//---------------------------
 	vEntity->modelDepthHack = renderEntity->modelDepthHack;
 	vEntity->weaponDepthHack = renderEntity->weaponDepthHack;
@@ -201,7 +446,6 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 	vEntity->bloomStyle = renderEntity->bloomStyle;		// WP-J27: the source's own bloom, for the stage loop
 	vEntity->noGlow = renderEntity->noGlow;				// WP-J21: the glow switch, read there too
 
-	// the same two frames as R_AddSingleModel builds
 	const idVec3d& renderOrigin = viewDef->renderOrigin;
 	memcpy( vEntity->modelMatrixAbs, entityDef->modelMatrix, sizeof( vEntity->modelMatrixAbs ) );
 	memcpy( vEntity->modelMatrixRel, vEntity->modelMatrixAbs, sizeof( vEntity->modelMatrixRel ) );
@@ -216,70 +460,58 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 
 	idRenderMatrix viewMat;
 	idRenderMatrix::Transpose( *( idRenderMatrix* )vEntity->modelViewMatrix, viewMat );
-	idRenderMatrix::Multiply( viewDef->projectionRenderMatrix, viewMat, vEntity->mvp );
 	idRenderMatrix::Multiply( viewDef->unjitteredProjectionRenderMatrix, viewMat, vEntity->unjitteredMVP );
-	//puncho start - F-FRONTEND-ND: the surface cull takes the unjittered matrix ( the jitter phase differs between
-	// processes ), with the same depth hacks as the draw ( they move only the z row )
+
 	idRenderMatrix cullMVP = vEntity->unjitteredMVP;
 	if( renderEntity->weaponDepthHack )
 	{
-		idRenderMatrix::ApplyDepthHack( vEntity->mvp );
 		idRenderMatrix::ApplyDepthHack( cullMVP );
 	}
 	if( renderEntity->modelDepthHack != 0.0f )
 	{
-		idRenderMatrix::ApplyModelDepthHack( vEntity->mvp, renderEntity->modelDepthHack );
 		idRenderMatrix::ApplyModelDepthHack( cullMVP, renderEntity->modelDepthHack );
 	}
-	//puncho end - F-FRONTEND-ND
 
-	// local light and view origins are used to determine if the view is definitely outside
-	// an extruded shadow volume, which means we can skip drawing the end caps.
-	// Computed as R_AddSingleModel does, so both paths pick the same LOD
+	idRenderMatrix mvpT;
+	idRenderMatrix::Transpose( vEntity->unjitteredMVP, mvpT );
+
 	const idVec3 eye = renderOrigin.IsZero() ? viewDef->renderView.vieworg : ( idVec3d( viewDef->renderView.vieworg ) - renderOrigin ).ToVec3();
 	R_GlobalPointToLocal( vEntity->modelMatrixRel, eye, vEntity->localViewOrigin );
 	const idVec3& localViewOrigin = vEntity->localViewOrigin;
 
 	extern idCVar r_lodMaterialDistance;
 
-	//---------------------------
-	// add all the model surfaces
-	//---------------------------
+	// Scan after resolving customShader/customSkin so skin-remapped occluder materials activate occlusionSurface filtering.
 	bool occlusionSurface = false;
 	for( int surfaceNum = 0; surfaceNum < model->NumSurfaces(); surfaceNum++ )
 	{
-		const modelSurface_t* surf = model->Surface( surfaceNum );
-
-		const idMaterial* shader = surf->shader;
-		if( shader == NULL )
-		{
-			continue;
-		}
-
-		if( shader->IsOccluder() )
+		const idMaterial* resolvedShader = R_MocResolveSurfaceShader( model->Surface( surfaceNum )->shader, renderEntity );
+		if( resolvedShader != NULL && resolvedShader->IsOccluder() )
 		{
 			occlusionSurface = true;
+			break;
 		}
 	}
+
+	const bool isStaticWorld = model->IsStaticWorldModel();
+	const bool isDynamicModel = ( renderEntity->hModel->IsDynamicModel() != DM_STATIC );
+	const float minPixels = r_mocOccluderMinPixels.GetFloat();
+	const float maxDist = r_mocOccluderMaxDist.GetFloat();
+	const float maxDistSqr = Square( maxDist );
 
 	for( int surfaceNum = 0; surfaceNum < model->NumSurfaces(); surfaceNum++ )
 	{
 		const modelSurface_t* surf = model->Surface( surfaceNum );
 
-		// for debugging, only show a single surface at a time
 		if( r_singleSurface.GetInteger() >= 0 && surfaceNum != r_singleSurface.GetInteger() )
 		{
 			continue;
 		}
 
 		srfTriangles_t* tri = surf->geometry;
-		if( tri == NULL )
+		if( tri == NULL || tri->numIndexes == 0 )
 		{
 			continue;
-		}
-		if( tri->numIndexes == 0 )
-		{
-			continue;		// happens for particles
 		}
 		const idMaterial* shader = surf->shader;
 		if( shader == NULL )
@@ -287,22 +519,42 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 			continue;
 		}
 
-		// if the model has a occlusion surface and this surface is not a occluder
+		// Ignore non-drawn collision hulls before skin remap except explicit occluders.
+		if( !shader->IsDrawn() && !shader->SurfaceCastsShadow() && !shader->IsOccluder() )
+		{
+			continue;
+		}
+
+		shader = R_MocResolveSurfaceShader( shader, renderEntity );
+		if( shader == NULL )
+		{
+			continue;
+		}
+
+		// If the model has explicit occlusion surfaces, only rasterize those.
 		if( occlusionSurface && !shader->IsOccluder() )
 		{
 			continue;
 		}
 
-		// motorsep 11-24-2014; checking for LOD surface for LOD1 iteration
+		const bool isExplicitOccluder = shader->IsOccluder();
+		const bool isStructuralOpaque = isStaticWorld && shader->IsDrawn() && shader->Coverage() == MC_OPAQUE &&
+										  !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f &&
+										  shader->Deform() == DFRM_NONE && !shader->TestMaterialFlag( MF_POLYGONOFFSET ) &&
+										  !shader->IsPortalSky() && !shader->HasSubview();
+
+		if( !isExplicitOccluder && !isStructuralOpaque )
+		{
+			continue;
+		}
+
+		// LOD surface distance check
 		if( shader->IsLOD() )
 		{
-			// foresthale 2014-11-24: calculate the bounds and get the distance from camera to bounds
-			// ( a copy: tri->bounds is shared by every view and job that draws this model )
 			idBounds localBounds = tri->bounds;
 			if( tri->staticModelWithJoints )
 			{
-				// skeletal models have difficult to compute bounds for surfaces, so use the whole entity
-				localBounds = vEntity->entityDef->localReferenceBounds;
+				localBounds = entityDef->localReferenceBounds;
 			}
 			const float* bounds = localBounds.ToFloatPtr();
 			idVec3 nearestPointOnBounds = localViewOrigin;
@@ -312,8 +564,7 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 			nearestPointOnBounds.y = Min( nearestPointOnBounds.y, bounds[4] );
 			nearestPointOnBounds.z = Max( nearestPointOnBounds.z, bounds[2] );
 			nearestPointOnBounds.z = Min( nearestPointOnBounds.z, bounds[5] );
-			idVec3 delta = nearestPointOnBounds - localViewOrigin;
-			float distance = delta.LengthFast();
+			const float distance = ( nearestPointOnBounds - localViewOrigin ).LengthFast();
 
 			if( !shader->IsLODVisibleForDistance( distance, r_lodMaterialDistance.GetFloat() ) )
 			{
@@ -321,48 +572,15 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 			}
 		}
 
-		// foresthale 2014-09-01: don't skip surfaces that use the "forceShadows" flag
-		if( !shader->IsDrawn() && !shader->SurfaceCastsShadow() && !shader->IsOccluder() )
+		// Skip surfaces hidden by GPU skinning (vertex buffer only holds bind pose)
+		const bool gpuSkinned = ( tri->staticModelWithJoints != NULL && r_useGPUSkinning.GetBool() );
+		if( gpuSkinned )
 		{
-			continue;		// collision hulls, etc
+			continue;
 		}
 
-		// RemapShaderBySkin
-		if( entityDef->parms.customShader != NULL )
-		{
-			// this is sort of a hack, but causes deformed surfaces to map to empty surfaces,
-			// so the item highlight overlay doesn't highlight the autosprite surface
-			if( shader->Deform() )
-			{
-				continue;
-			}
-			shader = entityDef->parms.customShader;
-		}
-		else if( entityDef->parms.customSkin )
-		{
-			shader = entityDef->parms.customSkin->RemapShaderBySkin( shader );
-			if( shader == NULL )
-			{
-				continue;
-			}
-			// foresthale 2014-09-01: don't skip surfaces that use the "forceShadows" flag
-			if( !shader->IsDrawn() && !shader->SurfaceCastsShadow() )
-			{
-				continue;
-			}
-		}
-
-		// optionally override with the renderView->globalMaterial
-		if( tr.primaryRenderView.globalMaterial != NULL )
-		{
-			shader = tr.primaryRenderView.globalMaterial;
-		}
-
-		//puncho - a fixed name: the profiler makes one description a call site, so a model's or a material's name passed here
-		// labelled every later one with the first's
 		SCOPED_PROFILE_EVENT( "R_RenderSingleModel_Surface" );
 
-		// debugging tool to make sure we have the correct pre-calculated bounds
 		if( r_checkBounds.GetBool() )
 		{
 			for( int j = 0; j < tri->numVerts; j++ )
@@ -370,14 +588,14 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 				int k;
 				for( k = 0; k < 3; k++ )
 				{
-					if( tri->verts[j].xyz[k] > tri->bounds[1][k] + CHECK_BOUNDS_EPSILON
-							|| tri->verts[j].xyz[k] < tri->bounds[0][k] - CHECK_BOUNDS_EPSILON )
+					if( tri->verts[j].xyz[k] > tri->bounds[1][k] + CHECK_BOUNDS_EPSILON ||
+							tri->verts[j].xyz[k] < tri->bounds[0][k] - CHECK_BOUNDS_EPSILON )
 					{
 						common->Printf( "bad tri->bounds on %s:%s\n", entityDef->parms.hModel->Name(), shader->GetName() );
 						break;
 					}
-					if( tri->verts[j].xyz[k] > entityDef->localReferenceBounds[1][k] + CHECK_BOUNDS_EPSILON
-							|| tri->verts[j].xyz[k] < entityDef->localReferenceBounds[0][k] - CHECK_BOUNDS_EPSILON )
+					if( tri->verts[j].xyz[k] > entityDef->localReferenceBounds[1][k] + CHECK_BOUNDS_EPSILON ||
+							tri->verts[j].xyz[k] < entityDef->localReferenceBounds[0][k] - CHECK_BOUNDS_EPSILON )
 					{
 						common->Printf( "bad referenceBounds on %s:%s\n", entityDef->parms.hModel->Name(), shader->GetName() );
 						break;
@@ -390,204 +608,56 @@ void R_RenderSingleModel( viewEntity_t* vEntity, int& occluderTris )
 			}
 		}
 
-		// view frustum culling for the precise surface bounds, which is tighter
-		// than the entire entity reference bounds
-		// If the entire model wasn't visible, there is no need to check the
-		// individual surfaces.
-		const bool surfaceDirectlyVisible = modelIsVisible && !idRenderMatrix::CullBoundsToMVP( cullMVP, tri->bounds );	//puncho - F-FRONTEND-ND
-
-		// RB: added check wether GPU skinning is available at all
-		const bool gpuSkinned = ( tri->staticModelWithJoints != NULL && r_useGPUSkinning.GetBool() );
-
-		//--------------------------
-		// base drawing surface
-		//--------------------------
-		const float* shaderRegisters = NULL;
-		drawSurf_t* baseDrawSurf = NULL;
-
-		if( surfaceDirectlyVisible &&
-				( ( shader->IsDrawn() && shader->Coverage() == MC_OPAQUE && !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f ) || shader->IsOccluder() )
-		  )
+		if( idRenderMatrix::CullBoundsToMVP( cullMVP, tri->bounds ) )
 		{
-			// render to masked occlusion buffer
-
-			//if( !gpuSkinned )
-
-			// render the BSP area surfaces and from static model entities only the occlusion surfaces to keep the tris count at minimum
-			if( model->IsStaticWorldModel() || ( shader->IsOccluder() && !gpuSkinned ) )
-			{
-				if( r_mocOccluderMinPixels.GetFloat() > 0.0f || r_mocOccluderMaxDist.GetFloat() > 0.0f )
-				{
-					idBounds worldBounds;
-					worldBounds.FromTransformedBounds( tri->bounds, renderEntity->origin, renderEntity->axis );
-					if( ( r_mocOccluderMinPixels.GetFloat() > 0.0f && R_ProjectedBoundsPixels( worldBounds, viewDef ) < r_mocOccluderMinPixels.GetFloat() ) ||
-						( r_mocOccluderMaxDist.GetFloat() > 0.0f && ( worldBounds.GetCenter() - viewDef->renderView.vieworg ).LengthSqr() > Square( r_mocOccluderMaxDist.GetFloat() ) ) )
-					{
-						tr.pc.c_mocSkippedSize++;
-						continue;
-					}
-				}
-				const int triangles = tri->numIndexes / 3;
-				if( r_mocTriangleBudget.GetInteger() > 0 && triangles > r_mocTriangleBudget.GetInteger() - occluderTris )
-				{
-					tr.pc.c_mocSkippedBudget++;
-					continue;
-				}
-				occluderTris += triangles;
-				tr.pc.c_mocIndexes += tri->numIndexes;
-				tr.pc.c_mocVerts += tri->numIndexes;
-
-				R_CreateMaskedOcclusionCullingTris( tri );
-
-				idRenderMatrix mvp;
-				idRenderMatrix::Transpose( vEntity->unjitteredMVP, mvp );
-
-#if MOC_MULTITHREADED
-				tr.maskedOcclusionThreaded->SetMatrix( ( float* )&mvp[0][0] );
-				tr.maskedOcclusionThreaded->RenderTriangles( tri->mocVerts->ToFloatPtr(), tri->mocIndexes, tri->numIndexes / 3, MaskedOcclusionCulling::BACKFACE_CCW, MaskedOcclusionCulling::CLIP_PLANE_ALL );
-#else
-				tr.maskedOcclusionCulling->RenderTriangles( tri->mocVerts->ToFloatPtr(), tri->mocIndexes, tri->numIndexes / 3, ( float* )&mvp[0][0], MaskedOcclusionCulling::BACKFACE_CCW, MaskedOcclusionCulling::CLIP_PLANE_ALL, MaskedOcclusionCulling::VertexLayout( 16, 4, 8 ) );
-#endif
-			}
-#if 0
-			else
-			{
-				tr.pc.c_mocIndexes += 36;
-				tr.pc.c_mocVerts += 8;
-
-				idBounds surfaceBounds;
-				if( gpuSkinned )
-				{
-					surfaceBounds = vEntity->entityDef->localReferenceBounds;
-				}
-				else
-				{
-					surfaceBounds = tri->bounds;
-				}
-
-				idRenderMatrix modelRenderMatrix;
-				idRenderMatrix::CreateFromOriginAxis( renderEntity->origin, renderEntity->axis, modelRenderMatrix );
-
-				idRenderMatrix inverseBaseModelProject;
-				idRenderMatrix::OffsetScaleForBounds( modelRenderMatrix, surfaceBounds, inverseBaseModelProject );
-
-				idRenderMatrix invProjectMVPMatrix;
-				idRenderMatrix::Multiply( viewDef->worldCullUnjitteredMVP, inverseBaseModelProject, invProjectMVPMatrix );
-
-				// NOTE: unit cube instead of zeroToOne cube
-				idVec4* verts = tr.maskedUnitCubeVerts;
-				idVec4 triVerts[8];
-
-				for( int i = 0; i < 8; i++ )
-				{
-					// transform to clip space
-					invProjectMVPMatrix.TransformPoint( verts[i], triVerts[i] );
-				}
-
-				tr.maskedOcclusionCulling->RenderTriangles( ( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, NULL, MaskedOcclusionCulling::BACKFACE_CCW );
-			}
-
-#elif 0
-			else
-			{
-				idBounds surfaceBounds;
-				if( gpuSkinned )
-				{
-					surfaceBounds = vEntity->entityDef->localReferenceBounds;
-				}
-				else
-				{
-					surfaceBounds = tri->bounds;
-				}
-
-				idRenderMatrix modelRenderMatrix;
-				idRenderMatrix::CreateFromOriginAxis( renderEntity->origin, renderEntity->axis, modelRenderMatrix );
-
-				idRenderMatrix inverseBaseModelProject;
-				idRenderMatrix::OffsetScaleForBounds( modelRenderMatrix, surfaceBounds, inverseBaseModelProject );
-
-				// NOTE: unit cube instead of zeroToOne cube
-				idVec4* verts = tr.maskedUnitCubeVerts;
-				idVec4 triVerts[8];
-
-				for( int i = 0; i < 8; i++ )
-				{
-					// transform to clip space
-					inverseBaseModelProject.TransformPoint( verts[i], triVerts[i] );
-				}
-
-				static idVec4 colors[] = { colorRed, colorGreen, colorBlue, colorYellow, colorMagenta, colorCyan, colorWhite, colorPurple };
-				idVec4 color = colors[surfaceNum & 7];
-
-				// same as idRenderWorldLocal::DebugBox
-				const int lifetime = 0;
-				for( int i = 0; i < 4; i++ )
-				{
-					tr.viewDef->renderWorld->DebugLine( color, triVerts[i].ToVec3(), triVerts[( i + 1 ) & 3].ToVec3(), lifetime );
-					tr.viewDef->renderWorld->DebugLine( color, triVerts[4 + i].ToVec3(), triVerts[4 + ( ( i + 1 ) & 3 )].ToVec3(), lifetime );
-					tr.viewDef->renderWorld->DebugLine( color, triVerts[i].ToVec3(), triVerts[4 + i].ToVec3(), lifetime );
-				}
-			}
-#endif
-
-			/*
-			// add the surface for drawing
-			// we can re-use some of the values for light interaction surfaces
-			baseDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *baseDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
-			baseDrawSurf->frontEndGeo = tri;
-			baseDrawSurf->space = vEntity;
-			baseDrawSurf->scissorRect = vEntity->scissorRect;
-			baseDrawSurf->extraGLState = 0;
-
-			R_SetupDrawSurfShader( baseDrawSurf, shader, renderEntity );
-
-			shaderRegisters = baseDrawSurf->shaderRegisters;
-
-			// Check for deformations (eyeballs, flares, etc)
-			const deform_t shaderDeform = shader->Deform();
-			if( shaderDeform != DFRM_NONE )
-			{
-				drawSurf_t* deformDrawSurf = R_DeformDrawSurf( baseDrawSurf );
-				if( deformDrawSurf != NULL )
-				{
-					// any deforms may have created multiple draw surfaces
-					for( drawSurf_t* surf = deformDrawSurf, * next = NULL; surf != NULL; surf = next )
-					{
-						next = surf->nextOnLight;
-
-						surf->linkChain = NULL;
-						surf->nextOnLight = vEntity->drawSurfs;
-						vEntity->drawSurfs = surf;
-					}
-				}
-			}
-
-			// Most deform source surfaces do not need to be rendered.
-			// However, particles are rendered in conjunction with the source surface.
-			if( shaderDeform == DFRM_NONE || shaderDeform == DFRM_PARTICLE || shaderDeform == DFRM_PARTICLE2 )
-			{
-				// copy verts and indexes to this frame's hardware memory if they aren't already there
-				if( !vertexCache.CacheIsCurrent( tri->ambientCache ) )
-				{
-					tri->ambientCache = vertexCache.AllocVertex( tri->verts, tri->numVerts );
-				}
-				if( !vertexCache.CacheIsCurrent( tri->indexCache ) )
-				{
-					tri->indexCache = vertexCache.AllocIndex( tri->indexes, tri->numIndexes );
-				}
-
-				R_SetupDrawSurfJoints( baseDrawSurf, tri, shader );
-
-				baseDrawSurf->numIndexes = tri->numIndexes;
-				baseDrawSurf->ambientCache = tri->ambientCache;
-				baseDrawSurf->indexCache = tri->indexCache;
-
-				baseDrawSurf->linkChain = NULL;		// link to the view
-				baseDrawSurf->nextOnLight = vEntity->drawSurfs;
-				vEntity->drawSurfs = baseDrawSurf;
-			}
-			*/
+			continue;
 		}
+
+		if( !isExplicitOccluder && !R_MocHasEnabledStage( shader, renderEntity, viewDef ) )
+		{
+			continue;
+		}
+
+		idBounds worldBounds;
+		worldBounds.FromTransformedBounds( tri->bounds, renderEntity->origin, renderEntity->axis );
+
+		idVec3 nearestPoint;
+		nearestPoint.x = idMath::ClampFloat( worldBounds[0].x, worldBounds[1].x, viewDef->renderView.vieworg.x );
+		nearestPoint.y = idMath::ClampFloat( worldBounds[0].y, worldBounds[1].y, viewDef->renderView.vieworg.y );
+		nearestPoint.z = idMath::ClampFloat( worldBounds[0].z, worldBounds[1].z, viewDef->renderView.vieworg.z );
+		const float distSqr = ( nearestPoint - viewDef->renderView.vieworg ).LengthSqr();
+
+		if( ( minPixels > 0.0f && R_ProjectedBoundsPixels( worldBounds, viewDef ) < minPixels ) ||
+				( maxDist > 0.0f && distSqr > maxDistSqr ) )
+		{
+			tr.pc.c_mocSkippedSize++;
+			continue;
+		}
+
+		MaskedOcclusionCulling::BackfaceWinding bfWinding;
+		const cullType_t cullType = shader->GetCullType();
+		if( cullType == CT_TWO_SIDED )
+		{
+			bfWinding = MaskedOcclusionCulling::BACKFACE_NONE;
+		}
+		else if( cullType == CT_BACK_SIDED )
+		{
+			bfWinding = ( det > 0.0f ) ? MaskedOcclusionCulling::BACKFACE_CW : MaskedOcclusionCulling::BACKFACE_CCW;
+		}
+		else
+		{
+			bfWinding = ( det > 0.0f ) ? MaskedOcclusionCulling::BACKFACE_CCW : MaskedOcclusionCulling::BACKFACE_CW;
+		}
+
+		mocOccluderCandidate_t& cand = candidates.Alloc();
+		cand.tri = tri;
+		cand.mvpT = mvpT;
+		cand.sortDistSqr = distSqr;
+		cand.negBoundsDiagSqr = -( worldBounds[1] - worldBounds[0] ).LengthSqr();
+		cand.isWorldArea = isStaticWorld ? 1 : 0;
+		cand.orderIndex = candidates.Num() - 1;
+		cand.isDynamic = isDynamicModel;
+		cand.bfWinding = bfWinding;
 	}
 }
 #endif
@@ -608,7 +678,7 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 	tr.viewDef->viewEntitys = R_SortViewEntities( tr.viewDef->viewEntitys );
 
 #if defined(USE_INTRINSICS_SSE)
-	if( !r_useMaskedOcclusionCulling.GetBool() )
+	if( !r_useMaskedOcclusionCulling.GetBool() || viewDef->isMirror || viewDef->isSubview )
 	{
 		return;
 	}
@@ -622,9 +692,14 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 	int viewHeight = mocRect.y2 - mocRect.y1 + 1;
 	// ---- END TRACK J ----
 
-	// reduce to half res
+	// reduce to half res, capped at 1920 wide to keep AVX-512 PRECISE_COVERAGE fixed-point edge math safely within int32
 	viewWidth = idMath::Floor( viewWidth * 0.5f );
 	viewHeight = idMath::Floor( viewHeight * 0.5f );
+	if( viewWidth > 1920 )
+	{
+		viewHeight = Max( 16, ( int )( ( int64 )viewHeight * 1920 / viewWidth ) );
+		viewWidth = 1920;
+	}
 
 	if( viewWidth & 7 )
 	{
@@ -640,7 +715,7 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 
 	if( r_mocFixes.GetInteger() & 2 )
 	{
-		viewWidth = Max( 32, ( viewWidth + 31 ) & ~31 );
+		viewWidth = Min( 1920, Max( 32, ( viewWidth + 31 ) & ~31 ) );
 		viewHeight = Max( 16, ( viewHeight + 15 ) & ~15 );
 	}
 	tr.pc.c_mocOccluderTris = tr.pc.c_mocSkippedSize = tr.pc.c_mocSkippedBudget = 0;
@@ -660,37 +735,87 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 #endif
 
 	//-------------------------------------------------
-	// Go through each view entity that is either visible to the view, or to
-	// any light that intersects the view (for shadows).
+	// Collect candidate occluders across eligible entities, sort front-to-back,
+	// apply triangle budget to nearest surfaces, and rasterize.
 	//-------------------------------------------------
-
-	/*
-	if( r_useParallelAddModels.GetBool() )
 	{
+		idList<mocOccluderCandidate_t> candidates;
+		candidates.SetGranularity( 128 );
+
 		for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 		{
-			tr.frontEndJobList->AddJob( ( jobRun_t )R_AddSingleModel, vEntity );
+			if( vEntity->scissorRect.IsEmpty() )
+			{
+				continue;
+			}
+			const renderEntity_t& parms = vEntity->entityDef->parms;
+			if( ( viewDef->isXraySubview && parms.xrayIndex == 1 ) || ( !viewDef->isXraySubview && parms.xrayIndex == 2 ) )
+			{
+				continue;
+			}
+			if( parms.hModel == NULL )
+			{
+				continue;
+			}
+			if( !( parms.hModel->IsStaticWorldModel() ||
+					parms.hModel->ModelHasOccluderSurfaces() ||
+					( parms.customShader != NULL && parms.customShader->IsOccluder() ) ||
+					( parms.customSkin != NULL && parms.customSkin->HasOccluderMapping() ) ) )
+			{
+				continue;
+			}
+
+			R_CollectModelOccluders( vEntity, candidates );
 		}
-		tr.frontEndJobList->Submit();
-		tr.frontEndJobList->Wait();
-	}
-	else
-	*/
-	{
+
+		if( candidates.Num() > 1 )
+		{
+			std::sort( candidates.Ptr(), candidates.Ptr() + candidates.Num(),
+					   []( const mocOccluderCandidate_t& a, const mocOccluderCandidate_t& b )
+			{
+				if( a.sortDistSqr != b.sortDistSqr )
+				{
+					return a.sortDistSqr < b.sortDistSqr;
+				}
+				if( a.isWorldArea != b.isWorldArea )
+				{
+					return a.isWorldArea > b.isWorldArea;
+				}
+				if( a.negBoundsDiagSqr != b.negBoundsDiagSqr )
+				{
+					return a.negBoundsDiagSqr < b.negBoundsDiagSqr;
+				}
+				return a.orderIndex < b.orderIndex;
+			} );
+		}
+
 		//puncho - MOC occluders (P2 review): the triangle budget is the fill's own state, kept here and not in the
 		// perf counter it is reported through, so it holds whatever reads or resets tr.pc
 		int occluderTris = 0;
-		for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+		const int triBudget = r_mocTriangleBudget.GetInteger();
+		for( int i = 0; i < candidates.Num(); i++ )
 		{
-			const idRenderModel* model = vEntity->entityDef->parms.hModel;
-
-			// skip after rendering BSP area models
-			if( !model->IsStaticWorldModel() )
+			const mocOccluderCandidate_t& cand = candidates[i];
+			srfTriangles_t* tri = cand.tri;
+			const int triangles = tri->numIndexes / 3;
+			if( triBudget > 0 && triangles > triBudget - occluderTris )
 			{
-				//continue;
+				tr.pc.c_mocSkippedBudget++;
+				continue;
 			}
 
-			R_RenderSingleModel( vEntity, occluderTris );
+			occluderTris += triangles;
+			tr.pc.c_mocIndexes += tri->numIndexes;
+			tr.pc.c_mocVerts += tri->numVerts;
+
+			R_CreateMaskedOcclusionCullingTris( tri, cand.isDynamic );
+
+#if MOC_MULTITHREADED
+			tr.maskedOcclusionThreaded->SetMatrix( ( float* )&cand.mvpT[0][0] );
+			tr.maskedOcclusionThreaded->RenderTriangles( tri->mocVerts->ToFloatPtr(), tri->mocIndexes, triangles, cand.bfWinding, MaskedOcclusionCulling::CLIP_PLANE_ALL );
+#else
+			tr.maskedOcclusionCulling->RenderTriangles( tri->mocVerts->ToFloatPtr(), tri->mocIndexes, triangles, ( float* )&cand.mvpT[0][0], cand.bfWinding, MaskedOcclusionCulling::CLIP_PLANE_ALL, MaskedOcclusionCulling::VertexLayout( 16, 4, 8 ) );
+#endif
 		}
 		tr.pc.c_mocOccluderTris = occluderTris;
 	}
@@ -720,13 +845,22 @@ static void TonemapDepth( float* depth, unsigned char* image, int w, int h )
 		}
 	}
 
+	const bool flatDepth = ( maxW <= minW );
+
 	// Tonemap depth values
 	for( int i = 0; i < w * h; ++i )
 	{
 		int intensity = 0;
-		if( depth[i] > 0 )
+		if( depth[i] > 0.0f )
 		{
-			intensity = ( unsigned char )( 223.0 * ( depth[i] - minW ) / ( maxW - minW ) + 32.0 );
+			if( flatDepth )
+			{
+				intensity = 128;
+			}
+			else
+			{
+				intensity = ( unsigned char )( 223.0 * ( depth[i] - minW ) / ( maxW - minW ) + 32.0 );
+			}
 		}
 
 		image[i * 3 + 0] = intensity;
@@ -737,9 +871,19 @@ static void TonemapDepth( float* depth, unsigned char* image, int w, int h )
 
 CONSOLE_COMMAND( maskShot, "Dumping masked occlusion culling buffer", NULL )
 {
-	unsigned int width, height;
+	if( tr.maskedOcclusionCulling == NULL )
+	{
+		common->Printf( "maskShot: MOC not initialized\n" );
+		return;
+	}
 
+	unsigned int width = 0, height = 0;
 	tr.maskedOcclusionCulling->GetResolution( width, height );
+	if( width == 0 || height == 0 )
+	{
+		common->Printf( "maskShot: MOC buffer is empty\n" );
+		return;
+	}
 
 	// compute a per pixel depth buffer from the hierarchical depth buffer, used for visualization
 	float* perPixelZBuffer = new float[width * height];
@@ -771,5 +915,7 @@ CONSOLE_COMMAND( maskShot, "Dumping masked occlusion culling buffer", NULL )
 
 	R_WritePNG( "screenshots/soft_occlusion_buffer.png", image, 3, width, height, "fs_basepath" );
 	delete[] image;
+	delete[] halfImage;
+	delete[] perPixelZBuffer;
 }
 #endif

@@ -78,6 +78,7 @@ typedef __m512i __mwi;
 #define _mmw_fmsub_ps               _mm512_fmsub_ps
 #define _mmw_shuffle_ps             _mm512_shuffle_ps
 #define _mmw_insertf32x4_ps         _mm512_insertf32x4
+#define _mmw_castps128_ps           _mm512_castps128_ps512
 #define _mmw_cvtepi32_ps            _mm512_cvtepi32_ps
 #define _mmw_blendv_epi32(a,b,c)    simd_cast<__mwi>(_mmw_blendv_ps(simd_cast<__mw>(a), simd_cast<__mw>(b), simd_cast<__mw>(c)))
 
@@ -189,25 +190,23 @@ template<> FORCE_INLINE __m512i simd_cast<__m512i>( __m512i A )
 
 #define MAKE_ACCESSOR(name, simd_type, base_type, is_const, elements) \
 	FORCE_INLINE is_const base_type * name(is_const simd_type &a) { \
-		union accessor { simd_type m_native; base_type m_array[elements]; }; \
-		is_const accessor *acs = reinterpret_cast<is_const accessor*>(&a); \
-		return acs->m_array; \
+		return reinterpret_cast<is_const base_type*>(&a); \
 	}
 
-MAKE_ACCESSOR( simd_f32, __m128, float, , 4 )
-MAKE_ACCESSOR( simd_f32, __m128, float, const, 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, , 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, const, 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, , 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, const, 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, , 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, const, 4 )
 
-MAKE_ACCESSOR( simd_f32, __m256, float, , 8 )
-MAKE_ACCESSOR( simd_f32, __m256, float, const, 8 )
-MAKE_ACCESSOR( simd_i32, __m256i, int, , 8 )
-MAKE_ACCESSOR( simd_i32, __m256i, int, const, 8 )
+MAKE_ACCESSOR( simd_f32, __m256, moc_may_alias_f32, , 8 )
+MAKE_ACCESSOR( simd_f32, __m256, moc_may_alias_f32, const, 8 )
+MAKE_ACCESSOR( simd_i32, __m256i, moc_may_alias_i32, , 8 )
+MAKE_ACCESSOR( simd_i32, __m256i, moc_may_alias_i32, const, 8 )
 
-MAKE_ACCESSOR( simd_f32, __m512, float, , 16 )
-MAKE_ACCESSOR( simd_f32, __m512, float, const, 16 )
-MAKE_ACCESSOR( simd_i32, __m512i, int, , 16 )
-MAKE_ACCESSOR( simd_i32, __m512i, int, const, 16 )
+MAKE_ACCESSOR( simd_f32, __m512, moc_may_alias_f32, , 16 )
+MAKE_ACCESSOR( simd_f32, __m512, moc_may_alias_f32, const, 16 )
+MAKE_ACCESSOR( simd_i32, __m512i, moc_may_alias_i32, , 16 )
+MAKE_ACCESSOR( simd_i32, __m512i, moc_may_alias_i32, const, 16 )
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Specialized AVX input assembly function for general vertex gather
@@ -279,50 +278,42 @@ FORCE_INLINE __m512 _mmw_ceil_ps( __m512 x )
 
 FORCE_INLINE __m512i _mmw_cmpeq_epi32( __m512i a, __m512i b )
 {
-	__mmask16 mask = _mm512_cmpeq_epi32_mask( a, b );
-	return _mm512_mask_mov_epi32( _mm512_set1_epi32( 0 ), mask, _mm512_set1_epi32( ~0 ) );
+	return _mm512_movm_epi32( _mm512_cmpeq_epi32_mask( a, b ) );
 }
 
 FORCE_INLINE __m512i _mmw_cmpgt_epi32( __m512i a, __m512i b )
 {
-	__mmask16 mask = _mm512_cmpgt_epi32_mask( a, b );
-	return _mm512_mask_mov_epi32( _mm512_set1_epi32( 0 ), mask, _mm512_set1_epi32( ~0 ) );
+	return _mm512_movm_epi32( _mm512_cmpgt_epi32_mask( a, b ) );
 }
 
 FORCE_INLINE bool _mmw_testz_epi32( __m512i a, __m512i b )
 {
-	__mmask16 mask = _mm512_cmpeq_epi32_mask( _mm512_and_si512( a, b ), _mm512_set1_epi32( 0 ) );
-	return mask == 0xFFFF;
+	return _mm512_test_epi32_mask( a, b ) == 0;
 }
 
 FORCE_INLINE __m512 _mmw_cmpge_ps( __m512 a, __m512 b )
 {
-	__mmask16 mask = _mm512_cmp_ps_mask( a, b, _CMP_GE_OQ );
-	return _mm512_castsi512_ps( _mm512_mask_mov_epi32( _mm512_set1_epi32( 0 ), mask, _mm512_set1_epi32( ~0 ) ) );
+	return _mm512_castsi512_ps( _mm512_movm_epi32( _mm512_cmp_ps_mask( a, b, _CMP_GE_OQ ) ) );
 }
 
 FORCE_INLINE __m512 _mmw_cmpgt_ps( __m512 a, __m512 b )
 {
-	__mmask16 mask = _mm512_cmp_ps_mask( a, b, _CMP_GT_OQ );
-	return _mm512_castsi512_ps( _mm512_mask_mov_epi32( _mm512_set1_epi32( 0 ), mask, _mm512_set1_epi32( ~0 ) ) );
+	return _mm512_castsi512_ps( _mm512_movm_epi32( _mm512_cmp_ps_mask( a, b, _CMP_GT_OQ ) ) );
 }
 
 FORCE_INLINE __m512 _mmw_cmpeq_ps( __m512 a, __m512 b )
 {
-	__mmask16 mask = _mm512_cmp_ps_mask( a, b, _CMP_EQ_OQ );
-	return _mm512_castsi512_ps( _mm512_mask_mov_epi32( _mm512_set1_epi32( 0 ), mask, _mm512_set1_epi32( ~0 ) ) );
+	return _mm512_castsi512_ps( _mm512_movm_epi32( _mm512_cmp_ps_mask( a, b, _CMP_EQ_OQ ) ) );
 }
 
 FORCE_INLINE __mmask16 _mmw_movemask_ps( const __m512& a )
 {
-	__mmask16 mask = _mm512_cmp_epi32_mask( _mm512_and_si512( _mm512_castps_si512( a ), _mm512_set1_epi32( 0x80000000 ) ), _mm512_set1_epi32( 0 ), 4 );	// a & 0x8000000 != 0
-	return mask;
+	return _mm512_movepi32_mask( _mm512_castps_si512( a ) );
 }
 
 FORCE_INLINE __m512 _mmw_blendv_ps( const __m512& a, const __m512& b, const __m512& c )
 {
-	__mmask16 mask = _mmw_movemask_ps( c );
-	return _mm512_mask_mov_ps( a, mask, b );
+	return _mm512_mask_blend_ps( _mm512_movepi32_mask( _mm512_castps_si512( c ) ), a, b );
 }
 
 static MaskedOcclusionCulling::Implementation gInstructionSet = MaskedOcclusionCulling::AVX512;

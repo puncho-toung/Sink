@@ -94,18 +94,32 @@ template<typename T> FORCE_INLINE T min( const T& a, const T& b )
 // Vertex fetch utility function, need to be in global namespace due to template specialization
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+template<int SSE_PART> FORCE_INLINE void VtxFetch4Part( __mw* v, const unsigned int* inTrisPtr, int triVtx, const float* inVtx, int numLanes )
+{
+	for( int k = 0; k < 4; k++ )
+	{
+		int lane = 4 * SSE_PART + k;
+		int safeLane = ( lane < numLanes ) ? lane : 0;
+		__m128 ld = _mm_loadu_ps( &inVtx[inTrisPtr[safeLane * 3 + triVtx] << 2] );
+		v[k] = _mmw_insertf32x4_ps( v[k], ld, SSE_PART );
+	}
+}
+
+template<> FORCE_INLINE void VtxFetch4Part<0>( __mw* v, const unsigned int* inTrisPtr, int triVtx, const float* inVtx, int numLanes )
+{
+	for( int k = 0; k < 4; k++ )
+	{
+		int safeLane = ( k < numLanes ) ? k : 0;
+		__m128 ld = _mm_loadu_ps( &inVtx[inTrisPtr[safeLane * 3 + triVtx] << 2] );
+		v[k] = _mmw_castps128_ps( ld );
+	}
+}
+
 template<int N> FORCE_INLINE void VtxFetch4( __mw* v, const unsigned int* inTrisPtr, int triVtx, const float* inVtx, int numLanes )
 {
 	// Fetch 4 vectors (matching 1 sse part of the SIMD register), and continue to the next
 	const int ssePart = ( SIMD_LANES / 4 ) - N;
-	for( int k = 0; k < 4; k++ )
-	{
-		int lane = 4 * ssePart + k;
-		if( numLanes > lane )
-		{
-			v[k] = _mmw_insertf32x4_ps( v[k], _mm_loadu_ps( &inVtx[inTrisPtr[lane * 3 + triVtx] << 2] ), ssePart );
-		}
-	}
+	VtxFetch4Part<ssePart>( v, inTrisPtr, triVtx, inVtx, numLanes );
 	VtxFetch4 < N - 1 > ( v, inTrisPtr, triVtx, inVtx, numLanes );
 }
 
@@ -200,7 +214,15 @@ public:
 		// Test if combination of resolution & SLOPE_FP_BITS bits may cause 32-bit overflow. Note that the maximum resolution estimate
 		// is only an estimate (not conservative). It's advicable to stay well below the limit.
 		assert( width < ( ( 1U << 31 ) - 1U ) / ( ( 1U << FP_BITS ) * ( TILE_HEIGHT + ( unsigned int )( GUARD_BAND_PIXEL_SIZE + 1.0f ) ) ) - ( 2U * ( unsigned int )( GUARD_BAND_PIXEL_SIZE + 1.0f ) ) );
+#else
+		// With PRECISE_COVERAGE and AVX-512 (TILE_HEIGHT=16, FP_BITS=8), absEdgeX << 12 overflows signed int32 at buffer widths >= 2048.
+		assert( TILE_HEIGHT <= 8 || width <= 1920 );
 #endif
+
+		if( mMaskedHiZBuffer != nullptr && mWidth == ( int )width && mHeight == ( int )height )
+		{
+			return;
+		}
 
 		// Delete current masked hierarchical Z buffer
 		if( mMaskedHiZBuffer != nullptr )
@@ -491,6 +513,7 @@ public:
 		triMask &= ~outMask;
 	}
 
+	template<int TEST_Z>
 	FORCE_INLINE void ClipTriangleAndAddToBuffer( __mw* vtxX, __mw* vtxY, __mw* vtxW, __m128* clippedTrisBuffer, int& clipWriteIdx, unsigned int& triMask, unsigned int triClipMask, ClipPlanes clipPlaneMask )
 	{
 		if( !triClipMask )
@@ -510,105 +533,110 @@ public:
 		__m128 vtxBuf[2][8];
 
 #if CLIPPING_PRESERVES_ORDER != 0
-		unsigned int clipMask = triClipMask & triMask;
-		unsigned int clipAndStraddleMask = ( straddleMask[0] | straddleMask[1] | straddleMask[2] | straddleMask[3] | straddleMask[4] ) & clipMask;
-		// no clipping needed after all - early out
-		if( clipAndStraddleMask == 0 )
+		if( !TEST_Z )
 		{
-			return;
-		}
-		while( clipMask )
-		{
-			// Find and setup next triangle to clip
-			unsigned int triIdx = find_clear_lsb( &clipMask );
-			unsigned int triBit = ( 1U << triIdx );
-			assert( triIdx < SIMD_LANES );
-
-			int bufIdx = 0;
-			int nClippedVerts = 3;
-			for( int i = 0; i < 3; i++ )
+			unsigned int clipMask = triClipMask & triMask;
+			unsigned int clipAndStraddleMask = ( straddleMask[0] | straddleMask[1] | straddleMask[2] | straddleMask[3] | straddleMask[4] ) & clipMask;
+			// no clipping needed after all - early out
+			if( clipAndStraddleMask == 0 )
 			{
-				vtxBuf[0][i] = _mm_setr_ps( simd_f32( vtxX[i] )[triIdx], simd_f32( vtxY[i] )[triIdx], simd_f32( vtxW[i] )[triIdx], 1.0f );
+				return;
 			}
-
-			// Clip triangle with straddling planes.
-			for( int i = 0; i < 5; ++i )
+			while( clipMask )
 			{
-				if( ( straddleMask[i] & triBit ) && ( clipPlaneMask & ( 1 << i ) ) ) // <- second part maybe not needed?
-				{
-					nClippedVerts = ClipPolygon( vtxBuf[bufIdx ^ 1], vtxBuf[bufIdx], mCSFrustumPlanes[i], nClippedVerts );
-					bufIdx ^= 1;
-				}
-			}
+				// Find and setup next triangle to clip
+				unsigned int triIdx = find_clear_lsb( &clipMask );
+				unsigned int triBit = ( 1U << triIdx );
+				assert( triIdx < SIMD_LANES );
 
-			if( nClippedVerts >= 3 )
-			{
-				// Write all triangles into the clip buffer and process them next loop iteration
-				clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
-				clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][1];
-				clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][2];
-				clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
-				for( int i = 2; i < nClippedVerts - 1; i++ )
-				{
-					clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
-					clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][i];
-					clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][i + 1];
-					clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
-				}
-			}
-		}
-		// since all triangles were copied to clip buffer for next iteration, skip further processing
-		triMask = 0;
-#else
-		unsigned int clipMask = ( straddleMask[0] | straddleMask[1] | straddleMask[2] | straddleMask[3] | straddleMask[4] ) & ( triClipMask & triMask );
-		while( clipMask )
-		{
-			// Find and setup next triangle to clip
-			unsigned int triIdx = find_clear_lsb( &clipMask );
-			unsigned int triBit = ( 1U << triIdx );
-			assert( triIdx < SIMD_LANES );
-
-			int bufIdx = 0;
-			int nClippedVerts = 3;
-			for( int i = 0; i < 3; i++ )
-			{
-				vtxBuf[0][i] = _mm_setr_ps( simd_f32( vtxX[i] )[triIdx], simd_f32( vtxY[i] )[triIdx], simd_f32( vtxW[i] )[triIdx], 1.0f );
-			}
-
-			// Clip triangle with straddling planes.
-			for( int i = 0; i < 5; ++i )
-			{
-				if( ( straddleMask[i] & triBit ) && ( clipPlaneMask & ( 1 << i ) ) )
-				{
-					nClippedVerts = ClipPolygon( vtxBuf[bufIdx ^ 1], vtxBuf[bufIdx], mCSFrustumPlanes[i], nClippedVerts );
-					bufIdx ^= 1;
-				}
-			}
-
-			if( nClippedVerts >= 3 )
-			{
-				// Write the first triangle back into the list of currently processed triangles
+				int bufIdx = 0;
+				int nClippedVerts = 3;
 				for( int i = 0; i < 3; i++ )
 				{
-					simd_f32( vtxX[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[0];
-					simd_f32( vtxY[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[1];
-					simd_f32( vtxW[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[2];
+					vtxBuf[0][i] = _mm_setr_ps( simd_f32( vtxX[i] )[triIdx], simd_f32( vtxY[i] )[triIdx], simd_f32( vtxW[i] )[triIdx], 1.0f );
 				}
-				// Write the remaining triangles into the clip buffer and process them next loop iteration
-				for( int i = 2; i < nClippedVerts - 1; i++ )
+
+				// Clip triangle with straddling planes.
+				for( int i = 0; i < 5; ++i )
 				{
+					if( ( straddleMask[i] & triBit ) && ( clipPlaneMask & ( 1 << i ) ) ) // <- second part maybe not needed?
+					{
+						nClippedVerts = ClipPolygon( vtxBuf[bufIdx ^ 1], vtxBuf[bufIdx], mCSFrustumPlanes[i], nClippedVerts );
+						bufIdx ^= 1;
+					}
+				}
+
+				if( nClippedVerts >= 3 )
+				{
+					// Write all triangles into the clip buffer and process them next loop iteration
 					clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
-					clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][i];
-					clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][i + 1];
+					clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][1];
+					clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][2];
 					clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
+					for( int i = 2; i < nClippedVerts - 1; i++ )
+					{
+						clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
+						clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][i];
+						clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][i + 1];
+						clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
+					}
 				}
 			}
-			else // Kill triangles that was removed by clipping
+			// since all triangles were copied to clip buffer for next iteration, skip further processing
+			triMask = 0;
+		}
+		else
+#endif
+		{
+			unsigned int clipMask = ( straddleMask[0] | straddleMask[1] | straddleMask[2] | straddleMask[3] | straddleMask[4] ) & ( triClipMask & triMask );
+			while( clipMask )
 			{
-				triMask &= ~triBit;
+				// Find and setup next triangle to clip
+				unsigned int triIdx = find_clear_lsb( &clipMask );
+				unsigned int triBit = ( 1U << triIdx );
+				assert( triIdx < SIMD_LANES );
+
+				int bufIdx = 0;
+				int nClippedVerts = 3;
+				for( int i = 0; i < 3; i++ )
+				{
+					vtxBuf[0][i] = _mm_setr_ps( simd_f32( vtxX[i] )[triIdx], simd_f32( vtxY[i] )[triIdx], simd_f32( vtxW[i] )[triIdx], 1.0f );
+				}
+
+				// Clip triangle with straddling planes.
+				for( int i = 0; i < 5; ++i )
+				{
+					if( ( straddleMask[i] & triBit ) && ( clipPlaneMask & ( 1 << i ) ) )
+					{
+						nClippedVerts = ClipPolygon( vtxBuf[bufIdx ^ 1], vtxBuf[bufIdx], mCSFrustumPlanes[i], nClippedVerts );
+						bufIdx ^= 1;
+					}
+				}
+
+				if( nClippedVerts >= 3 )
+				{
+					// Write the first triangle back into the list of currently processed triangles
+					for( int i = 0; i < 3; i++ )
+					{
+						simd_f32( vtxX[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[0];
+						simd_f32( vtxY[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[1];
+						simd_f32( vtxW[i] )[triIdx] = simd_f32( vtxBuf[bufIdx][i] )[2];
+					}
+					// Write the remaining triangles into the clip buffer and process them next loop iteration
+					for( int i = 2; i < nClippedVerts - 1; i++ )
+					{
+						clippedTrisBuffer[clipWriteIdx * 3 + 0] = vtxBuf[bufIdx][0];
+						clippedTrisBuffer[clipWriteIdx * 3 + 1] = vtxBuf[bufIdx][i];
+						clippedTrisBuffer[clipWriteIdx * 3 + 2] = vtxBuf[bufIdx][i + 1];
+						clipWriteIdx = ( clipWriteIdx + 1 ) & ( MAX_CLIPPED - 1 );
+					}
+				}
+				else // Kill triangles that was removed by clipping
+				{
+					triMask &= ~triBit;
+				}
 			}
 		}
-#endif
 	}
 
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -683,11 +711,11 @@ public:
 	// Common SSE/AVX input assembly functions, note that there are specialized gathers for the general case in the SSE/AVX specific files
 	/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+	template<int FAST_GATHER>
 	FORCE_INLINE void GatherVerticesFast( __mw* vtxX, __mw* vtxY, __mw* vtxW, const float* inVtx, const unsigned int* inTrisPtr, int numLanes )
 	{
 		// This function assumes that the vertex layout is four packed x, y, z, w-values.
-		// Since the layout is known we can get some additional performance by using a
-		// more optimized gather strategy.
+		// FAST_GATHER == 1 selects offset 12 (w); FAST_GATHER == 2 selects offset 8 (z).
 		assert( numLanes >= 1 );
 
 		// Gather vertices
@@ -706,7 +734,7 @@ public:
 
 			vtxX[i] = _mmw_shuffle_ps( swz[0], swz[1], 0x88 );
 			vtxY[i] = _mmw_shuffle_ps( swz[0], swz[1], 0xDD );
-			vtxW[i] = _mmw_shuffle_ps( swz[2], swz[3], 0xDD );
+			vtxW[i] = _mmw_shuffle_ps( swz[2], swz[3], ( FAST_GATHER == 2 ) ? 0x88 : 0xDD );
 		}
 	}
 
@@ -1634,7 +1662,10 @@ public:
 
 #if PRECISE_COVERAGE != 0
 		int originalRoundingMode = _MM_GET_ROUNDING_MODE();
-		_MM_SET_ROUNDING_MODE( _MM_ROUND_NEAREST );
+		if( originalRoundingMode != _MM_ROUND_NEAREST )
+		{
+			_MM_SET_ROUNDING_MODE( _MM_ROUND_NEAREST );
+		}
 #endif
 
 		int clipHead = 0;
@@ -1650,7 +1681,7 @@ public:
 			__mw vtxX[3], vtxY[3], vtxW[3];
 			unsigned int triMask = SIMD_ALL_LANES_MASK;
 
-			GatherTransformClip<FAST_GATHER>( clipHead, clipTail, numLanes, nTris, triIndex, vtxX, vtxY, vtxW, inVtx, inTrisPtr, vtxLayout, modelToClipMatrix, clipTriBuffer, triMask, clipPlaneMask );
+			GatherTransformClip<TEST_Z, FAST_GATHER>( clipHead, clipTail, numLanes, nTris, triIndex, vtxX, vtxY, vtxW, inVtx, inTrisPtr, vtxLayout, modelToClipMatrix, clipTriBuffer, triMask, clipPlaneMask );
 
 			if( triMask == 0x0 )
 			{
@@ -1702,14 +1733,20 @@ public:
 			if( TEST_Z && cullResult == CullingResult::VISIBLE )
 			{
 #if PRECISE_COVERAGE != 0
-				_MM_SET_ROUNDING_MODE( originalRoundingMode );
+				if( originalRoundingMode != _MM_ROUND_NEAREST )
+				{
+					_MM_SET_ROUNDING_MODE( originalRoundingMode );
+				}
 #endif
 				return CullingResult::VISIBLE;
 			}
 		}
 
 #if PRECISE_COVERAGE != 0
-		_MM_SET_ROUNDING_MODE( originalRoundingMode );
+		if( originalRoundingMode != _MM_ROUND_NEAREST )
+		{
+			_MM_SET_ROUNDING_MODE( originalRoundingMode );
+		}
 #endif
 		return ( CullingResult )cullResult;
 	}
@@ -1721,6 +1758,10 @@ public:
 		if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 12 )
 		{
 			retVal = ( CullingResult )RenderTriangles<0, 1>( inVtx, inTris, nTris, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+		}
+		else if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 8 )
+		{
+			retVal = ( CullingResult )RenderTriangles<0, 2>( inVtx, inTris, nTris, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
 		}
 		else
 		{
@@ -1744,6 +1785,10 @@ public:
 		if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 12 )
 		{
 			retVal = ( CullingResult )RenderTriangles<1, 1>( inVtx, inTris, nTris, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+		}
+		else if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 8 )
+		{
+			retVal = ( CullingResult )RenderTriangles<1, 2>( inVtx, inTris, nTris, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
 		}
 		else
 		{
@@ -1894,14 +1939,17 @@ public:
 		return CullingResult::OCCLUDED;
 	}
 
-	template<bool FAST_GATHER>
+	template<int FAST_GATHER>
 	FORCE_INLINE void BinTriangles( const float* inVtx, const unsigned int* inTris, int nTris, TriList* triLists, unsigned int nBinsW, unsigned int nBinsH, const float* modelToClipMatrix, BackfaceWinding bfWinding, ClipPlanes clipPlaneMask, const VertexLayout& vtxLayout )
 	{
 		assert( mMaskedHiZBuffer != nullptr );
 
 #if PRECISE_COVERAGE != 0
 		int originalRoundingMode = _MM_GET_ROUNDING_MODE();
-		_MM_SET_ROUNDING_MODE( _MM_ROUND_NEAREST );
+		if( originalRoundingMode != _MM_ROUND_NEAREST )
+		{
+			_MM_SET_ROUNDING_MODE( _MM_ROUND_NEAREST );
+		}
 #endif
 
 		STATS_ADD( mStats.mOccluders.mNumProcessedTriangles, nTris );
@@ -1918,7 +1966,7 @@ public:
 			unsigned int triMask = SIMD_ALL_LANES_MASK;
 			__mw vtxX[3], vtxY[3], vtxW[3];
 
-			GatherTransformClip<FAST_GATHER>( clipHead, clipTail, numLanes, nTris, triIndex, vtxX, vtxY, vtxW, inVtx, inTrisPtr, vtxLayout, modelToClipMatrix, clipTriBuffer, triMask, clipPlaneMask );
+			GatherTransformClip<0, FAST_GATHER>( clipHead, clipTail, numLanes, nTris, triIndex, vtxX, vtxY, vtxW, inVtx, inTrisPtr, vtxLayout, modelToClipMatrix, clipTriBuffer, triMask, clipPlaneMask );
 
 			if( triMask == 0x0 )
 			{
@@ -2003,7 +2051,10 @@ public:
 			}
 		}
 #if PRECISE_COVERAGE != 0
-		_MM_SET_ROUNDING_MODE( originalRoundingMode );
+		if( originalRoundingMode != _MM_ROUND_NEAREST )
+		{
+			_MM_SET_ROUNDING_MODE( originalRoundingMode );
+		}
 #endif
 	}
 
@@ -2011,15 +2062,19 @@ public:
 	{
 		if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 12 )
 		{
-			BinTriangles<true>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+			BinTriangles<1>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+		}
+		else if( vtxLayout.mStride == 16 && vtxLayout.mOffsetY == 4 && vtxLayout.mOffsetW == 8 )
+		{
+			BinTriangles<2>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
 		}
 		else
 		{
-			BinTriangles<false>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
+			BinTriangles<0>( inVtx, inTris, nTris, triLists, nBinsW, nBinsH, modelToClipMatrix, bfWinding, clipPlaneMask, vtxLayout );
 		}
 	}
 
-	template<int FAST_GATHER>
+	template<int TEST_Z, int FAST_GATHER>
 	void GatherTransformClip( int& clipHead, int& clipTail, int& numLanes, int nTris, int& triIndex, __mw* vtxX, __mw* vtxY, __mw* vtxW, const float* inVtx, const unsigned int*& inTrisPtr, const VertexLayout& vtxLayout, const float* modelToClipMatrix, __m128* clipTriBuffer, unsigned int& triMask, ClipPlanes clipPlaneMask )
 	{
 		//////////////////////////////////////////////////////////////////////////////
@@ -2033,21 +2088,26 @@ public:
 			clippedTris = min( clippedTris, SIMD_LANES );
 
 #if CLIPPING_PRESERVES_ORDER != 0
-			// if preserving order, don't mix clipped and new triangles, handle the clip buffer fully
-			// and then continue gathering; this is not as efficient - ideally we want to gather
-			// at the end (if clip buffer has less than SIMD_LANES triangles) but that requires
-			// more modifications below - something to do in the future.
-			numLanes = 0;
-#else
-			// Fill out SIMD registers by fetching more triangles.
-			numLanes = max( 0, min( SIMD_LANES - clippedTris, nTris - triIndex ) );
+			if( !TEST_Z )
+			{
+				// if preserving order, don't mix clipped and new triangles, handle the clip buffer fully
+				// and then continue gathering; this is not as efficient - ideally we want to gather
+				// at the end (if clip buffer has less than SIMD_LANES triangles) but that requires
+				// more modifications below - something to do in the future.
+				numLanes = 0;
+			}
+			else
 #endif
+			{
+				// Fill out SIMD registers by fetching more triangles.
+				numLanes = max( 0, min( SIMD_LANES - clippedTris, nTris - triIndex ) );
+			}
 
 			if( numLanes > 0 )
 			{
 				if( FAST_GATHER )
 				{
-					GatherVerticesFast( vtxX, vtxY, vtxW, inVtx, inTrisPtr, numLanes );
+					GatherVerticesFast<FAST_GATHER>( vtxX, vtxY, vtxW, inVtx, inTrisPtr, numLanes );
 				}
 				else
 				{
@@ -2083,7 +2143,7 @@ public:
 
 			if( FAST_GATHER )
 			{
-				GatherVerticesFast( vtxX, vtxY, vtxW, inVtx, inTrisPtr, numLanes );
+				GatherVerticesFast<FAST_GATHER>( vtxX, vtxY, vtxW, inVtx, inTrisPtr, numLanes );
 			}
 			else
 			{
@@ -2102,7 +2162,7 @@ public:
 
 		if( clipPlaneMask != ClipPlanes::CLIP_PLANE_NONE )
 		{
-			ClipTriangleAndAddToBuffer( vtxX, vtxY, vtxW, clipTriBuffer, clipHead, triMask, triClipMask, clipPlaneMask );
+			ClipTriangleAndAddToBuffer<TEST_Z>( vtxX, vtxY, vtxW, clipTriBuffer, clipHead, triMask, triClipMask, clipPlaneMask );
 		}
 	}
 

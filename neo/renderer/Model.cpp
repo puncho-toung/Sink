@@ -75,6 +75,7 @@ idRenderModelStatic::idRenderModelStatic()
 	hasDrawingSurfaces = true;
 	hasInteractingSurfaces = true;
 	hasShadowCastingSurfaces = true;
+	hasOccluderSurfaces = false;
 	timeStamp = 0;
 	declTimeStamp = 0;
 	numInvertedJoints = 0;
@@ -624,6 +625,38 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 	file->ReadBig( hasInteractingSurfaces );
 	file->ReadBig( hasShadowCastingSurfaces );
 
+	hasOccluderSurfaces = false;
+	for( int i = 0; i < surfaces.Num(); i++ )
+	{
+		srfTriangles_t* tri = surfaces[i].geometry;
+		if( tri == NULL )
+		{
+			continue;
+		}
+		const bool isOcc = ( surfaces[i].shader != NULL && surfaces[i].shader->IsOccluder() );
+		if( isOcc )
+		{
+			hasOccluderSurfaces = true;
+		}
+		if( isStaticWorldModel || isOcc )
+		{
+			R_CreateMaskedOcclusionCullingTris( tri );
+		}
+		else
+		{
+			if( tri->mocVerts != NULL )
+			{
+				Mem_Free( tri->mocVerts );
+				tri->mocVerts = NULL;
+			}
+			if( tri->mocIndexes != NULL )
+			{
+				Mem_Free( tri->mocIndexes );
+				tri->mocIndexes = NULL;
+			}
+		}
+	}
+
 	return true;
 }
 
@@ -949,6 +982,10 @@ void idRenderModelStatic::AddSurface( modelSurface_t surface )
 	{
 		bounds += surface.geometry->bounds;
 	}
+	if( surface.shader != NULL && surface.shader->IsOccluder() )
+	{
+		hasOccluderSurfaces = true;
+	}
 }
 
 /*
@@ -1221,6 +1258,7 @@ void idRenderModelStatic::FinishSurfaces( bool useMikktspace )
 	hasDrawingSurfaces = false;
 	hasInteractingSurfaces = false;
 	hasShadowCastingSurfaces = false;
+	hasOccluderSurfaces = false;
 	purged = false;
 
 	// make sure we don't have a huge bounds even if we don't finish everything
@@ -1305,6 +1343,10 @@ void idRenderModelStatic::FinishSurfaces( bool useMikktspace )
 		bool mikktspace = useMikktspace || surf->shader->UseMikkTSpace();
 
 		R_CleanupTriangles( surf->geometry, surf->geometry->generateNormals, true, surf->shader->UseUnsmoothedTangents(), mikktspace );
+		if( isStaticWorldModel || surf->shader->IsOccluder() )
+		{
+			R_CreateMaskedOcclusionCullingTris( surf->geometry );
+		}
 		if( surf->shader->SurfaceCastsShadow() )
 		{
 			totalVerts += surf->geometry->numVerts;
@@ -1341,6 +1383,10 @@ void idRenderModelStatic::FinishSurfaces( bool useMikktspace )
 		if( surf->shader->ReceivesLighting() )
 		{
 			hasInteractingSurfaces = true;
+		}
+		if( surf->shader->IsOccluder() )
+		{
+			hasOccluderSurfaces = true;
 		}
 		if( strstr( surf->shader->GetName(), "trigger" ) )
 		{
@@ -3290,6 +3336,7 @@ void idRenderModelStatic::PurgeModel()
 		}
 	}
 	surfaces.Clear();
+	hasOccluderSurfaces = false;
 
 	if( jointsInverted != NULL )
 	{

@@ -2561,7 +2561,24 @@ RENDERWORLD_PORTALS
 */
 
 // Pure visibility math; safe in a light job. Bounds and eye are absolute map coordinates.
+struct mocNearCamera_t
+{
+	idVec3	localEye;
+	idVec3	localReach;
+	idVec3	invPerpScale;
+	float	determinant;
+	bool	degenerate;
+};
+
+float R_MocNearRadius( const viewDef_t* view );
+void R_MocNearCamera( const idVec3& origin, const idMat3& axis, const idVec3& vieworg, float nearRadius, mocNearCamera_t& out );
+bool R_MocBoxNearCamera( const idBounds& bounds, const mocNearCamera_t& cam );
 bool R_MocNearBounds( const idBounds& bounds, const idVec3& origin, const idMat3& axis, const viewDef_t* view );
+#if defined(USE_INTRINSICS_SSE)
+bool R_MocTestBox( const idRenderMatrix& boxToClip, const idVec4* cubeVerts, const idBounds& localBounds,
+				   const idScreenRect& scissorRect, int viewWidth, int viewHeight, float zNear,
+				   float axisDet, unsigned int mocWidth, unsigned int mocHeight );
+#endif
 float R_ProjectedBoundsPixels( const idBounds& bounds, const viewDef_t* view );
 float R_VisibilityFade( const idBounds& bounds, float maxDistance, float minPixels, const viewDef_t* view, int& reason );
 bool R_CullEntityDistance( const idRenderEntityLocal* entity, const viewDef_t* view, int& reason );
@@ -2766,7 +2783,7 @@ int					R_TriSurfMemory( const srfTriangles_t* tri );
 void				R_BoundTriSurf( srfTriangles_t* tri );
 void				R_RemoveDuplicatedTriangles( srfTriangles_t* tri );
 void				R_CreateSilIndexes( srfTriangles_t* tri );
-void				R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri ); // RB
+void				R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri, bool forceRefresh = false ); // RB
 void				R_RemoveDegenerateTriangles( srfTriangles_t* tri );
 void				R_RemoveUnusedVerts( srfTriangles_t* tri );
 void				R_RangeCheckIndexes( const srfTriangles_t* tri );
