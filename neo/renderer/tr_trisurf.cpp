@@ -2208,9 +2208,6 @@ void R_CleanupTriangles( srfTriangles_t* tri, bool createNormals, bool identifyS
 	{
 		R_DeriveTangents( tri );
 	}
-
-	// RB: duplicate data appropiate for MOC SIMD fetches
-	R_CreateMaskedOcclusionCullingTris( tri );
 }
 
 /*
@@ -2772,6 +2769,11 @@ idVec3 R_ClosestPointOnLineSegment( const idVec3& point, const idVec3& lineStart
 
 void R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri, bool forceRefresh )
 {
+	if( tri == NULL || tri->verts == NULL || tri->indexes == NULL || tri->numVerts <= 0 || tri->numIndexes <= 0 )
+	{
+		return;
+	}
+
 	if( forceRefresh )
 	{
 		if( tri->mocVerts != NULL && !tri->referencedVerts )

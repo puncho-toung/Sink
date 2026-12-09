@@ -692,9 +692,14 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 	int viewHeight = mocRect.y2 - mocRect.y1 + 1;
 	// ---- END TRACK J ----
 
-	// reduce to half res
+	// reduce to half res, capped at 1920 wide to keep AVX-512 PRECISE_COVERAGE fixed-point edge math safely within int32
 	viewWidth = idMath::Floor( viewWidth * 0.5f );
 	viewHeight = idMath::Floor( viewHeight * 0.5f );
+	if( viewWidth > 1920 )
+	{
+		viewHeight = Max( 16, ( int )( ( int64 )viewHeight * 1920 / viewWidth ) );
+		viewWidth = 1920;
+	}
 
 	if( viewWidth & 7 )
 	{
@@ -710,7 +715,7 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 
 	if( r_mocFixes.GetInteger() & 2 )
 	{
-		viewWidth = Max( 32, ( viewWidth + 31 ) & ~31 );
+		viewWidth = Min( 1920, Max( 32, ( viewWidth + 31 ) & ~31 ) );
 		viewHeight = Max( 16, ( viewHeight + 15 ) & ~15 );
 	}
 	tr.pc.c_mocOccluderTris = tr.pc.c_mocSkippedSize = tr.pc.c_mocSkippedBudget = 0;

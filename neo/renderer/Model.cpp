@@ -628,10 +628,32 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 	hasOccluderSurfaces = false;
 	for( int i = 0; i < surfaces.Num(); i++ )
 	{
-		if( surfaces[i].shader != NULL && surfaces[i].shader->IsOccluder() )
+		srfTriangles_t* tri = surfaces[i].geometry;
+		if( tri == NULL )
+		{
+			continue;
+		}
+		const bool isOcc = ( surfaces[i].shader != NULL && surfaces[i].shader->IsOccluder() );
+		if( isOcc )
 		{
 			hasOccluderSurfaces = true;
-			break;
+		}
+		if( isStaticWorldModel || isOcc )
+		{
+			R_CreateMaskedOcclusionCullingTris( tri );
+		}
+		else
+		{
+			if( tri->mocVerts != NULL )
+			{
+				Mem_Free( tri->mocVerts );
+				tri->mocVerts = NULL;
+			}
+			if( tri->mocIndexes != NULL )
+			{
+				Mem_Free( tri->mocIndexes );
+				tri->mocIndexes = NULL;
+			}
 		}
 	}
 
@@ -1321,6 +1343,10 @@ void idRenderModelStatic::FinishSurfaces( bool useMikktspace )
 		bool mikktspace = useMikktspace || surf->shader->UseMikkTSpace();
 
 		R_CleanupTriangles( surf->geometry, surf->geometry->generateNormals, true, surf->shader->UseUnsmoothedTangents(), mikktspace );
+		if( isStaticWorldModel || surf->shader->IsOccluder() )
+		{
+			R_CreateMaskedOcclusionCullingTris( surf->geometry );
+		}
 		if( surf->shader->SurfaceCastsShadow() )
 		{
 			totalVerts += surf->geometry->numVerts;

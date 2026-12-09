@@ -214,6 +214,9 @@ public:
 		// Test if combination of resolution & SLOPE_FP_BITS bits may cause 32-bit overflow. Note that the maximum resolution estimate
 		// is only an estimate (not conservative). It's advicable to stay well below the limit.
 		assert( width < ( ( 1U << 31 ) - 1U ) / ( ( 1U << FP_BITS ) * ( TILE_HEIGHT + ( unsigned int )( GUARD_BAND_PIXEL_SIZE + 1.0f ) ) ) - ( 2U * ( unsigned int )( GUARD_BAND_PIXEL_SIZE + 1.0f ) ) );
+#else
+		// With PRECISE_COVERAGE and AVX-512 (TILE_HEIGHT=16, FP_BITS=8), absEdgeX << 12 overflows signed int32 at buffer widths >= 2048.
+		assert( TILE_HEIGHT <= 8 || width <= 1920 );
 #endif
 
 		if( mMaskedHiZBuffer != nullptr && mWidth == ( int )width && mHeight == ( int )height )

@@ -3912,6 +3912,25 @@ void idRenderSystemLocal::Init()
 	_mm_setcsr( _mm_getcsr() | 0x8040 );
 
 	maskedOcclusionCulling = MaskedOcclusionCulling::Create();
+	{
+		const char* mocIsa = "unknown";
+		switch( maskedOcclusionCulling->GetImplementation() )
+		{
+			case MaskedOcclusionCulling::SSE2:
+				mocIsa = "SSE2";
+				break;
+			case MaskedOcclusionCulling::SSE41:
+				mocIsa = "SSE41";
+				break;
+			case MaskedOcclusionCulling::AVX2:
+				mocIsa = "AVX2";
+				break;
+			case MaskedOcclusionCulling::AVX512:
+				mocIsa = "AVX512";
+				break;
+		}
+		common->Printf( "MaskedOcclusionCulling: using %s\n", mocIsa );
+	}
 
 #if MOC_MULTITHREADED
 	maskedOcclusionThreaded = new CullingThreadpool( 2, 10, 6, 128 );

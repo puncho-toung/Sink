@@ -2,7 +2,7 @@
 # CMake file for the masked occlusion culling library
 #
 set(CMAKE_SUPPRESS_REGENERATION true)
-option(USE_AVX512 "Enable experimental AVX-512 support" OFF)
+option(USE_AVX512 "Enable experimental AVX-512 support" ON)
 
 #
 # Lists of all files included in the library
