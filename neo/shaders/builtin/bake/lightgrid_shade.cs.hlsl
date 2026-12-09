@@ -79,7 +79,22 @@ float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight )
 	sray.Origin = s.position + offN * bc.parms.y;
 	sray.Direction = toLight / max( dist, 1e-4 );
 	sray.TMin = 0.0;
-	sray.TMax = max( dist - bc.parms.y, 0.0 );
+	// Match capture ShadowMapPassFast point-light near-clip plane in NVRHI [0,1] clip Z (RenderBackend.cpp:4439-4479):
+	// lightProjectionMatrix sets z_clip = 0.999 * d - 2 * zNear (zNear = 4), so z_clip >= 0 clips occluders at
+	// cube-face eye depth d < (2 * 4.0) / 0.999 (~8.008 units) along the dominant axis around globalLightOrigin.
+	float endMargin = bc.parms.y;
+	if( ( L.flags & ( RLF_POINT | RLF_PARALLEL ) ) == RLF_POINT )
+	{
+		const float3 ad = abs( sray.Direction );
+		const float maxAxis = max( ad.x, max( ad.y, ad.z ) );
+		endMargin = max( endMargin, ( 8.0 / 0.999 ) / max( maxAxis, 1e-4 ) );
+	}
+	const float tMax = dist - dot( offN, sray.Direction ) * bc.parms.y - endMargin;
+	if( tMax <= 0.0 )
+	{
+		return 1.0;
+	}
+	sray.TMax = tMax;
 	if( ( L.flags & RLF_PARALLEL ) != 0 )
 	{
 		// review stage 1 ( Carbon C3 ): a parallel light's origin is far along its direction ( 1e9 ); a caster outside the
