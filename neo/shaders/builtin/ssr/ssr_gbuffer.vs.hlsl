@@ -54,9 +54,7 @@ struct VS_OUT
 	centroid float4 texcoord4	: TEXCOORD4_centroid;
 	centroid float4 texcoord5	: TEXCOORD5_centroid;
 	centroid float4 texcoord6	: TEXCOORD6_centroid;
-#if SSR_CENSUS
 	float4 texcoord7	: TEXCOORD7_centroid;
-#endif
 	float4 color		: COLOR0;
 };
 // *INDENT-ON*
@@ -176,7 +174,6 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.texcoord5.z = dot3( normal, pc.rpModelMatrixY );
 	result.texcoord6.z = dot3( normal, pc.rpModelMatrixZ );
 
-#if SSR_CENSUS
 	float4 worldPosition;
 	worldPosition.x = dot4( modelPosition, pc.rpModelMatrixX );
 	worldPosition.y = dot4( modelPosition, pc.rpModelMatrixY );
@@ -184,7 +181,6 @@ void main( VS_IN vertex, out VS_OUT result )
 	worldPosition.w = dot4( modelPosition, pc.rpModelMatrixW );
 	result.texcoord7 = worldPosition;
 	result.texcoord7.w = result.position.w;
-#endif
 
 #if USE_GPU_SKINNING
 	result.color = float4( 1.0f, 1.0f, 1.0f, 1.0f );

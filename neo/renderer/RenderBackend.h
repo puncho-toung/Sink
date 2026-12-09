@@ -230,6 +230,7 @@ private:
 
 	// RB
 	void				AmbientPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool fillGbuffer );
+	void				SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum );
 
 	// ---- X0: renderer upgrade seams ----
 	bool				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent );

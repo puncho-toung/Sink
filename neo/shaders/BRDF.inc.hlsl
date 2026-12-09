@@ -482,13 +482,18 @@ void AnisoFrameWS( float3 N, float3 rawT, float3 rawB, out float3 T, out float3 
 	}
 }
 
-float3 AnisoBentReflection( float3 N, float3 T, float3 B, float3 V, float roughness, float a )
+float3 AnisoBentNormal( float3 N, float3 T, float3 B, float3 V, float roughness, float a )
 {
 	const float3 grooves = ( a >= 0.0 ) ? B : T;
 	const float3 aN = cross( cross( grooves, V ), grooves );
 	const float3 Nb = N + ( aN - N ) * ( abs( a ) * saturate( 5.0 * roughness ) );
 	const float  l2 = dot( Nb, Nb );
-	return ( l2 > 1e-6 ) ? reflect( -V, Nb * rsqrt( l2 ) ) : reflect( -V, N );
+	return ( l2 > 1e-6 ) ? ( Nb * rsqrt( l2 ) ) : N;
+}
+
+float3 AnisoBentReflection( float3 N, float3 T, float3 B, float3 V, float roughness, float a )
+{
+	return reflect( -V, AnisoBentNormal( N, T, B, V, roughness, a ) );
 }
 #endif
 // ---- END MS ----

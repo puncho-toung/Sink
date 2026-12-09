@@ -69,6 +69,10 @@ idCVar r_stagePassOptimize( "r_stagePassOptimize", "1", CVAR_RENDERER | CVAR_BOO
 idCVar r_ssrFuseResolve( "r_ssrFuseResolve", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 5B (M6): fuse _ssrColor mips 0..3 into TAA resolve" );
 idCVar r_glowRectOptimize( "r_glowRectOptimize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 5B (M7): skip glow mask loads in msaa_resolve and tile dispatches in bloom_gate outside emitting stages' scissor union" );
 
+// WP-R0 ( Wave 1A ): the G-buffer fill's normal/alpha parity fixes ( gbuffer.ps.hlsl and ssr_gbuffer.ps.hlsl read
+// rpPSXDistortions.w as the mode: -1 plain, -2 complementary vertex blend ). Off by default: 0 is today's picture
+idCVar r_gbufferNormalFix( "r_gbufferNormalFix", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "fix G-buffer normal normalization, vertex-color darkening/blending, ssr_gbuffer duplicate fetch and MS_LIVE parity" );
+
 /*
 ==================
 RB_JoinTouching
@@ -1629,6 +1633,60 @@ static bool R_SsrOneInteraction( const idMaterial* material )
 }
 // ---- TRACK K end ----
 
+// ---- WP-R0 ( Wave 1A ): keep G-buffer normal blending and skipped-draw counting uniform across the stage loop ----
+static bool RB_InteractionWillDraw( const drawInteraction_t* din )
+{
+	if( din->bumpImage == NULL )
+	{
+		return false;
+	}
+	if( r_skipDiffuse.GetInteger() == 3 )
+	{
+		return true;
+	}
+	const idImage* diffImg = ( r_skipDiffuse.GetInteger() == 2 ) ? globalImages->whiteImage
+		: ( ( din->diffuseImage == NULL || r_skipDiffuse.GetInteger() > 0 ) ? globalImages->blackDiffuseImage : din->diffuseImage );
+	const idImage* specImg = ( din->specularImage == NULL || r_skipSpecular.GetBool() || ( din->vLight && din->vLight->lightShader->IsAmbientLight() ) )
+		? globalImages->blackImage : din->specularImage;
+	const bool diffuseIsBlack = ( diffImg == globalImages->blackImage )
+								|| ( ( din->diffuseColor[0] <= 0 ) && ( din->diffuseColor[1] <= 0 ) && ( din->diffuseColor[2] <= 0 ) );
+	const bool specularIsBlack = ( specImg == globalImages->blackImage )
+								 || ( ( din->specularColor[0] <= 0 ) && ( din->specularColor[1] <= 0 ) && ( din->specularColor[2] <= 0 ) );
+	return !( diffuseIsBlack && specularIsBlack );
+}
+
+void idRenderBackend::SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum )
+{
+	const bool willDraw = RB_InteractionWillDraw( &din );
+#if BLEND_NORMALS
+	if( gbufNormalFix )
+	{
+		if( willDraw )
+		{
+			// interaction 0 always overwrites the G-buffer clear; only a complementary
+			// vertex-blend surface adds its later interactions ( the shader weights them )
+			GL_State( ( gbufInteractionNum == 0 || !hasComplementBlend )
+				? ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL )
+				: ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL ) );
+		}
+	}
+	else if( din.vertexColor == SVC_IGNORE )
+	{
+		GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
+	}
+	else
+	{
+		// RB: this is a bit hacky: use additive blending to blend the normals
+		GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
+	}
+#endif
+	if( !gbufNormalFix || willDraw )
+	{
+		gbufInteractionNum++;
+	}
+}
+// ---- END WP-R0 ----
+
 void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFastPath, bool useIBL, bool setInteractionShader )
 {
 	if( !useFastPath )
@@ -1726,7 +1784,15 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	if( ssrRoughSurf && !useIBL && !setInteractionShader )
 	{
 		const bool ssrPbr = ( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD );
-		const int ssrSet = shadingExtView ? 1 : ( shadingDefView ? 2 : 0 );
+		int ssrSet = shadingExtView ? 1 : ( shadingDefView ? 2 : 0 );
+		// ---- WP-R0 ( Wave 1A ): an anisotropic "ssr" draw in the _def view takes the _xset row too, so the
+		// G-buffer's bent normal matches the forward's MS_LIVE one ( ssr_gbuffer.ps.hlsl ) ----
+		if( r_gbufferNormalFix.GetBool() && shadingAnisoView && din->surf->material != NULL
+			&& din->surf->material->GetAnisotropy() != 0.0f && ssrSet == 2 )
+		{
+			ssrSet = 1;
+		}
+		// ---- END WP-R0 ----
 		renderProgManager.BindShader_SsrGBuffer( din->surf->jointCache != 0, ssrPbr, ssrSet, ssrCensusView );
 		if( ssrCensusView )
 		{
@@ -2322,7 +2388,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 						 && din->surf->space != NULL && !din->surf->space->weaponDepthHack
 						 && din->surf->space->modelDepthHack == 0.0f;
 	// ---- TRACK K end ----
-	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin ) )	// TRACK K ( WP-K5 ): ssrTwin
+	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin ) )					// TRACK K ( WP-K5 ): ssrTwin
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 		shadingSetDraws[1]++;		// TRACK K ( the owner's defaults ): shadingSetInfo
@@ -2521,7 +2587,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 		// MS A2 ( review fix ): an anisotropic material goes with the complex surfaces, as the draw below never takes it by the
 		// fast path; ahead of them it would reset the modifiers the fast-path draws after it rely on ( Neon fix check 1 )
-		if( surfaceShader->GetFastPathBumpImage() && surfaceShader->GetAnisotropy() == 0.0f )
+		if( surfaceShader->GetFastPathBumpImage() && surfaceShader->GetAnisotropy() == 0.0f
 		{
 			allSurfaces.Append( walk );
 		}
@@ -2942,8 +3008,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 				// RB end
 			}
 
-			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry )
-			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f )
+			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
+			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f
 			{
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
@@ -3270,6 +3336,24 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	RB_SetupForFastPathInteractions( diffuseColor, specularColor );
 	prevFillGbufferSvc = SVC_IGNORE;
 
+	// ---- WP-R0 ( Wave 1A ): the G-buffer fill's normal fix. rpPSXDistortions.w is the fill's mode for
+	// gbuffer.ps.hlsl and ssr_gbuffer.ps.hlsl: -1 a plain surface, -2 a complementary vertex-blend one whose later
+	// interactions add weighted ( SetVertexParm writes the lane both stages read ). The lane holds
+	// r_aoMicroShadows for the lit passes: save it here, put it back before returning ----
+	const bool gbufNormalFix = fillGbuffer && r_gbufferNormalFix.GetBool();
+	float savedPsx[4];
+	float psxParms[4];
+	if( gbufNormalFix )
+	{
+		memcpy( savedPsx, renderProgManager.GetUniformValue( RENDERPARM_PSX_DISTORTIONS ), sizeof( savedPsx ) );
+		psxParms[0] = savedPsx[0];
+		psxParms[1] = savedPsx[1];
+		psxParms[2] = savedPsx[2];
+		psxParms[3] = -1.0f;
+		SetVertexParm( RENDERPARM_PSX_DISTORTIONS, psxParms );
+	}
+	// ---- END WP-R0 ----
+
 	for( int i = 0; i < numDrawSurfs; i++ )
 	{
 		const drawSurf_t* drawSurf = drawSurfs[i];
@@ -3432,8 +3516,8 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		inter.diffuseColor[0] = inter.diffuseColor[1] = inter.diffuseColor[2] = inter.diffuseColor[3] = 1;
 		inter.specularColor[0] = inter.specularColor[1] = inter.specularColor[2] = inter.specularColor[3] = 0;
 
-		// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry )
-		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceMaterial->GetAnisotropy() == 0.0f )
+		// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
+		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceMaterial->GetAnisotropy() == 0.0f
 		{
 			renderLog.OpenBlock( surfaceMaterial->GetName(), colorMdGrey );
 
@@ -3456,6 +3540,13 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 #if BLEND_NORMALS
 			GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );	// and the state: a vertex-coloured surface of the slow path leaves the additive one
 #endif
+			// ---- WP-R0: a fast-path draw is one interaction: the plain mode, whatever the last slow-path surface left ----
+			if( gbufNormalFix && psxParms[3] != -1.0f )
+			{
+				psxParms[3] = -1.0f;
+				SetVertexParm( RENDERPARM_PSX_DISTORTIONS, psxParms );
+			}
+			// ---- END WP-R0 ----
 			DrawSingleInteraction( &inter, true, useIBL, false );
 
 			renderLog.CloseBlock();
@@ -3474,6 +3565,43 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		// if the only alpha tested stages are condition register omitted,
 		// draw a normal opaque surface
 		bool didDraw = false;
+
+		// ---- WP-R0 ( Wave 1A ): a complementary vertex-blend surface ( an active stage modulates by the vertex
+		// colour, another inverse-modulates: the two weights sum to 1 ) has its G-buffer interactions weighted and
+		// added; every other surface's first interaction overwrites the clear ( the shaders' rpPSXDistortions.w ) ----
+		bool hasModulate = false;
+		bool hasInverseModulate = false;
+		if( gbufNormalFix )
+		{
+			for( int s = 0; s < surfaceMaterial->GetNumStages(); s++ )
+			{
+				const shaderStage_t* pStage = surfaceMaterial->GetStage( s );
+				if( surfaceRegs[ pStage->conditionRegister ] == 0 )
+				{
+					continue;
+				}
+				if( pStage->vertexColor == SVC_MODULATE )
+				{
+					hasModulate = true;
+				}
+				else if( pStage->vertexColor == SVC_INVERSE_MODULATE )
+				{
+					hasInverseModulate = true;
+				}
+			}
+		}
+		const bool hasComplementBlend = hasModulate && hasInverseModulate;
+		if( gbufNormalFix )
+		{
+			const float wantW = hasComplementBlend ? -2.0f : -1.0f;
+			if( psxParms[3] != wantW )
+			{
+				psxParms[3] = wantW;
+				SetVertexParm( RENDERPARM_PSX_DISTORTIONS, psxParms );
+			}
+		}
+		int gbufInteractionNum = 0;
+		// ---- END WP-R0 ----
 
 		// perforated surfaces may have multiple alpha tested stages
 		for( stage = 0; stage < surfaceMaterial->GetNumStages(); stage++ )
@@ -3505,18 +3633,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 					// draw any previous interaction
 					if( inter.bumpImage != NULL )
 					{
-#if BLEND_NORMALS
-						if( inter.vertexColor == SVC_IGNORE )
-						{
-							GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
-						}
-						else
-						{
-							// RB: this is a bit hacky: use additive blending to blend the normals
-							GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
-						}
-#endif
-
+						SetGBufferInteractionState( inter, gbufNormalFix, hasComplementBlend, gbufInteractionNum );
 						DrawSingleInteraction( &inter, false, useIBL, false );
 					}
 					inter.bumpImage = surfaceStage->texture.image;
@@ -3538,18 +3655,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 					// draw any previous interaction
 					if( inter.diffuseImage != NULL )
 					{
-#if BLEND_NORMALS
-						if( inter.vertexColor == SVC_IGNORE )
-						{
-							GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
-						}
-						else
-						{
-							// RB: this is a bit hacky: use additive blending to blend the normals
-							GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
-						}
-#endif
-
+						SetGBufferInteractionState( inter, gbufNormalFix, hasComplementBlend, gbufInteractionNum );
 						DrawSingleInteraction( &inter, false, useIBL, false );
 					}
 
@@ -3570,18 +3676,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 					// draw any previous interaction
 					if( inter.specularImage != NULL )
 					{
-#if BLEND_NORMALS
-						if( inter.vertexColor == SVC_IGNORE )
-						{
-							GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
-						}
-						else
-						{
-							// RB: this is a bit hacky: use additive blending to blend the normals
-							GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
-						}
-#endif
-
+						SetGBufferInteractionState( inter, gbufNormalFix, hasComplementBlend, gbufInteractionNum );
 						DrawSingleInteraction( &inter, false, useIBL, false );
 					}
 					inter.specularImage = surfaceStage->texture.image;
@@ -3594,22 +3689,18 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		}
 
 		// draw the final interaction
-#if BLEND_NORMALS
-		if( inter.vertexColor == SVC_IGNORE )
-		{
-			GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
-		}
-		else
-		{
-			// RB: this is a bit hacky: use additive blending to blend the normals
-			GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
-		}
-#endif
-
+		SetGBufferInteractionState( inter, gbufNormalFix, hasComplementBlend, gbufInteractionNum );
 		DrawSingleInteraction( &inter, false, useIBL, false );
 
 		renderLog.CloseBlock();
 	}
+
+	// ---- WP-R0: put the lit passes' rpPSXDistortions.w ( r_aoMicroShadows ) back before they read it ----
+	if( gbufNormalFix )
+	{
+		SetVertexParm( RENDERPARM_PSX_DISTORTIONS, savedPsx );
+	}
+	// ---- END WP-R0 ----
 
 	// disable blending
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );

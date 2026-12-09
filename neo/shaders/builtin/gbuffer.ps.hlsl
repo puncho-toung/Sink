@@ -67,16 +67,41 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	float3 localNormal;
 	localNormal = float3( bump.wy, 0.0f );
-	localNormal.z = sqrt( 1.0f - dot3( localNormal, localNormal ) );
 
-	float3 globalNormal;
+	// ---- WP-R0 ( Wave 1A ): guard sqrt against BC5 overshoot, unit-length the world normal so multi-stage
+	// blending does not drift, weight only complementary vertex blends ( rpPSXDistortions.w < -1.5 ) and store
+	// that weight in alpha; keep exact legacy arithmetic when r_gbufferNormalFix == 0 ( w >= 0.0 ) ----
+	if( pc.rpPSXDistortions.w < 0.0 )
+	{
+		localNormal.z = sqrt( max( 1.0f - dot3( localNormal, localNormal ), 0.0f ) );
 
-	// rotate normal into world space
-	globalNormal.x = dot3( localNormal, fragment.texcoord2 );
-	globalNormal.y = dot3( localNormal, fragment.texcoord3 );
-	globalNormal.z = dot3( localNormal, fragment.texcoord4 );
+		float3 globalNormal;
 
-	// RB: rpColor is white and only used to generate the _fa_ uniform array
-	result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;// * pc.rpColor;
-	result.color.a = 1.0;
+		// rotate normal into world space
+		globalNormal.x = dot3( localNormal, fragment.texcoord2 );
+		globalNormal.y = dot3( localNormal, fragment.texcoord3 );
+		globalNormal.z = dot3( localNormal, fragment.texcoord4 );
+		const float gn2 = dot( globalNormal, globalNormal );
+		globalNormal = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0f, 0.0f, 1.0f );
+
+		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126f, 0.7152f, 0.0722f ) ) ) : 1.0f;
+		result.color.rgb = ( globalNormal.xyz * 0.5f + 0.5f ) * w;
+		result.color.a = w;
+	}
+	else
+	{
+		localNormal.z = sqrt( 1.0f - dot3( localNormal, localNormal ) );
+
+		float3 globalNormal;
+
+		// rotate normal into world space
+		globalNormal.x = dot3( localNormal, fragment.texcoord2 );
+		globalNormal.y = dot3( localNormal, fragment.texcoord3 );
+		globalNormal.z = dot3( localNormal, fragment.texcoord4 );
+
+		// RB: rpColor is white and only used to generate the _fa_ uniform array
+		result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;// * pc.rpColor;
+		result.color.a = 1.0;
+	}
+	// ---- END WP-R0 ----
 }

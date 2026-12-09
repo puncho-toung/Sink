@@ -67,9 +67,7 @@ struct PS_IN
 	centroid float4 texcoord4	: TEXCOORD4_centroid;
 	centroid float4 texcoord5	: TEXCOORD5_centroid;
 	centroid float4 texcoord6	: TEXCOORD6_centroid;
-#if SSR_CENSUS
 	float4 texcoord7	: TEXCOORD7_centroid;
-#endif
 	float4 color		: COLOR0;
 };
 
@@ -108,30 +106,18 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	}
 
-	// ---- the colour: gbuffer.ps.hlsl's arithmetic, line for line ----
-	float4 bump = t_Normal.Sample( s_Image, bumpUV ) * 2.0f - 1.0f;
-
-	float3 localNormal;
-	localNormal = float3( bump.wy, 0.0f );
-	localNormal.z = sqrt( 1.0f - dot3( localNormal, localNormal ) );
-
-	float3 globalNormal;
-	globalNormal.x = dot3( localNormal, fragment.texcoord4.xyz );
-	globalNormal.y = dot3( localNormal, fragment.texcoord5.xyz );
-	globalNormal.z = dot3( localNormal, fragment.texcoord6.xyz );
-
-	result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;
-
-	// ---- the alpha: the forward program's roughness ( forward.ps.hlsl, the material block and the USE_PBR branches ) ----
+	// ---- WP-R0 ( Wave 1A ): keep exact legacy path when r_gbufferNormalFix == 0 ( w >= 0.0 );
+	// when < 0.0 perform a single t_Normal fetch via s_Material, guard sqrt, apply MS_LIVE bump contrast &
+	// aniso bent-normal parity, weight complementary vertex blends and output alpha * w ----
+	const bool gbufFix = ( pc.rpPSXDistortions.w < 0.0 );
 	float4 bumpMap = t_Normal.Sample( s_Material, bumpUV );
 	float4 specMapSRGB = t_Specular.Sample( s_Material, specUV );
 
-#if MS_LIVE || MS_DEF
 	float3 fwdLocalNormal;
 	fwdLocalNormal.xy = bumpMap.wy - 0.5;
-	fwdLocalNormal.z = sqrt( abs( dot( fwdLocalNormal.xy, fwdLocalNormal.xy ) - 0.25 ) );
+	const float fn2 = dot( fwdLocalNormal.xy, fwdLocalNormal.xy );
+	fwdLocalNormal.z = sqrt( gbufFix ? max( 0.25 - fn2, 0.0 ) : abs( fn2 - 0.25 ) );
 	fwdLocalNormal = normalize( fwdLocalNormal );
-#endif
 
 #if MS_LIVE
 	const uint shadingSwitches = uint( pc.rpShading.z );
@@ -188,10 +174,84 @@ void main( PS_IN fragment, out PS_OUT result )
 #if SSR_CENSUS
 	// a census draws every lit material: only a tagged one in a view that traces writes its roughness ( rpLocalLightOrigin.z ),
 	// every other keeps the plain program's 1, so a census frame's alpha is the frame's as without it
-	result.color.a = ( pc.rpLocalLightOrigin.z > 0.5 ) ? roughness : 1.0;
+	const float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 ) ? roughness : 1.0;
 #else
-	result.color.a = roughness;
+	const float alphaOut = roughness;
 #endif
+
+	float3 globalNormal;
+	float3 fixGlobalPosition = float3( 0.0, 0.0, 0.0 );
+	float3 fixGlobalView = float3( 0.0, 0.0, 1.0 );
+	[branch]
+	if( !gbufFix )
+	{
+		float4 bump = t_Normal.Sample( s_Image, bumpUV ) * 2.0f - 1.0f;
+
+		float3 localNormal;
+		localNormal = float3( bump.wy, 0.0f );
+		localNormal.z = sqrt( 1.0f - dot3( localNormal, localNormal ) );
+
+		globalNormal.x = dot3( localNormal, fragment.texcoord4.xyz );
+		globalNormal.y = dot3( localNormal, fragment.texcoord5.xyz );
+		globalNormal.z = dot3( localNormal, fragment.texcoord6.xyz );
+
+		result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;
+		result.color.a = alphaOut;
+	}
+	else
+	{
+		fixGlobalPosition = fragment.texcoord7.xyz;
+		const float3 viewVec = pc.rpGlobalEyePos.xyz - fixGlobalPosition;
+		const float vv2 = dot( viewVec, viewVec );
+		fixGlobalView = ( vv2 > 1e-12 ) ? ( viewVec * rsqrt( vv2 ) ) : float3( 0.0, 0.0, 1.0 );
+
+		float3 localNormal = fwdLocalNormal;
+#if MS_LIVE
+		{
+			float3 nPre;
+			nPre.x = dot3( localNormal, fragment.texcoord4.xyz );
+			nPre.y = dot3( localNormal, fragment.texcoord5.xyz );
+			nPre.z = dot3( localNormal, fragment.texcoord6.xyz );
+			const float nPre2 = dot( nPre, nPre );
+			nPre = ( nPre2 > 1e-12 ) ? ( nPre * rsqrt( nPre2 ) ) : float3( 0.0, 0.0, 1.0 );
+			const float grazing = 1.0 - saturate( dot3( nPre, fixGlobalView ) );
+#if SSR_CENSUS
+			const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
+			const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
+			const float cMax = 1.0 + ( ( gridSurf ? 1.2 : 1.4 ) - 1.0 ) * pc.rpShading.w;
+#else
+			const float cMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
+			const float cMax = 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w;
+#endif
+			localNormal.xy *= lerp( cMin, cMax, grazing );
+			localNormal = normalize( localNormal );
+		}
+#endif
+		globalNormal.x = dot3( localNormal, fragment.texcoord4.xyz );
+		globalNormal.y = dot3( localNormal, fragment.texcoord5.xyz );
+		globalNormal.z = dot3( localNormal, fragment.texcoord6.xyz );
+		const float gn2 = dot( globalNormal, globalNormal );
+		globalNormal = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0, 0.0, 1.0 );
+
+#if MS_LIVE
+		const float anisoAmt = ( ( shadingSwitches & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+		[branch]
+		if( anisoAmt != 0.0 )
+		{
+			float3 anisoT, anisoB;
+			AnisoFrameWS( globalNormal,
+				float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x ),
+				float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y ),
+				anisoT, anisoB );
+			globalNormal = AnisoBentNormal( globalNormal, anisoT, anisoB, fixGlobalView, roughness, anisoAmt );
+		}
+#endif
+
+		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
+		result.color.rgb = ( globalNormal * 0.5 + 0.5 ) * w;
+		result.color.a = alphaOut * w;
+	}
+	// ---- END WP-R0 ----
 
 #if SSR_CENSUS
 	// The probe weight W of forward.ps.hlsl's specular term, the factors besides radiance, specAO, specVisibility and
@@ -200,41 +260,44 @@ void main( PS_IN fragment, out PS_OUT result )
 	// rpLocalLightOrigin.x, which the census sets per draw as the forward picks USE_LIGHTGRID; the _ext set's scale as the
 	// forward's ). The material slot is rpLocalLightOrigin.y ( the census writes slots of four words: pixels, under the cutoff,
 	// over the bound, and a spare )
-	float3 cLocal;
-	cLocal.xy = bumpMap.wy - 0.5;
-	cLocal.z = sqrt( abs( dot( cLocal.xy, cLocal.xy ) - 0.25 ) );
-	cLocal = normalize( cLocal );
-	const float3 globalPosition = fragment.texcoord7.xyz;
-	const float3 globalView = normalize( pc.rpGlobalEyePos.xyz - globalPosition );
-#if MS_DEF
-	// the _def rows ( the owner's defaults of 2026-12-05 ): no bump contrast; the block's last normalize kept, as forward.ps.hlsl's
-	cLocal = normalize( cLocal );
-#else
+	float3 globalPosition = fixGlobalPosition;
+	float3 globalView = fixGlobalView;
+	float3 cNormal = globalNormal;
+	[branch]
+	if( !gbufFix )
 	{
-		float3 nPre;
-		nPre.x = dot3( cLocal, fragment.texcoord4 );
-		nPre.y = dot3( cLocal, fragment.texcoord5 );
-		nPre.z = dot3( cLocal, fragment.texcoord6 );
-		nPre = normalize( nPre );
-		const float grazing = 1.0 - saturate( dot3( nPre, globalView ) );
-		const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
-#if MS_LIVE
-		// the _ext set's bump contrast scale, as forward.ps.hlsl's
-		const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
-		const float cMax = 1.0 + ( ( gridSurf ? 1.2 : 1.4 ) - 1.0 ) * pc.rpShading.w;
-#else
-		const float cMin = gridSurf ? 0.8 : 1.0;
-		const float cMax = gridSurf ? 1.2 : 1.4;
-#endif
-		cLocal.xy *= lerp( cMin, cMax, grazing );
+		float3 cLocal = fwdLocalNormal;
+		globalPosition = fragment.texcoord7.xyz;
+		globalView = normalize( pc.rpGlobalEyePos.xyz - globalPosition );
+#if MS_DEF
+		// the _def rows ( the owner's defaults of 2026-12-05 ): no bump contrast; the block's last normalize kept, as forward.ps.hlsl's
 		cLocal = normalize( cLocal );
-	}
+#else
+		{
+			float3 nPre;
+			nPre.x = dot3( cLocal, fragment.texcoord4.xyz );
+			nPre.y = dot3( cLocal, fragment.texcoord5.xyz );
+			nPre.z = dot3( cLocal, fragment.texcoord6.xyz );
+			nPre = normalize( nPre );
+			const float grazing = 1.0 - saturate( dot3( nPre, globalView ) );
+			const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
+#if MS_LIVE
+			// the _ext set's bump contrast scale, as forward.ps.hlsl's
+			const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
+			const float cMax = 1.0 + ( ( gridSurf ? 1.2 : 1.4 ) - 1.0 ) * pc.rpShading.w;
+#else
+			const float cMin = gridSurf ? 0.8 : 1.0;
+			const float cMax = gridSurf ? 1.2 : 1.4;
 #endif
-	float3 cNormal;
-	cNormal.x = dot3( cLocal, fragment.texcoord4 );
-	cNormal.y = dot3( cLocal, fragment.texcoord5 );
-	cNormal.z = dot3( cLocal, fragment.texcoord6 );
-	cNormal = normalize( cNormal );
+			cLocal.xy *= lerp( cMin, cMax, grazing );
+			cLocal = normalize( cLocal );
+		}
+#endif
+		cNormal.x = dot3( cLocal, fragment.texcoord4.xyz );
+		cNormal.y = dot3( cLocal, fragment.texcoord5.xyz );
+		cNormal.z = dot3( cLocal, fragment.texcoord6.xyz );
+		cNormal = normalize( cNormal );
+	}
 
 	float3 reflectionVector = cNormal * dot3( globalView, cNormal );
 	reflectionVector = normalize( ( reflectionVector * 2.0f ) - globalView );
