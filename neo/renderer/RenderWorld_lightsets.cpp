@@ -551,12 +551,16 @@ static void R_LightSetsBasis( const idVec3& n, double b[LIGHTSETS_TERMS] )
 	b[8] = 3.0 * n.z * n.z - 1.0;
 }
 
-void R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfFloat_t* tile )
+void R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfFloat_t* tile, float l2Window )
 {
 	static bool ready = false;
 	static idVec3 dirs[LIGHTSETS_TILE_TEXELS];
 	static double inverse[LIGHTSETS_TERMS][LIGHTSETS_TERMS];
 	const int border = LIGHTGRID_IRRADIANCE_BORDER_SIZE;
+	// ---- WP-R2 ( Wave 1B ): the quadratic band ( r >= 4 ) of the fit is windowed by this factor, which damps the
+	// lobes that carry a set's light across a wall into a probe the set does not light. 1.0 leaves the fit alone ----
+	const double win = ( double )idMath::ClampFloat( 0.0f, 1.0f, l2Window );
+	// ---- END WP-R2 ----
 	if( !ready )
 	{
 		R_LightSetsTileDirs( dirs );
@@ -624,6 +628,12 @@ void R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfF
 			{
 				x += inverse[r][k] * rhs[ch][k];
 			}
+			// ---- WP-R2 ( Wave 1B ): window the quadratic band ( the linear one, r 1..3, is left whole ) ----
+			if( r >= 4 && win != 1.0 )
+			{
+				x *= win;
+			}
+			// ---- END WP-R2 ----
 			term.sh[ch * LIGHTSETS_TERMS + r] = ( float )x;
 			// the file keeps halfs ( F32toF16 saturates at 65504 and flushes what is under 2^-14 to 0, DrawVert.h )
 			stored = stored || F32toF16( term.sh[ch * LIGHTSETS_TERMS + r] ) != 0;

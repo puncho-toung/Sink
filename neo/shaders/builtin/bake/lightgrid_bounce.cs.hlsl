@@ -299,7 +299,17 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 					roughness = ApplySpecularAA( roughness, xSpecAdd );
 				}
 
-				const float3 irradiance = RB_GridIrradiance( G, P, globalNormal );
+				// ---- WP-R2 ( Wave 1B ): clamp bounce-bake irradiance lookup above geomN's horizon ( dot >= -0.05 ) ----
+				float3 bounceNormal = globalNormal;
+				const float gnd = dot( bounceNormal, geomN );
+				if( gnd < -0.05 )
+				{
+					const float3 clamped = bounceNormal - ( gnd + 0.05 ) * geomN;
+					const float cl2 = dot( clamped, clamped );
+					bounceNormal = ( cl2 > 1e-12 ) ? ( clamped * rsqrt( cl2 ) ) : geomN;
+				}
+				const float3 irradiance = RB_GridIrradiance( G, P, bounceNormal );
+				// ---- END WP-R2 ----
 				const float2 envBRDF = t_Tex2D[NonUniformResourceIndex( bc.extra.x )].SampleLevel( s_LinearClamp, float2( max( vDotN, 0.0 ), roughness ), 0 ).rg;
 				const float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
 				const float singleScatterEnergy = envBRDF.x + envBRDF.y;

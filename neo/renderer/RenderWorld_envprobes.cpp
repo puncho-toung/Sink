@@ -2025,6 +2025,9 @@ static const char* const bakeSettingsCVars[] =
 	"r_normalContrastScale", "r_horizonBendStrength", "r_horizonBendOffset", "r_lightFacingGate", "r_diffuseSpecularShare",
 	"r_specularAA", "r_specularAAStrength", "image_normalVariance", "r_normalVarianceAniso", "r_legacyMetalRamp",
 	"r_anisotropicSpecular", "r_aoMicroShadows", "r_shadingExtForce", "r_skipDiffuse", "r_skipBump",	// r_aoMicroShadows: WP-J9 at the GTAO merge ( a capture's interactions draw it; the only AO cvar a capture rests on: GTAO skips capture views and the ambient pass binds white there )
+	// ---- WP-J34 ( Wave 1B ): the shading cvars the bake is now ruled to keep at its default. r_emissiveScale and r_bakeEmissiveScale come with Phase 2: until then Find returns NULL, so the settings line prints ? for them and R_BakeShadingOffDefaults skips them ----
+	"r_emissiveScale", "r_bakeEmissiveScale", "r_shHemisphereOcclusion", "r_lightGridConeSteer",
+	// ---- END WP-J34 ----
 	// the light, the grid and the bake
 	"r_lightScale", "r_forceAmbient", "r_useLightGrid", "r_lightGridDirGain", "r_lightGridBounces", "r_lightGridAtlasEdgeRule",
 	"image_highQualityCompression", "r_bakeRayTracing",
@@ -2043,7 +2046,7 @@ static const char* const bakeSettingsCVars[] =
 	"com_waitPerFrame", "com_fixedTic", "com_engineHz", "timescale", "g_stopTime", "r_bakeSoundLevel", "r_shadowCache"
 	// ---- END TRACK J ----
 };
-static const int bakeShadingCVarCount = 20;	// the first entries: the shading set and the two skips it shares
+static const int bakeShadingCVarCount = 24;	// the first entries: the shading set and the two skips it shares
 // ---- TRACK J ( bake prep, Neon's review e ): more of what a capture or a ray bake reads ( drawing, culling, shadows, LOD,
 // occlusion, image loading, the subviews' finish ), on a second line: one print holds 4,096 bytes ----
 static const char* const bakeSettingsCVars2[] =
@@ -2059,7 +2062,9 @@ static const char* const bakeSettingsCVars2[] =
 	"r_useLightPortalCulling", "r_useLightPortalFlow", "r_cameraRelative", "r_useEntityCallbacks", "r_singleSurface",
 	"r_singleEnvprobe", "r_materialOverride", "r_probeNormalize", "r_ambientMultiBounce", "r_probeReflectionDim",
 	"r_bakeClearEmptyFaceDepth", "r_useNodeCommonChildren", "r_areaTangents", "r_exposure", "r_softParticles",
-	"r_useSSAO", "r_gtaoQuality", "r_forceSoundOpAmplitude"
+	"r_useSSAO", "r_gtaoQuality", "r_forceSoundOpAmplitude",
+	// ---- WP-J34 ( Wave 1B ): whether a map loads its lights as emitters ( maps/<map>_relight.map ) so which lights a bake sees at all ( d3xp/gamesys/SysCvar.cpp ) ----
+	"g_relight"
 };
 // ---- END TRACK J ----
 

@@ -3141,6 +3141,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	// ---- TRACK J ( WP-J7 ) ----
 	float dirGain = Max( 1.0f, r_lightGridDirGain.GetFloat() );
 	// ---- END TRACK J ----
+	// ---- WP-R2 ( Wave 1B ) ----
+	float lightSetWindow = 1.0f;		// lightSetWindow[num]: the L2 band window of the light sets' fitted tiles ( 1.0: the fit as is )
+	// ---- END WP-R2 ----
 
 	bool useThreads = true;
 	int numThreads = JOBLIST_PARALLELISM_MAX_CORES;
@@ -3226,6 +3229,16 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			}
 		}
 		// ---- END TRACK J ----
+		// ---- WP-R2 ( Wave 1B ) ----
+		else if( option.IcmpPrefix( "lightSetWindow" ) == 0 )
+		{
+			option = option.Right( option.Length() - 14 );		// the prefix ignores case; StripLeading did not
+			if( R_BakeSwitchNumber( option, "lightSetWindow" ) )
+			{
+				lightSetWindow = idMath::ClampFloat( 0.0f, 1.0f, ( float )atof( option ) );
+			}
+		}
+		// ---- END WP-R2 ----
 		else if( option.IcmpPrefix( "grid" ) == 0 )
 		{
 			if( ( i + 5 ) < args.Argc() )
@@ -3449,6 +3462,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " rayLight[num] : the light filter: only the world's light def num ( repeatable ), the lights alone ( no unlit stage, additive surface or fog colour adds ); blend and fog lights always\n" );
 		idLib::Printf( " capture : the faces by six engine renders a probe ( the default )\n" );
 		idLib::Printf( " noLightSets : with rays, every light in the base bake as before; by default the light sets ( lights that change: bounce_set, d3xp/Light.cpp ) are left out of it and baked apart, each alone at its reference strength, into area<N>_sets.bin ( WP-J29 )\n" );
+		// ---- WP-R2 ( Wave 1B ) ----
+		idLib::Printf( " lightSetWindow[num] : L2 band windowing factor 0 .. 1 for baked light sets ( default 1.0, recommended 0.8 )\n" );
+		// ---- END WP-R2 ----
 		idLib::Printf( " rayFace[32|64|128|256] : the ray faces' size ( default 64 )\n" );
 		idLib::Printf( " raySub[num] : sub-rays a texel side for the first bounce ( default: 256 rays a face side, so 4 at the default rayFace64, 1 at rayFace256: what gate 5 needs )\n" );
 		idLib::Printf( " rayInfo : the ray scene's counts, sizes and build time and a timed trial of 1,000 probes; bakes nothing\n" );
@@ -3536,6 +3552,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		bakeSwitches += va( " %i", rayLights[i] );
 	}
 	bakeSwitches += va( " lightSets %i", setBake.sets.Num() );		// TRACK J ( WP-J29 )
+	bakeSwitches += va( " lightSetWindow %.3f", lightSetWindow );	// WP-R2 ( Wave 1B )
 	extern void R_BakePrintSettings( const char* bakeName, const renderView_t& view, const char* switches );
 	R_BakePrintSettings( "bakeLightGrids", tr.primaryView->renderView, bakeSwitches.c_str() );
 	// ---- END TRACK J ----
@@ -4318,7 +4335,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				// TRACK J ( WP-J29 ): a light set's last bounce: the probe's tile ( before D5 ) as order-2 harmonics, 9 a channel
 				if( setPass != NULL && bounce == bounces - 1 )
 				{
-					R_LightSetsTakeTile( setPass, a, job->gridCoord[0] * gridStep[0] + job->gridCoord[1] * gridStep[1] + job->gridCoord[2] * gridStep[2], job->outBuffer );
+					R_LightSetsTakeTile( setPass, a, job->gridCoord[0] * gridStep[0] + job->gridCoord[1] * gridStep[1] + job->gridCoord[2] * gridStep[2], job->outBuffer, lightSetWindow );
 				}
 
 				for( int x = 0; x < LIGHTGRID_IRRADIANCE_SIZE; x++ )

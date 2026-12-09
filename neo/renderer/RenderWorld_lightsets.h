@@ -103,7 +103,7 @@ void		R_LightSetsCollect( idRenderWorldLocal* world, const renderView_t& view, l
 // the set's reach in the grids as the base pass left them; false: no probe in reach
 bool		R_LightSetsPassBegin( idRenderWorldLocal* world, const lightSetBake_t& bake, int set, lightSetPass_t& pass );
 // a probe's tile of the set's last bounce ( LIGHTGRID_IRRADIANCE_SIZE^2 RGB16F, D5 off ) as quadratic harmonics ( 9 a channel )
-void		R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfFloat_t* tile );
+void		R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfFloat_t* tile, float l2Window = 1.0f );
 void		R_LightSetsPassEnd( lightSetBake_t& bake, int set, lightSetPass_t& pass );
 // the bake's end ( Carbon's review of the fixes 8 ): the world given the sets in memory ( the .lightgrid's block and the run time );
 // each area's sets file written as "<name>.tmp" and checked ( false: one was not written in full; staged lists the final names );
