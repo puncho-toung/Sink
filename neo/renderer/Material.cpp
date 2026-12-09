@@ -151,6 +151,11 @@ void idMaterial::CommonInit()
 	// ---- MS ( A2 ) ----
 	anisotropy = 0.0f;
 	// ---- END MS ----
+	// ---- WP-RETRO ( Wave 1A ) ----
+	retroWeight = 1.0f;
+	retroFalloff = 1.0f;
+	retroDispersion = 0.0f;
+	// ---- END WP-RETRO ----
 	fastPathBumpImage = NULL;
 	fastPathDiffuseImage = NULL;
 	fastPathSpecularImage = NULL;
@@ -3015,6 +3020,52 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- END MS ----
+		// ---- WP-RETRO ( Wave 1A ): "retroreflective [weight] [falloff] [dispersion]" ( Portsmouth et al.,
+		// JCGT 2026 ): the minimal retroreflective microfacet lobe, drawn when r_retroreflective is on. The three
+		// parms are optional and 0 .. 1 ( the lexer splits a leading sign from its number, as for anisotropy ) ----
+		else if( !token.Icmp( "retroreflective" ) )
+		{
+			SetMaterialFlag( MF_RETROREFLECTIVE );
+			retroWeight = 1.0f;
+			retroFalloff = 1.0f;
+			retroDispersion = 0.0f;
+			float* parms[3] = { &retroWeight, &retroFalloff, &retroDispersion };
+			const char* names[3] = { "weight", "falloff", "dispersion" };
+			for( int k = 0; k < 3; k++ )
+			{
+				if( !src.ReadTokenOnLine( &token ) )
+				{
+					break;
+				}
+				float sign = 1.0f;
+				if( token.type == TT_PUNCTUATION && ( token == "-" || token == "+" ) )
+				{
+					sign = ( token == "-" ) ? -1.0f : 1.0f;
+					if( !src.ReadTokenOnLine( &token ) )
+					{
+						break;
+					}
+				}
+				if( token.type != TT_NUMBER )
+				{
+					src.UnreadToken( &token );
+					break;
+				}
+				const float val = sign * token.GetFloatValue();
+				float clamped = 0.0f;
+				if( val == val )
+				{
+					clamped = idMath::ClampFloat( 0.0f, 1.0f, val );
+				}
+				if( !( val >= 0.0f && val <= 1.0f ) )
+				{
+					common->Warning( "material '%s': retroreflective %s %g clamped to 0 .. 1", GetName(), names[k], val );
+				}
+				*parms[k] = clamped;
+			}
+			continue;
+		}
+		// ---- END WP-RETRO ----
 		// lightFallofImage <imageprogram>
 		// specifies the image to use for the third axis of projected
 		// light volumes
@@ -3738,6 +3789,15 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 	// ---- TRACK K end ----
+
+	// ---- WP-RETRO ( Wave 1A ): the retro lobe and the screen-space reflections both claim the specular: a retro
+	// material keeps its lobe and loses the word "ssr" ( Phase 3: MF_PPR / MF_DUAL_LAYER will be guarded here too ) ----
+	if( TestMaterialFlag( MF_RETROREFLECTIVE ) && TestMaterialFlag( MF_SSR ) )
+	{
+		common->Warning( "material '%s': the keyword 'retroreflective' replaces the specular the keyword 'ssr' reflects; 'ssr' ignored", GetName() );
+		ClearMaterialFlag( MF_SSR );
+	}
+	// ---- END WP-RETRO ----
 
 	// determine if this surface will accept overlays / decals
 

@@ -968,6 +968,24 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 energyCompensation  = 1.0 + specularColor * ( 1.0 / max( singleScatterEnergy, 1e-3 ) - 1.0 );
 	specularLight *= energyCompensation;
 
+	// ---- WP-RETRO ( Wave 1A ) ----
+#if MS_LIVE
+	[branch]
+	if( ( ( uint( pc.rpShading.z ) & 64u ) != 0u ) && ( pc.rpDiffuseModifier.w >= 1.0 ) )
+	{
+#if KENNY_PBR
+		const float retroKenny = PI;
+#else
+		const float retroKenny = 1.0;
+#endif
+		specularLight = RetroDirectSpecular(
+			specularLight, localNormal, lightVector, viewVector, vdotN, ldotN,
+			Vis, rr, rrrr, specularColor, pc.rpSpecularModifier.rgb, energyCompensation,
+			PI, retroKenny, lampOn, lampS, aniso, nvAniso, nvAlphaX, nvAlphaY, pc.rpDiffuseModifier.w );
+	}
+#endif
+	// ---- END WP-RETRO ----
+
 
 #if 0
 	result.color = float4( _float3( VFapprox ), 1.0 );

@@ -3854,6 +3854,9 @@ idRenderBackend::idRenderBackend()
 	shadingExtView = false;
 	shadingDefView = false;
 	// ---- END MS ----
+	// ---- WP-RETRO ( Wave 1A ) ----
+	shadingRetroView = false;
+	// ---- END WP-RETRO ----
 
 	memset( &glConfig, 0, sizeof( glConfig ) );
 

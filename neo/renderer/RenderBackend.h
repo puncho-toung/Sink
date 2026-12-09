@@ -709,6 +709,10 @@ private:
 	bool							shadingExtView;		// set once per view in DrawViewInternal ( the per-view shading block ): the _ext twins
 	bool							shadingDefView;		// 2026-11-30: exactly the ruled defaults: the _def rows ( never with shadingExtView )
 	// ---- END MS ----
+	// ---- WP-RETRO ( Wave 1A ): r_retroreflective latched once per view in DrawViewInternal ( rpShading.z bit 6 );
+	// a retro-tagged draw takes the _ext twin in DrawSingleInteraction, every other draw keeps its set ----
+	bool							shadingRetroView;
+	// ---- END WP-RETRO ----
 	MipMapGenPass*					hiZGenPass;
 	bool							hiZCleared;
 	bool							hiZForceAllMips;

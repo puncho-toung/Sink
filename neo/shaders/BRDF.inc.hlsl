@@ -552,6 +552,227 @@ float LampSpecD( float rr, float rrrr, float HdotN, float s, float piValue )
 }
 // ---- END TRACK J ----
 
+// ---- WP-RETRO ( Wave 1A ): the minimal retroreflective microfacet model ( Portsmouth et al., JCGT 2026 ).
+// Placed after LampSpec* / Aniso* so HLSL declarations precede RetroDirectSpecular & RetroComputeIBLRays.
+// The material's three parms ride to the shaders in rpDiffuseModifier.w, packed by RB_PackRetroParms
+// ( RenderBackend.cpp ) as w7 | f7 << 7 | d7 << 14: one exact float32, decoded here. RetroFresnelAtten is the
+// lobe's grazing form: the plain Schlick at falloff 0, F0 times ( 1 - Pow5( 1 - V.H ) )^2 at 1 ( the sheeting
+// keeps its colour instead of flaring white as the view grazes ) ----
+#if MS_LIVE
+void RetroDecodeParms( float packedFloat, out float weight, out float falloff, out float dispersion )
+{
+	const uint p = uint( packedFloat + 0.5 );
+	weight     = float( p & 127u ) * ( 1.0 / 127.0 );
+	falloff    = float( ( p >> 7 ) & 127u ) * ( 1.0 / 127.0 );
+	dispersion = float( ( p >> 14 ) & 127u ) * ( 1.0 / 127.0 );
+}
+
+float3 RetroFresnelAtten( float3 F0, float vpDotBr, float falloff )
+{
+	const float g = 1.0 - Pow5( 1.0 - saturate( vpDotBr ) );
+	return lerp( Fresnel_Schlick( F0, vpDotBr ), F0 * ( g * g ), falloff );
+}
+
+// Evaluate and blend the direct MRM retroreflective specular lobe into specularLight (Portsmouth et al., JCGT 2026).
+float3 RetroDirectSpecular(
+	float3 specularFwd,
+	float3 n,
+	float3 L,
+	float3 V,
+	float vdotN,
+	float ldotN,
+	float VisFwd,
+	float rr,
+	float rrrr,
+	float3 specularColor,
+	float3 specMod,
+	float3 energyCompensation,
+	float piValue,
+	float kennyScale,
+	bool lampOn,
+	float lampS,
+	float aniso,
+	bool nvAniso,
+	float nvAlphaX,
+	float nvAlphaY,
+	float packedRetro )
+{
+	float retroWeight;
+	float retroFalloff;
+	float retroDisp;
+	RetroDecodeParms( packedRetro, retroWeight, retroFalloff, retroDisp );
+
+	const float3 viewRetro = 2.0 * vdotN * n - V;
+	const float3 brRaw = L + viewRetro;
+	const float brLen2 = dot( brRaw, brRaw );
+	const float3 br = ( brLen2 > 1e-8 ) ? ( brRaw * rsqrt( brLen2 ) ) : n;
+	float brDotN = saturate( dot( br, n ) );
+	float vpDotBr = saturate( dot( viewRetro, br ) );
+	float3 brUsed = br;
+	[branch]
+	if( lampOn )
+	{
+		LampSpecHalfVector( L, viewRetro, n, vdotN, lampS, brUsed, brDotN, vpDotBr );
+	}
+
+	const bool retroAniso = ( aniso != 0.0 || nvAniso );
+	float3 anisoT = float3( 1.0, 0.0, 0.0 );
+	float3 anisoB = float3( 0.0, 1.0, 0.0 );
+	float ax = rr;
+	float ay = rr;
+	[branch]
+	if( retroAniso )
+	{
+		AnisoFrameTS( n, anisoT, anisoB );
+		AnisoRoughness( rr, aniso, ax, ay );
+		[branch]
+		if( nvAniso )
+		{
+			float unused;
+			AnisoRoughness( nvAlphaX, aniso, ax, unused );
+			AnisoRoughness( nvAlphaY, aniso, unused, ay );
+		}
+	}
+
+	const float TdotBr = retroAniso ? dot( anisoT, brUsed ) : 0.0;
+	const float BdotBr = retroAniso ? dot( anisoB, brUsed ) : 0.0;
+	const float VisRetro = retroAniso
+		? Visibility_SmithGGXAniso( vdotN, ldotN, dot( anisoT, viewRetro ), dot( anisoB, viewRetro ), dot( anisoT, L ), dot( anisoB, L ), ax, ay )
+		: VisFwd;
+
+	float3 DV;
+	[branch]
+	if( retroDisp > 0.0 )
+	{
+		const float3 disp = float3( 1.0 - 0.18 * retroDisp, 1.0, 1.0 + 0.22 * retroDisp );
+		[branch]
+		if( retroAniso )
+		{
+			DV = float3( 0.0, 0.0, 0.0 );
+			[unroll]
+			for( int c = 0; c < 3; c++ )
+			{
+				const float sc = ( c == 0 ) ? disp.x : ( ( c == 1 ) ? disp.y : disp.z );
+				const float axc = clamp( ax * sc, 0.002025, 1.0 );
+				const float ayc = clamp( ay * sc, 0.002025, 1.0 );
+				DV[c] = Distribution_GGX_Aniso( brDotN, TdotBr, BdotBr, axc, ayc );
+				[branch]
+				if( lampOn )
+				{
+					DV[c] *= ( axc * ayc ) / ( min( axc + 0.5 * lampS, 1.0 ) * min( ayc + 0.5 * lampS, 1.0 ) );
+				}
+			}
+		}
+		else
+		{
+			const float3 alpha3 = clamp( rr * disp, 0.002025, 1.0 );
+			const float3 a2 = alpha3 * alpha3;
+			const float3 denom = ( brDotN * brDotN ) * ( a2 - 1.0 ) + 1.0;
+			DV = a2 / ( piValue * denom * denom );
+			[branch]
+			if( lampOn )
+			{
+				const float3 lampAlpha = min( alpha3 + 0.5 * lampS, 1.0 );
+				DV *= a2 / ( lampAlpha * lampAlpha );
+			}
+		}
+		DV *= VisRetro;
+	}
+	else
+	{
+		float Dr;
+		[branch]
+		if( retroAniso )
+		{
+			[branch]
+			if( lampOn )
+			{
+				const float lampAx = min( ax + 0.5 * lampS, 1.0 );
+				const float lampAy = min( ay + 0.5 * lampS, 1.0 );
+				Dr = Distribution_GGX_Aniso( brDotN, TdotBr, BdotBr, ax, ay ) * ( ( ax * ay ) / ( lampAx * lampAy ) );
+			}
+			else
+			{
+				Dr = Distribution_GGX_Aniso( brDotN, TdotBr, BdotBr, ax, ay );
+			}
+		}
+		else
+		{
+			[branch]
+			if( lampOn )
+			{
+				Dr = LampSpecD( rr, rrrr, brDotN, lampS, piValue );
+			}
+			else
+			{
+				const float D_denom = ( brDotN * brDotN ) * ( rrrr - 1.0 ) + 1.0;
+				Dr = rrrr / ( piValue * D_denom * D_denom );
+			}
+		}
+		const float drVis = Dr * VisRetro;
+		DV = float3( drVis, drVis, drVis );
+	}
+
+	const float3 specRetro = DV * RetroFresnelAtten( specularColor, vpDotBr, retroFalloff ) * ldotN * specMod * kennyScale * energyCompensation;
+	return ( retroWeight >= 0.995 ) ? specRetro : lerp( specularFwd, specRetro, retroWeight );
+}
+
+// Compute forward and involutory probe rays for MS_LIVE ambient/forward IBL passes.
+void RetroComputeIBLRays(
+	float3 globalNormal,
+	float3 rawT,
+	float3 rawB,
+	float3 globalView,
+	float3 reflectionVector,
+	float roughness,
+	float vDotN,
+	float anisoAmb,
+	float packedRetro,
+	bool retroEnabledView,
+	out float3 outReflRay,
+	out bool outRetroOn,
+	out float outRetroWeight,
+	out float outRetroAtten,
+	out float3 outRetroRay )
+{
+	outReflRay = reflectionVector;
+	outRetroOn = retroEnabledView && ( packedRetro >= 1.0 );
+	outRetroWeight = 0.0;
+	outRetroAtten = 1.0;
+	outRetroRay = globalView;
+
+	float3 anisoT = float3( 1.0, 0.0, 0.0 );
+	float3 anisoB = float3( 0.0, 1.0, 0.0 );
+	[branch]
+	if( anisoAmb != 0.0 )
+	{
+		AnisoFrameWS( globalNormal, rawT, rawB, anisoT, anisoB );
+		outReflRay = AnisoBentReflection( globalNormal, anisoT, anisoB, globalView, roughness, anisoAmb );
+	}
+
+	[branch]
+	if( outRetroOn )
+	{
+		float retroFalloff;
+		float retroDisp;
+		RetroDecodeParms( packedRetro, outRetroWeight, retroFalloff, retroDisp );
+		[branch]
+		if( anisoAmb != 0.0 )
+		{
+			outRetroRay = AnisoBentReflection( globalNormal, anisoT, anisoB, reflectionVector, roughness, anisoAmb );
+		}
+		const float retroG = 1.0 - Pow5( 1.0 - saturate( vDotN ) );
+		outRetroAtten = lerp( 1.0, retroG * retroG, retroFalloff );
+		[branch]
+		if( outRetroWeight >= 0.995 )
+		{
+			outReflRay = outRetroRay;
+		}
+	}
+}
+#endif
+// ---- END WP-RETRO ----
+
 // Environment BRDF approximations
 // see s2013_pbs_black_ops_2_notes.pdf
 /*

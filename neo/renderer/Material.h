@@ -400,6 +400,10 @@ typedef enum
 	MF_AO_NORECEIVE				= BIT( 16 ), // surfaces of this material take no ambient occlusion from GTAO
 	MF_AO_NOCAST				= BIT( 17 ), // surfaces of this material cast no ambient occlusion in GTAO
 	// ---- GTAO end ----
+	// ---- WP-RETRO ( Wave 1A ): the keyword "retroreflective" ( Portsmouth et al., JCGT 2026 ): the material's
+	// specular takes the minimal retroreflective microfacet lobe when r_retroreflective is on ----
+	MF_RETROREFLECTIVE			= BIT( 26 ),
+	// ---- END WP-RETRO ----
 } materialFlags_t;
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!
@@ -942,6 +946,24 @@ public:
 		return anisotropy;
 	}
 	// ---- END MS ----
+	// ---- WP-RETRO ( Wave 1A ) ----
+	float				GetRetroWeight() const
+	{
+		return retroWeight;
+	}
+	float				GetRetroFalloff() const
+	{
+		return retroFalloff;
+	}
+	float				GetRetroDispersion() const
+	{
+		return retroDispersion;
+	}
+	bool				IsRetroreflective() const
+	{
+		return TestMaterialFlag( MF_RETROREFLECTIVE );
+	}
+	// ---- END WP-RETRO ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1212,6 +1234,11 @@ private:
 	// ---- MS ( A2 ) ----
 	float				anisotropy;			// -1 .. 1; > 0 stretches highlight along U ( T ), < 0 along V ( B )
 	// ---- END MS ----
+	// ---- WP-RETRO ( Wave 1A ): the "retroreflective" keyword's parms, packed into rpDiffuseModifier.w by the backend ----
+	float				retroWeight;			// 0 .. 1: the retro lobe's share ( 1 replaces the GGX specular )
+	float				retroFalloff;			// 0 .. 1: how far the grazing Fresnel fade of the retro lobe reaches
+	float				retroDispersion;		// 0 .. 1: the per-channel widening of the retro lobe's alpha
+	// ---- END WP-RETRO ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

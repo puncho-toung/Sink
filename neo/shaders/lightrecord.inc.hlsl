@@ -701,6 +701,23 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// ---- MS ( S-a F3 ) ----
 	specularLight *= ( 1.0 + s.specularColor * s.energyFactor );
 	// ---- END MS ----
+	// ---- WP-RETRO ( Wave 1A ) ----
+#if MS_LIVE && !defined( LL_BAKE_RAYTRACE )
+	[branch]
+	if( ( ( uint( pc.rpShading.z ) & 64u ) != 0u ) && ( pc.rpDiffuseModifier.w >= 1.0 ) )
+	{
+#if KENNY_PBR
+		const float retroKenny = PI;
+#else
+		const float retroKenny = 1.0;
+#endif
+		specularLight = RetroDirectSpecular(
+			specularLight, n, lightVector, s.viewTS, vdotN, ldotN,
+			Vis, s.rr, rrrr, s.specularColor, specularModifier, ( 1.0 + s.specularColor * s.energyFactor ),
+			shadowBody ? PI : 3.14159f, retroKenny, lampOn, lampS, aniso, nvStretched, s.nvAlphaX, s.nvAlphaY, pc.rpDiffuseModifier.w );
+	}
+#endif
+	// ---- END WP-RETRO ----
 	// A light with nospecular: the legacy pass skips the surface's specular stage for it, draws the interaction with
 	// the black image as its specular map and so, that image's usage not being a PBR one, with the program that is
 	// NOT PBR, whose diffuse colour is the base colour with no metal share taken out. Kept, so that the two passes

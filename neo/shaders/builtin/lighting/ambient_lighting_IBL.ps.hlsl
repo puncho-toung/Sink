@@ -466,18 +466,29 @@ void main( PS_IN fragment, out PS_OUT result )
 	// Gated on probe validity (rpWobbleSkyX.w == 1)
 	// ---- MS ( A2b ) ----
 #if MS_LIVE
-	float3 reflRay = reflectionVector;
+	float3 reflRay;
+	bool retroOn;
+	float retroWeight;
+	float retroAtten;
+	float3 retroRay;
 	const float anisoAmb = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
-	[branch]
-	if( anisoAmb != 0.0 )
-	{
-		float3 anisoT, anisoB;
-		AnisoFrameWS( globalNormal,
-			float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x ),
-			float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y ),
-			anisoT, anisoB );
-		reflRay = AnisoBentReflection( globalNormal, anisoT, anisoB, globalView, roughness, anisoAmb );
-	}
+	RetroComputeIBLRays(
+		globalNormal,
+		float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x ),
+		float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y ),
+		globalView,
+		reflectionVector,
+		roughness,
+		vDotN,
+		anisoAmb,
+		pc.rpDiffuseModifier.w,
+		( uint( pc.rpShading.z ) & 64u ) != 0u,
+		reflRay,
+		retroOn,
+		retroWeight,
+		retroAtten,
+		retroRay );
+	const bool retroFull = retroOn && ( retroWeight >= 0.995 );
 	#define MS_REFL_RAY reflRay
 #else
 	#define MS_REFL_RAY reflectionVector
@@ -489,26 +500,28 @@ void main( PS_IN fragment, out PS_OUT result )
     float3 dir1 = MS_REFL_RAY;
     float3 dir2 = MS_REFL_RAY;
     float3 dir3 = MS_REFL_RAY;
+	const float baseMip = mip;
 
 	// ---- TRACK K ( K5b, form G ): where the resolved reflection covers the pixel whole ( coverage 1 ) the probe's share is 0:
 	// its parallax march, the probes' visibility and the three cube taps are skipped. The same arithmetic where it runs ----
+	const bool probesActive = ( pc.rpWobbleSkyX.w > 0.0 );
+	const float probeFarDist = probesActive ? length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz ) : 0.0;
 #if USE_SSR
 	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
 	const bool ssrProbeShare = ssrTap.a < 1.0;
-    if ( pc.rpWobbleSkyX.w > 0.0 && ssrProbeShare )
+    if ( probesActive && ssrProbeShare )
 #else
-    if ( pc.rpWobbleSkyX.w > 0.0 )
+    if ( probesActive )
 #endif
 	// ---- TRACK K end ----
     {
-        float probeFarDist = length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz );
         float reflHitDist;
 		// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
         reflDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, MS_REFL_RAY,
 											 pc.rpTexGen0S.xyz, probeFarDist, roughness, reflOcclusion, reflHitDist );
 
 		// distant reflected geometry blurs with roughness (optional)
-        mip = min( MAX_REFLECTION_LOD, mip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
+        mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
 
 		// The march walked along reflectionVector from the fragment, so hitPos sits on that ray. re-project it into each probe. On a miss,
 		// reflHitDist == probeFarDist and this becomes correct finite-distance parallax.
@@ -542,6 +555,36 @@ void main( PS_IN fragment, out PS_OUT result )
     radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
     radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
 #endif
+
+	// ---- WP-RETRO ( Wave 1A ): a blended material: the involutory ray's own parallax-corrected probe tap ----
+#if MS_LIVE
+	float3 retroRadiance = float3( 0.0, 0.0, 0.0 );
+	float retroOcclusion = 1.0;
+	const bool retroBlend = retroOn && ( retroWeight < 0.995 );
+	[branch]
+	if( retroBlend )
+	{
+		float3 rDir1 = retroRay;
+		float3 rDir2 = retroRay;
+		float3 rDir3 = retroRay;
+		float retroMip = baseMip;
+		[branch]
+		if( probesActive )
+		{
+			float retroHitDist;
+			const float3 rDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, retroOcclusion, retroHitDist );
+			retroMip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( retroHitDist / probeFarDist ) * 2.0 );
+			const float3 retroHitPos = fragment.texcoord7.xyz + retroRay * retroHitDist;
+			rDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0S.xyz ) : rDir;
+			rDir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0T.xyz ) : rDir;
+			rDir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0Q.xyz ) : rDir;
+		}
+		retroRadiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, rDir1, retroMip ).rgb * blend.x;
+		retroRadiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, rDir2, retroMip ).rgb * blend.y;
+		retroRadiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, rDir3, retroMip ).rgb * blend.z;
+	}
+#endif
+	// ---- END WP-RETRO ----
 
 
 #if 0
@@ -579,6 +622,23 @@ void main( PS_IN fragment, out PS_OUT result )
     // ---- END TRACK J ----
 	//horiz = clamp( horiz, 0.0, 1.0 );
 
+	// ---- WP-RETRO ( Wave 1A ): involutory ray horizon fade and grazing attenuation ----
+#if MS_LIVE
+	half retroHoriz = 1.0;
+	[branch]
+	if( retroOn )
+	{
+		retroHoriz = saturate( 1.0 + horizonFade * min( dot3( retroRay, globalNormal ), dot3( retroRay, Ng ) ) );
+		retroHoriz *= retroHoriz;
+		[branch]
+		if( retroFull )
+		{
+			horiz = retroHoriz * retroAtten;
+		}
+	}
+#endif
+	// ---- END WP-RETRO ----
+
 	//float3 lightColor = sRGBToLinearRGB( pc.rpAmbientColor.rgb );
 	float3 lightColor = ( pc.rpAmbientColor.rgb );
 
@@ -588,11 +648,32 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- TRACK K ( WP-K5 ): a tagged surface in a view that traces: the bounded weight over the reflection and the probe's
 	// uncovered share ( ssr_tap.inc.hlsl ); untagged draws compile the line below, as today ----
 #if USE_SSR
-	result.color.rgb = diffuseLight * lightColor * fragment.color.rgb
-					   + SsrTapSpecularFrom( ssrTap, specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
+	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
 										 radiance * specVisibility * reflOcclusion * specAO );
+	#if MS_LIVE
+	[branch]
+	if( retroBlend )
+	{
+		const float3 specRetro = retroRadiance * specularScatter * specAO * specVisibility * retroOcclusion * pc.rpSpecularModifier.xyz * fragment.color.rgb;
+		ssrSpec = lerp( ssrSpec, specRetro * retroHoriz * retroAtten, retroWeight );
+	}
+	#endif
+	result.color.rgb = diffuseLight * lightColor * fragment.color.rgb + ssrSpec;
 #else
-    result.color.rgb = (diffuseLight * lightColor + specularLight * horiz) * fragment.color.rgb;
+	// ---- WP-RETRO ( Wave 1A ): blended retro composition ----
+	#if MS_LIVE
+	[branch]
+	if( retroBlend )
+	{
+		const float3 specRetro = retroRadiance * specularScatter * specAO * specVisibility * retroOcclusion * pc.rpSpecularModifier.xyz;
+		result.color.rgb = ( diffuseLight * lightColor + lerp( specularLight * horiz, specRetro * retroHoriz * retroAtten, retroWeight ) ) * fragment.color.rgb;
+	}
+	else
+	#endif
+	{
+		result.color.rgb = (diffuseLight * lightColor + specularLight * horiz) * fragment.color.rgb;
+	}
+	// ---- END WP-RETRO ----
 #endif
 	// ---- TRACK K end ----
 	//result.color.rgb = localNormal.xyz * 0.5 + 0.5;

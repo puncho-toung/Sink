@@ -69,6 +69,10 @@ idCVar r_stagePassOptimize( "r_stagePassOptimize", "1", CVAR_RENDERER | CVAR_BOO
 idCVar r_ssrFuseResolve( "r_ssrFuseResolve", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 5B (M6): fuse _ssrColor mips 0..3 into TAA resolve" );
 idCVar r_glowRectOptimize( "r_glowRectOptimize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 5B (M7): skip glow mask loads in msaa_resolve and tile dispatches in bloom_gate outside emitting stages' scissor union" );
 
+// WP-RETRO ( Wave 1A ): the minimal retroreflective microfacet BRDF ( Portsmouth et al., JCGT 2026 ) on materials
+// with the keyword "retroreflective" ( Material.cpp ). Off by default: 0 is today's picture, byte for byte
+idCVar r_retroreflective( "r_retroreflective", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "enable minimal retroreflective microfacet BRDF on retroreflective-tagged materials" );
+
 // WP-R0 ( Wave 1A ): the G-buffer fill's normal/alpha parity fixes ( gbuffer.ps.hlsl and ssr_gbuffer.ps.hlsl read
 // rpPSXDistortions.w as the mode: -1 plain, -2 complementary vertex blend ). Off by default: 0 is today's picture
 idCVar r_gbufferNormalFix( "r_gbufferNormalFix", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "fix G-buffer normal normalization, vertex-color darkening/blending, ssr_gbuffer duplicate fetch and MS_LIVE parity" );
@@ -1633,6 +1637,19 @@ static bool R_SsrOneInteraction( const idMaterial* material )
 }
 // ---- TRACK K end ----
 
+// ---- WP-RETRO ( Wave 1A ): the material's three retro parms packed into one float32 for rpDiffuseModifier.w:
+// w7 in bits 0..6, f7 in 7..13, d7 in 14..20 ( [1 .. 2,097,151], exact in IEEE-754 float32; the shaders decode it
+// with RetroDecodeParms, BRDF.inc.hlsl ). A draw without the lobe keeps 0 there: the shaders trigger on w >= 1 ----
+static float RB_PackRetroParms( const idMaterial* mat )
+{
+	const int w7 = idMath::ClampInt( 1, 127, idMath::Ftoi( mat->GetRetroWeight() * 127.0f + 0.5f ) );
+	const int f7 = idMath::ClampInt( 0, 127, idMath::Ftoi( mat->GetRetroFalloff() * 127.0f + 0.5f ) );
+	const int d7 = idMath::ClampInt( 0, 127, idMath::Ftoi( mat->GetRetroDispersion() * 127.0f + 0.5f ) );
+	const uint32 pack = ( uint32 )w7 | ( ( uint32 )f7 << 7 ) | ( ( uint32 )d7 << 14 );
+	return ( float )pack; // [1 .. 2,097,151], exact in IEEE-754 float32
+}
+// ---- END WP-RETRO ----
+
 // ---- WP-R0 ( Wave 1A ): keep G-buffer normal blending and skipped-draw counting uniform across the stage loop ----
 static bool RB_InteractionWillDraw( const drawInteraction_t* din )
 {
@@ -1689,6 +1706,13 @@ void idRenderBackend::SetGBufferInteractionState( const drawInteraction_t& din, 
 
 void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFastPath, bool useIBL, bool setInteractionShader )
 {
+	// ---- WP-RETRO ( Wave 1A ): this draw carries the retro lobe: the view's switch, the material's word and a
+	// non-zero weight ( the fast-path exclusions in RenderInteractions and AmbientPass keep tagged surfaces off
+	// the fast path under the same test, so a fast-path draw never takes it ) ----
+	const bool drawRetro = ( useIBL || setInteractionShader ) && shadingRetroView && din->surf != NULL && din->surf->material != NULL
+		&& din->surf->material->TestMaterialFlag( MF_RETROREFLECTIVE ) && din->surf->material->GetRetroWeight() > 0.0f;
+	// ---- END WP-RETRO ----
+
 	if( !useFastPath )
 	{
 		if( din->bumpImage == NULL )
@@ -1743,7 +1767,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			// diffuse matrix
 			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
 			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_T, din->diffuseMatrix[1].ToFloatPtr() );
-			SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, din->diffuseColor.ToFloatPtr() );
+			// ---- WP-RETRO ( Wave 1A ): rpDiffuseModifier.w carries the retro lobe's packed parms ( or 0: the
+			// shaders trigger on w >= 1, and din->diffuseColor enters with w == 1, so every draw must clear it ) ----
+			idVec4 diffMod = din->diffuseColor;
+			diffMod[3] = drawRetro ? RB_PackRetroParms( din->surf->material ) : 0.0f;
+			SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, diffMod.ToFloatPtr() );
+			// ---- END WP-RETRO ----
 		}
 
 		if( !optGbuffer || ssrRoughSurf )
@@ -2388,7 +2417,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 						 && din->surf->space != NULL && !din->surf->space->weaponDepthHack
 						 && din->surf->space->modelDepthHack == 0.0f;
 	// ---- TRACK K end ----
-	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin ) )					// TRACK K ( WP-K5 ): ssrTwin
+	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 		shadingSetDraws[1]++;		// TRACK K ( the owner's defaults ): shadingSetInfo
@@ -2468,7 +2497,12 @@ static void RB_SetupForFastPathInteractions( const idVec4& diffuseColor, const i
 
 	RB_SetVertexColorParms( SVC_IGNORE );
 
-	SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, diffuseColor.ToFloatPtr() );
+	// ---- WP-RETRO ( Wave 1A ): the fast path never carries the retro lobe ( the tagged surfaces are kept off it in
+	// RenderInteractions and AmbientPass ): clear the lane the shaders trigger on, as the MS block below does ----
+	idVec4 diffMod = diffuseColor;
+	diffMod[3] = 0.0f;
+	SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, diffMod.ToFloatPtr() );
+	// ---- END WP-RETRO ----
 	// ---- MS ( A2 ) ----
 	idVec4 specMod = specularColor;
 	specMod[3] = 0.0f;
@@ -2587,7 +2621,9 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 		// MS A2 ( review fix ): an anisotropic material goes with the complex surfaces, as the draw below never takes it by the
 		// fast path; ahead of them it would reset the modifiers the fast-path draws after it rely on ( Neon fix check 1 )
+		// WP-RETRO ( Wave 1A ): same for a retroreflective draw in a retro view: its draw carries the packed parms
 		if( surfaceShader->GetFastPathBumpImage() && surfaceShader->GetAnisotropy() == 0.0f
+			&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f ) )
 		{
 			allSurfaces.Append( walk );
 		}
@@ -3009,7 +3045,9 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			}
 
 			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
+			// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either )
 			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f
+				&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f ) )
 			{
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
@@ -3517,7 +3555,9 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		inter.specularColor[0] = inter.specularColor[1] = inter.specularColor[2] = inter.specularColor[3] = 0;
 
 		// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
+		// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either )
 		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceMaterial->GetAnisotropy() == 0.0f
+			&& !( shadingRetroView && surfaceMaterial->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceMaterial->GetRetroWeight() > 0.0f ) )
 		{
 			renderLog.OpenBlock( surfaceMaterial->GetName(), colorMdGrey );
 
@@ -9742,6 +9782,15 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			switchBits |= 4;
 		}
 		// ---- END MS ----
+		// ---- WP-RETRO ( Wave 1A ): bit 6: the retro lobe's switch. Outside ruledBits, so a view without one
+		// keeps its set ( the _def rows never read the bit: a retro draw takes the _ext twin in
+		// DrawSingleInteraction, as an anisotropic draw does ) ----
+		shadingRetroView = r_retroreflective.GetBool();
+		if( shadingRetroView )
+		{
+			switchBits |= 64;
+		}
+		// ---- END WP-RETRO ----
 
 		// The three sets ( 2026-11-30, the Fable consult B; J12 added 2026-12-01; the owner's defaults 2026-12-05 ). The defaults
 		// are: S2 and S3 on, Distant Bump Roughness ( J12 ) on and round ( its stretched mode J12b off ), the Lambert diffuse model,
