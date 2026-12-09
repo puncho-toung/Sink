@@ -8473,6 +8473,7 @@ static void SelfTestFogKeys( LightSelfTest& test )
 	written.Clear();
 	first.ToDict( &written );
 	const bool untickDeletes = SelfTestDeletes( written, "fog_albedo" );
+	plain.Delete( "fog_albedo" );
 	static const char* albedoTexts[] = { NULL, "", "0", "0.6", "1.5", "-2", "nan", "abc", "0.25abc" };
 	static const bool albedoOwn[] = { false, false, true, true, true, true, false, false, true };
 	bool parity = true;
@@ -8492,7 +8493,6 @@ static void SelfTestFogKeys( LightSelfTest& test )
 				  && ( !albedoOwn[i] || read.fogAlbedo == parsed.fogAlbedo );
 	}
 	test.Check( untickDeletes && parity, "WP-J23 FK-02c: unticking Own albedo deletes fog_albedo; the editor and the game read the same keys as the light's own, with the same value" );
-	plain.Delete( "fog_albedo" );
 
 	idDict texture;
 	texture.Set( "classname", "light" );
