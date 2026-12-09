@@ -373,6 +373,10 @@ void SsrPass::ReleaseImages()
 		}
 		backEnd.ssrBloodChainLast = NULL;
 		backEnd.ResetGraphicsStateCache();
+		if( backEnd.taaPass != NULL )
+		{
+			backEnd.taaPass->ClearSsrCache();
+		}
 	}
 	m_Trace = nullptr;
 	m_Resolved = nullptr;
@@ -881,6 +885,74 @@ void SsrPass::CompleteColor( nvrhi::ICommandList* commandList )
 	}
 	commandList->endMarker();
 	m_ColorLevels = SSR_COLOR_LEVELS;
+}
+
+bool SsrPass::ReduceFusedEnabled() const
+{
+	return r_ssrReduceFused.GetBool();
+}
+
+bool SsrPass::CanFuseColor( nvrhi::ITexture* frame, const idScreenRect& viewport ) const
+{
+	if( !m_Valid || m_Color == nullptr || frame == nullptr )
+	{
+		return false;
+	}
+	const nvrhi::TextureDesc& frameDesc = frame->getDesc();
+	if( ( int )frameDesc.width != m_RenderSize[0] || ( int )frameDesc.height != m_RenderSize[1] )
+	{
+		return false;
+	}
+	const int vw = viewport.x2 - viewport.x1 + 1;
+	const int vh = viewport.y2 - viewport.y1 + 1;
+	return viewport.x1 == m_ViewOrigin[0] && viewport.y1 == m_ViewOrigin[1]
+		   && vw == m_ViewSize[0] && vh == m_ViewSize[1];
+}
+
+bool SsrPass::FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex )
+{
+	m_ColorFrame = -1;
+	m_ColorLevels = 0;
+	if( !m_Valid || !m_Color )
+	{
+		return false;
+	}
+	SsrColorSizes( m_ViewSize[0], m_ViewSize[1], m_ColorSize );
+	nvrhi::BindingSetHandle set1 = ReduceMultiSet( 2, m_Color, 3, m_Color, 4 );
+	if( !set1 )
+	{
+		return false;
+	}
+
+	commandList->beginMarker( "SSR_ColorFinish" );
+	ssrReduceConstants_t constants;
+	memset( &constants, 0, sizeof( constants ) );
+	constants.srcSize[0] = m_ColorSize[3][0];
+	constants.srcSize[1] = m_ColorSize[3][1];
+	constants.srcSize[2] = m_ViewSize[0];
+	constants.srcSize[3] = m_ViewSize[1];
+	constants.dstSize[0] = m_ColorSize[4][0];
+	constants.dstSize[1] = m_ColorSize[4][1];
+	constants.origin[0] = 0;
+	constants.origin[1] = 0;
+	constants.ceiling = SSR_COLOR_CEILING;
+	constants.testScrub = 0.0f;
+
+	nvrhi::ComputeState state1;
+	state1.pipeline = m_ReducePipelines[7];
+	state1.bindings = { set1 };
+	commandList->setComputeState( state1 );
+	commandList->setPushConstants( &constants, sizeof( constants ) );
+	commandList->dispatch( ( m_ColorSize[4][0] + 7 ) / 8, ( m_ColorSize[4][1] + 7 ) / 8, 1 );
+	commandList->endMarker();
+
+	m_ColorLevels = SSR_COLOR_LEVELS;
+	m_ColorFrame = frameIndex;
+	m_ColorViewport[0] = m_ViewOrigin[0];
+	m_ColorViewport[1] = m_ViewOrigin[1];
+	m_ColorViewport[2] = m_ViewSize[0];
+	m_ColorViewport[3] = m_ViewSize[1];
+	return true;
 }
 
 /*

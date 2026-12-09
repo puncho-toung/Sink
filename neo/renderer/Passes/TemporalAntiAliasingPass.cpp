@@ -54,6 +54,17 @@ void TemporalAntiAliasingPass::Init(
 	const CreateParameters& params )
 {
 	m_CommonPasses = _commonPasses;
+	m_Device = device;
+	m_UnresolvedColor = params.unresolvedColor;
+	m_MotionVectors = params.motionVectors;
+	m_ResolvedColor = params.resolvedColor;
+	m_Feedback1 = params.feedback1;
+	m_Feedback2 = params.feedback2;
+	m_ResolveSsrBindingLayout = nullptr;
+	m_ResolveSsrPso = nullptr;
+	m_ResolveSharpenSsrPso = nullptr;
+	ClearSsrCache();
+	m_PingPong = 0;
 
 	const nvrhi::TextureDesc& unresolvedColorDesc = params.unresolvedColor->getDesc();
 	const nvrhi::TextureDesc& resolvedColorDesc = params.resolvedColor->getDesc();
@@ -172,14 +183,58 @@ void TemporalAntiAliasingPass::Init(
 			m_ResolveSharpenPso = device->createComputePipeline( pipelineDesc );
 		}
 		// ---- END TAA REPAIR ----
+
+		// ---- Wave 5B (M6): fused TAA + _ssrColor mips 0..3 pipelines ----
+		auto taaSsrInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE_SSR );
+		auto taaSharpenSsrInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE_SHARPEN_SSR );
+		if( taaSsrInfo.cs && taaSsrInfo.usesPushConstants == pcEnabled )
+		{
+			nvrhi::BindingLayoutDesc ssrLayoutDesc;
+			ssrLayoutDesc.visibility = nvrhi::ShaderType::Compute;
+			ssrLayoutDesc.bindings =
+			{
+				pcEnabled ? nvrhi::BindingLayoutItem::PushConstants( 0, pcSize ) : nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+				nvrhi::BindingLayoutItem::Sampler( 0 ),
+				nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+				nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
+				nvrhi::BindingLayoutItem::Texture_SRV( 2 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 2 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 3 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 4 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 5 )
+			};
+			m_ResolveSsrBindingLayout = device->createBindingLayout( ssrLayoutDesc );
+			if( m_ResolveSsrBindingLayout )
+			{
+				nvrhi::ComputePipelineDesc ssrPipelineDesc;
+				ssrPipelineDesc.bindingLayouts = { m_ResolveSsrBindingLayout };
+				ssrPipelineDesc.CS = taaSsrInfo.cs;
+				m_ResolveSsrPso = device->createComputePipeline( ssrPipelineDesc );
+				if( taaSharpenSsrInfo.cs && taaSharpenSsrInfo.usesPushConstants == pcEnabled )
+				{
+					ssrPipelineDesc.CS = taaSharpenSsrInfo.cs;
+					m_ResolveSharpenSsrPso = device->createComputePipeline( ssrPipelineDesc );
+				}
+			}
+		}
 	}
 }
 
-void TemporalAntiAliasingPass::TemporalResolve(
+void TemporalAntiAliasingPass::ClearSsrCache()
+{
+	m_ResolveSsrBindingSet[0] = nullptr;
+	m_ResolveSsrBindingSet[1] = nullptr;
+	m_ResolveSsrColor = nullptr;
+}
+
+bool TemporalAntiAliasingPass::TemporalResolve(
 	nvrhi::ICommandList* commandList,
 	const TemporalAntiAliasingParameters& params,
 	bool feedbackIsValid,
-	const viewDef_t* viewDef )
+	const viewDef_t* viewDef,
+	nvrhi::ITexture* ssrColor )
 {
 	nvrhi::Viewport viewportInput{ ( float )viewDef->viewport.x1,
 								   ( float )viewDef->viewport.x2,
@@ -223,6 +278,53 @@ void TemporalAntiAliasingPass::TemporalResolve(
 	state.pipeline = ( taaConstants.sharpen > 0.0f && m_ResolveSharpenPso ) ? m_ResolveSharpenPso : m_ResolvePso;
 	state.bindings = { m_ResolveBindingSet };
 
+	bool fusedSsr = false;
+	if( ssrColor != nullptr && m_ResolveSsrPso && m_ResolveSsrBindingLayout )
+	{
+		if( m_ResolveSsrColor != ssrColor )
+		{
+			m_ResolveSsrBindingSet[0] = nullptr;
+			m_ResolveSsrBindingSet[1] = nullptr;
+			m_ResolveSsrColor = ssrColor;
+		}
+		if( !m_ResolveSsrBindingSet[m_PingPong] )
+		{
+			const size_t pcSize = sizeof( TemporalAntiAliasingConstants );
+			nvrhi::ITexture* feedbackIn = m_PingPong ? m_Feedback2.Get() : m_Feedback1.Get();
+			nvrhi::ITexture* feedbackOut = m_PingPong ? m_Feedback1.Get() : m_Feedback2.Get();
+			nvrhi::BindingSetDesc ssrSetDesc;
+			if( pcEnabled )
+			{
+				ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::PushConstants( 0, pcSize ) );
+			}
+			else
+			{
+				ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::ConstantBuffer( 0, m_TemporalAntiAliasingCB ) );
+			}
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 0, m_BilinearSampler ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 0, m_UnresolvedColor ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 1, m_MotionVectors ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, feedbackIn ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 0, m_ResolvedColor ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 1, feedbackOut ) );
+			for( int mip = 0; mip < 4; mip++ )
+			{
+				ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 2 + mip, ssrColor, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( mip, 1, 0, 1 ) ) );
+			}
+			m_ResolveSsrBindingSet[m_PingPong] = m_Device->createBindingSet( ssrSetDesc, m_ResolveSsrBindingLayout );
+		}
+		if( m_ResolveSsrBindingSet[m_PingPong] )
+		{
+			nvrhi::IComputePipeline* pso = ( taaConstants.sharpen > 0.0f && m_ResolveSharpenPso ) ? m_ResolveSharpenSsrPso.Get() : m_ResolveSsrPso.Get();
+			if( pso != nullptr )
+			{
+				state.pipeline = pso;
+				state.bindings = { m_ResolveSsrBindingSet[m_PingPong] };
+				fusedSsr = true;
+			}
+		}
+	}
+
 	commandList->setComputeState( state );
 
 	if( pcEnabled )
@@ -234,6 +336,7 @@ void TemporalAntiAliasingPass::TemporalResolve(
 	idVec2i gridSize = ( viewportSize + 15 ) / 16;
 
 	commandList->dispatch( gridSize.x, gridSize.y, 1 );
+	return fusedSsr;
 }
 
 void TemporalAntiAliasingPass::AdvanceFrame()
@@ -241,6 +344,7 @@ void TemporalAntiAliasingPass::AdvanceFrame()
 	m_FrameIndex++;
 
 	std::swap( m_ResolveBindingSet, m_ResolveBindingSetPrevious );
+	m_PingPong ^= 1;
 
 	if( TemporalAntiAliasingJitter( r_taaJitter.GetInteger() ) == TemporalAntiAliasingJitter::R2 )
 	{

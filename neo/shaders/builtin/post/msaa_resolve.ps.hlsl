@@ -37,6 +37,7 @@ struct MsaaResolveConstants
 	float	pad0;
 	float	pad1;
 	float	pad2;
+	int4	glowRect;				// Wave 5B (M7): inclusive [x1, y1, x2, y2] of emitting stages in top-down pixels
 };
 VK_PUSH_CONSTANT ConstantBuffer<MsaaResolveConstants> g_Resolve : register( b0 );
 
@@ -155,15 +156,20 @@ void main( in float4 position : SV_Position, out PS_OUT result )
 	// the sample with the largest finite red, whole; whether any sample is in the mask
 	float4 glow = float4( 0.0, 0.0, 0.0, 0.0 );
 	float glowRed = -1.0;
-	[unroll]
-	for( int s = 0; s < SAMPLE_COUNT; s++ )
+	const bool inGlowRect = all( pixel >= g_Resolve.glowRect.xy ) && all( pixel <= g_Resolve.glowRect.zw );
+	[branch]
+	if( inGlowRect )
 	{
-		const float4 g = t_Glow.Load( pixel, s );
-		const bool finite = ( asuint( g.r ) & 0x7FFFFFFFu ) < 0x7F800000u;
-		if( finite && g.r > glowRed )
+		[unroll]
+		for( int s = 0; s < SAMPLE_COUNT; s++ )
 		{
-			glowRed = g.r;
-			glow = g;
+			const float4 g = t_Glow.Load( pixel, s );
+			const bool finite = ( asuint( g.r ) & 0x7FFFFFFFu ) < 0x7F800000u;
+			if( finite && g.r > glowRed )
+			{
+				glowRed = g.r;
+				glow = g;
+			}
 		}
 	}
 	const bool glowing = glowRed > 0.0;

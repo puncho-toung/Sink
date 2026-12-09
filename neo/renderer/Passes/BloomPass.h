@@ -267,10 +267,13 @@ private:
 	bool							m_FftTried;		// FftInit ran
 	bool							m_FftDead;		// a part could not be made: the chain serves
 	nvrhi::ShaderHandle				m_FftCS[ BLOOM_FFT_QUALITIES ][ BLOOM_FFT_PASSES ];
+	nvrhi::ShaderHandle				m_FftCSRadix4[ BLOOM_FFT_QUALITIES ][ BLOOM_FFT_PASSES ];
 	nvrhi::ShaderHandle				m_FftReentryPS;
 	nvrhi::BindingLayoutHandle		m_FftLayouts[ BLOOM_FFT_PASSES ];
 	nvrhi::BindingLayoutHandle		m_FftReentryLayout;
 	nvrhi::ComputePipelineHandle	m_FftPipelines[ BLOOM_FFT_QUALITIES ][ BLOOM_FFT_PASSES ];
+	nvrhi::ComputePipelineHandle	m_FftPipelinesRadix4[ BLOOM_FFT_QUALITIES ][ BLOOM_FFT_PASSES ];
+	bool							m_FftRadix4Last;
 	nvrhi::BufferHandle				m_FftConstantBuffer;
 	nvrhi::GraphicsPipelineHandle	m_FftReentryPipeline;	// made with the chain, against level 0's framebuffer, ONE, ONE
 	int								m_FftW;			// the field the textures were made for ( 0: none )

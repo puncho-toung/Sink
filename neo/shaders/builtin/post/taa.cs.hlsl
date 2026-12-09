@@ -76,6 +76,11 @@ register( b0 )
 	#define USE_SHARPEN 0
 #endif
 
+// Wave 5B (M6): fuse _ssrColor mips 0..3 reduction directly from TAA's resolved output
+#ifndef USE_SSR_COLOR
+	#define USE_SSR_COLOR 0
+#endif
+
 #if SAMPLE_COUNT == 1
 Texture2D<float4> t_UnfilteredRT :
 register( t0 );
@@ -95,6 +100,12 @@ VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_ColorOutput :
 register( u0 );
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_FeedbackOutput :
 register( u1 );
+#if USE_SSR_COLOR
+VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_SsrOut0 : register( u2 );
+VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_SsrOut1 : register( u3 );
+VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_SsrOut2 : register( u4 );
+VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_SsrOut3 : register( u5 );
+#endif
 
 #define GROUP_X 16
 #define GROUP_Y 16
@@ -104,6 +115,53 @@ register( u1 );
 
 groupshared float4 s_ColorsAndLengths[BUFFER_Y][BUFFER_X];
 groupshared float2 s_MotionVectors[BUFFER_Y][BUFFER_X];
+#if USE_SSR_COLOR
+
+static const float SSR_COLOR_CEILING = 256.0; // must match SSR_COLOR_CEILING in neo/renderer/Passes/SsrPass.h
+
+float SsrScrub( float v )
+{
+	return ( asuint( v ) <= 0x7F800000u ) ? min( v, SSR_COLOR_CEILING ) : 0.0;
+}
+
+float SsrRoundMantissa( float v, uint bits )
+{
+	const uint drop = 23u - bits;
+	const uint u = asuint( v );
+	return ( v > 0.0 ) ? asfloat( ( u + ( 1u << ( drop - 1u ) ) - 1u + ( ( u >> drop ) & 1u ) ) & ~( ( 1u << drop ) - 1u ) ) : 0.0;
+}
+
+float3 SsrRoundR11G11B10( float3 v )
+{
+	return float3( SsrRoundMantissa( v.r, 6u ), SsrRoundMantissa( v.g, 6u ), SsrRoundMantissa( v.b, 5u ) );
+}
+
+int SsrSpan( int texel, int level, int n )
+{
+	const int step = int( 1u << uint( level + 1 ) );
+	return clamp( n - texel * step, 0, step );
+}
+
+int2 SsrColorLevelDim( int vw, int vh, int level )
+{
+	const uint shift = uint( level + 1 );
+	const int step = int( 1u << shift );
+	return int2( max( 1, ( vw + step - 1 ) >> shift ), max( 1, ( vh + step - 1 ) >> shift ) );
+}
+
+#define SSR_WRITE_COLOR( tex, p, sz, val ) \
+	{ \
+		const int2 _p = (p); \
+		const int2 _sz = (sz); \
+		const float3 _v = (val); \
+		const bool _ex = ( _p.x + 1 == _sz.x ); \
+		const bool _ey = ( _p.y + 1 == _sz.y ); \
+		tex[_p] = _v; \
+		if( _ex ) { tex[int2( _p.x + 1, _p.y )] = _v; } \
+		if( _ey ) { tex[int2( _p.x, _p.y + 1 )] = _v; } \
+		if( _ex && _ey ) { tex[int2( _p.x + 1, _p.y + 1 )] = _v; } \
+	}
+#endif
 
 static const float pq_m1 = 0.1593017578125;
 static const float pq_m2 = 78.84375;
@@ -442,4 +500,187 @@ void main(
 
 	u_ColorOutput[outputPixelPosition] = float4( result, 1.0 );
 	u_FeedbackOutput[outputPixelPosition] = float4( resultPQ, 0.0 );
+
+#if USE_SSR_COLOR
+	const uint2 tid = uint2( i_threadIdx.xy );
+	const uint flatTid = tid.y * 16u + tid.x;
+	const int2 gid = int2( i_groupIdx.xy );
+	const int vw = int( g_TemporalAA.outputViewSize.x );
+	const int vh = int( g_TemporalAA.outputViewSize.y );
+	const int2 sz0 = SsrColorLevelDim( vw, vh, 0 );
+	const int2 sz1 = SsrColorLevelDim( vw, vh, 1 );
+	const int2 sz2 = SsrColorLevelDim( vw, vh, 2 );
+	const int2 sz3 = SsrColorLevelDim( vw, vh, 3 );
+	const bool interiorGroup = ( gid.x * 16 + 16 < vw ) && ( gid.y * 16 + 16 < vh );
+
+	float3 ssrPix = float3( 0.0, 0.0, 0.0 );
+	if( i_globalIdx.x < vw && i_globalIdx.y < vh )
+	{
+		const float3 q16 = f16tof32( f32tof16( result ) );
+		ssrPix = float3( SsrScrub( q16.r ), SsrScrub( q16.g ), SsrScrub( q16.b ) );
+	}
+	GroupMemoryBarrierWithGroupSync();
+	s_ColorsAndLengths[tid.y][tid.x].rgb = ssrPix;
+	GroupMemoryBarrierWithGroupSync();
+
+	if( flatTid < 64u )
+	{
+		const uint2 rtid = uint2( flatTid & 7u, flatTid >> 3u );
+		const int2 dst0 = gid * 8 + int2( rtid );
+		if( interiorGroup )
+		{
+			const uint sx = rtid.x * 2u;
+			const uint sy = rtid.y * 2u;
+			const float3 sum = ( s_ColorsAndLengths[sy][sx].rgb + s_ColorsAndLengths[sy][sx + 1u].rgb )
+							 + s_ColorsAndLengths[sy + 1u][sx].rgb + s_ColorsAndLengths[sy + 1u][sx + 1u].rgb;
+			const float3 val0 = SsrRoundR11G11B10( sum * 0.25 );
+			s_MotionVectors[rtid.y][rtid.x] = val0.rg;
+			s_MotionVectors[rtid.y + 8u][rtid.x].x = val0.b;
+			u_SsrOut0[dst0] = val0;
+		}
+		else if( dst0.x < sz0.x && dst0.y < sz0.y )
+		{
+			const int2 s = dst0 * 2;
+			float3 sum = float3( 0.0, 0.0, 0.0 );
+			float count = 0.0;
+			[unroll]
+			for( int j = 0; j < 2; j++ )
+			{
+				[unroll]
+				for( int i = 0; i < 2; i++ )
+				{
+					const int2 p = s + int2( i, j );
+					if( p.x < vw && p.y < vh )
+					{
+						sum += s_ColorsAndLengths[rtid.y * 2u + uint( j )][rtid.x * 2u + uint( i )].rgb;
+						count += 1.0;
+					}
+				}
+			}
+			const float3 val0 = SsrRoundR11G11B10( sum / max( count, 1.0 ) );
+			s_MotionVectors[rtid.y][rtid.x] = val0.rg;
+			s_MotionVectors[rtid.y + 8u][rtid.x].x = val0.b;
+			SSR_WRITE_COLOR( u_SsrOut0, dst0, sz0, val0 );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if( flatTid < 16u )
+	{
+		const uint2 rtid = uint2( flatTid & 3u, flatTid >> 2u );
+		const int2 dst1 = gid * 4 + int2( rtid );
+		if( interiorGroup )
+		{
+			const uint rx0 = rtid.x * 2u;
+			const uint ry0 = rtid.y * 2u;
+			const float3 s00 = float3( s_MotionVectors[ry0][rx0], s_MotionVectors[ry0 + 8u][rx0].x );
+			const float3 s10 = float3( s_MotionVectors[ry0][rx0 + 1u], s_MotionVectors[ry0 + 8u][rx0 + 1u].x );
+			const float3 s01 = float3( s_MotionVectors[ry0 + 1u][rx0], s_MotionVectors[ry0 + 9u][rx0].x );
+			const float3 s11 = float3( s_MotionVectors[ry0 + 1u][rx0 + 1u], s_MotionVectors[ry0 + 9u][rx0 + 1u].x );
+			const float3 val1 = SsrRoundR11G11B10( ( ( s00 + s10 ) + s01 + s11 ) * 0.25 );
+			s_ColorsAndLengths[rtid.y][rtid.x].rgb = val1;
+			u_SsrOut1[dst1] = val1;
+		}
+		else if( dst1.x < sz1.x && dst1.y < sz1.y )
+		{
+			float3 sum = float3( 0.0, 0.0, 0.0 );
+			float weight = 0.0;
+			[unroll]
+			for( int j = 0; j < 2; j++ )
+			{
+				[unroll]
+				for( int i = 0; i < 2; i++ )
+				{
+					const int2 p = dst1 * 2 + int2( i, j );
+					if( p.x < sz0.x && p.y < sz0.y )
+					{
+						const uint rx = rtid.x * 2u + uint( i );
+						const uint ry = rtid.y * 2u + uint( j );
+						const float3 src0 = float3( s_MotionVectors[ry][rx], s_MotionVectors[ry + 8u][rx].x );
+						const float w = float( SsrSpan( p.x, 0, vw ) * SsrSpan( p.y, 0, vh ) );
+						sum += src0 * w;
+						weight += w;
+					}
+				}
+			}
+			const float3 val1 = SsrRoundR11G11B10( sum / max( weight, 1.0 ) );
+			s_ColorsAndLengths[rtid.y][rtid.x].rgb = val1;
+			SSR_WRITE_COLOR( u_SsrOut1, dst1, sz1, val1 );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if( flatTid < 4u )
+	{
+		const uint2 rtid = uint2( flatTid & 1u, flatTid >> 1u );
+		const int2 dst2 = gid * 2 + int2( rtid );
+		if( interiorGroup )
+		{
+			const uint sx = rtid.x * 2u;
+			const uint sy = rtid.y * 2u;
+			const float3 sum = ( s_ColorsAndLengths[sy][sx].rgb + s_ColorsAndLengths[sy][sx + 1u].rgb )
+							 + s_ColorsAndLengths[sy + 1u][sx].rgb + s_ColorsAndLengths[sy + 1u][sx + 1u].rgb;
+			const float3 val2 = SsrRoundR11G11B10( sum * 0.25 );
+			s_ColorsAndLengths[rtid.y][rtid.x + 4u].rgb = val2;
+			u_SsrOut2[dst2] = val2;
+		}
+		else if( dst2.x < sz2.x && dst2.y < sz2.y )
+		{
+			float3 sum = float3( 0.0, 0.0, 0.0 );
+			float weight = 0.0;
+			[unroll]
+			for( int j = 0; j < 2; j++ )
+			{
+				[unroll]
+				for( int i = 0; i < 2; i++ )
+				{
+					const int2 p = dst2 * 2 + int2( i, j );
+					if( p.x < sz1.x && p.y < sz1.y )
+					{
+						const float w = float( SsrSpan( p.x, 1, vw ) * SsrSpan( p.y, 1, vh ) );
+						sum += s_ColorsAndLengths[rtid.y * 2u + uint( j )][rtid.x * 2u + uint( i )].rgb * w;
+						weight += w;
+					}
+				}
+			}
+			const float3 val2 = SsrRoundR11G11B10( sum / max( weight, 1.0 ) );
+			s_ColorsAndLengths[rtid.y][rtid.x + 4u].rgb = val2;
+			SSR_WRITE_COLOR( u_SsrOut2, dst2, sz2, val2 );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if( flatTid == 0u )
+	{
+		if( interiorGroup )
+		{
+			const float3 sum = ( s_ColorsAndLengths[0u][4u].rgb + s_ColorsAndLengths[0u][5u].rgb )
+							 + s_ColorsAndLengths[1u][4u].rgb + s_ColorsAndLengths[1u][5u].rgb;
+			const float3 val3 = SsrRoundR11G11B10( sum * 0.25 );
+			u_SsrOut3[gid] = val3;
+		}
+		else if( gid.x < sz3.x && gid.y < sz3.y )
+		{
+			float3 sum = float3( 0.0, 0.0, 0.0 );
+			float weight = 0.0;
+			[unroll]
+			for( int j = 0; j < 2; j++ )
+			{
+				[unroll]
+				for( int i = 0; i < 2; i++ )
+				{
+					const int2 p = gid * 2 + int2( i, j );
+					if( p.x < sz2.x && p.y < sz2.y )
+					{
+						const float w = float( SsrSpan( p.x, 2, vw ) * SsrSpan( p.y, 2, vh ) );
+						sum += s_ColorsAndLengths[uint( j )][4u + uint( i )].rgb * w;
+						weight += w;
+					}
+				}
+			}
+			const float3 val3 = SsrRoundR11G11B10( sum / max( weight, 1.0 ) );
+			SSR_WRITE_COLOR( u_SsrOut3, gid, sz3, val3 );
+		}
+	}
+#endif
 }

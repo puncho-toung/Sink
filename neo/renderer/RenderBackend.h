@@ -544,6 +544,7 @@ private:
 	nvrhi::BindingLayoutHandle		msaaResolveLayout;
 	nvrhi::GraphicsPipelineHandle	msaaResolvePipeline[3][2];
 	nvrhi::GraphicsPipelineHandle	msaaCopyPipeline[3][2];
+	int								ssrColorPrebuiltMips;			// Wave 5B (M6): mips already written into _ssrColor this view (0 or 4)
 	// a pipeline the device would not make is not asked for again until the caches are cleared ( a resize, a count change,
 	// reloadShaders ), and its plain resolve's line is printed once for each such failure ( the Fable review of phase B, 7 )
 	bool							msaaResolvePipelineFailed[3][2];
@@ -565,6 +566,7 @@ private:
 	void							MsaaClearCaches();
 	void							MsaaCopyColor( const viewDef_t* _viewDef, Framebuffer* target );
 	void							MsaaResolveColor( const viewDef_t* _viewDef );
+	bool							CanFuseSsrColor( nvrhi::ITexture* frame, const viewDef_t* _viewDef ) const;
 	void							BuildHierarchicalDepth();
 	bool							MotionVectorsWanted() const;
 	void							DrawMotionVectorMask();
@@ -721,6 +723,7 @@ private:
 	bool							glowGateView;
 	bool							glowMaskWritten;
 	bool							glowMaskCleared;		// Wave 4 (H7): pre-cleared once before MRB_DRAW_SHADER_PASSES
+	idScreenRect					glowMaskRect;			// Wave 5B (M7): union of emitting stages' scissors (top-down pixels)
 	int								prevFillGbufferSvc;		// Wave 4 (H5): last vertexColor sent during fillGbuffer
 	bool							GlowStagePasses( const idMaterial* shader, const shaderStage_t* pStage, const drawSurf_t* surf, uint64 stageGLState ) const;
 	bool							ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs, int numDrawSurfs, int stereoEye ) const;

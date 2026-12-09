@@ -66,27 +66,46 @@ VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Result : register( u2 );
 static const float BLOOM_FFT_PI = 3.14159265358979;
 
 #if PASS != 0
+#ifndef RADIX4
+#define RADIX4 0
+#endif
+
 #if FFT_Q == 0
 #define BLOOM_FFT_W 256u
 #define BLOOM_FFT_H 128u
 #define BLOOM_FFT_LOGW 8u
 #define BLOOM_FFT_LOGH 7u
+#if RADIX4
+#define BLOOM_FFT_RTHREADS 64u
+#define BLOOM_FFT_CTHREADS 64u
+#else
 #define BLOOM_FFT_RTHREADS 128u
 #define BLOOM_FFT_CTHREADS 64u
+#endif
 #elif FFT_Q == 1
 #define BLOOM_FFT_W 512u
 #define BLOOM_FFT_H 256u
 #define BLOOM_FFT_LOGW 9u
 #define BLOOM_FFT_LOGH 8u
+#if RADIX4
+#define BLOOM_FFT_RTHREADS 128u
+#define BLOOM_FFT_CTHREADS 64u
+#else
 #define BLOOM_FFT_RTHREADS 256u
 #define BLOOM_FFT_CTHREADS 128u
+#endif
 #else
 #define BLOOM_FFT_W 1024u
 #define BLOOM_FFT_H 512u
 #define BLOOM_FFT_LOGW 10u
 #define BLOOM_FFT_LOGH 9u
+#if RADIX4
+#define BLOOM_FFT_RTHREADS 256u
+#define BLOOM_FFT_CTHREADS 128u
+#else
 #define BLOOM_FFT_RTHREADS 256u
 #define BLOOM_FFT_CTHREADS 256u
+#endif
 #endif
 
 // the three channels' rows or columns, one complex value a cell. The columns' passes ( 3, 4, 6 ) hold a column of H cells,
@@ -125,6 +144,59 @@ uint BitReverse( uint i, uint logN )
 // forward direction. Every thread of the group calls it ( the barriers are the group's ); n / 2 butterflies a stage
 void FftDif( uint tid, uint n, uint logN, float sign )
 {
+#if RADIX4
+	for( uint stage = logN; stage >= 2u; stage -= 2u )
+	{
+		const uint stageLo = stage - 1u;
+		const uint q = 1u << ( stageLo - 1u );
+		for( uint b = tid; b < ( n >> 2u ); b += BLOOM_FFT_PASS_THREADS )
+		{
+			const uint j = b & ( q - 1u );
+			const uint i0 = ( ( b >> ( stageLo - 1u ) ) << ( stageLo + 1u ) ) | j;
+			const uint i1 = i0 + q;
+			const uint i2 = i0 + ( q << 1u );
+			const uint i3 = i2 + q;
+			const float2 w1 = Twiddle( j, q << 1u, sign );
+			const float2 w2 = CMul( w1, w1 );
+			const float2 w3 = CMul( w1, w2 );
+			[unroll]
+			for( uint c = 0; c < 3; c++ )
+			{
+				const float2 x0 = s_Fft[c][i0];
+				const float2 x1 = s_Fft[c][i1];
+				const float2 x2 = s_Fft[c][i2];
+				const float2 x3 = s_Fft[c][i3];
+				const float2 s02 = x0 + x2;
+				const float2 d02 = x0 - x2;
+				const float2 s13 = x1 + x3;
+				const float2 d13 = x1 - x3;
+				const float2 jd13 = float2( -sign * d13.y, sign * d13.x );
+				s_Fft[c][i0] = s02 + s13;
+				s_Fft[c][i1] = CMul( s02 - s13, w2 );
+				s_Fft[c][i2] = CMul( d02 + jd13, w1 );
+				s_Fft[c][i3] = CMul( d02 - jd13, w3 );
+			}
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+	if( ( logN & 1u ) != 0u )
+	{
+		for( uint b = tid; b < ( n >> 1u ); b += BLOOM_FFT_PASS_THREADS )
+		{
+			const uint i0 = b << 1u;
+			const uint i1 = i0 + 1u;
+			[unroll]
+			for( uint c = 0; c < 3; c++ )
+			{
+				const float2 a = s_Fft[c][i0];
+				const float2 d = s_Fft[c][i1];
+				s_Fft[c][i0] = a + d;
+				s_Fft[c][i1] = a - d;
+			}
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+#else
 	for( uint stage = logN; stage >= 1u; stage-- )
 	{
 		const uint halfSpan = 1u << ( stage - 1u );
@@ -145,11 +217,64 @@ void FftDif( uint tid, uint n, uint logN, float sign )
 		}
 		GroupMemoryBarrierWithGroupSync();
 	}
+#endif
 }
 
 // Transform in place by decimation in time: bit-reversed order in, natural order out. sign +1 is the way back
 void FftDit( uint tid, uint n, uint logN, float sign )
 {
+#if RADIX4
+	if( ( logN & 1u ) != 0u )
+	{
+		for( uint b = tid; b < ( n >> 1u ); b += BLOOM_FFT_PASS_THREADS )
+		{
+			const uint i0 = b << 1u;
+			const uint i1 = i0 + 1u;
+			[unroll]
+			for( uint c = 0; c < 3; c++ )
+			{
+				const float2 a = s_Fft[c][i0];
+				const float2 d = s_Fft[c][i1];
+				s_Fft[c][i0] = a + d;
+				s_Fft[c][i1] = a - d;
+			}
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+	for( uint stageLo = ( ( logN & 1u ) != 0u ) ? 2u : 1u; stageLo < logN; stageLo += 2u )
+	{
+		const uint q = 1u << ( stageLo - 1u );
+		for( uint b = tid; b < ( n >> 2u ); b += BLOOM_FFT_PASS_THREADS )
+		{
+			const uint j = b & ( q - 1u );
+			const uint i0 = ( ( b >> ( stageLo - 1u ) ) << ( stageLo + 1u ) ) | j;
+			const uint i1 = i0 + q;
+			const uint i2 = i0 + ( q << 1u );
+			const uint i3 = i2 + q;
+			const float2 w1 = Twiddle( j, q << 1u, sign );
+			const float2 w2 = CMul( w1, w1 );
+			const float2 w3 = CMul( w1, w2 );
+			[unroll]
+			for( uint c = 0; c < 3; c++ )
+			{
+				const float2 p0 = s_Fft[c][i0];
+				const float2 p1 = CMul( s_Fft[c][i1], w2 );
+				const float2 p2 = CMul( s_Fft[c][i2], w1 );
+				const float2 p3 = CMul( s_Fft[c][i3], w3 );
+				const float2 u0 = p0 + p1;
+				const float2 u1 = p0 - p1;
+				const float2 v2 = p2 + p3;
+				const float2 diff23 = p2 - p3;
+				const float2 v3 = float2( -sign * diff23.y, sign * diff23.x );
+				s_Fft[c][i0] = u0 + v2;
+				s_Fft[c][i1] = u1 + v3;
+				s_Fft[c][i2] = u0 - v2;
+				s_Fft[c][i3] = u1 - v3;
+			}
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+#else
 	for( uint stage = 1u; stage <= logN; stage++ )
 	{
 		const uint halfSpan = 1u << ( stage - 1u );
@@ -170,6 +295,7 @@ void FftDit( uint tid, uint n, uint logN, float sign )
 		}
 		GroupMemoryBarrierWithGroupSync();
 	}
+#endif
 }
 #endif
 
