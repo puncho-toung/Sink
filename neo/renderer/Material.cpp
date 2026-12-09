@@ -3997,6 +3997,30 @@ int idMaterial::LightStrengthVaries() const
 	return varies;
 }
 
+// TRACK J ( WP-J22 )
+bool idMaterial::StageHasCondition( int stageNum ) const
+{
+	if( stageNum < 0 || stageNum >= numStages )
+	{
+		return false;
+	}
+	const int reg = stages[stageNum].conditionRegister;
+	if( reg < EXP_REG_NUM_PREDEFINED )
+	{
+		return true;
+	}
+	for( int i = 0; i < numOps; i++ )
+	{
+		if( ops[i].c == reg )
+		{
+			return true;
+		}
+	}
+	// a constant: "if 0" ( folded ) is a condition that never passes; the stage without one has the constant 1
+	return reg < numRegisters && expressionRegisters != NULL && expressionRegisters[reg] != 1.0f;
+}
+// TRACK J end
+
 /*
 ===============
 idMaterial::EvaluateRegistersMode

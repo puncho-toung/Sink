@@ -670,6 +670,26 @@ public:
 		return patchEntities;
 	}
 	//puncho end
+	// TRACK J ( WP-J22 ): the last Parse's relight patch, <map>_relight.map, merged when g_relight is 1 from the layer that serves the
+	// map, before every layer's _extra_ents.map, merge-only: the entities it merged, and those whose name the map lacks ( skipped,
+	// warned, never appended ); merged is -1 when no relight patch was read
+	int						GetRelightMerged() const
+	{
+		return relightMerged;
+	}
+	int						GetRelightSkipped() const
+	{
+		return relightSkipped;
+	}
+	// whether mapLayer holds mapName's relight patch
+	static bool				RelightPatchExists( const char* mapName, int mapLayer );
+	// the next Parse's relight: -1 ( the default ) as g_relight says, 0 never, 1 whenever the serving layer holds a patch. The
+	// converter parses with 0; a level writer's diff base with the state its edited map was parsed in
+	void					SetRelightMode( int mode )
+	{
+		relightMode = mode;
+	}
+	// TRACK J end
 
 protected:
 	int						version;
@@ -688,11 +708,16 @@ protected:
 	idList<mapPatchEntity_t>	patchEntities;	// P1-m3: the last merge's records, GetPatchEntities
 	//puncho end
 	idList<unsigned int>	layerEntitiesCRC;	//puncho - content check (P1-A3b, K38): GetLayerEntitiesCRC per layer rank
+	int						relightMerged;		// TRACK J ( WP-J22 ): GetRelightMerged
+	int						relightSkipped;		// TRACK J ( WP-J22 ): GetRelightSkipped
+	int						relightMode;		// TRACK J ( WP-J22 ): SetRelightMode
+	ID_TIME_T				relightFileTime;	// TRACK J ( WP-J22 ): the merged relight patch's time, for NeedsReload
+	bool					RelightWanted() const;	// TRACK J ( WP-J22 ): relightMode, else g_relight
 
 private:
 	void					SetGeometryCRC();
 	bool					LoadLayerSource( idLexer& src, const char* fileName, idList<char>& text );	//puncho - MP-A5 (K41)
-	void					MergePatch( const idMapFile& patch, int layer );						//puncho - MP-A5 (K41, K41b)
+	void					MergePatch( const idMapFile& patch, int layer, bool mergeOnly = false );	//puncho - MP-A5 (K41, K41b); TRACK J ( WP-J22 ): mergeOnly
 	const char*				GetUniqueEntityName( const char* classname ) const; // RB
 };
 
@@ -706,6 +731,10 @@ ID_INLINE idMapFile::idMapFile()
 	valve220Format = false;
 	gltfFormat = false;
 	readLayer = -1;		//puncho - MP-A5 (K41)
+	relightMerged = -1;	// TRACK J ( WP-J22 )
+	relightSkipped = 0;
+	relightMode = -1;
+	relightFileTime = 0;
 }
 
 #endif /* !__MAPFILE_H__ */

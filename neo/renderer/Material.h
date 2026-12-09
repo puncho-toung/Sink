@@ -1013,6 +1013,10 @@ public:
 	static const int	LIGHT_STRENGTH_SOUND = 2;
 	int					LightStrengthVaries() const;
 	// ---- END TRACK J ----
+	// TRACK J ( WP-J22 ): whether a stage has an "if": its condition register is a bare parm or the time, or an op's result,
+	// not the constant a stage without one gets ( ClearStage ). The retail maps' converter reads it
+	bool				StageHasCondition( int stageNum ) const;
+	// TRACK J end
 
 	// if a material only uses constants (no entityParm or globalparm references), this
 	// will return a pointer to an internal table, and EvaluateRegisters will not need

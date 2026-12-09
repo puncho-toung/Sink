@@ -740,43 +740,29 @@ static void ApplyEmitterShapeDefaults( LightInfo& light, const LightInfo& before
 // slopes, the range out to the far plane
 static void TextureSpotToEmitter( LightInfo& light )
 {
-	const float targetLength = light.lightTarget.Length();
-	if( targetLength < 1e-3f )
+	// TRACK J ( WP-J22 ): the reading itself is EM_FromTextureLight's ( Emitter.cpp ), shared with the retail maps' converter
+	emitterFrustumSpot_t spot;
+	if( !EM_FromTextureLight( light.lightTarget, light.lightRight, light.lightUp, light.lightStart, light.lightEnd, light.explicitStartEnd, spot ) )
 	{
 		// no beam to read: the rotation stays and the seed's cone does
 		SetEmitterRange( light, 256.0f );
 	}
 	else
 	{
-		const idVec3 n = light.lightTarget / targetLength;
-		const idVec3 start = light.explicitStartEnd ? light.lightStart : vec3_zero;
-		const idVec3 end = light.explicitStartEnd ? light.lightEnd : light.lightTarget;
-		const float zNear = Max( start * n, 8.0f );
-		const float zFar = Max( end * n, 16.0f );
+		light.angles = ( spot.beamFrame * light.angles.ToMat3() ).ToAngles();
 
-		idVec3 left = n * ( light.lightRight * n ) - light.lightRight;
-		if( left.LengthSqr() < 1e-6f )
-		{
-			idVec3 unusedUp;
-			n.OrthogonalBasis( left, unusedUp );
-		}
-		left.Normalize();
-
-		const idMat3 beamFrame( n, left, n.Cross( left ) );
-		light.angles = ( beamFrame * light.angles.ToMat3() ).ToAngles();
-
-		SetEmitterCone( light.emitter, RAD2DEG( 2.0f * idMath::ATan( light.lightRight.Length() / targetLength ) ),
-						RAD2DEG( 2.0f * idMath::ATan( light.lightUp.Length() / targetLength ) ) );
-		SetEmitterRange( light, zNear + zFar );
+		SetEmitterCone( light.emitter, spot.coneH, spot.coneV );
+		SetEmitterRange( light, spot.range );
 
 		// an explicit light_start was a lit gap in front of the lamp: the emitter starts at the near
 		// plane. Without one the start is what the block had (0 for a new block), so a spot switched
 		// to Texture and back keeps it; the caller clamps it to the range
 		if( light.explicitStartEnd )
 		{
-			light.emitter.start = zNear;
+			light.emitter.start = spot.zNear;
 		}
 	}
+	// TRACK J end
 
 	// never read on an emitter, and deleted by ToDict
 	light.lightTarget.Zero();
@@ -3985,6 +3971,14 @@ int LightEditor::Flush( const char* onlyEntity )
 	{
 		common->Warning( "LightEditor: %s exists; keys it sets override the written lights at load", extraPath.c_str() );
 	}
+	// TRACK J ( WP-J22 ): so does a relight patch while g_relight is 1
+	idStrStatic< MAX_OSPATH > relightPath = gameEdit->MapGetFileName();
+	relightPath += "_relight.map";
+	if( fileSystem->ReadFile( relightPath, NULL ) >= 0 )
+	{
+		common->Warning( "LightEditor: %s exists; at g_relight 1 the keys it sets override the written lights at load", relightPath.c_str() );
+	}
+	// TRACK J end
 
 	idFile* src = fileSystem->OpenExplicitFileRead( fileSystem->RelativePathToOSPath( qpath, "fs_basepath" ) );
 	if( src == NULL )
