@@ -36,6 +36,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "VolumetricFogPass_cb.h"
 #include "renderer/VolumetricFog.h"		// the take rule and the reach
 #include "renderer/MediaLayers.h"		// TRACK M ( WP-B1 ): the CPU twin, for the probe of the fallback's boxes
+#include "sys/DeviceManager.h"			// WP-R3: deviceManager->GetComputeWaveOpsSupported() for the wave-cull inject
+extern DeviceManager* deviceManager;
 
 idCVar r_volumetricFog( "r_volumetricFog", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "froxel fog in the main view: 0 = off ( no fog pass: the engine's picture without it ), 1 = on" );
 static idCVar r_volumetricFogColumnPixels( "r_volumetricFogColumnPixels", "12", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the side of a froxel column in pixels; the grid follows the render size, and a grid of too many froxels gets wider columns", 4, 64 );
@@ -83,6 +85,9 @@ static idCVar r_volumetricFogLightRate( "r_volumetricFogLightRate", "2.3", CVAR_
 static idCVar r_volumetricFogZones( "r_volumetricFogZones", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "GPU timer queries round the fog's sky mask and each of its kernels, and timers round the frontend's fog work, for fogProbe, the HUD's FOGZONES row and the map rows log; 0 = nothing is timed" );
 // V6 ( row 176 ): the band at the fog light's reach ( R_VolumetricFogLightReachBand, tr_frontend_volumetricfog.cpp )
 static idCVar r_volumetricFogLightReachBand( "r_volumetricFogLightReachBand", "0.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "a band of hysteresis at the fog's reach, as a share of it: a fog light the froxel fog did not take is taken only once its volume lies nearer than the reach less the band, and one it took is kept until its volume passes the reach, so a light near the fog's far end does not swap between the fog pass and the fog volume; 0 = the reach alone", 0.0f, 0.5f );
+// WP-R3: the slice-occupancy mask and the wave-cull inject. Both default off: with both 0 the picture is byte-for-byte the baseline
+static idCVar r_volumetricFogSliceMask( "r_volumetricFogSliceMask", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the resolve and the integrate skip a slice of a column the slice-occupancy mask ( froxel_slice_mask ) marks empty; 0 = every slice is read ( the path before WP-R3 )" );
+static idCVar r_volumetricFogWaveCull( "r_volumetricFogWaveCull", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the inject culls a whole wave of froxel threads at once where the device supports compute wave ops ( Vulkan ); 0 = the per-thread path ( the path before WP-R3 )" );
 // ---- TRACK V ( V6 ): the idle view ( bite V6h ). Fog is placed in volumes with bounds, as lights are: a view that holds
 // none builds nothing for it ----
 static idCVar r_volumetricFogIdle( "r_volumetricFogIdle", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a view in which no fog light is taken and no other medium is set builds nothing for the froxel fog: no light records of its own, no list of changed shadow casters; 0 = every fog view builds them ( the path before V6h, for a paired timing )" );
@@ -439,6 +444,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	}
 	memset( m_ZoneOpen, 0, sizeof( m_ZoneOpen ) );
 	memset( m_InjectSetKey, 0, sizeof( m_InjectSetKey ) );
+	memset( m_SliceMaskSetKey, 0, sizeof( m_SliceMaskSetKey ) );
 	memset( m_HistoryGrid, 0, sizeof( m_HistoryGrid ) );
 	memset( m_PrevFogBits, 0, sizeof( m_PrevFogBits ) );
 	m_HistoryMVP = renderMatrix_identity;
@@ -495,12 +501,58 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	constantBufferDesc.maxVersions = c_MaxRenderPassConstantBufferVersions;
 	m_ConstantBuffer = device->createBuffer( constantBufferDesc );
 
+	// WP-R3 / H2: 1x1 dummy resources bound when the slice mask or future H2 tables are off, so compute layouts
+	// always hold valid bindings without descriptor allocation churn
+	nvrhi::TextureDesc dummyMaskDesc;
+	dummyMaskDesc.debugName = "Fog/DummySliceMask";
+	dummyMaskDesc.dimension = nvrhi::TextureDimension::Texture2D;
+	dummyMaskDesc.format = nvrhi::Format::RGBA32_UINT;
+	dummyMaskDesc.width = 1;
+	dummyMaskDesc.height = 1;
+	dummyMaskDesc.depth = 1;
+	dummyMaskDesc.mipLevels = 1;
+	dummyMaskDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	dummyMaskDesc.keepInitialState = true;
+	m_DummySliceMask = device->createTexture( dummyMaskDesc );
+
+	nvrhi::TextureDesc dummy2DDesc;
+	dummy2DDesc.debugName = "Fog/DummyTex2D";
+	dummy2DDesc.dimension = nvrhi::TextureDimension::Texture2D;
+	dummy2DDesc.format = nvrhi::Format::RGBA8_UNORM;
+	dummy2DDesc.width = 1;
+	dummy2DDesc.height = 1;
+	dummy2DDesc.mipLevels = 1;
+	dummy2DDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	dummy2DDesc.keepInitialState = true;
+	m_DummyTex2D = device->createTexture( dummy2DDesc );
+
+	nvrhi::BufferDesc dummyBufDesc;
+	dummyBufDesc.debugName = "Fog/DummyStructBuf";
+	dummyBufDesc.byteSize = sizeof( idVec4 );
+	dummyBufDesc.structStride = sizeof( idVec4 );
+	dummyBufDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	dummyBufDesc.keepInitialState = true;
+	m_DummyStructBuf = device->createBuffer( dummyBufDesc );
+
+	nvrhi::TextureDesc dummy3DDesc;
+	dummy3DDesc.debugName = "Fog/DummyTex3D";
+	dummy3DDesc.dimension = nvrhi::TextureDimension::Texture3D;
+	dummy3DDesc.format = nvrhi::Format::R16_FLOAT;
+	dummy3DDesc.width = 1;
+	dummy3DDesc.height = 1;
+	dummy3DDesc.depth = 1;
+	dummy3DDesc.mipLevels = 1;
+	dummy3DDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	dummy3DDesc.keepInitialState = true;
+	m_DummyTex3D = device->createTexture( dummy3DDesc );
+
 	// the kernels are found here, at the pass's first use ( F17 ): a run with the fog off never loads them
 	m_Layers.Init( device );		// TRACK M ( WP-M1b ): before the inject, whose span forms it makes
 	InitInject();
 	InitResolve();
 	InitColumns();
 	InitMedia();
+	InitSliceMask();
 	InitKernel( m_Integrate, "builtin/volumetrics/froxel_integrate", true );
 
 	const idList<shaderMacro_t> noMacros;
@@ -551,6 +603,9 @@ void VolumetricFogPass::ReleaseVolume()
 		backEnd.froxelNoGlowVolume = NULL;
 		backEnd.froxelGlowView = false;
 	}
+	m_SliceMask = nullptr;
+	m_SliceMaskSet = nullptr;
+	memset( m_SliceMaskSetKey, 0, sizeof( m_SliceMaskSetKey ) );
 }
 
 /*
@@ -660,6 +715,7 @@ void VolumetricFogPass::InitKernel( kernel_t& kernel, const char* shaderName, bo
 	{
 		layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) );
 	}
+	layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) );	// WP-R3: the slice mask ( dummy when off )
 	layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_UAV( 0 ) );
 	kernel.layout = m_Device->createBindingLayout( layoutDesc );
 
@@ -695,7 +751,8 @@ void VolumetricFogPass::InitResolve()
 		nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
 		nvrhi::BindingLayoutItem::Texture_SRV( 3 ),		// V4: last frame's marks
 		nvrhi::BindingLayoutItem::Texture_UAV( 1 ),		// V4: this frame's
-		nvrhi::BindingLayoutItem::Texture_SRV( 4 )		// V8 ( B4 ): the columns, for the skip mark outside the box
+		nvrhi::BindingLayoutItem::Texture_SRV( 4 ),		// V8 ( B4 ): the columns, for the skip mark outside the box
+		nvrhi::BindingLayoutItem::Texture_SRV( 5 )		// Wave 1A: the slice occupancy mask ( dummy when off )
 	};
 	m_Resolve.layout = m_Device->createBindingLayout( layoutDesc );
 
@@ -774,6 +831,38 @@ void VolumetricFogPass::InitMedia()
 
 /*
 ========================
+VolumetricFogPass::InitSliceMask
+
+WP-R3: the lazy 128-bit per-column slice-occupancy mask ( froxel_slice_mask.cs.hlsl ).
+========================
+*/
+void VolumetricFogPass::InitSliceMask()
+{
+	const idList<shaderMacro_t> noMacros;
+	m_SliceMaskKernel.shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_slice_mask", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+
+	nvrhi::BindingLayoutDesc layoutDesc;
+	layoutDesc.visibility = nvrhi::ShaderType::Compute;
+	layoutDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 1 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 0 )
+	};
+	m_SliceMaskKernel.layout = m_Device->createBindingLayout( layoutDesc );
+	if( m_SliceMaskKernel.shader && m_SliceMaskKernel.layout )
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { m_SliceMaskKernel.layout };
+		pipelineDesc.CS = m_SliceMaskKernel.shader;
+		m_SliceMaskKernel.pipeline = m_Device->createComputePipeline( pipelineDesc );
+	}
+}
+
+/*
+========================
 VolumetricFogPass::InitInject
 
 The inject kernel ( V2 ): its shader, its layout and its pipeline. Besides the constants at b1 and the injected
@@ -784,12 +873,16 @@ t3; and the three light images of the forward layouts at t4 to t6, through the b
 */
 void VolumetricFogPass::InitInject()
 {
-	// V8 ( B1 ): two permutations: FROXEL_CLEAR_AIR 0 is the code before V8, 1 returns early in clear air ( Render picks )
-	const idList<shaderMacro_t> plainMacros = { { "FROXEL_CLEAR_AIR", "0" } };
-	const idList<shaderMacro_t> clearAirMacros = { { "FROXEL_CLEAR_AIR", "1" } };
+	// V8 ( B1 ) + WP-R3: two clear-air permutations x two wave-ops permutations
+	const idList<shaderMacro_t> plainMacros = { { "FROXEL_CLEAR_AIR", "0" }, { "USE_WAVE_OPS", "0" } };
+	const idList<shaderMacro_t> clearAirMacros = { { "FROXEL_CLEAR_AIR", "1" }, { "USE_WAVE_OPS", "0" } };
+	const idList<shaderMacro_t> waveMacros = { { "FROXEL_CLEAR_AIR", "0" }, { "USE_WAVE_OPS", "1" } };
+	const idList<shaderMacro_t> clearAirWaveMacros = { { "FROXEL_CLEAR_AIR", "1" }, { "USE_WAVE_OPS", "1" } };
 	m_Inject.shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject", SHADER_STAGE_COMPUTE, "", plainMacros, true, LAYOUT_DRAW_VERT ) );
 	// FindShader knows a permutation by its name's suffix, not by its macros
 	m_InjectClearAirShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject", SHADER_STAGE_COMPUTE, "_clearAir", clearAirMacros, true, LAYOUT_DRAW_VERT ) );
+	nvrhi::ShaderHandle injectWaveShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject", SHADER_STAGE_COMPUTE, "_wave", waveMacros, true, LAYOUT_DRAW_VERT ) );
+	nvrhi::ShaderHandle injectClearAirWaveShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject", SHADER_STAGE_COMPUTE, "_clearAir_wave", clearAirWaveMacros, true, LAYOUT_DRAW_VERT ) );
 
 	nvrhi::BindingLayoutDesc layoutDesc;
 	layoutDesc.visibility = nvrhi::ShaderType::Compute;
@@ -815,7 +908,16 @@ void VolumetricFogPass::InitInject()
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 12 ),
 		nvrhi::BindingLayoutItem::Texture_SRV( 13 ),			// V4: the media volume
 		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 14 ),	// V4: the boxes where a medium moved
-		nvrhi::BindingLayoutItem::Texture_SRV( 15 )				// Wave 5A: _shadowCacheAtlas ( or _shadowMapAtlas fallback )
+		nvrhi::BindingLayoutItem::Texture_SRV( 15 ),			// Wave 5A: _shadowCacheAtlas ( or _shadowMapAtlas fallback )
+		nvrhi::BindingLayoutItem::Texture_SRV( 16 ),			// WP-R3: the slice occupancy mask ( dummy when off )
+		// WP-R3 ( H2 ): future light-froxel compute sockets reserved cleanly with 1x1 dummies
+		nvrhi::BindingLayoutItem::Texture_SRV( 25 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 26 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 27 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 28 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 29 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 30 ),
+		nvrhi::BindingLayoutItem::Sampler( 2 )
 	};
 	m_Inject.layout = m_Device->createBindingLayout( layoutDesc );
 
@@ -825,14 +927,28 @@ void VolumetricFogPass::InitInject()
 	m_Inject.pipeline = m_Device->createComputePipeline( pipelineDesc );
 	pipelineDesc.CS = m_InjectClearAirShader;
 	m_InjectClearAir = m_Device->createComputePipeline( pipelineDesc );
+	if( injectWaveShader )
+	{
+		pipelineDesc.CS = injectWaveShader;
+		m_InjectWave = m_Device->createComputePipeline( pipelineDesc );
+	}
+	if( injectClearAirWaveShader )
+	{
+		pipelineDesc.CS = injectClearAirWaveShader;
+		m_InjectClearAirWave = m_Device->createComputePipeline( pipelineDesc );
+	}
 	// ---- TRACK M ( WP-M1b ): the span forms ( froxel_inject_span.cs.hlsl ) on this layout and t17 ----
 	{
-		const idList<shaderMacro_t> spanMacros = { { "FROXEL_CLEAR_AIR", "0" } };
-		const idList<shaderMacro_t> spanClearAirMacros = { { "FROXEL_CLEAR_AIR", "1" } };
-		nvrhi::ShaderHandle span[2];
-		span[0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "", spanMacros, true, LAYOUT_DRAW_VERT ) );
-		span[1] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_clearAir", spanClearAirMacros, true, LAYOUT_DRAW_VERT ) );
-		nvrhi::IShader* const shaders[2] = { span[0].Get(), span[1].Get() };
+		nvrhi::ShaderHandle span[2][2];
+		span[0][0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "", plainMacros, true, LAYOUT_DRAW_VERT ) );
+		span[1][0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_clearAir", clearAirMacros, true, LAYOUT_DRAW_VERT ) );
+		span[0][1] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_wave", waveMacros, true, LAYOUT_DRAW_VERT ) );
+		span[1][1] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_clearAir_wave", clearAirWaveMacros, true, LAYOUT_DRAW_VERT ) );
+		nvrhi::IShader* const shaders[2][2] =
+		{
+			{ span[0][0].Get(), span[0][1].Get() },
+			{ span[1][0].Get(), span[1][1].Get() }
+		};
 		m_Layers.InitInject( layoutDesc, shaders, false );
 	}
 	// ---- TRACK M end ----
@@ -848,10 +964,14 @@ void VolumetricFogPass::InitInject()
 											| nvrhi::FormatSupport::ShaderSample;
 	if( ( m_Device->queryFormatSupport( nvrhi::Format::R32_FLOAT ) & glowFormat ) == glowFormat )
 	{
-		const idList<shaderMacro_t> glowMacros = { { "FROXEL_CLEAR_AIR", "0" }, { "USE_GLOW", "1" } };
-		const idList<shaderMacro_t> glowClearAirMacros = { { "FROXEL_CLEAR_AIR", "1" }, { "USE_GLOW", "1" } };
+		const idList<shaderMacro_t> glowMacros = { { "FROXEL_CLEAR_AIR", "0" }, { "USE_GLOW", "1" }, { "USE_WAVE_OPS", "0" } };
+		const idList<shaderMacro_t> glowClearAirMacros = { { "FROXEL_CLEAR_AIR", "1" }, { "USE_GLOW", "1" }, { "USE_WAVE_OPS", "0" } };
+		const idList<shaderMacro_t> glowWaveMacros = { { "FROXEL_CLEAR_AIR", "0" }, { "USE_GLOW", "1" }, { "USE_WAVE_OPS", "1" } };
+		const idList<shaderMacro_t> glowClearAirWaveMacros = { { "FROXEL_CLEAR_AIR", "1" }, { "USE_GLOW", "1" }, { "USE_WAVE_OPS", "1" } };
 		m_InjectGlowShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject", SHADER_STAGE_COMPUTE, "_glow", glowMacros, true, LAYOUT_DRAW_VERT ) );
 		m_InjectGlowClearAirShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject", SHADER_STAGE_COMPUTE, "_clearAir_glow", glowClearAirMacros, true, LAYOUT_DRAW_VERT ) );
+		nvrhi::ShaderHandle glowWaveShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject", SHADER_STAGE_COMPUTE, "_glow_wave", glowWaveMacros, true, LAYOUT_DRAW_VERT ) );
+		nvrhi::ShaderHandle glowClearAirWaveShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject", SHADER_STAGE_COMPUTE, "_clearAir_glow_wave", glowClearAirWaveMacros, true, LAYOUT_DRAW_VERT ) );
 		layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_UAV( 2 ) );
 		m_InjectGlowLayout = m_Device->createBindingLayout( layoutDesc );
 		if( m_InjectGlowLayout && m_InjectGlowShader && m_InjectGlowClearAirShader )
@@ -861,15 +981,29 @@ void VolumetricFogPass::InitInject()
 			m_InjectGlow = m_Device->createComputePipeline( pipelineDesc );
 			pipelineDesc.CS = m_InjectGlowClearAirShader;
 			m_InjectGlowClearAir = m_Device->createComputePipeline( pipelineDesc );
+			if( glowWaveShader )
+			{
+				pipelineDesc.CS = glowWaveShader;
+				m_InjectGlowWave = m_Device->createComputePipeline( pipelineDesc );
+			}
+			if( glowClearAirWaveShader )
+			{
+				pipelineDesc.CS = glowClearAirWaveShader;
+				m_InjectGlowClearAirWave = m_Device->createComputePipeline( pipelineDesc );
+			}
 		}
 		// ---- TRACK M ( WP-M1b ): the span forms' glow twins ----
 		{
-			const idList<shaderMacro_t> spanMacros = { { "FROXEL_CLEAR_AIR", "0" }, { "USE_GLOW", "1" } };
-			const idList<shaderMacro_t> spanClearAirMacros = { { "FROXEL_CLEAR_AIR", "1" }, { "USE_GLOW", "1" } };
-			nvrhi::ShaderHandle span[2];
-			span[0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_glow", spanMacros, true, LAYOUT_DRAW_VERT ) );
-			span[1] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_clearAir_glow", spanClearAirMacros, true, LAYOUT_DRAW_VERT ) );
-			nvrhi::IShader* const shaders[2] = { span[0].Get(), span[1].Get() };
+			nvrhi::ShaderHandle span[2][2];
+			span[0][0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_glow", glowMacros, true, LAYOUT_DRAW_VERT ) );
+			span[1][0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_clearAir_glow", glowClearAirMacros, true, LAYOUT_DRAW_VERT ) );
+			span[0][1] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_glow_wave", glowWaveMacros, true, LAYOUT_DRAW_VERT ) );
+			span[1][1] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_span", SHADER_STAGE_COMPUTE, "_clearAir_glow_wave", glowClearAirWaveMacros, true, LAYOUT_DRAW_VERT ) );
+			nvrhi::IShader* const shaders[2][2] =
+			{
+				{ span[0][0].Get(), span[0][1].Get() },
+				{ span[1][0].Get(), span[1][1].Get() }
+			};
 			m_Layers.InitInject( layoutDesc, shaders, true );
 		}
 		// ---- TRACK M end ----
@@ -883,7 +1017,8 @@ void VolumetricFogPass::InitInject()
 			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
 			nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
 			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
-			nvrhi::BindingLayoutItem::Texture_UAV( 1 )
+			nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 2 )		// WP-R3: the slice occupancy mask ( dummy when off )
 		};
 		m_IntegrateGlow.layout = m_Device->createBindingLayout( integrateDesc );
 		if( m_IntegrateGlow.layout && m_IntegrateGlow.shader )
@@ -917,17 +1052,145 @@ the set lives it holds its nine objects, so none of their addresses can be anoth
 them does not exist: the view then gets no fog.
 ========================
 */
+/*
+========================
+VolumetricFogPass::SliceMaskTexture
+========================
+*/
+nvrhi::ITexture* VolumetricFogPass::SliceMaskTexture() const
+{
+	return m_SliceMask ? m_SliceMask.Get() : m_DummySliceMask.Get();
+}
+
+/*
+========================
+VolumetricFogPass::RebuildSliceMaskSets
+
+WP-R3: (re)build resolve, integrate and integrateGlow binding sets naming the current m_Resolved pair and SliceMaskTexture().
+========================
+*/
+void VolumetricFogPass::RebuildSliceMaskSets()
+{
+	for( int i = 0; i < 2; i++ )
+	{
+		if( !m_Injected || !m_State || !m_Resolved[0] || !m_Resolved[1] || !m_Integrated || !m_Columns || !m_Mark[0] || !m_Mark[1] )
+		{
+			m_ResolveSets[i] = nullptr;
+			m_IntegrateSets[i] = nullptr;
+			m_IntegrateGlowSets[i] = nullptr;
+			continue;
+		}
+		nvrhi::BindingSetDesc resolveDesc;
+		resolveDesc.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, m_Injected ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, m_State ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, m_Resolved[ 1 - i ] ),
+			nvrhi::BindingSetItem::Sampler( 0, commonRenderPasses->m_LinearClampSampler ),
+			nvrhi::BindingSetItem::Texture_UAV( 0, m_Resolved[ i ] ),
+			nvrhi::BindingSetItem::Texture_SRV( 3, m_Mark[ 1 - i ] ),
+			nvrhi::BindingSetItem::Texture_UAV( 1, m_Mark[ i ] ),
+			nvrhi::BindingSetItem::Texture_SRV( 4, m_Columns ),		// V8 ( B4 )
+			nvrhi::BindingSetItem::Texture_SRV( 5, SliceMaskTexture() )	// WP-R3: the slice mask, or the dummy when off
+		};
+		m_ResolveSets[i] = m_Device->createBindingSet( resolveDesc, m_Resolve.layout );
+
+		nvrhi::BindingSetDesc integrateDesc;
+		integrateDesc.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, m_Resolved[ i ] ),
+			nvrhi::BindingSetItem::Texture_UAV( 0, m_Integrated ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, SliceMaskTexture() )	// WP-R3: the slice mask, or the dummy when off
+		};
+		m_IntegrateSets[i] = m_Device->createBindingSet( integrateDesc, m_Integrate.layout );
+
+		// WP-J21: the integrate's glow form reads the never-glowing volume beside the resolved one ( plus t2 mask )
+		if( m_NoGlow && m_IntegrateGlow.layout )
+		{
+			nvrhi::BindingSetDesc integrateGlowDesc;
+			integrateGlowDesc.bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
+				nvrhi::BindingSetItem::Texture_SRV( 0, m_Resolved[ i ] ),
+				nvrhi::BindingSetItem::Texture_UAV( 0, m_Integrated ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, m_NoGlow ),
+				nvrhi::BindingSetItem::Texture_UAV( 1, m_NoGlowIntegrated ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, SliceMaskTexture() )
+			};
+			m_IntegrateGlowSets[i] = m_Device->createBindingSet( integrateGlowDesc, m_IntegrateGlow.layout );
+		}
+		else
+		{
+			m_IntegrateGlowSets[i] = nullptr;
+		}
+	}
+}
+
+/*
+========================
+VolumetricFogPass::CheckSliceMask
+
+WP-R3: lazy allocation / release of the 128-bit per-column slice occupancy mask ( zero bytes when off or > 128 slices ).
+========================
+*/
+bool VolumetricFogPass::CheckSliceMask( int gridWidth, int gridHeight, bool wantMask )
+{
+	if( !wantMask )
+	{
+		if( m_SliceMask != nullptr )
+		{
+			m_SliceMask = nullptr;
+			m_SliceMaskSet = nullptr;
+			memset( m_SliceMaskSetKey, 0, sizeof( m_SliceMaskSetKey ) );
+			m_Inject.bindingSet = nullptr;
+			if( m_Integrated != nullptr )
+			{
+				RebuildSliceMaskSets();
+			}
+		}
+		return false;
+	}
+	if( !m_SliceMask || ( int )m_SliceMask->getDesc().width != gridWidth || ( int )m_SliceMask->getDesc().height != gridHeight )
+	{
+		nvrhi::TextureDesc maskDesc;
+		maskDesc.dimension = nvrhi::TextureDimension::Texture2D;
+		maskDesc.width = gridWidth;
+		maskDesc.height = gridHeight;
+		maskDesc.mipLevels = 1;
+		maskDesc.format = nvrhi::Format::RGBA32_UINT;
+		maskDesc.isUAV = true;
+		maskDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+		maskDesc.keepInitialState = true;
+		maskDesc.debugName = "Fog/SliceMask";
+		m_SliceMask = m_Device->createTexture( maskDesc );
+		m_SliceMaskSet = nullptr;
+		memset( m_SliceMaskSetKey, 0, sizeof( m_SliceMaskSetKey ) );
+		m_Inject.bindingSet = nullptr;
+		if( m_Integrated != nullptr )
+		{
+			RebuildSliceMaskSets();
+		}
+	}
+	return m_SliceMask != nullptr;
+}
+
 bool VolumetricFogPass::CheckInjectSet()
 {
+	if( !m_DummySliceMask || !m_DummyTex2D || !m_DummyStructBuf || !m_DummyTex3D )
+	{
+		return false;
+	}
 	nvrhi::ITexture* shadowAtlas = ( nvrhi::ITexture* )globalImages->shadowAtlasImage->GetTextureID();
 	nvrhi::ITexture* shadowCacheAtlas = R_ShadowCacheAtlasTexture();
-	nvrhi::IResource* key[10] =
+	nvrhi::IResource* key[11] =
 	{
 		backEnd.recordLightsBuffer.Get(), backEnd.shadowRowsBuffer.Get(), backEnd.zBinsBuffer.Get(), backEnd.tileBitsBuffer.Get(),
 		R_ForwardDefaultLightImage( 0 ), R_ForwardDefaultLightImage( 1 ), R_ForwardDefaultLightImage( 2 ), shadowAtlas,
-		backEnd.vanishedPrevBuffer.Get(), shadowCacheAtlas
+		backEnd.vanishedPrevBuffer.Get(), shadowCacheAtlas, SliceMaskTexture()		// WP-R3: the mask, so the set rebinds t16 when it is first made
 	};
-	for( int i = 0; i < 10; i++ )
+	for( int i = 0; i < 11; i++ )
 	{
 		if( key[i] == NULL )
 		{
@@ -962,7 +1225,15 @@ bool VolumetricFogPass::CheckInjectSet()
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 12, m_CasterBounds ),
 		nvrhi::BindingSetItem::Texture_SRV( 13, m_Media ),
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 14, m_MediaMoved ),
-		nvrhi::BindingSetItem::Texture_SRV( 15, shadowCacheAtlas )
+		nvrhi::BindingSetItem::Texture_SRV( 15, shadowCacheAtlas ),
+		nvrhi::BindingSetItem::Texture_SRV( 16, SliceMaskTexture() ),	// WP-R3: the slice mask, or the dummy when off
+		nvrhi::BindingSetItem::Texture_SRV( 25, m_DummyTex2D ),
+		nvrhi::BindingSetItem::Texture_SRV( 26, m_DummyTex2D ),
+		nvrhi::BindingSetItem::Texture_SRV( 27, m_DummyTex2D ),
+		nvrhi::BindingSetItem::Texture_SRV( 28, m_DummyTex2D ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 29, m_DummyStructBuf ),
+		nvrhi::BindingSetItem::Texture_SRV( 30, m_DummyTex3D ),
+		nvrhi::BindingSetItem::Sampler( 2, commonRenderPasses->m_LinearClampSampler )
 	};
 	m_Inject.bindingSet = m_Device->createBindingSet( injectDesc, m_Inject.layout );
 	memcpy( m_InjectSetKey, key, sizeof( key ) );
@@ -1107,48 +1378,8 @@ bool VolumetricFogPass::CheckVolumes( int gridWidth, int gridHeight, int gridSli
 	// ---- END WP-J21 ----
 
 	// V3: a set of each kernel for each turn of the two resolved volumes: in turn i the resolve writes m_Resolved[ i ]
-	// from the other one, and the integrate reads m_Resolved[ i ]
-	for( int i = 0; i < 2; i++ )
-	{
-		nvrhi::BindingSetDesc resolveDesc;
-		resolveDesc.bindings =
-		{
-			nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
-			nvrhi::BindingSetItem::Texture_SRV( 0, m_Injected ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, m_State ),
-			nvrhi::BindingSetItem::Texture_SRV( 2, m_Resolved[ 1 - i ] ),
-			nvrhi::BindingSetItem::Sampler( 0, commonRenderPasses->m_LinearClampSampler ),
-			nvrhi::BindingSetItem::Texture_UAV( 0, m_Resolved[ i ] ),
-			nvrhi::BindingSetItem::Texture_SRV( 3, m_Mark[ 1 - i ] ),
-			nvrhi::BindingSetItem::Texture_UAV( 1, m_Mark[ i ] ),
-			nvrhi::BindingSetItem::Texture_SRV( 4, m_Columns )		// V8 ( B4 )
-		};
-		m_ResolveSets[i] = m_Device->createBindingSet( resolveDesc, m_Resolve.layout );
-
-		nvrhi::BindingSetDesc integrateDesc;
-		integrateDesc.bindings =
-		{
-			nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
-			nvrhi::BindingSetItem::Texture_SRV( 0, m_Resolved[ i ] ),
-			nvrhi::BindingSetItem::Texture_UAV( 0, m_Integrated )
-		};
-		m_IntegrateSets[i] = m_Device->createBindingSet( integrateDesc, m_Integrate.layout );
-
-		// WP-J21: the integrate's glow form reads the never-glowing volume beside the resolved one
-		if( m_NoGlow )
-		{
-			nvrhi::BindingSetDesc integrateGlowDesc;
-			integrateGlowDesc.bindings =
-			{
-				nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
-				nvrhi::BindingSetItem::Texture_SRV( 0, m_Resolved[ i ] ),
-				nvrhi::BindingSetItem::Texture_UAV( 0, m_Integrated ),
-				nvrhi::BindingSetItem::Texture_SRV( 1, m_NoGlow ),
-				nvrhi::BindingSetItem::Texture_UAV( 1, m_NoGlowIntegrated )
-			};
-			m_IntegrateGlowSets[i] = m_Device->createBindingSet( integrateGlowDesc, m_IntegrateGlow.layout );
-		}
-	}
+	// from the other one, and the integrate reads m_Resolved[ i ] ( WP-R3: shared with CheckSliceMask )
+	RebuildSliceMaskSets();
 
 	// V4: the media pass's set: the media list, the columns and the media volume, all the pass's own
 	nvrhi::BindingSetDesc mediaSetDesc;
@@ -1632,6 +1863,17 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	{
 		constants.boxMax.w = 1.0f + ( float )( ( m_Layers.View()->blanket >= 0 ) ? m_Layers.View()->blanket : 127 );
 	}
+	// WP-R3: r3Parms.x turns on the slice-occupancy mask in resolve, integrate and inject ( lazy allocated only when on and <= 128 slices );
+	// r3Parms.y turns on the wave-cull inject. Both 0 ( the default ) leave the picture byte-for-byte unchanged
+	const bool wantSliceMask = clearAir && r_volumetricFogSliceMask.GetBool() && gridSlices <= 128 && r_volumetricFogDebug.GetInteger() == 0 && m_SliceMaskKernel.pipeline != nullptr;
+	const bool sliceMaskActive = CheckSliceMask( m_GridWidth, m_GridHeight, wantSliceMask );
+	if( !m_Inject.bindingSet && !CheckInjectSet() )
+	{
+		m_Layers.BillowMapRequestNotRun( "the fog's inject binding set could not be made" );
+		return;
+	}
+	const bool waveCullActive = r_volumetricFogWaveCull.GetBool() && deviceManager != NULL && deviceManager->GetComputeWaveOpsSupported();
+	constants.r3Parms.Set( sliceMaskActive ? 1.0f : 0.0f, waveCullActive ? 1.0f : 0.0f, 0.0f, 0.0f );
 	commandList->writeBuffer( m_ConstantBuffer, &constants, sizeof( constants ) );
 
 	const int groupsX = ( fillWidth + 7 ) / 8;
@@ -1688,6 +1930,33 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		// ---- TRACK M end ----
 		ZoneEnd( commandList, FOG_ZONE_MEDIA );
 	}
+	// WP-R3: build the 128-bit per-column slice occupancy mask once per column before inject/resolve/integrate read it
+	if( sliceMaskActive )
+	{
+		nvrhi::IResource* maskKey[4] = { m_Media.Get(), m_Columns.Get(), backEnd.recordLightsBuffer.Get(), m_SliceMask.Get() };
+		if( !m_SliceMaskSet || memcmp( maskKey, m_SliceMaskSetKey, sizeof( maskKey ) ) != 0 )
+		{
+			nvrhi::BindingSetDesc maskDesc;
+			maskDesc.bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
+				nvrhi::BindingSetItem::Texture_SRV( 0, m_Media ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, m_Columns ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, backEnd.recordLightsBuffer ),
+				nvrhi::BindingSetItem::Texture_UAV( 0, m_SliceMask )
+			};
+			m_SliceMaskSet = m_Device->createBindingSet( maskDesc, m_SliceMaskKernel.layout );
+			memcpy( m_SliceMaskSetKey, maskKey, sizeof( maskKey ) );
+		}
+		if( m_SliceMaskSet )
+		{
+			OPTICK_GPU_EVENT( "Fog_SliceMask" );
+			state.pipeline = m_SliceMaskKernel.pipeline;
+			state.bindings = { m_SliceMaskSet };
+			commandList->setComputeState( state );
+			commandList->dispatch( groupsX, groupsY, 1 );
+		}
+	}
 	// WP-J21: the glow forms, in a view under the bloom's gate with the fog's glow on and every part of them there
 	const bool glow = !m_GlowDead && m_InjectGlowSet && m_IntegrateGlowSets[ 1 - m_ResolvedIndex ] && BloomPass::FogGlowWantedForView( viewDef );
 	m_GlowRendered = glow;
@@ -1701,19 +1970,23 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		OPTICK_GPU_EVENT( "Fog_Inject" );
 		if( glow )
 		{
-			state.pipeline = clearAir ? m_InjectGlowClearAir : m_InjectGlow;		// WP-J21
+			nvrhi::IComputePipeline* basePipe = clearAir ? m_InjectGlowClearAir.Get() : m_InjectGlow.Get();
+			nvrhi::IComputePipeline* wavePipe = clearAir ? m_InjectGlowClearAirWave.Get() : m_InjectGlowWave.Get();
+			state.pipeline = ( waveCullActive && wavePipe != NULL ) ? wavePipe : basePipe;		// WP-J21 + WP-R3
 			state.bindings = { m_InjectGlowSet };
 		}
 		else
 		{
-			state.pipeline = clearAir ? m_InjectClearAir : m_Inject.pipeline;		// V8 ( B1 )
+			nvrhi::IComputePipeline* basePipe = clearAir ? m_InjectClearAir.Get() : m_Inject.pipeline.Get();
+			nvrhi::IComputePipeline* wavePipe = clearAir ? m_InjectClearAirWave.Get() : m_InjectWave.Get();
+			state.pipeline = ( waveCullActive && wavePipe != NULL ) ? wavePipe : basePipe;		// V8 ( B1 ) + WP-R3
 			state.bindings = { m_Inject.bindingSet };
 		}
 		// ---- TRACK M ( WP-M1b ): the span forms, from the first view with placed volumes to the next camera cut ----
 		if( m_Layers.SpanForms() )
 		{
 			nvrhi::IBindingSet* spanSet = m_Layers.InjectSet( glow );
-			nvrhi::IComputePipeline* spanPipeline = m_Layers.InjectPipeline( clearAir, glow );
+			nvrhi::IComputePipeline* spanPipeline = m_Layers.InjectPipeline( clearAir, glow, waveCullActive );
 			if( spanSet != NULL && spanPipeline != NULL )
 			{
 				state.pipeline = spanPipeline;

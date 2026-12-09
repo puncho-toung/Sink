@@ -200,10 +200,46 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 		nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 2 ),
+		// WP-R3 ( H2 ): reserve compute sockets u3 / t8 / t9 cleanly ( bound to 1x1 dummies; slice mask lives in froxel_slice_mask.cs.hlsl )
+		nvrhi::BindingLayoutItem::Texture_UAV( 3 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 8 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 9 ),
 		nvrhi::BindingLayoutItem::Texture_SRV( 6 ),		// WP-B1b: the field kernel's depth and sky mask ( the other kernels do not read them )
 		nvrhi::BindingLayoutItem::Texture_SRV( 7 )
 	};
 	layout = device->createBindingLayout( layoutDesc );
+
+	nvrhi::TextureDesc dummyMaskDesc;
+	dummyMaskDesc.dimension = nvrhi::TextureDimension::Texture2D;
+	dummyMaskDesc.width = 1;
+	dummyMaskDesc.height = 1;
+	dummyMaskDesc.mipLevels = 1;
+	dummyMaskDesc.format = nvrhi::Format::RGBA32_UINT;
+	dummyMaskDesc.isUAV = true;
+	dummyMaskDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+	dummyMaskDesc.keepInitialState = true;
+	dummyMaskDesc.debugName = "Fog/MediaDummySliceMask";
+	dummySliceMask = device->createTexture( dummyMaskDesc );
+
+	nvrhi::BufferDesc dummySwirlDesc;
+	dummySwirlDesc.byteSize = sizeof( idVec4 );
+	dummySwirlDesc.structStride = sizeof( idVec4 );
+	dummySwirlDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	dummySwirlDesc.keepInitialState = true;
+	dummySwirlDesc.debugName = "Fog/MediaDummySwirl";
+	dummySwirlEddies = device->createBuffer( dummySwirlDesc );
+
+	nvrhi::TextureDesc dummyStirDesc;
+	dummyStirDesc.dimension = nvrhi::TextureDimension::Texture2DArray;
+	dummyStirDesc.width = 1;
+	dummyStirDesc.height = 1;
+	dummyStirDesc.arraySize = 1;
+	dummyStirDesc.mipLevels = 1;
+	dummyStirDesc.format = nvrhi::Format::RG16_FLOAT;
+	dummyStirDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	dummyStirDesc.keepInitialState = true;
+	dummyStirDesc.debugName = "Fog/MediaDummyStir";
+	dummyStirTiles = device->createTexture( dummyStirDesc );
 	if( shader && layout )
 	{
 		nvrhi::ComputePipelineDesc pipelineDesc;
@@ -306,14 +342,20 @@ The inject's span forms on the inject's own layout plus t17, the span volume ( o
 the glow layout ). shaders: the forms without and with clear air.
 ========================
 */
-// the self-shadow form's suffix and macros: clear air ( c ) and the glow ( g ) ( lane L B2: InitInject's and InitBillows' )
-static const char* R_ShadowFormName( int c, int g, idList<shaderMacro_t>& macros )
+// the self-shadow form's suffix and macros: clear air ( c ), glow ( g ) and compute wave ops ( w )
+static const char* R_ShadowFormName( int c, int g, int w, idList<shaderMacro_t>& macros )
 {
-	macros = g ? idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" }, { "USE_GLOW", "1" } } ) : idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" } } );
+	macros = g
+		? idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" }, { "USE_GLOW", "1" }, { "USE_WAVE_OPS", w ? "1" : "0" } } )
+		: idList<shaderMacro_t>( { { "FROXEL_CLEAR_AIR", c ? "1" : "0" }, { "USE_WAVE_OPS", w ? "1" : "0" } } );
+	if( w )
+	{
+		return g ? ( c ? "_clearAir_glow_wave" : "_glow_wave" ) : ( c ? "_clearAir_wave" : "_wave" );
+	}
 	return g ? ( c ? "_clearAir_glow" : "_glow" ) : ( c ? "_clearAir" : "" );
 }
 
-void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout, nvrhi::IShader* const shaders[2], bool glow )
+void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout, nvrhi::IShader* const shaders[2][2], bool glow )
 {
 	nvrhi::BindingLayoutDesc desc = injectLayout;
 	desc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 17 ) );
@@ -322,13 +364,16 @@ void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout
 	injectLayouts[g] = device->createBindingLayout( desc );
 	for( int c = 0; c < 2; c++ )
 	{
-		injectPipelines[c][g] = nullptr;
-		if( injectLayouts[g] && shaders[c] )
+		for( int w = 0; w < 2; w++ )
 		{
-			nvrhi::ComputePipelineDesc pipelineDesc;
-			pipelineDesc.bindingLayouts = { injectLayouts[g] };
-			pipelineDesc.CS = shaders[c];
-			injectPipelines[c][g] = device->createComputePipeline( pipelineDesc );
+			injectPipelines[c][g][w] = nullptr;
+			if( injectLayouts[g] && shaders[c][w] )
+			{
+				nvrhi::ComputePipelineDesc pipelineDesc;
+				pipelineDesc.bindingLayouts = { injectLayouts[g] };
+				pipelineDesc.CS = shaders[c][w];
+				injectPipelines[c][g][w] = device->createComputePipeline( pipelineDesc );
+			}
 		}
 	}
 	// the look bite: the self-shadow forms ( froxel_inject_shadow.cs.hlsl ) on this layout and the volumes, layers, look keys, elements
@@ -341,24 +386,27 @@ void FroxelMediaLayers::InitInject( const nvrhi::BindingLayoutDesc& injectLayout
 	shadowLayouts[g] = device->createBindingLayout( desc );
 	for( int c = 0; c < 2; c++ )
 	{
-		idList<shaderMacro_t> macros;
-		const char* suffix = R_ShadowFormName( c, g, macros );
-		nvrhi::ShaderHandle shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_shadow", SHADER_STAGE_COMPUTE, suffix, macros, true, LAYOUT_DRAW_VERT ) );
-		shadowPipelines[c][g] = nullptr;
-		shadowBillowPipelines[c][g] = nullptr;		// lane L B2: made by InitBillows when the billows first run
-		if( shadowLayouts[g] && shader )
+		for( int w = 0; w < 2; w++ )
 		{
-			nvrhi::ComputePipelineDesc pipelineDesc;
-			pipelineDesc.bindingLayouts = { shadowLayouts[g] };
-			pipelineDesc.CS = shader;
-			shadowPipelines[c][g] = device->createComputePipeline( pipelineDesc );
+			idList<shaderMacro_t> macros;
+			const char* suffix = R_ShadowFormName( c, g, w, macros );
+			nvrhi::ShaderHandle shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_shadow", SHADER_STAGE_COMPUTE, suffix, macros, true, LAYOUT_DRAW_VERT ) );
+			shadowPipelines[c][g][w] = nullptr;
+			shadowBillowPipelines[c][g][w] = nullptr;		// lane L B2: made by InitBillows when the billows first run
+			if( shadowLayouts[g] && shader )
+			{
+				nvrhi::ComputePipelineDesc pipelineDesc;
+				pipelineDesc.bindingLayouts = { shadowLayouts[g] };
+				pipelineDesc.CS = shader;
+				shadowPipelines[c][g][w] = device->createComputePipeline( pipelineDesc );
+			}
 		}
 	}
 }
 
 bool FroxelMediaLayers::ShadowForms() const
 {
-	return r_volumetricMediaSelfShadow.GetBool() && running && view != NULL && shadowPipelines[0][0] != nullptr && billowMapNone != nullptr;
+	return r_volumetricMediaSelfShadow.GetBool() && running && view != NULL && shadowPipelines[0][0][0] != nullptr && billowMapNone != nullptr;
 }
 
 /*
@@ -421,20 +469,23 @@ bool FroxelMediaLayers::InitBillows()
 	{
 		for( int c = 0; c < 2; c++ )
 		{
-			shadowBillowPipelines[c][g] = nullptr;
-			if( !shadowLayouts[g] || !shadowPipelines[c][g] )
+			for( int w = 0; w < 2; w++ )
 			{
-				continue;
-			}
-			idList<shaderMacro_t> macros;
-			const char* suffix = R_ShadowFormName( c, g, macros );
-			nvrhi::ShaderHandle billowShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_shadow_billows", SHADER_STAGE_COMPUTE, suffix, macros, true, LAYOUT_DRAW_VERT ) );
-			if( billowShader )
-			{
-				nvrhi::ComputePipelineDesc pipelineDesc;
-				pipelineDesc.bindingLayouts = { shadowLayouts[g] };
-				pipelineDesc.CS = billowShader;
-				shadowBillowPipelines[c][g] = device->createComputePipeline( pipelineDesc );
+				shadowBillowPipelines[c][g][w] = nullptr;
+				if( !shadowLayouts[g] || !shadowPipelines[c][g][w] )
+				{
+					continue;
+				}
+				idList<shaderMacro_t> macros;
+				const char* suffix = R_ShadowFormName( c, g, w, macros );
+				nvrhi::ShaderHandle billowShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_inject_shadow_billows", SHADER_STAGE_COMPUTE, suffix, macros, true, LAYOUT_DRAW_VERT ) );
+				if( billowShader )
+				{
+					nvrhi::ComputePipelineDesc pipelineDesc;
+					pipelineDesc.bindingLayouts = { shadowLayouts[g] };
+					pipelineDesc.CS = billowShader;
+					shadowBillowPipelines[c][g][w] = device->createComputePipeline( pipelineDesc );
+				}
 			}
 		}
 	}
@@ -472,7 +523,10 @@ void FroxelMediaLayers::ReleaseBillowKernels()
 	{
 		for( int c = 0; c < 2; c++ )
 		{
-			shadowBillowPipelines[c][g] = nullptr;
+			for( int w = 0; w < 2; w++ )
+			{
+				shadowBillowPipelines[c][g][w] = nullptr;
+			}
 		}
 	}
 	shadowSets[0] = shadowSets[1] = nullptr;		// they name t24
@@ -506,9 +560,12 @@ bool FroxelMediaLayers::BillowForms() const
 	{
 		for( int c = 0; c < 2; c++ )
 		{
-			if( shadowPipelines[c][g] != nullptr && shadowBillowPipelines[c][g] == nullptr )
+			for( int w = 0; w < 2; w++ )
 			{
-				return false;
+				if( shadowPipelines[c][g][w] != nullptr && shadowBillowPipelines[c][g][w] == nullptr )
+				{
+					return false;
+				}
 			}
 		}
 	}
@@ -1038,7 +1095,7 @@ FroxelMediaLayers::Dispatch
 void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuffer* froxelConstants, nvrhi::ITexture* columns, nvrhi::ITexture* media,
 								  bool plainRan, int groupsX, int groupsY, int slices, int originX, int originY, int originZ, nvrhi::ITexture* depth, nvrhi::ITexture* skyMask )
 {
-	if( !running || !CheckSpan( media ) || groupsX <= 0 || groupsY <= 0 || slices <= 0 )
+	if( !running || !CheckSpan( media ) || !dummySliceMask || !dummySwirlEddies || !dummyStirTiles || groupsX <= 0 || groupsY <= 0 || slices <= 0 )
 	{
 		return;
 	}
@@ -1066,6 +1123,9 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 		nvrhi::BindingSetItem::Texture_UAV( 0, media ),
 		nvrhi::BindingSetItem::Texture_UAV( 1, span ),
 		nvrhi::BindingSetItem::Texture_UAV( 2, span2 ),
+		nvrhi::BindingSetItem::Texture_UAV( 3, dummySliceMask ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 8, dummySwirlEddies ),
+		nvrhi::BindingSetItem::Texture_SRV( 9, dummyStirTiles ),
 		nvrhi::BindingSetItem::Texture_SRV( 6, ( depth != NULL ) ? depth : columns ),		// WP-B1b: read only with the skip on ( a depth then )
 		nvrhi::BindingSetItem::Texture_SRV( 7, ( skyMask != NULL ) ? skyMask : columns )
 	};

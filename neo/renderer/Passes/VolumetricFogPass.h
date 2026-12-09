@@ -110,10 +110,14 @@ private:
 	void	InitResolve();		// V3: the resolve reads three volumes and a sampler
 	void	InitColumns();		// V3: the columns read the scene's depth and the sky mask
 	void	InitMedia();		// V4: the media pass reads the media list and the columns
+	void	InitSliceMask();	// WP-R3: the slice occupancy mask kernel ( froxel_slice_mask )
 	int		BuildMedia( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, int& numMovedBoxes );	// V4: the view's media list
 	void	ProbeMedia( const froxelConstants_t& constants );				// V4: the media of the probe's columns, on the CPU
 	bool	CheckVolumes( int gridWidth, int gridHeight, int gridSlices );
 	bool	CheckInjectSet();
+	bool	CheckSliceMask( int gridWidth, int gridHeight, bool wantMask );	// WP-R3: lazy 128-bit per-column slice occupancy mask ( froxel_slice_mask.cs.hlsl )
+	void	RebuildSliceMaskSets();				// WP-R3: rebuild resolve/integrate sets after mask allocation or release
+	nvrhi::ITexture* SliceMaskTexture() const;	// WP-R3: the mask when active, else the dummy
 	void	ReleaseVolume();
 	void	ProbeCopy( nvrhi::ICommandList* commandList );
 	void	ProbeStage( nvrhi::ICommandList* commandList, nvrhi::ITexture* color, const viewDef_t* viewDef );
@@ -146,15 +150,25 @@ private:
 	nvrhi::TextureHandle			m_Integrated;		// in-scatter in rgb, transmittance in a: camera to the slice's far face
 	nvrhi::TextureHandle			m_Media;			// V4: sigma_s in rgb, sigma_t in a, times the store scale: the media pass's sum, which the inject reads
 	nvrhi::TextureHandle			m_Mark[2];			// V4: 1 where the inject skipped the froxel, in step with m_Resolved ( the resolve writes mark i in turn i, reads the other )
+	nvrhi::TextureHandle			m_SliceMask;		// WP-R3: the 128-bit per-column slice occupancy mask ( froxel_slice_mask ); null until the cvar is first on
+	nvrhi::TextureHandle			m_DummySliceMask;	// WP-R3: a 1x1 RGBA32_UINT bound where the mask is off, so the resolve, integrate and inject layouts hold a valid SRV
+	nvrhi::TextureHandle			m_DummyTex2D;		// WP-R3 ( H2 ): 1x1 RGBA8_UNORM dummy for future froxel light-grid sockets t25..t28
+	nvrhi::BufferHandle				m_DummyStructBuf;	// WP-R3 ( H2 ): 1x float4 dummy for future light-froxel row socket t29
+	nvrhi::TextureHandle			m_DummyTex3D;		// WP-R3 ( H2 ): 1x1x1 R16F dummy for future light-froxel atlas socket t30
 
 	kernel_t						m_Inject;			// its layout is its own ( InitInject ) and its set is made by CheckInjectSet
-	// V8 ( B1 ): the inject's permutation FROXEL_CLEAR_AIR 1, which returns early in clear air: m_Inject's layout and set
+	// V8 ( B1 ) + WP-R3: FROXEL_CLEAR_AIR x USE_WAVE_OPS permutations on m_Inject's layout and set
 	nvrhi::ShaderHandle				m_InjectClearAirShader;
 	nvrhi::ComputePipelineHandle	m_InjectClearAir;
+	nvrhi::ComputePipelineHandle	m_InjectWave;
+	nvrhi::ComputePipelineHandle	m_InjectClearAirWave;
 	kernel_t						m_Resolve;			// V3: its set is one of m_ResolveSets, by turns
 	kernel_t						m_Integrate;		// V3: its set is one of m_IntegrateSets, by turns
 	kernel_t						m_ColumnsKernel;	// V3: the farthest surface of each column; its set comes from the engine's binding cache
 	kernel_t						m_MediaKernel;		// V4: the media pass; its set is made with the volumes
+	kernel_t						m_SliceMaskKernel;	// WP-R3: the slice occupancy mask ( froxel_slice_mask ); its set is cached per mask/media/columns/records
+	nvrhi::BindingSetHandle			m_SliceMaskSet;		// WP-R3: the mask kernel's set: b1, t_Media, t_Columns, t_LightRecords, u_SliceMask
+	nvrhi::IResource*				m_SliceMaskSetKey[4];	// WP-R3: { m_Media, m_Columns, recordLightsBuffer, m_SliceMask }
 	nvrhi::ComputePipelineHandle	m_MediaPlacePipeline;	// TRACK M ( WP-B1 ): the media pass with the fallback's placed boxes ( froxel_media_place.cs ), on its layout and set
 	bool							m_MediaPlace;		// TRACK M ( WP-B1 ): this view's list holds a fallback box
 	int								m_PrevFallbackStamp;	// TRACK M ( WP-B1 ): the last fog view's fallback stamps' sum
@@ -181,6 +195,8 @@ private:
 	nvrhi::BindingLayoutHandle		m_InjectGlowLayout;
 	nvrhi::ComputePipelineHandle	m_InjectGlow;
 	nvrhi::ComputePipelineHandle	m_InjectGlowClearAir;
+	nvrhi::ComputePipelineHandle	m_InjectGlowWave;
+	nvrhi::ComputePipelineHandle	m_InjectGlowClearAirWave;
 	nvrhi::BindingSetHandle			m_InjectGlowSet;
 	kernel_t						m_IntegrateGlow;
 	nvrhi::BindingSetHandle			m_IntegrateGlowSets[2];
@@ -205,7 +221,7 @@ private:
 	// what the inject's set was made for besides the pass's own objects: the light lists' four tables, the three
 	// light images, the shadow atlas, the list of vanished lights ( V3 ) and the shadow cache atlas, which belong to
 	// the engine and can be made again under a living pass
-	nvrhi::IResource*				m_InjectSetKey[10];
+	nvrhi::IResource*				m_InjectSetKey[11];
 
 	// the apply: one triangle over the view, blended into the view's colour target
 	nvrhi::ShaderHandle				m_ApplyVS;

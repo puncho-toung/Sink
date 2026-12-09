@@ -58,7 +58,7 @@ public:
 	FroxelMediaLayers();
 
 	void						Init( nvrhi::IDevice* device );
-	void						InitInject( const nvrhi::BindingLayoutDesc& injectLayout, nvrhi::IShader* const shaders[2], bool glow );
+	void						InitInject( const nvrhi::BindingLayoutDesc& injectLayout, nvrhi::IShader* const shaders[2][2], bool glow );
 
 	// the view's volumes for the froxel fog: 0 without the switches ( fogMedia: r_volumetricFogMedia; r_volumetricMediaVolumes )
 	static int					ViewVolumes( const viewDef_t* viewDef, bool fogMedia );
@@ -82,7 +82,7 @@ public:
 	// the inject runs its span forms ( a view had volumes since the last camera cut )
 	bool						SpanForms() const
 	{
-		return hold && !baseInject && injectPipelines[0][0] != nullptr;		// WP-B1b: form ( c ), the blanket alone on the base inject
+		return hold && !baseInject && injectPipelines[0][0][0] != nullptr;		// WP-B1b: form ( c ), the blanket alone on the base inject
 	}
 	bool						Running() const
 	{
@@ -101,14 +101,19 @@ public:
 
 	// the inject's span forms: their sets from the inject's set ( CheckInjectSet, whenever it makes it )
 	void						MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem );
-	nvrhi::IComputePipeline*	InjectPipeline( bool clearAir, bool glow ) const
+	nvrhi::IComputePipeline*	InjectPipeline( bool clearAir, bool glow, bool wave ) const
 	{
+		const int c = clearAir ? 1 : 0;
+		const int g = glow ? 1 : 0;
+		const int w = wave ? 1 : 0;
 		if( ShadowForms() )
 		{
-			// lane L S1 ( the review's finding 3 ): the billows' own forms only where the billows run ( BillowForms holds all four then )
-			return billowsRunning ? shadowBillowPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get() : shadowPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get();
+			// lane L S1 ( the review's finding 3 ): the billows' own forms only where the billows run ( BillowForms holds all forms then )
+			return billowsRunning
+				? ( shadowBillowPipelines[c][g][w] ? shadowBillowPipelines[c][g][w].Get() : shadowBillowPipelines[c][g][0].Get() )
+				: ( shadowPipelines[c][g][w] ? shadowPipelines[c][g][w].Get() : shadowPipelines[c][g][0].Get() );
 		}
-		return injectPipelines[clearAir ? 1 : 0][glow ? 1 : 0].Get();
+		return injectPipelines[c][g][w] ? injectPipelines[c][g][w].Get() : injectPipelines[c][g][0].Get();
 	}
 	// the look bite: the inject's span forms with the fog's self-shadow ( r_volumetricMediaSelfShadow, a view with volumes )
 	bool						ShadowForms() const;
@@ -188,10 +193,13 @@ private:
 	nvrhi::IResource*			kernelSetKey[6];		// WP-B1b: and the depth and sky mask
 
 	nvrhi::BindingLayoutHandle	injectLayouts[2];			// [ glow ]
-	nvrhi::ComputePipelineHandle injectPipelines[2][2];		// [ clearAir ][ glow ]
+	nvrhi::ComputePipelineHandle injectPipelines[2][2][2];		// [ clearAir ][ glow ][ wave ]
 	nvrhi::BindingLayoutHandle	shadowLayouts[2];			// the look bite: the self-shadow forms ( t19-t22 more ), [ glow ]
-	nvrhi::ComputePipelineHandle shadowPipelines[2][2];		// [ clearAir ][ glow ]
-	nvrhi::ComputePipelineHandle shadowBillowPipelines[2][2];	// lane L S1: the billows' self-shadow forms ( froxel_inject_shadow_billows.cs ), the same layouts
+	nvrhi::ComputePipelineHandle shadowPipelines[2][2][2];		// [ clearAir ][ glow ][ wave ]
+	nvrhi::ComputePipelineHandle shadowBillowPipelines[2][2][2];	// lane L S1: the billows' self-shadow forms ( froxel_inject_shadow_billows.cs ), [ clearAir ][ glow ][ wave ]
+	nvrhi::TextureHandle		dummySliceMask;				// WP-R3 ( H2 ): 1x1 RGBA32_UINT dummy bound at u3
+	nvrhi::BufferHandle			dummySwirlEddies;			// WP-R3 ( H2 ): 1x float4 dummy bound at t8
+	nvrhi::TextureHandle		dummyStirTiles;				// WP-R3 ( H2 ): 1x1x1 RG16F dummy bound at t9
 	nvrhi::BindingSetHandle		shadowSets[2];
 	nvrhi::ITexture*			shadowSetSpan[2];
 	nvrhi::ITexture*			shadowSetBillow[2];		// lane L S1 / B2: the t23 the set names ( the map or its stand-in )

@@ -35,6 +35,11 @@
 // Under the furnace radiance ( a test input of the pass ) the record count and the ambient lanes are zero, and what is
 // written is the uniform medium alone.
 
+#if defined( USE_WAVE_OPS ) && USE_WAVE_OPS && !defined( __hlsl_dx_compiler )
+#undef USE_WAVE_OPS
+#define USE_WAVE_OPS 0
+#endif
+
 #include "global_inc.hlsl"
 #include "emitter.inc.hlsl"
 #include "lightlists.inc.hlsl"
@@ -63,6 +68,16 @@ StructuredBuffer<float4>		t_CasterBounds		: register( t12 );	// V3: by record, t
 Texture3D<float4>				t_Media				: register( t13 );	// V4: sigma_s ( rgb ) and sigma_t per froxel, times the store scale ( froxel_media.cs.hlsl )
 StructuredBuffer<float4>		t_MediaMoved		: register( t14 );	// V4: by medium that moved, its last and its present bounds in this view's relative frame ( min, max, min, max )
 Texture2D						t_ShadowCacheAtlas	: register( t15 );	// Wave 5A: direct static shadow cache atlas ( or fallback shadow atlas )
+Texture2D<uint4>				t_SliceMask			: register( t16 );	// WP-R3: the 128-bit per-column slice mask ( froxel_slice_mask.cs.hlsl ); read only where froxel.r3Parms.x > 0.0
+// ---- WP-R3 ( H2 ): future light-froxel compute sockets reserved across all inject permutations ( bound to 1x1 dummies ) ----
+Texture2D						t_FogLightGrid0		: register( t25 );
+Texture2D						t_FogLightGrid1		: register( t26 );
+Texture2D						t_FogLightGrid2		: register( t27 );
+Texture2D						t_FogLightGrid3		: register( t28 );
+StructuredBuffer<float4>		t_LightFroxelRows	: register( t29 );
+Texture3D<float>				t_LightFroxelAtlas	: register( t30 );
+SamplerState					s_LightFroxelClamp	: register( s2 );
+// ---- END WP-R3 ----
 #if defined( USE_GLOW ) && USE_GLOW
 // WP-J21, the fog's glow: the luminance of the part of what is stored in u_Injected that never glows ( the ambient, the
 // medium's own term, the fog lights' emission, and the light of lights at emit_glow 0 ), in the same units and scale
@@ -411,6 +426,75 @@ void FroxelGatherFogLights( uint2 froxelId, uint2 groupId, float viewDepth, floa
 }
 #endif
 
+void FroxelApplyInjectRecord(
+	uint r,
+	uint cullMode,
+	uint2 groupXY,
+	float viewDepth,
+	float3 centre,
+	float centreDepth,
+	FROXEL_SAMPLE s,
+	float3 shadowStart,
+	uint3 froxelId,
+	bool firstPass,
+	inout FROXEL_FOG fog,
+	inout float3 light,
+	inout float3 change,
+	inout bool clip,
+	inout float3 noGlowLight )
+{
+	// V4: a fog light is a medium, not a light ( D81 ): only the inject that takes fog lights has its bit.
+	// V4g: its medium is taken at the froxel's centre, and its group test is the centres' ( review F1-1 ); under the
+	// Z-bins the loop below finds it through the centre's tile and bin ( review G-1 )
+	if( ( t_LightRecords[ r ].flags & RLF_FOGLIGHT ) != 0 )
+	{
+		if( cullMode == 0 || ( cullMode == 1 && !FroxelGroupMissesSphere( t_LightRecords[ r ].originInvRadiusSq, groupXY, centreDepth, float2( 0.0, 0.0 ) ) ) )
+		{
+			FroxelAddFogLight( r, centre, fog, clip );
+		}
+		return;
+	}
+	if( cullMode == 1 && FroxelGroupMisses( r, groupXY, viewDepth ) )
+	{
+		return;
+	}
+#if defined( USE_GLOW ) && USE_GLOW
+	const uint noGlowFlags = RLF_FOG_NOGLOW | RLF_AMBIENT;
+#endif
+#if defined( FROXEL_MEDIA_SHADOW ) && FROXEL_MEDIA_SHADOW
+	{
+		// TRACK M, the look bite: the light's addition and its change dimmed by the fog toward the light ( T in 0..1 )
+		const float3 lightBefore = light;
+		const float3 changeBefore = change;
+		FroxelAddRecord( r, s, light, change, clip );
+		if( ( any( light != lightBefore ) || any( change != changeBefore ) ) && ( t_LightRecords[ r ].flags & ( RLF_AMBIENT | RLF_PARALLEL | RLF_SUN ) ) == 0 )
+		{
+			const float T = FroxelMediaSelfShadow( shadowStart, t_LightRecords[ r ].originInvRadiusSq.xyz, froxelId, firstPass );
+			if( T < 1.0 )
+			{
+				light = lightBefore + ( light - lightBefore ) * T;
+				change = changeBefore + ( change - changeBefore ) * T;
+			}
+		}
+#if defined( USE_GLOW ) && USE_GLOW
+		if( ( t_LightRecords[ r ].flags & noGlowFlags ) != 0 )
+		{
+			noGlowLight += light - lightBefore;
+		}
+#endif
+	}
+#elif defined( USE_GLOW ) && USE_GLOW
+	const float3 lightBefore = light;
+	FroxelAddRecord( r, s, light, change, clip );
+	if( ( t_LightRecords[ r ].flags & noGlowFlags ) != 0 )
+	{
+		noGlowLight += light - lightBefore;
+	}
+#else
+	FroxelAddRecord( r, s, light, change, clip );
+#endif
+}
+
 [numthreads( 8, 8, 1 )]
 void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 {
@@ -424,12 +508,9 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		groupId += uint3( origin.xy / 8, origin.z );
 	}
 #endif
-	if( any( froxelId >= uint3( froxel.gridSize.xyz ) ) )
-	{
-		return;
-	}
+	bool laneActive = !any( froxelId >= uint3( froxel.gridSize.xyz ) );
 	// V3: a froxel no pixel's lookup reaches is not lit: it keeps the medium, and its state tells the resolve so
-	if( froxel.skipParms.x > 0.0 && float( froxelId.z ) > FroxelColumnReach( t_Columns, froxelId.xy ) )
+	if( laneActive && froxel.skipParms.x > 0.0 && float( froxelId.z ) > FroxelColumnReach( t_Columns, froxelId.xy ) )
 	{
 		// V4: on V4's path the medium is the froxel's own ( the furnace leaves no froxel out, so there is no furnace share )
 		// ( review O2-5: on V4's path the resolve stores clear air for it and reads only its neighbours' in-scatter )
@@ -440,7 +521,18 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		// would enter the integral beyond the column's reach
 		u_NoGlow[ froxelId ] = 0.0;
 #endif
-		return;
+		laneActive = false;
+	}
+	// WP-R3: if the slice mask says this slice holds clear air ( no placed media and no active foglights ), write
+	// clear air immediately while keeping the wave converged for WaveActive*
+	if( laneActive && froxel.r3Parms.x > 0.0 && !FroxelSliceMaskAllows( t_SliceMask, froxelId ) )
+	{
+		u_Injected[ froxelId ] = ( froxel.mediaParms.z > 0.0 ) ? float4( 0.0, 0.0, 0.0, 0.0 ) : froxel.medium;
+		u_State[ froxelId ] = float4( 0.0, 0.0, 0.0, 0.0 );
+#if defined( USE_GLOW ) && USE_GLOW
+		u_NoGlow[ froxelId ] = 0.0;
+#endif
+		laneActive = false;
 	}
 
 	// the froxel's sample and its three edges
@@ -453,7 +545,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	// occupy ( the span, along the column's centre ray from the slice's near face to its far face ), so that a thin mist is lit
 	// where it lies; a whole span ( 0, 1 ), or the span forms off ( boundsParms.y ), keeps today's sample exactly ----
 	float viewDepth = FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z );
-	if( froxel.boundsParms.y > 0.0 )
+	if( laneActive && froxel.boundsParms.y > 0.0 )
 	{
 		const float2 span = t_MediaSpan[ froxelId ];
 		if( span.x > 0.0 || span.y < 1.0 )
@@ -472,23 +564,11 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	s.stepY = ( -viewDepth * froxel.rayParms.y ) * froxel.viewUp.xyz;
 	s.stepZ = ( FroxelSliceFar( float( froxelId.z ) ) - FroxelSliceFar( float( froxelId.z ) - 1.0 ) ) * ray;
 	s.viewDepth = viewDepth;
-	// V4g: the froxel's centre, where the fog lights' medium is taken as the media pass takes the others ( review F1-1: the
-	// jitter is one offset for the whole screen and the history does not average sigma_t ); the lights' in-scatter keeps
-	// the jittered sample, which the history averages
 	const float3 centre = FroxelCentre( froxelId );
 	const float centreDepth = FroxelSliceFar( float( froxelId.z ) - 0.5 );
 
-	// V8 ( B1 ): clear air returns early ( r_volumetricFogBounds, on V4's path alone ). Where the froxel's medium is nothing - no
-	// sigma_t, no sigma_s, no glow of a fog light, no furnace share - what this kernel stores below is ( 0, 0, 0, 0 ) whatever the
-	// lights give ( sigma_s times them ), and its light change is 0 ( sigma_s times the change; a fog light's change of glow comes
-	// only with its sigma_t ). The resolve then gives clear air whatever its history holds, and returns before reading it. The
-	// state's alpha written here is 0 where the whole work could give 1 or 2: the resolve reads it for the mark ( 1 only for a
-	// skipped froxel, state 3, which this return never writes ) and, where the injected value is not 0, for the history
-	// ( review QR1-1 ). The media volume's arm of the test stands for track M: the pass runs this permutation only where the
-	// media pass made no medium, and the constant is read ( review QR1-2 ). Only in the permutation FROXEL_CLEAR_AIR 1, which
-	// the pass runs where the view's media are its fog lights alone: the return's mere presence slowed the lights' loop
-	// elsewhere ( 14 us of lights200p under the global fog )
 #if FROXEL_CLEAR_AIR
+	if( laneActive )
 	{
 		FROXEL_FOG fogHere = ( FROXEL_FOG )0;
 		FroxelGatherFogLights( froxelId.xy, groupId.xy, viewDepth, centre, centreDepth, fogHere );
@@ -501,21 +581,28 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 #if defined( USE_GLOW ) && USE_GLOW
 			u_NoGlow[ froxelId ] = 0.0;
 #endif
-			return;
+			laneActive = false;
 		}
 	}
 #endif
 
+#if defined( USE_WAVE_OPS ) && USE_WAVE_OPS
+	if( !WaveActiveAnyTrue( laneActive ) )
+	{
+		return;
+	}
+#else
+	if( !laneActive )
+	{
+		return;
+	}
+#endif
+
 #if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
-	// ---- TRACK M ( WP-M1c ): two media in one slice ( the unified design's 5.1 ). Where the media pass found two media that each
-	// hold more than a fifth of the slice's scattering ( it stores the first span reversed ), the lights are gathered twice, at a
-	// sample in each medium's span, and the two lights are weighted by the second medium's share. Where a Doom 3 fog light holds
-	// more than a fifth of a narrowed froxel's scattering ( boundsParms.z, the rule on ), a second pass at today's whole-slice
-	// sample lights the fog light's share ( M1b's limit ). The fog lights' medium is taken at the centre: both passes gather
-	// the same, the first pass's is kept ----
+	// ---- TRACK M ( WP-M1c ): two media in one slice ( the unified design's 5.1 ) ----
 	float2 span1 = float2( 0.0, 1.0 );
 	float4 span2 = float4( 0.0, 0.0, 0.0, 0.0 );
-	if( froxel.boundsParms.y > 0.0 )
+	if( laneActive && froxel.boundsParms.y > 0.0 )
 	{
 		span1 = t_MediaSpan[ froxelId ];
 	}
@@ -523,7 +610,10 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	if( twoSamples )
 	{
 		span1 = span1.yx;
-		span2 = t_MediaSpan2[ froxelId ];
+		if( laneActive )
+		{
+			span2 = t_MediaSpan2[ froxelId ];
+		}
 	}
 	const bool narrowed = span1.x > 0.0 || span1.y < 1.0;
 	uint passes = twoSamples ? 2u : 1u;
@@ -540,12 +630,13 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	float3 passNoGlow1 = float3( 0.0, 0.0, 0.0 );
 #endif
 	[loop]
-	for( uint passIndex = 0; passIndex < passes; passIndex++ )
+	for( uint passIndex = 0u; passIndex < 2u; passIndex++ )
 	{
-		if( twoSamples || passIndex == 1 )
+		const bool passActive = laneActive && ( passIndex < passes );
+		if( passActive && ( twoSamples || passIndex == 1u ) )
 		{
 			// the pass's sample: in its medium's span, or today's whole-slice sample where the span is the whole slice
-			const float2 passSpan = ( passIndex == 0 ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
+			const float2 passSpan = ( passIndex == 0u ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
 			viewDepth = ( passSpan.x <= 0.0 && passSpan.y >= 1.0 ) ? FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z )
 						: lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), lerp( passSpan.x, passSpan.y, saturate( 0.5 + froxel.jitter.z ) ) );
 			s.position = froxel.viewOrigin.xyz + viewDepth * ray;
@@ -553,14 +644,12 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 			s.stepY = ( -viewDepth * froxel.rayParms.y ) * froxel.viewUp.xyz;
 			s.viewDepth = viewDepth;
 		}
+		float3 shadowStart = float3( 0.0, 0.0, 0.0 );
 #if defined( FROXEL_MEDIA_SHADOW ) && FROXEL_MEDIA_SHADOW
-		// review L-7: the self-shadow's start: the middle of this pass's span along the column's centre ray, without the jitter ( the
-		// froxel's centre where the span is the whole slice, as before ). The centre of a slice that the surface solve cut lies under
-		// the floor, in the blanket's fog below it ( its bottom is under the lowest floor ), and the two samples of a slice took one
-		// shadow; the span is in front of the surface and is each sample's own
-		float3 shadowStart = centre;
+		if( passActive )
 		{
-			const float2 shadowSpan = ( passIndex == 0 ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
+			shadowStart = centre;
+			const float2 shadowSpan = ( passIndex == 0u ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
 			if( shadowSpan.x > 0.0 || shadowSpan.y < 1.0 )
 			{
 				const float3 centreRay = ( centre - froxel.viewOrigin.xyz ) / centreDepth;
@@ -569,22 +658,26 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 		}
 #endif
 	// ---- TRACK M end ----
+#else
+	const bool passActive = laneActive;
+	const uint passIndex = 0u;
+	const float3 shadowStart = float3( 0.0, 0.0, 0.0 );
 #endif
+
 	// what falls through the sample to be scattered toward the camera: the ambient light, then the records
-	float3 light = FroxelAmbient( -s.toEye );
+	float3 light = passActive ? FroxelAmbient( -s.toEye ) : float3( 0.0, 0.0, 0.0 );
 #if defined( USE_GLOW ) && USE_GLOW
-	// WP-J21: the light that never glows, taken without the jitter where it can be: the ambient in the direction of the
-	// froxel's centre, then the ambient records ( RLF_AMBIENT ) and the records of lights at emit_glow 0
-	// ( RLF_FOG_NOGLOW ), which come jittered, the sun's among them ( review R1-2 )
-	float3 noGlowLight = FroxelAmbient( normalize( centre - froxel.viewOrigin.xyz ) );
+	float3 noGlowLight = passActive ? FroxelAmbient( normalize( centre - froxel.viewOrigin.xyz ) ) : float3( 0.0, 0.0, 0.0 );
 	const uint noGlowFlags = RLF_FOG_NOGLOW | RLF_AMBIENT;
+#else
+	float3 noGlowLight = float3( 0.0, 0.0, 0.0 );
 #endif
 	float3 change = float3( 0.0, 0.0, 0.0 );		// V3: the light change since last frame, in the same units
 	bool clip = false;
 	FROXEL_FOG fog = ( FROXEL_FOG )0;				// V4: the fog lights' medium ( FroxelAddFogLight )
 
 	const uint numRecords = uint( froxel.gridSize.w );
-	if( numRecords > 0 && ( froxel.takeMask[0].x & 1u ) != 0 )
+	if( passActive && numRecords > 0 && ( froxel.takeMask[0].x & 1u ) != 0 )
 	{
 		// record 0 is the sun's and is in no bin and no tile word; the mask has no bit for an empty slot
 #if defined( USE_GLOW ) && USE_GLOW
@@ -600,138 +693,200 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	}
 	if( numRecords > 1 )
 	{
-		// the slices nearer than the view's near plane ( one slice is one depth: the same for a whole thread group )
-		uint cullMode = uint( froxel.viewRight.w );
-		if( cullMode == 2 && viewDepth < froxel.binParms.w )
-		{
-			cullMode = 1;
-		}
+		const uint baseCullMode = uint( froxel.viewRight.w );
 		const uint wordsPerTile = uint( froxel.tileParms.w );
-		uint wordFirst = 0;
-		uint wordLast = wordsPerTile - 1;
-		uint tileBase = 0;
-		uint3 ranges = uint3( 0, 0, 0 );
-		bool hasRange = true;
-		if( cullMode == 2 )
+#if defined( USE_WAVE_OPS ) && USE_WAVE_OPS
+		const bool waveUseBin = ( baseCullMode == 2u ) && !WaveActiveAnyTrue( passActive && ( viewDepth < froxel.binParms.w ) );
+		if( waveUseBin )
 		{
-			// the tile under the sample; a column that reaches past the view's edge reads the view's last tile
-			const uint2 pixel = uint2( columnCoord * froxel.binParms.z );
-			const uint2 tile = min( pixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
-			tileBase = ( tile.y * uint( froxel.tileParms.y ) + tile.x ) * wordsPerTile;
-			// the sample's Z-bin ( LL_BinIndex ): one range of record indices per class, lo | hi << 16, lo > hi where empty
-			ranges = t_LightBins[ uint( clamp( viewDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].xyz;
 			uint lo = 0xFFFFu;
-			uint hi = 0;
-			for( uint c = 0; c < 3; c++ )
+			uint hi = 0u;
+			uint tileBase = 0u;
+			uint3 ranges = uint3( 0u, 0u, 0u );
+			bool hasRange = false;
+			if( passActive )
 			{
-				const uint classLo = ranges[ c ] & 0xFFFFu;
-				const uint classHi = ranges[ c ] >> 16;
-				if( classLo <= classHi )
+				const uint2 pixel = uint2( columnCoord * froxel.binParms.z );
+				const uint2 tile = min( pixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
+				tileBase = ( tile.y * uint( froxel.tileParms.y ) + tile.x ) * wordsPerTile;
+				ranges = t_LightBins[ uint( clamp( viewDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].xyz;
+				[unroll]
+				for( uint c = 0u; c < 3u; c++ )
 				{
-					lo = min( lo, classLo );
-					hi = max( hi, classHi );
+					const uint classLo = ranges[ c ] & 0xFFFFu;
+					const uint classHi = ranges[ c ] >> 16;
+					if( classLo <= classHi )
+					{
+						lo = min( lo, classLo );
+						hi = max( hi, classHi );
+					}
+				}
+				hasRange = ( lo <= hi );
+				if( !hasRange )
+				{
+					lo = 0xFFFFu;
+					hi = 0u;
 				}
 			}
-			hasRange = ( lo <= hi );
-			wordFirst = lo / 32;
-			wordLast = hi / 32;
-		}
-		if( hasRange )
-		{
-			for( uint w = wordFirst; w <= wordLast; w++ )
+			const uint waveLo = WaveReadLaneFirst( WaveActiveMin( lo ) );
+			const uint waveHi = WaveReadLaneFirst( WaveActiveMax( hi ) );
+			if( waveLo <= waveHi )
 			{
-				uint bits;
-				if( cullMode == 2 )
+				const uint waveWordFirst = waveLo / 32u;
+				const uint waveWordLast = waveHi / 32u;
+				const uint wordFirst = hasRange ? ( lo / 32u ) : 0xFFFFu;
+				const uint wordLast = hasRange ? ( hi / 32u ) : 0u;
+				for( uint w = waveWordFirst; w <= waveWordLast; w++ )
 				{
-					bits = t_LightTileBits[ tileBase + w ] & ( FroxelWordMask( w, ranges.x & 0xFFFFu, ranges.x >> 16 )
-							| FroxelWordMask( w, ranges.y & 0xFFFFu, ranges.y >> 16 ) | FroxelWordMask( w, ranges.z & 0xFFFFu, ranges.z >> 16 ) );
-				}
-				else
-				{
-					bits = FroxelWordMask( w, 1, numRecords - 1 );
-				}
-				bits &= froxel.takeMask[ w >> 2 ][ w & 3 ];
-				while( bits != 0 )
-				{
-					const uint r = w * 32 + firstbitlow( bits );
-					bits &= bits - 1;
-					// V4: a fog light is a medium, not a light ( D81 ): only the inject that takes fog lights has its bit.
-					// V4g: its medium is taken at the froxel's centre, and its group test is the centres' ( review F1-1 ); under the
-					// Z-bins the loop below finds it through the centre's tile and bin ( review G-1 )
-					if( ( t_LightRecords[ r ].flags & RLF_FOGLIGHT ) != 0 )
+					uint mine = 0u;
+					if( passActive && hasRange && w >= wordFirst && w <= wordLast )
 					{
-						if( cullMode == 0 || ( cullMode == 1 && !FroxelGroupMissesSphere( t_LightRecords[ r ].originInvRadiusSq, groupId.xy, centreDepth, float2( 0.0, 0.0 ) ) ) )
+						mine = t_LightTileBits[ tileBase + w ] & ( FroxelWordMask( w, ranges.x & 0xFFFFu, ranges.x >> 16 )
+								| FroxelWordMask( w, ranges.y & 0xFFFFu, ranges.y >> 16 ) | FroxelWordMask( w, ranges.z & 0xFFFFu, ranges.z >> 16 ) );
+						mine &= froxel.takeMask[ w >> 2 ][ w & 3 ];
+					}
+					uint waveBits = WaveReadLaneFirst( WaveActiveBitOr( mine ) );
+					while( waveBits != 0u )
+					{
+						const uint b = firstbitlow( waveBits );
+						waveBits &= waveBits - 1u;
+						if( ( mine & ( 1u << b ) ) != 0u )
 						{
-							FroxelAddFogLight( r, centre, fog, clip );
+							FroxelApplyInjectRecord( w * 32u + b, 2u, groupId.xy, viewDepth, centre, centreDepth, s, shadowStart, froxelId, passIndex == 0u, fog, light, change, clip, noGlowLight );
 						}
-						continue;
 					}
-					if( cullMode == 1 && FroxelGroupMisses( r, groupId.xy, viewDepth ) )
+				}
+			}
+			if( froxel.mediaParms2.w > 0.0 )
+			{
+				uint fogLo = 0xFFFFu;
+				uint fogHi = 0u;
+				uint centreBase = 0u;
+				if( passActive )
+				{
+					const uint2 centrePixel = uint2( ( float2( froxelId.xy ) + 0.5 ) * froxel.binParms.z );
+					const uint2 centreTile = min( centrePixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
+					centreBase = ( centreTile.y * uint( froxel.tileParms.y ) + centreTile.x ) * wordsPerTile;
+					const uint fogRange = t_LightBins[ uint( clamp( centreDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].z;
+					fogLo = fogRange & 0xFFFFu;
+					fogHi = fogRange >> 16;
+					if( fogLo > fogHi )
 					{
-						continue;
+						fogLo = 0xFFFFu;
+						fogHi = 0u;
 					}
-#if defined( FROXEL_MEDIA_SHADOW ) && FROXEL_MEDIA_SHADOW
+				}
+				const uint waveFogLo = WaveReadLaneFirst( WaveActiveMin( fogLo ) );
+				const uint waveFogHi = WaveReadLaneFirst( WaveActiveMax( fogHi ) );
+				if( waveFogLo <= waveFogHi )
+				{
+					const uint wf0 = waveFogLo / 32u;
+					const uint wf1 = waveFogHi / 32u;
+					for( uint w = wf0; w <= wf1; w++ )
 					{
-						// TRACK M, the look bite: the light's addition and its change dimmed by the fog toward the light ( T in 0..1:
-						// never brighter than without; nothing without a light, the ambient untouched )
-						const float3 lightBefore = light;
-						const float3 changeBefore = change;
-						FroxelAddRecord( r, s, light, change, clip );
-						// a lamp's alone ( not an ambient or a parallel light's ), taken at the froxel's centre and not at the jittered
-						// sample ( Neon's read: one jitter for the whole screen would pulse the fog in lockstep )
-						if( ( any( light != lightBefore ) || any( change != changeBefore ) ) && ( t_LightRecords[ r ].flags & ( RLF_AMBIENT | RLF_PARALLEL | RLF_SUN ) ) == 0 )
+						uint mine = 0u;
+						if( passActive && fogLo <= fogHi && w >= ( fogLo / 32u ) && w <= ( fogHi / 32u ) )
 						{
-							const float T = FroxelMediaSelfShadow( shadowStart, t_LightRecords[ r ].originInvRadiusSq.xyz, froxelId, passIndex == 0 );		// review L-7; lane L S1
-							if( T < 1.0 )		// review S2-B11: at T = 1 a + ( b - a ) may round an ulp above b
+							mine = t_LightTileBits[ centreBase + w ] & FroxelWordMask( w, fogLo, fogHi ) & froxel.takeMask[ w >> 2 ][ w & 3 ];
+						}
+						uint waveBits = WaveReadLaneFirst( WaveActiveBitOr( mine ) );
+						while( waveBits != 0u )
+						{
+							const uint b = firstbitlow( waveBits );
+							waveBits &= waveBits - 1u;
+							if( ( mine & ( 1u << b ) ) != 0u )
 							{
-								light = lightBefore + ( light - lightBefore ) * T;
-								change = changeBefore + ( change - changeBefore ) * T;
+								const uint r = w * 32u + b;
+								if( ( t_LightRecords[ r ].flags & RLF_FOGLIGHT ) != 0 )
+								{
+									FroxelAddFogLight( r, centre, fog, clip );
+								}
 							}
 						}
-#if defined( USE_GLOW ) && USE_GLOW
-						if( ( t_LightRecords[ r ].flags & noGlowFlags ) != 0 )
-						{
-							noGlowLight += light - lightBefore;
-						}
-#endif
 					}
-#elif defined( USE_GLOW ) && USE_GLOW
-					const float3 lightBefore = light;
-					FroxelAddRecord( r, s, light, change, clip );
-					if( ( t_LightRecords[ r ].flags & noGlowFlags ) != 0 )
-					{
-						noGlowLight += light - lightBefore;
-					}
-#else
-					FroxelAddRecord( r, s, light, change, clip );
-#endif
 				}
 			}
 		}
-		// V4g: under the Z-bins the fog lights are found through the tile and the Z-bin of the froxel's centre, where their
-		// medium is taken ( review G-1: through the jittered sample's, a fog light whose z-range or scissor ends between the
-		// two dropped out of the froxel for a frame ). The loop above leaves them to this one. A fog light is never clustered:
-		// it is a fog-only record, the bins' third range
-		if( cullMode == 2 && froxel.mediaParms2.w > 0.0 )
+		else
+#endif
+		if( passActive )
 		{
-			const uint2 centrePixel = uint2( ( float2( froxelId.xy ) + 0.5 ) * froxel.binParms.z );
-			const uint2 centreTile = min( centrePixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
-			const uint centreBase = ( centreTile.y * uint( froxel.tileParms.y ) + centreTile.x ) * wordsPerTile;
-			const uint fogRange = t_LightBins[ uint( clamp( centreDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].z;
-			const uint fogLo = fogRange & 0xFFFFu;
-			const uint fogHi = fogRange >> 16;
-			if( fogLo <= fogHi )
+			uint cullMode = baseCullMode;
+			if( cullMode == 2 && viewDepth < froxel.binParms.w )
 			{
-				for( uint w = fogLo / 32; w <= fogHi / 32; w++ )
+				cullMode = 1;
+			}
+			uint wordFirst = 0;
+			uint wordLast = wordsPerTile - 1;
+			uint tileBase = 0;
+			uint3 ranges = uint3( 0, 0, 0 );
+			bool hasRange = true;
+			if( cullMode == 2 )
+			{
+				const uint2 pixel = uint2( columnCoord * froxel.binParms.z );
+				const uint2 tile = min( pixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
+				tileBase = ( tile.y * uint( froxel.tileParms.y ) + tile.x ) * wordsPerTile;
+				ranges = t_LightBins[ uint( clamp( viewDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].xyz;
+				uint lo = 0xFFFFu;
+				uint hi = 0;
+				for( uint c = 0; c < 3; c++ )
 				{
-					uint bits = t_LightTileBits[ centreBase + w ] & FroxelWordMask( w, fogLo, fogHi ) & froxel.takeMask[ w >> 2 ][ w & 3 ];
+					const uint classLo = ranges[ c ] & 0xFFFFu;
+					const uint classHi = ranges[ c ] >> 16;
+					if( classLo <= classHi )
+					{
+						lo = min( lo, classLo );
+						hi = max( hi, classHi );
+					}
+				}
+				hasRange = ( lo <= hi );
+				wordFirst = lo / 32;
+				wordLast = hi / 32;
+			}
+			if( hasRange )
+			{
+				for( uint w = wordFirst; w <= wordLast; w++ )
+				{
+					uint bits;
+					if( cullMode == 2 )
+					{
+						bits = t_LightTileBits[ tileBase + w ] & ( FroxelWordMask( w, ranges.x & 0xFFFFu, ranges.x >> 16 )
+								| FroxelWordMask( w, ranges.y & 0xFFFFu, ranges.y >> 16 ) | FroxelWordMask( w, ranges.z & 0xFFFFu, ranges.z >> 16 ) );
+					}
+					else
+					{
+						bits = FroxelWordMask( w, 1, numRecords - 1 );
+					}
+					bits &= froxel.takeMask[ w >> 2 ][ w & 3 ];
 					while( bits != 0 )
 					{
 						const uint r = w * 32 + firstbitlow( bits );
 						bits &= bits - 1;
-						if( ( t_LightRecords[ r ].flags & RLF_FOGLIGHT ) != 0 )
+						FroxelApplyInjectRecord( r, cullMode, groupId.xy, viewDepth, centre, centreDepth, s, shadowStart, froxelId, passIndex == 0u, fog, light, change, clip, noGlowLight );
+					}
+				}
+			}
+			if( cullMode == 2 && froxel.mediaParms2.w > 0.0 )
+			{
+				const uint2 centrePixel = uint2( ( float2( froxelId.xy ) + 0.5 ) * froxel.binParms.z );
+				const uint2 centreTile = min( centrePixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
+				const uint centreBase = ( centreTile.y * uint( froxel.tileParms.y ) + centreTile.x ) * wordsPerTile;
+				const uint fogRange = t_LightBins[ uint( clamp( centreDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].z;
+				const uint fogLo = fogRange & 0xFFFFu;
+				const uint fogHi = fogRange >> 16;
+				if( fogLo <= fogHi )
+				{
+					for( uint w = fogLo / 32; w <= fogHi / 32; w++ )
+					{
+						uint bits = t_LightTileBits[ centreBase + w ] & FroxelWordMask( w, fogLo, fogHi ) & froxel.takeMask[ w >> 2 ][ w & 3 ];
+						while( bits != 0 )
 						{
-							FroxelAddFogLight( r, centre, fog, clip );
+							const uint r = w * 32 + firstbitlow( bits );
+							bits &= bits - 1;
+							if( ( t_LightRecords[ r ].flags & RLF_FOGLIGHT ) != 0 )
+							{
+								FroxelAddFogLight( r, centre, fog, clip );
+							}
 						}
 					}
 				}
@@ -741,34 +896,55 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 
 #if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
 		// ---- TRACK M ( WP-M1c ): the pass's light kept; after the first, a fog light's own pass where it is due ----
-		if( passIndex == 0 )
+		if( passActive )
 		{
-			passLight0 = light;
-			passChange0 = change;
-			passClip0 = clip;
-			passFog0 = fog;
-#if defined( USE_GLOW ) && USE_GLOW
-			passNoGlow0 = noGlowLight;
-#endif
-			if( passes == 1 && narrowed && froxel.boundsParms.z > 0.0 && fog.sigmaS > 0.0 )
+			if( passIndex == 0u )
 			{
-				const float3 mediaHere = ( froxel.mediaParms.z > 0.0 && froxel.mediaParms.x > 0.0 ) ? t_Media[ froxelId ].rgb : froxel.viewOrigin.www;
-				if( fog.sigmaS > froxel.boundsParms.z * ( fog.sigmaS + dot( mediaHere, ( 1.0 / 3.0 ).xxx ) ) )
+				passLight0 = light;
+				passChange0 = change;
+				passClip0 = clip;
+				passFog0 = fog;
+#if defined( USE_GLOW ) && USE_GLOW
+				passNoGlow0 = noGlowLight;
+#endif
+				if( passes == 1u && narrowed && froxel.boundsParms.z > 0.0 && fog.sigmaS > 0.0 )
 				{
-					passes = 2;
-					fogWhole = true;
+					const float3 mediaHere = ( froxel.mediaParms.z > 0.0 && froxel.mediaParms.x > 0.0 ) ? t_Media[ froxelId ].rgb : froxel.viewOrigin.www;
+					if( fog.sigmaS > froxel.boundsParms.z * ( fog.sigmaS + dot( mediaHere, ( 1.0 / 3.0 ).xxx ) ) )
+					{
+						passes = 2u;
+						fogWhole = true;
+					}
 				}
 			}
-		}
-		else
-		{
-			passLight1 = light;
-			passChange1 = change;
-			passClip1 = clip;
+			else
+			{
+				passLight1 = light;
+				passChange1 = change;
+				passClip1 = clip;
 #if defined( USE_GLOW ) && USE_GLOW
-			passNoGlow1 = noGlowLight;
+				passNoGlow1 = noGlowLight;
+#endif
+			}
+		}
+		if( passIndex == 0u )
+		{
+#if defined( USE_WAVE_OPS ) && USE_WAVE_OPS
+			if( !WaveActiveAnyTrue( laneActive && ( passes > 1u ) ) )
+			{
+				break;
+			}
+#else
+			if( passes <= 1u )
+			{
+				break;
+			}
 #endif
 		}
+	}
+	if( !laneActive )
+	{
+		return;
 	}
 	// the media's light: the two passes by the second medium's share; the fog lights': their own pass, or the pass whose span
 	// is the whole slice, or the media's
@@ -778,7 +954,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	const float3 lightFog = ( fogWhole || span2Whole ) ? passLight1 : ( ( twoSamples && span1Whole ) ? passLight0 : light );
 	float3 change = twoSamples ? lerp( passChange0, passChange1, span2.z ) : passChange0;
 	const float3 changeFog = ( fogWhole || span2Whole ) ? passChange1 : ( ( twoSamples && span1Whole ) ? passChange0 : change );
-	bool clip = passClip0 || ( passes == 2 && passClip1 );
+	bool clip = passClip0 || ( passes == 2u && passClip1 );
 	FROXEL_FOG fog = passFog0;
 #if defined( USE_GLOW ) && USE_GLOW
 	float3 noGlowLight = twoSamples ? lerp( passNoGlow0, passNoGlow1, span2.z ) : passNoGlow0;
@@ -786,6 +962,11 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 #endif
 	const bool fogOwnLight = fogWhole || ( twoSamples && ( span1Whole || span2Whole ) );
 	// ---- TRACK M end ----
+#else
+	if( !laneActive )
+	{
+		return;
+	}
 #endif
 
 	// sigma_s * L: the furnace's share comes in formed, the lit share is sigma_s times the light. Both are times the

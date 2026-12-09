@@ -78,8 +78,10 @@ struct froxelConstants_t
 	// V8 ( B4 ): the box of the view's bounded media in froxels, padded by one ( BoundsBox )
 	idVec4	boxMin;			// xyz = its first column, row and slice, w = 1 where the inject runs over it alone and the resolve and the integrate skip its outside
 	idVec4	boxMax;			// xyz = its last column, row and slice ( inclusive ), w = 0
+	// WP-R3 ( H2 ): the lazy slice-occupancy mask and the wave cull's switches
+	idVec4	r3Parms;		// x = 1 where the 128-bit per-column slice mask is active ( r_volumetricFogSliceMask, clear air, <= 128 slices ), y = 1 where the inject's wave cull is enabled, zw = 0
 };
-compile_time_assert( sizeof( froxelConstants_t ) == 688 );
+compile_time_assert( sizeof( froxelConstants_t ) == 704 );
 
 // V4: one medium of the media pass ( shaders/builtin/volumetrics/froxel_media.inc.hlsl has the same struct, lane for lane ):
 // the height fog, the dust, the test box, and track M's volumes later. The pass writes at most FOG_MEDIA_MAX a view into

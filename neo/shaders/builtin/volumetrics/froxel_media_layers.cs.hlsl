@@ -47,6 +47,11 @@ StructuredBuffer<mediaGpuElement_t> t_Elements : register( t4 );	// M1c: the vie
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Media : register( u0 );
 VK_IMAGE_FORMAT( "rg8" ) RWTexture3D<float2> u_Span : register( u1 );
 VK_IMAGE_FORMAT( "rgba8" ) RWTexture3D<float4> u_Span2 : register( u2 );		// M1c: the second sample's span, its share, the rule
+// ---- WP-R3 ( H2 ): reserved compute sockets, bound to 1x1 dummies so the layout stays clean; this kernel never reads or writes them ----
+VK_IMAGE_FORMAT( "rgba32ui" ) RWTexture2D<uint4> u_SliceMask : register( u3 );		// the slice mask lives in froxel_slice_mask.cs.hlsl alone ( multiple Z slices cannot InterlockedOr one RGBA32_UINT without races )
+StructuredBuffer<float4> t_SwirlEddies : register( t8 );
+Texture2DArray<float2> t_StirTiles : register( t9 );
+// ---- END WP-R3 ----
 #if MEDIA_LAYERS_FIELD
 Texture2D<float> t_SceneDepth : register( t6 );					// WP-B1b: the depth the columns pass reads ( its column's centre pixel )
 Texture2D<float> t_SkyMask : register( t7 );

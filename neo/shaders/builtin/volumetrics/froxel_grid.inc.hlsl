@@ -40,6 +40,8 @@ struct froxelConstants_t
 	// V8 ( B4 ): the box of the view's bounded media in froxels, padded by one ( the pass's BoundsBox )
 	float4 boxMin;			// xyz = its first column, row and slice, w = 1 where the inject runs over it alone and the resolve and the integrate skip its outside
 	float4 boxMax;			// xyz = its last column, row and slice ( inclusive ), w = 0
+	// WP-R3 ( H2 ): the lazy slice-occupancy mask and the wave cull's switches
+	float4 r3Parms;			// x = 1 where the 128-bit per-column slice mask is active ( froxel_slice_mask.cs.hlsl wrote it ), y = 1 where the inject's wave cull is enabled, zw = 0
 };
 
 cbuffer c_Froxel : register( b1 )
@@ -94,6 +96,15 @@ bool FroxelGroupMissesSphere( float4 sphere, uint2 groupId, float viewDepth, flo
 bool FroxelOutsideBox( uint3 froxelId )
 {
 	return froxel.boxMin.w > 0.0 && ( any( float3( froxelId ) < froxel.boxMin.xyz ) || any( float3( froxelId ) > froxel.boxMax.xyz ) );
+}
+
+// WP-R3: whether the 128-bit per-column slice-occupancy mask ( froxel_slice_mask.cs.hlsl, one uint4 a column: a bit
+// per slice, word z >> 5, bit z & 31 ) says slice z of this column holds anything. Only read where froxel.r3Parms.x > 0.0
+bool FroxelSliceMaskAllows( Texture2D<uint4> sliceMask, uint3 froxelId )
+{
+	const uint4 mask = sliceMask.Load( int3( froxelId.xy, 0 ) );
+	const uint z = froxelId.z & 127u;
+	return ( mask[ z >> 5 ] & ( 1u << ( z & 31u ) ) ) != 0u;
 }
 
 // V3: the last slice a pixel's lookup reads in a froxel's column: the farthest surface of the column and its eight

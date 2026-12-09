@@ -117,6 +117,10 @@ struct DeviceCreationParameters
 	// F3 ( D51 ): the device runs wave intrinsics in a pixel shader ( default = off, decided during device init ).
 	// RenderProgs picks the forward programs' USE_WAVE_OPS row by it
 	bool waveOps = false;
+	// WP-R3: the device runs wave intrinsics in a compute shader ( the subgroup stages are queried per stage: a
+	// device may offer them in the fragment stage but not the compute stage, or vice versa ). The froxel inject's
+	// wave cull ( r_volumetricFogWaveCull ) picks its USE_WAVE_OPS row by this
+	bool computeWaveOps = false;
 	//puncho start - R1.2: used by RenderProgs to size and preflight volatile render-parm buffers
 	// Vulkan uses nvrhi's createBuffer alignment: max of minUniformBufferOffsetAlignment and nonCoherentAtomSize.
 	// Zero on APIs that keep no versioned storage.
@@ -250,6 +254,12 @@ public:
 	bool GetWaveOpsSupported() const
 	{
 		return m_DeviceParams.waveOps;
+	}
+
+	// WP-R3: wave intrinsics in a compute shader ( the froxel inject's wave cull )
+	bool GetComputeWaveOpsSupported() const
+	{
+		return m_DeviceParams.computeWaveOps;
 	}
 
 	//puncho start - R1.2: expose the backend's volatile-buffer stride alignment for preflight

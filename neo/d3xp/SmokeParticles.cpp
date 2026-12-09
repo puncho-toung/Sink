@@ -36,6 +36,11 @@ static const char* smokeParticle_SnapshotName = "_SmokeParticle_Snapshot_";
 // multiples of 4096 are exact in float anywhere in the world, so the anchor never rounds
 static const float SMOKE_ANCHOR_GRID = 4096.0f;
 
+// H2: the smoke's surfaces span the whole world ( MIN_WORLD_COORD .. MAX_WORLD_COORD ) so that a particle is never
+// frustum-culled out of a view it is partly in. r_smokeTightBounds 1 folds each surface's bounds to its own quads
+// instead, so a distant burst culls; 0 ( the default ) keeps the whole-world bounds, byte-for-byte as before
+static idCVar r_smokeTightBounds( "r_smokeTightBounds", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "compute tight particle AABBs for idSmokeParticles instead of MIN_WORLD_COORD/MAX_WORLD_COORD" );
+
 /*
 ================
 idSmokeParticles::idSmokeParticles
@@ -436,8 +441,15 @@ bool idSmokeParticles::UpdateRenderEntity( renderEntity_s* renderEntity, const r
 		tri->numVerts = quads * 4;
 
 		// just always draw the particles: the whole world, in the anchor's frame
-		tri->bounds[0] = idVec3( MIN_WORLD_COORD ) - renderEntity->origin;
-		tri->bounds[1] = idVec3( MAX_WORLD_COORD ) - renderEntity->origin;
+		if( r_smokeTightBounds.GetBool() )
+		{
+			tri->bounds.Clear();		// folded to the quads below; the verts are already in the anchor's frame
+		}
+		else
+		{
+			tri->bounds[0] = idVec3( MIN_WORLD_COORD ) - renderEntity->origin;
+			tri->bounds[1] = idVec3( MAX_WORLD_COORD ) - renderEntity->origin;
+		}
 
 		tri->numVerts = 0;
 		for( last = NULL, smoke = active->smokes; smoke; smoke = next )
@@ -480,7 +492,15 @@ bool idSmokeParticles::UpdateRenderEntity( renderEntity_s* renderEntity, const r
 			g.originalRandom = g.random;
 			g.age = g.frac * stage->particleLife;
 
+			const int firstVert = tri->numVerts;
 			tri->numVerts += stage->CreateParticle( &g, tri->verts + tri->numVerts );
+			if( r_smokeTightBounds.GetBool() )
+			{
+				for( int v = firstVert; v < tri->numVerts; v++ )
+				{
+					tri->bounds.AddPoint( tri->verts[v].xyz );
+				}
+			}
 
 			last = smoke;
 		}
@@ -491,6 +511,10 @@ bool idSmokeParticles::UpdateRenderEntity( renderEntity_s* renderEntity, const r
 
 		if( tri->numVerts == 0 )
 		{
+			if( r_smokeTightBounds.GetBool() )
+			{
+				tri->bounds.Zero();		// never leave the cleared [ 1e30, -1e30 ] inverted bounds behind
+			}
 
 			// they were all removed
 			renderEntity->hModel->FreeSurfaceTriangles( tri );

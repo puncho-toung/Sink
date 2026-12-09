@@ -19,6 +19,7 @@ VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Integrated : register( u0 );
 Texture3D<float> t_NoGlow : register( t1 );
 VK_IMAGE_FORMAT( "r32f" ) RWTexture3D<float> u_NoGlowIntegrated : register( u1 );
 #endif
+Texture2D<uint4> t_SliceMask : register( t2 );		// WP-R3: the 128-bit per-column slice mask ( froxel_slice_mask.cs.hlsl ); read only where froxel.r3Parms.x > 0.0
 // *INDENT-ON*
 
 [numthreads( 8, 8, 1 )]
@@ -61,8 +62,25 @@ void main( uint3 columnId : SV_DispatchThreadID )
 	{
 		nearFace = FroxelSliceFar( float( k - 1 ) );
 	}
+	// WP-R3: where the slice mask is active, an empty slice's slab adds nothing and passes everything ( the inject stored
+	// clear air there ), so the cumulative is unchanged; the mask lets the loop skip the resolved load and the exp for it
+	const bool useMask = froxel.r3Parms.x > 0.0;
+	uint4 sliceMask = uint4( 0u, 0u, 0u, 0u );
+	if( useMask )
+	{
+		sliceMask = t_SliceMask.Load( int3( columnId.xy, 0 ) );
+	}
 	for( ; k <= readLast; k++ )
 	{
+		if( useMask && k < 128u && ( sliceMask[ k >> 5 ] & ( 1u << ( k & 31u ) ) ) == 0u )
+		{
+			nearFace = FroxelSliceFar( float( k ) );
+			u_Integrated[ uint3( columnId.xy, k ) ] = float4( inScatter, transmittance );
+#if defined( USE_GLOW ) && USE_GLOW
+			u_NoGlowIntegrated[ uint3( columnId.xy, k ) ] = noGlow;
+#endif
+			continue;
+		}
 		// sigma_s * L and sigma_t, per unit
 		const float4 slice = t_Resolved[ uint3( columnId.xy, k ) ] * froxel.sliceParms.z;
 
