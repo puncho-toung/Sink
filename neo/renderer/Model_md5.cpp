@@ -213,7 +213,11 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 
 	idList<vertexWeight_t> tempWeights;
 	tempWeights.SetNum( count );
-	assert( numJoints < 256 );		// so we can pack into bytes
+	if( numJoints > 256 )
+	{
+		parser.Error( "idMD5Mesh::ParseMesh: numJoints (%d) exceeds 256-joint byte limit", numJoints );
+	}
+	assert( numJoints <= 256 );		// so we can pack into bytes
 
 	for( int i = 0; i < count; i++ )
 	{
@@ -311,21 +315,33 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 		// some models do have >4 joint weights, so it is necessary to sort and renormalize
 
 		// sort the weights and take the four largest
-		int	weights[256];
+		// bounded insertion scan: no allocation, and O( numWeights * MAX_VERTEX_WEIGHTS ) instead
+		// of the O( numWeights^2 ) bubble sort. The strict > keeps the scan stable, so equal
+		// weights stay in file order just like the old bubble sort did.
+		int topWeights[MAX_VERTEX_WEIGHTS] = { 0 };
 		const int numWeights = numWeightsForVertex[ i ];
+		int usedWeights = 0;
+		float totalWeight = 0.0f;
 		for( int j = 0; j < numWeights; j++ )
 		{
-			weights[j] = firstWeightForVertex[i] + j;
-		}
-		// bubble sort
-		for( int j = 0; j < numWeights; j++ )
-		{
-			for( int k = 0; k < numWeights - 1 - j; k++ )
+			const int weightIdx = firstWeightForVertex[i] + j;
+			const float w = tempWeights[weightIdx].jointWeight;
+			totalWeight += w;
+
+			int insertPos = usedWeights;
+			while( insertPos > 0 && w > tempWeights[topWeights[insertPos - 1]].jointWeight )
 			{
-				if( tempWeights[weights[k]].jointWeight < tempWeights[weights[k + 1]].jointWeight )
+				insertPos--;
+			}
+			if( insertPos < MAX_VERTEX_WEIGHTS )
+			{
+				const int newCount = Min( usedWeights + 1, MAX_VERTEX_WEIGHTS );
+				for( int k = newCount - 1; k > insertPos; k-- )
 				{
-					SwapValues( weights[k], weights[k + 1] );
+					topWeights[k] = topWeights[k - 1];
 				}
+				topWeights[insertPos] = weightIdx;
+				usedWeights = newCount;
 			}
 		}
 
@@ -334,19 +350,16 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 			maxWeightsPerVert = numWeights;
 		}
 
-		const int usedWeights = Min( MAX_VERTEX_WEIGHTS, numWeights );
-
-		float totalWeight = 0;
-		for( int j = 0; j < numWeights; j++ )
-		{
-			totalWeight += tempWeights[weights[j]].jointWeight;
-		}
 		assert( totalWeight > 0.999f && totalWeight < 1.001f );
 
-		float usedWeight = 0;
+		float usedWeight = 0.0f;
 		for( int j = 0; j < usedWeights; j++ )
 		{
-			usedWeight += tempWeights[weights[j]].jointWeight;
+			usedWeight += tempWeights[topWeights[j]].jointWeight;
+		}
+		if( usedWeight <= 0.0f )
+		{
+			usedWeight = 1.0f;
 		}
 
 		const float residualWeight = totalWeight - usedWeight;
@@ -359,7 +372,7 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 		byte finalJointIndecies[MAX_VERTEX_WEIGHTS] = { 0 };
 		for( int j = 0; j < usedWeights; j++ )
 		{
-			const vertexWeight_t& weight = tempWeights[weights[j]];
+			const vertexWeight_t& weight = tempWeights[topWeights[j]];
 			const int jointIndex = weight.joint;
 			const float fw = weight.jointWeight;
 			assert( fw >= 0.0f && fw <= 1.0f );
@@ -1406,39 +1419,112 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 	TransformJoints( staticModel->jointsInverted, joints.Num(), ent->joints, invertedDefaultPose.Ptr() );
 
 	// create all the surfaces
-	idMD5Mesh* mesh = meshes.Ptr();
-	for( int i = 0; i < meshes.Num(); i++, mesh++ )
-	{
-		// avoid deforming the surface if it will be a nodraw due to a skin remapping
-		const idMaterial* shader = mesh->shader;
+	// surfaces are looked up by id through an index table instead of the O( S^2 )
+	// FindSurfaceWithId / DeleteSurfaceWithId scans. Surfaces with a negative id, and ids
+	// outside the mesh range, are left alone, and the relative order of the surfaces is kept.
+	const int numMeshes = meshes.Num();
+	idTempArray<int> surfIndexById( numMeshes );
+	idTempArray<const idMaterial*> resolvedShaders( numMeshes );
+	idTempArray<bool> keepSurf( staticModel->surfaces.Num() );
 
-		shader = R_RemapShaderBySkin( shader, ent->customSkin, ent->customShader );
+	for( int i = 0; i < numMeshes; i++ )
+	{
+		surfIndexById[i] = -1;
+		resolvedShaders[i] = NULL;
+	}
+	for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+	{
+		keepSurf[s] = true;
+
+		const int id = staticModel->surfaces[s].id;
+		if( id >= 0 && id < numMeshes )
+		{
+			surfIndexById[id] = s;
+		}
+	}
+
+	// pass 1: resolve the shaders and drop the surfaces that end up as a nodraw due to skin remapping
+	bool anyDeleted = false;
+	for( int i = 0; i < numMeshes; i++ )
+	{
+		const idMaterial* shader = R_RemapShaderBySkin( meshes[i].shader, ent->customSkin, ent->customShader );
 
 		if( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
 		{
-			staticModel->DeleteSurfaceWithId( i );
-			mesh->surfaceNum = -1;
+			resolvedShaders[i] = NULL;
+			meshes[i].surfaceNum = -1;
+
+			if( surfIndexById[i] >= 0 )
+			{
+				R_FreeStaticTriSurf( staticModel->surfaces[surfIndexById[i]].geometry );
+				staticModel->surfaces[surfIndexById[i]].geometry = NULL;
+				keepSurf[surfIndexById[i]] = false;
+				anyDeleted = true;
+			}
+		}
+		else
+		{
+			resolvedShaders[i] = shader;
+		}
+	}
+
+	if( anyDeleted )
+	{
+		int writeIdx = 0;
+		for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+		{
+			if( !keepSurf[s] )
+			{
+				continue;
+			}
+			if( writeIdx != s )
+			{
+				staticModel->surfaces[writeIdx] = staticModel->surfaces[s];
+			}
+			writeIdx++;
+		}
+		staticModel->surfaces.SetNum( writeIdx );
+
+		for( int i = 0; i < numMeshes; i++ )
+		{
+			surfIndexById[i] = -1;
+		}
+		for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+		{
+			const int id = staticModel->surfaces[s].id;
+			if( id >= 0 && id < numMeshes )
+			{
+				surfIndexById[id] = s;
+			}
+		}
+	}
+
+	// pass 2: deform the surviving surfaces
+	for( int i = 0; i < numMeshes; i++ )
+	{
+		if( resolvedShaders[i] == NULL )
+		{
 			continue;
 		}
 
 		modelSurface_t* surf;
 
-		int surfaceNum = 0;
-		if( staticModel->FindSurfaceWithId( i, surfaceNum ) )
+		const int surfaceNum = surfIndexById[i];
+		if( surfaceNum >= 0 )
 		{
-			mesh->surfaceNum = surfaceNum;
+			meshes[i].surfaceNum = surfaceNum;
 			surf = &staticModel->surfaces[surfaceNum];
 		}
 		else
 		{
-			mesh->surfaceNum = staticModel->NumSurfaces();
+			meshes[i].surfaceNum = staticModel->NumSurfaces();
 			surf = &staticModel->surfaces.Alloc();
 			surf->geometry = NULL;
 			surf->shader = NULL;
 			surf->id = i;
 		}
 
-		mesh->UpdateSurface( ent, ent->joints, staticModel->jointsInverted, surf );
+		meshes[i].UpdateSurface( ent, ent->joints, staticModel->jointsInverted, surf );
 		assert( surf->geometry != NULL );	// to get around compiler warning
 
 		// the deformation of the tangents can be deferred until each surface is added to the view

@@ -124,7 +124,7 @@ static void R_VerifyEndFrame()
 R_VerifyPrintSortKeys
 
 Called from R_SortDrawSurfs after the sort and before the keys are overwritten with the sorted
-pointers. keys[] is in draw order; each key is ( sort << 32 ) | ( dist << 16 ) | index, with
+pointers. keys[] is in draw order; each key is ( ( sortBits >> 2 ) << 34 ) | ( dist << 18 ) | index, with
 index = numDrawSurfs - 1 - original position (tr_frontend_main.cpp; zero-based since 2R R4.3, one higher before).
 ==================
 */

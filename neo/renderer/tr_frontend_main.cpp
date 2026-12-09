@@ -282,7 +282,7 @@ static void R_SortDrawSurfs( drawSurf_t** drawSurfs, const int numDrawSurfs )
 	}
 
 	// the keys come from frame memory. They were taken from the stack: 8 bytes a surface, half of the Game/Draw thread's
-	// 1 MiB at the cap
+	// 1 MiB at the old 65k cap, 2 MiB at 262,144
 	uint64* indices = ( uint64* )R_FrameAlloc( numDrawSurfs * sizeof( indices[0] ), FRAME_ALLOC_DRAW_SURFACE_POINTER );
 
 	// sort the draw surfs in descending key order ( the quicksort below puts larger keys first ), so:
@@ -295,6 +295,12 @@ static void R_SortDrawSurfs( drawSurf_t** drawSurfs, const int numDrawSurfs )
 	{
 		float sort = SS_POST_PROCESS - drawSurfs[i]->sort;
 		assert( sort >= 0.0f );
+		if( sort <= 0.0f )
+		{
+			sort = 0.0f;	// ensure positive +0.0f sign bit so (sortBits >> 2) stays strictly non-negative
+		}
+		uint32 sortBits = 0;
+		memcpy( &sortBits, &sort, sizeof( sortBits ) );
 
 		uint64 dist = 0;
 		if( drawSurfs[i]->frontEndGeo != NULL )
@@ -317,7 +323,9 @@ static void R_SortDrawSurfs( drawSurf_t** drawSurfs, const int numDrawSurfs )
 #endif
 		}
 
-		indices[i] = ( ( numDrawSurfs - 1 - i ) & DRAWSURF_SORT_INDEX_MASK ) | ( dist << DRAWSURF_SORT_INDEX_BITS ) | ( ( uint64 )( *( uint32* )&sort ) << 32 );
+		indices[i] = ( ( uint64 )( numDrawSurfs - 1 - i ) & DRAWSURF_SORT_INDEX_MASK ) |
+					 ( ( dist & 0xFFFFULL ) << DRAWSURF_SORT_INDEX_BITS ) |
+					 ( ( uint64 )( sortBits >> DRAWSURF_SORT_FLOAT_RSHIFT ) << DRAWSURF_SORT_VALUE_SHIFT );
 	}
 
 	const int64 MAX_LEVELS = 128;
@@ -1305,7 +1313,7 @@ void R_RenderView( viewDef_t* parms )
 	//puncho start - R5 join: the cut of a view above the sort's space comes before the light lists are built, so a
 	// surface that is cut takes no pool words, no upload and keeps no light's shadow maps alive ( the cut stood behind
 	// R_OptimizeViewLightsList; the surfaces kept are the first in link order either way )
-	// The packed sort key has only 16 bits for the draw-surface index.
+	// The packed sort key has only 18 bits for the draw-surface index.
 	tr.pc.c_drawSurfs += tr.viewDef->numDrawSurfs;
 	const int maxSorted = r_maxSortedDrawSurfs.GetInteger();
 	if( tr.viewDef->numDrawSurfs > maxSorted )

@@ -2160,33 +2160,113 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 
 	TransformJointsFast( staticModel->jointsInverted, md5joints.Num(), ent->joints, invertedDefaultPose.Ptr() );
 
-	if( !staticModel->surfaces.Num() )
+	// the snapshot surfaces are looked up by id through an index table instead of scanning the
+	// snapshot list for every source surface, which was O( S^2 ) and never set surf->id at all
+	const int numSrcSurfs = surfaces.Num();
+	idTempArray<int> surfIndexById( numSrcSurfs );
+	idTempArray<bool> keepSurf( staticModel->surfaces.Num() );
+	idTempArray<bool> active( numSrcSurfs );
+
+	for( int i = 0; i < numSrcSurfs; i++ )
 	{
-		for( int i = 0 ; i < surfaces.Num(); i++ )
+		surfIndexById[i] = -1;
+	}
+	for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+	{
+		keepSurf[s] = true;
+
+		const int id = staticModel->surfaces[s].id;
+		if( id >= 0 && id < numSrcSurfs )
 		{
-			modelSurface_t* newSurf = &staticModel->surfaces.Alloc();
-			newSurf->geometry = NULL;
-			newSurf->shader = surfaces[i].shader;
+			surfIndexById[id] = s;
 		}
 	}
 
-	int surfIdx = 0;
-	for( modelSurface_t& surf : staticModel->surfaces )
+	// pass 1: resolve the shaders against the entity skin and drop the hidden surfaces
+	bool anyDeleted = false;
+	for( int i = 0; i < numSrcSurfs; i++ )
 	{
-
-		const idMaterial* shader = surf.shader;
-		shader = R_RemapShaderBySkin( shader, ent->customSkin, ent->customShader );
+		const idMaterial* shader = R_RemapShaderBySkin( surfaces[i].shader, ent->customSkin, ent->customShader );
 
 		if( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
 		{
-			staticModel->DeleteSurfaceWithId( surfIdx++ );
+			active[i] = false;
+
+			const int s = surfIndexById[i];
+			if( s >= 0 )
+			{
+				R_FreeStaticTriSurf( staticModel->surfaces[s].geometry );
+				staticModel->surfaces[s].geometry = NULL;
+				keepSurf[s] = false;
+				anyDeleted = true;
+			}
+		}
+		else
+		{
+			active[i] = true;
+		}
+	}
+
+	if( anyDeleted )
+	{
+		int writeIdx = 0;
+		for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+		{
+			if( !keepSurf[s] )
+			{
+				continue;
+			}
+			if( writeIdx != s )
+			{
+				staticModel->surfaces[writeIdx] = staticModel->surfaces[s];
+			}
+			writeIdx++;
+		}
+		staticModel->surfaces.SetNum( writeIdx );
+
+		for( int i = 0; i < numSrcSurfs; i++ )
+		{
+			surfIndexById[i] = -1;
+		}
+		for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+		{
+			const int id = staticModel->surfaces[s].id;
+			if( id >= 0 && id < numSrcSurfs )
+			{
+				surfIndexById[id] = s;
+			}
+		}
+	}
+
+	// pass 2: deform the surviving surfaces
+	for( int i = 0; i < numSrcSurfs; i++ )
+	{
+		if( !active[i] )
+		{
 			continue;
 		}
 
-		UpdateSurface( ent, ent->joints, staticModel->jointsInverted, &surf, surfaces[surfIdx++] );
-		assert( surf.geometry != NULL );
-		surf.geometry->staticModelWithJoints = staticModel;
-		staticModel->bounds.AddBounds( surf.geometry->bounds );
+		modelSurface_t* surf;
+
+		const int surfaceNum = surfIndexById[i];
+		if( surfaceNum >= 0 )
+		{
+			surf = &staticModel->surfaces[surfaceNum];
+		}
+		else
+		{
+			surf = &staticModel->surfaces.Alloc();
+			surf->geometry = NULL;
+			surf->id = i;
+		}
+		// UpdateSurface does not touch surf->shader, so keep the unremapped source shader
+		// just like idMD5Mesh::UpdateSurface does
+		surf->shader = surfaces[i].shader;
+
+		UpdateSurface( ent, ent->joints, staticModel->jointsInverted, surf, surfaces[i] );
+		assert( surf->geometry != NULL );
+		surf->geometry->staticModelWithJoints = staticModel;
+		staticModel->bounds.AddBounds( surf->geometry->bounds );
 	}
 
 	return staticModel;

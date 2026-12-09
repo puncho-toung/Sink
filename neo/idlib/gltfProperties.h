@@ -765,7 +765,7 @@ public:
 class gltfData
 {
 public:
-	gltfData() : fileName( "" ), fileNameHash( 0 ), json( nullptr ), data( nullptr ), totalChunks( -1 ) { };
+	gltfData() : fileName( "" ), fileNameHash( 0 ), json( nullptr ), totalChunks( -1 ) { };
 	~gltfData();
 	byte* AddData( int size, int* bufferID = nullptr );
 	byte* GetJsonData( int& size )
@@ -775,6 +775,10 @@ public:
 	}
 	byte* GetData( int index )
 	{
+		if( index < 0 || index >= data.Num() )
+		{
+			return nullptr;
+		}
 		return data[index];
 	}
 	void FileName( const idStr& file, int hash )
@@ -1551,7 +1555,7 @@ private:
 	int	fileNameHash;
 
 	byte* json;
-	byte** data;
+	idList<byte*> data;
 	int jsonDataLength;
 	int totalChunks;
 

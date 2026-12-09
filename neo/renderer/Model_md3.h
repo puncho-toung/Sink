@@ -43,7 +43,7 @@ Private structures used by the MD3 loader.
 #define MD3_VERSION			15
 
 // surface geometry should not exceed these limits
-#define	SHADER_MAX_VERTEXES	1000
+#define	SHADER_MAX_VERTEXES	4096
 #define	SHADER_MAX_INDEXES	(6*SHADER_MAX_VERTEXES)
 
 // limits

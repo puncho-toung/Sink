@@ -1276,87 +1276,109 @@ void idBrittleFracture::CreateFractures( const idRenderModel* renderModel )
 	physicsObj.SetOrigin( GetPhysics()->GetOrigin(), 0 );
 	physicsObj.SetAxis( GetPhysics()->GetAxis(), 0 );
 
-	const modelSurface_t* surf = renderModel->Surface( 0 );
-	material = surf->shader;
+	// The first surface with a shader decides the shard contents; a model with no shader at all
+	// leaves material NULL and the contents stay unset
+	material = NULL;
 
 	idMat3 physAxis;
 	physAxis = physicsObj.GetAxis();
-	if( isXraySurface )
-	{
-		idFixedWinding w;
 
-		for( int i = 0; i < 4; i++ )
+	for( int surfNum = 0; surfNum < renderModel->NumSurfaces(); surfNum++ )
+	{
+		const modelSurface_t* surf = renderModel->Surface( surfNum );
+		if( surf == NULL || surf->geometry == NULL )
 		{
-			const idDrawVert* v = &surf->geometry->verts[i];
-			w.AddPoint( idVec5( v->xyz, v->GetTexCoord() ) );
+			continue;
+		}
+		if( material == NULL && surf->shader != NULL )
+		{
+			material = surf->shader;
 		}
 
-		idRandom2 random( entityNumber );
-		Fracture_r( w , random );
-
-	}
-	else
-	{
-		const idDrawVert* verts = surf->geometry->verts;
-		triIndex_t* indexes = surf->geometry->indexes;
-
-		for( int j = 0; j < surf->geometry->numIndexes; j += 3 )
+		if( isXraySurface )
 		{
-			int i0 = indexes[ j + 0 ];
-			int i1 = indexes[ j + 1 ];
-			int i2 = indexes[ j + 2 ];
-			idFixedWinding w;
-			w.AddPoint( idVec5( verts[i2].xyz, verts[i2].GetTexCoord() ) );
-			w.AddPoint( idVec5( verts[i1].xyz, verts[i1].GetTexCoord() ) );
-			w.AddPoint( idVec5( verts[i0].xyz, verts[i0].GetTexCoord() ) );
-			idPlane p1;
-			w.GetPlane( p1 );
-			for( int k = j + 3; k < surf->geometry->numIndexes && ( w.GetNumPoints() + 1 < MAX_POINTS_ON_WINDING ); k += 3 )
+			if( surf->geometry->numVerts < 4 )
 			{
-				int i3 = indexes[ k + 0 ];
-				int i4 = indexes[ k + 1 ];
-				int i5 = indexes[ k + 2 ];
-				idFixedWinding w2;
-				w2.AddPoint( idVec5( verts[i5].xyz, verts[i5].GetTexCoord() ) );
-				w2.AddPoint( idVec5( verts[i4].xyz, verts[i4].GetTexCoord() ) );
-				w2.AddPoint( idVec5( verts[i3].xyz, verts[i3].GetTexCoord() ) );
-				idPlane p2;
-				w2.GetPlane( p2 );
-				if( p1 != p2 )
+				continue;
+			}
+
+			idFixedWinding w;
+
+			for( int i = 0; i < 4; i++ )
+			{
+				const idDrawVert* v = &surf->geometry->verts[i];
+				w.AddPoint( idVec5( v->xyz, v->GetTexCoord() ) );
+			}
+
+			idRandom2 random( entityNumber );
+			Fracture_r( w , random );
+
+		}
+		else
+		{
+			const idDrawVert* verts = surf->geometry->verts;
+			triIndex_t* indexes = surf->geometry->indexes;
+
+			for( int j = 0; j < surf->geometry->numIndexes; j += 3 )
+			{
+				int i0 = indexes[ j + 0 ];
+				int i1 = indexes[ j + 1 ];
+				int i2 = indexes[ j + 2 ];
+				idFixedWinding w;
+				w.AddPoint( idVec5( verts[i2].xyz, verts[i2].GetTexCoord() ) );
+				w.AddPoint( idVec5( verts[i1].xyz, verts[i1].GetTexCoord() ) );
+				w.AddPoint( idVec5( verts[i0].xyz, verts[i0].GetTexCoord() ) );
+				idPlane p1;
+				w.GetPlane( p1 );
+				for( int k = j + 3; k < surf->geometry->numIndexes && ( w.GetNumPoints() + 1 < MAX_POINTS_ON_WINDING ); k += 3 )
 				{
-					break;
-				}
-				bool found = false;
-				for( int w1i = 0; w1i < w.GetNumPoints(); w1i++ )
-				{
-					for( int w2i = 0; w2i < w2.GetNumPoints(); w2i++ )
+					int i3 = indexes[ k + 0 ];
+					int i4 = indexes[ k + 1 ];
+					int i5 = indexes[ k + 2 ];
+					idFixedWinding w2;
+					w2.AddPoint( idVec5( verts[i5].xyz, verts[i5].GetTexCoord() ) );
+					w2.AddPoint( idVec5( verts[i4].xyz, verts[i4].GetTexCoord() ) );
+					w2.AddPoint( idVec5( verts[i3].xyz, verts[i3].GetTexCoord() ) );
+					idPlane p2;
+					w2.GetPlane( p2 );
+					if( p1 != p2 )
 					{
-						if( CompareVec5( w[w1i], w2[w2i] ) && CompareVec5( w[( w1i + 1 ) % w.GetNumPoints()], w2[( w2i + 2 ) % w2.GetNumPoints()] ) )
+						break;
+					}
+					bool found = false;
+					for( int w1i = 0; w1i < w.GetNumPoints(); w1i++ )
+					{
+						for( int w2i = 0; w2i < w2.GetNumPoints(); w2i++ )
 						{
-							w.InsertPoint( w2[( w2i + 1 ) % w2.GetNumPoints()], ( w1i + 1 ) % w.GetNumPoints() );
-							j = k;
-							found = true;
+							if( CompareVec5( w[w1i], w2[w2i] ) && CompareVec5( w[( w1i + 1 ) % w.GetNumPoints()], w2[( w2i + 2 ) % w2.GetNumPoints()] ) )
+							{
+								w.InsertPoint( w2[( w2i + 1 ) % w2.GetNumPoints()], ( w1i + 1 ) % w.GetNumPoints() );
+								j = k;
+								found = true;
+								break;
+							}
+						}
+						if( found )
+						{
 							break;
 						}
 					}
-					if( found )
+					if( !found )
 					{
 						break;
 					}
 				}
-				if( !found )
-				{
-					break;
-				}
-			}
 
-			idRandom2 random( entityNumber );
-			Fracture_r( w, random );
+				idRandom2 random( entityNumber );
+				Fracture_r( w, random );
+			}
 		}
 	}
 
-
-	physicsObj.SetContents( material->GetContentFlags() );
+	if( material != NULL )
+	{
+		physicsObj.SetContents( material->GetContentFlags() );
+	}
 	SetPhysics( &physicsObj );
 }
 

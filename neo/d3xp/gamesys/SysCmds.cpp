@@ -4453,6 +4453,12 @@ bool FindEntityGUIs( idEntity* ent, const modelSurface_t** surfaces,  int maxSur
 	assert( surfaces != NULL );
 	assert( ent != NULL );
 
+	if( maxSurfs <= 0 )
+	{
+		guiSurfaces = 0;
+		return false;
+	}
+
 	memset( surfaces, 0x00, sizeof( modelSurface_t* ) * maxSurfs );
 	guiSurfaces = 0;
 
@@ -4477,7 +4483,14 @@ bool FindEntityGUIs( idEntity* ent, const modelSurface_t** surfaces,  int maxSur
 		}
 		if( shader->GetEntityGui() > 0 )
 		{
-			surfaces[ guiSurfaces++ ] = surf;
+			if( guiSurfaces < maxSurfs )
+			{
+				surfaces[ guiSurfaces++ ] = surf;
+			}
+			else
+			{
+				break;
+			}
 		}
 	}
 

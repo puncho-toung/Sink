@@ -575,6 +575,10 @@ void R_RangeCheckIndexes( const srfTriangles_t* tri )
 	{
 		common->Error( "R_RangeCheckIndexes: numVerts < 0" );
 	}
+	if( tri->numVerts > 65536 )
+	{
+		common->Error( "R_RangeCheckIndexes: numVerts (%d) exceeds 16-bit triIndex_t limit (65536)", tri->numVerts );
+	}
 
 	// must specify an integral number of triangles
 	if( tri->numIndexes % 3 != 0 )

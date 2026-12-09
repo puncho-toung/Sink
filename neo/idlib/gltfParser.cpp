@@ -158,9 +158,6 @@ gltf_accessor_component::Type GetComponentTypeEnum( int id  , uint* sizeInBytes 
 	return gltf_accessor_component::Type::Count;
 }
 
-//some arbitrary amount for now.
-#define GLTF_MAX_CHUNKS 32
-
 idList<gltfData*>	gltfData::dataList;
 idHashIndex			gltfData::fileDataHash;
 
@@ -390,25 +387,21 @@ byte* gltfData::AddData( int size, int* bufferID/*=nullptr*/ )
 	if( totalChunks == -1 )
 	{
 		json  = ( byte* ) Mem_ClearedAlloc( size, TAG_IDLIB_GLTF );
-		totalChunks++;
+		totalChunks = 0;
 		jsonDataLength = size;
 		return json;
 	}
 
-	int id = totalChunks;
-
-	if( data == nullptr )
-	{
-		data = ( byte** ) Mem_ClearedAlloc( GLTF_MAX_CHUNKS * sizeof( byte* ), TAG_IDLIB_GLTF );
-	}
-	data[totalChunks++] = ( byte* ) Mem_ClearedAlloc( size, TAG_IDLIB_GLTF );
+	byte* chunk = ( byte* ) Mem_ClearedAlloc( size, TAG_IDLIB_GLTF );
+	int id = data.Append( chunk );
+	totalChunks = data.Num();
 
 	if( bufferID )
 	{
 		*bufferID = id;
 	}
 
-	return data[id];
+	return chunk;
 }
 
 bool gltfItem_uri::Convert()
@@ -2320,21 +2313,18 @@ idList<idQuat*>& gltfData::GetAccessorView( gltfAccessor* accessor )
 gltfData::~gltfData()
 {
 
-	if( data )
+	for( int i = 0; i < data.Num(); i++ )
 	{
-		while( totalChunks )
-		{
-			Mem_Free( data[--totalChunks] );
-		}
-		Mem_Free( data );
+		Mem_Free( data[i] );
 	}
+	data.Clear();
+	totalChunks = -1;
 
 	if( json )
 	{
 		Mem_Free( json );
 	}
 
-	data = nullptr;
 	json = nullptr;
 	ClearData( fileName );
 

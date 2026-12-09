@@ -65,7 +65,7 @@ If you have questions concerning this license or the applicable additional terms
 // DeviceContext bypasses RenderSystem to work directly with this
 idGuiModel* tr_guiModel;
 
-idCVar r_maxSortedDrawSurfs( "r_maxSortedDrawSurfs", "65536", CVAR_RENDERER | CVAR_INTEGER, "the most ambient draw surfaces a view sorts; the surfaces above it are dropped and counted (the sort key has 16 bits for a surface's position)", 1, MAX_SORTED_DRAW_SURFS );
+idCVar r_maxSortedDrawSurfs( "r_maxSortedDrawSurfs", "262144", CVAR_RENDERER | CVAR_INTEGER, "the most ambient draw surfaces a view sorts; the surfaces above it are dropped and counted (the sort key has 18 bits for a surface's position)", 1, MAX_SORTED_DRAW_SURFS );
 
 // functions that are not called every frame
 glconfig_t	glConfig;

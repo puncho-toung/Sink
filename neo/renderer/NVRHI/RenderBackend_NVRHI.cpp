@@ -770,7 +770,7 @@ nvrhi::ITexture* R_ShadowCacheAtlasTexture()
 
 void idRenderBackend::GetCurrentBindingLayout( int type )
 {
-	constexpr auto numBoneMatrices = 480;
+	constexpr auto numBoneMatrices = 768;
 	auto& desc = pendingBindingSetDescs[type];
 
 	if( desc.Num() == 0 )
