@@ -98,7 +98,7 @@ void main( uint3 froxelId : SV_DispatchThreadID )
 			// screen UV with the top-left origin, y down ( the motion vectors' convention ), and the slice coordinate of
 			// the point's distance along last frame's view axis ( clip w )
 			const float2 screenUV = float2( 0.5 + 0.5 * clipPos.x / clipPos.w, 0.5 - 0.5 * clipPos.y / clipPos.w );
-			const float slice = FroxelSliceOf( clipPos.w, froxel.sliceParms.x, froxel.sliceParms.y );
+			const float slice = FroxelSliceOfPrev( clipPos.w );
 			if( all( screenUV >= 0.0 ) && all( screenUV <= 1.0 ) && slice <= froxel.gridSize.z )
 			{
 				// a reprojection that lands on a texel's centre ( a still camera, but for rounding ) reads that texel

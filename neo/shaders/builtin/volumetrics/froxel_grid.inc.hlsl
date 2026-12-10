@@ -42,6 +42,19 @@ struct froxelConstants_t
 	float4 boxMax;			// xyz = its last column, row and slice ( inclusive ), w = 0
 	// WP-R3 ( H2 ): the lazy slice-occupancy mask and the wave cull's switches
 	float4 r3Parms;			// x = 1 where the 128-bit per-column slice mask is active ( froxel_slice_mask.cs.hlsl wrote it ), y = 1 where the inject's wave cull is enabled, zw = 0
+	// WP-R4: guard-sliced piecewise log-depth warp ( current & previous frame )
+	float4 warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = clusterCount
+	float4 warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
+	float4 prevWarpParms;	// previous frame's warpParms ( x <= 0 = uniform log; y,z = prev sliceBias/step if > 0 )
+	float4 prevWarpSeg[9];	// previous frame's warpSeg[0..8]
+	// WP-R5: up to 4 visible portal-area LightGrids for wave-LDS volumetric GI
+	float4 lgParms;			// x = areaCount ( 0..4 ), y = lightScale * forceAmbient, z = minWallSum ( 0.0001 ), w = 0
+	float4 lgOrigin[4];		// [i]: xyz = lightGridOrigin, w = 1 / ( bounds.x * bounds.z )
+	float4 lgInvSize[4];	// [i]: xyz = 1 / lightGridSize, w = 1 / bounds.y
+	float4 lgBounds[4];		// [i]: xyz = bounds, w = 0
+	float4 lgAtlas[4];		// [i]: tileParms
+	float4 lgAabbMin[4];	// [i]: xyz = portalArea globalBounds[0], w = 0
+	float4 lgAabbMax[4];	// [i]: xyz = portalArea globalBounds[1], w = 0
 };
 
 cbuffer c_Froxel : register( b1 )
@@ -60,7 +73,20 @@ float2 FroxelColumnLateral( float2 columnCoord )
 // the far face of slice k of this frame's grid, in units along the view axis ( froxel_slices.inc.hlsl )
 float FroxelSliceFar( float k )
 {
-	return FroxelSliceFarOf( k, froxel.sliceParms.x, froxel.sliceParms.y );
+	return FroxelSliceFarWarped( k, froxel.sliceParms.x, froxel.sliceParms.y, froxel.warpParms, froxel.warpSeg );
+}
+
+// WP-R4: distance along the view axis -> slice coordinate in current or previous frame's grid
+float FroxelSliceOfCurrent( float viewDepth )
+{
+	return FroxelSliceOfWarped( viewDepth, froxel.sliceParms.x, froxel.sliceParms.y, froxel.warpParms, froxel.warpSeg );
+}
+
+float FroxelSliceOfPrev( float viewDepth )
+{
+	const float prevBias = ( froxel.prevWarpParms.y > 0.0 ) ? froxel.prevWarpParms.y : froxel.sliceParms.x;
+	const float prevStep = ( froxel.prevWarpParms.z > 0.0 ) ? froxel.prevWarpParms.z : froxel.sliceParms.y;
+	return FroxelSliceOfWarped( viewDepth, prevBias, prevStep, froxel.prevWarpParms, froxel.prevWarpSeg );
 }
 
 // the centre of a froxel in the relative frame: its column's centre, half way through its slice in the slice coordinate
@@ -122,7 +148,7 @@ float FroxelColumnReach( Texture2D<float> columns, uint2 column )
 			farthest = max( farthest, columns.Load( int3( c, 0 ) ) );
 		}
 	}
-	return ceil( FroxelSliceOf( farthest, froxel.sliceParms.x, froxel.sliceParms.y ) - 0.5 ) + 1.0;
+	return ceil( FroxelSliceOfCurrent( farthest ) - 0.5 ) + 1.0;
 }
 
 #endif // FROXEL_GRID_INC_HLSL

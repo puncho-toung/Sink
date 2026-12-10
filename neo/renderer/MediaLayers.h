@@ -57,7 +57,8 @@ enum mediaNoiseType_t
 	MEDIA_NOISE_WORLEY			= 2,
 	MEDIA_NOISE_PERLINWORLEY	= 3,
 	MEDIA_NOISE_CURL			= 4,
-	MEDIA_NOISE_TEST			= 5
+	MEDIA_NOISE_TEST			= 5,
+	MEDIA_NOISE_STEERABLE		= 6
 };
 
 enum mediaNoiseOp_t

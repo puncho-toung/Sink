@@ -191,6 +191,96 @@ static void ML_GradientNoise( const double px, const double py, const uint32 see
 	gy = g[0][1] + ux * ( g[1][1] - g[0][1] ) + uy * ( g[2][1] - g[0][1] ) + ux * uy * ( g[0][1] - g[1][1] - g[2][1] + g[3][1] ) + duy * ( k1 + ux * k2 );
 }
 
+static void ML_DecodeSteerableMetric( const double metric, double& ux, double& uy, double& alpha )
+{
+	const uint32 m = ( uint32 )( ML_Max( metric, 0.0 ) + 0.5 );
+	const double theta = ( double )( m & 255u ) * ( 6.28318530718 / 256.0 );
+	ux = cos( theta );
+	uy = sin( theta );
+	const uint32 code = ( m >> 8u ) & 255u;
+	alpha = ( code == 0u ) ? 2.0 : ( 1.0 + 3.0 * ( ( double )( code - 1u ) / 254.0 ) );
+}
+
+static void ML_SteerablePerlin2D( const double px, const double py, const double dirX, const double dirY, const double alphaIn, const double swirlAngle,
+								  const uint32 seed, double& value, double& gx, double& gy )
+{
+	const double uLen2 = dirX * dirX + dirY * dirY;
+	const double ux = ( uLen2 > 1e-12 ) ? ( dirX / sqrt( uLen2 ) ) : 1.0;
+	const double uy = ( uLen2 > 1e-12 ) ? ( dirY / sqrt( uLen2 ) ) : 0.0;
+	const double a = ML_Clamp( alphaIn, 1.0, 4.0 );
+	const double aCoeff = a * a - 1.0;
+	const double invAlpha = 1.0 / a;
+	const bool doSwirl = ( swirlAngle != 0.0 );
+	const double sn = doSwirl ? sin( swirlAngle ) : 0.0;
+	const double cs = doSwirl ? cos( swirlAngle ) : 1.0;
+
+	const double ix = floor( px );
+	const double iy = floor( py );
+	const double fx = px - ix;
+	const double fy = py - iy;
+	const int cx = ( int )ix;
+	const int cy = ( int )iy;
+	const double uQx = fx * fx * fx * ( fx * ( fx * 6.0 - 15.0 ) + 10.0 );
+	const double uQy = fy * fy * fy * ( fy * ( fy * 6.0 - 15.0 ) + 10.0 );
+	const double duQx = 30.0 * fx * fx * ( fx * ( fx - 2.0 ) + 1.0 );
+	const double duQy = 30.0 * fy * fy * ( fy * ( fy - 2.0 ) + 1.0 );
+
+	double W = 0.0, dWx = 0.0, dWy = 0.0;
+	double S = 0.0, dSx = 0.0, dSy = 0.0;
+
+	for( int oy = 0; oy <= 1; oy++ )
+	{
+		const double sy = ( oy == 0 ) ? ( 1.0 - uQy ) : uQy;
+		const double dsy = ( oy == 0 ) ? -duQy : duQy;
+		for( int ox = 0; ox <= 1; ox++ )
+		{
+			const double sx = ( ox == 0 ) ? ( 1.0 - uQx ) : uQx;
+			const double dsx = ( ox == 0 ) ? -duQx : duQx;
+			const double s = sx * sy;
+			const double dsx2 = dsx * sy;
+			const double dsy2 = sx * dsy;
+
+			const double dx = fx - ( double )ox;
+			const double dy = fy - ( double )oy;
+			const double dPar = dx * ux + dy * uy;
+			const double dPerpX = dx - dPar * ux;
+			const double dPerpY = dy - dPar * uy;
+			const double e = ( aCoeff > 0.0 ) ? exp( -0.5 * aCoeff * ( dPerpX * dPerpX + dPerpY * dPerpY ) ) : 1.0;
+			const double w = s * e;
+			const double dwx = e * ( dsx2 - ( s * aCoeff ) * dPerpX );
+			const double dwy = e * ( dsy2 - ( s * aCoeff ) * dPerpY );
+
+			double hx, hy;
+			ML_CellHash01( cx + ox, cy + oy, seed, hx, hy );
+			double gx0 = hx * 2.0 - 1.0;
+			double gy0 = hy * 2.0 - 1.0;
+			if( doSwirl )
+			{
+				const double rx = gx0 * cs - gy0 * sn;
+				const double ry = gx0 * sn + gy0 * cs;
+				gx0 = rx;
+				gy0 = ry;
+			}
+			const double gDotU = gx0 * ux + gy0 * uy;
+			const double Bgx = gx0 + ( invAlpha - 1.0 ) * gDotU * ux;
+			const double Bgy = gy0 + ( invAlpha - 1.0 ) * gDotU * uy;
+			const double v = Bgx * dx + Bgy * dy;
+
+			W += w;
+			dWx += dwx;
+			dWy += dwy;
+			S += w * v;
+			dSx += dwx * v + w * Bgx;
+			dSy += dwy * v + w * Bgy;
+		}
+	}
+
+	const double invW = 1.0 / ML_Max( W, 1e-12 );
+	value = S * invW;
+	gx = ( dSx - value * dWx ) * invW;
+	gy = ( dSy - value * dWy ) * invW;
+}
+
 static double ML_Worley( const double px, const double py, const uint32 seed, const double jitter, const int metric )
 {
 	const double ix = floor( px );
@@ -221,7 +311,14 @@ static double ML_Worley( const double px, const double py, const uint32 seed, co
 static double ML_NoiseOctaves( const int type, const double qx, const double qy, const double frequency, const int octaves, const double gain,
 							   const double jitter, const int metric, const uint32 seed, const double width )
 {
-	const double wanted = ML_Clamp( log2( 1.0 / ML_Max( frequency * 2.0 * width, 1e-6 ) ) + 1.0, 0.0, ( double )octaves );
+	double steerUx = 1.0, steerUy = 0.0, steerAlpha = 1.0;
+	const bool steerable = ( type == MEDIA_NOISE_STEERABLE );
+	if( steerable )
+	{
+		ML_DecodeSteerableMetric( ( double )metric, steerUx, steerUy, steerAlpha );
+	}
+	const double effWidth = width * steerAlpha;
+	const double wanted = ML_Clamp( log2( 1.0 / ML_Max( frequency * 2.0 * effWidth, 1e-6 ) ) + 1.0, 0.0, ( double )octaves );
 	double sum = 0.0;
 	double total = 0.0;
 	double amplitude = 1.0;
@@ -236,6 +333,12 @@ static double ML_NoiseOctaves( const int type, const double qx, const double qy,
 			if( type == MEDIA_NOISE_WORLEY )
 			{
 				n = ML_Worley( qx * f, qy * f, seed + o, jitter, metric );
+			}
+			else if( steerable )
+			{
+				double v, gx, gy;
+				ML_SteerablePerlin2D( qx * f, qy * f, steerUx, steerUy, steerAlpha, 0.0, seed + o, v, gx, gy );
+				n = ML_Clamp( 0.5 + 0.5 * v, 0.0, 1.0 );
 			}
 			else
 			{
@@ -313,14 +416,22 @@ static void ML_SlotNoiseGrad( const double kind[4], const double shape[4], const
 {
 	n = 0.5;
 	gx = gy = 0.0;
-	valid = ( int )kind[0] == MEDIA_NOISE_FBM;
+	const int type = ( int )kind[0];
+	valid = ( type == MEDIA_NOISE_FBM || type == MEDIA_NOISE_STEERABLE );
 	if( !valid )
 	{
 		return;
 	}
+	double steerUx = 1.0, steerUy = 0.0, steerAlpha = 1.0;
+	const bool steerable = ( type == MEDIA_NOISE_STEERABLE );
+	if( steerable )
+	{
+		ML_DecodeSteerableMetric( kind[3], steerUx, steerUy, steerAlpha );
+	}
 	const int octaves = ML_Octaves( kind[2] );
 	const double frequency = shape[0];
-	const double wanted = ML_Clamp( log2( 1.0 / ML_Max( frequency * 2.0 * width, 1e-6 ) ) + 1.0, 0.0, ( double )octaves );
+	const double effWidth = width * steerAlpha;
+	const double wanted = ML_Clamp( log2( 1.0 / ML_Max( frequency * 2.0 * effWidth, 1e-6 ) ) + 1.0, 0.0, ( double )octaves );
 	double sum = 0.0, sx = 0.0, sy = 0.0;
 	double total = 0.0;
 	double amplitude = 1.0;
@@ -332,7 +443,14 @@ static void ML_SlotNoiseGrad( const double kind[4], const double shape[4], const
 		if( fade > 0.0 )
 		{
 			double v, vx, vy;
-			ML_GradientNoise( qx * f, qy * f, seed + o, v, vx, vy );
+			if( steerable )
+			{
+				ML_SteerablePerlin2D( qx * f, qy * f, steerUx, steerUy, steerAlpha, 0.0, seed + o, v, vx, vy );
+			}
+			else
+			{
+				ML_GradientNoise( qx * f, qy * f, seed + o, v, vx, vy );
+			}
 			const double u = 0.5 + 0.5 * v;
 			sum += amplitude * fade * ( ML_Clamp( u, 0.0, 1.0 ) - 0.5 );
 			if( u > 0.0 && u < 1.0 )
@@ -357,7 +475,7 @@ static void ML_SlotNoiseGrad( const double kind[4], const double shape[4], const
 static bool ML_IsSlot( const double type )
 {
 	const int t = ( int )type;
-	return t >= MEDIA_NOISE_FBM && t <= MEDIA_NOISE_CURL;
+	return ( t >= MEDIA_NOISE_FBM && t <= MEDIA_NOISE_CURL ) || t == MEDIA_NOISE_STEERABLE;
 }
 
 static double ML_DensitySlots( const mediaLayerCore_t& L, double qx, double qy, const uint32 seed, const double width )
@@ -377,7 +495,7 @@ static double ML_DensitySlots( const mediaLayerCore_t& L, double qx, double qy, 
 			qy += cy * shape[2];
 			continue;
 		}
-		if( type < MEDIA_NOISE_FBM || type > MEDIA_NOISE_PERLINWORLEY )
+		if( !( ( type >= MEDIA_NOISE_FBM && type <= MEDIA_NOISE_PERLINWORLEY ) || type == MEDIA_NOISE_STEERABLE ) )
 		{
 			continue;
 		}
@@ -408,8 +526,15 @@ static double ML_SlotNeed( const double kind[4], const double frequency, const d
 {
 	const int octaves = ML_Octaves( kind[2] );
 	const int type = ( int )kind[0];
-	const double k2 = ( type == MEDIA_NOISE_WORLEY ) ? 0.0 : 6.5;
+	double steerAlpha = 1.0;
+	if( type == MEDIA_NOISE_STEERABLE )
+	{
+		double ux, uy;
+		ML_DecodeSteerableMetric( kind[3], ux, uy, steerAlpha );
+	}
+	const double k2 = ( type == MEDIA_NOISE_WORLEY ) ? 0.0 : ( ( type == MEDIA_NOISE_STEERABLE ) ? ( 6.5 * steerAlpha * steerAlpha ) : 6.5 );
 	const double k1 = ( type == MEDIA_NOISE_WORLEY ) ? ( ( ( int )kind[3] == 1 ) ? 2.0 : 1.0 ) : ( ( type == MEDIA_NOISE_PERLINWORLEY ) ? 1.0 : 0.0 );
+	const double effWidth = width * steerAlpha;
 	double total = 0.0;
 	double amp = 1.0;
 	for( int o = 0; o < octaves; o++ )
@@ -422,7 +547,7 @@ static double ML_SlotNeed( const double kind[4], const double frequency, const d
 	double f = frequency;
 	for( int o = 0; o < octaves; o++ )
 	{
-		const double fade = ML_Clamp( log2( ML_Max( 1.0 / ML_Max( f, 1e-12 ), 1e-12 ) / ML_Max( width, 1e-12 ) ), 0.0, 1.0 );
+		const double fade = ML_Clamp( log2( ML_Max( 1.0 / ML_Max( f, 1e-12 ), 1e-12 ) / ML_Max( effWidth, 1e-12 ) ), 0.0, 1.0 );
 		c2 += amp * fade * f * f;
 		c1 += amp * fade * f;
 		amp *= gain;
@@ -438,11 +563,17 @@ static double ML_SlotCutWidth( const double kind[4], const double frequency, con
 		return footprint;
 	}
 	const int octaves = ML_Octaves( kind[2] );
+	double steerScale = 1.0;
+	if( ( int )kind[0] == MEDIA_NOISE_STEERABLE )
+	{
+		double ux, uy;
+		ML_DecodeSteerableMetric( kind[3], ux, uy, steerScale );
+	}
 	double before = 0.0;
 	for( int o = 0; o < octaves; o++ )
 	{
 		const double cell = 1.0 / ML_Max( frequency * exp2( ( double )o ), 1e-12 );
-		const double after = ML_SlotNeed( kind, frequency, gain, amplitude, tol, plan, ML_Max( 0.5 * cell, footprint ) );
+		const double after = ML_SlotNeed( kind, frequency, gain, amplitude, tol, plan, ML_Max( 0.5 * cell / steerScale, footprint ) );
 		if( after > N )
 		{
 			// the need grows with the square root of the fade where the curvature rules it, linearly where Worley's slope does:
@@ -450,7 +581,7 @@ static double ML_SlotCutWidth( const double kind[4], const double frequency, con
 			const double fracLin = ( N - before ) / ML_Max( after - before, 1e-12 );
 			const double fracSq = ( N * N - before * before ) / ML_Max( after * after - before * before, 1e-12 );
 			const double frac = ML_Clamp( ML_Min( fracLin, fracSq ), 0.0, 1.0 );
-			return ML_Max( cell / exp2( frac ), footprint );
+			return ML_Max( ( cell / steerScale ) / exp2( frac ), footprint );
 		}
 		before = after;
 	}
@@ -487,7 +618,7 @@ static double ML_EdgeNoise( const mediaLayerCore_t& L, const double x, const dou
 	{
 		return ML_Noise( x, y, L.noiseFreq, L.noiseSeed, width );
 	}
-	if( t3 < MEDIA_NOISE_FBM || t3 > MEDIA_NOISE_PERLINWORLEY )
+	if( !( ( t3 >= MEDIA_NOISE_FBM && t3 <= MEDIA_NOISE_PERLINWORLEY ) || t3 == MEDIA_NOISE_STEERABLE ) )
 	{
 		return 0.5;
 	}
@@ -3213,6 +3344,195 @@ static void ML_BillowTest( const bool gpu )
 					cpu.Num(), worstTau, worstCase, worstT, worstX, worstW, outsideDiffer, over, ( over == 0 ) ? "PASS" : "FAIL" );
 }
 
+static void ML_SteerableTest( const bool gpu )
+{
+	// 1. Isotropic equivalence (alpha = 1.0, swirl = 0.0) against ML_GradientNoise (< 1e-12)
+	idRandom rnd( 5209 );
+	double worstIso = 0.0;
+	for( int i = 0; i < 64; i++ )
+	{
+		const double px = ( rnd.RandomFloat() - 0.5 ) * 20.0;
+		const double py = ( rnd.RandomFloat() - 0.5 ) * 20.0;
+		const double ang = 6.28318530718 * rnd.RandomFloat();
+		const uint32 seed = 7u + 131u * ( uint32 )( i % 5 );
+		double v0, gx0, gy0, v1, gx1, gy1;
+		ML_GradientNoise( px, py, seed, v0, gx0, gy0 );
+		ML_SteerablePerlin2D( px, py, cos( ang ), sin( ang ), 1.0, 0.0, seed, v1, gx1, gy1 );
+		worstIso = ML_Max( worstIso, ML_Max( fabs( v1 - v0 ), ML_Max( fabs( gx1 - gx0 ), fabs( gy1 - gy0 ) ) ) );
+	}
+	// 2. Analytic quotient-rule gradient vs central finite difference (< 1e-4 of base freq)
+	const uint32 metrics[4] = { 256u, ( 64u << 8 ) | 0u, ( 128u << 8 ) | 37u, ( 220u << 8 ) | 145u };
+	struct steerCase_t
+	{
+		double kind[4];
+		double shape[4];
+		double q[2];
+		uint32 seed;
+		double width;
+	};
+	idList<steerCase_t> gradCases;
+	double worstFd = 0.0;
+	int numFd = 0, overFd = 0;
+	for( int i = 0; i < 120; i++ )
+	{
+		steerCase_t& c = gradCases.Alloc();
+		c.kind[0] = MEDIA_NOISE_STEERABLE;
+		c.kind[1] = 0.0;
+		c.kind[2] = 1 + ( i % 3 );
+		c.kind[3] = ( double )metrics[ i & 3 ];
+		c.shape[0] = 1.0 / ( 32.0 + 96.0 * rnd.RandomFloat() );
+		c.shape[1] = 0.45 + 0.2 * rnd.RandomFloat();
+		c.shape[2] = 0.0;
+		c.shape[3] = 0.0;
+		c.q[0] = 2000.0 * ( rnd.RandomFloat() - 0.5 );
+		c.q[1] = 2000.0 * ( rnd.RandomFloat() - 0.5 );
+		c.seed = 7u + 131u * ( uint32 )( i % 5 );
+		c.width = ( i % 3 == 0 ) ? 0.0 : 12.0 * rnd.RandomFloat();
+
+		double n, gx, gy;
+		bool valid;
+		ML_SlotNoiseGrad( c.kind, c.shape, c.q[0], c.q[1], c.seed, c.width, n, gx, gy, valid );
+		if( n > 1e-6 && n < 1.0 - 1e-6 )
+		{
+			const double h = 1e-4 / c.shape[0];
+			const double fx = ( ML_SlotNoise( c.kind, c.shape, c.q[0] + h, c.q[1], c.seed, c.width ) - ML_SlotNoise( c.kind, c.shape, c.q[0] - h, c.q[1], c.seed, c.width ) ) / ( 2.0 * h );
+			const double fy = ( ML_SlotNoise( c.kind, c.shape, c.q[0], c.q[1] + h, c.seed, c.width ) - ML_SlotNoise( c.kind, c.shape, c.q[0], c.q[1] - h, c.seed, c.width ) ) / ( 2.0 * h );
+			const double err = ML_Max( fabs( fx - gx ), fabs( fy - gy ) ) / c.shape[0];
+			worstFd = ML_Max( worstFd, ( err != err ) ? 1e30 : err );
+			numFd++;
+			if( !( err <= 1e-4 ) )
+			{
+				overFd++;
+			}
+		}
+	}
+	// 3. Optical depth brute-force parity on MEDIA_NOISE_STEERABLE layers
+	idList<mediaLayerCase_t> optCases;
+	double worstBrute = 0.0;
+	int overBrute = 0;
+	for( int i = 0; i < 32; i++ )
+	{
+		mediaLayerCase_t c;
+		memset( &c, 0, sizeof( c ) );
+		mediaLayerCore_t& L = c.L;
+		L.shape = ( i & 1 ) ? MEDIA_SHAPE_ELLIPSOID : MEDIA_SHAPE_BOX;
+		L.extents[0] = 120.0;
+		L.extents[1] = 90.0;
+		L.extents[2] = 48.0;
+		L.layerBottom = 0.0;
+		L.layerTop = 0.7;
+		L.density = 0.02;
+		L.softness = 6.0;
+		L.edgeTop = 10.0;
+		L.edgeBottom = ( i & 2 ) ? 4.0 : 0.0;
+		L.noiseFreq = 1.0 / 64.0;
+		L.noiseSeed = ( double )( i % 5 );
+		L.noise3[0] = MEDIA_NOISE_STEERABLE;
+		L.noise3[1] = 1 + ( i % 3 );
+		L.noise3[2] = 0.5;
+		L.noise3[3] = ( double )metrics[ i & 3 ];
+		L.noise1[0] = ( i % 3 == 0 ) ? MEDIA_NOISE_STEERABLE : MEDIA_NOISE_NONE;
+		L.noise1[1] = MEDIA_OP_MULTIPLY;
+		L.noise1[2] = 2;
+		L.noise1[3] = ( double )metrics[ ( i + 1 ) & 3 ];
+		L.shape1[0] = 1.0 / 80.0;
+		L.shape1[1] = 0.5;
+		L.shape1[2] = 1.0;
+		for( int k = 0; k < 3; k++ )
+		{
+			c.from[k] = ( rnd.RandomFloat() * 2.0 - 1.0 ) * L.extents[k] * 1.2;
+			c.to[k] = ( rnd.RandomFloat() * 2.0 - 1.0 ) * L.extents[k] * 1.2;
+		}
+		c.maxSteps = ( i & 1 ) ? 4 : 16;
+		c.footprintH = ( i & 1 ) ? 4.0 : 0.0;
+		c.footprintV = ( i & 1 ) ? 2.0 : 0.0;
+		ML_RoundCase( c );
+		optCases.Append( c );
+		const double tau = R_MediaLayerOpticalDepth( c.L, c.from, c.to, c.maxSteps, c.footprintH, c.footprintV, NULL, NULL, NULL );
+		const double brute = ML_BruteForce( c );
+		const double err = fabs( tau - brute );
+		worstBrute = ML_Max( worstBrute, ( err != err ) ? 1e30 : err );
+		if( !( err <= 0.02 ) )
+		{
+			overBrute++;
+		}
+	}
+	common->Printf( "mediaLayersTest steerable cpu: isoDiff %.3g (<1e-12), %d grad fd worst %.3g (<1e-4, %d over), %d opt brute worst %.3g (<0.02, %d over): %s\n",
+					worstIso, numFd, worstFd, overFd, optCases.Num(), worstBrute, overBrute,
+					( worstIso <= 1e-12 && overFd == 0 && overBrute == 0 ) ? "PASS" : "FAIL" );
+	if( !gpu )
+	{
+		return;
+	}
+	idList<mediaLayerTestCaseGPU_t> gpuCases;
+	for( int i = 0; i < gradCases.Num(); i++ )
+	{
+		steerCase_t& c = gradCases[i];
+		for( int k = 0; k < 4; k++ )
+		{
+			c.kind[k] = ML_F( c.kind[k] );
+			c.shape[k] = ML_F( c.shape[k] );
+		}
+		c.q[0] = ML_F( c.q[0] );
+		c.q[1] = ML_F( c.q[1] );
+		c.width = ML_F( c.width );
+		mediaLayerTestCaseGPU_t& g = gpuCases.Alloc();
+		memset( &g, 0, sizeof( g ) );
+		g.footprint[1] = 2.0f;
+		g.from[0] = ( float )c.q[0];
+		g.from[1] = ( float )c.q[1];
+		g.from[2] = ( float )c.seed;
+		g.to[3] = ( float )c.width;
+		for( int k = 0; k < 4; k++ )
+		{
+			g.noise1[k] = ( float )c.kind[k];
+			g.shape1[k] = ( float )c.shape[k];
+		}
+	}
+	for( int i = 0; i < optCases.Num(); i++ )
+	{
+		ML_CaseToGPU( optCases[i], gpuCases.Alloc() );
+	}
+	idList<float> out;
+	if( !ML_RunGPU( gpuCases, out ) )
+	{
+		common->Printf( "mediaLayersTest steerable gpu: NOT RUN\n" );
+		return;
+	}
+	double worstN = 0.0, worstG = 0.0, worstOpt = 0.0;
+	int overGradGpu = 0, overOptGpu = 0;
+	for( int i = 0; i < gradCases.Num(); i++ )
+	{
+		const steerCase_t& c = gradCases[i];
+		double n, gx, gy;
+		bool valid;
+		ML_SlotNoiseGrad( c.kind, c.shape, c.q[0], c.q[1], c.seed, c.width, n, gx, gy, valid );
+		const double en = fabs( ( double )out[4 * i] - n );
+		const double eg = ML_Max( fabs( ( double )out[4 * i + 1] - gx ), fabs( ( double )out[4 * i + 2] - gy ) ) / c.shape[0];
+		worstN = ML_Max( worstN, ( en != en ) ? 1e30 : en );
+		worstG = ML_Max( worstG, ( eg != eg ) ? 1e30 : eg );
+		if( !( en <= 1e-4 ) || !( eg <= 1e-3 ) || out[4 * i + 3] != 1.0f )
+		{
+			overGradGpu++;
+		}
+	}
+	for( int i = 0; i < optCases.Num(); i++ )
+	{
+		const mediaLayerCase_t& c = optCases[i];
+		const double cpuTau = R_MediaLayerOpticalDepth( c.L, c.from, c.to, c.maxSteps, c.footprintH, c.footprintV, NULL, NULL, NULL );
+		const int gIdx = gradCases.Num() + i;
+		const double err = fabs( ( double )out[4 * gIdx] - cpuTau );
+		worstOpt = ML_Max( worstOpt, ( err != err ) ? 1e30 : err );
+		if( !( err <= 1e-3 ) )
+		{
+			overOptGpu++;
+		}
+	}
+	common->Printf( "mediaLayersTest steerable gpu: %d grad (worst n %.3g g %.3g, %d over), %d opt (worst %.3g, %d over): %s\n",
+					gradCases.Num(), worstN, worstG, overGradGpu, optCases.Num(), worstOpt, overOptGpu,
+					( overGradGpu == 0 && overOptGpu == 0 ) ? "PASS" : "FAIL" );
+}
+
 CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin against the model's fixed cases ( within 1e-9 ); 'gpu' also runs the test kernel against the CPU twin ( within 1e-4 in optical depth )", NULL )
 {
 	const double cpuBound = 1e-9;
@@ -3260,6 +3580,7 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 		ML_SlabTest( false );		// lane L S1: the closed form's CPU checks
 		ML_GradTest( false );		// lane L S1 ( the billows )
 		ML_BillowTest( false );		// lane L B2 ( the billows rebuilt )
+		ML_SteerableTest( false );	// WP-R5b: steerable Perlin CPU checks
 		return;
 	}
 	// the table's cases rounded to float ( as M1a ), then M1c's cases ( made in float )
@@ -3456,4 +3777,5 @@ CONSOLE_COMMAND( mediaLayersTest, "track M ( M1a ): the layer core's CPU twin ag
 	ML_SlabTest( true );		// lane L S1
 	ML_GradTest( true );		// lane L S1 ( the billows )
 	ML_BillowTest( true );		// lane L B2 ( the billows rebuilt )
+	ML_SteerableTest( true );	// WP-R5b: steerable Perlin CPU + GPU parity
 }

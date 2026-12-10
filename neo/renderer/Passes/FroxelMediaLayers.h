@@ -190,7 +190,7 @@ private:
 	float						billowCheckNoise[6];
 	nvrhi::TextureHandle		span;
 	nvrhi::BindingSetHandle		kernelSet;
-	nvrhi::IResource*			kernelSetKey[6];		// WP-B1b: and the depth and sky mask
+	nvrhi::IResource*			kernelSetKey[7];		// WP-B1b: and the depth, sky mask, and WP-R5b t8 swirl buffer
 
 	nvrhi::BindingLayoutHandle	injectLayouts[2];			// [ glow ]
 	nvrhi::ComputePipelineHandle injectPipelines[2][2][2];		// [ clearAir ][ glow ][ wave ]
@@ -198,7 +198,8 @@ private:
 	nvrhi::ComputePipelineHandle shadowPipelines[2][2][2];		// [ clearAir ][ glow ][ wave ]
 	nvrhi::ComputePipelineHandle shadowBillowPipelines[2][2][2];	// lane L S1: the billows' self-shadow forms ( froxel_inject_shadow_billows.cs ), [ clearAir ][ glow ][ wave ]
 	nvrhi::TextureHandle		dummySliceMask;				// WP-R3 ( H2 ): 1x1 RGBA32_UINT dummy bound at u3
-	nvrhi::BufferHandle			dummySwirlEddies;			// WP-R3 ( H2 ): 1x float4 dummy bound at t8
+	nvrhi::BufferHandle			dummySwirlEddies;			// WP-R3 / WP-R5b ( H2 ): 1x swirlEddy_t dummy bound at t8 when idle
+	nvrhi::BufferHandle			swirlEddies;				// WP-R5b: lazy 512 B buffer for <= 16 Rankine swirl eddies ( t8 ); null until active
 	nvrhi::TextureHandle		dummyStirTiles;				// WP-R3 ( H2 ): 1x1x1 RG16F dummy bound at t9
 	nvrhi::BindingSetHandle		shadowSets[2];
 	nvrhi::ITexture*			shadowSetSpan[2];

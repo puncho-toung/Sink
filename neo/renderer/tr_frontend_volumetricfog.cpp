@@ -31,6 +31,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "RenderCommon.h"
 #include "VolumetricFog.h"
+#include "MediaVolume.h"
+
+idCVar r_volumetricFogLightGrid( "r_volumetricFogLightGrid", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R5: sample up to 4 visible portal-area LightGrids via wave-LDS prefetch for volumetric fog ambient GI; 0 = global SH ambient baseline" );
 
 /*
 ==========================================================================================
@@ -1065,5 +1068,141 @@ void R_VolumetricFogRecordCap( const lightListView_t* llv )
 	{
 		fogCapWarned = true;
 		common->Warning( "lightlists: %d lights past the %d records of a view add nothing to the froxel fog", llv->stats.capped, LL_MAX_RECORDS );
+	}
+}
+
+/*
+====================
+R_VolumetricFogGatherLightGridAreas
+
+WP-R5: select up to FOG_MAX_LIGHTGRID_AREAS visible portal areas holding valid LightGrids for volumetric fog GI.
+Priority: camera enclosing area, areas touching fog lights or placed media bounds, then largest visible screen area.
+====================
+*/
+void R_VolumetricFogGatherLightGridAreas( viewDef_t* viewDef )
+{
+	if( !r_volumetricFogLightGrid.GetBool() || viewDef == NULL || viewDef->isSubview || viewDef->renderWorld == NULL || viewDef->renderWorld->numPortalAreas <= 0 )
+	{
+		return;
+	}
+	const idRenderWorldLocal* world = viewDef->renderWorld;
+	struct lgCandidate_t
+	{
+		int		area;
+		double	score;
+	};
+	lgCandidate_t best[ FOG_MAX_LIGHTGRID_AREAS ];
+	int bestCount = 0;
+	for( int i = 0; i < world->numPortalAreas; i++ )
+	{
+		const portalArea_t& area = world->portalAreas[i];
+		if( area.viewCount != tr.viewCount && i != viewDef->areaNum )
+		{
+			continue;
+		}
+		const idBounds& ab = area.globalBounds;
+		if( ab.IsCleared() || ab[0].x >= ab[1].x || ab[0].y >= ab[1].y || ab[0].z >= ab[1].z )
+		{
+			continue;
+		}
+		const LightGrid& lg = area.lightGrid;
+		if( lg.lightGridBounds[0] <= 0 || lg.lightGridBounds[1] <= 0 || lg.lightGridBounds[2] <= 0
+				|| lg.lightGridSize.x <= 0.0f || lg.lightGridSize.y <= 0.0f || lg.lightGridSize.z <= 0.0f
+				|| lg.lightGridPoints.Num() <= 0 )
+		{
+			continue;
+		}
+		// Read baked frontend-owned irradianceImage (backend mutates liveIrradianceImage asynchronously)
+		const idImage* img = lg.irradianceImage;
+		if( img == NULL || img->IsDefaulted() )
+		{
+			continue;
+		}
+		double score = 0.0;
+		if( i == viewDef->areaNum )
+		{
+			score += 1e12;
+		}
+		bool touchesFog = false;
+		for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+		{
+			if( vLight->lightShader != NULL && vLight->lightShader->IsFogLight() && vLight->lightDef != NULL && ab.IntersectsBounds( vLight->lightDef->globalLightBounds ) )
+			{
+				touchesFog = true;
+				break;
+			}
+		}
+		if( !touchesFog && viewDef->mediaView != NULL )
+		{
+			for( int v = 0; v < viewDef->mediaView->numVolumes; v++ )
+			{
+				if( v != viewDef->mediaView->blanket && ab.IntersectsBounds( viewDef->mediaView->worldBounds[v] ) )
+				{
+					touchesFog = true;
+					break;
+				}
+			}
+		}
+		if( touchesFog )
+		{
+			score += 1e9;
+		}
+		if( world->areaScreenRect != NULL )
+		{
+			const idScreenRect& r = world->areaScreenRect[i];
+			if( r.x2 >= r.x1 && r.y2 >= r.y1 )
+			{
+				score += ( double )( r.x2 - r.x1 + 1 ) * ( double )( r.y2 - r.y1 + 1 );
+			}
+		}
+		// Tie-break by proximity to camera (handles areaNum < 0 where areaScreenRect ties on all areas)
+		const idVec3& eyeW = viewDef->renderView.vieworg;
+		double dist2 = 0.0;
+		for( int a = 0; a < 3; a++ )
+		{
+			if( eyeW[a] < ab[0][a] )
+			{
+				const double d = ab[0][a] - eyeW[a];
+				dist2 += d * d;
+			}
+			else if( eyeW[a] > ab[1][a] )
+			{
+				const double d = eyeW[a] - ab[1][a];
+				dist2 += d * d;
+			}
+		}
+		score += 1e6 / ( 1.0 + dist2 );
+		int insertPos = bestCount;
+		while( insertPos > 0 && best[ insertPos - 1 ].score < score )
+		{
+			insertPos--;
+		}
+		if( insertPos < FOG_MAX_LIGHTGRID_AREAS )
+		{
+			const int limit = Min( bestCount, FOG_MAX_LIGHTGRID_AREAS - 1 );
+			for( int m = limit; m > insertPos; m-- )
+			{
+				best[m] = best[m - 1];
+			}
+			best[ insertPos ].area = i;
+			best[ insertPos ].score = score;
+			if( bestCount < FOG_MAX_LIGHTGRID_AREAS )
+			{
+				bestCount++;
+			}
+		}
+	}
+	if( bestCount <= 0 )
+	{
+		return;
+	}
+	if( viewDef->froxelView == NULL )
+	{
+		viewDef->froxelView = ( froxelView_t* )R_ClearedFrameAlloc( sizeof( froxelView_t ), FRAME_ALLOC_UNKNOWN );
+	}
+	viewDef->froxelView->numLightGridAreas = bestCount;
+	for( int i = 0; i < bestCount; i++ )
+	{
+		viewDef->froxelView->lightGridAreas[i] = best[i].area;
 	}
 }

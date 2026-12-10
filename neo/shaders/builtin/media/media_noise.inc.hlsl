@@ -10,12 +10,30 @@
 #ifndef MEDIA_NOISE_INC_HLSL
 #define MEDIA_NOISE_INC_HLSL
 
+#include "builtin/media/steerable_noise.inc.hlsl"
+
 #define MEDIA_NOISE_NONE			0	// off ( V4's FOG_NOISE_NONE )
 #define MEDIA_NOISE_FBM				1	// gradient-noise fBm: soft lumps
 #define MEDIA_NOISE_WORLEY			2	// cellular: 1 - F1 ( metric 0 ), F2 - F1 ( metric 1 )
 #define MEDIA_NOISE_PERLINWORLEY	3	// fBm remapped by Worley's fBm
 #define MEDIA_NOISE_CURL			4	// the curl of a noise potential: a warp of the points later slots read
 #define MEDIA_NOISE_TEST			5	// the reference model's stand-in ( two products of sines, media_layers.inc.hlsl ): the core's fixed cases
+#define MEDIA_NOISE_STEERABLE		6	// WP-R5b / H1: Rice anisotropic steerable Perlin with analytic gradient
+
+// Optional per-thread flow override from Rankine swirl eddies (t8 in froxel_media_layers; 0 when idle)
+static float4 g_MediaSteerOverride = float4( 0.0, 0.0, 0.0, 0.0 );
+
+void MediaSteerableParams( uint metric, out float2 dir, out float alpha, out float swirl )
+{
+	SteerableDecodeMetric( float( metric ), dir, alpha );
+	swirl = 0.0;
+	if( g_MediaSteerOverride.z > 0.0 )
+	{
+		dir = g_MediaSteerOverride.xy;
+		alpha = g_MediaSteerOverride.z;
+		swirl = g_MediaSteerOverride.w;
+	}
+}
 
 #define MEDIA_OP_MULTIPLY	0
 #define MEDIA_OP_ADD		1
@@ -98,7 +116,16 @@ float MediaWorley( float2 p, uint seed, float jitter, uint metric )
 // ( V4: the width is two froxel widths' half; here the core's cut ). 0 .. 1, middle 0.5
 float MediaNoiseOctaves( uint type, float2 q, float frequency, uint octaves, float gain, float jitter, uint metric, uint seed, float width )
 {
-	const float wanted = clamp( log2( 1.0 / max( frequency * 2.0 * width, 1e-6 ) ) + 1.0, 0.0, float( octaves ) );
+	float2 steerDir = float2( 1.0, 0.0 );
+	float steerAlpha = 1.0;
+	float steerSwirl = 0.0;
+	const bool steerable = ( type == MEDIA_NOISE_STEERABLE );
+	if( steerable )
+	{
+		MediaSteerableParams( metric, steerDir, steerAlpha, steerSwirl );
+	}
+	const float effWidth = width * steerAlpha;
+	const float wanted = clamp( log2( 1.0 / max( frequency * 2.0 * effWidth, 1e-6 ) ) + 1.0, 0.0, float( octaves ) );
 	float sum = 0.0;
 	float total = 0.0;
 	float amplitude = 1.0;
@@ -109,7 +136,19 @@ float MediaNoiseOctaves( uint type, float2 q, float frequency, uint octaves, flo
 		const float fade = saturate( wanted - float( o ) );
 		if( fade > 0.0 )
 		{
-			const float n = ( type == MEDIA_NOISE_WORLEY ) ? MediaWorley( q * f, seed + o, jitter, metric ) : saturate( 0.5 + 0.5 * MediaGradientNoise( q * f, seed + o ).x );
+			float n;
+			if( type == MEDIA_NOISE_WORLEY )
+			{
+				n = MediaWorley( q * f, seed + o, jitter, metric );
+			}
+			else if( steerable )
+			{
+				n = saturate( 0.5 + 0.5 * SteerablePerlin2D( q * f, steerDir, steerAlpha, steerSwirl, seed + o ).x );
+			}
+			else
+			{
+				n = saturate( 0.5 + 0.5 * MediaGradientNoise( q * f, seed + o ).x );
+			}
 			sum += amplitude * fade * ( n - 0.5 );
 		}
 		amplitude *= gain;
@@ -171,13 +210,23 @@ float MediaSlotNoise( float4 kind, float4 shape, float2 q, uint seed, float widt
 */
 float4 MediaSlotNoiseGrad( float4 kind, float4 shape, float2 q, uint seed, float width )
 {
-	if( uint( kind.x ) != MEDIA_NOISE_FBM )
+	const uint type = uint( kind.x );
+	if( type != MEDIA_NOISE_FBM && type != MEDIA_NOISE_STEERABLE )
 	{
 		return float4( 0.5, 0.0, 0.0, 0.0 );
 	}
+	float2 steerDir = float2( 1.0, 0.0 );
+	float steerAlpha = 1.0;
+	float steerSwirl = 0.0;
+	const bool steerable = ( type == MEDIA_NOISE_STEERABLE );
+	if( steerable )
+	{
+		MediaSteerableParams( uint( kind.w ), steerDir, steerAlpha, steerSwirl );
+	}
 	const uint octaves = clamp( uint( kind.z ), 1u, 8u );
 	const float frequency = shape.x;
-	const float wanted = clamp( log2( 1.0 / max( frequency * 2.0 * width, 1e-6 ) ) + 1.0, 0.0, float( octaves ) );
+	const float effWidth = width * steerAlpha;
+	const float wanted = clamp( log2( 1.0 / max( frequency * 2.0 * effWidth, 1e-6 ) ) + 1.0, 0.0, float( octaves ) );
 	float sum = 0.0;
 	float2 grad = float2( 0.0, 0.0 );
 	float total = 0.0;
@@ -189,7 +238,7 @@ float4 MediaSlotNoiseGrad( float4 kind, float4 shape, float2 q, uint seed, float
 		const float fade = saturate( wanted - float( o ) );
 		if( fade > 0.0 )
 		{
-			const float3 g = MediaGradientNoise( q * f, seed + o );
+			const float3 g = steerable ? SteerablePerlin2D( q * f, steerDir, steerAlpha, steerSwirl, seed + o ) : MediaGradientNoise( q * f, seed + o );
 			const float v = 0.5 + 0.5 * g.x;
 			sum += amplitude * fade * ( saturate( v ) - 0.5 );
 			if( v > 0.0 && v < 1.0 )
@@ -222,7 +271,7 @@ float MediaDensitySlots( float4 kind1, float4 shape1, float4 kind2, float4 shape
 			q += MediaCurl( q, shape.x, clamp( uint( kind.z ), 1u, 8u ), shape.y, slotSeed, width ) * shape.z;
 			continue;
 		}
-		if( type < MEDIA_NOISE_FBM || type > MEDIA_NOISE_PERLINWORLEY )
+		if( !( ( type >= MEDIA_NOISE_FBM && type <= MEDIA_NOISE_PERLINWORLEY ) || type == MEDIA_NOISE_STEERABLE ) )
 		{
 			continue;
 		}
@@ -255,9 +304,21 @@ float MediaDensitySlots( float4 kind1, float4 shape1, float4 kind2, float4 shape
 	octave alone over- or under-counts with the gain ). Gradient noise's 0.5 + 0.5 g has a curvature of about 6.5 a cell^2
 	( Neon's estimate; the brute-force gate of mediaLayersTest checks it ), Worley's 1 - F1 a slope of 1 a cell, F2 - F1 of 2.
 */
-float MediaSlotCurvature( float type )
+float MediaSlotCurvature( float type, float metric )
 {
-	return ( uint( type ) == MEDIA_NOISE_WORLEY ) ? 0.0 : 6.5;
+	if( uint( type ) == MEDIA_NOISE_WORLEY )
+	{
+		return 0.0;
+	}
+	if( uint( type ) == MEDIA_NOISE_STEERABLE )
+	{
+		float2 dir;
+		float alpha;
+		float swirl;
+		MediaSteerableParams( uint( metric ), dir, alpha, swirl );
+		return 6.5 * alpha * alpha;
+	}
+	return 6.5;
 }
 
 float MediaSlotSlope( float type, float metric )
@@ -270,8 +331,18 @@ float MediaSlotSlope( float type, float metric )
 float MediaSlotNeed( float4 kind, float frequency, float gain, float amplitude, float tol, float plan, float width )
 {
 	const uint octaves = clamp( uint( kind.z ), 1u, 8u );
-	const float k2 = MediaSlotCurvature( kind.x );
+	const float k2 = MediaSlotCurvature( kind.x, kind.w );
 	const float k1 = MediaSlotSlope( kind.x, kind.w );
+	float steerScale = 1.0;
+	if( uint( kind.x ) == MEDIA_NOISE_STEERABLE )
+	{
+		float2 dir;
+		float alpha;
+		float swirl;
+		MediaSteerableParams( uint( kind.w ), dir, alpha, swirl );
+		steerScale = alpha;
+	}
+	const float effWidth = width * steerScale;
 	float total = 0.0;
 	float amp = 1.0;
 	for( uint o = 0; o < octaves; o++ )
@@ -285,7 +356,7 @@ float MediaSlotNeed( float4 kind, float frequency, float gain, float amplitude, 
 	float f = frequency;
 	for( uint j = 0; j < octaves; j++ )
 	{
-		const float fade = saturate( log2( max( 1.0 / max( f, 1e-12 ), 1e-12 ) / max( width, 1e-12 ) ) );
+		const float fade = saturate( log2( max( 1.0 / max( f, 1e-12 ), 1e-12 ) / max( effWidth, 1e-12 ) ) );
 		c2 += amp * fade * f * f;
 		c1 += amp * fade * f;
 		amp *= gain;
@@ -304,12 +375,21 @@ float MediaSlotCutWidth( float4 kind, float frequency, float gain, float amplitu
 		return footprint;
 	}
 	const uint octaves = clamp( uint( kind.z ), 1u, 8u );
+	float steerScale = 1.0;
+	if( uint( kind.x ) == MEDIA_NOISE_STEERABLE )
+	{
+		float2 dir;
+		float alpha;
+		float swirl;
+		MediaSteerableParams( uint( kind.w ), dir, alpha, swirl );
+		steerScale = alpha;
+	}
 	float before = 0.0;
 	for( uint o = 0; o < octaves; o++ )
 	{
 		const float cell = 1.0 / max( frequency * exp2( float( o ) ), 1e-12 );
 		// the need with octaves 0 .. o whole: a width of half the cell of octave o keeps it whole and drops the finer
-		const float after = MediaSlotNeed( kind, frequency, gain, amplitude, tol, plan, max( 0.5 * cell, footprint ) );
+		const float after = MediaSlotNeed( kind, frequency, gain, amplitude, tol, plan, max( 0.5 * cell / steerScale, footprint ) );
 		if( after > N )
 		{
 			// the need grows with the square root of the fade where the curvature rules it, linearly where Worley's slope does:
@@ -317,7 +397,7 @@ float MediaSlotCutWidth( float4 kind, float frequency, float gain, float amplitu
 			const float fracLin = ( N - before ) / max( after - before, 1e-12 );
 			const float fracSq = ( N * N - before * before ) / max( after * after - before * before, 1e-12 );
 			const float frac = saturate( min( fracLin, fracSq ) );
-			return max( cell / exp2( frac ), footprint );
+			return max( ( cell / steerScale ) / exp2( frac ), footprint );
 		}
 		before = after;
 	}

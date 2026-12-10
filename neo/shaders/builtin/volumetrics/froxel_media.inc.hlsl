@@ -6,6 +6,8 @@
 #ifndef FROXEL_MEDIA_INC_HLSL
 #define FROXEL_MEDIA_INC_HLSL
 
+#include "builtin/media/steerable_noise.inc.hlsl"
+
 struct fogMedium_t			// 208 bytes
 {
 	float4 sphere;			// xyz = the bounding sphere's centre in the relative frame, w = 1 / r^2; 0 = unbounded ( no group test )
@@ -57,6 +59,7 @@ static const uint FOG_NOISE_FBM				= 1;	// gradient-noise fBm: soft lumps
 static const uint FOG_NOISE_WORLEY			= 2;	// cellular noise: 1 - F1, round billows; or F2 - F1 ( metric 1 ), ridges
 static const uint FOG_NOISE_PERLINWORLEY	= 3;	// fBm remapped by Worley's fBm: puffy lumps with soft insides
 static const uint FOG_NOISE_CURL			= 4;	// the curl of a noise potential: a warp of the points later slots read
+static const uint FOG_NOISE_STEERABLE		= 5;	// WP-R5b / H1: Rice anisotropic steerable 3D Perlin (bounded 1-3 octaves)
 
 static const uint FOG_OP_MULTIPLY	= 0;		// v = v * n
 static const uint FOG_OP_ADD		= 1;		// v = saturate( v + n * strength )
@@ -226,6 +229,43 @@ float FroxelNoiseOctaves( uint type, float3 q, float frequency, uint octaves, fl
 	return saturate( 0.5 + sum / max( total, 1e-6 ) );
 }
 
+float FroxelNoiseOctavesSteerable( float3 q, float frequency, uint octaves, float gain, float3 uDir, float alpha, uint tile, uint seed, float width )
+{
+	const uint boundedOct = clamp( octaves, 1u, 3u );
+	const float a = ( alpha > 0.0 ) ? clamp( alpha, 1.0, 4.0 ) : 2.0;
+	const float effWidth = width * a;
+	const float wanted = clamp( log2( 1.0 / max( frequency * 2.0 * effWidth, 1e-6 ) ) + 1.0, 0.0, float( boundedOct ) );
+	float sum = 0.0;
+	float total = 0.0;
+	float amplitude = 1.0;
+	float f = frequency;
+	uint t = tile;
+	for( uint o = 0; o < boundedOct; o++ )
+	{
+		total += amplitude;
+		const float fade = saturate( wanted - float( o ) );
+		if( fade > 0.0 )
+		{
+			const float n = saturate( 0.5 + 0.5 * SteerablePerlin3D( q * f, uDir, a, t, seed + o ).x );
+			sum += amplitude * fade * ( n - 0.5 );
+		}
+		amplitude *= gain;
+		f *= 2.0;
+		t *= 2u;
+	}
+	return saturate( 0.5 + sum / max( total, 1e-6 ) );
+}
+
+float3 FroxelSteerDirFromLattice( float4 lattice )
+{
+	const float len2 = dot( lattice.zw, lattice.zw );
+	if( len2 < 1e-12 )
+	{
+		return float3( 1.0, 0.0, 0.0 );
+	}
+	return float3( lattice.zw, sqrt( max( 0.0, 1.0 - len2 ) ) );
+}
+
 // the curl of a potential of three gradient noises, as fBm with the same octave cut: a field without sources, in cells
 // of each octave ( about -1 .. 1 a component ), which a warp multiplies by its strength in units
 float3 FroxelCurl( float3 q, float frequency, uint octaves, float gain, uint tile, uint seed, float width )
@@ -294,6 +334,10 @@ float FroxelMediumSlots( fogMedium_t m, float3 q, float width )
 			const float fbm = FroxelNoiseOctaves( FOG_NOISE_FBM, q, shape.x, octaves, shape.y, lattice.x, 0, tile, seed, width );
 			const float worley = FroxelNoiseOctaves( FOG_NOISE_WORLEY, q, shape.x, octaves, shape.y, lattice.x, 0, tile, seed + 32u, width );
 			n = saturate( ( fbm - ( worley - 1.0 ) ) / max( 2.0 - worley, 1e-3 ) );
+		}
+		else if( type == FOG_NOISE_STEERABLE )
+		{
+			n = FroxelNoiseOctavesSteerable( q, shape.x, octaves, shape.y, FroxelSteerDirFromLattice( lattice ), kind.w, tile, seed, width );
 		}
 		else
 		{
@@ -379,6 +423,10 @@ float FroxelMediumPlacement( fogMedium_t m, float3 q, float width )
 			const float fbm = FroxelNoiseOctaves( FOG_NOISE_FBM, r, shape.x, octaves, shape.y, lattice.x, 0, uint( lattice.y ), 65u, width );
 			const float worley = FroxelNoiseOctaves( FOG_NOISE_WORLEY, r, shape.x, octaves, shape.y, lattice.x, 0, uint( lattice.y ), 97u, width );
 			n = saturate( ( fbm - ( worley - 1.0 ) ) / max( 2.0 - worley, 1e-3 ) );
+		}
+		else if( type == FOG_NOISE_STEERABLE )
+		{
+			n = FroxelNoiseOctavesSteerable( r, shape.x, octaves, shape.y, FroxelSteerDirFromLattice( lattice ), kind.w, uint( lattice.y ), 65u, width );
 		}
 		else
 		{

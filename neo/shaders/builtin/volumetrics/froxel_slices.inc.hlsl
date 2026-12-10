@@ -21,4 +21,54 @@ float FroxelSliceOf( float viewDepth, float sliceBias, float sliceStep )
 	return log( 1.0 + max( viewDepth, 0.0 ) / sliceBias ) / sliceStep;
 }
 
+// WP-R4: far face of slice k under guard-sliced piecewise log-depth warp ( warpParms.x <= 0 selects uniform log )
+// warpSeg[i] = ( uStart, dStart, stepL, 1 / stepL ), where d(u) = ( dStart + sliceBias ) * exp( ( u - uStart ) * stepL ) - sliceBias
+float FroxelSliceFarWarped( float k, float sliceBias, float sliceStep, float4 warpParms, float4 warpSeg[9] )
+{
+	if( warpParms.x <= 0.5 )
+	{
+		return FroxelSliceFarOf( k, sliceBias, sliceStep );
+	}
+	const float u = k + 1.0;
+	if( u <= 0.0 )
+	{
+		return 0.0;
+	}
+	const uint segCount = min( uint( warpParms.x + 0.5 ), 9u );
+	float4 seg = warpSeg[0];
+	[unroll]
+	for( uint i = 1u; i < 9u; ++i )
+	{
+		if( i < segCount && u >= warpSeg[i].x )
+		{
+			seg = warpSeg[i];
+		}
+	}
+	return max( 0.0, ( seg.y + sliceBias ) * exp( ( u - seg.x ) * seg.z ) - sliceBias );
+}
+
+// WP-R4: inverse piecewise log-depth warp: distance along view axis -> continuous slice coordinate
+float FroxelSliceOfWarped( float viewDepth, float sliceBias, float sliceStep, float4 warpParms, float4 warpSeg[9] )
+{
+	if( warpParms.x <= 0.5 )
+	{
+		return FroxelSliceOf( viewDepth, sliceBias, sliceStep );
+	}
+	if( viewDepth <= 0.0 )
+	{
+		return 0.0;
+	}
+	const uint segCount = min( uint( warpParms.x + 0.5 ), 9u );
+	float4 seg = warpSeg[0];
+	[unroll]
+	for( uint i = 1u; i < 9u; ++i )
+	{
+		if( i < segCount && viewDepth >= warpSeg[i].y )
+		{
+			seg = warpSeg[i];
+		}
+	}
+	return seg.x + log( ( viewDepth + sliceBias ) / ( seg.y + sliceBias ) ) * seg.w;
+}
+
 #endif // FROXEL_SLICES_INC_HLSL

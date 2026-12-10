@@ -73,7 +73,7 @@ static int R_MediaBlanketBillowLayer( const mediaView_t* mv )
 	const idVec4& look0 = mv->layerLook[2 * l];
 	const idVec4& look1 = mv->layerLook[2 * l + 1];
 	const int element = ( int )L.info.x;
-	if( look1.w > 0.5f && L.edge.x > 0.0f && ( int )L.noise3.x == MEDIA_NOISE_FBM && ( int )L.shape.x == MEDIA_SHAPE_BOX
+	if( look1.w > 0.5f && L.edge.x > 0.0f && ( ( int )L.noise3.x == MEDIA_NOISE_FBM || ( int )L.noise3.x == MEDIA_NOISE_STEERABLE ) && ( int )L.shape.x == MEDIA_SHAPE_BOX
 			&& look0.x <= 0.0f && look0.y <= 0.0f && L.edge2.y <= 0.0f && L.span.z > 0.0f && L.edge.z > 0.0f
 			&& element >= 0 && element < mv->numElements && mv->elements[element].sigma.w > 0.0f )
 	{
@@ -162,6 +162,7 @@ FroxelMediaLayers::FroxelMediaLayers()
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
 	shadowSetSpan[0] = shadowSetSpan[1] = NULL;
 	shadowSetBillow[0] = shadowSetBillow[1] = NULL;		// lane L S1
+	memset( kernelSetKey, 0, sizeof( kernelSetKey ) );
 	billowMapCorner[0] = billowMapCorner[1] = 0.0;		// lane L B2
 	memset( &billowMapPending, 0, sizeof( billowMapPending ) );
 	billowCheckCorner[0] = billowCheckCorner[1] = 0.0;
@@ -222,8 +223,8 @@ void FroxelMediaLayers::Init( nvrhi::IDevice* device_ )
 	dummySliceMask = device->createTexture( dummyMaskDesc );
 
 	nvrhi::BufferDesc dummySwirlDesc;
-	dummySwirlDesc.byteSize = sizeof( idVec4 );
-	dummySwirlDesc.structStride = sizeof( idVec4 );
+	dummySwirlDesc.byteSize = sizeof( swirlEddy_t );
+	dummySwirlDesc.structStride = sizeof( swirlEddy_t );
 	dummySwirlDesc.initialState = nvrhi::ResourceStates::ShaderResource;
 	dummySwirlDesc.keepInitialState = true;
 	dummySwirlDesc.debugName = "Fog/MediaDummySwirl";
@@ -932,6 +933,9 @@ void FroxelMediaLayers::Reset()
 	{
 		ReleaseBillowMap();		// lane L B2 ( the fix review, Carbon 2 ): no map held through clear air ( made again when the billows run )
 	}
+	swirlEddies = nullptr;
+	kernelSet = nullptr;
+	memset( kernelSetKey, 0, sizeof( kernelSetKey ) );
 	lookRunning = false;
 	fieldRunning = false;		// WP-B1
 	billowsRunning = false;		// lane L S1
@@ -947,9 +951,11 @@ void FroxelMediaLayers::ReleaseVolumes()
 {
 	span = nullptr;
 	span2 = nullptr;		// M1c
+	swirlEddies = nullptr;
 	ReleaseBillowMap();		// lane L B2: the map of the mist's top goes with them ( made again when the billows next run )
 	billowMapCheckRequested = false;		// Neon's review: a request does not outlive the volumes
 	kernelSet = nullptr;
+	memset( kernelSetKey, 0, sizeof( kernelSetKey ) );
 	injectSets[0] = injectSets[1] = nullptr;
 	injectSetSpan[0] = injectSetSpan[1] = NULL;
 	injectDescValid[0] = injectDescValid[1] = false;
@@ -1070,7 +1076,7 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 	// here, so that the inject takes its billows' forms for the whole view or not at all ( the forms without the billows' code run then ). The
 	// map is made or kept, and its placement written, by CheckBillowMap ( before the inject, in this command list )
 	// the switch read once ( the B2 fix review, Carbon 1: a game script's sys.setcvar may run beside the back end )
-	const bool wantBillows = r_fieldFogBillows.GetBool();
+	const bool wantBillows = r_fieldFogBillows.GetBool() && ( mv == NULL || mv->numSwirlEddies == 0 );
 	billowsRunning = fieldRunning && wantBillows && ShadowForms() && CheckBillowMap( commandList, viewDef, mv );
 	if( !wantBillows && billowMap )
 	{
@@ -1108,7 +1114,35 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 				 ( blanket ? view->blanketPlan.x : 0.0f ), ( blanket ? view->blanketPlan.y : 0.0f ) );		// WP-B1b: zw the blanket's plan origin in the world ( its noise stays put )
 	c.look.Set( ( float )idMath::ClampInt( 1, 16, r_volumetricMediaSteps.GetInteger() ), idMath::ClampFloat( 0.25f, 64.0f, r_volumetricMediaCutTolerance.GetFloat() ),
 				r_volumetricMediaDetail.GetBool() ? 1.0f : 0.0f, blanket ? ( float )view->numVolumes : 0.0f );
-	c.field.Set( r_fieldFogFast.GetBool() ? 1.0f : 0.0f, r_fieldFogNoiseHeld.GetBool() ? 1.0f : 0.0f, r_fieldFogCutHeight.GetBool() ? 1.0f : 0.0f, 0.0f );		// WP-B1b; z review L-19
+	// WP-R5b / t8: lazy 512 B Rankine swirl eddy buffer (0 B when idle)
+	int numEddies = ( view->swirlEddies != NULL && view->numSwirlEddies > 0 ) ? Min( view->numSwirlEddies, MAX_MEDIA_SWIRL_EDDIES ) : 0;
+	if( numEddies > 0 )
+	{
+		if( !swirlEddies )
+		{
+			nvrhi::BufferDesc swirlDesc;
+			swirlDesc.byteSize = MAX_MEDIA_SWIRL_EDDIES * sizeof( swirlEddy_t );
+			swirlDesc.structStride = sizeof( swirlEddy_t );
+			swirlDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+			swirlDesc.keepInitialState = true;
+			swirlDesc.debugName = "Fog/MediaSwirlEddies";
+			swirlEddies = device->createBuffer( swirlDesc );
+		}
+		if( swirlEddies )
+		{
+			commandList->writeBuffer( swirlEddies, view->swirlEddies, numEddies * sizeof( swirlEddy_t ) );
+		}
+		else
+		{
+			numEddies = 0;
+		}
+	}
+	else if( swirlEddies )
+	{
+		swirlEddies = nullptr;
+	}
+	nvrhi::IBuffer* swirlBuf = ( numEddies > 0 && swirlEddies ) ? swirlEddies.Get() : dummySwirlEddies.Get();
+	c.field.Set( r_fieldFogFast.GetBool() ? 1.0f : 0.0f, r_fieldFogNoiseHeld.GetBool() ? 1.0f : 0.0f, r_fieldFogCutHeight.GetBool() ? 1.0f : 0.0f, ( float )numEddies );		// WP-B1b; z review L-19; w WP-R5b eddies
 	commandList->writeBuffer( constants, &c, sizeof( c ) );
 	nvrhi::BindingSetDesc setDesc;
 	setDesc.bindings =
@@ -1124,13 +1158,13 @@ void FroxelMediaLayers::Dispatch( nvrhi::ICommandList* commandList, nvrhi::IBuff
 		nvrhi::BindingSetItem::Texture_UAV( 1, span ),
 		nvrhi::BindingSetItem::Texture_UAV( 2, span2 ),
 		nvrhi::BindingSetItem::Texture_UAV( 3, dummySliceMask ),
-		nvrhi::BindingSetItem::StructuredBuffer_SRV( 8, dummySwirlEddies ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 8, swirlBuf ),
 		nvrhi::BindingSetItem::Texture_SRV( 9, dummyStirTiles ),
 		nvrhi::BindingSetItem::Texture_SRV( 6, ( depth != NULL ) ? depth : columns ),		// WP-B1b: read only with the skip on ( a depth then )
 		nvrhi::BindingSetItem::Texture_SRV( 7, ( skyMask != NULL ) ? skyMask : columns )
 	};
 	// the set is made again when a volume it names is another ( the grid changed )
-	nvrhi::IResource* const key[6] = { froxelConstants, columns, media, span.Get(), depth, skyMask };		// span2 is made with span
+	nvrhi::IResource* const key[7] = { froxelConstants, columns, media, span.Get(), depth, skyMask, swirlBuf };		// span2 is made with span
 	if( !kernelSet || memcmp( key, kernelSetKey, sizeof( key ) ) != 0 )
 	{
 		kernelSet = device->createBindingSet( setDesc, layout );
@@ -1368,9 +1402,9 @@ void FroxelMediaLayers::ProbeColumns( const froxelConstants_t& fc, double sliceB
 		double planeT = 1.0, worstPlane = 0.0;	// WP-B1: the blanket's plane closed form against the twin
 		for( int k = 0; k < slices; k++ )
 		{
-			const double nearDepth = sliceBias * ( exp( k * sliceStep ) - 1.0 );
-			const double farDepth = sliceBias * ( exp( ( k + 1 ) * sliceStep ) - 1.0 );
-			const double centreDepth = sliceBias * ( exp( ( k + 0.5 ) * sliceStep ) - 1.0 );
+			const double nearDepth = FroxelCpuSliceFar( ( double )k - 1.0, sliceBias, sliceStep, fc.warpParms, fc.warpSeg );
+			const double farDepth = FroxelCpuSliceFar( ( double )k, sliceBias, sliceStep, fc.warpParms, fc.warpSeg );
+			const double centreDepth = FroxelCpuSliceFar( ( double )k - 0.5, sliceBias, sliceStep, fc.warpParms, fc.warpSeg );
 			const double pieceLength = ( farDepth - nearDepth ) * rayLength;
 			const double sizeX = centreDepth * fc.rayParms.x;
 			const double sizeY = centreDepth * fc.rayParms.y;

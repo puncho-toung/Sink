@@ -74,7 +74,7 @@ static idCVar r_volumetricFogDustWind( "r_volumetricFogDustWind", "16 0 0", CVAR
 // V4e: what the dust costs scales with its noise's kind and octaves, on every froxel the inject fills. Measured at 1920 x 1080
 // on an AMD Radeon 8060S ( RUN v4-2026-11-20, timing v4t2 ): fBm 4 octaves about 400 us of GPU, with the erode about 700,
 // Worley 4 octaves about 1,300, Perlin-Worley with the erode about 2,000. The defaults are fBm, 3 octaves, no erode
-static idCVar r_volumetricFogDustNoise( "r_volumetricFogDustNoise", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the dust's noise: 1 = fBm ( soft lumps; the cheapest ), 2 = Worley ( round billows; about three times fBm's cost ), 3 = Perlin-Worley ( puffy lumps with soft insides; about four times ). The worldspawn's key fog_dust_noise", 1, 3 );
+static idCVar r_volumetricFogDustNoise( "r_volumetricFogDustNoise", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the dust's noise: 1 = fBm ( soft lumps; the cheapest ), 2 = Worley ( round billows; about three times fBm's cost ), 3 = Perlin-Worley ( puffy lumps with soft insides; about four times ), 5 = Rice steerable Perlin ( requires r_steerableNoise 1 ). The worldspawn's key fog_dust_noise", 1, 5 );
 static idCVar r_volumetricFogDustOctaves( "r_volumetricFogDustOctaves", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the octaves of the dust's noise, from its size down by halves; each costs as much as the first ( far froxels run fewer ). The worldspawn's key fog_dust_octaves", 1, 8 );
 static idCVar r_volumetricFogDustErode( "r_volumetricFogDustErode", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "how much a finer fBm at a quarter of the dust's size eats its thin parts ( noise slot 2's erode, at most 3 octaves ); 0 = none. The worldspawn's key fog_dust_erode", 0.0f, 1.0f );
 static idCVar r_volumetricFogDustWarp( "r_volumetricFogDustWarp", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "how far in units a curl field bends the dust's noise ( noise slot 1's warp, the noise in slot 2 and no erode ); 0 = none. The worldspawn's key fog_dust_warp", 0.0f, 1024.0f );
@@ -88,6 +88,9 @@ static idCVar r_volumetricFogLightReachBand( "r_volumetricFogLightReachBand", "0
 // WP-R3: the slice-occupancy mask and the wave-cull inject. Both default off: with both 0 the picture is byte-for-byte the baseline
 static idCVar r_volumetricFogSliceMask( "r_volumetricFogSliceMask", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the resolve and the integrate skip a slice of a column the slice-occupancy mask ( froxel_slice_mask ) marks empty; 0 = every slice is read ( the path before WP-R3 )" );
 static idCVar r_volumetricFogWaveCull( "r_volumetricFogWaveCull", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the inject culls a whole wave of froxel threads at once where the device supports compute wave ops ( Vulkan ); 0 = the per-thread path ( the path before WP-R3 )" );
+static idCVar r_volumetricFogDepthWarp( "r_volumetricFogDepthWarp", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R4: guard-sliced 4-cluster piecewise log-depth warp for bounded fog volumes; 0 = uniform log baseline" );
+extern idCVar r_steerableNoise;
+extern idCVar r_volumetricFogLightGrid;
 // ---- TRACK V ( V6 ): the idle view ( bite V6h ). Fog is placed in volumes with bounds, as lights are: a view that holds
 // none builds nothing for it ----
 static idCVar r_volumetricFogIdle( "r_volumetricFogIdle", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a view in which no fog light is taken and no other medium is set builds nothing for the froxel fog: no light records of its own, no list of changed shadow casters; 0 = every fog view builds them ( the path before V6h, for a paired timing )" );
@@ -392,6 +395,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_HistoryValid( false )
 	, m_HistoryFrame( 0 )
 	, m_HistorySliceStep( 0.0f )
+	, m_PrevClusterCount( 0 )
 	, m_HistoryMedium( 0.0f )
 	, m_JitterIndex( 0 )
 	, m_ApplyColor( NULL )
@@ -446,6 +450,13 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	memset( m_InjectSetKey, 0, sizeof( m_InjectSetKey ) );
 	memset( m_SliceMaskSetKey, 0, sizeof( m_SliceMaskSetKey ) );
 	memset( m_HistoryGrid, 0, sizeof( m_HistoryGrid ) );
+	m_WarpParms.Zero();
+	memset( m_WarpSeg, 0, sizeof( m_WarpSeg ) );
+	m_PrevWarpParms.Zero();
+	memset( m_PrevWarpSeg, 0, sizeof( m_PrevWarpSeg ) );
+	m_ProbeWarpParms.Zero();
+	memset( m_ProbeWarpSeg, 0, sizeof( m_ProbeWarpSeg ) );
+	memset( m_PrevClusters, 0, sizeof( m_PrevClusters ) );
 	memset( m_PrevFogBits, 0, sizeof( m_PrevFogBits ) );
 	m_HistoryMVP = renderMatrix_identity;
 	m_HistoryOrigin.Zero();
@@ -606,6 +617,12 @@ void VolumetricFogPass::ReleaseVolume()
 	m_SliceMask = nullptr;
 	m_SliceMaskSet = nullptr;
 	memset( m_SliceMaskSetKey, 0, sizeof( m_SliceMaskSetKey ) );
+	m_WarpParms.Zero();
+	memset( m_WarpSeg, 0, sizeof( m_WarpSeg ) );
+	m_PrevWarpParms.Zero();
+	memset( m_PrevWarpSeg, 0, sizeof( m_PrevWarpSeg ) );
+	m_PrevClusterCount = 0;
+	memset( m_PrevClusters, 0, sizeof( m_PrevClusters ) );
 }
 
 /*
@@ -1176,7 +1193,7 @@ bool VolumetricFogPass::CheckSliceMask( int gridWidth, int gridHeight, bool want
 	return m_SliceMask != nullptr;
 }
 
-bool VolumetricFogPass::CheckInjectSet()
+bool VolumetricFogPass::CheckInjectSet( nvrhi::ITexture* const lgTex[4] )
 {
 	if( !m_DummySliceMask || !m_DummyTex2D || !m_DummyStructBuf || !m_DummyTex3D )
 	{
@@ -1184,13 +1201,18 @@ bool VolumetricFogPass::CheckInjectSet()
 	}
 	nvrhi::ITexture* shadowAtlas = ( nvrhi::ITexture* )globalImages->shadowAtlasImage->GetTextureID();
 	nvrhi::ITexture* shadowCacheAtlas = R_ShadowCacheAtlasTexture();
-	nvrhi::IResource* key[11] =
+	nvrhi::ITexture* lg0 = ( lgTex != NULL && lgTex[0] != NULL ) ? lgTex[0] : m_DummyTex2D.Get();
+	nvrhi::ITexture* lg1 = ( lgTex != NULL && lgTex[1] != NULL ) ? lgTex[1] : m_DummyTex2D.Get();
+	nvrhi::ITexture* lg2 = ( lgTex != NULL && lgTex[2] != NULL ) ? lgTex[2] : m_DummyTex2D.Get();
+	nvrhi::ITexture* lg3 = ( lgTex != NULL && lgTex[3] != NULL ) ? lgTex[3] : m_DummyTex2D.Get();
+	nvrhi::IResource* key[15] =
 	{
 		backEnd.recordLightsBuffer.Get(), backEnd.shadowRowsBuffer.Get(), backEnd.zBinsBuffer.Get(), backEnd.tileBitsBuffer.Get(),
 		R_ForwardDefaultLightImage( 0 ), R_ForwardDefaultLightImage( 1 ), R_ForwardDefaultLightImage( 2 ), shadowAtlas,
-		backEnd.vanishedPrevBuffer.Get(), shadowCacheAtlas, SliceMaskTexture()		// WP-R3: the mask, so the set rebinds t16 when it is first made
+		backEnd.vanishedPrevBuffer.Get(), shadowCacheAtlas, SliceMaskTexture(),		// WP-R3: the mask, so the set rebinds t16 when it is first made
+		lg0, lg1, lg2, lg3
 	};
-	for( int i = 0; i < 11; i++ )
+	for( int i = 0; i < 15; i++ )
 	{
 		if( key[i] == NULL )
 		{
@@ -1227,10 +1249,10 @@ bool VolumetricFogPass::CheckInjectSet()
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 14, m_MediaMoved ),
 		nvrhi::BindingSetItem::Texture_SRV( 15, shadowCacheAtlas ),
 		nvrhi::BindingSetItem::Texture_SRV( 16, SliceMaskTexture() ),	// WP-R3: the slice mask, or the dummy when off
-		nvrhi::BindingSetItem::Texture_SRV( 25, m_DummyTex2D ),
-		nvrhi::BindingSetItem::Texture_SRV( 26, m_DummyTex2D ),
-		nvrhi::BindingSetItem::Texture_SRV( 27, m_DummyTex2D ),
-		nvrhi::BindingSetItem::Texture_SRV( 28, m_DummyTex2D ),
+		nvrhi::BindingSetItem::Texture_SRV( 25, lg0 ),
+		nvrhi::BindingSetItem::Texture_SRV( 26, lg1 ),
+		nvrhi::BindingSetItem::Texture_SRV( 27, lg2 ),
+		nvrhi::BindingSetItem::Texture_SRV( 28, lg3 ),
 		nvrhi::BindingSetItem::StructuredBuffer_SRV( 29, m_DummyStructBuf ),
 		nvrhi::BindingSetItem::Texture_SRV( 30, m_DummyTex3D ),
 		nvrhi::BindingSetItem::Sampler( 2, commonRenderPasses->m_LinearClampSampler )
@@ -1307,6 +1329,9 @@ bool VolumetricFogPass::CheckVolumes( int gridWidth, int gridHeight, int gridSli
 	desc.debugName = "Fog/Mark1";
 	m_Mark[1] = m_Device->createTexture( desc );
 	m_HistoryValid = false;					// the new volumes hold no fog yet
+	m_PrevWarpParms.Zero();
+	memset( m_PrevWarpSeg, 0, sizeof( m_PrevWarpSeg ) );
+	m_PrevClusterCount = 0;
 	// V3: the columns' farthest surfaces, a texel per column
 	nvrhi::TextureDesc columnsDesc;
 	columnsDesc.dimension = nvrhi::TextureDimension::Texture2D;
@@ -1599,7 +1624,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		columnPixels = ( columnPixels * fogQuarters + 3 ) >> 2;
 	}
 	// ---- END TRACK J ----
-	if( !CheckVolumes( ( ( int )renderDesc.width + columnPixels - 1 ) / columnPixels, ( ( int )renderDesc.height + columnPixels - 1 ) / columnPixels, gridSlices ) || !CheckInjectSet() )
+	if( !CheckVolumes( ( ( int )renderDesc.width + columnPixels - 1 ) / columnPixels, ( ( int )renderDesc.height + columnPixels - 1 ) / columnPixels, gridSlices ) )
 	{
 		m_Layers.BillowMapRequestNotRun( "the fog's volumes could not be made" );		// lane L B2 ( the fix review, Carbon 4 )
 		return;
@@ -1720,7 +1745,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	const bool volumePath = r_volumetricFogMedia.GetBool() && ( m_Layers.Held( backEnd.viewHistoryCut ) || FroxelMediaLayers::ViewVolumes( viewDef, true ) > 0 );
 	// ---- TRACK M end ----
 	const bool mediaPath = r_volumetricFogMedia.GetBool() && ( FroxelHasMediaPass() || m_FogLightPath || volumePath );
-	const int historyGrid[8] = { gridWidth, gridHeight, columnPixels, gridSlices, furnace ? 1 : 0, viewWidth, viewHeight, mediaPath ? 1 : 0 };
+	const int historyGrid[9] = { gridWidth, gridHeight, columnPixels, gridSlices, furnace ? 1 : 0, viewWidth, viewHeight, mediaPath ? 1 : 0, r_volumetricFogDepthWarp.GetBool() ? 1 : 0 };
 	const int historyEye = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
 	const bool historyValid = m_HistoryValid && historyWeight > 0.0f && !backEnd.viewHistoryCut && llv != NULL && llv->prevFrame != 0
 							  && llv->prevFrame == m_HistoryFrame && memcmp( historyGrid, m_HistoryGrid, sizeof( historyGrid ) ) == 0 && m_SliceStep == m_HistorySliceStep
@@ -1850,6 +1875,9 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// V8 ( B0 ): the box of the view's bounded media, where B1's clear air holds ( the fog lights the only medium, V4's path: clear air
 	// resolves to clear air whatever the history holds ) and no debug view reads the volume
 	m_BoundsOn = clearAir && r_volumetricFogDebug.GetInteger() == 0;
+	// WP-R4: compute piecewise log-depth warp before BoundsBox so BoundsBox and all GPU kernels use the same slice mapping
+	const bool allowDepthWarp = r_volumetricFogDepthWarp.GetBool() && clearAir && !( m_LayersOn && viewDef->mediaView != NULL && viewDef->mediaView->blanket >= 0 ) && gridSlices >= 16;
+	BuildDepthWarp( viewDef, constants, allowDepthWarp, farEnd, gridSlices, historyValid );
 	BoundsBox( viewDef, constants, viewWidth, viewHeight, fillWidth, fillHeight );
 	// V8 ( B4 ): the kernels follow the box where the view is bounded ( boxMin.w ); an empty box where no fog light is taken
 	if( m_BoundsOn )
@@ -1889,7 +1917,83 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 			sliceMaskActive = CheckSliceMask( m_GridWidth, m_GridHeight, false );
 		}
 	}
-	if( !m_Inject.bindingSet && !CheckInjectSet() )
+	// WP-R5: bind up to 4 visible portal-area LightGrids at t25..t28 ( dummies when disabled or idle )
+	nvrhi::ITexture* lgTex[4] = { m_DummyTex2D.Get(), m_DummyTex2D.Get(), m_DummyTex2D.Get(), m_DummyTex2D.Get() };
+	if( r_volumetricFogLightGrid.GetBool() && !furnace && viewDef->froxelView != NULL && viewDef->renderWorld != NULL )
+	{
+		const idRenderWorldLocal* world = viewDef->renderWorld;
+		const froxelView_t* fv = viewDef->froxelView;
+		const int candidateCount = Min( fv->numLightGridAreas, FOG_MAX_LIGHTGRID_AREAS );
+		int validAreas = 0;
+		for( int i = 0; i < candidateCount; i++ )
+		{
+			const int areaIdx = fv->lightGridAreas[i];
+			if( areaIdx < 0 || areaIdx >= world->numPortalAreas )
+			{
+				continue;
+			}
+			const portalArea_t& area = world->portalAreas[ areaIdx ];
+			const LightGrid& lg = area.lightGrid;
+			if( lg.lightGridBounds[0] <= 0 || lg.lightGridBounds[1] <= 0 || lg.lightGridBounds[2] <= 0
+					|| lg.lightGridSize.x <= 0.0f || lg.lightGridSize.y <= 0.0f || lg.lightGridSize.z <= 0.0f
+					|| lg.lightGridPoints.Num() <= 0 )
+			{
+				continue;
+			}
+			idImage* img = lg.GetIrradianceImage();
+			if( img == NULL || img->IsDefaulted() )
+			{
+				continue;
+			}
+			if( !img->IsLoaded() )
+			{
+				img->ActuallyLoadImage( true, commandList );
+			}
+			if( img->IsDefaulted() )
+			{
+				continue;
+			}
+			nvrhi::ITexture* tex = ( nvrhi::ITexture* )img->GetTextureID();
+			if( tex == NULL || tex->getDesc().dimension != nvrhi::TextureDimension::Texture2D )
+			{
+				continue;
+			}
+			const idVec2i res = img->GetUploadResolution();
+			idVec4 lgTileParms;
+			R_LightGridTileParms( lg, lgTileParms );
+			const int tileSize = ( int )lgTileParms.y;
+			if( res.x <= 0 || res.y <= 0 || tileSize <= 0
+					|| ( int64 )res.x < ( int64 )lg.lightGridBounds[0] * lg.lightGridBounds[2] * tileSize
+					|| ( int64 )res.y < ( int64 )lg.lightGridBounds[1] * tileSize )
+			{
+				continue;
+			}
+			const int slot = validAreas++;
+			lgTex[ slot ] = tex;
+			const idVec3d gridOriginRel = idVec3d( lg.lightGridOrigin ) - viewDef->renderOrigin;
+			constants.lgOrigin[ slot ].Set( ( float )gridOriginRel.x, ( float )gridOriginRel.y, ( float )gridOriginRel.z,
+											 1.0f / ( float )( lg.lightGridBounds[0] * lg.lightGridBounds[2] ) );
+			constants.lgInvSize[ slot ].Set( 1.0f / lg.lightGridSize.x, 1.0f / lg.lightGridSize.y, 1.0f / lg.lightGridSize.z,
+											  1.0f / ( float )lg.lightGridBounds[1] );
+			constants.lgBounds[ slot ].Set( ( float )lg.lightGridBounds[0], ( float )lg.lightGridBounds[1], ( float )lg.lightGridBounds[2], 0.0f );
+			constants.lgAtlas[ slot ].Set( 1.0f / ( float )res.x, 1.0f / ( float )res.y, lgTileParms.z, lgTileParms.w );
+			const float extX = Max( 0.0f, ( float )( area.globalBounds[1].x - area.globalBounds[0].x ) );
+			const float extY = Max( 0.0f, ( float )( area.globalBounds[1].y - area.globalBounds[0].y ) );
+			const float extZ = Max( 0.0f, ( float )( area.globalBounds[1].z - area.globalBounds[0].z ) );
+			const float aabbVol = Max( 1.0f, extX * extY * extZ );
+			constants.lgAabbMin[ slot ].Set( ( float )( area.globalBounds[0].x - viewDef->renderOrigin.x ),
+											  ( float )( area.globalBounds[0].y - viewDef->renderOrigin.y ),
+											  ( float )( area.globalBounds[0].z - viewDef->renderOrigin.z ), 0.0f );
+			constants.lgAabbMax[ slot ].Set( ( float )( area.globalBounds[1].x - viewDef->renderOrigin.x ),
+											  ( float )( area.globalBounds[1].y - viewDef->renderOrigin.y ),
+											  ( float )( area.globalBounds[1].z - viewDef->renderOrigin.z ), aabbVol );
+		}
+		if( validAreas > 0 )
+		{
+			constants.lgParms.Set( ( float )validAreas, r_lightScale.GetFloat() * r_forceAmbient.GetFloat(), 0.0001f, 0.0f );
+		}
+	}
+	if( !CheckInjectSet( lgTex ) )
 	{
 		m_Layers.BillowMapRequestNotRun( "the fog's inject binding set could not be made" );
 		return;
@@ -2046,6 +2150,8 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	m_HistoryFrame = ( llv != NULL ) ? llv->viewFrame : 0;
 	memcpy( m_HistoryGrid, historyGrid, sizeof( m_HistoryGrid ) );
 	m_HistorySliceStep = m_SliceStep;
+	m_PrevWarpParms = m_WarpParms;
+	memcpy( m_PrevWarpSeg, m_WarpSeg, sizeof( m_PrevWarpSeg ) );
 	m_HistoryMVP = viewDef->worldSpace.unjitteredMVP;
 	m_HistoryOrigin = viewDef->renderOrigin;
 	m_HistoryMedium = constants.medium.w;
@@ -2065,6 +2171,8 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		m_ProbeColumn[2][1] = gridHeight / 2;
 		m_ProbeRayParms = constants.rayParms;
 		m_ProbeSliceStep = m_SliceStep;
+		m_ProbeWarpParms = m_WarpParms;
+		memcpy( m_ProbeWarpSeg, m_WarpSeg, sizeof( m_ProbeWarpSeg ) );
 		m_ProbeSigmaT = sigmaT;
 		m_ProbeSource = source;
 		m_ProbeLit = !furnace;
@@ -2164,7 +2272,12 @@ void R_VolumetricFogMediaList( const viewDef_t* viewDef, fogMediaList_t& list )
 		// slot 1 bends the points slot 2's noise reads; else slot 1 is the noise and slot 2 erodes it with a finer fBm
 		const float warp = r_volumetricFogDustWarp.GetFloat();
 		const float erode = r_volumetricFogDustErode.GetFloat();
-		const float noise = ( float )idMath::ClampInt( FOG_NOISE_FBM, FOG_NOISE_PERLINWORLEY, r_volumetricFogDustNoise.GetInteger() );
+		int noiseType = idMath::ClampInt( FOG_NOISE_FBM, FOG_NOISE_STEERABLE, r_volumetricFogDustNoise.GetInteger() );
+		if( noiseType == FOG_NOISE_CURL || ( noiseType == FOG_NOISE_STEERABLE && !r_steerableNoise.GetBool() ) )
+		{
+			noiseType = FOG_NOISE_FBM;
+		}
+		const float noise = ( float )noiseType;
 		int slots = 0;
 		if( warp > 0.0f )
 		{
@@ -2174,9 +2287,25 @@ void R_VolumetricFogMediaList( const viewDef_t* viewDef, fogMediaList_t& list )
 			slots = 1;
 		}
 		const int octaves = idMath::ClampInt( 1, 8, r_volumetricFogDustOctaves.GetInteger() );
-		m.slot[ 3 * slots ].Set( noise, ( float )FOG_OP_MULTIPLY, ( float )octaves, 0.0f );
+		float steerX = 0.0f, steerY = 0.0f, steerAlpha = 0.0f;
+		if( noiseType == FOG_NOISE_STEERABLE )
+		{
+			idVec3 steerDir = wind;
+			if( steerDir.Normalize() < 1e-4f )
+			{
+				steerDir.Set( 1.0f, 0.0f, 0.0f );
+			}
+			else if( steerDir.z < 0.0f )
+			{
+				steerDir = -steerDir;
+			}
+			steerX = steerDir.x;
+			steerY = steerDir.y;
+			steerAlpha = 2.0f;
+		}
+		m.slot[ 3 * slots ].Set( noise, ( float )FOG_OP_MULTIPLY, ( float )octaves, steerAlpha );
 		m.slot[ 3 * slots + 1 ].Set( frequency, 0.5f, 1.0f, 0.0f );
-		m.slot[ 3 * slots + 2 ].Set( 1.0f, ( float )cells, 0.0f, 0.0f );
+		m.slot[ 3 * slots + 2 ].Set( 1.0f, ( float )cells, steerX, steerY );
 		slots++;
 		if( slots < 2 && erode > 0.0f )
 		{
@@ -2367,7 +2496,7 @@ void VolumetricFogPass::ProbeMedia( const froxelConstants_t& constants )
 		const idVec3 ray = forward + lateralX * right - lateralY * up;
 		for( int k = 0; k < slices; k++ )
 		{
-			const float viewDepth = FROXEL_SLICE_BIAS * ( idMath::Exp( ( k + 0.5f ) * m_SliceStep ) - 1.0f );
+			const float viewDepth = ( float )FroxelCpuSliceFar( ( double )k - 0.5, FROXEL_SLICE_BIAS, m_SliceStep, constants.warpParms, constants.warpSeg );
 			const idVec3 p = eye + viewDepth * ray;
 			idVec4 medium( constants.viewOrigin.w, constants.viewOrigin.w, constants.viewOrigin.w, constants.medium.w );
 			for( int i = 0; i < m_ProbeNumMedia; i++ )
@@ -2424,7 +2553,7 @@ void VolumetricFogPass::ProbeReadMedia( const byte* data, size_t rowPitch )
 	const double step = m_ProbeSliceStep;
 	size_t mediaPitch = 0;
 	const byte* media = ( const byte* )m_Device->mapStagingTexture( m_ProbeMediaStaging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &mediaPitch );
-	common->Printf( "fogprobe: %d slices, far end %.1f, the media pass ran with %d media%s%s%s\n", m_ProbeSlices, FROXEL_SLICE_BIAS * ( exp( m_ProbeSlices * step ) - 1.0 ), m_ProbeNumMedia,
+	common->Printf( "fogprobe: %d slices, far end %.1f, the media pass ran with %d media%s%s%s\n", m_ProbeSlices, FroxelCpuSliceFar( ( double )m_ProbeSlices - 1.0, FROXEL_SLICE_BIAS, step, m_ProbeWarpParms, m_ProbeWarpSeg ), m_ProbeNumMedia,
 					m_ProbeMediaClosed ? "" : " ( noise or fog lights: no closed form, the media volume is printed )", m_ProbeLit ? " ( lit: the in-scatter has no closed form )" : "",
 					m_ProbeSkip ? " ( the skip was on: the slices past a column's reach are not checked )" : "" );
 	const bool closed = m_ProbeMediaClosed && !m_ProbeSkip;
@@ -2448,7 +2577,7 @@ void VolumetricFogPass::ProbeReadMedia( const byte* data, size_t rowPitch )
 		for( int k = 0; k < slices; k++ )
 		{
 			common->Printf( "fogprobe: sample %d %.5f %.5f %.5f width %.6f\n", k, m_ProbeSample[k].x, m_ProbeSample[k].y, m_ProbeSample[k].z,
-							( float )( FROXEL_SLICE_BIAS * ( exp( ( k + 0.5 ) * step ) - 1.0 ) * Max( m_ProbeRayParms.x, m_ProbeRayParms.y ) ) );
+							( float )( FroxelCpuSliceFar( ( double )k - 0.5, FROXEL_SLICE_BIAS, step, m_ProbeWarpParms, m_ProbeWarpSeg ) * Max( m_ProbeRayParms.x, m_ProbeRayParms.y ) ) );
 		}
 	}
 	for( int c = 0; c < FROXEL_PROBE_COLUMNS; c++ )
@@ -2466,7 +2595,7 @@ void VolumetricFogPass::ProbeReadMedia( const byte* data, size_t rowPitch )
 		double maxErrorMedium = 0.0;
 		for( int k = 0; k < slices; k++ )
 		{
-			const double farFace = FROXEL_SLICE_BIAS * ( exp( ( k + 1 ) * step ) - 1.0 );
+			const double farFace = FroxelCpuSliceFar( ( double )k, FROXEL_SLICE_BIAS, step, m_ProbeWarpParms, m_ProbeWarpSeg );
 			const double slab = ( farFace - nearFace ) * rayLength;
 			nearFace = farFace;
 			const double sigmaT = Max( m_ProbeMedium[c][k].w, 0.0f );
@@ -2678,7 +2807,7 @@ void VolumetricFogPass::ProbeRead()
 	else
 	{
 		common->Printf( "fogprobe: %d slices, far end %.1f, sigma_t %.6g, sigma_s * L %.6g\n", m_ProbeSlices,
-						FROXEL_SLICE_BIAS * ( exp( m_ProbeSlices * step ) - 1.0 ), m_ProbeSigmaT, m_ProbeSource );
+						FroxelCpuSliceFar( ( double )m_ProbeSlices - 1.0, FROXEL_SLICE_BIAS, step, m_ProbeWarpParms, m_ProbeWarpSeg ), m_ProbeSigmaT, m_ProbeSource );
 		if( m_ProbeFogLights )
 		{
 			common->Printf( "fogprobe: the view took fog lights: the closed forms of the slices below are the global fog's alone ( V5, consultant CN3-5 )\n" );
@@ -2698,7 +2827,7 @@ void VolumetricFogPass::ProbeRead()
 			double maxErrorS = 0.0;
 			for( int k = 0; k < m_ProbeSlices; k++ )
 			{
-				const double farFace = FROXEL_SLICE_BIAS * ( exp( ( k + 1 ) * step ) - 1.0 );
+				const double farFace = FroxelCpuSliceFar( ( double )k, FROXEL_SLICE_BIAS, step, m_ProbeWarpParms, m_ProbeWarpSeg );
 				const double length = farFace * rayLength;
 				const double wantT = exp( -m_ProbeSigmaT * length );
 				const double wantS = ( m_ProbeSigmaT > 0.0f ) ? m_ProbeSource / m_ProbeSigmaT * ( 1.0 - wantT ) : m_ProbeSource * length;
@@ -2776,6 +2905,373 @@ void VolumetricFogPass::ProbeRead()
 
 /*
 ========================
+VolumetricFogPass::BuildDepthWarp
+
+WP-R4: group the view's bounded fog volumes into at most 4 quantized/hysteretic depth clusters separated by zero-density
+guard slices, so active depth bands receive higher slice resolution while keeping uniform log fallback on blanket/full-range views.
+========================
+*/
+static double FroxelWarpIntervalLogGap( float hiA, float loB, double bias )
+{
+	return log( ( Max( ( double )loB, ( double )hiA ) + bias ) / ( ( double )hiA + bias ) );
+}
+
+void VolumetricFogPass::BuildDepthWarp( const viewDef_t* viewDef, froxelConstants_t& constants, bool allowWarp, float farEnd, int gridSlices, bool historyValid )
+{
+	m_WarpParms.Zero();
+	memset( m_WarpSeg, 0, sizeof( m_WarpSeg ) );
+	constants.warpParms.Zero();
+	memset( constants.warpSeg, 0, sizeof( constants.warpSeg ) );
+	if( historyValid )
+	{
+		constants.prevWarpParms = m_PrevWarpParms;
+		memcpy( constants.prevWarpSeg, m_PrevWarpSeg, sizeof( constants.prevWarpSeg ) );
+	}
+	else
+	{
+		constants.prevWarpParms.Zero();
+		memset( constants.prevWarpSeg, 0, sizeof( constants.prevWarpSeg ) );
+		m_PrevClusterCount = 0;
+	}
+	if( !allowWarp || farEnd <= FROXEL_SLICE_BIAS || gridSlices < 16 )
+	{
+		m_PrevClusterCount = 0;
+		return;
+	}
+	const froxelView_t* fv = viewDef->froxelView;
+	const int numBounds = ( fv != NULL && fv->fogBounds != NULL ) ? fv->numFogBounds : 0;
+	// Match BoundsBox completeness: all fog lights in takeMask must appear in fv->fogBounds
+	{
+		const int maskRecords = Min( Min( ( int )constants.gridSize.w, viewDef->numRecordLights ), MAX_RECORD_LIGHTS );
+		int entry = 0;
+		for( int r = 1; r < maskRecords; r++ )
+		{
+			if( ( constants.takeMask[r >> 5] & ( 1u << ( r & 31 ) ) ) == 0 || ( viewDef->recordLights[r].flags & RLF_FOGLIGHT ) == 0 )
+			{
+				continue;
+			}
+			while( entry < numBounds && ( int )fv->fogBounds[2 * entry].w < r )
+			{
+				entry++;
+			}
+			if( !( entry < numBounds && ( int )fv->fogBounds[2 * entry].w == r ) )
+			{
+				m_PrevClusterCount = 0;
+				return;
+			}
+		}
+	}
+	const idVec3 eye( constants.viewOrigin.x, constants.viewOrigin.y, constants.viewOrigin.z );
+	const idVec3 forward( constants.viewForward.x, constants.viewForward.y, constants.viewForward.z );
+	float intervals[256][2];
+	int numIntervals = 0;
+	auto addDepthBox = [&]( const idVec3& lo, const idVec3& hi )
+	{
+		float dMin = idMath::INFINITUM;
+		float dMax = -idMath::INFINITUM;
+		for( int c = 0; c < 8; c++ )
+		{
+			const idVec3 v( ( c & 1 ) ? hi.x : lo.x, ( c & 2 ) ? hi.y : lo.y, ( c & 4 ) ? hi.z : lo.z );
+			const float d = ( v - eye ) * forward;
+			dMin = Min( dMin, d );
+			dMax = Max( dMax, d );
+		}
+		const float dLo = Max( 0.0f, dMin );
+		const float dHi = Min( farEnd, dMax );
+		if( dHi <= dLo + 0.01f )
+		{
+			return;
+		}
+		const float qLo = Max( 0.0f, idMath::Floor( dLo / 16.0f ) * 16.0f );
+		const float qHi = Min( farEnd, idMath::Ceil( dHi / 16.0f ) * 16.0f );
+		if( qHi > qLo + 0.01f && numIntervals < 256 )
+		{
+			intervals[ numIntervals ][0] = qLo;
+			intervals[ numIntervals ][1] = qHi;
+			numIntervals++;
+		}
+	};
+	for( int i = 0; i < numBounds; i++ )
+	{
+		addDepthBox( fv->fogBounds[2 * i].ToVec3(), fv->fogBounds[2 * i + 1].ToVec3() );
+	}
+	if( m_LayersOn && viewDef->mediaView != NULL )
+	{
+		const idVec3d& o = viewDef->renderOrigin;
+		for( int v = 0; v < viewDef->mediaView->numVolumes; v++ )
+		{
+			if( v == viewDef->mediaView->blanket )
+			{
+				m_PrevClusterCount = 0;
+				return;
+			}
+			const int* sr = ( viewDef->mediaView->screenRects != NULL ) ? &viewDef->mediaView->screenRects[4 * v] : NULL;
+			const idBounds& b = viewDef->mediaView->worldBounds[v];
+			const idVec3 lo( ( float )( b[0].x - o.x ), ( float )( b[0].y - o.y ), ( float )( b[0].z - o.z ) );
+			const idVec3 hi( ( float )( b[1].x - o.x ), ( float )( b[1].y - o.y ), ( float )( b[1].z - o.z ) );
+			float boxFar = 0.0f;
+			for( int c = 0; c < 8; c++ )
+			{
+				boxFar = Max( boxFar, ( idVec3( ( c & 1 ) ? hi.x : lo.x, ( c & 2 ) ? hi.y : lo.y, ( c & 4 ) ? hi.z : lo.z ) - eye ) * forward );
+			}
+			const float pad = Min( boxFar * Max( constants.rayParms.x, constants.rayParms.y ), 0.5f * FroxelMediaLayers::MAX_FOOTPRINT ) + 0.01f;
+			const idVec3 pLo = lo - idVec3( pad, pad, pad );
+			const idVec3 pHi = hi + idVec3( pad, pad, pad );
+			// Only intersect against portal screenRect when sr holds a valid rect (sr[0] <= sr[2]); {1,1,0,0} means unclipped placement
+			if( sr != NULL && sr[0] <= sr[2] && m_ColumnPixels > 0 && constants.rayParms.x > 0.0f && constants.rayParms.y > 0.0f && constants.skipParms.w > 0.0f )
+			{
+				const idVec3 right( constants.viewRight.x, constants.viewRight.y, constants.viewRight.z );
+				const idVec3 up( constants.viewUp.x, constants.viewUp.y, constants.viewUp.z );
+				const float clipDepth = 0.5f * FROXEL_SLICE_BIAS * ( idMath::Exp( 0.5f * m_SliceStep ) - 1.0f );
+				idVec3 corner[8];
+				float cornerD[8];
+				for( int c = 0; c < 8; c++ )
+				{
+					corner[c] = idVec3( ( c & 1 ) ? pHi.x : pLo.x, ( c & 2 ) ? pHi.y : pLo.y, ( c & 4 ) ? pHi.z : pLo.z ) - eye;
+					cornerD[c] = corner[c] * forward;
+				}
+				float cMin = idMath::INFINITUM, cMax = -idMath::INFINITUM, rMin = idMath::INFINITUM, rMax = -idMath::INFINITUM;
+				for( int c = 0; c < 8; c++ )
+				{
+					if( cornerD[c] >= clipDepth )
+					{
+						cMin = Min( cMin, ( ( corner[c] * right ) / cornerD[c] + constants.rayParms.z ) / constants.rayParms.x );
+						cMax = Max( cMax, ( ( corner[c] * right ) / cornerD[c] + constants.rayParms.z ) / constants.rayParms.x );
+						rMin = Min( rMin, ( -( corner[c] * up ) / cornerD[c] + constants.rayParms.w ) / constants.rayParms.y );
+						rMax = Max( rMax, ( -( corner[c] * up ) / cornerD[c] + constants.rayParms.w ) / constants.rayParms.y );
+					}
+					for( int axis = 1; axis < 8; axis <<= 1 )
+					{
+						const int d = c | axis;
+						if( d != c && ( cornerD[c] >= clipDepth ) != ( cornerD[d] >= clipDepth ) )
+						{
+							const float t = ( clipDepth - cornerD[c] ) / ( cornerD[d] - cornerD[c] );
+							const idVec3 e = corner[c] + t * ( corner[d] - corner[c] );
+							cMin = Min( cMin, ( ( e * right ) / clipDepth + constants.rayParms.z ) / constants.rayParms.x );
+							cMax = Max( cMax, ( ( e * right ) / clipDepth + constants.rayParms.z ) / constants.rayParms.x );
+							rMin = Min( rMin, ( -( e * up ) / clipDepth + constants.rayParms.w ) / constants.rayParms.y );
+							rMax = Max( rMax, ( -( e * up ) / clipDepth + constants.rayParms.w ) / constants.rayParms.y );
+						}
+					}
+				}
+				const float side = ( float )m_ColumnPixels;
+				const float viewHeightF = constants.skipParms.w;
+				cMin = Max( cMin, sr[0] / side );
+				cMax = Min( cMax, ( sr[2] + 1 ) / side );
+				rMin = Max( rMin, ( viewHeightF - 1.0f - sr[3] ) / side );
+				rMax = Min( rMax, ( viewHeightF - sr[1] ) / side );
+				if( cMin > cMax || rMin > rMax )
+				{
+					continue;
+				}
+			}
+			addDepthBox( pLo, pHi );
+		}
+	}
+	if( numIntervals == 0 )
+	{
+		m_PrevClusterCount = 0;
+		return;
+	}
+	for( int i = 1; i < numIntervals; i++ )
+	{
+		const float lo = intervals[i][0];
+		const float hi = intervals[i][1];
+		int j = i - 1;
+		while( j >= 0 && ( intervals[j][0] > lo || ( intervals[j][0] == lo && intervals[j][1] > hi ) ) )
+		{
+			intervals[j + 1][0] = intervals[j][0];
+			intervals[j + 1][1] = intervals[j][1];
+			j--;
+		}
+		intervals[j + 1][0] = lo;
+		intervals[j + 1][1] = hi;
+	}
+	float clusters[256][2];
+	int numClusters = 0;
+	for( int i = 0; i < numIntervals; i++ )
+	{
+		if( numClusters > 0 && intervals[i][0] <= clusters[ numClusters - 1 ][1] + 32.0f )
+		{
+			clusters[ numClusters - 1 ][1] = Max( clusters[ numClusters - 1 ][1], intervals[i][1] );
+		}
+		else
+		{
+			clusters[ numClusters ][0] = intervals[i][0];
+			clusters[ numClusters ][1] = intervals[i][1];
+			numClusters++;
+		}
+	}
+	const double bias = ( double )FROXEL_SLICE_BIAS;
+	while( numClusters > 4 )
+	{
+		int best = 0;
+		double bestGap = 1e30;
+		for( int i = 0; i < numClusters - 1; i++ )
+		{
+			const double gap = FroxelWarpIntervalLogGap( clusters[i][1], clusters[i + 1][0], bias );
+			if( gap < bestGap )
+			{
+				bestGap = gap;
+				best = i;
+			}
+		}
+		clusters[ best ][1] = Max( clusters[ best ][1], clusters[ best + 1 ][1] );
+		for( int i = best + 1; i < numClusters - 1; i++ )
+		{
+			clusters[i][0] = clusters[i + 1][0];
+			clusters[i][1] = clusters[i + 1][1];
+		}
+		numClusters--;
+	}
+	const double totalLog = log( 1.0 + ( double )farEnd / bias );
+	double activeLog = 0.0;
+	for( int c = 0; c < numClusters; c++ )
+	{
+		activeLog += log( ( ( double )clusters[c][1] + bias ) / ( ( double )clusters[c][0] + bias ) );
+	}
+	if( activeLog >= 0.85 * totalLog || activeLog <= 1e-6 )
+	{
+		m_PrevClusterCount = 0;
+		return;
+	}
+	if( historyValid && m_PrevClusterCount == numClusters )
+	{
+		bool keepPrev = true;
+		for( int c = 0; c < numClusters; c++ )
+		{
+			const double curW = Max( log( ( ( double )clusters[c][1] + bias ) / ( ( double )clusters[c][0] + bias ) ), 1e-6 );
+			const double prevW = Max( log( ( ( double )m_PrevClusters[c][1] + bias ) / ( ( double )m_PrevClusters[c][0] + bias ) ), 1e-6 );
+			if( clusters[c][0] < m_PrevClusters[c][0] || clusters[c][1] > m_PrevClusters[c][1] || prevW > 1.25 * curW )
+			{
+				keepPrev = false;
+				break;
+			}
+		}
+		if( keepPrev )
+		{
+			for( int c = 0; c < numClusters; c++ )
+			{
+				clusters[c][0] = m_PrevClusters[c][0];
+				clusters[c][1] = m_PrevClusters[c][1];
+			}
+		}
+	}
+	struct warpBuildSeg_t
+	{
+		float	lo;
+		float	hi;
+		bool	isCluster;
+		double	logW;
+		int		slices;
+	};
+	warpBuildSeg_t segs[9];
+	int numSegs = 0;
+	float pos = 0.0f;
+	for( int c = 0; c < numClusters; c++ )
+	{
+		if( clusters[c][0] > pos + 0.01f )
+		{
+			segs[ numSegs ].lo = pos;
+			segs[ numSegs ].hi = clusters[c][0];
+			segs[ numSegs ].isCluster = false;
+			segs[ numSegs ].logW = 0.0;
+			segs[ numSegs ].slices = ( pos > 0.01f && gridSlices >= 32 ) ? 2 : 1;
+			numSegs++;
+		}
+		const double w = Max( log( ( ( double )clusters[c][1] + bias ) / ( ( double )clusters[c][0] + bias ) ), 1e-6 );
+		segs[ numSegs ].lo = clusters[c][0];
+		segs[ numSegs ].hi = clusters[c][1];
+		segs[ numSegs ].isCluster = true;
+		segs[ numSegs ].logW = w;
+		segs[ numSegs ].slices = 2;
+		numSegs++;
+		pos = clusters[c][1];
+	}
+	if( farEnd > pos + 0.01f )
+	{
+		segs[ numSegs ].lo = pos;
+		segs[ numSegs ].hi = farEnd;
+		segs[ numSegs ].isCluster = false;
+		segs[ numSegs ].logW = 0.0;
+		segs[ numSegs ].slices = 1;
+		numSegs++;
+	}
+	if( numSegs <= 1 )
+	{
+		m_PrevClusterCount = 0;
+		return;
+	}
+	int usedSlices = 0;
+	double sumClusterLog = 0.0;
+	for( int s = 0; s < numSegs; s++ )
+	{
+		usedSlices += segs[s].slices;
+		if( segs[s].isCluster )
+		{
+			sumClusterLog += segs[s].logW;
+		}
+	}
+	if( usedSlices > gridSlices || sumClusterLog <= 1e-6 )
+	{
+		m_PrevClusterCount = 0;
+		return;
+	}
+	m_PrevClusterCount = numClusters;
+	for( int c = 0; c < numClusters; c++ )
+	{
+		m_PrevClusters[c][0] = clusters[c][0];
+		m_PrevClusters[c][1] = clusters[c][1];
+	}
+	const int remSlices = gridSlices - usedSlices;
+	double remFrac[9] = {};
+	int clusterSegIdx[4] = {};
+	int numClusterSegs = 0;
+	int extraUsed = 0;
+	for( int s = 0; s < numSegs; s++ )
+	{
+		if( segs[s].isCluster )
+		{
+			const double exact = ( double )remSlices * ( segs[s].logW / sumClusterLog );
+			const int whole = ( int )floor( exact );
+			segs[s].slices += whole;
+			extraUsed += whole;
+			remFrac[ numClusterSegs ] = exact - ( double )whole;
+			clusterSegIdx[ numClusterSegs ] = s;
+			numClusterSegs++;
+		}
+	}
+	int leftover = remSlices - extraUsed;
+	while( leftover > 0 && numClusterSegs > 0 )
+	{
+		int best = 0;
+		for( int i = 1; i < numClusterSegs; i++ )
+		{
+			if( remFrac[i] > remFrac[ best ] )
+			{
+				best = i;
+			}
+		}
+		segs[ clusterSegIdx[ best ] ].slices++;
+		remFrac[ best ] = -1.0;
+		leftover--;
+	}
+	int uCur = 0;
+	for( int s = 0; s < numSegs; s++ )
+	{
+		const double dStart = ( double )segs[s].lo;
+		const double dEnd = ( double )segs[s].hi;
+		const double stepL = Max( 1e-6, ( log( dEnd + bias ) - log( dStart + bias ) ) / ( double )segs[s].slices );
+		m_WarpSeg[s].Set( ( float )uCur, ( float )dStart, ( float )stepL, ( float )( 1.0 / stepL ) );
+		uCur += segs[s].slices;
+	}
+	m_WarpParms.Set( ( float )numSegs, FROXEL_SLICE_BIAS, m_SliceStep, ( float )numClusters );
+	constants.warpParms = m_WarpParms;
+	memcpy( constants.warpSeg, m_WarpSeg, sizeof( constants.warpSeg ) );
+}
+
+/*
+========================
 VolumetricFogPass::BoundsBox
 
 V8 ( B0, B2, B4; CF1 sections 1 and 5 ): where the view's bounded media can be seen, for the fog set's lookup and the apply's
@@ -2830,7 +3326,7 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 	}
 	// V8f ( review O2-8 ): the plane that cuts the boxes, at half the first slice's centre: every froxel's centre ( FroxelCentre,
 	// where the inject takes a fog light's medium ) lies beyond it
-	const float clipDepth = 0.5f * FROXEL_SLICE_BIAS * ( idMath::Exp( 0.5f * m_SliceStep ) - 1.0f );
+	const float clipDepth = 0.5f * ( float )FroxelCpuSliceFar( -0.5, FROXEL_SLICE_BIAS, m_SliceStep, constants.warpParms, constants.warpSeg );
 	float columnMin = idMath::INFINITUM, columnMax = -idMath::INFINITUM;
 	float rowMin = idMath::INFINITUM, rowMax = -idMath::INFINITUM;
 	float nearest = idMath::INFINITUM;
@@ -2989,12 +3485,12 @@ void VolumetricFogPass::BoundsBox( const viewDef_t* viewDef, const froxelConstan
 	m_BoundsRect.Set( ( c0 + 0.5f ) * columnPixels / viewWidth, ( r0 + 0.5f ) * columnPixels / viewHeight,
 					  ( c1 + 0.5f ) * columnPixels / viewWidth, ( r1 + 0.5f ) * columnPixels / viewHeight );
 	// the slice of the nearest vertex ( FroxelSliceOf ); a froxel whose centre is in a box lies in that slice or beyond
-	const float first = idMath::Floor( idMath::Log( 1.0f + nearest / FROXEL_SLICE_BIAS ) / m_SliceStep );
+	const float first = idMath::Floor( ( float )FroxelCpuSliceOf( nearest, FROXEL_SLICE_BIAS, m_SliceStep, constants.warpParms, constants.warpSeg ) );
 	m_BoundsFirstSlice = Max( 0.0f, first - 1.0f );
 
 	// V8 ( B4 ): the box in froxels: the columns, rows and slices whose centres can lie in a listed box, padded by one, so that
 	// every froxel that holds a medium has its six neighbours ( the resolve's clip ) inside it; clipped to the fill region
-	const float last = idMath::Ceil( idMath::Log( 1.0f + farthest / FROXEL_SLICE_BIAS ) / m_SliceStep );
+	const float last = idMath::Ceil( ( float )FroxelCpuSliceOf( farthest, FROXEL_SLICE_BIAS, m_SliceStep, constants.warpParms, constants.warpSeg ) );
 	const int boxLo[3] = { ( int )idMath::Floor( columnMin - 0.5f ) - 1, ( int )idMath::Floor( rowMin - 0.5f ) - 1, ( int )first - 1 };
 	const int boxHi[3] = { ( int )idMath::Ceil( columnMax - 0.5f ) + 1, ( int )idMath::Ceil( rowMax - 0.5f ) + 1, ( int )last + 1 };
 	const int boxEnd[3] = { fillWidth - 1, fillHeight - 1, m_GridSlices - 1 };
@@ -3129,6 +3625,8 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		parms.boundsRect.Zero();
 		parms.boundsParms.Zero();
 	}
+	parms.warpParms = m_WarpParms;
+	memcpy( parms.warpSeg, m_WarpSeg, sizeof( parms.warpSeg ) );
 	commandList->writeBuffer( backEnd.froxelFogParms, &parms, sizeof( parms ) );
 
 	// ---- TRACK J ( WP-J32 ): a scaled view's bloom runs after its shrink, in the view's place in the window, and turns its

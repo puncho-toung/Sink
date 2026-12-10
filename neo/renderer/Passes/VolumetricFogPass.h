@@ -114,7 +114,8 @@ private:
 	int		BuildMedia( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, int& numMovedBoxes );	// V4: the view's media list
 	void	ProbeMedia( const froxelConstants_t& constants );				// V4: the media of the probe's columns, on the CPU
 	bool	CheckVolumes( int gridWidth, int gridHeight, int gridSlices );
-	bool	CheckInjectSet();
+	bool	CheckInjectSet( nvrhi::ITexture* const lgTex[4] );
+	void	BuildDepthWarp( const viewDef_t* viewDef, froxelConstants_t& constants, bool allowWarp, float farEnd, int gridSlices, bool historyValid );
 	bool	CheckSliceMask( int gridWidth, int gridHeight, bool wantMask );	// WP-R3: lazy 128-bit per-column slice occupancy mask ( froxel_slice_mask.cs.hlsl )
 	void	RebuildSliceMaskSets();				// WP-R3: rebuild resolve/integrate sets after mask allocation or release
 	nvrhi::ITexture* SliceMaskTexture() const;	// WP-R3: the mask when active, else the dummy
@@ -210,8 +211,16 @@ private:
 	int								m_PrevNumRecords;
 	bool							m_HistoryValid;		// the other resolved volume holds the last fog view's fog, and m_PrevRecords its records
 	int								m_HistoryFrame;		// that view's frame ( lightListView_t::viewFrame; 0 = it had no records )
-	int								m_HistoryGrid[8];	// and what its fog was made with: the grid's columns and rows, the column side, the slices, the furnace, the view's width and height, V4's path
+	int								m_HistoryGrid[9];	// and what its fog was made with: the grid's columns and rows, the column side, the slices, the furnace, the view's width and height, V4's path, WP-R4 warp toggle
 	float							m_HistorySliceStep;
+	idVec4							m_WarpParms;		// WP-R4: current frame's piecewise log-depth warp
+	idVec4							m_WarpSeg[9];
+	idVec4							m_PrevWarpParms;	// WP-R4: previous frame's warp for froxel_resolve
+	idVec4							m_PrevWarpSeg[9];
+	idVec4							m_ProbeWarpParms;	// WP-R4: snapshot of the probe view's warp
+	idVec4							m_ProbeWarpSeg[9];
+	int								m_PrevClusterCount;
+	float							m_PrevClusters[4][2];
 	idRenderMatrix					m_HistoryMVP;		// and the view's unjittered MVP and render origin: the engine's last-frame
 	idVec3d							m_HistoryOrigin;	// state ( H10 ) for the eye must be these
 	float							m_HistoryMedium;	// and its sigma_t times the store scale: the alpha of its resolved froxels
@@ -221,7 +230,7 @@ private:
 	// what the inject's set was made for besides the pass's own objects: the light lists' four tables, the three
 	// light images, the shadow atlas, the list of vanished lights ( V3 ) and the shadow cache atlas, which belong to
 	// the engine and can be made again under a living pass
-	nvrhi::IResource*				m_InjectSetKey[11];
+	nvrhi::IResource*				m_InjectSetKey[15];
 
 	// the apply: one triangle over the view, blended into the view's colour target
 	nvrhi::ShaderHandle				m_ApplyVS;

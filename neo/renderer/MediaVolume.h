@@ -41,6 +41,15 @@ const int MAX_MEDIA_LAYERS			= 4;		// layers a volume
 const int MAX_MEDIA_VIEW_VOLUMES	= 64;		// volumes a view: the nearest are kept
 const float MEDIA_OPACITY_AT_D		= 5.54f;	// sigma_t = 5.54 / distance: 1/255 of the light is left after it ( MV, ruled )
 const int MAX_MEDIA_ELEMENTS		= 16;		// M1c: the render world's element table ( a layer's element 0..15; -1 its volume's own )
+const int MAX_MEDIA_SWIRL_EDDIES	= 16;		// WP-R5b / H2: kinematic Rankine swirl eddies per view ( t8 )
+
+// WP-R5b / H1: kinematic Rankine vortex eddy ( 32 bytes; matches steerable_noise.inc.hlsl swirlEddy_t )
+struct swirlEddy_t
+{
+	idVec4	centerRadius;	// xyz = center in view-relative space, w = core radius R ( units, >= 1 )
+	idVec4	axisStrength;	// xyz = unit vortex axis, w = signed swirl strength
+};
+compile_time_assert( sizeof( swirlEddy_t ) == 32 );
 
 // M1c: an element ( a kind of matter ) as the picture sees it: a render-side table, which a decl may fill later
 struct renderMediaElement_t
@@ -174,6 +183,9 @@ struct mediaView_t
 	int					blanketRect[4];		// the blanket's screen box ( x1 y1 x2 y2, viewport pixels; x1 > x2 none ): the visible areas whose floor lies under its top and its tail's end
 	int*				screenRects;		// [ 4 numVolumes ] each placement's screen box from the portal areas ( x1 > x2: none, its bounds alone ), as blanketRect
 	idVec2				blanketPlan;		// WP-B1b: the blanket's plan origin in the world ( its frame is recentred on the render origin; its noise is not )
+	// WP-R5b / H2: kinematic Rankine swirl eddies ( t8 )
+	swirlEddy_t*		swirlEddies;		// [ numSwirlEddies ], NULL when idle
+	int					numSwirlEddies;
 };
 
 // the render world's def ( idRenderWorldLocal::mediaDefs )

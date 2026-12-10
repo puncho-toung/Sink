@@ -61,7 +61,7 @@ void main( uint3 dispatchThreadId : SV_DispatchThreadID )
 	uint zLast = min( ( froxel.boxMin.w > 0.0 ) ? uint( max( froxel.boxMax.z, 0.0 ) ) : ( gridSlices - 1u ), 127u );
 	if( froxel.skipParms.x > 0.0 )
 	{
-		zLast = min( zLast, uint( floor( FroxelColumnReach( t_Columns, col ) ) ) );
+		zLast = min( zLast, uint( max( floor( FroxelColumnReach( t_Columns, col ) ), 0.0 ) ) );
 	}
 	if( zFirst > zLast )
 	{
@@ -138,8 +138,8 @@ void main( uint3 dispatchThreadId : SV_DispatchThreadID )
 				{
 					continue;
 				}
-				const float sLoF = ( dLo > 0.0 ) ? max( FroxelSliceOf( dLo, froxel.sliceParms.x, froxel.sliceParms.y ) - 1.5, 0.0 ) : 0.0;
-				const float sHiF = FroxelSliceOf( dHi, froxel.sliceParms.x, froxel.sliceParms.y ) + 1.5;
+				const float sLoF = ( dLo > 0.0 ) ? max( FroxelSliceOfCurrent( dLo ) - 1.5, 0.0 ) : 0.0;
+				const float sHiF = FroxelSliceOfCurrent( dHi ) + 1.5;
 				const uint sLo = max( zFirst, uint( floor( sLoF ) ) );
 				const uint sHi = min( zLast, uint( floor( sHiF ) ) );
 				if( sLo <= sHi )

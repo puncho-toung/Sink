@@ -21,13 +21,9 @@ struct froxelLayerConstants_t
 	float4 parms;		// x = the view's volumes, y = 1 where the plain media pass ran first ( add to its sum ), z = the store scale, w = the largest vertical footprint
 	float4 origin;		// xyz = the dispatch's first column, row and slice ( V8's box, its column and row rounded down to 8 ), w = the span rule ( M1c: 0 M1b's union, else two samples where the weaker of two media holds more than this share of the scattering )
 	float4 debug;		// M1c: x the debug view ( r_volumetricMediaDebug: 1 the samples' spans, 2 density, 3 edge noise ), yzw 0
-#if MEDIA_LAYERS_LOOK
 	float4 look;		// the look bite: x the steps a slice, y the step rule's tolerance scale, z 1 = the cut detail held over the piece, w 0
 						// ( WP-B1, the field kernel: w = the blanket's volume index + 1, 0 none )
-#endif
-#if MEDIA_LAYERS_FIELD
-	float4 field;		// WP-B1b: x 1 = the blanket's fast forms, y 1 = a top noise's cut octaves held, z review L-19's cut height ( r_fieldFogCutHeight ), w 0
-#endif
+	float4 field;		// WP-B1b: x 1 = the blanket's fast forms, y 1 = a top noise's cut octaves held, z review L-19's cut height ( r_fieldFogCutHeight ), w = WP-R5b swirl eddy count
 };
 
 // *INDENT-OFF*
@@ -47,9 +43,9 @@ StructuredBuffer<mediaGpuElement_t> t_Elements : register( t4 );	// M1c: the vie
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Media : register( u0 );
 VK_IMAGE_FORMAT( "rg8" ) RWTexture3D<float2> u_Span : register( u1 );
 VK_IMAGE_FORMAT( "rgba8" ) RWTexture3D<float4> u_Span2 : register( u2 );		// M1c: the second sample's span, its share, the rule
-// ---- WP-R3 ( H2 ): reserved compute sockets, bound to 1x1 dummies so the layout stays clean; this kernel never reads or writes them ----
+// ---- WP-R3 ( H2 ): compute sockets ----
 VK_IMAGE_FORMAT( "rgba32ui" ) RWTexture2D<uint4> u_SliceMask : register( u3 );		// the slice mask lives in froxel_slice_mask.cs.hlsl alone ( multiple Z slices cannot InterlockedOr one RGBA32_UINT without races )
-StructuredBuffer<float4> t_SwirlEddies : register( t8 );
+StructuredBuffer<swirlEddy_t> t_SwirlEddies : register( t8 );						// WP-R5b / H2: kinematic Rankine vortices
 Texture2DArray<float2> t_StirTiles : register( t9 );
 // ---- END WP-R3 ----
 #if MEDIA_LAYERS_FIELD
@@ -314,7 +310,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		if( hit > nearDepth && hit < farDepth )
 		{
 			solve = max( ( hit - nearDepth ) / ( farDepth - nearDepth ), 1.0 / 255.0 );
-			applyShare = ( farthest < farDepth ) ? clamp( FroxelSliceOf( hit, froxel.sliceParms.x, froxel.sliceParms.y ) - float( froxelId.z ), 1.0 / 255.0, 1.0 ) : 0.0;
+			applyShare = ( farthest < farDepth ) ? clamp( FroxelSliceOfCurrent( hit ) - float( froxelId.z ), 1.0 / 255.0, 1.0 ) : 0.0;
 			pEnd = lerp( p0, p1, solve );
 		}
 		hitT = ( hitT >= 0.0 && hit > nearDepth ) ? ( hit - nearDepth ) / ( solve * ( farDepth - nearDepth ) ) : -1.0;
@@ -335,6 +331,17 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	const float otherScatter = dot( medium.rgb, ( 1.0 / 3.0 ).xxx ) * pieceLength / layerConstants.parms.z;	// in the layers' units ( sigma_s tau )
 	const uint debugMode = uint( layerConstants.debug.x );		// M1c: r_volumetricMediaDebug
 	float2 edgeDebug = float2( 0.0, 0.0 );						// the edge noise weighted by the optical depth, the weight
+	// WP-R5b / t8: evaluate active Rankine swirl eddies once per slice midpoint (0 loop iterations when idle)
+	const uint numEddies = min( uint( layerConstants.field.w ), 16u );
+	float4 eddyFlow = float4( 0.0, 0.0, 0.0, 0.0 );
+	if( numEddies > 0u )
+	{
+		const float3 eddyPos = 0.5 * ( p0 + pEnd );
+		for( uint eIdx = 0u; eIdx < numEddies; eIdx++ )
+		{
+			eddyFlow += SteerableEvalEddy( eddyPos, t_SwirlEddies[ eIdx ] );
+		}
+	}
 #if MEDIA_LAYERS_FIELD
 	// WP-B1: the blanket ( the map's placement ) is not in the group's mask: it meets every slab
 	uint blanketPending = ( layerConstants.look.w > 0.0 ) ? 1u : 0u;
@@ -364,6 +371,17 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 		const uint v = word * 32 + bit;
 #endif
 		const mediaGpuVolume_t vol = t_Volumes[ v ];
+		g_MediaSteerOverride = float4( 0.0, 0.0, 0.0, 0.0 );
+		if( numEddies > 0u )
+		{
+			const float2 localV = float2( dot( vol.frame[0].xyz, eddyFlow.xyz ), dot( vol.frame[1].xyz, eddyFlow.xyz ) );
+			const float speed = length( localV );
+			if( speed > 1e-4 )
+			{
+				const float2 dir = localV / speed;
+				g_MediaSteerOverride = float4( dir, clamp( 1.0 + speed, 1.0, 4.0 ), eddyFlow.w );
+			}
+		}
 #if MEDIA_LAYERS_FIELD
 		// WP-B1b: the blanket's frame is recentred on the eye: its noise takes its plan origin in the world back
 		const bool isBlanket = v + 1u == uint( layerConstants.look.w );

@@ -206,7 +206,7 @@ uint MediaLayerSeed( mediaLayerCore_t L )
 bool MediaLayerIsSlot( float type )
 {
 	const uint t = uint( type );
-	return t >= MEDIA_NOISE_FBM && t <= MEDIA_NOISE_CURL;
+	return ( t >= MEDIA_NOISE_FBM && t <= MEDIA_NOISE_CURL ) || t == MEDIA_NOISE_STEERABLE;
 }
 
 bool MediaLayerHasDensitySlots( mediaLayerCore_t L )
@@ -230,7 +230,7 @@ float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 	{
 		return MediaLayerNoise( x, y, L.edge.z, L.edge.w, width );
 	}
-	if( t3 < MEDIA_NOISE_FBM || t3 > MEDIA_NOISE_PERLINWORLEY )
+	if( !( ( t3 >= MEDIA_NOISE_FBM && t3 <= MEDIA_NOISE_PERLINWORLEY ) || t3 == MEDIA_NOISE_STEERABLE ) )
 	{
 		return 0.5;
 	}

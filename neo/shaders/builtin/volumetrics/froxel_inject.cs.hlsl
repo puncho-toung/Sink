@@ -343,6 +343,156 @@ float3 FroxelAmbient( float3 d )
 	return max( a, 0.0 );
 }
 
+// WP-R5: 4-area Wave-LDS LightGrid volumetric GI ( matches ambient_lightgrid_IBL.ps.hlsl border-padded octahedral UV math )
+groupshared uint gs_LgWinner;
+groupshared int gs_LgArea;
+groupshared int3 gs_LgCell;
+groupshared float3 gs_LgSampleDir;
+groupshared float4 gs_LgCorner[16];	// 0..7 = +gs_LgSampleDir, 8..15 = -gs_LgSampleDir for g~0 antipodal isotropy
+
+int FroxelLgFindArea( float3 posRel )
+{
+	const int areaCount = min( int( froxel.lgParms.x + 0.5 ), 4 );
+	int bestArea = -1;
+	float bestVol = 1e38;
+	for( int a = 0; a < areaCount; a++ )
+	{
+		if( all( posRel >= froxel.lgAabbMin[ a ].xyz ) && all( posRel <= froxel.lgAabbMax[ a ].xyz ) )
+		{
+			const float vol = froxel.lgAabbMax[ a ].w;
+			if( bestArea < 0 || vol < bestVol )
+			{
+				bestVol = vol;
+				bestArea = a;
+			}
+		}
+	}
+	return bestArea;
+}
+
+int3 FroxelLgGridCoord( int area, float3 posRel, out float3 frac )
+{
+	const float3 rel = posRel - froxel.lgOrigin[ area ].xyz;
+	const float3 v = max( float3( 0.0, 0.0, 0.0 ), rel * froxel.lgInvSize[ area ].xyz );
+	const int3 b = int3( froxel.lgBounds[ area ].xyz + 0.5 );
+	int3 c = int3( floor( v ) );
+	frac = v - float3( c );
+	c = clamp( c, int3( 0, 0, 0 ), max( b - 1, int3( 0, 0, 0 ) ) );
+	return c;
+}
+
+float3 FroxelLgSampleAtlas( int area, float2 uv )
+{
+	if( area == 0 )
+	{
+		return t_FogLightGrid0.SampleLevel( s_LightFroxelClamp, uv, 0 ).rgb;
+	}
+	if( area == 1 )
+	{
+		return t_FogLightGrid1.SampleLevel( s_LightFroxelClamp, uv, 0 ).rgb;
+	}
+	if( area == 2 )
+	{
+		return t_FogLightGrid2.SampleLevel( s_LightFroxelClamp, uv, 0 ).rgb;
+	}
+	return t_FogLightGrid3.SampleLevel( s_LightFroxelClamp, uv, 0 ).rgb;
+}
+
+float4 FroxelLgSampleCorner( int area, int3 cell, uint corner, float3 sampleDir )
+{
+	const int3 b = int3( froxel.lgBounds[ area ].xyz + 0.5 );
+	const int3 offset = int3( ( ( corner & 1u ) != 0u ) ? 1 : 0, ( ( corner & 2u ) != 0u ) ? 1 : 0, ( ( corner & 4u ) != 0u ) ? 1 : 0 );
+	const int3 c2 = min( cell + offset, max( b - 1, int3( 0, 0, 0 ) ) );
+
+	const float2 oct01Base = ( octEncode( normalize( sampleDir ) ) + float2( 1.0, 1.0 ) ) * 0.5;
+	const float invXZ = froxel.lgOrigin[ area ].w;
+	const float invY = froxel.lgInvSize[ area ].w;
+	const float2 oct01 = float2( oct01Base.x * invXZ, oct01Base.y * invY );
+
+	const float tileX = float( c2.x + c2.z * b.x );
+	const float tileY = float( c2.y );
+	const float2 atlasOffset = float2( tileX * invXZ, tileY * invY );
+
+	const float4 atlas = froxel.lgAtlas[ area ];
+	const float2 octNorm = ( oct01 + atlasOffset ) * atlas.w;
+	const float2 probeTopLeft = ( float2( tileX, tileY ) * atlas.z + 0.5 * atlas.z ) * atlas.xy;
+	const float2 atlasCoord = probeTopLeft + octNorm;
+
+	const float3 color = FroxelLgSampleAtlas( area, atlasCoord );
+	return float4( color, ( ( color.r + color.g + color.b ) >= froxel.lgParms.z ) ? 1.0 : 0.0 );
+}
+
+float3 FroxelVolumetricAmbient( float3 posRel, float3 viewDir, bool prefetchValid )
+{
+	if( froxel.lgParms.x <= 0.5 )
+	{
+		return FroxelAmbient( viewDir );
+	}
+	const int area = FroxelLgFindArea( posRel );
+	if( area < 0 )
+	{
+		return FroxelAmbient( viewDir );
+	}
+	float3 frac;
+	const int3 cell = FroxelLgGridCoord( area, posRel, frac );
+	const float3 sampleDir = normalize( ( froxel.viewForward.w >= 0.0 ) ? viewDir : -viewDir );
+	const float dirMix = saturate( 1.5 * abs( froxel.viewForward.w ) );
+	const bool needOpp = dirMix < 0.999;
+	const bool useLds = prefetchValid && ( area == gs_LgArea ) && all( cell == gs_LgCell ) && ( dot( sampleDir, gs_LgSampleDir ) > 0.996 );
+	float3 irrP = float3( 0.0, 0.0, 0.0 );
+	float wP = 0.0;
+	float3 irrN = float3( 0.0, 0.0, 0.0 );
+	float wN = 0.0;
+	[unroll]
+	for( uint corner = 0u; corner < 8u; corner++ )
+	{
+		const float wx = ( ( corner & 1u ) != 0u ) ? frac.x : ( 1.0 - frac.x );
+		const float wy = ( ( corner & 2u ) != 0u ) ? frac.y : ( 1.0 - frac.y );
+		const float wz = ( ( corner & 4u ) != 0u ) ? frac.z : ( 1.0 - frac.z );
+		const float factor = wx * wy * wz;
+		const float4 valP = useLds ? gs_LgCorner[ corner ] : FroxelLgSampleCorner( area, cell, corner, sampleDir );
+		if( valP.a >= 0.5 )
+		{
+			irrP += valP.rgb * factor;
+			wP += factor;
+		}
+		if( needOpp )
+		{
+			const float4 valN = useLds ? gs_LgCorner[ corner + 8u ] : FroxelLgSampleCorner( area, cell, corner, -sampleDir );
+			if( valN.a >= 0.5 )
+			{
+				irrN += valN.rgb * factor;
+				wN += factor;
+			}
+		}
+	}
+	const bool hasP = wP > 1e-6;
+	const bool hasN = needOpp && ( wN > 1e-6 );
+	if( !hasP && !hasN )
+	{
+		return FroxelAmbient( viewDir );
+	}
+	if( hasP && wP < 0.9999 )
+	{
+		irrP *= ( 1.0 / wP );
+	}
+	if( hasN && wN < 0.9999 )
+	{
+		irrN *= ( 1.0 / wN );
+	}
+	if( !hasP )
+	{
+		irrP = irrN;
+	}
+	else if( !hasN )
+	{
+		irrN = irrP;
+	}
+	const float3 eIso = 0.5 * ( irrP + irrN );
+	const float3 irradiance = needOpp ? lerp( eIso, irrP, dirMix ) : irrP;
+	return max( irradiance * froxel.lgParms.y, float3( 0.0, 0.0, 0.0 ) );
+}
+
 // the bits of word w whose record indices lie in [ lo, hi ]: LL_WordMask of shaders/lightloop.inc.hlsl, the same text
 uint FroxelWordMask( uint w, uint lo, uint hi )
 {
@@ -496,7 +646,7 @@ void FroxelApplyInjectRecord(
 }
 
 [numthreads( 8, 8, 1 )]
-void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
+void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex )
 {
 #if FROXEL_CLEAR_AIR
 	// V8 ( B4 ): where the kernels follow the box ( boxMin.w ) the pass dispatches the box's thread groups alone, from its first
@@ -586,6 +736,46 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 	}
 #endif
 
+	// WP-R5: uniform pre-return Wave32/64/SM5 8-corner LightGrid prefetch into groupshared memory
+	bool lgPrefetchValid = false;
+	if( froxel.lgParms.x > 0.5 )
+	{
+		if( groupIndex == 0u )
+		{
+			gs_LgWinner = 0xFFFFFFFFu;
+			gs_LgArea = -1;
+			gs_LgCell = int3( 0, 0, 0 );
+			gs_LgSampleDir = float3( 0.0, 0.0, 1.0 );
+		}
+		GroupMemoryBarrierWithGroupSync();
+		int myArea = -1;
+		if( laneActive )
+		{
+			myArea = FroxelLgFindArea( centre );
+			if( myArea >= 0 )
+			{
+				InterlockedMin( gs_LgWinner, groupIndex );
+			}
+		}
+		GroupMemoryBarrierWithGroupSync();
+		if( groupIndex == gs_LgWinner )
+		{
+			float3 dummyFrac;
+			gs_LgArea = myArea;
+			gs_LgCell = FroxelLgGridCoord( myArea, centre, dummyFrac );
+			const float3 vd = normalize( centre - froxel.viewOrigin.xyz );
+			gs_LgSampleDir = ( froxel.viewForward.w >= 0.0 ) ? vd : -vd;
+		}
+		GroupMemoryBarrierWithGroupSync();
+		if( gs_LgWinner != 0xFFFFFFFFu && groupIndex < 16u )
+		{
+			const float3 prefetchDir = ( groupIndex < 8u ) ? gs_LgSampleDir : -gs_LgSampleDir;
+			gs_LgCorner[ groupIndex ] = FroxelLgSampleCorner( gs_LgArea, gs_LgCell, groupIndex & 7u, prefetchDir );
+		}
+		GroupMemoryBarrierWithGroupSync();
+		lgPrefetchValid = ( gs_LgWinner != 0xFFFFFFFFu );
+	}
+
 #if defined( USE_WAVE_OPS ) && USE_WAVE_OPS
 	if( !WaveActiveAnyTrue( laneActive ) )
 	{
@@ -665,9 +855,9 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID )
 #endif
 
 	// what falls through the sample to be scattered toward the camera: the ambient light, then the records
-	float3 light = passActive ? FroxelAmbient( -s.toEye ) : float3( 0.0, 0.0, 0.0 );
+	float3 light = passActive ? FroxelVolumetricAmbient( s.position, -s.toEye, lgPrefetchValid ) : float3( 0.0, 0.0, 0.0 );
 #if defined( USE_GLOW ) && USE_GLOW
-	float3 noGlowLight = passActive ? FroxelAmbient( normalize( centre - froxel.viewOrigin.xyz ) ) : float3( 0.0, 0.0, 0.0 );
+	float3 noGlowLight = passActive ? FroxelVolumetricAmbient( centre, normalize( centre - froxel.viewOrigin.xyz ), lgPrefetchValid ) : float3( 0.0, 0.0, 0.0 );
 	const uint noGlowFlags = RLF_FOG_NOGLOW | RLF_AMBIENT;
 #else
 	float3 noGlowLight = float3( 0.0, 0.0, 0.0 );

@@ -61,6 +61,8 @@ idCVar r_fieldFogNoise( "r_fieldFogNoise", "4", CVAR_RENDERER | CVAR_FLOAT | CVA
 idCVar r_fieldFogNoiseScale( "r_fieldFogNoiseScale", "96", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: its widest cell in units ( each further octave half as wide ). The worldspawn's key fog_height_noise_scale", 1.0f, 65536.0f );
 idCVar r_fieldFogNoiseOctaves( "r_fieldFogNoiseOctaves", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the blanket's top noise: its octaves ( 3: cells of 96, 48 and 24 units ). The worldspawn's key fog_height_noise_octaves", 1, 8 );
 idCVar r_fieldFogNoiseDrift( "r_fieldFogNoiseDrift", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: its drift in units a second along the world's x ( 0 = still ). The worldspawn's key fog_height_noise_drift", -1024.0f, 1024.0f );
+idCVar r_steerableNoise( "r_steerableNoise", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R5b: enable Rice steerable anisotropic Perlin noise (MEDIA_NOISE_STEERABLE=6, FOG_NOISE_STEERABLE=5) and t8 swirl eddies; 0 = isotropic fBm baseline" );
+static idCVar r_steerableSwirlTest( "r_steerableSwirlTest", "", CVAR_RENDERER | CVAR_NEW, "WP-R5b test: ';' separated Rankine swirl eddies \"x y z R strength [ax ay az]\"; empty = none" );
 extern idCVar r_volumetricFogHeightDistance;	// Passes/VolumetricFogPass.cpp: the height fog's keys make the blanket
 extern idCVar r_volumetricFogHeight;
 extern idCVar r_volumetricFogHeightAlbedo;
@@ -131,6 +133,16 @@ static bool R_MediaHasDensity( const renderMedia_t& m )
 	return false;
 }
 
+static bool R_MediaIsSteerableOrStandard( const int t )
+{
+	return ( t >= MEDIA_NOISE_FBM && t <= MEDIA_NOISE_CURL ) || t == MEDIA_NOISE_STEERABLE;
+}
+
+static bool R_MediaIsEdgeNoise( const int t )
+{
+	return ( t >= MEDIA_NOISE_FBM && t <= MEDIA_NOISE_PERLINWORLEY ) || t == MEDIA_NOISE_STEERABLE;
+}
+
 // M1c: a volume whose layers have noise ( the budget's count )
 static bool R_MediaHasNoise( const renderMedia_t& m )
 {
@@ -141,8 +153,8 @@ static bool R_MediaHasNoise( const renderMedia_t& m )
 	for( int i = 0; i < m.numLayers; i++ )
 	{
 		const renderMediaLayer_t& l = m.layers[i];
-		if( ( l.edgeTop + l.edgeBottom > 0.0f && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY ) || l.outline > 0.0f
-				|| ( l.slots[0].type >= MEDIA_NOISE_FBM && l.slots[0].type <= MEDIA_NOISE_CURL ) || ( l.slots[1].type >= MEDIA_NOISE_FBM && l.slots[1].type <= MEDIA_NOISE_CURL ) )
+		if( ( l.edgeTop + l.edgeBottom > 0.0f && R_MediaIsEdgeNoise( l.edgeType ) ) || l.outline > 0.0f
+				|| R_MediaIsSteerableOrStandard( l.slots[0].type ) || R_MediaIsSteerableOrStandard( l.slots[1].type ) )
 		{
 			return true;
 		}
@@ -234,19 +246,19 @@ static void R_MediaSanitize( renderMedia_t& m )
 		l.interior = R_MediaClamp( 0.0f, 1.0f, l.interior );
 		l.noiseBias = R_MediaClamp( -0.5f, 0.5f, l.noiseBias );
 		l.element = idMath::ClampInt( -1, MAX_MEDIA_ELEMENTS - 1, l.element );
-		l.edgeType = idMath::ClampInt( MEDIA_NOISE_NONE, MEDIA_NOISE_TEST, l.edgeType );
+		l.edgeType = idMath::ClampInt( MEDIA_NOISE_NONE, MEDIA_NOISE_STEERABLE, l.edgeType );
 		l.edgeOctaves = idMath::ClampInt( 1, 8, l.edgeOctaves );
 		l.edgeGain = R_MediaClamp( 0.0f, 1.0f, l.edgeGain );
-		l.edgeMetric = idMath::ClampInt( 0, 1, l.edgeMetric );
+		l.edgeMetric = ( l.edgeType == MEDIA_NOISE_STEERABLE ) ? idMath::ClampInt( 0, 65535, l.edgeMetric ) : idMath::ClampInt( 0, 1, l.edgeMetric );
 		l.noiseFreq = Max( l.noiseFreq, 0.0f );
 		l.rimForm = idMath::ClampInt( 0, 1, l.rimForm );
 		for( int s = 0; s < 2; s++ )
 		{
 			renderMediaSlot_t& slot = l.slots[s];
-			slot.type = idMath::ClampInt( MEDIA_NOISE_NONE, MEDIA_NOISE_TEST, slot.type );
+			slot.type = idMath::ClampInt( MEDIA_NOISE_NONE, MEDIA_NOISE_STEERABLE, slot.type );
 			slot.op = idMath::ClampInt( MEDIA_OP_MULTIPLY, MEDIA_OP_REMAP, slot.op );
 			slot.octaves = idMath::ClampInt( 1, 8, slot.octaves );
-			slot.metric = idMath::ClampInt( 0, 1, slot.metric );
+			slot.metric = ( slot.type == MEDIA_NOISE_STEERABLE ) ? idMath::ClampInt( 0, 65535, slot.metric ) : idMath::ClampInt( 0, 1, slot.metric );
 			slot.frequency = Max( slot.frequency, 0.0f );
 			slot.gain = R_MediaClamp( 0.0f, 1.0f, slot.gain );
 			slot.strength = R_MediaClamp( -64.0f, 64.0f, slot.strength );
@@ -479,10 +491,14 @@ static void R_MediaTopNoise( renderMediaLayer_t& l, float amount, float cell, in
 	l.edgeBottom = 0.0f;
 	l.noiseFreq = 1.0f / Max( cell, 1.0f );
 	l.noiseBias = 0.0f;
-	l.edgeType = MEDIA_NOISE_FBM;
+	{
+		// Always encode steerable parms cleanly; R_MediaLayerSlotsToGpu downgrades to FBM when r_steerableNoise == 0
+		const int angle8 = ( drift < 0.0f ) ? 128 : 0;
+		l.edgeType = MEDIA_NOISE_STEERABLE;
+		l.edgeMetric = ( 64 << 8 ) | angle8;
+	}
 	l.edgeOctaves = idMath::ClampInt( 1, 8, octaves );
 	l.edgeGain = 0.5f;
-	l.edgeMetric = 0;
 	l.topDrift = drift;
 }
 
@@ -906,19 +922,35 @@ noise's middle, 0.5, moves nothing but its bias; a density slot's n is its middl
 volume keeps its mean look without its billows ( Neon's read of M1c: zeroing them alone would pop the density ).
 ====================
 */
-static void R_MediaLayerSlotsToGpu( const renderMediaLayer_t& l, const bool quiet, mediaGpuLayer_t& g )
+static void R_MediaLayerSlotsToGpu( const renderMediaLayer_t& l, const bool quiet, const bool eddiesActive, mediaGpuLayer_t& g )
 {
-	g.noise3.Set( ( float )( quiet ? MEDIA_NOISE_NONE : l.edgeType ), ( float )l.edgeOctaves, l.edgeGain, ( float )l.edgeMetric );
+	const bool steerOn = r_steerableNoise.GetBool();
+	int edgeType = quiet ? MEDIA_NOISE_NONE : l.edgeType;
+	int edgeMetric = l.edgeMetric;
+	if( !quiet )
+	{
+		if( edgeType == MEDIA_NOISE_STEERABLE && !steerOn )
+		{
+			edgeType = MEDIA_NOISE_FBM;
+			edgeMetric = 0;
+		}
+		else if( edgeType == MEDIA_NOISE_FBM && steerOn && eddiesActive )
+		{
+			edgeType = MEDIA_NOISE_STEERABLE;
+			edgeMetric = 256;		// alpha = 1.0: isotropic away from eddies, steered inside them
+		}
+	}
+	g.noise3.Set( ( float )edgeType, ( float )l.edgeOctaves, l.edgeGain, ( float )edgeMetric );
 	idVec4* kinds[2] = { &g.noise1, &g.noise2 };
 	idVec4* shapes[2] = { &g.shape1, &g.shape2 };
 	float baked = 1.0f;
 	for( int s = 0; s < 2; s++ )
 	{
 		const renderMediaSlot_t& slot = l.slots[s];
-		const bool active = slot.type >= MEDIA_NOISE_FBM && slot.type <= MEDIA_NOISE_PERLINWORLEY;
+		const bool active = R_MediaIsEdgeNoise( slot.type );
 		if( quiet && active )
 		{
-			// the slot's value at the widest cut: fBm's and Worley's middles 0.5; Perlin-Worley's remap of them 2/3 ( Neon )
+			// the slot's value at the widest cut: fBm's, steerable's and Worley's middles 0.5; Perlin-Worley's remap of them 2/3 ( Neon )
 			const float mid = ( slot.type == MEDIA_NOISE_PERLINWORLEY ) ? ( 2.0f / 3.0f ) : 0.5f;
 			const float n = idMath::ClampFloat( 0.0f, 1.0f, mid + slot.bias );
 			if( slot.op == MEDIA_OP_ADD )
@@ -938,8 +970,19 @@ static void R_MediaLayerSlotsToGpu( const renderMediaLayer_t& l, const bool quie
 				baked *= n;
 			}
 		}
-		const int type = quiet && slot.type != MEDIA_NOISE_TEST ? MEDIA_NOISE_NONE : slot.type;
-		kinds[s]->Set( ( float )type, ( float )slot.op, ( float )slot.octaves, ( float )slot.metric );
+		int type = quiet && slot.type != MEDIA_NOISE_TEST ? MEDIA_NOISE_NONE : slot.type;
+		int metric = slot.metric;
+		if( type == MEDIA_NOISE_STEERABLE && !steerOn )
+		{
+			type = MEDIA_NOISE_FBM;
+			metric = 0;
+		}
+		else if( type == MEDIA_NOISE_FBM && steerOn && eddiesActive )
+		{
+			type = MEDIA_NOISE_STEERABLE;
+			metric = 256;
+		}
+		kinds[s]->Set( ( float )type, ( float )slot.op, ( float )slot.octaves, ( float )metric );
 		shapes[s]->Set( slot.frequency, slot.gain, slot.strength, slot.bias );
 	}
 	g.span.z *= baked;
@@ -1091,13 +1134,26 @@ int R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, i
 		// review L-10: where the top noise took the edge noise's keys ( edgeTop 0 here ), the slot is the outline noise alone, at the
 		// outline's cell ( outline_scale ), not the top noise's ( top_noise_scale ): a default placement shaved its sides at 96 units
 		const float freq = ( edgeTop > 0.0f ) ? l.noiseFreq : 1.0f / l.outlineCell;
-		const bool noisy = ( edgeTop > 0.0f || l.outline > 0.0f ) && l.edgeType >= MEDIA_NOISE_FBM && l.edgeType <= MEDIA_NOISE_PERLINWORLEY && freq > 0.0f;
+		const bool noisy = ( edgeTop > 0.0f || l.outline > 0.0f ) && R_MediaIsEdgeNoise( l.edgeType ) && freq > 0.0f;
 		if( noisy )
 		{
 			const int cells = idMath::ClampInt( 1, 1024, idMath::Ftoi( 1024.0f * freq + 0.5f ) );
-			f.slot[3].Set( ( float )l.edgeType, 0.0f, ( float )l.edgeOctaves, ( float )l.edgeMetric );
+			const bool steerOn = r_steerableNoise.GetBool() && ( l.edgeType == MEDIA_NOISE_STEERABLE );
+			const int ftype = steerOn ? ( int )FOG_NOISE_STEERABLE : ( ( l.edgeType == MEDIA_NOISE_STEERABLE ) ? ( int )FOG_NOISE_FBM : l.edgeType );
+			float fmetric = ( l.edgeType == MEDIA_NOISE_STEERABLE ) ? 0.0f : ( float )l.edgeMetric;
+			float dirX = 0.0f, dirY = 0.0f;
+			if( steerOn )
+			{
+				const uint32 pm = ( uint32 )Max( l.edgeMetric, 0 );
+				const float theta = ( float )( pm & 255u ) * ( 6.28318530718f / 256.0f );
+				const uint32 code = ( pm >> 8u ) & 255u;
+				fmetric = ( code == 0u ) ? 2.0f : ( 1.0f + 3.0f * ( ( float )( code - 1u ) / 254.0f ) );
+				dirX = cosf( theta );
+				dirY = sinf( theta );
+			}
+			f.slot[3].Set( ( float )ftype, 0.0f, ( float )l.edgeOctaves, fmetric );
 			f.slot[4].Set( ( float )cells / 1024.0f, l.edgeGain, 1.0f, l.noiseBias );
-			f.slot[5].Set( 1.0f, ( float )cells, 0.0f, 0.0f );
+			f.slot[5].Set( 1.0f, ( float )cells, dirX, dirY );
 		}
 		f.noiseOffset.Set( 0.0f, 0.0f, 0.0f, noisy ? 1.0f : 0.0f );
 		f.slot[1].z = noisy ? l.outline : 0.0f;		// no noise: no outline shave ( Neon's review: the middle of an absent noise moved it by half )
@@ -1408,6 +1464,55 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	int layer = 0;
 	idVec4* lookLanes = ( idVec4* )R_FrameAlloc( 2 * numLayers * sizeof( idVec4 ), FRAME_ALLOC_UNKNOWN );		// the look bite
 	bool anyLook = false;
+	// WP-R5b / H2: gather Rankine swirl eddies when r_steerableNoise is enabled and r_steerableSwirlTest is set
+	swirlEddy_t* eddyOut = NULL;
+	int numEddies = 0;
+	uint32 eddyHash = 0;
+	if( r_steerableNoise.GetBool() && r_steerableSwirlTest.GetString()[0] != '\0' )
+	{
+		swirlEddy_t parsed[MAX_MEDIA_SWIRL_EDDIES];
+		idStr all( r_steerableSwirlTest.GetString() );
+		int start = 0;
+		for( int i = 0; i <= all.Length() && numEddies < MAX_MEDIA_SWIRL_EDDIES; i++ )
+		{
+			if( i == all.Length() || all[i] == ';' )
+			{
+				idStr tok = all.Mid( start, i - start );
+				tok.StripLeading( ' ' );
+				tok.StripTrailing( ' ' );
+				if( tok.Length() > 0 )
+				{
+					double ex = 0.0, ey = 0.0, ez = 0.0;
+					float R = 0.0f, str = 0.0f, ax = 0.0f, ay = 0.0f, az = 1.0f;
+					const int nf = sscanf( tok.c_str(), "%lf %lf %lf %f %f %f %f %f", &ex, &ey, &ez, &R, &str, &ax, &ay, &az );
+					if( nf >= 5 && R > 0.0f )
+					{
+						idVec3 axis( ax, ay, az );
+						if( axis.Normalize() < 1e-6f )
+						{
+							axis.Set( 0.0f, 0.0f, 1.0f );
+						}
+						const float useR = Max( R, 1.0f );
+						parsed[numEddies].centerRadius.Set( ( float )( ex - viewDef->renderOrigin.x ), ( float )( ey - viewDef->renderOrigin.y ),
+															( float )( ez - viewDef->renderOrigin.z ), useR );
+						parsed[numEddies].axisStrength.Set( axis.x, axis.y, axis.z, str );
+						const double worldVals[8] = { ex, ey, ez, ( double )useR, ( double )str, ( double )axis.x, ( double )axis.y, ( double )axis.z };
+						eddyHash ^= idStr::Hash( ( const char* )worldVals, sizeof( worldVals ) );
+						eddyHash = ( eddyHash << 5 ) | ( eddyHash >> 27 );
+						numEddies++;
+					}
+				}
+				start = i + 1;
+			}
+		}
+		if( numEddies > 0 )
+		{
+			eddyOut = ( swirlEddy_t* )R_FrameAlloc( numEddies * sizeof( swirlEddy_t ), FRAME_ALLOC_UNKNOWN );
+			memcpy( eddyOut, parsed, numEddies * sizeof( swirlEddy_t ) );
+		}
+	}
+	mv->swirlEddies = eddyOut;
+	mv->numSwirlEddies = numEddies;
 	for( int c = 0; c < numCand; c++ )
 	{
 		const idRenderMediaLocal* def = world->mediaDefs[cand[c].index];
@@ -1454,7 +1559,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			const int element = ( l.element < 0 ) ? MAX_MEDIA_ELEMENTS + c : l.element;
 			// WP-B1b: info.w the top noise's drift, units along the volume's x ( 0 at rest: a still camera stays steady )
 			g.info.Set( ( float )element, l.anchor, ( float )l.rimForm, ( l.topNoise != 0 ) ? ( float )( ( double )l.topDrift * 0.001 * ( double )viewDef->renderView.time[0] ) : 0.0f );
-			R_MediaLayerSlotsToGpu( l, quiet[c], g );
+			R_MediaLayerSlotsToGpu( l, quiet[c], numEddies > 0, g );
 			// the look bite: the look keys in their own lanes ( the M1c kernel's layer keeps its stride )
 			lookLanes[2 * ( layer - 1 )].Set( l.penumbra[0], l.penumbra[1], ( float )l.falloff, l.tail );
 			lookLanes[2 * ( layer - 1 ) + 1].Set( quiet[c] ? 0.0f : l.outline, 1.0f / l.outlineCell, ( float )l.rimNoise, ( l.topNoise != 0 && !quiet[c] ) ? 1.0f : 0.0f );		// WP-B1b: w the top noise ( its cut octaves held )		// the noisy budget quiets the outline noise too
@@ -1468,7 +1573,7 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			world->DebugBounds( colorYellow, def->worldBounds );
 		}
 		mv->ids[c] = def->index;
-		mv->stamps[c] = def->changeCount + 7919 * world->mediaElementStamp + ( quiet[c] ? 104729 : 0 );		// M1c: a changed element table, or the noise turned off by the budget, is a changed volume
+		mv->stamps[c] = def->changeCount + 7919 * world->mediaElementStamp + ( quiet[c] ? 104729 : 0 ) + ( r_steerableNoise.GetBool() ? 209717 : 0 ) + 13007 * numEddies + ( int )( eddyHash * 2654435761u );
 		mv->worldBounds[c] = def->worldBounds;
 	}
 	mv->numVolumes = numCand;

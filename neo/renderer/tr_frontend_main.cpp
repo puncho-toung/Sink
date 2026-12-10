@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "RenderCommon.h"
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
+#include "VolumetricFog.h"			// WP-R5: R_VolumetricFogGatherLightGridAreas
 
 // TRACK J ( WP-J17 ): the projection's centre offsets ( GLMatrix.cpp ), for the cascades' split radius ( R_SetupSplitFrustums )
 extern idCVar r_centerX;
@@ -1301,6 +1302,7 @@ void R_RenderView( viewDef_t* parms )
 	// ---- TRACK M end ----
 
 	R_NumberRecordLights();		// F1: numbers the lights that get a record ( a view with lists, or the fog's records )
+	R_VolumetricFogGatherLightGridAreas( tr.viewDef );	// WP-R5: up to 4 visible portal-area LightGrids for volumetric GI
 
 	// adds ambient surfaces and create any necessary interaction surfaces to add to the light lists
 	const uint64 addModelsStart = Sys_Microseconds();		// track F ( F7a ): like usAddLights

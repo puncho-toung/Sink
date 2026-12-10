@@ -41,8 +41,11 @@ struct froxelFogParms_t
 	// V8 ( B2 ): where the view's bounded media can be seen. Zeros ( the fog-off parms ) test nothing
 	idVec4	boundsRect;		// xy = the top-left, zw = the bottom-right corner, in the fog view's screen UV, of the rectangle outside which the lookup reads only clear air ( the columns and rows a medium's centre can be in and two more each side, BoundsBox )
 	idVec4	boundsParms;	// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air ( the box's first slice, less one ), zw = 0
+	// WP-R4: guard-sliced piecewise log-depth warp ( matching froxel_fog.inc.hlsl )
+	idVec4	warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = 0
+	idVec4	warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
 };
-compile_time_assert( sizeof( froxelFogParms_t ) == 96 );
+compile_time_assert( sizeof( froxelFogParms_t ) == 256 );
 
 // The kernels' constants: shaders/builtin/volumetrics/froxel_grid.inc.hlsl has the same struct, lane for lane.
 struct froxelConstants_t
@@ -80,8 +83,21 @@ struct froxelConstants_t
 	idVec4	boxMax;			// xyz = its last column, row and slice ( inclusive ), w = 0
 	// WP-R3 ( H2 ): the lazy slice-occupancy mask and the wave cull's switches
 	idVec4	r3Parms;		// x = 1 where the 128-bit per-column slice mask is active ( r_volumetricFogSliceMask, clear air, <= 128 slices ), y = 1 where the inject's wave cull is enabled, zw = 0
+	// WP-R4: guard-sliced piecewise log-depth warp ( current & previous frame for froxel_resolve )
+	idVec4	warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = clusterCount
+	idVec4	warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
+	idVec4	prevWarpParms;	// previous frame's warpParms ( x <= 0 = uniform log; y,z = prev sliceBias/step if > 0 )
+	idVec4	prevWarpSeg[9];	// previous frame's warpSeg[0..8]
+	// WP-R5: up to 4 visible portal-area LightGrids for wave-LDS volumetric GI
+	idVec4	lgParms;		// x = areaCount ( 0..4 ), y = lightScale * forceAmbient, z = minWallSum ( 0.0001 ), w = 0
+	idVec4	lgOrigin[4];	// [i]: xyz = lightGridOrigin, w = 1 / ( bounds.x * bounds.z )
+	idVec4	lgInvSize[4];	// [i]: xyz = 1 / lightGridSize, w = 1 / bounds.y
+	idVec4	lgBounds[4];	// [i]: xyz = bounds ( int as float ), w = 0
+	idVec4	lgAtlas[4];		// [i]: tileParms from R_LightGridTileParms
+	idVec4	lgAabbMin[4];	// [i]: xyz = portalArea globalBounds[0], w = 0
+	idVec4	lgAabbMax[4];	// [i]: xyz = portalArea globalBounds[1], w = 0
 };
-compile_time_assert( sizeof( froxelConstants_t ) == 704 );
+compile_time_assert( sizeof( froxelConstants_t ) == 1424 );
 
 // V4: one medium of the media pass ( shaders/builtin/volumetrics/froxel_media.inc.hlsl has the same struct, lane for lane ):
 // the height fog, the dust, the test box, and track M's volumes later. The pass writes at most FOG_MEDIA_MAX a view into
@@ -111,7 +127,8 @@ enum fogNoiseType_t
 	FOG_NOISE_FBM			= 1,		// gradient-noise fBm: soft lumps
 	FOG_NOISE_WORLEY		= 2,		// cellular noise: round billows
 	FOG_NOISE_PERLINWORLEY	= 3,		// fBm remapped by Worley's fBm: puffy lumps
-	FOG_NOISE_CURL			= 4		// the curl of a noise potential: a warp
+	FOG_NOISE_CURL			= 4,		// the curl of a noise potential: a warp
+	FOG_NOISE_STEERABLE		= 5			// WP-R5b / H1: Rice anisotropic steerable 3D Perlin ( 1 - 3 octaves )
 };
 enum fogNoiseOp_t
 {
@@ -121,3 +138,51 @@ enum fogNoiseOp_t
 	FOG_OP_REMAP		= 3,
 	FOG_OP_WARP			= 4
 };
+
+// WP-R4: CPU twins of FroxelSliceFarWarped / FroxelSliceOfWarped ( shaders/builtin/volumetrics/froxel_slices.inc.hlsl )
+ID_INLINE double FroxelCpuSliceFar( double k, double sliceBias, double sliceStep, const idVec4& warpParms, const idVec4 warpSeg[9] )
+{
+	if( warpParms.x <= 0.5 )
+	{
+		return sliceBias * ( exp( ( k + 1.0 ) * sliceStep ) - 1.0 );
+	}
+	const double u = k + 1.0;
+	if( u <= 0.0 )
+	{
+		return 0.0;
+	}
+	const int segCount = Min( ( int )( warpParms.x + 0.5f ), 9 );
+	int chosen = 0;
+	for( int i = 1; i < segCount; i++ )
+	{
+		if( u >= ( double )warpSeg[i].x )
+		{
+			chosen = i;
+		}
+	}
+	const idVec4& seg = warpSeg[ chosen ];
+	return Max( 0.0, ( ( double )seg.y + sliceBias ) * exp( ( u - ( double )seg.x ) * ( double )seg.z ) - sliceBias );
+}
+
+ID_INLINE double FroxelCpuSliceOf( double viewDepth, double sliceBias, double sliceStep, const idVec4& warpParms, const idVec4 warpSeg[9] )
+{
+	if( warpParms.x <= 0.5 )
+	{
+		return log( 1.0 + Max( viewDepth, 0.0 ) / sliceBias ) / sliceStep;
+	}
+	if( viewDepth <= 0.0 )
+	{
+		return 0.0;
+	}
+	const int segCount = Min( ( int )( warpParms.x + 0.5f ), 9 );
+	int chosen = 0;
+	for( int i = 1; i < segCount; i++ )
+	{
+		if( viewDepth >= ( double )warpSeg[i].y )
+		{
+			chosen = i;
+		}
+	}
+	const idVec4& seg = warpSeg[ chosen ];
+	return ( double )seg.x + log( ( viewDepth + sliceBias ) / ( ( double )seg.y + sliceBias ) ) * ( double )seg.w;
+}
