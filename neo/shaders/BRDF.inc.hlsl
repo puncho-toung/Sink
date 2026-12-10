@@ -77,6 +77,53 @@ float ComputeSpecularAO( float vDotN, float ao, float roughness )
 	return clamp( pow( vDotN + ao, exp2( -16.0 * roughness - 1.0 ) ) - 1.0 + ao, 0.0, 1.0 );
 }
 
+// ---- WP-R6 ( Wave 3A ): Jimenez 2016 directional bent-normal specular AO & rough envprobe reflection steering ----
+float ComputeBentSpecularAO( float3 reflDir, float3 bentN, float gtaoVis, float roughness )
+{
+	const float vis = saturate( gtaoVis );
+	const float alphaOcc = acos( sqrt( saturate( 1.0 - vis ) ) );
+	const float alphaV = lerp( alphaOcc, PI, smoothstep( 0.92, 1.0, vis ) );
+	if( alphaV >= PI - 1e-4 )
+	{
+		return 1.0;
+	}
+	const float alphaR = clamp( roughness * roughness * ( 0.5 * PI ), 0.035, 0.5 * PI );
+	const float cosD = clamp( dot( reflDir, bentN ), -1.0, 1.0 );
+	const float delta = acos( cosD );
+
+	const float sV = sin( 0.5 * alphaV );
+	const float areaV = 2.0 * sV * sV;
+	const float sR = sin( 0.5 * alphaR );
+	const float areaR = max( 2.0 * sR * sR, 1e-5 );
+
+	float interArea;
+	if( delta >= alphaV + alphaR )
+	{
+		interArea = 0.0;
+	}
+	else if( delta <= abs( alphaV - alphaR ) )
+	{
+		interArea = min( areaV, areaR );
+	}
+	else
+	{
+		const float rMin = min( alphaV, alphaR );
+		const float t = saturate( ( alphaV + alphaR - delta ) / max( 2.0 * rMin, 1e-5 ) );
+		const float areaMin = 2.0 * sin( 0.5 * rMin ) * sin( 0.5 * rMin );
+		interArea = smoothstep( 0.0, 1.0, t ) * areaMin;
+	}
+	return saturate( interArea / areaR );
+}
+
+float3 SteerBentReflection( float3 reflDir, float3 bentN, float roughness, float specVisDir )
+{
+	const float steerW = smoothstep( 0.25, 0.70, roughness ) * saturate( 1.0 - specVisDir ) * 0.65;
+	const float3 s = lerp( reflDir, bentN, steerW );
+	const float s2 = dot( s, s );
+	return ( s2 > 1e-12 ) ? ( s * rsqrt( s2 ) ) : reflDir;
+}
+// ---- END WP-R6 ----
+
 // Analytic directional albedo of the GGX lobe (Karis/Lazarov env-BRDF fit).
 // Used for multiscatter compensation in the direct path, where no DFG LUT is bound.
 // ---- MS ( S-a F3 ) ----

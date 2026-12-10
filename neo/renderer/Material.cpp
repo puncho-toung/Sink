@@ -176,6 +176,11 @@ void idMaterial::CommonInit()
 	emissiveMaskMode = EMISSIVE_MASK_AUTO;
 	emissiveSpecImage = NULL;
 	// ---- END WP-E1 ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
+	decalRoughness = -1.0f;
+	decalNormalImage = NULL;
+	decalMaskImage = NULL;
+	// ---- END WP-DEC1 ----
 	fastPathBumpImage = NULL;
 	fastPathDiffuseImage = NULL;
 	fastPathSpecularImage = NULL;
@@ -3110,6 +3115,55 @@ void idMaterial::ParseMaterial( idLexer& src )
 			}
 			continue;
 		}
+		// ---- WP-DEC1 ( Wave 3A / H5 ): "decalNormals [roughness]" - this material is a decal that stamps the
+		// G-buffer's _currentNormals before GTAO and SSR run. The optional roughness is 0 .. 1: with it, the stamp
+		// also writes the roughness channel of the normal buffer ( a read-modify-write of the surface's own value ),
+		// without it the stamp is normal-only and keeps the surface's roughness ( the lexer splits a leading sign
+		// from its number, as for retroreflective ) ----
+		else if( !token.Icmp( "decalNormals" ) )
+		{
+			SetMaterialFlag( MF_DECAL_NORMALS );
+			decalRoughness = -1.0f;		// normal-only unless a roughness follows on this line
+			if( !src.ReadTokenOnLine( &token ) )
+			{
+				continue;
+			}
+			float sign = 1.0f;
+			if( token.type == TT_PUNCTUATION && ( token == "-" || token == "+" ) )
+			{
+				const idStr signTok = token;
+				sign = ( token == "-" ) ? -1.0f : 1.0f;
+				if( !src.ReadTokenOnLine( &token ) )
+				{
+					common->Warning( "material '%s': trailing '%s' in decalNormals roughness", GetName(), signTok.c_str() );
+					continue;
+				}
+				if( token.type != TT_NUMBER )
+				{
+					common->Warning( "material '%s': unexpected '%s %s' in decalNormals roughness", GetName(), signTok.c_str(), token.c_str() );
+					src.UnreadToken( &token );
+					continue;
+				}
+			}
+			if( token.type != TT_NUMBER )
+			{
+				src.UnreadToken( &token );
+				continue;
+			}
+			const float val = sign * token.GetFloatValue();
+			float clamped = 0.0f;
+			if( val == val )
+			{
+				clamped = idMath::ClampFloat( 0.0f, 1.0f, val );
+			}
+			if( !( val >= 0.0f && val <= 1.0f ) )
+			{
+				common->Warning( "material '%s': decalNormals roughness %g clamped to 0 .. 1", GetName(), val );
+			}
+			decalRoughness = clamped;
+			continue;
+		}
+		// ---- END WP-DEC1 ----
 		// ---- WP-E1 ( Wave 2C ): "emissive <expression>" - how much light this surface gives off when it is baked.
 		// The expression is evaluated per-surface like any other. The finalization in Parse() multiplies it by
 		// ( 1 + parm6 ) for the draw and ( 1 + parm10 ) for the bake, so a func_emissive panel can dial a lamp without
@@ -4048,6 +4102,42 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 	// ---- END WP-E1 ----
+
+	// ---- WP-DEC1 ( Wave 3A / H5 ): resolve normal & alpha-mask textures for decalNormals materials ----
+	if( TestMaterialFlag( MF_DECAL_NORMALS ) )
+	{
+		if( coverage != MC_TRANSLUCENT )
+		{
+			common->Warning( "material '%s': 'decalNormals' is intended for translucent decals (material is not translucent)", GetName() );
+		}
+		const shaderStage_t* bumpStage = NULL;
+		const shaderStage_t* coverageStage = NULL;
+		const shaderStage_t* ambientStage = NULL;
+		for( int d = 0; d < numStages; d++ )
+		{
+			const shaderStage_t* s = &pd->parseStages[d];
+			if( bumpStage == NULL && s->lighting == SL_BUMP && s->texture.image != NULL )
+			{
+				bumpStage = s;
+			}
+			else if( coverageStage == NULL && s->lighting == SL_COVERAGE && s->texture.image != NULL )
+			{
+				coverageStage = s;
+			}
+			else if( ambientStage == NULL && s->lighting == SL_AMBIENT && s->texture.image != NULL )
+			{
+				ambientStage = s;
+			}
+		}
+		decalNormalImage = ( bumpStage != NULL ) ? bumpStage->texture.image : NULL;
+		// Do not resolve from SL_DIFFUSE: TD_DIFFUSE uses CFM_YCOCG_DXT5, storing luminance Y in .a rather than alpha
+		decalMaskImage = ( coverageStage != NULL ) ? coverageStage->texture.image : ( ( ambientStage != NULL ) ? ambientStage->texture.image : NULL );
+		if( decalNormalImage == NULL && decalRoughness < 0.0f )
+		{
+			common->Warning( "material '%s': 'decalNormals' has no bumpmap stage and no roughness parameter", GetName() );
+		}
+	}
+	// ---- END WP-DEC1 ----
 
 	// ---- WP-J21: each stage's glow mark, by the conservative rule ( R_GlowStageMark ) ----
 	for( i = 0 ; i < numStages ; i++ )

@@ -41,6 +41,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "Image_env_UAC_lobby_amb.h"
 #include "Image_env_UAC_lobby_spec.h"
 
+// WP-R6: defined in renderer/Passes/GtaoPass.cpp; decides whether _ao0 holds the scalar term or the bent-normal RGBA term
+extern idCVar r_gtaoBentNormal;
+
 #define	DEFAULT_SIZE	16
 
 /*
@@ -359,7 +362,9 @@ static void R_AmbientOcclusionImage_ResNative( idImage* image, nvrhi::ICommandLi
 {
 	int width, height;
 	R_SupersampleImageSize( false, width, height );
-	image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, TD_R8F, nullptr, true, true );
+	// WP-R6: with bent-normal GTAO the term is RGBA8 ( _ao0 read as a lookup table ); otherwise it stays the scalar R8 term
+	const textureUsage_t usage = r_gtaoBentNormal.GetBool() ? TD_LOOKUP_TABLE_RGBA : TD_R8F;
+	image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, usage, nullptr, true, true );
 }
 
 // GTAO ( 2026-12-03 ): the exclusion mask, the scene's size

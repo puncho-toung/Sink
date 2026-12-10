@@ -97,6 +97,7 @@ cbuffer c_Gtao : register( b0 )
 #define GTAO_PI_HALF		1.5707963267948966
 #define GTAO_TERM_SCALE		1.5		// the working term is stored / 1.5: before the denoise it can pass 1 ( XE_GTAO_OCCLUSION_TERM_SCALE )
 #define GTAO_DEPTH_LEVELS	5
+#define GTAO_BENT_ZERO_LEN2	1e-3	// squared-length threshold above UNORM quantization noise (~4.6e-5 in RGBA8) of the (0.5,0.5,0.5) sentinel
 
 float3 GtaoViewPos( float2 position, float distance )
 {

@@ -47,13 +47,25 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "builtin/SSAO/gtao.inc.hlsl"
 
 // *INDENT-OFF*
+#if GTAO_BENT_NORMAL
+Texture2D<float4>	t_AO		: register( t0 );	// rgb the bent normal * 0.5 + 0.5, a this frame's term / 1.5
+#else
 Texture2D<float>	t_AO		: register( t0 );	// this frame's term / 1.5
+#endif
 Texture2D<float>	t_Center	: register( t1 );	// the distance the pass shades at ( level 0, or _gtaoShade )
 Texture2D<float>	t_History	: register( t2 );	// last frame's history
 Texture2D<float>	t_PrevDepth	: register( t3 );	// last frame's of the same
+#if GTAO_BENT_NORMAL
+Texture2D<float4>	t_BentHistory : register( t4 );	// last frame's bent history ( R10G10B10A2 Cartesian )
+#endif
 SamplerState		s_Point		: register( s0 );
 VK_IMAGE_FORMAT( "r16" ) RWTexture2D<float>	u_History	: register( u0 );
+#if GTAO_BENT_NORMAL
+VK_IMAGE_FORMAT( "rgba8" ) RWTexture2D<float4>	u_Out		: register( u1 );
+VK_IMAGE_FORMAT( "rgb10a2" ) RWTexture2D<float4>	u_BentHistory : register( u2 );
+#else
 VK_IMAGE_FORMAT( "r8" ) RWTexture2D<float>	u_Out		: register( u1 );
+#endif
 // *INDENT-ON*
 
 // the frames a history level stands for; level 0 is no history
@@ -76,8 +88,13 @@ void main( uint2 threadId : SV_DispatchThreadID )
 
 	// TL T / L C of the distance; and C R / B BR too of the term
 	const float4 depthUL = abs( t_Center.GatherRed( s_Point, gatherCenter ) );
+#if GTAO_BENT_NORMAL
+	const float4 visUL = t_AO.GatherAlpha( s_Point, gatherCenter );
+	const float4 visBR = t_AO.GatherAlpha( s_Point, gatherCenter, int2( 1, 1 ) );
+#else
 	const float4 visUL = t_AO.GatherRed( s_Point, gatherCenter );
 	const float4 visBR = t_AO.GatherRed( s_Point, gatherCenter, int2( 1, 1 ) );
+#endif
 
 	const float viewspaceZ = depthUL.y;
 	const float current = visUL.y;
@@ -88,6 +105,35 @@ void main( uint2 threadId : SV_DispatchThreadID )
 
 	// the checkerboard's pixel the search skipped this frame ( its value is the fill's )
 	const bool filled = g_Gtao.workParms.z == GTAO_RES_CHECKER && ( ( ( pixel.x ^ pixel.y ^ g_Gtao.countParms.w ) & 1 ) != 0 );
+
+#if GTAO_BENT_NORMAL
+	// WP-R6: this frame's bent normal, and the Cartesian box ( widened by the slack ) the history may stand inside
+	const int2 aoMax = int2( round( 1.0 / invGrid ) ) - 1;
+	const float4 currTap = t_AO.Load( int3( pixel, 0 ) );
+	float3 currN = currTap.rgb * 2.0 - 1.0;
+	const float cn2 = dot( currN, currN );
+	const bool currValid = ( cn2 > GTAO_BENT_ZERO_LEN2 );
+	currN = currValid ? ( currN * rsqrt( cn2 ) ) : float3( 0.0, 0.0, 0.0 );
+	float3 nMin = float3( 1.0, 1.0, 1.0 );
+	float3 nMax = float3( -1.0, -1.0, -1.0 );
+	bool hasBox = false;
+	[unroll]
+	for( int dy = -1; dy <= 1; dy++ )
+	{
+		[unroll]
+		for( int dx = -1; dx <= 1; dx++ )
+		{
+			const float3 n = t_AO.Load( int3( clamp( pixel + int2( dx, dy ), int2( 0, 0 ), aoMax ), 0 ) ).rgb * 2.0 - 1.0;
+			if( dot( n, n ) > GTAO_BENT_ZERO_LEN2 )
+			{
+				nMin = min( nMin, n );
+				nMax = max( nMax, n );
+				hasBox = true;
+			}
+		}
+	}
+	float3 resN = currN;
+#endif
 
 	[branch]
 	if( ( g_Gtao.countParms.z & GTAO_FLAG_HISTORY ) != 0 && viewspaceZ < g_Gtao.depthParms.y )
@@ -151,6 +197,39 @@ void main( uint2 threadId : SV_DispatchThreadID )
 				{
 					result = lerp( history, current, 1.0 / ( frames + 1.0 ) );
 				}
+#if GTAO_BENT_NORMAL
+				// the bent history: the same four texels' bent normals, weighted like the term (skipping (0.5,0.5,0.5) sentinels),
+				// held inside this frame's Cartesian box round the pixel, then blended with this frame's like the term
+				const float3 slackN = g_Gtao.temporalParms.y * 1.5;
+				const float3 b00 = t_BentHistory.Load( int3( clamp( base + int2( 0, 0 ), int2( 0, 0 ), gridMax ), 0 ) ).rgb * 2.0 - 1.0;
+				const float3 b10 = t_BentHistory.Load( int3( clamp( base + int2( 1, 0 ), int2( 0, 0 ), gridMax ), 0 ) ).rgb * 2.0 - 1.0;
+				const float3 b01 = t_BentHistory.Load( int3( clamp( base + int2( 0, 1 ), int2( 0, 0 ), gridMax ), 0 ) ).rgb * 2.0 - 1.0;
+				const float3 b11 = t_BentHistory.Load( int3( clamp( base + int2( 1, 1 ), int2( 0, 0 ), gridMax ), 0 ) ).rgb * 2.0 - 1.0;
+				const float4 bentWeights = float4(
+					( dot( b00, b00 ) > GTAO_BENT_ZERO_LEN2 ) ? weights.x : 0.0,
+					( dot( b10, b10 ) > GTAO_BENT_ZERO_LEN2 ) ? weights.y : 0.0,
+					( dot( b01, b01 ) > GTAO_BENT_ZERO_LEN2 ) ? weights.z : 0.0,
+					( dot( b11, b11 ) > GTAO_BENT_ZERO_LEN2 ) ? weights.w : 0.0 );
+				float3 histN = bentWeights.x * b00 + bentWeights.y * b10 + bentWeights.z * b01 + bentWeights.w * b11;
+				const float hn2 = dot( histN, histN );
+				if( hn2 > GTAO_BENT_ZERO_LEN2 )
+				{
+					histN *= rsqrt( hn2 );
+					if( hasBox )
+					{
+						histN = clamp( histN, nMin - slackN, nMax + slackN );
+						const float hn3 = dot( histN, histN );
+						histN = ( hn3 > GTAO_BENT_ZERO_LEN2 ) ? ( histN * rsqrt( hn3 ) ) : currN;
+					}
+					resN = ( filled || !currValid ) ? histN : lerp( histN, currN, 1.0 / ( frames + 1.0 ) );
+					const float rn2 = dot( resN, resN );
+					resN = ( rn2 > GTAO_BENT_ZERO_LEN2 ) ? ( resN * rsqrt( rn2 ) ) : currN;
+				}
+				else
+				{
+					resN = currN;
+				}
+#endif
 			}
 		}
 	}
@@ -173,6 +252,12 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	const float storedTerm = min( floor( saturate( result ) * 4095.0 + roundTerm ), 4095.0 );
 	u_History[pixel] = ( storedTerm * 16.0 + float( level ) ) * ( 1.0 / 65535.0 );
 
+#if GTAO_BENT_NORMAL
+	const float finalAO = ( g_Gtao.countParms.z & GTAO_FLAG_FINAL ) ? GtaoFinish( result * GTAO_TERM_SCALE, pixel ) : result;
+	u_BentHistory[pixel] = float4( resN * 0.5 + 0.5, 1.0 );
+	u_Out[pixel] = float4( resN * 0.5 + 0.5, finalAO );
+#else
 	// the last stage writes the finished term; before quarter resolution's upscale, the term as the other stages store it
 	u_Out[pixel] = ( g_Gtao.countParms.z & GTAO_FLAG_FINAL ) ? GtaoFinish( result * GTAO_TERM_SCALE, pixel ) : result;
+#endif
 }

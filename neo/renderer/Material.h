@@ -414,6 +414,9 @@ typedef enum
 	MF_AO_NORECEIVE				= BIT( 16 ), // surfaces of this material take no ambient occlusion from GTAO
 	MF_AO_NOCAST				= BIT( 17 ), // surfaces of this material cast no ambient occlusion in GTAO
 	// ---- GTAO end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): "decalNormals [roughness]" stamps _currentNormals before GTAO/SSR ----
+	MF_DECAL_NORMALS			= BIT( 21 ),
+	// ---- END WP-DEC1 ----
 	// ---- WP-RETRO ( Wave 1A ): the keyword "retroreflective" ( Portsmouth et al., JCGT 2026 ): the material's
 	// specular takes the minimal retroreflective microfacet lobe when r_retroreflective is on ----
 	MF_RETROREFLECTIVE			= BIT( 26 ),
@@ -1017,6 +1020,11 @@ public:
 		return TestMaterialFlag( MF_RETROREFLECTIVE );
 	}
 	// ---- END WP-RETRO ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
+	float				GetDecalRoughness() const { return decalRoughness; }
+	idImage*			GetDecalNormalImage() const { return decalNormalImage; }
+	idImage*			GetDecalMaskImage() const { return decalMaskImage; }
+	// ---- END WP-DEC1 ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1300,6 +1308,11 @@ private:
 	byte				emissiveMaskMode;		// emissiveMaskMode_t
 	idImage*			emissiveSpecImage;		// resolved SL_SPECULAR stage map, or NULL
 	// ---- END WP-E1 ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): runtime _currentNormals decal stamp parameters ----
+	float				decalRoughness;			// < 0 = normal-only (GLS_ALPHAMASK); 0..1 = roughness RMW stamp
+	idImage*			decalNormalImage;		// resolved SL_BUMP stage map, or NULL
+	idImage*			decalMaskImage;			// resolved SL_DIFFUSE or SL_AMBIENT alpha mask map, or NULL
+	// ---- END WP-DEC1 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

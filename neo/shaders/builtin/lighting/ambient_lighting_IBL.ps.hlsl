@@ -419,15 +419,28 @@ void main( PS_IN fragment, out PS_OUT result )
 	//float2 screenTexCoord = vposToScreenPosTexCoord( fragment.position.xy );
 	float2 screenTexCoord = fragment.position.xy * pc.rpWindowCoord.xy;
 
-	ao = min( ao,  t_Ssao.Sample( s_LinearClamp, screenTexCoord ).r );
-
-	// ---- WP-R1 / WP-R2 ( Wave 1B ): the ambient flags and the geometric normal, hoisted so the SH HLSH and the specular
-	// gates below all read them ( ambientFlags rode rpWobbleSkyY.w before; Ng is texcoord4/5/6.z normalised ) ----
+	// ---- WP-R1 / WP-R2 / WP-R6: ambientFlags & GTAO bent-normal decode ( bit 256 gates RGBA8 .a=AO, .rgb=Nb ) ----
 	const uint ambientFlags = ( uint )( pc.rpWobbleSkyY.w + 0.5 );
+	const float4 ssaoSample = t_Ssao.Sample( s_LinearClamp, screenTexCoord );
+	const float ssaoScalar = ( ( ambientFlags & 256u ) != 0u ) ? ssaoSample.a : ssaoSample.r;
+	const float matAO = ao;
+	ao = min( ao, ssaoScalar );
+
 	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
 	const float lenNg = length( rawNg );
 	const float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
-	// ---- END WP-R1 / WP-R2 ----
+
+	float3 bentN = Ng;
+	float cosAlphaBent = 0.0;
+	[branch]
+	if( ( ambientFlags & 256u ) != 0u )
+	{
+		const float3 rawBent = ssaoSample.rgb * 2.0 - 1.0;
+		const float bentLen2 = dot( rawBent, rawBent );
+		bentN = ( bentLen2 > 1e-3 ) ? ( rawBent * rsqrt( bentLen2 ) ) : Ng;
+		cosAlphaBent = sqrt( saturate( 1.0 - ssaoScalar ) );
+	}
+	// ---- END WP-R1 / WP-R2 / WP-R6 ----
 
 	// evaluate diffuse IBL
     // Matches the bake's normalization: it stored shEvaluateDiffuse(...) / PI
@@ -438,15 +451,24 @@ void main( PS_IN fragment, out PS_OUT result )
     {
         sh[i] = pc.rpSHIrradiance[i].rgb;
     }
-	// ---- WP-R2 ( Wave 1B ): r_shHemisphereOcclusion ( bit 64 ): Roughton HLSH Gram projection on Ng hemisphere with free self-bounce.
-	// The blocked-hemisphere bounce (iZ) is tinted by diffuse colour so bumped/creased walls keep ambient bounce instead of going flat ----
+	// ---- WP-R2 ( Wave 1B ) + WP-R6: r_shHemisphereOcclusion ( bit 64 ): Roughton HLSH cone projection around bentN ( if bit 256 ) or Ng ----
     float3 irradiance;
     [branch]
     if( ( ambientFlags & 64u ) != 0u )
     {
-        const HLSHRGB hlsh = SH_ProjectToHLSHConeMultiplyRGB( sh, Ng, 0.0 );
-        const float hemiBlocked = saturate( ( 1.0 - dot( Ng, globalNormal ) ) * 0.5 );
-        irradiance = max( HLSH_Evaluate( hlsh, globalNormal ), 0.0 ) + saturate( diffuseColor ) * max( hlsh.iZ, 0.0 ) * hemiBlocked;
+        float3 hlshAxis = Ng;
+        float cosAlpha = 0.0;
+        float coneNorm = 1.0;
+        [branch]
+        if( ( ambientFlags & 256u ) != 0u )
+        {
+            hlshAxis = bentN;
+            cosAlpha = min( cosAlphaBent, 0.85 );
+            coneNorm = max( 1.0 - cosAlpha * cosAlpha, 0.05 );
+        }
+        const HLSHRGB hlsh = SH_ProjectToHLSHConeMultiplyRGB( sh, hlshAxis, cosAlpha );
+        const float hemiBlocked = saturate( ( 1.0 - dot( hlshAxis, globalNormal ) ) * 0.5 );
+        irradiance = ( max( HLSH_Evaluate( hlsh, globalNormal ), 0.0 ) + saturate( diffuseColor ) * max( hlsh.iZ, 0.0 ) * hemiBlocked ) / coneNorm;
     }
     else
     {
@@ -551,6 +573,23 @@ void main( PS_IN fragment, out PS_OUT result )
 	float specVisibility = lerp( specGate, 1.0, metalnessSignal );
 #endif
 	float specAO = ComputeSpecularAO( vDotN, ao, roughness );
+	float3 probeReflRay = MS_REFL_RAY;
+	[branch]
+	if( ( ambientFlags & 256u ) != 0u )
+	{
+		const float bentSpecVis = ComputeBentSpecularAO( MS_REFL_RAY, bentN, ssaoScalar, roughness );
+		specAO = ComputeSpecularAO( vDotN, matAO, roughness ) * bentSpecVis;
+	#if MS_LIVE
+		if( !retroFull )
+	#endif
+		{
+			probeReflRay = SteerBentReflection( MS_REFL_RAY, bentN, roughness, bentSpecVis );
+		}
+		reflDir = probeReflRay;
+		dir1 = probeReflRay;
+		dir2 = probeReflRay;
+		dir3 = probeReflRay;
+	}
 	// Marmoset Horizon Fade trick ( Ng hoisted above the SH lookup )
 	const half horizonFade = 1.3;
 	half horiz = saturate( 1.0 + horizonFade * min( dot3( reflectionVector, globalNormal ), dot3( reflectionVector, Ng ) ) );
@@ -617,11 +656,11 @@ void main( PS_IN fragment, out PS_OUT result )
 		{
 			float reflHitDist;
 			// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
-			reflDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, MS_REFL_RAY, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, reflOcclusion, reflHitDist );
+			reflDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, probeReflRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, reflOcclusion, reflHitDist );
 			// distant reflected geometry blurs with roughness (optional)
 			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
 			// the march walked along the reflection ray from the fragment, so hitPos sits on that ray; re-project it into each probe
-			float3 hitPos = fragment.texcoord7.xyz + MS_REFL_RAY * reflHitDist;
+			float3 hitPos = fragment.texcoord7.xyz + probeReflRay * reflHitDist;
 #undef MS_REFL_RAY
 			dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0S.xyz ) : reflDir;
 			dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0T.xyz ) : reflDir;

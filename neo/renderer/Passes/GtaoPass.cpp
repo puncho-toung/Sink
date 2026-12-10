@@ -69,6 +69,7 @@ static idCVar r_gtaoFadeEnd( "r_gtaoFadeEnd", "0", CVAR_RENDERER | CVAR_FLOAT | 
 static idCVar r_gtaoDither( "r_gtaoDither", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "GTAO's term is dithered by under one step of its 8 bits, so its gradients do not band" );
 static idCVar r_gtaoTemporalFrames( "r_gtaoTemporalFrames", "64", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "GTAO's filter over the frames: the most frames a still pixel averages ( fewer in motion ); more is steadier and follows a slow change of occlusion later", 2, 192 );
 static idCVar r_gtaoTemporalClamp( "r_gtaoTemporalClamp", "0.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO's filter over the frames: how far the history may stand outside this frame's range round the pixel; lower follows moving occlusion faster and averages noise less", 0.0f, 1.0f );
+idCVar r_gtaoBentNormal( "r_gtaoBentNormal", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "WP-R6: compute Cartesian world-space bent normals in GTAO (RGBA8 _ao0 + R10G10B10A2 history); 0 restores scalar R8 GTAO" );
 
 // The quality levels: resolution, slices, steps, bitmask, spatial, temporal, spatial passes, kernel, Lanczos upscale.
 // Measured 2026-12-03 ( README of plans/renderer-upgrade/gtao-2026-12-03 ): low and medium cost less than the SSAO pass
@@ -142,6 +143,9 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	, m_HistoryFrame( -1 )
 	, m_HistoryIndex( 0 )
 	, m_HistoryUsed( 0 )
+	, m_BentNormalSupported( false )
+	, m_BentNormal( false )
+	, m_BentHistoryFormat( nvrhi::Format::R10G10B10A2_UNORM )
 {
 	m_RenderSize[0] = m_RenderSize[1] = 0;
 	m_GridSize[0] = m_GridSize[1] = 0;
@@ -160,11 +164,24 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	{
 		common->Warning( "GtaoPass: the device cannot write R16 from a shader; GTAO is not filtered over the frames" );
 	}
+	// WP-R6: the bent-normal path writes RGBA8 ( the term ) and R10G10B10A2 ( its history ) from shaders
+	const bool rgba8Ok = ( m_Device->queryFormatSupport( nvrhi::Format::RGBA8_UNORM ) & need ) == need;
+	const bool rgb10a2Ok = ( m_Device->queryFormatSupport( nvrhi::Format::R10G10B10A2_UNORM ) & need ) == need;
+	if( !rgba8Ok )
+	{
+		common->Warning( "GtaoPass: the device cannot write RGBA8_UNORM from a shader; bent-normal GTAO disabled" );
+	}
+	else if( !rgb10a2Ok )
+	{
+		common->Warning( "GtaoPass: the device cannot write R10G10B10A2_UNORM from a shader; bent-normal GTAO disabled" );
+	}
 
 	const idList<shaderMacro_t> noMacros;
+	// WP-R6: the scalar programs now carry GTAO_BENT_NORMAL=0 so they match the {0,1} variants shaders.cfg builds
+	const idList<shaderMacro_t> bentOff = { { "GTAO_BENT_NORMAL", "0" } };
 	m_DepthShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_depth", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
-	m_TemporalShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_temporal", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
-	m_UpscaleShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_upscale", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	m_TemporalShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_temporal", SHADER_STAGE_COMPUTE, "", bentOff, true, LAYOUT_DRAW_VERT ) );
+	m_UpscaleShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_upscale", SHADER_STAGE_COMPUTE, "", bentOff, true, LAYOUT_DRAW_VERT ) );
 	static const char* bitmaskValues[2] = { "0", "1" };
 	static const char* stepValues[3] = { "0", "2", "3" };
 	static const char* mainSuffixes[2][3] = { { "_horizon", "_horizon2", "_horizon3" }, { "_bitmask", "_bitmask2", "_bitmask3" } };
@@ -172,7 +189,7 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	{
 		for( int steps = 0; steps < 3; steps++ )
 		{
-			const idList<shaderMacro_t> macros = { { "GTAO_BITMASK", bitmaskValues[bitmask] }, { "GTAO_STEPS", stepValues[steps] } };
+			const idList<shaderMacro_t> macros = { { "GTAO_BITMASK", bitmaskValues[bitmask] }, { "GTAO_STEPS", stepValues[steps] }, { "GTAO_BENT_NORMAL", "0" } };
 			m_MainShaders[bitmask][steps] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_main", SHADER_STAGE_COMPUTE, mainSuffixes[bitmask][steps], macros, true, LAYOUT_DRAW_VERT ) );
 			if( !m_MainShaders[bitmask][steps] )
 			{
@@ -185,7 +202,7 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	static const char* denoiseSuffixes[3] = { "_edge", "_fill", "_surface" };
 	for( int kernel = 0; kernel < 3; kernel++ )
 	{
-		const idList<shaderMacro_t> macros = { { "GTAO_DENOISE", denoiseValues[kernel] } };
+		const idList<shaderMacro_t> macros = { { "GTAO_DENOISE", denoiseValues[kernel] }, { "GTAO_BENT_NORMAL", "0" } };
 		m_DenoiseShaders[kernel] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_denoise", SHADER_STAGE_COMPUTE, denoiseSuffixes[kernel], macros, true, LAYOUT_DRAW_VERT ) );
 		if( !m_DenoiseShaders[kernel] )
 		{
@@ -330,6 +347,111 @@ GtaoPass::GtaoPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	}
 
 	m_Valid = true;
+
+	// ---- WP-R6: the bent-normal programs, tried on top of the working scalar pass. Their failure only turns the bent mode
+	// off ( m_BentNormalSupported stays false ); scalar GTAO still runs ----
+	if( rgba8Ok && rgb10a2Ok )
+	{
+		nvrhi::BindingLayoutDesc temporalBentDesc;
+		temporalBentDesc.visibility = nvrhi::ShaderType::Compute;
+		temporalBentDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),		// the term
+			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),		// _gtaoDepth's shaded level
+			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),		// last frame's history
+			nvrhi::BindingLayoutItem::Texture_SRV( 3 ),		// last frame's _gtaoDepth, its shaded level
+			nvrhi::BindingLayoutItem::Texture_SRV( 4 ),		// last frame's bent history
+			nvrhi::BindingLayoutItem::Sampler( 0 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 0 ),		// this frame's history
+			nvrhi::BindingLayoutItem::Texture_UAV( 1 ),		// the finished term
+			nvrhi::BindingLayoutItem::Texture_UAV( 2 )		// this frame's bent history
+		};
+		m_TemporalBentLayout = m_Device->createBindingLayout( temporalBentDesc );
+
+		const idList<shaderMacro_t> bentMacros = { { "GTAO_BENT_NORMAL", "1" } };
+		m_TemporalBentShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_temporal", SHADER_STAGE_COMPUTE, "_bent", bentMacros, true, LAYOUT_DRAW_VERT ) );
+		m_UpscaleBentShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_upscale", SHADER_STAGE_COMPUTE, "_bent", bentMacros, true, LAYOUT_DRAW_VERT ) );
+		for( int bitmask = 0; bitmask < 2; bitmask++ )
+		{
+			for( int steps = 0; steps < 3; steps++ )
+			{
+				const idList<shaderMacro_t> macros = { { "GTAO_BITMASK", bitmaskValues[bitmask] }, { "GTAO_STEPS", stepValues[steps] }, { "GTAO_BENT_NORMAL", "1" } };
+				m_MainBentShaders[bitmask][steps] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_main", SHADER_STAGE_COMPUTE, va( "%s_bent", mainSuffixes[bitmask][steps] ), macros, true, LAYOUT_DRAW_VERT ) );
+			}
+		}
+		for( int kernel = 0; kernel < 3; kernel++ )
+		{
+			const idList<shaderMacro_t> macros = { { "GTAO_DENOISE", denoiseValues[kernel] }, { "GTAO_BENT_NORMAL", "1" } };
+			m_DenoiseBentShaders[kernel] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/SSAO/gtao_denoise", SHADER_STAGE_COMPUTE, va( "%s_bent", denoiseSuffixes[kernel] ), macros, true, LAYOUT_DRAW_VERT ) );
+		}
+
+		bool bentOk = m_TemporalBentLayout && m_TemporalBentShader && m_UpscaleBentShader;
+		for( int bitmask = 0; bitmask < 2 && bentOk; bitmask++ )
+		{
+			for( int steps = 0; steps < 3 && bentOk; steps++ )
+			{
+				if( !m_MainBentShaders[bitmask][steps] )
+				{
+					bentOk = false;
+				}
+			}
+		}
+		for( int kernel = 0; kernel < 3 && bentOk; kernel++ )
+		{
+			if( !m_DenoiseBentShaders[kernel] )
+			{
+				bentOk = false;
+			}
+		}
+
+		if( bentOk )
+		{
+			nvrhi::ComputePipelineDesc bentPipelineDesc;
+			bentPipelineDesc.bindingLayouts = { m_TemporalBentLayout };
+			bentPipelineDesc.CS = m_TemporalBentShader;
+			m_TemporalBentPipeline = m_Device->createComputePipeline( bentPipelineDesc );
+			bentPipelineDesc.bindingLayouts = { m_UpscaleLayout };
+			bentPipelineDesc.CS = m_UpscaleBentShader;
+			m_UpscaleBentPipeline = m_Device->createComputePipeline( bentPipelineDesc );
+			if( !m_TemporalBentPipeline || !m_UpscaleBentPipeline )
+			{
+				bentOk = false;
+			}
+			for( int bitmask = 0; bitmask < 2 && bentOk; bitmask++ )
+			{
+				for( int steps = 0; steps < 3 && bentOk; steps++ )
+				{
+					bentPipelineDesc.bindingLayouts = { m_MainLayout };
+					bentPipelineDesc.CS = m_MainBentShaders[bitmask][steps];
+					m_MainBentPipelines[bitmask][steps] = m_Device->createComputePipeline( bentPipelineDesc );
+					if( !m_MainBentPipelines[bitmask][steps] )
+					{
+						bentOk = false;
+					}
+				}
+			}
+			for( int kernel = 0; kernel < 3 && bentOk; kernel++ )
+			{
+				bentPipelineDesc.bindingLayouts = { m_DenoiseLayout };
+				bentPipelineDesc.CS = m_DenoiseBentShaders[kernel];
+				m_DenoiseBentPipelines[kernel] = m_Device->createComputePipeline( bentPipelineDesc );
+				if( !m_DenoiseBentPipelines[kernel] )
+				{
+					bentOk = false;
+				}
+			}
+		}
+
+		if( bentOk )
+		{
+			m_BentNormalSupported = true;
+		}
+		else
+		{
+			common->Warning( "GtaoPass: bent-normal GTAO's shaders or pipelines failed; bent-normal GTAO disabled" );
+		}
+	}
 }
 
 /*
@@ -340,14 +462,14 @@ The images for this render size, resolution and filter; made again when one of t
 and every binding set with them )
 ========================
 */
-bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings_t& settings, bool history )
+bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings_t& settings, bool history, bool bentNormal )
 {
 	if( renderWidth < 64 || renderHeight < 64 )
 	{
 		return false;
 	}
 
-	if( !m_Depth[0] || renderWidth != m_RenderSize[0] || renderHeight != m_RenderSize[1] || settings.resolution != m_Resolution )
+	if( !m_Depth[0] || renderWidth != m_RenderSize[0] || renderHeight != m_RenderSize[1] || settings.resolution != m_Resolution || bentNormal != m_BentNormal )
 	{
 		m_Sets.Clear();
 		m_Depth[0] = m_Depth[1] = nullptr;
@@ -356,11 +478,13 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		m_Work[0] = m_Work[1] = nullptr;
 		m_Edges = nullptr;
 		m_History[0] = m_History[1] = nullptr;
+		m_BentHistory[0] = m_BentHistory[1] = nullptr;
 		m_HistoryFrame = -1;
 
 		m_RenderSize[0] = renderWidth;
 		m_RenderSize[1] = renderHeight;
 		m_Resolution = settings.resolution;
+		m_BentNormal = bentNormal;
 		// quarter resolution works on blocks of four pixels: half the size each way ( _gtaoShade's, and depth level 1's )
 		m_GridSize[0] = ( settings.resolution == GTAO_RES_QUARTER ) ? ( renderWidth >> 1 ) : renderWidth;
 		m_GridSize[1] = ( settings.resolution == GTAO_RES_QUARTER ) ? ( renderHeight >> 1 ) : renderHeight;
@@ -388,11 +512,12 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		desc.width = m_GridSize[0];
 		desc.height = m_GridSize[1];
 		desc.mipLevels = 1;
-		desc.format = nvrhi::Format::R8_UNORM;
+		desc.format = bentNormal ? nvrhi::Format::RGBA8_UNORM : nvrhi::Format::R8_UNORM;
 		desc.debugName = "_gtaoWork0";
 		m_Work[0] = m_Device->createTexture( desc );
 		desc.debugName = "_gtaoWork1";
 		m_Work[1] = m_Device->createTexture( desc );
+		desc.format = nvrhi::Format::R8_UNORM;
 		desc.debugName = "_gtaoEdges";
 		m_Edges = m_Device->createTexture( desc );
 
@@ -418,6 +543,15 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		m_History[0] = m_Device->createTexture( desc );
 		desc.debugName = "_gtaoHistory1";
 		m_History[1] = m_Device->createTexture( desc );
+		if( bentNormal )
+		{
+			// WP-R6: the bent history rides along with the scalar one, same grid, R10G10B10A2
+			desc.format = m_BentHistoryFormat;
+			desc.debugName = "_gtaoBentHistory0";
+			m_BentHistory[0] = m_Device->createTexture( desc );
+			desc.debugName = "_gtaoBentHistory1";
+			m_BentHistory[1] = m_Device->createTexture( desc );
+		}
 		// and the second set of depth levels, so last frame's stay while this frame's are written
 		desc.width = m_RenderSize[0];
 		desc.height = m_RenderSize[1];
@@ -432,9 +566,10 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		m_Shade[1] = m_Device->createTexture( desc );
 		m_HistoryFrame = -1;
 		m_HistoryIndex = 0;
-		if( !m_History[0] || !m_History[1] || !m_Depth[1] || !m_Shade[1] )
+		if( !m_History[0] || !m_History[1] || !m_Depth[1] || !m_Shade[1] || ( bentNormal && ( !m_BentHistory[0] || !m_BentHistory[1] ) ) )
 		{
 			m_History[0] = m_History[1] = nullptr;
+			m_BentHistory[0] = m_BentHistory[1] = nullptr;
 			m_Depth[1] = nullptr;
 			m_Shade[1] = nullptr;
 			m_DepthIndex = 0;
@@ -446,10 +581,34 @@ bool GtaoPass::MakeImages( int renderWidth, int renderHeight, const gtaoSettings
 		// the filter over the frames has been off for a while: its images are let go
 		m_Sets.Clear();
 		m_History[0] = m_History[1] = nullptr;
+		m_BentHistory[0] = m_BentHistory[1] = nullptr;
 		m_Depth[1] = nullptr;
 		m_Shade[1] = nullptr;
 		m_DepthIndex = 0;
 		m_HistoryFrame = -1;
+	}
+
+	if( history && bentNormal && m_History[0] && !m_BentHistory[0] )
+	{
+		// WP-R6: the history was made before the bent mode came on: its companion is made now
+		nvrhi::TextureDesc desc;
+		desc.dimension = nvrhi::TextureDimension::Texture2D;
+		desc.isUAV = true;
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		desc.width = m_GridSize[0];
+		desc.height = m_GridSize[1];
+		desc.mipLevels = 1;
+		desc.format = m_BentHistoryFormat;
+		desc.debugName = "_gtaoBentHistory0";
+		m_BentHistory[0] = m_Device->createTexture( desc );
+		desc.debugName = "_gtaoBentHistory1";
+		m_BentHistory[1] = m_Device->createTexture( desc );
+		if( !m_BentHistory[0] || !m_BentHistory[1] )
+		{
+			m_BentHistory[0] = m_BentHistory[1] = nullptr;
+			return false;
+		}
 	}
 
 	return true;
@@ -501,8 +660,10 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 	const bool quarter = settings.resolution == GTAO_RES_QUARTER;
 	const bool checker = settings.resolution == GTAO_RES_CHECKER;
 	const bool temporal = settings.temporal && frame.mainView && m_HistorySupported;
+	// WP-R6: bent normals only when the frame asks, the pass supports it, and _ao0 was made RGBA8 to hold them
+	const bool bent = frame.bentNormal && m_BentNormalSupported && destDesc.format == nvrhi::Format::RGBA8_UNORM;
 
-	if( !MakeImages( depthDesc.width, depthDesc.height, settings, temporal ) )
+	if( !MakeImages( depthDesc.width, depthDesc.height, settings, temporal, bent ) )
 	{
 		return false;
 	}
@@ -678,13 +839,13 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 			// a thread is a pair of pixels, counted from the images' left edge
 			constants.workParms[0] = x1 >> 1;
 			constants.workParms[1] = y1;
-			Dispatch( commandList, m_MainPipelines[settings.bitmask ? 1 : 0][stepsIndex], set, constants, ( ( x1 + vw + 1 ) >> 1 ) - ( x1 >> 1 ), vh, 8 );
+			Dispatch( commandList, bent ? m_MainBentPipelines[settings.bitmask ? 1 : 0][stepsIndex] : m_MainPipelines[settings.bitmask ? 1 : 0][stepsIndex], set, constants, ( ( x1 + vw + 1 ) >> 1 ) - ( x1 >> 1 ), vh, 8 );
 		}
 		else
 		{
 			constants.workParms[0] = gridX1;
 			constants.workParms[1] = gridY1;
-			Dispatch( commandList, m_MainPipelines[settings.bitmask ? 1 : 0][stepsIndex], set, constants, gridW, gridH, 8 );
+			Dispatch( commandList, bent ? m_MainBentPipelines[settings.bitmask ? 1 : 0][stepsIndex] : m_MainPipelines[settings.bitmask ? 1 : 0][stepsIndex], set, constants, gridW, gridH, 8 );
 		}
 	}
 
@@ -731,11 +892,11 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 		constants.fadeParms[2] = !settings.spatial ? 1e4f : ( last ? GTAO_DENOISE_BLUR_BETA : GTAO_DENOISE_BLUR_BETA / 5.0f );
 		if( kernel == 0 )
 		{
-			Dispatch( commandList, m_DenoisePipelines[0], set, constants, ( gridW + 1 ) >> 1, gridH, 8 );		// a thread filters two pixels
+			Dispatch( commandList, bent ? m_DenoiseBentPipelines[0] : m_DenoisePipelines[0], set, constants, ( gridW + 1 ) >> 1, gridH, 8 );		// a thread filters two pixels
 		}
 		else
 		{
-			Dispatch( commandList, m_DenoisePipelines[kernel], set, constants, gridW, gridH, 8 );
+			Dispatch( commandList, bent ? m_DenoiseBentPipelines[kernel] : m_DenoisePipelines[kernel], set, constants, gridW, gridH, 8 );
 		}
 		if( !finishes )
 		{
@@ -755,24 +916,32 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 		nvrhi::ITexture* out = quarter ? m_Work[1 - source].Get() : frame.dest;
 
 		nvrhi::BindingSetDesc setDesc;
-		setDesc.bindings =
+		setDesc.bindings.push_back( nvrhi::BindingSetItem::ConstantBuffer( 0, m_Constants ) );
+		setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 0, m_Work[source] ) );
+		setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 1, shaded, nvrhi::Format::UNKNOWN, level0 ) );
+		setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, previous ) );
+		setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 3, shadedBefore, nvrhi::Format::UNKNOWN, level0 ) );
+		if( bent )
 		{
-			nvrhi::BindingSetItem::ConstantBuffer( 0, m_Constants ),
-			nvrhi::BindingSetItem::Texture_SRV( 0, m_Work[source] ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, shaded, nvrhi::Format::UNKNOWN, level0 ),
-			nvrhi::BindingSetItem::Texture_SRV( 2, previous ),
-			nvrhi::BindingSetItem::Texture_SRV( 3, shadedBefore, nvrhi::Format::UNKNOWN, level0 ),
-			nvrhi::BindingSetItem::Sampler( 0, m_CommonPasses->m_PointClampSampler ),
-			nvrhi::BindingSetItem::Texture_UAV( 0, current ),
-			nvrhi::BindingSetItem::Texture_UAV( 1, out )
-		};
-		nvrhi::BindingSetHandle set = m_Sets.GetOrCreateBindingSet( setDesc, m_TemporalLayout );
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 4, m_BentHistory[m_HistoryIndex] ) );
+		}
+		setDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 0, m_CommonPasses->m_PointClampSampler ) );
+		setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 0, current ) );
+		setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 1, out ) );
+		if( bent )
+		{
+			// WP-R6: the bent history rides in sync with the scalar history, read and written in turn
+			setDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 2, m_BentHistory[1 - m_HistoryIndex] ) );
+		}
+		nvrhi::BindingLayoutHandle temporalLayout = bent ? m_TemporalBentLayout : m_TemporalLayout;
+		nvrhi::IComputePipeline* temporalPipeline = bent ? m_TemporalBentPipeline : m_TemporalPipeline;
+		nvrhi::BindingSetHandle set = m_Sets.GetOrCreateBindingSet( setDesc, temporalLayout );
 		if( !set )
 		{
 			return false;
 		}
 		constants.countParms[2] = ( historyValid ? GTAO_FLAG_HISTORY : 0 ) | ( quarter ? 0 : GTAO_FLAG_FINAL );
-		Dispatch( commandList, m_TemporalPipeline, set, constants, gridW, gridH, 8 );
+		Dispatch( commandList, temporalPipeline, set, constants, gridW, gridH, 8 );
 		if( quarter )
 		{
 			source = 1 - source;
@@ -817,7 +986,7 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 		constants.workParms[1] = y1;
 		constants.countParms[2] = GTAO_FLAG_FINAL | ( settings.lanczos ? GTAO_FLAG_LANCZOS : 0 );
 		constants.fadeParms[3] = GTAO_TERM_SCALE;
-		Dispatch( commandList, m_UpscalePipeline, set, constants, vw, vh, 8 );
+		Dispatch( commandList, bent ? m_UpscaleBentPipeline : m_UpscalePipeline, set, constants, vw, vh, 8 );
 	}
 
 	return true;
@@ -839,6 +1008,7 @@ void GtaoPass::PrintImages() const
 					settings.spatial ? "space" : "", ( settings.spatial && settings.temporal ) ? " and " : "", settings.temporal ? "frames" : ( settings.spatial ? "" : "none" ),
 					settings.spatialPasses, ( settings.spatialKernel == 1 ) ? "surface-aligned" : "3 x 3",
 					( settings.resolution == GTAO_RES_QUARTER ) ? ( settings.lanczos ? ", twelve-tap upscale" : ", four-tap upscale" ) : "" );
+	common->Printf( "GTAO: bent normals: %s\n", m_BentNormalSupported ? ( r_gtaoBentNormal.GetBool() ? "on" : "supported, off" ) : "not supported" );
 	if( !m_Depth[0] )
 	{
 		common->Printf( "GTAO: no images yet\n" );
@@ -846,11 +1016,13 @@ void GtaoPass::PrintImages() const
 	}
 	const int64 depthBytes = ( int64 )m_RenderSize[0] * m_RenderSize[1] * 2 * 4 / 3 * ( m_Depth[1] ? 2 : 1 );
 	const int64 gridBytes = ( int64 )m_GridSize[0] * m_GridSize[1];
-	const int64 historyBytes = m_History[0] ? gridBytes * 2 * 2 : 0;
-	common->Printf( "GTAO: render size %d x %d, working size %d x %d; _gtaoDepth %.1f MB, the term and edges %.1f MB, history %.1f MB%s\n",
+	const int64 workBytes = m_BentNormal ? 4 : 1;		// the term: R8 scalar, RGBA8 with bent normals
+	const int64 historyBytes = ( m_History[0] ? gridBytes * 2 * 2 : 0 ) + ( m_BentHistory[0] ? gridBytes * 4 * 2 : 0 );
+	common->Printf( "GTAO: render size %d x %d, working size %d x %d; _gtaoDepth %.1f MB, the term and edges %.1f MB, history %.1f MB%s%s\n",
 					m_RenderSize[0], m_RenderSize[1], m_GridSize[0], m_GridSize[1],
-					depthBytes / ( 1024.0f * 1024.0f ), gridBytes * 3 / ( 1024.0f * 1024.0f ), historyBytes / ( 1024.0f * 1024.0f ),
-					( m_History[0] && m_HistoryFrame < 0 ) ? " ( not yet written )" : "" );
+					depthBytes / ( 1024.0f * 1024.0f ), gridBytes * ( 2 * workBytes + 1 ) / ( 1024.0f * 1024.0f ), historyBytes / ( 1024.0f * 1024.0f ),
+					( m_History[0] && m_HistoryFrame < 0 ) ? " ( not yet written )" : "",
+					m_BentNormal ? " ( bent normals )" : "" );
 }
 
 /*

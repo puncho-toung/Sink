@@ -1054,6 +1054,10 @@ struct viewDef_t
 	bool				ssrBlood;				// WP-K6: a surface of the view draws the blood stage ( reflect2 over bump ), which reads the chain ( the same )
 	bool				hasBumpyEnv2;			// any active bumpyenvironment2 stage (including weapon/probe) that may sample _currentNormals
 	// ---- TRACK K end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): set by R_LinkDrawSurfToView when a drawSurf material uses decalNormals ----
+	bool				hasDecalNormals;
+	bool				hasDecalRoughness;
+	// ---- END WP-DEC1 ----
 	// ---- TRACK J ( WP-J17 ): the view's projection takes TAA's jitter: the frame runs TAA and the view is not a capture
 	// ( R_SetupProjectionMatrix; the offset itself may be 0 at r_taaJitter 0 ). The shadow filter rotates and SSAO reads the
 	// jitter only where this holds, so a view without TAA draws a still picture on a still camera ----
@@ -1484,6 +1488,12 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_TEXTURE_EMISSIVE,
 	BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG,
 	// ---- END WP-E1 ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): _currentNormals decal stamp layouts ( 2 textures or 2 textures + prev normals ) ----
+	BINDING_LAYOUT_DECAL_NORMALS,
+	BINDING_LAYOUT_DECAL_NORMALS_SKINNED,
+	BINDING_LAYOUT_DECAL_NORMALS_RMW,
+	BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED,
+	// ---- END WP-DEC1 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -1969,6 +1979,9 @@ extern idCVar r_ldrContrastOffset;
 extern idCVar r_forceAmbient;
 
 extern idCVar r_useSSAO;
+extern idCVar r_gtaoBentNormal;
+extern idCVar r_decalNormals;
+extern idCVar r_decalNormalsStrength;
 extern idCVar r_ssaoDebug;
 extern idCVar r_useHierarchicalDepthBuffer;
 

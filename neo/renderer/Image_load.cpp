@@ -549,6 +549,9 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 	// ---- MS ( M-name ) ----
 	opts.mipFilter = false;
 	// ---- END MS ----
+	opts.format = FMT_NONE;
+	opts.colorFormat = CFM_DEFAULT;
+	opts.gammaMips = false;
 
 	// RB
 	if( cubeFiles == CF_2D_PACKED_MIPCHAIN )

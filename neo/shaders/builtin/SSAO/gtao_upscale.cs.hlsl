@@ -43,7 +43,11 @@ Texture2D<float4>	t_Low		: register( t0 );	// r the term at quarter resolution, 
 Texture2D<float>	t_LowDepth	: register( t1 );	// _gtaoShade: the distance each low value was searched at
 Texture2D<float>	t_Depth		: register( t2 );	// depth level 0
 SamplerState		s_Point		: register( s0 );
+#if GTAO_BENT_NORMAL
+VK_IMAGE_FORMAT( "rgba8" ) RWTexture2D<float4>	u_Out	: register( u0 );
+#else
 VK_IMAGE_FORMAT( "r8" ) RWTexture2D<float>	u_Out	: register( u0 );
+#endif
 // *INDENT-ON*
 
 // EASU's direction and length from one '+' of five values ( a above, b left, c centre, d right, e below ), by the
@@ -98,7 +102,11 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	[branch]
 	if( centerZ >= g_Gtao.depthParms.y )
 	{
+#if GTAO_BENT_NORMAL
+		u_Out[pixel] = float4( 0.5, 0.5, 0.5, 1.0 );
+#else
 		u_Out[pixel] = 1.0;
+#endif
 		return;
 	}
 
@@ -109,10 +117,17 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	const float2 invLow = g_Gtao.imagePixelSize.zw;
 
 	// a gather at the corner ( x, y ) returns the texels ( x - 1, y ), ( x, y ), ( x, y - 1 ), ( x - 1, y - 1 )
+#if GTAO_BENT_NORMAL
+	const float4 vFGCB = t_Low.GatherAlpha( s_Point, ( fp + float2( 1.0, 0.0 ) ) * invLow );
+	const float4 vIJFE = t_Low.GatherAlpha( s_Point, ( fp + float2( 0.0, 1.0 ) ) * invLow );
+	const float4 vKLHG = t_Low.GatherAlpha( s_Point, ( fp + float2( 2.0, 1.0 ) ) * invLow );
+	const float4 vNOKJ = t_Low.GatherAlpha( s_Point, ( fp + float2( 1.0, 2.0 ) ) * invLow );
+#else
 	const float4 vFGCB = t_Low.GatherRed( s_Point, ( fp + float2( 1.0, 0.0 ) ) * invLow );
 	const float4 vIJFE = t_Low.GatherRed( s_Point, ( fp + float2( 0.0, 1.0 ) ) * invLow );
 	const float4 vKLHG = t_Low.GatherRed( s_Point, ( fp + float2( 2.0, 1.0 ) ) * invLow );
 	const float4 vNOKJ = t_Low.GatherRed( s_Point, ( fp + float2( 1.0, 2.0 ) ) * invLow );
+#endif
 	const float4 zFGCB = abs( t_LowDepth.GatherRed( s_Point, ( fp + float2( 1.0, 0.0 ) ) * invLow ) );
 	const float4 zIJFE = abs( t_LowDepth.GatherRed( s_Point, ( fp + float2( 0.0, 1.0 ) ) * invLow ) );
 	const float4 zKLHG = abs( t_LowDepth.GatherRed( s_Point, ( fp + float2( 2.0, 1.0 ) ) * invLow ) );
@@ -197,5 +212,36 @@ void main( uint2 threadId : SV_DispatchThreadID )
 		}
 	}
 
+#if GTAO_BENT_NORMAL
+	// the bent normal: NEVER the Lanczos window ( it has negative lobes ) — only the four inner taps, by the same near
+	// weights, or the nearest in distance where none agrees; then renormalized
+	const int2 lowMax = int2( round( 1.0 / invLow ) ) - 1;
+	const int2 fpI = int2( fp );
+	const float3 nF = t_Low.Load( int3( clamp( fpI + int2( 0, 0 ), int2( 0, 0 ), lowMax ), 0 ) ).rgb * 2.0 - 1.0;
+	const float3 nG = t_Low.Load( int3( clamp( fpI + int2( 1, 0 ), int2( 0, 0 ), lowMax ), 0 ) ).rgb * 2.0 - 1.0;
+	const float3 nJ = t_Low.Load( int3( clamp( fpI + int2( 0, 1 ), int2( 0, 0 ), lowMax ), 0 ) ).rgb * 2.0 - 1.0;
+	const float3 nK = t_Low.Load( int3( clamp( fpI + int2( 1, 1 ), int2( 0, 0 ), lowMax ), 0 ) ).rgb * 2.0 - 1.0;
+	const float4 nValid = float4(
+		( dot( nF, nF ) > GTAO_BENT_ZERO_LEN2 ) ? 1.0 : 0.0,
+		( dot( nG, nG ) > GTAO_BENT_ZERO_LEN2 ) ? 1.0 : 0.0,
+		( dot( nJ, nJ ) > GTAO_BENT_ZERO_LEN2 ) ? 1.0 : 0.0,
+		( dot( nK, nK ) > GTAO_BENT_ZERO_LEN2 ) ? 1.0 : 0.0 );
+	float3 outN;
+	if( nearSum > 1e-3 )
+	{
+		const float4 nw = nearWeights * nValid;
+		outN = nw.x * nF + nw.y * nG + nw.z * nJ + nw.w * nK;
+	}
+	else
+	{
+		const float4 apart = abs( innerZ - centerZ );
+		const float least = min( min( apart.x, apart.y ), min( apart.z, apart.w ) );
+		outN = ( apart.x == least ) ? ( nValid.x * nF ) : ( ( apart.y == least ) ? ( nValid.y * nG ) : ( ( apart.z == least ) ? ( nValid.z * nJ ) : ( nValid.w * nK ) ) );
+	}
+	const float on2 = dot( outN, outN );
+	outN = ( on2 > GTAO_BENT_ZERO_LEN2 ) ? ( outN * rsqrt( on2 ) ) : float3( 0.0, 0.0, 0.0 );
+	u_Out[pixel] = float4( outN * 0.5 + 0.5, GtaoFinish( value * g_Gtao.fadeParms.w, pixel ) );
+#else
 	u_Out[pixel] = GtaoFinish( value * g_Gtao.fadeParms.w, pixel );
+#endif
 }

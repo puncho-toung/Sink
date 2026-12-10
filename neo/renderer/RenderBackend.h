@@ -468,7 +468,12 @@ private:
 	nvrhi::StagingTextureHandle		aoDumpStaging;			// aoDump: _ao0 as copied, read three frames later
 	int								aoDumpFrame;			// the frame it was copied in, -1 none
 	int								aoDumpSize[2];
+	bool							aoDumpIsRGBA8;			// WP-R6: extract .a when dumping RGBA8_UNORM bent-normal _ao0
+	bool							gtaoBentNormalForView;	// WP-R6: true when _ao0 holds valid bent normals for the active view
 	// ---- GTAO end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): lazy scratch copy for roughness read-modify-write decal stamps ----
+	nvrhi::TextureHandle			decalNormalsScratch;
+	// ---- END WP-DEC1 ----
 	// ---- X0: renderer upgrade seams ----
 	VolumetricFogPass*				volumetricFogPass;		// created by track V; X0 only nulls and guards it
 	nvrhi::BufferHandle				froxelFogParms;			// volatile, sizeof( froxelFogParms_t ); zeroed at the start of every 3D view
@@ -772,6 +777,11 @@ private:
 public:
 
 	void				ResetPipelineCache();
+	// ---- WP-DEC1 / H5 ( Wave 3A ): runtime _currentNormals decal stamps & future SinkX stain/decal hooks ----
+	void				RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, int numDrawSurfs );
+	void				RB_RunH5GbufferStamps( const viewDef_t* _viewDef );
+	void				RB_RunH5PostForwardStamps( const viewDef_t* _viewDef );
+	// ---- END WP-DEC1 / H5 ----
 
 	void				SetCurrentImage( idImage* image );
 	idImage*			GetCurrentImage();

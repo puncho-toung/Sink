@@ -1179,6 +1179,8 @@ void R_RenderView( viewDef_t* parms )
 	parms->ssrSurfaces = false;
 	parms->ssrBlood = false;		// WP-K6
 	parms->hasBumpyEnv2 = false;
+	parms->hasDecalNormals = false;
+	parms->hasDecalRoughness = false;
 	parms->readsCurrentRender = false;
 	// ---- TRACK K end ----
 

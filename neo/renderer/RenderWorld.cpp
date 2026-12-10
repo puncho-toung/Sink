@@ -1536,6 +1536,8 @@ void idRenderWorldLocal::RenderScene( const renderView_t* renderView )
 	parms->readsSceneCopy = false;
 	parms->readsCurrentRender = false;
 	parms->hasBumpyEnv2 = false;
+	parms->hasDecalNormals = false;
+	parms->hasDecalRoughness = false;
 	if( tr.superSampleQuarters > 4 && !( parms->renderView.rdflags & RDF_IRRADIANCE ) )
 	{
 		idScreenRect& windowRect = parms->windowRect;

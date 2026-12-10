@@ -277,6 +277,11 @@ void idRenderBackend::Init()
 	softParticleDepthValid = false;
 	alphaTestExtParmsDirty = false;
 	// ---- END TRACK T ----
+	// ---- WP-R6 / WP-DEC1 ( Wave 3A / H5 ) ----
+	gtaoBentNormalForView = false;
+	aoDumpIsRGBA8 = false;
+	decalNormalsScratch = nullptr;
+	// ---- END WP-R6 / WP-DEC1 ----
 
 	// Maximum resolution of one tile within tiled shadow map. Resolution must be power of two and
 	// square, since quad-tree for managing tiles will not work correctly otherwise. Furthermore
@@ -384,6 +389,9 @@ void idRenderBackend::Shutdown()
 	// ---- TRACK T ( WP-T1 ) ----
 	softParticleParms.Reset();
 	// ---- END TRACK T ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
+	decalNormalsScratch.Reset();
+	// ---- END WP-DEC1 ----
 
 	// ---- TRACK J ( WP-J35 ): screenshotHDR's texture, still held if an error left the command before it released it ----
 	R_HDRShotRequest( false );
@@ -2664,6 +2672,39 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		}
 	}
 	// ---- TRACK K end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): decalNormals G-buffer stamp ( normal t0, mask t1, optional prev _currentNormals scratch t2 ) ----
+	else if( type == BINDING_LAYOUT_DECAL_NORMALS || type == BINDING_LAYOUT_DECAL_NORMALS_SKINNED || type == BINDING_LAYOUT_DECAL_NORMALS_RMW || type == BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED )
+	{
+		const bool rmw = ( type == BINDING_LAYOUT_DECAL_NORMALS_RMW || type == BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED );
+		if( type == BINDING_LAYOUT_DECAL_NORMALS_SKINNED || type == BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			desc[0].bindings = { uniformsBindingSetItem };
+		}
+		desc[1].bindings =
+		{
+			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+		};
+		if( rmw )
+		{
+			nvrhi::ITexture* prevTex = decalNormalsScratch.Get() != nullptr ? decalNormalsScratch.Get() : ( nvrhi::ITexture* )globalImages->flatNormalMap->GetTextureID();
+			desc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, prevTex ) );
+		}
+		desc[2].bindings =
+		{
+			nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) ),
+			nvrhi::BindingSetItem::Sampler( 1, ( nvrhi::ISampler* )GetImageAt( 1 )->GetSampler( samplerCache ) )
+		};
+	}
+	// ---- END WP-DEC1 ----
 	else if( type == BINDING_LAYOUT_TEXTURE_SKINNED_FOG )
 	{
 		if( desc[0].bindings.empty() )
@@ -3667,7 +3708,11 @@ void idRenderBackend::ClearCaches()
 	}
 	aoDumpStaging = nullptr;		// an aoDump not yet read is dropped with the images
 	aoDumpFrame = -1;
+	aoDumpIsRGBA8 = false;
 	// ---- GTAO end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
+	decalNormalsScratch = nullptr;
+	// ---- END WP-DEC1 ----
 
 	// ---- TRACK S: release the shadow cache's copy pipeline ----
 	ShadowCacheClearCaches();

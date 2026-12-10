@@ -61,7 +61,9 @@ static const bindingLayoutType_t rpSkinnedLayoutTypes[] =
 	BINDING_LAYOUT_NORMAL_CUBE_SKINNED, BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED,
 	// the skinned layouts of the renderer upgrade: the forward pass ( F2 ) and the fog twins ( X0 )
 	BINDING_LAYOUT_FORWARD_SKINNED, BINDING_LAYOUT_TEXTURE_SKINNED_FOG, BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG,
-	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG
+	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG,
+	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
+	BINDING_LAYOUT_DECAL_NORMALS_SKINNED, BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED
 };
 //puncho end
 
@@ -475,6 +477,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE].pcEnabled = false;
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG].pcEnabled = false;
 		// ---- END WP-E1 ----
+		// ---- WP-DEC1 ( Wave 3A / H5 ) ----
+		layoutTypeAttributes[BINDING_LAYOUT_DECAL_NORMALS].pcEnabled = false;
+		layoutTypeAttributes[BINDING_LAYOUT_DECAL_NORMALS_SKINNED].pcEnabled = false;
+		layoutTypeAttributes[BINDING_LAYOUT_DECAL_NORMALS_RMW].pcEnabled = false;
+		layoutTypeAttributes[BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED].pcEnabled = false;
+		// ---- END WP-DEC1 ----
 	}
 
 	// X0 ( C4, D51 ): the forward shaders are compiled without a USE_PUSH_CONSTANTS axis, so their layouts
@@ -595,6 +603,30 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		bindingLayouts[BINDING_LAYOUT_SSR_CENSUS_SKINNED] = { uniformsLayout( BINDING_LAYOUT_SSR_CENSUS_SKINNED, true ), ssrCensusMaterialLayout, ssrSamplerLayout, ssrCensusLayout };
 	}
 	// ---- TRACK K end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): decalNormals G-buffer stamp layouts ( normal + mask, optional prev normals RMW ) ----
+	{
+		auto decalNormalsLayoutDesc = nvrhi::BindingLayoutDesc()
+									  .setVisibility( nvrhi::ShaderType::Pixel )
+									  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )		// normal
+									  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) );		// mask
+		auto decalNormalsLayout = device->createBindingLayout( decalNormalsLayoutDesc );
+		auto decalNormalsRmwLayoutDesc = nvrhi::BindingLayoutDesc()
+										 .setVisibility( nvrhi::ShaderType::Pixel )
+										 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )		// normal
+										 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) )		// mask
+										 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) );	// prev _currentNormals scratch
+		auto decalNormalsRmwLayout = device->createBindingLayout( decalNormalsRmwLayoutDesc );
+		auto decalSamplerLayoutDesc = nvrhi::BindingLayoutDesc()
+									  .setVisibility( nvrhi::ShaderType::Pixel )
+									  .addItem( nvrhi::BindingLayoutItem::Sampler( 0 ) )			// normal sampler
+									  .addItem( nvrhi::BindingLayoutItem::Sampler( 1 ) );			// mask sampler
+		auto decalSamplerLayout = device->createBindingLayout( decalSamplerLayoutDesc );
+		bindingLayouts[BINDING_LAYOUT_DECAL_NORMALS] = { uniformsLayout( BINDING_LAYOUT_DECAL_NORMALS, false ), decalNormalsLayout, decalSamplerLayout };
+		bindingLayouts[BINDING_LAYOUT_DECAL_NORMALS_SKINNED] = { uniformsLayout( BINDING_LAYOUT_DECAL_NORMALS_SKINNED, true ), decalNormalsLayout, decalSamplerLayout };
+		bindingLayouts[BINDING_LAYOUT_DECAL_NORMALS_RMW] = { uniformsLayout( BINDING_LAYOUT_DECAL_NORMALS_RMW, false ), decalNormalsRmwLayout, decalSamplerLayout };
+		bindingLayouts[BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED] = { uniformsLayout( BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED, true ), decalNormalsRmwLayout, decalSamplerLayout };
+	}
+	// ---- END WP-DEC1 ----
 	// ---- END TRACK T ----
 
 	bindingLayouts[BINDING_LAYOUT_LEGACY] = { uniformsLayout( BINDING_LAYOUT_LEGACY, false ), defaultLayout, samplerOneBindingLayout };
@@ -1626,6 +1658,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, "builtin/texture_color", "_emissive_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE ) }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW, "builtin/texture_color", "_emissive_fog_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG },
 		// ---- END WP-E1 ----
+		// ---- WP-DEC1 ( Wave 3A / H5 ): _currentNormals decal stamp builtins ----
+		{ BUILTIN_DECAL_NORMALS, "builtin/decal_normals", "", { { "USE_GPU_SKINNING", "0" }, { "DECAL_ROUGHNESS_RMW", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DECAL_NORMALS ) } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DECAL_NORMALS },
+		{ BUILTIN_DECAL_NORMALS_SKINNED, "builtin/decal_normals", "_skinned", { { "USE_GPU_SKINNING", "1" }, { "DECAL_ROUGHNESS_RMW", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DECAL_NORMALS_SKINNED ) } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DECAL_NORMALS_SKINNED },
+		{ BUILTIN_DECAL_NORMALS_RMW, "builtin/decal_normals", "_rmw", { { "USE_GPU_SKINNING", "0" }, { "DECAL_ROUGHNESS_RMW", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DECAL_NORMALS_RMW ) } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DECAL_NORMALS_RMW },
+		{ BUILTIN_DECAL_NORMALS_RMW_SKINNED, "builtin/decal_normals", "_rmw_skinned", { { "USE_GPU_SKINNING", "1" }, { "DECAL_ROUGHNESS_RMW", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED ) } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED },
+		// ---- END WP-DEC1 ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -1755,6 +1793,9 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		renderProgs[builtinShaders[BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED]].usesJoints = true;
 
 		renderProgs[builtinShaders[BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED]].usesJoints = true;
+		// ---- WP-DEC1 ( Wave 3A / H5 ) ----
+		renderProgs[builtinShaders[BUILTIN_DECAL_NORMALS_SKINNED]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_DECAL_NORMALS_RMW_SKINNED]].usesJoints = true;
 
 		renderProgs[builtinShaders[BUILTIN_PBR_INTERACTION_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_PBR_INTERACTION_AMBIENT_SKINNED]].usesJoints = true;

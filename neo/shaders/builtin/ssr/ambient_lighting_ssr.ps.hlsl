@@ -28,5 +28,6 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 // own, so every existing blob file stays as it is. ShaderMake does not follow includes: after a change to the base or to
 // ssr_tap.inc.hlsl rebuild every blob ( BLOBS=1 ) or touch this file
 // Wave 1B: include-stamp for WP-R1 / WP-R2 updates in base shaders.
+// Wave 3A: include-stamp for WP-R6 bent-normal GTAO updates in base shaders.
 #define USE_SSR 1
 #include "builtin/lighting/ambient_lighting_IBL.ps.hlsl"

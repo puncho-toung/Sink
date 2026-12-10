@@ -38,12 +38,20 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "builtin/SSAO/gtao.inc.hlsl"
 
 // *INDENT-OFF*
+#if GTAO_BENT_NORMAL
+Texture2D<float4>	t_AO		: register( t0 );	// rgb the bent normal * 0.5 + 0.5, a the term / 1.5
+#else
 Texture2D<float>	t_AO		: register( t0 );	// the term / 1.5
+#endif
 Texture2D<float>	t_Edges		: register( t1 );
 Texture2D<float>	t_Center	: register( t2 );	// the shaded level's distance ( GTAO_DENOISE 2 )
 Texture2D<float4>	t_Normals	: register( t3 );	// _currentNormals ( GTAO_DENOISE 2 )
 SamplerState		s_Point		: register( s0 );
+#if GTAO_BENT_NORMAL
+VK_IMAGE_FORMAT( "rgba8" ) RWTexture2D<float4>	u_Out	: register( u0 );
+#else
 VK_IMAGE_FORMAT( "r8" ) RWTexture2D<float>	u_Out	: register( u0 );
+#endif
 // *INDENT-ON*
 
 void GtaoOutput( int2 pixel, float value )
@@ -61,6 +69,37 @@ void GtaoAddSample( float ssaoValue, float edgeValue, inout float sum, inout flo
 	sumWeight += edgeValue;
 }
 
+#if GTAO_BENT_NORMAL
+// a clamped load of a 4-channel tap ( rgb the stored bent normal, a the term ), clamped to the working grid
+float4 GtaoLoadAO4( int2 coord, int2 gridMax )
+{
+	return t_AO.Load( int3( clamp( coord, int2( 0, 0 ), gridMax ), 0 ) );
+}
+
+void GtaoAddSample4( float4 tap, float weight, inout float3 sumN, inout float sumAO, inout float sumWeight )
+{
+	const float3 tn = tap.rgb * 2.0 - 1.0;
+	if( dot( tn, tn ) > GTAO_BENT_ZERO_LEN2 )
+	{
+		sumN += tn * weight;
+	}
+	sumAO += tap.a * weight;
+	sumWeight += weight;
+}
+
+// write the accumulated bent-normal sum ( normalized ) and the averaged term, unpacking and dithering the term when final
+void GtaoOutput4( int2 pixel, float3 sumN, float ao )
+{
+	const float n2 = dot( sumN, sumN );
+	const float3 nOut = ( n2 > GTAO_BENT_ZERO_LEN2 ) ? ( sumN * rsqrt( n2 ) ) : float3( 0.0, 0.0, 0.0 );
+	if( g_Gtao.countParms.z & GTAO_FLAG_FINAL )
+	{
+		ao = GtaoFinish( ao * GTAO_TERM_SCALE, pixel );
+	}
+	u_Out[pixel] = float4( nOut * 0.5 + 0.5, ao );
+}
+#endif
+
 #if GTAO_DENOISE == 0
 
 [numthreads( 8, 8, 1 )]
@@ -71,7 +110,6 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	const float blurAmount = g_Gtao.fadeParms.z;		// the centre's weight: the pass's own ( GtaoPass::Render )
 	const float diagWeight = 0.85 * 0.5;
 
-	float aoTerm[2];		// pixel pixCoordBase and pixel pixCoordBase + int2( 1, 0 )
 	float4 edgesC_LRTB[2];
 	float weightTL[2];
 	float weightTR[2];
@@ -84,10 +122,15 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	const float4 edgesQ1 = t_Edges.GatherRed( s_Point, gatherCenter, int2( 2, 0 ) );
 	const float4 edgesQ2 = t_Edges.GatherRed( s_Point, gatherCenter, int2( 1, 2 ) );
 
+#if GTAO_BENT_NORMAL
+	const int2 gridMax = int2( round( 1.0 / g_Gtao.imagePixelSize.zw ) ) - 1;
+#else
+	float aoTerm[2];		// pixel pixCoordBase and pixel pixCoordBase + int2( 1, 0 )
 	const float4 visQ0 = t_AO.GatherRed( s_Point, gatherCenter, int2( 0, 0 ) );
 	const float4 visQ1 = t_AO.GatherRed( s_Point, gatherCenter, int2( 2, 0 ) );
 	const float4 visQ2 = t_AO.GatherRed( s_Point, gatherCenter, int2( 0, 2 ) );
 	const float4 visQ3 = t_AO.GatherRed( s_Point, gatherCenter, int2( 2, 2 ) );
+#endif
 
 	for( int side = 0; side < 2; side++ )
 	{
@@ -116,6 +159,31 @@ void main( uint2 threadId : SV_DispatchThreadID )
 		weightBL[side] = diagWeight * ( edgesC_LRTB[side].w * edgesB_LRTB.x + edgesC_LRTB[side].x * edgesL_LRTB.w );
 		weightBR[side] = diagWeight * ( edgesC_LRTB[side].y * edgesR_LRTB.w + edgesC_LRTB[side].w * edgesB_LRTB.y );
 
+#if GTAO_BENT_NORMAL
+		// the same nine taps and weights as the scalar pass; each tap carries its bent normal too
+		const float4 cTap = GtaoLoadAO4( pixCoord, gridMax );
+		const float3 cN = cTap.rgb * 2.0 - 1.0;
+		float3 sumN = ( dot( cN, cN ) > GTAO_BENT_ZERO_LEN2 ) ? ( cN * blurAmount ) : float3( 0.0, 0.0, 0.0 );
+		float sumAO = cTap.a * blurAmount;
+		float sumWeight = blurAmount;
+		const float4 tL = GtaoLoadAO4( pixCoord + int2( -1, 0 ), gridMax );
+		const float4 tR = GtaoLoadAO4( pixCoord + int2( 1, 0 ), gridMax );
+		const float4 tT = GtaoLoadAO4( pixCoord + int2( 0, -1 ), gridMax );
+		const float4 tB = GtaoLoadAO4( pixCoord + int2( 0, 1 ), gridMax );
+		const float4 tTL = GtaoLoadAO4( pixCoord + int2( -1, -1 ), gridMax );
+		const float4 tTR = GtaoLoadAO4( pixCoord + int2( 1, -1 ), gridMax );
+		const float4 tBL = GtaoLoadAO4( pixCoord + int2( -1, 1 ), gridMax );
+		const float4 tBR = GtaoLoadAO4( pixCoord + int2( 1, 1 ), gridMax );
+		GtaoAddSample4( tL, edgesC_LRTB[side].x, sumN, sumAO, sumWeight );
+		GtaoAddSample4( tR, edgesC_LRTB[side].y, sumN, sumAO, sumWeight );
+		GtaoAddSample4( tT, edgesC_LRTB[side].z, sumN, sumAO, sumWeight );
+		GtaoAddSample4( tB, edgesC_LRTB[side].w, sumN, sumAO, sumWeight );
+		GtaoAddSample4( tTL, weightTL[side], sumN, sumAO, sumWeight );
+		GtaoAddSample4( tTR, weightTR[side], sumN, sumAO, sumWeight );
+		GtaoAddSample4( tBL, weightBL[side], sumN, sumAO, sumWeight );
+		GtaoAddSample4( tBR, weightBR[side], sumN, sumAO, sumWeight );
+		GtaoOutput4( pixCoord, sumN, sumAO / sumWeight );
+#else
 		// first pass
 		const float ssaoValue = ( side == 0 ) ? ( visQ0[1] ) : ( visQ1[0] );
 		const float ssaoValueL = ( side == 0 ) ? ( visQ0[0] ) : ( visQ0[1] );
@@ -143,6 +211,7 @@ void main( uint2 threadId : SV_DispatchThreadID )
 		aoTerm[side] = sum / sumWeight;
 
 		GtaoOutput( pixCoord, aoTerm[side] );
+#endif
 	}
 }
 
@@ -157,8 +226,12 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	// TL T / L C and C R / B BR, of the edges and of the term
 	const float4 edgesUL = t_Edges.GatherRed( s_Point, gatherCenter );
 	const float4 edgesBR = t_Edges.GatherRed( s_Point, gatherCenter, int2( 1, 1 ) );
+#if GTAO_BENT_NORMAL
+	const int2 gridMax = int2( round( 1.0 / g_Gtao.imagePixelSize.zw ) ) - 1;
+#else
 	const float4 visUL = t_AO.GatherRed( s_Point, gatherCenter );
 	const float4 visBR = t_AO.GatherRed( s_Point, gatherCenter, int2( 1, 1 ) );
+#endif
 
 	const float4 edgesL_LRTB = GtaoUnpackEdges( edgesUL.x );
 	const float4 edgesT_LRTB = GtaoUnpackEdges( edgesUL.z );
@@ -167,6 +240,55 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	float4 edgesC_LRTB = GtaoUnpackEdges( edgesUL.y );
 	edgesC_LRTB *= float4( edgesL_LRTB.y, edgesR_LRTB.x, edgesT_LRTB.w, edgesB_LRTB.z );
 
+#if GTAO_BENT_NORMAL
+	if( ( ( pixel.x ^ pixel.y ^ g_Gtao.countParms.w ) & 1 ) != 0 )
+	{
+		// a pixel the main pass skipped: the edge-weighted mean of its four direct neighbours ( all shaded )
+		const float4 wL = GtaoLoadAO4( pixel + int2( -1, 0 ), gridMax );
+		const float4 wR = GtaoLoadAO4( pixel + int2( 1, 0 ), gridMax );
+		const float4 wT = GtaoLoadAO4( pixel + int2( 0, -1 ), gridMax );
+		const float4 wB = GtaoLoadAO4( pixel + int2( 0, 1 ), gridMax );
+		const float weightSum = dot( edgesC_LRTB, float4( 1.0, 1.0, 1.0, 1.0 ) );
+		const float4 w = ( weightSum > 1e-3 ) ? ( edgesC_LRTB ) : float4( 0.25, 0.25, 0.25, 0.25 );
+		float3 sumN = float3( 0.0, 0.0, 0.0 );
+		float sumAO = 0.0;
+		float sumWeight = 0.0;
+		GtaoAddSample4( wL, w.x, sumN, sumAO, sumWeight );
+		GtaoAddSample4( wR, w.y, sumN, sumAO, sumWeight );
+		GtaoAddSample4( wT, w.z, sumN, sumAO, sumWeight );
+		GtaoAddSample4( wB, w.w, sumN, sumAO, sumWeight );
+		GtaoOutput4( pixel, sumN, sumAO / sumWeight );
+	}
+	else
+	{
+		const float leak_threshold = 2.5;
+		const float leak_strength = 0.5;
+		const float edginess = ( saturate( 4.0 - leak_threshold - dot( edgesC_LRTB, float4( 1.0, 1.0, 1.0, 1.0 ) ) ) / ( 4.0 - leak_threshold ) ) * leak_strength;
+		edgesC_LRTB = saturate( edgesC_LRTB + edginess );
+
+		const float diagWeight = 0.85 * 0.5;
+		const float weightTL = diagWeight * ( edgesC_LRTB.x * edgesL_LRTB.z + edgesC_LRTB.z * edgesT_LRTB.x );
+		const float weightTR = diagWeight * ( edgesC_LRTB.z * edgesT_LRTB.y + edgesC_LRTB.y * edgesR_LRTB.z );
+		const float weightBL = diagWeight * ( edgesC_LRTB.w * edgesB_LRTB.x + edgesC_LRTB.x * edgesL_LRTB.w );
+		const float weightBR = diagWeight * ( edgesC_LRTB.y * edgesR_LRTB.w + edgesC_LRTB.w * edgesB_LRTB.y );
+
+		// the diagonals are this pixel's nearest shaded neighbours: they stand in for the four direct ones of the full kernel
+		const float4 cTap = GtaoLoadAO4( pixel, gridMax );
+		const float4 tTL = GtaoLoadAO4( pixel + int2( -1, -1 ), gridMax );
+		const float4 tTR = GtaoLoadAO4( pixel + int2( 1, -1 ), gridMax );
+		const float4 tBL = GtaoLoadAO4( pixel + int2( -1, 1 ), gridMax );
+		const float4 tBR = GtaoLoadAO4( pixel + int2( 1, 1 ), gridMax );
+		const float3 cN = cTap.rgb * 2.0 - 1.0;
+		float sumWeight = g_Gtao.fadeParms.z * 0.5;
+		float3 sumN = ( dot( cN, cN ) > GTAO_BENT_ZERO_LEN2 ) ? ( cN * sumWeight ) : float3( 0.0, 0.0, 0.0 );
+		float sumAO = cTap.a * sumWeight;
+		GtaoAddSample4( tTL, weightTL * 2.0, sumN, sumAO, sumWeight );
+		GtaoAddSample4( tTR, weightTR * 2.0, sumN, sumAO, sumWeight );
+		GtaoAddSample4( tBL, weightBL * 2.0, sumN, sumAO, sumWeight );
+		GtaoAddSample4( tBR, weightBR * 2.0, sumN, sumAO, sumWeight );
+		GtaoOutput4( pixel, sumN, sumAO / sumWeight );
+	}
+#else
 	float value;
 	if( ( ( pixel.x ^ pixel.y ^ g_Gtao.countParms.w ) & 1 ) != 0 )
 	{
@@ -202,6 +324,7 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	}
 
 	GtaoOutput( pixel, value );
+#endif
 }
 
 #else
@@ -219,11 +342,20 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	const int2 pixel = int2( threadId ) + g_Gtao.workParms.xy;
 	const float texelPixels = g_Gtao.depthParms.w;
 
+#if GTAO_BENT_NORMAL
+	const int2 gridMax = int2( round( 1.0 / g_Gtao.imagePixelSize.zw ) ) - 1;
+	const float4 centerTap = GtaoLoadAO4( pixel, gridMax );
+#else
 	const float centerValue = t_AO.Load( int3( pixel, 0 ) );
+#endif
 	const float centerZ = abs( t_Center.Load( int3( pixel, 0 ) ) );
 	if( centerZ >= g_Gtao.depthParms.y )
 	{
+#if GTAO_BENT_NORMAL
+		GtaoOutput4( pixel, centerTap.rgb * 2.0 - 1.0, centerTap.a );
+#else
 		GtaoOutput( pixel, centerValue );
+#endif
 		return;
 	}
 
@@ -245,8 +377,15 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	// a tap counts while it lies within about two texels' width of the surface's plane
 	const float planeTolerance = 1.0 / ( 2.0 * centerZ * g_Gtao.pixToView.x * texelPixels + 0.002 * centerZ );
 
+#if GTAO_BENT_NORMAL
+	const float3 cN = centerTap.rgb * 2.0 - 1.0;
+	float sumWeight = g_Gtao.fadeParms.z * 0.5;
+	float3 sumN = ( dot( cN, cN ) > GTAO_BENT_ZERO_LEN2 ) ? ( cN * sumWeight ) : float3( 0.0, 0.0, 0.0 );
+	float sumAO = centerTap.a * sumWeight;
+#else
 	float sumWeight = g_Gtao.fadeParms.z * 0.5;
 	float sum = centerValue * sumWeight;
+#endif
 
 	[unroll]
 	for( int i = 0; i < 8; i++ )
@@ -257,11 +396,25 @@ void main( uint2 threadId : SV_DispatchThreadID )
 		const float3 tapPos = GtaoViewPos( ( float2( tap ) + 0.5 ) * texelPixels, tapZ );
 		const float planeDistance = abs( dot( normal, tapPos - centerPos ) );
 		const float weight = saturate( 1.0 - planeDistance * planeTolerance ) * ( ( tapZ > 0.0 ) ? 1.0 : 0.0 );
+#if GTAO_BENT_NORMAL
+		const float4 tapAO = GtaoLoadAO4( tap, gridMax );
+		const float3 tn = tapAO.rgb * 2.0 - 1.0;
+		if( dot( tn, tn ) > GTAO_BENT_ZERO_LEN2 )
+		{
+			sumN += tn * weight;
+		}
+		sumAO += tapAO.a * weight;
+#else
 		sum += t_AO.Load( int3( tap, 0 ) ) * weight;
+#endif
 		sumWeight += weight;
 	}
 
+#if GTAO_BENT_NORMAL
+	GtaoOutput4( pixel, sumN, sumAO / sumWeight );
+#else
 	GtaoOutput( pixel, sum / sumWeight );
+#endif
 }
 
 #endif

@@ -1824,6 +1824,35 @@ void idRenderBackend::SetGBufferInteractionState( const drawInteraction_t& din, 
 }
 // ---- END WP-R0 ----
 
+// ---- WP-R6 ( Wave 3A ): centralize RGBA8 bent-normal format check and safe projection binding ----
+static bool R_AoImageIsRgba8()
+{
+	nvrhi::ITexture* aoTex = globalImages->ambientOcclusionImage[0]->GetTextureHandle();
+	return ( aoTex != nullptr && aoTex->getDesc().format == nvrhi::Format::RGBA8_UNORM );
+}
+
+static bool R_ShouldUseBentAo( const viewDef_t* viewDef, bool gtaoBentNormalForView )
+{
+	return gtaoBentNormalForView && r_useSSAO.GetBool()
+		&& !( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) )
+		&& !viewDef->isSubview && R_AoImageIsRgba8();
+}
+
+static void R_BindProjectionAoOrWhite( const viewDef_t* viewDef, int ambientFlags )
+{
+	const bool aoIsRgba8 = R_AoImageIsRgba8();
+	const bool useBentAo = ( ( ambientFlags & 256 ) != 0 );
+	if( !r_useSSAO.GetBool() || ( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) ) || ( !useBentAo && aoIsRgba8 ) )
+	{
+		globalImages->whiteImage->Bind();
+	}
+	else
+	{
+		globalImages->ambientOcclusionImage[0]->Bind();
+	}
+}
+// ---- END WP-R6 ----
+
 void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFastPath, bool useIBL, bool setInteractionShader )
 {
 	// ---- WP-RETRO ( Wave 1A ): this draw carries the retro lobe: the view's switch, the material's word and a
@@ -2037,6 +2066,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 				ambientFlags |= 128;
 			}
 			// ---- END WP-R1 / WP-R2 ----
+			// ---- WP-R6 ( Wave 3A ): bit 256 enables bent-normal .a=AO / .rgb=Nb decode ----
+			if( R_ShouldUseBentAo( viewDef, gtaoBentNormalForView ) )
+			{
+				ambientFlags |= 256;
+			}
+			// ---- END WP-R6 ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
@@ -2123,14 +2158,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		globalImages->brdfLutImage->Bind();
 
 		GL_SelectTexture( INTERACTION_TEXUNIT_PROJECTION );
-		if( !r_useSSAO.GetBool() || ( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) ) )
-		{
-			globalImages->whiteImage->Bind();
-		}
-		else
-		{
-			globalImages->ambientOcclusionImage[0]->Bind();
-		}
+		R_BindProjectionAoOrWhite( viewDef, ambientFlags );
 
 		GL_SelectTexture( INTERACTION_TEXUNIT_AMBIENT_CUBE1 );
 		lightGrid.GetIrradianceImage()->Bind();
@@ -2200,6 +2228,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			}
 			// bit 128 (r_lightGridConeSteer) is lightgrid-only
 			// ---- END WP-R1 / WP-R2 ----
+			// ---- WP-R6 ( Wave 3A ): bit 256 enables bent-normal .a=AO / .rgb=Nb decode ----
+			if( R_ShouldUseBentAo( viewDef, gtaoBentNormalForView ) )
+			{
+				ambientFlags |= 256;
+			}
+			// ---- END WP-R6 ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
@@ -2250,14 +2284,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		globalImages->brdfLutImage->Bind();
 
 		GL_SelectTexture( INTERACTION_TEXUNIT_PROJECTION );
-		if( !r_useSSAO.GetBool() || ( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) ) )
-		{
-			globalImages->whiteImage->Bind();
-		}
-		else
-		{
-			globalImages->ambientOcclusionImage[0]->Bind();
-		}
+		R_BindProjectionAoOrWhite( viewDef, ambientFlags );
 
 		GL_SelectTexture( INTERACTION_TEXUNIT_AMBIENT_CUBE1 );
 		viewDef->irradianceImage->Bind();
@@ -3937,6 +3964,274 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( fillGbuffer ? MRB_FILL_GEOMETRY_BUFFER : litBlock );
+}
+
+/*
+==================
+R_DecalStampCullBits & idRenderBackend::RB_StampDecalNormals
+
+WP-DEC1 ( Wave 3A / H5 ): draws normal-only (GLS_ALPHAMASK) and optional roughness-RMW (decalNormalsScratch)
+MF_DECAL_NORMALS surfaces into _currentNormals + _currentDepth between AmbientPass and GTAO / SSR.
+==================
+*/
+static uint64 R_DecalStampCullBits( const idMaterial* surfaceMaterial )
+{
+	switch( surfaceMaterial->GetCullType() )
+	{
+		case CT_TWO_SIDED:
+			return GLS_CULL_TWOSIDED;
+		case CT_BACK_SIDED:
+			return GLS_CULL_BACKSIDED;
+		case CT_FRONT_SIDED:
+		default:
+			return GLS_CULL_FRONTSIDED;
+	}
+}
+
+void idRenderBackend::RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, int numDrawSurfs )
+{
+	if( !r_decalNormals.GetBool() || !viewDef->hasDecalNormals || r_decalNormalsStrength.GetFloat() <= 0.0f )
+	{
+		return;
+	}
+	if( !drawSurfs || numDrawSurfs <= 0 || !viewDef->viewEntitys || ( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_PROBECAPTURE ) ) )
+	{
+		return;
+	}
+
+	const float strength = Max( 0.0f, r_decalNormalsStrength.GetFloat() );
+	Framebuffer* previousFramebuffer = Framebuffer::GetActiveFramebuffer();
+
+	auto drawPass = [&]( bool rmwPass ) -> bool
+	{
+		bool drewAny = false;
+		const uint64 baseState = rmwPass
+			? ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_POLYGON_OFFSET )
+			: ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_ALPHAMASK | GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_POLYGON_OFFSET );
+
+		currentSpace = NULL;
+		for( int i = 0; i < numDrawSurfs; i++ )
+		{
+			const drawSurf_t* drawSurf = drawSurfs[i];
+			const idMaterial* surfaceMaterial = drawSurf->material;
+			if( surfaceMaterial == NULL || !surfaceMaterial->TestMaterialFlag( MF_DECAL_NORMALS ) )
+			{
+				continue;
+			}
+			if( drawSurf->space == NULL || drawSurf->space->isGuiSurface || drawSurf->space->weaponDepthHack || drawSurf->space->modelDepthHack != 0.0f || drawSurf->numIndexes <= 0 )
+			{
+				continue;
+			}
+
+			const float roughness = surfaceMaterial->GetDecalRoughness();
+			if( rmwPass ? ( roughness < 0.0f ) : ( roughness >= 0.0f ) )
+			{
+				continue;
+			}
+
+			const float* surfaceRegs = drawSurf->shaderRegisters;
+			bool anyActiveStage = false;
+			bool hasAnyBumpStage = false;
+			bool hasAnyMaskStage = false;
+			const shaderStage_t* bumpStage = NULL;
+			const shaderStage_t* coverageStage = NULL;
+			const shaderStage_t* ambientStage = NULL;
+			for( int st = 0; st < surfaceMaterial->GetNumStages(); st++ )
+			{
+				const shaderStage_t* pStage = surfaceMaterial->GetStage( st );
+				if( pStage->texture.image != NULL )
+				{
+					if( pStage->lighting == SL_BUMP )
+					{
+						hasAnyBumpStage = true;
+					}
+					else if( pStage->lighting == SL_COVERAGE || pStage->lighting == SL_AMBIENT )
+					{
+						hasAnyMaskStage = true;
+					}
+				}
+				if( surfaceRegs[pStage->conditionRegister] == 0.0f )
+				{
+					continue;
+				}
+				anyActiveStage = true;
+				if( bumpStage == NULL && pStage->lighting == SL_BUMP && pStage->texture.image != NULL )
+				{
+					bumpStage = pStage;
+				}
+				else if( coverageStage == NULL && pStage->lighting == SL_COVERAGE && pStage->texture.image != NULL )
+				{
+					coverageStage = pStage;
+				}
+				else if( ambientStage == NULL && pStage->lighting == SL_AMBIENT && pStage->texture.image != NULL )
+				{
+					ambientStage = pStage;
+				}
+			}
+			const shaderStage_t* maskStage = ( coverageStage != NULL ) ? coverageStage : ambientStage;
+			if( !anyActiveStage || ( hasAnyMaskStage && maskStage == NULL ) )
+			{
+				continue;
+			}
+
+			idImage* normalImg = ( bumpStage != NULL ) ? bumpStage->texture.image : ( !hasAnyBumpStage ? surfaceMaterial->GetDecalNormalImage() : NULL );
+			idImage* maskImg = ( maskStage != NULL ) ? maskStage->texture.image : ( !hasAnyMaskStage ? surfaceMaterial->GetDecalMaskImage() : NULL );
+			if( !rmwPass && normalImg == NULL )
+			{
+				continue;
+			}
+
+			if( rmwPass )
+			{
+				nvrhi::ITexture* curNormalsTex = globalImages->gbufferNormalsRoughnessImage->GetTextureHandle();
+				const nvrhi::TextureDesc& normDesc = curNormalsTex->getDesc();
+				const bool needAlloc = ( decalNormalsScratch == nullptr )
+					|| ( decalNormalsScratch->getDesc().width != normDesc.width )
+					|| ( decalNormalsScratch->getDesc().height != normDesc.height )
+					|| ( decalNormalsScratch->getDesc().format != normDesc.format );
+				if( needAlloc )
+				{
+					const bool replacing = ( decalNormalsScratch != nullptr );
+					nvrhi::TextureDesc sDesc;
+					sDesc.dimension = nvrhi::TextureDimension::Texture2D;
+					sDesc.width = normDesc.width;
+					sDesc.height = normDesc.height;
+					sDesc.mipLevels = 1;
+					sDesc.format = normDesc.format;
+					sDesc.debugName = "_decalNormalsScratch";
+					sDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+					sDesc.keepInitialState = true;
+					sDesc.isRenderTarget = false;
+					decalNormalsScratch = deviceManager->GetDevice()->createTexture( sDesc );
+					if( replacing )
+					{
+						DropBindingSets();
+					}
+				}
+				if( decalNormalsScratch == nullptr )
+				{
+					return false;
+				}
+				commandList->copyTexture(
+					decalNormalsScratch, nvrhi::TextureSlice().setWidth( normDesc.width ).setHeight( normDesc.height ),
+					curNormalsTex, nvrhi::TextureSlice().setWidth( normDesc.width ).setHeight( normDesc.height ) );
+				ResetGraphicsStateCache();
+				globalFramebuffers.geometryBufferFBO->Bind();
+				ResetViewportAndScissorToDefaultCamera( viewDef );
+				currentSpace = NULL;
+			}
+			drewAny = true;
+
+			if( drawSurf->space != currentSpace )
+			{
+				currentSpace = drawSurf->space;
+				RB_SetMVP( drawSurf->space->mvp );
+				idVec4 localViewOrigin( 1.0f );
+				localViewOrigin.ToVec3() = drawSurf->space->localViewOrigin;
+				SetVertexParm( RENDERPARM_LOCALVIEWORIGIN, localViewOrigin.ToFloatPtr() );
+
+				idRenderMatrix modelMatrix;
+				idRenderMatrix::Transpose( *( idRenderMatrix* )drawSurf->space->modelMatrixRel, modelMatrix );
+				SetVertexParms( RENDERPARM_MODELMATRIX_X, modelMatrix[0], 4 );
+			}
+
+			const shaderStage_t* txStage = ( bumpStage != NULL && bumpStage->texture.hasMatrix ) ? bumpStage : maskStage;
+			idVec4 texMat[2];
+			if( txStage != NULL )
+			{
+				SetupInteractionStage( txStage, surfaceRegs, NULL, texMat, NULL );
+			}
+			else
+			{
+				texMat[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+				texMat[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
+			}
+			SetVertexParm( RENDERPARM_BUMPMATRIX_S, texMat[0].ToFloatPtr() );
+			SetVertexParm( RENDERPARM_BUMPMATRIX_T, texMat[1].ToFloatPtr() );
+
+			RB_SetVertexColorParms( maskStage != NULL ? maskStage->vertexColor : SVC_IGNORE );
+
+			const float stageAlpha = ( maskStage != NULL ) ? idMath::ClampFloat( 0.0f, 1.0f, surfaceRegs[maskStage->color.registers[3]] ) : 1.0f;
+			const float decalParms[4] = {
+				strength * stageAlpha,
+				rmwPass ? roughness : 0.0f,
+				( normalImg != NULL ) ? 1.0f : 0.0f,
+				0.002f
+			};
+			SetFragmentParm( RENDERPARM_SPECULARMATRIX_S, decalParms );
+
+			const float polyScale = surfaceMaterial->TestMaterialFlag( MF_POLYGONOFFSET ) ? surfaceMaterial->GetPolygonOffset() : 1.0f;
+			GL_PolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * polyScale );
+			GL_State( baseState | R_DecalStampCullBits( surfaceMaterial ) );
+
+			GL_SelectTexture( 0 );
+			( normalImg != NULL ? normalImg : globalImages->flatNormalMap )->Bind();
+			GL_SelectTexture( 1 );
+			( maskImg != NULL ? maskImg : globalImages->whiteImage )->Bind();
+
+			if( rmwPass )
+			{
+				if( drawSurf->jointCache )
+				{
+					renderProgManager.BindShader_DecalNormalsRMWSkinned();
+				}
+				else
+				{
+					renderProgManager.BindShader_DecalNormalsRMW();
+				}
+			}
+			else
+			{
+				if( drawSurf->jointCache )
+				{
+					renderProgManager.BindShader_DecalNormalsSkinned();
+				}
+				else
+				{
+					renderProgManager.BindShader_DecalNormals();
+				}
+			}
+
+			DrawElementsWithCounters( drawSurf );
+		}
+		return drewAny;
+	};
+
+	renderLog.OpenBlock( "Stamp_DecalNormals", colorBlue );
+	ResetGraphicsStateCache();
+	globalFramebuffers.geometryBufferFBO->Bind();
+	ResetViewportAndScissorToDefaultCamera( viewDef );
+
+	drawPass( false );
+	if( viewDef->hasDecalRoughness )
+	{
+		drawPass( true );
+	}
+
+	GL_PolygonOffset( 0.0f, 0.0f );
+	GL_State( GLS_DEFAULT );
+	GL_SelectTexture( 0 );
+	renderProgManager.Unbind();
+	if( previousFramebuffer != NULL )
+	{
+		previousFramebuffer->Bind();
+	}
+	else
+	{
+		Framebuffer::Unbind();
+	}
+	ResetGraphicsStateCache();
+	renderLog.CloseBlock();
+}
+
+void idRenderBackend::RB_RunH5GbufferStamps( const viewDef_t* _viewDef )
+{
+	// H5 G-buffer stamp socket for future dynamic wet/char decal passes; zero idle cost when unused.
+}
+
+void idRenderBackend::RB_RunH5PostForwardStamps( const viewDef_t* _viewDef )
+{
+	// H5 post-forward stain/multiply socket before volumetric fog apply; zero idle cost when unused.
 }
 
 /*
@@ -8746,7 +9041,19 @@ void idRenderBackend::AoDumpView( const viewDef_t* _viewDef )
 			memcpy( out.Ptr(), header.c_str(), header.Length() );
 			for( int y = 0; y < aoDumpSize[1]; y++ )
 			{
-				memcpy( out.Ptr() + header.Length() + y * aoDumpSize[0], data + y * rowPitch, aoDumpSize[0] );
+				const byte* srcRow = data + y * rowPitch;
+				byte* dstRow = out.Ptr() + header.Length() + y * aoDumpSize[0];
+				if( aoDumpIsRGBA8 )
+				{
+					for( int x = 0; x < aoDumpSize[0]; x++ )
+					{
+						dstRow[x] = srcRow[x * 4 + 3];
+					}
+				}
+				else
+				{
+					memcpy( dstRow, srcRow, aoDumpSize[0] );
+				}
 			}
 			deviceManager->GetDevice()->unmapStagingTexture( aoDumpStaging );
 			const idStr path = va( "aodump/%s.pgm", aoDumpName );
@@ -8764,11 +9071,12 @@ void idRenderBackend::AoDumpView( const viewDef_t* _viewDef )
 
 	nvrhi::ITexture* term = globalImages->ambientOcclusionImage[0]->GetTextureHandle();
 	const nvrhi::TextureDesc& termDesc = term->getDesc();
-	if( termDesc.format != nvrhi::Format::R8_UNORM )
+	if( termDesc.format != nvrhi::Format::R8_UNORM && termDesc.format != nvrhi::Format::RGBA8_UNORM )
 	{
 		common->Printf( "aoDump: the term is not an 8-bit image; nothing dumped\n" );
 		return;
 	}
+	aoDumpIsRGBA8 = ( termDesc.format == nvrhi::Format::RGBA8_UNORM );
 	nvrhi::TextureDesc desc;
 	desc.dimension = nvrhi::TextureDimension::Texture2D;
 	desc.width = termDesc.width;
@@ -8959,8 +9267,23 @@ void idRenderBackend::DrawGtao( const viewDef_t* _viewDef )
 	renderLog.OpenMainBlock( MRB_SSAO_PASS );
 	renderLog.OpenBlock( "Render_GTAO", colorBlue );
 
+	if( r_gtaoBentNormal.GetBool() && !gtaoPass->BentNormalSupported() )
+	{
+		r_gtaoBentNormal.SetBool( false );
+	}
+	const bool wantBent = r_gtaoBentNormal.GetBool() && gtaoPass->BentNormalSupported();
+	const nvrhi::Format wantFormat = wantBent ? nvrhi::Format::RGBA8_UNORM : nvrhi::Format::R8_UNORM;
+	nvrhi::ITexture* aoTex = globalImages->ambientOcclusionImage[0]->GetTextureHandle();
+	if( aoTex == nullptr || aoTex->getDesc().format != wantFormat )
+	{
+		R_ForgetBoundImage( globalImages->ambientOcclusionImage[0] );
+		globalImages->ambientOcclusionImage[0]->Reload( true, commandList );
+		DropBindingSets();
+	}
+
 	gtaoFrame_t frame;
 	memset( &frame, 0, sizeof( frame ) );
+	frame.bentNormal = wantBent;
 	frame.depth = globalImages->currentDepthImage->GetTextureHandle();
 	frame.normals = globalImages->gbufferNormalsRoughnessImage->GetTextureHandle();
 	frame.noise = globalImages->blueNoiseImage256->GetTextureHandle();
@@ -9004,9 +9327,15 @@ void idRenderBackend::DrawGtao( const viewDef_t* _viewDef )
 	}
 
 	// a view the pass cannot draw ( too small, an image not made ) keeps a clear term
-	if( !gtaoPass->Render( commandList, _viewDef, frame ) )
+	if( gtaoPass->Render( commandList, _viewDef, frame ) )
 	{
-		commandList->clearTextureFloat( globalImages->ambientOcclusionImage[0]->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 1.f ) );
+		gtaoBentNormalForView = wantBent;
+	}
+	else
+	{
+		const nvrhi::Color clearVal = wantBent ? nvrhi::Color( 0.5f, 0.5f, 0.5f, 1.0f ) : nvrhi::Color( 1.0f );
+		commandList->clearTextureFloat( globalImages->ambientOcclusionImage[0]->GetTextureHandle(), nvrhi::AllSubresources, clearVal );
+		gtaoBentNormalForView = false;
 	}
 
 	renderLog.CloseBlock();
@@ -9768,6 +10097,9 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// ---- TRACK T ( WP-T1 ) ----
 	softParticleDepthValid = false;
 	// ---- END TRACK T ----
+	// ---- WP-R6 ( Wave 3A ) ----
+	gtaoBentNormalForView = false;
+	// ---- END WP-R6 ----
 
 	// X0 ( D66, B22 ): a binding set that holds a volatile constant buffer which was not written in this command
 	// list is a fatal error at the draw. Every 3D view therefore starts with "fog off"; the fog pass ( V1 )
@@ -10347,6 +10679,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			ssrCensusView = false;
 		}
 		// ---- TRACK K end ----
+		// ---- WP-DEC1 / H5 ( Wave 3A ): stamp runtime decalNormals + H5 G-buffer stamps before GTAO and SSR read _currentNormals ----
+		RB_StampDecalNormals( drawSurfs, numDrawSurfs );
+		RB_RunH5GbufferStamps( _viewDef );
+		// ---- END WP-DEC1 / H5 ----
 		// ---- TRACK K ( WP-K5 ): the trace and the resolve, from the G-buffer just written ----
 		SsrTraceView( _viewDef );
 		// ---- TRACK K end ----
@@ -10453,6 +10789,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		MarkBackendPass( BP_INTER_TEXTURE );
 	}
 	DrawInteractions( _viewDef );
+	if( is3D )
+	{
+		RB_RunH5PostForwardStamps( _viewDef );
+	}
 	//puncho - reconcile: account for the renderer upgrade pass.
 	if( concurrencyStats )
 	{
@@ -10541,7 +10881,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	const bool hasTransInteractions = is3D && ( !optStages || R_ViewHasTranslucentInteractions( _viewDef ) );
 	const bool hasFwdTranslucent = is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
 								   && ( !optStages || R_ViewHasForwardTranslucent( _viewDef, drawSurfs, numDrawSurfs ) );
-	const bool needMidStageSplit = is3D && ( !optStages || willApplyFog || hasTransInteractions || hasFwdTranslucent );
+	const bool hasH5PostForwardStamps = false;	// WP-DEC1 / H5 hook: wire future active post-forward stamp check here
+	const bool needMidStageSplit = is3D && ( !optStages || willApplyFog || hasTransInteractions || hasFwdTranslucent || hasH5PostForwardStamps );
 
 	if( drawShaderPasses )
 	{
@@ -10670,6 +11011,9 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// ---- TRACK T ( WP-T1 ) ----
 	softParticleDepthValid = false;
 	// ---- END TRACK T ----
+	// ---- WP-R6 ( Wave 3A ) ----
+	gtaoBentNormalForView = false;
+	// ---- END WP-R6 ----
 
 	//-------------------------------------------------
 	// use direct light and emissive light contributions to add indirect screen space light

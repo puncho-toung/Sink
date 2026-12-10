@@ -133,6 +133,7 @@ struct gtaoFrame_t
 	bool				historyUsable;		// and the matrix above is last frame's ( no camera cut )
 	bool				noiseMoves;			// the view's frames are averaged ( TAA ): the noise may move without a history
 	int					frameIndex;			// the back end's frame counter
+	bool				bentNormal;			// WP-R6: compute RGBA8 world-space bent normals alongside AO
 };
 
 class GtaoPass
@@ -145,6 +146,10 @@ public:
 		return m_Valid;
 	}
 
+	// WP-R6: whether the device and shaders support the bent-normal path, and the format its history is stored in
+	bool					BentNormalSupported() const { return m_BentNormalSupported; }
+	nvrhi::Format			BentHistoryFormat() const { return m_BentHistoryFormat; }
+
 	// the cvars as settings: the quality level's lanes, each replaced where its cvar is set
 	static void				Settings( gtaoSettings_t& settings );
 
@@ -155,7 +160,7 @@ public:
 	static void				ImagesCommand();		// gtaoImages: the back end's pass ( a friend of the back end )
 
 private:
-	bool					MakeImages( int renderWidth, int renderHeight, const gtaoSettings_t& settings, bool history );
+	bool					MakeImages( int renderWidth, int renderHeight, const gtaoSettings_t& settings, bool history, bool bentNormal );
 	void					Dispatch( nvrhi::ICommandList* commandList, nvrhi::IComputePipeline* pipeline, nvrhi::IBindingSet* set, const gtaoConstants_t& constants, int threadsX, int threadsY, int groupX );
 
 	nvrhi::DeviceHandle				m_Device;
@@ -177,6 +182,16 @@ private:
 	nvrhi::BindingLayoutHandle		m_DenoiseLayout;
 	nvrhi::BindingLayoutHandle		m_TemporalLayout;
 	nvrhi::BindingLayoutHandle		m_UpscaleLayout;
+	// WP-R6: the bent-normal programs and their temporal layout, made only when the device can write RGBA8 and R10G10B10A2
+	nvrhi::ShaderHandle				m_MainBentShaders[2][3];		// [ bitmask ][ steps: read, 2, 3 ]
+	nvrhi::ShaderHandle				m_DenoiseBentShaders[3];		// 3 x 3, the checkerboard's fill, the surface-aligned ring
+	nvrhi::ShaderHandle				m_TemporalBentShader;
+	nvrhi::ShaderHandle				m_UpscaleBentShader;
+	nvrhi::ComputePipelineHandle	m_MainBentPipelines[2][3];
+	nvrhi::ComputePipelineHandle	m_DenoiseBentPipelines[3];
+	nvrhi::ComputePipelineHandle	m_TemporalBentPipeline;
+	nvrhi::ComputePipelineHandle	m_UpscaleBentPipeline;
+	nvrhi::BindingLayoutHandle		m_TemporalBentLayout;			// m_TemporalLayout + Texture_SRV( 4 ) + Texture_UAV( 2 )
 	nvrhi::BufferHandle				m_Constants;
 	BindingCache					m_Sets;						// by their images; emptied whenever the images are made again
 
@@ -195,6 +210,11 @@ private:
 	int								m_HistoryIndex;
 	int								m_HistoryUsed;				// the last frame the temporal filter ran in
 	int								m_HistoryRect[4];			// the view it was written for
+	// WP-R6: the bent-normal history ( R10G10B10A2 Cartesian N_b * 0.5 + 0.5 ) and the mode's state
+	nvrhi::TextureHandle			m_BentHistory[2];			// _gtaoBentHistory0, 1; m_History stays R16 ( 12-bit AO + 4-bit frames )
+	bool							m_BentNormalSupported;		// the device and shaders can run the bent-normal path
+	bool							m_BentNormal;				// the images were made for the bent-normal mode
+	nvrhi::Format					m_BentHistoryFormat;		// the format m_BentHistory is stored in
 };
 
 #endif // RENDERER_PASSES_GTAOPASS_H_

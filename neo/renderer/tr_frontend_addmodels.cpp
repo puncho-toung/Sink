@@ -2072,6 +2072,19 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 		}
 	}
 	// ---- TRACK K end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): the view draws a decalNormals stamp, so the back end has to run the
+	// _currentNormals pass before GTAO and SSR. A GUI or depth-hacked surface is not in the G-buffer and does not count ----
+	if( drawSurf->material != NULL && drawSurf->material->TestMaterialFlag( MF_DECAL_NORMALS )
+			&& drawSurf->space != NULL && !drawSurf->space->isGuiSurface
+			&& !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f )
+	{
+		viewDef->hasDecalNormals = true;
+		if( drawSurf->material->GetDecalRoughness() >= 0.0f )
+		{
+			viewDef->hasDecalRoughness = true;
+		}
+	}
+	// ---- END WP-DEC1 ----
 }
 
 /*
@@ -2140,6 +2153,10 @@ void R_AddModels()
 	tr.viewDef->readsSceneCopy = false;	// TRACK J ( WP-J32 ): set again by R_LinkDrawSurfToView ( a subview copies its parent's )
 	tr.viewDef->readsCurrentRender = false;
 	tr.viewDef->hasBumpyEnv2 = false;
+	// ---- WP-DEC1 ( Wave 3A / H5 ): set again by R_LinkDrawSurfToView ----
+	tr.viewDef->hasDecalNormals = false;
+	tr.viewDef->hasDecalRoughness = false;
+	// ---- END WP-DEC1 ----
 
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{

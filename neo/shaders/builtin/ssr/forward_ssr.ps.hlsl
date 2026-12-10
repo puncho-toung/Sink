@@ -29,5 +29,6 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 // ssr_tap.inc.hlsl rebuild every blob ( BLOBS=1 ) or touch this file
 // Wave 5A: include-stamp for direct shadow-cache sampling (t24) and symmetric R2-08 tile clamp.
 // Wave 1B: include-stamp for WP-R1 / WP-R2 updates in base shaders.
+// Wave 3A: include-stamp for WP-R6 bent-normal GTAO updates in base shaders.
 #define USE_SSR 1
 #include "builtin/lighting/forward.ps.hlsl"

@@ -49,7 +49,11 @@ Texture2D<float4>	t_Normals	: register( t2 );	// _currentNormals: rgb the world 
 Texture2D<float4>	t_Noise		: register( t3 );	// _blueNoise256
 Texture2D<float4>	t_Mask		: register( t4 );	// r over 0.5: receives no occlusion ( read only with GTAO_FLAG_MASK )
 SamplerState		s_Point		: register( s0 );
+#if GTAO_BENT_NORMAL
+VK_IMAGE_FORMAT( "rgba8" ) RWTexture2D<float4>	u_AO	: register( u0 );
+#else
 VK_IMAGE_FORMAT( "r8" ) RWTexture2D<float>	u_AO	: register( u0 );
+#endif
 VK_IMAGE_FORMAT( "r8" ) RWTexture2D<float>	u_Edges	: register( u1 );
 // *INDENT-ON*
 
@@ -157,8 +161,23 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	[branch]
 	if( clearPixel )
 	{
+#if GTAO_BENT_NORMAL
+		if( viewspaceZ >= g_Gtao.depthParms.y )
+		{
+			u_AO[ct] = float4( 0.5, 0.5, 0.5, 1.0 / GTAO_TERM_SCALE );
+		}
+		else
+		{
+			float3 clearN = t_Normals.Load( int3( ip, 0 ) ).rgb * 2.0 - 1.0;
+			const float cn2 = dot( clearN, clearN );
+			clearN = ( cn2 > GTAO_BENT_ZERO_LEN2 ) ? ( clearN * rsqrt( cn2 ) ) : float3( 0.0, 0.0, 0.0 );
+			u_AO[ct] = float4( clearN * 0.5 + 0.5, 1.0 / GTAO_TERM_SCALE );
+		}
+		return;
+#else
 		u_AO[ct] = 1.0 / GTAO_TERM_SCALE;
 		return;
+#endif
 	}
 
 	// Move center pixel slightly towards camera to avoid imprecision artifacts due to depth buffer imprecision ( FP16 )
@@ -210,6 +229,10 @@ void main( uint2 threadId : SV_DispatchThreadID )
 #else
 	// fade out for small screen radii
 	float visibility = saturate( ( 10.0 - screenspaceRadius ) / 100.0 ) * 0.5;
+#endif
+
+#if GTAO_BENT_NORMAL
+	float3 bentNormalView = float3( 0.0, 0.0, 0.0 );
 #endif
 
 	// see "Algorithm 1" in Practical Real-Time Strategies for Accurate Indirect Occlusion
@@ -339,6 +362,19 @@ void main( uint2 threadId : SV_DispatchThreadID )
 		const float sliceWeight = projectedNormalVecLength * ( cosNorm + GtaoFastACos( cosNorm ) * abs( sinNorm ) );
 		visibility += sliceWeight * ( 1.0 - float( countbits( blocked ) ) * ( 1.0 / 32.0 ) );
 		weightSum += sliceWeight;
+#if GTAO_BENT_NORMAL
+		// the slice's cosine-weighted bent normal: the open sectors' projected and across weights ( the sector bins are
+		// equal steps of the sine of the angle from the projected normal ), plus the axis share the open fraction carries
+		const uint open = ~blocked;
+		const float c0 = float( countbits( open & 0x000000FFu ) );
+		const float c1 = float( countbits( open & 0x0000FF00u ) );
+		const float c2 = float( countbits( open & 0x00FF0000u ) );
+		const float c3 = float( countbits( open & 0xFF000000u ) );
+		const float wProj = ( ( c0 + c3 ) * 0.661438 + ( c1 + c2 ) * 0.968246 ) * ( 1.0 / 26.0749 );
+		const float wAcross = ( ( c3 - c0 ) * 0.75 + ( c2 - c1 ) * 0.25 ) * ( 1.0 / 26.0749 );
+		const float openFrac = ( c0 + c1 + c2 + c3 ) * ( 1.0 / 32.0 );
+		bentNormalView += projectedNormalVecLength * ( wProj * projN + wAcross * across ) + axisVec * ( dot( viewspaceNormal, axisVec ) * openFrac );
+#endif
 #else
 		// I can't figure out the slight overdarkening on high slopes, so I'm adding this fudge - in the training set, 0.05 is close (PSNR 21.34) to disabled (PSNR 21.45)
 		projectedNormalVecLength = lerp( projectedNormalVecLength, 1.0, 0.05 );
@@ -350,6 +386,19 @@ void main( uint2 threadId : SV_DispatchThreadID )
 		const float iarc1 = ( cosNorm + 2.0 * h1 * sin( n ) - cos( 2.0 * h1 - n ) ) / 4.0;
 		const float localVisibility = projectedNormalVecLength * ( iarc0 + iarc1 );
 		visibility += localVisibility;
+#if GTAO_BENT_NORMAL
+		// the slice's exact closed-form cosine-weighted bent normal over the open arc [ h0, h1 ]: the direction at angle
+		// theta from viewVec toward the slice tangent is cos(theta)*viewVec + sin(theta)*sliceTangent, weighted by
+		// cos(theta - n); integrated against dtheta. The axis share is the visible fraction of the unoccluded arc
+		const float tLen2 = dot( orthoDirectionVec, orthoDirectionVec );
+		const float3 sliceTangent = ( tLen2 > 1e-12 ) ? ( orthoDirectionVec * rsqrt( tLen2 ) ) : float3( 1.0, 0.0, 0.0 );
+		const float sinN = sin( n );
+		const float tCos = ( 2.0 * ( h1 - h0 ) * cosNorm + sin( 2.0 * h1 - n ) - sin( 2.0 * h0 - n ) ) * ( 0.25 * ( 2.0 / GTAO_PI ) );
+		const float tSin = ( 2.0 * ( h1 - h0 ) * sinN - cos( 2.0 * h1 - n ) + cos( 2.0 * h0 - n ) ) * ( 0.25 * ( 2.0 / GTAO_PI ) );
+		const float unoccludedArc = max( cosNorm + abs( n ) * abs( sinN ), 1e-4 );
+		const float axisVis = saturate( ( iarc0 + iarc1 ) / unoccludedArc );
+		bentNormalView += projectedNormalVecLength * ( tCos * viewVec + tSin * sliceTangent ) + axisVec * ( dot( viewspaceNormal, axisVec ) * axisVis );
+#endif
 #endif
 	}
 
@@ -364,5 +413,21 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	// the strength, and the fade to none over distance
 	visibility = lerp( 1.0, visibility, g_Gtao.shapeParms.z * ( 1.0 - fade ) );
 
+#if GTAO_BENT_NORMAL
+	const float bnLen2 = dot( bentNormalView, bentNormalView );
+	bentNormalView = ( bnLen2 > GTAO_BENT_ZERO_LEN2 ) ? ( bentNormalView * rsqrt( bnLen2 ) ) : viewspaceNormal;
+	const float bentWeight = saturate( g_Gtao.shapeParms.z ) * ( 1.0 - fade );
+	bentNormalView = lerp( viewspaceNormal, bentNormalView, bentWeight );
+	const float bwv2 = dot( bentNormalView, bentNormalView );
+	bentNormalView = ( bwv2 > GTAO_BENT_ZERO_LEN2 ) ? ( bentNormalView * rsqrt( bwv2 ) ) : viewspaceNormal;
+	// Transpose of orthonormal worldToView[3] rows transforms view -> world
+	float3 bentWorld = bentNormalView.x * g_Gtao.worldToView[0].xyz
+					 + bentNormalView.y * g_Gtao.worldToView[1].xyz
+					 + bentNormalView.z * g_Gtao.worldToView[2].xyz;
+	const float bwLen2 = dot( bentWorld, bentWorld );
+	bentWorld = ( bwLen2 > GTAO_BENT_ZERO_LEN2 ) ? ( bentWorld * rsqrt( bwLen2 ) ) : float3( 0.0, 0.0, 0.0 );
+	u_AO[ct] = float4( bentWorld * 0.5 + 0.5, saturate( visibility / GTAO_TERM_SCALE ) );
+#else
 	u_AO[ct] = saturate( visibility / GTAO_TERM_SCALE );
+#endif
 }
