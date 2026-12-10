@@ -843,6 +843,14 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 	idToken token;
 	idLexer* src;
 	const unsigned int mapCRC = LightGridMapCRC( numPortalAreas, portalAreas );
+	auto clearLoadedLightGrids = [&]()
+	{
+		R_LightSetsFree( this );
+		for( int a = 0; a < numPortalAreas; a++ )
+		{
+			portalAreas[a].lightGrid.lightGridPoints.Clear();
+		}
+	};
 
 	// load it
 	idStrStatic< MAX_OSPATH > fileName = name;
@@ -900,7 +908,12 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 
 				if( type == "lightgridpoints" )
 				{
-					ReadBinaryLightGridPoints( file );
+					if( !ReadBinaryLightGridPoints( file ) )
+					{
+						clearLoadedLightGrids();
+						loaded = false;
+						break;
+					}
 				}
 				else if( type == "lightsets" && ( magic == BLGRID_MAGIC_SETS || magic == BLGRID_MAGIC_SETS_MEMBERS ) )		// TRACK J ( WP-J29 )
 				{
@@ -929,114 +942,128 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 			return false;
 		}
 
-		int numEntries = 0;
-		idFileLocal outputFile( fileSystem->OpenFileWrite( generatedFileName, "fs_basepath" ) );
-		if( outputFile != NULL )
+		bool parseOk = false;
 		{
-			int magic = BLGRID_MAGIC;
-			outputFile->WriteBig( magic );
-			outputFile->WriteBig( sourceTimeStamp );
-			outputFile->WriteBig( numEntries );
-			outputFile->WriteBig( mapCRC );
-		}
-
-		if( !src->ExpectTokenString( LGRID_FILEID ) )
-		{
-			common->Warning( "%s is not an CM file.", fileName.c_str() );
-			delete src;
-			return false;
-		}
-
-		int lightGridVersion = 0;
-		if( !src->ReadToken( &token ) )
-		{
-			src->Error( "couldn't read expected integer" );
-			delete src;
-			return false;
-		}
-		if( token.type == TT_PUNCTUATION && token == "-" )
-		{
-			src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token );
-			lightGridVersion = -( ( signed int ) token.GetIntValue() );
-		}
-		else if( token.type != TT_NUMBER && token.subtype != TT_STRING && token.subtype != TT_NAME )
-		{
-			src->Error( "expected integer value or string, found '%s'", token.c_str() );
-		}
-
-		if( token.type == TT_NUMBER )
-		{
-			lightGridVersion = token.GetIntValue();
-		}
-		else if( token.type == TT_STRING || token.subtype == TT_NAME )
-		{
-			lightGridVersion = atoi( token );
-		}
-
-		if( lightGridVersion != LGRID_VERSION && lightGridVersion != 4 && lightGridVersion != 5 && lightGridVersion != LGRID_VERSION_SETS && lightGridVersion != LGRID_VERSION_SETS_MEMBERS )	// TRACK J ( WP-J29 ): 6, 7
-		{
-			common->Warning( "%s has version %i instead of %i", fileName.c_str(), lightGridVersion, LGRID_VERSION );
-			delete src;
-			return false;
-		}
-
-		if( lightGridVersion == 5 || lightGridVersion == LGRID_VERSION_SETS || lightGridVersion == LGRID_VERSION_SETS_MEMBERS )	// TRACK J ( WP-J29 ): 6 and 7 too
-		{
-			if( !src->ExpectTokenString( "mapcrc" ) || !src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token ) )
+			int numEntries = 0;
+			idFileLocal outputFile( fileSystem->OpenFileWrite( generatedFileName, "fs_basepath" ) );
+			if( outputFile != NULL )
 			{
-				delete src;
-				return false;
-			}
-			if( r_bakeStaleGuard.GetBool() && token.GetUnsignedLongValue() != mapCRC )
-			{
-				common->Warning( "%s is out of date for this map; rebake", fileName.c_str() );
-				delete src;
-				return false;
-			}
-		}
-		else
-		{
-			common->Warning( "%s has no map CRC", fileName.c_str() );
-		}
-
-		// parse the file
-		while( 1 )
-		{
-			if( !src->ReadToken( &token ) )
-			{
-				break;
+				int magic = BLGRID_MAGIC;
+				outputFile->WriteBig( magic );
+				outputFile->WriteBig( sourceTimeStamp );
+				outputFile->WriteBig( numEntries );
+				outputFile->WriteBig( mapCRC );
 			}
 
-			if( token == "lightGridPoints" )
+			do
 			{
-				ParseLightGridPoints( src, outputFile );
+				if( !src->ExpectTokenString( LGRID_FILEID ) )
+				{
+					common->Warning( "%s is not an CM file.", fileName.c_str() );
+					break;
+				}
 
-				numEntries++;
-				continue;
-			}
-			// ---- TRACK J ( WP-J29 ): a version-6 or 7 file's light sets ( 7 lists each set's lights: J29 review, Opus 1 ) ----
-			if( token == "lightSets" && ( lightGridVersion == LGRID_VERSION_SETS || lightGridVersion == LGRID_VERSION_SETS_MEMBERS ) )
-			{
-				R_LightSetsParseBlock( src, outputFile, this, lightGridVersion == LGRID_VERSION_SETS_MEMBERS );
-				numEntries++;
-				continue;
-			}
-			// ---- END TRACK J ----
+				int lightGridVersion = 0;
+				if( !src->ReadToken( &token ) )
+				{
+					src->Error( "couldn't read expected integer" );
+					break;
+				}
+				if( token.type == TT_PUNCTUATION && token == "-" )
+				{
+					src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token );
+					lightGridVersion = -( ( signed int ) token.GetIntValue() );
+				}
+				else if( token.type != TT_NUMBER && token.subtype != TT_STRING && token.subtype != TT_NAME )
+				{
+					src->Error( "expected integer value or string, found '%s'", token.c_str() );
+				}
 
-			src->Error( "idRenderWorldLocal::LoadLightGridFile: bad token \"%s\"", token.c_str() );
+				if( token.type == TT_NUMBER )
+				{
+					lightGridVersion = token.GetIntValue();
+				}
+				else if( token.type == TT_STRING || token.subtype == TT_NAME )
+				{
+					lightGridVersion = atoi( token );
+				}
+
+				if( lightGridVersion != LGRID_VERSION && lightGridVersion != 4 && lightGridVersion != 5 && lightGridVersion != LGRID_VERSION_SETS && lightGridVersion != LGRID_VERSION_SETS_MEMBERS )	// TRACK J ( WP-J29 ): 6, 7
+				{
+					common->Warning( "%s has version %i instead of %i", fileName.c_str(), lightGridVersion, LGRID_VERSION );
+					break;
+				}
+
+				if( lightGridVersion == 5 || lightGridVersion == LGRID_VERSION_SETS || lightGridVersion == LGRID_VERSION_SETS_MEMBERS )	// TRACK J ( WP-J29 ): 6 and 7 too
+				{
+					if( !src->ExpectTokenString( "mapcrc" ) || !src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token ) )
+					{
+						break;
+					}
+					if( r_bakeStaleGuard.GetBool() && token.GetUnsignedLongValue() != mapCRC )
+					{
+						common->Warning( "%s is out of date for this map; rebake", fileName.c_str() );
+						break;
+					}
+				}
+				else
+				{
+					common->Warning( "%s has no map CRC", fileName.c_str() );
+				}
+
+				// parse the file
+				parseOk = true;
+				while( 1 )
+				{
+					if( !src->ReadToken( &token ) )
+					{
+						break;
+					}
+
+					if( token == "lightGridPoints" )
+					{
+						if( !ParseLightGridPoints( src, outputFile ) )
+						{
+							parseOk = false;
+							break;
+						}
+
+						numEntries++;
+						continue;
+					}
+					// ---- TRACK J ( WP-J29 ): a version-6 or 7 file's light sets ( 7 lists each set's lights: J29 review, Opus 1 ) ----
+					if( token == "lightSets" && ( lightGridVersion == LGRID_VERSION_SETS || lightGridVersion == LGRID_VERSION_SETS_MEMBERS ) )
+					{
+						R_LightSetsParseBlock( src, outputFile, this, lightGridVersion == LGRID_VERSION_SETS_MEMBERS );
+						numEntries++;
+						continue;
+					}
+					// ---- END TRACK J ----
+
+					src->Error( "idRenderWorldLocal::LoadLightGridFile: bad token \"%s\"", token.c_str() );
+				}
+
+				if( parseOk && outputFile != NULL )
+				{
+					outputFile->Seek( 0, FS_SEEK_SET );
+
+					int magic = R_LightSetsWorldHasSets( this ) ? BLGRID_MAGIC_SETS_MEMBERS : BLGRID_MAGIC;		// TRACK J ( WP-J29 ): the cache holds the members either way
+					outputFile->WriteBig( magic );
+					outputFile->WriteBig( sourceTimeStamp );
+					outputFile->WriteBig( numEntries );
+					outputFile->WriteBig( mapCRC );
+				}
+			}
+			while( false );
 		}
 
 		delete src;
 
-		if( outputFile != NULL )
+		if( !parseOk )
 		{
-			outputFile->Seek( 0, FS_SEEK_SET );
-
-			int magic = R_LightSetsWorldHasSets( this ) ? BLGRID_MAGIC_SETS_MEMBERS : BLGRID_MAGIC;		// TRACK J ( WP-J29 ): the cache holds the members either way
-			outputFile->WriteBig( magic );
-			outputFile->WriteBig( sourceTimeStamp );
-			outputFile->WriteBig( numEntries );
-			outputFile->WriteBig( mapCRC );
+			clearLoadedLightGrids();
+			fileSystem->RemoveFile( generatedFileName.c_str() );
+			return false;
 		}
 
 		if( loadPhaseTimes )
@@ -1048,36 +1075,36 @@ bool idRenderWorldLocal::LoadLightGridFile( const char* name )
 	return true;
 }
 
-void idRenderWorldLocal::ParseLightGridPoints( idLexer* src, idFile* fileOut )
+bool idRenderWorldLocal::ParseLightGridPoints( idLexer* src, idFile* fileOut )
 {
 	src->ExpectTokenString( "{" );
 
 	int areaIndex = src->ParseInt();
 	if( areaIndex < 0 || areaIndex >= NumAreas() )
 	{
-		src->Error( "ParseLightGridPoints: bad area index %i", areaIndex );
-		return;
+		common->Warning( "ParseLightGridPoints: stale lightgrid area index %i (map has %i areas); skipping lightgrid, rebake", areaIndex, NumAreas() );
+		return false;
 	}
 
 	int numLightGridPoints = src->ParseInt();
 	if( numLightGridPoints < 0 )
 	{
 		src->Error( "ParseLightGridPoints: bad numLightGridPoints" );
-		return;
+		return false;
 	}
 
 	int imageProbeSize = src->ParseInt();
 	if( imageProbeSize < 8 )
 	{
 		src->Error( "ParseLightGridPoints: bad single image probe size %i", imageProbeSize );
-		return;
+		return false;
 	}
 
 	int imageBorderSize = src->ParseInt();
 	if( imageBorderSize < 0 )
 	{
 		src->Error( "ParseLightGridPoints: bad probe border size %i", imageBorderSize );
-		return;
+		return false;
 	}
 
 	// ---- TRACK J ( WP-J6 ) ----
@@ -1155,17 +1182,18 @@ void idRenderWorldLocal::ParseLightGridPoints( idLexer* src, idFile* fileOut )
 	}
 
 	src->ExpectTokenString( "}" );
+	return true;
 }
 
-void idRenderWorldLocal::ReadBinaryLightGridPoints( idFile* file )
+bool idRenderWorldLocal::ReadBinaryLightGridPoints( idFile* file )
 {
 	int areaIndex;
 	file->ReadBig( areaIndex );
 
 	if( areaIndex < 0 || areaIndex >= NumAreas() )
 	{
-		idLib::Error( "ReadBinaryLightGridPoints: bad area index %i", areaIndex );
-		return;
+		common->Warning( "ReadBinaryLightGridPoints: stale lightgrid area index %i (map has %i areas); skipping cache, rebake", areaIndex, NumAreas() );
+		return false;
 	}
 
 	int numLightGridPoints = 0;
@@ -1173,7 +1201,7 @@ void idRenderWorldLocal::ReadBinaryLightGridPoints( idFile* file )
 	if( numLightGridPoints < 0 )
 	{
 		idLib::Error( "ReadBinaryLightGridPoints: bad numLightGridPoints" );
-		return;
+		return false;
 	}
 
 	int imageProbeSize = 0;
@@ -1183,7 +1211,7 @@ void idRenderWorldLocal::ReadBinaryLightGridPoints( idFile* file )
 	if( imageProbeSize < 8 )
 	{
 		idLib::Error( "ReadBinaryLightGridPoints: bad single image probe size %i", imageProbeSize );
-		return;
+		return false;
 	}
 	// ---- END TRACK J ----
 
@@ -1192,7 +1220,7 @@ void idRenderWorldLocal::ReadBinaryLightGridPoints( idFile* file )
 	if( imageBorderSize < 0 )
 	{
 		idLib::Error( "ReadBinaryLightGridPoints: bad imageBorderSize %i", imageBorderSize );
-		return;
+		return false;
 	}
 
 	// ---- TRACK J ( WP-J6 ) ----
@@ -1236,6 +1264,7 @@ void idRenderWorldLocal::ReadBinaryLightGridPoints( idFile* file )
 
 		//file->ReadBigArray( gridPoint->shRadiance[0].ToFloatPtr(), shSize( 3 ) * 3 );
 	}
+	return true;
 }
 
 /*

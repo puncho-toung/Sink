@@ -528,8 +528,8 @@ public:
 	void					LoadLightGridImages( bool forceReload = false );
 	// ---- END TRACK J ----
 
-	void					ParseLightGridPoints( idLexer* src, idFile* fileOut );
-	void					ReadBinaryLightGridPoints( idFile* file );
+	bool					ParseLightGridPoints( idLexer* src, idFile* fileOut );
+	bool					ReadBinaryLightGridPoints( idFile* file );
 // RB end
 
 	// ---- WP-E3 ( Wave 2C ): baked emissive panels & .map dials ----
