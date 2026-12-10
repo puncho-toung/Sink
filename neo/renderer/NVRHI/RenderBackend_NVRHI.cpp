@@ -41,6 +41,7 @@ If you have questions concerning this license or the applicable additional terms
 // ---- TRACK K ( WP-K1 ) ----
 #include "../ColorLut.h"
 // ---- END TRACK K ----
+#include "../Passes/LightFroxelPass.h"			// TRACK L ( WP-L1 )
 
 #include "nvrhi/utils.h"
 #include <sys/DeviceManager.h>
@@ -227,6 +228,10 @@ void idRenderBackend::Init()
 	aoDumpStaging = nullptr;
 	aoDumpFrame = -1;
 	volumetricFogPass = nullptr;
+	lightFroxelPass = nullptr;	// TRACK L ( WP-L1 )
+	lightFroxelRows = nullptr;
+	lightFroxelAtlas = nullptr;
+	currentInteractionLightFroxelRow = 0;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	supersamplePass = nullptr;	// TRACK J ( WP-J32 ): GL_StartFrame makes it while the images are above the window's size
 	// ---- TRACK J ( WP-J17 ) ----
@@ -370,6 +375,11 @@ void idRenderBackend::Shutdown()
 	froxelDummyVolume.Reset();
 	froxelVolume.Reset();
 	froxelFogParmsWindow.Reset();		// TRACK J ( WP-J32 )
+	lightFroxelDummyRows.Reset();		// TRACK L ( WP-L1 )
+	lightFroxelDummyAtlas.Reset();
+	lightFroxelRows = nullptr;
+	lightFroxelAtlas = nullptr;
+	currentInteractionLightFroxelRow = 0;
 
 	// ---- TRACK T ( WP-T1 ) ----
 	softParticleParms.Reset();
@@ -818,6 +828,30 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		return;
 	}
 	// ---- TRACK K end ----
+
+	// ---- TRACK L ( WP-L1 ): interactionSM light froxel twins (+t8/t9 in set 2, +s4 LinearClamp in set 3) ----
+	if( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL || type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED
+			|| type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG || type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG )
+	{
+		const int baseType = ( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) ? BINDING_LAYOUT_DRAW_INTERACTION_SM :
+							 ( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) ? BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED :
+							 ( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG ) ? BINDING_LAYOUT_INTERACTION_SM_FOG :
+							 BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& lfDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			lfDesc[i] = baseDesc[i];
+		}
+		nvrhi::IBuffer* rowsBuf = ( lightFroxelRows != NULL ) ? lightFroxelRows : lightFroxelDummyRows.Get();
+		nvrhi::ITexture* atlasTex = ( lightFroxelAtlas != NULL ) ? lightFroxelAtlas : lightFroxelDummyAtlas.Get();
+		lfDesc[2].bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 8, rowsBuf ) );
+		lfDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 9, atlasTex ) );
+		lfDesc[3].bindings.push_back( nvrhi::BindingSetItem::Sampler( 4, commonPasses.m_LinearClampSampler ) );
+		return;
+	}
+	// ---- TRACK L end ----
 
 	nvrhi::IBuffer* paramCb = renderProgManager.ConstantBuffer();
 	auto range = nvrhi::EntireBuffer;
@@ -2217,7 +2251,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 22, R_ForwardDefaultLightImage( 1 ) ),
 				nvrhi::BindingSetItem::Texture_SRV( 23, R_ForwardDefaultLightImage( 2 ) ),
 				// ---- END TRACK F ----
-				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() )
+				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 28, lightFroxelRows ),
+				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas )
 			};
 		}
 		else
@@ -2245,6 +2281,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[18].resourceHandle = R_ForwardDefaultLightImage( 2 );
 			// ---- END TRACK F ----
 			bindings[19].resourceHandle = R_ShadowCacheAtlasTexture();
+			bindings[20].resourceHandle = lightFroxelRows;
+			bindings[21].resourceHandle = lightFroxelAtlas;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -2361,7 +2399,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 22, R_ForwardDefaultLightImage( 1 ) ),
 				nvrhi::BindingSetItem::Texture_SRV( 23, R_ForwardDefaultLightImage( 2 ) ),
 				// ---- END TRACK F ----
-				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() )
+				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 28, lightFroxelRows ),
+				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas )
 			};
 		}
 		else
@@ -2389,6 +2429,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[18].resourceHandle = R_ForwardDefaultLightImage( 2 );
 			// ---- END TRACK F ----
 			bindings[19].resourceHandle = R_ShadowCacheAtlasTexture();
+			bindings[20].resourceHandle = lightFroxelRows;
+			bindings[21].resourceHandle = lightFroxelAtlas;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -2987,6 +3029,20 @@ void idRenderBackend::GL_StartFrame()
 		volumetricFogPass = nullptr;
 	}
 	// ---- END TRACK V ----
+	// ---- TRACK L ( WP-L1 ): lazy light froxel media shadow pass ----
+	extern idCVar r_lightFroxels;
+	if( r_lightFroxels.GetInteger() > 0 || LightFroxelPass::ProbeRequested() )
+	{
+		if( !lightFroxelPass )
+		{
+			lightFroxelPass = new LightFroxelPass( deviceManager->GetDevice() );
+		}
+	}
+	else if( lightFroxelPass )
+	{
+		lightFroxelPass->ReleaseResources();
+	}
+	// ---- END TRACK L ----
 
 	if( ( globalImages->hierarchicalZbufferImage->GetTextureID() != textureId || !hiZGenPass ) && R_UseHiZ() )
 	{
@@ -3100,6 +3156,44 @@ void idRenderBackend::GL_StartFrame()
 	if( !froxelVolume )
 	{
 		froxelVolume = froxelDummyVolume;
+	}
+
+	// TRACK L ( WP-L1 ): 1-row / 1x1x1 dummy stand-ins (18 B total) bound at idle
+	if( !lightFroxelDummyRows )
+	{
+		nvrhi::BufferDesc bd;
+		bd.byteSize = 16;
+		bd.structStride = 16;
+		bd.debugName = "LightFroxelDummyRows";
+		bd.initialState = nvrhi::ResourceStates::ShaderResource;
+		bd.keepInitialState = true;
+		lightFroxelDummyRows = deviceManager->GetDevice()->createBuffer( bd );
+		const float zeroRow[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		commandList->writeBuffer( lightFroxelDummyRows, zeroRow, sizeof( zeroRow ) );
+	}
+	if( !lightFroxelDummyAtlas )
+	{
+		nvrhi::TextureDesc ad;
+		ad.dimension = nvrhi::TextureDimension::Texture3D;
+		ad.width = 1;
+		ad.height = 1;
+		ad.depth = 1;
+		ad.mipLevels = 1;
+		ad.format = nvrhi::Format::R16_FLOAT;
+		ad.initialState = nvrhi::ResourceStates::ShaderResource;
+		ad.keepInitialState = true;
+		ad.debugName = "LightFroxelDummyAtlas";
+		lightFroxelDummyAtlas = deviceManager->GetDevice()->createTexture( ad );
+		const uint16 oneTexel = 0x3C00; // 1.0f in IEEE FP16 (full transmittance)
+		commandList->writeTexture( lightFroxelDummyAtlas, 0, 0, &oneTexel, 2 );
+	}
+	if( !lightFroxelRows )
+	{
+		lightFroxelRows = lightFroxelDummyRows.Get();
+	}
+	if( !lightFroxelAtlas )
+	{
+		lightFroxelAtlas = lightFroxelDummyAtlas.Get();
 	}
 
 	// S6: start each frame's command list with clean cached graphics state
@@ -3412,14 +3506,7 @@ void idRenderBackend::CheckCVars()
 	// old textures are dropped
 	if( R_TakeLightGridReloadFlag() )
 	{
-		bindingCache.Clear();
-		// TRACK J ( WP-J29, Neon's read of the fixes 2 ): the sets in hand too, as ClearCaches drops them: a slot no draw sets
-		// again ( a menu, a view without the grid ) kept the old atlas's set while its image was destroyed
-		for( int i = 0; i < currentBindingSets.Num(); i++ )
-		{
-			currentBindingSets[i] = nullptr;
-		}
-		ResetGraphicsStateCache();
+		DropBindingSets();
 	}
 	// WP-J29 ( review Opus 8, Neon 5 b, Neon's third read ): each frame, a light sets' area whose baked atlas is another texture
 	// than it was filled from drops the old one and its binding set ( an area not seen since kept the old texture ); it fills
@@ -3498,6 +3585,24 @@ void idRenderBackend::MsaaClearCaches()
 
 /*
 =============
+idRenderBackend::DropBindingSets
+
+WP-L1: Clears cached binding sets, drops active binding-set slot references so freed
+resources are released promptly, and resets cached graphics state.
+=============
+*/
+void idRenderBackend::DropBindingSets()
+{
+	bindingCache.Clear();
+	for( int i = 0; i < currentBindingSets.Num(); i++ )
+	{
+		currentBindingSets[i] = nullptr;
+	}
+	ResetGraphicsStateCache();
+}
+
+/*
+=============
 idRenderBackend::ClearCaches
 
 Clear cached pipeline data when framebuffers get updated or images are reloaded.
@@ -3541,6 +3646,16 @@ void idRenderBackend::ClearCaches()
 	// the fog set binds the dummy again; before the first frame there is none yet and GL_StartFrame sets it
 	froxelVolume = froxelDummyVolume;
 	// ---- END TRACK V ----
+	// ---- TRACK L ( WP-L1 ) ----
+	if( lightFroxelPass )
+	{
+		delete lightFroxelPass;
+		lightFroxelPass = nullptr;
+	}
+	lightFroxelRows = lightFroxelDummyRows.Get();
+	lightFroxelAtlas = lightFroxelDummyAtlas.Get();
+	currentInteractionLightFroxelRow = 0;
+	// ---- END TRACK L ----
 
 	// ---- TRACK G: delete the bloom pass before the tonemap pass it feeds; the tonemap pass dies in this same
 	// function below, so its SetBloomPass( NULL ) is not needed here ----
@@ -3794,6 +3909,10 @@ idRenderBackend::idRenderBackend()
 	aoDumpStaging = nullptr;
 	aoDumpFrame = -1;
 	volumetricFogPass = nullptr;
+	lightFroxelPass = nullptr;	// TRACK L ( WP-L1 )
+	lightFroxelRows = nullptr;
+	lightFroxelAtlas = nullptr;
+	currentInteractionLightFroxelRow = 0;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	// ---- TRACK J ( WP-J32 ): the shrink, made by GL_StartFrame only while the images are above the window's size; the
 	// bloom's inputs of a scaled view, set after its shrink ----

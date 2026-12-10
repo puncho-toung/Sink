@@ -405,6 +405,9 @@ struct backEndCounters_t
 	// ---- TRACK K ( WP-K5 ) ----
 	uint64	gpuSsrTraceMicroSec;
 	uint64	gpuSsrResolveMicroSec;
+	// ---- TRACK L ( WP-L1 ) ----
+	uint64	gpuLightFroxelsMicroSec;
+	// ---- TRACK L end ----
 	// WP-K6: the HUD's SSR row
 	int		c_ssrView;					// the main view: 0 none, 1 the chain only ( blood in view ), 2 the trace
 	int		c_ssrChainValid;			// 1 where the main view's chain from last frame was valid

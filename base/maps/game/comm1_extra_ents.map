@@ -929,6 +929,7 @@ Version 3
 "name" "light_4233"
 "light_center" "-202 -66 404"
 "parallel" "1"
+"mediaShadows" "1"
 }
 // entity 125
 {
@@ -936,4 +937,5 @@ Version 3
 "name" "light_outdoor_area2_1"
 "light_center" "-108 -20 516"
 "parallel" "1"
+"mediaShadows" "1"
 }

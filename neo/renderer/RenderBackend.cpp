@@ -45,6 +45,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "VolumetricFog.h"		// TRACK V ( V5 ): R_FroxelFogTookFogLight ( FogAllLights )
 #include "Passes/VolumetricFogPass_cb.h"		//puncho - reconcile: keep X0's per-view "fog off" write
+#include "Passes/LightFroxelPass.h"			// TRACK L ( WP-L1 )
 #include "NormalVariance.h"		// TRACK J ( WP-J12b ): r_normalVarianceAniso
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 ): RC_LIGHT_SETS
 
@@ -2552,9 +2553,11 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 						 && din->surf->space != NULL && !din->surf->space->weaponDepthHack
 						 && din->surf->space->modelDepthHack == 0.0f;
 	// ---- TRACK K end ----
+	int shadingBucket = -1;
 	if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
+		shadingBucket = 1;
 		shadingSetDraws[1]++;		// TRACK K ( the owner's defaults ): shadingSetInfo
 	}
 	else if( ( useIBL || setInteractionShader ) && shadingDefView )
@@ -2562,10 +2565,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		// the ruled defaults ( 2026-11-30, J12 since 2026-12-01 ): the _def row, which holds no other option's code. The
 		// ambient programs have theirs too since J12 ( its round widening ); interactionAmbient has none and keeps its row
 		renderProgManager.BindShader_ShadingDefTwin();
+		shadingBucket = 2;
 		shadingSetDraws[2]++;		// TRACK K ( the owner's defaults ): shadingSetInfo
 	}
 	else if( useIBL || setInteractionShader )
 	{
+		shadingBucket = 0;
 		shadingSetDraws[0]++;		// TRACK K ( the owner's defaults ): shadingSetInfo, a plain row
 	}
 	// ---- END MS ----
@@ -2575,6 +2580,16 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		renderProgManager.BindShader_SsrTwin();
 	}
 	// ---- TRACK K end ----
+	// ---- TRACK L ( WP-L1 ): light froxel _xlf twin on shadow-mapped interactions ----
+	if( setInteractionShader && !useIBL && currentInteractionLightFroxelRow > 0 )
+	{
+		if( renderProgManager.BindShader_LightFroxelTwin() && shadingBucket >= 0 && shadingBucket != 1 )
+		{
+			shadingSetDraws[shadingBucket]--;
+			shadingSetDraws[1]++;
+		}
+	}
+	// ---- TRACK L end ----
 
 	const bool optGbufferBind = !useIBL && !setInteractionShader && r_stagePassOptimize.GetBool();
 
@@ -2671,6 +2686,10 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 	{
 		return;
 	}
+
+	currentInteractionLightFroxelRow = ( lightFroxelPass != NULL && lightFroxelPass->RenderedForView( viewDef ) ) ? lightFroxelPass->RowForViewLight( vLight ) : 0;
+	const float lfParms[4] = { ( float )currentInteractionLightFroxelRow, 0.0f, 0.0f, 0.0f };
+	SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, lfParms );
 
 	// change the scissor if needed, it will be constant across all the surfaces lit by the light
 	if( !currentScissor.Equals( vLight->scissorRect ) && r_useScissor.GetBool() )
@@ -3297,7 +3316,10 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 		GL_DepthBoundsTest( vLight->scissorRect.zmin, vLight->scissorRect.zmax );
 	}
 
+	const float zeroLfParms[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, zeroLfParms );
 	renderProgManager.Unbind();
+	currentInteractionLightFroxelRow = 0;
 }
 
 // RB begin
@@ -10216,6 +10238,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		MarkBackendPass( BP_SHADOW );
 	}
 	ShadowAtlasPass( _viewDef );			// moved up: the lit pass and the fog inject sample the atlas ( H1 )
+	if( lightFroxelPass != NULL )
+	{
+		lightFroxelPass->Render( commandList, _viewDef );	// WP-L1: fills froxel shadow atlas & stamps RLF_LIGHTFROXEL before recordLights upload
+	}
 	//puncho - reconcile: account for the renderer upgrade pass.
 	if( concurrencyStats )
 	{

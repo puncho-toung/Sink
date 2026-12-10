@@ -435,7 +435,13 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 // ---- TRACK J ( WP-J33 ): the shadow by a shadow ray ----
 #ifndef LL_BAKE_RAYTRACE
 // ---- END TRACK J ----
-	const float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir ) : 1.0;
+	float shadow = shadowBody ? LL_RecordShadow( L.shadowRow, L.flags, P, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir ) : 1.0;
+	// WP-L1: per-light volumetric media transmittance (skipped when LLF_LIGHTFROXEL == 0 or RLF_LIGHTFROXEL == 0 or in irradiance bake)
+	[branch]
+	if( ( uint( pcSurf.rpSurfLights.w ) & LLF_LIGHTFROXEL ) != 0u && ( L.flags & RLF_LIGHTFROXEL ) != 0u )
+	{
+		shadow *= LF_Transmittance( t_LightFroxelRows, t_LightFroxelAtlas, s_LinearClamp, uint( L.ids.w + 0.5 ), P.xyz );
+	}
 	// F2: the taps were the cost, and every term below is multiplied by shadow, so a point wholly in shadow
 	// adds nothing ( the same exit the bake has below )
 	if( shadow <= 0.0 )

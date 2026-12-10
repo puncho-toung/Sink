@@ -90,6 +90,8 @@ Texture2D						t_DefaultProjection	: register( t21 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D						t_PointFalloff		: register( t22 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D						t_ProjectedFalloff	: register( t23 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D						t_ShadowCacheAtlas	: register( t24 VK_DESCRIPTOR_SET( 2 ) );
+StructuredBuffer<float4>		t_LightFroxelRows	: register( t28 VK_DESCRIPTOR_SET( 2 ) );
+Texture3D<float>				t_LightFroxelAtlas	: register( t29 VK_DESCRIPTOR_SET( 2 ) );
 
 SamplerComparisonState			s_Shadow			: register( s2 VK_DESCRIPTOR_SET( 3 ) );	// the shadow atlas, compared
 SamplerState					s_LightBorder		: register( s3 VK_DESCRIPTOR_SET( 3 ) );	// the light images, black beyond their edge
@@ -357,6 +359,7 @@ register( b2 );
 // LL_RecordShadow takes the record's filter parms ( spotDir.xy sample override, spotDir.w step share ) and LL_EvaluateRecord its lamp ( color.w: a representative-point
 // highlight since the owner's "add the extra highlight shaping", suns included ). ShaderMake does not
 // follow includes, so a change to lightrecord.inc.hlsl rebuilds this program only by a full blob rebuild or a touch of this file
+#include "lightfroxel.inc.hlsl"
 #include "lightrecord.inc.hlsl"
 
 #include "lightloop.inc.hlsl"

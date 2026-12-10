@@ -69,10 +69,25 @@ public:
 	// once a fog view on the media path, after V4's list and its moved box: uploads the view's volumes and appends the
 	// boxes of volumes that came, went or moved ( flag 1 in the min's w ) after numMovedBoxes; whether the layer kernel runs
 	bool						Begin( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::IBuffer* movedBuffer, int& numMovedBoxes, int maxMovedBoxes, bool cut, nvrhi::ITexture* media );
+	// WP-L1: idempotent per-(viewDef, frameCount) GPU upload of Track M volumes, layers, elements, layerLook, swirl eddies, and stir tile step
+	void						UploadMediaDataForView( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
 	// a fog view off the media path: nothing held, nothing running ( Neon's review of M1b, 2 )
 	void						Reset();
 	// the grid's volumes go ( VolumetricFogPass::ReleaseVolume ): the span volume and the sets that name volumes
 	void						ReleaseVolumes();
+	void						InvalidateInjectSets();
+
+	nvrhi::IBuffer*				VolumesBuffer() const { return volumes.Get(); }
+	nvrhi::IBuffer*				LayersBuffer() const { return layers.Get(); }
+	nvrhi::IBuffer*				ElementsBuffer() const { return elements.Get(); }
+	nvrhi::IBuffer*				LayerLookBuffer() const { return layerLook.Get(); }
+	nvrhi::IBuffer*				SwirlEddiesBuffer() const { return ( activeSwirlCount > 0 && swirlEddies ) ? swirlEddies.Get() : dummySwirlEddies.Get(); }
+	nvrhi::ITexture*			StirTilesTexture() const { return ( activeStirCount > 0 && stirTiles ) ? stirTiles.Get() : dummyStirTiles.Get(); }
+	nvrhi::IBuffer*				StirTileMetaBuffer() const { return ( activeStirCount > 0 && stirTileMeta ) ? stirTileMeta.Get() : dummyStirTileMeta.Get(); }
+	int							ActiveSwirlCount() const { return activeSwirlCount; }
+	int							ActiveStirCount() const { return activeStirCount; }
+	bool						StirStepped() const { return stirStepped; }
+	int							StirClearSerial() const { return stirClearSerial; }
 	// the largest vertical footprint the kernel widens a layer's softness by ( units ); the culls and boxes pad by half of it
 	static const float			MAX_FOOTPRINT;
 
@@ -101,8 +116,8 @@ public:
 										  bool plainRan, int groupsX, int groupsY, int slices, int originX, int originY, int originZ,
 										  nvrhi::ITexture* depth, nvrhi::ITexture* skyMask );		// WP-B1b: the columns pass's depth and sky mask ( the field kernel's centre pixel )
 
-	// the inject's span forms: their sets from the inject's set ( CheckInjectSet, whenever it makes it )
-	void						MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem );
+	// the inject's span forms: their sets from the inject's set ( CheckInjectSet, whenever it makes it; lfSlot 0/1 caches ping-pong atlas )
+	void						MakeInjectSets( int lfSlot, const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem );
 	nvrhi::IComputePipeline*	InjectPipeline( bool clearAir, bool glow, bool wave ) const
 	{
 		const int c = clearAir ? 1 : 0;
@@ -127,7 +142,7 @@ public:
 	// lane L B2 ( the review ): fogBillowMap's read, at the top of the fog pass's Render ( NUM_FRAME_DATA fog views after its copy )
 	void						BillowMapRead();
 	void						BillowMapRequestNotRun( const char* why );		// lane L B2: its request answered NOT RUN where a fog view cannot take it
-	nvrhi::IBindingSet*			InjectSet( bool glow );
+	nvrhi::IBindingSet*			InjectSet( int lfSlot, bool glow );
 
 	// fogProbe: the CPU twin's exact mean of the probe's froxels ( per unit, rgb sigma_s and w sigma_t ), and its point sample
 	void						ProbeColumns( const froxelConstants_t& constants, double sliceBias, double sliceStep, const int columns[][2], int numColumns, int slices );
@@ -162,6 +177,7 @@ private:
 	void						ReleaseBillows();
 	void						ReleaseBillowMap();
 	void						ReleaseBillowKernels();
+	void						InvalidateShadowSets();
 	bool						InitStirKernels();
 	void						ReleaseStirKernels();
 	bool						EnsureStirPool();
@@ -256,13 +272,16 @@ private:
 	bool						stirStepped;
 	int							stirClearSerial;
 	uint32						nextStirEpoch;
-	nvrhi::BindingSetHandle		shadowSets[2];
-	nvrhi::ITexture*			shadowSetSpan[2];
-	nvrhi::ITexture*			shadowSetBillow[2];		// lane L S1 / B2: the t23 the set names ( the map or its stand-in )
-	nvrhi::BindingSetDesc		injectDescs[2];
-	bool						injectDescValid[2];
-	nvrhi::BindingSetHandle		injectSets[2];
-	nvrhi::ITexture*			injectSetSpan[2];
+	nvrhi::BindingSetHandle		shadowSets[2][2];		// [ lfSlot ][ glow ]
+	nvrhi::ITexture*			shadowSetSpan[2][2];
+	nvrhi::ITexture*			shadowSetBillow[2][2];		// lane L S1 / B2: the t23 the set names ( the map or its stand-in )
+	nvrhi::BindingSetDesc		injectDescs[2][2];
+	bool						injectDescValid[2][2];
+	nvrhi::BindingSetHandle		injectSets[2][2];
+	nvrhi::ITexture*			injectSetSpan[2][2];
+	const viewDef_t*			uploadedViewDef;		// WP-L1: idempotent per-(viewDef, frameCount) media upload
+	int							uploadedFrame;
+	const idRenderWorld*		stirWorld;
 
 	const mediaView_t*			view;			// this fog view's volumes ( frame memory ) while running
 	bool						running;		// the layer kernel runs in this fog view

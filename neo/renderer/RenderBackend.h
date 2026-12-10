@@ -182,6 +182,7 @@ public:
 
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
 	void				ResetGraphicsStateCache();
+	void				DropBindingSets();
 	void				InvalidateBoundImageSlot( int unit );
 
 private:
@@ -684,12 +685,21 @@ private:
 	// bindingCache where its volume dies, and draws its sky mask through the backend's draw path
 	friend class VolumetricFogPass;
 	friend class SsrPass;		// TRACK K ( WP-K5 ): clears bindingCache where _ssrResolved, which the SSR twins' sets name, dies
+	friend class LightFroxelPass;	// TRACK L ( WP-L1 ): per-light media shadow volume atlas pass
 	// V5: true from the fog view's apply ( which wrote froxelFogParms ) to the end of its translucent shader passes;
 	// while it is true the translucent draws bind the fog twins ( D35, D66, B22 ). Every view starts false
 	bool							froxelFogTranslucent;
 	// V5: the fog view's apply ran with fog lights its inject took ( D21 ): its FogAllLights leaves them to the froxel fog
 	bool							froxelFogLightsTaken;
 	// ---- END TRACK V ----
+	// ---- TRACK L ( WP-L1 ): Light Froxel Media Shadow Volumes ----
+	class LightFroxelPass*			lightFroxelPass;
+	nvrhi::BufferHandle				lightFroxelDummyRows;
+	nvrhi::TextureHandle			lightFroxelDummyAtlas;
+	nvrhi::IBuffer*					lightFroxelRows;
+	nvrhi::ITexture*				lightFroxelAtlas;
+	int								currentInteractionLightFroxelRow;
+	// ---- END TRACK L ----
 	// ---- TRACK T ( WP-T1 ) ----
 	// the volatile buffer holds only per-VIEW values, written once in every 3D view whose depth soft particles may read ( r_softParticles 1, any particle or none ); the per-stage
 	// values ride the spare lanes of the per-draw render parm rpAlphaTest ( y invDistance, z blendRule, w debug )

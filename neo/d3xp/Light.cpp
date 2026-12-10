@@ -527,6 +527,7 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	renderLight->fogAlbedoOwn = LightShapeKeyFloat( args, "fog_albedo", fogAlbedoKey ) ? 1 : 0;
 	renderLight->fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, args->GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight->fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, args->GetFloat( "fog_edge", "0" ) );
+	renderLight->mediaShadows = args->GetBool( "mediaShadows", "0" ) ? 1 : 0;	// WP-L1: volumetric media shadow casting
 	renderLight->noGlow = !args->GetBool( "emit_glow", "1" );		// WP-J21: the emitter's switch ( packed alongside mediaShadows, fogAlbedoOwn, and dynamicShadowFlags )
 	//puncho start - an emitter reads neither parallel ( the emitter branch sets it from the shape, and the
 	// emitter parse reads the key when it needs it ) nor texture, whose material is fixed below: a light
@@ -998,6 +999,8 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	renderLight.fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, spawnArgs.GetFloat( "fog_edge", "0" ) );
 	ParseLightShapeKeys( &spawnArgs, &renderLight );		// TRACK J ( WP-J10 ): the same for lamp_radius, sun_angle and shadow_softness
 	ParseSunAimKeys( &spawnArgs, &renderLight );			// TRACK J ( J-d editor ): the stream holds the lightCenter the spawn made of them; the same again
+	// WP-L1: restore mediaShadows from saved entity spawnArgs (save stream format unchanged)
+	renderLight.mediaShadows = spawnArgs.GetBool( "mediaShadows", "0" ) ? 1 : 0;
 	// WP-J21: the same for emit_glow, on the light and its visual model ( idEntity::Restore read the model's entity without it;
 	// SetLightLevel below presents both )
 	renderLight.noGlow = !spawnArgs.GetBool( "emit_glow", "1" );

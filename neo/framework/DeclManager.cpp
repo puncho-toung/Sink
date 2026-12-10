@@ -2926,6 +2926,7 @@ static const fgdLightKey_t FGD_LIGHT_KEYS[] =
 	{ "fog_albedo",				"float",	NULL,					"Froxel fog, a fog light only: the share of its fog that scatters the lights and the ambient, 0 to 1 ( 0 = it scatters nothing, as the fog pass draws it; its glow is fog_emission ). Without the key the fog light takes the default for fog lights, r_volumetricFogLightAlbedo",	NULL },	// TRACK J ( WP-J23 ): no default value: the cvar's
 	{ "fog_emission",			"float",	"1",					"Froxel fog, a fog light only: how strongly its fog glows with the light's colour, 0 to 8 ( 1 = as the fog pass draws it; 0 = it only darkens and scatters )",	NULL },
 	{ "fog_edge",				"float",	"0",					"Froxel fog, a fog light only: soft sides: over this many units inside its volume's faces the fog thins to nothing, all but the fog plane's face ( an unrotated box's top, a projected light's far face ), which keeps its ramp, 0 to 4,096 ( 0 = hard sides )",	NULL },
+	{ "mediaShadows",			"choices",	"0",					"Cast volumetric media shadow from froxel fog/smoke onto surfaces and fog",				FGD_BOOL_CHOICES },
 	{ "emit_glow",				"choices",	"1",					"Glow ( WP-J21 ): 0 = this light's fog and its visual model give no bloom glow",		FGD_BOOL_CHOICES },
 	// WP-J27: the light's own bloom ( idLight::ParseBloomStyle ), on its visual model and on its modelTarget fixture. A shape
 	// reads only its own keys; the editor keeps the other shape's keys on the light

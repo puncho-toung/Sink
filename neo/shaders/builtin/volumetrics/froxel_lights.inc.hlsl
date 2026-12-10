@@ -273,6 +273,15 @@ void FroxelAddRecord( uint r, FROXEL_SAMPLE s, inout float3 light, inout float3 
 	{
 		return;
 	}
+	if( froxel.r3Parms.z > 0.0 && ( L.flags & RLF_LIGHTFROXEL ) != 0u )
+	{
+		bool lfDirty = false;
+		weight *= LF_TransmittanceEx( t_LightFroxelRows, t_LightFroxelAtlas, s_LightFroxelClamp, uint( L.ids.w + 0.5 ), s.position, lfDirty );
+		if( lfDirty && froxel.jitter.w > 0.0 )
+		{
+			clip = true;
+		}
+	}
 	light += ( L.color.rgb * images ) * weight;
 	if( froxel.jitter.w > 0.0 )
 	{

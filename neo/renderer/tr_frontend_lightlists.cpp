@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 // ---- TRACK V: the froxel fog's frontend hooks ----
 #include "VolumetricFog.h"
 // ---- END TRACK V ----
+#include "Passes/LightFroxelPass.h"		// WP-L1: R_LightFroxelEligible
 
 /*
 ==========================================================================================
@@ -1406,6 +1407,9 @@ void R_NumberRecordLights()
 	const bool emitterDebug = r_showEmitters.GetInteger() != 0;
 
 	// viewLight_t -> the builder's flat input
+	lightFroxelViewMedia_t lfMedia = { false, false };
+	R_LightFroxelComputeViewMedia( viewDef, lfMedia );
+
 	int n = 0;
 	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 	{
@@ -1438,7 +1442,8 @@ void R_NumberRecordLights()
 		L.importance = sr.GetArea();
 		// shadowed: exactly the lights R_BuildLightLists gives shadow rows
 		L.features = ( uint16 )( ( ( vLight->shadowLOD != -1 ) ? LLF_SHADOWED : 0 )
-								 | ( ( flags & RLF_EMITTER ) ? LLF_EMITTER : 0 ) | ( ( flags & RLF_POINT ) ? LLF_POINT : LLF_PROJECTED ) );
+								 | ( ( flags & RLF_EMITTER ) ? LLF_EMITTER : 0 ) | ( ( flags & RLF_POINT ) ? LLF_POINT : LLF_PROJECTED )
+								 | ( R_LightFroxelEligible( viewDef, vLight, lfMedia ) ? LLF_LIGHTFROXEL : 0 ) );
 		L.clustered = ( flags & RLF_CLUSTERED ) ? 1 : 0;
 		L.primarySun = vLight->isPrimarySun ? 1 : 0;
 		llv->lightOfInput[n] = vLight;

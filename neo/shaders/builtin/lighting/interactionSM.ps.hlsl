@@ -60,6 +60,12 @@ SamplerState			s_Material : register( s0 VK_DESCRIPTOR_SET( 3 ) ); // for the no
 SamplerState 			s_Lighting : register( s1 VK_DESCRIPTOR_SET( 3 ) ); // for sampling the jitter
 SamplerComparisonState  s_Shadow   : register( s2 VK_DESCRIPTOR_SET( 3 ) ); // for the depth shadow map sampler with a compare function
 SamplerState 			s_Jitter   : register( s3 VK_DESCRIPTOR_SET( 3 ) ); // for sampling the jitter
+#if defined( USE_LIGHTFROXEL ) && USE_LIGHTFROXEL
+StructuredBuffer<float4> t_LightFroxelRows	: register( t8 VK_DESCRIPTOR_SET( 2 ) );
+Texture3D<float>		 t_LightFroxelAtlas	: register( t9 VK_DESCRIPTOR_SET( 2 ) );
+SamplerState			 s_LightFroxelClamp	: register( s4 VK_DESCRIPTOR_SET( 3 ) );
+#include "lightfroxel.inc.hlsl"
+#endif
 
 #if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
 	// the froxel fog permutation ( D33 ): the lit glass after the fog view's apply ( V5, D83 )
@@ -696,6 +702,18 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		shadow = 1.0;
 	}
+
+#if defined( USE_LIGHTFROXEL ) && USE_LIGHTFROXEL
+	const uint lfRow = uint( pc.rpLightFroxelParms.x + 0.5 );
+	if( lfRow > 0u )
+	{
+		const float3 lfPosRel = float3(
+			dot( modelPosition, pc.rpModelMatrixX ),
+			dot( modelPosition, pc.rpModelMatrixY ),
+			dot( modelPosition, pc.rpModelMatrixZ ) );
+		shadow *= LF_Transmittance( t_LightFroxelRows, t_LightFroxelAtlas, s_LightFroxelClamp, lfRow, lfPosRel );
+	}
+#endif
 
 	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
 #if MS_LIVE || MS_DEF

@@ -90,6 +90,9 @@ enum renderLogMainBlock_t
 	MRB_SSR_TRACE,
 	MRB_SSR_RESOLVE,
 	// ---- TRACK K end ----
+	// ---- TRACK L ( WP-L1 ): light froxel media shadow atlas fill ----
+	MRB_LIGHT_FROXELS,
+	// ---- TRACK L end ----
 	MRB_TOTAL,
 
 	MRB_TOTAL_QUERIES = MRB_TOTAL * 2,

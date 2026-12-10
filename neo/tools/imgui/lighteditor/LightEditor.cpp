@@ -1386,6 +1386,7 @@ void LightInfo::Defaults()
 	hasSunAngles = false;		// TRACK J ( J-d editor )
 	sunAzimuth = 0.0f;
 	volumetricMode = 0;
+	mediaShadows = false;		// WP-L1
 	emitGlow = true;			// WP-J21
 	bloom.Defaults();			// WP-J27
 
@@ -1436,6 +1437,7 @@ void LightInfo::RestoreKept( const LightInfo& kept )
 	sunAzimuth = kept.sunAzimuth;
 	hasSunAngles = kept.hasSunAngles;			// TRACK J ( J-d editor ): a light aimed by sun_azimuth and sun_elevation stays one when it is a sun again
 	volumetricMode = kept.volumetricMode;
+	mediaShadows = kept.mediaShadows;		// WP-L1
 	emitGlow = kept.emitGlow;	// WP-J21: and the emitter's switch with them
 	bloom = kept.bloom;			// WP-J27: and the light's own bloom
 
@@ -1708,6 +1710,7 @@ void LightInfo::FromDict( const idDict* e )
 	sunAngle = LightShapeKeyFloat( e, "sun_angle", sunAngleRead ) ? idMath::ClampFloat( 0.0f, 30.0f, sunAngleRead ) : 0.0f;
 	// ---- END TRACK J ----
 	volumetricMode = idMath::ClampInt( 0, 2, e->GetInt( "volumetric", 0 ) );
+	mediaShadows = e->GetBool( "mediaShadows", "0" );		// WP-L1: as idGameEdit::ParseSpawnArgsToRenderLight reads it
 	emitGlow = e->GetBool( LIGHT_EMIT_GLOW_KEY, "1" );		// WP-J21: as idGameEdit::ParseSpawnArgsToRenderLight reads it
 	bloom.FromDict( e );									// WP-J27: as idLight::ParseBloomStyle reads them, every shape's keys
 
@@ -2093,6 +2096,7 @@ void LightInfo::ToDict( idDict* e )
 	{
 		e->Set( "volumetric", DELETE_VAL );
 	}
+	e->Set( "mediaShadows", mediaShadows ? "1" : DELETE_VAL );	// WP-L1: 0 default deletes key
 	e->Set( LIGHT_EMIT_GLOW_KEY, emitGlow ? DELETE_VAL : "0" );		// WP-J21: as the fog keys, on every light
 	bloom.ToDict( e );											// WP-J27: alike, every shape's keys
 	if( fogParm3Edited && LightIsFogLight( *this ) )
@@ -2649,6 +2653,9 @@ bool LightEditor::DrawFogTab()
 		static const char* volumetricOptions[] = { "Automatic", "Always", "Never" };
 		changed |= ImGui::Combo( "Light in the fog", &cur.volumetricMode, volumetricOptions, IM_ARRAYSIZE( volumetricOptions ) );
 		ImGui::SetItemTooltip( "%s", "The key volumetric: whether this light lights the volumetric fog. Automatic leaves it to the renderer, Always puts it in, Never keeps it out" );
+
+		changed |= ImGui::Checkbox( "Media shadows", &cur.mediaShadows );
+		ImGui::SetItemTooltip( "%s", "mediaShadows: cast volumetric media shadows through froxel fog/smoke onto surfaces and fog when r_lightFroxels is active" );
 
 		ImGui::Spacing();
 		ImGui::TextWrapped( "This light is not a fog light." );
@@ -8633,6 +8640,28 @@ static void SelfTestFogKeys( LightSelfTest& test )
 	first.DefaultProjected();
 	test.Check( !first.emitGlow, "WP-J21 FK-15: a type switch keeps emit_glow" );
 	// ---- END WP-J21 ----
+
+	// ---- WP-L1: mediaShadows spawnarg round trips, default 0 deletes key, kept on type switch, and matches ParseSpawnArgsToRenderLight ----
+	idDict mediaShadowTex = texture;
+	mediaShadowTex.Set( "mediaShadows", "1" );
+	renderLight_t parsedMediaShadow = {};
+	gameEdit->ParseSpawnArgsToRenderLight( &mediaShadowTex, &parsedMediaShadow );
+	const bool msOnSame = SelfTestRoundTrip( mediaShadowTex, first, second, written );
+	test.Check( msOnSame && first.mediaShadows && second.mediaShadows && parsedMediaShadow.mediaShadows == 1
+				&& idStr::Cmp( written.GetString( "mediaShadows" ), "1" ) == 0,
+				"WP-L1 FK-16: mediaShadows 1 round trips and matches ParseSpawnArgsToRenderLight" );
+	idDict mediaShadowOff = texture;
+	mediaShadowOff.Set( "mediaShadows", "0" );
+	renderLight_t parsedMediaOff = {};
+	gameEdit->ParseSpawnArgsToRenderLight( &mediaShadowOff, &parsedMediaOff );
+	SelfTestRoundTrip( mediaShadowOff, first, second, written );
+	test.Check( !first.mediaShadows && !second.mediaShadows && parsedMediaOff.mediaShadows == 0
+				&& SelfTestDeletes( written, "mediaShadows" ),
+				"WP-L1 FK-17: mediaShadows 0, the default, writes no key and deletes a stale one" );
+	first.FromDict( &mediaShadowTex );
+	first.DefaultProjected();
+	test.Check( first.mediaShadows, "WP-L1 FK-18: a type switch keeps mediaShadows" );
+	// ---- END WP-L1 ----
 
 	// ---- WP-J27: the light's own bloom, the bloom_* keys ( LightBloom ): defaults write no key and delete stale ones; a star and
 	// a glow round trip and keep the other shape's keys; the hot boost is the light's own only with its key; clamps and values

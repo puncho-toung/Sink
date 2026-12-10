@@ -26,6 +26,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #include "../RenderCommon.h"
 #include "../MediaLayers.h"
+#include "../VolumetricFog.h"
 #include "VolumetricFogPass_cb.h"
 #include "FroxelMediaLayers.h"
 
@@ -232,11 +233,11 @@ FroxelMediaLayers::FroxelMediaLayers()
 	, stirStepped( false )
 	, stirClearSerial( 0 )
 	, nextStirEpoch( 0 )
+	, uploadedViewDef( NULL )
+	, uploadedFrame( -1 )
+	, stirWorld( NULL )
 {
-	injectDescValid[0] = injectDescValid[1] = false;
-	injectSetSpan[0] = injectSetSpan[1] = NULL;
-	shadowSetSpan[0] = shadowSetSpan[1] = NULL;
-	shadowSetBillow[0] = shadowSetBillow[1] = NULL;		// lane L S1
+	InvalidateInjectSets();
 	memset( kernelSetKey, 0, sizeof( kernelSetKey ) );
 	memset( billowMapSetKey, 0, sizeof( billowMapSetKey ) );
 	memset( billowMapLastEddies, 0, sizeof( billowMapLastEddies ) );
@@ -581,7 +582,7 @@ bool FroxelMediaLayers::InitBillows()
 			}
 		}
 	}
-	shadowSets[0] = shadowSets[1] = nullptr;		// made again naming the placement ( t24 )
+	InvalidateShadowSets();		// made again naming the placement ( t24 )
 	const bool made = BillowForms();
 	if( !made )
 	{
@@ -621,7 +622,7 @@ void FroxelMediaLayers::ReleaseBillowKernels()
 			}
 		}
 	}
-	shadowSets[0] = shadowSets[1] = nullptr;		// they name t24
+	InvalidateShadowSets();		// they name t24
 }
 
 // lane L B2: the map and its set dropped ( the volumes released, the switch back at 0, a view with no fog media, the kernels made again ),
@@ -646,8 +647,7 @@ void FroxelMediaLayers::ReleaseBillowMap()
 	billowMapLastZ = 0.0f;
 	billowMapValid = false;
 	billowMapDirty = false;
-	shadowSets[0] = shadowSets[1] = nullptr;
-	shadowSetBillow[0] = shadowSetBillow[1] = NULL;
+	InvalidateShadowSets();
 }
 
 bool FroxelMediaLayers::InitStirKernels()
@@ -873,7 +873,8 @@ void FroxelMediaLayers::PollStirReadbacks()
 void FroxelMediaLayers::UploadSwirlAndStepStir( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, const mediaView_t* mv, bool worldChanged )
 {
 	stirStepped = false;
-	const int numEddies = ( running && mv != NULL && mv->swirlEddies != NULL && mv->numSwirlEddies > 0 ) ? Min( mv->numSwirlEddies, MAX_MEDIA_SWIRL_EDDIES ) : 0;
+	const bool mediaActive = ( mv != NULL && mv->numVolumes > 0 && pipeline != nullptr );
+	const int numEddies = ( mediaActive && mv->swirlEddies != NULL && mv->numSwirlEddies > 0 ) ? Min( mv->numSwirlEddies, MAX_MEDIA_SWIRL_EDDIES ) : 0;
 	activeSwirlCount = numEddies;
 	if( numEddies > 0 )
 	{
@@ -907,11 +908,11 @@ void FroxelMediaLayers::UploadSwirlAndStepStir( nvrhi::ICommandList* commandList
 
 	const int maxTiles = idMath::ClampInt( 0, MAX_MEDIA_STIR_TILES, r_mediaStirMaxTiles.GetInteger() );
 	const int clearSerial = R_MediaStirClearSerial();
-	if( !running || !r_mediaStir.GetBool() || maxTiles == 0 || clearSerial != stirClearSerial || worldChanged )
+	if( !mediaActive || !r_mediaStir.GetBool() || maxTiles == 0 || clearSerial != stirClearSerial || worldChanged )
 	{
 		stirClearSerial = clearSerial;
 		ReleaseStirPool();
-		if( !running || !r_mediaStir.GetBool() || maxTiles == 0 || mv == NULL )
+		if( !mediaActive || !r_mediaStir.GetBool() || maxTiles == 0 )
 		{
 			return;
 		}
@@ -1562,6 +1563,36 @@ void FroxelMediaLayers::Reset()
 	view = NULL;
 	prevNum = 0;
 	prevWorld = NULL;
+	uploadedViewDef = NULL;
+	uploadedFrame = -1;
+	stirWorld = NULL;
+}
+
+void FroxelMediaLayers::InvalidateShadowSets()
+{
+	for( int s = 0; s < 2; s++ )
+	{
+		for( int g = 0; g < 2; g++ )
+		{
+			shadowSets[s][g] = nullptr;
+			shadowSetSpan[s][g] = NULL;
+			shadowSetBillow[s][g] = NULL;
+		}
+	}
+}
+
+void FroxelMediaLayers::InvalidateInjectSets()
+{
+	for( int s = 0; s < 2; s++ )
+	{
+		for( int g = 0; g < 2; g++ )
+		{
+			injectSets[s][g] = nullptr;
+			injectSetSpan[s][g] = NULL;
+			injectDescValid[s][g] = false;
+		}
+	}
+	InvalidateShadowSets();
 }
 
 void FroxelMediaLayers::ReleaseVolumes()
@@ -1578,12 +1609,41 @@ void FroxelMediaLayers::ReleaseVolumes()
 	memset( billowMapSetKey, 0, sizeof( billowMapSetKey ) );
 	kernelSet = nullptr;
 	memset( kernelSetKey, 0, sizeof( kernelSetKey ) );
-	injectSets[0] = injectSets[1] = nullptr;
-	injectSetSpan[0] = injectSetSpan[1] = NULL;
-	injectDescValid[0] = injectDescValid[1] = false;
-	shadowSets[0] = shadowSets[1] = nullptr;		// the look bite
-	shadowSetSpan[0] = shadowSetSpan[1] = NULL;
-	shadowSetBillow[0] = shadowSetBillow[1] = NULL;		// lane L S1
+	uploadedViewDef = NULL;
+	uploadedFrame = -1;
+	stirWorld = NULL;
+	InvalidateInjectSets();
+}
+
+void FroxelMediaLayers::UploadMediaDataForView( nvrhi::ICommandList* commandList, const viewDef_t* viewDef )
+{
+	if( commandList == NULL || viewDef == NULL )
+	{
+		return;
+	}
+	if( uploadedViewDef == viewDef && uploadedFrame == tr.frameCount )
+	{
+		return;
+	}
+	extern idCVar r_volumetricFog;
+	const bool worldChanged = ( stirWorld != viewDef->renderWorld );
+	stirWorld = viewDef->renderWorld;
+	const bool mediaEnabled = r_volumetricFog.GetBool() && R_VolumetricFogMediaEnabled();
+	const int numVolumes = ViewVolumes( viewDef, mediaEnabled );
+	const mediaView_t* mv = ( numVolumes > 0 ) ? viewDef->mediaView : NULL;
+	if( mv != NULL && mv->numVolumes > 0 && volumes && layers && elements )
+	{
+		commandList->writeBuffer( volumes, mv->volumes, mv->numVolumes * sizeof( mediaGpuVolume_t ) );
+		commandList->writeBuffer( layers, mv->layers, mv->numLayers * sizeof( mediaGpuLayer_t ) );
+		commandList->writeBuffer( elements, mv->elements, mv->numElements * sizeof( mediaGpuElement_t ) );
+		if( layerLook && mv->layerLook != NULL )
+		{
+			commandList->writeBuffer( layerLook, mv->layerLook, 2 * mv->numLayers * sizeof( idVec4 ) );
+		}
+	}
+	UploadSwirlAndStepStir( commandList, viewDef, mv, worldChanged );
+	uploadedViewDef = viewDef;
+	uploadedFrame = tr.frameCount;
 }
 
 bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::IBuffer* movedBuffer, int& numMovedBoxes, int maxMovedBoxes, bool cut, nvrhi::ITexture* media )
@@ -1690,7 +1750,6 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 	// the span forms run from the first view with volumes to the next camera cut, and once more while the last volume's box
 	// is uploaded; then the inject's own forms again ( Neon's review, 1 and 2 )
 	hold = ( hold && !cut && boxes.Num() > 0 ) || running;
-	const bool worldChanged = !sameWorld;
 	prevNum = num;
 	prevWorld = viewDef->renderWorld;
 	for( int i = 0; i < num; i++ )
@@ -1700,14 +1759,8 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 		prevBounds[i] = mv->worldBounds[i];
 	}
 
-	if( running )
-	{
-		commandList->writeBuffer( volumes, mv->volumes, mv->numVolumes * sizeof( mediaGpuVolume_t ) );
-		commandList->writeBuffer( layers, mv->layers, mv->numLayers * sizeof( mediaGpuLayer_t ) );
-		commandList->writeBuffer( elements, mv->elements, mv->numElements * sizeof( mediaGpuElement_t ) );
-	}
-	// WP-R5b / WP-M2: upload swirl eddies and step stir tile pool before CheckBillowMap so the dynamic map sees them
-	UploadSwirlAndStepStir( commandList, viewDef, mv, worldChanged );
+	// WP-L1 / WP-R5b / WP-M2: idempotent per-(viewDef, frameCount) upload (may already have run in Step 5b for LightFroxelPass)
+	UploadMediaDataForView( commandList, viewDef );
 	// the look bite: the look kernel where an option is off its default ( else M1c's kernel, byte for byte )
 	lookRunning = running && lookPipeline != nullptr && ( mv->look || r_volumetricMediaSteps.GetInteger() != 4 || r_volumetricMediaCutTolerance.GetFloat() != 1.0f || r_volumetricMediaDetail.GetBool() );
 	// WP-B1: the field kernel in every view that lists a placement or the blanket ( it reads the look keys too )
@@ -1727,10 +1780,6 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 	if( !billowsRunning )
 	{
 		BillowMapRequestNotRun( "the billows do not run in this view ( r_fieldFogBillows 0, the self-shadow off, or no top noise on the map-wide mist )" );
-	}
-	if( ( lookRunning || fieldRunning || ( running && r_volumetricMediaSelfShadow.GetBool() ) ) && mv->layerLook != NULL )		// the self-shadow forms read the look keys too
-	{
-		commandList->writeBuffer( layerLook, mv->layerLook, 2 * mv->numLayers * sizeof( idVec4 ) );
 	}
 	return running;
 }
@@ -1805,35 +1854,37 @@ Before the first view with volumes there is no span volume: the media volume sta
 never read: boundsParms.y is 0 then ).
 ========================
 */
-void FroxelMediaLayers::MakeInjectSets( const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem )
+void FroxelMediaLayers::MakeInjectSets( int lfSlot, const nvrhi::BindingSetDesc& injectDesc, nvrhi::ITexture* media, bool glow, const nvrhi::BindingSetItem& glowItem )
 {
-	injectDescs[0] = injectDesc;
-	injectDescValid[0] = true;
-	injectSets[0] = nullptr;
-	injectSets[1] = nullptr;
-	shadowSets[0] = nullptr;		// the look bite
-	shadowSets[1] = nullptr;
-	injectDescValid[1] = glow;
+	const int s = ( lfSlot == 1 ) ? 1 : 0;
+	injectDescs[s][0] = injectDesc;
+	injectDescValid[s][0] = true;
+	injectSets[s][0] = nullptr;
+	injectSets[s][1] = nullptr;
+	shadowSets[s][0] = nullptr;		// the look bite
+	shadowSets[s][1] = nullptr;
+	injectDescValid[s][1] = glow;
 	if( glow )
 	{
-		injectDescs[1] = injectDesc;
-		injectDescs[1].bindings.push_back( glowItem );
+		injectDescs[s][1] = injectDesc;
+		injectDescs[s][1].bindings.push_back( glowItem );
 	}
 }
 
-nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( bool glow )
+nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( int lfSlot, bool glow )
 {
+	const int s = ( lfSlot == 1 ) ? 1 : 0;
 	const int g = glow ? 1 : 0;
-	if( !injectDescValid[g] || !injectLayouts[g] || !span )
+	if( !injectDescValid[s][g] || !injectLayouts[g] || !span )
 	{
 		return NULL;
 	}
 	if( ShadowForms() && shadowLayouts[g] )
 	{
 		// the look bite: the self-shadow forms' set, the span forms' and t19-t22
-		if( !shadowSets[g] || shadowSetSpan[g] != span.Get() || shadowSetBillow[g] != BillowMapTexture() )		// lane L S1 / B2: the map made later
+		if( !shadowSets[s][g] || shadowSetSpan[s][g] != span.Get() || shadowSetBillow[s][g] != BillowMapTexture() )		// lane L S1 / B2: the map made later
 		{
-			nvrhi::BindingSetDesc desc = injectDescs[g];
+			nvrhi::BindingSetDesc desc = injectDescs[s][g];
 			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 17, span ) );
 			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 18, span2 ) );
 			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 19, volumes ) );
@@ -1843,21 +1894,21 @@ nvrhi::IBindingSet* FroxelMediaLayers::InjectSet( bool glow )
 			// lane L B2: the map of the mist's top and its placement ( the billows' forms alone read them )
 			desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 23, BillowMapTexture() ) );
 			desc.bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 24, billowParms ? billowParms : layerLook ) );
-			shadowSets[g] = device->createBindingSet( desc, shadowLayouts[g] );
-			shadowSetSpan[g] = span.Get();
-			shadowSetBillow[g] = BillowMapTexture();
+			shadowSets[s][g] = device->createBindingSet( desc, shadowLayouts[g] );
+			shadowSetSpan[s][g] = span.Get();
+			shadowSetBillow[s][g] = BillowMapTexture();
 		}
-		return shadowSets[g];
+		return shadowSets[s][g];
 	}
-	if( !injectSets[g] || injectSetSpan[g] != span.Get() )
+	if( !injectSets[s][g] || injectSetSpan[s][g] != span.Get() )
 	{
-		nvrhi::BindingSetDesc desc = injectDescs[g];
+		nvrhi::BindingSetDesc desc = injectDescs[s][g];
 		desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 17, span ) );
 		desc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 18, span2 ) );		// M1c
-		injectSets[g] = device->createBindingSet( desc, injectLayouts[g] );
-		injectSetSpan[g] = span.Get();
+		injectSets[s][g] = device->createBindingSet( desc, injectLayouts[g] );
+		injectSetSpan[s][g] = span.Get();
 	}
-	return injectSets[g];
+	return injectSets[s][g];
 }
 
 /*

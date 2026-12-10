@@ -43,7 +43,7 @@ static const uint RLF_FOG_NOCASTER		= 1u << 12;	// a light with no caster in the
 static const uint RLF_FOG_CASTERMOVED	= 1u << 13;	// an entity among the light's casters changed this frame: the froxel fog's history is clipped where it shadows
 // bit 14 is WP-J11's, bits 15 to 25 WP-J16's
 static const uint RLF_FOG_NOGLOW		= 1u << 26;	// WP-J21: the light's emit_glow 0: its fog gives the bloom no glow
-// bit 27 is L1's RLF_LIGHTFROXEL
+static const uint RLF_LIGHTFROXEL		= 1u << 27;	// WP-L1: per-light media transmittance froxel atlas row
 static const uint RLF_SHADOW_BODY		= 1u << 28;	// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
 
 // rpSurfLights.w, the features of a draw's run ( LLF_* of the light-list core )
@@ -51,5 +51,6 @@ static const uint LLF_SHADOWED			= 1u << 0;
 static const uint LLF_EMITTER			= 1u << 1;	//puncho - reconcile: emitter in place of the math light
 static const uint LLF_PROJECTED			= 1u << 2;
 static const uint LLF_POINT				= 1u << 3;
+static const uint LLF_LIGHTFROXEL		= 1u << 5;
 
 #endif // LIGHTLISTS_INC_HLSL

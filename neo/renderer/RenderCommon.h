@@ -1473,6 +1473,12 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR,
 	BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED,
 	// ---- TRACK K end ----
+	// ---- TRACK L ( WP-L1 ): interactionSM _xlf twins ( t8 atlas, t9 rows, s4 LinearClamp ) ----
+	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL,
+	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED,
+	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG,
+	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG,
+	// ---- TRACK L end ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -2900,7 +2906,7 @@ TR_BACKEND_DRAW
 
 typedef idVec4 rpMinimalSet[8];			// 128 bytes for minimal Vulkan push / DX12 root constant sizes
 typedef idVec4 rpNominalSet[16];		// 256 bytes for nominal Vulkan push / DX12 root constant sizes
-typedef idVec4 rpMaximalSet[72];		// 1152 bytes for larger sizes (e.g. 4096 limit on macOS MoltenVK)
+typedef idVec4 rpMaximalSet[80];		// 1280 bytes ( Set 11 = 72, Set 9 = 54 )
 
 struct renderParmSet_t
 {

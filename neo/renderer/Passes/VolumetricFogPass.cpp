@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "VolumetricFogPass.h"
 #include "VolumetricFogPass_cb.h"
+#include "LightFroxelPass.h"
 #include "renderer/VolumetricFog.h"		// the take rule and the reach
 #include "renderer/MediaLayers.h"		// TRACK M ( WP-B1 ): the CPU twin, for the probe of the fallback's boxes
 #include "sys/DeviceManager.h"			// WP-R3: deviceManager->GetComputeWaveOpsSupported() for the wave-cull inject
@@ -320,10 +321,15 @@ static bool FroxelHasMedium( const viewDef_t* viewDef )
 		   || FroxelMediaLayers::ViewVolumes( viewDef, r_volumetricFogMedia.GetBool() ) > 0;		// TRACK M ( WP-M1b ): the view's placed volumes
 }
 
-// ---- TRACK M ( WP-M1b ): whether the view holds placed volumes the froxel fog draws, for the frontend's idle test ----
+// ---- TRACK M ( WP-B1 ): whether the view holds placed volumes the froxel fog draws, for the frontend's idle test ----
 bool R_VolumetricFogViewHasVolumes( const viewDef_t* viewDef )
 {
 	return FroxelMediaLayers::ViewVolumes( viewDef, r_volumetricFogMedia.GetBool() ) > 0;
+}
+
+bool R_VolumetricFogMediaEnabled()
+{
+	return r_volumetricFogMedia.GetBool();
 }
 
 // ---- TRACK M ( review S2-A4 ): a froxel column's width plus height per unit of depth, as Render sets rayParms.x + rayParms.y ( the
@@ -623,6 +629,27 @@ void VolumetricFogPass::ReleaseVolume()
 	memset( m_PrevWarpSeg, 0, sizeof( m_PrevWarpSeg ) );
 	m_PrevClusterCount = 0;
 	memset( m_PrevClusters, 0, sizeof( m_PrevClusters ) );
+	InvalidateInjectSets();
+}
+
+/*
+========================
+VolumetricFogPass::InvalidateInjectSets
+
+WP-L1: drops both ping-pong inject binding-set slots and Track M inject/shadow caches.
+========================
+*/
+void VolumetricFogPass::InvalidateInjectSets()
+{
+	m_Inject.bindingSet = nullptr;
+	m_InjectGlowSet = nullptr;
+	for( int s = 0; s < 2; s++ )
+	{
+		m_InjectSetCache[s] = nullptr;
+		m_InjectGlowSetCache[s] = nullptr;
+	}
+	memset( m_InjectSetKey, 0, sizeof( m_InjectSetKey ) );
+	m_Layers.InvalidateInjectSets();
 }
 
 /*
@@ -1161,7 +1188,7 @@ bool VolumetricFogPass::CheckSliceMask( int gridWidth, int gridHeight, bool want
 			m_SliceMask = nullptr;
 			m_SliceMaskSet = nullptr;
 			memset( m_SliceMaskSetKey, 0, sizeof( m_SliceMaskSetKey ) );
-			m_Inject.bindingSet = nullptr;
+			InvalidateInjectSets();
 			if( m_Integrated != nullptr )
 			{
 				RebuildSliceMaskSets();
@@ -1184,7 +1211,7 @@ bool VolumetricFogPass::CheckSliceMask( int gridWidth, int gridHeight, bool want
 		m_SliceMask = m_Device->createTexture( maskDesc );
 		m_SliceMaskSet = nullptr;
 		memset( m_SliceMaskSetKey, 0, sizeof( m_SliceMaskSetKey ) );
-		m_Inject.bindingSet = nullptr;
+		InvalidateInjectSets();
 		if( m_Integrated != nullptr )
 		{
 			RebuildSliceMaskSets();
@@ -1193,34 +1220,40 @@ bool VolumetricFogPass::CheckSliceMask( int gridWidth, int gridHeight, bool want
 	return m_SliceMask != nullptr;
 }
 
-bool VolumetricFogPass::CheckInjectSet( nvrhi::ITexture* const lgTex[4] )
+bool VolumetricFogPass::CheckInjectSet( nvrhi::ITexture* const lgTex[4], nvrhi::IBuffer* lfRowsBuf, nvrhi::ITexture* lfAtlasTex, int lfSlot )
 {
 	if( !m_DummySliceMask || !m_DummyTex2D || !m_DummyStructBuf || !m_DummyTex3D )
 	{
 		return false;
 	}
+	const int slot = ( lfSlot != 0 ) ? 1 : 0;
+	nvrhi::IBuffer* resolvedRows = ( lfRowsBuf != NULL ) ? lfRowsBuf : m_DummyStructBuf.Get();
+	nvrhi::ITexture* resolvedAtlas = ( lfAtlasTex != NULL ) ? lfAtlasTex : m_DummyTex3D.Get();
 	nvrhi::ITexture* shadowAtlas = ( nvrhi::ITexture* )globalImages->shadowAtlasImage->GetTextureID();
 	nvrhi::ITexture* shadowCacheAtlas = R_ShadowCacheAtlasTexture();
 	nvrhi::ITexture* lg0 = ( lgTex != NULL && lgTex[0] != NULL ) ? lgTex[0] : m_DummyTex2D.Get();
 	nvrhi::ITexture* lg1 = ( lgTex != NULL && lgTex[1] != NULL ) ? lgTex[1] : m_DummyTex2D.Get();
 	nvrhi::ITexture* lg2 = ( lgTex != NULL && lgTex[2] != NULL ) ? lgTex[2] : m_DummyTex2D.Get();
 	nvrhi::ITexture* lg3 = ( lgTex != NULL && lgTex[3] != NULL ) ? lgTex[3] : m_DummyTex2D.Get();
-	nvrhi::IResource* key[15] =
+	nvrhi::IResource* key[17] =
 	{
 		backEnd.recordLightsBuffer.Get(), backEnd.shadowRowsBuffer.Get(), backEnd.zBinsBuffer.Get(), backEnd.tileBitsBuffer.Get(),
 		R_ForwardDefaultLightImage( 0 ), R_ForwardDefaultLightImage( 1 ), R_ForwardDefaultLightImage( 2 ), shadowAtlas,
 		backEnd.vanishedPrevBuffer.Get(), shadowCacheAtlas, SliceMaskTexture(),		// WP-R3: the mask, so the set rebinds t16 when it is first made
-		lg0, lg1, lg2, lg3
+		lg0, lg1, lg2, lg3,
+		resolvedRows, resolvedAtlas
 	};
-	for( int i = 0; i < 15; i++ )
+	for( int i = 0; i < 17; i++ )
 	{
 		if( key[i] == NULL )
 		{
 			return false;
 		}
 	}
-	if( m_Inject.bindingSet && memcmp( key, m_InjectSetKey, sizeof( key ) ) == 0 )
+	if( m_InjectSetCache[slot] && memcmp( key, m_InjectSetKey[slot], sizeof( key ) ) == 0 )
 	{
+		m_Inject.bindingSet = m_InjectSetCache[slot];
+		m_InjectGlowSet = m_InjectGlowSetCache[slot];
 		return true;
 	}
 
@@ -1253,22 +1286,24 @@ bool VolumetricFogPass::CheckInjectSet( nvrhi::ITexture* const lgTex[4] )
 		nvrhi::BindingSetItem::Texture_SRV( 26, lg1 ),
 		nvrhi::BindingSetItem::Texture_SRV( 27, lg2 ),
 		nvrhi::BindingSetItem::Texture_SRV( 28, lg3 ),
-		nvrhi::BindingSetItem::StructuredBuffer_SRV( 29, m_DummyStructBuf ),
-		nvrhi::BindingSetItem::Texture_SRV( 30, m_DummyTex3D ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 29, resolvedRows ),
+		nvrhi::BindingSetItem::Texture_SRV( 30, resolvedAtlas ),
 		nvrhi::BindingSetItem::Sampler( 2, commonRenderPasses->m_LinearClampSampler )
 	};
-	m_Inject.bindingSet = m_Device->createBindingSet( injectDesc, m_Inject.layout );
-	memcpy( m_InjectSetKey, key, sizeof( key ) );
+	m_InjectSetCache[slot] = m_Device->createBindingSet( injectDesc, m_Inject.layout );
+	m_Inject.bindingSet = m_InjectSetCache[slot];
+	memcpy( m_InjectSetKey[slot], key, sizeof( key ) );
 	// ---- TRACK M ( WP-M1b ): the span forms' sets follow the inject's ----
-	m_Layers.MakeInjectSets( injectDesc, m_Media, !m_GlowDead && m_NoGlow, nvrhi::BindingSetItem::Texture_UAV( 2, m_NoGlow ) );
+	m_Layers.MakeInjectSets( slot, injectDesc, m_Media, !m_GlowDead && m_NoGlow, nvrhi::BindingSetItem::Texture_UAV( 2, m_NoGlow ) );
 	// ---- TRACK M end ----
 	// WP-J21: the glow forms' set, the same and the never-glowing volume
-	m_InjectGlowSet = nullptr;
+	m_InjectGlowSetCache[slot] = nullptr;
 	if( !m_GlowDead && m_NoGlow )
 	{
 		injectDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 2, m_NoGlow ) );
-		m_InjectGlowSet = m_Device->createBindingSet( injectDesc, m_InjectGlowLayout );
+		m_InjectGlowSetCache[slot] = m_Device->createBindingSet( injectDesc, m_InjectGlowLayout );
 	}
+	m_InjectGlowSet = m_InjectGlowSetCache[slot];
 	return m_Inject.bindingSet != nullptr;
 }
 
@@ -1357,7 +1392,7 @@ bool VolumetricFogPass::CheckVolumes( int gridWidth, int gridHeight, int gridSli
 		m_Mark[0] = nullptr;
 		m_Mark[1] = nullptr;
 		m_MediaKernel.bindingSet = nullptr;
-		m_Inject.bindingSet = nullptr;
+		InvalidateInjectSets();
 		for( int i = 0; i < 2; i++ )
 		{
 			m_ResolveSets[i] = nullptr;
@@ -1370,7 +1405,7 @@ bool VolumetricFogPass::CheckVolumes( int gridWidth, int gridHeight, int gridSli
 		return false;
 	}
 
-	m_Inject.bindingSet = nullptr;			// it named the old injected volume
+	InvalidateInjectSets();			// it named the old injected volume
 
 	// ---- WP-J21: the fog's glow volumes and the integrate's glow sets; without them the fog gives no glow, and has its fog ----
 	m_NoGlow = nullptr;
@@ -1993,13 +2028,17 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 			constants.lgParms.Set( ( float )validAreas, r_lightScale.GetFloat() * r_forceAmbient.GetFloat(), 0.0001f, 0.0f );
 		}
 	}
-	if( !CheckInjectSet( lgTex ) )
+	const bool lfActive = ( backEnd.lightFroxelPass != NULL && backEnd.lightFroxelPass->RenderedForView( viewDef ) && backEnd.lightFroxelPass->IsActive() );
+	const int lfSlot = lfActive ? backEnd.lightFroxelPass->ActiveSlot() : 0;
+	nvrhi::IBuffer* lfRows = lfActive ? backEnd.lightFroxelPass->RowsBuffer() : NULL;
+	nvrhi::ITexture* lfAtlas = lfActive ? backEnd.lightFroxelPass->AtlasTexture() : NULL;
+	if( !CheckInjectSet( lgTex, lfRows, lfAtlas, lfSlot ) )
 	{
 		m_Layers.BillowMapRequestNotRun( "the fog's inject binding set could not be made" );
 		return;
 	}
 	const bool waveCullActive = r_volumetricFogWaveCull.GetBool() && deviceManager != NULL && deviceManager->GetComputeWaveOpsSupported();
-	constants.r3Parms.Set( sliceMaskActive ? 1.0f : 0.0f, waveCullActive ? 1.0f : 0.0f, 0.0f, 0.0f );
+	constants.r3Parms.Set( sliceMaskActive ? 1.0f : 0.0f, waveCullActive ? 1.0f : 0.0f, lfActive ? 1.0f : 0.0f, 0.0f );
 	commandList->writeBuffer( m_ConstantBuffer, &constants, sizeof( constants ) );
 
 	const int groupsX = ( fillWidth + 7 ) / 8;
@@ -2093,7 +2132,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		// ---- TRACK M ( WP-M1b ): the span forms, from the first view with placed volumes to the next camera cut ----
 		if( m_Layers.SpanForms() )
 		{
-			nvrhi::IBindingSet* spanSet = m_Layers.InjectSet( glow );
+			nvrhi::IBindingSet* spanSet = m_Layers.InjectSet( lfSlot, glow );
 			nvrhi::IComputePipeline* spanPipeline = m_Layers.InjectPipeline( clearAir, glow, waveCullActive );
 			if( spanSet != NULL && spanPipeline != NULL )
 			{

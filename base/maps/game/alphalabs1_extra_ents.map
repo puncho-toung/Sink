@@ -626,3 +626,15 @@ Version 3
 "origin" "-3072 2446 361"
 "spawnclass" "EnvironmentProbe"
 }
+// entity 87
+{
+"classname" "light"
+"name" "epd_light1"
+"mediaShadows" "1"
+}
+// entity 88
+{
+"classname" "light"
+"name" "light_5193"
+"mediaShadows" "1"
+}

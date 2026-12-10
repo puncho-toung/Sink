@@ -95,6 +95,10 @@ public:
 	bool	HasMedium( const viewDef_t* viewDef ) const;
 	bool	CanApply( const viewDef_t* viewDef ) const;
 	void	RunIdleBookkeeping( const viewDef_t* viewDef );
+	// WP-L1: read-only / mutable Track M media layers accessors and inject binding-set cache invalidation
+	const FroxelMediaLayers& GetMediaLayers() const { return m_Layers; }
+	FroxelMediaLayers& GetMediaLayers() { return m_Layers; }
+	void	InvalidateInjectSets();
 
 private:
 	struct kernel_t
@@ -114,7 +118,7 @@ private:
 	int		BuildMedia( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, int& numMovedBoxes );	// V4: the view's media list
 	void	ProbeMedia( const froxelConstants_t& constants );				// V4: the media of the probe's columns, on the CPU
 	bool	CheckVolumes( int gridWidth, int gridHeight, int gridSlices );
-	bool	CheckInjectSet( nvrhi::ITexture* const lgTex[4] );
+	bool	CheckInjectSet( nvrhi::ITexture* const lgTex[4], nvrhi::IBuffer* lfRowsBuf, nvrhi::ITexture* lfAtlasTex, int lfSlot );
 	void	BuildDepthWarp( const viewDef_t* viewDef, froxelConstants_t& constants, bool allowWarp, float farEnd, int gridSlices, bool historyValid );
 	bool	CheckSliceMask( int gridWidth, int gridHeight, bool wantMask );	// WP-R3: lazy 128-bit per-column slice occupancy mask ( froxel_slice_mask.cs.hlsl )
 	void	RebuildSliceMaskSets();				// WP-R3: rebuild resolve/integrate sets after mask allocation or release
@@ -199,6 +203,8 @@ private:
 	nvrhi::ComputePipelineHandle	m_InjectGlowWave;
 	nvrhi::ComputePipelineHandle	m_InjectGlowClearAirWave;
 	nvrhi::BindingSetHandle			m_InjectGlowSet;
+	nvrhi::BindingSetHandle			m_InjectSetCache[2];		// WP-L1: per-ping-pong-slot inject cache
+	nvrhi::BindingSetHandle			m_InjectGlowSetCache[2];	// WP-L1: per-ping-pong-slot inject glow cache
 	kernel_t						m_IntegrateGlow;
 	nvrhi::BindingSetHandle			m_IntegrateGlowSets[2];
 	bool							m_GlowDead;			// a part could not be made: the fog gives no glow under the gate
@@ -228,9 +234,9 @@ private:
 	int								m_JitterIndex;		// the fog views so far: the jitter's place in its sequence
 
 	// what the inject's set was made for besides the pass's own objects: the light lists' four tables, the three
-	// light images, the shadow atlas, the list of vanished lights ( V3 ) and the shadow cache atlas, which belong to
-	// the engine and can be made again under a living pass
-	nvrhi::IResource*				m_InjectSetKey[15];
+	// light images, the shadow atlas, the list of vanished lights ( V3 ), the shadow cache atlas, slice mask, lightGrid,
+	// and WP-L1 light-froxel rows + ping-pong atlas
+	nvrhi::IResource*				m_InjectSetKey[2][17];
 
 	// the apply: one triangle over the view, blended into the view's colour target
 	nvrhi::ShaderHandle				m_ApplyVS;

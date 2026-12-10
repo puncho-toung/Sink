@@ -123,6 +123,7 @@ public:
 	float		fogEmission;	// spawnarg "fog_emission", the glow, 0 to 8, 1 by default
 	float		fogEdge;		// spawnarg "fog_edge", soft sides in units, 0 = hard
 	int			volumetricMode;	// spawnarg "volumetric": 0 = automatic, 1 = always, 2 = never
+	bool		mediaShadows;	// WP-L1: spawnarg "mediaShadows", 0 by default: 1 = cast volumetric media shadows onto surfaces and fog
 	bool		emitGlow;		// WP-J21: spawnarg "emit_glow", 1 by default: 0 = the light's fog and its visual model give no bloom glow ( the Bloom tab, every light )
 	LightBloom	bloom;			// WP-J27: the bloom_* keys ( the Bloom tab, every light )
 	// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness ----

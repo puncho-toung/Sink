@@ -419,3 +419,15 @@ Version 3
 "origin" "-756 -3396 606"
 "spawnclass" "EnvironmentProbe"
 }
+// entity 59
+{
+"classname" "light"
+"name" "pi_hazlight_proj1"
+"mediaShadows" "1"
+}
+// entity 60
+{
+"classname" "light"
+"name" "light_5080"
+"mediaShadows" "1"
+}

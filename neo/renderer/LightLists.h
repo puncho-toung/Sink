@@ -60,7 +60,7 @@ enum
 	RLF_FOG_CASTERMOVED		= BIT( 13 ),	// V3: an entity among the light's casters changed this frame: the froxel fog's history is clipped where it shadows ( the fog's caster boxes )
 	// bit 14 is WP-J11's, bits 15 to 25 WP-J16's
 	RLF_FOG_NOGLOW			= BIT( 26 ),	// WP-J21: the light's spawnarg "emit_glow" 0 ( renderLight_t::noGlow ): its fog gives the bloom no glow
-	// bit 27 is L1's RLF_LIGHTFROXEL
+	RLF_LIGHTFROXEL			= BIT( 27 ),	// WP-L1: light has a LightFroxelPass media transmittance volume ( ids.w = row + 1 on non-fog lights )
 	RLF_SHADOW_BODY			= BIT( 28 )		// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
 };
 
@@ -219,7 +219,8 @@ enum
 	LLF_EMITTER				= BIT( 1 ),	// RLF_EMITTER //puncho - reconcile: emitter in place of the math light
 	LLF_PROJECTED			= BIT( 2 ),	// spot / projected default texture
 	LLF_POINT				= BIT( 3 ),	// RLF_POINT
-	LLF_ALL					= 0xF
+	LLF_LIGHTFROXEL			= BIT( 5 ),	// WP-L1: at least one listed record casts volumetric media shadows
+	LLF_ALL					= 0x3F
 };
 
 // a frame's knobs, read from the cvars ONCE by the glue; jobs read this, never a cvar

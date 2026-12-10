@@ -90,6 +90,7 @@ struct renderParmSet11_t
 	float4 rpShading;			// x = diffuse model (0..4), y = model value, z = switch bits (1 S2, 2 S3, 4 A2, 8 T1), w = bump contrast scale
 	float4 rpShadingTune;		// x = horizon bend strength, y = horizon bend offset, z = S4 metal ramp half-width, w = T1's filter variance ( 0.159 x r_specularAAStrength; S2's steepness is MS_FACING_STEEPNESS )
 	// ---- END MS ----
+	float4 rpLightFroxelParms;	// WP-L1: x = 1-based light froxel row (0 = none), yzw = 0
 };
 
 #if USE_PUSH_CONSTANTS

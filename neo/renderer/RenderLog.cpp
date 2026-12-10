@@ -86,7 +86,10 @@ const char* renderLogMainBlockLabels[] =
 	ASSERT_ENUM_STRING( MRB_SSR_TRACE,						37 ),
 	ASSERT_ENUM_STRING( MRB_SSR_RESOLVE,					38 ),
 	// ---- TRACK K end ----
-	ASSERT_ENUM_STRING( MRB_TOTAL,							39 )
+	// ---- TRACK L ( WP-L1 ) ----
+	ASSERT_ENUM_STRING( MRB_LIGHT_FROXELS,					39 ),
+	// ---- TRACK L end ----
+	ASSERT_ENUM_STRING( MRB_TOTAL,							40 )
 };
 
 // ---- X0: frame-level main blocks (renderer upgrade seams) ----
@@ -493,6 +496,11 @@ void idRenderLog::FetchGPUTimers( backEndCounters_t& pc )
 					pc.gpuSsrResolveMicroSec = time;
 					break;
 				// ---- TRACK K end ----
+				// ---- TRACK L ( WP-L1 ) ----
+				case MRB_LIGHT_FROXELS:
+					pc.gpuLightFroxelsMicroSec = time;
+					break;
+				// ---- TRACK L end ----
 
 				default:
 					break;

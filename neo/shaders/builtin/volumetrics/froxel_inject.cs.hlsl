@@ -321,6 +321,7 @@ float FroxelMediaSelfShadow( float3 p, float3 lightPos, uint3 froxelId, bool fir
 // ---- TRACK M end ----
 // *INDENT-ON*
 
+#include "lightfroxel.inc.hlsl"
 #include "builtin/volumetrics/froxel_lights.inc.hlsl"
 
 // The ambient light that the air scatters toward the camera along a ray of direction d ( from the camera to the
@@ -617,7 +618,7 @@ void FroxelApplyInjectRecord(
 		const float3 lightBefore = light;
 		const float3 changeBefore = change;
 		FroxelAddRecord( r, s, light, change, clip );
-		if( ( any( light != lightBefore ) || any( change != changeBefore ) ) && ( t_LightRecords[ r ].flags & ( RLF_AMBIENT | RLF_PARALLEL | RLF_SUN ) ) == 0 )
+		if( ( any( light != lightBefore ) || any( change != changeBefore ) ) && ( t_LightRecords[ r ].flags & ( RLF_AMBIENT | RLF_PARALLEL | RLF_SUN | RLF_LIGHTFROXEL ) ) == 0 )
 		{
 			const float T = FroxelMediaSelfShadow( shadowStart, t_LightRecords[ r ].originInvRadiusSq.xyz, froxelId, firstPass );
 			if( T < 1.0 )
