@@ -626,6 +626,7 @@ struct viewEntity_t
 	// serial portal walk, one more cache line of every definition there): the back end must not read entityDef, which a game
 	// tic may free while this frame waits for the back end. In the padding after the bools
 	byte					xrayIndex;
+	bool					isBeamOrMd3;			// WP-E1 (Wave 2C): legacy beam/MD3 entities reuse parms 8..11; ignore parm10 bake boost
 	float					modelDepthHack;
 
 	// two frames ( viewDef_t::renderOrigin ): the backend reads only the relative one
@@ -1479,6 +1480,10 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG,
 	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG,
 	// ---- TRACK L end ----
+	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants ( t1 specular mask ) ----
+	BINDING_LAYOUT_TEXTURE_EMISSIVE,
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG,
+	// ---- END WP-E1 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -2001,6 +2006,10 @@ extern idCVar r_staticModelBlocks;
 extern idCVar r_sortModelSurfaces;
 extern idCVar r_shadowModelLodBias;
 // ---- END WP-G2 ----
+// ---- WP-E1 ( Wave 2C ) ----
+extern idCVar r_emissiveScale;
+extern idCVar r_bakeEmissiveScale;
+// ---- END WP-E1 ----
 // ---- MS ( S1 ) ----
 extern idCVar r_diffuseModel;
 extern idCVar r_diffuseOrenNayarScale;
@@ -2250,7 +2259,7 @@ ID_INLINE bool R_MaterialHasSoftStage( const idMaterial* shader )
 	{
 		const shaderStage_t* s = shader->GetStage( i );
 		if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
-			&& s->texture.texgen == TG_EXPLICIT && R_SoftParticleBlendRule( s->drawStateBits ) >= 0 )
+			&& s->texture.texgen == TG_EXPLICIT && !s->isEmissive && R_SoftParticleBlendRule( s->drawStateBits ) >= 0 )
 		{
 			return true;
 		}
@@ -2277,7 +2286,7 @@ ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
 		const shaderStage_t* s = shader->GetStage( i );
 		if( s->lighting != SL_AMBIENT || s->newStage != NULL || s->texture.cinematic != NULL
 			|| s->texture.texgen != TG_EXPLICIT || s->stencilStage != NULL || s->glowMark != GLOW_MARK_NONE
-			|| R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
+			|| s->isEmissive || R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
 		{
 			return false;
 		}
@@ -2716,7 +2725,20 @@ bool R_IssueEntityDefCallback( idRenderEntityLocal* def );
 idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def );
 void R_ClearEntityDefDynamicModel( idRenderEntityLocal* def );
 
-void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, const renderEntity_t* renderEntity );
+// ---- WP-E3 ( Wave 2C ): per-panel emissive dials bound to world surfaces from .bproc / .map ----
+struct emissivePanel_t
+{
+	idStr						name;
+	unsigned int				geometryCRC;
+	idVec3						color;
+	float						scale;
+	float						bake;
+	bool						matched;
+	idList<idVec2i, TAG_RENDER>	surfaces;		// ( areaNum, surfaceNum ) on world area models
+};
+// ---- END WP-E3 ----
+
+void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, const renderEntity_t* renderEntity, const emissivePanel_t* emissivePanel = NULL );
 void R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, const idMaterial* shader, nvrhi::ICommandList* commandList = nullptr );
 void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef );
 

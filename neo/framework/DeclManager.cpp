@@ -3514,6 +3514,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 	solidClassNames.AddUnique( "func_static" ); // misc_model
 	solidClassNames.AddUnique( "func_group" );
+	solidClassNames.AddUnique( "func_emissive" );
 	solidClassNames.AddUnique( "func_riser" );
 
 	//puncho - P2.4b review: procedural node maps need the brush form (MapGraphCheck K3), which a point class

@@ -75,6 +75,7 @@ typedef struct mapTri_s
 
 	const idMaterial* 	material;
 	void* 				mergeGroup;		// we want to avoid merging triangles
+	int					emissivePanel;		// 1-based index into dmapGlobals.emissivePanels (0 = not a panel surface); memset keeps it 0
 
 	// RB begin
 	int					polygonId;		// n-gon number from original face used for area portal construction
@@ -137,6 +138,7 @@ typedef struct side_s
 	idVec2i				texSize;
 	bool				texValve220;	// RB
 	bool				hasSourcePts;	//puncho - Phase 2C P2 (S5b): a Valve 220 side whose map points sourceSide names (in the padding after texValve220)
+	uint16				emissivePanel;	// 1-based index into dmapGlobals.emissivePanels (0 = not a panel surface); fills the 2-byte tail pad, so side_t does not grow
 
 	idWinding* 			winding;		// only clipped to the other sides of the brush
 	idWinding* 			visibleHull;	// also clipped to the solid parts of the world
@@ -244,6 +246,7 @@ typedef struct optimizeGroup_s
 	void* 				mergeGroup;		// if this differs (guiSurfs, mirrors, etc), the
 	// groups will not be combined into model surfaces
 	// after optimization
+	int					emissivePanel;	// 1-based index into dmapGlobals.emissivePanels (0 = not a panel surface); memset keeps it 0
 	textureVectors_t	texVec;
 	//puncho start - camera-relative dmap st
 	idVec2				stBase;			// the mapTri_t::stBase of every triangle in the group
@@ -279,6 +282,16 @@ typedef enum
 	SO_CLIP_SILS,		// 4
 	SO_SIL_OPTIMIZE		// 5
 } shadowOptLevel_t;
+
+// one func_emissive panel: its primitives were folded into worldspawn, and its dials are read
+// from the .map at load. geometryCRC is the panel entity's CRC taken before the fold, so the
+// game can match a panel's dials to the surfaces dmap recorded under it in the .proc table.
+typedef struct
+{
+	idStr			name;
+	uint32			geometryCRC;
+	idList<idVec2i>	surfaces;		// ( areaNum, surfaceNum ) on worldspawn
+} dmapEmissivePanel_t;
 
 typedef struct
 {
@@ -319,6 +332,8 @@ typedef struct
 	int		chunkGrid;			// -chunkGrid: the world's lit surfaces are cut on this grid ( dress_chunk.cpp ), 0 = not cut, -1 = not given ( the worldspawn key chunkGrid decides )
 
 	int		totalInlinedModels;
+
+	idList<dmapEmissivePanel_t>	emissivePanels;	// func_emissive panels folded into worldspawn; filled in LoadDMapFile before the dress passes
 } dmapGlobals_t;
 
 extern dmapGlobals_t dmapGlobals;

@@ -250,6 +250,7 @@ struct bakeStage_t
 // part F: a sky stage ( TG_SKYBOX_CUBE, TG_WOBBLESKY_CUBE ): image.x its cube slot ( t_SkyCube0..3 ), image.z its sampler
 // ( 0 the materials' anisotropic one, 2 linear clamp: the cube's own filter; a cube ignores the address mode )
 #define RB_STAGE_CUBE					( 1u << 12 )
+#define RB_STAGE_EMISSIVE				( 1u << 13 )	// WP-E4 ( Wave 2C ): emissive linear scale + specular mask in S.cube
 
 // the blend factors ( RenderWorld_lightgrid_rays.cpp R_RayBakeBlendCode )
 #define RB_BLEND_ZERO					0
@@ -458,8 +459,37 @@ bool RB_AlphaPasses( uint alphaIndex, uint tri, float2 bary, float footprint )
 float4 RB_StageColor( bakeStage_t S, float2 st, float2 stDx, float2 stDy, float lod, float4 vcol )
 {
 	const float2 uv = RB_StageUV( st, S.s, S.t );
-	const float4 tex = RB_StageSample( S.image.x, S.image.z, uv, lod, float2( dot( S.s.xy, stDx ), dot( S.t.xy, stDx ) ), float2( dot( S.s.xy, stDy ), dot( S.t.xy, stDy ) ) );
-	return sRGBAToLinearRGBA( tex * ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
+	const float2 duvdx = float2( dot( S.s.xy, stDx ), dot( S.t.xy, stDx ) );
+	const float2 duvdy = float2( dot( S.s.xy, stDy ), dot( S.t.xy, stDy ) );
+	const float4 tex = RB_StageSample( S.image.x, S.image.z, uv, lod, duvdx, duvdy );
+	float4 c = sRGBAToLinearRGBA( tex * ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
+	if( ( S.image.y & RB_STAGE_EMISSIVE ) != 0u )
+	{
+		float mask = 1.0;
+		const float maskStrength = S.cube.y;
+		const uint meta = asuint( S.cube.w );
+		const uint maskMode = meta & 0xFu;
+		if( maskStrength > 0.0 && maskMode != 0u )
+		{
+			const uint specImg = asuint( S.cube.z );
+			const uint specSampler = meta >> 4;
+			const float3 specSample = RB_StageSample( specImg, specSampler, uv, lod, duvdx, duvdy ).rgb;
+			if( maskMode == 1u )
+			{
+				mask = 1.0 - specSample.r;
+			}
+			else if( maskMode == 2u )
+			{
+				mask = specSample.r;
+			}
+			else
+			{
+				mask = dot( specSample, float3( 0.2126, 0.7152, 0.0722 ) );
+			}
+		}
+		c.rgb *= S.cube.x * lerp( 1.0, mask, maskStrength );
+	}
+	return c;
 }
 
 // part F: a sky stage's colour as skybox.ps / wobblesky.ps form it: the cube along the texcoord, to linear ( clamped, the

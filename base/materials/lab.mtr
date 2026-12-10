@@ -126,6 +126,8 @@ textures/lab/labwall1a
 
 textures/lab/labwall1b
 {
+	emissive		2
+	emissiveMask none
 	qer_editorimage 	textures/lab/labwall1b.tga
 	bumpmap 		models/seneca/labtex/labwall1b_local.tga
 	diffusemap		models/seneca/labtex/labwall1b_d.tga
@@ -168,6 +170,8 @@ textures/lab/labwall1c4
 
 textures/lab/labwall1d
 {
+	emissive		2
+	emissiveMask none
 	qer_editorimage 	textures/lab/labwall1d.tga
 	bumpmap 		models/seneca/labtex/labwall1d_local.tga
 	diffusemap		models/seneca/labtex/labwall1d_d.tga
@@ -180,6 +184,8 @@ textures/lab/labwall1d
 
 textures/lab/labwall1e
 {
+	emissive		2
+	emissiveMask none
 	qer_editorimage 	textures/lab/labwall1e.tga
 	bumpmap 		models/seneca/labtex/labwall1e_local.tga
 	diffusemap		models/seneca/labtex/labwall1e_d.tga
@@ -198,6 +204,8 @@ textures/lab/labwall1f
 
 textures/lab/labwall1flit
 {
+	emissive		2
+	emissiveMask none
 	qer_editorimage 	textures/lab/labwall1flit.tga
 	bumpmap 		models/seneca/labtex/labwall1f_local.tga
 	diffusemap		models/seneca/labtex/labwall1f_d.tga
@@ -217,6 +225,8 @@ textures/lab/labwall1f2
 
 textures/lab/labwall1f2lit
 {
+	emissive		2
+	emissiveMask none
 	qer_editorimage 	textures/lab/labwall1f2lit.tga
 	bumpmap 		models/seneca/labtex/labwall1f_local.tga
 	diffusemap		models/seneca/labtex/labwall1f2_d.tga
@@ -291,6 +301,8 @@ textures/lab/newlabtex1
 
 textures/lab/newlabtex1a
 {
+	emissive		2
+	emissiveMask none
 	qer_editorimage 	textures/lab/newlabtex1a.tga
 	bumpmap 		models/seneca/labtex/newlabtex1_local.tga
 	diffusemap		models/seneca/labtex/newlabtex1a_d.tga
@@ -310,6 +322,8 @@ textures/lab/newlabtex1b
 
 textures/lab/newlabtex2
 {
+	emissive		2
+	emissiveMask none
 	qer_editorimage 	textures/lab/newlabtex2.tga
 	bumpmap 		models/seneca/labtex/newlabtex2_local.tga
 	diffusemap		models/seneca/labtex/newlabtex2_d.tga
@@ -453,6 +467,8 @@ textures/lab/whitediv_d
 
 textures/lab/whiteroof_d
 {	
+	emissive		2
+	emissiveMask none
 	qer_editorimage 	textures/lab/whiteroof_d.tga
 	bumpmap 		heightmap ( textures/lab/whiteroof_bmp.tga, 25)
 	diffusemap	 	textures/lab/whiteroof_d.tga

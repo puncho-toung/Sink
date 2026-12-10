@@ -471,6 +471,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_SOFT].pcEnabled = false;
 		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_SOFT_FOG].pcEnabled = false;
 		// ---- END TRACK T ----
+		// ---- WP-E1 ( Wave 2C ) ----
+		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE].pcEnabled = false;
+		layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG].pcEnabled = false;
+		// ---- END WP-E1 ----
 	}
 
 	// X0 ( C4, D51 ): the forward shaders are compiled without a USE_PUSH_CONSTANTS axis, so their layouts
@@ -548,6 +552,17 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	// ---- TRACK T ( WP-T1 ) ----
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SOFT] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SOFT, false ), defaultLayout, samplerOneBindingLayout, softParticleLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SOFT_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SOFT_FOG, false ), defaultLayout, samplerOneBindingLayout, froxelFogLayout, softParticleLayout };
+	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants ( t0 base colour, t1 specular mask ) ----
+	{
+		auto emissiveMaterialLayoutDesc = nvrhi::BindingLayoutDesc()
+										  .setVisibility( nvrhi::ShaderType::Pixel )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) );
+		auto emissiveMaterialLayout = device->createBindingLayout( emissiveMaterialLayoutDesc );
+		bindingLayouts[BINDING_LAYOUT_TEXTURE_EMISSIVE] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_EMISSIVE, false ), emissiveMaterialLayout, samplerOneBindingLayout };
+		bindingLayouts[BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG, false ), emissiveMaterialLayout, samplerOneBindingLayout, froxelFogLayout };
+	}
+	// ---- END WP-E1 ----
 	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( ssr_gbuffer ): set 1 the material's normal and specular; set 2
 	// the normal image's own sampler ( the plain G-buffer's ) and the forward's material sampler. Its census rows: set 1 adds
 	// the base colour, set 3 the BRDF table, its sampler and the counters ( Neon's design read, C: no UAV in a plain draw ) ----
@@ -1605,6 +1620,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		// ---- TRACK L end ----
 		{ BUILTIN_DEPTH_ONLY, "builtin/depth", "", { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_CONSTANT_BUFFER_ONLY ) } }, false, SHADER_STAGE_VERTEX, LAYOUT_DRAW_VERT, BINDING_LAYOUT_CONSTANT_BUFFER_ONLY },
 		{ BUILTIN_DEPTH_ONLY_SKINNED, "builtin/depth", "_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED ) } }, true, SHADER_STAGE_VERTEX, LAYOUT_DRAW_VERT, BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED },
+		// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants & glow twins ----
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE, "builtin/texture_color", "_emissive", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE ) }, { "USE_EMISSIVE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG, "builtin/texture_color", "_emissive_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_EMISSIVE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW, "builtin/texture_color", "_emissive_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE ) }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW, "builtin/texture_color", "_emissive_fog_glow", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_EMISSIVE", "1" }, { "USE_GLOW", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG },
+		// ---- END WP-E1 ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -1965,22 +1986,31 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 	if( stage == SHADER_STAGE_VERTEX )
 	{
 		bool droppedShadingExt = false;
+		bool droppedEmissive = false;
 		for( int i = 0; i < macros.Num(); i++ )
 		{
 			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 )
 			{
 				droppedShadingExt = true;
 			}
+			else if( macros[i].name.Cmp( "USE_EMISSIVE" ) == 0 )
+			{
+				droppedEmissive = true;
+			}
 			else
 			{
 				filteredMacros.Append( macros[i] );
 			}
 		}
-		if( droppedShadingExt )
+		if( droppedShadingExt || droppedEmissive )
 		{
 			effectiveMacros = &filteredMacros;
+			if( droppedEmissive )
+			{
+				effectiveSuffix.Replace( "_emissive", "" );
+			}
 			// "_ext", "_def", and WP-L1 "_xlf": all share the base row's vertex shader
-			if( effectiveSuffix.Length() >= 4 && ( idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 4, "_ext" ) == 0 ||
+			if( droppedShadingExt && effectiveSuffix.Length() >= 4 && ( idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 4, "_ext" ) == 0 ||
 												   idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 4, "_def" ) == 0 ||
 												   idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 4, "_xlf" ) == 0 ) )
 			{

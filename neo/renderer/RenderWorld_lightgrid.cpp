@@ -2193,6 +2193,14 @@ idStr R_BakeMoment( const renderView_t& view )
 	{
 		CRC32_UpdateChecksum( worldCrc, &world->doublePortals[i].blockingBits, sizeof( int ) );
 	}
+	for( int i = 0; world != NULL && i < world->emissivePanels.Num(); i++ )
+	{
+		const emissivePanel_t& ep = world->emissivePanels[i];
+		CRC32_UpdateChecksum( worldCrc, &ep.geometryCRC, sizeof( ep.geometryCRC ) );
+		R_BakeMomentFloats( worldCrc, ep.color.ToFloatPtr(), 3 );
+		const float epDials[2] = { ep.scale, ep.bake };
+		R_BakeMomentFloats( worldCrc, epDials, 2 );
+	}
 	for( int i = 0; world != NULL && i < world->lightDefs.Num(); i++ )
 	{
 		const idRenderLightLocal* ldef = world->lightDefs[i];

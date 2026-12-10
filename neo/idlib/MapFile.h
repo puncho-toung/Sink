@@ -537,7 +537,9 @@ public:
 		primitives.Append( p );
 	}
 	unsigned int			GetGeometryCRC() const;
+	unsigned int			GetEmissivePanelCRC() const;
 	void					RemovePrimitiveData();
+	void					MovePrimitivesTo( idMapEntity* dest );
 
 protected:
 	void					CalculateBrushOrigin();

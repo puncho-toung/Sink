@@ -361,6 +361,10 @@ idCVar r_staticModelBlocks( "r_staticModelBlocks", "0", CVAR_RENDERER | CVAR_BOO
 idCVar r_sortModelSurfaces( "r_sortModelSurfaces", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-G2: sort opaque surfaces of a static prop model together at the entity's depth so block chunks stay contiguous" );
 idCVar r_shadowModelLodBias( "r_shadowModelLodBias", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-G2: LOD level bias for shadow casting on non-bake views when model has coarser LOD siblings", 0, 3 );
 // ---- END WP-G2 ----
+// ---- WP-E1 ( Wave 2C ) ----
+idCVar r_emissiveScale( "r_emissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: global multiplier for baked emissive surfaces (0 disables emissive scaling)", 0.0f, 100.0f );
+idCVar r_bakeEmissiveScale( "r_bakeEmissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: extra multiplier for baked emissive surfaces during light-grid and envprobe bakes", 0.0f, 100.0f );
+// ---- END WP-E1 ----
 // ---- MS ( S1 ) ----
 idCVar r_diffuseModel( "r_diffuseModel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "direct diffuse BRDF: 0 = Lambert, 1 = Oren-Nayar, 2 = Minnaert, 3 = Chan, 4 = Burley", 0, 4 );
 idCVar r_diffuseOrenNayarScale( "r_diffuseOrenNayarScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Oren-Nayar roughness scale ( 0 = Lambert, 1 = standard, up to 2 )", 0.0f, 2.0f );
@@ -3032,6 +3036,7 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "listRenderEntityDefs", R_ListRenderEntityDefs_f, CMD_FL_RENDERER, "lists the entity defs" );
 	cmdSystem->AddCommand( "listRenderDefCounts", R_ListRenderDefCounts_f, CMD_FL_RENDERER, "prints how many entity, light and probe defs are alive, the lists' lengths and their caps" );
 	cmdSystem->AddCommand( "listRenderLightDefs", R_ListRenderLightDefs_f, CMD_FL_RENDERER, "lists the light defs" );
+	cmdSystem->AddCommand( "listEmissivePanels", R_ListEmissivePanels_f, CMD_FL_RENDERER, "lists the world's baked emissive panels, their dials and surfaces" );
 	cmdSystem->AddCommand( "listModes", R_ListModes_f, CMD_FL_RENDERER, "lists all video modes" );
 	cmdSystem->AddCommand( "reloadSurface", R_ReloadSurface_f, CMD_FL_RENDERER, "reloads the decl and images for selected surface" );
 	R_LightListInitCommands();		// F1: the light lists' commands

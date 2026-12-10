@@ -87,6 +87,8 @@ const int SHADERPARM_TIMEOFFSET		= 4;
 const int SHADERPARM_DIVERSITY		= 5;	// random between 0.0 and 1.0 for some effects (muzzle flashes, etc)
 const int SHADERPARM_MODE			= 7;	// for selecting which shader passes to enable
 const int SHADERPARM_TIME_OF_DEATH	= 7;	// for the monster skin-burn-away effect enable and time offset
+const int SHADERPARM_EMISSIVE_SCALE	= 6;	// WP-E1 (Wave 2C): additive offset from 1 ( 0 = material default scale )
+const int SHADERPARM_EMISSIVE_BAKE	= 10;	// WP-E1 (Wave 2C): additive offset from 1 for bake-only boost ( 0 = none )
 
 // model parms
 const int SHADERPARM_MD3_FRAME		= 8;
@@ -692,6 +694,15 @@ public:
 
 	// Text drawing for debug visualization.
 	virtual void			DrawText( const char* text, const idVec3& origin, float scale, const idVec4& color, const idMat3& viewAxis, const int align = 1, const int lifetime = 0, bool depthTest = false ) = 0;
+
+	// ---- WP-E2 / WP-E3 ( Wave 2C ): func_emissive panel dials ( loaded from .map via game ) ----
+	virtual void			ResetEmissivePanelDials() = 0;
+	virtual void			SetEmissivePanelDials( const char* name, unsigned int geometryCRC, const idVec3& color, float scale, float bake ) = 0;
+	virtual void			FinishEmissivePanelDials() = 0;
+	virtual int				AreaNumForWorldModel( const idRenderModel* worldModel ) const { return -1; }
+	virtual bool			HasEmissivePanels() const { return false; }
+	virtual const struct emissivePanel_t* FindEmissivePanelForAreaSurface( int areaNum, int surfaceNum ) const { return NULL; }
+	// ---- END WP-E2 / WP-E3 ----
 };
 
 #endif /* !__RENDERWORLD_H__ */

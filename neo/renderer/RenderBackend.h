@@ -711,7 +711,7 @@ private:
 
 	nvrhi::BufferHandle				softParticleParms;
 	bool							softParticleDepthValid;
-	bool							softParticleStageParmsSet;	// a stage set rpAlphaTest's soft lanes this DrawShaderPasses; reset before it returns
+	bool							alphaTestExtParmsDirty;		// Track T + WP-E1: a stage set rpAlphaTest's .yzw lanes this DrawShaderPasses; reset per stage and at exit
 	void							WriteSoftParticleViewParms();
 	void							SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode );
 	bool							ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const;

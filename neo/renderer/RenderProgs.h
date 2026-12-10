@@ -310,9 +310,9 @@ const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet3LayoutTypes = { BINDI
 // SRS - Try to limit rpNominalSets to 15 idVec4 entries (15*16 = 240 bytes) to fit within D3D12 root constant limit, otherwise 16 entries is the max for non-Apple Vulkan
 const idList<renderParm_t, TAG_RENDER> rpNominalSet4 = { RENDERPARM_LOCALVIEWORIGIN, RENDERPARM_VERTEXCOLOR_MODULATE, RENDERPARM_VERTEXCOLOR_ADD, RENDERPARM_COLOR, RENDERPARM_MVPMATRIX_X, RENDERPARM_MVPMATRIX_Y, RENDERPARM_MVPMATRIX_Z, RENDERPARM_MVPMATRIX_W, RENDERPARM_PROJMATRIX_W, RENDERPARM_TEXTUREMATRIX_S, RENDERPARM_TEXTUREMATRIX_T, RENDERPARM_TEXGEN_0_S, RENDERPARM_TEXGEN_0_T, RENDERPARM_TEXGEN_0_ENABLED, RENDERPARM_ALPHA_TEST, RENDERPARM_PSX_DISTORTIONS };
 
-// ---- TRACK T ( WP-T1 ) ----
-const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet4LayoutTypes = { BINDING_LAYOUT_TEXTURE, BINDING_LAYOUT_TEXTURE_SKINNED, BINDING_LAYOUT_TEXTURE_FOG, BINDING_LAYOUT_TEXTURE_SKINNED_FOG, BINDING_LAYOUT_TEXTURE_SOFT, BINDING_LAYOUT_TEXTURE_SOFT_FOG };
-// ---- END TRACK T ----
+// ---- TRACK T ( WP-T1 ) & WP-E1 ( Wave 2C ) ----
+const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet4LayoutTypes = { BINDING_LAYOUT_TEXTURE, BINDING_LAYOUT_TEXTURE_SKINNED, BINDING_LAYOUT_TEXTURE_FOG, BINDING_LAYOUT_TEXTURE_SKINNED_FOG, BINDING_LAYOUT_TEXTURE_SOFT, BINDING_LAYOUT_TEXTURE_SOFT_FOG, BINDING_LAYOUT_TEXTURE_EMISSIVE, BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG };
+// ---- END TRACK T & WP-E1 ----
 
 // SRS - Try to limit rpNominalSets to 15 idVec4 entries (15*16 = 240 bytes) to fit within D3D12 root constant limit, otherwise 16 entries is the max for non-Apple Vulkan
 const idList<renderParm_t, TAG_RENDER> rpNominalSet5 = { RENDERPARM_LOCALVIEWORIGIN, RENDERPARM_VERTEXCOLOR_MODULATE, RENDERPARM_VERTEXCOLOR_ADD, RENDERPARM_COLOR, RENDERPARM_MVPMATRIX_X, RENDERPARM_MVPMATRIX_Y, RENDERPARM_MVPMATRIX_Z, RENDERPARM_MVPMATRIX_W, RENDERPARM_MODELMATRIX_X, RENDERPARM_MODELMATRIX_Y, RENDERPARM_MODELMATRIX_Z, RENDERPARM_PROJMATRIX_W, RENDERPARM_WOBBLESKY_X, RENDERPARM_WOBBLESKY_Y, RENDERPARM_WOBBLESKY_Z, RENDERPARM_PSX_DISTORTIONS };
@@ -924,6 +924,12 @@ enum
 	// ---- TRACK L end ----
 	BUILTIN_DEPTH_ONLY,
 	BUILTIN_DEPTH_ONLY_SKINNED,
+	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants & glow twins ----
+	BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE,
+	BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG,
+	BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW,
+	BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW,
+	// ---- END WP-E1 ----
 	MAX_BUILTINS
 };
 
@@ -1555,6 +1561,17 @@ public:
 		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG );
 	}
 	// ---- END TRACK T ----
+	// ---- WP-E1 ( Wave 2C ) ----
+	void	BindShader_TextureVertexColorEmissive()
+	{
+		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE );
+	}
+
+	void	BindShader_TextureVertexColorEmissiveFog()
+	{
+		BindShader_Builtin( BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG );
+	}
+	// ---- END WP-E1 ----
 
 	// V5b: the fog twin of a builtin, -1 where it has none. A builtin's program index is its enum value ( the builtins[]
 	// rows keep the enum's order ), so the program bound now is currentIndex
@@ -1646,6 +1663,11 @@ public:
 			case BINDING_LAYOUT_TEXTURE_SOFT_FOG:
 				return BINDING_LAYOUT_TEXTURE;
 			// ---- END TRACK T ----
+			// ---- WP-E1 ( Wave 2C ) ----
+			case BINDING_LAYOUT_TEXTURE_EMISSIVE:
+			case BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG:
+				return BINDING_LAYOUT_TEXTURE;
+			// ---- END WP-E1 ----
 			case BINDING_LAYOUT_TEXTURE_SKINNED_FOG:
 				return BINDING_LAYOUT_TEXTURE_SKINNED;
 			case BINDING_LAYOUT_TEXGEN_FOG:
@@ -1719,6 +1741,12 @@ public:
 			case BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG:
 				return BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG_GLOW;
 			// ---- END TRACK T ----
+			// ---- WP-E1 ( Wave 2C ) ----
+			case BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW;
+			case BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG:
+				return BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW;
+			// ---- END WP-E1 ----
 			default:
 				return -1;
 		}
@@ -1739,10 +1767,11 @@ public:
 	// a program that writes the glow mask as its second output ( PipelineCache: the second target takes its blend )
 	static bool	IsGlowProgram( int program )
 	{
-		// ---- TRACK T ( WP-T1 ) ----
+		// ---- TRACK T ( WP-T1 ) & WP-E1 ( Wave 2C ) ----
 		return ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_GLOW && program <= BUILTIN_BINK_GLOW )
-			   || ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_GLOW && program <= BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG_GLOW );
-		// ---- END TRACK T ----
+			   || ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_GLOW && program <= BUILTIN_TEXTURE_VERTEXCOLOR_SOFT_FOG_GLOW )
+			   || ( program >= BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_GLOW && program <= BUILTIN_TEXTURE_VERTEXCOLOR_EMISSIVE_FOG_GLOW );
+		// ---- END TRACK T & WP-E1 ----
 	}
 	// ---- END WP-J21 ----
 

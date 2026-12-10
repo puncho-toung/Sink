@@ -292,7 +292,21 @@ typedef struct
 	byte				glowKey;			// the stage's own word: GLOW_KEY_NONE, GLOW_KEY_GLOW ( "glow" ) or GLOW_KEY_NOGLOW ( "noGlow" )
 	byte				glowMark;			// set at the end of the parse: GLOW_MARK_NONE, or why the stage passes the gate ( glowMark_t )
 	// ---- END WP-J21 ----
+	// ---- WP-E1 ( Wave 2C ): baked emissive stage flag ( sits in bool/byte tail padding, 0 B growth ) ----
+	byte				isEmissive;			// non-zero on additive ambient stages of materials with `emissive`
+	// ---- END WP-E1 ----
 } shaderStage_t;
+
+// ---- WP-E1 ( Wave 2C ): emissive mask sampling modes ( texture_color.ps.hlsl & raybake.inc.hlsl ) ----
+enum emissiveMaskMode_t : byte
+{
+	EMISSIVE_MASK_NONE	= 0,
+	EMISSIVE_MASK_GLOSS	= 1,
+	EMISSIVE_MASK_ROUGH	= 2,
+	EMISSIVE_MASK_SPEC	= 3,
+	EMISSIVE_MASK_AUTO	= 255
+};
+// ---- END WP-E1 ----
 
 // ---- WP-J21: the bloom's gate ( the owner, 2026-11-27: "lock bloom behind a material key/emissive materials and fog so it
 // doesn't automatically make the game glowing and blurry" ). A stage whose mark is not GLOW_MARK_NONE writes the glow mask in
@@ -748,6 +762,38 @@ public:
 	{
 		return ( surfaceFlags & SURF_SHADOW_PROXY ) != 0;
 	}
+
+	// ---- WP-E1 ( Wave 2C ): baked emissive surfaces ----
+	bool				IsEmissive() const
+	{
+		return emissiveBaseReg >= 0;
+	}
+	int					GetEmissiveBaseReg() const
+	{
+		return emissiveBaseReg;
+	}
+	int					GetEmissiveScaleReg() const
+	{
+		return emissiveScaleReg;
+	}
+	int					GetEmissiveBakeReg() const
+	{
+		return emissiveBakeReg;
+	}
+	byte				GetEmissiveMaskMode() const
+	{
+		return emissiveMaskMode;
+	}
+	float				GetEmissiveMaskStrength() const
+	{
+		return emissiveMaskStrength;
+	}
+	idImage*			GetEmissiveSpecImage() const
+	{
+		return emissiveSpecImage;
+	}
+	int					ResolveEmissiveMask( idImage** outImage, float& outStrength ) const;
+	// ---- END WP-E1 ----
 
 	//------------------------------------------------------------------
 	// light shader specific functions, only called for light entities
@@ -1246,6 +1292,14 @@ private:
 	float				retroFalloff;			// 0 .. 1: how far the grazing Fresnel fade of the retro lobe reaches
 	float				retroDispersion;		// 0 .. 1: the per-channel widening of the retro lobe's alpha
 	// ---- END WP-RETRO ----
+	// ---- WP-E1 ( Wave 2C ): baked emissive material keywords & register slots ----
+	int					emissiveScaleReg;		// emissiveBaseReg * ( 1 + parm6 ), or -1 when not emissive
+	int					emissiveBakeReg;		// 1 + parm10, or -1 when not emissive
+	int					emissiveBaseReg;		// raw parsed emissive expression register, or -1
+	float				emissiveMaskStrength;	// 0 .. 1 lerp factor toward specular/roughness mask
+	byte				emissiveMaskMode;		// emissiveMaskMode_t
+	idImage*			emissiveSpecImage;		// resolved SL_SPECULAR stage map, or NULL
+	// ---- END WP-E1 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

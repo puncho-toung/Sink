@@ -297,6 +297,9 @@ public:
 	virtual idRenderModel* 		InstantiateDynamicModel( const struct renderEntity_s* ent, const viewDef_t* view, idRenderModel* cachedModel );
 	virtual idBounds			Bounds( const struct renderEntity_s* ent ) const;
 
+	// WP-E1 (Wave 2C): MD3 reuses shader parms 8..11 for its own animation, not for the emissive dials
+	virtual bool				UsesLegacyModelParms() const override { return true; }
+
 private:
 	int							index;			// model = tr.models[model->index]
 	int							dataSize;		// just for listing purposes
@@ -446,6 +449,9 @@ public:
 	{
 		return false;
 	};
+
+	// WP-E1 (Wave 2C): the beam builds its quads with the parms it needs, not the emissive dials
+	virtual bool				UsesLegacyModelParms() const override { return true; }
 };
 
 /*

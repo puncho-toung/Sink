@@ -163,7 +163,8 @@ static const int RB_BLEND_ONE_MINUS_SRC_ALPHA	= 5;
 
 // part F: a stage's blend word with this bit is a sky stage ( raybake.inc.hlsl RB_STAGE_CUBE ): its image is a cube slot of
 // set 0 ( t17 on, RB_CUBE_SLOTS of them ), its colour formed as skybox.ps / wobblesky.ps form it
-static const uint32 RB_STAGE_CUBE	= 1 << 12;
+static const uint32 RB_STAGE_CUBE		= 1 << 12;
+static const uint32 RB_STAGE_EMISSIVE	= 1 << 13;	// WP-E4 ( Wave 2C ): emissive linear scale + specular mask in rs.cube
 static const int RB_CUBE_SLOTS		= 4;
 static const int RB_CUBE_FIRST_SLOT	= 17;
 static const uint32 RB_CUBE_SAMPLER_ANISO	= 0;	// the cube's own sampler: TF_DEFAULT ( the materials' anisotropic sampler; a cube ignores wrap )
@@ -789,10 +790,58 @@ static void R_RayBakeUnlitStages( const idMaterial* shader, const float* regs, c
 		}
 		else
 		{
+			const bool isEmissiveStage = ( stage->isEmissive != 0 && shader->IsEmissive()
+											&& !shader->HasGui() && parms.gui[0] == NULL && parms.gui[1] == NULL && parms.gui[2] == NULL );
+			float totalScale = 1.0f;
+			if( isEmissiveStage )
+			{
+				totalScale = Max( 0.0f, regs[ shader->GetEmissiveScaleReg() ] * r_emissiveScale.GetFloat()
+											* regs[ shader->GetEmissiveBakeReg() ] * r_bakeEmissiveScale.GetFloat() );
+				if( totalScale <= 0.0f )
+				{
+					continue;
+				}
+			}
 			rs.image[0] = R_RayBakeImage( stage->texture.image, globalImages->whiteImage );
-			rs.image[1] = ( uint32 )blend;
 			rs.image[2] = R_RayBakeSamplerCode( stage->texture.image );
 			rs.image[3] = ( uint32 )R_RayBakeImageSize( rs.image[0] );
+			// WP-E4 ( Wave 2C ): additive emissive scale + specular mask matching texture_color.ps.hlsl
+			if( isEmissiveStage )
+			{
+				idImage* rawSpec = shader->GetEmissiveSpecImage();
+				uint32 specIdx = 0;
+				uint32 maskMode = EMISSIVE_MASK_NONE;
+				float maskStrength = 0.0f;
+				if( rawSpec != NULL && shader->GetEmissiveMaskMode() != EMISSIVE_MASK_NONE && shader->GetEmissiveMaskStrength() > 0.0f )
+				{
+					specIdx = R_RayBakeImage( rawSpec, globalImages->whiteImage );
+					if( rb.images[specIdx] == rawSpec && !rawSpec->IsDefaulted() )
+					{
+						idImage* resolvedSpec = NULL;
+						maskMode = ( uint32 )shader->ResolveEmissiveMask( &resolvedSpec, maskStrength );
+						if( maskMode == EMISSIVE_MASK_NONE || resolvedSpec == NULL )
+						{
+							maskMode = EMISSIVE_MASK_NONE;
+							maskStrength = 0.0f;
+						}
+					}
+				}
+				if( maskMode == EMISSIVE_MASK_NONE )
+				{
+					specIdx = R_RayBakeImage( globalImages->whiteImage, globalImages->whiteImage );
+				}
+				// Use the base stage's sampler code (rs.image[2]) to match texture_color.ps.hlsl:116 (s_Sampler)
+				const uint32 specMeta = ( maskMode & 0xFu ) | ( rs.image[2] << 4 );
+				rs.image[1] = ( uint32 )blend | RB_STAGE_EMISSIVE;
+				rs.cube.x = totalScale;
+				rs.cube.y = maskStrength;
+				memcpy( &rs.cube.z, &specIdx, sizeof( specIdx ) );
+				memcpy( &rs.cube.w, &specMeta, sizeof( specMeta ) );
+			}
+			else
+			{
+				rs.image[1] = ( uint32 )blend;
+			}
 			R_RayBakeStageMatrix( stage, regs, rs.s, rs.t );
 			rs.color = color;
 		}
@@ -1450,10 +1499,16 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			stats.viewOnlyEntities++;		// a view's own models ( RB-3 )
 			continue;
 		}
+		// H7 ( WP-E4 ): exclude dynamic destructible / GPU cloth / debris props from static ray-bake scene
+		if( ( parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
+		{
+			continue;
+		}
 		stats.staticEntities++;
 
 		const bool mirrored = parms.axis.Determinant() < 0.0f;
 		const bool worldModel = parms.hModel->IsStaticWorldModel();		// review stage 2: an area model ( the BSP's surfaces )
+		const int worldAreaNum = ( worldModel && world->HasEmissivePanels() ) ? world->AreaNumForWorldModel( parms.hModel ) : -1;
 		if( mirrored )
 		{
 			stats.mirroredEntities++;
@@ -1630,6 +1685,21 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				generatedParms[0] = refRegs[refStage->color.registers[0]];
 				generatedParms[1] = refRegs[refStage->color.registers[1]];
 				generatedParms[2] = refRegs[refStage->color.registers[2]];
+				surfaceParms = generatedParms;
+			}
+			// WP-E4 ( Wave 2C ): apply func_emissive panel dials on world area surfaces
+			const emissivePanel_t* emissivePanel = ( worldAreaNum >= 0 ) ? world->FindEmissivePanelForAreaSurface( worldAreaNum, s ) : NULL;
+			if( emissivePanel != NULL )
+			{
+				if( surfaceParms != generatedParms )
+				{
+					memcpy( generatedParms, parms.shaderParms, sizeof( generatedParms ) );
+				}
+				generatedParms[0] = emissivePanel->color.x;
+				generatedParms[1] = emissivePanel->color.y;
+				generatedParms[2] = emissivePanel->color.z;
+				generatedParms[SHADERPARM_EMISSIVE_SCALE] = emissivePanel->scale - 1.0f;
+				generatedParms[SHADERPARM_EMISSIVE_BAKE] = emissivePanel->bake - 1.0f;
 				surfaceParms = generatedParms;
 			}
 			shader->EvaluateRegisters( regs.Ptr(), surfaceParms, view.shaderParms, view.time[parms.timeGroup] * 0.001f, parms.referenceSound );

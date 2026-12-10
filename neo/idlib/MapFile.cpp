@@ -1562,6 +1562,25 @@ void idMapEntity::RemovePrimitiveData()
 
 /*
 ===============
+idMapEntity::MovePrimitivesTo
+
+Transfers ownership of this entity's primitives to dest without deleting them,
+leaving this entity with none. Used to fold a func_emissive panel's brushes,
+patches and meshes into worldspawn so the .cm and .proc agree with dmap's.
+===============
+*/
+void idMapEntity::MovePrimitivesTo( idMapEntity* dest )
+{
+	if( dest == NULL || dest == this || primitives.Num() == 0 )
+	{
+		return;
+	}
+	dest->primitives.Append( primitives );
+	primitives.Clear();
+}
+
+/*
+===============
 idMapEntity::GetGeometryCRC
 ===============
 */
@@ -1592,6 +1611,48 @@ unsigned int idMapEntity::GetGeometryCRC() const
 		}
 	}
 
+	return crc;
+}
+
+/*
+===============
+idMapEntity::GetEmissivePanelCRC
+
+Order-sensitive hash over primitives for func_emissive matching (avoids XOR self-cancellation on duplicate geometry)
+without modifying idMapEntity::GetGeometryCRC().
+===============
+*/
+unsigned int idMapEntity::GetEmissivePanelCRC() const
+{
+	unsigned int crc;
+	CRC32_InitChecksum( crc );
+
+	const int numPrims = LittleLong( GetNumPrimitives() );
+	CRC32_UpdateChecksum( crc, &numPrims, sizeof( numPrims ) );
+
+	for( int i = 0; i < GetNumPrimitives(); i++ )
+	{
+		const idMapPrimitive* mapPrim = GetPrimitive( i );
+		const int type = LittleLong( mapPrim->GetType() );
+		unsigned int pCrc = 0;
+		switch( mapPrim->GetType() )
+		{
+			case idMapPrimitive::TYPE_BRUSH:
+				pCrc = static_cast<const idMapBrush*>( mapPrim )->GetGeometryCRC();
+				break;
+			case idMapPrimitive::TYPE_PATCH:
+				pCrc = static_cast<const idMapPatch*>( mapPrim )->GetGeometryCRC();
+				break;
+			case idMapPrimitive::TYPE_MESH:
+				pCrc = static_cast<const MapPolygonMesh*>( mapPrim )->GetGeometryCRC();
+				break;
+		}
+		pCrc = LittleLong( pCrc );
+		CRC32_UpdateChecksum( crc, &type, sizeof( type ) );
+		CRC32_UpdateChecksum( crc, &pCrc, sizeof( pCrc ) );
+	}
+
+	CRC32_FinishChecksum( crc );
 	return crc;
 }
 

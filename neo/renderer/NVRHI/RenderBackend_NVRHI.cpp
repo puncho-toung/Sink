@@ -275,7 +275,7 @@ void idRenderBackend::Init()
 	softParticleParms = deviceManager->GetDevice()->createBuffer( softParmsDesc );
 	// the constructor's zeroing does not survive a backend restart: Init runs again on a re-init
 	softParticleDepthValid = false;
-	softParticleStageParmsSet = false;
+	alphaTestExtParmsDirty = false;
 	// ---- END TRACK T ----
 
 	// Maximum resolution of one tile within tiled shadow map. Resolution must be power of two and
@@ -2583,6 +2583,44 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		};
 	}
 	// ---- END TRACK T ----
+	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants (t0 base colour, t1 specular mask) ----
+	else if( type == BINDING_LAYOUT_TEXTURE_EMISSIVE || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings = { uniformsBindingSetItem };
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		desc[1].bindings =
+		{
+			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+		};
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings = { nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) ) };
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+
+		if( type == BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+			};
+		}
+	}
+	// ---- END WP-E1 ----
 	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( RenderProgs.cpp ). Written whole every call; the program is
 	// bound only while the pass exists ( DrawSingleInteraction ), so its census buffer is there ----
 	else if( type == BINDING_LAYOUT_SSR_GBUFFER || type == BINDING_LAYOUT_SSR_GBUFFER_SKINNED || type == BINDING_LAYOUT_SSR_CENSUS || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED )
@@ -3967,7 +4005,7 @@ idRenderBackend::idRenderBackend()
 
 	// ---- TRACK T ( WP-T1 ) ----
 	softParticleDepthValid = false;
-	softParticleStageParmsSet = false;
+	alphaTestExtParmsDirty = false;
 	// ---- END TRACK T ----
 	// ---- MS ( S-b1 EXT ) ----
 	shadingExtView = false;

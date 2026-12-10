@@ -1,5 +1,6 @@
 textures/base_light/d3xp_tlight01
 {
+	emissive		2.5
 	qer_editorimage textures/base_light/d3xp_tlight01.tga
 
 	{

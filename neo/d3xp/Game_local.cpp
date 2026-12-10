@@ -1099,14 +1099,51 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 	}
 	//puncho end
 
-	// map-only helpers (idDeclEntityDef::IsMapOnlyClass) lose their primitives; the geometry CRC was taken at parse
+	// map-only helpers (idDeclEntityDef::IsMapOnlyClass) lose their primitives; func_emissive folds into
+	// worldspawn so .cm matches dmap, and passes its per-panel dials (stored CRC handles retained mapFile restarts)
+	if( gameRenderWorld != NULL )
+	{
+		gameRenderWorld->ResetEmissivePanelDials();
+	}
 	for( int i = 1; i < mapFile->GetNumEntities(); i++ )
 	{
 		idMapEntity* mapEnt = mapFile->GetEntity( i );
-		if( mapEnt->GetNumPrimitives() > 0 && idDeclEntityDef::IsMapOnlyClass( mapEnt->epairs.GetString( "classname" ) ) )
+		const char* classname = mapEnt->epairs.GetString( "classname" );
+		if( idStr::Icmp( classname, "func_emissive" ) == 0 )
+		{
+			const bool hadPrimitives = ( mapEnt->GetNumPrimitives() > 0 );
+			const char* savedCRC = mapEnt->epairs.GetString( "_emissivePanelCRC", "" );
+			if( hadPrimitives || savedCRC[0] != '\0' )
+			{
+				unsigned int panelCRC = 0;
+				if( hadPrimitives )
+				{
+					panelCRC = mapEnt->GetEmissivePanelCRC();
+					mapEnt->epairs.Set( "_emissivePanelCRC", va( "%u", panelCRC ) );
+					mapEnt->MovePrimitivesTo( mapFile->GetEntity( 0 ) );
+				}
+				else
+				{
+					panelCRC = ( unsigned int )strtoul( savedCRC, NULL, 10 );
+				}
+				if( gameRenderWorld != NULL )
+				{
+					const char* panelName = mapEnt->epairs.GetString( "name", "" );
+					const idVec3 panelColor = mapEnt->epairs.GetVector( "_color", "1 1 1" );
+					const float panelScale = Max( 0.0f, mapEnt->epairs.GetFloat( "emissive_scale", "1" ) );
+					const float panelBake = Max( 0.0f, mapEnt->epairs.GetFloat( "emissive_bake", "1" ) );
+					gameRenderWorld->SetEmissivePanelDials( panelName, panelCRC, panelColor, panelScale, panelBake );
+				}
+			}
+		}
+		else if( mapEnt->GetNumPrimitives() > 0 && idDeclEntityDef::IsMapOnlyClass( classname ) )
 		{
 			mapEnt->RemovePrimitiveData();
 		}
+	}
+	if( gameRenderWorld != NULL )
+	{
+		gameRenderWorld->FinishEmissivePanelDials();
 	}
 
 	//puncho - SB3 (R-SB3-2): the map's baked acoustics; the render world is loaded, the sound world cleared, nothing

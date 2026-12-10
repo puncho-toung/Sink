@@ -2,6 +2,8 @@ table testblasttable { clamp { 1, 0 } }
 
 textures/base_door/doorlightdel
 {
+	emissive		2.5
+	emissiveMask none
 	qer_editorimage	textures/base_door/doorlightdel_local.tga
 	bumpmap		textures/base_door/doorlightdel_local.tga
        	diffusemap	textures/base_door/doorlightdel_d.tga
@@ -14,6 +16,8 @@ textures/base_door/doorlightdel
 
 textures/base_door/doorlight
 {
+	emissive		2.5
+	emissiveMask none
 	//noShadows
 	qer_editorimage	textures/base_door/doorlight_red.tga
 	bumpmap		textures/base_door/doorlight_local.tga
@@ -34,6 +38,7 @@ textures/base_door/doorlight
 
 textures/base_door/doorlightcav
 {
+	emissive		1.2
  	//noShadows
 	qer_editorimage	textures/base_door/doorlightcav.tga
 	bumpmap		textures/base_door/doorlightcav_local.tga
@@ -48,6 +53,8 @@ textures/base_door/doorlightcav
 
 textures/base_door/doorlight_red_to_green
 {
+	emissive		1.2
+	emissiveMask none
 	qer_editorimage	textures/base_door/doorlight_red.tga
 	bumpmap		textures/base_door/doorlight_local.tga
        	diffusemap	textures/base_door/doorlight_red.tga
@@ -69,6 +76,8 @@ textures/base_door/doorlight_red_to_green
 
 textures/base_light/gottubelight2
 {
+	emissive		2.5
+	emissiveMask none
         noShadows
 	qer_editorimage		textures/base_light/gottubelight.tga
 
@@ -84,6 +93,7 @@ textures/base_light/gottubelight2
 
 textures/base_light/striplight3
 {
+	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
@@ -99,6 +109,7 @@ textures/base_light/striplight3
 
 textures/base_light/striplight3noshadow
 {
+	emissive		2.5
 	noShadows
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
@@ -115,6 +126,7 @@ textures/base_light/striplight3noshadow
 
 textures/base_light/striplight3_cave_group1
 {
+	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
@@ -130,6 +142,7 @@ textures/base_light/striplight3_cave_group1
 
 textures/base_light/striplight3_cave_group2
 {
+	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
@@ -145,6 +158,7 @@ textures/base_light/striplight3_cave_group2
 
 textures/base_light/striplight3_cave_group3
 {
+	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
@@ -160,6 +174,7 @@ textures/base_light/striplight3_cave_group3
 
 textures/base_light/striplight3_delta1
 {
+	emissive		2.5
 	qer_editorimage	textures/base_light/striplight3_delta1.tga
 	bumpmap		textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
@@ -175,6 +190,7 @@ textures/base_light/striplight3_delta1
 
 textures/base_light/striplight3_delta1b
 {
+	emissive		2.5
 	qer_editorimage	textures/base_light/striplight3_delta1.tga
 	bumpmap		textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
@@ -190,6 +206,7 @@ textures/base_light/striplight3_delta1b
 
 textures/base_light/striplight3_break
 {
+	emissive		1.5
 	qer_editorimage	textures/base_light/striplight3_break.tga
 
 	{if ( parm7 == 0 )
@@ -259,6 +276,7 @@ textures/base_light/lampgrill
 
 textures/base_light/striplight_ed
 {
+	emissive		2.5
 	qer_editorimage	textures/base_light/striplight_ed.tga
 	bumpmap		textures/base_light/striplight_local.tga
 	diffusemap		textures/base_light/striplightdif.tga
@@ -274,6 +292,7 @@ textures/base_light/striplight_ed
 
 textures/base_light/striplight_ed_noflare
 {
+	emissive		2.5
 	qer_editorimage	textures/base_light/striplight_ed_noflare.tga
 	bumpmap		textures/base_light/striplight_local.tga
 	diffusemap		textures/base_light/striplightdif.tga
@@ -289,6 +308,7 @@ textures/base_light/striplight_ed_noflare
 
 textures/base_light/striplight2_ed
 {
+	emissive		1.5
 	qer_editorimage		textures/base_light/striplight2_ed.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2dif.tga
@@ -304,6 +324,7 @@ textures/base_light/striplight2_ed
 
 textures/base_light/striplight2_break
 {
+	emissive		1.5
 	sort 2
 	qer_editorimage	textures/base_light/striplight2_break.tga
 
@@ -350,6 +371,7 @@ textures/base_light/striplight2_break
 
 textures/base_light/striplight2_ed_noshadow
 {
+	emissive		1.5
 	noshadows
 	qer_editorimage		textures/base_light/striplight2_ed_noshadow.tga
 	bumpmap			textures/base_light/striplight2_local.tga
@@ -366,6 +388,7 @@ textures/base_light/striplight2_ed_noshadow
 
 textures/base_light/striplight2a_ed_noshadow
 {
+	emissive		1.5
 	noshadows
 	qer_editorimage		textures/base_light/striplight2a2_ed_noshadow.tga
 	bumpmap			textures/base_light/striplight2_local.tga
@@ -382,6 +405,7 @@ textures/base_light/striplight2a_ed_noshadow
 
 textures/base_light/striplight2a2_ed
 {
+	emissive		1.5
 	qer_editorimage		textures/base_light/striplight2a2_ed.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2adif.tga
@@ -397,6 +421,7 @@ textures/base_light/striplight2a2_ed
 
 textures/base_light/striplight2a_ed
 {
+	emissive		1.5
 	qer_editorimage		textures/base_light/striplight2a_ed.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2adif.tga
@@ -413,6 +438,7 @@ textures/base_light/striplight2a_ed
 
 textures/base_light/striplight2b_ed
 {
+	emissive		1.5
 	qer_editorimage		textures/base_light/striplight2b_ed.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2bdif.tga
@@ -429,6 +455,7 @@ textures/base_light/striplight2b_ed
 
 textures/base_light/striplight5a_ed
 {
+	emissive		1.5
 	qer_editorimage		textures/base_light/striplight5a_ed.tga
 	bumpmap			addnormals (textures/base_light/striplight2_local.tga, heightmap (textures/base_light/striplight5a_b.tga, 3))
 	diffusemap		textures/base_light/striplight5a_d.tga
@@ -444,6 +471,7 @@ textures/base_light/striplight5a_ed
 
 textures/base_light/striplight6_ed
 {
+	emissive		1.5
 	qer_editorimage		textures/base_light/striplight6_ed.tga
 	bumpmap			addnormals (textures/base_light/striplight2_local.tga, heightmap (textures/base_light/striplight5a_b.tga, 2))
 	diffusemap		textures/base_light/striplight6_d.tga
@@ -459,6 +487,7 @@ textures/base_light/striplight6_ed
 
 textures/base_light/striplight6_break
 {
+	emissive		1.5
 
 	qer_editorimage	textures/base_light/striplight6_break.tga
 
@@ -515,6 +544,7 @@ textures/base_light/striplight6_broken
 
 textures/base_light/bluetex4a_ed
 {
+	emissive		2.5
 	qer_editorimage	textures/base_light/bluetex4a_ed.tga
 	bumpmap		textures/base_light/bluetex4a_local.tga
 	diffusemap		textures/base_light/bluetex4adif.tga
@@ -532,6 +562,7 @@ textures/base_light/bluetex4a_ed
 
 textures/base_light/bluetex4b_ed
 {
+	emissive		1.5
 	qer_editorimage	textures/base_light/bluetex4b_ed.tga
 	bumpmap		textures/base_light/bluetex4b_local.tga
 	diffusemap		textures/base_light/bluetex4bdif.tga
@@ -547,6 +578,7 @@ textures/base_light/bluetex4b_ed
 
 textures/base_light/bluetex4b_mb
 {
+	emissive		1.5
 	noshadows
 	qer_editorimage		textures/base_light/bluetex4b_ed.tga
 	bumpmap			textures/base_light/bluetex4b_local.tga
@@ -563,6 +595,8 @@ textures/base_light/bluetex4b_mb
 
 textures/base_light/smrdlt
 {
+	emissive		1.5
+	emissiveMask none
 	qer_editorimage		textures/base_light/smrdlt.tga
 	bumpmap			heightmap (textures/base_light/smrdltbmp.tga, 6)
 	diffusemap		textures/base_light/smrdltdif.tga
@@ -577,6 +611,8 @@ textures/base_light/smrdlt
 
 textures/base_light/red3
 {
+	emissive		1.5
+	emissiveMask none
 	qer_editorimage textures/base_light/red3.tga
 	twosided
 	translucent
@@ -629,6 +665,7 @@ textures/base_light/testglow
 
 textures/base_light/bulb03
 {
+	emissive		2
 	noshadows
 	qer_editorimage textures/base_light/bulb03.tga
 
@@ -645,6 +682,7 @@ textures/base_light/bulb03
 
 textures/base_light/bulb02
 {
+	emissive		2
 	noshadows
 	qer_editorimage textures/base_light/bulb02.tga
 
@@ -672,6 +710,7 @@ textures/base_light/bulb02_static
 
 textures/base_light/bulb_on
 {
+	emissive		1.5
 	noshadows
 	qer_editorimage textures/base_light/bulb_on.tga
 
@@ -691,6 +730,7 @@ textures/base_light/bulb_on
 
 textures/base_light/bulb
 {
+	emissive		2
 	noshadows
 	qer_editorimage textures/base_light/bulb.tga
 
@@ -707,6 +747,7 @@ textures/base_light/bulb
 
 textures/base_light/trilight
 {
+	emissive		2
 	qer_editorimage textures/base_light/trilight.tga
 
 	diffusemap	textures/base_light/trilight_d.tga
@@ -721,6 +762,7 @@ textures/base_light/trilight
 }
 textures/base_light/trilight2
 {
+	emissive		2
 	qer_editorimage textures/base_light/trilight2.tga
 
 	diffusemap	textures/base_light/trilight_d.tga
@@ -739,6 +781,7 @@ textures/base_light/trilight2
 
 textures/base_light/mallight
 {
+	emissive		1.5
 	qer_editorimage textures/base_light/mallight.tga
 
 	diffusemap	textures/base_light/mallight_d.tga
@@ -758,6 +801,7 @@ textures/base_light/mallight
 
 textures/base_light/mallight02_d
 {
+	emissive		1.5
 	qer_editorimage textures/base_light/mallight02_d.tga
 
 	diffusemap	textures/base_light/mallight02_d.tga
@@ -779,6 +823,7 @@ textures/base_light/mallight02_d
 
 textures/base_light/trimlight
 {
+	emissive		2
 	qer_editorimage textures/base_light/trimlight.tga
 
 	diffusemap	textures/base_light/trimlight_d.tga
@@ -794,6 +839,7 @@ textures/base_light/trimlight
 
 textures/base_light/a_trimlight_01_fin
 {
+	emissive		2
 	qer_editorimage textures/base_light/a_trimlight_01_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d01_fin.tga
@@ -820,6 +866,7 @@ textures/base_light/a_trimlight_01b_fin
 
 textures/base_light/a_trimlight_02_fin
 {
+	emissive		2
 	qer_editorimage textures/base_light/a_trimlight_02_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d02_fin.tga
@@ -835,6 +882,7 @@ textures/base_light/a_trimlight_02_fin
 
 textures/base_light/a_trimlight_04_fin
 {
+	emissive		2
 	qer_editorimage textures/base_light/a_trimlight_04_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d04_fin.tga
@@ -859,6 +907,7 @@ textures/base_light/a_trimlight_04b_fin
 
 textures/base_light/a_trimlight_06_fin
 {
+	emissive		2
 	qer_editorimage textures/base_light/a_trimlight_06_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d06_fin.tga
@@ -874,6 +923,7 @@ textures/base_light/a_trimlight_06_fin
 
 textures/base_light/a_trimlight_07_fin
 {
+	emissive		2
 	qer_editorimage textures/base_light/a_trimlight_07_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d07_fin.tga
@@ -889,6 +939,7 @@ textures/base_light/a_trimlight_07_fin
 
 textures/base_light/a_trimlight_08_fin
 {
+	emissive		2
 	qer_editorimage textures/base_light/a_trimlight_08_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d08_fin.tga
@@ -913,6 +964,7 @@ textures/base_light/trimlightrim
 
 textures/base_light/trimlightblink
 {
+	emissive		2
 	qer_editorimage textures/base_light/trimlightblink.tga
 
 	diffusemap	textures/base_light/trimlight_d.tga
@@ -927,6 +979,7 @@ textures/base_light/trimlightblink
 }
 textures/base_light/trimlight2
 {
+	emissive		1.5
 	qer_editorimage textures/base_light/trimlight2.tga
 
 	diffusemap	textures/base_light/trimlight_d.tga
@@ -944,6 +997,7 @@ textures/base_light/trimlight2
 
 textures/base_light/trimlight2blink
 {
+	emissive		2
 	qer_editorimage textures/base_light/trimlight2blink.tga
 
 	diffusemap	textures/base_light/trimlight_d.tga
@@ -969,6 +1023,7 @@ textures/base_light/dlight01
 
 textures/base_light/tlight01
 {
+	emissive		1.5
 	qer_editorimage textures/base_light/tlight01.tga
 	diffusemap	textures/base_light/tlight01_d.tga
 	specularmap	textures/base_light/tlight01_s.tga
@@ -984,6 +1039,7 @@ textures/base_light/tlight01
 
 textures/base_light/tlight01blue
 {
+	emissive		1.5
 	qer_editorimage textures/base_light/tlight01blue.tga
 	diffusemap	textures/base_light/tlight01blue_d.tga
 	specularmap	textures/base_light/tlight01blue_s.tga
@@ -1009,6 +1065,7 @@ textures/base_light/tltrim
 
 textures/base_light/striplight_ed_global
 {
+	emissive		2.5
 	qer_editorimage	textures/base_light/striplight_ed_noflare.tga
 	bumpmap		textures/base_light/striplight_local.tga
 	diffusemap		textures/base_light/striplightdif.tga
@@ -1024,6 +1081,7 @@ textures/base_light/striplight_ed_global
 
 textures/base_light/a_reactorlight1_d1c
 {
+	emissive		2.5
 	qer_editorimage	textures/base_light/a_reactorlight1_d1c.tga
 	
 	

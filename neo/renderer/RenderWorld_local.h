@@ -531,6 +531,24 @@ public:
 	void					ParseLightGridPoints( idLexer* src, idFile* fileOut );
 	void					ReadBinaryLightGridPoints( idFile* file );
 // RB end
+
+	// ---- WP-E3 ( Wave 2C ): baked emissive panels & .map dials ----
+	idList<emissivePanel_t, TAG_RENDER>			emissivePanels;
+	idList<idList<int, TAG_RENDER>, TAG_RENDER>	areaSurfaceToPanel;
+
+	void					ParseEmissivePanels( idLexer* src, idFile* fileOut );
+	bool					ReadBinaryEmissivePanels( idFile* file );
+	void					RebuildEmissivePanelLookup();
+	virtual void			ResetEmissivePanelDials() override;
+	virtual void			SetEmissivePanelDials( const char* name, unsigned int geometryCRC, const idVec3& color, float scale, float bake ) override;
+	virtual void			FinishEmissivePanelDials() override;
+	virtual int				AreaNumForWorldModel( const idRenderModel* worldModel ) const override;
+	virtual bool			HasEmissivePanels() const override
+	{
+		return emissivePanels.Num() > 0;
+	}
+	virtual const emissivePanel_t* FindEmissivePanelForAreaSurface( int areaNum, int surfaceNum ) const override;
+	// ---- END WP-E3 ----
 };
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,
@@ -563,6 +581,7 @@ void R_ListRenderLightDefs_f( const idCmdArgs& args );
 void R_CheckOpenAreas_f( const idCmdArgs& args );
 void R_ListRenderEntityDefs_f( const idCmdArgs& args );
 void R_ListRenderDefCounts_f( const idCmdArgs& args );	//puncho - render defs (2R R4.3)
+void R_ListEmissivePanels_f( const idCmdArgs& args );		// WP-E3 (Wave 2C)
 
 // X0 ( D42, D73 ): flags the one parallel light of the world that is its sun; per world, never per view
 void R_PickPrimarySun( idRenderWorldLocal* world );

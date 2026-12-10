@@ -248,6 +248,12 @@ public:
 	// returns the number of surfaces
 	virtual int					NumSurfaces() const = 0;
 
+	// WP-E1 (Wave 2C): legacy model types (beams, MD3) reuse shader parms 8..11 for non-emissive parameters
+	virtual bool				UsesLegacyModelParms() const
+	{
+		return false;
+	}
+
 	// NumBaseSurfaces will not count any overlays added to dynamic models
 	virtual int					NumBaseSurfaces() const = 0;
 

@@ -45,6 +45,20 @@ entityDef func_vertexcolor {
 	"mode"					"replace"
 }
 
+entityDef func_emissive {
+	"editor_color"			"1 1 0.3"
+	"editor_mins"			"?"
+	"editor_maxs"			"?"
+	"editor_usage"			"Compile-time emissive panel group: brushes, patches and meshes join worldspawn with zero runtime entity cost, keeping emissive faces as panel surfaces whose dials are read from the .map at load (no dmap needed after editing keys; re-bake light grids and probes for baked light changes)."
+	"editor_float emissive_scale"	"multiplies the material's emissive scale in view and bake (default 1)"
+	"editor_float emissive_bake"	"extra multiplier in light-grid and envprobe bakes only (default 1)"
+	"editor_color _color"		"r g b glow tint (default 1 1 1)"
+	"dmapOnly"				"1"
+	"emissive_scale"		"1"
+	"emissive_bake"			"1"
+	"_color"				"1 1 1"
+}
+
 entityDef func_mover {
 	"editor_color"				"0 .5 .8"
 	"editor_mins"				"?"

@@ -759,7 +759,7 @@ idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushL
 	{
 		const char* classname = mapFile->GetEntity( i )->epairs.GetString( "classname" );
 
-		if( idStr::Icmp( classname, "func_aas_obstacle" ) == 0 )
+		if( idStr::Icmp( classname, "func_aas_obstacle" ) == 0 || idStr::Icmp( classname, "func_emissive" ) == 0 )
 		{
 			brushList = AddBrushesForMapEntity( mapFile->GetEntity( i ), i, brushList );
 		}

@@ -6642,8 +6642,30 @@ void idRenderBackend::SetSoftParticleStageParms( const idMaterial* shader, int b
 	const float dist = ( matDist > 0.0f ) ? Max( matDist, 1.0f ) : viewDef->softParticlesDistance;
 	const idVec4 stageParms( 0.0f, 1.0f / dist, ( float )blendRule, ( float )debugMode );
 	renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, stageParms.ToFloatPtr() );
-	softParticleStageParmsSet = true;
+	alphaTestExtParmsDirty = true;
 }
+
+// ---- WP-E1 ( Wave 2C ): final linear scale multiplier for an additive emissive stage ( shared by DrawShaderPasses and ViewHasActiveGlowStage ) ----
+static float R_ComputeEmissiveStageScale( const idMaterial* shader, const float* regs, const viewEntity_t* space, const viewDef_t* viewDef )
+{
+	const float baseScale = space->isBeamOrMd3
+		? regs[ shader->GetEmissiveBaseReg() ]
+		: regs[ shader->GetEmissiveScaleReg() ];
+	bool isBake = false;
+	for( const viewDef_t* v = viewDef; v != NULL; v = v->superView )
+	{
+		if( ( v->renderView.rdflags & RDF_IRRADIANCE ) != 0 )
+		{
+			isBake = true;
+			break;
+		}
+	}
+	const float bakeFactor = isBake
+		? ( ( space->isBeamOrMd3 ? 1.0f : regs[ shader->GetEmissiveBakeReg() ] ) * r_bakeEmissiveScale.GetFloat() )
+		: 1.0f;
+	return Max( 0.0f, baseScale * r_emissiveScale.GetFloat() * bakeFactor );
+}
+// ---- END WP-E1 ----
 
 bool idRenderBackend::ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const
 {
@@ -7035,6 +7057,21 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 				continue;
 			}
 
+			// ---- WP-E1 ( Wave 2C ): emissive stage scale & zero-skip (skinned honors zero-skip cleanly) ----
+			const bool emissiveCandidate = ( pStage->isEmissive != 0 && shader->IsEmissive() && pStage->texture.texgen == TG_EXPLICIT
+											 && !surf->space->isGuiSurface && !shader->HasGui() && !pStage->texture.cinematic );
+			float emissiveScale = 0.0f;
+			if( emissiveCandidate )
+			{
+				emissiveScale = R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef );
+				if( emissiveScale <= 0.0f )
+				{
+					continue;
+				}
+			}
+			const bool emissiveStage = ( emissiveCandidate && !surf->jointCache );
+			// ---- END WP-E1 ----
+
 			stageVertexColor_t svc = pStage->vertexColor;
 
 			renderLog.OpenBlock( "Standard Shader Stage", colorGreen );
@@ -7055,7 +7092,52 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			// ---- TRACK T ( WP-T1 ) ----
 			bool softDebugActive = false;		// set by a debug-mode bind below; it keeps the glow twin and its mask out
 			// ---- END TRACK T ----
-			if( surf->space->isGuiSurface )
+			idImage* emissiveMaskImg = NULL;
+			bool stageEmissiveBound = false;
+			if( emissiveStage )
+			{
+				// ---- WP-E1 ( Wave 2C ): emissive stage checked BEFORE soft-particle path ( mutual exclusion ) ----
+				if( surf->softParticle != 0 )
+				{
+					static bool warnedSoftEmissive = false;
+					if( !warnedSoftEmissive )
+					{
+						warnedSoftEmissive = true;
+						common->Warning( "material '%s': soft-particle skipped on emissive stage (mutually exclusive)", shader->GetName() );
+					}
+				}
+				if( fogKind >= 0 )
+				{
+					renderProgManager.BindShader_TextureVertexColorEmissiveFog();
+				}
+				else
+				{
+					renderProgManager.BindShader_TextureVertexColorEmissive();
+				}
+				idImage* rawSpec = shader->GetEmissiveSpecImage();
+				if( rawSpec != NULL && shader->GetEmissiveMaskMode() != EMISSIVE_MASK_NONE && shader->GetEmissiveMaskStrength() > 0.0f && !rawSpec->IsLoaded() )
+				{
+					rawSpec->ActuallyLoadImage( true, commandList );
+				}
+				float maskStrength = 0.0f;
+				int maskMode = shader->ResolveEmissiveMask( &emissiveMaskImg, maskStrength );
+				if( emissiveMaskImg == NULL || emissiveMaskImg->IsDefaulted() || emissiveMaskImg->GetTextureHandle() == NULL )
+				{
+					emissiveMaskImg = globalImages->whiteImage;
+					if( !emissiveMaskImg->IsLoaded() )
+					{
+						emissiveMaskImg->ActuallyLoadImage( true, commandList );
+					}
+					maskMode = EMISSIVE_MASK_NONE;
+					maskStrength = 0.0f;
+				}
+				const float alphaThresh = pStage->hasAlphaTest ? regs[ pStage->alphaTestRegister ] : 0.0f;
+				const idVec4 emissiveParms( alphaThresh, emissiveScale, maskStrength, ( float )maskMode );
+				renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, emissiveParms.ToFloatPtr() );
+				alphaTestExtParmsDirty = true;
+				stageEmissiveBound = true;
+			}
+			else if( surf->space->isGuiSurface )
 			{
 				// Force gui surfaces to always be SVC_MODULATE
 				svc = SVC_MODULATE;
@@ -7263,6 +7345,12 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 
 			// bind the texture
 			BindVariableStageImage( &pStage->texture, regs, commandList );
+			if( stageEmissiveBound )
+			{
+				GL_SelectTexture( 1 );
+				( emissiveMaskImg != NULL ? emissiveMaskImg : globalImages->whiteImage )->Bind();
+				GL_SelectTexture( 0 );
+			}
 
 			// set privatePolygonOffset if necessary
 			if( pStage->privatePolygonOffset )
@@ -7281,6 +7369,12 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			DrawElementsWithCounters( surf );
 
 			FinishStageTexturing( pStage, surf );
+
+			if( alphaTestExtParmsDirty )
+			{
+				renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, vec4_zero.ToFloatPtr() );
+				alphaTestExtParmsDirty = false;
+			}
 
 			// unset privatePolygonOffset if necessary
 			if( pStage->privatePolygonOffset )
@@ -7308,13 +7402,13 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 		( ( msaaActive && globalFramebuffers.msaaFBO != NULL ) ? globalFramebuffers.msaaFBO : globalFramebuffers.hdrFBO )->Bind();
 	}
 
-	// ---- TRACK T ( WP-T1 ): the soft stages' lanes of rpAlphaTest back to zero, as every other pass leaves it ----
-	if( softParticleStageParmsSet )
+	// ---- TRACK T ( WP-T1 ) & WP-E1: the extended lanes of rpAlphaTest back to zero, as every other pass leaves it ----
+	if( alphaTestExtParmsDirty )
 	{
 		renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, vec4_zero.ToFloatPtr() );
-		softParticleStageParmsSet = false;
+		alphaTestExtParmsDirty = false;
 	}
-	// ---- END TRACK T ----
+	// ---- END TRACK T & WP-E1 ----
 	portalSkyStage = false;		// TRACK K ( review K-b, stage 2, 4 )
 
 	renderLog.CloseBlock();
@@ -7427,6 +7521,12 @@ bool idRenderBackend::ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs
 			}
 			if( ( stageGLState & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
 					&& a <= 0 )
+			{
+				continue;
+			}
+			if( pStage->isEmissive != 0 && shader->IsEmissive() && pStage->texture.texgen == TG_EXPLICIT
+					&& !surf->space->isGuiSurface && !shader->HasGui() && !pStage->texture.cinematic
+					&& R_ComputeEmissiveStageScale( shader, regs, surf->space, viewDef ) <= 0.0f )
 			{
 				continue;
 			}

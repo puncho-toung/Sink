@@ -72,6 +72,18 @@ typedef struct mtrParsingData_s
 
 	bool			registersAreConstant;
 	bool			forceOverlays;
+
+	// ---- WP-E1 ( Wave 2C ): the `emissive' keywords' parse state. Stack-only: Parse() memsets the whole struct, so
+	// these start at 0 / false without a line of their own ----
+	bool			hasEmissive;
+	int				emissiveExprReg;
+	bool			hasEmissiveMask;
+	byte			emissiveMaskMode;
+	float			emissiveMaskStrength;
+	bool			stageColorExplicit[MAX_SHADER_STAGES];	// the stage's own colour was written by hand
+	bool			referencedParm6;						// the material reads parm6, which `emissive' also claims
+	bool			referencedParm10;
+	// ---- END WP-E1 ----
 } mtrParsingData_t;
 
 idCVar r_forceSoundOpAmplitude( "r_forceSoundOpAmplitude", "0", CVAR_FLOAT, "Don't call into the sound system for amplitudes" );
@@ -156,6 +168,14 @@ void idMaterial::CommonInit()
 	retroFalloff = 1.0f;
 	retroDispersion = 0.0f;
 	// ---- END WP-RETRO ----
+	// ---- WP-E1 ( Wave 2C ) ----
+	emissiveScaleReg = -1;
+	emissiveBakeReg = -1;
+	emissiveBaseReg = -1;
+	emissiveMaskStrength = 1.0f;
+	emissiveMaskMode = EMISSIVE_MASK_AUTO;
+	emissiveSpecImage = NULL;
+	// ---- END WP-E1 ----
 	fastPathBumpImage = NULL;
 	fastPathDiffuseImage = NULL;
 	fastPathSpecularImage = NULL;
@@ -768,6 +788,7 @@ int idMaterial::ParseTerm( idLexer& src )
 	if( !token.Icmp( "parm6" ) )
 	{
 		pd->registersAreConstant = false;
+		pd->referencedParm6 = true;		// WP-E1: `emissive' scales itself by 1 + parm6, so note the clash
 		return EXP_REG_PARM6;
 	}
 	if( !token.Icmp( "parm7" ) )
@@ -788,6 +809,7 @@ int idMaterial::ParseTerm( idLexer& src )
 	if( !token.Icmp( "parm10" ) )
 	{
 		pd->registersAreConstant = false;
+		pd->referencedParm10 = true;	// WP-E1: `emissive' scales a bake by 1 + parm10, so note the clash
 		return EXP_REG_PARM10;
 	}
 	if( !token.Icmp( "parm11" ) )
@@ -2177,6 +2199,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 			ss->color.registers[2] = EXP_REG_PARM2;
 			ss->color.registers[3] = EXP_REG_PARM3;
 			pd->registersAreConstant = false;
+			pd->stageColorExplicit[( int )( ss - pd->parseStages )] = true;		// WP-E1
 			continue;
 		}
 
@@ -2189,23 +2212,28 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 			ss->color.registers[2] = ParseExpression( src );
 			MatchToken( src, "," );
 			ss->color.registers[3] = ParseExpression( src );
+			pd->stageColorExplicit[( int )( ss - pd->parseStages )] = true;		// WP-E1
 			continue;
 		}
 		if( !token.Icmp( "red" ) )
 		{
 			ss->color.registers[0] = ParseExpression( src );
+			pd->stageColorExplicit[( int )( ss - pd->parseStages )] = true;		// WP-E1
 			continue;
 		}
 		if( !token.Icmp( "green" ) )
 		{
 			ss->color.registers[1] = ParseExpression( src );
+			pd->stageColorExplicit[( int )( ss - pd->parseStages )] = true;		// WP-E1
 			continue;
 		}
 		if( !token.Icmp( "blue" ) )
 		{
 			ss->color.registers[2] = ParseExpression( src );
+			pd->stageColorExplicit[( int )( ss - pd->parseStages )] = true;		// WP-E1
 			continue;
 		}
+		// WP-E1: "alpha" only touches channel 3, so it does not make the stage's colour explicit
 		if( !token.Icmp( "alpha" ) )
 		{
 			ss->color.registers[3] = ParseExpression( src );
@@ -2215,12 +2243,14 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		{
 			ss->color.registers[0] = ss->color.registers[1] =
 										 ss->color.registers[2] = ParseExpression( src );
+			pd->stageColorExplicit[( int )( ss - pd->parseStages )] = true;		// WP-E1
 			continue;
 		}
 		if( !token.Icmp( "rgba" ) )
 		{
 			ss->color.registers[0] = ss->color.registers[1] =
 										 ss->color.registers[2] = ss->color.registers[3] = ParseExpression( src );
+			pd->stageColorExplicit[( int )( ss - pd->parseStages )] = true;		// WP-E1
 			continue;
 		}
 
@@ -2629,6 +2659,10 @@ void idMaterial::SortInteractionStages()
 					temp = pd->parseStages[k];
 					pd->parseStages[k] = pd->parseStages[k + 1];
 					pd->parseStages[k + 1] = temp;
+
+					const bool tempExplicit = pd->stageColorExplicit[k];
+					pd->stageColorExplicit[k] = pd->stageColorExplicit[k + 1];
+					pd->stageColorExplicit[k + 1] = tempExplicit;
 				}
 			}
 		}
@@ -3074,7 +3108,92 @@ void idMaterial::ParseMaterial( idLexer& src )
 			}
 			continue;
 		}
-		// ---- END WP-RETRO ----
+		// ---- WP-E1 ( Wave 2C ): "emissive <expression>" - how much light this surface gives off when it is baked.
+		// The expression is evaluated per-surface like any other. The finalization in Parse() multiplies it by
+		// ( 1 + parm6 ) for the draw and ( 1 + parm10 ) for the bake, so a func_emissive panel can dial a lamp without
+		// touching the material ----
+		else if( !token.Icmp( "emissive" ) )
+		{
+			pd->hasEmissive = true;
+			pd->emissiveExprReg = ParseExpression( src );
+			continue;
+		}
+		// "emissiveMask <none|gloss|rough|spec> [strength]": which channel of the material's own specular map to modulate
+		// the emission by, and how hard. The map is read at the glow stage's coordinates, and its meaning is resolved at
+		// draw and bake time ( idMaterial::ResolveEmissiveMask ), because a _s map can be upgraded to RMAO on load ----
+		else if( !token.Icmp( "emissiveMask" ) )
+		{
+			idStr modeName;
+			if( src.ReadTokenOnLine( &token ) )
+			{
+				modeName = token.c_str();
+			}
+			int mode = EMISSIVE_MASK_AUTO;
+			if( !modeName.Icmp( "none" ) )
+			{
+				mode = EMISSIVE_MASK_NONE;
+			}
+			else if( !modeName.Icmp( "gloss" ) )
+			{
+				mode = EMISSIVE_MASK_GLOSS;
+			}
+			else if( !modeName.Icmp( "rough" ) )
+			{
+				mode = EMISSIVE_MASK_ROUGH;
+			}
+			else if( !modeName.Icmp( "spec" ) )
+			{
+				mode = EMISSIVE_MASK_SPEC;
+			}
+			if( mode == EMISSIVE_MASK_AUTO )
+			{
+				common->Warning( "material '%s': unknown emissiveMask mode '%s'", GetName(), modeName.c_str() );
+				src.SkipRestOfLine();
+				continue;
+			}
+			// the optional strength is 0 .. 1 ( the lexer splits a leading sign from its number, as for retroreflective )
+			float strength = ( mode == EMISSIVE_MASK_NONE ) ? 0.0f : 1.0f;
+			if( src.ReadTokenOnLine( &token ) )
+			{
+				do
+				{
+					float sign = 1.0f;
+					if( token.type == TT_PUNCTUATION && ( token == "-" || token == "+" ) )
+					{
+						const idStr signTok = token;
+						sign = ( token == "-" ) ? -1.0f : 1.0f;
+						if( !src.ReadTokenOnLine( &token ) )
+						{
+							common->Warning( "material '%s': trailing '%s' in emissiveMask strength", GetName(), signTok.c_str() );
+							break;
+						}
+						if( token.type != TT_NUMBER )
+						{
+							common->Warning( "material '%s': unexpected '%s %s' in emissiveMask strength", GetName(), signTok.c_str(), token.c_str() );
+							src.UnreadToken( &token );
+							break;
+						}
+					}
+					if( token.type != TT_NUMBER )
+					{
+						src.UnreadToken( &token );
+						break;
+					}
+					const float val = sign * token.GetFloatValue();
+					if( !( val >= 0.0f && val <= 1.0f ) )
+					{
+						common->Warning( "material '%s': emissiveMask strength %g clamped to 0 .. 1", GetName(), val );
+					}
+					strength = ( val == val ) ? idMath::ClampFloat( 0.0f, 1.0f, val ) : 0.0f;
+				}
+				while( false );
+			}
+			pd->hasEmissiveMask = true;
+			pd->emissiveMaskMode = ( byte )mode;
+			pd->emissiveMaskStrength = strength;
+			continue;
+		}
+		// ---- END WP-E1 ----
 		// lightFallofImage <imageprogram>
 		// specifies the image to use for the third axis of projected
 		// light volumes
@@ -3193,6 +3312,18 @@ void idMaterial::ParseMaterial( idLexer& src )
 			newSrc.FreeSource();
 			continue;
 		}
+		// ---- WP-E1 ( Wave 2C ): emissivemap for stage shortcut: the additive ambient stage `emissive' scales ----
+		else if( !token.Icmp( "emissivemap" ) )
+		{
+			str = R_ParsePastImageProgram( src );
+			idStr::snPrintf( buffer, sizeof( buffer ), "blend add\nmap %s\n}\n", str );
+			newSrc.LoadMemory( buffer, strlen( buffer ), "emissivemap" );
+			newSrc.SetFlags( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_NOSTRINGESCAPECHARS | LEXFL_ALLOWPATHNAMES );
+			ParseStage( newSrc, trpDefault );
+			newSrc.FreeSource();
+			continue;
+		}
+		// ---- END WP-E1 ----
 		// DECAL_MACRO for backwards compatibility with the preprocessor macros
 		else if( !token.Icmp( "DECAL_MACRO" ) )
 		{
@@ -3483,7 +3614,9 @@ static int R_GlowStageMark( const shaderStage_t* stage, bool lit, bool doubtName
 	{
 		return GLOW_MARK_SELFLIT;
 	}
-	if( doubtName || ( image != NULL && R_GlowDoubtName( image->GetName() ) ) )
+	// WP-E1: an explicit `emissive' stage is the author saying the surface emits, so the name's doubt does not shut it:
+	// it reaches the glow mask on the same terms as any other unlit additive stage. "noGlow" above still keeps it out
+	if( stage->isEmissive == 0 && ( doubtName || ( image != NULL && R_GlowDoubtName( image->GetName() ) ) ) )
 	{
 		return GLOW_MARK_NONE;
 	}
@@ -3847,6 +3980,73 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	*/
 
+	// ---- WP-E1 ( Wave 2C ): the `emissive' keyword's finalization. It runs here, after the whole material is parsed,
+	// because the mask needs the specular stage the material may declare after the keyword, and a stage's colour can only
+	// be defaulted once the author's own colour words are known. It emits its registers before the ops and registers are
+	// copied out of the parse data below, and before CheckForConstantRegisters folds them ----
+	if( pd->hasEmissive )
+	{
+		const shaderStage_t*	specStage = NULL;
+		int						emissiveStageCount = 0;
+
+		for( int e = 0 ; e < numStages ; e++ )
+		{
+			shaderStage_t* s = &pd->parseStages[e];
+			if( specStage == NULL && s->lighting == SL_SPECULAR )
+			{
+				specStage = s;
+			}
+			// an emissive stage is a plain additive ambient one: nothing lit, no program, no movie, surface coordinates
+			if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
+					&& s->texture.texgen == TG_EXPLICIT
+					&& ( s->drawStateBits & GLS_SRCBLEND_BITS ) == GLS_SRCBLEND_ONE
+					&& ( s->drawStateBits & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE
+					&& ( s->drawStateBits & GLS_BLENDOP_BITS ) == GLS_BLENDOP_ADD )
+			{
+				s->isEmissive = 1;
+				emissiveStageCount++;
+			}
+		}
+
+		emissiveSpecImage = ( specStage != NULL ) ? specStage->texture.image : NULL;
+		if( specStage != NULL && specStage->texture.hasMatrix )
+		{
+			common->Warning( "material '%s': emissiveMask reads specular map at glow stage coordinates; specular stage texture matrix ignored", GetName() );
+		}
+
+		if( emissiveStageCount == 0 )
+		{
+			// nothing to scale: leave the three registers at -1, so IsEmissive() stays false
+			common->Warning( "material '%s': 'emissive' has no additive ambient stage", GetName() );
+		}
+		else
+		{
+			if( pd->referencedParm6 || pd->referencedParm10 )
+			{
+				common->Warning( "material '%s': 'emissive' uses parm6/parm10 for per-entity/panel dials; material also references %s",
+								 GetName(), ( pd->referencedParm6 && pd->referencedParm10 ) ? "parm6 and parm10" : ( pd->referencedParm6 ? "parm6" : "parm10" ) );
+			}
+			// an emissive stage with no colour of its own takes the entity's colour, so a lamp keeps its light's tint
+			for( int e = 0 ; e < numStages ; e++ )
+			{
+				if( pd->parseStages[e].isEmissive != 0 && !pd->stageColorExplicit[e] )
+				{
+					pd->parseStages[e].color.registers[0] = EXP_REG_PARM0;
+					pd->parseStages[e].color.registers[1] = EXP_REG_PARM1;
+					pd->parseStages[e].color.registers[2] = EXP_REG_PARM2;
+				}
+			}
+			emissiveBaseReg = pd->emissiveExprReg;
+			const int scaleFactor = EmitOp( GetExpressionConstant( 1.0f ), EXP_REG_PARM6, OP_TYPE_ADD );
+			emissiveScaleReg = EmitOp( pd->emissiveExprReg, scaleFactor, OP_TYPE_MULTIPLY );
+			emissiveBakeReg = EmitOp( GetExpressionConstant( 1.0f ), EXP_REG_PARM10, OP_TYPE_ADD );
+			pd->registersAreConstant = false;
+			emissiveMaskMode = ( byte )( pd->hasEmissiveMask ? pd->emissiveMaskMode : EMISSIVE_MASK_AUTO );
+			emissiveMaskStrength = pd->hasEmissiveMask ? pd->emissiveMaskStrength : 1.0f;
+		}
+	}
+	// ---- END WP-E1 ----
+
 	// ---- WP-J21: each stage's glow mark, by the conservative rule ( R_GlowStageMark ) ----
 	for( i = 0 ; i < numStages ; i++ )
 	{
@@ -3889,6 +4089,48 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		return false;
 	}
 	return true;
+}
+
+/*
+=================
+idMaterial::ResolveEmissiveMask
+
+What an emissive stage's mask resolves to right now: the material's own specular map, or white at strength 0 when there
+is nothing to mask ( no specular stage, the mode is none, or the strength is 0 ), which is the black-panel guard: a mask
+that sampled nothing would otherwise multiply the emission by whatever the bound texture happened to hold. Resolved
+here, at draw and bake time, and not at parse time, because Image_files.cpp can upgrade a _s map's usage to
+TD_SPECULAR_PBR_RMAO when the image is first loaded, which is later than the last material parse. Returns the mode to
+sample it by ( emissiveMaskMode_t )
+=================
+*/
+int idMaterial::ResolveEmissiveMask( idImage** outImage, float& outStrength ) const
+{
+	if( emissiveSpecImage == NULL || emissiveSpecImage->IsDefaulted() || emissiveMaskMode == EMISSIVE_MASK_NONE || emissiveMaskStrength <= 0.0f )
+	{
+		if( outImage != NULL )
+		{
+			*outImage = globalImages->whiteImage;
+		}
+		outStrength = 0.0f;
+		return EMISSIVE_MASK_NONE;
+	}
+
+	if( outImage != NULL )
+	{
+		*outImage = emissiveSpecImage;
+	}
+	outStrength = emissiveMaskStrength;
+
+	if( emissiveMaskMode != EMISSIVE_MASK_AUTO )
+	{
+		return emissiveMaskMode;
+	}
+	// AUTO: an RMAO map's red is roughness, so it masks by gloss; any other map's red is the specular strength
+	if( emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAO || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAOD )
+	{
+		return EMISSIVE_MASK_GLOSS;
+	}
+	return EMISSIVE_MASK_SPEC;
 }
 
 /*
@@ -3939,6 +4181,22 @@ void idMaterial::Print() const
 	{
 		common->Printf( "dmap keyword: %s %s\n", dmapArgs[i].keyword.c_str(), dmapArgs[i].args.c_str() );
 	}
+
+	// ---- WP-E1 ( Wave 2C ): one line for a baked emissive material: its three registers, its mask, the stages it scales ----
+	if( IsEmissive() )
+	{
+		common->Printf( "emissive: base %i scale %i bake %i, mask mode %i strength %g, stages",
+						emissiveBaseReg, emissiveScaleReg, emissiveBakeReg, ( int )emissiveMaskMode, emissiveMaskStrength );
+		for( i = 0 ; i < numStages ; i++ )
+		{
+			if( stages[i].isEmissive != 0 )
+			{
+				common->Printf( " %i", i );
+			}
+		}
+		common->Printf( "\n" );
+	}
+	// ---- END WP-E1 ----
 }
 
 /*
@@ -5324,6 +5582,9 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 
 				if( testStamp != FILE_NOT_FOUND_TIMESTAMP )
 				{
+					// ---- WP-E1: mark the generated stage as baked emissive, unmasked ( the map is already the emission ) ----
+					mtrBuffer += "\temissive 1\n";
+					mtrBuffer += "\temissiveMask none\n";
 					mtrBuffer += "\t{\n";
 					mtrBuffer += "\t\tblend add\n";
 					mtrBuffer += va( "\t\tmap %s\n", testName.c_str() );

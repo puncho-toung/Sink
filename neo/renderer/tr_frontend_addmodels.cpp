@@ -247,7 +247,7 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 R_SetupDrawSurfShader
 ===================
 */
-void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, const renderEntity_t* renderEntity )
+void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, const renderEntity_t* renderEntity, const emissivePanel_t* emissivePanel )
 {
 	drawSurf->material = shader;
 	drawSurf->sort = shader->GetSort();
@@ -284,6 +284,19 @@ void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, cons
 			generatedShaderParms[1] = refRegs[ pStage->color.registers[1] ];
 			generatedShaderParms[2] = refRegs[ pStage->color.registers[2] ];
 
+			shaderParms = generatedShaderParms;
+		}
+		if( unlikely( emissivePanel != NULL ) )
+		{
+			if( shaderParms != generatedShaderParms )
+			{
+				memcpy( generatedShaderParms, renderEntity->shaderParms, sizeof( generatedShaderParms ) );
+			}
+			generatedShaderParms[0] = emissivePanel->color.x;
+			generatedShaderParms[1] = emissivePanel->color.y;
+			generatedShaderParms[2] = emissivePanel->color.z;
+			generatedShaderParms[SHADERPARM_EMISSIVE_SCALE] = emissivePanel->scale - 1.0f;
+			generatedShaderParms[SHADERPARM_EMISSIVE_BAKE] = emissivePanel->bake - 1.0f;
 			shaderParms = generatedShaderParms;
 		}
 
@@ -886,6 +899,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	vEntity->skipMotionBlur = renderEntity->skipMotionBlur;
 	vEntity->bloomStyle = renderEntity->bloomStyle;		// WP-J27: the source's own bloom, for the stage loop
 	vEntity->noGlow = renderEntity->noGlow;				// WP-J21: the glow switch, read there too
+	vEntity->isBeamOrMd3 = baseGeometry->UsesLegacyModelParms();	// WP-E1 ( Wave 2C )
 
 	// the absolute matrix for the frontend, and the matrix relative to the render origin for the
 	// model view and the backend; at a zero origin both are the def's matrix
@@ -1144,6 +1158,11 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		}
 	}
 
+	// WP-E3 ( Wave 2C ): resolve world area number once when map has compiled emissive panels
+	const int worldAreaNum = ( entityDef->world != NULL && entityDef->world->HasEmissivePanels() && baseGeometry->IsStaticWorldModel() )
+		? entityDef->world->AreaNumForWorldModel( baseGeometry )
+		: -1;
+
 	// WP-G2: cache EvaluateRegisters results per (vEntity, material) so sibling chunks share shaderRegisters
 	struct entityShaderRegsEntry_t
 	{
@@ -1153,18 +1172,21 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	static const int ENTITY_REGS_CACHE_CAP = 16;
 	entityShaderRegsEntry_t regsCache[ENTITY_REGS_CACHE_CAP];
 	int regsCacheCount = 0;
-	auto getShaderRegs = [&]( const idMaterial* mat ) -> const float*
+	auto getShaderRegs = [&]( const idMaterial* mat, const emissivePanel_t* panel ) -> const float*
 	{
-		for( int r = 0; r < regsCacheCount; r++ )
+		if( panel == NULL )
 		{
-			if( regsCache[r].shader == mat )
+			for( int r = 0; r < regsCacheCount; r++ )
 			{
-				return regsCache[r].regs;
+				if( regsCache[r].shader == mat )
+				{
+					return regsCache[r].regs;
+				}
 			}
 		}
 		drawSurf_t scratchSurf;
-		R_SetupDrawSurfShader( &scratchSurf, mat, renderEntity );
-		if( regsCacheCount < ENTITY_REGS_CACHE_CAP )
+		R_SetupDrawSurfShader( &scratchSurf, mat, renderEntity, panel );
+		if( panel == NULL && regsCacheCount < ENTITY_REGS_CACHE_CAP )
 		{
 			regsCache[regsCacheCount++] = { mat, scratchSurf.shaderRegisters };
 		}
@@ -1174,6 +1196,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	for( int surfaceNum = 0; surfaceNum < model->NumSurfaces(); surfaceNum++ )
 	{
 		const modelSurface_t* surf = model->Surface( surfaceNum );
+		const emissivePanel_t* emissivePanel = ( worldAreaNum >= 0 )
+			? entityDef->world->FindEmissivePanelForAreaSurface( worldAreaNum, surfaceNum )
+			: NULL;
 
 		// for debugging, only show a single surface at a time
 		if( r_singleSurface.GetInteger() >= 0 && surfaceNum != r_singleSurface.GetInteger() )
@@ -1372,7 +1397,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 
 			baseDrawSurf->material = shader;
 			baseDrawSurf->sort = shader->GetSort();
-			baseDrawSurf->shaderRegisters = getShaderRegs( shader );
+			baseDrawSurf->shaderRegisters = getShaderRegs( shader, emissivePanel );
 
 			shaderRegisters = baseDrawSurf->shaderRegisters;
 
@@ -1619,7 +1644,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					// make sure we have a valid shader register even if we didn't generate a drawn mesh above
 					if( shaderRegisters == NULL )
 					{
-						shaderRegisters = getShaderRegs( shader );
+						shaderRegisters = getShaderRegs( shader, emissivePanel );
 					}
 
 					// ---- TRACK F: the pair is listed on the base surface instead of getting a lit surface ( C5, C13 ) ----
@@ -1833,7 +1858,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					{
 						if( shaderRegisters == NULL )
 						{
-							shaderRegisters = getShaderRegs( shader );
+							shaderRegisters = getShaderRegs( shader, emissivePanel );
 						}
 						shadowDrawSurf->material = shader;
 						shadowDrawSurf->sort = shader->GetSort();
@@ -1964,7 +1989,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				{
 					if( shadowRegs == NULL )
 					{
-						shadowRegs = getShaderRegs( shader );
+						shadowRegs = getShaderRegs( shader, NULL );
 					}
 					shadowDrawSurf->material = shader;
 					shadowDrawSurf->sort = shader->GetSort();

@@ -63,6 +63,7 @@ static void AddTriListToArea( uEntity_t* e, mapTri_t* triList, int planeNum, int
 		if( group->material == triList->material
 				&& group->planeNum == planeNum
 				&& group->mergeGroup == triList->mergeGroup
+				&& group->emissivePanel == triList->emissivePanel
 				&& group->stBase == triList->stBase )	//puncho - camera-relative dmap st: the optimizer shares st between the tris of a group
 		{
 			// check the texture vectors
@@ -102,6 +103,7 @@ static void AddTriListToArea( uEntity_t* e, mapTri_t* triList, int planeNum, int
 		memset( group, 0, sizeof( *group ) );
 		group->planeNum = planeNum;
 		group->mergeGroup = triList->mergeGroup;
+		group->emissivePanel = triList->emissivePanel;
 		group->material = triList->material;
 		group->nextGroup = area->groups;
 		group->texVec = *texVec;
@@ -397,9 +399,22 @@ mapTri_t* TriListForSide( const side_t* s, const idWinding* w )
 	// merged into a single surface in the case of gui shaders, mirrors, and autosprites
 	if( s->material->IsDiscrete() )
 	{
+		if( s->emissivePanel > 0 && s->material->IsEmissive() )
+		{
+			common->Warning( "func_emissive: discrete material '%s' cannot join an emissive panel group", s->material->GetName() );
+		}
 		for( tri = triList ; tri ; tri = tri->next )
 		{
 			tri->mergeGroup = ( void* )s;
+		}
+	}
+	else if( s->emissivePanel > 0 && s->material->IsEmissive() )
+	{
+		// the whole side joins its panel's merge group so it stays a panel surface
+		for( tri = triList ; tri ; tri = tri->next )
+		{
+			tri->mergeGroup = &dmapGlobals.emissivePanels[ s->emissivePanel - 1 ];
+			tri->emissivePanel = s->emissivePanel;
 		}
 	}
 

@@ -506,6 +506,10 @@ static bool GroupsAreSurfaceCompatible( const optimizeGroup_t* a, const optimize
 	{
 		return false;
 	}
+	if( a->emissivePanel != b->emissivePanel )
+	{
+		return false;
+	}
 	return true;
 }
 
@@ -615,6 +619,15 @@ static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, i
 		{
 			common->Printf( "%s: surface %i (%s) split into %i parts (%i vertexes)\n", ( entityNum == 0 ) ? va( "_area%i", areaNum ) : name,
 							firstSurface, ambient->material->GetName(), surfaces.Num() - firstSurface, totalVerts );
+		}
+
+		if( entityNum == 0 && group->emissivePanel > 0 )
+		{
+			dmapEmissivePanel_t& panel = dmapGlobals.emissivePanels[ group->emissivePanel - 1 ];
+			for( int sIdx = firstSurface; sIdx < surfaces.Num(); sIdx++ )
+			{
+				panel.surfaces.Append( idVec2i( areaNum, sIdx ) );
+			}
 		}
 
 		FreeTriList( ambient );
@@ -1151,6 +1164,23 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 		}
 
 		WriteOutputEntity( i, procFile, objFile );
+	}
+
+	if( dmapGlobals.emissivePanels.Num() > 0 )
+	{
+		common->Printf( "writing %i emissive panels\n", dmapGlobals.emissivePanels.Num() );
+		procFile->WriteFloatString( "emissivePanels { /* numPanels = */ %i\n", dmapGlobals.emissivePanels.Num() );
+		for( int p = 0; p < dmapGlobals.emissivePanels.Num(); p++ )
+		{
+			const dmapEmissivePanel_t& panel = dmapGlobals.emissivePanels[p];
+			procFile->WriteFloatString( "\t/* panel %i */ { \"%s\" %u %i", p, panel.name.c_str(), panel.geometryCRC, panel.surfaces.Num() );
+			for( int s = 0; s < panel.surfaces.Num(); s++ )
+			{
+				procFile->WriteFloatString( " ( %i %i )", panel.surfaces[s].x, panel.surfaces[s].y );
+			}
+			procFile->WriteFloatString( " }\n" );
+		}
+		procFile->WriteFloatString( "}\n\n" );
 	}
 
 	if( objFile )

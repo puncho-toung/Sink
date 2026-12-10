@@ -115,6 +115,8 @@ void idRenderWorldLocal::FreeWorld()
 
 	// the chunk origins outlive FreeDefs, which the retain path runs, but not the map
 	areaChunks.Clear();
+	emissivePanels.Clear();
+	areaSurfaceToPanel.Clear();
 
 	areaReferenceAllocator.Shutdown();
 	interactionAllocator.Shutdown();
@@ -937,6 +939,311 @@ void idRenderWorldLocal::ClearWorld()
 	numAreaNodes = 0;	//puncho - SB1b (S3-1): the dummy node is never counted, whatever count a dropped load left
 }
 
+// ---- WP-E3 ( Wave 2C ): emissive panel table, .proc / .bproc v6 serialization, and .map dials ----
+
+void idRenderWorldLocal::ParseEmissivePanels( idLexer* src, idFile* fileOut )
+{
+	emissivePanels.Clear();
+	src->ExpectTokenString( "{" );
+
+	const int numPanels = src->ParseInt();
+	if( numPanels < 0 )
+	{
+		src->Error( "ParseEmissivePanels: bad numPanels" );
+	}
+	emissivePanels.SetNum( numPanels );
+
+	idToken tok;
+	for( int i = 0; i < numPanels; i++ )
+	{
+		emissivePanel_t& p = emissivePanels[i];
+		src->ExpectTokenString( "{" );
+		src->ReadToken( &tok );
+		p.name = tok.c_str();
+		src->ReadToken( &tok );
+		p.geometryCRC = ( unsigned int )strtoul( tok.c_str(), NULL, 10 );
+		p.color.Set( 1.0f, 1.0f, 1.0f );
+		p.scale = 1.0f;
+		p.bake = 1.0f;
+		p.matched = false;
+
+		const int numSurfs = src->ParseInt();
+		if( numSurfs < 0 )
+		{
+			src->Error( "ParseEmissivePanels: bad numSurfs" );
+		}
+		p.surfaces.SetNum( numSurfs );
+		for( int s = 0; s < numSurfs; s++ )
+		{
+			src->ExpectTokenString( "(" );
+			p.surfaces[s].x = src->ParseInt();
+			p.surfaces[s].y = src->ParseInt();
+			src->ExpectTokenString( ")" );
+		}
+		src->ExpectTokenString( "}" );
+	}
+	src->ExpectTokenString( "}" );
+
+	if( fileOut != NULL )
+	{
+		fileOut->WriteString( "emissivePanels" );
+		const int sizePos = fileOut->Tell();
+		uint32 chunkBytes = 0;
+		fileOut->WriteBig( chunkBytes );
+
+		fileOut->WriteBig( numPanels );
+		for( int i = 0; i < numPanels; i++ )
+		{
+			const emissivePanel_t& p = emissivePanels[i];
+			fileOut->WriteString( p.name );
+			fileOut->WriteBig( p.geometryCRC );
+			const int numSurfs = p.surfaces.Num();
+			fileOut->WriteBig( numSurfs );
+			for( int s = 0; s < numSurfs; s++ )
+			{
+				fileOut->WriteBig( p.surfaces[s].x );
+				fileOut->WriteBig( p.surfaces[s].y );
+			}
+		}
+
+		const int endPos = fileOut->Tell();
+		chunkBytes = ( uint32 )( endPos - ( sizePos + ( int )sizeof( uint32 ) ) );
+		fileOut->Seek( sizePos, FS_SEEK_SET );
+		fileOut->WriteBig( chunkBytes );
+		fileOut->Seek( endPos, FS_SEEK_SET );
+	}
+}
+
+bool idRenderWorldLocal::ReadBinaryEmissivePanels( idFile* file )
+{
+	emissivePanels.Clear();
+	uint32 chunkBytes = 0;
+	if( file->ReadBig( chunkBytes ) != sizeof( chunkBytes ) || chunkBytes > 0x7fffffffu )
+	{
+		common->Warning( "ReadBinaryEmissivePanels: bad chunk size %u", chunkBytes );
+		return false;
+	}
+	const int startPos = file->Tell();
+	const int fileLen = file->Length();
+	if( startPos < 0 || fileLen < 0 || ( int64 )startPos + ( int64 )chunkBytes > ( int64 )fileLen )
+	{
+		common->Warning( "ReadBinaryEmissivePanels: chunk exceeds file bounds" );
+		return false;
+	}
+
+	int numPanels = 0;
+	if( file->ReadBig( numPanels ) != sizeof( numPanels ) || numPanels < 0 || numPanels > ( 1 << 20 ) )
+	{
+		common->Warning( "ReadBinaryEmissivePanels: bad numPanels %i", numPanels );
+		return false;
+	}
+	emissivePanels.SetNum( numPanels );
+
+	for( int i = 0; i < numPanels; i++ )
+	{
+		emissivePanel_t& p = emissivePanels[i];
+		int numSurfs = 0;
+		if( file->ReadString( p.name ) < 0
+				|| file->ReadBig( p.geometryCRC ) != sizeof( p.geometryCRC )
+				|| file->ReadBig( numSurfs ) != sizeof( numSurfs )
+				|| numSurfs < 0 || ( int64 )numSurfs > ( int64 )( chunkBytes / 8 ) )
+		{
+			common->Warning( "ReadBinaryEmissivePanels: corrupt panel header %i", i );
+			emissivePanels.Clear();
+			return false;
+		}
+		p.color.Set( 1.0f, 1.0f, 1.0f );
+		p.scale = 1.0f;
+		p.bake = 1.0f;
+		p.matched = false;
+		p.surfaces.SetNum( numSurfs );
+		for( int s = 0; s < numSurfs; s++ )
+		{
+			if( file->ReadBig( p.surfaces[s].x ) != sizeof( p.surfaces[s].x )
+					|| file->ReadBig( p.surfaces[s].y ) != sizeof( p.surfaces[s].y ) )
+			{
+				common->Warning( "ReadBinaryEmissivePanels: truncated surface %i in panel %i", s, i );
+				emissivePanels.Clear();
+				return false;
+			}
+		}
+	}
+
+	if( file->Tell() != startPos + ( int )chunkBytes )
+	{
+		if( file->Seek( startPos + ( int )chunkBytes, FS_SEEK_SET ) != 0 )
+		{
+			emissivePanels.Clear();
+			return false;
+		}
+	}
+	return true;
+}
+
+void idRenderWorldLocal::RebuildEmissivePanelLookup()
+{
+	areaSurfaceToPanel.Clear();
+	if( emissivePanels.Num() == 0 || numPortalAreas <= 0 )
+	{
+		return;
+	}
+	idList<int, TAG_RENDER> areaSurfaceCounts;
+	areaSurfaceCounts.SetNum( numPortalAreas );
+	for( int i = 0; i < numPortalAreas; i++ )
+	{
+		areaSurfaceCounts[i] = 0;
+	}
+	for( int i = 0; i < localModels.Num(); i++ )
+	{
+		const int areaNum = R_AreaNumForModelName( localModels[i]->Name() );
+		if( areaNum >= 0 && areaNum < numPortalAreas )
+		{
+			areaSurfaceCounts[areaNum] = localModels[i]->NumSurfaces();
+		}
+	}
+	areaSurfaceToPanel.SetNum( numPortalAreas );
+	for( int pIdx = 0; pIdx < emissivePanels.Num(); pIdx++ )
+	{
+		const emissivePanel_t& p = emissivePanels[pIdx];
+		for( int s = 0; s < p.surfaces.Num(); s++ )
+		{
+			const int areaNum = p.surfaces[s].x;
+			const int surfNum = p.surfaces[s].y;
+			if( areaNum < 0 || areaNum >= numPortalAreas || surfNum < 0 || surfNum >= areaSurfaceCounts[areaNum] )
+			{
+				continue;
+			}
+			idList<int, TAG_RENDER>& areaMap = areaSurfaceToPanel[areaNum];
+			if( surfNum >= areaMap.Num() )
+			{
+				const int oldNum = areaMap.Num();
+				areaMap.SetNum( surfNum + 1 );
+				for( int k = oldNum; k < areaMap.Num(); k++ )
+				{
+					areaMap[k] = -1;
+				}
+			}
+			areaMap[surfNum] = pIdx;
+		}
+	}
+}
+
+void idRenderWorldLocal::ResetEmissivePanelDials()
+{
+	for( int i = 0; i < emissivePanels.Num(); i++ )
+	{
+		emissivePanels[i].color.Set( 1.0f, 1.0f, 1.0f );
+		emissivePanels[i].scale = 1.0f;
+		emissivePanels[i].bake = 1.0f;
+		emissivePanels[i].matched = false;
+	}
+}
+
+void idRenderWorldLocal::SetEmissivePanelDials( const char* name, unsigned int geometryCRC, const idVec3& color, float scale, float bake )
+{
+	const bool hasName = ( name != NULL && name[0] != '\0' );
+	const char* label = hasName ? name : "<unnamed>";
+	int matchIdx = -1;
+	if( hasName )
+	{
+		for( int i = 0; i < emissivePanels.Num(); i++ )
+		{
+			const emissivePanel_t& p = emissivePanels[i];
+			if( !p.matched && p.geometryCRC == geometryCRC && p.name.Icmp( name ) == 0 )
+			{
+				matchIdx = i;
+				break;
+			}
+		}
+	}
+	if( matchIdx < 0 )
+	{
+		for( int i = 0; i < emissivePanels.Num(); i++ )
+		{
+			const emissivePanel_t& p = emissivePanels[i];
+			if( !p.matched && p.geometryCRC == geometryCRC )
+			{
+				matchIdx = i;
+				break;
+			}
+		}
+	}
+	if( matchIdx >= 0 )
+	{
+		emissivePanel_t& p = emissivePanels[matchIdx];
+		if( hasName )
+		{
+			p.name = name;
+		}
+		p.color = color;
+		p.scale = Max( 0.0f, scale );
+		p.bake = Max( 0.0f, bake );
+		p.matched = true;
+		return;
+	}
+	common->Warning( "func_emissive '%s' (CRC %u): geometry not found in compiled .proc; re-run dmap to update", label, geometryCRC );
+}
+
+void idRenderWorldLocal::FinishEmissivePanelDials()
+{
+	for( int i = 0; i < emissivePanels.Num(); i++ )
+	{
+		if( !emissivePanels[i].matched )
+		{
+			const char* label = ( emissivePanels[i].name.Length() > 0 ) ? emissivePanels[i].name.c_str() : "<unnamed>";
+			common->Warning( "idRenderWorld: compiled emissive panel '%s' (CRC %u) missing from .map; re-run dmap", label, emissivePanels[i].geometryCRC );
+		}
+	}
+}
+
+int idRenderWorldLocal::AreaNumForWorldModel( const idRenderModel* worldModel ) const
+{
+	return ( worldModel != NULL ) ? R_AreaNumForModelName( worldModel->Name() ) : -1;
+}
+
+const emissivePanel_t* idRenderWorldLocal::FindEmissivePanelForAreaSurface( int areaNum, int surfaceNum ) const
+{
+	if( areaNum < 0 || areaNum >= areaSurfaceToPanel.Num() )
+	{
+		return NULL;
+	}
+	const idList<int, TAG_RENDER>& areaMap = areaSurfaceToPanel[areaNum];
+	if( surfaceNum < 0 || surfaceNum >= areaMap.Num() )
+	{
+		return NULL;
+	}
+	const int idx = areaMap[surfaceNum];
+	return ( idx >= 0 && idx < emissivePanels.Num() ) ? &emissivePanels[idx] : NULL;
+}
+
+void R_ListEmissivePanels_f( const idCmdArgs& args )
+{
+	const idRenderWorldLocal* world = tr.primaryWorld;
+	if( world == NULL )
+	{
+		common->Printf( "listEmissivePanels: no active primaryWorld\n" );
+		return;
+	}
+	common->Printf( "emissive panels (%i):\n", world->emissivePanels.Num() );
+	for( int i = 0; i < world->emissivePanels.Num(); i++ )
+	{
+		const emissivePanel_t& p = world->emissivePanels[i];
+		const char* label = ( p.name.Length() > 0 ) ? p.name.c_str() : "<unnamed>";
+		idStr surfStr;
+		for( int s = 0; s < p.surfaces.Num(); s++ )
+		{
+			if( s > 0 )
+			{
+				surfStr += " ";
+			}
+			surfStr += va( "(_area%i:%i)", p.surfaces[s].x, p.surfaces[s].y );
+		}
+		common->Printf( "  [%i] %-24s crc=%u matched=%i color=(%.3f %.3f %.3f) scale=%.3f bake=%.3f surfs=[%s]\n",
+						i, label, p.geometryCRC, p.matched ? 1 : 0, p.color.x, p.color.y, p.color.z, p.scale, p.bake, surfStr.c_str() );
+	}
+}
+// ---- END WP-E3 ----
+
 /*
 =================
 idRenderWorldLocal::FreeDefs
@@ -1083,38 +1390,48 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 
 	// see if we have a generated version of this
 	// versions: 1 BFG, 2 MOC data, 3 vertex colour (opaque white for a surface without), 4 the same
-	// plus a chunk origin and absolute bounds after every model blob. Camera-relative builds made
-	// before the vertex colour change wrote their chunk data as a 3 too, so a 3 is never read: it
-	// falls through to the .proc parse, which rewrites it
+	// plus a chunk origin and absolute bounds after every model blob, 5 area tangents, 6 extensible
+	// header flags + length-prefixed optional tagged chunks (emissivePanels, future decalProj).
 	static const byte BPROC_VERSION_BFG = 1;
 	static const byte BPROC_VERSION_MOC_DATA = 2;
 	static const byte BPROC_VERSION_AREA_CHUNKS = 4;
 	static const byte BPROC_VERSION_AREA_TANGENTS = 5;		// track F ( F7e ): a world area's tangents across its surfaces
-	static const byte BPROC_VERSION = BPROC_VERSION_AREA_TANGENTS;
-
+	static const byte BPROC_VERSION_EXTENSIBLE = 6;			// WP-E3 ( Wave 2C ): extensible header flags + tagged optional chunks
+	static const byte BPROC_VERSION = BPROC_VERSION_EXTENSIBLE;
 
 	static const unsigned int BPROC_MAGIC_BFG = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | BPROC_VERSION_BFG;
 	static const unsigned int BPROC_MAGIC_MOC_DATA = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | BPROC_VERSION_MOC_DATA;
 	static const unsigned int BPROC_MAGIC_AREA_CHUNKS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | BPROC_VERSION_AREA_CHUNKS;		// track F ( F7e )
+	static const unsigned int BPROC_MAGIC_AREA_TANGENTS = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | BPROC_VERSION_AREA_TANGENTS;
 	static const unsigned int BPROC_MAGIC = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | BPROC_VERSION;
+
+	static const uint32 BPROC_FLAG_AREA_TANGENTS = BIT( 0 );
+	static const uint32 BPROC_FLAG_EMISSIVE_PANELS = BIT( 1 );
+	static const uint32 BPROC_FLAG_DECAL_PROJ = BIT( 2 );	// reserved for Phase 3 WP-DL1
+	( void )BPROC_FLAG_DECAL_PROJ;
+
 	bool loaded = false;
 	idFileLocal file( fileSystem->OpenFileReadMemory( generatedFileName ) );
 	if( file != NULL )
 	{
 		int numEntries = 0;
-		int magic = 0;
+		unsigned int magic = 0;
 		file->ReadBig( magic );
+		uint32 bprocFlags = 0;
+		const bool isV6 = ( magic == BPROC_MAGIC );
+		if( isV6 )
+		{
+			file->ReadBig( bprocFlags );
+		}
 
-		// version 1 or 2 caches ship in the retail .resources without a .proc; in production mode the cache
-		// is trusted like every other cache (the BRM and BCM loaders). Otherwise an old cache beside a .proc
-		// is stale, the version bump is what makes it stale: the .proc is parsed again (opaque white verts)
-		// and the cache rewritten
-		// track F ( F7e, review CN2-4 ): a version 4 cache too, with its tangents of before F7e: content packaged with one and
-		// no .proc would otherwise not load after the bump to 5
-		// F7i ( review O1-2 ): version 5 holds the tangents across an area, 4 per surface; the other kind is an old cache
-		const unsigned int currentMagic = r_areaTangents.GetBool() ? BPROC_MAGIC : BPROC_MAGIC_AREA_CHUNKS;
-		const bool oldCache = magic != currentMagic && ( magic == BPROC_MAGIC_BFG || magic == BPROC_MAGIC_MOC_DATA || magic == BPROC_MAGIC_AREA_CHUNKS || magic == BPROC_MAGIC );
-		if( magic == currentMagic || ( oldCache && ( fileSystem->InProductionMode() || currentTimeStamp == FILE_NOT_FOUND_TIMESTAMP ) ) )
+		const bool tangentsMatch = isV6
+			? ( ( ( bprocFlags & BPROC_FLAG_AREA_TANGENTS ) != 0 ) == r_areaTangents.GetBool() )
+			: ( r_areaTangents.GetBool() ? ( magic == BPROC_MAGIC_AREA_TANGENTS ) : ( magic == BPROC_MAGIC_AREA_CHUNKS ) );
+		const bool knownMagic = isV6 || magic == BPROC_MAGIC_AREA_TANGENTS || magic == BPROC_MAGIC_AREA_CHUNKS || magic == BPROC_MAGIC_MOC_DATA || magic == BPROC_MAGIC_BFG;
+		const bool oldCache = knownMagic && ( !isV6 || !tangentsMatch );
+		const bool hasChunks = isV6 || magic == BPROC_MAGIC_AREA_TANGENTS || magic == BPROC_MAGIC_AREA_CHUNKS;
+
+		if( ( isV6 && tangentsMatch ) || ( oldCache && ( fileSystem->InProductionMode() || currentTimeStamp == FILE_NOT_FOUND_TIMESTAMP ) ) )
 		{
 			file->ReadBig( numEntries );
 			file->ReadString( mapName );
@@ -1142,8 +1459,8 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 					localModels.Append( lastModel );
 
 					// the chunk origin and absolute bounds ParseModel wrote after the blob; an old cache has none
-					// ( track F, F7e: a version 4 cache has them too )
-					if( magic == BPROC_MAGIC || magic == BPROC_MAGIC_AREA_CHUNKS )
+					// ( track F, F7e: v4/v5 caches have them too )
+					if( hasChunks )
 					{
 						idVec3 chunkOrigin;
 						idBounds absBounds;
@@ -1181,6 +1498,24 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 				{
 					ReadBinaryNodes( file );
 				}
+				else if( type == "emissivepanels" )
+				{
+					if( !ReadBinaryEmissivePanels( file ) )
+					{
+						loaded = false;
+						break;
+					}
+				}
+				else if( isV6 )
+				{
+					// forward-compatibility for optional tagged v6 chunks (e.g. Phase 3 decalProj)
+					uint32 chunkBytes = 0;
+					if( file->ReadBig( chunkBytes ) != sizeof( chunkBytes ) || file->Seek( chunkBytes, FS_SEEK_CUR ) != 0 )
+					{
+						loaded = false;
+						break;
+					}
+				}
 				else
 				{
 					idLib::Error( "Binary proc file failed, unexpected type %s\n", type.c_str() );
@@ -1189,7 +1524,7 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 
 			// an old cache's area models kept their absolute vertices: chunk origin 0, and the absolute
 			// bounds are the model's own, as before chunk origins
-			if( loaded && magic != BPROC_MAGIC && magic != BPROC_MAGIC_AREA_CHUNKS )		// track F ( F7e ): a version 4 cache has its chunks
+			if( loaded && !hasChunks )		// track F ( F7e ): v4/v5/v6 caches have chunks
 			{
 				for( int i = 0; i < localModels.Num(); i++ )
 				{
@@ -1218,8 +1553,10 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 		const bool loadPhaseTimes = dmap_phaseTimes.GetBool();
 		const int loadPhaseStart = loadPhaseTimes ? Sys_Milliseconds() : 0;
 
-		// a .bproc that failed part way may have recorded some areas; the parse records them all
+		// a .bproc that failed part way may have recorded some areas or panels; the parse records them all
 		areaChunks.Clear();
+		emissivePanels.Clear();
+		areaSurfaceToPanel.Clear();
 
 		src = new( TAG_RENDER ) idLexer( filename, LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE );
 		if( !src->IsLoaded() )
@@ -1244,11 +1581,13 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 		//puncho - TC0: close the output before taking the end timestamp.
 		{
 		int numEntries = 0;
+		uint32 bprocFlags = r_areaTangents.GetBool() ? BPROC_FLAG_AREA_TANGENTS : 0;
 		idFileLocal outputFile( fileSystem->OpenFileWrite( generatedFileName, "fs_basepath" ) );
 		if( outputFile != NULL )
 		{
-			int magic = r_areaTangents.GetBool() ? BPROC_MAGIC : BPROC_MAGIC_AREA_CHUNKS;		// F7i ( review O1-2 )
+			unsigned int magic = BPROC_MAGIC;
 			outputFile->WriteBig( magic );
+			outputFile->WriteBig( bprocFlags );
 			outputFile->WriteBig( numEntries );
 			outputFile->WriteString( mapName );
 			outputFile->WriteBig( mapTimeStamp );
@@ -1305,6 +1644,17 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 				continue;
 			}
 
+			if( token == "emissivePanels" )
+			{
+				ParseEmissivePanels( src, outputFile );
+				if( emissivePanels.Num() > 0 )
+				{
+					bprocFlags |= BPROC_FLAG_EMISSIVE_PANELS;
+				}
+				numEntries++;
+				continue;
+			}
+
 			src->Error( "idRenderWorldLocal::InitFromMap: bad token \"%s\"", token.c_str() );
 		}
 
@@ -1313,8 +1663,9 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 		if( outputFile != NULL )
 		{
 			outputFile->Seek( 0, FS_SEEK_SET );
-			int magic = r_areaTangents.GetBool() ? BPROC_MAGIC : BPROC_MAGIC_AREA_CHUNKS;		// F7i ( review O1-2 )
+			unsigned int magic = BPROC_MAGIC;
 			outputFile->WriteBig( magic );
+			outputFile->WriteBig( bprocFlags );
 			outputFile->WriteBig( numEntries );
 		}
 
@@ -1326,6 +1677,8 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 			common->Printf( "load phase bproc %i\n", Sys_Milliseconds() - loadPhaseStart );
 		}
 	}
+
+	RebuildEmissivePanelLookup();
 
 
 
