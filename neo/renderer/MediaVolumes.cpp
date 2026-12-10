@@ -61,10 +61,10 @@ idCVar r_fieldFogNoise( "r_fieldFogNoise", "4", CVAR_RENDERER | CVAR_FLOAT | CVA
 idCVar r_fieldFogNoiseScale( "r_fieldFogNoiseScale", "96", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: its widest cell in units ( each further octave half as wide ). The worldspawn's key fog_height_noise_scale", 1.0f, 65536.0f );
 idCVar r_fieldFogNoiseOctaves( "r_fieldFogNoiseOctaves", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "the blanket's top noise: its octaves ( 3: cells of 96, 48 and 24 units ). The worldspawn's key fog_height_noise_octaves", 1, 8 );
 idCVar r_fieldFogNoiseDrift( "r_fieldFogNoiseDrift", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: its drift in units a second along the world's x ( 0 = still ). The worldspawn's key fog_height_noise_drift", -1024.0f, 1024.0f );
-idCVar r_steerableNoise( "r_steerableNoise", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R5b: enable Rice steerable anisotropic Perlin noise (MEDIA_NOISE_STEERABLE=6, FOG_NOISE_STEERABLE=5) and t8 swirl eddies; 0 = isotropic fBm baseline" );
+idCVar r_steerableNoise( "r_steerableNoise", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R5b: enable Rice steerable anisotropic Perlin noise (MEDIA_NOISE_STEERABLE=6, FOG_NOISE_STEERABLE=5) and t8 swirl eddies; 0 = isotropic fBm baseline" );
 static idCVar r_steerableSwirlTest( "r_steerableSwirlTest", "", CVAR_RENDERER | CVAR_NEW, "WP-R5b test: ';' separated Rankine swirl eddies \"x y z R strength [ax ay az]\"; empty = none" );
-idCVar r_mediaElements( "r_mediaElements", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-M1d: populate render world elements from element decls (base/decls/*.decl); 0 = baseline manual table only" );
-idCVar r_mediaStir( "r_mediaStir", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-M2: enable interactive media field events (AddFieldEvent) and 64x64 RG16F stir tiles (t9); 0 = off (0 B / 0 us)" );
+idCVar r_mediaElements( "r_mediaElements", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-M1d: populate render world elements from element decls (base/decls/*.decl); 0 = baseline manual table only" );
+idCVar r_mediaStir( "r_mediaStir", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-M2: enable interactive media field events (AddFieldEvent) and 64x64 RG16F stir tiles (t9); 0 = off (0 B / 0 us)" );
 idCVar r_mediaStirMaxTiles( "r_mediaStirMaxTiles", "32", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-M2: maximum active 64x64 RG16F stir tiles (0..32)", 0, MAX_MEDIA_STIR_TILES );
 extern idCVar r_volumetricFogHeightDistance;	// Passes/VolumetricFogPass.cpp: the height fog's keys make the blanket
 extern idCVar r_volumetricFogHeight;

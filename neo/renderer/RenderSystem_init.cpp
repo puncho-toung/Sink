@@ -125,7 +125,7 @@ idCVar r_useTrilinearFiltering( "r_useTrilinearFiltering", "1", CVAR_RENDERER | 
 // RB: not used anymore
 idCVar r_mocOccluderMinPixels( "r_mocOccluderMinPixels", "0", CVAR_RENDERER | CVAR_FLOAT, "skip occluder surfaces smaller than this projected diameter" );
 idCVar r_mocOccluderMaxDist( "r_mocOccluderMaxDist", "0", CVAR_RENDERER | CVAR_FLOAT, "skip occluder surfaces beyond this distance" );
-idCVar r_mocTriangleBudget( "r_mocTriangleBudget", "0", CVAR_RENDERER | CVAR_INTEGER, "maximum occluder triangles submitted per view; zero unlimited" );
+idCVar r_mocTriangleBudget( "r_mocTriangleBudget", "32768", CVAR_RENDERER | CVAR_INTEGER, "maximum occluder triangles submitted per view; zero unlimited" );
 idCVar r_mocFixes( "r_mocFixes", "7", CVAR_RENDERER | CVAR_INTEGER, "MOC fixes: 1 spot depth, 2 whole tiles, 4 near-plane proxies, 8 culled-light log" );
 idCVar r_lightGatherGrid( "r_lightGatherGrid", "0", CVAR_RENDERER | CVAR_INTEGER, "minimum area refs for spatial light gather; zero off" );
 idCVar r_lightGatherCell( "r_lightGatherCell", "1024", CVAR_RENDERER | CVAR_FLOAT, "minimum light-gather XY cell extent" );
@@ -345,21 +345,21 @@ idCVar r_showLightGrid( "r_showLightGrid", "0", CVAR_RENDERER | CVAR_INTEGER | C
 idCVar r_useLightGrid( "r_useLightGrid", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 // ---- TRACK J ( WP-J8 ) ----
 idCVar r_probeNormalize( "r_probeNormalize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "D2: scale probe specular reflections down by local light-grid irradiance over the view probes' SH irradiance (never brightens); 0 = off" );
-idCVar r_ambientMultiBounce( "r_ambientMultiBounce", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "D3: colour ambient occlusion by surface albedo ( 0 = off, 1 = Jimenez fit clamped below scalar AO, 2 = Stewart-Langer physical multi-bounce AO )", 0, 2 );
+idCVar r_ambientMultiBounce( "r_ambientMultiBounce", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "D3: colour ambient occlusion by surface albedo ( 0 = off, 1 = Jimenez fit clamped below scalar AO, 2 = Stewart-Langer physical multi-bounce AO )", 0, 2 );
 // ---- END TRACK J ----
 // ---- TRACK J ( WP-J35 ) ----
 idCVar r_probeReflectionDim( "r_probeReflectionDim", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J35: dim each probe reflection on a light-grid surface by the grid's light there over the three probes' light for the same normal, per pixel ( never brightens; with r_probeNormalize 1 it keeps D2's ratio too ); 0 = off ( D2 as built ), 2 = debug view of the unclamped ratio ( blue: no data )", 0, 2 );
 // ---- END TRACK J ----
 // ---- WP-R1 / WP-R2 ( Wave 1B ) ----
-idCVar r_probeSpecularCullThreshold( "r_probeSpecularCullThreshold", "0.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-R1: weight-space heuristic to early-cull envprobe depth march and cubemap fetches when max weight <= threshold ( 0 = off )", 0.0f, 0.1f );
-idCVar r_probeRoughMarchCap( "r_probeRoughMarchCap", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R1: smoothly reduce ParallaxCorrectAndOcclude march steps down to 2 on rough surfaces" );
-idCVar r_shHemisphereOcclusion( "r_shHemisphereOcclusion", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: project non-lightgrid L2 SH ambient onto geometric normal hemisphere (Roughton HLSH Gram) with free self-bounce (adds albedo-tinted bounce on strongly bumped surfaces)" );
-idCVar r_lightGridConeSteer( "r_lightGridConeSteer", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: steer lightgrid octahedral lookup normal by AO visibility toward geometric normal and clamp above geometric horizon" );
+idCVar r_probeSpecularCullThreshold( "r_probeSpecularCullThreshold", "0.0005", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-R1: weight-space heuristic to early-cull envprobe depth march and cubemap fetches when max weight <= threshold ( 0 = off )", 0.0f, 0.1f );
+idCVar r_probeRoughMarchCap( "r_probeRoughMarchCap", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R1: smoothly reduce ParallaxCorrectAndOcclude march steps down to 2 on rough surfaces" );
+idCVar r_shHemisphereOcclusion( "r_shHemisphereOcclusion", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: project non-lightgrid L2 SH ambient onto geometric normal hemisphere (Roughton HLSH Gram) with free self-bounce (adds albedo-tinted bounce on strongly bumped surfaces)" );
+idCVar r_lightGridConeSteer( "r_lightGridConeSteer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: steer lightgrid octahedral lookup normal by AO visibility toward geometric normal and clamp above geometric horizon" );
 // ---- END WP-R1 / WP-R2 ----
 // ---- WP-G2 ( Track G-Core ) ----
-idCVar r_staticModelBlocks( "r_staticModelBlocks", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-G2: upload multi-surface static prop models in shared static blocks for RB_JoinTouching; read at level load" );
-idCVar r_sortModelSurfaces( "r_sortModelSurfaces", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-G2: sort opaque surfaces of a static prop model together at the entity's depth so block chunks stay contiguous" );
-idCVar r_shadowModelLodBias( "r_shadowModelLodBias", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-G2: LOD level bias for shadow casting on non-bake views when model has coarser LOD siblings", 0, 3 );
+idCVar r_staticModelBlocks( "r_staticModelBlocks", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-G2: upload multi-surface static prop models in shared static blocks for RB_JoinTouching; read at level load" );
+idCVar r_sortModelSurfaces( "r_sortModelSurfaces", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-G2: sort opaque surfaces of a static prop model together at the entity's depth so block chunks stay contiguous" );
+idCVar r_shadowModelLodBias( "r_shadowModelLodBias", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-G2: LOD level bias for shadow casting on non-bake views when model has coarser LOD siblings", 0, 3 );
 // ---- END WP-G2 ----
 // ---- WP-E1 ( Wave 2C ) ----
 idCVar r_emissiveScale( "r_emissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: global multiplier for baked emissive surfaces (0 disables emissive scaling)", 0.0f, 100.0f );

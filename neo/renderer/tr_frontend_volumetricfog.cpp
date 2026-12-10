@@ -33,7 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "VolumetricFog.h"
 #include "MediaVolume.h"
 
-idCVar r_volumetricFogLightGrid( "r_volumetricFogLightGrid", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R5: sample up to 4 visible portal-area LightGrids via wave-LDS prefetch for volumetric fog ambient GI; 0 = global SH ambient baseline" );
+idCVar r_volumetricFogLightGrid( "r_volumetricFogLightGrid", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R5: sample up to 4 visible portal-area LightGrids via wave-LDS prefetch for volumetric fog ambient GI; 0 = global SH ambient baseline" );
 
 /*
 ==========================================================================================

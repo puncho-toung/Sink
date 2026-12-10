@@ -37,7 +37,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "VolumetricFogPass.h"
 #include "LightFroxelPass.h"
 
-idCVar r_lightFroxels( "r_lightFroxels", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW,
+idCVar r_lightFroxels( "r_lightFroxels", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW,
 					   "WP-L1: per-light froxel media shadow volumes (0 = off / strict 0-parity, 1 = mediaShadows lights, 2 = force all eligible lights)", 0, 2 );
 idCVar r_lightFroxelsMaxLights( "r_lightFroxelsMaxLights", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW,
 								 "WP-L1: maximum active lights per view allocated in the light froxel atlas", 1, LF_MAX_ROWS );

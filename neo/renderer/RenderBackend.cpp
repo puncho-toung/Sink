@@ -72,11 +72,11 @@ idCVar r_glowRectOptimize( "r_glowRectOptimize", "1", CVAR_RENDERER | CVAR_BOOL 
 
 // WP-RETRO ( Wave 1A ): the minimal retroreflective microfacet BRDF ( Portsmouth et al., JCGT 2026 ) on materials
 // with the keyword "retroreflective" ( Material.cpp ). Off by default: 0 is today's picture, byte for byte
-idCVar r_retroreflective( "r_retroreflective", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "enable minimal retroreflective microfacet BRDF on retroreflective-tagged materials" );
+idCVar r_retroreflective( "r_retroreflective", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "enable minimal retroreflective microfacet BRDF on retroreflective-tagged materials" );
 
 // WP-R0 ( Wave 1A ): the G-buffer fill's normal/alpha parity fixes ( gbuffer.ps.hlsl and ssr_gbuffer.ps.hlsl read
 // rpPSXDistortions.w as the mode: -1 plain, -2 complementary vertex blend ). Off by default: 0 is today's picture
-idCVar r_gbufferNormalFix( "r_gbufferNormalFix", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "fix G-buffer normal normalization, vertex-color darkening/blending, ssr_gbuffer duplicate fetch and MS_LIVE parity" );
+idCVar r_gbufferNormalFix( "r_gbufferNormalFix", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "fix G-buffer normal normalization, vertex-color darkening/blending, ssr_gbuffer duplicate fetch and MS_LIVE parity" );
 
 static ID_INLINE bool R_LightListParmsMatch( const lightListSurface_t* a, const lightListSurface_t* b )
 {

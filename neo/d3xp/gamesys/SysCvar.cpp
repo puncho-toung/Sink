@@ -435,7 +435,7 @@ idCVar g_dormantWorldRadius( "g_dormantWorldRadius", "10240", CVAR_GAME | CVAR_F
 //puncho end
 // TRACK J ( WP-J22 ): read by idMapFile::Parse by name ( idlib ), so the game, the AAS compiler and the editor's save read it alike;
 // rbdmap has no such cvar and never merges a relight patch. Not archived; 0 until the run's end ( ledger ruling 6 )
-idCVar g_relight( "g_relight", "0", CVAR_GAME | CVAR_BOOL, "1 = a map loads its lights as emitters from maps/<map>_relight.map ( the converted retail maps ), merged before the _extra_ents patches; read at map load. A save restores its lights as saved, so a game saved at one value and loaded at the other keeps its lights until the map loads again, and a world record drops the state of the lights the switch changed" );
+idCVar g_relight( "g_relight", "1", CVAR_GAME | CVAR_BOOL, "1 = a map loads its lights as emitters from maps/<map>_relight.map ( the converted retail maps ), merged before the _extra_ents patches; read at map load. A save restores its lights as saved, so a game saved at one value and loaded at the other keeps its lights until the map loads again, and a world record drops the state of the lights the switch changed" );
 // TRACK J end
 
 // RB: new game mode vars

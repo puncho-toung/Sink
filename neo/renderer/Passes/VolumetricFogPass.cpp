@@ -87,9 +87,9 @@ static idCVar r_volumetricFogZones( "r_volumetricFogZones", "0", CVAR_RENDERER |
 // V6 ( row 176 ): the band at the fog light's reach ( R_VolumetricFogLightReachBand, tr_frontend_volumetricfog.cpp )
 static idCVar r_volumetricFogLightReachBand( "r_volumetricFogLightReachBand", "0.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "a band of hysteresis at the fog's reach, as a share of it: a fog light the froxel fog did not take is taken only once its volume lies nearer than the reach less the band, and one it took is kept until its volume passes the reach, so a light near the fog's far end does not swap between the fog pass and the fog volume; 0 = the reach alone", 0.0f, 0.5f );
 // WP-R3: the slice-occupancy mask and the wave-cull inject. Both default off: with both 0 the picture is byte-for-byte the baseline
-static idCVar r_volumetricFogSliceMask( "r_volumetricFogSliceMask", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the resolve and the integrate skip a slice of a column the slice-occupancy mask ( froxel_slice_mask ) marks empty; 0 = every slice is read ( the path before WP-R3 )" );
-static idCVar r_volumetricFogWaveCull( "r_volumetricFogWaveCull", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the inject culls a whole wave of froxel threads at once where the device supports compute wave ops ( Vulkan ); 0 = the per-thread path ( the path before WP-R3 )" );
-static idCVar r_volumetricFogDepthWarp( "r_volumetricFogDepthWarp", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R4: guard-sliced 4-cluster piecewise log-depth warp for bounded fog volumes; 0 = uniform log baseline" );
+static idCVar r_volumetricFogSliceMask( "r_volumetricFogSliceMask", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the resolve and the integrate skip a slice of a column the slice-occupancy mask ( froxel_slice_mask ) marks empty; 0 = every slice is read ( the path before WP-R3 )" );
+static idCVar r_volumetricFogWaveCull( "r_volumetricFogWaveCull", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the inject culls a whole wave of froxel threads at once where the device supports compute wave ops ( Vulkan ); 0 = the per-thread path ( the path before WP-R3 )" );
+static idCVar r_volumetricFogDepthWarp( "r_volumetricFogDepthWarp", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R4: guard-sliced 4-cluster piecewise log-depth warp for bounded fog volumes; 0 = uniform log baseline" );
 extern idCVar r_steerableNoise;
 extern idCVar r_volumetricFogLightGrid;
 // ---- TRACK V ( V6 ): the idle view ( bite V6h ). Fog is placed in volumes with bounds, as lights are: a view that holds

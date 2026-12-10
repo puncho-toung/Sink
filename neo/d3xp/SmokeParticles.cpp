@@ -39,7 +39,7 @@ static const float SMOKE_ANCHOR_GRID = 4096.0f;
 // H2: the smoke's surfaces span the whole world ( MIN_WORLD_COORD .. MAX_WORLD_COORD ) so that a particle is never
 // frustum-culled out of a view it is partly in. r_smokeTightBounds 1 folds each surface's bounds to its own quads
 // instead, so a distant burst culls; 0 ( the default ) keeps the whole-world bounds, byte-for-byte as before
-static idCVar r_smokeTightBounds( "r_smokeTightBounds", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "compute tight particle AABBs for idSmokeParticles instead of MIN_WORLD_COORD/MAX_WORLD_COORD" );
+static idCVar r_smokeTightBounds( "r_smokeTightBounds", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "compute tight particle AABBs for idSmokeParticles instead of MIN_WORLD_COORD/MAX_WORLD_COORD" );
 
 /*
 ================
