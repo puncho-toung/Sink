@@ -1138,26 +1138,28 @@ void idMaterial::ParseBlend( idLexer& src, shaderStage_t* stage )
 		return;
 	}
 
+	const uint64 nonBlendBits = stage->drawStateBits & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS );
+
 	// blending combinations
 	if( !token.Icmp( "blend" ) )
 	{
-		stage->drawStateBits = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA;
+		stage->drawStateBits = nonBlendBits | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA;
 		return;
 	}
 	if( !token.Icmp( "add" ) )
 	{
-		stage->drawStateBits = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE;
+		stage->drawStateBits = nonBlendBits | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE;
 		return;
 	}
 	if( !token.Icmp( "filter" ) || !token.Icmp( "modulate" ) )
 	{
-		stage->drawStateBits = GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO;
+		stage->drawStateBits = nonBlendBits | GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO;
 		return;
 	}
 	if( !token.Icmp( "none" ) )
 	{
 		// none is used when defining an alpha mask that doesn't draw
-		stage->drawStateBits = GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE;
+		stage->drawStateBits = nonBlendBits | GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE;
 		return;
 	}
 	if( !token.Icmp( "bumpmap" ) || !token.Icmp( "normalmap" ) )
@@ -1185,7 +1187,7 @@ void idMaterial::ParseBlend( idLexer& src, shaderStage_t* stage )
 	}
 	dstBlend = NameToDstBlendMode( token );
 
-	stage->drawStateBits = srcBlend | dstBlend;
+	stage->drawStateBits = nonBlendBits | srcBlend | dstBlend;
 }
 
 /*
@@ -2576,7 +2578,7 @@ void idMaterial::AddImplicitStages( const textureRepeat_t trpDefault /* = TR_REP
 		{
 			hasSpecular = true;
 		}
-		if( pd->parseStages[i].texture.texgen == TG_REFLECT_CUBE )
+		if( pd->parseStages[i].texture.texgen == TG_REFLECT_CUBE || pd->parseStages[i].texture.texgen == TG_REFLECT_CUBE2 )
 		{
 			hasReflection = true;
 		}

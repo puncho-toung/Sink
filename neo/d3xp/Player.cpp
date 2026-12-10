@@ -8990,8 +8990,8 @@ idPlayer::StartFxOnBone
 */
 void idPlayer::StartFxOnBone( const char* fx, const char* bone )
 {
-	idVec3 offset;
-	idMat3 axis;
+	idVec3 offset = GetPhysics()->GetOrigin();
+	idMat3 axis = GetPhysics()->GetAxis();
 	jointHandle_t jointHandle = GetAnimator()->GetJointHandle( bone );
 
 	if( jointHandle == INVALID_JOINT )

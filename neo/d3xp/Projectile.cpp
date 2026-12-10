@@ -352,7 +352,12 @@ void idProjectile::Create( idEntity* owner, const idVec3& start, const idVec3& d
 	Unbind();
 
 	// align z-axis of model with the direction
-	axis = dir.ToMat3();
+	idVec3 safeDir = dir;
+	if( safeDir.Normalize() < 1e-4f )
+	{
+		safeDir.Set( 1.0f, 0.0f, 0.0f );
+	}
+	axis = safeDir.ToMat3();
 	tmp = axis[2];
 	axis[2] = axis[0];
 	axis[0] = -tmp;
@@ -551,7 +556,12 @@ void idProjectile::Launch( const idVec3& start, const idVec3& dir, const idVec3&
 	Unbind();
 
 	// align z-axis of model with the direction
-	axis = dir.ToMat3();
+	idVec3 safeDir = dir;
+	if( safeDir.Normalize() < 1e-4f )
+	{
+		safeDir.Set( 1.0f, 0.0f, 0.0f );
+	}
+	axis = safeDir.ToMat3();
 	tmp = axis[2];
 	axis[2] = axis[0];
 	axis[0] = -tmp;
@@ -1277,7 +1287,12 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 
 	if( spawnArgs.GetVector( "detonation_axis", "", normal ) )
 	{
-		GetPhysics()->SetAxis( normal.ToMat3() );
+		idVec3 safeNormal = normal;
+		if( safeNormal.Normalize() < 1e-4f )
+		{
+			safeNormal.Set( 0.0f, 0.0f, 1.0f );
+		}
+		GetPhysics()->SetAxis( safeNormal.ToMat3() );
 	}
 	GetPhysics()->SetOrigin( collision.endpos + 2.0f * collision.c.normal );
 

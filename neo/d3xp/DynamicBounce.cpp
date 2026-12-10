@@ -548,6 +548,13 @@ void idDynamicBounceSystem::PushSlotLight( bounceSlot_t& slot )
 	}
 	idVec3 left, up;
 	fwd.OrthogonalBasis( left, up );
+	left = left - fwd * ( left * fwd );
+	if( left.Normalize() < 1e-4f )
+	{
+		const idVec3 ref = ( idMath::Fabs( fwd.z ) < 0.9f ) ? idVec3( 0.0f, 0.0f, 1.0f ) : idVec3( 1.0f, 0.0f, 0.0f );
+		left = ref.Cross( fwd );
+		left.Normalize();
+	}
 	up = fwd.Cross( left );
 	up.Normalize();
 	rl.axis[0] = fwd;

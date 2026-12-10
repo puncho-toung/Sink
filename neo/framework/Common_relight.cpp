@@ -790,7 +790,33 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 		out.Set( "emit_texture", "1" );
 	}
 	const idVec3 radius( Max( light.lightRadius.x, 1.0f ), Max( light.lightRadius.y, 1.0f ), Max( light.lightRadius.z, 1.0f ) );
-	if( unshadowed || projected )
+	idVec3 centre = light.lightCenter;
+	const bool attached = ( args.GetString( "model" )[0] != '\0' ) || ( args.GetString( "bind" )[0] != '\0' );
+	bool snapped = false;
+	if( !projected && args.GetString( "bindToJoint" )[0] != '\0'
+			&& args.GetString( "model" )[0] != '\0'
+			&& idStr::Icmp( args.GetString( "model" ), args.GetString( "name" ) ) == 0 )
+	{
+		idVec3 entOrigin;
+		args.GetVector( "origin", "0 0 0", entOrigin );
+		const idVec3 bulb = light.origin + light.axis * centre;
+		if( ( light.origin - entOrigin ).Length() > 128.0f && ( bulb - entOrigin ).Length() > 32.0f )
+		{
+			idVec3 snapTarget = entOrigin;
+			snapTarget.z = idMath::ClampFloat( entOrigin.z - 32.0f, entOrigin.z, bulb.z );
+			centre = ( snapTarget - light.origin ) * light.axis.Transpose();
+			snapped = true;
+			note += note.Length() ? ", " : "";
+			note += "snapped light_center to bindToJoint flare origin";
+		}
+	}
+	float offset = 0.0f;
+	for( int i = 0; i < 3; i++ )
+	{
+		offset = Max( offset, idMath::Fabs( centre[i] ) / radius[i] );
+	}
+	const bool preserveCentre = ( !projected ) && ( !unshadowed || snapped || ( attached && centre.LengthSqr() > 0.25f && offset < 1.0f ) );
+	if( !preserveCentre )
 	{
 		// ( c ): the bulb at the box's centre, the box kept, the centred curve
 		const relightCurve_t& curve = RL_Curve( table, firstImage, -1 );
@@ -801,13 +827,10 @@ static int RL_ConvertLight( const relightTable_t& table, const idDict& args, con
 		return RF_OMNI;
 	}
 	// ( b ): the bulb at the lamp, today's box inside the emitter's, the reach fit at the nearest tabled offset
-	const idVec3 centre = light.lightCenter;
 	idVec3 grown;
-	float offset = 0.0f;
 	for( int i = 0; i < 3; i++ )
 	{
 		grown[i] = radius[i] + idMath::Fabs( centre[i] );
-		offset = Max( offset, idMath::Fabs( centre[i] ) / radius[i] );
 	}
 	int bin = 0;
 	for( int i = 1; i < RELIGHT_OFFSETS; i++ )

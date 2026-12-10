@@ -188,35 +188,43 @@ static unsigned int LightSetHashFloats( unsigned int h, const float* f, int n )
 	return h;
 }
 
-// the names another entity of the loaded map targets ( any "target*" key, matched as idGameLocal::GetTargets matches the
-// keys and FindEntity the names ), cached for the map file: its address, name, file time, geometry and entity count ( J29
-// review 5: a map loaded again, or another one at the same address, builds the list again )
-static bool LightSetIsTargeted( const char* name )
+// cached target and bind-master lookup for the loaded map file: its address, name, file time, geometry and entity count ( J29
+// review 5: a map loaded again, or another one at the same address, builds the lists again )
+struct lightSetMapCache_t
 {
-	static const idMapFile* cachedMap = NULL;
-	static int cachedEntities = -1;
-	static idStr cachedName;
-	static ID_TIME_T cachedTime = 0;
-	static unsigned int cachedCRC = 0;
-	static idStrList targetNames;
-	static idHashIndex targetHash;
-	const idMapFile* map = gameLocal.GetLoadedMap();
-	if( map == NULL || name == NULL || name[0] == '\0' )
+	const idMapFile*	map = NULL;
+	int					numEntities = -1;
+	idStr				name;
+	ID_TIME_T			fileTime = 0;
+	unsigned int		geometryCRC = 0;
+	idStrList			targetNames;
+	idHashIndex			targetHash;
+	idStrList			entNames;
+	idStrList			entClassnames;
+	idStrList			entBinds;
+	idHashIndex			entHash;
+
+	void Ensure( const idMapFile* loadedMap )
 	{
-		return false;
-	}
-	if( map != cachedMap || map->GetNumEntities() != cachedEntities || map->GetFileTime() != cachedTime || map->GetGeometryCRC() != cachedCRC || cachedName.Cmp( map->GetName() ) != 0 )
-	{
-		cachedMap = map;
-		cachedEntities = map->GetNumEntities();
-		cachedTime = map->GetFileTime();
-		cachedCRC = map->GetGeometryCRC();
-		cachedName = map->GetName();
+		if( loadedMap == map && loadedMap->GetNumEntities() == numEntities && loadedMap->GetFileTime() == fileTime
+				&& loadedMap->GetGeometryCRC() == geometryCRC && name.Cmp( loadedMap->GetName() ) == 0 )
+		{
+			return;
+		}
+		map = loadedMap;
+		numEntities = loadedMap->GetNumEntities();
+		fileTime = loadedMap->GetFileTime();
+		geometryCRC = loadedMap->GetGeometryCRC();
+		name = loadedMap->GetName();
 		targetNames.Clear();
 		targetHash.Clear();
-		for( int e = 0; e < map->GetNumEntities(); e++ )
+		entNames.Clear();
+		entClassnames.Clear();
+		entBinds.Clear();
+		entHash.Clear();
+		for( int e = 0; e < numEntities; e++ )
 		{
-			const idMapEntity* ent = map->GetEntity( e );
+			const idMapEntity* ent = loadedMap->GetEntity( e );
 			for( const idKeyValue* kv = ent->epairs.MatchPrefix( "target", NULL ); kv != NULL; kv = ent->epairs.MatchPrefix( "target", kv ) )
 			{
 				const idStr& value = kv->GetValue();
@@ -225,16 +233,188 @@ static bool LightSetIsTargeted( const char* name )
 					targetHash.Add( targetHash.GenerateKey( value.c_str(), true ), targetNames.Append( value ) );
 				}
 			}
+			const char* entName = ent->epairs.GetString( "name", "" );
+			if( entName[0] != '\0' )
+			{
+				const int idx = entNames.Append( entName );
+				entClassnames.Append( ent->epairs.GetString( "classname", "" ) );
+				entBinds.Append( ent->epairs.GetString( "bind", "" ) );
+				entHash.Add( entHash.GenerateKey( entName, false ), idx );
+			}
 		}
 	}
-	for( int i = targetHash.First( targetHash.GenerateKey( name, true ) ); i != -1; i = targetHash.Next( i ) )
+
+	int FindEntityIndex( const char* entName ) const
 	{
-		if( targetNames[i] == name )
+		if( entName == NULL || entName[0] == '\0' )
+		{
+			return -1;
+		}
+		for( int i = entHash.First( entHash.GenerateKey( entName, false ) ); i != -1; i = entHash.Next( i ) )
+		{
+			if( entNames[i].Icmp( entName ) == 0 )
+			{
+				return i;
+			}
+		}
+		return -1;
+	}
+};
+
+static lightSetMapCache_t& LightSetGetMapCache( const idMapFile* map )
+{
+	static lightSetMapCache_t cache;
+	cache.Ensure( map );
+	return cache;
+}
+
+static bool LightSetIsTargeted( const char* name )
+{
+	const idMapFile* map = gameLocal.GetLoadedMap();
+	if( map == NULL || name == NULL || name[0] == '\0' )
+	{
+		return false;
+	}
+	const lightSetMapCache_t& cache = LightSetGetMapCache( map );
+	for( int i = cache.targetHash.First( cache.targetHash.GenerateKey( name, true ) ); i != -1; i = cache.targetHash.Next( i ) )
+	{
+		if( cache.targetNames[i] == name )
 		{
 			return true;
 		}
 	}
 	return false;
+}
+
+// returns true if a bound light's master fixture stays in place closely enough that a fixed-position bounce set holds:
+// dangling bind targets (never bound at runtime), hanging env_swinglight* fixtures, or purely static ancestor chains.
+// Translating movers/elevators and rotating spotlight mounts remain excluded.
+static bool LightSetBindAllowsBounce( const char* bindName )
+{
+	if( bindName == NULL || bindName[0] == '\0' )
+	{
+		return true;
+	}
+	if( idStr::Icmp( bindName, "worldspawn" ) == 0 || idStr::Icmp( bindName, "world" ) == 0 )
+	{
+		return true;
+	}
+	const idMapFile* map = gameLocal.GetLoadedMap();
+	if( map == NULL )
+	{
+		return false;
+	}
+	const lightSetMapCache_t& cache = LightSetGetMapCache( map );
+	int idx = cache.FindEntityIndex( bindName );
+	if( idx < 0 )
+	{
+		return true;		// dangling bind: Event_SpawnBind never attaches this light
+	}
+	const idStr& masterClass = cache.entClassnames[idx];
+	if( idStr::Icmpn( masterClass.c_str(), "env_swinglight", 14 ) == 0 )
+	{
+		return true;		// hanging swinglight fixture (including sway-only anchors)
+	}
+	// walk bind ancestors to ensure every entity in the chain is purely static
+	const int maxHops = 16;
+	idStr curName = bindName;
+	for( int hop = 0; hop < maxHops; hop++ )
+	{
+		idx = cache.FindEntityIndex( curName.c_str() );
+		if( idx < 0 )
+		{
+			return true;	// broken ancestor chain stays unattached
+		}
+		const idStr& cls = cache.entClassnames[idx];
+		bool isStatic = ( cls.Icmp( "func_static" ) == 0 || cls.Icmp( "worldspawn" ) == 0 || cls.Icmp( "world" ) == 0 );
+		if( !isStatic )
+		{
+			const idDeclEntityDef* def = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, cls.c_str(), false ) );
+			isStatic = ( def != NULL && idStr::Icmp( def->dict.GetString( "spawnclass" ), "idStaticEntity" ) == 0 );
+		}
+		if( !isStatic )
+		{
+			return false;
+		}
+		const idStr& parentBind = cache.entBinds[idx];
+		if( parentBind.Length() == 0 || parentBind.Icmp( "worldspawn" ) == 0 || parentBind.Icmp( "world" ) == 0 )
+		{
+			return true;
+		}
+		curName = parentBind;
+	}
+	return false;
+}
+
+// emitter-normalized effective color max matching emitter.inc.hlsl's spherical volume-mean attenuation relative
+// to centered lights/squarelight1 (0.1306), compensating relightMap's offset radius-growth & curve-factor scaling
+static float LightSetEffectiveColorMax( const idVec3& onColor, const renderLight_t& rl )
+{
+	const float cMax = Max( onColor.x, Max( onColor.y, onColor.z ) );
+	if( cMax <= 0.0f || !EM_ShadesAsEmitter( rl.emitter ) || rl.emitter.shape == EM_SUN )
+	{
+		return cMax;
+	}
+	const float range = Max( EM_Range( rl.lightRadius ), 1.0f );
+	const float start = idMath::ClampFloat( 0.0f, range - 1.0f, rl.emitter.start );
+	const float inner = start / range;
+	const float k = ( range - start ) / Max( rl.emitter.size, 1.0f );
+	const float denom = Max( 1.0f - inner, 1e-3f );
+	const int N = 32;
+	float sum = 0.0f;
+	for( int i = 0; i < N; i++ )
+	{
+		const float t = ( i + 0.5f ) / ( float )N;
+		const float u = idMath::ClampFloat( 0.0f, 1.0f, ( t - inner ) / denom );
+		float f = 0.0f;
+		if( rl.emitter.falloff == EMF_LINEAR )
+		{
+			f = 1.0f - u;
+		}
+		else if( rl.emitter.falloff == EMF_SMOOTH )
+		{
+			f = 1.0f - ( u * u * ( 3.0f - 2.0f * u ) );
+		}
+		else if( rl.emitter.falloff == EMF_EXPONENTIAL )
+		{
+			const float w = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - u * u * u * u );
+			f = ( w * w ) * idMath::Exp( -k * u );
+		}
+		else if( rl.emitter.falloff == EMF_INVSQUARE_CLAMPED )
+		{
+			const float w = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - u * u * u * u );
+			const float d = u * k + 1e-3f;
+			f = ( w * w ) / ( d * d + 1.0f );
+		}
+		else
+		{
+			const float w = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - u * u * u * u );
+			const float d = u * k + 1e-3f;
+			f = ( w * w ) / ( d * d );
+		}
+		if( rl.emitter.energyClamp )
+		{
+			f = idMath::ClampFloat( 0.0f, 1.0f, f );
+		}
+		else
+		{
+			f = Min( f, 64.0f );
+		}
+		sum += f * t * t;
+	}
+	const float meanAtten = 3.0f * sum / ( float )N;
+	float g = 1.0f;
+	if( rl.emitter.shape == EM_OMNI )
+	{
+		float maxFrac = 0.0f;
+		for( int i = 0; i < 3; i++ )
+		{
+			const float rAxis = Max( rl.lightRadius[i], 1.0f );
+			maxFrac = Max( maxFrac, Min( idMath::Fabs( rl.lightCenter[i] ) / rAxis, 0.75f ) );
+		}
+		g = Min( 1.0f / ( 1.0f - maxFrac ), 1.75f );
+	}
+	return cMax * ( meanAtten / 0.1306f ) * g * g;
 }
 
 // what sets a light's strength now against its reference strength: its material, its colour and its parms ( 3, 5, 6 and 7
@@ -300,9 +480,10 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 		key = ( idStr::Cmp( hand, "1" ) == 0 ) ? LightSetHashOwn( key, entityName, rl ) : LightSetHashLook( LightSetHash( LightSetHash( LightSetHash( key, "name:" ), hand ), "|" ), args, rl );	// "|": no word and material run together ( Neon's third read )
 		return ( key != 0 ) ? ( int )key : 1;
 	}
-	if( args.GetString( "bind", "" )[0] != '\0' )
+	const char* bindName = args.GetString( "bind", "" );
+	if( bindName[0] != '\0' && !LightSetBindAllowsBounce( bindName ) )
 	{
-		return 0;		// BL-7: baked where it spawns
+		return 0;		// BL-7: moving/rotating bound light stays baked where it spawns
 	}
 	if( args.GetInt( "style", "-1" ) >= 0 && !EM_ShadesAsEmitter( rl.emitter ) )		// TRACK J ( WP-J26 ): at emit_texture 2 a style applies, as SharedThink
 	{
@@ -325,7 +506,7 @@ static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const
 	{
 		radius = Max( rl.target.Length(), ( rl.end - rl.start ).Length() );
 	}
-	if( radius < 96.0f || Max( onColor.x, Max( onColor.y, onColor.z ) ) < 0.1f )
+	if( radius < 96.0f || LightSetEffectiveColorMax( onColor, rl ) < 0.1f )
 	{
 		return 0;
 	}
@@ -1965,7 +2146,7 @@ idLight::GetPhysicsToSoundTransform
 */
 bool idLight::GetPhysicsToSoundTransform( idVec3& origin, idMat3& axis )
 {
-	origin = localLightOrigin + renderLight.lightCenter;
+	origin = localLightOrigin + localLightAxis * renderLight.lightCenter;
 	axis = localLightAxis * GetPhysics()->GetAxis();
 	return true;
 }

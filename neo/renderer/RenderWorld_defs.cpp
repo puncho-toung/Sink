@@ -613,10 +613,12 @@ void R_DeriveLightData( idRenderLightLocal* light )
 		idRenderMatrix cullMatrix;
 		idRenderMatrix::CreateFromOriginAxis( cullApex, light->parms.axis, cullMatrix );
 
-		idRenderMatrix inverseCullMatrix;
+		idRenderMatrix inverseCullMatrix = renderMatrix_identity;
 		if( !idRenderMatrix::Inverse( cullMatrix, inverseCullMatrix ) )
 		{
 			idLib::Warning( "emitter lightMatrix invert failed" );
+			idRenderMatrix::CreateFromOriginAxis( cullApex, mat3_identity, cullMatrix );
+			idRenderMatrix::Inverse( cullMatrix, inverseCullMatrix );
 		}
 
 		idRenderMatrix::Multiply( cullProject, inverseCullMatrix, light->baseLightProject );
@@ -632,6 +634,7 @@ void R_DeriveLightData( idRenderLightLocal* light )
 		if( !idRenderMatrix::Inverse( light->baseLightProject, light->inverseBaseLightProject ) )
 		{
 			idLib::Warning( "baseLightProject invert failed" );
+			light->inverseBaseLightProject = renderMatrix_identity;
 		}
 
 		idRenderMatrix::ProjectedBounds( light->globalLightBounds, light->inverseBaseLightProject, bounds_zeroOneCube, false );

@@ -922,8 +922,8 @@ ID_INLINE void idVec3::OrthogonalBasis( idVec3& left, idVec3& up ) const
 		up[1] = z * s;
 		up[2] = -y * s;
 		left[0] = l * s;
-		left[1] = -x * up[2];
-		left[2] = x * up[1];
+		left[1] = x * up[2];
+		left[2] = -x * up[1];
 	}
 	else
 	{

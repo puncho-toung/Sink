@@ -6284,6 +6284,7 @@ void idAI::GetMuzzle( const char* jointname, idVec3& muzzle, idMat3& axis )
 	{
 		muzzle = physicsObj.GetOrigin() + viewAxis[ 0 ] * physicsObj.GetGravityAxis() * 14;
 		muzzle -= physicsObj.GetGravityNormal() * physicsObj.GetBounds()[ 1 ].z * 0.5f;
+		axis = viewAxis * physicsObj.GetGravityAxis();
 	}
 	else
 	{
@@ -6303,8 +6304,8 @@ idAI::TriggerWeaponEffects
 */
 void idAI::TriggerWeaponEffects( const idVec3& muzzle )
 {
-	idVec3 org;
-	idMat3 axis;
+	idVec3 org = muzzle;
+	idMat3 axis = viewAxis * physicsObj.GetGravityAxis();
 
 	if( !g_muzzleFlash.GetBool() )
 	{

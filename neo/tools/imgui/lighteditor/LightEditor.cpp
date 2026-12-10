@@ -4727,7 +4727,7 @@ void LightEditor::Draw()
 
 					// TRACK J ( WP-J29 ): the light's set in the baked light grid ( the key as written; Light.cpp LightBounceSetKey )
 					changes |= ImGui::InputText( "Bounce set", cur.bounceSet, sizeof( cur.bounceSet ) );
-					ImGui::SetItemTooltip( "%s", "Empty: automatic ( a light that flickers, pulses with a sound, starts off, can be broken or is the target of another entity bakes its bounce apart, added back at its strength of the moment ). 0: baked in with the still lights. 1: baked apart on its own. Any other word: baked apart with every light of that word, as one bank. Takes effect at the next light-grid bake" );
+					ImGui::SetItemTooltip( "%s", "Empty: automatic ( a light that flickers, pulses with a sound, starts off, can be broken or is the target of another entity bakes its bounce apart, added back at its strength of the moment; hanging swinglights and static-bound lights are included, with emitter intensity normalized to 0.1 ). 0: baked in with the still lights. 1: baked apart on its own. Any other word: baked apart with every light of that word, as one bank. Takes effect at the next light-grid bake" );
 
 					// rough edges: without shadows the softness has nothing to soften; the rows are off and say why
 					ImGui::BeginDisabled( !cur.castShadows );
