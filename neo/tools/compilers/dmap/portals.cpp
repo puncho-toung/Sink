@@ -745,6 +745,12 @@ bool FloodEntities( tree_t* tree )
 
 		mapEnt->epairs.GetString( "classname", "", &cl );
 
+		if( !strcmp( cl, "env_probe" ) )
+		{
+			// env_probe markers (including _extra_ents.map placements) are not BSP room occupants
+			continue;
+		}
+
 		if( !strcmp( cl, "light" ) )
 		{
 			const char*	v;
