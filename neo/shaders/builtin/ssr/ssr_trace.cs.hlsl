@@ -60,10 +60,13 @@ cbuffer c_Ssr : register( b0 )
 };				// a cbuffer as the engine's other compute constants ( Neon's review, 6 )
 
 #if PASS == 0 || PASS == 3
+#define FROXEL_FOG_SET 0
+#include "froxel_fog.inc.hlsl"
 Texture2D<float>	t_Depth0	: register( t0 );	// _cszBuffer mip 0: the single-sampled depth, the render size
 Texture2D<float>	t_DepthPyr	: register( t1 );	// _ssrDepth: pixel levels 1 .. 7 in mips 0 .. 6, the view's cells
 Texture2D<float4>	t_Normals	: register( t2 );	// _currentNormals: rgb the normal * 0.5 + 0.5, a the roughness ( 1 untagged )
 Texture2D<float4>	t_Chain		: register( t3 );	// _ssrColor: last frame's picture, 6 levels
+Texture3D<float4>	t_FroxelResolved : register( t16 );	// WP-R7: m_Resolved[m_ResolvedIndex] ( sigma_s * L_in, sigma_t ) * storeScale
 SamplerState		s_LinearClamp : register( s0 );
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Out : register( u0 );	// _ssrTrace
 #elif PASS == 1
@@ -492,7 +495,60 @@ float4	SsrTrace( int2 h )
 	// in the chain's pixels: last frame's distance and view height ( parms2.w is this view's pixels per unit at distance 1 )
 	const float radiusPixels = rayLength * tanLobe * g_Ssr.parms2.w * ( g_Ssr.chain.y * g_Ssr.viewSize.w ) / max( prevClip.w, 1e-3 );
 	const float level = clamp( log2( max( 2.0 * radiusPixels, 1.0 ) ) - 1.0, 0.0, float( g_Ssr.parms3.w ) );
-	const float3 colour = t_Chain.SampleLevel( s_LinearClamp, q * g_Ssr.chain.zw, level ).rgb;
+	float3 colour = t_Chain.SampleLevel( s_LinearClamp, q * g_Ssr.chain.zw, level ).rgb;
+#if PASS == 0
+	// WP-R7 ( Wave 3B ): un-fog last frame's post-fog t_Chain hit colour and integrate volumetric
+	// fog along the true 3D reflected segment P -> H through t_FroxelResolved ( handles forward,
+	// backward, transverse, and localized/bounded media without double-fogging t_Chain ).
+	if( froxelFogParms.fogParms.x > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+	{
+		const float2 hitUV = saturate( hitAt.xy * g_Ssr.viewSize.zw );
+		const float4 fogHit = FroxelFogSample( hitUV, FroxelFogViewDepth( surfaceZ ) );
+
+		float3 segInScatter = float3( 0.0, 0.0, 0.0 );
+		float segT = 1.0;
+
+		const float4 c0 = SsrClip( position );
+		const float4 c1 = SsrClip( hitWorld );
+		const float segLen = length( hitWorld - position );
+		const float invStoreScale = froxelFogParms.boundsParms.z;
+		if( c0.w > 1e-3 && c1.w > 1e-3 && segLen > 1e-3 && invStoreScale > 0.0 )
+		{
+			const bool bounded = froxelFogParms.boundsParms.x > 0.0;
+			static const int SSR_FOG_STEPS = 8;
+			const float ds = segLen / float( SSR_FOG_STEPS );
+			[unroll]
+			for( int stepIdx = 0; stepIdx < SSR_FOG_STEPS; ++stepIdx )
+			{
+				const float u = ( float( stepIdx ) + 0.5 ) / float( SSR_FOG_STEPS );
+				const float4 c = lerp( c0, c1, u );
+				const float viewDepth = c.w;
+				const float s = FroxelSliceOfWarped( viewDepth, froxelFogParms.depthParms.x, froxelFogParms.depthParms.y, froxelFogParms.warpParms, froxelFogParms.warpSeg );
+				if( s < froxelFogParms.volumeParms.z )
+				{
+					const float2 uv = float2( 0.5 + 0.5 * c.x / viewDepth, 0.5 - 0.5 * c.y / viewDepth );
+					if( !bounded || ( all( uv >= froxelFogParms.boundsRect.xy ) && all( uv <= froxelFogParms.boundsRect.zw ) && s >= froxelFogParms.boundsParms.y ) )
+					{
+						const float3 uvw = float3( min( saturate( uv ) * froxelFogParms.volumeParms.xy, froxelFogParms.reserved.zw ), s * froxelFogParms.volumeParms.w );
+						const float4 raw = t_FroxelResolved.SampleLevel( s_FroxelLinearClamp, uvw, 0.0 );
+						const float sigmaT = max( raw.a, 0.0 ) * invStoreScale;
+						const float3 scatter = max( raw.rgb, 0.0 ) * invStoreScale;
+						const float tau = sigmaT * ds;
+						const float slabT = exp( -tau );
+						const float slabW = ( tau > 1e-2 ) ? ( 1.0 - slabT ) / max( sigmaT, 1e-7 ) : ds * ( 1.0 - tau * ( 0.5 - tau / 6.0 ) );
+						segInScatter += segT * scatter * slabW;
+						segT *= slabT;
+					}
+				}
+			}
+		}
+
+		const float hitT = max( fogHit.a, 0.05 );
+		const float maxGain = lerp( 4.0, 1.0, saturate( level * 0.5 ) );
+		const float unfogScale = min( segT / hitT, maxGain );
+		colour = segInScatter + max( colour - fogHit.rgb, 0.0 ) * unfogScale;
+	}
+#endif
 #if PASS == 3
 	return float4( hitWorld, confidence );
 #else

@@ -474,6 +474,10 @@ private:
 	// ---- WP-DEC1 ( Wave 3A / H5 ): lazy scratch copy for roughness read-modify-write decal stamps ----
 	nvrhi::TextureHandle			decalNormalsScratch;
 	// ---- END WP-DEC1 ----
+	// ---- WP-R7 ( Wave 3B ): 32x32x8 RG16F 3D cone EnvBRDF LUT bound at t25 ----
+	nvrhi::TextureHandle			brdfConeLut;
+	void							EnsureBrdfConeLut();
+	// ---- END WP-R7 ----
 	// ---- X0: renderer upgrade seams ----
 	VolumetricFogPass*				volumetricFogPass;		// created by track V; X0 only nulls and guards it
 	nvrhi::BufferHandle				froxelFogParms;			// volatile, sizeof( froxelFogParms_t ); zeroed at the start of every 3D view

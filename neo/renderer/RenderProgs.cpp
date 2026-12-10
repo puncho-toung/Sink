@@ -657,7 +657,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 10 ) )	    // radiance cube map 3
 								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 12 ) )     // depth cube
 								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 13 ) )	    // inter-probe distance, probe 1
-								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 14 ) );    // inter-probe distance, probe 2
+								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 14 ) )     // inter-probe distance, probe 2
+								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 25 ) );    // 3D cone BRDF LUT ( WP-R7 )
 								
 								
 
@@ -688,7 +689,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 23 ) )					// projected default falloff
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 24 ) )					// shadow cache atlas
 							 .addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 28 ) )		// light froxel rows
-							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 29 ) );					// light froxel atlas
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 29 ) )					// light froxel atlas
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 25 ) );					// 3D cone BRDF LUT ( WP-R7 )
 	auto forwardLayout = device->createBindingLayout( forwardLayoutDesc );
 
 	auto samplerTwoBindingLayoutDesc = nvrhi::BindingLayoutDesc()

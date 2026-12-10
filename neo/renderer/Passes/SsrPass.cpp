@@ -83,6 +83,8 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	memset( m_SetKeys, 0, sizeof( m_SetKeys ) );
 	memset( m_MultiSetKeys, 0, sizeof( m_MultiSetKeys ) );
 	memset( m_TraceSetInputs, 0, sizeof( m_TraceSetInputs ) );		// TRACK K ( WP-K5 )
+	memset( m_TraceFogSetInputs, 0, sizeof( m_TraceFogSetInputs ) );	// WP-R7
+	m_TraceFogNextSlot = 0;
 	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
 	m_RenderOrigin.Zero();
 	// K5b form A
@@ -206,11 +208,15 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		traceDesc.bindings =
 		{
 			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 1 ),	// WP-R7: froxelFogParms
 			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),		// _cszBuffer mip 0
 			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),		// _ssrDepth
 			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),		// _currentNormals
 			nvrhi::BindingLayoutItem::Texture_SRV( 3 ),		// _ssrColor
+			nvrhi::BindingLayoutItem::Texture_SRV( 15 ),	// WP-R7: m_Integrated or froxelDummyVolume
+			nvrhi::BindingLayoutItem::Texture_SRV( 16 ),	// WP-R7: m_Resolved[m_ResolvedIndex] or froxelDummyVolume
 			nvrhi::BindingLayoutItem::Sampler( 0 ),
+			nvrhi::BindingLayoutItem::Sampler( 5 ),			// WP-R7: s_FroxelLinearClamp
 			nvrhi::BindingLayoutItem::Texture_UAV( 0 )		// _ssrTrace
 		};
 		m_TraceLayouts[0] = m_Device->createBindingLayout( traceDesc );
@@ -257,11 +263,18 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 		constantsDesc.isVolatile = true;
 		constantsDesc.maxVersions = 16;
 		m_TraceConstants = m_Device->createBuffer( constantsDesc );
+		nvrhi::BufferDesc fogParmsDesc;
+		fogParmsDesc.byteSize = sizeof( froxelFogParms_t );
+		fogParmsDesc.debugName = "SsrFogParms";
+		fogParmsDesc.isConstantBuffer = true;
+		fogParmsDesc.isVolatile = true;
+		fogParmsDesc.maxVersions = 16;
+		m_FogParms = m_Device->createBuffer( fogParmsDesc );
 		nvrhi::SamplerDesc samplerDesc;
 		samplerDesc.setAllFilters( true );
 		samplerDesc.setAllAddressModes( nvrhi::SamplerAddressMode::Clamp );
 		m_LinearClamp = m_Device->createSampler( samplerDesc );
-		if( !m_TraceConstants || !m_LinearClamp )
+		if( !m_TraceConstants || !m_FogParms || !m_LinearClamp )
 		{
 			return;
 		}
@@ -385,6 +398,12 @@ void SsrPass::ReleaseImages()
 		m_TraceSets[i] = nullptr;
 	}
 	memset( m_TraceSetInputs, 0, sizeof( m_TraceSetInputs ) );
+	for( int i = 0; i < TRACE_FOG_SLOTS; i++ )
+	{
+		m_TraceFogSets[i] = nullptr;
+	}
+	memset( m_TraceFogSetInputs, 0, sizeof( m_TraceFogSetInputs ) );
+	m_TraceFogNextSlot = 0;
 	// ---- TRACK K end ----
 	for( int i = 0; i < MAX_SETS; i++ )
 	{
@@ -955,6 +974,16 @@ bool SsrPass::FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex
 	return true;
 }
 
+void SsrPass::ClearFogCache()
+{
+	for( int i = 0; i < TRACE_FOG_SLOTS; i++ )
+	{
+		m_TraceFogSets[i] = nullptr;
+	}
+	memset( m_TraceFogSetInputs, 0, sizeof( m_TraceFogSetInputs ) );
+	m_TraceFogNextSlot = 0;
+}
+
 /*
 ========================
 SsrPass::TraceAndResolve
@@ -964,9 +993,9 @@ the one BuildDepth took this frame; the chain is last frame's ( the caller asks 
 between the trace's writes and the resolve's reads, and between the resolve's writes and the forward pass's reads
 ========================
 */
-bool SsrPass::TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals )
+bool SsrPass::TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms )
 {
-	if( !m_Valid || !m_Depth || !m_Color || !m_Trace || !m_Resolved || hiZ == NULL || normals == NULL )
+	if( !m_Valid || !m_Depth || !m_Color || !m_Trace || !m_Resolved || !m_FogParms || hiZ == NULL || normals == NULL || fogVolume == NULL || fogResolved == NULL )
 	{
 		return false;
 	}
@@ -1003,21 +1032,40 @@ bool SsrPass::TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstan
 	m_LastConstants = constants;
 
 	nvrhi::ITexture* inputs[2] = { hiZ, normals };
-	if( !m_TraceSets[0] || m_TraceSetInputs[0][0] != hiZ || m_TraceSetInputs[0][1] != normals )
+	nvrhi::IBindingSet* traceSet = NULL;
+	for( int s = 0; s < TRACE_FOG_SLOTS; s++ )
 	{
+		if( m_TraceFogSets[s] && m_TraceFogSetInputs[s][0] == hiZ && m_TraceFogSetInputs[s][1] == normals && m_TraceFogSetInputs[s][2] == fogVolume && m_TraceFogSetInputs[s][3] == fogResolved )
+		{
+			traceSet = m_TraceFogSets[s].Get();
+			break;
+		}
+	}
+	if( traceSet == NULL )
+	{
+		const int slot = m_TraceFogNextSlot;
+		m_TraceFogNextSlot = ( m_TraceFogNextSlot + 1 ) % TRACE_FOG_SLOTS;
 		nvrhi::BindingSetDesc setDesc;
 		setDesc.bindings =
 		{
 			nvrhi::BindingSetItem::ConstantBuffer( 0, m_TraceConstants ),
+			nvrhi::BindingSetItem::ConstantBuffer( 1, m_FogParms ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
 			nvrhi::BindingSetItem::Texture_SRV( 1, m_Depth ),
 			nvrhi::BindingSetItem::Texture_SRV( 2, normals ),
 			nvrhi::BindingSetItem::Texture_SRV( 3, m_Color ),
+			nvrhi::BindingSetItem::Texture_SRV( 15, fogVolume ),
+			nvrhi::BindingSetItem::Texture_SRV( 16, fogResolved ),
 			nvrhi::BindingSetItem::Sampler( 0, m_LinearClamp ),
+			nvrhi::BindingSetItem::Sampler( 5, m_LinearClamp ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, m_Trace )
 		};
-		m_TraceSets[0] = m_Device->createBindingSet( setDesc, m_TraceLayouts[0] );
-		memcpy( m_TraceSetInputs[0], inputs, sizeof( inputs ) );
+		m_TraceFogSets[slot] = m_Device->createBindingSet( setDesc, m_TraceLayouts[0] );
+		m_TraceFogSetInputs[slot][0] = hiZ;
+		m_TraceFogSetInputs[slot][1] = normals;
+		m_TraceFogSetInputs[slot][2] = fogVolume;
+		m_TraceFogSetInputs[slot][3] = fogResolved;
+		traceSet = m_TraceFogSets[slot].Get();
 	}
 	if( !m_TraceSets[1] || m_TraceSetInputs[1][0] != hiZ || m_TraceSetInputs[1][1] != normals )
 	{
@@ -1033,17 +1081,27 @@ bool SsrPass::TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstan
 		m_TraceSets[1] = m_Device->createBindingSet( setDesc, m_TraceLayouts[1] );
 		memcpy( m_TraceSetInputs[1], inputs, sizeof( inputs ) );
 	}
-	if( !m_TraceSets[0] || !m_TraceSets[1] )
+	if( traceSet == NULL || !m_TraceSets[1] )
 	{
 		return false;
 	}
 
 	commandList->writeBuffer( m_TraceConstants, &constants, sizeof( constants ) );
+	froxelFogParms_t localFogParms;
+	if( fogParms != NULL )
+	{
+		localFogParms = *fogParms;
+	}
+	else
+	{
+		memset( &localFogParms, 0, sizeof( localFogParms ) );
+	}
+	commandList->writeBuffer( m_FogParms, &localFogParms, sizeof( localFogParms ) );
 
 	commandList->beginMarker( "SSR_Trace" );
 	nvrhi::ComputeState state;
 	state.pipeline = m_TracePipelines[r_ssrTestHitPosition.GetBool() ? 3 : 0];
-	state.bindings = { m_TraceSets[0] };
+	state.bindings = { traceSet };
 	commandList->setComputeState( state );
 	commandList->dispatch( ( constants.viewOrigin[2] + 7 ) / 8, ( constants.viewOrigin[3] + 7 ) / 8, 1 );
 	commandList->endMarker();

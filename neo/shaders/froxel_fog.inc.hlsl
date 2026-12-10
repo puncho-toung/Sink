@@ -30,7 +30,7 @@ struct froxelFogParms_t
 	float4 reserved;		// xy = 1 / the fog view's size in pixels, zw = the volume UV of the view's last column and row: the lookup stays inside the view's grid
 	// V8 ( B2 ): where the view's bounded media can be seen. Zeros ( the fog-off parms ) test nothing
 	float4 boundsRect;		// xy = the top-left, zw = the bottom-right corner, in the fog view's screen UV, of the rectangle outside which the lookup reads only clear air
-	float4 boundsParms;		// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air, zw = 0
+	float4 boundsParms;		// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air, z = 1 / FROXEL_STORE_SCALE, w = 0
 	// WP-R4: guard-sliced piecewise log-depth warp ( matches VolumetricFogPass_cb.h )
 	float4 warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = 0
 	float4 warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL

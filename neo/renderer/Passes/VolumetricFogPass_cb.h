@@ -40,7 +40,7 @@ struct froxelFogParms_t
 	idVec4	reserved;		// xy = 1 / the fog view's size in pixels, zw = the volume UV of the view's last column and row: the lookup stays inside the view's grid
 	// V8 ( B2 ): where the view's bounded media can be seen. Zeros ( the fog-off parms ) test nothing
 	idVec4	boundsRect;		// xy = the top-left, zw = the bottom-right corner, in the fog view's screen UV, of the rectangle outside which the lookup reads only clear air ( the columns and rows a medium's centre can be in and two more each side, BoundsBox )
-	idVec4	boundsParms;	// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air ( the box's first slice, less one ), zw = 0
+	idVec4	boundsParms;	// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air ( the box's first slice, less one ), z = 1 / FROXEL_STORE_SCALE, w = 0
 	// WP-R4: guard-sliced piecewise log-depth warp ( matching froxel_fog.inc.hlsl )
 	idVec4	warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = 0
 	idVec4	warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL

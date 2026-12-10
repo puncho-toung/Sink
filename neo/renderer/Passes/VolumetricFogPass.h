@@ -99,6 +99,10 @@ public:
 	const FroxelMediaLayers& GetMediaLayers() const { return m_Layers; }
 	FroxelMediaLayers& GetMediaLayers() { return m_Layers; }
 	void	InvalidateInjectSets();
+	// WP-R7 ( Wave 3B ): pre-Apply integrated & resolved volumes and parms snapshot for post-fog SsrTraceView
+	nvrhi::ITexture* GetIntegrated() const { return m_Integrated.Get(); }
+	nvrhi::ITexture* GetResolved() const { return m_Resolved[ m_ResolvedIndex ].Get(); }
+	bool	GetCurrentFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const;
 
 private:
 	struct kernel_t
@@ -132,6 +136,7 @@ private:
 	void	ZoneBegin( nvrhi::ICommandList* commandList, fogZone_t zone );	// V6: a zone's two timestamps, while r_volumetricFogZones is on
 	void	ZoneEnd( nvrhi::ICommandList* commandList, fogZone_t zone );
 	void	BoundsBox( const viewDef_t* viewDef, const froxelConstants_t& constants, int viewWidth, int viewHeight, int fillWidth, int fillHeight );	// V8 ( B0, B2, B4 ): the box of the view's bounded media
+	void	BuildFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const;
 
 	nvrhi::DeviceHandle				m_Device;
 	CommonRenderPasses*				commonRenderPasses;
@@ -248,6 +253,8 @@ private:
 
 	const viewDef_t*				m_RenderedView;		// the view Render() filled the volumes for: its apply alone may read them
 	bool							m_RenderedFogLights;	// V5: and whether its inject took fog lights
+	froxelFogParms_t				m_CurrentFogParms;	// WP-R7: parms constructed at Render() end for post-fog SsrTraceView
+	bool							m_CurrentFogParmsValid;
 	// V8 ( B0, B2 ): and where its bounded media can be seen ( BoundsBox ): the fog set's rectangle and first slice, for its apply
 	bool							m_BoundsOn;			// the rectangle and the first slice hold ( no map-wide medium, every fog light taken has its entry )
 	idVec4							m_BoundsRect;		// froxelFogParms_t::boundsRect

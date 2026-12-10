@@ -2072,6 +2072,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 				ambientFlags |= 256;
 			}
 			// ---- END WP-R6 ----
+			// ---- WP-R7 ( Wave 3B ): bit 512 enables 3D cone BRDF LUT & scale-separated specAO ----
+			if( r_coneSpecularAO.GetBool() && brdfConeLut != nullptr )
+			{
+				ambientFlags |= 512;
+			}
+			// ---- END WP-R7 ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
@@ -2234,6 +2240,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 				ambientFlags |= 256;
 			}
 			// ---- END WP-R6 ----
+			// ---- WP-R7 ( Wave 3B ): bit 512 enables 3D cone BRDF LUT & scale-separated specAO ----
+			if( r_coneSpecularAO.GetBool() && brdfConeLut != nullptr )
+			{
+				ambientFlags |= 512;
+			}
+			// ---- END WP-R7 ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
@@ -8965,8 +8977,26 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		}
 		if( chainValid && !ssrPass->Sleeping() )
 		{
+			froxelFogParms_t ssrFogParms;
+			memset( &ssrFogParms, 0, sizeof( ssrFogParms ) );
+			nvrhi::ITexture* ssrFogVolume = froxelDummyVolume.Get();
+			nvrhi::ITexture* ssrFogResolved = froxelDummyVolume.Get();
+			if( r_ssrFogAttenuate.GetBool() && volumetricFogPass != NULL && volumetricFogPass->GetCurrentFogParms( _viewDef, ssrFogParms ) )
+			{
+				nvrhi::ITexture* integrated = volumetricFogPass->GetIntegrated();
+				nvrhi::ITexture* resolved = volumetricFogPass->GetResolved();
+				if( integrated != NULL && resolved != NULL )
+				{
+					ssrFogVolume = integrated;
+					ssrFogResolved = resolved;
+				}
+				else
+				{
+					memset( &ssrFogParms, 0, sizeof( ssrFogParms ) );
+				}
+			}
 			ssrPass->SetRenderOrigin( idVec3( float( _viewDef->renderOrigin.x ), float( _viewDef->renderOrigin.y ), float( _viewDef->renderOrigin.z ) ) );
-			traced = ssrPass->TraceAndResolve( commandList, constants, hiZ, normals );
+			traced = ssrPass->TraceAndResolve( commandList, constants, hiZ, normals, ssrFogVolume, ssrFogResolved, &ssrFogParms );
 		}
 	}
 	if( !traced && !( idleSkip && ssrPass->ResolvedIsZero() ) )		// K5b, form A: asleep, cleared once
@@ -10683,9 +10713,6 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		RB_StampDecalNormals( drawSurfs, numDrawSurfs );
 		RB_RunH5GbufferStamps( _viewDef );
 		// ---- END WP-DEC1 / H5 ----
-		// ---- TRACK K ( WP-K5 ): the trace and the resolve, from the G-buffer just written ----
-		SsrTraceView( _viewDef );
-		// ---- TRACK K end ----
 	}
 
 	//-------------------------------------------------
@@ -10746,6 +10773,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			froxelApplied = true;
 		}
 	}
+
+	// ---- WP-R7 ( Wave 3B / D3 ): run SSR after VolumetricFogPass::Render so reflected rays sample current m_Integrated ----
+	if( needGbuffer )
+	{
+		SsrTraceView( _viewDef );
+	}
+	// ---- END WP-R7 ----
 
 	// ---- TRACK J ( WP-J17 ): the lit passes, stages, translucents, particles and fog lights of a multisampled main view draw
 	// into MSAA's targets, depth-equal against its multisampled prepass, until MsaaResolveColor ----

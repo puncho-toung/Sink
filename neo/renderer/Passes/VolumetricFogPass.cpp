@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "VolumetricFogPass.h"
 #include "VolumetricFogPass_cb.h"
 #include "LightFroxelPass.h"
+#include "SsrPass.h"
 #include "renderer/VolumetricFog.h"		// the take rule and the reach
 #include "renderer/MediaLayers.h"		// TRACK M ( WP-B1 ): the CPU twin, for the probe of the fallback's boxes
 #include "sys/DeviceManager.h"			// WP-R3: deviceManager->GetComputeWaveOpsSupported() for the wave-cull inject
@@ -407,6 +408,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_ApplyColor( NULL )
 	, m_RenderedView( NULL )
 	, m_RenderedFogLights( false )
+	, m_CurrentFogParmsValid( false )
 	, m_BoundsOn( false )
 	, m_BoundsRect( 0.0f, 0.0f, 0.0f, 0.0f )
 	, m_BoundsFirstSlice( 0.0f )
@@ -443,6 +445,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 {
 	// V6: the zones' timer queries, made with the pass and freed with it ( the handles count their references )
 	compile_time_assert( FOG_ZONE_COUNT == sizeof( backEnd.pc.gpuFogZoneMicroSec ) / sizeof( backEnd.pc.gpuFogZoneMicroSec[0] ) );
+	memset( &m_CurrentFogParms, 0, sizeof( m_CurrentFogParms ) );
 	for( int s = 0; s < NUM_FRAME_DATA; s++ )
 	{
 		for( int z = 0; z < FOG_ZONE_COUNT; z++ )
@@ -629,6 +632,12 @@ void VolumetricFogPass::ReleaseVolume()
 	memset( m_PrevWarpSeg, 0, sizeof( m_PrevWarpSeg ) );
 	m_PrevClusterCount = 0;
 	memset( m_PrevClusters, 0, sizeof( m_PrevClusters ) );
+	m_CurrentFogParmsValid = false;
+	memset( &m_CurrentFogParms, 0, sizeof( m_CurrentFogParms ) );
+	if( backEnd.ssrPass != NULL )
+	{
+		backEnd.ssrPass->ClearFogCache();
+	}
 	InvalidateInjectSets();
 }
 
@@ -2228,6 +2237,8 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 
 	m_RenderedView = viewDef;
 	m_RenderedFogLights = takeFogLights;		// V5: the apply tells the backend, whose FogAllLights then skips the fog pass for them
+	BuildFogParms( viewDef, m_CurrentFogParms );
+	m_CurrentFogParmsValid = true;
 	backEnd.ResetGraphicsStateCache();
 }
 
@@ -3560,10 +3571,47 @@ bool VolumetricFogPass::CanApply( const viewDef_t* viewDef ) const
 	return m_RenderedView == viewDef && m_SkyMaskView == viewDef && m_SkyMask != NULL;
 }
 
+void VolumetricFogPass::BuildFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const
+{
+	const int viewWidth = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
+	const int viewHeight = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+
+	out.volumeParms.Set( ( float )viewWidth / ( m_GridWidth * m_ColumnPixels ), ( float )viewHeight / ( m_GridHeight * m_ColumnPixels ), ( float )m_GridSlices, 1.0f / m_GridSlices );
+	out.depthParms.Set( FROXEL_SLICE_BIAS, m_SliceStep, viewDef->projectionMatrix[3 * 4 + 2], viewDef->projectionMatrix[2 * 4 + 2] );
+	out.fogParms.Set( 1.0f, ( float )r_volumetricFogDebug.GetInteger(), ( float )viewDef->viewport.x1, ( float )viewDef->viewport.y1 );
+	out.reserved.Set( 1.0f / viewWidth, 1.0f / viewHeight, ( m_ViewGridWidth - 0.5f ) / m_GridWidth, ( m_ViewGridHeight - 0.5f ) / m_GridHeight );
+	// V8 ( B2 ): where the view's bounded media can be seen ( BoundsBox ); zeros test nothing
+	if( m_BoundsOn )
+	{
+		out.boundsRect = m_BoundsRect;
+		out.boundsParms.Set( 1.0f, m_BoundsFirstSlice, 0.0f, 0.0f );
+	}
+	else
+	{
+		out.boundsRect.Zero();
+		out.boundsParms.Zero();
+	}
+	out.boundsParms.z = 1.0f / FROXEL_STORE_SCALE;
+	out.warpParms = m_WarpParms;
+	memcpy( out.warpSeg, m_WarpSeg, sizeof( out.warpSeg ) );
+}
+
+bool VolumetricFogPass::GetCurrentFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const
+{
+	if( !m_CurrentFogParmsValid || !CanApply( viewDef ) || !m_Integrated || !m_Resolved[ m_ResolvedIndex ] )
+	{
+		memset( &out, 0, sizeof( out ) );
+		return false;
+	}
+	out = m_CurrentFogParms;
+	return true;
+}
+
 void VolumetricFogPass::RunIdleBookkeeping( const viewDef_t* viewDef )
 {
 	ZonesRead();				// V6: once a frame ( DrawSkyMask's call came first where the view has a sky mask )
 	m_RenderedView = NULL;
+	m_CurrentFogParmsValid = false;
 
 	// a probe's copy is read some fog views after it was made
 	if( m_ProbeWait > 0 && --m_ProbeWait == 0 )
@@ -3596,6 +3644,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	}
 	m_RenderedView = NULL;
 	m_SkyMaskView = NULL;
+	m_CurrentFogParmsValid = false;
 
 	Framebuffer* active = Framebuffer::GetActiveFramebuffer();
 	if( active == NULL )
@@ -3649,23 +3698,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	const int viewHeight = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
 
 	froxelFogParms_t parms;
-	parms.volumeParms.Set( ( float )viewWidth / ( m_GridWidth * m_ColumnPixels ), ( float )viewHeight / ( m_GridHeight * m_ColumnPixels ), ( float )m_GridSlices, 1.0f / m_GridSlices );
-	parms.depthParms.Set( FROXEL_SLICE_BIAS, m_SliceStep, viewDef->projectionMatrix[3 * 4 + 2], viewDef->projectionMatrix[2 * 4 + 2] );
-	parms.fogParms.Set( 1.0f, ( float )r_volumetricFogDebug.GetInteger(), ( float )viewDef->viewport.x1, ( float )viewDef->viewport.y1 );
-	parms.reserved.Set( 1.0f / viewWidth, 1.0f / viewHeight, ( m_ViewGridWidth - 0.5f ) / m_GridWidth, ( m_ViewGridHeight - 0.5f ) / m_GridHeight );
-	// V8 ( B2 ): where the view's bounded media can be seen ( BoundsBox ); zeros test nothing
-	if( m_BoundsOn )
-	{
-		parms.boundsRect = m_BoundsRect;
-		parms.boundsParms.Set( 1.0f, m_BoundsFirstSlice, 0.0f, 0.0f );
-	}
-	else
-	{
-		parms.boundsRect.Zero();
-		parms.boundsParms.Zero();
-	}
-	parms.warpParms = m_WarpParms;
-	memcpy( parms.warpSeg, m_WarpSeg, sizeof( parms.warpSeg ) );
+	BuildFogParms( viewDef, parms );
 	commandList->writeBuffer( backEnd.froxelFogParms, &parms, sizeof( parms ) );
 
 	// ---- TRACK J ( WP-J32 ): a scaled view's bloom runs after its shrink, in the view's place in the window, and turns its

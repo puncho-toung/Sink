@@ -124,6 +124,30 @@ float3 SteerBentReflection( float3 reflDir, float3 bentN, float roughness, float
 }
 // ---- END WP-R6 ----
 
+// ---- WP-R7 ( Wave 3B ): 32x32x8 3D cone EnvBRDF LUT lookup & micro-cavity split-sum ----
+float2 SampleBrdfConeLut( Texture3D<float2> coneLut, SamplerState linearClamp, float vDotN, float roughness, float cosTheta )
+{
+	const float3 uvw = float3(
+		( saturate( vDotN ) * 31.0 + 0.5 ) * ( 1.0 / 32.0 ),
+		( saturate( roughness ) * 31.0 + 0.5 ) * ( 1.0 / 32.0 ),
+		( saturate( cosTheta ) * 7.0 + 0.5 ) * ( 1.0 / 8.0 ) );
+	return coneLut.SampleLevel( linearClamp, uvw, 0.0 ).rg;
+}
+
+float3 EvalConeSpecularScatter( float3 specularColor, float2 envBRDF0, float2 envBRDFMat, float matAO, out float3 unoccludedScatter )
+{
+	const float3 single0 = specularColor * envBRDF0.x + envBRDF0.y;
+	const float singleEnergy0 = envBRDF0.x + envBRDF0.y;
+	const float multiEnergy0 = max( 1.0 - singleEnergy0, 0.0 );
+	const float3 avgFresnel = specularColor + ( 1.0 - specularColor ) * ( 1.0 / 21.0 );
+	const float3 multiTerm0 = ( single0 * avgFresnel / max( 1.0 - multiEnergy0 * avgFresnel, 1e-4 ) ) * multiEnergy0;
+	unoccludedScatter = single0 + multiTerm0;
+	// Micro-cavity cone attenuates single-scatter via 3D GGX cone integral (killing grazing white Fresnel rims)
+	// and scales roughness multi-scatter term by matAO without false Fdez-Aguera inflation on occluded metals.
+	return specularColor * envBRDFMat.x + envBRDFMat.y + multiTerm0 * saturate( matAO );
+}
+// ---- END WP-R7 ----
+
 // Analytic directional albedo of the GGX lobe (Karis/Lazarov env-BRDF fit).
 // Used for multiscatter compensation in the direct path, where no DFG LUT is bound.
 // ---- MS ( S-a F3 ) ----

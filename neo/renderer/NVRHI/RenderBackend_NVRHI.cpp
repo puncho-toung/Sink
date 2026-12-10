@@ -282,6 +282,9 @@ void idRenderBackend::Init()
 	aoDumpIsRGBA8 = false;
 	decalNormalsScratch = nullptr;
 	// ---- END WP-R6 / WP-DEC1 ----
+	// ---- WP-R7 ( Wave 3B ) ----
+	brdfConeLut.Reset();
+	// ---- END WP-R7 ----
 
 	// Maximum resolution of one tile within tiled shadow map. Resolution must be power of two and
 	// square, since quad-tree for managing tiles will not work correctly otherwise. Furthermore
@@ -392,6 +395,9 @@ void idRenderBackend::Shutdown()
 	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
 	decalNormalsScratch.Reset();
 	// ---- END WP-DEC1 ----
+	// ---- WP-R7 ( Wave 3B ) ----
+	brdfConeLut.Reset();
+	// ---- END WP-R7 ----
 
 	// ---- TRACK J ( WP-J35 ): screenshotHDR's texture, still held if an error left the command before it released it ----
 	R_HDRShotRequest( false );
@@ -1024,7 +1030,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 10, ( nvrhi::ITexture* )GetImageAt( 10 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 12, (nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 13, (nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID() ),	
-				nvrhi::BindingSetItem::Texture_SRV( 14, (nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() )	
+				nvrhi::BindingSetItem::Texture_SRV( 14, (nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
 			};
 		}
 		else
@@ -1038,6 +1045,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[6].resourceHandle = ( nvrhi::ITexture*)GetImageAt( 12 )->GetTextureID();
 			desc[2].bindings[7].resourceHandle = ( nvrhi::ITexture*)GetImageAt( 13 )->GetTextureID();	
 			desc[2].bindings[8].resourceHandle = ( nvrhi::ITexture*)GetImageAt( 14 )->GetTextureID();	
+			desc[2].bindings[9].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -1119,7 +1127,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 10, ( nvrhi::ITexture* )GetImageAt( 10 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 12, ( nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 13, ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID() ),	
-				nvrhi::BindingSetItem::Texture_SRV( 14, ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() )	
+				nvrhi::BindingSetItem::Texture_SRV( 14, ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
 			};
 		}
 		else
@@ -1133,6 +1142,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[6].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID();
 			desc[2].bindings[7].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID();	
 			desc[2].bindings[8].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID();	
+			desc[2].bindings[9].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -2261,7 +2271,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				// ---- END TRACK F ----
 				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 28, lightFroxelRows ),
-				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas )
+				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas ),
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
 			};
 		}
 		else
@@ -2291,6 +2302,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[19].resourceHandle = R_ShadowCacheAtlasTexture();
 			bindings[20].resourceHandle = lightFroxelRows;
 			bindings[21].resourceHandle = lightFroxelAtlas;
+			bindings[22].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -2409,7 +2421,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				// ---- END TRACK F ----
 				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 28, lightFroxelRows ),
-				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas )
+				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas ),
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
 			};
 		}
 		else
@@ -2439,6 +2452,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[19].resourceHandle = R_ShadowCacheAtlasTexture();
 			bindings[20].resourceHandle = lightFroxelRows;
 			bindings[21].resourceHandle = lightFroxelAtlas;
+			bindings[22].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -3041,6 +3055,141 @@ GL COMMANDS
 
 /*
 ==================
+idRenderBackend::EnsureBrdfConeLut
+
+WP-R7 ( Wave 3B ): startup-integrated 32x32x8 RG16F 3D cone EnvBRDF LUT bound at t25.
+Slices z=0..7 map cos(theta) = z/7 (micro-cavity openness V = 1 - z^2/49), using
+Smith heightfield cone visibility at slice level and unoccluded GGX at z=0.
+==================
+*/
+void idRenderBackend::EnsureBrdfConeLut()
+{
+	if( brdfConeLut )
+	{
+		return;
+	}
+
+	const int sizeX = 32;
+	const int sizeY = 32;
+	const int sizeZ = 8;
+	const int sampleCount = 1024;
+
+	idTempArray<halfFloat_t> texels( sizeX * sizeY * sizeZ * 2 );
+	memset( texels.Ptr(), 0, sizeX * sizeY * sizeZ * 2 * sizeof( halfFloat_t ) );
+
+	float occSlice[sizeZ];
+	float aoSlice[sizeZ];
+	for( int z = 0; z < sizeZ; z++ )
+	{
+		const float cosT = ( float )z / 7.0f;
+		occSlice[z] = cosT * cosT;
+		aoSlice[z] = 1.0f - occSlice[z];
+	}
+
+	auto radicalInverseVdC = []( uint32 bits ) -> float
+	{
+		bits = ( bits << 16u ) | ( bits >> 16u );
+		bits = ( ( bits & 0x55555555u ) << 1u ) | ( ( bits & 0xAAAAAAAAu ) >> 1u );
+		bits = ( ( bits & 0x33333333u ) << 2u ) | ( ( bits & 0xCCCCCCCCu ) >> 2u );
+		bits = ( ( bits & 0x0F0F0F0Fu ) << 4u ) | ( ( bits & 0xF0F0F0F0u ) >> 4u );
+		bits = ( ( bits & 0x00FF00FFu ) << 8u ) | ( ( bits & 0xFF00FF00u ) >> 8u );
+		return float( bits ) * 2.3283064365386963e-10f;
+	};
+
+	for( int y = 0; y < sizeY; y++ )
+	{
+		const float roughness = Max( ( float )y / float( sizeY - 1 ), 1.0f / 512.0f );
+		const float a = roughness * roughness;
+		const double a2d = ( double )a * ( double )a;
+		const float k = a * 0.5f;
+
+		for( int x = 0; x < sizeX; x++ )
+		{
+			const float NdotV = Max( ( float )x / float( sizeX - 1 ), 1.0f / 512.0f );
+			const float Vx = idMath::Sqrt( Max( 0.0f, 1.0f - NdotV * NdotV ) );
+			const float Vz = NdotV;
+			const float gV = NdotV / ( NdotV * ( 1.0f - k ) + k );
+
+			float sumA[sizeZ - 1] = {};
+			float sumB[sizeZ - 1] = {};
+
+			for( int i = 0; i < sampleCount; i++ )
+			{
+				const float xi0 = ( float )i / ( float )sampleCount;
+				const float xi1 = radicalInverseVdC( ( uint32 )i );
+				const float phi = 2.0f * idMath::PI * xi0;
+				const double denom = 1.0 + ( a2d - 1.0 ) * ( double )xi1;
+				const float ct = ( float )sqrt( Max( 0.0, ( 1.0 - ( double )xi1 ) / denom ) );
+				const float st = ( float )sqrt( Max( 0.0, ( a2d * ( double )xi1 ) / denom ) );
+				const float Hx = st * idMath::Cos( phi );
+				const float Hz = ct;
+				const float VdotH = Vx * Hx + Vz * Hz;
+				const float NdotL = 2.0f * VdotH * Hz - Vz;
+
+				if( NdotL > 0.0f && VdotH > 0.0f && Hz > 0.0f )
+				{
+					const float gL = NdotL / ( NdotL * ( 1.0f - k ) + k );
+					const float G_Vis = ( gV * gL * VdotH ) / ( Hz * NdotV );
+					const float Fc = idMath::Pow( Max( 0.0f, 1.0f - VdotH ), 5.0f );
+					const float dA = ( 1.0f - Fc ) * G_Vis;
+					const float dB = Fc * G_Vis;
+
+					sumA[0] += dA;
+					sumB[0] += dB;
+
+					const float tanT = idMath::Sqrt( Max( 0.0f, 1.0f - NdotL * NdotL ) ) / Max( NdotL, 1e-4f );
+					for( int z = 1; z < sizeZ - 1; z++ )
+					{
+						const float w = aoSlice[z] / ( aoSlice[z] + occSlice[z] * tanT );
+						sumA[z] += w * dA;
+						sumB[z] += w * dB;
+					}
+				}
+			}
+
+			const float invSamples = 1.0f / ( float )sampleCount;
+			for( int z = 0; z < sizeZ - 1; z++ )
+			{
+				float A = idMath::ClampFloat( 0.0f, 1.0f, sumA[z] * invSamples );
+				float B = idMath::ClampFloat( 0.0f, 1.0f, sumB[z] * invSamples );
+				const float sumAB = A + B;
+				if( sumAB > 1.0f )
+				{
+					const float invSum = 1.0f / sumAB;
+					A *= invSum;
+					B *= invSum;
+				}
+				const int idx = ( ( z * sizeY + y ) * sizeX + x ) * 2;
+				texels[idx + 0] = F32toF16( A );
+				texels[idx + 1] = F32toF16( B );
+			}
+			// z = sizeZ - 1 stays (0, 0)
+		}
+	}
+
+	nvrhi::TextureDesc lutDesc;
+	lutDesc.dimension = nvrhi::TextureDimension::Texture3D;
+	lutDesc.width = sizeX;
+	lutDesc.height = sizeY;
+	lutDesc.depth = sizeZ;
+	lutDesc.mipLevels = 1;
+	lutDesc.format = nvrhi::Format::RG16_FLOAT;
+	lutDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	lutDesc.keepInitialState = true;
+	lutDesc.debugName = "BrdfConeLut";
+	brdfConeLut = deviceManager->GetDevice()->createTexture( lutDesc );
+	if( brdfConeLut )
+	{
+		commandList->writeTexture( brdfConeLut, 0, 0, texels.Ptr(), sizeX * 2 * sizeof( halfFloat_t ), sizeX * sizeY * 2 * sizeof( halfFloat_t ) );
+	}
+	else
+	{
+		common->Warning( "idRenderBackend::EnsureBrdfConeLut: failed to create BrdfConeLut texture\n" );
+	}
+}
+
+/*
+==================
 idRenderBackend::GL_StartFrame
 ==================
 */
@@ -3231,6 +3380,8 @@ void idRenderBackend::GL_StartFrame()
 		const uint16 fogOffTexel[4] = { 0x0000, 0x0000, 0x0000, 0x3C00 };
 		commandList->writeTexture( froxelDummyVolume, 0, 0, fogOffTexel, 8 );
 	}
+
+	EnsureBrdfConeLut();
 
 	if( !froxelVolume )
 	{

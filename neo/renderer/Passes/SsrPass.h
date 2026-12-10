@@ -24,6 +24,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #ifndef RENDERER_PASSES_SSRPASS_H_
 #define RENDERER_PASSES_SSRPASS_H_
 
+#include "VolumetricFogPass_cb.h"
+
 /*
 ================================================================================================
 
@@ -159,7 +161,8 @@ public:
 	// from the pyramid BuildDepth made and last frame's chain; Clear writes _ssrResolved 0 ( a view whose chain is not last
 	// frame's: the SSR twins then draw the probe under the bounded weight ). The constants' view and chain lanes are the
 	// caller's; the pass fills the trace's size and the chain image's scale ----
-	bool					TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals );
+	bool					TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms );
+	void					ClearFogCache();
 	bool					Resolve( nvrhi::ICommandList* commandList );		// after TraceAndResolve, timed apart
 	bool					ClearResolved( nvrhi::ICommandList* commandList );
 	bool					ColorSupported() const			// the device writes the chain ( R11G11B10 as a UAV ): without it nothing traces
@@ -263,7 +266,12 @@ private:
 	nvrhi::BindingLayoutHandle		m_TraceLayouts[3];
 	nvrhi::BindingSetHandle			m_TraceSets[3];
 	nvrhi::ITexture*				m_TraceSetInputs[3][2];	// the scene images a set was made with ( hiZ, normals )
+	static const int				TRACE_FOG_SLOTS = 2;	// WP-R7: ping-pong slot cache for resolved fog volume m_Resolved[0..1]
+	nvrhi::BindingSetHandle			m_TraceFogSets[TRACE_FOG_SLOTS];
+	nvrhi::ITexture*				m_TraceFogSetInputs[TRACE_FOG_SLOTS][4];	// hiZ, normals, fogVolume, fogResolved
+	int								m_TraceFogNextSlot;
 	nvrhi::BufferHandle				m_TraceConstants;
+	nvrhi::BufferHandle				m_FogParms;				// WP-R7: volatile froxelFogParms_t CB bound at b1 in m_TraceSets[0]
 	nvrhi::SamplerHandle			m_LinearClamp;
 	nvrhi::TextureHandle			m_Trace;				// _ssrTrace, RGBA16F, ceil( W / 2 ) x ceil( H / 2 )
 	nvrhi::TextureHandle			m_Resolved;				// _ssrResolved, RGBA16F, W x H

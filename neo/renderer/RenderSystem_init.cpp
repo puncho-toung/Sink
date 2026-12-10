@@ -337,6 +337,8 @@ idCVar r_forceAmbient( "r_forceAmbient", "0.5", CVAR_RENDERER | CVAR_ARCHIVE | C
 idCVar r_useSSAO( "r_useSSAO", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "use ambient occlusion to darken creases, corners and contacts in the ambient light ( GTAO since 2026-12-03; the name is kept for saved configs )" );
 idCVar r_decalNormals( "r_decalNormals", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "stamp decalNormals materials into _currentNormals between AmbientPass and DrawGtao / SSR ( WP-DEC1 )" );
 idCVar r_decalNormalsStrength( "r_decalNormalsStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "global normal/roughness stamp strength multiplier for decalNormals decals ( WP-DEC1 )" );
+idCVar r_coneSpecularAO( "r_coneSpecularAO", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "use 32x32x8 3D cone BRDF LUT and scale-separated specular AO ( WP-R7 )" );
+idCVar r_ssrFogAttenuate( "r_ssrFogAttenuate", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "attenuate SSR reflection rays by volumetric fog transmittance ( WP-R7 )" );
 idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = the ambient occlusion term drawn in red under the lights ( aoDump writes the term itself to a file )" );
 idCVar r_useHierarchicalDepthBuffer( "r_useHierarchicalDepthBuffer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 

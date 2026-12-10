@@ -40,6 +40,7 @@ Texture2D t_Specular			: register( t1 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_BaseColor			: register( t2 VK_DESCRIPTOR_SET( 1 ) );
 
 Texture2D t_BrdfLut				: register( t3 VK_DESCRIPTOR_SET( 2 ) );
+Texture3D<float2> t_BrdfConeLut	: register( t25 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D t_Ssao				: register( t4 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D t_IrradianceCubeMap	: register( t7 VK_DESCRIPTOR_SET( 2 ) );
 TextureCube t_RadianceCubeMap1	: register( t8 VK_DESCRIPTOR_SET( 2 ) );
@@ -716,15 +717,29 @@ void main( PS_IN fragment, out PS_OUT result )
 // lightgrid atlas
 
 
-    float2 envBRDF = t_BrdfLut.SampleLevel(s_LinearClamp, float2(max(vDotN, 0.0), roughness), 0).rg;	// MS ( S-b1 C1 ): one mip, no derivative
+    float2 envBRDF;
+    float3 specularScatter;
+    float3 specularScatterMat;
+    [branch]
+    if( ( ambientFlags & 512u ) != 0u )
+    {
+        envBRDF = SampleBrdfConeLut( t_BrdfConeLut, s_LinearClamp, vDotN, roughness, 0.0 );
+        const float2 envBRDFMat = ( matAO < 0.999 ) ? SampleBrdfConeLut( t_BrdfConeLut, s_LinearClamp, vDotN, roughness, sqrt( saturate( 1.0 - matAO ) ) ) : envBRDF;
+        specularScatterMat = EvalConeSpecularScatter( specularColor, envBRDF, envBRDFMat, matAO, specularScatter );
+    }
+    else
+    {
+        envBRDF = t_BrdfLut.SampleLevel(s_LinearClamp, float2(max(vDotN, 0.0), roughness), 0).rg;	// MS ( S-b1 C1 ): one mip, no derivative
 
 	// multiple-scattering energy compensation - Fdez-Aguera
-    float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
-    float singleScatterEnergy = envBRDF.x + envBRDF.y;
-    float multiScatterEnergy = 1.0 - singleScatterEnergy;
-    float3 averageFresnel = specularColor + (1.0 - specularColor) * (1.0 / 21.0);
-    float3 multiScatterSpec = singleScatterSpec * averageFresnel / (1.0 - multiScatterEnergy * averageFresnel);
-    float3 specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
+        float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
+        float singleScatterEnergy = envBRDF.x + envBRDF.y;
+        float multiScatterEnergy = 1.0 - singleScatterEnergy;
+        float3 averageFresnel = specularColor + (1.0 - specularColor) * (1.0 / 21.0);
+        float3 multiScatterSpec = singleScatterSpec * averageFresnel / (1.0 - multiScatterEnergy * averageFresnel);
+        specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
+        specularScatterMat = specularScatter;
+    }
 
 	// energy left for diffuse after specular takes its full (multiscatter) share - replaces kD
     float3 diffuseEnergy = float3(1.0, 1.0, 1.0) - specularScatter;
@@ -836,9 +851,41 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 	}
 	float specAO = ComputeSpecularAO( vDotN, ao, roughness );
+#if MS_LIVE
+	float retroSpecAO = specAO;
+#endif
 	float3 probeReflRay = MS_REFL_RAY;
 	[branch]
-	if( ( ambientFlags & 256u ) != 0u )
+	if( ( ambientFlags & 512u ) != 0u )
+	{
+		[branch]
+		if( ( ambientFlags & 256u ) != 0u )
+		{
+			const float bentSpecVis = ComputeBentSpecularAO( MS_REFL_RAY, bentN, ssaoScalar, roughness );
+			specAO = bentSpecVis;
+		#if MS_LIVE
+			if( !retroFull )
+		#endif
+			{
+				probeReflRay = SteerBentReflection( MS_REFL_RAY, bentN, roughness, bentSpecVis );
+			}
+		#if MS_LIVE
+			retroSpecAO = retroOn ? ComputeBentSpecularAO( retroRay, bentN, ssaoScalar, roughness ) : specAO;
+		#endif
+			reflDir = probeReflRay;
+			dir1 = probeReflRay;
+			dir2 = probeReflRay;
+			dir3 = probeReflRay;
+		}
+		else
+		{
+			specAO = ComputeSpecularAO( vDotN, ssaoScalar, roughness );
+		#if MS_LIVE
+			retroSpecAO = specAO;
+		#endif
+		}
+	}
+	else if( ( ambientFlags & 256u ) != 0u )
 	{
 		const float bentSpecVis = ComputeBentSpecularAO( MS_REFL_RAY, bentN, ssaoScalar, roughness );
 		specAO = ComputeSpecularAO( vDotN, matAO, roughness ) * bentSpecVis;
@@ -848,6 +895,9 @@ void main( PS_IN fragment, out PS_OUT result )
 		{
 			probeReflRay = SteerBentReflection( MS_REFL_RAY, bentN, roughness, bentSpecVis );
 		}
+	#if MS_LIVE
+		retroSpecAO = specAO;
+	#endif
 		reflDir = probeReflRay;
 		dir1 = probeReflRay;
 		dir2 = probeReflRay;
@@ -909,7 +959,12 @@ void main( PS_IN fragment, out PS_OUT result )
 			j35Upper = J35_ProbeReflectionGuardUpperBound( irradianceLum, j35E, j35EBlendRaw, blend, ( ambientFlags & 1u ) != 0u );
 		}
 	}
-	const float3 maxProbeW_A = specularScatter * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * specAO );
+#if MS_LIVE
+	const float probeCullSpecAO = retroBlend ? max( specAO, retroSpecAO ) : specAO;
+#else
+	const float probeCullSpecAO = specAO;
+#endif
+	const float3 maxProbeW_A = specularScatterMat * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * probeCullSpecAO );
 	const bool passStageA = !probeCullOn || ( max( maxProbeW_A.r, max( maxProbeW_A.g, maxProbeW_A.b ) ) > probeCullThresh );
 	// ---- Stage B: the probes' visibility, the exact guard, then the march and the three taps ----
 	[branch]
@@ -927,7 +982,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		specVisibility *= J35_ProbeReflectionGuardFromE( irradianceLum, j35E, j35EBlendRaw, blend, pc.rpLocalLightOrigin.xyz, ( ambientFlags & 1u ) != 0u, j35RawRatio );
 	}
-	const float3 maxProbeW_B = specularScatter * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * specAO );
+	const float3 maxProbeW_B = specularScatterMat * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
 	const bool passStageB = passStageA && ( !probeCullOn || ( max( maxProbeW_B.r, max( maxProbeW_B.g, maxProbeW_B.b ) ) > probeCullThresh ) );
 	float3 radiance = float3( 0.0, 0.0, 0.0 );
 	[branch]
@@ -992,7 +1047,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// TRACK J ( WP-J35 ): the guard rides in specVisibility, so the guarded probe term is radiance * specVisibility * reflOcclusion
 	// ( probe x occlusion for track K's WP-K5 ), weighted here by specularScatter * specAO * rpSpecularModifier; specularLight
 	// is today's whole probe reflection, and the fade horiz multiplies it below
-	float3 specularLight = radiance * specularScatter * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
+	float3 specularLight = radiance * specularScatterMat * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
 
 	//float3 lightColor = sRGBToLinearRGB( pc.rpAmbientColor.rgb );
     float3 lightColor = (pc.rpAmbientColor.rgb);
@@ -1000,13 +1055,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- TRACK K ( WP-K5 ): a tagged surface in a view that traces: the bounded weight over the reflection and the probe's
 	// uncovered share ( ssr_tap.inc.hlsl ); untagged draws compile the line below, as today ----
 #if USE_SSR
-	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
+	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatterMat * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
 										 radiance * specVisibility * reflOcclusion * specAO );
 	#if MS_LIVE
 	[branch]
 	if( retroBlend )
 	{
-		const float3 specRetro = retroRadiance * specularScatter * specAO * specVisibility * retroOcclusion * pc.rpSpecularModifier.xyz * fragment.color.rgb;
+		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * pc.rpSpecularModifier.xyz * fragment.color.rgb;
 		ssrSpec = lerp( ssrSpec, specRetro * retroHoriz * retroAtten, retroWeight );
 	}
 	#endif
@@ -1017,7 +1072,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( retroBlend )
 	{
-		const float3 specRetro = retroRadiance * specularScatter * specAO * specVisibility * retroOcclusion * pc.rpSpecularModifier.xyz;
+		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * pc.rpSpecularModifier.xyz;
 		result.color.rgb = ( diffuseLight * lightColor + lerp( specularLight * horiz, specRetro * retroHoriz * retroAtten, retroWeight ) ) * fragment.color.rgb;
 	}
 	else

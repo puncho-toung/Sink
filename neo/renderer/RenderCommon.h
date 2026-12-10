@@ -1982,6 +1982,8 @@ extern idCVar r_useSSAO;
 extern idCVar r_gtaoBentNormal;
 extern idCVar r_decalNormals;
 extern idCVar r_decalNormalsStrength;
+extern idCVar r_coneSpecularAO;
+extern idCVar r_ssrFogAttenuate;
 extern idCVar r_ssaoDebug;
 extern idCVar r_useHierarchicalDepthBuffer;
 
