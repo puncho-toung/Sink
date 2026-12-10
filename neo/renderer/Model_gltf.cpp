@@ -61,7 +61,43 @@ bool idRenderModelStatic::ConvertGltfMeshToModelsurfaces( const gltfMesh* mesh )
 	return false;
 }
 
-void idRenderModelGLTF::ProcessNode_r( gltfNode* modelNode, const idMat4& parentTransform, const idMat4& globalTransform, gltfData* data )
+// WP-G1: collect glTF primitives into 32-bit staging groups so DM_STATIC multi-primitive
+// meshes sharing a material merge in O(N) without R_MergeTriangles and any >65k-vert group
+// auto-chunks cleanly to R16_UINT after MikkTSpace derivation
+struct gltfStagingGroup_t
+{
+	idList<idDrawVert, TAG_MODEL>	verts;
+	idList<int, TAG_MODEL>			indexes;
+	const idMaterial*				shader;
+};
+
+static int GetGltfStagingGroup( idList<gltfStagingGroup_t, TAG_MODEL>& groups, idHashIndex& shaderHash,
+		const idMaterial* shader, bool mergeGroups )
+{
+	if( mergeGroups && !shader->IsDiscrete() )
+	{
+		const int key = ( int )( ( uintptr_t )shader ^ ( ( uintptr_t )shader >> 16 ) );
+		for( int i = shaderHash.First( key ); i != -1; i = shaderHash.Next( i ) )
+		{
+			if( groups[i].shader == shader )
+			{
+				return i;
+			}
+		}
+		const int index = groups.Num();
+		gltfStagingGroup_t& group = groups.Alloc();
+		group.shader = shader;
+		shaderHash.Add( key, index );
+		return index;
+	}
+	const int index = groups.Num();
+	gltfStagingGroup_t& group = groups.Alloc();
+	group.shader = shader;
+	return index;
+}
+
+static void ProcessGltfNodeStaging_r( gltfNode* modelNode, const idMat4& parentTransform, const idMat4& globalTransform, gltfData* data,
+		idList<gltfStagingGroup_t, TAG_MODEL>& groups, idHashIndex& shaderHash, bool mergeGroups )
 {
 	auto& meshList = data->MeshList();
 	auto& nodeList = data->NodeList();
@@ -79,59 +115,70 @@ void idRenderModelGLTF::ProcessNode_r( gltfNode* modelNode, const idMat4& parent
 			// FIXME ConvertFromMeshGltf should only be used for the map
 			// here ConvertGltfMeshToModelsurfaces should be used.
 			MapPolygonMesh* mesh = MapPolygonMesh::ConvertFromMeshGltf( prim, data, globalTransform * nodeToWorldTransform );
-			modelSurface_t	surf;
 
 			gltfMaterial* mat = NULL;
 			if( prim->material != -1 )
 			{
 				mat = data->MaterialList()[prim->material];
 			}
+			const idMaterial* shader;
 			if( mat != NULL && !gltf_forceBspMeshTexture.GetBool() )
 			{
-				surf.shader = declManager->FindMaterial( mat->name );
+				shader = declManager->FindMaterial( mat->name );
 			}
 			else
 			{
-				surf.shader = declManager->FindMaterial( "textures/base_wall/snpanel2rust" );
+				shader = declManager->FindMaterial( "textures/base_wall/snpanel2rust" );
 			}
-			surf.id = this->NumSurfaces();
 
-			srfTriangles_t* tri = R_AllocStaticTriSurf();
-			tri->numIndexes = mesh->GetNumPolygons() * 3;
-			tri->numVerts = mesh->GetNumVertices();
+			const int groupNum = GetGltfStagingGroup( groups, shaderHash, shader, mergeGroups );
+			gltfStagingGroup_t& group = groups[groupNum];
 
-			R_AllocStaticTriSurfIndexes( tri, tri->numIndexes );
-			R_AllocStaticTriSurfVerts( tri, tri->numVerts );
+			const int vertBase = group.verts.Num();
+			const int numVerts = mesh->GetNumVertices();
+			const idList<idDrawVert>& srcVerts = mesh->GetDrawVerts();
+			group.verts.SetNum( vertBase + numVerts );
+			for( int i = 0; i < numVerts; ++i )
+			{
+				group.verts[vertBase + i] = srcVerts[i];
+			}
 
-			int indx = 0;
-			for( int i = 0; i < mesh->GetNumPolygons(); i++ )
+			const int numPolys = mesh->GetNumPolygons();
+			const int idxBase = group.indexes.Num();
+			group.indexes.SetNum( idxBase + numPolys * 3 );
+			for( int i = 0; i < numPolys; i++ )
 			{
 				auto& face = mesh->GetFace( i );
 				auto& faceIdxs = face.GetIndexes();
-				tri->indexes[indx] = faceIdxs[0];
-				tri->indexes[indx + 1] = faceIdxs[1];
-				tri->indexes[indx + 2] = faceIdxs[2];
-				indx += 3;
+				group.indexes[idxBase + i * 3 + 0] = faceIdxs[0] + vertBase;
+				group.indexes[idxBase + i * 3 + 1] = faceIdxs[1] + vertBase;
+				group.indexes[idxBase + i * 3 + 2] = faceIdxs[2] + vertBase;
 			}
 
-			tri->bounds.Clear();
-			for( int i = 0; i < tri->numVerts; ++i )
-			{
-				tri->verts[i] = mesh->GetDrawVerts()[i];
-				tri->bounds.AddPoint( tri->verts[i].xyz );
-			}
-
-			bounds.AddBounds( tri->bounds );
-
-			surf.geometry = tri;
-			AddSurface( surf );
 			delete mesh;
 		}
 	}
 
 	for( auto& child : modelNode->children )
 	{
-		ProcessNode_r( nodeList[child], nodeToWorldTransform, globalTransform, data );
+		ProcessGltfNodeStaging_r( nodeList[child], nodeToWorldTransform, globalTransform, data, groups, shaderHash, mergeGroups );
+	}
+}
+
+void idRenderModelGLTF::ProcessNode_r( gltfNode* modelNode, const idMat4& parentTransform, const idMat4& globalTransform, gltfData* data )
+{
+	idList<gltfStagingGroup_t, TAG_MODEL>	groups;
+	idHashIndex								shaderHash( 1024, 16 );
+	const bool								mergeGroups = ( model_state == DM_STATIC && r_mergeModelSurfaces.GetBool() );
+
+	ProcessGltfNodeStaging_r( modelNode, parentTransform, globalTransform, data, groups, shaderHash, mergeGroups );
+
+	int nextSurfId = this->NumSurfaces();
+	for( int i = 0; i < groups.Num(); i++ )
+	{
+		gltfStagingGroup_t& g = groups[i];
+		R_FinalizeStagingTrianglesToChunks( g.verts, g.indexes, false, g.shader->UseUnsmoothedTangents(),
+											g.shader->UseMikkTSpace(), fastLoad, g.shader, this, nextSurfId );
 	}
 }
 static void KeepNodes( gltfData* data, const idStrList& keepList, idList<int, TAG_MODEL>& boneList )
@@ -671,10 +718,14 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		}
 	}
 
+	idList<gltfStagingGroup_t, TAG_MODEL>	groups;
+	idHashIndex								shaderHash( 1024, Max( 1, MeshNodeIds.Num() ) );
+	const bool								mergeGroups = ( model_state == DM_STATIC && r_mergeModelSurfaces.GetBool() );
+
 #if 0
 	if( rootID != -1 )
 	{
-		ProcessNode_r( root, mat4_identity, globalTransform, data );
+		ProcessGltfNodeStaging_r( root, mat4_identity, globalTransform, data, groups, shaderHash, mergeGroups );
 	}
 	else
 #endif
@@ -683,8 +734,36 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		for( int meshID : MeshNodeIds )
 		{
 			gltfNode* meshNode = nodes[meshID];
-			ProcessNode_r( meshNode, mat4_identity, globalTransform, data );
+			ProcessGltfNodeStaging_r( meshNode, mat4_identity, globalTransform, data, groups, shaderHash, mergeGroups );
 		}
+	}
+
+	if( options )
+	{
+		if( options->addOrigin )
+		{
+			// patch bone indices;
+			// offset with one because an origin bone is inserted after root.
+			for( auto& g : groups )
+			{
+				for( int i = 0; i < g.verts.Num(); i++ )
+				{
+					idDrawVert& base = g.verts[i];
+					base.color[0] += 1;
+					base.color[1] += 1;
+					base.color[2] += 1;
+					base.color[3] += 1;
+				}
+			}
+		}
+	}
+
+	int nextSurfId = this->NumSurfaces();
+	for( int i = 0; i < groups.Num(); i++ )
+	{
+		gltfStagingGroup_t& g = groups[i];
+		R_FinalizeStagingTrianglesToChunks( g.verts, g.indexes, false, g.shader->UseUnsmoothedTangents(),
+											useMikktspace || g.shader->UseMikkTSpace(), fastLoad, g.shader, this, nextSurfId );
 	}
 
 	if( surfaces.Num() <= 0 )
@@ -715,25 +794,6 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	}
 #endif
 
-	if( options )
-	{
-		if( options->addOrigin )
-		{
-			// patch bone indices;
-			// offset with one because an origin bone is inserted after root.
-			for( auto& surf : surfaces )
-			{
-				for( int i = 0; i < surf.geometry->numVerts; i++ )
-				{
-					idDrawVert& base = surf.geometry->verts[i];
-					base.color[0] += 1;
-					base.color[1] += 1;
-					base.color[2] += 1;
-					base.color[3] += 1;
-				}
-			}
-		}
-	}
 	// derive mikktspace tangents from normals
 	FinishSurfaces( useMikktspace );
 
@@ -1934,6 +1994,7 @@ void idRenderModelGLTF::UpdateSurface( const struct renderEntity_s* ent, const i
 		jointIds = TransformVertsAndTangents_GLTF( tri->verts, numVerts, verts, entJointsInverted );
 	}
 	tri->tangentsCalculated = true;
+	tri->isAutoChunked = sourceSurf.geometry->isAutoChunked;
 
 	// calculate bounds
 #if defined(USE_INTRINSICS_SSE)

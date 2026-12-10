@@ -313,8 +313,9 @@ static void R_SortDrawSurfs( drawSurf_t** drawSurfs, const int numDrawSurfs )
 			// draw one after another in the depth-equal passes and the frame changes state less. Between areas, and for
 			// every other surface, the order is as before
 			const idRenderEntityLocal* def = drawSurfs[i]->space->entityDef;
-			const bool areaOrder = r_sortAreaSurfaces.GetBool() && drawSurfs[i]->sort == SS_OPAQUE && def != NULL &&
-								   def->parms.hModel != NULL && def->parms.hModel->IsStaticWorldModel();
+			const bool areaOrder = drawSurfs[i]->sort == SS_OPAQUE && def != NULL && def->parms.hModel != NULL &&
+								   ( ( r_sortAreaSurfaces.GetBool() && def->parms.hModel->IsStaticWorldModel() ) ||
+									 ( r_sortModelSurfaces.GetBool() && def->parms.hModel->IsDynamicModel() == DM_STATIC && !def->parms.hModel->IsStaticWorldModel() ) );
 			idRenderMatrix::DepthBoundsForBounds( min, max, drawSurfs[i]->space->mvp, areaOrder ? def->localReferenceBounds : drawSurfs[i]->frontEndGeo->bounds );
 #if ID_REVERSED_Z
 			// the nearest point is the maximum depth; 1 - it keeps today's descending order

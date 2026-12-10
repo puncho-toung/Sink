@@ -5439,6 +5439,45 @@ bool idCollisionModelManagerLocal::TrmFromModel_r( idTraceModel& trm, cm_node_t*
 
 /*
 ==================
+SetupFallbackTraceModel
+
+  A model that does not fit a trace model hull, or that is not an enclosed hull, used to make
+  TrmFromModel fail, and idMoveable and idMoveableItem took the game down with common->Error.
+  A box around the model keeps the object moving and the game running.
+==================
+*/
+static bool SetupFallbackTraceModel( const cm_model_t* model, idTraceModel& trm, const char* reason )
+{
+	if( model == NULL || model->bounds.IsCleared() )
+	{
+		return false;
+	}
+
+	idBounds	fallbackBounds = model->bounds;
+
+	// a box with no thickness in an axis cannot be traced against
+	for( int axis = 0; axis < 3; axis++ )
+	{
+		if( fallbackBounds[1][axis] - fallbackBounds[0][axis] < 0.1f )
+		{
+			const float mid = 0.5f * ( fallbackBounds[0][axis] + fallbackBounds[1][axis] );
+			fallbackBounds[0][axis] = mid - 0.5f;
+			fallbackBounds[1][axis] = mid + 0.5f;
+		}
+	}
+
+	// common->Warning adds the newline itself
+	common->Warning( "idCollisionModelManagerLocal::TrmFromModel: model %s (%s) exceeds trace model hull limits; using bounding-box collision fallback",
+					 model->name.c_str(), reason );
+
+	// SetupBox builds the whole hull: 8 verts, 12 edges, 6 polys, edge normals, offset and isConvex
+	trm.SetupBox( fallbackBounds );
+
+	return true;
+}
+
+/*
+==================
 idCollisionModelManagerLocal::TrmFromModel
 
   NOTE: polygon merging can merge colinear edges and as such might cause dangling edges.
@@ -5451,17 +5490,15 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	// if the model has too many vertices to fit in a trace model
 	if( model->numVertices > MAX_TRACEMODEL_VERTS )
 	{
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many vertices.\n", model->name.c_str() );
 		PrintModelInfo( model );
-		return false;
+		return SetupFallbackTraceModel( model, trm, "too many vertices" );
 	}
 
 	// plus one because the collision model accounts for the first unused edge
 	if( model->numEdges > MAX_TRACEMODEL_EDGES + 1 )
 	{
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many edges.\n", model->name.c_str() );
 		PrintModelInfo( model );
-		return false;
+		return SetupFallbackTraceModel( model, trm, "too many edges" );
 	}
 
 	trm.type = TRM_CUSTOM;
@@ -5474,9 +5511,8 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	NextCheckCount();
 	if( !TrmFromModel_r( trm, model->node ) )
 	{
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many polygons.\n", model->name.c_str() );
 		PrintModelInfo( model );
-		return false;
+		return SetupFallbackTraceModel( model, trm, "too many polygons" );
 	}
 
 	// copy vertices
@@ -5509,9 +5545,8 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	{
 		if( numEdgeUsers[i] != 2 )
 		{
-			common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has dangling edges, the model has to be an enclosed hull.\n", model->name.c_str() );
 			PrintModelInfo( model );
-			return false;
+			return SetupFallbackTraceModel( model, trm, "dangling edges, the model has to be an enclosed hull" );
 		}
 	}
 

@@ -340,6 +340,38 @@ idRenderModel* idRenderWorldLocal::ParseModel( idLexer* src, const char* mapName
 		vertIslands.Zero();
 		trisVisited.Zero();
 		int numIslands = 0;
+
+		//puncho - WP-G1: CSR vertex to triangle adjacency. The BFS used to test every triangle of
+		// the surface against every triangle pulled off the queue, which is quadratic on a big
+		// surface; walking only the triangles that share a vertex with it is linear.
+		// adjTris holds the triangle start offsets, so every entry is a multiple of three.
+		idTempArray<int> vertTriCount( tri->numVerts );
+		idTempArray<int> vertTriOffset( tri->numVerts + 1 );
+		idTempArray<int> vertTriCursor( tri->numVerts );
+		idTempArray<int> adjTris( tri->numIndexes );
+		vertTriCount.Zero();
+		for( int t = 0; t < tri->numIndexes; t += 3 )
+		{
+			vertTriCount[indexes[t + 0]]++;
+			vertTriCount[indexes[t + 1]]++;
+			vertTriCount[indexes[t + 2]]++;
+		}
+		vertTriOffset[0] = 0;
+		for( int v = 0; v < tri->numVerts; v++ )
+		{
+			vertTriOffset[v + 1] = vertTriOffset[v] + vertTriCount[v];
+		}
+		for( int v = 0; v < tri->numVerts; v++ )
+		{
+			vertTriCursor[v] = vertTriOffset[v];
+		}
+		for( int t = 0; t < tri->numIndexes; t += 3 )
+		{
+			adjTris[vertTriCursor[indexes[t + 0]]++] = t;
+			adjTris[vertTriCursor[indexes[t + 1]]++] = t;
+			adjTris[vertTriCursor[indexes[t + 2]]++] = t;
+		}
+
 		for( int j = 0; j < tri->numIndexes; j += 3 )
 		{
 			if( trisVisited[j] )
@@ -357,18 +389,17 @@ idRenderModel* idRenderWorldLocal::ParseModel( idLexer* src, const char* mapName
 			queue.Append( j );
 			for( int n = 0; n < queue.Num(); n++ )
 			{
-				int t = queue[n];
-				for( int k = 0; k < tri->numIndexes; k += 3 )
+				const int t = queue[n];
+				for( int c = 0; c < 3; c++ )
 				{
-					if( trisVisited[k] )
+					const int v = indexes[t + c];
+					for( int a = vertTriOffset[v]; a < vertTriOffset[v + 1]; a++ )
 					{
-						continue;
-					}
-					bool connected =	indexes[t + 0] == indexes[k + 0] || indexes[t + 0] == indexes[k + 1] || indexes[t + 0] == indexes[k + 2] ||
-										indexes[t + 1] == indexes[k + 0] || indexes[t + 1] == indexes[k + 1] || indexes[t + 1] == indexes[k + 2] ||
-										indexes[t + 2] == indexes[k + 0] || indexes[t + 2] == indexes[k + 1] || indexes[t + 2] == indexes[k + 2];
-					if( connected )
-					{
+						const int k = adjTris[a];
+						if( trisVisited[k] )
+						{
+							continue;
+						}
 						vertIslands[indexes[k + 0]] = islandNum;
 						vertIslands[indexes[k + 1]] = islandNum;
 						vertIslands[indexes[k + 2]] = islandNum;

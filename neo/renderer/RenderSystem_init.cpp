@@ -356,6 +356,11 @@ idCVar r_probeRoughMarchCap( "r_probeRoughMarchCap", "0", CVAR_RENDERER | CVAR_B
 idCVar r_shHemisphereOcclusion( "r_shHemisphereOcclusion", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: project non-lightgrid L2 SH ambient onto geometric normal hemisphere (Roughton HLSH Gram) with free self-bounce (adds albedo-tinted bounce on strongly bumped surfaces)" );
 idCVar r_lightGridConeSteer( "r_lightGridConeSteer", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: steer lightgrid octahedral lookup normal by AO visibility toward geometric normal and clamp above geometric horizon" );
 // ---- END WP-R1 / WP-R2 ----
+// ---- WP-G2 ( Track G-Core ) ----
+idCVar r_staticModelBlocks( "r_staticModelBlocks", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-G2: upload multi-surface static prop models in shared static blocks for RB_JoinTouching; read at level load" );
+idCVar r_sortModelSurfaces( "r_sortModelSurfaces", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-G2: sort opaque surfaces of a static prop model together at the entity's depth so block chunks stay contiguous" );
+idCVar r_shadowModelLodBias( "r_shadowModelLodBias", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-G2: LOD level bias for shadow casting on non-bake views when model has coarser LOD siblings", 0, 3 );
+// ---- END WP-G2 ----
 // ---- MS ( S1 ) ----
 idCVar r_diffuseModel( "r_diffuseModel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "direct diffuse BRDF: 0 = Lambert, 1 = Oren-Nayar, 2 = Minnaert, 3 = Chan, 4 = Burley", 0, 4 );
 idCVar r_diffuseOrenNayarScale( "r_diffuseOrenNayarScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Oren-Nayar roughness scale ( 0 = Lambert, 1 = standard, up to 2 )", 0.0f, 2.0f );

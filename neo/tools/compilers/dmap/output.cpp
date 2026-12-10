@@ -138,6 +138,11 @@ MatchVert
 #define	ST_EPSILON	0.001
 #define	COSINE_EPSILON	0.999
 
+//puncho - WP-G1: cell size of the welding grid. It has to be more than twice XYZ_EPSILON so that
+//two vertexes that can weld are always in the same cell or in neighbouring cells
+#define	WELD_CELL_SIZE		0.05f
+#define	WELD_INV_CELL_SIZE	( 1.0f / WELD_CELL_SIZE )
+
 //puncho - camera-relative dmap st: aST and bST are the full st, the half floats of a and b are relative to their triangle's stBase
 static bool MatchVert( const idDrawVert* a, const idVec2& aST, const idDrawVert* b, const idVec2& bST, const bool compareColor )
 {
@@ -189,6 +194,18 @@ static bool MatchVert( const idDrawVert* a, const idVec2& aST, const idDrawVert*
 
 /*
 ====================
+WeldCellKey
+
+Spatial hash key for one cell of the welding grid.
+====================
+*/
+static int WeldCellKey( const int ix, const int iy, const int iz )
+{
+	return ( int )( ( ( ( uint32 ) ix * 73856093u ) ^ ( ( uint32 ) iy * 19349663u ) ^ ( ( uint32 ) iz * 83492791u ) ) & 0x7fffffffu );
+}
+
+/*
+====================
 ShareMapTriVerts
 
 Converts independent triangles to shared vertex triangles
@@ -209,7 +226,7 @@ srfTriangles_t*	ShareMapTriVerts( const mapTri_t* tris, const int maxVerts, cons
 {
 	const mapTri_t*	step;
 	int			count;
-	int			i, j;
+	int			i;
 	int			numVerts;
 	int			numIndexes;
 	srfTriangles_t*	uTri;
@@ -231,6 +248,11 @@ srfTriangles_t*	ShareMapTriVerts( const mapTri_t* tris, const int maxVerts, cons
 	R_AllocStaticTriSurfIndexes( uTri, count * 3 );
 	texCoords.SetNum( Min( count * 3, maxVerts + 3 ) );	//puncho - camera-relative dmap st: one per vertex slot
 
+	//puncho - WP-G1: one hash entry per vertex slot, the same slots uTri->verts has. The entries a
+	// tri that went over the cap added are left behind, but the rollback breaks out of the loop
+	// right away, so they are never searched again
+	idHashIndex		vertHash( 1024, Min( count * 3, maxVerts + 3 ) );
+
 	numVerts = 0;
 	numIndexes = 0;
 	*rest = NULL;
@@ -249,12 +271,32 @@ srfTriangles_t*	ShareMapTriVerts( const mapTri_t* tris, const int maxVerts, cons
 			dv = &step->v[i];
 			const idVec2 st = dv->GetTexCoord() + step->stBase;	//puncho - camera-relative dmap st: the absolute st, rounded only to float
 
-			// search for a match
-			for( j = 0 ; j < numVerts ; j++ )
+			//puncho - WP-G1: search for a match. A vertex that can weld with this one is within
+			// XYZ_EPSILON in every axis, and the grid is more than twice that wide, so it is in
+			// this cell or one of the 26 around it. The old linear scan over every vertex made
+			// welding quadratic in the vertex count. The hash chains are newest first, so
+			// keeping the lowest index that matches lands on exactly the vertex the linear
+			// scan stopped at
+			const int ix = ( int )idMath::Floor( dv->xyz[0] * WELD_INV_CELL_SIZE );
+			const int iy = ( int )idMath::Floor( dv->xyz[1] * WELD_INV_CELL_SIZE );
+			const int iz = ( int )idMath::Floor( dv->xyz[2] * WELD_INV_CELL_SIZE );
+
+			int j = numVerts;
+			for( int dz = -1 ; dz <= 1 ; dz++ )
 			{
-				if( MatchVert( &uTri->verts[j], texCoords[j], dv, st, carriesColor ) )
+				for( int dy = -1 ; dy <= 1 ; dy++ )
 				{
-					break;
+					for( int dx = -1 ; dx <= 1 ; dx++ )
+					{
+						const int key = WeldCellKey( ix + dx, iy + dy, iz + dz );
+						for( int cand = vertHash.First( key ) ; cand >= 0 ; cand = vertHash.Next( cand ) )
+						{
+							if( cand < j && MatchVert( &uTri->verts[cand], texCoords[cand], dv, st, carriesColor ) )
+							{
+								j = cand;
+							}
+						}
+					}
 				}
 			}
 
@@ -268,6 +310,7 @@ srfTriangles_t*	ShareMapTriVerts( const mapTri_t* tris, const int maxVerts, cons
 				uTri->verts[j].SetTexCoordT( dv->GetTexCoordT() );
 				uTri->verts[j].SetColor( dv->GetColor() );
 				texCoords[j] = st;	//puncho - camera-relative dmap st
+				vertHash.Add( WeldCellKey( ix, iy, iz ), j );
 			}
 
 			uTri->indexes[numIndexes++] = j;

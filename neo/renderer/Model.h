@@ -78,6 +78,9 @@ struct srfTriangles_t
 	// ---- TRACK T ( WP-T1 ) ----
 	bool						particleQuads;			// set by Model_prt / R_ParticleDeform; sits in bool tail padding ( 0 bytes growth )
 	// ---- END TRACK T ----
+	// ---- WP-G1 ( Track G-Core ) ----
+	bool						isAutoChunked;			// true when a >65k-vert material group was auto-chunked into <=65,535-vert chunks (sits in bool tail padding, 0 bytes growth)
+	// ---- END WP-G1 ----
 
 	int							numVerts;				// number of vertices
 	idDrawVert* 				verts;					// vertices, allocated with special allocator

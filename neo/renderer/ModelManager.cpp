@@ -344,6 +344,8 @@ void idRenderModelManagerLocal::Shutdown()
 idRenderModelManagerLocal::GetModel
 =================
 */
+static const idImportOptions* R_FindModelDefImportOptions( const char* modelDefName );
+
 void idRenderModelManagerLocal::LoadModelLods( int modelIndex )
 {
 	if( loadingLods || !insideLevelLoad || !modelLodEnabled || lodResolvedLoad[modelIndex] == modelLevelLoadCount )
@@ -362,22 +364,23 @@ void idRenderModelManagerLocal::LoadModelLods( int modelIndex )
 	idStr extension;
 	base.ExtractFileExtension( extension );
 	base.StripFileExtension();
-	if( extension.IsEmpty() || base.Find( "_lod" ) >= 0 || ( model->IsDynamicModel() != DM_STATIC && extension.Icmp( "md5mesh" ) != 0 ) )
+	if( extension.IsEmpty() || base.Find( "_lod" ) >= 0 || ( model->IsDynamicModel() != DM_STATIC && extension.Icmp( "md5mesh" ) != 0 && extension.Icmp( "gltf" ) != 0 && extension.Icmp( "glb" ) != 0 ) )
 	{
 		return;
 	}
+	const idImportOptions* lodOptions = R_FindModelDefImportOptions( model->GetModelDefName() );
 	loadingLods = true;
 	for( int level = 1; level <= 3; level++ ) { model->SetLod( level, NULL ); }
 	for( int level = 1; level <= 3; level++ )
 	{
 		const idStr name = base + va( "_lod%d.", level ) + extension;
 		if( fileSystem->ReadFile( name, NULL ) < 0 ) { break; }
-		idRenderModel* sibling = GetModel( name, false, NULL );
+		idRenderModel* sibling = GetModel( name, false, lodOptions );
 		if( sibling == NULL || sibling->IsDefaultModel() ) { break; }
-		bool matches = sibling->NumJoints() == model->NumJoints();
+		bool matches = ( sibling->IsDynamicModel() == model->IsDynamicModel() ) && ( sibling->NumJoints() == model->NumJoints() );
 		if( model->IsDynamicModel() == DM_STATIC )
 		{
-			const idBounds baseBounds = model->Bounds().Expand( 0.1f );
+			const idBounds baseBounds = model->Bounds().Expand( Max( 2.0f, 0.05f * model->Bounds().GetRadius() ) );
 			const idBounds siblingBounds = sibling->Bounds();
 			matches = matches && baseBounds.ContainsPoint( siblingBounds[0] ) && baseBounds.ContainsPoint( siblingBounds[1] );
 		}
@@ -793,6 +796,21 @@ idRenderModelManagerLocal::ReloadModels
 */
 #include "../d3xp/anim/Anim.h" // RB: required for idDeclModelDef
 
+static const idImportOptions* R_FindModelDefImportOptions( const char* modelDefName )
+{
+#if !defined( DMAP )
+	if( modelDefName != NULL && modelDefName[0] != '\0' )
+	{
+		const idDeclModelDef* modelDef = static_cast<const idDeclModelDef*>( declManager->FindType( DECL_MODELDEF, modelDefName, false ) );
+		if( modelDef != NULL )
+		{
+			return modelDef->GetImportOptions();
+		}
+	}
+#endif
+	return NULL;
+}
+
 void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 {
 #if !defined( DMAP )
@@ -1125,11 +1143,19 @@ void idRenderModelManagerLocal::EndLevelLoad()
 			{
 				R_CreateStaticBuffersForAreaModel( model, commandList );		// track F ( F7k ): shared blocks
 			}
+			else if( model->IsLoaded() && model->IsDynamicModel() == DM_STATIC && model->NumSurfaces() >= 2 )
+			{
+				R_CreateStaticBuffersForStaticModel( model, commandList, r_staticModelBlocks.GetBool() );
+			}
 			else if( model->IsLoaded() )
 			{
 				for( int j = 0; j < model->NumSurfaces(); j++ )
 				{
-					R_CreateStaticBuffersForTri( *( model->Surface( j )->geometry ), commandList );
+					srfTriangles_t* tri = model->Surface( j )->geometry;
+					if( tri != NULL )
+					{
+						R_CreateStaticBuffersForTri( *tri, commandList );
+					}
 				}
 			}
 		}
@@ -1178,15 +1204,26 @@ void idRenderModelManagerLocal::EndLevelLoad()
 				// (renderer join v0001.3w: R_CreateStaticBuffersForAreaModel also flushes behind each of its blocks)
 				vertexCache.FlushStaticUploads( commandList );
 			}
+			else if( model->IsDynamicModel() == DM_STATIC && model->NumSurfaces() >= 2 )
+			{
+				const uint64 uploadStart = Sys_Microseconds();
+				R_CreateStaticBuffersForStaticModel( model, commandList, r_staticModelBlocks.GetBool() );
+				transitionStaticUs += Sys_Microseconds() - uploadStart;
+				vertexCache.FlushStaticUploads( commandList );
+			}
 			else
 			{
 				for( int j = 0; j < model->NumSurfaces(); j++ )
 				{
-					const uint64 uploadStart = Sys_Microseconds();
-					R_CreateStaticBuffersForTri( *( model->Surface( j )->geometry ), commandList );
-					transitionStaticUs += Sys_Microseconds() - uploadStart;
-					//puncho - static index (2R R3.3), carried into F7k's loop of the other models: behind each surface
-					vertexCache.FlushStaticUploads( commandList );
+					srfTriangles_t* tri = model->Surface( j )->geometry;
+					if( tri != NULL )
+					{
+						const uint64 uploadStart = Sys_Microseconds();
+						R_CreateStaticBuffersForTri( *tri, commandList );
+						transitionStaticUs += Sys_Microseconds() - uploadStart;
+						//puncho - static index (2R R3.3), carried into F7k's loop of the other models: behind each surface
+						vertexCache.FlushStaticUploads( commandList );
+					}
 				}
 			}
 			vertexCache.staticSegmentModels[segment] += ( vertexCache.staticReports != reports ) ? 1 : 0;	//puncho - static arena (P2b.1.8)

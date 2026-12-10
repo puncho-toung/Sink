@@ -72,7 +72,7 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 	idList<idVec3>		objVertexes;
 	idList<idVec2>		objTexCoords;
 	idList<idVec3>		objNormals;
-	idList<triIndex_t>	objIndices;
+	idList<int>			objIndices;
 
 	idStrStatic< MAX_OSPATH >	material;
 
@@ -124,17 +124,23 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 		{
 			idStr line;
 			src.ReadRestOfLine( line );
+			line.StripTrailingWhitespace();
+			line.StripLeading( ' ' );
 		}
 		else if( token == "l" )
 		{
 			// We don't support lines
 			idStr line;
 			src.ReadRestOfLine( line );
+			line.StripTrailingWhitespace();
+			line.StripLeading( ' ' );
 		}
 		else if( token == "o" || token == "g" )
 		{
 			idStr line;
 			src.ReadRestOfLine( line );
+			line.StripTrailingWhitespace();
+			line.StripLeading( ' ' );
 
 			if( objVertexes.Num() )
 			{
@@ -160,6 +166,30 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 		{
 			idStr line;
 			src.ReadRestOfLine( line );
+			line.StripTrailingWhitespace();
+			line.StripLeading( ' ' );
+
+			// WP-G1: a material change inside one o/g group starts a new object; flush what was collected
+			// so far, otherwise the later flush would overwrite the earlier material of this group
+			if( objVertexes.Num() > 0 && material != line )
+			{
+				objObject_t* obj = new objObject_t;
+
+				obj->material = material;
+				obj->vertexes = objVertexes;
+				obj->texcoords = objTexCoords;
+				obj->normals = objNormals;
+				obj->indexes = objIndices;
+
+				numCollectedVerts += objVertexes.Num();
+
+				objVertexes.Clear();
+				objTexCoords.Clear();
+				objNormals.Clear();
+				objIndices.Clear();
+
+				model->objects.Append( obj );
+			}
 
 			material = line;
 		}

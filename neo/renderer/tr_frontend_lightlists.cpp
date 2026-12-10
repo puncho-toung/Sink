@@ -708,6 +708,21 @@ void R_LightListPack( const lightListTables_t& t, lightListSurface_t** surfs, in
 	{
 		pool[LL_POOL_ALL_ONES] &= ~1u;				// no sun to list: the unmasked surface must not evaluate record 0
 	}
+	struct dedupEntry_t
+	{
+		uint32	hash;
+		uint32	first;
+		int16	len;
+		byte	path;
+		byte	valid;
+	};
+	static const int DEDUP_BUCKETS = 2048;
+	static const int DEDUP_PROBE = 4;
+	dedupEntry_t dedupTable[DEDUP_BUCKETS];
+	if( t.parms.dedupPool )
+	{
+		memset( dedupTable, 0, sizeof( dedupTable ) );
+	}
 	int used = LL_POOL_FIRST;
 	for( int s = 0; s < numSurfs; s++ )
 	{
@@ -733,7 +748,77 @@ void R_LightListPack( const lightListTables_t& t, lightListSurface_t** surfs, in
 
 		if( surf.path == LLP_LIST )
 		{
-			if( used + surf.count <= t.parms.poolCap )
+			if( t.parms.dedupPool && surf.count == 0 )
+			{
+				surf.first = LL_POOL_SUN;
+				stats.listSurfs++;
+				continue;
+			}
+			if( t.parms.dedupPool && surf.count > 0 )
+			{
+				uint32 h = 2166136261u;
+				h = ( h ^ ( uint32 )LLP_LIST ) * 16777619u;
+				h = ( h ^ ( uint32 )surf.count ) * 16777619u;
+				for( int i = 0; i < surf.count; i++ )
+				{
+					h = ( h ^ ( uint32 )surf.run[i] ) * 16777619u;
+				}
+				const int baseSlot = ( int )( h & ( DEDUP_BUCKETS - 1 ) );
+				bool matched = false;
+				for( int p = 0; p < DEDUP_PROBE; p++ )
+				{
+					const dedupEntry_t& e = dedupTable[( baseSlot + p ) & ( DEDUP_BUCKETS - 1 )];
+					if( !e.valid )
+					{
+						break;
+					}
+					if( e.hash == h && e.path == LLP_LIST && e.len == surf.count )
+					{
+						bool eq = true;
+						for( int i = 0; i < surf.count; i++ )
+						{
+							if( pool[e.first + i] != ( uint32 )surf.run[i] )
+							{
+								eq = false;
+								break;
+							}
+						}
+						if( eq )
+						{
+							surf.first = e.first;
+							matched = true;
+							break;
+						}
+					}
+				}
+				if( matched )
+				{
+					stats.listSurfs++;
+					continue;
+				}
+				if( used + surf.count <= t.parms.poolCap )
+				{
+					surf.first = ( uint32 )used;
+					for( int i = 0; i < surf.count; i++ )
+					{
+						pool[used++] = surf.run[i];
+					}
+					int insertSlot = baseSlot;
+					for( int p = 0; p < DEDUP_PROBE; p++ )
+					{
+						const int slot = ( baseSlot + p ) & ( DEDUP_BUCKETS - 1 );
+						if( !dedupTable[slot].valid )
+						{
+							insertSlot = slot;
+							break;
+						}
+					}
+					dedupTable[insertSlot] = { h, surf.first, surf.count, LLP_LIST, 1 };
+					stats.listSurfs++;
+					continue;
+				}
+			}
+			else if( used + surf.count <= t.parms.poolCap )
 			{
 				surf.first = ( uint32 )used;
 				for( int i = 0; i < surf.count; i++ )
@@ -746,7 +831,69 @@ void R_LightListPack( const lightListTables_t& t, lightListSurface_t** surfs, in
 			stats.poolOverflow++;					// the run does not fit: its mask may
 			surf.path = LLP_ZBIN;
 		}
-		if( used + t.wordsPerSurf <= t.parms.poolCap )
+		if( t.parms.dedupPool )
+		{
+			uint32 tmpMask[LL_MAX_WORDS];
+			for( int w = 0; w < t.wordsPerSurf; w++ )
+			{
+				tmpMask[w] = 0;
+			}
+			for( int i = 0; i < surf.count; i++ )
+			{
+				tmpMask[ surf.run[i] >> 5 ] |= 1u << ( surf.run[i] & 31 );
+			}
+			uint32 h = 2166136261u;
+			h = ( h ^ ( uint32 )LLP_ZBIN ) * 16777619u;
+			h = ( h ^ ( uint32 )t.wordsPerSurf ) * 16777619u;
+			for( int w = 0; w < t.wordsPerSurf; w++ )
+			{
+				h = ( h ^ tmpMask[w] ) * 16777619u;
+			}
+			const int baseSlot = ( int )( h & ( DEDUP_BUCKETS - 1 ) );
+			bool matched = false;
+			for( int p = 0; p < DEDUP_PROBE; p++ )
+			{
+				const dedupEntry_t& e = dedupTable[( baseSlot + p ) & ( DEDUP_BUCKETS - 1 )];
+				if( !e.valid )
+				{
+					break;
+				}
+				if( e.hash == h && e.path == LLP_ZBIN && e.len == ( int16 )t.wordsPerSurf &&
+						memcmp( &pool[e.first], tmpMask, ( size_t )t.wordsPerSurf * sizeof( uint32 ) ) == 0 )
+				{
+					surf.path = LLP_ZBIN;
+					surf.first = e.first;
+					matched = true;
+					break;
+				}
+			}
+			if( matched )
+			{
+				stats.zbinSurfs++;
+				continue;
+			}
+			if( used + t.wordsPerSurf <= t.parms.poolCap )
+			{
+				surf.path = LLP_ZBIN;
+				surf.first = ( uint32 )used;
+				memcpy( &pool[used], tmpMask, ( size_t )t.wordsPerSurf * sizeof( uint32 ) );
+				used += t.wordsPerSurf;
+				int insertSlot = baseSlot;
+				for( int p = 0; p < DEDUP_PROBE; p++ )
+				{
+					const int slot = ( baseSlot + p ) & ( DEDUP_BUCKETS - 1 );
+					if( !dedupTable[slot].valid )
+					{
+						insertSlot = slot;
+						break;
+					}
+				}
+				dedupTable[insertSlot] = { h, surf.first, ( int16 )t.wordsPerSurf, LLP_ZBIN, 1 };
+				stats.zbinSurfs++;
+				continue;
+			}
+		}
+		else if( used + t.wordsPerSurf <= t.parms.poolCap )
 		{
 			surf.path = LLP_ZBIN;
 			surf.first = ( uint32 )used;
@@ -1388,6 +1535,7 @@ void R_NumberRecordLights()
 	parms.fetchCost = r_surfLightFetchCost.GetFloat();
 	parms.unsampledMax = r_surfLightUnsampledMax.GetInteger();
 	parms.poolCap = LL_MAX_POOL;
+	parms.dedupPool = r_staticModelBlocks.GetBool() || r_sortModelSurfaces.GetBool();
 
 	lightListView_t* llv = ( lightListView_t* )R_ClearedFrameAlloc( sizeof( lightListView_t ), FRAME_ALLOC_UNKNOWN );
 	llv->lights = ( lightListLight_t* )R_FrameAlloc( Max( numLights, 1 ) * sizeof( lightListLight_t ), FRAME_ALLOC_UNKNOWN );

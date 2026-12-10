@@ -241,6 +241,7 @@ struct lightListParms_t
 	float		fetchCost;				// r_surfLightFetchCost ( F, 1 )
 	int			unsampledMax;			// r_surfLightUnsampledMax ( 8 )
 	int			poolCap;				// <= LL_MAX_POOL
+	bool		dedupPool;				// WP-G2: deduplicate identical pool slices for RB_JoinTouching
 };
 
 // one per view light that gets a record ( C1: not blend, not hasMatrix ), in any order

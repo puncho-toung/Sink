@@ -78,6 +78,35 @@ idCVar r_retroreflective( "r_retroreflective", "0", CVAR_RENDERER | CVAR_BOOL | 
 // rpPSXDistortions.w as the mode: -1 plain, -2 complementary vertex blend ). Off by default: 0 is today's picture
 idCVar r_gbufferNormalFix( "r_gbufferNormalFix", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "fix G-buffer normal normalization, vertex-color darkening/blending, ssr_gbuffer duplicate fetch and MS_LIVE parity" );
 
+static ID_INLINE bool R_LightListParmsMatch( const lightListSurface_t* a, const lightListSurface_t* b )
+{
+	if( a == b )
+	{
+		return true;
+	}
+	if( a == NULL || b == NULL )
+	{
+		return false;
+	}
+	if( a->run == NULL && b->run == NULL )
+	{
+		return true;
+	}
+	if( ( a->run != NULL ) != ( b->run != NULL ) )
+	{
+		return false;
+	}
+	if( a->path != b->path || a->count != b->count || a->featureMask != b->featureMask )
+	{
+		return false;
+	}
+	if( a->path == LLP_LIST && a->count == 0 )
+	{
+		return true;
+	}
+	return a->first == b->first;
+}
+
 /*
 ==================
 RB_JoinTouching
@@ -3685,15 +3714,22 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		// track F ( F7l ): in the G-buffer fill, the next surfaces of the same material and registers whose indexes touch
 		// in one static vertex block with this one draw with it, through either path ( r_skipInteractionFastPath is 1 by
 		// default: the slow path ); the fill reads no light list ( review SD3 )
+		// WP-G2 ( Track G-Core ): extend RB_JoinTouching into ForwardPass / AmbientPass(..., false) opaque surfaces
+		// when r_staticModelBlocks is enabled and area + lightList parms also match
 		drawSurf_t joined;
-		if( fillGbuffer && r_joinDraws.GetBool() )		// F7m: no lookahead when joining is off
+		const bool canJoin = r_joinDraws.GetBool() && ( fillGbuffer || ( !forwardTranslucent && r_staticModelBlocks.GetBool() && surfaceMaterial->Coverage() == MC_OPAQUE ) );
+		if( canJoin )		// F7m: no lookahead when joining is off
 		{
 			vertCacheHandle_t runIndexCache = drawSurf->indexCache;
 			int runNumIndexes = drawSurf->numIndexes;
 			while( i + 1 < numDrawSurfs )
 			{
 				const drawSurf_t* next = drawSurfs[ i + 1 ];
-				if( next->material != surfaceMaterial || next->shaderRegisters != surfaceRegs || !RB_JoinTouching( drawSurf, runIndexCache, runNumIndexes, next ) )
+				if( next->material != surfaceMaterial || next->shaderRegisters != surfaceRegs ||
+						next->extraGLState != drawSurf->extraGLState ||
+						( fillGbuffer && ssrRoughSurf && ( ( next->area == NULL ) != ( drawSurf->area == NULL ) ) ) ||
+						( !fillGbuffer && ( next->area != drawSurf->area || !R_LightListParmsMatch( next->lightList, drawSurf->lightList ) ) ) ||
+						!RB_JoinTouching( drawSurf, runIndexCache, runNumIndexes, next ) )
 				{
 					break;
 				}

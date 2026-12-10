@@ -1996,6 +1996,11 @@ extern idCVar r_probeRoughMarchCap;
 extern idCVar r_shHemisphereOcclusion;
 extern idCVar r_lightGridConeSteer;
 // ---- END WP-R1 / WP-R2 ----
+// ---- WP-G2 ( Track G-Core ) ----
+extern idCVar r_staticModelBlocks;
+extern idCVar r_sortModelSurfaces;
+extern idCVar r_shadowModelLodBias;
+// ---- END WP-G2 ----
 // ---- MS ( S1 ) ----
 extern idCVar r_diffuseModel;
 extern idCVar r_diffuseOrenNayarScale;
@@ -2812,6 +2817,10 @@ void				R_ReverseTriangles( srfTriangles_t* tri );
 // Does NOT perform a cleanup triangles, so there may be duplicated verts in the result.
 srfTriangles_t* 	R_MergeSurfaceList( const srfTriangles_t** surfaces, int numSurfaces );
 srfTriangles_t* 	R_MergeTriangles( const srfTriangles_t* tri1, const srfTriangles_t* tri2 );
+// WP-G1 ( Track G-Core ): 32-bit staging weld/mirror/MikkTSpace -> lossless <=65,535-vert R16_UINT chunks
+void				R_FinalizeStagingTrianglesToChunks( idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& indexes,
+		bool generateNormals, bool useUnsmoothedTangents, bool useMikktspace, bool fastLoad,
+		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId );
 
 // if the deformed verts have significant enough texture coordinate changes to reverse the texture
 // polarity of a triangle, the tangents will be incorrect
@@ -2825,6 +2834,8 @@ void				R_InitDrawSurfFromTri( drawSurf_t& ds, srfTriangles_t& tri, nvrhi::IComm
 void				R_CreateStaticBuffersForTri( srfTriangles_t& tri, nvrhi::ICommandList* commandList );
 // track F ( F7k ): a world area model's surfaces in shared static blocks ( tr_trisurf.cpp )
 void				R_CreateStaticBuffersForAreaModel( idRenderModel* model, nvrhi::ICommandList* commandList );
+// WP-G2 ( Track G-Core ): generalized static block packing for world areas and DM_STATIC props
+void				R_CreateStaticBuffersForStaticModel( idRenderModel* model, nvrhi::ICommandList* commandList, bool useBlocks );
 //puncho start - track F ( F7k ) under 2R R3.1 ( renderer join v0001.3w ): in an area's static block each surface's indexes are
 // padded to a whole number of STATIC_BLOCK_RUN_ALIGN with degenerate triangles, so that each starts on a static handle's 16-byte
 // unit ( R_CreateStaticBuffersForAreaModel ); RB_JoinTouching draws across a pad inside one block

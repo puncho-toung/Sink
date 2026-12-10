@@ -467,6 +467,158 @@ static int R_SoftParticleCullNearIndexes( drawSurf_t* ds, const srfTriangles_t* 
 }
 // ---- END TRACK T ----
 
+static bool R_ModelHasShadowProxy( const idRenderModel* m, const renderEntity_t* renderEntity, const idMaterial* globalMaterial )
+{
+	if( m == NULL )
+	{
+		return false;
+	}
+	for( int surfaceNum = 0; surfaceNum < m->NumSurfaces(); surfaceNum++ )
+	{
+		const modelSurface_t* surf = m->Surface( surfaceNum );
+		if( surf->geometry == NULL || surf->geometry->numIndexes == 0 )
+		{
+			continue;
+		}
+		const idMaterial* s = surf->shader;
+		if( s == NULL || ( !s->IsDrawn() && !s->SurfaceCastsShadow() ) )
+		{
+			continue;
+		}
+		if( renderEntity->customShader != NULL )
+		{
+			if( s->Deform() )
+			{
+				continue;
+			}
+			s = renderEntity->customShader;
+		}
+		else if( renderEntity->customSkin != NULL )
+		{
+			s = renderEntity->customSkin->RemapShaderBySkin( s );
+			if( s == NULL || ( !s->IsDrawn() && !s->SurfaceCastsShadow() ) )
+			{
+				continue;
+			}
+		}
+		if( globalMaterial != NULL )
+		{
+			s = globalMaterial;
+		}
+		if( s->IsShadowProxy() )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool R_SurfaceLodVisible( const idMaterial* shader, const srfTriangles_t* tri, const idBounds& entityLocalBounds, const idVec3& localViewOrigin )
+{
+	if( !shader->IsLOD() )
+	{
+		return true;
+	}
+	// ( a copy: tri->bounds is shared by every view and job that draws this model )
+	idBounds localBounds = tri->bounds;
+	if( tri->staticModelWithJoints || tri->isAutoChunked )
+	{
+		// skeletal and auto-chunked models share entity reference bounds so LOD switches atomically
+		localBounds = entityLocalBounds;
+	}
+	const float* bounds = localBounds.ToFloatPtr();
+	idVec3 nearestPointOnBounds = localViewOrigin;
+	nearestPointOnBounds.x = Max( nearestPointOnBounds.x, bounds[0] );
+	nearestPointOnBounds.x = Min( nearestPointOnBounds.x, bounds[3] );
+	nearestPointOnBounds.y = Max( nearestPointOnBounds.y, bounds[1] );
+	nearestPointOnBounds.y = Min( nearestPointOnBounds.y, bounds[4] );
+	nearestPointOnBounds.z = Max( nearestPointOnBounds.z, bounds[2] );
+	nearestPointOnBounds.z = Min( nearestPointOnBounds.z, bounds[5] );
+	const idVec3 delta = nearestPointOnBounds - localViewOrigin;
+	const float distance = delta.LengthFast();
+	return shader->IsLODVisibleForDistance( distance, r_lodMaterialDistance.GetFloat() );
+}
+
+static void R_AccumulateShadowSideStats( const viewDef_t* viewDef, viewEntity_t* vEntity, const viewLight_t* vLight, const srfTriangles_t* tri )
+{
+	//puncho - occupancy only: never store a mask or change shadow submission.
+	if( !viewDef->shadowSideStats || !vLight->pointLight || vLight->parallel )
+	{
+		return;
+	}
+	int sideCount = 6;
+	const float fov = viewDef->shadowSideFrustumFOV;
+	const float* matrix = vEntity->modelMatrixRel;
+	bool valid = !viewDef->shadowSidePSX && std::isfinite( fov ) && fov > 0.0f && fov < 180.0f;
+	if( valid )
+	{
+		for( int i = 0; i < 16; i++ )
+		{
+			valid = valid && std::isfinite( matrix[i] );
+		}
+		// The bounds transform below is affine, as is the backend's model matrix.
+		valid = valid && matrix[3] == 0.0f && matrix[7] == 0.0f && matrix[11] == 0.0f && matrix[15] == 1.0f;
+		for( int i = 0; i < 3; i++ )
+		{
+			valid = valid && std::isfinite( tri->bounds[0][i] ) && std::isfinite( tri->bounds[1][i] ) &&
+					std::isfinite( vLight->globalLightOrigin[i] ) && tri->bounds[0][i] <= tri->bounds[1][i];
+		}
+	}
+	if( valid )
+	{
+		const idMat3 axis( matrix[0], matrix[1], matrix[2], matrix[4], matrix[5], matrix[6], matrix[8], matrix[9], matrix[10] );
+		const idVec3 origin( matrix[12], matrix[13], matrix[14] );
+		idBounds box;
+		box.FromTransformedBounds( tri->bounds, origin, axis );
+		box.TranslateSelf( -vLight->globalLightOrigin );
+		const idVec3 extent = box[1] - box[0];
+		const float margin = 1.0f + 0.01f * Max( extent[0], Max( extent[1], extent[2] ) );
+		box.ExpandSelf( margin );
+		valid = std::isfinite( margin );
+		for( int i = 0; i < 3; i++ )
+		{
+			valid = valid && std::isfinite( box[0][i] ) && std::isfinite( box[1][i] ) && box[0][i] <= box[1][i];
+		}
+
+		// SetupShadowMapMatrices' degree conversion and rounded projection scale.
+		// Inverting that scale in double avoids narrowing the backend's side planes.
+		const float zNear = 4;
+		const float xmax = zNear * tan( fov * idMath::PI / 360.0f );
+		const float xmin = -xmax;
+		const float width = xmax - xmin;
+		const float projectionScale = 2.0f * zNear / width;
+		valid = valid && std::isfinite( width ) && width > 0.0f &&
+				std::isfinite( projectionScale ) && projectionScale > 0.0f;
+		if( valid )
+		{
+			const double tangent = 1.0 / static_cast<double>( projectionScale );
+			sideCount = 0;
+			for( int side = 0; side < 6; side++ )
+			{
+				// SetupShadowMapMatrices, before its OpenGL flip: +X,-X,+Y,-Y,+Z,-Z.
+				const int a = side / 2;
+				const int b = ( a + 1 ) % 3;
+				const int c = ( a + 2 ) % 3;
+				const double forward = ( side & 1 ) ? -static_cast<double>( box[0][a] ) : static_cast<double>( box[1][a] );
+				const double reach = forward * tangent;
+				// Reject only when the entire box is outside one side plane; no near/far rejection.
+				if( reach < box[0][b] || reach < -static_cast<double>( box[1][b] ) ||
+					reach < box[0][c] || reach < -static_cast<double>( box[1][c] ) )
+				{
+					continue;
+				}
+				sideCount++;
+			}
+			// A narrow/degenerate frustum may leave gaps. Keep uncertainty in the six-side bin.
+			if( sideCount == 0 )
+			{
+				sideCount = 6;
+			}
+		}
+	}
+	vEntity->shadowSideHist[sideCount - 1]++;
+}
+
 /*
 ===================
 R_AddSingleModel
@@ -955,6 +1107,70 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	//---------------------------
 	// add all the model surfaces
 	//---------------------------
+	const bool modelHasShadowProxy = R_ModelHasShadowProxy( model, renderEntity, tr.primaryRenderView.globalMaterial );
+
+	// WP-G2: resolve coarser shadow LOD on uncached/dynamic casters in non-bake views when no explicit proxy exists
+	idRenderModel* shadowModel = model;
+	if( source->NumLods() > 0 && !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f &&
+			r_shadowModelLodBias.GetInteger() > 0 && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0 &&
+			!modelHasShadowProxy && !R_ShadowCacheEntityCacheable( entityDef ) )
+	{
+		const int shadowLod = idMath::ClampInt( 0, source->NumLods(), lodLevel + r_shadowModelLodBias.GetInteger() );
+		if( shadowLod != lodLevel )
+		{
+			idRenderModel* sibling = source->Lod( shadowLod );
+			if( sibling != NULL && sibling != model )
+			{
+				if( sibling->IsDynamicModel() != DM_STATIC )
+				{
+					const int slot = shadowLod - 1;
+					if( entityDef->lodDynamicModelFrameCount[slot] != tr.frameCount )
+					{
+						vEntity->lodCacheBuilds += entityDef->lodDynamicModel[slot] == NULL;
+						entityDef->lodDynamicModel[slot] = sibling->InstantiateDynamicModel( renderEntity, viewDef, entityDef->lodDynamicModel[slot] );
+						entityDef->lodDynamicModelFrameCount[slot] = tr.frameCount;
+					}
+					shadowModel = entityDef->lodDynamicModel[slot];
+				}
+				else
+				{
+					shadowModel = sibling;
+				}
+				if( shadowModel == NULL )
+				{
+					shadowModel = model;
+				}
+			}
+		}
+	}
+
+	// WP-G2: cache EvaluateRegisters results per (vEntity, material) so sibling chunks share shaderRegisters
+	struct entityShaderRegsEntry_t
+	{
+		const idMaterial*	shader;
+		const float*		regs;
+	};
+	static const int ENTITY_REGS_CACHE_CAP = 16;
+	entityShaderRegsEntry_t regsCache[ENTITY_REGS_CACHE_CAP];
+	int regsCacheCount = 0;
+	auto getShaderRegs = [&]( const idMaterial* mat ) -> const float*
+	{
+		for( int r = 0; r < regsCacheCount; r++ )
+		{
+			if( regsCache[r].shader == mat )
+			{
+				return regsCache[r].regs;
+			}
+		}
+		drawSurf_t scratchSurf;
+		R_SetupDrawSurfShader( &scratchSurf, mat, renderEntity );
+		if( regsCacheCount < ENTITY_REGS_CACHE_CAP )
+		{
+			regsCache[regsCacheCount++] = { mat, scratchSurf.shaderRegisters };
+		}
+		return scratchSurf.shaderRegisters;
+	};
+
 	for( int surfaceNum = 0; surfaceNum < model->NumSurfaces(); surfaceNum++ )
 	{
 		const modelSurface_t* surf = model->Surface( surfaceNum );
@@ -981,31 +1197,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		}
 
 		// motorsep 11-24-2014; checking for LOD surface for LOD1 iteration
-		if( shader->IsLOD() )
+		if( !R_SurfaceLodVisible( shader, tri, vEntity->entityDef->localReferenceBounds, localViewOrigin ) )
 		{
-			// foresthale 2014-11-24: calculate the bounds and get the distance from camera to bounds
-			// ( a copy: tri->bounds is shared by every view and job that draws this model )
-			idBounds localBounds = tri->bounds;
-			if( tri->staticModelWithJoints )
-			{
-				// skeletal models have difficult to compute bounds for surfaces, so use the whole entity
-				localBounds = vEntity->entityDef->localReferenceBounds;
-			}
-			const float* bounds = localBounds.ToFloatPtr();
-			idVec3 nearestPointOnBounds = localViewOrigin;
-			nearestPointOnBounds.x = Max( nearestPointOnBounds.x, bounds[0] );
-			nearestPointOnBounds.x = Min( nearestPointOnBounds.x, bounds[3] );
-			nearestPointOnBounds.y = Max( nearestPointOnBounds.y, bounds[1] );
-			nearestPointOnBounds.y = Min( nearestPointOnBounds.y, bounds[4] );
-			nearestPointOnBounds.z = Max( nearestPointOnBounds.z, bounds[2] );
-			nearestPointOnBounds.z = Min( nearestPointOnBounds.z, bounds[5] );
-			idVec3 delta = nearestPointOnBounds - localViewOrigin;
-			float distance = delta.LengthFast();
-
-			if( !shader->IsLODVisibleForDistance( distance, r_lodMaterialDistance.GetFloat() ) )
-			{
-				continue;
-			}
+			continue;
 		}
 
 		// foresthale 2014-09-01: don't skip surfaces that use the "forceShadows" flag
@@ -1044,6 +1238,12 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		{
 			shader = tr.primaryRenderView.globalMaterial;
 		}
+
+		const bool isShadowProxy = shader->IsShadowProxy();
+		const bool surfDraws = !isShadowProxy && shader->IsDrawn();
+		const bool surfCastsShadow = ( shadowModel == model ) &&
+									 ( !modelHasShadowProxy || isShadowProxy ) &&
+									 ( shader->SurfaceCastsShadow() || ( r_forceShadowMapsOnAlphaTestedSurfaces.GetBool() && shader->Coverage() == MC_PERFORATED ) );
 
 		//puncho - a fixed name: the profiler makes one description a call site, so a model's or a material's name passed here
 		// labelled every later one with the first's
@@ -1093,7 +1293,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		//}
 
 #if defined(USE_INTRINSICS_SSE)
-		if( surfaceDirectlyVisible && mocEnabled && shader->IsDrawn() )
+		if( surfaceDirectlyVisible && mocEnabled && surfDraws )
 		{
 			idBounds surfaceBounds = gpuSkinned ? entityDef->localReferenceBounds : tri->bounds;
 
@@ -1134,7 +1334,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		const float* shaderRegisters = NULL;
 		drawSurf_t* baseDrawSurf = NULL;
 		bool baseLinked = false;									// track F: only a surface linked to the view can hold a run
-		if( surfaceDirectlyVisible && shader->IsDrawn() )
+		if( surfaceDirectlyVisible && surfDraws )
 		{
 			//puncho - static arena (P2b.1.8): a stale static handle (its segment reset since) fails CacheIsCurrent, which
 			// counts it in staticStaleHandles, and is re-uploaded here into this frame's buffers, never drawn
@@ -1170,7 +1370,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			baseDrawSurf->softParticle = tri->particleQuads ? 1 : 0;
 			// ---- END TRACK T ----
 
-			R_SetupDrawSurfShader( baseDrawSurf, shader, renderEntity );
+			baseDrawSurf->material = shader;
+			baseDrawSurf->sort = shader->GetSort();
+			baseDrawSurf->shaderRegisters = getShaderRegs( shader );
 
 			shaderRegisters = baseDrawSurf->shaderRegisters;
 
@@ -1241,39 +1443,52 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 
 			if( shader->ReceivesLighting() )
 			{
-				idVec3 surfaceCenter;
-				idVec3 triCenter = tri->bounds.GetCenter();
-
-				idRenderMatrix modelRenderMatrix;
-				idRenderMatrix::CreateFromOriginAxis( renderEntity->origin, renderEntity->axis, modelRenderMatrix );
-				modelRenderMatrix.TransformPoint( triCenter, surfaceCenter );
-
-				int surfaceArea = tr.primaryWorld->PointInArea( surfaceCenter );
-
-				for( areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
+				if( entityDef->entityRefs != NULL && entityDef->entityRefs->ownerNext == NULL )
 				{
-					// TRACK J ( WP-J29, review 13 ): the baked atlas, read by the front end's jobs; the live copy is the back end's
+					// WP-G2: single-area entities skip per-surface bounds transform and PointInArea walk
+					areaReference_t* ref = entityDef->entityRefs;
 					idImage* lightGridImage = ref->area->lightGrid.irradianceImage;
-
-					if( surfaceArea == ref->area->areaNum && ref->area->lightGrid.lightGridPoints.Num() && lightGridImage != NULL && !lightGridImage->IsDefaulted() )
+					if( ref->area->lightGrid.lightGridPoints.Num() && lightGridImage != NULL && !lightGridImage->IsDefaulted() )
 					{
 						baseDrawSurf->area = ref->area;
-						break;
 					}
 				}
-
-				// RB: use first valid lightgrid
-				// this would be wrong but less wrong than a flickering env_probe fallback
-				if( baseDrawSurf->area == NULL )
+				else
 				{
+					idVec3 surfaceCenter;
+					idVec3 triCenter = tri->bounds.GetCenter();
+
+					idRenderMatrix modelRenderMatrix;
+					idRenderMatrix::CreateFromOriginAxis( renderEntity->origin, renderEntity->axis, modelRenderMatrix );
+					modelRenderMatrix.TransformPoint( triCenter, surfaceCenter );
+
+					int surfaceArea = tr.primaryWorld->PointInArea( surfaceCenter );
+
 					for( areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
 					{
-						idImage* lightGridImage = ref->area->lightGrid.irradianceImage;		// TRACK J ( WP-J29, review 13 )
+						// TRACK J ( WP-J29, review 13 ): the baked atlas, read by the front end's jobs; the live copy is the back end's
+						idImage* lightGridImage = ref->area->lightGrid.irradianceImage;
 
-						if( ref->area->lightGrid.lightGridPoints.Num() && lightGridImage != NULL && !lightGridImage->IsDefaulted() )
+						if( surfaceArea == ref->area->areaNum && ref->area->lightGrid.lightGridPoints.Num() && lightGridImage != NULL && !lightGridImage->IsDefaulted() )
 						{
 							baseDrawSurf->area = ref->area;
 							break;
+						}
+					}
+
+					// RB: use first valid lightgrid
+					// this would be wrong but less wrong than a flickering env_probe fallback
+					if( baseDrawSurf->area == NULL )
+					{
+						for( areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
+						{
+							idImage* lightGridImage = ref->area->lightGrid.irradianceImage;		// TRACK J ( WP-J29, review 13 )
+
+							if( ref->area->lightGrid.lightGridPoints.Num() && lightGridImage != NULL && !lightGridImage->IsDefaulted() )
+							{
+								baseDrawSurf->area = ref->area;
+								break;
+							}
 						}
 					}
 				}
@@ -1336,8 +1551,8 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		// tests, taken before it ). Else its own lights that this entity has from the view, then the dynamic ones.
 		// Each light comes once: a surface's list holds a light once, and a light is static or dynamic for the entity
 		int numWork = 0;
-		const bool surfaceMayLight = addInteractions && surfaceDirectlyVisible && shader->ReceivesLighting();
-		const bool surfaceMayShadow = ( shader->SurfaceCastsShadow() || ( r_forceShadowMapsOnAlphaTestedSurfaces.GetBool() && shader->Coverage() == MC_PERFORATED ) ) && !entityDef->parms.noShadow;
+		const bool surfaceMayLight = addInteractions && surfaceDirectlyVisible && !isShadowProxy && shader->ReceivesLighting();
+		const bool surfaceMayShadow = surfCastsShadow && !entityDef->parms.noShadow;
 		if( surfaceMayLight || surfaceMayShadow )
 		{
 			if( numStaticSlots > 0 )
@@ -1393,7 +1608,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			// surface light interactions
 			//--------------------------
 
-			if( addInteractions && surfaceDirectlyVisible && shader->ReceivesLighting() )
+			if( addInteractions && surfaceDirectlyVisible && !isShadowProxy && shader->ReceivesLighting() )
 			{
 				// static interactions can commonly find that no triangles from a surface
 				// contact the light, even when the total model does
@@ -1404,9 +1619,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					// make sure we have a valid shader register even if we didn't generate a drawn mesh above
 					if( shaderRegisters == NULL )
 					{
-						drawSurf_t scratchSurf;
-						R_SetupDrawSurfShader( &scratchSurf, shader, renderEntity );
-						shaderRegisters = scratchSurf.shaderRegisters;
+						shaderRegisters = getShaderRegs( shader );
 					}
 
 					// ---- TRACK F: the pair is listed on the base surface instead of getting a lit surface ( C5, C13 ) ----
@@ -1485,7 +1698,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			//--------------------------
 
 #if 1
-			if( !shader->SurfaceCastsShadow() && !( r_forceShadowMapsOnAlphaTestedSurfaces.GetBool() && shader->Coverage() == MC_PERFORATED ) )
+			if( !surfCastsShadow )
 			{
 				continue;
 			}
@@ -1618,89 +1831,18 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 
 					if( shader->Coverage() == MC_PERFORATED )
 					{
-						R_SetupDrawSurfShader( shadowDrawSurf, shader, renderEntity );
+						if( shaderRegisters == NULL )
+						{
+							shaderRegisters = getShaderRegs( shader );
+						}
+						shadowDrawSurf->material = shader;
+						shadowDrawSurf->sort = shader->GetSort();
+						shadowDrawSurf->shaderRegisters = shaderRegisters;
 					}
 
 					R_SetupDrawSurfJoints( shadowDrawSurf, tri, shader );
 
-					//puncho - occupancy only: never store a mask or change shadow submission.
-					if( viewDef->shadowSideStats )
-					{
-						if( vLight->pointLight && !vLight->parallel )
-						{
-							int sideCount = 6;
-							const float fov = viewDef->shadowSideFrustumFOV;
-							const float* matrix = vEntity->modelMatrixRel;
-							bool valid = !viewDef->shadowSidePSX && std::isfinite( fov ) && fov > 0.0f && fov < 180.0f;
-							if( valid )
-							{
-								for( int i = 0; i < 16; i++ )
-								{
-									valid = valid && std::isfinite( matrix[i] );
-								}
-								// The bounds transform below is affine, as is the backend's model matrix.
-								valid = valid && matrix[3] == 0.0f && matrix[7] == 0.0f && matrix[11] == 0.0f && matrix[15] == 1.0f;
-								for( int i = 0; i < 3; i++ )
-								{
-									valid = valid && std::isfinite( tri->bounds[0][i] ) && std::isfinite( tri->bounds[1][i] ) &&
-											std::isfinite( vLight->globalLightOrigin[i] ) && tri->bounds[0][i] <= tri->bounds[1][i];
-								}
-							}
-							if( valid )
-							{
-								const idMat3 axis( matrix[0], matrix[1], matrix[2], matrix[4], matrix[5], matrix[6], matrix[8], matrix[9], matrix[10] );
-								const idVec3 origin( matrix[12], matrix[13], matrix[14] );
-								idBounds box;
-								box.FromTransformedBounds( tri->bounds, origin, axis );
-								box.TranslateSelf( -vLight->globalLightOrigin );
-								const idVec3 extent = box[1] - box[0];
-								const float margin = 1.0f + 0.01f * Max( extent[0], Max( extent[1], extent[2] ) );
-								box.ExpandSelf( margin );
-								valid = std::isfinite( margin );
-								for( int i = 0; i < 3; i++ )
-								{
-									valid = valid && std::isfinite( box[0][i] ) && std::isfinite( box[1][i] ) && box[0][i] <= box[1][i];
-								}
-
-								// SetupShadowMapMatrices' degree conversion and rounded projection scale.
-								// Inverting that scale in double avoids narrowing the backend's side planes.
-								const float zNear = 4;
-								const float xmax = zNear * tan( fov * idMath::PI / 360.0f );
-								const float xmin = -xmax;
-								const float width = xmax - xmin;
-								const float projectionScale = 2.0f * zNear / width;
-								valid = valid && std::isfinite( width ) && width > 0.0f &&
-										std::isfinite( projectionScale ) && projectionScale > 0.0f;
-								if( valid )
-								{
-									const double tangent = 1.0 / static_cast<double>( projectionScale );
-									sideCount = 0;
-									for( int side = 0; side < 6; side++ )
-									{
-										// SetupShadowMapMatrices, before its OpenGL flip: +X,-X,+Y,-Y,+Z,-Z.
-										const int a = side / 2;
-										const int b = ( a + 1 ) % 3;
-										const int c = ( a + 2 ) % 3;
-										const double forward = ( side & 1 ) ? -static_cast<double>( box[0][a] ) : static_cast<double>( box[1][a] );
-										const double reach = forward * tangent;
-										// Reject only when the entire box is outside one side plane; no near/far rejection.
-										if( reach < box[0][b] || reach < -static_cast<double>( box[1][b] ) ||
-											reach < box[0][c] || reach < -static_cast<double>( box[1][c] ) )
-										{
-											continue;
-										}
-										sideCount++;
-									}
-									// A narrow/degenerate frustum may leave gaps. Keep uncertainty in the six-side bin.
-									if( sideCount == 0 )
-									{
-										sideCount = 6;
-									}
-								}
-							}
-							vEntity->shadowSideHist[sideCount - 1]++;
-						}
-					}
+					R_AccumulateShadowSideStats( viewDef, vEntity, vLight, tri );
 
 					// determine which linked list to add the shadow surface to
 
@@ -1718,6 +1860,122 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		if( baseLinked )
 		{
 			R_LightListFinishSurface( viewDef, baseDrawSurf );		// track F: the run becomes an ascending set and the path is chosen, here on the job
+		}
+	}
+
+	// WP-G2: emit shadow drawSurfs from coarser shadowModel when r_shadowModelLodBias chose one
+	if( shadowModel != model && !entityDef->parms.noShadow && numContactedLights > 0 )
+	{
+		const bool shadowModelHasProxy = R_ModelHasShadowProxy( shadowModel, renderEntity, tr.primaryRenderView.globalMaterial );
+		for( int surfaceNum = 0; surfaceNum < shadowModel->NumSurfaces(); surfaceNum++ )
+		{
+			const modelSurface_t* surf = shadowModel->Surface( surfaceNum );
+			srfTriangles_t* tri = surf->geometry;
+			if( tri == NULL || tri->numIndexes == 0 )
+			{
+				continue;
+			}
+			const idMaterial* shader = surf->shader;
+			if( shader == NULL )
+			{
+				continue;
+			}
+			if( !R_SurfaceLodVisible( shader, tri, entityDef->localReferenceBounds, localViewOrigin ) )
+			{
+				continue;
+			}
+			if( !shader->IsDrawn() && !shader->SurfaceCastsShadow() )
+			{
+				continue;
+			}
+			if( entityDef->parms.customShader != NULL )
+			{
+				if( shader->Deform() )
+				{
+					continue;
+				}
+				shader = entityDef->parms.customShader;
+			}
+			else if( entityDef->parms.customSkin )
+			{
+				shader = entityDef->parms.customSkin->RemapShaderBySkin( shader );
+				if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+				{
+					continue;
+				}
+			}
+			if( tr.primaryRenderView.globalMaterial != NULL )
+			{
+				shader = tr.primaryRenderView.globalMaterial;
+			}
+			if( shadowModelHasProxy && !shader->IsShadowProxy() )
+			{
+				continue;
+			}
+			if( !shader->SurfaceCastsShadow() && !( r_forceShadowMapsOnAlphaTestedSurfaces.GetBool() && shader->Coverage() == MC_PERFORATED ) )
+			{
+				continue;
+			}
+			const float* shadowRegs = NULL;
+			for( int lightIdx = 0; lightIdx < numContactedLights; lightIdx++ )
+			{
+				viewLight_t* vLight = contactedLights[lightIdx];
+				const idRenderLightLocal* lightDef = vLight->lightDef;
+				if( !lightDef->LightCastsShadows() )
+				{
+					continue;
+				}
+				if( entityDef->parms.suppressShadowInLightID && entityDef->parms.suppressShadowInLightID == lightDef->parms.lightId )
+				{
+					continue;
+				}
+				if( shader->Spectrum() != lightDef->lightShader->Spectrum() )
+				{
+					continue;
+				}
+				if( R_CullModelBoundsToLight( lightDef, tri->bounds, entityDef->modelRenderMatrix ) )
+				{
+					continue;
+				}
+				if( !vertexCache.CacheIsCurrent( tri->indexCache ) )
+				{
+					tri->indexCache = vertexCache.AllocIndex( tri->indexes, tri->numIndexes );
+				}
+				if( !vertexCache.CacheIsCurrent( tri->ambientCache ) )
+				{
+					if( shader->ReceivesLighting() && !tri->tangentsCalculated )
+					{
+						assert( tri->staticModelWithJoints == NULL );
+						R_DeriveTangents( tri );
+					}
+					tri->ambientCache = vertexCache.AllocVertex( tri->verts, tri->numVerts );
+				}
+				drawSurf_t* shadowDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *shadowDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
+				shadowDrawSurf->numIndexes = tri->numIndexes;
+				shadowDrawSurf->indexCache = tri->indexCache;
+				shadowDrawSurf->ambientCache = tri->ambientCache;
+				shadowDrawSurf->frontEndGeo = tri;
+				shadowDrawSurf->space = vEntity;
+				shadowDrawSurf->material = shader;
+				shadowDrawSurf->extraGLState = 0;
+				shadowDrawSurf->scissorRect = vLight->scissorRect;
+				shadowDrawSurf->sort = 0.0f;
+				if( shader->Coverage() == MC_PERFORATED )
+				{
+					if( shadowRegs == NULL )
+					{
+						shadowRegs = getShaderRegs( shader );
+					}
+					shadowDrawSurf->material = shader;
+					shadowDrawSurf->sort = shader->GetSort();
+					shadowDrawSurf->shaderRegisters = shadowRegs;
+				}
+				R_SetupDrawSurfJoints( shadowDrawSurf, tri, shader );
+				R_AccumulateShadowSideStats( viewDef, vEntity, vLight, tri );
+				shadowDrawSurf->linkChain = &vLight->globalShadows;
+				shadowDrawSurf->nextOnLight = vEntity->drawSurfs;
+				vEntity->drawSurfs = shadowDrawSurf;
+			}
 		}
 	}
 }

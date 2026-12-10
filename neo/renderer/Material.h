@@ -483,6 +483,7 @@ typedef enum
 	SURF_NOFRAGMENT				= BIT( 11 ),	// dmap won't cut surface at each bsp boundary
 	SURF_NULLNORMAL				= BIT( 12 ),	// renderbump will draw this surface as 0x80 0x80 0x80, which won't collect light from any angle
 	SURF_OCCLUSION				= BIT( 13 ),	// RB: occluder surface
+	SURF_SHADOW_PROXY			= BIT( 14 ),	// WP-G2 (Track G-Core): shadow-only proxy surface (skipped in visible draw/MOC/lighting, used for shadows)
 } surfaceFlags_t;
 
 // a compile-only material keyword: dmap parses the arguments, the renderer only stores the text
@@ -740,6 +741,12 @@ public:
 	bool				IsOccluder() const
 	{
 		return ( surfaceFlags & SURF_OCCLUSION ) != 0;
+	}
+
+	// WP-G2 (Track G-Core): shadow-only proxy surfaces cast shadows without drawing or lighting
+	bool				IsShadowProxy() const
+	{
+		return ( surfaceFlags & SURF_SHADOW_PROXY ) != 0;
 	}
 
 	//------------------------------------------------------------------

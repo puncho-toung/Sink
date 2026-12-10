@@ -381,6 +381,7 @@ static infoParm_t	infoParms[] =
 	// mirrors, or autosprites
 	{"noFragment",	0,	SURF_NOFRAGMENT,	0 },
 	{"occlusion",	0,	SURF_OCCLUSION,	0 },		// RB: surface becomes vis blocker in software depth buffer
+	{"shadowProxy",	0,	SURF_SHADOW_PROXY,	0 },		// WP-G2: shadow-only proxy surface
 
 	{"slick",		0,	SURF_SLICK,		0 },
 	{"collision",	0,	SURF_COLLISION,	0 },
@@ -3612,8 +3613,8 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		// the first stage is blended and not an alpha test mask or a subview
 		if( !numStages )
 		{
-			// non-visible
-			coverage = MC_TRANSLUCENT;
+			// non-visible; shadowProxy still participates in shadow casting
+			coverage = IsShadowProxy() ? MC_OPAQUE : MC_TRANSLUCENT;
 		}
 		else if( numStages != numAmbientStages )
 		{

@@ -541,6 +541,11 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 			continue;
 		}
 
+		if( shader == NULL || shader->IsShadowProxy() )
+		{
+			continue;
+		}
+
 		const bool isExplicitOccluder = shader->IsOccluder();
 		// H7: an intact non-world structural piece ( RE_FLAG_STRUCTURAL_OCCLUDER on a static model ) joins
 		// the world's own opaque surfaces as an occluder; cloth, debris, callbacks, skinned, and LOD models are excluded
@@ -562,7 +567,7 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 		if( shader->IsLOD() )
 		{
 			idBounds localBounds = tri->bounds;
-			if( tri->staticModelWithJoints )
+			if( tri->staticModelWithJoints || tri->isAutoChunked )
 			{
 				localBounds = entityDef->localReferenceBounds;
 			}
