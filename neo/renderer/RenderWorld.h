@@ -550,6 +550,19 @@ public:
 	virtual const renderMedia_t* GetRenderMedia( qhandle_t mediaHandle ) const = 0;
 	// M1c: the world's element table ( a render-side table; index 0..MAX_MEDIA_ELEMENTS-1; distance 0 empties a slot )
 	virtual void			SetMediaElement( int index, const renderMediaElement_t& element ) = 0;
+	// WP-M2: interactive volumetric field disturbance event ( 0 cost when r_mediaStir == 0; client-only, never saved )
+	virtual void			AddFieldEvent( const renderFieldEvent_t& ev ) = 0;
+	ID_INLINE void			AddFieldEvent( fieldEventType_t type, const idVec3& origin, float radius, float strength, int element = -1 )
+	{
+		renderFieldEvent_t ev = {};
+		ev.type = type;
+		ev.origin = origin;
+		ev.velocity.Set( 0.0f, 0.0f, 1.0f );
+		ev.radius = radius;
+		ev.strength = strength;
+		ev.element = element;
+		AddFieldEvent( ev );
+	}
 	// ---- TRACK M end ----
 
 	// Force the generation of all light / surface interactions at the start of a level

@@ -268,6 +268,8 @@ public:
 #if !defined( DMAP )
 	virtual const idSoundShader* 	FindSound( const char* name, bool makeDefault = true );
 	virtual const idSoundShader* 	SoundByIndex( int index, bool forceParse = true );
+	virtual const idDeclElement*	FindElement( const char* name, bool makeDefault = true );
+	virtual const idDeclReaction*	FindReaction( const char* name, bool makeDefault = true );
 #endif
 
 	virtual void					Touch( const idDecl* decl );
@@ -292,6 +294,10 @@ public:
 	void						RemoveConflicts( const char* loserFile );
 	void						PrintConflicts() const;
 	//puncho end
+
+	idList<idDeclLocal*, TAG_IDLIB_LIST_DECL>		reloadElements;
+	idList<idDeclLocal*, TAG_IDLIB_LIST_DECL>		reloadReactions;
+	void											FlushDeferredDeclReparse();
 
 private:
 	idSysMutex					mutex;
@@ -975,10 +981,21 @@ int idDeclFile::LoadAndParse( int lowestLayer, int servingLayer )	//puncho - P1-
 		newDecl->sourceLine = sourceLine;
 		newDecl->declState = DS_UNPARSED;
 
-		// if it is currently in use, reparse it immedaitely
+		// if it is currently in use, reparse it immedaitely (except element/reaction which defer to two-pass post-scan)
 		if( reparse )
 		{
-			newDecl->ParseLocal();
+			if( identifiedType == DECL_ELEMENT )
+			{
+				declManagerLocal.reloadElements.Append( newDecl );
+			}
+			else if( identifiedType == DECL_REACTION )
+			{
+				declManagerLocal.reloadReactions.Append( newDecl );
+			}
+			else
+			{
+				newDecl->ParseLocal();
+			}
 		}
 	}
 
@@ -1133,6 +1150,26 @@ void idDeclFile::LoadLowestNames( int lowestLayer, int servingLayer )
 
 const char* listDeclStrings[] = { "current", "all", "ever", NULL };
 
+#if !defined( DMAP )
+static void PrintElement_f( const idCmdArgs& args )
+{
+	if( args.Argc() >= 2 )
+	{
+		declManager->FindElement( args.Argv( 1 ), false );
+	}
+	declManager->PrintType( args, DECL_ELEMENT );
+}
+
+static void PrintReaction_f( const idCmdArgs& args )
+{
+	if( args.Argc() >= 2 )
+	{
+		declManager->FindReaction( args.Argv( 1 ), false );
+	}
+	declManager->PrintType( args, DECL_REACTION );
+}
+#endif
+
 /*
 ===================
 idDeclManagerLocal::Init
@@ -1168,11 +1205,14 @@ void idDeclManagerLocal::Init()
 	RegisterDeclType( "email",				DECL_EMAIL,			idDeclAllocator<idDeclEmail> );
 	RegisterDeclType( "video",				DECL_VIDEO,			idDeclAllocator<idDeclVideo> );
 	RegisterDeclType( "audio",				DECL_AUDIO,			idDeclAllocator<idDeclAudio> );
+	RegisterDeclType( "element",			DECL_ELEMENT,		idDeclAllocator<idDeclElement> );
+	RegisterDeclType( "reaction",			DECL_REACTION,		idDeclAllocator<idDeclReaction> );
 #endif
 
 	RegisterDeclFolder( "materials",		".mtr",				DECL_MATERIAL );
 
 #if !defined( DMAP )
+	RegisterDeclFolder( "decls",			".decl",			DECL_ELEMENT );
 	// add console commands
 	cmdSystem->AddCommand( "listDecls", ListDecls_f, CMD_FL_SYSTEM, "lists all decls" );
 	cmdSystem->AddCommand( "listDeclConflicts", ListDeclConflicts_f, CMD_FL_SYSTEM, "lists every decl defined in more than one file, with the winner first" );	//puncho - MP-A5 (K23)
@@ -1194,6 +1234,8 @@ void idDeclManagerLocal::Init()
 	cmdSystem->AddCommand( "listEmails", idListDecls_f<DECL_EMAIL>, CMD_FL_SYSTEM, "lists Emails", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 	cmdSystem->AddCommand( "listVideos", idListDecls_f<DECL_VIDEO>, CMD_FL_SYSTEM, "lists Videos", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 	cmdSystem->AddCommand( "listAudios", idListDecls_f<DECL_AUDIO>, CMD_FL_SYSTEM, "lists Audios", idCmdSystem::ArgCompletion_String<listDeclStrings> );
+	cmdSystem->AddCommand( "listElements", idListDecls_f<DECL_ELEMENT>, CMD_FL_SYSTEM, "lists media elements", idCmdSystem::ArgCompletion_String<listDeclStrings> );
+	cmdSystem->AddCommand( "listReactions", idListDecls_f<DECL_REACTION>, CMD_FL_SYSTEM, "lists element reactions", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 
 	cmdSystem->AddCommand( "printTable", idPrintDecls_f<DECL_TABLE>, CMD_FL_SYSTEM, "prints a table", idCmdSystem::ArgCompletion_Decl<DECL_TABLE> );
 	cmdSystem->AddCommand( "printMaterial", idPrintDecls_f<DECL_MATERIAL>, CMD_FL_SYSTEM, "prints a material", idCmdSystem::ArgCompletion_Decl<DECL_MATERIAL> );
@@ -1209,6 +1251,8 @@ void idDeclManagerLocal::Init()
 	cmdSystem->AddCommand( "printEmail", idPrintDecls_f<DECL_EMAIL>, CMD_FL_SYSTEM, "prints an Email", idCmdSystem::ArgCompletion_Decl<DECL_EMAIL> );
 	cmdSystem->AddCommand( "printVideo", idPrintDecls_f<DECL_VIDEO>, CMD_FL_SYSTEM, "prints an Audio", idCmdSystem::ArgCompletion_Decl<DECL_VIDEO> );
 	cmdSystem->AddCommand( "printAudio", idPrintDecls_f<DECL_AUDIO>, CMD_FL_SYSTEM, "prints a Video", idCmdSystem::ArgCompletion_Decl<DECL_AUDIO> );
+	cmdSystem->AddCommand( "printElement", PrintElement_f, CMD_FL_SYSTEM, "prints a media element", idCmdSystem::ArgCompletion_Decl<DECL_ELEMENT> );
+	cmdSystem->AddCommand( "printReaction", PrintReaction_f, CMD_FL_SYSTEM, "prints an element reaction", idCmdSystem::ArgCompletion_Decl<DECL_REACTION> );
 
 	cmdSystem->AddCommand( "listHuffmanFrequencies", ListHuffmanFrequencies_f, CMD_FL_SYSTEM, "lists decl text character frequencies" );
 
@@ -1307,6 +1351,8 @@ void idDeclManagerLocal::Shutdown()
 	}
 
 	// free decl files
+	reloadElements.Clear();
+	reloadReactions.Clear();
 	loadedFiles.DeleteContents( true );
 	conflicts.Clear();			//puncho - MP-A5 (K23)
 	layerModList.Clear();		//puncho - MP-A5 (K44)
@@ -1326,6 +1372,26 @@ void idDeclManagerLocal::Shutdown()
 idDeclManagerLocal::Reload
 ===================
 */
+void idDeclManagerLocal::FlushDeferredDeclReparse()
+{
+	for( int i = 0; i < reloadElements.Num(); i++ )
+	{
+		if( reloadElements[i]->declState == DS_UNPARSED )
+		{
+			reloadElements[i]->ParseLocal();
+		}
+	}
+	reloadElements.Clear();
+	for( int i = 0; i < reloadReactions.Num(); i++ )
+	{
+		if( reloadReactions[i]->declState == DS_UNPARSED )
+		{
+			reloadReactions[i]->ParseLocal();
+		}
+	}
+	reloadReactions.Clear();
+}
+
 void idDeclManagerLocal::Reload( bool force )
 {
 	fileSystem->ClearLayerSets();	//puncho - P1-M2: a copy added to or removed from a layer since startup decides the takeovers
@@ -1333,6 +1399,7 @@ void idDeclManagerLocal::Reload( bool force )
 	{
 		loadedFiles[i]->Reload( force );
 	}
+	FlushDeferredDeclReparse();
 }
 
 /*
@@ -1356,6 +1423,7 @@ void DeclMediaLookup()
 	{
 		case DECL_MATERIAL: case DECL_SOUND: case DECL_PARTICLE: case DECL_SKIN:
 		case DECL_MAPDEF: case DECL_ENTITYDEF: case DECL_MODELDEF: case DECL_FX: case DECL_VIDEO: case DECL_AUDIO: case DECL_PDA:
+		case DECL_ELEMENT: case DECL_REACTION:
 			return;
 	}
 	declTouchMissing++;
@@ -1662,6 +1730,8 @@ idDeclManagerLocal::FindType
 External users will always cause the decl to be parsed before returning
 =================
 */
+static thread_local int declFindDepth = 0;
+
 const idDecl* idDeclManagerLocal::FindType( declType_t type, const char* name, bool makeDefault )
 {
 	if( type == DECL_MATERIAL || type == DECL_SOUND || type == DECL_MODELDEF || type == DECL_SKIN || type == DECL_PARTICLE || type == DECL_FX || type == DECL_PDA || type == DECL_VIDEO || type == DECL_AUDIO )
@@ -1670,7 +1740,28 @@ const idDecl* idDeclManagerLocal::FindType( declType_t type, const char* name, b
 	}
 	idDeclLocal* decl;
 
-	idScopedCriticalSection cs( mutex );
+	// Avoid POSIX PTHREAD_MUTEX_ERRORCHECK EDEADLK / premature unlock on re-entrant lookups (e.g. reaction -> element)
+	struct declFindLock_t
+	{
+		idSysMutex& mtx;
+		bool owned;
+		declFindLock_t( idSysMutex& m ) : mtx( m ), owned( declFindDepth == 0 )
+		{
+			if( owned )
+			{
+				mtx.Lock();
+			}
+			declFindDepth++;
+		}
+		~declFindLock_t()
+		{
+			declFindDepth--;
+			if( owned )
+			{
+				mtx.Unlock();
+			}
+		}
+	} cs( mutex );
 
 	if( !name || !name[0] )
 	{
@@ -1754,6 +1845,7 @@ void idDeclManagerLocal::ReloadFile( const char* filename, bool force )
 			checksum ^= loadedFiles[i]->checksum;
 		}
 	}
+	FlushDeferredDeclReparse();
 }
 
 /*
@@ -2212,6 +2304,16 @@ const idSoundShader* idDeclManagerLocal::FindSound( const char* name, bool makeD
 const idSoundShader* idDeclManagerLocal::SoundByIndex( int index, bool forceParse )
 {
 	return static_cast<const idSoundShader*>( DeclByIndex( DECL_SOUND, index, forceParse ) );
+}
+
+const idDeclElement* idDeclManagerLocal::FindElement( const char* name, bool makeDefault )
+{
+	return static_cast<const idDeclElement*>( FindType( DECL_ELEMENT, name, makeDefault ) );
+}
+
+const idDeclReaction* idDeclManagerLocal::FindReaction( const char* name, bool makeDefault )
+{
+	return static_cast<const idDeclReaction*>( FindType( DECL_REACTION, name, makeDefault ) );
 }
 
 #endif

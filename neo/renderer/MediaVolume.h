@@ -42,6 +42,37 @@ const int MAX_MEDIA_VIEW_VOLUMES	= 64;		// volumes a view: the nearest are kept
 const float MEDIA_OPACITY_AT_D		= 5.54f;	// sigma_t = 5.54 / distance: 1/255 of the light is left after it ( MV, ruled )
 const int MAX_MEDIA_ELEMENTS		= 16;		// M1c: the render world's element table ( a layer's element 0..15; -1 its volume's own )
 const int MAX_MEDIA_SWIRL_EDDIES	= 16;		// WP-R5b / H2: kinematic Rankine swirl eddies per view ( t8 )
+const int MAX_MEDIA_STIR_TILES		= 32;		// WP-M2 / B2: active 64x64 RG16F departure-offset tiles ( t9, 256 u/tile = 512 KiB max, 0 B idle )
+const int MAX_MEDIA_STIR_EVENTS		= 32;		// WP-M2: max field events buffered per frame
+
+// WP-M2 / B2: interactive media disturbance event fed via idRenderWorld::AddFieldEvent
+enum fieldEventType_t
+{
+	FIELD_EVENT_WAKE	= 0,	// moving body: directional push + wake displacement
+	FIELD_EVENT_BLAST	= 1,	// explosion / shockwave: radial outward departure
+	FIELD_EVENT_CARVE	= 2,	// localized clearing hole
+	FIELD_EVENT_PUSH	= 3,	// directional push impulse
+	FIELD_EVENT_ADD		= 4,	// localized puff / convergence
+	FIELD_EVENT_STIR	= 5		// vortex curl impulse ( drives both t9 stir tile & t8 Rankine swirl )
+};
+
+struct renderFieldEvent_t
+{
+	fieldEventType_t	type;
+	idVec3				origin;			// world space
+	idVec3				velocity;		// world space impulse direction or vortex axis ( STIR )
+	float				radius;			// world units ( > 0 )
+	float				strength;		// signed impulse magnitude ( world units )
+	int					element;		// element hint (-1 = all; currently stirTiles is a shared displacement field)
+	int					eventFlags;		// bit 0: game-owned region ( skip render world stir )
+};
+
+// WP-M2: GPU tile metadata slot ( 16 bytes; matches froxel_media_layers.cs.hlsl & froxel_billow_map.cs.hlsl t10 )
+struct mediaStirTileGpu_t
+{
+	idVec4	relOriginInvSizeSlice;	// xy = view-relative tile min corner, z = 1 / 256, w = slice index
+};
+compile_time_assert( sizeof( mediaStirTileGpu_t ) == 16 );
 
 // WP-R5b / H1: kinematic Rankine vortex eddy ( 32 bytes; matches steerable_noise.inc.hlsl swirlEddy_t )
 struct swirlEddy_t
@@ -186,6 +217,11 @@ struct mediaView_t
 	// WP-R5b / H2: kinematic Rankine swirl eddies ( t8 )
 	swirlEddy_t*		swirlEddies;		// [ numSwirlEddies ], NULL when idle
 	int					numSwirlEddies;
+	// WP-M2 / B2: interactive stir events queued for FroxelMediaLayers ( frame-allocated )
+	const renderFieldEvent_t*	fieldEvents;
+	int							numFieldEvents;
+	float						stirDt;				// view game-time delta ( seconds, 0 when paused/still )
+	int							stirViewTimeMs;
 };
 
 // the render world's def ( idRenderWorldLocal::mediaDefs )
@@ -199,5 +235,8 @@ struct idRenderMediaLocal
 	float					padding;		// how far its fog reaches above and below its shape ( the edge noise, half the softness )
 	idBounds				worldBounds;	// the shape's box grown by the padding, in map space ( a renderer that widens the softness pads it more )
 };
+
+// WP-M2: monotonic clear counter bumped by console command mediaStirClear so FroxelMediaLayers drops active tiles cleanly
+int R_MediaStirClearSerial();
 
 #endif // !__MEDIAVOLUME_H__

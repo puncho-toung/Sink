@@ -6984,6 +6984,11 @@ void idGameLocal::RadiusDamage( const idVec3& origin, idEntity* inflictor, idEnt
 	{
 		radius = 1;
 	}
+	if( gameRenderWorld != NULL && damage > 0 )
+	{
+		const float r = ( float )radius;
+		gameRenderWorld->AddFieldEvent( FIELD_EVENT_BLAST, origin, Max( r * 0.75f, 32.0f ), idMath::ClampFloat( 2.0f, 32.0f, r * 0.1f ) );
+	}
 
 	bounds = idBounds( origin ).Expand( radius );
 

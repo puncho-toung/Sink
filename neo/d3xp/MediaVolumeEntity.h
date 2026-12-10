@@ -103,6 +103,9 @@ private:
 		float			topNoiseScale;
 		int				topNoiseOctaves;
 		float			topDrift;
+		bool			placement;		// WP-M1d: true = replaces larger placements (MEDIA_PLACEMENT_PLACED), false = additive
+		bool			explicitTop;	// WP-M1d: explicit "top" spawnarg overrides capsule brush/radius Z
+		bool			highAnchor;		// WP-M1d: ceiling-anchored thickness scale (e.g. class high)
 	};
 
 	ramp_t				ramps[CH_COUNT];
@@ -134,6 +137,7 @@ private:
 	void				Event_SetDistance( float distance, float seconds );
 	void				Event_FogClear( float seconds );
 	void				Event_FogShow( float seconds );
+	void				Event_Stir( const idVec3& origin, float radius, float strength );
 };
 
 #endif // !__GAME_MEDIAVOLUMEENTITY_H__

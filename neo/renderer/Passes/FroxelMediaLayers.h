@@ -50,6 +50,8 @@ struct billowMapConstants_t
 	idVec4	shape;		// x frequency, y gain, zw 0
 	idVec4	cut;		// x the cut width ( two texels ), yzw 0
 	uint32	seed[4];	// x the seed ( MediaLayerSeed ), yzw 0
+	idVec4	swirlStir;	// x numEddies, y numStirTiles, z blanket top drift, w clearScale
+	idVec4	relOrigin;	// xy renderOrigin.xy, z blanket ceiling Z in view-relative frame, w speedClearScale
 };
 
 class FroxelMediaLayers
@@ -132,6 +134,24 @@ public:
 	idVec4						ProbeMedium( int column, int slice ) const;
 
 private:
+	struct stirTileSlot_t
+	{
+		bool	active;
+		bool	needsClear;
+		bool	hasPeak;
+		int		tileX;
+		int		tileY;
+		uint32	epoch;
+		int		quietFrames;
+		float	lastPeak;
+	};
+	struct stirPeakReadback_t
+	{
+		bool	pending;
+		int		waitViews;
+		uint32	tileEpoch[MAX_MEDIA_STIR_TILES];
+	};
+
 	bool						CheckSpan( nvrhi::ITexture* media );
 	// lane L B2: the map of the mist's top for this view ( made when the billows first run, again when the eye leaves its middle or a noise
 	// key changes ), and its placement this frame in Fog/MediaBillowParms; false where the view's billows cannot run
@@ -142,6 +162,12 @@ private:
 	void						ReleaseBillows();
 	void						ReleaseBillowMap();
 	void						ReleaseBillowKernels();
+	bool						InitStirKernels();
+	void						ReleaseStirKernels();
+	bool						EnsureStirPool();
+	void						ReleaseStirPool();
+	void						UploadSwirlAndStepStir( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, const mediaView_t* mv, bool worldChanged );
+	void						PollStirReadbacks();
 
 	nvrhi::IDevice*				device;
 	nvrhi::ShaderHandle			shader;
@@ -167,6 +193,13 @@ private:
 	nvrhi::ComputePipelineHandle billowMapPipeline;
 	nvrhi::BufferHandle			billowMapConstants;
 	nvrhi::BindingSetHandle		billowMapSet;
+	nvrhi::IResource*			billowMapSetKey[4];		// billowMap, swirlBuf, stirTex, stirMetaBuf
+	bool						billowMapHadDynamic;
+	int							billowMapLastEddyCount;
+	int							billowMapLastStirCount;
+	float						billowMapLastDrift;
+	float						billowMapLastZ;
+	swirlEddy_t					billowMapLastEddies[MAX_MEDIA_SWIRL_EDDIES];
 	nvrhi::TextureHandle		billowMap;				// Fog/MediaBillowMap: RGBA16F, BILLOW_MAP_SIZE a side ( n - 0.5, the gradient / f0, 1 ), the self-shadow forms' t23
 	nvrhi::TextureHandle		billowMapNone;			// a 1 x 1 stand-in of its format for t23 before the map is made ( never read )
 	nvrhi::BufferHandle			billowParms;			// Fog/MediaBillowParms: three float4, the self-shadow forms' t24 ( froxel_inject.cs.hlsl )
@@ -190,7 +223,7 @@ private:
 	float						billowCheckNoise[6];
 	nvrhi::TextureHandle		span;
 	nvrhi::BindingSetHandle		kernelSet;
-	nvrhi::IResource*			kernelSetKey[7];		// WP-B1b: and the depth, sky mask, and WP-R5b t8 swirl buffer
+	nvrhi::IResource*			kernelSetKey[9];		// WP-B1b + WP-R5b + WP-M2: and the depth, sky mask, t8 swirl buffer, t9 stirTiles, t10 stirMeta
 
 	nvrhi::BindingLayoutHandle	injectLayouts[2];			// [ glow ]
 	nvrhi::ComputePipelineHandle injectPipelines[2][2][2];		// [ clearAir ][ glow ][ wave ]
@@ -201,6 +234,28 @@ private:
 	nvrhi::BufferHandle			dummySwirlEddies;			// WP-R3 / WP-R5b ( H2 ): 1x swirlEddy_t dummy bound at t8 when idle
 	nvrhi::BufferHandle			swirlEddies;				// WP-R5b: lazy 512 B buffer for <= 16 Rankine swirl eddies ( t8 ); null until active
 	nvrhi::TextureHandle		dummyStirTiles;				// WP-R3 ( H2 ): 1x1x1 RG16F dummy bound at t9
+	nvrhi::BufferHandle			dummyStirTileMeta;			// WP-M2: 16 B dummy bound at t10 when idle
+	bool						stirMade;
+	int							stirShaderIndex;
+	nvrhi::ShaderHandle			stirShader;
+	nvrhi::BindingLayoutHandle	stirLayout;
+	nvrhi::ComputePipelineHandle stirPipeline;
+	nvrhi::BufferHandle			stirConstants;
+	nvrhi::TextureHandle		stirTiles;					// WP-M2: lazy 64x64x32 RG16F Texture2DArray (0 B idle)
+	nvrhi::TextureHandle		stirScratch;				// WP-M2: lazy 64x64 RG16F UAV scratch target for portable D3D12/VK step
+	nvrhi::BufferHandle			stirTileMeta;				// WP-M2: lazy 512 B tile metadata (t10)
+	nvrhi::BufferHandle			stirEventsBuf;				// WP-M2: lazy 1536 B active event buffer
+	nvrhi::BufferHandle			stirPeakBuf;				// WP-M2: lazy 128 B per-tile max |val| uint32 bits
+	nvrhi::BufferHandle			stirPeakStaging[NUM_FRAME_DATA];
+	nvrhi::BindingSetHandle		stirSet;
+	stirTileSlot_t				stirSlots[MAX_MEDIA_STIR_TILES];
+	stirPeakReadback_t			stirPeakReadbacks[NUM_FRAME_DATA];
+	int							stirPeakWriteSlot;
+	int							activeSwirlCount;
+	int							activeStirCount;
+	bool						stirStepped;
+	int							stirClearSerial;
+	uint32						nextStirEpoch;
 	nvrhi::BindingSetHandle		shadowSets[2];
 	nvrhi::ITexture*			shadowSetSpan[2];
 	nvrhi::ITexture*			shadowSetBillow[2];		// lane L S1 / B2: the t23 the set names ( the map or its stand-in )

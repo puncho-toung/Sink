@@ -1,0 +1,211 @@
+/*
+===========================================================================
+
+	Track M ( WP-M1d ): canonical element & reaction declarations.
+	Indices 0..10 fit cleanly within MAX_MEDIA_ELEMENTS (16), leaving 5 slots
+	for map/mod custom elements.
+
+===========================================================================
+*/
+
+element mist
+{
+	class			low
+	distance		256
+	albedo			0.88 0.90 0.94
+	phaseG			0.15
+	softness		12
+	edge_type		fbm
+	edge_scale		48
+	edge_octaves	3
+	top_noise		4
+	top_noise_scale	96
+	top_noise_octaves 3
+	density			0.02
+}
+
+element smoke
+{
+	class			high
+	distance		96
+	albedo			0.38 0.39 0.40
+	phaseG			0.35
+	softness		16
+	edge_type		perlinworley
+	edge_scale		48
+	edge_octaves	4
+	top_noise		8
+	top_noise_scale	72
+	density			0.08
+	rise			24
+	sight			0.1
+}
+
+element steam
+{
+	class			high
+	distance		64
+	albedo			0.94 0.96 0.98
+	phaseG			0.45
+	softness		18
+	edge_type		steerable
+	edge_scale		40
+	edge_octaves	3
+	top_noise		10
+	top_noise_scale	64
+	density			0.05
+	rise			40
+	scald			2
+}
+
+element dust
+{
+	class			low
+	distance		384
+	albedo			0.78 0.72 0.62
+	phaseG			0.25
+	softness		14
+	edge_type		steerable
+	edge_scale		64
+	edge_octaves	3
+	top_noise		4
+	top_noise_scale	112
+	density			0.04
+}
+
+element toxic
+{
+	class			low
+	distance		144
+	albedo			0.42 0.78 0.36
+	phaseG			0.20
+	softness		14
+	edge_type		worley
+	edge_scale		44
+	edge_octaves	3
+	toxic			4
+	sight			0.25
+}
+
+element water
+{
+	class			liquid
+	distance		480
+	albedo			0.22 0.38 0.44
+	phaseG			0.55
+	softness		2
+	density			1.0
+	viscosity		1.0
+	ior				1.333
+	absorption		0.25 0.08 0.04
+	drownSeconds	12
+	snd_flow		water_flow
+	fx_splash		fx/splash_water
+	surface			textures/liquids/water_clear
+}
+
+element slime
+{
+	class			liquid
+	distance		96
+	albedo			0.34 0.72 0.24
+	phaseG			0.10
+	softness		4
+	density			1.25
+	viscosity		8.0
+	ior				1.36
+	toxic			8
+	drownSeconds	8
+}
+
+element blood
+{
+	class			liquid
+	distance		72
+	albedo			0.55 0.07 0.06
+	phaseG			0.15
+	softness		3
+	density			1.06
+	viscosity		3.0
+	wetDarken		0.5
+	wetRough		0.15
+	drySeconds		45
+}
+
+element lava
+{
+	class			liquid
+	distance		48
+	albedo			0.95 0.38 0.08
+	phaseG			0.00
+	softness		4
+	density			2.5
+	viscosity		24.0
+	damage			25
+	scald			25
+	glow			1.0
+	light			1.0 0.38 0.06
+}
+
+element oil
+{
+	class			liquid
+	distance		64
+	albedo			0.14 0.13 0.12
+	phaseG			0.10
+	softness		2
+	density			0.85
+	viscosity		4.0
+	burnRate		0.35
+	smokeYield		0.8
+}
+
+element sand
+{
+	class			bed
+	distance		32
+	albedo			0.74 0.65 0.48
+	phaseG			0.00
+	softness		2
+	density			1.6
+	yield			1.0
+}
+
+reaction lava_water
+{
+	a				lava
+	b				water
+	where			contact
+	uses			1 2
+	gives			steam 2 sand 1
+	rate			1.0
+	heat			1.0
+	reach			4
+	event			stir_boil
+}
+
+reaction blood_water
+{
+	a				blood
+	b				water
+	where			overlap
+	uses			1 4
+	gives			water 5
+	rate			0.5
+	heat			0.0
+	reach			8
+	event			stir_dilute
+}
+
+reaction oil_fire
+{
+	a				oil
+	b				toxic
+	where			overlap
+	uses			1 1
+	gives			smoke 2
+	rate			0.6
+	heat			2.0
+	reach			4
+	event			stir_ignite
+}

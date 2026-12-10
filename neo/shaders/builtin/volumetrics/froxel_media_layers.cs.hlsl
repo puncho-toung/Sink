@@ -15,6 +15,7 @@
 #define ML_MAX_STEPS 4			// a slice's piece of a ray is short: the step rule's cap for short pieces
 #endif
 #include "builtin/media/media_volume.inc.hlsl"
+#include "builtin/media/stir_field.inc.hlsl"
 
 struct froxelLayerConstants_t
 {
@@ -24,6 +25,7 @@ struct froxelLayerConstants_t
 	float4 look;		// the look bite: x the steps a slice, y the step rule's tolerance scale, z 1 = the cut detail held over the piece, w 0
 						// ( WP-B1, the field kernel: w = the blanket's volume index + 1, 0 none )
 	float4 field;		// WP-B1b: x 1 = the blanket's fast forms, y 1 = a top noise's cut octaves held, z review L-19's cut height ( r_fieldFogCutHeight ), w = WP-R5b swirl eddy count
+	float4 stir;		// WP-M2: x = active stir tile count (t9/t10), y = invTileSize (1/256), z = clearScale, w = speedClearScale
 };
 
 // *INDENT-OFF*
@@ -46,7 +48,8 @@ VK_IMAGE_FORMAT( "rgba8" ) RWTexture3D<float4> u_Span2 : register( u2 );		// M1c
 // ---- WP-R3 ( H2 ): compute sockets ----
 VK_IMAGE_FORMAT( "rgba32ui" ) RWTexture2D<uint4> u_SliceMask : register( u3 );		// the slice mask lives in froxel_slice_mask.cs.hlsl alone ( multiple Z slices cannot InterlockedOr one RGBA32_UINT without races )
 StructuredBuffer<swirlEddy_t> t_SwirlEddies : register( t8 );						// WP-R5b / H2: kinematic Rankine vortices
-Texture2DArray<float2> t_StirTiles : register( t9 );
+Texture2DArray<float2> t_StirTiles : register( t9 );								// WP-M2 / B2: 64x64 RG16F departure-offset stir tiles
+StructuredBuffer<mediaStirTileGpu_t> t_StirTileMeta : register( t10 );			// WP-M2 / B2: stir tile view-relative bounds/slice map
 // ---- END WP-R3 ----
 #if MEDIA_LAYERS_FIELD
 Texture2D<float> t_SceneDepth : register( t6 );					// WP-B1b: the depth the columns pass reads ( its column's centre pixel )
@@ -331,17 +334,29 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	const float otherScatter = dot( medium.rgb, ( 1.0 / 3.0 ).xxx ) * pieceLength / layerConstants.parms.z;	// in the layers' units ( sigma_s tau )
 	const uint debugMode = uint( layerConstants.debug.x );		// M1c: r_volumetricMediaDebug
 	float2 edgeDebug = float2( 0.0, 0.0 );						// the edge noise weighted by the optical depth, the weight
-	// WP-R5b / t8: evaluate active Rankine swirl eddies once per slice midpoint (0 loop iterations when idle)
+	// WP-R5b (t8) & WP-M2 (t9/t10): evaluate active Rankine swirl eddies + stir tile field once per slice midpoint (0 work when idle)
 	const uint numEddies = min( uint( layerConstants.field.w ), 16u );
+	const uint numStirTiles = min( uint( max( layerConstants.stir.x, 0.0 ) + 0.5 ), 32u );
 	float4 eddyFlow = float4( 0.0, 0.0, 0.0, 0.0 );
-	if( numEddies > 0u )
+	float2 stirDisp = float2( 0.0, 0.0 );
+	float stirDiv = 0.0;
+	float stirCurl = 0.0;
+	if( numEddies > 0u || numStirTiles > 0u )
 	{
 		const float3 eddyPos = 0.5 * ( p0 + pEnd );
 		for( uint eIdx = 0u; eIdx < numEddies; eIdx++ )
 		{
 			eddyFlow += SteerableEvalEddy( eddyPos, t_SwirlEddies[ eIdx ] );
 		}
+		if( numStirTiles > 0u )
+		{
+			SampleStirTileField( t_StirTiles, t_StirTileMeta, numStirTiles, eddyPos.xy, stirDisp, stirDiv, stirCurl );
+		}
 	}
+	const float stirThickness = ( numStirTiles > 0u && ( dot( stirDisp, stirDisp ) > 1e-8 || abs( stirDiv ) > 1e-5 ) )
+		? clamp( 1.0 - layerConstants.stir.z * stirDiv - layerConstants.stir.w * length( stirDisp ), 0.05, 1.75 )
+		: 1.0;
+	const bool stirAffectsSlice = ( numStirTiles > 0u ) && ( abs( stirThickness - 1.0 ) >= 1e-4 || dot( stirDisp, stirDisp ) >= 1e-6 );
 #if MEDIA_LAYERS_FIELD
 	// WP-B1: the blanket ( the map's placement ) is not in the group's mask: it meets every slab
 	uint blanketPending = ( layerConstants.look.w > 0.0 ) ? 1u : 0u;
@@ -372,14 +387,18 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 #endif
 		const mediaGpuVolume_t vol = t_Volumes[ v ];
 		g_MediaSteerOverride = float4( 0.0, 0.0, 0.0, 0.0 );
-		if( numEddies > 0u )
+		g_MediaNoiseShift = float2( 0.0, 0.0 );
+		if( numEddies > 0u || stirAffectsSlice )
 		{
 			const float2 localV = float2( dot( vol.frame[0].xyz, eddyFlow.xyz ), dot( vol.frame[1].xyz, eddyFlow.xyz ) );
-			const float speed = length( localV );
+			const float2 localStir = float2( dot( vol.frame[0].xyz, float3( stirDisp, 0.0 ) ), dot( vol.frame[1].xyz, float3( stirDisp, 0.0 ) ) );
+			g_MediaNoiseShift = -localStir;
+			const float2 combined = localV + 0.25 * localStir;
+			const float speed = length( combined );
 			if( speed > 1e-4 )
 			{
-				const float2 dir = localV / speed;
-				g_MediaSteerOverride = float4( dir, clamp( 1.0 + speed, 1.0, 4.0 ), eddyFlow.w );
+				const float2 dir = combined / speed;
+				g_MediaSteerOverride = float4( dir, clamp( 1.0 + speed, 1.0, 4.0 ), eddyFlow.w + 0.5 * stirCurl );
 			}
 		}
 #if MEDIA_LAYERS_FIELD
@@ -534,7 +553,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 				const float3 pa = lerp( a, b, pieces[k].x );
 				const float3 pb = lerp( a, b, pieces[k].y );
 				float tauFast;
-				if( isBlanket && layerConstants.field.x > 0.0 && FroxelBlanketFast( L, pa, pb, footprintH, fpV, tauFast ) )
+				if( isBlanket && !stirAffectsSlice && layerConstants.field.x > 0.0 && FroxelBlanketFast( L, pa, pb, footprintH, fpV, tauFast ) )
 				{
 					tauLayer += tauFast;		// WP-B1b: the blanket's fast forms
 					si = float3( -1.0, 0.0, 0.0 );
@@ -542,7 +561,7 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 				}
 				else
 				{
-					tauLayer += MediaLayerOpticalDepthSpan( L, pa, pb, int( layerConstants.look.x ), footprintH, fpV, 1.0, si, o );
+					tauLayer += MediaLayerOpticalDepthSpan( L, pa, pb, int( layerConstants.look.x ), footprintH, fpV, stirThickness, si, o );
 				}
 				stepInfo = ( si.x >= 0.0 ) ? si : stepInfo;
 				if( o.y > o.x )
@@ -552,15 +571,15 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 				}
 			}
 #elif MEDIA_LAYERS_LOOK
-			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, int( layerConstants.look.x ), footprintH, footprintV, 1.0, stepInfo, occ );
+			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, int( layerConstants.look.x ), footprintH, footprintV, stirThickness, stepInfo, occ );
 #else
-			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, 1.0, stepInfo, occ );
+			const float tauLayer = MediaLayerOpticalDepthSpan( L, a, b, ML_MAX_STEPS, footprintH, footprintV, stirThickness, stepInfo, occ );
 #endif
 			tau += tauLayer;
 			if( debugMode == 3 && tauLayer > 0.0 )
 			{
 				const float3 mid = 0.5 * ( a + b );
-				edgeDebug += float2( MediaLayerAt( L, mid.x, mid.y, stepInfo.yz, 1.0 ).w * tauLayer, tauLayer );
+				edgeDebug += float2( MediaLayerAt( L, mid.x, mid.y, stepInfo.yz, stirThickness ).w * tauLayer, tauLayer );
 			}
 			if( occ.y > occ.x )
 			{

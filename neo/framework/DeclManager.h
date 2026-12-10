@@ -80,6 +80,8 @@ typedef enum
 	DECL_MODELEXPORT,
 	DECL_MAPDEF,
 	DECL_MAPGRAPH,
+	DECL_ELEMENT,			// Track M ( WP-M1d ): optical/physical element schema
+	DECL_REACTION,			// Track M ( WP-M1d ): validated element reaction rule
 
 	// new decl types can be added here
 
@@ -357,6 +359,8 @@ ID_INLINE idDecl* idDeclAllocator()
 class idMaterial;
 class idDeclSkin;
 class idSoundShader;
+class idDeclElement;
+class idDeclReaction;
 
 class idDeclManager
 {
@@ -452,6 +456,14 @@ public:
 		return NULL;
 	};
 	virtual const idSoundShader* 	SoundByIndex( int index, bool forceParse = true )
+	{
+		return NULL;
+	};
+	virtual const idDeclElement*	FindElement( const char* name, bool makeDefault = true )
+	{
+		return NULL;
+	};
+	virtual const idDeclReaction*	FindReaction( const char* name, bool makeDefault = true )
 	{
 		return NULL;
 	};

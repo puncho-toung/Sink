@@ -20,8 +20,10 @@
 #define MEDIA_NOISE_TEST			5	// the reference model's stand-in ( two products of sines, media_layers.inc.hlsl ): the core's fixed cases
 #define MEDIA_NOISE_STEERABLE		6	// WP-R5b / H1: Rice anisotropic steerable Perlin with analytic gradient
 
-// Optional per-thread flow override from Rankine swirl eddies (t8 in froxel_media_layers; 0 when idle)
+// Optional per-thread flow override from Rankine swirl eddies (t8) and stir tiles (t9) in froxel_media_layers; 0 when idle
 static float4 g_MediaSteerOverride = float4( 0.0, 0.0, 0.0, 0.0 );
+// Optional per-thread 2D coordinate displacement in volume plan units from stir tiles (t9); 0 when idle
+static float2 g_MediaNoiseShift = float2( 0.0, 0.0 );
 
 void MediaSteerableParams( uint metric, out float2 dir, out float alpha, out float swirl )
 {
@@ -160,6 +162,7 @@ float MediaNoiseOctaves( uint type, float2 q, float frequency, uint octaves, flo
 // the 2D curl of a potential of gradient noise ( d/dy, -d/dx ), fBm with the same cut, in cells of each octave
 float2 MediaCurl( float2 q, float frequency, uint octaves, float gain, uint seed, float width )
 {
+	q += g_MediaNoiseShift;
 	const float wanted = clamp( log2( 1.0 / max( frequency * 2.0 * width, 1e-6 ) ) + 1.0, 0.0, float( octaves ) );
 	float2 sum = float2( 0.0, 0.0 );
 	float total = 0.0;
@@ -186,6 +189,7 @@ float2 MediaCurl( float2 q, float frequency, uint octaves, float gain, uint seed
 */
 float MediaSlotNoise( float4 kind, float4 shape, float2 q, uint seed, float width )
 {
+	q += g_MediaNoiseShift;
 	const uint type = uint( kind.x );
 	const uint octaves = clamp( uint( kind.z ), 1u, 8u );
 	float n;
@@ -210,6 +214,7 @@ float MediaSlotNoise( float4 kind, float4 shape, float2 q, uint seed, float widt
 */
 float4 MediaSlotNoiseGrad( float4 kind, float4 shape, float2 q, uint seed, float width )
 {
+	q += g_MediaNoiseShift;
 	const uint type = uint( kind.x );
 	if( type != MEDIA_NOISE_FBM && type != MEDIA_NOISE_STEERABLE )
 	{

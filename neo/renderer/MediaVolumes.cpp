@@ -63,6 +63,9 @@ idCVar r_fieldFogNoiseOctaves( "r_fieldFogNoiseOctaves", "3", CVAR_RENDERER | CV
 idCVar r_fieldFogNoiseDrift( "r_fieldFogNoiseDrift", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the blanket's top noise: its drift in units a second along the world's x ( 0 = still ). The worldspawn's key fog_height_noise_drift", -1024.0f, 1024.0f );
 idCVar r_steerableNoise( "r_steerableNoise", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R5b: enable Rice steerable anisotropic Perlin noise (MEDIA_NOISE_STEERABLE=6, FOG_NOISE_STEERABLE=5) and t8 swirl eddies; 0 = isotropic fBm baseline" );
 static idCVar r_steerableSwirlTest( "r_steerableSwirlTest", "", CVAR_RENDERER | CVAR_NEW, "WP-R5b test: ';' separated Rankine swirl eddies \"x y z R strength [ax ay az]\"; empty = none" );
+idCVar r_mediaElements( "r_mediaElements", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-M1d: populate render world elements from element decls (base/decls/*.decl); 0 = baseline manual table only" );
+idCVar r_mediaStir( "r_mediaStir", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-M2: enable interactive media field events (AddFieldEvent) and 64x64 RG16F stir tiles (t9); 0 = off (0 B / 0 us)" );
+idCVar r_mediaStirMaxTiles( "r_mediaStirMaxTiles", "32", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-M2: maximum active 64x64 RG16F stir tiles (0..32)", 0, MAX_MEDIA_STIR_TILES );
 extern idCVar r_volumetricFogHeightDistance;	// Passes/VolumetricFogPass.cpp: the height fog's keys make the blanket
 extern idCVar r_volumetricFogHeight;
 extern idCVar r_volumetricFogHeightAlbedo;
@@ -76,6 +79,136 @@ static const float MEDIA_MIN_DISTANCE = 0.1f;		// review L-4: the shortest D a v
 static std::atomic<int>	mediaScatterDefs( 0 );		// live defs with an albedo above 0, in every world ( R_MediaVolumesMayScatter )
 static std::atomic<int>	mediaFallbackDefs( 0 );		// live defs the fallback draws as V4's boxes, in every world ( R_MediaFallbackDefs )
 static int	mediaChangeSerial = 0;		// the last change stamp given ( idRenderMediaLocal::changeCount )
+static std::atomic<int> mediaStirClearSerial( 0 );
+
+int R_MediaStirClearSerial()
+{
+	return mediaStirClearSerial.load( std::memory_order_acquire );
+}
+
+/*
+====================
+R_MediaSyncElements ( WP-M1d )
+
+Syncs declManager element declarations into world->mediaElements[0..15] when r_mediaElements is 1,
+and clears decl-populated slots back to 0 when disabled ( preserving r_volumetricMediaTestElements ).
+====================
+*/
+static void R_MediaSyncElements( idRenderWorldLocal* world )
+{
+	if( world == NULL || r_volumetricMediaTestElements.GetString()[0] != '\0' )
+	{
+		return;
+	}
+	if( !r_mediaElements.GetBool() )
+	{
+		if( world->mediaElementDeclSerial != 0 )
+		{
+			const renderMediaElement_t empty = {};
+			for( int i = 0; i < MAX_MEDIA_ELEMENTS; i++ )
+			{
+				world->SetMediaElement( i, empty );
+			}
+			world->mediaElementDeclSerial = 0;
+		}
+		return;
+	}
+	const int rev = idDeclElement::GetRevision();
+	if( world->mediaElementDeclSerial == rev )
+	{
+		return;
+	}
+	static int lastWarnedCount = 0;
+	const int numDecls = declManager->GetNumDecls( DECL_ELEMENT );
+	if( numDecls > MAX_MEDIA_ELEMENTS && lastWarnedCount != numDecls )
+	{
+		lastWarnedCount = numDecls;
+		common->Warning( "r_mediaElements: %d element decls exceed MAX_MEDIA_ELEMENTS (%d); slots >= %d ignored", numDecls, MAX_MEDIA_ELEMENTS, MAX_MEDIA_ELEMENTS );
+	}
+	const int count = Min( numDecls, MAX_MEDIA_ELEMENTS );
+	for( int i = 0; i < count; i++ )
+	{
+		const idDeclElement* el = static_cast<const idDeclElement*>( declManager->DeclByIndex( DECL_ELEMENT, i, true ) );
+		renderMediaElement_t dst = {};
+		if( el != NULL )
+		{
+			dst.distance = el->GetDistance();
+			dst.albedo = el->GetAlbedo();
+			dst.phaseG = el->GetPhaseG();
+		}
+		world->SetMediaElement( i, dst );
+	}
+	const renderMediaElement_t empty = {};
+	for( int i = count; i < MAX_MEDIA_ELEMENTS; i++ )
+	{
+		world->SetMediaElement( i, empty );
+	}
+	world->mediaElementDeclSerial = idDeclElement::GetRevision();
+}
+
+/*
+====================
+idRenderWorldLocal::AddFieldEvent ( WP-M2 )
+====================
+*/
+static bool R_Vec3Finite( const idVec3& v )
+{
+	return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+}
+
+void idRenderWorldLocal::AddFieldEvent( const renderFieldEvent_t& ev )
+{
+	if( !r_mediaStir.GetBool() || r_mediaStirMaxTiles.GetInteger() <= 0 || ( ev.eventFlags & 1 ) != 0 )
+	{
+		return;
+	}
+	if( !std::isfinite( ev.radius ) || !( ev.radius > 0.0f ) || !std::isfinite( ev.strength ) || !( fabsf( ev.strength ) > 1e-6f ) || !R_Vec3Finite( ev.origin ) )
+	{
+		return;
+	}
+	renderFieldEvent_t clean = ev;
+	clean.radius = idMath::ClampFloat( 1.0f, 1024.0f, ev.radius );
+	clean.strength = idMath::ClampFloat( -64.0f, 64.0f, ev.strength );
+	if( !R_Vec3Finite( clean.velocity ) || clean.velocity.LengthSqr() < 1e-12f )
+	{
+		clean.velocity.Set( 0.0f, 0.0f, 1.0f );
+	}
+	if( pendingFieldEvents.Num() < MAX_MEDIA_STIR_EVENTS )
+	{
+		pendingFieldEvents.Append( clean );
+	}
+	if( clean.type == FIELD_EVENT_STIR )
+	{
+		idVec3 axis = clean.velocity;
+		if( axis.Normalize() < 1e-4f )
+		{
+			axis.Set( 0.0f, 0.0f, 1.0f );
+		}
+		// Merge into nearby active vortex if close, else append within 16-eddy cap
+		for( int i = 0; i < dynamicEddies.Num(); i++ )
+		{
+			mediaDynamicEddy_t& d = dynamicEddies[i];
+			if( ( d.worldOrigin - clean.origin ).LengthSqr() < 1024.0f && fabsf( d.radius - clean.radius ) < 32.0f )
+			{
+				d.worldOrigin = clean.origin;
+				d.axis = axis;
+				d.radius = Max( d.radius, clean.radius );
+				d.strength = idMath::ClampFloat( -16.0f, 16.0f, d.strength + clean.strength );
+				return;
+			}
+		}
+		if( dynamicEddies.Num() < MAX_MEDIA_SWIRL_EDDIES )
+		{
+			mediaDynamicEddy_t d;
+			d.worldOrigin = clean.origin;
+			d.axis = axis;
+			d.radius = clean.radius;
+			d.strength = idMath::ClampFloat( -16.0f, 16.0f, clean.strength );
+			d.decayRate = 0.9f;
+			dynamicEddies.Append( d );
+		}
+	}
+}
 
 /*
 ====================
@@ -1208,15 +1341,25 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	}
 	if( !r_volumetricMediaVolumes.GetBool() || viewDef->renderWorld == NULL )
 	{
+		if( viewDef->renderWorld != NULL && !viewDef->isSubview )
+		{
+			viewDef->renderWorld->pendingFieldEvents.Clear();
+			viewDef->renderWorld->dynamicEddies.Clear();
+		}
 		return;
 	}
 	// review L-9: with the froxel fog off nothing reads the list ( the owner's rule: no fog work where no fog is drawn ); the blanket
 	// and the test volumes are made when it comes on ( their cvars stay modified )
+	idRenderWorldLocal* world = viewDef->renderWorld;
 	if( !r_volumetricFog.GetBool() )
 	{
+		if( !viewDef->isSubview )
+		{
+			world->pendingFieldEvents.Clear();
+			world->dynamicEddies.Clear();
+		}
 		return;
 	}
-	idRenderWorldLocal* world = viewDef->renderWorld;
 	// the test volumes live in the main view's world alone ( never a GUI's or a subview's own )
 	if( viewDef->isMainView && world == tr.primaryWorld )
 	{
@@ -1228,8 +1371,28 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	{
 		return;
 	}
+	float stirDt = 0.0f;
+	if( !viewDef->isSubview )
+	{
+		const int nowMs = viewDef->renderView.time[0];
+		if( world->lastStirTimeMs >= 0 && nowMs > world->lastStirTimeMs )
+		{
+			stirDt = Min( 0.05f, 0.001f * ( float )( nowMs - world->lastStirTimeMs ) );
+		}
+		world->lastStirTimeMs = nowMs;
+		if( !r_mediaStir.GetBool() || r_mediaStirMaxTiles.GetInteger() <= 0 )
+		{
+			world->pendingFieldEvents.Clear();
+			world->dynamicEddies.Clear();
+		}
+	}
 	if( !R_FieldFogLayered() )
 	{
+		if( !viewDef->isSubview )
+		{
+			world->pendingFieldEvents.Clear();
+			world->dynamicEddies.Clear();
+		}
 		// WP-B1: r_fieldFog 0: no volume is a layer; the fallback lists them as V4's boxes. Review L-1: listed here, on the game
 		// thread, into the view's frame memory; the back end copies them ( R_VolumetricFogMediaList ) and never walks the defs
 		const int room = Min( world->mediaDefs.Num(), FOG_MEDIA_MAX );
@@ -1250,8 +1413,14 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	const int numDefs = world->mediaDefs.Num();
 	if( numDefs == 0 )
 	{
+		if( !viewDef->isSubview )
+		{
+			world->pendingFieldEvents.Clear();
+			world->dynamicEddies.Clear();
+		}
 		return;
 	}
+	R_MediaSyncElements( world );
 	struct candidate_t
 	{
 		float	distance;
@@ -1380,6 +1549,22 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	}
 	if( numCand == 0 && blanket < 0 )
 	{
+		if( !viewDef->isSubview )
+		{
+			world->pendingFieldEvents.Clear();
+			if( stirDt > 0.0f )
+			{
+				for( int i = world->dynamicEddies.Num() - 1; i >= 0; i-- )
+				{
+					idRenderWorldLocal::mediaDynamicEddy_t& d = world->dynamicEddies[i];
+					d.strength *= expf( -d.decayRate * stirDt );
+					if( fabsf( d.strength ) < 0.02f )
+					{
+						world->dynamicEddies.RemoveIndex( i );
+					}
+				}
+			}
+		}
 		return;
 	}
 	if( numCand > MAX_MEDIA_VIEW_VOLUMES )
@@ -1464,13 +1649,13 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	int layer = 0;
 	idVec4* lookLanes = ( idVec4* )R_FrameAlloc( 2 * numLayers * sizeof( idVec4 ), FRAME_ALLOC_UNKNOWN );		// the look bite
 	bool anyLook = false;
-	// WP-R5b / H2: gather Rankine swirl eddies when r_steerableNoise is enabled and r_steerableSwirlTest is set
+	// WP-R5b / H2 & WP-M2: gather Rankine swirl eddies ( r_steerableSwirlTest + active decaying STIR eddies )
+	swirlEddy_t parsed[MAX_MEDIA_SWIRL_EDDIES];
 	swirlEddy_t* eddyOut = NULL;
 	int numEddies = 0;
 	uint32 eddyHash = 0;
 	if( r_steerableNoise.GetBool() && r_steerableSwirlTest.GetString()[0] != '\0' )
 	{
-		swirlEddy_t parsed[MAX_MEDIA_SWIRL_EDDIES];
 		idStr all( r_steerableSwirlTest.GetString() );
 		int start = 0;
 		for( int i = 0; i <= all.Length() && numEddies < MAX_MEDIA_SWIRL_EDDIES; i++ )
@@ -1505,14 +1690,65 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 				start = i + 1;
 			}
 		}
-		if( numEddies > 0 )
+	}
+	// WP-M2: advance/prune decaying dynamic STIR eddies and drain queued field events on main non-subview views
+	if( r_mediaStir.GetBool() && !viewDef->isSubview )
+	{
+		if( stirDt > 0.0f )
 		{
-			eddyOut = ( swirlEddy_t* )R_FrameAlloc( numEddies * sizeof( swirlEddy_t ), FRAME_ALLOC_UNKNOWN );
-			memcpy( eddyOut, parsed, numEddies * sizeof( swirlEddy_t ) );
+			for( int i = world->dynamicEddies.Num() - 1; i >= 0; i-- )
+			{
+				idRenderWorldLocal::mediaDynamicEddy_t& d = world->dynamicEddies[i];
+				d.strength *= expf( -d.decayRate * stirDt );
+				if( fabsf( d.strength ) < 0.02f )
+				{
+					world->dynamicEddies.RemoveIndex( i );
+				}
+			}
 		}
+		if( world->pendingFieldEvents.Num() > 0 )
+		{
+			const float maxRangeSq = 1024.0f * 1024.0f;
+			renderFieldEvent_t* evOut = ( renderFieldEvent_t* )R_FrameAlloc( world->pendingFieldEvents.Num() * sizeof( renderFieldEvent_t ), FRAME_ALLOC_UNKNOWN );
+			int nEv = 0;
+			for( int i = 0; i < world->pendingFieldEvents.Num(); i++ )
+			{
+				const renderFieldEvent_t& ev = world->pendingFieldEvents[i];
+				if( ( ev.origin - eye ).LengthSqr() <= maxRangeSq )
+				{
+					evOut[nEv++] = ev;
+				}
+			}
+			mv->fieldEvents = ( nEv > 0 ) ? evOut : NULL;
+			mv->numFieldEvents = nEv;
+			world->pendingFieldEvents.Clear();
+		}
+	}
+	if( r_mediaStir.GetBool() && r_steerableNoise.GetBool() && world->dynamicEddies.Num() > 0 )
+	{
+		for( int i = 0; i < world->dynamicEddies.Num() && numEddies < MAX_MEDIA_SWIRL_EDDIES; i++ )
+		{
+			const idRenderWorldLocal::mediaDynamicEddy_t& d = world->dynamicEddies[i];
+			parsed[numEddies].centerRadius.Set( ( float )( ( double )d.worldOrigin.x - viewDef->renderOrigin.x ),
+												( float )( ( double )d.worldOrigin.y - viewDef->renderOrigin.y ),
+												( float )( ( double )d.worldOrigin.z - viewDef->renderOrigin.z ), d.radius );
+			parsed[numEddies].axisStrength.Set( d.axis.x, d.axis.y, d.axis.z, d.strength );
+			const double worldVals[8] = { ( double )d.worldOrigin.x, ( double )d.worldOrigin.y, ( double )d.worldOrigin.z, ( double )d.radius,
+										  ( double )d.strength, ( double )d.axis.x, ( double )d.axis.y, ( double )d.axis.z };
+			eddyHash ^= idStr::Hash( ( const char* )worldVals, sizeof( worldVals ) );
+			eddyHash = ( eddyHash << 5 ) | ( eddyHash >> 27 );
+			numEddies++;
+		}
+	}
+	if( numEddies > 0 )
+	{
+		eddyOut = ( swirlEddy_t* )R_FrameAlloc( numEddies * sizeof( swirlEddy_t ), FRAME_ALLOC_UNKNOWN );
+		memcpy( eddyOut, parsed, numEddies * sizeof( swirlEddy_t ) );
 	}
 	mv->swirlEddies = eddyOut;
 	mv->numSwirlEddies = numEddies;
+	mv->stirDt = stirDt;
+	mv->stirViewTimeMs = viewDef->renderView.time[0];
 	for( int c = 0; c < numCand; c++ )
 	{
 		const idRenderMediaLocal* def = world->mediaDefs[cand[c].index];
@@ -1720,4 +1956,60 @@ CONSOLE_COMMAND( mediaDefs, "track M ( WP-B1 ): lists the primary world's placed
 		common->Printf( "mediaDefs: %d placement %d shape %d top %.4f tail %.4f distance %.4f density %.4f origin %s extents %s stamp %d\n", i, m.placement, m.shape, top,
 						m.numLayers > 0 ? m.layers[0].tail : 0.0f, m.distance, m.numLayers > 0 ? m.layers[0].density : 0.0f, m.origin.ToString( 2 ), m.extents.ToString( 2 ), def->changeCount );
 	}
+}
+
+/*
+====================
+mediaStirTest / mediaStirClear ( WP-M2 )
+====================
+*/
+CONSOLE_COMMAND( mediaStirTest, "WP-M2: inject a field event: mediaStirTest <wake|blast|carve|push|add|stir> <x> <y> <z> <radius> <strength> [vx vy vz]", NULL )
+{
+	idRenderWorldLocal* world = tr.primaryWorld;
+	if( world == NULL || args.Argc() < 7 )
+	{
+		common->Printf( "usage: mediaStirTest <wake|blast|carve|push|add|stir> <x> <y> <z> <radius> <strength> [vx vy vz]\n" );
+		return;
+	}
+	const char* kindStr = args.Argv( 1 );
+	fieldEventType_t type = FIELD_EVENT_BLAST;
+	if( idStr::Icmp( kindStr, "wake" ) == 0 )			type = FIELD_EVENT_WAKE;
+	else if( idStr::Icmp( kindStr, "blast" ) == 0 )		type = FIELD_EVENT_BLAST;
+	else if( idStr::Icmp( kindStr, "carve" ) == 0 )		type = FIELD_EVENT_CARVE;
+	else if( idStr::Icmp( kindStr, "push" ) == 0 )		type = FIELD_EVENT_PUSH;
+	else if( idStr::Icmp( kindStr, "add" ) == 0 )		type = FIELD_EVENT_ADD;
+	else if( idStr::Icmp( kindStr, "stir" ) == 0 )		type = FIELD_EVENT_STIR;
+	else
+	{
+		common->Printf( "mediaStirTest: unknown event type '%s'\n", kindStr );
+		return;
+	}
+	renderFieldEvent_t ev = {};
+	ev.type = type;
+	ev.origin.Set( ( float )atof( args.Argv( 2 ) ), ( float )atof( args.Argv( 3 ) ), ( float )atof( args.Argv( 4 ) ) );
+	ev.radius = ( float )atof( args.Argv( 5 ) );
+	ev.strength = ( float )atof( args.Argv( 6 ) );
+	if( args.Argc() >= 10 )
+	{
+		ev.velocity.Set( ( float )atof( args.Argv( 7 ) ), ( float )atof( args.Argv( 8 ) ), ( float )atof( args.Argv( 9 ) ) );
+	}
+	else
+	{
+		ev.velocity.Set( 0.0f, 0.0f, 1.0f );
+	}
+	ev.element = -1;
+	world->AddFieldEvent( ev );
+	common->Printf( "mediaStirTest: queued %s at (%.1f %.1f %.1f) R=%.1f strength=%.2f (r_mediaStir=%d)\n",
+					kindStr, ev.origin.x, ev.origin.y, ev.origin.z, ev.radius, ev.strength, r_mediaStir.GetInteger() );
+}
+
+CONSOLE_COMMAND( mediaStirClear, "WP-M2: clear pending field events, dynamic eddies, and active GPU stir tiles", NULL )
+{
+	if( tr.primaryWorld != NULL )
+	{
+		tr.primaryWorld->pendingFieldEvents.Clear();
+		tr.primaryWorld->dynamicEddies.Clear();
+	}
+	mediaStirClearSerial.fetch_add( 1, std::memory_order_release );
+	common->Printf( "mediaStirClear: cleared\n" );
 }

@@ -265,8 +265,21 @@ public:
 	virtual	void			FreeMediaDef( qhandle_t mediaHandle );
 	virtual const renderMedia_t* GetRenderMedia( qhandle_t mediaHandle ) const;
 	virtual void			SetMediaElement( int index, const renderMediaElement_t& element );
+	virtual void			AddFieldEvent( const renderFieldEvent_t& ev );
 	renderMediaElement_t	mediaElements[MAX_MEDIA_ELEMENTS] = {};	// M1c: the element table ( zeroed: empty )
 	int						mediaElementStamp = 0;					// M1c: counts the table's changes ( a view's volumes take it into their stamps )
+	int						mediaElementDeclSerial = 0;				// WP-M1d: idDeclElement::GetRevision() last synced into mediaElements[]
+	struct mediaDynamicEddy_t
+	{
+		idVec3	worldOrigin;
+		idVec3	axis;
+		float	radius;
+		float	strength;
+		float	decayRate;
+	};
+	idList<renderFieldEvent_t, TAG_RENDER>	pendingFieldEvents;		// WP-M2: queued disturbances drained on main non-subview cull
+	idList<mediaDynamicEddy_t, TAG_RENDER>	dynamicEddies;			// WP-M2: decaying kinematic eddies driven by FIELD_EVENT_STIR/BLAST
+	int										lastStirTimeMs = -1;	// WP-M2: last view time[0] stepped (paused/still views have dt = 0)
 	// ---- TRACK M end ----
 
 	virtual bool			CheckAreaForPortalSky( int areaNum );

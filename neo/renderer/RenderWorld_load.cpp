@@ -967,6 +967,10 @@ void idRenderWorldLocal::FreeDefs()
 	// moved, so that no view keeps a volume's history across it
 	memset( mediaElements, 0, sizeof( mediaElements ) );
 	mediaElementStamp++;
+	mediaElementDeclSerial = 0;
+	pendingFieldEvents.Clear();
+	dynamicEddies.Clear();
+	lastStirTimeMs = -1;
 	R_MediaVolumesWorldFreed( this );
 	// ---- TRACK M end ----
 
