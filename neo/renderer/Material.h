@@ -417,6 +417,9 @@ typedef enum
 	// ---- WP-PPR0 ( Wave 3C ): the keyword "ppr" opts in to 1x planar pixel-projected reflections ( opaque & translucent ) ----
 	MF_PPR						= BIT( 18 ), // planar pixel-projected reflections ( mutually exclusive with MF_SSR / MF_RETROREFLECTIVE )
 	// ---- END WP-PPR0 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): opt-in shadow-atlas SSS, 4-class thin transmission & slot sss ----
+	MF_SSS						= BIT( 19 ),
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-DL0 ( Wave 3D ): "dualHeightBlend" / "*2" one-pass Forward+ dual-layer PBR Form (c) ----
 	MF_DUAL_LAYER				= BIT( 20 ),
 	// ---- END WP-DL0 ----
@@ -443,6 +446,26 @@ enum materialSlotMode_t : byte
 	SLOT_CAUSTICS	= 4,
 	SLOT_SSS		= 5	// parsed & stored in Wave 4A, activated in Wave 4B (WP-SSS0)
 };
+
+// WP-J14 ( Wave 4B ): four backlit thin-surface transmission classes
+enum materialTransClass_t : byte
+{
+	TRANS_NONE	= 0,
+	TRANS_SKIN	= 1,
+	TRANS_LEAF	= 2,
+	TRANS_THIN	= 3,
+	TRANS_GLASS	= 4
+};
+
+// WP-SSS0/1 ( Wave 4B ): Kulla-Conty CPU-precomputed subsurface profile matching GPU t_SssProfiles ( 64 bytes )
+struct sssProfile_t
+{
+	idVec4	sigmaTr_g;		// xyz = effective extinction sigma_tr, w = Henyey-Greenstein phase g
+	idVec4	alpha_sigmaT;	// xyz = single-scattering albedo alpha, w = sigma_t = 1 / mfp
+	idVec4	slabA_dMin;		// xyz = d'Eon slab albedo A(alpha), w = min chord clamp dMin (0.08)
+	idVec4	color_mode;		// xyz = artist diffuse scatter color (Cr, Cg, Cb), w = 1.0 when subsurface active else 0.0
+};
+static_assert( sizeof( sssProfile_t ) == 64, "sssProfile_t must be 64 bytes" );
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!
 typedef enum
@@ -1071,6 +1094,14 @@ public:
 	bool				HasActiveSlotFamily() const { return slotMode >= SLOT_OFFSET && slotMode <= SLOT_CAUSTICS; }
 	float				GetCausticSurfaceAmp() const { return causticSurfaceAmp; }
 	// ---- END WP-SLOT & WP-J16 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): subsurface profile, four-class transmission & slot sss ----
+	bool				HasSubsurface() const { return hasSubsurface; }
+	const sssProfile_t&	GetSssProfile() const { return sssProfile; }
+	byte				GetTransClass() const { return transClass; }
+	float				GetTransStrength() const { return transStrength; }
+	float				GetTransThickness() const { return transThickness; }
+	bool				HasSlotSss() const { return slotMode == SLOT_SSS; }
+	// ---- END WP-SSS0/1 + WP-J14 ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1367,6 +1398,13 @@ private:
 	idVec4				slotParms;				// unpacked per-mode parameters (see RenderBackend / slot_rmaod.inc.hlsl)
 	float				causticSurfaceAmp;		// > 0 only on top-level water/transmitter "caustics [amp]" surfaces
 	// ---- END WP-SLOT & WP-J16 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
+	bool				hasSubsurface;
+	sssProfile_t		sssProfile;
+	byte				transClass;				// materialTransClass_t
+	float				transStrength;			// [0..1]
+	float				transThickness;			// [0.05..16.0] world units (0 for glass)
+	// ---- END WP-SSS0/1 + WP-J14 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

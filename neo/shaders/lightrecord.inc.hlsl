@@ -46,6 +46,9 @@
 #if MS_LIVE && !defined( LL_BAKE_RAYTRACE ) && !USE_TRANSLUCENT
 #include "caustics.inc.hlsl"
 #endif
+#if defined( USE_SSS ) && USE_SSS && !defined( LL_BAKE_RAYTRACE )
+#include "sss_transmission.inc.hlsl"
+#endif
 
 // what a light needs of the pixel, set up once in main and not once per light
 struct LL_SURFACE
@@ -126,6 +129,12 @@ struct LL_SURFACE
 #elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
 	float	slotAlpha;
 #endif
+#if defined( USE_SSS ) && USE_SSS && !defined( LL_BAKE_RAYTRACE )
+	uint	sssProfileId;
+	bool	sssHasRmaod;
+	float	sssSlotAlpha;
+	uint	sssDebugMode;
+#endif
 };
 
 // ---- MS ( S-a F1 ) ----
@@ -151,6 +160,7 @@ bool LL_RecordShadowBody( int shadowRow )
 // along the view axis, which picks the sun's cascade; vogelInvSqrtSamples, vogelSinPhi and vogelCosPhi are the filter's
 // set-up at the pixel ( LL_SURFACE ). A function of its own so that a pass without a surface can take a light's shadow
 // alone ( not the froxel inject, which cannot include this file )
+#if !( defined( USE_SSS ) && USE_SSS )
 float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir )
 {
 	// the shadow rows: one for a projected light, six for a point light, one per cascade for the sun. A row without a
@@ -298,6 +308,178 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 	}
 	return shadow;
 }
+#else
+float LL_RecordShadowEx( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir, out float outRaw, out bool outTapped, out float outFade, out uint outRow, out bool outBeyond )
+{
+	outRaw = 1.0;
+	outTapped = false;
+	outFade = 0.0;
+	outRow = 0u;
+	outBeyond = false;
+	float shadow = 1.0;
+	if( shadowRow >= 0 )
+	{
+		uint row = uint( shadowRow );
+		const bool parallel = ( flags & RLF_PARALLEL ) != 0;
+		bool beyondCascades = false;
+		if( parallel )
+		{
+			const uint cascades = uint( pc.rpShadowBias.z );
+			uint c = 0;
+			while( c + 1 < cascades && viewDepth >= t_ShadowRows[ row + c ].atlasRect.w )
+			{
+				c++;
+			}
+			row += c;
+			beyondCascades = viewDepth > t_ShadowRows[ row ].atlasRect.w;
+		}
+		else if( ( flags & RLF_POINT ) != 0 )
+		{
+			row += LL_PointLightFace( toLight );
+		}
+		outRow = row;
+		outBeyond = beyondCascades;
+		const shadowRow_t R = t_ShadowRows[ row ];
+		if( R.atlasRect.z >= 0.0 && !beyondCascades )
+		{
+			outTapped = true;
+			const bool useCache = LL_ShadowRowUsesCache( R );
+			const float2 rectOrigin = LL_ShadowRowOrigin( R );
+			const float3 shadowCoord = LL_ShadowRowCoord( R, P, parallel ? pc.rpShadowBias.x : pc.rpShadowBias.y );
+			const float receiver = shadowCoord.z;
+			const float2 shadowTexcoordAtlas = shadowCoord.xy;
+			const bool useRecordSamples = ( spotDir.x > 0.0 );
+			const uint sampleCount = useRecordSamples ? min( uint( spotDir.x ), 64u ) : min( uint( pc.rpShadowFilter.x ), 64u );
+			const float invSqrtSamples = useRecordSamples ? spotDir.y : vogelInvSqrtSamples;
+			const float stepSize = 1.0 / max( float( sampleCount ), 1.0 );
+			float filterStep = pc.rpShadowFilter.y * spotDir.w;
+			if( useCache )
+			{
+				filterStep *= pc.rpRecordCounts.x;
+			}
+			const bool tileClamp = ( pc.rpRecordCounts.w > 0.5 );
+			bool needsClamp = false;
+			if( tileClamp )
+			{
+				const float clampPad = useCache ? pc.rpRecordCounts.z : pc.rpRecordCounts.y;
+				const float clampMargin = filterStep * 1.001 + clampPad;
+				needsClamp = !( all( shadowTexcoordAtlas >= rectOrigin + clampMargin )
+							 && all( shadowTexcoordAtlas <= rectOrigin + R.atlasRect.z - clampMargin ) );
+			}
+			shadow = 0.0;
+			[branch]
+			if( useCache )
+			{
+				const float clampPad = pc.rpRecordCounts.z;
+				const float2 clampMin = rectOrigin + clampPad;
+				const float2 clampMax = rectOrigin + R.atlasRect.z - clampPad;
+				[loop]
+				for( uint si = 0u; si < sampleCount; ++si )
+				{
+					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+					float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
+					if( tileClamp && needsClamp )
+					{
+						tapUV = clamp( tapUV, clampMin, clampMax );
+					}
+					shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, tapUV, receiver );
+				}
+			}
+			else
+			{
+				const float clampPad = pc.rpRecordCounts.y;
+				const float2 clampMin = rectOrigin + clampPad;
+				const float2 clampMax = rectOrigin + R.atlasRect.z - clampPad;
+				[loop]
+				for( uint si = 0u; si < sampleCount; ++si )
+				{
+					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+					float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
+					if( tileClamp && needsClamp )
+					{
+						tapUV = clamp( tapUV, clampMin, clampMax );
+					}
+					shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, tapUV, receiver );
+				}
+			}
+			shadow *= stepSize;
+			outRaw = shadow;
+			outFade = parallel ? pc.rpShadowBias.w : R.atlasRect.w;
+			shadow = saturate( max( shadow, outFade ) );
+		}
+	}
+	return shadow;
+}
+
+float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir )
+{
+	float unusedRaw, unusedFade;
+	bool unusedTapped, unusedBeyond;
+	uint unusedRow;
+	return LL_RecordShadowEx( shadowRow, flags, P, toLight, viewDepth, vogelInvSqrtSamples, vogelSinPhi, vogelCosPhi, spotDir, unusedRaw, unusedTapped, unusedFade, unusedRow, unusedBeyond );
+}
+
+float3 LL_EvalLightColorSSS( recordLight_t L, LL_SURFACE s, float4 P, float projS, float projT, float projQ, float fallS, bool emOn, out bool outCausticDbg, out float3 outCausticVal )
+{
+	outCausticDbg = false;
+	outCausticVal = float3( 0.0, 0.0, 0.0 );
+	float3 lightFalloffRGB;
+	float3 lightProjRGB;
+	if( emOn )
+	{
+		float3 emFootprint = float3( 0.0, 0.0, 0.0 );
+		if( EMHasPattern( L.emitter[0], L.emitter[2] ) )
+		{
+			const float3 emAxis = 2.0 * EMPatternAxisScale( L.emitter[0] );
+			const float3 emDx = LL_EmitterPatternStep( L, s.dPdx ) * emAxis;
+			const float3 emDy = LL_EmitterPatternStep( L, s.dPdy ) * emAxis;
+			emFootprint = abs( emDx ) + abs( emDy );
+		}
+		bool emEarlyOut;
+		EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
+	}
+	else
+	{
+		const float invQ = 1.0 / projQ;
+		const float2 projUV = float2( projS, projT ) * invQ;
+		const float dQdx = dot( s.dPdx, L.lightProject[2].xyz );
+		const float dQdy = dot( s.dPdy, L.lightProject[2].xyz );
+		const float2 projDx = ( float2( dot( s.dPdx, L.lightProject[0].xyz ), dot( s.dPdx, L.lightProject[1].xyz ) ) - projUV * dQdx ) * invQ;
+		const float2 projDy = ( float2( dot( s.dPdy, L.lightProject[0].xyz ), dot( s.dPdy, L.lightProject[1].xyz ) ) - projUV * dQdy ) * invQ;
+		const float2 fallUV = float2( fallS, 0.5 );
+		const float2 fallDx = float2( dot( s.dPdx, L.lightProject[3].xyz ), 0.0 );
+		const float2 fallDy = float2( dot( s.dPdy, L.lightProject[3].xyz ), 0.0 );
+		lightProjRGB = t_DefaultProjection.SampleGrad( s_LightBorder, projUV, projDx, projDy ).xyz;
+		if( ( L.flags & RLF_POINT ) != 0 )
+		{
+			lightFalloffRGB = t_PointFalloff.SampleGrad( s_LightBorder, fallUV, fallDx, fallDy ).xyz;
+		}
+		else
+		{
+			lightFalloffRGB = t_ProjectedFalloff.SampleGrad( s_LightBorder, fallUV, fallDx, fallDy ).xyz;
+		}
+	}
+	float3 lightColor = emOn ? ( lightProjRGB * lightFalloffRGB ) : sRGBToLinearRGB( lightProjRGB * lightFalloffRGB );
+#if MS_LIVE && !USE_TRANSLUCENT
+	[branch]
+	if( ( uint( pcSurf.rpSurfLights.w ) & LLF_CAUSTIC ) != 0u && ( L.flags & RLF_CAUSTIC ) != 0u && pc.rpLightFroxelParms.z > 0.0 )
+	{
+		int cDbgMode = 0;
+		const float3 causticEval = CausticsEvaluate( L, P.xyz, s.dPdx, s.dPdy, pc.rpLightFroxelParms.z, cDbgMode );
+		if( cDbgMode == 0 )
+		{
+			lightColor *= causticEval;
+		}
+		else
+		{
+			outCausticDbg = true;
+			outCausticVal = causticEval;
+		}
+	}
+#endif
+	return lightColor;
+}
+#endif
 // ---- TRACK J ( WP-J33 ) ----
 #else
 // the bake's own ( declared here, defined by the bake program after this file ): the body and the shadow by a ray
@@ -350,6 +532,141 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// the body's normal; the shadow-map body bends it towards the vertex normal near the horizon, for ldotN only
 	const float3 n = shadowBody ? s.nShadowed : s.nPlain;
 	const float vdotN = shadowBody ? s.vdotNShadowed : s.vdotNPlain;
+#if defined( USE_SSS ) && USE_SSS && !defined( LL_BAKE_RAYTRACE )
+	int j14Class = 0;
+	float j14Str = 0.0;
+	float j14Thick = 0.0;
+	SssDecodeJ14( pc.rpSlotParms, j14Class, j14Str, j14Thick );
+	const float slotSssStr = pc.rpSlotParms.x;
+	const float slotSssBleed = pc.rpSlotParms.y;
+	const bool isBackLit = ( j14Class == 4 ) ? ( lightVector.z * s.viewTS.z < 0.0 ) : ( lightVector.z < 0.0 );
+	[branch]
+	if( isBackLit )
+	{
+		if( !shadowBody || ( j14Class == 0 && s.sssProfileId == 0u ) )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
+		bool emOnBack = false;
+		if( ( L.flags & RLF_EMITTER ) != 0 )
+		{
+			emOnBack = ( int( L.emitter[0].x + 0.5 ) >= 8 );
+		}
+		if( emOnBack && EMShouldEarlyOut( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), L.emitter[0], L.emitter[1] ) )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
+		float lfTrans = 1.0;
+		[branch]
+		if( ( uint( pcSurf.rpSurfLights.w ) & LLF_LIGHTFROXEL ) != 0u && ( L.flags & RLF_LIGHTFROXEL ) != 0u )
+		{
+			lfTrans = LF_Transmittance( t_LightFroxelRows, t_LightFroxelAtlas, s_LinearClamp, uint( L.ids.w + 0.5 ), P.xyz );
+		}
+		const float sssMask = ( slotSssStr > 0.0 ) ? s.sssSlotAlpha : 1.0;
+		float3 j14Add = float3( 0.0, 0.0, 0.0 );
+		float shadowTrans = 0.0;
+		if( j14Class > 0 )
+		{
+			const float toLightLen = length( toLight );
+			const float j14Step = ( ( L.flags & RLF_PARALLEL ) != 0u ) ? j14Thick : min( j14Thick, toLightLen * 0.5 );
+			const float4 Pshadow = ( j14Class <= 3 && toLightLen > 1e-6 ) ? float4( P.xyz + ( toLight / toLightLen ) * j14Step, 1.0 ) : P;
+			float rawSh, fadeSh;
+			bool tappedSh, beyondSh;
+			uint rowIdxSh;
+			LL_RecordShadowEx( L.shadowRow, L.flags, Pshadow, toLight, s.viewDepth, s.vogelInvSqrtSamples, s.vogelSinPhi, s.vogelCosPhi, L.spotDir, rawSh, tappedSh, fadeSh, rowIdxSh, beyondSh );
+			shadowTrans = ( j14Class == 4 ) ? ( tappedSh ? saturate( max( rawSh, fadeSh ) ) : 1.0 ) : ( tappedSh ? ( saturate( 2.0 * rawSh - 1.0 ) * ( 1.0 - fadeSh ) ) : 0.0 );
+			const float3 nRef = ( j14Class == 4 && s.viewTS.z < 0.0 ) ? -n : n;
+			j14Add = SssEvalJ14Term( j14Class, j14Str * sssMask, nRef, lightVector, s.viewTS ) * ( shadowTrans * lfTrans );
+		}
+		float3 sssAdd = float3( 0.0, 0.0, 0.0 );
+		float dbgChord = 0.0;
+		bool hasValidSss = false;
+		if( s.sssProfileId > 0u && j14Class != 4 )
+		{
+			const sssProfile_t profile = t_SssProfiles[ min( s.sssProfileId, 63u ) ];
+			if( profile.color_mode.w > 0.5 && L.shadowRow >= 0 )
+			{
+				const bool parallel = ( L.flags & RLF_PARALLEL ) != 0u;
+				uint row = uint( L.shadowRow );
+				bool beyond = false;
+				if( parallel )
+				{
+					const uint cascades = uint( pc.rpShadowBias.z );
+					uint c = 0u;
+					while( c + 1u < cascades && s.viewDepth >= t_ShadowRows[ row + c ].atlasRect.w )
+					{
+						c++;
+					}
+					row += c;
+					beyond = s.viewDepth > t_ShadowRows[ row ].atlasRect.w;
+				}
+				else if( ( L.flags & RLF_POINT ) != 0u )
+				{
+					row += LL_PointLightFace( toLight );
+				}
+				const shadowRow_t R = t_ShadowRows[ row ];
+				if( R.atlasRect.z >= 0.0 && !beyond )
+				{
+					const float nLen2 = dot( s.normal, s.normal );
+					const float3 gN = ( nLen2 > 1e-8 ) ? ( s.normal * rsqrt( nLen2 ) ) : float3( 0.0, 0.0, 1.0 );
+					const float4 Pshrunk = float4( P.xyz - 0.08 * gN, 1.0 );
+					if( dot( R.worldToShadow[3], Pshrunk ) > 1e-6 )
+					{
+						const float2 uvCaster = LL_ShadowRowCoord( R, Pshrunk, 1.0 ).xy;
+						bool zValid = false;
+						const float2 rectOrigin = LL_ShadowRowOrigin( R );
+						const float2 rectSize = float2( R.atlasRect.z, R.atlasRect.z );
+						const float zMap = LL_ShadowRowUsesCache( R )
+							? SssSampleShadowDepthBilinear( t_ShadowCacheAtlas, uvCaster, rectOrigin, rectSize, zValid )
+							: SssSampleShadowDepthBilinear( t_ShadowAtlas, uvCaster, rectOrigin, rectSize, zValid );
+						if( zValid )
+						{
+							const float d0 = SssComputeChordThickness( R.worldToShadow[2], R.worldToShadow[3], P, length( toLight ), zMap, L.spotDir.z, parallel );
+							if( d0 < 1e5 )
+							{
+								const float dEff = max( d0, profile.slabA_dMin.w );
+								const float fade = parallel ? pc.rpShadowBias.w : R.atlasRect.w;
+								const float back = saturate( -dot( n, lightVector ) );
+								const float3 Tslab = SssEvalSlabTransmittance( profile, dEff, dot( s.viewTS, -lightVector ) );
+								sssAdd = Tslab * ( back * ( 1.0 - fade ) * lfTrans * sssMask ) * saturate( 1.0 - s.specularColor );
+								dbgChord = saturate( dEff / 4.0 );
+								hasValidSss = true;
+							}
+						}
+					}
+				}
+			}
+		}
+		if( s.sssDebugMode == 2u )
+		{
+			const float dOut = hasValidSss ? dbgChord : shadowTrans;
+			return float3( dOut, dOut, dOut );
+		}
+		if( s.sssDebugMode == 3u )
+		{
+			return ( slotSssStr > 0.0 ) ? float3( s.sssSlotAlpha, 0.0, 0.0 ) : float3( 0.0, 0.0, 0.0 );
+		}
+		const float3 totalTrans = j14Add + sssAdd;
+		if( all( totalTrans <= 0.0 ) )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
+		bool causticDbg = false;
+		float3 causticVal = float3( 0.0, 0.0, 0.0 );
+		const float3 backLightColor = LL_EvalLightColorSSS( L, s, P, projS, projT, projQ, fallS, emOnBack, causticDbg, causticVal );
+		if( causticDbg )
+		{
+			return causticVal;
+		}
+		const float3 backDiffMod = L.color.rgb * s.diffuseStage;
+		const float3 backDiffCol = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? s.diffuseNoSpecular : s.diffuseColor;
+		return totalTrans * backDiffCol * backDiffMod * backLightColor * s.vertexColor;
+	}
+	if( s.sssDebugMode == 1u || s.sssDebugMode == 2u )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+#endif
 	// ---- MS ( S-b2 BEND ) ----
 #if MS_LIVE
 	float3 N_lit = n;
@@ -462,6 +779,12 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	{
 		return float3( 0.0, 0.0, 0.0 );
 	}
+#if defined( USE_SSS ) && USE_SSS && !defined( LL_BAKE_RAYTRACE )
+	if( s.sssDebugMode == 3u )
+	{
+		return ( slotSssStr > 0.0 ) ? ( SssFrontSlotWrap( n, lightVector, s.sssSlotAlpha, slotSssStr, slotSssBleed, ldotN ) * shadow ) : float3( 0.0, 0.0, 0.0 );
+	}
+#endif
 #if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 2 && !defined( LL_BAKE_RAYTRACE )
 	shadow *= SlotPomSelfShadow( s.slotUv, s.slotHeight, lightVector, pc.rpSlotParms, s.slotMip, s.slotFade, t_Specular, s_Material );
 	if( shadow <= 0.0 )
@@ -798,7 +1121,16 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 		ldotNDiff = SlotCurvatureLdotN( ldotN, s.slotAlpha, pc.rpSlotParms.x, pc.rpSlotParms.y );
 	}
 #endif
+#if defined( USE_SSS ) && USE_SSS && !defined( LL_BAKE_RAYTRACE )
+	float3 sssDiffFactor = float3( ldotNDiff, ldotNDiff, ldotNDiff );
+	if( slotSssStr > 0.0 )
+	{
+		sssDiffFactor = SssFrontSlotWrap( n, lightVector, s.sssSlotAlpha, slotSssStr, slotSssBleed, ldotNDiff );
+	}
+	float3 diffuseLight = diffuseColor * sssDiffFactor * diffuseModifier;
+#else
 	float3 diffuseLight = diffuseColor * ldotNDiff * diffuseModifier;
+#endif
 	const int diffuseModel = int( pc.rpShading.x + 0.5 );
 	[branch]
 	if( diffuseModel > 0 )

@@ -352,6 +352,10 @@ idCVar r_caustics( "r_caustics", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE |
 idCVar r_causticsScale( "r_causticsScale", "1.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "WP-J16: analytical caustics amplitude multiplier (0..4)", 0.0f, 4.0f );
 idCVar r_causticsLights( "r_causticsLights", "4", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J16: max caustic-casting shadowed lights per view (1..8)", 1, 8 );
 idCVar r_causticsDebug( "r_causticsDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J16: 0=off, 1=visualize caustic factor, 2=water plane mask, 3=force fade=1 (energy mean check)", 0, 3 );
+idCVar r_sss( "r_sss", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-SSS0/1: 0=off, 1=shadow-atlas subsurface & slot sss", 0, 1 );
+idCVar r_transmission( "r_transmission", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J14: 0=off, 1=four-class backlit thin transmission (skin/leaf/thin/glass)", 0, 1 );
+idCVar r_sssDebug( "r_sssDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-SSS: 0=off, 1=isolated SSS/transmission term, 2=chord thickness / shadowThin, 3=slot sss wrap/mask", 0, 3 );
+idCVar r_transmissionDebug( "r_transmissionDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J14: 0=off, 1=isolated transmission term only", 0, 1 );
 idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = the ambient occlusion term drawn in red under the lights ( aoDump writes the term itself to a file )" );
 idCVar r_useHierarchicalDepthBuffer( "r_useHierarchicalDepthBuffer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 

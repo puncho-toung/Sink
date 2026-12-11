@@ -93,6 +93,10 @@ Texture2D						t_ProjectedFalloff	: register( t23 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D						t_ShadowCacheAtlas	: register( t24 VK_DESCRIPTOR_SET( 2 ) );
 StructuredBuffer<float4>		t_LightFroxelRows	: register( t28 VK_DESCRIPTOR_SET( 2 ) );
 Texture3D<float>				t_LightFroxelAtlas	: register( t29 VK_DESCRIPTOR_SET( 2 ) );
+#if defined( USE_SSS ) && USE_SSS
+#include "sss_transmission.inc.hlsl"
+StructuredBuffer<sssProfile_t>	t_SssProfiles		: register( t27 VK_DESCRIPTOR_SET( 2 ) );
+#endif
 
 SamplerComparisonState			s_Shadow			: register( s2 VK_DESCRIPTOR_SET( 3 ) );	// the shadow atlas, compared
 SamplerState					s_LightBorder		: register( s3 VK_DESCRIPTOR_SET( 3 ) );	// the light images, black beyond their edge
@@ -1761,6 +1765,16 @@ void main( PS_IN fragment, out PS_OUT result )
 	// pass of the engine reads: F2's review O2-4 )
 	result.color = float4( 0.0, 0.0, 0.0, 0.0 );
 #endif
+#if defined( USE_SSS ) && USE_SSS
+	uint sssProfileId = 0u;
+	bool sssHasRmaod = false;
+	uint sssDebugMode = 0u;
+	SssDecodeMeta( uint( pcSurf.rpSurfLights.w + 0.5 ), sssProfileId, sssHasRmaod, sssDebugMode );
+	if( sssDebugMode >= 1u )
+	{
+		result.color.rgb = float3( 0.0, 0.0, 0.0 );
+	}
+#endif
 
 	// ---- track F ( F2 ): the surface's listed lights, after the ambient term. rpSurfLights says which ----
 	const uint llFirst = uint( pcSurf.rpSurfLights.x );			// the first pool word, the run length, the path
@@ -1945,6 +1959,16 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.slotFade = pomFade;
 #elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
 	llSurface.slotAlpha = specMapSRGB.a;
+#endif
+#if defined( USE_SSS ) && USE_SSS
+	llSurface.sssProfileId = sssProfileId;
+	llSurface.sssHasRmaod = sssHasRmaod;
+#if USE_PBR
+	llSurface.sssSlotAlpha = sssHasRmaod ? specMapSRGB.a : 1.0;
+#else
+	llSurface.sssSlotAlpha = 1.0;
+#endif
+	llSurface.sssDebugMode = sssDebugMode;
 #endif
 #if USE_TRANSLUCENT
 #if USE_TRANSLUCENT_PPR

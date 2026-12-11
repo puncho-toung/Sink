@@ -1253,7 +1253,7 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 			dynInvSqrtSamples = idMath::InvSqrt( dynSamples );
 		}
 	}
-	rec.spotDir.Set( dynSamples, dynInvSqrtSamples, 0.0f, vLight->ShadowStepScale() );
+	rec.spotDir.Set( dynSamples, dynInvSqrtSamples, 1.0f, vLight->ShadowStepScale() );
 	rec.shadowRow = -1;
 	const int spectrum = shader->Spectrum();
 	rec.channelMask = ( spectrum > 0 ) ? ( 1u << Min( spectrum + 1, 31 ) ) : 1u;

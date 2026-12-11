@@ -286,6 +286,11 @@ void idRenderBackend::Init()
 	// ---- WP-R7 ( Wave 3B ) ----
 	brdfConeLut.Reset();
 	// ---- END WP-R7 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
+	sssProfilesBuffer.Reset();
+	sssDummyBuffer.Reset();
+	sssViewMaterials.Clear();
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
 	pprTranslucentView = false;
@@ -405,6 +410,11 @@ void idRenderBackend::Shutdown()
 	// ---- WP-R7 ( Wave 3B ) ----
 	brdfConeLut.Reset();
 	// ---- END WP-R7 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
+	sssProfilesBuffer.Reset();
+	sssDummyBuffer.Reset();
+	sssViewMaterials.Clear();
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
 	pprTranslucentView = false;
@@ -855,6 +865,21 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		return;
 	}
 	// ---- TRACK K end ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Forward+ SSS layout (+t27 StructuredBuffer<sssProfile_t> in Set 2) ----
+	if( type == BINDING_LAYOUT_FORWARD_SSS || type == BINDING_LAYOUT_FORWARD_SSS_SKINNED )
+	{
+		const int baseType = ( type == BINDING_LAYOUT_FORWARD_SSS ) ? BINDING_LAYOUT_FORWARD : BINDING_LAYOUT_FORWARD_SKINNED;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& sssDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			sssDesc[i] = baseDesc[i];
+		}
+		sssDesc[2].bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 27, GetSssProfileBuffer() ) );
+		return;
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layout extends BINDING_LAYOUT_FORWARD[_SKINNED] set 2 with t26, t33, t34, t35 ----
 	if( type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR || type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED )
 	{
@@ -957,6 +982,25 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		return;
 	}
 	// ---- TRACK L end ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): interactionSM SSS layouts (+t27 StructuredBuffer<sssProfile_t> in Set 2) ----
+	if( type == BINDING_LAYOUT_INTERACTION_SM_SSS || type == BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED
+			|| type == BINDING_LAYOUT_INTERACTION_SM_SSS_FOG || type == BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG )
+	{
+		const int lfBaseType = ( type == BINDING_LAYOUT_INTERACTION_SM_SSS ) ? BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL :
+							   ( type == BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) ? BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED :
+							   ( type == BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) ? BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG :
+							   BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG;
+		GetCurrentBindingLayout( lfBaseType );
+		const auto& baseDesc = pendingBindingSetDescs[lfBaseType];
+		auto& sssDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			sssDesc[i] = baseDesc[i];
+		}
+		sssDesc[2].bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 27, GetSssProfileBuffer() ) );
+		return;
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
 
 	nvrhi::IBuffer* paramCb = renderProgManager.ConstantBuffer();
 	auto range = nvrhi::EntireBuffer;
@@ -4332,6 +4376,11 @@ idRenderBackend::idRenderBackend()
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
 	// ---- END WP-PPR0..2 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
+	sssProfilesBuffer = nullptr;
+	sssDummyBuffer = nullptr;
+	sssViewMaterials.Clear();
+	// ---- END WP-SSS0/1 + WP-J14 ----
 
 	memset( &glConfig, 0, sizeof( glConfig ) );
 
@@ -4466,5 +4515,105 @@ void idRenderBackend::ResetPipelineCache()
 	extern void R_LightSetsResetPrograms();
 	R_LightSetsResetPrograms();
 	// ---- END TRACK J ----
+}
+
+/*
+==================
+idRenderBackend::RB_UploadSssProfiles
+
+WP-SSS0 ( Wave 4B ): lazily creates the 64x64B SssProfiles SSBO (t27) and uploads unique subsurface
+profiles used in the active 3D view (0 B / 0 us when no MF_SSS surface is visible or both cvars are 0).
+==================
+*/
+nvrhi::IBuffer* idRenderBackend::GetSssProfileBuffer()
+{
+	if( sssProfilesBuffer != nullptr )
+	{
+		return sssProfilesBuffer.Get();
+	}
+	if( sssDummyBuffer == nullptr )
+	{
+		nvrhi::BufferDesc desc;
+		desc.byteSize = sizeof( sssProfile_t );
+		desc.structStride = sizeof( sssProfile_t );
+		desc.debugName = "SssDummyProfile";
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		sssDummyBuffer = deviceManager->GetDevice()->createBuffer( desc );
+		sssProfile_t zeroProf;
+		memset( &zeroProf, 0, sizeof( zeroProf ) );
+		commandList->writeBuffer( sssDummyBuffer, &zeroProf, sizeof( zeroProf ) );
+	}
+	return sssDummyBuffer.Get();
+}
+
+void idRenderBackend::RB_UploadSssProfiles( const viewDef_t* _viewDef )
+{
+	sssViewMaterials.Clear();
+	if( _viewDef == NULL || !_viewDef->hasSssSurfaces || ( !r_sss.GetBool() && !r_transmission.GetBool() ) )
+	{
+		return;
+	}
+
+	if( sssProfilesBuffer == nullptr )
+	{
+		nvrhi::BufferDesc desc;
+		desc.byteSize = ( uint64_t )MAX_SSS_PROFILES * sizeof( sssProfile_t );
+		desc.structStride = sizeof( sssProfile_t );
+		desc.debugName = "SssProfiles";
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		sssProfilesBuffer = deviceManager->GetDevice()->createBuffer( desc );
+	}
+
+	sssProfile_t profiles[MAX_SSS_PROFILES];
+	memset( profiles, 0, sizeof( profiles ) );
+	sssViewMaterials.Append( NULL );		// slot 0: inactive sentinel; 1-based IDs live in 1..63
+
+	if( r_sss.GetBool() && _viewDef->drawSurfs != NULL && _viewDef->numDrawSurfs > 0 )
+	{
+		for( int i = 0; i < _viewDef->numDrawSurfs; i++ )
+		{
+			const drawSurf_t* surf = _viewDef->drawSurfs[i];
+			if( surf == NULL || surf->material == NULL )
+			{
+				continue;
+			}
+			const idMaterial* mat = surf->material;
+			if( !mat->HasSubsurface() )
+			{
+				continue;
+			}
+			bool found = false;
+			for( int k = 1; k < sssViewMaterials.Num(); k++ )
+			{
+				if( sssViewMaterials[k] == mat )
+				{
+					found = true;
+					break;
+				}
+			}
+			if( !found )
+			{
+				if( sssViewMaterials.Num() < MAX_SSS_PROFILES )
+				{
+					profiles[sssViewMaterials.Num()] = mat->GetSssProfile();
+					sssViewMaterials.Append( mat );
+				}
+				else
+				{
+					static bool warnedOverflow = false;
+					if( !warnedOverflow )
+					{
+						warnedOverflow = true;
+						common->Warning( "RB_UploadSssProfiles: more than %d distinct subsurface materials in view; excess fall back", MAX_SSS_PROFILES - 1 );
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	commandList->writeBuffer( sssProfilesBuffer, profiles, sizeof( profiles ) );
 }
 

@@ -585,6 +585,15 @@ ID_INLINE void R_SoftShadowDepthShift( float* row2, const float* row3, const int
 		row2[i] = ( 1.0f + k ) * row2[i] - k * A * row3[i];
 	}
 }
+ID_INLINE float R_SoftShadowInvDepthShift( const int halvings )
+{
+	if( halvings <= 0 )
+	{
+		return 1.0f;
+	}
+	const float k = idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 );
+	return ( k > 0.0f ) ? ( 1.0f / ( 1.0f + k ) ) : 1.0f;
+}
 // ---- END TRACK J ----
 
 /*
@@ -632,6 +641,7 @@ struct viewEntity_t
 	bool					noGlow;					// WP-J21: renderEntity_t::noGlow, copied the same way ( review R2-N4 )
 
 	bool					weaponDepthHack;
+	bool					noShadow;				// WP-SSS0 ( Wave 4B ): renderEntity_t::noShadow, copied in R_AddSingleModel
 	//puncho - E-R4-3 (L-D1): the definition's xrayIndex (0 to 2), copied at the top of R_AddSingleModel (it was copied in the
 	// serial portal walk, one more cache line of every definition there): the back end must not read entityDef, which a game
 	// tic may free while this frame waits for the back end. In the padding after the bools
@@ -1096,6 +1106,9 @@ struct viewDef_t
 	bool				pprTranslucentSurfaces;
 	pprView_t*			pprView;
 	// ---- END WP-PPR0..2 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): set by R_LinkDrawSurfToView when an MF_SSS drawSurf is visible ----
+	bool				hasSssSurfaces;
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- TRACK J ( WP-J17 ): the view's projection takes TAA's jitter: the frame runs TAA and the view is not a capture
 	// ( R_SetupProjectionMatrix; the offset itself may be 0 at r_taaJitter 0 ). The shadow filter rotates and SSAO reads the
 	// jitter only where this holds, so a view without TAA draws a still picture on a still camera ----
@@ -1548,6 +1561,14 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_GBUFFER_DUAL,
 	BINDING_LAYOUT_FORWARD_DUAL,
 	// ---- END WP-DL0/1 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Forward+ and interactionSM _xsss layouts ( t27 SSS profile buffer ) ----
+	BINDING_LAYOUT_FORWARD_SSS,
+	BINDING_LAYOUT_FORWARD_SSS_SKINNED,
+	BINDING_LAYOUT_INTERACTION_SM_SSS,
+	BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED,
+	BINDING_LAYOUT_INTERACTION_SM_SSS_FOG,
+	BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG,
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -2051,6 +2072,10 @@ extern idCVar r_caustics;
 extern idCVar r_causticsScale;
 extern idCVar r_causticsLights;
 extern idCVar r_causticsDebug;
+extern idCVar r_sss;
+extern idCVar r_transmission;
+extern idCVar r_sssDebug;
+extern idCVar r_transmissionDebug;
 extern idCVar r_useForwardLists;
 extern idCVar r_ssaoDebug;
 extern idCVar r_useHierarchicalDepthBuffer;

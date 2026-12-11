@@ -256,6 +256,7 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 		}
 		if( !R_ViewLightHasShadowMap( vLight ) )
 		{
+			viewDef->recordLights[record].spotDir.z = 1.0f;
 			// a light without a map: every row reads "not placed" ( -1 ), and its w is C2's, as on a placed row. The
 			// forward loop reads w only where z >= 0
 			for( int s = 0; s < count; s++ )
@@ -311,6 +312,7 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 				row.atlasRect.Set( 0.0f, 0.0f, sentinel, w );
 			}
 		}
+		viewDef->recordLights[record].spotDir.z = vLight->parallel ? 1.0f : R_SoftShadowInvDepthShift( vLight->shadowSoftHalvings );
 		// Wave 3 ( F4 ): match LL_RecordShadowBody( L.shadowRow ) on lightListRows[first].atlasRect.z
 		if( count > 0 && ( lightListRows[first].atlasRect.z >= 0.0f || lightListRows[first].atlasRect.z < -1.5f ) )
 		{

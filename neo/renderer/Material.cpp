@@ -210,6 +210,13 @@ void idMaterial::CommonInit()
 	slotParms.Zero();
 	causticSurfaceAmp = 0.0f;
 	// ---- END WP-SLOT & WP-J16 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
+	hasSubsurface = false;
+	memset( &sssProfile, 0, sizeof( sssProfile ) );
+	transClass = TRANS_NONE;
+	transStrength = 0.0f;
+	transThickness = 0.0f;
+	// ---- END WP-SSS0/1 + WP-J14 ----
 
 	decalInfo.stayTime = 10000;
 	decalInfo.fadeTime = 4000;
@@ -3312,6 +3319,100 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- END WP-J16 ----
+		// ---- WP-SSS0 ( Wave 4B ): Kulla-Conty subsurface profile "subsurface <Cr> <Cg> <Cb> <mfp> [g]" ----
+		else if( !token.Icmp( "subsurface" ) )
+		{
+			float cr = 0.5f, cg = 0.5f, cb = 0.5f, mfp = 1.0f, g = 0.0f;
+			const bool ok = ReadOptionalClampedFloatOnLine( src, GetName(), "subsurface", "Cr", 0.001f, 0.999f, cr )
+							&& ReadOptionalClampedFloatOnLine( src, GetName(), "subsurface", "Cg", 0.001f, 0.999f, cg )
+							&& ReadOptionalClampedFloatOnLine( src, GetName(), "subsurface", "Cb", 0.001f, 0.999f, cb )
+							&& ReadOptionalClampedFloatOnLine( src, GetName(), "subsurface", "mfp", 0.01f, 64.0f, mfp );
+			if( !ok )
+			{
+				common->Warning( "material '%s': 'subsurface' expects <Cr> <Cg> <Cb> <mfp> [g]; ignored", GetName() );
+				DrainMaterialLine( src );
+				continue;
+			}
+			ReadOptionalClampedFloatOnLine( src, GetName(), "subsurface", "g", -0.85f, 0.85f, g );
+			DrainMaterialLine( src );
+
+			const float C[3] = { cr, cg, cb };
+			idVec3 alphaVec, sigmaTrVec, slabAVec;
+			const float sigmaT = 1.0f / Max( mfp, 0.01f );
+			for( int c = 0; c < 3; c++ )
+			{
+				const float cc = C[c];
+				const float S = 4.09712f + 4.20863f * cc - idMath::Sqrt( 9.59217f + 41.6808f * cc + 17.7126f * cc * cc );
+				const float s2 = S * S;
+				const float alpha = idMath::ClampFloat( 0.0f, 0.999f, ( 1.0f - s2 ) / Max( 1.0f - g * s2, 1e-4f ) );
+				const float effExt = idMath::Sqrt( Max( 3.0f * ( 1.0f - alpha ) * ( 1.0f - g * alpha ), 1e-4f ) );
+				const float sq = idMath::Sqrt( Max( 1.0f - alpha, 0.0f ) );
+				alphaVec[c] = alpha;
+				sigmaTrVec[c] = sigmaT * effExt;
+				slabAVec[c] = ( 1.0f - sq ) / ( 1.554f * sq + 1.0f );
+			}
+			sssProfile.sigmaTr_g.Set( sigmaTrVec.x, sigmaTrVec.y, sigmaTrVec.z, g );
+			sssProfile.alpha_sigmaT.Set( alphaVec.x, alphaVec.y, alphaVec.z, sigmaT );
+			sssProfile.slabA_dMin.Set( slabAVec.x, slabAVec.y, slabAVec.z, 0.08f );
+			sssProfile.color_mode.Set( cr, cg, cb, 1.0f );
+			hasSubsurface = true;
+			continue;
+		}
+		// ---- END WP-SSS0 ----
+		// ---- WP-J14 ( Wave 4B ): four-class thin transmission "transmission <skin|leaf|thin|glass> [strength] [thickness]" ----
+		else if( !token.Icmp( "transmission" ) )
+		{
+			if( !src.ReadTokenOnLine( &token ) )
+			{
+				common->Warning( "material '%s': 'transmission' missing class (skin|leaf|thin|glass); ignored", GetName() );
+				continue;
+			}
+			materialTransClass_t cls = TRANS_NONE;
+			if( !token.Icmp( "skin" ) )
+			{
+				cls = TRANS_SKIN;
+			}
+			else if( !token.Icmp( "leaf" ) )
+			{
+				cls = TRANS_LEAF;
+			}
+			else if( !token.Icmp( "thin" ) )
+			{
+				cls = TRANS_THIN;
+			}
+			else if( !token.Icmp( "glass" ) )
+			{
+				cls = TRANS_GLASS;
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown transmission class '%s'; ignored", GetName(), token.c_str() );
+				DrainMaterialLine( src );
+				continue;
+			}
+
+			float strength = 0.75f;
+			float thickness = ( cls == TRANS_GLASS ) ? 0.0f : ( ( cls == TRANS_SKIN ) ? 0.6f : 0.25f );
+			if( ReadOptionalClampedFloatOnLine( src, GetName(), "transmission", "strength", 0.0f, 1.0f, strength ) && cls != TRANS_GLASS )
+			{
+				ReadOptionalClampedFloatOnLine( src, GetName(), "transmission", "thickness", 0.05f, 16.0f, thickness );
+			}
+			DrainMaterialLine( src );
+			if( strength <= 0.0f )
+			{
+				transClass = TRANS_NONE;
+				transStrength = 0.0f;
+				transThickness = 0.0f;
+			}
+			else
+			{
+				transClass = cls;
+				transStrength = strength;
+				transThickness = ( cls == TRANS_GLASS ) ? 0.0f : thickness;
+			}
+			continue;
+		}
+		// ---- END WP-J14 ----
 		// ---- WP-DEC1 ( Wave 3A / H5 ): "decalNormals [roughness]" - this material is a decal that stamps the
 		// G-buffer's _currentNormals before GTAO and SSR run. The optional roughness is 0 .. 1: with it, the stamp
 		// also writes the roughness channel of the normal buffer ( a read-modify-write of the surface's own value ),
@@ -4505,6 +4606,84 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 	// ---- END WP-SLOT ----
+
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): validate subsurface / transmission / slot sss usage ----
+	if( hasSubsurface || transClass != TRANS_NONE || slotMode == SLOT_SSS )
+	{
+		if( hasSubsurface || transClass != TRANS_NONE )
+		{
+			int sssCounts[3] = { 0, 0, 0 };
+			for( i = 0; i < numStages; i++ )
+			{
+				sssCounts[0] += ( pd->parseStages[i].lighting == SL_BUMP ) ? 1 : 0;
+				sssCounts[1] += ( pd->parseStages[i].lighting == SL_DIFFUSE ) ? 1 : 0;
+				sssCounts[2] += ( pd->parseStages[i].lighting == SL_SPECULAR ) ? 1 : 0;
+			}
+			const bool invalidLitLayout = TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DUAL_LAYER ) || TestMaterialFlag( MF_DECAL_NORMALS )
+										  || sssCounts[0] > 1 || sssCounts[1] > 1 || sssCounts[2] > 1
+										  || ( sssCounts[0] + sssCounts[1] + sssCounts[2] == 0 );
+			if( invalidLitLayout )
+			{
+				common->Warning( "material '%s': subsurface/transmission requires a single-interaction lit material without 'unlit', 'dualHeightBlend', or 'decalNormals'; ignored", GetName() );
+				hasSubsurface = false;
+				memset( &sssProfile, 0, sizeof( sssProfile ) );
+				transClass = TRANS_NONE;
+				transStrength = 0.0f;
+				transThickness = 0.0f;
+			}
+			else
+			{
+				if( ( hasSubsurface || ( transClass >= TRANS_SKIN && transClass <= TRANS_THIN ) )
+						&& ( coverage == MC_TRANSLUCENT || !SurfaceCastsShadow() ) )
+				{
+					common->Warning( "material '%s': body subsurface/transmission requires an opaque/perforated shadow-casting material; ignored", GetName() );
+					hasSubsurface = false;
+					memset( &sssProfile, 0, sizeof( sssProfile ) );
+					if( transClass != TRANS_GLASS )
+					{
+						transClass = TRANS_NONE;
+						transStrength = 0.0f;
+						transThickness = 0.0f;
+					}
+				}
+				if( transClass == TRANS_GLASS && SurfaceCastsShadow() )
+				{
+					common->Warning( "material '%s': 'transmission glass' requires 'noshadows'; ignored", GetName() );
+					transClass = TRANS_NONE;
+					transStrength = 0.0f;
+					transThickness = 0.0f;
+				}
+			}
+		}
+
+		if( hasSubsurface || transClass != TRANS_NONE || slotMode == SLOT_SSS )
+		{
+			if( slotMode >= SLOT_OFFSET && slotMode <= SLOT_CAUSTICS )
+			{
+				common->Warning( "material '%s': 'slot' mode conflicts with subsurface/transmission; non-sss slot ignored", GetName() );
+				if( slotMode == SLOT_CAUSTICS && causticSurfaceAmp <= 0.0f )
+				{
+					ClearMaterialFlag( MF_CAUSTICS );
+				}
+				slotMode = SLOT_NONE;
+				slotParms.Zero();
+				ClearMaterialFlag( MF_SLOT );
+			}
+			if( TestMaterialFlag( MF_SSR ) || TestMaterialFlag( MF_PPR ) )
+			{
+				common->Warning( "material '%s': subsurface/transmission is mutually exclusive with 'ssr'/'ppr'; 'ssr'/'ppr' ignored", GetName() );
+				ClearMaterialFlag( MF_SSR );
+				ClearMaterialFlag( MF_PPR );
+			}
+			SetMaterialFlag( MF_SSS );
+			SetMaterialFlag( MF_FORWARD );
+		}
+		else
+		{
+			ClearMaterialFlag( MF_SSS );
+		}
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
 
 	// determine if this surface will accept overlays / decals
 

@@ -38,6 +38,9 @@ If you have questions concerning this license or the applicable additional terms
 #if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
 #include "slot_rmaod.inc.hlsl"
 #endif
+#if defined( USE_SSS ) && USE_SSS
+#include "sss_transmission.inc.hlsl"
+#endif
 
 
 // *INDENT-OFF*
@@ -303,7 +306,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// derive diffuse and specular from albedo(m) base color
 	const float3 baseColor = diffuseMap;
 
-#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#if ( defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0 ) || ( defined( USE_SSS ) && USE_SSS )
 	const bool slotNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 );
 	float3 diffuseColor = slotNoSpec ? baseColor : ( baseColor * ( 1.0 - metallic ) );
 #else
@@ -559,6 +562,13 @@ void main( PS_IN fragment, out PS_OUT result )
 		ldotNDiff = SlotCurvatureLdotN( lambert, specMapSRGB.a, pc.rpSlotParms.x, pc.rpSlotParms.y );
 	}
 	float3 diffuseLight = diffuseColor * ldotNDiff * ( pc.rpDiffuseModifier.xyz );
+#elif defined( USE_SSS ) && USE_SSS
+	float3 ldotNDiffRGB = float3( lambert, lambert, lambert );
+	if( pc.rpSlotParms.x > 0.0 )
+	{
+		ldotNDiffRGB = SssFrontSlotWrap( localNormal, lightVector, specMapSRGB.a, pc.rpSlotParms.x, pc.rpSlotParms.y, lambert );
+	}
+	float3 diffuseLight = diffuseColor * ldotNDiffRGB * ( pc.rpDiffuseModifier.xyz );
 #else
 	float3 diffuseLight = diffuseColor * lambert * ( pc.rpDiffuseModifier.xyz );
 #endif

@@ -1186,6 +1186,7 @@ void R_RenderView( viewDef_t* parms )
 	parms->pprOpaqueSurfaces = false;
 	parms->pprTranslucentSurfaces = false;
 	parms->pprView = NULL;
+	parms->hasSssSurfaces = false;
 	parms->readsCurrentRender = false;
 	// ---- TRACK K end ----
 

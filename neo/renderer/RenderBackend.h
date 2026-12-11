@@ -722,6 +722,14 @@ private:
 	nvrhi::ITexture*				lightFroxelAtlas;
 	int								currentInteractionLightFroxelRow;
 	// ---- END TRACK L ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Kulla-Conty SSS profile table (64 B x 64 max, lazy, 0 B idle) ----
+	static const int				MAX_SSS_PROFILES = 64;
+	nvrhi::BufferHandle				sssProfilesBuffer;
+	nvrhi::BufferHandle				sssDummyBuffer;
+	idStaticList<const idMaterial*, 64> sssViewMaterials;
+	nvrhi::IBuffer*					GetSssProfileBuffer();
+	void							RB_UploadSssProfiles( const viewDef_t* viewDef );
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- TRACK T ( WP-T1 ) ----
 	// the volatile buffer holds only per-VIEW values, written once in every 3D view whose depth soft particles may read ( r_softParticles 1, any particle or none ); the per-stage
 	// values ride the spare lanes of the per-draw render parm rpAlphaTest ( y invDistance, z blendRule, w debug )

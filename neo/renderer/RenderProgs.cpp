@@ -63,7 +63,9 @@ static const bindingLayoutType_t rpSkinnedLayoutTypes[] =
 	BINDING_LAYOUT_FORWARD_SKINNED, BINDING_LAYOUT_TEXTURE_SKINNED_FOG, BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG,
 	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG,
 	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
-	BINDING_LAYOUT_DECAL_NORMALS_SKINNED, BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED
+	BINDING_LAYOUT_DECAL_NORMALS_SKINNED, BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED,
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
+	BINDING_LAYOUT_FORWARD_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG
 };
 //puncho end
 
@@ -526,6 +528,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_DUAL].pcEnabled = false;
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_DUAL].pcSurfLights = true;
 	// ---- END WP-DL0 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): SSS forward layouts use volatile uniforms + pcSurfLights ----
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSS].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSS_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSS].pcSurfLights = true;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSS_SKINNED].pcSurfLights = true;
+	// ---- END WP-SSS0/1 + WP-J14 ----
 
 	auto defaultLayoutDesc = nvrhi::BindingLayoutDesc()
 							 .setVisibility( nvrhi::ShaderType::Pixel )
@@ -766,6 +774,21 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 			uniformsLayout( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED, true ), defaultMaterialLayout, ambientIblSsrLayout, samplerTwoBindingLayout
 		};
 	}
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Forward+ SSS layouts (+t27 StructuredBuffer<sssProfile_t> in Set 2) ----
+	{
+		nvrhi::BindingLayoutDesc forwardSssLayoutDesc = forwardLayoutDesc;
+		forwardSssLayoutDesc.addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 27 ) );
+		auto forwardSssLayout = device->createBindingLayout( forwardSssLayoutDesc );
+		bindingLayouts[BINDING_LAYOUT_FORWARD_SSS] =
+		{
+			uniformsLayout( BINDING_LAYOUT_FORWARD_SSS, false ), defaultMaterialLayout, forwardSssLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_FORWARD_SSS_SKINNED] =
+		{
+			uniformsLayout( BINDING_LAYOUT_FORWARD_SSS_SKINNED, true ), defaultMaterialLayout, forwardSssLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- TRACK K end ----
 	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layout ( base forward + t26 hiZ, t33 atlas, t34 scene color, t35 trans data ) ----
 	{
@@ -900,6 +923,27 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		uniformsLayout( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG, true ), defaultMaterialLayout, interactionSmLightFroxelBindingLayout, samplerFiveSmBindingLayout, froxelFogLayout
 	};
 	// ---- TRACK L end ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): interactionSM SSS layouts (+t27 StructuredBuffer<sssProfile_t> in Set 2) ----
+	auto interactionSmSssBindingLayoutDesc = interactionSmLightFroxelBindingLayoutDesc;
+	interactionSmSssBindingLayoutDesc.addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 27 ) );
+	auto interactionSmSssBindingLayout = device->createBindingLayout( interactionSmSssBindingLayoutDesc );
+	bindingLayouts[BINDING_LAYOUT_INTERACTION_SM_SSS] =
+	{
+		uniformsLayout( BINDING_LAYOUT_INTERACTION_SM_SSS, false ), defaultMaterialLayout, interactionSmSssBindingLayout, samplerFiveSmBindingLayout
+	};
+	bindingLayouts[BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED] =
+	{
+		uniformsLayout( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED, true ), defaultMaterialLayout, interactionSmSssBindingLayout, samplerFiveSmBindingLayout
+	};
+	bindingLayouts[BINDING_LAYOUT_INTERACTION_SM_SSS_FOG] =
+	{
+		uniformsLayout( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG, false ), defaultMaterialLayout, interactionSmSssBindingLayout, samplerFiveSmBindingLayout, froxelFogLayout
+	};
+	bindingLayouts[BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG] =
+	{
+		uniformsLayout( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG, true ), defaultMaterialLayout, interactionSmSssBindingLayout, samplerFiveSmBindingLayout, froxelFogLayout
+	};
+	// ---- END WP-SSS0/1 + WP-J14 ----
 
 	auto fogBindingLayoutDesc = nvrhi::BindingLayoutDesc()
 								.setVisibility( nvrhi::ShaderType::Pixel )
@@ -1801,6 +1845,70 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_XPOM_XLF, "builtin/lighting/interactionSM", "_atlas_parallel_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
 		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_XPOM_XLF, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
 		// ---- END WP-SLOT ----
+		// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): 62 _xsss builtins ----
+		{ BUILTIN_FORWARD_XSSS, "builtin/lighting/forward", "_xsss", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS },
+		{ BUILTIN_FORWARD_SKINNED_XSSS, "builtin/lighting/forward", "_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS_SKINNED },
+		{ BUILTIN_FORWARD_PBR_XSSS, "builtin/lighting/forward", "_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS },
+		{ BUILTIN_FORWARD_PBR_SKINNED_XSSS, "builtin/lighting/forward", "_PBR_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS_SKINNED },
+		{ BUILTIN_FORWARD_LIGHTGRID_XSSS, "builtin/lighting/forward", "_lightgrid_xsss", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS },
+		{ BUILTIN_FORWARD_LIGHTGRID_SKINNED_XSSS, "builtin/lighting/forward", "_lightgrid_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS_SKINNED },
+		{ BUILTIN_FORWARD_LIGHTGRID_PBR_XSSS, "builtin/lighting/forward", "_lightgrid_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS },
+		{ BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_XSSS, "builtin/lighting/forward", "_lightgrid_PBR_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS_SKINNED },
+		{ BUILTIN_FORWARD_TRANSLUCENT_XSSS, "builtin/lighting/forward", "_translucent_xsss", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS },
+		{ BUILTIN_FORWARD_TRANSLUCENT_SKINNED_XSSS, "builtin/lighting/forward", "_translucent_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS_SKINNED },
+		{ BUILTIN_FORWARD_TRANSLUCENT_PBR_XSSS, "builtin/lighting/forward", "_translucent_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS },
+		{ BUILTIN_FORWARD_TRANSLUCENT_PBR_SKINNED_XSSS, "builtin/lighting/forward", "_translucent_PBR_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSS_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_XSSS, "builtin/lighting/interaction", "_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION ) }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION },
+		{ BUILTIN_PBR_INTERACTION_SKINNED_XSSS, "builtin/lighting/interaction", "_skinned_PBR_xsss", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SKINNED },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_SPOT_XSSS, "builtin/lighting/interactionSM", "_spot_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED_XSSS, "builtin/lighting/interactionSM", "_spot_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_POINT_XSSS, "builtin/lighting/interactionSM", "_point_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_POINT_SKINNED_XSSS, "builtin/lighting/interactionSM", "_point_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_PARALLEL_XSSS, "builtin/lighting/interactionSM", "_parallel_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED_XSSS, "builtin/lighting/interactionSM", "_parallel_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_XSSS, "builtin/lighting/interactionSM", "_spot_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED_XSSS, "builtin/lighting/interactionSM", "_spot_skinned_PBR_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_XSSS, "builtin/lighting/interactionSM", "_point_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_SKINNED_XSSS, "builtin/lighting/interactionSM", "_point_skinned_PBR_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_XSSS, "builtin/lighting/interactionSM", "_parallel_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED_XSSS, "builtin/lighting/interactionSM", "_parallel_skinned_PBR_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_XSSS, "builtin/lighting/interactionSM", "_atlas_spot_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_XSSS, "builtin/lighting/interactionSM", "_atlas_spot_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_XSSS, "builtin/lighting/interactionSM", "_atlas_point_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_XSSS, "builtin/lighting/interactionSM", "_atlas_point_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_XSSS, "builtin/lighting/interactionSM", "_atlas_spot_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_XSSS, "builtin/lighting/interactionSM", "_atlas_spot_skinned_PBR_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_XSSS, "builtin/lighting/interactionSM", "_atlas_point_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_XSSS, "builtin/lighting/interactionSM", "_atlas_point_skinned_PBR_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_PBR_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_PBR_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_SPOT_FOG_XSSS, "builtin/lighting/interactionSM", "_spot_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_spot_skinned_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_POINT_FOG_XSSS, "builtin/lighting/interactionSM", "_point_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_POINT_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_point_skinned_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_PARALLEL_FOG_XSSS, "builtin/lighting/interactionSM", "_parallel_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_parallel_skinned_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_FOG_XSSS, "builtin/lighting/interactionSM", "_spot_PBR_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_spot_skinned_PBR_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_FOG_XSSS, "builtin/lighting/interactionSM", "_point_PBR_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_point_skinned_PBR_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_FOG_XSSS, "builtin/lighting/interactionSM", "_parallel_PBR_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_parallel_skinned_PBR_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_spot_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_spot_skinned_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_point_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_point_skinned_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_spot_PBR_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_spot_skinned_PBR_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_point_PBR_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_point_skinned_PBR_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_PBR_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_PBR_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
+		// ---- END WP-SSS0/1 + WP-J14 ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -2139,6 +2247,82 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	}
 	// ---- END WP-SLOT ----
 
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): populate sssTwin (_xsss) table ----
+	for( int i = 0; i < MAX_BUILTINS; i++ )
+	{
+		sssTwin[i] = -1;
+	}
+	int sssTwinCount = 0;
+	for( int i = 0; i < numBuiltins; i++ )
+	{
+		const int suffixLen = idStr::Length( builtins[i].nameOutSuffix );
+		if( suffixLen < 5 || idStr::Icmp( builtins[i].nameOutSuffix + suffixLen - 5, "_xsss" ) != 0 )
+		{
+			continue;
+		}
+		idStr baseSuffix( builtins[i].nameOutSuffix );
+		baseSuffix.CapLength( suffixLen - 5 );
+		int baseRow = -1;
+		for( int j = 0; j < i; j++ )
+		{
+			if( idStr::Icmp( builtins[j].name, builtins[i].name ) == 0 && idStr::Icmp( builtins[j].nameOutSuffix, baseSuffix.c_str() ) == 0 )
+			{
+				baseRow = j;
+				break;
+			}
+		}
+		if( baseRow < 0 || sssTwin[builtins[baseRow].index] >= 0 )
+		{
+			common->FatalError( "builtins[] row %d ( %s%s ): no base row, or its base row has an sss twin already", i, builtins[i].name, builtins[i].nameOutSuffix );
+		}
+		const int baseIdx = builtins[baseRow].index;
+		if( shadingExtTwin[baseIdx] < 0 )
+		{
+			common->FatalError( "builtins[] row %d ( %s%s ): base row has no _ext twin", i, builtins[i].name, builtins[i].nameOutSuffix );
+		}
+		bindingLayoutType_t expectedLayout = builtins[baseRow].bindingLayout;
+		if( expectedLayout == BINDING_LAYOUT_FORWARD )
+		{
+			expectedLayout = BINDING_LAYOUT_FORWARD_SSS;
+		}
+		else if( expectedLayout == BINDING_LAYOUT_FORWARD_SKINNED )
+		{
+			expectedLayout = BINDING_LAYOUT_FORWARD_SSS_SKINNED;
+		}
+		else if( expectedLayout == BINDING_LAYOUT_DRAW_INTERACTION_SM )
+		{
+			expectedLayout = BINDING_LAYOUT_INTERACTION_SM_SSS;
+		}
+		else if( expectedLayout == BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED )
+		{
+			expectedLayout = BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED;
+		}
+		else if( expectedLayout == BINDING_LAYOUT_INTERACTION_SM_FOG )
+		{
+			expectedLayout = BINDING_LAYOUT_INTERACTION_SM_SSS_FOG;
+		}
+		else if( expectedLayout == BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG )
+		{
+			expectedLayout = BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG;
+		}
+		if( builtins[i].bindingLayout != expectedLayout || builtins[i].requireGPUSkinningSupport != builtins[baseRow].requireGPUSkinningSupport )
+		{
+			common->FatalError( "builtins[] row %d ( %s%s ): unexpected binding layout or skinning for sss twin", i, builtins[i].name, builtins[i].nameOutSuffix );
+		}
+		sssTwin[baseIdx] = builtins[i].index;
+		sssTwin[shadingExtTwin[baseIdx]] = builtins[i].index;
+		if( builtins[i].requireGPUSkinningSupport )
+		{
+			renderProgs[builtinShaders[builtins[i].index]].usesJoints = true;
+		}
+		sssTwinCount++;
+	}
+	if( sssTwinCount != 62 )
+	{
+		common->FatalError( "builtins[]: %d _xsss rows, 62 expected", sssTwinCount );
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
+
 	cmdSystem->AddCommand( "reloadShaders", R_ReloadShaders, CMD_FL_RENDERER, "reloads shaders" );
 }
 
@@ -2259,7 +2443,7 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 		bool droppedEmissive = false;
 		for( int i = 0; i < macros.Num(); i++ )
 		{
-			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 )
+			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 || macros[i].name.Cmp( "USE_SSS" ) == 0 )
 			{
 				droppedShadingExt = true;
 			}
@@ -2278,6 +2462,11 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 			if( droppedEmissive )
 			{
 				effectiveSuffix.Replace( "_emissive", "" );
+			}
+			// Strip WP-SSS "_xsss" first so "_spot_fog_xsss" -> "_spot_fog"
+			if( droppedShadingExt && effectiveSuffix.Length() >= 5 && idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 5, "_xsss" ) == 0 )
+			{
+				effectiveSuffix.CapLength( effectiveSuffix.Length() - 5 );
 			}
 			// Strip "_ext", "_def", and WP-L1 "_xlf" first so compound "_xslot_xlf" / "_xpom_xlf" also strip cleanly
 			if( droppedShadingExt && effectiveSuffix.Length() >= 4 && ( idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 4, "_ext" ) == 0 ||

@@ -896,6 +896,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	//---------------------------
 	vEntity->modelDepthHack = renderEntity->modelDepthHack;
 	vEntity->weaponDepthHack = renderEntity->weaponDepthHack;
+	vEntity->noShadow = renderEntity->noShadow;
 	vEntity->skipMotionBlur = renderEntity->skipMotionBlur;
 	vEntity->bloomStyle = renderEntity->bloomStyle;		// WP-J27: the source's own bloom, for the stage loop
 	vEntity->noGlow = renderEntity->noGlow;				// WP-J21: the glow switch, read there too
@@ -2138,6 +2139,12 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 		}
 	}
 	// ---- END WP-PPR0..2 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
+	if( drawSurf->material != NULL && drawSurf->material->TestMaterialFlag( MF_SSS ) )
+	{
+		viewDef->hasSssSurfaces = true;
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
 }
 
 /*
@@ -2214,6 +2221,9 @@ void R_AddModels()
 	tr.viewDef->pprOpaqueSurfaces = false;
 	tr.viewDef->pprTranslucentSurfaces = false;
 	// ---- END WP-PPR0..2 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
+	tr.viewDef->hasSssSurfaces = false;
+	// ---- END WP-SSS0/1 + WP-J14 ----
 
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{

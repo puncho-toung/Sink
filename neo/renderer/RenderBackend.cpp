@@ -2926,6 +2926,65 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 							 && din->surf != NULL && din->surf->lightList != NULL
 							 && ( din->surf->lightList->featureMask & LLF_CAUSTIC ) != 0;
 	// ---- END WP-SLOT & WP-J16 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): per-draw _xsss eligibility and metadata setup ----
+	const int curLayout = renderProgManager.BindingLayoutType();
+	const bool isLegacySm = setInteractionShader && !useIBL
+							&& ( curLayout == BINDING_LAYOUT_DRAW_INTERACTION_SM
+								 || curLayout == BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED
+								 || curLayout == BINDING_LAYOUT_INTERACTION_SM_FOG
+								 || curLayout == BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG );
+	const bool sssMatEligible = ( useIBL || setInteractionShader ) && !gbufferOnly && !dualLayerActive && !pprTransSurf
+								&& !useFastPath && !isAmbientLight
+								&& din->surf != NULL && din->surf->material != NULL
+								&& din->surf->material->TestMaterialFlag( MF_SSS )
+								&& ( r_sss.GetBool() || r_transmission.GetBool() );
+	bool hasRmaod = false;
+	bool useSlotSss = false;
+	bool useSubsurface = false;
+	uint32 sssProfileId = 0u;
+	int j14Class = 0;
+	float j14Str = 0.0f;
+	if( sssMatEligible )
+	{
+		const idMaterial* mat = din->surf->material;
+		hasRmaod = ( specUsage == TD_SPECULAR_PBR_RMAOD && din->specularImage != NULL && !din->specularImage->IsDefaulted() );
+		const bool entityNoShadow = ( din->surf->space != NULL && ( din->surf->space->noShadow || din->surf->space->weaponDepthHack || din->surf->space->modelDepthHack != 0.0f ) );
+		const bool bodyShadowOk = !forwardTranslucent && !entityNoShadow && mat->SurfaceCastsShadow()
+								  && !mat->TestMaterialFlag( MF_NOSELFSHADOW ) && ( r_shadowMapOccluderFacing.GetInteger() == 2 );
+		useSlotSss = r_sss.GetBool() && !forwardTranslucent && !froxelFogTranslucent && mat->HasSlotSss() && hasRmaod && ( forwardSurf || setInteractionShader );
+		useSubsurface = r_sss.GetBool() && bodyShadowOk && mat->HasSubsurface() && ( forwardSurf || isLegacySm );
+		if( useSubsurface )
+		{
+			for( int pi = 1; pi < sssViewMaterials.Num(); pi++ )
+			{
+				if( sssViewMaterials[pi] == mat )
+				{
+					sssProfileId = ( uint32 )pi;
+					break;
+				}
+			}
+			if( sssProfileId == 0u )
+			{
+				useSubsurface = false;
+			}
+		}
+		if( r_transmission.GetBool() && mat->GetTransStrength() > 0.0f && ( forwardSurf || isLegacySm ) )
+		{
+			const int tc = mat->GetTransClass();
+			if( tc == TRANS_GLASS && !mat->SurfaceCastsShadow() )
+			{
+				j14Class = tc;
+				j14Str = mat->GetTransStrength();
+			}
+			else if( tc >= TRANS_SKIN && tc <= TRANS_THIN && bodyShadowOk )
+			{
+				j14Class = tc;
+				j14Str = mat->GetTransStrength();
+			}
+		}
+	}
+	const bool drawSss = useSlotSss || useSubsurface || ( j14Class > 0 );
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	int shadingBucket = -1;
 	if( pprTransSurf )
 	{
@@ -2939,7 +2998,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		shadingBucket = 1;
 		shadingSetDraws[1]++;
 	}
-	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16
+	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic || drawSss ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16; WP-SSS
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 		shadingBucket = 1;
@@ -2984,7 +3043,20 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		const float slotVec[4] = { sp.x, ( effectiveSlotMode == SLOT_CURVATURE ) ? sp.y : 0.0f, 0.0f, slotKind };
 		SetFragmentParm( RENDERPARM_SLOT_PARMS, slotVec );
 	}
-	else if( slotCvar > 0 )
+	else if( drawSss )
+	{
+		const idMaterial* mat = din->surf->material;
+		const idVec4& sp = mat->GetSlotParms();
+		const float sssVec[4] =
+		{
+			useSlotSss ? sp.x : 0.0f,
+			useSlotSss ? sp.y : 0.0f,
+			( j14Class > 0 ) ? ( float( j14Class ) + idMath::ClampFloat( 0.0f, 1.0f, j14Str ) * 0.5f ) : 0.0f,
+			( j14Class > 0 ) ? mat->GetTransThickness() : 0.0f
+		};
+		SetFragmentParm( RENDERPARM_SLOT_PARMS, sssVec );
+	}
+	else if( slotCvar > 0 || r_sss.GetBool() || r_transmission.GetBool() )
 	{
 		SetFragmentParm( RENDERPARM_SLOT_PARMS, vec4_zero.ToFloatPtr() );
 	}
@@ -3012,8 +3084,51 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		renderProgManager.BindShader_SsrTwin();
 	}
 	// ---- TRACK K end ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): bind _xsss twin & push packed SSS metadata ----
+	bool sssBound = false;
+	idVec4 sssSavedLf;
+	bool sssRestoreLf = false;
+	if( drawSss && !dualLayerActive && !slotBound )
+	{
+		sssBound = renderProgManager.BindShader_SssTwin();
+		if( sssBound )
+		{
+			uint32 sssDbgMode = 0u;
+			if( r_sssDebug.GetInteger() > 0 )
+			{
+				sssDbgMode = ( uint32 )idMath::ClampInt( 1, 3, r_sssDebug.GetInteger() );
+			}
+			else if( r_transmissionDebug.GetInteger() > 0 )
+			{
+				sssDbgMode = ( uint32 )idMath::ClampInt( 1, 2, r_transmissionDebug.GetInteger() );
+			}
+			const uint32 sssMetaBits = ( ( sssProfileId & 0x3Fu ) << 8u )
+									   | ( hasRmaod ? ( 1u << 14u ) : 0u )
+									   | ( ( sssDbgMode & 3u ) << 15u );
+			if( forwardSurf )
+			{
+				float surfLights[4];
+				memcpy( surfLights, renderProgManager.GetUniformValue( RENDERPARM_SURFLIGHTS ), sizeof( surfLights ) );
+				uint32 packedFlags = uint32( surfLights[3] + 0.5f ) & 0xFFu;
+				packedFlags |= sssMetaBits;
+				surfLights[3] = ( float )packedFlags;
+				renderProgManager.SetUniformValue( RENDERPARM_SURFLIGHTS, surfLights );
+			}
+			else if( isLegacySm )
+			{
+				memcpy( sssSavedLf.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LIGHTFROXEL_PARMS ), sizeof( idVec4 ) );
+				idVec4 modLf = sssSavedLf;
+				modLf.y = ( float )sssMetaBits;
+				modLf.z = ( din->vLight != NULL && !din->vLight->parallel ) ? R_SoftShadowInvDepthShift( din->vLight->shadowSoftHalvings ) : 1.0f;
+				modLf.w = 0.0f;
+				SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, modLf.ToFloatPtr() );
+				sssRestoreLf = true;
+			}
+		}
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- TRACK L ( WP-L1 ): light froxel _xlf twin on shadow-mapped interactions ----
-	if( setInteractionShader && !useIBL && currentInteractionLightFroxelRow > 0 )
+	if( setInteractionShader && !useIBL && currentInteractionLightFroxelRow > 0 && !sssBound )
 	{
 		if( renderProgManager.BindShader_LightFroxelTwin() && shadingBucket >= 0 && shadingBucket != 1 )
 		{
@@ -3049,6 +3164,11 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 
 	DrawElementsWithCounters( din->surf );
+
+	if( sssRestoreLf )
+	{
+		SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, sssSavedLf.ToFloatPtr() );
+	}
 
 	if( slotRestoreShading )
 	{
@@ -3221,7 +3341,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 		// WP-RETRO ( Wave 1A ): same for a retroreflective draw in a retro view: its draw carries the packed parms
 		if( surfaceShader->GetFastPathBumpImage() && surfaceShader->GetAnisotropy() == 0.0f
 			&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f )
-			&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() ) )
+			&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() )
+			&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceShader->TestMaterialFlag( MF_SSS ) ) )
 		{
 			allSurfaces.Append( walk );
 		}
@@ -3646,7 +3767,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either )
 			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f
 				&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f )
-				&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() ) )
+				&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() )
+				&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceShader->TestMaterialFlag( MF_SSS ) ) )
 			{
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
@@ -3735,7 +3857,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 						{
 							break;
 						}
-						const bool slotKeepNoSpec = vLight->noSpecular && r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily()
+						const bool slotKeepNoSpec = vLight->noSpecular && ( ( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() ) || ( r_sss.GetBool() && surfaceShader->HasSlotSss() ) )
 													&& surfaceStage->texture.image != NULL && surfaceStage->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAOD;
 						if( vLight->noSpecular && !slotKeepNoSpec ) // SRS - From RB forums //puncho - E-R4-3 (L-D1): the view light's copy
 						{
@@ -4199,7 +4321,8 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceMaterial->GetAnisotropy() == 0.0f
 			&& !transPprSurf && !dualLayerSurf
 			&& !( shadingRetroView && surfaceMaterial->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceMaterial->GetRetroWeight() > 0.0f )
-			&& !( r_slotMode.GetInteger() > 0 && surfaceMaterial->HasActiveSlotFamily() ) )
+			&& !( r_slotMode.GetInteger() > 0 && surfaceMaterial->HasActiveSlotFamily() )
+			&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceMaterial->TestMaterialFlag( MF_SSS ) ) )
 		{
 			renderLog.OpenBlock( surfaceMaterial->GetName(), colorMdGrey );
 
@@ -11540,6 +11663,14 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		PprTraceOpaque( _viewDef );
 	}
 	// ---- END WP-R7 ----
+
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): upload per-view SSS profile buffer before MSAA/HDR passes ----
+	sssViewMaterials.Clear();
+	if( is3D && _viewDef->hasSssSurfaces && ( r_sss.GetBool() || r_transmission.GetBool() ) )
+	{
+		RB_UploadSssProfiles( _viewDef );
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
 
 	// ---- TRACK J ( WP-J17 ): the lit passes, stages, translucents, particles and fog lights of a multisampled main view draw
 	// into MSAA's targets, depth-equal against its multisampled prepass, until MsaaResolveColor ----
