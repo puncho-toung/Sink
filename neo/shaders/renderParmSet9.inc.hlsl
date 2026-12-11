@@ -94,6 +94,13 @@ struct renderParmSet9_t
 	float4 rpShadingTune;		// x = horizon bend strength, y = horizon bend offset, z = S4 metal ramp half-width, w = T1's filter variance ( 0.159 x r_specularAAStrength; S2's steepness is MS_FACING_STEEPNESS )
 	// ---- END MS ----
 	float4 rpLightFroxelParms;	// WP-L1: reserved on Forward+ (light rows use record.ids.w)
+	// ---- WP-DL0/1 ( Wave 3D ): Layer-B PBR & func_decal planar projection parms ( 60/64 vec4s, 1024 B stride unchanged ) ----
+	float4 rpLayerBDiffuseModifier;		// rgb = Layer-B diffuse tint * lightScale; w > 0: height sharpness; w < 0: -sharpness in WP-DL1 mode
+	float4 rpLayerBSpecularModifier;	// rgb = Layer-B specular tint * lightScale; w = packed flags (bit0: rmaodB, bit1: ssr, bit2: blendRed, bit3: pbrB, bit4: rmaodA, [8..15]: bias/opacity byte, [16..17]: decalMode)
+	float4 rpLayerBBumpMatrixS;			// DL0: Layer-B bump S row; DL1: decal sPlane
+	float4 rpLayerBBumpMatrixT;			// DL0: Layer-B bump T row; DL1: decal tPlane
+	float4 rpLayerBDiffuseMatrixS;		// DL0: Layer-B diffuse S row; DL1: decal farFadePlane
+	float4 rpLayerBDiffuseMatrixT;		// DL0: Layer-B diffuse T row; DL1: decal (normalX, normalY, normalZ, invFadeDepth)
 };
 
 #if USE_PUSH_CONSTANTS

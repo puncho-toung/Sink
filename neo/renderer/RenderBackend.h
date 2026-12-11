@@ -222,6 +222,7 @@ private:
 	void				DrawInteractionsPass( const viewDef_t* _viewDef, bool emitterPass, Framebuffer* previousFramebuffer, bool useLightDepthBounds );
 	//puncho end
 	void				DrawSingleInteraction( drawInteraction_t* din, bool useFastPath, bool useIBL, bool setInteractionShader );
+	void				SetupDualLayerParms( const drawInteraction_t* din, bool isDecalProj, const decalProjRuntime_t* rt, bool useSsr );
 	int					DrawShaderPasses( const drawSurf_t* const* const drawSurfs, const int numDrawSurfs,
 										  const float guiStereoScreenOffset, const int stereoEye, const bool stopAtFar );
 

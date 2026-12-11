@@ -549,6 +549,22 @@ public:
 	}
 	virtual const emissivePanel_t* FindEmissivePanelForAreaSurface( int areaNum, int surfaceNum ) const override;
 	// ---- END WP-E3 ----
+
+	// ---- WP-DL1 ( Wave 3D ): brush-blended func_decal projections from .proc / .bproc v6 ----
+	idList<decalProj_t, TAG_RENDER>				decalProjs;
+	idList<decalProjRuntime_t, TAG_RENDER>		decalProjRuntimes;
+	idList<idList<int, TAG_RENDER>, TAG_RENDER>	areaSurfaceToDecalProj;	// > 0: 1-based decalProjRuntimes index; -1: discrete fallback
+
+	void					ParseDecalProjs( idLexer* src, idFile* fileOut );
+	bool					ReadBinaryDecalProjs( idFile* file );
+	void					RebuildDecalProjLookup();
+	virtual bool			HasDecalProjs() const override
+	{
+		return decalProjs.Num() > 0;
+	}
+	virtual uint16			FindDecalProjForAreaSurface( int areaNum, int surfaceNum, bool& isFallback ) const override;
+	virtual const decalProjRuntime_t* GetDecalProjRuntime( uint16 decalProjId ) const override;
+	// ---- END WP-DL1 ----
 };
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,

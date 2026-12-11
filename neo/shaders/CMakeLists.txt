@@ -1,8 +1,9 @@
 include(../compileshaders.cmake)
 
-file(GLOB globalshaders "BRDF.inc.hlsl" "global_inc.hlsl" "vulkan.hlsli" "emitter.inc.hlsl" "froxel_fog.inc.hlsl" "lightfroxel.inc.hlsl" "ppr_common.inc.hlsl" "softparticle.inc.hlsl" "vogel.inc.hlsl" "renderParmSet0.inc.hlsl" "renderParmSet1.inc.hlsl" "renderParmSet2.inc.hlsl" "renderParmSet3.inc.hlsl" "renderParmSet4.inc.hlsl" "renderParmSet5.inc.hlsl" "renderParmSet6.inc.hlsl" "renderParmSet7.inc.hlsl" "renderParmSet8.inc.hlsl" "renderParmSet9.inc.hlsl" "renderParmSet10.inc.hlsl" "renderParmSet11.inc.hlsl" "renderParmSet12.inc.hlsl" "renderParmSet13.inc.hlsl" "renderParmSet14.inc.hlsl")
+file(GLOB globalshaders "BRDF.inc.hlsl" "dual_layer.inc.hlsl" "global_inc.hlsl" "vulkan.hlsli" "emitter.inc.hlsl" "froxel_fog.inc.hlsl" "lightfroxel.inc.hlsl" "ppr_common.inc.hlsl" "softparticle.inc.hlsl" "vogel.inc.hlsl" "renderParmSet0.inc.hlsl" "renderParmSet1.inc.hlsl" "renderParmSet2.inc.hlsl" "renderParmSet3.inc.hlsl" "renderParmSet4.inc.hlsl" "renderParmSet5.inc.hlsl" "renderParmSet6.inc.hlsl" "renderParmSet7.inc.hlsl" "renderParmSet8.inc.hlsl" "renderParmSet9.inc.hlsl" "renderParmSet10.inc.hlsl" "renderParmSet11.inc.hlsl" "renderParmSet12.inc.hlsl" "renderParmSet13.inc.hlsl" "renderParmSet14.inc.hlsl")
 file(GLOB builtins "builtin/*.hlsl")
 file(GLOB debug "builtin/debug/*hlsl")
+file(GLOB dual "builtin/dual/*hlsl")
 file(GLOB fog "builtin/fog/*hlsl")
 file(GLOB legacy "builtin/legacy/*hlsl")
 file(GLOB lighting "builtin/lighting/*hlsl")
@@ -18,10 +19,11 @@ file(GLOB usershaders "*.hlsl")
 
 list(REMOVE_ITEM usershaders ${globalshaders})
 
-set(shaders ${globalshaders} ${builtins} ${debug} ${fog} ${legacy} ${lighting} ${media} ${post} ${ppr} ${ssao} ${ssgi} ${video} ${volumetrics} ${vr} ${usershaders})
+set(shaders ${globalshaders} ${builtins} ${debug} ${dual} ${fog} ${legacy} ${lighting} ${media} ${post} ${ppr} ${ssao} ${ssgi} ${video} ${volumetrics} ${vr} ${usershaders})
 
 source_group("builtin" FILES ${builtins})
 source_group("builtin/debug" FILES ${debug})
+source_group("builtin/dual" FILES ${dual})
 source_group("builtin/fog" FILES ${fog})
 source_group("builtin/legacy" FILES ${legacy})
 source_group("builtin/lighting" FILES ${lighting})

@@ -1158,10 +1158,18 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		}
 	}
 
-	// WP-E3 ( Wave 2C ): resolve world area number once when map has compiled emissive panels
-	const int worldAreaNum = ( entityDef->world != NULL && entityDef->world->HasEmissivePanels() && baseGeometry->IsStaticWorldModel() )
+	// WP-E3 ( Wave 2C ) + WP-DL1 ( Wave 3D ): resolve world area number once when map has panels or decal projections
+	const bool worldHasPanels = ( entityDef->world != NULL && entityDef->world->HasEmissivePanels() );
+	const bool worldHasDecalProjs = ( entityDef->world != NULL && entityDef->world->HasDecalProjs() );
+	const int worldAreaNum = ( ( worldHasPanels || worldHasDecalProjs ) && baseGeometry->IsStaticWorldModel() )
 		? entityDef->world->AreaNumForWorldModel( baseGeometry )
 		: -1;
+	const lightListView_t* llv = viewDef->lightListView;
+	const bool checkDecalProj = ( worldAreaNum >= 0 && worldHasDecalProjs
+								  && r_decalBrushBlend.GetBool() && r_dualLayerPbr.GetBool()
+								  && viewDef->isMainView && !viewDef->isSubview
+								  && ( viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_NOAMBIENT ) ) == 0
+								  && llv != NULL && llv->lists && llv->allMaterials && llv->expandMaterials );
 
 	// WP-G2: cache EvaluateRegisters results per (vEntity, material) so sibling chunks share shaderRegisters
 	struct entityShaderRegsEntry_t
@@ -1196,9 +1204,23 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	for( int surfaceNum = 0; surfaceNum < model->NumSurfaces(); surfaceNum++ )
 	{
 		const modelSurface_t* surf = model->Surface( surfaceNum );
-		const emissivePanel_t* emissivePanel = ( worldAreaNum >= 0 )
+		const emissivePanel_t* emissivePanel = ( worldAreaNum >= 0 && worldHasPanels )
 			? entityDef->world->FindEmissivePanelForAreaSurface( worldAreaNum, surfaceNum )
 			: NULL;
+		uint16 surfDecalProjId = 0;
+		if( checkDecalProj )
+		{
+			bool isDecalFallback = false;
+			surfDecalProjId = entityDef->world->FindDecalProjForAreaSurface( worldAreaNum, surfaceNum, isDecalFallback );
+			if( isDecalFallback )
+			{
+				continue;	// WP-DL1: discrete fallback suppressed when brush-blend is active in main view
+			}
+			if( surfDecalProjId != 0 && ( surf->shader == NULL || !surf->shader->CanForwardList() || surf->shader->Deform() != DFRM_NONE || surf->shader->Coverage() == MC_TRANSLUCENT ) )
+			{
+				surfDecalProjId = 0;
+			}
+		}
 
 		// for debugging, only show a single surface at a time
 		if( r_singleSurface.GetInteger() >= 0 && surfaceNum != r_singleSurface.GetInteger() )
@@ -1393,6 +1415,8 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			baseDrawSurf->extraGLState = 0;
 			// ---- TRACK T ( WP-T1 ) ----
 			baseDrawSurf->softParticle = tri->particleQuads ? 1 : 0;
+			baseDrawSurf->decalProjId = surfDecalProjId;
+			baseDrawSurf->surfFlags = ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0;
 			baseDrawSurf->pprPanelId = 0;
 			// ---- END TRACK T ----
 
@@ -1658,6 +1682,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					{
 						// create a drawSurf for this interaction
 						drawSurf_t* lightDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *lightDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
+						lightDrawSurf->decalProjId = 0;
+						lightDrawSurf->surfFlags = 0;
+						lightDrawSurf->pprPanelId = 0;
 						if( pairListed == LL_PAIR_TWIN )
 						{
 							lightDrawSurf->lightList = ( lightListSurface_t* )&lightListTwinMark;	// track F: the difference view's copy of a listed pair ( D49 ); read only
@@ -1801,6 +1828,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				{
 					// create a drawSurf for this interaction
 					drawSurf_t* shadowDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *shadowDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
+					shadowDrawSurf->decalProjId = 0;
+					shadowDrawSurf->surfFlags = 0;
+					shadowDrawSurf->pprPanelId = 0;
 
 					if( surfInter != NULL )
 					{
@@ -1977,6 +2007,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					tri->ambientCache = vertexCache.AllocVertex( tri->verts, tri->numVerts );
 				}
 				drawSurf_t* shadowDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *shadowDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
+				shadowDrawSurf->decalProjId = 0;
+				shadowDrawSurf->surfFlags = 0;
+				shadowDrawSurf->pprPanelId = 0;
 				shadowDrawSurf->numIndexes = tri->numIndexes;
 				shadowDrawSurf->indexCache = tri->indexCache;
 				shadowDrawSurf->ambientCache = tri->ambientCache;

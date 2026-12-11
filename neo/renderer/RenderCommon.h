@@ -42,7 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Framebuffer.h"
 
 // maximum texture units
-const int MAX_PROG_TEXTURE_PARMS	= 16;
+const int MAX_PROG_TEXTURE_PARMS	= 20;
 
 const int FALLOFF_TEXTURE_SIZE		= 64;
 
@@ -89,10 +89,20 @@ struct viewEnvprobe_t;
 // unique srfTriangles_t
 // drawSurf_t are always allocated and freed every frame, they are never cached
 
+enum
+{
+	SURF_FLAG_DECAL_PROJ	= BIT( 0 )	// WP-DL1: static surface carries compile-time func_decal dual-layer projection
+};
+
 struct drawSurf_t
 {
 	const srfTriangles_t* 	frontEndGeo;		// don't use on the back end, it may be updated by the front end!
 	int						numIndexes;
+	// ---- WP-DL1 / WP-PPR0..2: packed into 4-byte alignment gap ( sizeof( drawSurf_t ) <= 128 preserved ) ----
+	uint16					decalProjId;		// 0 = none, 1-based world decal projector surface ID
+	byte					surfFlags;			// SURF_FLAG_*
+	byte					pprPanelId;			// 0 = none, 1..8 = translucent PPR panel ID, 0xFF = curved opaque fallback to SSR
+	// ---- END WP-DL1 / WP-PPR0..2 ----
 	vertCacheHandle_t		indexCache;			// triIndex_t
 	vertCacheHandle_t		ambientCache;		// idDrawVert
 	vertCacheHandle_t		jointCache;			// idJointMat
@@ -103,9 +113,6 @@ struct drawSurf_t
 	// ---- TRACK T ( WP-T1 ) ----
 	byte					softParticle;		// 1 = particle quads ( Model_prt or deform particle ); sits in 4-byte padding after sort
 	// ---- END TRACK T ----
-	// ---- WP-PPR0..2 ( Wave 3C ): sits in existing tail padding ( sizeof( drawSurf_t ) <= 128 preserved ) ----
-	byte					pprPanelId;			// 0 = none, 1..8 = translucent PPR panel ID, 0xFF = curved opaque fallback to SSR
-	// ---- END WP-PPR0..2 ----
 	const float* 			shaderRegisters;	// evaluated and adjusted for referenceShaders
 	drawSurf_t* 			nextOnLight;		// viewLight chains
 	drawSurf_t** 			linkChain;			// defer linking to lights to a serial section to avoid a mutex
@@ -1535,6 +1542,10 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR,
 	BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED,
 	// ---- END WP-PPR2 ----
+	// ---- WP-DL0/1 ( Wave 3D ): one-pass Forward+ dual-layer PBR & brush-blend decal layouts ----
+	BINDING_LAYOUT_GBUFFER_DUAL,
+	BINDING_LAYOUT_FORWARD_DUAL,
+	// ---- END WP-DL0/1 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -2029,6 +2040,9 @@ extern idCVar r_ppr;
 extern idCVar r_pprMaxPlanes;
 extern idCVar r_pprPlanarEpsilon;
 extern idCVar r_pprDebug;
+extern idCVar r_dualLayerPbr;
+extern idCVar r_decalBrushBlend;
+extern idCVar r_useForwardLists;
 extern idCVar r_ssaoDebug;
 extern idCVar r_useHierarchicalDepthBuffer;
 
@@ -2797,6 +2811,45 @@ struct emissivePanel_t
 	idList<idVec2i, TAG_RENDER>	surfaces;		// ( areaNum, surfaceNum ) on world area models
 };
 // ---- END WP-E3 ----
+
+// ---- WP-DL1 ( Wave 3D ): compile-time brush-blended func_decal projections in .proc / .bproc v6 ----
+struct decalProj_t
+{
+	idStr						name;
+	idStr						materialName;
+	idVec4						sPlane;
+	idVec4						tPlane;
+	idVec4						farFadePlane;		// world normalized midpoint plane: abs(dot(p4, plane)) <= 1
+	idVec3						projNormal;
+	float						invFadeDepth;		// halfDepth / fade, or 0 for hard edge
+	float						heightSharpness;
+	float						opacity;
+	int							decalMode;			// 0 = full, 1 = normalAO, 2 = heightPbr
+	idList<idVec2i, TAG_RENDER>	surfaces;			// ( areaNum, surfaceNum ) on host world area models
+	idList<idVec2i, TAG_RENDER>	fallbackSurfaces;	// ( areaNum, surfaceNum ) on discrete fallback surfaces
+};
+
+struct decalProjRuntime_t
+{
+	idVec4						sPlane;				// chunk-local shifted
+	idVec4						tPlane;				// chunk-local shifted
+	idVec4						farFadePlane;		// chunk-local shifted
+	idVec3						projNormal;
+	float						invFadeDepth;
+	float						heightSharpness;
+	float						opacity;
+	int							decalMode;
+	const idMaterial*			material;
+	idImage*					bumpImage;
+	idImage*					specularImage;
+	idImage*					diffuseImage;
+	idVec3						diffuseColor;
+	idVec3						specularColor;
+	bool						usePbrB;
+	bool						hasRmaodB;
+	bool						diffuseBIsYCoCg;
+};
+// ---- END WP-DL1 ----
 
 void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, const renderEntity_t* renderEntity, const emissivePanel_t* emissivePanel = NULL );
 void R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, const idMaterial* shader, nvrhi::ICommandList* commandList = nullptr );

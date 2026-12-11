@@ -238,7 +238,7 @@ static colorMaterial_t ColorMaterial( const idMaterial* material )
 
 	if( entry.numGens > 0 )
 	{
-		bool readsColor = false;
+		bool readsColor = material->TestMaterialFlag( MF_DUAL_LAYER );
 		for( int s = 0; s < material->GetNumStages(); s++ )
 		{
 			if( material->GetStage( s )->vertexColor != SVC_IGNORE )

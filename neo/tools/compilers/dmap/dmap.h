@@ -76,6 +76,8 @@ typedef struct mapTri_s
 	const idMaterial* 	material;
 	void* 				mergeGroup;		// we want to avoid merging triangles
 	int					emissivePanel;		// 1-based index into dmapGlobals.emissivePanels (0 = not a panel surface); memset keeps it 0
+	int					decalProj;			// 1-based index into dmapGlobals.decalProjs for WP-DL1 host surface; memset keeps it 0
+	int					decalFallback;		// 1-based index into dmapGlobals.decalProjs for discrete fallback surface; memset keeps it 0
 
 	// RB begin
 	int					polygonId;		// n-gon number from original face used for area portal construction
@@ -247,6 +249,8 @@ typedef struct optimizeGroup_s
 	// groups will not be combined into model surfaces
 	// after optimization
 	int					emissivePanel;	// 1-based index into dmapGlobals.emissivePanels (0 = not a panel surface); memset keeps it 0
+	int					decalProj;		// 1-based index into dmapGlobals.decalProjs for WP-DL1 host surface; memset keeps it 0
+	int					decalFallback;	// 1-based index into dmapGlobals.decalProjs for discrete fallback surface; memset keeps it 0
 	textureVectors_t	texVec;
 	//puncho start - camera-relative dmap st
 	idVec2				stBase;			// the mapTri_t::stBase of every triangle in the group
@@ -293,6 +297,25 @@ typedef struct
 	idList<idVec2i>	surfaces;		// ( areaNum, surfaceNum ) on worldspawn
 } dmapEmissivePanel_t;
 
+// one WP-DL1 brush-blend func_decal projector: host surfaces carry planar Layer-B projection
+// in Forward+ / G-buffer _xdual without extra draw calls; discrete fallback surfaces still
+// compile so r_decalBrushBlend 0 restores exact discrete rendering without re-baking.
+typedef struct
+{
+	idStr				name;
+	const idMaterial*	material;
+	idVec4				sPlane;
+	idVec4				tPlane;
+	idVec4				farFadePlane;		// normalized midpoint plane: abs(dot(p4, plane)) <= 1 inside box
+	idVec3				projNormal;
+	float				invFadeDepth;		// halfDepth / fade, or 0 for hard edge
+	float				heightSharpness;
+	float				opacity;
+	int					decalMode;			// 0 = full, 1 = normalAO, 2 = heightPbr
+	idList<idVec2i>		surfaces;			// ( areaNum, surfaceNum ) on host world geometry
+	idList<idVec2i>		fallbackSurfaces;	// ( areaNum, surfaceNum ) on discrete fallback geometry
+} dmapDecalProj_t;
+
 typedef struct
 {
 	// mapFileBase will contain the qpath without any extension: "maps/test_box"
@@ -334,6 +357,7 @@ typedef struct
 	int		totalInlinedModels;
 
 	idList<dmapEmissivePanel_t>	emissivePanels;	// func_emissive panels folded into worldspawn; filled in LoadDMapFile before the dress passes
+	idList<dmapDecalProj_t>		decalProjs;		// WP-DL1 brush-blended func_decal projectors; filled in DressDecalsPreOptimize
 } dmapGlobals_t;
 
 extern dmapGlobals_t dmapGlobals;

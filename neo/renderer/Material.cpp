@@ -181,6 +181,22 @@ void idMaterial::CommonInit()
 	decalNormalImage = NULL;
 	decalMaskImage = NULL;
 	// ---- END WP-DEC1 ----
+	// ---- WP-DL0 ( Wave 3D ) ----
+	dualLayer.bumpImage = NULL;
+	dualLayer.diffuseImage = NULL;
+	dualLayer.specularImage = NULL;
+	dualLayer.diffuseColor.Set( 1.0f, 1.0f, 1.0f );
+	dualLayer.specularColor.Set( 1.0f, 1.0f, 1.0f );
+	dualLayer.bumpMatrix[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+	dualLayer.bumpMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
+	dualLayer.diffuseMatrix[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+	dualLayer.diffuseMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
+	dualLayer.heightSharpness = 0.15f;
+	dualLayer.heightBias = 0.0f;
+	dualLayer.usePbrB = false;
+	dualLayer.hasRmaodB = false;
+	dualLayer.blendFromRed = false;
+	// ---- END WP-DL0 ----
 	fastPathBumpImage = NULL;
 	fastPathDiffuseImage = NULL;
 	fastPathSpecularImage = NULL;
@@ -3387,6 +3403,172 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- END WP-E1 ----
+		// ---- WP-DL0 ( Wave 3D ): One-pass Forward+ Dual-Layer Form (c) keywords ----
+		else if( !token.Icmp( "bumpmap2" ) || !token.Icmp( "normalmap2" ) )
+		{
+			const idStr imgName = R_ParsePastImageProgram( src );
+			dualLayer.bumpImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, TD_BUMP );
+			SetMaterialFlag( MF_DUAL_LAYER );
+			continue;
+		}
+		else if( !token.Icmp( "diffusemap2" ) || !token.Icmp( "basecolormap2" ) )
+		{
+			const idStr imgName = R_ParsePastImageProgram( src );
+			dualLayer.diffuseImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, TD_DIFFUSE );
+			SetMaterialFlag( MF_DUAL_LAYER );
+			continue;
+		}
+		else if( !token.Icmp( "specularmap2" ) || !token.Icmp( "rmaomap2" ) || !token.Icmp( "pbrmap2" ) )
+		{
+			const bool isRmaoKeyword = ( !token.Icmp( "rmaomap2" ) || !token.Icmp( "pbrmap2" ) );
+			const idStr imgName = R_ParsePastImageProgram( src );
+			textureUsage_t td2 = TD_SPECULAR;
+			if( idStr::FindText( imgName, "_rmaod", false ) != -1 )
+			{
+				td2 = TD_SPECULAR_PBR_RMAOD;
+				dualLayer.usePbrB = true;
+				dualLayer.hasRmaodB = true;
+			}
+			else if( isRmaoKeyword || idStr::FindText( imgName, "_rmao", false ) != -1 )
+			{
+				td2 = TD_SPECULAR_PBR_RMAO;
+				dualLayer.usePbrB = true;
+				dualLayer.hasRmaodB = false;
+			}
+			else
+			{
+				dualLayer.usePbrB = false;
+				dualLayer.hasRmaodB = false;
+			}
+			dualLayer.specularImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, td2 );
+			SetMaterialFlag( MF_DUAL_LAYER );
+			continue;
+		}
+		else if( !token.Icmp( "dualHeightBlend" ) )
+		{
+			SetMaterialFlag( MF_DUAL_LAYER );
+			int numParsed = 0;
+			while( src.ReadTokenOnLine( &token ) )
+			{
+				if( !token.Icmp( "red" ) )
+				{
+					dualLayer.blendFromRed = true;
+					continue;
+				}
+				if( !token.Icmp( "alpha" ) )
+				{
+					dualLayer.blendFromRed = false;
+					continue;
+				}
+				float sign = 1.0f;
+				if( token.type == TT_PUNCTUATION && ( token == "-" || token == "+" ) )
+				{
+					sign = ( token == "-" ) ? -1.0f : 1.0f;
+					if( !src.ReadTokenOnLine( &token ) || token.type != TT_NUMBER )
+					{
+						break;
+					}
+				}
+				if( token.type != TT_NUMBER )
+				{
+					src.UnreadToken( &token );
+					break;
+				}
+				const float val = sign * token.GetFloatValue();
+				if( numParsed == 0 )
+				{
+					dualLayer.heightSharpness = ( val == val ) ? idMath::ClampFloat( 0.01f, 0.45f, val ) : 0.15f;
+				}
+				else if( numParsed == 1 )
+				{
+					dualLayer.heightBias = ( val == val ) ? idMath::ClampFloat( -1.0f, 1.0f, val ) : 0.0f;
+				}
+				numParsed++;
+			}
+			continue;
+		}
+		else if( !token.Icmp( "dualLayerScale" ) )
+		{
+			auto readFloatOnLine = [&]( float defaultVal, bool& ok ) -> float
+			{
+				ok = false;
+				idToken t;
+				if( !src.ReadTokenOnLine( &t ) )
+				{
+					return defaultVal;
+				}
+				float sign = 1.0f;
+				if( t.type == TT_PUNCTUATION && ( t == "-" || t == "+" ) )
+				{
+					idToken signTok = t;
+					sign = ( t == "-" ) ? -1.0f : 1.0f;
+					if( !src.ReadTokenOnLine( &t ) )
+					{
+						src.Warning( "dualLayerScale: expected number after '%s'", signTok.c_str() );
+						return defaultVal;
+					}
+					if( t.type != TT_NUMBER )
+					{
+						src.Warning( "dualLayerScale: expected number after '%s'", signTok.c_str() );
+						src.UnreadToken( &t );
+						return defaultVal;
+					}
+				}
+				if( t.type != TT_NUMBER )
+				{
+					src.UnreadToken( &t );
+					return defaultVal;
+				}
+				const float v = sign * t.GetFloatValue();
+				ok = true;
+				return ( v == v ) ? v : defaultVal;
+			};
+			bool okS = false, okT = false;
+			const float sx = readFloatOnLine( 1.0f, okS );
+			const float sy = okS ? readFloatOnLine( sx, okT ) : 1.0f;
+			if( okS )
+			{
+				dualLayer.bumpMatrix[0].Set( sx, 0.0f, 0.0f, 0.0f );
+				dualLayer.bumpMatrix[1].Set( 0.0f, sy, 0.0f, 0.0f );
+				dualLayer.diffuseMatrix[0].Set( sx, 0.0f, 0.0f, 0.0f );
+				dualLayer.diffuseMatrix[1].Set( 0.0f, sy, 0.0f, 0.0f );
+			}
+			SetMaterialFlag( MF_DUAL_LAYER );
+			continue;
+		}
+		else if( !token.Icmp( "dualLayerDiffuseColor" ) || !token.Icmp( "dualLayerSpecularColor" ) )
+		{
+			const bool isSpec = ( token.Icmp( "dualLayerSpecularColor" ) == 0 );
+			idVec3 col( 1.0f, 1.0f, 1.0f );
+			for( int c = 0; c < 3; c++ )
+			{
+				if( !src.ReadTokenOnLine( &token ) )
+				{
+					break;
+				}
+				if( token.type == TT_NUMBER )
+				{
+					const float v = token.GetFloatValue();
+					col[c] = ( v == v ) ? Max( 0.0f, v ) : 1.0f;
+				}
+				else
+				{
+					src.UnreadToken( &token );
+					break;
+				}
+			}
+			if( isSpec )
+			{
+				dualLayer.specularColor = col;
+			}
+			else
+			{
+				dualLayer.diffuseColor = col;
+			}
+			SetMaterialFlag( MF_DUAL_LAYER );
+			continue;
+		}
+		// ---- END WP-DL0 ----
 		// DECAL_MACRO for backwards compatibility with the preprocessor macros
 		else if( !token.Icmp( "DECAL_MACRO" ) )
 		{
@@ -4033,6 +4215,51 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	// ---- END WP-RETRO ----
 
+	// ---- WP-DL0 ( Wave 3D ): dual-layer Form (c) validation ( opaque/perforated 1-interaction Forward+ only; SSR allowed ) ----
+	if( TestMaterialFlag( MF_DUAL_LAYER ) )
+	{
+		const bool retroActive = TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f;
+		if( coverage == MC_TRANSLUCENT || TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DECAL_NORMALS ) || TestMaterialFlag( MF_PPR ) || retroActive )
+		{
+			common->Warning( "material '%s': dual-layer PBR requires an opaque/perforated lit material without 'ppr', 'decalNormals', or 'retroreflective'; ignored", GetName() );
+			ClearMaterialFlag( MF_DUAL_LAYER );
+		}
+		else
+		{
+			int counts[3] = { 0, 0, 0 };
+			for( i = 0; i < numStages; i++ )
+			{
+				counts[0] += ( pd->parseStages[i].lighting == SL_BUMP ) ? 1 : 0;
+				counts[1] += ( pd->parseStages[i].lighting == SL_DIFFUSE ) ? 1 : 0;
+				counts[2] += ( pd->parseStages[i].lighting == SL_SPECULAR ) ? 1 : 0;
+			}
+			if( counts[0] > 1 || counts[1] > 1 || counts[2] > 1 || ( counts[0] + counts[1] + counts[2] == 0 ) )
+			{
+				common->Warning( "material '%s': dual-layer PBR needs one Layer-A interaction ( %i bump, %i diffuse, %i specular ); ignored", GetName(), counts[0], counts[1], counts[2] );
+				ClearMaterialFlag( MF_DUAL_LAYER );
+			}
+			else
+			{
+				SetMaterialFlag( MF_FORWARD );
+#if !defined( DMAP )
+				if( dualLayer.bumpImage == NULL )
+				{
+					dualLayer.bumpImage = globalImages->flatNormalMap;
+				}
+				if( dualLayer.diffuseImage == NULL )
+				{
+					dualLayer.diffuseImage = globalImages->whiteImage;
+				}
+				if( dualLayer.specularImage == NULL )
+				{
+					dualLayer.specularImage = globalImages->blackImage;
+				}
+#endif
+			}
+		}
+	}
+	// ---- END WP-DL0 ----
+
 	// determine if this surface will accept overlays / decals
 
 	if( pd->forceOverlays )
@@ -4207,6 +4434,11 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	// See if the material is trivial for the fast path
 	SetFastPathImages();
 	SetCanForwardList();
+	if( TestMaterialFlag( MF_DUAL_LAYER ) && ( !CanForwardList() || Deform() != DFRM_NONE ) )
+	{
+		common->Warning( "material '%s': dual-layer PBR requires Forward+-eligible single-interaction Layer A without deform or Layer-A vertexColor/texmatrix; ignored", GetName() );
+		ClearMaterialFlag( MF_DUAL_LAYER );
+	}
 
 	pd = NULL;	// the pointer will be invalid after exiting this function
 
@@ -4929,6 +5161,21 @@ void idMaterial::ReloadImages( bool force, nvrhi::ICommandList* commandList ) co
 		else if( stages[i].texture.image )
 		{
 			stages[i].texture.image->Reload( force, commandList );
+		}
+	}
+	if( TestMaterialFlag( MF_DUAL_LAYER ) )
+	{
+		if( dualLayer.bumpImage )
+		{
+			dualLayer.bumpImage->Reload( force, commandList );
+		}
+		if( dualLayer.diffuseImage )
+		{
+			dualLayer.diffuseImage->Reload( force, commandList );
+		}
+		if( dualLayer.specularImage )
+		{
+			dualLayer.specularImage->Reload( force, commandList );
 		}
 	}
 }
@@ -5754,6 +6001,12 @@ void idMaterial::TouchMedia()
 				globalImages->TouchImage( stages[i].newStage->fragmentProgramImages[j] );
 			}
 		}
+	}
+	if( TestMaterialFlag( MF_DUAL_LAYER ) )
+	{
+		globalImages->TouchImage( dualLayer.bumpImage );
+		globalImages->TouchImage( dualLayer.diffuseImage );
+		globalImages->TouchImage( dualLayer.specularImage );
 	}
 	if( gui != NULL )
 	{

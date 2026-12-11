@@ -510,6 +510,10 @@ static bool GroupsAreSurfaceCompatible( const optimizeGroup_t* a, const optimize
 	{
 		return false;
 	}
+	if( a->decalProj != b->decalProj || a->decalFallback != b->decalFallback )
+	{
+		return false;
+	}
 	return true;
 }
 
@@ -627,6 +631,22 @@ static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, i
 			for( int sIdx = firstSurface; sIdx < surfaces.Num(); sIdx++ )
 			{
 				panel.surfaces.Append( idVec2i( areaNum, sIdx ) );
+			}
+		}
+		if( entityNum == 0 && group->decalProj > 0 )
+		{
+			dmapDecalProj_t& dp = dmapGlobals.decalProjs[ group->decalProj - 1 ];
+			for( int sIdx = firstSurface; sIdx < surfaces.Num(); sIdx++ )
+			{
+				dp.surfaces.Append( idVec2i( areaNum, sIdx ) );
+			}
+		}
+		if( entityNum == 0 && group->decalFallback > 0 )
+		{
+			dmapDecalProj_t& dp = dmapGlobals.decalProjs[ group->decalFallback - 1 ];
+			for( int sIdx = firstSurface; sIdx < surfaces.Num(); sIdx++ )
+			{
+				dp.fallbackSurfaces.Append( idVec2i( areaNum, sIdx ) );
 			}
 		}
 
@@ -1177,6 +1197,34 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 			for( int s = 0; s < panel.surfaces.Num(); s++ )
 			{
 				procFile->WriteFloatString( " ( %i %i )", panel.surfaces[s].x, panel.surfaces[s].y );
+			}
+			procFile->WriteFloatString( " }\n" );
+		}
+		procFile->WriteFloatString( "}\n\n" );
+	}
+
+	if( dmapGlobals.decalProjs.Num() > 0 )
+	{
+		common->Printf( "writing %i decal projections\n", dmapGlobals.decalProjs.Num() );
+		procFile->WriteFloatString( "decalProj { /* numProjs = */ %i\n", dmapGlobals.decalProjs.Num() );
+		for( int p = 0; p < dmapGlobals.decalProjs.Num(); p++ )
+		{
+			const dmapDecalProj_t& dp = dmapGlobals.decalProjs[p];
+			procFile->WriteFloatString( "\t/* proj %i */ { \"%s\" \"%s\" ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) %.9g %.9g %i %i",
+										p, dp.name.c_str(), dp.material->GetName(),
+										dp.sPlane.x, dp.sPlane.y, dp.sPlane.z, dp.sPlane.w,
+										dp.tPlane.x, dp.tPlane.y, dp.tPlane.z, dp.tPlane.w,
+										dp.farFadePlane.x, dp.farFadePlane.y, dp.farFadePlane.z, dp.farFadePlane.w,
+										dp.projNormal.x, dp.projNormal.y, dp.projNormal.z, dp.invFadeDepth,
+										dp.heightSharpness, dp.opacity, dp.decalMode, dp.surfaces.Num() );
+			for( int s = 0; s < dp.surfaces.Num(); s++ )
+			{
+				procFile->WriteFloatString( " ( %i %i )", dp.surfaces[s].x, dp.surfaces[s].y );
+			}
+			procFile->WriteFloatString( " %i", dp.fallbackSurfaces.Num() );
+			for( int s = 0; s < dp.fallbackSurfaces.Num(); s++ )
+			{
+				procFile->WriteFloatString( " ( %i %i )", dp.fallbackSurfaces[s].x, dp.fallbackSurfaces[s].y );
 			}
 			procFile->WriteFloatString( " }\n" );
 		}

@@ -774,6 +774,9 @@ drawSurf_t* idRenderModelDecal::CreateDecalDrawSurf( const viewEntity_t* space, 
 	drawSurf->space = space;
 	drawSurf->scissorRect = space->scissorRect;
 	drawSurf->extraGLState = 0;
+	drawSurf->decalProjId = 0;
+	drawSurf->surfFlags = 0;
+	drawSurf->pprPanelId = 0;
 
 	R_SetupDrawSurfShader( drawSurf, material, &space->entityDef->parms );
 

@@ -446,6 +446,7 @@ void ResetDmapGlobals()
 	dmapGlobals.blockSize = idVec3( 1024.0f, 1024.0f, 1024.0f );	// default block size for splitting
 	dmapGlobals.chunkGrid = -1;	// renderer upgrade F6, F7: not given; the worldspawn key chunkGrid decides, else 512 ( dress_chunk.cpp )
 	dmapGlobals.totalInlinedModels = 0;
+	dmapGlobals.decalProjs.Clear();
 }
 
 /*

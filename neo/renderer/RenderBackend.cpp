@@ -1590,6 +1590,11 @@ const int INTERACTION_TEXUNIT_DEPTH_CUBE = 12;		//shared IBL binding layout uses
 const int INTERACTION_TEXUNIT_DEPTH_CUBE2 = 13;		
 const int INTERACTION_TEXUNIT_DEPTH_CUBE3 = 14;		//13 and 14 are inter-probe distances
 
+// ---- WP-DL0/1 ( Wave 3D ): Layer-B / decalProj textures bound in Set 1 at t30..t32 ----
+const int INTERACTION_TEXUNIT_BUMP2			= 16;
+const int INTERACTION_TEXUNIT_SPECULAR2		= 17;
+const int INTERACTION_TEXUNIT_DIFFUSE2		= 18;
+
 /*
 ==================
 idRenderBackend::SetupInteractionStage
@@ -1879,6 +1884,160 @@ static bool R_PprTranslucentSurf( const drawSurf_t* surf, bool pprTransActive )
 		   && surf->space->modelDepthHack == 0.0f;
 }
 
+// ---- WP-DL0/1 ( Wave 3D ): One-pass Forward+ & G-buffer dual-layer activation & Layer-B parms ----
+static bool R_DualLayerDrawActive( const viewDef_t* viewDef, const drawSurf_t* surf, bool& outIsDecalProj, const decalProjRuntime_t*& outDecalRuntime )
+{
+	outIsDecalProj = false;
+	outDecalRuntime = NULL;
+	if( !r_dualLayerPbr.GetBool() || viewDef == NULL || viewDef->isSubview )
+	{
+		return false;
+	}
+	if( ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 )
+	{
+		return false;
+	}
+	const lightListView_t* llv = viewDef->lightListView;
+	if( !viewDef->listsBuilt || llv == NULL || !llv->lists )
+	{
+		return false;
+	}
+	if( surf == NULL || surf->jointCache != 0 || surf->material == NULL )
+	{
+		return false;
+	}
+	const idMaterial* mat = surf->material;
+	if( mat->Coverage() == MC_TRANSLUCENT || mat->Deform() != DFRM_NONE )
+	{
+		return false;
+	}
+	if( !( llv->allMaterials || mat->TestMaterialFlag( MF_FORWARD ) ) )
+	{
+		return false;
+	}
+	const bool eligible = llv->expandMaterials ? mat->CanForwardList() : ( mat->GetFastPathBumpImage() != NULL );
+	if( !eligible )
+	{
+		return false;
+	}
+	if( mat->TestMaterialFlag( MF_DUAL_LAYER ) )
+	{
+		return true;
+	}
+	if( r_decalBrushBlend.GetBool() && ( surf->surfFlags & SURF_FLAG_DECAL_PROJ ) != 0 && surf->decalProjId != 0 && viewDef->renderWorld != NULL )
+	{
+		const decalProjRuntime_t* rt = viewDef->renderWorld->GetDecalProjRuntime( surf->decalProjId );
+		if( rt != NULL )
+		{
+			outIsDecalProj = true;
+			outDecalRuntime = rt;
+			return true;
+		}
+	}
+	return false;
+}
+
+void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool isDecalProj, const decalProjRuntime_t* rt, bool useSsr )
+{
+	const float lightScale = R_LightScaleForView( viewDef );
+	const textureUsage_t specUsageA = ( din->specularImage != NULL ) ? din->specularImage->GetUsage() : TD_SPECULAR;
+	const bool hasRmaodA = ( specUsageA == TD_SPECULAR_PBR_RMAOD );
+
+	idImage* bumpB = globalImages->flatNormalMap;
+	idImage* specB = globalImages->blackImage;
+	idImage* diffB = globalImages->whiteImage;
+	idVec4 diffModB( lightScale, lightScale, lightScale, 0.15f );
+	idVec4 specModB( lightScale, lightScale, lightScale, 0.0f );
+	idVec4 bumpS( 1.0f, 0.0f, 0.0f, 0.0f );
+	idVec4 bumpT( 0.0f, 1.0f, 0.0f, 0.0f );
+	idVec4 diffS( 1.0f, 0.0f, 0.0f, 0.0f );
+	idVec4 diffT( 0.0f, 1.0f, 0.0f, 0.0f );
+
+	uint32 dlFlags = 0u;
+	if( useSsr )
+	{
+		dlFlags |= 2u;
+	}
+	if( hasRmaodA )
+	{
+		dlFlags |= 16u;
+	}
+
+	if( isDecalProj && rt != NULL )
+	{
+		bumpB = ( rt->bumpImage != NULL ) ? rt->bumpImage : globalImages->flatNormalMap;
+		specB = ( rt->specularImage != NULL ) ? rt->specularImage : globalImages->blackImage;
+		diffB = ( rt->diffuseImage != NULL ) ? rt->diffuseImage : globalImages->whiteImage;
+
+		const uint32 opacityByte = ( uint32 )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, rt->opacity ) * 255.0f + 0.5f );
+		dlFlags |= ( opacityByte & 255u ) << 8u;
+		dlFlags |= ( ( uint32 )rt->decalMode & 3u ) << 16u;
+
+		diffModB.Set( rt->diffuseColor.x * lightScale, rt->diffuseColor.y * lightScale, rt->diffuseColor.z * lightScale, -rt->heightSharpness );
+		specModB.Set( rt->specularColor.x * lightScale, rt->specularColor.y * lightScale, rt->specularColor.z * lightScale, 0.0f );
+		bumpS = rt->sPlane;
+		bumpT = rt->tPlane;
+		diffS = rt->farFadePlane;
+		diffT.Set( rt->projNormal.x, rt->projNormal.y, rt->projNormal.z, rt->invFadeDepth );
+	}
+	else if( din->surf != NULL && din->surf->material != NULL )
+	{
+		const idMaterial::dualLayer_t* dl = din->surf->material->GetDualLayer();
+		if( dl != NULL )
+		{
+			bumpB = ( dl->bumpImage != NULL ) ? dl->bumpImage : globalImages->flatNormalMap;
+			specB = ( dl->specularImage != NULL ) ? dl->specularImage : globalImages->blackImage;
+			diffB = ( dl->diffuseImage != NULL ) ? dl->diffuseImage : globalImages->whiteImage;
+
+			if( dl->blendFromRed )
+			{
+				dlFlags |= 4u;
+			}
+			const uint32 biasByte = ( uint32 )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, dl->heightBias * 0.5f + 0.5f ) * 255.0f + 0.5f );
+			dlFlags |= ( biasByte & 255u ) << 8u;
+
+			diffModB.Set( dl->diffuseColor.x * lightScale, dl->diffuseColor.y * lightScale, dl->diffuseColor.z * lightScale, dl->heightSharpness );
+			specModB.Set( dl->specularColor.x * lightScale, dl->specularColor.y * lightScale, dl->specularColor.z * lightScale, 0.0f );
+			bumpS = dl->bumpMatrix[0];
+			bumpT = dl->bumpMatrix[1];
+			diffS = dl->diffuseMatrix[0];
+			diffT = dl->diffuseMatrix[1];
+		}
+	}
+
+	// Derive Layer-B format bits from live image usage ( Image_files can upgrade _s -> _rmao after material parse/init;
+	// omitted or _white/_black diffuse uses TD_DEFAULT rather than TD_DIFFUSE YCoCg )
+	const textureUsage_t specUsageB = specB->GetUsage();
+	if( specUsageB == TD_SPECULAR_PBR_RMAOD )
+	{
+		dlFlags |= 1u | 8u;
+	}
+	else if( specUsageB == TD_SPECULAR_PBR_RMAO )
+	{
+		dlFlags |= 8u;
+	}
+	if( diffB->GetUsage() == TD_DIFFUSE )
+	{
+		dlFlags |= 32u;
+	}
+	specModB.w = ( float )dlFlags;
+
+	GL_SelectTexture( INTERACTION_TEXUNIT_BUMP2 );
+	bumpB->Bind();
+	GL_SelectTexture( INTERACTION_TEXUNIT_SPECULAR2 );
+	specB->Bind();
+	GL_SelectTexture( INTERACTION_TEXUNIT_DIFFUSE2 );
+	diffB->Bind();
+
+	SetFragmentParm( RENDERPARM_LAYERB_DIFFUSEMODIFIER, diffModB.ToFloatPtr() );
+	SetFragmentParm( RENDERPARM_LAYERB_SPECULARMODIFIER, specModB.ToFloatPtr() );
+	SetVertexParm( RENDERPARM_LAYERB_BUMPMATRIX_S, bumpS.ToFloatPtr() );
+	SetVertexParm( RENDERPARM_LAYERB_BUMPMATRIX_T, bumpT.ToFloatPtr() );
+	SetVertexParm( RENDERPARM_LAYERB_DIFFUSEMATRIX_S, diffS.ToFloatPtr() );
+	SetVertexParm( RENDERPARM_LAYERB_DIFFUSEMATRIX_T, diffT.ToFloatPtr() );
+}
+// ---- END WP-DL0/1 ----
+
 void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFastPath, bool useIBL, bool setInteractionShader )
 {
 	// ---- WP-RETRO ( Wave 1A ): this draw carries the retro lobe: the view's switch, the material's word and a
@@ -1892,12 +2051,20 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 							  && !r_skipSpecular.GetBool() && R_PprTranslucentSurf( din->surf, true );
 	const bool pprHasSpecStage = ( din->specularImage != NULL && din->specularImage != globalImages->blackImage );
 	// ---- END WP-PPR2 ----
+	// ---- WP-DL0/1 ( Wave 3D ): dual-layer Form (c) & func_decal brush blending ----
+	const bool gbufferOnly = !useIBL && !setInteractionShader;
+	bool dlIsDecalProj = false;
+	const decalProjRuntime_t* dlRuntime = NULL;
+	const bool dualLayerActive = !setInteractionShader && !forwardTranslucent
+		&& !( gbufferOnly && ssrCensusView )
+		&& R_DualLayerDrawActive( viewDef, din->surf, dlIsDecalProj, dlRuntime );
+	// ---- END WP-DL0/1 ----
 
 	if( !useFastPath )
 	{
 		if( din->bumpImage == NULL )
 		{
-			if( !pprTransSurf )
+			if( !pprTransSurf && !dualLayerActive )
 			{
 				// stage wasn't actually an interaction
 				return;
@@ -1946,19 +2113,18 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 									|| ( ( din->diffuseColor[0] <= 0 ) && ( din->diffuseColor[1] <= 0 ) && ( din->diffuseColor[2] <= 0 ) );
 		const bool specularIsBlack = ( din->specularImage == globalImages->blackImage )
 									 || ( ( din->specularColor[0] <= 0 ) && ( din->specularColor[1] <= 0 ) && ( din->specularColor[2] <= 0 ) );
-		if( diffuseIsBlack && specularIsBlack && !pprTransSurf )
+		if( diffuseIsBlack && specularIsBlack && !pprTransSurf && !dualLayerActive )
 		{
 			return;
 		}
 
-		const bool gbufferOnly = !useIBL && !setInteractionShader;
 		const bool optGbuffer = gbufferOnly && r_stagePassOptimize.GetBool();
 
 		// bump matrix
 		SetVertexParm( RENDERPARM_BUMPMATRIX_S, din->bumpMatrix[0].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_BUMPMATRIX_T, din->bumpMatrix[1].ToFloatPtr() );
 
-		if( !optGbuffer || ( ssrRoughSurf && ssrCensusView ) )
+		if( !optGbuffer || dualLayerActive || ( ssrRoughSurf && ssrCensusView ) )
 		{
 			// diffuse matrix
 			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
@@ -1971,7 +2137,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			// ---- END WP-RETRO ----
 		}
 
-		if( !optGbuffer || ssrRoughSurf )
+		if( !optGbuffer || ssrRoughSurf || dualLayerActive )
 		{
 			// specular matrix
 			SetVertexParm( RENDERPARM_SPECULARMATRIX_S, din->specularMatrix[0].ToFloatPtr() );
@@ -2006,7 +2172,24 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// roughness is the set's ). The census rows take the light-grid choice and the material's slot in rpLocalLightOrigin,
 	// which the IBL draws set for themselves; it is put back after the draw ----
 	idVec4 ssrSavedLane;
-	if( ssrRoughSurf && !useIBL && !setInteractionShader )
+	if( dualLayerActive && gbufferOnly )
+	{
+		const bool gbufPbr = ( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD );
+		renderProgManager.BindShader_GBufferDual( gbufPbr, ssrRoughSurf );
+		memcpy( ssrSavedLane.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LOCALLIGHTORIGIN ), sizeof( idVec4 ) );
+		const bool pprOpaqueSurf = pprOpaqueView && din->surf != NULL && din->surf->material != NULL
+									 && din->surf->material->TestMaterialFlag( MF_PPR )
+									 && din->surf->material->Coverage() != MC_TRANSLUCENT
+									 && din->surf->pprPanelId >= 1 && din->surf->pprPanelId <= PPR_MAX_PLANES
+									 && din->surf->space != NULL && !din->surf->space->weaponDepthHack
+									 && din->surf->space->modelDepthHack == 0.0f;
+		const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
+		idVec4 lane = ssrSavedLane;
+		lane[0] = ssrGridSurf ? 1.0f : 0.0f;
+		lane[3] = pprOpaqueSurf ? 1.0f : 0.0f;
+		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, lane.ToFloatPtr() );
+	}
+	else if( ssrRoughSurf && gbufferOnly )
 	{
 		const bool ssrPbr = ( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD );
 		int ssrSet = shadingExtView ? 1 : ( shadingDefView ? 2 : 0 );
@@ -2057,7 +2240,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// surface is drawn once. viewDef->listsBuilt, never the cvar ( C3 )
 	const bool listsActive = viewDef->listsBuilt && viewDef->lightListView != NULL;
 	const bool hasLightList = listsActive && din->surf->lightList != NULL && din->surf->lightList->run != NULL;
-	const bool forwardSurf = useIBL && ( hasLightList || pprTransSurf );
+	const bool forwardSurf = useIBL && ( hasLightList || pprTransSurf || ( listsActive && dualLayerActive ) );
 	// F5 ( review F1-4 ): r_useLightGrid read once for this draw, so the set-up below and the program agree
 	// ---- TRACK J ( WP-J28 ) ----
 	// a light-grid capture always reads the grid: its bounces 2+ are made of it, and the probes are kept out of it
@@ -2682,7 +2865,14 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		}
 		else
 		{
-			renderProgManager.BindShader_Forward( din->surf->jointCache != 0, pbr, lightGridSurf );
+			if( dualLayerActive )
+			{
+				renderProgManager.BindShader_ForwardDual( lightGridSurf, pbr );
+			}
+			else
+			{
+				renderProgManager.BindShader_Forward( din->surf->jointCache != 0, pbr, lightGridSurf );
+			}
 		}
 	}
 	// ---- END TRACK F ----
@@ -2718,6 +2908,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		shadingBucket = 1;
 		shadingSetDraws[1]++;
 	}
+	else if( forwardSurf && dualLayerActive )
+	{
+		// WP-DL0/1: forward_dual is already compiled with USE_SHADING_EXT=1 and inline USE_SSR=1 ( _xdual )
+		shadingBucket = 1;
+		shadingSetDraws[1]++;
+	}
 	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
@@ -2739,7 +2935,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 	// ---- END MS ----
 	// ---- TRACK K ( WP-K5 ): the _ext row's SSR twin, which reads the resolved reflections ( t26 ) ----
-	if( ssrTwin )
+	if( ssrTwin && !dualLayerActive )
 	{
 		renderProgManager.BindShader_SsrTwin();
 	}
@@ -2755,21 +2951,26 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 	// ---- TRACK L end ----
 
-	const bool optGbufferBind = !useIBL && !setInteractionShader && r_stagePassOptimize.GetBool();
+	if( dualLayerActive )
+	{
+		SetupDualLayerParms( din, dlIsDecalProj, dlRuntime, gbufferOnly ? false : ssrOpaqueSurf );
+	}
+
+	const bool optGbufferBind = gbufferOnly && r_stagePassOptimize.GetBool();
 
 	// texture 0 will be the per-surface bump map
 	GL_SelectTexture( INTERACTION_TEXUNIT_BUMP );
 	din->bumpImage->Bind();
 
 	// texture 1 is the per-surface specular map (unused in plain fillGbuffer)
-	if( !optGbufferBind || ssrRoughSurf )
+	if( !optGbufferBind || ssrRoughSurf || dualLayerActive )
 	{
 		GL_SelectTexture( INTERACTION_TEXUNIT_SPECULARMIX );
 		din->specularImage->Bind();
 	}
 
-	// texture 2 is the per-surface diffuse map (unused unless ssrCensusView in fillGbuffer)
-	if( !optGbufferBind || ( ssrRoughSurf && ssrCensusView ) )
+	// texture 2 is the per-surface diffuse map (unused unless ssrCensusView or dual-layer in fillGbuffer)
+	if( !optGbufferBind || dualLayerActive || ( ssrRoughSurf && ssrCensusView ) )
 	{
 		GL_SelectTexture( INTERACTION_TEXUNIT_BASECOLOR );
 		din->diffuseImage->Bind();
@@ -2778,7 +2979,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	DrawElementsWithCounters( din->surf );
 
 	// ---- TRACK K ( WP-K4 ) ----
-	if( ssrRoughSurf && !useIBL && !setInteractionShader )
+	if( ( ssrRoughSurf || dualLayerActive ) && gbufferOnly )
 	{
 		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, ssrSavedLane.ToFloatPtr() );
 	}
@@ -3736,6 +3937,10 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		}
 		// ---- END TRACK F ----
 
+		bool dlAmbientDecalTmp = false;
+		const decalProjRuntime_t* dlAmbientRtTmp = NULL;
+		const bool dualLayerSurf = !forwardTranslucent && R_DualLayerDrawActive( viewDef, drawSurf, dlAmbientDecalTmp, dlAmbientRtTmp );
+
 		// translucent surfaces don't put anything in the depth buffer and don't
 		// test against it, which makes them fail the mirror clip plane operation
 		if( surfaceMaterial->Coverage() == MC_TRANSLUCENT && !forwardTranslucent )
@@ -3878,6 +4083,8 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 				const drawSurf_t* next = drawSurfs[ i + 1 ];
 				if( next->material != surfaceMaterial || next->shaderRegisters != surfaceRegs ||
 						next->extraGLState != drawSurf->extraGLState ||
+						next->surfFlags != drawSurf->surfFlags ||
+						next->decalProjId != drawSurf->decalProjId ||
 						next->pprPanelId != drawSurf->pprPanelId ||
 						( fillGbuffer && ssrRoughSurf && ( ( next->area == NULL ) != ( drawSurf->area == NULL ) ) ) ||
 						( !fillGbuffer && ( next->area != drawSurf->area || !R_LightListParmsMatch( next->lightList, drawSurf->lightList ) ) ) ||
@@ -3901,9 +4108,10 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 
 		// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
 		// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either;
-		// WP-PPR2 ( Wave 3C ): translucent PPR planes run slow path to default missing stages cleanly )
+		// WP-PPR2 ( Wave 3C ): translucent PPR planes run slow path to default missing stages cleanly;
+		// WP-DL0/1 ( Wave 3D ): dual-layer Form (c) & func_decal brush blending run slow path to upload Layer B cleanly )
 		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceMaterial->GetAnisotropy() == 0.0f
-			&& !transPprSurf
+			&& !transPprSurf && !dualLayerSurf
 			&& !( shadingRetroView && surfaceMaterial->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceMaterial->GetRetroWeight() > 0.0f ) )
 		{
 			renderLog.OpenBlock( surfaceMaterial->GetName(), colorMdGrey );

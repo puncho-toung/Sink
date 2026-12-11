@@ -64,6 +64,8 @@ static void AddTriListToArea( uEntity_t* e, mapTri_t* triList, int planeNum, int
 				&& group->planeNum == planeNum
 				&& group->mergeGroup == triList->mergeGroup
 				&& group->emissivePanel == triList->emissivePanel
+				&& group->decalProj == triList->decalProj
+				&& group->decalFallback == triList->decalFallback
 				&& group->stBase == triList->stBase )	//puncho - camera-relative dmap st: the optimizer shares st between the tris of a group
 		{
 			// check the texture vectors
@@ -104,6 +106,8 @@ static void AddTriListToArea( uEntity_t* e, mapTri_t* triList, int planeNum, int
 		group->planeNum = planeNum;
 		group->mergeGroup = triList->mergeGroup;
 		group->emissivePanel = triList->emissivePanel;
+		group->decalProj = triList->decalProj;
+		group->decalFallback = triList->decalFallback;
 		group->material = triList->material;
 		group->nextGroup = area->groups;
 		group->texVec = *texVec;

@@ -1260,7 +1260,7 @@ void DressChunkWorldSurfaces( uEntity_t* e )
 			int s;
 			for( s = 0; s < surfaces.Num(); s++ )
 			{
-				if( surfaces[s]->material == group->material && surfaces[s]->mergeGroup == group->mergeGroup && surfaces[s]->emissivePanel == group->emissivePanel )
+				if( surfaces[s]->material == group->material && surfaces[s]->mergeGroup == group->mergeGroup && surfaces[s]->emissivePanel == group->emissivePanel && surfaces[s]->decalProj == group->decalProj && surfaces[s]->decalFallback == group->decalFallback )
 				{
 					break;
 				}

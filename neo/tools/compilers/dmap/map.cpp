@@ -1003,6 +1003,7 @@ bool LoadDMapFile( const char* filename )
 	c_side0NonOpaque = 0;
 	c_dmapOnlyEntities = 0;
 	dmapGlobals.emissivePanels.Clear();
+	dmapGlobals.decalProjs.Clear();
 
 	size = dmapGlobals.dmapFile->GetNumEntities() * sizeof( dmapGlobals.uEntities[0] );
 	dmapGlobals.uEntities = ( uEntity_t* )Mem_Alloc( size, TAG_TOOLS );
@@ -1188,4 +1189,5 @@ void FreeDMapFile()
 	dmapGlobals.mapLights.DeleteContents( true );
 
 	dmapGlobals.emissivePanels.Clear();
+	dmapGlobals.decalProjs.Clear();
 }

@@ -66,7 +66,7 @@ idCVar r_syncEveryFrame( "r_syncEveryFrame", "1", CVAR_BOOL, "Don't let the GPU 
 idCVar r_vkUploadBufferSizeMB( "r_vkUploadBufferSizeMB", "64", CVAR_INTEGER | CVAR_INIT | CVAR_NEW, "Size of gpu upload buffer in MB (Vulkan; on D3D12 the model manager's command list, 2R R3.3)" );
 
 
-constexpr std::size_t MAX_IMAGE_PARMS = 16;
+constexpr std::size_t MAX_IMAGE_PARMS = 20;
 
 class NvrhiContext
 {
@@ -889,6 +889,50 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		return;
 	}
 	// ---- END WP-PPR2 ----
+
+	// ---- WP-DL0 ( Wave 3D ): One-Pass Dual-Layer PBR G-buffer & Forward layouts (+t30..t32 in Set 1) ----
+	if( type == BINDING_LAYOUT_GBUFFER_DUAL )
+	{
+		GetCurrentBindingLayout( BINDING_LAYOUT_SSR_GBUFFER );
+		const auto& baseDesc = pendingBindingSetDescs[BINDING_LAYOUT_SSR_GBUFFER];
+		auto& dualDesc = pendingBindingSetDescs[type];
+		dualDesc[0] = baseDesc[0];
+		dualDesc[2] = baseDesc[2];
+		idImage* bumpA = GetImageAt( 0 ) ? GetImageAt( 0 ) : globalImages->flatNormalMap;
+		idImage* specA = GetImageAt( 1 ) ? GetImageAt( 1 ) : globalImages->blackImage;
+		idImage* diffA = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
+		idImage* bumpB = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
+		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->blackImage;
+		idImage* diffB = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->whiteImage;
+		dualDesc[1].bindings =
+		{
+			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )bumpA->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )specA->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )diffA->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )bumpB->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )specB->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )diffB->GetTextureID() )
+		};
+		return;
+	}
+	if( type == BINDING_LAYOUT_FORWARD_DUAL )
+	{
+		GetCurrentBindingLayout( BINDING_LAYOUT_FORWARD_SSR );
+		const auto& baseDesc = pendingBindingSetDescs[BINDING_LAYOUT_FORWARD_SSR];
+		auto& dualDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			dualDesc[i] = baseDesc[i];
+		}
+		idImage* bumpB = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
+		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->blackImage;
+		idImage* diffB = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->whiteImage;
+		dualDesc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )bumpB->GetTextureID() ) );
+		dualDesc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )specB->GetTextureID() ) );
+		dualDesc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )diffB->GetTextureID() ) );
+		return;
+	}
+	// ---- END WP-DL0 ----
 
 	// ---- TRACK L ( WP-L1 ): interactionSM light froxel twins (+t8/t9 in set 2, +s4 LinearClamp in set 3) ----
 	if( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL || type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED

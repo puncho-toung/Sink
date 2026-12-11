@@ -703,6 +703,16 @@ public:
 	virtual bool			HasEmissivePanels() const { return false; }
 	virtual const struct emissivePanel_t* FindEmissivePanelForAreaSurface( int areaNum, int surfaceNum ) const { return NULL; }
 	// ---- END WP-E2 / WP-E3 ----
+
+	// ---- WP-DL1 ( Wave 3D ): compile-time brush-blended func_decal projections ----
+	virtual bool			HasDecalProjs() const { return false; }
+	virtual uint16			FindDecalProjForAreaSurface( int areaNum, int surfaceNum, bool& isFallback ) const
+	{
+		isFallback = false;
+		return 0;
+	}
+	virtual const struct decalProjRuntime_t* GetDecalProjRuntime( uint16 decalProjId ) const { return NULL; }
+	// ---- END WP-DL1 ----
 };
 
 #endif /* !__RENDERWORLD_H__ */

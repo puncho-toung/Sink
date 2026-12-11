@@ -521,6 +521,11 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR].pcSurfLights = true;
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED].pcSurfLights = true;
 	// ---- END WP-PPR2 ----
+	// ---- WP-DL0 ( Wave 3D ): dual-layer layouts share Set 9 volatile uniforms; Forward Dual adds pcSurfLights ----
+	layoutTypeAttributes[BINDING_LAYOUT_GBUFFER_DUAL].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_DUAL].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_DUAL].pcSurfLights = true;
+	// ---- END WP-DL0 ----
 
 	auto defaultLayoutDesc = nvrhi::BindingLayoutDesc()
 							 .setVisibility( nvrhi::ShaderType::Pixel )
@@ -580,6 +585,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( ssr_gbuffer ): set 1 the material's normal and specular; set 2
 	// the normal image's own sampler ( the plain G-buffer's ) and the forward's material sampler. Its census rows: set 1 adds
 	// the base colour, set 3 the BRDF table, its sampler and the counters ( Neon's design read, C: no UAV in a plain draw ) ----
+	nvrhi::BindingLayoutHandle ssrSamplerLayout;
 	{
 		auto ssrMaterialLayoutDesc = nvrhi::BindingLayoutDesc()
 									  .setVisibility( nvrhi::ShaderType::Pixel )
@@ -596,7 +602,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 									 .setVisibility( nvrhi::ShaderType::Pixel )
 									 .addItem( nvrhi::BindingLayoutItem::Sampler( 0 ) )		// the normal image's own
 									 .addItem( nvrhi::BindingLayoutItem::Sampler( 1 ) );		// the forward's s_Material
-		auto ssrSamplerLayout = device->createBindingLayout( ssrSamplerLayoutDesc );
+		ssrSamplerLayout = device->createBindingLayout( ssrSamplerLayoutDesc );
 		auto ssrCensusLayoutDesc = nvrhi::BindingLayoutDesc()
 									.setVisibility( nvrhi::ShaderType::Pixel )
 									.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) )		// the BRDF table
@@ -735,10 +741,11 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	};
 	// ---- TRACK K ( WP-K5 ): the SSR twins' layouts: their bases' with the resolved reflections at t26, set 2's last item
 	// ( LEDGER ruling 8 ); GetCurrentBindingLayout builds their sets as the bases' plus that item ----
+	nvrhi::BindingLayoutHandle forwardSsrLayout;
 	{
 		nvrhi::BindingLayoutDesc forwardSsrLayoutDesc = forwardLayoutDesc;
 		forwardSsrLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 26 ) );		// _ssrResolved
-		auto forwardSsrLayout = device->createBindingLayout( forwardSsrLayoutDesc );
+		forwardSsrLayout = device->createBindingLayout( forwardSsrLayoutDesc );
 		nvrhi::BindingLayoutDesc ambientIblSsrLayoutDesc = ambientIblLayoutDesc;
 		ambientIblSsrLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 26 ) );	// _ssrResolved
 		auto ambientIblSsrLayout = device->createBindingLayout( ambientIblSsrLayoutDesc );
@@ -778,6 +785,24 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		};
 	}
 	// ---- END WP-PPR2 ----
+	// ---- WP-DL0 ( Wave 3D ): One-Pass Dual-Layer PBR G-buffer & Forward layouts (+t30..t32 in Set 1) ----
+	{
+		auto defaultMaterialDualLayoutDesc = defaultMaterialLayoutDesc;
+		defaultMaterialDualLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 30 ) )	// Layer-B normal
+									 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 31 ) )	// Layer-B specular/rmaod
+									 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 32 ) );	// Layer-B base color
+		auto defaultMaterialDualLayout = device->createBindingLayout( defaultMaterialDualLayoutDesc );
+
+		bindingLayouts[BINDING_LAYOUT_GBUFFER_DUAL] =
+		{
+			uniformsLayout( BINDING_LAYOUT_GBUFFER_DUAL, false ), defaultMaterialDualLayout, ssrSamplerLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_FORWARD_DUAL] =
+		{
+			uniformsLayout( BINDING_LAYOUT_FORWARD_DUAL, false ), defaultMaterialDualLayout, forwardSsrLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+	}
+	// ---- END WP-DL0 ----
 
 	auto blitLayoutDesc = nvrhi::BindingLayoutDesc()
 						  .setVisibility( nvrhi::ShaderType::All )
@@ -1696,6 +1721,16 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_FORWARD_TRANSLUCENT_PBR_XPPR, "builtin/ppr/forward_translucent_ppr", "_translucent_PBR_xppr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR },
 		{ BUILTIN_FORWARD_TRANSLUCENT_PBR_SKINNED_XPPR, "builtin/ppr/forward_translucent_ppr", "_translucent_PBR_skinned_xppr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED },
 		// ---- END WP-PPR2 ----
+		// ---- WP-DL0 ( Wave 3D ): One-Pass Dual-Layer PBR builtins ( suffix _xdual avoids _ext/_def table ) ----
+		{ BUILTIN_GBUFFER_DUAL_XDUAL, "builtin/dual/gbuffer_dual", "_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "WRITE_ROUGHNESS", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER_DUAL },
+		{ BUILTIN_GBUFFER_DUAL_PBR_XDUAL, "builtin/dual/gbuffer_dual", "_PBR_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "WRITE_ROUGHNESS", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER_DUAL },
+		{ BUILTIN_GBUFFER_DUAL_ROUGHNESS_XDUAL, "builtin/dual/gbuffer_dual", "_rough_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "WRITE_ROUGHNESS", "1" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER_DUAL },
+		{ BUILTIN_GBUFFER_DUAL_ROUGHNESS_PBR_XDUAL, "builtin/dual/gbuffer_dual", "_rough_PBR_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "WRITE_ROUGHNESS", "1" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER_DUAL },
+		{ BUILTIN_FORWARD_DUAL_XDUAL, "builtin/dual/forward_dual", "_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_DUAL },
+		{ BUILTIN_FORWARD_DUAL_PBR_XDUAL, "builtin/dual/forward_dual", "_PBR_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_DUAL },
+		{ BUILTIN_FORWARD_DUAL_LIGHTGRID_XDUAL, "builtin/dual/forward_dual", "_lightgrid_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_DUAL },
+		{ BUILTIN_FORWARD_DUAL_LIGHTGRID_PBR_XDUAL, "builtin/dual/forward_dual", "_lightgrid_PBR_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_DUAL },
+		// ---- END WP-DL0 ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 

@@ -102,6 +102,9 @@ SamplerState					s_PointWrap			: register( s4 VK_DESCRIPTOR_SET( 3 ) );	// the b
 #if USE_SSR
 #include "builtin/ssr/ssr_tap.inc.hlsl"
 #endif
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+#include "dual_layer.inc.hlsl"
+#endif
 // ---- TRACK K end ----
 // ---- WP-PPR2 ( Wave 3C ): translucent planar PPR evaluation ( builtin/ppr/forward_translucent_ppr.ps.hlsl defines USE_TRANSLUCENT_PPR ) ----
 #if USE_TRANSLUCENT_PPR
@@ -431,6 +434,9 @@ struct PS_IN
 	float4 texcoord0	: TEXCOORD0_centroid;
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	float4 texcoord3	: TEXCOORD3_centroid;
+#endif
 	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
 	centroid float4 texcoord4	: TEXCOORD4_centroid;
 	centroid float4 texcoord5	: TEXCOORD5_centroid;
@@ -679,7 +685,92 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
-	const float3 llLocalNormal = localNormal;				// track F: the decoded normal, before the ambient term's contrast below changes it
+	float3 llLocalNormal = localNormal;				// track F: the decoded normal, before the ambient term's contrast below changes it
+
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	const float dlSharpRaw = pc.rpLayerBDiffuseModifier.w;
+	const bool dlIsDecal = ( dlSharpRaw < 0.0 );
+	const float dlSharpness = abs( dlSharpRaw );
+	const uint dlFlags = uint( pc.rpLayerBSpecularModifier.w + 0.5 );
+	const bool dlHasRmaodB = ( dlFlags & 1u ) != 0u;
+	const bool dlUseSsr = ( dlFlags & 2u ) != 0u;
+	const bool dlUsePbrB = ( dlFlags & 8u ) != 0u;
+	const bool dlHasRmaodA = ( dlFlags & 16u ) != 0u;
+	const bool dlDiffBIsYCoCg = ( dlFlags & 32u ) != 0u;
+	const float dlByteParam = float( ( dlFlags >> 8u ) & 255u ) / 255.0;
+	const uint dlDecalMode = ( dlFlags >> 16u ) & 3u;
+
+	float2 bumpBUV = fragment.texcoord1.zw;
+	float2 diffBUV = fragment.texcoord2.zw;
+	if( pc.rpPSXDistortions.z > 0.0 )
+	{
+		bumpBUV /= fragment.texcoord0.z;
+		diffBUV /= fragment.texcoord0.z;
+	}
+
+	float3 dlGeomN = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+	const float dlGeomLen2 = dot( dlGeomN, dlGeomN );
+	dlGeomN = ( dlGeomLen2 > 1e-12 ) ? ( dlGeomN * rsqrt( dlGeomLen2 ) ) : float3( 0.0, 0.0, 1.0 );
+
+	float dlProjMask = 1.0;
+	if( dlIsDecal )
+	{
+		float2 decalUV;
+		dlProjMask = DualLayerDecalProj( fragment.texcoord3.xyz, dlGeomN, pc.rpLayerBBumpMatrixS, pc.rpLayerBBumpMatrixT, pc.rpLayerBDiffuseMatrixS, pc.rpLayerBDiffuseMatrixT, decalUV );
+		bumpBUV = decalUV;
+		diffBUV = decalUV;
+	}
+
+	const float4 bumpMapB = t_Bump2.Sample( s_Material, bumpBUV );
+	const float4 specMapBSRGB = t_Specular2.Sample( s_Material, diffBUV );
+	const float4 specMapB = sRGBAToLinearRGBA( specMapBSRGB );
+	const float4 diffRawB = t_Diffuse2.Sample( s_Material, diffBUV );
+	const float3 diffuseMapB = dlDiffBIsYCoCg ? sRGBToLinearRGB( ConvertYCoCgToRGB( diffRawB ) ) : sRGBToLinearRGB( diffRawB.rgb );
+	const float alphaB = dlDiffBIsYCoCg ? 1.0 : diffRawB.a;
+	const float3 localNormalB = DualLayerDecodeNormal( bumpMapB );
+
+	float dlW = 0.0;
+	if( dlIsDecal )
+	{
+		const float baseMask = dlProjMask * dlByteParam * alphaB;
+		if( dlDecalMode == 1u )
+		{
+			dlW = saturate( baseMask );
+		}
+		else
+		{
+			const float hA = dlHasRmaodA ? specMapSRGB.a : 0.5;
+			const float hB = dlHasRmaodB ? specMapBSRGB.a : dot( diffuseMapB, float3( 0.299, 0.587, 0.114 ) );
+			const bool useH = dlHasRmaodA || dlHasRmaodB || ( dlDecalMode == 2u );
+			dlW = DualLayerHeightWeight( hA, hB, baseMask, useH, dlSharpness, 0.0 );
+		}
+	}
+	else
+	{
+		const float hA = dlHasRmaodA ? specMapSRGB.a : 0.5;
+		const float hB = dlHasRmaodB ? specMapBSRGB.a : 0.5;
+		dlW = DualLayerHeightWeight( hA, hB, fragment.texcoord3.w, dlHasRmaodA || dlHasRmaodB, dlSharpness, dlByteParam * 2.0 - 1.0 );
+	}
+
+	const bool dlNormalAOOnly = dlIsDecal && ( dlDecalMode == 1u );
+	if( dlNormalAOOnly )
+	{
+		localNormal = DualLayerBlendNormalRNM( localNormal, localNormalB, dlW );
+		bumpMap = float4( lerp( bumpMap.x, bumpMapB.x, dlW ), bumpMap.y, bumpMap.z, bumpMap.w );
+	}
+	else
+	{
+		localNormal = DualLayerBlendNormals( localNormal, localNormalB, dlW );
+		bumpMap = lerp( bumpMap, bumpMapB, dlW );
+	}
+	llLocalNormal = localNormal;
+
+	const float3 effDiffuseModifier = dlNormalAOOnly ? pc.rpDiffuseModifier.xyz : lerp( pc.rpDiffuseModifier.xyz, pc.rpLayerBDiffuseModifier.xyz, dlW );
+	const float3 effSpecularModifier = dlNormalAOOnly ? pc.rpSpecularModifier.xyz : lerp( pc.rpSpecularModifier.xyz, pc.rpLayerBSpecularModifier.xyz, dlW );
+#else
+#define effDiffuseModifier pc.rpDiffuseModifier.xyz
+#define effSpecularModifier pc.rpSpecularModifier.xyz
+#endif
 
 	// globalPosition, rpGlobalEyePos and the probe parms (rpWobbleSky*, rpTexGen0*) are relative
 	// to the render origin (eye-centred world axes)
@@ -809,6 +900,93 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	float vDotN = saturate( dot3( globalView, globalNormal ) );
 
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	const float3 dielectricColor = _float3( 0.04 );
+#if USE_PBR
+	const float metallicA = specMapSRGB.g;
+	const float rawRoughnessA = specMapSRGB.r;
+	const float aoA = specMapSRGB.b;
+	const float3 diffuseColorA = diffuseMap * ( 1.0 - metallicA );
+	const float3 specularColorA = lerp( dielectricColor, diffuseMap, metallicA );
+#elif KENNY_PBR
+	const float3 diffuseColorA = diffuseMap;
+	float3 specularColorA;
+	float rawRoughnessA;
+#if MS_LIVE || MS_DEF
+	PBRFromSpecmap( specMapSRGB.rgb, specularColorA, rawRoughnessA, pc.rpShadingTune.z );
+#else
+	PBRFromSpecmap( specMapSRGB.rgb, specularColorA, rawRoughnessA );
+#endif
+	const float aoA = 1.0;
+	const float metallicA = saturate( ( max( max( specularColorA.r, specularColorA.g ), specularColorA.b ) - 0.04 ) / 0.96 );
+#else
+	const float rawRoughnessA = EstimateLegacyRoughness( specMapSRGB.rgb );
+	const float3 diffuseColorA = diffuseMap;
+	const float3 specularColorA = specMap.rgb;
+	const float aoA = 1.0;
+	const float metallicA = 0.0;
+#endif
+
+	float metallicB;
+	float rawRoughnessB;
+	float aoB;
+	float3 diffuseColorB;
+	float3 specularColorB;
+	if( dlUsePbrB )
+	{
+		metallicB = specMapBSRGB.g;
+		rawRoughnessB = specMapBSRGB.r;
+		aoB = specMapBSRGB.b;
+		diffuseColorB = diffuseMapB * ( 1.0 - metallicB );
+		specularColorB = lerp( dielectricColor, diffuseMapB, metallicB );
+	}
+	else
+	{
+#if KENNY_PBR
+		diffuseColorB = diffuseMapB;
+#if MS_LIVE || MS_DEF
+		PBRFromSpecmap( specMapBSRGB.rgb, specularColorB, rawRoughnessB, pc.rpShadingTune.z );
+#else
+		PBRFromSpecmap( specMapBSRGB.rgb, specularColorB, rawRoughnessB );
+#endif
+		aoB = 1.0;
+		metallicB = saturate( ( max( max( specularColorB.r, specularColorB.g ), specularColorB.b ) - 0.04 ) / 0.96 );
+#else
+		rawRoughnessB = EstimateLegacyRoughness( specMapBSRGB.rgb );
+		diffuseColorB = diffuseMapB;
+		specularColorB = specMapB.rgb;
+		aoB = 1.0;
+		metallicB = 0.0;
+#endif
+	}
+
+	const float metallic = dlNormalAOOnly ? metallicA : lerp( metallicA, metallicB, dlW );
+	const float dlRawRoughness = dlNormalAOOnly ? rawRoughnessA : lerp( rawRoughnessA, rawRoughnessB, dlW );
+#if MS_LIVE
+	float roughness = dlRawRoughness;
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( dlRawRoughness, xSpecAdd );
+#else
+	const float roughness = dlRawRoughness;
+#endif
+	const float glossiness = 1.0 - roughness;
+	float ao = dlNormalAOOnly ? lerp( aoA, min( aoA, aoB ), dlW ) : lerp( aoA, aoB, dlW );
+	float3 diffuseColor = dlNormalAOOnly ? diffuseColorA : lerp( diffuseColorA, diffuseColorB, dlW );
+	float3 specularColor = dlNormalAOOnly ? specularColorA : lerp( specularColorA, specularColorB, dlW );
+	const float3 dlDiffuseNoSpecular = dlNormalAOOnly ? diffuseMap : lerp( diffuseMap, diffuseMapB, dlW );
+
+#if defined( DEBUG_PBR )
+	diffuseColor = float3( 0.0, 0.0, 0.0 );
+	specularColor = float3( 0.0, 1.0, 0.0 );
+#endif
+
+	float3 kS = Fresnel_SchlickRoughness( specularColor, vDotN, roughness );
+	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
+#else
 #if USE_PBR
 	const float metallic = specMapSRGB.g;
 	// ---- MS ( T1 ) ----
@@ -904,6 +1082,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
 
 #endif
+#endif // USE_DUAL_LAYER
 
 	//diffuseColor = float3( 1.0, 1.0, 1.0 );
 	//diffuseColor = float3( 0.0, 0.0, 0.0 );
@@ -1180,7 +1359,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		float mbMax = max( max( mbG.r, mbG.g ), max( mbG.b, 1e-4 ) );
 		diffuseAO = ao * mbG / mbMax;
 	}
-	float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * diffuseAO * ( pc.rpDiffuseModifier.xyz * 1.0 );
+	float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * diffuseAO * ( effDiffuseModifier * 1.0 );
 	// ---- END TRACK J ----
 	
 	// ---- TRACK J ( noLSAO ): the large-scale depth AO ( LargeScaleDepthAO: six taps of the nearest probe's depth cube, the diffuse ambient times lerp( 1, largeAO, 0.5 ) ) is removed by the owner's ruling 35 of 2026-12-03 ----
@@ -1339,7 +1518,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	const bool probeCullOn = ( probeCullThresh > 0.0 ) && ( ( ambientFlags & 8u ) == 0u );
 	const bool roughMarchCap = ( ( ambientFlags & 32u ) != 0u );
 #if USE_SSR
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	const float4 ssrTap = dlUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
+#else
 	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
+#endif
 	const bool ssrProbeShare = ssrTap.a < 1.0;
 	const float probeShare = saturate( 1.0 - ssrTap.a );
 #else
@@ -1377,7 +1560,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	const float probeCullSpecAO = specAO;
 #endif
-	const float3 maxProbeW_A = specularScatterMat * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * probeCullSpecAO );
+	const float3 maxProbeW_A = specularScatterMat * effSpecularModifier * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * probeCullSpecAO );
 	const bool passStageA = !probeCullOn || ( max( maxProbeW_A.r, max( maxProbeW_A.g, maxProbeW_A.b ) ) > probeCullThresh );
 	// ---- Stage B: the probes' visibility, the exact guard, then the march and the three taps ----
 	[branch]
@@ -1397,7 +1580,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		specVisibility *= J35_ProbeReflectionGuardFromE( irradianceLum, j35E, j35EBlendRaw, blend, pc.rpLocalLightOrigin.xyz, ( ambientFlags & 1u ) != 0u, j35RawRatio );
 	}
 #endif
-	const float3 maxProbeW_B = specularScatterMat * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
+	const float3 maxProbeW_B = specularScatterMat * effSpecularModifier * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
 	const bool passStageB = passStageA && ( !probeCullOn || ( max( maxProbeW_B.r, max( maxProbeW_B.g, maxProbeW_B.b ) ) > probeCullThresh ) );
 	float3 radiance = float3( 0.0, 0.0, 0.0 );
 	[branch]
@@ -1463,7 +1646,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// TRACK J ( WP-J35 ): the guard rides in specVisibility, so the guarded probe term is radiance * specVisibility * reflOcclusion
 	// ( probe x occlusion for track K's WP-K5 ), weighted here by specularScatter * specAO * rpSpecularModifier; specularLight
 	// is today's whole probe reflection, and the fade horiz multiplies it below
-	float3 specularLight = radiance * specularScatterMat * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
+	float3 specularLight = radiance * specularScatterMat * specAO * specVisibility * reflOcclusion * effSpecularModifier;
 
 	//float3 lightColor = sRGBToLinearRGB( pc.rpAmbientColor.rgb );
 	float3 lightColor = ( pc.rpAmbientColor.rgb );
@@ -1474,13 +1657,20 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- TRACK K ( WP-K5 ): a tagged surface in a view that traces: the bounded weight over the reflection and the probe's
 	// uncovered share ( ssr_tap.inc.hlsl ); untagged draws compile the line below, as today ----
 #if USE_SSR
-	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatterMat * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
+#if USE_DUAL_LAYER
+	float3 ssrSpec = dlUseSsr
+		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb,
+							  radiance * specVisibility * reflOcclusion * specAO )
+		: ( specularLight * horiz * fragment.color.rgb );
+#else
+	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb,
 										 radiance * specVisibility * reflOcclusion * specAO );
+#endif
 	#if MS_LIVE
 	[branch]
 	if( retroBlend )
 	{
-		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * pc.rpSpecularModifier.xyz * fragment.color.rgb;
+		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * effSpecularModifier * fragment.color.rgb;
 		ssrSpec = lerp( ssrSpec, specRetro * retroHoriz * retroAtten, retroWeight );
 	}
 	#endif
@@ -1492,7 +1682,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( retroBlend )
 	{
-		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * pc.rpSpecularModifier.xyz;
+		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * effSpecularModifier;
 		result.color.rgb = ( diffuseLight * lightColor + lerp( specularLight * horiz, specRetro * retroHoriz * retroAtten, retroWeight ) ) * fragment.color.rgb;
 	}
 	else
@@ -1571,6 +1761,22 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.vdotNPlain = clamp( dot( llSurface.viewTS, llSurface.nPlain ), 0.0, 1.0 );
 	llSurface.vdotNShadowed = clamp( dot( llSurface.viewTS, llSurface.nShadowed ), 0.0, 1.0 );
 	// the interaction shaders' material ( their roughness is not the ambient term's under USE_PBR )
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+#if MS_LIVE
+	float llRoughness = max( 0.045, dlRawRoughness );
+	if( specAAOn )
+	{
+		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
+	}
+#elif MS_DEF
+	const float llRoughness = ApplySpecularAA( max( 0.045, dlRawRoughness ), xSpecAdd );
+#else
+	const float llRoughness = max( 0.045, dlRawRoughness );
+#endif
+	llSurface.diffuseColor = diffuseColor;
+	llSurface.diffuseNoSpecular = dlDiffuseNoSpecular;
+	llSurface.specularColor = specularColor;
+#else
 #if USE_PBR
 	// ---- MS ( T1 ) ----
 #if MS_LIVE
@@ -1611,6 +1817,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	// ---- END MS ----
 #endif
+#endif // USE_DUAL_LAYER
 	llSurface.rr = llRoughness * llRoughness;
 	// ---- WP-R2 ( Wave 1B ): the Chan diffuse precompute for the forward light loop ( BRDF.inc.hlsl ); formed once a pixel, only when the model is Chan ----
 #if MS_LIVE
@@ -1636,7 +1843,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( pc.rpPSXDistortions.w > 0.0 )
 	{
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+		llSurface.microCone = LK_MicroShadowCone( matAO, llRrrr );
+#else
 		llSurface.microCone = LK_MicroShadowCone( specMapSRGB.b, llRrrr );
+#endif
 	}
 #endif
 	// ---- END TRACK J ----
@@ -1659,8 +1870,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.energyFactor = 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0;
 	// ---- END MS ----
 	// the ambient pass's modifiers hold the surface's stage colours times r_lightScale, which a record's colour holds too
-	llSurface.diffuseStage = pc.rpDiffuseModifier.xyz * pc.rpForwardView.z;
-	llSurface.specularStage = pc.rpSpecularModifier.xyz * pc.rpForwardView.z;
+	llSurface.diffuseStage = effDiffuseModifier * pc.rpForwardView.z;
+	llSurface.specularStage = effSpecularModifier * pc.rpForwardView.z;
 	llSurface.vertexColor = fragment.color.rgb;
 	// The shadow filter's set-up, once per pixel. interactionSM.ps.hlsl's BlueNoise: the shadow disk's rotation, from
 	// the pixel alone. Its frac( x ) is written x - floor( x ) here: main has a local variable named frac

@@ -1607,6 +1607,8 @@ static	void	RegenerateTriangles( optIsland_t* island )
 		tri->material = island->group->material;
 		tri->mergeGroup = island->group->mergeGroup;
 		tri->emissivePanel = island->group->emissivePanel;
+		tri->decalProj = island->group->decalProj;
+		tri->decalFallback = island->group->decalFallback;
 		tri->stBase = island->group->stBase;	//puncho - camera-relative dmap st: the optVertex st below are relative to it
 
 		tri->v[0] = optTri->v[0]->v;

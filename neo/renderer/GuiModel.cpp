@@ -164,6 +164,8 @@ void idGuiModel::EmitSurfaces( float modelMatrixAbs[16], float modelMatrixRel[16
 			drawSurf->scissorRect.Intersect( guiSurf.clipRect );
 		}
 		drawSurf->sort = shader->GetSort();
+		drawSurf->decalProjId = 0;
+		drawSurf->surfFlags = 0;
 		drawSurf->pprPanelId = 0;
 
 		// process the shader expressions for conditionals / color / texcoords

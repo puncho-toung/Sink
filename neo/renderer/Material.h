@@ -417,6 +417,9 @@ typedef enum
 	// ---- WP-PPR0 ( Wave 3C ): the keyword "ppr" opts in to 1x planar pixel-projected reflections ( opaque & translucent ) ----
 	MF_PPR						= BIT( 18 ), // planar pixel-projected reflections ( mutually exclusive with MF_SSR / MF_RETROREFLECTIVE )
 	// ---- END WP-PPR0 ----
+	// ---- WP-DL0 ( Wave 3D ): "dualHeightBlend" / "*2" one-pass Forward+ dual-layer PBR Form (c) ----
+	MF_DUAL_LAYER				= BIT( 20 ),
+	// ---- END WP-DL0 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): "decalNormals [roughness]" stamps _currentNormals before GTAO/SSR ----
 	MF_DECAL_NORMALS			= BIT( 21 ),
 	// ---- END WP-DEC1 ----
@@ -1028,6 +1031,24 @@ public:
 	idImage*			GetDecalNormalImage() const { return decalNormalImage; }
 	idImage*			GetDecalMaskImage() const { return decalMaskImage; }
 	// ---- END WP-DEC1 ----
+	// ---- WP-DL0 ( Wave 3D ): one-pass Forward+ dual-layer PBR Form (c) ----
+	struct dualLayer_t
+	{
+		idImage*		bumpImage;
+		idImage*		diffuseImage;
+		idImage*		specularImage;
+		idVec3			diffuseColor;
+		idVec3			specularColor;
+		idVec4			bumpMatrix[2];
+		idVec4			diffuseMatrix[2];
+		float			heightSharpness;
+		float			heightBias;
+		bool			usePbrB;
+		bool			hasRmaodB;
+		bool			blendFromRed;
+	};
+	const dualLayer_t*	GetDualLayer() const { return TestMaterialFlag( MF_DUAL_LAYER ) ? &dualLayer : NULL; }
+	// ---- END WP-DL0 ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1316,6 +1337,9 @@ private:
 	idImage*			decalNormalImage;		// resolved SL_BUMP stage map, or NULL
 	idImage*			decalMaskImage;			// resolved SL_DIFFUSE or SL_AMBIENT alpha mask map, or NULL
 	// ---- END WP-DEC1 ----
+	// ---- WP-DL0 ( Wave 3D ): Layer-B storage ( kept separate from stages[] so Layer A keeps single-interaction Forward+/SSR/mirror compatibility ) ----
+	dualLayer_t			dualLayer;
+	// ---- END WP-DL0 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

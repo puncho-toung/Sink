@@ -56,6 +56,9 @@ struct VS_OUT
 	float4 texcoord0	: TEXCOORD0_centroid;
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	float4 texcoord3	: TEXCOORD3_centroid;
+#endif
 	float4 texcoord4	: TEXCOORD4_centroid;
 	float4 texcoord5	: TEXCOORD5_centroid;
 	float4 texcoord6	: TEXCOORD6_centroid;
@@ -162,6 +165,13 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.texcoord2.x = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixS );
 	result.texcoord2.y = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixT );
 
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	result.texcoord1.z = dot4( vertex.texcoord.xy, pc.rpLayerBBumpMatrixS );
+	result.texcoord1.w = dot4( vertex.texcoord.xy, pc.rpLayerBBumpMatrixT );
+	result.texcoord2.z = dot4( vertex.texcoord.xy, pc.rpLayerBDiffuseMatrixS );
+	result.texcoord2.w = dot4( vertex.texcoord.xy, pc.rpLayerBDiffuseMatrixT );
+#endif
+
 	// PSX affine texture mapping
 	if( pc.rpPSXDistortions.z > 0.0 )
 	{
@@ -172,6 +182,10 @@ void main( VS_IN vertex, out VS_OUT result )
 		result.texcoord0.xy *= warp;
 		result.texcoord1.xy *= warp;
 		result.texcoord2.xy *= warp;
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+		result.texcoord1.zw *= warp;
+		result.texcoord2.zw *= warp;
+#endif
 	}
 
 	//# calculate normalized vector to viewer in R1
@@ -230,5 +244,15 @@ void main( VS_IN vertex, out VS_OUT result )
 	//# for color : env[16] = 1, env[17] = 0
 	//# for 1.0-color : env[16] = -1, env[17] = 1
 	result.color = ( swizzleColor( vertex.color ) * pc.rpVertexColorModulate ) + pc.rpVertexColorAdd;
+#endif
+
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+#if USE_GPU_SKINNING
+	const float dlBlendW = 1.0f;
+#else
+	const uint dlFlags = uint( pc.rpLayerBSpecularModifier.w + 0.5 );
+	const float dlBlendW = ( ( dlFlags & 4u ) != 0u ) ? vertex.color.r : vertex.color.a;
+#endif
+	result.texcoord3 = float4( modelPosition.xyz, dlBlendW );
 #endif
 }
