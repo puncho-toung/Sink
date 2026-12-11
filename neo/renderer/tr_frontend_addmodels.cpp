@@ -1393,6 +1393,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			baseDrawSurf->extraGLState = 0;
 			// ---- TRACK T ( WP-T1 ) ----
 			baseDrawSurf->softParticle = tri->particleQuads ? 1 : 0;
+			baseDrawSurf->pprPanelId = 0;
 			// ---- END TRACK T ----
 
 			baseDrawSurf->material = shader;
@@ -2036,6 +2037,7 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 		memcpy( viewDef->drawSurfs, old, count );
 	}
 
+	drawSurf->pprPanelId = 0;
 	viewDef->drawSurfs[viewDef->numDrawSurfs] = drawSurf;
 	viewDef->numDrawSurfs++;
 
@@ -2085,6 +2087,24 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 		}
 	}
 	// ---- END WP-DEC1 ----
+	// ---- WP-PPR0..2 ( Wave 3C ): flag opaque and translucent MF_PPR views ( excluding GUI & depth-hacked surfaces ) ----
+	if( drawSurf->material != NULL && drawSurf->material->TestMaterialFlag( MF_PPR )
+			&& drawSurf->space != NULL && !drawSurf->space->isGuiSurface
+			&& !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f )
+	{
+		if( drawSurf->material->Coverage() == MC_TRANSLUCENT )
+		{
+			if( drawSurf->material->GetSort() >= SS_FAR )
+			{
+				viewDef->pprTranslucentSurfaces = true;
+			}
+		}
+		else
+		{
+			viewDef->pprOpaqueSurfaces = true;
+		}
+	}
+	// ---- END WP-PPR0..2 ----
 }
 
 /*
@@ -2157,6 +2177,10 @@ void R_AddModels()
 	tr.viewDef->hasDecalNormals = false;
 	tr.viewDef->hasDecalRoughness = false;
 	// ---- END WP-DEC1 ----
+	// ---- WP-PPR0..2 ( Wave 3C ): set again by R_LinkDrawSurfToView ----
+	tr.viewDef->pprOpaqueSurfaces = false;
+	tr.viewDef->pprTranslucentSurfaces = false;
+	// ---- END WP-PPR0..2 ----
 
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{

@@ -141,8 +141,9 @@ public:
 	}
 
 	// the pyramid from hiZ's mip 0 ( _cszBuffer, the render size ); review K-b, stage 2, 5: traced false ( a view whose only
-	// reader is the blood stage ) sets the view's sizes and makes the chain's image alone: no pyramid, no trace or resolve image
-	bool					BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced );
+	// reader is the blood stage ) sets the view's sizes and makes the chain's image alone unless needResolved ( WP-PPR1 )
+	bool					BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced, bool needResolved = false );
+	void					GetColorInfo( int outViewport[4], int outTexSize[2] ) const;
 	// the chain from the frame the tonemap or the shrink reads; frameIndex is the back end's frame counter
 	// TRACK K ( bloodcost ): levels: how many levels to make now ( 1: level 0 alone, which is all the blood stage reads );
 	// the rest wait, owed, until CompleteColor makes them from level 0 as BuildColor would have
@@ -165,6 +166,10 @@ public:
 	void					ClearFogCache();
 	bool					Resolve( nvrhi::ICommandList* commandList );		// after TraceAndResolve, timed apart
 	bool					ClearResolved( nvrhi::ICommandList* commandList );
+	void					MarkResolvedDirty()
+	{
+		m_ResolvedZero = false;
+	}
 	bool					ColorSupported() const			// the device writes the chain ( R11G11B10 as a UAV ): without it nothing traces
 	{
 		return m_ColorSupported;
@@ -240,9 +245,10 @@ public:
 	void					Poll( int frameIndex );
 
 private:
-	bool					MakeImages( int renderWidth, int renderHeight, bool traced );
-	bool					MakeImagesAt( int renderWidth, int renderHeight, bool traced );		// TRACK K ( K5b ): after ReleaseImages
-	bool					MakeTracedImages();		// review K-b, stage 2, 5: _ssrDepth, _ssrTrace, _ssrResolved at the render size
+	bool					MakeImages( int renderWidth, int renderHeight, bool needDepthTrace, bool needResolved );
+	bool					MakeImagesAt( int renderWidth, int renderHeight, bool needDepthTrace, bool needResolved );		// TRACK K ( K5b ): after ReleaseImages
+	bool					MakeResolvedImage();	// WP-PPR1: _ssrResolved separated from _ssrDepth/_ssrTrace
+	bool					MakeTracedImages();		// review K-b, stage 2, 5: _ssrDepth, _ssrTrace at the render size
 	void					SetViewSizes( int viewWidth, int viewHeight );
 	nvrhi::BindingSetHandle	ReduceSet( int pass, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int destMip );
 	nvrhi::BindingSetHandle	ReduceMultiSet( int uavCount, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int baseDestMip );
@@ -306,7 +312,8 @@ private:
 	int								m_ViewSize[2];			// this frame's view: its size, the levels' sizes follow it
 	int								m_ViewOrigin[2];
 	bool							m_Fresh;				// the chain's image is not cleared yet
-	bool							m_FreshTraced;			// review K-b, stage 2, 5: the pyramid's, trace's and resolve's are not
+	bool							m_FreshResolved;		// WP-PPR1: _ssrResolved is not cleared yet
+	bool							m_FreshTraced;			// review K-b, stage 2, 5: the pyramid's and trace's are not
 	bool							m_ColorSupported;		// R11G11B10 as an unordered access view
 
 	// binding sets by their inputs; dropped whenever the images are made again

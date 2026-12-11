@@ -414,6 +414,9 @@ typedef enum
 	MF_AO_NORECEIVE				= BIT( 16 ), // surfaces of this material take no ambient occlusion from GTAO
 	MF_AO_NOCAST				= BIT( 17 ), // surfaces of this material cast no ambient occlusion in GTAO
 	// ---- GTAO end ----
+	// ---- WP-PPR0 ( Wave 3C ): the keyword "ppr" opts in to 1x planar pixel-projected reflections ( opaque & translucent ) ----
+	MF_PPR						= BIT( 18 ), // planar pixel-projected reflections ( mutually exclusive with MF_SSR / MF_RETROREFLECTIVE )
+	// ---- END WP-PPR0 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): "decalNormals [roughness]" stamps _currentNormals before GTAO/SSR ----
 	MF_DECAL_NORMALS			= BIT( 21 ),
 	// ---- END WP-DEC1 ----

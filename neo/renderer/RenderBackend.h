@@ -45,6 +45,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/VolumetricFogPass.h"
 #include "Passes/SupersamplePass.h"		// TRACK J ( WP-J32 )
 #include "Passes/SsrPass.h"				// TRACK K ( WP-K4 )
+#include "Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
 #include "Passes/GtaoPass.h"			// GTAO ( 2026-12-03 )
 
 #include "PipelineCache.h"
@@ -534,6 +535,17 @@ private:
 	// where the chain is not last frame's ); DrawSingleInteraction then binds a tagged opaque draw's SSR twin ----
 	void							SsrTraceView( const viewDef_t* _viewDef );
 	// ---- TRACK K end ----
+	// ---- WP-PPR0..2 ( Wave 3C ): pixel-projected planar reflections ( Passes/PprPass.h ) ----
+	PprPass*						pprPass;
+	friend class PprPass;
+	bool							pprOpaqueView;			// WP-PPR1: main view has >= 1 planar opaque MF_PPR plane
+	bool							pprTranslucentView;		// WP-PPR2: main view has >= 1 planar translucent MF_PPR plane
+	bool							pprTranslucentReady;	// WP-PPR2: CaptureSceneColorForRefractPpr + ExecuteTranslucent succeeded
+	nvrhi::ITexture*				pprCapturedSceneColor;	// H3: shared scene-color capture for translucent PPR & future refraction
+	nvrhi::ITexture*				CaptureSceneColorForRefractPpr( const viewDef_t* _viewDef );
+	void							PprTraceOpaque( const viewDef_t* _viewDef );
+	void							PprTraceTranslucent( const viewDef_t* _viewDef );
+	// ---- END WP-PPR0..2 ----
 	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
 	// cleared at the frame's start ), the picture holds a capture of this map ( portalSkyValid: cleared at a map load whose
 	// frame captured none ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is that

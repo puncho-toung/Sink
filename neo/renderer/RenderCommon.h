@@ -103,6 +103,9 @@ struct drawSurf_t
 	// ---- TRACK T ( WP-T1 ) ----
 	byte					softParticle;		// 1 = particle quads ( Model_prt or deform particle ); sits in 4-byte padding after sort
 	// ---- END TRACK T ----
+	// ---- WP-PPR0..2 ( Wave 3C ): sits in existing tail padding ( sizeof( drawSurf_t ) <= 128 preserved ) ----
+	byte					pprPanelId;			// 0 = none, 1..8 = translucent PPR panel ID, 0xFF = curved opaque fallback to SSR
+	// ---- END WP-PPR0..2 ----
 	const float* 			shaderRegisters;	// evaluated and adjusted for referenceShaders
 	drawSurf_t* 			nextOnLight;		// viewLight chains
 	drawSurf_t** 			linkChain;			// defer linking to lights to a serial section to avoid a mutex
@@ -970,6 +973,29 @@ struct shadowSkipSet_t
 	bool		valid;					// false until the decide pass of track S fills the rest
 };
 
+// ---- WP-PPR0..2 / H4 ( Wave 3C ): CPU -> GPU planar reflector cluster descriptor ( 96 B, 16-byte aligned ) ----
+static const int PPR_MAX_PLANES = 8;
+
+struct alignas( 16 ) pprPlane_t
+{
+	idVec4		plane;				// xyz = unit normal ( renderOrigin-relative ), w = d ( dot( n, x ) + d = 0 )
+	idVec4		centerAndExtU;		// xyz = cluster center ( renderOrigin-relative ), w = halfExtentU
+	idVec4		axisUAndExtV;		// xyz = unit axis U, w = halfExtentV
+	idVec4		axisVAndPad;		// xyz = unit axis V, w = 0
+	int			scissor[4];			// top-down NVRHI pixel rect [ x1, y1, x2, y2 ] inclusive in view coords
+	uint32		meta[4];			// [0] = occluderMask, [1] = atlasOffset ( WP-PPR2 ), [2] = atlasStride ( WP-PPR2 ), [3] = flags ( bit0 = translucent, bit1 = external H4 )
+};
+compile_time_assert( sizeof( pprPlane_t ) == 96 );
+
+struct pprView_t
+{
+	int			numOpaquePlanes;
+	int			numTranslucentPlanes;
+	pprPlane_t	opaquePlanes[ PPR_MAX_PLANES ];
+	pprPlane_t	translucentPlanes[ PPR_MAX_PLANES ];
+};
+// ---- END WP-PPR0..2 ----
+
 struct viewDef_t
 {
 	lightGatherArea_t* lightGatherAreas;
@@ -1058,6 +1084,11 @@ struct viewDef_t
 	bool				hasDecalNormals;
 	bool				hasDecalRoughness;
 	// ---- END WP-DEC1 ----
+	// ---- WP-PPR0..2 ( Wave 3C ): cleared in R_RenderView, set by R_LinkDrawSurfToView / R_ExtractPprPlanes ----
+	bool				pprOpaqueSurfaces;
+	bool				pprTranslucentSurfaces;
+	pprView_t*			pprView;
+	// ---- END WP-PPR0..2 ----
 	// ---- TRACK J ( WP-J17 ): the view's projection takes TAA's jitter: the frame runs TAA and the view is not a capture
 	// ( R_SetupProjectionMatrix; the offset itself may be 0 at r_taaJitter 0 ). The shadow filter rotates and SSAO reads the
 	// jitter only where this holds, so a view without TAA draws a still picture on a still camera ----
@@ -1171,6 +1202,12 @@ ID_INLINE idVec3 R_RelativeEye( const viewDef_t* viewDef )
 	}
 	return ( idVec3d( viewDef->renderView.vieworg ) - viewDef->renderOrigin ).ToVec3();
 }
+
+// ---- WP-PPR0 / H4 ( Wave 3C ): zero-authoring planar reflector extraction & external plane hook ----
+void R_ExtractPprPlanes( viewDef_t* viewDef );
+void R_PprRegisterExternalPlane( const viewDef_t* viewDef, const idPlane& worldPlane, const idBounds& worldBounds, bool translucent = true );
+void R_PprClearExternalPlanes();
+// ---- END WP-PPR0 / H4 ----
 
 // ---- TRACK J ( WP-J32 ): supersampling's sizes ( supersample-2026-11-27/00-PROPOSAL.md, 2.1 and 2.2 ) ----
 // A length in window pixels times the factor, which is held in quarters of a pixel an axis ( 4 = 1, 6 = 1.5, 8 = 2 ),
@@ -1494,6 +1531,10 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_DECAL_NORMALS_RMW,
 	BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED,
 	// ---- END WP-DEC1 ----
+	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layouts ----
+	BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR,
+	BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED,
+	// ---- END WP-PPR2 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -1984,6 +2025,10 @@ extern idCVar r_decalNormals;
 extern idCVar r_decalNormalsStrength;
 extern idCVar r_coneSpecularAO;
 extern idCVar r_ssrFogAttenuate;
+extern idCVar r_ppr;
+extern idCVar r_pprMaxPlanes;
+extern idCVar r_pprPlanarEpsilon;
+extern idCVar r_pprDebug;
 extern idCVar r_ssaoDebug;
 extern idCVar r_useHierarchicalDepthBuffer;
 

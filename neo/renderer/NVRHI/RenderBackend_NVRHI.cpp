@@ -42,6 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../ColorLut.h"
 // ---- END TRACK K ----
 #include "../Passes/LightFroxelPass.h"			// TRACK L ( WP-L1 )
+#include "../Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
 
 #include "nvrhi/utils.h"
 #include <sys/DeviceManager.h>
@@ -285,6 +286,12 @@ void idRenderBackend::Init()
 	// ---- WP-R7 ( Wave 3B ) ----
 	brdfConeLut.Reset();
 	// ---- END WP-R7 ----
+	// ---- WP-PPR0..2 ( Wave 3C ) ----
+	pprOpaqueView = false;
+	pprTranslucentView = false;
+	pprTranslucentReady = false;
+	pprCapturedSceneColor = NULL;
+	// ---- END WP-PPR0..2 ----
 
 	// Maximum resolution of one tile within tiled shadow map. Resolution must be power of two and
 	// square, since quad-tree for managing tiles will not work correctly otherwise. Furthermore
@@ -398,6 +405,12 @@ void idRenderBackend::Shutdown()
 	// ---- WP-R7 ( Wave 3B ) ----
 	brdfConeLut.Reset();
 	// ---- END WP-R7 ----
+	// ---- WP-PPR0..2 ( Wave 3C ) ----
+	pprOpaqueView = false;
+	pprTranslucentView = false;
+	pprTranslucentReady = false;
+	pprCapturedSceneColor = NULL;
+	// ---- END WP-PPR0..2 ----
 
 	// ---- TRACK J ( WP-J35 ): screenshotHDR's texture, still held if an error left the command before it released it ----
 	R_HDRShotRequest( false );
@@ -842,6 +855,40 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		return;
 	}
 	// ---- TRACK K end ----
+	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layout extends BINDING_LAYOUT_FORWARD[_SKINNED] set 2 with t26, t33, t34, t35 ----
+	if( type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR || type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED )
+	{
+		const int baseType = ( type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR ) ? BINDING_LAYOUT_FORWARD : BINDING_LAYOUT_FORWARD_SKINNED;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& pprDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			pprDesc[i] = baseDesc[i];
+		}
+		nvrhi::ITexture* hiZ = ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
+		if( hiZ == NULL )
+		{
+			hiZ = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		}
+		nvrhi::ITexture* sceneCol = pprCapturedSceneColor;
+		if( sceneCol == NULL )
+		{
+			sceneCol = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		}
+		nvrhi::IBuffer* transAtlas = ( pprPass != NULL ) ? pprPass->GetTransAtlas() : NULL;
+		nvrhi::IBuffer* transData = ( pprPass != NULL ) ? pprPass->GetTransDataBuffer() : NULL;
+		if( transAtlas == NULL || transData == NULL )
+		{
+			common->FatalError( "BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR bound without allocated _pprTransAtlas / _pprTransData" );
+		}
+		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 26, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ) );
+		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::RawBuffer_SRV( 33, transAtlas ) );
+		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 34, sceneCol ) );
+		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 35, transData ) );
+		return;
+	}
+	// ---- END WP-PPR2 ----
 
 	// ---- TRACK L ( WP-L1 ): interactionSM light froxel twins (+t8/t9 in set 2, +s4 LinearClamp in set 3) ----
 	if( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL || type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED
@@ -3327,18 +3374,27 @@ void idRenderBackend::GL_StartFrame()
 	// ---- TRACK K ( WP-K4 ): the reflections' pass ( its programs; its images and the census's counters wait for a view that
 	// wants them ) is made only while r_ssr is on or an ssrDump or ssrCensus waits: nothing of it exists otherwise ----
 	extern idCVar r_ssr;
-	if( !ssrPass && ( r_ssr.GetBool() || SsrPass::RequestsPending() ) )
+	extern idCVar r_ppr;
+	if( !ssrPass && ( r_ssr.GetBool() || r_ppr.GetBool() || SsrPass::RequestsPending() ) )
 	{
 		ssrPass = new SsrPass( deviceManager->GetDevice() );
 	}
-	// K5b: at r_ssr 0 the pass lets its images go ( 26 to 100 MB ); the programs stay until ClearCaches
-	if( ssrPass && !r_ssr.GetBool() )
+	// K5b: at r_ssr 0 && r_ppr 0 the pass lets its images go ( 26 to 100 MB ); the programs stay until ClearCaches
+	if( ssrPass && !r_ssr.GetBool() && !r_ppr.GetBool() )
 	{
 		ssrPass->ReleaseImages();
 		if( taaPass )
 		{
 			taaPass->ClearSsrCache();
 		}
+	}
+	if( !pprPass && r_ppr.GetBool() )
+	{
+		pprPass = new PprPass( deviceManager->GetDevice() );
+	}
+	if( pprPass && !r_ppr.GetBool() )
+	{
+		pprPass->ReleaseImages();
 	}
 	// ---- TRACK K end ----
 
@@ -3918,6 +3974,17 @@ void idRenderBackend::ClearCaches()
 		delete supersamplePass;
 		supersamplePass = nullptr;
 	}
+	// ---- WP-PPR0..2 ( Wave 3C ): delete before SsrPass so cached binding sets release cleanly ----
+	pprOpaqueView = false;
+	pprTranslucentView = false;
+	pprTranslucentReady = false;
+	pprCapturedSceneColor = NULL;
+	if( pprPass )
+	{
+		delete pprPass;
+		pprPass = nullptr;
+	}
+	// ---- END WP-PPR0..2 ----
 	// ---- TRACK K ( WP-K4 ): its sets name the scene's images, which a resize makes again ----
 	if( ssrPass )
 	{
@@ -4166,6 +4233,11 @@ idRenderBackend::idRenderBackend()
 	bloodPrevClipComputed = false;
 	ssrFrameIndex = 0;
 	// ---- TRACK K end ----
+	// ---- WP-PPR0..2 ( Wave 3C ) ----
+	pprPass = nullptr;
+	pprOpaqueView = false;
+	pprTranslucentView = false;
+	// ---- END WP-PPR0..2 ----
 	froxelFogParmsWindowWritten = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
@@ -4210,6 +4282,12 @@ idRenderBackend::idRenderBackend()
 	// ---- WP-RETRO ( Wave 1A ) ----
 	shadingRetroView = false;
 	// ---- END WP-RETRO ----
+	// ---- WP-PPR0..2 ( Wave 3C ) ----
+	pprOpaqueView = false;
+	pprTranslucentView = false;
+	pprTranslucentReady = false;
+	pprCapturedSceneColor = NULL;
+	// ---- END WP-PPR0..2 ----
 
 	memset( &glConfig, 0, sizeof( glConfig ) );
 

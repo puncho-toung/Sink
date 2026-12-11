@@ -339,6 +339,10 @@ idCVar r_decalNormals( "r_decalNormals", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVA
 idCVar r_decalNormalsStrength( "r_decalNormalsStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "global normal/roughness stamp strength multiplier for decalNormals decals ( WP-DEC1 )" );
 idCVar r_coneSpecularAO( "r_coneSpecularAO", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "use 32x32x8 3D cone BRDF LUT and scale-separated specular AO ( WP-R7 )" );
 idCVar r_ssrFogAttenuate( "r_ssrFogAttenuate", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "attenuate SSR reflection rays by volumetric fog transmittance ( WP-R7 )" );
+idCVar r_ppr( "r_ppr", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "opt-in pixel-projected planar reflections on ppr-tagged planar surfaces ( WP-PPR0..2 )" );
+idCVar r_pprMaxPlanes( "r_pprMaxPlanes", "8", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "maximum clustered planar PPR reflectors per view ( WP-PPR0 )", 1, 8 );
+idCVar r_pprPlanarEpsilon( "r_pprPlanarEpsilon", "0.25", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "maximum vertex-to-plane deviation in world units for automatic PPR planarity validation ( WP-PPR0 )", 0.01f, 8.0f );
+idCVar r_pprDebug( "r_pprDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "PPR debug overlay: 1 = plane scissors & mask, 2 = intermediate offsets, 3 = resolved RGB, 4 = resolved coverage ( WP-PPR1 )", 0, 4 );
 idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = the ambient occlusion term drawn in red under the lights ( aoDump writes the term itself to a file )" );
 idCVar r_useHierarchicalDepthBuffer( "r_useHierarchicalDepthBuffer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 

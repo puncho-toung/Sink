@@ -342,8 +342,11 @@ const idList<bindingLayoutType_t, TAG_RENDER> rpMaximalSet9LayoutTypes = { BINDI
 	BINDING_LAYOUT_SSR_GBUFFER, BINDING_LAYOUT_SSR_GBUFFER_SKINNED, BINDING_LAYOUT_SSR_CENSUS, BINDING_LAYOUT_SSR_CENSUS_SKINNED,
 	// ---- TRACK K end ----
 	// ---- TRACK K ( WP-K5 ): the SSR twins' layouts carry their bases' parm set 9 ( and rings, FroxelFogParmRing ) ----
-	BINDING_LAYOUT_FORWARD_SSR, BINDING_LAYOUT_FORWARD_SSR_SKINNED, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED
+	BINDING_LAYOUT_FORWARD_SSR, BINDING_LAYOUT_FORWARD_SSR_SKINNED, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED,
 	// ---- TRACK K end ----
+	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layouts carry parm set 9 + ring ----
+	BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR, BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED
+	// ---- END WP-PPR2 ----
 };
 
 // SRS - rpMaximalSets have more than 16 idVec4 entries (>16*16 = 256 bytes) and are useful for MoltenVK on Apple platforms where the push constant limit is 4096 bytes
@@ -936,6 +939,12 @@ enum
 	BUILTIN_DECAL_NORMALS_RMW,
 	BUILTIN_DECAL_NORMALS_RMW_SKINNED,
 	// ---- END WP-DEC1 ----
+	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward builtins ----
+	BUILTIN_FORWARD_TRANSLUCENT_XPPR,
+	BUILTIN_FORWARD_TRANSLUCENT_SKINNED_XPPR,
+	BUILTIN_FORWARD_TRANSLUCENT_PBR_XPPR,
+	BUILTIN_FORWARD_TRANSLUCENT_PBR_SKINNED_XPPR,
+	// ---- END WP-PPR2 ----
 	MAX_BUILTINS
 };
 
@@ -1555,6 +1564,11 @@ public:
 	{
 		BindShader_Builtin( BUILTIN_FORWARD_TRANSLUCENT + ( pbr ? 2 : 0 ) + ( skinned ? 1 : 0 ) );
 	}
+	compile_time_assert( BUILTIN_FORWARD_TRANSLUCENT_PBR_SKINNED_XPPR == BUILTIN_FORWARD_TRANSLUCENT_XPPR + 3 );
+	void	BindShader_ForwardTranslucentPpr( bool skinned, bool pbr )
+	{
+		BindShader_Builtin( BUILTIN_FORWARD_TRANSLUCENT_XPPR + ( pbr ? 2 : 0 ) + ( skinned ? 1 : 0 ) );
+	}
 	// ---- END TRACK F ----
 	// ---- TRACK V: BindShader helpers ----
 	// V5: the fogged twins of BindShader_TextureVertexColor, ..._Skinned and BindShader_TextureTexGenVertexColor. The
@@ -1735,6 +1749,12 @@ public:
 			case BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED:
 				return BINDING_LAYOUT_GBUFFER_SKINNED;
 			// ---- END WP-DEC1 ----
+			// ---- WP-PPR2 ( Wave 3C ): translucent PPR shares forward parm set rings ----
+			case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR:
+				return BINDING_LAYOUT_FORWARD;
+			case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED:
+				return BINDING_LAYOUT_FORWARD_SKINNED;
+			// ---- END WP-PPR2 ----
 			default:
 				return layoutType;
 		}

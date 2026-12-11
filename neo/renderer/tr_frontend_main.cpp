@@ -1181,6 +1181,9 @@ void R_RenderView( viewDef_t* parms )
 	parms->hasBumpyEnv2 = false;
 	parms->hasDecalNormals = false;
 	parms->hasDecalRoughness = false;
+	parms->pprOpaqueSurfaces = false;
+	parms->pprTranslucentSurfaces = false;
+	parms->pprView = NULL;
 	parms->readsCurrentRender = false;
 	// ---- TRACK K end ----
 
@@ -1340,6 +1343,10 @@ void R_RenderView( viewDef_t* parms )
 
 	// sort all the ambient surfaces for translucency ordering
 	R_SortDrawSurfs( tr.viewDef->drawSurfs, tr.viewDef->numDrawSurfs );
+
+	// ---- WP-PPR0 / H4 ( Wave 3C ): cluster visible MF_PPR planes + external H4 planes ----
+	R_ExtractPprPlanes( tr.viewDef );
+	// ---- END WP-PPR0 / H4 ----
 
 	// generate any subviews (mirrors, cameras, etc) before adding this view
 	if( R_GenerateSubViews( tr.viewDef->drawSurfs, tr.viewDef->numDrawSurfs ) )

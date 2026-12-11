@@ -36,6 +36,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "VolumetricFogPass_cb.h"
 #include "LightFroxelPass.h"
 #include "SsrPass.h"
+#include "PprPass.h"
 #include "renderer/VolumetricFog.h"		// the take rule and the reach
 #include "renderer/MediaLayers.h"		// TRACK M ( WP-B1 ): the CPU twin, for the probe of the fallback's boxes
 #include "sys/DeviceManager.h"			// WP-R3: deviceManager->GetComputeWaveOpsSupported() for the wave-cull inject
@@ -637,6 +638,10 @@ void VolumetricFogPass::ReleaseVolume()
 	if( backEnd.ssrPass != NULL )
 	{
 		backEnd.ssrPass->ClearFogCache();
+	}
+	if( backEnd.pprPass != NULL )
+	{
+		backEnd.pprPass->ClearFogCache();
 	}
 	InvalidateInjectSets();
 }

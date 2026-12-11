@@ -27,6 +27,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #include "renderer/RenderCommon.h"
 #include "SsrPass.h"
+#include "PprPass.h"
 
 // TRACK K ( WP-K4 ): what the reflections' trace reads ( SsrPass.h )
 
@@ -78,6 +79,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	memset( m_ColorViewport, 0, sizeof( m_ColorViewport ) );
 	memset( m_DumpView, 0, sizeof( m_DumpView ) );
 	m_Fresh = false;
+	m_FreshResolved = false;
 	memset( m_DepthSize, 0, sizeof( m_DepthSize ) );
 	memset( m_ColorSize, 0, sizeof( m_ColorSize ) );
 	memset( m_SetKeys, 0, sizeof( m_SetKeys ) );
@@ -341,21 +343,25 @@ static void SsrColorSizes( int viewWidth, int viewHeight, int sizes[SSR_COLOR_LE
 	}
 }
 
-bool SsrPass::MakeImages( int renderWidth, int renderHeight, bool traced )
+bool SsrPass::MakeImages( int renderWidth, int renderHeight, bool needDepthTrace, bool needResolved )
 {
 	// review K-b, stage 2, 5: the images of this size are made ( m_RenderSize is set only when they are ); a view that traces
-	// adds the pyramid's, trace's and resolve's images to a chain a blood-only view made, and keeps them to the next release
-	// ( a map load or r_ssr 0, as K5b's ), so turning between a mirror and a pool makes nothing again
+	// adds the pyramid's and trace's images, while a PPR-only view adds only _ssrResolved
+	const bool wantResolved = needResolved || needDepthTrace;
 	if( m_RenderSize[0] > 0 && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight )
 	{
-		return !traced || m_Depth || MakeTracedImages();
+		if( wantResolved && !m_Resolved && !MakeResolvedImage() )
+		{
+			return false;
+		}
+		return !needDepthTrace || m_Depth || MakeTracedImages();
 	}
 	ReleaseImages();
 	if( renderWidth < 2 || renderHeight < 2 )
 	{
 		return false;
 	}
-	return MakeImagesAt( renderWidth, renderHeight, traced );
+	return MakeImagesAt( renderWidth, renderHeight, needDepthTrace, wantResolved );
 }
 
 /*
@@ -393,6 +399,10 @@ void SsrPass::ReleaseImages()
 	}
 	m_Trace = nullptr;
 	m_Resolved = nullptr;
+	if( backEnd.pprPass != NULL )
+	{
+		backEnd.pprPass->ClearSsrCache();
+	}
 	for( int i = 0; i < 3; i++ )
 	{
 		m_TraceSets[i] = nullptr;
@@ -420,6 +430,9 @@ void SsrPass::ReleaseImages()
 	m_ColorFrame = -1;
 	m_ColorLevels = 0;		// TRACK K ( bloodcost, C8; Neon's review, 7 )
 	m_RenderSize[0] = m_RenderSize[1] = 0;
+	m_Fresh = false;
+	m_FreshResolved = false;
+	m_FreshTraced = false;
 	m_ResolvedZero = false;
 	m_Sleeping = false;
 	m_WakeCountRead = -1;			// K5b form A: a new map or size counts again before it sleeps
@@ -436,7 +449,7 @@ void SsrPass::ReleaseImages()
 SsrPass::MakeImagesAt
 ========================
 */
-bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight, bool traced )
+bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight, bool needDepthTrace, bool needResolved )
 {
 	nvrhi::TextureDesc desc;
 	desc.dimension = nvrhi::TextureDimension::Texture2D;
@@ -468,8 +481,38 @@ bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight, bool traced )
 	m_RenderSize[0] = renderWidth;
 	m_RenderSize[1] = renderHeight;
 	m_Fresh = true;
-	// review K-b, stage 2, 5: the pyramid's, trace's and resolve's images only for a view that traces
-	return !traced || MakeTracedImages();
+	if( ( needResolved || needDepthTrace ) && !MakeResolvedImage() )
+	{
+		return false;
+	}
+	// review K-b, stage 2, 5: the pyramid's and trace's images only for a view that traces SSR
+	return !needDepthTrace || MakeTracedImages();
+}
+
+bool SsrPass::MakeResolvedImage()
+{
+	if( m_Resolved )
+	{
+		return true;
+	}
+	nvrhi::TextureDesc desc;
+	desc.dimension = nvrhi::TextureDimension::Texture2D;
+	desc.isUAV = true;
+	desc.initialState = nvrhi::ResourceStates::ShaderResource;
+	desc.keepInitialState = true;
+	desc.mipLevels = 1;
+	desc.format = nvrhi::Format::RGBA16_FLOAT;
+	desc.width = m_RenderSize[0];
+	desc.height = m_RenderSize[1];
+	desc.debugName = "_ssrResolved";
+	m_Resolved = m_Device->createTexture( desc );
+	if( !m_Resolved )
+	{
+		common->Warning( "SsrPass: the device could not make _ssrResolved ( %i x %i )", m_RenderSize[0], m_RenderSize[1] );
+		return false;
+	}
+	m_FreshResolved = true;
+	return true;
 }
 
 /*
@@ -477,9 +520,7 @@ bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight, bool traced )
 SsrPass::MakeTracedImages
 
 Review K-b, stage 2, 5: the images a view that traces needs beside the chain, at the render size the chain was made for:
-the pyramid, the trace's result at half the render size and the resolve's at the render size. A view whose only reader is
-the blood stage needs none of them ( the stage reads the chain, the engine's depth and normals ): 22.6 MB at 1920 x 1080,
-89.7 MB at 3840 x 2160 not held in a map with blood and no tagged material
+the pyramid and the trace's result at half the render size. A PPR-only view skips both via MakeResolvedImage().
 ========================
 */
 bool SsrPass::MakeTracedImages()
@@ -500,25 +541,20 @@ bool SsrPass::MakeTracedImages()
 	desc.debugName = "_ssrDepth";
 	m_Depth = m_Device->createTexture( desc );
 
-	// ---- TRACK K ( WP-K5 ): the trace's result at half the render size, the resolve's at the render size ----
+	// ---- TRACK K ( WP-K5 ): the trace's result at half the render size ----
 	desc.mipLevels = 1;
 	desc.format = nvrhi::Format::RGBA16_FLOAT;
 	desc.width = ( m_RenderSize[0] + 1 ) / 2;
 	desc.height = ( m_RenderSize[1] + 1 ) / 2;
 	desc.debugName = "_ssrTrace";
 	m_Trace = m_Device->createTexture( desc );
-	desc.width = m_RenderSize[0];
-	desc.height = m_RenderSize[1];
-	desc.debugName = "_ssrResolved";
-	m_Resolved = m_Device->createTexture( desc );
 	// ---- TRACK K end ----
 
-	if( !m_Depth || !m_Trace || !m_Resolved )
+	if( !m_Depth || !m_Trace )
 	{
 		common->Warning( "SsrPass: the device could not make the reflections' images ( %i x %i )", m_RenderSize[0], m_RenderSize[1] );
 		m_Depth = nullptr;
 		m_Trace = nullptr;
-		m_Resolved = nullptr;
 		return false;
 	}
 	m_FreshTraced = true;
@@ -627,14 +663,30 @@ padding ), each level after it from the one before. NVRHI puts the barrier betwe
 reads ( one mip a binding, each tracked apart ). The images' first use clears them whole
 ========================
 */
-bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced )
+void SsrPass::GetColorInfo( int outViewport[4], int outTexSize[2] ) const
+{
+	memcpy( outViewport, m_ColorViewport, sizeof( m_ColorViewport ) );
+	if( m_Color )
+	{
+		const nvrhi::TextureDesc& desc = m_Color->getDesc();
+		outTexSize[0] = ( int )desc.width;
+		outTexSize[1] = ( int )desc.height;
+	}
+	else
+	{
+		outTexSize[0] = 0;
+		outTexSize[1] = 0;
+	}
+}
+
+bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced, bool needResolved )
 {
 	if( !m_Valid || hiZ == NULL )
 	{
 		return false;
 	}
 	const nvrhi::TextureDesc& hiZDesc = hiZ->getDesc();
-	if( !MakeImages( hiZDesc.width, hiZDesc.height, traced ) )
+	if( !MakeImages( hiZDesc.width, hiZDesc.height, traced, needResolved ) )
 	{
 		return false;
 	}
@@ -657,14 +709,21 @@ bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ
 		}
 		m_Fresh = false;
 	}
+	if( m_FreshResolved )
+	{
+		if( m_Resolved )
+		{
+			commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+		}
+		m_FreshResolved = false;
+		m_ResolvedZero = true;
+	}
 	if( m_FreshTraced )		// review K-b, stage 2, 5: made apart from the chain's
 	{
 		commandList->clearTextureFloat( m_Depth, nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
-		// TRACK K ( WP-K5 ): the trace's and the resolve's images start empty ( no reflection )
+		// TRACK K ( WP-K5 ): the trace's image starts empty ( no reflection )
 		commandList->clearTextureFloat( m_Trace, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-		commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		m_FreshTraced = false;
-		m_ResolvedZero = true;
 	}
 	// K5b form A: asleep, the pyramid waits; review K-b, stage 2, 5: a view that does not trace builds none ( the blood stage
 	// reads the chain and the engine's own depth )

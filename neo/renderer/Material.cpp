@@ -2772,6 +2772,13 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- TRACK K end ----
+		// ---- WP-PPR0 ( Wave 3C ): the opt-in to pixel-projected planar reflections ----
+		else if( !token.Icmp( "ppr" ) )
+		{
+			SetMaterialFlag( MF_PPR );
+			continue;
+		}
+		// ---- END WP-PPR0 ----
 		// ---- GTAO ( 2026-12-03 ): a material's surfaces left out of GTAO, as receivers or as occluders; words on their own ----
 		else if( !token.Icmp( "aoNoReceive" ) )
 		{
@@ -3956,6 +3963,34 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	// ---- END TRACK J ----
 
+	// ---- WP-PPR0 ( Wave 3C ): ppr takes precedence over ssr; opaque ppr needs 1 interaction, translucent allows 0 or 1 ----
+	if( TestMaterialFlag( MF_PPR ) && TestMaterialFlag( MF_SSR ) )
+	{
+		common->Warning( "material '%s': the keyword 'ppr' replaces 'ssr'; 'ssr' ignored", GetName() );
+		ClearMaterialFlag( MF_SSR );
+	}
+	if( TestMaterialFlag( MF_PPR ) )
+	{
+		int counts[3] = { 0, 0, 0 };
+		for( i = 0 ; i < numStages ; i++ )
+		{
+			counts[0] += ( pd->parseStages[i].lighting == SL_BUMP ) ? 1 : 0;
+			counts[1] += ( pd->parseStages[i].lighting == SL_DIFFUSE ) ? 1 : 0;
+			counts[2] += ( pd->parseStages[i].lighting == SL_SPECULAR ) ? 1 : 0;
+		}
+		if( counts[0] > 1 || counts[1] > 1 || counts[2] > 1 )
+		{
+			common->Warning( "material '%s': the keyword 'ppr' needs at most one interaction ( %i bump, %i diffuse, %i specular stages ); ignored", GetName(), counts[0], counts[1], counts[2] );
+			ClearMaterialFlag( MF_PPR );
+		}
+		else if( coverage != MC_TRANSLUCENT && counts[0] + counts[1] + counts[2] == 0 )
+		{
+			common->Warning( "material '%s': the keyword 'ppr' on an opaque surface needs at least one lit stage; ignored", GetName() );
+			ClearMaterialFlag( MF_PPR );
+		}
+	}
+	// ---- END WP-PPR0 ----
+
 	// ---- TRACK K ( WP-K4 ): a translucent surface is not in the G-buffer, so the word does nothing there
 	// ( R_LinkDrawSurfToView never flags a view for it ). A material of several interactions has a roughness each, which
 	// one G-buffer value cannot hold ( and the forward lists take only materials of one interaction ): the word is
@@ -3989,11 +4024,12 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	// ---- TRACK K end ----
 
 	// ---- WP-RETRO ( Wave 1A ): the retro lobe and the screen-space reflections both claim the specular: a retro
-	// material keeps its lobe and loses the word "ssr" ( Phase 3: MF_PPR / MF_DUAL_LAYER will be guarded here too ) ----
-	if( TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f && TestMaterialFlag( MF_SSR ) )
+	// material keeps its lobe and loses "ssr" / "ppr" ----
+	if( TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f && ( TestMaterialFlag( MF_SSR ) || TestMaterialFlag( MF_PPR ) ) )
 	{
-		common->Warning( "material '%s': the keyword 'retroreflective' replaces the specular the keyword 'ssr' reflects; 'ssr' ignored", GetName() );
+		common->Warning( "material '%s': the keyword 'retroreflective' replaces the specular the keywords 'ssr'/'ppr' reflect; 'ssr'/'ppr' ignored", GetName() );
 		ClearMaterialFlag( MF_SSR );
+		ClearMaterialFlag( MF_PPR );
 	}
 	// ---- END WP-RETRO ----
 

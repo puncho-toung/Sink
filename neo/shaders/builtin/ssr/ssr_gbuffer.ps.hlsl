@@ -172,9 +172,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 
 #if SSR_CENSUS
-	// a census draws every lit material: only a tagged one in a view that traces writes its roughness ( rpLocalLightOrigin.z ),
+	// a census draws every lit material: only a tagged one in a view that traces ( or an opaque PPR surface ) writes its roughness ( rpLocalLightOrigin.z / .w ),
 	// every other keeps the plain program's 1, so a census frame's alpha is the frame's as without it
-	const float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 ) ? roughness : 1.0;
+	const float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? roughness : 1.0;
 #else
 	const float alphaOut = roughness;
 #endif
@@ -197,7 +197,8 @@ void main( PS_IN fragment, out PS_OUT result )
 		globalNormal.z = dot3( localNormal, fragment.texcoord6.xyz );
 
 		result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;
-		result.color.a = alphaOut;
+		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
+		result.color.a = alphaOut + pprBias;
 	}
 	else
 	{
@@ -250,8 +251,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 
 		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
+		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
 		result.color.rgb = ( globalNormal * 0.5 + 0.5 ) * w;
-		result.color.a = alphaOut * w;
+		result.color.a = ( pprBias > 0.0 ) ? ( 2.0 + alphaOut ) : ( alphaOut * w );
 	}
 	// ---- END WP-R0 ----
 

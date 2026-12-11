@@ -515,6 +515,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSR].pcSurfLights = true;
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSR_SKINNED].pcSurfLights = true;
 	// ---- TRACK K end ----
+	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR layouts share forward volatile uniforms + pcSurfLights ----
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR].pcSurfLights = true;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED].pcSurfLights = true;
+	// ---- END WP-PPR2 ----
 
 	auto defaultLayoutDesc = nvrhi::BindingLayoutDesc()
 							 .setVisibility( nvrhi::ShaderType::Pixel )
@@ -754,6 +760,24 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		};
 	}
 	// ---- TRACK K end ----
+	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layout ( base forward + t26 hiZ, t33 atlas, t34 scene color, t35 trans data ) ----
+	{
+		nvrhi::BindingLayoutDesc forwardTransPprLayoutDesc = forwardLayoutDesc;
+		forwardTransPprLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 26 ) )				// _cszBuffer mip 0
+								 .addItem( nvrhi::BindingLayoutItem::RawBuffer_SRV( 33 ) )			// _pprTransAtlas
+								 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 34 ) )			// t_PprCurrentColor
+								 .addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 35 ) );	// _pprTransData
+		auto forwardTransPprLayout = device->createBindingLayout( forwardTransPprLayoutDesc );
+		bindingLayouts[BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR] =
+		{
+			uniformsLayout( BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR, false ), defaultMaterialLayout, forwardTransPprLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED] =
+		{
+			uniformsLayout( BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED, true ), defaultMaterialLayout, forwardTransPprLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+	}
+	// ---- END WP-PPR2 ----
 
 	auto blitLayoutDesc = nvrhi::BindingLayoutDesc()
 						  .setVisibility( nvrhi::ShaderType::All )
@@ -1666,6 +1690,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_DECAL_NORMALS_RMW, "builtin/decal_normals", "_rmw", { { "USE_GPU_SKINNING", "0" }, { "DECAL_ROUGHNESS_RMW", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DECAL_NORMALS_RMW ) } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DECAL_NORMALS_RMW },
 		{ BUILTIN_DECAL_NORMALS_RMW_SKINNED, "builtin/decal_normals", "_rmw_skinned", { { "USE_GPU_SKINNING", "1" }, { "DECAL_ROUGHNESS_RMW", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED ) } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED },
 		// ---- END WP-DEC1 ----
+		// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward builtins ( suffix _xppr avoids _ext/_def table ) ----
+		{ BUILTIN_FORWARD_TRANSLUCENT_XPPR, "builtin/ppr/forward_translucent_ppr", "_translucent_xppr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR },
+		{ BUILTIN_FORWARD_TRANSLUCENT_SKINNED_XPPR, "builtin/ppr/forward_translucent_ppr", "_translucent_skinned_xppr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED },
+		{ BUILTIN_FORWARD_TRANSLUCENT_PBR_XPPR, "builtin/ppr/forward_translucent_ppr", "_translucent_PBR_xppr", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR },
+		{ BUILTIN_FORWARD_TRANSLUCENT_PBR_SKINNED_XPPR, "builtin/ppr/forward_translucent_ppr", "_translucent_PBR_skinned_xppr", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "1" }, { "USE_SHADING_EXT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED },
+		// ---- END WP-PPR2 ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -1793,6 +1823,11 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		renderProgs[builtinShaders[BUILTIN_FORWARD_PBR_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_FORWARD_LIGHTGRID_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED]].usesJoints = true;
+		// ---- WP-PPR2 ( Wave 3C ): skinned translucent forward + XPPR builtins ----
+		renderProgs[builtinShaders[BUILTIN_FORWARD_TRANSLUCENT_SKINNED]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_FORWARD_TRANSLUCENT_PBR_SKINNED]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_FORWARD_TRANSLUCENT_SKINNED_XPPR]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_FORWARD_TRANSLUCENT_PBR_SKINNED_XPPR]].usesJoints = true;
 
 		renderProgs[builtinShaders[BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED]].usesJoints = true;
 		// ---- WP-DEC1 ( Wave 3A / H5 ) ----

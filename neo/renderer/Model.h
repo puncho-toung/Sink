@@ -81,6 +81,9 @@ struct srfTriangles_t
 	// ---- WP-G1 ( Track G-Core ) ----
 	bool						isAutoChunked;			// true when a >65k-vert material group was auto-chunked into <=65,535-vert chunks (sits in bool tail padding, 0 bytes growth)
 	// ---- END WP-G1 ----
+	// ---- WP-PPR0 ( Wave 3C ) ----
+	mutable byte				pprPlanarityCache;		// bits [0..1] one-sided, [2..3] two-sided: 0 = unknown, 1 = planar, 2 = non-planar; fits in bool tail padding
+	// ---- END WP-PPR0 ----
 
 	int							numVerts;				// number of vertices
 	idDrawVert* 				verts;					// vertices, allocated with special allocator

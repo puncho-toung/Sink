@@ -103,6 +103,264 @@ SamplerState					s_PointWrap			: register( s4 VK_DESCRIPTOR_SET( 3 ) );	// the b
 #include "builtin/ssr/ssr_tap.inc.hlsl"
 #endif
 // ---- TRACK K end ----
+// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR evaluation ( builtin/ppr/forward_translucent_ppr.ps.hlsl defines USE_TRANSLUCENT_PPR ) ----
+#if USE_TRANSLUCENT_PPR
+#include "ppr_common.inc.hlsl"
+
+Texture2D<float>					t_PprDepth0				: register( t26 VK_DESCRIPTOR_SET( 2 ) );
+ByteAddressBuffer					t_PprTranslucentAtlas	: register( t33 VK_DESCRIPTOR_SET( 2 ) );
+Texture2D<float4>					t_PprCurrentColor		: register( t34 VK_DESCRIPTOR_SET( 2 ) );
+StructuredBuffer<PprTransDataGPU>	t_PprTrans				: register( t35 VK_DESCRIPTOR_SET( 2 ) );
+
+float3 PprTransUnproject( const float3 p, const float2 invViewSize, const float4 worldFromClip[4] )
+{
+	const float4 ndc = float4( p.x * invViewSize.x * 2.0 - 1.0, 1.0 - p.y * invViewSize.y * 2.0, p.z, 1.0 );
+	const float4 w = float4(
+		dot( worldFromClip[0], ndc ),
+		dot( worldFromClip[1], ndc ),
+		dot( worldFromClip[2], ndc ),
+		dot( worldFromClip[3], ndc ) );
+	return w.xyz / ( abs( w.w ) > 1e-20 ? w.w : 1e-20 );
+}
+
+float4 PprTransClip( const float3 x, const float4 clipFromWorld[4] )
+{
+	const float4 h = float4( x, 1.0 );
+	return float4(
+		dot( clipFromWorld[0], h ),
+		dot( clipFromWorld[1], h ),
+		dot( clipFromWorld[2], h ),
+		dot( clipFromWorld[3], h ) );
+}
+
+uint PprTransLoadAtlas( const int2 hPx, const PprPlaneGPU pl )
+{
+	const int2 hMin = int2( pl.scissor.x >> 1, pl.scissor.y >> 1 );
+	const int2 hMax = int2( pl.scissor.z >> 1, pl.scissor.w >> 1 );
+	if( hPx.x < hMin.x || hPx.x > hMax.x || hPx.y < hMin.y || hPx.y > hMax.y )
+	{
+		return PPR_CLEAR_VALUE;
+	}
+	const uint elem = pl.meta.y + uint( hPx.x - hMin.x ) + uint( hPx.y - hMin.y ) * pl.meta.z;
+	return t_PprTranslucentAtlas.Load( elem * 4u );
+}
+
+float PprTransEdgeFade( const float2 px, const float2 viewSize, const float edgeFade )
+{
+	const float border = max( edgeFade * viewSize.y, 1e-3 );
+	return smoothstep( 0.0, border, px.x ) * ( 1.0 - smoothstep( viewSize.x - border, viewSize.x, px.x ) ) *
+		   smoothstep( 0.0, border, px.y ) * ( 1.0 - smoothstep( viewSize.y - border, viewSize.y, px.y ) );
+}
+
+bool PprTransTapSafe( const int2 tapPx, const int2 vpOrigin, const float minHitZ, const PprTransDataGPU td, const PprPlaneGPU pl, const float2 invViewSize )
+{
+	const float tz = t_PprDepth0.Load( int3( vpOrigin + tapPx, 0 ) );
+	if( !( tz > 0.0 ) || tz > 0.75 || tz > minHitZ )
+	{
+		return false;
+	}
+	const float3 tapWorld = PprTransUnproject( float3( float2( tapPx ) + 0.5, tz ), invViewSize, td.worldFromClip );
+	return ( dot( pl.plane.xyz, tapWorld ) + pl.plane.w ) > 0.05;
+}
+
+float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const float3 surfWorldPos, const float3 globalView,
+						 const float3 globalNormal, const float3 Ng, const float3 matSpecF0, const float matRoughness, const float3 vertexColor )
+{
+	const uint panelId = ( surfFlags >> 8u ) & 0x3Fu;
+	if( panelId == 0u || panelId > PPR_MAX_PLANES )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+	const PprTransDataGPU td = t_PprTrans[0];
+	const PprPlaneGPU pl = td.planes[ panelId - 1u ];
+
+	const float3 pprNormal = ( dot( globalNormal, pl.plane.xyz ) < 0.0 ) ? -globalNormal : globalNormal;
+	const float3 pprNg = ( dot( Ng, pl.plane.xyz ) < 0.0 ) ? -Ng : Ng;
+	const float pprNdotV = saturate( dot( globalView, pprNormal ) );
+	const float3 pprReflVec = reflect( -globalView, pprNormal );
+	half pprHoriz = saturate( 1.0 + 1.3 * min( dot( pprReflVec, pprNormal ), dot( pprReflVec, pprNg ) ) );
+	pprHoriz *= pprHoriz;
+
+	const bool unlitDielectric = ( surfFlags & ( 1u << 14u ) ) != 0u;
+	const float pprRough = unlitDielectric ? 0.02 : matRoughness;
+	const float3 pprF0 = unlitDielectric ? float3( 0.04, 0.04, 0.04 ) : matSpecF0;
+	const float3 pprStageTint = unlitDielectric ? float3( 1.0, 1.0, 1.0 ) : saturate( pc.rpSpecularModifier.xyz * pc.rpForwardView.z );
+
+	const float cutoff = td.pprParms.x;
+	const float fadeWidth = max( td.pprParms.y, 1e-4 );
+	const float roughFade = 1.0 - smoothstep( max( cutoff - fadeWidth, 0.0 ), cutoff, pprRough );
+	if( !( pprRough < cutoff ) || !( roughFade > 0.0 ) || !( pprHoriz > 0.0 ) )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	const int2 vpOrigin = int2( pc.rpForwardView.xy + 0.5 );
+	const float2 viewSize = pc.rpWindowCoord.zw;
+	const float2 invViewSize = pc.rpWindowCoord.xy;
+	const int vw = int( viewSize.x );
+	const int vh = int( viewSize.y );
+	const float2 viewPx = svPosition - float2( vpOrigin );
+	const int2 hMin = int2( pl.scissor.x >> 1, pl.scissor.y >> 1 );
+	const int2 hMax = int2( pl.scissor.z >> 1, pl.scissor.w >> 1 );
+	const int2 hPx = clamp( int2( floor( viewPx ) ) >> 1, hMin, hMax );
+
+	int2 readHPx = hPx;
+	float2 holesOffset = float2( 0.0, 0.0 );
+	const uint v0 = PprTransLoadAtlas( hPx, pl );
+	{
+		static const int2 holeOffsets[4] = { int2( 1, 0 ), int2( 0, 1 ), int2( 1, 1 ), int2( -1, 0 ) };
+		const uint v1 = PprTransLoadAtlas( hPx + holeOffsets[0], pl );
+		const uint v2 = PprTransLoadAtlas( hPx + holeOffsets[1], pl );
+		const uint v3 = PprTransLoadAtlas( hPx + holeOffsets[2], pl );
+		const uint v4 = PprTransLoadAtlas( hPx + holeOffsets[3], pl );
+		const uint minv = min( min( min( v0, v1 ), min( v2, v3 ) ), v4 );
+		if( minv != PPR_CLEAR_VALUE )
+		{
+			bool allowHoleFill = ( v0 == PPR_CLEAR_VALUE );
+			if( !allowHoleFill && minv != v0 )
+			{
+				float2 w0, f0, wm, fm;
+				uint b0, bm;
+				PPR_DecodeOffset( v0, w0, f0, b0 );
+				PPR_DecodeOffset( minv, wm, fm, bm );
+				const float2 diff = PPR_FromBasis( b0, w0 + f0 ) - PPR_FromBasis( bm, wm + fm );
+				allowHoleFill = dot( diff, diff ) > 36.0;
+			}
+			if( allowHoleFill )
+			{
+				if( minv == v1 ) readHPx = hPx + holeOffsets[0];
+				else if( minv == v2 ) readHPx = hPx + holeOffsets[1];
+				else if( minv == v3 ) readHPx = hPx + holeOffsets[2];
+				else if( minv == v4 ) readHPx = hPx + holeOffsets[3];
+				readHPx = clamp( readHPx, hMin, hMax );
+				holesOffset = float2( ( readHPx - hPx ) * 2 );
+			}
+		}
+	}
+
+	const uint packed = PprTransLoadAtlas( readHPx, pl );
+	if( packed == PPR_CLEAR_VALUE )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	float2 dWhole, dFract;
+	uint dBasis;
+	PPR_DecodeOffset( packed, dWhole, dFract, dBasis );
+	float2 predictedDist = PPR_FromBasis( dBasis, dWhole + dFract );
+	const float predLen = length( predictedDist );
+	if( predLen > 1e-4 )
+	{
+		const float2 predDir = predictedDist / predLen;
+		predictedDist -= 2.0 * predDir * dot( predDir, holesOffset );
+	}
+	else
+	{
+		predictedDist -= holesOffset;
+	}
+
+	const float2 baseSrcCrd = viewPx - predictedDist;
+	if( baseSrcCrd.x < 0.0 || baseSrcCrd.y < 0.0 || baseSrcCrd.x >= viewSize.x || baseSrcCrd.y >= viewSize.y )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	const int2 baseSrcInt = clamp( int2( floor( baseSrcCrd ) ), int2( 0, 0 ), int2( vw - 1, vh - 1 ) );
+	const float baseHitZ = t_PprDepth0.Load( int3( vpOrigin + baseSrcInt, 0 ) );
+	if( !( baseHitZ > 0.0 ) || baseHitZ > 0.75 )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+	const float3 baseHitWorld = PprTransUnproject( float3( baseSrcCrd, baseHitZ ), invViewSize, td.worldFromClip );
+	if( !( ( dot( pl.plane.xyz, baseHitWorld ) + pl.plane.w ) > 0.05 ) )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	// Ray-lever L_ray micro-normal perturbation
+	float2 pertSrcCrd = baseSrcCrd;
+	const float3 idealRefl = reflect( -globalView, pl.plane.xyz );
+	const float rayLength = length( baseHitWorld - surfWorldPos );
+	const float perturbScale = td.pprParms.w;
+	if( perturbScale > 0.0 )
+	{
+		const float3 pertWorld = baseHitWorld + ( pprReflVec - idealRefl ) * ( min( rayLength, 256.0 ) * perturbScale );
+		const float4 pertClip = PprTransClip( pertWorld, td.clipFromWorld );
+		if( pertClip.w > 1e-4 )
+		{
+			const float2 pertNdc = pertClip.xy / pertClip.w;
+			if( all( abs( pertNdc ) < 1.0 ) )
+			{
+				const float2 cand = float2( pertNdc.x * 0.5 + 0.5, 0.5 - pertNdc.y * 0.5 ) * viewSize;
+				float2 delta = cand - baseSrcCrd;
+				const float dLen = length( delta );
+				if( dLen > 48.0 )
+				{
+					delta *= 48.0 / dLen;
+				}
+				const float2 clampedCand = baseSrcCrd + delta;
+				if( clampedCand.x >= 0.0 && clampedCand.y >= 0.0 && clampedCand.x < viewSize.x && clampedCand.y < viewSize.y )
+				{
+					pertSrcCrd = clampedCand;
+				}
+			}
+		}
+	}
+
+	// 4-tap reversed-Z foreground-occluder guard over bilinear footprint
+	const float maxAllowedZ = baseHitZ * 1.15;
+	bool allowBilinear = true;
+	float2 sampleSrcCrd = pertSrcCrd;
+	const int2 tapBase = int2( floor( pertSrcCrd - 0.5 ) );
+	bool pertSafe = true;
+	[unroll]
+	for( int ty = 0; ty < 2; ++ty )
+	{
+		[unroll]
+		for( int tx = 0; tx < 2; ++tx )
+		{
+			const int2 tp = clamp( tapBase + int2( tx, ty ), int2( 0, 0 ), int2( vw - 1, vh - 1 ) );
+			if( !PprTransTapSafe( tp, vpOrigin, maxAllowedZ, td, pl, invViewSize ) )
+			{
+				pertSafe = false;
+			}
+		}
+	}
+	if( !pertSafe )
+	{
+		sampleSrcCrd = baseSrcCrd;
+		const int2 baseTap = int2( floor( baseSrcCrd - 0.5 ) );
+		[unroll]
+		for( int ty = 0; ty < 2; ++ty )
+		{
+			[unroll]
+			for( int tx = 0; tx < 2; ++tx )
+			{
+				const int2 tp = clamp( baseTap + int2( tx, ty ), int2( 0, 0 ), int2( vw - 1, vh - 1 ) );
+				if( !PprTransTapSafe( tp, vpOrigin, maxAllowedZ, td, pl, invViewSize ) )
+				{
+					allowBilinear = false;
+				}
+			}
+		}
+	}
+
+	const float2 sampleUV = clamp( sampleSrcCrd, float2( 0.5, 0.5 ), viewSize - 0.5 ) * td.colorUvParms.xy + td.colorUvParms.zw;
+	const float2 ptUV = sampleSrcCrd * td.colorUvParms.xy + td.colorUvParms.zw;
+	uint texW, texH;
+	t_PprCurrentColor.GetDimensions( texW, texH );
+	const int2 ptCoord = clamp( int2( floor( ptUV * float2( texW, texH ) ) ), int2( 0, 0 ), int2( int( texW ) - 1, int( texH ) - 1 ) );
+	const float3 ptCol = max( t_PprCurrentColor.Load( int3( ptCoord, 0 ) ).rgb, 0.0 );
+	const float3 reflCol = allowBilinear ? PPR_FixColorBleeding( t_PprCurrentColor.SampleLevel( s_LinearClamp, sampleUV, 0.0 ).rgb, ptCol ) : ptCol;
+
+	const float conf = roughFade * PprTransEdgeFade( sampleSrcCrd, viewSize, td.pprParms.z );
+	const float3 fresnel = Fresnel_SchlickRoughness( pprF0, pprNdotV, pprRough );
+	const float3 weight = min( fresnel * pprStageTint * float( pprHoriz ) * vertexColor, float3( 0.9, 0.9, 0.9 ) );
+	const float3 pprOut = reflCol * weight * conf;
+	return ( all( pprOut >= 0.0 ) && all( pprOut <= 65504.0 ) ) ? pprOut : float3( 0.0, 0.0, 0.0 );
+}
+#endif
+// ---- END WP-PPR2 ----
 
 float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCentre,
 								  float probeFarDist, float roughness, bool roughMarchCap, out float occlusion, out float hitDist)
@@ -1421,16 +1679,31 @@ void main( PS_IN fragment, out PS_OUT result )
 		// ---- END MS ----
 	}
 	llSurface.viewDepth = llViewZ;								// F4: the sun's cascade, chosen on the depth the bins use
+#if USE_TRANSLUCENT
+#if USE_TRANSLUCENT_PPR
+	const float llFogTrans = FroxelFogSamplePixel( fragment.position.xy, llViewZ ).a;
+	if( pc.rpForwardView.w == 0.0 && llCount > 0u )				// 1: the twin mode, the legacy pass lights these pairs
+	{
+		// F4 ( D66, D83 ): drawn after the fog apply, the light is dimmed by the fog between the eye and the surface: the
+		// transmittance to its own depth ( 1 where no fog view wrote the parms )
+		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface ) * llFogTrans;
+	}
+	result.color.rgb += PprTransEvaluate( uint( pcSurf.rpSurfLights.w ), fragment.position.xy, globalPosition, globalView,
+										  globalNormal, Ng, specularColor, roughness, fragment.color.rgb ) * llFogTrans;
+#else
 	if( pc.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
 	{
-#if USE_TRANSLUCENT
 		// F4 ( D66, D83 ): drawn after the fog apply, the light is dimmed by the fog between the eye and the surface: the
 		// transmittance to its own depth ( 1 where no fog view wrote the parms )
 		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface ) * FroxelFogSamplePixel( fragment.position.xy, llViewZ ).a;
-#else
-		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface );
-#endif
 	}
+#endif
+#else
+	if( pc.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
+	{
+		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface );
+	}
+#endif
 	const uint llShow = uint( pc.rpZBinScale.w );
 	if( llShow >= 2 )											// uniform: off, the views cost one branch per pixel
 	{
