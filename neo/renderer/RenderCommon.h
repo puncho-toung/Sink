@@ -1184,6 +1184,8 @@ struct viewDef_t
 	int							numRecordLights;
 	struct shadowRow_t* 		shadowRows;			// C2 table, filled by the backend in R_BuildShadowRows from the backend's own memory; the frontend allocates nothing here and the backend never calls R_FrameAlloc
 	int							numShadowRows;
+	struct shadowRow_t*			causticRows;		// WP-J16: analytical caustics descriptors for this view (frame-allocated only when numCausticRows > 0)
+	int							numCausticRows;
 	struct shadowCacheOp_t* 	shadowOps;			// D36: the decide pass's ops for this view ( S defines the struct ); frame memory allocated by the decide pass ( frontend, track S )
 	int							numShadowOps;
 	shadowSkipSet_t				shadowSkipSet;		// D36: what the decide pass saw; the atlas pass takes the cascade count, the single-side setting and the face angle from it, and reads the two on/off cvars itself
@@ -2042,6 +2044,13 @@ extern idCVar r_pprPlanarEpsilon;
 extern idCVar r_pprDebug;
 extern idCVar r_dualLayerPbr;
 extern idCVar r_decalBrushBlend;
+extern idCVar r_slotMode;
+extern idCVar r_pomMaxSteps;
+extern idCVar r_pomShadow;
+extern idCVar r_caustics;
+extern idCVar r_causticsScale;
+extern idCVar r_causticsLights;
+extern idCVar r_causticsDebug;
 extern idCVar r_useForwardLists;
 extern idCVar r_ssaoDebug;
 extern idCVar r_useHierarchicalDepthBuffer;

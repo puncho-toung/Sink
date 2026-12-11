@@ -101,6 +101,7 @@ struct renderParmSet9_t
 	float4 rpLayerBBumpMatrixT;			// DL0: Layer-B bump T row; DL1: decal tPlane
 	float4 rpLayerBDiffuseMatrixS;		// DL0: Layer-B diffuse S row; DL1: decal farFadePlane
 	float4 rpLayerBDiffuseMatrixT;		// DL0: Layer-B diffuse T row; DL1: decal (normalX, normalY, normalZ, invFadeDepth)
+	float4 rpSlotParms;					// WP-SLOT ( Wave 4A ): packed float4 slot parms (x,y,z,w)
 };
 
 #if USE_PUSH_CONSTANTS

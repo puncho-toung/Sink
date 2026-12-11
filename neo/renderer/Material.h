@@ -423,11 +423,26 @@ typedef enum
 	// ---- WP-DEC1 ( Wave 3A / H5 ): "decalNormals [roughness]" stamps _currentNormals before GTAO/SSR ----
 	MF_DECAL_NORMALS			= BIT( 21 ),
 	// ---- END WP-DEC1 ----
+	// ---- WP-J16 & WP-SLOT ( Phase 4 Wave 4A ): analytical water caustics & _rmaod alpha slot modes ----
+	MF_CAUSTICS					= BIT( 23 ),
+	MF_SLOT						= BIT( 24 ),
+	// ---- END WP-J16 & WP-SLOT ----
 	// ---- WP-RETRO ( Wave 1A ): the keyword "retroreflective" ( Portsmouth et al., JCGT 2026 ): the material's
 	// specular takes the minimal retroreflective microfacet lobe when r_retroreflective is on ----
 	MF_RETROREFLECTIVE			= BIT( 26 ),
 	// ---- END WP-RETRO ----
 } materialFlags_t;
+
+// WP-SLOT ( Wave 4A ): mutually exclusive per-material usage of the 8-bit _rmaod alpha slot
+enum materialSlotMode_t : byte
+{
+	SLOT_NONE		= 0,
+	SLOT_OFFSET		= 1,
+	SLOT_POM		= 2,
+	SLOT_CURVATURE	= 3,
+	SLOT_CAUSTICS	= 4,
+	SLOT_SSS		= 5	// parsed & stored in Wave 4A, activated in Wave 4B (WP-SSS0)
+};
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!
 typedef enum
@@ -1049,6 +1064,13 @@ public:
 	};
 	const dualLayer_t*	GetDualLayer() const { return TestMaterialFlag( MF_DUAL_LAYER ) ? &dualLayer : NULL; }
 	// ---- END WP-DL0 ----
+	// ---- WP-SLOT & WP-J16 ( Wave 4A ): _rmaod alpha slot & static water caustics surface amplitude ----
+	byte				GetSlotMode() const { return slotMode; }
+	const idVec4&		GetSlotParms() const { return slotParms; }
+	bool				HasSlotMode() const { return slotMode != SLOT_NONE; }
+	bool				HasActiveSlotFamily() const { return slotMode >= SLOT_OFFSET && slotMode <= SLOT_CAUSTICS; }
+	float				GetCausticSurfaceAmp() const { return causticSurfaceAmp; }
+	// ---- END WP-SLOT & WP-J16 ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1340,6 +1362,11 @@ private:
 	// ---- WP-DL0 ( Wave 3D ): Layer-B storage ( kept separate from stages[] so Layer A keeps single-interaction Forward+/SSR/mirror compatibility ) ----
 	dualLayer_t			dualLayer;
 	// ---- END WP-DL0 ----
+	// ---- WP-SLOT & WP-J16 ( Wave 4A ) ----
+	byte				slotMode;				// materialSlotMode_t
+	idVec4				slotParms;				// unpacked per-mode parameters (see RenderBackend / slot_rmaod.inc.hlsl)
+	float				causticSurfaceAmp;		// > 0 only on top-level water/transmitter "caustics [amp]" surfaces
+	// ---- END WP-SLOT & WP-J16 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

@@ -1731,6 +1731,76 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_FORWARD_DUAL_LIGHTGRID_XDUAL, "builtin/dual/forward_dual", "_lightgrid_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "0" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_DUAL },
 		{ BUILTIN_FORWARD_DUAL_LIGHTGRID_PBR_XDUAL, "builtin/dual/forward_dual", "_lightgrid_PBR_xdual", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_DUAL },
 		// ---- END WP-DL0 ----
+		// ---- WP-SLOT ( Wave 4A ): 22 _xslot (lean) + 22 _xpom (POM + self-shadow) PBR builtins ----
+		{ BUILTIN_FORWARD_PBR_XSLOT, "builtin/lighting/forward", "_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR },
+		{ BUILTIN_FORWARD_PBR_SKINNED_XSLOT, "builtin/lighting/forward", "_PBR_skinned_xslot", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR_SKINNED },
+		{ BUILTIN_FORWARD_LIGHTGRID_PBR_XSLOT, "builtin/lighting/forward", "_lightgrid_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR },
+		{ BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_XSLOT, "builtin/lighting/forward", "_lightgrid_PBR_skinned_xslot", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_PBR_XSLOT, "builtin/lighting/ambient_lighting_IBL", "_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_PBR_SKINNED_XSLOT, "builtin/lighting/ambient_lighting_IBL", "_PBR_skinned_xslot", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_XSLOT, "builtin/lighting/ambient_lightgrid_IBL", "_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_XSLOT, "builtin/lighting/ambient_lightgrid_IBL", "_PBR_skinned_xslot", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_XSLOT, "builtin/lighting/interaction", "_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION },
+		{ BUILTIN_PBR_INTERACTION_SKINNED_XSLOT, "builtin/lighting/interaction", "_skinned_PBR_xslot", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_XSLOT, "builtin/lighting/interactionSM", "_spot_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED_XSLOT, "builtin/lighting/interactionSM", "_spot_skinned_PBR_xslot", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_XSLOT, "builtin/lighting/interactionSM", "_point_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_SKINNED_XSLOT, "builtin/lighting/interactionSM", "_point_skinned_PBR_xslot", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_XSLOT, "builtin/lighting/interactionSM", "_parallel_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED_XSLOT, "builtin/lighting/interactionSM", "_parallel_skinned_PBR_xslot", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_XSLOT, "builtin/lighting/interactionSM", "_atlas_spot_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_XSLOT, "builtin/lighting/interactionSM", "_atlas_spot_skinned_PBR_xslot", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_XSLOT, "builtin/lighting/interactionSM", "_atlas_point_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_XSLOT, "builtin/lighting/interactionSM", "_atlas_point_skinned_PBR_xslot", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_XSLOT, "builtin/lighting/interactionSM", "_atlas_parallel_PBR_xslot", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_XSLOT, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_PBR_xslot", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_FORWARD_PBR_XPOM, "builtin/lighting/forward", "_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR },
+		{ BUILTIN_FORWARD_PBR_SKINNED_XPOM, "builtin/lighting/forward", "_PBR_skinned_xpom", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR_SKINNED },
+		{ BUILTIN_FORWARD_LIGHTGRID_PBR_XPOM, "builtin/lighting/forward", "_lightgrid_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR },
+		{ BUILTIN_FORWARD_LIGHTGRID_PBR_SKINNED_XPOM, "builtin/lighting/forward", "_lightgrid_PBR_skinned_xpom", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_SSR_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_PBR_XPOM, "builtin/lighting/ambient_lighting_IBL", "_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR },
+		{ BUILTIN_AMBIENT_LIGHTING_IBL_PBR_SKINNED_XPOM, "builtin/lighting/ambient_lighting_IBL", "_PBR_skinned_xpom", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_XPOM, "builtin/lighting/ambient_lightgrid_IBL", "_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR },
+		{ BUILTIN_AMBIENT_LIGHTGRID_IBL_PBR_SKINNED_XPOM, "builtin/lighting/ambient_lightgrid_IBL", "_PBR_skinned_xpom", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_XPOM, "builtin/lighting/interaction", "_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION },
+		{ BUILTIN_PBR_INTERACTION_SKINNED_XPOM, "builtin/lighting/interaction", "_skinned_PBR_xpom", { { "USE_GPU_SKINNING", "1" }, { "USE_PBR", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_XPOM, "builtin/lighting/interactionSM", "_spot_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED_XPOM, "builtin/lighting/interactionSM", "_spot_skinned_PBR_xpom", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_XPOM, "builtin/lighting/interactionSM", "_point_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_SKINNED_XPOM, "builtin/lighting/interactionSM", "_point_skinned_PBR_xpom", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_XPOM, "builtin/lighting/interactionSM", "_parallel_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED_XPOM, "builtin/lighting/interactionSM", "_parallel_skinned_PBR_xpom", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_XPOM, "builtin/lighting/interactionSM", "_atlas_spot_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_XPOM, "builtin/lighting/interactionSM", "_atlas_spot_skinned_PBR_xpom", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_XPOM, "builtin/lighting/interactionSM", "_atlas_point_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_XPOM, "builtin/lighting/interactionSM", "_atlas_point_skinned_PBR_xpom", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_XPOM, "builtin/lighting/interactionSM", "_atlas_parallel_PBR_xpom", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_XPOM, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_PBR_xpom", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_XSLOT_XLF, "builtin/lighting/interactionSM", "_spot_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED_XSLOT_XLF, "builtin/lighting/interactionSM", "_spot_skinned_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_XSLOT_XLF, "builtin/lighting/interactionSM", "_point_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_SKINNED_XSLOT_XLF, "builtin/lighting/interactionSM", "_point_skinned_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_XSLOT_XLF, "builtin/lighting/interactionSM", "_parallel_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED_XSLOT_XLF, "builtin/lighting/interactionSM", "_parallel_skinned_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_XSLOT_XLF, "builtin/lighting/interactionSM", "_atlas_spot_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_XSLOT_XLF, "builtin/lighting/interactionSM", "_atlas_spot_skinned_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_XSLOT_XLF, "builtin/lighting/interactionSM", "_atlas_point_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_XSLOT_XLF, "builtin/lighting/interactionSM", "_atlas_point_skinned_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_XSLOT_XLF, "builtin/lighting/interactionSM", "_atlas_parallel_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_XSLOT_XLF, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_PBR_xslot_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "1" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_XPOM_XLF, "builtin/lighting/interactionSM", "_spot_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED_XPOM_XLF, "builtin/lighting/interactionSM", "_spot_skinned_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_XPOM_XLF, "builtin/lighting/interactionSM", "_point_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_POINT_SKINNED_XPOM_XLF, "builtin/lighting/interactionSM", "_point_skinned_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_XPOM_XLF, "builtin/lighting/interactionSM", "_parallel_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED_XPOM_XLF, "builtin/lighting/interactionSM", "_parallel_skinned_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_XPOM_XLF, "builtin/lighting/interactionSM", "_atlas_spot_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_XPOM_XLF, "builtin/lighting/interactionSM", "_atlas_spot_skinned_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_XPOM_XLF, "builtin/lighting/interactionSM", "_atlas_point_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_XPOM_XLF, "builtin/lighting/interactionSM", "_atlas_point_skinned_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "1" }, { "LIGHT_PARALLEL", "0" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_XPOM_XLF, "builtin/lighting/interactionSM", "_atlas_parallel_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL },
+		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_XPOM_XLF, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_PBR_xpom_xlf", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) }, { "USE_SHADING_EXT", "1" }, { "USE_SLOT_MODE", "2" }, { "USE_LIGHTFROXEL", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED },
+		// ---- END WP-SLOT ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -1982,6 +2052,93 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	}
 	// ---- END MS ----
 
+	// ---- WP-SLOT ( Wave 4A ): populate slotLeanTwin (_xslot) and slotPomTwin (_xpom) tables ----
+	for( int i = 0; i < MAX_BUILTINS; i++ )
+	{
+		slotLeanTwin[i] = -1;
+		slotPomTwin[i] = -1;
+	}
+	int slotLeanCount = 0;
+	int slotPomCount = 0;
+	for( int i = 0; i < numBuiltins; i++ )
+	{
+		const int suffixLen = idStr::Length( builtins[i].nameOutSuffix );
+		const bool isLean = ( suffixLen >= 6 && idStr::Icmp( builtins[i].nameOutSuffix + suffixLen - 6, "_xslot" ) == 0 );
+		const bool isPom = ( suffixLen >= 5 && idStr::Icmp( builtins[i].nameOutSuffix + suffixLen - 5, "_xpom" ) == 0 );
+		if( !isLean && !isPom )
+		{
+			continue;
+		}
+		int* table = isLean ? slotLeanTwin : slotPomTwin;
+		idStr baseSuffix( builtins[i].nameOutSuffix );
+		baseSuffix.CapLength( suffixLen - ( isLean ? 6 : 5 ) );
+		int baseRow = -1;
+		for( int j = 0; j < i; j++ )
+		{
+			if( idStr::Icmp( builtins[j].name, builtins[i].name ) == 0 && idStr::Icmp( builtins[j].nameOutSuffix, baseSuffix.c_str() ) == 0 )
+			{
+				baseRow = j;
+				break;
+			}
+		}
+		if( baseRow < 0 || table[builtins[baseRow].index] >= 0 )
+		{
+			common->FatalError( "builtins[] row %d ( %s%s ): no base row, or its base row has a slot twin already", i, builtins[i].name, builtins[i].nameOutSuffix );
+		}
+		const int baseIdx = builtins[baseRow].index;
+		if( shadingExtTwin[baseIdx] < 0 )
+		{
+			common->FatalError( "builtins[] row %d ( %s%s ): base row has no _ext twin", i, builtins[i].name, builtins[i].nameOutSuffix );
+		}
+		bindingLayoutType_t expectedLayout = builtins[baseRow].bindingLayout;
+		if( expectedLayout == BINDING_LAYOUT_FORWARD )
+		{
+			expectedLayout = BINDING_LAYOUT_FORWARD_SSR;
+		}
+		else if( expectedLayout == BINDING_LAYOUT_FORWARD_SKINNED )
+		{
+			expectedLayout = BINDING_LAYOUT_FORWARD_SSR_SKINNED;
+		}
+		else if( expectedLayout == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL )
+		{
+			expectedLayout = BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR;
+		}
+		else if( expectedLayout == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED )
+		{
+			expectedLayout = BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED;
+		}
+		if( builtins[i].bindingLayout != expectedLayout || builtins[i].requireGPUSkinningSupport != builtins[baseRow].requireGPUSkinningSupport )
+		{
+			common->FatalError( "builtins[] row %d ( %s%s ): unexpected binding layout or skinning for slot twin", i, builtins[i].name, builtins[i].nameOutSuffix );
+		}
+		table[baseIdx] = builtins[i].index;
+		table[shadingExtTwin[baseIdx]] = builtins[i].index;
+		if( builtins[i].requireGPUSkinningSupport )
+		{
+			renderProgs[builtinShaders[builtins[i].index]].usesJoints = true;
+		}
+		if( isLean )
+		{
+			slotLeanCount++;
+		}
+		else
+		{
+			slotPomCount++;
+		}
+	}
+	if( slotLeanCount != 22 || slotPomCount != 22 )
+	{
+		common->FatalError( "builtins[]: %d _xslot and %d _xpom rows, 22 and 22 expected", slotLeanCount, slotPomCount );
+	}
+	for( int k = BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_XSLOT_XLF; k <= BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_XPOM_XLF; k++ )
+	{
+		if( ( ( k - BUILTIN_PBR_INTERACTION_SHADOW_MAPPING_SPOT_XSLOT_XLF ) & 1 ) != 0 )
+		{
+			renderProgs[builtinShaders[k]].usesJoints = true;
+		}
+	}
+	// ---- END WP-SLOT ----
+
 	cmdSystem->AddCommand( "reloadShaders", R_ReloadShaders, CMD_FL_RENDERER, "reloads shaders" );
 }
 
@@ -2102,7 +2259,7 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 		bool droppedEmissive = false;
 		for( int i = 0; i < macros.Num(); i++ )
 		{
-			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 )
+			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 )
 			{
 				droppedShadingExt = true;
 			}
@@ -2122,12 +2279,21 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 			{
 				effectiveSuffix.Replace( "_emissive", "" );
 			}
-			// "_ext", "_def", and WP-L1 "_xlf": all share the base row's vertex shader
+			// Strip "_ext", "_def", and WP-L1 "_xlf" first so compound "_xslot_xlf" / "_xpom_xlf" also strip cleanly
 			if( droppedShadingExt && effectiveSuffix.Length() >= 4 && ( idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 4, "_ext" ) == 0 ||
 												   idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 4, "_def" ) == 0 ||
 												   idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 4, "_xlf" ) == 0 ) )
 			{
 				effectiveSuffix.CapLength( effectiveSuffix.Length() - 4 );
+			}
+			// "_xslot" (6) / "_xpom" (5) reuse base row vertex shaders directly
+			if( droppedShadingExt && effectiveSuffix.Length() >= 6 && idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 6, "_xslot" ) == 0 )
+			{
+				effectiveSuffix.CapLength( effectiveSuffix.Length() - 6 );
+			}
+			else if( droppedShadingExt && effectiveSuffix.Length() >= 5 && idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 5, "_xpom" ) == 0 )
+			{
+				effectiveSuffix.CapLength( effectiveSuffix.Length() - 5 );
 			}
 		}
 	}

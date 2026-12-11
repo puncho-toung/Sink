@@ -91,6 +91,7 @@ struct renderParmSet11_t
 	float4 rpShadingTune;		// x = horizon bend strength, y = horizon bend offset, z = S4 metal ramp half-width, w = T1's filter variance ( 0.159 x r_specularAAStrength; S2's steepness is MS_FACING_STEEPNESS )
 	// ---- END MS ----
 	float4 rpLightFroxelParms;	// WP-L1: x = 1-based light froxel row (0 = none), yzw = 0
+	float4 rpSlotParms;			// WP-SLOT ( Wave 4A ): packed float4 slot parms (x,y,z,w)
 };
 
 #if USE_PUSH_CONSTANTS

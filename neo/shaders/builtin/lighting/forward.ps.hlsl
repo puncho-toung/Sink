@@ -99,6 +99,12 @@ SamplerState					s_LightBorder		: register( s3 VK_DESCRIPTOR_SET( 3 ) );	// the 
 SamplerState					s_PointWrap			: register( s4 VK_DESCRIPTOR_SET( 3 ) );	// the blue noise
 
 // ---- TRACK K ( WP-K5 ): the SSR twin's tap ( builtin/ssr/forward_ssr.ps.hlsl defines USE_SSR ) ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#ifndef USE_SSR
+#define USE_SSR 1
+#endif
+#include "slot_rmaod.inc.hlsl"
+#endif
 #if USE_SSR
 #include "builtin/ssr/ssr_tap.inc.hlsl"
 #endif
@@ -670,9 +676,43 @@ void main( PS_IN fragment, out PS_OUT result )
 		specUV /= fragment.texcoord0.z;
 	}
 
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const float2 baseUVdx = ddx( baseUV );
+	const float2 baseUVdy = ddy( baseUV );
+	const float2 bumpUVdx = ddx( bumpUV );
+	const float2 bumpUVdy = ddy( bumpUV );
+	const float2 specUVdx = ddx( specUV );
+	const float2 specUVdy = ddy( specUV );
+	const float3 slotViewTS = SlotSafeNormalize( fragment.texcoord8.xyz, float3( 0.0, 0.0, 1.0 ) );
+#if USE_SLOT_MODE == 2
+	float2 pomUV;
+	float pomH;
+	float pomMip;
+	float pomFade;
+	SlotPomMarch( specUV, specUVdx, specUVdy, slotViewTS, pc.rpSlotParms, t_Specular, s_Material, pomUV, pomH, pomMip, pomFade );
+	const float2 pomDelta = pomUV - specUV;
+	baseUV += pomDelta;
+	bumpUV += pomDelta;
+	specUV = pomUV;
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+#else
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_OFFSET )
+	{
+		const float2 offDelta = SlotOffsetUV( specUV, slotViewTS, specMapSRGB.a, pc.rpSlotParms.x ) - specUV;
+		baseUV += offDelta;
+		bumpUV += offDelta;
+	}
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+#endif
+#else
 	float4 bumpMap =		t_Normal.Sample( s_Material, bumpUV );
 	float4 YCoCG =		t_BaseColor.Sample( s_Material, baseUV );
 	float4 specMapSRGB =	t_Specular.Sample( s_Material, specUV );
+#endif
 	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
 
 	float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
@@ -1520,6 +1560,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #if USE_SSR
 #if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
 	const float4 ssrTap = dlUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
+#elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const bool slotUseSsr = ( uint( pc.rpShading.z ) & 128u ) != 0u;
+	const float4 ssrTap = slotUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
 #else
 	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
 #endif
@@ -1659,6 +1702,11 @@ void main( PS_IN fragment, out PS_OUT result )
 #if USE_SSR
 #if USE_DUAL_LAYER
 	float3 ssrSpec = dlUseSsr
+		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb,
+							  radiance * specVisibility * reflOcclusion * specAO )
+		: ( specularLight * horiz * fragment.color.rgb );
+#elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	float3 ssrSpec = slotUseSsr
 		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb,
 							  radiance * specVisibility * reflOcclusion * specAO )
 		: ( specularLight * horiz * fragment.color.rgb );
@@ -1890,6 +1938,14 @@ void main( PS_IN fragment, out PS_OUT result )
 		// ---- END MS ----
 	}
 	llSurface.viewDepth = llViewZ;								// F4: the sun's cascade, chosen on the depth the bins use
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 2
+	llSurface.slotUv = pomUV;
+	llSurface.slotHeight = pomH;
+	llSurface.slotMip = pomMip;
+	llSurface.slotFade = pomFade;
+#elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
+	llSurface.slotAlpha = specMapSRGB.a;
+#endif
 #if USE_TRANSLUCENT
 #if USE_TRANSLUCENT_PPR
 	const float llFogTrans = FroxelFogSamplePixel( fragment.position.xy, llViewZ ).a;

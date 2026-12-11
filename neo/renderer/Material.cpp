@@ -84,6 +84,8 @@ typedef struct mtrParsingData_s
 	bool			referencedParm6;						// the material reads parm6, which `emissive' also claims
 	bool			referencedParm10;
 	// ---- END WP-E1 ----
+	bool			hasSlot;								// WP-SLOT: reject duplicate "slot" lines per material
+	bool			hasDecalInfo;							// WP-SLOT: decalInfo was parsed (decalInfo.stayTime defaults to 10000 in CommonInit!)
 } mtrParsingData_t;
 
 idCVar r_forceSoundOpAmplitude( "r_forceSoundOpAmplitude", "0", CVAR_FLOAT, "Don't call into the sound system for amplitudes" );
@@ -202,6 +204,12 @@ void idMaterial::CommonInit()
 	fastPathSpecularImage = NULL;
 	canForwardList = false;
 	deformDecl = NULL;
+
+	// ---- WP-SLOT & WP-J16 ( Wave 4A ) ----
+	slotMode = SLOT_NONE;
+	slotParms.Zero();
+	causticSurfaceAmp = 0.0f;
+	// ---- END WP-SLOT & WP-J16 ----
 
 	decalInfo.stayTime = 10000;
 	decalInfo.fadeTime = 4000;
@@ -2692,6 +2700,64 @@ void idMaterial::SortInteractionStages()
 	}
 }
 
+// ---- WP-SLOT & WP-J16 ( Wave 4A ): line-scoped optional float parser & clean remainder drain ----
+static void DrainMaterialLine( idLexer& src )
+{
+	idToken tok;
+	while( src.ReadTokenOnLine( &tok ) )
+	{
+		if( tok == "{" || tok == "}" )
+		{
+			src.UnreadToken( &tok );
+			break;
+		}
+	}
+}
+
+static bool ReadOptionalClampedFloatOnLine( idLexer& src, const char* matName, const char* keyName, const char* parmName, float minVal, float maxVal, float& outVal )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		return false;
+	}
+	float sign = 1.0f;
+	if( tok.type == TT_PUNCTUATION && ( tok == "-" || tok == "+" ) )
+	{
+		const idStr signTok = tok;
+		sign = ( tok == "-" ) ? -1.0f : 1.0f;
+		if( !src.ReadTokenOnLine( &tok ) )
+		{
+			common->Warning( "material '%s': trailing '%s' in %s %s", matName, signTok.c_str(), keyName, parmName );
+			return false;
+		}
+		if( tok.type != TT_NUMBER )
+		{
+			common->Warning( "material '%s': unexpected '%s %s' in %s %s", matName, signTok.c_str(), tok.c_str(), keyName, parmName );
+			src.UnreadToken( &tok );
+			return false;
+		}
+	}
+	else if( tok.type != TT_NUMBER )
+	{
+		src.UnreadToken( &tok );
+		return false;
+	}
+	const float val = sign * tok.GetFloatValue();
+	float clamped = minVal;
+	if( val == val )
+	{
+		clamped = idMath::ClampFloat( minVal, maxVal, val );
+	}
+	if( !( val >= minVal && val <= maxVal ) )
+	{
+		common->Warning( "material '%s': %s %s %g clamped to %g .. %g", matName, keyName, parmName, val, minVal, maxVal );
+	}
+	outVal = clamped;
+	return true;
+}
+// ---- END WP-SLOT & WP-J16 ----
+
 /*
 =================
 idMaterial::ParseMaterial
@@ -3138,6 +3204,114 @@ void idMaterial::ParseMaterial( idLexer& src )
 			}
 			continue;
 		}
+		// ---- WP-SLOT ( Wave 4A ): mutually exclusive _rmaod alpha slot usage ----
+		else if( !token.Icmp( "slot" ) )
+		{
+			if( pd->hasSlot )
+			{
+				common->Warning( "material '%s': duplicate 'slot' declaration; ignored", GetName() );
+				slotMode = SLOT_NONE;
+				slotParms.Zero();
+				DrainMaterialLine( src );
+				continue;
+			}
+			pd->hasSlot = true;
+			if( !src.ReadTokenOnLine( &token ) )
+			{
+				common->Warning( "material '%s': 'slot' missing sub-mode", GetName() );
+				continue;
+			}
+			if( !token.Icmp( "offset" ) )
+			{
+				float depth = 0.03f;
+				ReadOptionalClampedFloatOnLine( src, GetName(), "slot offset", "depth", 0.0f, 0.25f, depth );
+				slotMode = SLOT_OFFSET;
+				slotParms.Set( depth, 0.0f, 0.0f, 0.0f );
+			}
+			else if( !token.Icmp( "pom" ) )
+			{
+				float depth = 0.04f;
+				float minSteps = 8.0f;
+				float maxSteps = 16.0f;
+				float shadowStrength = 1.0f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "slot pom", "depth", 0.0f, 0.25f, depth ) )
+				{
+					if( ReadOptionalClampedFloatOnLine( src, GetName(), "slot pom", "minSteps", 4.0f, 32.0f, minSteps ) )
+					{
+						maxSteps = Max( minSteps, maxSteps );
+						if( ReadOptionalClampedFloatOnLine( src, GetName(), "slot pom", "maxSteps", minSteps, 32.0f, maxSteps ) )
+						{
+							ReadOptionalClampedFloatOnLine( src, GetName(), "slot pom", "shadowStrength", 0.0f, 1.0f, shadowStrength );
+						}
+					}
+				}
+				slotMode = SLOT_POM;
+				slotParms.Set( depth, minSteps, maxSteps, shadowStrength );
+			}
+			else if( !token.Icmp( "curvature" ) )
+			{
+				float concave = 1.0f;
+				float convex = 0.5f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "slot curvature", "concave", 0.0f, 4.0f, concave ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "slot curvature", "convex", 0.0f, 4.0f, convex );
+				}
+				slotMode = SLOT_CURVATURE;
+				slotParms.Set( concave, convex, 0.0f, 0.0f );
+			}
+			else if( !token.Icmp( "caustics" ) )
+			{
+				float strength = 1.0f;
+				ReadOptionalClampedFloatOnLine( src, GetName(), "slot caustics", "strength", 0.0f, 1.0f, strength );
+				slotMode = SLOT_CAUSTICS;
+				slotParms.Set( strength, 0.0f, 0.0f, 0.0f );
+			}
+			else if( !token.Icmp( "sss" ) )
+			{
+				float strength = 1.0f;
+				float bleed = 0.3f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "slot sss", "strength", 0.0f, 1.0f, strength ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "slot sss", "bleed", 0.0f, 1.0f, bleed );
+				}
+				slotMode = SLOT_SSS;
+				slotParms.Set( strength, bleed, 0.0f, 0.0f );
+			}
+			else if( !token.Icmp( "blend" ) )
+			{
+				common->Warning( "material '%s': 'slot blend' is superseded by 'dualHeightBlend'; ignored", GetName() );
+				slotMode = SLOT_NONE;
+				slotParms.Zero();
+				DrainMaterialLine( src );
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown slot mode '%s'; ignored", GetName(), token.c_str() );
+				slotMode = SLOT_NONE;
+				slotParms.Zero();
+				DrainMaterialLine( src );
+			}
+			continue;
+		}
+		// ---- END WP-SLOT ----
+		// ---- WP-J16 ( Wave 4A ): top-level water/transmitter surface "caustics [amp]" ----
+		else if( !token.Icmp( "caustics" ) )
+		{
+			float amp = 1.0f;
+			ReadOptionalClampedFloatOnLine( src, GetName(), "caustics", "amp", 0.0f, 4.0f, amp );
+			if( amp > 0.0f )
+			{
+				causticSurfaceAmp = amp;
+				SetMaterialFlag( MF_CAUSTICS );
+				SetMaterialFlag( MF_NOSHADOWS );
+			}
+			else
+			{
+				causticSurfaceAmp = 0.0f;
+			}
+			continue;
+		}
+		// ---- END WP-J16 ----
 		// ---- WP-DEC1 ( Wave 3A / H5 ): "decalNormals [roughness]" - this material is a decal that stamps the
 		// G-buffer's _currentNormals before GTAO and SSR run. The optional roughness is 0 .. 1: with it, the stamp
 		// also writes the roughness channel of the normal buffer ( a read-modify-write of the surface's own value ),
@@ -3338,6 +3512,7 @@ void idMaterial::ParseMaterial( idLexer& src )
 		// decalInfo <staySeconds> <fadeSeconds> ( <start rgb> ) ( <end rgb> )
 		else if( !token.Icmp( "decalInfo" ) )
 		{
+			pd->hasDecalInfo = true;
 			ParseDecalInfo( src );
 			continue;
 		}
@@ -4259,6 +4434,77 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 	// ---- END WP-DL0 ----
+
+	// ---- WP-SLOT ( Wave 4A ): validate parsed "slot <offset|pom|curvature|caustics|sss>" usage ----
+	if( slotMode != SLOT_NONE )
+	{
+		if( coverage == MC_TRANSLUCENT || TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DUAL_LAYER ) || TestMaterialFlag( MF_DECAL_NORMALS ) )
+		{
+			common->Warning( "material '%s': 'slot' requires an opaque/perforated lit PBR material without 'unlit', 'dualHeightBlend', or 'decalNormals'; ignored", GetName() );
+			slotMode = SLOT_NONE;
+			slotParms.Zero();
+		}
+		else if( ( ( slotMode == SLOT_OFFSET || slotMode == SLOT_POM || slotMode == SLOT_CAUSTICS || slotMode == SLOT_SSS ) && slotParms.x <= 0.0f ) ||
+			( slotMode == SLOT_CURVATURE && slotParms.x <= 0.0f && slotParms.y <= 0.0f ) )
+		{
+			slotMode = SLOT_NONE;
+			slotParms.Zero();
+		}
+		else
+		{
+			bool anyAlphaTest = false;
+			bool anyPbrMatrix = false;
+#if !defined( DMAP )
+			bool hasRmaodSpec = false;
+#endif
+			for( i = 0; i < numStages; i++ )
+			{
+				const shaderStage_t& ss = pd->parseStages[i];
+				if( ss.hasAlphaTest )
+				{
+					anyAlphaTest = true;
+				}
+				if( ( ss.lighting == SL_BUMP || ss.lighting == SL_DIFFUSE || ss.lighting == SL_SPECULAR ) && ss.texture.hasMatrix )
+				{
+					anyPbrMatrix = true;
+				}
+#if !defined( DMAP )
+				if( ss.lighting == SL_SPECULAR && ss.texture.image != NULL && ss.texture.image->GetUsage() == TD_SPECULAR_PBR_RMAOD )
+				{
+					hasRmaodSpec = true;
+				}
+#endif
+			}
+#if !defined( DMAP )
+			if( !hasRmaodSpec )
+			{
+				common->Warning( "material '%s': 'slot' requires a TD_SPECULAR_PBR_RMAOD specularMap/rmaodmap stage; ignored", GetName() );
+				slotMode = SLOT_NONE;
+				slotParms.Zero();
+			}
+#endif
+			if( ( slotMode == SLOT_POM || slotMode == SLOT_OFFSET ) &&
+				( anyAlphaTest || anyPbrMatrix || sort == SS_DECAL || TestMaterialFlag( MF_POLYGONOFFSET ) || pd->hasDecalInfo ) )
+			{
+				common->Warning( "material '%s': 'slot %s' cannot be used on alphaTested surfaces, decals, or textured stages with stage transforms; ignored",
+					GetName(), ( slotMode == SLOT_POM ) ? "pom" : "offset" );
+				slotMode = SLOT_NONE;
+				slotParms.Zero();
+			}
+			if( slotMode != SLOT_NONE )
+			{
+				if( slotMode >= SLOT_OFFSET && slotMode <= SLOT_CAUSTICS )
+				{
+					SetMaterialFlag( MF_SLOT );
+				}
+				if( slotMode == SLOT_CAUSTICS )
+				{
+					SetMaterialFlag( MF_CAUSTICS );
+				}
+			}
+		}
+	}
+	// ---- END WP-SLOT ----
 
 	// determine if this surface will accept overlays / decals
 

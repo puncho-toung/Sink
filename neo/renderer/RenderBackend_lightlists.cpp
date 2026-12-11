@@ -84,7 +84,7 @@ void idRenderBackend::LightListCreateBuffers( int tileBitWords, int poolWords )
 	}
 	if( !shadowRowsBuffer )
 	{
-		shadowRowsBuffer = R_LightListCreateBuffer( "LightList Shadow Rows", sizeof( shadowRow_t ), MAX_RECORD_LIGHTS * 6 );
+		shadowRowsBuffer = R_LightListCreateBuffer( "LightList Shadow Rows", sizeof( shadowRow_t ), MAX_RECORD_LIGHTS * 6 + MAX_CAUSTIC_ROWS );
 	}
 	//puncho start - R5 join: the pool's buffer grows with the view, as the tile bits' does
 	if( !lightPoolBuffer )
@@ -325,6 +325,11 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 	if( numRows > 0 )
 	{
 		commandList->writeBuffer( shadowRowsBuffer, lightListRows, numRows * sizeof( shadowRow_t ) );
+	}
+	if( viewDef->numCausticRows > 0 && viewDef->causticRows != NULL )
+	{
+		const int numCaustics = Min( viewDef->numCausticRows, MAX_CAUSTIC_ROWS );
+		commandList->writeBuffer( shadowRowsBuffer, viewDef->causticRows, numCaustics * sizeof( shadowRow_t ), CAUSTIC_ROW_BASE * sizeof( shadowRow_t ) );
 	}
 	commandList->writeBuffer( lightPoolBuffer, llv->pool, llv->stats.poolUsed * sizeof( uint32 ) );
 	commandList->writeBuffer( zBinsBuffer, t.bins, t.parms.numBins * LL_BIN_STRIDE * sizeof( uint32 ) );

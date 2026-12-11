@@ -1170,6 +1170,8 @@ void R_RenderView( viewDef_t* parms )
 	parms->numRecordLights = 0;
 	parms->shadowRows = NULL;
 	parms->numShadowRows = 0;
+	parms->causticRows = NULL;
+	parms->numCausticRows = 0;
 	parms->shadowOps = NULL;
 	parms->numShadowOps = 0;
 	memset( &parms->shadowSkipSet, 0, sizeof( parms->shadowSkipSet ) );	// valid = false too ( D36 )

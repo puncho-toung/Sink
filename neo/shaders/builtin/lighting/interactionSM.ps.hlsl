@@ -36,6 +36,9 @@ If you have questions concerning this license or the applicable additional terms
 // ---- TRACK J ( WP-J9 ) ----
 #include "lightkeys.inc.hlsl"
 // ---- END TRACK J ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#include "slot_rmaod.inc.hlsl"
+#endif
 // ---- MS ( S-a F2 ) ----
 #include "vogel.inc.hlsl"
 // ---- END MS ----
@@ -129,6 +132,59 @@ void main( PS_IN fragment, out PS_OUT result )
 		specUV /= fragment.texcoord1.z;
 	}
 
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const float2 baseUVdx = ddx( baseUV );
+	const float2 baseUVdy = ddy( baseUV );
+	const float2 bumpUVdx = ddx( bumpUV );
+	const float2 bumpUVdy = ddy( bumpUV );
+	const float2 specUVdx = ddx( specUV );
+	const float2 specUVdy = ddy( specUV );
+	const float3 slotViewTS = SlotSafeNormalize( fragment.texcoord6.xyz, float3( 0.0, 0.0, 1.0 ) );
+#if USE_SLOT_MODE == 2
+	float2 pomUV;
+	float pomH;
+	float pomMip;
+	float pomFade;
+	SlotPomMarch( specUV, specUVdx, specUVdy, slotViewTS, pc.rpSlotParms, t_Specular, s_Material, pomUV, pomH, pomMip, pomFade );
+	const float2 pomDelta = pomUV - specUV;
+	baseUV += pomDelta;
+	bumpUV += pomDelta;
+	specUV = pomUV;
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+#else
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_OFFSET )
+	{
+		const float2 offDelta = SlotOffsetUV( specUV, slotViewTS, specMapSRGB.a, pc.rpSlotParms.x ) - specUV;
+		baseUV += offDelta;
+		bumpUV += offDelta;
+	}
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+#endif
+	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
+	float4 emUser2 =		pc.rpUser2;
+#if USE_SLOT_MODE == 1
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CAUSTICS && ( int( pc.rpUser0.y + 0.5 ) >> 6 ) == EMP_CAUSTIC )
+	{
+		emUser2.x *= saturate( specMapSRGB.a * saturate( pc.rpSlotParms.x ) );
+	}
+#endif
+	float3 lightFalloffRGB;
+	float3 lightProjRGB;
+	bool emEarlyOut;
+	bool emOn = EMEvaluate(
+		fragment.texcoord2, fragment.texcoord3,
+		pc.rpUser0, pc.rpUser1, emUser2,
+		lightFalloffRGB, lightProjRGB, emEarlyOut);
+	if (!emOn)
+	{
+		lightFalloffRGB = idtex2Dproj(s_Lighting, t_LightFalloff, fragment.texcoord2).xyz;
+		lightProjRGB = idtex2Dproj(s_Lighting, t_LightProjection, fragment.texcoord3).xyz;
+	}
+#else
 	float4 bumpMap =		t_Normal.Sample( s_Material, bumpUV );
     float3 lightFalloffRGB;
     float3 lightProjRGB;
@@ -152,6 +208,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float4 YCoCG =			t_BaseColor.Sample( s_Material, baseUV );
 	float4 specMapSRGB =	t_Specular.Sample( s_Material, specUV );
 	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
+#endif
 
 	float3 lightVector = normalize( fragment.texcoord0.xyz );
 	float3 viewVector = normalize( fragment.texcoord6.xyz );
@@ -714,6 +771,12 @@ void main( PS_IN fragment, out PS_OUT result )
 		shadow *= LF_Transmittance( t_LightFroxelRows, t_LightFroxelAtlas, s_LightFroxelClamp, lfRow, lfPosRel );
 	}
 #endif
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 2
+	if( shadow > 0.0 )
+	{
+		shadow *= SlotPomSelfShadow( specUV, pomH, lightVector, pc.rpSlotParms, pomMip, pomFade, t_Specular, s_Material );
+	}
+#endif
 
 	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
 #if MS_LIVE || MS_DEF
@@ -750,7 +813,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	// derive diffuse and specular from albedo(m) base color
 	const float3 baseColor = diffuseMap;
 
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const bool slotNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 );
+	float3 diffuseColor = slotNoSpec ? baseColor : ( baseColor * ( 1.0 - metallic ) );
+#else
 	float3 diffuseColor = baseColor * ( 1.0 - metallic );
+#endif
 	float3 specularColor = lerp( dielectricColor, baseColor, metallic );
 
 // legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
@@ -1011,7 +1079,16 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 
 	//float3 diffuseColor = mix( diffuseMap, F0, metal ) * pc.rpDiffuseModifier.xyz;
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
+	float ldotNDiff = lambert;
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CURVATURE )
+	{
+		ldotNDiff = SlotCurvatureLdotN( lambert, specMapSRGB.a, pc.rpSlotParms.x, pc.rpSlotParms.y );
+	}
+	float3 diffuseLight = diffuseColor * ldotNDiff * ( pc.rpDiffuseModifier.xyz );
+#else
 	float3 diffuseLight = diffuseColor * lambert * ( pc.rpDiffuseModifier.xyz );
+#endif
 	// ---- MS ( S1 ) ----
 #if MS_LIVE
 	const int diffuseModel = int( pc.rpShading.x + 0.5 );

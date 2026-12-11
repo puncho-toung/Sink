@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "RenderWorld_local.h"
 // ---- TRACK V: the froxel fog's frontend hooks ----
 #include "VolumetricFog.h"
 // ---- END TRACK V ----
@@ -1455,6 +1456,8 @@ void R_NumberRecordLights()
 	viewDef->recordLights = NULL;
 	viewDef->numRecordLights = 0;
 	viewDef->numShadowRows = 0;
+	viewDef->causticRows = NULL;
+	viewDef->numCausticRows = 0;
 	viewDef->listsBuilt = false;
 	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 	{
@@ -1599,6 +1602,131 @@ void R_NumberRecordLights()
 		n++;
 	}
 	llv->numLights = n;
+
+	// ---- WP-J16 ( Wave 4A ): deterministic caustic-light selection & per-view row packing ----
+	if( wantLists && r_caustics.GetBool() && viewDef->renderWorld != NULL )
+	{
+		struct causticCand_t
+		{
+			int			inputIdx;
+			int			uniqueId;
+			bool		hasWaterPlane;
+			idBounds	waterBounds;
+			float		planeZ;
+			float		amp;
+		};
+		idList<causticCand_t, TAG_TEMP> cands;
+		const idList<idRenderWorldLocal::causticSurface_t, TAG_RENDER>& waterSurfs = viewDef->renderWorld->causticSurfaces;
+		for( int i = 0; i < n; i++ )
+		{
+			if( ( llv->flagsOfInput[i] & RLF_CLUSTERED ) == 0 )
+			{
+				continue;
+			}
+			viewLight_t* vLight = llv->lightOfInput[i];
+			if( vLight == NULL || vLight->shadowLOD == -1 || vLight->lightDef == NULL || vLight->lightDef->parms.causticMode == 2 )
+			{
+				continue;
+			}
+			causticCand_t cand;
+			cand.inputIdx = i;
+			cand.uniqueId = vLight->lightDef->uniqueId;
+			if( vLight->lightDef->parms.causticMode == 1 )
+			{
+				cand.hasWaterPlane = false;
+				cand.waterBounds.Clear();
+				cand.planeZ = 0.0f;
+				cand.amp = ( vLight->lightDef->parms.causticAmp8 > 0 ) ? ( vLight->lightDef->parms.causticAmp8 / 64.0f ) : 1.0f;
+				cands.Append( cand );
+			}
+			else if( waterSurfs.Num() > 0 )
+			{
+				int bestIdx = -1;
+				float bestArea = 0.0f;
+				for( int w = 0; w < waterSurfs.Num(); w++ )
+				{
+					const idRenderWorldLocal::causticSurface_t& cs = waterSurfs[w];
+					if( !cs.bounds.IntersectsBounds( vLight->lightDef->globalLightBounds ) )
+					{
+						continue;
+					}
+					const bool aboveWater = vLight->parallel ? ( vLight->globalLightOrigin.z > 0.0f ) : ( vLight->lightDef->globalLightOrigin.z > cs.planeZ + 1.0f );
+					if( !aboveWater )
+					{
+						continue;
+					}
+					const float area = Max( cs.bounds[1].x - cs.bounds[0].x, 0.0f ) * Max( cs.bounds[1].y - cs.bounds[0].y, 0.0f );
+					if( bestIdx < 0 || area > bestArea )
+					{
+						bestIdx = w;
+						bestArea = area;
+					}
+				}
+				if( bestIdx >= 0 )
+				{
+					const idRenderWorldLocal::causticSurface_t& cs = waterSurfs[bestIdx];
+					cand.hasWaterPlane = true;
+					cand.waterBounds = cs.bounds;
+					cand.planeZ = cs.planeZ;
+					cand.amp = cs.amp;
+					cands.Append( cand );
+				}
+			}
+		}
+		// Sort deterministically by uniqueId ascending so camera movement never reorders or pops caustic slots
+		for( int a = 1; a < cands.Num(); a++ )
+		{
+			const causticCand_t key = cands[a];
+			int b = a - 1;
+			while( b >= 0 && cands[b].uniqueId > key.uniqueId )
+			{
+				cands[b + 1] = cands[b];
+				b--;
+			}
+			cands[b + 1] = key;
+		}
+		const int maxCaustics = idMath::ClampInt( 1, MAX_CAUSTIC_ROWS, r_causticsLights.GetInteger() );
+		const int numCaustic = Min( cands.Num(), maxCaustics );
+		if( numCaustic > 0 )
+		{
+			shadowRow_t* crows = ( shadowRow_t* )R_ClearedFrameAlloc( numCaustic * sizeof( shadowRow_t ), FRAME_ALLOC_UNKNOWN );
+			const double ox = viewDef->renderOrigin.x;
+			const double oy = viewDef->renderOrigin.y;
+			const double oz = viewDef->renderOrigin.z;
+			const float timeSec = ( float )( viewDef->renderView.time[0] * 0.001 );
+			const float freqScale = 0.045f;
+			const float invFocusDepth = 1.0f / 160.0f;
+			const float debugMode = ( float )r_causticsDebug.GetInteger();
+			for( int c = 0; c < numCaustic; c++ )
+			{
+				const causticCand_t& cand = cands[c];
+				llv->flagsOfInput[cand.inputIdx] |= RLF_CAUSTIC | ( ( uint32 )( c & 7 ) << RLF_CAUSTIC_SLOT_SHIFT );
+				llv->lights[cand.inputIdx].features |= LLF_CAUSTIC;
+				shadowRow_t& row = crows[c];
+				if( cand.hasWaterPlane )
+				{
+					row.worldToShadow[0].Set(
+						( float )( cand.waterBounds[0].x - ox ),
+						( float )( cand.waterBounds[0].y - oy ),
+						( float )( cand.waterBounds[1].x - ox ),
+						( float )( cand.waterBounds[1].y - oy ) );
+					row.worldToShadow[1].Set( ( float )( cand.planeZ - oz ), cand.amp, invFocusDepth, 1.0f );
+					row.worldToShadow[3].Set( 0.0045f, 0.0018f, 0.0009f, debugMode );
+				}
+				else
+				{
+					row.worldToShadow[0].Set( -1e9f, -1e9f, 1e9f, 1e9f );
+					row.worldToShadow[1].Set( 0.0f, cand.amp, invFocusDepth, 0.0f );
+					row.worldToShadow[3].Set( 0.0f, 0.0f, 0.0f, debugMode );
+				}
+				row.worldToShadow[2].Set( 0.8660254f, 0.5f, freqScale, timeSec );
+				row.atlasRect.Set( ( float )ox, ( float )oy, 0.0f, 0.0f );
+			}
+			viewDef->causticRows = crows;
+			viewDef->numCausticRows = numCaustic;
+		}
+	}
+	// ---- END WP-J16 ----
 
 	lightListArena_t arena;
 	arena.size = R_LightListArenaBytes( parms, n );

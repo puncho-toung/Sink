@@ -42,6 +42,9 @@ static const uint RLF_FOG_OFF			= 1u << 11;	// the froxel inject leaves the ligh
 static const uint RLF_FOG_NOCASTER		= 1u << 12;	// a light with no caster in the view: the froxel inject takes it unshadowed, times its fade
 static const uint RLF_FOG_CASTERMOVED	= 1u << 13;	// an entity among the light's casters changed this frame: the froxel fog's history is clipped where it shadows
 // bit 14 is WP-J11's, bits 15 to 25 WP-J16's
+static const uint RLF_CAUSTIC			= 1u << 15;	// WP-J16: analytical caustics enabled for this shadowed light record
+static const uint RLF_CAUSTIC_SLOT_SHIFT = 16u;
+static const uint RLF_CAUSTIC_SLOT_MASK	= 7u << 16;	// 0..7 caustic row slot relative to CAUSTIC_ROW_BASE
 static const uint RLF_FOG_NOGLOW		= 1u << 26;	// WP-J21: the light's emit_glow 0: its fog gives the bloom no glow
 static const uint RLF_LIGHTFROXEL		= 1u << 27;	// WP-L1: per-light media transmittance froxel atlas row
 static const uint RLF_SHADOW_BODY		= 1u << 28;	// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
@@ -51,6 +54,10 @@ static const uint LLF_SHADOWED			= 1u << 0;
 static const uint LLF_EMITTER			= 1u << 1;	//puncho - reconcile: emitter in place of the math light
 static const uint LLF_PROJECTED			= 1u << 2;
 static const uint LLF_POINT				= 1u << 3;
+static const uint LLF_CAUSTIC			= 1u << 4;	// WP-J16: surface run includes at least one caustic-casting light record
 static const uint LLF_LIGHTFROXEL		= 1u << 5;
+
+static const uint MAX_CAUSTIC_ROWS		= 8u;
+static const uint CAUSTIC_ROW_BASE		= 6144u;	// MAX_RECORD_LIGHTS * 6: tail slots of t_ShadowRows
 
 #endif // LIGHTLISTS_INC_HLSL

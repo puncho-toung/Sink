@@ -2901,6 +2901,31 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 								   && din->surf->pprPanelId >= 1 && din->surf->pprPanelId <= PPR_MAX_PLANES;
 	const bool ssrTwin = ssrOpaqueSurf || pprOpaqueSurfTwin;
 	// ---- TRACK K end ----
+	// ---- WP-SLOT & WP-J16 ( Wave 4A ): per-draw _xslot / _xpom promotion & inline analytical caustics ----
+	const int slotCvar = r_slotMode.GetInteger();
+	const bool isAmbientLight = ( din->vLight != NULL && din->vLight->lightShader->IsAmbientLight() );
+	const bool slotMatEligible = ( useIBL || setInteractionShader ) && slotCvar > 0 && !gbufferOnly && !forwardTranslucent
+								 && !dualLayerActive && !pprTransSurf && !useFastPath && !isAmbientLight && !froxelFogTranslucent
+								 && din->surf != NULL && din->surf->material != NULL && din->surf->material->HasActiveSlotFamily()
+								 && specUsage == TD_SPECULAR_PBR_RMAOD && !din->specularImage->IsDefaulted();
+	int effectiveSlotMode = 0;
+	int slotVariant = 0;
+	if( slotMatEligible )
+	{
+		effectiveSlotMode = din->surf->material->GetSlotMode();
+		if( effectiveSlotMode == SLOT_POM && slotCvar == 1 )
+		{
+			effectiveSlotMode = SLOT_OFFSET;
+		}
+		if( forwardSurf || setInteractionShader || effectiveSlotMode == SLOT_OFFSET || effectiveSlotMode == SLOT_POM )
+		{
+			slotVariant = ( effectiveSlotMode == SLOT_POM ) ? 2 : 1;
+		}
+	}
+	const bool drawCaustic = forwardSurf && !forwardTranslucent && r_caustics.GetBool()
+							 && din->surf != NULL && din->surf->lightList != NULL
+							 && ( din->surf->lightList->featureMask & LLF_CAUSTIC ) != 0;
+	// ---- END WP-SLOT & WP-J16 ----
 	int shadingBucket = -1;
 	if( pprTransSurf )
 	{
@@ -2914,7 +2939,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		shadingBucket = 1;
 		shadingSetDraws[1]++;
 	}
-	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro
+	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 		shadingBucket = 1;
@@ -2934,8 +2959,55 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		shadingSetDraws[0]++;		// TRACK K ( the owner's defaults ): shadingSetInfo, a plain row
 	}
 	// ---- END MS ----
+	// ---- WP-SLOT ( Wave 4A ): upload rpSlotParms and promote to _xslot / _xpom (inline SSR gated by rpShading.z & 128) ----
+	if( slotVariant == 2 )
+	{
+		const idVec4& sp = din->surf->material->GetSlotParms();
+		const float maxS = idMath::ClampFloat( 4.0f, ( float )idMath::ClampInt( 4, 32, r_pomMaxSteps.GetInteger() ), sp.z );
+		const float minS = Min( sp.y, maxS );
+		const float shadowStr = r_pomShadow.GetBool() ? sp.w : 0.0f;
+		const float slotVec[4] = { sp.x, minS, maxS, shadowStr };
+		SetFragmentParm( RENDERPARM_SLOT_PARMS, slotVec );
+	}
+	else if( slotVariant == 1 )
+	{
+		const idVec4& sp = din->surf->material->GetSlotParms();
+		float slotKind = 1.0f;
+		if( effectiveSlotMode == SLOT_CURVATURE )
+		{
+			slotKind = 2.0f;
+		}
+		else if( effectiveSlotMode == SLOT_CAUSTICS )
+		{
+			slotKind = 3.0f;
+		}
+		const float slotVec[4] = { sp.x, ( effectiveSlotMode == SLOT_CURVATURE ) ? sp.y : 0.0f, 0.0f, slotKind };
+		SetFragmentParm( RENDERPARM_SLOT_PARMS, slotVec );
+	}
+	else if( slotCvar > 0 )
+	{
+		SetFragmentParm( RENDERPARM_SLOT_PARMS, vec4_zero.ToFloatPtr() );
+	}
+	bool slotBound = false;
+	idVec4 slotSavedShading;
+	bool slotRestoreShading = false;
+	if( slotVariant > 0 )
+	{
+		slotBound = renderProgManager.BindShader_SlotTwin( slotVariant );
+		if( slotBound && ssrTwin && useIBL )
+		{
+			memcpy( slotSavedShading.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_SHADING ), sizeof( idVec4 ) );
+			idVec4 modShading = slotSavedShading;
+			uint32 sw = ( uint32 )idMath::Ftoi( slotSavedShading.z + 0.5f );
+			sw |= 128u;
+			modShading.z = ( float )sw;
+			renderProgManager.SetUniformValue( RENDERPARM_SHADING, modShading.ToFloatPtr() );
+			slotRestoreShading = true;
+		}
+	}
+	// ---- END WP-SLOT ----
 	// ---- TRACK K ( WP-K5 ): the _ext row's SSR twin, which reads the resolved reflections ( t26 ) ----
-	if( ssrTwin && !dualLayerActive )
+	if( ssrTwin && !dualLayerActive && !slotBound )
 	{
 		renderProgManager.BindShader_SsrTwin();
 	}
@@ -2977,6 +3049,11 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 
 	DrawElementsWithCounters( din->surf );
+
+	if( slotRestoreShading )
+	{
+		renderProgManager.SetUniformValue( RENDERPARM_SHADING, slotSavedShading.ToFloatPtr() );
+	}
 
 	// ---- TRACK K ( WP-K4 ) ----
 	if( ( ssrRoughSurf || dualLayerActive ) && gbufferOnly )
@@ -3023,6 +3100,7 @@ static void RB_SetupForFastPathInteractions( const idVec4& diffuseColor, const i
 	specMod[3] = 0.0f;
 	SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
 	// ---- END MS ----
+	SetFragmentParm( RENDERPARM_SLOT_PARMS, vec4_zero.ToFloatPtr() );
 }
 
 static void RB_SetupForFastPathGBuffer( int& prevFillGbufferSvc )
@@ -3142,7 +3220,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 		// fast path; ahead of them it would reset the modifiers the fast-path draws after it rely on ( Neon fix check 1 )
 		// WP-RETRO ( Wave 1A ): same for a retroreflective draw in a retro view: its draw carries the packed parms
 		if( surfaceShader->GetFastPathBumpImage() && surfaceShader->GetAnisotropy() == 0.0f
-			&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f ) )
+			&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f )
+			&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() ) )
 		{
 			allSurfaces.Append( walk );
 		}
@@ -3566,7 +3645,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
 			// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either )
 			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f
-				&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f ) )
+				&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f )
+				&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() ) )
 			{
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
@@ -3651,7 +3731,13 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 					case SL_SPECULAR:
 					{
 						// ignore stage that fails the condition
-						if( !surfaceRegs[ surfaceStage->conditionRegister ] || vLight->noSpecular ) // SRS - From RB forums //puncho - E-R4-3 (L-D1): the view light's copy
+						if( !surfaceRegs[ surfaceStage->conditionRegister ] )
+						{
+							break;
+						}
+						const bool slotKeepNoSpec = vLight->noSpecular && r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily()
+													&& surfaceStage->texture.image != NULL && surfaceStage->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAOD;
+						if( vLight->noSpecular && !slotKeepNoSpec ) // SRS - From RB forums //puncho - E-R4-3 (L-D1): the view light's copy
 						{
 							break;
 						}
@@ -3662,7 +3748,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 						}
 						inter.specularImage = surfaceStage->texture.image;
 						inter.vertexColor = surfaceStage->vertexColor;
-						SetupInteractionStage( surfaceStage, surfaceRegs, specularColor.ToFloatPtr(),
+						SetupInteractionStage( surfaceStage, surfaceRegs, slotKeepNoSpec ? vec4_zero.ToFloatPtr() : specularColor.ToFloatPtr(),
 											   inter.specularMatrix, inter.specularColor.ToFloatPtr() );
 						break;
 					}
@@ -4112,7 +4198,8 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		// WP-DL0/1 ( Wave 3D ): dual-layer Form (c) & func_decal brush blending run slow path to upload Layer B cleanly )
 		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceMaterial->GetAnisotropy() == 0.0f
 			&& !transPprSurf && !dualLayerSurf
-			&& !( shadingRetroView && surfaceMaterial->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceMaterial->GetRetroWeight() > 0.0f ) )
+			&& !( shadingRetroView && surfaceMaterial->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceMaterial->GetRetroWeight() > 0.0f )
+			&& !( r_slotMode.GetInteger() > 0 && surfaceMaterial->HasActiveSlotFamily() ) )
 		{
 			renderLog.OpenBlock( surfaceMaterial->GetName(), colorMdGrey );
 
@@ -4686,9 +4773,13 @@ bool idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 	}
 	// ---- END TRACK F ----
 
+	const float forwardCausticParms[4] = { 0.0f, 0.0f, r_caustics.GetBool() ? r_causticsScale.GetFloat() : 0.0f, 0.0f };
+	renderProgManager.SetUniformValue( RENDERPARM_LIGHTFROXEL_PARMS, forwardCausticParms );
+
 	forwardTranslucent = translucent;			// F4: the glass's call takes only the listed glass ( AmbientPass, DrawSingleInteraction )
 	AmbientPass( drawSurfs + glassFirst, numDrawSurfs - glassFirst, false );
 	forwardTranslucent = false;
+	renderProgManager.SetUniformValue( RENDERPARM_LIGHTFROXEL_PARMS, vec4_zero.ToFloatPtr() );
 	return true;
 }
 

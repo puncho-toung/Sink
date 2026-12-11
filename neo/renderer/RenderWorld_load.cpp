@@ -120,6 +120,7 @@ void idRenderWorldLocal::FreeWorld()
 	decalProjs.Clear();
 	decalProjRuntimes.Clear();
 	areaSurfaceToDecalProj.Clear();
+	causticSurfaces.Clear();
 
 	areaReferenceAllocator.Shutdown();
 	interactionAllocator.Shutdown();
@@ -2200,6 +2201,9 @@ idRenderWorldLocal::AddWorldModelEntities
 */
 void idRenderWorldLocal::AddWorldModelEntities()
 {
+	causticSurfaces.Clear();
+	idList<const idMaterial*, TAG_TEMP> warnedNonLevelCaustics;
+
 	// add the world model for each portal area
 	// we can't just call AddEntityDef, because that would place the references
 	// based on the bounding box, rather than explicitly into the correct area
@@ -2255,6 +2259,32 @@ void idRenderWorldLocal::AddWorldModelEntities()
 			common->Error( "idRenderWorldLocal::InitFromMap: no chunk origin for area %i", i );
 		}
 		const areaChunk_t& chunk = areaChunks[i];
+
+		// WP-J16 ( Wave 4A ): collect static world water/transmitter surfaces carrying "caustics [amp]"
+		for( int j = 0; j < hModel->NumSurfaces(); j++ )
+		{
+			const modelSurface_t* surf = hModel->Surface( j );
+			if( surf->shader != NULL && surf->shader->GetCausticSurfaceAmp() > 0.0f && surf->geometry != NULL && surf->geometry->numVerts > 0 )
+			{
+				idBounds worldBounds = surf->geometry->bounds;
+				worldBounds.TranslateSelf( chunk.origin );
+				if( worldBounds[1].z - worldBounds[0].z > 2.0f )
+				{
+					if( warnedNonLevelCaustics.FindIndex( surf->shader ) < 0 )
+					{
+						warnedNonLevelCaustics.Append( surf->shader );
+						common->Warning( "WP-J16: caustic material '%s' on non-level world surface (z span %g > 2); skipped",
+							surf->shader->GetName(), worldBounds[1].z - worldBounds[0].z );
+					}
+					continue;
+				}
+				causticSurface_t cs;
+				cs.bounds = worldBounds;
+				cs.planeZ = 0.5f * ( worldBounds[0].z + worldBounds[1].z );
+				cs.amp = surf->shader->GetCausticSurfaceAmp();
+				causticSurfaces.Append( cs );
+			}
+		}
 
 		// ParseModel moved the area model to its chunk origin, so the model bounds are local
 		// to it; R_DeriveEntityData derives the global ones from them and the origin

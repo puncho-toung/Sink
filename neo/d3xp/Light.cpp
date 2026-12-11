@@ -553,6 +553,37 @@ static int LightBounceId( const char* entityName )
 }
 // ---- END TRACK J ----
 
+// WP-J16 ( Wave 4A ): parse per-light analytical caustics override keys without changing the save stream
+static void ParseLightCausticsKeys( const idDict* args, renderLight_t* renderLight )
+{
+	renderLight->bouncePad[0] = 0;
+	renderLight->bouncePad[1] = 0;
+	if( !args->GetBool( "emit_caustics", "1" ) )
+	{
+		renderLight->causticMode = 2;
+		renderLight->causticAmp8 = 0;
+	}
+	else if( args->FindKey( "caustics" ) != NULL )
+	{
+		const float amp = idMath::ClampFloat( 0.0f, 3.98f, args->GetFloat( "caustics", "0" ) );
+		if( amp > 0.0f )
+		{
+			renderLight->causticMode = 1;
+			renderLight->causticAmp8 = ( byte )idMath::ClampInt( 1, 255, idMath::Ftoi( amp * 64.0f + 0.5f ) );
+		}
+		else
+		{
+			renderLight->causticMode = 0;
+			renderLight->causticAmp8 = 0;
+		}
+	}
+	else
+	{
+		renderLight->causticMode = 0;
+		renderLight->causticAmp8 = 0;
+	}
+}
+
 /*
 ================
 idGameEdit::ParseSpawnArgsToRenderLight
@@ -710,6 +741,7 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	renderLight->fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, args->GetFloat( "fog_edge", "0" ) );
 	renderLight->mediaShadows = args->GetBool( "mediaShadows", "0" ) ? 1 : 0;	// WP-L1: volumetric media shadow casting
 	renderLight->noGlow = !args->GetBool( "emit_glow", "1" );		// WP-J21: the emitter's switch ( packed alongside mediaShadows, fogAlbedoOwn, and dynamicShadowFlags )
+	ParseLightCausticsKeys( args, renderLight );					// WP-J16: "caustics" / "emit_caustics"
 	//puncho start - an emitter reads neither parallel ( the emitter branch sets it from the shape, and the
 	// emitter parse reads the key when it needs it ) nor texture, whose material is fixed below: a light
 	// that kept its texture key would otherwise load that material and its images for nothing ( G0
@@ -1186,6 +1218,7 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	// SetLightLevel below presents both )
 	renderLight.noGlow = !spawnArgs.GetBool( "emit_glow", "1" );
 	renderEntity.noGlow = renderLight.noGlow;
+	ParseLightCausticsKeys( &spawnArgs, &renderLight );
 	// WP-J27: the bloom keys alike ( ReadRenderEntity left the style cleared ); the fixture takes both below
 	ParseBloomStyle( &spawnArgs, renderEntity.bloomStyle );
 

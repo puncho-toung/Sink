@@ -56,6 +56,12 @@ SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 3 ) ); // (Clamp) 
 //SamplerState s_Light			: register( s2 VK_DESCRIPTOR_SET( 3 )); // (Clamp) Anisotropic sampler: irradiance, radiance 1, 2 and 3.
 
 // ---- TRACK K ( WP-K5 ): the SSR twin's tap ( builtin/ssr/ambient_lighting_ssr.ps.hlsl defines USE_SSR ) ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#ifndef USE_SSR
+#define USE_SSR 1
+#endif
+#include "slot_rmaod.inc.hlsl"
+#endif
 #if USE_SSR
 #include "builtin/ssr/ssr_tap.inc.hlsl"
 #endif
@@ -194,9 +200,47 @@ void main( PS_IN fragment, out PS_OUT result )
 		specUV /= fragment.texcoord0.z;
 	}
 
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const float2 baseUVdx = ddx( baseUV );
+	const float2 baseUVdy = ddy( baseUV );
+	const float2 bumpUVdx = ddx( bumpUV );
+	const float2 bumpUVdy = ddy( bumpUV );
+	const float2 specUVdx = ddx( specUV );
+	const float2 specUVdy = ddy( specUV );
+	const float3 slotV = SlotSafeNormalize( pc.rpGlobalEyePos.xyz - fragment.texcoord7.xyz, float3( 0.0, 0.0, 1.0 ) );
+	const float3 slotT = SlotSafeNormalize( float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x ), float3( 1.0, 0.0, 0.0 ) );
+	const float3 slotB = SlotSafeNormalize( float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y ), float3( 0.0, 1.0, 0.0 ) );
+	const float3 slotN = SlotSafeNormalize( float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z ), float3( 0.0, 0.0, 1.0 ) );
+	const float3 slotViewTS = SlotSafeNormalize( float3( dot( slotT, slotV ), dot( slotB, slotV ), dot( slotN, slotV ) ), float3( 0.0, 0.0, 1.0 ) );
+#if USE_SLOT_MODE == 2
+	float2 pomUV;
+	float pomH;
+	float pomMip;
+	float pomFade;
+	SlotPomMarch( specUV, specUVdx, specUVdy, slotViewTS, pc.rpSlotParms, t_Specular, s_Material, pomUV, pomH, pomMip, pomFade );
+	const float2 pomDelta = pomUV - specUV;
+	baseUV += pomDelta;
+	bumpUV += pomDelta;
+	specUV = pomUV;
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+#else
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_OFFSET )
+	{
+		const float2 offDelta = SlotOffsetUV( specUV, slotViewTS, specMapSRGB.a, pc.rpSlotParms.x ) - specUV;
+		baseUV += offDelta;
+		bumpUV += offDelta;
+	}
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+#endif
+#else
 	float4 bumpMap =		t_Normal.Sample( s_Material, bumpUV );
 	float4 YCoCG =		t_BaseColor.Sample( s_Material, baseUV );
 	float4 specMapSRGB =	t_Specular.Sample( s_Material, specUV );
+#endif
 	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
 
 	float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
@@ -665,7 +709,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	const bool probeCullOn = ( probeCullThresh > 0.0 ) && ( ( ambientFlags & 8u ) == 0u );
 	const bool roughMarchCap = ( ( ambientFlags & 32u ) != 0u );
 #if USE_SSR
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const bool slotUseSsr = ( uint( pc.rpShading.z ) & 128u ) != 0u;
+	const float4 ssrTap = slotUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
+#else
 	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
+#endif
 	const bool ssrProbeShare = ssrTap.a < 1.0;
 	const float probeShare = saturate( 1.0 - ssrTap.a );
 #else
@@ -774,8 +823,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- TRACK K ( WP-K5 ): a tagged surface in a view that traces: the bounded weight over the reflection and the probe's
 	// uncovered share ( ssr_tap.inc.hlsl ); untagged draws compile the line below, as today ----
 #if USE_SSR
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	float3 ssrSpec = slotUseSsr
+		? SsrTapSpecularFrom( ssrTap, specularScatterMat * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
+							  radiance * specVisibility * reflOcclusion * specAO )
+		: ( specularLight * horiz * fragment.color.rgb );
+#else
 	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatterMat * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb,
 										 radiance * specVisibility * reflOcclusion * specAO );
+#endif
 	#if MS_LIVE
 	[branch]
 	if( retroBlend )

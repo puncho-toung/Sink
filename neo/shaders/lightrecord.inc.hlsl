@@ -40,6 +40,12 @@
 // ---- TRACK J ( WP-J9 ) ----
 #include "lightkeys.inc.hlsl"
 // ---- END TRACK J ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#include "slot_rmaod.inc.hlsl"
+#endif
+#if MS_LIVE && !defined( LL_BAKE_RAYTRACE ) && !USE_TRANSLUCENT
+#include "caustics.inc.hlsl"
+#endif
 
 // what a light needs of the pixel, set up once in main and not once per light
 struct LL_SURFACE
@@ -112,6 +118,14 @@ struct LL_SURFACE
 	float	microCone;
 #endif
 	// ---- END TRACK J ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 2
+	float2	slotUv;
+	float	slotHeight;
+	float	slotMip;
+	float	slotFade;
+#elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
+	float	slotAlpha;
+#endif
 };
 
 // ---- MS ( S-a F1 ) ----
@@ -448,6 +462,13 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	{
 		return float3( 0.0, 0.0, 0.0 );
 	}
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 2 && !defined( LL_BAKE_RAYTRACE )
+	shadow *= SlotPomSelfShadow( s.slotUv, s.slotHeight, lightVector, pc.rpSlotParms, s.slotMip, s.slotFade, t_Specular, s_Material );
+	if( shadow <= 0.0 )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+#endif
 // ---- TRACK J ( WP-J33 ) ----
 #else
 	// WP-J33 review stage 2 ( half B, 2 ): a bake pays for a shadow ray, not for taps: the light's two images first, the same
@@ -546,7 +567,14 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			emFootprint = abs( emDx ) + abs( emDy );
 		}
 		bool emEarlyOut;
-		EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
+		float4 emPat = L.emitter[2];
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
+		if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CAUSTICS && ( int( L.emitter[0].y + 0.5 ) >> 6 ) == EMP_CAUSTIC )
+		{
+			emPat.x *= saturate( s.slotAlpha * saturate( pc.rpSlotParms.x ) );
+		}
+#endif
+		EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], emPat, lightFalloffRGB, lightProjRGB, emEarlyOut );
 	}
 	else
 	{
@@ -571,8 +599,31 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 	//puncho start - reconcile: emitter in place of the math light. Both interaction shaders leave an emitter's
 	// output linear ( the math light was decoded by interaction.ps.hlsl ); the images are decoded as a product
-	const float3 lightColor = emOn ? ( lightProjRGB * lightFalloffRGB ) : sRGBToLinearRGB( lightProjRGB * lightFalloffRGB );
+	float3 lightColor = emOn ? ( lightProjRGB * lightFalloffRGB ) : sRGBToLinearRGB( lightProjRGB * lightFalloffRGB );
 	//puncho end
+
+#if MS_LIVE && !defined( LL_BAKE_RAYTRACE ) && !USE_TRANSLUCENT
+	[branch]
+	if( ( uint( pcSurf.rpSurfLights.w ) & LLF_CAUSTIC ) != 0u && ( L.flags & RLF_CAUSTIC ) != 0u && pc.rpLightFroxelParms.z > 0.0 )
+	{
+		int cDbgMode = 0;
+		float3 causticEval = CausticsEvaluate( L, P.xyz, s.dPdx, s.dPdy, pc.rpLightFroxelParms.z, cDbgMode );
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
+		if( cDbgMode == 0 && int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CAUSTICS )
+		{
+			causticEval = SlotCausticsApplyMask( causticEval, s.slotAlpha, pc.rpSlotParms.x );
+		}
+#endif
+		if( cDbgMode == 0 )
+		{
+			lightColor *= causticEval;
+		}
+		else
+		{
+			return causticEval;
+		}
+	}
+#endif
 
 	// the modifiers of the legacy draw: the light stage's colour ( the record's ) times the surface stage's
 	const float3 diffuseModifier = L.color.rgb * s.diffuseStage;
@@ -740,7 +791,14 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	const float3 diffuseColor = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? s.diffuseNoSpecular : s.diffuseColor;
 	// ---- MS ( S1 ) ----
 #if MS_LIVE
-	float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;
+	float ldotNDiff = ldotN;
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CURVATURE )
+	{
+		ldotNDiff = SlotCurvatureLdotN( ldotN, s.slotAlpha, pc.rpSlotParms.x, pc.rpSlotParms.y );
+	}
+#endif
+	float3 diffuseLight = diffuseColor * ldotNDiff * diffuseModifier;
 	const int diffuseModel = int( pc.rpShading.x + 0.5 );
 	[branch]
 	if( diffuseModel > 0 )

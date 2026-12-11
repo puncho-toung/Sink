@@ -565,6 +565,16 @@ public:
 	virtual uint16			FindDecalProjForAreaSurface( int areaNum, int surfaceNum, bool& isFallback ) const override;
 	virtual const decalProjRuntime_t* GetDecalProjRuntime( uint16 decalProjId ) const override;
 	// ---- END WP-DL1 ----
+
+	// ---- WP-J16 ( Wave 4A ): static level water/transmitter surfaces carrying "caustics [amp]" ----
+	struct causticSurface_t
+	{
+		idBounds	bounds;
+		float		planeZ;
+		float		amp;
+	};
+	idList<causticSurface_t, TAG_RENDER>		causticSurfaces;
+	// ---- END WP-J16 ----
 };
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,

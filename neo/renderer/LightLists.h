@@ -59,12 +59,17 @@ enum
 	RLF_FOG_NOCASTER		= BIT( 12 ),	// V3: a light that casts shadows has no caster in the view and a shadow LOD: the froxel inject takes it unshadowed, times its fade ( row 50 )
 	RLF_FOG_CASTERMOVED		= BIT( 13 ),	// V3: an entity among the light's casters changed this frame: the froxel fog's history is clipped where it shadows ( the fog's caster boxes )
 	// bit 14 is WP-J11's, bits 15 to 25 WP-J16's
+	RLF_CAUSTIC				= BIT( 15 ),	// WP-J16: analytical caustics enabled for this shadowed light record
+	RLF_CAUSTIC_SLOT_SHIFT	= 16,
+	RLF_CAUSTIC_SLOT_MASK	= ( 7u << 16 ),
 	RLF_FOG_NOGLOW			= BIT( 26 ),	// WP-J21: the light's spawnarg "emit_glow" 0 ( renderLight_t::noGlow ): its fog gives the bloom no glow
 	RLF_LIGHTFROXEL			= BIT( 27 ),	// WP-L1: light has a LightFroxelPass media transmittance volume ( ids.w = row + 1 on non-fog lights )
 	RLF_SHADOW_BODY			= BIT( 28 )		// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
 };
 
 const int MAX_RECORD_LIGHTS = 1024;
+const int MAX_CAUSTIC_ROWS = 8;
+const int CAUSTIC_ROW_BASE = MAX_RECORD_LIGHTS * 6;
 
 struct lightListView_t;			// defined at the end of this file
 
@@ -219,6 +224,7 @@ enum
 	LLF_EMITTER				= BIT( 1 ),	// RLF_EMITTER //puncho - reconcile: emitter in place of the math light
 	LLF_PROJECTED			= BIT( 2 ),	// spot / projected default texture
 	LLF_POINT				= BIT( 3 ),	// RLF_POINT
+	LLF_CAUSTIC				= BIT( 4 ),	// WP-J16: at least one listed record casts analytical water caustics
 	LLF_LIGHTFROXEL			= BIT( 5 ),	// WP-L1: at least one listed record casts volumetric media shadows
 	LLF_ALL					= 0x3F
 };

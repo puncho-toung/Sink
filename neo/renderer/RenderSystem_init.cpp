@@ -345,6 +345,13 @@ idCVar r_pprPlanarEpsilon( "r_pprPlanarEpsilon", "0.25", CVAR_RENDERER | CVAR_FL
 idCVar r_pprDebug( "r_pprDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "PPR debug overlay: 1 = plane scissors & mask, 2 = intermediate offsets, 3 = resolved RGB, 4 = resolved coverage ( WP-PPR1 )", 0, 4 );
 idCVar r_dualLayerPbr( "r_dualLayerPbr", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "enable one-pass Forward+ dual-layer height-blended PBR materials ( WP-DL0 )" );
 idCVar r_decalBrushBlend( "r_decalBrushBlend", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "enable compile-time func_decal dual-layer brush blending from .bproc v6 ( WP-DL1 )" );
+idCVar r_slotMode( "r_slotMode", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: _rmaod alpha slot mode (0 = off, 1 = lean offset/curvature/caustics, 2 = full including POM + self-shadow)", 0, 2 );
+idCVar r_pomMaxSteps( "r_pomMaxSteps", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: upper cap on POM view-ray steps (4..32)", 4, 32 );
+idCVar r_pomShadow( "r_pomShadow", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: enable POM per-light self-shadowing when r_slotMode == 2" );
+idCVar r_caustics( "r_caustics", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J16: analytical water/glass caustics inside opaque Forward+" );
+idCVar r_causticsScale( "r_causticsScale", "1.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "WP-J16: analytical caustics amplitude multiplier (0..4)", 0.0f, 4.0f );
+idCVar r_causticsLights( "r_causticsLights", "4", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J16: max caustic-casting shadowed lights per view (1..8)", 1, 8 );
+idCVar r_causticsDebug( "r_causticsDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J16: 0=off, 1=visualize caustic factor, 2=water plane mask, 3=force fade=1 (energy mean check)", 0, 3 );
 idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = the ambient occlusion term drawn in red under the lights ( aoDump writes the term itself to a file )" );
 idCVar r_useHierarchicalDepthBuffer( "r_useHierarchicalDepthBuffer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 

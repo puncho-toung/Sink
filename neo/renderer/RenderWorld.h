@@ -362,7 +362,9 @@ typedef struct renderLight_s
 	// each set's lights by it and by their origin, and the run time finds a set's lights by either, so a light keeps its baked
 	// set after its colour, its keys or its name change. Not in the save stream: idLight derives it again on a load
 	int						bounceId;
-	int						bouncePad;			// always 0: the struct stays a multiple of 8 bytes with no gap for the memcmp
+	byte					causticMode;		// WP-J16: 0 = auto (water intersection), 1 = force on ("caustics"), 2 = opt-out ("emit_caustics 0")
+	byte					causticAmp8;		// WP-J16: quantized amplitude (0 = 1.0; 1..255 -> val / 64.0)
+	byte					bouncePad[2];		// always 0: the struct stays a multiple of 8 bytes with no gap for the memcmp
 	// ---- END TRACK J ----
 	idVec3					lightRadius;		// xyz radius for point lights
 	idVec3					lightCenter;		// offset the lighting direction for shading and

@@ -2928,6 +2928,8 @@ static const fgdLightKey_t FGD_LIGHT_KEYS[] =
 	{ "fog_edge",				"float",	"0",					"Froxel fog, a fog light only: soft sides: over this many units inside its volume's faces the fog thins to nothing, all but the fog plane's face ( an unrotated box's top, a projected light's far face ), which keeps its ramp, 0 to 4,096 ( 0 = hard sides )",	NULL },
 	{ "mediaShadows",			"choices",	"0",					"Cast volumetric media shadow from froxel fog/smoke onto surfaces and fog",				FGD_BOOL_CHOICES },
 	{ "emit_glow",				"choices",	"1",					"Glow ( WP-J21 ): 0 = this light's fog and its visual model give no bloom glow",		FGD_BOOL_CHOICES },
+	{ "caustics",				"float",	"0",					"Analytical water caustics ( WP-J16 ): > 0 forces this shadowed light to project analytical caustics onto diffuse surfaces even without a caustics water surface (amplitude multiplier 0..3.98)",	NULL },
+	{ "emit_caustics",			"choices",	"1",					"Analytical water caustics ( WP-J16 ): 0 = this light never projects water caustics even when intersecting a caustics surface",	FGD_BOOL_CHOICES },
 	// WP-J27: the light's own bloom ( idLight::ParseBloomStyle ), on its visual model and on its modelTarget fixture. A shape
 	// reads only its own keys; the editor keeps the other shape's keys on the light
 	{ "bloom_shape",			"choices",	"0",					"Bloom shape ( WP-J27 ): As the view = the System Options bloom shape and values; Star = diffraction spikes with this light's bloom_spike keys; Glow = the unpointed inverse-square glow with this light's bloom_glow_radius and bloom_glare. Needs Fourier Bloom on in System Options; any other value is As the view",	FGD_BLOOM_SHAPE_CHOICES },
