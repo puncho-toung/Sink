@@ -2642,7 +2642,10 @@ void idActor::Damage( idEntity* inflictor, idEntity* attacker, const idVec3& dir
 							{
 								player->GetAchievementManager().EventCompletesAchievement( ACHIEVEMENT_GRABBER_KILL_20_ENEMY );
 							}
-							if( renderEntity.hModel && idStr::Icmp( renderEntity.hModel->Name(), "models/md5/monsters/imp/imp.md5mesh" ) == 0 )
+							if( renderEntity.hModel &&
+								( idStr::Icmp( renderEntity.hModel->Name(), "models/md5/monsters/imp/imp.md5mesh" ) == 0 ||
+								  idStr::Icmp( renderEntity.hModel->Name(), "models/md5/monsters/imp/imp.glb" ) == 0 ||
+								  idStr::Icmp( renderEntity.hModel->Name(), "models/md5/monsters/imp/imp.gltf" ) == 0 ) )
 							{
 								if( idStr::FindText( inflictor->GetName(), "shotgun" ) > -1 )
 								{

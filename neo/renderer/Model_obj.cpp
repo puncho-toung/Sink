@@ -57,205 +57,254 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 {
 	objModel_t* model = new( TAG_MODEL ) objModel_t;
 
-	idLexer src;
-	idToken	token, token2;
-
 	// total
 	idList<idVec3> vertexes;
 	idList<idVec2> texCoords;
 	idList<idVec3> normals;
 
-	int numCollectedVerts = 0;
-
 	// current object or group
-	//idList<idDrawVert>	drawVerts;
 	idList<idVec3>		objVertexes;
 	idList<idVec2>		objTexCoords;
 	idList<idVec3>		objNormals;
 	idList<int>			objIndices;
+	bool				groupHasExplicitNormals = false;
 
 	idStrStatic< MAX_OSPATH >	material;
 
-	src.LoadMemory( objFileBuffer, length, fileName, 0 );
-
-	while( true )
+	auto flushCurrentGroup = [&]()
 	{
-		if( !src.ReadToken( &token ) )
+		if( objVertexes.Num() > 0 && objIndices.Num() > 0 )
 		{
-			break;
+			objObject_t* obj = new objObject_t;
+			obj->material = material;
+			obj->vertexes = objVertexes;
+			obj->texcoords = objTexCoords;
+			if( groupHasExplicitNormals )
+			{
+				obj->normals = objNormals;
+			}
+			obj->indexes = objIndices;
+			model->objects.Append( obj );
+		}
+		objVertexes.Clear();
+		objTexCoords.Clear();
+		objNormals.Clear();
+		objIndices.Clear();
+		groupHasExplicitNormals = false;
+	};
+
+	auto resolveObjIndex = []( int rawIdx, int poolSize ) -> int
+	{
+		if( rawIdx > 0 )
+		{
+			return rawIdx - 1;
+		}
+		if( rawIdx < 0 )
+		{
+			return poolSize + rawIdx;
+		}
+		return -1;
+	};
+
+	const char* cur = objFileBuffer;
+	const char* end = objFileBuffer + length;
+
+	while( cur < end )
+	{
+		const char* lineEnd = cur;
+		while( lineEnd < end && *lineEnd != '\n' && *lineEnd != '\r' )
+		{
+			lineEnd++;
+		}
+		idStr line;
+		line.Append( cur, ( int )( lineEnd - cur ) );
+		cur = lineEnd;
+		while( cur < end && ( *cur == '\r' || *cur == '\n' ) )
+		{
+			cur++;
 		}
 
-		if( token == "v" )
+		// Strip comments
+		int commentPos = line.Find( '#' );
+		if( commentPos >= 0 )
 		{
-			idVec3 vertex;
-#if 0
-			vertex.x = src.ParseFloat();
-			vertex.z = src.ParseFloat();
-			vertex.y = -src.ParseFloat();
-#else
-			vertex.x = src.ParseFloat();
-			vertex.y = src.ParseFloat();
-			vertex.z = src.ParseFloat();
-#endif
+			line = line.Left( commentPos );
+		}
+		line.StripLeading( ' ' );
+		line.StripLeading( '\t' );
+		line.StripTrailingWhitespace();
+		if( line.IsEmpty() )
+		{
+			continue;
+		}
+
+		const char* p = line.c_str();
+		int kwLen = 0;
+		while( p[kwLen] != '\0' && p[kwLen] != ' ' && p[kwLen] != '\t' )
+		{
+			kwLen++;
+		}
+		idStr kw = line.Left( kwLen );
+		const char* rest = p + kwLen;
+		while( *rest == ' ' || *rest == '\t' )
+		{
+			rest++;
+		}
+
+		if( kw == "v" )
+		{
+			idVec3 vertex( 0.0f, 0.0f, 0.0f );
+			char* next = nullptr;
+			vertex.x = strtof( rest, &next );
+			if( next != rest )
+			{
+				vertex.y = strtof( next, &next );
+				vertex.z = strtof( next, &next );
+			}
 			vertexes.Append( vertex );
 		}
-		else if( token == "vt" )
+		else if( kw == "vt" )
 		{
-			idVec2 st;
-			st.x = src.ParseFloat();
-			st.y = 1.0f - src.ParseFloat();
+			idVec2 st( 0.0f, 1.0f );
+			char* next = nullptr;
+			st.x = strtof( rest, &next );
+			if( next != rest )
+			{
+				st.y = 1.0f - strtof( next, &next );
+			}
 			texCoords.Append( st );
 		}
-		else if( token == "#" )
+		else if( kw == "vn" )
 		{
-			idStr line;
-
-			// Skip comments
-			src.ReadRestOfLine( line );
-		}
-		else if( token == "mtllib" )
-		{
-			idStr line;
-
-			// We don't use obj materials.
-			src.ReadRestOfLine( line );
-		}
-		else if( token == "s" )
-		{
-			idStr line;
-			src.ReadRestOfLine( line );
-			line.StripTrailingWhitespace();
-			line.StripLeading( ' ' );
-		}
-		else if( token == "l" )
-		{
-			// We don't support lines
-			idStr line;
-			src.ReadRestOfLine( line );
-			line.StripTrailingWhitespace();
-			line.StripLeading( ' ' );
-		}
-		else if( token == "o" || token == "g" )
-		{
-			idStr line;
-			src.ReadRestOfLine( line );
-			line.StripTrailingWhitespace();
-			line.StripLeading( ' ' );
-
-			if( objVertexes.Num() )
+			idVec3 normal( 0.0f, 0.0f, 1.0f );
+			char* next = nullptr;
+			normal.x = strtof( rest, &next );
+			if( next != rest )
 			{
-				objObject_t* obj = new objObject_t;
-
-				obj->material = material;
-				obj->vertexes = objVertexes;
-				obj->texcoords = objTexCoords;
-				obj->normals = objNormals;
-				obj->indexes = objIndices;
-
-				numCollectedVerts += objVertexes.Num();
-
-				objVertexes.Clear();
-				objTexCoords.Clear();
-				objNormals.Clear();
-				objIndices.Clear();
-
-				model->objects.Append( obj );
+				normal.y = strtof( next, &next );
+				normal.z = strtof( next, &next );
 			}
-		}
-		else if( token == "usemtl" )
-		{
-			idStr line;
-			src.ReadRestOfLine( line );
-			line.StripTrailingWhitespace();
-			line.StripLeading( ' ' );
-
-			// WP-G1: a material change inside one o/g group starts a new object; flush what was collected
-			// so far, otherwise the later flush would overwrite the earlier material of this group
-			if( objVertexes.Num() > 0 && material != line )
-			{
-				objObject_t* obj = new objObject_t;
-
-				obj->material = material;
-				obj->vertexes = objVertexes;
-				obj->texcoords = objTexCoords;
-				obj->normals = objNormals;
-				obj->indexes = objIndices;
-
-				numCollectedVerts += objVertexes.Num();
-
-				objVertexes.Clear();
-				objTexCoords.Clear();
-				objNormals.Clear();
-				objIndices.Clear();
-
-				model->objects.Append( obj );
-			}
-
-			material = line;
-		}
-		else if( token == "vn" )
-		{
-			idVec3 normal;
-			normal.x = src.ParseFloat();
-			normal.y = src.ParseFloat();
-			normal.z = src.ParseFloat();
 			normals.Append( normal );
 		}
-		else if( token == "f" )
+		else if( kw == "o" || kw == "g" )
 		{
-			idStr line;
-			int vertexIndex[3];
-			int uvIndex[3];
-			int normalIndex[3];
-
-			src.ReadRestOfLine( line );
-
-			int matches = sscanf( line.c_str(), "%d/%d/%d %d/%d/%d %d/%d/%d", &vertexIndex[0], &uvIndex[0], &normalIndex[0], &vertexIndex[1], &uvIndex[1], &normalIndex[1], &vertexIndex[2], &uvIndex[2], &normalIndex[2] );
-			if( matches != 9 )
+			flushCurrentGroup();
+		}
+		else if( kw == "usemtl" )
+		{
+			idStr newMat = rest;
+			newMat.StripTrailingWhitespace();
+			if( objVertexes.Num() > 0 && material != newMat )
 			{
-				common->FatalError( "Failed to parse face line" );
+				flushCurrentGroup();
+			}
+			material = newMat;
+		}
+		else if( kw == "mtllib" || kw == "s" || kw == "l" || kw == "vp" || kw == "p" || kw == "usemap" || kw == "maplib" )
+		{
+			// Known non-surface OBJ metadata directives
+		}
+		else if( kw == "f" )
+		{
+			struct objFaceCorner_t
+			{
+				int v, vt, vn;
+			};
+			idList<objFaceCorner_t> poly;
+
+			const char* s = rest;
+			while( *s != '\0' )
+			{
+				while( *s == ' ' || *s == '\t' )
+				{
+					s++;
+				}
+				if( *s == '\0' )
+				{
+					break;
+				}
+
+				char* after = nullptr;
+				int rawV = ( int )strtol( s, &after, 10 );
+				if( after == s )
+				{
+					while( *s != '\0' && *s != ' ' && *s != '\t' )
+					{
+						s++;
+					}
+					continue;
+				}
+				int rawVt = 0;
+				int rawVn = 0;
+				s = after;
+				if( *s == '/' )
+				{
+					s++;
+					if( *s != '/' && *s != ' ' && *s != '\t' && *s != '\0' )
+					{
+						rawVt = ( int )strtol( s, &after, 10 );
+						s = after;
+					}
+					if( *s == '/' )
+					{
+						s++;
+						if( *s != ' ' && *s != '\t' && *s != '\0' )
+						{
+							rawVn = ( int )strtol( s, &after, 10 );
+							s = after;
+						}
+					}
+				}
+
+				objFaceCorner_t c;
+				c.v = resolveObjIndex( rawV, vertexes.Num() );
+				c.vt = resolveObjIndex( rawVt, texCoords.Num() );
+				c.vn = resolveObjIndex( rawVn, normals.Num() );
+				if( c.v >= 0 && c.v < vertexes.Num() )
+				{
+					poly.Append( c );
+				}
 			}
 
-			for( int i = 0; i < 3; i++ )
+			if( poly.Num() < 3 )
 			{
-				idDrawVert drawVert;
+				continue;
+			}
 
-				int vertidx = vertexIndex[i] - 1;
-				int texidx = uvIndex[i] - 1;
-				int normalidx = normalIndex[i] - 1;
+			for( int t = 1; t + 1 < poly.Num(); t++ )
+			{
+				const objFaceCorner_t triCorners[3] = { poly[0], poly[t], poly[t + 1] };
+				const idVec3& p0 = vertexes[triCorners[0].v];
+				const idVec3& p1 = vertexes[triCorners[1].v];
+				const idVec3& p2 = vertexes[triCorners[2].v];
+				idVec3 faceN = ( p1 - p0 ).Cross( p2 - p0 );
+				if( faceN.Normalize() == 0.0f )
+				{
+					faceN.Set( 0.0f, 0.0f, 1.0f );
+				}
 
-				//drawVert.xyz = vertexes[vertidx];
-				//drawVert.SetTexCoord( texCoords[texidx] );
-				//drawVert.SetNormal( normals[normalidx] );
-
-				objVertexes.Append( vertexes[vertidx] );
-				objTexCoords.Append( texCoords[texidx] );
-				objNormals.Append( normals[normalidx] );
-
-				//objIndices.Append( vertidx - numCollectedVerts );
-				objIndices.Append( objIndices.Num() );
+				for( int k = 0; k < 3; k++ )
+				{
+					const objFaceCorner_t& c = triCorners[k];
+					const bool hasExplicitN = ( c.vn >= 0 && c.vn < normals.Num() );
+					if( hasExplicitN )
+					{
+						groupHasExplicitNormals = true;
+					}
+					objVertexes.Append( vertexes[c.v] );
+					objTexCoords.Append( ( c.vt >= 0 && c.vt < texCoords.Num() ) ? texCoords[c.vt] : idVec2( 0.0f, 0.0f ) );
+					objNormals.Append( hasExplicitN ? normals[c.vn] : faceN );
+					objIndices.Append( objIndices.Num() );
+				}
 			}
 		}
 		else
 		{
-			common->FatalError( "idRenderModelStatic::ParseOBJ: Unknown or unexpected token %s", token.c_str() );
+			common->Warning( "OBJ_Parse(%s): ignoring unknown directive '%s'", fileName, kw.c_str() );
 		}
 	}
 
-	if( objVertexes.Num() )
-	{
-		objObject_t* obj = new objObject_t;
-
-		obj->material = material;
-
-		obj->vertexes = objVertexes;
-		obj->texcoords = objTexCoords;
-		obj->normals = objNormals;
-		obj->indexes = objIndices;
-
-		model->objects.Append( obj );
-	}
-
+	flushCurrentGroup();
 	return model;
 }
 

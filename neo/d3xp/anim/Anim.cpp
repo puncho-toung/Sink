@@ -48,6 +48,48 @@ bool idAnimManager::forceExport = false;
 
 ***********************************************************************/
 
+static uint64 R_ComputeGltfAnimVariantHash( const idImportOptions* options, const idRenderModel* skeletonModel )
+{
+	const bool hasSkel = ( skeletonModel != NULL && skeletonModel->NumJoints() > 0 );
+	const bool hasOpts = ( options != NULL && ( !options->commandLine.IsEmpty() || !options->armature.IsEmpty() ) );
+	if( !hasSkel && !hasOpts )
+	{
+		return 0;
+	}
+
+	uint64 h = 14695981039346656037ULL;
+	auto feedStrNoCase = [&]( const char* s )
+	{
+		if( s == NULL ) return;
+		for( const unsigned char* p = reinterpret_cast<const unsigned char*>( s ); *p != '\0'; ++p )
+		{
+			unsigned char c = *p;
+			if( c >= 'A' && c <= 'Z' ) c = ( unsigned char )( c - 'A' + 'a' );
+			h ^= c;
+			h *= 1099511628211ULL;
+		}
+		h ^= 0x1Fu;
+		h *= 1099511628211ULL;
+	};
+
+	if( hasSkel )
+	{
+		feedStrNoCase( skeletonModel->Name() );
+		const int nj = skeletonModel->NumJoints();
+		const idMD5Joint* joints = skeletonModel->GetJoints();
+		for( int i = 0; i < nj; i++ )
+		{
+			feedStrNoCase( joints[i].name.c_str() );
+		}
+	}
+	if( options != NULL )
+	{
+		feedStrNoCase( options->commandLine.c_str() );
+		feedStrNoCase( options->armature.c_str() );
+	}
+	return h;
+}
+
 /*
 ====================
 idMD5Anim::idMD5Anim
@@ -93,6 +135,7 @@ void idMD5Anim::Free()
 	jointInfo.Clear();
 	bounds.Clear();
 	componentFrames.Clear();
+	skeletonModelName.Clear();
 }
 
 /*
@@ -155,9 +198,17 @@ bool idMD5Anim::Reload()
 	idStr filename;
 
 	filename = name;
+	const idStr savedSkelName = skeletonModelName;
 	Free();
 
-	return LoadAnim( filename, &importOptions );
+	const idRenderModel* skel = NULL;
+#if !defined( DMAP )
+	if( !savedSkelName.IsEmpty() )
+	{
+		skel = renderModelManager->CheckModel( savedSkelName.c_str() );
+	}
+#endif
+	return LoadAnim( filename, &importOptions, skel );
 }
 
 /*
@@ -176,7 +227,7 @@ size_t idMD5Anim::Allocated() const
 idMD5Anim::LoadAnim
 ====================
 */
-bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options )
+bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, const idRenderModel* skeletonModel )
 {
 	idLexer	parser( LEXFL_ALLOWPATHNAMES | LEXFL_NOSTRINGESCAPECHARS | LEXFL_NOSTRINGCONCAT );
 	idToken	token;
@@ -185,43 +236,91 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options )
 	filenameStr.ExtractFileExtension( extension );
 
 	idStr generatedFileName = "generated/anim/";
-	generatedFileName.AppendPath( filename );
-	generatedFileName.SetFileExtension( ".bMD5anim" );
 
 	// Get the timestamp on the original file, if it's newer than what is stored in binary model, regenerate it
 	ID_TIME_T sourceTimeStamp;
 
-	bool isGLTF = ( extension.Icmp( GLTF_GLB_EXT ) == 0 ) || ( extension.Icmp( GLTF_EXT ) == 0 );
+	bool isGLTF = gltfManager::IsGltfFile( filenameStr.c_str() );
 	if( isGLTF )
 	{
+		if( skeletonModel != NULL && skeletonModel->Name() != NULL && skeletonModel->Name()[0] != '\0' )
+		{
+			skeletonModelName = skeletonModel->Name();
+		}
+		else
+		{
+			skeletonModelName.Clear();
+		}
+
 		idStr gltfFileName = idStr( filename );
 		int gltfAnimId = -1;
 		idStr gltfAnimName;
 
-		gltfManager::ExtractIdentifier( gltfFileName, gltfAnimId, gltfAnimName );
-
+		bool hasIdent = gltfManager::ExtractIdentifier( gltfFileName, gltfAnimId, gltfAnimName );
 		sourceTimeStamp = fileSystem->GetTimestamp( gltfFileName );
 
-		importOptions = *options;
+		if( options != NULL )
+		{
+			importOptions = *options;
+		}
+		else
+		{
+			importOptions.Reset();
+		}
+
+		idStr stem = gltfFileName;
+		stem.StripFileExtension();
+		generatedFileName.AppendPath( stem );
+		if( hasIdent )
+		{
+			if( !gltfAnimName.IsEmpty() )
+			{
+				idStr safeClip = gltfAnimName;
+				for( int c = 0; c < safeClip.Length(); c++ )
+				{
+					char ch = safeClip[c];
+					if( ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '\"' || ch == '<' || ch == '>' || ch == '|' || ch == '#' || ch == ' ' )
+					{
+						safeClip[c] = '_';
+					}
+				}
+				generatedFileName += ".";
+				generatedFileName += safeClip;
+			}
+			else if( gltfAnimId >= 0 )
+			{
+				generatedFileName += va( ".%d", gltfAnimId );
+			}
+		}
+		const uint64 variantHash = R_ComputeGltfAnimVariantHash( options, skeletonModel );
+		if( variantHash != 0 )
+		{
+			generatedFileName += va( ".%08x", ( unsigned int )( variantHash ^ ( variantHash >> 32 ) ) );
+		}
+		generatedFileName += ".g2.bMD5anim";
 	}
 	else
 	{
+		skeletonModelName.Clear();
+		generatedFileName.AppendPath( filename );
+		generatedFileName.SetFileExtension( ".bMD5anim" );
 		sourceTimeStamp = fileSystem->GetTimestamp( filename );
 	}
 
 	idFile* fileptr = nullptr;
 	bool doWrite = false;
 
-	// glTF2 animations will be saved straight to .bMD5anim files instead of the old ASCII format,
-	// so to correctly regenerate newly exported animations, we need to check here.
 	ID_TIME_T binTimeStamp = fileSystem->GetTimestamp( generatedFileName );
 	if( isGLTF )
 	{
-		if( sourceTimeStamp < binTimeStamp )
+		const ID_TIME_T declTimeStamp = ( options != NULL ) ? options->declSourceTimeStamp : 0;
+		const bool sourceOk = ( sourceTimeStamp == FILE_NOT_FOUND_TIMESTAMP || sourceTimeStamp == 0 || sourceTimeStamp <= binTimeStamp );
+		const bool declOk = ( declTimeStamp == FILE_NOT_FOUND_TIMESTAMP || declTimeStamp == 0 || declTimeStamp <= binTimeStamp );
+		if( binTimeStamp != FILE_NOT_FOUND_TIMESTAMP && sourceOk && declOk )
 		{
 			fileptr = fileSystem->OpenFileReadMemory( generatedFileName );
 		}
-		else
+		else if( binTimeStamp != FILE_NOT_FOUND_TIMESTAMP )
 		{
 			idLib::Printf( "Regenerating %s\n", generatedFileName.c_str() );
 		}
@@ -229,7 +328,7 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options )
 		if( fileptr == nullptr )
 		{
 #if !defined( DMAP )
-			fileptr = idRenderModelGLTF::GetAnimBin( filenameStr, sourceTimeStamp, options );
+			fileptr = idRenderModelGLTF::GetAnimBin( filenameStr, sourceTimeStamp, options, skeletonModel );
 #endif
 			doWrite = fileptr != nullptr;
 		}
@@ -259,6 +358,11 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options )
 		}
 
 		return true;
+	}
+
+	if( isGLTF )
+	{
+		return false;
 	}
 
 	if( !parser.LoadFile( filename ) )
@@ -1219,14 +1323,25 @@ void idAnimManager::Shutdown()
 idAnimManager::GetAnim
 ====================
 */
-idMD5Anim* idAnimManager::GetAnim( const char* name, const idImportOptions* options )
+idMD5Anim* idAnimManager::GetAnim( const char* name, const idImportOptions* options, const idRenderModel* skeletonModel )
 {
 	idMD5Anim** animptrptr;
 	idMD5Anim* anim;
 
+	const bool isGltf = gltfManager::IsGltfFile( name );
+	idStr cacheKey = name;
+	if( isGltf )
+	{
+		const uint64 variantHash = R_ComputeGltfAnimVariantHash( options, skeletonModel );
+		if( variantHash != 0 )
+		{
+			cacheKey = va( "%s@%08x", name, ( unsigned int )( variantHash ^ ( variantHash >> 32 ) ) );
+		}
+	}
+
 	// see if it has been asked for before
 	animptrptr = NULL;
-	if( animations.Get( name, &animptrptr ) )
+	if( animations.Get( cacheKey.c_str(), &animptrptr ) )
 	{
 		anim = *animptrptr;
 	}
@@ -1236,13 +1351,13 @@ idMD5Anim* idAnimManager::GetAnim( const char* name, const idImportOptions* opti
 		idStr filename = name;
 
 		filename.ExtractFileExtension( extension );
-		if( extension != MD5_ANIM_EXT && ( extension != GLTF_EXT && extension != GLTF_GLB_EXT ) )
+		if( extension != MD5_ANIM_EXT && !isGltf )
 		{
 			return NULL;
 		}
 
 		anim = new( TAG_ANIM ) idMD5Anim();
-		if( !anim->LoadAnim( filename, options ) )
+		if( !anim->LoadAnim( filename, options, skeletonModel ) )
 		{
 #if defined( DMAP )
 			common->Warning( "Couldn't load anim: '%s'", filename.c_str() );
@@ -1252,7 +1367,7 @@ idMD5Anim* idAnimManager::GetAnim( const char* name, const idImportOptions* opti
 			delete anim;
 			anim = NULL;
 		}
-		animations.Set( filename, anim );
+		animations.Set( cacheKey.c_str(), anim );
 	}
 
 	return anim;
@@ -1273,7 +1388,7 @@ void idAnimManager::Preload( const idPreloadManifest& manifest )
 		for( int i = 0; i < manifest.NumResources(); i++ )
 		{
 			const preloadEntry_s& p = manifest.GetPreloadByIndex( i );
-			if( p.resType == PRELOAD_ANIM )
+			if( p.resType == PRELOAD_ANIM && !gltfManager::IsGltfFile( p.resourceName ) )
 			{
 				GetAnim( p.resourceName, NULL );
 				numLoaded++;

@@ -70,6 +70,7 @@ public:
 	int						startframe;
 	int						endframe;
 	int						framerate;
+	bool					framerateExplicit;
 	float					xyzPrecision;
 	float					quatPrecision;
 	idStr					align;

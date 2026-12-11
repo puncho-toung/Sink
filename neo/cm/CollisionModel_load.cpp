@@ -4477,6 +4477,46 @@ void idCollisionModelManagerLocal::WriteBinaryModel( cm_model_t* model, const ch
 	}
 }
 
+static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
+{
+	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
+	if( gltfManager::IsGltfFile( modelName ) )
+	{
+		idStr baseFile = modelName;
+		int meshId = -1;
+		idStr meshName;
+		const bool hasIdent = gltfManager::ExtractIdentifier( baseFile, meshId, meshName );
+		baseFile.StripFileExtension();
+		generatedFileName.AppendPath( baseFile );
+		if( hasIdent )
+		{
+			if( !meshName.IsEmpty() )
+			{
+				idStr safeName = meshName;
+				for( int c = 0; c < safeName.Length(); c++ )
+				{
+					const char ch = safeName[c];
+					if( ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '\"' || ch == '<' || ch == '>' || ch == '|' || ch == '#' || ch == ' ' )
+					{
+						safeName[c] = '_';
+					}
+				}
+				generatedFileName += ".";
+				generatedFileName += safeName;
+			}
+			else if( meshId >= 0 )
+			{
+				generatedFileName += va( ".%d", meshId );
+			}
+		}
+		generatedFileName += CMODEL_BINARYFILE_EXT;
+		return idStr( generatedFileName.c_str() );
+	}
+	generatedFileName.AppendPath( modelName );
+	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	return idStr( generatedFileName.c_str() );
+}
+
 /*
 ================
 idCollisionModelManagerLocal::LoadRenderModel
@@ -4495,8 +4535,10 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 	bool collisionSurface;
 	idStr extension;
 
-	// only load ASE and LWO models
-	idStr( fileName ).ExtractFileExtension( extension );
+	// only load ASE and LWO models (strip optional #identifier for glTF fragments)
+	idStr extPath( fileName );
+	gltfManager::StripIdentifier( extPath );
+	extPath.ExtractFileExtension( extension );
 
 	// RB: DAE and OBJ support
 	if( ( extension.Icmp( "glb" ) != 0 ) && ( extension.Icmp( "gltf" ) != 0 ) && ( extension.Icmp( "ase" ) != 0 ) && ( extension.Icmp( "lwo" ) != 0 ) && ( extension.Icmp( "ma" ) != 0 ) && ( extension.Icmp( "dae" ) != 0 ) && ( extension.Icmp( "obj" ) != 0 ) )
@@ -4510,9 +4552,7 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 		return NULL;
 	}
 
-	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
-	generatedFileName.AppendPath( fileName );
-	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( fileName );
 
 	ID_TIME_T sourceTimeStamp = renderModel->Timestamp();
 	model = LoadBinaryModel( generatedFileName, sourceTimeStamp );
@@ -5298,15 +5338,11 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 		return false;
 	}
 
-	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
-	generatedFileName.AppendPath( modelName );
-	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( modelName );
 
 	ID_TIME_T sourceTimeStamp;
 
-	idStr extension;
-	idStr( modelName ).ExtractFileExtension( extension );
-	if( ( extension.Icmp( GLTF_GLB_EXT ) == 0 ) || ( extension.Icmp( GLTF_EXT ) == 0 ) )
+	if( gltfManager::IsGltfFile( modelName ) )
 	{
 		int id;
 		idStr tmp;
@@ -5317,7 +5353,26 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 	}
 	else
 	{
-		sourceTimeStamp = fileSystem->GetTimestamp( modelName );
+		sourceTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
+		if( cvarSystem->GetCVarBool( "r_preferGltf" ) )
+		{
+			idStr ext;
+			idStr stem = modelName;
+			stem.ExtractFileExtension( ext );
+			if( ext.Icmp( "lwo" ) == 0 || ext.Icmp( "ase" ) == 0 || ext.Icmp( "ma" ) == 0 || ext.Icmp( "obj" ) == 0 || ext.Icmp( "md3" ) == 0 )
+			{
+				stem.StripFileExtension();
+				sourceTimeStamp = fileSystem->GetTimestamp( stem + ".glb" );
+				if( sourceTimeStamp == FILE_NOT_FOUND_TIMESTAMP )
+				{
+					sourceTimeStamp = fileSystem->GetTimestamp( stem + ".gltf" );
+				}
+			}
+		}
+		if( sourceTimeStamp == FILE_NOT_FOUND_TIMESTAMP )
+		{
+			sourceTimeStamp = fileSystem->GetTimestamp( modelName );
+		}
 	}
 
 	if( models == NULL )

@@ -679,8 +679,10 @@ void	FixGlobalTjunctions( uEntity_t* e )
 				continue;
 			}
 
+			idStr strippedName = modelName.c_str();
+			gltfManager::StripIdentifier( strippedName );
 			idStrStatic< MAX_OSPATH > extension;
-			modelName.ExtractFileExtension( extension );
+			strippedName.ExtractFileExtension( extension );
 
 			if( ( extension.Icmp( GLTF_GLB_EXT ) != 0 ) &&
 					( extension.Icmp( GLTF_EXT ) != 0 ) &&

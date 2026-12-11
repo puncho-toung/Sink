@@ -3228,7 +3228,7 @@ bool idDeclModelDef::ParseAnim( idLexer& src, int numDefaultAnims, const idStr& 
 		// RB end
 
 		// lookup the animation
-		md5anim = animationLib.GetAnim( token, &options );
+		md5anim = animationLib.GetAnim( token, &options, modelHandle );
 		if( !md5anim )
 		{
 			src.Warning( "Couldn't load anim '%s'", token.c_str() );
@@ -3494,7 +3494,7 @@ bool idDeclModelDef::Parse( const char* text, const int textLength, bool allowBi
 			}
 			filename = token2;
 			filename.ExtractFileExtension( extension );
-			bool isGltf = extension == GLTF_EXT || extension == GLTF_GLB_EXT;
+			bool isGltf = gltfManager::IsGltfFile( filename.c_str() );
 
 			if( extension != MD5_MESH_EXT && !isGltf )
 			{

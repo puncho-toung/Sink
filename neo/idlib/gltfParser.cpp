@@ -2385,53 +2385,105 @@ CONSOLE_COMMAND( LoadGLTF, "Loads an .gltf or .glb file", idCmdSystem::ArgComple
 //+set r_fullscreen 0 +set com_allowConsole 1 +set developer 1 +set fs_debug 0 +set win_outputDebugString 1 +set fs_basepath "E:\SteamLibrary\steamapps\common\DOOM 3 BFG Edition\"
 
 
-//  not dots allowed in [%s]!
-// [filename].[%i|%s].[gltf|glb]
-bool gltfManager::ExtractIdentifier( idStr& filename, int& id, idStr& name )
+static bool IsDigitsOnly( const char* s )
 {
-	idStr extension;
-	idStr targetStr;
-	filename.ExtractFileExtension( extension );
-	idStr file = filename;
-	file = file.StripFileExtension();
-	file.ExtractFileExtension( targetStr );
-	id = -1;
-
-	if( !extension.Length() )
+	if( !s || !s[0] )
 	{
-		idLib::Warning( "no gltf identifier" );
 		return false;
 	}
-
-	if( targetStr.Length() )
+	for( const char* p = s; *p != '\0'; ++p )
 	{
-		filename = file.Left( file.Length() - targetStr.Length() - 1 ) + "." + extension;
-
-		idParser	parser( LEXFL_ALLOWPATHNAMES | LEXFL_NOSTRINGESCAPECHARS );
-		parser.LoadMemory( targetStr.c_str(), targetStr.Size(), "model:GltfID" );
-
-		idToken token;
-		if( parser.ExpectAnyToken( &token ) )
+		if( *p < '0' || *p > '9' )
 		{
-			if( ( token.type == TT_NUMBER ) && ( token.subtype & TT_INTEGER ) )
+			return false;
+		}
+	}
+	return true;
+}
+
+void gltfManager::StripIdentifier( idStr& path )
+{
+	int hashPos = path.Find( '#' );
+	if( hashPos >= 0 )
+	{
+		path = path.Left( hashPos );
+	}
+}
+
+bool gltfManager::IsGltfFile( const char* path )
+{
+	if( !path || !path[0] )
+	{
+		return false;
+	}
+	idStr clean( path );
+	StripIdentifier( clean );
+	idStr ext;
+	clean.ExtractFileExtension( ext );
+	return ext.Icmp( "glb" ) == 0 || ext.Icmp( "gltf" ) == 0;
+}
+
+// Supports both modern `path/file.glb#clipOrMesh` and legacy `path/file.[id|name].[glb|gltf]`.
+bool gltfManager::ExtractIdentifier( idStr& filename, int& id, idStr& name )
+{
+	id = -1;
+	name.Clear();
+
+	int hashPos = filename.Find( '#' );
+	if( hashPos >= 0 )
+	{
+		idStr base = filename.Left( hashPos );
+		idStr frag = filename.Right( filename.Length() - hashPos - 1 );
+		filename = base;
+		if( frag.Length() > 0 )
+		{
+			if( IsDigitsOnly( frag.c_str() ) )
 			{
-				id = token.GetIntValue();
-			}
-			else if( token.type == TT_NAME )
-			{
-				name = token;
+				id = atoi( frag.c_str() );
 			}
 			else
 			{
-				parser.Warning( "malformed gltf mesh identifier" );
-				return false;
+				name = frag;
 			}
 			return true;
 		}
+		return false;
+	}
+
+	idStr extension;
+	idStr targetStr;
+	filename.ExtractFileExtension( extension );
+	if( !extension.Length() || ( extension.Icmp( "glb" ) != 0 && extension.Icmp( "gltf" ) != 0 ) )
+	{
+		return false;
+	}
+
+	if( fileSystem != NULL && fileSystem->GetFileLength( filename ) > 0 )
+	{
+		return false;
+	}
+
+	idStr file = filename;
+	file.StripFileExtension();
+	file.ExtractFileExtension( targetStr );
+
+	if( targetStr.Length() )
+	{
+		idStr candidate = file.Left( file.Length() - targetStr.Length() - 1 ) + "." + extension;
+		if( fileSystem != NULL && fileSystem->GetFileLength( candidate ) <= 0 )
+		{
+			return false;
+		}
+		filename = candidate;
+		if( IsDigitsOnly( targetStr.c_str() ) )
+		{
+			id = atoi( targetStr.c_str() );
+		}
 		else
 		{
-			parser.Warning( "malformed gltf mesh identifier" );
+			name = targetStr;
 		}
+		return true;
 	}
 
 	return false;

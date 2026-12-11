@@ -2053,9 +2053,9 @@ idRenderWorldLocal::Trace
 // FIXME: _D3XP added those.
 const char* playerModelExcludeList[] =
 {
-	"models/md5/characters/player/d3xp_spplayer.md5mesh",
-	"models/md5/characters/player/head/d3xp_head.md5mesh",
-	"models/md5/weapons/pistol_world/worldpistol.md5mesh",
+	"models/md5/characters/player/d3xp_spplayer",
+	"models/md5/characters/player/head/d3xp_head",
+	"models/md5/weapons/pistol_world/worldpistol",
 	NULL
 };
 
@@ -2109,10 +2109,13 @@ bool idRenderWorldLocal::Trace( modelTrace_t& trace, const idVec3& start, const 
 #if 1	/* _D3XP addition. could use a cleaner approach */
 				if( skipPlayer )
 				{
+					idStr modelStem = model->Name();
+					gltfManager::StripIdentifier( modelStem );
+					modelStem.StripFileExtension();
 					bool exclude = false;
 					for( int k = 0; playerModelExcludeList[k] != NULL; k++ )
 					{
-						if( idStr::Cmp( model->Name(), playerModelExcludeList[k] ) == 0 )
+						if( idStr::Icmp( modelStem.c_str(), playerModelExcludeList[k] ) == 0 )
 						{
 							exclude = true;
 							break;

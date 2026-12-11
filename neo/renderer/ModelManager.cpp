@@ -45,10 +45,69 @@ extern idCVar r_vkUploadBufferSizeMB;
 
 idCVar binaryLoadRenderModels( "binaryLoadRenderModels", "1", CVAR_NEW, "enable binary load/write of render models" );
 idCVar preload_MapModels( "preload_MapModels", "1", CVAR_SYSTEM | CVAR_BOOL, "preload models during begin or end levelload" );
+idCVar r_preferGltf( "r_preferGltf", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "prefer .glb/.gltf replacement models over legacy model files when present" );
 
 // RB begin
 idCVar postLoadExportModels( "postLoadExportModels", "0", CVAR_BOOL | CVAR_RENDERER | CVAR_NEW, "export models after loading to OBJ model format" );
 // RB end
+
+static bool R_IsGltfReplaceableExtension( const idStr& ext )
+{
+	return ext.Icmp( "lwo" ) == 0 || ext.Icmp( "ase" ) == 0 || ext.Icmp( "ma" ) == 0
+		|| ext.Icmp( "obj" ) == 0 || ext.Icmp( "md3" ) == 0 || ext.Icmp( MD5_MESH_EXT ) == 0;
+}
+
+static idStr R_SanitizeCacheToken( const idStr& in )
+{
+	idStr out = in;
+	for( int i = 0; i < out.Length(); i++ )
+	{
+		const char c = out[i];
+		if( c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '\"' || c == '<' || c == '>' || c == '|' || c == '#' || c == ' ' )
+		{
+			out[i] = '_';
+		}
+	}
+	return out;
+}
+
+static idStr R_BuildGeneratedModelFileName( const idStr& canonical, const idStr& extension, bool isGLTF )
+{
+	idStr generatedFileName = "generated/rendermodels/";
+	if( isGLTF )
+	{
+		idStr baseFile = canonical;
+		int meshId = -1;
+		idStr meshName;
+		const bool hasIdent = gltfManager::ExtractIdentifier( baseFile, meshId, meshName );
+		idStr baseExt;
+		baseFile.ExtractFileExtension( baseExt );
+		baseFile.StripFileExtension();
+		generatedFileName.AppendPath( baseFile );
+		if( hasIdent )
+		{
+			if( !meshName.IsEmpty() )
+			{
+				generatedFileName += ".";
+				generatedFileName += R_SanitizeCacheToken( meshName );
+			}
+			else if( meshId >= 0 )
+			{
+				generatedFileName += va( ".%d", meshId );
+			}
+		}
+		if( baseExt.IsEmpty() )
+		{
+			baseExt = extension.IsEmpty() ? "glb" : extension.c_str();
+		}
+		generatedFileName += va( ".b%s", baseExt.c_str() );
+		return generatedFileName;
+	}
+
+	generatedFileName.AppendPath( canonical );
+	generatedFileName.SetFileExtension( va( "b%s", extension.c_str() ) );
+	return generatedFileName;
+}
 
 class idRenderModelManagerLocal : public idRenderModelManager
 {
@@ -114,15 +173,46 @@ Resident-only lookup: no reload or reference side effects.
 */
 bool idRenderModelManagerLocal::IsResident( const char* modelName ) const
 {
-	const int key = hash.GenerateKey( modelName, false );
-	for( int i = hash.First( key ); i != -1; i = hash.Next( i ) )
+	auto isResidentExact = [&]( const char* candidate ) -> bool
 	{
-		idRenderModel* model = models[i];
-		if( !idStr::Icmp( modelName, model->Name() ) )
+		const int key = hash.GenerateKey( candidate, false );
+		for( int i = hash.First( key ); i != -1; i = hash.Next( i ) )
 		{
-			return model->IsLoaded();
+			idRenderModel* model = models[i];
+			if( !idStr::Icmp( candidate, model->Name() ) )
+			{
+				return model->IsLoaded();
+			}
+		}
+		return false;
+	};
+
+	if( isResidentExact( modelName ) )
+	{
+		return true;
+	}
+
+	if( r_preferGltf.GetBool() && modelName != NULL && modelName[0] != '\0' )
+	{
+		idStr ext;
+		idStr stem = modelName;
+		stem.ExtractFileExtension( ext );
+		if( R_IsGltfReplaceableExtension( ext ) )
+		{
+			stem.StripFileExtension();
+			idStr glbCand = stem + ".glb";
+			if( isResidentExact( glbCand.c_str() ) )
+			{
+				return true;
+			}
+			idStr gltfCand = stem + ".gltf";
+			if( isResidentExact( gltfCand.c_str() ) )
+			{
+				return true;
+			}
 		}
 	}
+
 	return false;
 }
 
@@ -361,6 +451,10 @@ void idRenderModelManagerLocal::LoadModelLods( int modelIndex )
 		return;
 	}
 	idStr base = model->Name();
+	if( base.Find( '#' ) >= 0 )
+	{
+		return;
+	}
 	idStr extension;
 	base.ExtractFileExtension( extension );
 	base.StripFileExtension();
@@ -413,13 +507,37 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 	canonical.ToLower();
 
 	idStrStatic< MAX_OSPATH > extension;
-	canonical.ExtractFileExtension( extension );
-
-	bool isGLTF = false;
-	// HvG: GLTF 2 support
-	if( ( extension.Icmp( GLTF_GLB_EXT ) == 0 ) || ( extension.Icmp( GLTF_EXT ) == 0 ) )
 	{
-		isGLTF = true;
+		idStr extPath = canonical;
+		gltfManager::StripIdentifier( extPath );
+		extPath.ExtractFileExtension( extension );
+	}
+
+	bool isGLTF = gltfManager::IsGltfFile( canonical.c_str() );
+
+	if( !isGLTF && r_preferGltf.GetBool() && R_IsGltfReplaceableExtension( extension ) )
+	{
+		idStrStatic< MAX_OSPATH > stem = canonical;
+		stem.StripFileExtension();
+		idStrStatic< MAX_OSPATH > glbCand = stem;
+		glbCand.SetFileExtension( GLTF_GLB_EXT );
+		if( fileSystem->ReadFile( glbCand, NULL ) >= 0 )
+		{
+			canonical = glbCand;
+			extension = GLTF_GLB_EXT;
+			isGLTF = true;
+		}
+		else
+		{
+			idStrStatic< MAX_OSPATH > gltfCand = stem;
+			gltfCand.SetFileExtension( GLTF_EXT );
+			if( fileSystem->ReadFile( gltfCand, NULL ) >= 0 )
+			{
+				canonical = gltfCand;
+				extension = GLTF_EXT;
+				isGLTF = true;
+			}
+		}
 	}
 
 	// see if it is already present
@@ -436,9 +554,7 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 				idScopedLoadSpan modelSpan( SPAN_MDL_LOAD );
 
 				// reload it if it was purged
-				idStr generatedFileName = "generated/rendermodels/";
-				generatedFileName.AppendPath( canonical );
-				generatedFileName.SetFileExtension( va( "b%s", extension.c_str() ) );
+				idStr generatedFileName = R_BuildGeneratedModelFileName( canonical.c_str(), extension.c_str(), isGLTF );
 
 				// Get the timestamp on the original file, if it's newer than what is stored in binary model, regenerate it
 
@@ -484,15 +600,33 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 				}
 				else
 				{
-					model->LoadModel();
+					if( isGLTF )
+					{
+						model->InitFromFile( canonical, options );
+					}
+					else
+					{
+						model->LoadModel();
+					}
 				}
 			}
-			else if( insideLevelLoad && !model->IsLevelLoadReferenced() )
+			else
 			{
-				// we are reusing a model already in memory, but
-				// touch all the materials to make sure they stay
-				// in memory as well
-				model->TouchData();
+				if( isGLTF && options != NULL && !options->commandLine.IsEmpty() )
+				{
+					idRenderModelGLTF* gltfModel = dynamic_cast<idRenderModelGLTF*>( model );
+					if( gltfModel != NULL && gltfModel->GetCommandLine().Icmp( options->commandLine ) != 0 )
+					{
+						gltfModel->InitFromFile( canonical, options );
+					}
+				}
+				if( insideLevelLoad && !model->IsLevelLoadReferenced() )
+				{
+					// we are reusing a model already in memory, but
+					// touch all the materials to make sure they stay
+					// in memory as well
+					model->TouchData();
+				}
 			}
 
 			model->SetLevelLoadReferenced( true );
@@ -546,9 +680,7 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 		// a model's first reference: binary load, else parse and write the binary (binaryLoadRenderModels is on by default)
 		idScopedLoadSpan modelSpan( SPAN_MDL_LOAD );
 
-		generatedFileName = "generated/rendermodels/";
-		generatedFileName.AppendPath( canonical );
-		generatedFileName.SetFileExtension( va( "b%s", extension.c_str() ) );
+		generatedFileName = R_BuildGeneratedModelFileName( canonical.c_str(), extension.c_str(), isGLTF );
 
 		// Get the timestamp on the original file, if it's newer than what is stored in binary model, regenerate it
 		ID_TIME_T sourceTimeStamp;
@@ -836,12 +968,8 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 			continue;
 		}
 
-		bool isGLTF = false;
+		bool isGLTF = gltfManager::IsGltfFile( model->Name() );
 		idStr filename = model->Name();
-		idStr extension;
-		idStr assetName = filename;
-		assetName.ExtractFileExtension( extension );
-		isGLTF = extension.Icmp( "glb" ) == 0 || extension.Icmp( "gltf" ) == 0;
 		const idDeclModelDef* modelDef = NULL;
 
 		if( !forceAll )
@@ -991,11 +1119,18 @@ void idRenderModelManagerLocal::Preload( const idPreloadManifest& manifest )
 			idStrStatic< MAX_OSPATH > filename;
 			if( p.resType == PRELOAD_MODEL )
 			{
-				filename = "generated/rendermodels/";
-				filename += p.resourceName;
+				const bool isGLTF = gltfManager::IsGltfFile( p.resourceName );
+				idStrStatic< MAX_OSPATH > basePath = p.resourceName;
+				if( isGLTF )
+				{
+					idStr tmpPath = basePath.c_str();
+					gltfManager::StripIdentifier( tmpPath );
+					basePath = tmpPath.c_str();
+				}
 				idStrStatic< 16 > ext;
-				filename.ExtractFileExtension( ext );
-				filename.SetFileExtension( va( "b%s", ext.c_str() ) );
+				basePath.ExtractFileExtension( ext );
+				idStr built = R_BuildGeneratedModelFileName( p.resourceName, ext.c_str(), isGLTF );
+				filename = built.c_str();
 			}
 			if( p.resType == PRELOAD_PARTICLE )
 			{
@@ -1508,6 +1643,7 @@ void idImportOptions::Reset()
 	addOrigin			= false;
 	transferRootMotion	= "";
 	framerate			= 24;
+	framerateExplicit	= false;
 	align				= "";
 	rotate				= 0.0f;
 	commandLine			= "";
@@ -1839,6 +1975,12 @@ void idImportOptions::Init( const char* commandline, const char* ospath )
 			else if( token == "armature" )
 			{
 				armature = tokens.NextToken( "Missing skin name for -armature.  Usage: -armature [gltfSkin name]" );
+			}
+			else if( token == "framerate" )
+			{
+				token = tokens.NextToken( "Missing value for -framerate.  Usage: -framerate [fps]" );
+				framerate = Max( 1, atoi( token ) );
+				framerateExplicit = true;
 			}
 			else
 			{
