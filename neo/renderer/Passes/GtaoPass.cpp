@@ -69,7 +69,7 @@ static idCVar r_gtaoFadeEnd( "r_gtaoFadeEnd", "0", CVAR_RENDERER | CVAR_FLOAT | 
 static idCVar r_gtaoDither( "r_gtaoDither", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "GTAO's term is dithered by under one step of its 8 bits, so its gradients do not band" );
 static idCVar r_gtaoTemporalFrames( "r_gtaoTemporalFrames", "64", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "GTAO's filter over the frames: the most frames a still pixel averages ( fewer in motion ); more is steadier and follows a slow change of occlusion later", 2, 192 );
 static idCVar r_gtaoTemporalClamp( "r_gtaoTemporalClamp", "0.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO's filter over the frames: how far the history may stand outside this frame's range round the pixel; lower follows moving occlusion faster and averages noise less", 0.0f, 1.0f );
-idCVar r_gtaoBentNormal( "r_gtaoBentNormal", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "WP-R6: compute Cartesian world-space bent normals in GTAO (RGBA8 _ao0 + R10G10B10A2 history); 0 restores scalar R8 GTAO" );
+idCVar r_gtaoBentNormal( "r_gtaoBentNormal", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "WP-R6: compute Cartesian world-space bent normals in GTAO (RGBA8 _ao0 + R10G10B10A2 history); 0 restores scalar R8 GTAO" );
 
 // The quality levels: resolution, slices, steps, bitmask, spatial, temporal, spatial passes, kernel, Lanczos upscale.
 // Measured 2026-12-03 ( README of plans/renderer-upgrade/gtao-2026-12-03 ): low and medium cost less than the SSAO pass
