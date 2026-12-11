@@ -84,6 +84,20 @@ add_dependencies(ShadersBake ShaderMake)
 add_dependencies(Shaders ShadersBake)
 # ---- END TRACK J ----
 
+# ---- WP-RTSSR: hybrid SSR + ray-query fallback compute shaders (SPIR-V only, SM 6.0) ----
+file(GLOB rtshaders "builtin/rt/*hlsl")
+source_group("builtin/rt" FILES ${rtshaders})
+compile_shaders(
+    TARGET ShadersRT
+    CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/rt.cfg
+    SPIRV_DXC ${BAKE_OUTPUT_BASE}/spirv${BAKE_DEPTH_SUFFIX}
+    SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+    SOURCES ${rtshaders} ${CMAKE_CURRENT_SOURCE_DIR}/rt.cfg
+)
+add_dependencies(ShadersRT ShaderMake)
+add_dependencies(Shaders ShadersRT)
+# ---- END WP-RTSSR ----
+
 # TRACK M ( WP-M1a ): development blobs, never loaded by the game ( the layer core's GPU test ): shaders_dev.cfg into
 # base/renderprogs2/dev/<api>, so that kept builds carry them and shipping can leave the folder out. shaders.cfg is untouched.
 file(GLOB media "builtin/media/*hlsl")

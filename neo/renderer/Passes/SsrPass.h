@@ -163,8 +163,13 @@ public:
 	// frame's: the SSR twins then draw the probe under the bounded weight ). The constants' view and chain lanes are the
 	// caller's; the pass fills the trace's size and the chain image's scale ----
 	bool					TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms );
+	bool					TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms );
 	void					ClearFogCache();
 	bool					Resolve( nvrhi::ICommandList* commandList );		// after TraceAndResolve, timed apart
+	nvrhi::ITexture*		TraceTexture() const { return m_Trace.Get(); }
+	nvrhi::IBuffer*			TraceConstantsBuffer() const { return m_TraceConstants.Get(); }
+	nvrhi::IBuffer*			FogParmsBuffer() const { return m_FogParms.Get(); }
+	const ssrTraceConstants_t& LastConstants() const { return m_LastConstants; }
 	bool					ClearResolved( nvrhi::ICommandList* commandList );
 	void					MarkResolvedDirty()
 	{

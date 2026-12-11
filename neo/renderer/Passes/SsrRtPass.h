@@ -1,0 +1,312 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 2026 Phillip Melnichenko
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+#ifndef RENDERER_PASSES_SSR_RT_PASS_H_
+#define RENDERER_PASSES_SSR_RT_PASS_H_
+
+#include "SsrPass.h"
+
+struct viewDef_t;
+class idRenderWorldLocal;
+class idRenderModel;
+class idMaterial;
+class idDeclSkin;
+class idImage;
+
+// Mirrors of shaders/builtin/rt/ssr_rt_common.inc.hlsl
+static const uint32 SSR_RT_MASK_OPAQUE			= 0x01u;
+static const uint32 SSR_RT_MASK_ALPHA			= 0x02u;
+static const uint32 SSR_RT_MASK_CASTER			= 0x04u;
+
+static const uint32 SSR_RT_SURF_PBR				= ( 1u << 16 );
+static const uint32 SSR_RT_SURF_TWO_SIDED		= ( 1u << 17 );
+static const uint32 SSR_RT_SURF_SKY				= ( 1u << 18 );
+static const uint32 SSR_RT_SURF_RECEIVES_LIGHT	= ( 1u << 19 );
+
+static const uint32 SSR_RT_INST_NEGATIVE_DET	= ( 1u << 0 );
+
+static const uint32 SSR_RT_INTER_PBR			= 1u;
+static const uint32 SSR_RT_STAGE_CUBE			= ( 1u << 12 );
+static const uint32 SSR_RT_STAGE_EMISSIVE		= ( 1u << 13 );
+
+static const uint32 SSR_RT_LIGHT_SHADOWS		= ( 1u << 0 );
+static const uint32 SSR_RT_LIGHT_PARALLEL		= ( 1u << 1 );
+static const uint32 SSR_RT_LIGHT_AMBIENT		= ( 1u << 2 );
+static const uint32 SSR_RT_LIGHT_MATRIX			= ( 1u << 3 );
+static const uint32 SSR_RT_LIGHT_POINT			= ( 1u << 4 );
+static const uint32 SSR_RT_LIGHT_NOSPECULAR		= ( 1u << 5 );
+static const uint32 SSR_RT_LIGHT_EMITTER		= ( 1u << 6 );
+
+static const uint32 SSR_RT_NO_INDEX				= 0xFFFFFFFFu;
+static const uint32 SSR_RT_AREA_NONE			= 0xFFFFu;
+
+static const int SSR_RT_NUM_BUCKETS				= 16;
+static const int SSR_RT_CUBE_SLOTS				= 4;
+static const int SSR_RT_MAX_LIGHTS				= 256;
+static const uint32 SSR_RT_MAX_BINDLESS			= 8192u;
+
+struct ssrRtConstants_t
+{
+	idVec4	rtParms0;		// x = maxRoughness, y = confThreshold, z = maxRayDist, w = debugMode
+	idVec4	rtParms1;		// x = rayBiasMin, y = shadowBias, z = ambientFallback, w = lightScale
+	idVec4	renderOrigin;	// xyz = viewDef->renderOrigin, w = unused
+	uint32	counts[4];		// x = numLights, y = numGridAreas, z = maxMissPixels, w = numSkyCubes
+};
+static_assert( sizeof( ssrRtConstants_t ) == 64, "ssrRtConstants_t size mismatch" );
+
+struct rtInstanceData_t
+{
+	uint32	meta[4];			// x = firstTriangle, y = firstVertex, z = areaIndex, w = flags | (suppressLightId << 16)
+	idVec4	modelToWorld[3];	// 3x4 affine transform relative to viewDef->renderOrigin
+};
+static_assert( sizeof( rtInstanceData_t ) == 64, "rtInstanceData_t size mismatch" );
+
+struct rtVertex_t
+{
+	idVec3	pos;
+	uint32	color;
+	idVec4	normalS;
+	idVec4	tangentT;
+	idVec4	bitangent;
+};
+static_assert( sizeof( rtVertex_t ) == 64, "rtVertex_t size mismatch" );
+
+struct rtSurface_t
+{
+	uint32	info[4];		// x = firstInter, y = numInter | RT_SURF_*, z = alphaIndex, w = firstStage
+	uint32	extra[4];		// x = numStages, y = spectrum
+};
+static_assert( sizeof( rtSurface_t ) == 32, "rtSurface_t size mismatch" );
+
+struct rtInter_t
+{
+	uint32	images[4];
+	idVec4	vertexColor;
+	idVec4	bumpS;
+	idVec4	bumpT;
+	idVec4	diffuseS;
+	idVec4	diffuseT;
+	idVec4	specularS;
+	idVec4	specularT;
+	idVec4	diffuseColor;
+	idVec4	specularColor;
+};
+static_assert( sizeof( rtInter_t ) == 160, "rtInter_t size mismatch" );
+
+struct rtAlpha_t
+{
+	uint32	image[4];
+	idVec4	s;
+	idVec4	t;
+	idVec4	parms;
+};
+static_assert( sizeof( rtAlpha_t ) == 64, "rtAlpha_t size mismatch" );
+
+struct rtStage_t
+{
+	uint32	image[4];
+	idVec4	s;
+	idVec4	t;
+	idVec4	color;
+	idVec4	vertexColor;
+	idVec4	cube;
+};
+static_assert( sizeof( rtStage_t ) == 96, "rtStage_t size mismatch" );
+
+struct rtGridArea_t
+{
+	idVec4	origin;
+	idVec4	size;
+	idVec4	bounds;
+	idVec4	tile;
+	idVec4	texSize;
+	uint32	image[4];
+};
+static_assert( sizeof( rtGridArea_t ) == 96, "rtGridArea_t size mismatch" );
+
+struct rtLight_t
+{
+	idVec4	originInvRadiusSq;
+	idVec4	color;
+	idVec4	spotDir;
+	uint32	meta[4];
+	idVec4	boundsMin;
+	idVec4	boundsMax;
+	idVec4	lightProject[4];
+	idVec4	volumeS;
+	idVec4	volumeT;
+	idVec4	emitter[3];
+};
+static_assert( sizeof( rtLight_t ) == 240, "rtLight_t size mismatch" );
+
+class SsrRtPass
+{
+public:
+	SsrRtPass( nvrhi::IDevice* device );
+	~SsrRtPass();
+
+	bool	IsValid() const { return m_Valid; }
+	bool	Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex );
+
+	void	InvalidateWorld();
+	void	InvalidateImages();
+	void	InvalidateModel( const idRenderModel* model );
+	void	ClearSsrSetCache();
+	void	ReleaseFrameResources();
+
+private:
+	struct rtModelBucket_t
+	{
+		nvrhi::rt::AccelStructHandle	blas;
+		nvrhi::BufferHandle				blasVertBuf;
+		nvrhi::BufferHandle				blasIndexBuf;
+		uint32							firstTriangle;
+		uint32							firstVertex;
+		bool							valid;
+		bool							twoSided;
+		bool							isAlpha;
+		bool							drawn;
+		bool							caster;
+	};
+
+	struct rtModelEntry_t
+	{
+		const idRenderModel*	model;
+		const idMaterial*		customShader;
+		const idDeclSkin*		customSkin;
+		bool					hasGui;
+		rtModelBucket_t			buckets[SSR_RT_NUM_BUCKETS];
+		bool					hasAnyGeometry;
+	};
+
+	uint32			RegisterImage( idImage* image, idImage* fallback, nvrhi::ICommandList* commandList );
+	int				RegisterCube( idImage* image, nvrhi::ICommandList* commandList );
+	rtModelEntry_t*	FindOrCreateModel( const idRenderModel* model, const idMaterial* customShader, const idDeclSkin* customSkin, int areaNum, idRenderWorldLocal* world, const renderView_t& view, const renderEntity_t& parms, nvrhi::ICommandList* commandList );
+	bool			UploadScenePools( nvrhi::ICommandList* commandList, int slot );
+	bool			EnsurePerFrameBuffers( uint32 maxMissPixels, uint32 instCount, uint32 lightCount, uint32 gridAreaCount, int slot );
+	void			UpdateBindlessSlot( int slot );
+	void			RetireBuffer( int slot, nvrhi::BufferHandle& buf );
+	void			RetireAccelStruct( int slot, nvrhi::rt::AccelStructHandle& as );
+	void			RetireBindingSet( int slot, nvrhi::BindingSetHandle& bs );
+
+	nvrhi::IDevice*					m_Device;
+	bool							m_Valid;
+
+	// Pipelines & layouts
+	nvrhi::ShaderHandle				m_ClassifyShader;
+	nvrhi::ShaderHandle				m_FinalizeShader;
+	nvrhi::ShaderHandle				m_MissShader;
+	nvrhi::BindingLayoutHandle		m_ClassifyLayout;
+	nvrhi::BindingLayoutHandle		m_FinalizeLayout;
+	nvrhi::BindingLayoutHandle		m_MissLayout;
+	nvrhi::BindingLayoutHandle		m_TableLayout;
+	nvrhi::ComputePipelineHandle	m_ClassifyPipeline;
+	nvrhi::ComputePipelineHandle	m_FinalizePipeline;
+	nvrhi::ComputePipelineHandle	m_MissPipeline;
+
+	// Samplers & fallback textures
+	nvrhi::SamplerHandle			m_MaterialSampler;
+	nvrhi::SamplerHandle			m_LightBorderSampler;
+	nvrhi::SamplerHandle			m_LinearClampSampler;
+	nvrhi::SamplerHandle			m_ZeroAlphaSampler;
+	nvrhi::TextureHandle			m_DummyCube;
+	bool							m_DummyCubeInitialized;
+
+	// Shared buffers
+	nvrhi::BufferHandle				m_RtConstants;
+	nvrhi::BufferHandle				m_IndirectArgs;
+	nvrhi::BufferHandle				m_MissCounter;
+	nvrhi::BufferHandle				m_MissList;
+	uint32							m_MissListCapacity;
+
+	// Classify & finalize binding sets
+	nvrhi::BindingSetHandle			m_ClassifySet;
+	void*							m_ClassifyInputs[5]; // hiZ, normals, trace, ssrConstBuf, missList
+	nvrhi::BindingSetHandle			m_FinalizeSet;
+
+	// Pooled static & cached-mover attribute buffers
+	idList<rtVertex_t, TAG_RENDER>	m_Verts;
+	idList<uint32, TAG_RENDER>		m_TriVerts; // 4 per tri
+	idList<idVec4, TAG_RENDER>		m_Tris;
+	idList<rtSurface_t, TAG_RENDER>	m_Surfaces;
+	idList<rtInter_t, TAG_RENDER>	m_Inters;
+	idList<rtAlpha_t, TAG_RENDER>	m_Alphas;
+	idList<rtStage_t, TAG_RENDER>	m_Stages;
+	bool							m_SceneAttribsDirty;
+
+	nvrhi::BufferHandle				m_VertBuf;
+	nvrhi::BufferHandle				m_TriVertBuf;
+	nvrhi::BufferHandle				m_TriBuf;
+	nvrhi::BufferHandle				m_SurfaceBuf;
+	nvrhi::BufferHandle				m_InterBuf;
+	nvrhi::BufferHandle				m_AlphaBuf;
+	nvrhi::BufferHandle				m_StageBuf;
+	uint32							m_VertCap;
+	uint32							m_TriVertCap;
+	uint32							m_TriCap;
+	uint32							m_SurfaceCap;
+	uint32							m_InterCap;
+	uint32							m_AlphaCap;
+	uint32							m_StageCap;
+
+	// Model cache & world tracking
+	idRenderWorldLocal*				m_CachedWorld;
+	int								m_CachedWorldSerial;
+	idList<rtModelEntry_t*, TAG_RENDER> m_ModelCache;
+	idList<int, TAG_RENDER>			m_EntitySeenStamp;
+	idList<int, TAG_RENDER>			m_LightSeenStamp;
+	int								m_GatherStamp;
+
+	// Image & sky cube registry
+	idList<idImage*, TAG_RENDER>	m_Images;
+	idList<idImage*, TAG_RENDER>	m_SkyCubes;
+	uint64							m_ImageGen;
+
+	// Triple-buffered per-frame ring
+	nvrhi::rt::AccelStructHandle	m_Tlas[NUM_FRAME_DATA];
+	uint32							m_TlasCapacity[NUM_FRAME_DATA];
+	nvrhi::BufferHandle				m_InstanceBuf[NUM_FRAME_DATA];
+	uint32							m_InstanceCap[NUM_FRAME_DATA];
+	nvrhi::BufferHandle				m_LightBuf[NUM_FRAME_DATA];
+	uint32							m_LightCap[NUM_FRAME_DATA];
+	nvrhi::BufferHandle				m_GridAreaBuf[NUM_FRAME_DATA];
+	uint32							m_GridAreaCap[NUM_FRAME_DATA];
+	nvrhi::DescriptorTableHandle	m_BindlessTable[NUM_FRAME_DATA];
+	uint64							m_TableGen[NUM_FRAME_DATA];
+	int								m_TableWrittenCount[NUM_FRAME_DATA];
+	int								m_TableMaxWritten[NUM_FRAME_DATA];
+	nvrhi::BindingSetHandle			m_MissBindingSet[NUM_FRAME_DATA];
+	void*							m_MissSetKeys[NUM_FRAME_DATA][24];
+	idList<nvrhi::BufferHandle, TAG_RENDER>				m_RetiredBuffers[NUM_FRAME_DATA];
+	idList<nvrhi::rt::AccelStructHandle, TAG_RENDER>	m_RetiredAccelStructs[NUM_FRAME_DATA];
+	idList<nvrhi::BindingSetHandle, TAG_RENDER>			m_RetiredBindingSets[NUM_FRAME_DATA];
+
+	// Per-frame scratch gathering lists (reused to avoid allocations)
+	idList<nvrhi::rt::InstanceDesc, TAG_RENDER>	m_FrameInstances;
+	idList<rtInstanceData_t, TAG_RENDER>		m_FrameInstanceData;
+	idList<rtLight_t, TAG_RENDER>				m_FrameLights;
+	idList<rtGridArea_t, TAG_RENDER>			m_FrameGridAreas;
+	idList<float, TAG_RENDER>					m_ScratchRegs;
+};
+
+#endif // RENDERER_PASSES_SSR_RT_PASS_H_

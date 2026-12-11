@@ -51,6 +51,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "PipelineCache.h"
 
+class PprPass;
+class SsrRtPass;
+class idRenderModel;
+
 struct tmu_t
 {
 	unsigned int	current2DMap;
@@ -510,6 +514,7 @@ private:
 	// surface in it ), ssrCensusView a view an ssrCensus took, ssrRoughSurf the G-buffer draw in hand takes the ROUGHNESS
 	// program. All three are set at the start of every view and are false in every view that is not the main view ----
 	SsrPass*						ssrPass;
+	SsrRtPass*						ssrRtPass;
 	bool							ssrView;
 	bool							ssrCensusView;
 	bool							ssrRoughSurf;
@@ -811,6 +816,10 @@ private:
 public:
 
 	void				ResetPipelineCache();
+	void				SsrRtInvalidateWorld();
+	void				SsrRtInvalidateImages();
+	void				SsrRtInvalidateModel( const idRenderModel* model );
+	void				SsrRtClearSsrCache();
 	// ---- WP-DEC1 / H5 ( Wave 3A ): runtime _currentNormals decal stamps & future SinkX stain/decal hooks ----
 	void				RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, int numDrawSurfs );
 	void				RB_RunH5GbufferStamps( const viewDef_t* _viewDef );

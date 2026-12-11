@@ -2259,6 +2259,11 @@ bool R_UseTemporalAA();
 extern idCVar r_msaa;
 extern idCVar r_msaaAlphaToCoverage;
 extern idCVar r_ssrFuseResolve;
+extern idCVar r_rayTracing;
+extern idCVar r_ssrRtFallback;
+extern idCVar r_ssrRtMaxRoughness;
+extern idCVar r_ssrRtConfThreshold;
+extern idCVar r_ssrRtDebug;
 extern idCVar r_glowRectOptimize;
 int R_MsaaFrameInUse();				// the front end's count for the frame being built
 int R_MsaaHeldSamples();			// the back end's: what the targets are to be made for

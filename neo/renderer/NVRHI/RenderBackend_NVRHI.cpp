@@ -43,6 +43,7 @@ If you have questions concerning this license or the applicable additional terms
 // ---- END TRACK K ----
 #include "../Passes/LightFroxelPass.h"			// TRACK L ( WP-L1 )
 #include "../Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
+#include "../Passes/SsrRtPass.h"			// WP-RTSSR
 
 #include "nvrhi/utils.h"
 #include <sys/DeviceManager.h>
@@ -3589,6 +3590,14 @@ void idRenderBackend::GL_StartFrame()
 			taaPass->ClearSsrCache();
 		}
 	}
+	if( !ssrRtPass && ssrPass && r_ssr.GetBool() && r_ssrRtFallback.GetBool() )
+	{
+		ssrRtPass = new SsrRtPass( deviceManager->GetDevice() );
+	}
+	if( ssrRtPass && ( !r_ssr.GetBool() || !r_ssrRtFallback.GetBool() ) )
+	{
+		ssrRtPass->ReleaseFrameResources();
+	}
 	if( !pprPass && r_ppr.GetBool() )
 	{
 		pprPass = new PprPass( deviceManager->GetDevice() );
@@ -4201,6 +4210,11 @@ void idRenderBackend::ClearCaches()
 	}
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- TRACK K ( WP-K4 ): its sets name the scene's images, which a resize makes again ----
+	if( ssrRtPass )
+	{
+		delete ssrRtPass;
+		ssrRtPass = nullptr;
+	}
 	if( ssrPass )
 	{
 		delete ssrPass;
@@ -4438,6 +4452,7 @@ idRenderBackend::idRenderBackend()
 	ssBloomDepth = NULL;
 	// ---- TRACK K ( WP-K4 ) ----
 	ssrPass = nullptr;
+	ssrRtPass = nullptr;
 	ssrView = false;
 	ssrCensusView = false;
 	ssrRoughSurf = false;
@@ -4748,5 +4763,37 @@ void idRenderBackend::RB_UploadSssProfiles( const viewDef_t* _viewDef )
 	}
 
 	commandList->writeBuffer( sssProfilesBuffer, profiles, sizeof( profiles ) );
+}
+
+void idRenderBackend::SsrRtInvalidateWorld()
+{
+	if( ssrRtPass != nullptr )
+	{
+		ssrRtPass->InvalidateWorld();
+	}
+}
+
+void idRenderBackend::SsrRtInvalidateImages()
+{
+	if( ssrRtPass != nullptr )
+	{
+		ssrRtPass->InvalidateImages();
+	}
+}
+
+void idRenderBackend::SsrRtInvalidateModel( const idRenderModel* model )
+{
+	if( ssrRtPass != nullptr )
+	{
+		ssrRtPass->InvalidateModel( model );
+	}
+}
+
+void idRenderBackend::SsrRtClearSsrCache()
+{
+	if( ssrRtPass != nullptr )
+	{
+		ssrRtPass->ClearSsrSetCache();
+	}
 }
 

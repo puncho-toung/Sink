@@ -403,6 +403,7 @@ void SsrPass::ReleaseImages()
 	{
 		backEnd.pprPass->ClearSsrCache();
 	}
+	backEnd.SsrRtClearSsrCache();
 	for( int i = 0; i < 3; i++ )
 	{
 		m_TraceSets[i] = nullptr;
@@ -1053,6 +1054,11 @@ between the trace's writes and the resolve's reads, and between the resolve's wr
 ========================
 */
 bool SsrPass::TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms )
+{
+	return TraceOnly( commandList, constants, hiZ, normals, fogVolume, fogResolved, fogParms );
+}
+
+bool SsrPass::TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms )
 {
 	if( !m_Valid || !m_Depth || !m_Color || !m_Trace || !m_Resolved || !m_FogParms || hiZ == NULL || normals == NULL || fogVolume == NULL || fogResolved == NULL )
 	{

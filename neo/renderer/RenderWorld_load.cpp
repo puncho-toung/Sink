@@ -45,6 +45,9 @@ idRenderWorldLocal::FreeWorld
 */
 void idRenderWorldLocal::FreeWorld()
 {
+#if !defined( DMAP )
+	backEnd.SsrRtInvalidateWorld();
+#endif
 	// this will free all the lightDefs and entityDefs
 	FreeDefs();
 	tightSpotBoundsState = -1;

@@ -300,6 +300,10 @@ public:
 	{
 		return false;
 	}
+	virtual bool IsBufferDeviceAddressSupported() const
+	{
+		return false;
+	}
 	virtual bool IsVulkanLayerEnabled( const char* layerName ) const
 	{
 		return false;

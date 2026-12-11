@@ -123,7 +123,7 @@ VkBufferUsageFlags pickBufferUsage( const nvrhi::BufferDesc& desc )
 		usageFlags |= VkBufferUsageFlagBits::VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
 	}
 
-	if( deviceManager->IsVulkanDeviceExtensionEnabled( VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME ) )
+	if( deviceManager->IsBufferDeviceAddressSupported() )
 	{
 		usageFlags |= VkBufferUsageFlagBits::VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 	}

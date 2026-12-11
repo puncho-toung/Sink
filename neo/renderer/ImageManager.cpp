@@ -679,6 +679,9 @@ PurgeAllImages
 */
 void idImageManager::PurgeAllImages()
 {
+#if !defined( DMAP )
+	backEnd.SsrRtInvalidateImages();
+#endif
 	for( int i = 0; i < images.Num() ; i++ )
 	{
 		images[ i ]->PurgeImage();
@@ -692,6 +695,9 @@ ReloadImages
 */
 void idImageManager::ReloadImages( bool all, nvrhi::ICommandList* commandList )
 {
+#if !defined( DMAP )
+	backEnd.SsrRtInvalidateImages();
+#endif
 	for( int i = 0 ; i < images.Num() ; i++ )
 	{
 		images[ i ]->Reload( all, commandList );

@@ -3211,6 +3211,9 @@ idRenderModelStatic::PurgeModel
 */
 void idRenderModelStatic::PurgeModel()
 {
+#if !defined( DMAP )
+	backEnd.SsrRtInvalidateModel( this );
+#endif
 	for( int i = 0; i < surfaces.Num(); i++ )
 	{
 		modelSurface_t* surf = &surfaces[i];

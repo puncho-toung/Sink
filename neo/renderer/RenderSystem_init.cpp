@@ -1345,6 +1345,9 @@ static void R_ReloadSurface_f( const idCmdArgs& args )
 
 	// reload any images used by the decl
 	mt.material->ReloadImages( false, commandList );
+#if !defined( DMAP )
+	backEnd.SsrRtInvalidateImages();
+#endif
 
 	commandList->close();
 	deviceManager->GetDevice()->executeCommandList( commandList );

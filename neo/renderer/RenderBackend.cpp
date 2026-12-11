@@ -47,6 +47,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/VolumetricFogPass_cb.h"		//puncho - reconcile: keep X0's per-view "fog off" write
 #include "Passes/LightFroxelPass.h"			// TRACK L ( WP-L1 )
 #include "Passes/PprPass.h"					// WP-PPR0..2 ( Wave 3C )
+#include "Passes/SsrRtPass.h"				// WP-RTSSR
 #include "NormalVariance.h"		// TRACK J ( WP-J12b ): r_normalVarianceAniso
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 ): RC_LIGHT_SETS
 
@@ -646,6 +647,7 @@ void idRenderBackend::BindVariableStageImage( const textureStage_t* texture, con
 }
 
 extern idCVar r_ssrBloodTone;		// TRACK K ( WP-K6 ): Passes/SsrPass.cpp
+extern idCVar r_ssrTestHitPosition;	// TRACK K ( WP-K5 ): Passes/SsrPass.cpp
 
 /*
 ================
@@ -9999,7 +10001,11 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 				}
 			}
 			ssrPass->SetRenderOrigin( idVec3( float( _viewDef->renderOrigin.x ), float( _viewDef->renderOrigin.y ), float( _viewDef->renderOrigin.z ) ) );
-			traced = ssrPass->TraceAndResolve( commandList, constants, hiZ, normals, ssrFogVolume, ssrFogResolved, &ssrFogParms );
+			traced = ssrPass->TraceOnly( commandList, constants, hiZ, normals, ssrFogVolume, ssrFogResolved, &ssrFogParms );
+			if( traced && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->renderWorld != NULL )
+			{
+				( void )ssrRtPass->Execute( commandList, _viewDef, ssrPass, hiZ, normals, ssrFogVolume, ssrFogResolved, tr.frameCount );
+			}
 		}
 	}
 	if( !traced && !( idleSkip && ssrPass->ResolvedIsZero() ) )		// K5b, form A: asleep, cleared once

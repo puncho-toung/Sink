@@ -173,6 +173,11 @@ protected:
 		return enabledExtensions.device.find( extensionName ) != enabledExtensions.device.end();
 	}
 
+	bool IsBufferDeviceAddressSupported() const override
+	{
+		return m_RayBufferDeviceAddress || IsVulkanDeviceExtensionEnabled( VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME );
+	}
+
 	bool IsVulkanLayerEnabled( const char* layerName ) const override
 	{
 		return enabledExtensions.layers.find( layerName ) != enabledExtensions.layers.end();
@@ -900,7 +905,7 @@ bool DeviceManager_VK::createDevice()
 		}
 		if( !rayQuerySet )
 		{
-			common->Warning( "r_bakeRayTracing: the device lacks ray queries, acceleration structures or buffer device addresses; the device is made without them" );
+			common->Warning( "r_rayTracing / r_bakeRayTracing: the device lacks ray queries, acceleration structures or buffer device addresses; the device is made without them" );
 		}
 	}
 	// ---- END TRACK J ----
@@ -1468,7 +1473,7 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	// ---- TRACK J ( WP-J33 ) ----
 	if( m_DeviceParams.enableRayTracingExtensions && m_NvrhiDevice )
 	{
-		common->Printf( "r_bakeRayTracing: ray query %s, acceleration structures %s, buffer device address %s\n",
+		common->Printf( "r_rayTracing: ray query %s, acceleration structures %s, buffer device address %s\n",
 						m_NvrhiDevice->queryFeatureSupport( nvrhi::Feature::RayQuery ) ? "yes" : "NO",
 						m_NvrhiDevice->queryFeatureSupport( nvrhi::Feature::RayTracingAccelStruct ) ? "yes" : "NO",
 						m_RayBufferDeviceAddress ? "yes" : "NO" );
