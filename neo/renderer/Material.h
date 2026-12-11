@@ -426,6 +426,9 @@ typedef enum
 	// ---- WP-DEC1 ( Wave 3A / H5 ): "decalNormals [roughness]" stamps _currentNormals before GTAO/SSR ----
 	MF_DECAL_NORMALS			= BIT( 21 ),
 	// ---- END WP-DEC1 ----
+	// ---- WP-J15 & WP-J25 ( Phase 4 Wave 4C ): refractive / frosted glass, liquids & hero mirror subview ----
+	MF_REFRACT					= BIT( 22 ),
+	// ---- END WP-J15 & WP-J25 ----
 	// ---- WP-J16 & WP-SLOT ( Phase 4 Wave 4A ): analytical water caustics & _rmaod alpha slot modes ----
 	MF_CAUSTICS					= BIT( 23 ),
 	MF_SLOT						= BIT( 24 ),
@@ -1102,6 +1105,15 @@ public:
 	float				GetTransThickness() const { return transThickness; }
 	bool				HasSlotSss() const { return slotMode == SLOT_SSS; }
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): refractive / frosted glass, liquids & hero planar mirror ----
+	bool				IsRefract() const { return TestMaterialFlag( MF_REFRACT ); }
+	bool				IsRefractLiquid() const { return refractIsLiquid; }
+	bool				RefractUsesFrost() const { return refractUsesFrost; }
+	bool				HasRefractMirror() const { return refractHasMirror; }
+	int					GetRefractStageIndex() const { return refractStageIndex; }
+	int					GetRefractMirrorWidth() const { return refractMirrorWidth; }
+	int					GetRefractMirrorHeight() const { return refractMirrorHeight; }
+	// ---- END WP-J15 & WP-J25 ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1251,7 +1263,7 @@ private:
 	void				ParseBlend( idLexer& src, shaderStage_t* stage );
 	void				ParseVertexParm( idLexer& src, newShaderStage_t* newStage );
 	void				ParseVertexParm2( idLexer& src, newShaderStage_t* newStage );
-	void				ParseFragmentMap( idLexer& src, newShaderStage_t* newStage );
+	bool				ParseFragmentMap( idLexer& src, newShaderStage_t* newStage );
 	void                ParseStencilCompare( const idToken& token, stencilComp_t* stencilComp );
 	void                ParseStencilOperation( const idToken& token, stencilOperation_t* stencilOp );
 	void                ParseStencil( idLexer& src, stencilStage_t* stencilStage );
@@ -1405,6 +1417,14 @@ private:
 	float				transStrength;			// [0..1]
 	float				transThickness;			// [0.05..16.0] world units (0 for glass)
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
+	bool				refractIsLiquid;
+	bool				refractUsesFrost;
+	bool				refractHasMirror;
+	short				refractStageIndex;
+	short				refractMirrorWidth;
+	short				refractMirrorHeight;
+	// ---- END WP-J15 & WP-J25 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

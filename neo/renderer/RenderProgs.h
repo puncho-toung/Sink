@@ -362,8 +362,12 @@ const idList<bindingLayoutType_t, TAG_RENDER> rpMaximalSet9LayoutTypes = { BINDI
 	BINDING_LAYOUT_GBUFFER_DUAL, BINDING_LAYOUT_FORWARD_DUAL,
 	// ---- END WP-DL0 ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): SSS forward layouts carry parm set 9 + ring ----
-	BINDING_LAYOUT_FORWARD_SSS, BINDING_LAYOUT_FORWARD_SSS_SKINNED
+	BINDING_LAYOUT_FORWARD_SSS, BINDING_LAYOUT_FORWARD_SSS_SKINNED,
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 + WP-J25 ( Wave 4C ): refract layouts carry parm set 9 + ring ----
+	BINDING_LAYOUT_REFRACT, BINDING_LAYOUT_REFRACT_SKINNED,
+	BINDING_LAYOUT_REFRACT_FOG, BINDING_LAYOUT_REFRACT_SKINNED_FOG
+	// ---- END WP-J15 + WP-J25 ----
 };
 
 // SRS - rpMaximalSets have more than 16 idVec4 entries (>16*16 = 256 bytes) and are useful for MoltenVK on Apple platforms where the push constant limit is 4096 bytes
@@ -1106,6 +1110,16 @@ enum
 	BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_FOG_XSSS,
 	BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_FOG_XSSS,
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 + WP-J25 ( Wave 4C ): unified refractive/liquid/hero-mirror surface ----
+	BUILTIN_REFRACT,
+	BUILTIN_REFRACT_FOG,
+	BUILTIN_REFRACT_MIRROR,
+	BUILTIN_REFRACT_MIRROR_FOG,
+	BUILTIN_REFRACT_SKINNED,
+	BUILTIN_REFRACT_SKINNED_FOG,
+	BUILTIN_REFRACT_SKINNED_MIRROR,
+	BUILTIN_REFRACT_SKINNED_MIRROR_FOG,
+	// ---- END WP-J15 + WP-J25 ----
 	MAX_BUILTINS
 };
 
@@ -1945,6 +1959,14 @@ public:
 			case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG:
 				return BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED;
 			// ---- END WP-SSS0/1 + WP-J14 ----
+			// ---- WP-J15 + WP-J25 ( Wave 4C ): refract layouts share forward parm set 9 rings ----
+			case BINDING_LAYOUT_REFRACT:
+			case BINDING_LAYOUT_REFRACT_FOG:
+				return BINDING_LAYOUT_FORWARD;
+			case BINDING_LAYOUT_REFRACT_SKINNED:
+			case BINDING_LAYOUT_REFRACT_SKINNED_FOG:
+				return BINDING_LAYOUT_FORWARD_SKINNED;
+			// ---- END WP-J15 + WP-J25 ----
 			default:
 				return layoutType;
 		}
@@ -2134,6 +2156,13 @@ public:
 		return false;
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 + WP-J25 ( Wave 4C ): unified refractive/liquid/hero-mirror surface ----
+	compile_time_assert( BUILTIN_REFRACT_SKINNED_MIRROR_FOG == BUILTIN_REFRACT + 7 );
+	void	BindShader_Refract( bool skinned, bool mirror, bool fog )
+	{
+		BindShader_Builtin( BUILTIN_REFRACT + ( skinned ? 4 : 0 ) + ( mirror ? 2 : 0 ) + ( fog ? 1 : 0 ) );
+	}
+	// ---- END WP-J15 + WP-J25 ----
 
 	// the joints buffer should only be bound for vertex programs that use joints
 	bool		ShaderUsesJoints() const

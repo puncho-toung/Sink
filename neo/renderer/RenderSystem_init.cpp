@@ -356,6 +356,12 @@ idCVar r_sss( "r_sss", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_N
 idCVar r_transmission( "r_transmission", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J14: 0=off, 1=four-class backlit thin transmission (skin/leaf/thin/glass)", 0, 1 );
 idCVar r_sssDebug( "r_sssDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-SSS: 0=off, 1=isolated SSS/transmission term, 2=chord thickness / shadowThin, 3=slot sss wrap/mask", 0, 3 );
 idCVar r_transmissionDebug( "r_transmissionDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J14: 0=off, 1=isolated transmission term only", 0, 1 );
+idCVar r_refract( "r_refract", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J15: 0=skip refract stages (0-parity), 1=enable Snell refraction / liquids / frosted glass" );
+idCVar r_refractFrost( "r_refractFrost", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "WP-J15: frost cone multiplier (0=clear, 1=material frost)", 0.0f, 2.0f );
+idCVar r_refractDispersion( "r_refractDispersion", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "WP-J15: chromatic dispersion multiplier (0=off)", 0.0f, 2.0f );
+idCVar r_refractDebug( "r_refractDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J15/J25: 0=off, 1=UV displacement, 2=depth guard rejects, 3=frost mip/sigma, 4=hero mirror mask/Fresnel", 0, 4 );
+idCVar r_heroMirrors( "r_heroMirrors", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J25: opt-in hero planar mirror subview for refract surfaces with mirrorRenderMap" );
+idCVar r_mirrorMaxRes( "r_mirrorMaxRes", "1024", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J25: max per-axis resolution of _mirrorRender0", 64, 2048 );
 idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = the ambient occlusion term drawn in red under the lights ( aoDump writes the term itself to a file )" );
 idCVar r_useHierarchicalDepthBuffer( "r_useHierarchicalDepthBuffer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 

@@ -46,6 +46,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/SupersamplePass.h"		// TRACK J ( WP-J32 )
 #include "Passes/SsrPass.h"				// TRACK K ( WP-K4 )
 #include "Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
+#include "Passes/FrostPass.h"			// WP-J15 ( Wave 4C )
 #include "Passes/GtaoPass.h"			// GTAO ( 2026-12-03 )
 
 #include "PipelineCache.h"
@@ -547,6 +548,14 @@ private:
 	void							PprTraceOpaque( const viewDef_t* _viewDef );
 	void							PprTraceTranslucent( const viewDef_t* _viewDef );
 	// ---- END WP-PPR0..2 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted glass, liquids, hero planar mirror ----
+	FrostPass*						frostPass;
+	friend class FrostPass;
+	nvrhi::ITexture*				refractSceneTex;
+	nvrhi::ITexture*				refractFrostTex;
+	bool							refractPassDrew;
+	bool							DrawRefractPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, const int stereoEye, const idVec2& frostMinUV, const idVec2& frostMaxUV, const idVec2& frostMip0InvSize, const idVec2& frostUvScale );
+	// ---- END WP-J15 & WP-J25 ----
 	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
 	// cleared at the frame's start ), the picture holds a capture of this map ( portalSkyValid: cleared at a map load whose
 	// frame captured none ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is that

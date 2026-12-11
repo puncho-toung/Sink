@@ -335,12 +335,15 @@ static void R_CaptureTargetsFree()
 	captureTargetCache.Clear();
 }
 
-nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, int height )
+nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, int height, bool linearHdr )
 {
 	if( image == NULL || width < 1 || height < 1 )
 	{
 		return NULL;
 	}
+
+	const nvrhi::Format expectedFormat = linearHdr ? nvrhi::Format::RGBA16_FLOAT : nvrhi::Format::RGBA8_UNORM;
+	const textureUsage_t expectedUsage = linearHdr ? TD_RGBA16F : TD_LOOKUP_TABLE_RGBA;
 
 	nvrhi::ITexture* tex = image->GetTextureHandle().Get();
 	bool valid = ( tex != NULL );
@@ -352,7 +355,7 @@ nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, i
 				&& ( int )desc.height == height
 				&& desc.mipLevels == 1
 				&& desc.sampleCount == 1
-				&& desc.format == nvrhi::Format::RGBA8_UNORM;
+				&& desc.format == expectedFormat;
 	}
 
 	if( !valid )
@@ -369,7 +372,7 @@ nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, i
 		image->DeferredPurgeImage();
 		image->opts.format = FMT_NONE;
 		image->opts.colorFormat = CFM_DEFAULT;
-		image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true, false, 1 );
+		image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, expectedUsage, nullptr, true, false, 1 );
 		backEnd.ResetGraphicsStateCache();
 		tex = image->GetTextureHandle().Get();
 		if( tex == NULL )

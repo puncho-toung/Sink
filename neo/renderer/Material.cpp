@@ -217,6 +217,14 @@ void idMaterial::CommonInit()
 	transStrength = 0.0f;
 	transThickness = 0.0f;
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
+	refractIsLiquid = false;
+	refractUsesFrost = false;
+	refractHasMirror = false;
+	refractStageIndex = -1;
+	refractMirrorWidth = 0;
+	refractMirrorHeight = 0;
+	// ---- END WP-J15 & WP-J25 ----
 
 	decalInfo.stayTime = 10000;
 	decalInfo.fadeTime = 4000;
@@ -1322,7 +1330,7 @@ void idMaterial::ParseVertexParm2( idLexer& src, newShaderStage_t* newStage )
 idMaterial::ParseFragmentMap
 ================
 */
-void idMaterial::ParseFragmentMap( idLexer& src, newShaderStage_t* newStage )
+bool idMaterial::ParseFragmentMap( idLexer& src, newShaderStage_t* newStage )
 {
 	const char*			str;
 	textureFilter_t		tf;
@@ -1342,7 +1350,7 @@ void idMaterial::ParseFragmentMap( idLexer& src, newShaderStage_t* newStage )
 	{
 		common->Warning( "bad fragmentMap number\n" );
 		SetMaterialFlag( MF_DEFAULTED );
-		return;
+		return false;
 	}
 
 	// unit 1 is the normal map.. make sure it gets flagged as the proper depth
@@ -1449,12 +1457,20 @@ void idMaterial::ParseFragmentMap( idLexer& src, newShaderStage_t* newStage )
 	}
 	str = R_ParsePastImageProgram( src );
 
+	// WP-J15 ( Wave 4C ): _currentRenderFrost is allocated lazily per-frame by FrostPass; skip file lookup
+	if( !idStr::Icmp( str, "_currentRenderFrost" ) )
+	{
+		newStage->fragmentProgramImages[unit] = NULL;
+		return true;
+	}
+
 	newStage->fragmentProgramImages[unit] =
 		globalImages->ImageFromFile( str, tf, trp, td, cubeMap );
 	if( !newStage->fragmentProgramImages[unit] )
 	{
 		newStage->fragmentProgramImages[unit] = globalImages->defaultImage;
 	}
+	return false;
 }
 
 /*
@@ -1751,6 +1767,15 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 
 	memset( &newStage, 0, sizeof( newStage ) );
 	newStage.glslProgram = -1;
+	for( int p = 0; p < MAX_VERTEX_PARMS; p++ )
+	{
+		for( int k = 0; k < 4; k++ )
+		{
+			newStage.vertexParms[p][k] = -1;
+		}
+	}
+	bool isRefractProgram = false;
+	bool stageUsesFrost = false;
 
 	ss = &pd->parseStages[numStages];
 	ts = &ss->texture;
@@ -2306,10 +2331,17 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		{
 			if( src.ReadTokenOnLine( &token ) )
 			{
+				if( !token.Icmp( "refract" ) )
+				{
+					isRefractProgram = true;
+				}
 #if !defined( DMAP )
-				idList<shaderMacro_t> macros = { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants } };
-				newStage.vertexProgram = renderProgManager.FindShader( token.c_str(), SHADER_STAGE_VERTEX, "", macros, false );
-				newStage.fragmentProgram = renderProgManager.FindShader( token.c_str(), SHADER_STAGE_FRAGMENT, "", macros, false );
+				else
+				{
+					idList<shaderMacro_t> macros = { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants } };
+					newStage.vertexProgram = renderProgManager.FindShader( token.c_str(), SHADER_STAGE_VERTEX, "", macros, false );
+					newStage.fragmentProgram = renderProgManager.FindShader( token.c_str(), SHADER_STAGE_FRAGMENT, "", macros, false );
+				}
 #endif
 			}
 			continue;
@@ -2351,7 +2383,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 
 		if( !token.Icmp( "fragmentMap" ) )
 		{
-			ParseFragmentMap( src, &newStage );
+			stageUsesFrost |= ParseFragmentMap( src, &newStage );
 			continue;
 		}
 
@@ -2373,8 +2405,76 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 
 
 	// if we are using newStage, allocate a copy of it
-	if( newStage.fragmentProgram || newStage.vertexProgram )
+	if( isRefractProgram )
 	{
+		if( refractStageIndex >= 0 )
+		{
+			common->Warning( "material '%s': duplicate 'program refract' stage ignored", GetName() );
+			if( ss->stencilStage != NULL )
+			{
+				Mem_Free( ss->stencilStage );
+				ss->stencilStage = NULL;
+			}
+			ClearStage( ss );
+			return;
+		}
+		static const float refractDefaults[4][4] =
+		{
+			{ 1.5f, 0.0f, 0.5f, 1.0f },
+			{ 0.0f, 0.0f, 0.0f, 0.0f },
+			{ 0.0f, 0.0f, 0.0f, 0.0f },
+			{ 0.0f, 0.0f, 0.0f, 0.0f }
+		};
+		for( int p = 0; p < 4; p++ )
+		{
+			for( int k = 0; k < 4; k++ )
+			{
+				if( newStage.vertexParms[p][k] < 0 )
+				{
+					newStage.vertexParms[p][k] = GetExpressionConstant( refractDefaults[p][k] );
+				}
+			}
+		}
+		newStage.numVertexParms = Max( newStage.numVertexParms, 4 );
+		newStage.vertexProgram = -1;
+		newStage.fragmentProgram = -1;
+		newStage.glslProgram = -1;
+
+		refractStageIndex = ( short )numStages;
+		SetMaterialFlag( MF_REFRACT );
+		SetMaterialFlag( MF_NOSHADOWS );
+		if( ts->dynamic == DI_MIRROR_RENDER )
+		{
+			refractHasMirror = true;
+			refractMirrorWidth = ( short )Max( 16, ts->width );
+			refractMirrorHeight = ( short )Max( 16, ts->height );
+			ts->dynamic = DI_STATIC;
+			ts->texgen = TG_EXPLICIT;
+			ts->width = 0;
+			ts->height = 0;
+		}
+		const int fReg = newStage.vertexParms[1][3];
+		const bool dynamicOrPosFrost = ( fReg < EXP_REG_NUM_PREDEFINED )
+									   || ( fReg < MAX_EXPRESSION_REGISTERS && ( pd->registerIsTemporary[fReg] || pd->shaderRegisters[fReg] > 0.0f ) );
+		if( stageUsesFrost || dynamicOrPosFrost )
+		{
+			refractUsesFrost = true;
+		}
+		ss->newStage = ( newShaderStage_t* )Mem_Alloc( sizeof( newStage ), TAG_MATERIAL );
+		*( ss->newStage ) = newStage;
+	}
+	else if( newStage.fragmentProgram || newStage.vertexProgram )
+	{
+		for( int p = 0; p < newStage.numVertexParms; p++ )
+		{
+			for( int k = 0; k < 4; k++ )
+			{
+				if( newStage.vertexParms[p][k] < 0 )
+				{
+					newStage.vertexParms[p][k] = 0;
+				}
+			}
+		}
 #if !defined( DMAP )
 		newStage.glslProgram = renderProgManager.FindProgram( GetName(), newStage.vertexProgram, newStage.fragmentProgram, BINDING_LAYOUT_POST_PROCESS_INGAME );
 #endif
@@ -2701,6 +2801,15 @@ void idMaterial::SortInteractionStages()
 					const bool tempExplicit = pd->stageColorExplicit[k];
 					pd->stageColorExplicit[k] = pd->stageColorExplicit[k + 1];
 					pd->stageColorExplicit[k + 1] = tempExplicit;
+
+					if( refractStageIndex == k )
+					{
+						refractStageIndex = ( short )( k + 1 );
+					}
+					else if( refractStageIndex == k + 1 )
+					{
+						refractStageIndex = ( short )k;
+					}
 				}
 			}
 		}
@@ -4243,6 +4352,44 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 
+	// WP-J15 ( Wave 4C ): derive liquid refraction mode from SURFTYPE_LIQUID (parsed by CheckSurfaceParm)
+	// so retail non-refract materials using 'liquid' keep SURFTYPE_LIQUID untouched, and validate exclusions.
+	if( TestMaterialFlag( MF_REFRACT ) )
+	{
+		if( ( surfaceFlags & SURF_TYPE_MASK ) == SURFTYPE_LIQUID )
+		{
+			refractIsLiquid = true;
+		}
+		if( sort == SS_SUBVIEW )
+		{
+			sort = SS_MEDIUM;
+		}
+		if( TestMaterialFlag( MF_PPR ) || TestMaterialFlag( MF_SSR ) )
+		{
+			common->Warning( "material '%s': 'program refract' is mutually exclusive with 'ppr'/'ssr'; 'ppr'/'ssr' ignored", GetName() );
+			ClearMaterialFlag( MF_PPR );
+			ClearMaterialFlag( MF_SSR );
+		}
+		if( TestMaterialFlag( MF_DUAL_LAYER ) || TestMaterialFlag( MF_DECAL_NORMALS ) )
+		{
+			common->Warning( "material '%s': 'program refract' is mutually exclusive with 'dualHeightBlend'/'decalNormals'; ignored", GetName() );
+			ClearMaterialFlag( MF_DUAL_LAYER );
+			ClearMaterialFlag( MF_DECAL_NORMALS );
+		}
+		if( refractStageIndex >= 0 && refractStageIndex < numStages && pd->parseStages[refractStageIndex].newStage != NULL && !refractIsLiquid )
+		{
+			const newShaderStage_t* ns = pd->parseStages[refractStageIndex].newStage;
+			const int thickReg = ns->vertexParms[0][2];
+			const int waveReg = ns->vertexParms[2][0];
+			const bool constZeroWave = ( waveReg >= EXP_REG_NUM_PREDEFINED && waveReg < numRegisters && !pd->registerIsTemporary[waveReg] && pd->shaderRegisters[waveReg] <= 0.0f );
+			const bool constZeroThick = ( thickReg >= EXP_REG_NUM_PREDEFINED && thickReg < numRegisters && !pd->registerIsTemporary[thickReg] && pd->shaderRegisters[thickReg] <= 0.0f );
+			if( constZeroWave && constZeroThick )
+			{
+				common->Warning( "material '%s': refract thickness 0 without 'liquid' or waves; clamping thickness to 0.5", GetName() );
+			}
+		}
+	}
+
 	// see if there is a subview stage
 	if( sort == SS_SUBVIEW )
 	{
@@ -4292,6 +4439,11 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 
+	if( TestMaterialFlag( MF_REFRACT ) )
+	{
+		coverage = MC_TRANSLUCENT;
+	}
+
 	// translucent automatically implies noshadows
 	if( coverage == MC_TRANSLUCENT )
 	{
@@ -4335,6 +4487,10 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 
 	for( i = 0 ; i < numStages ; i++ )
 	{
+		if( i == refractStageIndex )
+		{
+			continue;
+		}
 		shaderStage_t*	pStage = &pd->parseStages[i];
 		if( pStage->texture.image == globalImages->originalCurrentRenderImage )
 		{
@@ -4361,6 +4517,11 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 				}
 			}
 		}
+	}
+
+	if( TestMaterialFlag( MF_REFRACT ) && ( sort < SS_FAR || sort >= SS_POST_PROCESS ) )
+	{
+		sort = SS_MEDIUM;
 	}
 
 	// set the drawStateBits depth flags
@@ -4399,6 +4560,10 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			const shaderStage_t* pStage = &pd->parseStages[i];
 			hasBump |= ( pStage->lighting == SL_BUMP );
 			hasReflect2 |= ( pStage->texture.texgen == TG_REFLECT_CUBE2 );
+			if( i == refractStageIndex )
+			{
+				continue;
+			}
 			readsCurrent |= ( pStage->texture.image == globalImages->originalCurrentRenderImage
 							  || pStage->texture.image == globalImages->currentRenderImage );
 			if( pStage->newStage )
@@ -4608,8 +4773,27 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	// ---- END WP-SLOT ----
 
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): validate subsurface / transmission / slot sss usage ----
+	if( TestMaterialFlag( MF_REFRACT ) && ( hasSubsurface || ( transClass >= TRANS_SKIN && transClass <= TRANS_THIN ) || slotMode == SLOT_SSS ) )
+	{
+		common->Warning( "material '%s': 'program refract' is mutually exclusive with 'subsurface', body transmission, and 'slot sss'; ignored", GetName() );
+		hasSubsurface = false;
+		memset( &sssProfile, 0, sizeof( sssProfile ) );
+		if( transClass != TRANS_GLASS )
+		{
+			transClass = TRANS_NONE;
+			transStrength = 0.0f;
+			transThickness = 0.0f;
+		}
+		if( slotMode == SLOT_SSS )
+		{
+			slotMode = SLOT_NONE;
+			slotParms.Zero();
+		}
+		ClearMaterialFlag( MF_SSS );
+	}
 	if( hasSubsurface || transClass != TRANS_NONE || slotMode == SLOT_SSS )
 	{
+		bool refractGlassUnlitOnly = false;
 		if( hasSubsurface || transClass != TRANS_NONE )
 		{
 			int sssCounts[3] = { 0, 0, 0 };
@@ -4619,9 +4803,16 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 				sssCounts[1] += ( pd->parseStages[i].lighting == SL_DIFFUSE ) ? 1 : 0;
 				sssCounts[2] += ( pd->parseStages[i].lighting == SL_SPECULAR ) ? 1 : 0;
 			}
+			const int litCount = sssCounts[0] + sssCounts[1] + sssCounts[2];
+			const bool allowRefractUnlitGlass = TestMaterialFlag( MF_REFRACT ) && transClass == TRANS_GLASS && !hasSubsurface && litCount == 0
+												&& !TestMaterialFlag( MF_DUAL_LAYER ) && !TestMaterialFlag( MF_DECAL_NORMALS );
+			if( allowRefractUnlitGlass )
+			{
+				refractGlassUnlitOnly = true;
+			}
 			const bool invalidLitLayout = TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DUAL_LAYER ) || TestMaterialFlag( MF_DECAL_NORMALS )
 										  || sssCounts[0] > 1 || sssCounts[1] > 1 || sssCounts[2] > 1
-										  || ( sssCounts[0] + sssCounts[1] + sssCounts[2] == 0 );
+										  || ( litCount == 0 && !allowRefractUnlitGlass );
 			if( invalidLitLayout )
 			{
 				common->Warning( "material '%s': subsurface/transmission requires a single-interaction lit material without 'unlit', 'dualHeightBlend', or 'decalNormals'; ignored", GetName() );
@@ -4656,7 +4847,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			}
 		}
 
-		if( hasSubsurface || transClass != TRANS_NONE || slotMode == SLOT_SSS )
+		if( ( hasSubsurface || transClass != TRANS_NONE || slotMode == SLOT_SSS ) && !refractGlassUnlitOnly )
 		{
 			if( slotMode >= SLOT_OFFSET && slotMode <= SLOT_CAUSTICS )
 			{

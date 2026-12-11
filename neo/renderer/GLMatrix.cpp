@@ -456,13 +456,14 @@ void R_SetupProjectionMatrix( viewDef_t* viewDef, bool doJitter )
 	// command carries to the back end ); every other view as before ----
 	const bool jitterTaa = R_ViewIsScaled( viewDef ) ? tr.superSampleTaa : R_UseTemporalAA();
 	// ---- END TRACK J ----
+	const bool noJitterView = ( ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 ) || viewDef->isRefractMirror;
 	// ---- TRACK J ( WP-J17 ): the jittered projection's call says whether the view takes TAA's jitter ( viewDef_t::taaJittered ) ----
 	if( doJitter )
 	{
-		viewDef->taaJittered = jitterTaa && !( viewDef->renderView.rdflags & RDF_IRRADIANCE );
+		viewDef->taaJittered = jitterTaa && !noJitterView;
 	}
 	// ---- END TRACK J ----
-	if( jitterTaa && doJitter && !( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
+	if( jitterTaa && doJitter && !noJitterView )
 	{
 		idVec2 jitter = backEnd.GetCurrentPixelOffset( viewDef->taaFrameCount );
 		jitterx = jitter.x;

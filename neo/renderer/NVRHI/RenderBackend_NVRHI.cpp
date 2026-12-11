@@ -288,6 +288,12 @@ void idRenderBackend::Init()
 	// ---- END WP-R7 ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
 	sssProfilesBuffer.Reset();
+	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
+	frostPass = nullptr;
+	refractSceneTex = nullptr;
+	refractFrostTex = nullptr;
+	refractPassDrew = false;
+	// ---- END WP-J15 & WP-J25 ----
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -412,6 +418,16 @@ void idRenderBackend::Shutdown()
 	// ---- END WP-R7 ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
 	sssProfilesBuffer.Reset();
+	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
+	if( frostPass )
+	{
+		delete frostPass;
+		frostPass = nullptr;
+	}
+	refractSceneTex = nullptr;
+	refractFrostTex = nullptr;
+	refractPassDrew = false;
+	// ---- END WP-J15 & WP-J25 ----
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -1010,6 +1026,103 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	{
 		uniformsBindingSetItem = nvrhi::BindingSetItem::PushConstants( 0, renderProgManager.layoutTypeAttributes[type].rpBufSize );
 	}
+
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted / hero-mirror layouts ----
+	if( type == BINDING_LAYOUT_REFRACT || type == BINDING_LAYOUT_REFRACT_SKINNED
+			|| type == BINDING_LAYOUT_REFRACT_FOG || type == BINDING_LAYOUT_REFRACT_SKINNED_FOG )
+	{
+		const bool skinned = ( type == BINDING_LAYOUT_REFRACT_SKINNED || type == BINDING_LAYOUT_REFRACT_SKINNED_FOG );
+		const bool fog = ( type == BINDING_LAYOUT_REFRACT_FOG || type == BINDING_LAYOUT_REFRACT_SKINNED_FOG );
+		if( skinned )
+		{
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				};
+			}
+			else
+			{
+				desc[0].bindings[0] = uniformsBindingSetItem;
+				desc[0].bindings[1].resourceHandle = currentJointBuffer;
+				desc[0].bindings[1].range = jointBufferRange;
+			}
+		}
+		else
+		{
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings = { uniformsBindingSetItem };
+			}
+			else
+			{
+				desc[0].bindings[0] = uniformsBindingSetItem;
+			}
+		}
+
+		nvrhi::ITexture* blackTex = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		nvrhi::ITexture* sceneTex = ( refractSceneTex != nullptr ) ? refractSceneTex : blackTex;
+		idImage* bumpImg = GetImageAt( 1 );
+		nvrhi::ITexture* bumpTex = ( bumpImg != nullptr ) ? ( nvrhi::ITexture* )bumpImg->GetTextureID() : ( nvrhi::ITexture* )globalImages->flatNormalMap->GetTextureID();
+		const bool hasHiZ = ( globalImages->hierarchicalZbufferImage != nullptr && globalImages->hierarchicalZbufferImage->IsLoaded() );
+		nvrhi::ITexture* hiZTex = hasHiZ ? ( nvrhi::ITexture* )globalImages->hierarchicalZbufferImage->GetTextureID() : blackTex;
+		nvrhi::ITexture* frostTex = ( refractFrostTex != nullptr ) ? refractFrostTex : blackTex;
+		idImage* mirrorImg = GetImageAt( 4 );
+		nvrhi::ITexture* mirrorTex = ( mirrorImg != nullptr && mirrorImg->IsLoaded() ) ? ( nvrhi::ITexture* )mirrorImg->GetTextureID() : blackTex;
+
+		const nvrhi::BindingSetItem hiZItem = hasHiZ
+											  ? nvrhi::BindingSetItem::Texture_SRV( 2, hiZTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) )
+											  : nvrhi::BindingSetItem::Texture_SRV( 2, blackTex );
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, sceneTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, bumpTex ),
+				hiZItem,
+				nvrhi::BindingSetItem::Texture_SRV( 3, frostTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, mirrorTex )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = sceneTex;
+			desc[1].bindings[1].resourceHandle = bumpTex;
+			desc[1].bindings[2] = hiZItem;
+			desc[1].bindings[3].resourceHandle = frostTex;
+			desc[1].bindings[4].resourceHandle = mirrorTex;
+		}
+
+		nvrhi::ISampler* wrapSamp = R_UsePixelatedLook() ? commonPasses.m_PointWrapSampler : commonPasses.m_AnisotropicWrapSampler;
+		nvrhi::ISampler* clampSamp = R_UsePixelatedLook() ? commonPasses.m_PointClampSampler : commonPasses.m_LinearClampSampler;
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, wrapSamp ),
+				nvrhi::BindingSetItem::Sampler( 1, clampSamp )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = wrapSamp;
+			desc[2].bindings[1].resourceHandle = clampSamp;
+		}
+
+		if( fog )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+			};
+		}
+		return;
+	}
+	// ---- END WP-J15 & WP-J25 ----
 
 	if( type == BINDING_LAYOUT_DEFAULT || type == BINDING_LAYOUT_GBUFFER || type == BINDING_LAYOUT_TEXTURE || type == BINDING_LAYOUT_TEXGEN || type == BINDING_LAYOUT_LEGACY || type == BINDING_LAYOUT_DEBUG || type == BINDING_LAYOUT_POST_PROCESS )
 	{
@@ -3484,6 +3597,10 @@ void idRenderBackend::GL_StartFrame()
 	{
 		pprPass->ReleaseImages();
 	}
+	if( frostPass && ( !r_refract.GetBool() || r_refractFrost.GetFloat() <= 0.0f ) )
+	{
+		frostPass->ReleaseImages();
+	}
 	// ---- TRACK K end ----
 
 	if( !taaPass )
@@ -4073,6 +4190,16 @@ void idRenderBackend::ClearCaches()
 		pprPass = nullptr;
 	}
 	// ---- END WP-PPR0..2 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): release FrostPass and refract texture aliases ----
+	refractSceneTex = nullptr;
+	refractFrostTex = nullptr;
+	refractPassDrew = false;
+	if( frostPass )
+	{
+		delete frostPass;
+		frostPass = nullptr;
+	}
+	// ---- END WP-J15 & WP-J25 ----
 	// ---- TRACK K ( WP-K4 ): its sets name the scene's images, which a resize makes again ----
 	if( ssrPass )
 	{
@@ -4326,6 +4453,12 @@ idRenderBackend::idRenderBackend()
 	pprOpaqueView = false;
 	pprTranslucentView = false;
 	// ---- END WP-PPR0..2 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
+	frostPass = nullptr;
+	refractSceneTex = nullptr;
+	refractFrostTex = nullptr;
+	refractPassDrew = false;
+	// ---- END WP-J15 & WP-J25 ----
 	froxelFogParmsWindowWritten = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();

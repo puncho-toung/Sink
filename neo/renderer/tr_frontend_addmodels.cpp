@@ -2145,6 +2145,20 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 		viewDef->hasSssSurfaces = true;
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): track refractive / frosted / hero-mirror surfaces ----
+	if( drawSurf->material != NULL && drawSurf->material->TestMaterialFlag( MF_REFRACT ) )
+	{
+		viewDef->hasRefractSurfaces = true;
+		if( drawSurf->material->RefractUsesFrost() )
+		{
+			viewDef->hasRefractFrostSurfaces = true;
+		}
+		if( drawSurf->material->HasRefractMirror() )
+		{
+			viewDef->hasRefractMirrorSurfaces = true;
+		}
+	}
+	// ---- END WP-J15 & WP-J25 ----
 }
 
 /*

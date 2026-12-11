@@ -91,7 +91,8 @@ struct viewEnvprobe_t;
 
 enum
 {
-	SURF_FLAG_DECAL_PROJ	= BIT( 0 )	// WP-DL1: static surface carries compile-time func_decal dual-layer projection
+	SURF_FLAG_DECAL_PROJ		= BIT( 0 ),	// WP-DL1: static surface carries compile-time func_decal dual-layer projection
+	SURF_FLAG_REFRACT_MIRROR	= BIT( 1 )	// WP-J25 ( Wave 4C ): planar refract surface shares active hero mirror plane
 };
 
 struct drawSurf_t
@@ -1109,6 +1110,14 @@ struct viewDef_t
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): set by R_LinkDrawSurfToView when an MF_SSS drawSurf is visible ----
 	bool				hasSssSurfaces;
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): refractive / frosted / hero mirror view flags ----
+	bool				isRefractMirror;			// true only on the opt-in hero planar mirror subview (WP-J25)
+	bool				hasRefractSurfaces;			// at least one MF_REFRACT drawSurf linked in this view
+	bool				hasRefractFrostSurfaces;	// at least one MF_REFRACT drawSurf needs _currentRenderFrost
+	bool				hasRefractMirrorSurfaces;	// at least one MF_REFRACT drawSurf has mirrorRenderMap
+	bool				hasHeroMirrorPlane;			// true when one hero mirror plane was rendered for this view
+	idPlane				heroMirrorPlane;			// world-space plane of the active hero mirror
+	// ---- END WP-J15 & WP-J25 ----
 	// ---- TRACK J ( WP-J17 ): the view's projection takes TAA's jitter: the frame runs TAA and the view is not a capture
 	// ( R_SetupProjectionMatrix; the offset itself may be 0 at r_taaJitter 0 ). The shadow filter rotates and SSAO reads the
 	// jitter only where this holds, so a view without TAA draws a still picture on a still camera ----
@@ -1569,6 +1578,12 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_INTERACTION_SM_SSS_FOG,
 	BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG,
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refract/frost/mirror layouts sharing Set 9 ring ----
+	BINDING_LAYOUT_REFRACT,
+	BINDING_LAYOUT_REFRACT_SKINNED,
+	BINDING_LAYOUT_REFRACT_FOG,
+	BINDING_LAYOUT_REFRACT_SKINNED_FOG,
+	// ---- END WP-J15 & WP-J25 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -2076,6 +2091,12 @@ extern idCVar r_sss;
 extern idCVar r_transmission;
 extern idCVar r_sssDebug;
 extern idCVar r_transmissionDebug;
+extern idCVar r_refract;
+extern idCVar r_refractFrost;
+extern idCVar r_refractDispersion;
+extern idCVar r_refractDebug;
+extern idCVar r_heroMirrors;
+extern idCVar r_mirrorMaxRes;
 extern idCVar r_useForwardLists;
 extern idCVar r_ssaoDebug;
 extern idCVar r_useHierarchicalDepthBuffer;

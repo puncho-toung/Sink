@@ -3015,6 +3015,246 @@ the publish ( the backend's miss count ); the debug overlay is still a no-op.
 ==========================================================================================
 */
 
+/*
+=====================
+R_ShadowCacheReuseReadOnly
+
+WP-J25 ( Wave 4C ): strict read-only shadow-cache lookup for isRefractMirror subviews.
+Populates viewDef->shadowSkipSet, emits SCOP_REUSE ops for eligible local lights that already
+have valid static maps in shadowCacheState, and fills caster bits against rec.heldThrough.
+Never mutates shadowCacheState, shadowCachePlan, rec->*, or tr.pc.c_shadowCache*.
+=====================
+*/
+static void R_ShadowCacheReuseReadOnly( viewDef_t* viewDef )
+{
+	shadowSkipSet_t& skipSet = viewDef->shadowSkipSet;
+	int numSplits = 0;
+	while( numSplits < SHADOWCACHE_MAX_CASCADES - 1 && viewDef->frustumSplitDistances[numSplits] != idMath::INFINITUM )
+	{
+		numSplits++;
+	}
+	skipSet.shadowMapSplits = numSplits;
+	skipSet.shadowMapSplitFar = r_shadowMapSplitFar.GetFloat();
+	skipSet.shadowMapSingleSide = r_shadowMapSingleSide.GetInteger();
+	skipSet.shadowMapFrustumFOV = r_shadowMapFrustumFOV.GetFloat();
+	skipSet.skipShadows = r_skipShadows.GetBool();
+	skipSet.useShadowAtlas = r_useShadowAtlas.GetBool();
+	skipSet.valid = true;
+
+	if( skipSet.skipShadows || !skipSet.useShadowAtlas
+			|| !globalImages->shadowCacheAtlasImage->IsLoaded()
+			|| shadowCacheState.world != viewDef->renderWorld
+			|| shadowMapResolutions[MAX_SHADOWMAP_RESOLUTIONS - 1] != SHADOWCACHE_CELL )
+	{
+		return;
+	}
+
+	const int staticFrames = r_shadowCacheStaticFrames.GetInteger();
+	const bool transientBypass = r_shadowCacheTransientBypass.GetBool();
+	const float faceTan = idMath::Tan( skipSet.shadowMapFrustumFOV * idMath::PI / 360.0f ) * 1.01f;
+
+	int maxOps = 0;
+	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( vLight->parallel || !R_ShadowCacheLightHasUnits( vLight )
+				|| vLight->shadowLOD < 0 || vLight->shadowLOD >= MAX_SHADOWMAP_RESOLUTIONS )
+		{
+			continue;
+		}
+		const idRenderLightLocal* light = vLight->lightDef;
+		if( light == NULL || light->index < 0 || light->index >= SHADOWCACHE_MAX_LIGHTS || light->uniqueId == 0 )
+		{
+			continue;
+		}
+		if( ( transientBypass && ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+				|| light->transitionInteractionPending )
+		{
+			continue;
+		}
+		const shadowCacheLightRec_t& rec = shadowCacheState.recs[light->index];
+		const int sides = R_ShadowCacheNumSides( vLight, skipSet );
+		if( rec.uniqueId != light->uniqueId || !rec.valid || rec.repair
+				|| rec.epoch != shadowCacheState.epoch || rec.size <= 0 || rec.wantSince != 0
+				|| rec.numSides != sides || rec.size != shadowMapResolutions[vLight->shadowLOD]
+				|| tr.frameCount - rec.shapeFrame < staticFrames )
+		{
+			continue;
+		}
+		int begin = 0, end = 0;
+		bool touched = !R_ShadowCacheChangesSince( shadowCacheState.changes, rec.changesSeen, begin, end );
+		for( int n = begin; n < end && !touched; n++ )
+		{
+			touched = light->globalLightBounds.IntersectsBounds( shadowCacheState.changes.oldBounds[n & ( SHADOWCACHE_MAX_CHANGES - 1 )] );
+		}
+		if( touched || R_ShadowCacheDoorSignature( light ) != rec.doorSig )
+		{
+			continue;
+		}
+		maxOps += sides;
+	}
+
+	if( maxOps == 0 )
+	{
+		return;
+	}
+
+	shadowCacheOp_t* ops = ( shadowCacheOp_t* )R_FrameAlloc( maxOps * sizeof( ops[0] ) );
+	int numEmitted = 0;
+
+	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( vLight->parallel || !R_ShadowCacheLightHasUnits( vLight )
+				|| vLight->shadowLOD < 0 || vLight->shadowLOD >= MAX_SHADOWMAP_RESOLUTIONS )
+		{
+			continue;
+		}
+		const idRenderLightLocal* light = vLight->lightDef;
+		if( light == NULL || light->index < 0 || light->index >= SHADOWCACHE_MAX_LIGHTS || light->uniqueId == 0 )
+		{
+			continue;
+		}
+		if( ( transientBypass && ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+				|| light->transitionInteractionPending )
+		{
+			continue;
+		}
+		const shadowCacheLightRec_t& rec = shadowCacheState.recs[light->index];
+		const int sides = R_ShadowCacheNumSides( vLight, skipSet );
+		if( rec.uniqueId != light->uniqueId || !rec.valid || rec.repair
+				|| rec.epoch != shadowCacheState.epoch || rec.size <= 0 || rec.wantSince != 0
+				|| rec.numSides != sides || rec.size != shadowMapResolutions[vLight->shadowLOD]
+				|| tr.frameCount - rec.shapeFrame < staticFrames )
+		{
+			continue;
+		}
+		int begin = 0, end = 0;
+		bool touched = !R_ShadowCacheChangesSince( shadowCacheState.changes, rec.changesSeen, begin, end );
+		for( int n = begin; n < end && !touched; n++ )
+		{
+			touched = light->globalLightBounds.IntersectsBounds( shadowCacheState.changes.oldBounds[n & ( SHADOWCACHE_MAX_CHANGES - 1 )] );
+		}
+		if( touched || R_ShadowCacheDoorSignature( light ) != rec.doorSig )
+		{
+			continue;
+		}
+
+		vLight->shadowOp = numEmitted + 1;
+		for( int i = 0; i < rec.numSides; i++ )
+		{
+			int cellX = 0, cellY = 0;
+			R_ShadowCacheMortonDecode( rec.cell[i], cellX, cellY );
+
+			shadowCacheOp_t& op = ops[numEmitted++];
+			memset( &op, 0, sizeof( op ) );
+			op.serial = rec.serial + i;
+			op.target = -1;
+			op.size = rec.size;
+			op.x = ( short )( cellX * SHADOWCACHE_CELL );
+			op.y = ( short )( cellY * SHADOWCACHE_CELL );
+			op.flags = 0;
+			op.pad = 0;
+		}
+
+		// Compute read-only caster bits for this reused local light against rec.heldThrough
+		vLight->shadowCasterBits = NULL;
+		vLight->numShadowCasterBits = 0;
+		int numSurfs = 0;
+		for( const drawSurf_t* surf = vLight->globalShadows; surf != NULL; surf = surf->nextOnLight )
+		{
+			numSurfs++;
+		}
+		if( numSurfs == 0 )
+		{
+			continue;
+		}
+		byte* bits = ( byte* )R_FrameAlloc( numSurfs );
+		const bool cube = vLight->pointLight && skipSet.shadowMapSingleSide == -1;
+		const int heldThrough = rec.heldThrough;
+		byte activeSides = 0;
+		const viewEntity_t* lastSpace = NULL;
+		bool lastSpaceCacheable = false;
+		bool lastSpaceIdentity3x3 = false;
+		int index = 0;
+		for( const drawSurf_t* surf = vLight->globalShadows; surf != NULL; surf = surf->nextOnLight, index++ )
+		{
+			const srfTriangles_t* tri = surf->frontEndGeo;
+			if( tri == NULL || surf->space == NULL )
+			{
+				bits[index] = SCB_SIDE_MASK;
+				activeSides |= SCB_SIDE_MASK;
+				continue;
+			}
+			const idRenderEntityLocal* def = surf->space->entityDef;
+			if( surf->space != lastSpace )
+			{
+				lastSpace = surf->space;
+				const float* m = surf->space->modelMatrixRel;
+				lastSpaceIdentity3x3 = ( m[0] == 1.0f && m[5] == 1.0f && m[10] == 1.0f
+									  && m[1] == 0.0f && m[2] == 0.0f && m[4] == 0.0f
+									  && m[6] == 0.0f && m[8] == 0.0f && m[9] == 0.0f );
+				lastSpaceCacheable = ( def != NULL ) && R_ShadowCacheEntityCacheable( def )
+									 && R_ShadowCacheInUnit( R_ShadowCacheLastChanged( def ), staticFrames, heldThrough );
+			}
+			const bool isStatic = lastSpaceCacheable && surf->material != NULL && R_ShadowCacheSurfaceCacheable( surf->material );
+			if( isStatic )
+			{
+				bits[index] = SCB_STATIC | SCB_SIDE_MASK;
+				continue;
+			}
+
+			byte reach = 1;
+			if( cube )
+			{
+				reach = 0;
+				idBounds box;
+				if( lastSpaceIdentity3x3 && !tri->bounds.IsCleared() )
+				{
+					const float* m = surf->space->modelMatrixRel;
+					const idVec3 t( m[12], m[13], m[14] );
+					box[0] = tri->bounds[0] + t;
+					box[1] = tri->bounds[1] + t;
+				}
+				else
+				{
+					idVec3 corners[8];
+					tri->bounds.ToPoints( corners );
+					box.Clear();
+					for( int j = 0; j < 8; j++ )
+					{
+						idVec3 p;
+						R_LocalPointToGlobal( surf->space->modelMatrixRel, corners[j], p );
+						box.AddPoint( p );
+					}
+				}
+				const idVec3 lo = box[0] - vLight->globalLightOrigin;
+				const idVec3 hi = box[1] - vLight->globalLightOrigin;
+				for( int axis = 0; axis < 3; axis++ )
+				{
+					const int u = ( axis + 1 ) % 3;
+					const int v = ( axis + 2 ) % 3;
+					const float along[2] = { hi[axis], -lo[axis] };
+					for( int s = 0; s < 2; s++ )
+					{
+						const float halfWidth = along[s] * faceTan;
+						if( along[s] > 0.0f && lo[u] <= halfWidth && hi[u] >= -halfWidth && lo[v] <= halfWidth && hi[v] >= -halfWidth )
+						{
+							reach |= ( byte )( 1 << ( axis * 2 + s ) );
+						}
+					}
+				}
+			}
+			bits[index] = reach;
+			activeSides |= ( byte )( reach & SCB_SIDE_MASK );
+		}
+		vLight->shadowCasterBits = bits;
+		vLight->numShadowCasterBits = numSurfs;
+		vLight->shadowActiveSides = activeSides;
+	}
+
+	viewDef->shadowOps = ops;
+	viewDef->numShadowOps = numEmitted;
+}
+
 void R_ShadowCacheDecide()
 {
 	viewDef_t* viewDef = tr.viewDef;
@@ -3027,9 +3267,15 @@ void R_ShadowCacheDecide()
 		shadowCacheState.world = NULL;
 	}
 
-	// only the main view places windows, plans and caches; every other view keeps today's path ( D41, D43 )
+	// only the main view places windows, plans and caches; WP-J25 hero mirror subviews reuse valid
+	// local static maps strictly read-only when r_shadowCache >= 2 && r_shadowCacheReuse 1
 	if( mode < 1 || !viewDef->isMainView || ( viewDef->renderView.rdflags & RDF_NOSHADOWS ) != 0 )
 	{
+		if( viewDef->isRefractMirror && mode >= 2 && r_shadowCacheReuse.GetBool()
+				&& ( viewDef->renderView.rdflags & RDF_NOSHADOWS ) == 0 )
+		{
+			R_ShadowCacheReuseReadOnly( viewDef );
+		}
 		return;
 	}
 

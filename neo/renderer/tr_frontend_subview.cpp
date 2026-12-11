@@ -220,6 +220,107 @@ bool R_PreciseCullSurface( const drawSurf_t* drawSurf, idBounds& ndcBounds )
 
 /*
 ========================
+R_PreciseCullRefractMirrorSurface
+
+Cull/bounds test for WP-J25 hero mirror selection honoring CT_BACK_SIDED and CT_TWO_SIDED
+so back-sided or two-sided water/glass candidates are not discarded by front-sided winding.
+========================
+*/
+static bool R_PreciseCullRefractMirrorSurface( const drawSurf_t* drawSurf, idBounds& ndcBounds )
+{
+	const srfTriangles_t* tri = drawSurf->frontEndGeo;
+	const cullType_t cullType = drawSurf->material->GetCullType();
+
+	unsigned int pointOr = 0;
+	unsigned int pointAnd = ( unsigned int )~0;
+
+	ndcBounds.Clear();
+
+	const idJointMat* joints = ( tri->staticModelWithJoints != NULL && r_useGPUSkinning.GetBool() ) ? tri->staticModelWithJoints->jointsInverted : NULL;
+
+	for( int i = 0; i < tri->numVerts; i++ )
+	{
+		const idVec3 vXYZ = idDrawVert::GetSkinnedDrawVertPosition( tri->verts[i], joints );
+
+		idPlane eye, clip;
+		R_TransformModelToClip( vXYZ, drawSurf->space->modelViewMatrix, tr.viewDef->unjitteredProjectionMatrix, eye, clip );
+
+		unsigned int pointFlags = 0;
+		for( int j = 0; j < 3; j++ )
+		{
+			if( clip[j] >= clip[3] )
+			{
+				pointFlags |= ( 1 << ( j * 2 + 0 ) );
+			}
+			else if( clip[j] <= -clip[3] )
+			{
+				pointFlags |= ( 1 << ( j * 2 + 1 ) );
+			}
+		}
+
+		pointAnd &= pointFlags;
+		pointOr |= pointFlags;
+	}
+
+	if( pointAnd != 0 )
+	{
+		return true;
+	}
+
+	idVec3 localViewOrigin;
+	R_GlobalPointToLocal( drawSurf->space->modelMatrixAbs, tr.viewDef->renderView.vieworg, localViewOrigin );
+
+	for( int i = 0; i < tri->numIndexes; i += 3 )
+	{
+		const idVec3 v1 = idDrawVert::GetSkinnedDrawVertPosition( tri->verts[ tri->indexes[ i + 0 ] ], joints );
+		const idVec3 v2 = idDrawVert::GetSkinnedDrawVertPosition( tri->verts[ tri->indexes[ i + 1 ] ], joints );
+		const idVec3 v3 = idDrawVert::GetSkinnedDrawVertPosition( tri->verts[ tri->indexes[ i + 2 ] ], joints );
+
+		if( tr.guiRecursionLevel == 0 && cullType != CT_TWO_SIDED )
+		{
+			const idVec3 d1 = v2 - v1;
+			const idVec3 d2 = v3 - v1;
+			const idVec3 normal = d2.Cross( d1 );
+			const idVec3 dir = v1 - localViewOrigin;
+			const float dot = normal * dir;
+			if( cullType == CT_BACK_SIDED ? ( dot <= 0.0f ) : ( dot >= 0.0f ) )
+			{
+				return true;
+			}
+		}
+
+		idFixedWinding w;
+		w.SetNumPoints( 3 );
+		R_LocalPointToGlobal( drawSurf->space->modelMatrixAbs, v1, w[0].ToVec3() );
+		R_LocalPointToGlobal( drawSurf->space->modelMatrixAbs, v2, w[1].ToVec3() );
+		R_LocalPointToGlobal( drawSurf->space->modelMatrixAbs, v3, w[2].ToVec3() );
+		w[0].s = w[0].t = w[1].s = w[1].t = w[2].s = w[2].t = 0.0f;
+
+		for( int j = 0; j < 4; j++ )
+		{
+			if( !w.ClipInPlace( -tr.viewDef->frustums[FRUSTUM_PRIMARY][j], 0.1f ) )
+			{
+				break;
+			}
+		}
+		for( int j = 0; j < w.GetNumPoints(); j++ )
+		{
+			idVec3 screen;
+			R_GlobalToNormalizedDeviceCoordinates( w[j].ToVec3(), screen );
+			ndcBounds.AddPoint( screen );
+		}
+	}
+
+	if( ndcBounds.IsCleared() )
+	{
+		return true;
+	}
+
+	return false;
+}
+
+/*
+========================
 R_MirrorViewBySurface
 ========================
 */
@@ -567,6 +668,10 @@ bool R_GenerateSurfaceSubview( const drawSurf_t* drawSurf )
 	}
 
 	const idMaterial* shader = drawSurf->material;
+	if( shader == NULL || shader->TestMaterialFlag( MF_REFRACT ) )
+	{
+		return false;
+	}
 
 	// never recurse through a subview surface that we are
 	// already seeing through
@@ -1435,6 +1540,246 @@ void R_ExtractPprPlanes( viewDef_t* viewDef )
 
 /*
 ================
+R_BuildWorldPlaneForSurf
+
+WP-J25 ( Wave 4C ): computes the world-space plane of the first non-degenerate triangle
+of a surface (matching R_PlaneForSurface / CT_BACK_SIDED convention).
+================
+*/
+static bool R_BuildWorldPlaneForSurf( const drawSurf_t* surf, idPlane& outPlane )
+{
+	if( surf == NULL || surf->frontEndGeo == NULL || surf->space == NULL || surf->material == NULL )
+	{
+		return false;
+	}
+	const srfTriangles_t* tri = surf->frontEndGeo;
+	if( tri->verts == NULL || tri->indexes == NULL || tri->numIndexes < 3 )
+	{
+		return false;
+	}
+
+	const idJointMat* joints = ( tri->staticModelWithJoints != NULL && r_useGPUSkinning.GetBool() ) ? tri->staticModelWithJoints->jointsInverted : NULL;
+	for( int idx = 0; idx + 2 < tri->numIndexes; idx += 3 )
+	{
+		const idVec3 l0 = idDrawVert::GetSkinnedDrawVertPosition( tri->verts[tri->indexes[idx + 0]], joints );
+		const idVec3 l1 = idDrawVert::GetSkinnedDrawVertPosition( tri->verts[tri->indexes[idx + 1]], joints );
+		const idVec3 l2 = idDrawVert::GetSkinnedDrawVertPosition( tri->verts[tri->indexes[idx + 2]], joints );
+		idVec3 g0, g1, g2;
+		R_LocalPointToGlobal( surf->space->modelMatrixAbs, l0, g0 );
+		R_LocalPointToGlobal( surf->space->modelMatrixAbs, l1, g1 );
+		R_LocalPointToGlobal( surf->space->modelMatrixAbs, l2, g2 );
+		if( outPlane.FromPoints( g0, g1, g2, true ) )
+		{
+			if( surf->material->GetCullType() == CT_BACK_SIDED )
+			{
+				outPlane = -outPlane;
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+================
+R_GenerateHeroMirrorSubView
+
+WP-J25 ( Wave 4C ): renders at most one opt-in linear HDR planar reflection subview into
+_mirrorRender0 for MF_REFRACT surfaces that declare mirrorRenderMap while r_refract 1
+and r_heroMirrors 1. Coplanar front-facing hero surfaces share _mirrorRender0 via
+SURF_FLAG_REFRACT_MIRROR; off-plane/other-height pools fall back cleanly to cubemap + F.
+Must run BEFORE SS_SUBVIEW surfaces so clearing _currentRenderHDR never wipes retail mirrors.
+================
+*/
+static void R_GenerateHeroMirrorSubView( const drawSurf_t* const drawSurfs[], const int numDrawSurfs )
+{
+	if( tr.viewDef == NULL || tr.viewDef->isSubview || tr.viewDef->isRefractMirror
+			|| tr.viewDef->targetRender != NULL
+			|| ( tr.viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0
+			|| !tr.viewDef->hasRefractMirrorSurfaces )
+	{
+		return;
+	}
+	if( !r_refract.GetBool() || !r_heroMirrors.GetBool() || !R_UseHiZ() )
+	{
+		return;
+	}
+
+	const drawSurf_t* bestSurf = NULL;
+	idPlane bestPlane;
+	float bestEyeDist = 0.0f;
+	float bestScore = 0.0f;
+
+	for( int i = 0; i < numDrawSurfs; i++ )
+	{
+		const drawSurf_t* surf = drawSurfs[i];
+		if( surf == NULL || surf->material == NULL || surf->space == NULL )
+		{
+			continue;
+		}
+		const idMaterial* mat = surf->material;
+		if( !mat->TestMaterialFlag( MF_REFRACT ) || !mat->HasRefractMirror() )
+		{
+			continue;
+		}
+		if( surf->space->isGuiSurface || surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f )
+		{
+			continue;
+		}
+
+		idPlane worldPlane;
+		if( !R_BuildWorldPlaneForSurf( surf, worldPlane ) )
+		{
+			continue;
+		}
+		if( mat->GetCullType() == CT_TWO_SIDED && worldPlane.Distance( tr.viewDef->renderView.vieworg ) < 0.0f )
+		{
+			worldPlane = -worldPlane;
+		}
+		const float eyeDist = worldPlane.Distance( tr.viewDef->renderView.vieworg );
+		if( eyeDist <= 0.05f )
+		{
+			continue;
+		}
+
+		idBounds ndcBounds;
+		if( R_PreciseCullRefractMirrorSurface( surf, ndcBounds ) )
+		{
+			continue;
+		}
+		const idScreenRect* v = &tr.viewDef->viewport;
+		idScreenRect scissor;
+		scissor.x1 = v->x1 + idMath::Ftoi( ( v->x2 - v->x1 + 1 ) * 0.5f * ( ndcBounds[0][0] + 1.0f ) );
+		scissor.y1 = v->y1 + idMath::Ftoi( ( v->y2 - v->y1 + 1 ) * 0.5f * ( ndcBounds[0][1] + 1.0f ) );
+		scissor.x2 = v->x1 + idMath::Ftoi( ( v->x2 - v->x1 + 1 ) * 0.5f * ( ndcBounds[1][0] + 1.0f ) );
+		scissor.y2 = v->y1 + idMath::Ftoi( ( v->y2 - v->y1 + 1 ) * 0.5f * ( ndcBounds[1][1] + 1.0f ) );
+		scissor.Expand();
+		scissor.Intersect( tr.viewDef->scissor );
+		if( scissor.IsEmpty() )
+		{
+			continue;
+		}
+
+		const float score = ( float )( scissor.GetWidth() * scissor.GetHeight() ) / Max( 1.0f, eyeDist );
+		if( bestSurf == NULL || score > bestScore )
+		{
+			bestSurf = surf;
+			bestPlane = worldPlane;
+			bestEyeDist = eyeDist;
+			bestScore = score;
+		}
+	}
+
+	if( bestSurf == NULL )
+	{
+		return;
+	}
+
+	const idMaterial* bestMat = bestSurf->material;
+	const int maxRes = idMath::ClampInt( 64, 2048, r_mirrorMaxRes.GetInteger() );
+	const int w = idMath::ClampInt( 16, Min( maxRes, renderSystem->GetWidth() ), ( int )bestMat->GetRefractMirrorWidth() );
+	const int h = idMath::ClampInt( 16, Min( maxRes, renderSystem->GetHeight() ), ( int )bestMat->GetRefractMirrorHeight() );
+
+	viewDef_t* parms = ( viewDef_t* )R_FrameAlloc( sizeof( *parms ) );
+	*parms = *tr.viewDef;
+	parms->renderView.viewID = 0;
+	parms->targetRender = nullptr;
+	parms->isSubview = true;
+	parms->isMirror = ( ( ( int )true ^ ( int )tr.viewDef->isMirror ) != 0 );
+	parms->isRefractMirror = true;
+
+	orientation_t surface;
+	surface.origin = bestPlane.Normal() * -bestPlane[3];
+	surface.axis[0] = bestPlane.Normal();
+	surface.axis[0].NormalVectors( surface.axis[1], surface.axis[2] );
+	surface.axis[2] = -surface.axis[2];
+
+	orientation_t camera;
+	camera.origin = surface.origin;
+	camera.axis[0] = -surface.axis[0];
+	camera.axis[1] = surface.axis[1];
+	camera.axis[2] = surface.axis[2];
+
+	R_MirrorPoint( tr.viewDef->renderView.vieworg, &surface, &camera, parms->renderView.vieworg );
+	R_MirrorVector( tr.viewDef->renderView.viewaxis[0], &surface, &camera, parms->renderView.viewaxis[0] );
+	R_MirrorVector( tr.viewDef->renderView.viewaxis[1], &surface, &camera, parms->renderView.viewaxis[1] );
+	R_MirrorVector( tr.viewDef->renderView.viewaxis[2], &surface, &camera, parms->renderView.viewaxis[2] );
+
+	idVec3 globalCenter( 0.0f );
+	if( bestSurf->frontEndGeo != NULL && !bestSurf->frontEndGeo->bounds.IsCleared() )
+	{
+		const idVec3 localCenter = ( bestSurf->frontEndGeo->bounds[0] + bestSurf->frontEndGeo->bounds[1] ) * 0.5f;
+		R_LocalPointToGlobal( bestSurf->space->modelMatrixAbs, localCenter, globalCenter );
+	}
+	const float centerDist = bestPlane.Distance( globalCenter );
+	parms->initialViewAreaOrigin = globalCenter + bestPlane.Normal() * ( 16.0f - centerDist );
+
+	// Shift oblique clip plane slightly below the mirror plane (bestPlane[3] + clipOffset)
+	// so points at and above the water surface satisfy (N . X + dShifted) > 0, while
+	// GLMatrix R_ObliqueProjection receives camera-space offset directly via clipPlanes[0][3].
+	const float clipOffset = Min( 1.0f, bestEyeDist * 0.5f );
+	const float dShifted = bestPlane[3] + clipOffset;
+	parms->numClipPlanes = 1;
+	parms->clipPlanes[0].SetNormal( bestPlane.Normal() );
+	parms->clipPlanes[0][3] = ( bestPlane.Normal() * parms->renderView.vieworg ) + dShifted;
+	parms->isObliqueProjection = true;
+
+	tr.CropRenderSize( w, h );
+	tr.GetCroppedViewport( &parms->viewport );
+	parms->windowRect = parms->viewport;
+	parms->superSample = 1.0f;
+	parms->scissor.x1 = 0;
+	parms->scissor.y1 = 0;
+	parms->scissor.x2 = parms->viewport.x2 - parms->viewport.x1;
+	parms->scissor.y2 = parms->viewport.y2 - parms->viewport.y1;
+	parms->superView = tr.viewDef;
+	parms->subviewSurface = bestSurf;
+
+	R_RenderView( parms );
+	tr.CaptureRenderToImage( "_mirrorRender0", false );
+	tr.UnCrop();
+
+	tr.viewDef->hasHeroMirrorPlane = true;
+	tr.viewDef->heroMirrorPlane = bestPlane;
+
+	// Share _mirrorRender0 across coplanar front-facing hero refract surfaces; off-plane pools
+	// keep SURF_FLAG_REFRACT_MIRROR cleared and fall back cleanly to cubemap + Fresnel.
+	for( int i = 0; i < numDrawSurfs; i++ )
+	{
+		const drawSurf_t* surf = drawSurfs[i];
+		if( surf == NULL || surf->material == NULL || surf->space == NULL )
+		{
+			continue;
+		}
+		if( !surf->material->TestMaterialFlag( MF_REFRACT ) || !surf->material->HasRefractMirror() )
+		{
+			continue;
+		}
+		if( surf->space->isGuiSurface || surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f )
+		{
+			continue;
+		}
+		idPlane surfPlane;
+		if( !R_BuildWorldPlaneForSurf( surf, surfPlane ) )
+		{
+			continue;
+		}
+		if( surf->material->GetCullType() == CT_TWO_SIDED && surfPlane.Distance( tr.viewDef->renderView.vieworg ) < 0.0f )
+		{
+			surfPlane = -surfPlane;
+		}
+		const float surfEyeDist = surfPlane.Distance( tr.viewDef->renderView.vieworg );
+		if( surfEyeDist > 0.05f
+				&& ( surfPlane.Normal() * bestPlane.Normal() ) > 0.999f
+				&& idMath::Fabs( surfPlane[3] - bestPlane[3] ) <= 1.0f )
+		{
+			const_cast<drawSurf_t*>( surf )->surfFlags |= SURF_FLAG_REFRACT_MIRROR;
+		}
+	}
+}
+
+/*
+================
 R_GenerateSubViews
 
 If we need to render another view to complete the current view,
@@ -1450,10 +1795,13 @@ bool R_GenerateSubViews( const drawSurf_t* const drawSurfs[], const int numDrawS
 	SCOPED_PROFILE_EVENT( "R_GenerateSubViews" );
 
 	// for testing the performance hit
-	if( r_skipSubviews.GetBool() )
+	if( r_skipSubviews.GetBool() || ( tr.viewDef != NULL && tr.viewDef->isRefractMirror ) )
 	{
 		return false;
 	}
+
+	// WP-J25 ( Wave 4C ): render hero planar mirror before SS_SUBVIEW so clearing _currentRenderHDR never wipes retail mirrors.
+	R_GenerateHeroMirrorSubView( drawSurfs, numDrawSurfs );
 
 	// scan the surfaces until we either find a subview, or determine
 	// there are no more subview surfaces.

@@ -65,7 +65,9 @@ static const bindingLayoutType_t rpSkinnedLayoutTypes[] =
 	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
 	BINDING_LAYOUT_DECAL_NORMALS_SKINNED, BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED,
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
-	BINDING_LAYOUT_FORWARD_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG
+	BINDING_LAYOUT_FORWARD_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG,
+	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
+	BINDING_LAYOUT_REFRACT_SKINNED, BINDING_LAYOUT_REFRACT_SKINNED_FOG
 };
 //puncho end
 
@@ -534,6 +536,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSS].pcSurfLights = true;
 	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_SSS_SKINNED].pcSurfLights = true;
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): refract layouts use Set 9 volatile uniforms ----
+	layoutTypeAttributes[BINDING_LAYOUT_REFRACT].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_REFRACT_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_REFRACT_FOG].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_REFRACT_SKINNED_FOG].pcEnabled = false;
+	// ---- END WP-J15 & WP-J25 ----
 
 	auto defaultLayoutDesc = nvrhi::BindingLayoutDesc()
 							 .setVisibility( nvrhi::ShaderType::Pixel )
@@ -789,6 +797,34 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		};
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted / hero-mirror layouts ----
+	{
+		auto refractTextureLayoutDesc = nvrhi::BindingLayoutDesc()
+										.setVisibility( nvrhi::ShaderType::Pixel )
+										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )		// t0: captured HDR scene
+										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) )		// t1: normal map
+										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) )		// t2: _cszBuffer mip 0
+										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) )		// t3: _currentRenderFrost
+										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 4 ) );		// t4: _mirrorRender0
+		auto refractTextureLayout = device->createBindingLayout( refractTextureLayoutDesc );
+		bindingLayouts[BINDING_LAYOUT_REFRACT] =
+		{
+			uniformsLayout( BINDING_LAYOUT_REFRACT, false ), refractTextureLayout, samplerTwoBindingLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_REFRACT_SKINNED] =
+		{
+			uniformsLayout( BINDING_LAYOUT_REFRACT_SKINNED, true ), refractTextureLayout, samplerTwoBindingLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_REFRACT_FOG] =
+		{
+			uniformsLayout( BINDING_LAYOUT_REFRACT_FOG, false ), refractTextureLayout, samplerTwoBindingLayout, froxelFogLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_REFRACT_SKINNED_FOG] =
+		{
+			uniformsLayout( BINDING_LAYOUT_REFRACT_SKINNED_FOG, true ), refractTextureLayout, samplerTwoBindingLayout, froxelFogLayout
+		};
+	}
+	// ---- END WP-J15 & WP-J25 ----
 	// ---- TRACK K end ----
 	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layout ( base forward + t26 hiZ, t33 atlas, t34 scene color, t35 trans data ) ----
 	{
@@ -1909,6 +1945,16 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_PBR_fog_xsss", { { "USE_GPU_SKINNING", "0" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_FOG },
 		{ BUILTIN_PBR_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_FOG_XSSS, "builtin/lighting/interactionSM", "_atlas_parallel_skinned_PBR_fog_xsss", { { "USE_GPU_SKINNING", "1" }, { "LIGHT_POINT", "0" }, { "LIGHT_PARALLEL", "1" }, { "USE_PBR", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_SHADOW_ATLAS", "1" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG ) }, { "USE_FROXEL_FOG", "1" }, { "USE_SHADING_EXT", "1" }, { "USE_LIGHTFROXEL", "1" }, { "USE_SSS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG },
 		// ---- END WP-SSS0/1 + WP-J14 ----
+		// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted / hero-mirror surface ----
+		{ BUILTIN_REFRACT, "refract", "", { { "USE_GPU_SKINNING", "0" }, { "USE_MIRROR", "0" }, { "USE_FROXEL_FOG", "0" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT },
+		{ BUILTIN_REFRACT_FOG, "refract", "_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_MIRROR", "0" }, { "USE_FROXEL_FOG", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT_FOG },
+		{ BUILTIN_REFRACT_MIRROR, "refract", "_mirror", { { "USE_GPU_SKINNING", "0" }, { "USE_MIRROR", "1" }, { "USE_FROXEL_FOG", "0" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT },
+		{ BUILTIN_REFRACT_MIRROR_FOG, "refract", "_mirror_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_MIRROR", "1" }, { "USE_FROXEL_FOG", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT_FOG },
+		{ BUILTIN_REFRACT_SKINNED, "refract", "_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_MIRROR", "0" }, { "USE_FROXEL_FOG", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT_SKINNED },
+		{ BUILTIN_REFRACT_SKINNED_FOG, "refract", "_skinned_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_MIRROR", "0" }, { "USE_FROXEL_FOG", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT_SKINNED_FOG },
+		{ BUILTIN_REFRACT_SKINNED_MIRROR, "refract", "_skinned_mirror", { { "USE_GPU_SKINNING", "1" }, { "USE_MIRROR", "1" }, { "USE_FROXEL_FOG", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT_SKINNED },
+		{ BUILTIN_REFRACT_SKINNED_MIRROR_FOG, "refract", "_skinned_mirror_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_MIRROR", "1" }, { "USE_FROXEL_FOG", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT_SKINNED_FOG },
+		// ---- END WP-J15 & WP-J25 ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -2088,6 +2134,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		renderProgs[builtinShaders[BUILTIN_PBR_INTERACTION_SKINNED_FOG]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_PBR_INTERACTION_AMBIENT_SKINNED_FOG]].usesJoints = true;
 		// ---- END TRACK V ----
+		// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
+		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED_FOG]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED_MIRROR]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED_MIRROR_FOG]].usesJoints = true;
+		// ---- END WP-J15 & WP-J25 ----
 	}
 
 	// ---- MS ( S-b1 EXT ): the twin table, from the rows' names: a row whose suffix ends in "_ext" is the twin of the earlier
@@ -2437,7 +2489,37 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 	idStr effectiveSuffix( nameOutSuffix );
 	idList<shaderMacro_t> filteredMacros;
 	const idList<shaderMacro_t>* effectiveMacros = &macros;
-	if( stage == SHADER_STAGE_VERTEX )
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): refract VS only permutes USE_GPU_SKINNING; PS only permutes USE_MIRROR & USE_FROXEL_FOG ----
+	if( idStr::Icmp( shaderName, "refract" ) == 0 )
+	{
+		if( stage == SHADER_STAGE_VERTEX )
+		{
+			bool isSkinned = false;
+			for( int i = 0; i < macros.Num(); i++ )
+			{
+				if( macros[i].name.Cmp( "USE_GPU_SKINNING" ) == 0 )
+				{
+					filteredMacros.Append( macros[i] );
+					isSkinned = ( macros[i].definition.Cmp( "1" ) == 0 );
+				}
+			}
+			effectiveMacros = &filteredMacros;
+			effectiveSuffix = isSkinned ? "_skinned" : "";
+		}
+		else if( stage == SHADER_STAGE_FRAGMENT )
+		{
+			for( int i = 0; i < macros.Num(); i++ )
+			{
+				if( macros[i].name.Cmp( "USE_MIRROR" ) == 0 || macros[i].name.Cmp( "USE_FROXEL_FOG" ) == 0 )
+				{
+					filteredMacros.Append( macros[i] );
+				}
+			}
+			effectiveMacros = &filteredMacros;
+			effectiveSuffix.Replace( "_skinned", "" );
+		}
+	}
+	else if( stage == SHADER_STAGE_VERTEX )
 	{
 		bool droppedShadingExt = false;
 		bool droppedEmissive = false;

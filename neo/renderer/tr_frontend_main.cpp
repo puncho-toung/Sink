@@ -667,6 +667,43 @@ static void R_FindClosestEnvironmentProbes()
 		tr.viewDef->probeGuardSH[i].Zero();		// TRACK J ( WP-J35 ): no probe, no harmonics ( subviews and views outside an area keep these zeros: the factor is 1 )
 	}
 
+	// ---- WP-J25 ( Wave 4C ): hero planar mirror inherits parent probes instead of decaying to zero/default cubes ----
+	if( tr.viewDef->isRefractMirror && tr.viewDef->superView != NULL )
+	{
+		const viewDef_t* parent = tr.viewDef->superView;
+		tr.viewDef->irradianceImage = parent->irradianceImage;
+		tr.viewDef->radianceImageBlends = parent->radianceImageBlends;
+		for( int i = 0; i < 3; i++ )
+		{
+			tr.viewDef->radianceImages[i] = parent->radianceImages[i];
+			tr.viewDef->probePositionsRel[i] = parent->probePositionsRel[i];
+		}
+		tr.viewDef->depthImage = parent->depthImage;
+		tr.viewDef->probeDepthImages[0] = parent->probeDepthImages[0];
+		tr.viewDef->probeDepthImages[1] = parent->probeDepthImages[1];
+		tr.viewDef->probeBoundsRel = parent->probeBoundsRel;
+		for( int i = 0; i < 9; i++ )
+		{
+			tr.viewDef->shIrradiance[i] = parent->shIrradiance[i];
+			tr.viewDef->probeGuardSH[i] = parent->probeGuardSH[i];
+		}
+		if( !tr.viewDef->probeBoundsRel.IsCleared() && !( parent->renderOrigin - tr.viewDef->renderOrigin ).IsZero() )
+		{
+			const idVec3d delta = parent->renderOrigin - tr.viewDef->renderOrigin;
+			for( int i = 0; i < 2; i++ )
+			{
+				tr.viewDef->probeBoundsRel[i] = ( idVec3d( tr.viewDef->probeBoundsRel[i] ) + delta ).ToVec3();
+			}
+			for( int i = 0; i < 3; i++ )
+			{
+				idVec3& pos = tr.viewDef->probePositionsRel[i].ToVec3();
+				pos = ( idVec3d( pos ) + delta ).ToVec3();
+			}
+		}
+		return;
+	}
+	// ---- END WP-J25 ----
+
 	// early out
 	if( tr.viewDef->areaNum == -1 || tr.viewDef->isSubview )
 	{
@@ -1188,6 +1225,13 @@ void R_RenderView( viewDef_t* parms )
 	parms->pprView = NULL;
 	parms->hasSssSurfaces = false;
 	parms->readsCurrentRender = false;
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): reset per-view refract flags; preserve isRefractMirror set on subview parms ----
+	parms->hasRefractSurfaces = false;
+	parms->hasRefractFrostSurfaces = false;
+	parms->hasRefractMirrorSurfaces = false;
+	parms->hasHeroMirrorPlane = false;
+	parms->heroMirrorPlane.Zero();
+	// ---- END WP-J15 & WP-J25 ----
 	// ---- TRACK K end ----
 
 	// Parse once before entity jobs; every worker reads the same immutable thresholds.
@@ -1351,6 +1395,9 @@ void R_RenderView( viewDef_t* parms )
 	R_ExtractPprPlanes( tr.viewDef );
 	// ---- END WP-PPR0 / H4 ----
 
+	// RB: find closest environment probes before subviews so WP-J25 hero mirror can inherit them cleanly
+	R_FindClosestEnvironmentProbes();
+
 	// generate any subviews (mirrors, cameras, etc) before adding this view
 	if( R_GenerateSubViews( tr.viewDef->drawSurfs, tr.viewDef->numDrawSurfs ) )
 	{
@@ -1360,9 +1407,6 @@ void R_RenderView( viewDef_t* parms )
 			return;
 		}
 	}
-
-	// RB: find closest environment probes so we can interpolate between them in the ambient shaders
-	R_FindClosestEnvironmentProbes();
 
 	R_ShadowCacheDecide();		// S: decides this view's shadow ops and skip set; no-op until then
 
