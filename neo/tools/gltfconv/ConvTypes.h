@@ -369,6 +369,24 @@ inline Vec3 TransformPointJointMat( const JointMat& jm, const Vec3& p )
 	};
 }
 
+inline Vec3 TransformNormalJointMat( const JointMat& jm, const Vec3& n )
+{
+	const Vec3 r0 = { jm.m[0], jm.m[1], jm.m[2] };
+	const Vec3 r1 = { jm.m[4], jm.m[5], jm.m[6] };
+	const Vec3 r2 = { jm.m[8], jm.m[9], jm.m[10] };
+	const Vec3 c0 = Cross3( r1, r2 );
+	const Vec3 c1 = Cross3( r2, r0 );
+	const Vec3 c2 = Cross3( r0, r1 );
+	const float det = Dot3( r0, c0 );
+	const float sign = ( det < 0.0f ) ? -1.0f : 1.0f;
+	const Vec3 tn = {
+		Dot3( c0, n ) * sign,
+		Dot3( c1, n ) * sign,
+		Dot3( c2, n ) * sign
+	};
+	return Normalize3( tn, { 0.0f, 0.0f, 1.0f } );
+}
+
 inline void DoomQuatToGltfQuat( const Quat& dq, float outG[4] )
 {
 	Quat q = NormalizeQuat( dq );
@@ -506,7 +524,11 @@ inline std::string SanitizeGltfName( const std::string& s )
 	out.reserve( s.size() );
 	for( unsigned char c : s )
 	{
-		if( c == '"' || c == '\\' || c < 0x20 )
+		if( c == '\\' )
+		{
+			out.push_back( '/' );
+		}
+		else if( c == '"' || c < 0x20 )
 		{
 			out.push_back( '_' );
 		}

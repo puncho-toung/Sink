@@ -46,7 +46,7 @@ idRenderWorldLocal::FreeWorld
 void idRenderWorldLocal::FreeWorld()
 {
 #if !defined( DMAP )
-	backEnd.SsrRtInvalidateWorld();
+	backEnd.SsrRtInvalidateWorld( this );
 #endif
 	// this will free all the lightDefs and entityDefs
 	FreeDefs();

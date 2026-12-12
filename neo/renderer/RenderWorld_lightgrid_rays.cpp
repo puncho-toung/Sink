@@ -63,7 +63,6 @@ after the device is idle and its garbage is collected, and prints what any other
 extern DeviceManager* deviceManager;
 
 // part C: the bake's view lights and records ( tr_frontend_addlights.cpp, tr_frontend_lightlists.cpp, TRACK J blocks )
-bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view, float* regs, viewEmitter_t* emitter, viewLight_t* vLight, bool reference = false );	// TRACK J ( WP-J29 ): reference
 void R_LightListBakeRecord( const viewLight_t* vLight, float lightScale, recordLight_t& rec );
 void RB_GetShaderTextureMatrix( const float* shaderRegisters, const textureStage_t* texture, float matrix[16] );
 void RB_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float* textureMatrix );

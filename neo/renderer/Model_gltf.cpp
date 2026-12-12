@@ -49,9 +49,23 @@ idCVar r_useCachedDynamicModels( "r_useCachedDynamicModels", "1", CVAR_RENDERER 
 idCVar gltf_animSampleRate( "gltf_animSampleRate", "24", CVAR_SYSTEM | CVAR_INTEGER | CVAR_NEW, "Default sample rate when converting glTF animations without clip fps metadata" );
 idCVar gltf_forceBspMeshTexture( "gltf_forceBspMeshTexture", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_NEW, "Replace glTF material names with test wall texture" );
 
-static const byte GLMB_VERSION = 107;
+static const byte GLMB_VERSION = 108;
 static const unsigned int GLMB_MAGIC = ( 'M' << 24 ) | ( 'L' << 16 ) | ( 'G' << 8 ) | GLMB_VERSION;
 static const char* GLTF_SnapshotName = "_GLTF_Snapshot_";
+
+static void StripGltfOptionsSuffix( idStr& path )
+{
+	int atPos = path.Find( '@' );
+	if( atPos > 0 )
+	{
+		int slashPos = path.Last( '/' );
+		int hashPos = path.Find( '#' );
+		if( atPos > slashPos && ( hashPos < 0 || atPos > hashPos ) )
+		{
+			path = path.Left( atPos );
+		}
+	}
+}
 
 #if !defined( DMAP )
 extern idCVar r_useGPUSkinning;
@@ -80,20 +94,27 @@ static cgltf_result VfsCgltfRead( const cgltf_memory_options* memOpts, const cgl
 		return cgltf_result_file_not_found;
 	}
 
+	if( size && *size != 0 && ( cgltf_size )fileLen < *size )
+	{
+		fileSystem->FreeFile( fileBuf );
+		return cgltf_result_data_too_short;
+	}
+
+	const cgltf_size copyLen = ( size && *size != 0 ) ? *size : ( cgltf_size )fileLen;
 	void* ( *allocFn )( void*, cgltf_size ) = ( memOpts && memOpts->alloc ) ? memOpts->alloc : NULL;
-	void* copy = allocFn ? allocFn( memOpts->user_data, ( cgltf_size )fileLen ) : malloc( ( size_t )fileLen );
+	void* copy = allocFn ? allocFn( memOpts->user_data, copyLen ) : malloc( ( size_t )copyLen );
 	if( !copy )
 	{
 		fileSystem->FreeFile( fileBuf );
 		return cgltf_result_out_of_memory;
 	}
 
-	memcpy( copy, fileBuf, ( size_t )fileLen );
+	memcpy( copy, fileBuf, ( size_t )copyLen );
 	fileSystem->FreeFile( fileBuf );
 
 	if( size )
 	{
-		*size = ( cgltf_size )fileLen;
+		*size = copyLen;
 	}
 	*data = copy;
 	return cgltf_result_success;
@@ -123,6 +144,21 @@ static bool LoadCgltfFromVfs( const char* gltfPath, cgltf_data** outData )
 		return false;
 	}
 
+	if( ( *outData )->extensions_required_count > 0 )
+	{
+		for( cgltf_size e = 0; e < ( *outData )->extensions_required_count; e++ )
+		{
+			const char* extName = ( *outData )->extensions_required[e];
+			if( extName != NULL )
+			{
+				common->Warning( "idRenderModelGLTF: '%s' requires unsupported glTF extension '%s'", gltfPath, extName );
+			}
+		}
+		cgltf_free( *outData );
+		*outData = NULL;
+		return false;
+	}
+
 	res = cgltf_load_buffers( &opts, *outData, gltfPath );
 	if( res != cgltf_result_success )
 	{
@@ -142,6 +178,49 @@ static bool LoadCgltfFromVfs( const char* gltfPath, cgltf_data** outData )
 	}
 
 	return true;
+}
+
+ID_TIME_T idRenderModelGLTF::GetSourceTimestamp( const char* gltfPath )
+{
+	if( !gltfPath || !gltfPath[0] )
+	{
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	ID_TIME_T maxTs = fileSystem->GetTimestamp( gltfPath );
+	if( maxTs == FILE_NOT_FOUND_TIMESTAMP )
+	{
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	idStr ext;
+	idStr( gltfPath ).ExtractFileExtension( ext );
+	if( ext.Icmp( "gltf" ) == 0 )
+	{
+		cgltf_options opts;
+		memset( &opts, 0, sizeof( opts ) );
+		opts.file.read = VfsCgltfRead;
+		cgltf_data* data = NULL;
+		if( cgltf_parse_file( &opts, gltfPath, &data ) == cgltf_result_success && data != NULL )
+		{
+			idStr baseDir = gltfPath;
+			baseDir.StripFilename();
+			for( cgltf_size b = 0; b < data->buffers_count; b++ )
+			{
+				const char* uri = data->buffers[b].uri;
+				if( uri != NULL && uri[0] != '\0' && idStr::Icmpn( uri, "data:", 5 ) != 0 )
+				{
+					idStr bufPath = baseDir;
+					bufPath.AppendPath( uri );
+					ID_TIME_T bTs = fileSystem->GetTimestamp( bufPath.c_str() );
+					if( bTs != FILE_NOT_FOUND_TIMESTAMP && bTs > maxTs )
+					{
+						maxTs = bTs;
+					}
+				}
+			}
+			cgltf_free( data );
+		}
+	}
+	return maxTs;
 }
 
 // ============================================================================
@@ -354,16 +433,62 @@ static bool SubtreeContainsNode( const cgltf_node* root, const cgltf_node* targe
 	return false;
 }
 
-static void CollectSkinMeshNodes( const cgltf_data* data, const cgltf_skin* skin, idList<const cgltf_node*>& outNodes )
+static const cgltf_skin* FindSkinByArmatureName( const cgltf_data* data, const char* armatureName )
 {
-	for( cgltf_size i = 0; i < data->nodes_count; i++ )
+	if( !data || !armatureName || !armatureName[0] )
 	{
-		const cgltf_node* n = &data->nodes[i];
-		if( n->mesh != NULL && n->skin == skin )
+		return NULL;
+	}
+	for( cgltf_size s = 0; s < data->skins_count; s++ )
+	{
+		const cgltf_skin* sk = &data->skins[s];
+		if( ( sk->name && idStr::Icmp( sk->name, armatureName ) == 0 ) ||
+			( sk->skeleton && sk->skeleton->name && idStr::Icmp( sk->skeleton->name, armatureName ) == 0 ) )
 		{
-			outNodes.AddUnique( n );
+			return sk;
 		}
 	}
+	return NULL;
+}
+
+static const cgltf_node* FindJointNodeByName( const cgltf_data* data, const char* name, const cgltf_skin* preferredSkin = NULL )
+{
+	if( !data || !name || !name[0] )
+	{
+		return NULL;
+	}
+	if( preferredSkin != NULL )
+	{
+		for( cgltf_size j = 0; j < preferredSkin->joints_count; j++ )
+		{
+			const cgltf_node* jn = preferredSkin->joints[j];
+			if( jn && jn->name && idStr::Icmp( jn->name, name ) == 0 )
+			{
+				return jn;
+			}
+		}
+	}
+	for( cgltf_size s = 0; s < data->skins_count; s++ )
+	{
+		const cgltf_skin* sk = &data->skins[s];
+		for( cgltf_size j = 0; j < sk->joints_count; j++ )
+		{
+			const cgltf_node* jn = sk->joints[j];
+			if( jn && jn->name && idStr::Icmp( jn->name, name ) == 0 )
+			{
+				return jn;
+			}
+		}
+	}
+	// Prefer non-mesh nodes over mesh nodes if a mesh object shares a bone name (R3-24)
+	for( cgltf_size i = 0; i < data->nodes_count; i++ )
+	{
+		if( data->nodes[i].mesh == NULL && data->nodes[i].name && idStr::Icmp( data->nodes[i].name, name ) == 0 )
+		{
+			return &data->nodes[i];
+		}
+	}
+	return FindNodeByName( data, name );
 }
 
 static const cgltf_skin* FindSkinForSubtree( const cgltf_data* data, const cgltf_node* root )
@@ -377,15 +502,6 @@ static const cgltf_skin* FindSkinForSubtree( const cgltf_data* data, const cgltf
 		}
 	}
 	return NULL;
-}
-
-static bool NodeMatchesFilter( const char* item, const cgltf_node* node )
-{
-	if( !item || !node || !node->name )
-	{
-		return false;
-	}
-	return idStr::Icmp( node->name, item ) == 0;
 }
 
 struct gltfJointEntry_t
@@ -580,10 +696,14 @@ static void TopologicalSortJoints( idList<gltfJointEntry_t>& joints, int* oldToN
 	}
 }
 
-static bool ParseClipExtrasFromJson( const cgltf_data* data, const char* clipName, float& outFps, int& outFrames )
+static bool ParseClipExtrasFromJson( const cgltf_data* data, const char* clipName, float& outFps, int& outFrames, bool* outLegacyDoomTangents = NULL )
 {
 	outFps = 0.0f;
 	outFrames = 0;
+	if( outLegacyDoomTangents != NULL )
+	{
+		*outLegacyDoomTangents = false;
+	}
 	if( !data || data->asset.extras.end_offset <= data->asset.extras.start_offset )
 	{
 		return false;
@@ -726,7 +846,20 @@ static bool ParseClipExtrasFromJson( const cgltf_data* data, const char* clipNam
 		p++;
 		skipWs( p );
 
-		if( key == "rbdoom_fps" )
+		if( key == "rbdoom_legacy_tangents" )
+		{
+			skipWs( p );
+			if( idStr::Cmpn( p, "true", 4 ) == 0 )
+			{
+				if( outLegacyDoomTangents != NULL ) *outLegacyDoomTangents = true;
+				p += 4;
+			}
+			else
+			{
+				skipJsonVal( p );
+			}
+		}
+		else if( key == "rbdoom_fps" )
 		{
 			float v = parseNumber( p );
 			if( v > 0.0f && outFps <= 0.0f )
@@ -886,19 +1019,32 @@ static byte Float01ToByte( float v )
 	return ( byte )idMath::Ftoi( v * 255.0f + 0.5f );
 }
 
-static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const idMat4& transform, bool isSkinned,
-										   const idList<int>* skinToDoomJoint, int fallbackJoint, int numTargetJoints,
+static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgltf_primitive* prim, const idMat4& transform, bool isSkinned,
+										   const idList<int>* skinToDoomJoint, const idList<idMat4>* skinBindDoom,
+										   int fallbackJoint, int numTargetJoints,
 										   idList<gltfStagingGroup_t, TAG_MODEL>& groups, idHashIndex& shaderHash,
 										   bool mergeGroups )
 {
 	if( prim->type != cgltf_primitive_type_triangles )
 	{
+		common->Warning( "idRenderModelGLTF: skipping non-triangle primitive (mode %d) in '%s'", ( int )prim->type, debugModelName ? debugModelName : "" );
 		return;
 	}
 
 	const cgltf_accessor* posAcc = FindPrimAttribute( prim, cgltf_attribute_type_position, 0 );
 	if( posAcc == NULL || posAcc->count == 0 )
 	{
+		return;
+	}
+	if( posAcc->count > ( cgltf_size )10000000 )
+	{
+		common->Warning( "idRenderModelGLTF: primitive vertex count %llu exceeds limit in '%s'", ( unsigned long long )posAcc->count, debugModelName ? debugModelName : "" );
+		return;
+	}
+	const cgltf_size rawIdxCount = ( prim->indices != NULL ) ? prim->indices->count : posAcc->count;
+	if( rawIdxCount > ( cgltf_size )30000000 )
+	{
+		common->Warning( "idRenderModelGLTF: primitive index count %llu exceeds limit in '%s'", ( unsigned long long )rawIdxCount, debugModelName ? debugModelName : "" );
 		return;
 	}
 
@@ -933,7 +1079,7 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 	const int groupNum = GetGltfStagingGroup( groups, shaderHash, shader, ( nrmAcc == NULL ), mergeGroups );
 	gltfStagingGroup_t& group = groups[groupNum];
 
-	idList<float> sparsePos, sparseNrm, sparseUv0, sparseTan, sparseCol, sparseWgt0, sparseWgt1;
+	idList<float> sparsePos, sparseNrm, sparseUv0, sparseTan, sparseCol, sparseWgt0, sparseWgt1, sparseJnt0, sparseJnt1;
 	auto unpackSparse = [&]( const cgltf_accessor* acc, idList<float>& buf )
 	{
 		if( acc != NULL && acc->is_sparse && acc->count > 0 )
@@ -953,6 +1099,8 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 	unpackSparse( colAcc, sparseCol );
 	unpackSparse( wgt0Acc, sparseWgt0 );
 	unpackSparse( wgt1Acc, sparseWgt1 );
+	unpackSparse( jnt0Acc, sparseJnt0 );
+	unpackSparse( jnt1Acc, sparseJnt1 );
 
 	auto readFloatAttr = []( const cgltf_accessor* acc, const idList<float>& sparseBuf, int idx, float* out, int reqComps ) -> bool
 	{
@@ -977,10 +1125,11 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 		return cgltf_accessor_read_float( acc, ( cgltf_size )idx, out, ( cgltf_size )reqComps ) != 0;
 	};
 
-	idMat4 normalMat4;
-	float det = 1.0f;
-	ComputeNormalMatrixInverseTranspose( transform, normalMat4, det );
-	const bool flipWinding = ( det >= 0.0f );
+	const idMat4& primRefMat = ( skinBindDoom != NULL && skinBindDoom->Num() > 0 ) ? ( *skinBindDoom )[0] : transform;
+	idMat4 primNormalMat4;
+	float primDet = 1.0f;
+	ComputeNormalMatrixInverseTranspose( primRefMat, primNormalMat4, primDet );
+	const bool flipWinding = ( primDet >= 0.0f );
 
 	const int numVerts = ( int )posAcc->count;
 	const int vertBase = group.verts.Num();
@@ -993,58 +1142,19 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 		idDrawVert& dv = group.verts[vertBase + i];
 		dv.Clear();
 
-		float p[3] = { 0.0f, 0.0f, 0.0f };
-		readFloatAttr( posAcc, sparsePos, i, p, 3 );
-		dv.xyz = transform * idVec3( p[0], p[1], p[2] );
-
-		if( nrmAcc != NULL )
-		{
-			float n[3] = { 0.0f, 0.0f, 1.0f };
-			readFloatAttr( nrmAcc, sparseNrm, i, n, 3 );
-			idVec3 tn = ( normalMat4 * idVec4( n[0], n[1], n[2], 0.0f ) ).ToVec3();
-			if( tn.Normalize() == 0.0f )
-			{
-				tn.Set( 0.0f, 0.0f, 1.0f );
-			}
-			dv.SetNormal( tn );
-		}
-
-		if( uv0Acc != NULL )
-		{
-			float uv[2] = { 0.0f, 0.0f };
-			readFloatAttr( uv0Acc, sparseUv0, i, uv, 2 );
-			dv.SetTexCoord( uv[0], uv[1] );
-		}
-
-		if( tanAcc != NULL )
-		{
-			float t[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
-			if( readFloatAttr( tanAcc, sparseTan, i, t, 4 ) )
-			{
-				idVec3 tt = ( transform * idVec4( t[0], t[1], t[2], 0.0f ) ).ToVec3();
-				if( tt.Normalize() > 0.0f )
-				{
-					dv.SetTangent( tt );
-					dv.SetBiTangentSign( flipWinding ? t[3] : -t[3] );
-				}
-				else
-				{
-					primAllTangents = false;
-				}
-			}
-			else
-			{
-				primAllTangents = false;
-			}
-		}
+		idMat4 vMat = transform;
+		idMat4 vNormalMat4 = primNormalMat4;
+		float vDet = primDet;
 
 		if( isSkinned )
 		{
-			int rawJoint[8] = { 0 };
+			int rawSkinJoint[8] = { 0 };
+			int rawDoomJoint[8] = { 0 };
 			float rawWeight[8] = { 0.0f };
 			int count = 0;
 
-			auto readFour = [&]( const cgltf_accessor* jAcc, const cgltf_accessor* wAcc, const idList<float>& sparseW )
+			auto readFour = [&]( const cgltf_accessor* jAcc, const idList<float>& sparseJ,
+								 const cgltf_accessor* wAcc, const idList<float>& sparseW )
 			{
 				if( !jAcc || !wAcc )
 				{
@@ -1062,9 +1172,7 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 				else
 				{
 					float jf[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-					idList<float> tmpJ;
-					unpackSparse( jAcc, tmpJ );
-					if( !readFloatAttr( jAcc, tmpJ, i, jf, 4 ) )
+					if( !readFloatAttr( jAcc, sparseJ, i, jf, 4 ) )
 					{
 						return;
 					}
@@ -1078,45 +1186,37 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 				{
 					if( wv[k] > 0.0f && count < 8 )
 					{
+						int rawS = ( int )jv[k];
 						int mapped = safeFallbackJoint;
 						if( skinToDoomJoint != NULL )
 						{
-							if( ( int )jv[k] >= 0 && ( int )jv[k] < skinToDoomJoint->Num() )
+							if( rawS >= 0 && rawS < skinToDoomJoint->Num() )
 							{
-								mapped = ( *skinToDoomJoint )[( int )jv[k]];
+								mapped = ( *skinToDoomJoint )[rawS];
 							}
 						}
 						else
 						{
-							mapped = ( int )jv[k];
+							mapped = rawS;
 						}
 						if( mapped < 0 || ( numTargetJoints > 0 && mapped >= numTargetJoints ) )
 						{
 							mapped = safeFallbackJoint;
 						}
-						// Merge duplicate joint references
-						bool merged = false;
-						for( int m = 0; m < count; m++ )
+						if( skinBindDoom != NULL && ( rawS < 0 || rawS >= skinBindDoom->Num() ) )
 						{
-							if( rawJoint[m] == mapped )
-							{
-								rawWeight[m] += wv[k];
-								merged = true;
-								break;
-							}
+							rawS = 0;
 						}
-						if( !merged )
-						{
-							rawJoint[count] = mapped;
-							rawWeight[count] = wv[k];
-							count++;
-						}
+						rawSkinJoint[count] = rawS;
+						rawDoomJoint[count] = mapped;
+						rawWeight[count] = wv[k];
+						count++;
 					}
 				}
 			};
 
-			readFour( jnt0Acc, wgt0Acc, sparseWgt0 );
-			readFour( jnt1Acc, wgt1Acc, sparseWgt1 );
+			readFour( jnt0Acc, sparseJnt0, wgt0Acc, sparseWgt0 );
+			readFour( jnt1Acc, sparseJnt1, wgt1Acc, sparseWgt1 );
 
 			if( count == 0 )
 			{
@@ -1125,7 +1225,7 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 			}
 			else
 			{
-				// Sort descending by weight
+				// Sort descending by weight before truncating to top 4
 				for( int a = 0; a < count - 1; a++ )
 				{
 					for( int b = a + 1; b < count; b++ )
@@ -1133,31 +1233,71 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 						if( rawWeight[b] > rawWeight[a] )
 						{
 							SwapValues( rawWeight[a], rawWeight[b] );
-							SwapValues( rawJoint[a], rawJoint[b] );
+							SwapValues( rawDoomJoint[a], rawDoomJoint[b] );
+							SwapValues( rawSkinJoint[a], rawSkinJoint[b] );
 						}
 					}
 				}
-				const int used = Min( count, 4 );
-				float weightSum = 0.0f;
-				for( int k = 0; k < used; k++ )
+				const int usedRaw = Min( count, 4 );
+				float rawWeightSum = 0.0f;
+				for( int k = 0; k < usedRaw; k++ )
 				{
-					weightSum += rawWeight[k];
+					rawWeightSum += rawWeight[k];
 				}
-				if( weightSum <= 0.0f )
+				if( rawWeightSum <= 0.0f )
 				{
 					dv.color[0] = ( byte )idMath::ClampInt( 0, 255, safeFallbackJoint );
 					dv.color2[0] = 255;
 				}
 				else
 				{
+					// Bake exact glTF bind pose matrix B_v = sum_k w_k * (globalTransform * W_joint_k * IBM_k)
+					if( skinBindDoom != NULL && skinBindDoom->Num() > 0 )
+					{
+						const idMat4& m0 = ( *skinBindDoom )[rawSkinJoint[0]];
+						const float w0 = rawWeight[0] / rawWeightSum;
+						vMat = m0 * w0;
+						for( int k = 1; k < usedRaw; k++ )
+						{
+							const float wk = rawWeight[k] / rawWeightSum;
+							vMat += ( *skinBindDoom )[rawSkinJoint[k]] * wk;
+						}
+						vMat[3][0] = 0.0f; vMat[3][1] = 0.0f; vMat[3][2] = 0.0f; vMat[3][3] = 1.0f;
+						ComputeNormalMatrixInverseTranspose( vMat, vNormalMat4, vDet );
+					}
+
+					// Merge duplicate Doom joint references for runtime skinning
+					int mergedJoint[4] = { 0 };
+					float mergedWeight[4] = { 0.0f };
+					int mergedCount = 0;
+					for( int k = 0; k < usedRaw; k++ )
+					{
+						bool found = false;
+						for( int m = 0; m < mergedCount; m++ )
+						{
+							if( mergedJoint[m] == rawDoomJoint[k] )
+							{
+								mergedWeight[m] += rawWeight[k];
+								found = true;
+								break;
+							}
+						}
+						if( !found )
+						{
+							mergedJoint[mergedCount] = rawDoomJoint[k];
+							mergedWeight[mergedCount] = rawWeight[k];
+							mergedCount++;
+						}
+					}
+
 					byte finalW[4] = { 0, 0, 0, 0 };
 					byte finalJ[4] = { 0, 0, 0, 0 };
 					int intSum = 0;
 					const int maxJointIdx = ( numTargetJoints > 0 ) ? Min( 255, numTargetJoints - 1 ) : 255;
-					for( int k = 0; k < used; k++ )
+					for( int k = 0; k < mergedCount; k++ )
 					{
-						finalJ[k] = ( byte )idMath::ClampInt( 0, maxJointIdx, rawJoint[k] );
-						finalW[k] = idMath::Ftob( ( rawWeight[k] / weightSum ) * 255.0f );
+						finalJ[k] = ( byte )idMath::ClampInt( 0, maxJointIdx, mergedJoint[k] );
+						finalW[k] = idMath::Ftob( ( mergedWeight[k] / rawWeightSum ) * 255.0f );
 						intSum += finalW[k];
 					}
 					finalW[0] += Max( 255 - intSum, 0 );
@@ -1185,6 +1325,52 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 				dv.SetColor( 0xFFFFFFFF );
 			}
 		}
+
+		float p[3] = { 0.0f, 0.0f, 0.0f };
+		readFloatAttr( posAcc, sparsePos, i, p, 3 );
+		dv.xyz = vMat * idVec3( p[0], p[1], p[2] );
+
+		if( nrmAcc != NULL )
+		{
+			float n[3] = { 0.0f, 0.0f, 1.0f };
+			readFloatAttr( nrmAcc, sparseNrm, i, n, 3 );
+			idVec3 tn = ( vNormalMat4 * idVec4( n[0], n[1], n[2], 0.0f ) ).ToVec3();
+			if( tn.Normalize() == 0.0f )
+			{
+				tn.Set( 0.0f, 0.0f, 1.0f );
+			}
+			dv.SetNormal( tn );
+		}
+
+		if( uv0Acc != NULL )
+		{
+			float uv[2] = { 0.0f, 0.0f };
+			readFloatAttr( uv0Acc, sparseUv0, i, uv, 2 );
+			dv.SetTexCoord( uv[0], uv[1] );
+		}
+
+		if( tanAcc != NULL )
+		{
+			float t[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+			if( readFloatAttr( tanAcc, sparseTan, i, t, 4 ) )
+			{
+				idVec3 tt = ( vMat * idVec4( t[0], t[1], t[2], 0.0f ) ).ToVec3();
+				if( tt.Normalize() > 0.0f )
+				{
+					dv.SetTangent( tt );
+					const bool vFlipWinding = ( vDet >= 0.0f );
+					dv.SetBiTangentSign( vFlipWinding ? t[3] : -t[3] );
+				}
+				else
+				{
+					primAllTangents = false;
+				}
+			}
+			else
+			{
+				primAllTangents = false;
+			}
+		}
 	}
 
 	if( !primAllTangents )
@@ -1197,12 +1383,18 @@ static void AppendCgltfPrimitiveToStaging( const cgltf_primitive* prim, const id
 	const int idxBase = group.indexes.Num();
 	group.indexes.SetNum( idxBase + triCount * 3 );
 
+	bool warnedBadIndex = false;
 	for( int t = 0; t < triCount; t++ )
 	{
 		int i0 = ( prim->indices != NULL ) ? ( int )cgltf_accessor_read_index( prim->indices, ( cgltf_size )( t * 3 + 0 ) ) : ( t * 3 + 0 );
 		int i1 = ( prim->indices != NULL ) ? ( int )cgltf_accessor_read_index( prim->indices, ( cgltf_size )( t * 3 + 1 ) ) : ( t * 3 + 1 );
 		int i2 = ( prim->indices != NULL ) ? ( int )cgltf_accessor_read_index( prim->indices, ( cgltf_size )( t * 3 + 2 ) ) : ( t * 3 + 2 );
 
+		if( ( i0 < 0 || i0 >= numVerts || i1 < 0 || i1 >= numVerts || i2 < 0 || i2 >= numVerts ) && !warnedBadIndex )
+		{
+			common->Warning( "idRenderModelGLTF: out-of-range triangle index in '%s' (numVerts %d)", debugModelName ? debugModelName : "", numVerts );
+			warnedBadIndex = true;
+		}
 		if( i0 < 0 || i0 >= numVerts ) i0 = 0;
 		if( i1 < 0 || i1 >= numVerts ) i1 = 0;
 		if( i2 < 0 || i2 >= numVerts ) i2 = 0;
@@ -1236,15 +1428,23 @@ idRenderModelGLTF::idRenderModelGLTF()
 
 void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOptions* options )
 {
+	idStr savedName = name;
+	if( savedName.IsEmpty() )
+	{
+		savedName = fileName;
+	}
+	const idStr savedResolvedSource = resolvedGltfSource;
+
 	hasAnimations = false;
 	rootID = -1;
 	maxJointVertDist = 1.0f;
-	name = fileName;
-	gltfFileName = fileName;
+	name = savedName;
+	gltfFileName = !savedResolvedSource.IsEmpty() ? savedResolvedSource : idStr( fileName );
 	model_state = DM_STATIC;
 
 	int meshID = -1;
 	gltfManager::ExtractIdentifier( gltfFileName, meshID, rootName );
+	StripGltfOptionsSuffix( gltfFileName );
 
 	idImportOptions localOpts;
 	const idImportOptions* useOptions = options;
@@ -1269,7 +1469,8 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 
 	PurgeModel();
 
-	name = fileName;
+	name = savedName;
+	resolvedGltfSource = savedResolvedSource;
 	gltfFileName = savedGltfFileName;
 	rootName = savedRootName;
 	commandLine = savedCmdLine;
@@ -1283,34 +1484,47 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		return;
 	}
 
-	timeStamp = fileSystem->GetTimestamp( gltfFileName.c_str() );
+	timeStamp = idRenderModelGLTF::GetSourceTimestamp( gltfFileName.c_str() );
 
 	// Locate target skin and/or root node
 	const cgltf_skin* targetSkin = NULL;
 	const cgltf_node* targetRootNode = NULL;
+	bool explicitSubtreeFilter = false;
 
 	if( useOptions != NULL && !useOptions->armature.IsEmpty() )
 	{
-		for( cgltf_size s = 0; s < cdata->skins_count; s++ )
+		targetSkin = FindSkinByArmatureName( cdata, useOptions->armature.c_str() );
+		if( targetSkin == NULL )
 		{
-			const cgltf_skin* sk = &cdata->skins[s];
-			if( ( sk->name && idStr::Icmp( sk->name, useOptions->armature.c_str() ) == 0 ) ||
-				( sk->skeleton && sk->skeleton->name && idStr::Icmp( sk->skeleton->name, useOptions->armature.c_str() ) == 0 ) )
+			common->Warning( "idRenderModelGLTF::InitFromFile: armature '%s' not found in '%s'", useOptions->armature.c_str(), fileName );
+		}
+		else if( targetSkin->skeleton != NULL )
+		{
+			targetRootNode = targetSkin->skeleton;
+		}
+		else if( targetSkin->joints_count > 0 && targetSkin->joints[0] != NULL )
+		{
+			const cgltf_node* p = targetSkin->joints[0]->parent;
+			if( p != NULL && p->name && idStr::Icmp( p->name, useOptions->armature.c_str() ) == 0 )
 			{
-				targetSkin = sk;
-				targetRootNode = sk->skeleton ? sk->skeleton : ( sk->joints_count > 0 ? sk->joints[0] : NULL );
-				break;
+				targetRootNode = p;
 			}
 		}
 	}
 
-	if( targetRootNode == NULL && meshID >= 0 && ( cgltf_size )meshID < cdata->nodes_count )
+	if( meshID >= 0 && ( cgltf_size )meshID < cdata->nodes_count )
 	{
 		targetRootNode = &cdata->nodes[meshID];
+		explicitSubtreeFilter = true;
 	}
-	else if( targetRootNode == NULL && !rootName.IsEmpty() )
+	else if( !rootName.IsEmpty() )
 	{
-		targetRootNode = FindNodeByName( cdata, rootName.c_str() );
+		const cgltf_node* namedRoot = FindNodeByName( cdata, rootName.c_str() );
+		if( namedRoot != NULL )
+		{
+			targetRootNode = namedRoot;
+		}
+		explicitSubtreeFilter = true;
 	}
 
 	if( targetSkin == NULL )
@@ -1325,20 +1539,58 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	rootID = FindNodeIndex( cdata, targetRootNode );
 
 	idList<const cgltf_node*> meshNodes;
-	if( targetSkin != NULL )
+	if( explicitSubtreeFilter )
 	{
-		CollectSkinMeshNodes( cdata, targetSkin, meshNodes );
-		if( meshNodes.Num() == 0 && targetRootNode != NULL )
+		if( targetRootNode != NULL )
 		{
 			CollectSubtreeMeshes_r( targetRootNode, meshNodes );
 		}
 	}
-	else if( targetRootNode != NULL )
+	else if( useOptions != NULL && !useOptions->armature.IsEmpty() && targetSkin != NULL )
 	{
-		CollectSubtreeMeshes_r( targetRootNode, meshNodes );
+		if( targetRootNode != NULL )
+		{
+			CollectSubtreeMeshes_r( targetRootNode, meshNodes );
+		}
+		for( cgltf_size i = 0; i < cdata->nodes_count; i++ )
+		{
+			const cgltf_node* n = &cdata->nodes[i];
+			if( n->mesh == NULL )
+			{
+				continue;
+			}
+			if( n->skin == targetSkin )
+			{
+				meshNodes.AddUnique( n );
+			}
+			else if( n->skin == NULL )
+			{
+				// Include unskinned meshes attached under any joint of targetSkin
+				const cgltf_node* anc = n->parent;
+				while( anc != NULL )
+				{
+					bool onSkin = false;
+					for( cgltf_size j = 0; j < targetSkin->joints_count; j++ )
+					{
+						if( targetSkin->joints[j] == anc )
+						{
+							onSkin = true;
+							break;
+						}
+					}
+					if( onSkin )
+					{
+						meshNodes.AddUnique( n );
+						break;
+					}
+					anc = anc->parent;
+				}
+			}
+		}
 	}
 	else
 	{
+		// Unfiltered load: include all scene meshes (multi-skin + bone-parented unskinned attachments)
 		const cgltf_scene* scene = cdata->scene ? cdata->scene : ( cdata->scenes_count > 0 ? &cdata->scenes[0] : NULL );
 		if( scene != NULL )
 		{
@@ -1371,10 +1623,32 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	idMat3 globalRotMat;
 	float globalScale = 1.0f;
 	ComputeGlobalTransform( useOptions, globalTransform, globalRotMat, globalScale );
+	( void )globalRotMat;
+	( void )globalScale;
+
+	idList<const cgltf_skin*> usedSkins;
+	if( targetSkin != NULL )
+	{
+		for( int m = 0; m < meshNodes.Num(); m++ )
+		{
+			if( meshNodes[m]->skin == targetSkin )
+			{
+				usedSkins.AddUnique( targetSkin );
+				break;
+			}
+		}
+	}
+	for( int m = 0; m < meshNodes.Num(); m++ )
+	{
+		if( meshNodes[m]->skin != NULL )
+		{
+			usedSkins.AddUnique( meshNodes[m]->skin );
+		}
+	}
 
 	// Determine whether model is skinned / animated (only classify unskinned scenes rigid-animated if an animation targets meshNodes or their ancestors)
 	bool animTargetsMeshNodes = false;
-	if( targetSkin == NULL && cdata->animations_count > 0 )
+	if( usedSkins.Num() == 0 && cdata->animations_count > 0 )
 	{
 		auto isMeshOrAncestor = [&]( const cgltf_node* tgt ) -> bool
 		{
@@ -1402,35 +1676,51 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 			}
 		}
 	}
-	hasAnimations = ( targetSkin != NULL && cdata->animations_count > 0 ) || animTargetsMeshNodes;
-	const bool isRigidAnimated = ( targetSkin == NULL && animTargetsMeshNodes );
-	const bool isSkinned = ( targetSkin != NULL && targetSkin->joints_count > 0 ) || isRigidAnimated;
+	hasAnimations = ( usedSkins.Num() > 0 && cdata->animations_count > 0 ) || animTargetsMeshNodes;
+	const bool isRigidAnimated = ( usedSkins.Num() == 0 && animTargetsMeshNodes );
+	const bool isSkinned = ( usedSkins.Num() > 0 ) || isRigidAnimated;
 
-	// Build skeleton joint table
+	// Build unified skeleton joint table across all used skins
 	idList<gltfJointEntry_t> jointEntries;
-	idList<int> skinToDoomJoint;
-	idHashIndex nodeToEntryHash;
 
-	if( targetSkin != NULL && targetSkin->joints_count > 0 )
+	if( usedSkins.Num() > 0 )
 	{
-		const int skinJoints = ( int )targetSkin->joints_count;
-		jointEntries.SetNum( skinJoints );
-		for( int s = 0; s < skinJoints; s++ )
+		for( int u = 0; u < usedSkins.Num(); u++ )
 		{
-			const cgltf_node* jn = targetSkin->joints[s];
-			jointEntries[s].node = jn;
-			jointEntries[s].skinJointIdx = s;
-			jointEntries[s].name = ( jn && jn->name && jn->name[0] ) ? jn->name : va( "joint_%d", s );
-			jointEntries[s].sourceNodeName = jointEntries[s].name;
-			jointEntries[s].parentIdx = -1;
+			const cgltf_skin* sk = usedSkins[u];
+			for( cgltf_size s = 0; s < sk->joints_count; s++ )
+			{
+				const cgltf_node* jn = sk->joints[s];
+				bool exists = false;
+				for( int e = 0; e < jointEntries.Num(); e++ )
+				{
+					if( jointEntries[e].node == jn )
+					{
+						exists = true;
+						break;
+					}
+				}
+				if( !exists )
+				{
+					gltfJointEntry_t je;
+					je.node = jn;
+					je.skinJointIdx = jointEntries.Num();
+					je.name = ( jn && jn->name && jn->name[0] ) ? jn->name : va( "joint_%d", jointEntries.Num() );
+					je.sourceNodeName = je.name;
+					je.parentIdx = -1;
+					jointEntries.Append( je );
+				}
+			}
 		}
-		for( int s = 0; s < skinJoints; s++ )
+
+		const int mergedJointCount = jointEntries.Num();
+		for( int s = 0; s < mergedJointCount; s++ )
 		{
 			const cgltf_node* pNode = jointEntries[s].node ? jointEntries[s].node->parent : NULL;
 			while( pNode != NULL )
 			{
 				int pIdx = -1;
-				for( int k = 0; k < skinJoints; k++ )
+				for( int k = 0; k < mergedJointCount; k++ )
 				{
 					if( jointEntries[k].node == pNode )
 					{
@@ -1519,41 +1809,6 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 				jointEntries[j].parentIdx = 0;
 			}
 		}
-
-		skinToDoomJoint.SetNum( skinJoints );
-		for( int s = 0; s < skinJoints; s++ )
-		{
-			skinToDoomJoint[s] = -1;
-			for( int j = 0; j < jointEntries.Num(); j++ )
-			{
-				if( jointEntries[j].skinJointIdx == s )
-				{
-					skinToDoomJoint[s] = j;
-					break;
-				}
-			}
-			if( skinToDoomJoint[s] < 0 )
-			{
-				// Walk up pruned joint's ancestors to find nearest kept joint before falling back to 0
-				const cgltf_node* anc = targetSkin->joints[s] ? targetSkin->joints[s]->parent : NULL;
-				while( anc != NULL && skinToDoomJoint[s] < 0 )
-				{
-					for( int j = 0; j < jointEntries.Num(); j++ )
-					{
-						if( jointEntries[j].node == anc )
-						{
-							skinToDoomJoint[s] = j;
-							break;
-						}
-					}
-					anc = anc->parent;
-				}
-				if( skinToDoomJoint[s] < 0 )
-				{
-					skinToDoomJoint[s] = 0;
-				}
-			}
-		}
 	}
 	else if( isRigidAnimated )
 	{
@@ -1575,7 +1830,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	if( numJoints > 256 )
 	{
 		cgltf_free( cdata );
-		common->Error( "idRenderModelGLTF::InitFromFile: '%s' has %d joints (max 256)", fileName, numJoints );
+		common->Warning( "idRenderModelGLTF::InitFromFile: '%s' has %d joints (max 256)", fileName, numJoints );
 		MakeDefaultModel();
 		return;
 	}
@@ -1607,8 +1862,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 				nodeWorld = ColumnMajorToIdMat4( wm );
 			}
 			const idMat4 doomWorld = globalTransform * nodeWorld;
-			float armScale = 1.0f;
-			poseMat[j] = OrthonormalizeToRigidJointMat( doomWorld, &armScale );
+			poseMat[j] = OrthonormalizeToRigidJointMat( doomWorld );
 
 			if( jointEntries[j].parentIdx < 0 )
 			{
@@ -1623,56 +1877,95 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 			defaultPose[j].q = CanonicalizePositiveW( defaultPose[j].q );
 			defaultPose[j].w = 0.0f;
 
-			// Compute exact inverse bind matrix
-			if( targetSkin != NULL && targetSkin->inverse_bind_matrices != NULL &&
-				jointEntries[j].skinJointIdx >= 0 &&
-				( cgltf_size )jointEntries[j].skinJointIdx < targetSkin->inverse_bind_matrices->count &&
-				!targetSkin->inverse_bind_matrices->is_sparse )
-			{
-				cgltf_float ibm16[16] = {};
-				if( !cgltf_accessor_read_float( targetSkin->inverse_bind_matrices, ( cgltf_size )jointEntries[j].skinJointIdx, ibm16, 16 ) )
-				{
-					invertedDefaultPose[j] = poseMat[j];
-					invertedDefaultPose[j].Invert();
-					continue;
-				}
-				idMat4 ibm = ColumnMajorToIdMat4( ibm16 );
-
-				// Extract uniform inverse-armature scale sigma = 1 / invSigma from IBM upper 3x3
-				idVec3 ic0( ibm[0][0], ibm[1][0], ibm[2][0] );
-				idVec3 ic1( ibm[0][1], ibm[1][1], ibm[2][1] );
-				idVec3 ic2( ibm[0][2], ibm[1][2], ibm[2][2] );
-				float invSigma = ( ic0.Length() + ic1.Length() + ic2.Length() ) / 3.0f;
-				float sigma = ( invSigma > 1e-8f ) ? ( 1.0f / invSigma ) : 1.0f;
-
-				// Wait: globalScale is baked into bind-pose vertices: v_bind = s * R_G * v_mesh_local.
-				// Target: M_pose_doom * IBM_doom * v_bind = (s * R_G) * W_pose * IBM_gltf * v_mesh_local.
-				// Since M_pose_doom has rigid rotation R_G * R_pose and translation s * R_G * t_pose:
-				// IBM_doom = [ sigma * A_ibm * R_G^T | s * sigma * t_ibm ].
-				idMat3 rG_T = globalRotMat; // Note: globalRotMat column j is R_g row j in row-major idMat4
-				idMat4 rotScaled( sigma * ibm[0][0], sigma * ibm[0][1], sigma * ibm[0][2], 0.0f,
-								  sigma * ibm[1][0], sigma * ibm[1][1], sigma * ibm[1][2], 0.0f,
-								  sigma * ibm[2][0], sigma * ibm[2][1], sigma * ibm[2][2], 0.0f,
-								  0.0f, 0.0f, 0.0f, 1.0f );
-				idMat4 gRotInv(
-					globalTransform[0][0] / globalScale, globalTransform[1][0] / globalScale, globalTransform[2][0] / globalScale, 0.0f,
-					globalTransform[0][1] / globalScale, globalTransform[1][1] / globalScale, globalTransform[2][1] / globalScale, 0.0f,
-					globalTransform[0][2] / globalScale, globalTransform[1][2] / globalScale, globalTransform[2][2] / globalScale, 0.0f,
-					0.0f, 0.0f, 0.0f, 1.0f );
-				( void )rG_T;
-				idMat4 combinedIbm = rotScaled * gRotInv;
-				combinedIbm[0][3] = globalScale * sigma * ibm[0][3];
-				combinedIbm[1][3] = globalScale * sigma * ibm[1][3];
-				combinedIbm[2][3] = globalScale * sigma * ibm[2][3];
-				invertedDefaultPose[j] = OrthonormalizeToRigidJointMat( combinedIbm );
-			}
-			else
-			{
-				invertedDefaultPose[j] = poseMat[j];
-				invertedDefaultPose[j].Invert();
-			}
+			// Exact rigid inverse of poseMat[j]; vertex positions already bake globalTransform * W_joint * IBM
+			invertedDefaultPose[j] = poseMat[j];
+			invertedDefaultPose[j].Invert();
 		}
 		SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), numJoints );
+	}
+
+	// Build per-skin joint remap and exact Doom bind-pose skinning matrices
+	idList< idList<int> > skinToDoomJoints;
+	idList< idList<idMat4> > skinBindDooms;
+	if( usedSkins.Num() > 0 && numJoints > 0 )
+	{
+		skinToDoomJoints.SetNum( usedSkins.Num() );
+		skinBindDooms.SetNum( usedSkins.Num() );
+		for( int u = 0; u < usedSkins.Num(); u++ )
+		{
+			const cgltf_skin* sk = usedSkins[u];
+			const int skJoints = ( int )sk->joints_count;
+			skinToDoomJoints[u].SetNum( skJoints );
+			skinBindDooms[u].SetNum( skJoints );
+
+			idList<float> sparseIbm;
+			if( sk->inverse_bind_matrices != NULL && sk->inverse_bind_matrices->is_sparse && sk->inverse_bind_matrices->count > 0 )
+			{
+				sparseIbm.SetNum( ( int )( sk->inverse_bind_matrices->count * 16 ) );
+				if( cgltf_accessor_unpack_floats( sk->inverse_bind_matrices, sparseIbm.Ptr(), ( cgltf_size )sparseIbm.Num() ) == 0 )
+				{
+					sparseIbm.Clear();
+				}
+			}
+
+			for( int s = 0; s < skJoints; s++ )
+			{
+				int doomIdx = -1;
+				for( int j = 0; j < numJoints; j++ )
+				{
+					if( jointEntries[j].node == sk->joints[s] )
+					{
+						doomIdx = j;
+						break;
+					}
+				}
+				if( doomIdx < 0 )
+				{
+					const cgltf_node* anc = sk->joints[s] ? sk->joints[s]->parent : NULL;
+					while( anc != NULL && doomIdx < 0 )
+					{
+						for( int j = 0; j < numJoints; j++ )
+						{
+							if( jointEntries[j].node == anc )
+							{
+								doomIdx = j;
+								break;
+							}
+						}
+						anc = anc->parent;
+					}
+				}
+				skinToDoomJoints[u][s] = ( doomIdx >= 0 ) ? doomIdx : 0;
+
+				idMat4 jWorld = mat4_identity;
+				if( sk->joints[s] != NULL )
+				{
+					cgltf_float wm[16];
+					cgltf_node_transform_world( sk->joints[s], wm );
+					jWorld = ColumnMajorToIdMat4( wm );
+				}
+				idMat4 ibm = mat4_identity;
+				if( sk->inverse_bind_matrices != NULL && ( cgltf_size )s < sk->inverse_bind_matrices->count )
+				{
+					if( sk->inverse_bind_matrices->is_sparse )
+					{
+						if( sparseIbm.Num() >= ( s + 1 ) * 16 )
+						{
+							ibm = ColumnMajorToIdMat4( &sparseIbm[s * 16] );
+						}
+					}
+					else
+					{
+						cgltf_float ibm16[16];
+						if( cgltf_accessor_read_float( sk->inverse_bind_matrices, ( cgltf_size )s, ibm16, 16 ) )
+						{
+							ibm = ColumnMajorToIdMat4( ibm16 );
+						}
+					}
+				}
+				skinBindDooms[u][s] = globalTransform * jWorld * ibm;
+			}
+		}
 	}
 
 	model_state = ( numJoints > 0 ) ? DM_CACHED : DM_STATIC;
@@ -1681,7 +1974,12 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	idList<gltfStagingGroup_t, TAG_MODEL> groups;
 	idHashIndex shaderHash( 1024, Max( 1, meshNodes.Num() ) );
 	const bool mergeGroups = ( model_state == DM_STATIC && r_mergeModelSurfaces.GetBool() );
-	const bool useMikktspace = ( useOptions != NULL ) ? !useOptions->noMikktspace : true;
+
+	float unusedExtraFps = 0.0f;
+	int unusedExtraFrames = 0;
+	bool legacyDoomTangents = false;
+	ParseClipExtrasFromJson( cdata, NULL, unusedExtraFps, unusedExtraFrames, &legacyDoomTangents );
+	const bool useMikktspace = ( useOptions != NULL && useOptions->noMikktspace ) ? false : !legacyDoomTangents;
 
 	for( int m = 0; m < meshNodes.Num(); m++ )
 	{
@@ -1691,7 +1989,6 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 			continue;
 		}
 
-		// Per glTF 2.0 spec 3.7.3.1, a skinned mesh's node transform is superseded by joint IBMs
 		idMat4 primTransform = globalTransform;
 		if( mn->skin == NULL )
 		{
@@ -1701,26 +1998,53 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		}
 
 		int fallbackJoint = 0;
-		if( isRigidAnimated )
+		if( isSkinned && numJoints > 0 )
 		{
-			for( int j = 0; j < jointEntries.Num(); j++ )
+			const cgltf_node* anc = mn;
+			while( anc != NULL )
 			{
-				if( jointEntries[j].node == mn )
+				bool found = false;
+				for( int j = 0; j < numJoints; j++ )
 				{
-					fallbackJoint = j;
+					if( jointEntries[j].node == anc )
+					{
+						fallbackJoint = j;
+						found = true;
+						break;
+					}
+				}
+				if( found )
+				{
+					break;
+				}
+				anc = anc->parent;
+			}
+		}
+
+		const idList<int>* useSkinRemap = NULL;
+		const idList<idMat4>* useSkinBind = NULL;
+		if( mn->skin != NULL )
+		{
+			for( int u = 0; u < usedSkins.Num(); u++ )
+			{
+				if( usedSkins[u] == mn->skin )
+				{
+					useSkinRemap = &skinToDoomJoints[u];
+					useSkinBind = &skinBindDooms[u];
 					break;
 				}
 			}
 		}
 
-		const idList<int>* useSkinRemap = ( targetSkin != NULL && mn->skin == targetSkin ) ? &skinToDoomJoint : NULL;
 		for( cgltf_size p = 0; p < mn->mesh->primitives_count; p++ )
 		{
 			AppendCgltfPrimitiveToStaging(
+				fileName,
 				&mn->mesh->primitives[p],
 				primTransform,
 				isSkinned,
 				useSkinRemap,
+				useSkinBind,
 				fallbackJoint,
 				numJoints,
 				groups,
@@ -1738,11 +2062,22 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 											useMikktspace || g.shader->UseMikkTSpace(), fastLoad, g.shader, this, nextSurfId );
 		if( g.hasTangents && !g.generateNormals && !g.shader->UseUnsmoothedTangents() )
 		{
-			for( int sIdx = prevSurfCount; sIdx < surfaces.Num(); sIdx++ )
+			const int preBackSurfCount = surfaces.Num();
+			for( int sIdx = prevSurfCount; sIdx < preBackSurfCount; sIdx++ )
 			{
 				srfTriangles_t* tri = surfaces[sIdx].geometry;
 				if( tri != NULL && !tri->tangentsCalculated )
 				{
+					if( !fastLoad && g.shader != NULL && g.shader->ShouldCreateBackSides() )
+					{
+						srfTriangles_t* backTri = R_CopyStaticTriSurf( tri );
+						R_ReverseTriangles( backTri );
+						modelSurface_t backSurf;
+						backSurf.id = nextSurfId++;
+						backSurf.shader = g.shader;
+						backSurf.geometry = backTri;
+						AddSurface( backSurf );
+					}
 					R_RangeCheckIndexes( tri );
 					R_CreateSilIndexes( tri );
 					R_RemoveDegenerateTriangles( tri );
@@ -1816,7 +2151,16 @@ void idRenderModelGLTF::LoadModel()
 	{
 		return;
 	}
-	InitFromFile( name.c_str(), NULL );
+	idImportOptions localOpts;
+	const idImportOptions* optsPtr = NULL;
+	if( !commandLine.IsEmpty() )
+	{
+		localOpts.Init( commandLine.c_str(), name.c_str() );
+		localOpts.modelDefName = declModelDefName;
+		localOpts.declSourceTimeStamp = declTimeStamp;
+		optsPtr = &localOpts;
+	}
+	InitFromFile( name.c_str(), optsPtr );
 }
 
 void idRenderModelGLTF::PurgeModel()
@@ -1830,11 +2174,13 @@ void idRenderModelGLTF::PurgeModel()
 	md5joints.Clear();
 	defaultPose.Clear();
 	invertedDefaultPose.Clear();
-	instantiatedSurfaceNums.Clear();
 }
 
 bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp )
 {
+	const idStr savedName = name;
+	const idStr savedResolvedSource = resolvedGltfSource;
+
 	hasAnimations = false;
 	maxJointVertDist = 1.0f;
 
@@ -1843,19 +2189,20 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 		return false;
 	}
 
+	if( !savedName.IsEmpty() )
+	{
+		name = savedName;
+	}
+
 	unsigned int magic = 0;
 	file->ReadBig( magic );
 	if( magic != GLMB_MAGIC )
 	{
+		PurgeModel();
 		return false;
 	}
 
 	file->ReadBig( declTimeStamp );
-	if( !fileSystem->InProductionMode() && ( declSourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( declSourceTimeStamp != 0 ) && ( declSourceTimeStamp != declTimeStamp ) )
-	{
-		return false;
-	}
-
 	file->ReadString( declModelDefName );
 	file->ReadString( commandLine );
 	file->ReadBig( model_state );
@@ -1864,6 +2211,11 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 	file->ReadFloat( maxJointVertDist );
 	file->ReadString( gltfFileName );
 	file->ReadString( rootName );
+	file->ReadString( resolvedGltfSource );
+	if( !savedResolvedSource.IsEmpty() )
+	{
+		resolvedGltfSource = savedResolvedSource;
+	}
 
 	int tempNum = 0;
 	file->ReadBig( tempNum );
@@ -1956,6 +2308,7 @@ void idRenderModelGLTF::WriteBinaryModel( idFile* file, ID_TIME_T* _timeStamp ) 
 	file->WriteFloat( maxJointVertDist );
 	file->WriteString( gltfFileName );
 	file->WriteString( rootName );
+	file->WriteString( resolvedGltfSource );
 
 	file->WriteBig( md5joints.Num() );
 	for( int i = 0; i < md5joints.Num(); i++ )
@@ -2267,6 +2620,7 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 	int clipId = -1;
 	idStr clipName;
 	gltfManager::ExtractIdentifier( gltfPath, clipId, clipName );
+	StripGltfOptionsSuffix( gltfPath );
 
 	cgltf_data* cdata = NULL;
 	if( !LoadCgltfFromVfs( gltfPath.c_str(), &cdata ) )
@@ -2280,6 +2634,10 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 		cgltf_free( cdata );
 		return NULL;
 	}
+
+	const cgltf_skin* preferredSkin = ( options != NULL && !options->armature.IsEmpty() )
+		? FindSkinByArmatureName( cdata, options->armature.c_str() )
+		: ( cdata->skins_count > 0 ? &cdata->skins[0] : NULL );
 
 	// Select target animation clip, preferring highest overlap with target skeleton nodes
 	const cgltf_animation* selectedAnim = NULL;
@@ -2300,24 +2658,11 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 					score += 2;
 				}
 			}
-			else if( cdata->skins_count > 0 )
+			else if( preferredSkin != NULL )
 			{
-				const cgltf_skin* scoreSkin = &cdata->skins[0];
-				if( options != NULL && !options->armature.IsEmpty() )
+				for( cgltf_size j = 0; j < preferredSkin->joints_count; j++ )
 				{
-					for( cgltf_size s = 0; s < cdata->skins_count; s++ )
-					{
-						if( ( cdata->skins[s].name && idStr::Icmp( cdata->skins[s].name, options->armature.c_str() ) == 0 ) ||
-							( cdata->skins[s].skeleton && cdata->skins[s].skeleton->name && idStr::Icmp( cdata->skins[s].skeleton->name, options->armature.c_str() ) == 0 ) )
-						{
-							scoreSkin = &cdata->skins[s];
-							break;
-						}
-					}
-				}
-				for( cgltf_size j = 0; j < scoreSkin->joints_count; j++ )
-				{
-					if( scoreSkin->joints[j] == tgt )
+					if( preferredSkin->joints[j] == tgt )
 					{
 						score += 2;
 						break;
@@ -2332,30 +2677,41 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 		return score;
 	};
 
-	if( !clipName.IsEmpty() )
+	auto findAnimByName = [&]( const char* targetName ) -> const cgltf_animation*
 	{
+		const cgltf_animation* match = NULL;
 		int bestScore = -1;
 		for( cgltf_size a = 0; a < cdata->animations_count; a++ )
 		{
 			const cgltf_animation* cand = &cdata->animations[a];
-			if( cand->name && idStr::Icmp( cand->name, clipName.c_str() ) == 0 )
+			if( cand->name && idStr::Icmp( cand->name, targetName ) == 0 )
 			{
 				int sc = scoreAnimation( cand );
-				if( idStr::Cmp( cand->name, clipName.c_str() ) == 0 )
+				if( idStr::Cmp( cand->name, targetName ) == 0 )
 				{
 					sc += 10000;
 				}
-				if( selectedAnim == NULL || sc > bestScore )
+				if( match == NULL || sc > bestScore )
 				{
-					selectedAnim = cand;
+					match = cand;
 					bestScore = sc;
 				}
 			}
 		}
-	}
-	else if( clipId >= 0 && ( cgltf_size )clipId < cdata->animations_count )
+		return match;
+	};
+
+	if( !clipName.IsEmpty() )
 	{
-		selectedAnim = &cdata->animations[clipId];
+		selectedAnim = findAnimByName( clipName.c_str() );
+	}
+	else if( clipId >= 0 )
+	{
+		selectedAnim = findAnimByName( va( "%d", clipId ) );
+		if( selectedAnim == NULL && ( cgltf_size )clipId < cdata->animations_count )
+		{
+			selectedAnim = &cdata->animations[clipId];
+		}
 	}
 	else
 	{
@@ -2379,11 +2735,13 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 	};
 	idList<animJointMap_t> animJoints;
 	float maxJointVertDistEst = 10.0f;
+	const idJointQuat* skelDefaultPose = NULL;
 
 	if( skeletonModel != NULL && skeletonModel->NumJoints() > 0 )
 	{
 		const int n = skeletonModel->NumJoints();
 		const idMD5Joint* md5Joints = skeletonModel->GetJoints();
+		skelDefaultPose = skeletonModel->GetDefaultPose();
 		animJoints.SetNum( n );
 		for( int j = 0; j < n; j++ )
 		{
@@ -2402,7 +2760,7 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 					}
 				}
 			}
-			animJoints[j].gltfNode = FindNodeByName( cdata, lookupName.c_str() );
+			animJoints[j].gltfNode = FindJointNodeByName( cdata, lookupName.c_str(), preferredSkin );
 		}
 
 		// Handle synthetic "origin" node added via -addorigin when child joint's gltfNode->parent exists
@@ -2414,37 +2772,23 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 			}
 		}
 
-		const idRenderModelGLTF* gltfSkel = dynamic_cast<const idRenderModelGLTF*>( skeletonModel );
-		if( gltfSkel != NULL )
+		for( int j = 0; j < n; j++ )
 		{
-			maxJointVertDistEst = gltfSkel->GetMaxJointVertDist();
+			if( animJoints[j].gltfNode == NULL && !( j == 0 && idStr::Icmp( animJoints[0].doomName.c_str(), "origin" ) == 0 ) )
+			{
+				common->Warning( "idRenderModelGLTF::GetAnimBin: joint '%s' not found in '%s', using default pose",
+								 animJoints[j].doomName.c_str(), gltfPath.c_str() );
+			}
 		}
-		else
-		{
-			idBounds b = skeletonModel->Bounds();
-			maxJointVertDistEst = Max( 10.0f, b.GetRadius() );
-		}
+
+		idBounds b = skeletonModel->Bounds();
+		maxJointVertDistEst = Max( 10.0f, b.GetRadius() );
 	}
 	else
 	{
 		// Standalone reconstruction from glTF skin or animated nodes
 		idList<gltfJointEntry_t> entries;
-		const cgltf_skin* sk = NULL;
-		if( options != NULL && !options->armature.IsEmpty() )
-		{
-			for( cgltf_size s = 0; s < cdata->skins_count; s++ )
-			{
-				if( cdata->skins[s].name && idStr::Icmp( cdata->skins[s].name, options->armature.c_str() ) == 0 )
-				{
-					sk = &cdata->skins[s];
-					break;
-				}
-			}
-		}
-		if( sk == NULL && cdata->skins_count > 0 )
-		{
-			sk = &cdata->skins[0];
-		}
+		const cgltf_skin* sk = preferredSkin;
 
 		if( sk != NULL && sk->joints_count > 0 )
 		{
@@ -2636,27 +2980,50 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 	}
 	frameRate = Max( 1, frameRate );
 
+	float minTime = 0.0f;
 	float maxTime = 0.0f;
+	bool hasTimeRange = false;
 	for( cgltf_size c = 0; c < selectedAnim->channels_count; c++ )
 	{
 		const cgltf_animation_sampler* samp = selectedAnim->channels[c].sampler;
 		if( samp && samp->input && samp->input->count > 0 )
 		{
-			float tLast = 0.0f;
+			float tFirst = 0.0f, tLast = 0.0f;
+			cgltf_accessor_read_float( samp->input, 0, &tFirst, 1 );
 			cgltf_accessor_read_float( samp->input, samp->input->count - 1, &tLast, 1 );
-			if( tLast > maxTime )
+			if( !hasTimeRange )
 			{
+				minTime = tFirst;
 				maxTime = tLast;
+				hasTimeRange = true;
+			}
+			else
+			{
+				if( tFirst < minTime ) minTime = tFirst;
+				if( tLast > maxTime ) maxTime = tLast;
 			}
 		}
 	}
+	if( maxTime < minTime )
+	{
+		maxTime = minTime;
+	}
 
-	int numFrames = ( extraFrames > 0 ) ? extraFrames : Max( 1, idMath::Ftoi( maxTime * ( float )frameRate + 0.5f ) + 1 );
+	const bool useExtraFrames = ( extraFrames > 0 && extraFps > 0.0f && idMath::Fabs( ( float )frameRate - extraFps ) < 0.01f );
+	int numFrames = useExtraFrames ? extraFrames : Max( 1, idMath::Ftoi( ( maxTime - minTime ) * ( float )frameRate + 0.5f ) + 1 );
 	int frameStart = 0;
 	if( options != NULL && options->startframe >= 0 && options->endframe >= options->startframe )
 	{
 		frameStart = options->startframe;
 		numFrames = Max( 1, options->endframe - options->startframe + 1 );
+	}
+
+	if( numFrames > 1000000 || ( int64 )numFrames * ( int64 )numJoints > ( int64 )100000000 )
+	{
+		common->Warning( "idRenderModelGLTF::GetAnimBin: animation '%s' exceeds frame/joint allocation limits (%d x %d)",
+						 animName.c_str(), numFrames, numJoints );
+		cgltf_free( cdata );
+		return NULL;
 	}
 
 	const int animLength = ( numFrames > 1 ) ? ( ( numFrames - 1 ) * 1000 + frameRate - 1 ) / frameRate : 0;
@@ -2668,8 +3035,20 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 	( void )globalRotMat;
 	( void )globalScale;
 
-	const cgltf_node* transferNode = ( options != NULL && !options->transferRootMotion.IsEmpty() )
-		? FindNodeByName( cdata, options->transferRootMotion.c_str() ) : NULL;
+	int transferJointIdx = -1;
+	if( options != NULL && !options->transferRootMotion.IsEmpty() )
+	{
+		const cgltf_node* transferNode = FindJointNodeByName( cdata, options->transferRootMotion.c_str(), preferredSkin );
+		for( int j = 0; j < numJoints; j++ )
+		{
+			if( idStr::Icmp( animJoints[j].doomName.c_str(), options->transferRootMotion.c_str() ) == 0 ||
+				( transferNode != NULL && animJoints[j].gltfNode == transferNode ) )
+			{
+				transferJointIdx = j;
+				break;
+			}
+		}
+	}
 
 	// Build fast node -> channels lookup for selectedAnim
 	struct nodePose_t
@@ -2736,8 +3115,8 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 
 	for( int f = 0; f < numFrames; f++ )
 	{
-		float tSample = ( numFrames > 1 ) ? ( float )( frameStart + f ) / ( float )frameRate : 0.0f;
-		tSample = idMath::ClampFloat( 0.0f, maxTime, tSample );
+		float tSample = ( numFrames > 1 ) ? ( minTime + ( float )( frameStart + f ) / ( float )frameRate ) : minTime;
+		tSample = idMath::ClampFloat( minTime, maxTime, tSample );
 
 		memcpy( curPose.Ptr(), restPose.Ptr(), ( size_t )totalNodes * sizeof( nodePose_t ) );
 		memset( nodeWorldValid.Ptr(), 0, ( size_t )totalNodes );
@@ -2766,28 +3145,45 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 			}
 		}
 
-		// Apply optional root motion transfer from target node to joint 0's node
-		if( transferNode != NULL && animJoints[0].gltfNode != NULL )
+		for( int j = 0; j < numJoints; j++ )
 		{
-			int srcIdx = FindNodeIndex( cdata, transferNode );
-			int dstIdx = FindNodeIndex( cdata, animJoints[0].gltfNode );
-			if( srcIdx >= 0 && dstIdx >= 0 && srcIdx != dstIdx )
+			int nIdx = FindNodeIndex( cdata, animJoints[j].gltfNode );
+			if( nIdx >= 0 )
 			{
-				for( int k = 0; k < 3; k++ )
-				{
-					curPose[dstIdx].t[k] = curPose[srcIdx].t[k];
-					curPose[srcIdx].t[k] = 0.0f;
-				}
+				idMat4 wGltf = computeNodeWorldMat( nIdx, computeNodeWorldMat );
+				idMat4 wDoom = globalTransform * wGltf;
+				worldDoom[j] = OrthonormalizeToRigidJointMat( wDoom );
 			}
+			else if( skelDefaultPose != NULL )
+			{
+				idJointMat localMat;
+				localMat.SetRotation( skelDefaultPose[j].q.ToMat3() );
+				localMat.SetTranslation( skelDefaultPose[j].t );
+				if( animJoints[j].parentNum >= 0 )
+				{
+					localMat *= worldDoom[animJoints[j].parentNum];
+				}
+				worldDoom[j] = localMat;
+			}
+			else
+			{
+				worldDoom[j] = OrthonormalizeToRigidJointMat( mat4_identity );
+			}
+		}
+
+		// Apply optional root motion transfer in Doom world space: move X/Y to joint 0, keep Doom Z on source joint
+		if( transferJointIdx > 0 )
+		{
+			idVec3 origT = worldDoom[0].GetTranslation();
+			const idVec3 srcT = worldDoom[transferJointIdx].GetTranslation();
+			origT.x = srcT.x;
+			origT.y = srcT.y;
+			worldDoom[0].SetTranslation( origT );
 		}
 
 		frameBounds[f].Clear();
 		for( int j = 0; j < numJoints; j++ )
 		{
-			int nIdx = FindNodeIndex( cdata, animJoints[j].gltfNode );
-			idMat4 wGltf = ( nIdx >= 0 ) ? computeNodeWorldMat( nIdx, computeNodeWorldMat ) : mat4_identity;
-			idMat4 wDoom = globalTransform * wGltf;
-			worldDoom[j] = OrthonormalizeToRigidJointMat( wDoom );
 			frameBounds[f].AddPoint( worldDoom[j].GetTranslation() );
 			if( j == 0 )
 			{
@@ -3282,7 +3678,6 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 	idRenderModelStatic* staticModel;
 	if( cachedModel != NULL )
 	{
-		assert( dynamic_cast<idRenderModelStatic*>( cachedModel ) != NULL );
 		assert( idStr::Icmp( cachedModel->Name(), GLTF_SnapshotName ) == 0 );
 		staticModel = static_cast<idRenderModelStatic*>( cachedModel );
 	}
@@ -3395,12 +3790,6 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 		}
 	}
 
-	instantiatedSurfaceNums.SetNum( numSrcSurfs );
-	for( int i = 0; i < numSrcSurfs; i++ )
-	{
-		instantiatedSurfaceNums[i] = -1;
-	}
-
 	for( int i = 0; i < numSrcSurfs; i++ )
 	{
 		if( !active[i] )
@@ -3412,12 +3801,10 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 		const int surfaceNum = surfIndexById[i];
 		if( surfaceNum >= 0 )
 		{
-			instantiatedSurfaceNums[i] = surfaceNum;
 			surf = &staticModel->surfaces[surfaceNum];
 		}
 		else
 		{
-			instantiatedSurfaceNums[i] = staticModel->NumSurfaces();
 			surf = &staticModel->surfaces.Alloc();
 			surf->geometry = NULL;
 			surf->id = i;
@@ -3518,18 +3905,7 @@ int idRenderModelGLTF::NearestJoint( int surfaceNum, int a, int b, int c ) const
 	{
 		return 0;
 	}
-	int resolvedSurf = -1;
-	for( int i = 0; i < instantiatedSurfaceNums.Num(); i++ )
-	{
-		if( instantiatedSurfaceNums[i] == surfaceNum )
-		{
-			resolvedSurf = i;
-			break;
-		}
-	}
-	const int clampedSurf = ( resolvedSurf >= 0 && resolvedSurf < surfaces.Num() )
-		? resolvedSurf
-		: ( ( surfaceNum >= 0 && surfaceNum < surfaces.Num() ) ? surfaceNum : 0 );
+	const int clampedSurf = ( surfaceNum >= 0 && surfaceNum < surfaces.Num() ) ? surfaceNum : 0;
 	const modelSurface_t& surf = surfaces[clampedSurf];
 	if( surf.geometry == NULL || surf.geometry->verts == NULL || surf.geometry->numVerts <= 0 )
 	{
@@ -3573,7 +3949,7 @@ int idRenderModelGLTF::NearestJoint( int surfaceNum, int a, int b, int c ) const
 
 idBounds idRenderModelGLTF::Bounds( const struct renderEntity_s* ent ) const
 {
-	if( ent == NULL )
+	if( ent == NULL || model_state == DM_STATIC )
 	{
 		return bounds;
 	}

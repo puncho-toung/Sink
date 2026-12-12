@@ -43,7 +43,8 @@ static const uint32 SSR_RT_SURF_TWO_SIDED		= ( 1u << 17 );
 static const uint32 SSR_RT_SURF_SKY				= ( 1u << 18 );
 static const uint32 SSR_RT_SURF_RECEIVES_LIGHT	= ( 1u << 19 );
 
-static const uint32 SSR_RT_INST_NEGATIVE_DET	= ( 1u << 0 );
+// Bit 31 set in rtInstanceData_t::extra.y and t_DynSurfMap entries to select dynamic tables
+static const uint32 SSR_RT_DYN_BIT				= 0x80000000u;
 
 static const uint32 SSR_RT_INTER_PBR			= 1u;
 static const uint32 SSR_RT_STAGE_CUBE			= ( 1u << 12 );
@@ -56,6 +57,7 @@ static const uint32 SSR_RT_LIGHT_MATRIX			= ( 1u << 3 );
 static const uint32 SSR_RT_LIGHT_POINT			= ( 1u << 4 );
 static const uint32 SSR_RT_LIGHT_NOSPECULAR		= ( 1u << 5 );
 static const uint32 SSR_RT_LIGHT_EMITTER		= ( 1u << 6 );
+static const uint32 SSR_RT_LIGHT_BLEND			= ( 1u << 7 );
 
 static const uint32 SSR_RT_NO_INDEX				= 0xFFFFFFFFu;
 static const uint32 SSR_RT_AREA_NONE			= 0xFFFFu;
@@ -63,23 +65,28 @@ static const uint32 SSR_RT_AREA_NONE			= 0xFFFFu;
 static const int SSR_RT_NUM_BUCKETS				= 16;
 static const int SSR_RT_CUBE_SLOTS				= 4;
 static const int SSR_RT_MAX_LIGHTS				= 256;
+static const int SSR_RT_MAX_BLEND_LIGHTS		= 64;
 static const uint32 SSR_RT_MAX_BINDLESS			= 8192u;
+static const int SSR_RT_RING_SLOTS				= NUM_FRAME_DATA * 2;
+static const int SSR_RT_FOG_SLOTS				= 2;
 
 struct ssrRtConstants_t
 {
 	idVec4	rtParms0;		// x = maxRoughness, y = confThreshold, z = maxRayDist, w = debugMode
-	idVec4	rtParms1;		// x = rayBiasMin, y = shadowBias, z = ambientFallback, w = lightScale
-	idVec4	renderOrigin;	// xyz = viewDef->renderOrigin, w = unused
+	idVec4	rtParms1;		// x = rayBiasMin, y = shadowBias, z = ambientFallback, w = ambientScale (R_LightScaleForView * r_forceAmbient)
+	idVec4	renderOrigin;	// xyz = viewDef->renderOrigin, w = emissiveScale
 	uint32	counts[4];		// x = numLights, y = numGridAreas, z = maxMissPixels, w = numSkyCubes
+	uint32	counts2[4];		// x = numBlendLights, y = lightAreaWords, z = unused, w = unused
 };
-static_assert( sizeof( ssrRtConstants_t ) == 64, "ssrRtConstants_t size mismatch" );
+static_assert( sizeof( ssrRtConstants_t ) == 80, "ssrRtConstants_t size mismatch" );
 
 struct rtInstanceData_t
 {
-	uint32	meta[4];			// x = firstTriangle, y = firstVertex, z = areaIndex, w = flags | (suppressLightId << 16)
+	uint32	meta[4];			// x = firstTriangle, y = firstVertex, z = areaIndex, w = suppressLightId (full 32-bit)
+	uint32	extra[4];			// x = staticSurfaceBase, y = dynSurfMapOffset | SSR_RT_DYN_BIT (if dynamic), z = firstInstArea, w = numInstAreas
 	idVec4	modelToWorld[3];	// 3x4 affine transform relative to viewDef->renderOrigin
 };
-static_assert( sizeof( rtInstanceData_t ) == 64, "rtInstanceData_t size mismatch" );
+static_assert( sizeof( rtInstanceData_t ) == 80, "rtInstanceData_t size mismatch" );
 
 struct rtVertex_t
 {
@@ -159,20 +166,43 @@ struct rtLight_t
 };
 static_assert( sizeof( rtLight_t ) == 240, "rtLight_t size mismatch" );
 
+struct ssrRtBuiltKey_t
+{
+	uint64				modelId;
+	uint32				geomGen;
+	const idMaterial*	customShader;
+	const idDeclSkin*	customSkin;
+};
+
+struct ssrRtModelPayload_t;
+
 class SsrRtPass
 {
 public:
 	SsrRtPass( nvrhi::IDevice* device );
 	~SsrRtPass();
 
+	static void	SetDeviceSupported( bool supported );
+	static bool	IsDeviceSupported();
+	static void	BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool featureEnabled );
+	static void	QueueInvalidateWorld( const idRenderWorldLocal* world );
+	static void	QueueInvalidateImages();
+	static void	QueueInvalidateModel( uint64 modelId, uint32 geomGen );
+
 	bool	IsValid() const { return m_Valid; }
 	bool	Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex );
 
-	void	InvalidateWorld();
-	void	InvalidateImages();
-	void	InvalidateModel( const idRenderModel* model );
-	void	ClearSsrSetCache();
-	void	ReleaseFrameResources();
+	void	InvalidateWorld( bool waitIdle = false );
+	void	InvalidateImages( bool waitIdle = false );
+	void	InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot = 0 );
+	void	ClearSsrSetCache( bool waitIdle = true );
+	void	ReleaseFrameResources( bool waitIdle = false );
+
+	uint64	GetCacheEpoch() const { return m_CacheEpoch; }
+	uint64	GetCachedWorldKey() const { return m_CachedWorldKey; }
+	int		GetCachedWorldSerial() const { return m_CachedWorldSerial; }
+	uint64	GetLastExecutedSeq() const { return m_LastExecutedSeq; }
+	void	DrainBuiltKeys( idList<ssrRtBuiltKey_t, TAG_RENDER>& out );
 
 private:
 	struct rtModelBucket_t
@@ -182,6 +212,8 @@ private:
 		nvrhi::BufferHandle				blasIndexBuf;
 		uint32							firstTriangle;
 		uint32							firstVertex;
+		uint32							vertCount;
+		uint32							triCount;
 		bool							valid;
 		bool							twoSided;
 		bool							isAlpha;
@@ -191,19 +223,28 @@ private:
 
 	struct rtModelEntry_t
 	{
-		const idRenderModel*	model;
+		uint64					modelId;
+		uint32					geomGen;
 		const idMaterial*		customShader;
 		const idDeclSkin*		customSkin;
-		bool					hasGui;
+		uint32					firstSurface;
+		uint32					numSurfaces;
+		uint32					poolInters;
+		uint32					poolAlphas;
+		uint32					poolStages;
 		rtModelBucket_t			buckets[SSR_RT_NUM_BUCKETS];
 		bool					hasAnyGeometry;
 	};
 
-	uint32			RegisterImage( idImage* image, idImage* fallback, nvrhi::ICommandList* commandList );
+	uint32			RegisterImage( idImage* image, idImage* fallback, nvrhi::ICommandList* commandList, bool strictFallback );
 	int				RegisterCube( idImage* image, nvrhi::ICommandList* commandList );
-	rtModelEntry_t*	FindOrCreateModel( const idRenderModel* model, const idMaterial* customShader, const idDeclSkin* customSkin, int areaNum, idRenderWorldLocal* world, const renderView_t& view, const renderEntity_t& parms, nvrhi::ICommandList* commandList );
-	bool			UploadScenePools( nvrhi::ICommandList* commandList, int slot );
-	bool			EnsurePerFrameBuffers( uint32 maxMissPixels, uint32 instCount, uint32 lightCount, uint32 gridAreaCount, int slot );
+	int				FindCachedModel( uint64 modelId, uint32 geomGen, const idMaterial* customShader, const idDeclSkin* customSkin ) const;
+	rtModelEntry_t*	BuildModelFromPayload( const ssrRtModelPayload_t& payload, nvrhi::ICommandList* commandList );
+	void			RetireRetiredSlot( int slot );
+	bool			UploadScenePools( nvrhi::ICommandList* commandList );
+	bool			EnsurePerFrameBuffers( uint32 maxMissPixels, uint32 instCount, uint32 lightCount, uint32 gridAreaCount,
+										   uint32 dynMapCount, uint32 dynSurfCount, uint32 dynInterCount, uint32 dynAlphaCount, uint32 dynStageCount,
+										   uint32 lightAreaCount, uint32 instAreaCount, int slot );
 	void			UpdateBindlessSlot( int slot );
 	void			RetireBuffer( int slot, nvrhi::BufferHandle& buf );
 	void			RetireAccelStruct( int slot, nvrhi::rt::AccelStructHandle& as );
@@ -211,6 +252,11 @@ private:
 
 	nvrhi::IDevice*					m_Device;
 	bool							m_Valid;
+	uint32							m_MaxBindless;
+	uint64							m_CacheEpoch;
+	uint64							m_LastExecutedSeq;
+	int								m_FrameExecIndex;
+	int								m_FrameExecSeq;
 
 	// Pipelines & layouts
 	nvrhi::ShaderHandle				m_ClassifyShader;
@@ -230,6 +276,7 @@ private:
 	nvrhi::SamplerHandle			m_LinearClampSampler;
 	nvrhi::SamplerHandle			m_ZeroAlphaSampler;
 	nvrhi::TextureHandle			m_DummyCube;
+	nvrhi::TextureHandle			m_DummyDebug;
 	bool							m_DummyCubeInitialized;
 
 	// Shared buffers
@@ -239,20 +286,28 @@ private:
 	nvrhi::BufferHandle				m_MissList;
 	uint32							m_MissListCapacity;
 
-	// Classify & finalize binding sets
-	nvrhi::BindingSetHandle			m_ClassifySet;
-	void*							m_ClassifyInputs[5]; // hiZ, normals, trace, ssrConstBuf, missList
+	// Classify & finalize binding sets (per stereo/ring slot for classify)
+	nvrhi::BindingSetHandle			m_ClassifySet[SSR_RT_RING_SLOTS];
+	void*							m_ClassifyInputs[SSR_RT_RING_SLOTS][6]; // hiZ, normals, trace, debug, ssrConstBuf, missList
 	nvrhi::BindingSetHandle			m_FinalizeSet;
 
-	// Pooled static & cached-mover attribute buffers
+	// Pooled static attribute buffers + incremental upload watermarks
 	idList<rtVertex_t, TAG_RENDER>	m_Verts;
-	idList<uint32, TAG_RENDER>		m_TriVerts; // 4 per tri
+	idList<uint32, TAG_RENDER>		m_TriVerts;
 	idList<idVec4, TAG_RENDER>		m_Tris;
 	idList<rtSurface_t, TAG_RENDER>	m_Surfaces;
 	idList<rtInter_t, TAG_RENDER>	m_Inters;
 	idList<rtAlpha_t, TAG_RENDER>	m_Alphas;
 	idList<rtStage_t, TAG_RENDER>	m_Stages;
-	bool							m_SceneAttribsDirty;
+	uint32							m_VertUploaded;
+	uint32							m_TriVertUploaded;
+	uint32							m_TriUploaded;
+	uint32							m_SurfaceUploaded;
+	uint32							m_InterUploaded;
+	uint32							m_AlphaUploaded;
+	uint32							m_StageUploaded;
+	uint64							m_OrphanedBytes;
+	uint64							m_TotalPoolBytes;
 
 	nvrhi::BufferHandle				m_VertBuf;
 	nvrhi::BufferHandle				m_TriVertBuf;
@@ -270,43 +325,68 @@ private:
 	uint32							m_StageCap;
 
 	// Model cache & world tracking
-	idRenderWorldLocal*				m_CachedWorld;
+	uint64							m_CachedWorldKey;
 	int								m_CachedWorldSerial;
 	idList<rtModelEntry_t*, TAG_RENDER> m_ModelCache;
-	idList<int, TAG_RENDER>			m_EntitySeenStamp;
-	idList<int, TAG_RENDER>			m_LightSeenStamp;
-	int								m_GatherStamp;
+	idHashIndex						m_ModelHash;
+	idList<ssrRtBuiltKey_t, TAG_RENDER> m_BuiltKeys;
 
 	// Image & sky cube registry
 	idList<idImage*, TAG_RENDER>	m_Images;
+	idHashIndex						m_ImageHash;
 	idList<idImage*, TAG_RENDER>	m_SkyCubes;
 	uint64							m_ImageGen;
+	idList<nvrhi::ITexture*, TAG_RENDER> m_FrameUavTexes;
 
-	// Triple-buffered per-frame ring
-	nvrhi::rt::AccelStructHandle	m_Tlas[NUM_FRAME_DATA];
-	uint32							m_TlasCapacity[NUM_FRAME_DATA];
-	nvrhi::BufferHandle				m_InstanceBuf[NUM_FRAME_DATA];
-	uint32							m_InstanceCap[NUM_FRAME_DATA];
-	nvrhi::BufferHandle				m_LightBuf[NUM_FRAME_DATA];
-	uint32							m_LightCap[NUM_FRAME_DATA];
-	nvrhi::BufferHandle				m_GridAreaBuf[NUM_FRAME_DATA];
-	uint32							m_GridAreaCap[NUM_FRAME_DATA];
-	nvrhi::DescriptorTableHandle	m_BindlessTable[NUM_FRAME_DATA];
-	uint64							m_TableGen[NUM_FRAME_DATA];
-	int								m_TableWrittenCount[NUM_FRAME_DATA];
-	int								m_TableMaxWritten[NUM_FRAME_DATA];
-	nvrhi::BindingSetHandle			m_MissBindingSet[NUM_FRAME_DATA];
-	void*							m_MissSetKeys[NUM_FRAME_DATA][24];
-	idList<nvrhi::BufferHandle, TAG_RENDER>				m_RetiredBuffers[NUM_FRAME_DATA];
-	idList<nvrhi::rt::AccelStructHandle, TAG_RENDER>	m_RetiredAccelStructs[NUM_FRAME_DATA];
-	idList<nvrhi::BindingSetHandle, TAG_RENDER>			m_RetiredBindingSets[NUM_FRAME_DATA];
+	// Ring buffers (NUM_FRAME_DATA * 2 for stereo/double-eye isolation within a frame)
+	nvrhi::rt::AccelStructHandle	m_Tlas[SSR_RT_RING_SLOTS];
+	uint32							m_TlasCapacity[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_InstanceBuf[SSR_RT_RING_SLOTS];
+	uint32							m_InstanceCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_LightBuf[SSR_RT_RING_SLOTS];
+	uint32							m_LightCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_GridAreaBuf[SSR_RT_RING_SLOTS];
+	uint32							m_GridAreaCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_DynSurfMapBuf[SSR_RT_RING_SLOTS];
+	uint32							m_DynSurfMapCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_DynSurfaceBuf[SSR_RT_RING_SLOTS];
+	uint32							m_DynSurfaceCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_DynInterBuf[SSR_RT_RING_SLOTS];
+	uint32							m_DynInterCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_DynAlphaBuf[SSR_RT_RING_SLOTS];
+	uint32							m_DynAlphaCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_DynStageBuf[SSR_RT_RING_SLOTS];
+	uint32							m_DynStageCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_LightAreaBuf[SSR_RT_RING_SLOTS];
+	uint32							m_LightAreaCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_InstAreaBuf[SSR_RT_RING_SLOTS];
+	uint32							m_InstAreaCap[SSR_RT_RING_SLOTS];
 
-	// Per-frame scratch gathering lists (reused to avoid allocations)
+	nvrhi::DescriptorTableHandle	m_BindlessTable[SSR_RT_RING_SLOTS];
+	idList<nvrhi::TextureHandle, TAG_RENDER> m_TableTex[SSR_RT_RING_SLOTS];
+	uint64							m_TableGen[SSR_RT_RING_SLOTS];
+	int								m_TableMaxWritten[SSR_RT_RING_SLOTS];
+
+	nvrhi::BindingSetHandle			m_MissBindingSet[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
+	void*							m_MissSetKeys[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS][32];
+	uint32							m_MissSetStamp[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
+	uint32							m_MissSetStampSeq;
+
+	idList<nvrhi::BufferHandle, TAG_RENDER>				m_RetiredBuffers[SSR_RT_RING_SLOTS];
+	idList<nvrhi::rt::AccelStructHandle, TAG_RENDER>	m_RetiredAccelStructs[SSR_RT_RING_SLOTS];
+	idList<nvrhi::BindingSetHandle, TAG_RENDER>			m_RetiredBindingSets[SSR_RT_RING_SLOTS];
+
+	// Per-frame backend scratch lists (reused to avoid allocations)
 	idList<nvrhi::rt::InstanceDesc, TAG_RENDER>	m_FrameInstances;
 	idList<rtInstanceData_t, TAG_RENDER>		m_FrameInstanceData;
 	idList<rtLight_t, TAG_RENDER>				m_FrameLights;
 	idList<rtGridArea_t, TAG_RENDER>			m_FrameGridAreas;
-	idList<float, TAG_RENDER>					m_ScratchRegs;
+	idList<uint32, TAG_RENDER>					m_FrameDynSurfMap;
+	idList<rtSurface_t, TAG_RENDER>				m_FrameDynSurfaces;
+	idList<rtInter_t, TAG_RENDER>				m_FrameDynInters;
+	idList<rtAlpha_t, TAG_RENDER>				m_FrameDynAlphas;
+	idList<rtStage_t, TAG_RENDER>				m_FrameDynStages;
+	idList<uint32, TAG_RENDER>					m_FrameLightAreas;
 };
 
 #endif // RENDERER_PASSES_SSR_RT_PASS_H_

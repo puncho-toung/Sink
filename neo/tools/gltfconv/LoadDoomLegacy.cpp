@@ -120,6 +120,16 @@ public:
 		return depth == 0;
 	}
 
+	size_t Mark() const
+	{
+		return m_pos;
+	}
+
+	void Restore( size_t pos )
+	{
+		m_pos = std::min( pos, m_size );
+	}
+
 private:
 	void SkipWhitespaceAndComments()
 	{
@@ -156,33 +166,78 @@ private:
 	size_t m_pos;
 };
 
-void ComputeSmoothNormalsDoomCW( Surface& surf )
+// Component-wise Doom OSPathToRelativePath matching FileSystem.cpp:2023+
+std::string OsPathToRelativeDoom( const std::string& rawPath )
 {
-	if( surf.verts.empty() || surf.indices.empty() ) return;
-	std::vector<Vec3> accum( surf.verts.size(), { 0.0f, 0.0f, 0.0f } );
-	for( size_t i = 0; i + 2 < surf.indices.size(); i += 3 )
+	std::string s = rawPath;
+	for( char& c : s )
 	{
-		uint32_t i0 = surf.indices[i + 0];
-		uint32_t i1 = surf.indices[i + 1];
-		uint32_t i2 = surf.indices[i + 2];
-		if( i0 >= surf.verts.size() || i1 >= surf.verts.size() || i2 >= surf.verts.size() ) continue;
-		const Vec3& p0 = surf.verts[i0].xyz;
-		const Vec3& p1 = surf.verts[i1].xyz;
-		const Vec3& p2 = surf.verts[i2].xyz;
-		// Doom triangles are CW, so (p2 - p0) x (p1 - p0) points outward.
-		Vec3 n = Cross3( p2 - p0, p1 - p0 );
-		accum[i0] = accum[i0] + n;
-		accum[i1] = accum[i1] + n;
-		accum[i2] = accum[i2] + n;
+		if( c == '\\' ) c = '/';
 	}
-	for( size_t v = 0; v < surf.verts.size(); ++v )
+	if( s.empty() )
 	{
-		if( !surf.verts[v].hasNormal )
+		return s;
+	}
+	const bool isAbsOrDrive = ( s[0] == '/' ) || ( s.find( ':' ) != std::string::npos );
+	if( !isAbsOrDrive )
+	{
+		while( !s.empty() && s.front() == '/' ) s.erase( s.begin() );
+		return s;
+	}
+
+	// Split by '/' and match game-dir component ("base", "d3xp", "d3le")
+	std::vector<std::string> parts;
+	size_t i = 0;
+	while( i < s.size() )
+	{
+		while( i < s.size() && s[i] == '/' ) ++i;
+		if( i >= s.size() ) break;
+		size_t j = i;
+		while( j < s.size() && s[j] != '/' ) ++j;
+		parts.push_back( s.substr( i, j - i ) );
+		i = j;
+	}
+
+	static const char* kGameDirs[] = { "base", "d3xp", "d3le" };
+	for( size_t idx = 0; idx + 1 < parts.size(); ++idx )
+	{
+		std::string low = ToLowerAscii( parts[idx] );
+		for( const char* gd : kGameDirs )
 		{
-			surf.verts[v].normal = Normalize3( accum[v], { 0.0f, 0.0f, 1.0f } );
-			surf.verts[v].hasNormal = true;
+			if( low == gd )
+			{
+				std::string rel;
+				for( size_t k = idx + 1; k < parts.size(); ++k )
+				{
+					if( !rel.empty() ) rel.push_back( '/' );
+					rel += parts[k];
+				}
+				return rel;
+			}
 		}
 	}
+
+	static const char* kContentDirs[] = { "textures", "models", "skins", "sprites", "guis" };
+	for( size_t idx = 0; idx < parts.size(); ++idx )
+	{
+		std::string low = ToLowerAscii( parts[idx] );
+		for( const char* cd : kContentDirs )
+		{
+			if( low == cd )
+			{
+				std::string rel;
+				for( size_t k = idx; k < parts.size(); ++k )
+				{
+					if( !rel.empty() ) rel.push_back( '/' );
+					rel += parts[k];
+				}
+				return rel;
+			}
+		}
+	}
+
+	while( !s.empty() && s.front() == '/' ) s.erase( s.begin() );
+	return s;
 }
 
 uint16_t ReadBE16( const uint8_t* p )
@@ -492,7 +547,6 @@ bool LoadMd5MeshText( const std::vector<uint8_t>& bytes, const std::string& sour
 				}
 			}
 
-			ComputeSmoothNormalsDoomCW( surf );
 			if( !surf.verts.empty() && !surf.indices.empty() )
 			{
 				outModel.surfaces.push_back( std::move( surf ) );
@@ -724,6 +778,7 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 	// Discontinuous per-(poly, point) UV/color overrides from VMAD
 	std::unordered_map<uint64_t, Vec2> vmadUv;
 	std::unordered_map<uint64_t, std::array<uint8_t, 4>> vmadColor;
+	size_t polsBase = 0;
 
 	auto readString0 = [&]( size_t& pos, size_t end ) -> std::string
 	{
@@ -784,7 +839,10 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 		}
 		else if( std::memcmp( id, "POLS", 4 ) == 0 )
 		{
-			if( isLwo2 && body + 4 <= end && std::memcmp( bytes.data() + body, "FACE", 4 ) == 0 )
+			polsBase = polys.size();
+			if( isLwo2 && body + 4 <= end &&
+				( std::memcmp( bytes.data() + body, "FACE", 4 ) == 0 ||
+				  std::memcmp( bytes.data() + body, "PTCH", 4 ) == 0 ) )
 			{
 				size_t p = body + 4;
 				while( p + 2 <= end )
@@ -802,10 +860,8 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 						p += c;
 						rec.verts.push_back( v );
 					}
-					if( rec.verts.size() >= 3 )
-					{
-						polys.push_back( std::move( rec ) );
-					}
+					// Always push to preserve 1:1 POLS index for PTAG / VMAD (R3-12)
+					polys.push_back( std::move( rec ) );
 				}
 			}
 			else if( isLwob )
@@ -840,10 +896,7 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 							rec.surfIdx = static_cast<uint32_t>( std::max( 0, sidx - 1 ) );
 						}
 					}
-					if( rec.verts.size() >= 3 )
-					{
-						polys.push_back( std::move( rec ) );
-					}
+					polys.push_back( std::move( rec ) );
 				}
 			}
 		}
@@ -861,9 +914,10 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 				uint32_t sidx = ReadLwoVX( bytes.data() + p, end - p, c2 );
 				if( c2 == 0 || p + c2 > end ) break;
 				p += c2;
-				if( polyIdx < polys.size() )
+				const size_t gPolyIdx = polsBase + static_cast<size_t>( polyIdx );
+				if( gPolyIdx < polys.size() )
 				{
-					polys[polyIdx].surfIdx = sidx;
+					polys[gPolyIdx].surfIdx = sidx;
 				}
 			}
 		}
@@ -885,8 +939,9 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 					float u = ReadBEF32( bytes.data() + p );
 					float vt = ReadBEF32( bytes.data() + p + 4 );
 					p += static_cast<size_t>( dim ) * 4;
-					if( v < vmapUv.size() && !vmapHasUv[v] )
+					if( v < vmapUv.size() )
 					{
+						// Last TXUV wins matching Model.cpp:2466-2473
 						vmapUv[v] = { u, 1.0f - vt };
 						vmapHasUv[v] = 1;
 					}
@@ -907,8 +962,9 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 						col[k] = static_cast<uint8_t>( std::max( 0.0f, std::min( 255.0f, f * 255.0f ) ) );
 					}
 					p += static_cast<size_t>( dim ) * 4;
-					if( v < vmapColor.size() && !vmapHasColor[v] )
+					if( v < vmapColor.size() )
 					{
+						// Last RGBA wins matching Model.cpp:2474-2480
 						vmapColor[v] = col;
 						vmapHasColor[v] = 1;
 					}
@@ -936,7 +992,7 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 					float u = ReadBEF32( bytes.data() + p );
 					float vt = ReadBEF32( bytes.data() + p + 4 );
 					p += static_cast<size_t>( dim ) * 4;
-					uint64_t key = ( static_cast<uint64_t>( poly ) << 32 ) | static_cast<uint64_t>( v );
+					uint64_t key = ( static_cast<uint64_t>( polsBase + poly ) << 32 ) | static_cast<uint64_t>( v );
 					vmadUv[key] = { u, 1.0f - vt };
 				}
 			}
@@ -958,7 +1014,7 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 						col[k] = static_cast<uint8_t>( std::max( 0.0f, std::min( 255.0f, f * 255.0f ) ) );
 					}
 					p += static_cast<size_t>( dim ) * 4;
-					uint64_t key = ( static_cast<uint64_t>( poly ) << 32 ) | static_cast<uint64_t>( v );
+					uint64_t key = ( static_cast<uint64_t>( polsBase + poly ) << 32 ) | static_cast<uint64_t>( v );
 					vmadColor[key] = col;
 				}
 			}
@@ -983,34 +1039,35 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 	for( size_t pi = 0; pi < polys.size(); ++pi )
 	{
 		const PolyRec& rec = polys[pi];
+		// Mirror Model.cpp:2438-2442: skip non-triangle polygons
+		if( rec.verts.size() != 3 )
+		{
+			continue;
+		}
 		const size_t sidx = ( rec.surfIdx < surfs.size() ) ? rec.surfIdx : 0;
 		Surface& surf = surfs[sidx];
-		for( size_t t = 1; t + 1 < rec.verts.size(); ++t )
+		for( int k = 0; k < 3; ++k )
 		{
-			const uint32_t tri[3] = { rec.verts[0], rec.verts[t], rec.verts[t + 1] };
-			for( int k = 0; k < 3; ++k )
+			uint32_t vi = rec.verts[static_cast<size_t>( k )];
+			if( vi >= points.size() ) vi = 0;
+			Vertex dv;
+			dv.xyz = points[vi];
+			uint64_t key = ( static_cast<uint64_t>( pi ) << 32 ) | static_cast<uint64_t>( vi );
+			auto itUv = vmadUv.find( key );
+			dv.uv = ( itUv != vmadUv.end() ) ? itUv->second : vmapUv[vi];
+			auto itCol = vmadColor.find( key );
+			if( itCol != vmadColor.end() )
 			{
-				uint32_t vi = tri[k];
-				if( vi >= points.size() ) vi = 0;
-				Vertex dv;
-				dv.xyz = points[vi];
-				uint64_t key = ( static_cast<uint64_t>( pi ) << 32 ) | static_cast<uint64_t>( vi );
-				auto itUv = vmadUv.find( key );
-				dv.uv = ( itUv != vmadUv.end() ) ? itUv->second : vmapUv[vi];
-				auto itCol = vmadColor.find( key );
-				if( itCol != vmadColor.end() )
-				{
-					std::memcpy( dv.color, itCol->second.data(), 4 );
-					dv.hasColor = true;
-				}
-				else if( vmapHasColor[vi] )
-				{
-					std::memcpy( dv.color, vmapColor[vi].data(), 4 );
-					dv.hasColor = true;
-				}
-				surf.indices.push_back( static_cast<uint32_t>( surf.verts.size() ) );
-				surf.verts.push_back( dv );
+				std::memcpy( dv.color, itCol->second.data(), 4 );
+				dv.hasColor = true;
 			}
+			else if( vmapHasColor[vi] )
+			{
+				std::memcpy( dv.color, vmapColor[vi].data(), 4 );
+				dv.hasColor = true;
+			}
+			surf.indices.push_back( static_cast<uint32_t>( surf.verts.size() ) );
+			surf.verts.push_back( dv );
 		}
 	}
 
@@ -1018,7 +1075,6 @@ bool LoadLwoBinary( const std::vector<uint8_t>& bytes, const std::string& source
 	{
 		if( !s.verts.empty() && !s.indices.empty() )
 		{
-			ComputeSmoothNormalsDoomCW( s );
 			outModel.surfaces.push_back( std::move( s ) );
 		}
 	}
@@ -1041,7 +1097,17 @@ bool LoadAseText( const std::vector<uint8_t>& bytes, const std::string& sourcePa
 	outModel.sourcePath = sourcePath;
 
 	TextScanner sc( bytes.data(), bytes.size() );
-	std::vector<std::string> materials;
+	struct AseMaterial
+	{
+		std::string name = "_default";
+		float uOffset = 0.0f;
+		float vOffset = 0.0f;
+		float uTiling = 1.0f;
+		float vTiling = 1.0f;
+		float angle = 0.0f;
+		bool hasDiffuseBitmap = false;
+	};
+	std::vector<AseMaterial> materials;
 	std::string tok;
 
 	while( sc.NextToken( tok ) )
@@ -1059,22 +1125,62 @@ bool LoadAseText( const std::vector<uint8_t>& bytes, const std::string& sourcePa
 					const bool validMat = ( idx >= 0 && idx < 65536 );
 					if( validMat && idx >= static_cast<int>( materials.size() ) )
 					{
-						materials.resize( static_cast<size_t>( idx + 1 ), "_default" );
+						materials.resize( static_cast<size_t>( idx + 1 ) );
 					}
 					int depth = 1;
+					int diffuseDepth = -1;
 					while( depth > 0 && sc.NextToken( tok ) )
 					{
-						if( tok == "{" ) ++depth;
-						else if( tok == "}" ) --depth;
-						else if( tok == "*BITMAP" && depth >= 1 )
+						if( tok == "{" )
 						{
-							std::string bmp;
-							sc.NextToken( bmp );
-							std::string clean = CanonicalPath( bmp );
-							size_t basePos = clean.find( "base/" );
-							if( basePos != std::string::npos ) clean = clean.substr( basePos + 5 );
-							clean = StripExtension( clean );
-							if( validMat && !clean.empty() ) materials[static_cast<size_t>( idx )] = clean;
+							++depth;
+						}
+						else if( tok == "}" )
+						{
+							if( depth == diffuseDepth ) diffuseDepth = -1;
+							--depth;
+						}
+						else if( tok == "*MAP_DIFFUSE" && depth == 1 )
+						{
+							if( sc.NextToken( tok ) && tok == "{" )
+							{
+								++depth;
+								diffuseDepth = depth;
+							}
+						}
+						else if( tok == "*MATERIAL_NAME" && depth == 1 )
+						{
+							std::string mname;
+							if( sc.NextToken( mname ) && validMat && !materials[static_cast<size_t>( idx )].hasDiffuseBitmap )
+							{
+								std::string clean = StripExtension( OsPathToRelativeDoom( mname ) );
+								if( !clean.empty() ) materials[static_cast<size_t>( idx )].name = clean;
+							}
+						}
+						else if( diffuseDepth > 0 && depth == diffuseDepth )
+						{
+							if( tok == "*BITMAP" )
+							{
+								std::string bmp;
+								if( sc.NextToken( bmp ) && validMat )
+								{
+									std::string rel = OsPathToRelativeDoom( bmp );
+									if( ToLowerAscii( rel ) != "none" || !materials[static_cast<size_t>( idx )].hasDiffuseBitmap )
+									{
+										std::string clean = StripExtension( rel );
+										if( !clean.empty() )
+										{
+											materials[static_cast<size_t>( idx )].name = clean;
+											materials[static_cast<size_t>( idx )].hasDiffuseBitmap = true;
+										}
+									}
+								}
+							}
+							else if( tok == "*UVW_U_OFFSET" && validMat ) { sc.NextFloat( materials[static_cast<size_t>( idx )].uOffset ); }
+							else if( tok == "*UVW_V_OFFSET" && validMat ) { sc.NextFloat( materials[static_cast<size_t>( idx )].vOffset ); }
+							else if( tok == "*UVW_U_TILING" && validMat ) { sc.NextFloat( materials[static_cast<size_t>( idx )].uTiling ); }
+							else if( tok == "*UVW_V_TILING" && validMat ) { sc.NextFloat( materials[static_cast<size_t>( idx )].vTiling ); }
+							else if( tok == "*UVW_ANGLE" && validMat ) { sc.NextFloat( materials[static_cast<size_t>( idx )].angle ); }
 						}
 					}
 				}
@@ -1084,11 +1190,23 @@ bool LoadAseText( const std::vector<uint8_t>& bytes, const std::string& sourcePa
 		{
 			if( !sc.Expect( "{", outErr ) ) return false;
 			int matRef = -1;
+			float tm[3][3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
 			std::vector<Vec3> verts;
 			std::vector<Vec2> tverts;
-			struct Face { int v[3] = { 0,0,0 }; int tv[3] = { 0,0,0 }; Vec3 vn[3]; bool hasN = false; };
+			std::vector<std::array<uint8_t, 4>> cverts;
+			struct Face
+			{
+				int v[3] = { 0,0,0 };
+				int tv[3] = { 0,0,0 };
+				int cv[3] = { 0,0,0 };
+				Vec3 vn[3] = {};
+				bool hasVN[3] = { false, false, false };
+			};
 			std::vector<Face> faces;
 			bool hasTVFaces = false;
+			bool hasCVFaces = false;
+			bool normalsParsed = false;
+			int curNormalFace = -1;
 
 			int depth = 1;
 			while( depth > 0 && sc.NextToken( tok ) )
@@ -1096,10 +1214,15 @@ bool LoadAseText( const std::vector<uint8_t>& bytes, const std::string& sourcePa
 				if( tok == "{" ) { ++depth; }
 				else if( tok == "}" ) { --depth; }
 				else if( tok == "*MATERIAL_REF" ) { sc.NextInt( matRef ); }
+				else if( tok == "*TM_ROW0" ) { sc.NextFloat( tm[0][0] ); sc.NextFloat( tm[0][1] ); sc.NextFloat( tm[0][2] ); }
+				else if( tok == "*TM_ROW1" ) { sc.NextFloat( tm[1][0] ); sc.NextFloat( tm[1][1] ); sc.NextFloat( tm[1][2] ); }
+				else if( tok == "*TM_ROW2" ) { sc.NextFloat( tm[2][0] ); sc.NextFloat( tm[2][1] ); sc.NextFloat( tm[2][2] ); }
 				else if( tok == "*MESH_NUMVERTEX" ) { int n = 0; sc.NextInt( n ); verts.resize( static_cast<size_t>( std::min<int64_t>( std::max( 0, n ), static_cast<int64_t>( bytes.size() / 4 + 16 ) ) ) ); }
 				else if( tok == "*MESH_NUMFACES" ) { int n = 0; sc.NextInt( n ); faces.resize( static_cast<size_t>( std::min<int64_t>( std::max( 0, n ), static_cast<int64_t>( bytes.size() / 4 + 16 ) ) ) ); }
 				else if( tok == "*MESH_NUMTVERTEX" ) { int n = 0; sc.NextInt( n ); tverts.resize( static_cast<size_t>( std::min<int64_t>( std::max( 0, n ), static_cast<int64_t>( bytes.size() / 4 + 16 ) ) ) ); }
 				else if( tok == "*MESH_NUMTVFACES" ) { int n = 0; sc.NextInt( n ); hasTVFaces = ( n > 0 ); }
+				else if( tok == "*MESH_NUMCVERTEX" ) { int n = 0; sc.NextInt( n ); cverts.resize( static_cast<size_t>( std::min<int64_t>( std::max( 0, n ), static_cast<int64_t>( bytes.size() / 4 + 16 ) ) ), { 255, 255, 255, 255 } ); }
+				else if( tok == "*MESH_NUMCVFACES" ) { int n = 0; sc.NextInt( n ); hasCVFaces = ( n > 0 ); }
 				else if( tok == "*MESH_VERTEX" )
 				{
 					int i = 0; Vec3 p;
@@ -1114,13 +1237,56 @@ bool LoadAseText( const std::vector<uint8_t>& bytes, const std::string& sourcePa
 					std::string faceIdxTok;
 					if( !sc.NextToken( faceIdxTok ) ) break;
 					int f = std::atoi( faceIdxTok.c_str() );
-					int a = 0, b = 0, c = 0;
-					for( int step = 0; step < 32 && sc.NextToken( tok ); ++step )
+					size_t colonMark = sc.Mark();
+					if( sc.NextToken( tok ) && tok != ":" )
 					{
-						if( tok == "}" ) { --depth; break; }
-						if( tok == "A" ) { sc.NextToken( tok ); sc.NextInt( a ); }
-						else if( tok == "B" ) { sc.NextToken( tok ); sc.NextInt( b ); }
-						else if( tok == "C" ) { sc.NextToken( tok ); sc.NextInt( c ); break; }
+						sc.Restore( colonMark );
+					}
+					int a = 0, b = 0, c = 0;
+					for( int step = 0; step < 32; ++step )
+					{
+						size_t beforeTok = sc.Mark();
+						if( !sc.NextToken( tok ) ) break;
+						if( tok == "}" || ( !tok.empty() && tok[0] == '*' ) )
+						{
+							sc.Restore( beforeTok );
+							break;
+						}
+						if( tok == "A:" )
+						{
+							sc.NextInt( a );
+						}
+						else if( tok == "A" )
+						{
+							size_t m = sc.Mark();
+							std::string maybeColon;
+							if( sc.NextToken( maybeColon ) && maybeColon != ":" ) sc.Restore( m );
+							sc.NextInt( a );
+						}
+						else if( tok == "B:" )
+						{
+							sc.NextInt( b );
+						}
+						else if( tok == "B" )
+						{
+							size_t m = sc.Mark();
+							std::string maybeColon;
+							if( sc.NextToken( maybeColon ) && maybeColon != ":" ) sc.Restore( m );
+							sc.NextInt( b );
+						}
+						else if( tok == "C:" )
+						{
+							sc.NextInt( c );
+							break;
+						}
+						else if( tok == "C" )
+						{
+							size_t m = sc.Mark();
+							std::string maybeColon;
+							if( sc.NextToken( maybeColon ) && maybeColon != ":" ) sc.Restore( m );
+							sc.NextInt( c );
+							break;
+						}
 					}
 					if( f >= 0 && static_cast<size_t>( f ) < faces.size() )
 					{
@@ -1151,13 +1317,79 @@ bool LoadAseText( const std::vector<uint8_t>& bytes, const std::string& sourcePa
 						faces[static_cast<size_t>( f )].tv[2] = b;
 					}
 				}
+				else if( tok == "*MESH_VERTCOL" )
+				{
+					int i = 0; float r = 1.0f, g = 1.0f, b = 1.0f;
+					if( sc.NextInt( i ) && sc.NextFloat( r ) && sc.NextFloat( g ) && sc.NextFloat( b ) &&
+						i >= 0 && static_cast<size_t>( i ) < cverts.size() )
+					{
+						auto toU8 = []( float f ) -> uint8_t
+						{
+							return static_cast<uint8_t>( std::max( 0.0f, std::min( 255.0f, f * 255.0f ) ) );
+						};
+						cverts[static_cast<size_t>( i )] = { toU8( r ), toU8( g ), toU8( b ), 255 };
+					}
+				}
+				else if( tok == "*MESH_CFACE" )
+				{
+					int f = 0, a = 0, b = 0, c = 0;
+					if( sc.NextInt( f ) && sc.NextInt( a ) && sc.NextInt( b ) && sc.NextInt( c ) &&
+						f >= 0 && static_cast<size_t>( f ) < faces.size() )
+					{
+						// Match Model_ase.cpp:464: {0, 2, 1}
+						faces[static_cast<size_t>( f )].cv[0] = a;
+						faces[static_cast<size_t>( f )].cv[1] = c;
+						faces[static_cast<size_t>( f )].cv[2] = b;
+					}
+				}
+				else if( tok == "*MESH_FACENORMAL" )
+				{
+					int fIdx = 0; float nx = 0.0f, ny = 0.0f, nz = 1.0f;
+					if( sc.NextInt( fIdx ) && sc.NextFloat( nx ) && sc.NextFloat( ny ) && sc.NextFloat( nz ) )
+					{
+						normalsParsed = true;
+						curNormalFace = fIdx;
+					}
+				}
+				else if( tok == "*MESH_VERTEXNORMAL" )
+				{
+					int vIdx = 0; float nx = 0.0f, ny = 0.0f, nz = 1.0f;
+					if( sc.NextInt( vIdx ) && sc.NextFloat( nx ) && sc.NextFloat( ny ) && sc.NextFloat( nz ) &&
+						curNormalFace >= 0 && static_cast<size_t>( curNormalFace ) < faces.size() )
+					{
+						normalsParsed = true;
+						Vec3 xformN = {
+							nx * tm[0][0] + ny * tm[1][0] + nz * tm[2][0],
+							nx * tm[0][1] + ny * tm[1][1] + nz * tm[2][1],
+							nx * tm[0][2] + ny * tm[1][2] + nz * tm[2][2]
+						};
+						xformN = Normalize3( xformN, { 0.0f, 0.0f, 1.0f } );
+						Face& fc = faces[static_cast<size_t>( curNormalFace )];
+						for( int k = 0; k < 3; ++k )
+						{
+							if( fc.v[k] == vIdx )
+							{
+								fc.vn[k] = xformN;
+								fc.hasVN[k] = true;
+							}
+						}
+					}
+				}
 			}
 
 			if( !verts.empty() && !faces.empty() )
 			{
+				const AseMaterial* mat = ( matRef >= 0 && static_cast<size_t>( matRef ) < materials.size() )
+					? &materials[static_cast<size_t>( matRef )] : nullptr;
+				const float uOffset = mat ? -mat->uOffset : 0.0f;
+				const float vOffset = mat ? mat->vOffset : 0.0f;
+				const float uTiling = mat ? mat->uTiling : 1.0f;
+				const float vTiling = mat ? mat->vTiling : 1.0f;
+				const float texSin = mat ? std::sin( mat->angle ) : 0.0f;
+				const float texCos = mat ? std::cos( mat->angle ) : 1.0f;
+
 				Surface surf;
-				surf.material = ( matRef >= 0 && static_cast<size_t>( matRef ) < materials.size() )
-					? materials[static_cast<size_t>( matRef )] : "_default";
+				surf.material = ( mat && !mat->name.empty() ) ? mat->name : "_default";
 				for( const Face& f : faces )
 				{
 					for( int k = 0; k < 3; ++k )
@@ -1168,13 +1400,26 @@ bool LoadAseText( const std::vector<uint8_t>& bytes, const std::string& sourcePa
 						if( hasTVFaces && !tverts.empty() )
 						{
 							int ti = ( f.tv[k] >= 0 && static_cast<size_t>( f.tv[k] ) < tverts.size() ) ? f.tv[k] : 0;
-							dv.uv = tverts[static_cast<size_t>( ti )];
+							const Vec2& tv = tverts[static_cast<size_t>( ti )];
+							float u = tv.x * uTiling + uOffset;
+							float v = tv.y * vTiling + vOffset;
+							dv.uv = { u * texCos + v * texSin, u * ( -texSin ) + v * texCos };
+						}
+						if( hasCVFaces && !cverts.empty() )
+						{
+							int ci = ( f.cv[k] >= 0 && static_cast<size_t>( f.cv[k] ) < cverts.size() ) ? f.cv[k] : 0;
+							std::memcpy( dv.color, cverts[static_cast<size_t>( ci )].data(), 4 );
+							dv.hasColor = true;
+						}
+						if( normalsParsed && f.hasVN[k] )
+						{
+							dv.normal = f.vn[k];
+							dv.hasNormal = true;
 						}
 						surf.indices.push_back( static_cast<uint32_t>( surf.verts.size() ) );
 						surf.verts.push_back( dv );
 					}
 				}
-				ComputeSmoothNormalsDoomCW( surf );
 				outModel.surfaces.push_back( std::move( surf ) );
 			}
 		}
@@ -1298,10 +1543,10 @@ bool LoadMaText( const std::vector<uint8_t>& bytes, const std::string& sourcePat
 
 	auto skipSetAttrFlags = []( const std::vector<std::string>& toks, size_t p ) -> size_t
 	{
-		while( p < toks.size() && toks[p][0] == '-' &&
+		while( p < toks.size() && !toks[p].empty() && toks[p][0] == '-' &&
 			!std::isdigit( static_cast<unsigned char>( toks[p].size() > 1 ? toks[p][1] : 0 ) ) )
 		{
-			if( ( toks[p] == "-type" || toks[p] == "-s" || toks[p] == "-ch" ) && p + 1 < toks.size() )
+			if( ( toks[p] == "-type" || toks[p] == "-s" || toks[p] == "-ch" || toks[p] == "-k" || toks[p] == "-l" || toks[p] == "-ca" || toks[p] == "-cb" ) && p + 1 < toks.size() )
 			{
 				p += 2;
 			}
@@ -1320,7 +1565,15 @@ bool LoadMaText( const std::vector<uint8_t>& bytes, const std::string& sourcePat
 	};
 	std::vector<MaFace> faces;
 
-	auto flushCurrentMesh = [&]( const std::string& matName )
+	std::string curNodeType;
+	std::string curNodeName;
+	std::unordered_map<std::string, std::string> filePaths;   // fileNode -> texture path
+	std::unordered_map<std::string, std::string> matChild;    // matNode -> child matNode
+	std::unordered_map<std::string, std::string> matFile;     // matNode -> fileNode
+	std::unordered_map<std::string, std::string> meshMatNode; // meshName -> shadingEngine name
+	std::vector<std::pair<std::string, Surface>> pendingMeshes;
+
+	auto flushCurrentMesh = [&]( const std::string& meshName )
 	{
 		if( verts.empty() || faces.empty() || edges.empty() )
 		{
@@ -1331,7 +1584,7 @@ bool LoadMaText( const std::vector<uint8_t>& bytes, const std::string& sourcePat
 			return;
 		}
 		Surface surf;
-		surf.material = matName.empty() ? "_default" : matName;
+		surf.material = "_default";
 		for( const MaFace& mf : faces )
 		{
 			std::vector<int> polyVerts;
@@ -1368,10 +1621,9 @@ bool LoadMaText( const std::vector<uint8_t>& bytes, const std::string& sourcePat
 				}
 			}
 		}
-		ComputeSmoothNormalsDoomCW( surf );
 		if( !surf.verts.empty() && !surf.indices.empty() )
 		{
-			outModel.surfaces.push_back( std::move( surf ) );
+			pendingMeshes.emplace_back( meshName, std::move( surf ) );
 		}
 		verts.clear();
 		uvs.clear();
@@ -1379,21 +1631,75 @@ bool LoadMaText( const std::vector<uint8_t>& bytes, const std::string& sourcePat
 		faces.clear();
 	};
 
-	std::string lastMat = "_default";
+	std::string curMeshName;
 	for( const std::string& cmd : cmds )
 	{
 		auto toks = tokenizeCmd( cmd );
 		if( toks.empty() ) continue;
-		if( toks[0] == "createNode" && toks.size() >= 2 && toks[1] == "mesh" )
+		if( toks[0] == "createNode" && toks.size() >= 2 )
 		{
-			flushCurrentMesh( lastMat );
+			curNodeType = toks[1];
+			curNodeName.clear();
+			for( size_t ti = 2; ti + 1 < toks.size(); ++ti )
+			{
+				if( toks[ti] == "-n" || toks[ti] == "-name" )
+				{
+					curNodeName = toks[ti + 1];
+					break;
+				}
+			}
+			if( curNodeType == "mesh" )
+			{
+				flushCurrentMesh( curMeshName );
+				curMeshName = curNodeName;
+			}
+		}
+		else if( toks[0] == "connectAttr" && toks.size() >= 3 )
+		{
+			auto splitAttr = []( const std::string& full, std::string& node, std::string& attr ) -> bool
+			{
+				size_t dot = full.find( '.' );
+				if( dot == std::string::npos ) return false;
+				node = full.substr( 0, dot );
+				attr = full.substr( dot + 1 );
+				return true;
+			};
+			std::string sNode, sAttr, dNode, dAttr;
+			if( splitAttr( toks[1], sNode, sAttr ) && splitAttr( toks[2], dNode, dAttr ) )
+			{
+				if( sAttr.find( "oc" ) != std::string::npos )
+				{
+					if( filePaths.find( sNode ) != filePaths.end() )
+					{
+						matFile[dNode] = sNode;
+					}
+					else
+					{
+						matChild[dNode] = sNode;
+					}
+				}
+				if( sAttr.find( "iog" ) != std::string::npos )
+				{
+					meshMatNode[sNode] = dNode;
+				}
+			}
 		}
 		else if( toks[0] == "setAttr" && toks.size() >= 3 )
 		{
-			const std::string& attr = toks[1];
-			if( attr.find( ".vt[" ) == 0 )
+			size_t attrIdx = skipSetAttrFlags( toks, 1 );
+			if( attrIdx >= toks.size() ) continue;
+			const std::string& attr = toks[attrIdx];
+			size_t p = skipSetAttrFlags( toks, attrIdx + 1 );
+
+			if( curNodeType == "file" && attr.find( ".ftn" ) == 0 && !curNodeName.empty() )
 			{
-				size_t p = skipSetAttrFlags( toks, 2 );
+				if( p < toks.size() )
+				{
+					filePaths[curNodeName] = toks[p];
+				}
+			}
+			else if( attr.find( ".vt" ) == 0 )
+			{
 				while( p + 2 < toks.size() )
 				{
 					float x = std::strtof( toks[p++].c_str(), nullptr );
@@ -1403,9 +1709,8 @@ bool LoadMaText( const std::vector<uint8_t>& bytes, const std::string& sourcePat
 					verts.push_back( { x, -z, y } );
 				}
 			}
-			else if( attr.find( ".uvst[0].uvsp[" ) == 0 || attr.find( ".uvsp[" ) != std::string::npos )
+			else if( attr.find( ".uvst[0].uvsp" ) == 0 || attr.find( ".uvsp" ) != std::string::npos )
 			{
-				size_t p = skipSetAttrFlags( toks, 2 );
 				while( p + 1 < toks.size() )
 				{
 					float u = std::strtof( toks[p++].c_str(), nullptr );
@@ -1413,9 +1718,8 @@ bool LoadMaText( const std::vector<uint8_t>& bytes, const std::string& sourcePat
 					uvs.push_back( { u, 1.0f - v } );
 				}
 			}
-			else if( attr.find( ".ed[" ) == 0 )
+			else if( attr.find( ".ed" ) == 0 )
 			{
-				size_t p = skipSetAttrFlags( toks, 2 );
 				while( p + 2 < toks.size() )
 				{
 					int v0 = std::atoi( toks[p++].c_str() );
@@ -1424,9 +1728,8 @@ bool LoadMaText( const std::vector<uint8_t>& bytes, const std::string& sourcePat
 					edges.emplace_back( v0, v1 );
 				}
 			}
-			else if( attr.find( ".fc[" ) == 0 )
+			else if( attr.find( ".fc" ) == 0 )
 			{
-				size_t p = skipSetAttrFlags( toks, 2 );
 				while( p < toks.size() )
 				{
 					if( toks[p] == "f" && p + 1 < toks.size() )
@@ -1467,7 +1770,34 @@ bool LoadMaText( const std::vector<uint8_t>& bytes, const std::string& sourcePat
 		}
 	}
 	( void )faceEdgeLoops;
-	flushCurrentMesh( lastMat );
+	flushCurrentMesh( curMeshName );
+
+	for( auto& pm : pendingMeshes )
+	{
+		auto mit = meshMatNode.find( pm.first );
+		if( mit != meshMatNode.end() )
+		{
+			std::string cur = mit->second;
+			for( int hop = 0; hop < 16; ++hop )
+			{
+				auto fit = matFile.find( cur );
+				if( fit != matFile.end() )
+				{
+					auto pit = filePaths.find( fit->second );
+					if( pit != filePaths.end() )
+					{
+						std::string rel = StripExtension( OsPathToRelativeDoom( pit->second ) );
+						if( !rel.empty() ) pm.second.material = rel;
+					}
+					break;
+				}
+				auto cit = matChild.find( cur );
+				if( cit == matChild.end() ) break;
+				cur = cit->second;
+			}
+		}
+		outModel.surfaces.push_back( std::move( pm.second ) );
+	}
 
 	if( outModel.surfaces.empty() )
 	{
@@ -1550,8 +1880,8 @@ bool LoadMd3Binary( const std::vector<uint8_t>& bytes, const std::string& source
 					ReadLEI16( vp + 4 ) * kMd3Scale
 				};
 				// Quake 3 MD3 normal layout: low byte vp[6] = lng (polar from +Z), high byte vp[7] = lat (azimuth)
-				float lng = static_cast<float>( vp[6] ) * ( 2.0f * 3.14159265359f / 255.0f );
-				float lat = static_cast<float>( vp[7] ) * ( 2.0f * 3.14159265359f / 255.0f );
+				float lng = static_cast<float>( vp[6] ) * ( 2.0f * 3.14159265359f / 256.0f );
+				float lat = static_cast<float>( vp[7] ) * ( 2.0f * 3.14159265359f / 256.0f );
 				dv.normal = Normalize3( {
 					std::cos( lat ) * std::sin( lng ),
 					std::sin( lat ) * std::sin( lng ),

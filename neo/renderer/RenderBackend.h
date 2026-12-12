@@ -53,7 +53,7 @@ If you have questions concerning this license or the applicable additional terms
 
 class PprPass;
 class SsrRtPass;
-class idRenderModel;
+class idRenderWorldLocal;
 
 struct tmu_t
 {
@@ -515,6 +515,7 @@ private:
 	// program. All three are set at the start of every view and are false in every view that is not the main view ----
 	SsrPass*						ssrPass;
 	SsrRtPass*						ssrRtPass;
+	bool							ssrRtDebugOverlay;
 	bool							ssrView;
 	bool							ssrCensusView;
 	bool							ssrRoughSurf;
@@ -816,10 +817,11 @@ private:
 public:
 
 	void				ResetPipelineCache();
-	void				SsrRtInvalidateWorld();
+	void				SsrRtInvalidateWorld( const idRenderWorldLocal* world = NULL );
 	void				SsrRtInvalidateImages();
-	void				SsrRtInvalidateModel( const idRenderModel* model );
+	void				SsrRtInvalidateModel( uint64 modelId, uint32 geomGen );
 	void				SsrRtClearSsrCache();
+	friend void			R_SsrRtPublish();
 	// ---- WP-DEC1 / H5 ( Wave 3A ): runtime _currentNormals decal stamps & future SinkX stain/decal hooks ----
 	void				RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, int numDrawSurfs );
 	void				RB_RunH5GbufferStamps( const viewDef_t* _viewDef );

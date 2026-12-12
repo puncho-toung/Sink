@@ -137,6 +137,9 @@ struct DeviceCreationParameters
 	// samples ( 1 always ). Queried during device init ( Vulkan's image format properties, D3D12's quality levels ) ----
 	uint32_t msaaSampleMask = 1;
 	// ---- END TRACK J ----
+
+	// WP-RTSSR (R1-18): Vulkan non-UPDATE_AFTER_BIND sampled image limit (min of per-stage and per-set limits; 0 = unknown)
+	uint32_t maxNonUabSampledImages = 0;
 };
 
 struct DefaultMessageCallback : public nvrhi::IMessageCallback

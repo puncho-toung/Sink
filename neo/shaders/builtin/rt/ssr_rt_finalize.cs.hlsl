@@ -39,8 +39,9 @@ RWStructuredBuffer<uint> u_MissCounter  : register( u1 );
 void main()
 {
 	const uint count = min( u_MissCounter[0], g_Rt.counts.z );
-	u_IndirectArgs[0] = ( count + 63u ) / 64u;
-	u_IndirectArgs[1] = 1u;
+	const uint groups = ( count + 63u ) / 64u;
+	u_IndirectArgs[0] = min( groups, 1024u );
+	u_IndirectArgs[1] = ( groups + 1023u ) / 1024u;
 	u_IndirectArgs[2] = 1u;
 	u_MissCounter[0] = count;
 }

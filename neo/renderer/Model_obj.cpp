@@ -106,6 +106,89 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 		return -1;
 	};
 
+	auto parseAsciiFloat = []( const char* s, const char** outEnd ) -> float
+	{
+		while( *s == ' ' || *s == '\t' )
+		{
+			s++;
+		}
+		const char* start = s;
+		bool neg = false;
+		if( *s == '-' )
+		{
+			neg = true;
+			s++;
+		}
+		else if( *s == '+' )
+		{
+			s++;
+		}
+		double val = 0.0;
+		bool anyDigit = false;
+		while( *s >= '0' && *s <= '9' )
+		{
+			val = val * 10.0 + ( *s - '0' );
+			anyDigit = true;
+			s++;
+		}
+		if( *s == '.' )
+		{
+			s++;
+			double frac = 0.1;
+			while( *s >= '0' && *s <= '9' )
+			{
+				val += ( *s - '0' ) * frac;
+				frac *= 0.1;
+				anyDigit = true;
+				s++;
+			}
+		}
+		if( !anyDigit )
+		{
+			if( outEnd ) *outEnd = start;
+			return 0.0f;
+		}
+		if( *s == 'e' || *s == 'E' )
+		{
+			const char* expStart = s;
+			s++;
+			bool expNeg = false;
+			if( *s == '-' )
+			{
+				expNeg = true;
+				s++;
+			}
+			else if( *s == '+' )
+			{
+				s++;
+			}
+			int expVal = 0;
+			bool expDigits = false;
+			while( *s >= '0' && *s <= '9' )
+			{
+				expVal = expVal * 10 + ( *s - '0' );
+				expDigits = true;
+				s++;
+			}
+			if( expDigits )
+			{
+				val *= pow( 10.0, expNeg ? -expVal : expVal );
+			}
+			else
+			{
+				s = expStart;
+			}
+		}
+		if( outEnd ) *outEnd = s;
+		return ( float )( neg ? -val : val );
+	};
+
+	struct objFaceCorner_t
+	{
+		int v, vt, vn;
+	};
+	idList<objFaceCorner_t> poly;
+
 	const char* cur = objFileBuffer;
 	const char* end = objFileBuffer + length;
 
@@ -124,16 +207,10 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 			cur++;
 		}
 
-		// Strip comments
-		int commentPos = line.Find( '#' );
-		if( commentPos >= 0 )
-		{
-			line = line.Left( commentPos );
-		}
 		line.StripLeading( ' ' );
 		line.StripLeading( '\t' );
 		line.StripTrailingWhitespace();
-		if( line.IsEmpty() )
+		if( line.IsEmpty() || line[0] == '#' )
 		{
 			continue;
 		}
@@ -154,35 +231,35 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 		if( kw == "v" )
 		{
 			idVec3 vertex( 0.0f, 0.0f, 0.0f );
-			char* next = nullptr;
-			vertex.x = strtof( rest, &next );
+			const char* next = rest;
+			vertex.x = parseAsciiFloat( rest, &next );
 			if( next != rest )
 			{
-				vertex.y = strtof( next, &next );
-				vertex.z = strtof( next, &next );
+				vertex.y = parseAsciiFloat( next, &next );
+				vertex.z = parseAsciiFloat( next, &next );
 			}
 			vertexes.Append( vertex );
 		}
 		else if( kw == "vt" )
 		{
 			idVec2 st( 0.0f, 1.0f );
-			char* next = nullptr;
-			st.x = strtof( rest, &next );
+			const char* next = rest;
+			st.x = parseAsciiFloat( rest, &next );
 			if( next != rest )
 			{
-				st.y = 1.0f - strtof( next, &next );
+				st.y = 1.0f - parseAsciiFloat( next, &next );
 			}
 			texCoords.Append( st );
 		}
 		else if( kw == "vn" )
 		{
 			idVec3 normal( 0.0f, 0.0f, 1.0f );
-			char* next = nullptr;
-			normal.x = strtof( rest, &next );
+			const char* next = rest;
+			normal.x = parseAsciiFloat( rest, &next );
 			if( next != rest )
 			{
-				normal.y = strtof( next, &next );
-				normal.z = strtof( next, &next );
+				normal.y = parseAsciiFloat( next, &next );
+				normal.z = parseAsciiFloat( next, &next );
 			}
 			normals.Append( normal );
 		}
@@ -206,11 +283,7 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 		}
 		else if( kw == "f" )
 		{
-			struct objFaceCorner_t
-			{
-				int v, vt, vn;
-			};
-			idList<objFaceCorner_t> poly;
+			poly.SetNum( 0 );
 
 			const char* s = rest;
 			while( *s != '\0' )
@@ -219,7 +292,7 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 				{
 					s++;
 				}
-				if( *s == '\0' )
+				if( *s == '\0' || *s == '#' )
 				{
 					break;
 				}

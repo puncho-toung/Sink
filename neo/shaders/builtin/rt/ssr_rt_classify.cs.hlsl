@@ -42,7 +42,28 @@ Texture2D<float4>	t_Normals	: register( t2 );
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Trace : register( u0 );
 RWStructuredBuffer<uint>	u_MissList		: register( u1 );
 RWStructuredBuffer<uint>	u_MissCounter	: register( u2 );
+VK_IMAGE_FORMAT( "rgba8" ) RWTexture2D<float4> u_Debug : register( u3 );
 // *INDENT-ON*
+
+void RtWriteDebug2x2( int2 h, float4 col )
+{
+	const int2 origin = g_Ssr.viewOrigin.xy;
+	const int2 limit = origin + int2( g_Ssr.viewSize.xy );
+	const int2 base = origin + h * 2;
+	[unroll]
+	for( int dy = 0; dy < 2; ++dy )
+	{
+		[unroll]
+		for( int dx = 0; dx < 2; ++dx )
+		{
+			const int2 p = base + int2( dx, dy );
+			if( p.x < limit.x && p.y < limit.y )
+			{
+				u_Debug[p] = col;
+			}
+		}
+	}
+}
 
 [numthreads( 8, 8, 1 )]
 void main( uint3 dispatchId : SV_DispatchThreadID )
@@ -53,17 +74,28 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		return;
 	}
 
+	const int debugMode = int( g_Rt.rtParms0.w + 0.5 );
+	const float4 debugBg = ( debugMode == 1 ) ? float4( 0.05, 0.05, 0.05, 1.0 ) : float4( 0.0, 0.0, 0.0, 1.0 );
+
 	const int2 pixel = min( h * 2, int2( g_Ssr.viewSize.xy ) - 1 );
 	const float4 normalRoughness = SsrRtLoadNormalRoughness( g_Ssr, t_Normals, pixel );
 	const float maxRough = min( g_Ssr.parms0.y, g_Rt.rtParms0.x );
 	if( !( normalRoughness.w < maxRough ) || dot( normalRoughness.xyz, normalRoughness.xyz ) <= 0.25 )
 	{
+		if( debugMode == 1 || debugMode == 3 )
+		{
+			RtWriteDebug2x2( h, debugBg );
+		}
 		return;
 	}
 
 	const float z0 = SsrRtLoadDepth0( g_Ssr, t_Depth0, pixel );
 	if( !( z0 > SSR_DEPTH_FAR ) )
 	{
+		if( debugMode == 1 || debugMode == 3 )
+		{
+			RtWriteDebug2x2( h, debugBg );
+		}
 		return;
 	}
 
@@ -72,18 +104,21 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float3 dir = reflect( toPixel, normalRoughness.xyz );
 	if( dot( dir, normalRoughness.xyz ) <= 0.0 )
 	{
+		if( debugMode == 1 || debugMode == 3 )
+		{
+			RtWriteDebug2x2( h, debugBg );
+		}
 		return;
 	}
 
 	const float4 ssrVal = u_Trace[h];
-	const int debugMode = int( g_Rt.rtParms0.w + 0.5 );
 	const bool needRt = ( ssrVal.a < g_Rt.rtParms0.y ) || ( debugMode == 2 ) || ( debugMode == 3 );
 
 	if( !needRt )
 	{
 		if( debugMode == 1 )
 		{
-			u_Trace[h] = float4( 0.0, 0.6, 0.0, max( ssrVal.a, 1.0 ) );
+			RtWriteDebug2x2( h, float4( 0.0, 0.6, 0.0, 1.0 ) );
 		}
 		return;
 	}

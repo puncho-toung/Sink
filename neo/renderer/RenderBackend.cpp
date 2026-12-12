@@ -9712,6 +9712,7 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 		portalSkyValid = false;
 	}
 	ssrView = false;
+	ssrRtDebugOverlay = false;
 	ssrCensusView = false;
 	ssrRoughSurf = false;
 	ssrChainView = false;		// WP-K6
@@ -10002,9 +10003,11 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 			}
 			ssrPass->SetRenderOrigin( idVec3( float( _viewDef->renderOrigin.x ), float( _viewDef->renderOrigin.y ), float( _viewDef->renderOrigin.z ) ) );
 			traced = ssrPass->TraceOnly( commandList, constants, hiZ, normals, ssrFogVolume, ssrFogResolved, &ssrFogParms );
-			if( traced && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->renderWorld != NULL )
+			if( traced && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL )
 			{
-				( void )ssrRtPass->Execute( commandList, _viewDef, ssrPass, hiZ, normals, ssrFogVolume, ssrFogResolved, tr.frameCount );
+				const bool rtRan = ssrRtPass->Execute( commandList, _viewDef, ssrPass, hiZ, normals, ssrFogVolume, ssrFogResolved, tr.frameCount );
+				const int rtDbg = r_ssrRtDebug.GetInteger();
+				ssrRtDebugOverlay = rtRan && ( rtDbg == 1 || rtDbg == 3 );
 			}
 		}
 	}
@@ -12653,7 +12656,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// ---- END TRACK G ----
 	}
 	// ---- TRACK K ( WP-K4 ): r_ssrDebug's picture over the view's place in the window ----
-	if( ssrView && r_ssrDebug.GetInteger() > 0 )
+	if( ssrView && ( r_ssrDebug.GetInteger() > 0 || ssrRtDebugOverlay ) )
 	{
 		nvrhi::ITexture* debug = ssrPass->DrawDebug( commandList, r_ssrDebug.GetInteger(), r_ssrDebugLevel.GetInteger(),
 									 globalImages->gbufferNormalsRoughnessImage->GetTextureHandle(), globalImages->hierarchicalZbufferImage->GetTextureHandle() );

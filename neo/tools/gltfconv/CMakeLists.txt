@@ -24,13 +24,13 @@ set(GLTFCONV_SOURCES
 
 set(GLTFCONV_THIRDPARTY_SOURCES
 	cgltf_write_impl.c
-	${CMAKE_SOURCE_DIR}/libs/cgltf/cgltf_impl.c
-	${CMAKE_SOURCE_DIR}/libs/ufbx/ufbx.c
-	${CMAKE_SOURCE_DIR}/libs/mikktspace/mikktspace.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/cgltf/cgltf_impl.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/ufbx/ufbx.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/mikktspace/mikktspace.c
 )
 
 if(NOT ZLIB_FOUND)
-	file(GLOB GLTFCONV_ZLIB_SOURCES ${CMAKE_SOURCE_DIR}/libs/zlib/*.c)
+	file(GLOB GLTFCONV_ZLIB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../../libs/zlib/*.c)
 	list(APPEND GLTFCONV_THIRDPARTY_SOURCES ${GLTFCONV_ZLIB_SOURCES})
 endif()
 
@@ -42,16 +42,16 @@ add_executable(rbgltfconv
 
 target_include_directories(rbgltfconv PRIVATE
 	.
-	${CMAKE_SOURCE_DIR}
-	${CMAKE_SOURCE_DIR}/libs/cgltf
-	${CMAKE_SOURCE_DIR}/libs/ufbx
-	${CMAKE_SOURCE_DIR}/libs/mikktspace
+	${CMAKE_CURRENT_SOURCE_DIR}/../..
+	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/cgltf
+	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/ufbx
+	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/mikktspace
 )
 
 if(ZLIB_FOUND)
 	target_include_directories(rbgltfconv PRIVATE ${ZLIB_INCLUDE_DIRS})
 else()
-	target_include_directories(rbgltfconv PRIVATE ${CMAKE_SOURCE_DIR}/libs/zlib)
+	target_include_directories(rbgltfconv PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../libs/zlib)
 endif()
 
 if(MSVC)

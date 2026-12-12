@@ -491,7 +491,10 @@ if(NOT APPLE AND NOT FLATPAK)
 	# the bake program of the AAS router's lists, which the map compiler starts after an AAS compile
 	add_subdirectory(libs/aasrouterbake)
 endif()
-add_subdirectory(tools/gltfconv)
+option(BUILD_GLTFCONV "Build rbgltfconv standalone glTF 2.0 asset converter" ON)
+if(BUILD_GLTFCONV)
+	add_subdirectory(tools/gltfconv)
+endif()
 
 file(GLOB NATVIS_SOURCES .natvis)
 

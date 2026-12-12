@@ -80,6 +80,9 @@ static uint64 R_ComputeGltfAnimVariantHash( const idImportOptions* options, cons
 		for( int i = 0; i < nj; i++ )
 		{
 			feedStrNoCase( joints[i].name.c_str() );
+			const int parentIdx = ( joints[i].parent != NULL ) ? ( int )( joints[i].parent - joints ) : -1;
+			h ^= ( uint64 )( ( uint32 )parentIdx + 1u );
+			h *= 1099511628211ULL;
 		}
 	}
 	if( options != NULL )
@@ -257,7 +260,7 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 		idStr gltfAnimName;
 
 		bool hasIdent = gltfManager::ExtractIdentifier( gltfFileName, gltfAnimId, gltfAnimName );
-		sourceTimeStamp = fileSystem->GetTimestamp( gltfFileName );
+		sourceTimeStamp = idRenderModelGLTF::GetSourceTimestamp( gltfFileName.c_str() );
 
 		if( options != NULL )
 		{
@@ -284,18 +287,18 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 						safeClip[c] = '_';
 					}
 				}
-				generatedFileName += ".";
+				generatedFileName += ".nm_";
 				generatedFileName += safeClip;
 			}
 			else if( gltfAnimId >= 0 )
 			{
-				generatedFileName += va( ".%d", gltfAnimId );
+				generatedFileName += va( ".id_%d", gltfAnimId );
 			}
 		}
 		const uint64 variantHash = R_ComputeGltfAnimVariantHash( options, skeletonModel );
 		if( variantHash != 0 )
 		{
-			generatedFileName += va( ".%08x", ( unsigned int )( variantHash ^ ( variantHash >> 32 ) ) );
+			generatedFileName += va( ".%016llx", ( unsigned long long )variantHash );
 		}
 		generatedFileName += ".g2.bMD5anim";
 	}
@@ -308,6 +311,7 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 	}
 
 	idFile* fileptr = nullptr;
+	bool openedFromCache = false;
 	bool doWrite = false;
 
 	ID_TIME_T binTimeStamp = fileSystem->GetTimestamp( generatedFileName );
@@ -319,6 +323,7 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 		if( binTimeStamp != FILE_NOT_FOUND_TIMESTAMP && sourceOk && declOk )
 		{
 			fileptr = fileSystem->OpenFileReadMemory( generatedFileName );
+			openedFromCache = ( fileptr != nullptr );
 		}
 		else if( binTimeStamp != FILE_NOT_FOUND_TIMESTAMP )
 		{
@@ -338,9 +343,44 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 		fileptr = fileSystem->OpenFileReadMemory( generatedFileName );
 	}
 
-	idFileLocal file( fileptr );
+	bool loadedBinary = false;
+	{
+		idFileLocal file( fileptr );
+		if( ( binaryLoadAnim.GetBool() || isGLTF ) && LoadBinary( file, sourceTimeStamp ) )
+		{
+			loadedBinary = true;
+			if( doWrite && binaryLoadAnim.GetBool() )
+			{
+				idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
+				fileptr->Seek( 0, FS_SEEK_SET );
+				idFile_Memory* memFile = static_cast<idFile_Memory*>( fileptr );
+				fileSystem->WriteFile( generatedFileName, memFile->GetDataPtr(), memFile->GetAllocated(), "fs_basepath" );
+			}
+		}
+	}
 
-	if( ( binaryLoadAnim.GetBool() || isGLTF ) && LoadBinary( file, sourceTimeStamp ) )
+#if !defined( DMAP )
+	// Fallback: if cached .g2.bMD5anim failed LoadBinary (version bump / timestamp mismatch), regenerate from glTF (R3-07)
+	if( !loadedBinary && isGLTF && openedFromCache )
+	{
+		idLib::Printf( "Regenerating %s after binary load rejection\n", generatedFileName.c_str() );
+		idFile* regenPtr = idRenderModelGLTF::GetAnimBin( filenameStr, sourceTimeStamp, options, skeletonModel );
+		idFileLocal regenFile( regenPtr );
+		if( regenPtr != nullptr && LoadBinary( regenFile, sourceTimeStamp ) )
+		{
+			loadedBinary = true;
+			if( binaryLoadAnim.GetBool() )
+			{
+				idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
+				regenPtr->Seek( 0, FS_SEEK_SET );
+				idFile_Memory* memFile = static_cast<idFile_Memory*>( regenPtr );
+				fileSystem->WriteFile( generatedFileName, memFile->GetDataPtr(), memFile->GetAllocated(), "fs_basepath" );
+			}
+		}
+	}
+#endif
+
+	if( loadedBinary )
 	{
 		name = filename;
 		if( cvarSystem->GetCVarBool( "fs_buildresources" ) )
@@ -348,15 +388,6 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 			// for resource gathering write this anim to the preload file for this map
 			fileSystem->AddAnimPreload( name );
 		}
-
-		if( doWrite && binaryLoadAnim.GetBool() )
-		{
-			idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
-			fileptr->Seek( 0, FS_SEEK_SET );
-			idFile_Memory* memFile = static_cast<idFile_Memory*>( fileptr );
-			fileSystem->WriteFile( generatedFileName, memFile->GetDataPtr(), memFile->GetAllocated(), "fs_basepath" );
-		}
-
 		return true;
 	}
 
@@ -1335,7 +1366,7 @@ idMD5Anim* idAnimManager::GetAnim( const char* name, const idImportOptions* opti
 		const uint64 variantHash = R_ComputeGltfAnimVariantHash( options, skeletonModel );
 		if( variantHash != 0 )
 		{
-			cacheKey = va( "%s@%08x", name, ( unsigned int )( variantHash ^ ( variantHash >> 32 ) ) );
+			cacheKey = va( "%s@%016llx", name, ( unsigned long long )variantHash );
 		}
 	}
 

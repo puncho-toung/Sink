@@ -1107,6 +1107,7 @@ struct viewDef_t
 	bool				pprTranslucentSurfaces;
 	pprView_t*			pprView;
 	// ---- END WP-PPR0..2 ----
+	struct ssrRtView_t*	ssrRtView;				// WP-RTSSR: frontend scene snapshot for RT fallback (frame memory)
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): set by R_LinkDrawSurfToView when an MF_SSS drawSurf is visible ----
 	bool				hasSssSurfaces;
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -2747,6 +2748,14 @@ float R_VisibilityFade( const idBounds& bounds, float maxDistance, float minPixe
 bool R_CullEntityDistance( const idRenderEntityLocal* entity, const viewDef_t* view, int& reason );
 viewEntity_t* R_SetEntityDefViewEntity( idRenderEntityLocal* def );
 viewLight_t* R_SetLightDefViewLight( idRenderLightLocal* def );
+bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view, float* regs, viewEmitter_t* emitter, viewLight_t* vLight, bool reference = false );	// TRACK J ( WP-J29 ): reference
+
+// WP-RTSSR: frontend snapshot gather, payload reclamation, and backend/frontend state publication
+void R_GatherSsrRtView( viewDef_t* viewDef );
+void R_SsrRtReclaimFramePayloads( int smpSlot );
+void R_SsrRtReclaimAllPayloads();
+void R_SsrRtRequestWorldFlush();
+void R_SsrRtPublish();
 
 /*
 ============================================================

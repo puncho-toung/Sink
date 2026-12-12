@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace gltfconv
@@ -99,6 +100,7 @@ struct MikkUserData
 	std::vector<Vec2>* uv;
 	std::vector<uint32_t>* indices;
 	std::vector<Vec4>* cornerTan;
+	float signFlip = -1.0f;
 };
 
 int MikkGetNumFaces( const SMikkTSpaceContext* ctx )
@@ -141,7 +143,8 @@ void MikkSetTSpaceBasic( const SMikkTSpaceContext* ctx, const float tan[], const
 	auto* d = static_cast<MikkUserData*>( ctx->m_pUserData );
 	const size_t ci = static_cast<size_t>( face ) * 3 + static_cast<size_t>( vert );
 	Vec3 t = Normalize3( { tan[0], tan[1], tan[2] }, { 1.0f, 0.0f, 0.0f } );
-	( *d->cornerTan )[ci] = { t.x, t.y, t.z, ( sign < 0.0f ) ? -1.0f : 1.0f };
+	const float outSign = ( sign * d->signFlip < 0.0f ) ? -1.0f : 1.0f;
+	( *d->cornerTan )[ci] = { t.x, t.y, t.z, outSign };
 }
 
 void* MikkAlloc( int bytes ) { return std::malloc( static_cast<size_t>( std::max( 1, bytes ) ) ); }
@@ -245,7 +248,8 @@ struct PrimDesc
 };
 
 bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<Joint>& skeleton,
-	const std::vector<AnimClip>& clips, const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr )
+	const std::vector<AnimClip>& clips, const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr,
+	std::vector<std::string>* outEmittedClipNames )
 {
 	BinBuilder bin;
 	std::vector<std::string> matNames;
@@ -265,64 +269,160 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 		{
 			if( surf.verts.empty() || surf.indices.size() < 3 ) continue;
 
-			size_t nv = surf.verts.size();
+			const size_t rawNv = surf.verts.size();
 			const size_t ni = ( surf.indices.size() / 3 ) * 3;
-			if( nv == 0 || ni < 3 ) continue;
+			if( rawNv == 0 || ni < 3 ) continue;
 
-			std::vector<Vec3> gPos( nv );
-			std::vector<Vec3> gNrm( nv );
-			std::vector<Vec2> gUv( nv );
-			std::vector<Vec4> gTan( nv );
-			std::vector<uint8_t> authoredTan( nv, 0 );
-			std::vector<uint8_t> gCol( nv * 4 );
-			std::vector<std::array<uint16_t, 4>> gJoints( nv );
-			std::vector<std::array<float, 4>> gWeights( nv );
+			bool allNormals = true;
+			bool allTangents = true;
+			bool anyColor = false;
+			for( size_t v = 0; v < rawNv; ++v )
+			{
+				if( !surf.verts[v].hasNormal ) allNormals = false;
+				if( !surf.verts[v].hasTangent ) allTangents = false;
+				if( surf.verts[v].hasColor ) anyColor = true;
+			}
+			if( !allNormals )
+			{
+				allTangents = false;
+			}
+
+			std::vector<Vec3> gPos;
+			std::vector<Vec3> gNrm;
+			std::vector<Vec2> gUv;
+			std::vector<Vec4> gTan;
+			std::vector<uint8_t> authoredTan;
+			std::vector<uint8_t> gCol;
+			std::vector<std::array<uint16_t, 4>> gJoints;
+			std::vector<std::array<float, 4>> gWeights;
 			std::vector<uint32_t> gIdx( ni );
+
+			gPos.reserve( rawNv );
+			if( allNormals ) gNrm.reserve( rawNv );
+			gUv.reserve( rawNv );
+			gTan.reserve( rawNv );
+			authoredTan.reserve( rawNv );
+			gCol.reserve( rawNv * 4 );
+			gJoints.reserve( rawNv );
+			gWeights.reserve( rawNv );
 
 			float minP[4] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), 0.0f };
 			float maxP[4] = { -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(), 0.0f };
 
-			bool anyColor = false;
-			bool allTangents = true;
+			// Weld identical corners before flipping/tangent computation (R3-11)
+			std::unordered_map<uint64_t, std::vector<uint32_t>> weldBuckets;
+			weldBuckets.reserve( rawNv );
+			std::vector<uint32_t> remapVert( rawNv, 0 );
 
-			for( size_t v = 0; v < nv; ++v )
+			auto hashF32 = []( float f ) -> uint64_t
+			{
+				uint32_t u = 0;
+				const float nf = ( f == 0.0f ) ? 0.0f : f;
+				std::memcpy( &u, &nf, sizeof( u ) );
+				return u;
+			};
+			auto mix64 = []( uint64_t h, uint64_t v ) -> uint64_t
+			{
+				h ^= v + 0x9e3779b97f4a7c15ull + ( h << 6 ) + ( h >> 2 );
+				return h;
+			};
+
+			for( size_t v = 0; v < rawNv; ++v )
 			{
 				const Vertex& src = surf.verts[v];
-				Vec3 dp = SanitizeVec3( src.xyz );
-				Vec3 gp = DoomToGltfVec3( dp );
-				gPos[v] = gp;
-				minP[0] = std::min( minP[0], gp.x ); minP[1] = std::min( minP[1], gp.y ); minP[2] = std::min( minP[2], gp.z );
-				maxP[0] = std::max( maxP[0], gp.x ); maxP[1] = std::max( maxP[1], gp.y ); maxP[2] = std::max( maxP[2], gp.z );
-
-				Vec3 dn = src.hasNormal ? SanitizeVec3( src.normal ) : Vec3{ 0.0f, 0.0f, 1.0f };
-				gNrm[v] = Normalize3( DoomToGltfVec3( dn ), { 0.0f, 1.0f, 0.0f } );
-
-				gUv[v] = { SanitizeFinite( src.uv.x ), SanitizeFinite( src.uv.y ) };
-
-				if( src.hasTangent )
+				const Vec3 gp = DoomToGltfVec3( SanitizeVec3( src.xyz ) );
+				const Vec2 guv = { SanitizeFinite( src.uv.x ), SanitizeFinite( src.uv.y ) };
+				const Vec3 gn = allNormals ? Normalize3( DoomToGltfVec3( SanitizeVec3( src.normal ) ), { 0.0f, 1.0f, 0.0f } ) : Vec3{ 0.0f, 1.0f, 0.0f };
+				Vec4 gt = { 1.0f, 0.0f, 0.0f, 1.0f };
+				if( allTangents )
 				{
 					Vec3 dt = SanitizeVec3( { src.tangent.x, src.tangent.y, src.tangent.z } );
-					Vec3 gt = Normalize3( DoomToGltfVec3( dt ), { 1.0f, 0.0f, 0.0f } );
-					gTan[v] = { gt.x, gt.y, gt.z, ( src.tangent.w < 0.0f ) ? -1.0f : 1.0f };
-					authoredTan[v] = 1;
-				}
-				else
-				{
-					allTangents = false;
-					gTan[v] = { 1.0f, 0.0f, 0.0f, 1.0f };
+					Vec3 gtn = Normalize3( DoomToGltfVec3( dt ), { 1.0f, 0.0f, 0.0f } );
+					gt = { gtn.x, gtn.y, gtn.z, ( src.tangent.w < 0.0f ) ? -1.0f : 1.0f };
 				}
 
-				if( src.hasColor ) anyColor = true;
-				gCol[v * 4 + 0] = src.color[0];
-				gCol[v * 4 + 1] = src.color[1];
-				gCol[v * 4 + 2] = src.color[2];
-				gCol[v * 4 + 3] = src.color[3];
-				for( int k = 0; k < 4; ++k )
+				uint64_t h = 0;
+				h = mix64( h, hashF32( gp.x ) );
+				h = mix64( h, hashF32( gp.y ) );
+				h = mix64( h, hashF32( gp.z ) );
+				h = mix64( h, hashF32( guv.x ) );
+				h = mix64( h, hashF32( guv.y ) );
+				if( allNormals )
 				{
-					gJoints[v][static_cast<size_t>( k )] = src.joints[k];
-					gWeights[v][static_cast<size_t>( k )] = src.weights[k];
+					h = mix64( h, hashF32( gn.x ) );
+					h = mix64( h, hashF32( gn.y ) );
+					h = mix64( h, hashF32( gn.z ) );
 				}
+				if( anyColor )
+				{
+					uint32_t c32 = 0;
+					std::memcpy( &c32, src.color, 4 );
+					h = mix64( h, c32 );
+				}
+				if( hasSkin )
+				{
+					for( int k = 0; k < 4; ++k )
+					{
+						h = mix64( h, src.joints[k] );
+						h = mix64( h, hashF32( src.weights[k] ) );
+					}
+				}
+
+				auto& bucket = weldBuckets[h];
+				uint32_t outIdx = UINT32_MAX;
+				for( uint32_t cand : bucket )
+				{
+					if( gPos[cand].x != gp.x || gPos[cand].y != gp.y || gPos[cand].z != gp.z ) continue;
+					if( gUv[cand].x != guv.x || gUv[cand].y != guv.y ) continue;
+					if( allNormals && ( gNrm[cand].x != gn.x || gNrm[cand].y != gn.y || gNrm[cand].z != gn.z ) ) continue;
+					if( allTangents && ( gTan[cand].x != gt.x || gTan[cand].y != gt.y || gTan[cand].z != gt.z || gTan[cand].w != gt.w ) ) continue;
+					if( anyColor && std::memcmp( &gCol[cand * 4], src.color, 4 ) != 0 ) continue;
+					if( hasSkin )
+					{
+						bool sameSkin = true;
+						for( int k = 0; k < 4; ++k )
+						{
+							if( gJoints[cand][static_cast<size_t>( k )] != src.joints[k] ||
+								gWeights[cand][static_cast<size_t>( k )] != src.weights[k] )
+							{
+								sameSkin = false;
+								break;
+							}
+						}
+						if( !sameSkin ) continue;
+					}
+					outIdx = cand;
+					break;
+				}
+
+				if( outIdx == UINT32_MAX )
+				{
+					outIdx = static_cast<uint32_t>( gPos.size() );
+					bucket.push_back( outIdx );
+					gPos.push_back( gp );
+					minP[0] = std::min( minP[0], gp.x ); minP[1] = std::min( minP[1], gp.y ); minP[2] = std::min( minP[2], gp.z );
+					maxP[0] = std::max( maxP[0], gp.x ); maxP[1] = std::max( maxP[1], gp.y ); maxP[2] = std::max( maxP[2], gp.z );
+					if( allNormals ) gNrm.push_back( gn );
+					gUv.push_back( guv );
+					gTan.push_back( gt );
+					authoredTan.push_back( allTangents ? 1 : 0 );
+					gCol.push_back( src.color[0] );
+					gCol.push_back( src.color[1] );
+					gCol.push_back( src.color[2] );
+					gCol.push_back( src.color[3] );
+					std::array<uint16_t, 4> jarr = {};
+					std::array<float, 4> warr = {};
+					for( int k = 0; k < 4; ++k )
+					{
+						jarr[static_cast<size_t>( k )] = src.joints[k];
+						warr[static_cast<size_t>( k )] = src.weights[k];
+					}
+					gJoints.push_back( jarr );
+					gWeights.push_back( warr );
+				}
+				remapVert[v] = outIdx;
 			}
+			size_t nv = gPos.size();
 
 			// Flip Doom CW -> glTF CCW winding
 			for( size_t t = 0; t + 2 < ni; t += 3 )
@@ -330,18 +430,20 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 				uint32_t i0 = surf.indices[t + 0];
 				uint32_t i1 = surf.indices[t + 1];
 				uint32_t i2 = surf.indices[t + 2];
-				if( i0 >= nv ) i0 = 0;
-				if( i1 >= nv ) i1 = 0;
-				if( i2 >= nv ) i2 = 0;
-				gIdx[t + 0] = i2;
-				gIdx[t + 1] = i1;
-				gIdx[t + 2] = i0;
+				uint32_t r0 = ( i0 < rawNv ) ? remapVert[i0] : 0;
+				uint32_t r1 = ( i1 < rawNv ) ? remapVert[i1] : 0;
+				uint32_t r2 = ( i2 < rawNv ) ? remapVert[i2] : 0;
+				gIdx[t + 0] = r2;
+				gIdx[t + 1] = r1;
+				gIdx[t + 2] = r0;
 			}
 
-			if( opts.computeTangents && !allTangents )
+			if( allNormals && opts.computeTangents && !allTangents )
 			{
 				std::vector<Vec4> cornerTan( ni, Vec4{ 1.0f, 0.0f, 0.0f, 1.0f } );
-				MikkUserData mud = { &gPos, &gNrm, &gUv, &gIdx, &cornerTan };
+				// glTF OpenGL normal map convention uses signFlip = -1 (negates CW->CCW MikkTSpace sign in V-down UVs);
+				// legacy Doom 3 normal maps (+dP/dv) use signFlip = +1.
+				MikkUserData mud = { &gPos, &gNrm, &gUv, &gIdx, &cornerTan, opts.legacyDoomTangents ? 1.0f : -1.0f };
 				SMikkTSpaceInterface iface = {};
 				iface.m_alloc = MikkAlloc;
 				iface.m_free = MikkFree;
@@ -358,6 +460,7 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 				genTangSpaceDefault( &ctx );
 
 				std::vector<uint8_t> tanAssigned = authoredTan;
+				std::vector<std::vector<uint32_t>> vertDups( nv );
 				for( size_t c = 0; c < ni; ++c )
 				{
 					const uint32_t v = gIdx[c];
@@ -377,20 +480,39 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 						const float dot = prev.x * ct.x + prev.y * ct.y + prev.z * ct.z;
 						if( dot < 0.99f || ( prev.w < 0.0f ) != ( ct.w < 0.0f ) )
 						{
-							const uint32_t dupIdx = static_cast<uint32_t>( gPos.size() );
-							gPos.push_back( gPos[v] );
-							gNrm.push_back( gNrm[v] );
-							gUv.push_back( gUv[v] );
-							gTan.push_back( ct );
-							authoredTan.push_back( 0 );
-							tanAssigned.push_back( 1 );
-							for( int ch = 0; ch < 4; ++ch )
+							uint32_t matchedDup = UINT32_MAX;
+							for( uint32_t candDup : vertDups[v] )
 							{
-								gCol.push_back( gCol[v * 4 + static_cast<size_t>( ch )] );
+								const Vec4& dt = gTan[candDup];
+								const float ddot = dt.x * ct.x + dt.y * ct.y + dt.z * ct.z;
+								if( ddot >= 0.99f && ( dt.w < 0.0f ) == ( ct.w < 0.0f ) )
+								{
+									matchedDup = candDup;
+									break;
+								}
 							}
-							gJoints.push_back( gJoints[v] );
-							gWeights.push_back( gWeights[v] );
-							gIdx[c] = dupIdx;
+							if( matchedDup != UINT32_MAX )
+							{
+								gIdx[c] = matchedDup;
+							}
+							else
+							{
+								const uint32_t dupIdx = static_cast<uint32_t>( gPos.size() );
+								vertDups[v].push_back( dupIdx );
+								gPos.push_back( gPos[v] );
+								gNrm.push_back( gNrm[v] );
+								gUv.push_back( gUv[v] );
+								gTan.push_back( ct );
+								authoredTan.push_back( 0 );
+								tanAssigned.push_back( 1 );
+								for( int ch = 0; ch < 4; ++ch )
+								{
+									gCol.push_back( gCol[v * 4 + static_cast<size_t>( ch )] );
+								}
+								gJoints.push_back( gJoints[v] );
+								gWeights.push_back( gWeights[v] );
+								gIdx[c] = dupIdx;
+							}
 						}
 					}
 				}
@@ -431,8 +553,11 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 			size_t posBv = bin.AddView( gPos.data(), gPos.size() * sizeof( Vec3 ), cgltf_buffer_view_type_vertices );
 			pd.attrs.emplace_back( "POSITION", bin.AddAccessor( posBv, cgltf_component_type_r_32f, cgltf_type_vec3, nv, false, true, minP, maxP ) );
 
-			size_t nrmBv = bin.AddView( gNrm.data(), gNrm.size() * sizeof( Vec3 ), cgltf_buffer_view_type_vertices );
-			pd.attrs.emplace_back( "NORMAL", bin.AddAccessor( nrmBv, cgltf_component_type_r_32f, cgltf_type_vec3, nv ) );
+			if( allNormals )
+			{
+				size_t nrmBv = bin.AddView( gNrm.data(), gNrm.size() * sizeof( Vec3 ), cgltf_buffer_view_type_vertices );
+				pd.attrs.emplace_back( "NORMAL", bin.AddAccessor( nrmBv, cgltf_component_type_r_32f, cgltf_type_vec3, nv ) );
+			}
 
 			size_t uvBv = bin.AddView( gUv.data(), gUv.size() * sizeof( Vec2 ), cgltf_buffer_view_type_vertices );
 			pd.attrs.emplace_back( "TEXCOORD_0", bin.AddAccessor( uvBv, cgltf_component_type_r_32f, cgltf_type_vec2, nv ) );
@@ -603,8 +728,14 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 	}
 
 	// 3. Serialize Animations (with duplicate clip name disambiguation)
+	struct EmittedClipMeta
+	{
+		std::string name;
+		int fps = 24;
+		int frames = 1;
+	};
 	std::vector<AnimDesc> animDescs;
-	std::vector<std::string> emittedClipNames;
+	std::vector<EmittedClipMeta> emittedClips;
 	std::unordered_set<std::string> usedClipNamesLower;
 	if( hasSkin && !clips.empty() )
 	{
@@ -660,10 +791,14 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 			size_t tFullBv = bin.AddView( timesFull.data(), timesFull.size() * sizeof( float ), cgltf_buffer_view_type_invalid );
 			size_t tFullAcc = bin.AddAccessor( tFullBv, cgltf_component_type_r_32f, cgltf_type_scalar, timesFull.size(), false, true, &tMin, &tMax );
 
-			// Shared 2-key endpoint timestamp accessor for constant tracks that differ from rest pose (or to enforce clip duration)
-			float timesPair[2] = { 0.0f, duration };
-			size_t tPairBv = bin.AddView( timesPair, sizeof( timesPair ), cgltf_buffer_view_type_invalid );
-			size_t tPairAcc = bin.AddAccessor( tPairBv, cgltf_component_type_r_32f, cgltf_type_scalar, 2, false, true, &tMin, &tMax );
+			// Shared 2-key endpoint timestamp accessor (only emitted when nf > 1)
+			size_t tPairAcc = tFullAcc;
+			if( nf > 1 )
+			{
+				float timesPair[2] = { 0.0f, duration };
+				size_t tPairBv = bin.AddView( timesPair, sizeof( timesPair ), cgltf_buffer_view_type_invalid );
+				tPairAcc = bin.AddAccessor( tPairBv, cgltf_component_type_r_32f, cgltf_type_scalar, 2, false, true, &tMin, &tMax );
+			}
 
 			AnimDesc ad;
 			ad.name = uniqueClipName;
@@ -781,8 +916,18 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 			{
 				ad.name = uniqueClipName;
 				animDescs.push_back( std::move( ad ) );
-				emittedClipNames.push_back( uniqueClipName );
+				emittedClips.push_back( { uniqueClipName, fps, nf } );
 			}
+		}
+	}
+
+	if( outEmittedClipNames != nullptr )
+	{
+		outEmittedClipNames->clear();
+		outEmittedClipNames->reserve( emittedClips.size() );
+		for( const EmittedClipMeta& ec : emittedClips )
+		{
+			outEmittedClipNames->push_back( ec.name );
 		}
 	}
 
@@ -792,22 +937,29 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 	data.asset.generator = const_cast<char*>( "rbgltfconv" );
 
 	std::string extrasJson;
-	if( opts.embedExtrasMetadata && !animDescs.empty() )
+	if( ( opts.embedExtrasMetadata && !emittedClips.empty() ) || opts.legacyDoomTangents )
 	{
 		std::ostringstream oss;
-		oss << "{\"rbdoom_fps\":" << std::max( 1, clips[0].frameRate ) << ",\"rbdoom_clips\":{";
-		bool first = true;
-		size_t emittedIdx = 0;
-		for( const AnimClip& c : clips )
+		oss << "{";
+		bool needComma = false;
+		if( opts.legacyDoomTangents )
 		{
-			if( c.numFrames <= 0 || emittedIdx >= emittedClipNames.size() ) continue;
-			if( !first ) oss << ",";
-			first = false;
-			oss << "\"" << EscapeJsonString( emittedClipNames[emittedIdx] ) << "\":{\"fps\":" << std::max( 1, c.frameRate )
-				<< ",\"frames\":" << std::max( 1, c.numFrames ) << "}";
-			++emittedIdx;
+			oss << "\"rbdoom_legacy_tangents\":true";
+			needComma = true;
 		}
-		oss << "}}";
+		if( opts.embedExtrasMetadata && !emittedClips.empty() )
+		{
+			if( needComma ) oss << ",";
+			oss << "\"rbdoom_fps\":" << emittedClips[0].fps << ",\"rbdoom_clips\":{";
+			for( size_t i = 0; i < emittedClips.size(); ++i )
+			{
+				if( i > 0 ) oss << ",";
+				oss << "\"" << EscapeJsonString( emittedClips[i].name ) << "\":{\"fps\":" << emittedClips[i].fps
+					<< ",\"frames\":" << emittedClips[i].frames << "}";
+			}
+			oss << "}";
+		}
+		oss << "}";
 		extrasJson = oss.str();
 		data.file_data = const_cast<char*>( extrasJson.data() );
 		data.asset.extras.start_offset = 0;
@@ -1003,8 +1155,14 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 	bin.Pad4();
 
 	const bool emitBinChunk = !bin.bytes.empty();
-	const uint32_t totalLen = 12u + 8u + static_cast<uint32_t>( jsonBuf.size() ) +
-		( emitBinChunk ? ( 8u + static_cast<uint32_t>( bin.bytes.size() ) ) : 0u );
+	const uint64_t totalLen64 = 12ull + 8ull + static_cast<uint64_t>( jsonBuf.size() ) +
+		( emitBinChunk ? ( 8ull + static_cast<uint64_t>( bin.bytes.size() ) ) : 0ull );
+	if( totalLen64 > static_cast<uint64_t>( std::numeric_limits<uint32_t>::max() ) )
+	{
+		outErr = "GLB exceeds 4 GiB container limit";
+		return false;
+	}
+	const uint32_t totalLen = static_cast<uint32_t>( totalLen64 );
 
 	std::vector<uint8_t> glb;
 	glb.reserve( totalLen );
@@ -1034,20 +1192,22 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 
 } // namespace
 
-bool WriteModelGlb( const ModelData& model, const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr )
+bool WriteModelGlb( const ModelData& model, const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr,
+	std::vector<std::string>* outEmittedClipNames )
 {
-	return WriteGlbInternal( &model.surfaces, model.joints, model.clips, outPath, opts, outErr );
+	return WriteGlbInternal( &model.surfaces, model.joints, model.clips, outPath, opts, outErr, outEmittedClipNames );
 }
 
 bool WriteAnimLibraryGlb( const std::vector<Joint>& skeleton, const std::vector<AnimClip>& clips,
-	const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr )
+	const std::string& outPath, const GlbWriteOptions& opts, std::string& outErr,
+	std::vector<std::string>* outEmittedClipNames )
 {
 	if( skeleton.empty() )
 	{
 		outErr = "WriteAnimLibraryGlb requires non-empty skeleton";
 		return false;
 	}
-	return WriteGlbInternal( nullptr, skeleton, clips, outPath, opts, outErr );
+	return WriteGlbInternal( nullptr, skeleton, clips, outPath, opts, outErr, outEmittedClipNames );
 }
 
 } // namespace gltfconv

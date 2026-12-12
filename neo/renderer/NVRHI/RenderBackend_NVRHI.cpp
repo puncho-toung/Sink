@@ -236,6 +236,8 @@ void idRenderBackend::Init()
 	currentInteractionLightFroxelRow = 0;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	supersamplePass = nullptr;	// TRACK J ( WP-J32 ): GL_StartFrame makes it while the images are above the window's size
+	ssrRtPass = nullptr;
+	ssrRtDebugOverlay = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
 	msaaLastSamples = 1;
@@ -368,6 +370,12 @@ void idRenderBackend::Init()
 
 	deviceManager->GetDevice()->waitForIdle();
 	deviceManager->GetDevice()->runGarbageCollection();
+	{
+		nvrhi::IDevice* dev = deviceManager->GetDevice();
+		SsrRtPass::SetDeviceSupported( dev != nullptr && dev->getGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN &&
+									   dev->queryFeatureSupport( nvrhi::Feature::RayQuery ) &&
+									   dev->queryFeatureSupport( nvrhi::Feature::RayTracingAccelStruct ) );
+	}
 }
 
 void idRenderBackend::Shutdown()
@@ -376,6 +384,12 @@ void idRenderBackend::Shutdown()
 
 	// Clear all cached pipeline data
 	backEnd.ClearCaches();
+	if( ssrRtPass )
+	{
+		delete ssrRtPass;
+		ssrRtPass = nullptr;
+	}
+	SsrRtPass::SetDeviceSupported( false );
 	pipelineCache.Shutdown();
 
 	// ---- TRACK J ( WP-J29 ): the light sets' program, layout and buffer, before the device goes ( a static's destructor
@@ -3451,6 +3465,9 @@ void idRenderBackend::GL_StartFrame()
 
 	deviceManager->BeginFrame();
 
+	extern idCVar r_ssr;
+	SsrRtPass::BeginBackendFrame( ssrRtPass, tr.frameCount, r_ssr.GetBool() && r_ssrRtFallback.GetBool() );
+
 #if defined( USE_AMD_ALLOCATOR )
 	idImage::EmptyGarbage();
 #endif
@@ -3593,10 +3610,6 @@ void idRenderBackend::GL_StartFrame()
 	if( !ssrRtPass && ssrPass && r_ssr.GetBool() && r_ssrRtFallback.GetBool() )
 	{
 		ssrRtPass = new SsrRtPass( deviceManager->GetDevice() );
-	}
-	if( ssrRtPass && ( !r_ssr.GetBool() || !r_ssrRtFallback.GetBool() ) )
-	{
-		ssrRtPass->ReleaseFrameResources();
 	}
 	if( !pprPass && r_ppr.GetBool() )
 	{
@@ -3976,6 +3989,7 @@ void idRenderBackend::CheckCVars()
 	// ---- TRACK K ( WP-K1 ): the colour LUT latches its cvars and rebuilds its table here, at the frame's still point ----
 	colorLut.Update();
 	// ---- END TRACK K ----
+	R_SsrRtPublish();
 
 	// TODO remove, gamma stuff doesn't work and isn't used using the latest Nvidia drivers
 	if( r_gamma.IsModified() || r_brightness.IsModified() )
@@ -4210,11 +4224,7 @@ void idRenderBackend::ClearCaches()
 	}
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- TRACK K ( WP-K4 ): its sets name the scene's images, which a resize makes again ----
-	if( ssrRtPass )
-	{
-		delete ssrRtPass;
-		ssrRtPass = nullptr;
-	}
+	SsrRtClearSsrCache();
 	if( ssrPass )
 	{
 		delete ssrPass;
@@ -4765,28 +4775,19 @@ void idRenderBackend::RB_UploadSssProfiles( const viewDef_t* _viewDef )
 	commandList->writeBuffer( sssProfilesBuffer, profiles, sizeof( profiles ) );
 }
 
-void idRenderBackend::SsrRtInvalidateWorld()
+void idRenderBackend::SsrRtInvalidateWorld( const idRenderWorldLocal* world )
 {
-	if( ssrRtPass != nullptr )
-	{
-		ssrRtPass->InvalidateWorld();
-	}
+	SsrRtPass::QueueInvalidateWorld( world );
 }
 
 void idRenderBackend::SsrRtInvalidateImages()
 {
-	if( ssrRtPass != nullptr )
-	{
-		ssrRtPass->InvalidateImages();
-	}
+	SsrRtPass::QueueInvalidateImages();
 }
 
-void idRenderBackend::SsrRtInvalidateModel( const idRenderModel* model )
+void idRenderBackend::SsrRtInvalidateModel( uint64 modelId, uint32 geomGen )
 {
-	if( ssrRtPass != nullptr )
-	{
-		ssrRtPass->InvalidateModel( model );
-	}
+	SsrRtPass::QueueInvalidateModel( modelId, geomGen );
 }
 
 void idRenderBackend::SsrRtClearSsrCache()

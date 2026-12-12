@@ -59,6 +59,18 @@ public:
 	}
 
 	static idFile_Memory*		GetAnimBin( const idStr& animName, const ID_TIME_T sourceTimeStamp, const idImportOptions* options, const idRenderModel* skeletonModel = NULL );
+	static ID_TIME_T			GetSourceTimestamp( const char* gltfPath );
+
+	void						SetRequestedNameAndSource( const char* requestedName, const char* resolvedSourcePath )
+	{
+		name = requestedName;
+		resolvedGltfSource = resolvedSourcePath;
+	}
+
+	const idStr&				GetResolvedGltfSource() const
+	{
+		return resolvedGltfSource;
+	}
 
 	int							GetRootID() const
 	{
@@ -90,10 +102,10 @@ private:
 	dynamicModel_t				model_state;
 	idStr						rootName;
 	idStr						gltfFileName;
+	idStr						resolvedGltfSource;
 	idStr						commandLine;
 
 	idList<idMD5Joint, TAG_MODEL>	md5joints;
 	idList<idJointQuat, TAG_MODEL>	defaultPose;
 	idList<idJointMat, TAG_MODEL>	invertedDefaultPose;
-	idList<int, TAG_MODEL>			instantiatedSurfaceNums;
 };

@@ -1354,13 +1354,12 @@ SsrPass::DrawDebug
 A picture at the render size, written at the view's own pixels ( the blit after it takes the viewport )
 ========================
 */
-nvrhi::ITexture* SsrPass::DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ )
+nvrhi::ITexture* SsrPass::EnsureDebugTexture()
 {
-	if( !m_Valid || !m_Depth || mode < 1 || mode > 6 )
+	if( !m_Valid || m_RenderSize[0] <= 0 || m_RenderSize[1] <= 0 )
 	{
 		return NULL;
 	}
-	// made at the first debug picture of a render size ( MakeImages drops it with the others )
 	if( !m_Debug )
 	{
 		nvrhi::TextureDesc desc;
@@ -1373,10 +1372,24 @@ nvrhi::ITexture* SsrPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 		desc.format = nvrhi::Format::RGBA8_UNORM;
 		desc.debugName = "_ssrDebug";
 		m_Debug = m_Device->createTexture( desc );
-		if( !m_Debug )
-		{
-			return NULL;
-		}
+	}
+	return m_Debug.Get();
+}
+
+nvrhi::ITexture* SsrPass::DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ )
+{
+	if( mode == 0 )
+	{
+		return m_Debug.Get();
+	}
+	if( !m_Valid || !m_Depth || mode < 1 || mode > 6 )
+	{
+		return NULL;
+	}
+	// made at the first debug picture of a render size ( MakeImages drops it with the others )
+	if( !EnsureDebugTexture() )
+	{
+		return NULL;
 	}
 	// ---- TRACK K ( WP-K5 ): 4 the resolved reflection ( c / ( 1 + c ) ), 5 its coverage, 6 the half-size trace ----
 	if( mode >= 4 )

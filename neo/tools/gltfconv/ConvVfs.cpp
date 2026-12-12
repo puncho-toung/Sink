@@ -55,6 +55,16 @@ inline int32_t ReadBEI32( const uint8_t* p )
 
 static constexpr size_t kMaxInflateBytes = 512u * 1024u * 1024u;
 
+fs::path PathFromUtf8( const std::string& p )
+{
+	return fs::u8path( p );
+}
+
+std::string Utf8FromPath( const fs::path& p )
+{
+	return p.u8string();
+}
+
 bool InflateRawDeflate( const uint8_t* src, size_t srcLen, std::vector<uint8_t>& dst, size_t expectedLen )
 {
 	if( expectedLen > kMaxInflateBytes || srcLen > 0xFFFFFFFFu )
@@ -105,7 +115,7 @@ bool InflateRawDeflate( const uint8_t* src, size_t srcLen, std::vector<uint8_t>&
 
 bool ConvVfs::ReadDiskFile( const std::string& diskPath, std::vector<uint8_t>& outBytes )
 {
-	std::ifstream f( diskPath, std::ios::binary | std::ios::ate );
+	std::ifstream f( PathFromUtf8( diskPath ), std::ios::binary | std::ios::ate );
 	if( !f )
 	{
 		return false;
@@ -127,7 +137,7 @@ bool ConvVfs::ReadDiskFile( const std::string& diskPath, std::vector<uint8_t>& o
 bool ConvVfs::WriteDiskFile( const std::string& diskPath, const void* data, size_t size )
 {
 	std::error_code ec;
-	fs::path p( diskPath );
+	fs::path p = PathFromUtf8( diskPath );
 	if( p.has_parent_path() )
 	{
 		fs::create_directories( p.parent_path(), ec );
@@ -146,11 +156,19 @@ bool ConvVfs::WriteDiskFile( const std::string& diskPath, const void* data, size
 
 void ConvVfs::MountResourcesFile( const std::string& resPath )
 {
-	std::ifstream f( resPath, std::ios::binary );
+	std::ifstream f( PathFromUtf8( resPath ), std::ios::binary | std::ios::ate );
 	if( !f )
 	{
 		return;
 	}
+	const std::streamoff fsz = f.tellg();
+	if( fsz < 12 )
+	{
+		return;
+	}
+	const uint64_t fileSize = static_cast<uint64_t>( fsz );
+	f.seekg( 0, std::ios::beg );
+
 	uint8_t hdr[12] = {};
 	if( !f.read( reinterpret_cast<char*>( hdr ), 12 ) )
 	{
@@ -163,7 +181,8 @@ void ConvVfs::MountResourcesFile( const std::string& resPath )
 	}
 	const uint32_t tableOffset = ReadBE32( hdr + 4 );
 	const uint32_t tableLength = ReadBE32( hdr + 8 );
-	if( tableLength < 4 || tableLength > 128u * 1024u * 1024u )
+	if( tableLength < 4 || tableLength > 128u * 1024u * 1024u ||
+		static_cast<uint64_t>( tableOffset ) + static_cast<uint64_t>( tableLength ) > fileSize )
 	{
 		return;
 	}
@@ -206,20 +225,26 @@ void ConvVfs::MountResourcesFile( const std::string& resPath )
 		{
 			continue;
 		}
+		const uint64_t uOff = static_cast<uint64_t>( entryOff );
+		const uint64_t uLen = static_cast<uint64_t>( entryLen );
+		if( uOff > fileSize || uLen > fileSize - uOff || uLen > kMaxInflateBytes )
+		{
+			continue;
+		}
 		VfsEntry e;
 		e.type = VfsEntry::SourceType::Resources;
 		e.canonicalName = cname;
 		e.containerPath = resPath;
-		e.offset = static_cast<uint64_t>( entryOff );
-		e.compressedSize = static_cast<uint64_t>( entryLen );
-		e.uncompressedSize = static_cast<uint64_t>( entryLen );
+		e.offset = uOff;
+		e.compressedSize = uLen;
+		e.uncompressedSize = uLen;
 		m_entries[cname] = std::move( e );
 	}
 }
 
 void ConvVfs::MountPk4File( const std::string& pk4Path )
 {
-	std::ifstream f( pk4Path, std::ios::binary | std::ios::ate );
+	std::ifstream f( PathFromUtf8( pk4Path ), std::ios::binary | std::ios::ate );
 	if( !f )
 	{
 		return;
@@ -318,45 +343,51 @@ void ConvVfs::MountPk4File( const std::string& pk4Path )
 
 void ConvVfs::MountLooseTree( const std::string& baseDir )
 {
-	std::error_code ec;
-	fs::path root( baseDir );
-	for( fs::recursive_directory_iterator it( root, fs::directory_options::skip_permission_denied, ec );
-		 !ec && it != fs::recursive_directory_iterator(); ++it )
+	std::error_code iterEc;
+	fs::path root = PathFromUtf8( baseDir );
+	for( fs::recursive_directory_iterator it( root, fs::directory_options::skip_permission_denied, iterEc );
+		 it != fs::recursive_directory_iterator(); )
 	{
-		if( !it->is_regular_file( ec ) )
+		std::error_code entryEc;
+		if( it->is_regular_file( entryEc ) && !entryEc )
 		{
-			continue;
+			std::string rel = fs::relative( it->path(), root, entryEc ).generic_u8string();
+			if( !entryEc && !rel.empty() )
+			{
+				std::string ext = FileExtensionLower( rel );
+				if( ext != ".pk4" && ext != ".resources" && ext != ".crc" )
+				{
+					std::string cname = CanonicalPath( rel );
+					if( !cname.empty() )
+					{
+						uintmax_t fsz = it->file_size( entryEc );
+						if( !entryEc )
+						{
+							VfsEntry e;
+							e.type = VfsEntry::SourceType::Loose;
+							e.canonicalName = cname;
+							e.containerPath = Utf8FromPath( it->path() );
+							e.uncompressedSize = static_cast<uint64_t>( fsz );
+							m_entries[cname] = std::move( e );
+						}
+					}
+				}
+			}
 		}
-		std::string rel = fs::relative( it->path(), root, ec ).generic_string();
-		if( ec || rel.empty() )
+		std::error_code stepEc;
+		it.increment( stepEc );
+		if( stepEc )
 		{
-			continue;
+			break;
 		}
-		// Skip container files and generated caches from loose overrides? Wait: keep generated/ files accessible
-		// in case loose precompiled caches exist, only skip .pk4/.resources/.crc archive blobs themselves.
-		std::string ext = FileExtensionLower( rel );
-		if( ext == ".pk4" || ext == ".resources" || ext == ".crc" )
-		{
-			continue;
-		}
-		std::string cname = CanonicalPath( rel );
-		if( cname.empty() )
-		{
-			continue;
-		}
-		VfsEntry e;
-		e.type = VfsEntry::SourceType::Loose;
-		e.canonicalName = cname;
-		e.containerPath = it->path().string();
-		e.uncompressedSize = static_cast<uint64_t>( it->file_size( ec ) );
-		m_entries[cname] = std::move( e );
 	}
 }
 
 bool ConvVfs::MountDir( const std::string& baseDir, std::string& outErr )
 {
 	std::error_code ec;
-	if( !fs::exists( baseDir, ec ) || !fs::is_directory( baseDir, ec ) )
+	const fs::path basePath = PathFromUtf8( baseDir );
+	if( !fs::exists( basePath, ec ) || !fs::is_directory( basePath, ec ) )
 	{
 		outErr = "Base directory not found: " + baseDir;
 		return false;
@@ -365,25 +396,32 @@ bool ConvVfs::MountDir( const std::string& baseDir, std::string& outErr )
 	// 1. Collect all *.resources recursively (maps/*.resources first, then _ordered.resources, then _common.resources)
 	std::vector<std::string> mapResources;
 	std::vector<std::string> coreResources;
-	for( fs::recursive_directory_iterator it( baseDir, fs::directory_options::skip_permission_denied, ec );
-		 !ec && it != fs::recursive_directory_iterator(); ++it )
+	std::error_code iterEc;
+	for( fs::recursive_directory_iterator it( basePath, fs::directory_options::skip_permission_denied, iterEc );
+		 it != fs::recursive_directory_iterator(); )
 	{
-		if( !it->is_regular_file( ec ) )
+		std::error_code entryEc;
+		if( it->is_regular_file( entryEc ) && !entryEc )
 		{
-			continue;
+			std::string p = Utf8FromPath( it->path() );
+			if( EndsWithNoCase( p, ".resources" ) )
+			{
+				std::string fname = ToLowerAscii( Utf8FromPath( it->path().filename() ) );
+				if( fname == "_common.resources" || fname == "_ordered.resources" )
+				{
+					coreResources.push_back( p );
+				}
+				else
+				{
+					mapResources.push_back( p );
+				}
+			}
 		}
-		std::string p = it->path().string();
-		if( EndsWithNoCase( p, ".resources" ) )
+		std::error_code stepEc;
+		it.increment( stepEc );
+		if( stepEc )
 		{
-			std::string fname = ToLowerAscii( it->path().filename().string() );
-			if( fname == "_common.resources" || fname == "_ordered.resources" )
-			{
-				coreResources.push_back( p );
-			}
-			else
-			{
-				mapResources.push_back( p );
-			}
+			break;
 		}
 	}
 	std::sort( mapResources.begin(), mapResources.end() );
@@ -409,12 +447,24 @@ bool ConvVfs::MountDir( const std::string& baseDir, std::string& outErr )
 
 	// 2. Collect root-level *.pk4 (ascending order so higher alphabetical name overwrites lower, matching Doom 3 reverse-lex priority)
 	std::vector<std::string> pk4s;
-	for( fs::directory_iterator it( baseDir, fs::directory_options::skip_permission_denied, ec );
-		 !ec && it != fs::directory_iterator(); ++it )
+	std::error_code dirEc;
+	for( fs::directory_iterator it( basePath, fs::directory_options::skip_permission_denied, dirEc );
+		 it != fs::directory_iterator(); )
 	{
-		if( it->is_regular_file( ec ) && EndsWithNoCase( it->path().string(), ".pk4" ) )
+		std::error_code entryEc;
+		if( it->is_regular_file( entryEc ) && !entryEc )
 		{
-			pk4s.push_back( it->path().string() );
+			std::string p = Utf8FromPath( it->path() );
+			if( EndsWithNoCase( p, ".pk4" ) )
+			{
+				pk4s.push_back( p );
+			}
+		}
+		std::error_code stepEc;
+		it.increment( stepEc );
+		if( stepEc )
+		{
+			break;
 		}
 	}
 	std::sort( pk4s.begin(), pk4s.end() );
@@ -453,8 +503,15 @@ bool ConvVfs::ReadFile( const std::string& vpath, std::vector<uint8_t>& outBytes
 
 	if( e.type == VfsEntry::SourceType::Resources )
 	{
-		std::ifstream f( e.containerPath, std::ios::binary );
+		std::ifstream f( PathFromUtf8( e.containerPath ), std::ios::binary | std::ios::ate );
 		if( !f )
+		{
+			return false;
+		}
+		const std::streamoff fsz = f.tellg();
+		if( fsz < 0 || e.offset > static_cast<uint64_t>( fsz ) ||
+			e.uncompressedSize > static_cast<uint64_t>( fsz ) - e.offset ||
+			e.uncompressedSize > kMaxInflateBytes )
 		{
 			return false;
 		}
@@ -469,7 +526,7 @@ bool ConvVfs::ReadFile( const std::string& vpath, std::vector<uint8_t>& outBytes
 	}
 
 	// Pk4 ZIP entry
-	std::ifstream f( e.containerPath, std::ios::binary | std::ios::ate );
+	std::ifstream f( PathFromUtf8( e.containerPath ), std::ios::binary | std::ios::ate );
 	if( !f )
 	{
 		return false;

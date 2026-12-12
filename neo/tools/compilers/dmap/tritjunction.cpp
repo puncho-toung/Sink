@@ -710,7 +710,7 @@ void	FixGlobalTjunctions( uEntity_t* e )
 				continue;
 			}
 
-			idRenderModel*	model = renderModelManager->FindModel( modelName );
+			idRenderModel*	model = renderModelManager->FindModelLegacy( modelName );
 
 //			common->Printf( "adding T junction verts for %s.\n", entity->mapEntity->epairs.GetString( "name" ) );
 

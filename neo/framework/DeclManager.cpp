@@ -745,6 +745,13 @@ void idDeclFile::Reload( bool force )
 
 	// parse the text
 	LoadAndParse();
+#if !defined( DMAP )
+	if( defaultType == DECL_MATERIAL || defaultType == DECL_SKIN )
+	{
+		extern void R_SsrRtRequestWorldFlush();
+		R_SsrRtRequestWorldFlush();
+	}
+#endif
 }
 
 /*
@@ -1400,6 +1407,10 @@ void idDeclManagerLocal::Reload( bool force )
 		loadedFiles[i]->Reload( force );
 	}
 	FlushDeferredDeclReparse();
+#if !defined( DMAP )
+	extern void R_SsrRtRequestWorldFlush();
+	R_SsrRtRequestWorldFlush();
+#endif
 }
 
 /*
@@ -1846,6 +1857,10 @@ void idDeclManagerLocal::ReloadFile( const char* filename, bool force )
 		}
 	}
 	FlushDeferredDeclReparse();
+#if !defined( DMAP )
+	extern void R_SsrRtRequestWorldFlush();
+	R_SsrRtRequestWorldFlush();
+#endif
 }
 
 /*

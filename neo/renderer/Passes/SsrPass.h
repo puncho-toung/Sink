@@ -157,6 +157,8 @@ public:
 	bool					ReduceFusedEnabled() const;
 	// r_ssrDebug's picture at the render size; NULL where it could not be drawn
 	nvrhi::ITexture*		DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ );
+	nvrhi::ITexture*		EnsureDebugTexture();
+	nvrhi::ITexture*		GetDebug() const { return m_Debug.Get(); }
 
 	// ---- TRACK K ( WP-K5 ): the trace ( half size ) and the resolve ( _ssrResolved, the render size ) of this frame's view,
 	// from the pyramid BuildDepth made and last frame's chain; Clear writes _ssrResolved 0 ( a view whose chain is not last

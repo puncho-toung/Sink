@@ -4509,6 +4509,7 @@ static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
 				generatedFileName += va( ".%d", meshId );
 			}
 		}
+		generatedFileName += ".";
 		generatedFileName += CMODEL_BINARYFILE_EXT;
 		return idStr( generatedFileName.c_str() );
 	}
@@ -4546,7 +4547,7 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 		return NULL;
 	}
 
-	renderModel = renderModelManager->CheckModel( fileName );
+	renderModel = renderModelManager->CheckModelLegacy( fileName );
 	if( !renderModel )
 	{
 		return NULL;
@@ -5353,26 +5354,7 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 	}
 	else
 	{
-		sourceTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
-		if( cvarSystem->GetCVarBool( "r_preferGltf" ) )
-		{
-			idStr ext;
-			idStr stem = modelName;
-			stem.ExtractFileExtension( ext );
-			if( ext.Icmp( "lwo" ) == 0 || ext.Icmp( "ase" ) == 0 || ext.Icmp( "ma" ) == 0 || ext.Icmp( "obj" ) == 0 || ext.Icmp( "md3" ) == 0 )
-			{
-				stem.StripFileExtension();
-				sourceTimeStamp = fileSystem->GetTimestamp( stem + ".glb" );
-				if( sourceTimeStamp == FILE_NOT_FOUND_TIMESTAMP )
-				{
-					sourceTimeStamp = fileSystem->GetTimestamp( stem + ".gltf" );
-				}
-			}
-		}
-		if( sourceTimeStamp == FILE_NOT_FOUND_TIMESTAMP )
-		{
-			sourceTimeStamp = fileSystem->GetTimestamp( modelName );
-		}
+		sourceTimeStamp = fileSystem->GetTimestamp( modelName );
 	}
 
 	if( models == NULL )

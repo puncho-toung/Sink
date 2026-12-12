@@ -2038,7 +2038,7 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 			trace.normal = localTrace.normal * refEnt->axis;
 			trace.material = shader;
 			trace.entity = &def->parms;
-			trace.jointNumber = refEnt->hModel->NearestJoint( i, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
+			trace.jointNumber = refEnt->hModel->NearestJoint( surf->id, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
 		}
 	}
 
@@ -2109,16 +2109,20 @@ bool idRenderWorldLocal::Trace( modelTrace_t& trace, const idVec3& start, const 
 #if 1	/* _D3XP addition. could use a cleaner approach */
 				if( skipPlayer )
 				{
-					idStr modelStem = model->Name();
-					gltfManager::StripIdentifier( modelStem );
-					modelStem.StripFileExtension();
+					const char* mName = model->Name();
 					bool exclude = false;
 					for( int k = 0; playerModelExcludeList[k] != NULL; k++ )
 					{
-						if( idStr::Icmp( modelStem.c_str(), playerModelExcludeList[k] ) == 0 )
+						const char* excl = playerModelExcludeList[k];
+						const int exclLen = idStr::Length( excl );
+						if( idStr::Icmpn( mName, excl, exclLen ) == 0 )
 						{
-							exclude = true;
-							break;
+							const char next = mName[exclLen];
+							if( next == '\0' || next == '.' || next == '#' || next == '@' )
+							{
+								exclude = true;
+								break;
+							}
 						}
 					}
 					if( exclude )
@@ -2204,7 +2208,7 @@ bool idRenderWorldLocal::Trace( modelTrace_t& trace, const idVec3& start, const 
 					trace.normal = localTrace.normal * def->parms.axis;
 					trace.material = shader;
 					trace.entity = &def->parms;
-					trace.jointNumber = model->NearestJoint( j, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
+					trace.jointNumber = def->parms.hModel->NearestJoint( surf->id, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
 
 					traceBounds.Clear();
 					traceBounds.AddPoint( start );

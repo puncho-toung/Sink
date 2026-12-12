@@ -83,6 +83,9 @@ idRenderModelStatic::idRenderModelStatic()
 	numInvertedJoints = 0;
 	jointsInverted = NULL;
 	jointsInvertedBuffer = 0;
+	ssrRtModelId = 0;
+	ssrRtGeomGen = 0;
+	ssrRtCached = false;
 }
 
 /*
@@ -3212,7 +3215,12 @@ idRenderModelStatic::PurgeModel
 void idRenderModelStatic::PurgeModel()
 {
 #if !defined( DMAP )
-	backEnd.SsrRtInvalidateModel( this );
+	if( ssrRtCached )
+	{
+		backEnd.SsrRtInvalidateModel( ssrRtModelId, ssrRtGeomGen );
+		ssrRtCached = false;
+	}
+	ssrRtGeomGen++;
 #endif
 	for( int i = 0; i < surfaces.Num(); i++ )
 	{

@@ -39,8 +39,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #define RT_SURF_SKY				( 1u << 18 )
 #define RT_SURF_RECEIVES_LIGHT	( 1u << 19 )
 
-// Instance flags stored in rtInstanceData_t.meta.w low 16 bits
-#define RT_INST_NEGATIVE_DET	( 1u << 0 )
+// Bit 31 selects dynamic per-instance surface map / dynamic surface records
+#define RT_DYN_BIT				0x80000000u
 
 // Stage & interaction flags matching raybake.inc.hlsl
 #define RT_INTER_PBR			1u
@@ -55,6 +55,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #define RT_LIGHT_POINT			( 1u << 4 )
 #define RT_LIGHT_NOSPECULAR		( 1u << 5 )
 #define RT_LIGHT_EMITTER		( 1u << 6 )
+#define RT_LIGHT_BLEND			( 1u << 7 )
 
 // Blend codes matching raybake.inc.hlsl
 #define RT_BLEND_ZERO					0u
@@ -94,14 +95,16 @@ struct SsrTraceConstants
 struct ssrRtConstants_t
 {
 	float4	rtParms0;		// x = maxRoughness, y = confThreshold, z = maxRayDist, w = debugMode (as int float)
-	float4	rtParms1;		// x = rayBiasMin, y = shadowBias, z = ambientFallback, w = lightScale
-	float4	renderOrigin;	// xyz = viewDef->renderOrigin, w = unused
+	float4	rtParms1;		// x = rayBiasMin, y = shadowBias, z = ambientFallback, w = ambientScale
+	float4	renderOrigin;	// xyz = viewDef->renderOrigin, w = emissiveScale
 	uint4	counts;			// x = numLights, y = numGridAreas, z = maxMissPixels, w = numSkyCubes
+	uint4	counts2;		// x = numBlendLights, y = lightAreaWords, z = unused, w = unused
 };
 
 struct rtInstanceData_t
 {
-	uint4	meta;				// x = firstTriangle, y = firstVertex, z = areaIndex (0xFFFF = none), w = flags | (suppressLightId << 16)
+	uint4	meta;				// x = firstTriangle, y = firstVertex, z = areaIndex (0xFFFF = none), w = suppressLightId (32-bit)
+	uint4	extra;				// x = staticSurfaceBase, y = dynSurfMapOffset | RT_DYN_BIT, z = firstInstArea, w = numInstAreas
 	float4	modelToWorld[3];	// 3x4 affine transform relative to viewDef->renderOrigin
 };
 
@@ -165,9 +168,9 @@ struct rtGridArea_t
 struct rtLight_t
 {
 	float4	originInvRadiusSq;	// xyz = rel origin (or parallel dir), w = 1/r^2
-	float4	color;				// rgb * scale, w = lamp radius
+	float4	color;				// rgb * scale (or RGBA for blend light), w = lamp radius
 	float4	spotDir;			// x..w
-	uint4	meta;				// x = RT_LIGHT_* | (spectrum << 16), y = lightId, z = projImage, w = falloffImage
+	uint4	meta;				// x = RT_LIGHT_* | (spectrum << 16), y = lightId (or blendWord for blend light), z = projImage, w = falloffImage
 	float4	boundsMin;			// rel AABB min
 	float4	boundsMax;			// rel AABB max
 	float4	lightProject[4];	// S, T, Q, falloff in rel space

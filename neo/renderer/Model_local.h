@@ -152,6 +152,11 @@ public:
 	idJointMat* 				jointsInverted;
 	vertCacheHandle_t			jointsInvertedBuffer;
 
+	// WP-RTSSR (R1-02): frontend-assigned monotonic ID, purge generation, and cached pre-filter flag
+	mutable uint64				ssrRtModelId;
+	mutable uint32				ssrRtGeomGen;
+	mutable bool				ssrRtCached;
+
 protected:
 	idRenderModel*			lodModels[3]; // manager owns siblings; never collision models
 	int							lastModifiedFrame;

@@ -215,6 +215,11 @@ std::string UniqueClipNameInSet( const std::string& animPath, std::unordered_set
 {
 	std::string base = FilenameStem( animPath );
 	if( base.empty() ) base = "anim";
+	// Prefix digit-only clip names so foo.glb#<name> is never misparsed as a numeric clip index (R3-23)
+	if( std::all_of( base.begin(), base.end(), []( unsigned char c ) { return std::isdigit( c ) != 0; } ) )
+	{
+		base = "clip_" + base;
+	}
 	if( usedNames.insert( ToLowerAscii( base ) ).second )
 	{
 		return base;
@@ -457,7 +462,6 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 	// 1. Scan VFS for all convertible assets and .def files
 	const std::vector<std::string> allFiles = vfs.ListAllFiles();
 
-	std::unordered_map<std::string, StaticModelPlan> staticMap;
 	std::unordered_map<std::string, std::string> rawMd5MeshMap;  // modelKey -> preferred vfsPath
 	std::unordered_map<std::string, std::string> rawMd5AnimMap;  // animKey -> preferred vfsPath
 	std::vector<DefFileRecord> defRecords;
@@ -470,6 +474,25 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 		if( exGen != caGen ) return exGen; // prefer non-generated raw file!
 		return false;
 	};
+
+	auto baseExtToken = []( const std::string& vp ) -> std::string
+	{
+		std::string ext = FileExtensionLower( vp );
+		if( !ext.empty() && ext[0] == '.' ) ext.erase( ext.begin() );
+		if( vp.compare( 0, 10, "generated/" ) == 0 && ext.size() > 1 && ext[0] == 'b' )
+		{
+			ext.erase( ext.begin() );
+		}
+		return ext;
+	};
+
+	struct StaticKeyEntry
+	{
+		std::string key;
+		std::string baseExt;
+		std::string vfsPath;
+	};
+	std::unordered_map<std::string, std::unordered_map<std::string, StaticKeyEntry>> staticByKeyExt;
 
 	for( const std::string& vp : allFiles )
 	{
@@ -506,28 +529,39 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 		{
 			std::string key = CanonicalAssetKey( vp );
 			if( key.empty() ) continue;
-			auto it = staticMap.find( key );
-			if( it == staticMap.end() || preferRawOverGenerated( it->second.vfsPath, vp ) )
+			std::string bext = baseExtToken( vp );
+			StaticKeyEntry& entry = staticByKeyExt[key][bext];
+			if( preferRawOverGenerated( entry.vfsPath, vp ) )
 			{
-				if( it != staticMap.end() &&
-					it->second.vfsPath.compare( 0, 10, "generated/" ) != 0 &&
-					vp.compare( 0, 10, "generated/" ) != 0 &&
-					it->second.vfsPath != vp )
-				{
-					// Note: deterministic priority prefers first sorted or raw over generated
-				}
-				StaticModelPlan sp;
-				sp.modelKey = key;
-				sp.vfsPath = vp;
-				sp.glbVpath = key + ".glb";
-				staticMap[key] = std::move( sp );
+				entry.key = key;
+				entry.baseExt = bext;
+				entry.vfsPath = vp;
 			}
 		}
 	}
 
 	std::vector<StaticModelPlan> staticPlans;
-	staticPlans.reserve( staticMap.size() );
-	for( const auto& kv : staticMap ) staticPlans.push_back( kv.second );
+	for( const auto& kv : staticByKeyExt )
+	{
+		const bool collidesWithSkel = ( rawMd5MeshMap.find( kv.first ) != rawMd5MeshMap.end() );
+		const bool multiExt = ( kv.second.size() > 1 ) || collidesWithSkel;
+		for( const auto& ekv : kv.second )
+		{
+			StaticModelPlan sp;
+			sp.vfsPath = ekv.second.vfsPath;
+			if( multiExt )
+			{
+				sp.modelKey = kv.first + "." + ekv.first;
+				sp.glbVpath = sp.modelKey + ".glb";
+			}
+			else
+			{
+				sp.modelKey = kv.first;
+				sp.glbVpath = kv.first + ".glb";
+			}
+			staticPlans.push_back( std::move( sp ) );
+		}
+	}
 	std::sort( staticPlans.begin(), staticPlans.end(), []( const auto& a, const auto& b ) { return a.modelKey < b.modelKey; } );
 
 	// 2. Build modelDef lookup & resolve inherit chains -> effective mesh for every modelDef
@@ -822,7 +856,8 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 	}
 
 	// 5. Convert & write Static Models (parallel)
-	const GlbWriteOptions writeOpts;
+	GlbWriteOptions writeOpts;
+	writeOpts.legacyDoomTangents = true;
 	std::vector<uint8_t> staticOk( staticPlans.size(), 0 );
 	{
 		std::atomic<size_t> nextIdx{ 0 };
@@ -860,8 +895,10 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 					}
 					continue;
 				}
+				GlbWriteOptions localWriteOpts = writeOpts;
+				if( ext == ".fbx" ) localWriteOpts.legacyDoomTangents = false;
 				const std::string outGlb = ( outRoot / sp.glbVpath ).string();
-				if( !WriteModelGlb( m, outGlb, writeOpts, err ) )
+				if( !WriteModelGlb( m, outGlb, localWriteOpts, err ) )
 				{
 					std::lock_guard<std::mutex> lk( repMtx );
 					outReport.staticFailed++;
@@ -936,12 +973,28 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 
 				const std::string outGlb = ( outRoot / sm.glbVpath ).string();
 				std::string err;
-				if( !WriteModelGlb( sm.model, outGlb, writeOpts, err ) )
+				std::vector<std::string> emittedNames;
+				if( !WriteModelGlb( sm.model, outGlb, writeOpts, err, &emittedNames ) )
 				{
 					std::lock_guard<std::mutex> lk( repMtx );
 					outReport.skinnedFailed++;
 					outReport.errors.push_back( "Skinned GLB write failed (" + sm.glbVpath + "): " + err );
 					continue;
+				}
+				std::unordered_set<std::string> emittedSet;
+				for( const std::string& en : emittedNames ) emittedSet.insert( ToLowerAscii( en ) );
+				for( size_t ci = mp.embeddedClipNames.size(); ci > 0; --ci )
+				{
+					size_t cIdx = ci - 1;
+					std::string san = ToLowerAscii( SanitizeGltfName( mp.embeddedClipNames[cIdx] ) );
+					if( emittedSet.find( san ) == emittedSet.end() )
+					{
+						std::lock_guard<std::mutex> lk( repMtx );
+						outReport.animFailed++;
+						outReport.errors.push_back( "Embedded anim skipped by writer (" + mp.embeddedAnimSources[cIdx] + ")" );
+						mp.embeddedClipNames.erase( mp.embeddedClipNames.begin() + static_cast<ptrdiff_t>( cIdx ) );
+						mp.embeddedAnimSources.erase( mp.embeddedAnimSources.begin() + static_cast<ptrdiff_t>( cIdx ) );
+					}
 				}
 				if( runVerify )
 				{
@@ -1014,10 +1067,31 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 				if( clips.empty() ) continue;
 				const std::string outGlb = ( outRoot / lib.glbVpath ).string();
 				std::string err;
-				if( !WriteAnimLibraryGlb( lib.skeleton, clips, outGlb, writeOpts, err ) )
+				std::vector<std::string> emittedNames;
+				if( !WriteAnimLibraryGlb( lib.skeleton, clips, outGlb, writeOpts, err, &emittedNames ) )
 				{
 					std::lock_guard<std::mutex> lk( repMtx );
+					outReport.animFailed += clips.size();
 					outReport.errors.push_back( "AnimLib GLB write failed (" + lib.glbVpath + "): " + err );
+					continue;
+				}
+				std::unordered_set<std::string> emittedSet;
+				for( const std::string& en : emittedNames ) emittedSet.insert( ToLowerAscii( en ) );
+				for( size_t ci = okClipNames.size(); ci > 0; --ci )
+				{
+					size_t cIdx = ci - 1;
+					std::string san = ToLowerAscii( SanitizeGltfName( okClipNames[cIdx] ) );
+					if( emittedSet.find( san ) == emittedSet.end() )
+					{
+						std::lock_guard<std::mutex> lk( repMtx );
+						outReport.animFailed++;
+						outReport.errors.push_back( "Shared anim skipped by writer (" + okSources[cIdx] + ")" );
+						okClipNames.erase( okClipNames.begin() + static_cast<ptrdiff_t>( cIdx ) );
+						okSources.erase( okSources.begin() + static_cast<ptrdiff_t>( cIdx ) );
+					}
+				}
+				if( okSources.empty() )
+				{
 					continue;
 				}
 				if( runVerify )
@@ -1027,6 +1101,7 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 						!VerifyAnimClipsRoundTrip( clips, lib.skeleton, outGlb, false, verr ) )
 					{
 						std::lock_guard<std::mutex> lk( repMtx );
+						outReport.animFailed += okSources.size();
 						outReport.errors.push_back( "AnimLib verify failed (" + lib.glbVpath + "): " + verr );
 						continue;
 					}
@@ -1040,7 +1115,7 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 					succeededAnimKeys.insert( sa );
 				}
 				outReport.animLibsWritten++;
-				outReport.sharedClips += clips.size();
+				outReport.sharedClips += lib.animSources.size();
 			}
 		};
 		std::vector<std::thread> pool;
@@ -1098,6 +1173,7 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 		}
 		if( !ConvVfs::WriteDiskFile( ( outRoot / rec.vpath ).string(), patched.data(), patched.size() ) )
 		{
+			outReport.staticFailed++;
 			outReport.errors.push_back( "Failed writing shadowed def: " + rec.vpath );
 		}
 		else

@@ -61,6 +61,13 @@ TextureCube						t_SkyCube0	: register( t17 VK_DESCRIPTOR_SET( 0 ) );
 TextureCube						t_SkyCube1	: register( t18 VK_DESCRIPTOR_SET( 0 ) );
 TextureCube						t_SkyCube2	: register( t19 VK_DESCRIPTOR_SET( 0 ) );
 TextureCube						t_SkyCube3	: register( t20 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<uint>			t_DynSurfMap	: register( t21 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<rtSurface_t>	t_DynSurfaces	: register( t22 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<rtInter_t>		t_DynInters		: register( t23 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<rtAlpha_t>		t_DynAlphas		: register( t24 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<rtStage_t>		t_DynStages		: register( t25 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<uint>			t_LightAreas	: register( t26 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<uint>			t_InstAreas		: register( t27 VK_DESCRIPTOR_SET( 0 ) );
 
 SamplerState					s_Material		: register( s0 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_LightBorder	: register( s1 VK_DESCRIPTOR_SET( 0 ) );
@@ -68,9 +75,45 @@ SamplerState					s_LinearClamp	: register( s2 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_ZeroAlpha		: register( s3 VK_DESCRIPTOR_SET( 0 ) );
 
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Trace : register( u0 VK_DESCRIPTOR_SET( 0 ) );
+VK_IMAGE_FORMAT( "rgba8" )   RWTexture2D<float4> u_Debug : register( u1 VK_DESCRIPTOR_SET( 0 ) );
 
 Texture2D						t_Tex2D[]	: register( t0 VK_DESCRIPTOR_SET( 1 ) );
 // *INDENT-ON*
+
+void RtWriteDebug2x2( int2 h, float4 col )
+{
+	const int2 origin = g_Ssr.viewOrigin.xy;
+	const int2 limit = origin + int2( g_Ssr.viewSize.xy );
+	const int2 base = origin + h * 2;
+	[unroll]
+	for( int dy = 0; dy < 2; ++dy )
+	{
+		[unroll]
+		for( int dx = 0; dx < 2; ++dx )
+		{
+			const int2 p = base + int2( dx, dy );
+			if( p.x < limit.x && p.y < limit.y )
+			{
+				u_Debug[p] = col;
+			}
+		}
+	}
+}
+
+rtSurface_t RtResolveSurface( rtInstanceData_t inst, uint localSurf, out bool isDyn )
+{
+	if( ( inst.extra.y & RT_DYN_BIT ) != 0u )
+	{
+		const uint mapped = t_DynSurfMap[( inst.extra.y & ~RT_DYN_BIT ) + localSurf];
+		if( ( mapped & RT_DYN_BIT ) != 0u )
+		{
+			isDyn = true;
+			return t_DynSurfaces[mapped & ~RT_DYN_BIT];
+		}
+	}
+	isDyn = false;
+	return t_Surfaces[inst.extra.x + localSurf];
+}
 
 float4 RtSampleTex2D( uint image, uint samplerCode, float2 uv, float lod )
 {
@@ -89,13 +132,21 @@ float4 RtSampleTex2D( uint image, uint samplerCode, float2 uv, float lod )
 	return t_Tex2D[NonUniformResourceIndex( image )].SampleLevel( s_Material, uv, lod );
 }
 
-bool RtAlphaPasses( uint alphaIndex, uint firstVertex, uint tri, float2 bary, float footprint )
+bool RtAlphaPasses( bool isDyn, uint alphaIndex, uint firstVertex, uint tri, float2 bary, float footprint )
 {
 	if( alphaIndex == RT_NO_INDEX )
 	{
 		return true;
 	}
-	const rtAlpha_t A = t_Alphas[alphaIndex];
+	rtAlpha_t A;
+	if( isDyn )
+	{
+		A = t_DynAlphas[alphaIndex];
+	}
+	else
+	{
+		A = t_Alphas[alphaIndex];
+	}
 	const uint3 vi = t_TriVerts[tri].xyz;
 	const float3 b = RtBary3( bary );
 	const rtVertex_t v0 = t_Vertexes[firstVertex + vi.x];
@@ -148,7 +199,7 @@ float4 RtEvaluateStage( rtStage_t S, float2 st, float stPerUnit, float footprint
 	const float scale = max( length( S.s.xy ), length( S.t.xy ) );
 	const float lod = clamp( log2( max( footprint * stPerUnit * scale * float( max( S.image.w, 1u ) ), 1e-6 ) ), 0.0, 8.0 );
 	const float4 tex = RtSampleTex2D( S.image.x, S.image.z, uv, lod );
-	float4 c = sRGBAToLinearRGBA( tex ) * ( ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
+	float4 c = sRGBAToLinearRGBA( tex * ( vcol * S.vertexColor.x + S.vertexColor.y ) * S.color );
 	if( ( S.image.y & RT_STAGE_EMISSIVE ) != 0u )
 	{
 		float mask = 1.0;
@@ -182,14 +233,14 @@ float3 RtEvaluateLightGrid( rtGridArea_t G, float3 hitPosRel, float3 worldN )
 {
 	if( G.image.y == 0u )
 	{
-		return g_Rt.rtParms1.z.xxx;
+		return g_Rt.rtParms1.z.xxx * g_Rt.rtParms1.w;
 	}
 	const float2 normalizedOctCoord = octEncode( worldN );
 	float2 normalizedOctCoordZeroOne = ( normalizedOctCoord + 1.0 ) * 0.5;
 	const int3 lightGridBounds = int3( G.bounds.xyz );
 	if( lightGridBounds.x <= 0 || lightGridBounds.y <= 0 || lightGridBounds.z <= 0 )
 	{
-		return g_Rt.rtParms1.z.xxx;
+		return g_Rt.rtParms1.z.xxx * g_Rt.rtParms1.w;
 	}
 	const float invXZ = 1.0 / float( lightGridBounds.x * lightGridBounds.z );
 	const float invY = 1.0 / float( lightGridBounds.y );
@@ -271,7 +322,8 @@ float3 RtEvaluateLightGrid( rtGridArea_t G, float3 hitPosRel, float3 worldN )
 	{
 		irradiance /= totalFactor;
 	}
-	return ( totalFactor > 0.0 ) ? irradiance : g_Rt.rtParms1.z.xxx;
+	const float3 baseIrr = ( totalFactor > 0.0 ) ? irradiance : g_Rt.rtParms1.z.xxx;
+	return baseIrr * g_Rt.rtParms1.w;
 }
 
 float3 RtApplyFroxelFog( float3 origin, float3 hitPos, float3 color )
@@ -350,6 +402,26 @@ float RtRayBoxExit( float3 ro, float3 rd, float3 bmin, float3 bmax )
 	return max( min( tmax.x, min( tmax.y, tmax.z ) ), 0.0 );
 }
 
+bool RtLightReachesInstance( uint lightIdx, rtInstanceData_t inst )
+{
+	const uint words = g_Rt.counts2.y;
+	if( words == 0u || inst.extra.w == 0u )
+	{
+		return true;
+	}
+	const uint lightBase = lightIdx * words;
+	for( uint ai = 0u; ai < inst.extra.w; ai++ )
+	{
+		const uint areaIdx = t_InstAreas[inst.extra.z + ai];
+		const uint wordIdx = areaIdx >> 5u;
+		if( wordIdx < words && ( t_LightAreas[lightBase + wordIdx] & ( 1u << ( areaIdx & 31u ) ) ) != 0u )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 bool RtShadowRay( float3 shadowOrigin, float3 Ldir, float maxDist, uint lightId )
 {
 	if( maxDist <= 0.02 )
@@ -368,14 +440,16 @@ bool RtShadowRay( float3 shadowOrigin, float3 Ldir, float maxDist, uint lightId 
 		if( sq.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE )
 		{
 			const rtInstanceData_t cInst = t_Instances[sq.CandidateInstanceID()];
-			const uint cSuppress = cInst.meta.w >> 16u;
+			const uint cSuppress = cInst.meta.w;
 			if( lightId != 0u && cSuppress == lightId )
 			{
 				continue;
 			}
 			const uint cTri = cInst.meta.x + sq.CandidatePrimitiveIndex();
-			const uint cSurf = asuint( t_Tris[cTri].w );
-			if( RtAlphaPasses( t_Surfaces[cSurf].info.z, cInst.meta.y, cTri, sq.CandidateTriangleBarycentrics(), 0.0 ) )
+			const uint cLocalSurf = asuint( t_Tris[cTri].w );
+			bool cIsDyn = false;
+			const rtSurface_t cSurf = RtResolveSurface( cInst, cLocalSurf, cIsDyn );
+			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cTri, sq.CandidateTriangleBarycentrics(), 0.0 ) )
 			{
 				sq.CommitNonOpaqueTriangleHit();
 			}
@@ -384,10 +458,78 @@ bool RtShadowRay( float3 shadowOrigin, float3 Ldir, float maxDist, uint lightId 
 	return sq.CommittedStatus() == COMMITTED_NOTHING;
 }
 
+float3 RtReconstructDepthGeomNormal( int2 pixel, float3 position, float distance0, float3 fallbackN )
+{
+	const int2 viewDim = int2( g_Ssr.viewSize.xy );
+	const int dx = ( pixel.x + 1 < viewDim.x ) ? 1 : -1;
+	const int dy = ( pixel.y + 1 < viewDim.y ) ? 1 : -1;
+	const float zx = SsrRtLoadDepth0( g_Ssr, t_Depth0, pixel + int2( dx, 0 ) );
+	const float zy = SsrRtLoadDepth0( g_Ssr, t_Depth0, pixel + int2( 0, dy ) );
+	if( !( zx > SSR_DEPTH_FAR ) || !( zy > SSR_DEPTH_FAR ) )
+	{
+		return fallbackN;
+	}
+	const float distX = SsrRtDistance( g_Ssr, zx );
+	const float distY = SsrRtDistance( g_Ssr, zy );
+	if( abs( distX - distance0 ) > 0.2 * distance0 || abs( distY - distance0 ) > 0.2 * distance0 )
+	{
+		return fallbackN;
+	}
+	const float3 px = SsrRtUnproject( g_Ssr, float3( float2( pixel + int2( dx, 0 ) ) + 0.5, zx ) );
+	const float3 py = SsrRtUnproject( g_Ssr, float3( float2( pixel + int2( 0, dy ) ) + 0.5, zy ) );
+	float3 gn = cross( ( px - position ) * float( dx ), ( py - position ) * float( dy ) );
+	const float len2 = dot( gn, gn );
+	if( len2 <= 1e-20 )
+	{
+		return fallbackN;
+	}
+	gn *= rsqrt( len2 );
+	if( dot( gn, fallbackN ) < 0.0 )
+	{
+		gn = -gn;
+	}
+	return gn;
+}
+
+bool RtTracePrimary( RayDesc ray, out uint outInstanceId, out uint outPrimitiveIndex, out float2 outBary, out float outRayT )
+{
+	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline( t_Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RT_MASK_OPAQUE | RT_MASK_ALPHA, ray );
+	while( q.Proceed() )
+	{
+		if( q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE )
+		{
+			const rtInstanceData_t cInst = t_Instances[q.CandidateInstanceID()];
+			const uint cTri = cInst.meta.x + q.CandidatePrimitiveIndex();
+			const uint cLocalSurf = asuint( t_Tris[cTri].w );
+			bool cIsDyn = false;
+			const rtSurface_t cSurf = RtResolveSurface( cInst, cLocalSurf, cIsDyn );
+			const float cFoot = q.CandidateTriangleRayT() * 0.01;
+			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cTri, q.CandidateTriangleBarycentrics(), cFoot ) )
+			{
+				q.CommitNonOpaqueTriangleHit();
+			}
+		}
+	}
+	if( q.CommittedStatus() != COMMITTED_TRIANGLE_HIT )
+	{
+		outInstanceId = 0u;
+		outPrimitiveIndex = 0u;
+		outBary = float2( 0.0, 0.0 );
+		outRayT = 0.0;
+		return false;
+	}
+	outInstanceId = q.CommittedInstanceID();
+	outPrimitiveIndex = q.CommittedPrimitiveIndex();
+	outBary = q.CommittedTriangleBarycentrics();
+	outRayT = q.CommittedRayT();
+	return true;
+}
+
 [numthreads( 64, 1, 1 )]
 void main( uint3 dispatchId : SV_DispatchThreadID )
 {
-	const uint idx = dispatchId.x;
+	const uint idx = dispatchId.y * 65536u + dispatchId.x;
 	const uint missCount = t_MissCounter[0];
 	if( idx >= missCount )
 	{
@@ -403,9 +545,16 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float3 position = SsrRtUnproject( g_Ssr, float3( float2( pixel ) + 0.5, z0 ) );
 	const float3 surfNormal = normalRoughness.xyz;
 	const float3 toPixel = normalize( position - g_Ssr.eye.xyz );
-	const float3 dir = reflect( toPixel, surfNormal );
 	const float distance0 = SsrRtDistance( g_Ssr, z0 );
-	const float3 origin = position + surfNormal * max( g_Ssr.parms1.y * distance0, g_Rt.rtParms1.x );
+	const float3 depthGeomN = RtReconstructDepthGeomNormal( pixel, position, distance0, surfNormal );
+
+	float3 dir = reflect( toPixel, surfNormal );
+	const float gDotD = dot( dir, depthGeomN );
+	if( gDotD < 0.02 )
+	{
+		dir = normalize( dir + depthGeomN * ( 0.02 - gDotD ) );
+	}
+	const float3 origin = position + depthGeomN * max( g_Ssr.parms1.y * distance0, g_Rt.rtParms1.x );
 
 	RayDesc ray;
 	ray.Origin = origin;
@@ -413,48 +562,68 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	ray.TMin = 0.02;
 	ray.TMax = g_Rt.rtParms0.z;
 
-	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline( t_Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, RT_MASK_OPAQUE | RT_MASK_ALPHA, ray );
-	while( q.Proceed() )
+	uint hitInstId, hitPrimIdx;
+	float2 hitBary;
+	float tHit;
+	bool hit = RtTracePrimary( ray, hitInstId, hitPrimIdx, hitBary, tHit );
+
+	// Skip near-start same-surface bump self-hits matching ssr_trace.cs.hlsl
+	if( hit )
 	{
-		if( q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE )
+		const float startFoot = 2.0 * distance0 / max( g_Ssr.parms2.w, 1.0 );
+		if( tHit < startFoot )
 		{
-			const rtInstanceData_t cInst = t_Instances[q.CandidateInstanceID()];
-			const uint cTri = cInst.meta.x + q.CandidatePrimitiveIndex();
-			const uint cSurf = asuint( t_Tris[cTri].w );
-			const float cFoot = q.CandidateTriangleRayT() * 0.01;
-			if( RtAlphaPasses( t_Surfaces[cSurf].info.z, cInst.meta.y, cTri, q.CandidateTriangleBarycentrics(), cFoot ) )
+			const rtInstanceData_t firstInst = t_Instances[hitInstId];
+			const uint firstTri = firstInst.meta.x + hitPrimIdx;
+			const float3 firstHitGeomN = RtTransformNormal( firstInst.modelToWorld, t_Tris[firstTri].xyz );
+			if( abs( dot( firstHitGeomN, surfNormal ) ) > 0.95 )
 			{
-				q.CommitNonOpaqueTriangleHit();
+				const float nextTMin = tHit + max( 0.02, 0.001 * tHit );
+				if( nextTMin < ray.TMax )
+				{
+					ray.TMin = nextTMin;
+					hit = RtTracePrimary( ray, hitInstId, hitPrimIdx, hitBary, tHit );
+				}
+				else
+				{
+					hit = false;
+				}
 			}
 		}
 	}
 
 	const int debugMode = int( g_Rt.rtParms0.w + 0.5 );
-	if( q.CommittedStatus() != COMMITTED_TRIANGLE_HIT )
+	if( !hit )
 	{
 		if( debugMode == 1 )
 		{
-			u_Trace[h] = float4( 0.0, 0.2, 1.0, 1.0 );
+			RtWriteDebug2x2( h, float4( 0.0, 0.2, 1.0, 1.0 ) );
+		}
+		else if( debugMode == 3 )
+		{
+			RtWriteDebug2x2( h, float4( 0.0, 0.05, 0.2, 1.0 ) );
+		}
+		else if( debugMode == 2 )
+		{
+			u_Trace[h] = float4( 0.0, 0.0, 0.0, 0.0 );
 		}
 		return;
 	}
 
 	if( debugMode == 1 )
 	{
-		u_Trace[h] = float4( 1.0, 0.0, 1.0, 1.0 );
+		RtWriteDebug2x2( h, float4( 1.0, 0.0, 1.0, 1.0 ) );
 		return;
 	}
 
-	const rtInstanceData_t inst = t_Instances[q.CommittedInstanceID()];
-	const uint tri = inst.meta.x + q.CommittedPrimitiveIndex();
+	const rtInstanceData_t inst = t_Instances[hitInstId];
+	const uint tri = inst.meta.x + hitPrimIdx;
 	const float4 triRec = t_Tris[tri];
-	const rtSurface_t surf = t_Surfaces[asuint( triRec.w )];
-	const float tHit = q.CommittedRayT();
+	bool surfIsDyn = false;
+	const rtSurface_t surf = RtResolveSurface( inst, asuint( triRec.w ), surfIsDyn );
 	const float3 hitPos = origin + dir * tHit;
-	const bool frontFace = q.CommittedTriangleFrontFace();
 
-	const float3 b = RtBary3( q.CommittedTriangleBarycentrics() );
+	const float3 b = RtBary3( hitBary );
 	const uint3 vi = t_TriVerts[tri].xyz;
 	const rtVertex_t v0 = t_Vertexes[inst.meta.y + vi.x];
 	const rtVertex_t v1 = t_Vertexes[inst.meta.y + vi.y];
@@ -482,6 +651,8 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	{
 		worldGeomN = -worldGeomN;
 	}
+	const float3 wVN = RtTransformNormal( inst.modelToWorld, localN );
+	const bool flipNormal = ( dot( wVN, worldGeomN ) < 0.0 );
 
 	float3 hitColor = float3( 0.0, 0.0, 0.0 );
 	float3 debugNormal = worldGeomN;
@@ -489,11 +660,20 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const uint numInter = surf.info.y & RT_SURF_COUNT_MASK;
 	const bool receivesLight = ( surf.info.y & RT_SURF_RECEIVES_LIGHT ) != 0u;
 	const uint areaIdx = inst.meta.z;
+	const uint surfSpectrum = surf.extra.y & 0xFFFFu;
 	const uint lastInter = surf.info.x + numInter;
 
 	for( uint g = surf.info.x; g < lastInter; g++ )
 	{
-		const rtInter_t I = t_Inters[g];
+		rtInter_t I;
+		if( surfIsDyn )
+		{
+			I = t_DynInters[g];
+		}
+		else
+		{
+			I = t_Inters[g];
+		}
 		const float2 bumpUV = RtStageUV( st, I.bumpS, I.bumpT );
 		const float2 baseUV = RtStageUV( st, I.diffuseS, I.diffuseT );
 		const float2 specUV = RtStageUV( st, I.specularS, I.specularT );
@@ -511,7 +691,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		localBump = normalize( localBump );
 
 		float3 nModel = localBump.x * localT + localBump.y * localB + localBump.z * localN;
-		if( !frontFace )
+		if( flipNormal )
 		{
 			nModel = -nModel;
 		}
@@ -542,7 +722,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		const float energyFactor = 1.0 / max( EnvBRDFEnergyApprox( hitRoughness, 0.0 ), 1e-3 ) - 1.0;
 		const float3 vcolMod = vcol.rgb * I.vertexColor.x + I.vertexColor.y;
 
-		const float3 gridIrr = ( areaIdx < g_Rt.counts.y ) ? RtEvaluateLightGrid( t_GridAreas[areaIdx], hitPos, worldN ) : g_Rt.rtParms1.z.xxx;
+		const float3 gridIrr = ( areaIdx < g_Rt.counts.y ) ? RtEvaluateLightGrid( t_GridAreas[areaIdx], hitPos, worldN ) : ( g_Rt.rtParms1.z.xxx * g_Rt.rtParms1.w );
 		hitColor += diffuseColor * I.diffuseColor.rgb * gridIrr * vcolMod;
 
 		if( receivesLight )
@@ -555,11 +735,15 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			for( uint li = 0u; li < g_Rt.counts.x && lightHits < RT_MAX_LIGHTS_PER_HIT; li++ )
 			{
 				const rtLight_t L = t_RtLights[li];
-				if( ( L.meta.x >> 16u ) != surf.extra.y )
+				if( ( L.meta.x >> 16u ) != surfSpectrum )
 				{
 					continue;
 				}
 				if( any( hitPos < L.boundsMin.xyz ) || any( hitPos > L.boundsMax.xyz ) )
+				{
+					continue;
+				}
+				if( !RtLightReachesInstance( li, inst ) )
 				{
 					continue;
 				}
@@ -610,6 +794,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				}
 
 				const bool parallel = ( L.meta.x & RT_LIGHT_PARALLEL ) != 0u;
+				const bool isPointLight = ( L.meta.x & RT_LIGHT_POINT ) != 0u && !parallel;
 				const float3 toLight = L.originInvRadiusSq.xyz - hitPos;
 				const float lightDist = length( toLight );
 				const float3 Lvec = ( lightDist > 1e-4 ) ? ( toLight / lightDist ) : float3( 0.0, 0.0, 1.0 );
@@ -628,14 +813,30 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 						continue;
 					}
 					const float3 shadowOrigin = hitPos + worldGeomN * g_Rt.rtParms1.y;
-					const float maxSDist = parallel ? RtRayBoxExit( shadowOrigin, Lvec, L.boundsMin.xyz, L.boundsMax.xyz ) : max( lightDist - g_Rt.rtParms1.y, 0.0 );
+					float maxSDist;
+					if( parallel )
+					{
+						maxSDist = RtRayBoxExit( shadowOrigin, Lvec, L.boundsMin.xyz, L.boundsMax.xyz );
+					}
+					else
+					{
+						float endMargin = g_Rt.rtParms1.y;
+						if( isPointLight )
+						{
+							const float dom = max( max( abs( Lvec.x ), abs( Lvec.y ) ), max( abs( Lvec.z ), 1e-4 ) );
+							endMargin = max( endMargin, ( 8.0 / 0.999 ) / dom );
+						}
+						maxSDist = max( lightDist - dot( worldGeomN, Lvec ) * g_Rt.rtParms1.y - endMargin, 0.0 );
+					}
 					if( !RtShadowRay( shadowOrigin, Lvec, maxSDist, L.meta.y ) )
 					{
 						continue;
 					}
 				}
 
-				const float3 H = normalize( V + Lvec );
+				const float3 hv = V + Lvec;
+				const float hvLen2 = dot( hv, hv );
+				const float3 H = ( hvLen2 > 1e-8 ) ? ( hv * rsqrt( hvLen2 ) ) : worldN;
 				const float hdotN = saturate( dot( worldN, H ) );
 				const float vdotH = saturate( dot( V, H ) );
 				const float D = Distribution_GGX( hdotN, rr );
@@ -664,13 +865,59 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const uint lastStage = surf.info.w + surf.extra.x;
 	for( uint si = surf.info.w; si < lastStage; si++ )
 	{
-		const float4 src = RtEvaluateStage( t_Stages[si], st, stPerUnit, rayFootprint, vcol, dir );
-		hitColor = RtBlend( hitColor, src, t_Stages[si].image.y );
+		rtStage_t S;
+		if( surfIsDyn )
+		{
+			S = t_DynStages[si];
+		}
+		else
+		{
+			S = t_Stages[si];
+		}
+		const float4 src = RtEvaluateStage( S, st, stPerUnit, rayFootprint, vcol, dir );
+		hitColor = RtBlend( hitColor, src, S.image.y );
+	}
+
+	// Blend lights (after unlit stages, matching BlendLight() raster order & lightgrid_shade.cs.hlsl)
+	const uint totalLights = g_Rt.counts.x + g_Rt.counts2.x;
+	if( receivesLight && g_Rt.counts2.x > 0u )
+	{
+		const float4 P4 = float4( hitPos, 1.0 );
+		for( uint bi = g_Rt.counts.x; bi < totalLights; bi++ )
+		{
+			const rtLight_t BL = t_RtLights[bi];
+			if( ( BL.meta.x >> 16u ) != surfSpectrum )
+			{
+				continue;
+			}
+			if( any( hitPos < BL.boundsMin.xyz ) || any( hitPos > BL.boundsMax.xyz ) )
+			{
+				continue;
+			}
+			if( !RtLightReachesInstance( bi, inst ) )
+			{
+				continue;
+			}
+			const float projS = dot( P4, BL.lightProject[0] );
+			const float projT = dot( P4, BL.lightProject[1] );
+			const float projQ = dot( P4, BL.lightProject[2] );
+			const float fallS = dot( P4, BL.lightProject[3] );
+			if( !RtPlanesHold( projS, projT, projQ, fallS ) )
+			{
+				continue;
+			}
+			const float2 projUV = float2( projS, projT ) / projQ;
+			const float2 fallUV = float2( fallS, 0.5 );
+			const float4 projTex = t_Tex2D[NonUniformResourceIndex( BL.meta.z )].SampleLevel( s_LinearClamp, projUV, 0.0 );
+			const float4 fallTex = t_Tex2D[NonUniformResourceIndex( BL.meta.w )].SampleLevel( s_LinearClamp, fallUV, 0.0 );
+			const float4 bsrc = sRGBAToLinearRGBA( projTex * fallTex * BL.color );
+			hitColor = RtBlend( hitColor, bsrc, BL.meta.y );
+		}
 	}
 
 	if( debugMode == 3 )
 	{
-		u_Trace[h] = float4( saturate( debugNormal * 0.5 + 0.5 ), 1.0 );
+		RtWriteDebug2x2( h, float4( saturate( debugNormal * 0.5 + 0.5 ), 1.0 ) );
 		return;
 	}
 
@@ -681,11 +928,17 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		hitColor = float3( 0.0, 0.0, 0.0 );
 	}
 
+	const float maxRough = min( g_Ssr.parms0.y, g_Rt.rtParms0.x );
+	const float rtRoughFade = 1.0 - smoothstep( 0.5 * maxRough, max( maxRough, 1e-4 ), normalRoughness.w );
+	const float rtEndFade = 1.0 - smoothstep( 0.8, 1.0, saturate( tHit / max( ray.TMax, 1e-4 ) ) );
+	const float rtConf = rtRoughFade * rtEndFade;
+
 	const float4 ssrVal = u_Trace[h];
 	const float thresh = max( g_Rt.rtParms0.y, 1e-4 );
-	const float ssrW = ( debugMode == 2 ) ? 0.0 : saturate( ssrVal.a / thresh );
-	const float3 ssrCol = ( ssrVal.a > 1e-5 ) ? ( ssrVal.rgb / ssrVal.a ) : float3( 0.0, 0.0, 0.0 );
+	const float ssrA = ( debugMode == 2 ) ? 0.0 : ssrVal.a;
+	const float ssrW = ( debugMode == 2 ) ? 0.0 : saturate( ssrA / thresh );
+	const float3 ssrCol = ( ssrA > 1e-5 ) ? ( ssrVal.rgb / ssrA ) : float3( 0.0, 0.0, 0.0 );
 	const float3 merged = lerp( hitColor, ssrCol, ssrW );
-	const float mergedConf = max( ssrVal.a, 1.0 );
+	const float mergedConf = lerp( rtConf, max( ssrA, rtConf ), ssrW );
 	u_Trace[h] = float4( merged * mergedConf, mergedConf );
 }

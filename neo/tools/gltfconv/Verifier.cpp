@@ -420,11 +420,27 @@ bool VerifyModelRoundTrip( const ModelData& expected, const std::string& glbPath
 	const JointMat gMat = BuildDoomFromGltfMatrix();
 
 	size_t expectedTris = 0;
+	size_t expectedNonDegen = 0;
+	std::vector<const Surface*> expectedSurfs;
 	std::unordered_set<std::string> expMats;
 	for( const Surface& s : expected.surfaces )
 	{
-		expectedTris += s.indices.size() / 3;
-		expMats.insert( ToLowerAscii( s.material.empty() ? "_default" : s.material ) );
+		if( s.verts.empty() || s.indices.size() < 3 ) continue;
+		expectedSurfs.push_back( &s );
+		const size_t nTri = s.indices.size() / 3;
+		expectedTris += nTri;
+		for( size_t t = 0; t < nTri; ++t )
+		{
+			uint32_t i0 = s.indices[t * 3 + 0];
+			uint32_t i1 = s.indices[t * 3 + 1];
+			uint32_t i2 = s.indices[t * 3 + 2];
+			if( i0 < s.verts.size() && i1 < s.verts.size() && i2 < s.verts.size() )
+			{
+				Vec3 c = Cross3( s.verts[i1].xyz - s.verts[i0].xyz, s.verts[i2].xyz - s.verts[i0].xyz );
+				if( Len3( c ) > 1e-10f ) ++expectedNonDegen;
+			}
+		}
+		expMats.insert( ToLowerAscii( SanitizeGltfName( s.material.empty() ? "_default" : s.material ) ) );
 	}
 
 	std::unordered_set<std::string> gotMats;
@@ -444,6 +460,8 @@ bool VerifyModelRoundTrip( const ModelData& expected, const std::string& glbPath
 	}
 
 	size_t gotTris = 0;
+	size_t gotNonDegen = 0;
+	size_t primCursor = 0;
 	Bounds gotBounds;
 	gotBounds.Clear();
 
@@ -471,7 +489,8 @@ bool VerifyModelRoundTrip( const ModelData& expected, const std::string& glbPath
 				outErr = "Primitive index/vertex count is not a multiple of 3";
 				return false;
 			}
-			gotTris += pc / 3;
+			const size_t primTris = pc / 3;
+			gotTris += primTris;
 
 			for( cgltf_size v = 0; v < posAcc->count; ++v )
 			{
@@ -519,6 +538,116 @@ bool VerifyModelRoundTrip( const ModelData& expected, const std::string& glbPath
 					}
 				}
 			}
+
+			// Per-primitive material, attribute & triangle vertex round-trip checks (R3-01, R3-16)
+			if( primCursor < expectedSurfs.size() )
+			{
+				const Surface* expSurf = expectedSurfs[primCursor];
+				std::string expMat = ToLowerAscii( SanitizeGltfName( expSurf->material.empty() ? "_default" : expSurf->material ) );
+				std::string gotMat = ( prim->material && prim->material->name ) ? ToLowerAscii( prim->material->name ) : "_default";
+				if( expMat != gotMat )
+				{
+					cgltf_free( data );
+					outErr = "Primitive " + std::to_string( primCursor ) + " material mismatch: expected '" + expMat + "', got '" + gotMat + "'";
+					return false;
+				}
+				bool expAllNormals = true;
+				for( const Vertex& ev : expSurf->verts )
+				{
+					if( !ev.hasNormal ) { expAllNormals = false; break; }
+				}
+				if( expAllNormals && !nrmAcc )
+				{
+					cgltf_free( data );
+					outErr = "Primitive " + std::to_string( primCursor ) + " missing expected NORMAL attribute";
+					return false;
+				}
+				if( !expAllNormals && nrmAcc )
+				{
+					cgltf_free( data );
+					outErr = "Primitive " + std::to_string( primCursor ) + " emitted unexpected NORMAL attribute";
+					return false;
+				}
+				if( primTris != expSurf->indices.size() / 3 )
+				{
+					cgltf_free( data );
+					outErr = "Primitive " + std::to_string( primCursor ) + " triangle count mismatch";
+					return false;
+				}
+				for( size_t t = 0; t < primTris; ++t )
+				{
+					const cgltf_size gi[3] = {
+						prim->indices ? cgltf_accessor_read_index( prim->indices, t * 3 + 2 ) : ( t * 3 + 2 ),
+						prim->indices ? cgltf_accessor_read_index( prim->indices, t * 3 + 1 ) : ( t * 3 + 1 ),
+						prim->indices ? cgltf_accessor_read_index( prim->indices, t * 3 + 0 ) : ( t * 3 + 0 )
+					};
+					Vec3 gotP[3];
+					for( int k = 0; k < 3; ++k )
+					{
+						float fp[3] = {};
+						cgltf_accessor_read_float( posAcc, gi[k], fp, 3 );
+						gotP[k] = TransformPointJointMat( fullXform, { fp[0], fp[1], fp[2] } );
+						uint32_t ei = expSurf->indices[t * 3 + static_cast<size_t>( k )];
+						if( ei < expSurf->verts.size() )
+						{
+							const Vertex& ev = expSurf->verts[ei];
+							if( Len3( gotP[k] - ev.xyz ) > 1e-2f )
+							{
+								cgltf_free( data );
+								outErr = "Vertex position mismatch at prim " + std::to_string( primCursor ) + " tri " + std::to_string( t );
+								return false;
+							}
+							if( uvAcc && gi[k] < uvAcc->count )
+							{
+								float fuv[2] = {};
+								cgltf_accessor_read_float( uvAcc, gi[k], fuv, 2 );
+								if( std::fabs( fuv[0] - ev.uv.x ) > 1e-3f || std::fabs( fuv[1] - ev.uv.y ) > 1e-3f )
+								{
+									cgltf_free( data );
+									outErr = "Vertex UV mismatch at prim " + std::to_string( primCursor ) + " tri " + std::to_string( t );
+									return false;
+								}
+							}
+							if( nrmAcc && ev.hasNormal && gi[k] < nrmAcc->count )
+							{
+								float fn[3] = {};
+								cgltf_accessor_read_float( nrmAcc, gi[k], fn, 3 );
+								Vec3 gn = TransformNormalJointMat( fullXform, { fn[0], fn[1], fn[2] } );
+								Vec3 en = Normalize3( ev.normal );
+								if( Dot3( gn, en ) < 0.99f )
+								{
+									cgltf_free( data );
+									outErr = "Vertex normal mismatch at prim " + std::to_string( primCursor ) + " tri " + std::to_string( t );
+									return false;
+								}
+							}
+						}
+					}
+					if( Len3( Cross3( gotP[1] - gotP[0], gotP[2] - gotP[0] ) ) > 1e-10f )
+					{
+						++gotNonDegen;
+					}
+				}
+			}
+			else
+			{
+				for( size_t t = 0; t < primTris; ++t )
+				{
+					Vec3 gp[3];
+					for( int k = 0; k < 3; ++k )
+					{
+						const cgltf_size idx = prim->indices ? cgltf_accessor_read_index( prim->indices, t * 3 + static_cast<size_t>( k ) ) : ( t * 3 + static_cast<size_t>( k ) );
+						float fp[3] = {};
+						cgltf_accessor_read_float( posAcc, idx, fp, 3 );
+						gp[k] = { fp[0], fp[1], fp[2] };
+					}
+					if( Len3( Cross3( gp[1] - gp[0], gp[2] - gp[0] ) ) > 1e-10f )
+					{
+						++gotNonDegen;
+					}
+				}
+			}
+			++primCursor;
 
 			if( node->skin )
 			{
@@ -573,6 +702,14 @@ bool VerifyModelRoundTrip( const ModelData& expected, const std::string& glbPath
 		return false;
 	}
 
+	if( expectedNonDegen > 0 && ( gotNonDegen == 0 || gotNonDegen * 2 < expectedNonDegen ) )
+	{
+		cgltf_free( data );
+		outErr = "Degenerate triangles detected: nonDegenerate=" + std::to_string( gotNonDegen ) +
+			"/" + std::to_string( expectedNonDegen );
+		return false;
+	}
+
 	const Vec3 diag = expected.bounds.max - expected.bounds.min;
 	const float tol = std::max( boundsTol, 1e-3f * Len3( diag ) );
 	auto diffMax = []( const Vec3& a, const Vec3& b ) {
@@ -594,6 +731,11 @@ bool VerifyModelRoundTrip( const ModelData& expected, const std::string& glbPath
 			return false;
 		}
 		const cgltf_skin* skin = &data->skins[0];
+		std::unordered_map<const cgltf_node*, int> skinJointIdxByNode;
+		for( size_t j = 0; j < expected.joints.size(); ++j )
+		{
+			skinJointIdxByNode[skin->joints[j]] = static_cast<int>( j );
+		}
 		for( size_t j = 0; j < expected.joints.size(); ++j )
 		{
 			const cgltf_node* jn = skin->joints[j];
@@ -604,13 +746,35 @@ bool VerifyModelRoundTrip( const ModelData& expected, const std::string& glbPath
 				outErr = "Joint name mismatch at " + std::to_string( j );
 				return false;
 			}
+			int gotParent = -1;
+			if( jn->parent != nullptr )
+			{
+				auto pit = skinJointIdxByNode.find( jn->parent );
+				if( pit != skinJointIdxByNode.end() ) gotParent = pit->second;
+			}
+			if( gotParent != expected.joints[j].parent )
+			{
+				cgltf_free( data );
+				outErr = "Joint parent mismatch at " + std::to_string( j );
+				return false;
+			}
+			cgltf_float wm16[16];
+			cgltf_node_transform_world( jn, wm16 );
+			JointMat wDoom = JointMatMul( gMat, ColMajor16ToJointMat( wm16 ) );
+			for( int m = 0; m < 12; ++m )
+			{
+				if( std::fabs( wDoom.m[m] - expected.joints[j].bindWorld.m[m] ) > 2e-2f )
+				{
+					cgltf_free( data );
+					outErr = "Joint bindWorld mismatch at joint " + std::to_string( j );
+					return false;
+				}
+			}
 			// Verify W_gltf * IBM_gltf == I
 			if( skin->inverse_bind_matrices )
 			{
-				cgltf_float wm16[16], ibm16[16];
-				cgltf_node_transform_world( jn, wm16 );
+				cgltf_float ibm16[16];
 				cgltf_accessor_read_float( skin->inverse_bind_matrices, j, ibm16, 16 );
-				JointMat wDoom = JointMatMul( gMat, ColMajor16ToJointMat( wm16 ) );
 				// Note ibm_doom_rot = ibm_gltf_rot * G^-1, translation = ibm_gltf_t
 				JointMat ibmG = ColMajor16ToJointMat( ibm16 );
 				JointMat ibmDoom;
@@ -655,6 +819,69 @@ bool VerifyAnimClipsRoundTrip( const std::vector<AnimClip>& expectedClips, const
 
 	const JointMat gMat = BuildDoomFromGltfMatrix();
 
+	// Parse asset.extras rbdoom_clips metadata if present (R3-16)
+	struct ExtrasClipInfo { int fps = 0; int frames = 0; };
+	std::unordered_map<std::string, ExtrasClipInfo> extrasClips;
+	if( data->asset.extras.end_offset > data->asset.extras.start_offset )
+	{
+		cgltf_size exSz = 0;
+		if( cgltf_copy_extras_json( data, &data->asset.extras, nullptr, &exSz ) == cgltf_result_success && exSz > 1 )
+		{
+			std::string exStr( exSz, '\0' );
+			if( cgltf_copy_extras_json( data, &data->asset.extras, &exStr[0], &exSz ) == cgltf_result_success )
+			{
+				JsonParser jp{ exStr, 0 };
+				if( jp.Consume( '{' ) )
+				{
+					while( true )
+					{
+						if( jp.Consume( '}' ) ) break;
+						std::string k;
+						if( !jp.ParseString( k ) || !jp.Consume( ':' ) ) break;
+						if( k == "rbdoom_clips" && jp.Consume( '{' ) )
+						{
+							while( true )
+							{
+								if( jp.Consume( '}' ) ) break;
+								std::string cname;
+								if( !jp.ParseString( cname ) || !jp.Consume( ':' ) ) break;
+								ExtrasClipInfo info;
+								if( jp.Consume( '{' ) )
+								{
+									while( true )
+									{
+										if( jp.Consume( '}' ) ) break;
+										std::string ck;
+										if( !jp.ParseString( ck ) || !jp.Consume( ':' ) ) break;
+										jp.SkipWs();
+										size_t numEnd = jp.pos;
+										while( numEnd < exStr.size() && ( std::isdigit( static_cast<unsigned char>( exStr[numEnd] ) ) || exStr[numEnd] == '.' || exStr[numEnd] == '-' ) ) ++numEnd;
+										if( ck == "fps" ) info.fps = std::atoi( exStr.substr( jp.pos, numEnd - jp.pos ).c_str() );
+										else if( ck == "frames" ) info.frames = std::atoi( exStr.substr( jp.pos, numEnd - jp.pos ).c_str() );
+										if( numEnd > jp.pos ) jp.pos = numEnd;
+										else jp.SkipValue();
+										jp.Consume( ',' );
+									}
+								}
+								else
+								{
+									jp.SkipValue();
+								}
+								extrasClips[ToLowerAscii( cname )] = info;
+								jp.Consume( ',' );
+							}
+						}
+						else
+						{
+							jp.SkipValue();
+						}
+						jp.Consume( ',' );
+					}
+				}
+			}
+		}
+	}
+
 	std::unordered_map<std::string, int> nodeByName;
 	for( cgltf_size n = 0; n < data->nodes_count; ++n )
 	{
@@ -695,15 +922,36 @@ bool VerifyAnimClipsRoundTrip( const std::vector<AnimClip>& expectedClips, const
 			return false;
 		}
 
+		if( !extrasClips.empty() )
+		{
+			auto exIt = extrasClips.find( ToLowerAscii( clip.name ) );
+			if( exIt == extrasClips.end() )
+			{
+				cgltf_free( data );
+				outErr = "Animation clip missing from asset.extras.rbdoom_clips: " + clip.name;
+				return false;
+			}
+			const int expFps = std::max( 1, clip.frameRate );
+			if( exIt->second.fps != expFps || exIt->second.frames != clip.numFrames )
+			{
+				cgltf_free( data );
+				outErr = "Extras fps/frames mismatch for clip '" + clip.name + "' (got fps=" +
+					std::to_string( exIt->second.fps ) + " frames=" + std::to_string( exIt->second.frames ) + ")";
+				return false;
+			}
+		}
+
 		const int nf = clip.numFrames;
 		std::vector<int> framesToTest;
-		if( checkAllFrames || nf <= 3 )
+		if( checkAllFrames || nf <= 10000 )
 		{
 			for( int f = 0; f < nf; ++f ) framesToTest.push_back( f );
 		}
 		else
 		{
-			framesToTest = { 0, nf / 2, nf - 1 };
+			const int step = std::max( 1, nf / 1000 );
+			for( int f = 0; f < nf; f += step ) framesToTest.push_back( f );
+			if( framesToTest.back() != nf - 1 ) framesToTest.push_back( nf - 1 );
 		}
 
 		const size_t totalNodes = data->nodes_count;
@@ -784,7 +1032,7 @@ bool VerifyAnimClipsRoundTrip( const std::vector<AnimClip>& expectedClips, const
 				const JointPose& gotP = sampled[j];
 				float tErr = Len3( expP.t - gotP.t );
 				float qDot = std::fabs( expP.q.x*gotP.q.x + expP.q.y*gotP.q.y + expP.q.z*gotP.q.z + expP.q.w*gotP.q.w );
-				if( tErr > 0.05f || qDot < 0.998f )
+				if( tErr > 1e-2f || qDot < 0.9998f )
 				{
 					cgltf_free( data );
 					outErr = "Pose mismatch in clip '" + clip.name + "' frame " + std::to_string( f ) +

@@ -1523,6 +1523,7 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	const auto& limits = deviceProperties.limits;
 	m_DeviceParams.volatileConstantBufferAlignment = Max( ( uint32_t )limits.minUniformBufferOffsetAlignment, ( uint32_t )limits.nonCoherentAtomSize );
 	//puncho end
+	m_DeviceParams.maxNonUabSampledImages = Min( ( uint32_t )limits.maxPerStageDescriptorSampledImages, ( uint32_t )limits.maxDescriptorSetSampledImages );
 
 	CHECK( createSwapChain() );
 

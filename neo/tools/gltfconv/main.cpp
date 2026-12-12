@@ -44,8 +44,10 @@ int CmdConvert( int argc, char** argv )
 	std::string inputPath = argv[2];
 	std::string outPath;
 	std::vector<std::string> animPaths;
-	int fps = 24;
+	int fps = 0;
 	float scale = 1.0f;
+	bool fpsSet = false;
+	bool scaleSet = false;
 	bool verify = false;
 
 	for( int i = 3; i < argc; ++i )
@@ -61,11 +63,23 @@ int CmdConvert( int argc, char** argv )
 		}
 		else if( arg == "--fps" && i + 1 < argc )
 		{
-			fps = std::max( 1, std::atoi( argv[++i] ) );
+			fps = std::atoi( argv[++i] );
+			if( fps <= 0 )
+			{
+				std::cerr << "Error: --fps must be > 0\n";
+				return 2;
+			}
+			fpsSet = true;
 		}
 		else if( arg == "--scale" && i + 1 < argc )
 		{
 			scale = std::strtof( argv[++i], nullptr );
+			if( !( scale > 0.0f ) )
+			{
+				std::cerr << "Error: --scale must be > 0\n";
+				return 2;
+			}
+			scaleSet = true;
 		}
 		else if( arg == "--verify" )
 		{
@@ -83,6 +97,13 @@ int CmdConvert( int argc, char** argv )
 		outPath = gltfconv::StripExtension( inputPath ) + ".glb";
 	}
 
+	std::string ext = gltfconv::FileExtensionLower( inputPath );
+	if( ext != ".fbx" )
+	{
+		if( fpsSet ) std::cerr << "Warning: --fps is only used for FBX input and will be ignored for '" << inputPath << "'\n";
+		if( scaleSet ) std::cerr << "Warning: --scale is only used for FBX input and will be ignored for '" << inputPath << "'\n";
+	}
+
 	std::vector<uint8_t> bytes;
 	if( !gltfconv::ConvVfs::ReadDiskFile( inputPath, bytes ) )
 	{
@@ -92,7 +113,6 @@ int CmdConvert( int argc, char** argv )
 
 	gltfconv::ModelData model;
 	std::string err;
-	std::string ext = gltfconv::FileExtensionLower( inputPath );
 	bool isBin = ( ext == ".bmd5mesh" || ext == ".blwo" || ext == ".base" || ext == ".bma" || ext == ".bobj" );
 	if( !gltfconv::LoadModelFromVfsOrDisk( bytes, inputPath, isBin, fps, scale, model, err ) )
 	{
@@ -126,6 +146,7 @@ int CmdConvert( int argc, char** argv )
 	}
 
 	gltfconv::GlbWriteOptions writeOpts;
+	writeOpts.legacyDoomTangents = ( ext != ".fbx" && ext != ".obj" );
 	if( !gltfconv::WriteModelGlb( model, outPath, writeOpts, err ) )
 	{
 		std::cerr << "Error writing GLB '" << outPath << "': " << err << "\n";
@@ -219,7 +240,7 @@ int CmdBatch( int argc, char** argv )
 		std::cerr << "  ... (" << ( rep.errors.size() - 25 ) << " additional errors omitted)\n";
 	}
 
-	return ( rep.staticFailed == 0 && rep.skinnedFailed == 0 && rep.animFailed == 0 ) ? 0 : 1;
+	return ( rep.staticFailed == 0 && rep.skinnedFailed == 0 && rep.animFailed == 0 && rep.errors.empty() ) ? 0 : 1;
 }
 
 int CmdVerify( int argc, char** argv )
@@ -282,23 +303,36 @@ int CmdInspect( int argc, char** argv )
 
 int main( int argc, char** argv )
 {
-	if( argc < 2 )
+	try
 	{
-		PrintUsage();
-		return 0;
-	}
-	std::string cmd = argv[1];
-	if( cmd == "--help" || cmd == "-h" || cmd == "help" )
-	{
-		PrintUsage();
-		return 0;
-	}
-	if( cmd == "convert" ) return CmdConvert( argc, argv );
-	if( cmd == "batch" ) return CmdBatch( argc, argv );
-	if( cmd == "verify" ) return CmdVerify( argc, argv );
-	if( cmd == "inspect" ) return CmdInspect( argc, argv );
+		if( argc < 2 )
+		{
+			PrintUsage();
+			return 0;
+		}
+		std::string cmd = argv[1];
+		if( cmd == "--help" || cmd == "-h" || cmd == "help" )
+		{
+			PrintUsage();
+			return 0;
+		}
+		if( cmd == "convert" ) return CmdConvert( argc, argv );
+		if( cmd == "batch" ) return CmdBatch( argc, argv );
+		if( cmd == "verify" ) return CmdVerify( argc, argv );
+		if( cmd == "inspect" ) return CmdInspect( argc, argv );
 
-	std::cerr << "Unknown command: " << cmd << "\n";
-	PrintUsage();
-	return 2;
+		std::cerr << "Unknown command: " << cmd << "\n";
+		PrintUsage();
+		return 2;
+	}
+	catch( const std::exception& ex )
+	{
+		std::cerr << "Fatal error: " << ex.what() << "\n";
+		return 1;
+	}
+	catch( ... )
+	{
+		std::cerr << "Fatal unknown error\n";
+		return 1;
+	}
 }

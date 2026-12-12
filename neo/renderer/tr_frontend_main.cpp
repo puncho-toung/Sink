@@ -86,6 +86,7 @@ void R_ToggleSmpFrame()
 
 	// switch to the next frame
 	smpFrame++;
+	R_SsrRtReclaimFramePayloads( smpFrame % NUM_FRAME_DATA );
 	frameData = &smpFrameData[smpFrame % NUM_FRAME_DATA];
 
 	// reset the memory allocation
@@ -117,6 +118,7 @@ R_ShutdownFrameData
 */
 void R_ShutdownFrameData()
 {
+	R_SsrRtReclaimAllPayloads();
 	frameData = NULL;
 	for( int i = 0; i < NUM_FRAME_DATA; i++ )
 	{
@@ -1223,6 +1225,7 @@ void R_RenderView( viewDef_t* parms )
 	parms->pprOpaqueSurfaces = false;
 	parms->pprTranslucentSurfaces = false;
 	parms->pprView = NULL;
+	parms->ssrRtView = NULL;
 	parms->hasSssSurfaces = false;
 	parms->readsCurrentRender = false;
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): reset per-view refract flags; preserve isRefractMirror set on subview parms ----
@@ -1411,6 +1414,8 @@ void R_RenderView( viewDef_t* parms )
 	R_ShadowCacheDecide();		// S: decides this view's shadow ops and skip set; no-op until then
 
 	R_LightSetsEmit( lightSetsCmd );		// TRACK J ( WP-J29 ): the live atlases rewritten before this view draws
+
+	R_GatherSsrRtView( tr.viewDef );
 
 	// add the rendering commands for this viewDef
 	R_AddDrawViewCmd( parms, false );

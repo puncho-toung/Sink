@@ -208,12 +208,8 @@ bool LoadObjModel( const std::vector<uint8_t>& bytes, const std::string& sourceP
 					if( tri[k].vn >= 0 && static_cast<size_t>( tri[k].vn ) < normals.size() )
 					{
 						dv.normal = Normalize3( normals[static_cast<size_t>( tri[k].vn )], faceN );
+						dv.hasNormal = true;
 					}
-					else
-					{
-						dv.normal = faceN;
-					}
-					dv.hasNormal = true;
 					surf.indices.push_back( static_cast<uint32_t>( surf.verts.size() ) );
 					surf.verts.push_back( dv );
 				}
@@ -342,6 +338,20 @@ bool LoadFbxModel( const std::vector<uint8_t>& bytes, const std::string& sourceP
 			const ufbx_node* node = mesh->instances.data[inst];
 			const ufbx_matrix geomWorld = node->geometry_to_world;
 			const bool hasNegativeScale = ( ufbx_matrix_determinant( &geomWorld ) < 0.0 );
+
+			uint16_t rigidJoint = 0;
+			if( !boneToJointIdx.empty() )
+			{
+				for( const ufbx_node* anc = node; anc != nullptr && !anc->is_root; anc = anc->parent )
+				{
+					auto bit = boneToJointIdx.find( anc );
+					if( bit != boneToJointIdx.end() )
+					{
+						rigidJoint = static_cast<uint16_t>( bit->second );
+						break;
+					}
+				}
+			}
 
 			std::vector<uint32_t> triIndices( mesh->max_face_triangles * 3 );
 
@@ -472,6 +482,8 @@ bool LoadFbxModel( const std::vector<uint8_t>& bytes, const std::string& sourceP
 
 							if( !skinnedPosComputed )
 							{
+								dv.joints[0] = rigidJoint;
+								dv.weights[0] = 1.0f;
 								dv.xyz = MatMulPoint( geomWorld, p ) * unitScale;
 								if( hasN )
 								{
@@ -541,6 +553,7 @@ bool LoadFbxModel( const std::vector<uint8_t>& bytes, const std::string& sourceP
 			for( int f = 0; f < numFrames; ++f )
 			{
 				const double tSec = stack->time_begin + ( numFrames > 1 ? ( static_cast<double>( f ) / static_cast<double>( fps ) ) : 0.0 );
+				std::vector<ufbx_matrix> rawWorld( jointNodes.size() );
 				std::vector<JointMat> frameWorld( jointNodes.size() );
 				for( size_t j = 0; j < jointNodes.size(); ++j )
 				{
@@ -553,31 +566,29 @@ bool LoadFbxModel( const std::vector<uint8_t>& bytes, const std::string& sourceP
 						if( bn->rotation_keys.count > 0 ) xform.rotation = ufbx_evaluate_baked_quat( bn->rotation_keys, tSec );
 						if( bn->scale_keys.count > 0 ) xform.scale = ufbx_evaluate_baked_vec3( bn->scale_keys, tSec );
 					}
-					ufbx_matrix lm = ufbx_transform_to_matrix( &xform );
-					JointMat lj = OrthonormalizeJointMat( UfbxMatrixToJointMat( lm ) );
-					lj.m[3] *= unitScale;
-					lj.m[7] *= unitScale;
-					lj.m[11] *= unitScale;
-
+					const ufbx_matrix lm = ufbx_transform_to_matrix( &xform );
 					const int pIdx = outModel.joints[j].parent;
 					if( pIdx < 0 )
 					{
-						// Note: include ancestor non-bone node_to_world if root bone sits under an armature wrapper
 						if( nd->parent && !nd->parent->is_root )
 						{
-							JointMat parW = OrthonormalizeJointMat( UfbxMatrixToJointMat( nd->parent->node_to_world ) );
-							parW.m[3] *= unitScale; parW.m[7] *= unitScale; parW.m[11] *= unitScale;
-							frameWorld[j] = JointMatMul( parW, lj );
+							rawWorld[j] = ufbx_matrix_mul( &nd->parent->node_to_world, &lm );
 						}
 						else
 						{
-							frameWorld[j] = lj;
+							rawWorld[j] = lm;
 						}
 					}
 					else
 					{
-						frameWorld[j] = JointMatMul( frameWorld[static_cast<size_t>( pIdx )], lj );
+						rawWorld[j] = ufbx_matrix_mul( &rawWorld[static_cast<size_t>( pIdx )], &lm );
 					}
+
+					JointMat wm = OrthonormalizeJointMat( UfbxMatrixToJointMat( rawWorld[j] ) );
+					wm.m[3] *= unitScale;
+					wm.m[7] *= unitScale;
+					wm.m[11] *= unitScale;
+					frameWorld[j] = wm;
 
 					JointMat finalLocal = ( pIdx < 0 )
 						? frameWorld[j]
