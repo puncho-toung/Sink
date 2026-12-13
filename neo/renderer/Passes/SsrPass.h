@@ -179,7 +179,7 @@ public:
 	bool					TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms );
 	bool					TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms );
 	bool					PrepareForRt( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, const froxelFogParms_t* fogParms );
-	void					SetResolveForceRt( nvrhi::ICommandList* commandList, bool forceRt, bool hasPprRt = false );
+	void					SetResolveForceRt( nvrhi::ICommandList* commandList, bool forceRt, bool hasPprRt = false, bool isCheckerboard = false );
 	void					ClearFogCache();
 	bool					Resolve( nvrhi::ICommandList* commandList );		// after TraceAndResolve, timed apart
 	nvrhi::ITexture*		TraceTexture() const { return m_Trace.Get(); }

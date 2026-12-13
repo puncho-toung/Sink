@@ -200,7 +200,7 @@ void FroxelMarchReflectedSegment( Texture3D<float4> froxelResolved, float3 p0, f
 		dot( froxelFogParms.clipFromWorld[2], h1 ),
 		dot( froxelFogParms.clipFromWorld[3], h1 ) );
 
-	const int steps = max( numSteps, 1 );
+	const int steps = ( froxelFogParms.warpParms.w > 0.5 ) ? int( froxelFogParms.warpParms.w + 0.5 ) : max( numSteps, 1 );
 	const float wNear = max( abs( froxelFogParms.depthParms.z ) * 1.01, 1e-3 );
 	const float ds = rayLen / float( steps );
 	const float invStoreScale = froxelFogParms.boundsParms.z;

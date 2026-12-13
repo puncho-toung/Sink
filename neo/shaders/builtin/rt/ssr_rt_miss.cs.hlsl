@@ -77,6 +77,7 @@ TextureCube						t_DepthCube0	: register( t32 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<rtDualLayer_t>	t_DualLayers	: register( t33 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<rtDualLayer_t>	t_DynDualLayers	: register( t34 VK_DESCRIPTOR_SET( 0 ) );
 Texture2D<float4>				t_Chain			: register( t35 VK_DESCRIPTOR_SET( 0 ) );	// _ssrColor: last frame's picture, 6 levels ( read only when shadeParms.w holds 2: RtScreenBounce )
+StructuredBuffer<rtLightCull_t>	t_RtLightCull	: register( t36 VK_DESCRIPTOR_SET( 0 ) );
 #define NUM_RADIANCE_MIPS 10
 
 SamplerState					s_Material		: register( s0 VK_DESCRIPTOR_SET( 0 ) );
@@ -317,6 +318,10 @@ float3 RtEvaluateLightGrid( rtGridArea_t G, float3 hitPosRel, float3 worldN )
 			{
 				factor *= ( 1.0 - fracCoord[j] );
 			}
+		}
+		if( factor <= 1e-4 )
+		{
+			continue;
 		}
 		float2 atlasOffset;
 		atlasOffset.x = float( gc.x * step0 + gc.z * step1 ) * invXZ;
@@ -570,12 +575,13 @@ float RtRayBoxExit( float3 ro, float3 rd, float3 bmin, float3 bmax )
 bool RtLightReachesInstance( uint lightIdx, rtInstanceData_t inst )
 {
 	const uint words = g_Rt.counts2.y;
-	if( words == 0u || inst.extra.w == 0u )
+	const uint numInstAreas = inst.extra.w & 0x7FFFFFFFu;
+	if( words == 0u || numInstAreas == 0u )
 	{
 		return true;
 	}
 	const uint lightBase = lightIdx * words;
-	for( uint ai = 0u; ai < inst.extra.w; ai++ )
+	for( uint ai = 0u; ai < numInstAreas; ai++ )
 	{
 		const uint areaIdx = t_InstAreas[inst.extra.z + ai];
 		const uint wordIdx = areaIdx >> 5u;
@@ -585,6 +591,27 @@ bool RtLightReachesInstance( uint lightIdx, rtInstanceData_t inst )
 		}
 	}
 	return false;
+}
+
+bool RtLightCullReachesInstance( uint lightIdx, rtLightCull_t lc, rtInstanceData_t inst )
+{
+	const uint words = g_Rt.counts2.y;
+	const uint numInstAreas = inst.extra.w & 0x7FFFFFFFu;
+	if( words == 0u || numInstAreas == 0u )
+	{
+		return true;
+	}
+	const uint singleArea = inst.meta.z >> 16u;
+	if( singleArea != RT_AREA_NONE )
+	{
+		const uint wordIdx = singleArea >> 5u;
+		if( wordIdx == 0u )
+		{
+			return ( lc.meta.y & ( 1u << singleArea ) ) != 0u;
+		}
+		return wordIdx < words && ( t_LightAreas[lightIdx * words + wordIdx] & ( 1u << ( singleArea & 31u ) ) ) != 0u;
+	}
+	return RtLightReachesInstance( lightIdx, inst );
 }
 
 bool RtShadowRay( float3 shadowOrigin, float3 Ldir, float maxDist, uint lightId )
@@ -608,6 +635,11 @@ bool RtShadowRay( float3 shadowOrigin, float3 Ldir, float maxDist, uint lightId 
 			const uint cSuppress = cInst.meta.w;
 			if( lightId != 0u && cSuppress == lightId )
 			{
+				continue;
+			}
+			if( ( cInst.extra.w & RT_INST_IS_ALPHA ) == 0u )
+			{
+				sq.CommitNonOpaqueTriangleHit();
 				continue;
 			}
 			const uint cTri = cInst.meta.x + sq.CandidatePrimitiveIndex();
@@ -941,7 +973,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	if( isPpr && g_Rt.counts2.z > 0u )
 	{
 		const uint numPlanes = min( g_Rt.counts2.z, 8u );
-		float bestDist = 2.0;
+		float bestDist = max( 2.0, 0.005 * distance0 );
 		float3 bestPlaneN = surfNormal;
 		for( uint pi = 0u; pi < numPlanes; ++pi )
 		{
@@ -993,7 +1025,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			const rtInstanceData_t firstInst = t_Instances[hitInstId];
 			const uint firstTri = firstInst.meta.x + hitPrimIdx;
 			const float3 firstHitGeomN = RtTransformNormal( firstInst.modelToWorld, t_Tris[firstTri].xyz );
-			if( abs( dot( firstHitGeomN, surfNormal ) ) > 0.95 )
+			if( abs( dot( firstHitGeomN, originN ) ) > 0.95 )
 			{
 				const float nextTMin = tHit + max( 0.02, 0.001 * tHit );
 				if( nextTMin < ray.TMax )
@@ -1109,11 +1141,12 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 
 	const uint numInter = surf.info.y & RT_SURF_COUNT_MASK;
 	const bool receivesLight = ( surf.info.y & RT_SURF_RECEIVES_LIGHT ) != 0u;
-	const uint areaIdx = inst.meta.z;
+	const uint areaIdx = inst.meta.z & 0xFFFFu;
 	const uint surfSpectrum = surf.extra.y & 0xFFFFu;
 	const uint lastInter = surf.info.x + numInter;
 
-	const bool decalEligible = ( g_Rt.counts2.w != 0u ) && ( ( surf.info.y & RT_SURF_SKY ) == 0u ) && ( numInter > 0u );	// no distance cut: a decal 512 units along the ray dropped out of the fill and drew the occluder's outline ( 2026-12-13 )
+	const bool decalEligible = ( g_Rt.counts2.w != 0u ) && ( ( surf.info.y & RT_SURF_SKY ) == 0u ) && ( numInter > 0u )
+		&& all( hitPos >= g_Rt.decalBoundsMin.xyz ) && all( hitPos <= g_Rt.decalBoundsMax.xyz );	// no distance cut: a decal 512 units along the ray dropped out of the fill and drew the occluder's outline ( 2026-12-13 )
 	float decalRoughRemain = 1.0;
 	float decalRoughTerm = 0.0;
 	bool decalColorNeeded = decalEligible;
@@ -1443,15 +1476,20 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 
 			for( uint li = 0u; li < g_Rt.counts.x && lightHits < RT_MAX_LIGHTS_PER_HIT; li++ )
 			{
+				const rtLightCull_t lc = t_RtLightCull[li];
+				if( ( lc.meta.x >> 16u ) != surfSpectrum )
+				{
+					continue;
+				}
+				if( any( hitPos < lc.boundsMin.xyz ) || any( hitPos > lc.boundsMax.xyz ) )
+				{
+					continue;
+				}
+				if( !RtLightCullReachesInstance( li, lc, inst ) )
+				{
+					continue;
+				}
 				const rtLight_t L = t_RtLights[li];
-				if( ( L.meta.x >> 16u ) != surfSpectrum )
-				{
-					continue;
-				}
-				if( any( hitPos < L.boundsMin.xyz ) || any( hitPos > L.boundsMax.xyz ) )
-				{
-					continue;
-				}
 				const bool isAmbient = ( L.meta.x & RT_LIGHT_AMBIENT ) != 0u;
 				const bool parallel = ( L.meta.x & RT_LIGHT_PARALLEL ) != 0u;
 				const bool isPointLight = ( L.meta.x & RT_LIGHT_POINT ) != 0u && !parallel;
@@ -1473,10 +1511,6 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 					{
 						continue;
 					}
-				}
-				if( !RtLightReachesInstance( li, inst ) )
-				{
-					continue;
 				}
 				const float projS = dot( P4, L.lightProject[0] );
 				const float projT = dot( P4, L.lightProject[1] );
@@ -1612,19 +1646,20 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		const float4 P4 = float4( hitPos, 1.0 );
 		for( uint bi = g_Rt.counts.x; bi < totalLights; bi++ )
 		{
+			const rtLightCull_t lc = t_RtLightCull[bi];
+			if( ( lc.meta.x >> 16u ) != surfSpectrum )
+			{
+				continue;
+			}
+			if( any( hitPos < lc.boundsMin.xyz ) || any( hitPos > lc.boundsMax.xyz ) )
+			{
+				continue;
+			}
+			if( !RtLightCullReachesInstance( bi, lc, inst ) )
+			{
+				continue;
+			}
 			const rtLight_t BL = t_RtLights[bi];
-			if( ( BL.meta.x >> 16u ) != surfSpectrum )
-			{
-				continue;
-			}
-			if( any( hitPos < BL.boundsMin.xyz ) || any( hitPos > BL.boundsMax.xyz ) )
-			{
-				continue;
-			}
-			if( !RtLightReachesInstance( bi, inst ) )
-			{
-				continue;
-			}
 			const float projS = dot( P4, BL.lightProject[0] );
 			const float projT = dot( P4, BL.lightProject[1] );
 			const float projQ = dot( P4, BL.lightProject[2] );

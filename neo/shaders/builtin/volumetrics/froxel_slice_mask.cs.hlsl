@@ -9,7 +9,7 @@
 
 // *INDENT-OFF*
 Texture3D<float4>				t_Media			: register( t0 );
-Texture2D<float2>				t_Columns		: register( t1 );
+Texture2D<float4>				t_Columns		: register( t1 );
 StructuredBuffer<recordLight_t>	t_LightRecords	: register( t2 );
 VK_IMAGE_FORMAT( "rgba32ui" ) RWTexture2D<uint4> u_SliceMask : register( u0 );
 // *INDENT-ON*

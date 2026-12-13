@@ -46,6 +46,8 @@ static const uint32 SSR_RT_SURF_RECEIVES_LIGHT	= ( 1u << 19 );
 
 // Bit 31 set in rtInstanceData_t::extra.y and t_DynSurfMap entries to select dynamic tables
 static const uint32 SSR_RT_DYN_BIT				= 0x80000000u;
+// Bit 31 set in rtInstanceData_t::extra[3] when the instance's bucket actually contains a live alpha-tested surface
+static const uint32 SSR_RT_INST_IS_ALPHA		= 0x80000000u;
 
 static const uint32 SSR_RT_INTER_PBR			= 1u;
 static const uint32 SSR_RT_INTER_SSR			= 2u;
@@ -88,13 +90,23 @@ struct ssrRtConstants_t
 	idVec4	probeSh[9];		// viewDef->shIrradiance[0..8]
 	idVec4	pprPlanes[8];	// opaquePlanes[0..min(n,8)-1] normal.xyz + dist in .w
 	idVec4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = flags: 1 shades a hit as the eye sees it ( r_ssrRtEyeShade ), 2 the colour chain is bound ( r_ssrRtScreenBounce )
+	idVec4	decalBoundsMin;	// xyz = world-rel min of active decal instances, w = reserved
+	idVec4	decalBoundsMax;	// xyz = world-rel max of active decal instances, w = reserved
 };
-static_assert( sizeof( ssrRtConstants_t ) == 480, "ssrRtConstants_t size mismatch" );
+static_assert( sizeof( ssrRtConstants_t ) == 512, "ssrRtConstants_t size mismatch" );
+
+struct rtLightCull_t
+{
+	idVec4	boundsMin;
+	idVec4	boundsMax;
+	uint32	meta[4];		// x = RT_LIGHT_* | (spectrum << 16), y = lightAreaWord0 (areas 0..31; ~0u when empty), zw = reserved
+};
+static_assert( sizeof( rtLightCull_t ) == 48, "rtLightCull_t size mismatch" );
 
 struct rtInstanceData_t
 {
-	uint32	meta[4];			// x = firstTriangle, y = firstVertex, z = areaIndex, w = suppressLightId (full 32-bit)
-	uint32	extra[4];			// x = staticSurfaceBase, y = dynSurfMapOffset | SSR_RT_DYN_BIT (if dynamic), z = firstInstArea, w = numInstAreas
+	uint32	meta[4];			// x = firstTriangle, y = firstVertex, z = areaIndex (low 16) | (singleArea << 16), w = suppressLightId (full 32-bit)
+	uint32	extra[4];			// x = staticSurfaceBase, y = dynSurfMapOffset | SSR_RT_DYN_BIT (if dynamic), z = firstInstArea, w = numInstAreas | SSR_RT_INST_IS_ALPHA
 	idVec4	modelToWorld[3];	// 3x4 affine transform relative to viewDef->renderOrigin
 };
 static_assert( sizeof( rtInstanceData_t ) == 80, "rtInstanceData_t size mismatch" );
@@ -199,6 +211,16 @@ struct ssrRtBuiltKey_t
 
 struct ssrRtModelPayload_t;
 
+enum ssrRtProfileZone_t
+{
+	SSR_RT_ZONE_HIZ_TRACE = 0,
+	SSR_RT_ZONE_BLAS,
+	SSR_RT_ZONE_TLAS,
+	SSR_RT_ZONE_CLASSIFY,
+	SSR_RT_ZONE_MISS,
+	SSR_RT_ZONE_COUNT
+};
+
 class SsrRtPass
 {
 public:
@@ -207,13 +229,17 @@ public:
 
 	static void	SetDeviceSupported( bool supported );
 	static bool	IsDeviceSupported();
+	static bool	ScreenBounceEnabled();
 	static void	BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool featureEnabled );
 	static void	QueueInvalidateWorld( const idRenderWorldLocal* world );
 	static void	QueueInvalidateImages();
 	static void	QueueInvalidateModel( uint64 modelId, uint32 geomGen );
 
 	bool	IsValid() const { return m_Valid; }
+	bool	PrebuildNewModels( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
 	bool	Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex, bool chainWhole, int planarRayLevel );
+	void	ProfileZoneBegin( nvrhi::ICommandList* commandList, ssrRtProfileZone_t zone );
+	void	ProfileZoneEnd( nvrhi::ICommandList* commandList, ssrRtProfileZone_t zone );
 
 	void	InvalidateWorld( bool waitIdle = false );
 	void	InvalidateImages( bool waitIdle = false );
@@ -233,6 +259,8 @@ private:
 		nvrhi::rt::AccelStructHandle	blas;
 		nvrhi::BufferHandle				blasVertBuf;
 		nvrhi::BufferHandle				blasIndexBuf;
+		idBounds						localBounds;
+		idList<uint32, TAG_RENDER>		localSurfaces;
 		uint32							firstTriangle;
 		uint32							firstVertex;
 		uint32							vertCount;
@@ -261,6 +289,7 @@ private:
 		bool					hasAnyGeometry;
 	};
 
+	void			ReadProfileQueries( int frameIndex );
 	uint32			RegisterImage( idImage* image, idImage* fallback, nvrhi::ICommandList* commandList, bool strictFallback );
 	int				RegisterCube( idImage* image, nvrhi::ICommandList* commandList );
 	int				FindCachedModel( uint64 modelId, uint32 geomGen, const idMaterial* customShader, const idDeclSkin* customSkin ) const;
@@ -371,13 +400,23 @@ private:
 	// Ring buffers (NUM_FRAME_DATA * 2 for stereo/double-eye isolation within a frame)
 	uint64							m_BlasEpoch;
 	nvrhi::rt::AccelStructHandle	m_Tlas[SSR_RT_RING_SLOTS];
+	nvrhi::rt::AccelStructBuildFlags m_TlasBuildFlags[SSR_RT_RING_SLOTS];
 	uint32							m_TlasCapacity[SSR_RT_RING_SLOTS];
 	uint64							m_TlasHash[SSR_RT_RING_SLOTS];
 	bool							m_TlasBuilt[SSR_RT_RING_SLOTS];
+
+	// Stage 0 per-subpass GPU timer queries (lazy-allocated when r_ssrRtProfile 1)
+	nvrhi::TimerQueryHandle			m_ProfileQueries[NUM_FRAME_DATA][SSR_RT_ZONE_COUNT];
+	bool							m_ProfileUsed[NUM_FRAME_DATA][SSR_RT_ZONE_COUNT];
+	bool							m_ProfileOpen[SSR_RT_ZONE_COUNT];
+	int								m_ProfileFrame[NUM_FRAME_DATA];
+	int								m_ProfileFrameSlot;
 	nvrhi::BufferHandle				m_InstanceBuf[SSR_RT_RING_SLOTS];
 	uint32							m_InstanceCap[SSR_RT_RING_SLOTS];
 	nvrhi::BufferHandle				m_LightBuf[SSR_RT_RING_SLOTS];
 	uint32							m_LightCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_LightCullBuf[SSR_RT_RING_SLOTS];
+	uint32							m_LightCullCap[SSR_RT_RING_SLOTS];
 	nvrhi::BufferHandle				m_GridAreaBuf[SSR_RT_RING_SLOTS];
 	uint32							m_GridAreaCap[SSR_RT_RING_SLOTS];
 	nvrhi::BufferHandle				m_DynSurfMapBuf[SSR_RT_RING_SLOTS];
@@ -403,7 +442,7 @@ private:
 	int								m_TableMaxWritten[SSR_RT_RING_SLOTS];
 
 	nvrhi::BindingSetHandle			m_MissBindingSet[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
-	void*							m_MissSetKeys[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS][40];
+	void*							m_MissSetKeys[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS][41];
 	uint32							m_MissSetStamp[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
 	uint32							m_MissSetStampSeq;
 
@@ -415,6 +454,7 @@ private:
 	idList<nvrhi::rt::InstanceDesc, TAG_RENDER>	m_FrameInstances;
 	idList<rtInstanceData_t, TAG_RENDER>		m_FrameInstanceData;
 	idList<rtLight_t, TAG_RENDER>				m_FrameLights;
+	idList<rtLightCull_t, TAG_RENDER>			m_FrameLightCull;
 	idList<rtGridArea_t, TAG_RENDER>			m_FrameGridAreas;
 	idList<uint32, TAG_RENDER>					m_FrameDynSurfMap;
 	idList<rtSurface_t, TAG_RENDER>				m_FrameDynSurfaces;

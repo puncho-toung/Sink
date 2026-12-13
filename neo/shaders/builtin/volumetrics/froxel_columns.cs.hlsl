@@ -18,7 +18,7 @@
 // *INDENT-OFF*
 Texture2D<float> t_SceneDepth : register( t0 );
 Texture2D<float> t_SkyMask : register( t1 );
-VK_IMAGE_FORMAT( "rg32f" ) RWTexture2D<float2> u_Columns : register( u0 );
+VK_IMAGE_FORMAT( "rgba32f" ) RWTexture2D<float4> u_Columns : register( u0 );
 // *INDENT-ON*
 
 groupshared float s_Farthest[64];
@@ -57,63 +57,92 @@ void main( uint3 groupId : SV_GroupID, uint threadIndex : SV_GroupIndex )
 	}
 	if( threadIndex == 0 )
 	{
-		u_Columns[ groupId.xy ] = float2( s_Farthest[0], s_Farthest[0] );
+		u_Columns[ groupId.xy ] = float4( s_Farthest[0], s_Farthest[0], s_Farthest[0], 0.0 );
 	}
 }
 #elif PASS == 1
 // *INDENT-OFF*
-Texture2D<float2> t_ColumnsIn : register( t0 );
-VK_IMAGE_FORMAT( "rg32f" ) RWTexture2D<float2> u_ColumnsOut : register( u0 );
+Texture2D<float4> t_ColumnsIn : register( t0 );
+VK_IMAGE_FORMAT( "rgba32f" ) RWTexture2D<float4> u_ColumnsOut : register( u0 );
 // *INDENT-ON*
 
-[numthreads( 8, 8, 1 )]
-void main( uint3 dispatchThreadId : SV_DispatchThreadID )
+groupshared float s_Row[128];
+
+[numthreads( 64, 1, 1 )]
+void main( uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex )
 {
 	const uint2 gridDim = uint2( froxel.gridSize.xy );
-	if( any( dispatchThreadId.xy >= gridDim ) )
+	if( groupId.y >= gridDim.y || gridDim.x == 0u )
 	{
 		return;
 	}
-	const int2 col = int2( dispatchThreadId.xy );
 	const int maxX = int( gridDim.x ) - 1;
-	const float selfRaw = t_ColumnsIn.Load( int3( col, 0 ) ).r;
-	const int rad = ( froxel.skipParms.x > 1.5 ) ? 32 : 1;
-	float farthest = selfRaw;
-	for( int d = 1; d <= rad; d++ )
+	const int baseX = int( groupId.x ) * 64 - 32;
+	const int rowY = int( groupId.y );
+	const int tid = int( groupIndex );
+
+	s_Row[tid] = t_ColumnsIn.Load( int3( clamp( baseX + tid, 0, maxX ), rowY, 0 ) ).r;
+	s_Row[tid + 64] = t_ColumnsIn.Load( int3( clamp( baseX + tid + 64, 0, maxX ), rowY, 0 ) ).r;
+	GroupMemoryBarrierWithGroupSync();
+
+	const int colX = int( groupId.x ) * 64 + tid;
+	if( colX < int( gridDim.x ) )
 	{
-		const float vL = t_ColumnsIn.Load( int3( max( col.x - d, 0 ), col.y, 0 ) ).r;
-		const float vR = t_ColumnsIn.Load( int3( min( col.x + d, maxX ), col.y, 0 ) ).r;
-		farthest = max( farthest, max( vL, vR ) );
+		const float nearMax = max( s_Row[tid + 31], max( s_Row[tid + 32], s_Row[tid + 33] ) );
+		float wideMax = nearMax;
+		if( froxel.skipParms.x > 1.5 )
+		{
+			[unroll]
+			for( int d = 0; d <= 64; ++d )
+			{
+				wideMax = max( wideMax, s_Row[tid + d] );
+			}
+		}
+		u_ColumnsOut[ int2( colX, rowY ) ] = float4( s_Row[tid + 32], wideMax, nearMax, 0.0 );
 	}
-	u_ColumnsOut[ col ] = float2( selfRaw, farthest );
 }
 #else
 // *INDENT-OFF*
-Texture2D<float2> t_ColumnsIn : register( t0 );
-VK_IMAGE_FORMAT( "rg32f" ) RWTexture2D<float2> u_ColumnsOut : register( u0 );
+Texture2D<float4> t_ColumnsIn : register( t0 );
+VK_IMAGE_FORMAT( "rgba32f" ) RWTexture2D<float4> u_ColumnsOut : register( u0 );
 // *INDENT-ON*
 
-[numthreads( 8, 8, 1 )]
-void main( uint3 dispatchThreadId : SV_DispatchThreadID )
+groupshared float2 s_Col[128];
+
+[numthreads( 1, 64, 1 )]
+void main( uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex )
 {
 	const uint2 gridDim = uint2( froxel.gridSize.xy );
-	if( any( dispatchThreadId.xy >= gridDim ) )
+	if( groupId.x >= gridDim.x || gridDim.y == 0u )
 	{
 		return;
 	}
-	const int2 col = int2( dispatchThreadId.xy );
 	const int maxY = int( gridDim.y ) - 1;
-	const float2 self = t_ColumnsIn.Load( int3( col, 0 ) );
-	const int rad = ( froxel.skipParms.x > 1.5 ) ? 32 : 1;
-	float farthest = self.g;
-	for( int d = 1; d <= rad; d++ )
+	const int baseY = int( groupId.y ) * 64 - 32;
+	const int colX = int( groupId.x );
+	const int tid = int( groupIndex );
+
+	s_Col[tid] = t_ColumnsIn.Load( int3( colX, clamp( baseY + tid, 0, maxY ), 0 ) ).gb;
+	s_Col[tid + 64] = t_ColumnsIn.Load( int3( colX, clamp( baseY + tid + 64, 0, maxY ), 0 ) ).gb;
+	GroupMemoryBarrierWithGroupSync();
+
+	const int colY = int( groupId.y ) * 64 + tid;
+	if( colY < int( gridDim.y ) )
 	{
-		const float vU = t_ColumnsIn.Load( int3( col.x, max( col.y - d, 0 ), 0 ) ).g;
-		const float vD = t_ColumnsIn.Load( int3( col.x, min( col.y + d, maxY ), 0 ) ).g;
-		farthest = max( farthest, max( vU, vD ) );
+		const float selfRaw = t_ColumnsIn.Load( int3( colX, colY, 0 ) ).r;
+		const float nearMax = max( s_Col[tid + 31].y, max( s_Col[tid + 32].y, s_Col[tid + 33].y ) );
+		float wideMax = nearMax;
+		if( froxel.skipParms.x > 1.5 )
+		{
+			[unroll]
+			for( int d = 0; d <= 64; ++d )
+			{
+				wideMax = max( wideMax, s_Col[tid + d].x );
+			}
+		}
+		const float primaryReach = ceil( FroxelSliceOfCurrent( nearMax ) - 0.5 ) + 1.0;
+		const float reflReach = ( froxel.skipParms.x > 1.5 ) ? ( ceil( FroxelSliceOfCurrent( wideMax ) - 0.5 ) + 2.0 ) : primaryReach;
+		u_ColumnsOut[ int2( colX, colY ) ] = float4( selfRaw, reflReach, primaryReach, 0.0 );
 	}
-	const float bonus = ( froxel.skipParms.x > 1.5 ) ? 2.0 : 1.0;
-	const float reach = ceil( FroxelSliceOfCurrent( farthest ) - 0.5 ) + bonus;
-	u_ColumnsOut[ col ] = float2( self.r, reach );
 }
 #endif

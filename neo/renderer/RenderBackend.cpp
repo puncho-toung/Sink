@@ -4565,6 +4565,16 @@ void idRenderBackend::RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, 
 
 	const float strength = Max( 0.0f, r_decalNormalsStrength.GetFloat() );
 	Framebuffer* previousFramebuffer = Framebuffer::GetActiveFramebuffer();
+	bool fboBound = false;
+	auto ensureFboBound = [&]()
+	{
+		if( !fboBound )
+		{
+			globalFramebuffers.geometryBufferFBO->Bind();
+			ResetViewportAndScissorToDefaultCamera( viewDef );
+			fboBound = true;
+		}
+	};
 
 	auto drawPass = [&]( bool rmwPass ) -> bool
 	{
@@ -4694,9 +4704,9 @@ void idRenderBackend::RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, 
 					commandList->copyTexture(
 						decalNormalsScratch, nvrhi::TextureSlice().setWidth( normDesc.width ).setHeight( normDesc.height ),
 						curNormalsTex, nvrhi::TextureSlice().setWidth( normDesc.width ).setHeight( normDesc.height ) );
+					commandList->setTextureState( decalNormalsScratch, nvrhi::AllSubresources, nvrhi::ResourceStates::ShaderResource );
+					fboBound = false;
 					ResetGraphicsStateCache();
-					globalFramebuffers.geometryBufferFBO->Bind();
-					ResetViewportAndScissorToDefaultCamera( viewDef );
 					currentSpace = NULL;
 					copiedRmwScratch = true;
 					numRmwRects = 0;
@@ -4706,6 +4716,7 @@ void idRenderBackend::RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, 
 					rmwRects[numRmwRects++] = curRect;
 				}
 			}
+			ensureFboBound();
 			drewAny = true;
 
 			if( drawSurf->space != currentSpace )
@@ -4785,8 +4796,6 @@ void idRenderBackend::RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, 
 
 	renderLog.OpenBlock( "Stamp_DecalNormals", colorBlue );
 	ResetGraphicsStateCache();
-	globalFramebuffers.geometryBufferFBO->Bind();
-	ResetViewportAndScissorToDefaultCamera( viewDef );
 
 	drawPass( false );
 	if( viewDef->hasDecalRoughness )
@@ -4794,19 +4803,22 @@ void idRenderBackend::RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, 
 		drawPass( true );
 	}
 
-	GL_PolygonOffset( 0.0f, 0.0f );
-	GL_State( GLS_DEFAULT );
-	GL_SelectTexture( 0 );
-	renderProgManager.Unbind();
-	if( previousFramebuffer != NULL )
+	if( fboBound )
 	{
-		previousFramebuffer->Bind();
+		GL_PolygonOffset( 0.0f, 0.0f );
+		GL_State( GLS_DEFAULT );
+		GL_SelectTexture( 0 );
+		renderProgManager.Unbind();
+		if( previousFramebuffer != NULL )
+		{
+			previousFramebuffer->Bind();
+		}
+		else
+		{
+			Framebuffer::Unbind();
+		}
+		ResetGraphicsStateCache();
 	}
-	else
-	{
-		Framebuffer::Unbind();
-	}
-	ResetGraphicsStateCache();
 	renderLog.CloseBlock();
 }
 
@@ -9764,6 +9776,30 @@ extern idCVar r_ssrDebugLevel;
 extern idCVar r_ssrIdleSkip;		// K5b, form A
 extern idCVar r_ssrTestColorOwed;	// TRACK K ( bloodcost ): a gate of the owed levels
 extern idCVar r_ssrTestScrub;
+extern idCVar r_pprRays;			// planar floors from the ray-traced fill alone ( 2026-12-13 ): Passes/SsrRtPass.cpp
+extern idCVar r_ssrRays;			// a test ( 2026-12-13 ): ssr surfaces from the fill alone: Passes/SsrRtPass.cpp
+
+bool idRenderBackend::SsrUsesPlanarRays( const viewDef_t* _viewDef ) const
+{
+	return r_pprRays.GetInteger() > 0 && r_ssrRtDebug.GetInteger() == 0
+		   && pprOpaqueView && pprPass != NULL && pprPass->IsValid() && _viewDef != NULL && _viewDef->pprView != NULL && _viewDef->pprView->numOpaquePlanes > 0
+		   && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL;
+}
+
+bool idRenderBackend::SsrUsesAllRays( const viewDef_t* _viewDef ) const
+{
+	return r_ssrRays.GetBool() && r_ssrRtDebug.GetInteger() == 0 && ssrView && ssrPass != NULL && !ssrPass->Sleeping()
+		   && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef != NULL && _viewDef->ssrRtView != NULL;
+}
+
+bool idRenderBackend::SsrWantsWholeColorChain( const viewDef_t* _viewDef ) const
+{
+	const bool needSsr = ssrView && !SsrUsesAllRays( _viewDef );
+	const bool needRtBounce = ( ssrView || pprOpaqueView ) && SsrRtPass::ScreenBounceEnabled();
+	const bool needBloodMips = ( _viewDef != NULL && _viewDef->ssrBlood && r_useSSR.GetBool() && r_specularAA.GetBool() );
+	return ( ( needSsr || pprWantPrevColor || needRtBounce || needBloodMips ) && !r_ssrTestColorOwed.GetBool() )
+		   || ( ssrPass != NULL && ssrPass->DumpArmed() );
+}
 
 /*
 ==================
@@ -9789,10 +9825,12 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	ssrCensusView = false;
 	ssrRoughSurf = false;
 	ssrChainView = false;		// WP-K6
+	ssrWantColorChain = false;
 	ssrBloodChain = NULL;		// WP-K6
 	ssrColorCapturedPreTrans = false;
 	pprPrevCapturedPreTrans = false;
 	pprOpaqueView = false;		// WP-PPR1
+	pprWantPrevColor = false;
 	pprTranslucentView = false;	// WP-PPR2
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -9875,12 +9913,22 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 		// a rough room no longer holds the pass asleep through untagged rooms into the next smooth one
 		ssrPass->DecideSleep( false );
 	}
+	const bool pprRaysView = SsrUsesPlanarRays( _viewDef );
+	const bool ssrRaysView = SsrUsesAllRays( _viewDef );
+	const bool bloodChain = r_ssr.GetBool() && bloodView && ssrPass->ColorSupported();
+	pprWantPrevColor = pprOpaqueView && !pprRaysView;
+	ssrWantColorChain = ( ssrView && !ssrRaysView ) || pprWantPrevColor || ( ( ssrView || pprOpaqueView ) && SsrRtPass::ScreenBounceEnabled() ) || bloodChain || ( ssrChainView && ssrPass->DumpArmed() );
+	if( _viewDef->invalidateHistory && pprPass != NULL && !pprWantPrevColor )
+	{
+		pprPass->ReleaseOpaqueImages();
+	}
 	// WP-K6: the HUD's SSR row ( the main view's state )
 	{
 		const nvrhi::TextureDesc& hiZDesc = globalImages->hierarchicalZbufferImage->GetTextureHandle()->getDesc();
 		pc.c_ssrView = ssrView ? 2 : ( ssrChainView ? 1 : 0 );
 		pc.c_ssrChainValid = ssrPass->ColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height ) ? 1 : 0;
 		pc.c_ssrImageKiB = ( int )( ssrPass->HeldBytes() / 1024 );
+		pc.c_ssrColorPreTrans = 0;
 	}
 	ssrCensusView = ssrPass->CensusArmed();
 	// a dump waits for a view that makes the images; a main view without a tagged surface ends it ( Neon's check )
@@ -9917,7 +9965,7 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 {
 	// every other view leaves the chain as it is: a main view without it counts a frame ( SsrViewBegin ), which ColorValidFor
 	// sees; subviews and 2D views between do not. WP-K6: a blood view builds it too
-	if( !ssrChainView )
+	if( !ssrWantColorChain && !pprWantPrevColor && !( ssrChainView && ssrPass != NULL && ssrPass->DumpArmed() ) )
 	{
 		return;
 	}
@@ -9934,7 +9982,7 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 	}
 	nvrhi::ITexture* frame = SsrFrameTexture( _viewDef );
 	const bool capturedUnfogged = !froxelFogAppliedThisView;
-	if( !ssrColorCapturedPreTrans )
+	if( ssrWantColorChain && !ssrColorCapturedPreTrans )
 	{
 		R_BakeCountScreenPass( _viewDef, BAKE_PASS_SSR_COLOUR );		// TRACK J ( bake prep, step 5 )
 		OPTICK_GPU_EVENT( "Render_SsrColor" );
@@ -9942,7 +9990,7 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 		renderLog.OpenBlock( "Render_SsrColor" );
 		// TRACK K ( bloodcost ): build all colour levels when tracing SSR or when blood specular AA needs mips;
 		// r_ssrTestColorOwed still leaves levels 1-5 owed for CompleteColor testing
-		const bool wholeChain = ( ( ssrView || pprOpaqueView || r_specularAA.GetBool() ) && !r_ssrTestColorOwed.GetBool() ) || ssrPass->DumpArmed();
+		const bool wholeChain = SsrWantsWholeColorChain( _viewDef );
 		if( wholeChain && ssrColorPrebuiltMips == 4 )
 		{
 			if( !ssrPass->FinishFusedColor( commandList, ssrFrameIndex, capturedUnfogged ) )
@@ -9957,7 +10005,7 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 		renderLog.CloseBlock();
 		renderLog.CloseMainBlock( MRB_SSR_COLOR );
 	}
-	if( !pprPrevCapturedPreTrans && pprOpaqueView && pprPass != NULL && pprPass->IsValid() )
+	if( !pprPrevCapturedPreTrans && pprWantPrevColor && pprPass != NULL && pprPass->IsValid() )
 	{
 		OPTICK_GPU_EVENT( "Render_PprPrevColor" );
 		pprPass->CopyPrevColor( commandList, frame, _viewDef->viewport, ssrFrameIndex, globalImages->hierarchicalZbufferImage->GetTextureHandle(), capturedUnfogged );
@@ -9973,8 +10021,6 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 
 // ---- TRACK K ( WP-K5 ): the trace and the resolve ( Passes/SsrPass.h, shaders/builtin/ssr/ssr_trace.cs.hlsl ) ----
 extern idCVar r_ssrRoughnessCutoff;
-extern idCVar r_pprRays;				// planar floors from the ray-traced fill alone ( 2026-12-13 ): Passes/SsrRtPass.cpp
-extern idCVar r_ssrRays;				// a test ( 2026-12-13 ): ssr surfaces from the fill alone: Passes/SsrRtPass.cpp
 extern idCVar r_ssrTraceSteps;
 extern idCVar r_ssrMaxDistance;
 
@@ -10098,8 +10144,7 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	// the screen-space trace is not run. PrepareForRt ( Stage 3 ) then clears the trace image and writes the constants, so the
 	// classify pass finds no screen-space result on any tagged pixel and sends each a ray. Should the fill not run in a
 	// frame, the tagged pixels keep the probe for that frame ( a test: no fallback to the trace )
-	const bool ssrRaysView = r_ssrRays.GetBool() && r_ssrRtDebug.GetInteger() == 0 && ssrView && !ssrPass->Sleeping()
-							 && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL;
+	const bool ssrRaysView = SsrUsesAllRays( _viewDef );
 
 	// Stage 1: Half-res SSR trace (into _ssrTrace, leaving _ssrResolved untouched)
 	if( ssrView && ( chainValid || idleSkip ) )
@@ -10112,12 +10157,23 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		if( chainValid && !ssrPass->Sleeping() && !ssrRaysView )
 		{
 			ssrPass->SetRenderOrigin( idVec3( float( _viewDef->renderOrigin.x ), float( _viewDef->renderOrigin.y ), float( _viewDef->renderOrigin.z ) ) );
+			if( ssrRtPass != nullptr )
+			{
+				ssrRtPass->ProfileZoneBegin( commandList, SSR_RT_ZONE_HIZ_TRACE );
+			}
 			ssrTraced = ssrPass->TraceOnly( commandList, constants, hiZ, normals, ssrFogVolume, ssrFogResolved, &ssrFogParms );
+			if( ssrRtPass != nullptr )
+			{
+				ssrRtPass->ProfileZoneEnd( commandList, SSR_RT_ZONE_HIZ_TRACE );
+			}
 		}
 	}
 
+	const bool pprRaysView = SsrUsesPlanarRays( _viewDef );
+
 	// ClearResolved zeroes m_LastConstants (SsrPass.cpp), so it must run BEFORE PprTraceOpaque and PrepareForRt
-	if( !ssrTraced )
+	// Under r_pprRays > 0 with !ssrTraced, Resolve(forceRt=true) overwrites every view pixel cleanly; only clear if RT fails below
+	if( !ssrTraced && !pprRaysView )
 	{
 		const bool shouldClear = pprOpaqueView ? !ssrPass->ResolvedIsZero() : !( idleSkip && ssrPass->ResolvedIsZero() );
 		if( shouldClear )
@@ -10131,9 +10187,6 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	// whole reflection from the fill and the planar passes are not run, so no gap between two sources can show under an
 	// object. "Ran" still starts the fill ( Stage 3 ); should the fill not run this frame, the planar passes run after it.
 	// r_ssrRtDebug's views keep the planar passes they were made to show
-	const bool pprRaysView = r_pprRays.GetInteger() > 0 && r_ssrRtDebug.GetInteger() == 0
-							 && pprOpaqueView && pprPass != NULL && pprPass->IsValid() && _viewDef->pprView != NULL && _viewDef->pprView->numOpaquePlanes > 0
-							 && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL;
 	bool pprOpaqueRan = pprRaysView ? true : PprTraceOpaque( _viewDef );
 
 	// Stage 3: Inline VK_KHR_ray_query RT fallback for both SSR misses and opaque PPR misses
@@ -10154,9 +10207,12 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	}
 	if( pprRaysView && !rtRan )
 	{
-		// the fill did not run ( its scene or its buffers were not ready ): the planar reflection for this frame, with the
-		// probe in its gaps, in place of a floor with no reflection
-		pprOpaqueRan = PprTraceOpaque( _viewDef );
+		// the fill did not run ( its scene or its buffers were not ready ): clear resolved first if deferred, then run planar without RT holes
+		if( !ssrTraced && !ssrPass->ResolvedIsZero() )
+		{
+			ssrPass->ClearResolved( commandList );
+		}
+		pprOpaqueRan = PprTraceOpaque( _viewDef, false );
 	}
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( MRB_SSR_TRACE );
@@ -10168,7 +10224,8 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		// Where neither the fill nor a planar pass wrote them this frame the resolve zeroes them, or they would keep an
 		// earlier frame's reflection ( Neon's review, 2026-12-13 )
 		const bool planarUnwritten = pprOpaqueView && !pprOpaqueRan && !rtRan;
-		ssrPass->SetResolveForceRt( commandList, ( rtRan && ( r_ssrRtDebug.GetInteger() == 2 || pprRaysView ) ) || planarUnwritten, rtRan );
+		const bool pprChecker = rtRan && pprRaysView && r_pprRays.GetInteger() == 2;
+		ssrPass->SetResolveForceRt( commandList, ( rtRan && ( r_ssrRtDebug.GetInteger() == 2 || pprRaysView ) ) || planarUnwritten, rtRan, pprChecker );
 		OPTICK_GPU_EVENT( "Render_SsrResolve" );
 		renderLog.OpenMainBlock( MRB_SSR_RESOLVE );
 		renderLog.OpenBlock( "Render_SsrResolve" );
@@ -10188,7 +10245,7 @@ WP-PPR1 ( Wave 3C ): 1x pixel-projected planar reflection into _ssrResolved for 
 preserving MF_SSR pixels when ssrView is also active.
 ==================
 */
-bool idRenderBackend::PprTraceOpaque( const viewDef_t* _viewDef )
+bool idRenderBackend::PprTraceOpaque( const viewDef_t* _viewDef, bool rtFallbackAllowed )
 {
 	if( !pprOpaqueView || pprPass == NULL || !pprPass->IsValid() || ssrPass == NULL
 			|| _viewDef->pprView == NULL || _viewDef->pprView->numOpaquePlanes <= 0 )
@@ -10280,7 +10337,7 @@ bool idRenderBackend::PprTraceOpaque( const viewDef_t* _viewDef )
 
 	constants.parms1[0] = 0.05f;
 	constants.parms1[1] = float( SSR_COLOR_LEVELS - 1 );
-	const bool rtFallbackActive = ( ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL );
+	const bool rtFallbackActive = rtFallbackAllowed && ( ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL );
 	constants.parms1[2] = rtFallbackActive ? 5.0f : 0.0f;
 	constants.parms1[3] = 0.0f;
 
@@ -10427,7 +10484,7 @@ void idRenderBackend::CaptureReflectionHistory( const viewDef_t* _viewDef, bool 
 							  && _viewDef->viewport.y1 + vh <= ( int )preDesc.height );
 		if( dimsOk )
 		{
-			const bool wholeChain = captureSsr && ( ( ( ssrView || pprOpaqueView || r_specularAA.GetBool() ) && !r_ssrTestColorOwed.GetBool() ) || ssrPass->DumpArmed() );
+			const bool wholeChain = captureSsr && SsrWantsWholeColorChain( _viewDef );
 			bool usedFusedCapture = false;
 			if( captureSsr && wholeChain && ssrPass->ReduceFusedEnabled() )
 			{
@@ -10445,6 +10502,7 @@ void idRenderBackend::CaptureReflectionHistory( const viewDef_t* _viewDef, bool 
 				{
 					usedFusedCapture = true;
 					ssrColorCapturedPreTrans = true;
+					pc.c_ssrColorPreTrans = 1;
 					if( pprPrevTex != NULL )
 					{
 						pprPass->MarkPrevColorCaptured( ssrFrameIndex, _viewDef->viewport, unfogged );
@@ -10493,6 +10551,7 @@ void idRenderBackend::CaptureReflectionHistory( const viewDef_t* _viewDef, bool 
 					if( ssrPass->BuildColor( commandList, srcTex, ssrFrameIndex, wholeChain ? SSR_COLOR_LEVELS : 1, fallbackUnfogged ) )
 					{
 						ssrColorCapturedPreTrans = true;
+						pc.c_ssrColorPreTrans = 1;
 					}
 					didCaptureWork = true;
 					renderLog.CloseBlock();
@@ -11445,9 +11504,9 @@ too, against the single-sampled prepass's depth, as in every other view. Timed a
 */
 bool idRenderBackend::CanFuseSsrColor( nvrhi::ITexture* frame, const viewDef_t* _viewDef ) const
 {
-	return !ssrColorCapturedPreTrans && r_ssrFuseResolve.GetBool() && ssrChainView && ssrPass != NULL
+	return !ssrColorCapturedPreTrans && r_ssrFuseResolve.GetBool() && ssrWantColorChain && ssrPass != NULL
 		   && ssrPass->ReduceFusedEnabled() && !ssrPass->Sleeping()
-		   && ( ( ssrView || pprOpaqueView || r_specularAA.GetBool() ) || ssrPass->DumpArmed() )
+		   && SsrWantsWholeColorChain( _viewDef )
 		   && !r_ssrTestScrub.GetBool() && !r_ssrTestColorOwed.GetBool()
 		   && ssrPass->CanFuseColor( frame, _viewDef->viewport );
 }
@@ -12102,6 +12161,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 	// ---- TRACK K ( WP-K4 ): whether this view records the reflections' inputs ----
 	SsrViewBegin( _viewDef, is3D );
+	if( is3D && ( ssrView || pprOpaqueView ) && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && _viewDef->ssrRtView != NULL )
+	{
+		if( ssrRtPass->PrebuildNewModels( commandList, _viewDef ) )
+		{
+			ResetGraphicsStateCache();
+		}
+	}
 	// ---- TRACK K end ----
 
 	// ---- H6: pre-view GPU simulation socket (0 us / no state reset when idle) ----
@@ -12265,12 +12331,15 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			renderLog.OpenBlock( "Render_SsrDepth" );
 			// review K-b, stage 2, 5: the pyramid and the trace's images only in a view that traces ( ssrView );
 			// WP-PPR1 allocates _ssrResolved even when r_ssr == 0 without tracing/building _ssrDepth
+			const bool needSsrDepthPyramid = ( ssrView && !SsrUsesAllRays( _viewDef ) ) || ( pprOpaqueView && !SsrUsesPlanarRays( _viewDef ) );
 			const bool needPprTrace = pprOpaqueView && r_ssrRtFallback.GetBool();
-			if( !ssrPass->BuildDepth( commandList, globalImages->hierarchicalZbufferImage->GetTextureHandle(), _viewDef->viewport, ssrView || pprOpaqueView, ssrView || pprOpaqueView, ssrView || needPprTrace, ssrFrameIndex ) )
+			if( !ssrPass->BuildDepth( commandList, globalImages->hierarchicalZbufferImage->GetTextureHandle(), _viewDef->viewport, needSsrDepthPyramid, ssrView || pprOpaqueView, ssrView || needPprTrace, ssrFrameIndex ) )
 			{
 				ssrView = false;
 				ssrChainView = false;		// WP-K6
+				ssrWantColorChain = false;
 				pprOpaqueView = false;
+				pprWantPrevColor = false;
 			}
 			renderLog.CloseBlock();
 			renderLog.CloseMainBlock( MRB_SSR_DEPTH );
@@ -12637,13 +12706,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		const bool bloodUsesChain = _viewDef->ssrBlood && r_useSSR.GetBool();
 		const bool wantUnfoggedCapture = froxelFogAppliedThisView && r_ssrFogAttenuate.GetBool() && !bloodUsesChain;
 		const bool hasTranslucentOrPost = refractView || pprTranslucentView || hasTransInteractions || hasFwdTranslucent || hasAvboitParticles || ( drawShaderPasses && ( !optStages || needMidStageSplit ) && processed < numDrawSurfs );
-		if( ssrChainView && ssrPass != NULL && ssrPass->IsValid() && !ssrPass->Sleeping() && ( hasTranslucentOrPost || wantUnfoggedCapture ) )
+		if( ( ssrWantColorChain || pprWantPrevColor ) && ssrPass != NULL && ssrPass->IsValid() && !ssrPass->Sleeping() && ( hasTranslucentOrPost || wantUnfoggedCapture ) )
 		{
-			const bool needPreTransPpr = !pprPrevCapturedPreTrans && pprOpaqueView && pprPass != NULL && pprPass->IsValid();
-			const bool needPreTransSsr = !ssrColorCapturedPreTrans && !bloodUsesChain;
+			const bool needPreTransPpr = !pprPrevCapturedPreTrans && pprWantPrevColor && pprPass != NULL && pprPass->IsValid();
+			const bool needPreTransSsr = !ssrColorCapturedPreTrans && ssrWantColorChain && !bloodUsesChain;
 			// the copy of the screen this capture makes under MSAA is shared with the refraction pass, and with the translucent PPR
 			// when no lit translucent surface draws between; with neither the capture reads the samples itself and makes none
-			const bool copySharedLater = ( refractView && !r_skipTranslucent.GetBool() ) || ( pprTranslucentView && !hasTransInteractions );
+			const bool copySharedLater = ( refractView && !r_skipTranslucent.GetBool() ) || ( pprTranslucentView && !r_skipTranslucent.GetBool() && !hasTransInteractions );
 			CaptureReflectionHistory( _viewDef, needPreTransPpr, needPreTransSsr, wantUnfoggedCapture, copySharedLater );
 		}
 

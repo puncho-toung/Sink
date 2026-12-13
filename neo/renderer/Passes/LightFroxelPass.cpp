@@ -1287,7 +1287,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 
 			row.originNear.Set( vLight->globalLightOrigin.x, vLight->globalLightOrigin.y, vLight->globalLightOrigin.z, nearZ );
 			row.rangeWarp.Set( farZ, 1.0f / Max( logDenom, 1e-5f ), knee, invTileW );
-			row.aux.Set( 0.0f, 0.0f, timeAdvancing ? ( float )( ( tr.frameCount & 63 ) + 1 ) * ( 1.0f / 64.0f ) : 0.0f, 1.0f / ( float )LF_ATLAS_SLICES );
+			row.aux.Set( 0.0f, 0.0f, 0.0f, 1.0f / ( float )LF_ATLAS_SLICES );
 		}
 		else if( kind == LF_KIND_SPOT_EMITTER )
 		{
@@ -1324,7 +1324,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 
 			row.originNear.Set( vLight->globalLightOrigin.x, vLight->globalLightOrigin.y, vLight->globalLightOrigin.z, nearZ );
 			row.rangeWarp.Set( farZ, 1.0f / Max( logDenom, 1e-5f ), knee, invTileW );
-			row.aux.Set( 0.0f, 0.0f, timeAdvancing ? ( float )( ( tr.frameCount & 63 ) + 1 ) * ( 1.0f / 64.0f ) : 0.0f, 1.0f / ( float )LF_ATLAS_SLICES );
+			row.aux.Set( 0.0f, 0.0f, 0.0f, 1.0f / ( float )LF_ATLAS_SLICES );
 		}
 		else if( kind == LF_KIND_POINT )
 		{
@@ -1351,7 +1351,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 
 			row.originNear.Set( vLight->globalLightOrigin.x, vLight->globalLightOrigin.y, vLight->globalLightOrigin.z, nearZ );
 			row.rangeWarp.Set( farZ, 1.0f / Max( logDenom, 1e-5f ), knee, invTileW );
-			row.aux.Set( ( float )tileW * invDim, 0.0f, timeAdvancing ? ( float )( ( tr.frameCount & 63 ) + 1 ) * ( 1.0f / 64.0f ) : 0.0f, 1.0f / ( float )LF_ATLAS_SLICES );
+			row.aux.Set( ( float )tileW * invDim, 0.0f, 0.0f, 1.0f / ( float )LF_ATLAS_SLICES );
 		}
 		else // LF_KIND_SUN
 		{
@@ -1395,7 +1395,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 			row.projQ.Set( -sunDir.x, -sunDir.y, -sunDir.z, 0.0f );
 			row.originNear.Set( boxTopRel.x, boxTopRel.y, boxTopRel.z, 0.0f );
 			row.rangeWarp.Set( sunBoxDepth, 1.0f / sunBoxDepth, 1.0f, invTileW );
-			row.aux.Set( 0.0f, sunBoxDepth, timeAdvancing ? ( float )( ( tr.frameCount & 63 ) + 1 ) * ( 1.0f / 64.0f ) : 0.0f, 1.0f / ( float )LF_ATLAS_SLICES );
+			row.aux.Set( 0.0f, sunBoxDepth, 0.0f, 1.0f / ( float )LF_ATLAS_SLICES );
 
 			extra[0].Set( sunRight.x * sunBoxWidth, sunRight.y * sunBoxWidth, sunRight.z * sunBoxWidth, ( float )texelStep );
 			extra[1].Set( sunUp.x * sunBoxWidth, sunUp.y * sunBoxWidth, sunUp.z * sunBoxWidth, 0.0f );
@@ -1409,6 +1409,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 		const bool rowDirty = moved || mediaChanged;
 		uint32 rowFlags = 0u;
 		float alpha = 1.0f;
+		const bool wasConverging = ( slot.convergedFrames < 12 );
 		if( rowDirty )
 		{
 			slot.convergedFrames = 1;
@@ -1420,11 +1421,15 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 		{
 			rowFlags = LFR_TEMPORAL_VALID;
 			alpha = steadyAlpha;
-			if( slot.convergedFrames < 12 || timeAdvancing )
+			if( wasConverging )
 			{
 				dirtyOrConvergingCount++;
 			}
 			slot.convergedFrames = Min( slot.convergedFrames + 1, 1000 );
+		}
+		if( timeAdvancing && ( rowDirty || wasConverging ) )
+		{
+			row.aux.z = ( float )( ( tr.frameCount & 63 ) + 1 ) * ( 1.0f / 64.0f );
 		}
 
 		slot.lastWorldOrigin = worldOrigin;

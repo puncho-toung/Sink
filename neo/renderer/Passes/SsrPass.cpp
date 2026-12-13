@@ -1496,13 +1496,13 @@ bool SsrPass::PrepareForRt( nvrhi::ICommandList* commandList, ssrTraceConstants_
 	return true;
 }
 
-void SsrPass::SetResolveForceRt( nvrhi::ICommandList* commandList, bool forceRt, bool hasPprRt )
+void SsrPass::SetResolveForceRt( nvrhi::ICommandList* commandList, bool forceRt, bool hasPprRt, bool isCheckerboard )
 {
 	if( !m_TraceConstants )
 	{
 		return;
 	}
-	const int desired = ( forceRt ? 1 : 0 ) | ( hasPprRt ? 2 : 0 );
+	const int desired = ( forceRt ? 1 : 0 ) | ( hasPprRt ? 2 : 0 ) | ( isCheckerboard ? 4 : 0 );
 	if( m_LastConstants.parms3[2] == desired )
 	{
 		return;

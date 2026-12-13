@@ -879,9 +879,11 @@ bool DeviceManager_VK::createDevice()
 	// ( acceleration structures need it ). The ray pipeline and its library stay off, so their features
 	// ( rayTraversalPrimitiveCulling among them ) are never requested. A device that lacks any of it keeps today's set
 	bool rayQuerySet = false;
+	bool allowRayPipeline = false;
 	if( m_DeviceParams.enableRayTracingExtensions )
 	{
 		int found = 0;
+		bool hasRayPipelineExt = false;
 		for( const auto& ext : deviceExtensions )
 		{
 			const std::string name = ext.extensionName;
@@ -889,19 +891,29 @@ bool DeviceManager_VK::createDevice()
 			{
 				found++;
 			}
+			else if( name == VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME )
+			{
+				hasRayPipelineExt = true;
+			}
 		}
 		if( found == 3 )
 		{
 			// the feature structs may be chained only once their extensions are known to be there
 			vk::PhysicalDeviceRayQueryFeaturesKHR queriedRayQuery;
 			vk::PhysicalDeviceAccelerationStructureFeaturesKHR queriedAccelStruct;
+			vk::PhysicalDeviceRayTracingPipelineFeaturesKHR queriedRayPipeline;
 			vk::PhysicalDeviceVulkan12Features queried12;
+			if( hasRayPipelineExt )
+			{
+				queriedRayQuery.pNext = &queriedRayPipeline;
+			}
 			queriedAccelStruct.pNext = &queriedRayQuery;
 			queried12.pNext = &queriedAccelStruct;
 			vk::PhysicalDeviceFeatures2 queried;
 			queried.pNext = &queried12;
 			m_VulkanPhysicalDevice.getFeatures2( &queried );
 			rayQuerySet = queriedAccelStruct.accelerationStructure && queriedRayQuery.rayQuery && queried12.bufferDeviceAddress;
+			allowRayPipeline = rayQuerySet && hasRayPipelineExt && queriedRayPipeline.rayTracingPipeline;
 		}
 		if( !rayQuerySet )
 		{
@@ -918,9 +930,11 @@ bool DeviceManager_VK::createDevice()
 			enabledExtensions.device.insert( name );
 		}
 
-		// TRACK J ( WP-J33 ): rayQuerySet above
+		// TRACK J ( WP-J33 ): rayQuerySet above; keep VK_KHR_ray_tracing_pipeline optional alongside it so
+		// NVRHI's SBT/stage usages satisfy Vulkan validation when the device supports the pipeline feature
 		if( rayQuerySet && m_RayTracingExtensions.find( name ) != m_RayTracingExtensions.end() &&
-				name != VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME && name != VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME )
+				name != VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME &&
+				( name != VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME || allowRayPipeline ) )
 		{
 			enabledExtensions.device.insert( name );
 		}
@@ -1011,7 +1025,7 @@ bool DeviceManager_VK::createDevice()
 							   .setAccelerationStructure( true );
 	auto rayPipelineFeatures = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR()
 							   .setRayTracingPipeline( true )
-							   .setRayTraversalPrimitiveCulling( true );
+							   .setRayTraversalPrimitiveCulling( false );
 	auto rayQueryFeatures = vk::PhysicalDeviceRayQueryFeaturesKHR()
 							.setRayQuery( true );
 	auto meshletFeatures = vk::PhysicalDeviceMeshShaderFeaturesNV()

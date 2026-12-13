@@ -42,6 +42,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 // Bit 31 selects dynamic per-instance surface map / dynamic surface records
 #define RT_DYN_BIT				0x80000000u
+// Bit 31 set in rtInstanceData_t.extra.w when instance's bucket actually contains a live alpha surface
+#define RT_INST_IS_ALPHA		0x80000000u
 
 // Stage & interaction flags matching raybake.inc.hlsl
 #define RT_INTER_PBR			1u
@@ -110,12 +112,21 @@ struct ssrRtConstants_t
 	float4	probeSh[9];		// viewDef->shIrradiance[0..8]
 	float4	pprPlanes[8];	// opaquePlanes[0..min(n,8)-1] normal.xyz + dist in .w
 	float4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = flags: 1 shades a hit as the eye sees it ( r_ssrRtEyeShade ), 2 the colour chain is bound ( r_ssrRtScreenBounce )
+	float4	decalBoundsMin;	// xyz = world-rel min of active decal instances, w = reserved
+	float4	decalBoundsMax;	// xyz = world-rel max of active decal instances, w = reserved
+};
+
+struct rtLightCull_t
+{
+	float4	boundsMin;
+	float4	boundsMax;
+	uint4	meta;			// x = RT_LIGHT_* | (spectrum << 16), y = lightAreaWord0 (areas 0..31; ~0u when empty), zw = reserved
 };
 
 struct rtInstanceData_t
 {
-	uint4	meta;				// x = firstTriangle, y = firstVertex, z = areaIndex (0xFFFF = none), w = suppressLightId (32-bit)
-	uint4	extra;				// x = staticSurfaceBase, y = dynSurfMapOffset | RT_DYN_BIT, z = firstInstArea, w = numInstAreas
+	uint4	meta;				// x = firstTriangle, y = firstVertex, z = areaIndex (low 16) | (singleArea << 16), w = suppressLightId (32-bit)
+	uint4	extra;				// x = staticSurfaceBase, y = dynSurfMapOffset | RT_DYN_BIT, z = firstInstArea, w = numInstAreas | RT_INST_IS_ALPHA
 	float4	modelToWorld[3];	// 3x4 affine transform relative to viewDef->renderOrigin
 };
 

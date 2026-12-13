@@ -145,7 +145,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInd
 				}
 			}
 		}
-		else
+		else if( !( debugMode == 5 && ( ( ( h.x + h.y ) & 1 ) != 0 ) ) )
 		{
 			// Opaque MF_PPR path (_currentNormals.a = 2.0 + roughness): check coverage BEFORE unproject & 8-plane search
 			bool hasAnyPpr = false;
@@ -155,13 +155,6 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInd
 			[unroll]
 			for( uint sub = 0u; sub < 4u; ++sub )
 			{
-				// modes 4 and 5 ( r_pprRays 1, 2 ): no planar pass ran, so every planar pixel under the cutoff takes a ray: the
-				// first sub-pixel that qualifies is the texel's, and nothing more is loaded for it. In mode 5 every second
-				// half-size texel is left out, in a checkerboard ( the resolve's 3 x 3 kernel finds its neighbours )
-				if( ( debugMode == 5 && ( ( ( h.x + h.y ) & 1 ) != 0 ) ) || ( debugMode >= 4 && chosenSub >= 0 ) )
-				{
-					continue;
-				}
 				const int2 p = min( h * 2 + int2( int( sub & 1u ), int( sub >> 1u ) ), viewDim - 1 );
 				const float4 nr = ( sub == 0u ) ? nr0 : SsrRtLoadNormalRoughness( g_Ssr, t_Normals, p );
 				if( !( nr.w >= 2.0 ) )
@@ -203,7 +196,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInd
 				if( g_Rt.counts2.z > 0u )
 				{
 					const uint numPlanes = min( g_Rt.counts2.z, 8u );
-					float bestDist = 2.0;
+					float bestDist = max( 2.0, 0.005 * SsrRtDistance( g_Ssr, zp ) );
 					float3 bestPlaneN = nr.xyz;
 					bool foundPlane = false;
 					for( uint pi = 0u; pi < numPlanes; ++pi )
@@ -230,6 +223,10 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInd
 				hasAnyPpr = true;
 				bestCov = pprCov;
 				chosenSub = int( sub );
+				if( debugMode >= 4 )
+				{
+					break;
+				}
 			}
 
 			if( chosenSub >= 0 )

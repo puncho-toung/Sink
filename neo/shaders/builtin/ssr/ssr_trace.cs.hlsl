@@ -857,10 +857,11 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 	// width of 0.7 half-size texels or more: the fill's rays, one a half-size texel or every second of them ( r_pprRays 2 ),
 	// then make one smooth image and not blocks ( 2026-12-13 )
 	const bool rayFloor = isPpr && ( ( g_Ssr.parms3.z & 1 ) != 0 );
-	const bool mirrorFast = ( ( effRough <= 0.04 ) || isPpr ) && !rayFloor;
+	const bool rayChecker = rayFloor && ( ( g_Ssr.parms3.z & 4 ) != 0 );
+	const bool mirrorFast = ( ( effRough <= 0.04 ) || ( isPpr && !rayFloor ) ) && !rayChecker;
 	const float roughT = smoothstep( 0.04, 0.35, effRough );
 	const float sigmaBase = ( isPpr && effRough > 0.05 ) ? lerp( 0.50, 1.50, roughT ) : lerp( 0.35, 1.35, roughT );
-	const float sigma = rayFloor ? max( sigmaBase, 0.7 ) : sigmaBase;
+	const float sigma = rayChecker ? max( sigmaBase, 0.80 ) : ( rayFloor ? max( sigmaBase, 0.70 ) : sigmaBase );
 	const float invTwoSig2 = 0.5 / ( sigma * sigma );
 	const float depthTol = max( lerp( 0.02, 0.05, roughT ) * distance, 1e-4 );
 	const float normPow = lerp( 6.0, 1.5, smoothstep( 0.05, 0.30, effRough ) );
@@ -990,6 +991,34 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 		if( baseWd > 0.0 )
 		{
 			return gs_Trace[baseTile] * fade;
+		}
+	}
+	if( ( g_Ssr.parms3.z & 4 ) != 0 && isPpr )
+	{
+		static const int2 kAxial[4] = { int2( -1, 0 ), int2( 1, 0 ), int2( 0, -1 ), int2( 0, 1 ) };
+		float bestW = 0.0;
+		float4 bestCol = float4( 0.0, 0.0, 0.0, 0.0 );
+		[unroll]
+		for( int a = 0; a < 4; ++a )
+		{
+			const int2 nb = clamp( base + kAxial[a], tileOrigin, tileOrigin + 6 );
+			const int nbTile = ( nb.y - tileOrigin.y ) * 7 + ( nb.x - tileOrigin.x );
+			const float4 nbNr = gs_NormalRoughness[nbTile];
+			if( nbNr.w >= 2.0 && ( nbNr.w - 2.0 ) < cutoff && gs_Trace[nbTile].a > 1e-5 && gs_Dist[nbTile] > 0.0 )
+			{
+				const float2 nbDH = float2( nb ) - float2( pixel ) * 0.5;
+				const float nbDistExp = distance + dDdx * nbDH.x + dDdy * nbDH.y;
+				const float nbWd = saturate( 1.0 - abs( gs_Dist[nbTile] - nbDistExp ) / depthTol );
+				if( nbWd > bestW )
+				{
+					bestW = nbWd;
+					bestCol = gs_Trace[nbTile];
+				}
+			}
+		}
+		if( bestW > 0.0 )
+		{
+			return bestCol * fade;
 		}
 	}
 	return float4( 0.0, 0.0, 0.0, 0.0 );
@@ -1143,10 +1172,17 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 		}
 		else if( ( gs_AnyTrace != 0u || forceRt ) && ( forceRt || pprRemain > 1e-4 ) )
 		{
-			const float4 rtVal = SsrResolve( id, tileOrigin, fade, effRough, distance, normal, true );
-			if( rtVal.a > 0.0 || forceRt )
+			if( forceRt && gs_AnyTrace == 0u )
 			{
-				u_Out[outCoord] = pprVal + pprRemain * rtVal;
+				u_Out[outCoord] = float4( 0.0, 0.0, 0.0, 0.0 );
+			}
+			else
+			{
+				const float4 rtVal = SsrResolve( id, tileOrigin, fade, effRough, distance, normal, true );
+				if( rtVal.a > 0.0 || forceRt )
+				{
+					u_Out[outCoord] = pprVal + pprRemain * rtVal;
+				}
 			}
 		}
 	}

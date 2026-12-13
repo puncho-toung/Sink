@@ -63,6 +63,7 @@ static idCVar r_volumetricFogSkip( "r_volumetricFogSkip", "1", CVAR_RENDERER | C
 // hits and the probe fallback's march both end there. Narrow is about 0.1 ms cheaper at 1080 lines and brings the froxel
 // steps back inside those gaps ( measured 2026-12-13 )
 static idCVar r_volumetricFogReflectReach( "r_volumetricFogReflectReach", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the froxel skip's reach while reflections read the fog ( r_ssrFogAttenuate ): 1 = wide, 32 columns each way ( the default ); 0 = a column's neighbours only: cheaper, with blocky fog in the reflection of what an object hides" );
+static idCVar r_ssrFogSteps( "r_ssrFogSteps", "4", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "steps along a reflected ray segment through the froxel volume (1..4)", 1, 4 );
 static idCVar r_volumetricFogShadows( "r_volumetricFogShadows", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the fog's inject looks each light's shadow up in the shadow atlas, one comparison per froxel; 0 = no lookup: a light whose row has a place is taken unshadowed, times its fade" );
 static idCVar r_volumetricFogDebug( "r_volumetricFogDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "fog debug view in place of the picture: 1 = the transmittance to each pixel as grey, 2 = the slices as bands over the grid of columns", 0, 2 );
 // V5 ( D20, D35 ): the translucent stages and the lit glass after the apply fogged by their own shaders
@@ -780,6 +781,7 @@ void VolumetricFogPass::InitKernel( kernel_t& kernel, const char* shaderName, bo
 	}
 	layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_UAV( 0 ) );
 	layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) );	// WP-R3: the slice mask ( matches RebuildSliceMaskSets order )
+	layoutDesc.bindings.push_back( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) );	// V3: columns farthest distance & tight primary reach
 	kernel.layout = m_Device->createBindingLayout( layoutDesc );
 
 	nvrhi::ComputePipelineDesc pipelineDesc;
@@ -1102,7 +1104,8 @@ void VolumetricFogPass::InitInject()
 			nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
 			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
 			nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
-			nvrhi::BindingLayoutItem::Texture_SRV( 2 )		// WP-R3: the slice occupancy mask ( dummy when off )
+			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),		// WP-R3: the slice occupancy mask ( dummy when off )
+			nvrhi::BindingLayoutItem::Texture_SRV( 3 )		// V3: columns farthest distance & tight primary reach
 		};
 		m_IntegrateGlow.layout = m_Device->createBindingLayout( integrateDesc );
 		if( m_IntegrateGlow.layout && m_IntegrateGlow.shader )
@@ -1186,7 +1189,8 @@ void VolumetricFogPass::RebuildSliceMaskSets()
 			nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, m_Resolved[ i ] ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, m_Integrated ),
-			nvrhi::BindingSetItem::Texture_SRV( 2, SliceMaskTexture() )	// WP-R3: the slice mask, or the dummy when off
+			nvrhi::BindingSetItem::Texture_SRV( 2, SliceMaskTexture() ),	// WP-R3: the slice mask, or the dummy when off
+			nvrhi::BindingSetItem::Texture_SRV( 3, m_Columns )				// V3: columns tight primary reach (.b)
 		};
 		m_IntegrateSets[i] = m_Device->createBindingSet( integrateDesc, m_Integrate.layout );
 
@@ -1201,7 +1205,8 @@ void VolumetricFogPass::RebuildSliceMaskSets()
 				nvrhi::BindingSetItem::Texture_UAV( 0, m_Integrated ),
 				nvrhi::BindingSetItem::Texture_SRV( 1, m_NoGlow ),
 				nvrhi::BindingSetItem::Texture_UAV( 1, m_NoGlowIntegrated ),
-				nvrhi::BindingSetItem::Texture_SRV( 2, SliceMaskTexture() )
+				nvrhi::BindingSetItem::Texture_SRV( 2, SliceMaskTexture() ),
+				nvrhi::BindingSetItem::Texture_SRV( 3, m_Columns )
 			};
 			m_IntegrateGlowSets[i] = m_Device->createBindingSet( integrateGlowDesc, m_IntegrateGlow.layout );
 		}
@@ -1407,12 +1412,12 @@ bool VolumetricFogPass::CheckVolumes( int gridWidth, int gridHeight, int gridSli
 	m_PrevWarpParms.Zero();
 	memset( m_PrevWarpSeg, 0, sizeof( m_PrevWarpSeg ) );
 	m_PrevClusterCount = 0;
-	// V3: the columns' farthest surfaces (.r) and dilated reach slice (.g), plus horizontal scratch
+	// V3: the columns' farthest surfaces (.r), wide reflection reach (.g), and tight primary reach (.b)
 	nvrhi::TextureDesc columnsDesc;
 	columnsDesc.dimension = nvrhi::TextureDimension::Texture2D;
 	columnsDesc.width = gridWidth;
 	columnsDesc.height = gridHeight;
-	columnsDesc.format = nvrhi::Format::RG32_FLOAT;
+	columnsDesc.format = nvrhi::Format::RGBA32_FLOAT;
 	columnsDesc.isUAV = true;
 	columnsDesc.initialState = nvrhi::ResourceStates::ShaderResource;
 	columnsDesc.keepInitialState = true;
@@ -2121,7 +2126,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		state.pipeline = m_ColumnsDilateHPipeline;
 		state.bindings = { backEnd.bindingCache.GetOrCreateBindingSet( dilateHDesc, m_ColumnsDilateLayout ) };
 		commandList->setComputeState( state );
-		commandList->dispatch( groupsX, groupsY, 1 );
+		commandList->dispatch( ( fillWidth + 63 ) / 64, fillHeight, 1 );
 
 		nvrhi::BindingSetDesc dilateVDesc;
 		dilateVDesc.bindings =
@@ -2133,7 +2138,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		state.pipeline = m_ColumnsDilateVPipeline;
 		state.bindings = { backEnd.bindingCache.GetOrCreateBindingSet( dilateVDesc, m_ColumnsDilateLayout ) };
 		commandList->setComputeState( state );
-		commandList->dispatch( groupsX, groupsY, 1 );
+		commandList->dispatch( fillWidth, ( fillHeight + 63 ) / 64, 1 );
 		ZoneEnd( commandList, FOG_ZONE_COLUMNS );
 	}
 	if( m_NumMedia > 0 || m_LayersOn )		// TRACK M ( WP-M1b ): or the view's placed volumes
@@ -3663,6 +3668,7 @@ void VolumetricFogPass::BuildFogParms( const viewDef_t* viewDef, froxelFogParms_
 	out.boundsParms.z = 1.0f / FROXEL_STORE_SCALE;
 	out.boundsParms.w = r_ssrFogAttenuate.GetBool() ? 1.0f : 0.0f;
 	out.warpParms = m_WarpParms;
+	out.warpParms.w = ( float )idMath::ClampInt( 1, 4, r_ssrFogSteps.GetInteger() );
 	memcpy( out.warpSeg, m_WarpSeg, sizeof( out.warpSeg ) );
 	const idRenderMatrix& mvp = viewDef->worldSpace.mvp;
 	for( int r = 0; r < 4; r++ )

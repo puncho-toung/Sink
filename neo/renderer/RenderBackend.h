@@ -524,6 +524,7 @@ private:
 	bool							ssrCensusView;
 	bool							ssrRoughSurf;
 	bool							ssrChainView;			// WP-K6: ssrView, or a view whose blood stage reads the chain ( the pyramid and the chain, no trace )
+	bool							ssrWantColorChain;		// true when _ssrColor is actually read by SSR, PPR, RT screen bounce, blood, or dump
 	nvrhi::ITexture*				ssrBloodChain;			// WP-K6: the chain the blood stage in hand binds at t1 ( PrepareStageTexturing ), else NULL
 	nvrhi::ITexture*				ssrBloodChainLast;		// WP-K6: the t1 the last blood draw named; a change forces the sets to be built again
 	// Wave 4 (H8a): per-view cached blood SSR matrices/parms (cleared on DrawViewInternal entry)
@@ -541,6 +542,9 @@ private:
 	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
 	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
 	void							SsrViewEnd( const viewDef_t* _viewDef );
+	bool							SsrUsesPlanarRays( const viewDef_t* _viewDef ) const;
+	bool							SsrUsesAllRays( const viewDef_t* _viewDef ) const;
+	bool							SsrWantsWholeColorChain( const viewDef_t* _viewDef ) const;
 	nvrhi::ITexture*				SsrFrameTexture( const viewDef_t* _viewDef ) const;
 	void							CaptureReflectionHistory( const viewDef_t* _viewDef, bool capturePpr, bool captureSsr, bool unfogged, bool cacheForRefract );
 	// ---- TRACK K end ----
@@ -552,11 +556,12 @@ private:
 	PprPass*						pprPass;
 	friend class PprPass;
 	bool							pprOpaqueView;			// WP-PPR1: main view has >= 1 planar opaque MF_PPR plane
+	bool							pprWantPrevColor;		// true when _pprPrevColor may be read by PprTraceOpaque
 	bool							pprTranslucentView;		// WP-PPR2: main view has >= 1 planar translucent MF_PPR plane
 	bool							pprTranslucentReady;	// WP-PPR2: CaptureSceneColorForRefractPpr + ExecuteTranslucent succeeded
 	nvrhi::ITexture*				pprCapturedSceneColor;	// H3: shared scene-color capture for translucent PPR & future refraction
 	nvrhi::ITexture*				CaptureSceneColorForRefractPpr( const viewDef_t* _viewDef );
-	bool							PprTraceOpaque( const viewDef_t* _viewDef );
+	bool							PprTraceOpaque( const viewDef_t* _viewDef, bool rtFallbackAllowed = true );
 	void							PprTraceTranslucent( const viewDef_t* _viewDef );
 	// ---- END WP-PPR0..2 ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted glass, liquids, hero planar mirror ----
