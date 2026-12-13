@@ -2045,6 +2045,12 @@ void idCollisionModelManagerLocal::FindInternalEdgesOnPolygon( cm_model_t* model
 	}
 }
 
+// F1-01/F1-02: shared predicate for back-side collision polygon generation and internal-edge exemption
+static ID_INLINE bool CM_HasBackSide( const idMaterial* m, bool allowAcousticThin = true )
+{
+	return m->GetCullType() == CT_TWO_SIDED || m->ShouldCreateBackSides() || ( allowAcousticThin && ( m->GetSurfaceFlags() & SURF_ACOUSTIC_THIN ) != 0 );
+}
+
 /*
 =============
 idCollisionModelManagerLocal::FindInternalPolygonEdges
@@ -2055,7 +2061,7 @@ void idCollisionModelManagerLocal::FindInternalPolygonEdges( cm_model_t* model, 
 	cm_polygonRef_t* pref;
 	cm_polygon_t* p;
 
-	if( polygon->material->GetCullType() == CT_TWO_SIDED || polygon->material->ShouldCreateBackSides() )
+	if( CM_HasBackSide( polygon->material ) )
 	{
 		return;
 	}
@@ -2925,7 +2931,7 @@ idCollisionModelManagerLocal::PolygonFromWinding
   NOTE: for patches primitiveNum < 0 and abs(primitiveNum) is the real number
 ================
 */
-void idCollisionModelManagerLocal::PolygonFromWinding( cm_model_t* model, idFixedWinding* w, const idPlane& plane, const idMaterial* material, int primitiveNum )
+void idCollisionModelManagerLocal::PolygonFromWinding( cm_model_t* model, idFixedWinding* w, const idPlane& plane, const idMaterial* material, int primitiveNum, bool allowAcousticThinBackSide )
 {
 	int contents;
 
@@ -2960,7 +2966,7 @@ void idCollisionModelManagerLocal::PolygonFromWinding( cm_model_t* model, idFixe
 
 	CreatePolygon( model, w, plane, material, primitiveNum );
 
-	if( material->GetCullType() == CT_TWO_SIDED || material->ShouldCreateBackSides() )
+	if( CM_HasBackSide( material, allowAcousticThinBackSide ) )
 	{
 		w->ReverseSelf();
 		CreatePolygon( model, w, -plane, material, primitiveNum );
@@ -3413,6 +3419,19 @@ void idCollisionModelManagerLocal::ConvertBrushSides( cm_model_t* model, const i
 	}
 	//puncho end
 
+	// F1-02: closed brushes already have opposing outer faces; skip inward SURF_ACOUSTIC_THIN back-sides on them
+	// so closed hulls don't double polygons or break TrmFromModel volume/convexity/limits.
+	int solidSides = 0;
+	for( i = 0; i < mapBrush->GetNumSides(); i++ )
+	{
+		material = declManager->FindMaterial( mapBrush->GetSide( i )->GetMaterial() );
+		if( material->GetContentFlags() & CONTENTS_REMOVE_UTIL )
+		{
+			solidSides++;
+		}
+	}
+	const bool closedBrush = ( solidSides == mapBrush->GetNumSides() );
+
 	// create a collision polygon for each brush side
 	for( i = 0; i < mapBrush->GetNumSides(); i++ )
 	{
@@ -3486,7 +3505,7 @@ void idCollisionModelManagerLocal::ConvertBrushSides( cm_model_t* model, const i
 
 		if( w.GetNumPoints() )
 		{
-			PolygonFromWinding( model, &w, planes[i], material, primitiveNum );
+			PolygonFromWinding( model, &w, planes[i], material, primitiveNum, !closedBrush );
 			kept[i] = true;	//puncho - Phase 2C P2.1
 		}
 	}
@@ -5577,6 +5596,32 @@ bool idCollisionModelManagerLocal::TrmFromModel_r( idTraceModel& trm, cm_node_t*
 	return true;
 }
 
+// F1-02: diagnostic helper to surface twoSided/acousticThin materials when TrmFromModel rejects an open/doubled hull
+static const char* CM_FindBackSidedMaterial_r( const cm_node_t* node )
+{
+	while( node != NULL )
+	{
+		for( const cm_polygonRef_t* pref = node->polygons; pref; pref = pref->next )
+		{
+			if( pref->p != NULL && pref->p->material != NULL && CM_HasBackSide( pref->p->material ) )
+			{
+				return pref->p->material->GetName();
+			}
+		}
+		if( node->planeType == -1 )
+		{
+			break;
+		}
+		const char* found = CM_FindBackSidedMaterial_r( node->children[1] );
+		if( found != NULL )
+		{
+			return found;
+		}
+		node = node->children[0];
+	}
+	return NULL;
+}
+
 /*
 ==================
 SetupFallbackTraceModel
@@ -5637,6 +5682,9 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	// plus one because the collision model accounts for the first unused edge
 	if( model->numEdges > MAX_TRACEMODEL_EDGES + 1 )
 	{
+		const char* backSidedMat = CM_FindBackSidedMaterial_r( model->node );
+		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many edges%s%s.\n", model->name.c_str(),
+						backSidedMat ? " (twoSided/acousticThin material: " : "", backSidedMat ? va( "%s)", backSidedMat ) : "" );
 		PrintModelInfo( model );
 		return SetupFallbackTraceModel( model, trm, "too many edges" );
 	}
@@ -5651,6 +5699,9 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	NextCheckCount();
 	if( !TrmFromModel_r( trm, model->node ) )
 	{
+		const char* backSidedMat = CM_FindBackSidedMaterial_r( model->node );
+		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many polygons%s%s.\n", model->name.c_str(),
+						backSidedMat ? " (twoSided/acousticThin material: " : "", backSidedMat ? va( "%s)", backSidedMat ) : "" );
 		PrintModelInfo( model );
 		return SetupFallbackTraceModel( model, trm, "too many polygons" );
 	}

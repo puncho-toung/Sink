@@ -72,11 +72,45 @@ uint32	AcousticScriptCRC( const acousticNameSet_t& tokens, const idMapFile& mapF
 uint32	AcousticKind0CRC( const idDict& epairs, const acousticNameSet_t& staticNames, const acousticNameSet_t& candidateClasses );
 //puncho end
 
+//puncho start - NPA: (NP-DESIGN r1 A2) acoustics/rows.txt read whole into one table. A line is a material name, or a prefix
+// ending in '/', then a row: any unified surface type name from Material.h (plus "generic", "concrete", "sky") or
+// seven numbers (absorption low mid high, scattering, transmission low mid high, each in [0, 1]); "//" starts a comment. Plain
+// data, one allocation each for the names and the rows, freed by AcousticRows_Free on every path
+struct acousticRow_t
+{
+	int32				nameOffset;		// into text: the name lower-cased, zero-terminated
+	int32				nameLength;
+	int32				prefix;			// 1: the name ends in '/', it covers every name that starts with it
+	int32				line;			// the file's line, for the log
+	acousticNumbers_t	n;
+};																					// 44 B
+struct acousticRows_t
+{
+	char*				text;
+	acousticRow_t*		rows;
+	int					numRows;
+	uint32				crc;			// CRC32 over each row's name, its 0 and its seven floats in file order; 0 with none
+	int					read;			// 1 when the file was read, whatever it held
+};
+// reads acoustics/rows.txt through the file system (fs_savepath first); rows is freed first and left empty when the file is
+// missing (a warning). A line that is not a row is skipped with a warning naming its line. Returns the rows kept
+int		AcousticRows_Load( acousticRows_t& rows );
+// safe on a zeroed table and one already freed
+void	AcousticRows_Free( acousticRows_t& rows );
+// the row a name reads: a line of the name itself, else the longest prefix it starts with (the first such line on a tie),
+// else NULL; case-insensitive
+const acousticRow_t*	AcousticRows_Find( const acousticRows_t& rows, const char* name );
+//puncho end
+
 // R-SB1a-21: the numbers depend on the material alone: sky, liquid (contents or type), glass (type), else the
 // surface-type table. false: m is NULL
-bool	AcousticResolveNumbers( const idMaterial* m, acousticNumbers_t& out );
+//puncho - NPA: (A2) and on the map's rows: rows NULL (acoustic_rows 0, or a bake without it) is the rule above; with rows a
+// material that is not sky or liquid and has no surface type of its own (SURFTYPE_NONE) reads its rows line by its name when
+// one covers it. row, when given, gets the index of that line, -1 none
+bool	AcousticResolveNumbers( const idMaterial* m, const acousticRows_t* rows, acousticNumbers_t& out, int* row = NULL );
 
 // W4-4: the numbers Stage A records for a material name with no declaration: its implicit material's, the generic row
-void	AcousticUndeclaredNumbers( acousticNumbers_t& out );
+//puncho - NPA: (A2) or its rows line by name (the implicit material has no type): AcousticResolveNumbers' rule on it
+void	AcousticUndeclaredNumbers( const char* name, const acousticRows_t* rows, acousticNumbers_t& out );
 
 #endif /* !__ACOUSTIC_SHARED_H__ */

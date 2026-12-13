@@ -54,6 +54,8 @@ void	LightEditorInit( const idDict* dict, idEntity* entity );
 // light editor easy mode (light-editor-easy-mode plan 3.2)
 bool	EasyModeActive();								// light editor open and in easy mode
 bool	ToolWantsViewLock();							// a modal (Q/E/R/T) is active: camera and movement locked
+bool	ToolAllowsMoveWhileReleased();					// sound editor open with free cursor: allow WASD/fly without inhibiting session
+bool	ToolSwallowsUsercmdKey( int keyNum, bool ctrlDown ); // suppress DirectInput movement/turn keys swallowed by editor hotkeys
 bool	ToolKeyEvent( int keyNum, bool down );			// every SE_KEY, first thing in ImGuiHook::InjectSysEvent; true = swallow
 void	RunToolFrame();									// once per frame from idCommonLocal::Draw; no ImGui frame or draw call
 bool	LightEditorIsOpen();							// between LightEditorOpen and LightEditorClose; decides the editLights toggle

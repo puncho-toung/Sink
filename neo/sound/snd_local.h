@@ -34,15 +34,24 @@ If you have questions concerning this license or the applicable additional terms
 #include "WaveFile.h"
 
 // Maximum number of voices we can have allocated
+#if defined( USE_SOUND_MIXER )	//puncho - V1 (R-V1-2): the engine's mixer's own counts (snd_mixer.h, included below in this build)
+#define MAX_HARDWARE_VOICES		SND_MIX_MAX_VOICES
+#define MAX_HARDWARE_CHANNELS	SND_MIX_MAX_SRC_CHANNELS
+#else
 #define MAX_HARDWARE_VOICES 48
 
 // A single voice can play multiple channels (up to 5.1, but most commonly stereo)
 // This is the maximum number of channels which can play simultaneously
 // This is limited primarily by seeking on the optical drive, secondarily by memory consumption, and tertiarily by CPU time spent mixing
 #define MAX_HARDWARE_CHANNELS 64
+#endif	//puncho - V1
 
 // We may need up to 3 buffers for each hardware voice if they are all long sounds
+#if defined( USE_SOUND_MIXER )	//puncho - V1 (R-V1-2): only OpenAL's voices take a stream buffer; this build keeps 144
+#define MAX_SOUND_BUFFERS ( 48 * 3 )
+#else
 #define MAX_SOUND_BUFFERS ( MAX_HARDWARE_VOICES * 3 )
+#endif	//puncho - V1
 
 // Maximum number of channels in a sound sample
 #define MAX_CHANNELS_PER_VOICE	8
@@ -86,6 +95,15 @@ SoundDistanceDB
 between, -120 dB at or beyond maxDistance; never below -120. Distances in meters, as the emitter keeps them
 ========================
 */
+#if defined( USE_SOUND_MIXER )
+//puncho - DL2 (R-DL-2, AXDLS2-1): the mixer's stock curve is snd_distance.h's portable body, the one TOOLS/conv/dltest runs
+#include "snd_distance.h"
+#include "snd_distance_walk.h"	//puncho - DL4b (R-DL-7): the unbaked walk's state, the emitter's and the world's
+ID_INLINE float SoundDistanceDB( const float distance, const float minDistance, const float maxDistance )
+{
+	return SndDistance_StockDb( distance, minDistance, maxDistance );
+}
+#else
 ID_INLINE float SoundDistanceDB( const float distance, const float minDistance, const float maxDistance )
 {
 	if( distance >= maxDistance )
@@ -99,6 +117,7 @@ ID_INLINE float SoundDistanceDB( const float distance, const float minDistance, 
 	}
 	return 0.0f;
 }
+#endif
 
 // demo sound commands
 typedef enum
@@ -117,7 +136,52 @@ typedef enum
 
 #include "SoundVoice.h"
 
-#if defined(USE_OPENAL)
+#if defined( USE_SOUND_MIXER )
+//puncho - C3e-C: the mixer keeps XAudio2 for samples, the device and cinematics.
+#define OPERATION_SET 1
+
+// RB: not available on Windows 8 SDK
+#if defined(USE_WINRT) // (_WIN32_WINNT < 0x0602 /*_WIN32_WINNT_WIN8*/)
+#include <mmdeviceapi.h>
+#include <initguid.h> // For the pkey defines to be properly instantiated.
+#include <propkeydef.h>
+#include "functiondiscoverykeys_devpkey.h"
+#include <string>
+#include <vector>
+
+DEFINE_PROPERTYKEY( PKEY_AudioEndpoint_Path, 0x9c119480, 0xddc2, 0x4954, 0xa1, 0x50, 0x5b, 0xd2, 0x40, 0xd4, 0x54, 0xad, 1 );
+
+#pragma comment(lib,"xaudio2.lib")
+
+struct AudioDevice
+{
+	std::wstring name;
+	std::wstring id;
+};
+#else
+#include <dxsdkver.h>
+#endif
+// RB end
+
+#include <xaudio2.h>
+#include <xaudio2fx.h>
+#include <X3DAudio.h>
+
+// RB: not available on Windows 8 SDK
+#if !defined(USE_WINRT) // (_WIN32_WINNT < 0x0602 /*_WIN32_WINNT_WIN8*/)
+	#include <xma2defs.h>
+#endif
+// RB end
+
+#include "snd_voice.h"
+#include "XAudio2/XA2_SoundSample.h"
+#include "Mixer/MX_SoundVoice.h"
+#include "XAudio2/XA2_SoundSink.h"
+#include "Mixer/MX_SoundHardware.h"
+const int SND_MIX_SAMPLE_RATE = 44100;
+float SoundFilterFrequency( float cutoffHz, float filterRate );
+
+#elif defined(USE_OPENAL)
 
 //#define AL_ALEXT_PROTOTYPES
 
@@ -300,6 +364,52 @@ public:
 idSoundChannel
 ================================================
 */
+#if defined( USE_SOUND_MIXER )
+//puncho start - R3b1 (R-R3-33): a channel's room record (snd_roomsend.h, cleared by ResetRoomSend) and, beside it, its
+// persistent allocation identity. idBlockAlloc constructs every allocation in place, so each one takes a new
+// process-monotonic channelId (idSoundReverb::NextRoomChannelId) and identityEpoch 0; never reset per update, mute,
+// list change or logical channel. Nothing here is saved or sent; R3b1 reads none of it
+#include "snd_roomsend.h"
+struct sndRoomChannelSlot_t
+{
+	sndRoomChannelSlot_t();		// snd_reverb.cpp
+	sndRoomRecord_t			record;
+	uint64					channelId;
+	unsigned int			identityEpoch;
+	unsigned int			pad;
+};
+//puncho end
+//puncho - CR45 r1 (F3): idSoundChannel::roomCoupleMemo's places
+enum { SND_ROOMMEMO_FALL = 0, SND_ROOMMEMO_COUPLED = 1, SND_ROOMMEMO_SHARE = 2, SND_ROOMMEMO_ZONE = 3 };
+//puncho - DL5a r2 (AXDL5A-4): the main thread's read of the mixer's record of a voice's own send (MX_SoundHardware.cpp):
+// true when the last publication (ordinary or fence) routed it under this zone, epoch and serial; generation its command's
+bool Mixer_RoomWindowPublished( const idSoundVoice* voice, int zone, unsigned int epoch, unsigned int serial, unsigned int& generation );
+//puncho start - R3b2 (R-R3-34): SND_ROOM_GATE names a channel's room gate at a hard gate's return; the reasons
+// (SND_ROOMGATE_*) are snd_occlusion.h's since round 2, in the order the bodies test them
+#define SND_ROOM_GATE( reason )		roomState.record.gateReason = ( unsigned char )( reason )
+//puncho end
+//puncho start - R3b2 round 2 (AXR3b2S-9): the emitter's room-source state of one update, a local of its body handed
+// to its channels: the arm, the source zone and its lookup, the map's reach (once an update) and whether the emitter's
+// max-range return is taken (a local's dry is then -60, AXR3b2S-4). Nothing of it stays on the emitter
+struct sndRoomEmitterUpdate_t
+{
+	float			mapReach;		// RoomMapReach at the listener, units; set only while armed
+	int				zone;			// the area's zone, else P; -1 not armed or not looked up
+	int				lookups;		// PointInArea calls, 0 to 19
+	bool			arm;			// R-R3-34's arm
+	bool			lookupFailed;	// no area at the origin or within the 18 offsets: P
+	bool			beyondEmitter;	// the emitter's max-range return, on the armed path
+	bool			pad;
+};
+#define SND_ROOM_UPDATE_PARAM		, const sndRoomEmitterUpdate_t* room
+#define SND_ROOM_UPDATE_ARG( a )	, a
+//puncho end
+#else
+#define SND_ROOM_GATE( reason )
+#define SND_ROOM_UPDATE_PARAM
+#define SND_ROOM_UPDATE_ARG( a )
+#endif
+
 class idSoundChannel
 {
 public:
@@ -313,11 +423,11 @@ public:
 	//puncho - SB3-K (R-SB3-22, R-SB3-24): the entry points above call the bodies below < false >, today's code; the
 	// ...Gated ones call them < true >. The emitter body calls the UpdateVolume pair and the world body the UpdateHardware
 	// pair, each by its own arm. Defined in snd_emitter.cpp
-	void	UpdateVolumeGated( int currentTime );
+	void	UpdateVolumeGated( int currentTime SND_ROOM_UPDATE_PARAM );	//puncho - R3b2 round 2: the emitter's room state
 	void	UpdateHardwareGated( float volumeAdd, int currentTime );
 private:
 	template< bool gated >
-	ID_FORCE_INLINE void	UpdateVolumeBody( int currentTime );
+	ID_FORCE_INLINE void	UpdateVolumeBody( int currentTime SND_ROOM_UPDATE_PARAM );
 	template< bool gated >
 	ID_FORCE_INLINE void	UpdateHardwareBody( float volumeAdd, int currentTime );
 public:
@@ -352,7 +462,203 @@ public:
 	float					occTarget;
 	idSoundSmooth			excessDB;
 	idSoundSmooth			occlusion;
+	idSoundSmooth			occlusionDb;		// D1: 2.5 kHz band-excess dB smoother (replaces reciprocal-cutoff glide)
 	idSoundSmooth			panOffset[3];
+
+#if defined( USE_SOUND_MIXER )
+	//puncho start - R3b1 (R-R3-33): the room record, read through these names only (no second copy of its math)
+	sndRoomChannelSlot_t	roomState;
+	void					ResetRoomSend()
+	{
+		SndRoomRecord_Reset( roomState.record );
+	}
+	float					RoomKeyDb() const
+	{
+		return roomState.record.estimate.keyDb;
+	}
+	float					RoomFadeDb() const
+	{
+		return roomState.record.in.fadeDb;
+	}
+	float					RoomPreCushionDb() const
+	{
+		return roomState.record.in.preCushionDb;
+	}
+	float					RoomSourceSend() const
+	{
+		return roomState.record.out.sourceSend;
+	}
+	float					RoomCoupledSend() const
+	{
+		return roomState.record.out.coupledSend;
+	}
+	float					RoomSourceWetPower() const
+	{
+		return roomState.record.estimate.sourceWetPower;
+	}
+	//puncho end
+	//puncho start - R3b2 (R-R3-34, R-R3-36): the room source's estimate and registration (UpdateVolumeBody< true >), its
+	// shadow sends (H1) and its capture. roomCap is this update's capture record, read only while roomCapSerial is the
+	// reverb's serial and the capture is on: the console never runs between the emitter loop and H1
+	sndRoomCapCand_t*		roomCap;
+	unsigned int			roomCapSerial;
+	void					UpdateRoomSource( const sndRoomEmitterUpdate_t& room, float dryDB, float fadeDB, float straightDB, bool global,
+											  bool emitterIsListener, int lateGate );
+	void					UpdateRoomSends( float volumeAdd );
+	void					CaptureRoomSource( const sndRoomEmitterUpdate_t& room, const sndRoomWetBoundIn_t* bound,
+											   const sndRoomWetBoundOut_t* reach );
+	void					BindRoomIdentity( unsigned int epoch );	// round 2 (AXR3b2S-3): each attached update
+	void					CaptureRoomCommand();		// not retail
+	//puncho end
+	//puncho start - DL2 (R-DL-4; AXDLS2-2, AXDLS2-4): the channel's distance law. parms.energy is its own raw (0
+	// absent); the speaker's is emitter->parms.energy and the shader's soundShader->parms.energy, read at each resolve.
+	// distanceRowM is DL's definition row as copied at start or at a definition edit. distanceExplicit holds the
+	// SND_DISTANCE_FIELD_* bits this channel set itself (ModifySound or a CHANNEL edit), equal values too; a speaker
+	// edit gives the others the speaker's new value. distance is resolved again at start, ModifySound, a raw or field
+	// edit, a shader parse; a restored channel stays unresolved (distanceResolved false) until DL3r. roomState.channelId
+	// is the editor's id for it.
+	//puncho - DL3r (R-DL-5): a restored channel now resolves at its shader lookup (ReadFromSaveGame), its raw and its
+	// distanceExplicit from a tagged record's, an untagged one's explicit only where its flattened value differs
+	//puncho - DL2 r2 (AXDL12-4): an unresolved channel's query and its first resolution read the current named row,
+	// not the zero a restore leaves. AXDL12-10: 96 B a channel measured on MSVC x64 (296 to 392): these four 88 B, and
+	// parms.energy 4 B with its 4 B of alignment
+	sndDistanceResolved_t	distance;
+	float					distanceRowM;
+	int						distanceExplicit;
+	bool					distanceResolved;
+	void					ResolveDistanceInto( sndDistanceResolved_t& out ) const;
+	void					ResolveDistance();
+	void					InheritDistanceFields( int fields );		// the given fields this channel did not set
+	void					ApplyDistanceEdit( const sndDistanceEdit_t& edit );
+	//puncho end
+	//puncho start - DL4a (R-DL-6): the channel's own route under the energy law, written each update of the law before
+	// its body (ResetRoute at the emitter's top, RouteRanges, then SA3-E's resolve or the unbaked walk) and read only
+	// under it: the bearing's point (units), p (metres), the combined low-band loss, the low-pass target, the search
+	// range (metres) and no path. 32 B
+	idVec3					routeOrigin;
+	float					routeM;
+	float					routeLossDb;
+	float					routeOcclusion;
+	float					routeRangeM;
+	bool					routeNoPath;
+	bool					routeSeen;		//puncho - DL4b (R-DL-7): the walk has served it once (not reset by ResetRoute)
+	//puncho - DL4 r2: routeObserved (AXDL4-10): this update's gather wrote the route above (ShareRoute), so p is
+	// the path the dry takes (d for a channel not occluded); ResetRoute clears it. routeFound (AXDL4-9): a route the
+	// walk held within its range, at any update since it started (a one-shot's own outcome). routeKey (AXDL4-3): the
+	// identity of this update's route: 0 direct (p = d), -1 none, else the baked route's chain key (DL4 r3) or the walk's
+	// SndWalk_Key. The body's last update (AXDL4-2, AXDL4-3, SndDistanceRoute_ExcessFrom): drySilent (the law silenced
+	// the dry: a cut, the excess at its floor, the group's miss), the route key and B( T( p ) ) it took. pathExcessDB:
+	// the physical path excess (doors and loss), gliding to its target with E6's step and never held at the dry's floor
+	// or seeded at re-entry, for the coupled send (AXDL5A-2, DL5a round 2). 56 B with the route above
+	bool					routeObserved;
+	bool					routeFound;
+	bool					drySilent;
+	int						routeKey;
+	//puncho - DL4 r5 (DR-603): dryRouteKey set says the law's positional body had the dry last (unset: the stock law's,
+	// a bypass's or none); a body of the other kind cuts there, re-seeding at its own target (snd_emitter.cpp)
+	int						dryRouteKey;
+	float					dryTaperDb;
+	idSoundSmooth			pathExcessDB;
+	//puncho - CR3 r1 (AXCR-O-1, CR3-DESIGN D4): the coupled send's path, p (metres) and the combined low-band loss of the
+	// channel's pick on the routes without the legs' wall loss (ResolveChannelRoutes), build 179's route whichever route
+	// the legs make the dry's; routeM and routeLossDb themselves wherever no leg was charged (ResetRoute, ShareRoute)
+	float					routePathM;
+	float					routePathLossDb;
+	//puncho - CR3 r2 (AXCR-O-6, DR-777): and that pick's low-pass target (both bands without the legs): the coupled send's own
+	// pole's (UpdateHardwareBody), routeOcclusion itself wherever no leg was charged; coupledOcclusion glides it as occlusion
+	// glides the dry's, while the pole is on (all zero at construction and invalid while off, so it snaps when it starts)
+	float					routePathOcclusion;
+	idSoundSmooth			coupledOcclusion;
+	idSoundSmooth			coupledOcclusionDb;	// D1: coupled pole 2.5 kHz band-excess dB smoother
+	idSoundSmooth			airDB;				// glided ISO 9613-1 air absorption (dry)
+	idSoundSmooth			coupledAirDB;		// glided ISO 9613-1 air absorption (coupled pole)
+	void					ResetRoute( const idVec3& from, const float directM )
+	{
+		routeOrigin = from;
+		routeM = directM;
+		routeLossDb = 0.0f;
+		routePathM = directM;		//puncho - CR3 r1
+		routePathLossDb = 0.0f;
+		routePathOcclusion = 0.0f;	//puncho - CR3 r2
+		routeOcclusion = 0.0f;
+		routeRangeM = 0.0f;
+		routeNoPath = false;
+		routeObserved = false;	//puncho - DL4 r2 (AXDL4-10, AXDL4-3): not gathered; direct until a resolve
+		routeKey = 0;
+	}
+	//puncho end
+	//puncho - DL5a r2 (AXDL5A-1, AXDL5A-8, AXDL5A-9): the room window of the channel's last estimate under the law
+	// (SndRoomLaw_Window), cleared at construction only (a new allocation) and never by the record's reset; 20 B
+	sndRoomWindow_t			roomWindow;
+	//puncho - DL4 r3 (AXDL4R-1): the energy law's own carry, the part of the dry's composed excess above 0 (a handoff to a
+	// steeper taper, SndDistanceRoute_SplitCarry): never in excessDB, which the stock law and a bypass read; they clear it,
+	// as does the construction. 4 B
+	float					dryCarryDb;
+	//puncho - DL5a r3 (AXDL5AR-2): pathExcessDB's last observation, its serial, epoch and endpoint (SndRoomLaw_PathNext):
+	// UpdateRoomSource alone steps the excess now, gliding only on consecutive observations from one area; cleared at
+	// construction. 12 B
+	sndRoomPathSeen_t		pathSeen;
+	//puncho - CR45 (CR4, CR5; R4): the source tap's fall, the doorway's share (law 1) and the coupled tap's fall, dB, each
+	// gliding as the room's level does (UpdateRoomSource), and the serial of their last step (a gap snaps them). Cleared at
+	// construction; a part off or unable to play is forgotten (snaps when it plays again). 28 B
+	idSoundSmooth			roomFallDB;
+	idSoundSmooth			roomShareDB;
+	idSoundSmooth			roomCoupledFallDB;
+	unsigned int			roomCoupleSerial;
+	//puncho - CR45 r1 (F2, F3): the epoch and the sound's zone of their last step (a change forgets the glides), the gain memos
+	// (SND_ROOMMEMO_*: the source and coupled falls and the share as played, F_Z) and the share's log memo. 76 B with the above
+	unsigned int			roomCoupleEpoch;
+	int						roomCoupleZone;
+	sndRoomGainMemo_t		roomCoupleMemo[4];
+	sndRoomLogMemo_t		roomShareLog;
+	//puncho - NPB: (B5, DR-808 2) the coupled tap's 1 - e_z under s_acousticPlace, dB (floor -40.5), on a glide of its own: a step of
+	// the gain set's at most, cut so that with the move of the coupled send's other parts this update (the share, the path excess, the
+	// taper, the coupled fall) the send moves at most 1 dB, so it never stacks past the gate on a CR45 glide; the other parts' dB at the
+	// last step and its serial, epoch and zone (SndRoomGlide_Snap's rule forgets it). 24 B
+	float					placeOffDb;
+	float					placeOtherDb;
+	unsigned int			placeOffSerial;
+	unsigned int			placeOffEpoch;
+	int						placeOffZone;
+	bool					placeOtherValid;
+	int						roomCoupledDest;		//puncho - NPE: last coupled target room (P for foreign, S for spill)
+	float					spillPathM;				//puncho - NPE: own-room sound->opening->listener path length in m for coupled air pole
+	float					spillWetPower;			//puncho - NPE: C^2 offered to spillZonePlus1-1 in this serial (for s_distanceAdmit)
+	bool					spillRefused;			//puncho - NPE: AddRoomCandidate refused the spill candidate in this serial
+	//puncho - DL4 r6 (AXDL4R4-1, AXDL4R4-2, DR-609): the kind of the body the channel last took, recorded on every
+	// update it takes in snd_emitter.cpp (the body, a miss, the rooms restore): 0 none (fresh), 1 stock positional,
+	// 2 stock bypass (global or the listener's own channel under the stock law), 3 energy positional, 4 energy bypass.
+	// A change of it is a cut (DR-603); the stock pair 1 and 2 glides as before
+	unsigned char			bodyKind;
+	//puncho - DL5b (R-DL-10, AXDL4-12): the world's admission of the channel at its last visit (the world's admitSerial),
+	// under either law: dryPreDb the raw pre-cushion dry it was admitted by (every cushion then maps volumeDB in place,
+	// which holds the post-cushion dry), admitKey its key (the law's receiver gain, the stock law's dB), admitRank its place
+	// among the winners (-1: muted, refused or dropped). Written by snd_world.cpp's loop, read by s_distanceAdmit; 16 B
+	float					dryPreDb;
+	float					admitKey;
+	int						admitRank;
+	unsigned int			admitSerial;
+	//puncho - DL5b r2 (AXDL5B-1): the law's tie order at that visit (SndRoomLaw_TieOrder of its emitter's admitBorn and
+	// its place in the emitter), which the insertion and s_distanceAdmit read; 8 B
+	unsigned long long		admitTie;
+	//puncho - DL8b1 (DR-631, DR-632): the world's pass before its winners' updates, for a winner without a voice
+	// (MX_SoundVoice.cpp's Reserve on this channel's kept life and its world's latch; snd_emitter.cpp). No member
+	int						ReserveKept( idSoundVoice*& holder ) const;
+	//puncho - DL8b2 (AXDL8B1-1): the channel's playback phase through pitch changes (snd_distance.h's sndDistancePhase_t):
+	// set at StartSound, ticked every update by its emitter (virtual or not) and at H1, given to an energy-law voice's
+	// start; unset after construction. 24 B
+	//puncho - DL8b2 r2 (AXDL8B2-1): saved by the tagged records' third revision and set by every load (snd_world.cpp):
+	// the saved phase at the load's time, or from an older record its age at the load's pitch (build 138: at unity)
+	sndDistancePhase_t		phase;
+	//puncho - PB5: the source half of the early reflections by place (s_acousticEarlyPlace): placeDb glides 0.5 dB an update
+	// toward the target of its emitter's probe in the sound's room (idSoundReverb::SourcePlaceDb), snapping at a new voice,
+	// a cut, the room's snap or a new room; placeRoom the room it is of (-1 none: the next snaps); placePrintDb the target
+	// last printed (s_acousticRoomDebug). The voice carries SndRoomPlace_Extra( placeDb ) on its own send. 12 B
+	float					placeDb;
+	int						placeRoom;
+	float					placePrintDb;
+	float					echoPrintW;		//puncho - TE4: the echo weight last printed (s_acousticRoomDebug); 0 none
+#endif
 
 	// only allocated by the soundWorld block allocator
 	idSoundChannel();
@@ -393,6 +699,7 @@ idSoundWorldLocal
 */
 
 class idSoundAcoustics;		//puncho - SB3: snd_acoustics.h
+struct acousticRows_t;			//puncho - NPB: (A review) acoustic_shared.h's
 class idSoundOcclusion;		//puncho - SA3-E (R-SA3-23): only a baked world owns one
 #include "snd_reverb.h"			//puncho - SB4-L (D-48): idSoundReverb, the world's member reverb; after idSoundSmooth
 
@@ -424,7 +731,7 @@ public:
 	idSoundAcoustics*		ListenerPass( idSoundAcoustics* current );		// SB3-K: the gate of this update, or NULL
 private:
 	template< bool gated >
-	ID_FORCE_INLINE void	UpdateBody( idSoundAcoustics* gate, bool logRows );	// SB3-K: Update's body, one per arm
+	ID_FORCE_INLINE void	UpdateBody( idSoundAcoustics* gate, bool logRows, bool mixRows );	//puncho - C3a-R: SB3-K's body, one per arm; recorder flag mirrors logRows
 public:
 	idSoundAcoustics*		acoustics;						// read by SB4's and SA3's gated lines
 	char					acousticsLine[128];				// the last console line of the load or free
@@ -433,7 +740,12 @@ public:
 	void					ListAcoustics( const idCmdArgs& args ) const;
 	const char*				AcousticsState() const;
 	void					AcousticsLog_World( const idStaticList< idActiveChannel, MAX_HARDWARE_VOICES >& channels, int currentTime ) const;	//puncho - SB3-T (OP8-1)
+	void					MixRecord_World( const idStaticList< idActiveChannel, MAX_HARDWARE_VOICES >& channels, int currentTime );	//puncho - C3a-R (R-C3a-10)
 	//puncho end
+	void					NotePlaceRelabel()
+	{
+		placeRelabels++;	//puncho - NPB: (DR-808 3) UpdateRoomArea made a trace-free place: the next refresh walks the emitters
+	}
 private:
 	static void				DeleteAcoustics( idSoundAcoustics* it );	// the one teardown of the object (L3-3)
 	// SB3-W (W4-3): what a load in progress holds, reachable from the world so that an Error inside the load leaks
@@ -441,9 +753,18 @@ private:
 	// at step 9's graph allocation: from there to the publish at step 13 the graph and the object are held by the
 	// load's locals only, so nothing in that window may raise an Error, the hooks of steps 11 and 12 included (D-40)
 	void					ReleaseAcousticsLoad();
+	//puncho - NPB: (NP-DESIGN r2 B1) the sounds' traced places, nearest first, at most 64 place traces an update (snd_world.cpp)
+	void					RefreshSoundPlaces();
+	//puncho - NPB: (DR-808 3) the emitters' trace-free places made since the last refresh (UpdateRoomArea), and whether that refresh
+	// left none waiting: with both none the next refresh has nothing to find and skips its walk over the emitters
+	unsigned int			placeRelabels;
+	bool					placeQueueEmpty;
 	idFile*					acousticsLoadFile;				// the open .sndbake
 	byte*					acousticsLoadBlock;				// the step 1 block until step 10 hands it to the object
 	byte*					acousticsLoadScratch;			// step 8's buffer
+	//puncho - NPB: (A review, AXNPA-C-1) the rows table read at step 7 until step 10 hands it to the object, and its serial
+	acousticRows_t*			acousticsLoadRows;
+	unsigned int			acousticsLoadRowsSerial;
 public:
 	//puncho end
 
@@ -484,6 +805,12 @@ public:
 	// SaveGame Support
 	virtual void			WriteToSaveGame( idFile* savefile );
 	virtual void			ReadFromSaveGame( idFile* savefile );
+#if defined( USE_SOUND_MIXER )
+	//puncho - DL3r (R-DL-5): both codecs by the save's raw wire (BuildVersion.h); the calls above are the untagged ones
+	//puncho - DLvt (AXDLEB-21, DR-586): renamed Wire to match the base's last virtuals
+	virtual void			WriteToSaveGameWire( idFile* savefile, const int saveWire );
+	virtual void			ReadFromSaveGameWire( idFile* savefile, const int saveWire );
+#endif
 
 	virtual void			SetSlowmoSpeed( float speed );
 	virtual void			SetEnviroSuit( bool active );
@@ -566,6 +893,31 @@ public:
 	// whose Update is W1's one line. Public: SB3-T's log reads it from the sound system. Last, so no member before it
 	// moves; zeroed by Init in the constructor (C-SB6m). Nothing here is saved or sent
 	idSoundReverb			reverb;
+#if defined( USE_SOUND_MIXER )
+	//puncho - R3b2 round 3 (AXR3b2S-9): the map's reach from the listener, read once a room serial and epoch by the
+	// first emitter that looks its area up (UpdateRoomArea); after reverb, so nothing before it moves; nothing saved
+	float					roomMapReach = 0.0f;
+	unsigned int			roomMapReachSerial = 0;
+	unsigned int			roomMapReachEpoch = 0;
+	//puncho - DL4a (R-DL-6): s_distanceLaw as the top of the update latched it, before its gather (SND_DISTANCE_MODE_*),
+	// and its serial, advanced on each change of the latched endpoint; DL7 tags the voices' commands with the pair
+	int						distanceLaw = SND_DISTANCE_MODE_STOCK;
+	unsigned int			distanceLawSerial = 0;
+	void					LatchDistanceLaw();
+	//puncho - DL4b (R-DL-7): the unbaked walks' budget and counts of this update, and the epoch a listener cut renews
+	sndWalkWorld_t			walks = {};
+	unsigned int			walkEpoch = 0;
+	//puncho - DL5b (R-DL-10): one an update's admission, stamped on each channel it visits (s_distanceAdmit's); 0 none
+	unsigned int			admitSerial = 0;
+	//puncho - DL5b r2 (AXDL5B-1): the emitters this world has allocated, the last one's admitBorn; never reset
+	unsigned long long		emitterBorn = 0;
+	//puncho - DL8b1 (DR-631, DR-632): UpdateBody's pass before its winners' updates (snd_world.cpp); true when it reserved
+	bool					ReserveKept( const idStaticList< idActiveChannel, MAX_HARDWARE_VOICES >& winners );
+	//puncho - DL8b1 (AXDL4R2-2): the walkers this update's first pass deferred (WalkRoute) and the second pass, after
+	// UpdateBody, that gives them the edges the first left idle (snd_distance_walk.h's SndWalk_Second)
+	idList< idSoundEmitterLocal*, TAG_AUDIO >	walkDeferred;
+	void					WalkIdle();
+#endif
 
 public:
 	struct soundPortalTrace_t
@@ -587,6 +939,97 @@ extern const idVec3 soundSolidRetryOffsets[ SOUND_SOLID_RETRIES ];
 // In snd_world.cpp
 void SmoothLog_Close();
 void SmoothLog_WriteFailed();	// the log stops on a failed row: a console line, s_smoothLog cleared, the file closed
+
+#if defined( USE_SOUND_MIXER )
+//puncho start - NPB: (DR-808 3) the sound update's parts, main thread: clock ticks (Sys_GetClockTicks) summed over s_mixerTiming's
+// run, reset and printed with it, at either switch, so a walk at 0 and one at 1 split the update the same way. A few clock reads an
+// update; the counts say what the place work did
+enum sndPlaceCostPart_t
+{
+	SND_COST_BODY,			// the world's update body, whole
+	SND_COST_REVERB,		// within it: the reverb's update (his place and the rooms' weights within that)
+	SND_COST_LISTENER,		// within that: his place (the label, the plane, their traces)
+	SND_COST_WEIGHTS,		// within that: the room flood's reach, the rooms' weights and the echo room
+	SND_COST_BEGIN,			// within the body: the occlusion's frame begin
+	SND_COST_REFRESH,		// within the body: the sounds' traced places and their queue
+	SND_COST_RELABEL,		// within the body's emitter loop: the sounds' trace-free places made again
+	SND_COST_TICK,			// the hardware's room tick, whole
+	SND_COST_PREPARE,		// within it: the room preparation
+	SND_COST_FLOOD,			// within that: the room flood
+	SND_COST_ROOMS,			// within that: each listed room's route and track
+	SND_COST_PUBLISH,		// the hardware's publication
+	//puncho - NPC: (C's cost) the dry's resolve per sound, either switch (ResolveEmitter or ResolveWays), and within it the walls' rays
+	// (ResolveWalls), CR3's route legs (RouteLegs, RouteLegsRoom), the straight legs, and the channels' picks (ResolveChannelRoutes)
+	SND_COST_RESOLVE,
+	SND_COST_WALLS,
+	SND_COST_LEGS,
+	SND_COST_STRAIGHT,
+	SND_COST_PICK,
+	SND_COST_PARTS
+};
+enum sndPlaceCountPart_t
+{
+	SND_COUNT_NEW,			// relabels of an emitter with no place yet (stamp 0: a new emitter)
+	SND_COUNT_STAMP,		// relabels at a new stamp (a cut, a load, a flip, the statics placed)
+	SND_COUNT_EPOCH,		// relabels at a new room epoch
+	SND_COUNT_MOVED,		// relabels after the origin moved 16 units
+	SND_COUNT_VOICED,		// sounds traced with a voice playing
+	SND_COUNT_SILENT,		// sounds traced with none
+	SND_COUNT_ROOMS,		// rooms a preparation tracked (listed and FED-only), summed
+	SND_COUNT_PARTS
+};
+struct sndPlaceCost_t
+{
+	double			ticks[SND_COST_PARTS];
+	unsigned int	calls[SND_COST_PARTS];
+	unsigned int	counts[SND_COUNT_PARTS];
+};
+extern sndPlaceCost_t sndPlaceCost;
+ID_INLINE void SndCost_Add( const int part, const double startTicks )
+{
+	sndPlaceCost.ticks[part] += Sys_GetClockTicks() - startTicks;
+	sndPlaceCost.calls[part]++;
+}
+//puncho - NPC: (C's cost) a part timed from here to the scope's end (a function with several returns)
+struct sndCostScope_t
+{
+	int		part;
+	double	start;
+	explicit sndCostScope_t( const int p ) : part( p ), start( Sys_GetClockTicks() ) {}
+	~sndCostScope_t()
+	{
+		SndCost_Add( part, start );
+	}
+};
+//puncho end
+#endif
+
+#if defined( USE_SOUND_MIXER )
+//puncho start - CR3 r1 (AXCR-P-1, AX-CR-PERF 3): a route leg's last result, which it plays while the leg trace budget
+// (s_occlusionRouteWallTraces) defers it (snd_occlusion.cpp's RouteLeg). 16 B
+struct sndRouteLeg_t
+{
+	float					mean[2];		// WallLeg's two-band mean; 0 when it fitted none
+	uint32					update;			// the leg update when it was traced or the memo answered it; 0 none
+	//puncho - CR3 r3 (AXCR-P-10 = AXCR-O-11, DR-779): traces a byte (was 16 bits: a leg traces at most 74, held to 255), and
+	// round 2's byte pad (its leg update's low 8 bits, which aliased every 256 updates) the 16-bit seen word in the room it
+	// left: no growth, the alias every 65,536 updates (18.2 min at 60 Hz)
+	uint8					traces;			// its point traces when last traced (at most 255): the budget's estimate of a moved leg
+	uint8					fitted;			// WallLeg's result
+	uint16					seen;			// the seen clock at its last lookup (a hit, a trace or a deferral), its low 16 bits (//puncho - CR3 r4: was the leg update)
+};
+static_assert( sizeof( sndRouteLeg_t ) == 16, "CR3 r3: the leg carry keeps its 16 B" );	//puncho - CR3 r3
+// one route of an emitter, by its exit and root edges (the sound's and the listener's portals): its first leg and its last
+// leg (a one-hop route's last leg ends at this emitter's own slid point). A leg holds a result only from the occlusion's
+// legValidFrom on, so a zeroed entry holds none. 40 B
+struct sndRouteLegCarry_t
+{
+	int						exitEdge;
+	int						rootEdge;
+	sndRouteLeg_t			leg[2];			// first, last
+};
+//puncho end
+#endif
 
 /*
 ================================================
@@ -664,6 +1107,73 @@ public:
 	// 16 B per emitter allocated because the block allocator rounds to 16-byte slots (DR-195).
 	float		portalLossDb;
 	float		portalOcclusion;
+
+#if defined( USE_SOUND_MIXER )
+	//puncho start - R3b2 (R-R3-35): the room sources' physical area, apart from the dry area block above (soundInArea,
+	// lastValidPortalArea, inSolid, solidOrigin). Made at roomAreaOrigin in roomEpoch, a failure (-1) too; cleared by
+	// any origin change, an epoch change and listener-owned use. roomEmitterId is taken once an epoch, the same one
+	// (round 2, AXR3b2S-9: one epoch, this update's state a local of the body). 32 B
+	void			UpdateRoomArea( sndRoomEmitterUpdate_t& room, bool lookup );	// the arm, the id, the area
+	idVec3			roomAreaOrigin;
+	int				roomArea;
+	unsigned int	roomEpoch;
+	bool			roomAreaKnown;
+	int				roomPlace;		//puncho - PB2b (D6): RoomOfPoint( roomArea, roomAreaOrigin ), made with each lookup; -1 none (40 B now)
+	int				roomPlaceProbe;	//puncho - PB5: the probe that rule found (ProbeOfPoint), made with roomPlace; -1 none
+	uint64			roomEmitterId;
+	//puncho - NPB: (NP-DESIGN r2 B1) under s_acousticPlace roomPlace is PlaceOfPoint's: made at placeOrigin in the reverb's place
+	// stamp and room epoch, kept while the origin moves under 16 units; placeTraced once the world's refresh (nearest first,
+	// 64 traces an update) gave it its traced label, until then the trace-free one (the nearest probe, then the planes)
+	idVec3			placeOrigin;
+	unsigned int	placeStamp;		// 0 none
+	unsigned int	placeEpoch;
+	bool			placeTraced;
+	//puncho end
+	void			ApplyDistanceSpeaker( const sndDistanceEdit_t& edit );	//puncho - DL2 (R-DL-4): parms, then its channels
+	//puncho - DL4a (R-DL-6): each local channel's range; the largest. DL4 r2 (AXDL4-1): summed, a baked map's routes add
+	float			RouteRanges( int currentTime, bool summed );
+	//puncho - DL4a (R-DL-6): this update's one route to every channel. DL4 r2 (AXDL4-3, AXDL4-10): key, its identity
+	void			ShareRoute( bool withLoss, int key );
+	void			WalkRoute( int soundInArea, float rangeM );	//puncho - DL4b (R-DL-7): the unbaked route under the law
+	sndWalk_t		walk;							//puncho - DL4b (R-DL-7): its resumable walk; Init clears it
+	//puncho - DL5a r2 (AXDL5A-3): the area this update's dry resolved from (the area block's soundInArea: -1 none found,
+	// SND_ROOMLAW_AREA_STRAIGHT when the block did not run), set before any channel's estimate reads it
+	int				roomDryArea;
+	//puncho - DL5b r2 (AXDL5B-1): the world's count of emitter allocations at this one's (AllocSoundEmitter; 0 before it),
+	// kept across Reset: the law's order of equal keys, newest first (SndRoomLaw_TieOrder)
+	unsigned long long	admitBorn;
+	//puncho - DL8b1 (AXDL4R2-2): the walk's second pass in its world's update, after every emitter's (snd_emitter.cpp)
+	void			WalkAgain();
+	//puncho - CR3 r1 (AXCR-P-1): the route legs' carries, one a route kept (at most 3 an update; a route of new edges takes
+	// the entry no route of this update holds whose legs are the oldest). Init clears them. 120 B
+	sndRouteLegCarry_t	legCarry[3];
+	//puncho start - NPC: (NP-DESIGN r2 C2.2, C6) the straight way's leg, listener to sound: its carry (a sound in P seeds it with its
+	// centre ray's part), the leg update it last asked for one (0 none) and the one the plan granted it a trace in, its squared
+	// distance then (the plan's tie) and whether its room had a weight (the plan's first). Reset clears them. 32 B
+	sndRouteLeg_t		straightCarry;
+	uint32				straightAsked;
+	uint32				straightGranted;
+	float				straightDistSqr;
+	uint8				straightFirst;
+	uint8				straightKind;
+	uint16				straightPad;
+	//puncho - NPC: (C6) the leg update its asks began in (a wait counts from it or its carry's trace, the later) and the last one its
+	// straight way stood in (kept past a fallen reach while it stood the update before). 8 B
+	uint32				straightSince;
+	uint32				straightHeld;
+	// Per-emitter same-area ResolveWalls cache (avoids re-tracing stationary same-area emitters every update).
+	const void*			wallCacheOcc;
+	idVec3				wallCacheL;
+	idVec3				wallCacheS;
+	uint32				wallCacheStamp;
+	uint32				wallCacheShutSerial;
+	float				wallCacheMean[2];
+	float				wallCacheCentreMean[2];
+	uint16				wallCacheCentreTraces;
+	uint8				wallCacheFlags;		// bit 0: valid, bit 1: fitted, bit 2: blocked, bit 3: centreFitted
+	uint8				wallCachePad;
+	//puncho end
+#endif
 
 	// sound emitters are only allocated by the soundWorld block allocator
 	idSoundEmitterLocal();
@@ -777,7 +1287,10 @@ public:
 			bufferNumber( 0 )
 		{ }
 
-#if defined(USE_OPENAL)
+#if defined( USE_SOUND_MIXER )
+		idSoundVoice_Mixer*	voice; //puncho - C3e-C
+		idSoundSample_XAudio2*	sample;
+#elif defined(USE_OPENAL)
 		idSoundVoice_OpenAL* 	voice;
 		idSoundSample_OpenAL*	sample;
 #elif defined(_MSC_VER) // XAudio backend
@@ -828,6 +1341,31 @@ public:
 
 	bool						insideLevelLoad;
 	bool						levelSeen = false;	//puncho - R-E6-23 (DR-150): true after the first EndLevelLoad following engine startup
+	idFile*						mixRecordFile = NULL;	//puncho - C3a-R: allocated only while recording
+#if defined( USE_SOUND_MIXER )
+	//puncho start - DL2 (R-DL-3, R-DL-4): the distance law's editor interface (sound.h) and DL's runtime definition
+	// rows, empty at start: one raw per canonical shader name, 0 absent (a cleared row stays, absent). Every ParseShader
+	// moves distanceParseSerial; Render resolves every channel again before the world's update when it moved
+	virtual bool			QueryDistance( const sndDistanceQuery_t& in, sndDistanceResult_t& out ) const;
+	virtual const sndEnergyPreset_t* GetEnergyPresets( int& count ) const;
+	virtual bool			RefreshDistance( const sndDistanceEdit_t* edits, int count );
+	float					DistanceRowM( const char* name ) const;
+	void					ResolveDistanceChannels();		// every channel of every registered world, rows copied again
+	idSoundEmitterLocal*	FindDistanceEmitter( const idSoundWorld* world, const idSoundEmitter* emitter ) const;
+	idSoundChannel*			FindDistanceChannel( const idSoundEmitterLocal* emitter, uint64 channelId, int ordinal ) const;
+	//puncho - DL2 r2 (AXDL12-2): an emitter or world being torn down that s_distanceCheck holds; it lets go of it first
+	void					ForgetDistanceCheck( const idSoundEmitterLocal* emitter, const idSoundWorldLocal* world );
+	struct distanceRow_t
+	{
+		idStr				name;
+		float				metres;
+	};
+	idList< distanceRow_t, TAG_AUDIO >	distanceRows;
+	idHashIndex				distanceRowHash;
+	int						distanceParseSerial = 0;
+	int						distanceFlushSerial = 0;
+	//puncho end
+#endif
 
 	//-------------------------
 
@@ -844,5 +1382,17 @@ public:
 };
 
 extern	idSoundSystemLocal	soundSystemLocal;
+
+//puncho - C3a-R (R-C3a-1, R-C3a-11 to R-C3a-13): main-thread recorder entry points
+extern idCVar s_mixRecord;
+void MixRecord_Frame();
+void MixRecord_Levels( const float* rms, const float* peak, int channels );
+void MixRecord_Close();
+#if defined( USE_SOUND_MIXER )
+bool MixRecord_DistanceLaw( int law );	//puncho - DL4a (R-DL-13): false (closed or refused) under the energy law
+//puncho - DL4 r3 (AXDL4R-8): the recorder's open and close forget the mixer's meter watermark (MX_SoundHardware.cpp), so
+// a recording's L rows take a status of its own publications only
+void Mixer_ResetRecordMeter();
+#endif
 
 #endif /* !__SND_LOCAL_H__ */

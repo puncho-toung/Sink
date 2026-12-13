@@ -17,9 +17,9 @@ void MapGraphStart_f( const idCmdArgs& args )
 }
 void MapGraphDump_f( const idCmdArgs& args )
 {
-	if( args.Argc() != 4 )
+	if( args.Argc() < 3 || args.Argc() > 4 )
 	{
-		common->Printf( "mapGraphDump <graph> <seed> <file>\n" );
+		common->Printf( "mapGraphDump <graph> <seed> [tag|file]\n" );
 		return;
 	}
 	const idDeclMapGraph* decl = FindGraph( args.Argv( 1 ) );
@@ -30,13 +30,31 @@ void MapGraphDump_f( const idCmdArgs& args )
 		common->Warning( "graph generation failed" );
 		return;
 	}
-	idFile* file = fileSystem->OpenFileWrite( args.Argv( 3 ) );
+	idStr outPath;
+	if( args.Argc() == 4 && ( strchr( args.Argv( 3 ), '/' ) != NULL || strchr( args.Argv( 3 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 3 );
+	}
+	else
+	{
+		idStr stem = ( args.Argc() == 4 && args.Argv( 3 )[ 0 ] != '\0' )
+			? idStr( args.Argv( 3 ) )
+			: va_str( "mapgraph_%s", args.Argv( 1 ) );
+		stem.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "mapgraph", stem.c_str(), "txt", true, "fs_savepath" );
+	}
+	idFile* file = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
+	if( file )
+	{
+		FS_WriteDebugFileHeader( file, "// " );
+	}
 	generated.Dump( file );
 	if( file )
 	{
 		fileSystem->CloseFile( file );
 	}
-	common->Printf( "generated %d nodes %d links %d sealed required exits in %.3f ms\n", generated.nodes.Num(), generated.links.Num(), generated.sealedRequired, ( Sys_Microseconds() - start ) * 0.001 );
+	common->Printf( "generated %d nodes %d links %d sealed required exits in %.3f ms -> %s\n",
+					generated.nodes.Num(), generated.links.Num(), generated.sealedRequired, ( Sys_Microseconds() - start ) * 0.001, outPath.c_str() );
 }
 void ListDungeon_f( const idCmdArgs& args )
 {

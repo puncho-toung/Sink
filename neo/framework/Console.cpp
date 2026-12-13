@@ -897,17 +897,20 @@ Con_Dump_f
 */
 static void Con_Dump_f( const idCmdArgs& args )
 {
-	if( args.Argc() != 2 )
+	if( args.Argc() > 2 )
 	{
-		common->Printf( "usage: conDump <filename>\n" );
+		common->Printf( "usage: conDump [tag]\n" );
 		return;
 	}
 
-	idStr fileName = args.Argv( 1 );
-	fileName.DefaultFileExtension( ".txt" );
+	idStr prefix = "condump";
+	if( args.Argc() == 2 && args.Argv( 1 )[ 0 ] != '\0' )
+	{
+		prefix = args.Argv( 1 );
+		prefix.StripFileExtension();
+	}
 
-	common->Printf( "Dumped console text to %s.\n", fileName.c_str() );
-
+	const idStr fileName = FS_BuildDebugFilePath( "console", prefix.c_str(), "txt", true, "fs_savepath" );
 	localConsole.Dump( fileName.c_str() );
 }
 
@@ -1048,12 +1051,14 @@ void idConsoleLocal::Dump( const char* fileName )
 	idFile* f;
 	char*	 buffer = ( char* )alloca( LINE_WIDTH + 3 );
 
-	f = fileSystem->OpenFileWrite( fileName );
+	f = fileSystem->OpenFileWrite( fileName, "fs_savepath" );
 	if( !f )
 	{
 		common->Warning( "couldn't open %s", fileName );
 		return;
 	}
+	FS_WriteDebugFileHeader( f, "// " );
+	f->Printf( "\n" );
 
 	// skip empty lines
 	l = current - TOTAL_LINES + 1;
@@ -1101,6 +1106,7 @@ void idConsoleLocal::Dump( const char* fileName )
 	}
 
 	fileSystem->CloseFile( f );
+	common->Printf( "Dumped console text to %s.\n", fileName );
 }
 
 /*

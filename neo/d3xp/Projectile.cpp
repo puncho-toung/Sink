@@ -1010,23 +1010,30 @@ idProjectile::DefaultDamageEffect
 */
 void idProjectile::DefaultDamageEffect( idEntity* soundEnt, const idDict& projectileDef, const trace_t& collision, const idVec3& velocity )
 {
-	const char* decal, *sound, *typeName;
+	const char* decal, *sound;
 	surfTypes_t materialType;
+	bool isRicochet = false;
 
 	if( collision.c.material != NULL )
 	{
 		materialType = collision.c.material->GetSurfaceType();
+		isRicochet = ( materialType == SURFTYPE_RICOCHET ) || ( ( collision.c.material->GetSurfaceFlags() & SURF_RICOCHET ) != 0 );
 	}
 	else
 	{
 		materialType = SURFTYPE_METAL;
 	}
 
-	// get material type name
-	typeName = gameLocal.sufaceTypeNames[ materialType ];
-
-	// play impact sound
-	sound = projectileDef.GetString( va( "snd_%s", typeName ) );
+	// play impact sound (SURF_RICOCHET takes precedence, then canonical surface type -> legacySurfType -> metal/impact)
+	sound = "";
+	if( isRicochet )
+	{
+		sound = projectileDef.GetString( "snd_ricochet" );
+	}
+	if( *sound == '\0' )
+	{
+		sound = gameLocal.GetSurfaceTypeString( projectileDef, "snd_", materialType );
+	}
 	if( *sound == '\0' )
 	{
 		sound = projectileDef.GetString( "snd_metal" );
@@ -1040,15 +1047,18 @@ void idProjectile::DefaultDamageEffect( idEntity* soundEnt, const idDict& projec
 		soundEnt->StartSoundShader( declManager->FindSound( sound ), SND_CHANNEL_BODY, 0, false, NULL );
 	}
 
-	// project decal
-	decal = projectileDef.GetString( va( "mtr_detonate_%s", typeName ) );
-	if( *decal == '\0' )
+	// project decal (suppress on open/fluid/foliage surfaces with decalType == "none"; else canonical -> legacySurfType -> mtr_detonate)
+	if( idStr::Icmp( idMaterial::GetSurfaceTypeInfo( materialType ).decalType, "none" ) != 0 )
 	{
-		decal = projectileDef.GetString( "mtr_detonate" );
-	}
-	if( *decal != '\0' )
-	{
-		gameLocal.ProjectDecal( collision.c.point, -collision.c.normal, 8.0f, true, projectileDef.GetFloat( "decal_size", "6.0" ), decal );
+		decal = gameLocal.GetSurfaceTypeString( projectileDef, "mtr_detonate_", materialType );
+		if( *decal == '\0' )
+		{
+			decal = projectileDef.GetString( "mtr_detonate" );
+		}
+		if( *decal != '\0' )
+		{
+			gameLocal.ProjectDecal( collision.c.point, -collision.c.normal, 8.0f, true, projectileDef.GetFloat( "decal_size", "6.0" ), decal );
+		}
 	}
 }
 
@@ -1317,16 +1327,18 @@ void idProjectile::Explode( const trace_t& collision, idEntity* ignore )
 		fxname = spawnArgs.GetString( "model_detonate" );
 	}
 
-	int surfaceType = collision.c.material != NULL ? collision.c.material->GetSurfaceType() : SURFTYPE_METAL;
+	const surfTypes_t surfaceType = collision.c.material != NULL ? collision.c.material->GetSurfaceType() : SURFTYPE_METAL;
+	const bool isRicochet = ( surfaceType == SURFTYPE_RICOCHET ) || ( collision.c.material != NULL && ( collision.c.material->GetSurfaceFlags() & SURF_RICOCHET ) != 0 );
+	const surfTypes_t legacyType = idMaterial::GetSurfaceTypeInfo( surfaceType ).legacySurfType;
 	if( !( fxname != NULL && *fxname != '\0' ) )
 	{
-		if( ( surfaceType == SURFTYPE_NONE ) || ( surfaceType == SURFTYPE_METAL ) || ( surfaceType == SURFTYPE_STONE ) )
-		{
-			fxname = spawnArgs.GetString( "model_smokespark" );
-		}
-		else if( surfaceType == SURFTYPE_RICOCHET )
+		if( isRicochet )
 		{
 			fxname = spawnArgs.GetString( "model_ricochet" );
+		}
+		else if( ( legacyType == SURFTYPE_NONE ) || ( legacyType == SURFTYPE_METAL ) || ( legacyType == SURFTYPE_STONE ) )
+		{
+			fxname = spawnArgs.GetString( "model_smokespark" );
 		}
 		else
 		{

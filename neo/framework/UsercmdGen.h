@@ -236,6 +236,9 @@ public:
 
 	// return the current usercmd
 	virtual usercmd_t	GetCurrentUsercmd() = 0;
+
+	// Clears only mouse button latches and mouse deltas while preserving held keyboard movement keys
+	virtual void		ClearMouseButtons() = 0;
 };
 
 extern idUsercmdGen*	usercmdGen;

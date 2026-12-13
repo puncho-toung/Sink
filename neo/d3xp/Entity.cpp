@@ -435,6 +435,9 @@ void idGameEdit::ParseSpawnArgsToRefSound( const idDict* args, refSound_t* refSo
 	refSound->parms.maxDistance = args->GetFloat( "s_maxdistance" );
 	refSound->parms.volume = args->GetFloat( "s_volume" );
 	refSound->parms.shakes = args->GetFloat( "s_shakes" );
+#if defined( USE_SOUND_MIXER )
+	refSound->parms.energy = args->GetFloat( "s_energy" );	//puncho - DL2 (R-DL-4): the speaker's raw reach, metres
+#endif
 
 	args->GetVector( "origin", "0 0 0", refSound->origin );
 
@@ -1127,6 +1130,20 @@ void idEntity::Restore( idRestoreGame* savefile )
 
 	savefile->ReadRenderHandle( modelDefHandle, "idEntity::modelDefHandle" );	//puncho - saves (P1-m10b)
 	savefile->ReadRefSound( refSound );
+#if defined( USE_SOUND_MIXER )
+	//puncho start - DL3r (R-DL-5): an untagged save holds no raw, so the old owner's s_energy epair is its speaker's again
+	// (as ParseSpawnArgsToRefSound reads it), once the refSound is rebound. The emitter takes it as the entity's own
+	// update would; UpdateEmitter re-resolves its channels only on a changed raw, so only the inheritors move
+	if( !savefile->TaggedRecords() )
+	{
+		refSound.parms.energy = spawnArgs.GetFloat( "s_energy" );
+		if( refSound.referenceSound != NULL && refSound.parms.energy != 0.0f )
+		{
+			refSound.referenceSound->UpdateEmitter( refSound.origin, refSound.listenerId, &refSound.parms );
+		}
+	}
+	//puncho end
+#endif
 
 	ENTITY_BIND_SCHEMA( SCHEMA_RESTORE, ( *this ) )	//puncho - schema (P1-A1a)
 
@@ -4492,7 +4509,6 @@ idEntity::AddDamageEffect
 void idEntity::AddDamageEffect( const trace_t& collision, const idVec3& velocity, const char* damageDefName )
 {
 	const char* sound, *decal;
-	idStr key;
 
 	const idDeclEntityDef* def = gameLocal.FindEntityDef( damageDefName, false );
 	if( def == NULL )
@@ -4500,14 +4516,22 @@ void idEntity::AddDamageEffect( const trace_t& collision, const idVec3& velocity
 		return;
 	}
 
-	const char* materialType = gameLocal.sufaceTypeNames[ collision.c.material->GetSurfaceType() ];
+	const surfTypes_t surfType = ( collision.c.material != NULL ) ? collision.c.material->GetSurfaceType() : SURFTYPE_NONE;
+	const bool isRicochet = ( collision.c.material != NULL ) && ( ( collision.c.material->GetSurfaceFlags() & SURF_RICOCHET ) != 0 );
 
-	// start impact sound based on material type
-	key = va( "snd_%s", materialType );
-	sound = spawnArgs.GetString( key );
+	// start impact sound based on material type (with SURF_RICOCHET + legacySurfType fallback)
+	sound = "";
+	if( isRicochet )
+	{
+		sound = spawnArgs.GetString( "snd_ricochet" );
+		if( *sound == '\0' )
+		{
+			sound = def->dict.GetString( "snd_ricochet" );
+		}
+	}
 	if( *sound == '\0' )
 	{
-		sound = def->dict.GetString( key );
+		sound = gameLocal.GetSurfaceTypeString( spawnArgs, def->dict, "snd_", surfType );
 	}
 	if( *sound != '\0' )
 	{
@@ -4517,12 +4541,7 @@ void idEntity::AddDamageEffect( const trace_t& collision, const idVec3& velocity
 	if( g_decals.GetBool() )
 	{
 		// place a wound overlay on the model
-		key = va( "mtr_wound_%s", materialType );
-		decal = spawnArgs.RandomPrefix( key, gameLocal.random );
-		if( *decal == '\0' )
-		{
-			decal = def->dict.RandomPrefix( key, gameLocal.random );
-		}
+		decal = gameLocal.RandomSurfaceTypePrefix( spawnArgs, def->dict, "mtr_wound_", surfType );
 		if( *decal != '\0' )
 		{
 			idVec3 dir = velocity;
@@ -7565,7 +7584,6 @@ idAnimatedEntity::AddLocalDamageEffect
 void idAnimatedEntity::AddLocalDamageEffect( jointHandle_t jointNum, const idVec3& localOrigin, const idVec3& localNormal, const idVec3& localDir, const idDeclEntityDef* def, const idMaterial* collisionMaterial )
 {
 	const char* sound, *splat, *decal, *bleed;
-	idStr key;
 	damageEffect_t*	de;
 	idVec3 origin, dir;
 	idMat3 axis;
@@ -7578,20 +7596,26 @@ void idAnimatedEntity::AddLocalDamageEffect( jointHandle_t jointNum, const idVec
 	origin = origin + localOrigin * axis;
 	dir = localDir * axis;
 
-	int type = collisionMaterial->GetSurfaceType();
+	surfTypes_t type = ( collisionMaterial != NULL ) ? collisionMaterial->GetSurfaceType() : SURFTYPE_NONE;
 	if( type == SURFTYPE_NONE )
 	{
-		type = GetDefaultSurfaceType();
+		type = static_cast<surfTypes_t>( GetDefaultSurfaceType() );
 	}
+	const bool isRicochet = ( collisionMaterial != NULL ) && ( ( collisionMaterial->GetSurfaceFlags() & SURF_RICOCHET ) != 0 );
 
-	const char* materialType = gameLocal.sufaceTypeNames[ type ];
-
-	// start impact sound based on material type
-	key = va( "snd_%s", materialType );
-	sound = spawnArgs.GetString( key );
+	// start impact sound based on material type (with SURF_RICOCHET + legacySurfType fallback)
+	sound = "";
+	if( isRicochet )
+	{
+		sound = spawnArgs.GetString( "snd_ricochet" );
+		if( *sound == '\0' )
+		{
+			sound = def->dict.GetString( "snd_ricochet" );
+		}
+	}
 	if( *sound == '\0' )
 	{
-		sound = def->dict.GetString( key );
+		sound = gameLocal.GetSurfaceTypeString( spawnArgs, def->dict, "snd_", type );
 	}
 	if( *sound != '\0' )
 	{
@@ -7599,12 +7623,7 @@ void idAnimatedEntity::AddLocalDamageEffect( jointHandle_t jointNum, const idVec
 	}
 
 	// blood splats are thrown onto nearby surfaces
-	key = va( "mtr_splat_%s", materialType );
-	splat = spawnArgs.RandomPrefix( key, gameLocal.random );
-	if( *splat == '\0' )
-	{
-		splat = def->dict.RandomPrefix( key, gameLocal.random );
-	}
+	splat = gameLocal.RandomSurfaceTypePrefix( spawnArgs, def->dict, "mtr_splat_", type );
 	if( *splat != '\0' )
 	{
 		gameLocal.BloodSplat( origin, dir, 64.0f, splat );
@@ -7614,12 +7633,7 @@ void idAnimatedEntity::AddLocalDamageEffect( jointHandle_t jointNum, const idVec
 	if( !( IsType( idPlayer::Type ) && !common->IsMultiplayer() ) )
 	{
 		// place a wound overlay on the model
-		key = va( "mtr_wound_%s", materialType );
-		decal = spawnArgs.RandomPrefix( key, gameLocal.random );
-		if( *decal == '\0' )
-		{
-			decal = def->dict.RandomPrefix( key, gameLocal.random );
-		}
+		decal = gameLocal.RandomSurfaceTypePrefix( spawnArgs, def->dict, "mtr_wound_", type );
 		if( *decal != '\0' )
 		{
 			ProjectOverlay( origin, dir, 20.0f, decal );
@@ -7627,12 +7641,7 @@ void idAnimatedEntity::AddLocalDamageEffect( jointHandle_t jointNum, const idVec
 	}
 
 	// a blood spurting wound is added
-	key = va( "smoke_wound_%s", materialType );
-	bleed = spawnArgs.GetString( key );
-	if( *bleed == '\0' )
-	{
-		bleed = def->dict.GetString( key );
-	}
+	bleed = gameLocal.GetSurfaceTypeString( spawnArgs, def->dict, "smoke_wound_", type );
 	if( *bleed != '\0' )
 	{
 		de = new( TAG_ENTITY ) damageEffect_t;

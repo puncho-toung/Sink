@@ -458,9 +458,20 @@ void IN_Frame()
 
 	if( shouldGrab != win32.mouseGrabbed )
 	{
+		// Only keep held WASD movement keys across active-app editor cursor/RMB transitions;
+		// always clear mouse buttons so DirectInput latches never stick after ungrab.
+		const bool keepToolMove = win32.activeApp && !win32.movingWindow && !console->Active()
+								  && ImGuiTools::ToolAllowsMoveWhileReleased();
 		if( usercmdGen != NULL )
 		{
-			usercmdGen->Clear();
+			if( !keepToolMove )
+			{
+				usercmdGen->Clear();
+			}
+			else
+			{
+				usercmdGen->ClearMouseButtons();
+			}
 		}
 
 		if( win32.mouseGrabbed )

@@ -47,6 +47,7 @@ enum acousticReason_t
 	AR_DOOR_MODEL_BOX_UNKNOWN,
 	AR_DOOR_NO_PORTAL,
 	AR_DOOR_SHARES_PORTAL,
+	AR_DOOR_NOACOUSTIC,		// F2-05: door surfaces all marked SURF_NOACOUSTIC (e.g., bar gate) -> leave portal open
 	AR_DOOR_PENDING,		// a resolved idDoor until AcousticMesh_Doors screens it; one left fails the invariants
 	AR_COUNT
 };
@@ -57,7 +58,7 @@ static const char* const acousticReasonNames[AR_COUNT] =
 	"map-only helper", "no geometry", "not a stationary class", "key", "referenced", "named", "named in script",
 	"model format", "model missing", "static budget 0", "static over budget", "no acoustic surface",
 	"door start_open", "door bind", "door inhibit key", "door model box unknown", "door no portal", "door shares portal",
-	"door pending"
+	"door noacoustic", "door pending"
 };
 
 // one per map entity, map order
@@ -89,6 +90,7 @@ struct acousticBuild_t
 	acousticNameSet_t				scriptTokens;		// S4: the script walk's tokens
 	acousticNameSet_t				warnedMaterials;	// R-SB1a-18: one warning per material kept on a sealing face
 	acousticNameSet_t				missingModels;		// CheckModel does not cache a failure (review M2-5)
+	const acousticRows_t*			rows;				//puncho - NPA: (A2) acoustic_rows' table, NULL with the key's 0
 };
 
 // R-SB1a-35's transform of one entity; world: the vertex is untouched
@@ -347,6 +349,7 @@ static int AcousticMesh_AddMaterial( acousticBuild_t& build, const idMaterial* m
 
 	acousticMaterial_t entry;
 	entry.name = name;
+	entry.row = -1;		//puncho - NPA
 	if( material == NULL )
 	{
 		entry.source = ACOUSTIC_SOURCE_SYNTHETIC;
@@ -355,7 +358,7 @@ static int AcousticMesh_AddMaterial( acousticBuild_t& build, const idMaterial* m
 	}
 	else
 	{
-		AcousticResolveNumbers( material, entry.n );
+		AcousticResolveNumbers( material, build.rows, entry.n, &entry.row );	//puncho - NPA: (A2) the map's rows
 		int source, preset;
 		if( AcousticMaterialPasses( material, source, preset ) )
 		{
@@ -364,18 +367,11 @@ static int AcousticMesh_AddMaterial( acousticBuild_t& build, const idMaterial* m
 		}
 		else
 		{
-			entry.source = ( material->GetContentFlags() & ( CONTENTS_WATER | CONTENTS_LAVA | CONTENTS_SLIME ) ) ? ACOUSTIC_SOURCE_LIQUID : material->GetSurfaceType();
-			entry.preset = ACOUSTIC_PRESET_GENERIC;
-			for( int p = 0; p < ACOUSTIC_PRESET_COUNT; p++ )
-			{
-				acousticNumbers_t row;
-				AcousticPresetNumbers( p, row );
-				if( !memcmp( &row, &entry.n, sizeof( row ) ) )
-				{
-					entry.preset = p;
-					break;
-				}
-			}
+			const texgen_t texgen = material->Texgen();
+			const bool isSky = material->IsPortalSky() || texgen == TG_SKYBOX_CUBE || texgen == TG_WOBBLESKY_CUBE;
+			const bool isLiquid = ( material->GetContentFlags() & ( CONTENTS_WATER | CONTENTS_LAVA | CONTENTS_SLIME ) ) != 0;
+			entry.source = isSky ? ACOUSTIC_SOURCE_SKY : ( isLiquid ? ACOUSTIC_SOURCE_LIQUID : material->GetSurfaceType() );
+			entry.preset = isSky ? ACOUSTIC_PRESET_SKY : ( isLiquid ? SURFTYPE_LIQUID : material->GetSurfaceType() );
 		}
 	}
 
@@ -550,7 +546,7 @@ static void AcousticMesh_SetSided( acousticEmit_t& emit, const idMaterial* facin
 	if( facing != NULL )
 	{
 		const cullType_t cullType = facing->GetCullType();
-		if( cullType == CT_TWO_SIDED )
+		if( cullType == CT_TWO_SIDED || ( facing->GetSurfaceFlags() & SURF_ACOUSTIC_THIN ) != 0 )
 		{
 			emit.flags |= 2;
 		}
@@ -766,6 +762,7 @@ static void AcousticMesh_EmitPolygonMesh( acousticBuild_t& build, const MapPolyg
 		if( sealing )
 		{
 			emit.swap = xf.mirrored;
+			emit.flags &= ~2;
 		}
 		//puncho - SB1b-P rule 6 (review P4R-3, P4S-2): a polygon mesh can close a solid rule 5 does not see; a sealing
 		// face is never stored: it is never culled, and the BSP already makes what lies behind it solid
@@ -796,11 +793,14 @@ static bool AcousticMesh_ModelHasCollision( const idRenderModel* model )
 	return false;
 }
 
-// R-SB1a-12: the material of the drawn surface with most triangles (ties: lowest index); NULL is _acoustic_generic
-static const idMaterial* AcousticMesh_DrawnMaterial( const idRenderModel* model, const idDeclSkin* skin )
+// R-SB1a-12: the material of the drawn surface with most triangles (ties: lowest index); NULL is _acoustic_generic.
+// F2-19: pick among non-SURF_NOACOUSTIC drawn surfaces, and report allDrawnNoAcoustic when every drawn surface was skipped via SURF_NOACOUSTIC.
+static const idMaterial* AcousticMesh_DrawnMaterial( const idRenderModel* model, const idDeclSkin* skin, bool& allDrawnNoAcoustic )
 {
 	const idMaterial* best = NULL;
 	int bestTris = 0;
+	bool sawDrawn = false;
+	bool sawAcousticDrawn = false;
 	for( int i = 0; i < model->NumSurfaces(); i++ )
 	{
 		const modelSurface_t* surface = model->Surface( i );
@@ -810,12 +810,22 @@ static const idMaterial* AcousticMesh_DrawnMaterial( const idRenderModel* model,
 		}
 		const idMaterial* material = AcousticMesh_Skinned( surface->shader, skin );
 		const int numTris = surface->geometry->numIndexes / 3;
-		if( material != NULL && material->IsDrawn() && numTris > bestTris )
+		if( material != NULL && material->IsDrawn() && numTris > 0 )
 		{
-			best = material;
-			bestTris = numTris;
+			sawDrawn = true;
+			if( ( material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+			{
+				continue;
+			}
+			sawAcousticDrawn = true;
+			if( numTris > bestTris )
+			{
+				best = material;
+				bestTris = numTris;
+			}
 		}
 	}
+	allDrawnNoAcoustic = ( sawDrawn && !sawAcousticDrawn );
 	return best;
 }
 
@@ -845,7 +855,8 @@ skips are skipped here too (usurface.cpp:940-947).
 */
 static void AcousticMesh_EmitModel( acousticBuild_t& build, const idRenderModel* model, const acousticXform_t& xf, const idDeclSkin* skin, bool collision, bool inlineAll )
 {
-	const idMaterial* drawn = collision ? AcousticMesh_DrawnMaterial( model, skin ) : NULL;
+	bool allDrawnNoAcoustic = false;
+	const idMaterial* drawn = collision ? AcousticMesh_DrawnMaterial( model, skin, allDrawnNoAcoustic ) : NULL;
 
 	for( int i = 0; i < model->NumSurfaces(); i++ )
 	{
@@ -863,7 +874,16 @@ static void AcousticMesh_EmitModel( acousticBuild_t& build, const idRenderModel*
 			{
 				continue;
 			}
-			material = ( surface->shader->GetSurfaceType() != SURFTYPE_NONE ) ? surface->shader : drawn;
+			const bool hasOwnType = ( surface->shader->GetSurfaceType() != SURFTYPE_NONE );
+			if( ( surface->shader->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 || ( !hasOwnType && allDrawnNoAcoustic ) )
+			{
+				continue;
+			}
+			material = hasOwnType ? surface->shader : drawn;
+			if( material != NULL && ( material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+			{
+				continue;
+			}
 		}
 		else
 		{
@@ -883,6 +903,11 @@ static void AcousticMesh_EmitModel( acousticBuild_t& build, const idRenderModel*
 		emit.full = true;	//puncho - SB1b-P rule 6: only model statics reach this function (AcousticMesh_EmitEntity)
 		// a collision surface borrows only the record and numbers; its facing is its own material's (review M2-2)
 		AcousticMesh_SetSided( emit, collision ? surface->shader : material, xf );
+		// F2-19: honor SURF_ACOUSTIC_THIN from the borrowed acoustic material too when collision surface has none
+		if( collision && material != NULL && ( material->GetSurfaceFlags() & SURF_ACOUSTIC_THIN ) != 0 )
+		{
+			emit.flags |= 2;
+		}
 
 		for( int j = 0; j + 2 < geometry->numIndexes; j += 3 )
 		{
@@ -1288,6 +1313,107 @@ static int AcousticMesh_EmitEntity( acousticBuild_t& build, int entity, idList<c
 
 	return 0;
 }
+
+//puncho start - TE7f (TE7F-DESIGN 1)
+/*
+============
+AcousticMesh_PlaceStatic
+
+TE7f (TE7F-DESIGN 1): after (c) emitted the entity, a `static brushes` or `static collision` entity still in (it kept a
+triangle) gets its MSH_STATICS record: the .cm model's name (model, else name, else CollisionModelForMapEntity's own),
+where the game spawns it (origin plus the origin brush's offset for brushes; a model static has none), its spawn axis
+with each row taken to unit length (a row off unit length, or two rows not square, is a scale or skew the collision
+manager cannot apply: SND_STATIC_SCALED, which play skips), and the box of its triangles [firstTri, end) taken into its
+own space and placed back (idBounds::FromTransformedBounds, as play places the .cm model's box). A static with a float
+that is not finite is left out with a warning. Static triangles and inlined statics are counted only.
+============
+*/
+static void AcousticMesh_PlaceStatic( acousticBuild_t& build, int entity, int firstTri )
+{
+	acousticMesh_t& mesh = build.mesh;
+	const int reason = build.verdicts[entity].reason;
+	if( reason == AR_STATIC_TRIANGLES )
+	{
+		mesh.numStaticTriangles++;
+		return;
+	}
+	if( reason == AR_INLINED )
+	{
+		mesh.numInlined++;
+		return;
+	}
+	if( ( reason != AR_STATIC_BRUSHES && reason != AR_STATIC_COLLISION ) || mesh.tris.Num() <= firstTri )
+	{
+		return;
+	}
+
+	const idDict& epairs = mesh.mapFile->GetEntity( entity )->epairs;
+	acousticStaticPlace_t place;
+	place.name = epairs.GetString( "model" );
+	if( place.name.IsEmpty() )
+	{
+		place.name = epairs.GetString( "name" );
+	}
+	if( place.name.IsEmpty() )
+	{
+		place.name = "unnamed inline model";
+	}
+	place.kind = ( reason == AR_STATIC_BRUSHES ) ? SND_STATIC_BRUSHES : SND_STATIC_COLLISION;
+	place.flags = 0;
+
+	idMat3 axis;
+	idVec3 origin, pivot;
+	AcousticMesh_EntityTransform( entity, axis, origin, pivot );
+	if( reason != AR_STATIC_BRUSHES )
+	{
+		pivot.Zero();	// a model static: the game adds no origin brush offset (it has no brush)
+	}
+	place.origin = origin + pivot;
+	for( int r = 0; r < 3; r++ )
+	{
+		const float length = axis[r].Length();
+		if( !( length > 0.0f ) )
+		{
+			AcousticMesh_Warn( build, "entity %i '%s': its axis has a zero row; not recorded for play", entity, place.name.c_str() );
+			return;
+		}
+		place.flags |= ( idMath::Fabs( length - 1.0f ) > 1e-3f ) ? SND_STATIC_SCALED : 0;
+		place.axis[r] = axis[r] / length;
+	}
+	for( int r = 0; r < 3; r++ )
+	{
+		place.flags |= ( idMath::Fabs( place.axis[r] * place.axis[( r + 1 ) % 3] ) > 1e-3f ) ? SND_STATIC_SCALED : 0;
+	}
+
+	// w = m * axis + origin (idLib's row vector), so for a rotation m's component r is row r . ( w - origin )
+	idBounds own;
+	own.Clear();
+	for( int t = firstTri; t < mesh.tris.Num(); t++ )
+	{
+		for( int k = 0; k < 3; k++ )
+		{
+			const idVec3 d = mesh.verts[mesh.tris[t].v[k]] - place.origin;
+			own.AddPoint( idVec3( place.axis[0] * d, place.axis[1] * d, place.axis[2] * d ) );
+		}
+	}
+	place.bounds.FromTransformedBounds( own, place.origin, place.axis );
+
+	const float* floats[3] = { place.origin.ToFloatPtr(), place.axis.ToFloatPtr(), place.bounds[0].ToFloatPtr() };
+	const int counts[3] = { 3, 9, 6 };
+	for( int f = 0; f < 3; f++ )
+	{
+		for( int i = 0; i < counts[f]; i++ )
+		{
+			if( IEEE_FLT_IS_NAN( floats[f][i] ) || IEEE_FLT_IS_INF( floats[f][i] ) )
+			{
+				AcousticMesh_Warn( build, "entity %i '%s': its place is not finite; not recorded for play", entity, place.name.c_str() );
+				return;
+			}
+		}
+	}
+	mesh.staticPlaces.Append( place );
+}
+//puncho end
 
 /*
 ============
@@ -1842,10 +1968,11 @@ to the lower index (review M3-15).
 */
 static const float ACOUSTIC_AREA_TIE = 1e-4f;
 
-static const idMaterial* AcousticMesh_DoorMaterial( const idList<const uBrush_t*>& byPrimitive, const idRenderModel* model )
+static const idMaterial* AcousticMesh_DoorMaterial( const idList<const uBrush_t*>& byPrimitive, const idRenderModel* model, bool& sawNoAcoustic )
 {
 	const idMaterial* best = NULL;
 	float bestArea = 0.0f;
+	sawNoAcoustic = false;
 	if( model == NULL )
 	{
 		for( int p = 0; p < byPrimitive.Num(); p++ )
@@ -1858,7 +1985,16 @@ static const idMaterial* AcousticMesh_DoorMaterial( const idList<const uBrush_t*
 			for( int s = 0; s < brush->numsides; s++ )
 			{
 				const side_t* side = &brush->sides[s];
-				if( side->winding == NULL || !AcousticMesh_Passes( side->material ) )
+				if( side->winding == NULL )
+				{
+					continue;
+				}
+				if( side->material != NULL && ( side->material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+				{
+					sawNoAcoustic = true;
+					continue;
+				}
+				if( !AcousticMesh_Passes( side->material ) )
 				{
 					continue;
 				}
@@ -1877,7 +2013,16 @@ static const idMaterial* AcousticMesh_DoorMaterial( const idList<const uBrush_t*
 	{
 		const modelSurface_t* surface = model->Surface( i );
 		const srfTriangles_t* geometry = surface->geometry;
-		if( geometry == NULL || !AcousticMesh_Passes( surface->shader ) )
+		if( geometry == NULL )
+		{
+			continue;
+		}
+		if( surface->shader != NULL && ( surface->shader->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+		{
+			sawNoAcoustic = true;
+			continue;
+		}
+		if( !AcousticMesh_Passes( surface->shader ) )
 		{
 			continue;
 		}
@@ -2023,8 +2168,17 @@ static bool AcousticMesh_Doors( acousticBuild_t& build )
 
 		if( reason == AR_DOOR_PENDING )
 		{
-			screen.passed = true;
-			screen.material = AcousticMesh_DoorMaterial( byPrimitive, model );
+			bool sawNoAcoustic = false;
+			screen.material = AcousticMesh_DoorMaterial( byPrimitive, model, sawNoAcoustic );
+			// F2-05: a door whose surfaces were all rejected by SURF_NOACOUSTIC (e.g., bar gate) fails its screen so pass 2 leaves the portal open.
+			if( screen.material == NULL && sawNoAcoustic )
+			{
+				verdict.reason = AR_DOOR_NOACOUSTIC;
+			}
+			else
+			{
+				screen.passed = true;
+			}
 		}
 		else
 		{
@@ -2253,6 +2407,9 @@ static bool AcousticMesh_WriteOutputs( const acousticBuild_t& build )
 	AcousticMesh_ManifestLine( &buffer, verbose, "map\t%s\n", AcousticMesh_Field( fieldA, mapName.c_str() ) );
 	AcousticMesh_ManifestLine( &buffer, verbose, "settings\tsealDoorways\t%i\tstaticTriBudget\t%i\tscriptCRC\t%08x\n",
 							   mesh.settings.sealDoorways, mesh.settings.staticTriBudget, ( unsigned int )mesh.scriptCRC );
+	//puncho - NPA: (A2) the rows the materials were resolved through: acoustic_rows, the lines kept, their CRC
+	AcousticMesh_ManifestLine( &buffer, verbose, "rows\t%i\tlines\t%i\tcrc\t%08x\n", ( build.rows != NULL ) ? 1 : 0,
+							   ( build.rows != NULL ) ? build.rows->numRows : 0, ( build.rows != NULL ) ? ( unsigned int )build.rows->crc : 0u );
 
 	int numIn = 0;
 	int numOut = 0;
@@ -2296,7 +2453,16 @@ static bool AcousticMesh_WriteOutputs( const acousticBuild_t& build )
 				break;
 			default:
 				idStr::snPrintf( source, sizeof( source ), "type:%s", AcousticSurfaceTypeName( material.source ) );	// SEAMS D-3
+				for( char* p = source + 5; *p != '\0'; p++ )
+				{
+					*p = idStr::ToUpper( *p );
+				}
 				break;
+		}
+		//puncho - NPA: (A2) a material whose numbers a rows line gave names that line's file line after its source
+		if( material.row >= 0 && build.rows != NULL && material.row < build.rows->numRows )
+		{
+			idStr::Append( source, sizeof( source ), va( ",row%i", build.rows->rows[material.row].line ) );
 		}
 		const acousticNumbers_t& n = material.n;
 		AcousticMesh_ManifestLine( &buffer, verbose, "material\t%s\t%s\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\n", AcousticMesh_Field( fieldA, material.name.c_str() ), source,
@@ -2390,6 +2556,9 @@ bool AcousticStageA()
 	mesh.brushPlanes.SetGranularity( 1024 );
 	mesh.brushes.SetGranularity( 256 );
 	mesh.statics.SetGranularity( 256 );		//puncho - SB1b-P; staticTris doubles: AcousticReserveOne
+	mesh.staticPlaces.SetGranularity( 256 );	//puncho - TE7f
+	mesh.numStaticTriangles = 0;
+	mesh.numInlined = 0;
 	build.numWarnings = 0;
 	build.numKeyOut = 0;
 	build.materialOverflow = false;
@@ -2408,6 +2577,20 @@ bool AcousticStageA()
 
 	// (a) settings, the reference hash (S3a), the script tokens (S4)
 	build.numWarnings += AcousticReadMeshSettings( mapFile->GetEntity( 0 )->epairs, mesh.settings );
+	//puncho start - NPA: (NP-DESIGN r1 A2) worldspawn acoustic_rows (default 1): acoustics/rows.txt read now, every material
+	// below resolved through it, freed when Stage A leaves (the scope); the key's 0 resolves as revision 1 did
+	idScopedAcousticRows rowsScope;
+	{
+		sndMeshBakeKeys_t rawKeys;
+		AcousticReadBakeKeys( mapFile->GetEntity( 0 )->epairs, rawKeys );
+		build.rows = NULL;
+		if( SndResolveBakeKey( rawKeys.rawRows ) != 0 )
+		{
+			AcousticRows_Load( rowsScope.rows );
+			build.rows = &rowsScope.rows;
+		}
+	}
+	//puncho end
 
 	int numValues = 0;
 	for( int e = 0; e < numEntities; e++ )
@@ -2446,7 +2629,9 @@ bool AcousticStageA()
 	idList<const uBrush_t*> byPrimitive;
 	for( int e = 0; e < numEntities; e++ )
 	{
+		const int firstTri = mesh.tris.Num();	//puncho - TE7f: its triangles, for its place
 		build.verdicts[e].numTris = AcousticMesh_EmitEntity( build, e, byPrimitive );
+		AcousticMesh_PlaceStatic( build, e, firstTri );
 	}
 	if( build.materialOverflow )
 	{

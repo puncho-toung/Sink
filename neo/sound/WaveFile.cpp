@@ -87,11 +87,11 @@ bool idWaveFile::Open( const char* filename )
 		return false;
 	}
 
-	uint32 riffSize = header.size + 8;
-	uint32 offset = sizeof( header );
+	const uint64 riffSize = ( uint64 )header.size + 8ULL;
+	uint64 offset = sizeof( header );
 
-	// Scan the file collecting chunks
-	while( offset < riffSize )
+	// Scan the file collecting chunks (RIFF chunks are 2-byte aligned)
+	while( offset + 8ULL <= riffSize )
 	{
 		struct chuckHeader_t
 		{
@@ -108,6 +108,12 @@ bool idWaveFile::Open( const char* filename )
 		idSwap::Little( chunkHeader.size );
 		offset += sizeof( chunkHeader );
 
+		if( ( uint64 )chunkHeader.size > riffSize - offset )
+		{
+			Close();
+			idLib::Warning( "Chunk exceeds RIFF bounds in %s", filename );
+			return false;
+		}
 		if( chunks.Num() >= chunks.Max() )
 		{
 			Close();
@@ -118,10 +124,13 @@ bool idWaveFile::Open( const char* filename )
 		chunk_t* chunk = chunks.Alloc();
 		chunk->id = chunkHeader.id;
 		chunk->size = chunkHeader.size;
-		chunk->offset = offset;
-		offset += chunk->size;
+		chunk->offset = ( uint32 )offset;
+		offset += ( uint64 )chunk->size + ( ( uint64 )chunk->size & 1ULL );
 
-		file->Seek( offset, FS_SEEK_SET );
+		if( offset > ( uint64 )INT_MAX || file->Seek( ( long )offset, FS_SEEK_SET ) != 0 )
+		{
+			break;
+		}
 	}
 
 	return true;

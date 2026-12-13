@@ -35,6 +35,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "Prefetch.h"
 #include "../renderer/Image.h"
 #include "../imgui/SystemOptionsPanel.h"
+#if defined( USE_SOUND_MIXER )
+#include "../tools/imgui/soundeditor/SoundEditor.h"	//puncho - DLE r3 (AXDLEBR-5, -8): the sound editor's frame boundary
+#endif
 
 // System Options panel ( 2026-11-26 ): the panel writes cvars from Draw, which runs in the game thread beside the
 // render backend when com_smp is on; while it is open the frame runs synchronously, as it does for the editors. Chosen
@@ -720,6 +723,9 @@ gameReturn_t idGameThread::RunGameAndDraw( int numGameFrames_, idUserCmdMgr& use
 
 	// start the thread going
 	// foresthale 2014-05-12: also check com_editors as many of them are not particularly thread-safe (editLights for example)
+#if defined( USE_SOUND_MIXER )
+	frameSynchronous = frameSynchronous || com_editors != 0;
+#endif
 	if( frameSynchronous )
 	{
 		// run it in the main thread so PIX profiling catches everything
@@ -1140,6 +1146,12 @@ extern idCVar com_forceGenericSIMD;
 extern idCVar com_pause;
 extern idCVar com_activeApp;
 
+#if defined( USE_SOUND_MIXER )
+//puncho - DLE r3 (AXDLEBR-8): the held saves' replay at the frame boundary; its body is Common_load.cpp's, beside the
+// save entry it calls
+void DleRunPostedSaves();
+#endif
+
 /*
 =================
 idCommonLocal::Frame
@@ -1180,6 +1192,15 @@ void idCommonLocal::Frame()
 
 		eventLoop->RunEventLoop();
 
+#if defined( USE_SOUND_MIXER )
+		//puncho - DLE r3 (AXDLEBR-5, -8): the sound editor's main-thread boundary, after this frame's events and console
+		// commands and before its game tic: a focus loss drops the panel's queued input and gives the panel its cursor
+		// back, and a held save the editor released runs here (one a frame), never through the command buffer
+		ImGuiTools::SoundEditor::Instance().ObserveFocus( com_activeApp.GetBool() );
+		ImGuiTools::SoundEditor::Instance().PostResolvedSaves();
+		DleRunPostedSaves();
+#endif
+
 		//puncho - P0: console commands have run; capture once for this frame's sites
 		const bool concurrencyStats = com_concurrencyStats.GetBool();
 		parallelJobManager->SetCollectFrameStats( concurrencyStats ); //puncho - P0
@@ -1210,22 +1231,31 @@ void idCommonLocal::Frame()
 		// DG: Add pause from com_pause cvar
 		// RB begin
 #if defined(USE_DOOMCLASSIC)
-		if( com_pause.GetInteger() || console->Active() || Dialog().IsDialogActive() || session->IsSystemUIShowing()
-				|| ( game && game->InhibitControls() && !IsPlayingDoomClassic() ) || ImGuiTools::ReleaseMouseForTools() )
+		const bool sessionInhibit = com_pause.GetInteger() || console->Active() || Dialog().IsDialogActive() || session->IsSystemUIShowing()
+									|| ( game && game->InhibitControls() && !IsPlayingDoomClassic() );
 #else
-		if( com_pause.GetInteger() || console->Active() || Dialog().IsDialogActive() || session->IsSystemUIShowing()
-				|| ( game && game->InhibitControls() ) ||  ImGuiTools::ReleaseMouseForTools() )
+		const bool sessionInhibit = com_pause.GetInteger() || console->Active() || Dialog().IsDialogActive() || session->IsSystemUIShowing()
+									|| ( game && game->InhibitControls() );
 #endif
+		if( sessionInhibit && ImGuiHook::RightMouseActive() )
+		{
+			// Console (~) or system dialog intercepted RMB release: cancel viewport look and restore cursor
+			ImGuiHook::ResetInputLatches();
+			ImGuiTools::SetReleaseToolMouse( true );
+		}
+		const bool toolRelease = ImGuiTools::ReleaseMouseForTools();
+		if( sessionInhibit || toolRelease )
 			// RB end, DG end
 		{
 			// RB: don't release the mouse when opening a PDA or menu
 			// SRS - but always release at main menu after exiting game or demo
-			if( console->Active() || !mapSpawned || ImGuiTools::ReleaseMouseForTools() )
+			if( console->Active() || !mapSpawned || toolRelease )
 			{
 				Sys_GrabMouseCursor( false );
 			}
-			usercmdGen->InhibitUsercmd( INHIBIT_SESSION, true );
-			chatting = true;
+			const bool allowToolMove = !sessionInhibit && toolRelease && ImGuiTools::ToolAllowsMoveWhileReleased();
+			usercmdGen->InhibitUsercmd( INHIBIT_SESSION, !allowToolMove );
+			chatting = !allowToolMove;
 		}
 		else
 		{
@@ -1718,6 +1748,13 @@ void idCommonLocal::Frame()
 		gameThread.ClearError();	//puncho - L-D1 (E-R4-4): an error the game thread kept as well is dropped with this one
 		renderSystem->SwapCommandBuffers( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
 		//puncho end
+
+		//puncho - DLE6r2 (AXR2M-R1-2): an error that unwound a load (a damaged save among them) skips the frame's own
+		// clear of the load's file pointers after ExecuteMapChange; they would point at the dead load's files, and the next
+		// map or New Game would read them as a save to restore
+		mapSpawnData.savegameFile = NULL;
+		mapSpawnData.stringTableFile = NULL;
+
 		// drop back to main menu
 		LeaveGame();
 

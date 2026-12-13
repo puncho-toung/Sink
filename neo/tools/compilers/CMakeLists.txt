@@ -255,6 +255,8 @@ source_group("decls" FILES ${MC_DECLS_SOURCES})
 
 set(MC_PRECOMPILED_SOURCES ${MC_SOURCES_ALL})
 list(REMOVE_ITEM MC_PRECOMPILED_SOURCES ${MC_MIKKTSPACE_SOURCES} ${MC_CGLTF_SOURCES} ${MC_IMGUI_SOURCES} ${MC_IMTUI_SOURCES} ${MC_ZLIB_SOURCES} ${MC_MINIZIP_SOURCES})
+# puncho - join 91: DXTDecoder.cpp does not include precompiled.h (matches neo/CMakeLists.txt; avoids MSVC C1010)
+list(REMOVE_ITEM MC_PRECOMPILED_SOURCES ../../renderer/DXT/DXTDecoder.cpp)
 
 include_directories(
 	.

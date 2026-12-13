@@ -54,6 +54,11 @@ CinematicAudio_OpenAL::CinematicAudio_OpenAL():
 	alGenBuffers( NUM_BUFFERS, &alMusicBuffercin[0] );
 }
 
+CinematicAudio_OpenAL::~CinematicAudio_OpenAL()
+{
+	ShutdownAudio();
+}
+
 void CinematicAudio_OpenAL::InitAudio( void* audioContext )
 {
 #if defined(USE_FFMPEG)

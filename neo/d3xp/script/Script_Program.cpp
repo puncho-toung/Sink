@@ -2055,7 +2055,14 @@ void idProgram::Disassemble() const
 	const function_t*	func;
 	idFile*				file;
 
-	file = fileSystem->OpenFileByMode( "script/disasm.txt", FS_WRITE );
+	const idStr outPath = FS_BuildDebugFilePath( "script", "disasm", "txt", true, "fs_savepath" );
+	file = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
+	if( file == NULL )
+	{
+		gameLocal.Warning( "disasmScript: couldn't open %s", outPath.c_str() );
+		return;
+	}
+	FS_WriteDebugFileHeader( file, "// " );
 
 	for( i = 0; i < functions.Num(); i++ )
 	{
@@ -2077,6 +2084,7 @@ void idProgram::Disassemble() const
 	}
 
 	fileSystem->CloseFile( file );
+	gameLocal.Printf( "disasmScript: wrote %s\n", outPath.c_str() );
 }
 
 /*

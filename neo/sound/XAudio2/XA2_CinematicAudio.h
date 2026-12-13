@@ -31,6 +31,7 @@ class CinematicAudio_XAudio2: public CinematicAudio
 {
 public:
 	CinematicAudio_XAudio2();
+	virtual ~CinematicAudio_XAudio2();
 	void InitAudio( void* audioContext );
 	void PlayAudio( uint8_t* data, int size );
 	void ResetAudio();
@@ -40,5 +41,7 @@ private:
 	IXAudio2SourceVoice*	pMusicSourceVoice1;
 	XAUDIO2_BUFFER			Packet = { 0 };
 };
+
+void CinematicAudio_XAudio2_ShutdownAll();
 
 #endif

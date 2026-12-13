@@ -36,6 +36,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "afeditor/AfEditor.h"
 #include "lighteditor/LightEditor.h"
 
+#if defined( USE_SOUND_MIXER )
+#include "soundeditor/SoundEditor.h"	// puncho - DLE2d (R-DLE-2): the in-game sound editor panel
+#endif
+
 
 extern idCVar g_editEntityMode;
 
@@ -77,6 +81,13 @@ void DrawToolWindows()
 	{
 		AfEditor::Instance().Draw();
 	}
+#if defined( USE_SOUND_MIXER )
+	else if( SoundEditor::Instance().IsSessionOpen() )
+	{
+		// puncho - DLE2d (R-DLE-2): the sound panel draws with its session; its window X posts editSounds
+		SoundEditor::Instance().Draw();
+	}
+#endif
 }
 
 void LightEditorInit( const idDict* dict, idEntity* ent )
@@ -102,12 +113,48 @@ void LightEditorInit( const idDict* dict, idEntity* ent )
 
 bool EasyModeActive()
 {
+#if defined( USE_SOUND_MIXER )
+	// puncho - DLE2e (R-DLE-2): the mask now serves both editors; while the sound session is open a world
+	// click must not fire or use (movement stays), so the sound panel joins the light editor's mask
+	if( SoundEditor::Instance().IsSessionOpen() )
+	{
+		return true;
+	}
+#endif
 	return LightEditor::Instance().EasyModeActive();
 }
 
 bool ToolWantsViewLock()
 {
+#if defined( USE_SOUND_MIXER )
+	if( SoundEditor::Instance().WantsViewLock() )
+	{
+		return true;
+	}
+#endif
 	return LightEditor::Instance().WantsViewLock();
+}
+
+bool ToolAllowsMoveWhileReleased()
+{
+#if defined( USE_SOUND_MIXER )
+	if( SoundEditor::Instance().AllowsMoveWhileReleased() )
+	{
+		return true;
+	}
+#endif
+	return false;
+}
+
+bool ToolSwallowsUsercmdKey( int keyNum, bool ctrlDown )
+{
+#if defined( USE_SOUND_MIXER )
+	if( SoundEditor::Instance().ShouldSuppressUsercmdKey( keyNum, ctrlDown ) )
+	{
+		return true;
+	}
+#endif
+	return false;
 }
 
 bool ToolKeyEvent( int keyNum, bool down )
@@ -116,13 +163,31 @@ bool ToolKeyEvent( int keyNum, bool down )
 	{
 		return false;
 	}
+#if defined( USE_SOUND_MIXER )
+	if( SoundEditor::Instance().KeyEvent( keyNum, down ) )
+	{
+		return true;
+	}
+#endif
 	return LightEditor::Instance().KeyEvent( keyNum, down );
 }
 
 void RunToolFrame()
 {
 	LightEditor::Instance().RunFrame();
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE r2 (AXDLEB-1): the sound editor's commands run in the game tic (SoundEditor::RunTic), which a sound
+	// session reaches; this frame hook runs only for the light editor
+#endif
 }
+
+#if defined( USE_SOUND_MIXER )
+//puncho - DLE r2 (AXDLEB-17): the cursor release as the tools layer holds it, for the sound session to restore
+bool ReleaseToolMouseState()
+{
+	return releaseMouse;
+}
+#endif
 
 bool LightEditorIsOpen()
 {
