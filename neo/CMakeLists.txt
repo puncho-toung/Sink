@@ -625,7 +625,7 @@ set(XAUDIO2_SOURCES
 # sink's; the sample class and the cinematic's voice stay XAudio2's. The three plain files (the voice's path, the
 # block, the hand-off) are compiled only here: linked into an OFF build they are called by nothing but lay its
 # executable out anew, and an OFF build is to be the program it was (DR-305).
-set(HRTF_TABLE_CIPIC124 "${CMAKE_CURRENT_SOURCE_DIR}/../../TOOLS/conv/hrtfdemo/hrtf_table_cipic124.cpp")
+set(HRTF_TABLE_CIPIC124 sound/snd_hrtf_cipic124.cpp)
 
 set(SOUND_MIXER_INCLUDES
 	sound/snd_voice.h
@@ -659,7 +659,6 @@ set(SOUND_MIXER_SOURCES
 
 # puncho - WP-C3b R-C3b-14, WP-C3e R-C3e-1: the three plain files' results were shown with a multiply and an add
 # never fused; that is their own option in every configuration, whatever the build's flags become.
-set_source_files_properties(${HRTF_TABLE_CIPIC124} PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../TOOLS/conv/hrtfdemo")
 if(MSVC)
 	set_source_files_properties(sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp sound/snd_hrtf.cpp sound/snd_fielddecode.cpp ${HRTF_TABLE_CIPIC124} PROPERTIES COMPILE_OPTIONS "/fp:precise")
 else()
