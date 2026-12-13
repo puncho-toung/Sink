@@ -71,6 +71,15 @@ idCVar g_cinematicMaxSkipTime(		"g_cinematicMaxSkipTime",	"600",			CVAR_GAME | C
 
 idCVar g_muzzleFlash(				"g_muzzleFlash",			"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show muzzle flashes" );
 idCVar g_projectileLights(			"g_projectileLights",		"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show dynamic lights on projectiles" );
+idCVar g_dynamicEmitterLights(		"g_dynamicEmitterLights",	"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "use dynamic shadow-casting emitter lights for flashlight, muzzle flashes, projectiles, and FX" );
+idCVar g_flashlightOpticalPattern(	"g_flashlightOpticalPattern", "1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "enable procedural optical lens rings and reflector pattern on the flashlight emitter" );
+idCVar g_projectileMinLightRadius(	"g_projectileMinLightRadius", "128",		CVAR_GAME | CVAR_ARCHIVE | CVAR_FLOAT, "minimum emission radius (world units) for light-emitting projectiles", 0.0f, 512.0f );
+idCVar g_projectileMaxShadows(		"g_projectileMaxShadows",	"3",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum simultaneous dynamic projectile emitters that cast shadow maps (closest/brightest win; remainder stay unshadowed)", 0, 32 );
+idCVar g_dynamicBounceVpls(			"g_dynamicBounceVpls",		"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "enable dynamic bounced-light VPL emitters from flashlight, projectiles, and explosions" );
+idCVar g_bounceVplMax(				"g_bounceVplMax",			"6",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum simultaneous dynamic bounce VPL emitters", 0, 16 );
+idCVar g_bounceVplMaxShadows(		"g_bounceVplMaxShadows",	"2",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum dynamic bounce VPL emitters that cast shadow maps", 0, 16 );
+idCVar g_bounceVplGain(				"g_bounceVplGain",			"2.8",			CVAR_GAME | CVAR_ARCHIVE | CVAR_FLOAT, "intensity multiplier for dynamic bounce VPL emitters", 0.0f, 8.0f );
+idCVar g_restoreBfgEffects(		"g_restoreBfgEffects",		"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "restore removed Doom 3: BFG Edition environmental effects such as Delta X phasing" );
 idCVar g_bloodEffects(				"g_bloodEffects",			"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show blood splats, sprays and gibs" );
 idCVar g_monsters(					"g_monsters",				"1",			CVAR_GAME | CVAR_BOOL, "" );
 idCVar g_decals(					"g_decals",					"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show decals such as bullet holes" );
@@ -358,6 +367,7 @@ idCVar g_testParticle(				"g_testParticle",			"0",			CVAR_GAME | CVAR_INTEGER, "
 idCVar g_testParticleName(			"g_testParticleName",		"",				CVAR_GAME, "name of the particle being tested by the particle editor" );
 idCVar g_testModelRotate(			"g_testModelRotate",		"0",			CVAR_GAME, "test model rotation speed" );
 idCVar g_testPostProcess(			"g_testPostProcess",		"",				CVAR_GAME, "name of material to draw over screen" );
+idCVar g_testViewExposure(			"g_testViewExposure",		"0",			CVAR_GAME | CVAR_FLOAT, "test: an exposure offset in stops for the player view, as an effect of the view would set it", -10.0f, 4.0f );
 idCVar g_testModelAnimate(			"g_testModelAnimate",		"0",			CVAR_GAME | CVAR_INTEGER, "test model animation,\n"
 																							"0 = cycle anim with origin reset\n"
 																							"1 = cycle anim with fixed origin\n"
@@ -423,6 +433,10 @@ idCVar g_dormantCatchUpMinMs( "g_dormantCatchUpMinMs", "5000", CVAR_GAME | CVAR_
 idCVar g_dormantDistanceFirst( "g_dormantDistanceFirst", "1", CVAR_GAME | CVAR_BOOL, "1 = sleep by distance alone, connected or not: dormant_radius, else the world radius" );
 idCVar g_dormantWorldRadius( "g_dormantWorldRadius", "10240", CVAR_GAME | CVAR_FLOAT, "world dormancy radius when the worldspawn sets none (its dormant_radius 0 turns it off); read at map load" );
 //puncho end
+// TRACK J ( WP-J22 ): read by idMapFile::Parse by name ( idlib ), so the game, the AAS compiler and the editor's save read it alike;
+// rbdmap has no such cvar and never merges a relight patch. Not archived; 0 until the run's end ( ledger ruling 6 )
+idCVar g_relight( "g_relight", "1", CVAR_GAME | CVAR_BOOL, "1 = a map loads its lights as emitters from maps/<map>_relight.map ( the converted retail maps ), merged before the _extra_ents patches; read at map load. A save restores its lights as saved, so a game saved at one value and loaded at the other keeps its lights until the map loads again, and a world record drops the state of the lights the switch changed" );
+// TRACK J end
 
 // RB: new game mode vars
 idCVar ng_classicFlashlight(		"ng_classicFlashlight",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Classic flash light weapon" );

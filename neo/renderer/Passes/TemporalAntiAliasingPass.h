@@ -66,10 +66,29 @@ private:
 	nvrhi::ComputePipelineHandle m_ResolvePso;
 	nvrhi::ComputePipelineHandle m_ResolveSharpenPso;		// TAA REPAIR: run while the sharpening is above 0
 
+	// Wave 5B (M6): fused _ssrColor mips 0..3 pipelines and per-ping-pong binding sets
+	nvrhi::DeviceHandle m_Device;
+	nvrhi::TextureHandle m_UnresolvedColor;
+	nvrhi::TextureHandle m_MotionVectors;
+	nvrhi::TextureHandle m_ResolvedColor;
+	nvrhi::TextureHandle m_Feedback1;
+	nvrhi::TextureHandle m_Feedback2;
+	nvrhi::BindingLayoutHandle m_ResolveSsrBindingLayout;
+	nvrhi::BindingSetHandle m_ResolveSsrBindingSet[2];
+	nvrhi::ComputePipelineHandle m_ResolveSsrPso;
+	nvrhi::ComputePipelineHandle m_ResolveSharpenSsrPso;
+	nvrhi::ITexture* m_ResolveSsrColor = nullptr;
+	int m_PingPong = 0;
+
 	uint32_t m_FrameIndex;
 	uint32_t m_StencilMask;
 
 	idVec2 m_R2Jitter;
+
+	// ---- TRACK J ( WP-J32 ): the history images' own size, which the history's read scale is made from ( the window's at
+	// factor 1, the render size under supersampling with TAA ) ----
+	idVec2 m_HistoryTextureSize;
+	// ---- END TRACK J ----
 
 	bool pcEnabled = false; // true if push constants are used
 
@@ -95,11 +114,14 @@ public:
 		const viewDef_t* viewDef,
 		const CreateParameters& params );
 
-	void TemporalResolve(
+	bool TemporalResolve(
 		nvrhi::ICommandList* commandList,
 		const TemporalAntiAliasingParameters& params,
 		bool feedbackIsValid,
-		const viewDef_t* viewDef );
+		const viewDef_t* viewDef,
+		nvrhi::ITexture* ssrColor = nullptr );
+
+	void ClearSsrCache();
 
 	void AdvanceFrame();
 	idVec2 GetCurrentPixelOffset( int frameIndex );

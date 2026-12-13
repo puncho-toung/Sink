@@ -961,6 +961,14 @@ static drawSurf_t* R_ParticleDeform( drawSurf_t* surf, bool useArea, nvrhi::ICom
 		idParticleStage* stage = particleSystem->stages[stageNum];
 
 		int numVerts = 0;
+
+		// ---- TRACK T ( WP-T2 ) ----
+		float nearBaseDepth = 0.0f, nearThreshold = 0.0f;
+		idVec3 nearLocalForward( vec3_zero );
+		const bool nearCull = R_SoftParticleNearCullSetup( surf->space, renderEntity, viewDef, stage->material, nearBaseDepth, nearLocalForward, nearThreshold );
+		int stageCulledQuads = 0;
+		// ---- END TRACK T ----
+
 		for( int currentTri = 0; currentTri < ( ( useArea ) ? 1 : numSourceTris ); currentTri++ )
 		{
 
@@ -1068,9 +1076,23 @@ static drawSurf_t* R_ParticleDeform( drawSurf_t* surf, bool useArea, nvrhi::ICom
 
 				// if the particle doesn't get drawn because it is faded out or beyond a kill region,
 				// don't increment the verts
-				numVerts += stage->CreateParticle( &g, newVerts + numVerts );
+				// ---- TRACK T ( WP-T2 ) ----
+				int created = stage->CreateParticle( &g, newVerts + numVerts );
+				if( nearCull && created > 0 )
+				{
+					created = R_SoftParticleCullNearQuads( newVerts + numVerts, created, nearBaseDepth, nearLocalForward, nearThreshold, stageCulledQuads );
+				}
+				numVerts += created;
+				// ---- END TRACK T ----
 			}
 		}
+
+		// ---- TRACK T ( WP-T2 ) ----
+		if( stageCulledQuads > 0 )
+		{
+			tr.softParticleQuadsCulled.Add( stageCulledQuads );
+		}
+		// ---- END TRACK T ----
 
 		if( numVerts == 0 )
 		{
@@ -1094,6 +1116,9 @@ static drawSurf_t* R_ParticleDeform( drawSurf_t* surf, bool useArea, nvrhi::ICom
 		srfTriangles_t* newTri = ( srfTriangles_t* )R_ClearedFrameAlloc( sizeof( *newTri ), FRAME_ALLOC_SURFACE_TRIANGLES );
 		newTri->bounds = stage->bounds;		// just always draw the particles
 		newTri->numVerts = numVerts;
+		// ---- TRACK T ( WP-T1 ) ----
+		newTri->particleQuads = true;
+		// ---- END TRACK T ----
 		newTri->numIndexes = numIndexes;
 		newTri->ambientCache = vertexCache.AllocVertex( newVerts, numVerts, sizeof( idDrawVert ), commandList );
 		newTri->indexCache = vertexCache.AllocIndex( newIndexes, numIndexes, sizeof( triIndex_t ), commandList );
@@ -1107,6 +1132,13 @@ static drawSurf_t* R_ParticleDeform( drawSurf_t* surf, bool useArea, nvrhi::ICom
 		drawSurf->space = surf->space;
 		drawSurf->scissorRect = surf->scissorRect;
 		drawSurf->extraGLState = 0;
+		// ---- TRACK T ( WP-T1 ) ----
+		drawSurf->softParticle = 1;
+		drawSurf->gxBufferHandle = 0;
+		drawSurf->decalProjId = 0;
+		drawSurf->surfFlags = SURF_FLAG_PARTICLE_QUAD;
+		drawSurf->pprPanelId = 0;
+		// ---- END TRACK T ----
 
 		R_SetupDrawSurfShader( drawSurf, stage->material, renderEntity );
 

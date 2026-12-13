@@ -20,7 +20,7 @@ struct froxelConstants_t
 	float4 viewUp;			// xyz = its up axis, w = the bound of a stored coefficient
 	float4 tileParms;		// the light lists' tiles: x = a tile's side in pixels, y = the tiles in a row, z = the rows, w = the words of a tile
 	float4 binParms;		// x = the light lists' Z-bins per unit of view distance, y = the bin count, z = a column's side in pixels, w = the near plane's distance
-	float4 ambient[9];		// rgb = the view's blended SH radiance, each band times the phase function's weight and the surfaces' ambient scale; ambient[0].w = one texel of the shadow atlas ( V3 )
+	float4 ambient[9];		// rgb = the view's blended SH radiance, each band times the phase function's weight and the surfaces' ambient scale; ambient[0].w = one texel of the shadow atlas ( V3 ), ambient[1].w = one texel of _shadowCacheAtlas ( Wave 5A )
 	// V3: the shadows
 	float4 shadowParms;		// x = the sun's depth bias scale, y = every other light's ( the legacy pass's: a receiver's depth times it ), z = a parallel light's rows ( its cascades: every parallel light's are the view's splits ), w = 1 where the inject looks shadows up ( r_volumetricFogShadows )
 	// V3: the history
@@ -40,6 +40,22 @@ struct froxelConstants_t
 	// V8 ( B4 ): the box of the view's bounded media in froxels, padded by one ( the pass's BoundsBox )
 	float4 boxMin;			// xyz = its first column, row and slice, w = 1 where the inject runs over it alone and the resolve and the integrate skip its outside
 	float4 boxMax;			// xyz = its last column, row and slice ( inclusive ), w = 0
+	// WP-R3 ( H2 ): the lazy slice-occupancy mask and the wave cull's switches
+	float4 r3Parms;			// x = 1 where the 128-bit per-column slice mask is active ( froxel_slice_mask.cs.hlsl wrote it ), y = 1 where the inject's wave cull is enabled, zw = 0
+	// WP-R4: guard-sliced piecewise log-depth warp ( current & previous frame )
+	float4 warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = clusterCount
+	float4 warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
+	float4 prevWarpParms;	// previous frame's warpParms ( x <= 0 = uniform log; y,z = prev sliceBias/step if > 0 )
+	float4 prevWarpSeg[9];	// previous frame's warpSeg[0..8]
+	// WP-R5: up to 4 visible portal-area LightGrids for wave-LDS volumetric GI
+	float4 lgParms;			// x = areaCount ( 0..4 ), y = lightScale * forceAmbient, z = minWallSum ( 0.0001 ), w = 0
+	float4 lgOrigin[4];		// [i]: xyz = lightGridOrigin, w = 1 / ( bounds.x * bounds.z )
+	float4 lgInvSize[4];	// [i]: xyz = 1 / lightGridSize, w = 1 / bounds.y
+	float4 lgBounds[4];		// [i]: xyz = bounds, w = 0
+	float4 lgAtlas[4];		// [i]: tileParms
+	float4 lgAabbMin[4];	// [i]: xyz = portalArea globalBounds[0], w = 0
+	float4 lgAabbMax[4];	// [i]: xyz = portalArea globalBounds[1], w = 0
+	float4 prevViewOrigin;	// xyz = previous frame's eye in current renderOrigin-relative coordinates, w = 1 when valid and eye moved
 };
 
 cbuffer c_Froxel : register( b1 )
@@ -58,7 +74,20 @@ float2 FroxelColumnLateral( float2 columnCoord )
 // the far face of slice k of this frame's grid, in units along the view axis ( froxel_slices.inc.hlsl )
 float FroxelSliceFar( float k )
 {
-	return FroxelSliceFarOf( k, froxel.sliceParms.x, froxel.sliceParms.y );
+	return FroxelSliceFarWarped( k, froxel.sliceParms.x, froxel.sliceParms.y, froxel.warpParms, froxel.warpSeg );
+}
+
+// WP-R4: distance along the view axis -> slice coordinate in current or previous frame's grid
+float FroxelSliceOfCurrent( float viewDepth )
+{
+	return FroxelSliceOfWarped( viewDepth, froxel.sliceParms.x, froxel.sliceParms.y, froxel.warpParms, froxel.warpSeg );
+}
+
+float FroxelSliceOfPrev( float viewDepth )
+{
+	const float prevBias = ( froxel.prevWarpParms.y > 0.0 ) ? froxel.prevWarpParms.y : froxel.sliceParms.x;
+	const float prevStep = ( froxel.prevWarpParms.z > 0.0 ) ? froxel.prevWarpParms.z : froxel.sliceParms.y;
+	return FroxelSliceOfWarped( viewDepth, prevBias, prevStep, froxel.prevWarpParms, froxel.prevWarpSeg );
 }
 
 // the centre of a froxel in the relative frame: its column's centre, half way through its slice in the slice coordinate
@@ -96,22 +125,22 @@ bool FroxelOutsideBox( uint3 froxelId )
 	return froxel.boxMin.w > 0.0 && ( any( float3( froxelId ) < froxel.boxMin.xyz ) || any( float3( froxelId ) > froxel.boxMax.xyz ) );
 }
 
+// WP-R3: whether the 128-bit per-column slice-occupancy mask ( froxel_slice_mask.cs.hlsl, one uint4 a column: a bit
+// per slice, word z >> 5, bit z & 31 ) says slice z of this column holds anything. Only read where froxel.r3Parms.x > 0.0
+bool FroxelSliceMaskAllows( Texture2D<uint4> sliceMask, uint3 froxelId )
+{
+	const uint4 mask = sliceMask.Load( int3( froxelId.xy, 0 ) );
+	const uint z = froxelId.z & 127u;
+	return ( mask[ z >> 5 ] & ( 1u << ( z & 31u ) ) ) != 0u;
+}
+
 // V3: the last slice a pixel's lookup reads in a froxel's column: the farthest surface of the column and its eight
 // neighbours ( the apply's filter reads the neighbouring columns ), and one slice more ( it reads the two slices round a
 // pixel's depth ). columns is the columns kernel's texture ( froxel_columns.cs.hlsl; V4: shared by the inject and the
 // media pass )
-float FroxelColumnReach( Texture2D<float> columns, uint2 column )
+float FroxelColumnReach( Texture2D<float2> columns, uint2 column )
 {
-	float farthest = 0.0;
-	for( int dy = -1; dy <= 1; dy++ )
-	{
-		for( int dx = -1; dx <= 1; dx++ )
-		{
-			const int2 c = clamp( int2( column ) + int2( dx, dy ), int2( 0, 0 ), int2( froxel.gridSize.xy ) - 1 );
-			farthest = max( farthest, columns.Load( int3( c, 0 ) ) );
-		}
-	}
-	return ceil( FroxelSliceOf( farthest, froxel.sliceParms.x, froxel.sliceParms.y ) - 0.5 ) + 1.0;
+	return columns.Load( int3( column, 0 ) ).g;
 }
 
 #endif // FROXEL_GRID_INC_HLSL

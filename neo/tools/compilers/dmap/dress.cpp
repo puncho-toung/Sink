@@ -60,7 +60,7 @@ static const char* const dressKeywords[] = { "dmap_smoothAngle", "dmap_colorGen"
 
 // the classes of map-only (dmapOnly) entities some dress pass bakes, NULL terminated. The
 // passes match the classname exactly: a def that inherits one of them is not baked
-static const char* const dressEntityClasses[] = { FUNC_DECAL_CLASSNAME, FUNC_VERTEXCOLOR_CLASSNAME, NULL };
+static const char* const dressEntityClasses[] = { FUNC_DECAL_CLASSNAME, FUNC_VERTEXCOLOR_CLASSNAME, "func_emissive", NULL };
 
 // the classes of map-only entities that no dress pass bakes because another reader takes their keys
 // straight from the .map: the map graph's landmarks, carry volumes and landings (the game, at map

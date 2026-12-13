@@ -171,7 +171,8 @@ void main( VS_IN vertex, out VS_OUT result )
 	//# calculate normalized vector to viewer in R1
 	//result.texcoord3 = modelPosition;
 
-	float4 toEye = normalize( pc.rpLocalViewOrigin - modelPosition );
+	// row 221 ( Session T ): unnormalized like the lit shaders' view vector; no pixel shader reads texcoord3 today
+	float4 toEye = pc.rpLocalViewOrigin - modelPosition;
 
 	result.texcoord3.x = dot3( toEye, pc.rpModelMatrixX );
 	result.texcoord3.y = dot3( toEye, pc.rpModelMatrixY );

@@ -74,6 +74,10 @@ public:
 	const char* 			EffectName();
 	const char* 			Joint();
 	const bool				Done();
+	const idList<idFXLocalAction, TAG_FX>& GetActions() const
+	{
+		return actions;
+	}
 
 	virtual void			WriteToSnapshot( idBitMsg& msg ) const;
 	virtual void			ReadFromSnapshot( const idBitMsg& msg );

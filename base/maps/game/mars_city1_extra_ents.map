@@ -548,6 +548,7 @@ Version 3
 "classname" "light"
 "name" "light_4833"
 "parallel" "1"
+"mediaShadows" "1"
 }
 // hangar big light
 {
@@ -556,12 +557,14 @@ Version 3
 "parallel" "1"
 "light_center" "15 6 38"
 "light_radius" "745 412 833"
+"mediaShadows" "1"
 }
 // small floor light at the door
 {
 "classname" "light"
 "name" "light_5262"
 "parallel" "0"
+"mediaShadows" "1"
 }
 // small floor light at the door
 {

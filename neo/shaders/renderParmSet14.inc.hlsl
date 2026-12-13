@@ -65,7 +65,8 @@ struct renderParmSet14_t
 	float4 rpJitterTexScale;
 	float4 rpPSXDistortions;
 
-	float4 rpShadowMatrices[2 * 4];
+	float4 rpShadowMatrices[3 * 4];		// TRACK K ( WP-K6 ): the third, this view's camera space -> last frame's clip
+	float4 rpJitterTexOffset;			// TRACK K ( WP-K6 ): the chain's view size, 1 / ( 2 x its image's size )
 	// RB end
 };
 

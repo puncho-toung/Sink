@@ -568,6 +568,7 @@ public:
 		primitives.Append( p );
 	}
 	unsigned int			GetGeometryCRC() const;
+	unsigned int			GetEmissivePanelCRC() const;
 	void					RemovePrimitiveData();
 	//puncho start - Phase 2C H3: the entity's place in the map file (sinkbroom's "// entity N"); -1 = not from the map
 	// file (an entity a layer patch appended). Entities a worldspawn removeEntities key removes shift the loader's index,
@@ -577,6 +578,7 @@ public:
 		return fileNumber;
 	}
 	//puncho end
+	void					MovePrimitivesTo( idMapEntity* dest );
 
 protected:
 	void					CalculateBrushOrigin();
@@ -707,6 +709,26 @@ public:
 		return patchEntities;
 	}
 	//puncho end
+	// TRACK J ( WP-J22 ): the last Parse's relight patch, <map>_relight.map, merged when g_relight is 1 from the layer that serves the
+	// map, before every layer's _extra_ents.map, merge-only: the entities it merged, and those whose name the map lacks ( skipped,
+	// warned, never appended ); merged is -1 when no relight patch was read
+	int						GetRelightMerged() const
+	{
+		return relightMerged;
+	}
+	int						GetRelightSkipped() const
+	{
+		return relightSkipped;
+	}
+	// whether mapLayer holds mapName's relight patch
+	static bool				RelightPatchExists( const char* mapName, int mapLayer );
+	// the next Parse's relight: -1 ( the default ) as g_relight says, 0 never, 1 whenever the serving layer holds a patch. The
+	// converter parses with 0; a level writer's diff base with the state its edited map was parsed in
+	void					SetRelightMode( int mode )
+	{
+		relightMode = mode;
+	}
+	// TRACK J end
 
 	//puncho start - Phase 2C 2C-2 (WP2.3, TC7): the terrain fold seam. A compiler calls SetFoldTerrain( true ) before Parse: the
 	// end of Parse then folds every func_terrain into worldspawn brushes (idMapTerrain), refused or not; the caller asks
@@ -754,6 +776,11 @@ protected:
 	idMapTerrain*			terrain;
 	int						numTerrainEntities;
 	//puncho end
+	int						relightMerged;		// TRACK J ( WP-J22 ): GetRelightMerged
+	int						relightSkipped;		// TRACK J ( WP-J22 ): GetRelightSkipped
+	int						relightMode;		// TRACK J ( WP-J22 ): SetRelightMode
+	ID_TIME_T				relightFileTime;	// TRACK J ( WP-J22 ): the merged relight patch's time, for NeedsReload
+	bool					RelightWanted() const;	// TRACK J ( WP-J22 ): relightMode, else g_relight
 
 private:
 	void					SetGeometryCRC();
@@ -762,7 +789,7 @@ private:
 	void					RestoreTerrainPrimitives( idList<idMapPrimitive*>& held );
 	//puncho end
 	bool					LoadLayerSource( idLexer& src, const char* fileName, idList<char>& text );	//puncho - MP-A5 (K41)
-	void					MergePatch( const idMapFile& patch, int layer );						//puncho - MP-A5 (K41, K41b)
+	void					MergePatch( const idMapFile& patch, int layer, bool mergeOnly = false );	//puncho - MP-A5 (K41, K41b); TRACK J ( WP-J22 ): mergeOnly
 	const char*				GetUniqueEntityName( const char* classname ) const; // RB
 };
 
@@ -784,6 +811,10 @@ ID_INLINE idMapFile::idMapFile()
 	terrain = NULL;
 	numTerrainEntities = 0;
 	//puncho end
+	relightMerged = -1;	// TRACK J ( WP-J22 )
+	relightSkipped = 0;
+	relightMode = -1;
+	relightFileTime = 0;
 }
 
 #endif /* !__MAPFILE_H__ */

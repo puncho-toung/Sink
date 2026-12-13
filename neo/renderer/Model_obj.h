@@ -47,7 +47,7 @@ struct objObject_t
 	idList<idVec3>				vertexes;
 	idList<idVec2>				texcoords;
 	idList<idVec3>				normals;
-	idList<triIndex_t>			indexes;
+	idList<int>					indexes;
 };
 
 struct objModel_t

@@ -253,6 +253,7 @@ void idGameLocal::Clear()
 	locationEntities = NULL;
 	smokeParticles = NULL;
 	editEntities = NULL;
+	dynamicBounce.Clear();
 	entityHash.Clear( 1024, MAX_GENTITIES );
 	cinematicSkipTime = 0;
 	cinematicStopTime = 0;
@@ -1098,14 +1099,51 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 	}
 	//puncho end
 
-	// map-only helpers (idDeclEntityDef::IsMapOnlyClass) lose their primitives; the geometry CRC was taken at parse
+	// map-only helpers (idDeclEntityDef::IsMapOnlyClass) lose their primitives; func_emissive folds into
+	// worldspawn so .cm matches dmap, and passes its per-panel dials (stored CRC handles retained mapFile restarts)
+	if( gameRenderWorld != NULL )
+	{
+		gameRenderWorld->ResetEmissivePanelDials();
+	}
 	for( int i = 1; i < mapFile->GetNumEntities(); i++ )
 	{
 		idMapEntity* mapEnt = mapFile->GetEntity( i );
-		if( mapEnt->GetNumPrimitives() > 0 && idDeclEntityDef::IsMapOnlyClass( mapEnt->epairs.GetString( "classname" ) ) )
+		const char* classname = mapEnt->epairs.GetString( "classname" );
+		if( idStr::Icmp( classname, "func_emissive" ) == 0 )
+		{
+			const bool hadPrimitives = ( mapEnt->GetNumPrimitives() > 0 );
+			const char* savedCRC = mapEnt->epairs.GetString( "_emissivePanelCRC", "" );
+			if( hadPrimitives || savedCRC[0] != '\0' )
+			{
+				unsigned int panelCRC = 0;
+				if( hadPrimitives )
+				{
+					panelCRC = mapEnt->GetEmissivePanelCRC();
+					mapEnt->epairs.Set( "_emissivePanelCRC", va( "%u", panelCRC ) );
+					mapEnt->MovePrimitivesTo( mapFile->GetEntity( 0 ) );
+				}
+				else
+				{
+					panelCRC = ( unsigned int )strtoul( savedCRC, NULL, 10 );
+				}
+				if( gameRenderWorld != NULL )
+				{
+					const char* panelName = mapEnt->epairs.GetString( "name", "" );
+					const idVec3 panelColor = mapEnt->epairs.GetVector( "_color", "1 1 1" );
+					const float panelScale = Max( 0.0f, mapEnt->epairs.GetFloat( "emissive_scale", "1" ) );
+					const float panelBake = Max( 0.0f, mapEnt->epairs.GetFloat( "emissive_bake", "1" ) );
+					gameRenderWorld->SetEmissivePanelDials( panelName, panelCRC, panelColor, panelScale, panelBake );
+				}
+			}
+		}
+		else if( mapEnt->GetNumPrimitives() > 0 && idDeclEntityDef::IsMapOnlyClass( classname ) )
 		{
 			mapEnt->RemovePrimitiveData();
 		}
+	}
+	if( gameRenderWorld != NULL )
+	{
+		gameRenderWorld->FinishEmissivePanelDials();
 	}
 
 	//puncho - SB3 (R-SB3-2): the map's baked acoustics; the render world is loaded, the sound world cleared, nothing
@@ -1432,6 +1470,13 @@ void idGameLocal::MapPopulate( const int* slotGenBeforeRestart )	//puncho - iden
 	}
 	// parse the key/value pairs and spawn entities
 	SpawnMapEntities();
+	for( idEntity* ent = spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
+	{
+		if( ent->IsType( idFuncEmitter::Type ) )
+		{
+			static_cast<idFuncEmitter*>( ent )->InitSparkLight();
+		}
+	}
 	program.PrintCapacity();	//puncho - MP-A5 (K42): the script image against its caps at every load, map script included
 
 	// mark location entities in all connected areas
@@ -1562,6 +1607,7 @@ void idGameLocal::InitFromNewMap( const char* mapName, idRenderWorld* renderWorl
 	{
 		MapShutdown();
 	}
+	dynamicBounce.Shutdown();
 
 	if( !common->IsGameDrivenLoad() )
 	{
@@ -1657,6 +1703,7 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	{
 		MapShutdown();
 	}
+	dynamicBounce.Shutdown();
 
 	Printf( "------- Game Map Init SaveGame -------\n" );
 
@@ -1978,6 +2025,10 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	for( idEntity* ent = spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
 	{
 		GrowMaxObstacleRadius( ent );
+		if( ent->IsType( idFuncEmitter::Type ) )
+		{
+			static_cast<idFuncEmitter*>( ent )->InitSparkLight();
+		}
 	}
 	//puncho end
 
@@ -2166,6 +2217,7 @@ void idGameLocal::MapShutdown()
 	{
 		smokeParticles->Shutdown();
 	}
+	dynamicBounce.Shutdown();
 
 	pvs.Shutdown();
 
@@ -6980,6 +7032,11 @@ void idGameLocal::RadiusDamage( const idVec3& origin, idEntity* inflictor, idEnt
 	{
 		radius = 1;
 	}
+	if( gameRenderWorld != NULL && damage > 0 )
+	{
+		const float r = ( float )radius;
+		gameRenderWorld->AddFieldEvent( FIELD_EVENT_BLAST, origin, Max( r * 0.75f, 32.0f ), idMath::ClampFloat( 2.0f, 32.0f, r * 0.1f ) );
+	}
 
 	bounds = idBounds( origin ).Expand( radius );
 
@@ -8699,4 +8756,178 @@ void idGameLocal::GetMapStats( mapGameStats_t& stats ) const
 bool idGameLocal::RefusesMapWithPeers() const
 {
 	return net_refuseMapWithPeers.GetBool();
+}
+
+/*
+================
+Game_ClearDynamicEmitterState
+
+Clears stale emitter fields (and forced shadow override) when a previously
+upgraded dynamic light falls back to legacy rendering or a refused material.
+================
+*/
+static void Game_ClearDynamicEmitterState( renderLight_t& rl )
+{
+	if( rl.emitter.enabled )
+	{
+		memset( &rl.emitter, 0, sizeof( rl.emitter ) );
+		rl.forceShadows = false;
+	}
+	rl.dynamicShadowFlags = RL_DYNSHADOW_NONE;
+}
+
+/*
+================
+Game_ComputeSpotBeamFrame
+
+Computes the local orthonormal frame rotating joint-space projected frustum axes
+into emitter +X forward, along with range and clamped horizontal/vertical angles.
+================
+*/
+bool Game_ComputeSpotBeamFrame( const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float& outRange, float& outConeH, float& outConeV )
+{
+	outBeamFrame.Identity();
+	outRange = 1280.0f;
+	outConeH = 60.0f;
+	outConeV = 60.0f;
+
+	const float targetLen = target.Length();
+	if( targetLen < 1e-3f )
+	{
+		return false;
+	}
+
+	outRange = Max( targetLen, 16.0f );
+	const idVec3 n = target / targetLen;
+	const idVec3 rightPerp = right - n * ( right * n );
+	const idVec3 upPerp = up - n * ( up * n );
+
+	idVec3 left = -rightPerp;
+	if( left.LengthSqr() < 1e-6f )
+	{
+		if( upPerp.LengthSqr() >= 1e-6f )
+		{
+			left = upPerp.Cross( n );
+		}
+		if( left.LengthSqr() < 1e-6f )
+		{
+			idVec3 unusedUp;
+			n.OrthogonalBasis( left, unusedUp );
+		}
+	}
+	left.Normalize();
+	outBeamFrame = idMat3( n, left, n.Cross( left ) );
+	outConeH = idMath::ClampFloat( 1.0f, 120.0f, RAD2DEG( 2.0f * idMath::ATan( rightPerp.Length() / targetLen ) ) );
+	outConeV = idMath::ClampFloat( 1.0f, 120.0f, RAD2DEG( 2.0f * idMath::ATan( upPerp.Length() / targetLen ) ) );
+	return true;
+}
+
+/*
+================
+Game_ConfigureDynamicOmniEmitter
+
+Upgrades a dynamic game light to an EM_OMNI emitter when g_dynamicEmitterLights
+is enabled and the material is not fog/blend/ambient. Clears any stale emitter
+state when disabled, refused, or zero-range, and returns true if active.
+================
+*/
+bool Game_ConfigureDynamicOmniEmitter( renderLight_t& rl, float sizeFraction, bool castShadows )
+{
+	if( !g_dynamicEmitterLights.GetBool() || EM_TextureMaterialRefused( rl.shader ) )
+	{
+		Game_ClearDynamicEmitterState( rl );
+		return false;
+	}
+	const float range = EM_Range( rl.lightRadius );
+	if( !( range > 0.0f ) )
+	{
+		Game_ClearDynamicEmitterState( rl );
+		return false;
+	}
+	const bool spectrum = ( rl.shader != NULL && rl.shader->Spectrum() );
+	rl.pointLight = true;
+	rl.noShadows = !castShadows || spectrum;
+	rl.forceShadows = castShadows && !spectrum;
+	rl.volumetricMode = 0;
+
+	memset( &rl.emitter, 0, sizeof( rl.emitter ) );
+	rl.emitter.enabled = true;
+	rl.emitter.shape = EM_OMNI;
+	rl.emitter.falloff = EMF_INVSQUARE_CLAMPED;
+	rl.emitter.size = Max( range * sizeFraction, 1.0f );
+	rl.emitter.start = 0.0f;
+	rl.emitter.coneH = 60.0f;
+	rl.emitter.coneV = 60.0f;
+	rl.emitter.tanHalfH = 0.577350259f;
+	rl.emitter.tanHalfV = 0.577350259f;
+	rl.emitter.penumbra = 0.2f;
+	rl.emitter.squareness = 2.0f;
+	rl.emitter.patternScale = 1.0f;
+	rl.emitter.effectSpeed = 1.0f;
+	rl.emitter.effectAmount = 1.0f;
+	rl.emitter.energyClamp = true;
+	rl.emitter.textureMode = ( rl.shader != NULL ) ? EMT_COLOR : EMT_OWN;
+	return true;
+}
+
+/*
+================
+Game_ConfigureDynamicSpotEmitter
+
+Converts a legacy projected light frustum (target/right/up in joint space) to a
+shadow-casting EM_SPOT emitter along +X, returning the local beam rotation frame.
+Returns true if configured as an emitter, false if disabled or material refused.
+================
+*/
+bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float sizeFraction, float penumbra, float opticalStrength )
+{
+	outBeamFrame.Identity();
+	if( !g_dynamicEmitterLights.GetBool() || EM_TextureMaterialRefused( rl.shader ) )
+	{
+		Game_ClearDynamicEmitterState( rl );
+		return false;
+	}
+
+	float range = 1280.0f;
+	float coneH = 60.0f;
+	float coneV = 60.0f;
+	Game_ComputeSpotBeamFrame( target, right, up, outBeamFrame, range, coneH, coneV );
+	const float tanHalfH = idMath::Tan( DEG2RAD( coneH * 0.5f ) );
+	const float tanHalfV = idMath::Tan( DEG2RAD( coneV * 0.5f ) );
+	const bool spectrum = ( rl.shader != NULL && rl.shader->Spectrum() );
+
+	rl.pointLight = false;
+	rl.noShadows = spectrum;
+	rl.forceShadows = !spectrum;
+	rl.volumetricMode = 0;
+	rl.lightRadius.Set( range, range, range );
+	rl.target.Set( range, 0.0f, 0.0f );
+	rl.right.Set( 0.0f, -range * tanHalfH, 0.0f );
+	rl.up.Set( 0.0f, 0.0f, range * tanHalfV );
+	rl.end = rl.target;
+	rl.start.Zero();
+
+	memset( &rl.emitter, 0, sizeof( rl.emitter ) );
+	rl.emitter.enabled = true;
+	rl.emitter.shape = EM_SPOT;
+	rl.emitter.falloff = EMF_INVSQUARE_CLAMPED;
+	rl.emitter.size = Max( range * sizeFraction, 1.0f );
+	rl.emitter.start = 0.0f;
+	rl.emitter.coneH = coneH;
+	rl.emitter.coneV = coneV;
+	rl.emitter.tanHalfH = tanHalfH;
+	rl.emitter.tanHalfV = tanHalfV;
+	rl.emitter.penumbra = idMath::ClampFloat( 0.0f, 1.0f, penumbra );
+	rl.emitter.squareness = 2.0f;
+	if( opticalStrength > 0.0f && g_flashlightOpticalPattern.GetBool() )
+	{
+		rl.emitter.pattern = EMP_OPTICAL;
+		rl.emitter.patternStrength = idMath::ClampFloat( 0.0f, 1.0f, opticalStrength );
+	}
+	rl.emitter.patternScale = 1.0f;
+	rl.emitter.effectSpeed = 1.0f;
+	rl.emitter.effectAmount = 1.0f;
+	rl.emitter.energyClamp = true;
+	rl.emitter.textureMode = ( rl.shader != NULL ) ? EMT_COLOR : EMT_OWN;
+	return true;
 }

@@ -346,5 +346,7 @@ private:
 class gltfManager
 {
 public:
-	static bool ExtractIdentifier( idStr& filename , int& id, idStr& name );
+	static bool ExtractIdentifier( idStr& filename, int& id, idStr& name );
+	static bool IsGltfFile( const char* path );
+	static void StripIdentifier( idStr& path );
 };

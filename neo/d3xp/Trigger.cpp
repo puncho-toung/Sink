@@ -166,6 +166,51 @@ void idTrigger::CallScript() const
 	{
 		thread = new idThread( scriptFunction );
 		thread->DelayedStart( 0 );
+
+		if( g_restoreBfgEffects.GetBool() &&
+				( idStr::Icmp( gameLocal.GetMapName(), "maps/game/deltax" ) == 0 || idStr::Icmp( gameLocal.GetMapName(), "maps/game/deltax.map" ) == 0 ) )
+		{
+			const char* fn = scriptFunction->Name();
+			const char* targetInfluence = NULL;
+			if( idStr::Icmp( fn, "map_deltax::delta3_screwy" ) == 0 )
+			{
+				targetInfluence = "delta3_influence";
+			}
+			else if( idStr::Icmp( fn, "map_deltax::admin_screwy" ) == 0 )
+			{
+				targetInfluence = "admin_influence";
+			}
+			else if( idStr::Icmp( fn, "map_deltax::delta2b_screwy" ) == 0 )
+			{
+				targetInfluence = "delta2b_influence";
+			}
+			else if( idStr::Icmp( fn, "map_deltax::delta4_screwy" ) == 0 )
+			{
+				targetInfluence = "d4_influence";
+			}
+			if( targetInfluence != NULL )
+			{
+				static const char* const zoneNames[4] = {
+					"delta3_influence", "admin_influence", "delta2b_influence", "d4_influence"
+				};
+				for( int i = 0; i < 4; i++ )
+				{
+					idEntity* infEnt = gameLocal.FindEntity( zoneNames[i] );
+					if( infEnt != NULL && infEnt->IsType( idTarget_SetInfluence::Type ) )
+					{
+						idTarget_SetInfluence* inf = static_cast<idTarget_SetInfluence*>( infEnt );
+						if( idStr::Icmp( zoneNames[i], targetInfluence ) == 0 )
+						{
+							inf->StartDeltaXPhasing();
+						}
+						else
+						{
+							inf->StopDeltaXPhasing();
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

@@ -679,8 +679,10 @@ void	FixGlobalTjunctions( uEntity_t* e )
 				continue;
 			}
 
+			idStr strippedName = modelName.c_str();
+			gltfManager::StripIdentifier( strippedName );
 			idStrStatic< MAX_OSPATH > extension;
-			modelName.ExtractFileExtension( extension );
+			strippedName.ExtractFileExtension( extension );
 
 			if( ( extension.Icmp( GLTF_GLB_EXT ) != 0 ) &&
 					( extension.Icmp( GLTF_EXT ) != 0 ) &&
@@ -708,7 +710,7 @@ void	FixGlobalTjunctions( uEntity_t* e )
 				continue;
 			}
 
-			idRenderModel*	model = renderModelManager->FindModel( modelName );
+			idRenderModel*	model = renderModelManager->FindModelLegacy( modelName );
 
 //			common->Printf( "adding T junction verts for %s.\n", entity->mapEntity->epairs.GetString( "name" ) );
 

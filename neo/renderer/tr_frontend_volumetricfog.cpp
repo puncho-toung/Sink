@@ -31,6 +31,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "RenderCommon.h"
 #include "VolumetricFog.h"
+#include "MediaVolume.h"
+
+idCVar r_volumetricFogLightGrid( "r_volumetricFogLightGrid", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R5: sample up to 4 visible portal-area LightGrids via wave-LDS prefetch for volumetric fog ambient GI; 0 = global SH ambient baseline" );
 
 /*
 ==========================================================================================
@@ -126,6 +129,25 @@ void R_VolumetricFogMapKeys( const idDict& worldspawnArgs )
 			cvar->SetString( worldspawnArgs.GetString( keys[i][0], cvar->GetDefaultString() ) );
 		}
 	}
+	// ---- TRACK M ( WP-B1 ): the blanket's tail and softness ( MediaVolumes.cpp ). Its tail is fog_height_falloff where the map sets it,
+	// else 0, the unified design's default for a placement ( "a top that reads as a layer" ); the fallback's analytic height fog keeps
+	// its own default falloff of 256 ----
+	extern idCVar r_fieldFogTail;
+	extern idCVar r_fieldFogSoftness;
+	extern idCVar r_fieldFogAlbedo;
+	r_fieldFogTail.SetString( worldspawnArgs.GetString( "fog_height_falloff", "16" ) );		// WP-B1c ( the owner: "a short tail of 16 by default" )
+	r_fieldFogSoftness.SetString( worldspawnArgs.GetString( "fog_height_softness", r_fieldFogSoftness.GetDefaultString() ) );
+	r_fieldFogAlbedo.SetString( worldspawnArgs.GetString( "fog_height_albedo", r_fieldFogAlbedo.GetDefaultString() ) );		// decision 26: the blanket's 0.3 where the map sets none
+	// WP-B1b: the blanket's top noise ( the design's default detail octaves where the map sets nothing )
+	extern idCVar r_fieldFogNoise;
+	extern idCVar r_fieldFogNoiseScale;
+	extern idCVar r_fieldFogNoiseOctaves;
+	extern idCVar r_fieldFogNoiseDrift;
+	r_fieldFogNoise.SetString( worldspawnArgs.GetString( "fog_height_noise", r_fieldFogNoise.GetDefaultString() ) );
+	r_fieldFogNoiseScale.SetString( worldspawnArgs.GetString( "fog_height_noise_scale", r_fieldFogNoiseScale.GetDefaultString() ) );
+	r_fieldFogNoiseOctaves.SetString( worldspawnArgs.GetString( "fog_height_noise_octaves", r_fieldFogNoiseOctaves.GetDefaultString() ) );
+	r_fieldFogNoiseDrift.SetString( worldspawnArgs.GetString( "fog_height_noise_drift", r_fieldFogNoiseDrift.GetDefaultString() ) );
+	// ---- TRACK M end ----
 }
 
 /*
@@ -158,7 +180,8 @@ float R_VolumetricFogBeginView( const viewDef_t* viewDef, bool& idle )
 	}
 	float reach = R_VolumetricFogRecordReach();
 	// ---- TRACK V ( V6 ): the idle view ----
-	if( reach > 0.0f && R_VolumetricFogMayIdle() && !FogViewTakesFogLight( viewDef, reach ) )
+	// TRACK M ( WP-M1b ): nor is a view idle that holds placed volumes ( R_MediaVolumesCullView ran before the records )
+	if( reach > 0.0f && R_VolumetricFogMayIdle() && !FogViewTakesFogLight( viewDef, reach ) && !R_VolumetricFogViewHasVolumes( viewDef ) )
 	{
 		idle = true;
 		reach = 0.0f;
@@ -583,15 +606,26 @@ the planes are world-unit planes in the relative frame, scout SV ): emitter[2] t
 ( lightProject[0], [0] - [2], [1], [1] - [2] ), emitter[1].w that of the falloff's near face ( lightProject[3] at 0; its
 far face at 1 is the fog plane, which keeps its ramp ); a degenerate plane leaves the sides hard. Nothing for any other
 record: its ids.w stays 0.
+TRACK J ( WP-J23 ): a fog light without the key ( renderLight_t::fogAlbedoOwn 0: the retail maps' fog lights, and every
+fog light an effect or a script makes ) scatters r_volumetricFogLightAlbedo; a key, where set, wins, 0 included. The glow
+stays 1, so the fog keeps its colour and the albedo adds what it scatters: the lamps' light inside it and the ambient's.
+A value that is not a number falls back to r_volumetricFogLightAlbedo.
 ====================
 */
+// ---- TRACK J ( WP-J23 ): the albedo of the fog lights that have no key; the default is provisional, the owner's pick
+// from the sheet of 0.3, 0.6 and 0.9 ( plan row 344 ) ----
+static idCVar r_volumetricFogLightAlbedo( "r_volumetricFogLightAlbedo", "0.3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the scattering albedo of a fog light without a fog_albedo key in the froxel fog, 0 to 1: the share of its fog that scatters the lamps inside it and the ambient, added to the fog's own colour; 0 = it scatters nothing, as the fog pass draws it. A light's fog_albedo key wins", 0.0f, 1.0f );
+// ---- TRACK J end ----
 void R_VolumetricFogLightRecord( const viewLight_t* vLight, uint32 recordFlags, recordLight_t& rec )
 {
 	if( ( recordFlags & RLF_FOGLIGHT ) == 0 )
 	{
 		return;
 	}
-	rec.ids.w = idMath::ClampFloat( 0.0f, 1.0f, vLight->lightDef->parms.fogAlbedo );
+	// TRACK J ( WP-J23 ): the key's albedo where the light has one, else the cvar's
+	const renderLight_t& lightParms = vLight->lightDef->parms;
+	const float albedo = lightParms.fogAlbedoOwn ? lightParms.fogAlbedo : r_volumetricFogLightAlbedo.GetFloat();
+	rec.ids.w = IEEE_FLT_IS_NAN( albedo ) ? 0.0f : idMath::ClampFloat( 0.0f, 1.0f, albedo );
 	rec.emitter[0] = vLight->fogPlane.ToVec4();
 	float share = 1.0f;
 	float alpha = 0.0f;			// V5: the verdict below reads it too
@@ -1034,5 +1068,141 @@ void R_VolumetricFogRecordCap( const lightListView_t* llv )
 	{
 		fogCapWarned = true;
 		common->Warning( "lightlists: %d lights past the %d records of a view add nothing to the froxel fog", llv->stats.capped, LL_MAX_RECORDS );
+	}
+}
+
+/*
+====================
+R_VolumetricFogGatherLightGridAreas
+
+WP-R5: select up to FOG_MAX_LIGHTGRID_AREAS visible portal areas holding valid LightGrids for volumetric fog GI.
+Priority: camera enclosing area, areas touching fog lights or placed media bounds, then largest visible screen area.
+====================
+*/
+void R_VolumetricFogGatherLightGridAreas( viewDef_t* viewDef )
+{
+	if( !r_volumetricFogLightGrid.GetBool() || viewDef == NULL || viewDef->isSubview || viewDef->renderWorld == NULL || viewDef->renderWorld->numPortalAreas <= 0 )
+	{
+		return;
+	}
+	const idRenderWorldLocal* world = viewDef->renderWorld;
+	struct lgCandidate_t
+	{
+		int		area;
+		double	score;
+	};
+	lgCandidate_t best[ FOG_MAX_LIGHTGRID_AREAS ];
+	int bestCount = 0;
+	for( int i = 0; i < world->numPortalAreas; i++ )
+	{
+		const portalArea_t& area = world->portalAreas[i];
+		if( area.viewCount != tr.viewCount && i != viewDef->areaNum )
+		{
+			continue;
+		}
+		const idBounds& ab = area.globalBounds;
+		if( ab.IsCleared() || ab[0].x >= ab[1].x || ab[0].y >= ab[1].y || ab[0].z >= ab[1].z )
+		{
+			continue;
+		}
+		const LightGrid& lg = area.lightGrid;
+		if( lg.lightGridBounds[0] <= 0 || lg.lightGridBounds[1] <= 0 || lg.lightGridBounds[2] <= 0
+				|| lg.lightGridSize.x <= 0.0f || lg.lightGridSize.y <= 0.0f || lg.lightGridSize.z <= 0.0f
+				|| lg.lightGridPoints.Num() <= 0 )
+		{
+			continue;
+		}
+		// Read baked frontend-owned irradianceImage (backend mutates liveIrradianceImage asynchronously)
+		const idImage* img = lg.irradianceImage;
+		if( img == NULL || img->IsDefaulted() )
+		{
+			continue;
+		}
+		double score = 0.0;
+		if( i == viewDef->areaNum )
+		{
+			score += 1e12;
+		}
+		bool touchesFog = false;
+		for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+		{
+			if( vLight->lightShader != NULL && vLight->lightShader->IsFogLight() && vLight->lightDef != NULL && ab.IntersectsBounds( vLight->lightDef->globalLightBounds ) )
+			{
+				touchesFog = true;
+				break;
+			}
+		}
+		if( !touchesFog && viewDef->mediaView != NULL )
+		{
+			for( int v = 0; v < viewDef->mediaView->numVolumes; v++ )
+			{
+				if( v != viewDef->mediaView->blanket && ab.IntersectsBounds( viewDef->mediaView->worldBounds[v] ) )
+				{
+					touchesFog = true;
+					break;
+				}
+			}
+		}
+		if( touchesFog )
+		{
+			score += 1e9;
+		}
+		if( world->areaScreenRect != NULL )
+		{
+			const idScreenRect& r = world->areaScreenRect[i];
+			if( r.x2 >= r.x1 && r.y2 >= r.y1 )
+			{
+				score += ( double )( r.x2 - r.x1 + 1 ) * ( double )( r.y2 - r.y1 + 1 );
+			}
+		}
+		// Tie-break by proximity to camera (handles areaNum < 0 where areaScreenRect ties on all areas)
+		const idVec3& eyeW = viewDef->renderView.vieworg;
+		double dist2 = 0.0;
+		for( int a = 0; a < 3; a++ )
+		{
+			if( eyeW[a] < ab[0][a] )
+			{
+				const double d = ab[0][a] - eyeW[a];
+				dist2 += d * d;
+			}
+			else if( eyeW[a] > ab[1][a] )
+			{
+				const double d = eyeW[a] - ab[1][a];
+				dist2 += d * d;
+			}
+		}
+		score += 1e6 / ( 1.0 + dist2 );
+		int insertPos = bestCount;
+		while( insertPos > 0 && best[ insertPos - 1 ].score < score )
+		{
+			insertPos--;
+		}
+		if( insertPos < FOG_MAX_LIGHTGRID_AREAS )
+		{
+			const int limit = Min( bestCount, FOG_MAX_LIGHTGRID_AREAS - 1 );
+			for( int m = limit; m > insertPos; m-- )
+			{
+				best[m] = best[m - 1];
+			}
+			best[ insertPos ].area = i;
+			best[ insertPos ].score = score;
+			if( bestCount < FOG_MAX_LIGHTGRID_AREAS )
+			{
+				bestCount++;
+			}
+		}
+	}
+	if( bestCount <= 0 )
+	{
+		return;
+	}
+	if( viewDef->froxelView == NULL )
+	{
+		viewDef->froxelView = ( froxelView_t* )R_ClearedFrameAlloc( sizeof( froxelView_t ), FRAME_ALLOC_UNKNOWN );
+	}
+	viewDef->froxelView->numLightGridAreas = bestCount;
+	for( int i = 0; i < bestCount; i++ )
+	{
+		viewDef->froxelView->lightGridAreas[i] = best[i].area;
 	}
 }

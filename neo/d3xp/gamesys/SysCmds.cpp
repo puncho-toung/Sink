@@ -366,6 +366,129 @@ CONSOLE_COMMAND( reloadScript2, "Doesn't thow an error...  Use this when switchi
 	}
 }
 
+// ---- TRACK J ( WP-J22 ): the census of WP-J22's gate 1, independent of the converter: what spawned, by the render light ----
+/*
+===================
+relightCensus
+
+Every spawned light by its render light: an emitter by emit_texture ( 0, 1, 2 ), and among 0 and 1 the spots, those whose texture
+key names a blend ( glare ) or ambient material or a colour-only copy ( relight/ ); a fog light; else a texture light left. With
+"list" each texture light left is named. Only the map's own lights are counted ( an entity of the map file by its name ); a light
+another entity spawns ( a lantern's glow ) is counted apart, as "spawned". The last line is the map's relight merge and the merged
+entities' CRC
+===================
+*/
+CONSOLE_COMMAND( relightCensus, "relightCensus [list]: the spawned lights by emitter flag, emit_texture and kind, and the texture lights left ( WP-J22 )", 0 )
+{
+	const bool list = ( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "list" ) == 0 );
+	int lights = 0, fog = 0, texture = 0, spot = 0, glare = 0, ambient = 0, copy = 0, spawned = 0, refused = 0, fogEmitter = 0, badTarget = 0;
+	int emit[ EMT_COUNT ] = { 0 };
+	// the map as it was loaded ( GetLevelMap would parse it again under today's g_relight: Neon's design read B3 )
+	const idMapFile* levelMap = gameLocal.GetLoadedMap();
+	for( int i = 0; i < MAX_GENTITIES; i++ )
+	{
+		const idEntity* ent = gameLocal.entities[ i ];
+		if( ent == NULL || !ent->IsType( idLight::Type ) )
+		{
+			continue;
+		}
+		const renderLight_t& rl = static_cast<const idLight*>( ent )->GetRenderLight();
+		if( levelMap == NULL || levelMap->FindEntity( ent->GetName() ) == NULL )
+		{
+			spawned++;
+			if( list )
+			{
+				gameLocal.Printf( "relight census: spawned light '%s' %s, not the map's\n", ent->GetName(), ( rl.shader != NULL ) ? rl.shader->GetName() : "( no material )" );
+			}
+			continue;
+		}
+		lights++;
+		const char* textureName = ent->spawnArgs.GetString( "texture", "lights/squarelight1" );
+		const idMaterial* textureMaterial = declManager->FindMaterial( textureName, false );
+		if( rl.shader == NULL )
+		{
+			// a light whose frustum keys are incomplete returns from the parse before its material ( "bad target info" )
+			badTarget++;
+			gameLocal.Printf( "relight census: light '%s' has no material ( bad target info )\n", ent->GetName() );
+		}
+		if( rl.emitter.enabled )
+		{
+			const int mode = idMath::ClampInt( 0, EMT_COUNT - 1, rl.emitter.textureMode );
+			emit[ mode ]++;
+			if( mode != ent->spawnArgs.GetInt( "emit_texture", "0" ) )
+			{
+				// EM_ResolveTextureMaterial took a fog, blend or ambient material back to 0
+				refused++;
+				gameLocal.Printf( "relight census: light '%s' asks emit_texture %d and draws at %d ( %s refused )\n", ent->GetName(), ent->spawnArgs.GetInt( "emit_texture", "0" ), mode, textureName );
+			}
+			if( textureMaterial != NULL && textureMaterial->IsFogLight() )
+			{
+				fogEmitter++;
+				gameLocal.Printf( "relight census: light '%s' is an emitter with the fog material %s\n", ent->GetName(), textureName );
+			}
+			if( mode != EMT_PICTURE )
+			{
+				spot += ( rl.emitter.shape == EM_SPOT ) ? 1 : 0;
+				if( textureMaterial != NULL && textureMaterial->IsBlendLight() )
+				{
+					glare++;
+				}
+				else if( textureMaterial != NULL && textureMaterial->IsAmbientLight() )
+				{
+					ambient++;
+				}
+				else if( mode == EMT_COLOR && rl.shader != NULL && idStr::Icmpn( rl.shader->GetName(), "relight/", 8 ) == 0 )
+				{
+					copy++;
+				}
+			}
+		}
+		else if( rl.shader != NULL && rl.shader->IsFogLight() )
+		{
+			fog++;
+		}
+		else
+		{
+			texture++;
+			if( list )
+			{
+				gameLocal.Printf( "relight census: texture light '%s' %s\n", ent->GetName(), ( rl.shader != NULL ) ? rl.shader->GetName() : "( no material )" );
+			}
+		}
+	}
+	// the map's own lights that did not spawn ( a skill or variant inhibit, removed at the start )
+	int inhibited = 0;
+	if( levelMap != NULL )
+	{
+		for( int e = 1; e < levelMap->GetNumEntities(); e++ )
+		{
+			const idDict& epairs = levelMap->GetEntity( e )->epairs;
+			const idDict* def = gameLocal.FindEntityDefDict( epairs.GetString( "classname" ), false );
+			if( def == NULL || idStr::Icmp( def->GetString( "spawnclass" ), "idLight" ) != 0 )
+			{
+				continue;
+			}
+			if( gameLocal.FindEntity( epairs.GetString( "name" ) ) == NULL )
+			{
+				inhibited++;
+				if( list )
+				{
+					gameLocal.Printf( "relight census: map light '%s' did not spawn\n", epairs.GetString( "name" ) );
+				}
+			}
+		}
+	}
+	gameLocal.Printf( "relight census: map %s g_relight %d lights %d emit0 %d emit1 %d emit2 %d fog %d texture %d spot %d glare %d ambient %d copy %d spawned %d inhibited %d refused %d fogEmitter %d badTarget %d\n",
+					  ( levelMap != NULL ) ? levelMap->GetName() : "none", cvarSystem->GetCVarBool( "g_relight" ) ? 1 : 0, lights, emit[ EMT_OWN ], emit[ EMT_COLOR ],
+					  emit[ EMT_PICTURE ], fog, texture, spot, glare, ambient, copy, spawned, inhibited, refused, fogEmitter, badTarget );
+	if( levelMap != NULL )
+	{
+		gameLocal.Printf( "relight census: merge relight merged %d skipped %d; entities %d crc %08x\n", levelMap->GetRelightMerged(), levelMap->GetRelightSkipped(),
+						  levelMap->GetNumEntities(), levelMap->GetEntitiesCRC() );
+	}
+}
+// ---- END TRACK J ----
+
 /*
 ===================
 Cmd_Script_f
@@ -1082,16 +1205,20 @@ void Cmd_SetViewpos_f( const idCmdArgs& args )
 		return;
 	}
 
-	if( ( args.Argc() != 4 ) && ( args.Argc() != 5 ) )
+	if( ( args.Argc() != 4 ) && ( args.Argc() != 5 ) && ( args.Argc() != 6 ) )		// TRACK M ( WP-B1 ): an optional pitch, for the fog's gates
 	{
-		gameLocal.Printf( "usage: setviewpos <x> <y> <z> <yaw>\n" );
+		gameLocal.Printf( "usage: setviewpos <x> <y> <z> <yaw> [pitch]\n" );
 		return;
 	}
 
 	angles.Zero();
-	if( args.Argc() == 5 )
+	if( args.Argc() >= 5 )
 	{
 		angles.yaw = atof( args.Argv( 4 ) );
+	}
+	if( args.Argc() == 6 )
+	{
+		angles.pitch = atof( args.Argv( 5 ) );		// TRACK M ( WP-B1 ): down is positive
 	}
 
 	for( i = 0 ; i < 3 ; i++ )
@@ -4537,6 +4664,12 @@ bool FindEntityGUIs( idEntity* ent, const modelSurface_t** surfaces,  int maxSur
 	assert( surfaces != NULL );
 	assert( ent != NULL );
 
+	if( maxSurfs <= 0 )
+	{
+		guiSurfaces = 0;
+		return false;
+	}
+
 	memset( surfaces, 0x00, sizeof( modelSurface_t* ) * maxSurfs );
 	guiSurfaces = 0;
 
@@ -4561,7 +4694,14 @@ bool FindEntityGUIs( idEntity* ent, const modelSurface_t** surfaces,  int maxSur
 		}
 		if( shader->GetEntityGui() > 0 )
 		{
-			surfaces[ guiSurfaces++ ] = surf;
+			if( guiSurfaces < maxSurfs )
+			{
+				surfaces[ guiSurfaces++ ] = surf;
+			}
+			else
+			{
+				break;
+			}
 		}
 	}
 
@@ -4774,6 +4914,16 @@ void Cmd_TestId_f( const idCmdArgs& args )
 // RB begin
 void Cmd_EditLights_f( const idCmdArgs& args )
 {
+	// TRACK J ( J-d editor, C14 ): the editor flies the player, and on closing puts noclip back as it found it. It used to
+	// toggle noclip both ways, which turned it OFF for a designer already flying when the editor opened
+	static bool noclipBeforeEditor = false;
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	const bool opening = !ImGuiTools::LightEditorIsOpen();
+	if( opening && player != NULL )
+	{
+		noclipBeforeEditor = player->noclip;
+	}
+
 	// EA-4: the editor's own state decides the direction, not g_editEntityMode, which editAFs or a
 	// hand-set value can change while the light editor is open (the toggle must always close it)
 	if( !ImGuiTools::LightEditorIsOpen() )
@@ -4790,22 +4940,63 @@ void Cmd_EditLights_f( const idCmdArgs& args )
 	{
 		// S4 / D30 / D48: revert and deselect, then close; leaving never writes the .map. The latch
 		// reset must come before Close, which may run when ImGui is already gone
+		// TRACK J ( J-d editor, V3 ): EDITOR_LIGHT is cleared BEFORE the Close. LightEditor::Close reads it to tell this
+		// close, the mapper's ( the list of what was applied on this map is kept for the next editLights ), from a map
+		// shutdown's ( idGameLocal::MapShutdown closes with the flag still set: the list goes with the map )
 		ImGuiTools::LightEditorDeselect();
 		ImGuiHook::ResetInputLatches();
+		com_editors &= ~EDITOR_LIGHT;
 		ImGuiTools::LightEditorClose();
 
 		g_editEntityMode.SetInteger( 0 );
-
-		com_editors &= ~EDITOR_LIGHT;
 
 		// turn off light debug drawing in the render backend
 		r_singleLight.SetInteger( -1 );
 		r_showLights.SetInteger( 0 );
 	}
 
-	// put player into fly mode
-	Cmd_Noclip_f( args );
+	// put player into fly mode; out of it again only if the editor put the player in
+	if( player != NULL && player->noclip != ( opening ? true : noclipBeforeEditor ) )
+	{
+		Cmd_Noclip_f( args );
+	}
 }
+
+/*
+==================
+Cmd_LightEditorSelect_f
+
+TRACK J ( J-d editor ): le_select NAME picks the light NAME in the open light editor, as aiming at it and clicking does, so a
+script or the capture rig ( which cannot click ) can open the panel on a light
+==================
+*/
+static void Cmd_LightEditorSelect_f( const idCmdArgs& args )
+{
+	if( args.Argc() != 2 )
+	{
+		common->Printf( "usage: le_select <light name>   ( the light editor must be open: editLights )\n" );
+		return;
+	}
+	if( !ImGuiTools::LightEditorIsOpen() )
+	{
+		common->Printf( "le_select: the light editor is not open ( editLights )\n" );
+		return;
+	}
+	idEntity* ent = gameLocal.FindEntity( args.Argv( 1 ) );
+	if( ent == NULL || !ent->IsType( idLight::Type ) )
+	{
+		common->Printf( "le_select: no light named '%s'\n", args.Argv( 1 ) );
+		return;
+	}
+	// TRACK J ( J-d editor, V1 ): the panel, whatever mode the editor is in: in easy mode the pick went to AUTO, which at once
+	// aimed a spot or a sun where the player looked. And the light editor itself, not ShowEditingDialog, which asks
+	// g_editEntityMode and opens the sound editor's dialog when editAFs or a hand-set value changed it
+	cmdSystem->BufferCommandText( CMD_EXEC_NOW, "le_panel\n" );
+	gameEdit->ClearEntitySelection();
+	gameEdit->AddSelectedEntity( ent );
+	common->InitTool( EDITOR_LIGHT, &ent->spawnArgs, ent );
+}
+
 // RB end
 
 // SP begin
@@ -6506,6 +6697,7 @@ void idGameLocal::InitConsoleCommands()
 	// RB begin
 	cmdSystem->AddCommand( "exportScriptEvents",	idClass::ExportScriptEvents_f,	CMD_FL_GAME | CMD_FL_TOOL,	"update script/doom_events.script" );
 	cmdSystem->AddCommand( "editLights",			Cmd_EditLights_f,			CMD_FL_GAME | CMD_FL_TOOL,	"launches the in-game Light Editor" );
+	cmdSystem->AddCommand( "le_select",			Cmd_LightEditorSelect_f,	CMD_FL_GAME | CMD_FL_TOOL,	"picks a light by name in the open light editor, as aiming and clicking at it does" );	// TRACK J ( J-d editor )
 	cmdSystem->AddCommand( "saveEnvprobes",			Cmd_SaveEnvprobes_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"saves all autogenerated env_probes to a .extras_env_probes.map file" );
 	// RB end
 

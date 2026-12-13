@@ -40,9 +40,16 @@ struct froxelFogParms_t
 	idVec4	reserved;		// xy = 1 / the fog view's size in pixels, zw = the volume UV of the view's last column and row: the lookup stays inside the view's grid
 	// V8 ( B2 ): where the view's bounded media can be seen. Zeros ( the fog-off parms ) test nothing
 	idVec4	boundsRect;		// xy = the top-left, zw = the bottom-right corner, in the fog view's screen UV, of the rectangle outside which the lookup reads only clear air ( the columns and rows a medium's centre can be in and two more each side, BoundsBox )
-	idVec4	boundsParms;	// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air ( the box's first slice, less one ), zw = 0
+	idVec4	boundsParms;	// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air ( the box's first slice, less one ), z = 1 / FROXEL_STORE_SCALE, w = r_ssrFogAttenuate ( 1 / 0 )
+	// WP-R4: guard-sliced piecewise log-depth warp ( matching froxel_fog.inc.hlsl )
+	idVec4	warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = 0
+	idVec4	warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
+	// Shared reflected-ray froxel + analytic fog fallback ( matching froxel_fog.inc.hlsl )
+	idVec4	clipFromWorld[4];	// viewDef->worldSpace.mvp rows ( render-origin-relative )
+	idVec4	reflFog0;			// x = heightSigmaT, y = heightTopRelZ, z = invHeightFalloff, w = globalSigmaT
+	idVec4	reflFog1;			// xyz = ambientL0 * effectiveAlbedo, w = fogFarDist ( > 0 when analytic fallback active )
 };
-compile_time_assert( sizeof( froxelFogParms_t ) == 96 );
+compile_time_assert( sizeof( froxelFogParms_t ) == 352 );
 
 // The kernels' constants: shaders/builtin/volumetrics/froxel_grid.inc.hlsl has the same struct, lane for lane.
 struct froxelConstants_t
@@ -58,7 +65,7 @@ struct froxelConstants_t
 	idVec4	viewUp;			// xyz = its up axis, w = the bound of a stored coefficient
 	idVec4	tileParms;		// the light lists' tiles: x = a tile's side in pixels, y = the tiles in a row, z = the rows, w = the words of a tile
 	idVec4	binParms;		// x = the light lists' Z-bins per unit of view distance, y = the bin count, z = a column's side in pixels, w = the near plane's distance
-	idVec4	ambient[9];		// rgb = the view's blended SH radiance, each band times the phase function's weight and the surfaces' ambient scale; ambient[0].w = one texel of the shadow atlas ( V3 )
+	idVec4	ambient[9];		// rgb = the view's blended SH radiance, each band times the phase function's weight and the surfaces' ambient scale; ambient[0].w = one texel of the shadow atlas ( V3 ), ambient[1].w = one texel of _shadowCacheAtlas ( Wave 5A )
 	// V3: the shadows
 	idVec4	shadowParms;	// x = the sun's depth bias scale, y = every other light's ( the legacy pass's: a receiver's depth times it ), z = a parallel light's rows ( its cascades: every parallel light's are the view's splits ), w = 1 where the inject looks shadows up ( r_volumetricFogShadows )
 	// V3: the history
@@ -78,8 +85,24 @@ struct froxelConstants_t
 	// V8 ( B4 ): the box of the view's bounded media in froxels, padded by one ( BoundsBox )
 	idVec4	boxMin;			// xyz = its first column, row and slice, w = 1 where the inject runs over it alone and the resolve and the integrate skip its outside
 	idVec4	boxMax;			// xyz = its last column, row and slice ( inclusive ), w = 0
+	// WP-R3 ( H2 ): the lazy slice-occupancy mask and the wave cull's switches
+	idVec4	r3Parms;		// x = 1 where the 128-bit per-column slice mask is active ( r_volumetricFogSliceMask, clear air, <= 128 slices ), y = 1 where the inject's wave cull is enabled, zw = 0
+	// WP-R4: guard-sliced piecewise log-depth warp ( current & previous frame for froxel_resolve )
+	idVec4	warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = clusterCount
+	idVec4	warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
+	idVec4	prevWarpParms;	// previous frame's warpParms ( x <= 0 = uniform log; y,z = prev sliceBias/step if > 0 )
+	idVec4	prevWarpSeg[9];	// previous frame's warpSeg[0..8]
+	// WP-R5: up to 4 visible portal-area LightGrids for wave-LDS volumetric GI
+	idVec4	lgParms;		// x = areaCount ( 0..4 ), y = lightScale * forceAmbient, z = minWallSum ( 0.0001 ), w = 0
+	idVec4	lgOrigin[4];	// [i]: xyz = lightGridOrigin, w = 1 / ( bounds.x * bounds.z )
+	idVec4	lgInvSize[4];	// [i]: xyz = 1 / lightGridSize, w = 1 / bounds.y
+	idVec4	lgBounds[4];	// [i]: xyz = bounds ( int as float ), w = 0
+	idVec4	lgAtlas[4];		// [i]: tileParms from R_LightGridTileParms
+	idVec4	lgAabbMin[4];	// [i]: xyz = portalArea globalBounds[0], w = 0
+	idVec4	lgAabbMax[4];	// [i]: xyz = portalArea globalBounds[1], w = 0
+	idVec4	prevViewOrigin;	// xyz = previous frame's eye in current renderOrigin-relative coordinates, w = 1 when valid and eye moved
 };
-compile_time_assert( sizeof( froxelConstants_t ) == 688 );
+compile_time_assert( sizeof( froxelConstants_t ) == 1440 );
 
 // V4: one medium of the media pass ( shaders/builtin/volumetrics/froxel_media.inc.hlsl has the same struct, lane for lane ):
 // the height fog, the dust, the test box, and track M's volumes later. The pass writes at most FOG_MEDIA_MAX a view into
@@ -89,7 +112,8 @@ enum fogMediumShape_t
 {
 	FOG_SHAPE_ALL		= 0,		// everywhere
 	FOG_SHAPE_HEIGHT	= 1,		// full below a height of the map, falling off above it
-	FOG_SHAPE_BOX		= 2		// inside a box of the medium's frame
+	FOG_SHAPE_BOX		= 2,		// inside a box of the medium's frame
+	FOG_SHAPE_PLACEMENT	= 3		// TRACK M ( WP-B1 ): a placed volume as the fallback's box ( r_fieldFog 0 ): its sides' penumbra, its tail, its edge noise ( froxel_media_place.cs.hlsl )
 };
 struct fogMedium_t
 {
@@ -108,7 +132,8 @@ enum fogNoiseType_t
 	FOG_NOISE_FBM			= 1,		// gradient-noise fBm: soft lumps
 	FOG_NOISE_WORLEY		= 2,		// cellular noise: round billows
 	FOG_NOISE_PERLINWORLEY	= 3,		// fBm remapped by Worley's fBm: puffy lumps
-	FOG_NOISE_CURL			= 4		// the curl of a noise potential: a warp
+	FOG_NOISE_CURL			= 4,		// the curl of a noise potential: a warp
+	FOG_NOISE_STEERABLE		= 5			// WP-R5b / H1: Rice anisotropic steerable 3D Perlin ( 1 - 3 octaves )
 };
 enum fogNoiseOp_t
 {
@@ -118,3 +143,51 @@ enum fogNoiseOp_t
 	FOG_OP_REMAP		= 3,
 	FOG_OP_WARP			= 4
 };
+
+// WP-R4: CPU twins of FroxelSliceFarWarped / FroxelSliceOfWarped ( shaders/builtin/volumetrics/froxel_slices.inc.hlsl )
+ID_INLINE double FroxelCpuSliceFar( double k, double sliceBias, double sliceStep, const idVec4& warpParms, const idVec4 warpSeg[9] )
+{
+	if( warpParms.x <= 0.5 )
+	{
+		return sliceBias * ( exp( ( k + 1.0 ) * sliceStep ) - 1.0 );
+	}
+	const double u = k + 1.0;
+	if( u <= 0.0 )
+	{
+		return 0.0;
+	}
+	const int segCount = Min( ( int )( warpParms.x + 0.5f ), 9 );
+	int chosen = 0;
+	for( int i = 1; i < segCount; i++ )
+	{
+		if( u >= ( double )warpSeg[i].x )
+		{
+			chosen = i;
+		}
+	}
+	const idVec4& seg = warpSeg[ chosen ];
+	return Max( 0.0, ( ( double )seg.y + sliceBias ) * exp( ( u - ( double )seg.x ) * ( double )seg.z ) - sliceBias );
+}
+
+ID_INLINE double FroxelCpuSliceOf( double viewDepth, double sliceBias, double sliceStep, const idVec4& warpParms, const idVec4 warpSeg[9] )
+{
+	if( warpParms.x <= 0.5 )
+	{
+		return log( 1.0 + Max( viewDepth, 0.0 ) / sliceBias ) / sliceStep;
+	}
+	if( viewDepth <= 0.0 )
+	{
+		return 0.0;
+	}
+	const int segCount = Min( ( int )( warpParms.x + 0.5f ), 9 );
+	int chosen = 0;
+	for( int i = 1; i < segCount; i++ )
+	{
+		if( viewDepth >= ( double )warpSeg[i].y )
+		{
+			chosen = i;
+		}
+	}
+	const idVec4& seg = warpSeg[ chosen ];
+	return ( double )seg.x + log( ( viewDepth + sliceBias ) / ( ( double )seg.y + sliceBias ) ) * ( double )seg.w;
+}

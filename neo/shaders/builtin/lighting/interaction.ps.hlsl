@@ -32,6 +32,15 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderParmSet10.inc.hlsl"
 #include "BRDF.inc.hlsl"
 #include "emitter.inc.hlsl"
+// ---- TRACK J ( WP-J9 ) ----
+#include "lightkeys.inc.hlsl"
+// ---- END TRACK J ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#include "slot_rmaod.inc.hlsl"
+#endif
+#if defined( USE_SSS ) && USE_SSS
+#include "sss_transmission.inc.hlsl"
+#endif
 
 
 // *INDENT-OFF*
@@ -54,13 +63,17 @@ SamplerState 			s_Lighting : register( s1 VK_DESCRIPTOR_SET( 3 ) ); // for sampl
 struct PS_IN
 {
 	float4 position		: SV_Position;
-	float4 texcoord0	: TEXCOORD0_centroid;
+	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
+	centroid float4 texcoord0	: TEXCOORD0_centroid;
+	// ---- END MS ----
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
 	float4 texcoord3	: TEXCOORD3_centroid;
 	float4 texcoord4	: TEXCOORD4_centroid;
 	float4 texcoord5	: TEXCOORD5_centroid;
-	float4 texcoord6	: TEXCOORD6_centroid;
+	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
+	centroid float4 texcoord6	: TEXCOORD6_centroid;
+	// ---- END MS ----
 	float4 color		: COLOR0;
 };
 
@@ -84,6 +97,59 @@ void main( PS_IN fragment, out PS_OUT result )
 		specUV /= fragment.texcoord1.z;
 	}
 
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const float2 baseUVdx = ddx( baseUV );
+	const float2 baseUVdy = ddy( baseUV );
+	const float2 bumpUVdx = ddx( bumpUV );
+	const float2 bumpUVdy = ddy( bumpUV );
+	const float2 specUVdx = ddx( specUV );
+	const float2 specUVdy = ddy( specUV );
+	const float3 slotViewTS = SlotSafeNormalize( fragment.texcoord6.xyz, float3( 0.0, 0.0, 1.0 ) );
+#if USE_SLOT_MODE == 2
+	float2 pomUV;
+	float pomH;
+	float pomMip;
+	float pomFade;
+	SlotPomMarch( specUV, specUVdx, specUVdy, slotViewTS, pc.rpSlotParms, t_Specular, s_Material, pomUV, pomH, pomMip, pomFade );
+	const float2 pomDelta = pomUV - specUV;
+	baseUV += pomDelta;
+	bumpUV += pomDelta;
+	specUV = pomUV;
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+#else
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_OFFSET )
+	{
+		const float2 offDelta = SlotOffsetUV( specUV, slotViewTS, specMapSRGB.a, pc.rpSlotParms.x ) - specUV;
+		baseUV += offDelta;
+		bumpUV += offDelta;
+	}
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+#endif
+	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
+	float4 emUser2 =		pc.rpUser2;
+#if USE_SLOT_MODE == 1
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CAUSTICS && ( int( pc.rpUser0.y + 0.5 ) >> 6 ) == EMP_CAUSTIC )
+	{
+		emUser2.x *= saturate( specMapSRGB.a * saturate( pc.rpSlotParms.x ) );
+	}
+#endif
+	float3 lightFalloffRGB;
+	float3 lightProjRGB;
+	bool emEarlyOut;
+	bool emOn = EMEvaluate(
+		fragment.texcoord2, fragment.texcoord3,
+		pc.rpUser0, pc.rpUser1, emUser2,
+		lightFalloffRGB, lightProjRGB, emEarlyOut);
+	if (!emOn)
+	{
+		lightFalloffRGB = idtex2Dproj(s_Lighting, t_LightFalloff, fragment.texcoord2).xyz;
+		lightProjRGB = idtex2Dproj(s_Lighting, t_LightProjection, fragment.texcoord3).xyz;
+	}
+#else
 	float4 bumpMap =		t_Normal.Sample( s_Material, bumpUV );
     float3 lightFalloffRGB;
     float3 lightProjRGB;
@@ -103,6 +169,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float4 YCoCG =			t_BaseColor.Sample( s_Material, baseUV );
 	float4 specMapSRGB =	t_Specular.Sample( s_Material, specUV );
 	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
+#endif
 
 	float3 lightVector = normalize( fragment.texcoord0.xyz );
 	float3 viewVector = normalize( fragment.texcoord6.xyz );
@@ -118,10 +185,57 @@ void main( PS_IN fragment, out PS_OUT result )
 	// RB end
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
-	
+	// ---- MS ( T1 ) + TRACK J ( WP-J12 ) ----
+#if MS_LIVE
+	const uint shadingSwitches = uint( pc.rpShading.z );
+	const bool t1On = ( shadingSwitches & 8u ) != 0u;
+	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
+	const bool specAAOn = t1On || nvOn;
+	float xSpecAdd = 0.0;
+	[branch]
+	if( t1On )
+	{
+		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
+	}
+	// WP-J12b: the stretched pair's widening, wx along the tangent and wy along the bitangent, decided once per pixel
+	bool nvStretched = false;
+	float nvWideX = 0.0;
+	float nvWideY = 0.0;
+#if !USE_NORMAL_FMT_RGB8
+	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free; the test is the
+	// decode's own, as this program's permutations may define USE_NORMAL_FMT_RGB8 as 0 ), added to T1's in GGX's alpha
+	// squared under the one cap
+	if( nvOn )
+	{
+		// WP-J12b: with bit 32 ( set only beside bit 16 ), its direction from blue of the same sample
+		if( ( shadingSwitches & 32u ) != 0u )
+		{
+			nvStretched = NormalVarianceAxes( xSpecAdd, bumpMap.x, bumpMap.z, nvWideX, nvWideY );
+		}
+		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+	}
+#endif
+#elif MS_DEF
+	// the _def rows: Distant Bump Roughness on, round ( the _ext arm's bit 16, bit 32 off; 2026-12-01 ), and T1 on ( bit 8,
+	// the owner's defaults of 2026-12-05; its strength in the lane the _ext arm reads ): the same widening, no switch read
+	float xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
+#if !USE_NORMAL_FMT_RGB8
+	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+#endif
+#endif
+	// ---- END MS / TRACK J ----
+
 	// View-dependent normal contrast
+	// ---- MS ( S-b2 BUMP ) ----
+#if MS_LIVE
+	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
+	const float vdContrastMax = 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w;
+#elif !MS_DEF
     const float vdContrastMin = 0.8; // contrast head-on  (1.0 = no change, <1 flattens, >1 amplifies)
     const float vdContrastMax = 1.2; // contrast at grazing
+#endif
+	// ---- END MS ----
+#if !MS_DEF
 {
         float NdotV = saturate(viewVector.z);
         float grazing = 1.0 - NdotV; // 0 head-on, 1 grazing
@@ -129,6 +243,11 @@ void main( PS_IN fragment, out PS_OUT result )
         localNormal.xy *= contrast;
         localNormal = normalize(localNormal);
     }
+#else
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1. What is left of the
+	// block is its normalize, kept so the defaults draw what the _ext arm draws at 0
+	localNormal = normalize( localNormal );
+#endif
 
 	// traditional very dark Lambert light model used in Doom 3
 	float ldotN = saturate( dot3( localNormal, lightVector ) );
@@ -143,14 +262,39 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	float lambert = ldotN;
 #endif
+	// ---- MS ( S-a F1 ) ----
+	if( emEarlyOut || lambert <= 0.0 )
+	{
+		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+		return;
+	}
+	// ---- END MS ----
 
 
+	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
+#if MS_LIVE || MS_DEF
+	const float3 hvRaw = lightVector + viewVector;
+	const float hvLen2 = dot( hvRaw, hvRaw );
+	float3 halfAngleVector = ( hvLen2 > 1e-8 ) ? ( hvRaw * rsqrt( hvLen2 ) ) : localNormal;
+#else
 	float3 halfAngleVector = normalize( lightVector + viewVector );
+#endif
+	// ---- END MS ----
 	float hdotN = clamp( dot3( halfAngleVector, localNormal ), 0.0, 1.0 );
 
 #if USE_PBR
 	// RB: roughness 0 somehow is not shiny so we clamp it
 	float roughness = max( 0.045, specMapSRGB.r );
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
+#endif
+	// ---- END MS ----
 	const float metallic = specMapSRGB.g;
 
 	// the vast majority of real-world materials (anything not metal or gems) have F(0)
@@ -162,7 +306,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	// derive diffuse and specular from albedo(m) base color
 	const float3 baseColor = diffuseMap;
 
+#if ( defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0 ) || ( defined( USE_SSS ) && USE_SSS )
+	const bool slotNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 ) && ( ( uint( pc.rpShading.z ) & 256u ) == 0u );
+	float3 diffuseColor = slotNoSpec ? baseColor : ( baseColor * ( 1.0 - metallic ) );
+#else
 	float3 diffuseColor = baseColor * ( 1.0 - metallic );
+#endif
 	float3 specularColor = lerp( dielectricColor, baseColor, metallic );
 
 // legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
@@ -171,9 +320,37 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 specularColor;
 	float roughness;
 
+	// ---- MS ( S4 ) ----
+#if MS_LIVE || MS_DEF
+	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
+#else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
+#endif
+	// ---- END MS ----
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
+#endif
+	// ---- END MS ----
+#else
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( EstimateLegacyRoughness( specMapSRGB.rgb ), xSpecAdd );		// the _def rows: J12 on
 #else
 	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+#endif
+	// ---- END MS ----
 
 	float3 diffuseColor = diffuseMap;
 	float3 specularColor = specMapSRGB.rgb; // RB: should be linear but it looks too flat
@@ -199,27 +376,178 @@ void main( PS_IN fragment, out PS_OUT result )
     float rr = roughness * roughness;
     float rrrr = rr * rr;
 
+	// ---- MS ( A2 ) ----
+#if MS_LIVE
+	float D;
+	float Vis;
+	const float aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+	// ---- TRACK J ( WP-J12b; fix F1, F2 ) ----
+	// the stretched pair, faded in from the round one ( NormalVarianceAlphas ): where the two alphas are equal the pixel
+	// takes the round lines below
+	float nvAlphaX = 0.0;
+	float nvAlphaY = 0.0;
+	[branch]
+	if( nvStretched )
+	{
+		NormalVarianceAlphas( rrrr, xSpecAdd, nvWideX, nvWideY, nvAlphaX, nvAlphaY );
+	}
+	const bool nvAniso = ( nvAlphaX != nvAlphaY );
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J10 ): the lamp's highlight, Karis's representative point ( BRDF.inc.hlsl, LampSpecHalfVector ), in this
+	// _ext twin only: a light with a lamp draws with it ( DrawSingleInteraction's drawLamp ), so the _def and plain rows keep
+	// today's code and registers. rpLocalLightOrigin.w holds the lamp, uniform for the draw: its radius R, s = R / d; on a
+	// parallel light MINUS s, sin of the sun's angular radius ( the sign for interaction.ps.hlsl, which has no parallel
+	// permutation ). The distance is the tangent-space light vector's length, in the model's units.
+	// A draw without a lamp takes today's D in every arm's else ----
+	const bool lampOn = pc.rpLocalLightOrigin.w != 0.0;
+	float lampS = 0.0;
+	float3 lampH = halfAngleVector;
+	float lampHdotN = hdotN;
+	[branch]
+	if( lampOn )
+	{
+		lampS = ( pc.rpLocalLightOrigin.w < 0.0 ) ? -pc.rpLocalLightOrigin.w : pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord0.xyz, fragment.texcoord0.xyz ), 1e-6 ) );
+		lampS = LampGrazingFade( lampS, vdotN );		// a point light as the view grazes ( BRDF.inc.hlsl )
+		float lampVdotHUnused;
+		LampSpecHalfVector( lightVector, viewVector, localNormal, vdotN, lampS, lampH, lampHdotN, lampVdotHUnused );
+	}
+	// ---- END TRACK J ----
+	[branch]
+	if( aniso != 0.0 )
+	{
+		float ax, ay;
+		float3 anisoT, anisoB;
+		AnisoRoughness( rr, aniso, ax, ay );
+		// ---- TRACK J ( WP-J12b ) ----
+		[branch]
+		if( nvAniso )
+		{
+			// the material's pair on the stretched one: each axis's alpha times ( 1 +- the material's anisotropy ), A2's
+			// visibility kept, so where the two axes agree this is the line above
+			float unused;
+			AnisoRoughness( nvAlphaX, aniso, ax, unused );
+			AnisoRoughness( nvAlphaY, aniso, unused, ay );
+		}
+		// ---- END TRACK J ----
+		AnisoFrameTS( localNormal, anisoT, anisoB );
+		// ---- TRACK J ( WP-J10 ): a lamp's D at its representative half vector, times ( ax ay ) / ( ax' ay' ); the visibility stays ----
+		[branch]
+		if( lampOn )
+		{
+			const float lampAx = min( ax + 0.5 * lampS, 1.0 );
+			const float lampAy = min( ay + 0.5 * lampS, 1.0 );
+			D = Distribution_GGX_Aniso( lampHdotN, dot3( anisoT, lampH ), dot3( anisoB, lampH ), ax, ay ) * ( ( ax * ay ) / ( lampAx * lampAy ) );
+		}
+		else
+		// ---- END TRACK J ----
+		{
+			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), ax, ay );
+		}
+		Vis = Visibility_SmithGGXAniso( vdotN, ldotN, dot3( anisoT, viewVector ), dot3( anisoB, viewVector ), dot3( anisoT, lightVector ), dot3( anisoB, lightVector ), ax, ay );
+	}
+	else
+	{
+		// ---- TRACK J ( WP-J12b ) ----
+		[branch]
+		if( nvAniso )
+		{
+			// D from the stretched pair in A2's frame; the visibility stays the round one ( below ), and the pair starts
+			// from the round alpha, so D has no step where a pixel enters this branch
+			float3 anisoT, anisoB;
+			AnisoFrameTS( localNormal, anisoT, anisoB );
+			// ---- TRACK J ( WP-J10 ): the lamp, as in the anisotropic arm above ----
+			[branch]
+			if( lampOn )
+			{
+				const float lampAx = min( nvAlphaX + 0.5 * lampS, 1.0 );
+				const float lampAy = min( nvAlphaY + 0.5 * lampS, 1.0 );
+				D = Distribution_GGX_Aniso( lampHdotN, dot3( anisoT, lampH ), dot3( anisoB, lampH ), nvAlphaX, nvAlphaY ) * ( ( nvAlphaX * nvAlphaY ) / ( lampAx * lampAy ) );
+			}
+			else
+			// ---- END TRACK J ----
+			{
+				D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), nvAlphaX, nvAlphaY );
+			}
+		}
+		else
+		// ---- END TRACK J ----
+		{
+			// ---- TRACK J ( WP-J10 ): the lamp, as in the anisotropic arm above ----
+			[branch]
+			if( lampOn )
+			{
+				D = LampSpecD( rr, rrrr, lampHdotN, lampS, 3.14159f );
+			}
+			else
+			// ---- END TRACK J ----
+			{
+				float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
+				D = rrrr / (3.14159f * D_denom * D_denom);
+			}
+		}
+		Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
+	}
+#else
 	// Disney/GGX NDF
     float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
     float D = rrrr / (3.14159f * D_denom * D_denom);
 
 	// Hammon height-correlated Smith G2 approximation
     float Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
+#endif
+	// ---- END MS ----
 
 	// Schlick Fresnel at the micro-facet vdotH is deliberate
     float3 F = Fresnel_Schlick(specularColor, vdotH);
 
 // legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
+	// ---- TRACK J ( WP-J10 ): a lamp's highlight takes the Fresnel of its own microfacet ( specF ); the diffuse share ( S3 )
+	// keeps F. specF is picked in a branch and multiplied in today's place, and its V.H comes from lampH here, so a draw without
+	// a lamp computes today's product: a second product inside the branch, or LampSpecHalfVector's V.H carried out of the
+	// first branch, changed the compiler's code for every draw of this twin ( one pixel on alphalabs1 ) ----
+#if MS_LIVE
+	float3 specF = F;
+	[branch]
+	if( lampOn )
+	{
+		specF = Fresnel_Schlick( specularColor, clamp( dot3( viewVector, lampH ), 0.0, 1.0 ) );
+	}
+#if KENNY_PBR
+	float3 specularLight = D * Vis * specF * ldotN * PI * pc.rpSpecularModifier.rgb;
+#else
+    float3 specularLight = D * Vis * specF * ldotN * pc.rpSpecularModifier.rgb;
+#endif
+#else
 #if KENNY_PBR
 	float3 specularLight = D * Vis * F * ldotN * PI * pc.rpSpecularModifier.rgb;
 #else
     float3 specularLight = D * Vis * F * ldotN * pc.rpSpecularModifier.rgb;
 #endif
+#endif
+	// ---- END TRACK J ----
 
 	// multiple-scattering energy compensation  no DFG LUT in the direct path
     float singleScatterEnergy = EnvBRDFEnergyApprox(roughness, vdotN);
     float3 energyCompensation = 1.0 + specularColor * (1.0 / max(singleScatterEnergy, 1e-3) - 1.0);
     specularLight *= energyCompensation;
+
+	// ---- WP-RETRO ( Wave 1A ) ----
+#if MS_LIVE
+	[branch]
+	if( ( ( uint( pc.rpShading.z ) & 64u ) != 0u ) && ( pc.rpDiffuseModifier.w >= 1.0 ) )
+	{
+#if KENNY_PBR
+		const float retroKenny = PI;
+#else
+		const float retroKenny = 1.0;
+#endif
+		specularLight = RetroDirectSpecular(
+			specularLight, localNormal, lightVector, viewVector, vdotN, ldotN,
+			Vis, rr, rrrr, specularColor, pc.rpSpecularModifier.rgb, energyCompensation,
+			3.14159f, retroKenny, lampOn, lampS, aniso, nvAniso, nvAlphaX, nvAlphaY, pc.rpDiffuseModifier.w );
+	}
+#endif
+	// ---- END WP-RETRO ----
 
 #if 0
 	result.color = float4( _float3( VFapprox ), 1.0 );
@@ -227,9 +555,82 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 
 	//float3 diffuseColor = mix( diffuseMap, F0, metal ) * pc.rpDiffuseModifier.xyz;
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
+	float ldotNDiff = lambert;
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CURVATURE )
+	{
+		ldotNDiff = SlotCurvatureLdotN( lambert, specMapSRGB.a, pc.rpSlotParms.x, pc.rpSlotParms.y );
+	}
+	float3 diffuseLight = diffuseColor * ldotNDiff * ( pc.rpDiffuseModifier.xyz );
+#elif defined( USE_SSS ) && USE_SSS
+	float3 ldotNDiffRGB = float3( lambert, lambert, lambert );
+	if( pc.rpSlotParms.x > 0.0 )
+	{
+		ldotNDiffRGB = SssFrontSlotWrap( localNormal, lightVector, specMapSRGB.a, pc.rpSlotParms.x, pc.rpSlotParms.y, lambert );
+	}
+	float3 diffuseLight = diffuseColor * ldotNDiffRGB * ( pc.rpDiffuseModifier.xyz );
+#else
 	float3 diffuseLight = diffuseColor * lambert * ( pc.rpDiffuseModifier.xyz );
+#endif
+	// ---- MS ( S1 ) ----
+#if MS_LIVE
+	const int diffuseModel = int( pc.rpShading.x + 0.5 );
+	[branch]
+	if( diffuseModel > 0 )
+	{
+		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, vdotN, dot3( lightVector, viewVector ), ldotH, hdotN, roughness );
+	}
+#endif
+	// ---- END MS ----
+
+	// ---- MS ( S3 ) ----
+#if MS_LIVE && USE_PBR
+	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( pc.rpSpecularModifier.rgb > 0.0 ) )
+	{
+		diffuseLight *= saturate( 1.0 - F );
+	}
+#elif MS_DEF && USE_PBR
+	// the _def rows: S3 on by ruling, the diffuse model Lambert
+	if( any( pc.rpSpecularModifier.rgb > 0.0 ) )
+	{
+		diffuseLight *= saturate( 1.0 - F );
+	}
+#endif
+	// ---- END MS ----
+	// ---- MS ( S2 ) ----
+#if MS_LIVE
+	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
+	{
+		const float facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
+		diffuseLight *= facingGate;
+		specularLight *= facingGate;
+	}
+#elif MS_DEF
+	{
+		// the _def rows: S2 on by ruling
+		const float facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
+		diffuseLight *= facingGate;
+		specularLight *= facingGate;
+	}
+#endif
+	// ---- END MS ----
 
 	float3 color = ( diffuseLight + specularLight ) * lightColor * fragment.color.rgb;
+
+	// ---- TRACK J ( WP-J9 ): the AO microshadow, as LL_EvaluateRecord's ( lightrecord.inc.hlsl ): the same two calls, the same
+	// two tests, on today's product. rpPSXDistortions.w is r_aoMicroShadows ----
+#if USE_PBR
+	[branch]
+	if( pc.rpPSXDistortions.w > 0.0 )
+	{
+		const float microCone = LK_MicroShadowCone( specMapSRGB.b, rrrr );
+		if( microCone > 0.0 )
+		{
+			color *= LK_MicroShadow( microCone, vdotN, ldotN, pc.rpPSXDistortions.w );
+		}
+	}
+#endif
+	// ---- END TRACK J ----
 
 	result.color.rgb = color;
 	result.color.a = 1.0;

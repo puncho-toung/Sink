@@ -1296,6 +1296,7 @@ void idCommonLocal::ExecuteMapChange()
 	// we are valid for game draws now
 	insideExecuteMapChange = false;
 	mapSpawned = true;
+	OptickCapture_MapLoaded();	//puncho - Optick capture commands: com_optickCaptureOnMap counts the loads ( a load blocks inside one frame )
 	transitionTimelineArmed = true;
 	if( loadTransition != 0 )
 	{

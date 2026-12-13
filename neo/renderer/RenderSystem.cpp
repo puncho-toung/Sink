@@ -34,6 +34,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 #include "../framework/Common_local.h"
 #include "../imgui/BFGimgui.h"
+// ---- TRACK K ( WP-K1 ): the colour LUT latches again after a synchronous frame ( review K-a ) ----
+#include "ColorLut.h"
+// ---- END TRACK K ----
 
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
@@ -769,6 +772,14 @@ const emptyCommand_t* idRenderSystemLocal::SwapCommandBuffers_FinishCommandBuffe
 		return NULL;
 	}
 
+	// ---- TRACK K ( WP-K1, review K-a ): the colour LUT's latch once more, after the game's frame. Under com_smp 0, an
+	// editor or the System Options panel ( common_frame.cpp: frameSynchronous ) this runs after the synchronous
+	// RunGameAndDraw, so a cvar the game's frame set ( a script's sys.setcvar, an ImGui edit ) grades the frame it drew,
+	// not the one after. Every caller runs on the main thread with the game thread joined: inside SwapCommandBuffers,
+	// right after FinishRendering's latch ( nothing changed: Update returns at once ), and in the synchronous frame ----
+	colorLut.Update();
+	// ---- END TRACK K ----
+
 	// close any gui drawing
 	guiModel->EmitFullScreen();
 	guiModel->Clear();
@@ -841,6 +852,16 @@ const emptyCommand_t* idRenderSystemLocal::SwapCommandBuffers_FinishCommandBuffe
 	setBufferCommand_t* cmd2 = ( setBufferCommand_t* )R_GetCommandBuffer( sizeof( *cmd2 ) );
 	cmd2->commandId = RC_SET_BUFFER;
 	cmd2->buffer = 0;
+
+	// ---- TRACK J ( WP-J32 ): the new frame's supersampling, decided here and written into this first command, which
+	// carries it to the back end ( it makes its images for it before it draws the frame ). The frame's first RenderScene
+	// decides again where the window or a cvar changed since, and writes the command again, so the views and the command
+	// hold one value. The swap is the frame's still point ( the game thread waited, the back end done ): the notes of
+	// supersampleInfo are copied here ----
+	superSampleFrameHead = cmd2;
+	R_SupersampleFrameDecide();
+	R_SupersampleLatchNotes();
+	// ---- END TRACK J ----
 
 	// the old command buffer can now be rendered, while the new one can
 	// be built in parallel
@@ -1097,4 +1118,71 @@ void idRenderSystemLocal::DrawCRTPostFX()
 
 	crtPostProcessCommand_t* cmd = ( crtPostProcessCommand_t* )R_GetCommandBuffer( sizeof( *cmd ) );
 	cmd->commandId = RC_CRT_POST_PROCESS;
+}
+
+static float R_BounceClampUnit( float v )
+{
+	return ( v > 0.0f ) ? ( ( v < 1.0f ) ? v : 1.0f ) : 0.0f;
+}
+
+bool R_GetMaterialBounceAlbedo( const idMaterial* material, float timeSec, const float* globalParms, idVec3& outAlbedo, float& outMetallic, const float* entityParms )
+{
+	outAlbedo.Zero();
+	outMetallic = 0.0f;
+	if( material == NULL || material->GetNumRegisters() <= 0 || material->GetNumStages() <= 0 )
+	{
+		return false;
+	}
+
+	static const float unitEntityParms[MAX_ENTITY_SHADER_PARMS] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	static const float zeroGlobalParms[MAX_GLOBAL_SHADER_PARMS] = {};
+	const float* eParms = ( entityParms != NULL ) ? entityParms : unitEntityParms;
+	const float* gParms = ( globalParms != NULL ) ? globalParms : zeroGlobalParms;
+
+	const int numRegs = Max( ( int )EXP_REG_NUM_PREDEFINED, material->GetNumRegisters() );
+	float stackRegs[256];
+	idTempArray<float> heapRegs( ( numRegs > 256 ) ? numRegs : 0 );
+	float* regs = ( numRegs <= 256 ) ? stackRegs : heapRegs.Ptr();
+
+	material->EvaluateRegisters( regs, eParms, gParms, timeSec, NULL );
+
+	const shaderStage_t* diffuse = NULL;
+	const shaderStage_t* specular = NULL;
+	for( int s = 0; s < material->GetNumStages(); s++ )
+	{
+		const shaderStage_t* stage = material->GetStage( s );
+		if( !regs[stage->conditionRegister] )
+		{
+			continue;
+		}
+		if( stage->lighting == SL_DIFFUSE && diffuse == NULL )
+		{
+			diffuse = stage;
+		}
+		else if( stage->lighting == SL_SPECULAR && specular == NULL )
+		{
+			specular = stage;
+		}
+	}
+
+	idVec3 mean;
+	if( diffuse == NULL || diffuse->texture.image == NULL || !diffuse->texture.image->GetBounceAverageLinear( mean ) )
+	{
+		return false;
+	}
+
+	for( int c = 0; c < 3; c++ )
+	{
+		outAlbedo[c] = R_BounceClampUnit( mean[c] ) * R_BounceClampUnit( regs[diffuse->color.registers[c]] );
+	}
+
+	idVec3 rmao;
+	if( specular != NULL && specular->texture.image != NULL &&
+		( specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAO || specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAOD ) &&
+		specular->texture.image->GetBounceAverage( rmao ) )
+	{
+		outMetallic = R_BounceClampUnit( rmao.y );
+	}
+
+	return outAlbedo.x > 0.0f || outAlbedo.y > 0.0f || outAlbedo.z > 0.0f;
 }

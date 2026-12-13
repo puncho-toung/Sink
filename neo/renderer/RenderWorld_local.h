@@ -67,6 +67,10 @@ typedef struct doublePortal_s
 	struct doublePortal_s* 	nextFoggedPortal;
 } doublePortal_t;
 
+// TRACK J ( WP-J29 ): RenderWorld_lightsets.cpp
+bool R_LightSetsLive();
+struct lightSetsWorld_t;
+
 // RB: added Quake 3 style light grid
 // however this 2021 version features Spherical Harmonics instead of ambient + directed color
 struct lightGridPoint_t
@@ -88,6 +92,10 @@ public:
 
 	int						area;
 	idImage* 				irradianceImage;
+	// ---- TRACK J ( WP-J29 ): the live copy of an area with light sets ( RenderWorld_lightsets.cpp ), set by the back end
+	// once it is filled; NULL: none ----
+	idImage*				liveIrradianceImage;
+	// ---- END TRACK J ----
 	int						imageSingleProbeSize; // including border
 	int						imageBorderSize;
 
@@ -108,6 +116,12 @@ public:
 
 	idImage*				GetIrradianceImage() const
 	{
+		// ---- TRACK J ( WP-J29 ): the live atlas while r_lightSets is on and no light-grid bake runs; else the baked one ----
+		if( liveIrradianceImage != NULL && R_LightSetsLive() )
+		{
+			return liveIrradianceImage;
+		}
+		// ---- END TRACK J ----
 		return irradianceImage;
 	}
 
@@ -115,8 +129,30 @@ public:
 	void					SetupEntityGridLighting( idRenderEntityLocal* def );
 
 private:
-	void					CalculateLightGridPointPositions( const idRenderWorld* world, int area );
+	// ---- TRACK J ( WP-J7 ) ----
+	void					CalculateLightGridPointPositions( const idRenderWorld* world, int area, bool printToConsole );
+	// ---- END TRACK J ----
 };
+// ---- TRACK J ( WP-J6 ) ----
+ID_INLINE void R_LightGridTileParms( const LightGrid& lightGrid, idVec4& parms )
+{
+	// ---- TRACK J ( WP-J6 ) ----
+	// a file whose border takes the whole tile ( inner <= 0 ) has no layout worth reading: use the one this engine bakes
+	int size = lightGrid.imageSingleProbeSize;
+	int border = 2 * lightGrid.imageBorderSize;
+	if( size - border <= 0 )
+	{
+		size = LIGHTGRID_IRRADIANCE_SIZE;
+		border = 2 * LIGHTGRID_IRRADIANCE_BORDER_SIZE;
+	}
+	// ---- END TRACK J ----
+	const int inner = size - border;
+	parms[0] = ( float )inner;
+	parms[1] = ( float )size;
+	parms[2] = ( float )border;
+	parms[3] = ( size > 0 ) ? ( float )inner / ( float )size : 0.0f;
+}
+// ---- END TRACK J ----
 // RB end
 
 typedef struct portalArea_s
@@ -223,6 +259,29 @@ public:
 	virtual const renderEnvironmentProbe_t* GetRenderEnvprobe( qhandle_t envprobeHandle ) const;
 	// RB end
 
+	// ---- TRACK M ( WP-M1b ): placed fog volumes ( MediaVolumes.cpp ) ----
+	virtual	qhandle_t		AddMediaDef( const renderMedia_t* media );
+	virtual	void			UpdateMediaDef( qhandle_t mediaHandle, const renderMedia_t* media );
+	virtual	void			FreeMediaDef( qhandle_t mediaHandle );
+	virtual const renderMedia_t* GetRenderMedia( qhandle_t mediaHandle ) const;
+	virtual void			SetMediaElement( int index, const renderMediaElement_t& element );
+	virtual void			AddFieldEvent( const renderFieldEvent_t& ev );
+	renderMediaElement_t	mediaElements[MAX_MEDIA_ELEMENTS] = {};	// M1c: the element table ( zeroed: empty )
+	int						mediaElementStamp = 0;					// M1c: counts the table's changes ( a view's volumes take it into their stamps )
+	int						mediaElementDeclSerial = 0;				// WP-M1d: idDeclElement::GetRevision() last synced into mediaElements[]
+	struct mediaDynamicEddy_t
+	{
+		idVec3	worldOrigin;
+		idVec3	axis;
+		float	radius;
+		float	strength;
+		float	decayRate;
+	};
+	idList<renderFieldEvent_t, TAG_RENDER>	pendingFieldEvents;		// WP-M2: queued disturbances drained on main non-subview cull
+	idList<mediaDynamicEddy_t, TAG_RENDER>	dynamicEddies;			// WP-M2: decaying kinematic eddies driven by FIELD_EVENT_STIR/BLAST
+	int										lastStirTimeMs = -1;	// WP-M2: last view time[0] stepped (paused/still views have dt = 0)
+	// ---- TRACK M end ----
+
 	virtual bool			CheckAreaForPortalSky( int areaNum );
 
 	virtual	void			GenerateAllInteractions();
@@ -292,9 +351,12 @@ public:
 
 	idList<idRenderEntityLocal*, TAG_ENTITY>		entityDefs;
 	idList<idRenderLightLocal*, TAG_LIGHT>			lightDefs;
+	lightSetsWorld_t*		lightSets;		// TRACK J ( WP-J29 ): the map's light sets ( RenderWorld_lightsets.cpp ), NULL: none
 	idList<RenderEnvprobeLocal*, TAG_ENVPROBE>		envprobeDefs; // RB
+	idList<struct idRenderMediaLocal*, TAG_RENDER>	mediaDefs;		// TRACK M ( WP-M1b ): placed fog volumes, NULL where freed
 
 	int						nextUniqueId;			// X0 ( D44 ): source of the defs' uniqueId; 1 in the constructor, never reset by InitFromMap
+	int						shadowCacheWorldSerial;	// Wave 4: incremented in FreeDefs() so same-map/same-world reloads flush shadow cache state
 
 	// lazy once-per-map cache of <mapbase>.shprobes
 	idList<shProbeEntry_t>	shProbeEntries;
@@ -343,6 +405,7 @@ public:
 	int lazyInteractionCount = 0;
 	uint64 lazyInteractionTotalUs = 0;
 	nvrhi::CommandListHandle lazyInteractionCommands;
+	int						tightSpotBoundsState;		// tracks r_emitterTightSpotBounds && r_showEmitters == 0 across static spot re-derives
 
 	//-----------------------
 	// RenderWorld_load.cpp
@@ -459,11 +522,59 @@ public:
 	void					WriteLightGrid( idFile* fp, const LightGrid& lightGrid );
 
 	bool					LoadLightGridFile( const char* name );
-	void					LoadLightGridImages();
+	// ---- TRACK J ( WP-J28 ) ----
+	// forceReload: the bake has just written the atlases, so every image is read from its file again, even one
+	// ImageFromFile found still loaded ( an older atlas of the same name )
+	void					LoadLightGridImages( bool forceReload = false );
+	// ---- END TRACK J ----
 
-	void					ParseLightGridPoints( idLexer* src, idFile* fileOut );
-	void					ReadBinaryLightGridPoints( idFile* file );
+	bool					ParseLightGridPoints( idLexer* src, idFile* fileOut );
+	bool					ReadBinaryLightGridPoints( idFile* file );
 // RB end
+
+	// ---- WP-E3 ( Wave 2C ): baked emissive panels & .map dials ----
+	idList<emissivePanel_t, TAG_RENDER>			emissivePanels;
+	idList<idList<int, TAG_RENDER>, TAG_RENDER>	areaSurfaceToPanel;
+
+	void					ParseEmissivePanels( idLexer* src, idFile* fileOut );
+	bool					ReadBinaryEmissivePanels( idFile* file );
+	void					RebuildEmissivePanelLookup();
+	virtual void			ResetEmissivePanelDials() override;
+	virtual void			SetEmissivePanelDials( const char* name, unsigned int geometryCRC, const idVec3& color, float scale, float bake ) override;
+	virtual void			FinishEmissivePanelDials() override;
+	virtual int				AreaNumForWorldModel( const idRenderModel* worldModel ) const override;
+	virtual bool			HasEmissivePanels() const override
+	{
+		return emissivePanels.Num() > 0;
+	}
+	virtual const emissivePanel_t* FindEmissivePanelForAreaSurface( int areaNum, int surfaceNum ) const override;
+	// ---- END WP-E3 ----
+
+	// ---- WP-DL1 ( Wave 3D ): brush-blended func_decal projections from .proc / .bproc v6 ----
+	idList<decalProj_t, TAG_RENDER>				decalProjs;
+	idList<decalProjRuntime_t, TAG_RENDER>		decalProjRuntimes;
+	idList<idList<int, TAG_RENDER>, TAG_RENDER>	areaSurfaceToDecalProj;	// > 0: 1-based decalProjRuntimes index; -1: discrete fallback
+
+	void					ParseDecalProjs( idLexer* src, idFile* fileOut );
+	bool					ReadBinaryDecalProjs( idFile* file );
+	void					RebuildDecalProjLookup();
+	virtual bool			HasDecalProjs() const override
+	{
+		return decalProjs.Num() > 0;
+	}
+	virtual uint16			FindDecalProjForAreaSurface( int areaNum, int surfaceNum, bool& isFallback ) const override;
+	virtual const decalProjRuntime_t* GetDecalProjRuntime( uint16 decalProjId ) const override;
+	// ---- END WP-DL1 ----
+
+	// ---- WP-J16 ( Wave 4A ): static level water/transmitter surfaces carrying "caustics [amp]" ----
+	struct causticSurface_t
+	{
+		idBounds	bounds;
+		float		planeZ;
+		float		amp;
+	};
+	idList<causticSurface_t, TAG_RENDER>		causticSurfaces;
+	// ---- END WP-J16 ----
 };
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,
@@ -496,6 +607,7 @@ void R_ListRenderLightDefs_f( const idCmdArgs& args );
 void R_CheckOpenAreas_f( const idCmdArgs& args );
 void R_ListRenderEntityDefs_f( const idCmdArgs& args );
 void R_ListRenderDefCounts_f( const idCmdArgs& args );	//puncho - render defs (2R R4.3)
+void R_ListEmissivePanels_f( const idCmdArgs& args );		// WP-E3 (Wave 2C)
 
 // X0 ( D42, D73 ): flags the one parallel light of the world that is its sun; per world, never per view
 void R_PickPrimarySun( idRenderWorldLocal* world );

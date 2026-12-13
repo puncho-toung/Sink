@@ -22,7 +22,8 @@ SamplerState s_History : register( s0 );			// linear, clamped
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Resolved : register( u0 );
 Texture3D<float> t_PrevMark : register( t3 );		// V4: last frame's marks: 1 where the inject skipped the froxel, in step with t_History
 VK_IMAGE_FORMAT( "r8" ) RWTexture3D<float> u_Mark : register( u1 );		// V4: this frame's
-Texture2D<float> t_Columns : register( t4 );		// V8 ( B4 ): the farthest surface of each column ( froxel_columns.cs.hlsl )
+Texture2D<float2> t_Columns : register( t4 );		// V8 ( B4 ): the farthest surface of each column ( froxel_columns.cs.hlsl )
+Texture2D<uint4> t_SliceMask : register( t5 );		// WP-R3: the 128-bit per-column slice mask ( froxel_slice_mask.cs.hlsl ); read only where froxel.r3Parms.x > 0.0
 // *INDENT-ON*
 
 // V4: on V4's path a history read is not used where last frame's sigma_t there ( times the store scale ) was below this:
@@ -42,6 +43,16 @@ void main( uint3 froxelId : SV_DispatchThreadID )
 	// the inject's own skip test ( state 3 ), which are what the whole work gives ( a skipped froxel is marked and holds clear air
 	// on V4's path; clear air resolves to clear air whatever its history holds ). Nothing is read but the columns
 	if( FroxelOutsideBox( froxelId ) )
+	{
+		const bool skipped = froxel.skipParms.x > 0.0 && float( froxelId.z ) > FroxelColumnReach( t_Columns, froxelId.xy );
+		u_Mark[ froxelId ] = skipped ? 1.0 : 0.0;
+		u_Resolved[ froxelId ] = float4( 0.0, 0.0, 0.0, 0.0 );
+		return;
+	}
+	// WP-R3: a slice the mask says is empty holds clear air ( the inject stored nothing there ), so it resolves to clear
+	// air without reading the injected volume or the history; a froxel beyond its column's reach is still marked, as
+	// outside the box. Only where the mask is active ( froxel.r3Parms.x )
+	if( froxel.r3Parms.x > 0.0 && !FroxelSliceMaskAllows( t_SliceMask, froxelId ) )
 	{
 		const bool skipped = froxel.skipParms.x > 0.0 && float( froxelId.z ) > FroxelColumnReach( t_Columns, froxelId.xy );
 		u_Mark[ froxelId ] = skipped ? 1.0 : 0.0;
@@ -87,7 +98,7 @@ void main( uint3 froxelId : SV_DispatchThreadID )
 			// screen UV with the top-left origin, y down ( the motion vectors' convention ), and the slice coordinate of
 			// the point's distance along last frame's view axis ( clip w )
 			const float2 screenUV = float2( 0.5 + 0.5 * clipPos.x / clipPos.w, 0.5 - 0.5 * clipPos.y / clipPos.w );
-			const float slice = FroxelSliceOf( clipPos.w, froxel.sliceParms.x, froxel.sliceParms.y );
+			const float slice = FroxelSliceOfPrev( clipPos.w );
 			if( all( screenUV >= 0.0 ) && all( screenUV <= 1.0 ) && slice <= froxel.gridSize.z )
 			{
 				// a reprojection that lands on a texel's centre ( a still camera, but for rounding ) reads that texel

@@ -55,4 +55,22 @@ float3 BloomBSpline( Texture2D tex, SamplerState samp, float2 t, float2 rectOrig
 	return sum;
 }
 
+// Fast specialization of BloomBSpline when bloomScale.x == 0.5 (level 0, exact f == 0.25 or f == 0.75 per axis)
+float3 BloomBSplineHalf( Texture2D tex, SamplerState samp, float2 t, float2 rectOrigin, float2 rectSize, float2 invTextureSize )
+{
+	const float2 tc = t - 0.5;
+	const float2 i = floor( tc );
+	const bool2 is75 = ( tc - i ) > 0.5;
+	const float2 g0 = float2( is75.x ? ( 61.0 / 192.0 ) : ( 131.0 / 192.0 ), is75.y ? ( 61.0 / 192.0 ) : ( 131.0 / 192.0 ) );
+	const float2 g1 = 1.0 - g0;
+	const float2 p0 = i + float2( is75.x ? ( 30.0 / 61.0 ) : ( 52.0 / 131.0 ), is75.y ? ( 30.0 / 61.0 ) : ( 52.0 / 131.0 ) );
+	const float2 p1 = i + float2( is75.x ? ( 210.0 / 131.0 ) : ( 92.0 / 61.0 ), is75.y ? ( 210.0 / 131.0 ) : ( 92.0 / 61.0 ) );
+
+	float3 sum = BloomFetch( tex, samp, float2( p0.x, p0.y ), rectOrigin, rectSize, invTextureSize ) * ( g0.x * g0.y );
+	sum += BloomFetch( tex, samp, float2( p1.x, p0.y ), rectOrigin, rectSize, invTextureSize ) * ( g1.x * g0.y );
+	sum += BloomFetch( tex, samp, float2( p0.x, p1.y ), rectOrigin, rectSize, invTextureSize ) * ( g0.x * g1.y );
+	sum += BloomFetch( tex, samp, float2( p1.x, p1.y ), rectOrigin, rectSize, invTextureSize ) * ( g1.x * g1.y );
+	return sum;
+}
+
 #endif // BLOOM_INC_HLSL

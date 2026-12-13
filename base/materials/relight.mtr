@@ -1,0 +1,30 @@
+// relight.mtr ( WP-J22 ): colour-only copies of the two retail light materials that are a blend or an ambient light AND animate
+// their colour. An emitter at emit_texture 1 takes its colour from its texture material, and a blend or ambient material is refused
+// there ( WP-J26 ), so relightMap sets such a light's "texture" to its copy here: the old stage's image and colour expressions,
+// without blendLight, ambientLight, noShadows or "blend add". Copied by hand from fogs.mtr ( fogs/glare_snd ) and lights.mtr
+// ( lights/desertambientlight ); the image is never sampled at emit_texture 1.
+
+relight/glare_snd
+{
+	lightFalloffImage	lights/squarelight1a
+	{
+		map			lights/squarelight1
+		zeroclamp
+		red 		sound * Parm0
+		green 		sound * Parm1
+		blue 		sound * Parm2
+	}
+}
+
+relight/desertambientlight
+{
+	lightFalloffImage	makeintensity( lights/squarelight1a.tga )
+	{
+		forceHighQuality
+		map lights/squarelight.tga
+		red 	( deserttable [Parm4 + (time * 0.1)]) * Parm0
+		green 	( deserttable [Parm4 + (time * 0.1)]) * Parm1
+		blue 	( deserttable [Parm4 + (time * 0.1)]) * Parm2
+		zeroClamp
+	}
+}

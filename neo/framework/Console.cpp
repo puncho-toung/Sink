@@ -218,6 +218,9 @@ idConsoleLocal::DrawFPS
 ==================
 */
 extern bool R_UseTemporalAA();
+extern void R_SupersampleFrameInUse( int& quarters, bool& taa );		// TRACK J ( WP-J32 )
+extern int R_MsaaLastDrawnSamples();		// TRACK J ( WP-J17 )
+extern int R_MsaaFrameInUse();				// TRACK J ( WP-J17 )
 
 #define	FPS_FRAMES	6
 #define FPS_FRAMES_HISTORY 90
@@ -301,9 +304,9 @@ float idConsoleLocal::DrawFPS( float y )
 	const uint64 rendererBackEndTime = commonLocal.GetRendererBackEndMicroseconds();
 	const uint64 rendererMaskedOcclusionCullingTime = commonLocal.GetRendererMaskedOcclusionRasterizationMicroseconds();
 	const uint64 rendererGPUTime = commonLocal.GetRendererGPUMicroseconds();
-	const uint64 rendererGPUEarlyZTime = commonLocal.GetRendererGpuBeginDrawingMicroseconds() + commonLocal.GetRendererGpuEarlyZMicroseconds() + commonLocal.GetRendererGpuHiZMicroseconds() + commonLocal.GetRendererGpuGeometryMicroseconds();
+	const uint64 rendererGPUEarlyZTime = commonLocal.GetRendererGpuBeginDrawingMicroseconds() + commonLocal.GetRendererGpuEarlyZMicroseconds() + commonLocal.GetRendererGpuHiZMicroseconds() + commonLocal.GetRendererGpuSoftParticleDepthMicroseconds() + commonLocal.GetRendererGpuGeometryMicroseconds();
 	const uint64 rendererGPU_SSAOTime = commonLocal.GetRendererGpuSSAOMicroseconds();
-	const uint64 rendererGPU_SSRTime = commonLocal.GetRendererGpuSSRMicroseconds();
+	const uint64 rendererGPU_SSRTime = commonLocal.GetRendererGpuSsrMicroseconds();
 	const uint64 rendererGPUAmbientPassTime = commonLocal.GetRendererGpuAmbientPassMicroseconds();
 	const uint64 rendererGPUShadowAtlasTime = commonLocal.GetRendererGpuShadowAtlasPassMicroseconds();
 	const uint64 rendererGPUInteractionsTime = commonLocal.GetRendererGpuInteractionsMicroseconds() + commonLocal.GetRendererGpuInteractionsTranslucentMicroseconds();	// X0 - the row shows both interaction phases
@@ -396,6 +399,15 @@ float idConsoleLocal::DrawFPS( float y )
 		// ---- END TRACK F ----
 		// ---- TRACK V: extra stats rows ----
 		// ---- END TRACK V ----
+		// ---- TRACK T ( WP-T2 ) ----
+		const bool softHudShown = cvarSystem->GetCVarBool( "r_softParticles" )
+								  && ( commonLocal.stats_backend.c_softParticleStages + commonLocal.stats_backend.c_softParticleStagesHard + commonLocal.stats_frontend.c_softParticleQuadsCulled > 0
+									   || commonLocal.GetRendererGpuSoftParticleDepthMicroseconds() > 0 );
+		if( softHudShown )
+		{
+			statsWindowHeight += 20;
+		}
+		// ---- END TRACK T ----
 
 		//puncho start - ai-harness (plans/ai-harness/00-PLAN.md §2.5): the host's AI census of the last tic, read in
 		// place with no copy and no lock because the game thread is idle or has just finished when this draws (on the
@@ -455,50 +467,56 @@ float idConsoleLocal::DrawFPS( float y )
 
 		extern idCVar r_antiAliasing;
 
-#if ID_MSAA
+		// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); r_antiAliasing is 0 none, 1 SSAA, 2 TAA,
+		// 3 Yes ( WP-J17: MSAA + TAA ), 4 MSAA. The label is what runs, not the value: the TAA part by R_UseTemporalAA, which is false in
+		// the retro modes and at r_useTemporalAA 0 too, the supersampling part and its TAA by the frame being built ( its
+		// factor after the cap; 1 in the retro modes and under TAA alone ), read on this thread, the front end's, named as
+		// the panel names it, by the pixels ----
+		int ssQuarters = 4;
+		bool ssTaa = false;
+		R_SupersampleFrameInUse( ssQuarters, ssTaa );
+		static const char* ssNames[9] = { "", "", "", "", "", "SSAA 1.5x", "SSAA 2x", "SSAA 3x", "SSAA 4x" };
+		const char* ssName = ( ssQuarters > 4 && ssQuarters <= 8 ) ? ssNames[ssQuarters] : NULL;
 		static const int aaNumValues = 5;
 
 		static const char* aaValues[aaNumValues] =
 		{
 			"None",
 			"None",
-			"SMAA 1X",
-			"MSAA 2X",
-			"MSAA 4X",
-		};
-
-		static const char* taaValues[aaNumValues] =
-		{
 			"None",
-			"TAA",
-			"TAA + SMAA 1X",
-			"MSAA 2X",
-			"MSAA 4X",
-		};
-
-		compile_time_assert( aaNumValues == ( ANTI_ALIASING_MSAA_4X + 1 ) );
-#else
-		static const int aaNumValues = 3;
-
-		static const char* aaValues[aaNumValues] =
-		{
 			"None",
-			"SMAA",
 			"None",
 		};
 
 		static const char* taaValues[aaNumValues] =
 		{
 			"None",
-			"SMAA",
+			"None",
 			"TAA",
+			"TAA",
+			"None",
 		};
 
-		compile_time_assert( aaNumValues == ( ANTI_ALIASING_TAA + 1 ) );
-#endif
+		compile_time_assert( aaNumValues == ( ANTI_ALIASING_MSAA + 1 ) );
+		// ---- END TRACK J ----
 
 		const char* aaMode = NULL;
-		if( R_UseTemporalAA() )
+		idStr ssLabel;
+		// TRACK J ( WP-J17 ): MSAA by the count the last main view drew with ( 1 where it drew single-sampled, as when the targets
+		// could not be made ), named as the panel names it, while the frame's method is MSAA's: on a 2D screen after the method
+		// changed, the last main view's count is not the method's ( the Neon review of phase B, 7 )
+		const int msaaSamples = ( R_MsaaFrameInUse() > 1 ) ? R_MsaaLastDrawnSamples() : 1;
+		if( msaaSamples > 1 )		// TRACK J ( WP-J17 )
+		{
+			ssLabel = R_UseTemporalAA() ? va( "Yes ( MSAA %dx + TAA )", msaaSamples ) : va( "MSAA %dx", msaaSamples );
+			aaMode = ssLabel.c_str();
+		}
+		else if( ssName != NULL )		// TRACK J ( WP-J32 ): with supersampling the label says the factor
+		{
+			ssLabel = ssTaa ? va( "Yes ( %s + TAA )", ssName ) : ssName;
+			aaMode = ssLabel.c_str();
+		}
+		else if( R_UseTemporalAA() )
 		{
 			aaMode = taaValues[ r_antiAliasing.GetInteger() ];
 		}
@@ -578,7 +596,7 @@ float idConsoleLocal::DrawFPS( float y )
 								commonLocal.stats_frontend.c_mocCulledLights,
 								commonLocal.stats_frontend.c_mocCulledSurfaces,
 								commonLocal.stats_frontend.c_mocVerts,
-								commonLocal.stats_frontend.c_mocIndexes );
+								commonLocal.stats_frontend.c_mocIndexes / 3 );
 			const performanceCounters_t& open = commonLocal.stats_frontend;
 			ImGui::TextColored( colorLtGrey, "OPEN: cull:%i/%i lights:%i fade:%i refs:%i max:%i mismatch:%i LOD:%i/%i/%i trisSaved:%i",
 				open.c_cullDistEntities, open.c_cullPixelEntities, open.c_cullLights, open.c_fadedLights,
@@ -781,6 +799,22 @@ float idConsoleLocal::DrawFPS( float y )
 								commonLocal.stats_backend.c_lightDiffMean, commonLocal.stats_backend.c_lightDiffMax, commonLocal.stats_backend.c_lightDiffLegacyMean );
 		}
 		// ---- END TRACK F ----
+		// ---- TRACK K ( WP-K6 ): the reflections' row. The main view: off, chain ( blood in view: the pyramid and the chain,
+		// no trace ) or trace ( a material with the keyword ssr ); whether last frame's chain was valid; blood stages drawn with
+		// the chain / with the probe alone; the pass's images; the frame's first copies of the screen into _currentRender
+		// ( a portal sky's reader ) and the views that made none ----
+		{
+			const backEndCounters_t& ssr = commonLocal.stats_backend;
+			if( ssr.c_ssrView > 0 || ssr.c_ssrImageKiB > 0 || ssr.c_ssrSceneCopies > 0 || ssr.c_ssrBloodProbe > 0 )
+			{
+				static const char* ssrViewNames[3] = { "off", "chain", "trace" };
+				ImGui::TextColored( colorLtGrey, "SSR: view:%s chain:%s blood:%i/%i images:%.1f MB sceneCopy:%i skipped:%i",
+									ssrViewNames[ idMath::ClampInt( 0, 2, ssr.c_ssrView ) ], ssr.c_ssrChainValid ? "valid" : "none",
+									ssr.c_ssrBloodStages, ssr.c_ssrBloodStages + ssr.c_ssrBloodProbe, ssr.c_ssrImageKiB / 1024.0f,
+									ssr.c_ssrSceneCopies, ssr.c_ssrSceneCopiesSkipped );
+			}
+		}
+		// ---- TRACK K end ----
 		// ---- TRACK V: HUD rows ----
 		// V5 ( D21 ): the frame's fog lights: those the froxel fog drew as media and those the fog pass drew ( beyond the fog's
 		// reach, a texture matrix, "volumetric" 2, another spectrum, a parallel fog light, or a view without the froxel fog )
@@ -813,6 +847,16 @@ float idConsoleLocal::DrawFPS( float y )
 								( unsigned long long )zone[4], ( unsigned long long )zone[5], ( long long )other );
 		}
 		// ---- END TRACK V ----
+		// ---- TRACK T ( WP-T2 ) ----
+		if( softHudShown )
+		{
+			const int softStages = commonLocal.stats_backend.c_softParticleStages;
+			const int hardStages = commonLocal.stats_backend.c_softParticleStagesHard;
+			ImGui::TextColored( colorLtGrey, "SOFTPARTICLES: stages:%i soft:%i hard:%i culled:%i depth:%llu us",
+								softStages + hardStages, softStages, hardStages, commonLocal.stats_frontend.c_softParticleQuadsCulled,
+								( unsigned long long )commonLocal.GetRendererGpuSoftParticleDepthMicroseconds() );
+		}
+		// ---- END TRACK T ----
 		ImGui::TextColored( frameBusyTime > maxTime || rendererGPUTime > maxTime ? colorRed : colorWhite, "Total:   %5lld us   Total:        %5lld us", frameBusyTime, rendererGPUTime );
 		ImGui::TextColored( colorWhite,														"Idle:    %5lld us   Idle:         %5lld us", frameIdleTime, rendererGPUIdleTime );
 		// SRS - Show CPU and GPU overall usage statistics

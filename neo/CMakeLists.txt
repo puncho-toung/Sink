@@ -357,6 +357,7 @@ endif()
 
 include_directories("libs/imgui")
 include_directories("libs/mikktspace")
+include_directories("libs/cgltf")
 
 macro(SET_OPTION option value)
   set(${option} ${value} CACHE "" INTERNAL FORCE)
@@ -490,6 +491,10 @@ if(NOT APPLE AND NOT FLATPAK)
 	# the bake program of the AAS router's lists, which the map compiler starts after an AAS compile
 	add_subdirectory(libs/aasrouterbake)
 endif()
+option(BUILD_GLTFCONV "Build rbgltfconv standalone glTF 2.0 asset converter" ON)
+if(BUILD_GLTFCONV)
+	add_subdirectory(tools/gltfconv)
+endif()
 
 file(GLOB NATVIS_SOURCES .natvis)
 
@@ -519,8 +524,6 @@ file(GLOB RENDERER_DXT_INCLUDES renderer/DXT/*.h)
 file(GLOB RENDERER_DXT_SOURCES renderer/DXT/*.cpp)
 
 
-file(GLOB RENDERER_SMAA_INCLUDES renderer/SMAA/*.h)
-
 file(GLOB RENDERER_NVRHI_INCLUDES renderer/NVRHI/*.h)
 file(GLOB RENDERER_NVRHI_SOURCES renderer/NVRHI/*.cpp)
 file(GLOB RENDERER_PASSES_INCLUDES renderer/Passes/*.h)
@@ -540,6 +543,9 @@ file(GLOB TINYEXR_INCLUDES libs/tinyexr/*.h)
 
 file(GLOB MIKKTSPACE_INCLUDES libs/mikktspace/*.h)
 file(GLOB MIKKTSPACE_SOURCES libs/mikktspace/*.c)
+
+set(CGLTF_INCLUDES libs/cgltf/cgltf.h)
+set(CGLTF_SOURCES libs/cgltf/cgltf_impl.c)
 
 
 if (NOT ZLIB_FOUND)
@@ -673,6 +679,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/AimAssist.h
 	d3xp/BrittleFracture.h
 	d3xp/Camera.h
+	d3xp/DynamicBounce.h
 	d3xp/Entity.h
 	d3xp/EntityHot.h
 	d3xp/Game_interest.h
@@ -687,6 +694,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/Leaderboards.h
 	d3xp/Light.h
 	d3xp/Misc.h
+	d3xp/MediaVolumeEntity.h	# TRACK M ( WP-B1 ): func_mediavolume, a fog placement
 	d3xp/Moveable.h
 	d3xp/Mover.h
 	d3xp/MultiplayerGame.h
@@ -712,6 +720,7 @@ set(GAMED3XP_SOURCES
 	d3xp/AimAssist.cpp
 	d3xp/BrittleFracture.cpp
 	d3xp/Camera.cpp
+	d3xp/DynamicBounce.cpp
 	d3xp/Entity.cpp
 	d3xp/EntityPasses.cpp
 	d3xp/EnvironmentProbe.cpp
@@ -730,6 +739,7 @@ set(GAMED3XP_SOURCES
 	d3xp/Leaderboards.cpp
 	d3xp/Light.cpp
 	d3xp/Misc.cpp
+	d3xp/MediaVolumeEntity.cpp	# TRACK M ( WP-B1 )
 	d3xp/Moveable.cpp
 	d3xp/Mover.cpp
 	d3xp/MultiplayerGame.cpp
@@ -877,8 +887,6 @@ source_group("engine\\renderer\\NVRHI" FILES ${RENDERER_NVRHI_SOURCES})
 source_group("engine\\renderer\\Passes" FILES ${RENDERER_PASSES_INCLUDES})
 source_group("engine\\renderer\\Passes" FILES ${RENDERER_PASSES_SOURCES})
 
-source_group("engine\\renderer\\SMAA" FILES ${RENDERER_SMAA_INCLUDES})
-
 source_group("engine\\sys\\win32" FILES ${WIN32_INCLUDES})
 source_group("engine\\sys\\win32" FILES ${WIN32_SOURCES})
 source_group("engine\\sys\\win32\\Resources" FILES ${WIN32_RESOURCES})
@@ -927,6 +935,9 @@ source_group("libs\\tinyexr" FILES ${TINYEXR_INCLUDES})
 
 source_group("libs\\mikktspace" FILES ${MIKKTSPACE_INCLUDES})
 source_group("libs\\mikktspace" FILES ${MIKKTSPACE_SOURCES})
+
+source_group("libs\\cgltf" FILES ${CGLTF_INCLUDES})
+source_group("libs\\cgltf" FILES ${CGLTF_SOURCES})
 
 source_group("libs\\libbinkdec" FILES ${BINKDEC_INCLUDES})
 source_group("libs\\libbinkdec" FILES ${BINKDEC_SOURCES})
@@ -1002,7 +1013,6 @@ set(RBDOOM3_INCLUDES
 			${RENDERER_DXT_INCLUDES}
 			${RENDERER_PASSES_INCLUDES}
 			
-			${RENDERER_SMAA_INCLUDES}
 			${IRRXML_INCLUDES}
 			${FRAMEWORK_IMGUI_INCLUDES}
 			${IMGUI_INCLUDES}
@@ -1010,6 +1020,7 @@ set(RBDOOM3_INCLUDES
 			${MESA_INCLUDES}
 			${TINYEXR_INCLUDES}
 			${MIKKTSPACE_INCLUDES}
+			${CGLTF_INCLUDES}
 			${ZLIB_INCLUDES}
 			${MINIZIP_INCLUDES}
 			${BINKDEC_INCLUDES}
@@ -1054,6 +1065,7 @@ set(RBDOOM3_SOURCES
 			${FRAMEWORK_IMGUI_SOURCES}
 			${IMGUI_SOURCES}
 			${MIKKTSPACE_SOURCES}
+			${CGLTF_SOURCES}
 			${ZLIB_SOURCES}
 			${MINIZIP_SOURCES}
 			${BINKDEC_SOURCES}
@@ -1225,7 +1237,7 @@ if(MSVC)
 	
 	if(USE_PRECOMPILED_HEADERS) 
 		set(RBDOOM3_PRECOMPILED_SOURCES ${RBDOOM3_SOURCES})
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
+		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${CGLTF_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/libs/zlib/minizip/ioapi.c)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTDecoder.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder.cpp)
@@ -1254,6 +1266,11 @@ if(MSVC)
 			${OGGVORBIS_SOURCES}
 			PROPERTIES
 			COMPILE_FLAGS "/wd4101 /wd4267"	# C4101: unreferenced local variable, C4267: type conversion with possible loss of data
+			)
+	set_source_files_properties(
+			${CGLTF_SOURCES}
+			PROPERTIES
+			COMPILE_FLAGS "/W0"
 			)
 	
 	list(APPEND RBDOOM3_SOURCES ${WIN32_RESOURCES})
@@ -1384,7 +1401,7 @@ else()
 		# because some definitions (e.g. -D__IDLIB__ -D__DOOM_DLL__) differ
 
 		set(RBDOOM3_PRECOMPILED_SOURCES ${RBDOOM3_SOURCES})
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
+		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${CGLTF_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/libs/zlib/minizip/ioapi.c)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTDecoder.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder.cpp)
@@ -1438,6 +1455,11 @@ else()
 			${MINIZIP_C_SOURCES}
 			PROPERTIES
 			COMPILE_FLAGS "-Wno-stringop-overread -Wno-deprecated-non-prototype -Wno-old-style-definition"
+			)
+	set_source_files_properties(
+			${CGLTF_SOURCES}
+			PROPERTIES
+			COMPILE_FLAGS "-w"
 			)
 		
 	# SRS - if using gcc compiler enable gnu extensions for ##__VA_ARGS__ support within optick profiler (i.e. __STRICT_ANSI__ not set)

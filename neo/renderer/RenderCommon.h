@@ -42,7 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Framebuffer.h"
 
 // maximum texture units
-const int MAX_PROG_TEXTURE_PARMS	= 16;
+const int MAX_PROG_TEXTURE_PARMS	= 20;
 
 const int FALLOFF_TEXTURE_SIZE		= 64;
 
@@ -89,10 +89,22 @@ struct viewEnvprobe_t;
 // unique srfTriangles_t
 // drawSurf_t are always allocated and freed every frame, they are never cached
 
+enum
+{
+	SURF_FLAG_DECAL_PROJ		= BIT( 0 ),	// WP-DL1: static surface carries compile-time func_decal dual-layer projection
+	SURF_FLAG_REFRACT_MIRROR	= BIT( 1 ),	// WP-J25 ( Wave 4C ): planar refract surface shares active hero mirror plane
+	SURF_FLAG_PARTICLE_QUAD		= BIT( 2 )	// Wave 4D ( AVBOIT ): particle quads ( Model_prt / SmokeParticles / R_ParticleDeform )
+};
+
 struct drawSurf_t
 {
 	const srfTriangles_t* 	frontEndGeo;		// don't use on the back end, it may be updated by the front end!
 	int						numIndexes;
+	// ---- WP-DL1 / WP-PPR0..2: packed into 4-byte alignment gap ( sizeof( drawSurf_t ) <= 128 preserved ) ----
+	uint16					decalProjId;		// 0 = none, 1-based world decal projector surface ID
+	byte					surfFlags;			// SURF_FLAG_*
+	byte					pprPanelId;			// 0 = none, 1..8 = translucent PPR panel ID, 0xFF = curved opaque fallback to SSR
+	// ---- END WP-DL1 / WP-PPR0..2 ----
 	vertCacheHandle_t		indexCache;			// triIndex_t
 	vertCacheHandle_t		ambientCache;		// idDrawVert
 	vertCacheHandle_t		jointCache;			// idJointMat
@@ -100,6 +112,12 @@ struct drawSurf_t
 	const idMaterial* 		material;			// may be NULL for shadow volumes
 	uint64					extraGLState;		// Extra GL state |'d with material->stage[].drawStateBits
 	float					sort;				// material->sort, modified by gui / entity sort offsets
+	// ---- TRACK T ( WP-T1 ) ----
+	byte					softParticle;		// 1 = particle quads ( Model_prt or deform particle ); sits in 4-byte padding after sort
+	// ---- END TRACK T ----
+	// ---- H6 ( Wave 4D ): GPU-authored VB/IB handle ( 0 = standard vertexCache; occupies bytes 70..71 before shaderRegisters ) ----
+	uint16					gxBufferHandle;
+	// ---- END H6 ----
 	const float* 			shaderRegisters;	// evaluated and adjusted for referenceShaders
 	drawSurf_t* 			nextOnLight;		// viewLight chains
 	drawSurf_t** 			linkChain;			// defer linking to lights to a serial section to avoid a mutex
@@ -116,9 +134,12 @@ compile_time_assert( sizeof( drawSurf_t ) <= 128 );
 //puncho - sort index (2R R4.3): R_SortDrawSurfs packs one 64-bit key a surface: the sort value's bits, 16 bits of depth
 // and, lowest, the surface's position in the view's list, counted from the list's end ( numDrawSurfs - 1 - i ). All
 // 1 << DRAWSURF_SORT_INDEX_BITS positions are used, zero too; R_VerifyPrintSortKeys decodes the same way
-const int DRAWSURF_SORT_INDEX_BITS = 16;
+const int DRAWSURF_SORT_INDEX_BITS = 18;
 const int MAX_SORTED_DRAW_SURFS = 1 << DRAWSURF_SORT_INDEX_BITS;
 const int DRAWSURF_SORT_INDEX_MASK = MAX_SORTED_DRAW_SURFS - 1;
+const int DRAWSURF_SORT_VALUE_SHIFT = DRAWSURF_SORT_INDEX_BITS + 16;	// 34 (30b shifted non-negative IEEE-754 float sort | 16b dist | 18b index)
+const int DRAWSURF_SORT_FLOAT_RSHIFT = 2;
+compile_time_assert( DRAWSURF_SORT_VALUE_SHIFT + ( 32 - DRAWSURF_SORT_FLOAT_RSHIFT ) == 64 );
 
 // areas have references to hold all the lights and entities in them
 struct areaReference_t
@@ -439,9 +460,11 @@ struct viewLight_t
 	//puncho start - moved here from after scissorRect, into the padding after parallel
 	// R_AddSingleLight() determined that the light isn't actually needed
 	bool					removeFromList;
-	// E-R4-3 (L-D1): the definition's noSpecular, copied by R_SetLightDefViewLight: the back end must not read lightDef,
-	// which a game tic may free while this frame waits for the back end. In the same padding
-	bool					noSpecular;
+	// E-R4-3 (L-D1): the definition's noSpecular flags, copied by R_SetLightDefViewLight: the back end must not read lightDef,
+	// which a game tic may free while this frame waits for the back end. In the same 1-byte slot
+	static const byte		VLSF_NO_SPECULAR	= BIT( 0 );
+	static const byte		VLSF_BOUNCE_NOSPEC	= BIT( 1 );
+	byte					noSpecular;
 	//puncho end
 	idVec3					lightCenter;				// offset the lighting direction for shading and
 	int						shadowLOD;					// level of detail for shadowmap selection
@@ -452,6 +475,9 @@ struct viewLight_t
 	idVec2i					imageAtlasOffset[6];
 	// RB end
 	idRenderMatrix			inverseBaseLightProject;	// the matrix for deforming the 'zeroOneCubeModel' to exactly cover the light volume in world space ( relative )
+	// ---- TRACK J ( WP-J10 ): in the 4-byte hole before the pointers ( the struct keeps its 1264 bytes ) ----
+	float					lampRadius;					// the lamp the shaders take ( R_AddSingleLight: renderLight_t::lampRadius, or on a parallel light sin of sun_angle / 2; 0 under r_lightKeys 0, on ambient, fog and blend lights and on a nospecular light )
+	// ---- END TRACK J ----
 	const idMaterial* 		lightShader;				// light shader used by backend
 	const float*				shaderRegisters;			// shader registers used by backend
 	idImage* 				falloffImage;				// falloff image used by backend
@@ -466,6 +492,25 @@ struct viewLight_t
 	{
 		return ( imageSize.x != -1 ) && ( imageSize.y != -1 );
 	}
+	static const int		SHADOW_ATLAS_DIRECT_CACHE_FLAG = ( 1 << 30 );
+	bool					IsSidePlaced( int s ) const
+	{
+		return ( imageAtlasOffset[s].x != -1 ) && ( imageAtlasOffset[s].y != -1 );
+	}
+	bool					IsSideDirectCache( int s ) const
+	{
+		return ( imageAtlasOffset[s].x >= SHADOW_ATLAS_DIRECT_CACHE_FLAG ) && ( imageAtlasOffset[s].y >= 0 );
+	}
+	idVec2i					SideAtlasOrigin( int s ) const
+	{
+		return idVec2i( IsSideDirectCache( s ) ? ( imageAtlasOffset[s].x - SHADOW_ATLAS_DIRECT_CACHE_FLAG ) : imageAtlasOffset[s].x,
+						imageAtlasOffset[s].y );
+	}
+	void					SetSideDirectCache( int s, int cacheX, int cacheY )
+	{
+		imageAtlasOffset[s].x = cacheX + SHADOW_ATLAS_DIRECT_CACHE_FLAG;
+		imageAtlasOffset[s].y = cacheY;
+	}
 
 	//puncho - reconcile: emitter in place of the math light; retain every X0/track S field.
 	// ---- X0: viewLight_t fields (renderer upgrade seams) ----
@@ -475,12 +520,27 @@ struct viewLight_t
 	bool		fogRelevant;		// F/V: set by R_NumberRecordLights only while r_volumetricFog is on
 	bool		isPrimarySun;		// copied from idRenderLightLocal::isPrimarySun ( D73 )
 	// ---- END X0 ----
+	// ---- TRACK J ( WP-J10 ): in the 2-byte hole after the bools ( the struct keeps its 1264 bytes ) ----
+	uint16		shadowStepCode;		// the shadow filter's step as a share of today's r_shadowMapJitterScale texels, x 65535 ( 65535 = 1 = today; 0.4 to 1 ): ShadowStepScale(); a softness above 1 is in shadowLOD, pushed to a smaller map
+	float		ShadowStepScale() const
+	{
+		return float( shadowStepCode ) / 65535.0f;		// a division, so that 65535 gives exactly 1 ( today's step, bit for bit )
+	}
+	void		SetShadowStepScale( const float scale )
+	{
+		shadowStepCode = ( uint16 )idMath::ClampInt( 0, 65535, idMath::Ftoi( scale * 65535.0f + 0.5f ) );
+	}
+	// ---- END TRACK J ----
 	// ---- TRACK S: shadow cache fields ( S2, S3 ) ----
 	const byte* 	shadowCasterBits;		// S2: one byte ( SCB_* ) per surface of globalShadows, in chain order; NULL = every surface reaches every side
 	int				numShadowCasterBits;	// the length of that chain when the decide pass walked it
 	bool			shadowFullGather;		// S2c: set by R_AddSingleLight: the chain holds every cacheable caster of the light's volume, whatever the camera sees
 	byte			shadowActiveSides;		// S2c: one bit per side that an ACTIVE caster of a cached light reaches; the backend draws no active pass into the others
 	// ---- END TRACK S ----
+	// ---- TRACK J ( WP-J10 ): in the struct's 2-byte tail padding, after a pointer, an int and two bytes on every ABI ( it keeps its 1264 bytes ) ----
+	byte			shadowSoftHalvings;		// the halvings the softness drew the map below its picked size ( 0 = today ); the light's receiver bias grows with them ( R_SoftShadowBiasScale on a sun, R_SoftShadowDepthShift elsewhere )
+	// ---- END TRACK J ----
+	byte			shadowAllocatedSides;	// S2: cube faces of an uncached omni light selected for atlas placement ( 0x3F = all )
 };
 
 //puncho start - reconcile: 1264 bytes with X0/track S, still ten 128-byte frame units ( 1280 );
@@ -489,6 +549,59 @@ struct viewLight_t
 	static_assert( sizeof( viewLight_t ) == 1264, "viewLight_t must keep its size: put an emitter's data in viewEmitter_t" );
 #endif
 //puncho end
+
+// ---- TRACK J ( WP-J10 ): the receiver bias of a light whose softness drew its map `halvings` times smaller. The 16 filter taps then
+// reach as many times farther over the receiver in world units, where a curved one ( a sphere ) bends away from the plane the bias
+// covers and bands itself ( rings under a softened sun; stepped stripes on a sphere close to a softened local light, the owner's
+// screenshots 2026-12-01 ). No halving changes nothing, bit for bit.
+// A sun ( orthographic cascades: depth is linear in distance ): its receiver depth scale ( r_shadowMapSunDepthBiasScale ) has its
+// 1 - scale grown r_shadowSoftnessSunBias times a halving. ----
+extern idCVar r_shadowSoftnessSunBias;
+ID_INLINE float R_SoftShadowBiasScale( const float scale, const int halvings )
+{
+	if( halvings <= 0 )
+	{
+		return scale;
+	}
+	const float grow = idMath::ClampFloat( 1.0f, 8.0f, r_shadowSoftnessSunBias.GetFloat() );
+	return 1.0f - ( 1.0f - scale ) * idMath::Pow( grow, float( halvings ) );
+}
+// ---- A point or spot light ( perspective maps: depth is A - B / d, d the distance along the map's axis ): a scale on the depth would
+// shift the receiver by a distance growing with d squared ( 129 units at d 512, Neon's review of the first form ). Instead the depth
+// row is rewritten so the receiver is tested at d / ( 1 + k ): row2' = ( 1 + k ) row2 - k A row3, with A = row2.xyz . row3.xyz /
+// | row3.xyz |^2 ( row2.xyz is A row3.xyz for any affine model matrix folded in ), a shift of k d / ( 1 + k ), so a constant number of
+// the map's texels at every distance. k = r_shadowSoftnessLocalBias times ( 2^halvings - 1 ), the growth of the taps' reach in texels
+// of the picked map. Applied to the forward rows ( R_BuildShadowRows ) and the legacy matrices alike; a row without a perspective w
+// ( none here ) is left ----
+extern idCVar r_shadowSoftnessLocalBias;
+ID_INLINE void R_SoftShadowDepthShift( float* row2, const float* row3, const int halvings )
+{
+	if( halvings <= 0 )
+	{
+		return;
+	}
+	const float k = idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 );
+	const float w2 = row3[0] * row3[0] + row3[1] * row3[1] + row3[2] * row3[2];
+	if( k <= 0.0f || !( w2 > 0.0f ) )
+	{
+		return;
+	}
+	const float A = ( row2[0] * row3[0] + row2[1] * row3[1] + row2[2] * row3[2] ) / w2;
+	for( int i = 0; i < 4; i++ )
+	{
+		row2[i] = ( 1.0f + k ) * row2[i] - k * A * row3[i];
+	}
+}
+ID_INLINE float R_SoftShadowInvDepthShift( const int halvings )
+{
+	if( halvings <= 0 )
+	{
+		return 1.0f;
+	}
+	const float k = idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 );
+	return ( k > 0.0f ) ? ( 1.0f / ( 1.0f + k ) ) : 1.0f;
+}
+// ---- END TRACK J ----
 
 /*
 ====================
@@ -535,10 +648,12 @@ struct viewEntity_t
 	bool					noGlow;					// WP-J21: renderEntity_t::noGlow, copied the same way ( review R2-N4 )
 
 	bool					weaponDepthHack;
+	bool					noShadow;				// WP-SSS0 ( Wave 4B ): renderEntity_t::noShadow, copied in R_AddSingleModel
 	//puncho - E-R4-3 (L-D1): the definition's xrayIndex (0 to 2), copied at the top of R_AddSingleModel (it was copied in the
 	// serial portal walk, one more cache line of every definition there): the back end must not read entityDef, which a game
 	// tic may free while this frame waits for the back end. In the padding after the bools
 	byte					xrayIndex;
+	bool					isBeamOrMd3;			// WP-E1 (Wave 2C): legacy beam/MD3 entities reuse parms 8..11; ignore parm10 bake boost
 	float					modelDepthHack;
 
 	// two frames ( viewDef_t::renderOrigin ): the backend reads only the relative one
@@ -623,6 +738,14 @@ struct calcEnvprobeParms_t
 	int								probeIndex;				// for SH copy-back (irradiance job)
 	idVec3							shIrradiance[9];		// out: L2 SH coefficients (irradiance job only)
 
+	// ---- TRACK J ( WP-J34 ) ----
+	int								ownsFaces;				// 1: this job frees radiance[] ( before: the radiance job, its irradiance twin sharing them )
+	int								gpuBlurred;				// 1: outFaces came from the GPU blur; no CalculateRadianceJob runs
+	halfFloat_t*					gpuLevels;				// compareBlur: the GPU's levels ( every level's six faces in order, 3 halves a texel )
+	float*							gpuSums;				// compareBlur: the GPU's floats before the store, the same layout
+	float*							cpuSums;				// compareBlur: CalculateRadianceJob's floats before the store
+	// ---- END TRACK J ----
+
 	//puncho start - concurrency TB1a/TB1b: the bake's tables, read-only in the job; NULL runs today's conversions
 	const float*					halfToFloat;			// bakeContext_t::halfToFloat
 	const idVec3*					ggxH;					// radiance job: bakeContext_t::ggxH
@@ -632,8 +755,10 @@ struct calcEnvprobeParms_t
 
 #define STORE_LIGHTGRID_SHDATA 0
 
-static const int LIGHTGRID_IRRADIANCE_BORDER_SIZE = 2;	// one pixel border all around the octahedron so 2 on each side
-static const int LIGHTGRID_IRRADIANCE_SIZE = 14 + LIGHTGRID_IRRADIANCE_BORDER_SIZE;
+// ---- TRACK J ( WP-J6 ) ----
+static const int LIGHTGRID_IRRADIANCE_BORDER_SIZE = 2;	// 2 texels of border on each side (4 per axis), 12 interior texels per 16x16 tile
+static const int LIGHTGRID_IRRADIANCE_SIZE = 12 + 2 * LIGHTGRID_IRRADIANCE_BORDER_SIZE;
+// ---- END TRACK J ----
 
 //puncho start - concurrency TB1c: one source texel of the light-grid job's SH projection, everything the job
 // computes before it reads radiance, from the functions it calls; only valid texels, in its ( side, x, y ) order
@@ -646,6 +771,42 @@ struct lightGridShSample_t
 };
 //puncho end
 
+// ---- TRACK J ( WP-J7 ) ----
+static const int LIGHTGRID_COSINE_FACE_SIZE = 32;
+static const int LIGHTGRID_COSINE_BINS = 6 * LIGHTGRID_COSINE_FACE_SIZE * LIGHTGRID_COSINE_FACE_SIZE;
+static const float LIGHTGRID_VALID_FLOOR = 2.44140625e-4f;	// 2^-12 (FP16 0x0C00 = 3072): exact in R11G11B10F & all BC6H modes, sum 7.32e-4 > 1e-4
+
+struct lightGridCosineSample_t
+{
+	float							texelArea;
+	int								face;
+	int								texel;
+	int								bin;
+};
+
+struct lightGridCosineTable_t
+{
+	idVec3							binDirs[LIGHTGRID_COSINE_BINS];
+	lightGridCosineSample_t*		samples;
+	int								numSamples;
+};
+// ---- END TRACK J ----
+
+// ---- TRACK J ( WP-J33 ) ----
+// the ray bake's bounce-0 store, per probe: the linear part of bounce 0, added by every later bounce instead of tracing
+// the direct light again. Direct cosine sum: the tile before D5 and the floor ( LIGHTGRID_IRRADIANCE_SIZE^2 RGB, after
+// the 1 / pi ) and the three dipoles D5 reads ( 9 floats ): 777 floats, 3,108 bytes. -harmonics: the 25 RGB L4
+// coefficients before the projection's evaluation ( the first 75 floats )
+static const int LIGHTGRID_BOUNCE0_TILE_FLOATS = LIGHTGRID_IRRADIANCE_SIZE * LIGHTGRID_IRRADIANCE_SIZE * 3;
+static const int LIGHTGRID_BOUNCE0_FLOATS = LIGHTGRID_BOUNCE0_TILE_FLOATS + 9;
+enum
+{
+	LIGHTGRID_BOUNCE0_NONE,
+	LIGHTGRID_BOUNCE0_STORE,
+	LIGHTGRID_BOUNCE0_ADD
+};
+// ---- END TRACK J ----
+
 struct calcLightGridPointParms_t
 {
 	// input
@@ -657,6 +818,17 @@ struct calcLightGridPointParms_t
 	const lightGridShSample_t*		shTable;				// bakeContext_t::shTable
 	int								shTableNum;
 	//puncho end
+
+	// ---- TRACK J ( WP-J7 ) ----
+	const lightGridCosineTable_t*	cosineTable;			// bakeContext_t::cosineTable; NULL with -exactSh
+	float							dirGain;				// 1.0 on non-final bounces; >= 1.0 on last bounce
+	bool							useHarmonics;			// false ( the default ): the tile is the direct cosine sum of the six faces
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J33 ) ----
+	int								faceSize;				// side of the six faces in radiance[] and of the tables: ENVPROBE_CAPTURE_SIZE, or the ray bake's rayFace ( 32, 64, 128, 256 )
+	float*							bounce0;				// ray bake only, else NULL: this probe's LIGHTGRID_BOUNCE0_FLOATS in the bake's bounce-0 store
+	int								bounce0Mode;			// LIGHTGRID_BOUNCE0_NONE / _STORE ( bounce 0 writes its linear part ) / _ADD ( a later bounce adds it )
+	// ---- END TRACK J ----
 
 	int								outWidth;				// LIGHTGRID_IRRADIANCE_SIZE
 	int								outHeight;
@@ -680,6 +852,18 @@ static const int ENVPROBE_JOBLIST_MAX_JOBS = 2048;			// the jobs tr.envprobeJobL
 // ( DrawViewInternal, "Blit_EnvProbeRendered" ). Nothing else reads it
 static const int RDF_BAKE_NODISPLAY = BIT( 30 ); //puncho - reconcile: a high bit, clear of the RDF_ list in RenderWorld.h, which grows upward from bit 6
 
+// ---- TRACK J ( WP-J34 ): the probe bake's capture views, renderer-internal high bits beside RDF_BAKE_NODISPLAY.
+// RDF_PROBECAPTURE on both drawings of a probe face ( with RDF_IRRADIANCE, without RDF_NOAMBIENT ): the ambient pass draws
+// the light grid's bounce, R_FindClosestEnvironmentProbes leaves the view no probe, reflection stages and the G-buffer fill
+// are skipped. RDF_PROBEHARMONICS on the second drawing, the harmonics'. noBounce draws as before ( RDF_NOAMBIENT ) ----
+static const int RDF_PROBECAPTURE = BIT( 29 );
+static const int RDF_PROBEHARMONICS = BIT( 28 );
+// PB-3 ( a ): the reflection's drawing fixes the ambient term at the screen's r_lightScale x r_forceAmbient at the defaults
+// ( 3 x 0.5 ), as a capture fixes the direct light at 3; the harmonics' drawing at WP-J28's 1, the grid's own
+static const float ENVPROBE_BOUNCE_AMBIENT_REFLECTION = 1.5f;
+static const float ENVPROBE_BOUNCE_AMBIENT_HARMONICS = 1.0f;
+// ---- END TRACK J ----
+
 enum bakeStage_t
 {
 	BAKE_STAGE_SETUP,				// argument checks done: map hints, grid layout, old files, the tables
@@ -692,6 +876,13 @@ enum bakeStage_t
 	BAKE_STAGE_JOB_WAIT,			// job set-up, Submit and Wait
 	BAKE_STAGE_WRITE,				// assemble and write: atlas, EXR, depth cube, BC6, SH sidecar, .lightgrid
 	BAKE_STAGE_RELOAD,				// images read back in: LoadLightGridImages, ImageFromFile, Reload
+	// ---- TRACK J ( WP-J34 ): the probe bake's GPU blur, encode jobs and second drawing ----
+	BAKE_STAGE_GPU_UPLOAD,			// the faces decoded to floats and their upload recorded
+	BAKE_STAGE_GPU_BLUR,			// the dispatches, their execution and the wait
+	BAKE_STAGE_GPU_READBACK,		// the staging buffer mapped and unpacked into the levels
+	BAKE_STAGE_ENCODE_JOBS,			// the BC6H encode jobs, submitted and waited for
+	BAKE_STAGE_SECOND_DRAWING,		// the harmonics' drawing of every face: its draw, closeout and readback
+	// ---- END TRACK J ----
 	BAKE_STAGE_COUNT
 };
 
@@ -706,6 +897,11 @@ struct bakeContext_t
 	idVec3*							ggxH;					// environment: [( mip - 1 ) * samples + s]; NULL with -exactGgx
 	lightGridShSample_t*			shTable;				// light grid: NULL with -exactSh
 	int								shTableNum;
+	// ---- TRACK J ( WP-J7 ) ----
+	lightGridCosineTable_t*			cosineTable;			// light grid: direct cosine integral table; NULL with -exactSh
+	float							activeDirGain;			// current bounce's D5 gain (1.0 until last bounce)
+	bool							useHarmonics;			// light grid: true makes each tile from the probe's L4 harmonics, as bakes before WP-J7 did
+	// ---- END TRACK J ----
 	int								nonFinitePixels;		// capture pixels the readback set to black because they were not finite ( D17 )
 
 	int								oldJitter;				// r_shadowMapRandomizeJitter
@@ -728,6 +924,13 @@ struct bakeContext_t
 
 	uint64							startMicroSec;
 	bakeStageStats_t				stats;
+	// ---- TRACK J ( WP-J28 ) ----
+	float							bounceGain;				// capture AmbientPass multiplier ( default 1.0 )
+	bool							lightGridCapture;		// true while bakeLightGrids captures; false in every other bake
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J33 ) ----
+	int								lightGridFaceSize;		// the faces the light-grid jobs read and the tables are built for; 0 reads as ENVPROBE_CAPTURE_SIZE
+	// ---- END TRACK J ----
 };
 //puncho end
 
@@ -794,6 +997,29 @@ struct shadowSkipSet_t
 	bool		valid;					// false until the decide pass of track S fills the rest
 };
 
+// ---- WP-PPR0..2 / H4 ( Wave 3C ): CPU -> GPU planar reflector cluster descriptor ( 96 B, 16-byte aligned ) ----
+static const int PPR_MAX_PLANES = 8;
+
+struct alignas( 16 ) pprPlane_t
+{
+	idVec4		plane;				// xyz = unit normal ( renderOrigin-relative ), w = d ( dot( n, x ) + d = 0 )
+	idVec4		centerAndExtU;		// xyz = cluster center ( renderOrigin-relative ), w = halfExtentU
+	idVec4		axisUAndExtV;		// xyz = unit axis U, w = halfExtentV
+	idVec4		axisVAndPad;		// xyz = unit axis V, w = 0
+	int			scissor[4];			// top-down NVRHI pixel rect [ x1, y1, x2, y2 ] inclusive in view coords
+	uint32		meta[4];			// [0] = occluderMask, [1] = atlasOffset ( WP-PPR2 ), [2] = atlasStride ( WP-PPR2 ), [3] = flags ( bit0 = translucent, bit1 = external H4 )
+};
+compile_time_assert( sizeof( pprPlane_t ) == 96 );
+
+struct pprView_t
+{
+	int			numOpaquePlanes;
+	int			numTranslucentPlanes;
+	pprPlane_t	opaquePlanes[ PPR_MAX_PLANES ];
+	pprPlane_t	translucentPlanes[ PPR_MAX_PLANES ];
+};
+// ---- END WP-PPR0..2 ----
+
 struct viewDef_t
 {
 	lightGatherArea_t* lightGatherAreas;
@@ -850,10 +1076,60 @@ struct viewDef_t
 	bool				invalidateHistory;		// first main view after a map load: the backend drops previous-frame state
 
 	bool                isObliqueProjection;    // true if this view has an oblique projection
+	// ---- TRACK T ( WP-T1 ): the soft-particle cvars as this view's front end read them; the back end and the cull read
+	// these, never the cvars, so a console change lands on both in the same frame ----
+	bool				softParticles;			// r_softParticles
+	int					softParticlesDebug;		// r_softParticlesDebug
+	float				softParticlesDistance;	// r_softParticlesDistance, at least 1
+	float				softParticlesNearStart;	// r_softParticlesNearStart, at least 0
+	float				softParticlesNearLength;	// r_softParticlesNearLength ( 0: no near fade )
+	// ---- END TRACK T ----
 	int					numClipPlanes;			// mirrors will often use a single clip plane
 	idPlane				clipPlanes[MAX_CLIP_PLANES];		// in world space, the positive side
 	// of the plane is the visible side
 	idScreenRect		viewport;				// in real pixels and proper Y flip
+
+	// ---- TRACK J ( WP-J32 ): supersampling. A scaled view ( superSample above 1 ) draws its scene into the render-size
+	// images in the viewport above, which is windowRect scaled edge by edge ( R_SupersampleRect ); the shrink after TAA
+	// writes windowRect, where the tonemap, the bloom and the post process then work. Every other view has superSample 1
+	// ( 0 in a cleared view counts as 1 ) and windowRect equal to its viewport. Mirror and portal subviews copy their
+	// parent's view and follow it ----
+	idScreenRect		windowRect;				// the view's place in the window, in window pixels
+	float				superSample;			// the view's factor an axis: 1, or 1.25 to 2 in quarters
+	bool				readsSceneCopy;			// a surface of the view reads the first copy of the screen ( set by R_LinkDrawSurfToView )
+	bool				readsCurrentRender;		// a surface of the view reads _currentRender ( set by R_LinkDrawSurfToView )
+	// ---- END TRACK J ----
+	// ---- TRACK K ( WP-K4 ) ----
+	bool				ssrSurfaces;			// a surface of the view has a material with the keyword "ssr" and is not translucent ( set by R_LinkDrawSurfToView, cleared by R_RenderView )
+	bool				ssrBlood;				// WP-K6: a surface of the view draws the blood stage ( reflect2 over bump ), which reads the chain ( the same )
+	bool				hasBumpyEnv2;			// any active bumpyenvironment2 stage (including weapon/probe) that may sample _currentNormals
+	// ---- TRACK K end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): set by R_LinkDrawSurfToView when a drawSurf material uses decalNormals ----
+	bool				hasDecalNormals;
+	bool				hasDecalRoughness;
+	// ---- END WP-DEC1 ----
+	// ---- WP-PPR0..2 ( Wave 3C ): cleared in R_RenderView, set by R_LinkDrawSurfToView / R_ExtractPprPlanes ----
+	bool				pprOpaqueSurfaces;
+	bool				pprTranslucentSurfaces;
+	pprView_t*			pprView;
+	// ---- END WP-PPR0..2 ----
+	struct ssrRtView_t*	ssrRtView;				// WP-RTSSR: frontend scene snapshot for RT fallback (frame memory)
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): set by R_LinkDrawSurfToView when an MF_SSS drawSurf is visible ----
+	bool				hasSssSurfaces;
+	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): refractive / frosted / hero mirror view flags ----
+	bool				isRefractMirror;			// true only on the opt-in hero planar mirror subview (WP-J25)
+	bool				hasRefractSurfaces;			// at least one MF_REFRACT drawSurf linked in this view
+	bool				hasRefractFrostSurfaces;	// at least one MF_REFRACT drawSurf needs _currentRenderFrost
+	bool				hasRefractMirrorSurfaces;	// at least one MF_REFRACT drawSurf has mirrorRenderMap
+	bool				hasHeroMirrorPlane;			// true when one hero mirror plane was rendered for this view
+	idPlane				heroMirrorPlane;			// world-space plane of the active hero mirror
+	// ---- END WP-J15 & WP-J25 ----
+	// ---- TRACK J ( WP-J17 ): the view's projection takes TAA's jitter: the frame runs TAA and the view is not a capture
+	// ( R_SetupProjectionMatrix; the offset itself may be 0 at r_taaJitter 0 ). The shadow filter rotates and SSAO reads the
+	// jitter only where this holds, so a view without TAA draws a still picture on a still camera ----
+	bool				taaJittered;
+	// ---- END TRACK J ----
 
 	idScreenRect		scissor;
 	// for scissor clipping, local inside renderView viewport
@@ -879,6 +1155,12 @@ struct viewDef_t
 	// RB begin
 	frustum_t			frustums[MAX_FRUSTUMS];					// positive sides face outward, [4] is the front clip plane; [FRUSTUM_PRIMARY] is absolute, the cascade planes are relative
 	float				frustumSplitDistances[MAX_FRUSTUMS];
+	// ---- TRACK J ( WP-J17 ): each cascade split's radius about the centre of its eight corners, from its near and far and the
+	// view's field of view alone ( R_SetupSplitFrustums ): a cascade snapped without TAA takes its texel size from it, which
+	// turning the camera then does not change ( the reviews' cascade-snap finding: corners through an inverted matrix carry
+	// float noise ) ----
+	float				frustumSplitRadius[MAX_FRUSTUMS];
+	// ---- END TRACK J ----
 	idRenderMatrix		frustumMVPs[MAX_FRUSTUMS];				// relative to renderOrigin ( from worldSpace.modelViewMatrix )
 	float				shadowCascadeFar;						// view-space far of the last sun cascade; beyond it surfaces are lit; frame data, uploaded for the cascade select
 	// RB end
@@ -905,6 +1187,9 @@ struct viewDef_t
 	idVec4				radianceImageBlends;		// blending weights
 	idVec4				probePositionsRel[3];		// .w keeps its meaning ( depth-cube valid flag ); only used by parallax correction
 	idVec4				shIrradiance[9];			// CPU pre-blended L2 SH for envprobe diffuse path
+	// ---- TRACK J ( WP-J35 ) ----
+	idVec4				probeGuardSH[9];			// the three probes' luminance harmonics, folded for the guard ( .xyz = probe 1..3; .w of 0..2: has harmonics )
+	// ---- END TRACK J ----
 
 	Framebuffer*		targetRender;				// SP: The framebuffer to render to
 
@@ -920,10 +1205,16 @@ struct viewDef_t
 	struct shadowCacheView_t* 	shadowCacheView;	// S, frame memory
 	struct lightListView_t* 	lightListView;		// F, frame memory
 	struct froxelView_t* 		froxelView;			// V, frame memory
-	struct recordLight_t* 		recordLights;		// C1 table, frame memory; NULL when the view builds no tables
+	struct mediaView_t* 		mediaView;			// TRACK M ( WP-M1b ): the view's placed fog volumes, frame memory ( R_MediaVolumesCullView ); NULL = none
+	struct fogMedium_t*			mediaFallback;		// TRACK M ( WP-B1, review L-1 ): r_fieldFog 0: the placed volumes as V4's boxes, sigma unscaled, frame memory ( R_MediaVolumesCullView ); NULL = none
+	int*						mediaFallbackStamps;	// [ numMediaFallback ] what each box adds to the list's stamp sum
+	int							numMediaFallback;
+	struct recordLight_t*		recordLights;		// C1 table, frame memory; NULL when the view builds no tables
 	int							numRecordLights;
 	struct shadowRow_t* 		shadowRows;			// C2 table, filled by the backend in R_BuildShadowRows from the backend's own memory; the frontend allocates nothing here and the backend never calls R_FrameAlloc
 	int							numShadowRows;
+	struct shadowRow_t*			causticRows;		// WP-J16: analytical caustics descriptors for this view (frame-allocated only when numCausticRows > 0)
+	int							numCausticRows;
 	struct shadowCacheOp_t* 	shadowOps;			// D36: the decide pass's ops for this view ( S defines the struct ); frame memory allocated by the decide pass ( frontend, track S )
 	int							numShadowOps;
 	shadowSkipSet_t				shadowSkipSet;		// D36: what the decide pass saw; the atlas pass takes the cascade count, the single-side setting and the face angle from it, and reads the two on/off cvars itself
@@ -949,6 +1240,52 @@ ID_INLINE idVec3 R_RelativeEye( const viewDef_t* viewDef )
 	}
 	return ( idVec3d( viewDef->renderView.vieworg ) - viewDef->renderOrigin ).ToVec3();
 }
+
+// ---- WP-PPR0 / H4 ( Wave 3C ): zero-authoring planar reflector extraction & external plane hook ----
+void R_ExtractPprPlanes( viewDef_t* viewDef );
+void R_PprRegisterExternalPlane( const viewDef_t* viewDef, const idPlane& worldPlane, const idBounds& worldBounds, bool translucent = true );
+void R_PprClearExternalPlanes();
+// ---- END WP-PPR0 / H4 ----
+
+// ---- TRACK J ( WP-J32 ): supersampling's sizes ( supersample-2026-11-27/00-PROPOSAL.md, 2.1 and 2.2 ) ----
+// A length in window pixels times the factor, which is held in quarters of a pixel an axis ( 4 = 1, 6 = 1.5, 8 = 2 ),
+// rounded half up. The one rounding the render size, every scaled viewport and every image generator take, so that a
+// full-window view fills the render-size images exactly
+ID_INLINE int R_SupersampleScale( const int x, const int quarters )
+{
+	return ( x * quarters + 2 ) >> 2;
+}
+
+// a rectangle in window pixels scaled edge by edge: its first pixel's scaled edge to the scaled edge past its last pixel
+ID_INLINE idScreenRect R_SupersampleRect( const idScreenRect& rect, const int quarters )
+{
+	idScreenRect scaled = rect;
+	scaled.x1 = ( short )R_SupersampleScale( rect.x1, quarters );
+	scaled.y1 = ( short )R_SupersampleScale( rect.y1, quarters );
+	scaled.x2 = ( short )( R_SupersampleScale( rect.x2 + 1, quarters ) - 1 );
+	scaled.y2 = ( short )( R_SupersampleScale( rect.y2 + 1, quarters ) - 1 );
+	return scaled;
+}
+
+// a view drawn at a render size above its place in the window
+ID_INLINE bool R_ViewIsScaled( const viewDef_t* viewDef )
+{
+	return viewDef->superSample > 1.0f;
+}
+
+// where the view's picture is after the shrink: the place in the window of a scaled view, the viewport of any other
+ID_INLINE const idScreenRect& R_ViewWindowRect( const viewDef_t* viewDef )
+{
+	return R_ViewIsScaled( viewDef ) ? viewDef->windowRect : viewDef->viewport;
+}
+
+// the view's factor in quarters of a pixel an axis ( 4 in every view that is not scaled ): the sizes that keep their size
+// on the screen ( 2.5 ) are a window-pixel size times it, so each product is whole
+ID_INLINE int R_ViewSupersampleQuarters( const viewDef_t* viewDef )
+{
+	return R_ViewIsScaled( viewDef ) ? idMath::Ftoi( viewDef->superSample * 4.0f + 0.5f ) : 4;
+}
+// ---- END TRACK J ----
 
 
 // complex light / surface interactions are broken up into multiple passes of a
@@ -992,6 +1329,7 @@ enum renderCommand_t
 	RC_COPY_RENDER,
 	RC_POST_PROCESS,		// postfx after scene rendering is done but before GUI rendering
 	RC_CRT_POST_PROCESS,	// CRT simulation after everything has been rendered on the final swapchain image
+	RC_LIGHT_SETS,			// TRACK J ( WP-J29 ): the light sets' live atlases rewritten ( RenderWorld_lightsets.cpp ) before the view that asked
 };
 
 struct emptyCommand_t
@@ -1005,6 +1343,15 @@ struct setBufferCommand_t
 	renderCommand_t		commandId;
 	renderCommand_t* 	next;
 	int					buffer;
+	// ---- TRACK J ( WP-J32 ): every frame's commands start with one; it carries the front end's decision for the frame's
+	// views to the back end, which makes its images at that size at the head of the frame ----
+	int					superSampleQuarters;	// the factor an axis in quarters, the cap applied ( 4: no supersampling )
+	bool				superSampleTaa;			// TAA's images at the render size too ( supersampling with TAA )
+	int					superSampleWindow[2];	// the window's size the factor was capped for and the views were scaled at
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): MSAA's count for the frame's main view ( 1: none ); the back end makes its targets for it ----
+	int					msaaSamples;
+	// ---- END TRACK J ----
 };
 
 struct drawSurfsCommand_t
@@ -1164,14 +1511,8 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_POST_PROCESS_CRT,
 
 	BINDING_LAYOUT_BLIT,
-	BINDING_LAYOUT_DRAW_AO,
-	BINDING_LAYOUT_DRAW_AO1,
 
 	BINDING_LAYOUT_BINK_VIDEO,
-
-	// SMAA
-	BINDING_LAYOUT_SMAA_EDGE_DETECTION,
-	BINDING_LAYOUT_SMAA_WEIGHT_CALC,
 
 	// NVRHI render passes specific
 	BINDING_LAYOUT_MIPMAPGEN,
@@ -1180,8 +1521,6 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_TAA_RESOLVE,
 
 	BINDING_LAYOUT_TONEMAP,
-	BINDING_LAYOUT_HISTOGRAM,
-	BINDING_LAYOUT_EXPOSURE,
 
 	// X0: the forward light-list pass ( track F ) and the froxel-fog twins ( track V )
 	BINDING_LAYOUT_FORWARD,
@@ -1195,6 +1534,63 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_DRAW_INTERACTION_FOG,
 	BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG,
 
+	// ---- TRACK T ( WP-T1 ) ----
+	BINDING_LAYOUT_TEXTURE_SOFT,
+	BINDING_LAYOUT_TEXTURE_SOFT_FOG,
+	// ---- END TRACK T ----
+	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program for materials with the keyword "ssr": the forward's parm set 9
+	// ( and its ring ), the material's normal and specular, two samplers; and its census rows ( ssrCensus ), which add the base
+	// colour, the BRDF table and the counters ----
+	BINDING_LAYOUT_SSR_GBUFFER,
+	BINDING_LAYOUT_SSR_GBUFFER_SKINNED,
+	BINDING_LAYOUT_SSR_CENSUS,
+	BINDING_LAYOUT_SSR_CENSUS_SKINNED,
+	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ): the SSR twins of the opaque _ext forward and ambient rows: their bases' layouts with the resolved
+	// reflections at t26 in set 2 ( LEDGER ruling 8 ), on their bases' parm rings ----
+	BINDING_LAYOUT_FORWARD_SSR,
+	BINDING_LAYOUT_FORWARD_SSR_SKINNED,
+	BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR,
+	BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED,
+	// ---- TRACK K end ----
+	// ---- TRACK L ( WP-L1 ): interactionSM _xlf twins ( t8 atlas, t9 rows, s4 LinearClamp ) ----
+	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL,
+	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED,
+	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG,
+	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG,
+	// ---- TRACK L end ----
+	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants ( t1 specular mask ) ----
+	BINDING_LAYOUT_TEXTURE_EMISSIVE,
+	BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG,
+	// ---- END WP-E1 ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): _currentNormals decal stamp layouts ( 2 textures or 2 textures + prev normals ) ----
+	BINDING_LAYOUT_DECAL_NORMALS,
+	BINDING_LAYOUT_DECAL_NORMALS_SKINNED,
+	BINDING_LAYOUT_DECAL_NORMALS_RMW,
+	BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED,
+	// ---- END WP-DEC1 ----
+	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layouts ----
+	BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR,
+	BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED,
+	// ---- END WP-PPR2 ----
+	// ---- WP-DL0/1 ( Wave 3D ): one-pass Forward+ dual-layer PBR & brush-blend decal layouts ----
+	BINDING_LAYOUT_GBUFFER_DUAL,
+	BINDING_LAYOUT_FORWARD_DUAL,
+	// ---- END WP-DL0/1 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Forward+ and interactionSM _xsss layouts ( t27 SSS profile buffer ) ----
+	BINDING_LAYOUT_FORWARD_SSS,
+	BINDING_LAYOUT_FORWARD_SSS_SKINNED,
+	BINDING_LAYOUT_INTERACTION_SM_SSS,
+	BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED,
+	BINDING_LAYOUT_INTERACTION_SM_SSS_FOG,
+	BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG,
+	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refract/frost/mirror layouts sharing Set 9 ring ----
+	BINDING_LAYOUT_REFRACT,
+	BINDING_LAYOUT_REFRACT_SKINNED,
+	BINDING_LAYOUT_REFRACT_FOG,
+	BINDING_LAYOUT_REFRACT_SKINNED_FOG,
+	// ---- END WP-J15 & WP-J25 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -1330,6 +1726,20 @@ public:
 	bool					takingEnvprobe;
 	bool					invalidateViewHistory;	// set by InitFromMap, consumed by the next main view ( viewDef_t::invalidateHistory )
 
+	// ---- TRACK J ( WP-J32 ): the frame's supersampling: decided when its commands start ( R_SupersampleFrameDecide ) and
+	// again at its first RenderScene where the window or a cvar changed since ( R_SupersampleFrameRefresh ); every view
+	// the frame builds is scaled by it, and the frame's first command, which it is written into, carries it to the back end.
+	// One value, capped for the window size the views are built at ----
+	int						superSampleQuarters;	// 4: none
+	bool					superSampleTaa;
+	int						superSampleWindow[2];	// the window's size it was decided for
+	int						superSampleRefreshFrame;	// the frame whose first RenderScene checked it
+	setBufferCommand_t*		superSampleFrameHead;	// the first command of the frame being built; NULL outside a frame
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): the frame's MSAA count, decided with its supersampling ( 1: none ) ----
+	int						msaaSamples;
+	// ---- END TRACK J ----
+
 	int						frameCount;		// incremented every frame
 	int						viewCount;		// incremented every view (twice a scene if subviewed)
 	// and every R_MarkFragments call
@@ -1361,6 +1771,10 @@ public:
 
 	bool					drawSurfClampWarned;
 	performanceCounters_t	pc;					// performance counters
+
+	// ---- TRACK T ( WP-T2 ) ----
+	idSysInterlockedInteger	softParticleQuadsCulled;	// written by R_AddSingleModel jobs, folded into pc in R_AddModels
+	// ---- END TRACK T ----
 
 	viewEntity_t			identitySpace;		// can use if we don't know viewDef->worldSpace is valid
 
@@ -1419,6 +1833,24 @@ private:
 };
 
 extern idRenderSystemLocal	tr;
+
+// ---- TRACK J ( WP-J28 ) ----
+// a capture view of bakeLightGrids: the probes and their reflections stay out of the grid's bounces
+ID_INLINE bool R_LightGridCaptureView( const viewDef_t* viewDef )
+{
+	return viewDef != NULL && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 && tr.bake != NULL && tr.bake->lightGridCapture;
+}
+// ---- END TRACK J ----
+
+// ---- TRACK J ( WP-J34 ) ----
+// a capture view of bakeEnvironmentProbes with bounce light: the light grid's bounce in the ambient pass, the probes and
+// their reflections out, no G-buffer fill
+ID_INLINE bool R_ProbeCaptureView( const viewDef_t* viewDef )
+{
+	return viewDef != NULL && ( viewDef->renderView.rdflags & RDF_PROBECAPTURE ) != 0;
+}
+// ---- END TRACK J ----
+
 extern idRenderBackend		backEnd;
 extern glconfig_t			glConfig;		// outside of TR since it shouldn't be cleared during ref re-init
 
@@ -1436,7 +1868,9 @@ extern idCVar r_useValidationLayers;
 extern idCVar r_vidMode;					// video mode number
 extern idCVar r_displayRefresh;				// optional display refresh rate option for vid mode
 extern idCVar r_fullscreen;					// 0 = windowed, 1 = full screen
-extern idCVar r_antiAliasing;				// anti aliasing mode, SMAA, TXAA, MSAA etc.
+// ---- TRACK J ( WP-J32 ): SMAA removed ----
+extern idCVar r_antiAliasing;				// anti aliasing mode: none, SSAA, TAA, Yes ( MSAA + TAA ), MSAA; antiAliasingMode_t ( WP-J17 )
+// ---- END TRACK J ----
 
 extern idCVar r_znear;						// near Z clip plane
 extern idCVar r_cameraRelative;				// 1 = per-view matrices relative to the eye ( viewDef_t::renderOrigin )
@@ -1499,10 +1933,13 @@ extern idCVar r_useShadowDepthBounds;		// use depth bounds test on individual sh
 // RB begin
 extern idCVar r_useShadowAtlas;				// temporary for perf testing: pack shadow maps into big atlas
 // RB end
+extern idCVar r_shadowFaceFrustumCull;		// S2: cull empty/outside cube faces of uncached omni lights
+extern idCVar r_shadowCacheTransientBypass;	// S-SPLIT: keep transient lights out of shadow cache
 //puncho start
 extern idCVar r_profileLights;				// per-light Optick events: 0 off, 1 emitters, 2 all lights
 extern idCVar r_showEmitters;				// emitter debug view: 0 off, 1 falloff t, 2 spot mask, 3 pattern, 4 unlit inside the volume
 extern idCVar r_emitterEarlyOut;			// emitter pixels the light cannot reach skip the shadow taps
+extern idCVar r_emitterTightSpotBounds;		// intersect spot-emitter world bounds and screen scissor with the tight cone-sphere OBB
 //puncho end
 
 extern idCVar r_skipStaticInteractions;		// skip interactions created at level load
@@ -1540,7 +1977,7 @@ extern idCVar r_showUpdates;				// report entity and light updates and ref count
 extern idCVar r_showDynamic;				// report stats on dynamic surface generation
 extern idCVar r_showIntensity;				// draw the screen colors based on intensity, red = 0, green = 128, blue = 255
 extern idCVar r_showTrace;					// show the intersection of an eye trace with the world
-extern idCVar r_showDepth;					// 1 = main depth as linear distance, 2 = SSAO input, 3 = Hi-Z mip 0, 4 = probe capture
+extern idCVar r_showDepth;					// 1 = main depth as linear distance, 2 = ambient occlusion's input ( the main depth ), 3 = Hi-Z mip 0, 4 = probe capture
 extern idCVar r_showTris;					// enables wireframe rendering of the world
 extern idCVar r_showSurfaceInfo;			// show surface material name under crosshair
 extern idCVar r_showNormals;				// draws wireframe normals
@@ -1602,8 +2039,22 @@ extern idCVar r_shadowMapImageSize;
 extern idCVar r_shadowMapJitterScale;
 //extern idCVar r_shadowMapBiasScale;
 extern idCVar r_shadowMapRandomizeJitter;
+// ---- TRACK J ( WP-J17 ): the shadow filter's per-frame rotation ( r_shadowMapRandomizeJitter's frameCount % 64 ) only in a
+// view whose projection takes TAA's jitter: TAA averages the rotation into a smooth penumbra; without TAA it would boil, so
+// the rotation is held still ( the owner's "fold them in", 2026-11-28 ). With TAA running, and in every capture ( probe and
+// light-grid bakes, which take no jitter ), as before ( phase B, the Fable review's 9 ) ----
+ID_INLINE bool R_ShadowFilterRotates( const viewDef_t* viewDef )
+{
+	return r_shadowMapRandomizeJitter.GetBool() && viewDef != NULL && ( viewDef->taaJittered || ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) );
+}
+// ---- END TRACK J ----
 extern idCVar r_bakeClearEmptyFaceDepth;		//puncho - concurrency D14
 extern idCVar r_shadowMapSamples;
+extern idCVar r_dynamicShadowMaxSize;
+extern idCVar r_dynamicShadowSamples;
+// ---- MS ( S-b1 EXT ) ----
+extern idCVar r_shadingExtForce;
+// ---- END MS ----
 extern idCVar r_shadowMapSplits;
 extern idCVar r_shadowMapSplitWeight;
 extern idCVar r_shadowMapSplitFar;
@@ -1616,9 +2067,6 @@ extern idCVar r_shadowMapOccluderFacing;
 extern idCVar r_shadowMapRegularDepthBiasScale;
 extern idCVar r_shadowMapSunDepthBiasScale;
 
-extern idCVar r_hdrAdaptionRate;
-extern idCVar r_hdrMinLuminance;
-extern idCVar r_hdrMaxLuminance;
 extern idCVar r_hdrKey;
 extern idCVar r_hdrDebug;
 
@@ -1628,17 +2076,123 @@ extern idCVar r_ldrContrastOffset;
 extern idCVar r_forceAmbient;
 
 extern idCVar r_useSSAO;
+extern idCVar r_gtaoBentNormal;
+extern idCVar r_decalNormals;
+extern idCVar r_decalNormalsStrength;
+extern idCVar r_coneSpecularAO;
+extern idCVar r_ssrFogAttenuate;
+extern idCVar r_ppr;
+extern idCVar r_pprMaxPlanes;
+extern idCVar r_pprPlanarEpsilon;
+extern idCVar r_pprDebug;
+extern idCVar r_dualLayerPbr;
+extern idCVar r_decalBrushBlend;
+extern idCVar r_slotMode;
+extern idCVar r_pomMaxSteps;
+extern idCVar r_pomShadow;
+extern idCVar r_caustics;
+extern idCVar r_causticsScale;
+extern idCVar r_causticsLights;
+extern idCVar r_causticsDebug;
+extern idCVar r_sss;
+extern idCVar r_transmission;
+extern idCVar r_sssDebug;
+extern idCVar r_transmissionDebug;
+extern idCVar r_refract;
+extern idCVar r_refractFrost;
+extern idCVar r_refractDispersion;
+extern idCVar r_refractDebug;
+extern idCVar r_heroMirrors;
+extern idCVar r_mirrorMaxRes;
+extern idCVar r_particleOIT;
+extern idCVar r_particleOITDebug;
+extern idCVar r_particleOITHalfRes;
+extern idCVar r_useForwardLists;
 extern idCVar r_ssaoDebug;
-extern idCVar r_ssaoFiltering;
 extern idCVar r_useHierarchicalDepthBuffer;
+
+// ---- TRACK T ( WP-T1 ) ----
+extern idCVar r_softParticles;
+extern idCVar r_softParticlesDistance;
+extern idCVar r_softParticlesDebug;
+// ---- END TRACK T ----
+// ---- TRACK T ( WP-T2 ) ----
+extern idCVar r_softParticlesNearStart;
+extern idCVar r_softParticlesNearLength;
+extern idCVar r_softParticlesNearCull;
+// ---- END TRACK T ----
 
 extern idCVar r_pbrDebug;
 extern idCVar r_showViewEnvprobes;
 extern idCVar r_showLightGrid;				// show Quake 3 style light grid points
 
 extern idCVar r_useLightGrid;
+// ---- TRACK J ( WP-J8 ) ----
+extern idCVar r_probeNormalize;
+extern idCVar r_ambientMultiBounce;
+// ---- END TRACK J ----
+// ---- TRACK J ( WP-J35 ) ----
+extern idCVar r_probeReflectionDim;
+// ---- END TRACK J ----
+// ---- WP-R1 / WP-R2 ( Wave 1B ) ----
+extern idCVar r_probeSpecularCullThreshold;
+extern idCVar r_probeRoughMarchCap;
+extern idCVar r_shHemisphereOcclusion;
+extern idCVar r_lightGridConeSteer;
+// ---- END WP-R1 / WP-R2 ----
+// ---- WP-G2 ( Track G-Core ) ----
+extern idCVar r_staticModelBlocks;
+extern idCVar r_sortModelSurfaces;
+extern idCVar r_shadowModelLodBias;
+// ---- END WP-G2 ----
+// ---- WP-E1 ( Wave 2C ) ----
+extern idCVar r_emissiveScale;
+extern idCVar r_bakeEmissiveScale;
+// ---- END WP-E1 ----
+// ---- MS ( S1 ) ----
+extern idCVar r_diffuseModel;
+extern idCVar r_diffuseOrenNayarScale;
+extern idCVar r_diffuseMinnaertK;
+extern idCVar r_diffuseChanRetro;
+extern idCVar r_diffuseBurleyRenorm;
+// ---- END MS ----
+// ---- MS ( S-b2 BUMP ) ----
+extern idCVar r_normalContrastScale;
+// ---- END MS ----
+// ---- MS ( S-b2 BEND ) ----
+extern idCVar r_horizonBendStrength;
+extern idCVar r_horizonBendOffset;
+// ---- END MS ----
+// ---- MS ( S2 ) ----
+extern idCVar r_lightFacingGate;
+// ---- END MS ----
+// ---- MS ( S3 ) ----
+extern idCVar r_diffuseSpecularShare;
+// ---- END MS ----
+// ---- MS ( S4 ) ----
+extern idCVar r_legacyMetalRamp;
+// ---- END MS ----
+// ---- MS ( T1 ) ----
+extern idCVar r_specularAA;
+extern idCVar r_specularAAStrength;
+// ---- END MS ----
+// ---- MS ( A2 ) ----
+extern idCVar r_anisotropicSpecular;
+// ---- END MS ----
 
 extern idCVar r_exposure;
+
+// ---- WP-J1: one exposure ( the eye-adaptation routine is removed at the owner's word: "Just the one value for the
+// exposure default, but effects can modify it as a part of their chain" ) ----
+// The adapted luminance the removed routine always settled at, to the bit. The tonemap pass writes it once into its
+// 4-byte exposure buffer, which the tonemap draw and the bloom's first passes read as before, and every fallback
+// field that stood for r_hdrMinLuminance or r_hdrMaxLuminance carries it, so the scale they form is today's
+static const float TONEMAP_ADAPTED_LUMINANCE = 0.5f;
+// The exposure scale a view's tonemap and its bloom take: exp2( r_exposure + s ), where s is the view's
+// renderView_t::exposureStops for the main view and 0 for every other view ( whose picture reaches the screen through
+// the main view's frame ). s is held to -10 ... 4 stops; a NaN or an infinity counts as 0
+float R_ViewExposureScale( const viewDef_t* viewDef );
+// ---- END WP-J1 ----
 
 extern idCVar r_useSSR;
 extern idCVar r_ssrJitter;
@@ -1662,6 +2216,11 @@ extern idCVar r_taaSharpen;
 // ---- END TAA REPAIR ----
 
 extern idCVar r_useFilmicPostFX;
+// ---- WP-J3: the film finish's three parts ( the tonemap's FINISH programs ) ----
+extern idCVar r_filmGrain;
+extern idCVar r_filmicResponse;
+extern idCVar r_outputDither;
+// ---- END WP-J3 ----
 extern idCVar r_useCRTPostFX;
 extern idCVar r_crtCurvature;
 extern idCVar r_crtVignette;
@@ -1703,9 +2262,261 @@ bool R_UsePixelatedLook();
 
 bool R_UseTemporalAA();
 
+// ---- TRACK J ( WP-J17 ): MSAA ( RenderSystem_init.cpp ). The front end decides the frame's count with its supersampling
+// ( 1: none; 2, 4, 8 at r_antiAliasing 3 and 4, lowered to what the device makes ) and writes it into the frame's first
+// command; the back end holds it ( R_MsaaSetHeld ) and makes the main view's multisampled targets for it in
+// Framebuffer::ResizeFramebuffers ( R_MsaaTargetsMade ), again wherever the two differ ( R_MsaaTargetsStale ) ----
+extern idCVar r_msaa;
+extern idCVar r_msaaAlphaToCoverage;
+extern idCVar r_ssrFuseResolve;
+extern idCVar r_rayTracing;
+extern idCVar r_ssrRtFallback;
+extern idCVar r_ssrRtMaxRoughness;
+extern idCVar r_ssrRtConfThreshold;
+extern idCVar r_ssrRtDebug;
+extern idCVar r_glowRectOptimize;
+int R_MsaaFrameInUse();				// the front end's count for the frame being built
+int R_MsaaHeldSamples();			// the back end's: what the targets are to be made for
+bool R_MsaaSetHeld( const int samples );		// true where that changed
+void R_MsaaTargetsMade( const int samples );
+bool R_MsaaTargetsStale();
+void R_MsaaResetHeld();				// Framebuffer::Shutdown: decided again when the targets are made next
+// ---- END TRACK J ----
+// ---- TRACK J ( WP-J32 ): supersampling ( RenderSystem_init.cpp ) ----
+extern idCVar r_supersample;
+extern idCVar r_supersampleMaxPixels;
+// the method supersamples: r_antiAliasing 1 ( SSAA; WP-J17: Yes is MSAA + TAA ), the Doom 3 render mode, r_supersample above 1
+bool R_UseSupersampling();
+// the factor in quarters lowered a quarter at a time until the render size of a window this size fits the cap
+int R_SupersampleCapQuarters( const int windowWidth, const int windowHeight, const int quarters );
+// the front end: the frame's factor, whether TAA's images take it and the window size it is capped for, into tr and the
+// frame's first command; prints a line when the factor or the method in use changes. FrameDecide where the frame's
+// commands start; FrameRefresh at each RenderScene, which decides again at the frame's first one where the window or a
+// cvar changed since, so the views and the command carry one value for the size the views are built at
+void R_SupersampleFrameDecide();
+void R_SupersampleFrameRefresh();
+// what the frame being built uses ( tr's ), for the front end's thread ( the console's frame overlay )
+void R_SupersampleFrameInUse( int& quarters, bool& taa );
+// what the back end's images are made for: the factor of the frame it draws, set at the frame's head, and the window size
+// that factor was capped for. Read by every image generator ( start-up, reloadImages and vid_restart run outside a
+// frame's commands ); reset to "not decided" by Framebuffer::Shutdown
+void R_SupersampleHeld( int& quarters, bool& taa );
+bool R_SupersampleSetHeld( const int quarters, const bool taa, const int windowWidth, const int windowHeight );
+void R_SupersampleResetHeld();
+// Framebuffer::ResizeFramebuffers says the images are made for what is held; the frame's head asks whether they still are
+void R_SupersampleImagesMade();
+bool R_SupersampleImagesStale();
+// the size an image generator makes a scene image: the render size of what is held ( no cap of its own: the held factor
+// was capped for its window size ); the window's at factor 1, and a TAA image the window's where TAA does not take it
+void R_SupersampleImageSize( const bool taaImage, int& width, int& height );
+// TAA runs in this view only where its images are at the view's size ( a frame's commands may name the method before the
+// cvar changed it )
+bool R_SupersampleTaaFits( const viewDef_t* viewDef );
+// whether TAA runs in this view: in a scaled view what its frame decided ( the images' ), in every other view
+// R_UseTemporalAA as before. The back end draws a frame while the cvars may already say the next frame's
+bool R_SupersampleViewTaa( const viewDef_t* viewDef );
+// the number TAA's sharpening is multiplied by in a view of this factor ( a look value )
+float R_SupersampleSharpenScale( const float factor );
+// what the last main view kept on the screen, for supersampleInfo ( the kept sizes' gate ): the light-list tiles, the
+// occlusion culler's buffer, the fog's grid; subviews and captures are not noted
+void R_SupersampleNoteTiles( const viewDef_t* viewDef, const int tileSize, const int tilesX, const int tilesY );
+void R_SupersampleNoteCuller( const viewDef_t* viewDef, const int width, const int height );
+void R_SupersampleNoteFog( const viewDef_t* viewDef, const int columnPixels, const int gridWidth, const int gridHeight, const int slices );
+// the notes above are written by the front end's and the back end's threads; the frame's swap, with both still, makes them
+// what supersampleInfo prints
+void R_SupersampleLatchNotes();
+// the first copies of the screen the views above factor 1 made and skipped: the last frame's and all since start-up
+// ( RenderBackend.cpp )
+void R_SupersampleFirstCopies( int lastFrame[2], int64 total[2] );
+// the scene's copy of the screen at the render size and its framebuffer, made at the first copy that needs it and freed
+// with the images it is sized by ( Framebuffer_NVRHI.cpp ); NULL where the device could not make it
+class Framebuffer* R_SupersampleSceneCopy();
+// the back end forgets an image it may still hold as bound ( a texture unit of the draw state and of the state before ),
+// before the image is purged or deleted; the units take _currentRender ( RenderBackend_NVRHI.cpp )
+void R_ForgetBoundImage( idImage* image );
+// ---- END TRACK J ----
+// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's own picture ( _portalSkyRender, _currentRender's form ) and its
+// framebuffer, made at the first capture of a portal sky; purged with the images it is sized by ( a resize, vid_restart ),
+// deleted at Shutdown ( Framebuffer_NVRHI.cpp ). NULL where the device could not make it ----
+class Framebuffer* R_PortalSkyCopy();
+void R_PortalSkyFree( bool deleteImage );
+// ---- TRACK K end ----
+// ---- TRACK J ( WP-J28 ) ----
+// whether a light-grid atlas was reloaded since the last time asked ( RenderWorld_lightgrid.cpp ); the back end drops the
+// binding sets that still hold the old textures ( RenderBackend_NVRHI.cpp )
+bool R_TakeLightGridReloadFlag();
+// ---- END TRACK J ----
+
 bool R_UseHiZ();
 
-uint R_GetMSAASamples();
+// ---- TRACK T ( WP-T1 ) ----
+ID_INLINE int R_SoftParticleBlendRule( const uint64 stateBits )
+{
+	if( ( stateBits & GLS_BLENDOP_BITS ) != GLS_BLENDOP_ADD )
+	{
+		return -1;
+	}
+	if( ( stateBits & ( GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK ) ) != 0 )
+	{
+		return -1;
+	}
+	const uint64 src = stateBits & GLS_SRCBLEND_BITS;
+	const uint64 dst = stateBits & GLS_DSTBLEND_BITS;
+	if( src == GLS_SRCBLEND_SRC_ALPHA && ( dst == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA || dst == GLS_DSTBLEND_ONE ) )
+	{
+		return 0;	// alpha *= f
+	}
+	if( ( src == GLS_SRCBLEND_ZERO || src == GLS_SRCBLEND_ONE ) && dst == GLS_DSTBLEND_ONE_MINUS_SRC_COLOR )
+	{
+		return 1;	// rgb *= f: the darkening ( dst x ( 1 - src ) ) and screen ( src + dst x ( 1 - src ) ) smokes, dst at f = 0 ( review Fable F6 )
+	}
+	if( src == GLS_SRCBLEND_ONE && dst == GLS_DSTBLEND_ONE )
+	{
+		return 1;	// rgb *= f
+	}
+	if( ( src == GLS_SRCBLEND_DST_COLOR && dst == GLS_DSTBLEND_ZERO ) || ( src == GLS_SRCBLEND_ZERO && dst == GLS_DSTBLEND_SRC_COLOR ) )
+	{
+		return 2;	// lerp( 1, rgb, f )
+	}
+	if( src == GLS_SRCBLEND_ONE && dst == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA )
+	{
+		return 3;	// rgba *= f
+	}
+	return -1;
+}
+
+ID_INLINE bool R_SoftParticleDepthTarget( const viewDef_t* viewDef )
+{
+	return viewDef != NULL && viewDef->viewEntitys != NULL && !viewDef->is2Dgui
+		   && !( viewDef->renderView.rdflags & RDF_IRRADIANCE )
+		   && viewDef->targetRender == NULL && !viewDef->isObliqueProjection;
+}
+// a material that can draw at least one stage soft: translucent, not noSoftParticle, and an ambient stage with no program,
+// no texgen, no cinematic and a blend with a soft rule ( the back end's per-stage test in DrawShaderPasses )
+ID_INLINE bool R_MaterialHasSoftStage( const idMaterial* shader )
+{
+	if( shader == NULL || shader->Coverage() != MC_TRANSLUCENT || shader->NoSoftParticle() )
+	{
+		return false;
+	}
+	for( int i = 0; i < shader->GetNumStages(); i++ )
+	{
+		const shaderStage_t* s = shader->GetStage( i );
+		if( s->lighting == SL_AMBIENT && s->newStage == NULL && s->texture.cinematic == NULL
+			&& s->texture.texgen == TG_EXPLICIT && !s->isEmissive && R_SoftParticleBlendRule( s->drawStateBits ) >= 0 )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+// ---- END TRACK T ----
+
+// ---- TRACK T ( WP-T2 ) ----
+// True when every stage of the material can take the soft-particle fade, so a whole surface of it may be culled
+// against the near-camera zero zone. Mirrors what the back end's stage loop accepts ( WP-T1 ) plus the material's
+// own "noSoftParticle" opt-out. A stage that passes the glow gate is left out too: culling the surface would change
+// the bloom gate's state ( the view's first glow stage clears the glow mask, and the style slots depend on it ).
+ID_INLINE bool R_MaterialAllStagesSoft( const idMaterial* shader )
+{
+	if( shader == NULL || shader->NoSoftParticle() || shader->GetNumStages() <= 0
+		|| shader->HasGui() || shader->Deform() != DFRM_NONE || shader->ReceivesLighting()
+		|| shader->GetSort() >= SS_POST_PROCESS || shader->Coverage() != MC_TRANSLUCENT )
+	{
+		return false;
+	}
+	for( int i = 0; i < shader->GetNumStages(); i++ )
+	{
+		const shaderStage_t* s = shader->GetStage( i );
+		if( s->lighting != SL_AMBIENT || s->newStage != NULL || s->texture.cinematic != NULL
+			|| s->texture.texgen != TG_EXPLICIT || s->stencilStage != NULL || s->glowMark != GLOW_MARK_NONE
+			|| s->isEmissive || R_SoftParticleBlendRule( s->drawStateBits ) < 0 )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// Decides whether the near-camera cull applies to this surface, and hands back the numbers it needs: the entity's
+// depth along the view's forward axis, the forward axis in entity space, and the depth under which a quad is fully
+// faded out. It takes the VIEW ENTITY because that is what the back end's hardness test reads ( weaponDepthHack /
+// modelDepthHack ), so a culled surface is always one that would have drawn with a zero fade.
+ID_INLINE bool R_SoftParticleNearCullSetup( const viewEntity_t* space, const renderEntity_t* renderEntity, const viewDef_t* viewDef,
+											const idMaterial* material, float& outBaseDepth, idVec3& outLocalForward, float& outThreshold )
+{
+	if( viewDef == NULL || !viewDef->softParticles || !r_softParticlesNearCull.GetBool() || viewDef->softParticlesDebug != 0 )
+	{
+		return false;	// the debug views draw every quad, culled or not
+	}
+	// the view's own copies, not the cvars: with com_smp the front end of frame N + 1 runs beside the back end of
+	// frame N, and the cull and the fade must read the same numbers ( R_RenderView set them for this view )
+	const float nearStart = viewDef->softParticlesNearStart;
+	const float nearLen = viewDef->softParticlesNearLength;
+	if( nearLen <= 0.0f || nearStart <= 1e-3f )
+	{
+		return false;
+	}
+	if( space == NULL || space->weaponDepthHack || space->modelDepthHack != 0.0f || space->isGuiSurface )
+	{
+		return false;
+	}
+	// no cull in a multisampled main view: there the pixel shader runs at the pixel centre, and for a partly covered edge
+	// pixel of a thin or edge-on quad that centre lies far outside the quad, where the view depth ( not affine in screen
+	// space ) is extrapolated past every corner, so a quad with all corners in the zero zone can still draw a faint edge
+	// ( reviews O-F3, Fable F4 ). Without MSAA a shaded pixel's centre lies inside its triangle, and the corners bound it
+	if( viewDef->isMainView && !viewDef->isSubview && globalFramebuffers.msaaSamples > 1 )
+	{
+		return false;
+	}
+	if( !R_SoftParticleDepthTarget( viewDef ) || !R_MaterialAllStagesSoft( material ) )
+	{
+		return false;
+	}
+	const idVec3d delta = idVec3d( renderEntity->origin ) - idVec3d( viewDef->renderView.vieworg );
+	const idVec3& fwd = viewDef->renderView.viewaxis[0];
+	outBaseDepth = ( float )( delta.x * fwd.x + delta.y * fwd.y + delta.z * fwd.z );
+	renderEntity->axis.ProjectVector( fwd, outLocalForward );
+	// 0.05 units: the CPU's double-precision depth and the GPU's float clip w differ by up to about 1e-2 at world
+	// coordinates of 1e5 with r_cameraRelative 0; a quad in this band draws with a fade of 0 anyway
+	outThreshold = nearStart - 0.05f;
+	return true;
+}
+
+// True when no pixel of one particle quad can have a near fade above 0: the view depth is affine in the model position, so on
+// the quad it lies between the corners' least and greatest depth, and without MSAA every shaded pixel's centre lies on the
+// quad ( R_SoftParticleNearCullSetup refuses multisampled views )
+ID_INLINE bool R_SoftParticleQuadInZeroZone( const idDrawVert* corner, float baseDepth, const idVec3& localForward, float threshold )
+{
+	const float d0 = baseDepth + ( corner[0].xyz * localForward );
+	const float d1 = baseDepth + ( corner[1].xyz * localForward );
+	const float d2 = baseDepth + ( corner[2].xyz * localForward );
+	const float d3 = baseDepth + ( corner[3].xyz * localForward );
+	return Max( Max( d0, d1 ), Max( d2, d3 ) ) <= threshold;
+}
+
+// Compacts surviving 4-vertex quads in-place inside [quads, quads + createdVerts); returns kept vert count and increments culledQuads.
+ID_INLINE int R_SoftParticleCullNearQuads( idDrawVert* quads, int createdVerts, float baseDepth, const idVec3& localForward, float threshold, int& culledQuads )
+{
+	int kept = 0;
+	for( int q = 0; q + 3 < createdVerts; q += 4 )
+	{
+		if( R_SoftParticleQuadInZeroZone( quads + q, baseDepth, localForward, threshold ) )
+		{
+			culledQuads++;
+			continue;
+		}
+		if( kept != q )
+		{
+			memcpy( quads + kept, quads + q, 4 * sizeof( idDrawVert ) );
+		}
+		kept += 4;
+	}
+	return kept;
+}
+// ---- END TRACK T ----
+
+int R_MsaaLastDrawnSamples();			// TRACK J ( WP-J17 ): the count the last main view drew with
 
 void R_SetNewMode( const bool fullInit );
 
@@ -1732,6 +2543,15 @@ bakeContext_t*	R_BakeBegin( bool exactHalf );
 void			R_BakeRestoreCaptureSwitches( const bakeContext_t* bake );
 uint64			R_BakeStage( bakeContext_t* bake, bakeStage_t stage, uint64 since );
 void			R_BakeEnd( bool printStages );
+
+// ---- TRACK J ( WP-J33 ) ----
+// RB-4 ( owner, 2026-11-28 ): a light-grid capture lights at LIGHTGRID_BAKE_LIGHT_SCALE, not at the baking machine's
+// r_lightScale, so a grid does not depend on who baked it ( the same bytes at the default 3 ). So does a probe capture with
+// bounce ( WP-J34's RDF_PROBECAPTURE, the integration of 2026-12-03 ). Every other view, a noBounce probe bake's included,
+// takes r_lightScale. Read by the interaction pass, RENDERPARM_OVERBRIGHT and the view's light records
+static const float LIGHTGRID_BAKE_LIGHT_SCALE = 3.0f;
+float			R_LightScaleForView( const viewDef_t* viewDef );
+// ---- END TRACK J ----
 
 // RA2-01/02/04: R_BakeEnd is the one cleanup. It first quiets both bake job lists ( a list with jobs added and not
 // submitted is submitted, so Wait empties it ), then releases every job a bake left ( R_FreeLightGridJobs,
@@ -1885,6 +2705,7 @@ void R_DeriveLightData( idRenderLightLocal* light );
 // RenderWorld_defs.cpp, called by R_DeriveLightData and by le_selfTest ( RV2-EL-01: a renderer
 // function, so declared here and not in the public Emitter.h )
 void R_EmitterSpotShadowProject( const emitterData_t& em, float range, float pullBack, const idRenderMatrix& inverseApexMatrix, idRenderMatrix& shadowProject );
+bool R_ComputeTightEmitterSpotLocalBounds( const idRenderLightLocal* light, idBounds& outLocalBounds );
 //puncho end
 
 // Called by the editor and dmap to operate on light volumes
@@ -1913,12 +2734,37 @@ RENDERWORLD_PORTALS
 */
 
 // Pure visibility math; safe in a light job. Bounds and eye are absolute map coordinates.
+struct mocNearCamera_t
+{
+	idVec3	localEye;
+	idVec3	localReach;
+	idVec3	invPerpScale;
+	float	determinant;
+	bool	degenerate;
+};
+
+float R_MocNearRadius( const viewDef_t* view );
+void R_MocNearCamera( const idVec3& origin, const idMat3& axis, const idVec3& vieworg, float nearRadius, mocNearCamera_t& out );
+bool R_MocBoxNearCamera( const idBounds& bounds, const mocNearCamera_t& cam );
 bool R_MocNearBounds( const idBounds& bounds, const idVec3& origin, const idMat3& axis, const viewDef_t* view );
+#if defined(USE_INTRINSICS_SSE)
+bool R_MocTestBox( const idRenderMatrix& boxToClip, const idVec4* cubeVerts, const idBounds& localBounds,
+				   const idScreenRect& scissorRect, int viewWidth, int viewHeight, float zNear,
+				   float axisDet, unsigned int mocWidth, unsigned int mocHeight );
+#endif
 float R_ProjectedBoundsPixels( const idBounds& bounds, const viewDef_t* view );
 float R_VisibilityFade( const idBounds& bounds, float maxDistance, float minPixels, const viewDef_t* view, int& reason );
 bool R_CullEntityDistance( const idRenderEntityLocal* entity, const viewDef_t* view, int& reason );
 viewEntity_t* R_SetEntityDefViewEntity( idRenderEntityLocal* def );
 viewLight_t* R_SetLightDefViewLight( idRenderLightLocal* def );
+bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view, float* regs, viewEmitter_t* emitter, viewLight_t* vLight, bool reference = false );	// TRACK J ( WP-J29 ): reference
+
+// WP-RTSSR: frontend snapshot gather, payload reclamation, and backend/frontend state publication
+void R_GatherSsrRtView( viewDef_t* viewDef );
+void R_SsrRtReclaimFramePayloads( int smpSlot );
+void R_SsrRtReclaimAllPayloads();
+void R_SsrRtRequestWorldFlush();
+void R_SsrRtPublish();
 
 /*
 ============================================================
@@ -1957,6 +2803,22 @@ void R_StaticFree( void* data );
 void R_RenderView( viewDef_t* parms );
 void R_RenderPostProcess( viewDef_t* parms );
 
+// ---- TRACK M ( WP-M1b ): placed fog volumes ( MediaVolumes.cpp ) ----
+extern idCVar r_volumetricMediaVolumes;
+void R_MediaVolumesCullView( viewDef_t* viewDef );				// R_RenderView, before the light records: viewDef_t::mediaView
+bool R_MediaVolumesMayScatter();									// some world holds a volume that scatters, the switch on ( no view )
+void R_MediaVolumesWorldFreed( class idRenderWorldLocal* world );	// idRenderWorldLocal::FreeDefs
+void R_MediaGpuLayerToCore( const mediaGpuLayer_t& layer, struct mediaLayerCore_t& out );	// a view's layer as the CPU twin takes it
+// WP-B1: the layered-field fog's switch ( r_fieldFog ) and its fallbacks
+extern idCVar r_fieldFog;
+bool R_FieldFogLayered();											// r_fieldFog, r_volumetricMediaVolumes and r_volumetricFogMedia ( Passes/VolumetricFogPass.cpp )
+bool R_MediaFallbackDefs();											// r_fieldFog 0: a world holds placed volumes, drawn as V4's boxes ( a count: the back end asks it )
+void R_MediaGpuLookToCore( const idVec4& look0, const idVec4& look1, struct mediaLayerCore_t& out );	// a layer's look keys as the CPU twin takes them
+struct fogMedium_t;
+int  R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, int* stamps );	// r_fieldFog 0: the view's placed volumes as V4's boxes ( front end only: review L-1 )
+void R_MediaFallbackToCore( const fogMedium_t& box, struct mediaLayerCore_t& out );			// a fallback box as the CPU twin's layer ( fogProbe )
+// ---- TRACK M end ----
+
 /*
 ============================================================
 
@@ -1985,11 +2847,13 @@ per-light debug marker, the per-light Optick scopes and every light counter rout
 tool can report a light into a bucket the shader did not use. There is no global switch.
 R_AddSingleLight runs before the view light exists and passes renderLight_t::emitter directly; the
 view light form tests the pointer R_AddSingleLight sets for an emitter only.
+TRACK J ( WP-J26 ): an emitter at emit_texture 2 ( EMT_PICTURE ) is not on the path: it is drawn as
+the texture light it was, everywhere this test decides ( the derive takes the same test ).
 ====================
 */
 ID_INLINE bool R_LightUsesEmitterPath( const emitterData_t& emitter )
 {
-	return emitter.enabled;
+	return EM_ShadesAsEmitter( emitter );		// TRACK J ( WP-J26 )
 }
 
 ID_INLINE bool R_LightUsesEmitterPath( const viewLight_t* vLight )
@@ -2013,7 +2877,59 @@ bool R_IssueEntityDefCallback( idRenderEntityLocal* def );
 idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def );
 void R_ClearEntityDefDynamicModel( idRenderEntityLocal* def );
 
-void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, const renderEntity_t* renderEntity );
+// ---- WP-E3 ( Wave 2C ): per-panel emissive dials bound to world surfaces from .bproc / .map ----
+struct emissivePanel_t
+{
+	idStr						name;
+	unsigned int				geometryCRC;
+	idVec3						color;
+	float						scale;
+	float						bake;
+	bool						matched;
+	idList<idVec2i, TAG_RENDER>	surfaces;		// ( areaNum, surfaceNum ) on world area models
+};
+// ---- END WP-E3 ----
+
+// ---- WP-DL1 ( Wave 3D ): compile-time brush-blended func_decal projections in .proc / .bproc v6 ----
+struct decalProj_t
+{
+	idStr						name;
+	idStr						materialName;
+	idVec4						sPlane;
+	idVec4						tPlane;
+	idVec4						farFadePlane;		// world normalized midpoint plane: abs(dot(p4, plane)) <= 1
+	idVec3						projNormal;
+	float						invFadeDepth;		// halfDepth / fade, or 0 for hard edge
+	float						heightSharpness;
+	float						opacity;
+	int							decalMode;			// 0 = full, 1 = normalAO, 2 = heightPbr
+	idList<idVec2i, TAG_RENDER>	surfaces;			// ( areaNum, surfaceNum ) on host world area models
+	idList<idVec2i, TAG_RENDER>	fallbackSurfaces;	// ( areaNum, surfaceNum ) on discrete fallback surfaces
+};
+
+struct decalProjRuntime_t
+{
+	idVec4						sPlane;				// chunk-local shifted
+	idVec4						tPlane;				// chunk-local shifted
+	idVec4						farFadePlane;		// chunk-local shifted
+	idVec3						projNormal;
+	float						invFadeDepth;
+	float						heightSharpness;
+	float						opacity;
+	int							decalMode;
+	const idMaterial*			material;
+	idImage*					bumpImage;
+	idImage*					specularImage;
+	idImage*					diffuseImage;
+	idVec3						diffuseColor;
+	idVec3						specularColor;
+	bool						usePbrB;
+	bool						hasRmaodB;
+	bool						diffuseBIsYCoCg;
+};
+// ---- END WP-DL1 ----
+
+void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, const renderEntity_t* renderEntity, const emissivePanel_t* emissivePanel = NULL );
 void R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, const idMaterial* shader, nvrhi::ICommandList* commandList = nullptr );
 void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef );
 
@@ -2100,7 +3016,7 @@ int					R_TriSurfMemory( const srfTriangles_t* tri );
 void				R_BoundTriSurf( srfTriangles_t* tri );
 void				R_RemoveDuplicatedTriangles( srfTriangles_t* tri );
 void				R_CreateSilIndexes( srfTriangles_t* tri );
-void				R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri ); // RB
+void				R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri, bool forceRefresh = false ); // RB
 void				R_RemoveDegenerateTriangles( srfTriangles_t* tri );
 void				R_RemoveUnusedVerts( srfTriangles_t* tri );
 void				R_RangeCheckIndexes( const srfTriangles_t* tri );
@@ -2114,6 +3030,10 @@ void				R_ReverseTriangles( srfTriangles_t* tri );
 // Does NOT perform a cleanup triangles, so there may be duplicated verts in the result.
 srfTriangles_t* 	R_MergeSurfaceList( const srfTriangles_t** surfaces, int numSurfaces );
 srfTriangles_t* 	R_MergeTriangles( const srfTriangles_t* tri1, const srfTriangles_t* tri2 );
+// WP-G1 ( Track G-Core ): 32-bit staging weld/mirror/MikkTSpace -> lossless <=65,535-vert R16_UINT chunks
+void				R_FinalizeStagingTrianglesToChunks( idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& indexes,
+		bool generateNormals, bool useUnsmoothedTangents, bool useMikktspace, bool fastLoad,
+		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId );
 
 // if the deformed verts have significant enough texture coordinate changes to reverse the texture
 // polarity of a triangle, the tangents will be incorrect
@@ -2122,11 +3042,40 @@ void				R_DeriveTangents( srfTriangles_t* tri );
 // copy data from a front-end srfTriangles_t to a back-end drawSurf_t
 void				R_InitDrawSurfFromTri( drawSurf_t& ds, srfTriangles_t& tri, nvrhi::ICommandList* commandList );
 
+#if !defined( DMAP )
+// ---- H6 ( Wave 4D ): GPU-authored VB/IB socket & pre-view simulation hook ----
+static const int GX_MAX_BUFFER_HANDLES = 512;
+struct gxBufferBinding_t
+{
+	nvrhi::IBuffer*	vertexBuffer;
+	nvrhi::IBuffer*	indexBuffer;
+	uint32			vertexOffset;
+	uint32			indexOffset;
+	uint32			numVerts;
+	uint32			numIndexes;
+	uint32			vertexStride;
+	bool			index32Bit;
+};
+typedef bool ( *gxPreViewSimCallback_t )( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, void* userData );
+uint16						R_GxRegisterBuffer( const gxBufferBinding_t& binding );
+bool						R_GxUpdateBuffer( uint16 handle, const gxBufferBinding_t& binding );
+void						R_GxReleaseBuffer( uint16 handle );
+bool						R_GxGetBuffer( uint16 handle, gxBufferBinding_t& outBinding );
+void						R_GxAdvanceFrame();
+void						R_GxResetAll();
+bool						R_RegisterPreViewGpuSim( gxPreViewSimCallback_t fn, void* userData );
+void						R_UnregisterPreViewGpuSim( gxPreViewSimCallback_t fn, void* userData );
+bool						R_RunPreViewGpuSim( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
+// ---- END H6 ----
+#endif
+
 // For static surfaces, the indexes, ambient, and shadow buffers can be pre-created at load
 // time, rather than being re-created each frame in the frame temporary buffers.
 void				R_CreateStaticBuffersForTri( srfTriangles_t& tri, nvrhi::ICommandList* commandList );
 // track F ( F7k ): a world area model's surfaces in shared static blocks ( tr_trisurf.cpp )
 void				R_CreateStaticBuffersForAreaModel( idRenderModel* model, nvrhi::ICommandList* commandList );
+// WP-G2 ( Track G-Core ): generalized static block packing for world areas and DM_STATIC props
+void				R_CreateStaticBuffersForStaticModel( idRenderModel* model, nvrhi::ICommandList* commandList, bool useBlocks );
 //puncho start - track F ( F7k ) under 2R R3.1 ( renderer join v0001.3w ): in an area's static block each surface's indexes are
 // padded to a whole number of STATIC_BLOCK_RUN_ALIGN with degenerate triangles, so that each starts on a static handle's 16-byte
 // unit ( R_CreateStaticBuffersForAreaModel ); RB_JoinTouching draws across a pad inside one block
@@ -2208,7 +3157,7 @@ TR_BACKEND_DRAW
 
 typedef idVec4 rpMinimalSet[8];			// 128 bytes for minimal Vulkan push / DX12 root constant sizes
 typedef idVec4 rpNominalSet[16];		// 256 bytes for nominal Vulkan push / DX12 root constant sizes
-typedef idVec4 rpMaximalSet[72];		// 1152 bytes for larger sizes (e.g. 4096 limit on macOS MoltenVK)
+typedef idVec4 rpMaximalSet[80];		// 1280 bytes ( Set 11 = 72, Set 9 = 54 )
 
 struct renderParmSet_t
 {

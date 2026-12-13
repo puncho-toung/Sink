@@ -118,6 +118,10 @@ public:
 	{
 		return hasShadowCastingSurfaces;
 	};
+	virtual bool				ModelHasOccluderSurfaces() const
+	{
+		return hasOccluderSurfaces;
+	};
 
 	void						MakeDefaultModel();
 
@@ -148,6 +152,11 @@ public:
 	idJointMat* 				jointsInverted;
 	vertCacheHandle_t			jointsInvertedBuffer;
 
+	// WP-RTSSR (R1-02): frontend-assigned monotonic ID, purge generation, and cached pre-filter flag
+	mutable uint64				ssrRtModelId;
+	mutable uint32				ssrRtGeomGen;
+	mutable bool				ssrRtCached;
+
 protected:
 	idRenderModel*			lodModels[3]; // manager owns siblings; never collision models
 	int							lastModifiedFrame;
@@ -163,6 +172,7 @@ protected:
 	bool						hasDrawingSurfaces;
 	bool						hasInteractingSurfaces;
 	bool						hasShadowCastingSurfaces;
+	bool						hasOccluderSurfaces;
 	ID_TIME_T					timeStamp;
 	ID_TIME_T					declTimeStamp;			// RB: only != 0 if initialized from modelDef
 	idStr						declModelDefName;		// RB
@@ -291,6 +301,9 @@ public:
 	virtual dynamicModel_t		IsDynamicModel() const;
 	virtual idRenderModel* 		InstantiateDynamicModel( const struct renderEntity_s* ent, const viewDef_t* view, idRenderModel* cachedModel );
 	virtual idBounds			Bounds( const struct renderEntity_s* ent ) const;
+
+	// WP-E1 (Wave 2C): MD3 reuses shader parms 8..11 for its own animation, not for the emissive dials
+	virtual bool				UsesLegacyModelParms() const override { return true; }
 
 private:
 	int							index;			// model = tr.models[model->index]
@@ -441,6 +454,9 @@ public:
 	{
 		return false;
 	};
+
+	// WP-E1 (Wave 2C): the beam builds its quads with the parms it needs, not the emissive dials
+	virtual bool				UsesLegacyModelParms() const override { return true; }
 };
 
 /*

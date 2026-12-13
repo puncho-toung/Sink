@@ -1,0 +1,343 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+Copyright (C) 2013-2025 Robert Beckebans
+Copyright (C) 2026 Phillip Melnichenko
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+===========================================================================
+*/
+
+// ssr_gbuffer.ps.hlsl - TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program, drawn instead of gbuffer.ps.hlsl for the
+// surfaces of a material with the keyword "ssr" in a view that traces reflections ( plans/renderer-upgrade/
+// reflections-lut-2026-11-25/00-PROPOSAL.md 5.3; jkl-2026-12-02/lanes/k/K4/NOTES.md point 4 ).
+//   rgb  the world normal exactly as gbuffer.ps.hlsl writes it ( the normal map through the image's own sampler ), so every
+//        reader of _currentNormals' colour ( SSAO, the blood stage ) sees what the plain program writes;
+//   a    the roughness the forward program ( and the two ambient programs ) use for the probe term of the same pixel: the
+//        specular map's red ( RMAO ) or PBRFromSpecmap's ( a legacy map ), widened in the _def and _ext sets as those
+//        programs widen it, from the same samples through the same sampler ( s_Material ) at the same coordinates ( the
+//        forward vertex stage's, ssr_gbuffer.vs.hlsl ). Every other material keeps the plain program's 1.
+// USE_SHADING_EXT picks the set as global_inc.hlsl defines it: 0 plain, 1 _ext ( the switches live ), 2 _def.
+// SSR_CENSUS 1 ( ssrCensus ): the same output, and per material the pixels, those under the cutoff and those whose probe
+// weight exceeds the bound in a channel, added into a buffer.
+
+#include "global_inc.hlsl"
+#include "renderParmSet9.inc.hlsl"
+#include "BRDF.inc.hlsl"
+
+// *INDENT-OFF*
+Texture2D t_Normal				: register( t0 VK_DESCRIPTOR_SET( 1 ) );
+Texture2D t_Specular			: register( t1 VK_DESCRIPTOR_SET( 1 ) );
+#if SSR_CENSUS
+Texture2D t_BaseColor			: register( t2 VK_DESCRIPTOR_SET( 1 ) );
+#endif
+SamplerState s_Image			: register( s0 VK_DESCRIPTOR_SET( 2 ) );	// the normal map's own sampler, as gbuffer.ps.hlsl's s_Sampler
+SamplerState s_Material			: register( s1 VK_DESCRIPTOR_SET( 2 ) );	// the forward's s_Material: anisotropic wrap ( point wrap in the pixelated look )
+#if SSR_CENSUS
+Texture2D t_BrdfLut				: register( t3 VK_DESCRIPTOR_SET( 3 ) );
+SamplerState s_LinearClamp		: register( s2 VK_DESCRIPTOR_SET( 3 ) );
+RWByteAddressBuffer u_Census	: register( u0 VK_DESCRIPTOR_SET( 3 ) );
+#endif
+
+// lean vertex stage output ( ssr_gbuffer.vs.hlsl )
+struct PS_IN
+{
+	float4 position		: SV_Position;
+	float4 texcoord0	: TEXCOORD0_centroid;
+#if SSR_CENSUS
+	float4 texcoord1	: TEXCOORD1_centroid;
+#endif
+	float4 texcoord2	: TEXCOORD2_centroid;
+	centroid float4 texcoord4	: TEXCOORD4_centroid;
+	centroid float4 texcoord5	: TEXCOORD5_centroid;
+	centroid float4 texcoord6	: TEXCOORD6_centroid;
+	float4 texcoord7	: TEXCOORD7_centroid;
+	float4 color		: COLOR0;
+};
+
+struct PS_OUT
+{
+	float4 color : SV_Target0;
+};
+// *INDENT-ON*
+
+#if SSR_CENSUS
+// the census's bounds ( the proposal 5.4 and 5.5 ): the owner's cutoff and the weight's bound
+#define SSR_CENSUS_CUTOFF		0.6
+#define SSR_CENSUS_BOUND		0.9
+#endif
+
+#if SSR_CENSUS
+// the counters are added to only by fragments that pass the depth test ( EQUAL against the prepass ): without this a UAV write
+// would turn the early test off and hidden fragments would count ( Neon's design read, F )
+[earlydepthstencil]
+#endif
+void main( PS_IN fragment, out PS_OUT result )
+{
+	float2 bumpUV = fragment.texcoord0.xy;
+	float2 specUV = fragment.texcoord2.xy;
+#if SSR_CENSUS
+	float2 baseUV = fragment.texcoord1.xy;
+#endif
+
+	// PSX affine texture mapping
+	if( pc.rpPSXDistortions.z > 0.0 )
+	{
+		bumpUV /= fragment.texcoord0.z;
+		specUV /= fragment.texcoord0.z;
+#if SSR_CENSUS
+		baseUV /= fragment.texcoord0.z;
+#endif
+	}
+
+	// ---- WP-R0 ( Wave 1A ): keep exact legacy path when r_gbufferNormalFix == 0 ( w >= 0.0 );
+	// when < 0.0 perform a single t_Normal fetch via s_Material, guard sqrt, apply MS_LIVE bump contrast &
+	// aniso bent-normal parity, weight complementary vertex blends and output alpha * w ----
+	const bool gbufFix = ( pc.rpPSXDistortions.w < 0.0 );
+	float4 bumpMap = t_Normal.Sample( s_Material, bumpUV );
+	float4 specMapSRGB = t_Specular.Sample( s_Material, specUV );
+
+	float3 fwdLocalNormal;
+	fwdLocalNormal.xy = bumpMap.wy - 0.5;
+	const float fn2 = dot( fwdLocalNormal.xy, fwdLocalNormal.xy );
+	fwdLocalNormal.z = sqrt( gbufFix ? max( 0.25 - fn2, 0.0 ) : abs( fn2 - 0.25 ) );
+	fwdLocalNormal = normalize( fwdLocalNormal );
+
+#if MS_LIVE
+	const uint shadingSwitches = uint( pc.rpShading.z );
+	const bool t1On = ( shadingSwitches & 8u ) != 0u;
+	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
+	const bool specAAOn = t1On || nvOn;
+	float xSpecAdd = 0.0;
+	[branch]
+	if( t1On )
+	{
+		xSpecAdd = SpecularAAKernel( fwdLocalNormal, pc.rpShadingTune.w );
+	}
+	if( nvOn )
+	{
+		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+	}
+#elif MS_DEF
+	// the _def rows: J12 on ( 2026-12-01 ) and T1 on ( the owner's defaults of 2026-12-05; its strength in the _ext arm's lane )
+	float xSpecAdd = SpecularAAKernel( fwdLocalNormal, pc.rpShadingTune.w );
+	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+#endif
+
+#if USE_PBR
+#if MS_LIVE
+	float roughness = specMapSRGB.r;
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );
+#else
+	const float roughness = specMapSRGB.r;
+#endif
+#else
+	// KENNY_PBR is defined off PBR ( BRDF.inc.hlsl ): the legacy map's roughness; the metal ramp of the _ext set moves F0, not it
+	float3 specularColorL;
+	float roughness;
+#if MS_LIVE
+	PBRFromSpecmap( specMapSRGB.rgb, specularColorL, roughness, pc.rpShadingTune.z );
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	// the _def rows: the metal ramp on ( the owner's defaults of 2026-12-05 ), its width in the _ext arm's lane
+	PBRFromSpecmap( specMapSRGB.rgb, specularColorL, roughness, pc.rpShadingTune.z );
+	roughness = ApplySpecularAA( roughness, xSpecAdd );
+#else
+	PBRFromSpecmap( specMapSRGB.rgb, specularColorL, roughness );
+#endif
+#endif
+
+#if SSR_CENSUS
+	// a census draws every lit material: only a tagged one in a view that traces ( or an opaque PPR surface ) writes its roughness ( rpLocalLightOrigin.z / .w ),
+	// every other keeps the plain program's 1, so a census frame's alpha is the frame's as without it
+	const float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? roughness : 1.0;
+#else
+	const float alphaOut = roughness;
+#endif
+
+	float3 globalNormal;
+	float3 unbentGlobalNormal = float3( 0.0, 0.0, 1.0 );
+	float3 fixGlobalPosition = float3( 0.0, 0.0, 0.0 );
+	float3 fixGlobalView = float3( 0.0, 0.0, 1.0 );
+	[branch]
+	if( !gbufFix )
+	{
+		float4 bump = t_Normal.Sample( s_Image, bumpUV ) * 2.0f - 1.0f;
+
+		float3 localNormal;
+		localNormal = float3( bump.wy, 0.0f );
+		localNormal.z = sqrt( 1.0f - dot3( localNormal, localNormal ) );
+
+		globalNormal.x = dot3( localNormal, fragment.texcoord4.xyz );
+		globalNormal.y = dot3( localNormal, fragment.texcoord5.xyz );
+		globalNormal.z = dot3( localNormal, fragment.texcoord6.xyz );
+
+		result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;
+		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
+		result.color.a = alphaOut + pprBias;
+	}
+	else
+	{
+		fixGlobalPosition = fragment.texcoord7.xyz;
+		const float3 viewVec = pc.rpGlobalEyePos.xyz - fixGlobalPosition;
+		const float vv2 = dot( viewVec, viewVec );
+		fixGlobalView = ( vv2 > 1e-12 ) ? ( viewVec * rsqrt( vv2 ) ) : float3( 0.0, 0.0, 1.0 );
+
+		float3 localNormal = fwdLocalNormal;
+#if !MS_DEF
+		{
+			float3 nPre;
+			nPre.x = dot3( localNormal, fragment.texcoord4.xyz );
+			nPre.y = dot3( localNormal, fragment.texcoord5.xyz );
+			nPre.z = dot3( localNormal, fragment.texcoord6.xyz );
+			const float nPre2 = dot( nPre, nPre );
+			nPre = ( nPre2 > 1e-12 ) ? ( nPre * rsqrt( nPre2 ) ) : float3( 0.0, 0.0, 1.0 );
+			const float grazing = 1.0 - saturate( dot3( nPre, fixGlobalView ) );
+			const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
+#if MS_LIVE
+			const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
+			const float cMax = 1.0 + ( ( gridSurf ? 1.2 : 1.4 ) - 1.0 ) * pc.rpShading.w;
+#else
+			const float cMin = gridSurf ? 0.8 : 1.0;
+			const float cMax = gridSurf ? 1.2 : 1.4;
+#endif
+			localNormal.xy *= lerp( cMin, cMax, grazing );
+			localNormal = normalize( localNormal );
+		}
+#endif
+		globalNormal.x = dot3( localNormal, fragment.texcoord4.xyz );
+		globalNormal.y = dot3( localNormal, fragment.texcoord5.xyz );
+		globalNormal.z = dot3( localNormal, fragment.texcoord6.xyz );
+		const float gn2 = dot( globalNormal, globalNormal );
+		globalNormal = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0, 0.0, 1.0 );
+		unbentGlobalNormal = globalNormal;
+
+#if MS_LIVE
+		const float anisoAmt = ( ( shadingSwitches & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+		[branch]
+		if( anisoAmt != 0.0 )
+		{
+			float3 anisoT, anisoB;
+			AnisoFrameWS( globalNormal,
+				float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x ),
+				float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y ),
+				anisoT, anisoB );
+			globalNormal = AnisoBentNormal( globalNormal, anisoT, anisoB, fixGlobalView, roughness, anisoAmt );
+		}
+#endif
+
+		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
+		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
+		result.color.rgb = ( globalNormal * 0.5 + 0.5 ) * w;
+		result.color.a = ( pprBias > 0.0 ) ? ( 2.0 + alphaOut ) : ( alphaOut * w );
+	}
+	// ---- END WP-R0 ----
+
+#if SSR_CENSUS
+	// The probe weight W of forward.ps.hlsl's specular term, the factors besides radiance, specAO, specVisibility and
+	// reflOcclusion: specularScatter * rpSpecularModifier * the horizon fade * the vertex colour. Its normal and view are
+	// the forward's ( the view-dependent contrast is the light grid's 0.8 .. 1.2 or the probes' 1.0 .. 1.4, picked by
+	// rpLocalLightOrigin.x, which the census sets per draw as the forward picks USE_LIGHTGRID; the _ext set's scale as the
+	// forward's ). The material slot is rpLocalLightOrigin.y ( the census writes slots of four words: pixels, under the cutoff,
+	// over the bound, and a spare )
+	float3 globalPosition = fixGlobalPosition;
+	float3 globalView = fixGlobalView;
+	float3 cNormal = unbentGlobalNormal;
+	[branch]
+	if( !gbufFix )
+	{
+		float3 cLocal = fwdLocalNormal;
+		globalPosition = fragment.texcoord7.xyz;
+		globalView = normalize( pc.rpGlobalEyePos.xyz - globalPosition );
+#if MS_DEF
+		// the _def rows ( the owner's defaults of 2026-12-05 ): no bump contrast; the block's last normalize kept, as forward.ps.hlsl's
+		cLocal = normalize( cLocal );
+#else
+		{
+			float3 nPre;
+			nPre.x = dot3( cLocal, fragment.texcoord4.xyz );
+			nPre.y = dot3( cLocal, fragment.texcoord5.xyz );
+			nPre.z = dot3( cLocal, fragment.texcoord6.xyz );
+			nPre = normalize( nPre );
+			const float grazing = 1.0 - saturate( dot3( nPre, globalView ) );
+			const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
+#if MS_LIVE
+			// the _ext set's bump contrast scale, as forward.ps.hlsl's
+			const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
+			const float cMax = 1.0 + ( ( gridSurf ? 1.2 : 1.4 ) - 1.0 ) * pc.rpShading.w;
+#else
+			const float cMin = gridSurf ? 0.8 : 1.0;
+			const float cMax = gridSurf ? 1.2 : 1.4;
+#endif
+			cLocal.xy *= lerp( cMin, cMax, grazing );
+			cLocal = normalize( cLocal );
+		}
+#endif
+		cNormal.x = dot3( cLocal, fragment.texcoord4.xyz );
+		cNormal.y = dot3( cLocal, fragment.texcoord5.xyz );
+		cNormal.z = dot3( cLocal, fragment.texcoord6.xyz );
+		cNormal = normalize( cNormal );
+	}
+
+	float3 reflectionVector = cNormal * dot3( globalView, cNormal );
+	reflectionVector = normalize( ( reflectionVector * 2.0f ) - globalView );
+	const float vDotN = saturate( dot3( globalView, cNormal ) );
+
+#if USE_PBR
+	const float metallic = specMapSRGB.g;
+	const float3 baseColor = sRGBToLinearRGB( ConvertYCoCgToRGB( t_BaseColor.Sample( s_Material, baseUV ) ) );
+	const float3 specularColor = lerp( _float3( 0.04 ), baseColor, metallic );
+#else
+	const float3 specularColor = specularColorL;
+#endif
+	const float2 envBRDF = t_BrdfLut.SampleLevel( s_LinearClamp, float2( max( vDotN, 0.0 ), roughness ), 0 ).rg;
+	const float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
+	const float singleScatterEnergy = envBRDF.x + envBRDF.y;
+	const float multiScatterEnergy = 1.0 - singleScatterEnergy;
+	const float3 averageFresnel = specularColor + ( 1.0 - specularColor ) * ( 1.0 / 21.0 );
+	const float3 multiScatterSpec = singleScatterSpec * averageFresnel / ( 1.0 - multiScatterEnergy * averageFresnel );
+	const float3 specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
+
+	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+	const float lenNg = length( rawNg );
+	const float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : cNormal;
+	float horiz = saturate( 1.0 + 1.3 * min( dot3( reflectionVector, cNormal ), dot3( reflectionVector, Ng ) ) );
+	horiz *= horiz;
+
+	const float3 W = specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb;
+	const uint slot = uint( pc.rpLocalLightOrigin.y + 0.5 ) * 16u;
+	u_Census.InterlockedAdd( slot + 0u, 1u );
+	if( roughness < SSR_CENSUS_CUTOFF )
+	{
+		u_Census.InterlockedAdd( slot + 4u, 1u );
+	}
+	if( max( W.r, max( W.g, W.b ) ) > SSR_CENSUS_BOUND )
+	{
+		u_Census.InterlockedAdd( slot + 8u, 1u );
+	}
+#endif
+}

@@ -3290,7 +3290,11 @@ bool idEntity::GetMasterPosition( idVec3& masterOrigin, idMat3& masterAxis ) con
 			}
 			else
 			{
-				masterAnimator->GetJointTransform( bindJoint, gameLocal.time, masterOrigin, masterAxis );
+				if( !masterAnimator->GetJointTransform( bindJoint, gameLocal.time, masterOrigin, masterAxis ) )
+				{
+					masterOrigin = vec3_origin;
+					masterAxis = mat3_identity;
+				}
 				masterAxis *= bindMaster->renderEntity.axis;
 				masterOrigin = bindMaster->renderEntity.origin + masterOrigin * bindMaster->renderEntity.axis;
 			}

@@ -42,6 +42,53 @@ If you have questions concerning this license or the applicable additional terms
 const idEventDef EV_Fx_KillFx( "_killfx" );
 const idEventDef EV_Fx_Action( "_fxAction", "e" );		// implemented by subclasses
 
+/*
+================
+Fx_ResolveDynamicLightRadius
+
+Upgrades tiny spark/FX omni radii under dynamic emitter inverse-square falloff while preserving stock radii when disabled.
+================
+*/
+static float Fx_ResolveDynamicLightRadius( const idFXSingleAction& fxaction )
+{
+	if( !g_dynamicEmitterLights.GetBool() || fxaction.lightRadius <= 0.0f )
+	{
+		return fxaction.lightRadius;
+	}
+	if( fxaction.data.Icmp( "lights/sparks_sound" ) == 0 )
+	{
+		return Max( fxaction.lightRadius, 160.0f );
+	}
+	return Max( fxaction.lightRadius, Max( g_projectileMinLightRadius.GetFloat(), 0.0f ) );
+}
+
+/*
+================
+Fx_SyncBoundLightTransform
+
+Keeps active FX light defs locked to a bound parent or trackOrigin transform across updates.
+================
+*/
+static void Fx_SyncBoundLightTransform( const idEntityFx* self, const idFXSingleAction& fxaction, idFXLocalAction& laction )
+{
+	if( laction.lightDefHandle == -1 || fxaction.type != FX_LIGHT || fxaction.sibling != -1 )
+	{
+		return;
+	}
+	if( self->GetBindMaster() == NULL && !fxaction.trackOrigin )
+	{
+		return;
+	}
+	const idVec3 newOrigin = self->GetPhysics()->GetOrigin() + fxaction.offset;
+	const idMat3 newAxis = self->GetPhysics()->GetAxis();
+	if( newOrigin != laction.renderLight.origin || newAxis != laction.renderLight.axis )
+	{
+		laction.renderLight.origin = newOrigin;
+		laction.renderLight.axis = newAxis;
+		gameRenderWorld->UpdateLightDef( laction.lightDefHandle, &laction.renderLight );
+	}
+}
+
 CLASS_DECLARATION( idEntity, idEntityFx )
 EVENT( EV_Activate,	   	idEntityFx::Event_Trigger )
 EVENT( EV_Fx_KillFx,	idEntityFx::Event_ClearFx )
@@ -122,7 +169,20 @@ void idEntityFx::Restore( idRestoreGame* savefile )
 		if( hasObject )
 		{
 			savefile->ReadRenderLight( actions[i].renderLight );
-			actions[i].renderLight.volumetricMode = actions[i].renderLight.noShadows ? 1 : 0;	// as Run made it: the save stream holds no fog key
+			if( fxEffect != NULL && i < fxEffect->events.Num() && fxEffect->events[i].type == FX_LIGHT && fxEffect->events[i].sibling == -1 )
+			{
+				const float radius = Fx_ResolveDynamicLightRadius( fxEffect->events[i] );
+				actions[i].renderLight.lightRadius.Set( radius, radius, radius );
+			}
+			if( !Game_ConfigureDynamicOmniEmitter( actions[i].renderLight ) )
+			{
+				if( fxEffect != NULL && i < fxEffect->events.Num() )
+				{
+					actions[i].renderLight.noShadows = fxEffect->events[i].noshadows;
+				}
+				actions[i].renderLight.volumetricMode = actions[i].renderLight.noShadows ? 1 : 0;	// as Run made it: the save stream holds no fog key
+			}
+			actions[i].renderLight.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 			actions[i].lightDefHandle = gameRenderWorld->AddLightDef( &actions[i].renderLight );
 		}
 		else
@@ -407,6 +467,7 @@ void idEntityFx::Run( int time )
 		//
 		if( laction.start == -1 )
 		{
+			Fx_SyncBoundLightTransform( this, fxaction, laction );
 			continue;
 		}
 
@@ -477,12 +538,13 @@ void idEntityFx::Run( int time )
 				{
 					if( fxaction.type == FX_LIGHT )
 					{
+						const float radius = Fx_ResolveDynamicLightRadius( fxaction );
 						memset( &useAction->renderLight, 0, sizeof( renderLight_t ) );
 						useAction->renderLight.origin = GetPhysics()->GetOrigin() + fxaction.offset;
 						useAction->renderLight.axis = GetPhysics()->GetAxis();
-						useAction->renderLight.lightRadius[0] = fxaction.lightRadius;
-						useAction->renderLight.lightRadius[1] = fxaction.lightRadius;
-						useAction->renderLight.lightRadius[2] = fxaction.lightRadius;
+						useAction->renderLight.lightRadius[0] = radius;
+						useAction->renderLight.lightRadius[1] = radius;
+						useAction->renderLight.lightRadius[2] = radius;
 						useAction->renderLight.shader = declManager->FindMaterial( fxaction.data, false );
 						useAction->renderLight.shaderParms[ SHADERPARM_RED ]	= fxaction.lightColor.x;
 						useAction->renderLight.shaderParms[ SHADERPARM_GREEN ]	= fxaction.lightColor.y;
@@ -491,11 +553,12 @@ void idEntityFx::Run( int time )
 						useAction->renderLight.shaderParms[ SHADERPARM_TIMEOFFSET ] = -MS2SEC( time );
 						useAction->renderLight.referenceSound = refSound.referenceSound;
 						useAction->renderLight.pointLight = true;
-						if( fxaction.noshadows )
+						if( !Game_ConfigureDynamicOmniEmitter( useAction->renderLight ) && fxaction.noshadows )
 						{
 							useAction->renderLight.noShadows = true;
 							useAction->renderLight.volumetricMode = 1;		// a light the game makes without shadows lights the froxel fog whole ( renderLight_t::volumetricMode )
 						}
+						useAction->renderLight.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 						useAction->lightDefHandle = gameRenderWorld->AddLightDef( &useAction->renderLight );
 					}
 					if( fxaction.noshadows )
@@ -509,6 +572,10 @@ void idEntityFx::Run( int time )
 							}
 						}
 					}
+				}
+				else
+				{
+					Fx_SyncBoundLightTransform( this, fxaction, *useAction );
 				}
 				ApplyFade( fxaction, *useAction, time, actualStart );
 				break;

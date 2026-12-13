@@ -45,6 +45,11 @@ idCVar r_shadowCacheStaticFrames( "r_shadowCacheStaticFrames", "300", CVAR_RENDE
 idCVar r_shadowCacheBudget( "r_shadowCacheBudget", "10000", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "what the static shadow maps built in one frame for lights that wait for them may cost: per side of a light, 100 plus the cells of cache atlas ( 128 x 128 texels ) times the casters drawn into them, so a point light at 256 with 35 casters costs 1440; the first build of a frame is never refused; maps a change made stale are rebuilt at once and do not count", 1, 100000000 );
 idCVar r_shadowCacheFlush( "r_shadowCacheFlush", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "set to 1 to throw every cached shadow map and its place away once; the engine sets it back to 0" );
 idCVar r_shadowCacheDebug( "r_shadowCacheDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "S5: where the shadow cache's texels came from: 1 = the primary sun's cascade maps as stored, in panels at the bottom of the screen ( their depth in red; on D3D12 a grey panel ), the places drawn in the last views coloured ( blue a build in full, yellow a strip, green a repair, a magenta frame an addition, cyan a heal; a white cross at the window's first texel ), 2 = also the cache atlas of the local lights while r_shadowCache is 2 ( this frame's reused maps framed green )", 0, 2 );
+idCVar r_shadowCacheInstancedCopy( "r_shadowCacheInstancedCopy", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "batch shadow-cache tile copies into instanced draws per source texture and use a depth-only triangle clear" );
+idCVar r_shadowCacheResetOnReload( "r_shadowCacheResetOnReload", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "reset shadow cache state and sun windows on same-map reload (worldSerial)" );
+idCVar r_shadowCacheDirectSample( "r_shadowCacheDirectSample", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Sample static cached local shadow maps directly from _shadowCacheAtlas when a face has no active casters" );
+idCVar r_shadowCacheS2Cull( "r_shadowCacheS2Cull", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Frustum-cull off-frustum faces of cached omni lights from dynamic atlas placement and copies (static cache builds stay complete)" );
+idCVar r_shadowTileClamp( "r_shadowTileClamp", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Clamp shadow PCF taps inside each shadow atlas tile to prevent cross-tile bleed" );
 
 extern idCVar r_useAreasConnectedForShadowCulling;		// tr_frontend_addlights.cpp
 extern idCVar r_forceShadowMapsOnAlphaTestedSurfaces;	// tr_frontend_addmodels.cpp
@@ -430,6 +435,7 @@ struct shadowCacheSunState_t
 	const idRenderWorldLocal*	world;			// the reference below belongs to one render world
 	int							mapHash;		// the game keeps one render world for every map: the map's name and
 	ID_TIME_T					mapTimeStamp;	// time stamp tell a new map from the old one
+	int							worldSerial;	// Wave 4e: disambiguates same-map reloads on the same renderWorld pointer
 	double						refTanX;		// the largest half-angle tangents the main view has shown ( D46 )
 	double						refTanY;
 	shadowCacheLogged_t			logged[SHADOWCACHE_MAX_CASCADES];	// what r_shadowCacheLog printed last
@@ -463,12 +469,14 @@ static void R_ShadowCacheSunWindows( viewDef_t* viewDef, const viewLight_t* sun 
 	// a new map starts a new reference: the game keeps one render world for every map, so its pointer
 	// alone never changes
 	const int mapHash = viewDef->renderWorld->mapName.FileNameHash();
-	if( shadowCacheSun.world != viewDef->renderWorld || shadowCacheSun.mapHash != mapHash || shadowCacheSun.mapTimeStamp != viewDef->renderWorld->mapTimeStamp )
+	if( shadowCacheSun.world != viewDef->renderWorld || shadowCacheSun.mapHash != mapHash || shadowCacheSun.mapTimeStamp != viewDef->renderWorld->mapTimeStamp
+			|| ( r_shadowCacheResetOnReload.GetBool() && shadowCacheSun.worldSerial != viewDef->renderWorld->shadowCacheWorldSerial ) )
 	{
 		memset( &shadowCacheSun, 0, sizeof( shadowCacheSun ) );
 		shadowCacheSun.world = viewDef->renderWorld;
 		shadowCacheSun.mapHash = mapHash;
 		shadowCacheSun.mapTimeStamp = viewDef->renderWorld->mapTimeStamp;
+		shadowCacheSun.worldSerial = viewDef->renderWorld->shadowCacheWorldSerial;
 	}
 
 	// this view's half-angle tangents. The slice is the frustum the view is DRAWN with: R_SetupProjectionMatrix
@@ -815,6 +823,7 @@ struct shadowCacheState_t
 	const idRenderWorldLocal*	world;				// the records belong to one map of one render world
 	int							mapHash;
 	ID_TIME_T					mapTimeStamp;
+	int							worldSerial;		// Wave 4e: disambiguates same-map reloads on the same renderWorld pointer
 	int							mapStartFrame;		// tr.frameCount of the map's first decide pass ( R_ShadowCacheLastChanged )
 	int							mapStartId;			// the world's nextUniqueId at that pass: a light with a smaller id was there when the map began
 	int							epoch;				// bumped when every map must be built again
@@ -1197,6 +1206,10 @@ static bool R_ShadowCacheWantsGather( const idRenderLightLocal* light )
 	{
 		return false;		// it can have no record: drawn uncached
 	}
+	if( r_shadowCacheTransientBypass.GetBool() && ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+	{
+		return false;		// S-SPLIT: transient lights never cache
+	}
 	if( light->transitionInteractionPending )
 	{
 		return false;		// its interactions are still being made, past every hook: drawn uncached until they are
@@ -1400,11 +1413,13 @@ static void R_ShadowCacheBeginView( const viewDef_t* viewDef )
 	shadowCacheState_t& s = shadowCacheState;
 	const idRenderWorldLocal* world = viewDef->renderWorld;
 	const int mapHash = world->mapName.FileNameHash();
-	if( s.world != world || s.mapHash != mapHash || s.mapTimeStamp != world->mapTimeStamp )
+	if( s.world != world || s.mapHash != mapHash || s.mapTimeStamp != world->mapTimeStamp
+			|| ( r_shadowCacheResetOnReload.GetBool() && s.worldSerial != world->shadowCacheWorldSerial ) )
 	{
 		s.world = world;
 		s.mapHash = mapHash;
 		s.mapTimeStamp = world->mapTimeStamp;
+		s.worldSerial = world->shadowCacheWorldSerial;
 		s.mapStartFrame = tr.frameCount;
 		s.mapStartId = world->nextUniqueId;
 		s.epoch++;
@@ -1598,12 +1613,17 @@ static void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 		}
 	}
 
+	const shadowCacheState_t& s = shadowCacheState;
+	const bool prioTransient = r_shadowCacheTransientBypass.GetBool();
+	const int staticFrames = r_shadowCacheStaticFrames.GetInteger();
+
 	while( demand > capacity )
 	{
-		// the victim: among the lights above the smallest size, the smallest scissor area; a tie goes to the
-		// larger map, then to the later light. When none is above the smallest size, the same choice among all.
+		// the victim: among the lights above the smallest size, lowest cache tier first (transient < uncached < cached),
+		// then smallest scissor area, larger map, and later light in the view's list.
 		viewLight_t* victim = NULL;
 		bool victimShrinks = false;
+		int victimTier = 0;
 		int victimArea = 0;
 		int victimRes = 0;
 		for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
@@ -1614,11 +1634,36 @@ static void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 			}
 			const int res = shadowMapResolutions[vLight->shadowLOD];
 			const bool shrinks = res > smallest;
+			int tier = 1;
+			if( prioTransient )
+			{
+				const idRenderLightLocal* light = vLight->lightDef;
+				if( light != NULL && ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+				{
+					tier = 0;
+				}
+				else if( vLight->isPrimarySun && vLight->parallel )
+				{
+					tier = 2;
+				}
+				else if( s.world != NULL && light != NULL && light->world == s.world && light->index >= 0 && light->index < SHADOWCACHE_MAX_LIGHTS && light->uniqueId != 0 )
+				{
+					const shadowCacheLightRec_t& rec = s.recs[light->index];
+					if( rec.uniqueId == light->uniqueId && rec.valid && rec.epoch == s.epoch && rec.size == res && tr.frameCount - rec.shapeFrame >= staticFrames )
+					{
+						tier = 2;
+					}
+				}
+			}
 			const int area = Max( 0, vLight->scissorRect.x2 - vLight->scissorRect.x1 + 1 ) * Max( 0, vLight->scissorRect.y2 - vLight->scissorRect.y1 + 1 );
 			bool better;
 			if( victim == NULL || shrinks != victimShrinks )
 			{
 				better = ( victim == NULL ) || shrinks;
+			}
+			else if( tier != victimTier )
+			{
+				better = tier < victimTier;
 			}
 			else if( area != victimArea )
 			{
@@ -1632,6 +1677,7 @@ static void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 			{
 				victim = vLight;
 				victimShrinks = shrinks;
+				victimTier = tier;
 				victimArea = area;
 				victimRes = res;
 			}
@@ -1695,6 +1741,10 @@ bool R_ShadowCacheFullGather( const viewDef_t* viewDef, const idRenderLightLocal
 	{
 		return false;
 	}
+	if( r_shadowCacheTransientBypass.GetBool() && ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+	{
+		return false;
+	}
 	// S3a: without reuse every static map is drawn every frame; with it a light gathers in full only while
 	// its static maps may be built this frame ( the sun: its windows may have moved with the view )
 	if( !r_shadowCacheReuse.GetBool() )
@@ -1729,6 +1779,12 @@ bool R_ShadowCacheEntityCacheable( const idRenderEntityLocal* def )
 		return false;
 	}
 	if( parms.callback != NULL || parms.joints != NULL || parms.noShadow )
+	{
+		return false;
+	}
+	// H7: the game flags an entity whose geometry moves on its own ( a destructible, an adaptive-subdiv
+	// surface, GPU cloth, a debris shard ) so its shadow is never left in a static map
+	if( ( parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
 	{
 		return false;
 	}
@@ -1978,6 +2034,19 @@ static void R_ShadowCacheEmitOps( viewDef_t* viewDef )
 			continue;		// a point light restricted to one face is drawn uncached
 		}
 		const idRenderLightLocal* light = vLight->lightDef;
+		if( r_shadowCacheTransientBypass.GetBool() && ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+		{
+			if( s.world != NULL && light->world == s.world && light->index >= 0 && light->index < SHADOWCACHE_MAX_LIGHTS && light->uniqueId != 0 )
+			{
+				shadowCacheLightRec_t& slot = s.recs[light->index];
+				if( slot.uniqueId == light->uniqueId )
+				{
+					R_ShadowCacheFreePlace( slot );
+					memset( &slot, 0, sizeof( slot ) );
+				}
+			}
+			continue;
+		}
 		shadowCacheLightRec_t* rec = R_ShadowCacheClaimRec( light );
 		if( rec == NULL )
 		{
@@ -1990,6 +2059,14 @@ static void R_ShadowCacheEmitOps( viewDef_t* viewDef )
 		const bool wasRecent = rec->lastUsedFrame > tr.frameCount - SHADOWCACHE_PICK_HOLD_FRAMES;		// S3b: in the main view within the hold
 		rec->lastUsedFrame = tr.frameCount;
 		rec->granted = false;		// S3b: a turn lasts one frame; pass 4 gives the next ones
+		if( reuse && tr.frameCount - rec->shapeFrame < staticFrames )
+		{
+			// its maps are stale and it is drawn uncached while it keeps changing: the place is free for
+			// another light ( frames in flight copy from it before any later frame draws into it )
+			R_ShadowCacheFreePlace( *rec );
+			s.moving++;
+			continue;		// changing shape: uncached (skip DoorSignature and picks[])
+		}
 
 		shadowCachePick_t& pick = picks[numPicks++];
 		pick.vLight = vLight;
@@ -2023,14 +2100,6 @@ static void R_ShadowCacheEmitOps( viewDef_t* viewDef )
 				}
 			}
 			continue;
-		}
-		if( tr.frameCount - rec->shapeFrame < staticFrames )
-		{
-			// its maps are stale and it is drawn uncached while it keeps changing: the place is free for
-			// another light ( frames in flight copy from it before any later frame draws into it )
-			R_ShadowCacheFreePlace( *rec );
-			s.moving++;
-			continue;		// changing shape: uncached
 		}
 
 		// the changes this record has not seen: one whose old bounds touch the light makes its maps stale
@@ -2631,6 +2700,17 @@ static void R_ShadowCacheCasterBits( viewDef_t* viewDef, viewLight_t* vLight )
 	byte activeSides = 0;
 	const viewEntity_t* lastSpace = NULL;		// the surfaces of one entity follow one another in the chain:
 	bool lastSpaceCacheable = false;			// its test runs once
+	bool lastSpaceIdentity3x3 = false;
+	bool ax1Pos[3] = {};
+	bool ax2Pos[3] = {};
+	if( sun )
+	{
+		for( int k = 0; k < 3; k++ )
+		{
+			ax1Pos[k] = ( scv->sunAxis[1][k] >= 0.0f );
+			ax2Pos[k] = ( scv->sunAxis[2][k] >= 0.0f );
+		}
+	}
 	// S3a: which entities the static maps hold is decided by a stamp ( the frame the maps were last built ):
 	// a local light's own record, the sun one stamp for all its cascades ( the caster bits carry a single
 	// static bit per surface ); without reuse, the maps are built this frame from every cacheable caster
@@ -2725,6 +2805,10 @@ static void R_ShadowCacheCasterBits( viewDef_t* viewDef, viewLight_t* vLight )
 		if( surf->space != lastSpace )
 		{
 			lastSpace = surf->space;
+			const float* m = surf->space->modelMatrixRel;
+			lastSpaceIdentity3x3 = ( m[0] == 1.0f && m[5] == 1.0f && m[10] == 1.0f
+								  && m[1] == 0.0f && m[2] == 0.0f && m[4] == 0.0f
+								  && m[6] == 0.0f && m[8] == 0.0f && m[9] == 0.0f );
 			lastSpaceCacheable = cached && def != NULL && R_ShadowCacheEntityCacheable( def );
 			lastSpaceWaits = false;
 			lastSpaceAdded = false;
@@ -2756,25 +2840,47 @@ static void R_ShadowCacheCasterBits( viewDef_t* viewDef, viewLight_t* vLight )
 
 		// the surface's box in the frame relative to the render origin, and in the sun's light view
 		// ( idRenderMatrix::CreateViewMatrix: view x runs along -axis[1], view y along axis[2] )
-		idVec3 corners[8];
-		tri->bounds.ToPoints( corners );
 		idBounds box;
-		box.Clear();
 		float viewMin[2] = { idMath::INFINITUM, idMath::INFINITUM };
 		float viewMax[2] = { -idMath::INFINITUM, -idMath::INFINITUM };
-		for( int j = 0; j < 8; j++ )
+		if( lastSpaceIdentity3x3 && !tri->bounds.IsCleared() )
 		{
-			idVec3 p;
-			R_LocalPointToGlobal( surf->space->modelMatrixRel, corners[j], p );
-			box.AddPoint( p );
+			const float* m = surf->space->modelMatrixRel;
+			const idVec3 t( m[12], m[13], m[14] );
+			box[0] = tri->bounds[0] + t;
+			box[1] = tri->bounds[1] + t;
 			if( sun )
 			{
-				const idVec3 d = p - scv->sunViewOrigin;	// the sun's light view sits at the relative eye
-				const float v[2] = { -( d * scv->sunAxis[1] ), d * scv->sunAxis[2] };
-				for( int k = 0; k < 2; k++ )
+				const idVec3 pMax1( ax1Pos[0] ? box[1].x : box[0].x, ax1Pos[1] ? box[1].y : box[0].y, ax1Pos[2] ? box[1].z : box[0].z );
+				const idVec3 pMin1( ax1Pos[0] ? box[0].x : box[1].x, ax1Pos[1] ? box[0].y : box[1].y, ax1Pos[2] ? box[0].z : box[1].z );
+				viewMin[0] = -( ( pMax1 - scv->sunViewOrigin ) * scv->sunAxis[1] );
+				viewMax[0] = -( ( pMin1 - scv->sunViewOrigin ) * scv->sunAxis[1] );
+
+				const idVec3 pMin2( ax2Pos[0] ? box[0].x : box[1].x, ax2Pos[1] ? box[0].y : box[1].y, ax2Pos[2] ? box[0].z : box[1].z );
+				const idVec3 pMax2( ax2Pos[0] ? box[1].x : box[0].x, ax2Pos[1] ? box[1].y : box[0].y, ax2Pos[2] ? box[1].z : box[0].z );
+				viewMin[1] = ( pMin2 - scv->sunViewOrigin ) * scv->sunAxis[2];
+				viewMax[1] = ( pMax2 - scv->sunViewOrigin ) * scv->sunAxis[2];
+			}
+		}
+		else
+		{
+			idVec3 corners[8];
+			tri->bounds.ToPoints( corners );
+			box.Clear();
+			for( int j = 0; j < 8; j++ )
+			{
+				idVec3 p;
+				R_LocalPointToGlobal( surf->space->modelMatrixRel, corners[j], p );
+				box.AddPoint( p );
+				if( sun )
 				{
-					viewMin[k] = Min( viewMin[k], v[k] );
-					viewMax[k] = Max( viewMax[k], v[k] );
+					const idVec3 d = p - scv->sunViewOrigin;	// the sun's light view sits at the relative eye
+					const float v[2] = { -( d * scv->sunAxis[1] ), d * scv->sunAxis[2] };
+					for( int k = 0; k < 2; k++ )
+					{
+						viewMin[k] = Min( viewMin[k], v[k] );
+						viewMax[k] = Max( viewMax[k], v[k] );
+					}
 				}
 			}
 		}
@@ -2909,6 +3015,246 @@ the publish ( the backend's miss count ); the debug overlay is still a no-op.
 ==========================================================================================
 */
 
+/*
+=====================
+R_ShadowCacheReuseReadOnly
+
+WP-J25 ( Wave 4C ): strict read-only shadow-cache lookup for isRefractMirror subviews.
+Populates viewDef->shadowSkipSet, emits SCOP_REUSE ops for eligible local lights that already
+have valid static maps in shadowCacheState, and fills caster bits against rec.heldThrough.
+Never mutates shadowCacheState, shadowCachePlan, rec->*, or tr.pc.c_shadowCache*.
+=====================
+*/
+static void R_ShadowCacheReuseReadOnly( viewDef_t* viewDef )
+{
+	shadowSkipSet_t& skipSet = viewDef->shadowSkipSet;
+	int numSplits = 0;
+	while( numSplits < SHADOWCACHE_MAX_CASCADES - 1 && viewDef->frustumSplitDistances[numSplits] != idMath::INFINITUM )
+	{
+		numSplits++;
+	}
+	skipSet.shadowMapSplits = numSplits;
+	skipSet.shadowMapSplitFar = r_shadowMapSplitFar.GetFloat();
+	skipSet.shadowMapSingleSide = r_shadowMapSingleSide.GetInteger();
+	skipSet.shadowMapFrustumFOV = r_shadowMapFrustumFOV.GetFloat();
+	skipSet.skipShadows = r_skipShadows.GetBool();
+	skipSet.useShadowAtlas = r_useShadowAtlas.GetBool();
+	skipSet.valid = true;
+
+	if( skipSet.skipShadows || !skipSet.useShadowAtlas
+			|| !globalImages->shadowCacheAtlasImage->IsLoaded()
+			|| shadowCacheState.world != viewDef->renderWorld
+			|| shadowMapResolutions[MAX_SHADOWMAP_RESOLUTIONS - 1] != SHADOWCACHE_CELL )
+	{
+		return;
+	}
+
+	const int staticFrames = r_shadowCacheStaticFrames.GetInteger();
+	const bool transientBypass = r_shadowCacheTransientBypass.GetBool();
+	const float faceTan = idMath::Tan( skipSet.shadowMapFrustumFOV * idMath::PI / 360.0f ) * 1.01f;
+
+	int maxOps = 0;
+	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( vLight->parallel || !R_ShadowCacheLightHasUnits( vLight )
+				|| vLight->shadowLOD < 0 || vLight->shadowLOD >= MAX_SHADOWMAP_RESOLUTIONS )
+		{
+			continue;
+		}
+		const idRenderLightLocal* light = vLight->lightDef;
+		if( light == NULL || light->index < 0 || light->index >= SHADOWCACHE_MAX_LIGHTS || light->uniqueId == 0 )
+		{
+			continue;
+		}
+		if( ( transientBypass && ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+				|| light->transitionInteractionPending )
+		{
+			continue;
+		}
+		const shadowCacheLightRec_t& rec = shadowCacheState.recs[light->index];
+		const int sides = R_ShadowCacheNumSides( vLight, skipSet );
+		if( rec.uniqueId != light->uniqueId || !rec.valid || rec.repair
+				|| rec.epoch != shadowCacheState.epoch || rec.size <= 0 || rec.wantSince != 0
+				|| rec.numSides != sides || rec.size != shadowMapResolutions[vLight->shadowLOD]
+				|| tr.frameCount - rec.shapeFrame < staticFrames )
+		{
+			continue;
+		}
+		int begin = 0, end = 0;
+		bool touched = !R_ShadowCacheChangesSince( shadowCacheState.changes, rec.changesSeen, begin, end );
+		for( int n = begin; n < end && !touched; n++ )
+		{
+			touched = light->globalLightBounds.IntersectsBounds( shadowCacheState.changes.oldBounds[n & ( SHADOWCACHE_MAX_CHANGES - 1 )] );
+		}
+		if( touched || R_ShadowCacheDoorSignature( light ) != rec.doorSig )
+		{
+			continue;
+		}
+		maxOps += sides;
+	}
+
+	if( maxOps == 0 )
+	{
+		return;
+	}
+
+	shadowCacheOp_t* ops = ( shadowCacheOp_t* )R_FrameAlloc( maxOps * sizeof( ops[0] ) );
+	int numEmitted = 0;
+
+	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( vLight->parallel || !R_ShadowCacheLightHasUnits( vLight )
+				|| vLight->shadowLOD < 0 || vLight->shadowLOD >= MAX_SHADOWMAP_RESOLUTIONS )
+		{
+			continue;
+		}
+		const idRenderLightLocal* light = vLight->lightDef;
+		if( light == NULL || light->index < 0 || light->index >= SHADOWCACHE_MAX_LIGHTS || light->uniqueId == 0 )
+		{
+			continue;
+		}
+		if( ( transientBypass && ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+				|| light->transitionInteractionPending )
+		{
+			continue;
+		}
+		const shadowCacheLightRec_t& rec = shadowCacheState.recs[light->index];
+		const int sides = R_ShadowCacheNumSides( vLight, skipSet );
+		if( rec.uniqueId != light->uniqueId || !rec.valid || rec.repair
+				|| rec.epoch != shadowCacheState.epoch || rec.size <= 0 || rec.wantSince != 0
+				|| rec.numSides != sides || rec.size != shadowMapResolutions[vLight->shadowLOD]
+				|| tr.frameCount - rec.shapeFrame < staticFrames )
+		{
+			continue;
+		}
+		int begin = 0, end = 0;
+		bool touched = !R_ShadowCacheChangesSince( shadowCacheState.changes, rec.changesSeen, begin, end );
+		for( int n = begin; n < end && !touched; n++ )
+		{
+			touched = light->globalLightBounds.IntersectsBounds( shadowCacheState.changes.oldBounds[n & ( SHADOWCACHE_MAX_CHANGES - 1 )] );
+		}
+		if( touched || R_ShadowCacheDoorSignature( light ) != rec.doorSig )
+		{
+			continue;
+		}
+
+		vLight->shadowOp = numEmitted + 1;
+		for( int i = 0; i < rec.numSides; i++ )
+		{
+			int cellX = 0, cellY = 0;
+			R_ShadowCacheMortonDecode( rec.cell[i], cellX, cellY );
+
+			shadowCacheOp_t& op = ops[numEmitted++];
+			memset( &op, 0, sizeof( op ) );
+			op.serial = rec.serial + i;
+			op.target = -1;
+			op.size = rec.size;
+			op.x = ( short )( cellX * SHADOWCACHE_CELL );
+			op.y = ( short )( cellY * SHADOWCACHE_CELL );
+			op.flags = 0;
+			op.pad = 0;
+		}
+
+		// Compute read-only caster bits for this reused local light against rec.heldThrough
+		vLight->shadowCasterBits = NULL;
+		vLight->numShadowCasterBits = 0;
+		int numSurfs = 0;
+		for( const drawSurf_t* surf = vLight->globalShadows; surf != NULL; surf = surf->nextOnLight )
+		{
+			numSurfs++;
+		}
+		if( numSurfs == 0 )
+		{
+			continue;
+		}
+		byte* bits = ( byte* )R_FrameAlloc( numSurfs );
+		const bool cube = vLight->pointLight && skipSet.shadowMapSingleSide == -1;
+		const int heldThrough = rec.heldThrough;
+		byte activeSides = 0;
+		const viewEntity_t* lastSpace = NULL;
+		bool lastSpaceCacheable = false;
+		bool lastSpaceIdentity3x3 = false;
+		int index = 0;
+		for( const drawSurf_t* surf = vLight->globalShadows; surf != NULL; surf = surf->nextOnLight, index++ )
+		{
+			const srfTriangles_t* tri = surf->frontEndGeo;
+			if( tri == NULL || surf->space == NULL )
+			{
+				bits[index] = SCB_SIDE_MASK;
+				activeSides |= SCB_SIDE_MASK;
+				continue;
+			}
+			const idRenderEntityLocal* def = surf->space->entityDef;
+			if( surf->space != lastSpace )
+			{
+				lastSpace = surf->space;
+				const float* m = surf->space->modelMatrixRel;
+				lastSpaceIdentity3x3 = ( m[0] == 1.0f && m[5] == 1.0f && m[10] == 1.0f
+									  && m[1] == 0.0f && m[2] == 0.0f && m[4] == 0.0f
+									  && m[6] == 0.0f && m[8] == 0.0f && m[9] == 0.0f );
+				lastSpaceCacheable = ( def != NULL ) && R_ShadowCacheEntityCacheable( def )
+									 && R_ShadowCacheInUnit( R_ShadowCacheLastChanged( def ), staticFrames, heldThrough );
+			}
+			const bool isStatic = lastSpaceCacheable && surf->material != NULL && R_ShadowCacheSurfaceCacheable( surf->material );
+			if( isStatic )
+			{
+				bits[index] = SCB_STATIC | SCB_SIDE_MASK;
+				continue;
+			}
+
+			byte reach = 1;
+			if( cube )
+			{
+				reach = 0;
+				idBounds box;
+				if( lastSpaceIdentity3x3 && !tri->bounds.IsCleared() )
+				{
+					const float* m = surf->space->modelMatrixRel;
+					const idVec3 t( m[12], m[13], m[14] );
+					box[0] = tri->bounds[0] + t;
+					box[1] = tri->bounds[1] + t;
+				}
+				else
+				{
+					idVec3 corners[8];
+					tri->bounds.ToPoints( corners );
+					box.Clear();
+					for( int j = 0; j < 8; j++ )
+					{
+						idVec3 p;
+						R_LocalPointToGlobal( surf->space->modelMatrixRel, corners[j], p );
+						box.AddPoint( p );
+					}
+				}
+				const idVec3 lo = box[0] - vLight->globalLightOrigin;
+				const idVec3 hi = box[1] - vLight->globalLightOrigin;
+				for( int axis = 0; axis < 3; axis++ )
+				{
+					const int u = ( axis + 1 ) % 3;
+					const int v = ( axis + 2 ) % 3;
+					const float along[2] = { hi[axis], -lo[axis] };
+					for( int s = 0; s < 2; s++ )
+					{
+						const float halfWidth = along[s] * faceTan;
+						if( along[s] > 0.0f && lo[u] <= halfWidth && hi[u] >= -halfWidth && lo[v] <= halfWidth && hi[v] >= -halfWidth )
+						{
+							reach |= ( byte )( 1 << ( axis * 2 + s ) );
+						}
+					}
+				}
+			}
+			bits[index] = reach;
+			activeSides |= ( byte )( reach & SCB_SIDE_MASK );
+		}
+		vLight->shadowCasterBits = bits;
+		vLight->numShadowCasterBits = numSurfs;
+		vLight->shadowActiveSides = activeSides;
+	}
+
+	viewDef->shadowOps = ops;
+	viewDef->numShadowOps = numEmitted;
+}
+
 void R_ShadowCacheDecide()
 {
 	viewDef_t* viewDef = tr.viewDef;
@@ -2921,9 +3267,15 @@ void R_ShadowCacheDecide()
 		shadowCacheState.world = NULL;
 	}
 
-	// only the main view places windows, plans and caches; every other view keeps today's path ( D41, D43 )
+	// only the main view places windows, plans and caches; WP-J25 hero mirror subviews reuse valid
+	// local static maps strictly read-only when r_shadowCache >= 2 && r_shadowCacheReuse 1
 	if( mode < 1 || !viewDef->isMainView || ( viewDef->renderView.rdflags & RDF_NOSHADOWS ) != 0 )
 	{
+		if( viewDef->isRefractMirror && mode >= 2 && r_shadowCacheReuse.GetBool()
+				&& ( viewDef->renderView.rdflags & RDF_NOSHADOWS ) == 0 )
+		{
+			R_ShadowCacheReuseReadOnly( viewDef );
+		}
 		return;
 	}
 
@@ -3112,7 +3464,8 @@ void R_ShadowCacheNotifyEntity( const idRenderEntityLocal* def, const renderEnti
 	// or is skinned, is in no static map. Only fields are read, never the model. An entity with a callback
 	// is NOT left out: one that gained its callback on the fast path of UpdateEntityDef ( which reaches no
 	// hook ) may still be in a map, and this call is then the first to know
-	if( def->parms.noShadow || def->parms.joints != NULL )
+	if( def->parms.noShadow || def->parms.joints != NULL ||
+		( def->parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
 	{
 		return;
 	}
@@ -3140,17 +3493,35 @@ void R_ShadowCacheNotifyLight( const idRenderLightLocal* light, const renderLigh
 	{
 		memset( &shadowCacheState.sun, 0, sizeof( shadowCacheState.sun ) );
 	}
-	shadowCacheLightRec_t* rec = R_ShadowCacheClaimRec( light );
-	if( rec == NULL )
+	shadowCacheState_t& s = shadowCacheState;
+	if( s.world == NULL || light->world != s.world || light->index < 0 || light->index >= SHADOWCACHE_MAX_LIGHTS || light->uniqueId == 0 )
 	{
 		return;
 	}
+	shadowCacheLightRec_t& slot = s.recs[light->index];
 	if( op == SC_FREE )
 	{
-		// the place is free at once: the frames in flight copy from it before any later frame draws into it
-		// ( one queue, frames executed in order: S84 )
-		R_ShadowCacheFreePlace( *rec );
-		memset( rec, 0, sizeof( *rec ) );
+		if( slot.uniqueId == light->uniqueId )
+		{
+			// the place is free at once: the frames in flight copy from it before any later frame draws into it
+			// ( one queue, frames executed in order: S84 )
+			R_ShadowCacheFreePlace( slot );
+			memset( &slot, 0, sizeof( slot ) );
+		}
+		return;
+	}
+	if( r_shadowCacheTransientBypass.GetBool() && rl != NULL && ( rl->dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+	{
+		if( slot.uniqueId == light->uniqueId )
+		{
+			R_ShadowCacheFreePlace( slot );
+			memset( &slot, 0, sizeof( slot ) );
+		}
+		return;
+	}
+	shadowCacheLightRec_t* rec = R_ShadowCacheClaimRec( light );
+	if( rec == NULL )
+	{
 		return;
 	}
 	// a change of shape ( the engine's own test sits above this call ): the maps are stale, and a light that
@@ -3214,6 +3585,17 @@ void idRenderBackend::ShadowCacheClearCaches()
 	{
 		shadowCacheCopyPipeline[i] = nullptr;
 	}
+	shadowCacheCopyInstVS = nullptr;
+	shadowCacheCopyInstPS = nullptr;
+	shadowCacheCopyInstLayout = nullptr;
+	shadowCacheCopyInstPipeline = nullptr;
+	shadowCacheCopyInstanceBuffer = nullptr;
+	shadowCacheCopyInstanceCapacity = 0;
+	shadowCacheClearVS = nullptr;
+	shadowCacheClearPipeline = nullptr;
+	shadowCacheDirectSampleView = false;
+	shadowCacheAtlasViewTex = nullptr;
+	shadowAtlasClearedTex = nullptr;
 	// S3a: the cache images may be new ones: no stamp may match until a map is drawn again
 	memset( shadowCacheBuilt, 0, sizeof( shadowCacheBuilt ) );
 }
@@ -3350,6 +3732,205 @@ void idRenderBackend::ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targ
 	args.vertexCount = 3;
 	commandList->draw( args );
 	//puncho - reconcile: direct NVRHI draws bypass DrawElementsWithCounters.
+	if( concurrencyStats )
+	{
+		pc.passDraws[currentPass]++;
+	}
+}
+
+/*
+=============
+idRenderBackend::ShadowCacheUploadCopyInstances
+
+Uploads all shadow-cache tile copy descriptors for the current ShadowAtlasPass into a growable StructuredBuffer.
+MUST be called outside an active Vulkan render pass (before shadowAtlasFBO->Bind() / depth clear).
+=============
+*/
+void idRenderBackend::ShadowCacheUploadCopyInstances( const shadowCacheCopyConstants_t* instances, int count )
+{
+	if( count <= 0 || instances == NULL )
+	{
+		return;
+	}
+
+	if( !shadowCacheCopyInstanceBuffer || count > shadowCacheCopyInstanceCapacity )
+	{
+		int newCap = Max( 64, shadowCacheCopyInstanceCapacity );
+		while( newCap < count )
+		{
+			newCap <<= 1;
+		}
+		nvrhi::BufferDesc desc;
+		desc.byteSize = ( uint64_t )sizeof( shadowCacheCopyConstants_t ) * newCap;
+		desc.structStride = sizeof( shadowCacheCopyConstants_t );
+		desc.debugName = "ShadowCacheCopyInstances";
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		shadowCacheCopyInstanceBuffer = deviceManager->GetDevice()->createBuffer( desc );
+		shadowCacheCopyInstanceCapacity = newCap;
+	}
+
+	commandList->writeBuffer( shadowCacheCopyInstanceBuffer, instances, ( uint64_t )sizeof( shadowCacheCopyConstants_t ) * count );
+	ResetGraphicsStateCache();
+}
+
+/*
+=============
+idRenderBackend::ShadowCacheCopyInstancedDraw
+
+Draws instanceCount cached shadow tiles from source into target (shadowAtlasFBO) in one instanced draw.
+All source textures MUST be pre-transitioned to ShaderResource before opening the atlas render pass.
+=============
+*/
+void idRenderBackend::ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target, int atlasSize, nvrhi::ITexture* source, uint32 baseInstance, uint32 instanceCount )
+{
+	if( instanceCount == 0 || source == NULL || !shadowCacheCopyInstanceBuffer )
+	{
+		return;
+	}
+
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+
+	if( !shadowCacheCopyInstVS )
+	{
+		shadowCacheCopyInstVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/shadow_cache_copy_inst", SHADER_STAGE_VERTEX, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT ) );
+		shadowCacheCopyInstPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/shadow_cache_copy_inst", SHADER_STAGE_FRAGMENT, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT ) );
+
+		nvrhi::BindingLayoutDesc layoutDesc;
+		layoutDesc.visibility = nvrhi::ShaderType::All;
+		layoutDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::PushConstants( 0, sizeof( shadowCacheCopyBatchConstants_t ) ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 )
+		};
+		shadowCacheCopyInstLayout = device->createBindingLayout( layoutDesc );
+	}
+	if( !shadowCacheCopyInstVS || !shadowCacheCopyInstPS || !shadowCacheCopyInstLayout )
+	{
+		return;
+	}
+
+	const nvrhi::FramebufferInfo& info = target->getFramebufferInfo();
+	if( !shadowCacheCopyInstPipeline || !( shadowCacheCopyInstPipelineInfo == info ) )
+	{
+		nvrhi::GraphicsPipelineDesc psoDesc;
+		psoDesc.bindingLayouts = { shadowCacheCopyInstLayout };
+		psoDesc.VS = shadowCacheCopyInstVS;
+		psoDesc.PS = shadowCacheCopyInstPS;
+		psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
+		psoDesc.renderState.rasterState.setCullNone();
+		psoDesc.renderState.depthStencilState.depthTestEnable = true;
+		psoDesc.renderState.depthStencilState.depthWriteEnable = true;
+		psoDesc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::Always;
+		psoDesc.renderState.depthStencilState.stencilEnable = false;
+
+		shadowCacheCopyInstPipeline = device->createGraphicsPipeline( psoDesc, target );
+		shadowCacheCopyInstPipelineInfo = info;
+	}
+	if( !shadowCacheCopyInstPipeline )
+	{
+		return;
+	}
+
+	nvrhi::BindingSetDesc bindingSetDesc;
+	bindingSetDesc.bindings =
+	{
+		nvrhi::BindingSetItem::PushConstants( 0, sizeof( shadowCacheCopyBatchConstants_t ) ),
+		nvrhi::BindingSetItem::Texture_SRV( 0, source ),
+		nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, shadowCacheCopyInstanceBuffer )
+	};
+	nvrhi::BindingSetHandle bindingSet = bindingCache.GetOrCreateBindingSet( bindingSetDesc, shadowCacheCopyInstLayout );
+	if( !bindingSet )
+	{
+		return;
+	}
+
+	const nvrhi::Viewport viewport( 0.0f, ( float )atlasSize, 0.0f, ( float )atlasSize, 0.0f, 1.0f );
+
+	nvrhi::GraphicsState state;
+	state.indexBuffer = {};
+	state.pipeline = shadowCacheCopyInstPipeline;
+	state.framebuffer = target;
+	state.bindings = { bindingSet };
+	state.viewport.addViewport( viewport );
+	state.viewport.addScissorRect( nvrhi::Rect( viewport ) );
+
+	commandList->setGraphicsState( state );
+
+	shadowCacheCopyBatchConstants_t batch;
+	batch.invAtlasSize[0] = 1.0f / ( float )atlasSize;
+	batch.invAtlasSize[1] = 1.0f / ( float )atlasSize;
+	batch.baseInstance = baseInstance;
+	batch.pad = 0;
+	commandList->setPushConstants( &batch, sizeof( batch ) );
+
+	nvrhi::DrawArguments args;
+	args.vertexCount = 6;
+	args.instanceCount = instanceCount;
+	commandList->draw( args );
+	if( concurrencyStats )
+	{
+		pc.passDraws[currentPass]++;
+	}
+}
+
+/*
+=============
+idRenderBackend::ShadowCacheClearDraw
+
+Depth-only (PS = nullptr) full-screen triangle clear to z = 1.0 over [x0, x1) x [y0, y1) of target.
+=============
+*/
+void idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0, int x1, int y0, int y1 )
+{
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+
+	if( !shadowCacheClearVS )
+	{
+		shadowCacheClearVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/shadow_cache_clear", SHADER_STAGE_VERTEX, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT ) );
+	}
+	if( !shadowCacheClearVS )
+	{
+		return;
+	}
+
+	const nvrhi::FramebufferInfo& info = target->getFramebufferInfo();
+	if( !shadowCacheClearPipeline || !( shadowCacheClearPipelineInfo == info ) )
+	{
+		nvrhi::GraphicsPipelineDesc psoDesc;
+		psoDesc.VS = shadowCacheClearVS;
+		psoDesc.PS = nullptr;
+		psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
+		psoDesc.renderState.rasterState.setCullNone();
+		psoDesc.renderState.depthStencilState.depthTestEnable = true;
+		psoDesc.renderState.depthStencilState.depthWriteEnable = true;
+		psoDesc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::Always;
+		psoDesc.renderState.depthStencilState.stencilEnable = false;
+
+		shadowCacheClearPipeline = device->createGraphicsPipeline( psoDesc, target );
+		shadowCacheClearPipelineInfo = info;
+	}
+	if( !shadowCacheClearPipeline )
+	{
+		return;
+	}
+
+	const nvrhi::Viewport viewport( ( float )x0, ( float )x1, ( float )y0, ( float )y1, 0.0f, 1.0f );
+
+	nvrhi::GraphicsState state;
+	state.indexBuffer = {};
+	state.pipeline = shadowCacheClearPipeline;
+	state.framebuffer = target;
+	state.viewport.addViewport( viewport );
+	state.viewport.addScissorRect( nvrhi::Rect( viewport ) );
+
+	commandList->setGraphicsState( state );
+
+	nvrhi::DrawArguments args;
+	args.instanceCount = 1;
+	args.vertexCount = 3;
+	commandList->draw( args );
 	if( concurrencyStats )
 	{
 		pc.passDraws[currentPass]++;
@@ -3706,9 +4287,16 @@ void idRenderBackend::ShadowCacheDrawStaticMaps()
 						const shadowCacheRect_t& ph = pieces[r][p].physical;
 						mark( op.target, heal ? SCDM_HEALED : ( ( ( op.repairs >> r ) & 1 ) ? SCDM_REPAIR : SCDM_STRIP ), ph.x0, ph.y0, ph.x1, ph.y1 );
 						// the piece back to the far depth ( res 0: a clear, as below )
-						shadowCacheCopyConstants_t constants;
-						memset( &constants, 0, sizeof( constants ) );
-						ShadowCacheCopyDraw( target->GetApiObject(), 1, globalImages->blackImage->GetTextureHandle().Get(), constants, &pieces[r][p].physical );
+						if( r_shadowCacheInstancedCopy.GetBool() )
+						{
+							ShadowCacheClearDraw( target->GetApiObject(), ph.x0, ph.x1, ph.y0, ph.y1 );
+						}
+						else
+						{
+							shadowCacheCopyConstants_t constants;
+							memset( &constants, 0, sizeof( constants ) );
+							ShadowCacheCopyDraw( target->GetApiObject(), 1, globalImages->blackImage->GetTextureHandle().Get(), constants, &pieces[r][p].physical );
+						}
 					}
 				}
 				ResetGraphicsStateCache();
@@ -3739,14 +4327,21 @@ void idRenderBackend::ShadowCacheDrawStaticMaps()
 				continue;
 			}
 
-			shadowCacheCopyConstants_t constants;
-			memset( &constants, 0, sizeof( constants ) );
-			constants.tileOrigin[0] = op.x;
-			constants.tileOrigin[1] = op.y;
-			constants.tileRes = op.size;
-			// the unit's region back to the far depth. The clear mode reads no texel, but the layout needs a
-			// texture: one that is never a render target, so the clear causes no state change anywhere
-			ShadowCacheCopyDraw( target->GetApiObject(), 1, globalImages->blackImage->GetTextureHandle().Get(), constants );
+			if( r_shadowCacheInstancedCopy.GetBool() )
+			{
+				ShadowCacheClearDraw( target->GetApiObject(), op.x, op.x + op.size, op.y, op.y + op.size );
+			}
+			else
+			{
+				shadowCacheCopyConstants_t constants;
+				memset( &constants, 0, sizeof( constants ) );
+				constants.tileOrigin[0] = op.x;
+				constants.tileOrigin[1] = op.y;
+				constants.tileRes = op.size;
+				// the unit's region back to the far depth. The clear mode reads no texel, but the layout needs a
+				// texture: one that is never a render target, so the clear causes no state change anywhere
+				ShadowCacheCopyDraw( target->GetApiObject(), 1, globalImages->blackImage->GetTextureHandle().Get(), constants );
+			}
 			ResetGraphicsStateCache();
 
 			// the static casters that reach this side

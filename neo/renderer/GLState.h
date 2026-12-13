@@ -77,6 +77,12 @@ static const uint64 GLS_CULL_TWOSIDED					= 2 << 15;
 static const uint64 GLS_CULL_BITS						= 2 << 15;
 static const uint64 GLS_CULL_MASK						= GLS_CULL_FRONTSIDED | GLS_CULL_BACKSIDED | GLS_CULL_TWOSIDED;
 
+// ---- TRACK J ( WP-J17 ): alpha to coverage ( PipelineCache::GetRenderState ): the pixel's output alpha masks the samples it
+// writes. Only the multisampled depth prepass sets it, for alpha-tested surfaces; bit 17, between the cull and blend-op bits,
+// held by nothing else ----
+static const uint64 GLS_ALPHA_TO_COVERAGE				= 1ull << 17;
+// ---- END TRACK J ----
+
 static const uint64 GLS_BLENDOP_ADD						= 0 << 18;
 static const uint64 GLS_BLENDOP_SUB						= 1 << 18;
 static const uint64 GLS_BLENDOP_MIN						= 2 << 18;

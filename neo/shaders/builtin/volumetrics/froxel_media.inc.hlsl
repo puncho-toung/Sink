@@ -6,6 +6,8 @@
 #ifndef FROXEL_MEDIA_INC_HLSL
 #define FROXEL_MEDIA_INC_HLSL
 
+#include "builtin/media/steerable_noise.inc.hlsl"
+
 struct fogMedium_t			// 208 bytes
 {
 	float4 sphere;			// xyz = the bounding sphere's centre in the relative frame, w = 1 / r^2; 0 = unbounded ( no group test )
@@ -19,6 +21,9 @@ struct fogMedium_t			// 208 bytes
 static const uint FOG_SHAPE_ALL		= 0;	// everywhere
 static const uint FOG_SHAPE_HEIGHT	= 1;	// full below a height, falling off above it
 static const uint FOG_SHAPE_BOX		= 2;	// inside a box of the medium's frame
+#if FROXEL_MEDIA_PLACEMENT
+static const uint FOG_SHAPE_PLACEMENT	= 3;	// TRACK M ( WP-B1 ): a placed volume as the fallback's box ( FROXEL_MEDIA_PLACEMENT only )
+#endif
 
 // a point of the relative frame in the medium's frame
 float3 FroxelMediumFrame( fogMedium_t m, float3 p )
@@ -54,6 +59,7 @@ static const uint FOG_NOISE_FBM				= 1;	// gradient-noise fBm: soft lumps
 static const uint FOG_NOISE_WORLEY			= 2;	// cellular noise: 1 - F1, round billows; or F2 - F1 ( metric 1 ), ridges
 static const uint FOG_NOISE_PERLINWORLEY	= 3;	// fBm remapped by Worley's fBm: puffy lumps with soft insides
 static const uint FOG_NOISE_CURL			= 4;	// the curl of a noise potential: a warp of the points later slots read
+static const uint FOG_NOISE_STEERABLE		= 5;	// WP-R5b / H1: Rice anisotropic steerable 3D Perlin (bounded 1-3 octaves)
 
 static const uint FOG_OP_MULTIPLY	= 0;		// v = v * n
 static const uint FOG_OP_ADD		= 1;		// v = saturate( v + n * strength )
@@ -223,6 +229,43 @@ float FroxelNoiseOctaves( uint type, float3 q, float frequency, uint octaves, fl
 	return saturate( 0.5 + sum / max( total, 1e-6 ) );
 }
 
+float FroxelNoiseOctavesSteerable( float3 q, float frequency, uint octaves, float gain, float3 uDir, float alpha, uint tile, uint seed, float width )
+{
+	const uint boundedOct = clamp( octaves, 1u, 3u );
+	const float a = ( alpha > 0.0 ) ? clamp( alpha, 1.0, 4.0 ) : 2.0;
+	const float effWidth = width * a;
+	const float wanted = clamp( log2( 1.0 / max( frequency * 2.0 * effWidth, 1e-6 ) ) + 1.0, 0.0, float( boundedOct ) );
+	float sum = 0.0;
+	float total = 0.0;
+	float amplitude = 1.0;
+	float f = frequency;
+	uint t = tile;
+	for( uint o = 0; o < boundedOct; o++ )
+	{
+		total += amplitude;
+		const float fade = saturate( wanted - float( o ) );
+		if( fade > 0.0 )
+		{
+			const float n = saturate( 0.5 + 0.5 * SteerablePerlin3D( q * f, uDir, a, t, seed + o ).x );
+			sum += amplitude * fade * ( n - 0.5 );
+		}
+		amplitude *= gain;
+		f *= 2.0;
+		t *= 2u;
+	}
+	return saturate( 0.5 + sum / max( total, 1e-6 ) );
+}
+
+float3 FroxelSteerDirFromLattice( float4 lattice )
+{
+	const float len2 = dot( lattice.zw, lattice.zw );
+	if( len2 < 1e-12 )
+	{
+		return float3( 1.0, 0.0, 0.0 );
+	}
+	return float3( lattice.zw, sqrt( max( 0.0, 1.0 - len2 ) ) );
+}
+
 // the curl of a potential of three gradient noises, as fBm with the same octave cut: a field without sources, in cells
 // of each octave ( about -1 .. 1 a component ), which a warp multiplies by its strength in units
 float3 FroxelCurl( float3 q, float frequency, uint octaves, float gain, uint tile, uint seed, float width )
@@ -292,6 +335,10 @@ float FroxelMediumSlots( fogMedium_t m, float3 q, float width )
 			const float worley = FroxelNoiseOctaves( FOG_NOISE_WORLEY, q, shape.x, octaves, shape.y, lattice.x, 0, tile, seed + 32u, width );
 			n = saturate( ( fbm - ( worley - 1.0 ) ) / max( 2.0 - worley, 1e-3 ) );
 		}
+		else if( type == FOG_NOISE_STEERABLE )
+		{
+			n = FroxelNoiseOctavesSteerable( q, shape.x, octaves, shape.y, FroxelSteerDirFromLattice( lattice ), kind.w, tile, seed, width );
+		}
 		else
 		{
 			n = FroxelNoiseOctaves( type, q, shape.x, octaves, shape.y, lattice.x, uint( kind.w ), tile, seed, width );
@@ -317,10 +364,106 @@ float FroxelMediumSlots( fogMedium_t m, float3 q, float width )
 	return v;
 }
 
+#if FROXEL_MEDIA_PLACEMENT
+// TRACK M ( WP-B1 ): a placed volume as the fallback's box ( r_fieldFog 0; froxel_media_place.cs.hlsl ). The layered form's density at
+// a point, by the same keys ( renderer/MediaVolumes.cpp R_MediaFallbackList; the layer core's MediaLayerSides, MediaLayerFalloff and
+// its ramps ): the sides thin over the penumbra's share of each half extent ( the emitter's falloff curves ), the ceiling by the tail
+// above it ( or its softness ), the floor by its softness. The edge noise is V4's 3D slot ( slot 2's lanes ): it lifts the ceiling by
+// up to the edge amount and moves the sides inward by up to the outline amount ( 3D here, 2D on the layers' surfaces: the same
+// amount and scale, not the same shapes ). An ellipsoid takes the emitter's round falloff inside its box.
+// Lanes: shape.yzw the half extents; slot[0] the penumbra x, y, the falloff curve, the tail; slot[1] the softness, the edge
+// amount, the outline amount, 1 = an ellipsoid; slot[2] the layer's floor and ceiling ( fractions of the height ); slot[3..5] the
+// edge noise ( type, 0, octaves, metric; frequency, gain, 1, bias; jitter, tile ); noiseOffset.w 1 = the edge noise is on
+float FroxelPlacementFalloff( float s, float curve )
+{
+	const float u = 1.0 - saturate( s );
+	if( curve > 1.5 )
+	{
+		const float w = saturate( 1.0 - u * u * u * u );
+		return ( w * w ) * exp( -4.0 * u );
+	}
+	if( curve > 0.5 )
+	{
+		return 1.0 - smoothstep( 0.0, 1.0, u );
+	}
+	return 1.0 - u;
+}
+
+float FroxelPlacementSide( float d, float band, float curve )
+{
+	if( band <= 0.0 )
+	{
+		return ( d > 0.0 ) ? 1.0 : 0.0;
+	}
+	return FroxelPlacementFalloff( d / band, curve );
+}
+
+// a ramp of a surface x units above the point, blurred over w ( the layer core's R )
+float FroxelPlacementRamp( float x, float w )
+{
+	return ( w > 0.0 ) ? saturate( x / w + 0.5 ) : ( ( x > 0.0 ) ? 1.0 : 0.0 );
+}
+
+float FroxelMediumPlacement( fogMedium_t m, float3 q, float width )
+{
+	const float3 e = m.shape.yzw;
+	const float4 look = m.slot[0];
+	const float4 soft = m.slot[1];
+	float n = 0.5;
+	if( m.noiseOffset.w > 0.5 )
+	{
+		const float4 kind = m.slot[3];
+		const float4 shape = m.slot[4];
+		const float4 lattice = m.slot[5];
+		const uint type = uint( kind.x );
+		const uint octaves = clamp( uint( kind.z ), 1u, 8u );
+		const float3 r = q + m.noiseOffset.xyz;
+		if( type == FOG_NOISE_PERLINWORLEY )
+		{
+			const float fbm = FroxelNoiseOctaves( FOG_NOISE_FBM, r, shape.x, octaves, shape.y, lattice.x, 0, uint( lattice.y ), 65u, width );
+			const float worley = FroxelNoiseOctaves( FOG_NOISE_WORLEY, r, shape.x, octaves, shape.y, lattice.x, 0, uint( lattice.y ), 97u, width );
+			n = saturate( ( fbm - ( worley - 1.0 ) ) / max( 2.0 - worley, 1e-3 ) );
+		}
+		else if( type == FOG_NOISE_STEERABLE )
+		{
+			n = FroxelNoiseOctavesSteerable( r, shape.x, octaves, shape.y, FroxelSteerDirFromLattice( lattice ), kind.w, uint( lattice.y ), 65u, width );
+		}
+		else
+		{
+			n = FroxelNoiseOctaves( type, r, shape.x, octaves, shape.y, lattice.x, uint( kind.w ), uint( lattice.y ), 65u, width );
+		}
+		n = saturate( n + shape.w );
+	}
+	if( soft.w > 0.5 )
+	{
+		// an ellipsoid: the emitter's round falloff in its box, the penumbra's share of the radius from the outline inward
+		const float d = 1.0 - length( q / e ) - soft.z * n / min( e.x, min( e.y, e.z ) );
+		return FroxelPlacementSide( d, look.x, look.z );
+	}
+	const float off = soft.z * n;
+	const float sides = FroxelPlacementSide( e.x - abs( q.x ) - off, look.x * e.x, look.z ) * FroxelPlacementSide( e.y - abs( q.y ) - off, look.y * e.y, look.z );
+	if( sides <= 0.0 )
+	{
+		return 0.0;
+	}
+	const float f = e.z * ( 2.0 * m.slot[2].x - 1.0 );
+	const float c = e.z * ( 2.0 * m.slot[2].y - 1.0 ) + soft.y * ( n - 0.5 );
+	const float x = c - q.z;
+	const float ceiling = ( look.w > 0.0 ) ? ( ( x >= 0.0 ) ? 1.0 : ( ( x >= -5.54 * look.w ) ? exp( x / look.w ) : 0.0 ) ) : FroxelPlacementRamp( x, soft.x );		// the tail ends at 1/255
+	return sides * max( ceiling - FroxelPlacementRamp( f - q.z, soft.x ), 0.0 );
+}
+#endif
+
 // a medium's density, 0 to 1, at a point p of the relative frame, for a froxel of the given width across the view
 float FroxelMediumDensity( fogMedium_t m, float3 p, float width )
 {
 	const float3 q = FroxelMediumFrame( m, p );
+#if FROXEL_MEDIA_PLACEMENT
+	if( uint( m.shape.x ) == FOG_SHAPE_PLACEMENT )
+	{
+		return FroxelMediumPlacement( m, q, width );
+	}
+#endif
 	const float shape = FroxelMediumShape( m, q );
 	if( shape <= 0.0 || m.noiseOffset.w < 0.5 )
 	{

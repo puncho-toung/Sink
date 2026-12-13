@@ -90,6 +90,7 @@ typedef __m256i __mwi;
 #define _mmw_ceil_ps(x)             _mm256_round_ps(x, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC)
 #define _mmw_shuffle_ps             _mm256_shuffle_ps
 #define _mmw_insertf32x4_ps         _mm256_insertf128_ps
+#define _mmw_castps128_ps           _mm256_castps128_ps256
 #define _mmw_cvtepi32_ps            _mm256_cvtepi32_ps
 #define _mmw_blendv_epi32(a,b,c)    simd_cast<__mwi>(_mmw_blendv_ps(simd_cast<__mw>(a), simd_cast<__mw>(b), simd_cast<__mw>(c)))
 
@@ -180,20 +181,18 @@ template<> FORCE_INLINE __m256i simd_cast<__m256i>( __m256i A )
 
 #define MAKE_ACCESSOR(name, simd_type, base_type, is_const, elements) \
 	FORCE_INLINE is_const base_type * name(is_const simd_type &a) { \
-		union accessor { simd_type m_native; base_type m_array[elements]; }; \
-		is_const accessor *acs = reinterpret_cast<is_const accessor*>(&a); \
-		return acs->m_array; \
+		return reinterpret_cast<is_const base_type*>(&a); \
 	}
 
-MAKE_ACCESSOR( simd_f32, __m128, float, , 4 )
-MAKE_ACCESSOR( simd_f32, __m128, float, const, 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, , 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, const, 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, , 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, const, 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, , 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, const, 4 )
 
-MAKE_ACCESSOR( simd_f32, __m256, float, , 8 )
-MAKE_ACCESSOR( simd_f32, __m256, float, const, 8 )
-MAKE_ACCESSOR( simd_i32, __m256i, int, , 8 )
-MAKE_ACCESSOR( simd_i32, __m256i, int, const, 8 )
+MAKE_ACCESSOR( simd_f32, __m256, moc_may_alias_f32, , 8 )
+MAKE_ACCESSOR( simd_f32, __m256, moc_may_alias_f32, const, 8 )
+MAKE_ACCESSOR( simd_i32, __m256i, moc_may_alias_i32, , 8 )
+MAKE_ACCESSOR( simd_i32, __m256i, moc_may_alias_i32, const, 8 )
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Specialized AVX input assembly function for general vertex gather

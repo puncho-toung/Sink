@@ -55,7 +55,7 @@ static const char* const emFalloffNames[] =
 
 static const char* const emPatternNames[] =
 {
-	"none", "subsurface", "ice", "caustic", "banded", "granular"
+	"none", "subsurface", "ice", "caustic", "banded", "granular", "optical"
 };
 
 static const char* const emEffectNames[] =
@@ -86,12 +86,13 @@ static const char* const emKeys[] =
 	"emit_effect",
 	"emit_effect_speed",
 	"emit_effect_amount",
-	"emit_effect_phase"
+	"emit_effect_phase",
+	"emit_texture"		// TRACK J ( WP-J26 )
 };
 
 static const int EM_NUM_SHAPES = EM_SUN + 1;
 static const int EM_NUM_FALLOFFS = EMF_INVSQUARE_CLAMPED + 1;
-static const int EM_NUM_PATTERNS = EMP_GRANULAR + 1;
+static const int EM_NUM_PATTERNS = EMP_OPTICAL + 1;
 static const int EM_NUM_KEYS = sizeof( emKeys ) / sizeof( emKeys[ 0 ] );
 
 static_assert( sizeof( emShapeNames ) / sizeof( emShapeNames[ 0 ] ) == EM_NUM_SHAPES, "one name per emitterShape_t" );
@@ -298,6 +299,11 @@ static void EM_ParseBlock( const idDict* args, emitterData_t* e, bool allKeys )
 
 	e->energyClamp = args->GetBool( "emit_clamp", "1" );
 
+	// TRACK J ( WP-J26 ): every emitter reads it, whatever its shape; the material's refusal is EM_ResolveTextureMaterial's, which
+	// needs the decl manager
+	e->textureMode = ( byte )EM_ParseTextureMode( args->GetString( "emit_texture", "" ), args->GetString( "name" ) );
+	// TRACK J end
+
 	// a sun has no falloff curve ( G0 section 5 ), so its three curve keys are not read. The start's
 	// upper limit (range - 1) is applied where the range is known, in the renderer, because scripts and
 	// snapshots change the radius after spawn
@@ -455,7 +461,128 @@ void EM_WriteToDict( idDict* args, const emitterData_t& e, bool deleteWhenDisabl
 	EM_SetFloat( args, "emit_effect_speed", e.effectSpeed );
 	EM_SetFloat( args, "emit_effect_amount", e.effectAmount );
 	EM_SetFloat( args, "emit_effect_phase", e.effectPhase );
+
+	// TRACK J ( WP-J26 ): written only where it is not its default and removed where it is, so an emitter saved today writes the
+	// text it wrote before the key existed
+	if( e.textureMode != EMT_OWN )
+	{
+		args->SetInt( "emit_texture", idMath::ClampInt( EMT_OWN, EMT_COUNT - 1, e.textureMode ) );
+	}
+	else
+	{
+		args->Set( "emit_texture", DELETE_VAL );
+	}
+	// TRACK J end
 }
+
+// ---- TRACK J ( WP-J26 ): emit_texture's material ----
+/*
+================
+EM_ParseTextureMode
+
+emit_texture's text: exactly "0", "1" or "2" ( Carbon's review 5: "1.5", "+0", "-" or "2.9" read by atoi passed as a mode or as 0
+without a word ). Anything else is EMT_OWN, warned when lightName is not NULL ( the light editor reads the key again, unwarned ).
+================
+*/
+int EM_ParseTextureMode( const char* text, const char* lightName )
+{
+	if( text == NULL || text[0] == '\0' )
+	{
+		return EMT_OWN;
+	}
+	if( text[1] == '\0' && text[0] >= '0' && text[0] < '0' + EMT_COUNT )
+	{
+		return text[0] - '0';
+	}
+	if( lightName != NULL )
+	{
+		idLib::Warning( "light '%s': %s '%s' not recognized; using '%d'", lightName, "emit_texture", text, EMT_OWN );
+	}
+	return EMT_OWN;
+}
+
+/*
+================
+EM_TextureMaterialRefused
+
+A fog, blend or ambient light material cannot be an emitter's: the interaction pass skips or re-routes such a light
+( RenderBackend.cpp's fog and blend passes, the light lists' record rule ), so at EMT_COLOR its colour would never reach the
+curve, and the converter sends those lights elsewhere ( WP-J22, WP-J23 ). NULL is not refused.
+================
+*/
+bool EM_TextureMaterialRefused( const idMaterial* material )
+{
+	return material != NULL && ( material->IsFogLight() || material->IsBlendLight() || material->IsAmbientLight() );
+}
+
+/*
+================
+EM_ResolveTextureMaterial
+
+After EM_ParseFromDict, by the game's parse and dmap's: the material of the "texture" key ( lights/squarelight1 when absent, as
+a texture light's ) when the block takes it, else NULL. A refused material sets the block back to EMT_OWN, warned, so the parse
+then reads the light as today's emitter. NULL also when the name does not resolve: the caller falls back as it would without it.
+================
+*/
+const idMaterial* EM_ResolveTextureMaterial( const idDict* args, emitterData_t* e )
+{
+	if( !EM_TakesLightTexture( *e ) )
+	{
+		return NULL;
+	}
+	const char* name = args->GetString( "texture", "lights/squarelight1" );
+	const idMaterial* material = declManager->FindMaterial( name, false );
+	if( EM_TextureMaterialRefused( material ) )
+	{
+		idLib::Warning( "light '%s': emit_texture %d refused: '%s' is a fog, blend or ambient light material; the emitter keeps its own colour",
+						args->GetString( "name" ), e->textureMode, name );
+		e->textureMode = EMT_OWN;
+		return NULL;
+	}
+	return material;
+}
+// ---- END TRACK J ----
+
+// ---- TRACK J ( WP-J22 ) ----
+/*
+================
+EM_FromTextureLight
+
+The light editor's reading of a texture spot ( TextureSpotToEmitter, moved here unchanged so the retail maps' converter reads a
+frustum as the editor does ): the beam is the target, the left axis minus the right vector made perpendicular to it; the cone from
+the frustum's slopes; the range out to the far plane past the near one.
+================
+*/
+bool EM_FromTextureLight( const idVec3& target, const idVec3& right, const idVec3& up, const idVec3& start, const idVec3& end, bool explicitStartEnd, emitterFrustumSpot_t& spot )
+{
+	const float targetLength = target.Length();
+	if( targetLength < 1e-3f )
+	{
+		return false;
+	}
+
+	const idVec3 n = target / targetLength;
+	const idVec3 nearPoint = explicitStartEnd ? start : vec3_zero;
+	const idVec3 farPoint = explicitStartEnd ? end : target;
+	const float zNear = Max( nearPoint * n, 8.0f );
+	const float zFar = Max( farPoint * n, 16.0f );
+
+	idVec3 left = n * ( right * n ) - right;
+	if( left.LengthSqr() < 1e-6f )
+	{
+		idVec3 unusedUp;
+		n.OrthogonalBasis( left, unusedUp );
+	}
+	left.Normalize();
+
+	spot.beamFrame = idMat3( n, left, n.Cross( left ) );
+	spot.coneH = RAD2DEG( 2.0f * idMath::ATan( right.Length() / targetLength ) );
+	spot.coneV = RAD2DEG( 2.0f * idMath::ATan( up.Length() / targetLength ) );
+	spot.range = zNear + zFar;
+	spot.zNear = zNear;
+	return true;
+}
+// ---- END TRACK J ----
 
 /*
 ================

@@ -83,9 +83,13 @@ set(MC_RENDERER_INCLUDES
 	)
 set(MC_RENDERER_SOURCES
 	../../renderer/BinaryImage.cpp
+	../../renderer/BinaryImage_M1.cpp
 	../../renderer/Color/ColorSpace.cpp
 	../../renderer/DXT/DXTEncoder.cpp
 	../../renderer/DXT/DXTEncoder_SSE2.cpp
+	# TRACK J ( WP-J12c ): the normal maps rbdmap converts are packed as the engine's are ( the bake and its decoder )
+	../../renderer/DXT/DXTDecoder.cpp
+	../../renderer/NormalVariance.cpp
 	# the emitter block's parse, shared with the game ( map.cpp's light parse calls EM_ParseFromDict )
 	../../renderer/Emitter.cpp
 	../../renderer/GLMatrix.cpp
@@ -111,6 +115,9 @@ set(MC_RENDERER_SOURCES
 	
 file(GLOB MC_MIKKTSPACE_INCLUDES ../../libs/mikktspace/*.h)
 file(GLOB MC_MIKKTSPACE_SOURCES ../../libs/mikktspace/*.c)
+
+set(MC_CGLTF_INCLUDES ../../libs/cgltf/cgltf.h)
+set(MC_CGLTF_SOURCES ../../libs/cgltf/cgltf_impl.c)
 
 file(GLOB MC_IMTUI_INCLUDES ../../libs/imtui/*.h)
 file(GLOB MC_IMTUI_SOURCES ../../libs/imtui/*.cpp)
@@ -189,6 +196,7 @@ set(MC_INCLUDES_ALL
 			${MC_AASBUILD_INCLUDES}
 			${MC_CM_INCLUDES}
 			${MC_MIKKTSPACE_INCLUDES}
+			${MC_CGLTF_INCLUDES}
 			${MC_DECLS_INCLUDES}
 			${MC_IMGUI_INCLUDES}
 			${MC_IMTUI_INCLUDES}
@@ -205,6 +213,7 @@ set(MC_SOURCES_ALL
 			${MC_AASBUILD_SOURCES}
 			${MC_CM_SOURCES}
 			${MC_MIKKTSPACE_SOURCES}
+			${MC_CGLTF_SOURCES}
 			${MC_DECLS_SOURCES}
 			${MC_IMGUI_SOURCES}
 			${MC_IMTUI_SOURCES}
@@ -229,6 +238,8 @@ source_group("engine\\cm" FILES ${MC_CM_SOURCES})
 
 source_group("libs\\mikktspace" FILES ${MC_MIKKTSPACE_INCLUDES})
 source_group("libs\\mikktspace" FILES ${MC_MIKKTSPACE_SOURCES})
+source_group("libs\\cgltf" FILES ${MC_CGLTF_INCLUDES})
+source_group("libs\\cgltf" FILES ${MC_CGLTF_SOURCES})
 source_group("libs\\imtui" FILES ${MC_IMTUI_INCLUDES})
 source_group("libs\\imtui" FILES ${MC_IMTUI_SOURCES})
 source_group("libs\\imtui\\imgui" FILES ${MC_IMGUI_INCLUDES})
@@ -243,12 +254,13 @@ source_group("decls" FILES ${MC_DECLS_INCLUDES})
 source_group("decls" FILES ${MC_DECLS_SOURCES})
 
 set(MC_PRECOMPILED_SOURCES ${MC_SOURCES_ALL})
-list(REMOVE_ITEM MC_PRECOMPILED_SOURCES ${MC_MIKKTSPACE_SOURCES} ${MC_IMGUI_SOURCES} ${MC_IMTUI_SOURCES} ${MC_ZLIB_SOURCES} ${MC_MINIZIP_SOURCES})
+list(REMOVE_ITEM MC_PRECOMPILED_SOURCES ${MC_MIKKTSPACE_SOURCES} ${MC_CGLTF_SOURCES} ${MC_IMGUI_SOURCES} ${MC_IMTUI_SOURCES} ${MC_ZLIB_SOURCES} ${MC_MINIZIP_SOURCES})
 
 include_directories(
 	.
 	../../idlib
 	../../libs/
+	../../libs/cgltf
 	)
 
 if(MSVC)
@@ -286,6 +298,11 @@ if(MSVC)
 			${PDCURSES_SOURCES} ${WINCON_SOURCES}
 			PROPERTIES
 			COMPILE_FLAGS "/wd4244 /wd4267 /wd4996"
+			)
+	set_source_files_properties(
+			${MC_CGLTF_SOURCES}
+			PROPERTIES
+			COMPILE_FLAGS "/W0"
 			)
 
     add_executable(rbdmap ${MC_SOURCES_ALL} ${MC_INCLUDES_ALL})
@@ -347,6 +364,11 @@ else()
 			${MC_MINIZIP_C_SOURCES}
 			PROPERTIES
 			COMPILE_FLAGS "-Wno-stringop-overread -Wno-deprecated-non-prototype -Wno-old-style-definition"
+			)
+	set_source_files_properties(
+			${MC_CGLTF_SOURCES}
+			PROPERTIES
+			COMPILE_FLAGS "-w"
 			)
 
 	add_executable(rbdmap ${MC_SOURCES_ALL} ${MC_INCLUDES_ALL})

@@ -65,7 +65,7 @@ wchar_t* MakeWindowsLongPathW( const char* utf8Path );
 #endif
 
 //puncho start - TC1: bounded output with sticky errors and abort on unwind.
-idFile_WriteBuffer* idFile_WriteBuffer::liveWriters = NULL;
+thread_local idFile_WriteBuffer* idFile_WriteBuffer::liveWriters = NULL;		// TRACK J ( WP-J12c ): a list a thread ( File.h )
 
 idFile_WriteBuffer::idFile_WriteBuffer() : previous( NULL ), next( NULL ), dst( NULL ), buf( NULL ), used( 0 ), failed( false ), timeWrites( false ), writeMilliseconds( 0 )
 {
@@ -288,7 +288,8 @@ void idFile_WriteBuffer::Unlink()
 
 void idFile_WriteBuffer::AbortAll()
 {
-	// Compiler outputs are owned by one thread; this list needs no allocation or lock.
+	// Compiler outputs are owned by one thread; this list needs no allocation or lock ( TRACK J, WP-J12c: each thread has
+	// its own, so this aborts the calling thread's writers, all of the compiler's ).
 	while( liveWriters != NULL )
 	{
 		liveWriters->Abort();

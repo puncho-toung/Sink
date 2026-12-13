@@ -4477,6 +4477,47 @@ void idCollisionModelManagerLocal::WriteBinaryModel( cm_model_t* model, const ch
 	}
 }
 
+static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
+{
+	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
+	if( gltfManager::IsGltfFile( modelName ) )
+	{
+		idStr baseFile = modelName;
+		int meshId = -1;
+		idStr meshName;
+		const bool hasIdent = gltfManager::ExtractIdentifier( baseFile, meshId, meshName );
+		baseFile.StripFileExtension();
+		generatedFileName.AppendPath( baseFile );
+		if( hasIdent )
+		{
+			if( !meshName.IsEmpty() )
+			{
+				idStr safeName = meshName;
+				for( int c = 0; c < safeName.Length(); c++ )
+				{
+					const char ch = safeName[c];
+					if( ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '\"' || ch == '<' || ch == '>' || ch == '|' || ch == '#' || ch == ' ' )
+					{
+						safeName[c] = '_';
+					}
+				}
+				generatedFileName += ".";
+				generatedFileName += safeName;
+			}
+			else if( meshId >= 0 )
+			{
+				generatedFileName += va( ".%d", meshId );
+			}
+		}
+		generatedFileName += ".";
+		generatedFileName += CMODEL_BINARYFILE_EXT;
+		return idStr( generatedFileName.c_str() );
+	}
+	generatedFileName.AppendPath( modelName );
+	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	return idStr( generatedFileName.c_str() );
+}
+
 /*
 ================
 idCollisionModelManagerLocal::LoadRenderModel
@@ -4495,8 +4536,10 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 	bool collisionSurface;
 	idStr extension;
 
-	// only load ASE and LWO models
-	idStr( fileName ).ExtractFileExtension( extension );
+	// only load ASE and LWO models (strip optional #identifier for glTF fragments)
+	idStr extPath( fileName );
+	gltfManager::StripIdentifier( extPath );
+	extPath.ExtractFileExtension( extension );
 
 	// RB: DAE and OBJ support
 	if( ( extension.Icmp( "glb" ) != 0 ) && ( extension.Icmp( "gltf" ) != 0 ) && ( extension.Icmp( "ase" ) != 0 ) && ( extension.Icmp( "lwo" ) != 0 ) && ( extension.Icmp( "ma" ) != 0 ) && ( extension.Icmp( "dae" ) != 0 ) && ( extension.Icmp( "obj" ) != 0 ) )
@@ -4504,15 +4547,13 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 		return NULL;
 	}
 
-	renderModel = renderModelManager->CheckModel( fileName );
+	renderModel = renderModelManager->CheckModelLegacy( fileName );
 	if( !renderModel )
 	{
 		return NULL;
 	}
 
-	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
-	generatedFileName.AppendPath( fileName );
-	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( fileName );
 
 	ID_TIME_T sourceTimeStamp = renderModel->Timestamp();
 	model = LoadBinaryModel( generatedFileName, sourceTimeStamp );
@@ -5007,7 +5048,12 @@ static idMapFile* CM_FoldedTerrainMap( const idMapFile* mapFile, idStr& refusal 
 	for( int i = 1; i < folded->GetNumEntities(); i++ )
 	{
 		idMapEntity* mapEnt = folded->GetEntity( i );
-		if( mapEnt->GetNumPrimitives() > 0 && idDeclEntityDef::IsMapOnlyClass( mapEnt->epairs.GetString( "classname" ) ) )
+		const char* classname = mapEnt->epairs.GetString( "classname" );
+		if( idStr::Icmp( classname, "func_emissive" ) == 0 )
+		{
+			mapEnt->MovePrimitivesTo( folded->GetEntity( 0 ) );
+		}
+		else if( mapEnt->GetNumPrimitives() > 0 && idDeclEntityDef::IsMapOnlyClass( classname ) )
 		{
 			mapEnt->RemovePrimitiveData();
 		}
@@ -5396,15 +5442,11 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 		return false;
 	}
 
-	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
-	generatedFileName.AppendPath( modelName );
-	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( modelName );
 
 	ID_TIME_T sourceTimeStamp;
 
-	idStr extension;
-	idStr( modelName ).ExtractFileExtension( extension );
-	if( ( extension.Icmp( GLTF_GLB_EXT ) == 0 ) || ( extension.Icmp( GLTF_EXT ) == 0 ) )
+	if( gltfManager::IsGltfFile( modelName ) )
 	{
 		int id;
 		idStr tmp;
@@ -5537,6 +5579,45 @@ bool idCollisionModelManagerLocal::TrmFromModel_r( idTraceModel& trm, cm_node_t*
 
 /*
 ==================
+SetupFallbackTraceModel
+
+  A model that does not fit a trace model hull, or that is not an enclosed hull, used to make
+  TrmFromModel fail, and idMoveable and idMoveableItem took the game down with common->Error.
+  A box around the model keeps the object moving and the game running.
+==================
+*/
+static bool SetupFallbackTraceModel( const cm_model_t* model, idTraceModel& trm, const char* reason )
+{
+	if( model == NULL || model->bounds.IsCleared() )
+	{
+		return false;
+	}
+
+	idBounds	fallbackBounds = model->bounds;
+
+	// a box with no thickness in an axis cannot be traced against
+	for( int axis = 0; axis < 3; axis++ )
+	{
+		if( fallbackBounds[1][axis] - fallbackBounds[0][axis] < 0.1f )
+		{
+			const float mid = 0.5f * ( fallbackBounds[0][axis] + fallbackBounds[1][axis] );
+			fallbackBounds[0][axis] = mid - 0.5f;
+			fallbackBounds[1][axis] = mid + 0.5f;
+		}
+	}
+
+	// common->Warning adds the newline itself
+	common->Warning( "idCollisionModelManagerLocal::TrmFromModel: model %s (%s) exceeds trace model hull limits; using bounding-box collision fallback",
+					 model->name.c_str(), reason );
+
+	// SetupBox builds the whole hull: 8 verts, 12 edges, 6 polys, edge normals, offset and isConvex
+	trm.SetupBox( fallbackBounds );
+
+	return true;
+}
+
+/*
+==================
 idCollisionModelManagerLocal::TrmFromModel
 
   NOTE: polygon merging can merge colinear edges and as such might cause dangling edges.
@@ -5549,17 +5630,15 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	// if the model has too many vertices to fit in a trace model
 	if( model->numVertices > MAX_TRACEMODEL_VERTS )
 	{
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many vertices.\n", model->name.c_str() );
 		PrintModelInfo( model );
-		return false;
+		return SetupFallbackTraceModel( model, trm, "too many vertices" );
 	}
 
 	// plus one because the collision model accounts for the first unused edge
 	if( model->numEdges > MAX_TRACEMODEL_EDGES + 1 )
 	{
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many edges.\n", model->name.c_str() );
 		PrintModelInfo( model );
-		return false;
+		return SetupFallbackTraceModel( model, trm, "too many edges" );
 	}
 
 	trm.type = TRM_CUSTOM;
@@ -5572,9 +5651,8 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	NextCheckCount();
 	if( !TrmFromModel_r( trm, model->node ) )
 	{
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many polygons.\n", model->name.c_str() );
 		PrintModelInfo( model );
-		return false;
+		return SetupFallbackTraceModel( model, trm, "too many polygons" );
 	}
 
 	// copy vertices
@@ -5607,9 +5685,8 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	{
 		if( numEdgeUsers[i] != 2 )
 		{
-			common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has dangling edges, the model has to be an enclosed hull.\n", model->name.c_str() );
 			PrintModelInfo( model );
-			return false;
+			return SetupFallbackTraceModel( model, trm, "dangling edges, the model has to be an enclosed hull" );
 		}
 	}
 

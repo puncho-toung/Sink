@@ -48,6 +48,173 @@ extern idCVar r_useShadowPreciseInsideTest;
 idCVar r_useAreasConnectedForShadowCulling( "r_useAreasConnectedForShadowCulling", "2", CVAR_RENDERER | CVAR_INTEGER, "cull entities cut off by doors" );
 idCVar r_useParallelAddLights( "r_useParallelAddLights", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "aadd all lights in parallel with jobs" );
 
+// ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness ( 01-lights.md B1, as cut by plan row 391 ) ----
+idCVar r_lightKeys( "r_lightKeys", "1", CVAR_RENDERER | CVAR_INTEGER, "1 = the lights' lamp_radius, sun_angle and shadow_softness keys apply; 0 = they are ignored ( today's light ). The softness needs r_useLightScissors above 0, which picks the shadow map's size", 0, 1 );
+idCVar r_lampRadiusForce( "r_lampRadiusForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every light this lamp_radius ( 0 to 256 units ), but a parallel, ambient, fog or blend light; -1 = each light's own key" );
+idCVar r_sunAngleForce( "r_sunAngleForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: 0 or more gives every parallel light ( a sun ) this sun_angle ( 0 to 30 degrees, its angular diameter ); -1 = each sun's own key" );
+idCVar r_shadowSoftnessSunBias( "r_shadowSoftnessSunBias", "2", CVAR_RENDERER | CVAR_FLOAT, "a sun whose softness drew its cascades smaller: its receiver depth bias ( 1 - r_shadowMapSunDepthBiasScale ) times this for each halving ( 1 to 8; 1 = no growth ), so a curved receiver does not band with rings" );
+idCVar r_shadowSoftnessLocalBias( "r_shadowSoftnessLocalBias", "0.015", CVAR_RENDERER | CVAR_FLOAT, "a point or spot light whose softness drew its map smaller: its receivers are tested at d / ( 1 + k ), k = this times ( 2^halvings - 1 ) ( 0 to 1; 0 = none ), a constant number of map texels at every distance, so a curved receiver does not band itself" );
+idCVar r_shadowSoftnessForce( "r_shadowSoftnessForce", "-1", CVAR_RENDERER | CVAR_FLOAT, "test: above 0 gives every light this shadow_softness ( 0.4 to 4 ), but an ambient, fog or blend light; 0 = every light's key absent ( the softness from its lamp_radius or sun_angle ); -1 = each light's own key" );
+idCVar r_lightKeysLog( "r_lightKeysLog", "0", CVAR_RENDERER | CVAR_BOOL, "test: print every shadowed light's picked and drawn shadow map size, the filter's step and the lamp's radius, once per view ( the lights are then added serially; the shadow cache's atlas plan may still lower a level under pressure, after this )" );
+
+/*
+====================
+R_LightTakesKeys / R_SunHalfAngle / R_LightLampRadius
+
+The lamp the shaders take ( viewLight_t::lampRadius ): a light's lamp_radius R in units, or on a parallel light ( a sun, since the
+owner's "include the suns" of 2026-12-01 ) sin of its angular radius, sun_angle being the diameter in degrees. The shaders form
+s = R / d, or take s as it is on a parallel light, for Karis's representative point and the energy's alpha' = alpha + s / 2.
+0 under r_lightKeys 0 and on an ambient, fog or blend light, which has no highlight ( interactionAmbient.vs.hlsl normalizes
+rpLocalLightOrigin - position with its w, so its w must stay 0 there ).
+====================
+*/
+static bool R_LightTakesKeys( const idRenderLightLocal* light )
+{
+	const idMaterial* shader = light->lightShader;
+	return r_lightKeys.GetInteger() != 0 && shader != NULL && !shader->IsAmbientLight() && !shader->IsFogLight() && !shader->IsBlendLight();
+}
+
+static float R_SunHalfAngle( const idRenderLightLocal* light )
+{
+	const float force = r_sunAngleForce.GetFloat();
+	const float diameter = idMath::ClampFloat( 0.0f, 30.0f, ( force >= 0.0f ) ? force : light->parms.sunAngle );
+	return DEG2RAD( 0.5f * diameter );
+}
+
+static float R_LightLampRadius( const idRenderLightLocal* light )
+{
+	if( !R_LightTakesKeys( light ) )
+	{
+		return 0.0f;
+	}
+	if( light->parms.parallel )
+	{
+		return idMath::Sin( R_SunHalfAngle( light ) );
+	}
+	const float force = r_lampRadiusForce.GetFloat();
+	return idMath::ClampFloat( 0.0f, 256.0f, ( force >= 0.0f ) ? force : light->parms.lampRadius );
+}
+
+/*
+====================
+R_LightShadowSoftness
+
+The light's shadow softness S, 1 = today's: its shadow_softness key, or from its lamp when the key is absent ( B1-3 ( a ) ): S
+makes the filter's world radius about the lamp's where the light falls, a rule of thumb for a caster halfway between lamp and
+receiver,
+
+	S = R M / ( jitterScale 2 tanHalf dRef ),  1 to 4,
+
+M the picked map's size, tanHalf its half field ( 1 on a point light's face, an emitter spot's cone ), dRef half the light's
+reach, emitter or texture light. A light seen from far away ( picked at 128 texels ) gets no softer; one picked at 256 at most
+twice, at 512 at most four times today's edge. A sun of angular radius theta casts a penumbra of about g tan( theta ) behind a
+caster g units above its receiver: with g 256 units and cascade 0's extent about 2.5 times its far, the same rule reads
+
+	S = 256 tan( theta ) M / ( jitterScale 2.5 zFar0 ),  1 to 4
+
+( the sun scout's, review/neon_sun.md 2.2: the real sun's 0.53 degrees stays 1, 1.5 degrees about 2, 3 degrees 4 ).
+====================
+*/
+static float R_LightShadowSoftness( const idRenderLightLocal* light, const float lampRadius, const int pickedLod )
+{
+	if( !R_LightTakesKeys( light ) )
+	{
+		return 1.0f;
+	}
+	const float force = r_shadowSoftnessForce.GetFloat();
+	const float key = ( force >= 0.0f ) ? force : light->parms.shadowSoftness;
+	if( key > 0.0f )
+	{
+		return idMath::ClampFloat( 0.4f, 4.0f, key );		// below 0.4 the step would pass under one texel; above 4 nothing is softer ( two halvings of
+															// the largest local map, 512, reach the smallest, 128; a sun's 1024 stops at 256 ); the parser clamps the key so too
+	}
+	if( lampRadius <= 0.0f )
+	{
+		return 1.0f;
+	}
+	const renderLight_t& parms = light->parms;
+	const float jitterScale = Max( r_shadowMapJitterScale.GetFloat(), 0.01f );
+	if( parms.parallel )
+	{
+		const viewDef_t* viewDef = tr.viewDef;
+		float zFar0 = viewDef->shadowCascadeFar;
+		if( r_shadowMapSplits.GetInteger() > 0 && viewDef->frustumSplitDistances[ 0 ] < idMath::INFINITUM )
+		{
+			zFar0 = viewDef->frustumSplitDistances[ 0 ];
+		}
+		const float extent0 = 2.5f * Max( zFar0, 1.0f );
+		return idMath::ClampFloat( 1.0f, 4.0f, 256.0f * idMath::Tan( R_SunHalfAngle( light ) ) * float( shadowMapResolutions[ pickedLod ] ) / ( jitterScale * extent0 ) );
+	}
+	float tanHalf = 1.0f;
+	float dRef;
+	if( parms.pointLight )
+	{
+		dRef = 0.5f * Max( parms.lightRadius.x, Max( parms.lightRadius.y, parms.lightRadius.z ) );
+	}
+	else
+	{
+		const float target = parms.target.Length();
+		tanHalf = ( target > 0.0f ) ? Max( parms.right.Length(), parms.up.Length() ) / target : 1.0f;
+		dRef = 0.5f * target;
+	}
+	if( R_LightUsesEmitterPath( parms.emitter ) )
+	{
+		// half its reach, as a texture light's ( an emitter's start + size is where its curve ends; review F-7 )
+		dRef = 0.5f * EM_Range( parms.lightRadius );
+		if( parms.emitter.shape == EM_SPOT )
+		{
+			// an emitter spot's map is its cone's frustum ( RenderWorld_defs.cpp, tanHalfH and tanHalfV ); target, right and up
+			// are zero on an emitter
+			tanHalf = Max( parms.emitter.tanHalfH, parms.emitter.tanHalfV );
+		}
+	}
+	// at least 1: a lamp never casts a sharper shadow than a point light, and a small lamp joins today's edge without a step
+	// at a radius of 0 ( review B-1; only the key itself sharpens, down to 0.4 )
+	const float denom = jitterScale * 2.0f * Max( tanHalf, 0.01f ) * Max( dRef, 1.0f );
+	return idMath::ClampFloat( 1.0f, 4.0f, lampRadius * float( shadowMapResolutions[ pickedLod ] ) / denom );
+}
+
+/*
+====================
+R_LightSoftnessLevel
+
+Splits S into the level the light's map is drawn at and the filter's step ( B1 ): S above 1 halves the picked size b times,
+b = ceil( log2 S ) but never below the smallest local size, and the step is min( S / 2^b, 1 ) of today's; S of 1 or less
+keeps the level and shortens the step to max( S, 0.4 ). The step never passes today's r_shadowMapJitterScale texels, so
+the 16 taps never spread wider than today and the shadow cache's margin holds. The level returned is the first of the
+halved size after the picked one ( levels 2 and 3 are both 256 ). A light already at the smallest size gets no softer; a
+sun's smallest is 256 ( its cascades at 128 would lose whole buildings and break the cache's kept window, the sun scout's 2.2 ).
+====================
+*/
+static int R_LightSoftnessLevel( const float softness, const int pickedLod, const int smallest, float& stepScale )
+{
+	if( softness <= 1.0f )
+	{
+		stepScale = Max( softness, 0.4f );
+		return pickedLod;
+	}
+	const int picked = shadowMapResolutions[ pickedLod ];
+	const int want = idMath::Ftoi( ceilf( log2f( softness ) - 1e-4f ) );
+	int b = 0;
+	while( b < want && ( picked >> ( b + 1 ) ) >= smallest )
+	{
+		b++;
+	}
+	stepScale = Min( softness / float( 1 << b ), 1.0f );
+	if( b == 0 )
+	{
+		return pickedLod;
+	}
+	const int size = picked >> b;
+	int lod = pickedLod + 1;
+	while( lod < MAX_SHADOWMAP_RESOLUTIONS - 1 && shadowMapResolutions[ lod ] != size )
+	{
+		lod++;
+	}
+	return lod;
+}
+// ---- END TRACK J ----
+
 /*
 ============================
 R_ShadowBounds
@@ -158,6 +325,44 @@ static void R_TranslateViewLight( viewLight_t* vLight, const idVec3d& origin )
 	}
 }
 
+// ---- TRACK J ( WP-J26, Carbon's review 1 ) ----
+/*
+===================
+R_SnapColorEmitterStages
+
+An emitter at emit_texture 1 is the sum of its stages that pass their condition: the interaction pass draws each through one
+curve, and the light lists, the froxel fog's record, the ray bake and the light sets' weight add them up. The snap of
+R_AddSingleLight and R_BakeViewLight stops at the first stage that lights, so a later stage could still be negative or under
+0.001: the interaction pass skips one whose three channels are all at most 0 and draws a negative channel of the others, while a
+sum adds every one. Snapping every passing stage after 'firstLit' the same way gives each reader the colours the interaction pass
+draws. Other lights keep today's snap.
+===================
+*/
+static void R_SnapColorEmitterStages( const idRenderLightLocal* light, const idMaterial* lightShader, float* regs, int firstLit )
+{
+	if( !R_LightUsesEmitterPath( light->parms.emitter ) || light->parms.emitter.textureMode != EMT_COLOR )
+	{
+		return;
+	}
+	for( int s = firstLit + 1; s < lightShader->GetNumStages(); s++ )
+	{
+		const shaderStage_t* stage = lightShader->GetStage( s );
+		if( !regs[ stage->conditionRegister ] )
+		{
+			continue;
+		}
+		const int* registers = stage->color.registers;
+		for( int c = 0; c < 3; c++ )
+		{
+			if( regs[ registers[c] ] < 0.001f )
+			{
+				regs[ registers[c] ] = 0.0f;
+			}
+		}
+	}
+}
+// ---- END TRACK J ----
+
 /*
 ===================
 R_AddSingleLight
@@ -175,7 +380,7 @@ Add any precomputed shadow volumes.
 ===================
 */
 static bool R_SpotLightMocArgs( const idRenderMatrix& unjitteredMVP, const idRenderMatrix& inverseBaseLightProject,
-								   const idScreenRect& scissor, int viewWidth, int viewHeight, float zNear, float ndcRect[4], float& wmin )
+								   float absOriginDistance, const idScreenRect& scissor, int viewWidth, int viewHeight, float zNear, float ndcRect[4], float& wmin )
 {
 	idRenderMatrix cubeToClip;
 	idRenderMatrix::Multiply( unjitteredMVP, inverseBaseLightProject, cubeToClip );
@@ -201,9 +406,11 @@ static bool R_SpotLightMocArgs( const idRenderMatrix& unjitteredMVP, const idRen
 
 	// float error: a far corner comes out of terms of size |position| / n that cancel. The suite measures at most
 	// 19 * 2^-24 * ( |position| + w ) * ( n + f ) / n with the engine's Inverse; test 32 of those nearer.
-	// Corner 0, ( 0, 0, 0 ), lies on the near face, next to the light's origin.
-	const float position = idVec3( inverseBaseLightProject[0][3], inverseBaseLightProject[1][3], inverseBaseLightProject[2][3] ).Length() /
-						   inverseBaseLightProject[3][3];
+	// Corner 0, ( 0, 0, 0 ), lies on the near face, next to the light's origin. Use Max(rel, abs) so camera-relative
+	// translation doesn't understate single-precision cancellation error inside Inverse(baseLightProject).
+	const float relPosition = idVec3( inverseBaseLightProject[0][3], inverseBaseLightProject[1][3], inverseBaseLightProject[2][3] ).Length() /
+							  inverseBaseLightProject[3][3];
+	const float position = Max( relPosition, absOriginDistance );
 	wmin -= 32.0f * 5.9604645e-8f * ( position + wmin ) * ( nearWeight / farWeight );
 	if( wmin <= zNear )
 	{
@@ -230,6 +437,13 @@ static void R_AddSingleLight( viewLight_t* vLight )
 
 	const idRenderLightLocal* light = vLight->lightDef;
 	const idMaterial* lightShader = light->lightShader;
+
+	// ---- TRACK J ( WP-J10 ): today's step and no lamp until the keys say otherwise; the step changes only where the
+	// shadow level is picked below ----
+	vLight->lampRadius = R_LightLampRadius( light );
+	vLight->SetShadowStepScale( 1.0f );
+	vLight->shadowSoftHalvings = 0;
+	// ---- END TRACK J ----
 	if( lightShader == NULL )
 	{
 		common->Error( "R_AddSingleLight: NULL lightShader" );
@@ -309,6 +523,7 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			// create a shadow for it
 			return;
 		}
+		R_SnapColorEmitterStages( light, lightShader, lightRegs, lightStageNum );		// TRACK J ( WP-J26, Carbon's review 1 )
 	}
 
 
@@ -331,6 +546,7 @@ static void R_AddSingleLight( viewLight_t* vLight )
 	vLight->isPrimarySun = light->isPrimarySun;	// X0 ( D73 ): the world picked its sun; the view light copies the flag
 	vLight->recordNumber = -1;					// X0: no record until F1 numbers the lights (the allocation is cleared, so the other X0 fields are already zero)
 	vLight->lightCenter = light->parms.lightCenter;
+	vLight->shadowAllocatedSides = 0x3F;		// S2: all cube faces enabled until ShadowAtlasPass culls empty/outside ones (keep shadowActiveSides 0)
 	// RB end
 
 	//puncho start - an emitter's part of the view light, for an emitter only: every other light keeps the
@@ -371,8 +587,8 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			cotV = Max( radius.z, 1.0f ) / radiusX;
 		}
 
-		// the pattern is in world units: emit_pattern_scale 1 is what a light of radius 256 showed
-		const float patternScale = em.patternScale * radiusX * ( 1.0f / 256.0f );
+		// the pattern is in world units: emit_pattern_scale 1 is what a light of radius 256 showed (optical keeps angular units)
+		const float patternScale = ( em.pattern == EMP_OPTICAL ) ? em.patternScale : ( em.patternScale * radiusX * ( 1.0f / 256.0f ) );
 
 		// 8 and above selects the emitter path; 16 more allows the early-out
 		const int showEmitters = idMath::ClampInt( 0, 4, r_showEmitters.GetInteger() );
@@ -465,6 +681,54 @@ static void R_AddSingleLight( viewLight_t* vLight )
 		vLight->scissorRect.zmin = projected[0][2];
 		vLight->scissorRect.zmax = projected[1][2];
 
+		if( r_emitterTightSpotBounds.GetBool() && r_showEmitters.GetInteger() == 0 && vLight->emitter != NULL && vLight->emitter->shape == EM_SPOT )
+		{
+			idBounds tightLocalBounds;
+			if( R_ComputeTightEmitterSpotLocalBounds( light, tightLocalBounds ) )
+			{
+				idRenderMatrix lightToWorld;
+				idRenderMatrix::CreateFromOriginAxis( ( idVec3d( light->parms.origin ) - viewDef->renderOrigin ).ToVec3(), light->parms.axis, lightToWorld );
+				idRenderMatrix tightMVP;
+				idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, lightToWorld, tightMVP );
+
+				idBounds tightProjected;
+				if( r_useLightScissors.GetInteger() == 1 )
+				{
+					idRenderMatrix::ProjectedBounds( tightProjected, tightMVP, tightLocalBounds );
+				}
+				else if( r_useLightScissors.GetInteger() == 2 )
+				{
+					idRenderMatrix::ProjectedNearClippedBounds( tightProjected, tightMVP, tightLocalBounds );
+				}
+				else
+				{
+					idRenderMatrix::ProjectedFullyClippedBounds( tightProjected, tightMVP, tightLocalBounds );
+				}
+
+				if( tightProjected[0][2] >= tightProjected[1][2] )
+				{
+					vLight->scissorRect.Clear();
+					return;
+				}
+
+				idScreenRect tightScissorRect;
+				tightScissorRect.x1 = idMath::Ftoi( tightProjected[0][0] * screenWidth );
+				tightScissorRect.x2 = idMath::Ftoi( tightProjected[1][0] * screenWidth );
+				tightScissorRect.y1 = idMath::Ftoi( tightProjected[0][1] * screenHeight );
+				tightScissorRect.y2 = idMath::Ftoi( tightProjected[1][1] * screenHeight );
+				tightScissorRect.Expand();
+
+				vLight->scissorRect.Intersect( tightScissorRect );
+				vLight->scissorRect.zmin = Max( vLight->scissorRect.zmin, tightProjected[0][2] );
+				vLight->scissorRect.zmax = Min( vLight->scissorRect.zmax, tightProjected[1][2] );
+				if( vLight->scissorRect.IsEmpty() || vLight->scissorRect.zmin >= vLight->scissorRect.zmax )
+				{
+					vLight->scissorRect.Clear();
+					return;
+				}
+			}
+		}
+
 		const bool viewInsideLight = !idRenderMatrix::CullPointToMVP( light->baseLightProject, viewDef->renderView.vieworg, true ) ||
 			( ( r_mocFixes.GetInteger() & 4 ) && ( vLight->pointLight || vLight->parallel ) &&
 			R_MocNearBounds( light->globalLightBounds, vec3_origin, mat3_identity, viewDef ) );
@@ -474,9 +738,6 @@ static void R_AddSingleLight( viewLight_t* vLight )
 
 		if( r_useMaskedOcclusionCulling.GetBool() && !viewInsideLight && !viewDef->isMirror && !viewDef->isSubview )
 		{
-			idVec4 triVerts[8];
-			unsigned int triIndices[] = { 0, 1, 2 };
-
 			vLight->mocIndexes += 36;
 			vLight->mocVerts += 8;
 
@@ -487,87 +748,56 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			// EC-03 ( G0 section 7, "The corner work runs once" ): the branch's condition is computed once, here,
 			// and a light that takes R_SpotLightMocArgs skips the corner block, whose triVerts and wmin only the
 			// other two branches read. The counters count what they counted
-			const bool spotMocArgs = !( vLight->pointLight || vLight->parallel ) &&
+			const bool isPointOrParallel = ( vLight->pointLight || vLight->parallel );
+			const bool spotMocArgs = !isPointOrParallel &&
 									 ( ( r_mocFixes.GetInteger() & 1 ) || ( vLight->emitter != NULL && vLight->emitter->shape == EM_SPOT ) );
-			float wmin = idMath::INFINITUM;
 			vLight->mocTests += 1;
 
-			if( !spotMocArgs )
+			if( isPointOrParallel )
 			{
-				//puncho end
 				idRenderMatrix invProjectMVPMatrix;
-
-				// draw light volume 1 percentage bigger to avoid flickering
-				// right before entering the volume with the camera
-				const float mocLightScale = ( r_mocFixes.GetInteger() & 4 ) ? 1.0f : 0.99f;
-				// F1 ( impl/BUILD-AND-G0.md 10 ): this test is formed in the render-origin frame, the relative
-				// inverse ( vLight->, translated by R_TranslateViewLight ) times the relative unjittered MVP, not
-				// light-> times worldCullUnjitteredMVP like the culls above. The absolute product cancels two
-				// world-sized translations in float, and at 120000 units a light volume whose face lies on an
-				// occluder ( a spot light ending on the floor ) lands behind it and is culled; the old build does
-				// the same. At r_cameraRelative 0 the origin is zero and both products are the same bits.
-				idRenderMatrix scaledInverseBaseLightProject = vLight->inverseBaseLightProject;
-				scaledInverseBaseLightProject[0][0] *= mocLightScale;
-				scaledInverseBaseLightProject[0][1] *= mocLightScale;
-				scaledInverseBaseLightProject[0][2] *= mocLightScale;
-
-				scaledInverseBaseLightProject[1][0] *= mocLightScale;
-				scaledInverseBaseLightProject[1][1] *= mocLightScale;
-				scaledInverseBaseLightProject[1][2] *= mocLightScale;
-
-				scaledInverseBaseLightProject[2][0] *= mocLightScale;
-				scaledInverseBaseLightProject[2][1] *= mocLightScale;
-				scaledInverseBaseLightProject[2][2] *= mocLightScale;
-
-				idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, scaledInverseBaseLightProject, invProjectMVPMatrix );
-
-				// NOTE: zeroToOne cube is only for lights and models need the unit cube
-				idVec4* verts = tr.maskedZeroOneCubeVerts;
-				for( int i = 0; i < 8; i++ )
+				if( r_mocFixes.GetInteger() & 4 )
 				{
-					// transform to clip space
-					invProjectMVPMatrix.TransformPoint( verts[i], triVerts[i] );
-
-					float w = triVerts[i].w;
-					if( i == 0 )
-					{
-						wmin = w;
-					}
-					else if( w < wmin )
-					{
-						wmin = w;
-					}
+					idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject, invProjectMVPMatrix );
 				}
-				//puncho start
-			}
-			//puncho end
+				else
+				{
+					idRenderMatrix scaledInverseBaseLightProject = vLight->inverseBaseLightProject;
+					for( int r = 0; r < 3; r++ )
+					{
+						scaledInverseBaseLightProject[r][0] *= 0.99f;
+						scaledInverseBaseLightProject[r][1] *= 0.99f;
+						scaledInverseBaseLightProject[r][2] *= 0.99f;
+					}
+					idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, scaledInverseBaseLightProject, invProjectMVPMatrix );
+				}
 
-			if( vLight->pointLight || vLight->parallel )
-			{
-#if 1
-				// backface none so objects are still visible where we run into
-#if MOC_MULTITHREADED
-				tr.maskedOcclusionThreaded->SetMatrix( NULL );
-				MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionThreaded->TestTriangles( ( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, MaskedOcclusionCulling::BACKFACE_NONE );
-#else
-				MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestTriangles( ( float* )triVerts, tr.maskedZeroOneCubeIndexes, 12, NULL, MaskedOcclusionCulling::BACKFACE_NONE );
-#endif
-				if( result != MaskedOcclusionCulling::VISIBLE )
+				const idRenderMatrix& m = vLight->inverseBaseLightProject;
+				const idVec3 r0( m[0][0], m[0][1], m[0][2] );
+				const idVec3 r1( m[1][0], m[1][1], m[1][2] );
+				const idVec3 r2( m[2][0], m[2][1], m[2][2] );
+				const float det = r0 * r1.Cross( r2 );
+
+				unsigned int mocWidth = 0, mocHeight = 0;
+				tr.maskedOcclusionCulling->GetResolution( mocWidth, mocHeight );
+				const float zNear = r_znear.GetFloat() * ( viewDef->renderView.cramZNear ? 0.25f : 1.0f );
+
+				if( !R_MocTestBox( invProjectMVPMatrix, tr.maskedZeroOneCubeVerts, bounds_zeroOneCube,
+						vLight->scissorRect, viewDef->viewport.GetWidth(), viewDef->viewport.GetHeight(),
+						zNear, det, mocWidth, mocHeight ) )
 				{
 					vLight->mocCulled += 1;
 					return;
 				}
-#else
-				// draw for debugging
-				tr.maskedOcclusionCulling->RenderTriangles( ( float* )triVerts, triIndices, 1, NULL, MaskedOcclusionCulling::BACKFACE_NONE );
-				maskVisible = true;
-#endif
 			}
 			else if( spotMocArgs )	//puncho - emitter occlusion (RV-C-EI-01, EC-03): was r_mocFixes & 1 alone
 			{
 				float rect[4], depth;
 				const float zNear = r_znear.GetFloat() * ( viewDef->renderView.cramZNear ? 0.25f : 1.0f );
-				if( R_SpotLightMocArgs( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject,
+				const float absW = light->inverseBaseLightProject[3][3];
+				const float absOriginDist = ( idMath::Fabs( absW ) > 1e-10f ) ?
+					( idVec3( light->inverseBaseLightProject[0][3], light->inverseBaseLightProject[1][3], light->inverseBaseLightProject[2][3] ).Length() / idMath::Fabs( absW ) ) : 0.0f;
+				if( R_SpotLightMocArgs( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject, absOriginDist,
 					vLight->scissorRect, viewDef->viewport.GetWidth(), viewDef->viewport.GetHeight(), zNear, rect, depth ) )
 				{
 					vLight->mocSpotTests++;
@@ -582,7 +812,32 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			}
 			else
 			{
-				// scissor test alternative
+				// legacy scissor test alternative (r_mocFixes 0 non-emitter spotlights)
+				idRenderMatrix invProjectMVPMatrix;
+				if( r_mocFixes.GetInteger() & 4 )
+				{
+					idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, vLight->inverseBaseLightProject, invProjectMVPMatrix );
+				}
+				else
+				{
+					idRenderMatrix scaledInverseBaseLightProject = vLight->inverseBaseLightProject;
+					for( int r = 0; r < 3; r++ )
+					{
+						scaledInverseBaseLightProject[r][0] *= 0.99f;
+						scaledInverseBaseLightProject[r][1] *= 0.99f;
+						scaledInverseBaseLightProject[r][2] *= 0.99f;
+					}
+					idRenderMatrix::Multiply( viewDef->worldSpace.unjitteredMVP, scaledInverseBaseLightProject, invProjectMVPMatrix );
+				}
+
+				float wmin = idMath::INFINITUM;
+				idVec4* verts = tr.maskedZeroOneCubeVerts;
+				for( int i = 0; i < 8; i++ )
+				{
+					idVec4 clip;
+					invProjectMVPMatrix.TransformPoint( verts[i], clip );
+					wmin = Min( wmin, clip.w );
+				}
 
 				// source scissor rectangle has GL convention and starts in the lower left corner
 				// convert to NDC values
@@ -600,15 +855,18 @@ static void R_AddSingleLight( viewLight_t* vLight )
 				//zmin = 2.0f * zmin -1.0f;
 				zmin = 1.0 - zmin; // reverse depth
 #endif
-				float wmin2 = ( 1.0 / zmin );
-				wmin2 *= wmin;
-				wmin2 = Max( wmin2, 0.0f );
-
-				MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestRect( x1, y1, x2, y2, wmin2 );
-				if( result != MaskedOcclusionCulling::VISIBLE )
+				if( zmin > 0.0f )
 				{
-					vLight->mocCulled += 1;
-					return;
+					float wmin2 = ( 1.0 / zmin );
+					wmin2 *= wmin;
+					wmin2 = Max( wmin2, 0.0f );
+
+					MaskedOcclusionCulling::CullingResult result = tr.maskedOcclusionCulling->TestRect( x1, y1, x2, y2, wmin2 );
+					if( result != MaskedOcclusionCulling::VISIBLE )
+					{
+						vLight->mocCulled += 1;
+						return;
+					}
 				}
 			}
 		}
@@ -692,10 +950,57 @@ static void R_AddSingleLight( viewLight_t* vLight )
 				lod = 1;
 			}
 
+			// ---- TRACK J ( WP-J10 ): the softness pushes the map to a smaller level after the pick, its cut-off test
+			// and its fade, which follow the picked level, so no light loses its shadow sooner; a sun ( level 0, its
+			// cascades ) down to 256 texels, every other light to 128
+			if( lod >= 0 )
+			{
+				const int picked = lod;
+				const float softness = R_LightShadowSoftness( light, vLight->lampRadius, picked );
+				const int smallest = light->parms.parallel ? 256 : shadowMapResolutions[ MAX_SHADOWMAP_RESOLUTIONS - 1 ];
+				float stepScale = 1.0f;
+				lod = R_LightSoftnessLevel( softness, picked, smallest, stepScale );
+				vLight->SetShadowStepScale( stepScale );
+				if( ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_LOD256 ) != 0 )
+				{
+					const int maxSize = r_dynamicShadowMaxSize.GetInteger();
+					if( maxSize > 0 )
+					{
+						while( lod < MAX_SHADOWMAP_RESOLUTIONS - 1 && shadowMapResolutions[ lod ] > maxSize )
+						{
+							lod++;
+						}
+					}
+				}
+				int halvings = 0;
+				while( ( shadowMapResolutions[ picked ] >> halvings ) > shadowMapResolutions[ lod ] )
+				{
+					halvings++;
+				}
+				vLight->shadowSoftHalvings = ( byte )halvings;
+				// the test log ( R_AddLights then adds the lights serially: common->Printf is not for the frontend's jobs )
+				if( r_lightKeysLog.GetBool() )
+				{
+					common->Printf( "lightKeys: light %d at %s softness %.3f picked %d ( %d ) drawn %d ( %d ) step %.4f ( %.3f texels ) lamp %.4f parallel %d\n",
+									light->index, light->parms.origin.ToString( 0 ), softness, picked, shadowMapResolutions[ picked ], lod,
+									shadowMapResolutions[ lod ], vLight->ShadowStepScale(), vLight->ShadowStepScale() * r_shadowMapJitterScale.GetFloat(),
+									vLight->lampRadius, light->parms.parallel ? 1 : 0 );
+				}
+			}
+			// ---- END TRACK J ----
+
 			vLight->shadowLOD = lod;
 		}
 		// RB end
 	}
+
+	// ---- TRACK J ( WP-J10 ): the shading lanes ( the record's color.w, rpLocalLightOrigin.w, drawLamp ) take the lamp only for a
+	// light with a highlight: a nospecular or diffuse-only bounce light keeps its radius for the softness above and draws no widened D ( review N-3 ) ----
+	if( light->parms.noSpecular || light->parms.noSpecularDiffuseOnly )
+	{
+		vLight->lampRadius = 0.0f;
+	}
+	// ---- END TRACK J ----
 
 	// this one stays on the list
 	vLight->removeFromList = false;
@@ -1053,7 +1358,7 @@ void R_AddLights()
 	// check each light individually, possibly in parallel
 	//-------------------------------------------------
 
-	if( r_useParallelAddLights.GetBool() )
+	if( r_useParallelAddLights.GetBool() && !r_lightKeysLog.GetBool() )		// TRACK J ( WP-J10 ): the test log prints from R_AddSingleLight, so serially
 	{
 		for( viewLight_t* vLight = tr.viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 		{
@@ -1193,20 +1498,10 @@ void R_OptimizeViewLightsList()
 			{
 				surfRect.Union( surf->scissorRect );
 			}
-			for( surf = vLight->localShadows; surf != NULL; surf = surf->nextOnLight )
-			{
-				surf->scissorRect.Intersect( surfRect );
-			}
-
 			for( surf = vLight->localInteractions; surf != NULL; surf = surf->nextOnLight )
 			{
 				surfRect.Union( surf->scissorRect );
 			}
-			for( surf = vLight->globalShadows; surf != NULL; surf = surf->nextOnLight )
-			{
-				surf->scissorRect.Intersect( surfRect );
-			}
-
 			for( surf = vLight->translucentInteractions; surf != NULL; surf = surf->nextOnLight )
 			{
 				surfRect.Union( surf->scissorRect );
@@ -1246,3 +1541,143 @@ void R_OptimizeViewLightsList()
 		tr.viewDef->viewLights = sortLights[i].vLight;
 	}
 }
+
+// ---- TRACK J ( WP-J33 ): the light-grid bake by rays lights with every light of the map, in no view ----
+/*
+====================
+R_BakeViewLight
+
+A view light for the ray bake ( RenderWorld_lightgrid_rays.cpp ): the fields R_AddSingleLight copies for the back end and the
+record ( R_LightListBakeRecord ), for one light of the world at the time and global parms of renderView, in the map's own frame
+( a render origin of zero: the bake has no view ). No culling, scissor, shadow LOD or interaction state: the bake takes every
+light, a capture only those its view reaches. The registers go to regs ( GetNumRegisters() floats ) and an emitter's lanes to
+*emitter, both the caller's, so nothing here lives in the frame's memory. Returns false where R_AddSingleLight drops the light
+for adding nothing ( no stage passes its condition with a colour of at least 0.001 ). The emitter lanes and the snapping below
+are R_AddSingleLight's lines, kept in step by hand: a change there is a change here.
+====================
+*/
+bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view, float* regs, viewEmitter_t* emitter, viewLight_t* vLight, bool reference )
+{
+	memset( vLight, 0, sizeof( *vLight ) );
+	const idMaterial* lightShader = light->lightShader;
+	if( lightShader == NULL )
+	{
+		return false;
+	}
+	vLight->lightDef = const_cast<idRenderLightLocal*>( light );
+	vLight->lampRadius = R_LightLampRadius( light );
+	vLight->SetShadowStepScale( 1.0f );
+
+	// TRACK J ( WP-J29 ): a light set's pass lights a set's lights at their reference strength ( Material.h )
+	if( reference )
+	{
+		lightShader->EvaluateRegistersReference( regs, light->parms.shaderParms, view.shaderParms, view.time[0] * 0.001f );
+	}
+	else
+	{
+		lightShader->EvaluateRegisters( regs, light->parms.shaderParms, view.shaderParms, view.time[0] * 0.001f, light->parms.referenceSound );
+	}
+	if( !lightShader->IsFogLight() && !lightShader->IsBlendLight() )
+	{
+		int lightStageNum;
+		for( lightStageNum = 0; lightStageNum < lightShader->GetNumStages(); lightStageNum++ )
+		{
+			const shaderStage_t* lightStage = lightShader->GetStage( lightStageNum );
+			if( !regs[ lightStage->conditionRegister ] )
+			{
+				continue;
+			}
+			const int* registers = lightStage->color.registers;
+			for( int c = 0; c < 3; c++ )
+			{
+				if( regs[ registers[c] ] < 0.001f )
+				{
+					regs[ registers[c] ] = 0.0f;
+				}
+			}
+			if( regs[ registers[0] ] > 0.0f || regs[ registers[1] ] > 0.0f || regs[ registers[2] ] > 0.0f )
+			{
+				break;
+			}
+		}
+		if( lightStageNum == lightShader->GetNumStages() )
+		{
+			return false;
+		}
+		R_SnapColorEmitterStages( light, lightShader, regs, lightStageNum );		// TRACK J ( WP-J26, Carbon's review 1 ): as R_AddSingleLight
+	}
+
+	vLight->globalLightOrigin = light->globalLightOrigin;
+	for( int i = 0; i < 4; i++ )
+	{
+		vLight->lightProject[i] = light->lightProject[i];
+	}
+	vLight->inverseBaseLightProject = light->inverseBaseLightProject;
+	vLight->baseLightProject = light->baseLightProject;
+	vLight->pointLight = light->parms.pointLight;
+	vLight->parallel = light->parms.parallel;
+	vLight->isPrimarySun = light->isPrimarySun;
+	vLight->recordNumber = -1;
+	vLight->lightCenter = light->parms.lightCenter;
+	vLight->noSpecular = ( light->parms.noSpecular ? viewLight_t::VLSF_NO_SPECULAR : 0 ) | ( light->parms.noSpecularDiffuseOnly ? viewLight_t::VLSF_BOUNCE_NOSPEC : 0 );
+
+	if( R_LightUsesEmitterPath( light->parms.emitter ) )
+	{
+		const emitterData_t& em = light->parms.emitter;
+		memset( emitter, 0, sizeof( *emitter ) );
+		const float range = Max( EM_Range( light->parms.lightRadius ), 1.0f );
+		const float start = idMath::ClampFloat( 0.0f, range - 1.0f, em.start );
+		const float inner = start / range;
+		const float k = ( range - start ) / Max( em.size, 1.0f );
+		const idVec3& radius = light->parms.lightRadius;
+		const float radiusX = ( em.shape == EM_SPOT ) ? range : Max( radius.x, 1.0f );
+		float cotH;
+		float cotV;
+		if( em.shape == EM_SPOT )
+		{
+			cotH = 1.0f / Max( em.tanHalfH, 1e-4f );
+			cotV = 1.0f / Max( em.tanHalfV, 1e-4f );
+		}
+		else
+		{
+			cotH = Max( radius.y, 1.0f ) / radiusX;
+			cotV = Max( radius.z, 1.0f ) / radiusX;
+		}
+		const float patternScale = ( em.pattern == EMP_OPTICAL ) ? em.patternScale : ( em.patternScale * radiusX * ( 1.0f / 256.0f ) );
+		const int showEmitters = idMath::ClampInt( 0, 4, r_showEmitters.GetInteger() );
+		const float emMode = ( float )( 8 + showEmitters + ( r_emitterEarlyOut.GetBool() ? 16 : 0 ) );
+		const float emIds = ( float )( em.shape + 8 * em.falloff + 64 * em.pattern );
+		emitter->parms[0].Set( emMode, emIds, cotH, cotV );
+		emitter->parms[1].Set( k, inner, em.squareness, em.penumbra );
+		emitter->parms[2].Set( em.patternStrength, patternScale, em.patternPhase, em.energyClamp ? 1.0f : 0.0f );
+		emitter->shape = em.shape;
+		emitter->falloff = em.falloff;
+		emitter->pattern = em.pattern;
+		if( em.shape == EM_SPOT )
+		{
+			emitter->shadowProject = light->emitterShadowProject;
+		}
+		vLight->emitter = emitter;
+	}
+
+	idPlane fogPlane(	vLight->baseLightProject[2][0] - vLight->baseLightProject[3][0],
+						vLight->baseLightProject[2][1] - vLight->baseLightProject[3][1],
+						vLight->baseLightProject[2][2] - vLight->baseLightProject[3][2],
+						vLight->baseLightProject[2][3] - vLight->baseLightProject[3][3] );
+	const float planeScale = idMath::InvSqrt( fogPlane.Normal().LengthSqr() );
+	vLight->fogPlane[0] = fogPlane[0] * planeScale;
+	vLight->fogPlane[1] = fogPlane[1] * planeScale;
+	vLight->fogPlane[2] = fogPlane[2] * planeScale;
+	vLight->fogPlane[3] = fogPlane[3] * planeScale;
+
+	vLight->falloffImage = light->falloffImage;
+	vLight->lightShader = lightShader;
+	vLight->shaderRegisters = regs;
+	vLight->cullFade = 1.0f;
+	if( light->parms.noSpecular || light->parms.noSpecularDiffuseOnly )
+	{
+		vLight->lampRadius = 0.0f;
+	}
+	return true;
+}
+// ---- END TRACK J ----

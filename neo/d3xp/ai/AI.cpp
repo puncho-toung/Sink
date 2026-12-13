@@ -1122,6 +1122,11 @@ void idAI::InitMuzzleFlash()
 	worldMuzzleFlash.lightRadius[0] = flashRadius;
 	worldMuzzleFlash.lightRadius[1]	= flashRadius;
 	worldMuzzleFlash.lightRadius[2]	= flashRadius;
+	if( flashRadius > 0.0f )
+	{
+		Game_ConfigureDynamicOmniEmitter( worldMuzzleFlash );
+	}
+	worldMuzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 
 	worldMuzzleFlashHandle = -1;
 }
@@ -6279,6 +6284,7 @@ void idAI::GetMuzzle( const char* jointname, idVec3& muzzle, idMat3& axis )
 	{
 		muzzle = physicsObj.GetOrigin() + viewAxis[ 0 ] * physicsObj.GetGravityAxis() * 14;
 		muzzle -= physicsObj.GetGravityNormal() * physicsObj.GetBounds()[ 1 ].z * 0.5f;
+		axis = viewAxis * physicsObj.GetGravityAxis();
 	}
 	else
 	{
@@ -6298,8 +6304,8 @@ idAI::TriggerWeaponEffects
 */
 void idAI::TriggerWeaponEffects( const idVec3& muzzle )
 {
-	idVec3 org;
-	idMat3 axis;
+	idVec3 org = muzzle;
+	idMat3 axis = viewAxis * physicsObj.GetGravityAxis();
 
 	if( !g_muzzleFlash.GetBool() )
 	{
@@ -6317,8 +6323,10 @@ void idAI::TriggerWeaponEffects( const idVec3& muzzle )
 
 		if( worldMuzzleFlash.lightRadius.x > 0.0f )
 		{
+			worldMuzzleFlash.origin = org;
 			worldMuzzleFlash.axis = axis;
 			worldMuzzleFlash.shaderParms[SHADERPARM_TIMEOFFSET] = -MS2SEC( gameLocal.time );
+			worldMuzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
 			if( worldMuzzleFlashHandle != - 1 )
 			{
 				gameRenderWorld->UpdateLightDef( worldMuzzleFlashHandle, &worldMuzzleFlash );

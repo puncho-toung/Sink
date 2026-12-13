@@ -467,7 +467,10 @@ void idPlayerView::SingleView( const renderView_t* view, idMenuHandler_HUD* hudM
 			portalView.vieworg = skyEnt->GetPhysics()->GetOrigin();
 		}
 		gameRenderWorld->RenderScene( &portalView );
-		renderSystem->CaptureRenderToImage( "_currentRender" );
+		// TRACK K ( review K-b, stage 2, 4 ): into the portal sky's own picture, which the sky's stages bind for _currentRender
+		// ( the renderer's CopyRender and SetCurrentImage ): nothing that writes _currentRender before the main view can
+		// overwrite it
+		renderSystem->CaptureRenderToImage( "_portalSkyRender" );
 
 		hackedView.forceUpdate = true;				// FIX: for smoke particles not drawing when portalSky present
 	}
@@ -475,6 +478,14 @@ void idPlayerView::SingleView( const renderView_t* view, idMenuHandler_HUD* hudM
 	// only the player's own view is the main view, never the portal sky view copied above; the renderer
 	// keeps the previous-frame state for motion vectors and TAA history from this view alone
 	hackedView.rdflags |= RDF_MAINVIEW;
+
+	// WP-J1: the exposure offset of the effects that run this frame, in stops; the sum of their terms, written every
+	// frame, so an effect that stops adding its term is gone from the next. Nothing that reads the picture may add one.
+	// The only term today is the test cvar
+	hackedView.exposureStops = g_testViewExposure.GetFloat();
+
+	idProjectile::UpdateShadowBudget( &hackedView );
+	gameLocal.dynamicBounce.Update( &hackedView, player );
 
 	// process the frame
 	fxManager->Process( &hackedView );

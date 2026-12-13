@@ -43,6 +43,15 @@ extern idCVar	g_skipFX;
 extern idCVar	g_bloodEffects;
 extern idCVar	g_projectileLights;
 extern idCVar	g_muzzleFlash;
+extern idCVar	g_dynamicEmitterLights;
+extern idCVar	g_flashlightOpticalPattern;
+extern idCVar	g_projectileMinLightRadius;
+extern idCVar	g_projectileMaxShadows;
+extern idCVar	g_dynamicBounceVpls;
+extern idCVar	g_bounceVplMax;
+extern idCVar	g_bounceVplMaxShadows;
+extern idCVar	g_bounceVplGain;
+extern idCVar	g_restoreBfgEffects;
 
 extern idCVar	g_disasm;
 extern idCVar	g_debugBounds;
@@ -277,6 +286,7 @@ extern idCVar	g_testParticle;
 extern idCVar	g_testParticleName;
 
 extern idCVar	g_testPostProcess;
+extern idCVar	g_testViewExposure;		// WP-J1
 
 extern idCVar	g_testModelRotate;
 extern idCVar	g_testModelAnimate;

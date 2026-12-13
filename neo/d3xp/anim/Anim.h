@@ -219,6 +219,7 @@ private:
 	mutable int				ref_count;
 	// RB
 	idImportOptions			importOptions;
+	idStr					skeletonModelName;
 
 public:
 	idMD5Anim();
@@ -231,7 +232,7 @@ public:
 	{
 		return sizeof( *this ) + Allocated();
 	};
-	bool					LoadAnim( const char* filename, const idImportOptions* options );
+	bool					LoadAnim( const char* filename, const idImportOptions* options, const idRenderModel* skeletonModel = NULL );
 	bool					LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp );
 	void					WriteBinary( idFile* file, ID_TIME_T sourceTimeStamp );
 
@@ -650,7 +651,7 @@ public:
 	static bool					forceExport;
 
 	void						Shutdown();
-	idMD5Anim* 					GetAnim( const char* name, const idImportOptions* options ); // RB: added import options
+	idMD5Anim* 					GetAnim( const char* name, const idImportOptions* options, const idRenderModel* skeletonModel = NULL ); // RB: added import options & skeleton context
 	void						Preload( const idPreloadManifest& manifest );
 	void						ReloadAnims();
 	void						ListAnims() const;

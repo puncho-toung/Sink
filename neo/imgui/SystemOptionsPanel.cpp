@@ -69,7 +69,9 @@ enum optionFlags_t
 	OPTF_NO_REVERT		= BIT( 5 ),		// Revert and Defaults leave it alone ( the display mode, which has its own confirmation )
 	OPTF_INVERT			= BIT( 6 ),		// a float shown as 1 - value ( TAA's strength is its new frame's weight turned round )
 	OPTF_ADVANCED		= BIT( 7 ),		// shown only while the header's Advanced switch is on
-	OPTF_NO_VIEW		= BIT( 8 )		// nothing to see in the game: a change does not fade the panel ( sound )
+	OPTF_NO_VIEW		= BIT( 8 ),		// nothing to see in the game: a change does not fade the panel ( sound )
+	OPTF_QUARTERS		= BIT( 9 ),		// TRACK J ( WP-J32 ): a choice row on a float cvar, its values in quarters ( 6 = 1.5: r_supersample )
+	OPTF_SUMMARY_LIVE	= BIT( 10 )		// TRACK J ( WP-J32 ): in the header only while its parents hold ( the factor: Yes and SSAA, not TAA )
 };
 
 // a parent condition's mask: one bit for each value the parent may hold, from -1 up ( a fog quality of -1 is Custom )
@@ -109,6 +111,15 @@ struct optionRow_t
 	int						flags;
 	const optionChoice_t*	choices;
 	int						numChoices;
+	// ---- TRACK J ( WP-J32 ): labels for values a choice row shows but does not offer ( r_antiAliasing 0, set from the console ) ----
+	const optionChoice_t*	shownChoices;
+	int						numShownChoices;
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): a choice the machine cannot take is greyed out in the list, with the reason this returns for it
+	// under the pointer, and never stepped to ( Samples' 8x on a graphics card without it, or where the memory cap halves it );
+	// it returns NULL for a choice that is available. NULL: every choice is available ----
+	const char*				( *choiceUnavailable )( int value );
+	// ---- END TRACK J ----
 	const char*				parentCvar[MAX_PARENTS];	// the row is greyed out unless each parent's integer value is in its mask
 	int						parentMask[MAX_PARENTS];	// V( value ) bits
 	const char*				parentHint[MAX_PARENTS];	// why it is greyed out
@@ -126,6 +137,26 @@ struct optionRow_t
 		flags |= f;
 		return *this;
 	}
+	// ---- TRACK J ( WP-J32 ) ----
+	template< int N >
+	optionRow_t&	Shown( const optionChoice_t ( &labels )[N] )
+	{
+		shownChoices = labels;
+		numShownChoices = N;
+		return *this;
+	}
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ) ----
+	optionRow_t&	Available( const char* ( *unavailable )( int value ) )
+	{
+		choiceUnavailable = unavailable;
+		return *this;
+	}
+	bool			ChoiceAvailable( const int value ) const
+	{
+		return choiceUnavailable == NULL || choiceUnavailable( value ) == NULL;
+	}
+	// ---- END TRACK J ----
 	optionRow_t&	Summary( const char* shortLabel )
 	{
 		flags |= OPTF_SUMMARY;
@@ -328,7 +359,8 @@ static bool RowLocked( const idCVar* cvar )
 RowEnabled
 ========================
 */
-static bool RowEnabled( const optionRow_t& row, const idCVar* cvar, const char** hint )
+// ---- TRACK J ( WP-J32 ): the parents' test on its own, for the header's summary too ( OPTF_SUMMARY_LIVE ) ----
+static bool RowParentsHold( const optionRow_t& row, const char** hint )
 {
 	*hint = NULL;
 	for( int i = 0; i < MAX_PARENTS && row.parentCvar[i] != NULL; i++ )
@@ -339,6 +371,16 @@ static bool RowEnabled( const optionRow_t& row, const idCVar* cvar, const char**
 			*hint = row.parentHint[i];
 			return false;
 		}
+	}
+	return true;
+}
+// ---- END TRACK J ----
+
+static bool RowEnabled( const optionRow_t& row, const idCVar* cvar, const char** hint )
+{
+	if( !RowParentsHold( row, hint ) )		// TRACK J ( WP-J32 ): the loop that stood here, moved
+	{
+		return false;
 	}
 	if( RowLocked( cvar ) )
 	{
@@ -409,6 +451,30 @@ static void RowSetInteger( const optionRow_t& row, optionState_t& state, int val
 	}
 	state.cvar->SetInteger( value );
 }
+
+// ---- TRACK J ( WP-J32 ): a choice row's value: the cvar's integer, or its float in quarters ( OPTF_QUARTERS ) ----
+static int QuartersOf( const float value )
+{
+	return idMath::Ftoi( idMath::Rint( value * 4.0f ) );
+}
+
+static int ChoiceGet( const optionRow_t& row, const optionState_t& state )
+{
+	return ( row.flags & OPTF_QUARTERS ) ? QuartersOf( state.cvar->GetFloat() ) : state.cvar->GetInteger();
+}
+
+static void ChoiceSet( const optionRow_t& row, optionState_t& state, const int value )
+{
+	if( row.flags & OPTF_QUARTERS )
+	{
+		state.cvar->SetFloat( value * 0.25f );
+	}
+	else
+	{
+		state.cvar->SetInteger( value );
+	}
+}
+// ---- END TRACK J ----
 
 /*
 ========================
@@ -523,8 +589,15 @@ static bool RowIsDefault( const optionRow_t& row, const optionState_t& state )
 		case OPTION_FLOAT:
 			return idMath::Fabs( state.cvar->GetFloat() - atof( state.cvar->GetDefaultString() ) ) < 1e-5f;
 		case OPTION_INT:
-		case OPTION_CHOICE:
 			return state.cvar->GetInteger() == atoi( state.cvar->GetDefaultString() );
+		// ---- TRACK J ( WP-J32 ): a choice in quarters compares its quarters ----
+		case OPTION_CHOICE:
+			if( row.flags & OPTF_QUARTERS )
+			{
+				return ChoiceGet( row, state ) == QuartersOf( ( float )atof( state.cvar->GetDefaultString() ) );
+			}
+			return state.cvar->GetInteger() == atoi( state.cvar->GetDefaultString() );
+		// ---- END TRACK J ----
 		case OPTION_TOGGLE:
 			return state.cvar->GetBool() == ( atoi( state.cvar->GetDefaultString() ) != 0 );
 		default:
@@ -692,42 +765,91 @@ static bool RowStep( const optionRow_t& row, optionState_t& state, const int dir
 		}
 		case OPTION_CHOICE:
 		{
-			const int value = state.cvar->GetInteger();
-			int next = -1;
+			// ---- TRACK J ( WP-J32 ): the value through ChoiceGet / ChoiceSet ( a choice in quarters ), and a value the list
+			// does not hold found by value, so a list in any order steps ( the Method row's is the owner's order, 3 1 2 ) ----
+			if( row.numChoices <= 0 )
+			{
+				return false;
+			}
+			const int value = ChoiceGet( row, state );
+			int found = -1;
 			for( int i = 0; i < row.numChoices; i++ )
 			{
 				if( row.choices[i].value == value )
 				{
-					next = i + direction;
+					found = i;
 					break;
 				}
 			}
-			if( next < 0 && ( row.numChoices == 0 || row.choices[0].value != value ) )
+			int next;
+			if( found >= 0 )
 			{
-				// a value the list does not hold ( typed in the console ): the nearest choice in that direction, the list
-				// being in ascending order
-				next = ( direction > 0 ) ? row.numChoices - 1 : 0;
-				for( int i = 0; i < row.numChoices; i++ )
+				// a list does not wrap here: holding Right stops at the last choice. TRACK J ( WP-J17 ): a choice that is not
+				// available is stepped over, and where none lies that way the value stays
+				next = found;
+				for( int i = found + direction; i >= 0 && i < row.numChoices; i += direction )
 				{
-					if( direction > 0 && row.choices[i].value > value )
+					if( row.ChoiceAvailable( row.choices[i].value ) )
 					{
 						next = i;
 						break;
 					}
-					if( direction < 0 && row.choices[i].value < value )
-					{
-						next = i;
-					}
 				}
 			}
-			// a list does not wrap here: holding Right stops at the last choice
-			next = idMath::ClampInt( 0, row.numChoices - 1, next );
+			else
+			{
+				// a value the list does not hold ( typed in the console ): Right takes the choice of the least value above
+				// it, Left the greatest below it, and where there is none the list's last or first value by size. On a
+				// list in ascending order that is the step of before. TRACK J ( WP-J17 ): of the available choices only
+				// ( the Neon review of phase B, 5: r_msaa 6 and Right took a greyed 8x ); where none is, the value stays
+				int above = -1;
+				int below = -1;
+				int least = -1;
+				int greatest = -1;
+				for( int i = 0; i < row.numChoices; i++ )
+				{
+					const int v = row.choices[i].value;
+					if( !row.ChoiceAvailable( v ) )
+					{
+						continue;
+					}
+					if( v > value && ( above < 0 || v < row.choices[above].value ) )
+					{
+						above = i;
+					}
+					if( v < value && ( below < 0 || v > row.choices[below].value ) )
+					{
+						below = i;
+					}
+					if( least < 0 || v < row.choices[least].value )
+					{
+						least = i;
+					}
+					if( greatest < 0 || v > row.choices[greatest].value )
+					{
+						greatest = i;
+					}
+				}
+				if( least < 0 )
+				{
+					return false;
+				}
+				if( direction > 0 )
+				{
+					next = ( above >= 0 ) ? above : greatest;
+				}
+				else
+				{
+					next = ( below >= 0 ) ? below : least;
+				}
+			}
 			if( row.choices[next].value == value )
 			{
 				return false;
 			}
-			state.cvar->SetInteger( row.choices[next].value );
+			ChoiceSet( row, state, row.choices[next].value );
 			return true;
+			// ---- END TRACK J ----
 		}
 		case OPTION_SPECIAL:
 		{
@@ -1355,6 +1477,19 @@ static const char* ChoiceLabel( const optionRow_t& row, const int value )
 			return row.choices[i].label;
 		}
 	}
+	// ---- TRACK J ( WP-J32 ): a value the row shows but does not offer ----
+	for( int i = 0; i < row.numShownChoices; i++ )
+	{
+		if( row.shownChoices[i].value == value )
+		{
+			return row.shownChoices[i].label;
+		}
+	}
+	if( row.flags & OPTF_QUARTERS )
+	{
+		return PanelText( "Custom ( %g )", value * 0.25f );
+	}
+	// ---- END TRACK J ----
 	return PanelText( "Custom ( %d )", value );
 }
 
@@ -1376,7 +1511,7 @@ static const char* RowValueText( const optionRow_t& row, const optionState_t& st
 		case OPTION_TOGGLE:
 			return state.cvar->GetBool() ? "On" : "Off";
 		case OPTION_CHOICE:
-			return ChoiceLabel( row, state.cvar->GetInteger() );
+			return ChoiceLabel( row, ChoiceGet( row, state ) );		// TRACK J ( WP-J32 ): ChoiceGet
 		default:
 			break;
 	}
@@ -1627,7 +1762,7 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 	}
 	else if( row.kind == OPTION_CHOICE )
 	{
-		const int value = state.cvar->GetInteger();
+		const int value = ChoiceGet( row, state );		// TRACK J ( WP-J32 ): ChoiceGet, ChoiceSet below
 		ImGui::SetNextItemWidth( controlWidth );
 		const bool listOpen = ImGui::BeginCombo( "##choice", ChoiceLabel( row, value ), ImGuiComboFlags_HeightLarge );
 		// the combo's own button is the last item until its list is drawn
@@ -1640,10 +1775,19 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 			for( int i = 0; i < row.numChoices; i++ )
 			{
 				const bool selected = row.choices[i].value == value;
-				if( ImGui::Selectable( row.choices[i].label, selected ) && !selected )
+				// TRACK J ( WP-J17 ): a choice the machine cannot take is shown greyed out, with the reason under the pointer
+				const char* unavailable = ( row.choiceUnavailable != NULL ) ? row.choiceUnavailable( row.choices[i].value ) : NULL;
+				const bool available = unavailable == NULL;
+				ImGui::BeginDisabled( !available );
+				if( ImGui::Selectable( row.choices[i].label, selected ) && !selected && available )
 				{
-					state.cvar->SetInteger( row.choices[i].value );
+					ChoiceSet( row, state, row.choices[i].value );
 					changed = true;
+				}
+				ImGui::EndDisabled();
+				if( !available && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+				{
+					ImGui::SetTooltip( "%s", unavailable );
 				}
 				if( selected )
 				{
@@ -1727,7 +1871,7 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 			defaultText = ( defaultValue != 0.0f ) ? "On" : "Off";
 			break;
 		case OPTION_CHOICE:
-			defaultText = ChoiceLabel( row, idMath::Ftoi( defaultValue ) );
+			defaultText = ChoiceLabel( row, ( row.flags & OPTF_QUARTERS ) ? QuartersOf( defaultValue ) : idMath::Ftoi( defaultValue ) );		// TRACK J ( WP-J32 )
 			break;
 		default:
 			break;
@@ -1784,6 +1928,13 @@ static const char* SectionSummary( const optionSection_t& section )
 		{
 			continue;
 		}
+		// ---- TRACK J ( WP-J32 ): a value that does not act now is left out ( the factor under TAA, Off or a retro mode ) ----
+		const char* parentHint;
+		if( ( row.flags & OPTF_SUMMARY_LIVE ) && !RowParentsHold( row, &parentHint ) )
+		{
+			continue;
+		}
+		// ---- END TRACK J ----
 		if( summary[0] != '\0' )
 		{
 			idStr::Append( summary, sizeof( summary ), "  \xC2\xB7  " );		// U+00B7
@@ -1977,18 +2128,25 @@ static bool AnyRowChanged( const int flags )
 ========================
 RestartNotice
 
-The labels of the changed rows that wait for a restart, or NULL
+The labels of the changed rows that wait for a restart or a map load, or NULL;
+anyRestart says whether one of them waits for a restart ( MS review fix: the
+first map-load row, "Sharper Texture Mips", was announced as a restart )
 ========================
 */
-static const char* RestartNotice()
+static const char* RestartNotice( bool& anyRestart )
 {
 	static char notice[256];
 	notice[0] = '\0';
+	anyRestart = false;
 	for( int i = 0; i < rows.Num(); i++ )
 	{
 		if( ( rows[i].flags & ( OPTF_RESTART | OPTF_MAP_RELOAD ) ) == 0 || !RowIsChanged( states[i] ) )
 		{
 			continue;
+		}
+		if( rows[i].flags & OPTF_RESTART )
+		{
+			anyRestart = true;
 		}
 		if( notice[0] != '\0' )
 		{
@@ -2080,7 +2238,8 @@ static void DrawFooter( const float s )
 	const char* hints = panel.padInUse ?
 						"A  select   \xC2\xB7   \xE2\x86\x90 \xE2\x86\x92  adjust   \xC2\xB7   X  default   \xC2\xB7   Y  hold to preview   \xC2\xB7   LB RB  sections   \xC2\xB7   B  close" :
 						"\xE2\x86\x91\xE2\x86\x93  move   \xC2\xB7   \xE2\x86\x90\xE2\x86\x92  adjust   \xC2\xB7   Enter  type a value   \xC2\xB7   Del  default   \xC2\xB7   PgUp PgDn  sections   \xC2\xB7   Esc  close";
-	const char* notice = RestartNotice();
+	bool noticeRestart = false;
+	const char* notice = RestartNotice( noticeRestart );
 
 	const char* labels[4] = { "Hold to Preview", "Defaults", "Revert", "Close" };
 	float buttonsWidth = 0.0f;
@@ -2097,7 +2256,7 @@ static void DrawFooter( const float s )
 	ImGui::PushTextWrapPos( ImGui::GetWindowContentRegionMax().x - buttonsWidth - 20.0f * s );
 	if( notice != NULL )
 	{
-		ImGui::TextColored( colorWarning, "\xE2\x9A\xA0  Waits for a restart: %s", notice );	// U+26A0
+		ImGui::TextColored( colorWarning, "\xE2\x9A\xA0  Waits for a %s: %s", noticeRestart ? "restart" : "map load", notice );	// U+26A0
 	}
 	else
 	{

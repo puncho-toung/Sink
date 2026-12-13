@@ -102,6 +102,8 @@ ID_INLINE bool R_ViewLightLightsOnlyFog( const viewLight_t* vLight )
 	return vLight->fogRelevant && vLight->numListedSurfs == 0 && vLight->localInteractions == NULL
 		   && vLight->globalInteractions == NULL && vLight->translucentInteractions == NULL;
 }
+bool	R_VolumetricFogViewHasVolumes( const viewDef_t* viewDef );	// TRACK M ( WP-M1b ): the view holds placed volumes the froxel fog draws ( defined beside the fog's cvars )
+bool	R_VolumetricFogMediaEnabled();		// WP-L1: r_volumetricFogMedia, for LightFroxelPass / FroxelMediaLayers consistency
 bool	R_VolumetricFogMediaScatter();		// V4: the global fog or a medium of the media pass scatters light ( defined beside the fog's cvars )
 bool	R_VolumetricFogMayIdle();			// V6 ( V6h ): the cvars leave only the fog lights as a medium: a fog view without one it takes is idle
 bool	R_VolumetricFogBounds();			// V8: r_volumetricFogBounds, for the frontend's list of the view's bounded media ( review CN2-1 )
@@ -127,6 +129,7 @@ ID_INLINE bool R_FogLightsScatter( const recordLight_t* records, int numRecords 
 // R_VolumetricFogShadowFlags fills them, the pass uploads them, and the inject reads them where the record has
 // RLF_FOG_CASTERMOVED ( FroxelInCasterBoxes )
 const int FOG_CASTER_BOXES = 4;			// FROXEL_CASTER_BOXES of shaders/builtin/volumetrics/froxel_lights.inc.hlsl must be the same
+const int FOG_MAX_LIGHTGRID_AREAS = 4;	// WP-R5: max visible portal-area LightGrids bound to froxel_inject ( t25..t28 )
 struct froxelView_t
 {
 	idVec4*		casterBoxes;		// [ records * 2 * FOG_CASTER_BOXES ] or NULL
@@ -136,6 +139,9 @@ struct froxelView_t
 	// union a view without a map-wide medium holds clear air ( the pass's box, VolumetricFogPass::BoundsBox )
 	idVec4*		fogBounds;			// [ 2 * numFogBounds ] or NULL
 	int			numFogBounds;
+	// WP-R5: top visible portal-area LightGrids gathered in frontend ( camera area, media/foglight areas, screen coverage )
+	int			lightGridAreas[ FOG_MAX_LIGHTGRID_AREAS ];
+	int			numLightGridAreas;
 };
 
 // The hooks, in the order the light lists' frontend calls them ( tr_frontend_volumetricfog.cpp )
@@ -148,5 +154,6 @@ float	R_VolumetricFogPortalDistance( const idRenderLightLocal* ldef, const idWin
 uint32	R_VolumetricFogShadowFlags( viewDef_t* viewDef, int record, int numRecords, const viewLight_t* vLight );	// R_BuildLightLists: the fog's shadow bits of a record, once the chains are final; fills froxelView_t::casterBoxes
 void	R_VolumetricFogCasterChanged( const idRenderEntityLocal* def );						// idRenderWorldLocal::UpdateEntityDef, FreeEntityDef: where a caster stood before it changed or went
 void	R_VolumetricFogRecordCap( const lightListView_t* llv );									// R_BuildLightLists: the record cap, in the fog's words
+void	R_VolumetricFogGatherLightGridAreas( viewDef_t* viewDef );								// WP-R5: tr_frontend_main.cpp after R_NumberRecordLights
 
 #endif // __VOLUMETRICFOG_H__

@@ -49,6 +49,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
+extern idCVar r_rayTracing;		// WP-RTSSR, DeviceManager.cpp
+extern idCVar r_bakeRayTracing;	// TRACK J ( WP-J33 ), DeviceManager.cpp
 
 idCVar in_nograb( "in_nograb", "0", CVAR_SYSTEM | CVAR_NOCHEAT, "prevents input grabbing" );
 
@@ -105,6 +107,7 @@ bool DeviceManager::CreateWindowDeviceAndSwapChain( const glimpParms_t& parms, c
 	m_DeviceParams.backBufferHeight = parms.height;
 	m_DeviceParams.backBufferSampleCount = parms.multiSamples;
 	m_DeviceParams.vsyncEnabled = m_RequestedVSync;
+	m_DeviceParams.enableRayTracingExtensions = r_rayTracing.GetBool() || r_bakeRayTracing.GetBool();	// TRACK J ( WP-J33 ) + WP-RTSSR
 
 	if( !CreateDeviceAndSwapChain() )
 	{
@@ -120,9 +123,6 @@ void DeviceManager::UpdateWindowSize( const glimpParms_t& parms )
 
 	if( int( m_DeviceParams.backBufferWidth ) != parms.width ||
 			int( m_DeviceParams.backBufferHeight ) != parms.height ||
-#if ID_MSAA
-			int( m_DeviceParams.backBufferSampleCount ) != parms.multiSamples ||
-#endif
 			( m_DeviceParams.vsyncEnabled != m_RequestedVSync && GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) )
 	{
 		// window is not minimized, and the size has changed

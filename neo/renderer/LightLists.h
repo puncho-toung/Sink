@@ -59,10 +59,18 @@ enum
 	RLF_FOG_NOCASTER		= BIT( 12 ),	// V3: a light that casts shadows has no caster in the view and a shadow LOD: the froxel inject takes it unshadowed, times its fade ( row 50 )
 	RLF_FOG_CASTERMOVED		= BIT( 13 ),	// V3: an entity among the light's casters changed this frame: the froxel fog's history is clipped where it shadows ( the fog's caster boxes )
 	// bit 14 is WP-J11's, bits 15 to 25 WP-J16's
-	RLF_FOG_NOGLOW			= BIT( 26 )		// WP-J21: the light's spawnarg "emit_glow" 0 ( renderLight_t::noGlow ): its fog gives the bloom no glow
+	RLF_CAUSTIC				= BIT( 15 ),	// WP-J16: analytical caustics enabled for this shadowed light record
+	RLF_CAUSTIC_SLOT_SHIFT	= 16,
+	RLF_CAUSTIC_SLOT_MASK	= ( 7u << 16 ),
+	RLF_FOG_NOGLOW			= BIT( 26 ),	// WP-J21: the light's spawnarg "emit_glow" 0 ( renderLight_t::noGlow ): its fog gives the bloom no glow
+	RLF_LIGHTFROXEL			= BIT( 27 ),	// WP-L1: light has a LightFroxelPass media transmittance volume ( ids.w = row + 1 on non-fog lights )
+	RLF_SHADOW_BODY			= BIT( 28 ),	// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
+	RLF_BOUNCE_NOSPEC		= BIT( 29 )		// diffuse-only bounce VPL: zeroes direct specular while preserving PBR diffuseColor = baseColor * ( 1 - metallic )
 };
 
 const int MAX_RECORD_LIGHTS = 1024;
+const int MAX_CAUSTIC_ROWS = 8;
+const int CAUSTIC_ROW_BASE = MAX_RECORD_LIGHTS * 6;
 
 struct lightListView_t;			// defined at the end of this file
 
@@ -77,8 +85,8 @@ minus viewDef_t::renderOrigin. HLSL mirror shaders/lightlists.inc.hlsl.
 struct alignas( 16 ) recordLight_t
 {
 	idVec4		originInvRadiusSq;	// xyz = relative shading origin ( globalLightOrigin, already relative, rev 4.2 ), w = 1 / r^2 of the sphere centred there that encloses the light's bounds ( the binning sphere ); RLF_PARALLEL records: w = 0, no sphere ( rev 4.2, see below )
-	idVec4		color;				// rgb = evaluated stage colour x r_lightScale x cullFade, applied ONCE ( linear; D58 as amended, rev 4.2 ), w = spot scale ( 0 = omni ). RLF_FOGLIGHT records ( D81 ): rgb = the RAW stage colour, no light scale, w = the fog distance D ( colour alpha, 500 when alpha <= 1 ), as FogPass reads them
-	idVec4		spotDir;			// xyz = cone axis ( a direction: the same in the map frame and the relative frame ), w = spot bias ( 1 = omni )
+	idVec4		color;				// rgb = evaluated stage colour x r_lightScale x cullFade, applied ONCE ( linear; D58 as amended, rev 4.2 ), w = the lamp ( WP-J10, vLight->lampRadius: its radius R, or on an RLF_PARALLEL record sin of the sun's angular radius; 0 = a point, today; the forward loop's highlight ). RLF_FOGLIGHT records ( D81 ): rgb = the RAW stage colour, no light scale, w = the fog distance D ( colour alpha, 500 when alpha <= 1 ), as FogPass reads them
+	idVec4		spotDir;			// x = per-record PCF sample count override ( 0 = use rpShadowFilter.x ), y = 1 / sqrt( x ) when x > 0, z = 0; w = the shadow filter's step share ( WP-J10, vLight->ShadowStepScale(): 1 = today, 0.4 to 1; the forward loop's taps )
 	int			shadowRow;			// first row of this light's shadow rows; -1 = unshadowed
 	uint32		channelMask;		// bit 0 = default; spectrum lights set bit ( 1 + spectrum )
 	uint32		flags;				// RLF_SUN, RLF_POINT, RLF_PARALLEL, RLF_EMITTER, RLF_DEFAULT_TEXTURES ( D39 ), RLF_CLUSTERED ( may be listed, D40 ), RLF_AMBIENT and RLF_FOGLIGHT ( inject only, D26, D40 ), RLF_NOSPECULAR, RLF_MOVED_THIS_FRAME, RLF_FOG_NOSHADOW and RLF_FOG_OFF ( the inject's, V2 ), RLF_FOG_NOCASTER and RLF_FOG_CASTERMOVED ( the inject's, V3 ), RLF_FOG_NOGLOW ( the bloom's, WP-J21 )
@@ -217,7 +225,9 @@ enum
 	LLF_EMITTER				= BIT( 1 ),	// RLF_EMITTER //puncho - reconcile: emitter in place of the math light
 	LLF_PROJECTED			= BIT( 2 ),	// spot / projected default texture
 	LLF_POINT				= BIT( 3 ),	// RLF_POINT
-	LLF_ALL					= 0xF
+	LLF_CAUSTIC				= BIT( 4 ),	// WP-J16: at least one listed record casts analytical water caustics
+	LLF_LIGHTFROXEL			= BIT( 5 ),	// WP-L1: at least one listed record casts volumetric media shadows
+	LLF_ALL					= 0x3F
 };
 
 // a frame's knobs, read from the cvars ONCE by the glue; jobs read this, never a cvar
@@ -238,6 +248,7 @@ struct lightListParms_t
 	float		fetchCost;				// r_surfLightFetchCost ( F, 1 )
 	int			unsampledMax;			// r_surfLightUnsampledMax ( 8 )
 	int			poolCap;				// <= LL_MAX_POOL
+	bool		dedupPool;				// WP-G2: deduplicate identical pool slices for RB_JoinTouching
 };
 
 // one per view light that gets a record ( C1: not blend, not hasMatrix ), in any order
@@ -263,7 +274,8 @@ struct lightListTables_t
 	lightListParms_t	parms;
 	int					tilesX;
 	int					tilesY;
-	int					wordsPerTile;	// ( numRecords + 31 ) / 32: bit i is record i; also the words of a surface's mask
+	int					wordsPerTile;	// ( numRecords + 31 ) / 32: bit i is record i in t_LightTileBits
+	int					wordsPerSurf;	// Wave 3 ( F10 ): ( firstFogOnly + 31 ) / 32 ( >= 1 ): words of a surface's mask in t_LightPool
 	float				binScale;		// bins per unit of view distance
 	int					numRecords;		// record 0 included
 	int					firstWide;		// records [ 1, firstWide ) are narrow clustered, [ firstWide, firstFogOnly ) wide
@@ -427,6 +439,7 @@ struct lightListView_t
 	int						showMode;			// r_showLightLists, read once per view: rpZBinScale.w
 	bool					lists;				// surfaces may be listed in this view; false: records and bins only
 	bool					allMaterials;		// r_forwardMaterials, read once per view: every material the forward pass can draw is listed, with or without the keyword
+	bool					expandMaterials;	// r_forwardExpandMaterials ( F11 Phase 1 ), read once per view: admit static single-interaction materials with dynamic ambient stages
 	bool					twin;				// r_showLightDiff, read once per view: a listed pair keeps its lit surface, marked LLH_TWIN ( D49 )
 	bool					diff;				// r_showLightDiff 2: the backend draws the lit passes twice and shows their difference ( D49, D79 )
 	bool					log;				// r_lightListLog, for the backend's own line

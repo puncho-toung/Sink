@@ -1071,7 +1071,7 @@ void idSaveGame::WriteRenderLight( const renderLight_t& renderLight )
 	}
 
 	//puncho start - emitter block, field by field, and only when it is enabled ( G0 section 7 ): every
-	// other render light costs one bool. The two pads are not written
+	// other render light costs one bool. The pad is not written
 	const emitterData_t& e = renderLight.emitter;
 	WriteBool( e.enabled );
 	if( e.enabled )
@@ -1095,6 +1095,7 @@ void idSaveGame::WriteRenderLight( const renderLight_t& renderLight )
 		WriteFloat( e.effectAmount );
 		WriteFloat( e.effectPhase );
 		WriteBool( e.energyClamp );
+		WriteByte( e.textureMode );		// TRACK J ( WP-J26 ): from BUILD_NUMBER_SAVE_VERSION_EMIT_TEXTURE
 	}
 	//puncho end
 }
@@ -2178,6 +2179,7 @@ void idRestoreGame::ReadRenderEntity( renderEntity_t& renderEntity )
 	// visual model in its Restore and on its modelTarget by an event once every object is restored; every other entity gets
 	// the defaults: it glows, with the view's bloom ( a cleared style )
 	renderEntity.noGlow = false;
+	renderEntity.entityFlags = RE_FLAG_NONE;		// H7: not in save stream; clear to default on restore
 	memset( &renderEntity.bloomStyle, 0, sizeof( renderEntity.bloomStyle ) );
 	ReadModel( renderEntity.hModel );
 
@@ -2261,7 +2263,18 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 	renderLight.fogEmissionBias = 0.0f;	// V7: the same ( glow 1 )
 	renderLight.fogEdge = 0.0f;				// V7: the same ( hard sides )
 	renderLight.noGlow = false;				// WP-J21: the same ( emit_glow 1 )
-	memset( renderLight.glowPad, 0, sizeof( renderLight.glowPad ) );
+	renderLight.lampRadius = 0.0f;			// WP-J10: the same ( a point )
+	renderLight.shadowSoftness = 0.0f;		// WP-J10: the same ( absent )
+	renderLight.sunAngle = 0.0f;			// WP-J10: the same ( a point )
+	renderLight.bounceSet = 0;				// WP-J29: the same ( the baked base; idLight::RestoreRenderLight derives its key again )
+	renderLight.bounceId = 0;				// WP-J29: the same ( its identity, derived again with the key )
+	renderLight.causticMode = 0;			// WP-J16: derived again by idLight::RestoreRenderLight from spawnArgs
+	renderLight.causticAmp8 = 0;
+	renderLight.noSpecularDiffuseOnly = false;
+	renderLight.bouncePad[0] = 0;
+	renderLight.mediaShadows = 0;			// WP-L1: reserved 0 in Phase 0
+	renderLight.fogAlbedoOwn = 0;			// TRACK J ( WP-J23 ): the same ( no key: the cvar's albedo; idLight reads its key again )
+	renderLight.dynamicShadowFlags = RL_DYNSHADOW_NONE;
 	ReadMat3( renderLight.axis );
 	ReadVec3( renderLight.origin );
 
@@ -2317,7 +2330,7 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 
 	//puncho start - emitter block, the mirror of WriteRenderLight: the flag, then the rest only when it is
 	// set. A disabled block, and a save from before emitters, read as the cleared block the parse makes;
-	// the two pads are not in the stream and stay 0
+	// the pad is not in the stream and stays 0
 	emitterData_t& e = renderLight.emitter;
 	memset( &e, 0, sizeof( e ) );
 	if( GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_EMITTERS )
@@ -2344,6 +2357,16 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 			ReadFloat( e.effectAmount );
 			ReadFloat( e.effectPhase );
 			ReadBool( e.energyClamp );
+			// TRACK J ( WP-J26 ): emit_texture; an older save's emitter is today's ( 0 ). A value past 2 from a damaged stream is 0, as
+			// the parse reads one
+			if( GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_EMIT_TEXTURE )
+			{
+				ReadByte( e.textureMode );
+				if( e.textureMode >= EMT_COUNT )
+				{
+					e.textureMode = EMT_OWN;
+				}
+			}
 		}
 	}
 	//puncho end
@@ -2417,6 +2440,9 @@ void idRestoreGame::ReadRenderView( renderView_t& view )
 	{
 		ReadFloat( view.shaderParms[ i ] );
 	}
+
+	// WP-J1: not saved; the effect that sets it brings its term back in its next frame
+	view.exposureStops = 0.0f;
 }
 
 /*

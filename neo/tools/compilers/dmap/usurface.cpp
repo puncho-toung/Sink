@@ -66,11 +66,12 @@ static uEntity_t*						groupIndexEntity;		// the entity PutPrimitivesInAreas and
 static std::vector<groupIndexEntry_t>	groupIndexEntries;		// one a group, oldest first
 static std::vector<int>					groupIndexHeads;		// a power of two of chains, each its newest entry or -1
 
-static unsigned int GroupIndexHash( int areaNum, const idMaterial* material, int planeNum, const void* mergeGroup )
+static unsigned int GroupIndexHash( int areaNum, const idMaterial* material, int planeNum, const void* mergeGroup, int emissivePanel, int decalProj, int decalFallback )
 {
 	uint64 h = ( uint64 )( uintptr_t )material * 0x9E3779B97F4A7C15ULL;
 	h ^= ( uint64 )( uintptr_t )mergeGroup * 0xC2B2AE3D27D4EB4FULL;
 	h ^= ( ( uint64 )( unsigned int )planeNum << 32 ) | ( uint64 )( unsigned int )areaNum;
+	h ^= ( ( uint64 )( unsigned int )emissivePanel << 32 ) ^ ( ( uint64 )( unsigned int )decalProj << 16 ) ^ ( uint64 )( unsigned int )decalFallback;
 	h *= 0xFF51AFD7ED558CCDULL;
 	return ( unsigned int )( h >> 32 );
 }
@@ -113,6 +114,9 @@ static bool GroupTakesTriList( const optimizeGroup_t* group, const mapTri_t* tri
 	if( group->material == triList->material
 			&& group->planeNum == planeNum
 			&& group->mergeGroup == triList->mergeGroup
+			&& group->emissivePanel == triList->emissivePanel
+			&& group->decalProj == triList->decalProj
+			&& group->decalFallback == triList->decalFallback
 			&& group->stBase == triList->stBase )
 	{
 		// check the texture vectors
@@ -146,7 +150,7 @@ static void AddTriListToIndexedArea( uEntity_t* e, mapTri_t* triList, int planeN
 	uArea_t*			area = &e->areas[areaNum];
 	optimizeGroup_t*	group = NULL;
 	int					entryNum = -1;
-	const unsigned int	hash = GroupIndexHash( areaNum, triList->material, planeNum, triList->mergeGroup );
+	const unsigned int	hash = GroupIndexHash( areaNum, triList->material, planeNum, triList->mergeGroup, triList->emissivePanel, triList->decalProj, triList->decalFallback );
 
 	for( int i = groupIndexHeads[hash & ( unsigned int )( groupIndexHeads.size() - 1 )] ; i >= 0 ; i = groupIndexEntries[i].next )
 	{
@@ -165,6 +169,9 @@ static void AddTriListToIndexedArea( uEntity_t* e, mapTri_t* triList, int planeN
 		memset( group, 0, sizeof( *group ) );
 		group->planeNum = planeNum;
 		group->mergeGroup = triList->mergeGroup;
+		group->emissivePanel = triList->emissivePanel;
+		group->decalProj = triList->decalProj;
+		group->decalFallback = triList->decalFallback;
 		group->material = triList->material;
 		group->nextGroup = area->groups;
 		group->texVec = *texVec;
@@ -246,6 +253,9 @@ static void AddTriListToArea( uEntity_t* e, mapTri_t* triList, int planeNum, int
 		if( group->material == triList->material
 				&& group->planeNum == planeNum
 				&& group->mergeGroup == triList->mergeGroup
+				&& group->emissivePanel == triList->emissivePanel
+				&& group->decalProj == triList->decalProj
+				&& group->decalFallback == triList->decalFallback
 				&& group->stBase == triList->stBase )	//puncho - camera-relative dmap st: the optimizer shares st between the tris of a group
 		{
 			// check the texture vectors
@@ -285,6 +295,9 @@ static void AddTriListToArea( uEntity_t* e, mapTri_t* triList, int planeNum, int
 		memset( group, 0, sizeof( *group ) );
 		group->planeNum = planeNum;
 		group->mergeGroup = triList->mergeGroup;
+		group->emissivePanel = triList->emissivePanel;
+		group->decalProj = triList->decalProj;
+		group->decalFallback = triList->decalFallback;
 		group->material = triList->material;
 		group->nextGroup = area->groups;
 		group->texVec = *texVec;
@@ -580,9 +593,22 @@ mapTri_t* TriListForSide( const side_t* s, const idWinding* w )
 	// merged into a single surface in the case of gui shaders, mirrors, and autosprites
 	if( s->material->IsDiscrete() )
 	{
+		if( s->emissivePanel > 0 && s->material->IsEmissive() )
+		{
+			common->Warning( "func_emissive: discrete material '%s' cannot join an emissive panel group", s->material->GetName() );
+		}
 		for( tri = triList ; tri ; tri = tri->next )
 		{
 			tri->mergeGroup = ( void* )s;
+		}
+	}
+	else if( s->emissivePanel > 0 && s->material->IsEmissive() )
+	{
+		// the whole side joins its panel's merge group so it stays a panel surface
+		for( tri = triList ; tri ; tri = tri->next )
+		{
+			tri->mergeGroup = &dmapGlobals.emissivePanels[ s->emissivePanel - 1 ];
+			tri->emissivePanel = s->emissivePanel;
 		}
 	}
 

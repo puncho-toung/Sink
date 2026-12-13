@@ -871,7 +871,8 @@ idGameEdit::AddSelectedEntity
 */
 void idGameEdit::AddSelectedEntity( idEntity* ent )
 {
-	if( ent )
+	// TRACK J ( J-d editor, V1 ): as ClearEntitySelection above: MapClear deletes editEntities and LocalMapRestart never recreates it
+	if( ent && gameLocal.editEntities )
 	{
 		gameLocal.editEntities->AddSelectedEntity( ent );
 	}

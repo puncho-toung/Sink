@@ -53,6 +53,15 @@ struct ToneMappingConstants
 	float4 bloomScale;		// x 0.5 / 2^level: screen pixels ( relative to the view's origin ) to the read level's texels; y 0; zw 1 / the read level's TEXTURE size
 #endif
 	// ---- END TRACK G ----
+	// ---- TRACK J ( WP-J3 ): the FINISH variants' 16 bytes, after the bloom's where there are both: 96 bytes without
+	// the bloom, 144 with it ( the C++ twins are ToneMappingFinishConstants and ToneMappingBloomFinishConstants ) ----
+#if defined( FINISH )
+	float finishGrain;		// r_filmGrain in the main view, 0 in the others: the grain's strength g, 0 = none
+	uint finishSeed;		// the noise's seed: the view's game time in milliseconds
+	uint finishDither;		// r_outputDither in the main view, 0 in the others: 1 the 8-bit dither at the write, 0 the plain write
+	uint finishResponse;	// r_filmicResponse: 0 the true values, 1 today's response by light, 2 by code
+#endif
+	// ---- END TRACK J ----
 };
 
 #endif // DEPTH_CB_H

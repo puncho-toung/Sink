@@ -1016,8 +1016,9 @@ static void ChunkAreaSurfaces( const optimizeGroup_t* groups, idList<const optim
 		areaBounds.AddBounds( b );
 		uint64 key = ( uint64 )( uintptr_t )group->material * 0x9E3779B97F4A7C15ULL;
 		key = ( key ^ ( uint64 )( uintptr_t )group->mergeGroup ) * 0xC2B2AE3D27D4EB4FULL;
+		key = ( key ^ ( ( ( uint64 )( unsigned int )group->emissivePanel << 32 ) ^ ( ( uint64 )( unsigned int )group->decalProj << 16 ) ^ ( uint64 )( unsigned int )group->decalFallback ) ) * 0xFF51AFD7ED558CCDULL;
 		size_t slot = ( size_t )( key >> 32 ) & ( numSlots - 1 );
-		while( slots[slot] >= 0 && !( surfaces[slots[slot]]->material == group->material && surfaces[slots[slot]]->mergeGroup == group->mergeGroup ) )
+		while( slots[slot] >= 0 && !( surfaces[slots[slot]]->material == group->material && surfaces[slots[slot]]->mergeGroup == group->mergeGroup && surfaces[slots[slot]]->emissivePanel == group->emissivePanel && surfaces[slots[slot]]->decalProj == group->decalProj && surfaces[slots[slot]]->decalFallback == group->decalFallback ) )
 		{
 			slot = ( slot + 1 ) & ( numSlots - 1 );
 		}
@@ -1311,7 +1312,7 @@ void DressChunkWorldSurfaces( uEntity_t* e )
 			int s;
 			for( s = 0; s < surfaces.Num(); s++ )
 			{
-				if( surfaces[s]->material == group->material && surfaces[s]->mergeGroup == group->mergeGroup )
+				if( surfaces[s]->material == group->material && surfaces[s]->mergeGroup == group->mergeGroup && surfaces[s]->emissivePanel == group->emissivePanel && surfaces[s]->decalProj == group->decalProj && surfaces[s]->decalFallback == group->decalFallback )
 				{
 					break;
 				}

@@ -117,6 +117,10 @@ struct DeviceCreationParameters
 	// F3 ( D51 ): the device runs wave intrinsics in a pixel shader ( default = off, decided during device init ).
 	// RenderProgs picks the forward programs' USE_WAVE_OPS row by it
 	bool waveOps = false;
+	// WP-R3: the device runs wave intrinsics in a compute shader ( the subgroup stages are queried per stage: a
+	// device may offer them in the fragment stage but not the compute stage, or vice versa ). The froxel inject's
+	// wave cull ( r_volumetricFogWaveCull ) picks its USE_WAVE_OPS row by this
+	bool computeWaveOps = false;
 	//puncho start - R1.2: used by RenderProgs to size and preflight volatile render-parm buffers
 	// Vulkan uses nvrhi's createBuffer alignment: max of minUniformBufferOffsetAlignment and nonCoherentAtomSize.
 	// Zero on APIs that keep no versioned storage.
@@ -127,6 +131,18 @@ struct DeviceCreationParameters
 	// feature, enabled during device init where the device has it; always so in D3D12 ). The bloom's glow mask, a
 	// second target with its own state, is made only when this is true
 	bool independentBlend = true;
+
+	// Wave 4D ( AVBOIT ): fragment/pixel shader stores and R32_UINT storage image / typed UAV atomics
+	bool fragmentStoresAndAtomics = false;
+
+	// ---- TRACK J ( WP-J17 ): the MSAA sample counts the device makes for every format of the main view's multisampled
+	// targets ( colour RGBA16F, depth D32S8 or D24S8, glow mask RG16F ) as render target and shader resource: bit N for N
+	// samples ( 1 always ). Queried during device init ( Vulkan's image format properties, D3D12's quality levels ) ----
+	uint32_t msaaSampleMask = 1;
+	// ---- END TRACK J ----
+
+	// WP-RTSSR (R1-18): Vulkan non-UPDATE_AFTER_BIND sampled image limit (min of per-stage and per-set limits; 0 = unknown)
+	uint32_t maxNonUabSampledImages = 0;
 };
 
 struct DefaultMessageCallback : public nvrhi::IMessageCallback
@@ -246,6 +262,12 @@ public:
 		return m_DeviceParams.waveOps;
 	}
 
+	// WP-R3: wave intrinsics in a compute shader ( the froxel inject's wave cull )
+	bool GetComputeWaveOpsSupported() const
+	{
+		return m_DeviceParams.computeWaveOps;
+	}
+
 	//puncho start - R1.2: expose the backend's volatile-buffer stride alignment for preflight
 	uint32_t GetVolatileConstantBufferAlignment() const
 	{
@@ -256,6 +278,16 @@ public:
 	bool GetIndependentBlendSupported() const
 	{
 		return m_DeviceParams.independentBlend;
+	}
+	// Wave 4D ( AVBOIT ): fragment stores and R32_UINT storage image / typed UAV atomics
+	bool GetFragmentStoresAndAtomicsSupported() const
+	{
+		return m_DeviceParams.fragmentStoresAndAtomics;
+	}
+	// TRACK J ( WP-J17 ): bit N set where the device makes N-sample targets of all of MSAA's formats
+	uint32_t GetMsaaSampleMask() const
+	{
+		return m_DeviceParams.msaaSampleMask | 1u;
 	}
 
 	virtual nvrhi::ITexture* GetCurrentBackBuffer() = 0;
@@ -276,6 +308,10 @@ public:
 		return false;
 	}
 	virtual bool IsVulkanDeviceExtensionEnabled( const char* extensionName ) const
+	{
+		return false;
+	}
+	virtual bool IsBufferDeviceAddressSupported() const
 	{
 		return false;
 	}

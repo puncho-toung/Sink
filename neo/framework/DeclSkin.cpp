@@ -48,6 +48,7 @@ idDeclSkin::FreeData
 void idDeclSkin::FreeData()
 {
 	mappings.Clear();
+	hasOccluderMapping = false;
 }
 
 /*
@@ -65,6 +66,7 @@ bool idDeclSkin::Parse( const char* text, const int textLength, bool allowBinary
 	src.SkipUntilString( "{" );
 
 	associatedModels.Clear();
+	hasOccluderMapping = false;
 
 	while( 1 )
 	{
@@ -103,6 +105,10 @@ bool idDeclSkin::Parse( const char* text, const int textLength, bool allowBinary
 		}
 
 		map.to = declManager->FindMaterial( token2 );
+		if( map.to != NULL && map.to->IsOccluder() )
+		{
+			hasOccluderMapping = true;
+		}
 
 		mappings.Append( map );
 	}

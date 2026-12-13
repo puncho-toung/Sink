@@ -292,7 +292,21 @@ typedef struct
 	byte				glowKey;			// the stage's own word: GLOW_KEY_NONE, GLOW_KEY_GLOW ( "glow" ) or GLOW_KEY_NOGLOW ( "noGlow" )
 	byte				glowMark;			// set at the end of the parse: GLOW_MARK_NONE, or why the stage passes the gate ( glowMark_t )
 	// ---- END WP-J21 ----
+	// ---- WP-E1 ( Wave 2C ): baked emissive stage flag ( sits in bool/byte tail padding, 0 B growth ) ----
+	byte				isEmissive;			// non-zero on additive ambient stages of materials with `emissive`
+	// ---- END WP-E1 ----
 } shaderStage_t;
+
+// ---- WP-E1 ( Wave 2C ): emissive mask sampling modes ( texture_color.ps.hlsl & raybake.inc.hlsl ) ----
+enum emissiveMaskMode_t : byte
+{
+	EMISSIVE_MASK_NONE	= 0,
+	EMISSIVE_MASK_GLOSS	= 1,
+	EMISSIVE_MASK_ROUGH	= 2,
+	EMISSIVE_MASK_SPEC	= 3,
+	EMISSIVE_MASK_AUTO	= 255
+};
+// ---- END WP-E1 ----
 
 // ---- WP-J21: the bloom's gate ( the owner, 2026-11-27: "lock bloom behind a material key/emissive materials and fog so it
 // doesn't automatically make the game glowing and blurry" ). A stage whose mark is not GLOW_MARK_NONE writes the glow mask in
@@ -393,7 +407,68 @@ typedef enum
 	MF_ORIGIN					= BIT( 12 ), // Admer: for origin brushes
 	MF_UNLIT					= BIT( 13 ), // RB: receive no lighting
 	MF_FORWARD					= BIT( 14 ), // X0: surfaces of this material are lit through the forward light lists ( track F )
+	// ---- TRACK K ( WP-K4 ) ----
+	MF_SSR						= BIT( 15 ), // the keyword "ssr": the material opts in to screen-space reflections ( an opaque or perforated one )
+	// ---- TRACK K end ----
+	// ---- GTAO ( 2026-12-03 ): the keywords "aoNoReceive" and "aoNoCast" ( idRenderBackend::DrawGtaoMask ) ----
+	MF_AO_NORECEIVE				= BIT( 16 ), // surfaces of this material take no ambient occlusion from GTAO
+	MF_AO_NOCAST				= BIT( 17 ), // surfaces of this material cast no ambient occlusion in GTAO
+	// ---- GTAO end ----
+	// ---- WP-PPR0 ( Wave 3C ): the keyword "ppr" opts in to 1x planar pixel-projected reflections ( opaque & translucent ) ----
+	MF_PPR						= BIT( 18 ), // planar pixel-projected reflections ( mutually exclusive with MF_SSR / MF_RETROREFLECTIVE )
+	// ---- END WP-PPR0 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): opt-in shadow-atlas SSS, 4-class thin transmission & slot sss ----
+	MF_SSS						= BIT( 19 ),
+	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-DL0 ( Wave 3D ): "dualHeightBlend" / "*2" one-pass Forward+ dual-layer PBR Form (c) ----
+	MF_DUAL_LAYER				= BIT( 20 ),
+	// ---- END WP-DL0 ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): "decalNormals [roughness]" stamps _currentNormals before GTAO/SSR ----
+	MF_DECAL_NORMALS			= BIT( 21 ),
+	// ---- END WP-DEC1 ----
+	// ---- WP-J15 & WP-J25 ( Phase 4 Wave 4C ): refractive / frosted glass, liquids & hero mirror subview ----
+	MF_REFRACT					= BIT( 22 ),
+	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-J16 & WP-SLOT ( Phase 4 Wave 4A ): analytical water caustics & _rmaod alpha slot modes ----
+	MF_CAUSTICS					= BIT( 23 ),
+	MF_SLOT						= BIT( 24 ),
+	// ---- END WP-J16 & WP-SLOT ----
+	// ---- WP-RETRO ( Wave 1A ): the keyword "retroreflective" ( Portsmouth et al., JCGT 2026 ): the material's
+	// specular takes the minimal retroreflective microfacet lobe when r_retroreflective is on ----
+	MF_RETROREFLECTIVE			= BIT( 26 ),
+	// ---- END WP-RETRO ----
 } materialFlags_t;
+
+// WP-SLOT ( Wave 4A ): mutually exclusive per-material usage of the 8-bit _rmaod alpha slot
+enum materialSlotMode_t : byte
+{
+	SLOT_NONE		= 0,
+	SLOT_OFFSET		= 1,
+	SLOT_POM		= 2,
+	SLOT_CURVATURE	= 3,
+	SLOT_CAUSTICS	= 4,
+	SLOT_SSS		= 5	// parsed & stored in Wave 4A, activated in Wave 4B (WP-SSS0)
+};
+
+// WP-J14 ( Wave 4B ): four backlit thin-surface transmission classes
+enum materialTransClass_t : byte
+{
+	TRANS_NONE	= 0,
+	TRANS_SKIN	= 1,
+	TRANS_LEAF	= 2,
+	TRANS_THIN	= 3,
+	TRANS_GLASS	= 4
+};
+
+// WP-SSS0/1 ( Wave 4B ): Kulla-Conty CPU-precomputed subsurface profile matching GPU t_SssProfiles ( 64 bytes )
+struct sssProfile_t
+{
+	idVec4	sigmaTr_g;		// xyz = effective extinction sigma_tr, w = Henyey-Greenstein phase g
+	idVec4	alpha_sigmaT;	// xyz = single-scattering albedo alpha, w = sigma_t = 1 / mfp
+	idVec4	slabA_dMin;		// xyz = d'Eon slab albedo A(alpha), w = min chord clamp dMin (0.08)
+	idVec4	color_mode;		// xyz = artist diffuse scatter color (Cr, Cg, Cb), w = 1.0 when subsurface active else 0.0
+};
+static_assert( sizeof( sssProfile_t ) == 64, "sssProfile_t must be 64 bytes" );
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!
 typedef enum
@@ -472,6 +547,7 @@ typedef enum
 	SURF_NOFRAGMENT				= BIT( 11 ),	// dmap won't cut surface at each bsp boundary
 	SURF_NULLNORMAL				= BIT( 12 ),	// renderbump will draw this surface as 0x80 0x80 0x80, which won't collect light from any angle
 	SURF_OCCLUSION				= BIT( 13 ),	// RB: occluder surface
+	SURF_SHADOW_PROXY			= BIT( 14 ),	// WP-G2 (Track G-Core): shadow-only proxy surface (skipped in visible draw/MOC/lighting, used for shadows)
 } surfaceFlags_t;
 
 // a compile-only material keyword: dmap parses the arguments, the renderer only stores the text
@@ -563,6 +639,10 @@ public:
 	{
 		return fastPathSpecularImage;
 	};
+	bool				CanForwardList() const
+	{
+		return canForwardList;
+	}
 
 	// get a specific stage
 	const shaderStage_t* GetStage( const int index ) const
@@ -726,6 +806,44 @@ public:
 	{
 		return ( surfaceFlags & SURF_OCCLUSION ) != 0;
 	}
+
+	// WP-G2 (Track G-Core): shadow-only proxy surfaces cast shadows without drawing or lighting
+	bool				IsShadowProxy() const
+	{
+		return ( surfaceFlags & SURF_SHADOW_PROXY ) != 0;
+	}
+
+	// ---- WP-E1 ( Wave 2C ): baked emissive surfaces ----
+	bool				IsEmissive() const
+	{
+		return emissiveBaseReg >= 0;
+	}
+	int					GetEmissiveBaseReg() const
+	{
+		return emissiveBaseReg;
+	}
+	int					GetEmissiveScaleReg() const
+	{
+		return emissiveScaleReg;
+	}
+	int					GetEmissiveBakeReg() const
+	{
+		return emissiveBakeReg;
+	}
+	byte				GetEmissiveMaskMode() const
+	{
+		return emissiveMaskMode;
+	}
+	float				GetEmissiveMaskStrength() const
+	{
+		return emissiveMaskStrength;
+	}
+	idImage*			GetEmissiveSpecImage() const
+	{
+		return emissiveSpecImage;
+	}
+	int					ResolveEmissiveMask( idImage** outImage, float& outStrength ) const;
+	// ---- END WP-E1 ----
 
 	//------------------------------------------------------------------
 	// light shader specific functions, only called for light entities
@@ -915,6 +1033,87 @@ public:
 	{
 		return polygonOffset;
 	}
+	// ---- TRACK T ( WP-T2 ) ----
+	float				GetSoftParticleDistance() const
+	{
+		return softParticleDistance;
+	}
+	bool				NoSoftParticle() const
+	{
+		return noSoftParticle;
+	}
+	// ---- END TRACK T ----
+	// ---- MS ( A2 ) ----
+	float				GetAnisotropy() const
+	{
+		return anisotropy;
+	}
+	// ---- END MS ----
+	// ---- WP-RETRO ( Wave 1A ) ----
+	float				GetRetroWeight() const
+	{
+		return retroWeight;
+	}
+	float				GetRetroFalloff() const
+	{
+		return retroFalloff;
+	}
+	float				GetRetroDispersion() const
+	{
+		return retroDispersion;
+	}
+	bool				IsRetroreflective() const
+	{
+		return TestMaterialFlag( MF_RETROREFLECTIVE );
+	}
+	// ---- END WP-RETRO ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
+	float				GetDecalRoughness() const { return decalRoughness; }
+	idImage*			GetDecalNormalImage() const { return decalNormalImage; }
+	idImage*			GetDecalMaskImage() const { return decalMaskImage; }
+	// ---- END WP-DEC1 ----
+	// ---- WP-DL0 ( Wave 3D ): one-pass Forward+ dual-layer PBR Form (c) ----
+	struct dualLayer_t
+	{
+		idImage*		bumpImage;
+		idImage*		diffuseImage;
+		idImage*		specularImage;
+		idVec3			diffuseColor;
+		idVec3			specularColor;
+		idVec4			bumpMatrix[2];
+		idVec4			diffuseMatrix[2];
+		float			heightSharpness;
+		float			heightBias;
+		bool			usePbrB;
+		bool			hasRmaodB;
+		bool			blendFromRed;
+	};
+	const dualLayer_t*	GetDualLayer() const { return TestMaterialFlag( MF_DUAL_LAYER ) ? &dualLayer : NULL; }
+	// ---- END WP-DL0 ----
+	// ---- WP-SLOT & WP-J16 ( Wave 4A ): _rmaod alpha slot & static water caustics surface amplitude ----
+	byte				GetSlotMode() const { return slotMode; }
+	const idVec4&		GetSlotParms() const { return slotParms; }
+	bool				HasSlotMode() const { return slotMode != SLOT_NONE; }
+	bool				HasActiveSlotFamily() const { return slotMode >= SLOT_OFFSET && slotMode <= SLOT_CAUSTICS; }
+	float				GetCausticSurfaceAmp() const { return causticSurfaceAmp; }
+	// ---- END WP-SLOT & WP-J16 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): subsurface profile, four-class transmission & slot sss ----
+	bool				HasSubsurface() const { return hasSubsurface; }
+	const sssProfile_t&	GetSssProfile() const { return sssProfile; }
+	byte				GetTransClass() const { return transClass; }
+	float				GetTransStrength() const { return transStrength; }
+	float				GetTransThickness() const { return transThickness; }
+	bool				HasSlotSss() const { return slotMode == SLOT_SSS; }
+	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): refractive / frosted glass, liquids & hero planar mirror ----
+	bool				IsRefract() const { return TestMaterialFlag( MF_REFRACT ); }
+	bool				IsRefractLiquid() const { return refractIsLiquid; }
+	bool				RefractUsesFrost() const { return refractUsesFrost; }
+	bool				HasRefractMirror() const { return refractHasMirror; }
+	int					GetRefractStageIndex() const { return refractStageIndex; }
+	int					GetRefractMirrorWidth() const { return refractMirrorWidth; }
+	int					GetRefractMirrorHeight() const { return refractMirrorHeight; }
+	// ---- END WP-J15 & WP-J25 ----
 
 	float				GetSurfaceArea() const
 	{
@@ -971,6 +1170,26 @@ public:
 		const float		floatTime,
 		idSoundEmitter* soundEmitter ) const;
 
+	// ---- TRACK J ( WP-J29 ): light sets ----
+	// the registers of a light's material at its REFERENCE strength: parm0..2 ( the light's colour ), every global parm, every
+	// table and every sound read as 1, the other parms and the time as given. A light set is baked at this strength and its
+	// weight at run time is the colour now divided by this one ( RenderWorld_lightsets.cpp )
+	void				EvaluateRegistersReference(
+		float* 			registers,
+		const float		localShaderParms[MAX_ENTITY_SHADER_PARMS],
+		const float		globalShaderParms[MAX_GLOBAL_SHADER_PARMS],
+		const float		floatTime ) const;
+	// whether a stage's colour or condition can change with time, a global parm, a table of either or a sound:
+	// 0 none, LIGHT_STRENGTH_ANIMATED ( time, globals, tables of them ), LIGHT_STRENGTH_SOUND ( a sound ), both bits or'ed
+	static const int	LIGHT_STRENGTH_ANIMATED = 1;
+	static const int	LIGHT_STRENGTH_SOUND = 2;
+	int					LightStrengthVaries() const;
+	// ---- END TRACK J ----
+	// TRACK J ( WP-J22 ): whether a stage has an "if": its condition register is a bare parm or the time, or an op's result,
+	// not the constant a stage without one gets ( ClearStage ). The retail maps' converter reads it
+	bool				StageHasCondition( int stageNum ) const;
+	// TRACK J end
+
 	// if a material only uses constants (no entityParm or globalparm references), this
 	// will return a pointer to an internal table, and EvaluateRegisters will not need
 	// to be called.  If NULL is returned, EvaluateRegisters must be used.
@@ -987,6 +1206,26 @@ public:
 	{
 		return portalSky;
 	};
+	// ---- TRACK J ( WP-J32 ): the material reads the first copy of the screen, the one a view makes for reflections: a
+	// portal sky with a _currentRender stage, or a reflect2 stage over a bump stage. A view drawn above factor 1 makes that
+	// copy only where it draws such a material ( RenderBackend.cpp ) ----
+	bool				ReadsSceneCopy() const
+	{
+		return readsSceneCopy;
+	}
+	bool				ReadsCurrentRender() const
+	{
+		return readsCurrentRender;
+	}
+	// ---- END TRACK J ----
+	// ---- TRACK K ( WP-K6 ): the material draws the blood stage ( a reflect2 stage over a bump stage ), which reads WP-K5's
+	// colour chain: a view that draws it builds the chain ( viewDef_t::ssrBlood ) ----
+	bool				HasSsrBloodStage() const
+	{
+		return ssrBloodStage;
+	}
+	bool				HasActiveSsrBloodStage( const float* regs ) const;
+	// ---- TRACK K end ----
 	// WP-J21: the material's own glow word ( glowKey_t ); each stage's mark is in shaderStage_t::glowMark
 	int					GetGlowKey() const
 	{
@@ -1024,7 +1263,7 @@ private:
 	void				ParseBlend( idLexer& src, shaderStage_t* stage );
 	void				ParseVertexParm( idLexer& src, newShaderStage_t* newStage );
 	void				ParseVertexParm2( idLexer& src, newShaderStage_t* newStage );
-	void				ParseFragmentMap( idLexer& src, newShaderStage_t* newStage );
+	bool				ParseFragmentMap( idLexer& src, newShaderStage_t* newStage );
 	void                ParseStencilCompare( const idToken& token, stencilComp_t* stencilComp );
 	void                ParseStencilOperation( const idToken& token, stencilOperation_t* stencilOp );
 	void                ParseStencil( idLexer& src, stencilStage_t* stencilStage );
@@ -1048,6 +1287,11 @@ private:
 	void				AddImplicitStages( const textureRepeat_t trpDefault = TR_REPEAT );
 	void				CheckForConstantRegisters();
 	void				SetFastPathImages();
+	void				SetCanForwardList();
+
+	// TRACK J ( WP-J29 ): EvaluateRegisters' body, with the reference strength when reference is true
+	void				EvaluateRegistersMode( float* registers, const float localShaderParms[MAX_ENTITY_SHADER_PARMS], const float globalShaderParms[MAX_GLOBAL_SHADER_PARMS],
+			const float floatTime, idSoundEmitter* soundEmitter, const bool reference ) const;
 
 private:
 	idStr				desc;				// description
@@ -1127,8 +1371,60 @@ private:
 
 	bool				suppressInSubview;
 	bool				portalSky;
+	bool				readsSceneCopy;		// TRACK J ( WP-J32 ): ReadsSceneCopy
+	bool				readsCurrentRender;	// stage references _currentRender
+	bool				ssrBloodStage;		// TRACK K ( WP-K6 ): HasSsrBloodStage
+	bool				canForwardList;		// F11 Phase 1: single static interaction eligible for forward light lists
 	int					refCount;
 	int					glowKey;			// WP-J21: the material's word, glowKey_t
+	// ---- TRACK T ( WP-T2 ) ----
+	float				softParticleDistance;	// > 0 overrides r_softParticlesDistance; 0 = use cvar
+	bool				noSoftParticle;			// true = always draw hard
+	// ---- END TRACK T ----
+	// ---- MS ( A2 ) ----
+	float				anisotropy;			// -1 .. 1; > 0 stretches highlight along U ( T ), < 0 along V ( B )
+	// ---- END MS ----
+	// ---- WP-RETRO ( Wave 1A ): the "retroreflective" keyword's parms, packed into rpDiffuseModifier.w by the backend ----
+	float				retroWeight;			// 0 .. 1: the retro lobe's share ( 1 replaces the GGX specular )
+	float				retroFalloff;			// 0 .. 1: how far the grazing Fresnel fade of the retro lobe reaches
+	float				retroDispersion;		// 0 .. 1: the per-channel widening of the retro lobe's alpha
+	// ---- END WP-RETRO ----
+	// ---- WP-E1 ( Wave 2C ): baked emissive material keywords & register slots ----
+	int					emissiveScaleReg;		// emissiveBaseReg * ( 1 + parm6 ), or -1 when not emissive
+	int					emissiveBakeReg;		// 1 + parm10, or -1 when not emissive
+	int					emissiveBaseReg;		// raw parsed emissive expression register, or -1
+	float				emissiveMaskStrength;	// 0 .. 1 lerp factor toward specular/roughness mask
+	byte				emissiveMaskMode;		// emissiveMaskMode_t
+	idImage*			emissiveSpecImage;		// resolved SL_SPECULAR stage map, or NULL
+	// ---- END WP-E1 ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): runtime _currentNormals decal stamp parameters ----
+	float				decalRoughness;			// < 0 = normal-only (GLS_ALPHAMASK); 0..1 = roughness RMW stamp
+	idImage*			decalNormalImage;		// resolved SL_BUMP stage map, or NULL
+	idImage*			decalMaskImage;			// resolved SL_DIFFUSE or SL_AMBIENT alpha mask map, or NULL
+	// ---- END WP-DEC1 ----
+	// ---- WP-DL0 ( Wave 3D ): Layer-B storage ( kept separate from stages[] so Layer A keeps single-interaction Forward+/SSR/mirror compatibility ) ----
+	dualLayer_t			dualLayer;
+	// ---- END WP-DL0 ----
+	// ---- WP-SLOT & WP-J16 ( Wave 4A ) ----
+	byte				slotMode;				// materialSlotMode_t
+	idVec4				slotParms;				// unpacked per-mode parameters (see RenderBackend / slot_rmaod.inc.hlsl)
+	float				causticSurfaceAmp;		// > 0 only on top-level water/transmitter "caustics [amp]" surfaces
+	// ---- END WP-SLOT & WP-J16 ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
+	bool				hasSubsurface;
+	sssProfile_t		sssProfile;
+	byte				transClass;				// materialTransClass_t
+	float				transStrength;			// [0..1]
+	float				transThickness;			// [0.05..16.0] world units (0 for glass)
+	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
+	bool				refractIsLiquid;
+	bool				refractUsesFrost;
+	bool				refractHasMirror;
+	short				refractStageIndex;
+	short				refractMirrorWidth;
+	short				refractMirrorHeight;
+	// ---- END WP-J15 & WP-J25 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

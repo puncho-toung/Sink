@@ -84,7 +84,7 @@ void idRenderBackend::LightListCreateBuffers( int tileBitWords, int poolWords )
 	}
 	if( !shadowRowsBuffer )
 	{
-		shadowRowsBuffer = R_LightListCreateBuffer( "LightList Shadow Rows", sizeof( shadowRow_t ), MAX_RECORD_LIGHTS * 6 );
+		shadowRowsBuffer = R_LightListCreateBuffer( "LightList Shadow Rows", sizeof( shadowRow_t ), MAX_RECORD_LIGHTS * 6 + MAX_CAUSTIC_ROWS );
 	}
 	//puncho start - R5 join: the pool's buffer grows with the view, as the tile bits' does
 	if( !lightPoolBuffer )
@@ -205,7 +205,9 @@ and the volumetrics come with positions relative to the view's renderOrigin, whi
 take ): parallel and point maps clipSpaceToWindowSpace x shadowP x shadowV, a spot map shadowP x shadowV. Every
 row of a light without a placed shadow map, and every row while the atlas is off or shadows are skipped, has
 atlasRect.z = -1. A face or cascade that was not drawn, of a light whose maps are placed, has -2: the forward loop
-keeps the shadow-map body for that light and looks nothing up there. Everything is uploaded here, before the first
+keeps the shadow-map body for that light and looks nothing up there. An S2-culled face of an uncached omni light
+has -3 when the light still has placed maps and -0.5 when no map of the light is placed: the forward loop matches
+legacy shading ( shadow body vs plain ), while fog treats both as unshadowed instead of unknown. Everything is uploaded here, before the first
 pass that reads it ( the fog inject, then the forward pass ).
 ====================
 */
@@ -218,6 +220,12 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 	}
 	const lightListTables_t& t = llv->tables;
 
+	// Wave 3 ( F4 ): clear hoisted shadowBody bit before recomputing for idempotency
+	for( int r = 0; r < viewDef->numRecordLights; r++ )
+	{
+		viewDef->recordLights[r].flags &= ~RLF_SHADOW_BODY;
+	}
+
 	const int numRows = Min( viewDef->numShadowRows, MAX_RECORD_LIGHTS * 6 );
 	memset( lightListRows, 0, numRows * sizeof( shadowRow_t ) );
 	for( int i = 0; i < numRows; i++ )
@@ -226,6 +234,8 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 	}
 	const bool atlas = r_useShadowAtlas.GetInteger() != 0 && !r_skipShadows.GetBool();
 	const float invAtlasSize = 1.0f / ( float )r_shadowMapAtlasSize.GetInteger();
+	nvrhi::ITexture* cacheTex = R_ShadowCacheAtlasTexture();
+	const float invCacheSize = ( cacheTex != NULL && cacheTex->getDesc().width > 0 ) ? ( 1.0f / ( float )cacheTex->getDesc().width ) : invAtlasSize;
 	// what the atlas pass drew, read the way it reads it: a cascade or a face it left out has no map, whatever the
 	// frontend gave rows to ( the frontend counted the cascades one frame earlier )
 	const shadowSkipSet_t& skipSet = viewDef->shadowSkipSet;
@@ -246,6 +256,7 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 		}
 		if( !R_ViewLightHasShadowMap( vLight ) )
 		{
+			viewDef->recordLights[record].spotDir.z = 1.0f;
 			// a light without a map: every row reads "not placed" ( -1 ), and its w is C2's, as on a placed row. The
 			// forward loop reads w only where z >= 0
 			for( int s = 0; s < count; s++ )
@@ -257,32 +268,56 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 		for( int s = 0; s < count; s++ )
 		{
 			shadowRow_t& row = lightListRows[first + s];
-			idRenderMatrix shadowClip;
-			idRenderMatrix::Multiply( vLight->shadowP[s], vLight->shadowV[s], shadowClip );
-			if( vLight->pointLight || vLight->parallel )
-			{
-				idRenderMatrix shadowWindow;
-				idRenderMatrix::Multiply( renderMatrix_clipSpaceToWindowSpace, shadowClip, shadowWindow );
-				memcpy( row.worldToShadow, shadowWindow[0], sizeof( row.worldToShadow ) );
-			}
-			else
-			{
-				memcpy( row.worldToShadow, shadowClip[0], sizeof( row.worldToShadow ) );	// a spot map's P carries the window-space step already
-			}
 			const float w = R_ShadowRowW( viewDef, vLight, s, count );
 			const bool drawn = vLight->parallel ? ( s < atlasCascades ) : ( !vLight->pointLight || atlasSingleSide == -1 || s == atlasSingleSide );
-			const bool placed = atlas && drawn && vLight->ImageAtlasPlaced() && vLight->imageAtlasOffset[s].x != -1 && vLight->imageAtlasOffset[s].y != -1;
+			const bool placed = atlas && drawn && vLight->ImageAtlasPlaced() && vLight->IsSidePlaced( s );
 			if( placed )
 			{
-				row.atlasRect.Set( vLight->imageAtlasOffset[s].x * invAtlasSize, vLight->imageAtlasOffset[s].y * invAtlasSize, vLight->imageSize.x * invAtlasSize, w );
+				idRenderMatrix shadowClip;
+				idRenderMatrix::Multiply( vLight->shadowP[s], vLight->shadowV[s], shadowClip );
+				if( vLight->pointLight || vLight->parallel )
+				{
+					idRenderMatrix shadowWindow;
+					idRenderMatrix::Multiply( renderMatrix_clipSpaceToWindowSpace, shadowClip, shadowWindow );
+					memcpy( row.worldToShadow, shadowWindow[0], sizeof( row.worldToShadow ) );
+				}
+				else
+				{
+					memcpy( row.worldToShadow, shadowClip[0], sizeof( row.worldToShadow ) );	// a spot map's P carries the window-space step already
+				}
+				// TRACK J ( WP-J10 ): a softened point or spot light's receivers are tested nearer ( R_SoftShadowDepthShift, RenderCommon.h:
+				// a constant number of map texels at every distance ), as its legacy matrices are; the froxel fog reads the same rows. The
+				// sun's bias grows in rpShadowBias.x instead; a light without halvings keeps its row, bit for bit
+				if( !vLight->parallel )
+				{
+					R_SoftShadowDepthShift( row.worldToShadow[2].ToFloatPtr(), row.worldToShadow[3].ToFloatPtr(), vLight->shadowSoftHalvings );
+				}
+				const bool directCache = vLight->IsSideDirectCache( s );
+				const idVec2i origin = vLight->SideAtlasOrigin( s );
+				const float invTarget = directCache ? invCacheSize : invAtlasSize;
+				row.atlasRect.Set( origin.x * invTarget + ( directCache ? 2.0f : 0.0f ),
+								   origin.y * invTarget,
+								   vLight->imageSize.x * invTarget,
+								   w );
 			}
 			else
 			{
-				// -2: the light's maps have places and the legacy pass binds its shadow-map program for the whole
-				// light, but this face or cascade was not drawn: the forward loop keeps that program's body there,
-				// unshadowed. -1: the light has no placed map: the plain body
-				row.atlasRect.Set( 0.0f, 0.0f, ( atlas && vLight->ImageAtlasPlaced() ) ? -2.0f : -1.0f, w );
+				// -2: placed light, skipped face/cascade -> shadow-map body, unknown in fog; -1: unplaced light, unknown in fog.
+				// S2: -3 (placed light) and -0.5 (unplaced light) preserve LL_RecordShadowBody parity with legacy while telling fog "unshadowed".
+				const bool s2Culled = atlas && !vLight->parallel && vLight->pointLight && atlasSingleSide == -1
+					&& ( ( vLight->shadowAllocatedSides & ( 1u << s ) ) == 0 );
+				const float sentinel = ( atlas && vLight->ImageAtlasPlaced() )
+					? ( s2Culled ? -3.0f : -2.0f )
+					: ( s2Culled ? -0.5f : -1.0f );
+				row.atlasRect.Set( 0.0f, 0.0f, sentinel, w );
 			}
+		}
+		viewDef->recordLights[record].spotDir.z = vLight->parallel ? 1.0f : R_SoftShadowInvDepthShift( vLight->shadowSoftHalvings );
+		// Wave 3 ( F4 ): match LL_RecordShadowBody( L.shadowRow ) on lightListRows[first].atlasRect.z
+		if( count > 0 && ( lightListRows[first].atlasRect.z >= 0.0f || lightListRows[first].atlasRect.z < -1.5f ) )
+		{
+			assert( ( t.features[record] & LLF_SHADOWED ) != 0 );
+			viewDef->recordLights[record].flags |= RLF_SHADOW_BODY;
 		}
 	}
 
@@ -292,6 +327,11 @@ void idRenderBackend::R_BuildShadowRows( const viewDef_t* viewDef )
 	if( numRows > 0 )
 	{
 		commandList->writeBuffer( shadowRowsBuffer, lightListRows, numRows * sizeof( shadowRow_t ) );
+	}
+	if( viewDef->numCausticRows > 0 && viewDef->causticRows != NULL )
+	{
+		const int numCaustics = Min( viewDef->numCausticRows, MAX_CAUSTIC_ROWS );
+		commandList->writeBuffer( shadowRowsBuffer, viewDef->causticRows, numCaustics * sizeof( shadowRow_t ), CAUSTIC_ROW_BASE * sizeof( shadowRow_t ) );
 	}
 	commandList->writeBuffer( lightPoolBuffer, llv->pool, llv->stats.poolUsed * sizeof( uint32 ) );
 	commandList->writeBuffer( zBinsBuffer, t.bins, t.parms.numBins * LL_BIN_STRIDE * sizeof( uint32 ) );
@@ -473,8 +513,6 @@ static_assert( sizeof( lightDiffConstants_t ) == 32, "laid out as shaders/lightd
 
 static const int LIGHTDIFF_BLOCK = 16;		// shaders/lightdiff.cb.h: LIGHTDIFF_BLOCK
 
-static bool lightDiffSaidMultisampled = false;	// LightDiffPass: said once
-
 /*
 ====================
 idRenderBackend::LightDiffPass
@@ -513,16 +551,9 @@ void idRenderBackend::LightDiffPass( const drawSurf_t* const* drawSurfs, int num
 	}
 	nvrhi::ITexture* color = activeDesc.colorAttachments[0].texture;
 	const nvrhi::TextureDesc& colorDesc = color->getDesc();
-	if( colorDesc.sampleCount != 1 )
-	{
-		// a multisampled target cannot be copied this way
-		if( !lightDiffSaidMultisampled )
-		{
-			lightDiffSaidMultisampled = true;
-			common->Printf( "lightdiff: the view's target is multisampled: no difference view ( the twin mode stays on )\n" );
-		}
-		return;
-	}
+	// TRACK J ( WP-J17 ): a multisampled main view's target ( MSAA ) is resolved into the two pictures, a box resolve, where
+	// any other view's is copied; the difference is drawn into it as into any target ( phase B: until then it was refused )
+	const bool multisampled = colorDesc.sampleCount > 1;
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 	const int reducedWidth = ( ( int )colorDesc.width + LIGHTDIFF_BLOCK - 1 ) / LIGHTDIFF_BLOCK;
 	const int reducedHeight = ( ( int )colorDesc.height + LIGHTDIFF_BLOCK - 1 ) / LIGHTDIFF_BLOCK;
@@ -616,7 +647,14 @@ void idRenderBackend::LightDiffPass( const drawSurf_t* const* drawSurfs, int num
 	renderLog.OpenBlock( "Render_LightDiff", colorBlue );
 
 	// 1. the legacy picture
-	commandList->copyTexture( lightDiffImageB, nvrhi::TextureSlice(), color, nvrhi::TextureSlice() );
+	if( multisampled )
+	{
+		commandList->resolveTexture( lightDiffImageB, nvrhi::AllSubresources, color, nvrhi::AllSubresources );		// TRACK J ( WP-J17 )
+	}
+	else
+	{
+		commandList->copyTexture( lightDiffImageB, nvrhi::TextureSlice(), color, nvrhi::TextureSlice() );
+	}
 
 	// 2. the forward picture: the same two passes over the same depth, the loop on and the twins out. The legacy
 	//    pass left its last light's scissor behind
@@ -627,7 +665,14 @@ void idRenderBackend::LightDiffPass( const drawSurf_t* const* drawSurfs, int num
 	ForwardPass( drawSurfs, numDrawSurfs, false );
 	DrawInteractions( viewDef );
 	lightDiffPassA = false;
-	commandList->copyTexture( lightDiffImageA, nvrhi::TextureSlice(), color, nvrhi::TextureSlice() );
+	if( multisampled )
+	{
+		commandList->resolveTexture( lightDiffImageA, nvrhi::AllSubresources, color, nvrhi::AllSubresources );		// TRACK J ( WP-J17 )
+	}
+	else
+	{
+		commandList->copyTexture( lightDiffImageA, nvrhi::TextureSlice(), color, nvrhi::TextureSlice() );
+	}
 
 	nvrhi::BindingSetDesc bindingSetDesc;
 	bindingSetDesc.bindings =

@@ -33,12 +33,20 @@ entityDef func_decal {
 	"editor_float depth"	"projection depth in units, centred on the origin (default 32)"
 	"editor_float fade"		"fade depth at the far end in units, at most depth/2, 0 = hard edge (default 8)"
 	"editor_bool parallel"	"1 = orthographic, 0 = perspective from depth/2 in front of the origin"
+	"editor_bool brushBlend"		"1 = blend into host brush surfaces as WP-DL1 dual-layer (r_decalBrushBlend 1), 0 = discrete decal"
+	"editor_var blendMode"			"full (height-blended PBR), normalAO (bump + AO only), or heightPbr (height-gated PBR)"
+	"editor_float heightSharpness"	"dual-layer height blend transition width [0.01..0.45] (default 0.15)"
+	"editor_float opacity"			"decal blend strength [0..1] (default 1)"
 	"dmapOnly"				"1"
 	"material"				""
 	"decalSize"				"64 64"
 	"depth"					"32"
 	"fade"					"8"
 	"parallel"				"0"
+	"brushBlend"			"0"
+	"blendMode"				"full"
+	"heightSharpness"		"0.15"
+	"opacity"				"1"
 }
 
 entityDef func_vertexcolor {
@@ -53,6 +61,20 @@ entityDef func_vertexcolor {
 	"_color"				"1 1 1 1"
 	"falloff"				"0"
 	"mode"					"replace"
+}
+
+entityDef func_emissive {
+	"editor_color"			"1 1 0.3"
+	"editor_mins"			"?"
+	"editor_maxs"			"?"
+	"editor_usage"			"Compile-time emissive panel group: brushes, patches and meshes join worldspawn with zero runtime entity cost, keeping emissive faces as panel surfaces whose dials are read from the .map at load (no dmap needed after editing keys; re-bake light grids and probes for baked light changes)."
+	"editor_float emissive_scale"	"multiplies the material's emissive scale in view and bake (default 1)"
+	"editor_float emissive_bake"	"extra multiplier in light-grid and envprobe bakes only (default 1)"
+	"editor_color _color"		"r g b glow tint (default 1 1 1)"
+	"dmapOnly"				"1"
+	"emissive_scale"		"1"
+	"emissive_bake"			"1"
+	"_color"				"1 1 1"
 }
 
 entityDef func_mover {

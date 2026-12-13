@@ -10,10 +10,15 @@
 #include "vulkan.hlsli"
 #include "builtin/volumetrics/froxel_grid.inc.hlsl"
 
+#ifndef PASS
+#define PASS 0
+#endif
+
+#if PASS == 0
 // *INDENT-OFF*
 Texture2D<float> t_SceneDepth : register( t0 );
 Texture2D<float> t_SkyMask : register( t1 );
-VK_IMAGE_FORMAT( "r32f" ) RWTexture2D<float> u_Columns : register( u0 );
+VK_IMAGE_FORMAT( "rg32f" ) RWTexture2D<float2> u_Columns : register( u0 );
 // *INDENT-ON*
 
 groupshared float s_Farthest[64];
@@ -52,6 +57,63 @@ void main( uint3 groupId : SV_GroupID, uint threadIndex : SV_GroupIndex )
 	}
 	if( threadIndex == 0 )
 	{
-		u_Columns[ groupId.xy ] = s_Farthest[0];
+		u_Columns[ groupId.xy ] = float2( s_Farthest[0], s_Farthest[0] );
 	}
 }
+#elif PASS == 1
+// *INDENT-OFF*
+Texture2D<float2> t_ColumnsIn : register( t0 );
+VK_IMAGE_FORMAT( "rg32f" ) RWTexture2D<float2> u_ColumnsOut : register( u0 );
+// *INDENT-ON*
+
+[numthreads( 8, 8, 1 )]
+void main( uint3 dispatchThreadId : SV_DispatchThreadID )
+{
+	const uint2 gridDim = uint2( froxel.gridSize.xy );
+	if( any( dispatchThreadId.xy >= gridDim ) )
+	{
+		return;
+	}
+	const int2 col = int2( dispatchThreadId.xy );
+	const int maxX = int( gridDim.x ) - 1;
+	const float selfRaw = t_ColumnsIn.Load( int3( col, 0 ) ).r;
+	const int rad = ( froxel.skipParms.x > 1.5 ) ? 32 : 1;
+	float farthest = selfRaw;
+	for( int d = 1; d <= rad; d++ )
+	{
+		const float vL = t_ColumnsIn.Load( int3( max( col.x - d, 0 ), col.y, 0 ) ).r;
+		const float vR = t_ColumnsIn.Load( int3( min( col.x + d, maxX ), col.y, 0 ) ).r;
+		farthest = max( farthest, max( vL, vR ) );
+	}
+	u_ColumnsOut[ col ] = float2( selfRaw, farthest );
+}
+#else
+// *INDENT-OFF*
+Texture2D<float2> t_ColumnsIn : register( t0 );
+VK_IMAGE_FORMAT( "rg32f" ) RWTexture2D<float2> u_ColumnsOut : register( u0 );
+// *INDENT-ON*
+
+[numthreads( 8, 8, 1 )]
+void main( uint3 dispatchThreadId : SV_DispatchThreadID )
+{
+	const uint2 gridDim = uint2( froxel.gridSize.xy );
+	if( any( dispatchThreadId.xy >= gridDim ) )
+	{
+		return;
+	}
+	const int2 col = int2( dispatchThreadId.xy );
+	const int maxY = int( gridDim.y ) - 1;
+	const float2 self = t_ColumnsIn.Load( int3( col, 0 ) );
+	const int rad = ( froxel.skipParms.x > 1.5 ) ? 32 : 1;
+	float farthest = self.g;
+	for( int d = 1; d <= rad; d++ )
+	{
+		const float vU = t_ColumnsIn.Load( int3( col.x, max( col.y - d, 0 ), 0 ) ).g;
+		const float vD = t_ColumnsIn.Load( int3( col.x, min( col.y + d, maxY ), 0 ) ).g;
+		farthest = max( farthest, max( vU, vD ) );
+	}
+	const float bonus = ( froxel.skipParms.x > 1.5 ) ? 2.0 : 1.0;
+	const float reach = ceil( FroxelSliceOfCurrent( farthest ) - 0.5 ) + bonus;
+	u_ColumnsOut[ col ] = float2( self.r, reach );
+}
+#endif

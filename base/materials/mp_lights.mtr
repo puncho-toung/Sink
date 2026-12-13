@@ -4,6 +4,7 @@
 textures/base_light/striplight3_notbreakable
 	// shader for not breakable lights
 {
+	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
@@ -19,6 +20,7 @@ textures/base_light/striplight3_notbreakable
 textures/base_light/stehalllight_notbreakable
 // shader for not breakable lights
 {
+	emissive		2.5
 	qer_editorimage		textures/base_light/stehalllight.tga
 	bumpmap			textures/base_light/stehalllight_local.tga
 	diffusemap		textures/base_light/stehalllight_d.tga
@@ -77,6 +79,7 @@ lights/fragchamber_fadeLight3
 
 textures/base_light/stehalllight_global_d3dm3
 {
+	emissive		2.5
 	description 		"uses global parms"
 	qer_editorimage		textures/base_light/stehalllight_global.tga
 	bumpmap			textures/base_light/stehalllight_local.tga
@@ -93,6 +96,7 @@ textures/base_light/stehalllight_global_d3dm3
 
 textures/base_wall/gotbpanel2light_global_d3dm3
 {
+	emissive		2.5
 	description 		"uses global parms"
 	qer_editorimage		textures/base_wall/gotbpanel2light.tga
 	bumpmap			textures/base_wall/gotbpanel2light_local.tga
@@ -110,6 +114,8 @@ textures/base_wall/gotbpanel2light_global_d3dm3
 textures/base_light/sterlightdecal_global_d3dm3
 
 {
+	emissive		2.5
+	emissiveMask none
  	noShadows
 	nonsolid
 	noimpact
@@ -131,6 +137,7 @@ textures/base_light/sterlightdecal_global_d3dm3
 
 textures/mcity/mcityc29_global_d3dm3
 {
+	emissive		2.5
 	description 		"uses global parms"
 
 	qer_editorimage		textures/mcity/mcityc29
@@ -152,6 +159,7 @@ textures/mcity/mcityc29_global_d3dm3
 
 textures/base_wall/sopanel19_global_d3dm3
 {
+	emissive		2.5
 	description 		"uses global parms"
 
 	qer_editorimage		textures/base_wall/sopanel19.tga
@@ -175,6 +183,7 @@ textures/base_wall/sopanel19_global_d3dm3
 
 textures/base_wall/sopanel19a_global_d3dm3
 {
+	emissive		2.5
 	description 		"uses global parms"
 	qer_editorimage		textures/base_wall/sopanel19a.tga
 	diffusemap		textures/base_wall/sopanel19a.tga
@@ -197,6 +206,7 @@ textures/base_wall/sopanel19a_global_d3dm3
 
 textures/base_light/bluetex4a_ed_global_d3dm3
 {
+	emissive		2.5
 	description 		"uses global parms"
 
 	qer_editorimage		textures/base_light/bluetex4a_ed.tga
@@ -215,6 +225,7 @@ textures/base_light/bluetex4a_ed_global_d3dm3
 
 textures/base_light/striplight3_global_d3dm3
 {
+	emissive		2.5
 	description 		"uses global parms"
 
 	qer_editorimage		textures/base_light/striplight3.tga
@@ -232,6 +243,7 @@ textures/base_light/striplight3_global_d3dm3
 
 textures/base_light/mallight_global_d3dm3
 {
+	emissive		2.5
 	description 		"uses global parms"
 
 	qer_editorimage 	textures/base_light/mallight.tga
@@ -253,6 +265,7 @@ textures/base_light/mallight_global_d3dm3
 //===============================================================================
 textures/base_light/striplightxl1_global0
 {
+	emissive		2.5
 	qer_editorimage		textures/base_light/striplightxl1_d.tga
 	bumpmap			addnormals (textures/base_light/striplightxl1_local.tga, heightmap (textures/base_light/striplightxl1_bmp.tga, 4 ) )
 	diffusemap		textures/base_light/striplightxl1_d.tga
@@ -268,6 +281,7 @@ textures/base_light/striplightxl1_global0
 
 textures/base_light/striplightxl1_global1
 {
+	emissive		2.5
 	qer_editorimage		textures/base_light/striplightxl1_d.tga
 	bumpmap			addnormals (textures/base_light/striplightxl1_local.tga, heightmap (textures/base_light/striplightxl1_bmp.tga, 4 ) )
 	diffusemap		textures/base_light/striplightxl1_d.tga

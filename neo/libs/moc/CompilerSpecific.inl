@@ -28,6 +28,9 @@
 
 #define FORCE_INLINE __forceinline
 
+typedef float moc_may_alias_f32;
+typedef int moc_may_alias_i32;
+
 FORCE_INLINE unsigned long find_clear_lsb( unsigned int* mask )
 {
 	unsigned long idx;
@@ -68,6 +71,9 @@ FORCE_INLINE unsigned long long xgetbv( unsigned int index )
 #include <new>
 
 #define FORCE_INLINE inline
+
+typedef float __attribute__((__may_alias__)) moc_may_alias_f32;
+typedef int __attribute__((__may_alias__)) moc_may_alias_i32;
 
 FORCE_INLINE unsigned long find_clear_lsb( unsigned int* mask )
 {

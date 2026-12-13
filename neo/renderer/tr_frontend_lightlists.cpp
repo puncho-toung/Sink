@@ -31,9 +31,11 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "RenderWorld_local.h"
 // ---- TRACK V: the froxel fog's frontend hooks ----
 #include "VolumetricFog.h"
 // ---- END TRACK V ----
+#include "Passes/LightFroxelPass.h"		// WP-L1: R_LightFroxelEligible
 
 /*
 ==========================================================================================
@@ -284,6 +286,7 @@ void R_LightListNumber( const lightListLight_t* lights, int numLights, lightList
 	t.firstWide = Max( t.firstWide, 1 );
 	t.firstFogOnly = Max( t.firstFogOnly, t.firstWide );
 	t.wordsPerTile = ( t.numRecords + 31 ) / 32;
+	t.wordsPerSurf = ( t.firstFogOnly + 31 ) / 32;
 
 	// 3. bins: walking records in index order, the first to reach a bin is its lo and the last its hi, per class
 	for( int b = 0; b < numBins * LL_BIN_STRIDE; b++ )
@@ -404,14 +407,14 @@ int R_LightListCandidates( const lightListTables_t& t, const uint32* tileBits, c
 R_LightListFinishRun
 
 The job appended the surface's record indices in the order its contacted lights came. This writes
-the surface's mask ( wordsPerTile words: bit r set when the job listed r ) and rewrites the run from
+the surface's mask ( wordsPerSurf words: bit r set when the job listed r ) and rewrites the run from
 the mask, so the run is an ascending set whatever the job appended: both loops then shade in the
 same order, and a pair listed twice is shaded once. Returns the run's length.
 ====================
 */
 int R_LightListFinishRun( const lightListTables_t& t, uint16* run, int count, uint32* mask )
 {
-	for( int w = 0; w < t.wordsPerTile; w++ )
+	for( int w = 0; w < t.wordsPerSurf; w++ )
 	{
 		mask[w] = 0;
 	}
@@ -426,7 +429,7 @@ int R_LightListFinishRun( const lightListTables_t& t, uint16* run, int count, ui
 		mask[ r >> 5 ] |= 1u << ( r & 31 );
 	}
 	int num = 0;
-	for( int w = 0; w < t.wordsPerTile; w++ )
+	for( int w = 0; w < t.wordsPerSurf; w++ )
 	{
 		for( uint32 m = mask[w]; m != 0; m &= m - 1 )
 		{
@@ -479,6 +482,9 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 		return LLP_LIST;
 	}
 
+	const float invSpanX = ( float )p.width / ( p.tanRight - p.tanLeft );
+	const float invSpanY = ( float )p.height / ( p.tanTop - p.tanBottom );
+
 	// the samples: cell centres of a 4 x 4 grid ( plane ) or 4 x 4 x 4 ( box ), each weighted by its projected area
 	idVec3 normal( 0.0f, 0.0f, 0.0f );
 	if( shape.numEdges == 2 )
@@ -486,32 +492,155 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 		normal = shape.edges[0].Cross( shape.edges[1] );
 		normal.Normalize();
 	}
+
+	// Wave 3 ( F10 ): corner-bounds fast-out for off-screen / behind-near / single-tile-and-bin shapes
+	if( shape.numEdges == 2 || shape.numEdges == 3 )
+	{
+		const int numCorners = 1 << shape.numEdges;
+		float zMin = shape.origin.z;
+		float zMax = shape.origin.z;
+		float minX = 1e30f;
+		float maxX = -1e30f;
+		float minY = 1e30f;
+		float maxY = -1e30f;
+		bool allFinite = true;
+		for( int c = 0; c < numCorners; c++ )
+		{
+			idVec3 corner = shape.origin;
+			if( ( c & 1 ) != 0 )
+			{
+				corner += shape.edges[0];
+			}
+			if( ( c & 2 ) != 0 )
+			{
+				corner += shape.edges[1];
+			}
+			if( ( c & 4 ) != 0 )
+			{
+				corner += shape.edges[2];
+			}
+			if( !( corner.x == corner.x && corner.y == corner.y && corner.z == corner.z ) )
+			{
+				allFinite = false;
+				break;
+			}
+			if( corner.z < zMin )
+			{
+				zMin = corner.z;
+			}
+			if( corner.z > zMax )
+			{
+				zMax = corner.z;
+			}
+			if( corner.z > p.zNear )
+			{
+				const float invZ = 1.0f / corner.z;
+				const float cx = ( corner.x * invZ - p.tanLeft ) * invSpanX;
+				const float cy = ( p.tanTop - corner.y * invZ ) * invSpanY;
+				if( cx < minX )
+				{
+					minX = cx;
+				}
+				if( cx > maxX )
+				{
+					maxX = cx;
+				}
+				if( cy < minY )
+				{
+					minY = cy;
+				}
+				if( cy > maxY )
+				{
+					maxY = cy;
+				}
+			}
+		}
+		if( allFinite && zMax <= p.zNear )
+		{
+			*how = LLH_UNSAMPLED | unknown;
+			return ( n <= p.unsampledMax ) ? LLP_LIST : LLP_ZBIN;
+		}
+		if( allFinite && zMin > p.zNear )
+		{
+			if( maxX < -1e-4f || minX >= ( float )p.width + 1e-4f || maxY < -1e-4f || minY >= ( float )p.height + 1e-4f )
+			{
+				*how = LLH_UNSAMPLED | unknown;
+				return ( n <= p.unsampledMax ) ? LLP_LIST : LLP_ZBIN;
+			}
+			if( minX >= 0.0f && maxX < ( float )p.width && minY >= 0.0f && maxY < ( float )p.height )
+			{
+				const int tx0 = Min( t.tilesX - 1, ( int )minX / p.tileSize );
+				const int tx1 = Min( t.tilesX - 1, ( int )maxX / p.tileSize );
+				const int ty0 = Min( t.tilesY - 1, ( int )minY / p.tileSize );
+				const int ty1 = Min( t.tilesY - 1, ( int )maxY / p.tileSize );
+				const int b0 = R_LightListBinIndex( t, zMin );
+				const int b1 = R_LightListBinIndex( t, zMax );
+				if( tx0 == tx1 && ty0 == ty1 && b0 == b1 )
+				{
+					if( shape.numEdges == 2 && !( idMath::Fabs( normal * ( shape.origin + ( shape.edges[0] + shape.edges[1] ) * 0.5f ) ) > 0.0f ) )
+					{
+						*how = LLH_UNSAMPLED | unknown;
+						return ( n <= p.unsampledMax ) ? LLP_LIST : LLP_ZBIN;
+					}
+					const uint32* bin = t.bins + b0 * LL_BIN_STRIDE;
+					const uint32* words = tileBits + ( ty0 * t.tilesX + tx0 ) * t.wordsPerTile;
+					int candidates = 0;
+					for( int range = 0; range < 2; range++ )
+					{
+						const int lo = ( int )( bin[range] & 0xFFFFu );
+						const int hi = ( int )( bin[range] >> 16 );
+						if( lo > hi )
+						{
+							continue;
+						}
+						for( int w = lo >> 5; w <= ( hi >> 5 ); w++ )
+						{
+							const uint32 sm = mask[w];
+							if( sm != 0u )
+							{
+								candidates += R_LightListBitCount( words[w] & R_LightListWordMask( w, lo, hi ) & sm );
+							}
+						}
+					}
+					*how = LLH_SAMPLED | unknown;
+					return ( ( float )n <= p.fetchCost + ( float )candidates ) ? LLP_LIST : LLP_ZBIN;
+				}
+			}
+		}
+	}
+
 	float sum = 0.0f;
 	float weights = 0.0f;
+	const idVec3 step0 = shape.edges[0] * 0.25f;
+	const idVec3 step1 = shape.edges[1] * 0.25f;
+	const idVec3 step2 = ( shape.numEdges == 3 ) ? ( shape.edges[2] * 0.25f ) : idVec3( 0.0f, 0.0f, 0.0f );
+	idVec3 qBase = shape.origin + ( step0 + step1 ) * 0.5f;
+	if( shape.numEdges == 3 )
+	{
+		qBase += step2 * 0.5f;
+	}
 	const int layers = ( shape.numEdges == 3 ) ? 4 : 1;
 	for( int k = 0; k < layers; k++ )
 	{
+		const idVec3 qLayer = qBase + step2 * ( float )k;
 		for( int j = 0; j < 4; j++ )
 		{
-			for( int i = 0; i < 4; i++ )
+			idVec3 q = qLayer + step1 * ( float )j;
+			for( int i = 0; i < 4; i++, q += step0 )
 			{
-				idVec3 q = shape.origin + shape.edges[0] * ( ( ( float )i + 0.5f ) * 0.25f ) + shape.edges[1] * ( ( ( float )j + 0.5f ) * 0.25f );
-				if( shape.numEdges == 3 )
-				{
-					q += shape.edges[2] * ( ( ( float )k + 0.5f ) * 0.25f );
-				}
 				if( q.z <= p.zNear )
 				{
 					continue;
 				}
-				const float x = ( q.x / q.z - p.tanLeft ) / ( p.tanRight - p.tanLeft ) * ( float )p.width;
-				const float y = ( p.tanTop - q.y / q.z ) / ( p.tanTop - p.tanBottom ) * ( float )p.height;
+				const float invZ = 1.0f / q.z;
+				const float x = ( q.x * invZ - p.tanLeft ) * invSpanX;
+				const float y = ( p.tanTop - q.y * invZ ) * invSpanY;
 				if( !( x >= 0.0f && x < ( float )p.width && y >= 0.0f && y < ( float )p.height ) )
 				{
 					continue;
 				}
-				const float z3 = q.z * q.z * q.z;
-				const float weight = ( ( shape.numEdges == 3 ) ? q.Length() : idMath::Fabs( normal * q ) ) / z3;
+				const float invZ3 = invZ * invZ * invZ;
+				const float weight = ( ( shape.numEdges == 3 ) ? q.Length() : idMath::Fabs( normal * q ) ) * invZ3;
 				const uint32* bin = t.bins + R_LightListBinIndex( t, q.z ) * LL_BIN_STRIDE;
 				const uint32* words = tileBits + ( ( ( int )y / p.tileSize ) * t.tilesX + ( int )x / p.tileSize ) * t.wordsPerTile;
 				int candidates = 0;
@@ -519,9 +648,17 @@ int R_LightListChoosePath( const lightListTables_t& t, const uint32* tileBits, c
 				{
 					const int lo = ( int )( bin[range] & 0xFFFFu );
 					const int hi = ( int )( bin[range] >> 16 );
-					for( int w = lo >> 5; w <= ( hi >> 5 ) && lo <= hi; w++ )
+					if( lo > hi )
 					{
-						candidates += R_LightListBitCount( words[w] & R_LightListWordMask( w, lo, hi ) & mask[w] );
+						continue;
+					}
+					for( int w = lo >> 5; w <= ( hi >> 5 ); w++ )
+					{
+						const uint32 sm = mask[w];
+						if( sm != 0u )
+						{
+							candidates += R_LightListBitCount( words[w] & R_LightListWordMask( w, lo, hi ) & sm );
+						}
 					}
 				}
 				sum += weight * ( float )candidates;
@@ -552,7 +689,7 @@ R_LightListPack
 
 Serial, in draw order. Pool word 0 holds 0 ( the sun's record index, which the list loop reads on the
 Z-bin path ) and words [ 1, 33 ) are the shared all-ones mask. A list-path run is copied after them,
-one word per record index; a Z-bin surface gets its mask, wordsPerTile words.
+one word per record index; a Z-bin surface gets its mask, wordsPerSurf words.
 The pool full: a run that does not fit becomes its mask ( at most 32 words ); a mask that does not
 fit points at the all-ones mask, where the surface keeps every light it lists and may gain others
 ( loud: counted, the glue warns, the path view paints it magenta ) - never a dropped light. Every
@@ -571,6 +708,21 @@ void R_LightListPack( const lightListTables_t& t, lightListSurface_t** surfs, in
 	if( !t.sunListed )
 	{
 		pool[LL_POOL_ALL_ONES] &= ~1u;				// no sun to list: the unmasked surface must not evaluate record 0
+	}
+	struct dedupEntry_t
+	{
+		uint32	hash;
+		uint32	first;
+		int16	len;
+		byte	path;
+		byte	valid;
+	};
+	static const int DEDUP_BUCKETS = 2048;
+	static const int DEDUP_PROBE = 4;
+	dedupEntry_t dedupTable[DEDUP_BUCKETS];
+	if( t.parms.dedupPool )
+	{
+		memset( dedupTable, 0, sizeof( dedupTable ) );
 	}
 	int used = LL_POOL_FIRST;
 	for( int s = 0; s < numSurfs; s++ )
@@ -597,7 +749,77 @@ void R_LightListPack( const lightListTables_t& t, lightListSurface_t** surfs, in
 
 		if( surf.path == LLP_LIST )
 		{
-			if( used + surf.count <= t.parms.poolCap )
+			if( t.parms.dedupPool && surf.count == 0 )
+			{
+				surf.first = LL_POOL_SUN;
+				stats.listSurfs++;
+				continue;
+			}
+			if( t.parms.dedupPool && surf.count > 0 )
+			{
+				uint32 h = 2166136261u;
+				h = ( h ^ ( uint32 )LLP_LIST ) * 16777619u;
+				h = ( h ^ ( uint32 )surf.count ) * 16777619u;
+				for( int i = 0; i < surf.count; i++ )
+				{
+					h = ( h ^ ( uint32 )surf.run[i] ) * 16777619u;
+				}
+				const int baseSlot = ( int )( h & ( DEDUP_BUCKETS - 1 ) );
+				bool matched = false;
+				for( int p = 0; p < DEDUP_PROBE; p++ )
+				{
+					const dedupEntry_t& e = dedupTable[( baseSlot + p ) & ( DEDUP_BUCKETS - 1 )];
+					if( !e.valid )
+					{
+						break;
+					}
+					if( e.hash == h && e.path == LLP_LIST && e.len == surf.count )
+					{
+						bool eq = true;
+						for( int i = 0; i < surf.count; i++ )
+						{
+							if( pool[e.first + i] != ( uint32 )surf.run[i] )
+							{
+								eq = false;
+								break;
+							}
+						}
+						if( eq )
+						{
+							surf.first = e.first;
+							matched = true;
+							break;
+						}
+					}
+				}
+				if( matched )
+				{
+					stats.listSurfs++;
+					continue;
+				}
+				if( used + surf.count <= t.parms.poolCap )
+				{
+					surf.first = ( uint32 )used;
+					for( int i = 0; i < surf.count; i++ )
+					{
+						pool[used++] = surf.run[i];
+					}
+					int insertSlot = baseSlot;
+					for( int p = 0; p < DEDUP_PROBE; p++ )
+					{
+						const int slot = ( baseSlot + p ) & ( DEDUP_BUCKETS - 1 );
+						if( !dedupTable[slot].valid )
+						{
+							insertSlot = slot;
+							break;
+						}
+					}
+					dedupTable[insertSlot] = { h, surf.first, surf.count, LLP_LIST, 1 };
+					stats.listSurfs++;
+					continue;
+				}
+			}
+			else if( used + surf.count <= t.parms.poolCap )
 			{
 				surf.first = ( uint32 )used;
 				for( int i = 0; i < surf.count; i++ )
@@ -610,11 +832,73 @@ void R_LightListPack( const lightListTables_t& t, lightListSurface_t** surfs, in
 			stats.poolOverflow++;					// the run does not fit: its mask may
 			surf.path = LLP_ZBIN;
 		}
-		if( used + t.wordsPerTile <= t.parms.poolCap )
+		if( t.parms.dedupPool )
+		{
+			uint32 tmpMask[LL_MAX_WORDS];
+			for( int w = 0; w < t.wordsPerSurf; w++ )
+			{
+				tmpMask[w] = 0;
+			}
+			for( int i = 0; i < surf.count; i++ )
+			{
+				tmpMask[ surf.run[i] >> 5 ] |= 1u << ( surf.run[i] & 31 );
+			}
+			uint32 h = 2166136261u;
+			h = ( h ^ ( uint32 )LLP_ZBIN ) * 16777619u;
+			h = ( h ^ ( uint32 )t.wordsPerSurf ) * 16777619u;
+			for( int w = 0; w < t.wordsPerSurf; w++ )
+			{
+				h = ( h ^ tmpMask[w] ) * 16777619u;
+			}
+			const int baseSlot = ( int )( h & ( DEDUP_BUCKETS - 1 ) );
+			bool matched = false;
+			for( int p = 0; p < DEDUP_PROBE; p++ )
+			{
+				const dedupEntry_t& e = dedupTable[( baseSlot + p ) & ( DEDUP_BUCKETS - 1 )];
+				if( !e.valid )
+				{
+					break;
+				}
+				if( e.hash == h && e.path == LLP_ZBIN && e.len == ( int16 )t.wordsPerSurf &&
+						memcmp( &pool[e.first], tmpMask, ( size_t )t.wordsPerSurf * sizeof( uint32 ) ) == 0 )
+				{
+					surf.path = LLP_ZBIN;
+					surf.first = e.first;
+					matched = true;
+					break;
+				}
+			}
+			if( matched )
+			{
+				stats.zbinSurfs++;
+				continue;
+			}
+			if( used + t.wordsPerSurf <= t.parms.poolCap )
+			{
+				surf.path = LLP_ZBIN;
+				surf.first = ( uint32 )used;
+				memcpy( &pool[used], tmpMask, ( size_t )t.wordsPerSurf * sizeof( uint32 ) );
+				used += t.wordsPerSurf;
+				int insertSlot = baseSlot;
+				for( int p = 0; p < DEDUP_PROBE; p++ )
+				{
+					const int slot = ( baseSlot + p ) & ( DEDUP_BUCKETS - 1 );
+					if( !dedupTable[slot].valid )
+					{
+						insertSlot = slot;
+						break;
+					}
+				}
+				dedupTable[insertSlot] = { h, surf.first, ( int16 )t.wordsPerSurf, LLP_ZBIN, 1 };
+				stats.zbinSurfs++;
+				continue;
+			}
+		}
+		else if( used + t.wordsPerSurf <= t.parms.poolCap )
 		{
 			surf.path = LLP_ZBIN;
 			surf.first = ( uint32 )used;
-			for( int w = 0; w < t.wordsPerTile; w++ )
+			for( int w = 0; w < t.wordsPerSurf; w++ )
 			{
 				pool[used + w] = 0;
 			}
@@ -622,7 +906,7 @@ void R_LightListPack( const lightListTables_t& t, lightListSurface_t** surfs, in
 			{
 				pool[ used + ( surf.run[i] >> 5 ) ] |= 1u << ( surf.run[i] & 31 );
 			}
-			used += t.wordsPerTile;
+			used += t.wordsPerSurf;
 			stats.zbinSurfs++;
 			continue;
 		}
@@ -718,6 +1002,7 @@ idCVar r_lightListLog( "r_lightListLog", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_N
 idCVar r_lightListStrict( "r_lightListStrict", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a full table of the light lists ( record cap, pool ) or an unknown forward tag is a FatalError instead of a warning ( developer machines )" );
 idCVar r_lightListCapture( "r_lightListCapture", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "copy the next listing view's builder input for lightListBench and lightListDump, then clear" );
 idCVar r_forwardMaterials( "r_forwardMaterials", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "1 = every material the forward pass can draw ( one bump, one diffuse and at most one specular stage, no texture matrix, no vertex colour ) lists its lights, with or without the forward keyword" );
+idCVar r_forwardExpandMaterials( "r_forwardExpandMaterials", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "admit static single-interaction materials with dynamic ambient stages to forward light lists ( F11 Phase 1 )" );
 idCVar r_showLightDiff( "r_showLightDiff", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = twin mode: a listed pair also keeps its lit surface, so the legacy pass lights it and the forward pass adds no light ( the legacy image, with the lists built beside it ); 2 = the difference view: the lit passes are drawn twice, forward and legacy, the screen shows their difference times r_lightDiffScale and the HUD its mean and maximum; lit translucents are drawn after the fog apply and are in neither picture", 0, 2 );
 
 static bool lightListSaidNoAtlas = false;		// the console says once that the lists need the shadow atlas
@@ -742,7 +1027,7 @@ enum lightListWhy_t
 	LLW_COOKIE,				// a texture light whose projection or falloff is not its kind's default ( D39 )
 	LLW_MATRIX,				// a light stage with a texture matrix ( D57 )
 	LLW_AMBIENT,			// an ambient light
-	LLW_SLOW_PATH,			// a material without fast-path images ( stages, a texture matrix, vertex colour )
+	LLW_SLOW_PATH,			// a material ineligible for forward listing ( fast-path images, or CanForwardList() when r_forwardExpandMaterials is on )
 	LLW_DECAL,				// a lit decal: translucent below SS_FAR, lit before the fog apply ( D83 )
 	LLW_PARALLEL,			// a parallel light that is not the primary sun, or an emitter sun ( D42, row 32 )
 	LLW_KINDS,				// r_forwardLightKinds leaves the light's kind out
@@ -771,7 +1056,10 @@ static uint32 R_LightListRecordFlags( const viewLight_t* vLight, bool emitterDeb
 	{
 		return 0;
 	}
-	for( int i = 0; i < shader->GetNumStages(); i++ )
+	// TRACK J ( WP-J26 ): an emitter at emit_texture 1 takes only the colours of its material's stages; no image of it is sampled,
+	// so a stage's texture matrix does not matter to it
+	const bool colorEmitter = R_LightUsesEmitterPath( vLight ) && vLight->lightDef->parms.emitter.textureMode == EMT_COLOR;
+	for( int i = 0; i < shader->GetNumStages() && !colorEmitter; i++ )
 	{
 		if( shader->GetStage( i )->texture.hasMatrix )
 		{
@@ -797,10 +1085,12 @@ static uint32 R_LightListRecordFlags( const viewLight_t* vLight, bool emitterDeb
 
 	uint32 flags = ( vLight->pointLight ? RLF_POINT : 0 ) | ( vLight->parallel ? RLF_PARALLEL : 0 ) | ( vLight->isPrimarySun ? RLF_SUN : 0 );
 	// a record carries one colour, so only a light with one stage can be expressed by the loop
-	const bool oneStage = shader->GetNumStages() == 1;
+	// TRACK J ( WP-J26 ): at emit_texture 1 any number of stages: the interaction pass draws every stage that passes its condition
+	// through the same curve with white images, which is the sum of their colours, and R_LightListFlattenRecord sums them
+	const bool oneStage = shader->GetNumStages() == 1 || colorEmitter;
 	const bool emitter = R_LightUsesEmitterPath( vLight );	//puncho - reconcile: emitter in place of the math light
 	bool defaults = false;
-	if( oneStage )
+	if( oneStage && !emitter )		// TRACK J ( WP-J26, Neon's review 3 ): an emitter is never a default-texture light, and at 1 may have any stage count
 	{
 		// D39: the default textures of the light's own kind, by image pointer, projection and falloff both. The two
 		// default shaders share one projection image, so only the falloff tells them apart, and a projected light
@@ -919,7 +1209,29 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 		else
 		{
 			const float lightScale = viewLightScale * vLight->cullFade;
-			rec.color.Set( lightScale * regs[ reg[0] ], lightScale * regs[ reg[1] ], lightScale * regs[ reg[2] ], 0.0f );
+			// TRACK J ( WP-J26 ): an emitter at emit_texture 1 is the sum of every stage that passes: the interaction pass draws each
+			// through the same curve with white images. With one stage passing the sum is that stage's colour, bit for bit. Every passing
+			// stage was snapped as the interaction pass draws it ( R_SnapColorEmitterStages, Carbon's review 1 ): no negative channel is added
+			float red = regs[ reg[0] ];
+			float green = regs[ reg[1] ];
+			float blue = regs[ reg[2] ];
+			if( ( flags & RLF_EMITTER ) != 0 && light->parms.emitter.textureMode == EMT_COLOR )
+			{
+				for( int s = stageNum + 1; s < shader->GetNumStages(); s++ )
+				{
+					const shaderStage_t* stage = shader->GetStage( s );
+					if( regs[ stage->conditionRegister ] == 0.0f )
+					{
+						continue;
+					}
+					red += regs[ stage->color.registers[0] ];
+					green += regs[ stage->color.registers[1] ];
+					blue += regs[ stage->color.registers[2] ];
+				}
+			}
+			// TRACK J ( WP-J10 ): w = the lamp ( 0 = a point, today ): its radius R, or on a parallel record sin of the sun's angular radius;
+			// the forward loop's representative point takes s = R / d, or w itself on RLF_PARALLEL
+			rec.color.Set( lightScale * red, lightScale * green, lightScale * blue, vLight->lampRadius );
 		}
 	}
 	else
@@ -927,13 +1239,27 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 		stageNum = 0;															// no live stage: a black record
 	}
 	// no cone term: the projection planes shape a projected light, so scale 0 and bias 1 on every record
-	rec.spotDir.Set( 0.0f, 0.0f, 0.0f, 1.0f );
+	// TRACK J ( WP-J10 ): w = the shadow filter's step as a share of today's ( 1 = today ), read by the forward loop's taps;
+	// xy = optional dynamic PCF sample count override and 1 / sqrt( samples ) when RL_DYNSHADOW_FAST_PCF is set
+	float dynSamples = 0.0f;
+	float dynInvSqrtSamples = 0.0f;
+	if( ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_FAST_PCF ) != 0 )
+	{
+		const int baseSamples = idMath::ClampInt( 1, 64, r_shadowMapSamples.GetInteger() );
+		const int dynCap = r_dynamicShadowSamples.GetInteger();
+		if( dynCap > 0 && dynCap < baseSamples )
+		{
+			dynSamples = ( float )dynCap;
+			dynInvSqrtSamples = idMath::InvSqrt( dynSamples );
+		}
+	}
+	rec.spotDir.Set( dynSamples, dynInvSqrtSamples, 1.0f, vLight->ShadowStepScale() );
 	rec.shadowRow = -1;
 	const int spectrum = shader->Spectrum();
 	rec.channelMask = ( spectrum > 0 ) ? ( 1u << Min( spectrum + 1, 31 ) ) : 1u;
 	// "moved" is any update of the light def in this frame, a change of colour alone included: the def keeps no
 	// stamp for a change of shape
-	rec.flags = flags | ( light->parms.noSpecular ? RLF_NOSPECULAR : 0 ) | ( ( light->lastModifiedFrameNum == tr.frameCount ) ? RLF_MOVED_THIS_FRAME : 0 );
+	rec.flags = flags | ( light->parms.noSpecular ? RLF_NOSPECULAR : 0 ) | ( light->parms.noSpecularDiffuseOnly ? RLF_BOUNCE_NOSPEC : 0 ) | ( ( light->lastModifiedFrameNum == tr.frameCount ) ? RLF_MOVED_THIS_FRAME : 0 );
 	// ---- TRACK V ( V2 ): the froxel fog's bits of the record ( renderer/VolumetricFog.h ) ----
 	rec.flags |= R_VolumetricFogRecordFlags( vLight, flags );
 	// ---- END TRACK V ----
@@ -958,6 +1284,33 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 	R_VolumetricFogLightRecord( vLight, flags, rec );
 	// ---- END TRACK V ----
 }
+
+// ---- TRACK J ( WP-J33 ): the ray bake's record of a light ( R_BakeViewLight's view light, no view ) ----
+/*
+====================
+R_LightListBakeRecord
+
+The record R_LightListFlattenRecord makes, for the light-grid bake by rays: the light's kind flags as the record rule
+gives them ( point, parallel, the sun, an emitter ), lightScale the bake's ( LIGHTGRID_BAKE_LIGHT_SCALE, RB-4 ), the
+colour of the first stage that passes its condition. No listing rule: the bake lights with every light, so neither
+r_forwardLightKinds nor a light's forward key decides; a fog light's record is the fog pass's, as in a view.
+====================
+*/
+void R_LightListBakeRecord( const viewLight_t* vLight, float lightScale, recordLight_t& rec )
+{
+	uint32 flags = ( vLight->pointLight ? RLF_POINT : 0 ) | ( vLight->parallel ? RLF_PARALLEL : 0 ) | ( vLight->isPrimarySun ? RLF_SUN : 0 ) |
+				   ( R_LightUsesEmitterPath( vLight ) ? RLF_EMITTER : 0 );
+	if( vLight->lightShader->IsFogLight() )
+	{
+		flags = RLF_FOGLIGHT;
+	}
+	else if( vLight->lightShader->IsAmbientLight() )
+	{
+		flags |= RLF_AMBIENT;
+	}
+	R_LightListFlattenRecord( vLight, flags, 0, lightScale, rec );
+}
+// ---- END TRACK J ----
 
 /*
 ====================
@@ -1103,6 +1456,8 @@ void R_NumberRecordLights()
 	viewDef->recordLights = NULL;
 	viewDef->numRecordLights = 0;
 	viewDef->numShadowRows = 0;
+	viewDef->causticRows = NULL;
+	viewDef->numCausticRows = 0;
 	viewDef->listsBuilt = false;
 	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 	{
@@ -1165,6 +1520,17 @@ void R_NumberRecordLights()
 	// a tile is as large as r_zbinTileSize asks, and larger where the view would pass the builder's LL_MAX_TILES
 	// tiles a side ( 8-pixel tiles in a view wider than 4,096 pixels )
 	parms.tileSize = Max( r_zbinTileSize.GetInteger(), ( Max( parms.width, parms.height ) + LL_MAX_TILES - 1 ) / LL_MAX_TILES );
+	// ---- TRACK J ( WP-J32 ): in a scaled view a tile keeps its size on the screen: chosen as above for the view's place in
+	// the window, then times the factor ( 16 window pixels are 24 render pixels at 1.5 ), rounded up so the tile count is
+	// never more than the window's; at r_zbinTileSize 8 or 16 the product is whole and the count is the window's
+	// ( supersample-2026-11-27/00-PROPOSAL.md, 2.5 ). The tiles only cull: the picture is the same at any size ----
+	if( R_ViewIsScaled( viewDef ) )
+	{
+		const int windowTile = Max( r_zbinTileSize.GetInteger(), ( Max( viewDef->windowRect.GetWidth(), viewDef->windowRect.GetHeight() ) + LL_MAX_TILES - 1 ) / LL_MAX_TILES );
+		parms.tileSize = ( windowTile * R_ViewSupersampleQuarters( viewDef ) + 3 ) >> 2;
+	}
+	R_SupersampleNoteTiles( viewDef, parms.tileSize, ( parms.width + parms.tileSize - 1 ) / parms.tileSize, ( parms.height + parms.tileSize - 1 ) / parms.tileSize );
+	// ---- END TRACK J ----
 	parms.numBins = r_zbinCount.GetInteger();
 	parms.binFar = Max( r_zbinFar.GetFloat(), 1.0f );
 	parms.wideDepth = r_zbinWideDepth.GetFloat();
@@ -1172,6 +1538,7 @@ void R_NumberRecordLights()
 	parms.fetchCost = r_surfLightFetchCost.GetFloat();
 	parms.unsampledMax = r_surfLightUnsampledMax.GetInteger();
 	parms.poolCap = LL_MAX_POOL;
+	parms.dedupPool = r_staticModelBlocks.GetBool() || r_sortModelSurfaces.GetBool();
 
 	lightListView_t* llv = ( lightListView_t* )R_ClearedFrameAlloc( sizeof( lightListView_t ), FRAME_ALLOC_UNKNOWN );
 	llv->lights = ( lightListLight_t* )R_FrameAlloc( Max( numLights, 1 ) * sizeof( lightListLight_t ), FRAME_ALLOC_UNKNOWN );
@@ -1180,16 +1547,20 @@ void R_NumberRecordLights()
 	llv->lists = wantLists;
 	llv->showMode = r_showLightLists.GetInteger();
 	llv->allMaterials = r_forwardMaterials.GetBool();							// read here, once: the model jobs read the view, not the cvars
+	llv->expandMaterials = r_forwardExpandMaterials.GetBool();
 	llv->twin = r_showLightDiff.GetInteger() != 0;
 	llv->diff = r_showLightDiff.GetInteger() == 2;
 	llv->log = r_lightListLog.GetBool();
-	llv->lightScale = r_lightScale.GetFloat();									// the flatten below multiplies the colours by it
+	llv->lightScale = R_LightScaleForView( viewDef );							// the flatten below multiplies the colours by it ( TRACK J ( WP-J33 ): RB-4, 3 in a grid capture )
 	llv->viewFrame = tr.frameCount;
 
 	//puncho - reconcile: an emitter's debug views ( r_showEmitters ) are the legacy pass's, so none is listed while one is on; read once per view
 	const bool emitterDebug = r_showEmitters.GetInteger() != 0;
 
 	// viewLight_t -> the builder's flat input
+	lightFroxelViewMedia_t lfMedia = { false, false };
+	R_LightFroxelComputeViewMedia( viewDef, lfMedia );
+
 	int n = 0;
 	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 	{
@@ -1222,7 +1593,8 @@ void R_NumberRecordLights()
 		L.importance = sr.GetArea();
 		// shadowed: exactly the lights R_BuildLightLists gives shadow rows
 		L.features = ( uint16 )( ( ( vLight->shadowLOD != -1 ) ? LLF_SHADOWED : 0 )
-								 | ( ( flags & RLF_EMITTER ) ? LLF_EMITTER : 0 ) | ( ( flags & RLF_POINT ) ? LLF_POINT : LLF_PROJECTED ) );
+								 | ( ( flags & RLF_EMITTER ) ? LLF_EMITTER : 0 ) | ( ( flags & RLF_POINT ) ? LLF_POINT : LLF_PROJECTED )
+								 | ( R_LightFroxelEligible( viewDef, vLight, lfMedia ) ? LLF_LIGHTFROXEL : 0 ) );
 		L.clustered = ( flags & RLF_CLUSTERED ) ? 1 : 0;
 		L.primarySun = vLight->isPrimarySun ? 1 : 0;
 		llv->lightOfInput[n] = vLight;
@@ -1230,6 +1602,131 @@ void R_NumberRecordLights()
 		n++;
 	}
 	llv->numLights = n;
+
+	// ---- WP-J16 ( Wave 4A ): deterministic caustic-light selection & per-view row packing ----
+	if( wantLists && r_caustics.GetBool() && viewDef->renderWorld != NULL )
+	{
+		struct causticCand_t
+		{
+			int			inputIdx;
+			int			uniqueId;
+			bool		hasWaterPlane;
+			idBounds	waterBounds;
+			float		planeZ;
+			float		amp;
+		};
+		idList<causticCand_t, TAG_TEMP> cands;
+		const idList<idRenderWorldLocal::causticSurface_t, TAG_RENDER>& waterSurfs = viewDef->renderWorld->causticSurfaces;
+		for( int i = 0; i < n; i++ )
+		{
+			if( ( llv->flagsOfInput[i] & RLF_CLUSTERED ) == 0 )
+			{
+				continue;
+			}
+			viewLight_t* vLight = llv->lightOfInput[i];
+			if( vLight == NULL || vLight->shadowLOD == -1 || vLight->lightDef == NULL || vLight->lightDef->parms.causticMode == 2 )
+			{
+				continue;
+			}
+			causticCand_t cand;
+			cand.inputIdx = i;
+			cand.uniqueId = vLight->lightDef->uniqueId;
+			if( vLight->lightDef->parms.causticMode == 1 )
+			{
+				cand.hasWaterPlane = false;
+				cand.waterBounds.Clear();
+				cand.planeZ = 0.0f;
+				cand.amp = ( vLight->lightDef->parms.causticAmp8 > 0 ) ? ( vLight->lightDef->parms.causticAmp8 / 64.0f ) : 1.0f;
+				cands.Append( cand );
+			}
+			else if( waterSurfs.Num() > 0 )
+			{
+				int bestIdx = -1;
+				float bestArea = 0.0f;
+				for( int w = 0; w < waterSurfs.Num(); w++ )
+				{
+					const idRenderWorldLocal::causticSurface_t& cs = waterSurfs[w];
+					if( !cs.bounds.IntersectsBounds( vLight->lightDef->globalLightBounds ) )
+					{
+						continue;
+					}
+					const bool aboveWater = vLight->parallel ? ( vLight->globalLightOrigin.z > 0.0f ) : ( vLight->lightDef->globalLightOrigin.z > cs.planeZ + 1.0f );
+					if( !aboveWater )
+					{
+						continue;
+					}
+					const float area = Max( cs.bounds[1].x - cs.bounds[0].x, 0.0f ) * Max( cs.bounds[1].y - cs.bounds[0].y, 0.0f );
+					if( bestIdx < 0 || area > bestArea )
+					{
+						bestIdx = w;
+						bestArea = area;
+					}
+				}
+				if( bestIdx >= 0 )
+				{
+					const idRenderWorldLocal::causticSurface_t& cs = waterSurfs[bestIdx];
+					cand.hasWaterPlane = true;
+					cand.waterBounds = cs.bounds;
+					cand.planeZ = cs.planeZ;
+					cand.amp = cs.amp;
+					cands.Append( cand );
+				}
+			}
+		}
+		// Sort deterministically by uniqueId ascending so camera movement never reorders or pops caustic slots
+		for( int a = 1; a < cands.Num(); a++ )
+		{
+			const causticCand_t key = cands[a];
+			int b = a - 1;
+			while( b >= 0 && cands[b].uniqueId > key.uniqueId )
+			{
+				cands[b + 1] = cands[b];
+				b--;
+			}
+			cands[b + 1] = key;
+		}
+		const int maxCaustics = idMath::ClampInt( 1, MAX_CAUSTIC_ROWS, r_causticsLights.GetInteger() );
+		const int numCaustic = Min( cands.Num(), maxCaustics );
+		if( numCaustic > 0 )
+		{
+			shadowRow_t* crows = ( shadowRow_t* )R_ClearedFrameAlloc( numCaustic * sizeof( shadowRow_t ), FRAME_ALLOC_UNKNOWN );
+			const double ox = viewDef->renderOrigin.x;
+			const double oy = viewDef->renderOrigin.y;
+			const double oz = viewDef->renderOrigin.z;
+			const float timeSec = ( float )( viewDef->renderView.time[0] * 0.001 );
+			const float freqScale = 0.045f;
+			const float invFocusDepth = 1.0f / 160.0f;
+			const float debugMode = ( float )r_causticsDebug.GetInteger();
+			for( int c = 0; c < numCaustic; c++ )
+			{
+				const causticCand_t& cand = cands[c];
+				llv->flagsOfInput[cand.inputIdx] |= RLF_CAUSTIC | ( ( uint32 )( c & 7 ) << RLF_CAUSTIC_SLOT_SHIFT );
+				llv->lights[cand.inputIdx].features |= LLF_CAUSTIC;
+				shadowRow_t& row = crows[c];
+				if( cand.hasWaterPlane )
+				{
+					row.worldToShadow[0].Set(
+						( float )( cand.waterBounds[0].x - ox ),
+						( float )( cand.waterBounds[0].y - oy ),
+						( float )( cand.waterBounds[1].x - ox ),
+						( float )( cand.waterBounds[1].y - oy ) );
+					row.worldToShadow[1].Set( ( float )( cand.planeZ - oz ), cand.amp, invFocusDepth, 1.0f );
+					row.worldToShadow[3].Set( 0.0045f, 0.0018f, 0.0009f, debugMode );
+				}
+				else
+				{
+					row.worldToShadow[0].Set( -1e9f, -1e9f, 1e9f, 1e9f );
+					row.worldToShadow[1].Set( 0.0f, cand.amp, invFocusDepth, 0.0f );
+					row.worldToShadow[3].Set( 0.0f, 0.0f, 0.0f, debugMode );
+				}
+				row.worldToShadow[2].Set( 0.8660254f, 0.5f, freqScale, timeSec );
+				row.atlasRect.Set( ( float )ox, ( float )oy, 0.0f, 0.0f );
+			}
+			viewDef->causticRows = crows;
+			viewDef->numCausticRows = numCaustic;
+		}
+	}
+	// ---- END WP-J16 ----
 
 	lightListArena_t arena;
 	arena.size = R_LightListArenaBytes( parms, n );
@@ -1290,6 +1787,11 @@ void R_NumberRecordLights()
 	R_LightListCapture( llv );
 }
 
+static ID_INLINE bool R_LightListMaterialEligible( const lightListView_t* llv, const idMaterial* shader )
+{
+	return llv->expandMaterials ? shader->CanForwardList() : ( shader->GetFastPathBumpImage() != NULL );
+}
+
 /*
 ====================
 R_LightListTakePair
@@ -1302,8 +1804,9 @@ not linked to the view ( a deform made other surfaces ). maxLights bounds the ru
 count of lights to visit ( review O2-11 ). The job reads the view's tables, final since the first hook, and writes only its own surface.
 
 The forward pass draws a surface once, with one bump, one diffuse and one specular image and no texture matrix or
-vertex colour: the materials the engine keeps fast-path images for ( idMaterial::SetFastPathImages; the property,
-not the cvar r_skipInteractionFastPath ). Every other material keeps the legacy pass, whatever its keyword says.
+vertex colour: either fast-path materials ( idMaterial::SetFastPathImages; the property, not the cvar
+r_skipInteractionFastPath ), or ( when r_forwardExpandMaterials is on, F11 Phase 1 ) any material passing
+idMaterial::CanForwardList(). Every other material keeps the legacy pass, whatever its keyword says.
 F4: a translucent surface too when its sort is SS_FAR or above: ForwardPass( translucent ) draws it after the fog
 apply ( D50, D83 ). A lit decal ( translucent below SS_FAR ) keeps the legacy pass, which lights it before the apply,
 under the blended decals that may lie over it ( the owner's decision of 2026-11-12, D83 as amended ).
@@ -1322,7 +1825,7 @@ int R_LightListTakePair( const viewDef_t* viewDef, const viewLight_t* vLight, co
 	{
 		return LL_PAIR_LEGACY;													// no record, a fog-only record, or a sun that is not listed
 	}
-	if( !( llv->allMaterials || shader->TestMaterialFlag( MF_FORWARD ) ) || shader->GetFastPathBumpImage() == NULL )
+	if( !( llv->allMaterials || shader->TestMaterialFlag( MF_FORWARD ) ) || !R_LightListMaterialEligible( llv, shader ) )
 	{
 		return LL_PAIR_LEGACY;													// the forward pass does not draw it
 	}
@@ -1545,7 +2048,7 @@ static void R_LightListCensus( const viewDef_t* viewDef, const lightListView_t* 
 					// the material's and the surface's side, R_LightListTakePair's tests: the slow path, the decal ( a
 					// ruling ), then the keyword ( a switch ), as on the light's side
 					const idMaterial* shader = walk->material;
-					if( shader->GetFastPathBumpImage() == NULL )
+					if( !R_LightListMaterialEligible( llv, shader ) )
 					{
 						why = LLW_SLOW_PATH;
 					}
@@ -1632,7 +2135,7 @@ void R_BuildLightLists()
 		if( s != NULL && s->run != NULL )
 		{
 			surfs[numSurfs++] = s;
-			poolWords += Max( ( int )s->count, t.wordsPerTile );				// whichever of the run and the mask it ends up with
+			poolWords += Max( ( int )s->count, t.wordsPerSurf );				// whichever of the run and the mask it ends up with
 		}
 	}
 	// the pool is sized by what this view can use, not at its cap: R_FrameAlloc clears what it hands out

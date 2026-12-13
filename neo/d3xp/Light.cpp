@@ -52,6 +52,9 @@ const idEventDef EV_Light_Off( "Off", NULL );
 const idEventDef EV_Light_FadeOut( "fadeOutLight", "f" );
 const idEventDef EV_Light_FadeIn( "fadeInLight", "f" );
 const idEventDef EV_Light_UpdateModelTarget( "<updateModelTarget>", NULL ); // RB
+// TRACK J ( WP-J29 ): idEntity's setName ( Entity.cpp's EV_SetName has no header: an event of the same name and format is one
+// event, idEventDef gives it the same number ), taken by idLight::Event_SetName
+const idEventDef EV_Light_SetName( "setName", "s" );
 
 CLASS_DECLARATION( idEntity, idLight )
 EVENT( EV_Light_SetShader,		idLight::Event_SetShader )
@@ -69,10 +72,517 @@ EVENT( EV_PostSpawn,			idLight::Event_SetSoundHandles )
 EVENT( EV_Light_FadeOut,		idLight::Event_FadeOut )
 EVENT( EV_Light_FadeIn,			idLight::Event_FadeIn )
 EVENT( EV_Light_UpdateModelTarget, idLight::Event_UpdateModelTarget )
+EVENT( EV_Light_SetName,		idLight::Event_SetName )		// TRACK J ( WP-J29 )
 END_CLASS
 
 CLASS_SCHEMA_KEYS( idLight, LIGHT_SCHEMA )	//puncho - P2b.2.5b: the FGD's rows and the row checks (Schema.h)
 
+
+// ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness ----
+
+// a light-shape key as a float, or false where it is absent, empty ( a script's setKey writes "" rather than deleting ), not a
+// number or a NaN ( atof reads "nan" as one, and idMath::ClampFloat passes it through ). Read by ParseSpawnArgsToRenderLight
+// and idLight::RestoreRenderLight alike
+static bool LightShapeKeyFloat( const idDict* args, const char* key, float& value )
+{
+	const idKeyValue* kv = args->FindKey( key );
+	if( kv == NULL || kv->GetValue().IsEmpty() )
+	{
+		return false;
+	}
+	const char* text = kv->GetValue().c_str();
+	char* end = NULL;
+	const float read = strtof( text, &end );
+	if( end == text || IEEE_FLT_IS_NAN( read ) || IEEE_FLT_IS_INF( read ) )
+	{
+		return false;
+	}
+	value = read;
+	return true;
+}
+
+// lamp_radius: 0 to 256 units, 0 = a point ( absent or not a number reads 0 ). shadow_softness: 0.4 to 4, 1 = today's edge;
+// 0 = absent ( from lamp_radius, or 1 when that is 0 ), also for a value of 0 or less or not a number. 0.4 is the softest
+// step the renderer takes below 1 ( one texel of the light's map ), so the key has no dead band. sun_angle: 0 to 30 degrees,
+// 0 = a point ( absent or not a number reads 0 ): a sun's angular diameter, which the renderer takes only on a parallel light
+static void ParseLightShapeKeys( const idDict* args, renderLight_t* renderLight )
+{
+	float radius = 0.0f;
+	renderLight->lampRadius = LightShapeKeyFloat( args, "lamp_radius", radius ) ? idMath::ClampFloat( 0.0f, 256.0f, radius ) : 0.0f;
+	float softness = 0.0f;
+	renderLight->shadowSoftness = ( LightShapeKeyFloat( args, "shadow_softness", softness ) && softness > 0.0f ) ? idMath::ClampFloat( 0.4f, 4.0f, softness ) : 0.0f;
+	float sunAngle = 0.0f;
+	renderLight->sunAngle = LightShapeKeyFloat( args, "sun_angle", sunAngle ) ? idMath::ClampFloat( 0.0f, 30.0f, sunAngle ) : 0.0f;
+}
+
+// TRACK J ( J-d editor ): a sun aimed by angle, for TrenchBroom. sun_azimuth ( degrees, 0 = +X, 90 = +Y, as a yaw ) and
+// sun_elevation ( degrees, the direction to the sun above the horizon, 90 = straight up ) on a parallel point light: where the
+// light has either key the direction from them replaces light_center's, at light_center's length ( 64 where it has none; the
+// renderer ignores the length ). A missing one of the pair reads azimuth 0 or elevation 45; an empty value, text, a NaN or
+// an inf reads as absent. A light without the keys, a spot and a light that is not parallel are untouched. Called after
+// parallel, pointLight and lightCenter are read; applying it twice gives the same vector, so RestoreRenderLight may call it
+// over the saved one. The editor's copy is LightInfo::FromDict ( tools/imgui/lighteditor/LightEditor.cpp, le_selfTest LS-08 )
+static void ParseSunAimKeys( const idDict* args, renderLight_t* renderLight )
+{
+	if( !renderLight->parallel || !renderLight->pointLight )
+	{
+		return;
+	}
+	float azimuth = 0.0f;
+	float elevation = 45.0f;
+	const bool gotAzimuth = LightShapeKeyFloat( args, "sun_azimuth", azimuth );
+	const bool gotElevation = LightShapeKeyFloat( args, "sun_elevation", elevation );
+	if( !gotAzimuth && !gotElevation )
+	{
+		return;
+	}
+	float length = renderLight->lightCenter.Length();
+	if( !( length > 0.0f ) || IEEE_FLT_IS_INF( length ) )
+	{
+		length = 64.0f;
+	}
+	// TRACK J ( J-d editor, V6 ): an elevation is -90 to 90 and is held there ( 120 turned the sun to the other side of the
+	// sky, azimuth + 180 at 60 ); the vector is at least a unit long, so a short light_center cannot round the aim away
+	elevation = idMath::ClampFloat( -90.0f, 90.0f, elevation );
+	length = Max( length, 1.0f );
+	const float a = DEG2RAD( azimuth );
+	const float e = DEG2RAD( elevation );
+	const float horizontal = idMath::Cos( e );
+	renderLight->lightCenter.Set( horizontal * idMath::Cos( a ) * length, horizontal * idMath::Sin( a ) * length, idMath::Sin( e ) * length );
+}
+// ---- END TRACK J ----
+
+// ---- TRACK J ( WP-J29 ): light sets ( the owner's rulings 2026-11-27: "automatic flicker bounce" and "the rest as
+// recommended" ) ----
+// The key of a light's set ( renderLight_t::bounceSet ), from its spawn arguments and the map, the same at a spawn and at a
+// load ( RestoreRenderLight: the key is not in the save stream ). 0 = the light's bounce stays in the baked base.
+//   bounce_set "0": the base. "1": a set of its own. Any other value: a bank: one set for its lights of one material,
+//   colour and parms ( a bank of lamps of two colours makes two sets, J29 review A2: one weight is exact only for lights whose
+//   strength now against their reference strength is the same ).
+//   Without the key: a light bound to a mover stays in the base ( BL-7 ); so does a faint one ( a radius under 96 units, or its
+//   colour's brightest channel under 0.1, BL-4 ); a switched light ( start_off, breakable, or the target of another entity of
+//   the map ) and a sound-driven one get a set of their own; a light whose material's colour or condition reads the time, a
+//   global parm or a table of them shares a set with the lights of the same material and the same parms ( lamps that
+//   flicker in step ). Fog and blend lights never: they add no light.
+static unsigned int LightSetHash( unsigned int h, const char* s )
+{
+	for( ; s != NULL && *s != '\0'; s++ )
+	{
+		h = ( h ^ ( unsigned char )*s ) * 16777619u;		// FNV-1a
+	}
+	return h;
+}
+
+static unsigned int LightSetHashFloats( unsigned int h, const float* f, int n )
+{
+	for( int i = 0; i < n; i++ )
+	{
+		unsigned int bits;
+		const float v = ( f[i] == 0.0f ) ? 0.0f : f[i];		// -0 as 0
+		memcpy( &bits, &v, sizeof( bits ) );
+		for( int b = 0; b < 4; b++ )
+		{
+			h = ( h ^ ( ( bits >> ( b * 8 ) ) & 0xff ) ) * 16777619u;
+		}
+	}
+	return h;
+}
+
+// cached target and bind-master lookup for the loaded map file: its address, name, file time, geometry and entity count ( J29
+// review 5: a map loaded again, or another one at the same address, builds the lists again )
+struct lightSetMapCache_t
+{
+	const idMapFile*	map = NULL;
+	int					numEntities = -1;
+	idStr				name;
+	ID_TIME_T			fileTime = 0;
+	unsigned int		geometryCRC = 0;
+	idStrList			targetNames;
+	idHashIndex			targetHash;
+	idStrList			entNames;
+	idStrList			entClassnames;
+	idStrList			entBinds;
+	idHashIndex			entHash;
+
+	void Ensure( const idMapFile* loadedMap )
+	{
+		if( loadedMap == map && loadedMap->GetNumEntities() == numEntities && loadedMap->GetFileTime() == fileTime
+				&& loadedMap->GetGeometryCRC() == geometryCRC && name.Cmp( loadedMap->GetName() ) == 0 )
+		{
+			return;
+		}
+		map = loadedMap;
+		numEntities = loadedMap->GetNumEntities();
+		fileTime = loadedMap->GetFileTime();
+		geometryCRC = loadedMap->GetGeometryCRC();
+		name = loadedMap->GetName();
+		targetNames.Clear();
+		targetHash.Clear();
+		entNames.Clear();
+		entClassnames.Clear();
+		entBinds.Clear();
+		entHash.Clear();
+		for( int e = 0; e < numEntities; e++ )
+		{
+			const idMapEntity* ent = loadedMap->GetEntity( e );
+			for( const idKeyValue* kv = ent->epairs.MatchPrefix( "target", NULL ); kv != NULL; kv = ent->epairs.MatchPrefix( "target", kv ) )
+			{
+				const idStr& value = kv->GetValue();
+				if( value.Length() > 0 )
+				{
+					targetHash.Add( targetHash.GenerateKey( value.c_str(), true ), targetNames.Append( value ) );
+				}
+			}
+			const char* entName = ent->epairs.GetString( "name", "" );
+			if( entName[0] != '\0' )
+			{
+				const int idx = entNames.Append( entName );
+				entClassnames.Append( ent->epairs.GetString( "classname", "" ) );
+				entBinds.Append( ent->epairs.GetString( "bind", "" ) );
+				entHash.Add( entHash.GenerateKey( entName, false ), idx );
+			}
+		}
+	}
+
+	int FindEntityIndex( const char* entName ) const
+	{
+		if( entName == NULL || entName[0] == '\0' )
+		{
+			return -1;
+		}
+		for( int i = entHash.First( entHash.GenerateKey( entName, false ) ); i != -1; i = entHash.Next( i ) )
+		{
+			if( entNames[i].Icmp( entName ) == 0 )
+			{
+				return i;
+			}
+		}
+		return -1;
+	}
+};
+
+static lightSetMapCache_t& LightSetGetMapCache( const idMapFile* map )
+{
+	static lightSetMapCache_t cache;
+	cache.Ensure( map );
+	return cache;
+}
+
+static bool LightSetIsTargeted( const char* name )
+{
+	const idMapFile* map = gameLocal.GetLoadedMap();
+	if( map == NULL || name == NULL || name[0] == '\0' )
+	{
+		return false;
+	}
+	const lightSetMapCache_t& cache = LightSetGetMapCache( map );
+	for( int i = cache.targetHash.First( cache.targetHash.GenerateKey( name, true ) ); i != -1; i = cache.targetHash.Next( i ) )
+	{
+		if( cache.targetNames[i] == name )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// returns true if a bound light's master fixture stays in place closely enough that a fixed-position bounce set holds:
+// dangling bind targets (never bound at runtime), hanging env_swinglight* fixtures, or purely static ancestor chains.
+// Translating movers/elevators and rotating spotlight mounts remain excluded.
+static bool LightSetBindAllowsBounce( const char* bindName )
+{
+	if( bindName == NULL || bindName[0] == '\0' )
+	{
+		return true;
+	}
+	if( idStr::Icmp( bindName, "worldspawn" ) == 0 || idStr::Icmp( bindName, "world" ) == 0 )
+	{
+		return true;
+	}
+	const idMapFile* map = gameLocal.GetLoadedMap();
+	if( map == NULL )
+	{
+		return false;
+	}
+	const lightSetMapCache_t& cache = LightSetGetMapCache( map );
+	int idx = cache.FindEntityIndex( bindName );
+	if( idx < 0 )
+	{
+		return true;		// dangling bind: Event_SpawnBind never attaches this light
+	}
+	const idStr& masterClass = cache.entClassnames[idx];
+	if( idStr::Icmpn( masterClass.c_str(), "env_swinglight", 14 ) == 0 )
+	{
+		return true;		// hanging swinglight fixture (including sway-only anchors)
+	}
+	// walk bind ancestors to ensure every entity in the chain is purely static
+	const int maxHops = 16;
+	idStr curName = bindName;
+	for( int hop = 0; hop < maxHops; hop++ )
+	{
+		idx = cache.FindEntityIndex( curName.c_str() );
+		if( idx < 0 )
+		{
+			return true;	// broken ancestor chain stays unattached
+		}
+		const idStr& cls = cache.entClassnames[idx];
+		bool isStatic = ( cls.Icmp( "func_static" ) == 0 || cls.Icmp( "worldspawn" ) == 0 || cls.Icmp( "world" ) == 0 );
+		if( !isStatic )
+		{
+			const idDeclEntityDef* def = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, cls.c_str(), false ) );
+			isStatic = ( def != NULL && idStr::Icmp( def->dict.GetString( "spawnclass" ), "idStaticEntity" ) == 0 );
+		}
+		if( !isStatic )
+		{
+			return false;
+		}
+		const idStr& parentBind = cache.entBinds[idx];
+		if( parentBind.Length() == 0 || parentBind.Icmp( "worldspawn" ) == 0 || parentBind.Icmp( "world" ) == 0 )
+		{
+			return true;
+		}
+		curName = parentBind;
+	}
+	return false;
+}
+
+// emitter-normalized effective color max matching emitter.inc.hlsl's spherical volume-mean attenuation relative
+// to centered lights/squarelight1 (0.1306), compensating relightMap's offset radius-growth & curve-factor scaling
+static float LightSetEffectiveColorMax( const idVec3& onColor, const renderLight_t& rl )
+{
+	const float cMax = Max( onColor.x, Max( onColor.y, onColor.z ) );
+	if( cMax <= 0.0f || !EM_ShadesAsEmitter( rl.emitter ) || rl.emitter.shape == EM_SUN )
+	{
+		return cMax;
+	}
+	const float range = Max( EM_Range( rl.lightRadius ), 1.0f );
+	const float start = idMath::ClampFloat( 0.0f, range - 1.0f, rl.emitter.start );
+	const float inner = start / range;
+	const float k = ( range - start ) / Max( rl.emitter.size, 1.0f );
+	const float denom = Max( 1.0f - inner, 1e-3f );
+	const int N = 32;
+	float sum = 0.0f;
+	for( int i = 0; i < N; i++ )
+	{
+		const float t = ( i + 0.5f ) / ( float )N;
+		const float u = idMath::ClampFloat( 0.0f, 1.0f, ( t - inner ) / denom );
+		float f = 0.0f;
+		if( rl.emitter.falloff == EMF_LINEAR )
+		{
+			f = 1.0f - u;
+		}
+		else if( rl.emitter.falloff == EMF_SMOOTH )
+		{
+			f = 1.0f - ( u * u * ( 3.0f - 2.0f * u ) );
+		}
+		else if( rl.emitter.falloff == EMF_EXPONENTIAL )
+		{
+			const float w = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - u * u * u * u );
+			f = ( w * w ) * idMath::Exp( -k * u );
+		}
+		else if( rl.emitter.falloff == EMF_INVSQUARE_CLAMPED )
+		{
+			const float w = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - u * u * u * u );
+			const float d = u * k + 1e-3f;
+			f = ( w * w ) / ( d * d + 1.0f );
+		}
+		else
+		{
+			const float w = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - u * u * u * u );
+			const float d = u * k + 1e-3f;
+			f = ( w * w ) / ( d * d );
+		}
+		if( rl.emitter.energyClamp )
+		{
+			f = idMath::ClampFloat( 0.0f, 1.0f, f );
+		}
+		else
+		{
+			f = Min( f, 64.0f );
+		}
+		sum += f * t * t;
+	}
+	const float meanAtten = 3.0f * sum / ( float )N;
+	float g = 1.0f;
+	if( rl.emitter.shape == EM_OMNI )
+	{
+		float maxFrac = 0.0f;
+		for( int i = 0; i < 3; i++ )
+		{
+			const float rAxis = Max( rl.lightRadius[i], 1.0f );
+			maxFrac = Max( maxFrac, Min( idMath::Fabs( rl.lightCenter[i] ) / rAxis, 0.75f ) );
+		}
+		g = Min( 1.0f / ( 1.0f - maxFrac ), 1.75f );
+	}
+	return cMax * ( meanAtten / 0.1306f ) * g * g;
+}
+
+// what sets a light's strength now against its reference strength: its material, its colour and its parms ( 3, 5, 6 and 7
+// as parsed, so that an absent key and its default written out are one set, J29 review 8; 4 and 8 to 11 as written:
+// shaderParm4's absent default is the spawn time, the parse leaves 8 to 11 ). Lights equal in these, switched together,
+// keep one ratio of colour now to colour at reference, which is what one weight a set needs to be exact
+static unsigned int LightSetHashLook( unsigned int key, const idDict& args, const renderLight_t& rl )
+{
+	const idVec3 onColor( rl.shaderParms[SHADERPARM_RED], rl.shaderParms[SHADERPARM_GREEN], rl.shaderParms[SHADERPARM_BLUE] );
+	key = LightSetHash( key, ( rl.shader != NULL ) ? rl.shader->GetName() : "" );
+	key = LightSetHashFloats( key, &onColor.x, 3 );
+	for( int p = 3; p < MAX_ENTITY_SHADER_PARMS; p++ )
+	{
+		if( p == 3 || ( p >= 5 && p <= 7 ) )
+		{
+			key = LightSetHashFloats( LightSetHash( key, "|" ), &rl.shaderParms[p], 1 );
+		}
+		else
+		{
+			key = LightSetHash( LightSetHash( key, "|" ), args.GetString( va( "shaderParm%d", p ), "" ) );
+		}
+	}
+	// an emitter's effect scales its colour each tic on its own curve, speed, amount and phase ( Neon's third read, bite 13
+	// item 1 ); a light without the emitter block hashes as before
+	if( rl.emitter.enabled )
+	{
+		const float effect[4] = { ( float )rl.emitter.effect, rl.emitter.effectSpeed, rl.emitter.effectAmount, rl.emitter.effectPhase };
+		key = LightSetHashFloats( LightSetHash( key, "|emit" ), effect, 4 );
+	}
+	return key;
+}
+
+// a set of its own: the light's map name, and for a light named "" its origin too, so two unnamed lights are two sets
+// ( Neon's read of the fixes 7 )
+static unsigned int LightSetHashOwn( unsigned int key, const char* entityName, const renderLight_t& rl )
+{
+	key = LightSetHash( LightSetHash( key, "own:" ), entityName );
+	return ( entityName == NULL || entityName[0] == '\0' ) ? LightSetHashFloats( key, &rl.origin.x, 3 ) : key;
+}
+
+// from the spawn arguments alone ( rl: ParseSpawnArgsToRenderLight's result of the same args ), so that a load, after fades,
+// colour changes, damage or a break, gives the key the spawn gave; entityName is the map's name of the light ( the spawn
+// arguments' "name", which a script's setName leaves: Carbon's review of the fixes 3 ), the name the map's targets name
+static int LightBounceSetKey( const idDict& args, const renderLight_t& rl, const char* entityName )
+{
+	const idVec3 onColor( rl.shaderParms[SHADERPARM_RED], rl.shaderParms[SHADERPARM_GREEN], rl.shaderParms[SHADERPARM_BLUE] );
+	const bool breakable = args.GetInt( "health", "0" ) != 0;
+	const idMaterial* shader = rl.shader;
+	if( shader != NULL && ( shader->IsFogLight() || shader->IsBlendLight() ) )
+	{
+		return 0;
+	}
+	unsigned int key = 2166136261u;
+	const char* hand = args.GetString( "bounce_set", "" );
+	if( hand[0] != '\0' )
+	{
+		if( idStr::Cmp( hand, "0" ) == 0 )
+		{
+			return 0;
+		}
+		// a named bank ( J29 review, Qwen A2 ): one set a look within it ( material, colour, parms ), so that a bank of lamps of
+		// different colours gets one exact set a colour, not one weight averaged over all its lamps
+		key = ( idStr::Cmp( hand, "1" ) == 0 ) ? LightSetHashOwn( key, entityName, rl ) : LightSetHashLook( LightSetHash( LightSetHash( LightSetHash( key, "name:" ), hand ), "|" ), args, rl );	// "|": no word and material run together ( Neon's third read )
+		return ( key != 0 ) ? ( int )key : 1;
+	}
+	const char* bindName = args.GetString( "bind", "" );
+	if( bindName[0] != '\0' && !LightSetBindAllowsBounce( bindName ) )
+	{
+		return 0;		// BL-7: moving/rotating bound light stays baked where it spawns
+	}
+	if( args.GetInt( "style", "-1" ) >= 0 && !EM_ShadesAsEmitter( rl.emitter ) )		// TRACK J ( WP-J26 ): at emit_texture 2 a style applies, as SharedThink
+	{
+		return 0;		// a light style animates the radius: no one bake of its bounce holds ( Neon's design read 6 )
+	}
+	// faint: its bounce would not show ( BL-4 )
+	float radius;
+	if( rl.parallel )
+	{
+		radius = idMath::INFINITUM;
+	}
+	else if( rl.pointLight || EM_ShadesAsEmitter( rl.emitter ) )
+	{
+		// an emitter spot is neither a point nor a parallel light and reads no light_target, light_start or light_end: its
+		// range is in lightRadius ( ParseSpawnArgsToRenderLight; J29 review, Qwen K1 ). TRACK J ( WP-J26 ): at emit_texture 2 a
+		// projected light has its frustum, as a texture light
+		radius = Max( rl.lightRadius.x, Max( rl.lightRadius.y, rl.lightRadius.z ) );
+	}
+	else
+	{
+		radius = Max( rl.target.Length(), ( rl.end - rl.start ).Length() );
+	}
+	if( radius < 96.0f || LightSetEffectiveColorMax( onColor, rl ) < 0.1f )
+	{
+		return 0;
+	}
+	const int varies = ( shader != NULL ) ? shader->LightStrengthVaries() : 0;
+	// switched: starts off or hidden, breaks ( by damage or by a trigger ), or another entity of the map targets it; an
+	// emitter's effect ( emit_effect ) scales its colour each tic, as a flicker does, but on its own phase
+	const bool switched = args.GetBool( "start_off", "0" ) || args.GetBool( "hide", "0" ) || args.GetBool( "break", "0" ) || breakable || LightSetIsTargeted( entityName );
+	const bool effect = rl.emitter.enabled && rl.emitter.effect != 0;
+	if( switched || effect || ( varies & idMaterial::LIGHT_STRENGTH_SOUND ) != 0 )
+	{
+		key = LightSetHashOwn( key, entityName, rl );
+	}
+	else if( ( varies & idMaterial::LIGHT_STRENGTH_ANIMATED ) != 0 )
+	{
+		// the same material, colour and parms ( LightSetHashLook: lamps that flicker in step )
+		key = LightSetHashLook( LightSetHash( key, "anim:" ), args, rl );
+	}
+	else
+	{
+		return 0;
+	}
+	return ( key != 0 ) ? ( int )key : 1;
+}
+
+static int LightBounceSetKey( const idDict& args, const char* entityName )
+{
+	renderLight_t rl;
+	gameEdit->ParseSpawnArgsToRenderLight( &args, &rl );
+	return LightBounceSetKey( args, rl, entityName );
+}
+
+// the light's identity in its set ( renderLight_t::bounceId; J29 review, Opus 1 ): its entity's name alone, so that an edit of
+// its colour or its keys after the bake leaves it in the set the bake put it in ( a rename is caught by its origin, the
+// renderer's second test ); 0 = none, for an empty name ( a map's "name" "": no two lights share an identity by it, Carbon's
+// review of the fixes 3 ), else never 0
+static int LightBounceId( const char* entityName )
+{
+	if( entityName == NULL || entityName[0] == '\0' )
+	{
+		return 0;
+	}
+	const unsigned int id = LightSetHash( LightSetHash( 2166136261u, "id:" ), entityName );
+	return ( id != 0 ) ? ( int )id : 1;
+}
+// ---- END TRACK J ----
+
+// WP-J16 ( Wave 4A ): parse per-light analytical caustics override keys without changing the save stream
+static void ParseLightCausticsKeys( const idDict* args, renderLight_t* renderLight )
+{
+	renderLight->noSpecularDiffuseOnly = false;
+	renderLight->bouncePad[0] = 0;
+	if( !args->GetBool( "emit_caustics", "1" ) )
+	{
+		renderLight->causticMode = 2;
+		renderLight->causticAmp8 = 0;
+	}
+	else if( args->FindKey( "caustics" ) != NULL )
+	{
+		const float amp = idMath::ClampFloat( 0.0f, 3.98f, args->GetFloat( "caustics", "0" ) );
+		if( amp > 0.0f )
+		{
+			renderLight->causticMode = 1;
+			renderLight->causticAmp8 = ( byte )idMath::ClampInt( 1, 255, idMath::Ftoi( amp * 64.0f + 0.5f ) );
+		}
+		else
+		{
+			renderLight->causticMode = 0;
+			renderLight->causticAmp8 = 0;
+		}
+	}
+	else
+	{
+		renderLight->causticMode = 0;
+		renderLight->causticAmp8 = 0;
+	}
+}
 
 /*
 ================
@@ -105,7 +615,11 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	// partial set neither rejects it nor costs it anything, and they stay zero. Its material is fixed
 	// below. A light without the key pays one lookup and then reads what it always read, in that order
 	EM_ParseFromDict( args, &renderLight->emitter );
-	const bool isEmitter = renderLight->emitter.enabled;
+	// TRACK J ( WP-J26 ): at emit_texture 1 and 2 the material is the "texture" key's ( a fog, blend or ambient one is refused: the
+	// block goes back to 0 ); at 2 the light reads every key a texture light reads, so isEmitter is the curve's test, not the flag's
+	const idMaterial* emitterTexture = EM_ResolveTextureMaterial( args, &renderLight->emitter );
+	const bool isEmitter = EM_ShadesAsEmitter( renderLight->emitter );
+	// TRACK J end
 
 	gotTarget = gotUp = gotRight = false;
 	if( !isEmitter )
@@ -119,6 +633,10 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 			renderLight->end = renderLight->target;
 		}
 	}
+
+	// TRACK J ( WP-J10 ): the lamp's keys before the return below, so a light with bad target info reads them at its spawn as
+	// RestoreRenderLight does after a load ( review B-3 ); they read no frustum data. Emitter and texture lights alike
+	ParseLightShapeKeys( args, renderLight );
 
 	// we should have all of the target/right/up or none of them; an emitter has none
 	if( ( gotTarget || gotUp || gotRight ) != ( gotTarget && gotUp && gotRight ) )
@@ -217,9 +735,13 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	renderLight->forwardMode = ( byte )idMath::ClampInt( 0, 2, args->GetInt( "forward", "0" ) );
 	renderLight->volumetricMode = ( byte )idMath::ClampInt( 0, 2, args->GetInt( "volumetric", "0" ) );
 	renderLight->fogAlbedo = idMath::ClampFloat( 0.0f, 1.0f, args->GetFloat( "fog_albedo", "0" ) );
+	float fogAlbedoKey = 0.0f;			// TRACK J ( WP-J23 ): without a key that reads as a number, r_volumetricFogLightAlbedo ( Neon's review 1 )
+	renderLight->fogAlbedoOwn = LightShapeKeyFloat( args, "fog_albedo", fogAlbedoKey ) ? 1 : 0;
 	renderLight->fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, args->GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight->fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, args->GetFloat( "fog_edge", "0" ) );
-	renderLight->noGlow = !args->GetBool( "emit_glow", "1" );		// WP-J21: the emitter's switch ( glowPad stays as the memset left it )
+	renderLight->mediaShadows = args->GetBool( "mediaShadows", "0" ) ? 1 : 0;	// WP-L1: volumetric media shadow casting
+	renderLight->noGlow = !args->GetBool( "emit_glow", "1" );		// WP-J21: the emitter's switch ( packed alongside mediaShadows, fogAlbedoOwn, and dynamicShadowFlags )
+	ParseLightCausticsKeys( args, renderLight );					// WP-J16: "caustics" / "emit_caustics"
 	//puncho start - an emitter reads neither parallel ( the emitter branch sets it from the shape, and the
 	// emitter parse reads the key when it needs it ) nor texture, whose material is fixed below: a light
 	// that kept its texture key would otherwise load that material and its images for nothing ( G0
@@ -228,10 +750,21 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	{
 		args->GetBool( "parallel", "0", renderLight->parallel );
 
-		args->GetString( "texture", "lights/squarelight1", &texture );
+		// TRACK J ( WP-J26, Carbon's review 4 and 6 ): at emit_texture 2 the material EM_ResolveTextureMaterial found, and where the name
+		// does not resolve the default R_DeriveLightData gives the light's kind: a NULL shader never equals the derived one, so
+		// UpdateLightDef's test failed on every update and an emit_effect or a fade derived the light anew each frame
+		if( EM_TakesLightTexture( renderLight->emitter ) )
+		{
+			renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( renderLight->pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
+		}
+		else
+		{
+			args->GetString( "texture", "lights/squarelight1", &texture );
 
-		// allow this to be NULL
-		renderLight->shader = declManager->FindMaterial( texture, false );
+			// allow this to be NULL
+			renderLight->shader = declManager->FindMaterial( texture, false );
+		}
+		// TRACK J end
 	}
 	//puncho end
 
@@ -240,7 +773,9 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 	{
 		// one colour stage, no condition, no texture matrix; chosen here and not in the renderer, so
 		// the redundant-update test compares the same shader on every update
-		renderLight->shader = declManager->FindMaterial( "lights/defaultPointLight", false );
+		// TRACK J ( WP-J26 ): at emit_texture 1 the light's own material gives the colour ( its images are never sampled ); a name
+		// that does not resolve takes the default, never NULL
+		renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( "lights/defaultPointLight", false );
 
 		// target, right, up, start and end were never read ( EC-01 ), so they are still the memset's
 		// zero; light_radius and light_center are read here and only here ( a spot reads no centre )
@@ -270,6 +805,8 @@ void idGameEdit::ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t*
 		}
 	}
 	//puncho end
+
+	ParseSunAimKeys( args, renderLight );		// TRACK J ( J-d editor ): sun_azimuth and sun_elevation win over light_center on a sun
 }
 
 // ---- WP-J27: the light's own bloom ----
@@ -407,6 +944,8 @@ void idLight::UpdateChangeableSpawnArgs( const idDict* source )
 	//puncho end
 
 	gameEdit->ParseSpawnArgsToRenderLight( source ? source : &spawnArgs, &renderLight );
+	renderLight.bounceSet = LightBounceSetKey( source ? *source : spawnArgs, renderLight, ( source ? *source : spawnArgs ).GetString( "name", name.c_str() ) );		// TRACK J ( WP-J29 ): an edit's key, from the parse just made
+	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): its identity ( J29 review, Opus 1 )
 
 	//puncho start
 	if( wasEmitter || renderLight.emitter.enabled )
@@ -571,6 +1110,42 @@ void idLight::Save( idSaveGame* savefile ) const
 	LIGHT_SCHEMA( SCHEMA_SAVE, ( *this ) )	//puncho - P2b.2.5b: the list is in Light.h
 }
 
+static bool Light_IsWelderLightName( const char* entName )
+{
+	return entName != NULL && idStr::Icmpn( entName, "weld", 4 ) == 0 && idStr::FindText( entName, "_light", false ) >= 0;
+}
+
+static void Light_ApplyWelderEmitterConfig( idLight* self, const idDict& spawnArgs, const idStr& name, renderLight_t& renderLight, idVec3& lightStyleBase, bool isRestore )
+{
+	if( !Light_IsWelderLightName( name.c_str() ) )
+	{
+		return;
+	}
+	gameLocal.dynamicBounce.RegisterExtraSource( self );
+	if( g_dynamicEmitterLights.GetBool() )
+	{
+		renderLight.lightRadius.x = Max( renderLight.lightRadius.x, 192.0f );
+		renderLight.lightRadius.y = Max( renderLight.lightRadius.y, 192.0f );
+		renderLight.lightRadius.z = Max( renderLight.lightRadius.z, 192.0f );
+		lightStyleBase = renderLight.lightRadius;
+		Game_ConfigureDynamicOmniEmitter( renderLight, 0.22f, true );
+	}
+	else if( isRestore )
+	{
+		idVec3 origRad;
+		spawnArgs.GetVector( "light_radius", "64 64 64", origRad );
+		renderLight.lightRadius = origRad;
+		lightStyleBase = origRad;
+		Game_ConfigureDynamicOmniEmitter( renderLight, 0.22f, true );
+		renderLight.noShadows = spawnArgs.GetBool( "noshadows", "0" );
+	}
+}
+
+bool idLight::IsDynamicWelderLight() const
+{
+	return g_dynamicEmitterLights.GetBool() && lightDefHandle != -1 && renderLight.emitter.enabled && Light_IsWelderLightName( name.c_str() );
+}
+
 /*
 ================
 idLight::Restore
@@ -597,6 +1172,8 @@ void idLight::Restore( idRestoreGame* savefile )
 	}
 
 	lightDefHandle = -1;
+
+	Light_ApplyWelderEmitterConfig( this, spawnArgs, name, renderLight, lightStyleBase, true );
 
 	SetLightLevel();
 }
@@ -629,12 +1206,19 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	renderLight.forwardMode = ( byte )idMath::ClampInt( 0, 2, spawnArgs.GetInt( "forward", "0" ) );
 	renderLight.volumetricMode = ( byte )idMath::ClampInt( 0, 2, spawnArgs.GetInt( "volumetric", "0" ) );
 	renderLight.fogAlbedo = idMath::ClampFloat( 0.0f, 1.0f, spawnArgs.GetFloat( "fog_albedo", "0" ) );
+	float fogAlbedoKey = 0.0f;			// TRACK J ( WP-J23 ): as at the spawn
+	renderLight.fogAlbedoOwn = LightShapeKeyFloat( &spawnArgs, "fog_albedo", fogAlbedoKey ) ? 1 : 0;
 	renderLight.fogEmissionBias = idMath::ClampFloat( 0.0f, 8.0f, spawnArgs.GetFloat( "fog_emission", "1" ) ) - 1.0f;
 	renderLight.fogEdge = idMath::ClampFloat( 0.0f, 4096.0f, spawnArgs.GetFloat( "fog_edge", "0" ) );
+	ParseLightShapeKeys( &spawnArgs, &renderLight );		// TRACK J ( WP-J10 ): the same for lamp_radius, sun_angle and shadow_softness
+	ParseSunAimKeys( &spawnArgs, &renderLight );			// TRACK J ( J-d editor ): the stream holds the lightCenter the spawn made of them; the same again
+	// WP-L1: restore mediaShadows from saved entity spawnArgs (save stream format unchanged)
+	renderLight.mediaShadows = spawnArgs.GetBool( "mediaShadows", "0" ) ? 1 : 0;
 	// WP-J21: the same for emit_glow, on the light and its visual model ( idEntity::Restore read the model's entity without it;
 	// SetLightLevel below presents both )
 	renderLight.noGlow = !spawnArgs.GetBool( "emit_glow", "1" );
 	renderEntity.noGlow = renderLight.noGlow;
+	ParseLightCausticsKeys( &spawnArgs, &renderLight );
 	// WP-J27: the bloom keys alike ( ReadRenderEntity left the style cleared ); the fixture takes both below
 	ParseBloomStyle( &spawnArgs, renderEntity.bloomStyle );
 
@@ -642,6 +1226,8 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	// time is spawn data, so it comes back from the restored spawnArgs instead of the constructor's 100
 	lightStyleFrameTime = spawnArgs.GetInt( "ls_frametime", "100" );
 	//puncho end
+	renderLight.bounceSet = LightBounceSetKey( spawnArgs, spawnArgs.GetString( "name", name.c_str() ) );		// TRACK J ( WP-J29 ): the spawn's key again
+	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): and its identity ( J29 review, Opus 1 )
 }
 
 /*
@@ -720,9 +1306,13 @@ void idLight::Spawn()
 
 	// do the parsing the same way dmap and the editor do
 	gameEdit->ParseSpawnArgsToRenderLight( &spawnArgs, &renderLight );
+	renderLight.bounceSet = LightBounceSetKey( spawnArgs, renderLight, spawnArgs.GetString( "name", name.c_str() ) );		// TRACK J ( WP-J29 ): from the parse just made
+	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): its identity ( J29 review, Opus 1 )
 // jmarshall: Store the original light radius for the light style.
 	lightStyleBase = renderLight.lightRadius;
 // jmarshall end
+
+	Light_ApplyWelderEmitterConfig( this, spawnArgs, name, renderLight, lightStyleBase, false );
 
 	// we need the origin and axis relative to the physics origin/axis
 	localLightOrigin = ( renderLight.origin - GetPhysics()->GetOrigin() ) * GetPhysics()->GetAxis().Transpose();
@@ -986,6 +1576,33 @@ idLight::SetShader
 */
 void idLight::SetShader( const char* shadername )
 {
+	// ---- TRACK J ( WP-J26 ): at emit_texture 1 and 2 the material is the light's own, so a swap works as on a texture light
+	// ( setShader, mat_demonic, mtr_broken ). A fog, blend or ambient material is refused, warned, and the light keeps its own,
+	// since the light's mode cannot follow a swap ( a save holds both ); a name that does not resolve takes the parse's default ( at 2
+	// the light kind's, as R_DeriveLightData's: Carbon's review 4 )
+	if( EM_TakesLightTexture( renderLight.emitter ) )
+	{
+		const idMaterial* material = declManager->FindMaterial( shadername, false );
+		if( EM_TextureMaterialRefused( material ) )
+		{
+			gameLocal.Warning( "light '%s': setShader( \"%s\" ) refused: a fog, blend or ambient material on an emitter at emit_texture %d",
+							   name.c_str(), shadername != NULL ? shadername : "", renderLight.emitter.textureMode );
+			return;
+		}
+		if( material == NULL && renderLight.emitter.textureMode == EMT_COLOR )
+		{
+			material = declManager->FindMaterial( "lights/defaultPointLight", false );
+		}
+		else if( material == NULL )
+		{
+			material = declManager->FindMaterial( renderLight.pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
+		}
+		renderLight.shader = material;
+		PresentLightDefChange();
+		return;
+	}
+	// ---- END TRACK J ----
+
 	//puncho start - an emitter keeps lights/defaultPointLight: the renderer relies on its one colour
 	// stage, and a texture is never sampled
 	if( renderLight.emitter.enabled )
@@ -1249,8 +1866,9 @@ void idLight::BecomeBroken( idEntity* activator )
 
 	//puncho start - an emitter ignores mtr_broken, so it goes dark by being switched off, for good ( G0
 	// section 4 ): the flag stops every path that would relight it. Not Off(): Off() stops whatever sound
-	// is playing, which here is the broken sound started just above
-	if( renderLight.emitter.enabled )
+	// is playing, which here is the broken sound started just above. TRACK J ( WP-J26 ): at emit_texture 1 and 2 the light breaks as a
+	// texture light does: SHADERPARM_MODE 1 above picks its material's broken stage, and mtr_broken swaps the material
+	if( renderLight.emitter.enabled && !EM_TakesLightTexture( renderLight.emitter ) )
 	{
 		emitterBroken = true;
 		currentLevel = 0;
@@ -1442,8 +2060,9 @@ void idLight::SharedThink()
 		renderLight.shaderParms[ SHADERPARM_BLUE ]	= effectBaseColor.z * brightness;
 	}
 
-	// "style" animates light_radius, which on an emitter is its range
-	const bool radiusStyled = ( !renderLight.emitter.enabled && lightStyle >= 0 && lightStyle < light_styles.Num() );
+	// "style" animates light_radius, which on an emitter is its range. TRACK J ( WP-J26 ): at emit_texture 2 the radius is a texture
+	// light's, and the style plays as on one
+	const bool radiusStyled = ( !EM_ShadesAsEmitter( renderLight.emitter ) && lightStyle >= 0 && lightStyle < light_styles.Num() );
 	//puncho end
 
 	// no radius style (or an index past the table): a light with an effect still keeps thinking and is
@@ -1560,7 +2179,7 @@ idLight::GetPhysicsToSoundTransform
 */
 bool idLight::GetPhysicsToSoundTransform( idVec3& origin, idMat3& axis )
 {
-	origin = localLightOrigin + renderLight.lightCenter;
+	origin = localLightOrigin + localLightAxis * renderLight.lightCenter;
 	axis = localLightAxis * GetPhysics()->GetAxis();
 	return true;
 }
@@ -2012,5 +2631,25 @@ void idLight::Event_UpdateModelTarget()
 		//ent->UpdateVisuals();
 
 		SetFixtureBloom( modelTarget.GetEntity(), renderLight.noGlow, renderEntity.bloomStyle );		// WP-J27
+	}
+}
+
+/*
+================
+idLight::Event_SetName
+
+TRACK J ( WP-J29, Carbon's review of the fixes 3 ): a script's rename gives the light its light-set identity from the new
+name, as a load of a save would ( RestoreRenderLight ), so a new light given the old name later does not share an identity
+with this one. Its key stays: a key reads the map's name ( the spawn arguments' ), so the light is found in its set by its
+place with its own key, and the load's warning does not take a map script's rename for an edit after the bake
+================
+*/
+void idLight::Event_SetName( const char* newname )
+{
+	SetName( newname );
+	renderLight.bounceId = LightBounceId( name.c_str() );
+	if( lightDefHandle != -1 )
+	{
+		PresentLightDefChange();		// a hidden light ( no light def ) takes them when it is shown
 	}
 }

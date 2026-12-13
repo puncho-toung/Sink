@@ -295,8 +295,8 @@ void idRenderBackend::DBG_ShowIntensity()
 idRenderBackend::DBG_ShowDepth
 
 r_showDepth: one depth source drawn over the view as linear distance ( a grey ramp, the depth clear in
-red, see builtin/debug/depth.ps.hlsl ). 1 = the main depth, 2 = what the active SSAO path decodes,
-3 = the Hi-Z mip 0, 4 = the last probe capture. The shader decodes with the view's projection z row,
+red, see builtin/debug/depth.ps.hlsl ). 1 = the main depth, 2 = what the ambient occlusion reads ( the
+main depth too, since GTAO replaced SSAO ), 3 = the Hi-Z mip 0, 4 = the last probe capture. The shader decodes with the view's projection z row,
 which the probe capture shares as long as its near plane is the view's ( r_znear, no cramZNear ).
 
 Modes 1 and 2 read _currentDepth while it is the bound framebuffer's depth attachment, as the retro
@@ -305,8 +305,6 @@ post-process already does; the depth test and writes are off for this draw.
 */
 void idRenderBackend::DBG_ShowDepth()
 {
-	extern idCVar r_useNewSsaoPass;
-
 	idImage* source = NULL;
 	switch( r_showDepth.GetInteger() )
 	{
@@ -315,8 +313,8 @@ void idRenderBackend::DBG_ShowDepth()
 			break;
 
 		case 2:
-			// SsaoPass reads the main depth; the legacy pass reads the Hi-Z mips when they are built
-			source = ( !r_useNewSsaoPass.GetBool() && R_UseHiZ() ) ? globalImages->hierarchicalZbufferImage : globalImages->currentDepthImage;
+			// GtaoPass reads the main depth
+			source = globalImages->currentDepthImage;
 			break;
 
 		case 3:
@@ -1345,12 +1343,11 @@ void idRenderBackend::DBG_ShowLightGrid()
 		renderProgManager.SetUniformValue( RENDERPARM_JITTERTEXOFFSET, lightGridBounds.ToFloatPtr() );
 
 		// individual probe sizes on the atlas image
+		// ---- TRACK J ( WP-J6 ) ----
 		idVec4 probeSize;
-		probeSize[0] = area->lightGrid.imageSingleProbeSize - area->lightGrid.imageBorderSize;
-		probeSize[1] = area->lightGrid.imageSingleProbeSize;
-		probeSize[2] = area->lightGrid.imageBorderSize;
-		probeSize[3] = float( area->lightGrid.imageSingleProbeSize - area->lightGrid.imageBorderSize ) / area->lightGrid.imageSingleProbeSize;
+		R_LightGridTileParms( area->lightGrid, probeSize );
 		renderProgManager.SetUniformValue( RENDERPARM_SCREENCORRECTIONFACTOR, probeSize.ToFloatPtr() ); // rpScreenCorrectionFactor
+		// ---- END TRACK J ----
 
 		for( int i = 0; i < area->lightGrid.lightGridPoints.Num(); i++ )
 		{

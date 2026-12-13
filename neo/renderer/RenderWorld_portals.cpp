@@ -82,8 +82,9 @@ viewLight_t* R_SetLightDefViewLight( idRenderLightLocal* light )
 	// add to the view light chain
 	viewLight_t* vLight = ( viewLight_t* )R_ClearedFrameAlloc( sizeof( *vLight ), FRAME_ALLOC_VIEW_LIGHT );
 	vLight->lightDef = light;
-	vLight->noSpecular = light->parms.noSpecular;	//puncho - E-R4-3 (L-D1): the back end reads this copy
+	vLight->noSpecular = ( light->parms.noSpecular ? viewLight_t::VLSF_NO_SPECULAR : 0 ) | ( light->parms.noSpecularDiffuseOnly ? viewLight_t::VLSF_BOUNCE_NOSPEC : 0 );	//puncho - E-R4-3 (L-D1): the back end reads this copy
 	vLight->cullFade = 1.0f;
+	vLight->SetShadowStepScale( 1.0f );		// TRACK J ( WP-J10 ): today's step until R_AddSingleLight reads the light's keys
 
 	// the scissorRect will be expanded as the light bounds is accepted into visible portal chains
 	// and the scissor will be reduced in R_AddSingleLight based on the screen space projection
@@ -230,7 +231,10 @@ float R_ProjectedBoundsPixels( const idBounds& bounds, const viewDef_t* view )
 	const float distance = ( bounds.GetCenter() - view->renderView.vieworg ).Length();
 	const float diameter = ( bounds[1] - bounds[0] ).Length();
 	const float denominator = 2.0f * distance * idMath::Tan( DEG2RAD( view->renderView.fov_y * 0.5f ) );
-	return denominator > 0.0f ? diameter * view->viewport.GetHeight() / denominator : idMath::INFINITUM;
+	// ---- TRACK J ( WP-J32 ): pixels of the view's place in the window, so distance culling, the culler's smallest occluder
+	// and model LOD judge an object by its size on the screen at every factor ( 2.5 ); the viewport at factor 1 ----
+	return denominator > 0.0f ? diameter * R_ViewWindowRect( view ).GetHeight() / denominator : idMath::INFINITUM;
+	// ---- END TRACK J ----
 }
 
 float R_VisibilityFade( const idBounds& bounds, float maxDistance, float minPixels, const viewDef_t* view, int& reason )

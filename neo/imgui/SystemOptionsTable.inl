@@ -8,8 +8,8 @@ value may go to the cvar's own bounds, or stays in the bar's range where the cva
 Written from a survey of the renderer ( 2026-11-26 ): each row's cvar is read where its row says it takes effect.
 Left out on purpose: debug, test and comparison cvars; a map's own fog media ( height fog, dust: fog is placed
 volumes, the owner's rule of 2026-11-22 ); black and white points ( the owner keeps today's contrast, 2026-11-26 );
-cvars this tree never reads ( r_useTrilinearFiltering, r_ssrMaxSteps, r_hdrKey ) or that do nothing ( r_gamma and
-r_brightness, a hardware ramp; r_hdrAdaptionRate, fed the time since launch; r_motionBlur, compiled out ).
+cvars this tree never reads ( r_useTrilinearFiltering, r_hdrKey ) or that do nothing ( r_gamma and
+r_brightness, a hardware ramp; r_motionBlur, compiled out ). There is no eye adaptation ( WP-J1, the owner's word ).
 
 ===========================================================================
 */
@@ -35,26 +35,72 @@ static const optionChoice_t choicesOverlay[] =
 	{ 3, "Detailed Timings" },
 };
 
-#if ID_MSAA
+// ---- the owner's word ( 2026-11-28 ): anisotropic filtering in the menu. r_textureAnisotropy ( r_maxAnisotropicFiltering in
+// C++, renamed in the console so a saved old default of 8 does not apply ) is read where an image's sampler is made and by the
+// lit passes' common samplers ( made at 16 before, whatever the cvar said; its default is 16, so the lit picture is the same
+// and the images' own samplers go from 8 to 16 ); a change makes both again at the end of the frame ( idRenderBackend::CheckCVars ), so the
+// row takes effect at once. 16 is the most a graphics card offers ( Vulkan's and D3D12's limit ) ----
+static const optionChoice_t choicesAnisotropy[] =
+{
+	{ 1, "Off" },
+	{ 2, "2x" },
+	{ 4, "4x" },
+	{ 8, "8x" },
+	{ 16, "16x" },
+};
+
+// ---- TRACK J ( WP-J32 ): SMAA removed and supersampling built ( the owner's word, plan row 367 ). Off is the value 0, set
+// from the console: shown, not offered ( the panel's Left / Right step takes a list in any order ) ----
+// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: the Method row is Yes ( MSAA + TAA; the default until 2026-12-05, then MSAA, the owner's setting ), MSAA, SSAA,
+// TAA; the Samples row ( r_msaa ) for Yes and MSAA, the Supersampling row for SSAA alone ----
 static const optionChoice_t choicesAntiAliasing[] =
 {
-	{ ANTI_ALIASING_NONE, "Off" },
-	{ ANTI_ALIASING_SMAA_1X, "SMAA 1x" },
+	{ ANTI_ALIASING_MSAA_TAA, "Yes" },
+	{ ANTI_ALIASING_MSAA, "MSAA" },
+	{ ANTI_ALIASING_SSAA, "SSAA" },
 	{ ANTI_ALIASING_TAA, "TAA" },
-	{ ANTI_ALIASING_TAA_SMAA_1X, "TAA + SMAA 1x" },
-	{ ANTI_ALIASING_MSAA_2X, "MSAA 2x" },
-	{ ANTI_ALIASING_MSAA_4X, "MSAA 4x" },
 };
-static const int TAA_MODES = V( ANTI_ALIASING_TAA ) | V( ANTI_ALIASING_TAA_SMAA_1X );
-#else
-static const optionChoice_t choicesAntiAliasing[] =
+static const optionChoice_t shownAntiAliasing[] =
 {
-	{ ANTI_ALIASING_NONE, "Off" },
-	{ ANTI_ALIASING_SMAA_1X, "SMAA 1x" },
-	{ ANTI_ALIASING_TAA, "TAA" },
+	{ ANTI_ALIASING_NONE, "Off ( console )" },
 };
-static const int TAA_MODES = V( ANTI_ALIASING_TAA );
-#endif
+static const int TAA_MODES = V( ANTI_ALIASING_TAA ) | V( ANTI_ALIASING_MSAA_TAA );
+static const int SUPERSAMPLE_MODES = V( ANTI_ALIASING_SSAA );
+static const int MSAA_MODES = V( ANTI_ALIASING_MSAA_TAA ) | V( ANTI_ALIASING_MSAA );
+// the Samples row: r_msaa. A count the graphics card cannot make for the scene's formats is greyed out ( phase B ), and one
+// the memory cap r_msaaMaxMB halves at the window's size ( 8x at 3840 x 2160 at the default cap; the reviews of phase B ),
+// each with its reason; typed in the console such a count runs as the one it falls to ( the console says so, msaaInfo shows it )
+extern const char* R_MsaaCountUnavailable( int samples );
+static const optionChoice_t choicesMsaa[] =
+{
+	{ 2, "2x" },
+	{ 4, "4x" },
+	{ 8, "8x" },
+};
+static const optionChoice_t shownMsaa[] =
+{
+	{ 3, "2x ( console: 3 )" },
+	{ 5, "4x ( console: 5 )" },
+	{ 6, "4x ( console: 6 )" },
+	{ 7, "4x ( console: 7 )" },
+};
+// ---- END TRACK J ----
+
+// the Supersampling row: r_supersample in quarters an axis ( OPTF_QUARTERS ). The names count pixels ( the owner's
+// ruling of plan row 363 ): 2x is 1.5 an axis, 4x is 2. 1.5x ( 1.25 an axis ) is not offered: the package's measure found it
+// blurrier than TAA alone; other factors are set from the console and shown by name
+static const optionChoice_t choicesSupersample[] =
+{
+	{ 6, "2x" },
+	{ 8, "4x" },
+};
+static const optionChoice_t shownSupersample[] =
+{
+	{ 4, "1x ( console )" },
+	{ 5, "1.5x ( console )" },
+	{ 7, "3x ( console )" },
+};
+// ---- END TRACK J ----
 
 static const optionChoice_t choicesHistoryTaps[] =
 {
@@ -135,6 +181,84 @@ static const optionChoice_t choicesBloodReflections[] =
 	{ 1, "Dynamic ( SSR )" },
 };
 
+// ---- GTAO ( 2026-12-03 ): the Ambient Occlusion section's lists. The occlusion is GTAO ( Passes/GtaoPass.h; the SSAO it
+// replaced is removed, the owner's order ). A row that reads By Quality or -1 follows the Quality row ----
+static const optionChoice_t choicesGtaoQuality[] =
+{
+	{ 0, "Low" },
+	{ 1, "Medium" },
+	{ 2, "High" },
+	{ 3, "Ultra" },
+};
+
+static const optionChoice_t choicesGtaoResolution[] =
+{
+	{ -1, "By Quality" },
+	{ 0, "Full" },
+	{ 1, "Half ( Checkerboard )" },
+	{ 2, "Quarter" },
+};
+
+static const optionChoice_t choicesGtaoSearch[] =
+{
+	{ -1, "By Quality" },
+	{ 0, "Horizons" },
+	{ 1, "Visibility Bitmasks" },
+};
+
+static const optionChoice_t choicesGtaoDenoise[] =
+{
+	{ -1, "By Quality" },
+	{ 0, "None" },
+	{ 1, "Spatial" },
+	{ 2, "Temporal" },
+	{ 3, "Spatial + Temporal" },
+};
+
+static const optionChoice_t choicesGtaoKernel[] =
+{
+	{ -1, "By Quality" },
+	{ 0, "3 x 3 Edge-Aware" },
+	{ 1, "Surface-Aligned" },
+};
+
+static const optionChoice_t choicesGtaoPasses[] =
+{
+	{ -1, "By Quality" },
+	{ 1, "Sharp" },
+	{ 2, "Medium" },
+	{ 3, "Soft" },
+};
+
+static const optionChoice_t choicesGtaoUpscale[] =
+{
+	{ -1, "By Quality" },
+	{ 0, "Bilateral" },
+	{ 1, "Lanczos" },
+};
+
+static const optionChoice_t choicesGtaoThickness[] =
+{
+	{ 0, "Uniform" },
+	{ 1, "Linear" },
+};
+
+static const optionChoice_t choicesGtaoWeapon[] =
+{
+	{ 0, "Receives and Casts" },
+	{ 1, "Casts Only" },
+	{ 2, "Receives Only" },
+	{ 3, "Excluded" },
+};
+// ---- GTAO end ----
+
+// TRACK K ( WP-K6 ): the blood stage's strength
+static const optionChoice_t choicesBloodTone[] =
+{
+	{ 1, "By Angle ( Fresnel )" },
+	{ 0, "Classic" },
+};
+
 static const optionChoice_t choicesFogQuality[] =
 {
 	{ -1, "Custom" },
@@ -145,7 +269,9 @@ static const optionChoice_t choicesFogQuality[] =
 
 // greyed-out reasons, shared by many rows
 static const char* NEEDS_DOOM3_MODE = "Needs the render mode Doom 3 ( Retro Looks ).";
-static const char* NEEDS_TAA = "Needs TAA.";
+static const char* NEEDS_TAA = "Needs Yes or TAA.";		// TRACK J ( WP-J32 ): Yes runs TAA too
+static const char* NEEDS_SSAA = "Needs SSAA.";		// TRACK J ( WP-J32; WP-J17: SSAA alone )
+static const char* NEEDS_MSAA = "Needs Yes or MSAA.";		// TRACK J ( WP-J17 )
 static const char* NEEDS_BLOOM = "Needs Bloom on.";
 // ---- WP-J21, WP-J24: the bloom's gate and its convolution ----
 static const char* NEEDS_FFT = "Needs Fourier Bloom on.";
@@ -181,6 +307,22 @@ static const optionChoice_t choicesBloomShape[] =
 // ---- END WP-J21, WP-J24 ----
 static const char* NEEDS_SHADOWS = "Needs Shadows on.";
 static const char* NEEDS_FOG = "Needs Volumetric Fog on.";
+// ---- MS ( P1 ) ----
+static const optionChoice_t choicesDiffuseModel[] =
+{
+	{ 0, "Lambert" },
+	{ 1, "Oren-Nayar" },
+	{ 2, "Minnaert" },
+	{ 3, "Chan" },
+	{ 4, "Burley" },
+};
+static const char* NEEDS_OREN_NAYAR = "Needs the Oren-Nayar diffuse model.";
+static const char* NEEDS_MINNAERT = "Needs the Minnaert diffuse model.";
+static const char* NEEDS_CHAN = "Needs the Chan diffuse model.";
+static const char* NEEDS_BURLEY = "Needs the Burley diffuse model.";
+static const char* NEEDS_SPECAA = "Needs Highlight Antialiasing on.";		// MS ( T1 strength )
+static const char* NEEDS_NORMAL_VARIANCE = "Needs Distant Bump Roughness on.";		// TRACK J ( WP-J12b )
+// ---- END MS ----
 
 /*
 ========================
@@ -225,8 +367,43 @@ static void BuildTable()
 	.Desc( "An even fill light, so that unlit corners are not pure black; the reflections' ambient rides on it. 0 is classic Doom 3 darkness." );
 
 	AddSection( "Anti-Aliasing", 0 );
-	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Summary( "" )
-	.Desc( "Smooths jagged edges. SMAA finds edges in one frame; TAA averages jittered frames over time for steadier edges." );
+	// ---- TRACK J ( WP-J32 ): Off is shown by name; the factor's value is in the header only where its row acts
+	// ( OPTF_SUMMARY_LIVE ); every row takes effect at once ( the targets are made again at the head of the next frame ) ----
+	// ---- TRACK J ( WP-J17 ): the owner's four methods, Yes ( MSAA + TAA ), MSAA, SSAA, TAA; Samples acts for Yes and MSAA,
+	// Supersampling for SSAA ----
+	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Shown( shownAntiAliasing ).Summary( "" )
+	.Desc( "Smooths jagged edges. Yes: MSAA and TAA together, the crisp edges of MSAA with TAA's steadiness in motion. MSAA: several samples at every edge, resolved within the frame: nothing carried between frames, no blur; it smooths the edges of geometry, not the shimmer inside surfaces. SSAA: supersampling alone, the whole scene drawn at more pixels and averaged down. TAA: averages jittered frames over time, the cheapest. Off is set from the console ( r_antiAliasing 0 )." );
+	Choice( "Samples", "r_msaa", choicesMsaa ).Shown( shownMsaa ).Flags( OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", MSAA_MODES, NEEDS_MSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Available( R_MsaaCountUnavailable )
+	.Desc( "MSAA's samples a pixel: more give smoother edges and thin lines at more cost to the graphics card. 4x is the default; 8x costs about twice 4x. A count the card cannot make, or one whose images would pass the memory cap at this window's size, is greyed out, with the reason under the pointer." );
+	Choice( "Supersampling", "r_supersample", choicesSupersample ).Shown( shownSupersample ).Flags( OPTF_QUARTERS | OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", SUPERSAMPLE_MODES, NEEDS_SSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "Draws the scene at more pixels than the window and averages them down: 2x is 1.5 times the width and the height, 4x twice. The cost is the graphics card's: 2x costs about as much as everything else in the frame, 4x more." );
+	// ---- END TRACK J ----
+	Choice( "Texture Filtering", "r_textureAnisotropy", choicesAnisotropy )
+	.Desc( "Anisotropic filtering: floors and walls seen at a shallow angle stay sharp into the distance instead of blurring. 16x is the default; lower is softer in the distance and a little cheaper for the graphics card. It works on textures, which MSAA does not touch, and takes effect at once." );
+	// ---- MS ( P1, lane M ): moved here from Lighting & Shading with the highlight rows ( the owner, 2026-12-01 ) ----
+	Toggle( "Sharper Texture Mips", "image_mipFilter" ).Flags( OPTF_MAP_RELOAD )
+	.Desc( "Builds the smaller copies of textures that have a source picture with correct colour, no darkening with distance, chains down to 1 x 1, fences and leaves that keep their holes and wires, and a crisper filter. Shipped textures without a source keep their shipped copies. Takes effect for textures loaded afterwards; the console's reloadImages applies it now." );
+	// ---- END MS ----
+	// ---- MS ( P1 ): the highlight rows, moved here from Lighting & Shading ( the owner, 2026-12-01: "under the AA tab instead
+	// of being lumped with the shading models" ) ----
+	Toggle( "Highlight Antialiasing", "r_specularAA" )
+	.Desc( "Widens specular roughness where the shading normal turns steeply across a pixel, reducing highlight shimmer on bumpy surfaces; acts on highlights only ( texture colour shimmer is untouched ) and is best judged in MSAA mode while moving." );
+	// ---- MS ( T1 strength, 2026-11-30 ) ----
+	Slider( "Highlight Antialiasing Strength", "r_specularAAStrength", 0.25f, 2.0f, 0.05f, "%.2f" ).Parent( "r_specularAA", V( 1 ), NEEDS_SPECAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "How much Highlight Antialiasing widens a highlight for a given turn of the bump across a pixel: 1 is the standard filter; higher calms the sparkle of bumpy surfaces further and spreads their finest glints into a broader sheen ( their average brightness stays about the same ), lower keeps more glint and more sparkle. The widening stays capped, so even at 2 bumpy surfaces keep a highlight." );
+	// ---- END MS ----
+	// ---- TRACK J ( WP-J12 ) ----
+	Toggle( "Distant Bump Roughness", "image_normalVariance" ).Flags( OPTF_MAP_RELOAD )
+	.Desc( "Bakes the bumpiness that the smaller copies of a normal map lose into the normal map itself ( your own textures carry it inside, written when the texture is converted; shipped textures get a side file beside each one, made the first time it loads ) and widens distant bumpy highlights by it, so far surfaces stop sparkling or reading as polished. Works together with Highlight Antialiasing under one shared limit. Textures that already carry it switch at once; the others take it at the next map load, or now with the console's reloadImages." );
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J12b ): back as an option, off by default ( 2026-12-01 ) ----
+	Toggle( "Stretched Distant Highlights", "r_normalVarianceAniso" ).Parent( "image_normalVariance", V( 1 ), NEEDS_NORMAL_VARIANCE )
+	.Desc( "Shapes the same distant widening by the direction of the bumps, so ridged, grooved or brushed metal keeps a long highlight across its ridges at a distance instead of a round blur. It costs about a tenth of a millisecond a frame at the default resolution, because the default shaders then give way to the option shaders." );
+	// ---- END TRACK J ----
+	Toggle( "Anisotropic Highlights", "r_anisotropicSpecular" )
+	.Desc( "Stretches highlights and probe reflections across the grain on brushed metal, hair and other materials with the anisotropy keyword." );
+	// ---- END MS ----
 	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How much of the past frames a pixel keeps: stronger is smoother and steadier, weaker is sharper in motion and shimmers more. It is 1 less the new frame's weight." );
 	Slider( "TAA Sharpening", "r_taaSharpen", 0.0f, 0.5f, 0.01f, "%.2f" ).Summary( "Sharpen" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
@@ -246,7 +423,7 @@ static void BuildTable()
 	Choice( "Bloom From", "r_bloomSource", choicesBloomSource ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Emitters and Fog: only what gives light glows ( lamps, screens, fire, flashes, and fog a light lights ), by the same threshold and strength. Everything Bright: anything above the threshold glows, lit walls and highlights included." );
 	Slider( "Strength", "r_bloomGlow", 0.0f, 1.0f, 0.01f, "%.2f" ).Summary( "Strength" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "How bright the glow is; 0 draws none. The owner's setting is 0.24." );
+	.Desc( "How bright the glow is; 0 draws none. 0.35, the owner's setting, is the default." );
 	Slider( "Tail", "r_bloomGlowTail", 0.25f, 1.0f, 0.01f, "%.2f" ).Summary( "Tail" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How far the glow reaches: low is a tight glow, 1 a wide halo. The owner's setting is 0.34. Under Fourier Bloom: the shaped glow's share of the bloom ( a third at 0.34 ); Spike Length or Glow Radius sets its reach." );
 	Toggle( "Fourier Bloom", "r_bloomFFT" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
@@ -297,8 +474,11 @@ static void BuildTable()
 	.Desc( "As Bloom From: under Emitters and Fog the weapon's own lights and its muzzle flash glow and its lit metal does not; under Everything Bright it gives no glow. Glows: like the world, a halo against the dark. No Glow: none at all." );
 
 	AddSection( "Post Effects", 0 );
-	Toggle( "Filmic Finish", "r_useFilmicPostFX" ).Summary( "Filmic" ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
-	.Desc( "A slight colour fringe toward the screen's edges and a fine moving dither that hides banding." );
+	// ---- TRACK J ( WP-J3 ): the grain's bar in place of the Filmic Finish toggle; r_useFilmicPostFX leaves the panel
+	// ( the gates' switch, the console's ), and its 0 greys the bar out ----
+	Slider( "Film Grain", "r_filmGrain", 0.0f, 0.1f, 0.001f, "%.3f" ).Summary( "Grain" ).Parent( "r_useFilmicPostFX", V( 1 ), "Off while r_useFilmicPostFX is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "A fine grain over the picture, as on film, new every moment: strongest in the mid-tones, none in pure black or white, and colours keep their hue. 0 is none; 0.03 by default." );
+	// ---- END TRACK J ----
 	Choice( "CRT Filter", "r_useCRTPostFX", choicesCRT ).Summary( "CRT" )
 	.Desc( "Draws the picture as an old CRT screen: scanlines, glow and colour bleed, in three styles." );
 	Choice( "CRT Curvature", "r_crtCurvature", choicesCRTCurvature ).Parent( "r_useCRTPostFX", V( 1 ) | V( 2 ) | V( 3 ), "Needs a CRT filter." )
@@ -308,7 +488,7 @@ static void BuildTable()
 
 	AddSection( "Retro Looks", 0 );
 	Choice( "Render Mode", "r_renderMode", choicesRenderMode ).Summary( "" )
-	.Desc( "The palettes and resolutions of old machines. Any mode but Doom 3 turns TAA, the bloom and the filmic finish off." );
+	.Desc( "The palettes and resolutions of old machines. Any mode but Doom 3 turns TAA, the bloom and the film grain off." );	// WP-J3: the grain's name
 	Slider( "Retro Dither", "r_retroDitherScale", 0.0f, 1.0f, 0.05f, "%.2f" ).Parent( "r_renderMode", V( 1 ) | V( 2 ) | V( 3 ) | V( 4 ) | V( 5 ) | V( 6 ) | V( 7 ) | V( 8 ), "Needs a retro palette mode." )
 	.Desc( "How strongly the retro palette is dithered: higher hides colour banding with a coarser pattern." );
 	Slider( "PSX Vertex Wobble", "r_psxVertexJitter", 0.0f, 0.75f, 0.05f, "%.2f" ).Parent( "r_renderMode", V( 9 ), "Needs the Sony PSX mode." )
@@ -321,6 +501,42 @@ static void BuildTable()
 	//
 	// right column
 	//
+
+	// ---- MS ( P1 ) ----
+	AddSection( "Lighting & Shading", 1 );
+	Choice( "Diffuse Model", "r_diffuseModel", choicesDiffuseModel ).Summary( "" )
+	.Desc( "How direct lights shade matte surfaces ( ambient stays Lambert; see Brightness & Ambient, Shadows, Ambient Occlusion, Reflections and Volumetric Fog for the rest of the pipeline ). Lambert is classic Doom 3. Oren-Nayar flattens rough stone and cloth and lifts edges lit from the camera's side. Minnaert darkens lit edges. Chan and Burley add rough retro-reflection ( brighter at edges facing a camera-side light ) and darken smooth grazing surfaces." );
+	Slider( "Rough Surface Flattening", "r_diffuseOrenNayarScale", 0.0f, 2.0f, 0.05f, "%.2f" ).Parent( "r_diffuseModel", V( 1 ), NEEDS_OREN_NAYAR ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "How strongly roughness flattens diffuse shading under Oren-Nayar: 0 equals Lambert, 1 is standard, 2 doubles the roughness weight." );
+	Slider( "Edge Darkening ( k )", "r_diffuseMinnaertK", 1.0f, 2.0f, 0.05f, "%.2f" ).Parent( "r_diffuseModel", V( 2 ), NEEDS_MINNAERT ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "Darkens the edges of lit shapes under Minnaert: 1 equals Lambert, higher deepens the limb darkening." );
+	Slider( "Retro-Reflection", "r_diffuseChanRetro", 0.0f, 1.0f, 0.05f, "%.2f" ).Parent( "r_diffuseModel", V( 3 ), NEEDS_CHAN ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "Strength of the rough retro-reflection term in the Chan diffuse model: 1 is the paper's full term, 0 turns it off." );
+	Toggle( "Energy-Normalised", "r_diffuseBurleyRenorm" ).Parent( "r_diffuseModel", V( 4 ), NEEDS_BURLEY ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	.Desc( "Switches Burley from Disney's 2012 form to Frostbite's energy-renormalised form, which is about 30 percent darker on fully rough surfaces." );
+	// ---- MS ( P1 ) ----
+	Toggle( "Unlit Side Stays Dark", "r_lightFacingGate" )
+	.Desc( "Fades direct light out within 7 degrees past a surface's back-facing edge so bumps on the unlit side do not catch lights behind them." );
+	Toggle( "Diffuse Yields to Highlights", "r_diffuseSpecularShare" )
+	.Desc( "On PBR surfaces, direct diffuse gives up the Fresnel share taken by the specular highlight, matching the ambient path ( skipped for Chan, Burley and nospecular lights )." );
+	// ---- END MS ----
+	// ---- TRACK J ( WP-J9 ) ----
+	Slider( "Microshadows", "r_aoMicroShadows", 0.0f, 1.0f, 0.05f, "%.2f" )
+	.Desc( "On a material with an occlusion map ( an _rmao image ), a light that grazes the surface is cut inside the map's crevices; a light shining straight into them is not. 0 turns it off, 1 is the full term. Materials without such a map do not change." );
+	// ---- END TRACK J ----
+	Toggle( "Light Grid Ambient", "r_useLightGrid" )
+	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );
+	// ---- MS ( P1 ) ----
+	Slider( "Doom 3 Metal Blend", "r_legacyMetalRamp", 0.0f, 0.3f, 0.01f, "%.2f" )
+	.Desc( "Softens the Doom 3 specular-map metal threshold into a smooth ramp of this half-width so surfaces do not flip sharply across mips; 0.3, the widest, is the default; 0 is the old hard step." );
+	// ---- END MS ----
+	Slider( "View-Dependent Bump Contrast", "r_normalContrastScale", 0.0f, 2.0f, 0.05f, "%.2f" )
+	.Desc( "Scales how much bump contrast changes from head-on to grazing ( not a plain bump strength ): 0, the default, removes the view dependence ( a flat 1 ); 1 is the old contrast, 2 doubles it ( flatter head-on, stronger at grazing )." );
+	Slider( "Horizon Bend Strength", "r_horizonBendStrength", 0.0f, 5.0f, 0.1f, "%.1f" )
+	.Desc( "Bends steep bump normals toward the surface normal near a light's horizon to soften premature self-shadowing; acts on lights with a shadow map only. 0, the default, turns it off; 2.5 is the old bend." );
+	Slider( "Horizon Bend Offset", "r_horizonBendOffset", 0.0f, 0.5f, 0.01f, "%.2f" )
+	.Desc( "How far above the light's horizon the normal bend begins on shadow-mapped lights: higher starts bending earlier; 0 by default ( the bend is off ), 0.15 with the old bend." );
+	// ---- END MS ----
 
 	AddSection( "Shadows", 1 );
 	Choice( "Shadows", "r_skipShadows", choicesShadows ).Summary( "" )
@@ -349,24 +565,68 @@ static void BuildTable()
 	AddSection( "Ambient Occlusion", 1 );
 	Toggle( "Ambient Occlusion", "r_useSSAO" ).Summary( "" )
 	.Desc( "Darkens creases, corners and the places where things touch, in the ambient light." );
-	Slider( "Radius", "r_ssaoRadiusWorld", 0.25f, 3.0f, 0.05f, "%.2f m" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
-	.Desc( "How far round a point the occlusion looks: larger darkens broader areas, smaller only tight creases." );
-	Slider( "Intensity", "r_ssaoAmount", 1.0f, 10.0f, 0.1f, "%.1f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
-	.Desc( "How dark the occluded places get." );
-	Slider( "Contrast", "r_ssaoPowerExponent", 0.5f, 4.0f, 0.1f, "%.1f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
-	.Desc( "Higher keeps the darkening in the deepest corners and clears it elsewhere; lower spreads a softer grey." );
+	// ---- GTAO ( 2026-12-03 ): quality first ( low to ultra ), then the look, then each lane of the quality for those who want it ----
+	Choice( "Quality", "r_gtaoQuality", choicesGtaoQuality ).Summary( "" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Low searches a quarter of the pixels and upscales: the fastest. Medium searches every second pixel, the other half the next frame. High searches every pixel with more samples. Ultra adds visibility bitmasks and a surface-aligned filter: the truest and by far the dearest." );
+	Slider( "Radius", "r_gtaoRadius", 0.1f, 3.0f, 0.05f, "%.2f m" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "How far round a point occluders are looked for: larger darkens broader areas, smaller only tight creases." );
+	Slider( "Intensity", "r_gtaoIntensity", 0.0f, 2.0f, 0.05f, "%.2f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "How much of the computed darkening is applied." );
+	Slider( "Contrast", "r_gtaoPower", 0.5f, 5.0f, 0.1f, "%.1f" ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Higher deepens the occluded places; lower leaves a softer grey." );
+	Choice( "Resolution", "r_gtaoResolution", choicesGtaoResolution ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "How many pixels are searched: Half is a checkerboard filled from its neighbours in the same frame, Quarter is upscaled. Halves and quarters the search's cost." );
+	SliderInt( "Slices", "r_gtaoSlices", -1, 9, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Directions searched through each pixel; -1 follows Quality. More gives a smoother, steadier result for the same radius." );
+	SliderInt( "Steps", "r_gtaoSteps", -1, 16, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Depth samples along each side of a slice; -1 follows Quality. More finds small occluders inside the radius." );
+	Choice( "Search", "r_gtaoBitmask", choicesGtaoSearch ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Horizons treats everything behind a depth sample as solid. Visibility Bitmasks gives each sample a thickness, so light passes behind rails, bars and pipes and they stop casting halos; it wants more steps." );
+	Slider( "Thickness", "r_gtaoThickness", 0.02f, 2.0f, 0.01f, "%.2f m" ).Flags( OPTF_LOG | OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Visibility Bitmasks: how thick each visible surface is taken to be." );
+	Choice( "Thickness Grows", "r_gtaoThicknessMode", choicesGtaoThickness ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Uniform: the same thickness everywhere. Linear: the thickness set holds at 5 m and grows with the distance from the eye." );
+	Toggle( "Falloff", "r_gtaoFalloff" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "An occluder counts less as it nears the radius. Off keeps more contrast in crevices ( meant for Visibility Bitmasks )." );
+	Choice( "Denoising", "r_gtaoDenoise", choicesGtaoDenoise ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Spatial smooths within the frame and stops at depth edges. Temporal averages over the frames: it follows the camera, drops what was hidden, and cuts trails behind moving things." );
+	Choice( "Spatial Filter", "r_gtaoSpatialKernel", choicesGtaoKernel ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Surface-Aligned squeezes the filter to each surface's lean, so slanted floors keep their detail; it costs more." );
+	Choice( "Spatial Strength", "r_gtaoSpatialPasses", choicesGtaoPasses ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Passes of the spatial filter: one, two or three." );
+	Choice( "Upscaler", "r_gtaoUpscale", choicesGtaoUpscale ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Quarter resolution's way back: Lanczos follows the occlusion's edges with twelve depth-weighted taps, Bilateral blends the four nearest." );
+	Slider( "Least Radius on Screen", "r_gtaoMinRadiusPixels", 0.0f, 64.0f, 1.0f, "%.0f px" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "The search never shrinks under this many pixels, so distant surfaces keep some occlusion; 0 lets it shrink away." );
+	Slider( "Fade Start", "r_gtaoFadeStart", 0.0f, 200.0f, 1.0f, "%.0f m" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Where the occlusion begins to fade out with distance." );
+	Slider( "Fade End", "r_gtaoFadeEnd", 0.0f, 400.0f, 1.0f, "%.0f m" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Where it is gone, and no longer computed; 0 is no fade." );
+	Toggle( "Dithering", "r_gtaoDither" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Breaks up banding in smooth gradients of the occlusion." );
+	Choice( "View Weapon", "r_gtaoWeapon", choicesGtaoWeapon ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	.Desc( "Whether your weapon and hands take occlusion and cast it on the world. A material does the same for its surfaces with the keywords aoNoReceive and aoNoCast." );
+	// ---- GTAO end ----
 
 	AddSection( "Reflections", 1 );
-	Choice( "Blood Reflections", "r_useSSR", choicesBloodReflections ).Summary( "" )
-	.Desc( "Pools of blood and other bumpy reflective surfaces reflect what is on screen; Static shows the baked reflection probe only." );
-	Slider( "Reach", "r_ssrMaxDistance", 10.0f, 200.0f, 5.0f, "%.0f m" ).Parent( "r_useSSR", V( 1 ), "Needs Dynamic reflections." )
-	.Desc( "How far a reflection ray travels, and how many steps it may take: longer finds distant things and costs more for every reflecting pixel." );
-	Slider( "Step Size", "r_ssrStride", 1.0f, 32.0f, 1.0f, "%.0f px" ).Parent( "r_useSSR", V( 1 ), "Needs Dynamic reflections." )
-	.Desc( "Pixels a step: smaller finds thin contacts and reaches less far; larger reaches further and misses detail." );
-	Slider( "Thickness", "r_ssrZThickness", 0.5f, 16.0f, 0.5f, "%.1f" ).Flags( OPTF_LOG ).Parent( "r_useSSR", V( 1 ), "Needs Dynamic reflections." )
-	.Desc( "How thick things are taken to be behind their front: higher fills holes in reflections and may reflect what should be hidden." );
-	Slider( "Dither", "r_ssrJitter", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSR", V( 1 ), "Needs Dynamic reflections." )
-	.Desc( "Starts each ray at a random offset: trades the step bands for fine noise, which TAA smooths." );
+	// ---- TRACK K ( WP-K6 ): "Blood Reflections" ( r_useSSR ) renamed Screen Reflections and moved onto r_ssr, which runs
+	// track K's reflections ( materials with the keyword ssr ) and gives the blood stage its colour; r_useSSR stays as the
+	// blood stage's own trace, under it ----
+	Choice( "Screen Reflections", "r_ssr", choicesBloodReflections ).Summary( "" )
+	.Desc( "Surfaces whose material asks for it, and pools of blood, reflect what is on screen; Static shows the baked reflection probes only." );
+	Toggle( "Blood Screen Trace", "r_useSSR" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." )
+	.Desc( "Pools of blood trace their own reflection on the screen; off, they show the baked probe only." );
+	Choice( "Blood Strength", "r_ssrBloodTone", choicesBloodTone )
+	.Desc( "How strongly blood reflects. By Angle: as any wet non-metal, faint seen from above and strong at a low angle. Classic: the old darkened curve, which cuts off bright lights." );
+	Slider( "Reach", "r_ssrMaxDistance", 10.0f, 200.0f, 5.0f, "%.0f m" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." )
+	.Desc( "How far a reflection ray travels: longer finds distant things and costs more for every reflecting pixel." );
+	Slider( "Step Size", "r_ssrStride", 1.0f, 32.0f, 1.0f, "%.0f px" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	.Desc( "Blood's rays, pixels a step: smaller finds thin contacts and reaches less far; larger reaches further and misses detail." );
+	Slider( "Thickness", "r_ssrZThickness", 0.5f, 16.0f, 0.5f, "%.1f" ).Flags( OPTF_LOG ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	.Desc( "Blood's rays: how thick things are taken to be behind their front: higher fills holes in reflections and may reflect what should be hidden." );
+	Slider( "Dither", "r_ssrJitter", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	.Desc( "Blood's rays start at a random offset that changes every frame: trades the step bands for fine noise, which TAA smooths." );
+	// ---- TRACK K end ----
 
 	AddSection( "Volumetric Fog", 1 );
 	Toggle( "Volumetric Fog", "r_volumetricFog" ).Summary( "" )
@@ -381,6 +641,10 @@ static void BuildTable()
 	.Desc( "How far the fog grid reaches, in units; there is no volumetric fog beyond it. Longer spreads the same slices thinner." );
 	Slider( "Glow Direction", "r_volumetricFogAnisotropy", -0.9f, 0.9f, 0.05f, "%.2f" ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )
 	.Desc( "Above 0, lit fog is brighter looking toward the light ( strong shafts and halos ); 0 is the same from every side; below 0, brighter looking away." );
+	// ---- TRACK J ( WP-J23 ): the albedo of the fog lights without a fog_albedo key ----
+	Slider( "Fog Light Scatter", "r_volumetricFogLightAlbedo", 0.0f, 1.0f, 0.05f, "%.2f" ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )
+	.Desc( "How much of a fog light's fog scatters the light of the lamps inside it and the ambient light, on top of its own colour: 0 draws it as the classic fog pass does ( colour only ). A light's own fog_albedo key wins." );
+	// ---- TRACK J end ----
 	Slider( "Smoothing", "r_volumetricFogHistoryWeight", 0.0f, 0.95f, 0.05f, "%.2f" ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )
 	.Desc( "The share of last frame's fog kept: higher is smooth and steady, lower follows moving lights faster and is noisier." );
 	Toggle( "Fog Shadows", "r_volumetricFogShadows" ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )

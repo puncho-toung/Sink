@@ -34,11 +34,30 @@ If you have questions concerning this license or the applicable additional terms
 Texture2D	 t_BaseColor	: register( t0 VK_DESCRIPTOR_SET( 1 ) );
 SamplerState s_Sampler		: register( s0 VK_DESCRIPTOR_SET( 2 ) );
 
+// ---- WP-E1 ( Wave 2C ): the emissive stage's mask: the material's own specular map, bound by the stage loop ----
+#if defined( USE_EMISSIVE ) && USE_EMISSIVE
+#if defined( USE_SOFT_PARTICLE ) && USE_SOFT_PARTICLE
+#error USE_EMISSIVE and USE_SOFT_PARTICLE cannot both be active in texture_color.ps.hlsl
+#endif
+Texture2D t_EmissiveMask : register( t1 VK_DESCRIPTOR_SET( 1 ) );
+#endif
+// ---- END WP-E1 ----
+
 #if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
 	// the froxel fog permutation ( D33 ): bound by the stage loop after the fog view's apply ( V5, D20, D35 )
 #define FROXEL_FOG_SET 3
 #include "froxel_fog.inc.hlsl"
 #endif
+// ---- TRACK T ( WP-T1 ) ----
+#if defined( USE_SOFT_PARTICLE ) && USE_SOFT_PARTICLE
+#if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
+#define SOFT_PARTICLE_SET 4
+#else
+#define SOFT_PARTICLE_SET 3
+#endif
+#include "softparticle.inc.hlsl"
+#endif
+// ---- END TRACK T ----
 
 struct PS_IN {
 	float4 position		: SV_POSITION;
@@ -66,8 +85,64 @@ void main( in PS_IN fragment, out PS_OUT result )
 	}
 
 	float4 color = t_BaseColor.Sample( s_Sampler, uv ) * fragment.color;
+#if defined( USE_ALPHA_TO_COVERAGE ) && USE_ALPHA_TO_COVERAGE
+	// ---- TRACK J ( WP-J17 ): the multisampled prepass's alpha-tested stage with alpha to coverage: the alpha's distance from
+	// the test's value in units of its own screen-space change, so the cut-out edge is about a pixel wide whatever the
+	// texture's scale and mip, centred on the edge the plain test cuts. Its alpha then masks the samples written ( the
+	// pipeline's alpha to coverage ), so N samples give N + 1 levels along the edge, and every later pass draws depth-equal
+	// against them. The colour is the prepass's black, as the plain test writes for a stage whose colour is black ----
+	// an alpha of 0 under a test above 0 covers nothing, as the plain test cuts it, even where the alpha does not change
+	// over the pixel and the test is within half a step of 0 ( a fade's first frames; the Neon review's 5 )
+	const float coverage = ( color.a - pc.rpAlphaTest.x ) / max( fwidth( color.a ), 1.0 / 256.0 ) + 0.5;
+	clip( ( color.a <= 0.0 && pc.rpAlphaTest.x > 0.0 ) ? -1.0 : coverage );
+	result.color = float4( 0.0, 0.0, 0.0, saturate( coverage ) );
+	// ---- END TRACK J ----
+#else
 	clip( color.a - pc.rpAlphaTest.x );
 	result.color = sRGBAToLinearRGBA( color );
+#endif
+
+	// ---- WP-E1 ( Wave 2C ): the baked emission. rpAlphaTest.y is the material's emissive expression times its per-entity
+	// dial, so an HDR intensity above 1 passes straight through to the target and on into the fog and the glow terms below.
+	// rpAlphaTest.z is how hard the mask bites and rpAlphaTest.w which channel of the specular map it reads ( 0 = none,
+	// 1 = gloss, 2 = roughness, 3 = specular luminance ) ----
+#if defined( USE_EMISSIVE ) && USE_EMISSIVE
+	{
+		float mask = 1.0;
+		const float maskStrength = pc.rpAlphaTest.z;
+		const float maskMode = pc.rpAlphaTest.w;
+		if( maskStrength > 0.0 && maskMode >= 0.5 )
+		{
+			const float3 specSample = t_EmissiveMask.Sample( s_Sampler, uv ).rgb;
+			if( maskMode < 1.5 )
+			{
+				mask = 1.0 - specSample.r;
+			}
+			else if( maskMode < 2.5 )
+			{
+				mask = specSample.r;
+			}
+			else
+			{
+				mask = dot( specSample, float3( 0.2126, 0.7152, 0.0722 ) );
+			}
+		}
+		result.color.rgb *= pc.rpAlphaTest.y * lerp( 1.0, mask, maskStrength );
+	}
+#endif
+	// ---- END WP-E1 ----
+// ---- TRACK T ( WP-T1 ) ----
+#if defined( USE_SOFT_PARTICLE ) && USE_SOFT_PARTICLE
+	result.color = SoftParticleApply( result.color, fragment.position );
+	if( pc.rpAlphaTest.w >= 0.5 )
+	{
+#if defined( USE_GLOW ) && USE_GLOW
+		result.glow = float4( 0.0, 0.0, 0.0, 0.0 );
+#endif
+		return;
+	}
+#endif
+// ---- END TRACK T ----
 
 #if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
 	// V5: the stage seen through the fog to its own depth, by the blend kind the stage loop set in rpTexGen0Enabled.y

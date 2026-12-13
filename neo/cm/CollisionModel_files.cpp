@@ -664,9 +664,7 @@ bool idCollisionModelManagerLocal::LoadCollisionModelFile( const char* name, uns
 	// if we are reloading the same map, check the timestamp
 	// and try to skip all the work
 
-	idStr extension;
-	idStr( fileName ).ExtractFileExtension( extension );
-	if( ( extension.Icmp( GLTF_GLB_EXT ) == 0 ) || ( extension.Icmp( GLTF_EXT ) == 0 ) )
+	if( gltfManager::IsGltfFile( fileName ) )
 	{
 		int id;
 		idStr tmp;

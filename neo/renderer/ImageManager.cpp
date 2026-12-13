@@ -397,8 +397,10 @@ Finds or loads the given image, always returning a valid image pointer.
 Loading of the image may be deferred for dynamic loading.
 ==============
 */
+// ---- MS ( M3 ) ----
 idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filter,
-		textureRepeat_t repeat, textureUsage_t usage, cubeFiles_t cubeMap, int cubeMapSize )
+		textureRepeat_t repeat, textureUsage_t usage, cubeFiles_t cubeMap, int cubeMapSize, byte coverageThreshold )
+// ---- END MS ----
 {
 	DeclMediaLookup();
 
@@ -456,6 +458,15 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 				// If an image is used differently then we need 2 copies of it because usage affects the way it's compressed and swizzled
 				continue;
 			}
+			// ---- MS ( M3 ) ----
+			// keyed by the threshold in both modes ( review fix, Neon 3 and Opus 3 ): a live flip to mode 1 and
+			// reloadImages then rebuild each material's own coverage. Mode 0's file and pictures are unchanged ( its name
+			// holds no threshold ); a picture used at two thresholds is loaded twice
+			if( usage == TD_COVERAGE && image->opts.coverageThreshold != coverageThreshold )
+			{
+				continue;
+			}
+			// ---- END MS ----
 
 			image->usage = usage;
 			image->levelLoadReferenced = true;
@@ -480,6 +491,9 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 	image->usage = usage;
 	image->filter = filter;
 	image->repeat = repeat;
+	// ---- MS ( M3 ) ----
+	image->opts.coverageThreshold = ( usage == TD_COVERAGE ) ? coverageThreshold : 0;
+	// ---- END MS ----
 
 	image->levelLoadReferenced = true;
 
@@ -665,6 +679,9 @@ PurgeAllImages
 */
 void idImageManager::PurgeAllImages()
 {
+#if !defined( DMAP )
+	backEnd.SsrRtInvalidateImages();
+#endif
 	for( int i = 0; i < images.Num() ; i++ )
 	{
 		images[ i ]->PurgeImage();
@@ -678,6 +695,9 @@ ReloadImages
 */
 void idImageManager::ReloadImages( bool all, nvrhi::ICommandList* commandList )
 {
+#if !defined( DMAP )
+	backEnd.SsrRtInvalidateImages();
+#endif
 	for( int i = 0 ; i < images.Num() ; i++ )
 	{
 		images[ i ]->Reload( all, commandList );
@@ -826,6 +846,7 @@ void idImageManager::BeginLevelLoad()
 	imageLevelLoadCount++;
 	const int grace = common->LevelKeepGrace();
 	insideLevelLoad = true;
+	int settingsPurged = 0;		// TRACK J ( WP-J12 )
 
 	for( int i = 0 ; i < images.Num() ; i++ )
 	{
@@ -837,7 +858,24 @@ void idImageManager::BeginLevelLoad()
 			continue;
 		}
 
-		if( grace == 0 && !image->referencedOutsideLevelLoad && image->IsLoaded() )
+		// ---- TRACK J ( WP-J12 ): review fix F2 ----
+		// loaded under an image_mipFilter or image_normalVariance since changed, or waiting for its normal-variance side
+		// file ( F1 ): purged whatever its grace. An image referenced outside a level load is loaded again by the next
+		// LoadLevelImages, on the main thread, where the side file can be made; a level-only one only when the next map
+		// references it, in the level load proper ( fix check G1: not the whole previous level, before the loading screen )
+		bool purgedForSettings = false;
+#if !defined( DMAP )
+		if( image->PrepareSettingsReload() )
+		{
+			image->reloadAtLevelLoad = image->referencedOutsideLevelLoad;
+			image->PurgeImage();
+			purgedForSettings = true;
+			settingsPurged++;
+		}
+#endif
+		// ---- END TRACK J ----
+
+		if( !purgedForSettings && grace == 0 && !image->referencedOutsideLevelLoad && image->IsLoaded() )
 		{
 			image->PurgeImage();
 			//idLib::Printf( "purging %s\n", image->GetName() );
@@ -849,6 +887,13 @@ void idImageManager::BeginLevelLoad()
 
 		image->levelLoadReferenced = false;
 	}
+
+	// ---- TRACK J ( WP-J12 ) ----
+	if( settingsPurged > 0 )
+	{
+		common->Printf( "idImageManager::BeginLevelLoad: %d images loaded under a changed image_mipFilter or image_normalVariance purged\n", settingsPurged );
+	}
+	// ---- END TRACK J ----
 }
 
 
@@ -894,11 +939,16 @@ void idImageManager::Preload( const idPreloadManifest& manifest, const bool& map
 		//fileSystem->StartPreload( preloadImageFiles );
 
 		// count
+		// ---- MS ( M3 ) ----
+		// in both modes ( review fix ): a preload carries no threshold, so the material's own request makes the image
+		const bool skipCoveragePreload = true;
+		// ---- END MS ----
 		int numPreload = 0;
 		for( int i = 0; i < manifest.NumResources(); i++ )
 		{
 			const preloadEntry_s& p = manifest.GetPreloadByIndex( i );
-			if( p.resType == PRELOAD_IMAGE && !ExcludePreloadImage( p.resourceName ) )
+			if( p.resType == PRELOAD_IMAGE && !ExcludePreloadImage( p.resourceName )
+					&& !( skipCoveragePreload && ( textureUsage_t )p.imgData.usage == TD_COVERAGE ) )
 			{
 				numPreload++;
 			}
@@ -910,7 +960,8 @@ void idImageManager::Preload( const idPreloadManifest& manifest, const bool& map
 		for( int i = 0; i < manifest.NumResources(); i++ )
 		{
 			const preloadEntry_s& p = manifest.GetPreloadByIndex( i );
-			if( p.resType == PRELOAD_IMAGE && !ExcludePreloadImage( p.resourceName ) )
+			if( p.resType == PRELOAD_IMAGE && !ExcludePreloadImage( p.resourceName )
+					&& !( skipCoveragePreload && ( textureUsage_t )p.imgData.usage == TD_COVERAGE ) )
 			{
 				globalImages->ImageFromFile( p.resourceName, ( textureFilter_t )p.imgData.filter, ( textureRepeat_t )p.imgData.repeat, ( textureUsage_t )p.imgData.usage, ( cubeFiles_t )p.imgData.cubeMap );
 				numLoaded++;
@@ -958,6 +1009,7 @@ int idImageManager::LoadLevelImages( bool pacifier )
 	}
 
 	int	loadCount = 0;
+	int settingsReloads = 0;		// TRACK J ( WP-J12 )
 	for( int i = 0 ; i < images.Num() ; i++ )
 	{
 		idImage* image = images[ i ];
@@ -972,14 +1024,25 @@ int idImageManager::LoadLevelImages( bool pacifier )
 			continue;
 		}
 
-		if( image->levelLoadReferenced && !image->IsLoaded() )
+		// ---- TRACK J ( WP-J12 ): review fix F2, and the images BeginLevelLoad purged for a setting that it would have kept ----
+		if( ( image->levelLoadReferenced || image->reloadAtLevelLoad ) && !image->IsLoaded() )
 		{
 			loadCount++;
+			settingsReloads += image->reloadAtLevelLoad ? 1 : 0;
 			image->ActuallyLoadImage( false, commandList );
 		}
+		image->reloadAtLevelLoad = false;
+		// ---- END TRACK J ----
 	}
 
 	globalImages->LoadDeferredImages( commandList );
+
+	// ---- TRACK J ( WP-J12 ) ----
+	if( settingsReloads > 0 )
+	{
+		common->Printf( "idImageManager::LoadLevelImages( %s ): %d images purged for a changed image_mipFilter or image_normalVariance loaded again\n", pacifier ? "level" : "loading screen", settingsReloads );
+	}
+	// ---- END TRACK J ----
 
 	commandList->close();
 

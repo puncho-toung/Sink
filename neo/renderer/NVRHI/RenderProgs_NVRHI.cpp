@@ -631,6 +631,8 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 	return;
 }
 
+idCVar r_decouplePushConstants( "r_decouplePushConstants", "1", CVAR_RENDERER | CVAR_BOOL, "push constants on uniform changes without forcing full graphics state rebind" );
+
 // Only updates the constant buffer if it was updated at all
 bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList, bool bindingLayoutTypeChanged )
 {
@@ -639,7 +641,8 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 	// SRS - If push constants enabled, skip writing the constant buffer but return state change indicator
 	if( layoutTypeAttributes[bindingLayoutType].pcEnabled )
 	{
-		return uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged;
+		//puncho - a push is not a pipeline change, so only the layout switch needs the full state rebind
+		return r_decouplePushConstants.GetBool() ? bindingLayoutTypeChanged : ( uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged );
 	}
 	// RB: It would be better to NUM_BINDING_LAYOUTS uniformsChanged entrys but we don't know the current binding layout type when we set the uniforms.
 	// The vkDoom3 backend even didn't bother with this and always fired the uniforms for each draw call.
@@ -676,6 +679,12 @@ void idRenderProgManager::CommitPushConstants( nvrhi::ICommandList* commandList,
 
 		uniformsChanged[bindingLayoutType] = false;
 	}
+}
+
+//puncho - whether this layout's uniforms are waiting to be pushed ( CommitPushConstants clears the flag ).
+bool idRenderProgManager::PushConstantsDirty( int bindingLayoutType ) const
+{
+	return layoutTypeAttributes[bindingLayoutType].pcEnabled && uniformsChanged[bindingLayoutType];
 }
 
 /*

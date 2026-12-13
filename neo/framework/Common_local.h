@@ -477,7 +477,38 @@ public:
 	{
 		return stats_backend.gpuInteractionsTranslucentMicroSec;
 	}
+	// ---- TRACK K ( WP-K4 ): the reflections' pyramid and chain, together ----
+	uint64		GetRendererGpuSsrMicroseconds() const
+	{
+		// TRACK K ( WP-K5 ): and the trace and the resolve
+		return stats_backend.gpuSsrDepthMicroSec + stats_backend.gpuSsrColorMicroSec + stats_backend.gpuSsrTraceMicroSec + stats_backend.gpuSsrResolveMicroSec;
+	}
+	// ---- TRACK K end ----
 	// ---- END X0 ----
+	// ---- TRACK J ( WP-J32 ): the shrink's block ----
+	uint64		GetRendererGpuSupersampleMicroseconds() const
+	{
+		return stats_backend.gpuSupersampleMicroSec;
+	}
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's prepass, its depth and normals resolve, its colour resolve ----
+	uint64		GetRendererGpuMsaaDepthMicroseconds() const
+	{
+		return stats_backend.gpuMsaaDepthMicroSec;
+	}
+	uint64		GetRendererGpuMsaaCopyMicroseconds() const
+	{
+		return stats_backend.gpuMsaaCopyMicroSec;
+	}
+	uint64		GetRendererGpuMsaaSeedMicroseconds() const
+	{
+		return stats_backend.gpuMsaaSeedMicroSec;
+	}
+	uint64		GetRendererGpuMsaaResolveMicroseconds() const
+	{
+		return stats_backend.gpuMsaaResolveMicroSec;
+	}
+	// ---- END TRACK J ----
 	// ---- TRACK S: counter getters ----
 	// ---- END TRACK S ----
 	// ---- TRACK F: counter getters ----
@@ -489,6 +520,12 @@ public:
 		return stats_backend.gpuFogZoneMicroSec;
 	}
 	// ---- END TRACK V ----
+	// ---- TRACK T ( WP-T1 ) ----
+	uint64		GetRendererGpuSoftParticleDepthMicroseconds() const
+	{
+		return stats_backend.gpuSoftParticleDepthMicroSec;
+	}
+	// ---- END TRACK T ----
 	// RB end
 
 	// SRS start

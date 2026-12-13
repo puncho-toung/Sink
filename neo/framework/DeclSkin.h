@@ -54,6 +54,10 @@ public:
 	virtual void			FreeData();
 
 	const idMaterial* 		RemapShaderBySkin( const idMaterial* shader ) const;
+	bool					HasOccluderMapping() const
+	{
+		return hasOccluderMapping;
+	}
 
 	// model associations are just for the preview dialog in the editor
 	const int				GetNumModelAssociations() const;
@@ -62,6 +66,7 @@ public:
 private:
 	idList<skinMapping_t, TAG_IDLIB_LIST_DECL>	mappings;
 	idStrList				associatedModels;
+	bool					hasOccluderMapping = false;
 };
 
 #endif /* !__DECLSKIN_H__ */

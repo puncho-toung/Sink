@@ -43,6 +43,7 @@ struct FROXEL_SAMPLE
 {
 	float3	position;			// the relative frame, as the records
 	float3	toEye;				// from the sample to the camera, unit length
+	float3	prevToEye;			// from the sample to last frame's camera, unit length
 	float3	stepX;				// the froxel's three edges in the relative frame: one column to the right, one row down
 	float3	stepY;
 	float3	stepZ;				// and the slab along the ray
@@ -120,11 +121,25 @@ float FroxelShadowShare( recordLight_t L, FROXEL_SAMPLE s, float4 P, float3 toLi
 		{
 			return keyed ? 1.0 : 1.0 - fade;
 		}
+		const bool useCache = LL_ShadowRowUsesCache( R );
+		const float2 rectOrigin = LL_ShadowRowOrigin( R );
 		float3 coord = LL_ShadowRowCoord( R, Q, parallel ? froxel.shadowParms.x : froxel.shadowParms.y );
-		const float2 texel = froxel.ambient[0].ww;
-		coord.xy = clamp( coord.xy, R.atlasRect.xy + texel, R.atlasRect.xy + R.atlasRect.z - texel );
-		const float lit = ( froxel.shadowParms.w > 0.0 ) ? t_ShadowAtlas.SampleCmpLevelZero( s_ShadowCompare, coord.xy, coord.z ) : 1.0;
+		const float2 texel = useCache ? froxel.ambient[1].ww : froxel.ambient[0].ww;
+		coord.xy = clamp( coord.xy, rectOrigin + texel, rectOrigin + R.atlasRect.z - texel );
+		float lit = 1.0;
+		if( froxel.shadowParms.w > 0.0 )
+		{
+			lit = useCache
+				? t_ShadowCacheAtlas.SampleCmpLevelZero( s_ShadowCompare, coord.xy, coord.z )
+				: t_ShadowAtlas.SampleCmpLevelZero( s_ShadowCompare, coord.xy, coord.z );
+		}
 		return keyed ? lit : lit * ( 1.0 - fade );
+	}
+	// S2: an intentionally culled face of an uncached omni light ( -3.0 when the light has other placed faces,
+	// -0.5 when all faces were culled ) reads as unshadowed rather than an unplaced/unknown tile.
+	if( R.atlasRect.z < -2.5 || ( R.atlasRect.z < 0.0 && R.atlasRect.z > -0.75 ) )
+	{
+		return keyed ? 1.0 : 1.0 - fade;
 	}
 	return keyed ? 1.0 : 0.0;
 }
@@ -135,8 +150,9 @@ float FroxelShadowShare( recordLight_t L, FROXEL_SAMPLE s, float4 P, float3 toLi
 // ambient light. The light is ( L.color.rgb * images ) * weight. Exactly zero outside the light's volume ( weight -1 ),
 // and where the light does not reach the sample or the inject leaves it out ( weight 0 ), so every way of finding a
 // froxel's records adds the same terms. L is the record, read only inside the light's volume
-float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out float weight )
+float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out float weight, out float prevPhaseRatio )
 {
+	prevPhaseRatio = 1.0;
 	// the light's texgens at the sample: projection S, T, Q and the falloff
 	const float4 P = float4( s.position, 1.0 );
 	float projS, projT, projQ, fallS;
@@ -147,6 +163,23 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 		return float3( 0.0, 0.0, 0.0 );
 	}
 	L = t_LightRecords[ r ];		// a light switched off has no bit in the take mask, and a fog light goes to FroxelAddFogLight: neither is here
+
+	// The emitter's falloff and beam before the shadow: outside the lamp an emitter gives nothing, and the
+	// test costs no pattern noise. weight 0, NOT -1: the froxel is inside the light's volume, so FroxelAddRecord
+	// still runs its history clipping here, as it did when the core's emEarlyOut took this exit further down
+	bool emOn = false;
+	if( ( L.flags & RLF_EMITTER ) != 0 )
+	{
+		emOn = ( int( L.emitter[0].x + 0.5 ) >= 8 );
+	}
+	if( emOn )
+	{
+		if( EMShouldEarlyOut( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), L.emitter[0], L.emitter[1] ) )
+		{
+			weight = 0.0;
+			return float3( 0.0, 0.0, 0.0 );
+		}
+	}
 
 	// the share of the light that reaches the sample through its shadow ( FroxelShadowShare ); an ambient light has none
 	const float3 toLight = L.originInvRadiusSq.xyz - s.position;
@@ -167,8 +200,7 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 	// how far the pattern's position moves across the froxel's three edges
 	float3 lightFalloffRGB;
 	float3 lightProjRGB;
-	bool emOn = false;
-	if( ( L.flags & RLF_EMITTER ) != 0 )
+	if( emOn )
 	{
 		float3 emFootprint = float3( 0.0, 0.0, 0.0 );
 		if( EMHasPattern( L.emitter[0], L.emitter[2] ) )			// only a pattern reads the footprint
@@ -180,14 +212,10 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 			emFootprint = ( abs( emX ) + abs( emY ) + abs( emZ ) ) * emAxis;
 		}
 		bool emEarlyOut;
-		emOn = EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
-		if( emEarlyOut )
-		{
-			weight = 0.0;
-			return float3( 0.0, 0.0, 0.0 );							// the light is zero there
-		}
+		// emOn is already true here and EMShouldEarlyOut already exited above before FroxelShadowShare
+		EMEvaluateFootprint( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), emFootprint, L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
 	}
-	if( !emOn )
+	else
 	{
 		lightProjRGB = t_DefaultProjection.SampleLevel( s_LightBorder, float2( projS, projT ) / projQ, 0.0 ).xyz;
 		if( ( L.flags & RLF_POINT ) != 0 )
@@ -200,7 +228,13 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 		}
 	}
 	// an emitter's output is linear; the images are decoded as a product, as the interaction shaders decode them
-	const float3 images = emOn ? ( lightProjRGB * lightFalloffRGB ) : sRGBToLinearRGB( lightProjRGB * lightFalloffRGB );
+	const float3 prod = lightProjRGB * lightFalloffRGB;
+	if( all( prod <= 0.0 ) )
+	{
+		weight = 0.0;
+		return float3( 0.0, 0.0, 0.0 );
+	}
+	const float3 images = emOn ? prod : sRGBToLinearRGB( prod );
 
 	if( ( L.flags & RLF_AMBIENT ) != 0 )
 	{
@@ -209,7 +243,13 @@ float3 FroxelRecordLight( uint r, FROXEL_SAMPLE s, out recordLight_t L, out floa
 	}
 	// the light's travel direction at the sample; a sample on the light's origin has none, and any will do
 	const float3 travel = -toLight / max( length( toLight ), 1e-4 );
-	weight = FroxelPhaseTimesPi( dot( travel, s.toEye ), froxel.viewForward.w ) * taken;
+	const float curPhase = FroxelPhaseTimesPi( dot( travel, s.toEye ), froxel.viewForward.w );
+	weight = curPhase * taken;
+	if( froxel.jitter.w > 0.0 && froxel.prevViewOrigin.w > 0.0 && abs( froxel.viewForward.w ) > 1e-4 )
+	{
+		const float prevPhase = FroxelPhaseTimesPi( dot( travel, s.prevToEye ), froxel.viewForward.w );
+		prevPhaseRatio = prevPhase / max( curPhase, 1e-5 );
+	}
 	return images;
 }
 
@@ -239,13 +279,23 @@ void FroxelAddRecord( uint r, FROXEL_SAMPLE s, inout float3 light, inout float3 
 {
 	recordLight_t L;
 	float weight;
-	const float3 images = FroxelRecordLight( r, s, L, weight );
+	float prevPhaseRatio;
+	const float3 images = FroxelRecordLight( r, s, L, weight, prevPhaseRatio );
 	// outside the light's volume nothing of it is here. Inside, where it does not reach the sample ( in its shadow, or
 	// where an emitter is zero ), its light and its change are zero, and its history is clipped as anywhere in its
 	// volume: a froxel that a moving caster has just put in shadow holds last frame's lit fog
 	if( weight < 0.0 )
 	{
 		return;
+	}
+	if( froxel.r3Parms.z > 0.0 && ( L.flags & RLF_LIGHTFROXEL ) != 0u )
+	{
+		bool lfDirty = false;
+		weight *= LF_TransmittanceEx( t_LightFroxelRows, t_LightFroxelAtlas, s_LightFroxelClamp, uint( L.ids.w + 0.5 ), s.position, lfDirty );
+		if( lfDirty && froxel.jitter.w > 0.0 )
+		{
+			clip = true;
+		}
 	}
 	light += ( L.color.rgb * images ) * weight;
 	if( froxel.jitter.w > 0.0 )
@@ -259,10 +309,11 @@ void FroxelAddRecord( uint r, FROXEL_SAMPLE s, inout float3 light, inout float3 
 			prevColor = t_PrevRecords[ prev ].color.rgb;
 			prevFlags = t_PrevRecords[ prev ].flags;
 		}
-		change += ( ( L.color.rgb - prevColor ) * images ) * weight;
+		change += ( ( L.color.rgb - prevColor * prevPhaseRatio ) * images ) * weight;
 		const bool casterHere = ( L.flags & RLF_FOG_CASTERMOVED ) != 0 && FroxelInCasterBoxes( r, s.position );
 		if( isNew || casterHere || ( L.flags & RLF_MOVED_THIS_FRAME ) != 0 || ( ( L.flags ^ prevFlags ) & RLF_FOG_NOCASTER ) != 0
-				|| any( abs( L.color.rgb - prevColor ) > froxel.historyParms.z * max( L.color.rgb, prevColor ) ) )
+				|| any( abs( L.color.rgb - prevColor ) > froxel.historyParms.z * max( L.color.rgb, prevColor ) )
+				|| abs( prevPhaseRatio - 1.0 ) > froxel.historyParms.z )
 		{
 			clip = true;
 		}

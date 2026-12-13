@@ -32,6 +32,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef IMAGE_H_
 #define IMAGE_H_
 
+#include <atomic>
+
 enum textureType_t
 {
 	// RB: renamed to DDT_ to solve conflict with AMD compressonator
@@ -136,6 +138,9 @@ enum textureColor_t
 	CFM_NORMAL_DXT5,		// XY format and use the fast DXT5 compressor
 	CFM_YCOCG_DXT5,			// convert RGBA to CoCg_Y format
 	CFM_GREEN_ALPHA,		// Copy the alpha channel to green
+	// ---- TRACK J ( WP-J12 ) ----
+	CFM_NORMAL_DXT5_NV,		// a CFM_NORMAL_DXT5 side file ( _nv ) whose red endpoints hold the normal variance its mips lost
+	// ---- END TRACK J ----
 };
 
 /*
@@ -165,6 +170,10 @@ public:
 	bool				readback;		// 360 specific - cpu reads back from this texture, so allocate with cached memory
 	bool				isRenderTarget;
 	bool				isUAV;
+	// ---- MS ( M-name ) ----
+	byte				coverageThreshold;	// M3: quantised constant alphaTest threshold (0 = off / expression)
+	bool				mipFilter;			// true when resolved under image_mipFilter != 0
+	// ---- END MS ----
 };
 
 /*
@@ -174,6 +183,9 @@ idImageOpts::idImageOpts
 */
 ID_INLINE idImageOpts::idImageOpts()
 {
+	// ---- MS ( M3 ) ----
+	memset( this, 0, sizeof( *this ) );
+	// ---- END MS ----
 	format			= FMT_NONE;
 	colorFormat		= CFM_DEFAULT;
 	samples			= 1;
@@ -246,6 +258,7 @@ typedef enum
 	TD_R8F,					// SP: RT only, added for ambient occlusion
 	TD_LDR,					// SP: RT only, added for SRGB render target when tonemapping
 	TD_DEPTH_STENCIL,       // SP: RT only, depth buffer and stencil buffer
+	TD_R11G11B10F,			// TRACK J ( WP-J29 ): RT and UAV only, the light sets' live atlas in its packed test form ( r_lightSetsFormat 1 )
 } textureUsage_t;
 
 // NOTE: be very careful when editing these because it might break older .bimage files or the lookup name
@@ -268,6 +281,22 @@ typedef enum
 typedef void ( *ImageGeneratorFunction )( idImage* image, nvrhi::ICommandList* commandList );
 
 #include "BinaryImage.h"
+
+// ---- MS ( M-name ) ----
+extern idCVar image_mipFilter;
+
+ID_INLINE bool R_UseMipFilterFor2D( textureUsage_t usage, cubeFiles_t cubeFiles, textureFilter_t filter )
+{
+	return ( image_mipFilter.GetInteger() != 0 )
+		   && ( cubeFiles == CF_2D )
+		   && ( filter != TF_LINEAR && filter != TF_NEAREST )
+		   && ( usage != TD_FONT && usage != TD_HDR_LIGHTPROBE && usage != TD_HDRI );
+}
+// ---- END MS ----
+
+// ---- TRACK J ( WP-J12 ) ----
+extern idCVar image_normalVariance;		// NormalVariance.cpp, the engine's only: rbdmap neither defines nor reads it
+// ---- END TRACK J ----
 
 #define	MAX_IMAGE_NAME	256
 
@@ -389,6 +418,84 @@ public:
 		return usage;
 	}
 
+	// Wait-free CPU bounce average (packed bits: 63 = valid, 0..29 = raw 3x10-bit, 30..59 = linear 3x10-bit)
+	void		SetBounceAverage( const idVec3& avgRaw, const idVec3& avgLinear )
+	{
+		uint64 packed = ( 1ULL << 63 );
+		for( int c = 0; c < 3; c++ )
+		{
+			const float vr = ( avgRaw[c] > 0.0f ) ? ( ( avgRaw[c] < 1.0f ) ? avgRaw[c] : 1.0f ) : 0.0f;
+			const float vl = ( avgLinear[c] > 0.0f ) ? ( ( avgLinear[c] < 1.0f ) ? avgLinear[c] : 1.0f ) : 0.0f;
+			const uint64 qr = ( uint64 )idMath::Ftoi( vr * 1023.0f + 0.5f ) & 1023ULL;
+			const uint64 ql = ( uint64 )idMath::Ftoi( vl * 1023.0f + 0.5f ) & 1023ULL;
+			packed |= ( qr << ( c * 10 ) );
+			packed |= ( ql << ( 30 + c * 10 ) );
+		}
+		bounceAveragePacked.store( packed, std::memory_order_release );
+	}
+	void		ClearBounceAverage()
+	{
+		bounceAveragePacked.store( 0ULL, std::memory_order_release );
+	}
+	bool		GetBounceAverage( idVec3& avgRaw ) const
+	{
+		const uint64 packed = bounceAveragePacked.load( std::memory_order_acquire );
+		if( ( packed & ( 1ULL << 63 ) ) == 0 )
+		{
+			return false;
+		}
+		for( int c = 0; c < 3; c++ )
+		{
+			avgRaw[c] = ( float )( ( packed >> ( c * 10 ) ) & 1023ULL ) * ( 1.0f / 1023.0f );
+		}
+		return true;
+	}
+	bool		GetBounceAverageLinear( idVec3& avgLinear ) const
+	{
+		const uint64 packed = bounceAveragePacked.load( std::memory_order_acquire );
+		if( ( packed & ( 1ULL << 63 ) ) == 0 )
+		{
+			return false;
+		}
+		for( int c = 0; c < 3; c++ )
+		{
+			avgLinear[c] = ( float )( ( packed >> ( 30 + c * 10 ) ) & 1023ULL ) * ( 1.0f / 1023.0f );
+		}
+		return true;
+	}
+	void		BounceKeepLevel( const byte* pic, int width, int height );
+
+	// ---- TRACK J ( WP-J12 ) ----
+	// its base was uploaded on the backend's first bind, which never bakes: the next level load, or reloadImages, makes
+	// its _nv side file on the main thread ( normalVarianceProbe loaded counts these )
+	bool		NormalVarianceWanted() const
+	{
+		return normalVarianceWanted;
+	}
+	// WP-J12c: uploaded from a packed base, whose red and blue the shaders read only with the setting on: no reload either way
+	bool		NormalVariancePacked() const
+	{
+		return normalVariancePacked;
+	}
+	// review fix F6: that packed base's trailer CRC was checked ( a load with the setting on ); unchecked ones are purged at
+	// the next level load after the setting turns on, and checked then
+	bool		NormalVariancePackedChecked() const
+	{
+		return normalVariancePackedChecked;
+	}
+	// review fix F2: converted plain on a load that may not write a packed base ( no command list, or the backend's first
+	// bind ); the next level load packs it in place, with the setting on or off
+	bool		NormalVariancePackOwed() const
+	{
+		return normalVariancePackOwed;
+	}
+	// review fix F4: a pack in place failed this session; the image takes its side file from then on
+	bool		NormalVariancePackFailed() const
+	{
+		return normalVariancePackFailed;
+	}
+	// ---- END TRACK J ----
+
 	bool				IsLoaded() const;
 
 	// Creates a sampler for this texture to use in the shader.
@@ -406,7 +513,9 @@ public:
 		return generatorFunction != NULL;
 	}
 
-	static void	GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube );
+	// ---- MS ( M-name ) ----
+	static void	GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter = 0, byte _coverageThreshold = 0 );
+	// ---- END MS ----
 
 	// used by callback functions to specify the actual data
 	// data goes from the bottom to the top line of the image, as OpenGL expects it
@@ -474,6 +583,13 @@ private:
 	void				AllocImage();
 	void				SetSamplerState( textureFilter_t tf, textureRepeat_t tr );
 
+	// ---- TRACK J ( WP-J12 ) ----
+	// true when the loaded image no longer matches image_mipFilter or image_normalVariance, or waits for its normal-variance
+	// side file; a changed mip filter also clears the format and level count the next load derives. idImage::Reload and
+	// idImageManager::BeginLevelLoad reload such an image
+	bool				PrepareSettingsReload();
+	// ---- END TRACK J ----
+
 	// parameters that define this image
 	idStr					imgName;			// game path, including extension (except for cube maps), may be an image program
 	cubeFiles_t				cubeFiles;			// If this is a cube map, and if so, what kind
@@ -490,6 +606,17 @@ private:
 	bool				referencedOutsideLevelLoad;
 	bool				levelLoadReferenced;	// for determining if it needs to be purged
 	int					lastUseLoad = 0;
+	// ---- TRACK J ( WP-J12 ) ----
+	bool				normalVarianceOn = false;		// image_normalVariance at its last upload
+	bool				highPrecisionNormalOn = false;	// image_highPrecisionNormals at its last upload
+	bool				normalVarianceWanted = false;	// that upload took the base: the backend found no matching side file
+	bool				normalVariancePacked = false;	// WP-J12c: that upload took a packed base ( plain, side file, packed )
+	bool				normalVariancePackedChecked = false;	// review fix F6: and its trailer's CRC was checked
+	bool				normalVariancePackOwed = false;		// review fix F2: converted plain where packing may not write
+	bool				normalVariancePackFailed = false;	// review fix F4: a pack in place failed this session
+	bool				reloadAtLevelLoad = false;		// purged by BeginLevelLoad for a setting, loaded again by LoadLevelImages
+	// ---- END TRACK J ----
+	std::atomic<uint64>	bounceAveragePacked { 0 };
 	bool				defaulted;				// true if the default image was generated because a file couldn't be loaded
 	ID_TIME_T			sourceFileTime;			// the most recent of all images used in creation, for reloadImages command
 	ID_TIME_T			binaryFileTime;			// the time stamp of the binary file
@@ -550,8 +677,10 @@ public:
 	// If the load fails for any reason, the image will be filled in with the default
 	// grid pattern.
 	// Will automatically execute image programs if needed.
+	// ---- MS ( M3 ) ----
 	idImage* 			ImageFromFile( const char* name,
-									   textureFilter_t filter, textureRepeat_t repeat, textureUsage_t usage, cubeFiles_t cubeMap = CF_2D, int cubeMapSize = 0 );
+									   textureFilter_t filter, textureRepeat_t repeat, textureUsage_t usage, cubeFiles_t cubeMap = CF_2D, int cubeMapSize = 0, byte coverageThreshold = 0 );
+	// ---- END MS ----
 
 	// look for a loaded image, whatever the parameters
 	idImage* 			GetImage( const char* name ) const;
@@ -627,13 +756,13 @@ public:
 	idImage*			envprobeDepthImage;
 	idImage*			heatmap5Image;
 	idImage*			heatmap7Image;
-	idImage*			smaaInputImage;
-	idImage*			smaaAreaImage;
-	idImage*			smaaSearchImage;
-	idImage*			smaaEdgesImage;
+	// ---- TRACK J ( WP-J32 ): SMAA's _smaaInput, _smaaArea, _smaaSearch and _smaaEdges removed ( plan row 367 ); _smaaBlend
+	// stays, name and all, the owner's "Only the image": the filmic and CRT passes copy the LDR picture into it ----
 	idImage*			smaaBlendImage;
+	// ---- END TRACK J ----
 	idImage*			gbufferNormalsRoughnessImage;	// cheap G-Buffer replacement, holds normals and surface roughness
-	idImage*			ambientOcclusionImage[2];		// contain AO and bilateral filtering keys
+	idImage*			ambientOcclusionImage[1];		// _ao0: the ambient occlusion term the lit passes read ( GTAO writes it; the second image was the removed SSAO's blur )
+	idImage*			gtaoMaskImage;					// GTAO ( 2026-12-03 ): r the pixels that receive no occlusion, g those that cast none; drawn only in a frame that excludes a surface
 	idImage*			hierarchicalZbufferImage;		// zbuffer with mip maps to accelerate screen space ray tracing
 	idImage*			imguiFontImage;
 
@@ -695,6 +824,17 @@ byte* R_MipMapWithAlphaSpecularity( const byte* in, int width, int height );
 byte* R_MipMapWithGamma( const byte* in, int width, int height );
 byte* R_MipMap( const byte* in, int width, int height );
 byte* R_MipMapR11G11B10F( const byte* in, int width, int height );
+// ---- MS ( M1 ) ----
+byte* R_MipMap_M1( const byte* in, int width, int height );
+byte* R_MipMapWithGamma_M1( const byte* in, int width, int height );
+byte* R_MipMapRMAO_M1( const byte* in, int width, int height );
+// ---- END MS ----
+// ---- MS ( M3 ) ----
+void R_ScaleAlphaForCoverage_M1( byte* pic, int width, int height, byte threshold, float targetCoverage );
+// ---- END MS ----
+// ---- MS ( M4 ) ----
+byte* R_MipMapKaiser_M1( const byte* src, int srcWidth, int srcHeight, int dstWidth, int dstHeight, textureRepeat_t repeat );
+// ---- END MS ----
 
 // these operate in-place on the provided pixels
 void R_BlendOverTexture( byte* data, int pixelCount, const byte blend[4] );

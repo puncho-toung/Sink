@@ -173,6 +173,11 @@ protected:
 		return enabledExtensions.device.find( extensionName ) != enabledExtensions.device.end();
 	}
 
+	bool IsBufferDeviceAddressSupported() const override
+	{
+		return m_RayBufferDeviceAddress || IsVulkanDeviceExtensionEnabled( VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME );
+	}
+
 	bool IsVulkanLayerEnabled( const char* layerName ) const override
 	{
 		return enabledExtensions.layers.find( layerName ) != enabledExtensions.layers.end();
@@ -289,6 +294,7 @@ private:
 	vk::DebugReportCallbackEXT m_DebugReportCallback;
 
 	vk::PhysicalDevice m_VulkanPhysicalDevice;
+	bool m_RayBufferDeviceAddress = false;	// TRACK J ( WP-J33 ): the ray-query set is on ( r_bakeRayTracing, checked by createDevice ): NVRHI's bufferDeviceAddressSupported
 	int m_GraphicsQueueFamily = -1;
 	int m_ComputeQueueFamily = -1;
 	int m_TransferQueueFamily = -1;
@@ -866,6 +872,44 @@ bool DeviceManager_VK::createDevice()
 {
 	// figure out which optional extensions are supported
 	auto deviceExtensions = m_VulkanPhysicalDevice.enumerateDeviceExtensionProperties();
+
+	// ---- TRACK J ( WP-J33 ) ----
+	// the switch ( r_bakeRayTracing ) asks the ray-query set only, all or nothing: acceleration structures, deferred host
+	// operations and ray query, each extension present AND its feature reported, with Vulkan 1.2's bufferDeviceAddress
+	// ( acceleration structures need it ). The ray pipeline and its library stay off, so their features
+	// ( rayTraversalPrimitiveCulling among them ) are never requested. A device that lacks any of it keeps today's set
+	bool rayQuerySet = false;
+	if( m_DeviceParams.enableRayTracingExtensions )
+	{
+		int found = 0;
+		for( const auto& ext : deviceExtensions )
+		{
+			const std::string name = ext.extensionName;
+			if( name == VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME || name == VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME || name == VK_KHR_RAY_QUERY_EXTENSION_NAME )
+			{
+				found++;
+			}
+		}
+		if( found == 3 )
+		{
+			// the feature structs may be chained only once their extensions are known to be there
+			vk::PhysicalDeviceRayQueryFeaturesKHR queriedRayQuery;
+			vk::PhysicalDeviceAccelerationStructureFeaturesKHR queriedAccelStruct;
+			vk::PhysicalDeviceVulkan12Features queried12;
+			queriedAccelStruct.pNext = &queriedRayQuery;
+			queried12.pNext = &queriedAccelStruct;
+			vk::PhysicalDeviceFeatures2 queried;
+			queried.pNext = &queried12;
+			m_VulkanPhysicalDevice.getFeatures2( &queried );
+			rayQuerySet = queriedAccelStruct.accelerationStructure && queriedRayQuery.rayQuery && queried12.bufferDeviceAddress;
+		}
+		if( !rayQuerySet )
+		{
+			common->Warning( "r_rayTracing / r_bakeRayTracing: the device lacks ray queries, acceleration structures or buffer device addresses; the device is made without them" );
+		}
+	}
+	// ---- END TRACK J ----
+
 	for( const auto& ext : deviceExtensions )
 	{
 		const std::string name = ext.extensionName;
@@ -874,7 +918,9 @@ bool DeviceManager_VK::createDevice()
 			enabledExtensions.device.insert( name );
 		}
 
-		if( m_DeviceParams.enableRayTracingExtensions && m_RayTracingExtensions.find( name ) != m_RayTracingExtensions.end() )
+		// TRACK J ( WP-J33 ): rayQuerySet above
+		if( rayQuerySet && m_RayTracingExtensions.find( name ) != m_RayTracingExtensions.end() &&
+				name != VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME && name != VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME )
 		{
 			enabledExtensions.device.insert( name );
 		}
@@ -926,6 +972,13 @@ bool DeviceManager_VK::createDevice()
 		{
 			displayTimingEnabled = true;
 		}
+	}
+
+	// TRACK J ( WP-J33 ): the ray-query set was checked against Vulkan 1.2's core bufferDeviceAddress, which a driver may
+	// report without the KHR extension's name; the feature is then enabled below all the same
+	if( rayQuerySet )
+	{
+		bufferAddressSupported = true;
 	}
 
 	std::unordered_set<int> uniqueQueueFamilies =
@@ -1010,7 +1063,9 @@ bool DeviceManager_VK::createDevice()
 						  .setImageCubeArray( true )
 						  .setDualSrcBlend( true )
 						  // WP-J21: the _hdrGlow pipelines give the glow mask its own blend and write mask
-						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend );
+						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend )
+						  // Wave 4D ( AVBOIT ): fragment shader UAV stores and image atomics
+						  .setFragmentStoresAndAtomics( actualDeviceFeatures2.features.fragmentStoresAndAtomics );
 	m_DeviceParams.independentBlend = ( actualDeviceFeatures2.features.independentBlend != VK_FALSE );
 
 	auto vulkan12features = vk::PhysicalDeviceVulkan12Features()
@@ -1043,6 +1098,10 @@ bool DeviceManager_VK::createDevice()
 		return false;
 	}
 
+	// TRACK J ( WP-J33 ): NVRHI learns of buffer device addresses from the KHR extension's name when the driver lists it;
+	// the ray bake's device also tells it of Vulkan 1.2's core feature, which a driver may report without that name
+	m_RayBufferDeviceAddress = rayQuerySet;
+
 	m_VulkanDevice.getQueue( m_GraphicsQueueFamily, 0, &m_GraphicsQueue );
 	if( m_DeviceParams.enableComputeQueue )
 	{
@@ -1065,6 +1124,57 @@ bool DeviceManager_VK::createDevice()
 						   vk::ImageCreateFlags( 0 ),
 						   &imageFormatProperties );
 	m_DeviceParams.enableImageFormatD24S8 = ( ret == vk::Result::eSuccess );
+
+	// ---- TRACK J ( WP-J17 ): the MSAA counts of the main view's multisampled targets: the device's framebuffer and sampled
+	// limits, then each format with the usage NVRHI gives a render target ( attachment, sampled, transfer ). The depth is the
+	// format the scene's depth image takes: D32S8 under reversed depth, D24S8 otherwise where the device has it ----
+	{
+		const vk::PhysicalDeviceLimits limits = m_VulkanPhysicalDevice.getProperties().limits;
+		uint32_t counts = ( uint32_t )( limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts & limits.framebufferStencilSampleCounts
+										& limits.sampledImageColorSampleCounts & limits.sampledImageDepthSampleCounts );
+		const vk::ImageUsageFlags colorUsage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
+		const vk::ImageUsageFlags depthUsage = vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
+#if ID_REVERSED_Z
+		const vk::Format depthFormat = vk::Format::eD32SfloatS8Uint;
+#else
+		const vk::Format depthFormat = m_DeviceParams.enableImageFormatD24S8 ? vk::Format::eD24UnormS8Uint : vk::Format::eD32SfloatS8Uint;
+#endif
+		const struct
+		{
+			vk::Format				format;
+			vk::ImageUsageFlags		usage;
+		} formats[] =
+		{
+			{ vk::Format::eR16G16B16A16Sfloat, colorUsage },	// colour
+			{ depthFormat, depthUsage },
+			{ vk::Format::eR16G16Sfloat, colorUsage },			// the glow mask ( phase B: the normals and the fog's sky mask are single-sampled )
+		};
+		for( int i = 0; i < ( int )( sizeof( formats ) / sizeof( formats[0] ) ); i++ )
+		{
+			vk::ImageFormatProperties formatProperties;
+			if( m_VulkanPhysicalDevice.getImageFormatProperties( formats[i].format, vk::ImageType::e2D, vk::ImageTiling::eOptimal, formats[i].usage,
+					vk::ImageCreateFlags( 0 ), &formatProperties ) != vk::Result::eSuccess )
+			{
+				counts = 1;
+				break;
+			}
+			counts &= ( uint32_t )formatProperties.sampleCounts;
+		}
+		m_DeviceParams.msaaSampleMask = ( counts & ( 2 | 4 | 8 ) ) | 1;
+		common->Printf( "MSAA: the device makes %s%s%s%s samples for the scene's targets\n", ( counts & 2 ) ? "2 " : "", ( counts & 4 ) ? "4 " : "", ( counts & 8 ) ? "8 " : "", ( ( counts & ( 2 | 4 | 8 ) ) == 0 ) ? "( none above 1 ) " : "" );
+	}
+	// ---- END TRACK J ----
+
+	// Wave 4D ( AVBOIT ): fragmentStoresAndAtomics + optimal-tiling R32_UINT atomic storage image support
+	{
+		const vk::FormatProperties r32uiProps = m_VulkanPhysicalDevice.getFormatProperties( vk::Format::eR32Uint );
+		const bool r32uiAtomic = ( r32uiProps.optimalTilingFeatures & vk::FormatFeatureFlagBits::eStorageImageAtomic ) != vk::FormatFeatureFlags();
+		m_DeviceParams.fragmentStoresAndAtomics = ( actualDeviceFeatures2.features.fragmentStoresAndAtomics != VK_FALSE ) && r32uiAtomic;
+		common->Printf( "Fragment stores/atomics: %s (fragmentStoresAndAtomics=%d, R32_UINT storageImageAtomic=%d)\n",
+						m_DeviceParams.fragmentStoresAndAtomics ? "supported" : "unsupported",
+						( int )( actualDeviceFeatures2.features.fragmentStoresAndAtomics != VK_FALSE ),
+						( int )r32uiAtomic );
+	}
 
 	// SRS/rg3 - Determine which Vulkan surface present modes are supported by device and surface
 	auto surfacePModes = m_VulkanPhysicalDevice.getSurfacePresentModesKHR( m_WindowSurface );
@@ -1369,8 +1479,19 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	deviceDesc.numInstanceExtensions = vecInstanceExt.size();
 	deviceDesc.deviceExtensions = vecDeviceExt.data();
 	deviceDesc.numDeviceExtensions = vecDeviceExt.size();
+	deviceDesc.bufferDeviceAddressSupported = m_RayBufferDeviceAddress;	// TRACK J ( WP-J33 ): false without r_bakeRayTracing, as before ( the KHR name still informs NVRHI )
 
 	m_NvrhiDevice = nvrhi::vulkan::createDevice( deviceDesc );
+
+	// ---- TRACK J ( WP-J33 ) ----
+	if( m_DeviceParams.enableRayTracingExtensions && m_NvrhiDevice )
+	{
+		common->Printf( "r_rayTracing: ray query %s, acceleration structures %s, buffer device address %s\n",
+						m_NvrhiDevice->queryFeatureSupport( nvrhi::Feature::RayQuery ) ? "yes" : "NO",
+						m_NvrhiDevice->queryFeatureSupport( nvrhi::Feature::RayTracingAccelStruct ) ? "yes" : "NO",
+						m_RayBufferDeviceAddress ? "yes" : "NO" );
+	}
+	// ---- END TRACK J ----
 
 	if( m_DeviceParams.enableNvrhiValidationLayer )
 	{
@@ -1379,6 +1500,10 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 
 	//puncho - R1 close: one property query serves the push-constant limit and the volatile-buffer alignment
 	const auto deviceProperties = m_VulkanPhysicalDevice.getProperties();
+
+	// ---- TRACK J ( WP-J32 ): the largest 2D texture side, which caps supersampling's render size ----
+	glConfig.maxTextureSize2D = ( int )deviceProperties.limits.maxImageDimension2D;
+	// ---- END TRACK J ----
 
 	// SRS - Determine maxPushConstantSize for Vulkan device
 	if( r_vkUsePushConstants.GetBool() )
@@ -1397,8 +1522,13 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		m_VulkanPhysicalDevice.getProperties2( &deviceProperties2 );
 
 		const vk::SubgroupFeatureFlags neededOperations = vk::SubgroupFeatureFlagBits::eBasic | vk::SubgroupFeatureFlagBits::eArithmetic | vk::SubgroupFeatureFlagBits::eBallot;
-		m_DeviceParams.waveOps = ( subgroupProperties.supportedOperations & neededOperations ) == neededOperations
+		const bool hasNeededOps = ( subgroupProperties.supportedOperations & neededOperations ) == neededOperations;
+		m_DeviceParams.waveOps = hasNeededOps
 								 && ( subgroupProperties.supportedStages & vk::ShaderStageFlagBits::eFragment ) == vk::ShaderStageFlagBits::eFragment;
+		// WP-R3: the froxel inject's wave cull runs these intrinsics in a compute shader, so the same sets must be
+		// supported in the compute stage; a device may offer them in one stage and not the other
+		m_DeviceParams.computeWaveOps = hasNeededOps
+										&& ( subgroupProperties.supportedStages & vk::ShaderStageFlagBits::eCompute ) == vk::ShaderStageFlagBits::eCompute;
 	}
 	// ---- END TRACK F ----
 
@@ -1406,6 +1536,7 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	const auto& limits = deviceProperties.limits;
 	m_DeviceParams.volatileConstantBufferAlignment = Max( ( uint32_t )limits.minUniformBufferOffsetAlignment, ( uint32_t )limits.nonCoherentAtomSize );
 	//puncho end
+	m_DeviceParams.maxNonUabSampledImages = Min( ( uint32_t )limits.maxPerStageDescriptorSampledImages, ( uint32_t )limits.maxDescriptorSetSampledImages );
 
 	CHECK( createSwapChain() );
 

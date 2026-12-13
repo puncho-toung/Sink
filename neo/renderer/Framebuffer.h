@@ -33,7 +33,6 @@ If you have questions concerning this license or the applicable additional terms
 
 static const int MAX_SHADOWMAP_RESOLUTIONS = 5;
 static const int MAX_GLOW_BUFFERS = 2;
-static const int MAX_SSAO_BUFFERS = 2;
 static const int MAX_HIERARCHICAL_ZBUFFERS = 6; // native resolution + 5 MIP LEVELS
 
 static const int ENVPROBE_CAPTURE_SIZE = 256;
@@ -62,6 +61,7 @@ public:
 	static Framebuffer*		Find( const char* name );
 	static void				ResizeFramebuffers( bool reloadImages = true );
 	static void				ReloadImages();
+	static nvrhi::IFramebuffer* CaptureTargetFBO( idImage* image, int width, int height, bool linearHdr = false );
 
 	void					Bind();
 	bool					IsBound();
@@ -150,7 +150,8 @@ struct globalFramebuffers_t
 	Framebuffer*				shadowAtlasFBO;
 	Framebuffer*				shadowFBO[MAX_SHADOWMAP_RESOLUTIONS][6];
 	Framebuffer*				hdrFBO;
-	Framebuffer*				hdrGlowFBO;		// WP-J21: _hdr with the glow mask as a second target; NULL under MSAA ( the gate is then off )
+	Framebuffer*				hdrDepthFBO;	// depth-only single-sampled _currentDepth target
+	Framebuffer*				hdrGlowFBO;		// WP-J21: _hdr with the glow mask as a second target; NULL without independent blend ( the gate is then off )
 	Framebuffer*				ldrFBO;
 	Framebuffer*				postProcFBO; // HDR16 used by 3D effects like heatHaze
 	Framebuffer*				taaMotionVectorsFBO;
@@ -158,14 +159,43 @@ struct globalFramebuffers_t
 	Framebuffer*				envprobeFBO;
 	Framebuffer*				glowFBO[MAX_GLOW_BUFFERS];	// unused
 	Framebuffer*				transparencyFBO;			// unused
-	Framebuffer*				ambientOcclusionFBO[MAX_SSAO_BUFFERS];
+	Framebuffer*				gtaoMaskFBO;				// GTAO ( 2026-12-03 ): _gtaoMask against the prepass depth
 	Framebuffer*				csDepthFBO[MAX_HIERARCHICAL_ZBUFFERS];
 	Framebuffer*				geometryBufferFBO;
-	Framebuffer*				smaaInputFBO;
-	Framebuffer*				smaaEdgesFBO;
+	// ---- TRACK J ( WP-J32 ): SMAA's input and edges framebuffers removed ( plan row 367 ); smaaBlendFBO stays, the
+	// owner's "Only the image": the filmic and CRT passes copy the LDR picture into it ----
 	Framebuffer*				smaaBlendFBO;
+	// ---- END TRACK J ----
 	Framebuffer*				guiRenderTargetFBO;
 	Framebuffer*				accumFBO;
+	// ---- TRACK J ( WP-J32 ): above factor 1 only, the scene's copy at the render size and its framebuffer: a scaled view's
+	// two copies of the screen go into it, and _currentRender binds it while the back end's flag says so
+	// ( idRenderBackend::SetCurrentImage ). Not an image of the image manager's list; NULL at factor 1 ----
+	Framebuffer*				sceneCopyFBO;
+	idImage*					sceneCopyImage;
+	// ---- END TRACK J ----
+	// ---- TRACK K ( review K-b, stage 2, 4 ): the portal sky's capture, an image of its own so that nothing writing
+	// _currentRender between the capture and the sky's draw ( a subview's post-process copy, r_supersampleCopyAlways ) can
+	// overwrite it ( R_PortalSkyCopy ). Not an image of the image manager's list; NULL until a portal sky is captured ----
+	Framebuffer*				portalSkyFBO;
+	idImage*					portalSkyImage;
+	// ---- TRACK K end ----
+	// ---- TRACK J ( WP-J17 ): MSAA, made only while the frame asks for it ( r_antiAliasing 3 or 4, R_MsaaHeldSamples above
+	// 1; never above factor 1 ). The main view draws its prepass, lit passes, stages, translucents, particles, fog apply and
+	// fog lights into multisampled twins of _currentRenderHDR, _currentDepth and _glowMask ( their formats at their size;
+	// Framebuffer_NVRHI.cpp holds them ) and resolves the colour and the glow mask into those single-sampled images before
+	// the post process; _currentDepth and _currentNormals come from a single-sampled prepass and G-buffer pass of their own
+	// ( phase B ). NULL and 0 at a count of 1 ----
+	Framebuffer*				msaaFBO;			// colour + depth
+	Framebuffer*				msaaDepthFBO;		// depth-only multisampled prepass target ( _msaaDepth )
+	Framebuffer*				msaaGlowFBO;		// colour + glow mask + depth, where _hdrGlow exists
+	Framebuffer*				msaaColorFBO;		// colour alone: the seed's blit target ( an in-place subview's picture )
+	Framebuffer*				msaaResolveFBO[2];	// the colour resolve's targets: _currentRenderHDR, + _glowMask ( 1 )
+	nvrhi::ITexture*			msaaColor;
+	nvrhi::ITexture*			msaaDepth;
+	nvrhi::ITexture*			msaaGlowMask;
+	int							msaaSamples;		// the count they were made with; 0 or 1: none
+	// ---- END TRACK J ----
 };
 
 extern globalFramebuffers_t globalFramebuffers;

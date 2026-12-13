@@ -321,6 +321,23 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 			mapRowsFile->Printf( ",gpuBloom,gpuToneMap" );
 			// TAA REPAIR: the motion-vector block and the temporal resolve ( 0 in a frame without TAA )
 			mapRowsFile->Printf( ",gpuMotionVectors,gpuTAA" );
+			// TRACK J ( WP-J32 ): supersampling's shrink ( 0 in a frame without a scaled view )
+			mapRowsFile->Printf( ",gpuSupersample" );
+			// TRACK J ( WP-J17 ): the blocks MSAA's timing reads beside the ones above ( the G-buffer's normals, the Hi-Z, SSAO,
+			// the legacy lit passes, the stage passes, which hold the nested fog apply and lit translucents, the fog lights ),
+			// a multisampled main view's prepass, its colour resolve, its sample count, whether it was seeded, its reflection copy
+			// and its seed ( phase B; until then the last column was the depth and normals resolve )
+			mapRowsFile->Printf( ",gpuGbuffer,gpuHiZ,gpuSSAO,gpuInter,gpuStages,gpuFogLights,gpuMsaaDepth,gpuMsaaResolve,msaaSamples,msaaSeed,gpuMsaaCopy,gpuMsaaSeed" );
+			// ---- MS ( S-0 ) ----
+			// the translucent per-light interactions ( MRB_DRAW_INTERACTIONS_TRANSLUCENT ); the opaque ones are gpuInter above
+			mapRowsFile->Printf( ",gpuInteractT" );
+			// TRACK K ( WP-K4 ): the reflections' depth pyramid and colour chain ( 0 without a tagged surface in view )
+			mapRowsFile->Printf( ",gpuSsr" );
+			// TRACK K ( WP-K5 ): the four passes apart ( gpuSsr is their sum )
+			mapRowsFile->Printf( ",gpuSsrDepth,gpuSsrColor,gpuSsrTrace,gpuSsrResolve" );
+			// TRACK K ( WP-K6 ): the frame's first copies of the screen into _currentRender, and the 3D views that made none
+			mapRowsFile->Printf( ",sceneCopies,sceneCopiesSkipped" );
+			// ---- END MS ----
 			mapRowsFile->Printf( "\n" );
 			//puncho end
 			mapRowsFlushTime = Sys_Milliseconds();
@@ -493,7 +510,31 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 	// TAA REPAIR: in the header's order
 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu", ( unsigned long long )GetRendererGpuMotionVectorsMicroseconds(),
 							   ( unsigned long long )GetRendererGpuTAAMicroseconds() );
-	assert( length < ( int )sizeof( row ) - 1 );		// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21
+	// TRACK J ( WP-J32 ): in the header's order
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuSupersampleMicroseconds() );
+	// TRACK J ( WP-J17 ): in the header's order
+	const uint64 shaderPassRaw = GetRendererGpuShaderPassMicroseconds();
+	const uint64 shaderPassNested = ( shaderPassRaw > 0 ) ? ( GetRendererGpuVolumetricsApplyMicroseconds() + GetRendererGpuInteractionsTranslucentMicroseconds() + GetRendererGpuForwardTranslucentMicroseconds() ) : 0;
+	const uint64 shaderPassSelf = ( shaderPassRaw > shaderPassNested ) ? ( shaderPassRaw - shaderPassNested ) : 0;
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%i,%i", ( unsigned long long )GetRendererGpuGeometryMicroseconds(),
+							   ( unsigned long long )GetRendererGpuHiZMicroseconds(), ( unsigned long long )GetRendererGpuSSAOMicroseconds(),
+							   ( unsigned long long )GetRendererGpuInteractionsMicroseconds(), ( unsigned long long )shaderPassSelf,
+							   ( unsigned long long )GetRendererGpuFogAllLightsMicroseconds(), ( unsigned long long )GetRendererGpuMsaaDepthMicroseconds(),
+							   ( unsigned long long )GetRendererGpuMsaaResolveMicroseconds(), stats_backend.c_msaaSamples, stats_backend.c_msaaSeeded );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu", ( unsigned long long )GetRendererGpuMsaaCopyMicroseconds(),
+							   ( unsigned long long )GetRendererGpuMsaaSeedMicroseconds() );
+	// ---- MS ( S-0 ) ----
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuInteractionsTranslucentMicroseconds() );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuSsrMicroseconds() );	// TRACK K ( WP-K4 )
+	// TRACK K ( WP-K5 ): the four passes apart
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu", ( unsigned long long )stats_backend.gpuSsrDepthMicroSec,
+							   ( unsigned long long )stats_backend.gpuSsrColorMicroSec, ( unsigned long long )stats_backend.gpuSsrTraceMicroSec,
+							   ( unsigned long long )stats_backend.gpuSsrResolveMicroSec );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%i,%i", stats_backend.c_ssrSceneCopies, stats_backend.c_ssrSceneCopiesSkipped );	// TRACK K ( WP-K6 )
+	// ---- END MS ----
+	// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21; WP-J32's one and
+	// WP-J17's twelve ( phase B ) at most 13 x 21: about 4.4 KB of the 8 KB ( MS S-0's one column: 21 more )
+	assert( length < ( int )sizeof( row ) - 1 );
 	row[length++] = '\n';
 	if( mapRowsUsed + length > ( int )sizeof( mapRowsBuffer ) )
 	{
@@ -986,6 +1027,13 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 	}
 	// DG end
 
+	// ---- TRACK J ( bake prep, ruling 12; Neon's review A1 ): a bake's progress bar and print refreshes draw the player's
+	// view and the GUIs here, with the sound system's amplitude; the bake's fixed level ( Material.cpp ) is put back after ----
+	extern float materialBakeSoundLevel;
+	const float bakeSoundLevel = materialBakeSoundLevel;
+	materialBakeSoundLevel = -1.0f;
+	// ---- END TRACK J ----
+
 	// build all the draw commands without running a new game tic
 	Draw();
 	frameTiming.finishDrawTime = Sys_Microseconds();    // SRS - Added frame timing for out-of-sequence updates (e.g. used in timedemo "twice" mode)
@@ -1003,6 +1051,8 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 	// get the GPU busy with new commands
 	renderSystem->RenderCommandBuffers( cmd );
 	frameTiming.finishRenderTime = Sys_Microseconds();  // SRS - Added frame timing for out-of-sequence updates (e.g. used in timedemo "twice" mode)
+
+	materialBakeSoundLevel = bakeSoundLevel;		// TRACK J ( bake prep, ruling 12 )
 
 	insideUpdateScreen = false;
 }
@@ -1197,6 +1247,9 @@ void idCommonLocal::Frame()
 										   || ( game && game->Shell_IsActive() ) || com_pause.GetInteger() ) ) );
 #endif
 		// RB end
+
+		//puncho - Optick capture commands: a capture starts, stops and is saved here, with the game thread and the job threads idle
+		OptickCapture_Frame( mapSpawned, pauseGame );
 
 		//--------------------------------------------
 		// wait for the GPU to finish drawing

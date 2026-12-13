@@ -188,7 +188,7 @@ void idImage::CreateSampler()
 	{
 		case TF_DEFAULT:
 			samplerDesc.setAllFilters( true )
-			.setMaxAnisotropy( r_maxAnisotropicFiltering.GetInteger() );
+			.setMaxAnisotropy( idMath::ClampInt( 1, 16, r_maxAnisotropicFiltering.GetInteger() ) );	// 16: Vulkan's and D3D12's limit; 0 or a typed 32 is not a valid sampler
 			break;
 
 		case TF_LINEAR:
@@ -552,7 +552,7 @@ void idImage::AllocImage()
 		textureDesc.componentMapping.b = nvrhi::ComponentSwizzle::Red;
 		textureDesc.componentMapping.a = nvrhi::ComponentSwizzle::Red;
 	}
-	else if( opts.format == FMT_R11G11B10F )
+	else if( opts.format == FMT_R11G11B10F && !opts.isUAV )	// TRACK J ( WP-J29 ): a storage view takes no swizzle ( the missing alpha reads 1 without it )
 	{
 		textureDesc.componentMapping.r = nvrhi::ComponentSwizzle::Red;
 		textureDesc.componentMapping.g = nvrhi::ComponentSwizzle::Green;
@@ -588,6 +588,15 @@ void idImage::AllocImage()
 			textureDesc.setIsUAV( true );
 		}
 	}
+	// ---- TRACK J ( WP-J29, decision 38 ( c ) ): an image a compute program writes and draws sample, never a render target ( a
+	// light set's live atlas at r_lightSetsLiveTarget 0; no other idImage is made with isUAV alone ): it rests as a shader
+	// resource between command lists, its state kept, so a frame that does not write it places no barrier on it ----
+	else if( opts.isUAV )
+	{
+		textureDesc.setInitialState( nvrhi::ResourceStates::ShaderResource )
+		.setKeepInitialState( true );
+	}
+	// ---- END TRACK J ----
 
 	if( opts.textureType == DTT_2D )
 	{

@@ -1,0 +1,67 @@
+// Wave 2C (WP-E1..E5) functional and ray/capture parity test materials
+
+textures/test_emissive/pbr_gloss
+{
+	qer_editorimage		textures/cc0textures_floor/Marble013_1K_Color.png
+	diffusemap			textures/cc0textures_floor/Marble013_1K_Color.png
+	bumpmap				textures/cc0textures_floor/Marble013_1K_Normal.png
+	specularmap			textures/cc0textures_floor/Marble013_1K_rmao.png
+	emissive			3
+	emissiveMask		gloss 1.0
+	emissivemap			textures/cc0textures_floor/Marble013_1K_Color.png
+}
+
+textures/test_emissive/pbr_rough
+{
+	qer_editorimage		textures/cc0textures_brickwall/PaintedPlaster014_1K_Color.png
+	diffusemap			textures/cc0textures_brickwall/PaintedPlaster014_1K_Color.png
+	bumpmap				textures/cc0textures_brickwall/PaintedPlaster014_1K_Normal.png
+	specularmap			textures/cc0textures_brickwall/PaintedPlaster014_1K_RMAO.png
+	emissive			2.5
+	emissiveMask		rough 0.7
+	emissivemap			textures/cc0textures_brickwall/PaintedPlaster014_1K_Color.png
+}
+
+textures/test_emissive/legacy_spec
+{
+	qer_editorimage		textures/base_wall/snpanel2rust_d.tga
+	diffusemap			textures/base_wall/snpanel2rust_d.tga
+	bumpmap				textures/base_wall/snpanel2_normal.tga
+	specularmap			textures/base_wall/snpanel2rust_s.tga
+	emissive			2
+	emissiveMask		spec 0.8
+	emissivemap			textures/base_wall/snpanel2rust_d.tga
+}
+
+textures/test_emissive/shared_panel
+{
+	qer_editorimage		_white
+	emissive			2
+	emissiveMask		none
+	{
+		blend			add
+		map				_white
+		red				parm0
+		green			parm1
+		blue			parm2
+	}
+}
+
+textures/test_emissive/world_face
+{
+	qer_editorimage		_white
+	emissive			2
+	emissiveMask		none
+	emissivemap			_white
+}
+
+textures/test_emissive/fog_pane
+{
+	translucent
+	noShadows
+	twoSided
+	qer_editorimage		_white
+	emissive			1.5
+	emissiveMask		none
+	emissivemap			_white
+}

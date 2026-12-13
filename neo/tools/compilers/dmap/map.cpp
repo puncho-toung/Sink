@@ -357,12 +357,14 @@ static void ParseBrush( const idMapBrush* mapBrush, int primitiveNum )
 	}
 	//puncho end
 	buildBrush->numsides = mapBrush->GetNumSides();
+	const int brushEmissivePanel = mapBrush->epairs.GetInt( "_emissivePanel", "0" );	// 1-based func_emissive panel, 0 = world
 	for( i = 0 ; i < mapBrush->GetNumSides() ; i++ )
 	{
 		s = &buildBrush->sides[i];
 		ms = mapBrush->GetSide( i );
 
 		memset( s, 0, sizeof( *s ) );
+		s->emissivePanel = ( uint16 )brushEmissivePanel;
 		s->planenum = FindFloatPlane( ms->GetPlane(), &fixedDegeneracies );
 		s->material = declManager->FindMaterial( ms->GetMaterial() );
 
@@ -452,11 +454,25 @@ static void ParseSurface( const idMapPatch* patch, const idSurface* surface, con
 
 	// set merge groups if needed, to prevent multiple sides from being
 	// merged into a single surface in the case of gui shaders, mirrors, and autosprites
+	const int patchEmissivePanel = patch->epairs.GetInt( "_emissivePanel", "0" );	// 1-based func_emissive panel, 0 = world
 	if( material->IsDiscrete() )
 	{
+		if( patchEmissivePanel > 0 && material->IsEmissive() )
+		{
+			common->Warning( "func_emissive: discrete material '%s' cannot join an emissive panel group", material->GetName() );
+		}
 		for( tri = prim->curveTris ; tri ; tri = tri->next )
 		{
 			tri->mergeGroup = ( void* )patch;
+		}
+	}
+	else if( patchEmissivePanel > 0 && material->IsEmissive() )
+	{
+		// the whole patch joins its panel's merge group so it stays a panel surface
+		for( tri = prim->curveTris ; tri ; tri = tri->next )
+		{
+			tri->mergeGroup = &dmapGlobals.emissivePanels[ patchEmissivePanel - 1 ];
+			tri->emissivePanel = patchEmissivePanel;
 		}
 	}
 }
@@ -504,6 +520,9 @@ static int ParsePolygonMesh( const MapPolygonMesh* mesh, int primitiveNum, int n
 	prim->next = uEntity->primitives;
 	uEntity->primitives = prim;
 	uEntity->hasPolyTris = true;
+
+	const int meshEmissivePanel = mesh->epairs.GetInt( "_emissivePanel", "0" );	// 1-based func_emissive panel, 0 = world
+	bool warnedDiscreteEmissive = false;	// a discrete emissive material cannot join a panel: report it once per mesh
 
 	const idList<idDrawVert>& verts = mesh->GetDrawVerts();
 
@@ -562,10 +581,18 @@ static int ParsePolygonMesh( const MapPolygonMesh* mesh, int primitiveNum, int n
 			// merged into a single surface in the case of gui shaders, mirrors, and autosprites
 			if( mat->IsDiscrete() )
 			{
-				for( tri = prim->polyTris ; tri ; tri = tri->next )
+				if( meshEmissivePanel > 0 && mat->IsEmissive() && !warnedDiscreteEmissive )
 				{
-					tri->mergeGroup = ( void* )mesh;
+					common->Warning( "func_emissive: discrete material '%s' cannot join an emissive panel group", mat->GetName() );
+					warnedDiscreteEmissive = true;
 				}
+				tri->mergeGroup = ( void* )mesh;
+			}
+			else if( meshEmissivePanel > 0 && mat->IsEmissive() )
+			{
+				// only the new tri joins the panel: the list may already hold tris of other materials
+				tri->mergeGroup = &dmapGlobals.emissivePanels[ meshEmissivePanel - 1 ];
+				tri->emissivePanel = meshEmissivePanel;
 			}
 		}
 		else
@@ -596,10 +623,18 @@ static int ParsePolygonMesh( const MapPolygonMesh* mesh, int primitiveNum, int n
 				// merged into a single surface in the case of gui shaders, mirrors, and autosprites
 				if( mat->IsDiscrete() )
 				{
-					for( tri = prim->polyTris ; tri ; tri = tri->next )
+					if( meshEmissivePanel > 0 && mat->IsEmissive() && !warnedDiscreteEmissive )
 					{
-						tri->mergeGroup = ( void* )mesh;
+						common->Warning( "func_emissive: discrete material '%s' cannot join an emissive panel group", mat->GetName() );
+						warnedDiscreteEmissive = true;
 					}
+					tri->mergeGroup = ( void* )mesh;
+				}
+				else if( meshEmissivePanel > 0 && mat->IsEmissive() )
+				{
+					// only the new tri joins the panel: the list may already hold tris of other materials
+					tri->mergeGroup = &dmapGlobals.emissivePanels[ meshEmissivePanel - 1 ];
+					tri->emissivePanel = meshEmissivePanel;
 				}
 			}
 		}
@@ -691,7 +726,9 @@ static void ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t* rend
 	// ( renderer/Emitter.cpp, compiled into rbdmap ). An emitter reads none of the five frustum vectors,
 	// so stale ones neither reject it nor shape it
 	EM_ParseFromDict( args, &renderLight->emitter );
-	const bool isEmitter = renderLight->emitter.enabled;
+	// TRACK J ( WP-J26 ): as the game's parse: emit_texture 1 and 2 take the "texture" material, 2 reads the texture light's keys
+	const idMaterial* emitterTexture = EM_ResolveTextureMaterial( args, &renderLight->emitter );
+	const bool isEmitter = EM_ShadesAsEmitter( renderLight->emitter );
 
 	gotTarget = gotUp = gotRight = false;
 	if( !isEmitter )
@@ -804,14 +841,24 @@ static void ParseSpawnArgsToRenderLight( const idDict* args, renderLight_t* rend
 	{
 		args->GetBool( "parallel", "0", renderLight->parallel );
 
-		args->GetString( "texture", "lights/squarelight1", &texture );
+		// TRACK J ( WP-J26, Carbon's review 4 and 6 ): at emit_texture 2 as the game's parse: the material EM_ResolveTextureMaterial found,
+		// or the light kind's default where the name does not resolve
+		if( EM_TakesLightTexture( renderLight->emitter ) )
+		{
+			renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( renderLight->pointLight ? "lights/defaultPointLight" : "lights/defaultProjectedLight" );
+		}
+		else
+		{
+			args->GetString( "texture", "lights/squarelight1", &texture );
 
-		// allow this to be NULL
-		renderLight->shader = declManager->FindMaterial( texture, false );
+			// allow this to be NULL
+			renderLight->shader = declManager->FindMaterial( texture, false );
+		}
+		// TRACK J end
 	}
 	else
 	{
-		renderLight->shader = declManager->FindMaterial( "lights/defaultPointLight", false );
+		renderLight->shader = ( emitterTexture != NULL ) ? emitterTexture : declManager->FindMaterial( "lights/defaultPointLight", false );		// TRACK J ( WP-J26 ): emit_texture 1, as the game's parse
 
 		// R_DeriveLightData ( renderlight.cpp ) builds a spot's cone from the range and the block
 		idVec3 radius;
@@ -995,6 +1042,8 @@ bool LoadDMapFile( const char* filename )
 	c_areaportals = 0;
 	c_side0NonOpaque = 0;
 	c_dmapOnlyEntities = 0;
+	dmapGlobals.emissivePanels.Clear();
+	dmapGlobals.decalProjs.Clear();
 
 	size = dmapGlobals.dmapFile->GetNumEntities() * sizeof( dmapGlobals.uEntities[0] );
 	dmapGlobals.uEntities = ( uEntity_t* )Mem_Alloc( size, TAG_TOOLS );
@@ -1003,6 +1052,42 @@ bool LoadDMapFile( const char* filename )
 	// allocate a very large temporary brush for building
 	// the brushes as they are loaded
 	buildBrush = AllocBrush( MAX_BUILD_SIDES );
+
+	// fold every func_emissive panel into worldspawn before any entity is processed, so its
+	// brushes, patches and meshes compile as world geometry. Each panel keeps a record (name,
+	// geometry CRC taken before the fold) and stamps its primitives with a 1-based panel id that
+	// ParseBrush/ParseSurface/ParsePolygonMesh read back to tag their triangles. No panels are
+	// added after this loop, so &emissivePanels[i] stays fixed for the rest of dmap.
+	{
+		idMapEntity* worldEnt = dmapGlobals.dmapFile->GetEntity( 0 );
+		for( i = 1 ; i < dmapGlobals.dmapFile->GetNumEntities() ; i++ )
+		{
+			idMapEntity* mapEnt = dmapGlobals.dmapFile->GetEntity( i );
+			if( idStr::Icmp( mapEnt->epairs.GetString( "classname" ), "func_emissive" ) != 0 )
+			{
+				continue;
+			}
+			if( mapEnt->GetNumPrimitives() <= 0 )
+			{
+				continue;
+			}
+			if( mapEnt->epairs.GetVector( "origin", "0 0 0" ) != vec3_zero )
+			{
+				common->Warning( "func_emissive '%s' has an 'origin' key; panel primitives use world coordinates", mapEnt->epairs.GetString( "name", "" ) );
+			}
+			const uint32 crc = mapEnt->GetEmissivePanelCRC();	// MUST take CRC BEFORE moving!
+			const int panelIdx = dmapGlobals.emissivePanels.Num();
+			dmapEmissivePanel_t& panel = dmapGlobals.emissivePanels.Alloc();
+			panel.name = mapEnt->epairs.GetString( "name", "" );
+			panel.geometryCRC = crc;
+			const int panelId = panelIdx + 1;	// 1-based!
+			for( int p = 0; p < mapEnt->GetNumPrimitives(); p++ )
+			{
+				mapEnt->GetPrimitive( p )->epairs.SetInt( "_emissivePanel", panelId );
+			}
+			mapEnt->MovePrimitivesTo( worldEnt );
+		}
+	}
 
 	for( i = 0 ; i < dmapGlobals.dmapFile->GetNumEntities() ; i++ )
 	{
@@ -1142,4 +1227,7 @@ void FreeDMapFile()
 		R_FreeLightDefDerivedData( &dmapGlobals.mapLights[i]->def );
 	}
 	dmapGlobals.mapLights.DeleteContents( true );
+
+	dmapGlobals.emissivePanels.Clear();
+	dmapGlobals.decalProjs.Clear();
 }

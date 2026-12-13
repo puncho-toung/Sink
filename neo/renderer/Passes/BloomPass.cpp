@@ -51,7 +51,7 @@ static idCVar r_bloomCeiling( "r_bloomCeiling", "256", CVAR_RENDERER | CVAR_FLOA
 // r_bloomStrength and r_bloomTail ( a config that still sets them makes three cvars nothing reads ). r_bloomGlow and
 // r_bloomGlowTail keep their names, so that a saved config keeps the player's look; they have external linkage for
 // the System Options screen's two bars ( MenuScreen_Shell_SystemOptions.cpp )
-idCVar r_bloomGlow( "r_bloomGlow", "0.24", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: the glow's brightness ( 0 = none; the System Options bar Bloom Strength runs from 0 to 1 )", 0.0f, 4.0f );
+idCVar r_bloomGlow( "r_bloomGlow", "0.35", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: the glow's brightness ( 0 = none; the System Options bar Bloom Strength runs from 0 to 1 )", 0.0f, 4.0f );
 idCVar r_bloomGlowTail( "r_bloomGlowTail", "0.34", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "bloom: each level's weight against the one above; 1 = a wide inverse-square halo, 0.5 = a tight inverse-cube one ( the System Options bar Bloom Tail sets it )", 0.25f, 1.0f );
 static idCVar r_bloomThreshold( "r_bloomThreshold", "1.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: a pixel glows by what its largest channel has above this, in exposed units ( a lit wall is about 1, a lamp 2 to 8 )", 0.01f, 1024.0f );
 static idCVar r_bloomThresholdKnee( "r_bloomThresholdKnee", "0.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "bloom: the soft knee round the threshold, as a share of it ( 0 = a hard edge )", 0.0f, 1.0f );
@@ -122,6 +122,7 @@ idCVar r_bloomSource( "r_bloomSource", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_
 // WP-J21, the fog's glow ( row 337 ): under r_bloomSource 1 the light the froxel fog scatters from lights glows, its ambient
 // and a fog light's own colour do not. A developer's switch to compare, no look value ( row 335 )
 static idCVar r_bloomFogGlow( "r_bloomFogGlow", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "bloom: 1 = under r_bloomSource 1 the froxel fog's light from lights glows ( a developer's switch )" );
+static idCVar r_bloomFftRadix4( "r_bloomFftRadix4", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 5B (T3): use mixed Radix-4/Radix-2 butterflies in bloom_fft" );
 
 // 1 forces the chain's format to RGBA16_FLOAT even where the device can draw into, blend into and filter
 // R11G11B10F ( to compare the two formats )
@@ -558,7 +559,9 @@ bool BloomPass::WantedForView( const viewDef_t* viewDef )
 // WP-J21: the stage loops of such a view write the glow mask; the bloom then reads it under r_bloomSource 1
 bool BloomPass::GateWantedForView( const viewDef_t* viewDef )
 {
-	return WantedForView( viewDef ) && r_bloomSource.GetInteger() >= 1;
+	const int debug = r_bloomDebug.GetInteger();
+	return WantedForView( viewDef ) && r_bloomSource.GetInteger() >= 1
+		   && ( BloomCvarFloat( r_bloomGlow, 0.0f, 4.0f, 0.0f ) > 0.0f || ( debug > 0 && debug <= 14 ) || bloomProbeRequested );
 }
 
 // WP-J21: the froxel fog of such a view runs its glow forms ( VolumetricFogPass::Render ): only where the bloom can use
@@ -607,6 +610,7 @@ BloomPass::BloomPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	, m_ProbeFogGlow( 0 )
 	, m_FftTried( false )
 	, m_FftDead( false )
+	, m_FftRadix4Last( false )
 	, m_FftW( 0 )
 	, m_FftH( 0 )
 	, m_FftSlices( 1 )
@@ -1298,10 +1302,12 @@ struct BloomGateConstants
 {
 	int		rect[4];		// xy the view rectangle's origin in the frame, zw its size
 	idVec4	params;			// x the cap's factor; WP-J27: y 1 = write the blocks' slot sums; z the hot level, w the threshold ( exposed, the bias divided out )
-	idVec4	expo;			// WP-J27: x the exposure scale, y r_hdrMinLuminance ( the first pass's E ); zw 0
+	idVec4	expo;			// WP-J27: x the exposure scale, y the fallback adapted luminance, TONEMAP_ADAPTED_LUMINANCE since WP-J1 ( the first pass's E ); z 1 = expo.y constant, w 0
 	idVec4	slotGain;		// WP-J27: each style slot's strength
 	idVec4	slotBoost;		// WP-J27: each slot's hot boost in stops ( 0: none )
+	int		glowRect[4];	// Wave 5B (M7): inclusive view-relative [x1, y1, x2, y2] of emitting stages
 };
+compile_time_assert( sizeof( BloomGateConstants ) == 96 );
 
 // the share pass's push constants ( bloom_share.cs.hlsl's BloomShareConstants )
 struct BloomShareConstants
@@ -1415,6 +1421,7 @@ bool BloomPass::GateInit()
 		common->Warning( "BloomPass: the device could not make the gate's pipeline or layouts, the bloom takes everything bright ( r_bloomSource 0 )" );
 		return false;
 	}
+
 	m_GateDead = false;
 	return true;
 }
@@ -1432,7 +1439,9 @@ m_GatedDepthSet null.
 */
 bool BloomPass::GateCheckSets( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exposureBuffer, nvrhi::ITexture* depthTexture )
 {
-	nvrhi::ITexture* mask = ( globalImages->glowMaskImage != NULL ) ? globalImages->glowMaskImage->GetTextureHandle().Get() : NULL;
+	// ---- TRACK J ( WP-J32 ): after a scaled view's shrink, the shrink's window-size mask ----
+	nvrhi::ITexture* mask = backEnd.ssBloomView ? backEnd.ssBloomMask : ( globalImages->glowMaskImage != NULL ) ? globalImages->glowMaskImage->GetTextureHandle().Get() : NULL;
+	// ---- END TRACK J ----
 	if( mask == NULL || mask->getDesc().width != ( uint32_t )m_ChainWidth || mask->getDesc().height != ( uint32_t )m_ChainHeight )
 	{
 		return false;
@@ -1562,11 +1571,16 @@ bool BloomPass::FogCheckSet( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exp
 	{
 		return false;
 	}
-	nvrhi::ITexture* hiZ = ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
-	if( hiZ == NULL || hiZ->getDesc().mipLevels < 3 || backEnd.froxelNoGlowVolume == NULL || !backEnd.froxelVolume || !backEnd.froxelFogParms )
+	// ---- TRACK J ( WP-J32 ): after a scaled view's shrink, the shrink's window-size depth ( level 2 the farthest under
+	// each texel ) and the parms the fog's apply wrote for the view's place in the window: this pass's pixel is a window
+	// pixel there ----
+	nvrhi::ITexture* hiZ = backEnd.ssBloomView ? backEnd.ssBloomDepth : ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
+	nvrhi::IBuffer* fogParms = backEnd.ssBloomView ? ( backEnd.froxelFogParmsWindowWritten ? backEnd.froxelFogParmsWindow.Get() : NULL ) : backEnd.froxelFogParms.Get();
+	if( hiZ == NULL || hiZ->getDesc().mipLevels < 3 || backEnd.froxelNoGlowVolume == NULL || !backEnd.froxelVolume || fogParms == NULL )
 	{
 		return false;
 	}
+	// ---- END TRACK J ----
 	if( !m_DownFogPipeline )
 	{
 		nvrhi::GraphicsPipelineDesc psoDesc;
@@ -1584,7 +1598,7 @@ bool BloomPass::FogCheckSet( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exp
 			return false;
 		}
 	}
-	void* key[8] = { m_Wide.Get(), exposureBuffer, hiZ, sourceTexture, backEnd.froxelNoGlowVolume, backEnd.froxelVolume.Get(), backEnd.froxelFogParms.Get(), commonRenderPasses->m_LinearClampSampler.Get() };
+	void* key[8] = { m_Wide.Get(), exposureBuffer, hiZ, sourceTexture, backEnd.froxelNoGlowVolume, backEnd.froxelVolume.Get(), fogParms, commonRenderPasses->m_LinearClampSampler.Get() };	// TRACK J ( WP-J32 ): fogParms
 	if( m_FogSet && memcmp( key, m_FogSetKey, sizeof( key ) ) == 0 )
 	{
 		return true;
@@ -1599,7 +1613,7 @@ bool BloomPass::FogCheckSet( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exp
 		nvrhi::BindingSetItem::Texture_SRV( 3, sourceTexture ),
 		nvrhi::BindingSetItem::Texture_SRV( 4, backEnd.froxelNoGlowVolume ),
 		nvrhi::BindingSetItem::Sampler( 0, commonRenderPasses->m_LinearClampSampler ),
-		nvrhi::BindingSetItem::ConstantBuffer( 1, backEnd.froxelFogParms ),
+		nvrhi::BindingSetItem::ConstantBuffer( 1, fogParms ),		// TRACK J ( WP-J32 ): the view's
 		nvrhi::BindingSetItem::Texture_SRV( 15, backEnd.froxelVolume ),
 		nvrhi::BindingSetItem::Sampler( 5, commonRenderPasses->m_LinearClampSampler )
 	};
@@ -1652,15 +1666,34 @@ bool BloomPass::FftInit()
 		return false;
 	}
 
-	// the seven passes are seven permutations of one blob: FindShader knows each by its suffix, the macro list picks it
-	for( int pass = 0; pass < BLOOM_FFT_PASSES; pass++ )
+	// PASS 0 is single-permutation; PASS 1..6 are specialized per FFT_Q ( 0, 1, 2 )
 	{
-		const idList<shaderMacro_t> macros = { { "PASS", va( "%d", pass ) } };
-		m_FftCS[pass] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/bloom_fft", SHADER_STAGE_COMPUTE, va( "_p%d", pass ), macros, true, LAYOUT_DRAW_VERT ) );
-		if( !m_FftCS[pass] )
+		const idList<shaderMacro_t> macros = { { "PASS", "0" } };
+		m_FftCS[0][0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/bloom_fft", SHADER_STAGE_COMPUTE, "_p0", macros, true, LAYOUT_DRAW_VERT ) );
+		if( !m_FftCS[0][0] )
 		{
 			common->Warning( "BloomPass: the convolution's shaders are missing, the bloom keeps the chain" );
 			return false;
+		}
+	}
+	bool r4Missing = false;
+	for( int q = 0; q < BLOOM_FFT_QUALITIES; q++ )
+	{
+		for( int pass = 1; pass < BLOOM_FFT_PASSES; pass++ )
+		{
+			const idList<shaderMacro_t> macros = { { "PASS", va( "%d", pass ) }, { "FFT_Q", va( "%d", q ) } };
+			m_FftCS[q][pass] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/bloom_fft", SHADER_STAGE_COMPUTE, va( "_p%dq%d", pass, q ), macros, true, LAYOUT_DRAW_VERT ) );
+			if( !m_FftCS[q][pass] )
+			{
+				common->Warning( "BloomPass: the convolution's shaders are missing, the bloom keeps the chain" );
+				return false;
+			}
+			const idList<shaderMacro_t> r4Macros = { { "PASS", va( "%d", pass ) }, { "FFT_Q", va( "%d", q ) }, { "RADIX4", "1" } };
+			m_FftCSRadix4[q][pass] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/bloom_fft", SHADER_STAGE_COMPUTE, va( "_p%dq%d_r4", pass, q ), r4Macros, true, LAYOUT_DRAW_VERT ) );
+			if( !m_FftCSRadix4[q][pass] )
+			{
+				r4Missing = true;
+			}
 		}
 	}
 	const idList<shaderMacro_t> noMacros;
@@ -1698,15 +1731,50 @@ bool BloomPass::FftInit()
 	for( int pass = 0; pass < BLOOM_FFT_PASSES; pass++ )
 	{
 		m_FftLayouts[pass] = m_Device->createBindingLayout( layoutDesc[pass] );
-		nvrhi::ComputePipelineDesc pipelineDesc;
-		pipelineDesc.bindingLayouts = { m_FftLayouts[pass] };
-		pipelineDesc.CS = m_FftCS[pass];
-		m_FftPipelines[pass] = m_FftLayouts[pass] ? m_Device->createComputePipeline( pipelineDesc ) : nullptr;
-		if( !m_FftPipelines[pass] )
+		if( !m_FftLayouts[pass] )
 		{
 			common->Warning( "BloomPass: the device could not make the convolution's pipelines, the bloom keeps the chain" );
 			return false;
 		}
+	}
+	{
+		nvrhi::ComputePipelineDesc pipelineDesc;
+		pipelineDesc.bindingLayouts = { m_FftLayouts[0] };
+		pipelineDesc.CS = m_FftCS[0][0];
+		m_FftPipelines[0][0] = m_Device->createComputePipeline( pipelineDesc );
+		if( !m_FftPipelines[0][0] )
+		{
+			common->Warning( "BloomPass: the device could not make the convolution's pipelines, the bloom keeps the chain" );
+			return false;
+		}
+	}
+	for( int q = 0; q < BLOOM_FFT_QUALITIES; q++ )
+	{
+		for( int pass = 1; pass < BLOOM_FFT_PASSES; pass++ )
+		{
+			nvrhi::ComputePipelineDesc pipelineDesc;
+			pipelineDesc.bindingLayouts = { m_FftLayouts[pass] };
+			pipelineDesc.CS = m_FftCS[q][pass];
+			m_FftPipelines[q][pass] = m_Device->createComputePipeline( pipelineDesc );
+			if( !m_FftPipelines[q][pass] )
+			{
+				common->Warning( "BloomPass: the device could not make the convolution's pipelines, the bloom keeps the chain" );
+				return false;
+			}
+			if( m_FftCSRadix4[q][pass] )
+			{
+				pipelineDesc.CS = m_FftCSRadix4[q][pass];
+				m_FftPipelinesRadix4[q][pass] = m_Device->createComputePipeline( pipelineDesc );
+				if( !m_FftPipelinesRadix4[q][pass] )
+				{
+					r4Missing = true;
+				}
+			}
+		}
+	}
+	if( r4Missing )
+	{
+		common->Warning( "BloomPass: one or more Radix-4 FFT shaders or pipelines failed to load, falling back to Radix-2" );
 	}
 
 	nvrhi::BindingLayoutDesc reentryDesc;
@@ -1949,10 +2017,11 @@ bool BloomPass::FftCheckReentry()
 	return m_FftReentryPipeline != nullptr;
 }
 
-void BloomPass::FftDispatch( nvrhi::ICommandList* commandList, int pass, nvrhi::IBindingSet* bindingSet, int groupsX, int groupsY )
+void BloomPass::FftDispatch( nvrhi::ICommandList* commandList, int pass, int quality, nvrhi::IBindingSet* bindingSet, int groupsX, int groupsY )
 {
 	nvrhi::ComputeState state;
-	state.pipeline = m_FftPipelines[pass];
+	nvrhi::IComputePipeline* r4 = ( pass >= 1 && r_bloomFftRadix4.GetBool() ) ? m_FftPipelinesRadix4[quality][pass].Get() : nullptr;
+	state.pipeline = ( r4 != nullptr ) ? r4 : m_FftPipelines[ ( pass == 0 ) ? 0 : quality ][ pass ].Get();
 	state.bindings = { bindingSet };
 	commandList->setComputeState( state );
 	commandList->dispatch( groupsX, groupsY, 1 );
@@ -2070,10 +2139,19 @@ void BloomPass::FftRender( nvrhi::ICommandList* commandList, const int* levelW, 
 {
 	const int W = ( int )constants.field[0];
 	const int H = ( int )constants.field[1];
+	const int quality = idMath::ClampInt( 0, BLOOM_FFT_QUALITIES - 1, ( int )constants.field[2] - 8 );
+	assert( W == ( 256 << quality ) && H == ( 128 << quality ) );
 	const int bins = W / 2 + 1;
 	const int pairs = ( ( int )constants.image[1] + 1 ) / 2;
 	const int classes = idMath::ClampInt( 1, BLOOM_FFT_CLASSES, ( int )constants.classes[0] );
 	m_FftSerial++;
+
+	const bool radix4 = r_bloomFftRadix4.GetBool();
+	if( radix4 != m_FftRadix4Last )
+	{
+		memset( m_FftKernelValid, 0, sizeof( m_FftKernelValid ) );
+		m_FftRadix4Last = radix4;
+	}
 
 	if( m_FftFresh )
 	{
@@ -2097,9 +2175,9 @@ void BloomPass::FftRender( nvrhi::ICommandList* commandList, const int* levelW, 
 		kernelConstants.classes[1] = ( uint )slice;
 		commandList->writeBuffer( m_FftConstantBuffer, &kernelConstants, sizeof( kernelConstants ) );
 		commandList->beginMarker( "BloomFftKernel" );
-		FftDispatch( commandList, 0, m_FftSets[0], ( W + 7 ) / 8, ( H + 7 ) / 8 );
-		FftDispatch( commandList, 2, m_FftSets[2], H / 2, 1 );
-		FftDispatch( commandList, 4, m_FftSets[4], bins, 1 );
+		FftDispatch( commandList, 0, 0, m_FftSets[0], ( W + 7 ) / 8, ( H + 7 ) / 8 );
+		FftDispatch( commandList, 2, quality, m_FftSets[2], H / 2, 1 );
+		FftDispatch( commandList, 4, quality, m_FftSets[4], bins, 1 );
 		commandList->endMarker();
 		m_FftKernelKey[slice] = classKernels[c];
 		m_FftKernelValid[slice] = true;
@@ -2130,11 +2208,11 @@ void BloomPass::FftRender( nvrhi::ICommandList* commandList, const int* levelW, 
 		commandList->setPushConstants( &share, sizeof( share ) );
 		commandList->dispatch( ( share.size[0] + 7 ) / 8, ( share.size[1] + 7 ) / 8, 1 );
 	}
-	FftDispatch( commandList, 1, m_FftSets[1], pairs, classes );
+	FftDispatch( commandList, 1, quality, m_FftSets[1], pairs, classes );
 	// the columns: PASS 3 for one class, PASS 6 for a split light ( WP-J27 )
 	const int columnPass = ( classes > 1 ) ? 6 : 3;
-	FftDispatch( commandList, columnPass, m_FftSets[columnPass], bins, 1 );
-	FftDispatch( commandList, 5, m_FftSets[5], pairs, 1 );
+	FftDispatch( commandList, columnPass, quality, m_FftSets[columnPass], bins, 1 );
+	FftDispatch( commandList, 5, quality, m_FftSets[5], pairs, 1 );
 	commandList->endMarker();
 
 	// the re-entry over level 0's rectangle, ONE, ONE
@@ -2231,8 +2309,19 @@ void BloomPass::DumpCopy( nvrhi::ICommandList* commandList, const BloomFftConsta
 	m_DumpWait = BLOOM_PROBE_WAIT;
 }
 
+static uint32_t BloomBitReverse( uint32_t x, int bits )
+{
+	uint32_t r = 0;
+	for( int i = 0; i < bits; i++ )
+	{
+		r = ( r << 1 ) | ( x & 1u );
+		x >>= 1;
+	}
+	return r;
+}
+
 // one staging texture's rows, bytesPerTexel each texel, written tightly packed
-static bool BloomDumpTexture( nvrhi::IDevice* device, nvrhi::IStagingTexture* staging, int width, int height, int bytesPerTexel, const char* name )
+static bool BloomDumpTexture( nvrhi::IDevice* device, nvrhi::IStagingTexture* staging, int width, int height, int bytesPerTexel, const char* name, bool unBitReverseRows = false )
 {
 	size_t pitch = 0;
 	const byte* data = ( const byte* )device->mapStagingTexture( staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &pitch );
@@ -2240,12 +2329,21 @@ static bool BloomDumpTexture( nvrhi::IDevice* device, nvrhi::IStagingTexture* st
 	{
 		return false;
 	}
+	int logH = 0;
+	if( unBitReverseRows )
+	{
+		for( int h = height; h > 1; h >>= 1 )
+		{
+			logH++;
+		}
+	}
 	idFile* file = fileSystem->OpenFileWrite( name );
 	if( file != NULL )
 	{
 		for( int y = 0; y < height; y++ )
 		{
-			file->Write( data + y * pitch, width * bytesPerTexel );
+			const int srcY = unBitReverseRows ? ( int )BloomBitReverse( ( uint32_t )y, logH ) : y;
+			file->Write( data + srcY * pitch, width * bytesPerTexel );
 		}
 		fileSystem->CloseFile( file );
 	}
@@ -2261,7 +2359,7 @@ void BloomPass::DumpWrite()
 	bool ok = BloomDumpTexture( m_Device, m_DumpLevel, ( int )levelDesc.width, ( int )levelDesc.height, r11 ? 4 : 8, "bloomfft_level.raw" );
 	ok = ok && BloomDumpTexture( m_Device, m_DumpKernel, m_FftW, m_FftH, 16, "bloomfft_kernel.raw" );
 	ok = ok && BloomDumpTexture( m_Device, m_DumpResult, m_FftW, m_FftH, 8, "bloomfft_result.raw" );
-	// WP-J27: a split view's shares and kernel spectra ( none for one class )
+	// WP-J27: a split view's shares and kernel spectra ( none for one class; PASS 4 writes bit-reversed rows so restore natural order )
 	const int classes = idMath::ClampInt( 1, BLOOM_FFT_CLASSES, ( int )f.classes[0] );
 	if( m_DumpShares )
 	{
@@ -2271,7 +2369,7 @@ void BloomPass::DumpWrite()
 	{
 		if( m_DumpKernelSpec[c] )
 		{
-			ok = ok && BloomDumpTexture( m_Device, m_DumpKernelSpec[c], m_FftW / 2 + 1, m_FftH, 16, va( "bloomfft_kspec%d.raw", c ) );
+			ok = ok && BloomDumpTexture( m_Device, m_DumpKernelSpec[c], m_FftW / 2 + 1, m_FftH, 16, va( "bloomfft_kspec%d.raw", c ), true );
 		}
 	}
 	idFile* file = fileSystem->OpenFileWrite( "bloomfft_dump.txt" );
@@ -2339,10 +2437,14 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	}
 
 	// 1: the view rectangle, the level count, and the chain for the frame texture's size
-	const int vx = viewDef->viewport.x1;
-	const int vy = viewDef->viewport.y1;
-	const int vw = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
-	const int vh = viewDef->viewport.y2 - viewDef->viewport.y1 + 1;
+	// ---- TRACK J ( WP-J32 ): a scaled view's place in the window, where its shrink put the frame, the mask and the depth;
+	// the chain's pixel kernels stay window pixels ----
+	const idScreenRect& viewRect = R_ViewWindowRect( viewDef );
+	const int vx = viewRect.x1;
+	const int vy = viewRect.y1;
+	const int vw = viewRect.x2 - viewRect.x1 + 1;
+	const int vh = viewRect.y2 - viewRect.y1 + 1;
+	// ---- END TRACK J ----
 
 	int levelW[ BLOOM_MAX_LEVELS ];
 	int levelH[ BLOOM_MAX_LEVELS ];
@@ -2388,7 +2490,9 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	// w0: the level 0 weight that makes the whole tail weigh s: ( 1 - tail ) / ( 1 - tail^N ), and 1 / N where the
 	// tail is 1 ( the geometric sum's limit )
 	const float w0 = ( tail >= 0.9999f ) ? 1.0f / n : ( 1.0f - tail ) / ( 1.0f - powf( tail, n ) );
-	const float exposureScale = ::exp2f( r_exposure.GetFloat() );
+	// ---- TRACK J ( WP-J1 ): the view's one exposure, exp2( r_exposure + the main view's offset ), as its tonemap takes it ----
+	const float exposureScale = R_ViewExposureScale( viewDef );
+	// ---- END TRACK J ----
 
 	// the glow's brightness, and the threshold the first pass reads
 	const float glowGain = BloomCvarFloat( r_bloomGlow, 0.0f, 4.0f, 0.0f );
@@ -2437,7 +2541,8 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	nvrhi::ITexture* depthTexture = NULL;
 	if( ( wantTailDistance || r_bloomViewWeapon.GetInteger() != 1 ) && R_UseHiZ() )
 	{
-		depthTexture = ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
+		// TRACK J ( WP-J32 ): after a scaled view's shrink, the shrink's window-size depth ( level 0 one render pixel a pixel )
+		depthTexture = backEnd.ssBloomView ? backEnd.ssBloomDepth : ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
 		if( depthTexture != NULL && ( depthTexture->getDesc().width != frameDesc.width || depthTexture->getDesc().height != frameDesc.height ) )
 		{
 			depthTexture = NULL;
@@ -2669,18 +2774,52 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	{
 		if( !maskWritten )
 		{
-			commandList->clearTextureFloat( globalImages->glowMaskImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+			// TRACK J ( WP-J32 ): the mask the gate reads, the shrink's after a scaled view's shrink
+			commandList->clearTextureFloat( backEnd.ssBloomView ? backEnd.ssBloomMask : globalImages->glowMaskImage->GetTextureHandle().Get(), nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 		}
 		BloomGateConstants gateConstants;
 		gateConstants.rect[0] = vx;
 		gateConstants.rect[1] = vy;
 		gateConstants.rect[2] = vw;
 		gateConstants.rect[3] = vh;
+		if( r_glowRectOptimize.GetBool() && !backEnd.ssBloomView )
+		{
+			if( !maskWritten )
+			{
+				gateConstants.glowRect[0] = 1;
+				gateConstants.glowRect[1] = 1;
+				gateConstants.glowRect[2] = -1;
+				gateConstants.glowRect[3] = -1;
+			}
+			else if( backEnd.glowMaskRect.IsEmpty() )
+			{
+				gateConstants.glowRect[0] = 0;
+				gateConstants.glowRect[1] = 0;
+				gateConstants.glowRect[2] = vw - 1;
+				gateConstants.glowRect[3] = vh - 1;
+			}
+			else
+			{
+				gateConstants.glowRect[0] = Max( 0, backEnd.glowMaskRect.x1 - vx );
+				gateConstants.glowRect[1] = Max( 0, backEnd.glowMaskRect.y1 - vy );
+				gateConstants.glowRect[2] = Min( vw - 1, backEnd.glowMaskRect.x2 - vx );
+				gateConstants.glowRect[3] = Min( vh - 1, backEnd.glowMaskRect.y2 - vy );
+			}
+		}
+		else
+		{
+			gateConstants.glowRect[0] = 0;
+			gateConstants.glowRect[1] = 0;
+			gateConstants.glowRect[2] = vw - 1;
+			gateConstants.glowRect[3] = vh - 1;
+		}
 		// WP-J27: the hot level and the threshold as the first pass compares them ( exposed, the bias divided out ), the level
 		// above the threshold; the blocks' slot sums where the convolution splits the light
 		const float hotLevel = Max( hotLevelSet / biasGain, firstThreshold * 1.01f );
 		gateConstants.params.Set( BLOOM_GATE_CAP, ( fft && fftConstants.classes[0] > 1 ) ? 1.0f : 0.0f, hotLevel, firstThreshold );
-		gateConstants.expo.Set( exposureScale, r_hdrMinLuminance.GetFloat(), 0.0f, 0.0f );
+		// ---- TRACK J ( WP-J1 ): the fallback for an exposure buffer that holds nothing positive is the one value; z=1 marks expo.y constant ----
+		gateConstants.expo.Set( exposureScale, TONEMAP_ADAPTED_LUMINANCE, 1.0f, 0.0f );
+		// ---- END TRACK J ----
 		// each slot's strength, and its boost under the convolution ( the view's, or the source's own )
 		gateConstants.slotGain.Set( 1.0f, 1.0f, 1.0f, 1.0f );
 		// every slot as the view's to start with: a pixel the gate reads with a slot not in this view takes the view's ( R2-F2 )
@@ -2711,7 +2850,9 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	BloomConstants constants;
 	constants.srcRect.Set( ( float )vx, ( float )vy, ( float )vw, ( float )vh );
 	constants.srcInvSize.Set( 1.0f / ( float )frameDesc.width, 1.0f / ( float )frameDesc.height, firstThresholdKnee, firstKnee );
-	constants.exposure.Set( exposureScale, r_hdrMinLuminance.GetFloat(), firstCeiling, firstThreshold );
+	// ---- TRACK J ( WP-J1 ): the fallback is the one value, as the tonemap's ----
+	constants.exposure.Set( exposureScale, TONEMAP_ADAPTED_LUMINANCE, firstCeiling, firstThreshold );
+	// ---- END TRACK J ----
 	constants.tailDepth.Zero();
 	constants.tailDist.Zero();
 	// WP-J27: the gated first pass applies the boost the gate wrote only where the gate wrote one
@@ -2768,7 +2909,9 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 		{
 			BloomConstants fogConstants = constants;
 			fogConstants.srcInvSize.z = firstThresholdKnee;
-			fogConstants.exposure.Set( exposureScale, r_hdrMinLuminance.GetFloat(), firstCeiling, firstThreshold );
+			// ---- TRACK J ( WP-J1 ): the fallback is the one value, as the tonemap's ----
+			fogConstants.exposure.Set( exposureScale, TONEMAP_ADAPTED_LUMINANCE, firstCeiling, firstThreshold );
+			// ---- END TRACK J ----
 			fogConstants.tailDepth.Set( ( float )vx, ( float )vy, 1.0f / ( float )frameDesc.width, 1.0f / ( float )frameDesc.height );
 			fogConstants.tailDist.Set( 1.0f, 0.0f, 0.0f, 0.0f );
 			DrawLevel( commandList, m_DownFogPipeline, m_FogSet, m_Frames[1], levelW[1], levelH[1], fogConstants );
