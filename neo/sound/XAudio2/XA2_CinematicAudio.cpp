@@ -37,9 +37,29 @@ extern "C"
 	#include <BinkDecoder.h>
 #endif
 
+static idList<CinematicAudio_XAudio2*> s_liveCinematicAudio;
+
+void CinematicAudio_XAudio2_ShutdownAll()
+{
+	for( int i = 0; i < s_liveCinematicAudio.Num(); i++ )
+	{
+		if( s_liveCinematicAudio[ i ] != NULL )
+		{
+			s_liveCinematicAudio[ i ]->ShutdownAudio();
+		}
+	}
+}
+
 CinematicAudio_XAudio2::CinematicAudio_XAudio2():
 	pMusicSourceVoice1( NULL )
 {
+	s_liveCinematicAudio.AddUnique( this );
+}
+
+CinematicAudio_XAudio2::~CinematicAudio_XAudio2()
+{
+	ShutdownAudio();
+	s_liveCinematicAudio.Remove( this );
 }
 
 // SRS - Implement the voice callback interface to determine when audio buffers can be freed
@@ -70,6 +90,7 @@ VoiceCallback voiceCallback;
 
 void CinematicAudio_XAudio2::InitAudio( void* audioContext )
 {
+	ShutdownAudio();
 #if defined(USE_FFMPEG)
 	AVCodecContext* dec_ctx2 = ( AVCodecContext* )audioContext;
 	int format_byte = 0;

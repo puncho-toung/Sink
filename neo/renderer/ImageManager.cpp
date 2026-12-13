@@ -1045,11 +1045,17 @@ void idImageManager::PrintMemInfo( MemInfo_t* mi )
 	int* sortIndex;
 	idFile* f;
 
-	f = fileSystem->OpenFileWrite( mi->filebase + "_images.txt" );
+	idStr mapStem = mi->filebase;
+	mapStem.StripPath();
+	mapStem.StripFileExtension();
+	const idStr prefix = mapStem.IsEmpty() ? idStr( "images" ) : va_str( "%s_images", mapStem.c_str() );
+	const idStr outPath = FS_BuildDebugFilePath( "memory", prefix.c_str(), "txt", true, "fs_savepath" );
+	f = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
 	if( !f )
 	{
 		return;
 	}
+	FS_WriteDebugFileHeader( f, "// " );
 
 	// sort first
 	sortIndex = new( TAG_IMAGE ) int[images.Num()];

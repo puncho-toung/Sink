@@ -86,6 +86,12 @@ struct acousticRoomsInput_t
 	int							numDoors;
 	//puncho - PB4 (D9): the limits the rooms are cut by (SndResolveRoomLimits); NULL: the defaults, build 149's constants
 	const sndRoomLimits_t*		limits;
+	//puncho - NPA: (A1) acoustic_openingsAll resolved: 1 also measures the openings across zones and through doors
+	// (openingsAll), after the in-zone ones, which keep their bytes; 0 none
+	int							openingsAll;
+	//puncho - NPA r1: (AXNPA-N-3, -N-5) 1: AcousticRooms_Build measures no opening (a first pass a second may replace); the
+	// caller keeps the links and asks AcousticRooms_Openings for them once it keeps the pass. 0: as before
+	int							deferOpenings;
 };
 
 struct acousticRooms_t
@@ -135,12 +141,38 @@ struct acousticRooms_t
 	acousticNeckCut_t*	neckCuts;			// numNeckCuts, ascending ( a, b ): the neck links between two parts of a cut room
 	int					numNeckCuts;
 	//puncho end
+	//puncho start - NPA: (A1) BAK_ROOM_OPENINGS_ALL in ( roomA, roomB, reach, cluster ) order, with in.openingsAll; and its log
+	sndBakeOpening_t*	openingsAll;		// numOpeningsAll
+	int					numOpeningsAll;
+	int					numAllClearLinks;	// clear links between rooms of two zones
+	int					numAllDoorLinks;	// links between two rooms not clear with the door plugs, clear without them
+	int					numAllReachPairs;	// pairs two cells apart of two rooms, any zone, traced
+	int					numAllReachKept;	// of them clear across zones, or doors
+	int					numAllClusters;
+	int					numAllDropped;		// reach-2 clusters touching a link of the pair
+	int					numAllFlat;			// clusters whose fan enclosed no area
+	int					numAllCut;			// clusters past SND_OPENINGS_MAX_MAP
+	//puncho start - NPA r1: (the plug-box guess is gone) the crossings not traced again, no plug near; openings dropped as a
+	// place's second; archways dropped on an in-zone opening's place; doors given an opening from their plugs, and given none
+	int					numAllRetraceSkipped;
+	int					numAllDuplicates;
+	int					numAllDupBySeen;	// of them, the kept one chosen by the nearer probe seen past the doorway
+	int					numAllDupBySize;	// or, that too close to call, by the room of fewer probes
+	int					numAllOnInZone;
+	int					numInZoneDuplicates;	// in-zone openings dropped as a place's second (a keys-1 bake only)
+	int					numAllDoorBuilt;
+	int					numAllDoorNone;
+	//puncho end
+	//puncho end
 };
 
 // fills out; its arrays are TAG_TOOLS, freed by AcousticRooms_Free. out need not be zeroed first
 //puncho - PB1r1 (AXPB1M-1): NULL, or the reason the rooms cannot be counted (the caller fails the bake with it); out
 // is then partly filled and still freed by AcousticRooms_Free
 const char*	AcousticRooms_Build( const acousticRoomsInput_t& in, acousticRooms_t& out );
+//puncho - NPA r1: the openings AcousticRooms_Build left out with in.deferOpenings, measured now as it would have: the same
+// input, out as it filled it with its links still held. Nothing with rooms not cut by rays
+void		AcousticRooms_Openings( const acousticRoomsInput_t& in, acousticRooms_t& out );
 #ifdef USE_SOUND_MIXER
 //puncho - PB2a: each room's record and packed shape for BAK_ZONES, BAK_ZONE_ENERGY and BAK_ZONE_IR, in room-id order:
 // the mean of its own probes' histograms summed as AcousticZoneRecords sums a zone's (each area's probes in probe order,
@@ -191,6 +223,9 @@ struct roomGrid_t
 	int*					cellTris;		// numEntries
 	int*					stamp;			// numTris: the last query that tested the triangle
 	int						query;
+	//puncho - NPA: (A1, AXNPR-C-2) true: RoomGrid_Segment and RoomGrid_Nearest pass through door plugs, so A1's door openings
+	// are measured as open doorways; RoomGrid_Plan sets it false (every other user, the in-zone openings and the echoes)
+	bool					skipPlugs;
 };
 
 // the cell of x on axis, clamped to the grid (a NaN reads 0)

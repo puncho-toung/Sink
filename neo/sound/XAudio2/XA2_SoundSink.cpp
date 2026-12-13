@@ -87,7 +87,6 @@ std::vector<AudioDevice> EnumerateAudioDevices( _Out_opt_ AudioDevice* defaultDe
 	UINT32                   deviceCount      = 0;
 	IMMDeviceEnumerator*     immDevEnum       = nullptr;
 	IMMDeviceCollection*     immDevCollection = nullptr;
-	IMMDevice*               immDev           = nullptr;
 	std::vector<AudioDevice> vAudioDevices;
 
 	HRESULT hResult = CoCreateInstance(
@@ -102,7 +101,7 @@ std::vector<AudioDevice> EnumerateAudioDevices( _Out_opt_ AudioDevice* defaultDe
 
 	if( defaultDevice != nullptr )
 	{
-		ZeroMemory( defaultDevice, sizeof( AudioDevice ) );
+		*defaultDevice = AudioDevice();
 
 		IMMDevice* defaultImmDev = nullptr;
 
@@ -118,6 +117,7 @@ std::vector<AudioDevice> EnumerateAudioDevices( _Out_opt_ AudioDevice* defaultDe
 	if( FAILED( hResult ) )
 	{
 		idLib::Warning( "Failed to get audio endpoints" );
+		immDevEnum->Release();
 		return std::move( vAudioDevices );
 	}
 
@@ -125,12 +125,15 @@ std::vector<AudioDevice> EnumerateAudioDevices( _Out_opt_ AudioDevice* defaultDe
 	if( FAILED( hResult ) )
 	{
 		idLib::Warning( "No audio devices found" );
+		immDevCollection->Release();
+		immDevEnum->Release();
 		return std::move( vAudioDevices );
 	}
 
 	for( UINT i = 0; i < deviceCount; i++ )
 	{
 		AudioDevice ad;
+		IMMDevice* immDev = nullptr;
 
 		hResult = immDevCollection->Item( i, &immDev );
 		if( SUCCEEDED( hResult ) )

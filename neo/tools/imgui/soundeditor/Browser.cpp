@@ -87,8 +87,27 @@ void SoundEditor::BrowserOpen()
 // browsing never resolves a shader, never loads a sample and never plays anything (no FindSound here)
 void SoundEditor::DrawSoundBrowser()
 {
-	//puncho - DLE3a (R-DLE-1): the filter box; a changed text rebuilds the rows, an unchanged one rebuilds none
-	ImGui::InputText( "Filter", browserFilter, sizeof( browserFilter ) );
+	ImGui::SetNextItemWidth( -118.0f );
+	ImGui::InputTextWithHint( "##dleBrowserFilter", "Filter shaders...", browserFilter, sizeof( browserFilter ) );
+	ImGui::SameLine();
+	if( ImGui::Button( "X##clearBrowser" ) )
+	{
+		browserFilter[ 0 ] = '\0';
+	}
+	if( ImGui::IsItemHovered() )
+	{
+		ImGui::SetTooltip( "Clear shader filter" );
+	}
+	ImGui::SameLine();
+	//puncho - DLE3a (R-DLE-1): the explicit retake of the name snapshot (decl metadata only, no world)
+	if( ImGui::Button( "Refresh##browser" ) )
+	{
+		BrowserRefresh();
+	}
+	if( ImGui::IsItemHovered() )
+	{
+		ImGui::SetTooltip( "Refresh mounted sound shader list (metadata only)" );
+	}
 
 	idStr	text( browserFilter );
 	if( text != browserFilterApplied )
@@ -96,10 +115,34 @@ void SoundEditor::DrawSoundBrowser()
 		ApplyBrowserFilter( text );
 	}
 
-	//puncho - DLE3a (R-DLE-1): <rows> of <total> sounds
-	ImGui::Text( "%d of %d sounds", browserRows.Num(), browserNames.Num() );
+	// Explicit audition controls (only resolves/plays on explicit user click, keeping browsing zero-load)
+	const bool hasChosen = !chosenShader.IsEmpty();
+	ImGui::BeginDisabled( !hasChosen || closePrompt );
+	if( ImGui::Button( "Preview" ) )
+	{
+		QueueAction( DLE_ACTION_PREVIEW_PLAY, 0, chosenShader.c_str(), NULL );
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+	{
+		ImGui::SetTooltip( hasChosen ? "Audition the selected sound shader directly (double-click any row)" : "Select a shader below to preview" );
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	if( ImGui::Button( "Stop Preview" ) )
+	{
+		QueueAction( DLE_ACTION_PREVIEW_STOP, 0, NULL, NULL );
+	}
+	ImGui::SameLine();
+	ImGui::Checkbox( "Loop placed", &placeLoop );
+	if( ImGui::IsItemHovered() )
+	{
+		ImGui::SetTooltip( "Set s_looping 1 on newly placed speakers" );
+	}
 
-	if( ImGui::BeginChild( "dle browser", ImVec2( 0, 200 ), true ) )
+	//puncho - DLE3a (R-DLE-1): <rows> of <total> sounds
+	ImGui::TextDisabled( "%d of %d shaders | chosen: %s", browserRows.Num(), browserNames.Num(), hasChosen ? chosenShader.c_str() : "(none)" );
+
+	if( ImGui::BeginChild( "dle browser", ImVec2( 0, 220 ), true ) )
 	{
 		//puncho - DLE3a (R-DLE-1): only the visible rows are submitted; the clipper measures the first one
 		ImGuiListClipper	clipper;
@@ -113,11 +156,17 @@ void SoundEditor::DrawSoundBrowser()
 
 				//puncho - DLE3a (R-DLE-1): a click selects the row and names it for the next Place or
 				// assignment; the name is never resolved here
-				if( ImGui::Selectable( browserNames[ nameIndex ].c_str(), nameIndex == browserSelected ) )
+				ImGui::PushID( nameIndex );
+				if( ImGui::Selectable( browserNames[ nameIndex ].c_str(), nameIndex == browserSelected, ImGuiSelectableFlags_AllowDoubleClick ) )
 				{
 					browserSelected = nameIndex;
 					chosenShader = browserNames[ nameIndex ];
+					if( ImGui::IsMouseDoubleClicked( 0 ) && !closePrompt )
+					{
+						QueueAction( DLE_ACTION_PREVIEW_PLAY, 0, chosenShader.c_str(), NULL );
+					}
 				}
+				ImGui::PopID();
 			}
 		}
 	}

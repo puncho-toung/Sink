@@ -31,19 +31,40 @@ struct sndRouteGroup_t
 // direct parent l is (head[numLabels]: the roots' exits); next[e] the exit listed after e; opening[l] l's opening;
 // lists the parents with a list, in the order their first exit came, so that a small zone in a large flood visits its
 // own few lists, not every label
+//puncho - NPB: (B3) sized for SND_ROUTE_CORE_MAX_LABELS (the room flood's 2,048), 20 KB; head's list field one bit wider
+//puncho - NPB r1: (AXNPB-N-4) one scratch for the process, not 20 KB of stack a call (its probe, __chkstk, on every room the
+// preparation routes), and head no longer cleared over numLabels + 1 entries a call: every head a call made non-zero is listed in
+// touched and cleared as the call returns, so head is all zero between calls, which is all the clearing gave. The other arrays are
+// written before they are read, as before. A room's call of three candidates and their chains clears some tens of entries, not
+// the flood's labels. Main thread only, as every caller (the engine's preparation, the host tools)
 struct sndRouteScratch_t
 {
-	unsigned short	head[SND_ROUTE_MAX_LABELS + 1];
-	short			next[SND_ROUTE_MAX_LABELS];
-	short			lists[SND_ROUTE_MAX_LABELS + 1];
-	float			opening[SND_ROUTE_MAX_LABELS];
+	unsigned short	head[SND_ROUTE_CORE_MAX_LABELS + 1];
+	short			next[SND_ROUTE_CORE_MAX_LABELS];
+	short			lists[SND_ROUTE_CORE_MAX_LABELS + 1];
+	float			opening[SND_ROUTE_CORE_MAX_LABELS];
+	short			touched[SND_ROUTE_CORE_MAX_LABELS + 1];
+	int				numTouched;
 };
+static sndRouteScratch_t sndRouteScratch;		// zeroed: every head 0
+
+// head[ at ] about to be written non-zero: listed, the first time this call, for the clear at the call's end
+static inline unsigned short& SndRoute_Head( sndRouteScratch_t& s, const int at )
+{
+	if ( s.head[at] == 0 )
+	{
+		s.touched[s.numTouched++] = ( short )at;
+	}
+	return s.head[at];
+}
 
 // head's bits: the list's first exit, one based (0: none), then the label's state
-static const unsigned short SND_ROUTE_LIST = 0x07ff;
-static const unsigned short SND_ROUTE_SEEN = 0x0800;		// a candidate already
-static const unsigned short SND_ROUTE_MADE = 0x1000;		// checked, its opening made
-static const unsigned short SND_ROUTE_REJECTED = 0x2000;	// its area, its edge or its parent out of range
+//puncho - NPB: the list 12 bits (2,049 values), the states above it
+static const unsigned short SND_ROUTE_LIST = 0x0fff;
+static const unsigned short SND_ROUTE_SEEN = 0x1000;		// a candidate already
+static const unsigned short SND_ROUTE_MADE = 0x2000;		// checked, its opening made
+static const unsigned short SND_ROUTE_REJECTED = 0x4000;	// its area, its edge or its parent out of range
+static_assert( SND_ROUTE_CORE_MAX_LABELS + 1 <= SND_ROUTE_LIST && SND_ROUTE_CORE_MAX_LABELS >= SND_ROUTE_MAX_LABELS, "NPB: the list field holds every label" );
 
 /*
 ========================
@@ -240,7 +261,7 @@ re-enter it).
 */
 static bool SndRoute_Made( const sndRouteIn_t& in, const int at, sndRouteScratch_t& s )
 {
-	unsigned short& state = s.head[at];
+	unsigned short& state = SndRoute_Head( s, at );	//puncho - NPB r1: every way on from here writes it (or it was written)
 	if ( ( state & ( SND_ROUTE_MADE | SND_ROUTE_REJECTED ) ) != 0 )
 	{
 		return ( state & SND_ROUTE_MADE ) != 0;
@@ -264,12 +285,13 @@ R-R3-3. Every output is written first (SR3a-7); nothing else writes out until st
 output finite, so every way out without one leaves them as written first.
 ========================
 */
-int SndRoute_Resolve( const sndRouteIn_t& in, sndRouteOut_t& out )
+//puncho - NPB r1: (AXNPB-N-4) the body on the process's scratch (SndRoute_Resolve below clears what it wrote)
+static int SndRoute_ResolveOn( const sndRouteIn_t& in, sndRouteOut_t& out, sndRouteScratch_t& s )
 {
 	SndRoute_Clear( in, out );
 	// AXS-1, AXS-7: a listener not finite has no route; a snapshot over its caps, or a count with no array, is not read
 	if ( !isfinite( in.listener[0] ) || !isfinite( in.listener[1] ) || !isfinite( in.listener[2] ) ||
-		in.numLabels > SND_ROUTE_MAX_LABELS || in.numCandidates > SND_ROUTE_MAX_LABELS ||
+		in.numLabels > SND_ROUTE_CORE_MAX_LABELS || in.numCandidates > SND_ROUTE_CORE_MAX_LABELS ||	//puncho - NPB
 		( in.labels == nullptr && in.numLabels != 0 ) || ( in.edges == nullptr && in.numEdges != 0 ) ||
 		( in.zoneOfArea == nullptr && in.numAreas != 0 ) || ( in.candidates == nullptr && in.numCandidates != 0 ) )
 	{
@@ -285,12 +307,8 @@ int SndRoute_Resolve( const sndRouteIn_t& in, sndRouteOut_t& out )
 	// 1 (DR-475): each candidate once (again it would make the same chain and the same choice); an exit leaves the zone
 	// through its own area's edge, and only below this zone's own range (SR3a2-6). It is listed under its direct parent,
 	// a root under numLabels, so that each parent's path is walked once for all its exits
-	sndRouteScratch_t s;
+	//puncho - NPB r1: (AXNPB-N-4) head is all zero on entry (SndRoute_Resolve's clear), no loop over numLabels + 1 entries
 	const int roots = in.numLabels;
-	for ( int l = 0; l <= roots; l++ )
-	{
-		s.head[l] = 0;
-	}
 	int numLists = 0;
 	for ( int i = 0; i < in.numCandidates; i++ )
 	{
@@ -299,7 +317,7 @@ int SndRoute_Resolve( const sndRouteIn_t& in, sndRouteOut_t& out )
 		{
 			continue;
 		}
-		s.head[index] |= SND_ROUTE_SEEN;
+		SndRoute_Head( s, index ) |= SND_ROUTE_SEEN;
 		const sndRouteLabel_t& leaving = in.labels[index];
 		if ( !( leaving.dist < in.range ) || !SndRoute_Made( in, index, s ) || in.zoneOfArea[in.edges[leaving.exitEdge].otherArea] == in.zone )
 		{
@@ -311,7 +329,8 @@ int SndRoute_Resolve( const sndRouteIn_t& in, sndRouteOut_t& out )
 			s.lists[numLists++] = ( short )list;
 		}
 		s.next[index] = ( short )( ( s.head[list] & SND_ROUTE_LIST ) - 1 );
-		s.head[list] = ( unsigned short )( ( s.head[list] & ~SND_ROUTE_LIST ) | ( index + 1 ) );
+		unsigned short& listHead = SndRoute_Head( s, list );	//puncho - NPB r1
+		listHead = ( unsigned short )( ( listHead & ~SND_ROUTE_LIST ) | ( index + 1 ) );
 	}
 
 	sndRouteGroup_t groups[SND_ROUTE_MAX_GROUPS];
@@ -561,6 +580,19 @@ int SndRoute_Resolve( const sndRouteIn_t& in, sndRouteOut_t& out )
 	return numGroups;
 }
 
+int SndRoute_Resolve( const sndRouteIn_t& in, sndRouteOut_t& out )
+{
+	sndRouteScratch_t& s = sndRouteScratch;
+	s.numTouched = 0;
+	const int result = SndRoute_ResolveOn( in, out, s );
+	for ( int i = 0; i < s.numTouched; i++ )
+	{
+		s.head[s.touched[i]] = 0;
+	}
+	s.numTouched = 0;
+	return result;
+}
+
 /*
 ========================
 SndRoute_Coefficient
@@ -614,6 +646,7 @@ float SndRoute_Coefficient( const float energy[3], const float muffle, const flo
 //puncho start - R3a3 (R-R3-80 to R-R3-83): the track step, the level selection, the want builder and the send slot
 #if defined( USE_SOUND_MIXER )
 #include "snd_reverbmix.h"
+#include "snd_hrtf.h"
 
 static const float SND_ROOM_CORR_MAX_DB = 12.0f;		// R-R3-81 rule 7: a target held to +-12 dB
 static const float SND_ROOM_CORR_STEP_DB = 0.5f;		// the correction's glide, dB a step
@@ -658,7 +691,9 @@ void SndRoomTrack_Step( const sndRoomTrackIn_t& in, sndRoomTrack_t& t, sndRoomTr
 		out = t.last;
 		return;
 	}
-	const float roleTarget = in.isOwn ? 1.0f : 0.0f;
+	//puncho - NPB: (B5) under the place switch the role's target is the zone's weight e (P's 1)
+	const float placeE = ( in.placeWeight > 0.0f ) ? ( ( in.placeWeight < 1.0f ) ? in.placeWeight : 1.0f ) : 0.0f;
+	const float roleTarget = ( in.placeOn != 0 ) ? placeE : ( in.isOwn ? 1.0f : 0.0f );
 	const float corrTarget[2] = { SndRoomTrack_CorrTarget( in.corrEarlyTargetDb, in.earlyValid ),
 								  SndRoomTrack_CorrTarget( in.corrLateTargetDb, in.lateValid ) };
 	// 2. a snap first
@@ -710,10 +745,67 @@ void SndRoomTrack_Step( const sndRoomTrackIn_t& in, sndRoomTrack_t& t, sndRoomTr
 		SndRoom_Encode( u, alpha, 0, other );
 		SndRoom_Mix( own, other, t.rho, out.encode );
 	}
-	SndRoom_Normalize( out.encode, in.decode );
+	// Exact 4-channel full-width diffuse FOA power normalization (E[W^2]=E[Y^2]=E[Z^2]=E[X^2]=2)
+	// including Z/X contribution at t.rho so (W,Y,Z,X) scale identically across all rho in [0..1]
+	// and match own-room target ear power 2.0 (headphones/stereo) or 1.0 (mono).
+	{
+		const double rho = t.rho <= 0.0f ? 0.0 : ( t.rho >= 1.0f ? 1.0 : ( double )t.rho );
+		double eSum[4], eDiff[4];
+		for ( int k = 0; k < 4; k++ )
+		{
+			eSum[k] = 0.5 * ( ( double )out.encode[0][k] + ( double )out.encode[1][k] );
+			eDiff[k] = 0.5 * ( ( double )out.encode[0][k] - ( double )out.encode[1][k] );
+		}
+		double power = 0.0;
+		double target = 2.0;
+		if ( in.decode == SND_MIX_DECODE_HEADPHONES )
+		{
+			double Q[SND_HRTF_CHANNELS][SND_HRTF_CHANNELS];
+			SndHrtf_GetFieldQ( Q );
+			double pSum = 0.0, pDiff = 0.0;
+			for ( int k = 0; k < 4; k++ )
+			{
+				for ( int l = 0; l < 4; l++ )
+				{
+					pSum += eSum[k] * Q[k][l] * eSum[l];
+					pDiff += eDiff[k] * Q[k][l] * eDiff[l];
+				}
+			}
+			power = 2.0 * pSum + 2.0 * ( pDiff + rho * rho * ( Q[2][2] + Q[3][3] ) );
+			target = 2.0;
+		}
+		else if ( in.decode == SND_MIX_DECODE_STEREO )
+		{
+			const double lSum = 0.5 * ( eSum[0] + eSum[1] ), rSum = 0.5 * ( eSum[0] - eSum[1] );
+			const double lDiff = 0.5 * ( eDiff[0] + eDiff[1] ), rDiff = 0.5 * ( eDiff[0] - eDiff[1] );
+			power = 2.0 * ( lSum * lSum + rSum * rSum ) + 2.0 * ( lDiff * lDiff + rDiff * rDiff );
+			target = 2.0;
+		}
+		else if ( in.decode == SND_MIX_DECODE_MONO )
+		{
+			const double mSum = 0.70710678 * eSum[0], mDiff = 0.70710678 * eDiff[0];
+			power = 2.0 * ( mSum * mSum ) + 2.0 * ( mDiff * mDiff );
+			target = 1.0;
+		}
+		if ( power > 0.0 && isfinite( power ) )
+		{
+			const float scale = ( float )sqrt( target / power );
+			for ( int o = 0; o < 2; o++ )
+			{
+				for ( int k = 0; k < 4; k++ )
+				{
+					out.encode[o][k] *= scale;
+				}
+			}
+		}
+	}
 	// 7. the correction: 0.5 dB a step toward its target; invalid is 0 at once, a gain of exactly 1
-	t.corrEarlyDb = in.earlyValid ? SndRoomTrack_Toward( t.corrEarlyDb, corrTarget[0], SND_ROOM_CORR_STEP_DB ) : 0.0f;
-	t.corrLateDb = in.lateValid ? SndRoomTrack_Toward( t.corrLateDb, corrTarget[1], SND_ROOM_CORR_STEP_DB ) : 0.0f;
+	//puncho - NPB: (B5) under the place switch an invalid one glides to 0 dB at the same step (no step as P changes)
+	const bool glideOut = ( in.placeOn != 0 );
+	t.corrEarlyDb = in.earlyValid ? SndRoomTrack_Toward( t.corrEarlyDb, corrTarget[0], SND_ROOM_CORR_STEP_DB ) :
+					( glideOut ? SndRoomTrack_Toward( t.corrEarlyDb, 0.0f, SND_ROOM_CORR_STEP_DB ) : 0.0f );
+	t.corrLateDb = in.lateValid ? SndRoomTrack_Toward( t.corrLateDb, corrTarget[1], SND_ROOM_CORR_STEP_DB ) :
+				   ( glideOut ? SndRoomTrack_Toward( t.corrLateDb, 0.0f, SND_ROOM_CORR_STEP_DB ) : 0.0f );
 	const float earlyGain = ( t.corrEarlyDb == 0.0f ) ? 1.0f : ( float )pow( 10.0, t.corrEarlyDb / 40.0 );
 	const float lateGain = ( t.corrLateDb == 0.0f ) ? 1.0f : ( float )pow( 10.0, t.corrLateDb / 40.0 );
 	// 8. the output, then the commit
@@ -722,11 +814,20 @@ void SndRoomTrack_Step( const sndRoomTrackIn_t& in, sndRoomTrack_t& t, sndRoomTr
 	{
 		level = !( in.levelDb > SND_ROOM_LEVEL_MIN_DB ) ? 0.0f : ( float )pow( 10.0, in.levelDb / 20.0 );
 	}
+	out.filterCoef = in.isP ? in.suitCoef : in.coef;
+	//puncho - NPB: (B5) the blend, P's track too: the level lerp( route, 1, e ) as the caller glided it in dB (placeLevel), the filter
+	// lerp( route's, the suit's, e )
+	if ( in.placeOn != 0 )
+	{
+		level = ( in.placeLevel > 0.0f ) ? ( ( in.placeLevel < 1.0f ) ? in.placeLevel : 1.0f ) : 0.0f;
+		out.filterCoef = in.coef + ( in.suitCoef - in.coef ) * placeE;
+	}
 	out.early = level * earlyGain;
 	out.late = level * lateGain;
-	out.filterCoef = in.isP ? in.suitCoef : in.coef;
 	out.snapped = in.snap ? 1 : 0;
-	out.pad[0] = out.pad[1] = out.pad[2] = 0;
+	const float rhoClamped = t.rho <= 0.0f ? 0.0f : ( t.rho >= 1.0f ? 1.0f : t.rho );
+	out.rhoQ = ( unsigned char )floorf( rhoClamped * 255.0f + 0.5f );
+	out.pad[0] = out.pad[1] = 0;
 	t.serial = in.serial;
 	t.resolved = 1;
 	t.snapped = out.snapped;
@@ -805,6 +906,8 @@ static void SndRoomWants_Add( const sndRoomWantsIn_t& in, const int zone, const 
 		w.lateGain = o->late;
 		w.filterCoef = o->filterCoef;
 		memcpy( w.encode, o->encode, sizeof( w.encode ) );
+		const float encScale = 0.5f * ( o->encode[0][0] + o->encode[1][0] );
+		w.foaWeight = ( ( float )o->rhoQ * ( 1.0f / 255.0f ) ) * encScale;
 		return;
 	}
 	// no output, or a number not finite: no want values (section 11)
@@ -812,6 +915,7 @@ static void SndRoomWants_Add( const sndRoomWantsIn_t& in, const int zone, const 
 	w.earlyGain = w.lateGain = 0.0f;
 	w.filterCoef = 1.0f;
 	SndRoom_Encode( none, 0.0f, 1, w.encode );
+	w.foaWeight = 0.0f;	// F3-03: silent fallback want does not need twin FOA work
 }
 
 /*

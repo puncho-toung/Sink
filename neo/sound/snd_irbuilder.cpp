@@ -497,14 +497,22 @@ void idSoundIRBuilder::InitStreams( unsigned int zoneSeed )
 	SndIR_Butterworth4( false, 8000.0, filterB + 4, filterA + 4 );
 	SndIR_Butterworth4( true, 8000.0, filterB + 6, filterA + 6 );
 	const uint32_t seed = ( uint32_t )zoneSeed * UINT32_C( 2654435761 );
+	static const uint32_t sndIRFoaSeeds[2][3] =
+	{
+		{ UINT32_C( 0x9E3779B1 ), UINT32_C( 0x85EBCA77 ), UINT32_C( 0xC2B2AE3D ) },
+		{ UINT32_C( 0x27D4EB2F ), UINT32_C( 0x165667B1 ), UINT32_C( 0x6C8E9CF5 ) }
+	};
 	for ( int channel = 0; channel < 2; channel++ )
 	{
 		for ( int band = 0; band < 3; band++ )
 		{
 			const uint32_t mixed = sndIRSeeds[channel][band] ^ seed;
 			noiseState[channel][band] = mixed != 0 ? mixed : sndIRSeeds[channel][band];
+			const uint32_t fMixed = sndIRFoaSeeds[channel][band] ^ seed;
+			foaNoiseState[channel][band] = fMixed != 0 ? fMixed : sndIRFoaSeeds[channel][band];
 		}
 	}
+	memset( foaFilterState, 0, sizeof( foaFilterState ) );
 }
 
 bool idSoundIRBuilder::BeginHistogram( const sndIRRecord_t& input, const sndIRHistogram_t& view, unsigned int seed )
@@ -686,6 +694,20 @@ bool idSoundIRBuilder::BeginStored( const sndIRStoredView_t& view )
 	encodedReady = false;
 	numBins = 0;
 	histogramMode = false;
+	zoneFoa = NULL;
+	zoneFoaBins = 0;
+	memset( foaFilterState, 0, sizeof( foaFilterState ) );
+	memset( foaNoiseState, 0, sizeof( foaNoiseState ) );
+	memset( foaDelayZ, 0, sizeof( foaDelayZ ) );
+	memset( foaApZ1, 0, sizeof( foaApZ1 ) );
+	memset( foaApZ2, 0, sizeof( foaApZ2 ) );
+	memset( foaApZ3, 0, sizeof( foaApZ3 ) );
+	memset( foaDelayX, 0, sizeof( foaDelayX ) );
+	memset( foaApX1, 0, sizeof( foaApX1 ) );
+	memset( foaApX2, 0, sizeof( foaApX2 ) );
+	memset( foaApX3, 0, sizeof( foaApX3 ) );
+	foaDelayZIdx = foaApZ1Idx = foaApZ2Idx = foaApZ3Idx = 0;
+	foaDelayXIdx = foaApX1Idx = foaApX2Idx = foaApX3Idx = 0;
 	if ( !view.IsValid() )
 	{
 		numPartitions = 0;
@@ -700,6 +722,182 @@ bool idSoundIRBuilder::BeginStored( const sndIRStoredView_t& view )
 	levels[0] = view.early;
 	levels[1] = view.late;
 	levelsReady = true;
+	return true;
+}
+
+void idSoundIRBuilder::SetZoneFoa( const int16_t* foa, int bins )
+{
+	zoneFoa = ( foa != NULL && bins > 0 ) ? foa : NULL;
+	zoneFoaBins = ( zoneFoa != NULL ) ? bins : 0;
+}
+
+bool idSoundIRBuilder::NextPartitionFOA( float* left, float* right, float* zOut, float* xOut )
+{
+	if ( !NextPartition( left, right ) )
+	{
+		return false;
+	}
+	const int part = partitionsDone - 1;
+	float ry = 0.0f, rz = 0.0f, rx = 0.0f;
+	if ( zoneFoa != NULL && zoneFoaBins > 0 )
+	{
+		const int bin = part < zoneFoaBins ? part : ( zoneFoaBins - 1 );
+		// BAK_ZONE_FOA layout per zone is [dir(3: Y,Z,X)][band(3: low,mid,high)][bin(zoneFoaBins)].
+		const size_t bandStride = ( size_t )zoneFoaBins;
+		const size_t dirStride = 3 * bandStride;
+		const int16_t* pY = zoneFoa + 0 * dirStride + ( size_t )bin;
+		const int16_t* pZ = zoneFoa + 1 * dirStride + ( size_t )bin;
+		const int16_t* pX = zoneFoa + 2 * dirStride + ( size_t )bin;
+		const float invQ = 1.0f / 32767.0f;
+		ry = ( 0.25f * ( float )pY[0] + 0.50f * ( float )pY[bandStride] + 0.25f * ( float )pY[2 * bandStride] ) * invQ;
+		rz = ( 0.25f * ( float )pZ[0] + 0.50f * ( float )pZ[bandStride] + 0.25f * ( float )pZ[2 * bandStride] ) * invQ;
+		rx = ( 0.25f * ( float )pX[0] + 0.50f * ( float )pX[bandStride] + 0.25f * ( float )pX[2 * bandStride] ) * invQ;
+		const float r2 = ry * ry + rz * rz + rx * rx;
+		if ( !( r2 >= 0.0f && r2 <= 4.0f ) )
+		{
+			ry = rz = rx = 0.0f;
+		}
+		else if ( r2 > 0.95f )
+		{
+			const float s = sqrtf( 0.95f / r2 );
+			ry *= s;
+			rz *= s;
+			rx *= s;
+		}
+	}
+	const float r2 = ry * ry + rz * rz + rx * rx;
+	// Full-width diffuse FOA: at r = 0, diff = 1.0 preserves exact L/R width (0.0 correlation) and TE7/TE8 echo level.
+	const float diff = sqrtf( 1.0f - r2 );
+	const int first = part * SND_IR_PARTITION;
+
+	if ( !storedMode && !histogramMode )
+	{
+		// Synthesized (B1) rooms: draw Z and X diffuse components from two independent PRNG noise streams
+		// (0.00 theoretical cross-coherence across all frequencies; scaled by sqrt(2) to match E[w^2] = 2*E[L^2]).
+		float syn[2][SND_IR_PARTITION];
+		memset( syn, 0, sizeof( syn ) );
+		for ( int band = 0; band < 3; band++ )
+		{
+			const int earlyOffset = first > earlyStart ? first - earlyStart : 0;
+			const int lateOffset = first > lateStart ? first - lateStart : 0;
+			float early = ( float )( earlyAmplitude * pow( decayStep[band], earlyOffset ) );
+			float late = ( float )( lateAmplitude * pow( decayStep[band], lateOffset ) );
+			const int firstSection = band == 0 ? 0 : ( band == 1 ? 2 : 6 );
+			const int sectionCount = band == 1 ? 4 : 2;
+			for ( int i = 0; i < SND_IR_PARTITION; i++ )
+			{
+				const int sample = first + i;
+				float amplitude = 0.0f;
+				if ( sample >= earlyStart && sample < SND_IR_EARLY_SAMPLES )
+				{
+					amplitude = early;
+					early *= sampleStep[band];
+				}
+				else if ( sample >= lateStart )
+				{
+					amplitude = late;
+					late *= sampleStep[band];
+				}
+				const float gain = amplitude * 1.7320508075688772935f;
+				for ( int channel = 0; channel < 2; channel++ )
+				{
+					uint32_t& noise = foaNoiseState[channel][band];
+					noise ^= noise << 13;
+					noise ^= noise >> 17;
+					noise ^= noise << 5;
+					const float white = ( ( int )( noise >> 8 ) - 8388608 ) * ( 1.0f / 8388608.0f );
+					float value = gain * white;
+					for ( int section = firstSection; section < firstSection + sectionCount; section++ )
+					{
+						float* state = foaFilterState[channel][section];
+						const float output = filterB[section][0] * value + state[0];
+						state[0] = filterB[section][1] * value - filterA[section][0] * output + state[1];
+						state[1] = filterB[section][2] * value - filterA[section][1] * output;
+						value = output;
+					}
+					syn[channel][i] += value;
+				}
+			}
+		}
+		const float sqrt2 = 1.4142135623730950488f;
+		for ( int i = 0; i < SND_IR_PARTITION; i++ )
+		{
+			const float w = left[i] + right[i];
+			const float dy = left[i] - right[i];
+			const float dz = syn[0][i] * sqrt2;
+			const float dx = syn[1][i] * sqrt2;
+			const float yw = ry * w + diff * dy;
+			const float zw = rz * w + diff * dz;
+			const float xw = rx * w + diff * dx;
+			left[i] = 0.5f * ( w + yw );
+			right[i] = 0.5f * ( w - yw );
+			zOut[i] = zw;
+			xOut[i] = xw;
+		}
+	}
+	else
+	{
+		// Stored/histogram rooms: small prime pure delay (exact 0 lag-0 correlation) + 3 mutually-prime Schroeder
+		// all-passes per channel (unit magnitude, ~33 ms dense phase dispersion -> removes yaw comb-sweeping).
+		const float apG = 0.61803399f;
+		for ( int i = 0; i < SND_IR_PARTITION; i++ )
+		{
+			const float w = left[i] + right[i];
+			const float dy = left[i] - right[i];
+
+			const float wDel = foaDelayZ[foaDelayZIdx];
+			foaDelayZ[foaDelayZIdx] = w;
+			if ( ++foaDelayZIdx >= 31 ) { foaDelayZIdx = 0; }
+			const float z1Buf = foaApZ1[foaApZ1Idx];
+			const float z1 = -apG * wDel + z1Buf;
+			foaApZ1[foaApZ1Idx] = wDel + apG * z1;
+			if ( ++foaApZ1Idx >= 79 ) { foaApZ1Idx = 0; }
+			const float z2Buf = foaApZ2[foaApZ2Idx];
+			const float z2 = -apG * z1 + z2Buf;
+			foaApZ2[foaApZ2Idx] = z1 + apG * z2;
+			if ( ++foaApZ2Idx >= 173 ) { foaApZ2Idx = 0; }
+			const float z3Buf = foaApZ3[foaApZ3Idx];
+			const float dz = -apG * z2 + z3Buf;
+			foaApZ3[foaApZ3Idx] = z2 + apG * dz;
+			if ( ++foaApZ3Idx >= 389 ) { foaApZ3Idx = 0; }
+
+			const float dyDel = foaDelayX[foaDelayXIdx];
+			foaDelayX[foaDelayXIdx] = dy;
+			if ( ++foaDelayXIdx >= 41 ) { foaDelayXIdx = 0; }
+			const float x1Buf = foaApX1[foaApX1Idx];
+			const float x1 = -apG * dyDel + x1Buf;
+			foaApX1[foaApX1Idx] = dyDel + apG * x1;
+			if ( ++foaApX1Idx >= 97 ) { foaApX1Idx = 0; }
+			const float x2Buf = foaApX2[foaApX2Idx];
+			const float x2 = -apG * x1 + x2Buf;
+			foaApX2[foaApX2Idx] = x1 + apG * x2;
+			if ( ++foaApX2Idx >= 211 ) { foaApX2Idx = 0; }
+			const float x3Buf = foaApX3[foaApX3Idx];
+			const float dx = -apG * x2 + x3Buf;
+			foaApX3[foaApX3Idx] = x2 + apG * dx;
+			if ( ++foaApX3Idx >= 467 ) { foaApX3Idx = 0; }
+
+			const float yw = ry * w + diff * dy;
+			const float zw = rz * w + diff * dz;
+			const float xw = rx * w + diff * dx;
+			left[i] = 0.5f * ( w + yw );
+			right[i] = 0.5f * ( w - yw );
+			zOut[i] = zw;
+			xOut[i] = xw;
+		}
+	}
+	const int total = numPartitions * SND_IR_PARTITION;
+	const int taperStart = total - SND_IR_TAPER_SAMPLES;
+	if ( first + SND_IR_PARTITION > taperStart )
+	{
+		const int start = taperStart > first ? taperStart - first : 0;
+		for ( int i = start; i < SND_IR_PARTITION; i++ )
+		{
+			const float ramp = ( float )( total - 1 - first - i ) / ( SND_IR_TAPER_SAMPLES - 1 );
+			zOut[i] *= ramp;
+			xOut[i] *= ramp;
+		}
+	}
 	return true;
 }
 #endif

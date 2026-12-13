@@ -81,10 +81,15 @@ struct mixerRoomMerge_t
 };
 //puncho end
 
+#include "../snd_audiorecord.h"
+
+struct PFFFT_Setup;
+
 class idSoundHardware_Mixer
 {
 public:
 						idSoundHardware_Mixer();
+						~idSoundHardware_Mixer();
 	void				Init();
 	void				Shutdown();
 	void				Update();
@@ -122,6 +127,11 @@ public:
 	void				DetachReverb( const idSoundReverb* owner );
 	void				PrintReverbVoices() const;
 	bool				GetActiveVoiceCounts( uint32& sourceVoices, uint32& submixVoices ) const;
+	void				DrawHudOverlay() const;
+
+	bool				StartAudioRecord( const char* tag = NULL, bool applyMasterGain = true );
+	bool				StopAudioRecord();
+	void				GetAudioRecordStatus( sndAudioRecordStatus_t& out ) const;
 
 private:
 	// In masterdemo's settings order; the compressor depth has a ceiling-dependent range.
@@ -168,6 +178,11 @@ private:
 	void				FreeRoomBlock( void* block, size_t bytes );	// unlocked, then freed; NULL: nothing
 	unsigned long long	RoomBytes() const;	// attached and reserved
 	void				PrepareSettings( const float* values );
+	void				EnsureSpectrumInit();
+	void				FreeSpectrum();
+	void				UpdateSpectrum( int nowMs, float dtSec, float masterGain );
+	void				DrainAudioRecord( float masterGain, bool allowAutoStop = true );
+	static void			RecordAudio_f( const idCmdArgs& args );
 #ifndef ID_RETAIL
 	static void			TestStall_f( const idCmdArgs& args );
 	static void			TestPurge_f( const idCmdArgs& args );
@@ -200,6 +215,9 @@ private:
 	// Attach, the lock and the unlock take the page-aligned arena inside it (MX_SoundHardware.cpp's Mixer_RoomArena)
 	void*				roomMemory[SND_MIX_MAX_ROOMS];	// the block attached to each slot; NULL: detached
 	sndMixRoom_t		roomOut[SND_MIX_MAX_ROOMS];		// TickRooms' entries, published whole as frame.rooms
+	idSoundConvolver*	roomConvolverZX[SND_MIX_MAX_ROOMS];	// twin (Z, X) FOA convolver per slot
+	float				roomFoaWeight[SND_MIX_MAX_ROOMS];	// [0..1] own-room 3D FOA blend weight per slot
+	bool				roomHasZoneFoa = false;				// F3-03: active map carries BAK_ZONE_FOA directional data
 	mixerRoomMerge_t	roomMerge;						//puncho - R3b3 (DR-570 ruling 4): this serial's merged wants
 	int					roomCapacity;		// the map's longest room in partitions; 0: no bake, every slot retires
 	int					roomCount;			// s_acousticRooms at the begin hook
@@ -249,6 +267,57 @@ private:
 	bool				meters;
 	unsigned long long	firstMeterSequence;
 	int					meterPeakTimes[SND_MIX_MAX_OUT];
+	float				hudRms[SND_MIX_MAX_OUT];
+	float				hudPeak[SND_MIX_MAX_OUT];
+	float				hudPeakHold[SND_MIX_MAX_OUT];
+	int					hudPeakHoldTimes[SND_MIX_MAX_OUT];
+	char				hudChannelNames[SND_MIX_MAX_OUT][8];
+	int					hudLastMeterMs;
+	bool				hudMetersValid;
+	float				lastMasterGain;
+	mutable int			hudLatencyFrames;
+	mutable int			hudLatencyMs;
+	mutable unsigned int hudGlitchTotal;
+	mutable int			hudGlitchMs;
+
+	// Real-time 32-band log RTA frequency histogram (stereo power-averaged pffft 2048-point real FFT on main thread)
+	static constexpr int SPEC_FFT_SIZE  = 2048;
+	static constexpr int SPEC_RING_SIZE = 4096;
+	static constexpr int SPEC_RING_MASK = SPEC_RING_SIZE - 1;
+	static constexpr int SPEC_NUM_BANDS = 32;
+	PFFFT_Setup*		specSetup;
+	float*				specArena;				// 5 * SPEC_FFT_SIZE 64-byte-aligned floats (timeInL/R, freqOutL/R, work)
+	float				specHann[SPEC_FFT_SIZE];
+	float				specBandEdges[SPEC_NUM_BANDS + 1];
+	std::atomic<float>	specRingL[SPEC_RING_SIZE];
+	std::atomic<float>	specRingR[SPEC_RING_SIZE];
+	std::atomic<unsigned int>	specTapEnabled;
+	std::atomic<unsigned int>	specWritePos;
+	unsigned int		specEnablePos;
+	unsigned int		specLastReadPos;
+	float				specBandDb[SPEC_NUM_BANDS];
+	float				specBandPeakDb[SPEC_NUM_BANDS];
+	int					specBandPeakTimes[SPEC_NUM_BANDS];
+	bool				specValid;
+
+	// Lock-free stereo 16-bit PCM WAV recorder (saves to debug/audio/)
+	static constexpr unsigned int RECORD_RING_FRAMES = 262144;	// ~5.94 s stereo float buffer (2 MB, allocated only while recording)
+	static constexpr unsigned int RECORD_RING_MASK   = RECORD_RING_FRAMES - 1;
+	float*				recordRing;				// 2 * RECORD_RING_FRAMES interleaved L/R floats
+	idFile*				recordFile;
+	std::atomic<unsigned int>	recordActive;
+	std::atomic<unsigned int>	recordWritePos;
+	std::atomic<unsigned int>	recordReadPos;
+	std::atomic<unsigned int>	recordDroppedBlocks;
+	unsigned int		recordFramesWritten;
+	float				recordLeftWeights[SND_MIX_MAX_OUT];
+	float				recordRightWeights[SND_MIX_MAX_OUT];
+	float				recordRecentPeak;
+	bool				recordApplyMasterGain;
+	bool				recordWriteFailed;
+	char				recordRelPath[MAX_OSPATH];
+	char				recordLastSavedPath[MAX_OSPATH];
+
 	int					lastPerfPrintTime;
 	int					showMixer;
 	unsigned int		publishUs;

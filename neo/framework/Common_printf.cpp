@@ -563,11 +563,12 @@ void idCommonLocal::DumpWarnings()
 		return;
 	}
 
-	warningFile = fileSystem->OpenFileWrite( "warnings.txt", "fs_savepath" );
+	const idStr warningPath = FS_BuildDebugFilePath( "warnings", "warnings", "txt", true, "fs_savepath" );
+	warningFile = fileSystem->OpenFileWrite( warningPath.c_str(), "fs_savepath" );
 	if( warningFile )
 	{
-
-		warningFile->Printf( "------------- Warnings ---------------\n\n" );
+		FS_WriteDebugFileHeader( warningFile, "// " );
+		warningFile->Printf( "\n------------- Warnings ---------------\n\n" );
 		warningFile->Printf( "during %s...\n", warningCaption.c_str() );
 		for( i = 0; i < warningList.Num(); i++ )
 		{
@@ -598,8 +599,8 @@ void idCommonLocal::DumpWarnings()
 #if defined(_WIN32) && !defined(_DEBUG)
 		// RB end
 		idStr	osPath;
-		osPath = fileSystem->RelativePathToOSPath( "warnings.txt", "fs_savepath" );
-		WinExec( va( "Notepad.exe %s", osPath.c_str() ), SW_SHOW );
+		osPath = fileSystem->RelativePathToOSPath( warningPath.c_str(), "fs_savepath" );
+		WinExec( va( "Notepad.exe \"%s\"", osPath.c_str() ), SW_SHOW );
 #endif
 	}
 }

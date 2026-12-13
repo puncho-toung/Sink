@@ -109,10 +109,13 @@ void MapGraphCheck_f( const idCmdArgs& args )
 		gameLocal.Printf( "mapGraphCheck: FAIL missing graph\n" );
 		return;
 	}
-	idFile* csv = fileSystem->OpenFileWrite( "mapgraphcheck.csv" );
+	const idStr csvPrefix = va_str( "mapgraphcheck_%s", args.Argv( 1 ) );
+	const idStr csvPath = FS_BuildDebugFilePath( "mapgraph", csvPrefix.c_str(), "csv", true, "fs_savepath" );
+	idFile* csv = fileSystem->OpenFileWrite( csvPath.c_str(), "fs_savepath" );
 	if( csv != NULL )
 	{
 		csv->Printf( "map,rule,message\n" );
+		gameLocal.Printf( "mapGraphCheck: writing report to %s\n", csvPath.c_str() );
 	}
 	int failures = 0;
 	for( int k = 0; k < decl->kinds.Num(); k++ )

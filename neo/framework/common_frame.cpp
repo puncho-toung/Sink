@@ -928,6 +928,7 @@ void idCommonLocal::Frame()
 		// commands and before its game tic: a focus loss drops the panel's queued input and gives the panel its cursor
 		// back, and a held save the editor released runs here (one a frame), never through the command buffer
 		ImGuiTools::SoundEditor::Instance().ObserveFocus( com_activeApp.GetBool() );
+		ImGuiTools::SoundEditor::Instance().PostResolvedSaves();
 		DleRunPostedSaves();
 #endif
 
@@ -961,22 +962,31 @@ void idCommonLocal::Frame()
 		// DG: Add pause from com_pause cvar
 		// RB begin
 #if defined(USE_DOOMCLASSIC)
-		if( com_pause.GetInteger() || console->Active() || Dialog().IsDialogActive() || session->IsSystemUIShowing()
-				|| ( game && game->InhibitControls() && !IsPlayingDoomClassic() ) || ImGuiTools::ReleaseMouseForTools() )
+		const bool sessionInhibit = com_pause.GetInteger() || console->Active() || Dialog().IsDialogActive() || session->IsSystemUIShowing()
+									|| ( game && game->InhibitControls() && !IsPlayingDoomClassic() );
 #else
-		if( com_pause.GetInteger() || console->Active() || Dialog().IsDialogActive() || session->IsSystemUIShowing()
-				|| ( game && game->InhibitControls() ) ||  ImGuiTools::ReleaseMouseForTools() )
+		const bool sessionInhibit = com_pause.GetInteger() || console->Active() || Dialog().IsDialogActive() || session->IsSystemUIShowing()
+									|| ( game && game->InhibitControls() );
 #endif
+		if( sessionInhibit && ImGuiHook::RightMouseActive() )
+		{
+			// Console (~) or system dialog intercepted RMB release: cancel viewport look and restore cursor
+			ImGuiHook::ResetInputLatches();
+			ImGuiTools::SetReleaseToolMouse( true );
+		}
+		const bool toolRelease = ImGuiTools::ReleaseMouseForTools();
+		if( sessionInhibit || toolRelease )
 			// RB end, DG end
 		{
 			// RB: don't release the mouse when opening a PDA or menu
 			// SRS - but always release at main menu after exiting game or demo
-			if( console->Active() || !mapSpawned || ImGuiTools::ReleaseMouseForTools() )
+			if( console->Active() || !mapSpawned || toolRelease )
 			{
 				Sys_GrabMouseCursor( false );
 			}
-			usercmdGen->InhibitUsercmd( INHIBIT_SESSION, true );
-			chatting = true;
+			const bool allowToolMove = !sessionInhibit && toolRelease && ImGuiTools::ToolAllowsMoveWhileReleased();
+			usercmdGen->InhibitUsercmd( INHIBIT_SESSION, !allowToolMove );
+			chatting = !allowToolMove;
 		}
 		else
 		{

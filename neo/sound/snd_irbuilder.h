@@ -109,6 +109,8 @@ public:
 	static bool	ReadStoredLevels( const sndIRStoredView_t&, sndIRLevel_t&, sndIRLevel_t& );
 	bool		BeginStored( const sndIRStoredView_t& );
 	bool		BeginHistogram( const sndIRRecord_t&, const sndIRHistogram_t&, unsigned int seed );
+	void		SetZoneFoa( const int16_t* foa, int bins );
+	bool		NextPartitionFOA( float* left, float* right, float* zOut, float* xOut );
 	bool		WasTailCapped() const;
 	bool		GetEarlyLevels( sndIRLevel_t& out ) const;
 	bool		GetLateLevels( sndIRLevel_t& out ) const;
@@ -140,6 +142,28 @@ private:
 	//puncho: R1b1 (DR-446), the borrowed stored partitions; set only by BeginStored.
 	const unsigned char*	storedSamples;
 	bool			storedMode;
+	// 4-channel FOA directional energy field (borrowed for current load) + decorrelator state.
+	const int16_t*	zoneFoa;
+	int				zoneFoaBins;
+	float			foaFilterState[2][8][2];	// independent Z/X noise streams for synthesized (B1) rooms
+	uint32_t		foaNoiseState[2][3];
+	// Prime pure delay + 3 mutually-prime Schroeder all-passes per channel (stored/histogram rooms).
+	float			foaDelayZ[31];
+	float			foaApZ1[79];
+	float			foaApZ2[173];
+	float			foaApZ3[389];
+	float			foaDelayX[41];
+	float			foaApX1[97];
+	float			foaApX2[211];
+	float			foaApX3[467];
+	int				foaDelayZIdx;
+	int				foaApZ1Idx;
+	int				foaApZ2Idx;
+	int				foaApZ3Idx;
+	int				foaDelayXIdx;
+	int				foaApX1Idx;
+	int				foaApX2Idx;
+	int				foaApX3Idx;
 #endif
 };
 

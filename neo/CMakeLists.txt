@@ -625,6 +625,8 @@ set(XAUDIO2_SOURCES
 # sink's; the sample class and the cinematic's voice stay XAudio2's. The three plain files (the voice's path, the
 # block, the hand-off) are compiled only here: linked into an OFF build they are called by nothing but lay its
 # executable out anew, and an OFF build is to be the program it was (DR-305).
+set(HRTF_TABLE_CIPIC124 "${CMAKE_CURRENT_SOURCE_DIR}/../../TOOLS/conv/hrtfdemo/hrtf_table_cipic124.cpp")
+
 set(SOUND_MIXER_INCLUDES
 	sound/snd_voice.h
 	sound/snd_mixer.h
@@ -632,6 +634,8 @@ set(SOUND_MIXER_INCLUDES
 	sound/snd_reverbmix.h
 	sound/snd_roomroute.h
 	sound/snd_roomsend.h
+	sound/snd_hrtf.h
+	sound/snd_fielddecode.h
 	sound/Mixer/MX_SoundVoice.h
 	sound/Mixer/MX_SoundHardware.h
 	sound/XAudio2/XA2_SoundSink.h
@@ -644,6 +648,9 @@ set(SOUND_MIXER_SOURCES
 	sound/snd_mixlink.cpp
 	sound/snd_reverbmix.cpp
 	sound/snd_roomroute.cpp
+	sound/snd_hrtf.cpp
+	sound/snd_fielddecode.cpp
+	${HRTF_TABLE_CIPIC124}
 	sound/Mixer/MX_SoundVoice.cpp
 	sound/Mixer/MX_SoundHardware.cpp
 	sound/XAudio2/XA2_SoundSink.cpp
@@ -652,10 +659,11 @@ set(SOUND_MIXER_SOURCES
 
 # puncho - WP-C3b R-C3b-14, WP-C3e R-C3e-1: the three plain files' results were shown with a multiply and an add
 # never fused; that is their own option in every configuration, whatever the build's flags become.
+set_source_files_properties(${HRTF_TABLE_CIPIC124} PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../TOOLS/conv/hrtfdemo")
 if(MSVC)
-	set_source_files_properties(sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+	set_source_files_properties(sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp sound/snd_hrtf.cpp sound/snd_fielddecode.cpp ${HRTF_TABLE_CIPIC124} PROPERTIES COMPILE_OPTIONS "/fp:precise")
 else()
-	set_source_files_properties(sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+	set_source_files_properties(sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp sound/snd_hrtf.cpp sound/snd_fielddecode.cpp ${HRTF_TABLE_CIPIC124} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 	
 set(OPENAL_INCLUDES
@@ -1314,7 +1322,7 @@ if(MSVC)
 		set(RBDOOM3_PRECOMPILED_SOURCES ${RBDOOM3_SOURCES})
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
 		#puncho - C1-K, C2-I, H1-W, M1-K (EC-2): PFFFT is C, and the four step 3 files include no precompiled.h
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp)
+		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp sound/snd_hrtf.cpp sound/snd_fielddecode.cpp ${HRTF_TABLE_CIPIC124})
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/libs/zlib/minizip/ioapi.c)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTDecoder.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder.cpp)
@@ -1475,7 +1483,7 @@ else()
 		set(RBDOOM3_PRECOMPILED_SOURCES ${RBDOOM3_SOURCES})
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
 		#puncho - C1-K, C2-I, H1-W, M1-K (EC-2): PFFFT is C, and the four step 3 files include no precompiled.h
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp)
+		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp sound/snd_hrtf.cpp sound/snd_fielddecode.cpp ${HRTF_TABLE_CIPIC124})
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/libs/zlib/minizip/ioapi.c)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTDecoder.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder.cpp)

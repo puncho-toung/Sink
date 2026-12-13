@@ -234,6 +234,11 @@ void idSoundOcclusion::OnMapAcousticsFreed( idSoundWorldLocal& world )
 	{
 		world.emitters[i]->portalLossDb = 0.0f;
 		world.emitters[i]->portalOcclusion = 0.0f;
+#if defined( USE_SOUND_MIXER )
+		// F2-15: clear emitter wall cache so a reloaded occlusion object reusing this address cannot return stale hits
+		world.emitters[i]->wallCacheFlags = 0;
+		world.emitters[i]->wallCacheOcc = NULL;
+#endif
 	}
 	delete world.occlusion;
 	world.occlusion = NULL;
@@ -693,6 +698,8 @@ void idSoundOcclusion::ResolveEmitter( idSoundEmitterLocal& emitter, const int s
 		ExtendTo( range );
 	}
 	// Step 5's direct defaults also give the no-route case a finite origin and no spectral loss.
+	const float prevPortalLossDb = emitter.portalLossDb;
+	const float prevPortalOcclusion = emitter.portalOcclusion;
 	emitter.spatializedOrigin = emitter.origin;
 	emitter.spatializedDistance = emitter.directDistance;
 	emitter.portalLossDb = 0.0f;
@@ -700,7 +707,7 @@ void idSoundOcclusion::ResolveEmitter( idSoundEmitterLocal& emitter, const int s
 	emitter.noPath = false;
 	float combinedLoss[3] = { 0.0f, 0.0f, 0.0f };
 	int numRoutes = 0;
-	bool doorwayScaled = false;	SND_OCC_MIXER_ONLY( sndDistanceRoutes_t dlRoutes = {}; )	//puncho - DL4a (R-DL-6)
+	bool doorwayScaled = false;	SND_OCC_MIXER_ONLY( sndDistanceRoutes_t dlRoutes = {}; waysCounts[SND_WAYS_COUNT_AREAFLOOD] += waysOn ? 1 : 0; )	//puncho - DL4a (R-DL-6); NPC: (C) the area flood never resolves a sound while the ways are on
 	if( !direct )
 	{
 		SCOPED_PROFILE_EVENT( "SndOccEmitter" );	//puncho - DR-195: only after the direct cases and ExtendTo
@@ -1049,8 +1056,9 @@ R-DL-6: each positional occluded channel's own pick among this update's routes, 
 with no route under its range has no path; it keeps the bearing ShareRoute gave it
 ========================
 */
-void idSoundOcclusion::ResolveChannelRoutes( idSoundEmitterLocal& emitter, const sndDistanceRoutes_t& found ) const
+void idSoundOcclusion::ResolveChannelRoutes( idSoundEmitterLocal& emitter, const sndDistanceRoutes_t& found, const int straightAt ) const
 {
+	SND_OCC_MIXER_ONLY( sndCostScope_t cost( SND_COST_PICK ); )		//puncho - NPC: (C's cost)
 	const sndDistanceResolved_t* curves[MAX_CHANNELS_PER_EMITTER];
 	double ranges[MAX_CHANNELS_PER_EMITTER];
 	bool want[MAX_CHANNELS_PER_EMITTER];
@@ -1078,6 +1086,19 @@ void idSoundOcclusion::ResolveChannelRoutes( idSoundEmitterLocal& emitter, const
 		//puncho - CR3 r2 (AXCR-O-6): a leg's loss on either band (the pick's filter reads the mid)
 		walls = walls || ( found.bareLowDb[k] != found.loss[k][0] ) || ( found.bareMidDb[k] != found.loss[k][1] );
 	}
+	//puncho - NPC: (C5, CR3 D4) the straight way beside an opening way: the coupled send's pick runs on the opening ways alone (what
+	// enters his room is the source room's sound by the doorway, not the ray through the wall)
+	const bool straightApart = ( straightAt >= 0 && straightAt < found.num && found.num > 1 );
+	walls = walls || straightApart;
+	if( walls )
+	{
+		// Skip the redundant second pick when the emitter is in the listener's own room P (no coupled send).
+		const int P = emitter.soundWorld->reverb.PhysicalZone();
+		if( emitter.roomPlace >= 0 && emitter.roomPlace == P )
+		{
+			walls = false;
+		}
+	}
 	if( walls )
 	{
 		sndDistanceRoutes_t without = found;
@@ -1085,6 +1106,23 @@ void idSoundOcclusion::ResolveChannelRoutes( idSoundEmitterLocal& emitter, const
 		{
 			without.loss[k][0] = found.bareLowDb[k];
 			without.loss[k][1] = found.bareMidDb[k];	//puncho - CR3 r2 (AXCR-O-6): both bands without the legs
+		}
+		if( straightApart )
+		{
+			// the straight way taken out, the ones after it moved up
+			for( int k = straightAt; k + 1 < found.num && k + 1 < SND_DLROUTE_MAX; k++ )
+			{
+				without.distM[k] = without.distM[k + 1];
+				without.key[k] = without.key[k + 1];
+				without.bareLowDb[k] = without.bareLowDb[k + 1];
+				without.bareMidDb[k] = without.bareMidDb[k + 1];
+				for( int b = 0; b < 3; b++ )
+				{
+					without.loss[k][b] = without.loss[k + 1][b];
+					without.lastPoint[k][b] = without.lastPoint[k + 1][b];
+				}
+			}
+			without.num = found.num - 1;
 		}
 		SndDistanceRoute_PickChannels( curves, ranges, want, count, without, emitter.directDistance, at, GetMuffle(), GetMinCutoff(), bare );
 	}
@@ -1105,7 +1143,8 @@ void idSoundOcclusion::ResolveChannelRoutes( idSoundEmitterLocal& emitter, const
 			chan->routeM = pick.distM;
 			chan->routeLossDb = pick.lossDb;
 			chan->routeOcclusion = pick.occlusion;
-			const sndDistanceRoutePick_t& path = walls ? bare[i] : pick;	//puncho - CR3 r1 (AXCR-O-1): the coupled send's
+			//puncho - NPC: (C5) with the straight way left out the opening ways may find none under the range: the pick's then
+			const sndDistanceRoutePick_t& path = ( walls && bare[i].best >= 0 ) ? bare[i] : pick;	//puncho - CR3 r1 (AXCR-O-1): the coupled send's
 			chan->routePathM = path.distM;
 			chan->routePathLossDb = path.lossDb;
 			chan->routePathOcclusion = path.occlusion;	//puncho - CR3 r2 (AXCR-O-6): its own pole's low-pass
@@ -1138,6 +1177,7 @@ void idSoundOcclusion::PickFrom( const idSoundEmitterLocal& emitter, const int a
 	{
 		return;
 	}
+	waysCounts[SND_WAYS_COUNT_AREAFLOOD] += waysOn ? 1 : 0;	//puncho - NPC: (C) the gate's counter: never while the ways are on
 	const float range = ( float )rangeM * METERS_TO_DOOM;
 	ExtendTo( range );
 	const sndOccLabel_t* areaLabels[3];
@@ -1351,6 +1391,8 @@ float idSoundOcclusion::DoorwayScale( const sndPortalEdge_t& q, const idVec3& p,
 	}
 	return idMath::ClampFloat( 0.0f, 1.0f, ( ( p - x ).Length() - SND_OCC_DOORWAY_NEAR ) / SND_OCC_DOORWAY_RAMP );
 }
+//puncho - NPD: (NP-DESIGN r2 section 6) 0 legacy 4-ray & filter glide, 1 D1 dB-domain band glide + 4-ray, 2 D1 + D2 Maekawa edge diffraction
+idCVar s_occlusionEdge( "s_occlusionEdge", "2", CVAR_SOUND | CVAR_INTEGER, "wall edge/filter mode: 0 legacy 4-ray & filter glide, 1 D1 dB glide + 4-ray, 2 D1 + D2 Maekawa edge diffraction", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
 #if defined( USE_SOUND_MIXER )
 //puncho - W1-R: these includes and all bodies stay below the last profile event.
 // Its source line is embedded even in the off build, so nothing above it may move.
@@ -1382,6 +1424,31 @@ idCVar s_occlusionRouteWallTraces( "s_occlusionRouteWallTraces", "48", CVAR_SOUN
 static const int SND_LEG_GATE_MAX = 1024;	// the age gate's top, updates //puncho - CR3 r2 (AXCR-O-7 = P-6): 32 starved the legs late in the emitter order; the gate follows the queue
 static uint32 sndLegUpdates = 0;			// the leg updates of every occlusion object, so no carry outlives its object's stamp
 //puncho end
+//puncho start - NPC: (NP-DESIGN r2 C) the dry's ways, off by default until the owner has heard package 1. 0: build 187's dry (the
+// area flood's portal routes and the same-area wall rays). 1, latched only while s_acousticPlace is on (a bake with A's openings) and
+// under the energy law: every occluded positional sound's dry is the power sum of its ways through the room flood's openings and a
+// straight way through the walls, its image along the way's arrival at the way's full length. Not archived
+idCVar s_occlusionWays( "s_occlusionWays", "1", CVAR_SOUND | CVAR_INTEGER, "1: the dry takes its ways through the bake's openings and a straight way through the walls (needs s_acousticPlace 1)", 0, 1, idCmdSystem::ArgCompletion_Integer<0, 1> );
+idCVar s_occlusionDirectReach( "s_occlusionDirectReach", "16", CVAR_SOUND | CVAR_FLOAT, "metres within which a sound of another room takes a straight way through the walls (s_occlusionWays)", 0.0f, 64.0f );
+idCVar s_occlusionStraightTraces( "s_occlusionStraightTraces", "24", CVAR_SOUND | CVAR_INTEGER, "the straight ways' leg traces an update before the rest wait on their last result (s_occlusionWays): 0 no limit", 0, 100000 );
+idCVar s_occlusionWaysFixture( "s_occlusionWaysFixture", "0", CVAR_SOUND | CVAR_INTEGER, "1: run the ways' leg fixtures once at the next update and clear it (s_occlusionWays)", 0, 1 );
+idCVar s_occlusionEdgeFixture( "s_occlusionEdgeFixture", "0", CVAR_SOUND | CVAR_INTEGER, "1: run Stage D2 F1-F6 collision, Maekawa, fade, and memo-kind fixtures once and clear it", 0, 1 );
+static const int	SND_LEG_FULL = 0;			// WallLeg: the centre ray and, when it counts a hit, the three side rays
+static const int	SND_LEG_CENTRE = 1;			// the centre ray alone
+static const int	SND_LEG_EDGE = 2;			//puncho - NPD: (D2) centre ray + stateless Maekawa edge probes
+static const int	SND_LEG_NONE = -1;			// RouteLeg: never traced (no carry held)
+static const int	SND_LEG_CLEAR = 0;			// held, nothing fitted (no loss)
+static const int	SND_LEG_LOSS = 1;			// held, mean written
+static const float	SND_WAYS_SLIDE_FULL = 48.0f;	// C2.2: the straight way weighs min( 1, least slide / 48 units )
+//puncho - NPC: (C4) 320, not the design's 64: past a jamb at a 70 degree slant the direction to a point 64 units along turned the whole
+// bend in 64 units of his walk (3 to 5 degrees an update) and the pan swung 0.33 walking and 0.50 running inside 100 ms (the gate 0.15);
+// at 256 running still swung 0.153
+static const float	SND_WAYS_IMAGE_ALONG = 320.0f;	// C4: the image's direction toward the point this far along the way from him
+static const float	SND_WAYS_REACH_FLOOR = 8.0f;	// C6: metres the reach falls to while straight legs wait
+static const uint32	SND_WAYS_WAIT_MAX = 6;		// C6: shrink reach proactively before waits reach 12 updates
+static const int	SND_WAYS_PLAN_MAX = 256;	// C6: straight legs the plan ranks an update (past it: the oldest wait on)
+static_assert( SND_WAYS_COUNT_PARTS <= 16, "NPC: the counts fit the member" );
+//puncho end
 
 /*
 ========================
@@ -1409,6 +1476,224 @@ int idSoundOcclusion::WallTrace( trace_t& trace, const idVec3& start, const idVe
 
 /*
 ========================
+idSoundOcclusion::WallVisible
+
+Traces start -> end stepping through up to 3 surfaces that fail AcousticMaterialPasses (grates, undrawn solids)
+so D2 edge probes and visibility checks agree with TraceWallRay. Returns true if unobstructed (fraction >= 1).
+========================
+*/
+bool idSoundOcclusion::WallVisible( trace_t& trace, const idVec3& start, const idVec3& end )
+{
+	idVec3 dir = end - start;
+	const float dist = dir.Normalize();
+	if( !SndWall_Finite( dist ) || dist <= 0.0f )
+	{
+		trace.fraction = 1.0f;
+		trace.endpos = end;
+		return true;
+	}
+	idVec3 from = start;
+	for( int step = 0; step < 8; step++ )
+	{
+		WallTrace( trace, from, end );
+		if( trace.fraction >= 1.0f )
+		{
+			return true;
+		}
+		int matSrc = 0, preset = 0;
+		// F2-03: step through perforated SURFTYPE_GRATE (0.56 dB, skips D2 via F2-09), keeping FOLIAGE opaque so D2 doesn't erase its 3.5 dB loss.
+		const bool passGrate = ( trace.c.material != NULL && trace.c.material->Coverage() != MC_OPAQUE &&
+			trace.c.material->GetSurfaceType() == SURFTYPE_GRATE );
+		if( !passGrate && AcousticMaterialPasses( trace.c.material, matSrc, preset ) )
+		{
+			return false;
+		}
+		const float alongNormal = trace.c.normal * dir;
+		float advance = 0.0f;
+		if( SndWall_Finite( alongNormal ) && alongNormal < -1e-6f )
+		{
+			const float crossing = ( trace.c.dist - trace.c.normal * from ) / alongNormal;
+			if( !SndWall_Finite( crossing ) )
+			{
+				return false;
+			}
+			// F2-12: tight plane-clear step (CM ignores d1 <= 0) for every pass-through surface so flush solid walls behind overlays aren't skipped.
+			advance = crossing + Min( 0.02f / -alongNormal, 0.25f );
+		}
+		else
+		{
+			advance = 0.125f;
+		}
+		if( !SndWall_Finite( advance ) || advance <= 0.0f )
+		{
+			return false;
+		}
+		if( advance >= ( end - from ) * dir )
+		{
+			trace.fraction = 1.0f;
+			trace.endpos = end;
+			return true;
+		}
+		from += advance * dir;
+	}
+	return false;
+}
+
+/*
+========================
+idSoundOcclusion::GatherWallStatics
+
+Gathers placed statics whose padded AABB intersects the segment start -> end (slab test), preventing
+128-entry overflow on long diagonal legs while supporting dynamic re-gather for thick oblique walls.
+========================
+*/
+void idSoundOcclusion::GatherWallStatics( const idVec3& start, const idVec3& end, const float pad )
+{
+	wallGathered = -1;
+	if( !wallStatics || acoustics == NULL )
+	{
+		return;
+	}
+	const idVec3 d = end - start;
+	// F2-10: hoist per-axis reciprocals outside the static loop
+	bool axisFlat[3];
+	float invD[3];
+	for( int a = 0; a < 3; a++ )
+	{
+		axisFlat[a] = ( idMath::Fabs( d[a] ) < 1e-8f );
+		invD[a] = axisFlat[a] ? 0.0f : ( 1.0f / d[a] );
+	}
+	const sndPlacedStatic_t* statics = acoustics->GetPlacedStatics();
+	int gathered = 0;
+	for( int s = 0, count = acoustics->NumPlacedStatics(); s < count && gathered <= SND_WALL_GATHER_MAX; s++ )
+	{
+		const idBounds& b = statics[s].bounds;
+		float tMin = 0.0f;
+		float tMax = 1.0f;
+		bool hit = true;
+		for( int a = 0; a < 3; a++ )
+		{
+			const float bMin = b[0][a] - pad;
+			const float bMax = b[1][a] + pad;
+			if( axisFlat[a] )
+			{
+				if( start[a] < bMin || start[a] > bMax )
+				{
+					hit = false;
+					break;
+				}
+			}
+			else
+			{
+				float t0 = ( bMin - start[a] ) * invD[a];
+				float t1 = ( bMax - start[a] ) * invD[a];
+				if( t0 > t1 )
+				{
+					const float tmp = t0;
+					t0 = t1;
+					t1 = tmp;
+				}
+				if( t0 > tMin ) { tMin = t0; }
+				if( t1 < tMax ) { tMax = t1; }
+				if( tMin > tMax )
+				{
+					hit = false;
+					break;
+				}
+			}
+		}
+		if( hit )
+		{
+			if( gathered < SND_WALL_GATHER_MAX )
+			{
+				wallGather[gathered] = s;
+			}
+			gathered++;
+		}
+	}
+	wallGathered = ( gathered <= SND_WALL_GATHER_MAX ) ? gathered : -1;
+}
+
+/*
+========================
+idSoundOcclusion::GatherWallDoors
+
+F2-14: gathers shut doors meeting the padded leg AABB; shared between initial WallLeg gather and thick-oblique re-gather.
+========================
+*/
+void idSoundOcclusion::GatherWallDoors( const idVec3& start, const idVec3& end, const float pad )
+{
+	wallDoorsGathered = 0;
+	if( !waysOn || numShutDoors <= 0 || acoustics == NULL )
+	{
+		return;
+	}
+	idBounds legBox;
+	legBox.Clear();
+	legBox.AddPoint( start );
+	legBox.AddPoint( end );
+	legBox.ExpandSelf( pad );
+	const sndPortalEdge_t* portalEdges = acoustics->GetEdges();
+	int gathered = 0;
+	for( int i = 0; i < numShutDoors && gathered <= 16; i++ )
+	{
+		if( portalEdges[shutDoors[i]].bounds.IntersectsBounds( legBox ) )
+		{
+			if( gathered < 16 )
+			{
+				wallDoorGather[gathered] = i;
+			}
+			gathered++;
+		}
+	}
+	wallDoorsGathered = ( gathered <= 16 ) ? gathered : -1;
+}
+
+/*
+========================
+idSoundOcclusion::WallAir
+
+//puncho - NPD: (NP-DESIGN r2 D2) point-contents air check on model 0 and gathered placed statics.
+Uses TransformedPointContentsMask so overlapping clip brushes never hide a CONTENTS_SOLID brush behind them.
+========================
+*/
+bool idSoundOcclusion::WallAir( const idVec3& p )
+{
+	if( !SndWall_Finite( p.x ) || !SndWall_Finite( p.y ) || !SndWall_Finite( p.z ) )
+	{
+		return false;
+	}
+	wallPointTests++;
+	if( collisionModelManager->TransformedPointContentsMask( p, CONTENTS_SOLID, 0, vec3_origin, mat3_identity ) != 0 )
+	{
+		return false;
+	}
+	if( !wallStatics || acoustics == NULL )
+	{
+		return true;
+	}
+	const sndPlacedStatic_t* statics = acoustics->GetPlacedStatics();
+	const int count = ( wallGathered >= 0 ) ? wallGathered : acoustics->NumPlacedStatics();
+	for( int i = 0; i < count; i++ )
+	{
+		const int s = ( wallGathered >= 0 ) ? wallGather[i] : i;
+		const sndPlacedStatic_t& placed = statics[s];
+		if( p.x < placed.bounds[0].x - 0.1f || p.x > placed.bounds[1].x + 0.1f ||
+				p.y < placed.bounds[0].y - 0.1f || p.y > placed.bounds[1].y + 0.1f ||
+				p.z < placed.bounds[0].z - 0.1f || p.z > placed.bounds[1].z + 0.1f )
+		{
+			continue;
+		}
+		if( collisionModelManager->TransformedPointContentsMask( p, CONTENTS_SOLID, placed.model, placed.origin, placed.axis ) != 0 )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+========================
 idSoundOcclusion::TraceWallRay
 
 The reverse trace tests air between faces without the CM point-contents test.
@@ -1431,10 +1716,23 @@ pane plays its sound open), and a solid of two statics, the sound's reached thro
 */
 template< bool draw >
 bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, const idVec3& source,
-	idRenderWorld* renderWorld, float loss[2], int& hits )
+	idRenderWorld* renderWorld, float loss[2], int& hits, sndWallFirstRun_t* firstRun )
 {
 	loss[0] = loss[1] = 0.0f;
 	hits = 0;
+	if( firstRun != NULL )
+	{
+		firstRun->H = vec3_origin;
+		firstRun->n = vec3_origin;
+		firstRun->exitPt = vec3_origin;
+		firstRun->exitN = vec3_origin;
+		firstRun->t = 0.0f;
+		firstRun->entrySeg = -1;
+		firstRun->valid = false;
+		firstRun->hasExit = false;
+		firstRun->endAir = true;
+		firstRun->endAirKnown = false;
+	}
 	idVec3 direction = end - start;
 	const float distance = direction.Normalize();
 	if( !SndWall_Finite( distance ) ) { return false; }
@@ -1445,6 +1743,53 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 	idVec3 previousCrossing = start;
 	idVec3 previousNormal = vec3_origin;
 	float previousDist = 0.0f;
+	bool hasPrevious = false;
+	// Step past SURF_NOACOUSTIC surfaces on back-traces using a tight plane-clear epsilon (CM ignores d1 <= 0)
+	// so grates/bars between solid runs never corrupt exit geometry or jump over flush solid walls.
+	auto WallTraceSkipNoAcoustic = [&]( trace_t& trace, const idVec3& a, const idVec3& b ) -> int
+	{
+		idVec3 dir = b - a;
+		const float dist = dir.Normalize();
+		if( !SndWall_Finite( dist ) || dist <= 0.0f )
+		{
+			trace.fraction = 1.0f;
+			trace.endpos = b;
+			return -1;
+		}
+		idVec3 cur = a;
+		for( int step = 0; step < 8; step++ )
+		{
+			const int m = WallTrace( trace, cur, b );
+			if( trace.fraction >= 1.0f || trace.c.material == NULL || ( trace.c.material->GetSurfaceFlags() & SURF_NOACOUSTIC ) == 0 )
+			{
+				return m;
+			}
+			const float along = trace.c.normal * dir;
+			float adv = 0.125f;
+			if( SndWall_Finite( along ) && along < -1e-6f )
+			{
+				const float cross = ( trace.c.dist - trace.c.normal * cur ) / along;
+				if( SndWall_Finite( cross ) )
+				{
+					const float cand = cross + Min( 0.02f / -along, 0.25f );
+					if( SndWall_Finite( cand ) && cand > 0.0f )
+					{
+						adv = cand;
+					}
+				}
+			}
+			if( adv >= ( b - cur ) * dir )
+			{
+				trace.fraction = 1.0f;
+				trace.endpos = b;
+				return -1;
+			}
+			cur += adv * dir;
+		}
+		trace.fraction = 1.0f;
+		trace.endpos = b;
+		return -1;
+	};
 	//puncho start - TE7g: the run entered last through air (the loss it added, its model, whether it counted a hit and met a
 	// model 0 face), the last forward hit's model, model 0's forward hits
 	float run[2] = { 0.0f, 0.0f };
@@ -1453,12 +1798,12 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 	bool runWorld = false;
 	int previousModel = -1;
 	int worldHits = 0;
+	int noAcousticSkips = 0;
 	for( int segment = 0; segment < SND_WALL_MAX_TRACES && worldHits < SND_WALL_MAX_SEGMENTS; segment++ )
 	{
 		trace_t forward;
 		const int model = WallTrace( forward, from, end );
 		if( forward.fraction >= 1.0f ) { break; }
-		worldHits += ( model < 0 ) ? 1 : 0;
 		//puncho end
 		const contactInfo_t& contact = forward.c;
 		const float alongNormal = contact.normal * direction;
@@ -1466,21 +1811,77 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 		const float crossing = ( contact.dist - contact.normal * from ) / alongNormal;
 		if( !SndWall_Finite( crossing ) ) { return false; }
 		const idVec3 onPlane = from + crossing * direction;
+		// SURF_NOACOUSTIC (grates/bars/railings): step cleanly past with tight epsilon without touching worldHits,
+		// hasPrevious, previousModel, firstRun, or segment budget (capped at 8 skips to guarantee termination).
+		if( contact.material != NULL && ( contact.material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+		{
+			if( noAcousticSkips >= 8 ) { break; }
+			noAcousticSkips++;
+			const float advance = crossing + Min( 0.02f / -alongNormal, 0.25f );
+			if( !SndWall_Finite( advance ) || advance <= 0.0f ) { return false; }
+			if( advance >= ( end - from ) * direction ) { break; }
+			from += advance * direction;
+			segment--;
+			continue;
+		}
 		bool throughAir = true;
-		if( segment != 0 )
+		if( hasPrevious )
 		{
 			// A zero-length back trace would invoke CM's point test, not test air.
 			throughAir = false;
+			bool sheetAir = false;
 			if( !forward.endpos.Compare( previousCrossing ) )
 			{
 				trace_t back;
 				// The step may have left the brush at an edge. Reach its previous crossing.
-				WallTrace( back, forward.endpos, previousCrossing );	//puncho - TE7g: a static's exit face too
+				WallTraceSkipNoAcoustic( back, forward.endpos, previousCrossing );	//puncho - TE7g: a static's exit face too
 				// A two-sided face's reversed polygon is still the same plane, not air.
-				throughAir = back.fraction < 1.0f && !( back.c.normal.Compare( -previousNormal, 0.000001f ) &&
-					idMath::Fabs( back.c.dist + previousDist ) < 0.01f );
+				const bool samePlane = back.fraction < 1.0f && back.c.normal.Compare( -previousNormal, 0.000001f ) &&
+					idMath::Fabs( back.c.dist + previousDist ) < 0.01f;
+				throughAir = back.fraction < 1.0f && !samePlane;
+				// F2-02: after a depthless sheet (same-plane reversed poly on two-sided/THIN, or model-0 one-sided sheet with
+				// no back poly), probe midpoint air when the gap exceeds 1 u so the next solid wall is not swallowed.
+				// Gate back.fraction>=1 to previousModel < 0 because .lwo/.ase render-model statics have no CM brushes.
+				if( !throughAir && ( samePlane || ( back.fraction >= 1.0f && previousModel < 0 ) ) &&
+					( forward.endpos - previousCrossing ) * direction > 1.0f &&
+					WallAir( 0.5f * ( previousCrossing + forward.endpos ) ) )
+				{
+					throughAir = true;
+					sheetAir = true;
+				}
+				//puncho - NPD: capture Run 1's exit face from the back trace that already proved air between Run 1 and Run 2
+				if( throughAir && firstRun != NULL && firstRun->valid && !firstRun->hasExit && segment > firstRun->entrySeg )
+				{
+					if( sheetAir )
+					{
+						firstRun->exitPt = firstRun->H;
+						firstRun->exitN = -firstRun->n;
+						firstRun->t = 0.0f;
+						firstRun->hasExit = true;
+					}
+					else
+					{
+						idVec3 exitPt = back.endpos;
+						const float backAlong = back.c.normal * ( -direction );
+						const float maxBack = ( forward.endpos - previousCrossing ) * direction;
+						if( SndWall_Finite( backAlong ) && backAlong < -1e-6f && SndWall_Finite( maxBack ) && maxBack >= 0.0f )
+						{
+							const float backCross = ( back.c.dist - back.c.normal * forward.endpos ) / backAlong;
+							if( SndWall_Finite( backCross ) && backCross >= 0.0f && backCross <= maxBack )
+							{
+								exitPt = forward.endpos - backCross * direction;
+							}
+						}
+						firstRun->exitPt = exitPt;
+						firstRun->exitN = back.c.normal;
+						firstRun->t = Max( 0.0f, ( firstRun->H - exitPt ) * firstRun->n );
+						firstRun->hasExit = true;
+					}
+				}
 			}
 		}
+		// F2-11: count only through-air model-0 entries so two-sided/THIN reversed inner polygons do not double-charge worldHits.
+		worldHits += ( model < 0 && throughAir ) ? 1 : 0;
 		//puncho start - TE7g (rule A): a crossing through air starts a run; an inner hit of another model than the last hit's
 		// lies in it (no air between: a gap under the trace's back-off is no gap). Inner hits within one model stay dropped
 		if( throughAir )
@@ -1500,7 +1901,8 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 		{
 			acousticNumbers_t numbers;
 			float surface[2];
-			if( !AcousticResolveNumbers( contact.material, numbers ) || !SndWall_SurfaceLoss( numbers.transmission, surface ) )
+			//puncho - NPA: (A2) through the bake's rows when it asked for them (acoustics NULL or a bake without: the rule without rows)
+			if( !SndAcousticRows_Resolve( contact.material, acoustics, numbers ) || !SndWall_SurfaceLoss( numbers.transmission, surface ) )	//puncho - NPB: (A review) the object's own table
 			{
 				return false;
 			}
@@ -1521,6 +1923,14 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 					renderWorld->DebugLine( mark, onPlane - idVec3( 0.0f, 0.0f, 3.0f ), onPlane + idVec3( 0.0f, 0.0f, 3.0f ), 20 );
 					drawn = onPlane;
 				}
+				if( hits == 0 && firstRun != NULL && !firstRun->valid )
+				{
+					firstRun->H = onPlane;
+					firstRun->n = contact.normal;
+					firstRun->entrySeg = segment;
+					firstRun->valid = true;
+					firstRun->hasExit = false;
+				}
 				hits++;
 				runHit = true;
 			}
@@ -1532,6 +1942,7 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 			previousCrossing = onPlane;
 			previousNormal = contact.normal;
 			previousDist = contact.dist;
+			hasPrevious = true;
 		}
 		const float advance = crossing + Min( 0.5f / -alongNormal, 4.0f );
 		if( !SndWall_Finite( advance ) || advance <= 0.0f ) { return false; }
@@ -1543,7 +1954,7 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 	if( runModel >= 0 && !runWorld && ( run[0] > 0.0f || run[1] > 0.0f ) && !end.Compare( previousCrossing ) )
 	{
 		trace_t back;
-		WallTrace( back, end, previousCrossing );
+		WallTraceSkipNoAcoustic( back, end, previousCrossing );
 		//puncho start - TE7g r1 (AXTE7G-O-2): no exit face back to the crossing is a sound inside a closed static or one behind a
 		// one-sided sheet (a patch, brush sides with no .cm polygon). That static alone, traced from where the ray's line leaves its
 		// placed box grown 1 unit (at least 1 unit past the sound) back to the sound, shows a closed static's far face; a sheet
@@ -1561,19 +1972,120 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 				}
 			}
 			trace_t closed;
-			collisionModelManager->Translation( &closed, end + Max( leave, 1.0f ) * direction, end, NULL, mat3_identity, CONTENTS_SOLID, own.model, own.origin, own.axis );
-			wallCounts[2]++;
-			wallCounts[3]++;
+			idVec3 ownCur = end + Max( leave, 1.0f ) * direction;
+			const idVec3 ownDir = -direction;
+			for( int step = 0; step < 8; step++ )
+			{
+				collisionModelManager->Translation( &closed, ownCur, end, NULL, mat3_identity, CONTENTS_SOLID, own.model, own.origin, own.axis );
+				wallCounts[2]++;
+				wallCounts[3]++;
+				if( closed.fraction >= 1.0f || closed.c.material == NULL || ( closed.c.material->GetSurfaceFlags() & SURF_NOACOUSTIC ) == 0 )
+				{
+					break;
+				}
+				const float along = closed.c.normal * ownDir;
+				float adv = 0.125f;
+				if( SndWall_Finite( along ) && along < -1e-6f )
+				{
+					const float cross = ( closed.c.dist - closed.c.normal * ownCur ) / along;
+					if( SndWall_Finite( cross ) )
+					{
+						const float cand = cross + Min( 0.02f / -along, 0.25f );
+						if( SndWall_Finite( cand ) && cand > 0.0f )
+						{
+							adv = cand;
+						}
+					}
+				}
+				if( adv >= ( end - ownCur ) * ownDir || step == 7 )
+				{
+					closed.fraction = 1.0f;
+					break;
+				}
+				ownCur += adv * ownDir;
+			}
 			if( closed.fraction < 1.0f )
 			{
 				sum[0] = Max( 0.0f, sum[0] - run[0] );
 				sum[1] = Max( 0.0f, sum[1] - run[1] );
 				hits -= runHit ? 1 : 0;
+				if( hits == 0 && firstRun != NULL )
+				{
+					firstRun->valid = false;
+					firstRun->hasExit = false;
+					firstRun->t = 0.0f;
+				}
 			}
 		}
 		//puncho end
 	}
 	//puncho end
+	//puncho start - NPD: if Run 1 survived Rule C and has no recorded exit yet (sole blocker), find its exit face from end if Air(end)
+	if( firstRun != NULL && firstRun->valid && !firstRun->hasExit && hits > 0 )
+	{
+		const bool endInAir = !end.Compare( firstRun->H ) && WallAir( end );
+		firstRun->endAir = endInAir;
+		firstRun->endAirKnown = !end.Compare( firstRun->H );
+		if( endInAir )
+		{
+			trace_t back;
+			WallTraceSkipNoAcoustic( back, end, firstRun->H );
+			if( back.fraction < 1.0f )
+			{
+				if( back.c.normal.Compare( -firstRun->n, 1e-4f ) && idMath::Fabs( back.c.dist + firstRun->H * firstRun->n ) < 0.01f )
+				{
+					firstRun->exitPt = firstRun->H;
+					firstRun->exitN = -firstRun->n;
+					firstRun->t = 0.0f;
+					firstRun->hasExit = true;
+				}
+				else
+				{
+					idVec3 exitPt = back.endpos;
+					const float backAlong = back.c.normal * ( -direction );
+					const float maxBack = ( end - firstRun->H ) * direction;
+					if( SndWall_Finite( backAlong ) && backAlong < -1e-6f && SndWall_Finite( maxBack ) && maxBack >= 0.0f )
+					{
+						const float backCross = ( back.c.dist - back.c.normal * end ) / backAlong;
+						if( SndWall_Finite( backCross ) && backCross >= 0.0f && backCross <= maxBack )
+						{
+							exitPt = end - backCross * direction;
+						}
+					}
+					firstRun->exitPt = exitPt;
+					firstRun->exitN = back.c.normal;
+					firstRun->t = Max( 0.0f, ( firstRun->H - exitPt ) * firstRun->n );
+					firstRun->hasExit = true;
+				}
+			}
+			else
+			{
+				// Air at end and no exit polygon between end and H: depthless one-sided sheet (F4)
+				firstRun->exitPt = firstRun->H;
+				firstRun->exitN = -firstRun->n;
+				firstRun->t = 0.0f;
+				firstRun->hasExit = true;
+			}
+		}
+		else
+		{
+			firstRun->t = Max( 0.0f, ( firstRun->H - end ) * firstRun->n );
+		}
+	}
+	//puncho end
+	//puncho - NPC: (C3) a gathered shut door's winding across the ray (not within 2 units of an end: a leg ending on the door) is one
+	// more surface: its door's loss per band, and a hit. The door's mover is in no trace; the portal's own winding is its whole frame
+	if( wallDoorsGathered != 0 )
+	{
+		float door[3] = { 0.0f, 0.0f, 0.0f };
+		// WallRay tests actual occlusion segments; do not skip shut doors within 2 u of the listener (B2).
+		if( ShutDoorCrossed( start, end, door, ( wallDoorsGathered > 0 ) ? wallDoorGather : NULL, wallDoorsGathered, false ) )
+		{
+			sum[0] += door[0];
+			sum[1] += door[1];
+			hits++;
+		}
+	}
 	if( draw )
 	{
 		renderWorld->DebugLine( hits == 0 ? colorGreen : colorRed, drawn, end, 20 );
@@ -1582,14 +2094,14 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 }
 
 bool idSoundOcclusion::WallRay( const idVec3& start, const idVec3& end, const idVec3& source,
-	idRenderWorld* renderWorld, float loss[2], int& hits )
+	idRenderWorld* renderWorld, float loss[2], int& hits, sndWallFirstRun_t* firstRun )
 {
 	// One drawing test per ray. The false instantiation has no drawing work.
 	if( wallShow )
 	{
-		return TraceWallRay< true >( start, end, source, renderWorld, loss, hits );
+		return TraceWallRay< true >( start, end, source, renderWorld, loss, hits, firstRun );
 	}
-	return TraceWallRay< false >( start, end, source, renderWorld, loss, hits );
+	return TraceWallRay< false >( start, end, source, renderWorld, loss, hits, firstRun );
 }
 
 /*
@@ -1606,6 +2118,7 @@ void idSoundOcclusion::RefreshWalls( const idSoundWorldLocal& world )
 	{
 		wallUpdateUs = world.smoothLastUpdateUs;
 		wallRays = s_occlusionRays.GetInteger();
+		wallEdge = idMath::ClampInt( 0, 2, s_occlusionEdge.GetInteger() );
 		wallRadius = s_occlusionRayRadius.GetFloat();
 		if( IsNAN( wallRadius ) )
 		{
@@ -1625,6 +2138,10 @@ void idSoundOcclusion::RefreshWalls( const idSoundWorldLocal& world )
 			wallCounts[i] = 0;
 			legCounts[i] = 0;	//puncho - CR3
 		}
+		wallPointTests = 0;
+		wallEdgeProbes = 0;
+		wallEdgeChecks = 0;
+		wallEdgeFound = 0;
 		//puncho start - CR3 r1 (AXCR-P-1): the leg update, the budget, and the gate from the last update's refusals
 		legCounts[4] = 0;
 		legUpdate = ++sndLegUpdates;
@@ -1642,8 +2159,20 @@ void idSoundOcclusion::RefreshWalls( const idSoundWorldLocal& world )
 		const sndPlacedStatic_t* placed = acoustics->GetPlacedStatics();
 		const int numPlaced = acoustics->NumPlacedStatics();
 		const float inputs[4] = { ( float )wallRays, wallRadius, wallScale, GetMaxLossDb() };
-		if( wallMemoStamp == 0 || memcmp( inputs, wallMemoInputs, sizeof( inputs ) ) != 0 || wallStatics != wallMemoStatics ||
-				placed != wallMemoPlaced || numPlaced != wallMemoNumPlaced )
+		//puncho - NPB: (A review, AXNPA-C-4, AXNPA-N-4) and a reparsed decl file (c_declReloads, the rows' pointer table's own
+		// counter): a material's numbers may have changed under every leg result and carry, which go with the memo
+		extern int c_declReloads;
+		//puncho - NPC: (C3) and the shut doors' set the rays meet under the ways (0 while off: 187's rays)
+		const uint32 shutInput = waysOn ? ( shutSerial | 0x80000000u ) : 0u;
+		const bool waysFlipped = ( ( shutInput ^ wallMemoShutSerial ) & 0x80000000u ) != 0u;
+		const bool coreChanged = ( wallMemoStamp == 0 || memcmp( inputs, wallMemoInputs, sizeof( inputs ) ) != 0 ||
+								   wallStatics != wallMemoStatics || placed != wallMemoPlaced || numPlaced != wallMemoNumPlaced ||
+								   c_declReloads != wallMemoDeclReloads || waysFlipped || wallEdge != wallMemoEdge );
+		// F2-08: reset per-update door diff snapshot; populated below only on selective door toggles
+		wallShutPrevSerial = wallMemoShutSerial;
+		wallShutNumChanged = 0;
+		wallShutOverflow = false;
+		if( coreChanged )
 		{
 			//puncho - CR3 r1 (AXCR-P-2): the first stamp too, so that each set's ways start ranked by their order
 			if( wallMemoStamp == 0 || ++wallMemoStamp == 0 )
@@ -1656,13 +2185,516 @@ void idSoundOcclusion::RefreshWalls( const idSoundWorldLocal& world )
 				wallMemoStamp = 1;
 			}
 			legValidFrom = legUpdate;	//puncho - CR3 r1 (AXCR-P-1): the carries are cleared where the memo is
+			wallShutUpdate = 0;
+			wallShutLastNum = 0;
+			wallMaxGatherPad = 138.0f;
 			memcpy( wallMemoInputs, inputs, sizeof( inputs ) );
 			wallMemoStatics = wallStatics;
 			wallMemoPlaced = placed;
 			wallMemoNumPlaced = numPlaced;
+			wallMemoDeclReloads = c_declReloads;	//puncho - NPB: (A review)
+			wallMemoShutSerial = shutInput;			//puncho - NPC
+			wallMemoEdge = wallEdge;				//puncho - NPD
+			numShutChanged = 0;
+			shutChangedOverflow = false;
+		}
+		else if( shutInput != wallMemoShutSerial )
+		{
+			wallShutPrevSerial = wallMemoShutSerial;
+			wallShutOverflow = shutChangedOverflow;
+			wallShutNumChanged = Min( numShutChanged, SND_SHUT_DIFF_MAX );
+			if( wallShutNumChanged > 0 )
+			{
+				memcpy( wallShutChangedEdges, shutChangedEdges, ( size_t )wallShutNumChanged * sizeof( int ) );
+			}
+			// Selective door-toggle invalidation: leave legValidFrom intact so unrelated carries across the map never drop to SND_LEG_NONE.
+			if( !shutChangedOverflow && numShutChanged > 0 && acoustics != NULL )
+			{
+				const sndPortalEdge_t* portalEdges = acoustics->GetEdges();
+				const float invPad = Max( Max( wallRadius, 128.0f ) + 10.0f, wallMaxGatherPad );
+				for( int i = 0; i < SND_WALL_MEMO_SETS * SND_WALL_MEMO_WAYS; i++ )
+				{
+					if( wallMemo[i].stamp != wallMemoStamp )
+					{
+						continue;
+					}
+					idBounds mb;
+					mb.Clear();
+					mb.AddPoint( idVec3( wallMemo[i].ends[0], wallMemo[i].ends[1], wallMemo[i].ends[2] ) );
+					mb.AddPoint( idVec3( wallMemo[i].ends[3], wallMemo[i].ends[4], wallMemo[i].ends[5] ) );
+					mb.ExpandSelf( invPad );
+					for( int k = 0; k < numShutChanged; k++ )
+					{
+						if( portalEdges[shutChangedEdges[k]].bounds.IntersectsBounds( mb ) )
+						{
+							wallMemo[i].stamp = 0;
+							break;
+						}
+					}
+				}
+				// P1-M6: accumulate toggled doors for deferred carry invalidation; overflow falls back to bumping legValidFrom
+				bool carryOverflow = false;
+				for( int k = 0; k < numShutChanged; k++ )
+				{
+					const int edge = shutChangedEdges[k];
+					bool present = false;
+					for( int j = 0; j < wallShutLastNum; j++ )
+					{
+						if( wallShutLastEdges[j] == edge )
+						{
+							present = true;
+							break;
+						}
+					}
+					if( !present )
+					{
+						if( wallShutLastNum < SND_SHUT_DIFF_MAX )
+						{
+							wallShutLastEdges[wallShutLastNum++] = edge;
+						}
+						else
+						{
+							carryOverflow = true;
+							break;
+						}
+					}
+				}
+				if( carryOverflow )
+				{
+					legValidFrom = legUpdate;
+					wallShutUpdate = 0;
+					wallShutLastNum = 0;
+				}
+				else
+				{
+					wallShutUpdate = legUpdate;
+				}
+			}
+			else
+			{
+				if( ++wallMemoStamp == 0 )
+				{
+					memset( wallMemo, 0, sizeof( wallMemo ) );
+					for( int i = 0; i < SND_WALL_MEMO_SETS * SND_WALL_MEMO_WAYS; i++ )
+					{
+						wallMemo[i].rank = ( uint8 )( i % SND_WALL_MEMO_WAYS );
+					}
+					wallMemoStamp = 1;
+				}
+				legValidFrom = legUpdate;
+				wallShutUpdate = 0;
+				wallShutLastNum = 0;
+			}
+			wallMemoShutSerial = shutInput;
+			numShutChanged = 0;
+			shutChangedOverflow = false;
 		}
 		//puncho end
+		//puncho - NPC: (C6) the straight legs' own budget, this update's
+		straightBudget = Max( 0, s_occlusionStraightTraces.GetInteger() );
+		straightBudgetTraces = 0;
 	}
+}
+
+/*
+========================
+idSoundOcclusion::WallEdgeProbe
+
+//puncho - NPD: (NP-DESIGN r2 section 6) stateless Maekawa / ISO 9613-2 edge diffraction for a blocked full leg.
+Finds free edges, doorway/window openings (<96 u), narrow-corridor gaps, thin partitions, and depthless sheets;
+ranks candidates by fade-weighted diffracted power and power-sums all validated edges within a 6-check budget.
+========================
+*/
+bool idSoundOcclusion::WallEdgeProbe( const idVec3& start, const idVec3& end, const idVec3& source, const idVec3& direction,
+	const sndWallFirstRun_t& firstRun, const float throughLoss[2], idRenderWorld* renderWorld, float mean[2], const bool logDetail )
+{
+	const float sole[1][2] = { { throughLoss[0], throughLoss[1] } };
+	const float dLS = ( end - start ).Length();
+	if( !SndWall_Finite( dLS ) || dLS <= 0.0f )
+	{
+		return SndWall_Mean( sole, 1, mean );
+	}
+	const bool isSheet = ( firstRun.t <= 0.01f );
+	// Center P0 inside solid brushes (t > 0.01 u); use both E1 and E2 for any solid run or sheet so >45 deg angles never clip back faces.
+	const float halfT = !isSheet ? ( firstRun.t * 0.5f ) : 1.0f;
+	const idVec3 P0 = firstRun.H - firstRun.n * halfT;
+	const bool useE2 = !isSheet;
+	const bool usePair = true;
+
+	idVec3 right = direction.Cross( idVec3( 0.0f, 0.0f, 1.0f ) );
+	if( right.Normalize() < 0.01f )
+	{
+		right.Set( 1.0f, 0.0f, 0.0f );
+	}
+	const idVec3 up = right.Cross( direction );
+	const idVec3 rawDirs[4] = { right, -right, up, -up };
+
+	struct edgeCand_t
+	{
+		idVec3	X;
+		idVec3	dir;
+		idVec3	E1;
+		idVec3	E2;
+		float	deltaUnits;
+		float	dLine;
+		float	edgeSpanM;
+		float	fadeW;
+		float	score;
+		int		dirIdx;
+	};
+	edgeCand_t cands[4];
+	int numCands = 0;
+
+	const auto ComputeEdgePoints = [&]( edgeCand_t& c )
+	{
+		const idVec3 Xout = c.X + 2.0f * c.dir;
+		c.E1 = Xout + firstRun.n * ( 2.0f - ( Xout - firstRun.H ) * firstRun.n );
+		if( isSheet )
+		{
+			c.E2 = Xout + firstRun.n * ( -2.0f - ( Xout - firstRun.H ) * firstRun.n );
+		}
+		else if( useE2 )
+		{
+			if( firstRun.hasExit && ( firstRun.exitN * firstRun.n ) < -0.1f )
+			{
+				// Intersect line Xout + k * firstRun.n with shifted exit plane so tilted exit faces never displace E2 laterally into solid.
+				// F2-14: clamp k so nearly perpendicular exit planes (denom near -0.1) cannot project E2 past the gather pad.
+				const float denom = firstRun.n * firstRun.exitN;
+				float k = ( 2.0f - ( Xout - firstRun.exitPt ) * firstRun.exitN ) / denom;
+				const float minK = -( firstRun.t + 100.0f ) - ( Xout - firstRun.H ) * firstRun.n;
+				if( !SndWall_Finite( k ) || k < minK )
+				{
+					k = -( firstRun.t + 2.0f ) - ( Xout - firstRun.H ) * firstRun.n;
+				}
+				c.E2 = Xout + firstRun.n * k;
+				if( ( c.E1 - c.E2 ) * firstRun.n < 0.0f )
+				{
+					c.E2 = c.E1;
+				}
+			}
+			else
+			{
+				c.E2 = Xout + firstRun.n * ( -( firstRun.t + 2.0f ) - ( Xout - firstRun.H ) * firstRun.n );
+			}
+		}
+		else
+		{
+			c.E2 = c.E1;
+		}
+		const float spanUnits = usePair ? ( c.E2 - c.E1 ).Length() : 0.0f;
+		c.edgeSpanM = ( !isSheet && useE2 && SndWall_Finite( spanUnits ) ) ? ( spanUnits * DOOM_TO_METERS ) : 0.0f;
+		const float dRound = usePair
+			? ( ( c.E1 - start ).Length() + spanUnits + ( end - c.E2 ).Length() )
+			: ( ( c.E1 - start ).Length() + ( end - c.E1 ).Length() );
+		c.deltaUnits = SndWall_Finite( dRound ) ? Max( 0.0f, dRound - dLS ) : idMath::INFINITUM;
+		const idVec3 rel = c.X - start;
+		const float proj = idMath::ClampFloat( 0.0f, dLS, rel * direction );
+		const float segDist = ( rel - direction * proj ).Length();
+		const float probeDist = ( c.X - ( isSheet ? firstRun.H : P0 ) ).Length();
+		// Max(segDist, probeDist) guarantees fadeW -> 0 smoothly before the 96 u probe horizon even on oblique walls.
+		c.dLine = Max( segDist, probeDist );
+		c.fadeW = SndWall_EdgeFade( c.dLine );
+		c.score = ( c.fadeW > 0.0f && SndWall_Finite( c.deltaUnits ) )
+			? ( c.fadeW * powf( 10.0f, -0.1f * SndWall_MaekawaLoss( c.deltaUnits * DOOM_TO_METERS, 0.86f, c.edgeSpanM ) ) )
+			: 0.0f;
+	};
+
+	const int* doorList = ( wallDoorsGathered > 0 ) ? wallDoorGather : NULL;
+	for( int i = 0; i < 4; i++ )
+	{
+		idVec3 dir = rawDirs[i] - firstRun.n * ( rawDirs[i] * firstRun.n );
+		if( dir.Normalize() < 1e-4f )
+		{
+			continue;
+		}
+		if( isSheet )
+		{
+			// Depthless sheet (t <= 0.01 u): step along the sheet plane with short cross-traces (H +/- 2*n + s*dir) to bracket & bisect its edge.
+			static const float sheetSteps[4] = { 24.0f, 48.0f, 72.0f, 96.0f };
+			float sLo = 0.0f, sHi = -1.0f;
+			for( int si = 0; si < 4; si++ )
+			{
+				const float s = sheetSteps[si];
+				const idVec3 a = firstRun.H + 2.0f * firstRun.n + s * dir;
+				const idVec3 b = firstRun.H - 2.0f * firstRun.n + s * dir;
+				if( !WallAir( a ) || !WallAir( b ) )
+				{
+					sLo = s;
+					continue;
+				}
+				trace_t cr;
+				const bool clear = WallVisible( cr, a, b ) &&
+					!( wallDoorsGathered != 0 && ShutDoorCrossed( a, b, NULL, doorList, wallDoorsGathered, false ) );
+				wallEdgeProbes++;
+				if( clear )
+				{
+					sHi = s;
+					break;
+				}
+				sLo = s;
+			}
+			if( sHi < 0.0f )
+			{
+				continue;
+			}
+			// Bisect twice to localize the sheet edge within 3 u.
+			for( int bi = 0; bi < 2; bi++ )
+			{
+				const float sMid = 0.5f * ( sLo + sHi );
+				const idVec3 a = firstRun.H + 2.0f * firstRun.n + sMid * dir;
+				const idVec3 b = firstRun.H - 2.0f * firstRun.n + sMid * dir;
+				trace_t cr;
+				const bool clear = WallAir( a ) && WallAir( b ) && WallVisible( cr, a, b ) &&
+					!( wallDoorsGathered != 0 && ShutDoorCrossed( a, b, NULL, doorList, wallDoorsGathered, false ) );
+				wallEdgeProbes++;
+				if( clear ) { sHi = sMid; }
+				else        { sLo = sMid; }
+			}
+			edgeCand_t cand;
+			// F2-06: place X at sHi - 2 so Xout = H + sHi*dir lands on the already-proven clear cross-pair (avoids 1-in-6 sheet flicker).
+			cand.X = firstRun.H + Max( 0.0f, sHi - 2.0f ) * dir;
+			cand.dir = dir;
+			cand.dirIdx = i;
+			ComputeEdgePoints( cand );
+			if( cand.fadeW > 0.0f )
+			{
+				cands[numCands++] = cand;
+			}
+			continue;
+		}
+
+		idVec3 Q = P0 + 96.0f * dir;
+		bool qAir = WallAir( Q );
+		if( !qAir )
+		{
+			// Outward trace finds the far side of any doorway, window, or ceiling/corridor gap shorter than 96 u in 1 trace.
+			trace_t out;
+			WallTrace( out, P0, Q );
+			wallEdgeProbes++;
+			if( out.fraction < 1.0f )
+			{
+				const idVec3 Q2 = out.endpos - 2.0f * dir;
+				if( ( Q2 - P0 ) * dir >= 4.0f && WallAir( Q2 ) )
+				{
+					Q = Q2;
+					qAir = true;
+				}
+				else
+				{
+					// Buried interior seam stopped outward trace before an opening: fall back to stepping {24, 48, 72}.
+					static const float stepReach[3] = { 24.0f, 48.0f, 72.0f };
+					for( int s = 0; s < 3 && !qAir; s++ )
+					{
+						const idVec3 Qs = P0 + stepReach[s] * dir;
+						if( WallAir( Qs ) )
+						{
+							Q = Qs;
+							qAir = true;
+						}
+					}
+				}
+			}
+			if( !qAir )
+			{
+				if( logDetail )
+				{
+					common->Printf( "    dir %d: Q(%.1f %.1f %.1f) SOLID\n", i, Q.x, Q.y, Q.z );
+				}
+				continue;
+			}
+		}
+		trace_t probe;
+		const bool probeClear = WallVisible( probe, Q, P0 );
+		wallEdgeProbes++;
+		if( logDetail )
+		{
+			common->Printf( "    dir %d: Q(%.1f %.1f %.1f) AIR probe frac=%.4f end(%.1f %.1f %.1f)\n",
+				i, Q.x, Q.y, Q.z, probe.fraction, probe.endpos.x, probe.endpos.y, probe.endpos.z );
+		}
+		if( probeClear || probe.fraction >= 1.0f )
+		{
+			continue;
+		}
+		if( wallDoorsGathered != 0 && ShutDoorCrossed( Q, probe.endpos, NULL, doorList, wallDoorsGathered, false ) )
+		{
+			continue;
+		}
+		edgeCand_t cand;
+		cand.X = probe.endpos;
+		cand.dir = dir;
+		cand.dirIdx = i;
+		ComputeEdgePoints( cand );
+		if( cand.fadeW > 0.0f )
+		{
+			cands[numCands++] = cand;
+		}
+	}
+
+	// Sort candidates descending by fade-weighted diffracted power so strongest edges are validated first.
+	for( int i = 1; i < numCands; i++ )
+	{
+		edgeCand_t key = cands[i];
+		int j = i - 1;
+		while( j >= 0 && cands[j].score < key.score )
+		{
+			cands[j + 1] = cands[j];
+			j--;
+		}
+		cands[j + 1] = key;
+	}
+
+	// At most 1 refinement scan per leg (marks refinedOnce unconditionally after first scan so a failed candidate never repeats it).
+	bool refinedOnce = isSheet;
+	bool endAirChecked = firstRun.endAirKnown;
+	bool cachedEndAir = firstRun.endAir;
+	float pRound[2] = { 0.0f, 0.0f };
+	static const float lambdaM[2] = { 0.86f, 0.137f };
+	int validEdges = 0;
+	int checksUsed = 0;
+	const int checksPerCand = usePair ? 3 : 2;
+	for( int ci = 0; ci < numCands && checksUsed + checksPerCand <= 6; ci++ )
+	{
+		edgeCand_t& c = cands[ci];
+		if( !refinedOnce && ( c.X - P0 ).LengthSqr() > 4.0f )
+		{
+			refinedOnce = true;
+			static const float fracs[3] = { 0.25f, 0.50f, 0.75f };
+			for( int fi = 0; fi < 3; fi++ )
+			{
+				const idVec3 mid = P0 + fracs[fi] * ( c.X - P0 );
+				if( WallAir( mid ) )
+				{
+					trace_t reprobe;
+					const bool reprobeClear = WallVisible( reprobe, mid, P0 );
+					wallEdgeProbes++;
+					// Only accept refinement when reprobe hits an acoustic face (F5 hollow patch columns return fraction 1).
+					if( !reprobeClear && reprobe.fraction < 1.0f &&
+							!( wallDoorsGathered != 0 && ShutDoorCrossed( mid, reprobe.endpos, NULL, doorList, wallDoorsGathered, false ) ) )
+					{
+						c.X = reprobe.endpos;
+						ComputeEdgePoints( c );
+					}
+					break;
+				}
+			}
+			if( !( c.fadeW > 0.0f ) )
+			{
+				continue;
+			}
+		}
+
+		if( !isSheet )
+		{
+			const bool e1Air = WallAir( c.E1 );
+			const bool e2Air = !usePair || WallAir( c.E2 );
+			if( !e1Air || !e2Air )
+			{
+				if( logDetail )
+				{
+					common->Printf( "    cand dir %d: E1/E2 solid (e1Air=%d e2Air=%d)\n", c.dirIdx, e1Air ? 1 : 0, e2Air ? 1 : 0 );
+				}
+				continue;
+			}
+		}
+		if( wallDoorsGathered != 0 && ShutDoorCrossed( start, c.E1, NULL, doorList, wallDoorsGathered, false ) )
+		{
+			continue;
+		}
+		trace_t tr;
+		wallEdgeChecks++;
+		checksUsed++;
+		if( !WallVisible( tr, start, c.E1 ) )
+		{
+			if( logDetail )
+			{
+				common->Printf( "    cand dir %d: L->E1 blocked frac=%.4f\n", c.dirIdx, tr.fraction );
+			}
+			continue;
+		}
+		if( usePair && !isSheet )
+		{
+			if( wallDoorsGathered != 0 && ShutDoorCrossed( c.E1, c.E2, NULL, doorList, wallDoorsGathered, false ) )
+			{
+				continue;
+			}
+			wallEdgeChecks++;
+			checksUsed++;
+			if( !WallVisible( tr, c.E1, c.E2 ) )
+			{
+				if( logDetail )
+				{
+					common->Printf( "    cand dir %d: E1->E2 blocked frac=%.4f\n", c.dirIdx, tr.fraction );
+				}
+				continue;
+			}
+		}
+		const idVec3& lastPt = usePair ? c.E2 : c.E1;
+		if( wallDoorsGathered != 0 && ShutDoorCrossed( lastPt, end, NULL, doorList, wallDoorsGathered, false ) )
+		{
+			continue;
+		}
+		wallEdgeChecks++;
+		checksUsed++;
+		if( !WallVisible( tr, lastPt, end ) )
+		{
+			// Only tolerate hits inside the source's own 8 u brush skin when source itself is not in air (evaluated lazily if unknown).
+			if( !endAirChecked )
+			{
+				endAirChecked = true;
+				cachedEndAir = WallAir( end );
+			}
+			const bool ownBrushHit = !cachedEndAir &&
+				( tr.endpos - source ).LengthSqr() <= SND_WALL_OWN * SND_WALL_OWN &&
+				idMath::Fabs( tr.c.normal * source - tr.c.dist ) <= SND_WALL_OWN;
+			if( !ownBrushHit )
+			{
+				if( logDetail )
+				{
+					common->Printf( "    cand dir %d: last->S blocked frac=%.4f\n", c.dirIdx, tr.fraction );
+				}
+				continue;
+			}
+		}
+		// Valid diffracting edge found: power-sum into pRound so multi-edge pillars/openings contribute physically.
+		const float deltaM = c.deltaUnits * DOOM_TO_METERS;
+		for( int b = 0; b < 2; b++ )
+		{
+			const float edgeDb = SndWall_MaekawaLoss( deltaM, lambdaM[b], c.edgeSpanM );
+			pRound[b] += c.fadeW * powf( 10.0f, -0.1f * edgeDb );
+		}
+		validEdges++;
+		if( wallShow && renderWorld != NULL )
+		{
+			renderWorld->DebugLine( colorMagenta, start, c.E1, 20 );
+			if( usePair )
+			{
+				renderWorld->DebugLine( colorMagenta, c.E1, c.E2, 20 );
+				renderWorld->DebugLine( colorMagenta, c.E2, end, 20 );
+			}
+			else
+			{
+				renderWorld->DebugLine( colorMagenta, c.E1, end, 20 );
+			}
+		}
+		if( logDetail )
+		{
+			common->Printf( "    WINNER dir %d: X(%.1f %.1f %.1f) delta=%.2fu (%.4fm) span=%.3fm dLine=%.2fu fade=%.3f\n",
+				c.dirIdx, c.X.x, c.X.y, c.X.z, c.deltaUnits, deltaM, c.edgeSpanM, c.dLine, c.fadeW );
+		}
+	}
+
+	if( validEdges > 0 )
+	{
+		if( !SndWall_CombineEdgePower( throughLoss, pRound, GetMaxLossDb(), mean ) )
+		{
+			return SndWall_Mean( sole, 1, mean );
+		}
+		wallEdgeFound++;
+		return true;
+	}
+
+	// No clear diffracting edge within 96 units: through-wall loss alone.
+	return SndWall_Mean( sole, 1, mean );
 }
 
 /*
@@ -1670,52 +2702,73 @@ void idSoundOcclusion::RefreshWalls( const idSoundWorldLocal& world )
 idSoundOcclusion::WallLeg
 
 //puncho - CR3 (CR3-DESIGN D2): ResolveWalls' ray block from start to end: the placed statics gathered for the box of the two
-ends, the centre ray and, when it counts a hit, the three side rays (//puncho - CR3 r1, DR-775: on every leg again, fallback a
-dropped); source is the end whose own faces within SND_WALL_OWN do not count. blocked: the centre ray counted a hit. True when
-every ray held and mean (SndWall_Mean) is written
+ends, the centre ray and, when it counts a hit, either the three side rays (legacy) or D2's stateless Maekawa edge probes;
+source is the end whose own faces within SND_WALL_OWN do not count. blocked: the centre ray counted a hit. True when
+every ray held and mean is written
 ========================
 */
 bool idSoundOcclusion::WallLeg( const idVec3& start, const idVec3& end, const idVec3& source, idRenderWorld* renderWorld,
-								bool& blocked, float mean[2] )
+								bool& blocked, float mean[2], const int kind )
 {
 	blocked = false;
 	idVec3 direction = end - start;
 	direction.Normalize();
-	//puncho start - TE7g (step 4): the placed statics whose box meets the box of this sound's rays, gathered once for its four:
-	// every trace below (the side rays' ends and their offset traces too) lies within the radius of the listener or the sound,
-	// and a static's own test grows a trace's box by a unit (a second unit spares the rounding). In placed order, so a tie
-	// keeps the static it kept; past SND_WALL_GATHER_MAX, all of them
-	wallGathered = -1;
-	if( wallStatics )
-	{
-		idBounds rays;
-		rays.Clear();
-		rays.AddPoint( start );		//puncho - CR3: the leg's ends (the listener and the sound for a same-area sound)
-		rays.AddPoint( end );
-		rays.ExpandSelf( wallRadius + 2.0f );
-		const sndPlacedStatic_t* statics = acoustics->GetPlacedStatics();
-		int gathered = 0;
-		for( int s = 0, count = acoustics->NumPlacedStatics(); s < count && gathered <= SND_WALL_GATHER_MAX; s++ )
-		{
-			if( statics[s].bounds.IntersectsBounds( rays ) )
-			{
-				if( gathered < SND_WALL_GATHER_MAX )
-				{
-					wallGather[gathered] = s;
-				}
-				gathered++;
-			}
-		}
-		wallGathered = ( gathered <= SND_WALL_GATHER_MAX ) ? gathered : -1;
-	}
+	const bool d2Mode = ( wallRays == 2 && ( kind == SND_LEG_EDGE || ( kind == SND_LEG_FULL && wallEdge >= 2 ) ) );
+	const float gatherPad = ( d2Mode ? Max( wallRadius, 96.0f ) : wallRadius ) + 4.0f;
+	//puncho start - NPC: (C3) under the ways the shut doors whose box meets the leg's (grown as the statics') gathered once, for every
+	// ray of it (TraceWallRay); past the gather's size, all of them. None while the ways are off: 187's rays
+	GatherWallDoors( start, end, gatherPad );
 	//puncho end
+	// Segment-vs-padded-AABB static gather avoids 128-entry overflow on long diagonal legs.
+	GatherWallStatics( start, end, gatherPad );
 	float loss[4][2] = {};
 	int hits;
-	if( !WallRay( start, end, source, renderWorld, loss[0], hits ) ) { return false; }
+	sndWallFirstRun_t firstRun;
+	//puncho - NPC: (C2.2) the centre ray's part alone, for the straight carry a sound in P seeds
+	const int centreStart = wallCounts[2];
+	wallCentreFitted = false;
+	const bool centreHeld = WallRay( start, end, source, renderWorld, loss[0], hits, d2Mode ? &firstRun : NULL );
+	wallCentreTraces = wallCounts[2] - centreStart;
+	if( !centreHeld ) { return false; }
 	if( hits == 0 ) { return false; }
 	blocked = true;
+	wallCentreFitted = SndWall_Mean( loss, 1, wallCentreMean );
+	// F2-09: skip D2 / side rays when centre through-loss is negligible (e.g., SURFTYPE_GRATE at 0.56/1.08 dB)
+	if( loss[0][0] < 1.5f && loss[0][1] < 1.5f )
+	{
+		return SndWall_Mean( loss, 1, mean );
+	}
+	if( d2Mode )
+	{
+		if( firstRun.valid )
+		{
+			// F2-14: re-gather both statics and shut doors if a thick oblique wall lets Q/E2 reach past the initial gather pad.
+			if( firstRun.t + 100.0f > gatherPad )
+			{
+				const float widePad = firstRun.t + 100.0f;
+				wallMaxGatherPad = Max( wallMaxGatherPad, Min( widePad, 512.0f ) );
+				GatherWallDoors( start, end, widePad );
+				if( wallStatics )
+				{
+					GatherWallStatics( start, end, widePad );
+				}
+			}
+			const int foundBefore = wallEdgeFound;
+			const bool fitted = WallEdgeProbe( start, end, source, direction, firstRun, loss[0], renderWorld, mean );
+			if( wallEdgeFound != foundBefore || ( hits == 1 && firstRun.t > 0.01f ) )
+			{
+				return fitted;
+			}
+			// Multi-obstacle (hits > 1) or unresolved sheet: fall through to Mode 1 side rays.
+		}
+		else
+		{
+			// Blocked solely by a shut door winding (no CM blocker): through-loss alone.
+			return SndWall_Mean( loss, 1, mean );
+		}
+	}
 	int count = 1;
-	if( wallRays == 2 )
+	if( wallRays == 2 && kind != SND_LEG_CENTRE )	//puncho - NPC: (C2.2) a centre-only leg takes no side rays
 	{
 		if( !SndWall_Finite( wallRadius ) ) { return false; }
 		idVec3 right = direction.Cross( idVec3( 0.0f, 0.0f, 1.0f ) );
@@ -1752,23 +2805,99 @@ idSoundOcclusion::ResolveWalls
 (SndWall_Targets' two halves, bit for bit)
 ========================
 */
-void idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
+bool idSoundOcclusion::ResolveWalls( idSoundEmitterLocal& emitter )
 {
+	SND_OCC_MIXER_ONLY( sndCostScope_t cost( SND_COST_WALLS ); )		//puncho - NPC: (C's cost)
 	const idSoundWorldLocal& world = *emitter.soundWorld;
 	RefreshWalls( world );
-	if( wallRays == 0 ) { return; }
-	idVec3 direction = emitter.origin - world.listener.pos;
+	if( wallRays == 0 )
+	{
+		emitter.wallCacheFlags = 0;
+		return false;
+	}
+	const idVec3& L = world.listener.pos;
+	const idVec3& S = emitter.origin;
+	idVec3 direction = S - L;
 	const float distance = direction.Normalize();
-	if( !SndWall_Finite( distance ) || distance <= SND_WALL_NEAR ) { return; }
+	if( !SndWall_Finite( distance ) || distance <= SND_WALL_NEAR )
+	{
+		emitter.wallCacheFlags = 0;
+		return false;
+	}
 	wallCounts[0]++;
+	// Per-emitter cache for same-area emitters with distance-scaled spatial hysteresis (re-runs SndWall_Fit so live muffle/cutoff changes apply immediately).
+	// P1-P2: small spatial hysteresis (2u near, 4u mid, 8u far) matches RouteLeg quantization so walking does not re-trace every blocked emitter on every frame.
+	// F2-08: on a selective door toggle, emitters whose padded L..S box misses every changed door adopt the new serial without re-tracing.
+	const float moveTol = ( distance < 128.0f ) ? 2.0f : ( ( distance < 512.0f ) ? 4.0f : 8.0f );
+	const float moveTolSqr = moveTol * moveTol;
+	bool wallCacheValid = !wallShow && ( emitter.wallCacheFlags & 1 ) != 0 && emitter.wallCacheOcc == this &&
+		emitter.wallCacheStamp == wallMemoStamp &&
+		( L - emitter.wallCacheL ).LengthSqr() <= moveTolSqr &&
+		( S - emitter.wallCacheS ).LengthSqr() <= moveTolSqr;
+	if( wallCacheValid && emitter.wallCacheShutSerial != wallMemoShutSerial )
+	{
+		if( !wallShutOverflow && emitter.wallCacheShutSerial == wallShutPrevSerial && wallShutNumChanged > 0 && acoustics != NULL )
+		{
+			idBounds eb;
+			eb.Clear();
+			eb.AddPoint( L );
+			eb.AddPoint( S );
+			eb.ExpandSelf( Max( Max( wallRadius, 128.0f ) + 10.0f, wallMaxGatherPad ) );
+			const sndPortalEdge_t* portalEdges = acoustics->GetEdges();
+			for( int k = 0; k < wallShutNumChanged; k++ )
+			{
+				if( portalEdges[wallShutChangedEdges[k]].bounds.IntersectsBounds( eb ) )
+				{
+					wallCacheValid = false;
+					break;
+				}
+			}
+			if( wallCacheValid )
+			{
+				emitter.wallCacheShutSerial = wallMemoShutSerial;
+			}
+		}
+		else
+		{
+			wallCacheValid = false;
+		}
+	}
+	if( wallCacheValid )
+	{
+		const bool blocked = ( emitter.wallCacheFlags & 4 ) != 0;
+		const bool fitted = ( emitter.wallCacheFlags & 2 ) != 0;
+		wallCounts[1] += blocked ? 1 : 0;
+		wallCentreFitted = ( emitter.wallCacheFlags & 8 ) != 0;
+		wallCentreMean[0] = emitter.wallCacheCentreMean[0];
+		wallCentreMean[1] = emitter.wallCacheCentreMean[1];
+		wallCentreTraces = emitter.wallCacheCentreTraces;
+		if( fitted )
+		{
+			SndWall_Fit( emitter.wallCacheMean, GetMuffle(), GetMinCutoff(), emitter.portalLossDb, emitter.portalOcclusion );
+		}
+		return true;
+	}
 	bool blocked;
-	float mean[2];
-	const bool fitted = WallLeg( world.listener.pos, emitter.origin, emitter.origin, world.renderWorld, blocked, mean );
+	float mean[2] = { 0.0f, 0.0f };
+	const int fullKind = ( wallRays == 2 && wallEdge >= 2 ) ? SND_LEG_EDGE : SND_LEG_FULL;
+	const bool fitted = WallLeg( L, S, S, world.renderWorld, blocked, mean, fullKind );
 	wallCounts[1] += blocked ? 1 : 0;
 	if( fitted )
 	{
 		SndWall_Fit( mean, GetMuffle(), GetMinCutoff(), emitter.portalLossDb, emitter.portalOcclusion );
 	}
+	emitter.wallCacheOcc = this;
+	emitter.wallCacheL = L;
+	emitter.wallCacheS = S;
+	emitter.wallCacheStamp = wallMemoStamp;
+	emitter.wallCacheShutSerial = wallMemoShutSerial;
+	emitter.wallCacheMean[0] = fitted ? mean[0] : 0.0f;
+	emitter.wallCacheMean[1] = fitted ? mean[1] : 0.0f;
+	emitter.wallCacheCentreMean[0] = wallCentreFitted ? wallCentreMean[0] : 0.0f;
+	emitter.wallCacheCentreMean[1] = wallCentreFitted ? wallCentreMean[1] : 0.0f;
+	emitter.wallCacheCentreTraces = ( uint16 )Min( Max( wallCentreTraces, 0 ), 65535 );
+	emitter.wallCacheFlags = ( uint8 )( 1 | ( fitted ? 2 : 0 ) | ( blocked ? 4 : 0 ) | ( wallCentreFitted ? 8 : 0 ) );
+	return true;
 }
 
 //puncho start - CR3 (CR3-DESIGN D1 to D3, D6; DR-772)
@@ -1786,26 +2915,88 @@ the budget, or nothing was traced yet (a leg over half still gets its turn as th
 mean is its carry's, a new leg's none. carry takes every result this update gives
 ========================
 */
-bool idSoundOcclusion::RouteLeg( const idVec3& start, const idVec3& end, idRenderWorld* renderWorld, const bool starting,
-								 sndRouteLeg_t& carry, float mean[2] )
+int idSoundOcclusion::RouteLeg( const idVec3& start, const idVec3& end, idRenderWorld* renderWorld, const bool starting,
+								sndRouteLeg_t& carry, float mean[2], const int kind, const int grant )
 {
-	const float ends[6] = { start.x, start.y, start.z, end.x, end.y, end.z };
-	uint32 hash = 2166136261u;		// FNV-1a over the two ends' bytes
-	const byte* bytes = ( const byte* )ends;
-	for( int i = 0; i < ( int )sizeof( ends ); i++ )
+	// Quantize memo endpoints (4 u near, 8 u far) so walking gets high memo cache hit rates instead of missing on 0.001 u float drift.
+	// F2-07: also support exact-endpoint memo keys so un-snappable portal/wall legs cache cleanly instead of re-tracing forever.
+	const float distSqr = ( end - start ).LengthSqr();
+	const float qGrid = ( distSqr < 256.0f * 256.0f ) ? 4.0f : 8.0f;
+	const float invQ = 1.0f / qGrid;
+	const float exactEnds[6] = { start.x, start.y, start.z, end.x, end.y, end.z };
+	const float qEnds[6] = {
+		floorf( start.x * invQ + 0.5f ) * qGrid, floorf( start.y * invQ + 0.5f ) * qGrid, floorf( start.z * invQ + 0.5f ) * qGrid,
+		floorf( end.x * invQ + 0.5f ) * qGrid, floorf( end.y * invQ + 0.5f ) * qGrid, floorf( end.z * invQ + 0.5f ) * qGrid
+	};
+	auto MemoHashSet = [&]( const float e[6], uint32& outHash, sndWallLegMemo_t*& outSet )
 	{
-		hash = ( hash ^ bytes[i] ) * 16777619u;
-	}
-	sndWallLegMemo_t* set = &wallMemo[ ( hash & ( SND_WALL_MEMO_SETS - 1 ) ) * SND_WALL_MEMO_WAYS ];
-	int way = -1;
-	for( int w = 0; w < SND_WALL_MEMO_WAYS && way < 0 && !wallShow; w++ )
-	{
-		if( set[w].stamp == wallMemoStamp && memcmp( set[w].ends, ends, sizeof( ends ) ) == 0 )
+		uint32 h = 2166136261u;
+		const byte* bytes = ( const byte* )e;
+		for( int i = 0; i < 6 * ( int )sizeof( float ); i++ )
 		{
-			way = w;
+			h = ( h ^ bytes[i] ) * 16777619u;
+		}
+		//puncho - NPC: (C2.2) and the leg's kind (0 CR3's full leg: its hash as before), held in fitted's bits above the first
+		h = ( kind != SND_LEG_FULL ) ? ( h ^ ( uint32 )kind ) * 16777619u : h;
+		outHash = h;
+		outSet = &wallMemo[ ( h & ( SND_WALL_MEMO_SETS - 1 ) ) * SND_WALL_MEMO_WAYS ];
+	};
+	auto ProbeMemo = [&]( const float e[6], const sndWallLegMemo_t* s ) -> int
+	{
+		for( int w = 0; w < SND_WALL_MEMO_WAYS && !wallShow; w++ )
+		{
+			if( s[w].stamp == wallMemoStamp && ( s[w].fitted >> 1 ) == ( uint8 )kind && memcmp( s[w].ends, e, 6 * sizeof( float ) ) == 0 )
+			{
+				return w;
+			}
+		}
+		return -1;
+	};
+	uint32 exactHash = 0, qHash = 0;
+	sndWallLegMemo_t* exactSet = NULL;
+	sndWallLegMemo_t* qSet = NULL;
+	MemoHashSet( exactEnds, exactHash, exactSet );
+	sndWallLegMemo_t* set = exactSet;
+	uint32 hash = exactHash;
+	int way = ProbeMemo( exactEnds, exactSet );
+	const bool exactDiffers = ( memcmp( exactEnds, qEnds, sizeof( exactEnds ) ) != 0 );
+	if( way < 0 && exactDiffers )
+	{
+		MemoHashSet( qEnds, qHash, qSet );
+		way = ProbeMemo( qEnds, qSet );
+		if( way >= 0 )
+		{
+			set = qSet;
+			hash = qHash;
 		}
 	}
-	const bool held = carry.update != 0 && carry.update >= legValidFrom;
+	else if( !exactDiffers )
+	{
+		qHash = exactHash;
+		qSet = exactSet;
+	}
+	// B1: carry is held only when its recorded kind matches the requested kind (prevents 1-ray/4-ray mismatch & budget corruption).
+	const bool kindMatch = ( carry.fitted >> 1 ) == ( uint8 )kind;
+	bool held = carry.update != 0 && carry.update >= legValidFrom && kindMatch;
+	// P1-M6: invalidate carries traced before a selective door toggle whose expanded AABB intersects a toggled door
+	if( held && wallShutLastNum > 0 && carry.update < wallShutUpdate && acoustics != NULL )
+	{
+		idBounds lb;
+		lb.Clear();
+		lb.AddPoint( start );
+		lb.AddPoint( end );
+		lb.ExpandSelf( Max( Max( wallRadius, 128.0f ) + 10.0f, wallMaxGatherPad ) );
+		const sndPortalEdge_t* portalEdges = acoustics->GetEdges();
+		for( int k = 0; k < wallShutLastNum; k++ )
+		{
+			if( portalEdges[wallShutLastEdges[k]].bounds.IntersectsBounds( lb ) )
+			{
+				carry.update = 0;
+				held = false;
+				break;
+			}
+		}
+	}
 	//puncho start - CR3 r2 (AXCR-O-8, AXCR-P-5): a starting voice's leg traces at once, outside the budget, unless its carry was
 	// seen in the previous update (pad, //puncho - CR3 r3: seen: the leg update of its last lookup, a hit, a trace or a deferral): an idle emitter's
 	// carry is its last sound's, another origin and ear
@@ -1813,10 +3004,25 @@ bool idSoundOcclusion::RouteLeg( const idVec3& start, const idVec3& end, idRende
 	//puncho - CR3 r4 (AXCR-O-12 = AXCR-P-12, DR-783): the seen word from seenClock, which BeginFrame advances every armed
 	// update: legUpdate stands still while no sound resolves legs, so after a silent idle a restart read "seen last update"
 	const bool exempt = starting && !( held && carry.seen == ( uint16 )( seenClock - 1u ) );
-	legCounts[5] += ( way < 0 && !held ) ? 1 : 0;
+	legCounts[5] += ( way < 0 && !held && grant < 0 ) ? 1 : 0;
 	carry.seen = ( uint16 )seenClock;
 	//puncho end
-	if( way < 0 && legBudget > 0 && !wallShow && !exempt )
+	//puncho start - NPC: (C6) a straight leg's turn is the plan's (PlanStraightLegs): granted it traces while its estimate fits its budget.
+	if( grant >= 0 && way < 0 && !wallShow && !exempt && straightBudget > 0 )
+	{
+		const int defaultEst = ( kind == SND_LEG_CENTRE ) ? 5 : ( ( kind == SND_LEG_EDGE ) ? 29 : 16 );
+		const int estimate = held ? Max( ( int )carry.traces, 1 ) : defaultEst;
+		const bool trace = grant > 0 && ( straightBudgetTraces == 0 || straightBudgetTraces + estimate <= straightBudget );
+		if( !trace )
+		{
+			waysCounts[SND_WAYS_COUNT_WAITING]++;
+			mean[0] = carry.mean[0];
+			mean[1] = carry.mean[1];
+			return held ? ( ( ( carry.fitted & 1 ) != 0 ) ? SND_LEG_LOSS : SND_LEG_CLEAR ) : SND_LEG_NONE;
+		}
+	}
+	//puncho end
+	if( grant < 0 && way < 0 && legBudget > 0 && !wallShow && !exempt )
 	{
 		bool trace = legBudgetTraces < legBudget;
 		if( held )
@@ -1846,12 +3052,13 @@ bool idSoundOcclusion::RouteLeg( const idVec3& start, const idVec3& end, idRende
 			//puncho end
 			mean[0] = carry.mean[0];
 			mean[1] = carry.mean[1];
-			return held && carry.fitted != 0;
+			// B7: mask bit 0 only (upper bits store kind).
+			return held ? ( ( ( carry.fitted & 1 ) != 0 ) ? SND_LEG_LOSS : SND_LEG_CLEAR ) : SND_LEG_NONE;
 		}
 	}
 	if( way >= 0 )
 	{
-		legCounts[3]++;
+		legCounts[3] += ( grant < 0 ) ? 1 : 0;		//puncho - NPC: CR3's counts are its legs'
 		mean[0] = set[way].mean[0];
 		mean[1] = set[way].mean[1];
 	}
@@ -1859,35 +3066,96 @@ bool idSoundOcclusion::RouteLeg( const idVec3& start, const idVec3& end, idRende
 	{
 		const int traces = wallCounts[2];
 		const int statics = wallCounts[3];
+		const int ptsBefore = wallPointTests;
 		bool blocked;
-		const bool fitted = WallLeg( start, end, end, renderWorld, blocked, mean );
+		// Trace snapped grid-cell centers when both exact and snapped ends are in mutually visible air (F2-13);
+		// otherwise trace exact ends and store under exactEnds so stationary un-snappable legs still cache (F2-07).
+		const bool storeMemo = !wallShow;
+		idVec3 traceStart = start;
+		idVec3 traceEnd = end;
+		const float* storeEnds = exactEnds;
+		set = exactSet;
+		if( storeMemo && exactDiffers )
+		{
+			const idVec3 qStart( qEnds[0], qEnds[1], qEnds[2] );
+			const idVec3 qEnd( qEnds[3], qEnds[4], qEnds[5] );
+			const bool sameStart = qStart.Compare( start, 0.01f );
+			const bool sameEnd = qEnd.Compare( end, 0.01f );
+			bool snappedOk = true;
+			if( !sameStart || !sameEnd )
+			{
+				GatherWallStatics( start, end, qGrid + 2.0f );
+				trace_t link;
+				if( !sameStart && ( !WallAir( start ) || !WallAir( qStart ) || !WallVisible( link, start, qStart ) ) )
+				{
+					snappedOk = false;
+				}
+				if( snappedOk && !sameEnd && ( !WallAir( end ) || !WallAir( qEnd ) || !WallVisible( link, end, qEnd ) ) )
+				{
+					snappedOk = false;
+				}
+			}
+			if( snappedOk )
+			{
+				traceStart = qStart;
+				traceEnd = qEnd;
+				storeEnds = qEnds;
+				set = qSet;
+			}
+		}
+		const bool fitted = WallLeg( traceStart, traceEnd, traceEnd, renderWorld, blocked, mean, kind );
 		const int made = wallCounts[2] - traces;
-		legCounts[0]++;
-		legCounts[1] += blocked ? 1 : 0;
-		legCounts[2] += made;
-		legBudgetTraces += exempt ? 0 : made;	//puncho - CR3 r2 (AXCR-P-5)
+		const int ptsMade = wallPointTests - ptsBefore;
+		const int budgetCost = made + ( ptsMade + 3 ) / 4;
+		if( grant < 0 )
+		{
+			legCounts[0]++;
+			legCounts[1] += blocked ? 1 : 0;
+			legCounts[2] += made;
+			legBudgetTraces += exempt ? 0 : budgetCost;	//puncho - CR3 r2 (AXCR-P-5)
+		}
+		else
+		{
+			//puncho - NPC: (C6) the straight legs' own counts and budget
+			waysCounts[SND_WAYS_COUNT_TRACED]++;
+			waysCounts[SND_WAYS_COUNT_TRACES] += made;
+			waysCounts[SND_WAYS_COUNT_EXEMPT] += exempt ? 1 : 0;
+			straightBudgetTraces += exempt ? 0 : budgetCost;
+		}
 		wallCounts[2] = traces;
 		wallCounts[3] = statics;
 		if( !fitted )
 		{
 			mean[0] = mean[1] = 0.0f;
 		}
-		// a way of an old stamp, else the set's least recently used
-		for( int w = 0; w < SND_WALL_MEMO_WAYS && way < 0; w++ )
+		if( storeMemo )
 		{
-			way = ( set[w].stamp != wallMemoStamp ) ? w : way;
+			// a way of an old stamp, else the set's least recently used
+			for( int w = 0; w < SND_WALL_MEMO_WAYS && way < 0; w++ )
+			{
+				way = ( set[w].stamp != wallMemoStamp ) ? w : way;
+			}
+			for( int w = 0; w < SND_WALL_MEMO_WAYS && way < 0; w++ )
+			{
+				way = ( set[w].rank == SND_WALL_MEMO_WAYS - 1 ) ? w : way;
+			}
+			sndWallLegMemo_t& memo = set[way];
+			memcpy( memo.ends, storeEnds, 6 * sizeof( float ) );
+			memo.mean[0] = mean[0];
+			memo.mean[1] = mean[1];
+			memo.stamp = wallMemoStamp;
+			memo.traces = ( uint16 )Min( budgetCost, 65535 );
+			memo.fitted = ( uint8 )( ( fitted ? 1 : 0 ) | ( kind << 1 ) );	//puncho - NPC: (C2.2) the kind above the result
 		}
-		for( int w = 0; w < SND_WALL_MEMO_WAYS && way < 0; w++ )
+		else
 		{
-			way = ( set[w].rank == SND_WALL_MEMO_WAYS - 1 ) ? w : way;
+			carry.mean[0] = mean[0];
+			carry.mean[1] = mean[1];
+			carry.update = legUpdate;
+			carry.traces = ( uint8 )Min( budgetCost, 255 );
+			carry.fitted = ( uint8 )( ( fitted ? 1 : 0 ) | ( kind << 1 ) );
+			return fitted ? SND_LEG_LOSS : SND_LEG_CLEAR;
 		}
-		sndWallLegMemo_t& memo = set[way];
-		memcpy( memo.ends, ends, sizeof( ends ) );
-		memo.mean[0] = mean[0];
-		memo.mean[1] = mean[1];
-		memo.stamp = wallMemoStamp;
-		memo.traces = ( uint16 )Min( made, 65535 );
-		memo.fitted = fitted ? 1 : 0;
 	}
 	const uint8 rank = set[way].rank;	// the ways' ranks stay 0 to 3, each once (RefreshWalls ranks them by their order)
 	for( int w = 0; w < SND_WALL_MEMO_WAYS; w++ )
@@ -1903,7 +3171,7 @@ bool idSoundOcclusion::RouteLeg( const idVec3& start, const idVec3& end, idRende
 	carry.update = legUpdate;
 	carry.traces = ( uint8 )Min( ( int )set[way].traces, 255 );	//puncho - CR3 r3 (AXCR-P-10): a byte, held (a leg traces at most 74)
 	carry.fitted = set[way].fitted;
-	return set[way].fitted != 0;
+	return ( ( set[way].fitted & 1 ) != 0 ) ? SND_LEG_LOSS : SND_LEG_CLEAR;	//puncho - NPC: (C2.2) held: clear or loss
 }
 
 /*
@@ -1931,7 +3199,7 @@ bool idSoundOcclusion::RouteHeard( const idSoundEmitterLocal& emitter, const flo
 		if( energy )
 		{
 			sndDistanceEval_t e;
-			if( pM < ( double )chan->routeRangeM && SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, chan->distance, pM, false, e ) &&
+			if( pM < ( double )chan->routeRangeM && SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, chan->distance, pM, false, e, false ) &&
 					!e.exactZero && gainDb[i] + 6.0 * log2( e.amplitude ) - lowDb > SND_DLROUTE_FLOOR_DB )
 			{
 				return true;
@@ -1972,6 +3240,7 @@ emitter's entry of its exit and root edges (the hop-1 label's exit edge), else i
 void idSoundOcclusion::RouteLegs( idSoundEmitterLocal& emitter, const sndOccLabel_t& label, const idVec3& point,
 								  const idVec3& lastPoint, const float bendAt[3], const int mask, const bool starting, int& held, float loss[3] )
 {
+	SND_OCC_MIXER_ONLY( sndCostScope_t cost( SND_COST_LEGS ); )		//puncho - NPC: (C's cost)
 	const idSoundWorldLocal& world = *emitter.soundWorld;
 	const sndOccLabel_t* root = &label;
 	while( root->hops > 1 )
@@ -2019,12 +3288,13 @@ void idSoundOcclusion::RouteLegs( idSoundEmitterLocal& emitter, const sndOccLabe
 	held |= BIT( slot );
 	sndRouteLegCarry_t& carry = emitter.legCarry[slot];
 	float mean[2];
+	const int fullKind = ( wallRays == 2 && wallEdge >= 2 ) ? SND_LEG_EDGE : SND_LEG_FULL;
 	if( ( mask & 1 ) != 0 )
 	{
 		idVec3 toSound = emitter.origin - point;
 		const float length = toSound.Normalize();
 		if( SndWall_Finite( length ) && length > SND_WALL_NEAR &&
-				RouteLeg( point + SND_LEG_MOVE * toSound, emitter.origin, world.renderWorld, starting, carry.leg[0], mean ) )
+				RouteLeg( point + SND_LEG_MOVE * toSound, emitter.origin, world.renderWorld, starting, carry.leg[0], mean, fullKind ) == SND_LEG_LOSS )
 		{
 			SndLeg_Add( mean, bendAt, loss );
 		}
@@ -2033,7 +3303,7 @@ void idSoundOcclusion::RouteLegs( idSoundEmitterLocal& emitter, const sndOccLabe
 	{
 		const float length = ( lastPoint - world.listener.pos ).Length();
 		if( SndWall_Finite( length ) && length > SND_WALL_NEAR &&
-				RouteLeg( world.listener.pos, lastPoint, world.renderWorld, starting, carry.leg[1], mean ) )
+				RouteLeg( world.listener.pos, lastPoint, world.renderWorld, starting, carry.leg[1], mean, fullKind ) == SND_LEG_LOSS )
 		{
 			float bendLast[3] = { bendAt[0], bendAt[1], bendAt[2] };
 			if( label.hops > 1 )
@@ -2075,12 +3345,16 @@ void idSoundOcclusion::ListWallRays( const idSoundWorldLocal& world )
 	//puncho - CR3 r1 (AXCR-P-1): and those the trace budget deferred
 	//puncho - CR3 r2 (AXCR-O-7, AXCR-O-8): and the new legs (memo misses with no carry), the distinct moved legs deferred and
 	// the oldest of them (updates since its carry was traced or answered)
-	common->Printf( "wall rays %d radius %.6g scale %.6g%s emitters %d blocked %d traces %d%s%s\n",
+	common->Printf( "wall rays %d edge %d radius %.6g scale %.6g%s emitters %d blocked %d traces %d%s%s%s\n",
 		read ? wall->wallRays : s_occlusionRays.GetInteger(),
+		read ? wall->wallEdge : s_occlusionEdge.GetInteger(),
 		read ? wall->wallRadius : s_occlusionRayRadius.GetFloat(),
 		read ? wall->wallScale : s_occlusionWallScale.GetFloat(), read ? " (as read)" : " (not read)",
 		current ? wall->wallCounts[0] : 0, current ? wall->wallCounts[1] : 0, current ? wall->wallCounts[2] : 0,
 		( read && wall->wallStatics ) ? va( " statics %d", current ? wall->wallCounts[3] : 0 ) : "",
+		( read && wall->wallEdge >= 2 ) ? va( " edgePts %d probes %d checks %d found %d",
+				current ? wall->wallPointTests : 0, current ? wall->wallEdgeProbes : 0,
+				current ? wall->wallEdgeChecks : 0, current ? wall->wallEdgeFound : 0 ) : "",
 		( s_occlusionRouteWalls.GetInteger() != 0 ) ? va( " legs %d blocked %d traces %d memo %d deferred %d new %d waiting %d oldest %d",
 				current ? wall->legCounts[0] : 0, current ? wall->legCounts[1] : 0, current ? wall->legCounts[2] : 0,
 				current ? wall->legCounts[3] : 0, current ? wall->legCounts[4] : 0, current ? wall->legCounts[5] : 0,
@@ -2149,6 +3423,18 @@ struct sndRouteMemo_t
 	sndRouteOut_t	out;
 };
 //puncho end
+//puncho - NPB: (cost) a room's last resolution through the room flood under s_acousticPlace, one a room in the room block
+struct sndRoomRouteMemo_t
+{
+	uint32			gen;			// roomFloodGen when made; 0 none
+	int				hasHeld;
+	int				result;
+	float			listener[3];
+	float			heldDir[3];		// 0 without hasHeld
+	float			aperture;
+	float			range;
+	sndRouteOut_t	out;
+};
 
 //puncho - PB2br1 (AXPB2BM-2): from BeginFrame's dirty reset (a wrap of the stamp included): no memo, scratch or room flood
 // key of an older flood is kept; O( groups ) stores
@@ -2164,6 +3450,7 @@ void idSoundOcclusion::ClearRouteMemo()
 	}
 	roomFloodStamp = 0;
 	roomFloodP = -1;		//puncho - PB3r1 (AXPB3M-1): no room routes by the old flood (RoomFloodRoutes tests the stamp too)
+	roomFloodGen = ( roomFloodGen + 1u != 0u ) ? roomFloodGen + 1u : 1u;	//puncho - NPB: nor any room route memo
 }
 
 /*
@@ -2357,12 +3644,19 @@ void idSoundOcclusion::InitRoomFlood( const idSoundAcoustics& acousticsIn )
 	assert( roomBlock == NULL );
 	const int numOpenings = acousticsIn.NumOpenings();
 	const int numProbes = acousticsIn.NumProbes();
-	if( numOpenings <= 0 || acousticsIn.GetOpenings() == NULL || acousticsIn.NumRooms() != numRouteRooms || acousticsIn.NumProbeRooms() != numProbes
-			|| numRouteRooms <= 0 )
+	//puncho - NPB: (NP-DESIGN r2 B3) a bake with A's cross-zone openings keeps edges for them too (counted, not read: SetPlace reads
+	// them while s_acousticPlace is on); a block for them alone stays dark at 0 (RoomFloodOn: no opening in the graph)
+	const int numAll = acousticsIn.HasOpeningsAll() ? acousticsIn.NumOpeningsAll() : 0;
+	if( ( numOpenings <= 0 || acousticsIn.GetOpenings() == NULL ) && numAll <= 0 )
 	{
 		return;
 	}
-	const int numEdges = 2 * numOpenings;
+	if( acousticsIn.NumRooms() != numRouteRooms || acousticsIn.NumProbeRooms() != numProbes || numRouteRooms <= 0 )
+	{
+		return;
+	}
+	const int numBase = ( acousticsIn.GetOpenings() != NULL ) ? Max( numOpenings, 0 ) : 0;
+	const int numEdges = 2 * ( numBase + numAll );
 	const int numRooms = numRouteRooms;
 	const sndBakeArea_t* areas = acousticsIn.GetAreas();
 	const int32* probeRooms = acousticsIn.GetProbeRooms();
@@ -2405,13 +3699,18 @@ void idSoundOcclusion::InitRoomFlood( const idSoundAcoustics& acousticsIn )
 	const size_t graphBytes = ( sizeof( sndRoomFloodGraph_t ) + 15 ) & ~( size_t )15;
 	const size_t stateBytes = ( sizeof( sndRoomFloodState_t ) + 15 ) & ~( size_t )15;
 	const size_t parmsBytes = ( sizeof( sndRoomFloodParms_t ) + 15 ) & ~( size_t )15;	//puncho - PB3r1 (AXPB3P-2)
+	//puncho - NPB: the room routes' memo, one a room (zeroed: none), only on a bake with A's cross-zone openings (the switch's)
+	const size_t memoBytes = acousticsIn.HasOpeningsAll() ? ( ( ( size_t )numRooms * sizeof( sndRoomRouteMemo_t ) + 15 ) & ~( size_t )15 ) : 0;
 	const size_t labelBytes = SND_ROOMFLOOD_MAX_LABELS * sizeof( sndRouteLabel_t );
 	const size_t edgeBytes = ( size_t )numEdges * ( sizeof( sndRouteEdge_t ) + 4 * sizeof( float ) + 2 * sizeof( int ) );	// edge, plane, loss, reverse, door
 	const size_t roomBytes = ( size_t )numRooms * 3 * sizeof( int ) + ( size_t )( numRooms + 1 ) * sizeof( int ) + ( size_t )numPairs * sizeof( int ) +
 							 4 * sizeof( int );	// edges, zone table, area offsets, areas, candidates
 	const size_t settledBytes = ( ( size_t )numRooms * SND_ROOMFLOOD_SETTLED * sizeof( short ) + 3 ) & ~( size_t )3;
 	const size_t flagBytes = 3 * ( size_t )numRooms;	//puncho - PB3r1 (AXPB3C-2): + the reach; PB4r1 (AXPB4M-2): no popped flags
-	const size_t blockBytes = graphBytes + stateBytes + parmsBytes + labelBytes + edgeBytes + roomBytes + settledBytes + flagBytes;
+	//puncho - NPB r1: each door's portal edge and the shut doors' list (ints, after the candidates)
+	const int numDoors = Max( acousticsIn.NumDoors(), 0 );
+	const size_t farBytes = 2 * ( size_t )numDoors * sizeof( int );
+	const size_t blockBytes = graphBytes + stateBytes + parmsBytes + memoBytes + labelBytes + edgeBytes + roomBytes + farBytes + settledBytes + flagBytes;
 	roomBlock = ( byte* )Mem_Alloc16( blockBytes, TAG_AUDIO );
 	if( roomBlock == NULL )
 	{
@@ -2426,6 +3725,8 @@ void idSoundOcclusion::InitRoomFlood( const idSoundAcoustics& acousticsIn )
 	part += stateBytes;
 	roomFloodParms = ( sndRoomFloodParms_t* )part;		//puncho - PB3r1 (AXPB3P-2)
 	part += parmsBytes;
+	roomRouteMemo = ( memoBytes > 0 ) ? ( sndRoomRouteMemo_t* )part : NULL;	//puncho - NPB
+	part += memoBytes;
 	roomFlood->labels = ( sndRouteLabel_t* )part;
 	part += labelBytes;
 	roomGraph->edges = ( sndRouteEdge_t* )part;
@@ -2448,6 +3749,10 @@ void idSoundOcclusion::InitRoomFlood( const idSoundAcoustics& acousticsIn )
 	part += ( size_t )numPairs * sizeof( int );
 	roomCandidates = ( int* )part;
 	part += 4 * sizeof( int );
+	doorEdge = ( int* )part;		//puncho - NPB r1
+	part += ( size_t )numDoors * sizeof( int );
+	shutDoors = ( int* )part;
+	part += ( size_t )numDoors * sizeof( int );
 	roomFlood->settled = ( short* )part;
 	part += settledBytes;
 	roomFlood->numSettled = ( unsigned char* )part;
@@ -2490,15 +3795,803 @@ void idSoundOcclusion::InitRoomFlood( const idSoundAcoustics& acousticsIn )
 	{
 		roomSelf[r] = r;
 	}
-	SndRoomFlood_BuildGraph( acousticsIn.GetOpenings(), numOpenings, numRooms, *roomGraph );
-	numRoomOpenings = numOpenings;
+	//puncho - NPB: the graph of BAK_ROOM_OPENINGS alone, as before; SetPlace makes it again with A's openings while the switch is on
+	SndRoomFlood_BuildGraph( acousticsIn.GetOpenings(), numBase, numRooms, *roomGraph );
+	numRoomOpeningsBase = numBase;
+	numRoomOpenings = numBase;
+	placeMode = false;
+	//puncho start - NPB r1: each door's first portal edge (the winding of its whole frame); no shut door listed
+	numDoorEdges = numDoors;
+	for( int d = 0; d < numDoors; d++ )
+	{
+		doorEdge[d] = -1;
+	}
+	const sndPortalEdge_t* portalEdges = acousticsIn.GetEdges();
+	for( int e = 0; e < acousticsIn.NumEdges(); e++ )
+	{
+		const int d = portalEdges[e].door;
+		if( d >= 0 && d < numDoors && doorEdge[d] < 0 && portalEdges[e].w != NULL )
+		{
+			doorEdge[d] = e;
+		}
+	}
+	//puncho start - NPC: (C3) a shadowed record (a double door's second, on a portal whose first record is used) takes that portal's edge
+	// too: its opening is the same doorway (UsedDoor). RefreshShutDoors still lists used records alone, one winding a portal
+	for( int d = 0; d < numDoors; d++ )
+	{
+		if( doorEdge[d] >= 0 || acousticsIn.GetDoorUse( d ) != SND_DOOR_SHADOWED )
+		{
+			continue;
+		}
+		const int portal = acousticsIn.GetDoors()[d].portal;
+		for( int e = 0; e < acousticsIn.NumEdges() && doorEdge[d] < 0; e++ )
+		{
+			const int u = portalEdges[e].door;
+			if( portalEdges[e].portal == portal && portalEdges[e].w != NULL && u >= 0 && u < numDoors && acousticsIn.GetDoorUse( u ) == SND_DOOR_USED )
+			{
+				doorEdge[d] = e;
+			}
+		}
+	}
+	//puncho end
+	numShutDoors = 0;
+	//puncho end
+	roomFlood->maxLabels = SND_ROOMFLOOD_LABELS_OFF;
 	roomFlood->startRoom = -1;
 	roomFloodP = -1;
 	roomFloodStamp = 0;
 	roomReachedP = -1;		//puncho - PB3r1 (AXPB3C-2)
-	common->Printf( "sound routes: %s: %d openings between rooms (%d room edges), the room flood %d bytes\n", acousticsIn.GetMapName(), numOpenings,
-					numEdges, roomBlockBytes );
+	if( numBase > 0 )
+	{
+		common->Printf( "sound routes: %s: %d openings between rooms (%d room edges), the room flood %d bytes\n", acousticsIn.GetMapName(), numOpenings,
+						2 * numBase, roomBlockBytes );
+	}
+	if( numAll > 0 )
+	{
+		common->Printf( "sound routes: %s: and %d openings across zones and doors for s_acousticPlace (%d room edges in all, %d bytes)\n",
+						acousticsIn.GetMapName(), numAll, numEdges, roomBlockBytes );
+	}
 }
+
+//puncho start - NPB: (NP-DESIGN r2 B1 to B4)
+/*
+========================
+idSoundOcclusion::SetPlace
+
+The reverb's latch of s_acousticPlace, each update before anything reads the room flood. On a change the graph is made
+again: BAK_ROOM_OPENINGS then, while on, A's cross-zone openings (their only read, one an opening); every flood, reach and
+key is forgotten, so the next preparation floods afresh. The pool's cap is the flood's own: 1,024 off (187's), 2,048 on
+========================
+*/
+void idSoundOcclusion::SetPlace( const bool on )
+{
+	const bool want = on && roomBlock != NULL && acoustics != NULL && acoustics->HasOpeningsAll();
+	if( want == placeMode )
+	{
+		return;
+	}
+	placeMode = want;
+	if( roomBlock == NULL )
+	{
+		return;
+	}
+	const int numAll = want ? acoustics->NumOpeningsAll() : 0;
+	const sndBakeOpening_t* more = ( numAll > 0 ) ? acoustics->GetOpeningAll( 0 ) : NULL;
+	SndRoomFlood_BuildGraph( acoustics->GetOpenings(), numRoomOpeningsBase, numRouteRooms, *roomGraph, more, numAll );
+	numRoomOpenings = numRoomOpeningsBase + ( ( more != NULL ) ? numAll : 0 );
+	roomFlood->maxLabels = want ? SND_ROOMFLOOD_MAX_LABELS : SND_ROOMFLOOD_LABELS_OFF;
+	roomFlood->numLabels = 0;
+	roomFlood->numHeap = 0;
+	roomFlood->capHit = false;
+	roomFlood->startRoom = -1;
+	roomFloodP = -1;
+	roomFloodStamp = 0;
+	roomReachedP = -1;
+	memset( roomReach, 0, ( size_t )numRouteRooms );
+	roomFloodGen = ( roomFloodGen + 1u != 0u ) ? roomFloodGen + 1u : 1u;
+	//puncho start - NPB r1: (items 1, 13; stage C's C3) a door's opening takes its portal's own plane and winding, the door's whole
+	// frame, its area the bake's: a double door's two records have one opening each since A-r1, from its crossings or from its plugs,
+	// and the two planes need not agree (portal 34's: x -1572 and a diagonal through -1677.5 -77.5), so past one and short of the
+	// other his room flickered between the two rooms through the doorway. Oriented as the edge (its normal into the room listing it)
+	const sndPortalEdge_t* portalEdges = acoustics->GetEdges();
+	for( int e = 0; want && e < roomGraph->numEdges; e++ )
+	{
+		const int d = roomGraph->door[e];
+		if( d < 0 || d >= numDoorEdges || doorEdge[d] < 0 || UsedDoor( d ) < 0 )	//puncho - NPC: (C3) a shadowed twin's opening too
+		{
+			continue;
+		}
+		const sndPortalEdge_t& pe = portalEdges[doorEdge[d]];
+		const idWinding& w = *pe.w;
+		const int numPoints = Min( w.GetNumPoints(), SND_ROUTE_MAX_POINTS );
+		if( numPoints < 3 )
+		{
+			continue;
+		}
+		sndRouteEdge_t& q = roomGraph->edges[e];
+		const idVec3 n = pe.plane.Normal();
+		const bool flip = ( n.x * q.normal[0] + n.y * q.normal[1] + n.z * q.normal[2] ) < 0.0f;
+		for( int k = 0; k < 3; k++ )
+		{
+			q.normal[k] = flip ? -n[k] : n[k];
+		}
+		for( int p = 0; p < SND_ROUTE_MAX_POINTS; p++ )
+		{
+			const int from = flip ? numPoints - 1 - p : p;
+			for( int k = 0; k < 3; k++ )
+			{
+				q.points[p][k] = ( p < numPoints ) ? w[from][k] : 0.0f;
+			}
+		}
+		q.numPoints = numPoints;
+		roomGraph->planeDist[e] = -( q.points[0][0] * q.normal[0] + q.points[0][1] * q.normal[1] + q.points[0][2] * q.normal[2] );
+	}
+	//puncho end
+}
+
+// the nearest point of edge e's winding to p and its squared distance (SndRoomFlood_Nearest)
+static ID_INLINE float SndPlace_Nearest( const sndRoomFloodGraph_t& g, const int e, const float p[3], float out[3] )
+{
+	SndRoomFlood_Nearest( g.edges[e], g.planeDist[e], p, out );
+	const float d[3] = { p[0] - out[0], p[1] - out[1], p[2] - out[2] };
+	return d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+}
+
+/*
+========================
+idSoundOcclusion::PlaceCorrect
+
+B1 step 2. An edge in label's list has its normal into label, so a point with normal . p + d below 0 lies on the other room's
+side of that opening's plane. Of the openings it lies beyond, within 320 units of the winding for the listener (160 for a
+sound), the nearest names the room; with none, label. The listener's caller then needs PlaceEdgeClear
+========================
+*/
+//puncho - NPB r1: (AXNPB-N-5) every such opening, nearest first (a tie the one listed last, as the single best was), at most max;
+// the listener's leave out a shut door's (AXNPB-C-2). The caller names the room across the first it takes, and corrects again from
+// that room (item 13: PlaceCorrectChain, the listener's PlaceListener)
+int idSoundOcclusion::PlaceCorrect( const int label, const float pos[3], const bool listener, int* edges, const int max ) const
+{
+	if( !RoomFloodOn() || label < 0 || label >= numRouteRooms || max <= 0 )
+	{
+		return 0;
+	}
+	const float reach = listener ? 320.0f : 160.0f;
+	float keptSqr[4];
+	const int keep = Min( max, 4 );
+	int count = 0;
+	for( int e = roomGraph->roomEdges[2 * label], end = e + roomGraph->roomEdges[2 * label + 1]; e < end; e++ )
+	{
+		const sndRouteEdge_t& q = roomGraph->edges[e];
+		if( q.otherArea < 0 || q.otherArea >= numRouteRooms || q.otherArea == label || ( listener && RoomEdgeShut( e ) ) )
+		{
+			continue;
+		}
+		const float side = q.normal[0] * pos[0] + q.normal[1] * pos[1] + q.normal[2] * pos[2] + roomGraph->planeDist[e];
+		if( !( side < 0.0f ) )
+		{
+			continue;
+		}
+		float nearest[3];
+		const float distSqr = SndPlace_Nearest( *roomGraph, e, pos, nearest );
+		if( !( distSqr <= reach * reach ) )
+		{
+			continue;
+		}
+		// before every kept one at least as far (the single best's <=)
+		int at = count;
+		while( at > 0 && distSqr <= keptSqr[at - 1] )
+		{
+			at--;
+		}
+		if( at >= keep )
+		{
+			continue;
+		}
+		for( int k = Min( count, keep - 1 ); k > at; k-- )
+		{
+			edges[k] = edges[k - 1];
+			keptSqr[k] = keptSqr[k - 1];
+		}
+		edges[at] = e;
+		keptSqr[at] = distSqr;
+		count = Min( count + 1, keep );
+	}
+	return count;
+}
+
+/*
+========================
+idSoundOcclusion::PlaceCorrectChain
+
+//puncho - NPB r1: (item 13, NPA-r1's departure 3) a sound's correction, chained: the room past the planes it lies beyond, whatever
+the bake kept of two openings at one doorway. Where the far side of a doorway is two rooms, the small one the doorway is cut into
+and the large one past it, the bake keeps one of the two openings: past the kept one's plane a point is named its room, and from
+that room the plane of the opening between the two names the right one. A step a room, at most 3, never back to a room already named
+========================
+*/
+int idSoundOcclusion::PlaceCorrectChain( const int label, const float pos[3] ) const
+{
+	int room = label;
+	int named[4] = { label, -1, -1, -1 };
+	for( int step = 0; step < 3; step++ )
+	{
+		int edge = -1;
+		if( PlaceCorrect( room, pos, false, &edge, 1 ) <= 0 )
+		{
+			break;
+		}
+		const int across = EdgeFarRoom( edge );
+		bool seen = ( across < 0 );
+		for( int k = 0; k <= step && !seen; k++ )
+		{
+			seen = ( named[k] == across );
+		}
+		if( seen )
+		{
+			break;
+		}
+		room = across;
+		named[step + 1] = room;
+	}
+	return room;
+}
+
+/*
+========================
+idSoundOcclusion::PlaceEdgeClear
+
+One trace (SndStatics_Translation: model 0 and the placed statics) from pos to the winding's point nearest it, moved 2 units
+toward the winding's mean point so a jamb's own face does not end it
+========================
+*/
+bool idSoundOcclusion::PlaceEdgeClear( const int edge, const idVec3& pos ) const
+{
+	if( !RoomFloodOn() || edge < 0 || edge >= roomGraph->numEdges || acoustics == NULL )
+	{
+		return false;
+	}
+	const sndRouteEdge_t& q = roomGraph->edges[edge];
+	float nearest[3];
+	SndPlace_Nearest( *roomGraph, edge, pos.ToFloatPtr(), nearest );
+	idVec3 mean( 0.0f, 0.0f, 0.0f );
+	for( int i = 0; i < q.numPoints; i++ )
+	{
+		mean += idVec3( q.points[i][0], q.points[i][1], q.points[i][2] );
+	}
+	mean /= ( float )Max( q.numPoints, 1 );
+	idVec3 to( nearest[0], nearest[1], nearest[2] );
+	idVec3 in = mean - to;
+	const float length = in.Normalize();
+	to += in * Min( length, 2.0f );
+	trace_t trace;
+	SndStatics_Translation( trace, pos, to, acoustics );
+	return trace.fraction >= 1.0f && !ShutDoorCrossed( pos, to, NULL );	//puncho - NPB r1: (AXNPB-C-2) nor a shut door across it
+}
+
+/*
+========================
+idSoundOcclusion::PlaceHoldPast
+
+//puncho - NPB r1: (AXNPB-O-1) B2's hysteresis on one opening alone: of the openings between from and to within 320 units of pos
+(an edge in from's list leading to to, its normal into from), the one whose winding is nearest pos, the one he crossed. Every
+opening between the two was read before, so where two rooms share two doorways he stayed in the room he left until 8 units past the
+plane of the doorway he did not take, up to 8 m in. (Item 13) crossEdge, the opening his P was crossed into from by a chain of
+corrections (listed in the room it was crossed from, which is to): its plane holds too (its normal into to: past into to is its side)
+========================
+*/
+float idSoundOcclusion::PlaceHoldPast( const int from, const int to, const float pos[3], int& edge, const int chainEdge, const int crossEdge ) const
+{
+	edge = -1;
+	if( !RoomFloodOn() || from < 0 || from >= numRouteRooms || to < 0 || to >= numRouteRooms )
+	{
+		return 0.0f;
+	}
+	float bestSqr = 320.0f * 320.0f;
+	float past = 0.0f;
+	for( int e = roomGraph->roomEdges[2 * from], end = e + roomGraph->roomEdges[2 * from + 1]; e < end; e++ )
+	{
+		if( roomGraph->edges[e].otherArea != to )
+		{
+			continue;
+		}
+		const sndRouteEdge_t& q = roomGraph->edges[e];
+		float nearest[3];
+		const float distSqr = SndPlace_Nearest( *roomGraph, e, pos, nearest );
+		if( distSqr <= bestSqr )
+		{
+			bestSqr = distSqr;
+			edge = e;
+			past = -( q.normal[0] * pos[0] + q.normal[1] * pos[1] + q.normal[2] * pos[2] + roomGraph->planeDist[e] );
+		}
+	}
+	// the extra openings (a chain's first, listed in from; a crossing's, listed in to): past into to is minus the side for one listed in
+	// from, the side for one listed in to (the normal points into the room listing it)
+	const int extras[2] = { chainEdge, crossEdge };
+	for( int k = 0; k < 2; k++ )
+	{
+		const int e = extras[k];
+		const int listedIn = EdgeNearRoom( e );
+		if( e < 0 || e >= roomGraph->numEdges || ( listedIn != from && listedIn != to ) )
+		{
+			continue;
+		}
+		const sndRouteEdge_t& q = roomGraph->edges[e];
+		float nearest[3];
+		const float distSqr = SndPlace_Nearest( *roomGraph, e, pos, nearest );
+		if( distSqr <= bestSqr )
+		{
+			bestSqr = distSqr;
+			edge = e;
+			const float side = q.normal[0] * pos[0] + q.normal[1] * pos[1] + q.normal[2] * pos[2] + roomGraph->planeDist[e];
+			past = ( listedIn == from ) ? -side : side;
+		}
+	}
+	return past;
+}
+
+//puncho - NPB r1: (item 13) the room listing a graph edge (the reverse edge's far room) and the room it leads to
+int idSoundOcclusion::EdgeNearRoom( const int edge ) const
+{
+	return ( roomGraph != NULL && edge >= 0 && edge < roomGraph->numEdges ) ? roomGraph->edges[roomGraph->reverse[edge]].otherArea : -1;
+}
+
+int idSoundOcclusion::EdgeFarRoom( const int edge ) const
+{
+	return ( roomGraph != NULL && edge >= 0 && edge < roomGraph->numEdges ) ? roomGraph->edges[edge].otherArea : -1;
+}
+
+/*
+========================
+idSoundOcclusion::RefreshShutDoors
+
+//puncho - NPB r1: (AXNPB-C-2; stage C's C3) the shut doors as the place traces and the dry's rays read them: each used BAK_DOORS
+record whose portal is shut (SND_OCC_SHUT_BITS, PrepareRoomFlood's door rule), by the first portal edge naming it. The states are
+this update's (ListenerPass reads them before the reverb's update); none while the place switch is off
+========================
+*/
+void idSoundOcclusion::RefreshShutDoors()
+{
+	numShutDoors = 0;
+	if( !RoomFloodOn() || !placeMode || acoustics == NULL || doorEdge == NULL )
+	{
+		return;
+	}
+	const uint8* states = acoustics->GetPortalStates();
+	const int numDoors = Min( numDoorEdges, acoustics->NumDoors() );
+	for( int d = 0; d < numDoors; d++ )
+	{
+		if( doorEdge[d] >= 0 && acoustics->GetDoorUse( d ) == SND_DOOR_USED && ( states[acoustics->GetDoors()[d].portal] & SND_OCC_SHUT_BITS ) != 0 )
+		{
+			shutDoors[numShutDoors++] = doorEdge[d];
+		}
+	}
+	// B8: hash ALL shut doors (FNV-1a), never truncating at 64 entries.
+	uint32 h = 2166136261u;
+	for( int i = 0; i < numShutDoors; i++ )
+	{
+		h = ( h ^ ( uint32 )shutDoors[i] ) * 16777619u;
+	}
+	if( numShutDoors != numShutDoorsLast || h != shutDoorsHash )
+	{
+		// Record up to SND_SHUT_DIFF_MAX toggled door edges so RefreshWalls can selectively invalidate intersecting memo entries.
+		if( numShutDoorsPrev < 0 || numShutDoorsPrev > 64 || numShutDoors > 64 )
+		{
+			shutChangedOverflow = true;
+		}
+		else if( !shutChangedOverflow )
+		{
+			const auto RecordChanged = [&]( const int edge )
+			{
+				for( int k = 0; k < numShutChanged; k++ )
+				{
+					if( shutChangedEdges[k] == edge ) { return; }
+				}
+				if( numShutChanged < SND_SHUT_DIFF_MAX )
+				{
+					shutChangedEdges[numShutChanged++] = edge;
+				}
+				else
+				{
+					shutChangedOverflow = true;
+				}
+			};
+			for( int i = 0; i < numShutDoors && !shutChangedOverflow; i++ )
+			{
+				bool found = false;
+				for( int j = 0; j < numShutDoorsPrev; j++ )
+				{
+					if( shutDoorsPrev[j] == shutDoors[i] ) { found = true; break; }
+				}
+				if( !found ) { RecordChanged( shutDoors[i] ); }
+			}
+			for( int j = 0; j < numShutDoorsPrev && !shutChangedOverflow; j++ )
+			{
+				bool found = false;
+				for( int i = 0; i < numShutDoors; i++ )
+				{
+					if( shutDoors[i] == shutDoorsPrev[j] ) { found = true; break; }
+				}
+				if( !found ) { RecordChanged( shutDoorsPrev[j] ); }
+			}
+		}
+		if( numShutDoors <= 64 )
+		{
+			for( int i = 0; i < numShutDoors; i++ )
+			{
+				shutDoorsPrev[i] = shutDoors[i];
+			}
+		}
+		numShutDoorsPrev = numShutDoors;
+		shutSerial++;
+		numShutDoorsLast = numShutDoors;
+		shutDoorsHash = h;
+	}
+}
+
+/*
+========================
+idSoundOcclusion::ShutDoorCrossed
+
+//puncho - NPB r1: (AXNPB-C-2; C3) a and b on two sides of a shut door's plane, the crossing inside its winding (the frame's whole
+aperture, no cut corners). When skipNearEnds is true (portal-anchored checks), crossings within 0.5 u of either end are ignored;
+when false (WallRay / ShutDoorBlocked), crossings right up to the listener or source still block (fixes B2 2-unit leak).
+========================
+*/
+bool idSoundOcclusion::ShutDoorCrossed( const idVec3& a, const idVec3& b, float lossDb[3], const int* gather, const int numGather,
+										const bool skipNearEnds ) const
+{
+	if( numShutDoors <= 0 )
+	{
+		return false;
+	}
+	const sndPortalEdge_t* portalEdges = acoustics->GetEdges();
+	idBounds segment;
+	segment.Clear();
+	segment.AddPoint( a );
+	segment.AddPoint( b );
+	bool crossed = false;
+	const int count = ( gather != NULL ) ? numGather : numShutDoors;	//puncho - NPC: (C3) a leg's gathered doors, else all
+	const float endSkipSqr = skipNearEnds ? 0.25f : 0.0f;
+	for( int i = 0; i < count; i++ )
+	{
+		const sndPortalEdge_t& q = portalEdges[shutDoors[( gather != NULL ) ? gather[i] : i]];
+		if( !q.bounds.Expand( 1.0f ).IntersectsBounds( segment ) )
+		{
+			continue;
+		}
+		const float da = q.plane.Distance( a );
+		const float db = q.plane.Distance( b );
+		if( !( ( da > 0.0f && db < 0.0f ) || ( da < 0.0f && db > 0.0f ) ) )
+		{
+			continue;
+		}
+		const idVec3 x = a + ( da / ( da - db ) ) * ( b - a );
+		if( ( skipNearEnds && ( ( x - a ).LengthSqr() < endSkipSqr || ( x - b ).LengthSqr() < endSkipSqr ) ) ||
+				!q.w->PointInside( q.plane.Normal(), x, 0.0f ) )
+		{
+			continue;
+		}
+		crossed = true;
+		if( lossDb == NULL )
+		{
+			return true;
+		}
+		const sndBakeDoor_t& door = acoustics->GetDoors()[q.door];
+		for( int k = 0; k < 3; k++ )
+		{
+			lossDb[k] += door.lossDb[k];
+		}
+	}
+	return crossed;
+}
+
+bool idSoundOcclusion::ShutDoorBlocked( const void* context, const idVec3& a, const idVec3& b )
+{
+	return static_cast< const idSoundOcclusion* >( context )->ShutDoorCrossed( a, b, NULL, NULL, 0, false );
+}
+
+// a graph edge whose opening is a used door's, its portal shut (PrepareRoomFlood's rule)
+bool idSoundOcclusion::RoomEdgeShut( const int edge ) const
+{
+	if( roomGraph == NULL || edge < 0 || edge >= roomGraph->numEdges || acoustics == NULL )
+	{
+		return false;
+	}
+	const int d = UsedDoor( roomGraph->door[edge] );	//puncho - NPC: (C3) a shadowed twin's opening as its portal's door
+	return d >= 0 && ( acoustics->GetPortalStates()[acoustics->GetDoors()[d].portal] & SND_OCC_SHUT_BITS ) != 0;
+}
+
+/*
+========================
+idSoundOcclusion::UsedDoor
+
+//puncho - NPC: (C3) the used record on a door record's portal (snd_occlusion.h)
+========================
+*/
+int idSoundOcclusion::UsedDoor( const int door ) const
+{
+	if( acoustics == NULL || door < 0 || door >= acoustics->NumDoors() )
+	{
+		return -1;
+	}
+	const sndDoorUse_t use = acoustics->GetDoorUse( door );
+	if( use == SND_DOOR_USED )
+	{
+		return door;
+	}
+	if( use != SND_DOOR_SHADOWED || !placeMode || doorEdge == NULL || door >= numDoorEdges || doorEdge[door] < 0 )
+	{
+		return -1;
+	}
+	const int u = acoustics->GetEdges()[doorEdge[door]].door;
+	return ( u >= 0 && u < acoustics->NumDoors() && acoustics->GetDoorUse( u ) == SND_DOOR_USED ) ? u : -1;
+}
+
+/*
+========================
+idSoundOcclusion::RoomPlaceWeights
+
+B4: e_r = max over P's openings o into r of 1 - dist( L, winding_o ) / width, in 0..1; the first max edges of P read
+========================
+*/
+int idSoundOcclusion::RoomPlaceWeights( const int P, const float L[3], const float width, const float hold, int* rooms, float* weights,
+										 const int max, const int crossEdge ) const
+{
+	if( !RoomFloodOn() || P < 0 || P >= numRouteRooms || !( width > 0.0f ) )
+	{
+		return 0;
+	}
+	//puncho - NPB: every opening of P measured (the cavern's room has 23), at most max rooms kept: those with e above 0 lie within
+	// W of him, a few at most
+	int count = 0;
+	const int first = roomGraph->roomEdges[2 * P];
+	const int end = first + roomGraph->roomEdges[2 * P + 1];
+	//puncho - NPB r1: P's own openings, then (item 13) the opening his P was crossed into by (listed in the room it was crossed from:
+	// that room weighs by it); a shut door's opening weighs nothing (AXNPB-C-2)
+	const bool crossed = ( crossEdge >= 0 && crossEdge < roomGraph->numEdges );
+	for( int k = first; k < end + ( crossed ? 1 : 0 ) && count < max; k++ )
+	{
+		const bool own = ( k < end );
+		const int e = own ? k : crossEdge;
+		const int r = own ? roomGraph->edges[e].otherArea : EdgeNearRoom( e );
+		if( r < 0 || r >= numRouteRooms || r == P || RoomEdgeShut( e ) )
+		{
+			continue;
+		}
+		float nearest[3];
+		const float dist = sqrtf( SndPlace_Nearest( *roomGraph, e, L, nearest ) );
+		const float weight = 1.0f - Max( dist - hold, 0.0f ) / width;	//puncho - NPB: 1 inside the hysteresis' band
+		if( !( weight > 0.0f ) )
+		{
+			continue;
+		}
+		int at = 0;
+		while( at < count && rooms[at] != r )
+		{
+			at++;
+		}
+		if( at == count )
+		{
+			rooms[count] = r;
+			weights[count++] = Min( weight, 1.0f );
+		}
+		else
+		{
+			weights[at] = Max( weights[at], Min( weight, 1.0f ) );
+		}
+	}
+	return count;
+}
+
+/*
+========================
+idSoundOcclusion::RoomEdgeDoorLoss
+
+//puncho - NPE: (NP-DESIGN r2 section 7) opening's current door loss read straight from GetPortalStates()
+(already refreshed by ListenerPass before reverb.Update) so xC is exact on the frame a door opens or shuts.
+========================
+*/
+float idSoundOcclusion::RoomEdgeDoorLoss( const int edge, float lossDb3[3] ) const
+{
+	if( lossDb3 != NULL )
+	{
+		lossDb3[0] = lossDb3[1] = lossDb3[2] = 0.0f;
+	}
+	if( roomGraph == NULL || edge < 0 || edge >= roomGraph->numEdges || acoustics == NULL )
+	{
+		return 0.0f;
+	}
+	const int d = UsedDoor( roomGraph->door[edge] );
+	if( d < 0 )
+	{
+		return 0.0f;
+	}
+	const sndBakeDoor_t& door = acoustics->GetDoors()[d];
+	if( ( acoustics->GetPortalStates()[door.portal] & SND_OCC_SHUT_BITS ) == 0 )
+	{
+		return 0.0f;
+	}
+	const float maxLossRead = s_occlusionMaxLossDb.GetFloat();
+	const float maxLoss = ( SndWall_Finite( maxLossRead ) && maxLossRead >= 0.0f ) ? maxLossRead : 60.0f;
+	const float d0 = Min( Max( door.lossDb[0], 0.0f ), maxLoss );
+	if( lossDb3 != NULL )
+	{
+		lossDb3[0] = d0;
+		lossDb3[1] = Min( Max( door.lossDb[1], 0.0f ), maxLoss );
+		lossDb3[2] = Min( Max( door.lossDb[2], 0.0f ), maxLoss );
+	}
+	return d0;
+}
+
+/*
+========================
+idSoundOcclusion::RoomSpillOpening
+
+//puncho - NPE: finds the nearest open opening (and nearest shut opening) of P within width + hold of L.
+Matches RoomPlaceWeights's exact domain so nearOpenRoom never drops while e_z > 0; applies spatial hysteresis
+of `hold` units (8 u) to holdRoom so hovering on the bisector of two nearby doorways never ping-pongs.
+========================
+*/
+void idSoundOcclusion::RoomSpillOpening( const int P, const float L[3], const float width, const float hold, const int crossEdge,
+		const int holdRoom, const bool holdFromBand, int& nearOpenRoom, int& nearOpenEdge, int& nearShutRoom, int& nearShutEdge ) const
+{
+	nearOpenRoom = nearOpenEdge = nearShutRoom = nearShutEdge = -1;
+	if( !RoomFloodOn() || P < 0 || P >= numRouteRooms || !( width > 0.0f ) )
+	{
+		return;
+	}
+	float bestOpenDist = idMath::INFINITUM;
+	float bestShutDist = idMath::INFINITUM;
+	float holdOpenDist = idMath::INFINITUM;
+	int holdOpenEdge = -1;
+	bool holdOpenInBand = false;
+	float holdShutDist = idMath::INFINITUM;
+	int holdShutEdge = -1;
+	bool holdShutInBand = false;
+	const int first = roomGraph->roomEdges[2 * P];
+	const int end = first + roomGraph->roomEdges[2 * P + 1];
+	const bool crossed = ( crossEdge >= 0 && crossEdge < roomGraph->numEdges );
+	for( int k = first; k < end + ( crossed ? 1 : 0 ); k++ )
+	{
+		const bool own = ( k < end );
+		const int e = own ? k : crossEdge;
+		const int r = own ? roomGraph->edges[e].otherArea : EdgeNearRoom( e );
+		if( r < 0 || r >= numRouteRooms || r == P )
+		{
+			continue;
+		}
+		float nearest[3];
+		const float dist = sqrtf( SndPlace_Nearest( *roomGraph, e, L, nearest ) );
+		const bool inBand = ( 1.0f - Max( dist - hold, 0.0f ) / width ) > 0.0f;
+		const bool inHoldMargin = ( r == holdRoom && holdFromBand && ( 1.0f - Max( dist - 2.0f * hold, 0.0f ) / width ) > 0.0f );
+		if( !inBand && !inHoldMargin )
+		{
+			continue;
+		}
+		if( RoomEdgeShut( e ) )
+		{
+			if( r == holdRoom && ( ( inBand && !holdShutInBand ) || ( inBand == holdShutInBand && dist < holdShutDist ) ) )
+			{
+				holdShutDist = dist;
+				holdShutEdge = e;
+				holdShutInBand = inBand;
+			}
+			if( inBand && ( dist < bestShutDist || ( dist == bestShutDist && ( nearShutRoom < 0 || r < nearShutRoom ) ) ) )
+			{
+				bestShutDist = dist;
+				nearShutRoom = r;
+				nearShutEdge = e;
+			}
+		}
+		else
+		{
+			if( r == holdRoom && ( ( inBand && !holdOpenInBand ) || ( inBand == holdOpenInBand && dist < holdOpenDist ) ) )
+			{
+				holdOpenDist = dist;
+				holdOpenEdge = e;
+				holdOpenInBand = inBand;
+			}
+			if( inBand && ( dist < bestOpenDist || ( dist == bestOpenDist && ( nearOpenRoom < 0 || r < nearOpenRoom ) ) ) )
+			{
+				bestOpenDist = dist;
+				nearOpenRoom = r;
+				nearOpenEdge = e;
+			}
+		}
+	}
+	// An out-of-band margin hold only prevents branch 1 <-> 2 ping-pong when no other opening is genuinely in-band (e > 0).
+	if( holdOpenEdge >= 0 && ( nearOpenRoom < 0 || ( holdOpenInBand && bestOpenDist >= holdOpenDist - hold ) ) )
+	{
+		nearOpenRoom = holdRoom;
+		nearOpenEdge = holdOpenEdge;
+	}
+	if( holdShutEdge >= 0 && ( nearShutRoom < 0 || ( holdShutInBand && bestShutDist >= holdShutDist - hold ) ) )
+	{
+		nearShutRoom = holdRoom;
+		nearShutEdge = holdShutEdge;
+	}
+}
+
+/*
+========================
+idSoundOcclusion::RoomDirectEdge
+
+//puncho - NPE: resolves geometry and door loss for a direct edge between P and targetRoom (either preferredEdge
+when valid, or the strongest opening P -> targetRoom maximizing (area / (area + 2*pi*d^2)) * 10^(-doorLoss/10)).
+========================
+*/
+int idSoundOcclusion::RoomDirectEdge( const int P, const int targetRoom, const float L[3], const int crossEdge, const int preferredEdge,
+									  float& outAreaM2, float outNearest[3], float& outRadius, float& outDistM, float outDoorLoss3[3] ) const
+{
+	outAreaM2 = 0.0f;
+	outNearest[0] = outNearest[1] = outNearest[2] = 0.0f;
+	outRadius = 0.0f;
+	outDistM = 0.0f;
+	outDoorLoss3[0] = outDoorLoss3[1] = outDoorLoss3[2] = 0.0f;
+	if( !RoomFloodOn() || P < 0 || P >= numRouteRooms || targetRoom < 0 || targetRoom >= numRouteRooms || targetRoom == P )
+	{
+		return -1;
+	}
+	int chosen = -1;
+	if( preferredEdge >= 0 && preferredEdge < roomGraph->numEdges )
+	{
+		const int nearR = EdgeNearRoom( preferredEdge );
+		const int farR = EdgeFarRoom( preferredEdge );
+		if( ( nearR == P && farR == targetRoom ) || ( nearR == targetRoom && farR == P ) ||
+				( preferredEdge == crossEdge && nearR == targetRoom ) )
+		{
+			chosen = preferredEdge;
+		}
+	}
+	if( chosen < 0 )
+	{
+		float bestScore = -1.0f;
+		const int first = roomGraph->roomEdges[2 * P];
+		const int end = first + roomGraph->roomEdges[2 * P + 1];
+		const bool crossed = ( crossEdge >= 0 && crossEdge < roomGraph->numEdges );
+		for( int k = first; k < end + ( crossed ? 1 : 0 ); k++ )
+		{
+			const bool own = ( k < end );
+			const int e = own ? k : crossEdge;
+			const int r = own ? roomGraph->edges[e].otherArea : EdgeNearRoom( e );
+			if( r != targetRoom )
+			{
+				continue;
+			}
+			const sndRouteEdge_t& q = roomGraph->edges[e];
+			float nearPt[3];
+			const float distM = sqrtf( SndPlace_Nearest( *roomGraph, e, L, nearPt ) ) * DOOM_TO_METERS;
+			const float doorDb = RoomEdgeDoorLoss( e );
+			const float area = Max( q.areaM2, 0.0f );
+			const float denom = area + 6.2831853f * distM * distM;
+			const float score = ( denom > 0.0f ? area / denom : 0.0f ) * ( doorDb > 0.0f ? powf( 10.0f, -0.1f * doorDb ) : 1.0f );
+			if( chosen < 0 || score > bestScore )
+			{
+				bestScore = score;
+				chosen = e;
+			}
+		}
+	}
+	if( chosen < 0 )
+	{
+		return -1;
+	}
+	const sndRouteEdge_t& q = roomGraph->edges[chosen];
+	outAreaM2 = q.areaM2;
+	outDistM = sqrtf( SndPlace_Nearest( *roomGraph, chosen, L, outNearest ) ) * DOOM_TO_METERS;
+	float maxR2 = 0.0f;
+	for( int i = 0; i < q.numPoints; i++ )
+	{
+		const float dx = q.points[i][0] - outNearest[0];
+		const float dy = q.points[i][1] - outNearest[1];
+		const float dz = q.points[i][2] - outNearest[2];
+		maxR2 = Max( maxR2, dx * dx + dy * dy + dz * dz );
+	}
+	outRadius = sqrtf( maxR2 );
+	RoomEdgeDoorLoss( chosen, outDoorLoss3 );
+	return chosen;
+}
+//puncho end
 
 /*
 ========================
@@ -2688,8 +4781,27 @@ bool idSoundOcclusion::ResolveZoneRoute( const int zone, const float rangeUnits,
 	// route the group, which holds the listener
 	if( RoomFloodRoutes( zone ) )
 	{
+		//puncho start - NPB: (cost) under s_acousticPlace the room's last resolution on this flood with these inputs (bit for bit)
+		// answers again: the core reads only labels below the range, which no later extension of one flood changes
+		const float memoHeld[3] = { hasHeld && heldDir != NULL ? heldDir[0] : 0.0f, hasHeld && heldDir != NULL ? heldDir[1] : 0.0f,
+									hasHeld && heldDir != NULL ? heldDir[2] : 0.0f };
+		//puncho - NPB r1: (AXNPB-C-5) a trace asked (the preparation's evidence, every build but retail) no longer turns it off: a hit
+		// fills the trace with the input as made (its candidates and range: the same flood and range give the same) and the result kept
+		sndRoomRouteMemo_t* const memo = ( placeMode && roomRouteMemo != NULL && acoustics->IsArmed() ) ? &roomRouteMemo[zone] : NULL;
+		const bool memoHit = ( memo != NULL && memo->gen == roomFloodGen && memo->hasHeld == ( hasHeld ? 1 : 0 ) && memo->aperture == aperture &&
+							   memo->range == rangeUnits && memcmp( memo->listener, listener, sizeof( memo->listener ) ) == 0 &&
+							   memcmp( memo->heldDir, memoHeld, sizeof( memoHeld ) ) == 0 );
+		roomMemoAsks += ( memo != NULL ) ? 1u : 0u;		//puncho - NPB r1: the print's counts
+		roomMemoHits += memoHit ? 1u : 0u;
+		if( memoHit && trace == NULL )
+		{
+			out = memo->out;
+			return out.valid != 0;
+		}
+		//puncho end
 		//puncho - PB3r1 (AXPB3P-2): the flood popped as far as this range first (resumed, never redone): every label below
 		// it is then what one whole flood would have settled, and the core passes only those (dist < range)
+		//puncho - NPB r1: a memo hit made this extension already (the same flood and range): it returns at once
 		SndRoomFlood_Extend( *roomGraph, *roomFloodParms, *roomFlood, rangeUnits, false );
 		//puncho - PB4r1 (AXPB4P-1): a flood that filled its label pool settles no more rooms, so a room it has not settled is not
 		// reached (RoomFloodReached: its sources fold into P, as the pool full says), whatever SndRoomFlood_Reach's topology
@@ -2724,7 +4836,24 @@ bool idSoundOcclusion::ResolveZoneRoute( const int zone, const float rangeUnits,
 			in.listener[k] = listener[k];
 			in.heldDir[k] = ( heldDir != NULL ) ? heldDir[k] : 0.0f;
 		}
-		const int roomResult = SndRoute_Resolve( in, out );
+		//puncho - NPB r1: (AXNPB-C-5) the kept output for a hit (only with a trace asked reaches here)
+		const int roomResult = memoHit ? memo->result : SndRoute_Resolve( in, out );
+		if( memoHit )
+		{
+			out = memo->out;
+		}
+		//puncho - NPB: (cost) kept for the next ask on this flood
+		if( memo != NULL && !memoHit )
+		{
+			memo->gen = roomFloodGen;
+			memo->hasHeld = hasHeld ? 1 : 0;
+			memo->result = roomResult;
+			memcpy( memo->listener, listener, sizeof( memo->listener ) );
+			memcpy( memo->heldDir, memoHeld, sizeof( memoHeld ) );
+			memo->aperture = aperture;
+			memo->range = rangeUnits;
+			memo->out = out;
+		}
 #if !defined( ID_RETAIL ) || defined( ID_RETAIL_INTERNAL )
 		if( trace != NULL )
 		{
@@ -2860,6 +4989,99 @@ bool idSoundOcclusion::ResolveZoneRoute( const int zone, const float rangeUnits,
 	return out.valid != 0;
 }
 
+//puncho start - CR45 (CR4, CR5; R6, R7, DR-793)
+/*
+========================
+idSoundOcclusion::RouteExit
+
+The exit a room's route leaves by and where it enters P, read from the flood that resolved it (the room flood where
+RoomFloodRoutes( zone ), else the snapshot), so only right after its ResolveZoneRoute, while those labels are the ones it
+read. The exit: the strongest group's label, its point (the doorway point nearest the listener's path, W's leg), its
+edge's area and the edge itself (the winding n is measured to, R7). The entry (R6): its parents walked, at most
+SND_ROUTE_MAX_HOPS, to the first label whose exit edge enters P's group (the room flood: P itself, its root), that label's
+dist; a chain that never enters it (P lagging the listener's area) ends at its root. False with no valid exit
+========================
+*/
+bool idSoundOcclusion::RouteExit( const int zone, const sndRouteOut_t& route, const int P, sndRouteExit_t& out ) const
+{
+	memset( &out, 0, sizeof( out ) );
+	out.edge = -1;
+	if( route.valid == 0 || P < 0 || P >= numRouteRooms )
+	{
+		return false;
+	}
+	const bool viaRooms = RoomFloodRoutes( zone );
+	const sndRouteLabel_t* labels = viaRooms ? roomFlood->labels : snapshot;
+	const int numLabels = viaRooms ? roomFlood->numLabels : snapshotLabels;
+	const sndRouteEdge_t* edges = viaRooms ? roomGraph->edges : routeEdges;
+	const int numEdges = viaRooms ? roomGraph->numEdges : numRouteEdges;
+	const int into = viaRooms ? P : RoomGroup( P );
+	if( labels == NULL || edges == NULL || route.label < 0 || route.label >= numLabels )
+	{
+		return false;
+	}
+	const sndRouteLabel_t& exit = labels[route.label];
+	if( exit.exitEdge < 0 || exit.exitEdge >= numEdges )
+	{
+		return false;
+	}
+	const sndRouteLabel_t* entry = &exit;
+	int at = route.label;
+	for( int hop = 0; hop < SND_ROUTE_MAX_HOPS && at >= 0 && at < numLabels; hop++ )
+	{
+		entry = &labels[at];
+		const int edge = entry->exitEdge;
+		const int other = ( edge >= 0 && edge < numEdges ) ? edges[edge].otherArea : -1;
+		const int group = viaRooms ? other : ( ( other >= 0 && other < numAreas ) ? zoneOfArea[other] : -1 );
+		if( group == into && into >= 0 )
+		{
+			break;
+		}
+		at = entry->parent;
+	}
+	for( int k = 0; k < 3; k++ )
+	{
+		out.point[k] = exit.point[k];
+	}
+	out.areaM2 = edges[exit.exitEdge].areaM2;
+	out.entryM = entry->dist * SND_ROUTE_UNITS_TO_M;
+	out.edge = viaRooms ? -2 - exit.exitEdge : exit.exitEdge;
+	//puncho - CR45 r1 (F3, AXCR45B-O-2): the winding's farthest kept point from the exit's point: a sound r from the point is at
+	// least r - radius from the winding, so n's search is skipped where that bound leaves n nothing to add
+	const sndRouteEdge_t& q = edges[exit.exitEdge];
+	float far2 = 0.0f;
+	for( int i = 0; i < q.numPoints; i++ )
+	{
+		const float d[3] = { q.points[i][0] - out.point[0], q.points[i][1] - out.point[1], q.points[i][2] - out.point[2] };
+		far2 = Max( far2, d[0] * d[0] + d[1] * d[1] + d[2] * d[2] );
+	}
+	out.radius = sqrtf( far2 );
+	return SndFloatsFinite( out.point, ( int )sizeof( out.point ) ) && SndRoomSend_Finite( out.areaM2 ) && SndRoomSend_Finite( out.entryM ) &&
+		   out.entryM >= 0.0f && SndRoomSend_Finite( out.radius );
+}
+
+// R7: the squared units from p to the winding of the edge RouteExit named (>= 0 the edge cache's, <= -2 the room flood's,
+// -2 - e), its nearest point as the room flood finds one (SndRoomFlood_Nearest, the plane from its first point); -1 for -1
+// or an edge out of range
+float idSoundOcclusion::ExitDistanceSq( const int edge, const float p[3] ) const
+{
+	const int e = -2 - edge;
+	const sndRouteEdge_t* q = ( edge >= 0 ) ? ( ( routeEdges != NULL && edge < numRouteEdges ) ? &routeEdges[edge] : NULL ) :
+							  ( ( roomGraph != NULL && e >= 0 && e < roomGraph->numEdges ) ? &roomGraph->edges[e] : NULL );
+	if( q == NULL || q->numPoints < 3 )
+	{
+		return -1.0f;
+	}
+	//puncho - CR45 r1 (F3, AXCR45B-C-3, -N-3): the room flood's own plane distance; the edge cache's from its first point
+	const float planeDist = ( edge >= 0 ) ? -( q->points[0][0] * q->normal[0] + q->points[0][1] * q->normal[1] + q->points[0][2] * q->normal[2] ) :
+							roomGraph->planeDist[e];
+	float nearest[3];
+	SndRoomFlood_Nearest( *q, planeDist, p, nearest );
+	const float d[3] = { p[0] - nearest[0], p[1] - nearest[1], p[2] - nearest[2] };
+	return d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+}
+//puncho end
+
 //puncho start - R3b2 (R-R3-35)
 /*
 ========================
@@ -2927,21 +5149,26 @@ flood (stamp and requested range: the listener, the portals, the loss cvars and 
 */
 void idSoundOcclusion::PrepareRoomFlood( const int P, const int listenerArea, const float listener[3] )
 {
-	if( roomBlock == NULL )
+	if( !RoomFloodOn() )	//puncho - NPB: a block for A's openings alone is dark while the switch is off
 	{
 		return;
 	}
+	//puncho - NPB: the pool's use, for the gate (the last flood's labels, a full one counted)
+	roomFloodMost = Max( roomFloodMost, roomFlood->numLabels );
+	roomFloodFull += roomFlood->capHit ? 1 : 0;
 	//puncho - PB3r1 (AXPB3P-2): the resolutions pop the flood (ResolveZoneRoute), so a full pool is seen here, at the next one
 	if( roomFlood->capHit && !roomFloodWarned )
 	{
 		roomFloodWarned = true;
-		common->DWarning( "sound routes: %s: the room flood stopped at its %d labels", acoustics->GetMapName(), SND_ROOMFLOOD_MAX_LABELS );
+		common->DWarning( "sound routes: %s: the room flood stopped at its %d labels", acoustics->GetMapName(),
+						  ( roomFlood->maxLabels > 0 ) ? roomFlood->maxLabels : SND_ROOMFLOOD_LABELS_OFF );	//puncho - NPB: its own cap
 	}
 	const int start = ( P >= 0 && P < numRouteRooms && acoustics->IsArmed() ) ? P : -1;
 	//puncho - PB3r1 (AXPB3P-3): whether P holds a probe in the listener's area, before the key: the seed is then the listener
 	// and reads no area label, so the requested range, which grows within one flood, is left out of the key (it reran a
 	// flood that could not change). One stamp is one listener's area, so inArea cannot change under the same key
-	bool inArea = false;
+	//puncho - NPB: (B3) under s_acousticPlace P is the listener's own room by place: the flood is seeded at him, never carried on
+	bool inArea = placeMode;
 	for( int i = ( start >= 0 ) ? roomAreaFirst[start] : 0; start >= 0 && i < roomAreaFirst[start + 1] && !inArea; i++ )
 	{
 		inArea = ( roomAreas[i] == listenerArea );
@@ -2953,9 +5180,9 @@ void idSoundOcclusion::PrepareRoomFlood( const int P, const int listenerArea, co
 	const uint8* states = acoustics->GetPortalStates();
 	for( int e = 0; e < roomGraph->numEdges; e++ )
 	{
-		const int d = roomGraph->door[e];
-		const bool shut = d >= 0 && d < acoustics->NumDoors() && acoustics->GetDoorUse( d ) == SND_DOOR_USED &&
-						  ( states[acoustics->GetDoors()[d].portal] & SND_OCC_SHUT_BITS ) != 0;
+		//puncho - NPC: (C3) a shadowed twin's opening (place on) shut and charged as its portal's used door: it leaked the whole loss
+		const int d = UsedDoor( roomGraph->door[e] );
+		const bool shut = d >= 0 && ( states[acoustics->GetDoors()[d].portal] & SND_OCC_SHUT_BITS ) != 0;
 		for( int b = 0; b < 3; b++ )
 		{
 			roomEdgeLoss[e * 3 + b] = shut ? acoustics->GetDoors()[d].lossDb[b] : 0.0f;
@@ -3019,6 +5246,7 @@ void idSoundOcclusion::PrepareRoomFlood( const int P, const int listenerArea, co
 	//puncho - PB3r1 (AXPB3P-2): the roots only; each resolution pops it to its own range (SndRoomFlood_Extend), so it stops
 	// at the largest range asked of P's group, and a range met already costs nothing
 	SndRoomFlood_Begin( *roomGraph, *roomFloodParms, start, seed, *roomFlood );
+	roomFloodGen = ( roomFloodGen + 1u != 0u ) ? roomFloodGen + 1u : 1u;	//puncho - NPB: a new flood: no room route memo holds
 	//puncho - PB3r1 (AXPB3C-2): the rooms it can reach at all, kept for the emitters through the dirty resets to the next one
 	SndRoomFlood_Reach( *roomGraph, start, SND_ROUTE_MAX_HOPS - seed.hops, roomReach );
 	roomReachedP = start;
@@ -3036,8 +5264,14 @@ bool idSoundOcclusion::RoomFloodRoutes( const int room ) const
 {
 	//puncho - PB3r1 (AXPB3M-1): and a flood of this stamp, as the declaration says: after a dirty BeginFrame with no
 	// preparation, a stamp's wrap or a reset, the old flood's labels are never the core's input
-	return roomBlock != NULL && roomFloodP >= 0 && roomFloodStamp != 0 && roomFloodStamp == stamp && room >= 0 && room < numRouteRooms &&
-		   room != roomFloodP && roomGroup[room] >= 0 && roomGroup[room] == roomGroup[roomFloodP];
+	//puncho - NPB: (B3) under s_acousticPlace no group test: every room the flood can reach; a room of another group it cannot reach
+	// keeps its group's route (the bake zones stay the fold's rule and the tables' keys), one of P's group is the flood's as before
+	if( !RoomFloodOn() || roomFloodP < 0 || roomFloodStamp == 0 || roomFloodStamp != stamp || room < 0 || room >= numRouteRooms || room == roomFloodP )
+	{
+		return false;
+	}
+	const bool sameGroup = roomGroup[room] >= 0 && roomGroup[room] == roomGroup[roomFloodP];
+	return sameGroup || ( placeMode && roomReachedP == roomFloodP && roomReach[room] != 0 );
 }
 
 /*
@@ -3056,8 +5290,9 @@ bool idSoundOcclusion::RoomFloodReached( const int P, const int room ) const
 	// moving frame
 	//puncho - PB4r1 (AXPB4M-1): and only a reach from the caller's P: another P's table is never read (the reverb's Update
 	// makes P's reach before the emitters, ReachRoomFlood; should it not be P's, the source folds into P, as at a load)
-	return roomBlock != NULL && roomReachedP >= 0 && roomReachedP == P && room >= 0 && room < numRouteRooms && room != roomReachedP &&
-		   roomGroup[room] >= 0 && roomGroup[room] == roomGroup[roomReachedP] && roomReach[room] != 0;
+	//puncho - NPB: (B3) under s_acousticPlace any room the flood reaches, whatever its group
+	return RoomFloodOn() && roomReachedP >= 0 && roomReachedP == P && room >= 0 && room < numRouteRooms && room != roomReachedP &&
+		   ( placeMode || ( roomGroup[room] >= 0 && roomGroup[room] == roomGroup[roomReachedP] ) ) && roomReach[room] != 0;
 }
 
 /*
@@ -3075,7 +5310,7 @@ preparation's PrepareRoomFlood then floods from P and makes the reach its own; n
 */
 void idSoundOcclusion::ReachRoomFlood( const int P )
 {
-	if( roomBlock == NULL || acoustics == NULL )
+	if( !RoomFloodOn() || acoustics == NULL )	//puncho - NPB
 	{
 		return;
 	}
@@ -3129,12 +5364,13 @@ int idSoundOcclusion::RoomPrepareNeighbours( const int listenerArea, const idVec
 	// listener area's probes in its 27 cells, each once, P left out, the list still at most 16: on a map with no portal
 	// between its rooms the next room is prepared before the listener takes it. Depth 0 marks them. Only where a zone split
 	// (a room past the groups): elsewhere every such room is the listener's own group's, so the list is the walk's alone
-	if( acoustics->NumRooms() <= acoustics->NumGroups() )
+	//puncho - NPB: (B6) under s_acousticPlace the rooms across P's openings are listed whatever the zones (A's openings join groups)
+	if( acoustics->NumRooms() <= acoustics->NumGroups() && !placeMode )
 	{
 		return walked;
 	}
 	//puncho - PB3: a bake with no opening keeps this rule as it was (build 148's choices)
-	if( roomBlock == NULL )
+	if( !RoomFloodOn() )	//puncho - NPB: a block for A's openings alone is dark at 0
 	{
 		const int count = acoustics->RoomsNearPoint( listenerArea, listenerPos, P, outZones, walked, SND_ROOMNBR_MAX_ZONES );
 		for( int i = walked; i < count; i++ )
@@ -3200,6 +5436,1033 @@ int idSoundOcclusion::RoomPrepareNeighbours( const int listenerArea, const idVec
 	}
 	return count;
 	//puncho end
+}
+//puncho end
+
+//puncho start - NPC: (NP-DESIGN r2 section 5, C1 to C6) the dry's ways
+/*
+========================
+idSoundOcclusion::BeginWays
+
+Once a gated update, after BeginFrame and before the emitters: s_occlusionWays latched, on only while the place switch is (the
+graph holds A's cross-zone openings), the bake armed and the energy law latched; else 187's dry, untouched. C1: the room flood from
+P made here, before the emitters ask for it (BeginFrame's dirty reset forgot it on every walking update); the preparation's own
+call then returns on the same P and stamp. C6: the straight legs' plan
+========================
+*/
+void idSoundOcclusion::BeginWays( idSoundWorldLocal& world )
+{
+	waysPrevAsked = waysCounts[SND_WAYS_COUNT_ASKED];
+	memset( waysCounts, 0, sizeof( waysCounts ) );
+	waysOn = s_occlusionWays.GetInteger() == 1 && placeMode && RoomFloodOn() && acoustics != NULL && acoustics->IsArmed() &&
+			 world.distanceLaw != SND_DISTANCE_MODE_STOCK && world.reverb.PlaceOn();
+	if( s_occlusionEdgeFixture.GetInteger() != 0 && acoustics != NULL && acoustics->IsArmed() )
+	{
+		s_occlusionEdgeFixture.SetInteger( 0 );
+		EdgeFixture( world );
+	}
+	if( !waysOn )
+	{
+		waysReachM = Max( 0.0f, s_occlusionDirectReach.GetFloat() );
+		return;
+	}
+	RefreshWalls( world );		// this update's leg update and budgets, before the plan reads them
+	const float listener[3] = { world.listener.pos.x, world.listener.pos.y, world.listener.pos.z };
+	const int P = world.reverb.PhysicalZone();
+	PrepareRoomFlood( ( P >= 0 && P < numRouteRooms ) ? P : -1, world.listener.area, listener );
+	PlanStraightLegs( world );
+	if( s_occlusionWaysFixture.GetInteger() != 0 )
+	{
+		s_occlusionWaysFixture.SetInteger( 0 );
+		WaysFixture( world );
+	}
+}
+
+/*
+========================
+idSoundOcclusion::PlanStraightLegs
+
+C6: the straight legs asked for in the last update ranked, those of a room with a weight (e above 0) first, then the oldest (a leg
+never traced before any held one), a tie the nearer; granted in that order while their estimates (their last count, else 5 a
+centre-only leg and 16 a full one) fit s_occlusionStraightTraces. CR3's legs keep s_occlusionRouteWallTraces alone. While a leg not
+granted has waited past SND_WAYS_WAIT_MAX updates the reach falls by 1 m an update toward SND_WAYS_REACH_FLOOR, and climbs back by
+1 m to s_occlusionDirectReach when none has, so the count asked follows the budget; no sound loses a way it has
+========================
+*/
+struct sndStraightPlan_t
+{
+	float	distSqr;
+	uint32	age;
+	uint32	wait;		//puncho - NPC: updates since its asks began or its carry was traced, the later (the reach's trigger)
+	int		emitter;
+	int		estimate;
+	int		first;
+};
+static ID_INLINE bool SndStraight_Before( const sndStraightPlan_t& a, const sndStraightPlan_t& b )
+{
+	// Fair aging: an adjacent-room leg (first == 1) preempts only while the other has not waited past SND_WAYS_WAIT_MAX.
+	const bool aUrgent = ( a.wait > SND_WAYS_WAIT_MAX );
+	const bool bUrgent = ( b.wait > SND_WAYS_WAIT_MAX );
+	if( aUrgent != bUrgent )
+	{
+		return aUrgent;
+	}
+	if( !aUrgent && a.first != b.first )
+	{
+		return a.first > b.first;
+	}
+	if( a.age != b.age )
+	{
+		return a.age > b.age;
+	}
+	return a.distSqr < b.distSqr || ( a.distSqr == b.distSqr && a.emitter < b.emitter );
+}
+
+void idSoundOcclusion::PlanStraightLegs( idSoundWorldLocal& world )
+{
+	const float top = Max( 0.0f, s_occlusionDirectReach.GetFloat() );
+	if( waysPrevAsked <= 0 )
+	{
+		waysReachM = Min( waysReachM + 1.0f, top );
+		return;
+	}
+	sndStraightPlan_t plan[SND_WAYS_PLAN_MAX];
+	int numPlan = 0;
+	for( int e = 0; e < world.emitters.Num(); e++ )
+	{
+		const idSoundEmitterLocal* emitter = world.emitters[e];
+		if( emitter->straightAsked == 0 || emitter->straightAsked + 1u != legUpdate )
+		{
+			continue;
+		}
+		const sndRouteLeg_t& c = emitter->straightCarry;
+		// B1: carry matches only when recorded kind == requested kind.
+		const bool held = c.update != 0 && c.update >= legValidFrom && ( c.fitted >> 1 ) == emitter->straightKind;
+		sndStraightPlan_t made;
+		made.distSqr = emitter->straightDistSqr;
+		made.age = held ? legUpdate - c.update : 0x7fffffffu;
+		made.wait = legUpdate - Max( held ? c.update : 0u, emitter->straightSince );
+		made.emitter = e;
+		made.estimate = held ? Max( ( int )c.traces, 1 ) : ( ( emitter->straightKind == SND_LEG_CENTRE ) ? 5 : ( ( emitter->straightKind == SND_LEG_EDGE ) ? 29 : 16 ) );
+		made.first = emitter->straightFirst;
+		// the list kept sorted; full, the last ranked is dropped (it waits on)
+		int at = numPlan;
+		while( at > 0 && SndStraight_Before( made, plan[at - 1] ) )
+		{
+			at--;
+		}
+		if( at >= SND_WAYS_PLAN_MAX )
+		{
+			continue;
+		}
+		for( int k = Min( numPlan, SND_WAYS_PLAN_MAX - 1 ); k > at; k-- )
+		{
+			plan[k] = plan[k - 1];
+		}
+		plan[at] = made;
+		numPlan = Min( numPlan + 1, SND_WAYS_PLAN_MAX );
+	}
+	int sum = 0;
+	uint32 oldestWaiting = 0;
+	for( int k = 0; k < numPlan; k++ )
+	{
+		const bool fits = ( straightBudget <= 0 ) || ( sum == 0 ) || ( sum + plan[k].estimate <= straightBudget );
+		if( fits )
+		{
+			world.emitters[plan[k].emitter]->straightGranted = legUpdate;
+			sum += plan[k].estimate;
+			waysCounts[SND_WAYS_COUNT_GRANTED]++;
+		}
+		else
+		{
+			oldestWaiting = Max( oldestWaiting, plan[k].wait );
+		}
+	}
+	waysReachM = ( oldestWaiting > SND_WAYS_WAIT_MAX ) ? Max( Min( waysReachM, top ) - 1.0f, Min( SND_WAYS_REACH_FLOOR, top ) ) :
+				 Min( waysReachM + 1.0f, top );
+}
+
+// C2.1: the root label of a room flood label's chain (its hops 1 ancestor), that label's exit edge
+static int SndWays_RootEdge( const sndRoomFloodState_t& st, const int label )
+{
+	int at = label;
+	for( int steps = 0; at >= 0 && at < st.numLabels && st.labels[at].hops > 1 && st.labels[at].parent >= 0 && steps < SND_ROUTE_MAX_HOPS; steps++ )
+	{
+		at = st.labels[at].parent;
+	}
+	return ( at >= 0 && at < st.numLabels ) ? st.labels[at].exitEdge : -1;
+}
+
+// C2.1: a graph edge's doorway: its door record's portal when it names a used door (a double door's two records share it), else the
+// edge itself (no two openings of a place but a door's twins survive A-r1), apart from the portals
+int idSoundOcclusion::WaysDoorway( const int edge ) const
+{
+	const sndRoomFloodGraph_t& g = *roomGraph;
+	if( edge < 0 || edge >= g.numEdges )
+	{
+		return -1;
+	}
+	//puncho - NPC: (C3) a shadowed record's opening is its portal's doorway too (UsedDoor): before, a double door's second record
+	// fell to its own opening's number, so its way was not the first's twin and played beside it
+	const int d = UsedDoor( g.door[edge] );
+	if( d >= 0 )
+	{
+		return acoustics->GetDoors()[d].portal;
+	}
+	return 0x40000000 + Min( g.reverse[edge], edge );		// both directions of one opening alike
+}
+
+// C4: the image of a way whose length is lengthUnits: along the direction from the listener to the point SND_WAYS_IMAGE_ALONG units
+// along it (past its first bend point, toward next, when that is nearer), at the way's whole length
+static idVec3 SndWays_Image( const idVec3& listener, const idVec3& bend, const idVec3& next, const float lengthUnits )
+{
+	idVec3 first = bend - listener;
+	const float firstLength = first.Normalize();
+	idVec3 toward;
+	if( firstLength >= SND_WAYS_IMAGE_ALONG )
+	{
+		toward = first;
+	}
+	else
+	{
+		idVec3 second = next - bend;
+		const float secondLength = second.Normalize();
+		const idVec3 at = bend + Min( SND_WAYS_IMAGE_ALONG - firstLength, secondLength ) * second;
+		toward = at - listener;
+		if( toward.Normalize() < SND_OCC_MIN_SEGMENT )
+		{
+			toward = ( firstLength >= SND_OCC_MIN_SEGMENT ) ? first : second;
+		}
+	}
+	return listener + toward * lengthUnits;
+}
+
+/*
+========================
+idSoundOcclusion::RouteLegsRoom
+
+CR3's legs (RouteLegs) on a way through the room flood's openings: the first leg from its exit point (moved SND_LEG_MOVE toward the
+sound) to the sound, the last from the listener to its lastPoint, each over SND_WALL_NEAR, through RouteLeg under CR3's budget.
+The carry entries are the emitter's, keyed by the room flood's exit and root edges as -2 - e, apart from the area flood's
+========================
+*/
+void idSoundOcclusion::RouteLegsRoom( idSoundEmitterLocal& emitter, const sndRouteLabel_t& label, const idVec3& point, const idVec3& lastPoint,
+									  const float bendAt[3], const int mask, const bool starting, int& held, float loss[3] )
+{
+	SND_OCC_MIXER_ONLY( sndCostScope_t cost( SND_COST_LEGS ); )		//puncho - NPC: (C's cost)
+	const idSoundWorldLocal& world = *emitter.soundWorld;
+	const sndRouteLabel_t* root = &label;
+	for( int steps = 0; root->hops > 1 && root->parent >= 0 && steps < SND_ROUTE_MAX_HOPS; steps++ )
+	{
+		root = &roomFlood->labels[root->parent];
+	}
+	const int exitKey = -2 - label.exitEdge;
+	const int rootKey = -2 - root->exitEdge;
+	int slot = -1;
+	for( int k = 0; k < 3 && slot < 0; k++ )
+	{
+		const sndRouteLegCarry_t& c = emitter.legCarry[k];
+		slot = ( ( held & BIT( k ) ) == 0 && c.exitEdge == exitKey && c.rootEdge == rootKey ) ? k : slot;
+	}
+	for( int k = 0; k < 3 && slot < 0; k++ )
+	{
+		sndRouteLegCarry_t& c = emitter.legCarry[k];
+		if( ( held & BIT( k ) ) == 0 && c.exitEdge == exitKey )
+		{
+			slot = k;
+			c.rootEdge = rootKey;
+			memset( &c.leg[1], 0, sizeof( c.leg[1] ) );
+		}
+	}
+	if( slot < 0 )
+	{
+		uint32 oldest = 0;
+		for( int k = 0; k < 3; k++ )
+		{
+			const sndRouteLegCarry_t& c = emitter.legCarry[k];
+			const uint32 newest = Max( c.leg[0].update, c.leg[1].update );
+			if( ( held & BIT( k ) ) == 0 && ( slot < 0 || newest < oldest ) )
+			{
+				slot = k;
+				oldest = newest;
+			}
+		}
+		if( slot < 0 )
+		{
+			return;		// every entry held this update: at most 3 ways through openings
+		}
+		memset( &emitter.legCarry[slot], 0, sizeof( emitter.legCarry[slot] ) );
+		emitter.legCarry[slot].exitEdge = exitKey;
+		emitter.legCarry[slot].rootEdge = rootKey;
+	}
+	held |= BIT( slot );
+	sndRouteLegCarry_t& carry = emitter.legCarry[slot];
+	float mean[2];
+	const int fullKind = ( wallRays == 2 && wallEdge >= 2 ) ? SND_LEG_EDGE : SND_LEG_FULL;
+	if( ( mask & 1 ) != 0 )
+	{
+		idVec3 toSound = emitter.origin - point;
+		const float length = toSound.Normalize();
+		if( SndWall_Finite( length ) && length > SND_WALL_NEAR &&
+				RouteLeg( point + SND_LEG_MOVE * toSound, emitter.origin, world.renderWorld, starting, carry.leg[0], mean, fullKind ) == SND_LEG_LOSS )
+		{
+			SndLeg_Add( mean, bendAt, loss );
+		}
+	}
+	if( ( mask & 2 ) != 0 )
+	{
+		const float length = ( lastPoint - world.listener.pos ).Length();
+		if( SndWall_Finite( length ) && length > SND_WALL_NEAR &&
+				RouteLeg( world.listener.pos, lastPoint, world.renderWorld, starting, carry.leg[1], mean, fullKind ) == SND_LEG_LOSS )
+		{
+			float bendLast[3] = { bendAt[0], bendAt[1], bendAt[2] };
+			if( label.hops > 1 )
+			{
+				// the flood's own turn at lastPoint: its hop-2 label's direction from the root's
+				const sndRouteLabel_t* at = &label;
+				for( int steps = 0; at->hops > 2 && at->parent >= 0 && steps < SND_ROUTE_MAX_HOPS; steps++ )
+				{
+					at = &roomFlood->labels[at->parent];
+				}
+				bendLast[0] = bendLast[1] = bendLast[2] = 0.0f;
+				if( at->parent >= 0 )
+				{
+					const sndRouteLabel_t& rootLabel = roomFlood->labels[at->parent];
+					const idVec3 atPoint( at->point[0], at->point[1], at->point[2] );
+					const idVec3 rootPoint( rootLabel.point[0], rootLabel.point[1], rootLabel.point[2] );
+					if( ( atPoint - rootPoint ).Length() >= SND_OCC_MIN_SEGMENT )
+					{
+						Bend( idVec3( at->dirOut[0], at->dirOut[1], at->dirOut[2] ), idVec3( rootLabel.dirOut[0], rootLabel.dirOut[1], rootLabel.dirOut[2] ),
+							  bendLast );
+					}
+				}
+			}
+			SndLeg_Add( mean, bendLast, loss );
+		}
+	}
+}
+
+/*
+========================
+idSoundOcclusion::ResolveWays
+
+In place of ResolveEmitter while the ways are latched on (C2): a sound in P (or with no room by place) is the same-area sound it
+always was, ResolveWalls' rays, unbudgeted, and seeds its straight leg's carry with their centre ray. Any other: its ways through
+the openings, each of its room's settled labels of this update's room flood (at most 3), taken as a portal route is (the one-hop
+point, the bend, CR3's legs, the clamp), and a straight way through the walls when it lies within the reach or its room has a
+weight: its power times s = min( 1, the least slide of its one-hop ways / 48 units ), its leg centre-only beside an opening way, the
+full leg with none, a leg that never answered no way. Each channel then picks and sums (ResolveChannelRoutes). The coupled path is
+the dry's (no area flood: the sound's dry area is SND_ROOMLAW_AREA_STRAIGHT)
+========================
+*/
+void idSoundOcclusion::ResolveWays( idSoundEmitterLocal& emitter, const int soundInArea, const float maxDistance )
+{
+	const idSoundWorldLocal& world = *emitter.soundWorld;
+	const float range = maxDistance * METERS_TO_DOOM;
+	const idVec3& L = world.listener.pos;
+	waysCounts[SND_WAYS_COUNT_RESOLVES]++;
+	const float prevPortalLossDb = emitter.portalLossDb;
+	const float prevPortalOcclusion = emitter.portalOcclusion;
+	emitter.spatializedOrigin = emitter.origin;
+	emitter.spatializedDistance = emitter.directDistance;
+	emitter.portalLossDb = 0.0f;
+	emitter.portalOcclusion = 0.0f;
+	emitter.noPath = false;
+	const int P = world.reverb.PhysicalZone();
+	const int z = emitter.roomPlace;
+	const bool occluded = ( soundInArea != -1 );		// E6: -1 when occlusion is off for it (or every area retry missed)
+	const bool inP = !occluded || z < 0 || z >= numRouteRooms || z == P || !acoustics->IsArmed() || emitter.emitterId == world.listener.id;
+	sndDistanceRoutes_t ways = {};
+	int straightAt = -1;
+	extern idCVar s_np0Trace;
+	const bool print = s_np0Trace.GetInteger() == 1;
+	float printS = -1.0f, printSlide = -1.0f;
+	int printAnswer = -9;
+	if( inP )
+	{
+		// the same-area sound: the walls' rays from him to it, as ResolveEmitter's (none for a sound with occlusion off)
+		//puncho start - NPC: (C2.2, C's cost) a sound in P outside his area (P's rooms hold several areas: 187 traced its walls for his
+		// area's sounds alone) has its walls' rays only while it can be heard (RouteHeard with no loss: its dry over -60 dB); one under
+		// it plays as a sound with no wall, under -60 dB either way. The unbudgeted count was 187's +13.5 % on the walk (bar +10 %)
+		bool inPHeard = true;
+		if( occluded && soundInArea != world.listener.area )
+		{
+			float gainDb[MAX_CHANNELS_PER_EMITTER];
+			const int gainTime = emitter.soundWorld->GetSoundTime();
+			for( int i = 0; i < emitter.channels.Num(); i++ )
+			{
+				const idSoundChannel* chan = emitter.channels[i];
+				float fadeDB = chan->parms.volume + chan->volumeFade.GetVolume( gainTime ) + world.volumeFade.GetVolume( gainTime ) +
+							   world.pauseFade.GetVolume( gainTime ) + world.areaFade.GetVolume( gainTime );
+				if( chan->parms.soundClass >= 0 && chan->parms.soundClass < SOUND_MAX_CLASSES )
+				{
+					fadeDB += world.soundClassFade[chan->parms.soundClass].GetVolume( gainTime );
+				}
+				gainDb[i] = fadeDB;
+			}
+			const float dUnits = ( emitter.origin - L ).Length();
+			inPHeard = !SndWall_Finite( dUnits ) || RouteHeard( emitter, gainDb, dUnits, 0.0f );
+		}
+		//puncho end
+		if( occluded && inPHeard )
+		{
+			emitter.roomDryArea = SND_ROOMLAW_AREA_STRAIGHT;
+			waysCounts[SND_WAYS_COUNT_INP]++;
+			if( soundInArea != world.listener.area )
+			{
+				// Stage C cost fix: multi-area emitters inside room P go through budgeted RouteLeg (quantized memo + carry)
+				// instead of unbudgeted ResolveWalls (cuts +16.2 us mean / +100 us p99 walk regression).
+				RefreshWalls( world );
+				if( wallRays != 0 )
+				{
+					bool starting = false;
+					for( int i = 0; i < emitter.channels.Num() && !starting; i++ )
+					{
+						const idSoundChannel* chan = emitter.channels[i];
+						starting = ( chan->parms.soundShaderFlags & ( SSF_GLOBAL | SSF_NO_OCCLUSION ) ) == 0 &&
+								   !chan->excessDB.valid && ( !world.listenerCut || ( world.listenerCutReasons & LCUT_LOAD ) != 0 );
+					}
+					float mean[2] = { 0.0f, 0.0f };
+					const int before = wallCounts[2];
+					const int fullKind = ( wallRays == 2 && wallEdge >= 2 ) ? SND_LEG_EDGE : SND_LEG_FULL;
+					const bool hadRecentInP = ( emitter.straightCarry.update != 0 && emitter.straightCarry.seen == ( uint16 )( seenClock - 1u ) );
+					const int ans = RouteLeg( L, emitter.origin, world.renderWorld, starting, emitter.straightCarry, mean, fullKind, -1 );
+					waysCounts[SND_WAYS_COUNT_INPTRACES] += wallCounts[2] - before;
+					if( ans == SND_LEG_LOSS )
+					{
+						SndWall_Fit( mean, GetMuffle(), GetMinCutoff(), emitter.portalLossDb, emitter.portalOcclusion );
+					}
+					else if( ans == SND_LEG_NONE && !world.listenerCut && hadRecentInP )
+					{
+						// Preserve prior in-room occlusion across area-boundary crossings while the new full leg waits for budget.
+						emitter.portalLossDb = prevPortalLossDb;
+						emitter.portalOcclusion = prevPortalOcclusion;
+					}
+				}
+			}
+			else
+			{
+				const int before = wallCounts[2];
+				const bool wallOk = ResolveWalls( emitter );
+				const int made = wallCounts[2] - before;
+				waysCounts[SND_WAYS_COUNT_INPTRACES] += made;
+				// C2.2: the centre ray's part seeds the straight carry (on cache hits too so area crossings never lose it).
+				if( wallOk )
+				{
+					sndRouteLeg_t& c = emitter.straightCarry;
+					c.mean[0] = wallCentreFitted ? wallCentreMean[0] : 0.0f;
+					c.mean[1] = wallCentreFitted ? wallCentreMean[1] : 0.0f;
+					c.update = legUpdate;
+					c.traces = ( uint8 )Min( Max( wallCentreTraces, 1 ), 255 );
+					c.fitted = ( uint8 )( ( wallCentreFitted ? 1 : 0 ) | ( SND_LEG_CENTRE << 1 ) );
+					c.seen = ( uint16 )seenClock;
+				}
+			}
+		}
+	}
+	else
+	{
+		emitter.roomDryArea = SND_ROOMLAW_AREA_STRAIGHT;	// the coupled path is the dry's: PickFrom (the area flood) never runs
+		emitter.spatializedDistance = range * DOOM_TO_METERS;
+		emitter.noPath = true;
+		const float lossLimit = GetMaxLossDb();
+		const bool flood = roomFloodP >= 0 && roomFloodP == P && roomFloodStamp != 0 && roomFloodStamp == stamp;
+		waysCounts[SND_WAYS_COUNT_NOFLOOD] += flood ? 0 : 1;
+		// CR3's legs as ResolveEmitter takes them (ResolveEmitter's block, the same rules)
+		int legMask = s_occlusionRouteWalls.GetInteger() & 3;
+		RefreshWalls( world );
+		legMask = ( wallRays != 0 ) ? legMask : 0;
+		float legGainDb[MAX_CHANNELS_PER_EMITTER];
+		bool legStarting = false;
+		int legHeld = 0;
+		const int legTime = emitter.soundWorld->GetSoundTime();
+		for( int i = 0; i < emitter.channels.Num(); i++ )
+		{
+			const idSoundChannel* chan = emitter.channels[i];
+			float fadeDB = chan->parms.volume;
+			fadeDB += chan->volumeFade.GetVolume( legTime );
+			fadeDB += world.volumeFade.GetVolume( legTime );
+			fadeDB += world.pauseFade.GetVolume( legTime );
+			fadeDB += world.areaFade.GetVolume( legTime );
+			if( chan->parms.soundClass >= 0 && chan->parms.soundClass < SOUND_MAX_CLASSES )
+			{
+				fadeDB += world.soundClassFade[chan->parms.soundClass].GetVolume( legTime );
+			}
+			legGainDb[i] = fadeDB;
+			legStarting = legStarting || ( ( chan->parms.soundShaderFlags & ( SSF_GLOBAL | SSF_NO_OCCLUSION ) ) == 0 &&
+										   !chan->excessDB.valid && ( !world.listenerCut || ( world.listenerCutReasons & LCUT_LOAD ) != 0 ) );
+		}
+		// C2.1: the ways through openings, the room's settled labels (its flood extended to this sound's range first)
+		float leastSlide = idMath::INFINITUM;
+		int oneHop = 0;
+		int twinExits[SND_ROOMFLOOD_SETTLED], twinRoots[SND_ROOMFLOOD_SETTLED], twinWays[SND_ROOMFLOOD_SETTLED];
+		float twinSlides[SND_ROOMFLOOD_SETTLED], twinDists[SND_ROOMFLOOD_SETTLED];
+		int numTwins = 0;
+		if( flood && roomFlood->startRoom == P )
+		{
+			SndRoomFlood_Extend( *roomGraph, *roomFloodParms, *roomFlood, range, false );
+			const int settled = acoustics->IsArmed() ? Min( ( int )roomFlood->numSettled[z], Min( GetRoutes(), SND_ROOMFLOOD_SETTLED ) ) : 0;
+			for( int i = 0; i < settled; i++ )
+			{
+				const int index = roomFlood->settled[z * SND_ROOMFLOOD_SETTLED + i];
+				if( index < 0 || index >= roomFlood->numLabels )
+				{
+					continue;
+				}
+				const sndRouteLabel_t& l = roomFlood->labels[index];
+				if( !( l.dist < range ) || l.exitEdge < 0 || l.exitEdge >= roomGraph->numEdges )
+				{
+					continue;
+				}
+				idVec3 point( l.point[0], l.point[1], l.point[2] );
+				idVec3 lastPoint( l.lastPoint[0], l.lastPoint[1], l.lastPoint[2] );
+				idVec3 dirOut( l.dirOut[0], l.dirOut[1], l.dirOut[2] );
+				float remaining = l.dist;
+				float slide = idMath::INFINITUM;
+				if( l.hops == 1 )
+				{
+					// the one-hop point: where the line from the sound to him crosses the opening's plane, slid into its winding (its slide
+					// the distance it moved); with both on one side (a U-turn) the winding's point nearest him, or the sound, slide unbounded
+					const sndRouteEdge_t& q = roomGraph->edges[l.exitEdge];
+					const float d = roomGraph->planeDist[l.exitEdge];
+					const float sideS = q.normal[0] * emitter.origin.x + q.normal[1] * emitter.origin.y + q.normal[2] * emitter.origin.z + d;
+					const float sideL = q.normal[0] * L.x + q.normal[1] * L.y + q.normal[2] * L.z + d;
+					const float scale = ( sideS != sideL ) ? sideS / ( sideS - sideL ) : 2.0f;
+					float at[3];
+					if( scale >= 0.0f && scale <= 1.0f )
+					{
+						const idVec3 cross = emitter.origin + scale * ( L - emitter.origin );
+						at[0] = cross.x;
+						at[1] = cross.y;
+						at[2] = cross.z;
+						SndRoomFlood_Slide( q, at );
+						slide = ( idVec3( at[0], at[1], at[2] ) - cross ).Length();
+					}
+					else
+					{
+						const float from[3] = { ( scale > 1.0f ) ? L.x : emitter.origin.x, ( scale > 1.0f ) ? L.y : emitter.origin.y,
+												( scale > 1.0f ) ? L.z : emitter.origin.z };
+						SndRoomFlood_Nearest( q, d, from, at );
+					}
+					point.Set( at[0], at[1], at[2] );
+					lastPoint = point;
+					const idVec3 outgoing = L - point;
+					remaining = outgoing.Length();
+					if( remaining >= SND_OCC_MIN_SEGMENT )
+					{
+						dirOut = outgoing / remaining;
+					}
+				}
+				idVec3 incoming = point - emitter.origin;
+				const float segment = incoming.Length();
+				const float distance = segment + remaining;
+				if( !( distance < range ) )
+				{
+					continue;
+				}
+				//puncho - NPC: (C2.1) a double door's twins (two BAK_DOORS records on one portal, each its own opening since A-r1) are one
+				// doorway: a way whose exit and root openings are the doorways of an earlier way's is that way again, not a second. The one
+				// kept is the less slid (one hop: its winding holds his line), else the shorter; the least slide counts both (above)
+				const int twinExit = WaysDoorway( l.exitEdge );
+				const int twinRoot = WaysDoorway( SndWays_RootEdge( *roomFlood, index ) );
+				int twinOf = -1;
+				for( int t = 0; t < numTwins && twinOf < 0; t++ )
+				{
+					twinOf = ( twinExits[t] == twinExit && twinRoots[t] == twinRoot ) ? t : -1;
+				}
+				if( twinOf >= 0 && !( slide < twinSlides[twinOf] || ( slide == twinSlides[twinOf] && distance < twinDists[twinOf] ) ) )
+				{
+					if( l.hops == 1 )
+					{
+						leastSlide = Min( leastSlide, slide );
+						oneHop++;
+					}
+					continue;
+				}
+				if( twinOf < 0 && ways.num >= 3 )
+				{
+					continue;
+				}
+				// B6: count one-hop slide ONLY for in-range openings that survive the 3-way cap.
+				if( l.hops == 1 )
+				{
+					leastSlide = Min( leastSlide, slide );
+					oneHop++;
+				}
+				float loss[3] = { l.loss[0], l.loss[1], l.loss[2] };
+				float bendAt[3] = { 0.0f, 0.0f, 0.0f };
+				if( segment >= SND_OCC_MIN_SEGMENT )
+				{
+					incoming /= segment;
+					Bend( incoming, dirOut, loss );
+					Bend( incoming, dirOut, bendAt );
+				}
+				const float bareLowDb = Min( loss[0], lossLimit );
+				const float bareMidDb = Min( loss[1], lossLimit );
+				if( legMask != 0 && RouteHeard( emitter, legGainDb, distance, bareLowDb ) )
+				{
+					RouteLegsRoom( emitter, l, point, lastPoint, bendAt, legMask, legStarting, legHeld, loss );
+				}
+				// C4: the image along the way's arrival, at its whole length: past lastPoint toward the next point on the way (the sound
+				// for one hop, else the hop-2 label's point)
+				idVec3 next = emitter.origin;
+				if( l.hops == 2 )
+				{
+					//puncho - NPC: (C4) a two-hop way's second point for its image as the one-hop point is made, on the line from the sound to
+					// the way's first point (lastPoint) and slid into the exit opening; the flood's own point on it knows no sound. Crossing
+					// into the room between (P's change, alphalabs4 d8) the way becomes that room's one-hop way and the image turned 14 degrees
+					// in an update (pan 0.29) from the flood's point to the sound's. The way's loss and length stay the flood's
+					const sndRouteEdge_t& q = roomGraph->edges[l.exitEdge];
+					const float d = roomGraph->planeDist[l.exitEdge];
+					const float sideS = q.normal[0] * emitter.origin.x + q.normal[1] * emitter.origin.y + q.normal[2] * emitter.origin.z + d;
+					const float sideF = q.normal[0] * lastPoint.x + q.normal[1] * lastPoint.y + q.normal[2] * lastPoint.z + d;
+					const float scale = ( sideS != sideF ) ? sideS / ( sideS - sideF ) : 2.0f;
+					float at[3];
+					if( scale >= 0.0f && scale <= 1.0f )
+					{
+						const idVec3 cross = emitter.origin + scale * ( lastPoint - emitter.origin );
+						at[0] = cross.x;
+						at[1] = cross.y;
+						at[2] = cross.z;
+						SndRoomFlood_Slide( q, at );
+					}
+					else
+					{
+						const float from[3] = { ( scale > 1.0f ) ? lastPoint.x : emitter.origin.x, ( scale > 1.0f ) ? lastPoint.y : emitter.origin.y,
+												( scale > 1.0f ) ? lastPoint.z : emitter.origin.z };
+						SndRoomFlood_Nearest( q, d, from, at );
+					}
+					next.Set( at[0], at[1], at[2] );
+				}
+				else if( l.hops > 2 )
+				{
+					const sndRouteLabel_t* hop = &l;
+					for( int steps = 0; hop->hops > 2 && hop->parent >= 0 && steps < SND_ROUTE_MAX_HOPS; steps++ )
+					{
+						hop = &roomFlood->labels[hop->parent];
+					}
+					next.Set( hop->point[0], hop->point[1], hop->point[2] );
+				}
+				const idVec3 image = SndWays_Image( L, lastPoint, next, distance );
+				int chain[SND_ROUTE_MAX_HOPS];
+				int hops = 0;
+				for( int at = index; at >= 0 && at < roomFlood->numLabels && hops < SND_ROUTE_MAX_HOPS; at = roomFlood->labels[at].parent )
+				{
+					chain[hops++] = -2 - roomFlood->labels[at].exitEdge;		// apart from the area flood's chains
+				}
+				static_assert( SND_DLROUTE_CHAIN_HOPS == SND_ROUTE_MAX_HOPS, "NPC: the intern keeps a whole room chain" );
+				assert( twinOf >= 0 || ways.num < SND_DLROUTE_MAX );
+				const int k = ( twinOf >= 0 ) ? twinWays[twinOf] : ways.num++;
+				if( twinOf < 0 )
+				{
+					twinExits[numTwins] = twinExit;
+					twinRoots[numTwins] = twinRoot;
+					twinWays[numTwins++] = k;
+					twinOf = numTwins - 1;
+				}
+				twinSlides[twinOf] = slide;
+				twinDists[twinOf] = distance;
+				ways.distM[k] = distance * DOOM_TO_METERS;
+				ways.key[k] = SndDistanceRoute_InternChain( dlChains, chain, hops );
+				ways.bareLowDb[k] = bareLowDb;
+				ways.bareMidDb[k] = bareMidDb;
+				for( int b = 0; b < 3; b++ )
+				{
+					ways.loss[k][b] = Min( loss[b], lossLimit );
+					ways.lastPoint[k][b] = image[b];
+				}
+				waysCounts[SND_WAYS_COUNT_OPENWAYS]++;
+			}
+		}
+		// C2.2: the straight way, within the reach or in a room with a weight
+		const float eZ = world.reverb.RoomPlaceWeight( z );
+		const float s = ( oneHop > 0 ) ? Min( 1.0f, leastSlide / SND_WAYS_SLIDE_FULL ) : 1.0f;
+		const float dUnits = ( emitter.origin - L ).Length();
+		printS = s;
+		printSlide = ( oneHop > 0 ) ? Min( leastSlide, 9999.0f ) : -1.0f;
+		//puncho - NPC: (C6) "no sound loses a way it has, its straight term only ages": a straight way that stood the update before stays
+		// past a fallen reach (within s_occlusionDirectReach), its carry played and no leg asked; before, the reach's fall by 1 m dropped it
+		// for an update and the image jumped (alphalabs4 d8, 6.8 degrees and 0.24 of pan)
+		const float reachTop = Max( 0.0f, s_occlusionDirectReach.GetFloat() );
+		const bool inReach = emitter.directDistance < waysReachM || eZ > 0.0f;
+		// B4: bound kept grace window (<= 8 updates) and never refresh straightHeld while kept, preventing infinite stale occlusion freeze.
+		const bool kept = !inReach && emitter.straightHeld != 0 && legUpdate - emitter.straightHeld <= 8u && emitter.directDistance < reachTop;
+		if( ( inReach || kept ) && s > 0.0f && SndWall_Finite( dUnits ) &&
+				( legMask == 0 || RouteHeard( emitter, legGainDb, dUnits, 0.0f ) || ways.num == 0 ) )
+		{
+			const int fullKind = ( wallRays == 2 && wallEdge >= 2 ) ? SND_LEG_EDGE : SND_LEG_FULL;
+			const int kind = ( ways.num > 0 ) ? SND_LEG_CENTRE : fullKind;
+			float mean[2] = { 0.0f, 0.0f };
+			int answer = SND_LEG_CLEAR;
+			// B3: trace straight legs down to 0.1 u (never skip thin walls or shut doors inside SND_WALL_NEAR = 16 u).
+			if( wallRays != 0 && dUnits > 0.1f && kept )
+			{
+				const sndRouteLeg_t& c = emitter.straightCarry;
+				const bool held = c.update != 0 && c.update >= legValidFrom && ( c.fitted >> 1 ) == ( uint8 )kind;
+				mean[0] = c.mean[0];
+				mean[1] = c.mean[1];
+				answer = held ? ( ( ( c.fitted & 1 ) != 0 ) ? SND_LEG_LOSS : SND_LEG_CLEAR ) : SND_LEG_NONE;
+				waysCounts[SND_WAYS_COUNT_KEPT]++;
+			}
+			else if( wallRays != 0 && dUnits > 0.1f )
+			{
+				//puncho - NPC: (C6) a wait counts from the first ask of a run of asks (straightSince), not from an old carry's trace
+				emitter.straightSince = ( emitter.straightAsked != 0 && emitter.straightAsked + 1u == legUpdate ) ? emitter.straightSince : legUpdate;
+				emitter.straightAsked = legUpdate;
+				emitter.straightDistSqr = dUnits * dUnits;
+				emitter.straightFirst = ( eZ > 0.0f ) ? 1 : 0;
+				emitter.straightKind = ( uint8 )kind;
+				waysCounts[SND_WAYS_COUNT_ASKED]++;
+				SND_OCC_MIXER_ONLY( const double straightCost = Sys_GetClockTicks(); )		//puncho - NPC: (C's cost)
+				answer = RouteLeg( L, emitter.origin, world.renderWorld, legStarting, emitter.straightCarry, mean, kind,
+								   ( emitter.straightGranted == legUpdate ) ? 1 : 0 );
+				SND_OCC_MIXER_ONLY( SndCost_Add( SND_COST_STRAIGHT, straightCost ); )
+				if( emitter.straightCarry.update != legUpdate )
+				{
+					// it waited (no trace, no memo answer): since its asks began or its carry was traced, the later
+					const sndRouteLeg_t& c = emitter.straightCarry;
+					const bool cMatch = c.update != 0 && c.update >= legValidFrom && ( c.fitted >> 1 ) == ( uint8 )kind;
+					const uint32 from = Max( cMatch ? c.update : 0u, emitter.straightSince );
+					waysCounts[SND_WAYS_COUNT_OLDEST] = Max( waysCounts[SND_WAYS_COUNT_OLDEST], ( int )( legUpdate - from ) );
+				}
+			}
+			printAnswer = answer;
+			if( answer == SND_LEG_NONE )
+			{
+				waysCounts[SND_WAYS_COUNT_NONE]++;
+			}
+			else
+			{
+				if( !kept )
+				{
+					emitter.straightHeld = legUpdate;		// B4: refresh only on active in-reach evaluations
+				}
+				// its power times s: s 1 is the leg's loss, under it the way fades with the one-hop point's slide, 0 none
+				const float weightDb = ( s < 1.0f ) ? -10.0f * log10f( s ) : 0.0f;
+				const float legLoss[3] = { ( answer == SND_LEG_LOSS ) ? mean[0] : 0.0f, ( answer == SND_LEG_LOSS ) ? mean[1] : 0.0f,
+										   ( answer == SND_LEG_LOSS ) ? mean[1] : 0.0f };
+				assert( ways.num < SND_DLROUTE_MAX );
+				const int k = ways.num++;
+				straightAt = k;
+				ways.distM[k] = emitter.directDistance;
+				ways.key[k] = SND_DLROUTE_KEY_STRAIGHT;
+				for( int b = 0; b < 3; b++ )
+				{
+					ways.loss[k][b] = Min( legLoss[b] + weightDb, lossLimit );
+					ways.lastPoint[k][b] = emitter.origin[b];
+				}
+				ways.bareLowDb[k] = ways.loss[k][0];
+				ways.bareMidDb[k] = ways.loss[k][1];
+				waysCounts[SND_WAYS_COUNT_STRAIGHT]++;
+			}
+		}
+		if( ways.num > 0 )
+		{
+			emitter.noPath = false;
+			emitter.spatializedOrigin.Set( ways.lastPoint[0][0], ways.lastPoint[0][1], ways.lastPoint[0][2] );
+			emitter.spatializedDistance = ways.distM[0];
+		}
+	}
+	if( print && !inP )
+	{
+		char line[1024];
+		int used = idStr::snPrintf( line, sizeof( line ), "NPC way t %d e %d z %d P %d ez %.3f reach %.1f s %.3f slide %.1f ans %d n %d", emitter.soundWorld->GetSoundTime(),
+									emitter.index, z, P, world.reverb.RoomPlaceWeight( z ), waysReachM, printS, printSlide, printAnswer, ways.num );
+		for( int k = 0; k < ways.num && used < ( int )sizeof( line ) - 96; k++ )
+		{
+			used += idStr::snPrintf( line + used, ( int )sizeof( line ) - used, " k %d %.2f %.2f %.2f img %.1f %.1f %.1f", ways.key[k], ways.distM[k],
+									 ways.loss[k][0], ways.loss[k][1], ways.lastPoint[k][0], ways.lastPoint[k][1], ways.lastPoint[k][2] );
+		}
+		common->Printf( "%s\n", line );
+	}
+	if( acoustics->IsArmed() )
+	{
+		RaiseZoneRange( soundInArea, range );
+	}
+	// under the law each channel's own pick among the ways (a sound in P: the walls' fit, as a same-area sound's)
+	emitter.ShareRoute( true, inP ? 0 : -1 );
+	if( !inP && ways.num > 0 )
+	{
+		ResolveChannelRoutes( emitter, ways, straightAt );
+	}
+	if( logSlots != NULL )
+	{
+		assert( emitter.index >= 0 && emitter.index < numLogSlots );
+		sndOccLogSlot_t& slot = logSlots[emitter.index];
+		slot.owner = &emitter;
+		slot.record.numRoutes = ( uint8 )ways.num;
+		slot.record.flags = ( uint8 )( ( inP ? BIT( 0 ) : 0 ) | ( emitter.noPath ? BIT( 1 ) : 0 ) | ( roomFlood->capHit ? BIT( 2 ) : 0 ) );
+		slot.record.pad = 0;
+		for( int b = 0; b < 3; b++ )
+		{
+			slot.record.lossDb[b] = ( ways.num > 0 ) ? ways.loss[0][b] : 0.0f;
+		}
+		slot.frame = logFrame;
+		slot.pad = 0;
+	}
+}
+
+/*
+========================
+idSoundOcclusion::PrintWays
+
+The NPC ways line (s_np0Trace, at the top of the world's update: the last update's counts): the switch, the reach, the resolves and
+those with no room flood, the area flood's calls for a sound, the sounds in P and their rays' traces, the ways taken, the straight
+legs (asked, granted, traced, their traces, waiting, the oldest, none, exempt), CR3's legs (traced, their traces, deferred, distinct
+waiting, the oldest)
+========================
+*/
+void idSoundOcclusion::PrintWays( const int soundTime ) const
+{
+	const int* c = waysCounts;
+	//puncho - NPC: (C6) and the straight ways kept past a fallen reach, and the traces each budget counted (bud: the straight legs', CR3's;
+	// a starting voice's traces and a memo's answers cost them nothing, so traces less bud is what went outside the budgets)
+	common->Printf( "NPC ways t %d on %d reach %.1f res %d noflood %d area %d inP %d inPtr %d open %d str %d asked %d granted %d traced %d traces %d "
+					"waiting %d oldest %d none %d exempt %d cr3 %d %d %d %d %d shut %d walls %d %d kept %d bud %d %d\n", soundTime, waysOn ? 1 : 0, waysReachM,
+					c[SND_WAYS_COUNT_RESOLVES], c[SND_WAYS_COUNT_NOFLOOD], c[SND_WAYS_COUNT_AREAFLOOD], c[SND_WAYS_COUNT_INP],
+					c[SND_WAYS_COUNT_INPTRACES], c[SND_WAYS_COUNT_OPENWAYS], c[SND_WAYS_COUNT_STRAIGHT], c[SND_WAYS_COUNT_ASKED],
+					c[SND_WAYS_COUNT_GRANTED], c[SND_WAYS_COUNT_TRACED], c[SND_WAYS_COUNT_TRACES], c[SND_WAYS_COUNT_WAITING],
+					c[SND_WAYS_COUNT_OLDEST], c[SND_WAYS_COUNT_NONE], c[SND_WAYS_COUNT_EXEMPT], legCounts[0], legCounts[2], legCounts[4],
+					legWaiting, legOldest, numShutDoors, wallCounts[0], wallCounts[2], c[SND_WAYS_COUNT_KEPT], straightBudgetTraces, legBudgetTraces );
+}
+
+/*
+========================
+idSoundOcclusion::WaysFixture
+
+RouteLeg's three answers and the memo's two kinds, on two pairs of ends from the listener: 48 units ahead of him at his height
+(open air in a room) and 256 units under him (through the floor). Each line: the answer (-1 none, 0 clear, 1 loss), the traces, the
+mean. 1: a carry never traced, not granted: none. 2: granted, the open pair: clear. 3: granted, the floor's: loss. 4, 5: the floor's
+pair centre-only then full, both traced (two memo entries); 6, 7: both again not granted: each answered from its own entry
+========================
+*/
+void idSoundOcclusion::WaysFixture( const idSoundWorldLocal& world )
+{
+	if( !waysOn )
+	{
+		common->Printf( "NPC fixture: the ways are off\n" );
+		return;
+	}
+	RefreshWalls( world );
+	const idVec3& L = world.listener.pos;
+	const idVec3 forward = world.listener.axis[0];
+	const idVec3 open = L + forward * 48.0f;
+	const idVec3 floor = L - idVec3( 0.0f, 0.0f, 256.0f );
+	struct fixtureCase_t
+	{
+		const char* name;
+		idVec3 end;
+		int kind;
+		int grant;
+		bool fresh;
+	};
+	const fixtureCase_t cases[7] =
+	{
+		{ "never traced, not granted", floor, SND_LEG_CENTRE, 0, true },
+		{ "open, granted", open, SND_LEG_FULL, 1, true },
+		{ "floor, granted", floor, SND_LEG_FULL, 1, true },
+		{ "floor centre-only, granted", floor + idVec3( 0.0f, 0.0f, -1.0f ), SND_LEG_CENTRE, 1, true },
+		{ "floor full, granted", floor + idVec3( 0.0f, 0.0f, -1.0f ), SND_LEG_FULL, 1, true },
+		{ "floor centre-only again, not granted", floor + idVec3( 0.0f, 0.0f, -1.0f ), SND_LEG_CENTRE, 0, true },
+		{ "floor full again, not granted", floor + idVec3( 0.0f, 0.0f, -1.0f ), SND_LEG_FULL, 0, true }
+	};
+	for( int i = 0; i < 7; i++ )
+	{
+		sndRouteLeg_t carry;
+		memset( &carry, 0, sizeof( carry ) );
+		const int before = waysCounts[SND_WAYS_COUNT_TRACES];
+		float mean[2] = { -1.0f, -1.0f };
+		// the first case's ends are their own (a hash no other case shares), so no memo entry answers it
+		const idVec3 end = ( i == 0 ) ? cases[i].end + idVec3( 0.5f, 0.25f, 0.0f ) : cases[i].end;
+		const int answer = RouteLeg( L, end, world.renderWorld, false, carry, mean, cases[i].kind, cases[i].grant );
+		common->Printf( "NPC fixture %d %s: kind %d grant %d answer %d traces %d mean %.3f %.3f held %d\n", i + 1, cases[i].name, cases[i].kind, cases[i].grant,
+						answer, waysCounts[SND_WAYS_COUNT_TRACES] - before, mean[0], mean[1], ( carry.update != 0 ) ? 1 : 0 );
+	}
+}
+
+/*
+========================
+idSoundOcclusion::EdgeFixture
+
+//puncho - NPD: (NP-DESIGN r2 section 6) proves F1-F6 collision facts on npd_fix.map, F1 1-unit grazing sweep,
+60..100 u fade sweep (<= 1 dB/u), Maekawa math unit table, and wallMemo kind=0/1/2 isolation.
+========================
+*/
+void idSoundOcclusion::EdgeFixture( const idSoundWorldLocal& world )
+{
+	RefreshWalls( world );
+	int savedWallCounts[4], savedWaysCounts[16];
+	memcpy( savedWallCounts, wallCounts, sizeof( savedWallCounts ) );
+	memcpy( savedWaysCounts, waysCounts, sizeof( savedWaysCounts ) );
+	const int savedStraightTraces = straightBudgetTraces;
+	const int savedPts = wallPointTests, savedProbes = wallEdgeProbes, savedChecks = wallEdgeChecks, savedFound = wallEdgeFound;
+	common->Printf( "=== NPD EdgeFixture BEGIN (statics=%d wallStatics=%d edge=%d) ===\n",
+		acoustics->NumPlacedStatics(), wallStatics ? 1 : 0, wallEdge );
+
+	// 1. Pure Maekawa math fixture (N = 0, 0.05, 0.1, 1, 10, cap)
+	static const float testN[6] = { 0.0f, 0.05f, 0.1f, 1.0f, 10.0f, 100.0f };
+	for( int i = 0; i < 6; i++ )
+	{
+		const float lambda = 0.86f;
+		const float deltaM = 0.5f * testN[i] * lambda;
+		const float d = SndWall_MaekawaLoss( deltaM, lambda );
+		common->Printf( "NPD math N=%.2f deltaM=%.4f D=%.4f dB\n", testN[i], deltaM, d );
+	}
+	// Negative loss floor check: 2 dB glass + grazing edge (D=0) must clamp >= 0 dB
+	{
+		const float glass[2] = { 2.0f, 2.0f };
+		float out[2] = { -1.0f, -1.0f };
+		const bool ok = SndWall_CombineEdge( glass, 0.0f, 10.0f, 60.0f, out );
+		common->Printf( "NPD floor_check ok=%d loss=%.4f %.4f (>=0 PASS=%d)\n", ok ? 1 : 0, out[0], out[1], ( ok && out[0] >= 0.0f && out[1] >= 0.0f ) ? 1 : 0 );
+	}
+
+	// 2. F1-F6 live CM + SndStatics_Translation + WallAir + WallEdgeProbe cases on npd_fix.map
+	struct fCase_t
+	{
+		const char* name;
+		idVec3		L;
+		idVec3		S;
+	};
+	const fCase_t fCases[7] =
+	{
+		{ "F1_free_brush",		idVec3( 256.0f, 420.0f, 64.0f ),	idVec3( 256.0f, 604.0f, 64.0f ) },
+		{ "F2_abut_seam",		idVec3( 638.0f, 420.0f, 64.0f ),	idVec3( 638.0f, 604.0f, 64.0f ) },
+		{ "F3_static_on_wall",	idVec3( 1216.0f, 420.0f, 160.0f ),	idVec3( 1216.0f, 620.0f, 160.0f ) },
+		{ "F4_depthless_sheet",	idVec3( 1568.0f, 420.0f, 64.0f ),	idVec3( 1568.0f, 604.0f, 64.0f ) },
+		{ "F5_patch_column",	idVec3( 1776.0f, 400.0f, 64.0f ),	idVec3( 1776.0f, 624.0f, 64.0f ) },
+		{ "F6_outer_void_mid",	idVec3( 256.0f, 96.0f, 64.0f ),		idVec3( 256.0f, -96.0f, 64.0f ) },
+		{ "F6_outer_void_low",	idVec3( 256.0f, 96.0f, 32.0f ),		idVec3( 256.0f, -96.0f, 32.0f ) },
+	};
+	for( int i = 0; i < 7; i++ )
+	{
+		const int t0 = wallCounts[2], p0 = wallPointTests, pr0 = wallEdgeProbes, ch0 = wallEdgeChecks, f0 = wallEdgeFound;
+		idVec3 dir = fCases[i].S - fCases[i].L;
+		dir.Normalize();
+		wallDoorsGathered = 0;
+		wallGathered = -1;
+		float throughLoss[2] = {};
+		int hits = 0;
+		sndWallFirstRun_t fr;
+		const bool held = WallRay( fCases[i].L, fCases[i].S, fCases[i].S, world.renderWorld, throughLoss, hits, &fr );
+		const idVec3 P0 = fr.H - fr.n * Max( 1.0f, fr.t * 0.5f );
+		const bool airP0 = fr.valid ? WallAir( P0 ) : true;
+		// Do not count the diagnostic airP0 call in the leg's point test budget
+		if( fr.valid ) { wallPointTests--; }
+		float mean[2] = { 0.0f, 0.0f };
+		bool fitted = false;
+		common->Printf( "NPD %s: held=%d hits=%d frValid=%d hasExit=%d H(%.1f %.1f %.1f) n(%.2f %.2f %.2f) t=%.2f airP0=%d through=(%.2f %.2f)\n",
+			fCases[i].name, held ? 1 : 0, hits, fr.valid ? 1 : 0, fr.hasExit ? 1 : 0,
+			fr.H.x, fr.H.y, fr.H.z, fr.n.x, fr.n.y, fr.n.z, fr.t, airP0 ? 1 : 0, throughLoss[0], throughLoss[1] );
+		if( held && hits > 0 && fr.valid )
+		{
+			fitted = WallEdgeProbe( fCases[i].L, fCases[i].S, fCases[i].S, dir, fr, throughLoss, world.renderWorld, mean, true );
+		}
+		common->Printf( "  => %s RESULT: fitted=%d found=%d mean=(%.3f %.3f) traces=%d pts=%d probes=%d checks=%d\n",
+			fCases[i].name, fitted ? 1 : 0, wallEdgeFound - f0, mean[0], mean[1],
+			wallCounts[2] - t0, wallPointTests - p0, wallEdgeProbes - pr0, wallEdgeChecks - ch0 );
+	}
+
+	// 3. F1 grazing sweep: listener rises 1 u at a time z = 112..134 across top edge z = 128 (S fixed at z = 112)
+	{
+		float maxStepL = 0.0f, maxStepM = 0.0f, prevL = -1.0f, prevM = -1.0f;
+		bool anyNeg = false;
+		for( int z = 112; z <= 134; z++ )
+		{
+			bool blocked = false;
+			float mean[2] = { 0.0f, 0.0f };
+			const bool fit = WallLeg( idVec3( 256.0f, 420.0f, ( float )z ), idVec3( 256.0f, 604.0f, 112.0f ),
+				idVec3( 256.0f, 604.0f, 112.0f ), world.renderWorld, blocked, mean, SND_LEG_EDGE );
+			const float l0 = fit ? mean[0] : 0.0f;
+			const float l1 = fit ? mean[1] : 0.0f;
+			if( l0 < 0.0f || l1 < 0.0f ) { anyNeg = true; }
+			if( prevL >= 0.0f )
+			{
+				maxStepL = Max( maxStepL, idMath::Fabs( l0 - prevL ) );
+				maxStepM = Max( maxStepM, idMath::Fabs( l1 - prevM ) );
+			}
+			if( z == 112 || z == 124 || z == 127 || z == 128 || z == 129 || z == 134 )
+			{
+				common->Printf( "NPD F1_graze z=%d blocked=%d loss=(%.3f %.3f)\n", z, blocked ? 1 : 0, l0, l1 );
+			}
+			prevL = l0;
+			prevM = l1;
+		}
+		common->Printf( "NPD F1_graze summary: maxStepL=%.3f maxStepM=%.3f anyNeg=%d\n", maxStepL, maxStepM, anyNeg ? 1 : 0 );
+	}
+
+	// 4. Fade sweep 60..100 u from F1 top edge z=128 (L.z = S.z = 68 down to 28, 1 u steps -> dLine = 60..100 u)
+	{
+		float maxStepL = 0.0f, maxStepM = 0.0f, prevL = -1.0f, prevM = -1.0f;
+		int maxTraces = 0, maxPts = 0;
+		for( int d = 60; d <= 100; d++ )
+		{
+			const float z = 128.0f - ( float )d;
+			const int t0 = wallCounts[2], p0 = wallPointTests;
+			bool blocked = false;
+			float mean[2] = { 0.0f, 0.0f };
+			const bool fit = WallLeg( idVec3( 256.0f, 420.0f, z ), idVec3( 256.0f, 604.0f, z ),
+				idVec3( 256.0f, 604.0f, z ), world.renderWorld, blocked, mean, SND_LEG_EDGE );
+			maxTraces = Max( maxTraces, wallCounts[2] - t0 );
+			maxPts = Max( maxPts, wallPointTests - p0 );
+			const float l0 = fit ? mean[0] : 0.0f;
+			const float l1 = fit ? mean[1] : 0.0f;
+			if( prevL >= 0.0f )
+			{
+				maxStepL = Max( maxStepL, idMath::Fabs( l0 - prevL ) );
+				maxStepM = Max( maxStepM, idMath::Fabs( l1 - prevM ) );
+			}
+			if( d == 60 || d == 72 || d == 84 || d == 95 || d == 96 || d == 100 )
+			{
+				common->Printf( "NPD fade d=%du loss=(%.3f %.3f) traces=%d pts=%d\n", d, l0, l1, wallCounts[2] - t0, wallPointTests - p0 );
+			}
+			prevL = l0;
+			prevM = l1;
+		}
+		common->Printf( "NPD fade summary (60..100u): maxStepL=%.3f dB/u maxStepM=%.3f dB/u maxTraces=%d maxPts=%d (PASS=%d)\n",
+			maxStepL, maxStepM, maxTraces, maxPts, ( maxStepL <= 1.0f && maxStepM <= 1.0f && maxTraces <= 16 && maxPts <= 12 ) ? 1 : 0 );
+	}
+
+	// 5. wallMemo kind=0 / kind=1 / kind=2 isolation on the exact same F1 endpoints
+	{
+		const idVec3 L( 256.0f, 420.0f, 64.0f ), S( 256.0f, 604.0f, 64.0f );
+		const int savedEdge = wallEdge;
+		wallEdge = 1; // so SND_LEG_FULL runs legacy 4-ray while SND_LEG_EDGE forces D2
+		float mCentre[2] = {}, mFull[2] = {}, mEdge[2] = {};
+		float mCentre2[2] = {}, mFull2[2] = {}, mEdge2[2] = {};
+		sndRouteLeg_t c0, c1, c2;
+		memset( &c0, 0, sizeof( c0 ) );
+		memset( &c1, 0, sizeof( c1 ) );
+		memset( &c2, 0, sizeof( c2 ) );
+		const int aC = RouteLeg( L, S, world.renderWorld, true, c0, mCentre, SND_LEG_CENTRE, 1 );
+		const int aF = RouteLeg( L, S, world.renderWorld, true, c1, mFull, SND_LEG_FULL, 1 );
+		const int aE = RouteLeg( L, S, world.renderWorld, true, c2, mEdge, SND_LEG_EDGE, 1 );
+		// Second lookups with fresh carries must hit their own memo entries with 0 new traces!
+		const int trBefore = waysCounts[SND_WAYS_COUNT_TRACES];
+		sndRouteLeg_t d0, d1, d2;
+		memset( &d0, 0, sizeof( d0 ) );
+		memset( &d1, 0, sizeof( d1 ) );
+		memset( &d2, 0, sizeof( d2 ) );
+		const int aC2 = RouteLeg( L, S, world.renderWorld, false, d0, mCentre2, SND_LEG_CENTRE, 0 );
+		const int aF2 = RouteLeg( L, S, world.renderWorld, false, d1, mFull2, SND_LEG_FULL, 0 );
+		const int aE2 = RouteLeg( L, S, world.renderWorld, false, d2, mEdge2, SND_LEG_EDGE, 0 );
+		const int trDelta = waysCounts[SND_WAYS_COUNT_TRACES] - trBefore;
+		wallEdge = savedEdge;
+		const bool isoPass = ( aC == aC2 && aF == aF2 && aE == aE2 && trDelta == 0 &&
+			idMath::Fabs( mCentre[0] - mCentre2[0] ) < 1e-4f &&
+			idMath::Fabs( mFull[0] - mFull2[0] ) < 1e-4f &&
+			idMath::Fabs( mEdge[0] - mEdge2[0] ) < 1e-4f &&
+			idMath::Fabs( mCentre[0] - mEdge[0] ) > 0.5f );
+		common->Printf( "NPD memo_iso: centre=(%.2f %.2f) full=(%.2f %.2f) edge=(%.2f %.2f) rehitTraces=%d PASS=%d\n",
+			mCentre[0], mCentre[1], mFull[0], mFull[1], mEdge[0], mEdge[1], trDelta, isoPass ? 1 : 0 );
+	}
+	memcpy( wallCounts, savedWallCounts, sizeof( savedWallCounts ) );
+	memcpy( waysCounts, savedWaysCounts, sizeof( savedWaysCounts ) );
+	straightBudgetTraces = savedStraightTraces;
+	wallPointTests = savedPts;
+	wallEdgeProbes = savedProbes;
+	wallEdgeChecks = savedChecks;
+	wallEdgeFound = savedFound;
+	common->Printf( "=== NPD EdgeFixture END ===\n" );
 }
 //puncho end
 
@@ -3284,20 +6547,21 @@ static void SndRouteDump_Zone( const sndRouteTrace_t& trace, const sndRouteOut_t
 
 	// the labels the core can read, ascending: each candidate, its parents as far as the core walks them, and the parent
 	// whose dist the last one's opening reads
-	bool marked[SND_ROUTE_MAX_LABELS];
+	const int maxLabels = Min( in.numLabels, SND_ROUTE_CORE_MAX_LABELS );
+	bool marked[SND_ROUTE_CORE_MAX_LABELS];
 	memset( marked, 0, sizeof( marked ) );
 	for( int i = 0; i < in.numCandidates; i++ )
 	{
-		for( int at = in.candidates[i], steps = 0; at >= 0 && at < in.numLabels && steps <= SND_ROUTE_MAX_HOPS; at = in.labels[at].parent, steps++ )
+		for( int at = in.candidates[i], steps = 0; at >= 0 && at < maxLabels && steps <= SND_ROUTE_MAX_HOPS; at = in.labels[at].parent, steps++ )
 		{
 			marked[at] = true;
 		}
 	}
-	int edgeList[SND_ROUTE_MAX_LABELS];
+	int edgeList[SND_ROUTE_CORE_MAX_LABELS];
 	int numEdgeList = 0;
-	int areaList[2 * SND_ROUTE_MAX_LABELS];
+	int areaList[2 * SND_ROUTE_CORE_MAX_LABELS];
 	int numAreaList = 0;
-	for( int l = 0; l < in.numLabels; l++ )
+	for( int l = 0; l < maxLabels; l++ )
 	{
 		if( !marked[l] )
 		{
@@ -3312,11 +6576,11 @@ static void SndRouteDump_Zone( const sndRouteTrace_t& trace, const sndRouteOut_t
 		SndRouteDump_Floats( line, sizeof( line ), "loss", c.loss, 3 );
 		SndRouteDump_Add( line, sizeof( line ), " area %d exitEdge %d parent %d hops %d pad %d", c.area, c.exitEdge, c.parent, c.hops, c.pad );
 		common->Printf( "%s\n", line );
-		if( c.exitEdge >= 0 && c.exitEdge < in.numEdges )
+		if( c.exitEdge >= 0 && c.exitEdge < in.numEdges && numEdgeList < SND_ROUTE_CORE_MAX_LABELS )
 		{
 			edgeList[numEdgeList++] = c.exitEdge;
 		}
-		if( c.area >= 0 && c.area < in.numAreas )
+		if( c.area >= 0 && c.area < in.numAreas && numAreaList < 2 * SND_ROUTE_CORE_MAX_LABELS )
 		{
 			areaList[numAreaList++] = c.area;
 		}
@@ -3339,7 +6603,7 @@ static void SndRouteDump_Zone( const sndRouteTrace_t& trace, const sndRouteOut_t
 			SndRouteDump_Floats( line, sizeof( line ), NULL, e.points[p], 3 );
 		}
 		common->Printf( "%s\n", line );
-		if( e.otherArea >= 0 && e.otherArea < in.numAreas )
+		if( e.otherArea >= 0 && e.otherArea < in.numAreas && numAreaList < 2 * SND_ROUTE_CORE_MAX_LABELS )
 		{
 			areaList[numAreaList++] = e.otherArea;
 		}

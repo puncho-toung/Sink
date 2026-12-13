@@ -161,6 +161,7 @@ public:
 	void			BeginReverbMap( idSoundReverb* owner );			// R-SB4-5's hardware part; sets reverbOwner
 	void			EndReverbMap( bool soundCarried );				// R-SB4-26's hardware part
 	void			DetachReverb( const idSoundReverb* owner );		// R-SB4-31's hardware part
+	void			FenceSampleFree();								// Commit stops and wait for zombie voices to drain before freeing sample buffers
 	int				ReverbBusVoiceCount() const		// voices that list the bus or are pending a reset (DR-172, DR-173)
 	{
 		return reverbBusVoices;

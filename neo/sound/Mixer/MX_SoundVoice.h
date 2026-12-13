@@ -54,7 +54,7 @@ public:
 	//puncho - TE4 (D7): and its weight in the listener's room's traced echoes (idSoundReverb::ListenerEchoWeight; 0 none),
 	// which Update commits as the command's echoWeight (SndVoice_EchoQ)
 	void				SetRoomSends( int sourceZone, float source, float coupled, unsigned int epoch, unsigned int serial,
-									  bool wetOnly, float earlyPlace, float echoWeight );
+									  bool wetOnly, float earlyPlace, float echoWeight, int coupledZone = -1 );
 	//puncho - R3b3 round 3 (AXR3b3S2-1): both room sends muted with no stamp: every publication gives 0xff, gains 0
 	void				MuteRoomSends();
 	bool				RoomMode() const { return roomMode; }
@@ -82,6 +82,7 @@ private:
 	float				roomSource;
 	float				roomCoupled;
 	int					roomSourceZone;
+	int					roomCoupledZone;	//puncho - NPE: -1 default (P for foreign), else spill neighbour room for own-room voice
 	unsigned int		roomEpoch;			//puncho - R3b3 round 2 (AXR3b3S-3): SetRoomSends' stamp, 0 none
 	unsigned int		roomSerial;
 	bool				roomMode;

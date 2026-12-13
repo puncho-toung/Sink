@@ -31,7 +31,11 @@
 
 //puncho - PB3r1 (AXPB3P-2): 1,024, the area flood's own pool and the route core's label limit (SND_ROUTE_MAX_LABELS); at
 // 256 a split zone of many rooms filled it with labels still queued and left rooms unreached
-#define SND_ROOMFLOOD_MAX_LABELS	1024	// the room flood's pool; full, the flood stops (as the area flood's 1,024)
+//puncho - NPB: (NP-DESIGN r2 B3) the pool 2,048 (+64 KB), the cap a flood's own (sndRoomFloodState_t.maxLabels): 1,024 with
+// s_acousticPlace 0, so play off is 187's, 2,048 with it on, when the graph holds the cross-zone openings too; the route core
+// takes up to SND_ROUTE_CORE_MAX_LABELS (2,048) labels
+#define SND_ROOMFLOOD_MAX_LABELS	2048	// the room flood's pool; full, the flood stops (as the area flood's 1,024)
+#define SND_ROOMFLOOD_LABELS_OFF	1024	//puncho - NPB: the cap with the place switch off (and with maxLabels 0)
 #define SND_ROOMFLOOD_SETTLED		3		// settled labels a room, as an area's
 
 // what the flood reads beside the core's edges; every array is the caller's
@@ -94,6 +98,7 @@ struct sndRoomFloodState_t
 	bool					capHit;
 	int						numHeap;
 	float					extended;		// the largest range popped to; every label below it is popped
+	int						maxLabels;		//puncho - NPB: the cap, at most SND_ROOMFLOOD_MAX_LABELS; 0 SND_ROOMFLOOD_LABELS_OFF
 	sndRoomFloodHeapEntry_t	heap[SND_ROOMFLOOD_MAX_LABELS];
 };
 
@@ -105,19 +110,23 @@ From BAK_ROOM_OPENINGS (SndBakeOpeningsValid passed: rooms in range, 3 to 8 poin
 idWinding::GetPlane gives d from its first point: dist = p0 . normal, d = -dist. roomEdges holds 2 x numRooms ints.
 ========================
 */
-static inline void SndRoomFlood_BuildGraph( const sndBakeOpening_t* openings, const int numOpenings, const int numRooms, sndRoomFloodGraph_t& g )
+//puncho - NPB: (NP-DESIGN r2 B3) and more, numMore after them (BAK_ROOM_OPENINGS_ALL, validated with any zones), in that order
+static inline void SndRoomFlood_BuildGraph( const sndBakeOpening_t* openings, const int numOpenings, const int numRooms, sndRoomFloodGraph_t& g,
+		const sndBakeOpening_t* more = NULL, const int numMore = 0 )
 {
-	g.numEdges = 2 * numOpenings;
+	const int numAll = numOpenings + ( ( more != NULL && numMore > 0 ) ? numMore : 0 );
+	g.numEdges = 2 * numAll;
 	g.numRooms = numRooms;
 	for( int r = 0; r < numRooms; r++ )
 	{
 		g.roomEdges[2 * r] = 0;
 		g.roomEdges[2 * r + 1] = 0;
 	}
-	for( int i = 0; i < numOpenings; i++ )
+	for( int i = 0; i < numAll; i++ )
 	{
-		g.roomEdges[2 * openings[i].roomA + 1]++;
-		g.roomEdges[2 * openings[i].roomB + 1]++;
+		const sndBakeOpening_t& o = ( i < numOpenings ) ? openings[i] : more[i - numOpenings];
+		g.roomEdges[2 * o.roomA + 1]++;
+		g.roomEdges[2 * o.roomB + 1]++;
 	}
 	int first = 0;
 	for( int r = 0; r < numRooms; r++ )
@@ -126,9 +135,9 @@ static inline void SndRoomFlood_BuildGraph( const sndBakeOpening_t* openings, co
 		first += g.roomEdges[2 * r + 1];
 		g.roomEdges[2 * r + 1] = 0;		// the fill's cursor below; it ends as the count again
 	}
-	for( int i = 0; i < numOpenings; i++ )
+	for( int i = 0; i < numAll; i++ )
 	{
-		const sndBakeOpening_t& o = openings[i];
+		const sndBakeOpening_t& o = ( i < numOpenings ) ? openings[i] : more[i - numOpenings];	//puncho - NPB
 		const int edgeA = g.roomEdges[2 * o.roomA] + g.roomEdges[2 * o.roomA + 1]++;
 		const int edgeB = g.roomEdges[2 * o.roomB] + g.roomEdges[2 * o.roomB + 1]++;
 		for( int side = 0; side < 2; side++ )
@@ -342,7 +351,9 @@ static inline void SndRoomFlood_Push( const sndRoomFloodGraph_t& g, sndRoomFlood
 	st.labels[st.numLabels] = made;
 	SndRoomFlood_HeapPush( st, made.dist, st.numLabels );	//puncho - PB3r1 (AXPB3P-2)
 	st.numLabels++;
-	st.capHit = ( st.numLabels == SND_ROOMFLOOD_MAX_LABELS );
+	//puncho - NPB: the flood's own cap (1,024 at 0, 187's)
+	const int cap = ( st.maxLabels > 0 && st.maxLabels <= SND_ROOMFLOOD_MAX_LABELS ) ? st.maxLabels : SND_ROOMFLOOD_LABELS_OFF;
+	st.capHit = ( st.numLabels >= cap );
 }
 
 // ExtendTo's child of label through edge e (the seed's first labels too: from is then the area label)

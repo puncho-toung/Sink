@@ -352,6 +352,7 @@ public:
 	bool			TrmFromModel( const char* modelName, idTraceModel& trm );
 
 	virtual int		PointContents( const idVec3 p, cmHandle_t model );
+	virtual int		TransformedPointContentsMask( const idVec3& p, int contentMask, cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis );
 
 	// name of the model
 	const char* 	GetModelName( cmHandle_t model ) const;
@@ -513,7 +514,7 @@ private:			// CollisionMap_load.cpp
 	int				GetVertex( cm_model_t* model, const idVec3& v, int* vertexNum );
 	int				GetEdge( cm_model_t* model, const idVec3& v1, const idVec3& v2, int* edgeNum, int v1num );
 	void			CreatePolygon( cm_model_t* model, idFixedWinding* w, const idPlane& plane, const idMaterial* material, int primitiveNum );
-	void			PolygonFromWinding( cm_model_t* model, idFixedWinding* w, const idPlane& plane, const idMaterial* material, int primitiveNum );
+	void			PolygonFromWinding( cm_model_t* model, idFixedWinding* w, const idPlane& plane, const idMaterial* material, int primitiveNum, bool allowAcousticThinBackSide = true );
 	void			CalculateEdgeNormals( cm_model_t* model, cm_node_t* node );
 	void			CreatePatchPolygons( cm_model_t* model, idSurface_Patch& mesh, const idMaterial* material, int primitiveNum );
 	void			ConvertPatch( cm_model_t* model, const idMapPatch* patch, int primitiveNum );

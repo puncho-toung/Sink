@@ -165,9 +165,9 @@ void idSoundVoice_XAudio2::Create( const idSoundSample* leadinSample_, const idS
 {
 	if( IsPlaying() )
 	{
-		// This should never hit
+		// Flush and destroy stale voice before rebinding new samples
 		Stop();
-		return;
+		DestroyInternal();
 	}
 	leadinSample = ( idSoundSample_XAudio2* )leadinSample_;
 	loopingSample = ( idSoundSample_XAudio2* )loopingSample_;

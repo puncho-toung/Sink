@@ -29,6 +29,9 @@ struct sndRoomWant_t
 	float				score;			// dB, R2b2's rank of FED wants
 	float				earlyGain, lateGain, filterCoef;
 	float				encode[2][4];	// as sndMixRoom_t's
+#ifdef USE_SOUND_MIXER
+	float				foaWeight;		// [0..1] own-room 3D FOA blend weight (rho)
+#endif
 };
 
 struct sndReverbMixIn_t
@@ -51,6 +54,8 @@ struct sndReverbMixIn_t
 	sndIRBakeKind_t		bakeKind;		// B1 is 0: a zero-initialized input with records stays B1
 	const sndIRStoredMap_t*	storedIR;	// non-NULL exactly for B2, with numZones rooms
 	bool				noIRSlice;		// a fence-only tick: no BeginIR and no partition
+	const int16_t*		zoneFoa;		// optional BAK_ZONE_FOA table: numZones * zoneFoaBins * 9 int16s
+	int					zoneFoaBins;	// 0 when absent (falls back to diffuse 3D FOA)
 #endif
 	//puncho - R2b1 (R-R2-13): TickRooms' inputs
 	const sndRoomWant_t*	wants;		// priority first, one want a zone
@@ -76,7 +81,9 @@ public:
 	//puncho - R2b1 (R-R2-14): the room pool, called on the main thread only. An instance's convolver is called here only
 	// while the main thread owns the instance (FREE, LOADING, READY); LIVE and RELEASING are the audio thread's.
 	bool			Init();				// six instances FREE and detached; nothing allocated
-	// A FREE detached instance takes a 16-byte-aligned MemoryBytes( capacity ) block, kept until Detach or Shutdown;
+	// Arena bytes required per attached slot (twin convolvers under USE_SOUND_MIXER for 4-ch FOA).
+	static size_t	ArenaBytes( int capacity );
+	// A FREE detached instance takes a 16-byte-aligned ArenaBytes( capacity ) block, kept until Detach or Shutdown;
 	// its convolver touches every page. May run while other instances are LIVE or RELEASING.
 	bool			Attach( int i, void* memory, int capacity );
 	void*			Detach( int i );	// a FREE attached instance: its convolver shut down, its block returned; else NULL
@@ -87,6 +94,10 @@ public:
 	int				ResizeCandidate( int capacity, int count );
 	// Once immediately before every publish: copy every entry whole, at the same indices, live or not.
 	void			TickRooms( const sndReverbMixIn_t& in, sndMixRoom_t out[SND_MIX_MAX_ROOMS] );
+#ifdef USE_SOUND_MIXER
+	// Populates twin (Z, X) convolver pointers and FOA blend weights matching the last TickRooms out[].
+	void			FillFoa( idSoundConvolver* outZX[SND_MIX_MAX_ROOMS], float outWeight[SND_MIX_MAX_ROOMS] );
+#endif
 	int				SlotOfZone( int zone ) const;	// after a tick: the LIVE fed slot of zone, not closing; else -1
 	void			CancelSource();		// before a bake's bytes go: no LOADING instance and no builder view is left
 #ifdef USE_SOUND_MIXER
@@ -124,6 +135,7 @@ private:
 		float				earlyGain, lateGain, filterCoef;	// held from the last want, kept while closing
 		float				encode[2][4];
 #ifdef USE_SOUND_MIXER
+		float				foaWeight;
 		sndIRLevel_t		early, late;		// R-R2-58's record
 		unsigned int		levelSerial;
 		int					levelZone;
@@ -156,6 +168,9 @@ private:
 	int				Claimants( const sndReverbMixIn_t& in, int& cost );
 
 	idSoundConvolver	convolver[SND_MIX_MAX_ROOMS];
+#ifdef USE_SOUND_MIXER
+	idSoundConvolver	convolverZX[SND_MIX_MAX_ROOMS];
+#endif
 	instance_t			instance[SND_MIX_MAX_ROOMS];
 	heldWant_t			held[SND_ROOM_MAX_WANTS];
 	int					failed[SND_ROOM_MAX_FAILED];	// the internal failure list

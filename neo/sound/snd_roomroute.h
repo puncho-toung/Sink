@@ -36,6 +36,9 @@
 #define SND_ROUTE_MAX_POINTS	8		// winding points an edge keeps (the edge cache cuts the rest)
 #define SND_ROUTE_MAX_HOPS		10		// the flood's chain limit: a chain of more labels is rejected
 #define SND_ROUTE_MAX_LABELS	1024	// the flood's label pool, and the snapshot's size
+//puncho - NPB: (NP-DESIGN r2 B3) the labels and candidates SndRoute_Resolve takes: the room flood's pool (2,048); the area flood's
+// snapshot stays SND_ROUTE_MAX_LABELS. A resolution of at most 1,024 labels is the one before, bit for bit
+#define SND_ROUTE_CORE_MAX_LABELS	2048
 
 // one flood label, an object of its own filled member by member from sndOccLabel_t (SR3a-1). 64 bytes
 struct sndRouteLabel_t
@@ -124,7 +127,7 @@ struct sndRoomTrackOut_t
 {
 	float			early, late, filterCoef;
 	float			encode[2][4];	// as sndRoomWant_t's, normalised to the decoder
-	unsigned char	snapped, pad[3];
+	unsigned char	snapped, rhoQ, pad[2];	// rhoQ: quantized t.rho [0..255] for 4-ch FOA blend
 };
 
 // a zone's held boundary, role and correction, and its last output: the cache of its serial. 84 bytes
@@ -145,6 +148,12 @@ struct sndRoomTrackIn_t
 	float			dtMs, glideMs, point[3], alpha, levelDb, coef, suitCoef, listener[3], axis[3][3], corrEarlyTargetDb,
 					corrLateTargetDb;
 	int				decode;			// SND_MIX_DECODE_*
+	//puncho - NPB: (NP-DESIGN r2 B5) s_acousticPlace's blend: placeOn 0 (a zeroed input) is the step before it, bit for bit; 1 the
+	// level lerp( route, 1, e ), the filter lerp( route's, the suit's, e ), the role's target e, an invalid correction gliding to
+	// 0 dB at its 0.5 dB a step. placeWeight is the zone's e (P 1)
+	float			placeWeight;
+	float			placeLevel;		//puncho - NPB: the blended level lerp( route, 1, e ) as the engine glided it in dB, linear
+	unsigned char	placeOn, placePad[3];
 };
 
 static_assert( sizeof( sndRoomTrackOut_t ) == 48, "R-R3-81: the track's output is 48 B" );

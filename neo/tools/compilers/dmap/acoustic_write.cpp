@@ -381,6 +381,34 @@ static bool AcousticWrite_IsPlainInteger( const char* text )
 	return true;
 }
 
+//puncho start - NPA: (NP-DESIGN r1 section 3)
+static const char* const acousticBakeKeyNames[4] = { "acoustic_openingsAll", "acoustic_rows", "acoustic_fitLate", "acoustic_durationAuto" };
+
+/*
+==================
+AcousticReadBakeKeys
+
+The four stage A keys raw, as acoustic_rooms: 0 absent, 1 the key not 0, -1 the key's 0. True when one is set
+==================
+*/
+bool AcousticReadBakeKeys( const idDict& worldspawn, sndMeshBakeKeys_t& raw )
+{
+	int32* const words[4] = { &raw.rawOpeningsAll, &raw.rawRows, &raw.rawFitLate, &raw.rawDurationAuto };
+	memset( &raw, 0, sizeof( raw ) );
+	bool set = false;
+	for( int i = 0; i < 4; i++ )
+	{
+		const char* text = worldspawn.GetString( acousticBakeKeyNames[i] );
+		if( text[0] != '\0' )
+		{
+			*words[i] = ( worldspawn.GetInt( acousticBakeKeyNames[i], 1 ) != 0 ) ? 1 : -1;
+			set = true;
+		}
+	}
+	return set;
+}
+//puncho end
+
 // the name a console line gives a step 1 section id
 static const char* AcousticWrite_SectionName( uint32 id )
 {
@@ -416,6 +444,18 @@ static const char* AcousticWrite_SectionName( uint32 id )
 	if( id == BAK_STATICS )
 	{
 		return "BAK_STATICS";
+	}
+	if( id == BAK_ROOM_OPENINGS_ALL )
+	{
+		return "BAK_ROOM_OPENINGS_ALL";
+	}
+	if( id == BAK_BAKE_KEYS )
+	{
+		return "BAK_BAKE_KEYS";
+	}
+	if( id == BAK_ZONE_FOA )
+	{
+		return "BAK_ZONE_FOA";
 	}
 #endif
 	return "section";
@@ -543,10 +583,39 @@ const char* AcousticBakeUnreadable( const byte* data, int length )
 		return "BAK_STATICS";
 	}
 	const sndSection_t* tail = ( statics != NULL ) ? statics : ( ( echoes != NULL ) ? echoes : ( ( openings != NULL ) ? openings : ( ( rooms != NULL ) ? rooms : ir ) ) );	//puncho - TE2: echoes; TE7f: statics
+	const sndSection_t* openingsAll = SndFile_FindSection( data, BAK_ROOM_OPENINGS_ALL );
+	if( openingsAll != NULL && ( openings == NULL || openingsAll != tail + 1 || ( uint64 )openingsAll->size != ( uint64 )openingsAll->count * SND_SIZE_BAKE_OPENING ) )
+	{
+		return "BAK_ROOM_OPENINGS_ALL";
+	}
+	if( openingsAll != NULL )
+	{
+		tail = openingsAll;
+	}
+	const sndSection_t* bakeKeys = SndFile_FindSection( data, BAK_BAKE_KEYS );
+	const sndSection_t* stringsSec = SndFile_FindSection( data, BAK_STRINGS );
+	if( bakeKeys != NULL )
+	{
+		const sndSection_t* expectPrev = ( tail != NULL ) ? tail : stringsSec;
+		if( expectPrev == NULL || bakeKeys != expectPrev + 1 || bakeKeys->count != 1 || bakeKeys->size != SND_SIZE_BAKE_KEYS )
+		{
+			return "BAK_BAKE_KEYS";
+		}
+		tail = bakeKeys;
+	}
+	const sndSection_t* zoneFoa = SndFile_FindSection( data, BAK_ZONE_FOA );
+	if( zoneFoa != NULL && ( openings == NULL || zoneFoa != tail + 1 || zoneFoa->count != 0 ) )
+	{
+		return "BAK_ZONE_FOA";
+	}
+	if( zoneFoa != NULL )
+	{
+		tail = zoneFoa;
+	}
 #if defined( USE_SOUND_MIXER ) || defined( DMAP )
 	const bool supported = SndBakeRevisionSupported( header->bakerRevision );
 #endif
-	const int required = ir != NULL ? ACOUSTIC_BAKE_DEVCHECK : ACOUSTIC_BAKE_STEP1;
+	const int required = ( ir != NULL || bakeKeys != NULL ) ? ACOUSTIC_BAKE_DEVCHECK : ACOUSTIC_BAKE_STEP1;
 	for( int k = 0; k < required; k++ )
 	{
 		if( k >= numSections || directory[k].id != acousticBakeIds[k] )
@@ -571,7 +640,7 @@ const char* AcousticBakeUnreadable( const byte* data, int length )
 	{
 		return acousticBakeNames[ACOUSTIC_BAKE_DEVCHECK];
 	}
-	if( ir != NULL && devcheck != tail + 1 )	//puncho - PB1: after BAK_ROOMS when the rooms are there; PB3: after the openings; TE2: or the echoes
+	if( ( ir != NULL || bakeKeys != NULL ) && devcheck != tail + 1 )	//puncho - PB1: after BAK_ROOMS when the rooms are there; PB3: after the openings; TE2: or the echoes
 	{
 		return acousticBakeNames[ACOUSTIC_BAKE_DEVCHECK];
 	}
@@ -822,8 +891,9 @@ the .sndmesh of this compile included (ruled, F4-4).
 */
 //puncho - PB4 (D9): roomLimits, the limits this .sndmesh asks for (SndResolveRoomLimits): an old bake cut by others is stale
 // by its inputHash (SndBakeInputHashRooms), so its rooms are not restamped as this map's
+//puncho - NPA: and bakeKeys, the four stage A keys this .sndmesh asks for (SndBakeInputHashKeys): a bake made with others is stale
 static bool AcousticWrite_OldBake( const acousticMesh_t& mesh, const sndFileHeader_t& meshHeader, const acousticMeshRecords_t& records,
-								   int numCells, int numProbes, const sndRoomLimits_t& roomLimits )
+								   int numCells, int numProbes, const sndRoomLimits_t& roomLimits, const sndBakeKeys_t& bakeKeys )
 {
 	idStr bakePath;
 	bakePath.Format( "%s.sndbake", dmapGlobals.mapFileBase );
@@ -874,7 +944,7 @@ static bool AcousticWrite_OldBake( const acousticMesh_t& mesh, const sndFileHead
 	{
 		field = "bakerRevision";
 	}
-	else if( SndBakeInputHashRooms( meshHeader.inputHash, old->settings, roomLimits ) != old->inputHash )	//puncho - PB4: with the room limits
+	else if( SndBakeInputHashKeys( SndBakeInputHashRooms( meshHeader.inputHash, old->settings, roomLimits ), bakeKeys ) != old->inputHash )	//puncho - PB4: with the room limits; NPA: and the keys
 	{
 		field = "inputHash";
 	}
@@ -1126,6 +1196,13 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 	SndResolveRoomLimits( roomLimitsSet ? &roomLimitsRaw : NULL, roomLimits, &echoKeysRaw );
 	//puncho end
 	//puncho end
+	//puncho start - NPA: (NP-DESIGN r1 section 3) the four stage A keys after the echo keys (zeros without them) only when one is
+	// set, so a map with none writes the bytes it wrote before; their resolved values enter the bake's inputHash when one is off
+	sndMeshBakeKeys_t bakeKeysRaw;
+	const bool bakeKeySet = AcousticReadBakeKeys( worldspawn, bakeKeysRaw );
+	sndBakeKeys_t bakeKeys;
+	SndResolveBakeKeys( &bakeKeysRaw, bakeKeys );
+	//puncho end
 	//puncho start - TE7f (TE7F-DESIGN 1): MSH_STATICS after MSH_STRINGS, only where the map has a static play can place
 	idList<byte> staticsBytes;
 	if( !AcousticWrite_Statics( mesh, staticsBytes ) )
@@ -1153,7 +1230,7 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 	{
 		const int64 sizes[ACOUSTIC_MESH_SECTIONS] =
 		{
-			echoKeySet ? SND_SIZE_MESH_SETTINGS_ECHOES : ( roomLimitsSet ? SND_SIZE_MESH_SETTINGS_ROOMS : SND_SIZE_MESH_SETTINGS ),	//puncho - PB4; TE2: 88 B with the echo key
+			bakeKeySet ? SND_SIZE_MESH_SETTINGS_KEYS : ( echoKeySet ? SND_SIZE_MESH_SETTINGS_ECHOES : ( roomLimitsSet ? SND_SIZE_MESH_SETTINGS_ROOMS : SND_SIZE_MESH_SETTINGS ) ),	//puncho - PB4; TE2: 88 B with the echo key; NPA: 104 B with a stage A key
 			( int64 )SND_SIZE_MATERIAL * records.materials.Num(),
 			( int64 )SND_SIZE_MESH_VERT * mesh.verts.Num(),
 			( int64 )SND_SIZE_MESH_TRI * mesh.tris.Num(),
@@ -1184,7 +1261,16 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 	SndFile_Begin( b, SND_MAGIC_MESH, numMeshSections );	//puncho - TE7f: 13 with MSH_STATICS
 	//puncho start - PB4: one record either way; with a room key set it is the settings, then the room limits
 	//puncho - TE2: with acoustic_echoes set, the settings, the room limits (zeros without a room key) and the echo key
-	if( echoKeySet )
+	//puncho - NPA: with a stage A key set, those three (zeros where absent) and the four keys
+	if( bakeKeySet )
+	{
+		byte* settingsRecord = ( byte* )SndFile_AddSection( b, MSH_SETTINGS, SND_SIZE_MESH_SETTINGS_KEYS, 1 );
+		memcpy( settingsRecord, &meshSettings, SND_SIZE_MESH_SETTINGS );
+		memcpy( settingsRecord + SND_SIZE_MESH_SETTINGS, &roomLimitsRaw, SND_SIZE_MESH_ROOM_LIMITS );
+		memcpy( settingsRecord + SND_SIZE_MESH_SETTINGS_ROOMS, &echoKeysRaw, SND_SIZE_MESH_ECHO_KEYS );
+		memcpy( settingsRecord + SND_SIZE_MESH_SETTINGS_ECHOES, &bakeKeysRaw, SND_SIZE_MESH_BAKE_KEYS );
+	}
+	else if( echoKeySet )
 	{
 		byte* settingsRecord = ( byte* )SndFile_AddSection( b, MSH_SETTINGS, SND_SIZE_MESH_SETTINGS_ECHOES, 1 );
 		memcpy( settingsRecord, &meshSettings, SND_SIZE_MESH_SETTINGS );
@@ -1310,6 +1396,23 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 		common->Warning( "acoustics: acoustic_roomNeck '%s' read as %g, using %.2f", neckText, neckValue, ( double )roomLimits.neck / 100.0 );
 	}
 	//puncho end
+	//puncho start - NPA: the four stage A keys as acoustic_echoes: anything but 0 or 1 is read as atoi reads it, non-zero as 1;
+	// then one line of what the bake is asked for
+	{
+		const int32 used[4] = { bakeKeys.openingsAll, bakeKeys.useRows, bakeKeys.fitLate, bakeKeys.durationAuto };
+		for( int i = 0; i < 4; i++ )
+		{
+			const char* text = worldspawn.GetString( acousticBakeKeyNames[i] );
+			const int value = worldspawn.GetInt( acousticBakeKeyNames[i], 1 );
+			if( text[0] != '\0' && ( !AcousticWrite_IsPlainInteger( text ) || ( value != 0 && value != 1 ) ) )
+			{
+				common->Warning( "acoustics: %s '%s' read as %i, using %i", acousticBakeKeyNames[i], text, value, used[i] );
+			}
+		}
+		common->Printf( "acoustics: %s stage A keys: openingsAll %i, rows %i, fitLate %i, durationAuto %i (%s)\n", AcousticWrite_MapName(), bakeKeys.openingsAll,
+						bakeKeys.useRows, bakeKeys.fitLate, bakeKeys.durationAuto, bakeKeySet ? "the map's" : "the defaults" );
+	}
+	//puncho end
 	//puncho start - PB4 (D9): the room limits, one warning per key as above: text not a number, text that reads as 0
 	// (absent), a value rounded to its step (hundredths, 0.01 dB) or clamped to its range, a fold word not 0 or 1
 	{
@@ -1349,7 +1452,7 @@ bool AcousticFinishStageA( const acousticMesh_t& mesh )
 		return AcousticWrite_Fail();
 	}
 
-	const bool kept = AcousticWrite_OldBake( mesh, meshHeader, records, cells.Num(), probes.Num(), roomLimits );	//puncho - PB4
+	const bool kept = AcousticWrite_OldBake( mesh, meshHeader, records, cells.Num(), probes.Num(), roomLimits, bakeKeys );	//puncho - PB4; NPA: and the keys
 	AcousticPhaseEnd( DP_ACOUSTIC_WRITE, writeStart );
 	return kept;
 }

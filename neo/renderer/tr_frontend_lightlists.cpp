@@ -1561,15 +1561,26 @@ as they are, so an offline harness replays the view with no serializer.
 */
 static void R_LightListDump_f( const idCmdArgs& args )
 {
-	if( args.Argc() < 2 || lightListCaptureLights.Num() == 0 )
+	if( lightListCaptureLights.Num() == 0 )
 	{
-		common->Printf( "usage: lightListDump <file> ( after r_lightListCapture 1 )\n" );
+		common->Printf( "usage: lightListDump [file] ( after r_lightListCapture 1 )\n" );
 		return;
 	}
-	idFile* f = fileSystem->OpenFileWrite( args.Argv( 1 ) );
+	idStr outPath;
+	if( args.Argc() >= 2 && ( strchr( args.Argv( 1 ), '/' ) != NULL || strchr( args.Argv( 1 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 1 );
+	}
+	else
+	{
+		idStr prefix = ( args.Argc() >= 2 && args.Argv( 1 )[ 0 ] != '\0' ) ? idStr( args.Argv( 1 ) ) : idStr( "lightlist" );
+		prefix.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "renderer", prefix.c_str(), "lld2", true, "fs_savepath" );
+	}
+	idFile* f = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
 	if( f == NULL )
 	{
-		common->Printf( "lightListDump: cannot write %s\n", args.Argv( 1 ) );
+		common->Printf( "lightListDump: cannot write %s\n", outPath.c_str() );
 		return;
 	}
 	const int n = lightListCaptureLights.Num();
@@ -1578,6 +1589,7 @@ static void R_LightListDump_f( const idCmdArgs& args )
 	f->Write( &n, sizeof( n ) );
 	f->Write( lightListCaptureLights.Ptr(), n * sizeof( lightListLight_t ) );
 	fileSystem->CloseFile( f );
+	common->Printf( "lightListDump: wrote %d lights to %s\n", n, outPath.c_str() );
 }
 
 static void R_ListLightRecords_f( const idCmdArgs& /* args */ )

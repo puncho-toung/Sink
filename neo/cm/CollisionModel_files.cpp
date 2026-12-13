@@ -296,6 +296,13 @@ bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filen
 		common->Warning( "Error writing %s", name.c_str() );
 		return false;
 	}
+
+	// F2-04: invalidate any stale binary .bcm cache for this newly compiled .cm without bumping CM_FILEVERSION/BCM_VERSION
+	idStrStatic< MAX_OSPATH > generatedFileName = filename;
+	generatedFileName.Insert( "generated/", 0 );
+	generatedFileName.SetFileExtension( CM_BINARYFILE_EXT );
+	fileSystem->RemoveFile( generatedFileName );
+
 	return true;
 }
 

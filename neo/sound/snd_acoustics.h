@@ -52,6 +52,11 @@ struct sndPlacedStatic_t					// 76 bytes
 };
 //puncho end
 
+struct acousticRows_t;		//puncho - NPB: (A review) acoustic_shared.h's, owned by the object below
+//puncho - NPB r1: (AXNPB-C-2) a segment test beside a place trace: true when something the trace does not see (a shut door)
+// lies across the segment from a to b
+typedef bool ( *sndSegmentBlocked_t )( const void* context, const idVec3& a, const idVec3& b );
+
 static_assert( sizeof( sndPortalEdge_t ) == 72, "sndPortalEdge_t is 72 B" );
 static_assert( sizeof( sndPortalArea_t ) == 8, "sndPortalArea_t is 8 B" );
 
@@ -113,6 +118,38 @@ public:
 	int                      RoomNearestProbes( int room, const idVec3& pos, int out[SND_ROOM_TAKE_PROBES] ) const;
 	int                      RoomsNearPoint( int area, const idVec3& pos, int exclude, int* list, int count, int max ) const;
 	//puncho end
+	//puncho start - NPA: (NP-DESIGN r1 A1, A2, A4) BAK_BAKE_KEYS (NULL when the bake's four stage A keys were 0: then useRows
+	// is 0) and BAK_ROOM_OPENINGS_ALL (0 without it, and always in the off engine). No play reads the second at stage A: every
+	// read goes through GetOpeningAll, which counts it (OpeningsAllRead, the gate's "none read at switch 0")
+	const sndBakeKeys_t*     GetBakeKeys() const;
+	bool                     UseRows() const;
+	bool                     GetZoneFoa( int zone, const int16*& data, int& numBins ) const;
+	//puncho - NPB: (A review, AXNPA-C-1) the rows table this object owns (step 10 takes the load's; DeleteAcoustics frees it), NULL
+	// without one, and its serial (0 none)
+	const acousticRows_t*    Rows() const { return rows; }
+	unsigned int             RowsSerial() const { return rowsSerial; }
+	int                      NumOpeningsAll() const;
+	const sndBakeOpening_t*  GetOpeningAll( int opening ) const;	// NULL out of range
+	int                      OpeningsAllRead() const;
+	//puncho end
+	//puncho start - NPB: (NP-DESIGN r2 B1) a point's room with no area. HasOpeningsAll: the bake holds A's cross-zone openings
+	// (its keys asked for them); B acts only on such a bake. The place table (cell -> probes, map-wide, hash buckets) is made at
+	// step 10 of a load whose bake has them and its room sections whole, its own allocation, freed in DeleteAcoustics. PlaceLabel:
+	// the room of the nearest probe of the point's 27 lattice cells, in any area, that one trace (SndStatics_Translation) reaches,
+	// nearest first, at most SND_PLACE_TRIES tried; trace false tries none; none reached: the nearest's. -1 with no table, no
+	// lattice cell or no probe in the 27 cells. probe: the probe taken; traces: the traces it made added
+#define SND_PLACE_TRIES          4
+	//puncho - NPB r1: (AXNPB-O-3, -C-2, -N-2) tries: the kept probes traced, nearest first, at most SND_PLACE_KEPT (the listener's
+	// all, a sound's SND_PLACE_TRIES; 0 none: the trace-free label, the nearest alone kept). reached: one of them was seen, or none
+	// was tried; with none seen the nearest's room is still returned and the caller decides (he keeps his P). blocked: a test beside
+	// each trace (the shut doors' windings, snd_occlusion.cpp), NULL none
+#define SND_PLACE_KEPT           16
+	bool                     HasOpeningsAll() const;
+	int                      PlaceLabel( const idVec3& pos, int tries, int& probe, int& traces, bool& reached, sndSegmentBlocked_t blocked = NULL,
+										 const void* blockedContext = NULL ) const;
+	int                      PlaceTableBytes() const;
+	int                      PlaceTableEntries() const;
+	//puncho end
 	int                      NumDoors() const;
 	const sndBakeDoor_t*     GetDoors() const;
 	const char*              GetDoorName( int door ) const;     // "" when out of range
@@ -152,7 +189,16 @@ private:
 	int    numGroups = 0;                //puncho - PB2a: SndBakeStep1's, set at step 10 of the load
 	//puncho - TE7f: BAK_STATICS (into the block, set at step 10) and the placed statics (Mem_Alloc16, freed by DeleteAcoustics)
 	sndStaticsView_t statics = {};  sndPlacedStatic_t* placedStatics = NULL;  int numPlacedStatics = 0;  bool staticsPlaced = false;
-	byte*  graph;                       // one Mem_Alloc16: edges, area records, states, door uses
+	//puncho - NPA: into the block, set at step 10; the read count is the accessor's
+	const sndBakeKeys_t* bakeKeys = NULL;  const sndBakeOpening_t* openingsAll = NULL;  int numOpeningsAll = 0;  mutable int openingsAllRead = 0;
+	const int16* zoneFoa = NULL;  int zoneFoaBins = 0;
+	//puncho - NPB: (A review, AXNPA-C-1) the rows table, the load's handed on at step 10 (mixer build), freed by DeleteAcoustics
+	acousticRows_t*  rows = NULL;  unsigned int rowsSerial = 0;
+	//puncho - NPB: the place table (BuildPlaceTable, step 10; Mem_Alloc16, freed by DeleteAcoustics): the buckets, then the entries
+	void   BuildPlaceTable();
+	byte*  placeTable = NULL;  int placeTableBytes = 0;  const int32* placeBuckets = NULL;  const int32* placeEntries = NULL;
+	int    numPlaceBuckets = 0, numPlaceEntries = 0;
+	byte*  graph;                     // one Mem_Alloc16: edges, area records, states, door uses
 	sndPortalEdge_t* edges;  sndPortalArea_t* areaEdges;  uint8* states;  uint8* doorUse;
 	int    numEdges, numPortals, maxAreaEdges, maxAreaEdgesArea;
 	bool   statesChanged, armed;
@@ -252,6 +298,68 @@ ID_INLINE int idSoundAcoustics::NumOpenings() const
 ID_INLINE const sndBakeOpening_t* idSoundAcoustics::GetOpenings() const
 {
 	return openings;
+}
+//puncho end
+
+//puncho start - NPA
+ID_INLINE const sndBakeKeys_t* idSoundAcoustics::GetBakeKeys() const
+{
+	return bakeKeys;
+}
+
+ID_INLINE bool idSoundAcoustics::UseRows() const
+{
+	return bakeKeys != NULL && bakeKeys->useRows != 0;
+}
+
+ID_INLINE bool idSoundAcoustics::GetZoneFoa( int zone, const int16*& data, int& numBins ) const
+{
+	if( zoneFoa == NULL || zoneFoaBins <= 0 || zone < 0 || zone >= numZones )
+	{
+		data = NULL;
+		numBins = 0;
+		return false;
+	}
+	data = zoneFoa + ( size_t )zone * SND_ZONE_FOA_DIRS * SND_NUM_BANDS * zoneFoaBins;
+	numBins = zoneFoaBins;
+	return true;
+}
+
+ID_INLINE int idSoundAcoustics::NumOpeningsAll() const
+{
+	return numOpeningsAll;
+}
+
+ID_INLINE const sndBakeOpening_t* idSoundAcoustics::GetOpeningAll( const int opening ) const
+{
+	if( opening < 0 || opening >= numOpeningsAll )
+	{
+		return NULL;
+	}
+	openingsAllRead++;
+	return &openingsAll[opening];
+}
+
+ID_INLINE int idSoundAcoustics::OpeningsAllRead() const
+{
+	return openingsAllRead;
+}
+//puncho end
+
+//puncho start - NPB
+ID_INLINE bool idSoundAcoustics::HasOpeningsAll() const
+{
+	return bakeKeys != NULL && bakeKeys->openingsAll != 0;
+}
+
+ID_INLINE int idSoundAcoustics::PlaceTableBytes() const
+{
+	return placeTableBytes;
+}
+
+ID_INLINE int idSoundAcoustics::PlaceTableEntries() const
+{
+	return numPlaceEntries;
 }
 //puncho end
 
@@ -509,5 +617,22 @@ ID_INLINE uint64 idSoundAcoustics::GetCompileId() const
 {
 	return GetHeader().compileId;
 }
+
+//puncho start - NPA: (NP-DESIGN r1 A2) the rows of the armed bake, snd_acoustics.cpp. Read at each load that reaches step 7
+// with a bake whose keys ask for rows (acoustics/rows.txt, fs_savepath first), freed at the next load, at every off of the load
+// and in DeleteAcoustics (unload, failed load, the world's destructor). Main thread only
+struct acousticNumbers_t;
+class idMaterial;
+// a material's numbers for the wall rays: useRows false is AcousticResolveNumbers' own rule; true its rows line by name, through
+// a table by material pointer filled on first sight and emptied at every arm, disarm and decl reload (c_declReloads). false:
+// material NULL
+//puncho - NPB: (A review, AXNPA-C-1, AXNPA-N-1) the table is the bake object's own (idSoundAcoustics::Rows, NULL when its keys ask
+// for none); the pointer table is keyed by its serial too, so another object's table, a new one or a reparsed decl file empties it
+bool	SndAcousticRows_Resolve( const idMaterial* material, const idSoundAcoustics* acoustics, acousticNumbers_t& out );
+// every live rows table's allocations (3 a table: its record, text and rows; the load slots' and the objects', every world's) and
+// one object's lines, for listAcoustics and the leak gate
+int		SndAcousticRows_Allocations();
+int		SndAcousticRows_Lines( const idSoundAcoustics* acoustics );
+//puncho end
 
 #endif /* !__SND_ACOUSTICS_H__ */

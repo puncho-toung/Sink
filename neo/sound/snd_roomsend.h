@@ -70,9 +70,15 @@ struct sndRoomLawIn_t
 	float			taperP;				// T( p ) on a valid foreign path to a distinct P; 0: no coupled send
 	float			coupledExcessDb;	// B( xC ), the path's physical excess, doors included; <= 0
 	float			target;				//puncho - DL5a r2 (AXDL5A-6): the window's target (1, T( d ) or 0)
+	//puncho - CR45 (CR5; R1, R5): the falls: the source tap's (its room's at r) and the coupled tap's (P's from its entry, and the
+	// sound room's at its exit under the fixed share)
+	//puncho - CR45 r1 (F3, AXCR45B-O-1, -N-1): as linear cuts, 1 - F, in [ 0, 1 ): 0 is still unity, so a zeroed record is
+	// still today's, and a tap takes ( 1 - cut ) by a branch with no exponential (R1's purpose kept, its dB letter not)
+	float			fallCut;
+	float			coupledFallCut;
 	bool			energy;
 	unsigned char	flags;				//puncho - DL5a r2 (AXDL5A-6): the window's SND_ROOMLAW_* and _PUBLISHED
-	unsigned char	pad[2];
+	short			spillZonePlus1;		//puncho - NPE: 0 none, S+1 own-room sound spilling its coupled tap into room S
 };
 struct sndRoomWindow_t
 {
@@ -112,6 +118,7 @@ struct sndRoomRecord_t
 	int						traversal;		// R3b3 round 2 (AXR3b3S-5): the world loop's visit of this update, -1 none
 	sndRoomLawIn_t			law;			//puncho - DL5a (R-DL-8, R-DL-9): reset with the record
 	//puncho - DL5a r2 (AXDL5A-8): no window here (the channel's roomWindow): the record is 128 B, all of it reset
+	//puncho - CR45 (R13): 144 B with the law's two falls (136 before): the assert below, 0 B to spare
 };
 
 // R-R3-31: the level cache's step. kind an SND_ROOMLEVEL_*; getterSuccess B2's GetZoneIR and ReadStoredLevels, B1's
@@ -245,7 +252,7 @@ static inline bool		SndRoomWants_PrevHold( int prev, int P, bool prevLive, int u
 static inline bool		SndRoomWants_Fed( bool hasEligibleSource, double sumW2 );
 static inline int		SndRoomWants_Merge( const sndRoomMergeIn_t& in, sndRoomMergeWant_t* out, int capacity );
 static inline unsigned char	SndRoomSend_Slots( int sourceZone, int P, int ownSlot, int pSlot, int fallbackZone, int fallbackSlot,
-		bool fallbackAllowed );
+		bool fallbackAllowed, int spillZone = -1, int spillSlot = -1 );
 static inline int		SndRoomSend_NextLastLiveP( int lastLiveP, int P, bool pLive, bool pFailed );
 
 /*
@@ -420,6 +427,20 @@ static_assert( sizeof( sndRoomRecord_t ) <= 144, "C-R3-15: the channel's record 
 #define SND_ROOMLAW_PUBLISHED			8
 static_assert( SND_ROOMCAP_I_DISTANCE_LAW < RSH_I_COUNT && RSC_I_LAW_FLAGS < RSC_I_COUNT && RSC_F_LAW_XC < RSC_F_COUNT,
 			   "DL5a r2: the law's capture fields in spare places" );
+//puncho end
+//puncho start - CR45 (R14): written only while a switch is on, so both off capture and print as build 185. The head: on (1), the
+// latched law, scale and fall; a candidate: the share it took (-1 the fixed one), its two falls (dB), the r of its source
+// tap's fall (m) and the exit it read (SND_ROOMEXIT_*), in spare places
+#define RSH_F_CR45_ON					( RSH_F_FADE_MS + 1 )
+#define RSH_F_CR45_LAW					( RSH_F_FADE_MS + 2 )
+#define RSH_F_CR45_SCALE				( RSH_F_FADE_MS + 3 )
+#define RSH_F_CR45_FALL					( RSH_F_FADE_MS + 4 )
+#define RSC_F_CR45_SHARE				( RSC_F_LAW_XC + 1 )
+#define RSC_F_CR45_FALL					( RSC_F_LAW_XC + 2 )
+#define RSC_F_CR45_COUPLED_FALL			( RSC_F_LAW_XC + 3 )
+#define RSC_F_CR45_R					( RSC_F_LAW_XC + 4 )
+#define RSC_F_CR45_KIND					( RSC_F_LAW_XC + 5 )
+static_assert( RSH_F_CR45_FALL < RSH_F_COUNT && RSC_F_CR45_KIND < RSC_F_COUNT, "CR45: the capture fields in spare places" );
 //puncho end
 
 // a snapshot as reverb holds it; the emitter prints it through print, which ends a line at "\n"
@@ -1325,7 +1346,7 @@ static inline int SndRoomWants_Merge( const sndRoomMergeIn_t& in, sndRoomMergeWa
 // R-R3-48: own = SlotOfZone( sourceZone ) + 1 (0 none); coupled = SlotOfZone( P ) + 1, else the fallback's while R-R3-50
 // allows it and it is not the source's own room, else 15 (none); none for a source in P. Bits 0-3 own, 4-7 coupled
 static inline unsigned char SndRoomSend_Slots( const int sourceZone, const int P, const int ownSlot, const int pSlot,
-		const int fallbackZone, const int fallbackSlot, const bool fallbackAllowed )
+		const int fallbackZone, const int fallbackSlot, const bool fallbackAllowed, const int spillZone, const int spillSlot )
 {
 	const int own = ( ownSlot >= 0 && ownSlot < SND_ROOM_PUB_IDENTITIES ) ? ownSlot + 1 : 0;
 	int coupled = 15;
@@ -1339,6 +1360,11 @@ static inline unsigned char SndRoomSend_Slots( const int sourceZone, const int P
 		{
 			coupled = fallbackSlot + 1;
 		}
+	}
+	else if( spillZone >= 0 && spillZone != sourceZone && spillSlot >= 0 && spillSlot < SND_ROOM_PUB_IDENTITIES && spillSlot != ownSlot )
+	{
+		//puncho - NPE: a sound in P routes its unused coupled nibble to its spill neighbour's live slot
+		coupled = spillSlot + 1;
 	}
 	return ( unsigned char )( own | ( coupled << 4 ) );
 }
@@ -1580,10 +1606,178 @@ static inline float SndRoomLaw_CleanTap( const float g )
 			-SND_ROOMLAW_TAP_MAX : g ) );
 }
 
+//puncho start - CR45 (CR4, CR5; DR-790 to DR-794): the doorway's share and the fall inside a room, plain.
+// A room's absorption A = 0.544 l^3 / T, m^2 (its record's mean free path l and mid decay T; Eyring's exponent 0.0403 l / T
+// on a cube's 13.5 l^2). The share's own part s = sqrt( S / ( S + A ) ), S the area of the opening its route leaves by,
+// held to SND_ROOMCOUPLE_FLOOR .. SND_ROOMCOUPLE_CEILING (DR-794); the near part n = 0.5 S / ( S + 2 pi r^2 ), r the sound's
+// metres to that opening (R7); the coupled share c = min( 1, m sqrt( s^2 F^2 + n ) ), F the sound room's fall at its exit,
+// none on n (R5). Barron's fall F( r, T ) = exp( -0.02 f r / T ) is kept as dB, 20 log10 F = -0.1737 f r / T, held at -12
+// (R3's place hold), and 0 dB is unity: a zeroed record never silences (R1). R9: l, T or S not above 0 or not finite gives
+// the fixed share and F 1 (A and s 0 here, the callers' "none"). Fixtures: CR/test/cr45fix
+#define SND_ROOMCOUPLE_FLOOR		0.125f			// DR-794: -12 dB against the fixed half (the inflated mean free paths)
+#define SND_ROOMCOUPLE_CEILING		0.707f			// DR-794: k at most 0.5, +3 dB (an extra room charged its group's exit)
+#define SND_ROOMFALL_FLOOR_DB		( -12.0f )		// F at least 0.2512
+#define SND_ROOMFALL_DB_PER_RT		( -0.173717793f )	// 20 log10( exp( -0.02 ) ): dB a metre over a second of decay
+#define SND_ROOMFALL_DB_TO_LN		0.115129255f	// ln( 10 ) / 20
+
+// A, m^2; 0 (none) when l or T is not above 0 or not finite
+static inline float SndRoomCouple_Absorb( const float l, const float T )
+{
+	if( !SndRoomSend_Finite( l ) || !SndRoomSend_Finite( T ) || !( l > 0.0f ) || !( T > 0.0f ) )
+	{
+		return 0.0f;
+	}
+	const float A = 0.544f * l * l * l / T;
+	return ( SndRoomSend_Finite( A ) && A > 0.0f ) ? A : 0.0f;
+}
+
+// s, held to the floor and the ceiling; 0 (none) when S or A is not above 0 or not finite
+static inline float SndRoomCouple_Own( const float S, const float A )
+{
+	if( !SndRoomSend_Finite( S ) || !SndRoomSend_Finite( A ) || !( S > 0.0f ) || !( A > 0.0f ) )
+	{
+		return 0.0f;
+	}
+	const float s = sqrtf( S / ( S + A ) );
+	return ( s < SND_ROOMCOUPLE_FLOOR ) ? SND_ROOMCOUPLE_FLOOR : ( ( s > SND_ROOMCOUPLE_CEILING ) ? SND_ROOMCOUPLE_CEILING : s );
+}
+
+// n from the sound's squared metres to the opening; 0 when S is not above 0 or r2 not a finite square
+//puncho - CR45 r1 (F4, AXCR45B-N-6): and 0 when the denominator is not finite (a square past float's range)
+static inline float SndRoomCouple_Near( const float S, const float r2 )
+{
+	if( !SndRoomSend_Finite( S ) || !SndRoomSend_Finite( r2 ) || !( S > 0.0f ) || !( r2 >= 0.0f ) )
+	{
+		return 0.0f;
+	}
+	const float den = S + 6.28318531f * r2;
+	return ( SndRoomSend_Finite( den ) && den > 0.0f ) ? 0.5f * S / den : 0.0f;
+}
+
+// c = min( 1, m sqrt( s^2 F^2 + n ) ), F the gain of the sound room's fall; 0 when s or m is not above 0 or not finite
+//puncho - CR45 r1 (F4, AXCR45B-N-6): a fall not finite or not above 0 counts 1, an n not finite or below 0 counts 0, and a c not
+// finite is 0, so no NaN turns into 1
+static inline float SndRoomCouple_Share( const float s, const float fallIn, const float nIn, const float m )
+{
+	if( !SndRoomSend_Finite( s ) || !SndRoomSend_Finite( m ) || !( s > 0.0f ) || !( m > 0.0f ) )
+	{
+		return 0.0f;
+	}
+	const float fall = ( SndRoomSend_Finite( fallIn ) && fallIn > 0.0f ) ? fallIn : 1.0f;
+	const float n = ( SndRoomSend_Finite( nIn ) && nIn >= 0.0f ) ? nIn : 0.0f;
+	const float c = m * sqrtf( s * s * fall * fall + n );
+	return !SndRoomSend_Finite( c ) ? 0.0f : ( ( c < 1.0f ) ? c : 1.0f );
+}
+
+// Barron's fall at r metres in a room of 1 / T invT, at scale f, dB; 0 (unity) when any is not above 0 or not finite. The
+// exponent is held at the floor before any exponential is taken (R9)
+static inline float SndRoomFall_Db( const float rM, const float invT, const float f )
+{
+	if( !SndRoomSend_Finite( rM ) || !SndRoomSend_Finite( invT ) || !SndRoomSend_Finite( f ) || !( rM > 0.0f ) || !( invT > 0.0f ) || !( f > 0.0f ) )
+	{
+		return 0.0f;
+	}
+	const float db = SND_ROOMFALL_DB_PER_RT * f * rM * invT;
+	return ( db > SND_ROOMFALL_FLOOR_DB ) ? db : SND_ROOMFALL_FLOOR_DB;		// an overflow's -inf held too
+}
+
+// a fall's gain (R1): exp only below 0 and finite, by a branch; 0 and a value not a number are exactly 1 and never multiply
+static inline float SndRoomFall_Gain( const float db )
+{
+	return ( db < 0.0f && SndRoomSend_Finite( db ) ) ? expf( db * SND_ROOMFALL_DB_TO_LN ) : 1.0f;
+}
+
+//puncho start - CR45 r1 (F3; AXCR45B-O-1, -C-3, -N-1, -N-2): no transcendental call while a value rests. A gain memo keeps the dB it
+// was last asked for and its linear cut, 1 - 10^( dB / 20 ): an exp only when the dB moves. Zeroed it is 0 dB, cut 0 (unity), so a
+// new channel's memo is right as it stands. A log memo keeps the gain last asked for and its dB: a log only when the gain moves
+struct sndRoomGainMemo_t
+{
+	float			db;
+	float			cut;
+};
+struct sndRoomLogMemo_t
+{
+	float			gain;				// 0: none asked yet (a gain is asked only above 0)
+	float			db;
+};
+static inline float SndRoomGain_Cut( sndRoomGainMemo_t& m, const float db )
+{
+	if( !( db == m.db ) )
+	{
+		m.db = db;
+		m.cut = 1.0f - SndRoomFall_Gain( db );		// a dB not finite or at least 0: cut 0
+	}
+	return m.cut;
+}
+static inline float SndRoomGain_Db( sndRoomLogMemo_t& m, const float gain )
+{
+	if( !( gain == m.gain ) )
+	{
+		m.gain = gain;
+		m.db = ( gain > 0.0f && SndRoomSend_Finite( gain ) ) ? 20.0f * log10f( gain ) : SND_ROOMFALL_FLOOR_DB;
+	}
+	return m.db;
+}
+
+// F3 (AXCR45B-O-2): n is skipped where it cannot move c by 0.05 dB: the sound is at least max( r - R, 0 ) from the winding (r to the
+// exit's point, R the winding's farthest point from it), so n is at most 0.5 S / ( S + 2 pi that^2 ); under 1 % of s^2 F^2, c moves
+// by under 0.043 dB. True: n is needed
+static inline bool SndRoomCouple_NearCounts( const float S, const float rUnits, const float radiusUnits, const float unitsToM, const float s,
+		const float fall )
+{
+	const float gap = ( rUnits > radiusUnits ) ? ( rUnits - radiusUnits ) * unitsToM : 0.0f;
+	return SndRoomCouple_Near( S, gap * gap ) >= 0.01f * s * s * fall * fall;
+}
+
+// F1 (AXCR45B-O-3, -C-1, -N-4): the exit a channel reads. FRESH: made by the last preparation for this P since the last cut, arm or
+// update with both switches off (from). LAST: made since then, for another P or by an earlier preparation. Else the room's smallest
+// exit, or none. An exit from before from is never read
+static inline int SndRoomExit_Kind( const unsigned int serial, const unsigned int prepSerial, const unsigned int from, const int exitP,
+									const int P, const bool hasSmallest )
+{
+	const bool current = serial != 0 && serial >= from;
+	if( current && serial == prepSerial && P >= 0 && exitP == P )
+	{
+		return 0;		// SND_ROOMEXIT_FRESH (snd_reverb.h)
+	}
+	if( current )
+	{
+		return 1;		// SND_ROOMEXIT_LAST
+	}
+	return hasSmallest ? 2 : 3;		// SND_ROOMEXIT_SMALLEST, SND_ROOMEXIT_FIXED
+}
+
+// F1: an exit's point gives r only when the exit was made for this P (its point is on this P's route); else the straight distance
+static inline bool SndRoomExit_PointGivesR( const int kind, const int exitP, const int P )
+{
+	return ( kind == 0 || kind == 1 ) && P >= 0 && exitP == P;
+}
+
+// F1, F2 (AXCR45B-C-2, -N-5): a channel's glides are forgotten at a cut, the arm, its first step, a gap in its steps (a menu stay is
+// forgotten by the world), a new epoch (s_restart, a lost device) or a new zone of its sound
+static inline bool SndRoomGlide_Snap( const bool cut, const unsigned int lastSerial, const unsigned int serial, const unsigned int lastEpoch,
+									  const unsigned int epoch, const int lastZone, const int zone )
+{
+	return cut || lastSerial == 0 || lastSerial + 1u != serial || lastEpoch != epoch || lastZone != zone;
+}
+
+// F1: what a glide does with this update's value. A FRESH value steps it (and seeds it when it holds none). Any other never seeds or
+// moves it: a glide holding a value holds it; with none the value plays for this update alone, and the next FRESH one seeds it
+enum { SND_ROOMGLIDE_STEP = 0, SND_ROOMGLIDE_HOLD = 1, SND_ROOMGLIDE_PLAY = 2 };
+static inline int SndRoomGlide_Action( const bool holds, const bool fresh )
+{
+	return fresh ? SND_ROOMGLIDE_STEP : ( holds ? SND_ROOMGLIDE_HOLD : SND_ROOMGLIDE_PLAY );
+}
+//puncho end
+//puncho end
+
 static inline bool SndRoomLaw_InputValid( const sndRoomLawIn_t& law )
 {
+	//puncho - CR45 (R1): and the two falls, finite and at most 0 (0, a zeroed record's, is unity)
+	//puncho - CR45 r1 (F3): as cuts, finite, at least 0 (0 unity) and under 1 (a fall never silences)
 	return SndRoomSend_Unit( law.window ) && SndRoomSend_Unit( law.taperP ) && SndRoomSend_Finite( law.coupledExcessDb ) &&
-		   law.coupledExcessDb <= 0.0f;
+		   law.coupledExcessDb <= 0.0f && SndRoomSend_Finite( law.fallCut ) && law.fallCut >= 0.0f && law.fallCut < 1.0f &&
+		   SndRoomSend_Finite( law.coupledFallCut ) && law.coupledFallCut >= 0.0f && law.coupledFallCut < 1.0f;
 }
 
 // R-DL-9: SndRoomSend_BeyondReach split under the law. The dry and the radial foreign window end at d >= E, the coupled
@@ -1716,6 +1910,20 @@ static inline float SndRoomLaw_Window( sndRoomWindow_t& w, const bool own, const
 	return window;
 }
 
+// Listener-own doorway swap carry: starts the new own-room window at the prior room's spill share and glides to target.
+static inline float SndRoomLaw_WindowSwap( sndRoomWindow_t& w, const float startVal, const float target, const int zone,
+										   const unsigned int epoch, const unsigned int serial )
+{
+	const float window = SndRoomSend_Unit( startVal ) ? startVal : target;
+	w.value = window;
+	w.epoch = epoch;
+	w.serial = serial;
+	w.zone = zone;
+	w.own = 1;
+	w.flags = ( window != target ) ? ( unsigned char )( SND_ROOMLAW_CARRYING | SND_ROOMLAW_SEEDED ) : 0;
+	return window;
+}
+
 //puncho - DL5a r2 (AXDL5A-1): H1 published this estimate's window with the voice it admitted (SetRoomSends), under the
 // record's zone, epoch and serial; only that may seed the next serial's carry
 static inline void SndRoomLaw_Note( sndRoomWindow_t& w, const int zone, const unsigned int epoch, const unsigned int serial )
@@ -1753,8 +1961,13 @@ static inline bool SndRoomOwnPub_Matches( const sndRoomOwnPub_t& p, const int zo
 // double, cast once: a lone dry or wet keys at itself exactly), each tap (G window; c level T( p )) through
 // SndRoomLaw_CleanTap before s and the IR or route. A failed dry conversion (L( pre ) not finite: a +768 dB clamped
 // shader) is an invalid estimate before any wet: key 0 (-999 dB), no power. Fixture: admit.power.*, .cap.*, .overflow.*
-static inline void SndRoomLaw_Estimate( const sndRoomSendIn_t& in, const sndRoomLawIn_t& law, sndRoomSendEstimate_t& est )
+static inline void SndRoomLaw_Estimate( const sndRoomSendIn_t& in, const sndRoomLawIn_t& law, sndRoomSendEstimate_t& est,
+										float* coupledWetPower = NULL )
 {
+	if( coupledWetPower != NULL )
+	{
+		*coupledWetPower = 0.0f;
+	}
 	SndRoomSend_ResetEstimate( in.preCushionDb, est );
 	float D = 0.0f;
 	if( !SndRoomSend_DryTarget( in.preCushionDb, 0.0f, in.beyondReach, in.unclamped, D ) )
@@ -1776,13 +1989,18 @@ static inline void SndRoomLaw_Estimate( const sndRoomSendIn_t& in, const sndRoom
 	const float g = SndRoomLaw_Clamp( SndRoomSend_L( in.fadeDb ), in.unclamped );
 	const float root = sqrtf( in.irSource * in.routeEnergy );
 	//puncho - DL5b r2 (AXDL5B-2): each completed tap through the mixer's contract before s and the IR or route
-	const float W = in.send * SndRoomLaw_CleanTap( g * law.window ) * root;
+	//puncho - CR45 (R1): each tap's fall by a branch, so 0 dB is today's product bit for bit
+	//puncho - CR45 r1 (F3): the cut, 0 unity, by the same branch: no exponential
+	const float tapW = ( law.fallCut > 0.0f ) ? g * law.window * ( 1.0f - law.fallCut ) : g * law.window;
+	const float W = in.send * SndRoomLaw_CleanTap( tapW ) * root;
 	float C = 0.0f;
 	bool ok = SndRoomSend_Finite( D ) && SndRoomSend_Finite( g ) && SndRoomSend_Finite( root ) && SndRoomSend_Finite( W );
-	if( ok && !in.sameRoom && law.taperP > 0.0f )
+	if( ok && ( !in.sameRoom || law.spillZonePlus1 > 0 ) && law.taperP > 0.0f )
 	{
 		const float level = SndRoomLaw_Clamp( SndRoomSend_L( in.fadeDb + law.coupledExcessDb ), in.unclamped );
-		C = in.send * SndRoomLaw_CleanTap( in.coupled * level * law.taperP ) * sqrtf( in.irListener );
+		const float tapC = in.coupled * level * law.taperP;
+		C = in.send * SndRoomLaw_CleanTap( ( law.coupledFallCut > 0.0f ) ? tapC * ( 1.0f - law.coupledFallCut ) : tapC ) *
+			sqrtf( in.irListener );
 		ok = SndRoomSend_Finite( level ) && SndRoomSend_Finite( C );
 	}
 	const float sum = W * W + C * C;
@@ -1798,6 +2016,10 @@ static inline void SndRoomLaw_Estimate( const sndRoomSendIn_t& in, const sndRoom
 	est.keyGain = gain;
 	est.w = 0.0f;		// the stock law's weight; none here
 	est.sourceWetPower = W * W;
+	if( coupledWetPower != NULL )
+	{
+		*coupledWetPower = C * C;
+	}
 	est.valid = true;
 }
 
@@ -1820,19 +2042,23 @@ static inline void SndRoomLaw_Evaluate( const sndRoomSendIn_t& in, const sndRoom
 	}
 	const float gDb = in.fadeDb + volumeAdd;
 	const float g = SndRoomLaw_Clamp( SndRoomSend_L( gDb ), in.unclamped );
-	const float source = g * law.window;
-	bool ok = SndRoomSend_Finite( gDb ) && SndRoomSend_Finite( g ) && SndRoomSend_Finite( source );
+	const float cutDb = postCushionDb - in.preCushionDb;
+	const float cutRaw = SndRoomSend_L( cutDb );
+	const float cut = ( cutRaw < 1.0f ) ? cutRaw : 1.0f;
+	//puncho - CR45 (R1): each tap's fall by a branch, so 0 dB is today's product bit for bit
+	//puncho - CR45 r1 (F3): the cut by the same branch; apply cushion cut symmetrically to own & coupled sends
+	const float source = ( ( law.fallCut > 0.0f ) ? g * law.window * ( 1.0f - law.fallCut ) : g * law.window ) * cut;
+	bool ok = SndRoomSend_Finite( gDb ) && SndRoomSend_Finite( g ) && SndRoomSend_Finite( cutDb ) && SndRoomSend_Finite( cut ) &&
+			  SndRoomSend_Finite( source );
 	float coupled = 0.0f;
-	if( ok && !in.sameRoom && law.taperP > 0.0f )
+	if( ok && ( !in.sameRoom || law.spillZonePlus1 > 0 ) && law.taperP > 0.0f )
 	{
 		const float cDb = gDb + law.coupledExcessDb;
 		const float level = SndRoomLaw_Clamp( SndRoomSend_L( cDb ), in.unclamped );
-		const float cutDb = postCushionDb - in.preCushionDb;
-		const float cut = SndRoomSend_L( cutDb );
 		// q: 1 where the cushion did nothing ( L( 0 ) = 1 ), else its own cut
-		coupled = in.coupled * level * law.taperP * ( ( cut < 1.0f ) ? cut : 1.0f );
-		ok = SndRoomSend_Finite( cDb ) && SndRoomSend_Finite( level ) && SndRoomSend_Finite( cutDb ) && SndRoomSend_Finite( cut ) &&
-			 SndRoomSend_Finite( coupled );
+		const float tapC = in.coupled * level * law.taperP * cut;
+		coupled = ( law.coupledFallCut > 0.0f ) ? tapC * ( 1.0f - law.coupledFallCut ) : tapC;
+		ok = SndRoomSend_Finite( cDb ) && SndRoomSend_Finite( level ) && SndRoomSend_Finite( coupled );
 	}
 	if( !ok )
 	{
@@ -1864,7 +2090,7 @@ struct sndRoomPubVoice_t
 };
 static inline void SndRoomPub_Voice( const bool stampCurrent, const int sourceZone, const int P, const int ownSlot, const int pSlot,
 									 const int fallbackZone, const int fallbackSlot, const bool fallbackAllowed, const float cmdSend,
-									 const float cmdCoupled, sndRoomPubVoice_t& out )
+									 const float cmdCoupled, sndRoomPubVoice_t& out, const int spillZone = -1, const int spillSlot = -1 )
 {
 	out.sendSlots = ( unsigned char )( ( SND_ROOMPUB_SLOT_NONE << 4 ) | SND_ROOMPUB_SLOT_NONE );
 	out.sendGain = 0.0f;
@@ -1875,7 +2101,8 @@ static inline void SndRoomPub_Voice( const bool stampCurrent, const int sourceZo
 	{
 		return;
 	}
-	const unsigned char slots = SndRoomSend_Slots( sourceZone, P, ownSlot, pSlot, fallbackZone, fallbackSlot, fallbackAllowed );
+	const unsigned char slots = SndRoomSend_Slots( sourceZone, P, ownSlot, pSlot, fallbackZone, fallbackSlot, fallbackAllowed,
+								spillZone, spillSlot );
 	const int ownBits = slots & 15;
 	const int coupledBits = slots >> 4;
 	out.sendSlots = ( unsigned char )( ( coupledBits << 4 ) | ( ( ownBits != 0 ) ? ownBits : SND_ROOMPUB_SLOT_NONE ) );

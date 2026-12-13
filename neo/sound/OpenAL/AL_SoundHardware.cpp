@@ -293,11 +293,17 @@ void idSoundHardware_OpenAL::Shutdown()
 
 	alcMakeContextCurrent( NULL );
 
-	alcDestroyContext( openalContext );
-	openalContext = NULL;
+	if( openalContext != NULL )
+	{
+		alcDestroyContext( openalContext );
+		openalContext = NULL;
+	}
 
-	alcCloseDevice( openalDevice );
-	openalDevice = NULL;
+	if( openalDevice != NULL )
+	{
+		alcCloseDevice( openalDevice );
+		openalDevice = NULL;
+	}
 
 	/*
 	if( vuMeterRMS != NULL )

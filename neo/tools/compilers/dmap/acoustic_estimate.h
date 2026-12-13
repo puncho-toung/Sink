@@ -85,6 +85,10 @@ struct acousticAreaSums_t
 // 1. R-SB2-15, -31, -32, -16, -17, -18, -19. histogram = channel 0 of the three bands, band-major, numBins each.
 // Fills reverb (clamped, then quantised) and returns flag bits 1 to 5; bit 0 is left 0.
 uint32	AcousticEstimateProbe( const float* histogram, int numBins, uint32 segments, uint64 segmentMm, uint64 ceilingPathMm, sndReverb_t& reverb );
+//puncho - NPA: (NP-DESIGN r1 A3, acoustic_fitLate) 1: every estimate after it (probes, areas, zones, rooms) fits the window -5 to
+// -25 dB under the Schroeder curve's value at 80 ms, today's window when that one's points span under 10 dB, and the sparse
+// test's peak is taken from bin 2. The bake sets it before its first estimate and 0 on every path out; 0 is today's, bit for bit
+void	AcousticEstimate_SetFitLate( int fitLate );
 
 // the running sums of R-SB2-20 and R-SB2-22: zeroed for numAreas areas of numBins bins
 void	AcousticAreaSums_Begin( acousticAreaSums_t& sums, int numAreas, int numBins );

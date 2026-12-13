@@ -76,11 +76,87 @@ idAnimManager				animationLib;
 idGameLocal					gameLocal;
 idGame* 					game = &gameLocal;	// statically pointed at an idGameLocal
 
-const char* idGameLocal::sufaceTypeNames[ MAX_SURFACE_TYPES ] =
+/*
+===================
+idGameLocal::GetSurfaceTypeString
+===================
+*/
+const char* idGameLocal::GetSurfaceTypeString( const idDict& dict, const char* prefix, surfTypes_t type, bool useFootstepSuffix ) const
 {
-	"none",	"metal", "stone", "flesh", "wood", "cardboard", "liquid", "glass", "plastic",
-	"ricochet", "surftype10", "surftype11", "surftype12", "surftype13", "surftype14", "surftype15"
-};
+	const surfTypeInfo_t& info = idMaterial::GetSurfaceTypeInfo( type );
+	const char* primaryName = useFootstepSuffix ? info.footstepSuffix : info.name;
+	const char* val = "";
+	if( primaryName != NULL && primaryName[0] != '\0' )
+	{
+		const idStr key = va_str( "%s%s", prefix, primaryName );
+		val = dict.GetString( key.c_str() );
+	}
+	if( val[0] == '\0' && info.legacySurfType != info.type )
+	{
+		const surfTypeInfo_t& legacy = idMaterial::GetSurfaceTypeInfo( info.legacySurfType );
+		const char* legacyName = useFootstepSuffix ? legacy.footstepSuffix : legacy.name;
+		if( legacyName != NULL && legacyName[0] != '\0' )
+		{
+			const idStr legacyKey = va_str( "%s%s", prefix, legacyName );
+			val = dict.GetString( legacyKey.c_str() );
+		}
+	}
+	return val;
+}
+
+/*
+===================
+idGameLocal::GetSurfaceTypeString
+===================
+*/
+const char* idGameLocal::GetSurfaceTypeString( const idDict& primary, const idDict& secondary, const char* prefix, surfTypes_t type ) const
+{
+	const surfTypeInfo_t& info = idMaterial::GetSurfaceTypeInfo( type );
+	const idStr key = va_str( "%s%s", prefix, info.name );
+	const char* val = primary.GetString( key.c_str() );
+	if( val[0] == '\0' )
+	{
+		val = secondary.GetString( key.c_str() );
+	}
+	if( val[0] == '\0' && info.legacySurfType != info.type )
+	{
+		const surfTypeInfo_t& legacy = idMaterial::GetSurfaceTypeInfo( info.legacySurfType );
+		const idStr legacyKey = va_str( "%s%s", prefix, legacy.name );
+		val = primary.GetString( legacyKey.c_str() );
+		if( val[0] == '\0' )
+		{
+			val = secondary.GetString( legacyKey.c_str() );
+		}
+	}
+	return val;
+}
+
+/*
+===================
+idGameLocal::RandomSurfaceTypePrefix
+===================
+*/
+const char* idGameLocal::RandomSurfaceTypePrefix( const idDict& primary, const idDict& secondary, const char* prefix, surfTypes_t type )
+{
+	const surfTypeInfo_t& info = idMaterial::GetSurfaceTypeInfo( type );
+	const idStr key = va_str( "%s%s", prefix, info.name );
+	const char* val = primary.RandomPrefix( key.c_str(), random );
+	if( val[0] == '\0' )
+	{
+		val = secondary.RandomPrefix( key.c_str(), random );
+	}
+	if( val[0] == '\0' && info.legacySurfType != info.type )
+	{
+		const surfTypeInfo_t& legacy = idMaterial::GetSurfaceTypeInfo( info.legacySurfType );
+		const idStr legacyKey = va_str( "%s%s", prefix, legacy.name );
+		val = primary.RandomPrefix( legacyKey.c_str(), random );
+		if( val[0] == '\0' )
+		{
+			val = secondary.RandomPrefix( legacyKey.c_str(), random );
+		}
+	}
+	return val;
+}
 
 idCVar net_usercmd_timing_debug( "net_usercmd_timing_debug", "0", CVAR_BOOL, "Print messages about usercmd timing." );
 
@@ -2184,6 +2260,12 @@ void idGameLocal::MapShutdown()
 	}
 
 	MapClear( true );
+
+	if( common->IsGameDrivenLoad() && session->GetState() == idSession::LOADING && gameSoundWorld != NULL )
+	{
+		// Clear non-carried old-map emitters before InitFromMap rebuilds renderWorld portal areas
+		gameSoundWorld->ClearAllSoundEmitters();
+	}
 
 	common->UpdateLevelLoadPacifier();
 
@@ -4442,6 +4524,10 @@ void idGameLocal::RunDebugInfo()
 #endif
 			editEntities->DisplayEntities();
 #if defined( USE_SOUND_MIXER )
+		}
+		else
+		{
+			ImGuiTools::SoundEditor::Instance().DrawWorldDebug();
 		}
 #endif
 	}

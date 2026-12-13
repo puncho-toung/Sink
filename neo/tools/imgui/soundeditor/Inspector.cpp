@@ -320,8 +320,12 @@ void SoundEditor::DrawDefinitionInspector( bool busy )
 				ImGui::TextWrapped( "%s", skipped.c_str() );
 			}
 		}
-		ImGui::SetNextItemWidth( 120.0f );
-		ImGui::InputFloat( "metres##dleDefinitionReach", &defReachInput, 0.0f, 0.0f, "%g" );
+		ImGui::SetNextItemWidth( 130.0f );
+		ImGui::DragFloat( "m##dleDefinitionReach", &defReachInput, 0.25f, 0.5f, 500.0f, "%.2f" );
+		if( ImGui::IsItemHovered() )
+		{
+			ImGui::SetTooltip( "Drag or double-click to type reach in metres for all uses of this sound definition" );
+		}
 		ImGui::SameLine();
 		ImGui::BeginDisabled( busy || SndEnergy_Pending() );	//puncho - DLE r4 (AXDLE5-4): frozen while unverified
 		if( ImGui::Button( "Set reach" ) )
@@ -333,17 +337,22 @@ void SoundEditor::DrawDefinitionInspector( bool busy )
 		{
 			QueueDefinition( DLE_ACTION_DEF_CLEAR, target, 0.0f );
 		}
-		//puncho - DLE6 (R-DLE-8): DL's five presets, each a reach in metres for all uses
+		//puncho - DLE6 (R-DLE-8): DL's five presets, each a reach in metres for all uses (auto-wrap to fit panel width)
 		int count = 0;
 		const sndEnergyPreset_t* presets = soundSystem->GetEnergyPresets( count );
+		const float defWrapRight = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
 		for( int i = 0; i < count; i++ )
 		{
-			if( i > 0 )
+			const idStr lbl = va_str( "%s %gm##definitionPreset%d", presets[ i ].name, presets[ i ].metres, i );
+			const idStr vis = va_str( "%s %gm", presets[ i ].name, presets[ i ].metres );
+			const float btnW = ImGui::CalcTextSize( vis.c_str() ).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+			if( i > 0 && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + btnW <= defWrapRight )
 			{
 				ImGui::SameLine();
 			}
-			if( ImGui::Button( va( "%s %g m##definitionPreset%d", presets[ i ].name, presets[ i ].metres, i ) ) )
+			if( ImGui::Button( lbl.c_str() ) )
 			{
+				defReachInput = presets[ i ].metres;
 				QueueDefinition( DLE_ACTION_DEF_SET, target, presets[ i ].metres );
 			}
 		}
@@ -426,8 +435,11 @@ void SoundEditor::RefreshReadouts()
 	speakerReadoutChannel = false;
 	definitionReadout = false;
 	readoutDistanceM = 0.0;
+	selectedIsPlaying = false;
+	selectedIsTimerOn = false;
 	if( ( selected.worldEpoch != 0 || selected.spawnId != 0 ) && gameEdit->GetSpeakerDistance( selected, speakerInputs ) )
 	{
+		gameEdit->GetSpeakerPlayback( selected, selectedIsPlaying, selectedIsTimerOn );
 		idVec3 eye;
 		if( gameEdit->PlayerIsValid() )
 		{
@@ -456,8 +468,11 @@ void SoundEditor::RefreshReadouts()
 						 speakerInputs.legacyMaxM, speakerInputs.speakerM, speakerInputs.shaderM, speakerInputs.definition,
 						 speakerInputs.bypass, readoutMode, readoutDistanceM ), speakerResult );
 	}
+	// R-DLE-1: never parse/load unparsed sound shaders merely from hovering/selecting a browser row
+	// (calling FindSound outside level load permanently pins every browsed sample via SetNeverPurge)
 	const char* target = DefinitionTarget();
-	const idSoundShader* shader = ( target[ 0 ] != '\0' ) ? declManager->FindSound( target, false ) : NULL;
+	const idDecl* rawDecl = ( target[ 0 ] != '\0' ) ? declManager->FindDeclWithoutParsing( DECL_SOUND, target, false ) : NULL;
+	const idSoundShader* shader = ( rawDecl != NULL && rawDecl->GetState() == DS_PARSED ) ? static_cast<const idSoundShader*>( rawDecl ) : NULL;
 	if( shader != NULL )
 	{
 		const soundShaderParms_t* p = shader->GetParms();
@@ -466,6 +481,159 @@ void SoundEditor::RefreshReadouts()
 		definitionReadout = soundSystem->QueryDistance( SndEnergy_RawQuery( p->minDistance, p->maxDistance, 0.0f, p->energy,
 							readoutDefinition, ( p->soundShaderFlags & SSF_GLOBAL ) != 0, readoutMode, readoutDistanceM ), definitionResult );
 	}
+	// Update cached falloff curve in tic via SND_DISTANCE_QUERY_RESOLVED (zero QueryDistance calls in Draw)
+	if( speakerReadout )
+	{
+		const float reachF = ( float )speakerResult.reachM;
+		const float legacyMaxF = ( float )speakerResult.legacyMaxM;
+		const float maxRangeM = Max( 5.0f, Max( reachF, Max( legacyMaxF, ( float )readoutDistanceM ) ) * 1.15f );
+		const bool needRebuild = !curveCacheValid
+								 || curveCacheMode != readoutMode
+								 || curveCacheBypass != speakerResult.bypass
+								 || fabsf( curveCacheMaxRangeM - maxRangeM ) > 0.01f
+								 || curveCacheNearM != speakerResult.nearM
+								 || curveCacheReachM != speakerResult.reachM
+								 || curveCacheLegacyMinM != speakerResult.legacyMinM
+								 || curveCacheLegacyMaxM != speakerResult.legacyMaxM;
+		if( needRebuild )
+		{
+			curveCacheMode = readoutMode;
+			curveCacheBypass = speakerResult.bypass;
+			curveCacheMaxRangeM = maxRangeM;
+			curveCacheNearM = speakerResult.nearM;
+			curveCacheReachM = speakerResult.reachM;
+			curveCacheLegacyMinM = speakerResult.legacyMinM;
+			curveCacheLegacyMaxM = speakerResult.legacyMaxM;
+
+			sndDistanceQuery_t rq;
+			memset( &rq, 0, sizeof( rq ) );
+			rq.kind = SND_DISTANCE_QUERY_RESOLVED;
+			rq.bypass = speakerResult.bypass;
+			rq.legacyMinM = ( float )speakerResult.legacyMinM;
+			rq.legacyMaxM = ( float )speakerResult.legacyMaxM;
+			rq.nearM = speakerResult.nearM;
+			rq.maxM = speakerResult.maxM;
+			rq.reachM = speakerResult.reachM;
+			rq.kneeM = speakerResult.kneeM;
+			rq.layer = speakerResult.layer;
+			memcpy( rq.rawM, speakerResult.rawM, sizeof( rq.rawM ) );
+			rq.skippedMask = speakerResult.skippedMask;
+
+			const int otherMode = ( readoutMode == 0 ) ? 1 : 0;
+			for( int s = 0; s <= CURVE_STEPS; s++ )
+			{
+				const double d = ( double )maxRangeM * ( ( double )s / ( double )CURVE_STEPS );
+				sndDistanceResult_t sr;
+				rq.distanceM = d;
+				rq.mode = readoutMode;
+				curveCacheActiveDb[ s ] = ( soundSystem->QueryDistance( rq, sr ) && !sr.exactZero )
+					? idMath::ClampFloat( -60.0f, 0.0f, ( float )sr.attenuationDb ) : -60.0f;
+				rq.mode = otherMode;
+				curveCacheOtherDb[ s ] = ( soundSystem->QueryDistance( rq, sr ) && !sr.exactZero )
+					? idMath::ClampFloat( -60.0f, 0.0f, ( float )sr.attenuationDb ) : -60.0f;
+			}
+			curveCacheValid = true;
+		}
+	}
+	else
+	{
+		curveCacheValid = false;
+	}
+	SyncEditorInputs();
+}
+
+// Helper: draw compact visual Stock vs Energy falloff curve (-60..0 dB) from tic-cached samples (zero QueryDistance in Draw)
+static void DleDrawFalloffCurve( const sndDistanceResult_t& r, int activeMode, double listenerM,
+								 float maxRangeM, const float* activeDb, const float* otherDb, int steps )
+{
+	const float availW = ImGui::GetContentRegionAvail().x;
+	const float plotW = Max( 220.0f, availW );
+	const float plotH = 74.0f;
+	const float axisH = ImGui::GetTextLineHeight();
+	const ImVec2 p0 = ImGui::GetCursorScreenPos();
+	ImGui::Dummy( ImVec2( plotW, plotH + axisH + 2.0f ) );
+
+	ImDrawList* dl = ImGui::GetWindowDrawList();
+	const float x0 = p0.x;
+	const float y0 = p0.y;
+	const float x1 = x0 + plotW;
+	const float y1 = y0 + plotH;
+
+	dl->AddRectFilled( ImVec2( x0, y0 ), ImVec2( x1, y1 ), IM_COL32( 16, 20, 27, 235 ), 2.0f );
+
+	// Gridlines at -20, -40 dB
+	for( int g = 1; g <= 2; g++ )
+	{
+		const float gy = floorf( y0 + plotH * ( ( float )g / 3.0f ) ) + 0.5f;
+		dl->AddLine( ImVec2( x0 + 1.0f, gy ), ImVec2( x1 - 1.0f, gy ), IM_COL32( 46, 58, 72, 120 ), 1.0f );
+	}
+
+	const float reachF = ( float )r.reachM;
+	const float legacyMaxF = ( float )r.legacyMaxM;
+	const float nearF = ( float )r.nearM;
+	if( maxRangeM < 5.0f )
+	{
+		maxRangeM = 5.0f;
+	}
+
+	// Plot both laws: inactive law muted slate, active law bright amber/cyan
+	for( int pass = 0; pass < 2; pass++ )
+	{
+		const float* samples = ( pass == 0 ) ? otherDb : activeDb;
+		const ImU32 col = ( pass == 0 ) ? IM_COL32( 110, 125, 145, 130 ) : IM_COL32( 250, 198, 60, 240 );
+		const float thick = ( pass == 0 ) ? 1.2f : 2.0f;
+		ImVec2 prevPt( x0, y0 );
+		for( int s = 0; s <= steps; s++ )
+		{
+			const float db = samples[ s ];
+			const float px = x0 + plotW * ( ( float )s / ( float )steps );
+			const float py = y0 + plotH * ( -db / 60.0f );
+			const ImVec2 pt( px, idMath::ClampFloat( y0 + 1.0f, y1 - 1.0f, py ) );
+			if( s > 0 )
+			{
+				dl->AddLine( prevPt, pt, col, thick );
+			}
+			prevPt = pt;
+		}
+	}
+
+	// Vertical markers: near (green) and reach/stockMax (cyan)
+	const float nearX = x0 + plotW * idMath::ClampFloat( 0.0f, 1.0f, nearF / maxRangeM );
+	if( nearF > 0.01f && nearF < maxRangeM )
+	{
+		dl->AddLine( ImVec2( nearX, y0 + 1.0f ), ImVec2( nearX, y1 - 1.0f ), IM_COL32( 70, 210, 120, 150 ), 1.0f );
+	}
+	const float endM = ( activeMode != 0 ) ? reachF : legacyMaxF;
+	if( endM > 0.01f && endM < maxRangeM )
+	{
+		const float endX = x0 + plotW * idMath::ClampFloat( 0.0f, 1.0f, endM / maxRangeM );
+		dl->AddLine( ImVec2( endX, y0 + 1.0f ), ImVec2( endX, y1 - 1.0f ), IM_COL32( 76, 215, 240, 150 ), 1.0f );
+	}
+
+	// Live listener dot
+	const float lx = x0 + plotW * idMath::ClampFloat( 0.0f, 1.0f, ( float )listenerM / maxRangeM );
+	const float lDb = r.exactZero ? -60.0f : idMath::ClampFloat( -60.0f, 0.0f, ( float )r.attenuationDb );
+	const float ly = idMath::ClampFloat( y0 + 3.0f, y1 - 3.0f, y0 + plotH * ( -lDb / 60.0f ) );
+	dl->AddLine( ImVec2( lx, y0 + 1.0f ), ImVec2( lx, y1 - 1.0f ), IM_COL32( 220, 240, 255, 85 ), 1.0f );
+	dl->AddCircleFilled( ImVec2( lx, ly ), 3.5f, IM_COL32( 76, 225, 255, 255 ) );
+
+	dl->AddRect( ImVec2( x0, y0 ), ImVec2( x1, y1 ), IM_COL32( 65, 82, 98, 145 ), 2.0f );
+
+	// Axis labels
+	const ImU32 lblCol = IM_COL32( 140, 155, 170, 220 );
+	dl->AddText( ImVec2( x0 + 3.0f, y0 + 1.0f ), lblCol, "0dB" );
+	dl->AddText( ImVec2( x0 + 3.0f, y1 - axisH ), lblCol, "-60" );
+	const char* legend = ( activeMode != 0 ) ? "Energy (gold) vs Stock" : "Stock (gold) vs Energy";
+	const float legW = ImGui::CalcTextSize( legend ).x;
+	dl->AddText( ImVec2( x1 - legW - 4.0f, y0 + 1.0f ), IM_COL32( 205, 195, 145, 200 ), legend );
+
+	char endLbl[32];
+	idStr::snPrintf( endLbl, sizeof( endLbl ), "%.0fm", maxRangeM );
+	dl->AddText( ImVec2( x0, y1 + 1.0f ), lblCol, "0m" );
+	char midLbl[32];
+	idStr::snPrintf( midLbl, sizeof( midLbl ), "%.0fm", maxRangeM * 0.5f );
+	dl->AddText( ImVec2( x0 + plotW * 0.5f - ImGui::CalcTextSize( midLbl ).x * 0.5f, y1 + 1.0f ), lblCol, midLbl );
+	dl->AddText( ImVec2( x1 - ImGui::CalcTextSize( endLbl ).x, y1 + 1.0f ), lblCol, endLbl );
 }
 
 //puncho - DLE6 (R-DLE-9): one speaker command with its value, queued as the buttons queue it
@@ -500,20 +668,38 @@ void SoundEditor::DrawSpeakerInspector( bool busy )
 			ImGui::TextWrapped( "%s", skipped.c_str() );
 		}
 		ImGui::TextWrapped( "dB: %s", volume.c_str() );
-		ImGui::Text( "at %.2f m from you: %s", readoutDistanceM, speakerResult.exactZero ? "silent" : va( "%.2f dB", speakerResult.attenuationDb ) );
+		if( speakerReadoutChannel && speakerResult.hasPath )
+		{
+			ImGui::Text( "direct: %.2f m | acoustic path: %.2f m | %s",
+						 readoutDistanceM, speakerResult.pathM,
+						 speakerResult.exactZero ? "silent" : va( "%.2f dB", speakerResult.attenuationDb ) );
+		}
+		else
+		{
+			ImGui::Text( "distance: %.2f m | attenuation: %s",
+						 readoutDistanceM, speakerResult.exactZero ? "silent" : va( "%.2f dB", speakerResult.attenuationDb ) );
+		}
 		if( speakerReadoutChannel && speakerResult.hasAppliedDry )
 		{
-			ImGui::Text( "its voice's gain now: %.2f dB", speakerResult.appliedDryDb );
+			ImGui::Text( "live voice dry gain: %.2f dB", speakerResult.appliedDryDb );
+		}
+		if( curveCacheValid )
+		{
+			DleDrawFalloffCurve( speakerResult, readoutMode, readoutDistanceM, curveCacheMaxRangeM, curveCacheActiveDb, curveCacheOtherDb, CURVE_STEPS );
 		}
 	}
 	else
 	{
-		ImGui::Text( "no readout: the speaker no longer resolves" );
+		ImGui::TextDisabled( "no readout: the speaker no longer resolves" );
 	}
 	ImGui::BeginDisabled( closePrompt );
 	if( ImGui::Button( "Acquire live channel" ) )
 	{
 		QueueAction( DLE_ACTION_ACQUIRE, 0, NULL, NULL );
+	}
+	if( ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+	{
+		ImGui::SetTooltip( "Attach readout to this speaker's active playing channel to inspect live occluded gain & path" );
 	}
 	ImGui::SameLine();
 	if( ImGui::Button( "RAW" ) )
@@ -523,41 +709,55 @@ void SoundEditor::DrawSpeakerInspector( bool busy )
 	ImGui::EndDisabled();
 
 	ImGui::BeginDisabled( busy || selectedReadOnly );
-	ImGui::SetNextItemWidth( 120.0f );
-	ImGui::InputFloat( "m##dleSpeakerReach", &speakerReachInput, 0.0f, 0.0f, "%g" );
+	ImGui::SetNextItemWidth( 130.0f );
+	ImGui::DragFloat( "m##dleSpeakerReach", &speakerReachInput, 0.25f, 0.5f, 500.0f, "%.2f" );
+	if( ImGui::IsItemHovered() )
+	{
+		ImGui::SetTooltip( "Drag or double-click to enter speaker s_energy reach in metres" );
+	}
 	ImGui::SameLine();
 	if( ImGui::Button( "Set reach##speaker" ) )
 	{
 		QueueSpeakerValue( DLE_ACTION_SPEAKER_REACH, 1, speakerReachInput );
 	}
 	ImGui::SameLine();
-	if( ImGui::Button( "Inherit reach##speaker" ) )
+	if( ImGui::Button( "Inherit##speakerReach" ) )
 	{
 		QueueSpeakerValue( DLE_ACTION_SPEAKER_REACH, 0, 0.0f );
 	}
 	int count = 0;
 	const sndEnergyPreset_t* presets = soundSystem->GetEnergyPresets( count );
+	const float spkWrapRight = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
 	for( int i = 0; i < count; i++ )
 	{
-		if( i > 0 )
+		const idStr lbl = va_str( "%s %gm##speakerPreset%d", presets[ i ].name, presets[ i ].metres, i );
+		const idStr vis = va_str( "%s %gm", presets[ i ].name, presets[ i ].metres );
+		const float btnW = ImGui::CalcTextSize( vis.c_str() ).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+		if( i > 0 && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + btnW <= spkWrapRight )
 		{
 			ImGui::SameLine();
 		}
-		if( ImGui::Button( va( "%s %g m##speakerPreset%d", presets[ i ].name, presets[ i ].metres, i ) ) )
+		if( ImGui::Button( lbl.c_str() ) )
 		{
+			speakerReachInput = presets[ i ].metres;
 			QueueSpeakerValue( DLE_ACTION_SPEAKER_REACH, 1, presets[ i ].metres );
 		}
 	}
-	ImGui::SetNextItemWidth( 120.0f );
-	ImGui::InputFloat( "dB##dleSpeakerDb", &speakerDbInput, 0.0f, 0.0f, "%g" );
+	ImGui::SetNextItemWidth( 130.0f );
+	ImGui::DragFloat( "dB##dleSpeakerDb", &speakerDbInput, 0.25f, -60.0f, 24.0f, "%.2f" );
+	if( ImGui::IsItemHovered() )
+	{
+		ImGui::SetTooltip( "Speaker s_volume offset in dB (0 = inherit shader default)" );
+	}
 	ImGui::SameLine();
 	if( ImGui::Button( "Set dB##speaker" ) )
 	{
 		QueueSpeakerValue( DLE_ACTION_SPEAKER_DB, 1, speakerDbInput );
 	}
 	ImGui::SameLine();
-	if( ImGui::Button( "Inherit dB##speaker" ) )
+	if( ImGui::Button( "Inherit##speakerDb" ) )
 	{
+		speakerDbInput = 0.0f;
 		QueueSpeakerValue( DLE_ACTION_SPEAKER_DB, 0, 0.0f );
 	}
 	ImGui::EndDisabled();

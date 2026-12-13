@@ -370,13 +370,14 @@ void idSoundVoice_Mixer::SetReverbSend( float s )
 }
 
 void idSoundVoice_Mixer::SetRoomSends( int sourceZone, float source, float coupled, unsigned int epoch, unsigned int serial,
-									   bool wetOnly, float earlyPlace, float echoWeight )
+									   bool wetOnly, float earlyPlace, float echoWeight, int coupledZone )
 {
 	roomEarlyPlace = earlyPlace;	//puncho - PB5
 	roomEchoWeight = echoWeight;	//puncho - TE4
 	roomSource = source;
 	roomCoupled = coupled;
 	roomSourceZone = sourceZone;
+	roomCoupledZone = coupledZone;	//puncho - NPE
 	roomEpoch = epoch;		//puncho - R3b3 round 2 (AXR3b3S-3, AXR3b3S-2)
 	roomSerial = serial;
 	roomDrySilent = wetOnly;
@@ -399,6 +400,7 @@ void idSoundVoice_Mixer::ClearRoom()
 	roomEarlyPlace = 0.0f;	//puncho - PB5
 	roomEchoWeight = 0.0f;	//puncho - TE4
 	roomSourceZone = -1;
+	roomCoupledZone = -1;	//puncho - NPE
 	roomEpoch = roomSerial = 0;
 	roomMode = false;
 	roomDrySilent = false;

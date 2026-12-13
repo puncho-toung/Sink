@@ -50,6 +50,7 @@ struct acousticMaterial_t
 	acousticNumbers_t		n;
 	int32					source;		// acousticSource_t
 	int32					preset;		// acousticPreset_t
+	int32					row;		//puncho - NPA: (A2) the rows line its numbers came from, -1 none (the manifest's)
 };																		// 80 B
 
 struct acousticTri_t
@@ -143,29 +144,21 @@ ID_INLINE void AcousticReserveOne( idList<type_t>& list, int minimum )
 static_assert( sizeof( acousticPortal_t ) == 28, "acousticPortal_t is 28 B" );
 static_assert( sizeof( acousticMeshSettings_t ) == 8, "acousticMeshSettings_t is 8 B" );
 
-// acousticMaterial_t::source: 0 to 15 is the surface type (surfTypes_t) whose row gave the numbers
+// acousticMaterial_t::source: 0 to MAX_SURFACE_TYPES - 1 is the surface type (surfTypes_t) whose row gave the numbers
 enum acousticSource_t
 {
-	ACOUSTIC_SOURCE_SKY			= 16,
-	ACOUSTIC_SOURCE_LIQUID		= 17,
-	ACOUSTIC_SOURCE_GLASS		= 18,
-	ACOUSTIC_SOURCE_SYNTHETIC	= 19
+	ACOUSTIC_SOURCE_SKY			= MAX_SURFACE_TYPES + 0,
+	ACOUSTIC_SOURCE_LIQUID		= MAX_SURFACE_TYPES + 1,
+	ACOUSTIC_SOURCE_GLASS		= MAX_SURFACE_TYPES + 2,
+	ACOUSTIC_SOURCE_SYNTHETIC	= MAX_SURFACE_TYPES + 3
 };
 
-// acousticMaterial_t::preset: one per row of R-SB1a-21's surface-type table, in table order
+// acousticMaterial_t::preset: a unified surfTypes_t index (0..SURFTYPE_NUM_DEFINED - 1) in Material.h/Material.cpp,
+// or ACOUSTIC_PRESET_SKY for non-surface portalSky / skybox materials.
 enum acousticPreset_t
 {
-	ACOUSTIC_PRESET_GENERIC,
-	ACOUSTIC_PRESET_METAL,
-	ACOUSTIC_PRESET_CONCRETE,
-	ACOUSTIC_PRESET_FLESH,
-	ACOUSTIC_PRESET_WOOD,
-	ACOUSTIC_PRESET_CARDBOARD,
-	ACOUSTIC_PRESET_LIQUID,
-	ACOUSTIC_PRESET_GLASS,
-	ACOUSTIC_PRESET_PLASTIC,
-	ACOUSTIC_PRESET_SKY,
-	ACOUSTIC_PRESET_COUNT
+	ACOUSTIC_PRESET_GENERIC		= SURFTYPE_NONE,
+	ACOUSTIC_PRESET_SKY			= MAX_SURFACE_TYPES
 };
 
 // SB1a-M, acoustic_mesh.cpp: builds the mesh, calls AcousticFinishStageA, writes the manifest; false fails Stage A
@@ -187,10 +180,31 @@ extern bool		dmapAcousticFast;		// dmap.cpp: the acousticFast word of this run
 // dmap.cpp: the worldspawn keys acoustic_sealDoorways and acoustic_staticTriBudget; returns the warnings it printed
 int				AcousticReadMeshSettings( const idDict& worldspawn, acousticMeshSettings_t& settings );
 
+//puncho start - NPA: (NP-DESIGN r1 section 3) acoustic_write.cpp: the four stage A worldspawn keys, raw (sndMeshBakeKeys_t's
+// rule: 0 absent, 1 the key not 0, -1 the key's 0); true when one is set. Stage A's mesh reads acoustic_rows through it, its
+// writer the four
+struct sndMeshBakeKeys_t;
+bool			AcousticReadBakeKeys( const idDict& worldspawn, sndMeshBakeKeys_t& raw );
+// a rows table freed when its scope leaves, by return or by an Error unwinding (Stage A, the bake)
+class idScopedAcousticRows
+{
+public:
+	idScopedAcousticRows()
+	{
+		memset( &rows, 0, sizeof( rows ) );
+	}
+	~idScopedAcousticRows()
+	{
+		AcousticRows_Free( rows );
+	}
+	acousticRows_t	rows;
+};
+//puncho end
+
 // R-SB1a-21, M1 to M10, first match wins; false: the material is out. source and preset are set only when true
 bool			AcousticMaterialPasses( const idMaterial* material, int& source, int& preset );
 void			AcousticPresetNumbers( int preset, acousticNumbers_t& out );
-// the Material.h enum name less SURFTYPE_, upper case: NONE, METAL ... RICOCHET, 10 ... 15 (the manifest's type:<t>)
+// Canonical surface type name from Material.h/Material.cpp (lower case; manifest printer upper-cases for type:<t>)
 const char*		AcousticSurfaceTypeName( int surfaceType );
 
 // R-SB1a-32: over every record's kind then crc, each a uint32 low byte first, in map order
@@ -247,6 +261,9 @@ int		SndResolveRooms( int32 rawRooms );
 // SndBakeInputHash itself when they are the defaults, else the limits' bytes hashed after it; the bake, its skip and Stage
 // A's old-bake test all call it
 uint64	SndBakeInputHashRooms( uint64 meshHash, const sndSettings_t& settings, const sndRoomLimits_t& limits );
+//puncho - NPA: that hash with the four stage A keys (SndResolveBakeKeys): itself when all four are on, else the keys hashed
+// after it; the bake, its skip and Stage A's old-bake test all call it
+uint64	SndBakeInputHashKeys( uint64 roomsHash, const sndBakeKeys_t& keys );
 
 //puncho - SB1b-P: shared readers of a file in memory. SndFile_PayloadCRC: CRC32 over the whole buffer with the four
 // bytes of payloadCRC taken as 0; length >= SND_HEADER_SIZE. SndFile_FindSection: the directory entry with that id

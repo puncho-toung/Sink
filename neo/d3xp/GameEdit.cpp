@@ -1682,7 +1682,36 @@ bool idGameEdit::PickSpeakerFromView( dleSpeakerHandle_t& out ) const
 	idMat3 viewAxis;
 	player->GetViewPos( eye, viewAxis );
 	idVec3 end = eye + viewAxis[0] * 4096.0f;
+	trace_t wallTrace;
+	gameLocal.clip.TracePoint( wallTrace, eye, end, MASK_SOLID, player );
+	if( wallTrace.fraction < 1.0f )
+	{
+		end = wallTrace.endpos;
+	}
 	idEntity* ent = gameLocal.FindTraceEntity( eye, end, idSound::Type, player );
+	if( !ent )
+	{
+		return false;
+	}
+	return MakeSpeakerHandle( ent, out );
+}
+
+/*
+================
+idGameEdit::PickSpeakerFromRay
+================
+*/
+bool idGameEdit::PickSpeakerFromRay( const idVec3& origin, const idVec3& dir, dleSpeakerHandle_t& out ) const
+{
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	idVec3 end = origin + dir * 8192.0f;
+	trace_t wallTrace;
+	gameLocal.clip.TracePoint( wallTrace, origin, end, MASK_SOLID, player );
+	if( wallTrace.fraction < 1.0f )
+	{
+		end = wallTrace.endpos;
+	}
+	idEntity* ent = gameLocal.FindTraceEntity( origin, end, idSound::Type, player );
 	if( !ent )
 	{
 		return false;

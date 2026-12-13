@@ -37,6 +37,10 @@ If you have questions concerning this license or the applicable additional terms
 
 
 idCVar imgui_showDemoWindow( "imgui_showDemoWindow", "0", CVAR_GUI | CVAR_BOOL, "show big ImGui demo window" );
+#if defined( USE_SOUND_MIXER )
+extern idCVar s_showMixer;
+void SndMixer_DrawHudOverlay();
+#endif
 
 // our custom ImGui functions from BFGimgui.h
 
@@ -100,6 +104,7 @@ namespace
 bool	g_IsInit = false;
 double	g_Time = 0.0f;
 bool	g_MousePressed[5] = { false, false, false, false, false };
+bool	g_RmbViewportLook = false;
 float	g_MouseWheel = 0.0f;
 ImVec2	g_MousePos = ImVec2( -1.0f, -1.0f ); //{-1.0f, -1.0f};
 ImVec2	g_DisplaySize = ImVec2( 0.0f, 0.0f ); //{0.0f, 0.0f};
@@ -117,21 +122,46 @@ bool HandleKeyEvent( const sysEvent_t& keyEvent )
 
 	if( keyNum == K_MOUSE2 )
 	{
-		// RB: allow navigation like in a level editor
-		g_MousePressed[1] = pressed;
-
-		if( ImGuiTools::AreEditorsActive() )
+		// Only enter RMB viewport navigation when clicking outside ImGui panels/popups; always process release
+		if( pressed )
 		{
-			ImGuiTools::SetReleaseToolMouse( !pressed );
+			g_MousePressed[1] = true;
+			if( !io.WantCaptureMouse && !io.WantTextInput && ImGuiTools::ReleaseMouseForTools() )
+			{
+				g_MousePressed[0] = false; // prevent any active gizmo drag from sticking while looking
+				g_RmbViewportLook = true;
+				ImGuiTools::SetReleaseToolMouse( false );
+			}
+			return true;
 		}
-		//common->Printf( "mouse2 pressed %d\n", int( pressed ) );
-
-		return true;
+		else
+		{
+			const bool wasLooking = g_RmbViewportLook;
+			g_MousePressed[1] = false;
+			g_RmbViewportLook = false;
+			if( ImGuiTools::AreEditorsActive() && wasLooking )
+			{
+				ImGuiTools::SetReleaseToolMouse( true );
+			}
+			return true;
+		}
 	}
 
-	if( g_MousePressed[1] )
+	if( g_RmbViewportLook )
 	{
-		// RB: ignore everything as long right mouse button is pressed
+		// Still clear button-up and key-up latches so LMB/MMB/keys cannot stick if released during RMB fly
+		if( !pressed )
+		{
+			if( keyNum >= K_MOUSE1 && keyNum <= K_MOUSE5 )
+			{
+				g_MousePressed[keyNum - K_MOUSE1] = false;
+			}
+			else if( keyNum < K_JOY1 )
+			{
+				io.KeysDown[keyNum] = false;
+			}
+		}
+		// RB: ignore everything else as long as right mouse button is driving viewport look
 		return false;
 	}
 
@@ -243,7 +273,11 @@ void SetClipboardText( void*, const char* text )
 
 bool ShowWindows()
 {
-	return ( ImGuiTools::AreEditorsActive() || imgui_showDemoWindow.GetBool() || com_showFPS.GetInteger() > 1 );
+	return ( ImGuiTools::AreEditorsActive() || imgui_showDemoWindow.GetBool() || com_showFPS.GetInteger() > 1
+#if defined( USE_SOUND_MIXER )
+			 || s_showMixer.GetInteger() > 0
+#endif
+	);
 }
 
 bool UseInput()
@@ -822,7 +856,7 @@ bool InjectSysEvent( const sysEvent_t* event )
 
 bool RightMouseActive()
 {
-	return g_MousePressed[1];
+	return g_RmbViewportLook;
 }
 
 void ResetInputLatches()
@@ -833,6 +867,7 @@ void ResetInputLatches()
 	}
 
 	// RV-18: nothing else resets these, so an event routed elsewhere leaves them stuck
+	g_RmbViewportLook = false;
 	for( int i = 0; i < 5; ++i )
 	{
 		g_MousePressed[i] = false;
@@ -873,15 +908,23 @@ void NewFrame()
 
 		g_Time = current_time;
 
-		// Setup inputs
-		io.MousePos = g_MousePos;
-
-		// If a mouse press event came, always pass it as "mouse held this frame",
-		// so we don't miss click-release events that are shorter than 1 frame.
-		for( int i = 0; i < 5; ++i )
+		// Setup inputs: only forward cursor position and mouse buttons while ImGui owns cursor input.
+		// In grabbed Fly Mode / RMB look, park pointer offscreen so grabbed LMB picks cannot fire panel widgets.
+		if( UseInput() )
 		{
-			io.MouseDown[i] = g_MousePressed[i] || usercmdGen->KeyState( K_MOUSE1 + i ) == 1;
-			//g_MousePressed[i] = false;
+			io.MousePos = g_MousePos;
+			for( int i = 0; i < 5; ++i )
+			{
+				io.MouseDown[i] = g_MousePressed[i];
+			}
+		}
+		else
+		{
+			io.MousePos = ImVec2( -FLT_MAX, -FLT_MAX );
+			for( int i = 0; i < 5; ++i )
+			{
+				io.MouseDown[i] = false;
+			}
 		}
 
 		io.MouseWheel = g_MouseWheel;
@@ -935,6 +978,13 @@ void Render()
 		ImGui::DockSpaceOverViewport( NULL, dockspaceFlags, NULL );
 
 		ImGuiTools::DrawToolWindows();
+
+#if defined( USE_SOUND_MIXER )
+		if( s_showMixer.GetInteger() > 0 )
+		{
+			SndMixer_DrawHudOverlay();
+		}
+#endif
 
 		if( imgui_showDemoWindow.GetBool() )
 		{

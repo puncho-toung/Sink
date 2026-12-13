@@ -47,7 +47,12 @@
 #define SND_NUM_BANDS			3			// 400 Hz, 2.5 kHz, 15 kHz
 
 // R-SB1b-17 (DR-17): A is Stage A's, raised by SB1a (rules, tables) or SB1b (probes, writer)
-#define SND_BAKER_REVISION_A	1
+//puncho - NPA: (NP-DESIGN r1 A2) 2: a material's numbers follow its own surface type first, then a rows line by name
+// (acoustics/rows.txt, worldspawn acoustic_rows), and MSH_SETTINGS may carry the four stage A keys; the bake refuses a
+// revision 1 .sndmesh (acoustic_bake.cpp), so a mesh resolved by the old rule is never baked
+// 3: architectural metal & base presets (monotonically rising L/M/H absorption and panel scattering); original Valve
+// thin-metal numbers preserved as the sheetmetal preset.
+#define SND_BAKER_REVISION_A	3
 // Stage B's revision: this one line is SB2's and SB0's from now on (SB2-I changes it; nothing else does)
 //puncho: R1b2a (DR-452): a raise stales every bake in both engines and changes no layout; the directory says the layout
 //puncho - PB1: 2, the mixer's layout gains BAK_PROBE_ROOMS and BAK_ROOMS after BAK_ZONE_IR; every old bake is stale
@@ -58,7 +63,13 @@
 // openings) and how its rooms play, and PB4r1 the reach-2 pairs and the fold's default, so every older bake is stale
 //puncho - CR1 (DR-768): 6, no layout change: a room is cut at its necks (acoustic_roomNeck, on by default), so a keyless map's
 // rooms, records, responses and openings can change; every older bake is stale
-#define SND_BAKER_REVISION_B	6
+//puncho - NPA: (NP-DESIGN r1 section 3) 7: two optional step 1 sections after BAK_STATICS (BAK_ROOM_OPENINGS_ALL,
+// BAK_BAKE_KEYS), the late fit and the second pass; with the four stage A keys 0 a bake's sections are revision 6's byte
+// for byte (the revision words apart)
+//puncho - NPA r1: 8: a keys-1 map's BAK_ROOM_OPENINGS_ALL changed (doors apart, one opening a place, every door its own) and
+// its second pass is sized otherwise, and the record-only layout may hold BAK_BAKE_KEYS: every older bake is stale (a
+// revision 7 keys-1 bake would pass as up to date). With the four keys 0 the sections are still revision 6's byte for byte
+#define SND_BAKER_REVISION_B	8
 // .sndmesh.bakerRevision = A; .sndbake.bakerRevision = this
 #define SND_BAKER_REVISION_BAKE	( ( SND_BAKER_REVISION_B << 16 ) | SND_BAKER_REVISION_A )
 #define SND_TOOL_VERSION	0x00040801	// Steam Audio 4.8.1, as STEAMAUDIO_VERSION packs it; the bake asserts the two equal when it lands (SEAMS D-36)
@@ -102,6 +113,13 @@ enum sndSectionId_t
 	//puncho - TE7f (TE7F-DESIGN 1): MSH_STATICS' bytes, copied by the bake; optional (a mesh without them writes none, and a
 	// file without it plays as build 172), after BAK_PROBE_ECHOES (or BAK_ROOM_OPENINGS) and the last of step 1 when present
 	BAK_STATICS		= 0x10D,
+	//puncho start - NPA: (NP-DESIGN r1 A1, A2, A4) two optional step 1 sections after BAK_STATICS (SndBakeStep1 wants the ids
+	// ascending), each needing the five: the openings A1 adds, and the keys the bake resolved with the field it used. Both are
+	// absent when all four worldspawn keys are 0, so that bake's sections are revision 6's
+	BAK_ROOM_OPENINGS_ALL	= 0x10E,	// sndBakeOpening_t: between rooms of two zones, and through doors (acoustic_openingsAll)
+	BAK_BAKE_KEYS	= 0x10F,	// sndBakeKeys_t, one record (any of the four keys on)
+	//puncho end
+	BAK_ZONE_FOA	= 0x110,	// optional 1st-order Ambisonic directional ratios (Y, Z, X in Doom world SN3D) per room/band/bin
 	BAK_DEVCHECK	= 0x180,	// bytes: sndDevHead_t, entities, materials, a copy of MSH_STRINGS
 	BAK_SA_BATCH	= 0x301		// reserved for step 3; not written in step 1 (DR-19)
 };
@@ -201,6 +219,52 @@ struct sndMeshEchoKeys_t
 	int32		rawNeck;				// acoustic_roomNeck, hundredths //puncho - CR1: was reserved[0]
 	int32		reserved[2];			// 0
 };
+//puncho end
+
+//puncho start - NPA: (NP-DESIGN r1 section 3) the four stage A keys, raw as Stage A read them: 0 absent, 1 the key not 0, -1
+// the key's 0 (as rawRooms); each is on unless its key reads 0. MSH_SETTINGS holds this record after the echo keys (zeros
+// without them, and the room limits' zeros without those) only when one of the four is set: the section is then
+// SND_SIZE_MESH_SETTINGS_KEYS bytes, one record, and a map with none of them writes what it wrote before. Outside the
+// .sndmesh input hash; the bake's inputHash takes the resolved keys when any is off (SndBakeInputHashKeys, acoustic_file.cpp)
+struct sndMeshBakeKeys_t
+{
+	int32		rawOpeningsAll;			// acoustic_openingsAll (A1): openings between every two rooms, zone borders and doors
+	int32		rawRows;				// acoustic_rows (A2): untyped and undeclared names read acoustics/rows.txt
+	int32		rawFitLate;				// acoustic_fitLate (A3): the decay fit's late window and the sparse test's late peak
+	int32		rawDurationAuto;		// acoustic_durationAuto (A4): a second pass at the field the longest decay needs
+};
+// BAK_BAKE_KEYS' one record: the four keys as the bake resolved them (0 or 1 each, at least one 1: with all four 0 the
+// section is absent) and the field it baked. The game reads useRows from here (the stale check, the wall rays); nothing
+// else of it decides play
+struct sndBakeKeys_t
+{
+	int32		openingsAll;
+	int32		useRows;
+	int32		fitLate;
+	int32		durationAuto;
+	float		askedDuration;			// s: the header's settings.duration
+	float		fieldDuration;			// s: the field the written pass baked, askedDuration unless A4 ran a second pass
+	uint32		rowsCRC;				// the rows table the .sndmesh's materials were checked against (0: none read); the log's
+	int32		reserved;				// 0
+};
+// a raw key: absent (0) and the key not 0 (1) are on, the key's 0 (-1) off
+ID_INLINE int32 SndResolveBakeKey( const int32 raw )
+{
+	return ( raw >= 0 ) ? 1 : 0;
+}
+// raw NULL (a .sndmesh without the record): all four on
+ID_INLINE void SndResolveBakeKeys( const sndMeshBakeKeys_t* raw, sndBakeKeys_t& keys )
+{
+	memset( &keys, 0, sizeof( keys ) );
+	keys.openingsAll	= SndResolveBakeKey( ( raw != NULL ) ? raw->rawOpeningsAll : 0 );
+	keys.useRows		= SndResolveBakeKey( ( raw != NULL ) ? raw->rawRows : 0 );
+	keys.fitLate		= SndResolveBakeKey( ( raw != NULL ) ? raw->rawFitLate : 0 );
+	keys.durationAuto	= SndResolveBakeKey( ( raw != NULL ) ? raw->rawDurationAuto : 0 );
+}
+ID_INLINE bool SndBakeKeysAnyOn( const sndBakeKeys_t& keys )
+{
+	return keys.openingsAll != 0 || keys.useRows != 0 || keys.fitLate != 0 || keys.durationAuto != 0;
+}
 //puncho end
 
 // the limits the rooms are cut by, resolved from the raw words (SndResolveRoomLimits); every map without the keys gets
@@ -631,6 +695,9 @@ struct sndDevHead_t
 #define SND_SIZE_ECHO_PROBE2( numBins )	( SND_SIZE_ECHO_PROBE2_FIXED + 4 * SND_NUM_BANDS * ( numBins ) )
 #define SND_SIZE_STATICS_HEAD	16			//puncho - TE7f: MSH_STATICS' and BAK_STATICS' head and record
 #define SND_SIZE_MESH_STATIC	84
+#define SND_SIZE_MESH_BAKE_KEYS	16			//puncho - NPA: sndMeshBakeKeys_t, after the echo keys when a stage A key is set
+#define SND_SIZE_MESH_SETTINGS_KEYS	104		//puncho - NPA: MSH_SETTINGS' one record with the room limits, echo keys and stage A keys
+#define SND_SIZE_BAKE_KEYS		32			//puncho - NPA: BAK_BAKE_KEYS' record
 
 static_assert( sizeof( sndFileHeader_t ) == SND_HEADER_SIZE, "sndFileHeader_t is 112 B" );
 static_assert( offsetof( sndFileHeader_t, magic ) == 0, "sndFileHeader_t layout" );
@@ -798,6 +865,12 @@ static_assert( sizeof( sndMeshEchoKeys_t ) == SND_SIZE_MESH_ECHO_KEYS, "sndMeshE
 static_assert( offsetof( sndMeshEchoKeys_t, rawEchoes ) == 0, "sndMeshEchoKeys_t layout" );
 static_assert( offsetof( sndMeshEchoKeys_t, rawNeck ) == 4, "sndMeshEchoKeys_t layout" );	//puncho - CR1
 static_assert( SND_SIZE_MESH_SETTINGS_ECHOES == SND_SIZE_MESH_SETTINGS_ROOMS + SND_SIZE_MESH_ECHO_KEYS, "MSH_SETTINGS with the echo key" );
+//puncho start - NPA: the stage A keys' two records, no padding
+static_assert( sizeof( sndMeshBakeKeys_t ) == SND_SIZE_MESH_BAKE_KEYS, "sndMeshBakeKeys_t is 16 B" );
+static_assert( SND_SIZE_MESH_SETTINGS_KEYS == SND_SIZE_MESH_SETTINGS_ECHOES + SND_SIZE_MESH_BAKE_KEYS, "MSH_SETTINGS with the stage A keys" );
+static_assert( sizeof( sndBakeKeys_t ) == SND_SIZE_BAKE_KEYS, "sndBakeKeys_t is 32 B" );
+static_assert( offsetof( sndBakeKeys_t, askedDuration ) == 16 && offsetof( sndBakeKeys_t, rowsCRC ) == 24, "sndBakeKeys_t layout" );
+//puncho end
 static_assert( sizeof( sndBakeEchoHead_t ) == SND_SIZE_ECHO_HEAD, "sndBakeEchoHead_t is 32 B" );
 static_assert( offsetof( sndBakeEchoHead_t, version ) == 0, "sndBakeEchoHead_t layout" );
 static_assert( offsetof( sndBakeEchoHead_t, numProbes ) == 4, "sndBakeEchoHead_t layout" );
@@ -1052,7 +1125,9 @@ ID_INLINE bool SndBakeRoomsValid( const sndBakeRoom_t* rooms, int numRooms, cons
 // SND_OPENINGS_MAX_MAP; roomA not below roomB or out of range; the two rooms in different zones; a door that is not -1 or
 // a record; 3 to SND_OPENING_MAX_POINTS points not held; a float not finite (all of them, the unused points' too); an area
 // not above 0; a normal not of unit length within 1e-3. Zero openings is valid
-ID_INLINE bool SndBakeOpeningsValid( const sndBakeOpening_t* openings, int numOpenings, const sndBakeRoom_t* rooms, int numRooms, int numDoors )
+//puncho - NPA: (A1) anyZone true for BAK_ROOM_OPENINGS_ALL, whose openings may join rooms of two zones; every other test holds
+ID_INLINE bool SndBakeOpeningsValid( const sndBakeOpening_t* openings, int numOpenings, const sndBakeRoom_t* rooms, int numRooms, int numDoors,
+									 bool anyZone = false )
 {
 	//puncho - PB3r1 (AXPB3M-3): a caller giving openings to test with no array, or no rooms, is refused, not read
 	if( numOpenings < 0 || numOpenings > SND_OPENINGS_MAX_MAP || ( numOpenings > 0 && ( openings == NULL || rooms == NULL ) ) )
@@ -1062,7 +1137,7 @@ ID_INLINE bool SndBakeOpeningsValid( const sndBakeOpening_t* openings, int numOp
 	for( int i = 0; i < numOpenings; i++ )
 	{
 		const sndBakeOpening_t& o = openings[i];
-		if( o.roomA < 0 || o.roomA >= o.roomB || o.roomB >= numRooms || rooms[o.roomA].zone != rooms[o.roomB].zone
+		if( o.roomA < 0 || o.roomA >= o.roomB || o.roomB >= numRooms || ( !anyZone && rooms[o.roomA].zone != rooms[o.roomB].zone )
 				|| o.door < -1 || o.door >= numDoors || o.numPoints < 3 || o.numPoints > SND_OPENING_MAX_POINTS
 				|| !SndFloatsFinite( &o.areaM2, ( int )( sizeof( sndBakeOpening_t ) - offsetof( sndBakeOpening_t, areaM2 ) ) ) || !( o.areaM2 > 0.0f ) )
 		{
@@ -1077,6 +1152,21 @@ ID_INLINE bool SndBakeOpeningsValid( const sndBakeOpening_t* openings, int numOp
 	return true;
 }
 //puncho end
+//puncho - NPA: BAK_BAKE_KEYS' record. Refuses: a key not 0 or 1, all four 0 (the section is then absent), a duration not in
+// [0.1, 4] s or a field shorter than the asked one (a NaN fails each test), reserved not 0
+ID_INLINE bool SndBakeKeysValid( const sndBakeKeys_t& keys )
+{
+	const int32 words[4] = { keys.openingsAll, keys.useRows, keys.fitLate, keys.durationAuto };
+	for( int i = 0; i < 4; i++ )
+	{
+		if( words[i] != 0 && words[i] != 1 )
+		{
+			return false;
+		}
+	}
+	return SndBakeKeysAnyOn( keys ) && keys.reserved == 0 && keys.askedDuration >= 0.1f && keys.askedDuration <= 4.0f
+		   && keys.fieldDuration >= keys.askedDuration && keys.fieldDuration <= 4.0f;
+}
 
 //puncho start - TE2 (TE-DESIGN D5, D9): BAK_PROBE_ECHOES' own test, in the builds that read it (SndBakeStep1 in the mixer and
 // rbdmap, after BAK_ROOM_OPENINGS). Refuses: a size under the head's or unlike its counts; a version, unit, rate or tap cap
@@ -1848,6 +1938,29 @@ ID_INLINE bool SndStaticsValid( const byte* data, const uint32 size, sndStaticsV
 }
 //puncho end
 
+struct sndBakeZoneFoaHead_t
+{
+	uint32		numZones;
+	uint32		numBins;
+};
+#define SND_SIZE_ZONE_FOA_HEAD	8
+#define SND_ZONE_FOA_DIRS		3		// Y (+left), Z (+up), X (+forward) in Doom world SN3D
+
+ID_INLINE bool SndBakeZoneFoaValid( const byte* data, const uint32 bytes, const int numZones )
+{
+	if( data == NULL || bytes < SND_SIZE_ZONE_FOA_HEAD || numZones < 1 )
+	{
+		return false;
+	}
+	const sndBakeZoneFoaHead_t& head = *( const sndBakeZoneFoaHead_t* )data;
+	if( head.numZones != ( uint32 )numZones || head.numBins == 0 || head.numBins > 400u )
+	{
+		return false;
+	}
+	const uint64 expected = ( uint64 )SND_SIZE_ZONE_FOA_HEAD + ( uint64 )head.numZones * SND_ZONE_FOA_DIRS * SND_NUM_BANDS * head.numBins * sizeof( int16 );
+	return expected == ( uint64 )bytes;
+}
+
 // the step 1 sections of a .sndbake, pointers into the caller's data
 struct sndBakeStep1_t
 {
@@ -1899,6 +2012,13 @@ struct sndBakeStep1_t
 	//puncho end
 	//puncho - TE7f: BAK_STATICS (SndStaticsValid passed), when the bake wrote it; zeroed otherwise, and always in the off engine
 	sndStaticsView_t		statics;
+	//puncho - NPA: (A1, A2, A4) BAK_ROOM_OPENINGS_ALL (SndBakeOpeningsValid, any zones) and BAK_BAKE_KEYS (SndBakeKeysValid),
+	// when the bake wrote them; NULL and 0 otherwise (a bake whose four stage A keys are 0), and always in the off engine
+	const sndBakeOpening_t*	openingsAll;
+	int						numOpeningsAll;
+	const sndBakeKeys_t*	bakeKeys;
+	const int16*			zoneFoa;		// optional BAK_ZONE_FOA payload: [numZones][3][3][zoneFoaBins]
+	int						zoneFoaBins;
 };
 
 /*
@@ -1941,6 +2061,12 @@ echoSkippedVersion.
 //puncho - TE7f (TE7F-DESIGN 1): BAK_STATICS (bytes, count 0, inside step 1) is optional, needs the five, lies after
 BAK_PROBE_ECHOES (or BAK_ROOM_OPENINGS without it) and before BAK_DEVCHECK and passes SndStaticsValid; with it the ids in that
 order, the gaps zero to its end and step1Bytes that end rounded to 16. out.statics holds it (zeroed otherwise).
+//puncho - NPA: (NP-DESIGN r1 A1, A2, A4) BAK_ROOM_OPENINGS_ALL (records of 140 B) and BAK_BAKE_KEYS (one record of 32 B), each
+optional, inside step 1, needing the five, after BAK_STATICS (or the last step 1 section before it) in that order and before
+BAK_DEVCHECK; the openings by SndBakeOpeningsValid with any zones, the keys by SndBakeKeysValid; the gaps zero to the last
+one's end and step1Bytes that end rounded to 16. out holds them (NULL and 0 otherwise).
+//puncho - NPA r1: (AXNPA-O-1, -C-3, -N-2) BAK_BAKE_KEYS needs the five no more: the record-only layout may hold it too, right
+after BAK_STRINGS and before BAK_DEVCHECK, by SndBakeKeysValid, the bytes around it zero and step1Bytes its end rounded to 16.
 */
 ID_INLINE uint32 SndBakeStep1( const byte* data, int step1Bytes, int fileLength, sndBakeStep1_t& out )
 {
@@ -1965,6 +2091,9 @@ ID_INLINE uint32 SndBakeStep1( const byte* data, int step1Bytes, int fileLength,
 	const sndSection_t* openingsSection = NULL;		//puncho - PB3
 	const sndSection_t* echoesSection = NULL;		//puncho - TE2
 	const sndSection_t* staticsSection = NULL;		//puncho - TE7f
+	const sndSection_t* openingsAllSection = NULL;	//puncho - NPA
+	const sndSection_t* bakeKeysSection = NULL;
+	const sndSection_t* zoneFoaSection = NULL;
 #endif
 	const sndSection_t* dir = ( const sndSection_t* )( data + SND_HEADER_SIZE );
 	const int numSections = ( int )header->numSections;
@@ -2042,6 +2171,26 @@ ID_INLINE uint32 SndBakeStep1( const byte* data, int step1Bytes, int fileLength,
 		{
 			bad = bad || ( uint64 )s.offset + s.size > ( uint64 )step1Bytes || s.count != 0;
 			staticsSection = &s;
+		}
+		//puncho - NPA: and the two stage A sections, records inside step 1 (the keys one record)
+		if( s.id == BAK_ROOM_OPENINGS_ALL || s.id == BAK_BAKE_KEYS )
+		{
+			bad = bad || ( uint64 )s.offset + s.size > ( uint64 )step1Bytes
+				  || ( uint64 )s.size != ( uint64 )s.count * ( ( s.id == BAK_BAKE_KEYS ) ? SND_SIZE_BAKE_KEYS : SND_SIZE_BAKE_OPENING )
+				  || ( s.id == BAK_BAKE_KEYS && s.count != 1 );
+			if( s.id == BAK_ROOM_OPENINGS_ALL )
+			{
+				openingsAllSection = &s;
+			}
+			else
+			{
+				bakeKeysSection = &s;
+			}
+		}
+		if( s.id == BAK_ZONE_FOA )
+		{
+			bad = bad || ( uint64 )s.offset + s.size > ( uint64 )step1Bytes || s.count != 0;
+			zoneFoaSection = &s;
 		}
 #endif
 		// any other id is skipped
@@ -2161,13 +2310,20 @@ ID_INLINE uint32 SndBakeStep1( const byte* data, int step1Bytes, int fileLength,
 	uint32 echoVersion = 0;						//puncho - TE7a1: 1 or 2 when read; TE7e: 2
 	sndStaticsView_t statics;					//puncho - TE7f: zeroed without BAK_STATICS
 	memset( &statics, 0, sizeof( statics ) );
+	const sndBakeOpening_t* openingsAll = NULL;	//puncho - NPA
+	int numOpeningsAll = 0;
+	const sndBakeKeys_t* bakeKeys = NULL;
+	const int16* zoneFoa = NULL;
+	int zoneFoaBins = 0;
 	//puncho: the two sections are indivisible, and both belong to step 1.
 	//puncho - PB1: with the two room sections, four
 	//puncho - PB3: with the openings, five
 	//puncho - TE2: or the echoes, which need the five
 	//puncho - TE7f: or the statics, which need them too
+	//puncho - NPA: or a stage A section, which needs them too
+	//puncho - NPA r1: (AXNPA-O-1, -C-3, -N-2) but for BAK_BAKE_KEYS, which the record-only layout may hold as well (below)
 	if( energySection != NULL || irSection != NULL || probeRoomsSection != NULL || roomsSection != NULL || openingsSection != NULL || echoesSection != NULL ||
-			staticsSection != NULL )	//puncho: R1b2a (R-R1-19): the layout is the directory's
+			staticsSection != NULL || openingsAllSection != NULL || zoneFoaSection != NULL )	//puncho: R1b2a (R-R1-19): the layout is the directory's
 	{
 		if( energySection == NULL || !SndBakeEnergyValid( data + energySection->offset, energySection->size, zones, numZones ) )
 		{
@@ -2242,13 +2398,45 @@ ID_INLINE uint32 SndBakeStep1( const byte* data, int step1Bytes, int fileLength,
 		{
 			return BAK_STATICS;
 		}
+		//puncho start - NPA: (A1) the openings across zones and through doors, against the rooms and the doors; (A2, A4) the keys
+		if( openingsAllSection != NULL )
+		{
+			openingsAll = ( const sndBakeOpening_t* )( data + openingsAllSection->offset );
+			numOpeningsAll = ( int )openingsAllSection->count;
+			if( !SndBakeOpeningsValid( openingsAll, numOpeningsAll, rooms, numRooms, numDoors, true ) )
+			{
+				return BAK_ROOM_OPENINGS_ALL;
+			}
+		}
+		if( bakeKeysSection != NULL )
+		{
+			bakeKeys = ( const sndBakeKeys_t* )( data + bakeKeysSection->offset );
+			if( !SndBakeKeysValid( *bakeKeys ) )
+			{
+				return BAK_BAKE_KEYS;
+			}
+		}
+		if( zoneFoaSection != NULL )
+		{
+			if( !SndBakeZoneFoaValid( data + zoneFoaSection->offset, zoneFoaSection->size, numZones ) )
+			{
+				return BAK_ZONE_FOA;
+			}
+			const sndBakeZoneFoaHead_t& foaHead = *( const sndBakeZoneFoaHead_t* )( data + zoneFoaSection->offset );
+			zoneFoa = ( const int16* )( data + zoneFoaSection->offset + SND_SIZE_ZONE_FOA_HEAD );
+			zoneFoaBins = ( int )foaHead.numBins;
+		}
+		//puncho end
 		//puncho - PB1: eleven ids, the gaps to the end of BAK_ROOMS
 		//puncho - PB3: twelve, to the end of BAK_ROOM_OPENINGS
 		//puncho - TE2: thirteen with BAK_PROBE_ECHOES, to its end; the last step 1 section is stepEnd
 		//puncho - TE7f: and BAK_STATICS after it (or after the openings), one more; stepEnd the last of them
-		const sndSection_t* stepEnd = ( staticsSection != NULL ) ? staticsSection : ( ( echoesSection != NULL ) ? echoesSection : openingsSection );
-		uint32 ids[14] = { BAK_AREAS, BAK_CELLS, BAK_PROBES, BAK_ZONES, BAK_DOORS, BAK_STRINGS, BAK_ZONE_ENERGY, BAK_ZONE_IR, BAK_PROBE_ROOMS, BAK_ROOMS,
-						   BAK_ROOM_OPENINGS, BAK_DEVCHECK, BAK_DEVCHECK, BAK_DEVCHECK };
+		//puncho - NPA: and the two stage A sections after them, the last of them stepEnd
+		const sndSection_t* stepEnd = ( zoneFoaSection != NULL ) ? zoneFoaSection :
+									  ( ( bakeKeysSection != NULL ) ? bakeKeysSection : ( ( openingsAllSection != NULL ) ? openingsAllSection :
+									  ( ( staticsSection != NULL ) ? staticsSection : ( ( echoesSection != NULL ) ? echoesSection : openingsSection ) ) ) );
+		uint32 ids[17] = { BAK_AREAS, BAK_CELLS, BAK_PROBES, BAK_ZONES, BAK_DOORS, BAK_STRINGS, BAK_ZONE_ENERGY, BAK_ZONE_IR, BAK_PROBE_ROOMS, BAK_ROOMS,
+						   BAK_ROOM_OPENINGS, BAK_DEVCHECK, BAK_DEVCHECK, BAK_DEVCHECK, BAK_DEVCHECK, BAK_DEVCHECK, BAK_DEVCHECK };
 		int numIds = 11;
 		if( echoesSection != NULL )
 		{
@@ -2257,6 +2445,18 @@ ID_INLINE uint32 SndBakeStep1( const byte* data, int step1Bytes, int fileLength,
 		if( staticsSection != NULL )
 		{
 			ids[numIds++] = BAK_STATICS;
+		}
+		if( openingsAllSection != NULL )	//puncho - NPA
+		{
+			ids[numIds++] = BAK_ROOM_OPENINGS_ALL;
+		}
+		if( bakeKeysSection != NULL )
+		{
+			ids[numIds++] = BAK_BAKE_KEYS;
+		}
+		if( zoneFoaSection != NULL )
+		{
+			ids[numIds++] = BAK_ZONE_FOA;
 		}
 		ids[numIds++] = BAK_DEVCHECK;
 		for( int i = 0; i < numIds; i++ )
@@ -2290,12 +2490,50 @@ ID_INLINE uint32 SndBakeStep1( const byte* data, int step1Bytes, int fileLength,
 			}
 		}
 	}
+	//puncho start - NPA r1: (AXNPA-O-1, -C-3, -N-2) the record-only layout with BAK_BAKE_KEYS (a keys-1 bake of the off build):
+	// the six, BAK_BAKE_KEYS, BAK_DEVCHECK in that order, the keys by SndBakeKeysValid, the bytes from BAK_STRINGS' end to the
+	// keys and from their end to step1Bytes zero (step1Bytes the keys' end rounded to 16, tested below)
+	else if( bakeKeysSection != NULL )
+	{
+		static const uint32 recordIds[8] = { BAK_AREAS, BAK_CELLS, BAK_PROBES, BAK_ZONES, BAK_DOORS, BAK_STRINGS, BAK_BAKE_KEYS, BAK_DEVCHECK };
+		for( int i = 0; i < 8; i++ )
+		{
+			if( i >= numSections || dir[i].id != recordIds[i] )
+			{
+				return recordIds[i];
+			}
+		}
+		bakeKeys = ( const sndBakeKeys_t* )( data + bakeKeysSection->offset );
+		if( !SndBakeKeysValid( *bakeKeys ) )
+		{
+			return BAK_BAKE_KEYS;
+		}
+		const sndSection_t* strings = step1[BAK_STRINGS - BAK_AREAS];
+		for( uint64 at = ( uint64 )strings->offset + strings->size; at < ( uint64 )bakeKeysSection->offset; at++ )
+		{
+			if( data[( size_t )at] != 0 )
+			{
+				return BAK_BAKE_KEYS;
+			}
+		}
+		for( uint64 at = ( uint64 )bakeKeysSection->offset + bakeKeysSection->size; at < ( uint64 )step1Bytes; at++ )
+		{
+			if( data[( size_t )at] != 0 )
+			{
+				return BAK_BAKE_KEYS;
+			}
+		}
+	}
+	//puncho end
 	//puncho - PB1: step 1 ends with BAK_ROOMS in the four-section layout (present here exactly when it is)
 	//puncho - PB3: with BAK_ROOM_OPENINGS in the five-section layout
 	//puncho - TE2: with BAK_PROBE_ECHOES when the bake wrote it (present here only with the five)
 	//puncho - TE7f: with BAK_STATICS when the bake wrote it (the same)
-	const sndSection_t* last = staticsSection != NULL ? staticsSection : ( echoesSection != NULL ? echoesSection :
-							   ( openingsSection != NULL ? openingsSection : step1[BAK_STRINGS - BAK_AREAS] ) );
+	//puncho - NPA: with the stage A sections when the bake wrote them (present here only with the five)
+	const sndSection_t* last = zoneFoaSection != NULL ? zoneFoaSection :
+							   ( bakeKeysSection != NULL ? bakeKeysSection : ( openingsAllSection != NULL ? openingsAllSection :
+							   ( staticsSection != NULL ? staticsSection : ( echoesSection != NULL ? echoesSection :
+							   ( openingsSection != NULL ? openingsSection : step1[BAK_STRINGS - BAK_AREAS] ) ) ) ) );
 	if( ( ( ( uint64 )last->offset + last->size + 15 ) & ~( uint64 )15 ) != ( uint64 )step1Bytes )
 	{
 		return last->id;
@@ -2341,6 +2579,11 @@ ID_INLINE uint32 SndBakeStep1( const byte* data, int step1Bytes, int fileLength,
 	out.echoNumBins = ( echoHead != NULL ) ? echoHead->numBins : 0;
 	out.echoMaxDelay = ( echoHead != NULL ) ? echoHead->maxDelay : 0;
 	out.statics = statics;		//puncho - TE7f
+	out.openingsAll = openingsAll;	//puncho - NPA
+	out.numOpeningsAll = numOpeningsAll;
+	out.bakeKeys = bakeKeys;
+	out.zoneFoa = zoneFoa;
+	out.zoneFoaBins = zoneFoaBins;
 #else
 	out.probeRooms = NULL;
 	out.numProbeRooms = 0;
@@ -2360,6 +2603,11 @@ ID_INLINE uint32 SndBakeStep1( const byte* data, int step1Bytes, int fileLength,
 	out.echoNumBins = 0;
 	out.echoMaxDelay = 0;
 	memset( &out.statics, 0, sizeof( out.statics ) );	//puncho - TE7f
+	out.openingsAll = NULL;		//puncho - NPA
+	out.numOpeningsAll = 0;
+	out.bakeKeys = NULL;
+	out.zoneFoa = NULL;
+	out.zoneFoaBins = 0;
 #endif
 	return 0;
 }

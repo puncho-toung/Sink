@@ -77,6 +77,8 @@ idCVar s_smoothLog( "s_smoothLog", "", CVAR_NOCHEAT, "write one row per voiced c
 #if defined( USE_SOUND_MIXER )
 //puncho - DL4a (R-DL-6; DR-649): the energy law by default after the owner's listening; latched at each update's top
 idCVar s_distanceLaw( "s_distanceLaw", "1", CVAR_SOUND | CVAR_INTEGER, "0: the stock distance law; 1 (default): the energy law (-6 dB a doubling past each sound's near distance, a fade to silence at its reach)", 0, 1, idCmdSystem::ArgCompletion_Integer<0, 1> );
+//puncho - NP0: (DR-799, print only) one line a world update and one a voiced positional channel on a baked map; 0 prints nothing
+idCVar s_np0Trace( "s_np0Trace", "0", CVAR_SOUND | CVAR_INTEGER, "1: print an NP0 line each sound update for the world and each voiced positional channel; 2: the world lines only (diagnosis only)", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );	//puncho - NPB: 2, the world lines alone (a long walk's traces)
 #endif
 
 //puncho - R-E6-37: the s_showVoices overlay handle, at file scope so the world update holds no static state
@@ -236,6 +238,10 @@ idSoundWorldLocal::idSoundWorldLocal()
 	acousticsLoadFile = NULL;		//puncho - SB3-W (W4-3): no load in progress
 	acousticsLoadBlock = NULL;
 	acousticsLoadScratch = NULL;
+	acousticsLoadRows = NULL;		//puncho - NPB: (A review) no table held by a load
+	acousticsLoadRowsSerial = 0;
+	placeRelabels = 0;				//puncho - NPB: (DR-808 3) the first refresh walks the emitters
+	placeQueueEmpty = false;
 	reverb.Init( this );		//puncho - SB4-L (C-SB6m): zeroed; nothing of it runs until a baked map's begin hook
 }
 
@@ -485,7 +491,8 @@ static float AdjustForCushionChannels( const idStaticList< idActiveChannel, MAX_
 {
 
 	float	targetCushionDB;
-	if( activeEmitterChannels.Num() <= uncushionedChannels )
+	const int uncushioned = Max( 0, uncushionedChannels );
+	if( activeEmitterChannels.Num() <= uncushioned )
 	{
 		// we should be able to hear all of them
 		targetCushionDB = DB_SILENCE;
@@ -493,7 +500,7 @@ static float AdjustForCushionChannels( const idStaticList< idActiveChannel, MAX_
 	else
 	{
 		// we should be able to hear all of them
-		targetCushionDB = activeEmitterChannels[uncushionedChannels].channel->volumeDB;
+		targetCushionDB = activeEmitterChannels[uncushioned].channel->volumeDB;
 		if( targetCushionDB < DB_SILENCE )
 		{
 			targetCushionDB = DB_SILENCE;
@@ -716,6 +723,131 @@ void idSoundWorldLocal::WalkIdle()
 	}
 	walkDeferred.SetNum( 0 );
 }
+
+//puncho start - NPB: (NP-DESIGN r2 B1)
+/*
+========================
+idSoundWorldLocal::RefreshSoundPlaces
+
+The sounds' traced places, after the reverb's update and before the emitters read them: every emitter whose place of this stamp
+and epoch is still the trace-free label (UpdateRoomArea made it), nearest the listener first, takes the traced label (PlaceLabel,
+up to SND_PLACE_TRIES traces) corrected on the planes within 160 units, while SND_PLACE_SOUND_TRACES are left this update. The
+rest wait, playing on the trace-free label. The listener's own emitter has none. No trace without a collision map
+========================
+*/
+sndPlaceCost_t sndPlaceCost;		//puncho - NPB: (DR-808 3) snd_local.h's; s_mixerTiming resets and prints it
+
+static const int SND_PLACE_SOUND_TRACES = 64;
+static const int SND_PLACE_QUEUE = 512;
+struct sndPlaceQueued_t
+{
+	float	distSqr;
+	int		emitter;
+};
+static ID_INLINE bool Snd_PlaceBefore( const sndPlaceQueued_t& a, const sndPlaceQueued_t& b )
+{
+	return a.distSqr < b.distSqr || ( a.distSqr == b.distSqr && a.emitter < b.emitter );
+}
+
+void idSoundWorldLocal::RefreshSoundPlaces()
+{
+	reverb.placeSoundTraces = 0;
+	reverb.placeSoundPending = 0;
+	if( !reverb.PlaceOn() || acoustics == NULL || occlusion == NULL )
+	{
+		placeQueueEmpty = false;		// a later refresh walks the emitters again
+		return;
+	}
+	//puncho - NPB: (DR-808 3) an emitter waits for its trace only after UpdateRoomArea made its trace-free place: with none made since a
+	// refresh that left none waiting, the walk below would find none
+	if( placeRelabels == 0 && placeQueueEmpty )
+	{
+		return;
+	}
+	placeRelabels = 0;
+	const unsigned int stamp = reverb.PlaceStamp();
+	const unsigned int epoch = reverb.RoomSourceEpoch();
+	sndPlaceQueued_t queue[SND_PLACE_QUEUE];
+	int numQueued = 0;
+	for( int e = 0; e < emitters.Num(); e++ )
+	{
+		const idSoundEmitterLocal* emitter = emitters[e];
+		if( emitter->placeStamp != stamp || emitter->placeEpoch != epoch || emitter->placeTraced || emitter->emitterId == listener.id )
+		{
+			continue;
+		}
+		reverb.placeSoundPending++;
+		if( numQueued == SND_PLACE_QUEUE )
+		{
+			continue;		// waits for a later update
+		}
+		// a binary min-heap, the nearest on top
+		sndPlaceQueued_t made;
+		made.distSqr = ( emitter->placeOrigin - listener.pos ).LengthSqr();
+		made.emitter = e;
+		int i = numQueued++;
+		while( i > 0 && Snd_PlaceBefore( made, queue[( i - 1 ) / 2] ) )
+		{
+			queue[i] = queue[( i - 1 ) / 2];
+			i = ( i - 1 ) / 2;
+		}
+		queue[i] = made;
+	}
+	placeQueueEmpty = ( reverb.placeSoundPending == 0 );
+	if( collisionModelManager == NULL || collisionModelManager->GetNumModels() <= 0 )
+	{
+		return;
+	}
+	while( numQueued > 0 && reverb.placeSoundTraces + SND_PLACE_TRIES <= SND_PLACE_SOUND_TRACES )
+	{
+		const int e = queue[0].emitter;
+		const sndPlaceQueued_t last = queue[--numQueued];
+		int i = 0;
+		for( ;; )
+		{
+			int down = 2 * i + 1;
+			if( down >= numQueued )
+			{
+				break;
+			}
+			if( down + 1 < numQueued && Snd_PlaceBefore( queue[down + 1], queue[down] ) )
+			{
+				down++;
+			}
+			if( !Snd_PlaceBefore( queue[down], last ) )
+			{
+				break;
+			}
+			queue[i] = queue[down];
+			i = down;
+		}
+		queue[i] = last;
+		idSoundEmitterLocal* emitter = emitters[e];
+		bool voiced = false;		//puncho - NPB: (DR-808 3) the count: was a voice playing it
+		for( int c = 0; c < emitter->channels.Num() && !voiced; c++ )
+		{
+			voiced = ( emitter->channels[c]->hardwareVoice != NULL );
+		}
+		sndPlaceCost.counts[voiced ? SND_COUNT_VOICED : SND_COUNT_SILENT]++;
+		int probe = -1;
+		bool reached = true;
+		// B5: pass ShutDoorBlocked so sounds near closed mover doors cannot trace through them into the wrong room.
+		const int label = acoustics->PlaceLabel( emitter->placeOrigin, SND_PLACE_TRIES, probe, reverb.placeSoundTraces, reached,
+												 occlusion != NULL ? idSoundOcclusion::ShutDoorBlocked : NULL, occlusion );
+		if( label >= 0 )
+		{
+			//puncho - NPB r1: the correction chained (item 13)
+			const int room = occlusion->PlaceCorrectChain( label, emitter->placeOrigin.ToFloatPtr() );
+			reverb.placeRelabelled += ( room != emitter->roomPlace ) ? 1 : 0;	// the trace moved its room (a wall between it and the nearest probe)
+			emitter->roomPlace = room;
+			emitter->roomPlaceProbe = probe;
+		}
+		emitter->placeTraced = true;
+		reverb.placeSoundPending--;
+	}
+	placeQueueEmpty = ( reverb.placeSoundPending == 0 );		//puncho - NPB: (DR-808 3)
+}
+//puncho end
 #endif
 
 /*
@@ -755,13 +887,44 @@ ID_FORCE_INLINE void idSoundWorldLocal::UpdateBody( idSoundAcoustics* gate, bool
 	int currentTime = GetSoundTime();
 
 	// W1: SB4, then SA3
+	// Prune completed one-shot emitters BEFORE BeginWays/PlanStraightLegs so dead emitters never consume straight-leg budget grants.
+	for( int e = emitters.Num() - 1; e >= 0; e-- )
+	{
+		if( !IsCarriedEmitter( emitters[e] ) && emitters[e]->CheckForCompletion( currentTime ) )
+		{
+			emitters[e]->Reset();
+			emitterAllocator.Free( emitters[e] );
+			int lastEmitter = emitters.Num() - 1;
+			if( e != lastEmitter )
+			{
+				emitters[e] = emitters[lastEmitter];
+				emitters[e]->index = e;
+			}
+			emitters.SetNum( lastEmitter );
+		}
+	}
+
 	if( gated )
 	{
+#if defined( USE_SOUND_MIXER )
+		double costStart = Sys_GetClockTicks();		//puncho - NPB: (DR-808 3) the parts' clock
+#endif
 		reverb.Update();		//puncho - SB4-L (R-SB4-8 to R-SB4-14, R-SB4-30): arm, lookup, zone, arm walk; declares nothing here (D-46)
+#if defined( USE_SOUND_MIXER )
+		SndCost_Add( SND_COST_REVERB, costStart );
+		costStart = Sys_GetClockTicks();
+#endif
 		if( gate->IsArmed() )
 		{
 			occlusion->BeginFrame( *gate, listener.pos, listener.area, ( soundSystemLocal.acousticsLogWorld == this ) ? emitters.Num() : 0 );	//puncho - SA3-E (R-SA3-26): E6's held area, no W1 local
 		}
+#if defined( USE_SOUND_MIXER )
+		occlusion->BeginWays( *this );	//puncho - NPC: (C1, C6) s_occlusionWays latched, the room flood from P before the emitters, the straight legs' plan
+		SndCost_Add( SND_COST_BEGIN, costStart );
+		costStart = Sys_GetClockTicks();
+		RefreshSoundPlaces();	//puncho - NPB: (B1) before the emitters read their places
+		SndCost_Add( SND_COST_REFRESH, costStart );
+#endif
 	}
 
 #if defined( USE_SOUND_MIXER )
@@ -772,23 +935,6 @@ ID_FORCE_INLINE void idSoundWorldLocal::UpdateBody( idSoundAcoustics* gate, bool
 #endif
 	for( int e = emitters.Num() - 1; e >= 0; e-- )
 	{
-		// check for freeing a one-shot emitter that is finished playing
-		if( !IsCarriedEmitter( emitters[e] ) && emitters[e]->CheckForCompletion( currentTime ) )
-		{
-			// do a fast list collapse by swapping the last element into
-			// the slot we are deleting
-			emitters[e]->Reset();
-			emitterAllocator.Free( emitters[e] );
-			int lastEmitter = emitters.Num() - 1;
-			if( e != lastEmitter )
-			{
-				emitters[e] = emitters[lastEmitter];
-				emitters[e]->index = e;
-			}
-			emitters.SetNum( lastEmitter );
-			continue;
-		}
-
 		if( gated )
 		{
 			emitters[e]->UpdateGated( currentTime );
@@ -1062,6 +1208,94 @@ idSoundWorldLocal::Update
 void idSoundWorldLocal::Update()
 {
 #if defined( USE_SOUND_MIXER )
+	//puncho start - NP0: (DR-799, print only) s_np0Trace 1: what the last update and the hardware's tick after it left for the mixer,
+	// one line: the listener, P, Zc, its candidate and dwell, each room track's early and late gain and filter (RoomTrackWant: the last
+	// preparation's) with its level and role, P's traced echo set (TE7) and the source lines (TE8). Nothing here runs at 0 but the test
+	if( s_np0Trace.GetInteger() != 0 && soundSystemLocal.currentSoundWorld == this && reverb.armed )
+	{
+		char np0Line[1536];
+		int np0Used = idStr::snPrintf( np0Line, ( int )sizeof( np0Line ), "NP0 w t %d ser %u dt %.2f L %.2f %.2f %.2f la %d held %d P %d Zc %d cand %d dwell %.1f",
+									   GetSoundTime(), reverb.RoomSerial(), updateDtMs, listener.pos.x, listener.pos.y, listener.pos.z, listener.area,
+									   reverb.held ? 1 : 0, reverb.PhysicalZone(), reverb.zone, reverb.candidate, reverb.dwellMs );
+		for( int z = 0; z < 4; z++ )
+		{
+			sndRoomWant_t np0Want;
+			memset( &np0Want, 0, sizeof( np0Want ) );
+			float np0Level = 0.0f, np0Alpha = 0.0f, np0Rho = 0.0f;
+			const bool np0WantOk = reverb.RoomTrackWant( z, np0Want );
+			const bool np0ViewOk = reverb.GetRoomTrackView( z, np0Level, np0Alpha, np0Rho );
+			np0Used += idStr::snPrintf( np0Line + np0Used, ( int )sizeof( np0Line ) - np0Used, " r%d %d %.5f %.5f %.5f %d %.2f %.3f", z, np0WantOk ? 1 : 0,
+										np0Want.earlyGain, np0Want.lateGain, np0Want.filterCoef, np0ViewOk ? 1 : 0, np0Level, np0Rho );
+		}
+		sndMixEarly_t np0Set;
+		if( reverb.ListenerEchoes( reverb.EchoRoom(), np0Set ) )	//puncho - NPB: E's set under s_acousticPlace (P's off)
+		{
+			double np0Energy = 0.0;
+			for( int k = 0; k < np0Set.numTaps; k++ )
+			{
+				np0Energy += ( double )np0Set.taps[k].gain[0][1] * np0Set.taps[k].gain[0][1] + ( double )np0Set.taps[k].gain[1][1] * np0Set.taps[k].gain[1][1];
+			}
+			np0Used += idStr::snPrintf( np0Line + np0Used, ( int )sizeof( np0Line ) - np0Used, " te7 %u %d %.4f %.4f %.6f", np0Set.serial, ( int )np0Set.numTaps,
+										np0Set.cut, np0Set.refill, np0Energy );
+		}
+		else
+		{
+			np0Used += idStr::snPrintf( np0Line + np0Used, ( int )sizeof( np0Line ) - np0Used, " te7 0 0 0 0 0" );
+		}
+		for( int i = 0; i < SND_MIX_SOURCE_LINES; i++ )
+		{
+			sndMixSource_t np0Source;
+			const void* np0Voice = NULL;
+			if( reverb.SourceEcho( i, np0Source, &np0Voice ) )
+			{
+				//puncho - NPB: (DR-808 2) q and sigma to 6 figures: at 4 places a q of 0.0003 to 0.0004 read as a 1.25 dB step of TE8's feed
+				np0Used += idStr::snPrintf( np0Line + np0Used, ( int )sizeof( np0Line ) - np0Used, " te8 %d %u %d %.4f %.6g %.6g %d", i, np0Source.serial,
+											( int )np0Source.numTaps, np0Source.u, np0Source.q, np0Source.sigma, ( np0Voice != NULL ) ? 1 : 0 );
+			}
+		}
+		common->Printf( "%s\n", np0Line );
+		//puncho start - NPB: (gates B) under s_acousticPlace one more line: P, the echo room E, its factor, rise and time since he
+		// left it, each weighted room, the place traces (his, the sounds') and the sounds waiting, the room flood's pool
+		if( reverb.PlaceOn() )
+		{
+			char npbLine[4096];
+			int npbUsed = idStr::snPrintf( npbLine, ( int )sizeof( npbLine ), "NPB w t %d ser %u P %d E %d ef %.4f lt %d st %d pend %d pool %d full %d w",
+										   GetSoundTime(), reverb.RoomSerial(), reverb.PhysicalZone(), reverb.EchoRoom(), reverb.EchoFactor(),
+										   reverb.placeListenerTraces, reverb.placeSoundTraces, reverb.placeSoundPending,
+										   ( occlusion != NULL ) ? occlusion->RoomFloodMostLabels() : 0, ( occlusion != NULL ) ? occlusion->RoomFloodFull() : 0 );
+			// each room with a weight or a glide above silence, or a track of the last preparation: its e, its glided e and 1 - e, its
+			// track's early and late gain, filter and role
+			for( int z = 0; z < ( ( acoustics != NULL ) ? acoustics->NumZones() : 0 ) && npbUsed < ( int )sizeof( npbLine ) - 96; z++ )
+			{
+				const float npbE = reverb.RoomPlaceWeight( z );
+				const float npbG = reverb.RoomPlaceGlided( z );
+				sndRoomWant_t npbWant;
+				memset( &npbWant, 0, sizeof( npbWant ) );
+				const bool npbOk = reverb.RoomTrackWant( z, npbWant );
+				if( npbE > 0.0f || npbG > 0.0f || z == reverb.EchoRoom() || npbOk )
+				{
+					float npbLevel = 0.0f, npbAlpha = 0.0f, npbRho = 0.0f;
+					reverb.GetRoomTrackView( z, npbLevel, npbAlpha, npbRho );
+					npbUsed += idStr::snPrintf( npbLine + npbUsed, ( int )sizeof( npbLine ) - npbUsed, " r %d %.4f %.4f %.4f %d %.5f %.5f %.5f %.3f", z, npbE,
+												npbG, reverb.RoomPlaceGlidedOff( z ), npbOk ? 1 : 0, npbWant.earlyGain, npbWant.lateGain, npbWant.filterCoef, npbRho );
+				}
+			}
+			common->Printf( "%s\n", npbLine );
+			//puncho - NPB r1: (round 1's gates) his label and whether a probe was seen, the openings his correction tried and which named
+			// the room (-1 none), the shut doors listed, the openings whose far room is not the bake's and their traces this map, the room
+			// route memo's asks and hits this map
+			if( occlusion != NULL )
+			{
+				common->Printf( "NPC w t %d P %d L %d seen %d tried %d took %d shut %d chain %d cross %d memo %u %u\n", GetSoundTime(), reverb.PhysicalZone(),
+								reverb.PlaceListenerLabel(), reverb.PlaceListenerSeen() ? 1 : 0, reverb.PlaceListenerTried(), reverb.PlaceListenerTook(),
+								occlusion->NumShutDoors(), reverb.PlaceListenerChain(), reverb.PlaceListenerCross(), occlusion->RoomMemoAsks(),
+								occlusion->RoomMemoHits() );
+				occlusion->PrintWays( GetSoundTime() );	//puncho - NPC: (C's gates) the ways' counts of the last update
+			}
+		}
+		//puncho end
+	}
+	//puncho end
 	LatchDistanceLaw();	//puncho - DL4a (R-DL-6, R-DL-13): before the gather and before any recorded row
 #endif
 	//puncho - R-E6-3: the measured time since this world's last update, clamped; 0 on its first. Every smoother's step
@@ -1166,6 +1400,10 @@ void idSoundWorldLocal::Update()
 				//puncho - DL4 r4 (AXDL5AR2-1): and the physical path excess: a menu stay freezes the room serial, so its
 				// observation stamp alone cannot tell the skipped updates (a door shut just before: .176777 for .000488281)
 				emitters[e]->channels[c]->pathExcessDB.Invalidate();
+				//puncho - CR45 r1 (F2, AXCR45B-C-2): and the doorway's share and the two falls, for the same reason
+				emitters[e]->channels[c]->roomFallDB.Invalidate();
+				emitters[e]->channels[c]->roomShareDB.Invalidate();
+				emitters[e]->channels[c]->roomCoupledFallDB.Invalidate();
 #endif
 			}
 		}
@@ -1206,7 +1444,13 @@ void idSoundWorldLocal::Update()
 	idSoundAcoustics* gate;
 	if( acoustics != NULL && ( gate = ListenerPass( acoustics ) ) != NULL )
 	{
+#if defined( USE_SOUND_MIXER )
+		const double costStart = Sys_GetClockTicks();	//puncho - NPB: (DR-808 3)
+#endif
 		UpdateBody< true >( gate, logRows, mixRows ); //puncho - C3a-R
+#if defined( USE_SOUND_MIXER )
+		SndCost_Add( SND_COST_BODY, costStart );
+#endif
 	}
 	else
 	{
@@ -1262,9 +1506,10 @@ void idSoundWorldLocal::Update()
 				idSoundChannel* chan = emitter->channels[k];
 				float	min = chan->parms.minDistance;
 				float	max = chan->parms.maxDistance;
-				const char* defaulted = chan->leadinSample->IsDefault() ? " *DEFAULTED*" : "";
+				const char* defaulted = ( chan->leadinSample != NULL && chan->leadinSample->IsDefault() ) ? " *DEFAULTED*" : "";
+				const char* shaderName = ( chan->soundShader != NULL ) ? chan->soundShader->GetName() : "<null>";
 				idStr text;
-				text.Format( "%s (%i %i/%i)%s", chan->soundShader->GetName(), idMath::Ftoi( emitter->spatializedDistance ), idMath::Ftoi( min ), idMath::Ftoi( max ), defaulted );
+				text.Format( "%s (%i %i/%i)%s", shaderName, idMath::Ftoi( emitter->spatializedDistance ), idMath::Ftoi( min ), idMath::Ftoi( max ), defaulted );
 				renderWorld->DrawText( text, textPos, 0.1f, idVec4( 1, 0, 0, 1 ), listener.axis, 1, lifetime );
 				textPos.z += 8;
 			}
@@ -1949,6 +2194,8 @@ void idSoundWorldLocal::ReadFromSaveGame( idFile* savefile )
 
 	int numEmitters = 0;
 	savefile->ReadInt( numEmitters );
+	// Never carry previous-transition emitters across a savegame restore (would shift emitter indices)
+	memset( transitionEmitters, 0, sizeof( transitionEmitters ) );
 	ClearAllSoundEmitters();
 #if defined( USE_SOUND_MIXER )
 	//puncho - DL8b1 (AXDL5BR-1): the count before the restored emitters (the local and carried ones' births are below it);
@@ -2801,6 +3048,10 @@ static void DistanceAdmit_List( idSoundWorldLocal* w, const int listRows )
 		if( r != NULL && SndRoomAdmit_Current( *r, reverb.RoomSourceEpoch(), roomSerial ) && r->sourceZone >= 0 && r->estimate.valid )
 		{
 			zones.AddUnique( r->sourceZone );
+			if( r->law.energy && r->law.spillZonePlus1 > 0 && visit[t]->spillWetPower > 0.0f )
+			{
+				zones.AddUnique( ( int )r->law.spillZonePlus1 - 1 );
+			}
 		}
 	}
 	for( int z = 0; z < zones.Num(); z++ )
@@ -2810,15 +3061,24 @@ static void DistanceAdmit_List( idSoundWorldLocal* w, const int listRows )
 		for( int t = 0; t < visit.Num(); t++ )
 		{
 			const sndRoomRecord_t* r = ( visit[t] != NULL ) ? &visit[t]->roomState.record : NULL;
-			if( r == NULL || !SndRoomAdmit_Current( *r, reverb.RoomSourceEpoch(), roomSerial ) || r->sourceZone != zones[z] ||
-					!r->estimate.valid )
+			if( r == NULL || !SndRoomAdmit_Current( *r, reverb.RoomSourceEpoch(), roomSerial ) || !r->estimate.valid )
 			{
 				continue;
 			}
-			sum += ( double )r->estimate.sourceWetPower;
-			count++;
-			losers += ( visit[t]->admitRank < 0 ) ? 1 : 0;
-			refusedSums += ( r->pad != 0 ) ? 1 : 0;
+			if( r->sourceZone == zones[z] )
+			{
+				sum += ( double )r->estimate.sourceWetPower;
+				count++;
+				losers += ( visit[t]->admitRank < 0 ) ? 1 : 0;
+				refusedSums += ( r->pad != 0 ) ? 1 : 0;
+			}
+			if( r->law.energy && r->law.spillZonePlus1 == zones[z] + 1 && visit[t]->spillWetPower > 0.0f )
+			{
+				sum += ( double )visit[t]->spillWetPower;
+				count++;
+				losers += ( visit[t]->admitRank < 0 ) ? 1 : 0;
+				refusedSums += visit[t]->spillRefused ? 1 : 0;
+			}
 		}
 		double frozen = 0.0;
 		int frozenCount = 0;

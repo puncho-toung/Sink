@@ -88,7 +88,6 @@ std::vector<AudioDevice> EnumerateAudioDevices( _Out_opt_ AudioDevice* defaultDe
 	UINT32                   deviceCount      = 0;
 	IMMDeviceEnumerator*     immDevEnum       = nullptr;
 	IMMDeviceCollection*     immDevCollection = nullptr;
-	IMMDevice*               immDev           = nullptr;
 	std::vector<AudioDevice> vAudioDevices;
 
 	HRESULT hResult = CoCreateInstance(
@@ -103,7 +102,7 @@ std::vector<AudioDevice> EnumerateAudioDevices( _Out_opt_ AudioDevice* defaultDe
 
 	if( defaultDevice != nullptr )
 	{
-		ZeroMemory( defaultDevice, sizeof( AudioDevice ) );
+		*defaultDevice = AudioDevice();
 
 		IMMDevice* defaultImmDev = nullptr;
 
@@ -119,6 +118,7 @@ std::vector<AudioDevice> EnumerateAudioDevices( _Out_opt_ AudioDevice* defaultDe
 	if( FAILED( hResult ) )
 	{
 		idLib::Warning( "Failed to get audio endpoints" );
+		immDevEnum->Release();
 		return std::move( vAudioDevices );
 	}
 
@@ -126,12 +126,15 @@ std::vector<AudioDevice> EnumerateAudioDevices( _Out_opt_ AudioDevice* defaultDe
 	if( FAILED( hResult ) )
 	{
 		idLib::Warning( "No audio devices found" );
+		immDevCollection->Release();
+		immDevEnum->Release();
 		return std::move( vAudioDevices );
 	}
 
 	for( UINT i = 0; i < deviceCount; i++ )
 	{
 		AudioDevice ad;
+		IMMDevice* immDev = nullptr;
 
 		hResult = immDevCollection->Item( i, &immDev );
 		if( SUCCEEDED( hResult ) )
@@ -393,9 +396,9 @@ void idSoundHardware_XAudio2::Init()
 	pXAudio2->SetDebugConfiguration( &debugConfiguration );
 #endif
 
-	// Register the sound engine callback
-	pXAudio2->RegisterForCallbacks( &soundEngineCallback );
+	// Register the sound engine callback (set hardware before registering)
 	soundEngineCallback.hardware = this;
+	pXAudio2->RegisterForCallbacks( &soundEngineCallback );
 	DWORD outputSampleRate = SND_MIX_SAMPLE_RATE; //puncho - R-E6-39: the voices' filter rate is this rate (snd_local.h) // Max( (DWORD)XAUDIO2FX_REVERB_MIN_FRAMERATE, Min( (DWORD)XAUDIO2FX_REVERB_MAX_FRAMERATE, deviceDetails.OutputFormat.Format.nSamplesPerSec ) );
 
 	idCmdArgs args;
@@ -453,10 +456,19 @@ void idSoundHardware_XAudio2::Init()
 		else
 		{
 			idLib::Warning( "Failed to create master voice" );
+			pXAudio2->UnregisterForCallbacks( &soundEngineCallback );
 			pXAudio2->Release();
 			pXAudio2 = NULL;
 			return;
 		}
+	}
+	else
+	{
+		idLib::Warning( "No audio devices found" );
+		pXAudio2->UnregisterForCallbacks( &soundEngineCallback );
+		pXAudio2->Release();
+		pXAudio2 = NULL;
+		return;
 	}
 
 #else
@@ -464,6 +476,7 @@ void idSoundHardware_XAudio2::Init()
 	if( pXAudio2->GetDeviceCount( &deviceCount ) != S_OK || deviceCount == 0 )
 	{
 		idLib::Warning( "No audio devices found" );
+		pXAudio2->UnregisterForCallbacks( &soundEngineCallback );
 		pXAudio2->Release();
 		pXAudio2 = NULL;
 		return;
@@ -505,6 +518,7 @@ void idSoundHardware_XAudio2::Init()
 		// One way this could happen is if a device is removed between the loop and this line of code
 		// Highly unlikely but possible
 		idLib::Warning( "Failed to get device details" );
+		pXAudio2->UnregisterForCallbacks( &soundEngineCallback );
 		pXAudio2->Release();
 		pXAudio2 = NULL;
 		return;
@@ -514,6 +528,7 @@ void idSoundHardware_XAudio2::Init()
 	if( FAILED( pXAudio2->CreateMasteringVoice( &pMasterVoice, XAUDIO2_DEFAULT_CHANNELS, outputSampleRate, 0, preferredDevice, NULL ) ) )
 	{
 		idLib::Warning( "Failed to create master voice" );
+		pXAudio2->UnregisterForCallbacks( &soundEngineCallback );
 		pXAudio2->Release();
 		pXAudio2 = NULL;
 		return;
@@ -538,20 +553,20 @@ void idSoundHardware_XAudio2::Init()
 	// Create VU Meter Effect
 	// ---------------------
 	IUnknown* vuMeter = NULL;
-	XAudio2CreateVolumeMeter( &vuMeter, 0 );
+	if( SUCCEEDED( XAudio2CreateVolumeMeter( &vuMeter, 0 ) ) && vuMeter != NULL )
+	{
+		XAUDIO2_EFFECT_DESCRIPTOR descriptor;
+		descriptor.InitialState = false;	//puncho - C3a-R: the first Update after Init/restart must enable it before reporting levels
+		descriptor.OutputChannels = outputChannels;
+		descriptor.pEffect = vuMeter;
 
-	XAUDIO2_EFFECT_DESCRIPTOR descriptor;
-	descriptor.InitialState = false;	//puncho - C3a-R: the first Update after Init/restart must enable it before reporting levels
-	descriptor.OutputChannels = outputChannels;
-	descriptor.pEffect = vuMeter;
+		XAUDIO2_EFFECT_CHAIN chain;
+		chain.EffectCount = 1;
+		chain.pEffectDescriptors = &descriptor;
 
-	XAUDIO2_EFFECT_CHAIN chain;
-	chain.EffectCount = 1;
-	chain.pEffectDescriptors = &descriptor;
-
-	pMasterVoice->SetEffectChain( &chain );
-
-	vuMeter->Release();
+		pMasterVoice->SetEffectChain( &chain );
+		vuMeter->Release();
+	}
 
 	// ---------------------
 	// Create VU Meter Graph
@@ -639,6 +654,10 @@ void idSoundHardware_XAudio2::Shutdown()
 
 	if( pXAudio2 != NULL )
 	{
+		// Destroy any cinematic source voices created on this IXAudio2 before releasing it
+		extern void CinematicAudio_XAudio2_ShutdownAll();
+		CinematicAudio_XAudio2_ShutdownAll();
+
 		// Unregister the sound engine callback
 		pXAudio2->UnregisterForCallbacks( &soundEngineCallback );
 	}
@@ -893,7 +912,8 @@ void idSoundHardware_XAudio2::Update()
 	}
 
 	int currentTime = Sys_Milliseconds();
-	for( int i = 0; i < outputChannels; i++ )
+	const int meterChannels = Min( outputChannels, 8 );
+	for( int i = 0; i < meterChannels; i++ )
 	{
 		if( vuMeterPeakTimes[i] < currentTime )
 		{
@@ -1323,6 +1343,21 @@ void idSoundHardware_XAudio2::FlushZombieVoices()
 			zombieVoices.RemoveIndexFast( i );
 			i--;
 		}
+	}
+}
+
+void idSoundHardware_XAudio2::FenceSampleFree()
+{
+	if( pXAudio2 == NULL || zombieVoices.Num() == 0 )
+	{
+		return;
+	}
+	FlushZombieVoices();
+	const int startMs = Sys_Milliseconds();
+	while( zombieVoices.Num() > 0 && ( Sys_Milliseconds() - startMs ) < 250 )
+	{
+		Sys_Sleep( 1 );
+		FlushZombieVoices();
 	}
 }
 

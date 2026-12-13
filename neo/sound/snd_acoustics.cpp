@@ -383,6 +383,26 @@ void idSoundWorldLocal::ListAcoustics( const idCmdArgs& args ) const
 					a.NumRooms() == 0 ? "(none loaded)" : ( ( a.GetRooms()[0].flags & SND_ROOM_BY_RAYS ) != 0 ? "(by rays)" : "(one a zone)" ) );
 	//puncho - PB3: the doorways, a line of their own, then one each with "openings" as the argument
 	common->Printf( "openings %d\n", a.NumOpenings() );
+	//puncho - NPA: the stage A keys, a line of its own only for a bake that has them (a keys-0 bake lists what revision 6 listed):
+	// the openings across zones and through doors and how many reads of them play made, the rows and their allocations
+	if( a.GetBakeKeys() != NULL )
+	{
+		const sndBakeKeys_t& keys = *a.GetBakeKeys();
+		common->Printf( "stage A keys openingsAll %d openings %d read %d rows %d lines %d allocations %d fitLate %d durationAuto %d field %.6g asked %.6g\n",
+						keys.openingsAll, a.NumOpeningsAll(), a.OpeningsAllRead(), keys.useRows, SndAcousticRows_Lines( &a ), SndAcousticRows_Allocations(),
+						keys.fitLate, keys.durationAuto, keys.fieldDuration, keys.askedDuration );
+	}
+	//puncho - NPB: (B) a line of its own, only for a bake with A's cross-zone openings: the place table, the switch as latched, P and
+	// the echo room, the room flood's pool on this map, the sounds the trace relabelled, the rows' live allocations
+#if defined( USE_SOUND_MIXER )
+	if( a.HasOpeningsAll() )
+	{
+		common->Printf( "place: table %d entries %d bytes; s_acousticPlace %d P %d E %d; room flood most %d labels, %d full; relabelled %d; rows allocations %d\n",
+						a.PlaceTableEntries(), a.PlaceTableBytes(), reverb.PlaceOn() ? 1 : 0, reverb.PhysicalZone(), reverb.EchoRoom(),
+						( occlusion != NULL ) ? occlusion->RoomFloodMostLabels() : 0, ( occlusion != NULL ) ? occlusion->RoomFloodFull() : 0,
+						reverb.placeRelabelled, SndAcousticRows_Allocations() );
+	}
+#endif
 	//puncho - TE2: the echoes, a line of their own
 	//puncho - TE7a1: and the section's version and T's bins (version 2)
 	common->Printf( "echoes probes %d planes %d taps %d%s version %u bins %d\n", a.NumEchoProbes(), a.NumEchoPlanes(), a.NumEchoTaps(),
@@ -669,6 +689,172 @@ int idSoundAcoustics::RoomsNearPoint( const int area, const idVec3& pos, const i
 	const sndSettings_t& s = GetSettings();
 	return SndRoomsNearPoint( areas, numAreas, cells, probes, numProbes, probeRooms, ( float )s.probeSpacing, ( float )s.probeSpacingZ, area,
 							  pos.ToFloatPtr(), exclude, list, count, max );
+}
+//puncho end
+
+//puncho start - NPB: (NP-DESIGN r2 B1) the place table and a point's label. An entry is five ints: the cell ( x, y, z ), the probe,
+// the next entry of its bucket (-1 none); every area's cell that holds one of the area's own probes is one entry, so a cell of two
+// areas' boxes lists both probes
+static ID_INLINE int Snd_PlaceBucket( const int c[3], const int numBuckets )
+{
+	const uint32 h = ( uint32 )c[0] * 73856093u ^ ( uint32 )c[1] * 19349663u ^ ( uint32 )c[2] * 83492791u;
+	return ( int )( h & ( uint32 )( numBuckets - 1 ) );
+}
+
+void idSoundAcoustics::BuildPlaceTable()
+{
+	if( !HasOpeningsAll() || numRooms <= 0 || numProbeRooms != numProbes || numProbes <= 0 )
+	{
+		return;
+	}
+	int count = 0;
+	for( int a = 0; a < numAreas; a++ )
+	{
+		const sndBakeArea_t& box = areas[a];
+		const int cellsOfBox = box.dims[0] * box.dims[1] * box.dims[2];
+		for( int i = 0; i < cellsOfBox; i++ )
+		{
+			const int p = cells[box.firstCell + i];
+			count += ( p >= 0 && p < numProbes && probes[p].area == a ) ? 1 : 0;
+		}
+	}
+	if( count <= 0 )
+	{
+		return;
+	}
+	const int buckets = idMath::CeilPowerOfTwo( Max( 2 * count, 64 ) );
+	const int bytes = buckets * ( int )sizeof( int32 ) + count * 5 * ( int )sizeof( int32 );
+	placeTable = ( byte* )Mem_Alloc16( bytes, TAG_AUDIO );
+	if( placeTable == NULL )
+	{
+		common->Warning( "acoustics: %s no memory for the place table (%d bytes); s_acousticPlace plays as 0", mapName.c_str(), bytes );
+		return;
+	}
+	int32* head = ( int32* )placeTable;
+	int32* entries = head + buckets;
+	for( int b = 0; b < buckets; b++ )
+	{
+		head[b] = -1;
+	}
+	int made = 0;
+	for( int a = 0; a < numAreas; a++ )
+	{
+		const sndBakeArea_t& box = areas[a];
+		for( int lz = 0; lz < box.dims[2]; lz++ )
+		{
+			for( int ly = 0; ly < box.dims[1]; ly++ )
+			{
+				for( int lx = 0; lx < box.dims[0]; lx++ )
+				{
+					const int p = cells[box.firstCell + lx + box.dims[0] * ( ly + box.dims[1] * lz )];
+					if( p < 0 || p >= numProbes || probes[p].area != a || made >= count )
+					{
+						continue;
+					}
+					const int c[3] = { box.cellMin[0] + lx, box.cellMin[1] + ly, box.cellMin[2] + lz };
+					const int b = Snd_PlaceBucket( c, buckets );
+					int32* e = entries + 5 * made;
+					e[0] = c[0];
+					e[1] = c[1];
+					e[2] = c[2];
+					e[3] = p;
+					e[4] = head[b];
+					head[b] = made++;
+				}
+			}
+		}
+	}
+	placeTableBytes = bytes;
+	placeBuckets = head;
+	placeEntries = entries;
+	numPlaceBuckets = buckets;
+	numPlaceEntries = made;
+}
+
+int idSoundAcoustics::PlaceLabel( const idVec3& pos, const int tries, int& probe, int& traces, bool& reached, const sndSegmentBlocked_t blocked,
+								  const void* blockedContext ) const
+{
+	probe = -1;
+	reached = true;
+	int c[3];
+	const sndSettings_t& s = GetSettings();
+	if( placeTable == NULL || !SndRoomCell( pos.ToFloatPtr(), ( float )s.probeSpacing, ( float )s.probeSpacingZ, c ) )
+	{
+		return -1;
+	}
+	// the probes of the 27 cells, each once, the nearest kept in order ( distance squared, then the lower probe )
+	//puncho - NPB r1: (AXNPB-N-2) as many kept as will be traced: the trace-free label keeps the nearest alone (the same probe as
+	// kept[0] of the sixteen, no sort), a sound's four, the listener's sixteen
+	const int keep = Max( 1, Min( tries, SND_PLACE_KEPT ) );
+	int kept[SND_PLACE_KEPT];
+	float keptSqr[SND_PLACE_KEPT];
+	int numKept = 0;
+	for( int dz = -1; dz <= 1; dz++ )
+	{
+		for( int dy = -1; dy <= 1; dy++ )
+		{
+			for( int dx = -1; dx <= 1; dx++ )
+			{
+				const int cell[3] = { c[0] + dx, c[1] + dy, c[2] + dz };
+				for( int i = placeBuckets[Snd_PlaceBucket( cell, numPlaceBuckets )]; i >= 0; i = placeEntries[5 * i + 4] )
+				{
+					const int32* e = placeEntries + 5 * i;
+					if( e[0] != cell[0] || e[1] != cell[1] || e[2] != cell[2] )
+					{
+						continue;
+					}
+					const int p = e[3];
+					const float ex = probes[p].position[0] - pos.x;
+					const float ey = probes[p].position[1] - pos.y;
+					const float ez = probes[p].position[2] - pos.z;
+					const float distSqr = ex * ex + ey * ey + ez * ez;
+					bool listed = false;
+					for( int k = 0; k < numKept && !listed; k++ )
+					{
+						listed = ( kept[k] == p );
+					}
+					int at = numKept;
+					while( !listed && at > 0 && ( keptSqr[at - 1] > distSqr || ( keptSqr[at - 1] == distSqr && kept[at - 1] > p ) ) )
+					{
+						at--;
+					}
+					if( listed || at >= keep )
+					{
+						continue;
+					}
+					for( int k = Min( numKept, keep - 1 ); k > at; k-- )
+					{
+						kept[k] = kept[k - 1];
+						keptSqr[k] = keptSqr[k - 1];
+					}
+					kept[at] = p;
+					keptSqr[at] = distSqr;
+					numKept = Min( numKept + 1, keep );
+				}
+			}
+		}
+	}
+	if( numKept == 0 )
+	{
+		return -1;
+	}
+	for( int k = 0; k < numKept && k < tries; k++ )
+	{
+		const sndBakeProbe_t& p = probes[kept[k]];
+		const idVec3 probeAt( p.position[0], p.position[1], p.position[2] );
+		trace_t probeTrace;		//puncho - NPB r1: (C4459) not "tr", the renderer's global
+		SndStatics_Translation( probeTrace, pos, probeAt, this );
+		traces++;
+		//puncho - NPB r1: (AXNPB-C-2) and no shut door across it (the trace does not see the door's mover)
+		if( probeTrace.fraction >= 1.0f && ( blocked == NULL || !blocked( blockedContext, pos, probeAt ) ) )
+		{
+			probe = kept[k];
+			return probeRooms[probe];
+		}
+	}
+	reached = ( tries <= 0 );
+	probe = kept[0];		// none reached (a speaker set in a wall) or none tried: the nearest
+	return probeRooms[probe];
 }
 //puncho end
 
@@ -1211,6 +1397,15 @@ static void SndAcoustics_SectionStale( char* state, int stateSize, uint32 id )
 		case BAK_STATICS:		//puncho - TE7f
 			name = "BAK_STATICS";
 			break;
+		case BAK_ROOM_OPENINGS_ALL:	//puncho - NPA
+			name = "BAK_ROOM_OPENINGS_ALL";
+			break;
+		case BAK_BAKE_KEYS:
+			name = "BAK_BAKE_KEYS";
+			break;
+		case BAK_ZONE_FOA:
+			name = "BAK_ZONE_FOA";
+			break;
 #endif
 	}
 	if( name != NULL )
@@ -1230,6 +1425,119 @@ static_assert( sizeof( acousticNumbers_t ) == 7 * sizeof( float ) && sizeof( snd
 			   && offsetof( sndMaterial_t, scattering ) - offsetof( sndMaterial_t, absorption ) == offsetof( acousticNumbers_t, scattering )
 			   && offsetof( sndMaterial_t, transmission ) - offsetof( sndMaterial_t, absorption ) == offsetof( acousticNumbers_t, transmission ),
 			   "sndMaterial_t's floats are acousticNumbers_t" );
+
+//puncho start - NPA: (NP-DESIGN r1 A2) the rows of the armed bake and the wall rays' numbers by material pointer. The table is
+// read at step 7 of a load whose bake asks for rows (BAK_BAKE_KEYS), step 8 checks the materials through it and the wall rays
+// resolve through it; freed at every off of the load, the next load and DeleteAcoustics. The pointer table holds what a
+// material resolved to; a decl file parsed again (c_declReloads) may change a material's type, so it is emptied then too.
+// Full (three quarters of its slots), a material is resolved each time. Main thread only
+//puncho - NPB: (A review, AXNPA-C-1, AXNPA-N-1) owned, no longer one static: step 7 reads the table into the world's load slot
+// (acousticsLoadRows), step 8 checks through it, step 10 hands it to the object (the mixer build; the off engine frees it after
+// step 8, no play reading it there), DeleteAcoustics frees the object's and ReleaseAcousticsLoad a load's that never took (an
+// off, an Error unwinding through Stop). One world's teardown no longer touches another's. The pointer table stays one for the
+// process, keyed by the serial of the table it was filled through and emptied at another's or a reparsed decl file
+extern int c_declReloads;
+static int				sndRowsAllocations = 0;		// every live table's allocations: its record, text and rows
+static unsigned int		sndRowsSerial = 0;			// tables made; a table's serial is never 0
+struct sndRowsCacheEntry_t
+{
+	const idMaterial*	material;
+	acousticNumbers_t	numbers;
+};
+static const int		SND_ROWS_CACHE_SIZE = 2048;		// a power of two
+static sndRowsCacheEntry_t	sndRowsCache[SND_ROWS_CACHE_SIZE];
+static int				sndRowsCacheCount = 0;
+static int				sndRowsCacheReloads = 0;		// c_declReloads when the table was last emptied
+static unsigned int		sndRowsCacheSerial = 0;			//puncho - NPB: the table it was filled through; 0 none
+
+static void SndAcousticRows_Empty( const unsigned int serial )
+{
+	memset( sndRowsCache, 0, sizeof( sndRowsCache ) );
+	sndRowsCacheCount = 0;
+	sndRowsCacheReloads = c_declReloads;
+	sndRowsCacheSerial = serial;
+}
+
+//puncho - NPB: a table read from acoustics/rows.txt (a file missing or with no memory for it: an empty table), its serial; NULL
+// when even its record has no memory (a warning: the load then checks and plays without rows)
+static acousticRows_t* SndAcousticRows_Make( unsigned int& serial )
+{
+	acousticRows_t* rows = ( acousticRows_t* )Mem_ClearedAlloc( sizeof( acousticRows_t ), TAG_AUDIO );
+	if( rows == NULL )
+	{
+		common->Warning( "acoustics: no memory for the rows table: no material reads a row" );
+		serial = 0;
+		return NULL;
+	}
+	AcousticRows_Load( *rows );
+	sndRowsAllocations += 1 + ( rows->text != NULL ? 1 : 0 ) + ( rows->rows != NULL ? 1 : 0 );
+	sndRowsSerial = ( sndRowsSerial + 1u != 0u ) ? sndRowsSerial + 1u : 1u;
+	serial = sndRowsSerial;
+	return rows;
+}
+
+//puncho - NPB: the one free of a table, a load slot's or an object's; NULL after it
+static void SndAcousticRows_Free( acousticRows_t*& rows )
+{
+	if( rows == NULL )
+	{
+		return;
+	}
+	sndRowsAllocations -= 1 + ( rows->text != NULL ? 1 : 0 ) + ( rows->rows != NULL ? 1 : 0 );
+	AcousticRows_Free( *rows );
+	Mem_Free( rows );
+	rows = NULL;
+}
+
+/*
+========================
+SndAcousticRows_Resolve
+========================
+*/
+bool SndAcousticRows_Resolve( const idMaterial* material, const idSoundAcoustics* acoustics, acousticNumbers_t& out )
+{
+	const acousticRows_t* rows = ( acoustics != NULL && acoustics->UseRows() ) ? acoustics->Rows() : NULL;	//puncho - NPB: the object's
+	if( rows == NULL || material == NULL )
+	{
+		return AcousticResolveNumbers( material, NULL, out );
+	}
+	if( sndRowsCacheReloads != c_declReloads || sndRowsCacheSerial != acoustics->RowsSerial() )
+	{
+		SndAcousticRows_Empty( acoustics->RowsSerial() );
+	}
+	const uintptr_t key = ( uintptr_t )material;
+	int slot = ( int )( ( key >> 4 ) ^ ( key >> 14 ) ) & ( SND_ROWS_CACHE_SIZE - 1 );
+	for( ; sndRowsCache[slot].material != NULL; slot = ( slot + 1 ) & ( SND_ROWS_CACHE_SIZE - 1 ) )
+	{
+		if( sndRowsCache[slot].material == material )
+		{
+			out = sndRowsCache[slot].numbers;
+			return true;
+		}
+	}
+	AcousticResolveNumbers( material, rows, out );
+	if( sndRowsCacheCount >= SND_ROWS_CACHE_SIZE * 3 / 4 )
+	{
+		// F2-10: flush rather than permanently stalling at the load cap and degrading to linear AcousticRows_Find
+		SndAcousticRows_Empty( acoustics->RowsSerial() );
+		slot = ( int )( ( key >> 4 ) ^ ( key >> 14 ) ) & ( SND_ROWS_CACHE_SIZE - 1 );
+	}
+	sndRowsCache[slot].material = material;
+	sndRowsCache[slot].numbers = out;
+	sndRowsCacheCount++;
+	return true;
+}
+
+int SndAcousticRows_Allocations()
+{
+	return sndRowsAllocations;		//puncho - NPB
+}
+
+int SndAcousticRows_Lines( const idSoundAcoustics* acoustics )
+{
+	return ( acoustics != NULL && acoustics->Rows() != NULL ) ? acoustics->Rows()->numRows : 0;	//puncho - NPB
+}
+//puncho end
 
 /*
 ========================
@@ -1296,8 +1604,10 @@ DR-148: the entity check reads no decl and raises nothing; its two hash indexes 
 its arrays are in the buffer.
 ========================
 */
+//puncho - NPB: (A review, AXNPA-C-1) rows: the load slot's table (NULL: the rule without rows), no longer a static
 static bool SndAcoustics_WorkingTree( idFile* file, int fileLength, const byte* block, int step1Bytes, const sndSection_t* section,
-									  const idMapFile* mapFile, byte*& scratch, char* state, int stateSize )
+									  const idMapFile* mapFile, byte*& scratch, char* state, int stateSize, const acousticRows_t* rows,
+									  const uint32 bakedRowsCRC )	//puncho - NPA r1: (AXNPA-O-5) the rows file the bake read, when rows
 {
 	// R-SB3-8: never on developer. A packaged game with no mod runs none and does not even seek (C-SB3)
 	const bool full = !fileSystem->InProductionMode();
@@ -1539,15 +1849,22 @@ static bool SndAcoustics_WorkingTree( idFile* file, int fileLength, const byte* 
 			}
 			// a name with no declaration: Stage A recorded its implicit material's numbers, which a game that has not
 			// loaded the model yet cannot ask for without creating that material (W4-4)
+			//puncho - NPA: (A2) through the bake's rows when it asked for them (NULL: the rule without rows)
 			acousticNumbers_t numbers;
 			const idMaterial* material = declManager->FindMaterial( name, false );
 			if( material != NULL )
 			{
-				AcousticResolveNumbers( material, numbers );
+				// F2-17: flagging a previously baked material SURF_NOACOUSTIC invalidates the bake immediately
+				if( ( material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+				{
+					materialDiffers = m;
+					continue;
+				}
+				AcousticResolveNumbers( material, rows, numbers );	//puncho - NPB
 			}
 			else
 			{
-				AcousticUndeclaredNumbers( numbers );
+				AcousticUndeclaredNumbers( name, rows, numbers );
 			}
 			if( memcmp( &numbers, materials[m].absorption, sizeof( numbers ) ) != 0 )
 			{
@@ -1556,7 +1873,27 @@ static bool SndAcoustics_WorkingTree( idFile* file, int fileLength, const byte* 
 		}
 		if( materialDiffers != -1 )
 		{
-			SndAcoustics_StaleRecord( state, stateSize, "materialHash", "material", materialDiffers, strings + materials[materialDiffers].nameOffset );
+			//puncho start - NPA r1: (AXNPA-O-5) a material the rows moved, with a rows file missing or other than the bake's
+			// (BAK_BAKE_KEYS.rowsCRC), names that file as the cause; else the record, as before
+			char field[96];
+			if( rows != NULL && rows->crc != bakedRowsCRC )
+			{
+				if( rows->read == 0 )
+				{
+					idStr::snPrintf( field, sizeof( field ), "acoustics/rows.txt missing (the bake read crc %08x)", ( unsigned int )bakedRowsCRC );
+				}
+				else
+				{
+					idStr::snPrintf( field, sizeof( field ), "acoustics/rows.txt changed (crc %08x, the bake read %08x)", ( unsigned int )rows->crc,
+									 ( unsigned int )bakedRowsCRC );
+				}
+			}
+			else
+			{
+				idStr::Copynz( field, "materialHash", sizeof( field ) );
+			}
+			SndAcoustics_StaleRecord( state, stateSize, field, "material", materialDiffers, strings + materials[materialDiffers].nameOffset );
+			//puncho end
 			break;
 		}
 		// every record equals its resolved numbers, so the hash over the records is the hash over the numbers
@@ -1669,6 +2006,11 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 	int						numAreas = 0, numCells = 0, numProbes = 0, numZones = 0, numDoors = 0, doorStringBytes = 0;
 #ifdef USE_SOUND_MIXER
 	sndIRStoredMap_t		storedIR;	//puncho: R1b1, step 7's factory; borrows the block the object adopts at step 10
+#else
+	sndBakeKeys_t			offBakeKeys;	//puncho - NPA: the off engine's BAK_BAKE_KEYS, read by itself at step 6
+	memset( &offBakeKeys, 0, sizeof( offBakeKeys ) );
+	bool					offBakeKeysValid = false;
+	bool					staleBakeKeys = false;
 #endif
 
 	state[0] = '\0';
@@ -1783,6 +2125,33 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 			idStr::Copynz( state, "off (stale: step1Bytes)", sizeof( state ) );
 			break;
 		}
+		//puncho start - NPA: (A2) the off engine's block ends at BAK_STRINGS, so BAK_BAKE_KEYS' one record (useRows, which step 8
+		// resolves the materials by) is read here by itself, then the file put back where the block's read starts
+		for( int s = 0; s < ( int )header.numSections; s++ )
+		{
+			const sndSection_t& entry = recordDirectory[s];
+			if( entry.id != BAK_BAKE_KEYS )
+			{
+				continue;
+			}
+			sndBakeKeys_t keys;
+			const bool placed = entry.count == 1 && entry.size == SND_SIZE_BAKE_KEYS && ( uint64 )entry.offset + entry.size <= ( uint64 )fileLength;
+			const bool read = placed && file->Seek( ( long )entry.offset, FS_SEEK_SET ) == 0 && file->Read( &keys, SND_SIZE_BAKE_KEYS ) == SND_SIZE_BAKE_KEYS;
+			offBakeKeysValid = read && SndBakeKeysValid( keys );
+			offBakeKeys = keys;
+			//puncho - NPA r1: (AXNPA-N-2) an entry that is there and not a valid record is refused and named, misplaced or not
+			if( file->Seek( ( long )( SND_HEADER_SIZE + directoryBytes ), FS_SEEK_SET ) != 0 || !offBakeKeysValid )
+			{
+				offBakeKeysValid = false;
+				staleBakeKeys = true;
+			}
+		}
+		if( staleBakeKeys )
+		{
+			idStr::Copynz( state, "off (stale: section BAK_BAKE_KEYS)", sizeof( state ) );
+			break;
+		}
+		//puncho end
 #endif
 		block = ( byte* )Mem_Alloc16( step1Bytes, TAG_AUDIO );
 		if( block == NULL )
@@ -1859,6 +2228,26 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 			break;
 		}
 
+		//puncho - NPA: (A2) the rows the bake's materials were resolved through, read now for step 8 and the wall rays when its
+		// keys ask for them (a bake with no BAK_BAKE_KEYS: none, as revision 6)
+		//puncho - NPB: (A review, AXNPA-C-1) into the world's load slot, which ReleaseAcousticsLoad frees unless step 10 takes it
+#ifdef USE_SOUND_MIXER
+		const bool loadRows = ( step1.bakeKeys != NULL && step1.bakeKeys->useRows != 0 );
+#else
+		const bool loadRows = ( offBakeKeysValid && offBakeKeys.useRows != 0 );
+#endif
+		SndAcousticRows_Free( acousticsLoadRows );		// none: step 0's release emptied the slot
+		if( loadRows )
+		{
+			acousticsLoadRows = SndAcousticRows_Make( acousticsLoadRowsSerial );
+		}
+		//puncho - NPA r1: (AXNPA-O-5) the rows file the bake read (BAK_BAKE_KEYS.rowsCRC), for step 8 to name a missing or another one
+#ifdef USE_SOUND_MIXER
+		const uint32 bakedRowsCRC = loadRows ? step1.bakeKeys->rowsCRC : 0u;
+#else
+		const uint32 bakedRowsCRC = loadRows ? offBakeKeys.rowsCRC : 0u;
+#endif
+
 		//puncho SB3-W: step 8
 		// the working-tree checks, R-SB3-8, -33, -9 (C-SB3); a packaged game with no mod runs none. The state gets
 		// only what acousticsLine still holds after "acoustics: <map> ", so a named record is cut there, keeping its
@@ -1867,10 +2256,14 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		// end. No clamp avoids it: the whole line is what does not fit
 		const int lineRoom = ( int )sizeof( acousticsLine ) - idStr::Length( "acoustics:  " ) - idStr::Length( mapName );
 		const int stateRoom = Max( 1, Min( ( int )sizeof( state ), lineRoom ) );
-		if( !SndAcoustics_WorkingTree( file, fileLength, block, step1Bytes, step1.devcheck, mapFile, acousticsLoadScratch, state, stateRoom ) )
+		if( !SndAcoustics_WorkingTree( file, fileLength, block, step1Bytes, step1.devcheck, mapFile, acousticsLoadScratch, state, stateRoom,
+									   acousticsLoadRows, bakedRowsCRC ) )	//puncho - NPB: the load slot's rows; NPA r1: and the bake's rows CRC
 		{
 			break;
 		}
+#ifndef USE_SOUND_MIXER
+		SndAcousticRows_Free( acousticsLoadRows );	//puncho - NPB: (A review, AXNPA-C-1) the off engine has no wall rays: step 8 was its use
+#endif
 
 		//puncho SB3-W: step 9
 		// the portal graph, R-SB3-25 to -27 (C-SB5a, C-SB5b). Edges in area order, then GetPortal order: one per
@@ -2009,6 +2402,15 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		it->echoProbeBytes = step1.echoProbeBytes;
 		it->echoNumBins = step1.echoNumBins;
 		it->statics = step1.statics;	//puncho - TE7f: placed at the first update the collision map is up (PlaceStatics)
+		it->bakeKeys = step1.bakeKeys;	//puncho - NPA: NULL in the off engine and for a bake whose stage A keys were 0
+		it->openingsAll = step1.openingsAll;
+		it->numOpeningsAll = step1.numOpeningsAll;
+		it->openingsAllRead = 0;
+		it->zoneFoa = step1.zoneFoa;
+		it->zoneFoaBins = step1.zoneFoaBins;
+		it->rows = acousticsLoadRows;		//puncho - NPB: (A review, AXNPA-C-1) the object owns the load's table from here (NULL none)
+		it->rowsSerial = acousticsLoadRowsSerial;
+		acousticsLoadRows = NULL;
 		//puncho - TE2r1: AXTE2C-2: a section of an echo version this build does not read plays as none, said once a load
 		//puncho - TE7a1: this build reads versions 1 and 2
 		//puncho - TE7e (DR-736): version 2 alone; a version 1 bake (builds 156 to 160) takes this line
@@ -2033,6 +2435,7 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		it->armed = false;			// DR-52: armed at the load cut, R-SB3-13
 		it->mesh = NULL;
 		it->mapName = mapName;
+		it->BuildPlaceTable();		//puncho - NPB: (B1) after step 8, a bake with A's cross-zone openings only; DeleteAcoustics frees it
 
 		// step 11: the carrier's graph made or an idle one reused, then SB4's begin hook
 		const bool carrier = soundSystemLocal.hardware.AcquireReverbCarrier();	//puncho - SB4-C (D-47): raises no Error
@@ -2053,6 +2456,8 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 	// R-SB3-34: the one exit of every off of steps 1 to 9 and 11
 	if( it == NULL )
 	{
+		//puncho - NPA: (A2) no bake, no rows; NPB: (A review) ReleaseAcousticsLoad above freed the load slot's table
+
 		idStr::snPrintf( acousticsLine, sizeof( acousticsLine ), "acoustics: %s %s", mapName, state );
 		if( mode == 2 )
 		{
@@ -2073,6 +2478,14 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 	acoustics = it;
 	idStr::snPrintf( acousticsLine, sizeof( acousticsLine ), "acoustics: %s on (%d probes, %d zones)", mapName, it->numProbes, it->numZones );
 	common->Printf( "%s\n", acousticsLine );
+	//puncho - NPA: a line of its own, only for a bake with stage A keys (a keys-0 bake prints what revision 6 printed)
+	if( it->bakeKeys != NULL )
+	{
+		const sndBakeKeys_t& keys = *it->bakeKeys;
+		common->Printf( "acoustics: %s stage A keys: openingsAll %d (%d openings across zones and doors), rows %d (%d lines, crc %08x), fitLate %d, durationAuto %d, field %.2f s (asked %.2f)\n",
+						mapName, keys.openingsAll, it->numOpeningsAll, keys.useRows, SndAcousticRows_Lines( it ), ( unsigned int )keys.rowsCRC, keys.fitLate, keys.durationAuto,
+						keys.fieldDuration, keys.askedDuration );
+	}
 	common->DPrintf( "acoustics: %s at most %d portal edges in one area (area %d)\n", mapName, it->maxAreaEdges, it->maxAreaEdgesArea );
 }
 
@@ -2119,8 +2532,10 @@ void idSoundWorldLocal::DeleteAcoustics( idSoundAcoustics* it )
 		Mem_Free16( it->mesh );
 	}
 	Mem_Free16( it->placedStatics );	//puncho - TE7f: NULL until PlaceStatics
+	Mem_Free16( it->placeTable );		//puncho - NPB: NULL without A's cross-zone openings
 	Mem_Free16( it->graph );
 	Mem_Free16( it->block );
+	SndAcousticRows_Free( it->rows );	//puncho - NPA: (A2) the rows go with the bake that asked for them; NPB: its own, not every world's
 	delete it;
 }
 
@@ -2146,6 +2561,7 @@ void idSoundWorldLocal::ReleaseAcousticsLoad()
 		Mem_Free16( acousticsLoadBlock );
 		acousticsLoadBlock = NULL;
 	}
+	SndAcousticRows_Free( acousticsLoadRows );	//puncho - NPB: (A review, AXNPA-C-1) a load's table that step 10 never took
 	if( acousticsLoadScratch != NULL )
 	{
 		Mem_Free16( acousticsLoadScratch );

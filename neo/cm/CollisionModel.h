@@ -148,6 +148,8 @@ public:
 									  cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis ) = 0;
 
 	virtual int				PointContents( const idVec3 p, cmHandle_t model ) = 0;
+	// Returns contents matching contentMask across all brushes containing p (unlike PointContents, does not stop at an earlier clip brush).
+	virtual int				TransformedPointContentsMask( const idVec3& p, int contentMask, cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis ) = 0;
 
 	virtual int GetNumModels() const = 0;
 #if !defined( ID_RETAIL )

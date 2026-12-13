@@ -3923,6 +3923,7 @@ void Cmd_ShowAfEditor_f( const idCmdArgs& args )
 		g_editEntityMode.SetInteger( 0 );
 		com_editors &= ~EDITOR_AF;
 		ImGuiTools::AfEditor::Instance().ShowIt( false );
+		ImGuiTools::SetReleaseToolMouse( false );
 	}
 }
 // SP end
@@ -4049,6 +4050,7 @@ void Cmd_EditSounds_f( const idCmdArgs& args )
 		}
 		com_editors &= ~EDITOR_AF;
 		ImGuiTools::AfEditor::Instance().ShowIt( false );
+		ImGuiTools::SetReleaseToolMouse( false );
 	}
 
 	g_editEntityMode.SetInteger( 2 );
@@ -4790,13 +4792,26 @@ public:
 
 static void Cmd_DumpMapState_f( const idCmdArgs& args )
 {
-	if( args.Argc() != 2 )
+	if( args.Argc() > 2 )
 	{
+		gameLocal.Printf( "usage: dumpMapState [tag|path]\n" );
 		return;
 	}
-	idFile* out = fileSystem->OpenFileWrite( args.Argv( 1 ) );
+	idStr outPath;
+	if( args.Argc() == 2 && ( strchr( args.Argv( 1 ), '/' ) != NULL || strchr( args.Argv( 1 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 1 );
+	}
+	else
+	{
+		idStr stem = ( args.Argc() == 2 && args.Argv( 1 )[ 0 ] != '\0' ) ? idStr( args.Argv( 1 ) ) : idStr( "mapstate" );
+		stem.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "game", stem.c_str(), "csv", true, "fs_savepath" );
+	}
+	idFile* out = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
 	if( out == NULL )
 	{
+		gameLocal.Printf( "dumpMapState: can't write %s\n", outPath.c_str() );
 		return;
 	}
 	out->Printf( "ordinal,name,def,health,hidden,x,y,z,qx,qy,qz,moverPos,locked,broken,floor\n" );	//puncho - P2b.1.0: seven state columns
@@ -4833,25 +4848,39 @@ static void Cmd_DumpMapState_f( const idCmdArgs& args )
 	}
 	//puncho end
 	fileSystem->CloseFile( out );
+	gameLocal.Printf( "dumpMapState: wrote %s\n", outPath.c_str() );
 }
 
 #if !defined( ID_RETAIL )
 //puncho - P2b.1.0: the world store's chunks raw and decoded, with the recipe bytes; idWorldStore::DumpRecords has the format
 static void Cmd_RecordDump_f( const idCmdArgs& args )
 {
-	if( args.Argc() != 2 )
+	if( args.Argc() > 2 )
 	{
-		gameLocal.Printf( "usage: recordDump <file under fs_savepath>\n" );
+		gameLocal.Printf( "usage: recordDump [tag|path]\n" );
 		return;
 	}
-	idFile* out = fileSystem->OpenFileWrite( args.Argv( 1 ) );
+	idStr outPath;
+	if( args.Argc() == 2 && ( strchr( args.Argv( 1 ), '/' ) != NULL || strchr( args.Argv( 1 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 1 );
+	}
+	else
+	{
+		idStr stem = ( args.Argc() == 2 && args.Argv( 1 )[ 0 ] != '\0' ) ? idStr( args.Argv( 1 ) ) : idStr( "record" );
+		stem.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "game", stem.c_str(), "txt", true, "fs_savepath" );
+	}
+	idFile* out = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
 	if( out == NULL )
 	{
-		gameLocal.Printf( "recordDump: can't write %s\n", args.Argv( 1 ) );
+		gameLocal.Printf( "recordDump: can't write %s\n", outPath.c_str() );
 		return;
 	}
+	FS_WriteDebugFileHeader( out, "// " );
 	worldStore.DumpRecords( out );
 	fileSystem->CloseFile( out );
+	gameLocal.Printf( "recordDump: wrote %s\n", outPath.c_str() );
 }
 #endif
 

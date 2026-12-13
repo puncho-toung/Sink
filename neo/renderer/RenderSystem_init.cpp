@@ -940,12 +940,13 @@ bool R_ReadPixelsRGB8( nvrhi::IDevice* device, CommonRenderPasses* pPasses, nvrh
 		data[ i * 4 + 3 ] = 0xff;
 	}
 
-	// SRS - Save screen shots to fs_savepath on macOS (i.e. don't save into an app bundle's basepath)
+	// Save debug/ screenshots to fs_savepath on all platforms; preserve legacy fs_basepath only for explicit non-debug rig paths
 #if defined(__APPLE__)
-	R_WritePNG( fullname, static_cast<byte*>( pData ), 4, desc.width, desc.height, "fs_savepath" );
+	const char* shotBasePath = "fs_savepath";
 #else
-	R_WritePNG( fullname, static_cast<byte*>( pData ), 4, desc.width, desc.height, "fs_basepath" );
+	const char* shotBasePath = ( idStr::Icmpn( fullname, "debug/", 6 ) == 0 ) ? "fs_savepath" : "fs_basepath";
 #endif
+	R_WritePNG( fullname, static_cast<byte*>( pData ), 4, desc.width, desc.height, shotBasePath );
 
 	if( newData )
 	{
@@ -1653,54 +1654,9 @@ thousands of shots
 */
 void R_ScreenshotFilename( int& lastNumber, const char* base, idStr& fileName )
 {
-	bool restrict = cvarSystem->GetCVarBool( "fs_restrict" );
-	cvarSystem->SetCVarBool( "fs_restrict", false );
-
+	( void )base;
 	lastNumber++;
-	if( lastNumber > 99999 )
-	{
-		lastNumber = 99999;
-	}
-	for( ; lastNumber < 99999 ; lastNumber++ )
-	{
-
-		// RB: added date to screenshot name
-#if 0
-		int	frac = lastNumber;
-		int	a, b, c, d, e;
-
-		a = frac / 10000;
-		frac -= a * 10000;
-		b = frac / 1000;
-		frac -= b * 1000;
-		c = frac / 100;
-		frac -= c * 100;
-		d = frac / 10;
-		frac -= d * 10;
-		e = frac;
-
-		sprintf( fileName, "%s%i%i%i%i%i.png", base, a, b, c, d, e );
-#else
-		time_t aclock;
-		time( &aclock );
-		struct tm* t = localtime( &aclock );
-
-		sprintf( fileName, "%s%s-%04d%02d%02d-%02d%02d%02d-%03d.png", base, "rbdoom-3-bfg",
-				 1900 + t->tm_year, 1 + t->tm_mon, t->tm_mday, t->tm_hour, t->tm_min, t->tm_sec, lastNumber );
-#endif
-		// RB end
-		if( lastNumber == 99999 )
-		{
-			break;
-		}
-		int len = fileSystem->ReadFile( fileName, NULL, NULL );
-		if( len <= 0 )
-		{
-			break;
-		}
-		// check again...
-	}
-	cvarSystem->SetCVarBool( "fs_restrict", restrict );
+	fileName = FS_BuildDebugFilePath( "screenshots", "screenshot", "png", true, "fs_savepath" );
 }
 
 /*
@@ -1731,11 +1687,25 @@ void R_ScreenShot_f( const idCmdArgs& args )
 			break;
 
 		case 2:
+		{
 			width = renderSystem->GetWidth();
 			height = renderSystem->GetHeight();
 			blends = 1;
-			checkname = args.Argv( 1 );
+			const char* rawName = args.Argv( 1 );
+			// Preserve explicit paths containing directory separators (used by verification/parity scripts);
+			// route bare names into debug/screenshots/ with portable timestamp + game version.
+			if( strchr( rawName, '/' ) != NULL || strchr( rawName, '\\' ) != NULL )
+			{
+				checkname = rawName;
+			}
+			else
+			{
+				idStr stem = rawName;
+				stem.StripFileExtension();
+				checkname = FS_BuildDebugFilePath( "screenshots", stem.c_str(), "png", true, "fs_savepath" );
+			}
 			break;
+		}
 
 		case 3:
 			width = atoi( args.Argv( 1 ) );
@@ -1863,6 +1833,9 @@ void R_EnvShot_f( const idCmdArgs& args )
 	old_fov_x = primary.renderView.fov_x;
 	old_fov_y = primary.renderView.fov_y;
 
+	const idStr cleanEnvBase = FS_SanitizeFilenameComponent( baseName, "envshot", 48 );
+	const idStr envStamp = FS_FormatFilenameTimestamp();
+	const idStr envVer = FS_SanitizedGameVersion();
 	for( i = 0 ; i < 6 ; i++ )
 	{
 		ref = primary.renderView;
@@ -1872,7 +1845,7 @@ void R_EnvShot_f( const idCmdArgs& args )
 
 		ref.fov_x = ref.fov_y = 90;
 		ref.viewaxis = axis[i];
-		fullname.Format( "env/%s%s", baseName, extension );
+		fullname.Format( "debug/envshots/%s_%s_%s%s.png", cleanEnvBase.c_str(), envStamp.c_str(), envVer.c_str(), extension );
 
 		tr.TakeScreenshot( size, size, fullname, &ref );
 	}
@@ -1885,7 +1858,7 @@ void R_EnvShot_f( const idCmdArgs& args )
 	cvarSystem->SetCVarInteger( "r_windowHeight", res_h );
 	R_SetNewMode( false ); // the same as "vid_restart"
 
-	common->Printf( "Wrote a env set with the name %s\n", baseName );
+	common->Printf( "Wrote env set to debug/envshots/%s_%s_%s_*.png\n", cleanEnvBase.c_str(), envStamp.c_str(), envVer.c_str() );
 }
 
 //============================================================================

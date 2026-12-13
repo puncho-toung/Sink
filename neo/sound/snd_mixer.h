@@ -6,6 +6,9 @@
 #include "snd_hdr.h"
 #include "snd_master.h"
 #include "snd_convolver.h"
+#if defined( USE_SOUND_MIXER )
+#include "snd_fielddecode.h"
+# endif
 #include <math.h>	//puncho - R2a (R-R2-51): the room helpers below are defined here, before the class
 #include <float.h>	//puncho - R2a r3 (DR-488): FLT_MIN for SndRoom_Encode
 #include <string.h>	//puncho - R2a r4 (DR-489): memcpy for SndRoom_Encode
@@ -21,6 +24,7 @@ static_assert( SND_MIX_MAX_SRC_CHANNELS == 2 * SND_MIX_MAX_VOICES, "every slot m
 #define SND_MIX_FADE_BLOCKS			5		// consumed blocks of a forced close
 #define SND_MIX_DECODE_STEREO		0		// the bus to the wet pair: 0.5 ( W + Y ), 0.5 ( W - Y )
 #define SND_MIX_DECODE_MONO			1		// the bus to the first wet output: 0.7071 W
+#define SND_MIX_DECODE_HEADPHONES	2		// CIPIC-124 binaural HRTF normalization target (used with stereo output)
 #define SND_MIX_MIN_FILTER_COEF		0.01f	// the lowest room one-pole coefficient: 70.5 Hz
 static_assert( SND_MIX_MAX_ROOMS == SND_VOICE_SEND_ROWS, "a send names every room slot and no other" );
 
@@ -231,6 +235,17 @@ struct sndMixRoomStatus_t
 };
 static_assert( sizeof( sndMixRoomStatus_t ) == 16, "the room status's layout (R-R2-3)" );
 
+#if defined( USE_SOUND_MIXER )
+struct sndMixFoa_t
+{
+	idSoundConvolver*	convolverZX[SND_MIX_MAX_ROOMS];	// twin (Z, X) FOA convolver per room slot; NULL none
+	float				foaWeight[SND_MIX_MAX_ROOMS];	// [0..1] own-room 3D FOA blend weight (rho)
+	float				axis[3][3];						// listener rows: forward, left, up
+	unsigned char		headphones;						// 1: CIPIC-124 binaural HRTF on stereo wet bus; 0: matrix
+	unsigned char		pad[3];
+};
+# endif
+
 struct sndMixFrame_t					// everything one block needs; plain data, copied whole
 {
 	unsigned long long	sequence;		// the link's (WP-C3d), 64 bits; the mixer copies it into the status
@@ -254,6 +269,7 @@ struct sndMixFrame_t					// everything one block needs; plain data, copied whole
 #if defined( USE_SOUND_MIXER )
 	sndMixEarly_t		early;			//puncho - TE3 (trap 11): after the commands, which stay at 552; the mixer build only
 	sndMixSource_t		source[SND_MIX_SOURCE_LINES];	//puncho - TE8: after the early record, which stays at 29,224
+	sndMixFoa_t			foa;			// 4-ch FOA twin convolvers, listener axis, and CIPIC-124 headphones switch
 # endif
 };
 //puncho - DL8a (AXDL6-9): the frame's layout checked at compile time (mixhost's runtime check computes the offset it
@@ -270,8 +286,9 @@ struct sndMixFrame_t					// everything one block needs; plain data, copied whole
 static_assert( offsetof( sndMixFrame_t, voices ) == 552 && SND_MIX_MAX_VOICES == 128 &&
 			   sizeof( sndMixFrame_t::voices ) == SND_MIX_MAX_VOICES * sizeof( sndVoiceCmd_t ), "DL8a: the frame's commands" );
 #if defined( USE_SOUND_MIXER )
-static_assert( offsetof( sndMixFrame_t, early ) == 29224 && offsetof( sndMixFrame_t, source ) == 30852 && sizeof( sndMixFrame_t ) == 32024,
-			   "TE3, TE5, TE7a2b, TE7a3, TE7a4, TE8: the mixer build's frame (224 B commands, the early record, the source lines)" );
+static_assert( offsetof( sndMixFrame_t, early ) == 29224 && offsetof( sndMixFrame_t, source ) == 30852 &&
+			   offsetof( sndMixFrame_t, foa ) == 32024 && sizeof( sndMixFrame_t ) == 32024 + sizeof( sndMixFoa_t ),
+			   "TE3..TE8 + FOA/HRTF: the mixer build's frame layout" );
 #else
 static_assert( sizeof( sndMixFrame_t ) == 28200, "DL8a: the off build's frame (216 B commands)" );
 # endif
@@ -2283,7 +2300,9 @@ public:
 private:
 	void*				storage;		//puncho - DR-288: caller-owned state, never a frame or sample pointer
 #if defined( USE_SOUND_MIXER )
+	idSoundFieldDecode	fieldDecode;	// CIPIC-124 768-pt PFFFT FOA binaural decoder
 public:
+	bool				HeadphonesReady() const;
 	//puncho - DL6 (R-DL-11, WP-DL section 8): one slot's applied state after the last Block; false: none (no storage,
 	// a slot out of range). The caller is the mixer's own thread, between Blocks
 	bool				Probe( int slot, sndMixProbe_t& out ) const;

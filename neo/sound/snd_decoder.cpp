@@ -63,7 +63,10 @@ void* _decoder_calloc( size_t num, size_t size )
 {
 	void* ptr = malloc( num * size );
 	assert( ( num * size ) == 0 || ptr != NULL );
-	memset( ptr, 0, num * size );
+	if( ptr != NULL )
+	{
+		memset( ptr, 0, num * size );
+	}
 	return ptr;
 }
 
@@ -193,7 +196,9 @@ idSoundDecoder_Vorbis::~idSoundDecoder_Vorbis()
 
 	if( vorbisFile )
 	{
+		ov_clear( vorbisFile );
 		delete vorbisFile;
+		vorbisFile = nullptr;
 	}
 
 	if( mhmmio )
@@ -302,16 +307,17 @@ idSoundDecoder_Vorbis::Open
 */
 bool idSoundDecoder_Vorbis::Open( const char* fileName )
 {
+	if( vorbisFile != nullptr )
+	{
+		ov_clear( vorbisFile );
+		delete vorbisFile;
+		vorbisFile = nullptr;
+	}
+
 	if( mhmmio )
 	{
 		fileSystem->CloseFile( mhmmio );
 		mhmmio = nullptr;
-	}
-
-	if( vorbisFile != nullptr )
-	{
-		delete vorbisFile;
-		vorbisFile = nullptr;
 	}
 
 	mhmmio = fileSystem->OpenFileRead( fileName );
@@ -325,7 +331,9 @@ bool idSoundDecoder_Vorbis::Open( const char* fileName )
 	if( ov_openFile( mhmmio, vorbisFile ) < 0 )
 	{
 		delete vorbisFile;
+		vorbisFile = nullptr;
 		fileSystem->CloseFile( mhmmio );
+		mhmmio = nullptr;
 		common->FatalError( "ov_openFile failed" );
 		return false;
 	}

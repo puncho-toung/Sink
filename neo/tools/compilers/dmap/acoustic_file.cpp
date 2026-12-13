@@ -316,6 +316,36 @@ uint64 SndBakeInputHashRooms( uint64 meshHash, const sndSettings_t& settings, co
 }
 //puncho end
 
+//puncho start - NPA: (NP-DESIGN r1 section 3)
+/*
+==================
+SndBakeInputHashKeys
+
+The .sndbake inputHash with the four stage A keys: roomsHash itself (SndBakeInputHashRooms') when all four are on, as a map
+without the keys asks; else the four resolved words hashed after it, so a bake made under other keys is never taken as up to
+date. The field a second pass used is the bake's result, not an input: it is not hashed
+==================
+*/
+uint64 SndBakeInputHashKeys( uint64 roomsHash, const sndBakeKeys_t& keys )
+{
+	if( keys.openingsAll != 0 && keys.useRows != 0 && keys.fitLate != 0 && keys.durationAuto != 0 )
+	{
+		return roomsHash;
+	}
+	byte hashBytes[8];
+	for( int i = 0; i < 8; i++ )
+	{
+		hashBytes[i] = ( byte )( roomsHash >> ( i * 8 ) );
+	}
+	const int32 words[4] = { keys.openingsAll, keys.useRows, keys.fitLate, keys.durationAuto };
+	MD5_CTX ctx;
+	SndHash64Begin( ctx );
+	SndHash64Update( ctx, hashBytes, ( int )sizeof( hashBytes ) );
+	SndHash64Update( ctx, words, ( int )sizeof( words ) );
+	return SndHash64End( ctx );
+}
+//puncho end
+
 //puncho start - SB1b-P (fix round 1): one resolver of the Stage B words, one file CRC, one section lookup
 /*
 ==================

@@ -164,8 +164,11 @@ void idSoundSample_XAudio2::WriteAllSamples( const idStr& sampleName )
 		if( samplePC->LoadWav( inName ) || samplePC->LoadWav( inName2 ) )
 		{
 			idFile* fileOut = fileSystem->OpenFileWrite( outName, "fs_basepath" );
-			samplePC->WriteGeneratedSample( fileOut );
-			delete fileOut;
+			if( fileOut != NULL )
+			{
+				samplePC->WriteGeneratedSample( fileOut );
+				delete fileOut;
+			}
 		}
 	}
 	delete samplePC;
@@ -339,12 +342,17 @@ bool idSoundSample_XAudio2::LoadOgg( const idStr& filename )
 
 	timestamp = 1;
 
-	int64_t totalBufferSize = decoder.Size();
+	int64_t decSize = decoder.Size();
+	if( decSize <= 0 || decSize > INT_MAX )
+	{
+		return false;
+	}
 
 	decoder.GetFormat( format );
+	totalBufferSize = ( int )decSize;
 
 	playBegin = 0;
-	playLength = decoder.CompressedSize(); // format.basic.blockSize;
+	playLength = ( int )decoder.CompressedSize(); // format.basic.blockSize;
 
 	buffers.SetNum( 1 );
 	buffers[0].bufferSize = totalBufferSize;
@@ -352,8 +360,17 @@ bool idSoundSample_XAudio2::LoadOgg( const idStr& filename )
 	buffers[0].buffer = AllocBuffer( totalBufferSize, GetName() );
 
 	int val = decoder.Read( buffers[0].buffer, buffers[0].bufferSize );
+	if( val < 0 )
+	{
+		FreeData();
+		return false;
+	}
+	if( val < buffers[0].bufferSize )
+	{
+		memset( ( byte* )buffers[0].buffer + val, 0, buffers[0].bufferSize - val );
+	}
 
-	return ( val != -1 );
+	return true;
 }
 
 /*
@@ -379,7 +396,7 @@ bool idSoundSample_XAudio2::LoadWav( const idStr& filename )
 	if( formatError != NULL )
 	{
 		idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), formatError );
-		MakeDefault();
+		FreeData();
 		return false;
 	}
 	timestamp = wave.Timestamp();
@@ -389,10 +406,10 @@ bool idSoundSample_XAudio2::LoadWav( const idStr& filename )
 	if( format.basic.formatTag == idWaveFile::FORMAT_PCM || format.basic.formatTag == idWaveFile::FORMAT_EXTENSIBLE )
 	{
 
-		if( format.basic.bitsPerSample != 16 )
+		if( format.basic.bitsPerSample != 16 || format.basic.blockSize == 0 )
 		{
-			idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), "Not a 16 bit PCM wav file" );
-			MakeDefault();
+			idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), "Not a valid 16 bit PCM wav file" );
+			FreeData();
 			return false;
 		}
 
@@ -417,6 +434,12 @@ bool idSoundSample_XAudio2::LoadWav( const idStr& filename )
 	}
 	else if( format.basic.formatTag == idWaveFile::FORMAT_ADPCM )
 	{
+		if( format.basic.blockSize == 0 )
+		{
+			idLib::Warning( "LoadWav( %s ) : Invalid ADPCM block size 0", filename.c_str() );
+			FreeData();
+			return false;
+		}
 
 		playBegin = 0;
 		playLength = ( ( totalBufferSize / format.basic.blockSize ) * format.extra.adpcm.samplesPerBlock );
@@ -437,7 +460,7 @@ bool idSoundSample_XAudio2::LoadWav( const idStr& filename )
 		if( format.extra.xma2.blockCount == 0 )
 		{
 			idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), "No data blocks in file" );
-			MakeDefault();
+			FreeData();
 			return false;
 		}
 
@@ -467,7 +490,7 @@ bool idSoundSample_XAudio2::LoadWav( const idStr& filename )
 		if( seekTableSize != 4 * buffers.Num() )
 		{
 			idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), "Wrong number of entries in seek table" );
-			MakeDefault();
+			FreeData();
 			return false;
 		}
 
@@ -509,7 +532,7 @@ bool idSoundSample_XAudio2::LoadWav( const idStr& filename )
 	else
 	{
 		idLib::Warning( "LoadWav( %s ) : Unsupported wave format %d", filename.c_str(), format.basic.formatTag );
-		MakeDefault();
+		FreeData();
 		return false;
 	}
 
@@ -680,6 +703,8 @@ void idSoundSample_XAudio2::FreeData()
 #ifndef ID_RETAIL
 		mixerPurgeCandidate = false;
 #endif
+#else
+		soundSystemLocal.hardware.FenceSampleFree();
 #endif
 		for( int i = 0; i < buffers.Num(); i++ )
 		{

@@ -144,7 +144,13 @@ enum EDLEAction
 	DLE_ACTION_PROMPT_RELOAD_DEF,	//puncho - DLE r5 (AXDLE5-4): the prompt's Reload of an unverified table and the request
 	DLE_ACTION_SPEAKER_REACH,	//puncho - DLE6 (R-DLE-9): arg 1 sets the selected speaker's reach, 'value' m; 0 Inherit
 	DLE_ACTION_SPEAKER_DB,		//puncho - DLE6 (R-DLE-9): arg 1 sets its dB to 'value', 0 Inherit (the shader's dB)
-	DLE_ACTION_ACQUIRE			//puncho - DLE6 (R-DLE-9): arg >= 0 acquires its live channel at that ordinal, -1 back to RAW
+	DLE_ACTION_ACQUIRE,			//puncho - DLE6 (R-DLE-9): arg >= 0 acquires its live channel at that ordinal, -1 back to RAW
+	DLE_ACTION_PREVIEW_PLAY,	// Explicit user click audition of chosenShader (never triggered by browsing)
+	DLE_ACTION_PREVIEW_STOP,	// Stop explicit audition preview
+	DLE_ACTION_EDIT_KEY,		// Edit any editable speaker key ("key=value" in text)
+	DLE_ACTION_SET_ORIGIN,		// Fine-nudge selected speaker origin to queued.vec
+	DLE_ACTION_TELEPORT,		// Teleport player near the selected speaker
+	DLE_ACTION_PICK_RAY			// Pick speaker under mouse-cursor world ray (vec = origin, vec2 = dir)
 };
 
 //puncho - DLE r2 (AXDLEB-15): one queued panel command, versioned by the session and the world it was asked in and
@@ -164,6 +170,8 @@ struct dleCommand_t
 	dleSpeakerHandle_t	requestTarget;
 	//puncho - DLE5 (R-DLE-6): a definition reach the command carries, in metres
 	float				value;
+	idVec3				vec;		// origin payload for DLE_ACTION_SET_ORIGIN / ray origin for DLE_ACTION_PICK_RAY
+	idVec3				vec2;		// ray direction payload for DLE_ACTION_PICK_RAY
 };
 
 //puncho - DLE r2 (AXDLEB-15): why a queued command may not run, NULL when it may: another session, another world, or
@@ -649,12 +657,82 @@ private:
 	idStr		speakerListNames[ MAX_LISTED_SPEAKERS ];
 	int			speakerListCount;
 	int			speakerListTotal;
+	char		speakerFilter[ 128 ];
+	bool		speakerListAutoPending;
+
+	// Live playback state & UI input sync caches
+	bool		selectedIsPlaying;
+	bool		selectedIsTimerOn;
+	dleSpeakerHandle_t	syncedSpeaker;
+	idStr		syncedDefTarget;
+	bool		forceInputSync;
+	idVec3		speakerOriginInput;
+	float		speakerMinDistInput;
+	float		speakerMaxDistInput;
+	float		speakerWaitInput;
+	float		speakerRandomInput;
+
+	// Cached falloff curve points (populated in RefreshReadouts via SND_DISTANCE_QUERY_RESOLVED; zero QueryDistance in Draw)
+	static const int	CURVE_STEPS = 48;
+	bool		curveCacheValid;
+	int			curveCacheMode;
+	bool		curveCacheBypass;
+	float		curveCacheMaxRangeM;
+	double		curveCacheNearM;
+	double		curveCacheReachM;
+	double		curveCacheLegacyMinM;
+	double		curveCacheLegacyMaxM;
+	float		curveCacheActiveDb[ CURVE_STEPS + 1 ];
+	float		curveCacheOtherDb[ CURVE_STEPS + 1 ];
+
+	// Viewport 3D speaker visualization & Audio Recorder tab UI state
+	bool		showWorldDebug;
+	bool		showRangeSpheres;
+	char		recordTag[ 64 ];
+	bool		recordApplyMaster;
+	int			recordPending;			// 0 = none, 1 = start, 2 = stop (executed in RunTic, never inside Draw)
+
+	// Viewport ImGuizmo positioning/scaling & free-move interaction state
+	bool		selectedBound;
+	int			gizmoOp;			// 0 = Translate (G), 1 = Scale/Radius (R)
+	float		gizmoTranslateSnap;	// 0 = off, else grid units (1, 4, 8, 16)
+	bool		gizmoDragging;
+	bool		gizmoWasUsing;
+	bool		gizmoMovedDuringDrag;
+	idVec3		gizmoStartOrigin;
+	idVec3		gizmoDragOrigin;
+	float		gizmoBaseScaleM;
+	float		gizmoDragPreviewM;
+	float		gizmoLastSentScaleM;
+	bool		flyGrabMode;		// F toggles grabbed FPS fly+crosshair pick vs visible cursor+gizmo
+
+	// Coalesced continuous drag payload (drained every tic without clobbering discrete queued commands)
+	bool				dragOriginPending;
+	idVec3				dragOriginValue;
+	bool				dragScalePending;
+	idStr				dragScaleKey;
+	float				dragScaleValue;
+	bool				dragScaleQuiet;
+	int					dragToken;
+	int					dragGeneration;
+	dleSpeakerHandle_t	dragTarget;
+
+	// Auto-repeat and balanced down/up swallow latches for SoundEditor::KeyEvent
+	static const int	NUM_SOUND_HOTKEYS = 9;
+	bool				hotkeyLatched[ NUM_SOUND_HOTKEYS ];
+	bool				hotkeySwallowed[ NUM_SOUND_HOTKEYS ];
 
 	//puncho - DLE3a (R-DLE-1): the one refilter; a case-insensitive substring test over the cached names
 	void		ApplyBrowserFilter( const idStr& filter );
 
 	//puncho - DLE3a (R-DLE-1): the filter box, the row count and the clipped rows; defined in Browser.cpp
 	void		DrawSoundBrowser();
+	void		DrawAcousticsMixerTab();
+	void		DrawRecordTab();
+	void		SyncEditorInputs();
+	void		DrawViewportGizmoAndPick( bool busy );
+	void		ApplyPendingDrag();
+	void		ClearDragState();
 
 	SoundEditor();	//puncho - DLE2a (R-DLE-2): the singleton is reached through Instance()
 
@@ -678,9 +756,6 @@ private:
 	//puncho - DLE r2 (AXDLEB-20): an editable key as the draft authors it: the baseline's authored value with the
 	// draft's edit over it; false while the key is not authored
 	bool		DraftAuthored( const char* key, idStr& value ) const;
-
-	//puncho - DLE r2 (AXDLEB-7): post every held save of this world once no scope is dirty
-	void		PostResolvedSaves();
 
 	//puncho - DLE r3 (AXDLEB-9, -16): what keeps the session from closing: an unsaved draft in either scope, or a
 	// pending record Abandon has not left pending; IsDirty (the gameplay-save gate) counts every pending record
@@ -766,10 +841,9 @@ private:
 	//puncho - DLE5 (R-DLE-7): dle_status's definition lines
 	void		PrintDefinitionStatus() const;
 
-	//puncho - DLE6 (R-DLE-9): one reach or dB key of the selected speaker ("" removes it), live through the game bridge's
-	// distance edit (no restart); the draft records only a key whose authored state now differs from the baseline, and a
-	// key returned to it gets its captured live value back the same way
-	void		EditSelectedDistance( const char* key, const char* value );
+	//puncho - DLE6 (R-DLE-9): one reach, dB, or stock distance key of the selected speaker ("" removes it), live through
+	// the game bridge's distance edit (no restart); quiet suppresses per-frame console spam during 60 Hz gizmo drags
+	void		EditSelectedDistance( const char* key, const char* value, bool quiet = false );
 
 	//puncho - DLE6 (R-DLE-8): the readouts' refresh in the tic, the speaker section's draw, its queued values, the readout
 	// lines of dle_status; the bodies are in Inspector.cpp
@@ -789,6 +863,12 @@ public:
 
 	//puncho - DLE2a (R-DLE-2): the owned-session test; 2b's toggle, 2c's arbitration and 2f's gate read it
 	bool		IsSessionOpen() const;
+
+	// Viewport interaction & free-flight input hooks wired from ImGuiTools.cpp
+	bool		WantsViewLock() const;
+	bool		AllowsMoveWhileReleased() const;
+	bool		ShouldSuppressUsercmdKey( int keyNum, bool ctrlDown ) const;
+	bool		KeyEvent( int keyNum, bool down );
 
 	//puncho - DLE r2 (AXDLEB-17): the editSounds command records the local player's noclip right after the open
 	void		RecordInputLatches( bool noclip );
@@ -851,6 +931,9 @@ public:
 	//puncho - DLE r3 (AXDLEBR-8): the posted hold the frame boundary runs next, 0 for none
 	int			FirstPostedSave() const;
 
+	//puncho - DLE r2 (AXDLEB-7): post every held save of this world once no scope is dirty (callable from frame boundary even after forced close)
+	void		PostResolvedSaves();
+
 	//puncho - DLE r3 (AXDLEBR-5): the main-thread focus check, at the frame boundary before the game tic and again
 	// in the tic and the draw: a loss drops the queued command and every held button and key, and gives the panel
 	// its cursor back (a right button held for looking had taken it, and its release never arrives)
@@ -888,6 +971,9 @@ public:
 
 	//puncho - DLE2a (R-DLE-2): the panel draw; it only reads the editor's own state and queues commands
 	void		Draw();
+
+	// 3D viewport debug wireframe markers & range spheres for speakers while the sound editor is open (never calls FindSound)
+	void		DrawWorldDebug() const;
 
 	//puncho - DLE r2 (AXDLEB-1): the game tic's dispatch, the first tic of each rendered frame while open: a
 	// pending forced close, or the one queued command, then the held saves once the draft resolved

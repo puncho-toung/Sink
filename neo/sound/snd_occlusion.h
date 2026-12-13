@@ -362,11 +362,21 @@ struct sndRouteEdge_t;
 struct sndRouteOut_t;
 struct sndRouteTrace_t;
 struct sndRouteMemo_t;			//puncho - PB2b (AXPB2AP-1): ResolveZoneRoute's last resolution; snd_occlusion.cpp
+struct sndRoomRouteMemo_t;		//puncho - NPB: a room's last resolution through the room flood; snd_occlusion.cpp
 struct sndRoomFloodGraph_t;		//puncho - PB3: the room flood's graph and state (snd_roomflood.h)
 struct sndRoomFloodState_t;
 struct sndRoomFloodParms_t;		//puncho - PB3r1 (AXPB3P-2)
 struct sndRoomWetBoundIn_t;		//puncho - R3b2: snd_roomsend.h
 struct sndRoomWetBoundOut_t;
+//puncho - CR45 (CR4, CR5; R6, R7): what RouteExit reads of a room's resolved route
+struct sndRouteExit_t
+{
+	float			point[3];		// the exit label's point, units: W's leg ends here
+	float			areaM2;			// its edge's area, the S of the share
+	float			entryM;			// R6: the path from where it enters P's group to the listener, metres
+	int				edge;			// R7: >= 0 the edge cache's, <= -2 the room flood's ( -2 - e ); -1 none (ExitDistanceSq)
+	float			radius;			//puncho - CR45 r1 (F3, AXCR45B-O-2): the winding's farthest kept point from point, units. 28 B
+};
 //puncho - CR3 (DR-772 (1)): the dry route's legs take the wall loss: 1 first legs, 2 last legs; 0 is build 179 (snd_occlusion.cpp)
 extern idCVar s_occlusionRouteWalls;
 // a statement only the mixer build compiles, written on a line of snd_occlusion.cpp that is there already: no line may
@@ -385,7 +395,31 @@ extern idCVar s_occlusionRouteWalls;
 // is not occluded), G its source gain with fades, x its applied excess, gliding toward I( p ) / I( d ) less the route's
 // loss, T the taper at p. Each sibling scores the emitter's routes under its own r and E
 #include "snd_distance.h"
-#define SND_DLROUTE_MAX				3				// s_occlusionRoutes' largest
+//puncho - NPC: (C2) 4: s_occlusionRoutes stays at most 3, the fourth is the straight way's alone (s_occlusionWays); the area flood's
+// routes and every pick of 3 or fewer are as before, bit for bit (the arrays are read only below num)
+#define SND_DLROUTE_MAX				4				// s_occlusionRoutes' largest, and the straight way
+#define SND_DLROUTE_KEY_STRAIGHT	0				//puncho - NPC: the straight way's key, a direct path's
+//puncho - NPC: the ways' counts of an update (idSoundOcclusion::PrintWays, the NPC ways line)
+enum
+{
+	SND_WAYS_COUNT_RESOLVES,	// sounds ResolveWays resolved
+	SND_WAYS_COUNT_NOFLOOD,		// of them with no room flood of this update (the gate: 0)
+	SND_WAYS_COUNT_AREAFLOOD,	// area flood calls for a sound (ResolveEmitter, PickFrom) while the ways are on (the gate: 0)
+	SND_WAYS_COUNT_INP,			// sounds in P (the walls' rays, unbudgeted)
+	SND_WAYS_COUNT_OPENWAYS,	// ways through openings taken
+	SND_WAYS_COUNT_STRAIGHT,	// straight ways taken (a held answer)
+	SND_WAYS_COUNT_ASKED,		// straight legs asked for
+	SND_WAYS_COUNT_GRANTED,		// the plan's grants this update
+	SND_WAYS_COUNT_TRACED,		// straight legs traced
+	SND_WAYS_COUNT_TRACES,		// their point traces
+	SND_WAYS_COUNT_WAITING,		// straight legs that played a carry or none
+	SND_WAYS_COUNT_OLDEST,		// the oldest of them, updates since its carry was traced or answered
+	SND_WAYS_COUNT_NONE,		// straight legs that answered none
+	SND_WAYS_COUNT_EXEMPT,		// a starting voice's new straight legs, traced outside the budget
+	SND_WAYS_COUNT_INPTRACES,	// the walls' rays' traces for sounds in P
+	SND_WAYS_COUNT_KEPT,		//puncho - NPC: (C6) straight ways kept past a fallen reach (their carry played, no leg asked)
+	SND_WAYS_COUNT_PARTS
+};
 #define SND_DLROUTE_FLOOR_DB		( -60.0 )		// DB_SILENCE: F
 #define SND_DLROUTE_EXCESS_MIN_DB	( -120.0f )		// E6's excess clamp
 struct sndDistanceRoutes_t			// an emitter's complete routes of this update, in the flood's order
@@ -429,7 +463,7 @@ static inline double SndDistanceRoute_Inverse( const sndDistanceResolved_t& c, c
 static inline double SndDistanceRoute_TaperDb( const sndDistanceResolved_t& c, const double pM )
 {
 	sndDistanceEval_t e;
-	if( !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, pM, false, e ) || e.exactZero )
+	if( !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, pM, false, e, false ) || e.exactZero )
 	{
 		return SND_DISTANCE_ZERO_DB;
 	}
@@ -448,7 +482,7 @@ static inline double SndDistanceRoute_RangeM( const sndDistanceResolved_t& c, co
 		const double carryDb, const bool summed )
 {
 	sndDistanceEval_t e;
-	if( !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, dM, false, e ) || e.exactZero || !SndDistance_FiniteD( fadeDb ) )
+	if( !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, dM, false, e, false ) || e.exactZero || !SndDistance_FiniteD( fadeDb ) )
 	{
 		return 0.0;
 	}
@@ -479,7 +513,7 @@ static inline void SndDistanceRoute_Dry( const sndDistanceResolved_t& c, const d
 	out.excessTargetDb = occluded ? SND_DLROUTE_EXCESS_MIN_DB : 0.0f;
 	out.cut = true;
 	sndDistanceEval_t e;
-	if( !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, dM, false, e ) )
+	if( !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, dM, false, e, false ) )
 	{
 		return;
 	}
@@ -504,6 +538,23 @@ static inline void SndDistanceRoute_Dry( const sndDistanceResolved_t& c, const d
 		out.excessTargetDb = ( float )( ( excess < -120.0 ) ? -120.0 : ( ( excess > 0.0 ) ? 0.0 : excess ) );
 	}
 	out.cut = false;
+}
+
+// Branch-only equivalent of SndDistanceRoute_Dry(...).cut (avoids log2 / taper evaluation when only cut is needed).
+static inline bool SndDistanceRoute_Cut( const sndDistanceResolved_t& c, const double dM, const double pM, const bool occluded,
+		const bool routed, const double lossDb )
+{
+	if( !SndDistance_FiniteD( dM ) || dM < 0.0 || !SndDistance_FiniteD( c.nearM ) || !( c.nearM > 0.0 ) ||
+			!SndDistance_FiniteD( c.reachM ) || !( c.reachM > c.nearM ) )
+	{
+		return true;
+	}
+	if( occluded && ( !routed || !SndDistance_FiniteD( pM ) || pM < 0.0 || !SndDistance_FiniteD( lossDb ) ) )
+	{
+		return true;
+	}
+	const double p = ( occluded && pM > dM ) ? pM : dM;
+	return !( dM < c.reachM ) || !( p < c.reachM );
 }
 
 // R-R3-35's per-channel reach under the law: at or past E (a straight distance not a number is beyond); never a global
@@ -540,7 +591,7 @@ static inline void SndDistanceRoute_Pick( const sndDistanceResolved_t& c, const 
 			continue;
 		}
 		pM[i] = ( ( double )routes.distM[i] > dM ) ? ( double )routes.distM[i] : dM;
-		if( !( pM[i] < rangeM ) || !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, pM[i], false, e ) || e.exactZero )
+		if( !( pM[i] < rangeM ) || !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, pM[i], false, e, false ) || e.exactZero )
 		{
 			continue;
 		}
@@ -576,7 +627,7 @@ static inline void SndDistanceRoute_Pick( const sndDistanceResolved_t& c, const 
 			weight[i] = ( b == 0 ) ? term : weight[i];
 		}
 		const double loss = routes.loss[b0][b] - 10.0 * log10( power );
-		combined[b] = ( loss > 0.0 ) ? loss : 0.0;
+		combined[b] = loss;
 	}
 	for( int k = 0; k < 3; k++ )
 	{
@@ -992,11 +1043,17 @@ private:
 	//puncho - W1-R: no constructor edit above the source's profile events.
 	uint64					wallUpdateUs = 0;
 	int						wallRays = 2;
+	int						wallEdge = 2;			//puncho - NPD: s_occlusionEdge (0 legacy, 1 D1, 2 D1+D2)
+	int						wallMemoEdge = -1;
 	float					wallRadius = 48.0f;
 	float					wallScale = 1.0f;
 	bool					wallShow = false;
 	bool					wallStatics = false;	//puncho - TE7g: s_acousticWallStatics and a placed static, read with the cvars
 	int						wallCounts[4] = {}; // emitters, blocked centre rays, all point traces; //puncho - TE7g: those a static answered, and rule C's closing traces into one (AXTE7G-O-6)
+	int						wallPointTests = 0;		//puncho - NPD: WallAir point-contents calls this update
+	int						wallEdgeProbes = 0;		//puncho - NPD: D2 edge probe traces this update
+	int						wallEdgeChecks = 0;		//puncho - NPD: D2 edge visibility check traces this update
+	int						wallEdgeFound = 0;		//puncho - NPD: D2 legs that found a valid diffracting edge this update
 	//puncho - TE7g (step 4): the placed statics near one sound's rays, gathered once for its four (ResolveWalls); -1: all
 	int						wallGathered = -1;
 	int						wallGather[SND_WALL_GATHER_MAX];
@@ -1023,6 +1080,7 @@ private:
 	bool					wallMemoStatics = false;
 	const sndPlacedStatic_t*	wallMemoPlaced = NULL;
 	int						wallMemoNumPlaced = 0;
+	int						wallMemoDeclReloads = 0;	//puncho - NPB: (A review, AXNPA-C-4, -N-4) c_declReloads as the stamp was taken
 	sndWallLegMemo_t		wallMemo[SND_WALL_MEMO_SETS * SND_WALL_MEMO_WAYS] = {};
 	//puncho start - CR3 r1 (AXCR-P-1, AX-CR-PERF 3): the leg trace budget (s_occlusionRouteWallTraces) an update. A memo miss
 	// traces a starting voice's leg held nowhere at once, outside the budget; a new leg (no carry) while the update's budget
@@ -1049,22 +1107,102 @@ private:
 	//puncho end
 
 	void					RefreshWalls( const idSoundWorldLocal& world );
+	//puncho - NPC: (C2.2) kind: SND_LEG_FULL the centre ray and, when it counts a hit, the three side rays (CR3's); SND_LEG_CENTRE the
+	// centre ray alone (a straight leg beside an opening way)
 	bool					WallLeg( const idVec3& start, const idVec3& end, const idVec3& source, idRenderWorld* renderWorld,
-									 bool& blocked, float mean[2] );
-	bool					RouteLeg( const idVec3& start, const idVec3& end, idRenderWorld* renderWorld, bool starting,
-									  sndRouteLeg_t& carry, float mean[2] );
+									 bool& blocked, float mean[2], int kind = 0 );
+	//puncho - NPC: (C2.2) three answers, SND_LEG_NONE (never traced: no carry held), SND_LEG_CLEAR (held, nothing fitted: no loss) and
+	// SND_LEG_LOSS (mean written); the memo keyed by the leg's kind beside its ends. grant: -1 CR3's budget (s_occlusionRouteWallTraces),
+	// else a straight leg's: 1 granted a trace this update by the plan (PlanStraightLegs), 0 not
+	int						RouteLeg( const idVec3& start, const idVec3& end, idRenderWorld* renderWorld, bool starting,
+									  sndRouteLeg_t& carry, float mean[2], int kind = 0, int grant = -1 );
 	bool					RouteHeard( const idSoundEmitterLocal& emitter, const float gainDb[], float distance, float lowDb ) const;
 	void					RouteLegs( idSoundEmitterLocal& emitter, const sndOccLabel_t& label, const idVec3& point,
 									   const idVec3& lastPoint, const float bendAt[3], int mask, bool starting, int& held, float loss[3] );
 	//puncho end
+	//puncho start - NPC: (NP-DESIGN r2 C1 to C6) the dry's ways under s_occlusionWays. BeginWays: once a gated update after BeginFrame,
+	// the switch latched (on only with the place switch on, the energy law and a room flood holding A's openings), the room flood from
+	// P (C1), the straight legs' plan (C6). ResolveWays: in place of ResolveEmitter while latched on. The rest: snd_occlusion.cpp's
+public:
+	void					BeginWays( idSoundWorldLocal& world );
+	bool					WaysOn() const { return waysOn; }
+	void					ResolveWays( idSoundEmitterLocal& emitter, int soundInArea, float maxDistance );
+	// the print's line (NPC ways) of this update's counts and its reach
+	void					PrintWays( int soundTime ) const;
+	float					WaysReachM() const { return waysReachM; }
+	// fixtures (s_occlusionWaysFixture): RouteLeg's three answers and the memo's two kinds on one pair of ends; one line each
+	void					WaysFixture( const idSoundWorldLocal& world );
+	//puncho - NPD: (NP-DESIGN r2 section 6) F1-F6 collision + Maekawa + fade + memo-kind fixtures (s_occlusionEdgeFixture)
+	void					EdgeFixture( const idSoundWorldLocal& world );
+private:
+	void					PlanStraightLegs( idSoundWorldLocal& world );
+	void					RouteLegsRoom( idSoundEmitterLocal& emitter, const sndRouteLabel_t& label, const idVec3& point,
+										   const idVec3& lastPoint, const float bendAt[3], int mask, bool starting, int& held, float loss[3] );
+	//puncho - NPC: (C2.1) an opening's doorway: its door's portal (a double door's two records alike), else the opening, both directions
+	int						WaysDoorway( int edge ) const;
+	bool					waysOn = false;
+	float					waysReachM = 16.0f;			// C6: s_occlusionDirectReach, lowered toward 8 m while straight legs wait
+	int						straightBudget = 0;			// the cvar as read this update; 0 no limit
+	int						straightBudgetTraces = 0;	// this update's straight leg traces the budget counts
+	int						waysCounts[16] = {};		// SND_WAYS_COUNT_*: this update's, for the print
+	uint32					shutSerial = 0;				// the shut doors' set, moved when it changes (the leg memo's stamp follows it)
+	uint32					wallMemoShutSerial = 0;
+	uint32					shutDoorsHash = 0;			// FNV-1a over ALL shut doors (no 64-door truncation)
+	int						numShutDoorsLast = -1;
+	static const int		SND_SHUT_DIFF_MAX = 8;
+	int						shutDoorsPrev[64] = {};
+	int						numShutDoorsPrev = -1;
+	int						shutChangedEdges[SND_SHUT_DIFF_MAX] = {};
+	int						numShutChanged = 0;
+	bool					shutChangedOverflow = false;
+	// F2-08: per-update snapshot of selective door changes for ResolveWalls per-emitter AABB filtering
+	uint32					wallShutPrevSerial = 0;
+	int						wallShutChangedEdges[SND_SHUT_DIFF_MAX] = {};
+	int						wallShutNumChanged = 0;
+	bool					wallShutOverflow = false;
+	// P1-M6: persistent door-toggle edge list & widest gather pad so deferred carries and wide diffraction legs invalidate cleanly
+	uint32					wallShutUpdate = 0;
+	int						wallShutLastEdges[SND_SHUT_DIFF_MAX] = {};
+	int						wallShutLastNum = 0;
+	float					wallMaxGatherPad = 138.0f;
+	int						waysPrevAsked = 0;			// previous update's straight-leg ask count (skip scan when 0)
+	//puncho - NPC: (C3) a leg's gathered shut doors (WallLeg, as its statics): their indices into shutDoors; -1 all
+	int						wallDoorsGathered = 0;
+	int						wallDoorGather[16] = {};
+	//puncho - NPC: (C2.2) the last WallLeg's centre ray alone: its fit (blocked and finite) and its two-band loss, and its traces, so a
+	// sound in P seeds its straight carry from ResolveWalls' own rays
+	bool					wallCentreFitted = false;
+	float					wallCentreMean[2] = {};
+	int						wallCentreTraces = 0;
+	//puncho end
 
-	void					ResolveWalls( idSoundEmitterLocal& emitter );
+	struct sndWallFirstRun_t
+	{
+		idVec3				H;
+		idVec3				n;
+		idVec3				exitPt;
+		idVec3				exitN;
+		float				t;
+		int					entrySeg;
+		bool				valid;
+		bool				hasExit;
+		bool				endAir;
+		bool				endAirKnown;
+	};
+	bool					ResolveWalls( idSoundEmitterLocal& emitter );
 	int						WallTrace( trace_t& trace, const idVec3& start, const idVec3& end );	//puncho - TE7g: -1 model 0, else the static
+	bool					WallVisible( trace_t& trace, const idVec3& start, const idVec3& end );	// skips non-acoustic surfaces (grates/undrawn)
+	void					GatherWallStatics( const idVec3& start, const idVec3& end, float pad );
+	void					GatherWallDoors( const idVec3& start, const idVec3& end, float pad );
+	bool					WallAir( const idVec3& p );	//puncho - NPD: CONTENTS_SOLID point test on model 0 and gathered statics
+	bool					WallEdgeProbe( const idVec3& start, const idVec3& end, const idVec3& source, const idVec3& direction,
+								const sndWallFirstRun_t& firstRun, const float throughLoss[2], idRenderWorld* renderWorld,
+								float mean[2], bool logDetail = false );
 	bool					WallRay( const idVec3& start, const idVec3& end, const idVec3& source,
-								idRenderWorld* renderWorld, float loss[2], int& hits );
+								idRenderWorld* renderWorld, float loss[2], int& hits, sndWallFirstRun_t* firstRun = NULL );
 	template< bool draw >
 	bool					TraceWallRay( const idVec3& start, const idVec3& end, const idVec3& source,
-								idRenderWorld* renderWorld, float loss[2], int& hits );
+								idRenderWorld* renderWorld, float loss[2], int& hits, sndWallFirstRun_t* firstRun = NULL );
 public:
 	static void				ListWallRays( const idSoundWorldLocal& world );
 
@@ -1135,6 +1273,10 @@ public:
 	void					PrepareRoomFlood( int P, int listenerArea, const float listener[3] );
 	// true when room is routed by that flood: openings, a flood from P of this stamp, room in P's group and not P
 	bool					RoomFloodRoutes( int room ) const;
+	//puncho - CR45 (CR4, CR5; R6, R7): a room's exit and P's entry from the flood that resolved route (only right after that
+	// ResolveZoneRoute); false with none. ExitDistanceSq: squared units from p to the winding of the edge it named; -1 none
+	bool					RouteExit( int zone, const sndRouteOut_t& route, int P, sndRouteExit_t& out ) const;
+	float					ExitDistanceSq( int edge, const float p[3] ) const;
 	//puncho - PB3r1 (AXPB3M-1): the reverb's ResetRooms (s_restart, a lost device): every route memo and the room flood forgotten,
 	// as a dirty BeginFrame forgets them (ClearRouteMemo)
 	void					ForgetRoomRoutes() { ClearRouteMemo(); roomReachedP = -1; }
@@ -1147,6 +1289,67 @@ public:
 	//puncho - PB4r1 (AXPB4C-3): the reach of a new P, for the emitters of the update P changed in (they run before its
 	// preparation's PrepareRoomFlood, which then makes the reach exact); nothing while P is the reach's own
 	void					ReachRoomFlood( int P );
+	//puncho end
+	//puncho start - NPB: (NP-DESIGN r2 B1 to B4) s_acousticPlace as the reverb latched it this update. SetPlace: on a change the
+	// room graph is made again, with A's cross-zone openings after BAK_ROOM_OPENINGS while on (their only read), without them
+	// while off; the flood and its reach are forgotten. Under it the flood is seeded at the listener, routes every room it reaches
+	// (no group test; a room of another group it cannot reach keeps its group's route), and its pool's cap is 2,048
+	void					SetPlace( bool on );
+	bool					PlaceOn() const { return placeMode; }
+	bool					RoomFloodOn() const { return roomBlock != NULL && numRoomOpenings > 0; }
+	// B1 step 2: label corrected on the planes of its openings: the nearest whose plane pos lies beyond (the other room's side),
+	// within 320 units of its winding for the listener, 160 for a sound; edge its graph edge, -1 none (label returned)
+	//puncho - NPB r1: (AXNPB-C-2, -N-5) the openings pos lies beyond, nearest first, at most max (the listener tries the next when the
+	// nearest is blocked); the listener's leave out a shut door's (a sound's plane test holds whatever the door: it takes no trace).
+	// The count; the room across is PlaceFarRoom's
+	int						PlaceCorrect( int label, const float pos[3], bool listener, int* edges, int max ) const;
+	//puncho - NPB r1: (item 13) a sound's correction chained, with no trace: from label the nearest opening it lies beyond names the room
+	// across, from that room again, at most SND_PLACE_CHAIN steps, never back to a room of the chain; the room
+	int						PlaceCorrectChain( int label, const float pos[3] ) const;
+	// the listener's check of that correction: one clear trace from pos to the winding's point nearest it (2 units in)
+	bool					PlaceEdgeClear( int edge, const idVec3& pos ) const;
+	//puncho - NPB r1: (AXNPB-O-1) B2's hysteresis on the one opening between from and to nearest pos within 320 units (an edge of from
+	// into to; item 13: chainEdge, the first opening of this update's chain of corrections out of from, and crossEdge, the opening his P
+	// was crossed into from by one, each when listed in from or in to): how far pos lies past its plane into to; edge -1 and 0 with none
+	float					PlaceHoldPast( int from, int to, const float pos[3], int& edge, int chainEdge = -1, int crossEdge = -1 ) const;
+	// B4: each room across one of P's openings (every opening measured, at most max rooms kept) with e = 1 - dist( L, winding ) / width above 0,
+	// the largest of its openings; the count
+	//puncho - NPB: saturated: e is 1 within hold units of the winding (B2's hysteresis), so P's change itself moves no weight
+	//puncho - NPB r1: (AXNPB-C-2) a shut door's opening weighs nothing; (item 13) crossEdge, the opening his P crossed into P from
+	// another room (listed in that room), weighs that room by his distance to it as P's own openings do
+	int						RoomPlaceWeights( int P, const float L[3], float width, float hold, int* rooms, float* weights, int max, int crossEdge = -1 ) const;
+	//puncho - NPB r1: (item 13) the room listing a graph edge (its near room) and the room it leads to; -1 out of range
+	int						EdgeNearRoom( int edge ) const;
+	int						EdgeFarRoom( int edge ) const;
+	//puncho start - NPE: (NP-DESIGN r2 section 7) same-room spill opening selection, door loss and direct edge geometry
+	float					RoomEdgeDoorLoss( int edge, float lossDb3[3] = NULL ) const;
+	void					RoomSpillOpening( int P, const float L[3], float width, float hold, int crossEdge, int holdRoom, bool holdFromBand,
+											  int& nearOpenRoom, int& nearOpenEdge, int& nearShutRoom, int& nearShutEdge ) const;
+	int						RoomDirectEdge( int P, int targetRoom, const float L[3], int crossEdge, int preferredEdge,
+											float& outAreaM2, float outNearest[3], float& outRadius, float& outDistM, float outDoorLoss3[3] ) const;
+	//puncho end
+	//puncho start - NPB r1: (AXNPB-C-2) and stage C's C3: the shut doors, every used BAK_DOORS record whose portal is shut, by its
+	// portal edge's winding (the door's whole frame), made again each update the reverb latches the place switch (RefreshShutDoors).
+	// ShutDoorCrossed: a segment crossing one of their windings, not within 2 units of either end; lossDb, when not NULL, sums the
+	// doors' losses per band
+	void					RefreshShutDoors();
+	//puncho - NPC: (C3) gather: the indices into the list to test (a leg's gathered doors), NULL every one
+	bool					ShutDoorCrossed( const idVec3& a, const idVec3& b, float lossDb[3], const int* gather = NULL, int numGather = 0,
+											 bool skipNearEnds = true ) const;
+	static bool				ShutDoorBlocked( const void* context, const idVec3& a, const idVec3& b );
+	bool					RoomEdgeShut( int edge ) const;
+	//puncho - NPC: (C3) the used BAK_DOORS record on a door record's portal: itself when used; under the place switch a shadowed one's
+	// (a double door's second record, since A-r1 its own opening) is its portal's first record, so its opening is shut, charged and
+	// planed as that door's; -1 none (a mismatch, or shadowed with the switch off: 187's rule)
+	int						UsedDoor( int door ) const;
+	int						NumShutDoors() const { return numShutDoors; }
+	// the room route memo's asks and hits under the place switch, this map (item 7's print)
+	unsigned int			RoomMemoAsks() const { return roomMemoAsks; }
+	unsigned int			RoomMemoHits() const { return roomMemoHits; }
+	//puncho end
+	// the room flood's pool this map: the most labels a flood made and the floods that filled it
+	int						RoomFloodMostLabels() const { return roomFloodMost; }
+	int						RoomFloodFull() const { return roomFloodFull; }
 	//puncho end
 
 private:
@@ -1205,6 +1408,25 @@ private:
 	float					roomFloodRequested = 0.0f;	// and that flood's requested range (the carried label's)
 	int*					roomCandidates = NULL;		// 4 ints: a room's settled labels for the core
 	bool					roomFloodWarned = false;	// its pool was full once on this map
+	//puncho - NPB: the graph's mode (SetPlace), the edges allocated (BAK_ROOM_OPENINGS and, with A's section, its openings too),
+	// the pool's use on this map (the gate's "never full")
+	bool					placeMode = false;
+	int						numRoomOpeningsBase = 0;
+	int						roomFloodMost = 0;
+	int						roomFloodFull = 0;
+	//puncho - NPB: (cost) under s_acousticPlace a room's last resolution through the room flood, in the room block (one a room): the
+	// same flood (roomFloodGen, up at every Begin, SetPlace and memo clear) and the same inputs give its output again, as the area
+	// flood's memo does for a group, so a still listener resolves no room twice
+	sndRoomRouteMemo_t*		roomRouteMemo = NULL;		// snd_occlusion.cpp's
+	uint32					roomFloodGen = 1;
+	//puncho - NPB r1: in the room block: each BAK_DOORS record's first portal edge (-1 none), the shut doors' portal edges (numShutDoors
+	// of them)
+	int*					doorEdge = NULL;
+	int*					shutDoors = NULL;
+	int						numShutDoors = 0;
+	int						numDoorEdges = 0;
+	mutable unsigned int	roomMemoAsks = 0;
+	mutable unsigned int	roomMemoHits = 0;
 	//puncho end
 	//puncho - PB2br1 (AXPB2BP-1): in the route block after the memos: the group whose candidates routeCandidates holds,
 	// for routeMemo[ that group ]; -1 none. NULL where the memos are
@@ -1219,7 +1441,8 @@ public:
 private:
 	// SndDistanceRoute_PickChannels over the emitter's channels on ResolveEmitter's routes: each positional occluded
 	// channel's own route fields; any other keeps what ShareRoute gave it
-	void					ResolveChannelRoutes( idSoundEmitterLocal& emitter, const sndDistanceRoutes_t& found ) const;
+	//puncho - NPC: (C5) straightAt: the straight way's index in found (-1 none); beside an opening way the coupled send's pick leaves it out
+	void					ResolveChannelRoutes( idSoundEmitterLocal& emitter, const sndDistanceRoutes_t& found, int straightAt = -1 ) const;
 	//puncho end
 	//puncho - DL5a r3 (AXDL5AR-1): a channel's coupled path out of area (the room lookup's verified one) when its dry fell
 	// back to another area: ResolveEmitter's routes for an emitter in area on this flood, extended to rangeM, and the

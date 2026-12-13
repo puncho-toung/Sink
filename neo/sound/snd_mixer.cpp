@@ -34,6 +34,14 @@ struct sndMixRoomSlot_t
 	unsigned char	wasLive;
 	unsigned char	reserved[3];
 	float			earlyPlace;		//puncho - PB5: the listener's place extra last applied (the entry's earlyPlace, decoded)
+#if defined( USE_SOUND_MIXER )
+	float			zZX[2];			// one-pole state for twin FOA (Z, X) outputs
+	float			foaWeight;		// own-room 3D FOA weight last applied
+	unsigned char	foaActive;		// 1 while twin Z/X convolver and FOA head rotation are active on this slot
+	unsigned char	foaWarmAge;		// F3-01: blocks elapsed since twin started cold over an existing main tail
+	unsigned char	foaWarmSpan;	// F3-01: warmup block span (0..48; 0 = full rotation immediately)
+	unsigned char	foaReserved;
+#endif
 	//puncho - TE4 (D7): TE3's echoCut is gone: no slot cuts its early partitions, each voice's own early extra carries its cut
 };
 
@@ -270,6 +278,12 @@ struct sndMixMemory_t
 	//puncho - CR3 r3 (AXCR-P-9, DR-779): each voice's coupled send's own pole's row, as tapRows (round 2's one shared row is
 	// gone with its pass): SndVoice_RenderTap makes it in the render stage, Keep, EndWindow and MixRooms read it in the mix
 	float			poleRows[SND_MIX_MAX_VOICES][SND_MIX_BLOCK];
+	float			roomOutZX[SND_MIX_MAX_ROOMS][2][SND_MIX_BLOCK];	// twin FOA (Z, X) convolver outputs per slot
+	alignas( 16 ) float	fieldArena[SND_FIELD_ARENA_FLOATS];			// embedded CIPIC-124 PFFFT arena (locked with mixerMemory)
+	float			foaAxis[3][3];	// last applied world-to-head FOA rotation matrix for per-sample ramp
+	unsigned char	foaAxisValid;	// 1 once foaAxis holds a valid prior-block matrix
+	unsigned char	hrtfEnergy;		// energy-law provenance of HRTF FIR tail
+	unsigned char	foaMemPad[2];
 #endif
 };
 
@@ -285,6 +299,10 @@ size_t idSoundMixer::MemoryBytes()
 
 bool idSoundMixer::Init( void* memory )
 {
+#if defined( USE_SOUND_MIXER )
+	// F3-07: safe if Init is called twice without an intervening Shutdown (resets fieldDecode.ready before zeroing fieldArena)
+	fieldDecode.Shutdown();
+#endif
 	storage = NULL;
 	if ( memory == NULL || ( (uintptr_t)memory & 15 ) != 0 )
 	{
@@ -308,6 +326,7 @@ bool idSoundMixer::Init( void* memory )
 		( (sndMixMemory_t*)memory )->source[i].slot = -1;
 		( (sndMixMemory_t*)memory )->source[i].voice = -1;
 	}
+	fieldDecode.Init( ( (sndMixMemory_t*)memory )->fieldArena );
 #endif
 	storage = memory;
 	return true;
@@ -315,8 +334,18 @@ bool idSoundMixer::Init( void* memory )
 
 void idSoundMixer::Shutdown()
 {
+#if defined( USE_SOUND_MIXER )
+	fieldDecode.Shutdown();
+#endif
 	storage = NULL;
 }
+
+#if defined( USE_SOUND_MIXER )
+bool idSoundMixer::HeadphonesReady() const
+{
+	return fieldDecode.IsReady();
+}
+#endif
 
 //puncho - R2a (R-R2-27; r2, DR-485 AXR2S-2, AXR2T-5): a voice not mixed in a block loses its room-slot sends only (gain 0,
 // no slot), so its next mixed block ramps them from 0; the shared send, the dry gains and edgeIn are kept. A state with
@@ -953,6 +982,11 @@ TE3r1: AXTE3P-2: a block with no input and the band sections at rest writes zero
 nothing at all after it (no split, no ring write). AXTE3P-4: every state of the sections under 1e-30 is zeroed after
 each split, so they come to rest, never sitting in a subnormal cycle where flush-to-zero is off
 */
+#if SND_MIX_LINE_SSE2
+static void SndMix_SplitLanes( const float b[SND_MIX_EARLY_SECTIONS][3], const float a[SND_MIX_EARLY_SECTIONS][2],
+	float state[SND_MIX_EARLY_SECTIONS][2], const float* in, float* const bands[3] );
+#endif
+
 static void SndMix_LineInput( sndMixLine_t& line, const bool fed, const float place0, const float place1, const bool placed,
 	const float inGain )
 {
@@ -1009,7 +1043,11 @@ static void SndMix_LineInput( sndMixLine_t& line, const bool fed, const float pl
 		memset( line.lateEcho, 0, sizeof( line.lateEcho ) );	//puncho - TE7a3
 	}
 	float* const bands[3] = { line.bands[0], line.bands[1], line.bands[2] };
+#if SND_MIX_LINE_SSE2
+	SndMix_SplitLanes( line.b, line.a, line.state, line.input, bands );
+#else
 	SndMixEarly_Split( line.b, line.a, line.state, line.input, bands, SND_MIX_BLOCK );
+#endif
 	for ( int s = 0; s < SND_MIX_EARLY_SECTIONS; s++ )	//puncho - TE3r1: AXTE3P-4
 	{
 		for ( int k = 0; k < 2; k++ )
@@ -1017,19 +1055,26 @@ static void SndMix_LineInput( sndMixLine_t& line, const bool fed, const float pl
 			line.state[s][k] = fabsf( line.state[s][k] ) < 1e-30f ? 0.0f : line.state[s][k];
 		}
 	}
+	const int first = SND_MIX_EARLY_RING - line.head < SND_MIX_BLOCK ? SND_MIX_EARLY_RING - line.head : SND_MIX_BLOCK;
 	for ( int band = 0; band < 3; band++ )
 	{
 		float* const ring = line.ring[band];
-		for ( int n = 0; n < SND_MIX_BLOCK; n++ )
+		memcpy( ring + line.head, line.bands[band], first * sizeof( float ) );
+		memcpy( ring + line.head + SND_MIX_EARLY_RING, line.bands[band], first * sizeof( float ) );
+		if ( first < SND_MIX_BLOCK )
 		{
-			const int i = ( line.head + n ) & ( SND_MIX_EARLY_RING - 1 );
-			ring[i] = ring[i + SND_MIX_EARLY_RING] = line.bands[band][n];
+			memcpy( ring, line.bands[band] + first, ( SND_MIX_BLOCK - first ) * sizeof( float ) );
+			memcpy( ring + SND_MIX_EARLY_RING, line.bands[band] + first, ( SND_MIX_BLOCK - first ) * sizeof( float ) );
 		}
 	}
 	//puncho start - TE7a4 (D10): the late taps' row split and rung as the early row is
 	//puncho - TE7d r3: AXTE7A4-P-2: (b) from lateInput, the one late row
 	float* const lateBands[3] = { line.lateBands[0], line.lateBands[1], line.lateBands[2] };
+#if SND_MIX_LINE_SSE2
+	SndMix_SplitLanes( line.b, line.a, line.lateState, line.lateInput, lateBands );
+#else
 	SndMixEarly_Split( line.b, line.a, line.lateState, line.lateInput, lateBands, SND_MIX_BLOCK );
+#endif
 	for ( int s = 0; s < SND_MIX_EARLY_SECTIONS; s++ )
 	{
 		for ( int k = 0; k < 2; k++ )
@@ -1040,10 +1085,12 @@ static void SndMix_LineInput( sndMixLine_t& line, const bool fed, const float pl
 	for ( int band = 0; band < 3; band++ )
 	{
 		float* const ring = line.lateRing[band];
-		for ( int n = 0; n < SND_MIX_BLOCK; n++ )
+		memcpy( ring + line.head, line.lateBands[band], first * sizeof( float ) );
+		memcpy( ring + line.head + SND_MIX_EARLY_RING, line.lateBands[band], first * sizeof( float ) );
+		if ( first < SND_MIX_BLOCK )
 		{
-			const int i = ( line.head + n ) & ( SND_MIX_EARLY_RING - 1 );
-			ring[i] = ring[i + SND_MIX_EARLY_RING] = line.lateBands[band][n];
+			memcpy( ring, line.lateBands[band] + first, ( SND_MIX_BLOCK - first ) * sizeof( float ) );
+			memcpy( ring + SND_MIX_EARLY_RING, line.lateBands[band] + first, ( SND_MIX_BLOCK - first ) * sizeof( float ) );
 		}
 	}
 	//puncho end
@@ -1772,8 +1819,19 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			if ( frame.rooms[r].live && frame.rooms[r].convolver != NULL )
 			{
 				frame.rooms[r].convolver->Flush();
+#if defined( USE_SOUND_MIXER )
+				if ( frame.foa.convolverZX[r] != NULL )
+				{
+					frame.foa.convolverZX[r]->Flush();
+				}
+#endif
 			}
 		}
+#if defined( USE_SOUND_MIXER )
+		fieldDecode.Reset();
+		memory.hrtfEnergy = 0;
+		memory.foaAxisValid = 0;
+#endif
 		memory.blocks = 0;
 		memory.resetSerial = frame.resetSerial;
 		memory.initialized = 1;
@@ -2187,6 +2245,105 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 	//puncho - R2a (R-R2-8): the room stage. Each live slot's convolver into its two outputs, the one-pole, the close, the
 	// level, the encode into the bus; then the bus decoded once into the wet outputs. No step adds delay.
 	bool busUsed = false;	// r2 (AXR2T-5): the bus is cleared by its first encoder
+#if defined( USE_SOUND_MIXER )
+	// Validate world-to-head FOA axis once per block and prepare per-sample interpolation endpoints.
+	bool foaAxValid = true;
+	float foaAx1[3][3], foaAx0[3][3];
+	for ( int ri = 0; ri < 3 && foaAxValid; ri++ )
+	{
+		const float r2 = frame.foa.axis[ri][0] * frame.foa.axis[ri][0] +
+						 frame.foa.axis[ri][1] * frame.foa.axis[ri][1] +
+						 frame.foa.axis[ri][2] * frame.foa.axis[ri][2];
+		foaAxValid = isfinite( frame.foa.axis[ri][0] ) && isfinite( frame.foa.axis[ri][1] ) &&
+					 isfinite( frame.foa.axis[ri][2] ) && isfinite( r2 ) && r2 > 0.25f;
+	}
+	if ( foaAxValid )
+	{
+		memcpy( foaAx1, frame.foa.axis, sizeof( foaAx1 ) );
+		// F3-04: always ramp from previous head axis (W is untouched; directional crossfade is click-free even on >90 deg snaps).
+		if ( memory.foaAxisValid )
+		{
+			memcpy( foaAx0, memory.foaAxis, sizeof( foaAx0 ) );
+		}
+		else
+		{
+			memcpy( foaAx0, foaAx1, sizeof( foaAx0 ) );
+		}
+	}
+	// F3-01 / NEW-02: orthogonal Rodrigues axis-angle scaling Rot(axis, q * theta) for cold-twin rotation warmup
+	// (avoids the diag(0,0,1) singularity of linear I + q*(R - I) at 180 deg yaw).
+	auto SndMix_ScaleRot = []( const float R[3][3], float q, float out[3][3] )
+	{
+		if ( q >= 1.0f )
+		{
+			memcpy( out, R, sizeof( float ) * 9 );
+			return;
+		}
+		if ( q <= 0.0f )
+		{
+			out[0][0] = 1.0f; out[0][1] = 0.0f; out[0][2] = 0.0f;
+			out[1][0] = 0.0f; out[1][1] = 1.0f; out[1][2] = 0.0f;
+			out[2][0] = 0.0f; out[2][1] = 0.0f; out[2][2] = 1.0f;
+			return;
+		}
+		float cosT = 0.5f * ( R[0][0] + R[1][1] + R[2][2] - 1.0f );
+		if ( cosT > 1.0f ) { cosT = 1.0f; }
+		if ( cosT < -1.0f ) { cosT = -1.0f; }
+		const float theta = acosf( cosT );
+		if ( theta < 1e-4f )
+		{
+			memcpy( out, R, sizeof( float ) * 9 );
+			return;
+		}
+		float ux, uy, uz;
+		if ( sinf( theta ) > 1e-3f )
+		{
+			ux = R[2][1] - R[1][2];
+			uy = R[0][2] - R[2][0];
+			uz = R[1][0] - R[0][1];
+		}
+		else
+		{
+			// theta ~ pi: pick the largest-norm column of R + I (= 2 * u * u^T)
+			float bestN2 = -1.0f;
+			ux = 0.0f; uy = 0.0f; uz = 1.0f;
+			for ( int col = 0; col < 3; col++ )
+			{
+				const float cx = R[0][col] + ( col == 0 ? 1.0f : 0.0f );
+				const float cy = R[1][col] + ( col == 1 ? 1.0f : 0.0f );
+				const float cz = R[2][col] + ( col == 2 ? 1.0f : 0.0f );
+				const float n2 = cx * cx + cy * cy + cz * cz;
+				if ( n2 > bestN2 )
+				{
+					bestN2 = n2;
+					ux = cx; uy = cy; uz = cz;
+				}
+			}
+		}
+		const float uLen = sqrtf( ux * ux + uy * uy + uz * uz );
+		if ( uLen < 1e-6f )
+		{
+			memcpy( out, R, sizeof( float ) * 9 );
+			return;
+		}
+		const float invU = 1.0f / uLen;
+		ux *= invU; uy *= invU; uz *= invU;
+		const float phi = q * theta;
+		const float s = sinf( phi );
+		const float c = 1.0f - cosf( phi );
+		// I + s*[u]_x + c*[u]_x^2
+		out[0][0] = 1.0f - c * ( uy * uy + uz * uz );
+		out[0][1] = c * ux * uy - s * uz;
+		out[0][2] = c * ux * uz + s * uy;
+		out[1][0] = c * ux * uy + s * uz;
+		out[1][1] = 1.0f - c * ( ux * ux + uz * uz );
+		out[1][2] = c * uy * uz - s * ux;
+		out[2][0] = c * ux * uz - s * uy;
+		out[2][1] = c * uy * uz + s * ux;
+		out[2][2] = 1.0f - c * ( ux * ux + uy * uy );
+	};
+	bool anyFoaRotated = false;
+#endif
 	//puncho - TE4: the tap line's plan runs before the voices (above)
 	for ( int r = 0; r < SND_MIX_MAX_ROOMS; r++ )
 	{
@@ -2222,6 +2379,11 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			slot.fadeLeft = SND_MIX_FADE_BLOCKS;
 			slot.wasLive = 1;
 			slot.earlyPlace = place1;	//puncho - PB5: as the gains above, no ramp from a slot's earlier life
+#if defined( USE_SOUND_MIXER )
+			const float fwInit = SndRoom_CleanGain( frame.foa.foaWeight[r] );
+			slot.foaWeight = fwInit > 0.0f ? fwInit : 0.0f;
+			slot.foaActive = ( frame.roomDecode != SND_MIX_DECODE_MONO && frame.foa.convolverZX[r] != NULL && slot.foaWeight > 0.0f ) ? 1 : 0;
+#endif
 		}
 		float* outputs[2] = { memory.roomOut[r][0], memory.roomOut[r][1] };
 		memset( memory.roomOut[r], 0, sizeof( memory.roomOut[r] ) );
@@ -2288,10 +2450,122 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			}
 		}
 #endif
+#if defined( USE_SOUND_MIXER )
+		const int mainTailBefore = room.convolver->TailBlocksLeft();
+#endif
 		room.convolver->ProcessClocked( early, lateFed ? memory.roomRows[r] : NULL, inGain, inGain,
 			SndRoom_CleanGain( room.earlyGain ), SndRoom_CleanGain( room.lateGain ), outputs[0], outputs[1],
 			(int)( memory.blockCounter & 7 ), r, nearIn, nearIn != NULL ? SND_CONV_NEAR_PARTITIONS : 0, nearIn != NULL ? nearTargets : NULL,
 			nearLateIn, nearLateIn != NULL ? SND_CONV_NEAR_PARTITIONS : 0, nearLateIn != NULL ? nearLateTargets : NULL );	//puncho - TE7a3
+#if defined( USE_SOUND_MIXER )
+		idSoundConvolver* const convZX = frame.foa.convolverZX[r];
+		float* const outZ = memory.roomOutZX[r][0];
+		float* const outX = memory.roomOutZX[r][1];
+		const float fw0 = slot.foaWeight;
+		const float fwRaw = SndRoom_CleanGain( frame.foa.foaWeight[r] );
+		const float fw1 = ( room.fadeOut && slot.fadeLeft == 0 ) ? 0.0f : ( fwRaw > 0.0f ? fwRaw : 0.0f );
+		const bool wantFoa = ( frame.roomDecode != SND_MIX_DECODE_MONO ) && ( convZX != NULL ) && ( fw0 > 0.0f || fw1 > 0.0f );
+		const bool wasFoa = ( slot.foaActive != 0 );
+		const bool runZX = ( frame.roomDecode != SND_MIX_DECODE_MONO ) && ( convZX != NULL ) && ( wantFoa || wasFoa );
+		if ( runZX )
+		{
+			memset( memory.roomOutZX[r], 0, sizeof( memory.roomOutZX[r] ) );
+			convZX->ProcessClocked( early, lateFed ? memory.roomRows[r] : NULL, inGain, inGain,
+				SndRoom_CleanGain( room.earlyGain ), SndRoom_CleanGain( room.lateGain ), outZ, outX,
+				(int)( memory.blockCounter & 7 ), ( r + 4 ) & 7, nearIn, nearIn != NULL ? SND_CONV_NEAR_PARTITIONS : 0, nearIn != NULL ? nearTargets : NULL,
+				nearLateIn, nearLateIn != NULL ? SND_CONV_NEAR_PARTITIONS : 0, nearLateIn != NULL ? nearLateTargets : NULL );
+
+			// Rotate world-space FOA dipoles (Y_w = L-R, Z_w, X_w) into listener head space
+			// BEFORE head-space TE7/TE8 early reflection taps are added to outputs[0..1], ramping per sample.
+			// F3-01: when the twin starts cold over an already-ringing main tail, warm up the orthogonal rotation
+			// over min(mainTailBefore, 48) blocks so the old tail does not collapse to mono when facing world +/-Y.
+			if ( !wasFoa && wantFoa )
+			{
+				slot.foaWarmAge = 0;
+				slot.foaWarmSpan = ( mainTailBefore > 0 ) ? (unsigned char)( mainTailBefore < 48 ? mainTailBefore : 48 ) : 0;
+			}
+			if ( foaAxValid )
+			{
+				static const float idAx[3][3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+				float m0Buf[3][3], m1Buf[3][3];
+				const float ( *m0 )[3] = idAx;
+				const float ( *m1 )[3] = idAx;
+				if ( wasFoa )
+				{
+					if ( slot.foaWarmSpan > 0 && slot.foaWarmAge < slot.foaWarmSpan )
+					{
+						SndMix_ScaleRot( foaAx0, (float)slot.foaWarmAge / (float)slot.foaWarmSpan, m0Buf );
+						m0 = m0Buf;
+					}
+					else
+					{
+						m0 = foaAx0;
+					}
+				}
+				if ( wantFoa )
+				{
+					if ( slot.foaWarmSpan > 0 && slot.foaWarmAge < slot.foaWarmSpan )
+					{
+						slot.foaWarmAge++;
+						SndMix_ScaleRot( foaAx1, (float)slot.foaWarmAge / (float)slot.foaWarmSpan, m1Buf );
+						m1 = m1Buf;
+					}
+					else
+					{
+						m1 = foaAx1;
+					}
+				}
+				const float invBlk = 1.0f / (float)SND_MIX_BLOCK;
+				float md[3][3];
+				for ( int ri = 0; ri < 3; ri++ )
+				{
+					for ( int ci = 0; ci < 3; ci++ )
+					{
+						md[ri][ci] = ( m1[ri][ci] - m0[ri][ci] ) * invBlk;
+					}
+				}
+				for ( int n = 0; n < SND_MIX_BLOCK; n++ )
+				{
+					const float t = (float)( n + 1 );
+					const float a00 = ( n == SND_MIX_BLOCK - 1 ) ? m1[0][0] : m0[0][0] + t * md[0][0];
+					const float a01 = ( n == SND_MIX_BLOCK - 1 ) ? m1[0][1] : m0[0][1] + t * md[0][1];
+					const float a02 = ( n == SND_MIX_BLOCK - 1 ) ? m1[0][2] : m0[0][2] + t * md[0][2];
+					const float a10 = ( n == SND_MIX_BLOCK - 1 ) ? m1[1][0] : m0[1][0] + t * md[1][0];
+					const float a11 = ( n == SND_MIX_BLOCK - 1 ) ? m1[1][1] : m0[1][1] + t * md[1][1];
+					const float a12 = ( n == SND_MIX_BLOCK - 1 ) ? m1[1][2] : m0[1][2] + t * md[1][2];
+					const float a20 = ( n == SND_MIX_BLOCK - 1 ) ? m1[2][0] : m0[2][0] + t * md[2][0];
+					const float a21 = ( n == SND_MIX_BLOCK - 1 ) ? m1[2][1] : m0[2][1] + t * md[2][1];
+					const float a22 = ( n == SND_MIX_BLOCK - 1 ) ? m1[2][2] : m0[2][2] + t * md[2][2];
+					const float w = outputs[0][n] + outputs[1][n];
+					const float yw = outputs[0][n] - outputs[1][n];
+					const float zw = outZ[n];
+					const float xw = outX[n];
+					const float xh = a00 * xw + a01 * yw + a02 * zw;
+					const float yh = a10 * xw + a11 * yw + a12 * zw;
+					const float zh = a20 * xw + a21 * yw + a22 * zw;
+					outputs[0][n] = 0.5f * ( w + yh );
+					outputs[1][n] = 0.5f * ( w - yh );
+					outZ[n] = zh;
+					outX[n] = xh;
+				}
+				if ( wantFoa )
+				{
+					anyFoaRotated = true;
+				}
+			}
+		}
+		else if ( wasFoa )
+		{
+			if ( convZX != NULL )
+			{
+				convZX->Flush();
+			}
+			slot.zZX[0] = slot.zZX[1] = 0.0f;
+			slot.foaActive = 0;
+			slot.foaWarmAge = 0;
+			slot.foaWarmSpan = 0;
+		}
+#endif
 		//puncho end
 		if ( early != NULL )
 		{
@@ -2316,6 +2590,16 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 #endif
 		//puncho end
 		result.tail = room.convolver->TailBlocksLeft();
+#if defined( USE_SOUND_MIXER )
+		if ( runZX && wantFoa )
+		{
+			const int tailZX = convZX->TailBlocksLeft();
+			if ( tailZX > result.tail )
+			{
+				result.tail = tailZX;
+			}
+		}
+#endif
 		// The one-pole, z += c ( x - z ), c ramped across the block from the applied coefficient to the entry's.
 		const float before = slot.filterCoef;
 		const float delta = ( coef - before ) / 441.0f;
@@ -2338,6 +2622,29 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			}
 			slot.z[o] = (float)z;
 		}
+#if defined( USE_SOUND_MIXER )
+		if ( runZX )
+		{
+			float* zxRows[2] = { outZ, outX };
+			for ( int o = 0; o < 2; o++ )
+			{
+				float* row = zxRows[o];
+				if ( before == 1.0f && coef == 1.0f )
+				{
+					slot.zZX[o] = row[SND_MIX_BLOCK - 1];
+					continue;
+				}
+				double z = slot.zZX[o];
+				for ( int n = 0; n < SND_MIX_BLOCK; n++ )
+				{
+					const float c = n == SND_MIX_BLOCK - 1 ? coef : before + (float)( n + 1 ) * delta;
+					z += c * ( row[n] - z );
+					row[n] = (float)z;
+				}
+				slot.zZX[o] = (float)z;
+			}
+		}
+#endif
 		slot.filterCoef = coef;
 		// The close, timed by consumed blocks: fadeLeft / 5 down to ( fadeLeft - 1 ) / 5 across each, then 0.
 		if ( room.fadeOut )
@@ -2351,7 +2658,14 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 				{
 					for ( int n = 0; n < SND_MIX_BLOCK; n++ )
 					{
-						outputs[o][n] *= n == SND_MIX_BLOCK - 1 ? to : from + (float)( n + 1 ) * step;
+						const float g = n == SND_MIX_BLOCK - 1 ? to : from + (float)( n + 1 ) * step;
+						outputs[o][n] *= g;
+#if defined( USE_SOUND_MIXER )
+						if ( runZX )
+						{
+							memory.roomOutZX[r][o][n] *= g;
+						}
+#endif
 					}
 				}
 				slot.fadeLeft--;
@@ -2359,6 +2673,9 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			else
 			{
 				memset( memory.roomOut[r], 0, sizeof( memory.roomOut[r] ) );
+#if defined( USE_SOUND_MIXER )
+				memset( memory.roomOutZX[r], 0, sizeof( memory.roomOutZX[r] ) );
+#endif
 			}
 			result.faded = slot.fadeLeft == 0;
 		}
@@ -2371,7 +2688,14 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			{
 				for ( int n = 0; n < SND_MIX_BLOCK; n++ )
 				{
-					outputs[o][n] *= n == SND_MIX_BLOCK - 1 ? 1.0f : from + (float)( n + 1 ) * step;
+					const float g = n == SND_MIX_BLOCK - 1 ? 1.0f : from + (float)( n + 1 ) * step;
+					outputs[o][n] *= g;
+#if defined( USE_SOUND_MIXER )
+					if ( runZX )	// NEW-01: only scale active twin outputs (not stale buffer when runZX is false)
+					{
+						memory.roomOutZX[r][o][n] *= g;
+					}
+#endif
 				}
 			}
 			slot.fadeLeft = SND_MIX_FADE_BLOCKS;
@@ -2384,10 +2708,12 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 				squares += (double)outputs[o][n] * outputs[o][n];
 			}
 		}
+		// F3-01: meter the a/b pair only (/ 2*N always) so cold-twin startup and TE7/TE8 early taps never under-read by 3-6 dB.
 		const double roomMeanSquare = squares / ( 2 * SND_MIX_BLOCK );
 		result.level = roomMeanSquare < FLT_MAX ? (float)roomMeanSquare : FLT_MAX;
 		result.drained = result.tail == 0 && fabsf( slot.z[0] ) < 1e-9f && fabsf( slot.z[1] ) < 1e-9f;
 #if defined( USE_SOUND_MIXER )
+		result.drained = result.drained && fabsf( slot.zZX[0] ) < 1e-9f && fabsf( slot.zZX[1] ) < 1e-9f;
 		//puncho - TE3r1: AXTE3P-2: and for the tap line's echoes in flight on this slot (its own tail), so the energy mark,
 		// OutputEnergy() and the pool's drained ring all wait for them
 		result.drained = result.drained && !( memory.line.slot == r && memory.line.tail > 0 );
@@ -2438,6 +2764,40 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			slot.encode[0][k] = a1;
 			slot.encode[1][k] = b1;
 		}
+#if defined( USE_SOUND_MIXER )
+		{
+			if ( runZX && ( fw0 > 0.0f || fw1 > 0.0f ) )
+			{
+				if ( !busUsed )
+				{
+					memset( memory.bus, 0, sizeof( memory.bus ) );
+					busUsed = true;
+				}
+				const double fwStep = ( (double)fw1 - fw0 ) / 441.0;
+				float* busZ = memory.bus[2];
+				float* busX = memory.bus[3];
+				for ( int n = 0; n < SND_MIX_BLOCK; n++ )
+				{
+					const float fw = n == SND_MIX_BLOCK - 1 ? fw1 : (float)( fw0 + ( n + 1 ) * fwStep );
+					busZ[n] = SndMix_Bound( busZ[n] + (double)outZ[n] * fw );
+					busX[n] = SndMix_Bound( busX[n] + (double)outX[n] * fw );
+				}
+			}
+			slot.foaWeight = fw1;
+			if ( runZX && !wantFoa )
+			{
+				convZX->Flush();
+				slot.zZX[0] = slot.zZX[1] = 0.0f;
+				slot.foaActive = 0;
+				slot.foaWarmAge = 0;
+				slot.foaWarmSpan = 0;
+			}
+			else if ( wantFoa )
+			{
+				slot.foaActive = 1;
+			}
+		}
+#endif
 		assert( isfinite( slot.z[0] ) && isfinite( slot.z[1] ) && isfinite( result.level ) );	// r2 (AXR2S-1)
 		for ( int n = 0; n < SND_MIX_BLOCK; n++ )
 		{
@@ -2445,6 +2805,44 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 		}
 	}
 	// Once after every slot (SR2ab-11), through outToW; an aliased pair gets both additions.
+#if defined( USE_SOUND_MIXER )
+	if ( anyFoaRotated && foaAxValid )
+	{
+		memcpy( memory.foaAxis, foaAx1, sizeof( foaAx1 ) );
+		memory.foaAxisValid = 1;
+	}
+	else
+	{
+		memory.foaAxisValid = 0;
+	}
+	if ( busUsed )
+	{
+		for ( int k = 0; k < 4; k++ )
+		{
+			for ( int n = 0; n < SND_MIX_BLOCK; n++ )
+			{
+				assert( isfinite( memory.bus[k][n] ) );	// r3 (DR-488, AXR2S2-2): the bus
+			}
+		}
+	}
+	{
+		float* wetLeft = world[ outToW[ frame.wetOut[0] ] ];
+		float* wetRight = world[ outToW[ frame.wetOut[1] ] ];
+		if ( busUsed )
+		{
+			memory.hrtfEnergy = energyReturns ? 1 : 0;
+		}
+		const int hrtfState = fieldDecode.Process( memory.bus, busUsed, frame.foa.headphones != 0, frame.roomDecode, wetLeft, wetRight );
+		if ( ( hrtfState & 2 ) != 0 && memory.hrtfEnergy != 0 )
+		{
+			energyReturns = true;
+		}
+		if ( !busUsed && ( hrtfState & 1 ) == 0 )
+		{
+			memory.hrtfEnergy = 0;
+		}
+	}
+#else
 	if ( busUsed )
 	{
 		float* wetLeft = world[ outToW[ frame.wetOut[0] ] ];
@@ -2475,6 +2873,7 @@ void idSoundMixer::Block( const sndMixFrame_t& frame, sndMixStatus_t& status, fl
 			}
 		}
 	}
+#endif
 	//puncho - R2d3 (R-R2-44): advanced once a consumed block, after its room stage, with live slots or none
 	memory.blockCounter++;
 	// Host stage: world

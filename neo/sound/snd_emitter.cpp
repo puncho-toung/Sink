@@ -34,9 +34,16 @@ If you have questions concerning this license or the applicable additional terms
 #include "snd_local.h"
 #include "snd_occlusion.h"	//puncho - SA3-E (DR-193): E1
 #include "snd_acoustics.h"	//puncho - PB2b: a source's room by place (RoomOfPoint, GroupOfRoom)
+#include "snd_wallmath.h"	// D1: dB-domain band-excess filter glide
 
 #if defined( _MSC_VER )	// #pragma warning is MSVC specific; not on _DEBUG: RelWithDebInfo defines it (/MDd) and inlines (/Ob1)
 	#pragma warning( 1 : 4714 )	//puncho - SB3-K (K5-1, R-SB3-24): a force-inlined body left out of line is a defect; report it
+#endif
+
+#if defined( USE_SOUND_MIXER )
+//puncho - NPB: (DR-808 2) the coupled send's move an update with the place fold's step in it: section 9's gate B allows a ring 1 dB;
+// 0.1 is left for what the fold's measure cannot see (the source's own level, the cushion's cut, P's track made after the emitters)
+static const float SND_ROOM_PLACE_MOVE_DB = 0.9f;
 #endif
 
 idCVar s_singleEmitter( "s_singleEmitter", "0", CVAR_INTEGER, "mute all sounds but this emitter" );
@@ -46,6 +53,8 @@ idCVar s_centerFractionVO( "s_centerFractionVO", "0.75", CVAR_FLOAT, "Portion of
 
 extern idCVar s_playDefaultSound;
 extern idCVar s_noSound;
+extern idCVar s_occlusionMinCutoff;
+extern idCVar s_occlusionEdge;
 #if defined( USE_SOUND_MIXER )
 extern idCVar s_acousticRoomDebug;	//puncho - PB5: snd_reverb.cpp's, the source half's line
 #endif
@@ -253,6 +262,7 @@ idSoundChannel::idSoundChannel()
 	occTarget = 0.0f;
 	memset( &excessDB, 0, sizeof( excessDB ) );
 	memset( &occlusion, 0, sizeof( occlusion ) );
+	memset( &occlusionDb, 0, sizeof( occlusionDb ) );
 	memset( panOffset, 0, sizeof( panOffset ) );
 #if defined( USE_SOUND_MIXER )
 	ResetRoomSend();	//puncho - R3b2 (R-R3-34): roomState's own constructor took the channel id (R-R3-33)
@@ -266,6 +276,9 @@ idSoundChannel::idSoundChannel()
 	distanceResolved = false;
 	ResetRoute( vec3_zero, 0.0f );	//puncho - DL4a (R-DL-6): no route until an update of the law
 	memset( &coupledOcclusion, 0, sizeof( coupledOcclusion ) );	//puncho - CR3 r2 (AXCR-O-6): snaps when the pole starts
+	memset( &coupledOcclusionDb, 0, sizeof( coupledOcclusionDb ) );
+	memset( &airDB, 0, sizeof( airDB ) );
+	memset( &coupledAirDB, 0, sizeof( coupledAirDB ) );
 	routeSeen = false;
 	//puncho - DL4 r2 (AXDL4-9, AXDL4-2, AXDL4-3): no route held yet, no dry the law silenced; the path excess snaps first
 	routeFound = false;
@@ -276,6 +289,26 @@ idSoundChannel::idSoundChannel()
 	SndRoomWindow_Clear( roomWindow );	//puncho - DL5a r2 (AXDL5A-8, AXDL5A-1): a new allocation, no window yet
 	dryCarryDb = 0.0f;	//puncho - DL4 r3 (AXDL4R-1): no carry
 	memset( &pathSeen, 0, sizeof( pathSeen ) );	//puncho - DL5a r3 (AXDL5AR-2): no observation of the path excess yet
+	//puncho - CR45 (R4): no share or fall glided yet; the first step snaps
+	memset( &roomFallDB, 0, sizeof( roomFallDB ) );
+	memset( &roomShareDB, 0, sizeof( roomShareDB ) );
+	memset( &roomCoupledFallDB, 0, sizeof( roomCoupledFallDB ) );
+	roomCoupleSerial = 0;
+	//puncho - CR45 r1 (F2, F3): no epoch or zone yet, and the memos at 0 dB, cut 0 (unity)
+	roomCoupleEpoch = 0;
+	roomCoupleZone = -1;
+	memset( roomCoupleMemo, 0, sizeof( roomCoupleMemo ) );
+	memset( &roomShareLog, 0, sizeof( roomShareLog ) );
+	placeOffDb = 0.0f;		//puncho - NPB: (DR-808 2) no fold glided yet: its first step takes its target
+	placeOtherDb = 0.0f;
+	placeOffSerial = 0;
+	placeOffEpoch = 0;
+	placeOffZone = -1;
+	placeOtherValid = false;
+	roomCoupledDest = -1;	//puncho - NPE
+	spillPathM = 0.0f;
+	spillWetPower = 0.0f;
+	spillRefused = false;
 	bodyKind = 0;	//puncho - DL4 r6 (AXDL4R4-1, DR-609): no body yet (fresh)
 	//puncho - DL5b (R-DL-10, AXDL4-12): not yet visited by the world's admission (its serial 0 is no update's)
 	dryPreDb = DB_SILENCE;
@@ -643,7 +676,10 @@ ID_FORCE_INLINE void idSoundChannel::UpdateVolumeBody( int currentTime SND_ROOM_
 		drySilent = false;		// the stock law's update, or a bypass: the law's next update carries nothing
 		dryRouteKey = SND_DLROUTE_KEY_UNSET;
 		dryCarryDb = 0.0f;		//puncho - DL4 r3 (AXDL4R-1): no carry survives a law switch or a bypass
-		pathExcessDB.Invalidate();	//puncho - DL5a r2 (AXDL4R-4): no history kept across the stock law or a bypass
+		if( !( soundWorld->distanceLaw != SND_DISTANCE_MODE_STOCK && !global && emitterIsListener && soundWorld->reverb.SpillOn() ) )
+		{
+			pathExcessDB.Invalidate();	//puncho - DL5a r2 (AXDL4R-4): no history kept across the stock law or a bypass (except NPE own-room listener spill)
+		}
 	}
 	bodyKind = kind;	//puncho - DL4 r6 (AXDL4R4-1, DR-609): every body update records its kind, the silent ones too
 #endif
@@ -940,6 +976,14 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 			occTarget = Max( occTarget, emitter->portalOcclusion );	//puncho - SA3-E (R-SA3-20): E6 owns the filter step
 #endif
 		}
+#if defined( USE_SOUND_MIXER )
+		//puncho - NPE: own-room spill carries the spill opening's door low-pass, never same-room wall occlusion
+		if( roomPath && roomRec.in.sameRoom && roomRec.law.energy && roomRec.law.spillZonePlus1 > 0 )
+		{
+			const bool applyDoor = ( parms.soundShaderFlags & SSF_NO_OCCLUSION ) == 0;
+			coupledTarget = Max( soundWorld->enviroSuitActive ? 0.5f : 0.0f, applyDoor ? soundWorld->reverb.SpillDoorOcclusion() : 0.0f );
+		}
+#endif
 		//puncho - R-SB4-5 (SB4-C): the send commits with the start; a voice that does not list the bus returns at once
 		if( issueStart )
 		{
@@ -1017,6 +1061,11 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 				}
 				sourceNote.lossDb = routeLossDb;
 				sourceNote.send = roomRec.out.sourceSend;
+				//puncho - CR45 (R10): the send before the source tap's fall (the score's, and the lines' sigma footing); with no
+				// fall exactly the published one
+				//puncho - CR45 r1 (F3, AXCR45B-C-3): from the cut (no exponential), and a send past float's range over F held at FLT_MAX
+				const float preFall = ( roomRec.law.fallCut > 0.0f ) ? roomRec.out.sourceSend / ( 1.0f - roomRec.law.fallCut ) : roomRec.out.sourceSend;
+				sourceNote.scoreSend = SndRoomSend_Finite( preFall ) ? preFall : FLT_MAX;
 				const double inverseDb = 6.0 * log2( SndDistanceRoute_Inverse( distance, emitter->directDistance ) );
 				sourceNote.shaderDb = ( float )( ( double )volumeDB + volumeAdd - inverseDb - dryTaperDb - excessDB.value - dryCarryDb );
 				sourceNote.innerUnits = parms.minDistance * METERS_TO_DOOM;
@@ -1029,9 +1078,10 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 			//puncho - R3b3 (R-R3-47): the sends Evaluate made above; the publication picks their slots after its tick
 			//puncho - R3b3 round 2 (AXR3b3S-3, AXR3b3S-2): stamped with the record's epoch and serial, and whether the
 			// world admitted the channel by its wet alone (the next update's excess then starts as from no voice)
+			const int coupledZone = ( roomRec.law.energy && roomRec.law.spillZonePlus1 > 0 ) ? ( ( int )roomRec.law.spillZonePlus1 - 1 ) : -1;
 			hardwareVoice->SetRoomSends( roomRec.sourceZone, roomRec.out.sourceSend, roomRec.out.coupledSend, roomRec.sourceEpoch,
 										 roomRec.roomSerial, SndRoomDry_WetOnly( CanMute(), roomRec.in.preCushionDb, DB_SILENCE ), earlyPlace,
-										 echoWeight );
+										 echoWeight, coupledZone );
 			//puncho - DL5a (R-DL-8): the window this voice now carries, under its record's role, zone, epoch and serial
 			//puncho - DL5a r2 (AXDL5A-1, AXDL5A-4): noted on the channel's window; the publication then routes it or not
 			if( roomRec.law.energy )
@@ -1074,30 +1124,77 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 		airPath = SndDistance_AirPathCoupled( emitter->directDistance, Snd_CoupledRouteM( *this, global || emitterIsListener,
 											  occluded ), airPathM );
 	}
-	hardwareVoice->SetAir( ( float )SndDistance_AirLossDb( s_distanceAir.GetBool(), soundWorld->distanceLaw, global || emitterIsListener,
-						   airPath, distance.nearM, airPathM ) );
+	const float airTargetDb = ( float )SndDistance_AirLossDb( s_distanceAir.GetBool(), soundWorld->distanceLaw, global || emitterIsListener,
+							  airPath, distance.nearM, airPathM );
+	airDB.Step( airTargetDb, soundWorld->gainAlpha, soundWorld->gainParms, snap );
+	hardwareVoice->SetAir( airDB.value );
 #endif
-	occlusion.Step( occTarget, soundWorld->filterAlpha, soundWorld->filterParms, snap );
+	//puncho - NPD: (D1) glide 2.5 kHz band excess in dB domain when s_occlusionEdge >= 1; value 0 keeps legacy filter glide
+	const float minCutoffHz = Max( s_occlusionMinCutoff.GetFloat(), 20.0f );
+	const bool edgeGlide = s_occlusionEdge.GetInteger() >= 1;
+	if( edgeGlide )
+	{
+		if( !occlusionDb.valid && occlusion.valid && !snap )
+		{
+			occlusionDb.Snap( SndWall_DeltaDbFromOcc( occlusion.value ) );
+		}
+		const float occTargetDb = SndWall_DeltaDbFromOcc( occTarget );
+		occlusionDb.Step( occTargetDb, soundWorld->gainAlpha, soundWorld->gainParms, snap );
+		occlusion.value = SndWall_OccFromDeltaDb( occlusionDb.value, minCutoffHz );
+		occlusion.valid = occlusionDb.valid;
+	}
+	else
+	{
+		occlusion.Step( occTarget, soundWorld->filterAlpha, soundWorld->filterParms, snap );
+		occlusionDb.Invalidate();
+	}
 	hardwareVoice->SetOcclusion( occlusion.value );
 #if defined( USE_SOUND_MIXER )
 	//puncho start - CR3 r2 (AXCR-O-6, DR-777): D4 in spectrum. With the route legs on (s_occlusionRouteWalls, a baked map)
-	// under the law the coupled send takes no filter from them: its own pole glides as the dry's (the same step and snap)
-	// toward the low-pass of the route picked without their wall loss, with that route's air (routePathM; the dry's
-	// fallback where the dry's route failed). The switch at 0 sets none: the voice's coupled send is build 179's
-	const bool coupledPole = energy && soundWorld->occlusion != NULL && ( s_occlusionRouteWalls.GetInteger() & 3 ) != 0;
+	// under the law the coupled send takes no filter from them: its own pole glides in dB domain as the dry's
+	const bool spillPole = roomPath && roomRec.in.sameRoom && roomRec.law.energy && roomRec.law.spillZonePlus1 > 0;
+	const bool coupledPole = energy && soundWorld->occlusion != NULL && ( ( s_occlusionRouteWalls.GetInteger() & 3 ) != 0 || spillPole );
 	float coupledAirDb = 0.0f;
 	if( coupledPole )
 	{
-		coupledOcclusion.Step( coupledTarget, soundWorld->filterAlpha, soundWorld->filterParms, snap );
-		double coupledAirM = airPathM;
-		const bool coupledAir = airDry ? SndDistance_AirPath( emitter->directDistance, routePathM, occluded, !routeNoPath, coupledAirM ) :
-								airPath;
-		coupledAirDb = ( float )SndDistance_AirLossDb( s_distanceAir.GetBool(), soundWorld->distanceLaw, global || emitterIsListener,
-					   coupledAir, distance.nearM, coupledAirM );
+		if( edgeGlide )
+		{
+			if( !coupledOcclusionDb.valid && coupledOcclusion.valid && !snap )
+			{
+				coupledOcclusionDb.Snap( SndWall_DeltaDbFromOcc( coupledOcclusion.value ) );
+			}
+			const float coupledTargetDb = SndWall_DeltaDbFromOcc( coupledTarget );
+			coupledOcclusionDb.Step( coupledTargetDb, soundWorld->gainAlpha, soundWorld->gainParms, snap );
+			coupledOcclusion.value = SndWall_OccFromDeltaDb( coupledOcclusionDb.value, minCutoffHz );
+			coupledOcclusion.valid = coupledOcclusionDb.valid;
+		}
+		else
+		{
+			coupledOcclusion.Step( coupledTarget, soundWorld->filterAlpha, soundWorld->filterParms, snap );
+			coupledOcclusionDb.Invalidate();
+		}
+		float coupledAirTargetDb = 0.0f;
+		if( spillPole )
+		{
+			coupledAirTargetDb = ( float )SndDistance_AirLossDb( s_distanceAir.GetBool(), soundWorld->distanceLaw, global,
+								 spillPathM > 0.0f, distance.nearM, spillPathM );
+		}
+		else
+		{
+			double coupledAirM = airPathM;
+			const bool coupledAir = airDry ? SndDistance_AirPath( emitter->directDistance, routePathM, occluded, !routeNoPath, coupledAirM ) :
+									airPath;
+			coupledAirTargetDb = ( float )SndDistance_AirLossDb( s_distanceAir.GetBool(), soundWorld->distanceLaw, global || emitterIsListener,
+								 coupledAir, distance.nearM, coupledAirM );
+		}
+		coupledAirDB.Step( coupledAirTargetDb, soundWorld->gainAlpha, soundWorld->gainParms, snap );
+		coupledAirDb = coupledAirDB.value;
 	}
 	else
 	{
 		coupledOcclusion.Invalidate();
+		coupledOcclusionDb.Invalidate();
+		coupledAirDB.Invalidate();
 	}
 	hardwareVoice->SetCoupledPole( coupledPole, coupledOcclusion.value, coupledAirDb );
 	//puncho end
@@ -1127,6 +1224,38 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 		sourceNote.voice = hardwareVoice;
 		soundWorld->reverb.NoteSourceEcho( sourceNote );
 	}
+	//puncho start - NP0: (DR-799, print only) s_np0Trace 1: this positional channel's update as its voice took it, one line: the
+	// listener and the areas, the rooms, the dry route, the dry's glide, filter, air and pan, the sends, the share and falls, the echo
+	// weight, the TE8 note, the command. Nothing here runs at 0 but the test
+	extern idCVar s_np0Trace;
+	if( gated && s_np0Trace.GetInteger() == 1 && !global && !emitterIsListener )	//puncho - NPB: 2 prints the world lines alone
+	{
+		const sndVoiceCmd_t& np0Cmd = hardwareVoice->GetCommand();
+		const idVec3 np0Pan = emitter->origin + offset;
+		const idVec3& np0Fwd = soundWorld->listener.axis[0];
+		const float np0Echo = ( emitter->roomPlace == roomRec.sourceZone ) ? soundWorld->reverb.ListenerEchoWeight( roomRec.sourceZone, emitter->directDistance ) : 0.0f;
+		const float np0AirDb = ( float )SndDistance_AirLossDb( s_distanceAir.GetBool(), soundWorld->distanceLaw, false, airPath, distance.nearM, airPathM );
+		common->Printf( "NP0 ch t %d ser %u e %d %s L %.2f %.2f %.2f yaw %.1f la %d sa %d ra %d rp %d sz %d P %d key %d nopath %d d %.3f p %.3f "
+						"loss %.2f occ %.4f pathp %.3f pathloss %.2f pathocc %.4f wall %.2f %.4f to %.1f %.1f %.1f pan %.1f %.1f %.1f xt %.2f xv %.2f "
+						"vol %.2f dry %.5f fc %.5f occt %.4f occv %.4f air %.2f room %d own %.5f cpl %.5f share %.4f win %.4f wt %.4f tp %.4f xc %.2f "
+						"fcut %.4f cfcut %.4f gsh %d %.3f gfa %d %.3f gcf %d %.3f sg %.5f cg %.5f cfc %.5f cpole %d cpo %.4f cair %.2f w %.5f wq %d "	//puncho - NPB: w to 5 places (the gates' feed)
+						"te8 %d %.5f %.2f m %.4f %.4f %.4f %.4f slots %u tap %u\n",
+						currentTime, soundWorld->reverb.RoomSerial(), emitter->index, ( soundShader != NULL ) ? soundShader->GetName() : "",
+						soundWorld->listener.pos.x, soundWorld->listener.pos.y, soundWorld->listener.pos.z, RAD2DEG( idMath::ATan( np0Fwd.y, np0Fwd.x ) ),
+						soundWorld->listener.area, emitter->roomDryArea, emitter->roomArea, emitter->roomPlace, roomRec.sourceZone,
+						soundWorld->reverb.PhysicalZone(), routeKey, routeNoPath ? 1 : 0, emitter->directDistance, routeM,
+						routeLossDb, routeOcclusion, routePathM, routePathLossDb, routePathOcclusion, emitter->portalLossDb, emitter->portalOcclusion,
+						routeTo.x, routeTo.y, routeTo.z, np0Pan.x, np0Pan.y, np0Pan.z, excessTargetDB, excessDB.value,
+						volumeDB, np0Cmd.dryGain, np0Cmd.filterCoef, occTarget, occlusion.value, np0AirDb, roomPath ? 1 : 0, roomRec.out.sourceSend,
+						roomRec.out.coupledSend, roomRec.in.coupled, roomRec.law.window, roomRec.law.target, roomRec.law.taperP, roomRec.law.coupledExcessDb,
+						roomRec.law.fallCut, roomRec.law.coupledFallCut, roomShareDB.valid ? 1 : 0, roomShareDB.value, roomFallDB.valid ? 1 : 0,
+						roomFallDB.value, roomCoupledFallDB.valid ? 1 : 0, roomCoupledFallDB.value, np0Cmd.sendGain, np0Cmd.coupledGain,
+						np0Cmd.coupledFilterCoef, ( int )np0Cmd.coupledPole, coupledOcclusion.value, coupledAirDb, np0Echo, ( int )np0Cmd.echoWeight,
+						sourceNoted ? 1 : 0, sourceNoted ? sourceNote.send : 0.0f, sourceNoted ? sourceNote.lossDb : 0.0f,
+						np0Cmd.matrix[0][0], np0Cmd.matrix[0][1], np0Cmd.matrix[1][0], np0Cmd.matrix[1][1], ( unsigned int )np0Cmd.sendSlots,
+						( unsigned int )np0Cmd.tap );
+	}
+	//puncho end
 #endif
 #if defined( USE_SOUND_MIXER ) && !defined( ID_RETAIL )
 	if( gated )
@@ -1183,13 +1312,27 @@ extern idCVar s_acousticRoomGlideMs;	//puncho - DL5a (R-DL-8): the doorway's gli
 static float Snd_RoomTaper( const sndDistanceResolved_t& c, const double m )
 {
 	sndDistanceEval_t e;
-	if( !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, m, false, e ) || e.exactZero )
+	if( !SndDistance_Evaluate( SND_DISTANCE_MODE_ENERGY, c, m, false, e, false ) || e.exactZero )
 	{
 		return 0.0f;
 	}
 	const double taper = e.amplitude / SndDistanceRoute_Inverse( c, m );
 	return ( float )( ( taper < 1.0 ) ? taper : 1.0 );
 }
+
+//puncho start - CR45 r1 (F1): one glide's update and the dB it plays. A FRESH value steps the glide (seeding one it does not hold); any
+// other holds the value the glide holds, or with none plays for this update alone, the glide left empty so that the next FRESH value
+// seeds it at once: no stale exit ever seeds a glide or moves one
+static float Snd_RoomGlide( idSoundSmooth& glide, const float target, const bool fresh, const float alpha, const soundSmoothParms_t& parms )
+{
+	const int action = SndRoomGlide_Action( glide.valid, fresh );
+	if( action == SND_ROOMGLIDE_STEP )
+	{
+		glide.Step( target, alpha, parms, false );
+	}
+	return ( action == SND_ROOMGLIDE_PLAY ) ? target : glide.value;
+}
+//puncho end
 
 /*
 ========================
@@ -1242,6 +1385,14 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 	in.send = s_acousticReverbSend.GetFloat();
 	in.irSource = srcEarly + srcLate;
 	in.irListener = lisEarly + lisLate;
+	const int spillZone = ( energy && reverb.SpillOn() && zone >= 0 && zone == P && !global ) ? reverb.SpillRoom() : -1;
+	const bool spillActive = ( spillZone >= 0 );
+	if( spillActive )
+	{
+		float spillEarly = 0.0f, spillLate = 0.0f;
+		reverb.RoomLevels( spillZone, spillEarly, spillLate );
+		in.irListener = ( spillEarly + spillLate ) * reverb.SpillRouteEnergy();
+	}
 	//puncho - R3b2 round 3 (AXR3b2S2-1): a zone the last preparation's shadow pass resolved takes that pass's energy,
 	// any other its live track's as before (SndRoomShadow_Energy). Round 4 (AXR3b2S3-1): P takes ZoneRouteEnergy's 1
 	in.routeEnergy = 0.0f;
@@ -1249,11 +1400,28 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 	{
 		const float trackEnergy = reverb.ZoneRouteEnergy( zone );
 		in.routeEnergy = ( occ != NULL ) ? occ->ZoneShadowEnergy( zone, P, trackEnergy ) : trackEnergy;
+		// Match the doorway level blend lerp(route, 1, e_z) that the reverb slot actually plays near doorways.
+		if( energy && reverb.PlaceOn() && zone != P && in.routeEnergy < 1.0f )
+		{
+			const float e = reverb.RoomPlaceWeight( zone );
+			if( e > 0.0f )
+			{
+				const float a = sqrtf( idMath::ClampFloat( 0.0f, 1.0f, in.routeEnergy ) );
+				const float b = a + ( 1.0f - a ) * Min( e, 1.0f );
+				in.routeEnergy = b * b;
+			}
+		}
 	}
 	in.global = global;
 	in.unclamped = ( parms.soundShaderFlags & SSF_UNCLAMPED ) != 0;
 	in.sameRoom = ( zone >= 0 && zone == P );
 	in.beyondReach = beyond;
+	sndRoomCouple_t couple;		//puncho - CR45: this update's share and falls, kind -1 when none was made (the capture's)
+	couple.fallDb = 0.0f;
+	couple.share = -1.0f;
+	couple.coupledFallDb = 0.0f;
+	couple.rM = 0.0f;
+	couple.kind = -1;
 	//puncho start - DL5a (R-DL-8, R-DL-9): the law's room inputs (SndRoomLaw_*). The window: 1 in P at every distance
 	// (past E too), T( d ) in a foreign room (SndRoomLaw_Beyond's radial test), 0 with no room; a doorway holds and
 	// glides it while the channel keeps the room-path voice it was published to (SndRoomLaw_Window; no cut or arm). The
@@ -1262,6 +1430,7 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 	//puncho - DL5a r2 (AXDL5A-1 to AXDL5A-4, AXDL4R-4): the window on the channel's own roomWindow, advanced each serial
 	// with or without a voice and seeded only from a routed publication; xC the valid physical path excess (pathExcessDB);
 	// the coupled path only from the dry's route out of the verified source area
+	bool placeFolded = false;		//puncho - NPB: (B5) the coupled tap's 1 - e_z carried by the path excess' glide below
 	if( energy )
 	{
 		if( !distanceResolved )
@@ -1294,23 +1463,94 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 				pathLossDb = pick.lossDb;
 			}
 		}
-		sndDistanceDry_t path;
-		SndDistanceRoute_Dry( distance, dM, pM, occluded, pathRouted, pathLossDb, path );
-		const bool pathObserved = ( pathSource != SND_ROOMLAW_PATH_NONE ) && SndRoomLaw_PathObserved( !bypass, path.cut );
+		const bool pathCut = SndDistanceRoute_Cut( distance, dM, pM, occluded, pathRouted, pathLossDb );
+		const bool pathObserved = ( pathSource != SND_ROOMLAW_PATH_NONE ) && SndRoomLaw_PathObserved( !bypass, pathCut );
 		const int pathEnd = ( pathSource == SND_ROOMLAW_PATH_RESOLVE ) ? emitter->roomArea : emitter->roomDryArea;
-		if( !SndRoomLaw_PathNext( pathSeen, pathObserved, reverb.RoomSerial(), epoch, pathEnd ) )
+		const int destRoom = spillActive ? spillZone : ( !own ? P : -1 );
+		// Listener-own doorway swap (A -> B): own switches A -> B while spill switches B -> A; carry both smoothly.
+		const bool listenerSwap = emitterIsListener && spillActive && !soundWorld->listenerCut && !soundWorld->smoothSnap &&
+								  !reverb.armThisUpdate && !reverb.SpillFlippedThisUpdate() &&
+								  roomCoupledDest == P && spillZone == roomCoupleZone &&
+								  roomCoupleZone >= 0 && roomCoupleZone != P &&
+								  roomCoupleSerial != 0 && roomCoupleSerial + 1u == reverb.RoomSerial() &&
+								  roomCoupleEpoch == epoch;
+		const float prevShareVal = ( listenerSwap && roomShareDB.valid )
+								   ? Min( 1.0f - SndRoomGain_Cut( roomCoupleMemo[SND_ROOMMEMO_SHARE], Min( roomShareDB.value, 0.0f ) ), 1.0f )
+								   : 0.0f;
+		const bool prevWinNext = listenerSwap && epoch != 0 && roomWindow.epoch == epoch &&
+								 reverb.RoomSerial() != 0 && roomWindow.serial + 1u == reverb.RoomSerial() &&
+								 roomWindow.zone == spillZone && SndRoomSend_Unit( roomWindow.value );
+		const float prevWinVal = prevWinNext ? roomWindow.value : 0.0f;
+		const bool prevWinCarrying = prevWinNext && ( roomWindow.flags & SND_ROOMLAW_CARRYING ) != 0;
+		const bool prevWinNoted = prevWinNext && ( roomWindow.flags & SND_ROOMLAW_NOTED ) != 0;
+		// Spill continuity holds when staying on the same coupled destination (including A <-> B doorway crossing)
+		// with consecutive serial and same epoch, even for emitterIsListener or beyondEmitter where pathObserved is false.
+		const bool spillCont = spillActive && !soundWorld->smoothSnap && !reverb.armThisUpdate && !reverb.SpillFlippedThisUpdate() &&
+							   roomCoupledDest == spillZone &&
+							   pathSeen.serial != 0 && pathSeen.serial + 1u == reverb.RoomSerial() &&
+							   pathSeen.epoch == epoch;
+		const bool spillSwitched = spillActive && !spillCont;
+		if( spillActive )
 		{
-			pathExcessDB.Invalidate();
+			if( spillSwitched )
+			{
+				pathExcessDB.Invalidate();
+				roomShareDB.Invalidate();
+				roomCoupledFallDB.Invalidate();
+				coupledOcclusion.Invalidate();
+				coupledOcclusionDb.Invalidate();
+				coupledAirDB.Invalidate();
+			}
+			pathSeen.serial = reverb.RoomSerial();
+			pathSeen.epoch = epoch;
+			pathSeen.area = pathObserved ? pathEnd : -1;
 		}
-		if( pathObserved )
+		else
 		{
-			pathExcessDB.Step( path.excessTargetDb, soundWorld->gainAlpha, soundWorld->gainParms, soundWorld->smoothSnap );
+			const bool pathNext = SndRoomLaw_PathNext( pathSeen, pathObserved, reverb.RoomSerial(), epoch, pathEnd );
+			const bool destSwitched = ( destRoom >= 0 && roomCoupledDest != destRoom );
+			if( !pathNext || destSwitched )
+			{
+				pathExcessDB.Invalidate();
+			}
+			if( destSwitched )
+			{
+				roomShareDB.Invalidate();
+				roomCoupledFallDB.Invalidate();
+				coupledOcclusion.Invalidate();
+				coupledOcclusionDb.Invalidate();
+				coupledAirDB.Invalidate();
+			}
 		}
+		//puncho - NPB: (B5, DX-DOOR's D1; DR-808 2) under s_acousticPlace a foreign room's ( 1 - e_z ) is the coupled excess' too, on a
+		// glide of its own after the CR45 parts below (this glide is the switch 0's again: on it the two stacked past 1 dB an update)
+		const bool placeFold = reverb.PlaceOn() && zone >= 0 && !bypass && occluded;
+		// Coupled room energy carries physical doorway/bend transmission loss (-pathLossDb), NOT dry's I(p)/I(d) = d/p ratio.
+		const float coupledTargetDb = occluded ? idMath::ClampFloat( -120.0f, 0.0f, -pathLossDb ) : 0.0f;
+		if( spillActive )
+		{
+			//puncho - NPE: own-room spill carries the opening's door loss (never same-room wall occlusion)
+			const bool applyDoor = ( parms.soundShaderFlags & SSF_NO_OCCLUSION ) == 0;
+			const float spillDoorDb = applyDoor ? idMath::ClampFloat( -120.0f, 0.0f, -reverb.SpillDoorLossDb() ) : 0.0f;
+			pathExcessDB.Step( spillDoorDb, soundWorld->gainAlpha, soundWorld->gainParms, soundWorld->smoothSnap || spillSwitched );
+		}
+		else if( pathObserved )
+		{
+			pathExcessDB.Step( coupledTargetDb, soundWorld->gainAlpha, soundWorld->gainParms, soundWorld->smoothSnap );
+		}
+		placeFolded = placeFold;
 		//puncho end
 		sndRoomLawReach_t lawReach;
 		SndRoomLaw_Beyond( bypass, dM, pM, pathRouted, distance.reachM, lawReach );
 		const float taperD = ( zone >= 0 && !own && !bypass && !lawReach.foreign ) ? Snd_RoomTaper( distance, dM ) : 0.0f;
-		const float target = SndRoomLaw_Target( zone >= 0, own, bypass, lawReach.foreign, taperD );
+		float target = SndRoomLaw_Target( zone >= 0, own, bypass, lawReach.foreign, taperD );
+		//puncho - NPB: (B5, DX-DOOR's D2) under s_acousticPlace a foreign room's window is lerp( T( d ), 1, e_z ): within 1.5 m of
+		// the opening between it and P the sound rings in its own room as P's would. e_z itself: the window glides to its target as
+		// it does at 0 (a glided e lagged the walk by up to 80 updates, the window still shut as P changed)
+		if( reverb.PlaceOn() && zone >= 0 && !own && !bypass )
+		{
+			target += ( 1.0f - target ) * reverb.RoomPlaceWeight( zone );
+		}
 		const float glideMs = s_acousticRoomGlideMs.GetFloat();
 		const float step = ( glideMs > 0.0f && reverb.dtMs >= 0.0f ) ? reverb.dtMs / glideMs : 1.0f;
 		const unsigned int serial = reverb.RoomSerial();
@@ -1318,18 +1558,184 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 		unsigned int generation = 0;
 		const bool published = hardwareVoice != NULL && hardwareVoice->RoomMode() && serial > 1 &&
 							   Mixer_RoomWindowPublished( hardwareVoice, zone, epoch, serial - 1, generation );
-		const float xC = occluded ? Min( pathExcessDB.value, 0.0f ) : 0.0f;
+		const float xC = spillActive ? ( pathExcessDB.valid ? Min( pathExcessDB.value, 0.0f ) : 0.0f ) :
+						 ( occluded ? Min( pathExcessDB.value, 0.0f ) : 0.0f );
 		//puncho - DL5a r3 (AXDL5AR-1): valid when this update observed the path from its source (the dry's or PickFrom's)
-		const bool xValid = ( !occluded || ( pathObserved && pathExcessDB.valid ) ) && SndRoomSend_Finite( xC ) && xC <= 0.0f;
+		const bool xValid = spillActive ? ( SndRoomSend_Finite( xC ) && xC <= 0.0f ) :
+							( ( !occluded || ( pathObserved && pathExcessDB.valid ) ) && SndRoomSend_Finite( xC ) && xC <= 0.0f );
 		sndRoomLawIn_t& law = r.law;
 		law.energy = true;
+		law.spillZonePlus1 = spillActive ? ( short )( spillZone + 1 ) : 0;
 		law.target = target;
-		law.window = SndRoomLaw_Window( roomWindow, own, target, zone, epoch, serial, live, published, step );
+		if( listenerSwap && prevShareVal > 0.0f && prevShareVal < target )
+		{
+			unsigned int genOld = 0;
+			const bool publishedOld = hardwareVoice != NULL && hardwareVoice->RoomMode() && serial > 1 &&
+									  Mixer_RoomWindowPublished( hardwareVoice, spillZone, epoch, serial - 1, genOld );
+			if( prevWinCarrying || ( publishedOld && prevWinNoted ) )
+			{
+				law.window = SndRoomLaw_WindowSwap( roomWindow, prevShareVal, target, zone, epoch, serial );
+			}
+			else
+			{
+				law.window = SndRoomLaw_Window( roomWindow, own, target, zone, epoch, serial, live, published, step );
+			}
+		}
+		else
+		{
+			law.window = SndRoomLaw_Window( roomWindow, own, target, zone, epoch, serial, live, published, step );
+		}
 		law.flags = ( unsigned char )( roomWindow.flags | ( published ? SND_ROOMLAW_PUBLISHED : 0 ) );
-		law.taperP = ( zone >= 0 && !own && !lawReach.coupled && xValid ) ? Snd_RoomTaper( distance, pM ) : 0.0f;
+		sndRoomCouple_t spillCouple;
+		memset( &spillCouple, 0, sizeof( spillCouple ) );
+		spillCouple.share = -1.0f;
+		spillCouple.kind = -1;
+		if( spillActive )
+		{
+			const idVec3 spillOrigin = emitterIsListener ? soundWorld->listener.pos : emitter->origin;
+			reverb.RoomSpillCouple( spillOrigin, roomCoupleMemo[SND_ROOMMEMO_ZONE], spillCouple, spillPathM );
+			law.taperP = ( xValid && SndRoomSend_Finite( spillPathM ) && spillPathM < distance.reachM ) ? Snd_RoomTaper( distance, spillPathM ) : 0.0f;
+		}
+		else
+		{
+			spillPathM = 0.0f;
+			law.taperP = ( zone >= 0 && !own && !lawReach.coupled && xValid ) ? Snd_RoomTaper( distance, pM ) : 0.0f;
+		}
 		law.coupledExcessDb = xValid ? xC : 0.0f;
+		//puncho start - CR45 (CR4, CR5; R2, R4, R5, DR-794): the doorway's share and the fall inside a room, by this update's
+		// latched switches, after the window and never in it: the share where it can play (a foreign room or NPE spill, T( p ) above 0),
+		// the source tap's fall where its window is above 0, the coupled tap's fall with the share
+		const bool shareLaw = reverb.RoomCoupleLaw() != 0;
+		const bool fallOn = reverb.RoomFallScale() > 0.0f;
+		const bool wantShare = ( shareLaw || fallOn ) && zone >= 0 && ( ( !own && !bypass ) || spillActive ) && law.taperP > 0.0f;
+		const bool wantFall = fallOn && zone >= 0 && !bypass && law.window > 0.0f;
+		if( ( wantShare || wantFall ) && SndRoomGlide_Snap( soundWorld->smoothSnap || reverb.armThisUpdate, roomCoupleSerial, serial, roomCoupleEpoch,
+				epoch, roomCoupleZone, zone ) )
+		{
+			roomFallDB.Invalidate();
+			roomShareDB.Invalidate();
+			roomCoupledFallDB.Invalidate();
+		}
+		if( listenerSwap && wantShare && shareLaw && prevWinVal > 0.0f && SndRoomSend_Unit( prevWinVal ) )
+		{
+			roomShareDB.Snap( SndRoomGain_Db( roomShareLog, prevWinVal ) );
+		}
+		if( wantShare || wantFall )
+		{
+			reverb.RoomCouple( zone, own, emitter->origin, ( float )dM, wantShare && !spillActive, roomCoupleMemo[SND_ROOMMEMO_ZONE], couple );
+			const sndRoomCouple_t& cShare = spillActive ? spillCouple : couple;
+			const bool freshFall = ( couple.kind == SND_ROOMEXIT_FRESH );
+			const bool freshShare = ( cShare.kind == SND_ROOMEXIT_FRESH );
+			if( wantFall )
+			{
+				const float db = Snd_RoomGlide( roomFallDB, couple.fallDb, freshFall, soundWorld->gainAlpha, soundWorld->gainParms );
+				law.fallCut = SndRoomGain_Cut( roomCoupleMemo[SND_ROOMMEMO_FALL], Min( db, 0.0f ) );
+			}
+			if( wantShare && shareLaw && cShare.share > 0.0f )
+			{
+				const int action = SndRoomGlide_Action( roomShareDB.valid, freshShare );
+				if( action == SND_ROOMGLIDE_PLAY )
+				{
+					in.coupled = Min( cShare.share, 1.0f );
+				}
+				else
+				{
+					if( action == SND_ROOMGLIDE_STEP )
+					{
+						roomShareDB.Step( SndRoomGain_Db( roomShareLog, cShare.share ), soundWorld->gainAlpha, soundWorld->gainParms, false );
+					}
+					in.coupled = Min( 1.0f - SndRoomGain_Cut( roomCoupleMemo[SND_ROOMMEMO_SHARE], Min( roomShareDB.value, 0.0f ) ), 1.0f );
+				}
+			}
+			else if( wantShare && shareLaw )
+			{
+				in.coupled = 0.0f;
+			}
+			if( wantShare && fallOn )
+			{
+				const float db = Snd_RoomGlide( roomCoupledFallDB, cShare.coupledFallDb, freshShare, soundWorld->gainAlpha, soundWorld->gainParms );
+				law.coupledFallCut = SndRoomGain_Cut( roomCoupleMemo[SND_ROOMMEMO_COUPLED], Min( db, 0.0f ) );
+			}
+			if( spillActive )
+			{
+				couple.share = cShare.share;
+				couple.coupledFallDb = cShare.coupledFallDb;
+			}
+			roomCoupleSerial = serial;
+			roomCoupleEpoch = epoch;
+			roomCoupleZone = zone;
+		}
+		roomCoupledDest = destRoom;
+		//puncho end
+		if( !wantFall )
+		{
+			roomFallDB.Invalidate();
+		}
+		if( !wantShare || !shareLaw || !( couple.share > 0.0f ) )
+		{
+			roomShareDB.Invalidate();
+		}
+		if( !wantShare || !fallOn )
+		{
+			roomCoupledFallDB.Invalidate();
+		}
+		//puncho end
+		//puncho start - NPB: (B5, DX-DOOR's D1; DR-808 2) the coupled tap's ( 1 - e_z ) in dB (snd_local.h's placeOffDb), added to the
+		// coupled excess the law reads (both at most 0). Its step is the gain set's, cut so that with the move of the send's other parts
+		// this update (the share, the path excess, the taper, the coupled fall: their dB against the last step's) the coupled send moves
+		// at most 1 dB; none when they alone move more. A cut, the arm, a first step, a gap, a new epoch or zone: on its target at once.
+		// P's own sounds too (their 1 - e is 0: -40.5 dB), so a sound that becomes foreign as P changes starts its coupled tap from silence
+		//puncho - NPB r1: (AXNPB-C-3, -N-3) the 1 - e_z factor multiplies the coupled share (in.coupled) after the law's clamp, no longer
+		// added to the coupled excess under it: on a clamped shader over 0 dB ( gDb + xC > 0, a +12 dB sound) the clamp at 1 swallowed
+		// up to gDb of the fold, so the coupled send held at 1 while the sound's own window rose with e_z, its ring counted twice beside
+		// the doorway; and at or under -40 dB the send is 0 (PlaceGainOfDb), not the 1 % the excess leaked. The other parts' measure
+		// takes the clamped level too, so the glide's cap sees what plays
+		if( placeFold )
+		{
+			const float offTargetDb = reverb.RoomPlaceOffDb( zone );
+			const float clampedLevel = SndRoomLaw_Clamp( SndRoomSend_L( in.fadeDb + law.coupledExcessDb ), in.unclamped );
+			const bool otherOk = law.taperP > 0.0f && in.coupled > 0.0f && law.coupledFallCut < 1.0f && clampedLevel > 0.0f;
+			const float otherDb = otherOk ? 20.0f * log10f( in.coupled * law.taperP * ( 1.0f - law.coupledFallCut ) * clampedLevel ) : 0.0f;
+			if( SndRoomGlide_Snap( soundWorld->smoothSnap || reverb.armThisUpdate || reverb.SpillFlippedThisUpdate(), placeOffSerial, serial, placeOffEpoch, epoch, placeOffZone, zone ) )
+			{
+				placeOffDb = offTargetDb;
+			}
+			else
+			{
+				const float maxStep = soundWorld->gainParms.maxStep;
+				float up = maxStep, down = maxStep;
+				if( otherOk && placeOtherValid && SndRoomSend_Finite( otherDb - placeOtherDb ) )
+				{
+					const float moved = otherDb - placeOtherDb;
+					up = Max( 0.0f, Min( maxStep, SND_ROOM_PLACE_MOVE_DB - moved ) );
+					down = Max( 0.0f, Min( maxStep, SND_ROOM_PLACE_MOVE_DB + moved ) );
+				}
+				placeOffDb = ( offTargetDb > placeOffDb ) ? Min( placeOffDb + up, offTargetDb ) : Max( placeOffDb - down, offTargetDb );
+			}
+			placeOtherDb = otherDb;
+			placeOtherValid = otherOk;
+			placeOffSerial = serial;
+			placeOffEpoch = epoch;
+			placeOffZone = zone;
+			in.coupled *= idSoundReverb::PlaceGainOfDb( placeOffDb );	//puncho - NPB r1: after the clamp, muted at -40 dB
+		}
+		else
+		{
+			placeOffSerial = 0;		// forgotten: the next fold starts on its target
+		}
+		//puncho end
 	}
 	//puncho end
+	if( !energy )
+	{
+		roomCoupledDest = -1;
+	}
+	//puncho - NPB: (B5, DX-DOOR's D1) under s_acousticPlace the coupled send of a room that is not P takes ( 1 - e_z )
+	// (or 1 - e_z * (1 - g_z) under NPE, also applied on spillActive for SSF_NO_OCCLUSION continuity across A <-> B).
+	if( reverb.PlaceOn() && zone >= 0 && ( zone != P || spillActive ) && !global && !emitterIsListener && !placeFolded )
+	{
+		in.coupled *= reverb.RoomPlaceGlidedOff( zone );		// 1 - e_z (or 1 - e_z*(1-g_z)), glided
+	}
 	// R-R3-40: the audibility reach of this source's wet, registered whatever it is (P: no search, route 1). H1's add is
 	// exactly 0 today (snd_world.cpp calls UpdateHardwareGated( 0.0f )); an unbuilt level or a possible negative loss
 	// gives the map's reach, never a guessed silence
@@ -1356,9 +1762,16 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 		occ->CollectRoomSource( zone, bound, zone != P, reach );
 	}
 	//puncho - DL5a (R-DL-8, R-DL-9): the law's estimate from its frozen inputs; the stock law's as before
+	spillWetPower = 0.0f;
+	spillRefused = false;
 	if( r.law.energy )
 	{
-		SndRoomLaw_Estimate( in, r.law, r.estimate );
+		SndRoomLaw_Estimate( in, r.law, r.estimate, &spillWetPower );
+		// Enforce the engine's own audibility floor on spill candidates so inaudible shut-door rooms never become FED or evict ringing tails.
+		if( !( spillWetPower > ( float )SND_ROOMWET_FLOOR_POWER ) )
+		{
+			spillWetPower = 0.0f;
+		}
 	}
 	else
 	{
@@ -1377,6 +1790,11 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 	if( zone >= 0 && r.estimate.valid )
 	{
 		r.pad = reverb.AddRoomCandidate( r.roomSerial, zone, r.estimate.sourceWetPower ) ? 0 : 1;
+		//puncho - NPE: feed own-room spill energy into the spill neighbour's candidate sum so an empty hall loads & rings
+		if( r.law.energy && r.law.spillZonePlus1 > 0 && spillWetPower > 0.0f )
+		{
+			spillRefused = !reverb.AddRoomCandidate( r.roomSerial, ( int )r.law.spillZonePlus1 - 1, spillWetPower );
+		}
 	}
 	CaptureRoomSource( room, ( zone >= 0 ) ? &bound : NULL, ( zone >= 0 ) ? &reach : NULL );
 	//puncho - R3b2 round 2 (AXR3b2S-5): the source IR's provenance, frozen with its terms and the estimate. Round 3:
@@ -1391,6 +1809,17 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 		roomCap->f[RSC_F_IR_LATE] = srcLate;
 		roomCap->i[RSC_I_IR_EARLY_OFFSET] = ( srcLevels && earlyOffset ) ? 1 : 0;
 		roomCap->i[RSC_I_IR_LATE_OFFSET] = ( srcLevels && lateOffset ) ? 1 : 0;
+		//puncho - CR45 (R14): the share (law 1's as glided, -1 the fixed one), the falls and r it took and the exit it read
+		// (-1 none made), only while a switch is on, so both off capture as build 185
+		if( r.law.energy && ( reverb.RoomCoupleLaw() != 0 || reverb.RoomFallScale() > 0.0f ) )
+		{
+			roomCap->f[RSC_F_CR45_SHARE] = ( reverb.RoomCoupleLaw() != 0 ) ? in.coupled : -1.0f;
+			//puncho - CR45 r1 (F3): the dB each applied cut was made from (its memo's), 0 with none
+			roomCap->f[RSC_F_CR45_FALL] = ( r.law.fallCut > 0.0f ) ? roomCoupleMemo[SND_ROOMMEMO_FALL].db : 0.0f;
+			roomCap->f[RSC_F_CR45_COUPLED_FALL] = ( r.law.coupledFallCut > 0.0f ) ? roomCoupleMemo[SND_ROOMMEMO_COUPLED].db : 0.0f;
+			roomCap->f[RSC_F_CR45_R] = couple.rM;
+			roomCap->f[RSC_F_CR45_KIND] = ( float )couple.kind;
+		}
 	}
 }
 
@@ -1664,9 +2093,32 @@ void idSoundEmitterLocal::Init( int i, idSoundWorldLocal* sw )
 	roomPlace = -1;				//puncho - PB2b
 	roomPlaceProbe = -1;		//puncho - PB5
 	roomEmitterId = 0;
+	placeOrigin.Zero();			//puncho - NPB: no place made
+	placeStamp = 0;
+	placeEpoch = 0;
+	placeTraced = false;
 	SndWalk_Clear( walk );		//puncho - DL4b (R-DL-7): not rooted
 	roomDryArea = -1;			//puncho - DL5a r2 (AXDL5A-3): no dry resolved yet
 	memset( legCarry, 0, sizeof( legCarry ) );	//puncho - CR3 r1 (AXCR-P-1): no route leg held
+	memset( &straightCarry, 0, sizeof( straightCarry ) );	//puncho - NPC: no straight leg held, none asked
+	straightAsked = 0;
+	straightGranted = 0;
+	straightDistSqr = 0.0f;
+	straightFirst = 0;
+	straightKind = 0;
+	straightPad = 0;
+	straightSince = 0;			//puncho - NPC: (C6) no asks begun, no straight way stood
+	straightHeld = 0;
+	wallCacheOcc = NULL;
+	wallCacheL.Zero();
+	wallCacheS.Zero();
+	wallCacheStamp = 0;
+	wallCacheShutSerial = 0;
+	wallCacheMean[0] = wallCacheMean[1] = 0.0f;
+	wallCacheCentreMean[0] = wallCacheCentreMean[1] = 0.0f;
+	wallCacheCentreTraces = 0;
+	wallCacheFlags = 0;
+	wallCachePad = 0;
 	//puncho - CR3 r5 (AXG-C-4 (1)): an unused slot's keys none (edge 0 is a real portal edge: a zeroed slot would match a route over it)
 	for( int k = 0; k < 3; k++ )
 	{
@@ -1899,7 +2351,7 @@ ID_FORCE_INLINE void idSoundEmitterLocal::UpdateBody( int currentTime )
 		// path short of each channel's E (the coupled tap has no r / d), so its channels search out to E whatever their
 		// dry's bound (no W-only bound tightens it)
 		if( gated && room.arm && !room.lookupFailed && room.zone >= 0 && room.zone != soundWorld->reverb.PhysicalZone() &&
-				s_acousticRoomCoupled.GetFloat() > 0.0f && s_acousticReverbSend.GetFloat() > 0.0f )
+				( s_acousticRoomCoupled.GetFloat() > 0.0f || soundWorld->reverb.RoomCoupleSearch() ) && s_acousticReverbSend.GetFloat() > 0.0f )	//puncho - CR45 (R2): or the doorway's share; the fixed one still finds its fallback rooms
 		{
 			for( int i = 0; i < channels.Num(); i++ )
 			{
@@ -2007,10 +2459,11 @@ ID_FORCE_INLINE void idSoundEmitterLocal::UpdateBody( int currentTime )
 	int soundInArea = -1;
 	if( useOcclusion && s_useOcclusion.GetBool() && soundWorld->renderWorld != NULL )
 	{
-		soundInArea = soundWorld->renderWorld->PointInArea( origin );
+		const int numAreas = soundWorld->renderWorld->NumAreas();
+		soundInArea = ( numAreas > 0 ) ? soundWorld->renderWorld->PointInArea( origin ) : -1;
 		if( soundInArea == -1 )
 		{
-			soundInArea = lastValidPortalArea;
+			soundInArea = ( lastValidPortalArea >= 0 && lastValidPortalArea < numAreas ) ? lastValidPortalArea : -1;
 		}
 		else
 		{
@@ -2052,6 +2505,15 @@ ID_FORCE_INLINE void idSoundEmitterLocal::UpdateBody( int currentTime )
 	// E1: SA3
 	if( gated )
 	{
+#if defined( USE_SOUND_MIXER )
+		sndCostScope_t resolveCost( SND_COST_RESOLVE );		//puncho - NPC: (C's cost) the dry's resolve, either switch
+		//puncho - NPC: (NP-DESIGN r2 C2) under s_occlusionWays (latched by BeginWays) the dry's ways, no area flood
+		if( soundWorld->occlusion->WaysOn() )
+		{
+			soundWorld->occlusion->ResolveWays( *this, soundInArea, maxDistance );
+		}
+		else
+#endif
 		soundWorld->occlusion->ResolveEmitter( *this, soundInArea, maxDistance );	//puncho - SA3-E (R-SA3-12 to R-SA3-15)
 	}
 	else
@@ -2258,14 +2720,80 @@ void idSoundEmitterLocal::UpdateRoomArea( sndRoomEmitterUpdate_t& room, const bo
 	//puncho start - PB2b (D6, D8): the room by place of the origin, made with each fill of the area's cache (its calls)
 	// and kept with it; the listener's own use and no query leave the cache unknown, so it is made again each update
 	const idSoundAcoustics* const bake = soundWorld->acoustics;
-	if( calls > 0 || !roomAreaKnown )
+	//puncho start - NPB: (NP-DESIGN r2 B1) under s_acousticPlace the room is the origin's place, with no area: his own emitter plays in P;
+	// any other's is made again at a new place stamp (a cut, a load, a flip, the statics placed) or epoch, or once its origin
+	// moved 16 units: the trace-free label (the nearest probe of its 27 cells) corrected on the planes within 160 units, which the
+	// world's refresh replaces by the traced label (snd_world.cpp, nearest first, 64 traces an update). A point with no probe near
+	// takes the rule before
+	const bool byPlace = reverb.PlaceOn() && bake != NULL;
+	//puncho - NPB r1: (AXNPB-C-1, -N-1) whether this emitter's place was made by place: off again, its room and probe are made again by
+	// the rule before (a still emitter's area cache would keep them, the switch's rooms, for good)
+	const bool wasByPlace = ( placeStamp != 0 );
+	if( byPlace )
+	{
+		if( emitterId == soundWorld->listener.id )
+		{
+			roomPlace = reverb.PhysicalZone();
+			roomPlaceProbe = bake->ProbeOfPoint( area, origin );
+			placeStamp = 0;
+		}
+		else if( placeStamp != reverb.PlaceStamp() || placeEpoch != epoch || !( ( origin - placeOrigin ).LengthSqr() < 16.0f * 16.0f ) )
+		{
+			const double costStart = Sys_GetClockTicks();		//puncho - NPB: (DR-808 3) the relabel's cost and its reason
+			sndPlaceCost.counts[( placeStamp == 0 ) ? SND_COUNT_NEW : ( placeStamp != reverb.PlaceStamp() ) ? SND_COUNT_STAMP :
+								( placeEpoch != epoch ) ? SND_COUNT_EPOCH : SND_COUNT_MOVED]++;
+			//puncho - NPB: (DR-808 3, print only) s_np0Trace 2: the first 64 relabels of a run that are not a move, which and why
+			extern idCVar s_np0Trace;
+			static int relabelPrints = 0;
+			if( s_np0Trace.GetInteger() == 2 && relabelPrints < 64 && ( placeStamp != reverb.PlaceStamp() || placeEpoch != epoch ) )
+			{
+				relabelPrints++;
+				common->Printf( "NPB relabel t %d e %d id %d stamp %u of %u epoch %u of %u at %.1f %.1f %.1f was %.1f %.1f %.1f channels %d\n", soundWorld->GetSoundTime(),
+								index, emitterId, placeStamp, reverb.PlaceStamp(), placeEpoch, epoch, origin.x, origin.y, origin.z, placeOrigin.x, placeOrigin.y,
+								placeOrigin.z, channels.Num() );
+			}
+			//puncho - NPB r1: (AXNPB-O-2) a sound that only moved (16 units, this stamp and epoch), its place traced, keeps its traced room
+			// until the refresh traces the new origin (nearest first, under its budget): the trace-free label there could be a far room's
+			// across a wall for an update. A new emitter, a new stamp or epoch, or no label at the new origin takes it at once, as before
+			const bool moveOnly = ( placeStamp == reverb.PlaceStamp() && placeEpoch == epoch && placeTraced );
+			int probe = -1, traces = 0;
+			bool reached = true;
+			const int label = bake->PlaceLabel( origin, 0, probe, traces, reached );
+			if( !moveOnly || label < 0 )
+			{
+				//puncho - NPB r1: the correction chained (item 13)
+				roomPlace = ( label >= 0 ) ? occ->PlaceCorrectChain( label, origin.ToFloatPtr() ) : bake->RoomOfPoint( area, origin );
+				roomPlaceProbe = ( label >= 0 ) ? probe : bake->ProbeOfPoint( area, origin );
+			}
+			else if( s_np0Trace.GetInteger() != 0 )
+			{
+				//puncho - NPB r1: (print only, item 3's gate) the room kept and the trace-free room build 190 would have played this update
+				common->Printf( "NPC move t %d e %d kept %d free %d at %.1f %.1f %.1f\n", soundWorld->GetSoundTime(), index, roomPlace,
+								occ->PlaceCorrectChain( label, origin.ToFloatPtr() ), origin.x, origin.y, origin.z );
+			}
+			placeOrigin = origin;
+			placeStamp = reverb.PlaceStamp();
+			placeEpoch = epoch;
+			placeTraced = ( label < 0 );		// nothing to trace
+			soundWorld->NotePlaceRelabel();		//puncho - NPB: (DR-808 3) the next refresh walks the emitters
+			SndCost_Add( SND_COST_RELABEL, costStart );
+		}
+	}
+	else
+	{
+		placeStamp = 0;
+	}
+	//puncho end
+	//puncho - NPB r1: (AXNPB-C-1, -N-1) and the first update off after a place of the switch's, whatever the area's cache says
+	if( !byPlace && ( calls > 0 || !roomAreaKnown || wasByPlace ) )
 	{
 		roomPlace = ( bake != NULL ) ? bake->RoomOfPoint( area, origin ) : -1;
 		roomPlaceProbe = ( bake != NULL ) ? bake->ProbeOfPoint( area, origin ) : -1;	//puncho - PB5: the source half's probe
 	}
 	//puncho end
 	room.zone = occ->ZoneOfArea( area );
-	if( room.zone == -1 )
+	//puncho - NPB r1: (AXNPB-N-1) by place a sound set in a wall (no area: the lookup failed) keeps the room its place names, not P
+	if( room.zone == -1 && !( byPlace && roomPlace >= 0 && bake != NULL ) )
 	{
 		room.lookupFailed = true;
 		room.zone = reverb.PhysicalZone();
@@ -2281,7 +2809,10 @@ void idSoundEmitterLocal::UpdateRoomArea( sndRoomEmitterUpdate_t& room, const bo
 		// slit, a flat or capped doorway, the label pool full, past 10 hops) folds into P too, as build 148 did, so its
 		// reverb is never silent; the bake log names each room of a split zone with no opening
 		const int P = reverb.PhysicalZone();
-		room.zone = ( P >= 0 && bake->GroupOfRoom( P ) == room.zone && ( bake->NumOpenings() == 0 || !occ->RoomFloodReached( P, roomPlace ) ) ) ? P : roomPlace;	//puncho - PB4r1 (AXPB4M-1): P's reach
+		//puncho - NPB: (B3) by place the room's own group (no area named it) and the graph's openings (A's too)
+		const int group = byPlace ? bake->GroupOfRoom( roomPlace ) : room.zone;
+		const int numOpenings = byPlace ? occ->NumRoomOpenings() : bake->NumOpenings();
+		room.zone = ( P >= 0 && bake->GroupOfRoom( P ) == group && ( numOpenings == 0 || !occ->RoomFloodReached( P, roomPlace ) ) ) ? P : roomPlace;	//puncho - PB4r1 (AXPB4M-1): P's reach
 	}
 	//puncho end
 }
@@ -2680,7 +3211,7 @@ float idSoundEmitterLocal::CurrentAmplitude()
 	for( int i = 0; i < channels.Num(); i++ )
 	{
 		idSoundChannel* chan = channels[i];
-		if( chan == NULL || currentTime < chan->startTime || ( chan->endTime > 0 && currentTime >= chan->endTime ) )
+		if( chan == NULL || chan->leadinSample == NULL || currentTime < chan->startTime || ( chan->endTime > 0 && currentTime >= chan->endTime ) )
 		{
 			continue;
 		}
@@ -2692,7 +3223,11 @@ float idSoundEmitterLocal::CurrentAmplitude()
 		}
 		else if( chan->loopingSample != NULL )
 		{
-			amplitude = Max( amplitude, chan->loopingSample->GetAmplitude( ( relativeTime - leadinLength ) % chan->loopingSample->LengthInMsec() ) );
+			const int loopLen = chan->loopingSample->LengthInMsec();
+			if( loopLen > 0 )
+			{
+				amplitude = Max( amplitude, chan->loopingSample->GetAmplitude( ( relativeTime - leadinLength ) % loopLen ) );
+			}
 		}
 	}
 	return amplitude;

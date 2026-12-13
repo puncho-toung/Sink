@@ -653,6 +653,8 @@ public:
 	// its sample and clock; false changes nothing and says why. Appended last in the guarded block (DR-586)
 	virtual bool				GetSpeakerDistance( const dleSpeakerHandle_t& h, dleSpeakerDistance_t& out ) const;
 	virtual bool				EditSpeakerDistance( const dleSpeakerHandle_t& h, const idDict& keys, idStr& why );
+	// Appended last in the mixer-guarded block (DR-586): pick a speaker along an arbitrary mouse-cursor ray (zero FindSound calls)
+	virtual bool				PickSpeakerFromRay( const idVec3& origin, const idVec3& dir, dleSpeakerHandle_t& out ) const;
 #endif
 
 };

@@ -44,6 +44,17 @@ bool idSoundReverbMix::Init()
 	return true;
 }
 
+size_t idSoundReverbMix::ArenaBytes( int capacity )
+{
+	const size_t one = idSoundConvolver::MemoryBytes( capacity );
+#ifdef USE_SOUND_MIXER
+	const size_t aligned = ( one + 15 ) & ~( size_t )15;
+	return one > 0 ? 2 * aligned : 0;
+#else
+	return one;
+#endif
+}
+
 bool idSoundReverbMix::Attach( int i, void* memory, int capacity )
 {
 	if ( !initialized || i < 0 || i >= SND_MIX_MAX_ROOMS || instance[i].state != SND_ROOM_FREE || instance[i].memory != NULL )
@@ -56,6 +67,15 @@ bool idSoundReverbMix::Attach( int i, void* memory, int capacity )
 		instance[i].retryCall = resizeCalls + SND_ROOM_ATTACH_RETRY;
 		return false;
 	}
+#ifdef USE_SOUND_MIXER
+	const size_t stride = ( idSoundConvolver::MemoryBytes( capacity ) + 15 ) & ~( size_t )15;
+	if ( !convolverZX[i].Init( ( unsigned char* )memory + stride, capacity ) )
+	{
+		convolver[i].Shutdown();
+		instance[i].retryCall = resizeCalls + SND_ROOM_ATTACH_RETRY;
+		return false;
+	}
+#endif
 	instance[i].memory = memory;
 	instance[i].capacity = capacity;
 	instance[i].retryCall = 0;
@@ -68,6 +88,9 @@ void* idSoundReverbMix::Detach( int i )
 	{
 		return NULL;
 	}
+#ifdef USE_SOUND_MIXER
+	convolverZX[i].Shutdown();
+#endif
 	convolver[i].Shutdown();
 	void* memory = instance[i].memory;
 	instance[i].memory = NULL;
@@ -166,6 +189,9 @@ void idSoundReverbMix::ReclaimAll()
 		if ( instance[i].memory != NULL )
 		{
 			convolver[i].Flush();
+#ifdef USE_SOUND_MIXER
+			convolverZX[i].Flush();
+#endif
 		}
 		FreeInstance( i );
 	}
@@ -188,6 +214,9 @@ void idSoundReverbMix::Shutdown()
 	{
 		if ( instance[i].memory != NULL )
 		{
+#ifdef USE_SOUND_MIXER
+			convolverZX[i].Shutdown();
+#endif
 			convolver[i].Shutdown();
 			instance[i].memory = NULL;
 			instance[i].capacity = 0;
@@ -329,6 +358,9 @@ void idSoundReverbMix::TakeWant( int i, const sndRoomWant_t& want )
 	s.lateGain = want.lateGain;
 	s.filterCoef = want.filterCoef;
 	memcpy( s.encode, want.encode, sizeof( s.encode ) );
+#ifdef USE_SOUND_MIXER
+	s.foaWeight = want.foaWeight;
+#endif
 }
 
 //puncho - R2b2 (R-R2-18): the FED rank: the higher score first, ties the lower zone.
@@ -518,6 +550,10 @@ void idSoundReverbMix::Run( const sndReverbMixIn_t& in, sndMixRoom_t out[SND_MIX
 					kept.want.encode[o][k] = SndRoom_CleanGain( want.encode[o][k] );
 				}
 			}
+#ifdef USE_SOUND_MIXER
+			const float fwClean = SndRoom_CleanGain( want.foaWeight );
+			kept.want.foaWeight = fwClean > 0.0f ? fwClean : 0.0f;
+#endif
 		}
 	}
 	//puncho - R2b2 (R-R2-18): the FED wants in rank order, indices into held[]
@@ -663,6 +699,9 @@ void idSoundReverbMix::Run( const sndReverbMixIn_t& in, sndMixRoom_t out[SND_MIX
 			if ( s.closing || drop )
 			{
 				convolver[i].Flush();
+#ifdef USE_SOUND_MIXER
+				convolverZX[i].Flush();
+#endif
 			}
 			if ( drop )
 			{
@@ -1104,6 +1143,7 @@ void idSoundReverbMix::Run( const sndReverbMixIn_t& in, sndMixRoom_t out[SND_MIX
 				if ( ok )
 				{
 					convolver[prepare].BeginIR();
+					convolverZX[prepare].BeginIR();
 					if ( stored != NULL )
 					{
 						ok = builder.BeginStored( view );
@@ -1111,6 +1151,12 @@ void idSoundReverbMix::Run( const sndReverbMixIn_t& in, sndMixRoom_t out[SND_MIX
 					else
 					{
 						builder.Begin( record, 1000u + (unsigned int)zone );
+					}
+					if ( ok )
+					{
+						const int16_t* foaPtr = ( in.zoneFoa != NULL && in.zoneFoaBins > 0 ) ?
+							in.zoneFoa + ( size_t )zone * ( size_t )in.zoneFoaBins * 9 : NULL;
+						builder.SetZoneFoa( foaPtr, in.zoneFoaBins );
 					}
 				}
 #else
@@ -1132,6 +1178,7 @@ void idSoundReverbMix::Run( const sndReverbMixIn_t& in, sndMixRoom_t out[SND_MIX
 			{
 				float left[SND_IR_PARTITION], right[SND_IR_PARTITION];
 #ifdef USE_SOUND_MIXER
+				float zOut[SND_IR_PARTITION], xOut[SND_IR_PARTITION];
 				//puncho: R1b2 (R-R1-15, DR-385): the stored or B1 partitions of this update, one destination
 				const int budget = stored != NULL ? SND_RVB_STORED_PARTITIONS_PER_UPDATE : SND_RVB_B1_PARTITIONS_PER_UPDATE;
 #else
@@ -1140,15 +1187,27 @@ void idSoundReverbMix::Run( const sndReverbMixIn_t& in, sndMixRoom_t out[SND_MIX
 				for ( int n = 0; ok && n < budget && builder.PartitionsDone() < builder.NumPartitions(); n++ )
 				{
 					const int partition = builder.PartitionsDone();
+#ifdef USE_SOUND_MIXER
+					ok = builder.NextPartitionFOA( left, right, zOut, xOut );
+					if ( ok )
+					{
+						convolver[prepare].LoadPartition( partition, left, right );
+						convolverZX[prepare].LoadPartition( partition, zOut, xOut );
+					}
+#else
 					ok = builder.NextPartition( left, right );
 					if ( ok )
 					{
 						convolver[prepare].LoadPartition( partition, left, right );
 					}
+#endif
 				}
 				if ( builder.PartitionsDone() == builder.NumPartitions() )
 				{
 					convolver[prepare].EndIR( builder.NumPartitions() );
+#ifdef USE_SOUND_MIXER
+					convolverZX[prepare].EndIR( builder.NumPartitions() );
+#endif
 					next.incarnation = ++incarnations;
 					next.cost = idSoundConvolver::CostUnits( builder.NumPartitions() );	// R2b2: the budget's price, cached
 #ifdef USE_SOUND_MIXER
@@ -1260,3 +1319,62 @@ void idSoundReverbMix::Run( const sndReverbMixIn_t& in, sndMixRoom_t out[SND_MIX
 		s.lastLive = in.published + 1;
 	}
 }
+
+#ifdef USE_SOUND_MIXER
+void idSoundReverbMix::FillFoa( idSoundConvolver* outZX[SND_MIX_MAX_ROOMS], float outWeight[SND_MIX_MAX_ROOMS] )
+{
+	// F3-02: cap active Z/X twin convolvers to at most 2 live slots (preferring HOLD wants, then highest foaWeight)
+	// so audio-thread twin work stays bounded without reducing s_acousticRooms 4 or DR-718's liveBudget.
+	int activeSlots[SND_MIX_MAX_ROOMS];
+	bool activeHold[SND_MIX_MAX_ROOMS];
+	int numActive = 0;
+	for ( int i = 0; i < SND_MIX_MAX_ROOMS; i++ )
+	{
+		if ( instance[i].state == SND_ROOM_LIVE )
+		{
+			outZX[i] = &convolverZX[i];
+			outWeight[i] = instance[i].foaWeight;
+			if ( outWeight[i] > 0.0f )
+			{
+				const heldWant_t* hw = WantOf( instance[i].zone );
+				activeSlots[numActive] = i;
+				activeHold[numActive] = ( hw != NULL && hw->want.kind == SND_ROOM_WANT_HOLD );
+				numActive++;
+			}
+		}
+		else
+		{
+			outZX[i] = NULL;
+			outWeight[i] = 0.0f;
+		}
+	}
+	static const int SND_MAX_ACTIVE_TWINS = 2;
+	if ( numActive > SND_MAX_ACTIVE_TWINS )
+	{
+		// Keep top 2 by (HOLD desc, foaWeight desc, slot index asc); zero the rest
+		for ( int a = 0; a < SND_MAX_ACTIVE_TWINS; a++ )
+		{
+			int best = a;
+			for ( int b = a + 1; b < numActive; b++ )
+			{
+				const int sa = activeSlots[best], sb = activeSlots[b];
+				const bool better = ( activeHold[b] != activeHold[best] ) ? activeHold[b] :
+					( instance[sb].foaWeight != instance[sa].foaWeight ) ? ( instance[sb].foaWeight > instance[sa].foaWeight ) : ( sb < sa );
+				if ( better )
+				{
+					best = b;
+				}
+			}
+			if ( best != a )
+			{
+				const int ts = activeSlots[a]; activeSlots[a] = activeSlots[best]; activeSlots[best] = ts;
+				const bool th = activeHold[a]; activeHold[a] = activeHold[best]; activeHold[best] = th;
+			}
+		}
+		for ( int k = SND_MAX_ACTIVE_TWINS; k < numActive; k++ )
+		{
+			outWeight[activeSlots[k]] = 0.0f;
+		}
+	}
+}
+#endif

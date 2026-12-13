@@ -269,27 +269,47 @@ wchar_t* MakeWindowsLongPathW( const char* utf8Path )
 		}
 	}
 
-	// Convert to absolute path
-	wchar_t fullPath[MAX_OSPATH];
-	if( GetFullPathNameW( tempPath, MAX_OSPATH, fullPath, NULL ) == 0 )
+	// Convert to absolute path (dynamically sized if longer than MAX_OSPATH)
+	wchar_t fullPathStack[MAX_OSPATH];
+	wchar_t* fullPath = fullPathStack;
+	wchar_t* fullPathHeap = NULL;
+	DWORD fullPathLen = GetFullPathNameW( tempPath, MAX_OSPATH, fullPathStack, NULL );
+	if( fullPathLen == 0 )
 	{
 		free( tempPath );
 		return NULL;
 	}
+	if( fullPathLen >= MAX_OSPATH )
+	{
+		fullPathHeap = ( wchar_t* )malloc( ( size_t )fullPathLen * sizeof( wchar_t ) );
+		if( !fullPathHeap )
+		{
+			free( tempPath );
+			return NULL;
+		}
+		DWORD written = GetFullPathNameW( tempPath, fullPathLen, fullPathHeap, NULL );
+		if( written == 0 || written >= fullPathLen )
+		{
+			free( fullPathHeap );
+			free( tempPath );
+			return NULL;
+		}
+		fullPathLen = written;
+		fullPath = fullPathHeap;
+	}
 	free( tempPath );
 
 	// +4 for \\?\ prefix +1 for null terminator
-	size_t fullPathLen = wcslen( fullPath );
-	wchar_t* wPath = ( wchar_t* )malloc( ( fullPathLen + 5 ) * sizeof( wchar_t ) );
+	wchar_t* wPath = ( wchar_t* )malloc( ( ( size_t )fullPathLen + 5 ) * sizeof( wchar_t ) );
 	if( !wPath )
 	{
+		free( fullPathHeap );
 		return NULL;
 	}
 
 	// Add \\?\ prefix for long path support
-	swprintf( wPath, fullPathLen + 5, L"\\\\?\\%s", fullPath );
-	//wcscpy( wPath, L"\\\\?\\" );
-	//wcscat( wPath, fullPath );
+	swprintf( wPath, ( size_t )fullPathLen + 5, L"\\\\?\\%s", fullPath );
+	free( fullPathHeap );
 
 	return wPath;
 }

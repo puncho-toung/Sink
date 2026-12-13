@@ -126,7 +126,35 @@ bool EasyModeActive()
 
 bool ToolWantsViewLock()
 {
+#if defined( USE_SOUND_MIXER )
+	if( SoundEditor::Instance().WantsViewLock() )
+	{
+		return true;
+	}
+#endif
 	return LightEditor::Instance().WantsViewLock();
+}
+
+bool ToolAllowsMoveWhileReleased()
+{
+#if defined( USE_SOUND_MIXER )
+	if( SoundEditor::Instance().AllowsMoveWhileReleased() )
+	{
+		return true;
+	}
+#endif
+	return false;
+}
+
+bool ToolSwallowsUsercmdKey( int keyNum, bool ctrlDown )
+{
+#if defined( USE_SOUND_MIXER )
+	if( SoundEditor::Instance().ShouldSuppressUsercmdKey( keyNum, ctrlDown ) )
+	{
+		return true;
+	}
+#endif
+	return false;
 }
 
 bool ToolKeyEvent( int keyNum, bool down )
@@ -135,6 +163,12 @@ bool ToolKeyEvent( int keyNum, bool down )
 	{
 		return false;
 	}
+#if defined( USE_SOUND_MIXER )
+	if( SoundEditor::Instance().KeyEvent( keyNum, down ) )
+	{
+		return true;
+	}
+#endif
 	return LightEditor::Instance().KeyEvent( keyNum, down );
 }
 

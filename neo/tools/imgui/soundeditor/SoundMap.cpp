@@ -493,9 +493,13 @@ bool SoundEditor::SaveSpeakerMap( idStr& why )
 		req.keys.Set( "name", req.name );
 		req.keys.Set( "origin", origin );
 		// the placement's own keys with the draft's edits, never the class defaults the spawn merged in
-		//puncho - DLE6 (R-DLE-9): and its reach and dB, as the draft authors them
-		static const char* const appended[ 4 ] = { "s_shader", "s_looping", "s_volume", "s_energy" };
-		for( int i = 0; i < 4; i++ )
+		// Persist every authored editable key (not just the original 4) so provisional edits are never dropped on Save Map
+		static const char* const appended[ 11 ] =
+		{
+			"s_shader", "s_volume", "s_energy", "s_mindistance", "s_maxdistance",
+			"s_looping", "s_omni", "s_occlusion", "s_waitfortrigger", "wait", "random"
+		};
+		for( int i = 0; i < 11; i++ )
 		{
 			idStr value;
 			if( DraftAuthored( appended[ i ], value ) && !value.IsEmpty() )

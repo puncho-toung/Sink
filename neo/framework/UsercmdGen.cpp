@@ -234,6 +234,8 @@ public:
 
 	void			ClearAngles();
 
+	void			ClearMouseButtons();
+
 	void			InhibitUsercmd( inhibit_t subsystem, bool inhibit );
 
 	int				CommandStringUsercmdData( const char* cmdString );
@@ -1140,8 +1142,16 @@ void idUsercmdGenLocal::MakeCurrent()
 		toggled_run.SetKeyState( ButtonState( UB_SPEED ), in_toggleRun.GetBool() && common->IsMultiplayer() );
 		toggled_zoom.SetKeyState( ButtonState( UB_ZOOM ), in_toggleZoom.GetBool() );
 
-		// get basic movement from mouse
-		MouseMove();
+		// get basic movement from mouse (only when cursor is not released for a tool panel)
+		if( !ImGuiTools::ReleaseMouseForTools() )
+		{
+			MouseMove();
+		}
+		else
+		{
+			mouseDx = 0;
+			mouseDy = 0;
+		}
 
 		// get basic movement from joystick and set key bits
 		// must be done before CmdButtons!
@@ -1316,6 +1326,22 @@ void idUsercmdGenLocal::Clear()
 
 /*
 ================
+idUsercmdGenLocal::ClearMouseButtons
+================
+*/
+void idUsercmdGenLocal::ClearMouseButtons()
+{
+	for( int k = K_MOUSE1; k <= K_MOUSE8; k++ )
+	{
+		Key( k, false );
+	}
+	mouseDx = mouseDy = 0;
+	mouseButton = 0;
+	mouseDown = false;
+}
+
+/*
+================
 idUsercmdGenLocal::ClearAngles
 ================
 */
@@ -1456,6 +1482,11 @@ void idUsercmdGenLocal::Keyboard()
 		bool state;
 		if( Sys_ReturnKeyboardInputEvent( i, key, state ) )
 		{
+			const bool ctrlDown = ( keyState[ K_LCTRL ] != 0 || keyState[ K_RCTRL ] != 0 );
+			if( state && ImGuiTools::ToolSwallowsUsercmdKey( key, ctrlDown ) )
+			{
+				continue;
+			}
 			Key( key, state );
 		}
 	}

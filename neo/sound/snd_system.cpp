@@ -2356,6 +2356,12 @@ idSoundSystemLocal::Shutdown
 */
 void idSoundSystemLocal::Shutdown()
 {
+#if defined( USE_SOUND_MIXER )
+	if( DistanceCheck_Holds() )
+	{
+		DistanceCheck_Stop();
+	}
+#endif
 	SmoothLog_Close();	//puncho - R-E6-24
 	AcousticsLog_Close();	//puncho - SB3-T (DR-210): the log survives Restart, but not Shutdown
 	MixRecord_Close();	//puncho - C3a-R (R-C3a-13)

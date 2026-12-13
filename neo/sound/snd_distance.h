@@ -96,7 +96,8 @@ snd_local.h's SoundDistanceDB with its LinearToDB, Square and Max written out, c
 */
 static inline float SndDistance_StockDb( const float distance, const float minDistance, const float maxDistance )
 {
-	if( distance >= maxDistance )
+	if( !SndDistance_Finite( distance ) || !SndDistance_Finite( minDistance ) || !SndDistance_Finite( maxDistance )
+			|| distance < 0.0f || !( distance < maxDistance ) )
 	{
 		return SND_DISTANCE_STOCK_FLOOR_DB;
 	}
@@ -169,7 +170,7 @@ Stock mode evaluates the stock curve on the original legacy pair, unusual pairs 
 ========================
 */
 static inline bool SndDistance_Evaluate( const int mode, const sndDistanceResolved_t& res, const double distanceM, const bool bypass,
-		sndDistanceEval_t& out )
+		sndDistanceEval_t& out, const bool wantDb = true )
 {
 	out.amplitude = 0.0;
 	out.db = SND_DISTANCE_ZERO_DB;
@@ -226,7 +227,7 @@ static inline bool SndDistance_Evaluate( const int mode, const sndDistanceResolv
 	}
 	out.amplitude = inverse * taper;
 	out.exactZero = !( out.amplitude > 0.0 );
-	out.db = out.exactZero ? SND_DISTANCE_ZERO_DB : ( float )( 6.0 * log2( out.amplitude ) );
+	out.db = ( !wantDb || out.exactZero ) ? SND_DISTANCE_ZERO_DB : ( float )( 6.0 * log2( out.amplitude ) );
 	return true;
 }
 

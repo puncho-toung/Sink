@@ -606,11 +606,82 @@ void idSound::DleGetDistance( dleSpeakerDistance_t& out ) const
 // keeps its sample, clock and fades. On false nothing changes
 bool idSound::DleEditDistance( const idDict& keys, idStr& why )
 {
+	// Split s_energy/s_volume (validated by SndEnergy_SpeakerEdit) from stock s_mindistance/s_maxdistance
+	// so all four distance keys update smoothly in-place via RefreshDistance without restarting voices.
+	idDict energyKeys;
 	sndDistanceEdit_t e;
-	if( !SndEnergy_SpeakerEdit( keys, e, why ) )
+	memset( &e, 0, sizeof( e ) );
+	e.target = SND_DISTANCE_EDIT_SPEAKER;
+	e.energy.op = SND_ENERGY_UNCHANGED;
+
+	bool hasStockMin = false;
+	bool hasStockMax = false;
+	float stockMin = 0.0f;
+	float stockMax = 0.0f;
+
+	for( int i = 0; i < keys.GetNumKeyVals(); i++ )
 	{
+		const idKeyValue* kv = keys.GetKeyVal( i );
+		const char* k = kv->GetKey().c_str();
+		const char* vStr = kv->GetValue().c_str();
+		if( idStr::Icmp( k, "s_mindistance" ) == 0 || idStr::Icmp( k, "s_maxdistance" ) == 0 )
+		{
+			float v = 0.0f;
+			if( vStr[ 0 ] != '\0' )
+			{
+				char* endPtr = NULL;
+				v = strtof( vStr, &endPtr );
+				while( endPtr != NULL && ( *endPtr == ' ' || *endPtr == '\t' ) )
+				{
+					endPtr++;
+				}
+				if( endPtr == vStr || ( endPtr != NULL && *endPtr != '\0' ) || !( v >= 0.0f && v <= FLT_MAX ) )
+				{
+					why.Format( "%s: '%s' is not a valid non-negative distance in metres", k, vStr );
+					return false;
+				}
+			}
+			if( idStr::Icmp( k, "s_mindistance" ) == 0 )
+			{
+				hasStockMin = true;
+				stockMin = v;
+			}
+			else
+			{
+				hasStockMax = true;
+				stockMax = v;
+			}
+		}
+		else
+		{
+			energyKeys.Set( k, vStr );
+		}
+	}
+
+	if( energyKeys.GetNumKeyVals() > 0 )
+	{
+		if( !SndEnergy_SpeakerEdit( energyKeys, e, why ) )
+		{
+			return false;
+		}
+	}
+	else if( !hasStockMin && !hasStockMax )
+	{
+		why = "no distance keys supplied";
 		return false;
 	}
+
+	if( hasStockMin )
+	{
+		e.fields |= SND_DISTANCE_FIELD_NEAR;
+		e.nearM = stockMin;
+	}
+	if( hasStockMax )
+	{
+		e.fields |= SND_DISTANCE_FIELD_MAX;
+		e.maxM = stockMax;
+	}
+
 	if( refSound.referenceSound != NULL )
 	{
 		e.world = gameSoundWorld;
@@ -629,6 +700,14 @@ bool idSound::DleEditDistance( const idDict& keys, idStr& why )
 	if( ( e.fields & SND_DISTANCE_FIELD_VOLUME ) != 0 )
 	{
 		refSound.parms.volume = e.volumeDb;
+	}
+	if( hasStockMin )
+	{
+		refSound.parms.minDistance = stockMin;
+	}
+	if( hasStockMax )
+	{
+		refSound.parms.maxDistance = stockMax;
 	}
 	return true;
 }

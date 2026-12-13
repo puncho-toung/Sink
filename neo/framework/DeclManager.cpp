@@ -721,6 +721,11 @@ idDeclFile::idDeclFile()
 	this->decls = NULL;
 }
 
+//puncho - NPA: (NP-DESIGN r1 A2, AXNPR-N-2c, AXNPR-O-9) counts the decl files parsed again (reloadDecls, a file's or a decl's
+// reload): every decl in them, a stageless material such as caulk too (c_materialFrees sees only materials with stages), may
+// have changed. The sound's material cache drops itself when it moves
+int c_declReloads = 0;
+
 /*
 ================
 idDeclFile::Reload
@@ -743,6 +748,7 @@ void idDeclFile::Reload( bool force )
 	}
 
 	// parse the text
+	c_declReloads++;	//puncho - NPA
 	LoadAndParse();
 }
 

@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Unzip.h"
 #include "Prefetch.h"
+#include <time.h>
 
 #if !defined( TYPEINFOPROJECT ) && !defined( DMAP  )
 	#include "Zip.h"
@@ -499,14 +500,28 @@ static void TraceOpens_f( const idCmdArgs& args )
 	}
 	if( args.Argc() > 1 )
 	{
-		idFile* next = fileSystem->OpenFileWrite( args.Argv( 1 ) );
+		const char* raw = args.Argv( 1 );
+		idStr outPath;
+		if( strchr( raw, '/' ) != NULL || strchr( raw, '\\' ) != NULL )
+		{
+			outPath = raw;
+		}
+		else
+		{
+			idStr stem = raw;
+			stem.StripFileExtension();
+			outPath = FS_BuildDebugFilePath( "fs", stem.c_str(), "txt", true, "fs_savepath" );
+		}
+		idFile* next = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
 		if( next == NULL )
 		{
-			common->Printf( "fs_traceOpens: can't write %s; tracing is off\n", args.Argv( 1 ) );
+			common->Printf( "fs_traceOpens: can't write %s; tracing is off\n", outPath.c_str() );
 			return;
 		}
+		FS_WriteDebugFileHeader( next, "// " );
 		idScopedCriticalSection lock( traceOpensLock );
 		traceOpensFile = next;
+		common->Printf( "fs_traceOpens: tracing to %s\n", outPath.c_str() );
 	}
 }
 #endif
@@ -721,11 +736,11 @@ idFileHandle idFileSystemLocal::OpenOSFile( const char* fileName, fsMode_t mode 
 	if( !wPath )
 	{
 		common->FatalError( "Failed to convert path to wide string: '%s'", fileName );
-		free( wPath );
 		return NULL;
 	}
 
 	fp = CreateFileW( wPath, dwAccess, dwShare, NULL, dwCreate, dwFlags, NULL );
+	free( wPath );
 	if( fp == INVALID_HANDLE_VALUE )
 	{
 		return NULL;
@@ -5797,4 +5812,265 @@ idFileSystemLocal::IsFolder
 sysFolder_t idFileSystemLocal::IsFolder( const char* relativePath, const char* basePath )
 {
 	return Sys_IsFolder( RelativePathToOSPath( relativePath, basePath ) );
+}
+
+/*
+===============
+FS_GetLocalTimeSafe
+===============
+*/
+static bool FS_GetLocalTimeSafe( struct tm& out )
+{
+	time_t now = 0;
+	time( &now );
+#if defined( _WIN32 )
+	return ( localtime_s( &out, &now ) == 0 );
+#else
+	return ( localtime_r( &now, &out ) != NULL );
+#endif
+}
+
+/*
+===============
+FS_IsWindowsReservedName
+===============
+*/
+static bool FS_IsWindowsReservedName( const char* stem )
+{
+	if( stem == NULL || stem[0] == '\0' )
+	{
+		return false;
+	}
+	idStr base = stem;
+	const int dot = base.Find( '.' );
+	if( dot >= 0 )
+	{
+		base.CapLength( dot );
+	}
+	if( base.Icmp( "CON" ) == 0 || base.Icmp( "PRN" ) == 0 || base.Icmp( "AUX" ) == 0 || base.Icmp( "NUL" ) == 0 )
+	{
+		return true;
+	}
+	if( base.Length() == 4 && base[3] >= '1' && base[3] <= '9' )
+	{
+		if( base.Icmpn( "COM", 3 ) == 0 || base.Icmpn( "LPT", 3 ) == 0 )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+===============
+FS_SanitizeFilenameComponent
+===============
+*/
+idStr FS_SanitizeFilenameComponent( const char* raw, const char* fallback, int maxLen )
+{
+	const char* def = ( fallback != NULL ) ? fallback : "out";
+	if( maxLen < 8 )
+	{
+		maxLen = 8;
+	}
+	idStr out;
+	if( raw != NULL )
+	{
+		bool lastUnderscore = false;
+		for( const char* p = raw; *p != '\0' && out.Length() < maxLen; p++ )
+		{
+			const unsigned char c = ( unsigned char ) * p;
+			if( ( c >= 'a' && c <= 'z' ) || ( c >= 'A' && c <= 'Z' ) || ( c >= '0' && c <= '9' ) || c == '-' || c == '.' )
+			{
+				if( c == '.' && out.Length() > 0 && out[out.Length() - 1] == '.' )
+				{
+					continue; // never allow ".."
+				}
+				out.Append( ( char )c );
+				lastUnderscore = false;
+			}
+			else if( c == '_' || c == ' ' || c == '/' || c == '\\' || c == ':' )
+			{
+				if( !lastUnderscore && out.Length() > 0 )
+				{
+					out.Append( '_' );
+					lastUnderscore = true;
+				}
+			}
+			else
+			{
+				// Replace any other non-portable character (wildcards, quotes, control chars, etc.)
+				if( !lastUnderscore && out.Length() > 0 )
+				{
+					out.Append( '_' );
+					lastUnderscore = true;
+				}
+			}
+		}
+	}
+	// Strip leading/trailing dots, underscores, or hyphens (leading dot hides on Linux; trailing dot breaks Win32)
+	while( out.Length() > 0 && ( out[0] == '.' || out[0] == '_' || out[0] == '-' ) )
+	{
+		out.StripLeadingOnce( out.Left( 1 ).c_str() );
+	}
+	while( out.Length() > 0 && ( out[out.Length() - 1] == '.' || out[out.Length() - 1] == '_' || out[out.Length() - 1] == '-' ) )
+	{
+		out.CapLength( out.Length() - 1 );
+	}
+	if( out.Length() == 0 )
+	{
+		out = def;
+	}
+	if( out.Length() > 0 && FS_IsWindowsReservedName( out.c_str() ) )
+	{
+		const int dot = out.Find( '.' );
+		if( dot >= 0 )
+		{
+			out = out.Left( dot ) + "_file" + out.Mid( dot, out.Length() - dot );
+		}
+		else
+		{
+			out.Append( "_file" );
+		}
+	}
+	return out;
+}
+
+/*
+===============
+FS_SanitizedGameVersion
+===============
+*/
+idStr FS_SanitizedGameVersion()
+{
+	// Extract the numeric version suffix from ENGINE_VERSION (e.g. "RBDOOM 3 BFG 1.6.0" -> "v1.6.0-b1432")
+	const char* ver = ENGINE_VERSION;
+	const char* lastSpace = strrchr( ver, ' ' );
+	const char* numPart = ( lastSpace != NULL && lastSpace[1] >= '0' && lastSpace[1] <= '9' ) ? ( lastSpace + 1 ) : ver;
+	idStr clean = FS_SanitizeFilenameComponent( numPart, "dev", 32 );
+	return va_str( "v%s-b%d", clean.c_str(), BUILD_NUMBER );
+}
+
+/*
+===============
+FS_FullGameVersion
+===============
+*/
+idStr FS_FullGameVersion()
+{
+	return va_str( "%s.%d %s (%s %s)", ENGINE_VERSION, BUILD_NUMBER, BUILD_STRING, ID__DATE__, ID__TIME__ );
+}
+
+/*
+===============
+FS_FormatFilenameTimestamp
+===============
+*/
+idStr FS_FormatFilenameTimestamp()
+{
+	struct tm t;
+	if( !FS_GetLocalTimeSafe( t ) )
+	{
+		return "0000-00-00_00-00-00";
+	}
+	return va_str( "%04d-%02d-%02d_%02d-%02d-%02d",
+				   t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+				   t.tm_hour, t.tm_min, t.tm_sec );
+}
+
+/*
+===============
+FS_FormatDisplayTimestamp
+===============
+*/
+idStr FS_FormatDisplayTimestamp()
+{
+	struct tm t;
+	if( !FS_GetLocalTimeSafe( t ) )
+	{
+		return "0000-00-00 00:00:00";
+	}
+	return va_str( "%04d-%02d-%02d %02d:%02d:%02d",
+				   t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+				   t.tm_hour, t.tm_min, t.tm_sec );
+}
+
+/*
+===============
+FS_OSPathExists
+===============
+*/
+static bool FS_OSPathExists( const char* osPath )
+{
+	if( osPath == NULL || osPath[0] == '\0' )
+	{
+		return false;
+	}
+#if defined( _WIN32 )
+	wchar_t* wpath = MakeWindowsLongPathW( osPath );
+	if( wpath == NULL )
+	{
+		return false;
+	}
+	const DWORD attr = GetFileAttributesW( wpath );
+	free( wpath );
+	return ( attr != INVALID_FILE_ATTRIBUTES );
+#else
+	return ( access( osPath, F_OK ) == 0 );
+#endif
+}
+
+/*
+===============
+FS_BuildDebugFilePath
+===============
+*/
+idStr FS_BuildDebugFilePath( const char* subdir, const char* prefix, const char* ext, bool uniqueSuffix, const char* basePath )
+{
+	const idStr cleanSubdir = FS_SanitizeFilenameComponent( subdir, "misc", 32 );
+	const idStr cleanPrefix = FS_SanitizeFilenameComponent( prefix, "dump", 64 );
+	const idStr cleanExt = FS_SanitizeFilenameComponent( ext, "txt", 16 );
+	const idStr ts = FS_FormatFilenameTimestamp();
+	const idStr ver = FS_SanitizedGameVersion();
+	const char* root = ( basePath != NULL && basePath[0] != '\0' ) ? basePath : "fs_savepath";
+
+	const idStr stem = va_str( "debug/%s/%s_%s_%s", cleanSubdir.c_str(), cleanPrefix.c_str(), ts.c_str(), ver.c_str() );
+	idStr candidate = va_str( "%s.%s", stem.c_str(), cleanExt.c_str() );
+	if( !uniqueSuffix || fileSystem == NULL || !fileSystem->IsInitialized() )
+	{
+		return candidate;
+	}
+
+	const char* osPath = fileSystem->RelativePathToOSPath( candidate.c_str(), root );
+	if( !FS_OSPathExists( osPath ) )
+	{
+		return candidate;
+	}
+	for( int n = 1; n <= 999; n++ )
+	{
+		candidate = va_str( "%s-%03d.%s", stem.c_str(), n, cleanExt.c_str() );
+		osPath = fileSystem->RelativePathToOSPath( candidate.c_str(), root );
+		if( !FS_OSPathExists( osPath ) )
+		{
+			return candidate;
+		}
+	}
+	return candidate;
+}
+
+/*
+===============
+FS_WriteDebugFileHeader
+===============
+*/
+void FS_WriteDebugFileHeader( idFile* file, const char* commentPrefix )
+{
+	if( file == NULL )
+	{
+		return;
+	}
+	const char* pfx = ( commentPrefix != NULL ) ? commentPrefix : "";
+	const idStr ver = FS_FullGameVersion();
+	const idStr ts = FS_FormatDisplayTimestamp();
+	file->Printf( "%sVersion: %s\n%sTimestamp: %s\n", pfx, ver.c_str(), pfx, ts.c_str() );
 }

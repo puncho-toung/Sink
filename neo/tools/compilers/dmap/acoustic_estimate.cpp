@@ -55,6 +55,12 @@ static const double	EST_ROOM_MAX			= 100.0;		// m
 static const double	EST_STEP_DB				= 0.01;			// R-SB2-18
 static const double	EST_STEP_SECONDS		= 0.0001;
 static const double	EST_STEP_METRES			= 0.001;
+//puncho start - NPA: (NP-DESIGN r1 A3, acoustic_fitLate) the late fit: the window under the curve's value at 80 ms (bin
+// EST_EARLY_BINS), and the sparse test's peak from bin 2, so a probe 0.4 m from a wall is not called silent by its own first
+// slap. Set by the bake around its estimates (AcousticEstimate_SetFitLate); 0 is today's estimator, bit for bit
+static const int	EST_SPARSE_PEAK_FIRST	= 2;
+static int			estimateFitLate			= 0;
+//puncho end
 
 /*
 ===============
@@ -177,51 +183,63 @@ static void Estimate_Fit( const double* energy, int iEnd, double tail, double* s
 	}
 	const double d0 = ( iEnd > 0 ) ? sum[0] : 0.0;
 
-	fit.first = -1;
-	fit.last = -1;
-	int n = 0;
-	double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
-	double yMax = EST_Y_NONE, yMin = 0.0;
 	for( int i = 0; i < iEnd; i++ )
 	{
 		y[i] = ( d0 > 0.0 && sum[i] > 0.0 ) ? log10( sum[i] / d0 ) : EST_Y_NONE;
-		if( y[i] >= EST_WINDOW_BOTTOM && y[i] <= EST_WINDOW_TOP )
-		{
-			const double x = i * EST_BIN_SECONDS;
-			if( fit.first < 0 )
-			{
-				fit.first = i;
-				yMax = y[i];
-				yMin = y[i];
-			}
-			fit.last = i;
-			yMax = Max( yMax, y[i] );
-			yMin = Min( yMin, y[i] );
-			sx += x;
-			sy += y[i];
-			sxx += x * x;
-			sxy += x * y[i];
-			n++;
-		}
 	}
 	fit.yEnd = ( iEnd > 0 ) ? y[iEnd - 1] : EST_Y_NONE;
 
-	double slope = 0.0;
-	if( n >= 3 )
+	//puncho start - NPA: (A3) with the late fit, first the window -5 to -25 dB under the curve's value at 80 ms; when its points
+	// span under 10 dB (or give no line) today's window, below, decides alone. Each window is the same sums in the same order
+	for( int window = ( estimateFitLate != 0 && iEnd > EST_EARLY_BINS && y[EST_EARLY_BINS] > EST_Y_NONE ) ? 0 : 1; window < 2; window++ )
 	{
-		const double denom = n * sxx - sx * sx;
-		if( denom > 0.0 )
+		const double top = ( window == 0 ) ? y[EST_EARLY_BINS] + EST_WINDOW_TOP : EST_WINDOW_TOP;
+		const double bottom = ( window == 0 ) ? y[EST_EARLY_BINS] + EST_WINDOW_BOTTOM : EST_WINDOW_BOTTOM;
+		fit.first = -1;
+		fit.last = -1;
+		int n = 0;
+		double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+		double yMax = EST_Y_NONE, yMin = 0.0;
+		for( int i = 0; i < iEnd; i++ )
 		{
-			slope = ( n * sxy - sx * sy ) / denom;
+			if( y[i] >= bottom && y[i] <= top )
+			{
+				const double x = i * EST_BIN_SECONDS;
+				if( fit.first < 0 )
+				{
+					fit.first = i;
+					yMax = y[i];
+					yMin = y[i];
+				}
+				fit.last = i;
+				yMax = Max( yMax, y[i] );
+				yMin = Min( yMin, y[i] );
+				sx += x;
+				sy += y[i];
+				sxx += x * x;
+				sxy += x * y[i];
+				n++;
+			}
+		}
+
+		double slope = 0.0;
+		if( n >= 3 )
+		{
+			const double denom = n * sxx - sx * sx;
+			if( denom > 0.0 )
+			{
+				slope = ( n * sxy - sx * sy ) / denom;
+			}
+		}
+
+		if( n >= 3 && yMax - yMin >= EST_WINDOW_MIN_SPAN && slope < 0.0 )
+		{
+			fit.decayTime = -6.0 / slope;
+			fit.twoPoint = false;
+			return;
 		}
 	}
-
-	if( n >= 3 && yMax - yMin >= EST_WINDOW_MIN_SPAN && slope < 0.0 )
-	{
-		fit.decayTime = -6.0 / slope;
-		fit.twoPoint = false;
-		return;
-	}
+	//puncho end
 
 	// the two-point value from the last usable bin L; no bin or no fall at all reads as dry (clamps to 0.1 s)
 	fit.twoPoint = true;
@@ -331,7 +349,8 @@ static uint32 Estimate_Record( const double* values, int numBins, uint64 segment
 		if( fit.first >= 0 )
 		{
 			double peak = 0.0;
-			for( int k = 0; k < numBins; k++ )
+			//puncho - NPA: (A3) with the late fit, the peak from bin 2: a probe's own first slap is not the field's peak
+			for( int k = ( estimateFitLate != 0 ) ? EST_SPARSE_PEAK_FIRST : 0; k < numBins; k++ )
 			{
 				peak = Max( peak, e[k] );
 			}
@@ -500,6 +519,18 @@ uint32 AcousticEstimateProbe( const float* histogram, int numBins, uint32 segmen
 	}
 	return Estimate_Record( values.Ptr(), numBins, segments, segmentMm, ceilingPathMm, reverb );
 }
+
+//puncho start - NPA: (A3)
+/*
+===============
+AcousticEstimate_SetFitLate
+===============
+*/
+void AcousticEstimate_SetFitLate( int fitLate )
+{
+	estimateFitLate = ( fitLate != 0 ) ? 1 : 0;
+}
+//puncho end
 
 /*
 ===============================================================================
