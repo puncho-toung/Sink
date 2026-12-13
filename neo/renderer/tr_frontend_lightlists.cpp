@@ -1259,7 +1259,7 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 	rec.channelMask = ( spectrum > 0 ) ? ( 1u << Min( spectrum + 1, 31 ) ) : 1u;
 	// "moved" is any update of the light def in this frame, a change of colour alone included: the def keeps no
 	// stamp for a change of shape
-	rec.flags = flags | ( light->parms.noSpecular ? RLF_NOSPECULAR : 0 ) | ( ( light->lastModifiedFrameNum == tr.frameCount ) ? RLF_MOVED_THIS_FRAME : 0 );
+	rec.flags = flags | ( light->parms.noSpecular ? RLF_NOSPECULAR : 0 ) | ( light->parms.noSpecularDiffuseOnly ? RLF_BOUNCE_NOSPEC : 0 ) | ( ( light->lastModifiedFrameNum == tr.frameCount ) ? RLF_MOVED_THIS_FRAME : 0 );
 	// ---- TRACK V ( V2 ): the froxel fog's bits of the record ( renderer/VolumetricFog.h ) ----
 	rec.flags |= R_VolumetricFogRecordFlags( vLight, flags );
 	// ---- END TRACK V ----

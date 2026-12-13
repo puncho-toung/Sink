@@ -71,8 +71,15 @@ SamplerState s_Material			: register( s0 VK_DESCRIPTOR_SET( 3 ) ); // (Wrap) Ani
 SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 3 ) ); // (Clamp) Linear sampler: brdf lut sampler & ssao sampler
 //SamplerState s_Light			: register( s2 VK_DESCRIPTOR_SET( 3 )); // (Clamp) Anisotropic sampler: irradiance, radiance 1, 2 and 3.
 
-// ---- track F ( F4 ): the lit translucent program reads the fog set, the FORWARD layouts' fifth ( D66, C4 ) ----
-#if USE_TRANSLUCENT
+// ---- TRACK K ( WP-K5 ): slot-mode permutations also read _ssrResolved & _froxelResolved ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#ifndef USE_SSR
+#define USE_SSR 1
+#endif
+#endif
+
+// ---- track F ( F4 ): the lit translucent & SSR reflection programs read the fog set, the FORWARD layouts' fifth ( D66, C4 ) ----
+#if USE_TRANSLUCENT || USE_SSR
 #define FROXEL_FOG_SET 4
 #include "froxel_fog.inc.hlsl"
 #endif
@@ -104,13 +111,13 @@ SamplerState					s_PointWrap			: register( s4 VK_DESCRIPTOR_SET( 3 ) );	// the b
 
 // ---- TRACK K ( WP-K5 ): the SSR twin's tap ( builtin/ssr/forward_ssr.ps.hlsl defines USE_SSR ) ----
 #if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
-#ifndef USE_SSR
-#define USE_SSR 1
-#endif
 #include "slot_rmaod.inc.hlsl"
 #endif
 #if USE_SSR
 #include "builtin/ssr/ssr_tap.inc.hlsl"
+#endif
+#if USE_SSR || USE_TRANSLUCENT_PPR
+Texture3D<float4>					t_FroxelResolved		: register( t36 VK_DESCRIPTOR_SET( 2 ) );
 #endif
 #if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
 #include "dual_layer.inc.hlsl"
@@ -177,8 +184,14 @@ bool PprTransTapSafe( const int2 tapPx, const int2 vpOrigin, const float minHitZ
 }
 
 float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const float3 surfWorldPos, const float3 globalView,
-						 const float3 globalNormal, const float3 Ng, const float3 matSpecF0, const float matRoughness, const float3 vertexColor )
+						 const float3 globalNormal, const float3 Ng, const float3 matSpecF0, const float matRoughness, const float3 vertexColor,
+						 out float outConf, out float3 outWeight, out float3 outReflVec, out float outRough )
 {
+	outConf = 1.0;
+	outWeight = float3( 0.0, 0.0, 0.0 );
+	outReflVec = float3( 0.0, 0.0, 0.0 );
+	outRough = 1.0;
+
 	const uint panelId = ( surfFlags >> 8u ) & 0x3Fu;
 	if( panelId == 0u || panelId > PPR_MAX_PLANES )
 	{
@@ -207,6 +220,13 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 		return float3( 0.0, 0.0, 0.0 );
 	}
 
+	const float3 fresnel = Fresnel_SchlickRoughness( pprF0, pprNdotV, pprRough );
+	const float3 weight = min( fresnel * pprStageTint * float( pprHoriz ) * vertexColor, float3( 0.9, 0.9, 0.9 ) );
+	outWeight = weight;
+	outReflVec = pprReflVec;
+	outRough = pprRough;
+	outConf = 0.0;
+
 	const int2 vpOrigin = int2( pc.rpForwardView.xy + 0.5 );
 	const float2 viewSize = pc.rpWindowCoord.zw;
 	const float2 invViewSize = pc.rpWindowCoord.xy;
@@ -232,12 +252,32 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 			bool allowHoleFill = ( v0 == PPR_CLEAR_VALUE );
 			if( !allowHoleFill && minv != v0 )
 			{
-				float2 w0, f0, wm, fm;
-				uint b0, bm;
+				float2 w0, f0;
+				uint b0;
 				PPR_DecodeOffset( v0, w0, f0, b0 );
-				PPR_DecodeOffset( minv, wm, fm, bm );
-				const float2 diff = PPR_FromBasis( b0, w0 + f0 ) - PPR_FromBasis( bm, wm + fm );
-				allowHoleFill = dot( diff, diff ) > 36.0;
+				const float2 off0 = PPR_FromBasis( b0, w0 + f0 );
+				const uint vUp = PprTransLoadAtlas( hPx + int2( 0, -1 ), pl );
+				const uint axialV[4] = { v1, v4, v2, vUp };
+				bool axialJump[4] = { false, false, false, false };
+				int jumpCount = 0;
+				[unroll]
+				for( int ni = 0; ni < 4; ++ni )
+				{
+					const uint vn = axialV[ ni ];
+					if( vn != PPR_CLEAR_VALUE && vn < v0 )
+					{
+						float2 wn, fn;
+						uint bn;
+						PPR_DecodeOffset( vn, wn, fn, bn );
+						const float2 diff = off0 - PPR_FromBasis( bn, wn + fn );
+						if( dot( diff, diff ) > 36.0 )
+						{
+							axialJump[ ni ] = true;
+							jumpCount++;
+						}
+					}
+				}
+				allowHoleFill = ( axialJump[0] && axialJump[1] ) || ( axialJump[2] && axialJump[3] ) || ( jumpCount >= 2 );
 			}
 			if( allowHoleFill )
 			{
@@ -260,7 +300,8 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 	float2 dWhole, dFract;
 	uint dBasis;
 	PPR_DecodeOffset( packed, dWhole, dFract, dBasis );
-	float2 predictedDist = PPR_FromBasis( dBasis, dWhole + dFract );
+	const float2 offDecoded = PPR_FromBasis( dBasis, dWhole + dFract );
+	float2 predictedDist = offDecoded;
 	const float predLen = length( predictedDist );
 	if( predLen > 1e-4 )
 	{
@@ -283,6 +324,20 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 	if( !( baseHitZ > 0.0 ) || baseHitZ > 0.75 )
 	{
 		return float3( 0.0, 0.0, 0.0 );
+	}
+	if( v0 == PPR_CLEAR_VALUE && ( readHPx.x != hPx.x || readHPx.y != hPx.y ) )
+	{
+		const float2 srcCrdNb = viewPx + holesOffset - offDecoded;
+		if( srcCrdNb.x < 0.0 || srcCrdNb.y < 0.0 || srcCrdNb.x >= viewSize.x || srcCrdNb.y >= viewSize.y )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
+		const int2 nbInt = clamp( int2( floor( srcCrdNb ) ), int2( 0, 0 ), int2( vw - 1, vh - 1 ) );
+		const float zNb = t_PprDepth0.Load( int3( vpOrigin + nbInt, 0 ) );
+		if( !( zNb > 0.0 ) || baseHitZ > zNb * 1.25 || baseHitZ < zNb * 0.75 )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
 	}
 	const float3 baseHitWorld = PprTransUnproject( float3( baseSrcCrd, baseHitZ ), invViewSize, td.worldFromClip );
 	if( !( ( dot( pl.plane.xyz, baseHitWorld ) + pl.plane.w ) > 0.05 ) )
@@ -364,13 +419,23 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 	t_PprCurrentColor.GetDimensions( texW, texH );
 	const int2 ptCoord = clamp( int2( floor( ptUV * float2( texW, texH ) ) ), int2( 0, 0 ), int2( int( texW ) - 1, int( texH ) - 1 ) );
 	const float3 ptCol = max( t_PprCurrentColor.Load( int3( ptCoord, 0 ) ).rgb, 0.0 );
-	const float3 reflCol = allowBilinear ? PPR_FixColorBleeding( t_PprCurrentColor.SampleLevel( s_LinearClamp, sampleUV, 0.0 ).rgb, ptCol ) : ptCol;
+	float3 reflCol = allowBilinear ? PPR_FixColorBleeding( t_PprCurrentColor.SampleLevel( s_LinearClamp, sampleUV, 0.0 ).rgb, ptCol ) : ptCol;
+	if( froxelFogParms.fogParms.x > 0.0 && froxelFogParms.boundsParms.w > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+	{
+		const float4 fogHit = FroxelFogSample( FroxelFogScreenUV( float2( vpOrigin ) + sampleSrcCrd ), FroxelFogViewDepth( baseHitZ ) );
+		float3 segInScatter = float3( 0.0, 0.0, 0.0 );
+		float segT = 1.0;
+		FroxelMarchReflectedSegment( t_FroxelResolved, surfWorldPos, baseHitWorld, 4, segInScatter, segT );
+		const float hitT = max( fogHit.a, 0.02 );
+		const float unfogScale = min( segT / hitT, 12.0 );
+		reflCol = segInScatter + max( reflCol - fogHit.rgb, 0.0 ) * unfogScale;
+	}
 
 	const float conf = roughFade * PprTransEdgeFade( sampleSrcCrd, viewSize, td.pprParms.z );
-	const float3 fresnel = Fresnel_SchlickRoughness( pprF0, pprNdotV, pprRough );
-	const float3 weight = min( fresnel * pprStageTint * float( pprHoriz ) * vertexColor, float3( 0.9, 0.9, 0.9 ) );
 	const float3 pprOut = reflCol * weight * conf;
-	return ( all( pprOut >= 0.0 ) && all( pprOut <= 65504.0 ) ) ? pprOut : float3( 0.0, 0.0, 0.0 );
+	const bool outValid = all( pprOut >= 0.0 ) && all( pprOut <= 65504.0 );
+	outConf = outValid ? conf : 0.0;
+	return outValid ? pprOut : float3( 0.0, 0.0, 0.0 );
 }
 #endif
 // ---- END WP-PPR2 ----
@@ -381,21 +446,34 @@ float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCe
     occlusion = 1.0;
     hitDist = probeFarDist;
 
-	// the lookup is blurry anyway
     int steps = (int) lerp(16.0, 4.0, roughness);
-    float stepLen = probeFarDist / max((float) steps, 1.0);
-    float seedDist = stepLen * 0.5;
     if( roughMarchCap )
     {
         steps = max( 2, (int) lerp( 16.0, 2.0, saturate( roughness / 0.75 ) ) );
-        seedDist = min( ( probeFarDist / (float) steps ) * 0.5, probeFarDist * 0.0625 );
-        stepLen = ( probeFarDist - seedDist ) / (float) steps;
     }
+    const float rawStep = probeFarDist / max((float) steps, 1.0);
+    const float seedDist = min( rawStep * 0.5, probeFarDist * 0.03 );
+    const float stepLen = ( probeFarDist - seedDist ) / max((float) steps, 1.0);
 
     float3 rayPos = worldPos + reflDir * seedDist;
+    const float3 dSeed = rayPos - probeCentre;
+    const float seedLen = length(dSeed);
+    float prevScn = t_DepthCubeMap.SampleLevel(s_LinearClamp, dSeed / max(seedLen, 1e-5), 0).r;
+    float prevDiff = seedLen - prevScn;
 
-    float3 dSeed = rayPos - probeCentre;
-    float prevDiff = length(dSeed) - t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(dSeed), 0).r;
+    const int bisectSteps = ( roughness < 0.5 ) ? 4 : 3;
+    const float bw = stepLen * exp2( -float( bisectSteps ) );
+    const float maxJump = min( max( bw * 2.5, probeFarDist * 0.01 ), probeFarDist * 0.08 );
+    const float maxScnDrop = max( bw * 1.5, probeFarDist * 0.006 );
+
+    bool hasCliff = false;
+    float cliffScn = 0.0;
+    float3 lastFreePos = rayPos;
+    float lastFreeDiff = prevDiff;
+    float3 recovPos = rayPos;
+    float recovDiff = 1e9;
+    float3 fallbackPos = rayPos;
+    float fallbackDiff = 1e9;
 
 	[loop]
     for (int i = 0; i < steps; i++)
@@ -403,22 +481,119 @@ float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCe
         float3 nextPos = rayPos + reflDir * stepLen;
         float3 d = nextPos - probeCentre;
         float rayDist = length(d);
-        float scnDist = t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(d), 0).r;
-        float diff = rayDist - scnDist; 
+        float scnDist = t_DepthCubeMap.SampleLevel(s_LinearClamp, d / max(rayDist, 1e-5), 0).r;
+        float diff = rayDist - scnDist;
 
-        if (diff > 0.0)
+        if (diff <= 0.0)
         {
-            float t = saturate(prevDiff / min(prevDiff - diff, -1e-4));
-            float3 hitPos = lerp(rayPos, nextPos, t);
+            hasCliff = false;
+            lastFreePos = nextPos;
+            lastFreeDiff = diff;
+            recovDiff = 1e9;
+            fallbackDiff = 1e9;
+        }
+        // Require front-to-back crossing and reject foreground occluder depth cliffs
+        else if (prevDiff <= 0.0 && diff > 0.0)
+        {
+            float3 loPos = rayPos;
+            float3 hiPos = nextPos;
+            float loDiff = prevDiff;
+            float hiDiff = diff;
+            float loScn = prevScn;
+            float hiScn = scnDist;
 
-            hitDist = length(hitPos - worldPos);
-            occlusion = saturate(hitDist / (probeFarDist * 0.5));
+            [loop]
+            for (int b = 0; b < bisectSteps; b++)
+            {
+                float3 midPos = 0.5 * ( loPos + hiPos );
+                float3 dm = midPos - probeCentre;
+                float midLen = length( dm );
+                float midScn = t_DepthCubeMap.SampleLevel(s_LinearClamp, dm / max(midLen, 1e-5), 0).r;
+                float midDiff = midLen - midScn;
+                if( midDiff > 0.0 )
+                {
+                    hiPos = midPos;
+                    hiDiff = midDiff;
+                    hiScn = midScn;
+                }
+                else
+                {
+                    loPos = midPos;
+                    loDiff = midDiff;
+                    loScn = midScn;
+                }
+            }
 
-            return normalize(hitPos - probeCentre);
+            bool isCliff = ( ( hiDiff - loDiff ) > maxJump )
+                        || ( ( loScn - hiScn ) > maxScnDrop )
+                        || ( ( prevScn - scnDist ) > stepLen * 0.75 && ( loScn - hiScn ) > bw * 0.5 );
+            if ( !isCliff )
+            {
+                float t = saturate( loDiff / min( loDiff - hiDiff, -1e-4 ) );
+                float3 hitPos = lerp( loPos, hiPos, t );
+
+                // Confirm ray stays behind surface and scnDist does not jump back up (thin 64x64 occluder exit)
+                const float3 afterPos = hitPos + reflDir * stepLen;
+                const float3 da = afterPos - probeCentre;
+                const float afterLen = length( da );
+                const float afterScn = t_DepthCubeMap.SampleLevel(s_LinearClamp, da / max(afterLen, 1e-5), 0).r;
+                if( ( afterLen - afterScn ) > 0.0 && ( afterScn - hiScn ) <= stepLen * 0.5 )
+                {
+                    hitDist = length( hitPos - worldPos );
+                    occlusion = saturate( hitDist / max( probeFarDist * 0.5, 1e-4 ) );
+                    float3 hitD = hitPos - probeCentre;
+                    return hitD / max( length( hitD ), 1e-5 );
+                }
+                isCliff = true;
+            }
+            if( isCliff )
+            {
+                hasCliff = true;
+                cliffScn = scnDist;
+                lastFreePos = rayPos;
+                lastFreeDiff = prevDiff;
+                recovDiff = 1e9;
+                fallbackPos = nextPos;
+                fallbackDiff = diff;
+            }
+        }
+        else if (hasCliff)
+        {
+            if (scnDist > cliffScn + stepLen * 0.35)
+            {
+                if (diff < recovDiff)
+                {
+                    recovDiff = diff;
+                    recovPos = nextPos;
+                }
+            }
+            else
+            {
+                cliffScn = min(cliffScn, scnDist);
+            }
+            if (diff < fallbackDiff)
+            {
+                fallbackDiff = diff;
+                fallbackPos = nextPos;
+            }
         }
 
         rayPos = nextPos;
         prevDiff = diff;
+        prevScn = scnDist;
+    }
+
+    if (hasCliff && (recovDiff < 1e8 || fallbackDiff < 1e8))
+    {
+        const bool useRecov = (recovDiff < 1e8);
+        const float endDiff = useRecov ? recovDiff : fallbackDiff;
+        const float3 endPos = useRecov ? recovPos : fallbackPos;
+        const float t = saturate(lastFreeDiff / min(lastFreeDiff - endDiff, -1e-4));
+        const float3 hitPos = lerp(lastFreePos, endPos, t);
+        hitDist = length(hitPos - worldPos);
+        occlusion = saturate(hitDist / max(probeFarDist * 0.5, 1e-4));
+        const float3 hitD = hitPos - probeCentre;
+        return hitD / max(length(hitD), 1e-5);
     }
     return reflDir;
 }
@@ -1570,7 +1745,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
 #endif
-	const bool ssrProbeShare = ssrTap.a < 1.0;
+	const bool ssrProbeShare = ssrTap.a < 0.98;
 	const float probeShare = saturate( 1.0 - ssrTap.a );
 #else
 	const bool ssrProbeShare = true;
@@ -1630,6 +1805,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float3 maxProbeW_B = specularScatterMat * effSpecularModifier * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
 	const bool passStageB = passStageA && ( !probeCullOn || ( max( maxProbeW_B.r, max( maxProbeW_B.g, maxProbeW_B.b ) ) > probeCullThresh ) );
 	float3 radiance = float3( 0.0, 0.0, 0.0 );
+	float3 probeHitPosForFog = fragment.texcoord7.xyz + probeReflRay * probeFarDist;
 	[branch]
 	if( passStageB && ssrProbeShare )
 	{
@@ -1643,6 +1819,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
 			// the march walked along the reflection ray from the fragment, so hitPos sits on that ray; re-project it into each probe
 			float3 hitPos = fragment.texcoord7.xyz + probeReflRay * reflHitDist;
+			probeHitPosForFog = hitPos;
 #undef MS_REFL_RAY
 			dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0S.xyz ) : reflDir;
 			dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0T.xyz ) : reflDir;
@@ -1705,18 +1882,31 @@ void main( PS_IN fragment, out PS_OUT result )
 	// uncovered share ( ssr_tap.inc.hlsl ); untagged draws compile the line below, as today ----
 #if USE_SSR
 #if USE_DUAL_LAYER
+	const bool ssrProbeFogActive = dlUseSsr;
+#elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const bool ssrProbeFogActive = slotUseSsr;
+#else
+	const bool ssrProbeFogActive = true;
+#endif
+	float3 ssrProbeOccluded = radiance * specVisibility * reflOcclusion * specAO;
+	[branch]
+	if( ssrProbeFogActive && passStageB && ssrProbeShare && probesActive && froxelFogParms.boundsParms.w > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+	{
+		float3 probeFogIn = float3( 0.0, 0.0, 0.0 );
+		float probeFogT = 1.0;
+		FroxelMarchReflectedSegment( t_FroxelResolved, fragment.texcoord7.xyz, probeHitPosForFog, 4, probeFogIn, probeFogT );
+		ssrProbeOccluded = ssrProbeOccluded * probeFogT + probeFogIn * specAO;
+	}
+#if USE_DUAL_LAYER
 	float3 ssrSpec = dlUseSsr
-		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb,
-							  radiance * specVisibility * reflOcclusion * specAO )
+		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb, ssrProbeOccluded )
 		: ( specularLight * horiz * fragment.color.rgb );
 #elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
 	float3 ssrSpec = slotUseSsr
-		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb,
-							  radiance * specVisibility * reflOcclusion * specAO )
+		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb, ssrProbeOccluded )
 		: ( specularLight * horiz * fragment.color.rgb );
 #else
-	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb,
-										 radiance * specVisibility * reflOcclusion * specAO );
+	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb, ssrProbeOccluded );
 #endif
 	#if MS_LIVE
 	[branch]
@@ -1979,8 +2169,49 @@ void main( PS_IN fragment, out PS_OUT result )
 		// transmittance to its own depth ( 1 where no fog view wrote the parms )
 		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface ) * llFogTrans;
 	}
-	result.color.rgb += PprTransEvaluate( uint( pcSurf.rpSurfLights.w ), fragment.position.xy, globalPosition, globalView,
-										  globalNormal, Ng, specularColor, roughness, fragment.color.rgb ) * llFogTrans;
+	float pprConf = 1.0;
+	float3 pprWeight = float3( 0.0, 0.0, 0.0 );
+	float3 pprReflVec = float3( 0.0, 0.0, 0.0 );
+	float pprRough = 1.0;
+	const float3 pprHit = PprTransEvaluate( uint( pcSurf.rpSurfLights.w ), fragment.position.xy, globalPosition, globalView,
+											globalNormal, Ng, specularColor, roughness, fragment.color.rgb,
+											pprConf, pprWeight, pprReflVec, pprRough );
+	result.color.rgb += pprHit * llFogTrans;
+	[branch]
+	if( pprConf < 0.98 && any( pprWeight > 0.0 ) )
+	{
+		float pprMip = pprRough * float( NUM_RADIANCE_MIPS - 1 );
+		float3 pprDir1 = pprReflVec;
+		float3 pprDir2 = pprReflVec;
+		float3 pprDir3 = pprReflVec;
+		float pprProbeOcc = 1.0;
+		float3 pprHitPos = fragment.texcoord7.xyz + pprReflVec * probeFarDist;
+		[branch]
+		if( probesActive )
+		{
+			float pprHitDist = probeFarDist;
+			const float3 pprParDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, pprReflVec, pc.rpTexGen0S.xyz, probeFarDist, pprRough, roughMarchCap, pprProbeOcc, pprHitDist );
+			pprMip = min( float( NUM_RADIANCE_MIPS - 1 ), pprMip + pprRough * saturate( pprHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
+			pprHitPos = fragment.texcoord7.xyz + pprReflVec * pprHitDist;
+			pprDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0S.xyz ) : pprParDir;
+			pprDir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0T.xyz ) : pprParDir;
+			pprDir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0Q.xyz ) : pprParDir;
+		}
+		float3 pprProbeRad = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, pprDir1, pprMip ).rgb * blend.x;
+		pprProbeRad += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, pprDir2, pprMip ).rgb * blend.y;
+		pprProbeRad += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, pprDir3, pprMip ).rgb * blend.z;
+		pprProbeRad *= pprProbeOcc;
+		[branch]
+		if( probesActive && froxelFogParms.boundsParms.w > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+		{
+			float3 pprProbeFogIn = float3( 0.0, 0.0, 0.0 );
+			float pprProbeFogT = 1.0;
+			FroxelMarchReflectedSegment( t_FroxelResolved, fragment.texcoord7.xyz, pprHitPos, 4, pprProbeFogIn, pprProbeFogT );
+			pprProbeRad = pprProbeRad * pprProbeFogT + pprProbeFogIn;
+		}
+		const float3 probeFallback = pprProbeRad * pprWeight;
+		result.color.rgb += probeFallback * ( 1.0 - pprConf ) * llFogTrans;
+	}
 #else
 	if( pc.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
 	{

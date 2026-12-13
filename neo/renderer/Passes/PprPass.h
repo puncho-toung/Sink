@@ -69,9 +69,14 @@ public:
 		return m_Valid;
 	}
 	bool				PrevColorValidFor( int frameIndex, int renderWidth, int renderHeight ) const;
+	bool				PrevColorUnfogged() const
+	{
+		return m_PrevColorUnfogged;
+	}
 	void				InvalidatePrevColor()
 	{
 		m_PrevColorFrame = -1;
+		m_PrevColorUnfogged = false;
 	}
 	nvrhi::IBuffer*		GetTransAtlas() const
 	{
@@ -82,9 +87,11 @@ public:
 		return m_TransDataBuffer.Get();
 	}
 
-	bool				CopyPrevColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, const idScreenRect& viewport, int frameIndex );
+	bool				CopyPrevColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, const idScreenRect& viewport, int frameIndex, nvrhi::ITexture* hiZ, bool unfogged = false );
+	nvrhi::ITexture*	PreparePrevColorForFusedCapture( nvrhi::ICommandList* commandList, int renderWidth, int renderHeight );
+	void				MarkPrevColorCaptured( int frameIndex, const idScreenRect& viewport, bool unfogged );
 	bool				ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& constants, const pprView_t* pprView,
-									   nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* ssrResolved, nvrhi::ITexture* ssrColor,
+									   nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* ssrResolved, nvrhi::ITexture* ssrColor, nvrhi::ITexture* ssrDepth, nvrhi::ITexture* ssrPrevDepth,
 									   nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms );
 	bool				ExecuteTranslucent( nvrhi::ICommandList* commandList, pprConstants_t& constants, pprTransDataGPU_t& transData,
 											const pprView_t* pprView, nvrhi::ITexture* hiZ );
@@ -113,6 +120,7 @@ private:
 	nvrhi::ComputePipelineHandle	m_CopyPipeline;
 	nvrhi::BindingSetHandle			m_CopySet;
 	nvrhi::ITexture*				m_CopySrcInput;
+	nvrhi::ITexture*				m_CopyHiZInput;
 
 	nvrhi::ShaderHandle				m_ProjectShaders[2];		// 0 opaque 1x, 1 translucent 1/2x
 	nvrhi::BindingLayoutHandle		m_ProjectLayout;
@@ -126,9 +134,9 @@ private:
 	nvrhi::BindingLayoutHandle		m_ReflectLayout;
 	nvrhi::ComputePipelineHandle	m_ReflectPipelines[2];
 
-	static const int				REFLECT_SLOTS = 2;			// matches VolumetricFogPass m_Resolved[0..1]
+	static const int				REFLECT_SLOTS = 4;			// matches VolumetricFogPass m_Resolved[0..1] + _ssrDepth[0..1]
 	nvrhi::BindingSetHandle			m_ReflectSets[REFLECT_SLOTS];
-	nvrhi::ITexture*				m_ReflectInputs[REFLECT_SLOTS][6];	// hiZ, normals, ssrColor, fogVol, fogRes, ssrResolved
+	nvrhi::ITexture*				m_ReflectInputs[REFLECT_SLOTS][8];	// hiZ, normals, ssrColor, fogVol, fogRes, ssrResolved, depthPyr, prevDepthPyr
 	int								m_ReflectNextSlot;
 
 	nvrhi::BindingSetHandle			m_DebugSet;
@@ -152,6 +160,7 @@ private:
 	nvrhi::BufferHandle				m_TransDataBuffer;
 
 	int								m_PrevColorFrame;
+	bool							m_PrevColorUnfogged;
 	int								m_PrevColorViewport[4];
 	bool							m_FreshOpaque;
 };

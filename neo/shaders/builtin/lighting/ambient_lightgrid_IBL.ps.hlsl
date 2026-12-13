@@ -73,21 +73,23 @@ float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCe
     occlusion = 1.0;
     hitDist = probeFarDist;
 
-	// the lookup is blurry anyway
     int steps = (int) lerp(16.0, 4.0, roughness);
-    float stepLen = probeFarDist / max((float) steps, 1.0);
-    float seedDist = stepLen * 0.5;
     if( roughMarchCap )
     {
         steps = max( 2, (int) lerp( 16.0, 2.0, saturate( roughness / 0.75 ) ) );
-        seedDist = min( ( probeFarDist / (float) steps ) * 0.5, probeFarDist * 0.0625 );
-        stepLen = ( probeFarDist - seedDist ) / (float) steps;
     }
+    const float rawStep = probeFarDist / max((float) steps, 1.0);
+    const float seedDist = min( rawStep * 0.5, probeFarDist * 0.03 );
+    const float stepLen = ( probeFarDist - seedDist ) / max((float) steps, 1.0);
 
     float3 rayPos = worldPos + reflDir * seedDist;
+    const float3 dSeed = rayPos - probeCentre;
+    const float seedLen = length(dSeed);
+    float prevDiff = seedLen - t_DepthCubeMap.SampleLevel(s_LinearClamp, dSeed / max(seedLen, 1e-5), 0).r;
 
-    float3 dSeed = rayPos - probeCentre;
-    float prevDiff = length(dSeed) - t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(dSeed), 0).r;
+    const int bisectSteps = ( roughness < 0.5 ) ? 4 : 3;
+    const float bw = stepLen * exp2( -float( bisectSteps ) );
+    const float maxJump = min( max( bw * 6.0, probeFarDist * 0.03 ), probeFarDist * 0.15 );
 
 	[loop]
     for (int i = 0; i < steps; i++)
@@ -95,18 +97,47 @@ float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCe
         float3 nextPos = rayPos + reflDir * stepLen;
         float3 d = nextPos - probeCentre;
         float rayDist = length(d);
-        float scnDist = t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(d), 0).r;
+        float scnDist = t_DepthCubeMap.SampleLevel(s_LinearClamp, d / max(rayDist, 1e-5), 0).r;
         float diff = rayDist - scnDist;
 
-        if (diff > 0.0)
+        // Require front-to-back crossing and reject foreground occluder depth cliffs
+        if (prevDiff <= 0.0 && diff > 0.0)
         {
-            float t = saturate(prevDiff / min(prevDiff - diff, -1e-4));
-            float3 hitPos = lerp(rayPos, nextPos, t);
+            float3 loPos = rayPos;
+            float3 hiPos = nextPos;
+            float loDiff = prevDiff;
+            float hiDiff = diff;
 
-            hitDist = length(hitPos - worldPos);
-            occlusion = saturate(hitDist / (probeFarDist * 0.5));
+            [loop]
+            for (int b = 0; b < bisectSteps; b++)
+            {
+                float3 midPos = 0.5 * ( loPos + hiPos );
+                float3 dm = midPos - probeCentre;
+                float midLen = length( dm );
+                float midScn = t_DepthCubeMap.SampleLevel(s_LinearClamp, dm / max(midLen, 1e-5), 0).r;
+                float midDiff = midLen - midScn;
+                if( midDiff > 0.0 )
+                {
+                    hiPos = midPos;
+                    hiDiff = midDiff;
+                }
+                else
+                {
+                    loPos = midPos;
+                    loDiff = midDiff;
+                }
+            }
 
-            return normalize(hitPos - probeCentre);
+            if ( ( hiDiff - loDiff ) <= maxJump )
+            {
+                float t = saturate( loDiff / min( loDiff - hiDiff, -1e-4 ) );
+                float3 hitPos = lerp( loPos, hiPos, t );
+
+                hitDist = length( hitPos - worldPos );
+                occlusion = saturate( hitDist / ( probeFarDist * 0.5 ) );
+                float3 hitD = hitPos - probeCentre;
+                return hitD / max( length( hitD ), 1e-5 );
+            }
         }
 
         rayPos = nextPos;

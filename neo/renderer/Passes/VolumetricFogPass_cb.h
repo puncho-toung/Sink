@@ -40,12 +40,16 @@ struct froxelFogParms_t
 	idVec4	reserved;		// xy = 1 / the fog view's size in pixels, zw = the volume UV of the view's last column and row: the lookup stays inside the view's grid
 	// V8 ( B2 ): where the view's bounded media can be seen. Zeros ( the fog-off parms ) test nothing
 	idVec4	boundsRect;		// xy = the top-left, zw = the bottom-right corner, in the fog view's screen UV, of the rectangle outside which the lookup reads only clear air ( the columns and rows a medium's centre can be in and two more each side, BoundsBox )
-	idVec4	boundsParms;	// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air ( the box's first slice, less one ), z = 1 / FROXEL_STORE_SCALE, w = 0
+	idVec4	boundsParms;	// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air ( the box's first slice, less one ), z = 1 / FROXEL_STORE_SCALE, w = r_ssrFogAttenuate ( 1 / 0 )
 	// WP-R4: guard-sliced piecewise log-depth warp ( matching froxel_fog.inc.hlsl )
 	idVec4	warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = 0
 	idVec4	warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
+	// Shared reflected-ray froxel + analytic fog fallback ( matching froxel_fog.inc.hlsl )
+	idVec4	clipFromWorld[4];	// viewDef->worldSpace.mvp rows ( render-origin-relative )
+	idVec4	reflFog0;			// x = heightSigmaT, y = heightTopRelZ, z = invHeightFalloff, w = globalSigmaT
+	idVec4	reflFog1;			// xyz = ambientL0 * effectiveAlbedo, w = fogFarDist ( > 0 when analytic fallback active )
 };
-compile_time_assert( sizeof( froxelFogParms_t ) == 256 );
+compile_time_assert( sizeof( froxelFogParms_t ) == 352 );
 
 // The kernels' constants: shaders/builtin/volumetrics/froxel_grid.inc.hlsl has the same struct, lane for lane.
 struct froxelConstants_t
@@ -96,8 +100,9 @@ struct froxelConstants_t
 	idVec4	lgAtlas[4];		// [i]: tileParms from R_LightGridTileParms
 	idVec4	lgAabbMin[4];	// [i]: xyz = portalArea globalBounds[0], w = 0
 	idVec4	lgAabbMax[4];	// [i]: xyz = portalArea globalBounds[1], w = 0
+	idVec4	prevViewOrigin;	// xyz = previous frame's eye in current renderOrigin-relative coordinates, w = 1 when valid and eye moved
 };
-compile_time_assert( sizeof( froxelConstants_t ) == 1424 );
+compile_time_assert( sizeof( froxelConstants_t ) == 1440 );
 
 // V4: one medium of the media pass ( shaders/builtin/volumetrics/froxel_media.inc.hlsl has the same struct, lane for lane ):
 // the height fog, the dust, the test box, and track M's volumes later. The pass writes at most FOG_MEDIA_MAX a view into

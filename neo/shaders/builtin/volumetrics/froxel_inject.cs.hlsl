@@ -63,7 +63,7 @@ VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_State : register( u1 );		// V
 StructuredBuffer<recordLight_t>	t_PrevRecords		: register( t8 );	// V3: last frame's records, the pass's copy
 StructuredBuffer<int>			t_Vanished			: register( t9 );	// V3: last frame's records whose lights have none now ( vanishedPrev, D82 )
 StructuredBuffer<int>			t_Moved				: register( t10 );	// V3: last frame's records of the lights that moved
-Texture2D<float>				t_Columns			: register( t11 );	// V3: the farthest surface of each column ( froxel_columns.cs.hlsl )
+Texture2D<float2>				t_Columns			: register( t11 );	// V3: the farthest surface of each column ( froxel_columns.cs.hlsl )
 StructuredBuffer<float4>		t_CasterBounds		: register( t12 );	// V3: by record, the boxes where a caster that changed shadows ( froxelView_t; RLF_FOG_CASTERMOVED )
 Texture3D<float4>				t_Media				: register( t13 );	// V4: sigma_s ( rgb ) and sigma_t per froxel, times the store scale ( froxel_media.cs.hlsl )
 StructuredBuffer<float4>		t_MediaMoved		: register( t14 );	// V4: by medium that moved, its last and its present bounds in this view's relative frame ( min, max, min, max )
@@ -345,12 +345,6 @@ float3 FroxelAmbient( float3 d )
 }
 
 // WP-R5: 4-area Wave-LDS LightGrid volumetric GI ( matches ambient_lightgrid_IBL.ps.hlsl border-padded octahedral UV math )
-groupshared uint gs_LgWinner;
-groupshared int gs_LgArea;
-groupshared int3 gs_LgCell;
-groupshared float3 gs_LgSampleDir;
-groupshared float4 gs_LgCorner[16];	// 0..7 = +gs_LgSampleDir, 8..15 = -gs_LgSampleDir for g~0 antipodal isotropy
-
 int FroxelLgFindArea( float3 posRel )
 {
 	const int areaCount = min( int( froxel.lgParms.x + 0.5 ), 4 );
@@ -399,31 +393,30 @@ float3 FroxelLgSampleAtlas( int area, float2 uv )
 	return t_FogLightGrid3.SampleLevel( s_LightFroxelClamp, uv, 0 ).rgb;
 }
 
-float4 FroxelLgSampleCorner( int area, int3 cell, uint corner, float3 sampleDir )
+float2 FroxelLgAtlasCoord( int3 c2, int3 b, float invXZ, float invY, float4 atlas, float2 oct01 )
 {
-	const int3 b = int3( froxel.lgBounds[ area ].xyz + 0.5 );
-	const int3 offset = int3( ( ( corner & 1u ) != 0u ) ? 1 : 0, ( ( corner & 2u ) != 0u ) ? 1 : 0, ( ( corner & 4u ) != 0u ) ? 1 : 0 );
-	const int3 c2 = min( cell + offset, max( b - 1, int3( 0, 0, 0 ) ) );
-
-	const float2 oct01Base = ( octEncode( normalize( sampleDir ) ) + float2( 1.0, 1.0 ) ) * 0.5;
-	const float invXZ = froxel.lgOrigin[ area ].w;
-	const float invY = froxel.lgInvSize[ area ].w;
-	const float2 oct01 = float2( oct01Base.x * invXZ, oct01Base.y * invY );
-
 	const float tileX = float( c2.x + c2.z * b.x );
 	const float tileY = float( c2.y );
 	const float2 atlasOffset = float2( tileX * invXZ, tileY * invY );
-
-	const float4 atlas = froxel.lgAtlas[ area ];
-	const float2 octNorm = ( oct01 + atlasOffset ) * atlas.w;
 	const float2 probeTopLeft = ( float2( tileX, tileY ) * atlas.z + 0.5 * atlas.z ) * atlas.xy;
-	const float2 atlasCoord = probeTopLeft + octNorm;
-
-	const float3 color = FroxelLgSampleAtlas( area, atlasCoord );
-	return float4( color, ( ( color.r + color.g + color.b ) >= froxel.lgParms.z ) ? 1.0 : 0.0 );
+	return probeTopLeft + ( oct01 + atlasOffset ) * atlas.w;
 }
 
-float3 FroxelVolumetricAmbient( float3 posRel, float3 viewDir, bool prefetchValid )
+void FroxelLgAccumColor( float3 colorP, float3 colorN, float factor, float minWallSum, bool needOpp, inout float3 irrP, inout float wP, inout float3 irrN, inout float wN )
+{
+	if( ( colorP.r + colorP.g + colorP.b ) >= minWallSum )
+	{
+		irrP += colorP * factor;
+		wP += factor;
+	}
+	if( needOpp && ( colorN.r + colorN.g + colorN.b ) >= minWallSum )
+	{
+		irrN += colorN * factor;
+		wN += factor;
+	}
+}
+
+float3 FroxelVolumetricAmbient( float3 posRel, float3 viewDir )
 {
 	if( froxel.lgParms.x <= 0.5 )
 	{
@@ -436,37 +429,105 @@ float3 FroxelVolumetricAmbient( float3 posRel, float3 viewDir, bool prefetchVali
 	}
 	float3 frac;
 	const int3 cell = FroxelLgGridCoord( area, posRel, frac );
+	const int3 b = int3( froxel.lgBounds[ area ].xyz + 0.5 );
+	const int3 bMax = max( b - 1, int3( 0, 0, 0 ) );
+	const float invXZ = froxel.lgOrigin[ area ].w;
+	const float invY = froxel.lgInvSize[ area ].w;
+	const float4 atlas = froxel.lgAtlas[ area ];
+	const float minWallSum = froxel.lgParms.z;
+
 	const float3 sampleDir = normalize( ( froxel.viewForward.w >= 0.0 ) ? viewDir : -viewDir );
 	const float dirMix = saturate( 1.5 * abs( froxel.viewForward.w ) );
 	const bool needOpp = dirMix < 0.999;
-	const bool useLds = prefetchValid && ( area == gs_LgArea ) && all( cell == gs_LgCell ) && ( dot( sampleDir, gs_LgSampleDir ) > 0.996 );
+
+	const float2 octBaseP = ( octEncode( sampleDir ) + float2( 1.0, 1.0 ) ) * 0.5;
+	const float2 oct01P = float2( octBaseP.x * invXZ, octBaseP.y * invY );
+	const float2 octBaseN = needOpp ? ( ( octEncode( -sampleDir ) + float2( 1.0, 1.0 ) ) * 0.5 ) : float2( 0.0, 0.0 );
+	const float2 oct01N = float2( octBaseN.x * invXZ, octBaseN.y * invY );
+
+	// 4-corner Kuhn tetrahedral interpolation (exact C0 continuous barycentric lerp over 4 simplex vertices)
+	int3 o1, o2;
+	float w0, w1, w2, w3;
+	if( frac.x >= frac.y )
+	{
+		if( frac.y >= frac.z )
+		{
+			o1 = int3( 1, 0, 0 ); o2 = int3( 1, 1, 0 );
+			w0 = 1.0 - frac.x; w1 = frac.x - frac.y; w2 = frac.y - frac.z; w3 = frac.z;
+		}
+		else if( frac.x >= frac.z )
+		{
+			o1 = int3( 1, 0, 0 ); o2 = int3( 1, 0, 1 );
+			w0 = 1.0 - frac.x; w1 = frac.x - frac.z; w2 = frac.z - frac.y; w3 = frac.y;
+		}
+		else
+		{
+			o1 = int3( 0, 0, 1 ); o2 = int3( 1, 0, 1 );
+			w0 = 1.0 - frac.z; w1 = frac.z - frac.x; w2 = frac.x - frac.y; w3 = frac.y;
+		}
+	}
+	else
+	{
+		if( frac.z >= frac.y )
+		{
+			o1 = int3( 0, 0, 1 ); o2 = int3( 0, 1, 1 );
+			w0 = 1.0 - frac.z; w1 = frac.z - frac.y; w2 = frac.y - frac.x; w3 = frac.x;
+		}
+		else if( frac.z >= frac.x )
+		{
+			o1 = int3( 0, 1, 0 ); o2 = int3( 0, 1, 1 );
+			w0 = 1.0 - frac.y; w1 = frac.y - frac.z; w2 = frac.z - frac.x; w3 = frac.x;
+		}
+		else
+		{
+			o1 = int3( 0, 1, 0 ); o2 = int3( 1, 1, 0 );
+			w0 = 1.0 - frac.y; w1 = frac.y - frac.x; w2 = frac.x - frac.z; w3 = frac.z;
+		}
+	}
+
+	const int3 offsets[4] = { int3( 0, 0, 0 ), o1, o2, int3( 1, 1, 1 ) };
+	const float weights[4] = { w0, w1, w2, w3 };
+
 	float3 irrP = float3( 0.0, 0.0, 0.0 );
 	float wP = 0.0;
 	float3 irrN = float3( 0.0, 0.0, 0.0 );
 	float wN = 0.0;
-	[unroll]
-	for( uint corner = 0u; corner < 8u; corner++ )
+
+	if( area == 0 )
 	{
-		const float wx = ( ( corner & 1u ) != 0u ) ? frac.x : ( 1.0 - frac.x );
-		const float wy = ( ( corner & 2u ) != 0u ) ? frac.y : ( 1.0 - frac.y );
-		const float wz = ( ( corner & 4u ) != 0u ) ? frac.z : ( 1.0 - frac.z );
-		const float factor = wx * wy * wz;
-		const float4 valP = useLds ? gs_LgCorner[ corner ] : FroxelLgSampleCorner( area, cell, corner, sampleDir );
-		if( valP.a >= 0.5 )
+		[unroll]
+		for( uint k = 0u; k < 4u; k++ )
 		{
-			irrP += valP.rgb * factor;
-			wP += factor;
-		}
-		if( needOpp )
-		{
-			const float4 valN = useLds ? gs_LgCorner[ corner + 8u ] : FroxelLgSampleCorner( area, cell, corner, -sampleDir );
-			if( valN.a >= 0.5 )
+			const int3 c2 = min( cell + offsets[ k ], bMax );
+			const float2 uvP = FroxelLgAtlasCoord( c2, b, invXZ, invY, atlas, oct01P );
+			const float3 cP = t_FogLightGrid0.SampleLevel( s_LightFroxelClamp, uvP, 0 ).rgb;
+			float3 cN = float3( 0.0, 0.0, 0.0 );
+			if( needOpp )
 			{
-				irrN += valN.rgb * factor;
-				wN += factor;
+				const float2 uvN = FroxelLgAtlasCoord( c2, b, invXZ, invY, atlas, oct01N );
+				cN = t_FogLightGrid0.SampleLevel( s_LightFroxelClamp, uvN, 0 ).rgb;
 			}
+			FroxelLgAccumColor( cP, cN, weights[ k ], minWallSum, needOpp, irrP, wP, irrN, wN );
 		}
 	}
+	else
+	{
+		[loop]
+		for( uint k = 0u; k < 4u; k++ )
+		{
+			const int3 c2 = min( cell + offsets[ k ], bMax );
+			const float2 uvP = FroxelLgAtlasCoord( c2, b, invXZ, invY, atlas, oct01P );
+			const float3 cP = FroxelLgSampleAtlas( area, uvP );
+			float3 cN = float3( 0.0, 0.0, 0.0 );
+			if( needOpp )
+			{
+				const float2 uvN = FroxelLgAtlasCoord( c2, b, invXZ, invY, atlas, oct01N );
+				cN = FroxelLgSampleAtlas( area, uvN );
+			}
+			FroxelLgAccumColor( cP, cN, weights[ k ], minWallSum, needOpp, irrP, wP, irrN, wN );
+		}
+	}
+
 	const bool hasP = wP > 1e-6;
 	const bool hasN = needOpp && ( wN > 1e-6 );
 	if( !hasP && !hasN )
@@ -594,20 +655,23 @@ void FroxelApplyInjectRecord(
 	inout bool clip,
 	inout float3 noGlowLight )
 {
-	// V4: a fog light is a medium, not a light ( D81 ): only the inject that takes fog lights has its bit.
-	// V4g: its medium is taken at the froxel's centre, and its group test is the centres' ( review F1-1 ); under the
-	// Z-bins the loop below finds it through the centre's tile and bin ( review G-1 )
-	if( ( t_LightRecords[ r ].flags & RLF_FOGLIGHT ) != 0 )
+	if( r > 0u )
 	{
-		if( cullMode == 0 || ( cullMode == 1 && !FroxelGroupMissesSphere( t_LightRecords[ r ].originInvRadiusSq, groupXY, centreDepth, float2( 0.0, 0.0 ) ) ) )
+		// V4: a fog light is a medium, not a light ( D81 ): only the inject that takes fog lights has its bit.
+		// V4g: its medium is taken at the froxel's centre, and its group test is the centres' ( review F1-1 ); under the
+		// Z-bins the loop below finds it through the centre's tile and bin ( review G-1 )
+		if( ( t_LightRecords[ r ].flags & RLF_FOGLIGHT ) != 0 )
 		{
-			FroxelAddFogLight( r, centre, fog, clip );
+			if( cullMode == 0 || ( cullMode == 1 && !FroxelGroupMissesSphere( t_LightRecords[ r ].originInvRadiusSq, groupXY, centreDepth, float2( 0.0, 0.0 ) ) ) )
+			{
+				FroxelAddFogLight( r, centre, fog, clip );
+			}
+			return;
 		}
-		return;
-	}
-	if( cullMode == 1 && FroxelGroupMisses( r, groupXY, viewDepth ) )
-	{
-		return;
+		if( cullMode == 1 && FroxelGroupMisses( r, groupXY, viewDepth ) )
+		{
+			return;
+		}
 	}
 #if defined( USE_GLOW ) && USE_GLOW
 	const uint noGlowFlags = RLF_FOG_NOGLOW | RLF_AMBIENT;
@@ -644,6 +708,20 @@ void FroxelApplyInjectRecord(
 #else
 	FroxelAddRecord( r, s, light, change, clip );
 #endif
+}
+
+float3 FroxelPrevToEye( float3 pos, float3 fallbackToEye )
+{
+	if( froxel.jitter.w > 0.0 && froxel.prevViewOrigin.w > 0.0 )
+	{
+		const float3 dPrev = froxel.prevViewOrigin.xyz - pos;
+		const float dPrevLen2 = dot( dPrev, dPrev );
+		if( dPrevLen2 > 1e-8 )
+		{
+			return dPrev * rsqrt( dPrevLen2 );
+		}
+	}
+	return fallbackToEye;
 }
 
 [numthreads( 8, 8, 1 )]
@@ -686,6 +764,27 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 		laneActive = false;
 	}
 
+#if defined( USE_WAVE_OPS ) && USE_WAVE_OPS
+	if( !WaveActiveAnyTrue( laneActive ) )
+	{
+		return;
+	}
+#else
+	if( !laneActive )
+	{
+		return;
+	}
+#endif
+
+	// Precompute slice faces & column centre once per thread group slice
+	const float sliceNear = FroxelSliceFar( float( froxelId.z ) - 1.0 );
+	const float sliceCentre = FroxelSliceFar( float( froxelId.z ) - 0.5 );
+	const float sliceFar = FroxelSliceFar( float( froxelId.z ) );
+	const float centreDepth = sliceCentre;
+	const float2 centreLat = FroxelColumnLateral( float2( froxelId.xy ) + 0.5 );
+	const float3 centreRay = froxel.viewForward.xyz + centreLat.x * froxel.viewRight.xyz - centreLat.y * froxel.viewUp.xyz;
+	const float3 centre = froxel.viewOrigin.xyz + sliceCentre * centreRay;
+
 	// the froxel's sample and its three edges
 	// V3: the sample is moved by the frame's jitter, the same for every froxel ( the group test of way 1 moves with it )
 	const float2 columnCoord = float2( froxelId.xy ) + 0.5 + froxel.jitter.xy;
@@ -695,13 +794,14 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 	// ---- TRACK M ( WP-M1b ): where the slice holds only placed layers, the depth jitter is narrowed to the part of the slice they
 	// occupy ( the span, along the column's centre ray from the slice's near face to its far face ), so that a thin mist is lit
 	// where it lies; a whole span ( 0, 1 ), or the span forms off ( boundsParms.y ), keeps today's sample exactly ----
+	float2 cachedSpan1 = float2( 0.0, 1.0 );
 	float viewDepth = FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z );
 	if( laneActive && froxel.boundsParms.y > 0.0 )
 	{
-		const float2 span = t_MediaSpan[ froxelId ];
-		if( span.x > 0.0 || span.y < 1.0 )
+		cachedSpan1 = t_MediaSpan[ froxelId ];
+		if( cachedSpan1.x > 0.0 || cachedSpan1.y < 1.0 )
 		{
-			viewDepth = lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), lerp( span.x, span.y, saturate( 0.5 + froxel.jitter.z ) ) );
+			viewDepth = lerp( sliceNear, sliceFar, lerp( cachedSpan1.x, cachedSpan1.y, saturate( 0.5 + froxel.jitter.z ) ) );
 		}
 	}
 	// ---- TRACK M end ----
@@ -711,70 +811,40 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 	FROXEL_SAMPLE s;
 	s.position = froxel.viewOrigin.xyz + viewDepth * ray;
 	s.toEye = -normalize( ray );
+	s.prevToEye = FroxelPrevToEye( s.position, s.toEye );
 	s.stepX = ( viewDepth * froxel.rayParms.x ) * froxel.viewRight.xyz;
 	s.stepY = ( -viewDepth * froxel.rayParms.y ) * froxel.viewUp.xyz;
-	s.stepZ = ( FroxelSliceFar( float( froxelId.z ) ) - FroxelSliceFar( float( froxelId.z ) - 1.0 ) ) * ray;
+	s.stepZ = ( sliceFar - sliceNear ) * ray;
 	s.viewDepth = viewDepth;
-	const float3 centre = FroxelCentre( froxelId );
-	const float centreDepth = FroxelSliceFar( float( froxelId.z ) - 0.5 );
+
+	float4 cachedMedia = float4( 0.0, 0.0, 0.0, 0.0 );
+	bool hasCachedMedia = false;
 
 #if FROXEL_CLEAR_AIR
 	if( laneActive )
 	{
-		FROXEL_FOG fogHere = ( FROXEL_FOG )0;
-		FroxelGatherFogLights( froxelId.xy, groupId.xy, viewDepth, centre, centreDepth, fogHere );
-		const float4 medium = ( froxel.mediaParms.x > 0.0 ) ? t_Media[ froxelId ] : float4( froxel.viewOrigin.www, froxel.medium.a );
-		if( medium.a == 0.0 && fogHere.sigmaT == 0.0 && all( medium.rgb == 0.0 ) && fogHere.sigmaS == 0.0 && all( fogHere.emission == 0.0 )
-				&& ( froxel.mediaParms.x > 0.0 || all( froxel.medium.rgb == 0.0 ) ) )
+		const bool skipClearMediaTest = ( froxel.r3Parms.x > 0.0 && froxel.mediaParms2.w <= 0.0 );
+		if( !skipClearMediaTest )
 		{
-			u_Injected[ froxelId ] = float4( 0.0, 0.0, 0.0, 0.0 );
-			u_State[ froxelId ] = float4( 0.0, 0.0, 0.0, 0.0 );
-#if defined( USE_GLOW ) && USE_GLOW
-			u_NoGlow[ froxelId ] = 0.0;
-#endif
-			laneActive = false;
-		}
-	}
-#endif
-
-	// WP-R5: uniform pre-return Wave32/64/SM5 8-corner LightGrid prefetch into groupshared memory
-	bool lgPrefetchValid = false;
-	if( froxel.lgParms.x > 0.5 )
-	{
-		if( groupIndex == 0u )
-		{
-			gs_LgWinner = 0xFFFFFFFFu;
-			gs_LgArea = -1;
-			gs_LgCell = int3( 0, 0, 0 );
-			gs_LgSampleDir = float3( 0.0, 0.0, 1.0 );
-		}
-		GroupMemoryBarrierWithGroupSync();
-		int myArea = -1;
-		if( laneActive )
-		{
-			myArea = FroxelLgFindArea( centre );
-			if( myArea >= 0 )
+			FROXEL_FOG fogHere = ( FROXEL_FOG )0;
+			FroxelGatherFogLights( froxelId.xy, groupId.xy, viewDepth, centre, centreDepth, fogHere );
+			if( froxel.mediaParms.x > 0.0 )
 			{
-				InterlockedMin( gs_LgWinner, groupIndex );
+				cachedMedia = t_Media[ froxelId ];
+				hasCachedMedia = true;
+			}
+			const float4 medium = ( froxel.mediaParms.x > 0.0 ) ? cachedMedia : float4( froxel.viewOrigin.www, froxel.medium.a );
+			if( medium.a == 0.0 && fogHere.sigmaT == 0.0 && all( medium.rgb == 0.0 ) && fogHere.sigmaS == 0.0 && all( fogHere.emission == 0.0 )
+					&& ( froxel.mediaParms.x > 0.0 || all( froxel.medium.rgb == 0.0 ) ) )
+			{
+				u_Injected[ froxelId ] = float4( 0.0, 0.0, 0.0, 0.0 );
+				u_State[ froxelId ] = float4( 0.0, 0.0, 0.0, 0.0 );
+#if defined( USE_GLOW ) && USE_GLOW
+				u_NoGlow[ froxelId ] = 0.0;
+#endif
+				laneActive = false;
 			}
 		}
-		GroupMemoryBarrierWithGroupSync();
-		if( groupIndex == gs_LgWinner )
-		{
-			float3 dummyFrac;
-			gs_LgArea = myArea;
-			gs_LgCell = FroxelLgGridCoord( myArea, centre, dummyFrac );
-			const float3 vd = normalize( centre - froxel.viewOrigin.xyz );
-			gs_LgSampleDir = ( froxel.viewForward.w >= 0.0 ) ? vd : -vd;
-		}
-		GroupMemoryBarrierWithGroupSync();
-		if( gs_LgWinner != 0xFFFFFFFFu && groupIndex < 16u )
-		{
-			const float3 prefetchDir = ( groupIndex < 8u ) ? gs_LgSampleDir : -gs_LgSampleDir;
-			gs_LgCorner[ groupIndex ] = FroxelLgSampleCorner( gs_LgArea, gs_LgCell, groupIndex & 7u, prefetchDir );
-		}
-		GroupMemoryBarrierWithGroupSync();
-		lgPrefetchValid = ( gs_LgWinner != 0xFFFFFFFFu );
 	}
 
 #if defined( USE_WAVE_OPS ) && USE_WAVE_OPS
@@ -788,15 +858,15 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 		return;
 	}
 #endif
+#endif
+
+	// Evaluate volumetric ambient GI once at froxel centre (shared across M1c span passes & noGlowLight)
+	const float3 ambientLight = laneActive ? FroxelVolumetricAmbient( centre, centreRay ) : float3( 0.0, 0.0, 0.0 );
 
 #if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
 	// ---- TRACK M ( WP-M1c ): two media in one slice ( the unified design's 5.1 ) ----
-	float2 span1 = float2( 0.0, 1.0 );
+	float2 span1 = laneActive ? cachedSpan1 : float2( 0.0, 1.0 );
 	float4 span2 = float4( 0.0, 0.0, 0.0, 0.0 );
-	if( laneActive && froxel.boundsParms.y > 0.0 )
-	{
-		span1 = t_MediaSpan[ froxelId ];
-	}
 	const bool twoSamples = span1.x > span1.y;
 	if( twoSamples )
 	{
@@ -829,8 +899,9 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 			// the pass's sample: in its medium's span, or today's whole-slice sample where the span is the whole slice
 			const float2 passSpan = ( passIndex == 0u ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
 			viewDepth = ( passSpan.x <= 0.0 && passSpan.y >= 1.0 ) ? FroxelSliceFar( float( froxelId.z ) - 0.5 + froxel.jitter.z )
-						: lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), lerp( passSpan.x, passSpan.y, saturate( 0.5 + froxel.jitter.z ) ) );
+						: lerp( sliceNear, sliceFar, lerp( passSpan.x, passSpan.y, saturate( 0.5 + froxel.jitter.z ) ) );
 			s.position = froxel.viewOrigin.xyz + viewDepth * ray;
+			s.prevToEye = FroxelPrevToEye( s.position, s.toEye );
 			s.stepX = ( viewDepth * froxel.rayParms.x ) * froxel.viewRight.xyz;
 			s.stepY = ( -viewDepth * froxel.rayParms.y ) * froxel.viewUp.xyz;
 			s.viewDepth = viewDepth;
@@ -843,8 +914,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 			const float2 shadowSpan = ( passIndex == 0u ) ? span1 : ( fogWhole ? float2( 0.0, 1.0 ) : span2.xy );
 			if( shadowSpan.x > 0.0 || shadowSpan.y < 1.0 )
 			{
-				const float3 centreRay = ( centre - froxel.viewOrigin.xyz ) / centreDepth;
-				shadowStart = froxel.viewOrigin.xyz + lerp( FroxelSliceFar( float( froxelId.z ) - 1.0 ), FroxelSliceFar( float( froxelId.z ) ), 0.5 * ( shadowSpan.x + shadowSpan.y ) ) * centreRay;
+				shadowStart = froxel.viewOrigin.xyz + lerp( sliceNear, sliceFar, 0.5 * ( shadowSpan.x + shadowSpan.y ) ) * centreRay;
 			}
 		}
 #endif
@@ -856,9 +926,9 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 #endif
 
 	// what falls through the sample to be scattered toward the camera: the ambient light, then the records
-	float3 light = passActive ? FroxelVolumetricAmbient( s.position, -s.toEye, lgPrefetchValid ) : float3( 0.0, 0.0, 0.0 );
+	float3 light = passActive ? ambientLight : float3( 0.0, 0.0, 0.0 );
 #if defined( USE_GLOW ) && USE_GLOW
-	float3 noGlowLight = passActive ? FroxelVolumetricAmbient( centre, normalize( centre - froxel.viewOrigin.xyz ), lgPrefetchValid ) : float3( 0.0, 0.0, 0.0 );
+	float3 noGlowLight = passActive ? ambientLight : float3( 0.0, 0.0, 0.0 );
 	const uint noGlowFlags = RLF_FOG_NOGLOW | RLF_AMBIENT;
 #else
 	float3 noGlowLight = float3( 0.0, 0.0, 0.0 );
@@ -868,34 +938,28 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 	FROXEL_FOG fog = ( FROXEL_FOG )0;				// V4: the fog lights' medium ( FroxelAddFogLight )
 
 	const uint numRecords = uint( froxel.gridSize.w );
-	if( passActive && numRecords > 0 && ( froxel.takeMask[0].x & 1u ) != 0 )
-	{
-		// record 0 is the sun's and is in no bin and no tile word; the mask has no bit for an empty slot
-#if defined( USE_GLOW ) && USE_GLOW
-		const float3 lightBefore = light;
-		FroxelAddRecord( 0, s, light, change, clip );
-		if( ( t_LightRecords[ 0 ].flags & noGlowFlags ) != 0 )
-		{
-			noGlowLight += light - lightBefore;
-		}
-#else
-		FroxelAddRecord( 0, s, light, change, clip );
-#endif
-	}
-	if( numRecords > 1 )
+	const bool wantSun = ( numRecords > 0u ) && ( ( froxel.takeMask[0].x & 1u ) != 0u );
+	const bool haveExtras = ( numRecords > 1u );
+	if( wantSun || haveExtras )
 	{
 		const uint baseCullMode = uint( froxel.viewRight.w );
 		const uint wordsPerTile = uint( froxel.tileParms.w );
 #if defined( USE_WAVE_OPS ) && USE_WAVE_OPS
-		const bool waveUseBin = ( baseCullMode == 2u ) && !WaveActiveAnyTrue( passActive && ( viewDepth < froxel.binParms.w ) );
-		if( waveUseBin )
+		uint lo = 0xFFFFu;
+		uint hi = 0u;
+		uint wordFirst = 0xFFFFu;
+		uint wordLast = 0u;
+		uint tileBase = 0u;
+		uint3 ranges = uint3( 0u, 0u, 0u );
+		bool hasRange = false;
+		uint laneCull = baseCullMode;
+		if( haveExtras && passActive )
 		{
-			uint lo = 0xFFFFu;
-			uint hi = 0u;
-			uint tileBase = 0u;
-			uint3 ranges = uint3( 0u, 0u, 0u );
-			bool hasRange = false;
-			if( passActive )
+			if( laneCull == 2u && viewDepth < froxel.binParms.w )
+			{
+				laneCull = 1u;
+			}
+			if( laneCull == 2u )
 			{
 				const uint2 pixel = uint2( columnCoord * froxel.binParms.z );
 				const uint2 tile = min( pixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
@@ -913,28 +977,89 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 					}
 				}
 				hasRange = ( lo <= hi );
-				if( !hasRange )
+				if( hasRange )
 				{
-					lo = 0xFFFFu;
-					hi = 0u;
+					wordFirst = lo / 32u;
+					wordLast = hi / 32u;
 				}
 			}
-			const uint waveLo = WaveReadLaneFirst( WaveActiveMin( lo ) );
-			const uint waveHi = WaveReadLaneFirst( WaveActiveMax( hi ) );
-			if( waveLo <= waveHi )
+			else
 			{
-				const uint waveWordFirst = waveLo / 32u;
-				const uint waveWordLast = waveHi / 32u;
-				const uint wordFirst = hasRange ? ( lo / 32u ) : 0xFFFFu;
-				const uint wordLast = hasRange ? ( hi / 32u ) : 0u;
-				for( uint w = waveWordFirst; w <= waveWordLast; w++ )
+				hasRange = true;
+				wordFirst = 0u;
+				wordLast = ( numRecords - 1u ) / 32u;
+			}
+		}
+		const uint waveWordFirst = wantSun ? 0u : WaveReadLaneFirst( WaveActiveMin( wordFirst ) );
+		const uint waveWordLast = WaveReadLaneFirst( WaveActiveMax( wordLast ) );
+		if( waveWordFirst <= waveWordLast )
+		{
+			for( uint w = waveWordFirst; w <= waveWordLast; w++ )
+			{
+				uint mine = 0u;
+				if( passActive )
+				{
+					if( haveExtras && hasRange && w >= wordFirst && w <= wordLast )
+					{
+						if( laneCull == 2u )
+						{
+							mine = t_LightTileBits[ tileBase + w ] & ( FroxelWordMask( w, ranges.x & 0xFFFFu, ranges.x >> 16 )
+									| FroxelWordMask( w, ranges.y & 0xFFFFu, ranges.y >> 16 ) | FroxelWordMask( w, ranges.z & 0xFFFFu, ranges.z >> 16 ) );
+						}
+						else
+						{
+							mine = FroxelWordMask( w, 1u, numRecords - 1u );
+						}
+						mine &= froxel.takeMask[ w >> 2 ][ w & 3 ];
+					}
+					if( w == 0u && wantSun )
+					{
+						mine |= 1u;
+					}
+				}
+				uint waveBits = WaveReadLaneFirst( WaveActiveBitOr( mine ) );
+				while( waveBits != 0u )
+				{
+					const uint b = firstbitlow( waveBits );
+					waveBits &= waveBits - 1u;
+					if( ( mine & ( 1u << b ) ) != 0u )
+					{
+						FroxelApplyInjectRecord( w * 32u + b, laneCull, groupId.xy, viewDepth, centre, centreDepth, s, shadowStart, froxelId, passIndex == 0u, fog, light, change, clip, noGlowLight );
+					}
+				}
+			}
+		}
+		if( baseCullMode == 2u && haveExtras && froxel.mediaParms2.w > 0.0 )
+		{
+			uint fogLo = 0xFFFFu;
+			uint fogHi = 0u;
+			uint centreBase = 0u;
+			if( passActive && laneCull == 2u )
+			{
+				const uint2 centrePixel = uint2( ( float2( froxelId.xy ) + 0.5 ) * froxel.binParms.z );
+				const uint2 centreTile = min( centrePixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
+				centreBase = ( centreTile.y * uint( froxel.tileParms.y ) + centreTile.x ) * wordsPerTile;
+				const uint fogRange = t_LightBins[ uint( clamp( centreDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].z;
+				fogLo = fogRange & 0xFFFFu;
+				fogHi = fogRange >> 16;
+				if( fogLo > fogHi )
+				{
+					fogLo = 0xFFFFu;
+					fogHi = 0u;
+				}
+			}
+			const uint waveFogLo = WaveReadLaneFirst( WaveActiveMin( fogLo ) );
+			const uint waveFogHi = WaveReadLaneFirst( WaveActiveMax( fogHi ) );
+			if( waveFogLo <= waveFogHi )
+			{
+				const uint wf0 = waveFogLo / 32u;
+				const uint wf1 = waveFogHi / 32u;
+				for( uint w = wf0; w <= wf1; w++ )
 				{
 					uint mine = 0u;
-					if( passActive && hasRange && w >= wordFirst && w <= wordLast )
+					if( passActive && laneCull == 2u && fogLo <= fogHi && w >= ( fogLo / 32u ) && w <= ( fogHi / 32u ) )
 					{
-						mine = t_LightTileBits[ tileBase + w ] & ( FroxelWordMask( w, ranges.x & 0xFFFFu, ranges.x >> 16 )
-								| FroxelWordMask( w, ranges.y & 0xFFFFu, ranges.y >> 16 ) | FroxelWordMask( w, ranges.z & 0xFFFFu, ranges.z >> 16 ) );
-						mine &= froxel.takeMask[ w >> 2 ][ w & 3 ];
+						mine = t_LightTileBits[ centreBase + w ] & FroxelWordMask( w, fogLo, fogHi ) & froxel.takeMask[ w >> 2 ][ w & 3 ];
 					}
 					uint waveBits = WaveReadLaneFirst( WaveActiveBitOr( mine ) );
 					while( waveBits != 0u )
@@ -943,63 +1068,17 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 						waveBits &= waveBits - 1u;
 						if( ( mine & ( 1u << b ) ) != 0u )
 						{
-							FroxelApplyInjectRecord( w * 32u + b, 2u, groupId.xy, viewDepth, centre, centreDepth, s, shadowStart, froxelId, passIndex == 0u, fog, light, change, clip, noGlowLight );
-						}
-					}
-				}
-			}
-			if( froxel.mediaParms2.w > 0.0 )
-			{
-				uint fogLo = 0xFFFFu;
-				uint fogHi = 0u;
-				uint centreBase = 0u;
-				if( passActive )
-				{
-					const uint2 centrePixel = uint2( ( float2( froxelId.xy ) + 0.5 ) * froxel.binParms.z );
-					const uint2 centreTile = min( centrePixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
-					centreBase = ( centreTile.y * uint( froxel.tileParms.y ) + centreTile.x ) * wordsPerTile;
-					const uint fogRange = t_LightBins[ uint( clamp( centreDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].z;
-					fogLo = fogRange & 0xFFFFu;
-					fogHi = fogRange >> 16;
-					if( fogLo > fogHi )
-					{
-						fogLo = 0xFFFFu;
-						fogHi = 0u;
-					}
-				}
-				const uint waveFogLo = WaveReadLaneFirst( WaveActiveMin( fogLo ) );
-				const uint waveFogHi = WaveReadLaneFirst( WaveActiveMax( fogHi ) );
-				if( waveFogLo <= waveFogHi )
-				{
-					const uint wf0 = waveFogLo / 32u;
-					const uint wf1 = waveFogHi / 32u;
-					for( uint w = wf0; w <= wf1; w++ )
-					{
-						uint mine = 0u;
-						if( passActive && fogLo <= fogHi && w >= ( fogLo / 32u ) && w <= ( fogHi / 32u ) )
-						{
-							mine = t_LightTileBits[ centreBase + w ] & FroxelWordMask( w, fogLo, fogHi ) & froxel.takeMask[ w >> 2 ][ w & 3 ];
-						}
-						uint waveBits = WaveReadLaneFirst( WaveActiveBitOr( mine ) );
-						while( waveBits != 0u )
-						{
-							const uint b = firstbitlow( waveBits );
-							waveBits &= waveBits - 1u;
-							if( ( mine & ( 1u << b ) ) != 0u )
+							const uint r = w * 32u + b;
+							if( ( t_LightRecords[ r ].flags & RLF_FOGLIGHT ) != 0 )
 							{
-								const uint r = w * 32u + b;
-								if( ( t_LightRecords[ r ].flags & RLF_FOGLIGHT ) != 0 )
-								{
-									FroxelAddFogLight( r, centre, fog, clip );
-								}
+								FroxelAddFogLight( r, centre, fog, clip );
 							}
 						}
 					}
 				}
 			}
 		}
-		else
-#endif
+#else
 		if( passActive )
 		{
 			uint cullMode = baseCullMode;
@@ -1007,48 +1086,67 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 			{
 				cullMode = 1;
 			}
-			uint wordFirst = 0;
-			uint wordLast = wordsPerTile - 1;
-			uint tileBase = 0;
-			uint3 ranges = uint3( 0, 0, 0 );
-			bool hasRange = true;
-			if( cullMode == 2 )
+			uint wordFirst = wantSun ? 0u : 0xFFFFu;
+			uint wordLast = 0u;
+			uint tileBase = 0u;
+			uint3 ranges = uint3( 0u, 0u, 0u );
+			bool hasRange = false;
+			if( haveExtras )
 			{
-				const uint2 pixel = uint2( columnCoord * froxel.binParms.z );
-				const uint2 tile = min( pixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
-				tileBase = ( tile.y * uint( froxel.tileParms.y ) + tile.x ) * wordsPerTile;
-				ranges = t_LightBins[ uint( clamp( viewDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].xyz;
-				uint lo = 0xFFFFu;
-				uint hi = 0;
-				for( uint c = 0; c < 3; c++ )
+				if( cullMode == 2 )
 				{
-					const uint classLo = ranges[ c ] & 0xFFFFu;
-					const uint classHi = ranges[ c ] >> 16;
-					if( classLo <= classHi )
+					const uint2 pixel = uint2( columnCoord * froxel.binParms.z );
+					const uint2 tile = min( pixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
+					tileBase = ( tile.y * uint( froxel.tileParms.y ) + tile.x ) * wordsPerTile;
+					ranges = t_LightBins[ uint( clamp( viewDepth * froxel.binParms.x, 0.0, froxel.binParms.y - 1.0 ) ) ].xyz;
+					uint lo = 0xFFFFu;
+					uint hi = 0;
+					for( uint c = 0; c < 3; c++ )
 					{
-						lo = min( lo, classLo );
-						hi = max( hi, classHi );
+						const uint classLo = ranges[ c ] & 0xFFFFu;
+						const uint classHi = ranges[ c ] >> 16;
+						if( classLo <= classHi )
+						{
+							lo = min( lo, classLo );
+							hi = max( hi, classHi );
+						}
+					}
+					hasRange = ( lo <= hi );
+					if( hasRange )
+					{
+						wordFirst = wantSun ? 0u : ( lo / 32u );
+						wordLast = hi / 32u;
 					}
 				}
-				hasRange = ( lo <= hi );
-				wordFirst = lo / 32;
-				wordLast = hi / 32;
+				else
+				{
+					hasRange = true;
+					wordFirst = 0u;
+					wordLast = ( numRecords - 1u ) / 32u;
+				}
 			}
-			if( hasRange )
+			if( wordFirst <= wordLast )
 			{
 				for( uint w = wordFirst; w <= wordLast; w++ )
 				{
-					uint bits;
-					if( cullMode == 2 )
+					uint bits = 0u;
+					if( haveExtras && hasRange )
 					{
-						bits = t_LightTileBits[ tileBase + w ] & ( FroxelWordMask( w, ranges.x & 0xFFFFu, ranges.x >> 16 )
-								| FroxelWordMask( w, ranges.y & 0xFFFFu, ranges.y >> 16 ) | FroxelWordMask( w, ranges.z & 0xFFFFu, ranges.z >> 16 ) );
+						if( cullMode == 2 )
+						{
+							bits = t_LightTileBits[ tileBase + w ] & ( FroxelWordMask( w, ranges.x & 0xFFFFu, ranges.x >> 16 )
+									| FroxelWordMask( w, ranges.y & 0xFFFFu, ranges.y >> 16 ) | FroxelWordMask( w, ranges.z & 0xFFFFu, ranges.z >> 16 ) );
+						}
+						else
+						{
+							bits = FroxelWordMask( w, 1, numRecords - 1 );
+						}
+						bits &= froxel.takeMask[ w >> 2 ][ w & 3 ];
 					}
-					else
+					if( w == 0u && wantSun )
 					{
-						bits = FroxelWordMask( w, 1, numRecords - 1 );
+						bits |= 1u;
 					}
-					bits &= froxel.takeMask[ w >> 2 ][ w & 3 ];
 					while( bits != 0 )
 					{
 						const uint r = w * 32 + firstbitlow( bits );
@@ -1057,7 +1155,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 					}
 				}
 			}
-			if( cullMode == 2 && froxel.mediaParms2.w > 0.0 )
+			if( cullMode == 2 && haveExtras && froxel.mediaParms2.w > 0.0 )
 			{
 				const uint2 centrePixel = uint2( ( float2( froxelId.xy ) + 0.5 ) * froxel.binParms.z );
 				const uint2 centreTile = min( centrePixel / uint( froxel.tileParms.x ), uint2( froxel.tileParms.yz ) - 1 );
@@ -1083,6 +1181,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 				}
 			}
 		}
+#endif
 	}
 
 #if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
@@ -1100,7 +1199,12 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 #endif
 				if( passes == 1u && narrowed && froxel.boundsParms.z > 0.0 && fog.sigmaS > 0.0 )
 				{
-					const float3 mediaHere = ( froxel.mediaParms.z > 0.0 && froxel.mediaParms.x > 0.0 ) ? t_Media[ froxelId ].rgb : froxel.viewOrigin.www;
+					if( froxel.mediaParms.z > 0.0 && froxel.mediaParms.x > 0.0 && !hasCachedMedia )
+					{
+						cachedMedia = t_Media[ froxelId ];
+						hasCachedMedia = true;
+					}
+					const float3 mediaHere = ( froxel.mediaParms.z > 0.0 && froxel.mediaParms.x > 0.0 ) ? cachedMedia.rgb : froxel.viewOrigin.www;
 					if( fog.sigmaS > froxel.boundsParms.z * ( fog.sigmaS + dot( mediaHere, ( 1.0 / 3.0 ).xxx ) ) )
 					{
 						passes = 2u;
@@ -1174,7 +1278,7 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 #endif
 	if( froxel.mediaParms.z > 0.0 && froxel.mediaParms.x > 0.0 )
 	{
-		const float4 m = t_Media[ froxelId ];
+		const float4 m = hasCachedMedia ? cachedMedia : t_Media[ froxelId ];
 		sigmaS = m.rgb;
 		sigmaT = m.a;
 		inScatter = sigmaS * ( froxel.mediaParms.y + light );
@@ -1237,18 +1341,35 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 	float use = clip ? 1.0 : 0.0;
 	if( froxel.jitter.w > 0.0 )
 	{
-		const float3 here = FroxelCentre( froxelId );			// V4: this frame's relative frame
-		const float3 centre = here + froxel.prevOrigin.xyz;
+		const float3 here = centre;			// V4: this frame's relative frame
+		if( froxel.prevViewOrigin.w > 0.0 )
+		{
+			const float3 dPrevC = froxel.prevViewOrigin.xyz - here;
+			const float dPrevCLen2 = dot( dPrevC, dPrevC );
+			if( dPrevCLen2 > 1e-8 )
+			{
+				const float rayCos = dot( s.toEye, dPrevC * rsqrt( dPrevCLen2 ) );
+				if( rayCos < 0.5 )
+				{
+					use = 2.0;
+				}
+				else if( rayCos < 0.866 )
+				{
+					use = max( use, 1.0 );
+				}
+			}
+		}
+		const float3 prevHere = here + froxel.prevOrigin.xyz;
 		for( uint m = 0; m < uint( froxel.prevOrigin.w ); m++ )
 		{
-			if( FroxelInPrevVolume( t_Moved[ m ], centre ) )
+			if( FroxelInPrevVolume( t_Moved[ m ], prevHere ) )
 			{
 				use = max( use, 1.0 );
 			}
 		}
 		for( uint v = 0; v < uint( froxel.historyParms.w ); v++ )
 		{
-			if( FroxelInPrevVolume( t_Vanished[ v ], centre ) )
+			if( FroxelInPrevVolume( t_Vanished[ v ], prevHere ) )
 			{
 				use = 2.0;
 			}
@@ -1257,44 +1378,45 @@ void main( uint3 froxelId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uin
 		// light that moved: no trail. Where it was and is, the history is kept: the resolve carries its light per unit of
 		// medium. Each such medium has its last and its present bounds, in this frame's relative frame ( an empty box where
 		// it had or has none )
-#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
-		// TRACK M ( WP-M1b ): the slice's piece of the column's centre ray, once for every box ( Neon's review of M1b )
-		const float3 segRay = ( here - froxel.viewOrigin.xyz ) / max( FroxelSliceFar( float( froxelId.z ) - 0.5 ), 1e-6 );
-		const float segNear = FroxelSliceFar( float( froxelId.z ) - 1.0 );
-		const float3 segP0 = froxel.viewOrigin.xyz + segRay * segNear;
-		const float3 segD = segRay * ( FroxelSliceFar( float( froxelId.z ) ) - segNear );
-		const float3 segInv = 1.0 / select( abs( segD ) > 1e-12, segD, float3( 1e-12, 1e-12, 1e-12 ) );
-#endif
-		for( uint b = 0; b < uint( froxel.mediaParms2.x ); b++ )
+		if( froxel.mediaParms2.x > 0.5 )
 		{
 #if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
-			// ---- TRACK M ( WP-M1b ): a placed volume's box ( flag in the min's w ) is met by the slice's piece of the column's
-			// centre ray, not by its centre ( a thin layer ), and wherever it was or is the history is not read: its light
-			// sample moves with the narrowed jitter, so a kept history would trail ( proposal B5; Neon's read of M1b's plan, 7 ) ----
-			if( t_MediaMoved[ 4 * b ].w > 0.0 )
-			{
-				for( int k = 0; k < 2; k++ )
-				{
-					const float3 lo = t_MediaMoved[ 4 * b + 2 * k ].xyz;
-					const float3 hi = t_MediaMoved[ 4 * b + 2 * k + 1 ].xyz;
-					const float3 ta = ( lo - segP0 ) * segInv;
-					const float3 tb = ( hi - segP0 ) * segInv;
-					const float t0 = max( max( max( min( ta.x, tb.x ), min( ta.y, tb.y ) ), min( ta.z, tb.z ) ), 0.0 );
-					const float t1 = min( min( min( max( ta.x, tb.x ), max( ta.y, tb.y ) ), max( ta.z, tb.z ) ), 1.0 );
-					if( t1 >= t0 && all( lo <= hi ) )
-					{
-						use = 2.0;
-					}
-				}
-				continue;
-			}
-			// ---- TRACK M end ----
+			// TRACK M ( WP-M1b ): the slice's piece of the column's centre ray, once for every box ( Neon's review of M1b )
+			const float3 segP0 = froxel.viewOrigin.xyz + centreRay * sliceNear;
+			const float3 segD = centreRay * ( sliceFar - sliceNear );
+			const float3 segInv = 1.0 / select( abs( segD ) > 1e-12, segD, float3( 1e-12, 1e-12, 1e-12 ) );
 #endif
-			const bool was = all( here >= t_MediaMoved[ 4 * b ].xyz ) && all( here <= t_MediaMoved[ 4 * b + 1 ].xyz );
-			const bool is = all( here >= t_MediaMoved[ 4 * b + 2 ].xyz ) && all( here <= t_MediaMoved[ 4 * b + 3 ].xyz );
-			if( was != is )
+			for( uint b = 0; b < uint( froxel.mediaParms2.x ); b++ )
 			{
-				use = max( use, 1.0 );
+#if defined( FROXEL_MEDIA_SPAN ) && FROXEL_MEDIA_SPAN
+				// ---- TRACK M ( WP-M1b ): a placed volume's box ( flag in the min's w ) is met by the slice's piece of the column's
+				// centre ray, not by its centre ( a thin layer ), and wherever it was or is the history is not read: its light
+				// sample moves with the narrowed jitter, so a kept history would trail ( proposal B5; Neon's read of M1b's plan, 7 ) ----
+				if( t_MediaMoved[ 4 * b ].w > 0.0 )
+				{
+					for( int k = 0; k < 2; k++ )
+					{
+						const float3 lo = t_MediaMoved[ 4 * b + 2 * k ].xyz;
+						const float3 hi = t_MediaMoved[ 4 * b + 2 * k + 1 ].xyz;
+						const float3 ta = ( lo - segP0 ) * segInv;
+						const float3 tb = ( hi - segP0 ) * segInv;
+						const float t0 = max( max( max( min( ta.x, tb.x ), min( ta.y, tb.y ) ), min( ta.z, tb.z ) ), 0.0 );
+						const float t1 = min( min( min( max( ta.x, tb.x ), max( ta.y, tb.y ) ), max( ta.z, tb.z ) ), 1.0 );
+						if( t1 >= t0 && all( lo <= hi ) )
+						{
+							use = 2.0;
+						}
+					}
+					continue;
+				}
+				// ---- TRACK M end ----
+#endif
+				const bool was = all( here >= t_MediaMoved[ 4 * b ].xyz ) && all( here <= t_MediaMoved[ 4 * b + 1 ].xyz );
+				const bool is = all( here >= t_MediaMoved[ 4 * b + 2 ].xyz ) && all( here <= t_MediaMoved[ 4 * b + 3 ].xyz );
+				if( was != is )
+				{
+					use = max( use, 1.0 );
+				}
 			}
 		}
 	}

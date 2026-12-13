@@ -87,14 +87,15 @@ void idBinaryImage::Load2DFromMemory( int width, int height, const byte* pic_con
 	}
 	else if( colorFormat == CFM_NORMAL_DXT5 )
 	{
-		// Blah, HQ swizzles automatically, Fast doesn't
-		if( !image_highQualityCompression.GetBool() )
+		// Blah, HQ swizzles automatically for DXT5, Fast and RGBA8 don't
+		if( !image_highQualityCompression.GetBool() || textureFormat != FMT_DXT5 )
 		{
+			const byte normalBlue = ( textureFormat == FMT_RGBA8 ) ? 123 : 0;
 			for( int i = 0; i < width * height; i++ )
 			{
 				pic[i * 4 + 3] = pic[i * 4 + 0];
 				pic[i * 4 + 0] = 0;
-				pic[i * 4 + 2] = 0;
+				pic[i * 4 + 2] = normalBlue;
 			}
 		}
 	}
@@ -374,14 +375,15 @@ void idBinaryImage::Load2DAtlasMipchainFromMemory( int width, int height, const 
 	}
 	else if( colorFormat == CFM_NORMAL_DXT5 )
 	{
-		// Blah, HQ swizzles automatically, Fast doesn't
-		if( !image_highQualityCompression.GetBool() )
+		// Blah, HQ swizzles automatically for DXT5, Fast and RGBA8 don't
+		if( !image_highQualityCompression.GetBool() || textureFormat != FMT_DXT5 )
 		{
+			const byte normalBlue = ( textureFormat == FMT_RGBA8 ) ? 123 : 0;
 			for( int i = 0; i < width * height; i++ )
 			{
 				sourcePic[i * 4 + 3] = sourcePic[i * 4 + 0];
 				sourcePic[i * 4 + 0] = 0;
-				sourcePic[i * 4 + 2] = 0;
+				sourcePic[i * 4 + 2] = normalBlue;
 			}
 		}
 	}

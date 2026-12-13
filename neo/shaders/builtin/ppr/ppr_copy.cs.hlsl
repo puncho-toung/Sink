@@ -35,24 +35,13 @@ struct PprCopyConstants
 VK_PUSH_CONSTANT ConstantBuffer<PprCopyConstants> g_Copy : register( b0 );
 
 Texture2D<float4> t_Source : register( t0 );
-VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Dest : register( u0 );
+Texture2D<float> t_Depth0 : register( t1 );
+VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Dest : register( u0 );
 // *INDENT-ON*
 
 float PprScrub( float v, float ceiling )
 {
 	return ( asuint( v ) <= 0x7F800000u ) ? min( v, ceiling ) : 0.0;
-}
-
-float PprRoundMantissa( float v, uint bits )
-{
-	const uint drop = 23u - bits;
-	const uint u = asuint( v );
-	return ( v > 0.0 ) ? asfloat( ( u + ( 1u << ( drop - 1u ) ) - 1u + ( ( u >> drop ) & 1u ) ) & ~( ( 1u << drop ) - 1u ) ) : 0.0;
-}
-
-float3 PprRoundR11G11B10( float3 v )
-{
-	return float3( PprRoundMantissa( v.r, 6u ), PprRoundMantissa( v.g, 6u ), PprRoundMantissa( v.b, 5u ) );
 }
 
 [numthreads( 8, 8, 1 )]
@@ -66,5 +55,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float3 raw = t_Source.Load( int3( g_Copy.viewOriginSize.xy + p, 0 ) ).rgb;
 	const float ceiling = g_Copy.parms.x;
 	const float3 clean = float3( PprScrub( raw.r, ceiling ), PprScrub( raw.g, ceiling ), PprScrub( raw.b, ceiling ) );
-	u_Dest[ p ] = PprRoundR11G11B10( clean );
+	const float rawZ = t_Depth0.Load( int3( g_Copy.viewOriginSize.xy + p, 0 ) );
+	const float prevZ = ( rawZ > 0.75 ) ? 0.0 : rawZ;
+	u_Dest[ p ] = float4( clean, prevZ );
 }

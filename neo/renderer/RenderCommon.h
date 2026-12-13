@@ -92,7 +92,8 @@ struct viewEnvprobe_t;
 enum
 {
 	SURF_FLAG_DECAL_PROJ		= BIT( 0 ),	// WP-DL1: static surface carries compile-time func_decal dual-layer projection
-	SURF_FLAG_REFRACT_MIRROR	= BIT( 1 )	// WP-J25 ( Wave 4C ): planar refract surface shares active hero mirror plane
+	SURF_FLAG_REFRACT_MIRROR	= BIT( 1 ),	// WP-J25 ( Wave 4C ): planar refract surface shares active hero mirror plane
+	SURF_FLAG_PARTICLE_QUAD		= BIT( 2 )	// Wave 4D ( AVBOIT ): particle quads ( Model_prt / SmokeParticles / R_ParticleDeform )
 };
 
 struct drawSurf_t
@@ -114,6 +115,9 @@ struct drawSurf_t
 	// ---- TRACK T ( WP-T1 ) ----
 	byte					softParticle;		// 1 = particle quads ( Model_prt or deform particle ); sits in 4-byte padding after sort
 	// ---- END TRACK T ----
+	// ---- H6 ( Wave 4D ): GPU-authored VB/IB handle ( 0 = standard vertexCache; occupies bytes 70..71 before shaderRegisters ) ----
+	uint16					gxBufferHandle;
+	// ---- END H6 ----
 	const float* 			shaderRegisters;	// evaluated and adjusted for referenceShaders
 	drawSurf_t* 			nextOnLight;		// viewLight chains
 	drawSurf_t** 			linkChain;			// defer linking to lights to a serial section to avoid a mutex
@@ -456,9 +460,11 @@ struct viewLight_t
 	//puncho start - moved here from after scissorRect, into the padding after parallel
 	// R_AddSingleLight() determined that the light isn't actually needed
 	bool					removeFromList;
-	// E-R4-3 (L-D1): the definition's noSpecular, copied by R_SetLightDefViewLight: the back end must not read lightDef,
-	// which a game tic may free while this frame waits for the back end. In the same padding
-	bool					noSpecular;
+	// E-R4-3 (L-D1): the definition's noSpecular flags, copied by R_SetLightDefViewLight: the back end must not read lightDef,
+	// which a game tic may free while this frame waits for the back end. In the same 1-byte slot
+	static const byte		VLSF_NO_SPECULAR	= BIT( 0 );
+	static const byte		VLSF_BOUNCE_NOSPEC	= BIT( 1 );
+	byte					noSpecular;
 	//puncho end
 	idVec3					lightCenter;				// offset the lighting direction for shading and
 	int						shadowLOD;					// level of detail for shadowmap selection
@@ -2098,6 +2104,9 @@ extern idCVar r_refractDispersion;
 extern idCVar r_refractDebug;
 extern idCVar r_heroMirrors;
 extern idCVar r_mirrorMaxRes;
+extern idCVar r_particleOIT;
+extern idCVar r_particleOITDebug;
+extern idCVar r_particleOITHalfRes;
 extern idCVar r_useForwardLists;
 extern idCVar r_ssaoDebug;
 extern idCVar r_useHierarchicalDepthBuffer;
@@ -3032,6 +3041,33 @@ void				R_DeriveTangents( srfTriangles_t* tri );
 
 // copy data from a front-end srfTriangles_t to a back-end drawSurf_t
 void				R_InitDrawSurfFromTri( drawSurf_t& ds, srfTriangles_t& tri, nvrhi::ICommandList* commandList );
+
+#if !defined( DMAP )
+// ---- H6 ( Wave 4D ): GPU-authored VB/IB socket & pre-view simulation hook ----
+static const int GX_MAX_BUFFER_HANDLES = 512;
+struct gxBufferBinding_t
+{
+	nvrhi::IBuffer*	vertexBuffer;
+	nvrhi::IBuffer*	indexBuffer;
+	uint32			vertexOffset;
+	uint32			indexOffset;
+	uint32			numVerts;
+	uint32			numIndexes;
+	uint32			vertexStride;
+	bool			index32Bit;
+};
+typedef bool ( *gxPreViewSimCallback_t )( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, void* userData );
+uint16						R_GxRegisterBuffer( const gxBufferBinding_t& binding );
+bool						R_GxUpdateBuffer( uint16 handle, const gxBufferBinding_t& binding );
+void						R_GxReleaseBuffer( uint16 handle );
+bool						R_GxGetBuffer( uint16 handle, gxBufferBinding_t& outBinding );
+void						R_GxAdvanceFrame();
+void						R_GxResetAll();
+bool						R_RegisterPreViewGpuSim( gxPreViewSimCallback_t fn, void* userData );
+void						R_UnregisterPreViewGpuSim( gxPreViewSimCallback_t fn, void* userData );
+bool						R_RunPreViewGpuSim( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
+// ---- END H6 ----
+#endif
 
 // For static surfaces, the indexes, ambient, and shadow buffers can be pre-created at load
 // time, rather than being re-created each frame in the frame temporary buffers.

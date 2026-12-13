@@ -225,6 +225,9 @@ bool MediaLayerRimByHeight( mediaLayerCore_t L )
 // the edge noise, 0 .. 1 ( slot 3; the stand-in for the core's fixed cases ), cut at width
 float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 {
+#if defined( ML_NO_NOISE ) && ML_NO_NOISE
+	return 0.5;
+#else
 	const uint t3 = uint( L.noise3.x );
 	if( t3 == MEDIA_NOISE_TEST )
 	{
@@ -239,6 +242,7 @@ float MediaLayerEdgeNoise( mediaLayerCore_t L, float x, float y, float width )
 	return MediaSlotNoise( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ) + g_MediaNoiseOffset - float2( L.info.w, 0.0 ), MediaLayerSeed( L ), width );
 #else
 	return MediaSlotNoise( float4( L.noise3.x, 0.0, L.noise3.y, L.noise3.w ), float4( L.edge.z, L.noise3.z, 0.0, 0.0 ), float2( x, y ), MediaLayerSeed( L ), width );
+#endif
 #endif
 }
 
@@ -262,11 +266,15 @@ float MediaLayerFalloff( float s, float curve )
 // the look bite: the outline noise ( edge_noise ), 0 .. look1.x units: 2D fBm, three octaves, cut at the piece's footprint
 float MediaLayerOutlineNoise( mediaLayerCore_t L, float x, float y )
 {
+#if defined( ML_NO_NOISE ) && ML_NO_NOISE
+	return 0.0;
+#else
 	if( L.look1.x <= 0.0 )
 	{
 		return 0.0;
 	}
 	return L.look1.x * MediaNoiseOctaves( MEDIA_NOISE_FBM, float2( x, y ), L.look1.y, 3u, 0.5, 1.0, 0u, MediaLayerSeed( L ) + 200u, g_MediaFootprint );
+#endif
 }
 
 // the look bite: on a dome the outline noise shaves the ceiling down and the floor up by up to look1.x units, fading in over
@@ -366,6 +374,7 @@ float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts, float sc
 	{
 		m *= saturate( MediaLayerPlanInset( L, x, y ) / L.edge2.y );
 	}
+#if !defined( ML_NO_NOISE ) || !ML_NO_NOISE
 	const uint t1 = uint( L.noise1.x );
 	if( t1 == MEDIA_NOISE_TEST )
 	{
@@ -382,6 +391,7 @@ float4 MediaLayerAt( mediaLayerCore_t L, float x, float y, float2 cuts, float sc
 		m *= MediaDensitySlots( L.noise1, L.shape1, L.noise2, L.shape2, float2( x, y ), MediaLayerSeed( L ) + 100u, cuts.y );
 #endif
 	}
+#endif
 #if MEDIA_LAYERS_LOOK
 	m *= MediaLayerSides( L, x, y );
 	{
@@ -1403,7 +1413,7 @@ float MediaLayerOpticalDepthSpan( mediaLayerCore_t L, float3 p0, float3 p1, int 
 	const float3 plan = MediaLayerStepPlan( L, w, length( seg.xy ), min( maxSteps, ML_MAX_STEPS ), footprintH );
 	const int N = int( plan.x );
 	stepInfo = plan;
-#if MEDIA_LAYERS_LOOK
+#if MEDIA_LAYERS_LOOK && ( !defined( ML_NO_NOISE ) || !ML_NO_NOISE )
 #if MEDIA_LAYERS_FIELD
 	if( g_MediaDetail > 0.0 || ( L.look1.w > 0.5 && g_MediaTopHeld ) )		// WP-B1b: a placement's top noise holds its cut octaves ( r_fieldFogNoiseHeld )
 #else

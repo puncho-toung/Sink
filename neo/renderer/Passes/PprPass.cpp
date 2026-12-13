@@ -36,12 +36,14 @@ PprPass::PprPass( nvrhi::IDevice* device )
 	: m_Device( device )
 	, m_Valid( false )
 	, m_CopySrcInput( NULL )
+	, m_CopyHiZInput( NULL )
 	, m_ProjectHiZInput( NULL )
 	, m_TransProjectHiZInput( NULL )
 	, m_ReflectNextSlot( 0 )
 	, m_DebugInterInput( NULL )
 	, m_TransAtlasElems( 0 )
 	, m_PrevColorFrame( -1 )
+	, m_PrevColorUnfogged( false )
 	, m_FreshOpaque( false )
 {
 	m_RenderSize[0] = m_RenderSize[1] = 0;
@@ -83,6 +85,7 @@ PprPass::PprPass( nvrhi::IDevice* device )
 		{
 			nvrhi::BindingLayoutItem::PushConstants( 0, sizeof( pprCopyConstants_t ) ),
 			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
 			nvrhi::BindingLayoutItem::Texture_UAV( 0 )
 		};
 		m_CopyLayout = m_Device->createBindingLayout( copyDesc );
@@ -131,6 +134,8 @@ PprPass::PprPass( nvrhi::IDevice* device )
 			nvrhi::BindingLayoutItem::Texture_SRV( 3 ),		// _pprPrevColor ( or _ssrResolved in PASS 1 )
 			nvrhi::BindingLayoutItem::Texture_SRV( 4 ),		// _ssrColor
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 5 ),	// t_Planes
+			nvrhi::BindingLayoutItem::Texture_SRV( 6 ),		// _ssrDepth nearest pyramid ( or hiZ dummy in debug )
+			nvrhi::BindingLayoutItem::Texture_SRV( 7 ),		// _ssrDepth prev nearest pyramid
 			nvrhi::BindingLayoutItem::Texture_SRV( 15 ),	// m_Integrated / dummy
 			nvrhi::BindingLayoutItem::Texture_SRV( 16 ),	// m_Resolved / dummy
 			nvrhi::BindingLayoutItem::Sampler( 0 ),
@@ -214,12 +219,18 @@ void PprPass::ReleaseOpaqueImages()
 	m_Debug = nullptr;
 	m_CopySet = nullptr;
 	m_CopySrcInput = NULL;
+	m_CopyHiZInput = NULL;
 	m_ProjectSet = nullptr;
 	m_ProjectHiZInput = NULL;
 	ClearFogCache();
 	ClearSsrCache();
+	if( backEnd.ssrPass != NULL )
+	{
+		backEnd.ssrPass->ClearCaptureFusedCache();
+	}
 	m_RenderSize[0] = m_RenderSize[1] = 0;
 	m_PrevColorFrame = -1;
+	m_PrevColorUnfogged = false;
 	memset( m_PrevColorViewport, 0, sizeof( m_PrevColorViewport ) );
 	m_FreshOpaque = false;
 }
@@ -298,7 +309,7 @@ bool PprPass::MakeOpaqueImages( int renderWidth, int renderHeight )
 	colDesc.width = renderWidth;
 	colDesc.height = renderHeight;
 	colDesc.mipLevels = 1;
-	colDesc.format = nvrhi::Format::R11G11B10_FLOAT;
+	colDesc.format = nvrhi::Format::RGBA16_FLOAT;
 	colDesc.isUAV = true;
 	colDesc.initialState = nvrhi::ResourceStates::ShaderResource;
 	colDesc.keepInitialState = true;
@@ -370,9 +381,10 @@ bool PprPass::MakeTranslucentImages( int renderWidth, int renderHeight, uint32_t
 	return true;
 }
 
-bool PprPass::CopyPrevColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, const idScreenRect& viewport, int frameIndex )
+bool PprPass::CopyPrevColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, const idScreenRect& viewport, int frameIndex, nvrhi::ITexture* hiZ, bool unfogged )
 {
-	if( !m_Valid || frame == NULL )
+	nvrhi::ITexture* hiZTex = ( hiZ != NULL ) ? hiZ : ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+	if( !m_Valid || frame == NULL || hiZTex == NULL )
 	{
 		return false;
 	}
@@ -394,17 +406,19 @@ bool PprPass::CopyPrevColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* 
 		return false;
 	}
 
-	if( !m_CopySet || m_CopySrcInput != frame )
+	if( !m_CopySet || m_CopySrcInput != frame || m_CopyHiZInput != hiZTex )
 	{
 		nvrhi::BindingSetDesc setDesc;
 		setDesc.bindings =
 		{
 			nvrhi::BindingSetItem::PushConstants( 0, sizeof( pprCopyConstants_t ) ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, frame ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, hiZTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, m_PrevColor )
 		};
 		m_CopySet = m_Device->createBindingSet( setDesc, m_CopyLayout );
 		m_CopySrcInput = frame;
+		m_CopyHiZInput = hiZTex;
 	}
 	if( !m_CopySet )
 	{
@@ -429,6 +443,7 @@ bool PprPass::CopyPrevColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* 
 	commandList->endMarker();
 
 	m_PrevColorFrame = frameIndex;
+	m_PrevColorUnfogged = unfogged;
 	m_PrevColorViewport[0] = viewport.x1;
 	m_PrevColorViewport[1] = viewport.y1;
 	m_PrevColorViewport[2] = vw;
@@ -436,8 +451,33 @@ bool PprPass::CopyPrevColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* 
 	return true;
 }
 
+nvrhi::ITexture* PprPass::PreparePrevColorForFusedCapture( nvrhi::ICommandList* commandList, int renderWidth, int renderHeight )
+{
+	if( !m_Valid || !MakeOpaqueImages( renderWidth, renderHeight ) )
+	{
+		return NULL;
+	}
+	if( m_FreshOpaque )
+	{
+		commandList->clearTextureFloat( m_PrevColor, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+		commandList->clearBufferUInt( m_Intermediate, 0xFFFFFFFFu );
+		m_FreshOpaque = false;
+	}
+	return m_PrevColor.Get();
+}
+
+void PprPass::MarkPrevColorCaptured( int frameIndex, const idScreenRect& viewport, bool unfogged )
+{
+	m_PrevColorFrame = frameIndex;
+	m_PrevColorUnfogged = unfogged;
+	m_PrevColorViewport[0] = viewport.x1;
+	m_PrevColorViewport[1] = viewport.y1;
+	m_PrevColorViewport[2] = viewport.x2 - viewport.x1 + 1;
+	m_PrevColorViewport[3] = viewport.y2 - viewport.y1 + 1;
+}
+
 bool PprPass::ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& constants, const pprView_t* pprView,
-							 nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* ssrResolved, nvrhi::ITexture* ssrColor,
+							 nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* ssrResolved, nvrhi::ITexture* ssrColor, nvrhi::ITexture* ssrDepth, nvrhi::ITexture* ssrPrevDepth,
 							 nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms )
 {
 	if( !m_Valid || pprView == NULL || pprView->numOpaquePlanes <= 0 || hiZ == NULL || normals == NULL || ssrResolved == NULL
@@ -500,12 +540,18 @@ bool PprPass::ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& c
 		m_ProjectHiZInput = hiZ;
 	}
 
+	nvrhi::ITexture* depthPyr = ( ssrDepth != NULL ) ? ssrDepth : hiZ;
+	const nvrhi::TextureSubresourceSet depthPyrSubres = ( ssrDepth != NULL ) ? nvrhi::AllSubresources : nvrhi::TextureSubresourceSet( 0, 1, 0, 1 );
+	nvrhi::ITexture* prevDepthPyr = ( ssrPrevDepth != NULL ) ? ssrPrevDepth : depthPyr;
+	const nvrhi::TextureSubresourceSet prevDepthPyrSubres = ( ssrPrevDepth != NULL ) ? nvrhi::AllSubresources : depthPyrSubres;
+
 	nvrhi::IBindingSet* reflectSet = NULL;
 	for( int s = 0; s < REFLECT_SLOTS; s++ )
 	{
 		if( m_ReflectSets[s] && m_ReflectInputs[s][0] == hiZ && m_ReflectInputs[s][1] == normals
 				&& m_ReflectInputs[s][2] == ssrColor && m_ReflectInputs[s][3] == fogVolume
-				&& m_ReflectInputs[s][4] == fogResolved && m_ReflectInputs[s][5] == ssrResolved )
+				&& m_ReflectInputs[s][4] == fogResolved && m_ReflectInputs[s][5] == ssrResolved
+				&& m_ReflectInputs[s][6] == depthPyr && m_ReflectInputs[s][7] == prevDepthPyr )
 		{
 			reflectSet = m_ReflectSets[s].Get();
 			break;
@@ -526,6 +572,8 @@ bool PprPass::ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& c
 			nvrhi::BindingSetItem::Texture_SRV( 3, m_PrevColor ),
 			nvrhi::BindingSetItem::Texture_SRV( 4, ssrColor ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 5, m_PlanesBuffer ),
+			nvrhi::BindingSetItem::Texture_SRV( 6, depthPyr, nvrhi::Format::UNKNOWN, depthPyrSubres ),
+			nvrhi::BindingSetItem::Texture_SRV( 7, prevDepthPyr, nvrhi::Format::UNKNOWN, prevDepthPyrSubres ),
 			nvrhi::BindingSetItem::Texture_SRV( 15, fogVolume ),
 			nvrhi::BindingSetItem::Texture_SRV( 16, fogResolved ),
 			nvrhi::BindingSetItem::Sampler( 0, m_LinearClamp ),
@@ -540,6 +588,8 @@ bool PprPass::ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& c
 		m_ReflectInputs[slot][3] = fogVolume;
 		m_ReflectInputs[slot][4] = fogResolved;
 		m_ReflectInputs[slot][5] = ssrResolved;
+		m_ReflectInputs[slot][6] = depthPyr;
+		m_ReflectInputs[slot][7] = prevDepthPyr;
 		reflectSet = m_ReflectSets[slot].Get();
 	}
 
@@ -759,6 +809,8 @@ nvrhi::ITexture* PprPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 			nvrhi::BindingSetItem::Texture_SRV( 3, ssrResolved ),
 			nvrhi::BindingSetItem::Texture_SRV( 4, ssrResolved ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 5, m_PlanesBuffer ),
+			nvrhi::BindingSetItem::Texture_SRV( 6, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 7, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
 			nvrhi::BindingSetItem::Texture_SRV( 15, fogDummy ),
 			nvrhi::BindingSetItem::Texture_SRV( 16, fogDummy ),
 			nvrhi::BindingSetItem::Sampler( 0, m_LinearClamp ),
@@ -797,7 +849,7 @@ int64 PprPass::HeldBytes() const
 	if( m_PrevColor )
 	{
 		const nvrhi::TextureDesc& d = m_PrevColor->getDesc();
-		total += int64( d.width ) * int64( d.height ) * 4;
+		total += int64( d.width ) * int64( d.height ) * 8;
 	}
 	if( m_Debug )
 	{
@@ -829,7 +881,7 @@ void PprPass::PrintImages() const
 	if( m_PrevColor )
 	{
 		const nvrhi::TextureDesc& d = m_PrevColor->getDesc();
-		const int64 b = int64( d.width ) * int64( d.height ) * 4;
+		const int64 b = int64( d.width ) * int64( d.height ) * 8;
 		common->Printf( "pprImages: _pprPrevColor     %5u x %5u, %.2f MB\n", d.width, d.height, b / ( 1024.0 * 1024.0 ) );
 		total += b;
 		count++;

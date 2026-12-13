@@ -995,8 +995,8 @@ static void R_AddSingleLight( viewLight_t* vLight )
 	}
 
 	// ---- TRACK J ( WP-J10 ): the shading lanes ( the record's color.w, rpLocalLightOrigin.w, drawLamp ) take the lamp only for a
-	// light with a highlight: a nospecular light keeps its radius for the softness above and draws no widened D ( review N-3 ) ----
-	if( light->parms.noSpecular )
+	// light with a highlight: a nospecular or diffuse-only bounce light keeps its radius for the softness above and draws no widened D ( review N-3 ) ----
+	if( light->parms.noSpecular || light->parms.noSpecularDiffuseOnly )
 	{
 		vLight->lampRadius = 0.0f;
 	}
@@ -1619,7 +1619,7 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 	vLight->isPrimarySun = light->isPrimarySun;
 	vLight->recordNumber = -1;
 	vLight->lightCenter = light->parms.lightCenter;
-	vLight->noSpecular = light->parms.noSpecular;
+	vLight->noSpecular = ( light->parms.noSpecular ? viewLight_t::VLSF_NO_SPECULAR : 0 ) | ( light->parms.noSpecularDiffuseOnly ? viewLight_t::VLSF_BOUNCE_NOSPEC : 0 );
 
 	if( R_LightUsesEmitterPath( light->parms.emitter ) )
 	{
@@ -1674,7 +1674,7 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 	vLight->lightShader = lightShader;
 	vLight->shaderRegisters = regs;
 	vLight->cullFade = 1.0f;
-	if( light->parms.noSpecular )
+	if( light->parms.noSpecular || light->parms.noSpecularDiffuseOnly )
 	{
 		vLight->lampRadius = 0.0f;
 	}

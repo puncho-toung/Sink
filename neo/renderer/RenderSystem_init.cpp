@@ -362,6 +362,9 @@ idCVar r_refractDispersion( "r_refractDispersion", "0", CVAR_RENDERER | CVAR_FLO
 idCVar r_refractDebug( "r_refractDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J15/J25: 0=off, 1=UV displacement, 2=depth guard rejects, 3=frost mip/sigma, 4=hero mirror mask/Fresnel", 0, 4 );
 idCVar r_heroMirrors( "r_heroMirrors", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J25: opt-in hero planar mirror subview for refract surfaces with mirrorRenderMap" );
 idCVar r_mirrorMaxRes( "r_mirrorMaxRes", "1024", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J25: max per-axis resolution of _mirrorRender0", 64, 2048 );
+idCVar r_particleOIT( "r_particleOIT", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "Wave 4D: adaptive voxel-based order-independent transparency for particle quads (0 = off / sorted quads, 1 = AVBOIT OIT, 2 = AVBOIT + heatHaze transmittance)", 0, 2 );
+idCVar r_particleOITDebug( "r_particleOITDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Wave 4D: AVBOIT debug view (0 = off, 1 = voxel transmittance, 2 = voxel slice occupancy, 3 = isolated OIT alpha radiance, 4 = pixel coverage & MSAA edge mask)", 0, 4 );
+idCVar r_particleOITHalfRes( "r_particleOITHalfRes", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "AVBOIT Pass 3 resolution: 1 = half-res with full-res bilateral + MSAA SV_Coverage composite (default); 0 = full-res" );
 idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = the ambient occlusion term drawn in red under the lights ( aoDump writes the term itself to a file )" );
 idCVar r_useHierarchicalDepthBuffer( "r_useHierarchicalDepthBuffer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 

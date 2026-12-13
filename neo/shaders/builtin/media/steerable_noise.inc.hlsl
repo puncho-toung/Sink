@@ -152,6 +152,63 @@ float3 SteerablePerlin2D( float2 p, float2 uDir, float alpha, float swirlAngle, 
 	return float3( val, grad );
 }
 
+// Value-only version of SteerablePerlin2D (identical scalar output without gradient math).
+float SteerablePerlin2DValue( float2 p, float2 uDir, float alpha, float swirlAngle, uint seed )
+{
+	const float uLen2 = dot( uDir, uDir );
+	const float2 u = ( uLen2 > 1e-12 ) ? ( uDir * rsqrt( uLen2 ) ) : float2( 1.0, 0.0 );
+	const float a = clamp( alpha, 1.0, 4.0 );
+	const float aCoeff = a * a - 1.0;
+	const float invAlpha = 1.0 / a;
+
+	float sn = 0.0;
+	float cs = 1.0;
+	const bool doSwirl = ( swirlAngle != 0.0 );
+	if( doSwirl )
+	{
+		sincos( swirlAngle, sn, cs );
+	}
+
+	const float2 i = floor( p );
+	const float2 f = p - i;
+	const int2 c = int2( i );
+	const float2 uQ = f * f * f * ( f * ( f * 6.0 - 15.0 ) + 10.0 );
+
+	float W = 0.0;
+	float S = 0.0;
+
+	[unroll]
+	for( int oy = 0; oy <= 1; oy++ )
+	{
+		const float sy = ( oy == 0 ) ? ( 1.0 - uQ.y ) : uQ.y;
+		[unroll]
+		for( int ox = 0; ox <= 1; ox++ )
+		{
+			const float sx = ( ox == 0 ) ? ( 1.0 - uQ.x ) : uQ.x;
+			const float s = sx * sy;
+
+			const float2 d = f - float2( ox, oy );
+			const float dPar = dot( d, u );
+			const float2 dPerp = d - dPar * u;
+			const float e = ( aCoeff > 0.0 ) ? exp( -0.5 * aCoeff * dot( dPerp, dPerp ) ) : 1.0;
+			const float w = s * e;
+
+			float2 g = SteerableHash2( c + int2( ox, oy ), seed ) * 2.0 - 1.0;
+			if( doSwirl )
+			{
+				g = float2( g.x * cs - g.y * sn, g.x * sn + g.y * cs );
+			}
+			const float2 Bg = g + ( invAlpha - 1.0 ) * dot( g, u ) * u;
+			const float v = dot( Bg, d );
+
+			W += w;
+			S += w * v;
+		}
+	}
+
+	return S / max( W, 1e-12 );
+}
+
 // Rice quadratic-form anisotropic 3D Perlin noise at p (in cells) elongated along 3D uDir by factor alpha in [1, 4],
 // supporting optional periodic tile wrapping (tile == 0 disables wrap). Returns x = value, yzw = exact analytic gradient.
 float4 SteerablePerlin3D( float3 p, float3 uDir, float alpha, uint tile, uint seed )

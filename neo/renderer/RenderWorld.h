@@ -364,7 +364,8 @@ typedef struct renderLight_s
 	int						bounceId;
 	byte					causticMode;		// WP-J16: 0 = auto (water intersection), 1 = force on ("caustics"), 2 = opt-out ("emit_caustics 0")
 	byte					causticAmp8;		// WP-J16: quantized amplitude (0 = 1.0; 1..255 -> val / 64.0)
-	byte					bouncePad[2];		// always 0: the struct stays a multiple of 8 bytes with no gap for the memcmp
+	bool					noSpecularDiffuseOnly; // diffuse-only bounce VPL: zeroes direct specular while preserving PBR diffuseColor = baseColor * (1 - metallic)
+	byte					bouncePad[1];		// always 0: the struct stays a multiple of 8 bytes with no gap for the memcmp
 	// ---- END TRACK J ----
 	idVec3					lightRadius;		// xyz radius for point lights
 	idVec3					lightCenter;		// offset the lighting direction for shading and

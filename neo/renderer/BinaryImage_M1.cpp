@@ -97,8 +97,10 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 	int scaledWidth = width;
 	int scaledHeight = height;
 	const bool hq = image_highQualityCompression.GetBool();
+	const bool swizzleNormal = ( colorFormat == CFM_NORMAL_DXT5 && ( !hq || textureFormat != FMT_DXT5 ) );
+	const byte normalBlue = ( textureFormat == FMT_RGBA8 ) ? 123 : 0;
 	const bool needConvert = ( colorFormat == CFM_YCOCG_DXT5 )
-							 || ( colorFormat == CFM_NORMAL_DXT5 && !hq )
+							 || swizzleNormal
 							 || ( colorFormat == CFM_GREEN_ALPHA );
 
 	images.SetNum( numLevels );
@@ -124,13 +126,13 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 			{
 				idColorSpace::ConvertRGBToCoCg_Y( levelBuf, levelBuf, scaledWidth, scaledHeight );
 			}
-			else if( colorFormat == CFM_NORMAL_DXT5 && !hq )
+			else if( swizzleNormal )
 			{
 				for( int i = 0; i < scaledWidth * scaledHeight; i++ )
 				{
 					levelBuf[i * 4 + 3] = levelBuf[i * 4 + 0];
 					levelBuf[i * 4 + 0] = 0;
-					levelBuf[i * 4 + 2] = 0;
+					levelBuf[i * 4 + 2] = normalBlue;
 				}
 			}
 			else if( colorFormat == CFM_GREEN_ALPHA )

@@ -22,7 +22,7 @@ SamplerState s_History : register( s0 );			// linear, clamped
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Resolved : register( u0 );
 Texture3D<float> t_PrevMark : register( t3 );		// V4: last frame's marks: 1 where the inject skipped the froxel, in step with t_History
 VK_IMAGE_FORMAT( "r8" ) RWTexture3D<float> u_Mark : register( u1 );		// V4: this frame's
-Texture2D<float> t_Columns : register( t4 );		// V8 ( B4 ): the farthest surface of each column ( froxel_columns.cs.hlsl )
+Texture2D<float2> t_Columns : register( t4 );		// V8 ( B4 ): the farthest surface of each column ( froxel_columns.cs.hlsl )
 Texture2D<uint4> t_SliceMask : register( t5 );		// WP-R3: the 128-bit per-column slice mask ( froxel_slice_mask.cs.hlsl ); read only where froxel.r3Parms.x > 0.0
 // *INDENT-ON*
 

@@ -164,6 +164,7 @@ void idGuiModel::EmitSurfaces( float modelMatrixAbs[16], float modelMatrixRel[16
 			drawSurf->scissorRect.Intersect( guiSurf.clipRect );
 		}
 		drawSurf->sort = shader->GetSort();
+		drawSurf->gxBufferHandle = 0;
 		drawSurf->decalProjId = 0;
 		drawSurf->surfFlags = 0;
 		drawSurf->pprPanelId = 0;

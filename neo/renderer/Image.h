@@ -608,6 +608,7 @@ private:
 	int					lastUseLoad = 0;
 	// ---- TRACK J ( WP-J12 ) ----
 	bool				normalVarianceOn = false;		// image_normalVariance at its last upload
+	bool				highPrecisionNormalOn = false;	// image_highPrecisionNormals at its last upload
 	bool				normalVarianceWanted = false;	// that upload took the base: the backend found no matching side file
 	bool				normalVariancePacked = false;	// WP-J12c: that upload took a packed base ( plain, side file, packed )
 	bool				normalVariancePackedChecked = false;	// review fix F6: and its trailer's CRC was checked

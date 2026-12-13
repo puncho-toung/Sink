@@ -145,7 +145,7 @@ float MediaNoiseOctaves( uint type, float2 q, float frequency, uint octaves, flo
 			}
 			else if( steerable )
 			{
-				n = saturate( 0.5 + 0.5 * SteerablePerlin2D( q * f, steerDir, steerAlpha, steerSwirl, seed + o ).x );
+				n = saturate( 0.5 + 0.5 * SteerablePerlin2DValue( q * f, steerDir, steerAlpha, steerSwirl, seed + o ) );
 			}
 			else
 			{

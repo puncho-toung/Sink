@@ -1134,8 +1134,9 @@ static drawSurf_t* R_ParticleDeform( drawSurf_t* surf, bool useArea, nvrhi::ICom
 		drawSurf->extraGLState = 0;
 		// ---- TRACK T ( WP-T1 ) ----
 		drawSurf->softParticle = 1;
+		drawSurf->gxBufferHandle = 0;
 		drawSurf->decalProjId = 0;
-		drawSurf->surfFlags = 0;
+		drawSurf->surfFlags = SURF_FLAG_PARTICLE_QUAD;
 		drawSurf->pprPanelId = 0;
 		// ---- END TRACK T ----
 

@@ -31,6 +31,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #define RT_MASK_OPAQUE			0x01u
 #define RT_MASK_ALPHA			0x02u
 #define RT_MASK_CASTER			0x04u
+#define RT_MASK_DECAL			0x08u
 
 // Surface flags stored in rtSurface_t.info.y high 16 bits
 #define RT_SURF_COUNT_MASK		0x0000FFFFu
@@ -44,6 +45,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 // Stage & interaction flags matching raybake.inc.hlsl
 #define RT_INTER_PBR			1u
+#define RT_INTER_SSR			2u
 #define RT_STAGE_CUBE			( 1u << 12 )
 #define RT_STAGE_EMISSIVE		( 1u << 13 )
 
@@ -56,6 +58,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #define RT_LIGHT_NOSPECULAR		( 1u << 5 )
 #define RT_LIGHT_EMITTER		( 1u << 6 )
 #define RT_LIGHT_BLEND			( 1u << 7 )
+#define RT_LIGHT_BOUNCE_NOSPEC	( 1u << 8 )
 
 // Blend codes matching raybake.inc.hlsl
 #define RT_BLEND_ZERO					0u
@@ -98,7 +101,15 @@ struct ssrRtConstants_t
 	float4	rtParms1;		// x = rayBiasMin, y = shadowBias, z = ambientFallback, w = ambientScale
 	float4	renderOrigin;	// xyz = viewDef->renderOrigin, w = emissiveScale
 	uint4	counts;			// x = numLights, y = numGridAreas, z = maxMissPixels, w = numSkyCubes
-	uint4	counts2;		// x = numBlendLights, y = lightAreaWords, z = unused, w = unused
+	uint4	counts2;		// x = numBlendLights, y = lightAreaWords, z = numOpaquePlanes, w = hasDecals (1/0)
+	float4	fogFallback0;	// x = heightSigmaT, y = heightTopWorldZ, z = invHeightFalloff, w = globalSigmaT
+	float4	fogFallback1;	// xyz = ambientL0 * effectiveAlbedo, w = 1 when analytic fallback active
+	float4	probeParms0;	// x = lightScale, y = probeBlend0, z = probeBlend1, w = probeBlend2
+	float4	probeParms1;	// x = probeFarDist, y = useLightGrid (1/0), z = probeNormalize (1/0), w = multiBounceAO (1/0)
+	float4	probePos[3];	// viewDef->probePositionsRel[0..2]
+	float4	probeSh[9];		// viewDef->shIrradiance[0..8]
+	float4	pprPlanes[8];	// opaquePlanes[0..min(n,8)-1] normal.xyz + dist in .w
+	float4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = 0
 };
 
 struct rtInstanceData_t
@@ -120,21 +131,32 @@ struct rtVertex_t
 struct rtSurface_t
 {
 	uint4	info;			// x = firstInter, y = numInter | RT_SURF_*, z = alphaIndex (RT_NO_INDEX = none), w = firstStage
-	uint4	extra;			// x = numStages, y = spectrum, z = unused, w = unused
+	uint4	extra;			// x = numStages, y = spectrum, z = dualLayerIndex (RT_NO_INDEX = none), w = decalRoughness float bits (< 0 = none)
+};
+
+struct rtDualLayer_t
+{
+	uint4	images;			// x = bumpB, y = diffB, z = specB, w = dlFlags | packed maxDim log2 & maxMip for diffB/bumpB
+	float4	bumpS;
+	float4	bumpT;
+	float4	diffuseS;
+	float4	diffuseT;
+	float4	diffuseColor;	// xyz = Layer-B diffuseColor, w = heightSharpness
+	float4	specularColor;	// xyz = Layer-B specularColor, w = heightBias
 };
 
 struct rtInter_t
 {
 	uint4	images;			// x = bump, y = diffuse, z = specular, w = RT_INTER_*
-	float4	vertexColor;	// x = modulate, y = add, zw = unused
+	float4	vertexColor;	// x = modulate, y = add, z = diffMaxDim, w = bumpMaxDim
 	float4	bumpS;
 	float4	bumpT;
 	float4	diffuseS;
 	float4	diffuseT;
 	float4	specularS;
 	float4	specularT;
-	float4	diffuseColor;
-	float4	specularColor;
+	float4	diffuseColor;	// rgb = diffuseColor, w = diffMaxMip
+	float4	specularColor;	// rgb = specularColor, w = bumpMaxMip
 };
 
 struct rtAlpha_t

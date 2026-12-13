@@ -950,7 +950,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 
 	// the modifiers of the legacy draw: the light stage's colour ( the record's ) times the surface stage's
 	const float3 diffuseModifier = L.color.rgb * s.diffuseStage;
-	const float3 specularModifier = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? float3( 0.0, 0.0, 0.0 ) : L.color.rgb * s.specularStage;
+	const float3 specularModifier = ( ( L.flags & ( RLF_NOSPECULAR | RLF_BOUNCE_NOSPEC ) ) != 0 ) ? float3( 0.0, 0.0, 0.0 ) : L.color.rgb * s.specularStage;
 
 	// ---- MS ( A2 ) ----
 #if MS_LIVE

@@ -48,6 +48,7 @@ static const uint RLF_CAUSTIC_SLOT_MASK	= 7u << 16;	// 0..7 caustic row slot rel
 static const uint RLF_FOG_NOGLOW		= 1u << 26;	// WP-J21: the light's emit_glow 0: its fog gives the bloom no glow
 static const uint RLF_LIGHTFROXEL		= 1u << 27;	// WP-L1: per-light media transmittance froxel atlas row
 static const uint RLF_SHADOW_BODY		= 1u << 28;	// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
+static const uint RLF_BOUNCE_NOSPEC		= 1u << 29;	// diffuse-only bounce VPL: zeroes direct specular while preserving PBR metallic diffuse == 0
 
 // rpSurfLights.w, the features of a draw's run ( LLF_* of the light-list core )
 static const uint LLF_SHADOWED			= 1u << 0;

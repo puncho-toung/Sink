@@ -232,8 +232,11 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 #else
 			const uint writeByteAddr = ( uint( targetInt.x ) + uint( targetInt.y ) * uint( vw ) ) * 4u;
 #endif
-			uint dummyPrev;
-			u_Intermediate.InterlockedMin( writeByteAddr, packed, dummyPrev );
+			if( u_Intermediate.Load( writeByteAddr ) > packed )
+			{
+				uint dummyPrev;
+				u_Intermediate.InterlockedMin( writeByteAddr, packed, dummyPrev );
+			}
 		}
 	}
 }

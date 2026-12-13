@@ -121,7 +121,11 @@ public:
 	}
 	nvrhi::ITexture*		GetDepth() const
 	{
-		return m_Depth;
+		return m_Depth[m_DepthIdx];
+	}
+	nvrhi::ITexture*		GetPrevDepth( int frameIndex ) const
+	{
+		return ( m_PrevDepthFrame >= 0 && m_PrevDepthFrame == frameIndex - 1 && m_Depth[1 - m_DepthIdx] ) ? m_Depth[1 - m_DepthIdx].Get() : m_Depth[m_DepthIdx].Get();
 	}
 	nvrhi::ITexture*		GetColor() const
 	{
@@ -129,6 +133,10 @@ public:
 	}
 	// the chain was made by the main view of the frame before frameIndex, at this render size ( WP-K5 )
 	bool					ColorValidFor( int frameIndex, int renderWidth, int renderHeight ) const;
+	bool					ColorUnfogged() const
+	{
+		return m_ColorUnfogged;
+	}
 	// the view the chain was made for: x, y its top-left in the render-size images, z, w its size; the chain's texel t of
 	// level L covers the view's pixels t * 2^( L + 1 ) and on, the pyramid's texel t of level L the pixels t * 2^L and on
 	const int*				GetColorViewport() const
@@ -138,23 +146,26 @@ public:
 	void					InvalidateColor()
 	{
 		m_ColorFrame = -1;
+		m_ColorUnfogged = false;
 	}
 
 	// the pyramid from hiZ's mip 0 ( _cszBuffer, the render size ); review K-b, stage 2, 5: traced false ( a view whose only
 	// reader is the blood stage ) sets the view's sizes and makes the chain's image alone unless needResolved ( WP-PPR1 )
-	bool					BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced, bool needResolved = false );
+	bool					BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced, bool needResolved = false, bool needTrace = false, int frameIndex = -1 );
 	void					GetColorInfo( int outViewport[4], int outTexSize[2] ) const;
 	// the chain from the frame the tonemap or the shrink reads; frameIndex is the back end's frame counter
 	// TRACK K ( bloodcost ): levels: how many levels to make now ( 1: level 0 alone, which is all the blood stage reads );
 	// the rest wait, owed, until CompleteColor makes them from level 0 as BuildColor would have
-	bool					BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex, int levels = SSR_COLOR_LEVELS );
+	bool					BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex, int levels = SSR_COLOR_LEVELS, bool unfogged = false );
 	// TRACK K ( bloodcost ): the owed levels of the chain in the image, from its level 0 with the sizes it was made at;
 	// nothing where the chain is whole or none. The trace calls it before it reads the chain
 	void					CompleteColor( nvrhi::ICommandList* commandList );
 	// Wave 5B (M6): fuse mips 0..3 into TAA resolve or compute MSAA resolve, then finish mips 4..5 via PASS 7
 	bool					CanFuseColor( nvrhi::ITexture* frame, const idScreenRect& viewport ) const;
-	bool					FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex );
+	bool					FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex, bool unfogged = false );
 	bool					ReduceFusedEnabled() const;
+	bool					BuildColorFused( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, nvrhi::ITexture* depth0, nvrhi::ITexture* skyMask, nvrhi::IBuffer* fogParmsBuf, nvrhi::ITexture* fogIntegrated, nvrhi::ISampler* fogSampler, nvrhi::ITexture* pprPrev, int frameIndex, bool unfog );
+	void					ClearCaptureFusedCache();
 	// r_ssrDebug's picture at the render size; NULL where it could not be drawn
 	nvrhi::ITexture*		DrawDebug( nvrhi::ICommandList* commandList, int mode, int level, nvrhi::ITexture* normals, nvrhi::ITexture* hiZ );
 	nvrhi::ITexture*		EnsureDebugTexture();
@@ -166,6 +177,8 @@ public:
 	// caller's; the pass fills the trace's size and the chain image's scale ----
 	bool					TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms );
 	bool					TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms );
+	bool					PrepareForRt( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, const froxelFogParms_t* fogParms );
+	void					SetResolveForceRt( nvrhi::ICommandList* commandList, bool forceRt, bool hasPprRt = false );
 	void					ClearFogCache();
 	bool					Resolve( nvrhi::ICommandList* commandList );		// after TraceAndResolve, timed apart
 	nvrhi::ITexture*		TraceTexture() const { return m_Trace.Get(); }
@@ -252,10 +265,14 @@ public:
 	void					Poll( int frameIndex );
 
 private:
-	bool					MakeImages( int renderWidth, int renderHeight, bool needDepthTrace, bool needResolved );
-	bool					MakeImagesAt( int renderWidth, int renderHeight, bool needDepthTrace, bool needResolved );		// TRACK K ( K5b ): after ReleaseImages
+	bool					MakeImages( int renderWidth, int renderHeight, bool needDepth, bool needResolved, bool needTrace );
+	bool					MakeImagesAt( int renderWidth, int renderHeight, bool needDepth, bool needResolved, bool needTrace );		// TRACK K ( K5b ): after ReleaseImages
 	bool					MakeResolvedImage();	// WP-PPR1: _ssrResolved separated from _ssrDepth/_ssrTrace
-	bool					MakeTracedImages();		// review K-b, stage 2, 5: _ssrDepth, _ssrTrace at the render size
+	bool					MakeDepthImage();		// _ssrDepth pyramid at the render size
+	bool					MakeTraceImage();		// _ssrTrace at half the render size (SSR and/or PPR RT fallback)
+	void					FillViewConstants( ssrTraceConstants_t& constants, int vw, int vh ) const;
+	bool					EnsureResolveSet( nvrhi::ITexture* hiZ, nvrhi::ITexture* normals );
+	void					WriteTraceConstantsAndFog( nvrhi::ICommandList* commandList, const ssrTraceConstants_t& constants, const froxelFogParms_t* fogParms );
 	void					SetViewSizes( int viewWidth, int viewHeight );
 	nvrhi::BindingSetHandle	ReduceSet( int pass, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int destMip );
 	nvrhi::BindingSetHandle	ReduceMultiSet( int uavCount, nvrhi::ITexture* source, int sourceMip, nvrhi::ITexture* dest, int baseDestMip );
@@ -268,6 +285,14 @@ private:
 	nvrhi::ComputePipelineHandle	m_ReducePipelines[8];
 	nvrhi::BindingLayoutHandle		m_ReduceLayout;
 	nvrhi::BindingLayoutHandle		m_ReduceMultiLayouts[3];	// 2, 3, 4 UAVs ( indexed by uavCount - 2 )
+	nvrhi::ShaderHandle				m_CaptureFusedShader;		// PASS 8 fused unfog + ppr_copy + ssr_color mips 0..3
+	nvrhi::ComputePipelineHandle	m_CaptureFusedPipeline;
+	nvrhi::BindingLayoutHandle		m_CaptureFusedLayout;
+	nvrhi::TextureHandle			m_DummyPprPrev;
+	static const int				CAPTURE_FUSED_SLOTS = 4;
+	nvrhi::BindingSetHandle			m_CaptureFusedSets[CAPTURE_FUSED_SLOTS];
+	void*							m_CaptureFusedKeys[CAPTURE_FUSED_SLOTS][7];
+	int								m_CaptureFusedNextSlot;
 	nvrhi::ShaderHandle				m_DebugShaders[3];		// MODE 1 .. 3
 	nvrhi::ComputePipelineHandle	m_DebugPipelines[3];
 	nvrhi::BindingLayoutHandle		m_DebugLayout;
@@ -279,9 +304,9 @@ private:
 	nvrhi::BindingLayoutHandle		m_TraceLayouts[3];
 	nvrhi::BindingSetHandle			m_TraceSets[3];
 	nvrhi::ITexture*				m_TraceSetInputs[3][2];	// the scene images a set was made with ( hiZ, normals )
-	static const int				TRACE_FOG_SLOTS = 2;	// WP-R7: ping-pong slot cache for resolved fog volume m_Resolved[0..1]
+	static const int				TRACE_FOG_SLOTS = 4;	// WP-R7: ping-pong slot cache for resolved fog volume + ping-pong _ssrDepth[2]
 	nvrhi::BindingSetHandle			m_TraceFogSets[TRACE_FOG_SLOTS];
-	nvrhi::ITexture*				m_TraceFogSetInputs[TRACE_FOG_SLOTS][4];	// hiZ, normals, fogVolume, fogResolved
+	nvrhi::ITexture*				m_TraceFogSetInputs[TRACE_FOG_SLOTS][6];	// hiZ, normals, fogVolume, fogResolved, curDepth, prevDepth
 	int								m_TraceFogNextSlot;
 	nvrhi::BufferHandle				m_TraceConstants;
 	nvrhi::BufferHandle				m_FogParms;				// WP-R7: volatile froxelFogParms_t CB bound at b1 in m_TraceSets[0]
@@ -308,19 +333,24 @@ private:
 
 	// the images, at the render size they were made for
 	int								m_RenderSize[2];
-	nvrhi::TextureHandle			m_Depth;
+	nvrhi::TextureHandle			m_Depth[2];
+	int								m_DepthIdx;
+	int								m_DepthFrame;
+	int								m_PrevDepthFrame;
 	nvrhi::TextureHandle			m_Color;
 	nvrhi::TextureHandle			m_Debug;
 	int								m_DepthSize[SSR_DEPTH_LEVELS][2];
 	int								m_ColorSize[SSR_COLOR_LEVELS][2];
 	int								m_ColorFrame;			// the frame the chain was made in, -1 none
+	bool							m_ColorUnfogged;		// true when the chain was captured before VolumetricFogPass::Apply
 	int								m_ColorViewport[4];		// the view it was made for
 	int								m_ColorLevels;			// TRACK K ( bloodcost ): the levels of it made, from 0 ( the rest owed )
 	int								m_ViewSize[2];			// this frame's view: its size, the levels' sizes follow it
 	int								m_ViewOrigin[2];
 	bool							m_Fresh;				// the chain's image is not cleared yet
 	bool							m_FreshResolved;		// WP-PPR1: _ssrResolved is not cleared yet
-	bool							m_FreshTraced;			// review K-b, stage 2, 5: the pyramid's and trace's are not
+	bool							m_FreshDepth;			// _ssrDepth is not cleared yet
+	bool							m_FreshTrace;			// _ssrTrace is not cleared yet
 	bool							m_ColorSupported;		// R11G11B10 as an unordered access view
 
 	// binding sets by their inputs; dropped whenever the images are made again

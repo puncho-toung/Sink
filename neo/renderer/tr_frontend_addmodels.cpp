@@ -1416,8 +1416,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			baseDrawSurf->extraGLState = 0;
 			// ---- TRACK T ( WP-T1 ) ----
 			baseDrawSurf->softParticle = tri->particleQuads ? 1 : 0;
+			baseDrawSurf->gxBufferHandle = 0;
 			baseDrawSurf->decalProjId = surfDecalProjId;
-			baseDrawSurf->surfFlags = ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0;
+			baseDrawSurf->surfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 ) | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 );
 			baseDrawSurf->pprPanelId = 0;
 			// ---- END TRACK T ----
 
@@ -1683,6 +1684,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					{
 						// create a drawSurf for this interaction
 						drawSurf_t* lightDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *lightDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
+						lightDrawSurf->gxBufferHandle = 0;
 						lightDrawSurf->decalProjId = 0;
 						lightDrawSurf->surfFlags = 0;
 						lightDrawSurf->pprPanelId = 0;
@@ -1829,6 +1831,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				{
 					// create a drawSurf for this interaction
 					drawSurf_t* shadowDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *shadowDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
+					shadowDrawSurf->gxBufferHandle = 0;
 					shadowDrawSurf->decalProjId = 0;
 					shadowDrawSurf->surfFlags = 0;
 					shadowDrawSurf->pprPanelId = 0;
@@ -2008,6 +2011,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					tri->ambientCache = vertexCache.AllocVertex( tri->verts, tri->numVerts );
 				}
 				drawSurf_t* shadowDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *shadowDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
+				shadowDrawSurf->gxBufferHandle = 0;
 				shadowDrawSurf->decalProjId = 0;
 				shadowDrawSurf->surfFlags = 0;
 				shadowDrawSurf->pprPanelId = 0;

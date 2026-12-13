@@ -556,8 +556,8 @@ static int LightBounceId( const char* entityName )
 // WP-J16 ( Wave 4A ): parse per-light analytical caustics override keys without changing the save stream
 static void ParseLightCausticsKeys( const idDict* args, renderLight_t* renderLight )
 {
+	renderLight->noSpecularDiffuseOnly = false;
 	renderLight->bouncePad[0] = 0;
-	renderLight->bouncePad[1] = 0;
 	if( !args->GetBool( "emit_caustics", "1" ) )
 	{
 		renderLight->causticMode = 2;

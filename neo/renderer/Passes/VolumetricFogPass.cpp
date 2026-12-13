@@ -470,6 +470,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	memset( m_PrevFogBits, 0, sizeof( m_PrevFogBits ) );
 	m_HistoryMVP = renderMatrix_identity;
 	m_HistoryOrigin.Zero();
+	m_HistoryEye.Zero();
 
 	// V3: last fog view's records, and the indices of the lights that moved: the pass's own, made once
 	nvrhi::BufferDesc recordsDesc;
@@ -831,8 +832,12 @@ from the engine's binding cache.
 */
 void VolumetricFogPass::InitColumns()
 {
-	const idList<shaderMacro_t> noMacros;
-	m_ColumnsKernel.shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_columns", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	const idList<shaderMacro_t> pass0Macros = { { "PASS", "0" } };
+	const idList<shaderMacro_t> pass1Macros = { { "PASS", "1" } };
+	const idList<shaderMacro_t> pass2Macros = { { "PASS", "2" } };
+	m_ColumnsKernel.shader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_columns", SHADER_STAGE_COMPUTE, "", pass0Macros, true, LAYOUT_DRAW_VERT ) );
+	nvrhi::ShaderHandle dilateHShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_columns", SHADER_STAGE_COMPUTE, "_dilateH", pass1Macros, true, LAYOUT_DRAW_VERT ) );
+	nvrhi::ShaderHandle dilateVShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_columns", SHADER_STAGE_COMPUTE, "_dilateV", pass2Macros, true, LAYOUT_DRAW_VERT ) );
 
 	nvrhi::BindingLayoutDesc layoutDesc;
 	layoutDesc.visibility = nvrhi::ShaderType::Compute;
@@ -849,6 +854,23 @@ void VolumetricFogPass::InitColumns()
 	pipelineDesc.bindingLayouts = { m_ColumnsKernel.layout };
 	pipelineDesc.CS = m_ColumnsKernel.shader;
 	m_ColumnsKernel.pipeline = m_Device->createComputePipeline( pipelineDesc );
+
+	nvrhi::BindingLayoutDesc dilateLayoutDesc;
+	dilateLayoutDesc.visibility = nvrhi::ShaderType::Compute;
+	dilateLayoutDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 1 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+		nvrhi::BindingLayoutItem::Texture_UAV( 0 )
+	};
+	m_ColumnsDilateLayout = m_Device->createBindingLayout( dilateLayoutDesc );
+
+	nvrhi::ComputePipelineDesc dilatePipelineDesc;
+	dilatePipelineDesc.bindingLayouts = { m_ColumnsDilateLayout };
+	dilatePipelineDesc.CS = dilateHShader;
+	m_ColumnsDilateHPipeline = m_Device->createComputePipeline( dilatePipelineDesc );
+	dilatePipelineDesc.CS = dilateVShader;
+	m_ColumnsDilateVPipeline = m_Device->createComputePipeline( dilatePipelineDesc );
 }
 
 /*
@@ -1381,18 +1403,20 @@ bool VolumetricFogPass::CheckVolumes( int gridWidth, int gridHeight, int gridSli
 	m_PrevWarpParms.Zero();
 	memset( m_PrevWarpSeg, 0, sizeof( m_PrevWarpSeg ) );
 	m_PrevClusterCount = 0;
-	// V3: the columns' farthest surfaces, a texel per column
+	// V3: the columns' farthest surfaces (.r) and dilated reach slice (.g), plus horizontal scratch
 	nvrhi::TextureDesc columnsDesc;
 	columnsDesc.dimension = nvrhi::TextureDimension::Texture2D;
 	columnsDesc.width = gridWidth;
 	columnsDesc.height = gridHeight;
-	columnsDesc.format = nvrhi::Format::R32_FLOAT;
+	columnsDesc.format = nvrhi::Format::RG32_FLOAT;
 	columnsDesc.isUAV = true;
 	columnsDesc.initialState = nvrhi::ResourceStates::ShaderResource;
 	columnsDesc.keepInitialState = true;
 	columnsDesc.debugName = "Fog/Columns";
 	m_Columns = m_Device->createTexture( columnsDesc );
-	if( !m_Injected || !m_Resolved[0] || !m_Resolved[1] || !m_State || !m_Integrated || !m_Columns || !m_Media || !m_Mark[0] || !m_Mark[1] )
+	columnsDesc.debugName = "Fog/ColumnsTmp";
+	m_ColumnsTmp = m_Device->createTexture( columnsDesc );
+	if( !m_Injected || !m_Resolved[0] || !m_Resolved[1] || !m_State || !m_Integrated || !m_Columns || !m_ColumnsTmp || !m_Media || !m_Mark[0] || !m_Mark[1] )
 	{
 		// The device could not make a volume ( out of memory ): no fog. The kernels' sets let the old volumes go, and
 		// the grid is kept, so that it is not tried again in every view
@@ -1402,6 +1426,7 @@ bool VolumetricFogPass::CheckVolumes( int gridWidth, int gridHeight, int gridSli
 		m_State = nullptr;
 		m_Integrated = nullptr;
 		m_Columns = nullptr;
+		m_ColumnsTmp = nullptr;
 		m_Media = nullptr;
 		m_Mark[0] = nullptr;
 		m_Mark[1] = nullptr;
@@ -1884,6 +1909,9 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	constants.historyGrid.Set( ( float )viewWidth / ( float )( columnPixels * m_GridWidth ), ( float )viewHeight / ( float )( columnPixels * m_GridHeight ),
 							   1.0f / ( float )gridSlices, ( float )m_PrevNumRecords );
 	constants.prevOrigin.Set( ( float )originDelta.x, ( float )originDelta.y, ( float )originDelta.z, ( float )numMoved );
+	const idVec3 prevEyeInCur = m_HistoryEye - originDelta.ToVec3();
+	const bool eyeMoved = historyValid && ( constants.viewOrigin.ToVec3() - prevEyeInCur ).LengthSqr() > 1e-6f;
+	constants.prevViewOrigin.Set( prevEyeInCur.x, prevEyeInCur.y, prevEyeInCur.z, eyeMoved ? 1.0f : 0.0f );
 	for( int i = 0; i < 4; i++ )
 	{
 		constants.prevMVP[i].Set( backEnd.prevMVP[ historyEye ][i][0], backEnd.prevMVP[ historyEye ][i][1], backEnd.prevMVP[ historyEye ][i][2], backEnd.prevMVP[ historyEye ][i][3] );
@@ -1892,8 +1920,10 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	// furnace every slice is filled ( its closed form is printed for every slice )
 	// the depth the apply reads ( R_UseHiZ: the pyramid's mip 0, else the depth image ); no skip without it
 	nvrhi::ITexture* columnsDepth = R_UseHiZ() ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : globalImages->currentDepthImage->GetTextureHandle().Get();
+	const bool ssrActive = backEnd.ssrView && ( backEnd.ssrPass == NULL || !backEnd.ssrPass->Sleeping() );
+	const bool reflectionsReadFog = r_ssrFogAttenuate.GetBool() && ( ssrActive || backEnd.pprOpaqueView || backEnd.pprTranslucentView );
 	const bool skip = r_volumetricFogSkip.GetBool() && !furnace && columnsDepth != NULL;
-	constants.skipParms.Set( skip ? 1.0f : 0.0f, ( float )columnPixels, ( float )viewWidth, ( float )viewHeight );
+	constants.skipParms.Set( skip ? ( reflectionsReadFog ? 2.0f : 1.0f ) : 0.0f, ( float )columnPixels, ( float )viewWidth, ( float )viewHeight );
 	constants.pixelParms.Set( viewDef->projectionMatrix[3 * 4 + 2], viewDef->projectionMatrix[2 * 4 + 2], ( float )viewDef->viewport.x1, ( float )viewDef->viewport.y1 );
 	// V4: the media. On V4's path the view's media besides the global fog go into the media list, and the media pass sums
 	// them with the global fog into the media volume, which the inject reads; where the view has none the pass is not
@@ -2060,7 +2090,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	nvrhi::ComputeState state;
 	if( skip )
 	{
-		// V3: one thread group per column, the view's grid and the one more column and row the kernels fill
+		// V3: per-column farthest depth followed by separable H+V dilation to precompute reach slice in .g
 		OPTICK_GPU_EVENT( "Fog_Columns" );
 		nvrhi::BindingSetDesc columnsDesc;
 		columnsDesc.bindings =
@@ -2070,11 +2100,35 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 			nvrhi::BindingSetItem::Texture_SRV( 1, m_SkyMask ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, m_Columns )
 		};
+		ZoneBegin( commandList, FOG_ZONE_COLUMNS );
 		state.pipeline = m_ColumnsKernel.pipeline;
 		state.bindings = { backEnd.bindingCache.GetOrCreateBindingSet( columnsDesc, m_ColumnsKernel.layout ) };
-		ZoneBegin( commandList, FOG_ZONE_COLUMNS );
 		commandList->setComputeState( state );
 		commandList->dispatch( fillWidth, fillHeight, 1 );
+
+		nvrhi::BindingSetDesc dilateHDesc;
+		dilateHDesc.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, m_Columns ),
+			nvrhi::BindingSetItem::Texture_UAV( 0, m_ColumnsTmp )
+		};
+		state.pipeline = m_ColumnsDilateHPipeline;
+		state.bindings = { backEnd.bindingCache.GetOrCreateBindingSet( dilateHDesc, m_ColumnsDilateLayout ) };
+		commandList->setComputeState( state );
+		commandList->dispatch( groupsX, groupsY, 1 );
+
+		nvrhi::BindingSetDesc dilateVDesc;
+		dilateVDesc.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 1, m_ConstantBuffer ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, m_ColumnsTmp ),
+			nvrhi::BindingSetItem::Texture_UAV( 0, m_Columns )
+		};
+		state.pipeline = m_ColumnsDilateVPipeline;
+		state.bindings = { backEnd.bindingCache.GetOrCreateBindingSet( dilateVDesc, m_ColumnsDilateLayout ) };
+		commandList->setComputeState( state );
+		commandList->dispatch( groupsX, groupsY, 1 );
 		ZoneEnd( commandList, FOG_ZONE_COLUMNS );
 	}
 	if( m_NumMedia > 0 || m_LayersOn )		// TRACK M ( WP-M1b ): or the view's placed volumes
@@ -2207,6 +2261,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	memcpy( m_PrevWarpSeg, m_WarpSeg, sizeof( m_PrevWarpSeg ) );
 	m_HistoryMVP = viewDef->worldSpace.unjitteredMVP;
 	m_HistoryOrigin = viewDef->renderOrigin;
+	m_HistoryEye = constants.viewOrigin.ToVec3();
 	m_HistoryMedium = constants.medium.w;
 	memcpy( m_PrevFogBits, fogBits, bitRecords );
 	m_PrevNumRecords = allRecords;
@@ -2244,6 +2299,10 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	m_RenderedFogLights = takeFogLights;		// V5: the apply tells the backend, whose FogAllLights then skips the fog pass for them
 	BuildFogParms( viewDef, m_CurrentFogParms );
 	m_CurrentFogParmsValid = true;
+	// Populate pre-Apply parms ( fogParms.x = 0 ) so opaque ForwardPass ( USE_SSR ) can march reflected probe fog without fogging primary surfaces early
+	froxelFogParms_t preApplyParms = m_CurrentFogParms;
+	preApplyParms.fogParms.x = 0.0f;
+	commandList->writeBuffer( backEnd.froxelFogParms, &preApplyParms, sizeof( preApplyParms ) );
 	backEnd.ResetGraphicsStateCache();
 }
 
@@ -3597,8 +3656,20 @@ void VolumetricFogPass::BuildFogParms( const viewDef_t* viewDef, froxelFogParms_
 		out.boundsParms.Zero();
 	}
 	out.boundsParms.z = 1.0f / FROXEL_STORE_SCALE;
+	out.boundsParms.w = r_ssrFogAttenuate.GetBool() ? 1.0f : 0.0f;
 	out.warpParms = m_WarpParms;
 	memcpy( out.warpSeg, m_WarpSeg, sizeof( out.warpSeg ) );
+	const idRenderMatrix& mvp = viewDef->worldSpace.mvp;
+	for( int r = 0; r < 4; r++ )
+	{
+		out.clipFromWorld[r].Set( mvp[r][0], mvp[r][1], mvp[r][2], mvp[r][3] );
+	}
+	FillRtFogFallback( viewDef, out.reflFog0, out.reflFog1 );
+	out.reflFog0.y -= ( float )viewDef->renderOrigin.z;
+	if( out.reflFog1.w > 0.0f )
+	{
+		out.reflFog1.w = idMath::ClampFloat( 64.0f, 65536.0f, r_volumetricFogFar.GetFloat() );
+	}
 }
 
 bool VolumetricFogPass::GetCurrentFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const
@@ -3828,4 +3899,45 @@ bool VolumetricFogPass::ProbeStageTranslucent( nvrhi::ICommandList* commandList,
 // The volumetric fog pass's debug-tools overlay; X0 lands it as a no-op and track V fills the body.
 void VolumetricFogPass::DebugTools( nvrhi::ICommandList* commandList, const viewDef_t* viewDef )
 {
+}
+
+extern idCVar r_fieldFogTail;
+extern idCVar r_fieldFogAlbedo;
+
+void VolumetricFogPass::FillRtFogFallback( const viewDef_t* viewDef, idVec4& outFallback0, idVec4& outFallback1 )
+{
+	outFallback0.Zero();
+	outFallback1.Zero();
+	if( viewDef == NULL || !r_volumetricFog.GetBool() || !r_ssrFogAttenuate.GetBool() || r_volumetricFogFurnace.GetFloat() > 0.0f )
+	{
+		return;
+	}
+	const bool layered = R_FieldFogLayered();
+	const float heightDist = r_volumetricFogHeightDistance.GetFloat();
+	const float heightSigmaT = ( r_volumetricFogMedia.GetBool() && heightDist > 0.0f )
+							   ? ( FOG_MEDIA_OPACITY_AT_D / Max( heightDist, FROXEL_MIN_FOG_DISTANCE ) ) : 0.0f;
+	const float heightTopWorldZ = r_volumetricFogHeight.GetFloat();
+	const float heightFalloff = layered ? r_fieldFogTail.GetFloat() : r_volumetricFogHeightFalloff.GetFloat();
+	const float invHeightFalloff = ( heightFalloff > 1e-3f ) ? ( 1.0f / heightFalloff ) : 1000.0f;
+	const float heightAlbedo = layered ? idMath::ClampFloat( 0.0f, 1.0f, r_fieldFogAlbedo.GetFloat() )
+										: idMath::ClampFloat( 0.0f, 1.0f, r_volumetricFogHeightAlbedo.GetFloat() );
+
+	const float globalDist = FroxelGlobalFogDistance();
+	const float globalSigmaT = ( globalDist > 0.0f ) ? ( FROXEL_OPACITY_AT_D / Max( globalDist, FROXEL_MIN_FOG_DISTANCE ) ) : 0.0f;
+	const float globalAlbedo = idMath::ClampFloat( 0.0f, 1.0f, r_volumetricFogAlbedo.GetFloat() );
+
+	const float totalSigmaT = heightSigmaT + globalSigmaT;
+	if( totalSigmaT <= 1e-7f )
+	{
+		return;
+	}
+	const float effAlbedo = ( heightSigmaT * heightAlbedo + globalSigmaT * globalAlbedo ) / totalSigmaT;
+	const float ambientScale = r_lightScale.GetFloat() * r_forceAmbient.GetFloat() * 0.2820948f;
+	const idVec4& sh0 = viewDef->shIrradiance[0];
+	const float sx = Max( sh0.x * ambientScale, 0.0f ) * effAlbedo;
+	const float sy = Max( sh0.y * ambientScale, 0.0f ) * effAlbedo;
+	const float sz = Max( sh0.z * ambientScale, 0.0f ) * effAlbedo;
+
+	outFallback0.Set( heightSigmaT, heightTopWorldZ, invHeightFalloff, globalSigmaT );
+	outFallback1.Set( sx, sy, sz, 1.0f );
 }

@@ -102,7 +102,9 @@ public:
 	// WP-R7 ( Wave 3B ): pre-Apply integrated & resolved volumes and parms snapshot for post-fog SsrTraceView
 	nvrhi::ITexture* GetIntegrated() const { return m_Integrated.Get(); }
 	nvrhi::ITexture* GetResolved() const { return m_Resolved[ m_ResolvedIndex ].Get(); }
+	nvrhi::ITexture* GetSkyMask() const { return m_SkyMask; }
 	bool	GetCurrentFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const;
+	static void FillRtFogFallback( const viewDef_t* viewDef, idVec4& outFallback0, idVec4& outFallback1 );
 
 private:
 	struct kernel_t
@@ -156,7 +158,8 @@ private:
 	nvrhi::TextureHandle			m_Injected;			// sigma_s * L in rgb, sigma_t in a, times the store scale
 	nvrhi::TextureHandle			m_Resolved[2];		// the same behind the temporal resolve: this frame's and last frame's by turns ( V3; m_ResolvedIndex is this frame's )
 	nvrhi::TextureHandle			m_State;			// V3: per froxel the light change since last frame and the history's use there ( the inject writes it, the resolve reads it )
-	nvrhi::TextureHandle			m_Columns;			// V3: per column of the grid the farthest surface its pixels show ( the skip )
+	nvrhi::TextureHandle			m_Columns;			// V3: per column of the grid the farthest surface (.r) and dilated reach slice (.g)
+	nvrhi::TextureHandle			m_ColumnsTmp;		// separable horizontal dilation scratch (RG32_FLOAT)
 	nvrhi::TextureHandle			m_Integrated;		// in-scatter in rgb, transmittance in a: camera to the slice's far face
 	nvrhi::TextureHandle			m_Media;			// V4: sigma_s in rgb, sigma_t in a, times the store scale: the media pass's sum, which the inject reads
 	nvrhi::TextureHandle			m_Mark[2];			// V4: 1 where the inject skipped the froxel, in step with m_Resolved ( the resolve writes mark i in turn i, reads the other )
@@ -175,6 +178,9 @@ private:
 	kernel_t						m_Resolve;			// V3: its set is one of m_ResolveSets, by turns
 	kernel_t						m_Integrate;		// V3: its set is one of m_IntegrateSets, by turns
 	kernel_t						m_ColumnsKernel;	// V3: the farthest surface of each column; its set comes from the engine's binding cache
+	nvrhi::BindingLayoutHandle		m_ColumnsDilateLayout;
+	nvrhi::ComputePipelineHandle	m_ColumnsDilateHPipeline;
+	nvrhi::ComputePipelineHandle	m_ColumnsDilateVPipeline;
 	kernel_t						m_MediaKernel;		// V4: the media pass; its set is made with the volumes
 	kernel_t						m_SliceMaskKernel;	// WP-R3: the slice occupancy mask ( froxel_slice_mask ); its set is cached per mask/media/columns/records
 	nvrhi::BindingSetHandle			m_SliceMaskSet;		// WP-R3: the mask kernel's set: b1, t_Media, t_Columns, t_LightRecords, u_SliceMask
@@ -234,6 +240,7 @@ private:
 	float							m_PrevClusters[4][2];
 	idRenderMatrix					m_HistoryMVP;		// and the view's unjittered MVP and render origin: the engine's last-frame
 	idVec3d							m_HistoryOrigin;	// state ( H10 ) for the eye must be these
+	idVec3							m_HistoryEye;		// previous fog view's R_RelativeEye( viewDef )
 	float							m_HistoryMedium;	// and its sigma_t times the store scale: the alpha of its resolved froxels
 	byte							m_PrevFogBits[ MAX_RECORD_LIGHTS ];	// of each of its records: 0x80 the fog took it, bits 0 .. 5 its rows that had a place
 	int								m_JitterIndex;		// the fog views so far: the jitter's place in its sequence

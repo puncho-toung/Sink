@@ -88,5 +88,6 @@ void main( VS_IN vertex, out VS_OUT result )
 
 	const float4 deformMagnitude = pc.rpUser1;
 	result.texcoord2 = x * deformMagnitude;
+	result.texcoord2.z = dot4( modelPosition, pc.rpMVPmatrixW );
 	result.color = swizzleColor( vertex.color );
 }

@@ -40,6 +40,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "../framework/Prefetch.h"	// TRACK J ( WP-J12c ), fix check 2: prefetchServing
 #include <atomic>
 
+idCVar image_highPrecisionNormals( "image_highPrecisionNormals", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Store source normal maps (TD_BUMP) as uncompressed 8-bit RGBA8 instead of 6-bit-green DXT5 to eliminate 4x4 block faceting on smooth metals" );
+
 static const int BOUNCE_DECODE_MAX_TEXELS = 256 * 256;
 
 static bool R_BounceMakeSrgbTable( float* table )
@@ -379,7 +381,7 @@ ID_INLINE void idImage::DeriveOpts()
 				break;
 
 			case TD_BUMP:
-				opts.format = FMT_DXT5;
+				opts.format = image_highPrecisionNormals.GetBool() ? FMT_RGBA8 : FMT_DXT5;
 				opts.colorFormat = CFM_NORMAL_DXT5;
 				break;
 
@@ -586,6 +588,8 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 		common->LoadPacifierBinarizeEnd();
 
 		R_BounceKeepFromUpload( this, im, opts );
+
+		highPrecisionNormalOn = ( usage == TD_BUMP ) ? image_highPrecisionNormals.GetBool() : false;
 
 		AllocImage();
 
@@ -862,7 +866,8 @@ static nvSideFile_t R_LoadNormalVarianceSideFile( const idBinaryImage& base, con
 				// the key again here: LoadFromGeneratedFile skips its own comparison in production mode
 				const bimageFile_t& baseHeader = base.GetFileHeader();
 				const bimageFile_t& nvHeader = nv.GetFileHeader();
-				bool matches = ( nvHeader.sourceFileTime == ( ID_TIME_T )key && nvHeader.textureType == baseHeader.textureType && nvHeader.format == FMT_DXT5
+				bool matches = ( nvHeader.sourceFileTime == ( ID_TIME_T )key && nvHeader.textureType == baseHeader.textureType && nvHeader.format == baseHeader.format
+								 && ( nvHeader.format == FMT_DXT5 || nvHeader.format == FMT_RGBA8 )
 								 && nvHeader.colorFormat == CFM_NORMAL_DXT5_NV && nvHeader.width == baseHeader.width && nvHeader.height == baseHeader.height
 								 && nvHeader.numLevels == baseHeader.numLevels && nv.NumImages() == base.NumImages() );
 				for( int i = 0; matches && i < base.NumImages(); i++ )
@@ -1282,7 +1287,8 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			// RB: allow R11G11B10 instead of BC6
 			// VB ( light image banding ): or a makeintensity light image the loader rebuilt from DXT5 as RGBA8
 			&& ( header.format == opts.format || ( header.format == FMT_RGBA8 && opts.format == FMT_RGB565 ) || ( header.format == FMT_R11G11B10F && opts.format == FMT_BC6H )
-				 || ( header.format == FMT_RGBA8 && opts.format == FMT_DXT5 && R_IntensityLightImageName( GetName() ) ) )
+				 || ( header.format == FMT_RGBA8 && opts.format == FMT_DXT5 && R_IntensityLightImageName( GetName() ) )
+				 || ( header.format == FMT_DXT5 && opts.format == FMT_RGBA8 && usage == TD_BUMP && !hasSource ) )
 			&& ( header.textureType == opts.textureType )
 																							) )
 	{
@@ -1312,6 +1318,10 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		else if( header.colorFormat != opts.colorFormat )
 		{
 			binarizeReason = va( "binarize: mismatched color format '%s'", generatedName.c_str() );
+		}
+		else if( header.format != opts.format )
+		{
+			binarizeReason = va( "binarize: mismatched format '%s'", generatedName.c_str() );
 		}
 		else if( header.textureType != opts.textureType )
 		{
@@ -1557,7 +1567,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	normalVariancePackedChecked = false;
 	nvSideFile_t sideFile = NVS_BASE;
 	const idBinaryImage* uploadFrom = &im;
-	if( usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_DXT5 && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
+	if( usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 ) && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
 	{
 		if( packedBaked )
 		{
@@ -1608,6 +1618,8 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	const idBinaryImage& upload = *uploadFrom;
 	// ---- END TRACK J ----
 #endif
+
+	highPrecisionNormalOn = ( usage == TD_BUMP ) ? image_highPrecisionNormals.GetBool() : false;
 
 	AllocImage();
 
@@ -1932,10 +1944,11 @@ bool idImage::PrepareSettingsReload()
 	const bool wantMipFilter = R_ImageTakesMipFilter( imgName, usage, cubeFiles, filter );
 	const bool mipFilterChanged = ( opts.mipFilter != wantMipFilter );
 	// ---- END MS ----
+	const bool hpNormalChanged = ( usage == TD_BUMP ) && ( highPrecisionNormalOn != image_highPrecisionNormals.GetBool() );
 
 #if !defined( DMAP )
 	const bool on = image_normalVariance.GetBool();
-	const bool nvChanged = usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_DXT5 && opts.numLevels > 1
+	const bool nvChanged = usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 ) && opts.numLevels > 1
 						   && ( opts.colorFormat == CFM_NORMAL_DXT5 || opts.colorFormat == CFM_NORMAL_DXT5_NV )
 						   && ( ( !normalVariancePacked && normalVarianceOn != on ) || ( on && normalVarianceWanted )
 								|| ( normalVariancePacked && on && !normalVariancePackedChecked )		// review fix F6
@@ -1944,12 +1957,12 @@ bool idImage::PrepareSettingsReload()
 	const bool nvChanged = false;
 #endif
 
-	if( mipFilterChanged )
+	if( mipFilterChanged || hpNormalChanged )
 	{
 		opts.format = FMT_NONE;
 		opts.numLevels = 0;
 	}
-	return mipFilterChanged || nvChanged;
+	return mipFilterChanged || hpNormalChanged || nvChanged;
 }
 
 /*

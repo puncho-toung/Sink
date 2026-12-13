@@ -2270,8 +2270,8 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 	renderLight.bounceId = 0;				// WP-J29: the same ( its identity, derived again with the key )
 	renderLight.causticMode = 0;			// WP-J16: derived again by idLight::RestoreRenderLight from spawnArgs
 	renderLight.causticAmp8 = 0;
+	renderLight.noSpecularDiffuseOnly = false;
 	renderLight.bouncePad[0] = 0;
-	renderLight.bouncePad[1] = 0;
 	renderLight.mediaShadows = 0;			// WP-L1: reserved 0 in Phase 0
 	renderLight.fogAlbedoOwn = 0;			// TRACK J ( WP-J23 ): the same ( no key: the cvar's albedo; idLight reads its key again )
 	renderLight.dynamicShadowFlags = RL_DYNSHADOW_NONE;

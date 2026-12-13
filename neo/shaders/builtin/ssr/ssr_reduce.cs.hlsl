@@ -71,6 +71,18 @@ VK_IMAGE_FORMAT( "r32f" ) RWTexture2D<float> u_Out1 : register( u1 );
 VK_IMAGE_FORMAT( "r32f" ) RWTexture2D<float> u_Out2 : register( u2 );
 #endif
 #else
+#if PASS == 8
+#define FROXEL_FOG_SET 0
+#include "froxel_fog.inc.hlsl"
+Texture2D<float4> t_Source : register( t0 );
+Texture2D<float> t_Depth0 : register( t1 );
+Texture2D<float> t_SkyMask : register( t2 );
+VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Out0 : register( u0 );
+VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Out1 : register( u1 );
+VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Out2 : register( u2 );
+VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Out3 : register( u3 );
+VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_PprPrev : register( u4 );
+#else
 Texture2D<float4> t_Source : register( t0 );
 #if PASS == 2 || PASS == 3
 VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Dest : register( u0 );
@@ -82,6 +94,7 @@ VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Out3 : register( u3 );
 #else
 VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Out0 : register( u0 );
 VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Out1 : register( u1 );
+#endif
 #endif
 #endif
 // *INDENT-ON*
@@ -145,7 +158,10 @@ int SsrSpan( int texel, int level, int n )
 #if PASS == 4 || PASS == 5
 groupshared float s_DepthA[8][8];
 groupshared float s_DepthB[4][4];
-#elif PASS == 6 || PASS == 7
+#elif PASS == 6 || PASS == 7 || PASS == 8
+#if PASS == 8
+groupshared float4 s_Px[16][16];
+#endif
 groupshared float3 s_ColorA[8][8];
 groupshared float3 s_ColorB[4][4];
 
@@ -163,14 +179,20 @@ int2 SsrColorLevelDim( int vw, int vh, int level )
 	if( (p).x + 1 == (sz).x && (p).y + 1 == (sz).y ) { tex[int2( (p).x + 1, (p).y + 1 )] = (val); }
 #endif
 
+#if PASS == 8
+[numthreads( 16, 16, 1 )]
+#else
 [numthreads( 8, 8, 1 )]
+#endif
 void main( uint3 dispatchId : SV_DispatchThreadID
 #if PASS >= 4
 	, uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID
 #endif
 	)
 {
+#if PASS != 8
 	const int2 dst = int2( dispatchId.xy );
+#endif
 #if PASS == 0 || PASS == 1
 	if( dst.x >= g_Reduce.dstSize.x || dst.y >= g_Reduce.dstSize.y )
 	{
@@ -336,7 +358,8 @@ void main( uint3 dispatchId : SV_DispatchThreadID
 				const int2 p = s + int2( i, j );
 				if( p.x < vw && p.y < vh )
 				{
-					float3 v = t_Source.Load( int3( g_Reduce.origin.xy + p, 0 ) ).rgb;
+					const int2 srcPx = g_Reduce.origin.xy + p;
+					float3 v = t_Source.Load( int3( srcPx, 0 ) ).rgb;
 					if( g_Reduce.testScrub > 0.0 && p.y == 0 && ( p.x == 0 || p.x == 2 || p.x == 4 ) )
 					{
 						const float t = ( p.x == 0 ) ? asfloat( 0x7FC00000u ) : ( ( p.x == 2 ) ? asfloat( 0x7F800000u ) : -1.0 );
@@ -427,6 +450,165 @@ void main( uint3 dispatchId : SV_DispatchThreadID
 					if( p.x < sz2.x && p.y < sz2.y )
 					{
 						const float w = float( SsrSpan( p.x, 2, vw ) * SsrSpan( p.y, 2, vh ) );
+						sum += s_ColorA[j][i] * w;
+						weight += w;
+					}
+				}
+			}
+			const float3 val3 = SsrRoundR11G11B10( sum / max( weight, 1.0 ) );
+			SSR_WRITE_COLOR( u_Out3, gid, sz3, val3 );
+		}
+	}
+#elif PASS == 8
+	const uint2 tid = groupThreadId.xy;
+	const int2 gid = int2( groupId.xy );
+	const int2 p = int2( dispatchId.xy );
+	const int vw = g_Reduce.srcSize.z;
+	const int vh = g_Reduce.srcSize.w;
+	const int2 sz0 = SsrColorLevelDim( vw, vh, 0 );
+	const int2 sz1 = SsrColorLevelDim( vw, vh, 1 );
+	const int2 sz2 = SsrColorLevelDim( vw, vh, 2 );
+	const int2 sz3 = SsrColorLevelDim( vw, vh, 3 );
+	const bool writePpr = ( g_Reduce.origin.z & 1 ) != 0;
+	const bool unfog = ( g_Reduce.origin.z & 2 ) != 0 && froxelFogParms.fogParms.x > 0.0 && froxelFogParms.fogParms.y == 0.0;
+
+	if( p.x < vw && p.y < vh )
+	{
+		const int2 srcPx = g_Reduce.origin.xy + p;
+		float3 v = t_Source.Load( int3( srcPx, 0 ) ).rgb;
+		if( g_Reduce.testScrub > 0.0 && p.y == 0 && ( p.x == 0 || p.x == 2 || p.x == 4 ) )
+		{
+			const float t = ( p.x == 0 ) ? asfloat( 0x7FC00000u ) : ( ( p.x == 2 ) ? asfloat( 0x7F800000u ) : -1.0 );
+			v = float3( t, t, t );
+		}
+		float3 clean = float3( SsrScrub( v.r ), SsrScrub( v.g ), SsrScrub( v.b ) );
+		const float rawZ = ( writePpr || unfog ) ? t_Depth0.Load( int3( srcPx, 0 ) ) : 0.0;
+		if( unfog )
+		{
+			float viewDepth = FroxelFogViewDepth( rawZ );
+			if( t_SkyMask.Load( int3( srcPx, 0 ) ) > 0.5 )
+			{
+				viewDepth = 1e30;
+			}
+			const float4 fog = FroxelFogSamplePixel( float2( srcPx ) + 0.5, viewDepth );
+			clean = min( max( clean - fog.rgb, float3( 0.0, 0.0, 0.0 ) ) / max( fog.a, 0.02 ), g_Reduce.ceiling );
+		}
+		if( writePpr )
+		{
+#if ID_REVERSED_Z
+			const float prevZ = ( rawZ > 0.75 ) ? 0.0 : rawZ;
+#else
+			const float prevZ = ( rawZ < 0.25 ) ? 0.0 : rawZ;
+#endif
+			u_PprPrev[p] = float4( clean, prevZ );
+		}
+		s_Px[tid.y][tid.x] = float4( clean, 1.0 );
+	}
+	else
+	{
+		s_Px[tid.y][tid.x] = float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if( tid.x < 8u && tid.y < 8u )
+	{
+		const int2 dst0 = gid * 8 + int2( tid );
+		if( dst0.x < sz0.x && dst0.y < sz0.y )
+		{
+			float3 sum = float3( 0.0, 0.0, 0.0 );
+			float count = 0.0;
+			[unroll]
+			for( int j = 0; j < 2; j++ )
+			{
+				[unroll]
+				for( int i = 0; i < 2; i++ )
+				{
+					const float4 px = s_Px[tid.y * 2u + uint( j )][tid.x * 2u + uint( i )];
+					sum += px.rgb;
+					count += px.a;
+				}
+			}
+			const float3 val0 = SsrRoundR11G11B10( sum / max( count, 1.0 ) );
+			s_ColorA[tid.y][tid.x] = val0;
+			SSR_WRITE_COLOR( u_Out0, dst0, sz0, val0 );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if( tid.x < 4u && tid.y < 4u )
+	{
+		const int2 dst1 = gid * 4 + int2( tid );
+		if( dst1.x < sz1.x && dst1.y < sz1.y )
+		{
+			float3 sum = float3( 0.0, 0.0, 0.0 );
+			float weight = 0.0;
+			[unroll]
+			for( int j = 0; j < 2; j++ )
+			{
+				[unroll]
+				for( int i = 0; i < 2; i++ )
+				{
+					const int2 pc = dst1 * 2 + int2( i, j );
+					if( pc.x < sz0.x && pc.y < sz0.y )
+					{
+						const float w = float( SsrSpan( pc.x, 0, vw ) * SsrSpan( pc.y, 0, vh ) );
+						sum += s_ColorA[tid.y * 2u + uint( j )][tid.x * 2u + uint( i )] * w;
+						weight += w;
+					}
+				}
+			}
+			const float3 val1 = SsrRoundR11G11B10( sum / max( weight, 1.0 ) );
+			s_ColorB[tid.y][tid.x] = val1;
+			SSR_WRITE_COLOR( u_Out1, dst1, sz1, val1 );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if( tid.x < 2u && tid.y < 2u )
+	{
+		const int2 dst2 = gid * 2 + int2( tid );
+		if( dst2.x < sz2.x && dst2.y < sz2.y )
+		{
+			float3 sum = float3( 0.0, 0.0, 0.0 );
+			float weight = 0.0;
+			[unroll]
+			for( int j = 0; j < 2; j++ )
+			{
+				[unroll]
+				for( int i = 0; i < 2; i++ )
+				{
+					const int2 pc = dst2 * 2 + int2( i, j );
+					if( pc.x < sz1.x && pc.y < sz1.y )
+					{
+						const float w = float( SsrSpan( pc.x, 1, vw ) * SsrSpan( pc.y, 1, vh ) );
+						sum += s_ColorB[tid.y * 2u + uint( j )][tid.x * 2u + uint( i )] * w;
+						weight += w;
+					}
+				}
+			}
+			const float3 val2 = SsrRoundR11G11B10( sum / max( weight, 1.0 ) );
+			s_ColorA[tid.y][tid.x] = val2;
+			SSR_WRITE_COLOR( u_Out2, dst2, sz2, val2 );
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	if( tid.x == 0u && tid.y == 0u )
+	{
+		if( gid.x < sz3.x && gid.y < sz3.y )
+		{
+			float3 sum = float3( 0.0, 0.0, 0.0 );
+			float weight = 0.0;
+			[unroll]
+			for( int j = 0; j < 2; j++ )
+			{
+				[unroll]
+				for( int i = 0; i < 2; i++ )
+				{
+					const int2 pc = gid * 2 + int2( i, j );
+					if( pc.x < sz2.x && pc.y < sz2.y )
+					{
+						const float w = float( SsrSpan( pc.x, 2, vw ) * SsrSpan( pc.y, 2, vh ) );
 						sum += s_ColorA[j][i] * w;
 						weight += w;
 					}

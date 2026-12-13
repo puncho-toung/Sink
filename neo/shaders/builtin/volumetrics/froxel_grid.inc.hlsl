@@ -55,6 +55,7 @@ struct froxelConstants_t
 	float4 lgAtlas[4];		// [i]: tileParms
 	float4 lgAabbMin[4];	// [i]: xyz = portalArea globalBounds[0], w = 0
 	float4 lgAabbMax[4];	// [i]: xyz = portalArea globalBounds[1], w = 0
+	float4 prevViewOrigin;	// xyz = previous frame's eye in current renderOrigin-relative coordinates, w = 1 when valid and eye moved
 };
 
 cbuffer c_Froxel : register( b1 )
@@ -137,18 +138,9 @@ bool FroxelSliceMaskAllows( Texture2D<uint4> sliceMask, uint3 froxelId )
 // neighbours ( the apply's filter reads the neighbouring columns ), and one slice more ( it reads the two slices round a
 // pixel's depth ). columns is the columns kernel's texture ( froxel_columns.cs.hlsl; V4: shared by the inject and the
 // media pass )
-float FroxelColumnReach( Texture2D<float> columns, uint2 column )
+float FroxelColumnReach( Texture2D<float2> columns, uint2 column )
 {
-	float farthest = 0.0;
-	for( int dy = -1; dy <= 1; dy++ )
-	{
-		for( int dx = -1; dx <= 1; dx++ )
-		{
-			const int2 c = clamp( int2( column ) + int2( dx, dy ), int2( 0, 0 ), int2( froxel.gridSize.xy ) - 1 );
-			farthest = max( farthest, columns.Load( int3( c, 0 ) ) );
-		}
-	}
-	return ceil( FroxelSliceOfCurrent( farthest ) - 0.5 ) + 1.0;
+	return columns.Load( int3( column, 0 ) ).g;
 }
 
 #endif // FROXEL_GRID_INC_HLSL

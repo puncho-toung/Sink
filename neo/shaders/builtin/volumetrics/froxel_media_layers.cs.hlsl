@@ -33,7 +33,7 @@ cbuffer c_Layers : register( b0 )
 {
 	froxelLayerConstants_t layerConstants;
 };
-Texture2D<float> t_Columns : register( t1 );						// the farthest surface of each column ( froxel_columns.cs.hlsl )
+Texture2D<float2> t_Columns : register( t1 );						// the farthest surface of each column ( froxel_columns.cs.hlsl )
 StructuredBuffer<mediaGpuVolume_t> t_Volumes : register( t2 );		// the view's placed volumes ( renderer/MediaVolume.h )
 #if MEDIA_LAYERS_LOOK
 StructuredBuffer<mediaLayerStored_t> t_Layers : register( t3 );		// their layers ( the look bite: the M1c stride )
@@ -186,8 +186,9 @@ bool FroxelBlanketFast( mediaLayerCore_t L, float3 pa, float3 pb, float footprin
 	// stops: Neon's review ), rising by at most a quarter tail; with the top noise also short against its finest octave and the
 	// noise low against the tail ( its factor exp( lift / tail ) varies along the piece )
 	const float finest = L.edge.z * exp2( max( L.noise3.y - 1.0, 0.0 ) );
-	if( tail > 0.0 && zLo > max( hi + lift, lo + 0.5 * w ) + 1e-3 && zHi < hi - lift + 5.54 * tail && zHi - zLo <= 0.25 * tail
-			&& ( L.edge.x <= 0.0 || ( uint( L.noise3.x ) == MEDIA_NOISE_FBM && L.edge.x <= 0.25 * tail && length( pb.xy - pa.xy ) * finest <= 0.125 ) ) )
+	if( tail > 0.0 && zLo > max( hi + lift, lo + 0.5 * w ) + 1e-3 && zHi < hi - lift + 5.54 * tail
+			&& ( L.edge.x <= 0.0 || ( ( uint( L.noise3.x ) == MEDIA_NOISE_FBM || uint( L.noise3.x ) == MEDIA_NOISE_STEERABLE )
+				&& ( L.edge.x <= 0.1 * tail || ( L.edge.x <= 0.25 * tail && length( pb.xy - pa.xy ) * finest <= 0.125 ) ) ) ) )
 	{
 		const float3 mid = 0.5 * ( pa + pb );
 		float ceiling = hi;
@@ -195,7 +196,11 @@ bool FroxelBlanketFast( mediaLayerCore_t L, float3 pa, float3 pb, float footprin
 		{
 			ceiling += min( 2.0 * L.shape.w, L.edge.x ) * ( MediaLayerEdgeNoise( L, mid.x, mid.y, footprintH ) - 0.5 + L.edge2.x );		// the core's thin-layer scale ( Neon )
 		}
-		tau = L.span.z * len * exp( -max( mid.z - ceiling, 0.0 ) / tail );
+		const float h0 = max( zLo - ceiling, 0.0 );
+		const float h1 = max( zHi - ceiling, 0.0 );
+		const float dh = h1 - h0;
+		const float avgExp = ( dh > 1e-3 * tail ) ? ( tail / dh ) * ( exp( -h0 / tail ) - exp( -h1 / tail ) ) : exp( -0.5 * ( h0 + h1 ) / tail );
+		tau = L.span.z * len * avgExp;
 		return true;
 	}
 	return false;
@@ -234,24 +239,28 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 #if MEDIA_LAYERS_FIELD
 	g_MediaTopHeld = layerConstants.field.y > 0.0;		// WP-B1b
 #endif
-	const uint lane = groupThreadId.y * 8 + groupThreadId.x;
-	if( lane < 2 )
+	uint2 hits = uint2( 0u, 0u );
+	float sliceNear = 0.0;
+	float sliceFar = 0.0;
+	if( count > 0u )
 	{
-		s_Hits[ lane ] = 0;
-	}
-	GroupMemoryBarrierWithGroupSync();
-	{
-		const float sliceNear = FroxelSliceFar( float( froxelId.z ) - 1.0 );
-		const float sliceFar = FroxelSliceFar( float( froxelId.z ) );
+		const uint lane = groupThreadId.y * 8 + groupThreadId.x;
+		if( lane < 2 )
+		{
+			s_Hits[ lane ] = 0;
+		}
+		GroupMemoryBarrierWithGroupSync();
+		sliceNear = FroxelSliceFar( float( froxelId.z ) - 1.0 );
+		sliceFar = FroxelSliceFar( float( froxelId.z ) );
 		// the sphere grown by half the widest footprint that widens a layer's softness at the slice's far face
 		const float pad = min( sliceFar * max( froxel.rayParms.x, froxel.rayParms.y ), 0.5 * layerConstants.parms.w );
 		if( lane < count && !FroxelGroupMissesSlab( t_Volumes[ lane ].sphere + float4( 0.0, 0.0, 0.0, pad ), groupId, sliceNear, sliceFar ) )
 		{
 			InterlockedOr( s_Hits[ lane >> 5 ], 1u << ( lane & 31 ) );
 		}
+		GroupMemoryBarrierWithGroupSync();
+		hits = uint2( s_Hits[0], s_Hits[1] );
 	}
-	GroupMemoryBarrierWithGroupSync();
-	uint2 hits = uint2( s_Hits[0], s_Hits[1] );
 
 	if( any( froxelId >= uint3( froxel.gridSize.xyz ) ) )
 	{
@@ -268,8 +277,8 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	// the column's centre ray through the slice
 	const float2 lateral = FroxelColumnLateral( float2( froxelId.xy ) + 0.5 );
 	const float3 ray = froxel.viewForward.xyz + lateral.x * froxel.viewRight.xyz - lateral.y * froxel.viewUp.xyz;
-	const float nearDepth = FroxelSliceFar( float( froxelId.z ) - 1.0 );
-	const float farDepth = FroxelSliceFar( float( froxelId.z ) );
+	const float nearDepth = ( count > 0u ) ? sliceNear : FroxelSliceFar( float( froxelId.z ) - 1.0 );
+	const float farDepth = ( count > 0u ) ? sliceFar : FroxelSliceFar( float( froxelId.z ) );
 	const float centreDepth = FroxelSliceFar( float( froxelId.z ) - 0.5 );
 	const float3 p0 = froxel.viewOrigin.xyz + nearDepth * ray;
 	const float3 p1 = froxel.viewOrigin.xyz + farDepth * ray;
@@ -296,9 +305,9 @@ void main( uint3 threadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupT
 	float hitT = -1.0;		// the centre's surface along this froxel's piece ( 1 its far end, past 1 beyond it ); < 0 none
 	if( layerConstants.debug.y > 0.0 && froxel.skipParms.x > 0.0 )
 	{
-		const float farthest = t_Columns.Load( int3( froxelId.xy, 0 ) );
+		const float farthest = t_Columns.Load( int3( froxelId.xy, 0 ) ).r;
 		float hit = farthest;
-		if( layerConstants.debug.y < 1.5 )
+		if( layerConstants.debug.y < 1.5 && farthest > nearDepth )
 		{
 			const uint side = uint( froxel.skipParms.y );
 			const uint2 inView = min( froxelId.xy * side + side / 2, uint2( froxel.skipParms.zw ) - 1 );

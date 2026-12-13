@@ -64,7 +64,8 @@ enum
 	RLF_CAUSTIC_SLOT_MASK	= ( 7u << 16 ),
 	RLF_FOG_NOGLOW			= BIT( 26 ),	// WP-J21: the light's spawnarg "emit_glow" 0 ( renderLight_t::noGlow ): its fog gives the bloom no glow
 	RLF_LIGHTFROXEL			= BIT( 27 ),	// WP-L1: light has a LightFroxelPass media transmittance volume ( ids.w = row + 1 on non-fog lights )
-	RLF_SHADOW_BODY			= BIT( 28 )		// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
+	RLF_SHADOW_BODY			= BIT( 28 ),	// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
+	RLF_BOUNCE_NOSPEC		= BIT( 29 )		// diffuse-only bounce VPL: zeroes direct specular while preserving PBR diffuseColor = baseColor * ( 1 - metallic )
 };
 
 const int MAX_RECORD_LIGHTS = 1024;

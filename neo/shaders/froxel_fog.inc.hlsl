@@ -30,10 +30,14 @@ struct froxelFogParms_t
 	float4 reserved;		// xy = 1 / the fog view's size in pixels, zw = the volume UV of the view's last column and row: the lookup stays inside the view's grid
 	// V8 ( B2 ): where the view's bounded media can be seen. Zeros ( the fog-off parms ) test nothing
 	float4 boundsRect;		// xy = the top-left, zw = the bottom-right corner, in the fog view's screen UV, of the rectangle outside which the lookup reads only clear air
-	float4 boundsParms;		// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air, z = 1 / FROXEL_STORE_SCALE, w = 0
+	float4 boundsParms;		// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air, z = 1 / FROXEL_STORE_SCALE, w = r_ssrFogAttenuate ( 1 / 0 )
 	// WP-R4: guard-sliced piecewise log-depth warp ( matches VolumetricFogPass_cb.h )
 	float4 warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = 0
 	float4 warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
+	// Shared reflected-ray froxel + analytic fog fallback ( matches VolumetricFogPass_cb.h )
+	float4 clipFromWorld[4];
+	float4 reflFog0;		// x = heightSigmaT, y = heightTopRelZ, z = invHeightFalloff, w = globalSigmaT
+	float4 reflFog1;		// xyz = ambientL0 * effectiveAlbedo, w = fogFarDist ( > 0 when analytic fallback active )
 };
 
 VK_BINDING( 257, FROXEL_FOG_SET )
@@ -166,6 +170,110 @@ float4 FroxelFogTranslucent( float4 color, float4 fog, float kind )
 float4 FroxelFogSamplePixel( float2 svPosition, float viewDepth )
 {
 	return FroxelFogSample( FroxelFogScreenUV( svPosition ), viewDepth );
+}
+
+// Shared volumetric fog segment march along reflected ray p0 -> p1 ( render-origin-relative )
+void FroxelMarchReflectedSegment( Texture3D<float4> froxelResolved, float3 p0, float3 p1, int numSteps, out float3 outInScatter, out float outTransmittance )
+{
+	outInScatter = float3( 0.0, 0.0, 0.0 );
+	outTransmittance = 1.0;
+	if( froxelFogParms.boundsParms.w <= 0.0 || froxelFogParms.fogParms.y != 0.0 )
+	{
+		return;
+	}
+	const float rayLen = length( p1 - p0 );
+	if( !( rayLen > 1e-3 ) )
+	{
+		return;
+	}
+
+	const float4 h0 = float4( p0, 1.0 );
+	const float4 h1 = float4( p1, 1.0 );
+	const float4 c0 = float4(
+		dot( froxelFogParms.clipFromWorld[0], h0 ),
+		dot( froxelFogParms.clipFromWorld[1], h0 ),
+		dot( froxelFogParms.clipFromWorld[2], h0 ),
+		dot( froxelFogParms.clipFromWorld[3], h0 ) );
+	const float4 c1 = float4(
+		dot( froxelFogParms.clipFromWorld[0], h1 ),
+		dot( froxelFogParms.clipFromWorld[1], h1 ),
+		dot( froxelFogParms.clipFromWorld[2], h1 ),
+		dot( froxelFogParms.clipFromWorld[3], h1 ) );
+
+	const int steps = max( numSteps, 1 );
+	const float wNear = max( abs( froxelFogParms.depthParms.z ) * 1.01, 1e-3 );
+	const float ds = rayLen / float( steps );
+	const float invStoreScale = froxelFogParms.boundsParms.z;
+	const bool bounded = froxelFogParms.boundsParms.x > 0.0;
+	const bool hasFallback = ( froxelFogParms.reflFog1.w > 0.0 );
+
+	float3 segInScatter = float3( 0.0, 0.0, 0.0 );
+	float segT = 1.0;
+	const float4 cStep = ( c1 - c0 ) / float( steps );
+	float4 c = c0 + cStep * 0.5;
+	const float uStep = 1.0 / float( steps );
+	float u = 0.5 * uStep;
+	for( int stepIdx = 0; stepIdx < steps; ++stepIdx, c += cStep, u += uStep )
+	{
+		float froxelSigmaT = 0.0;
+		float3 froxelScatter = float3( 0.0, 0.0, 0.0 );
+		float frustumW = 0.0;
+		bool rawEmpty = false;
+
+		const float viewDepth = c.w;
+		if( viewDepth > wNear && invStoreScale > 0.0 )
+		{
+			const float s = FroxelSliceOfWarped( viewDepth, froxelFogParms.depthParms.x, froxelFogParms.depthParms.y, froxelFogParms.warpParms, froxelFogParms.warpSeg );
+			if( s < froxelFogParms.volumeParms.z )
+			{
+				const float2 uv = float2( 0.5 + 0.5 * c.x / viewDepth, 0.5 - 0.5 * c.y / viewDepth );
+				const float edgeDist = min( min( uv.x, 1.0 - uv.x ), min( uv.y, 1.0 - uv.y ) );
+				if( edgeDist > 0.0 )
+				{
+					const float depthFade = 1.0 - smoothstep( froxelFogParms.volumeParms.z * 0.92, froxelFogParms.volumeParms.z, s );
+					frustumW = smoothstep( 0.0, 0.05, edgeDist ) * depthFade;
+					if( !bounded || ( all( uv >= froxelFogParms.boundsRect.xy ) && all( uv <= froxelFogParms.boundsRect.zw ) && s >= froxelFogParms.boundsParms.y ) )
+					{
+						const float3 uvw = float3( min( saturate( uv ) * froxelFogParms.volumeParms.xy, froxelFogParms.reserved.zw ), s * froxelFogParms.volumeParms.w );
+						const float4 raw = froxelResolved.SampleLevel( s_FroxelLinearClamp, uvw, 0.0 );
+						if( hasFallback && raw.a <= 1e-6 )
+						{
+							rawEmpty = true;
+						}
+						else
+						{
+							froxelSigmaT = max( raw.a, 0.0 ) * invStoreScale;
+							froxelScatter = max( raw.rgb, 0.0 ) * invStoreScale;
+						}
+					}
+				}
+			}
+		}
+
+		float fbSigmaT = 0.0;
+		float3 fbScatter = float3( 0.0, 0.0, 0.0 );
+		if( hasFallback && ( rawEmpty || frustumW < 0.999 ) && ( u * rayLen ) <= froxelFogParms.reflFog1.w )
+		{
+			const float relZ = lerp( p0.z, p1.z, u );
+			fbSigmaT = froxelFogParms.reflFog0.w + froxelFogParms.reflFog0.x * exp( -max( relZ - froxelFogParms.reflFog0.y, 0.0 ) * froxelFogParms.reflFog0.z );
+			fbScatter = fbSigmaT * froxelFogParms.reflFog1.rgb;
+			if( rawEmpty && fbSigmaT > 1e-6 )
+			{
+				frustumW = 0.0;
+			}
+		}
+
+		const float sigmaT = lerp( fbSigmaT, froxelSigmaT, frustumW );
+		const float3 scatter = lerp( fbScatter, froxelScatter, frustumW );
+		const float tau = sigmaT * ds;
+		const float slabT = exp( -tau );
+		const float slabW = ( tau > 1e-2 ) ? ( 1.0 - slabT ) / max( sigmaT, 1e-7 ) : ds * ( 1.0 - tau * ( 0.5 - tau / 6.0 ) );
+		segInScatter += segT * scatter * slabW;
+		segT *= slabT;
+	}
+
+	outInScatter = segInScatter;
+	outTransmittance = segT;
 }
 
 #endif // FROXEL_FOG_INC_HLSL

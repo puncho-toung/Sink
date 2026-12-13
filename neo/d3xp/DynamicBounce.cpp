@@ -562,6 +562,7 @@ void idDynamicBounceSystem::PushSlotLight( bounceSlot_t& slot )
 	rl.axis[2] = up;
 
 	rl.pointLight = false;
+	rl.noSpecularDiffuseOnly = true;
 	rl.noShadows = !slot.castsShadow;
 	rl.forceShadows = slot.castsShadow;
 	rl.volumetricMode = 2;

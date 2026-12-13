@@ -62,10 +62,11 @@ cbuffer c_Ssr : register( b0 )
 #if PASS == 0 || PASS == 3
 #define FROXEL_FOG_SET 0
 #include "froxel_fog.inc.hlsl"
-Texture2D<float>	t_Depth0	: register( t0 );	// _cszBuffer mip 0: the single-sampled depth, the render size
-Texture2D<float>	t_DepthPyr	: register( t1 );	// _ssrDepth: pixel levels 1 .. 7 in mips 0 .. 6, the view's cells
-Texture2D<float4>	t_Normals	: register( t2 );	// _currentNormals: rgb the normal * 0.5 + 0.5, a the roughness ( 1 untagged )
-Texture2D<float4>	t_Chain		: register( t3 );	// _ssrColor: last frame's picture, 6 levels
+Texture2D<float>	t_Depth0		: register( t0 );	// _cszBuffer mip 0: the single-sampled depth, the render size
+Texture2D<float>	t_DepthPyr		: register( t1 );	// _ssrDepth: pixel levels 1 .. 7 in mips 0 .. 6, the view's cells
+Texture2D<float4>	t_Normals		: register( t2 );	// _currentNormals: rgb the normal * 0.5 + 0.5, a the roughness ( 1 untagged )
+Texture2D<float4>	t_Chain			: register( t3 );	// _ssrColor: last frame's picture, 6 levels
+Texture2D<float>	t_PrevDepthPyr	: register( t4 );	// _ssrDepth prev: last frame's nearest-depth pyramid
 Texture3D<float4>	t_FroxelResolved : register( t16 );	// WP-R7: m_Resolved[m_ResolvedIndex] ( sigma_s * L_in, sigma_t ) * storeScale
 SamplerState		s_LinearClamp : register( s0 );
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Out : register( u0 );	// _ssrTrace
@@ -168,9 +169,10 @@ float	SsrThickness( float sceneDistance )
 // TRACK K ( K5b ): a level-0 candidate is a hit only on a surface that faces the ray, and, within 2 pixels of the ray's start,
 // only on another surface than the start's ( its normal turned by more than about 18 degrees ). A candidate that is not goes on
 // marching: before K5b the trace stopped there and wrote nothing ( black dashes where a floor ray met the wall at its foot )
-bool	SsrAcceptHit( float3 o, int2 cell, float2 hitXY, float3 dirWorld, float3 startNormal )
+bool	SsrAcceptHit( float3 o, int2 cell, float2 hitXY, float3 dirWorld, float3 startNormal, out float3 outHitNormal )
 {
 	const float3 n = SsrLoadNormalRoughness( cell ).xyz;
+	outHitNormal = n;
 	if( !( dot( n, dirWorld ) <= 0.0 ) )
 	{
 		return false;							// the back of a surface: the ray leaves it ( a positive test: NaN fails it )
@@ -187,11 +189,12 @@ bool	SsrAcceptHit( float3 o, int2 cell, float2 hitXY, float3 dirWorld, float3 st
 // r_ssrTraceSteps, and the march does not climb again into the cell it just failed in. Before K5b a ray grazing a surface spent
 // every second step on such a climb, and rays from the foot of a mirror pillar ran out of steps ( one in two, by the start's
 // sub-pixel phase: the dashes ). The loop is bounded: a failed climb follows a step or a descent, so at most 2 x the steps + 8
-bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out float3 hitPos, out float hitT )
+bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out float3 hitPos, out float hitT, out float3 outHitNormal, out int2 outHitCell )
 {
 	const float3 invD = float3( SsrSafeRcp( d.x ), SsrSafeRcp( d.y ), SsrSafeRcp( d.z ) );
 	const float2 exitSide = float2( d.x >= 0.0 ? 1.0 : 0.0, d.y >= 0.0 ? 1.0 : 0.0 );
 	const float2 overshoot = float2( d.x >= 0.0 ? 0.005 : -0.005, d.y >= 0.0 ? 0.005 : -0.005 );
+	const float2 ovStep = overshoot * invD.xy;
 	const float2 cellMax = g_Ssr.viewSize.xy - 0.001;
 	const int maxLevel = g_Ssr.parms3.y;
 
@@ -200,12 +203,13 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 	int2 blockCell = int2( 0, 0 );
 	float t;
 	{
-		const float2 exitPlane = floor( o.xy ) + exitSide + overshoot;
-		const float2 te = ( exitPlane - o.xy ) * invD.xy;
+		const float2 te = ( floor( o.xy ) + exitSide - o.xy ) * invD.xy + ovStep;
 		t = min( te.x, te.y );
 	}
 
 	bool found = false;
+	outHitNormal = float3( 0.0, 0.0, 0.0 );
+	outHitCell = int2( -1, -1 );
 	const int iterations = g_Ssr.parms3.x;
 	int budget = iterations;
 	[loop]
@@ -217,19 +221,20 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 		{
 			break;							// left the view ( Neon's review, 1 )
 		}
-		const float size = float( 1u << uint( level ) );
-		const float2 cell = floor( p.xy / size );
-		const float surfaceZ = SsrLoadHiZ( int2( cell ), level );
+		const uint uLevel = uint( level );
+		const int2 cellInt = int2( p.xy ) >> uLevel;
+		const float surfaceZ = SsrLoadHiZ( cellInt, level );
 
-		const float2 exitPlane = ( cell + exitSide ) * size + overshoot;
-		const float2 te = ( exitPlane - o.xy ) * invD.xy;
+		const float size = float( 1u << uLevel );
+		const float2 cell = float2( cellInt );
+		const float2 teExact = ( ( cell + exitSide ) * size - o.xy ) * invD.xy;
+		const float tExitExact = min( teExact.x, teExact.y );
+		const float2 te = teExact + ovStep;
 		const float tExit = min( te.x, te.y );
 		// review K-b ( Neon 1, 2 ): a ray whose depth step lies inside SsrSafeRcp's clamp ( |d.z| <= 1e-7 ) does not reach a
 		// surface by depth ( its clamped reciprocal put the crossing BEFORE t ), and a crossing never lies before t; the cell
 		// is left at its exact exit, not the overshot one, so a crossing in the overshoot strip belongs to the next cell
 		const float tSurface = ( d.z < -1e-7 ) ? max( ( surfaceZ - o.z ) * invD.z, t ) : 3.4e38;
-		const float2 teExact = ( ( cell + exitSide ) * size - o.xy ) * invD.xy;
-		const float tExitExact = min( teExact.x, teExact.y );
 
 		if( SSR_IsNearer( p.z, surfaceZ ) )
 		{
@@ -240,7 +245,7 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 				if( up == blockLevel )
 				{
 					const float2 q = o.xy + d.xy * t;
-					if( all( int2( floor( q / float( 1u << uint( up ) ) ) ) == blockCell ) )
+					if( all( ( int2( q ) >> uint( up ) ) == blockCell ) )
 					{
 						up = level;				// the cell a climb just failed in ( K5b )
 					}
@@ -255,10 +260,13 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 				}
 				if( level == 0 )
 				{
-					if( SsrAcceptHit( o, int2( cell ), o.xy + d.xy * tSurface, dirWorld, startNormal ) )
+					float3 candNormal;
+					if( SsrAcceptHit( o, cellInt, o.xy + d.xy * tSurface, dirWorld, startNormal, candNormal ) )
 					{
 						t = tSurface;
 						found = true;
+						outHitNormal = candNormal;
+						outHitCell = cellInt;
 						break;
 					}
 					t = tExit;					// not a hit: on past it ( K5b )
@@ -271,7 +279,7 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 		else if( level > 0 )
 		{
 			blockLevel = level;					// a failed climb: no step spent ( K5b )
-			blockCell = int2( cell );
+			blockCell = cellInt;
 			budget++;
 			level--;
 		}
@@ -279,12 +287,23 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 		{
 			const float sceneDistance = SSR_Distance( surfaceZ );
 			const float behind = SSR_Distance( p.z ) - sceneDistance;
-			if( behind <= SsrThickness( sceneDistance ) && SsrAcceptHit( o, int2( cell ), p.xy, dirWorld, startNormal ) )
+			float3 candNormal;
+			if( behind <= SsrThickness( sceneDistance ) && SsrAcceptHit( o, cellInt, p.xy, dirWorld, startNormal, candNormal ) )
 			{
 				found = true;
+				outHitNormal = candNormal;
+				outHitCell = cellInt;
 				break;
 			}
-			t = tExit;
+			if( behind > SsrThickness( sceneDistance ) * 3.0 )
+			{
+				const float stride = 3.0 / max( max( abs( d.x ), abs( d.y ) ), 1e-4 );
+				t = max( tExit, t + stride );
+			}
+			else
+			{
+				t = tExit;
+			}
 		}
 		else
 		{
@@ -302,6 +321,252 @@ float	SsrEdgeFade( float2 px, float2 size )
 	return smoothstep( 0.0, border, px.x ) * ( 1.0 - smoothstep( size.x - border, size.x, px.x ) ) *
 		   smoothstep( 0.0, border, px.y ) * ( 1.0 - smoothstep( size.y - border, size.y, px.y ) );
 }
+
+#if PASS == 0
+float SsrLoadDepth0Safe( int2 pixel, int2 viewDim )
+{
+	return SsrLoadDepth0( clamp( pixel, int2( 0, 0 ), viewDim - 1 ) );
+}
+
+float SsrDepthPyrQuadMax( float2 srcCrd, int mip, int2 viewDim )
+{
+	const int m = clamp( mip, 0, g_Ssr.parms3.w );
+	const uint sh = uint( m + 1 );
+	const float scale = float( 1u << sh );
+	const int2 maxCell = max( int2( 0, 0 ), ( viewDim - 1 ) >> sh );
+	const int2 c00 = int2( floor( srcCrd / scale - 0.5 ) );
+	float zMax = 0.0;
+	[unroll]
+	for( int qy = 0; qy < 2; ++qy )
+	{
+		[unroll]
+		for( int qx = 0; qx < 2; ++qx )
+		{
+			const int2 cell = clamp( c00 + int2( qx, qy ), int2( 0, 0 ), maxCell );
+			zMax = max( zMax, t_DepthPyr.Load( int3( cell, m ) ) );
+		}
+	}
+	return zMax;
+}
+
+float SsrPrevDepthPyrQuadMax( float2 prevCrd, int mip, int2 prevDim )
+{
+	const int m = clamp( mip, 0, g_Ssr.parms3.w );
+	const uint sh = uint( m + 1 );
+	const float scale = float( 1u << sh );
+	const int2 maxCell = max( int2( 0, 0 ), ( prevDim - 1 ) >> sh );
+	const int2 c00 = int2( floor( prevCrd / scale - 0.5 ) );
+	float zMax = 0.0;
+	[unroll]
+	for( int qy = 0; qy < 2; ++qy )
+	{
+		[unroll]
+		for( int qx = 0; qx < 2; ++qx )
+		{
+			const int2 cell = clamp( c00 + int2( qx, qy ), int2( 0, 0 ), maxCell );
+			zMax = max( zMax, t_PrevDepthPyr.Load( int3( cell, m ) ) );
+		}
+	}
+	return zMax;
+}
+
+float3 SsrSampleChainSafe( float2 hitCrd, float hitZ, float2 q, float prevExpZ, float radiusPixels, float level, out bool sampleValid )
+{
+	const int2 viewDim = max( int2( 1, 1 ), int2( g_Ssr.viewSize.xy ) );
+	const int2 prevDim = max( int2( 1, 1 ), int2( g_Ssr.chain.xy ) );
+	const int2 srcInt = clamp( int2( floor( hitCrd ) ), int2( 0, 0 ), viewDim - 1 );
+	const float zL = SsrLoadDepth0Safe( srcInt + int2( -1,  0 ), viewDim );
+	const float zR = SsrLoadDepth0Safe( srcInt + int2(  1,  0 ), viewDim );
+	const float zU = SsrLoadDepth0Safe( srcInt + int2(  0, -1 ), viewDim );
+	const float zD = SsrLoadDepth0Safe( srcInt + int2(  0,  1 ), viewDim );
+	float dzdx = 0.0;
+	if( zL > 0.0 && zR > 0.0 )
+	{
+		dzdx = ( abs( zR - hitZ ) < abs( hitZ - zL ) ) ? ( zR - hitZ ) : ( hitZ - zL );
+	}
+	else if( zR > 0.0 ) { dzdx = zR - hitZ; }
+	else if( zL > 0.0 ) { dzdx = hitZ - zL; }
+	float dzdy = 0.0;
+	if( zU > 0.0 && zD > 0.0 )
+	{
+		dzdy = ( abs( zD - hitZ ) < abs( hitZ - zU ) ) ? ( zD - hitZ ) : ( hitZ - zU );
+	}
+	else if( zD > 0.0 ) { dzdy = zD - hitZ; }
+	else if( zU > 0.0 ) { dzdy = hitZ - zU; }
+	const float maxSlope = 0.05 * hitZ;
+	dzdx = clamp( dzdx, -maxSlope, maxSlope );
+	dzdy = clamp( dzdy, -maxSlope, maxSlope );
+	const float slopeSum = abs( dzdx ) + abs( dzdy );
+
+	const float prevZScale = prevExpZ / max( hitZ, 1e-6 );
+	const float prevSlopeSum = slopeSum * prevZScale;
+	const int2 maxPrevCell0 = max( int2( 0, 0 ), ( prevDim - 1 ) >> 1u );
+	const int2 maxCell0 = max( int2( 0, 0 ), ( viewDim - 1 ) >> 1u );
+	const int2 maxChainCell0 = max( int2( 0, 0 ), ( int2( g_Ssr.chain.xy ) - 1 ) >> 1u );
+
+	if( level <= 1e-4 )
+	{
+		float3 sumC0 = float3( 0.0, 0.0, 0.0 );
+		float sumW0 = 0.0;
+		const float2 f = q * 0.5 - 0.5;
+		const int2 c00 = int2( floor( f ) );
+		const float2 ff = f - float2( c00 );
+		const int2 s00 = int2( floor( hitCrd * 0.5 - 0.5 ) );
+		const float zMax0 = min( hitZ + slopeSum * 2.0, hitZ * 1.35 ) * 1.15;
+		const float prevMax0 = min( prevExpZ + prevSlopeSum * 2.0, prevExpZ * 1.35 ) * 1.15;
+		[unroll]
+		for( int qy = 0; qy < 2; ++qy )
+		{
+			[unroll]
+			for( int qx = 0; qx < 2; ++qx )
+			{
+				const int2 sc = clamp( s00 + int2( qx, qy ), int2( 0, 0 ), maxCell0 );
+				const float zCell = t_DepthPyr.Load( int3( sc, 0 ) );
+				const int2 tc = clamp( c00 + int2( qx, qy ), int2( 0, 0 ), maxChainCell0 );
+				const float prevZCell = t_PrevDepthPyr.Load( int3( clamp( tc, int2( 0, 0 ), maxPrevCell0 ), 0 ) );
+				if( zCell > 0.0 && zCell <= zMax0 && zCell >= hitZ * 0.65
+					&& prevZCell > SSR_DEPTH_FAR && prevZCell <= prevMax0 && prevZCell >= prevExpZ * 0.65 )
+				{
+					const float wx = ( qx == 0 ) ? ( 1.0 - ff.x ) : ff.x;
+					const float wy = ( qy == 0 ) ? ( 1.0 - ff.y ) : ff.y;
+					const float wb = max( wx * wy, 1e-4 );
+					sumC0 += t_Chain.Load( int3( tc, 0 ) ).rgb * wb;
+					sumW0 += wb;
+				}
+			}
+		}
+		if( sumW0 > 1e-4 )
+		{
+			sampleValid = true;
+			return sumC0 / sumW0;
+		}
+		sampleValid = false;
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	const float diskRadius = clamp( 1.5 * radiusPixels, 1.5, 48.0 );
+	const int mCheck = clamp( int( ceil( level ) ), 0, g_Ssr.parms3.w );
+	const float pyrFootprint = float( 1u << uint( mCheck + 1 ) );
+	const float zExpPyrMax = min( hitZ + slopeSum * pyrFootprint, hitZ * 1.35 );
+	const float2 chainPerSrc = g_Ssr.chain.xy * g_Ssr.viewSize.zw;
+
+	bool fastChainOk = ( SsrDepthPyrQuadMax( hitCrd, mCheck, viewDim ) <= zExpPyrMax * 1.15 );
+	if( fastChainOk )
+	{
+		const float zc0 = SsrLoadDepth0Safe( int2( floor( hitCrd + float2(  diskRadius, 0.0 ) ) ), viewDim );
+		const float zc1 = SsrLoadDepth0Safe( int2( floor( hitCrd + float2( -diskRadius, 0.0 ) ) ), viewDim );
+		const float zc2 = SsrLoadDepth0Safe( int2( floor( hitCrd + float2( 0.0,  diskRadius ) ) ), viewDim );
+		const float zc3 = SsrLoadDepth0Safe( int2( floor( hitCrd + float2( 0.0, -diskRadius ) ) ), viewDim );
+		const float minCardZ = min( min( zc0, zc1 ), min( zc2, zc3 ) );
+		const float maxCardZ = max( max( zc0, zc1 ), max( zc2, zc3 ) );
+		const float zExpDiskMin = max( hitZ - slopeSum * diskRadius, hitZ * 0.65 );
+		const float zExpDiskMax = min( hitZ + slopeSum * diskRadius, hitZ * 1.35 );
+		fastChainOk = ( minCardZ > 0.0 ) && ( minCardZ >= zExpDiskMin * 0.85 ) && ( maxCardZ <= zExpDiskMax * 1.15 );
+	}
+	if( fastChainOk )
+	{
+		const float prevZPyrMax = SsrPrevDepthPyrQuadMax( q, mCheck, prevDim );
+		const float prevExpPyrMax = min( prevExpZ + prevSlopeSum * pyrFootprint, prevExpZ * 1.35 );
+		fastChainOk = ( prevZPyrMax <= prevExpPyrMax * 1.15 );
+	}
+	if( fastChainOk )
+	{
+		const int2 qCell0 = clamp( int2( floor( q * 0.5 ) ), int2( 0, 0 ), maxPrevCell0 );
+		const float prevZCenter = t_PrevDepthPyr.Load( int3( qCell0, 0 ) );
+		fastChainOk = ( prevZCenter > SSR_DEPTH_FAR )
+			&& ( prevZCenter <= min( prevExpZ + prevSlopeSum * 2.0, prevExpZ * 1.35 ) * 1.15 )
+			&& ( prevZCenter >= prevExpZ * 0.65 );
+	}
+	if( fastChainOk )
+	{
+		const float2 prevDiskR = diskRadius * chainPerSrc;
+		const float pzc0 = t_PrevDepthPyr.Load( int3( clamp( int2( floor( ( q + float2(  prevDiskR.x, 0.0 ) ) * 0.5 ) ), int2( 0, 0 ), maxPrevCell0 ), 0 ) );
+		const float pzc1 = t_PrevDepthPyr.Load( int3( clamp( int2( floor( ( q + float2( -prevDiskR.x, 0.0 ) ) * 0.5 ) ), int2( 0, 0 ), maxPrevCell0 ), 0 ) );
+		const float pzc2 = t_PrevDepthPyr.Load( int3( clamp( int2( floor( ( q + float2( 0.0,  prevDiskR.y ) ) * 0.5 ) ), int2( 0, 0 ), maxPrevCell0 ), 0 ) );
+		const float pzc3 = t_PrevDepthPyr.Load( int3( clamp( int2( floor( ( q + float2( 0.0, -prevDiskR.y ) ) * 0.5 ) ), int2( 0, 0 ), maxPrevCell0 ), 0 ) );
+		const float minPrevCardZ = min( min( pzc0, pzc1 ), min( pzc2, pzc3 ) );
+		const float maxPrevCardZ = max( max( pzc0, pzc1 ), max( pzc2, pzc3 ) );
+		fastChainOk = ( minPrevCardZ > SSR_DEPTH_FAR )
+			&& ( minPrevCardZ >= max( prevExpZ - prevSlopeSum * diskRadius, prevExpZ * 0.65 ) * 0.85 )
+			&& ( maxPrevCardZ <= min( prevExpZ + prevSlopeSum * diskRadius, prevExpZ * 1.35 ) * 1.15 );
+	}
+	if( fastChainOk )
+	{
+		const float2 directUV = clamp( q, float2( 0.5, 0.5 ), g_Ssr.chain.xy - 0.5 ) * g_Ssr.chain.zw;
+		sampleValid = true;
+		return t_Chain.SampleLevel( s_LinearClamp, directUV, level ).rgb;
+	}
+
+	const float subLevel = max( level - 1.8, 0.0 );
+	const int subMip = clamp( int( ceil( subLevel ) ), 0, g_Ssr.parms3.w );
+	const float subFootprint = float( 1u << uint( subMip + 1 ) );
+	const uint subSh = uint( subMip + 1 );
+	const int2 maxSubCell = max( int2( 0, 0 ), ( prevDim - 1 ) >> subSh );
+
+	float3 sumC = float3( 0.0, 0.0, 0.0 );
+	float sumW = 0.0;
+	static const int VOGEL_TAPS = 8;
+	[loop]
+	for( int k = 0; k < VOGEL_TAPS; ++k )
+	{
+		const float fracK = ( float( k ) + 0.5 ) / float( VOGEL_TAPS );
+		const float r = diskRadius * sqrt( fracK );
+		const float theta = float( k ) * 2.39996323;
+		const float2 off = float2( cos( theta ), sin( theta ) ) * r;
+		const float2 srcTap = hitCrd + off;
+		if( srcTap.x < 0.0 || srcTap.y < 0.0 || srcTap.x >= g_Ssr.viewSize.x || srcTap.y >= g_Ssr.viewSize.y )
+		{
+			continue;
+		}
+		const float2 qTap = q + off * chainPerSrc;
+		if( qTap.x < 0.0 || qTap.y < 0.0 || qTap.x >= g_Ssr.chain.x || qTap.y >= g_Ssr.chain.y )
+		{
+			continue;
+		}
+		const float zExp = clamp( hitZ + dzdx * off.x + dzdy * off.y, hitZ * 0.5, hitZ * 1.5 );
+		const float zTap = SsrLoadDepth0Safe( int2( floor( srcTap ) ), viewDim );
+		if( !( zTap > 0.0 ) || zTap > zExp * 1.15 || zTap < zExp * 0.65 )
+		{
+			continue;
+		}
+		const float prevExpTapZ = prevExpZ * ( zTap / max( hitZ, 1e-6 ) );
+		const int2 prevCell = clamp( int2( floor( qTap * 0.5 ) ), int2( 0, 0 ), maxPrevCell0 );
+		const float prevTapZ = t_PrevDepthPyr.Load( int3( prevCell, 0 ) );
+		if( !( prevTapZ > SSR_DEPTH_FAR ) || prevTapZ > min( prevExpTapZ + prevSlopeSum * 2.0, prevExpTapZ * 1.35 ) * 1.15 || prevTapZ < prevExpTapZ * 0.65 )
+		{
+			continue;
+		}
+
+		float3 cTap;
+		const float2 tapChainUV = clamp( qTap, float2( 0.5, 0.5 ), g_Ssr.chain.xy - 0.5 ) * g_Ssr.chain.zw;
+		const int2 subCell = clamp( int2( floor( qTap ) ) >> subSh, int2( 0, 0 ), maxSubCell );
+		if( subLevel >= 0.5 && t_PrevDepthPyr.Load( int3( subCell, subMip ) ) <= min( prevExpTapZ + prevSlopeSum * subFootprint, prevExpTapZ * 1.35 ) * 1.15 )
+		{
+			cTap = t_Chain.SampleLevel( s_LinearClamp, tapChainUV, subLevel ).rgb;
+		}
+		else if( prevTapZ <= min( prevExpTapZ + prevSlopeSum * 2.0, prevExpTapZ * 1.25 ) * 1.15 )
+		{
+			cTap = t_Chain.SampleLevel( s_LinearClamp, tapChainUV, 0.0 ).rgb;
+		}
+		else
+		{
+			const int2 chainCell = clamp( int2( floor( qTap * 0.5 ) ), int2( 0, 0 ), maxChainCell0 );
+			cTap = t_Chain.Load( int3( chainCell, 0 ) ).rgb;
+		}
+
+		const float w = exp( -2.0 * fracK );
+		sumC += cTap * w;
+		sumW += w;
+	}
+	if( sumW > 1e-4 )
+	{
+		sampleValid = true;
+		return sumC / sumW;
+	}
+	sampleValid = false;
+	return float3( 0.0, 0.0, 0.0 );
+}
+#endif
 
 float4	SsrTrace( int2 h )
 {
@@ -327,7 +592,7 @@ float4	SsrTrace( int2 h )
 	const float3 normal = normalRoughness.xyz;
 	const float3 toPixel = normalize( position - g_Ssr.eye.xyz );
 	const float3 dir = reflect( toPixel, normal );
-	if( dot( dir, normal ) <= 0.0 )
+	if( dot( dir, normal ) <= 0.0 || dot( dir, -toPixel ) >= max( g_Ssr.parms2.y, g_Ssr.parms2.x + 1e-4 ) )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
@@ -377,7 +642,9 @@ float4	SsrTrace( int2 h )
 
 	float3 hit;
 	float hitT;
-	if( !SsrMarchHiZ( o, d, dir, normal, hit, hitT ) )
+	float3 marchHitNormal;
+	int2 marchHitCell;
+	if( !SsrMarchHiZ( o, d, dir, normal, hit, hitT, marchHitNormal, marchHitCell ) )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
@@ -393,11 +660,13 @@ float4	SsrTrace( int2 h )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );		// the sky: the probe knows better
 	}
-	// the march took only a hit that faces the ray and, near its start, lies on another surface ( SsrAcceptHit, K5b ); the
-	// texel under the hit is the march's cell but where the hit sits on its edge: the same tests again
-	if( !SsrAcceptHit( o, texel, hit.xy, dir, normal ) )
+	float3 hitNormal = marchHitNormal;
+	if( any( texel != marchHitCell ) )
 	{
-		return float4( 0.0, 0.0, 0.0, 0.0 );
+		if( !SsrAcceptHit( o, texel, hit.xy, dir, normal, hitNormal ) )
+		{
+			return float4( 0.0, 0.0, 0.0, 0.0 );
+		}
 	}
 	// TRACK K ( K5b ): the hit's surface as the plane of its texel ( the centre's position, the G-buffer's normal ): on the screen
 	// a world plane's device depth is affine in the pixel, zp = A x + B y + C, and so is the ray's, so where the ray meets that
@@ -408,7 +677,6 @@ float4	SsrTrace( int2 h )
 	float3 hitAt = hit;
 	float surfaceZ = sceneZ;
 	{
-		const float3 hitNormal = SsrLoadNormalRoughness( texel ).xyz;
 		const float3 x0 = SsrUnproject( float3( float2( texel ) + 0.5, sceneZ ) );
 		const float4 pw = float4( hitNormal, -dot( hitNormal, x0 ) );
 		const float4 pc = pw.x * g_Ssr.worldFromClip[0] + pw.y * g_Ssr.worldFromClip[1] + pw.z * g_Ssr.worldFromClip[2] + pw.w * g_Ssr.worldFromClip[3];
@@ -473,6 +741,11 @@ float4	SsrTrace( int2 h )
 	{
 		return float4( 0.0, 0.0, 0.0, 0.0 );
 	}
+	const float prevExpZ = prevClip.z / prevClip.w;
+	if( !( prevExpZ > SSR_DEPTH_FAR ) )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
 	const float2 q = float2( ( prevClip.x / prevClip.w * 0.5 + 0.5 ) * g_Ssr.chain.x, ( 0.5 - prevClip.y / prevClip.w * 0.5 ) * g_Ssr.chain.y );
 	if( !( q.x >= 0.0 && q.y >= 0.0 && q.x <= g_Ssr.chain.x && q.y <= g_Ssr.chain.y ) )
 	{
@@ -495,58 +768,39 @@ float4	SsrTrace( int2 h )
 	// in the chain's pixels: last frame's distance and view height ( parms2.w is this view's pixels per unit at distance 1 )
 	const float radiusPixels = rayLength * tanLobe * g_Ssr.parms2.w * ( g_Ssr.chain.y * g_Ssr.viewSize.w ) / max( prevClip.w, 1e-3 );
 	const float level = clamp( log2( max( 2.0 * radiusPixels, 1.0 ) ) - 1.0, 0.0, float( g_Ssr.parms3.w ) );
+#if PASS == 0
+	bool sampleValid = false;
+	float3 colour = SsrSampleChainSafe( hitAt.xy, surfaceZ, q, prevExpZ, radiusPixels, level, sampleValid );
+	if( !sampleValid )
+	{
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	}
+#else
 	float3 colour = t_Chain.SampleLevel( s_LinearClamp, q * g_Ssr.chain.zw, level ).rgb;
+#endif
 #if PASS == 0
 	// WP-R7 ( Wave 3B ): un-fog last frame's post-fog t_Chain hit colour and integrate volumetric
 	// fog along the true 3D reflected segment P -> H through t_FroxelResolved ( handles forward,
 	// backward, transverse, and localized/bounded media without double-fogging t_Chain ).
-	if( froxelFogParms.fogParms.x > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+	if( froxelFogParms.fogParms.x > 0.0 && froxelFogParms.boundsParms.w > 0.0 && froxelFogParms.fogParms.y == 0.0 )
 	{
-		const float2 hitUV = saturate( hitAt.xy * g_Ssr.viewSize.zw );
-		const float4 fogHit = FroxelFogSample( hitUV, FroxelFogViewDepth( surfaceZ ) );
-
 		float3 segInScatter = float3( 0.0, 0.0, 0.0 );
 		float segT = 1.0;
+		FroxelMarchReflectedSegment( t_FroxelResolved, position, hitWorld, 4, segInScatter, segT );
 
-		const float4 c0 = SsrClip( position );
-		const float4 c1 = SsrClip( hitWorld );
-		const float segLen = length( hitWorld - position );
-		const float invStoreScale = froxelFogParms.boundsParms.z;
-		if( c0.w > 1e-3 && c1.w > 1e-3 && segLen > 1e-3 && invStoreScale > 0.0 )
+		if( froxelFogParms.boundsParms.w > 1.5 )
 		{
-			const bool bounded = froxelFogParms.boundsParms.x > 0.0;
-			static const int SSR_FOG_STEPS = 8;
-			const float ds = segLen / float( SSR_FOG_STEPS );
-			[unroll]
-			for( int stepIdx = 0; stepIdx < SSR_FOG_STEPS; ++stepIdx )
-			{
-				const float u = ( float( stepIdx ) + 0.5 ) / float( SSR_FOG_STEPS );
-				const float4 c = lerp( c0, c1, u );
-				const float viewDepth = c.w;
-				const float s = FroxelSliceOfWarped( viewDepth, froxelFogParms.depthParms.x, froxelFogParms.depthParms.y, froxelFogParms.warpParms, froxelFogParms.warpSeg );
-				if( s < froxelFogParms.volumeParms.z )
-				{
-					const float2 uv = float2( 0.5 + 0.5 * c.x / viewDepth, 0.5 - 0.5 * c.y / viewDepth );
-					if( !bounded || ( all( uv >= froxelFogParms.boundsRect.xy ) && all( uv <= froxelFogParms.boundsRect.zw ) && s >= froxelFogParms.boundsParms.y ) )
-					{
-						const float3 uvw = float3( min( saturate( uv ) * froxelFogParms.volumeParms.xy, froxelFogParms.reserved.zw ), s * froxelFogParms.volumeParms.w );
-						const float4 raw = t_FroxelResolved.SampleLevel( s_FroxelLinearClamp, uvw, 0.0 );
-						const float sigmaT = max( raw.a, 0.0 ) * invStoreScale;
-						const float3 scatter = max( raw.rgb, 0.0 ) * invStoreScale;
-						const float tau = sigmaT * ds;
-						const float slabT = exp( -tau );
-						const float slabW = ( tau > 1e-2 ) ? ( 1.0 - slabT ) / max( sigmaT, 1e-7 ) : ds * ( 1.0 - tau * ( 0.5 - tau / 6.0 ) );
-						segInScatter += segT * scatter * slabW;
-						segT *= slabT;
-					}
-				}
-			}
+			colour = segInScatter + colour * segT;
 		}
-
-		const float hitT = max( fogHit.a, 0.05 );
-		const float maxGain = lerp( 4.0, 1.0, saturate( level * 0.5 ) );
-		const float unfogScale = min( segT / hitT, maxGain );
-		colour = segInScatter + max( colour - fogHit.rgb, 0.0 ) * unfogScale;
+		else
+		{
+			const float2 hitUV = saturate( hitAt.xy * g_Ssr.viewSize.zw );
+			const float4 fogHit = FroxelFogSample( hitUV, FroxelFogViewDepth( surfaceZ ) );
+			const float hitT = max( fogHit.a, 0.02 );
+			const float maxGain = 12.0;
+			const float unfogScale = min( segT / hitT, maxGain );
+			colour = segInScatter + max( colour - fogHit.rgb, 0.0 ) * unfogScale;
+		}
 	}
 #endif
 #if PASS == 3
@@ -560,61 +814,177 @@ float4	SsrTrace( int2 h )
 #endif
 
 #if PASS == 1
-// TRACK K ( K5b, form C ): an 8 x 8 group of view pixels reads the 5 x 5 half-size results round it ( their trace, and their
-// start pixel's normal, roughness and depth ) once into groupshared memory, not four times a pixel; the weights and their
-// order are the same, so the result is the same to the bit. A group none of whose pixels wants a reflection reads nothing
-// more than its own pixels' roughness, as before
-groupshared float4	gs_NormalRoughness[25];
-groupshared float	gs_Depth[25];
-groupshared float4	gs_Trace[25];
+// 7 x 7 half-size LDS tile per 8 x 8 full-res pixel block (49 <= 64 threads, 1 load/thread):
+// covers symmetric +/-1.5 half-texel roughness-driven bilateral footprints with zero corner bleed
+groupshared float4	gs_NormalRoughness[49];
+groupshared float	gs_Dist[49];
+groupshared float4	gs_Trace[49];
 groupshared uint	gs_Wanted;
+groupshared uint	gs_AnyPprWanted;
+groupshared uint	gs_AnyTrace;
 
-float4	SsrResolve( int2 pixel, int2 groupBase, float fade, float distance, float3 normal )
+float SsrMinAbsDistSlope( float dNeg, float dPos, float stepNeg, float stepPos, float distance )
+{
+	const bool okNeg = ( dNeg > 0.0 );
+	const bool okPos = ( dPos > 0.0 );
+	float slope = 0.0;
+	if( okNeg && okPos )
+	{
+		const float gNeg = ( distance - dNeg ) / stepNeg;
+		const float gPos = ( dPos - distance ) / stepPos;
+		slope = ( abs( gPos ) < abs( gNeg ) ) ? gPos : gNeg;
+	}
+	else if( okPos )
+	{
+		slope = ( dPos - distance ) / stepPos;
+	}
+	else if( okNeg )
+	{
+		slope = ( distance - dNeg ) / stepNeg;
+	}
+	const float maxSlope = 0.08 * distance;
+	return clamp( slope, -maxSlope, maxSlope );
+}
+
+float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, float distance, float3 normal, bool isPpr )
 {
 	const float cutoff = g_Ssr.parms0.y;
 
 	// the half-size results sit at the view pixels 2h ( centres 2h + 0.5 ): pixel p lies at p / 2 among them
 	const int2 base = pixel >> 1;
 	const float2 f = float2( pixel & 1 ) * 0.5;
+	const bool mirrorFast = ( effRough <= 0.04 ) || isPpr;
+	const float roughT = smoothstep( 0.04, 0.35, effRough );
+	const float sigma = ( isPpr && effRough > 0.05 ) ? lerp( 0.50, 1.50, roughT ) : lerp( 0.35, 1.35, roughT );
+	const float invTwoSig2 = 0.5 / ( sigma * sigma );
+	const float depthTol = max( lerp( 0.02, 0.05, roughT ) * distance, 1e-4 );
+	const float normPow = lerp( 6.0, 1.5, smoothstep( 0.05, 0.30, effRough ) );
+
+	const int2 baseLocal = base - tileOrigin;
+	const float dDdx = SsrMinAbsDistSlope(
+		gs_Dist[baseLocal.y * 7 + ( baseLocal.x - 1 )],
+		gs_Dist[baseLocal.y * 7 + ( baseLocal.x + 1 )],
+		1.0 + f.x, 1.0 - f.x, distance );
+	const float dDdy = SsrMinAbsDistSlope(
+		gs_Dist[( baseLocal.y - 1 ) * 7 + baseLocal.x],
+		gs_Dist[( baseLocal.y + 1 ) * 7 + baseLocal.x],
+		1.0 + f.y, 1.0 - f.y, distance );
+
 	float4 sum = float4( 0.0, 0.0, 0.0, 0.0 );
 	float weightSum = 0.0;
-	[unroll]
-	for( int j = 0; j < 2; j++ )
+	if( mirrorFast )
 	{
 		[unroll]
-		for( int i = 0; i < 2; i++ )
+		for( int j = 0; j < 2; j++ )
 		{
-			const int2 h = base + int2( i, j );
-			const float wb = ( i == 0 ? 1.0 - f.x : f.x ) * ( j == 0 ? 1.0 - f.y : f.y );
-			const int tile = ( h.y - groupBase.y ) * 5 + ( h.x - groupBase.x );
-			if( wb <= 0.0 )
+			[unroll]
+			for( int i = 0; i < 2; i++ )
 			{
-				continue;
+				const int2 h = base + int2( i, j );
+				const float wb = ( i == 0 ? 1.0 - f.x : f.x ) * ( j == 0 ? 1.0 - f.y : f.y );
+				const int tile = ( h.y - tileOrigin.y ) * 7 + ( h.x - tileOrigin.x );
+				if( wb <= 0.0 )
+				{
+					continue;
+				}
+				const float4 sNormalRoughness = gs_NormalRoughness[tile];
+				const bool tileIsPpr = ( sNormalRoughness.w >= 2.0 );
+				if( isPpr )
+				{
+					if( !tileIsPpr || !( ( sNormalRoughness.w - 2.0 ) < cutoff ) || !( gs_Trace[tile].a > 1e-5 ) )
+					{
+						continue;
+					}
+				}
+				else if( tileIsPpr || !( sNormalRoughness.w < cutoff ) )
+				{
+					continue;
+				}
+				const float ds = gs_Dist[tile];
+				if( !( ds > 0.0 ) )
+				{
+					continue;
+				}
+				const float2 dH = float2( h ) - float2( pixel ) * 0.5;
+				const float distExp = distance + dDdx * dH.x + dDdy * dH.y;
+				const float wd = saturate( 1.0 - abs( ds - distExp ) / depthTol );
+				const float nd = saturate( dot( sNormalRoughness.xyz, normal ) );
+				const float wn = pow( saturate( ( nd - 0.25 ) / 0.75 ), normPow );
+				const float w = wb * wd * wn;
+				if( !( w > 0.0 ) )
+				{
+					continue;							// not read: 0 x a bad value would still be NaN ( Neon's review, 3 )
+				}
+				sum += gs_Trace[tile] * w;
+				weightSum += w;
 			}
-			const float4 sNormalRoughness = gs_NormalRoughness[tile];		// roughness 2 outside the view: skipped below
-			if( !( sNormalRoughness.w < cutoff ) )
-			{
-				continue;							// its ray was never traced: it carries nothing
-			}
-			const float zs = gs_Depth[tile];
-			if( !( zs > SSR_DEPTH_FAR ) )
-			{
-				continue;
-			}
-			const float wd = saturate( 1.0 - abs( SSR_Distance( zs ) - distance ) / max( 0.02 * distance, 1e-4 ) );
-			const float nd = saturate( dot( sNormalRoughness.xyz, normal ) );
-			const float nd2 = nd * nd;
-			const float nd4 = nd2 * nd2;
-			const float w = wb * wd * nd4 * nd4;
-			if( !( w > 0.0 ) )
-			{
-				continue;							// not read: 0 x a bad value would still be NaN ( Neon's review, 3 )
-			}
-			sum += gs_Trace[tile] * w;
-			weightSum += w;
 		}
 	}
-	return ( weightSum > 1e-4 ) ? sum * ( fade / weightSum ) : float4( 0.0, 0.0, 0.0, 0.0 );
+	else
+	{
+		const int2 center = int2( floor( float2( pixel ) * 0.5 + 0.5 ) );
+		[unroll]
+		for( int j = -1; j <= 1; j++ )
+		{
+			[unroll]
+			for( int i = -1; i <= 1; i++ )
+			{
+				const int2 h = center + int2( i, j );
+				const float2 dH = float2( h ) - float2( pixel ) * 0.5;
+				const int tile = ( h.y - tileOrigin.y ) * 7 + ( h.x - tileOrigin.x );
+				const float4 sNormalRoughness = gs_NormalRoughness[tile];
+				const bool tileIsPpr = ( sNormalRoughness.w >= 2.0 );
+				if( isPpr )
+				{
+					if( !tileIsPpr || !( ( sNormalRoughness.w - 2.0 ) < cutoff ) || !( gs_Trace[tile].a > 1e-5 ) )
+					{
+						continue;
+					}
+				}
+				else if( tileIsPpr || !( sNormalRoughness.w < cutoff ) )
+				{
+					continue;
+				}
+				const float ds = gs_Dist[tile];
+				if( !( ds > 0.0 ) )
+				{
+					continue;
+				}
+				const float distExp = distance + dDdx * dH.x + dDdy * dH.y;
+				const float ws = exp2( -dot( dH, dH ) * invTwoSig2 * 1.442695 );
+				const float wd = saturate( 1.0 - abs( ds - distExp ) / depthTol );
+				const float nd = saturate( dot( sNormalRoughness.xyz, normal ) );
+				const float wn = pow( saturate( ( nd - 0.25 ) / 0.75 ), normPow );
+				const float w = ws * wd * wn;
+				if( !( w > 0.0 ) )
+				{
+					continue;							// not read: 0 x a bad value would still be NaN ( Neon's review, 3 )
+				}
+				sum += gs_Trace[tile] * w;
+				weightSum += w;
+			}
+		}
+	}
+	if( weightSum > 1e-4 )
+	{
+		return sum * ( fade / weightSum );
+	}
+	const int baseTile = ( base.y - tileOrigin.y ) * 7 + ( base.x - tileOrigin.x );
+	const float4 baseNr = gs_NormalRoughness[baseTile];
+	const bool baseIsPpr = ( baseNr.w >= 2.0 );
+	const bool baseClassOk = isPpr ? ( baseIsPpr && ( ( baseNr.w - 2.0 ) < cutoff ) && ( gs_Trace[baseTile].a > 1e-5 ) ) : ( !baseIsPpr && ( baseNr.w < cutoff ) );
+	const float baseDist = gs_Dist[baseTile];
+	if( baseClassOk && ( baseDist > 0.0 ) )
+	{
+		const float2 baseDH = float2( base ) - float2( pixel ) * 0.5;
+		const float baseDistExp = distance + dDdx * baseDH.x + dDdy * baseDH.y;
+		const float baseWd = saturate( 1.0 - abs( baseDist - baseDistExp ) / depthTol );
+		if( baseWd > 0.0 )
+		{
+			return gs_Trace[baseTile] * fade;
+		}
+	}
+	return float4( 0.0, 0.0, 0.0, 0.0 );
 }
 #endif
 
@@ -633,64 +1003,142 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 	if( groupIndex == 0 )
 	{
 		gs_Wanted = 0;
+		gs_AnyPprWanted = 0;
+		gs_AnyTrace = 0;
 	}
 	GroupMemoryBarrierWithGroupSync();
 	const bool inView = id.x < int( g_Ssr.viewSize.x ) && id.y < int( g_Ssr.viewSize.y );
+	const int2 outCoord = g_Ssr.viewOrigin.xy + id;
 	const float cutoff = g_Ssr.parms0.y;
+	const bool forceRt = ( ( g_Ssr.parms3.z & 1 ) != 0 );
+	const bool hasPprRt = ( ( g_Ssr.parms3.z & 2 ) != 0 );
 	bool wanted = false;
+	bool isPpr = false;
+	float effRough = 1.0;
 	float fade = 0.0;
 	float distance = 0.0;
 	float3 normal = float3( 0.0, 0.0, 1.0 );
+	float4 pprVal = float4( 0.0, 0.0, 0.0, 0.0 );
+	float pprRemain = 0.0;
 	if( inView )
 	{
 		const float4 normalRoughness = SsrLoadNormalRoughness( id );
-		fade = 1.0 - smoothstep( cutoff - g_Ssr.parms0.z, cutoff, normalRoughness.w );
+		isPpr = ( normalRoughness.w >= 2.0 );
+		effRough = isPpr ? ( normalRoughness.w - 2.0 ) : normalRoughness.w;
+		fade = 1.0 - smoothstep( cutoff - g_Ssr.parms0.z, cutoff, effRough );
 		if( fade > 0.0 )							// rough or untagged: nothing more is read
 		{
-			const float z = SsrLoadDepth0( id );
-			if( z > SSR_DEPTH_FAR )
+			bool needPixel = true;
+			if( isPpr )
 			{
-				wanted = true;
-				distance = SSR_Distance( z );
-				normal = normalRoughness.xyz;
+				if( !hasPprRt )
+				{
+					needPixel = false;
+				}
+				else
+				{
+					pprVal = forceRt ? float4( 0.0, 0.0, 0.0, 0.0 ) : u_Out[outCoord];
+					const float pprCov = ( fade > 1e-4 ) ? saturate( pprVal.a / fade ) : 1.0;
+					pprRemain = saturate( 1.0 - pprCov );
+					needPixel = forceRt || ( pprRemain > 1e-4 );
+				}
+			}
+			if( needPixel )
+			{
+				const float z = SsrLoadDepth0( id );
+				if( z > SSR_DEPTH_FAR )
+				{
+					wanted = true;
+					distance = SSR_Distance( z );
+					normal = normalRoughness.xyz;
+				}
 			}
 		}
 	}
 	if( wanted )
 	{
 		InterlockedOr( gs_Wanted, 1u );
+		if( isPpr )
+		{
+			InterlockedOr( gs_AnyPprWanted, 1u );
+		}
 	}
 	GroupMemoryBarrierWithGroupSync();
 	if( gs_Wanted == 0u )
 	{
-		if( inView )
+		if( inView && !isPpr )
 		{
-			u_Out[g_Ssr.viewOrigin.xy + id] = float4( 0.0, 0.0, 0.0, 0.0 );
+			u_Out[outCoord] = float4( 0.0, 0.0, 0.0, 0.0 );
 		}
 		return;									// the whole group: uniform, after the last barrier it reaches
 	}
-	const int2 groupBase = int2( groupId.xy ) * 4;
-	if( groupIndex < 25u )
+	const int2 tileOrigin = int2( groupId.xy ) * 4 - 1;
+	if( groupIndex < 49u )
 	{
-		const int2 h = groupBase + int2( int( groupIndex ) % 5, int( groupIndex ) / 5 );
+		const int2 h = tileOrigin + int2( int( groupIndex ) % 7, int( groupIndex ) / 7 );
 		const int2 s = h * 2;
-		float4 tapNormalRoughness = float4( 0.0, 0.0, 1.0, 2.0 );
+		float4 tapNormalRoughness = float4( 0.0, 0.0, 1.0, 1.5 );
 		float tapDepth = 0.0;
 		float4 tapTrace = float4( 0.0, 0.0, 0.0, 0.0 );
-		if( h.x < g_Ssr.viewOrigin.z && h.y < g_Ssr.viewOrigin.w && s.x < int( g_Ssr.viewSize.x ) && s.y < int( g_Ssr.viewSize.y ) )
+		if( h.x >= 0 && h.y >= 0 && h.x < g_Ssr.viewOrigin.z && h.y < g_Ssr.viewOrigin.w && s.x < int( g_Ssr.viewSize.x ) && s.y < int( g_Ssr.viewSize.y ) )
 		{
+			tapTrace = t_Trace.Load( int3( h, 0 ) );
+			if( tapTrace.a > 1e-5 )
+			{
+				InterlockedOr( gs_AnyTrace, 1u );
+			}
 			tapNormalRoughness = SsrLoadNormalRoughness( s );
 			tapDepth = SsrLoadDepth0( s );
-			tapTrace = t_Trace.Load( int3( h, 0 ) );
+			if( gs_AnyPprWanted != 0u && tapTrace.a > 1e-5 )
+			{
+				const bool sActive = ( tapNormalRoughness.w < cutoff ) || ( tapNormalRoughness.w >= 2.0 && ( tapNormalRoughness.w - 2.0 ) < cutoff );
+				if( !sActive || !( tapDepth > SSR_DEPTH_FAR ) )
+				{
+					[unroll]
+					for( int sub = 1; sub < 4; ++sub )
+					{
+						const int2 p = min( s + int2( sub & 1, sub >> 1 ), int2( g_Ssr.viewSize.xy ) - 1 );
+						const float4 nrSub = SsrLoadNormalRoughness( p );
+						if( nrSub.w >= 2.0 && ( nrSub.w - 2.0 ) < cutoff )
+						{
+							const float zSub = SsrLoadDepth0( p );
+							if( zSub > SSR_DEPTH_FAR )
+							{
+								tapNormalRoughness = nrSub;
+								tapDepth = zSub;
+								break;
+							}
+						}
+					}
+				}
+			}
 		}
 		gs_NormalRoughness[groupIndex] = tapNormalRoughness;
-		gs_Depth[groupIndex] = tapDepth;
+		gs_Dist[groupIndex] = ( tapDepth > SSR_DEPTH_FAR ) ? SSR_Distance( tapDepth ) : 0.0;
 		gs_Trace[groupIndex] = tapTrace;
 	}
 	GroupMemoryBarrierWithGroupSync();
 	if( inView )
 	{
-		u_Out[g_Ssr.viewOrigin.xy + id] = wanted ? SsrResolve( id, groupBase, fade, distance, normal ) : float4( 0.0, 0.0, 0.0, 0.0 );
+		if( !wanted )
+		{
+			if( !isPpr )
+			{
+				u_Out[outCoord] = float4( 0.0, 0.0, 0.0, 0.0 );
+			}
+		}
+		else if( !isPpr )
+		{
+			u_Out[outCoord] = ( gs_AnyTrace != 0u ) ? SsrResolve( id, tileOrigin, fade, effRough, distance, normal, false ) : float4( 0.0, 0.0, 0.0, 0.0 );
+		}
+		else if( ( gs_AnyTrace != 0u || forceRt ) && ( forceRt || pprRemain > 1e-4 ) )
+		{
+			const float4 rtVal = SsrResolve( id, tileOrigin, fade, effRough, distance, normal, true );
+			if( rtVal.a > 0.0 || forceRt )
+			{
+				u_Out[outCoord] = pprVal + pprRemain * rtVal;
+			}
+		}
 	}
 #elif PASS == 4
 	// K5b, form A: the trace's first test at its start pixel 2h ( smooth, not the sky ), counted a wave at a time

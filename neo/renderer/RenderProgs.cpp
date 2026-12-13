@@ -760,7 +760,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	nvrhi::BindingLayoutHandle forwardSsrLayout;
 	{
 		nvrhi::BindingLayoutDesc forwardSsrLayoutDesc = forwardLayoutDesc;
-		forwardSsrLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 26 ) );		// _ssrResolved
+		forwardSsrLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 26 ) )		// _ssrResolved
+							.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 36 ) );	// _froxelResolved
 		forwardSsrLayout = device->createBindingLayout( forwardSsrLayoutDesc );
 		nvrhi::BindingLayoutDesc ambientIblSsrLayoutDesc = ambientIblLayoutDesc;
 		ambientIblSsrLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 26 ) );	// _ssrResolved
@@ -832,7 +833,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		forwardTransPprLayoutDesc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 26 ) )				// _cszBuffer mip 0
 								 .addItem( nvrhi::BindingLayoutItem::RawBuffer_SRV( 33 ) )			// _pprTransAtlas
 								 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 34 ) )			// t_PprCurrentColor
-								 .addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 35 ) );	// _pprTransData
+								 .addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 35 ) )	// _pprTransData
+								 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 36 ) );			// _froxelResolved
 		auto forwardTransPprLayout = device->createBindingLayout( forwardTransPprLayoutDesc );
 		bindingLayouts[BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR] =
 		{
@@ -1025,7 +1027,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 							 .addItem( pp3DLayoutItem )
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )		// HDR _currentRender
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) )		// normal map
-							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) );	// mask
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) )		// mask
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) );	// Wave 4D (AVBOIT): optional 3D transmittance volume for heatHaze
 
 	bindingLayouts[BINDING_LAYOUT_POST_PROCESS_INGAME] = { device->createBindingLayout( pp3DBindingLayout ), samplerOneBindingLayout };
 

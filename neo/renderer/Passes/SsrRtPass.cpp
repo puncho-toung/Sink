@@ -25,6 +25,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #pragma hdrstop
 
 #include "SsrRtPass.h"
+#include "VolumetricFogPass.h"
 #include "../RenderWorld_local.h"
 #include "../Model_local.h"
 #include "../RenderBackend.h"
@@ -42,13 +43,16 @@ extern idCVar r_lightScale;
 extern idCVar r_emissiveScale;
 extern idCVar r_forceShadowMapsOnAlphaTestedSurfaces;
 extern idCVar r_ssr;
+extern idCVar r_ppr;
 extern idCVar r_ssrIdleSkip;
 extern idCVar r_ssrTestHitPosition;
 extern idCVar r_useAreasConnectedForShadowCulling;
+extern idCVar r_aoMicroShadows;
+extern idCVar r_probeReflectionDim;
 
 // CVars defined for WP-RTSSR (declared extern in RenderCommon.h)
 idCVar r_ssrRtFallback( "r_ssrRtFallback", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "WP-RTSSR: fall back to VK_KHR_ray_query tracing when screen-space reflections miss or have low confidence" );
-idCVar r_ssrRtMaxRoughness( "r_ssrRtMaxRoughness", "0.55", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RTSSR: maximum surface roughness eligible for RT reflection fallback (0..1)", 0.0f, 1.0f );
+idCVar r_ssrRtMaxRoughness( "r_ssrRtMaxRoughness", "0.60", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RTSSR: maximum surface roughness eligible for RT reflection fallback (0..1)", 0.0f, 1.0f );
 idCVar r_ssrRtConfThreshold( "r_ssrRtConfThreshold", "0.85", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RTSSR: SSR confidence below this value triggers RT fallback blending (0.05..1)", 0.05f, 1.0f );
 idCVar r_ssrRtDebug( "r_ssrRtDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-RTSSR debug overlay: 0=off, 1=source mask (green=SSR, magenta=RT hit, blue=RT miss), 2=force RT on all smooth pixels, 3=RT hit normals", 0, 3 );
 
@@ -109,6 +113,7 @@ struct ssrRtInterEval_t
 	idImage*	diffuse;
 	idImage*	specular;
 	bool		isPBR;
+	bool		isSsr;
 	idVec4		vertexColor;
 	idVec4		bumpS;
 	idVec4		bumpT;
@@ -146,17 +151,36 @@ struct ssrRtStageEval_t
 	idVec4		cube;
 };
 
+struct ssrRtDualLayerEval_t
+{
+	idImage*	bump;
+	idImage*	diffuse;
+	idImage*	specular;
+	bool		blendFromRed;
+	float		heightSharpness;
+	float		heightBias;
+	idVec4		bumpS;
+	idVec4		bumpT;
+	idVec4		diffuseS;
+	idVec4		diffuseT;
+	idVec3		diffuseColor;
+	idVec3		specularColor;
+};
+
 struct ssrRtSurfaceEval_t
 {
-	uint32		flags;		// SSR_RT_SURF_*
-	uint32		spectrum;
-	bool		isDynamic;
-	bool		hasAlpha;
-	ssrRtAlphaEval_t alpha;
-	uint32		firstInter;
-	uint32		numInter;
-	uint32		firstStage;
-	uint32		numStages;
+	uint32					flags;		// SSR_RT_SURF_*
+	uint32					spectrum;
+	bool					isDynamic;
+	bool					hasAlpha;
+	ssrRtAlphaEval_t		alpha;
+	bool					hasDualLayer;
+	ssrRtDualLayerEval_t	dualLayer;
+	uint32					firstInter;
+	uint32					numInter;
+	uint32					firstStage;
+	uint32					numStages;
+	float					decalRoughness;
 };
 
 struct ssrRtBucketBuild_t
@@ -170,6 +194,7 @@ struct ssrRtBucketBuild_t
 	bool							isAlpha;
 	bool							drawn;
 	bool							caster;
+	bool							isDecal;
 };
 
 struct ssrRtModelPayload_t
@@ -229,6 +254,7 @@ struct ssrRtView_t
 {
 	uint64							worldKey;
 	int								worldSerial;
+	bool							decalBrushBlendActive;
 	uint64							gatherSeq;
 	float							ambientScale;
 	uint32							lightAreaWords;
@@ -292,6 +318,7 @@ static idList<ssrRtBuiltKey_t, TAG_RENDER>	s_PublishedConfirmations;
 static uint64								s_FeWorldKey = 0;
 static int									s_FeWorldSerial = -1;
 static uint64								s_FeEpoch = 0;
+static bool									s_FeDecalBrushBlend = false;
 static uint64								s_FeGatherSeq = 1;
 
 // =========================================================================
@@ -515,10 +542,13 @@ static void SsrRtEvaluateSurfaceFrontend(
 	outSurf.alpha.s.Zero();
 	outSurf.alpha.t.Zero();
 	outSurf.alpha.parms.Zero();
+	outSurf.hasDualLayer = false;
+	memset( &outSurf.dualLayer, 0, sizeof( outSurf.dualLayer ) );
 	outSurf.firstInter = ( uint32 )outInters.Num();
 	outSurf.numInter = 0u;
 	outSurf.firstStage = ( uint32 )outStages.Num();
 	outSurf.numStages = 0u;
+	outSurf.decalRoughness = ( shader->TestMaterialFlag( MF_DECAL_NORMALS ) && shader->GetDecalRoughness() >= 0.0f ) ? shader->GetDecalRoughness() : -1.0f;
 
 	const materialCoverage_t cov = shader->Coverage();
 	bool anyStageOn = false;
@@ -575,13 +605,14 @@ static void SsrRtEvaluateSurfaceFrontend(
 		}
 	}
 
-	if( drawn && anyStageOn )
+	if( drawn && anyStageOn && cov != MC_TRANSLUCENT )
 	{
 		ssrRtInterEval_t cur;
 		cur.bump = NULL;
 		cur.diffuse = NULL;
 		cur.specular = NULL;
 		cur.isPBR = false;
+		cur.isSsr = false;
 		cur.vertexColor.Set( 0.0f, 1.0f, 0.0f, 0.0f );
 		cur.bumpS.Zero();
 		cur.bumpT.Zero();
@@ -612,6 +643,7 @@ static void SsrRtEvaluateSurfaceFrontend(
 			out.specular = sp;
 			const textureUsage_t usage = sp->GetUsage();
 			out.isPBR = ( usage == TD_SPECULAR_PBR_RMAO || usage == TD_SPECULAR_PBR_RMAOD );
+			out.isSsr = shader->TestMaterialFlag( MF_SSR ) || shader->TestMaterialFlag( MF_PPR );
 			if( out.isPBR )
 			{
 				outSurf.flags |= SSR_RT_SURF_PBR;
@@ -645,6 +677,8 @@ static void SsrRtEvaluateSurfaceFrontend(
 				cur.bump = stage->texture.image;
 				cur.diffuse = NULL;
 				cur.specular = NULL;
+				cur.diffuseColor.Zero();
+				cur.specularColor.Zero();
 				RtEvalStageMatrix( stage, regs, cur.bumpS, cur.bumpT );
 			}
 			else if( stage->lighting == SL_DIFFUSE )
@@ -673,6 +707,24 @@ static void SsrRtEvaluateSurfaceFrontend(
 		emitInter();
 	}
 	outSurf.numInter = ( uint32 )outInters.Num() - outSurf.firstInter;
+
+	if( drawn && anyStageOn && cov != MC_TRANSLUCENT && shader->TestMaterialFlag( MF_DUAL_LAYER ) && shader->GetDualLayer() != NULL )
+	{
+		const idMaterial::dualLayer_t* dl = shader->GetDualLayer();
+		outSurf.hasDualLayer = true;
+		outSurf.dualLayer.bump = dl->bumpImage;
+		outSurf.dualLayer.diffuse = dl->diffuseImage;
+		outSurf.dualLayer.specular = dl->specularImage;
+		outSurf.dualLayer.blendFromRed = dl->blendFromRed;
+		outSurf.dualLayer.heightSharpness = dl->heightSharpness;
+		outSurf.dualLayer.heightBias = dl->heightBias;
+		outSurf.dualLayer.bumpS = dl->bumpMatrix[0];
+		outSurf.dualLayer.bumpT = dl->bumpMatrix[1];
+		outSurf.dualLayer.diffuseS = dl->diffuseMatrix[0];
+		outSurf.dualLayer.diffuseT = dl->diffuseMatrix[1];
+		outSurf.dualLayer.diffuseColor = dl->diffuseColor;
+		outSurf.dualLayer.specularColor = dl->specularColor;
+	}
 
 	outSurf.firstStage = ( uint32 )outStages.Num();
 	if( drawn && anyStageOn )
@@ -833,7 +885,7 @@ static void SsrRtEvaluateSurfaceFrontend(
 	{
 		outSurf.flags |= SSR_RT_SURF_TWO_SIDED;
 	}
-	if( shader->ReceivesLighting() )
+	if( cov != MC_TRANSLUCENT && shader->ReceivesLighting() )
 	{
 		outSurf.flags |= SSR_RT_SURF_RECEIVES_LIGHT;
 	}
@@ -1074,6 +1126,7 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 	const idDeclSkin* customSkin,
 	int areaNum,
 	idRenderWorldLocal* world,
+	bool decalBrushBlendActive,
 	const renderView_t& view,
 	const renderEntity_t& parms,
 	ssrRtFeModel_t* feEntry )
@@ -1090,13 +1143,25 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 		payload->buckets[b].isAlpha = ( ( b & 2 ) != 0 );
 		payload->buckets[b].drawn = ( ( b & 4 ) != 0 );
 		payload->buckets[b].caster = ( ( b & 8 ) != 0 );
+		payload->buckets[b].isDecal = ( b >= 16 );
+		if( b >= 16 )
+		{
+			payload->buckets[b].twoSided = ( b == 17 );
+			payload->buckets[b].isAlpha = false;
+			payload->buckets[b].drawn = true;
+			payload->buckets[b].caster = false;
+		}
 	}
 
 	int worldAreaNum = -1;
-	if( idStr::Icmpn( model->Name(), "_area", 5 ) == 0 )
+	if( model->IsStaticWorldModel() )
 	{
-		worldAreaNum = atoi( model->Name() + 5 );
-		if( areaNum >= 0 && worldAreaNum != areaNum )
+		worldAreaNum = ( world != NULL ) ? world->AreaNumForWorldModel( model ) : -1;
+		if( worldAreaNum < 0 && idStr::Icmpn( model->Name(), "_area", 5 ) == 0 )
+		{
+			worldAreaNum = atoi( model->Name() + 5 );
+		}
+		if( areaNum >= 0 && worldAreaNum >= 0 && worldAreaNum != areaNum )
 		{
 			worldAreaNum = areaNum;
 		}
@@ -1115,6 +1180,16 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 		if( tri == NULL || shader == NULL || tri->verts == NULL || tri->indexes == NULL || tri->numVerts == 0 || tri->numIndexes < 3 )
 		{
 			continue;
+		}
+
+		if( decalBrushBlendActive && worldAreaNum >= 0 && world != NULL )
+		{
+			bool isDecalFallback = false;
+			world->FindDecalProjForAreaSurface( worldAreaNum, s, isDecalFallback );
+			if( isDecalFallback )
+			{
+				continue;
+			}
 		}
 
 		if( customShader != NULL )
@@ -1143,7 +1218,12 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 		const bool caster = ( cov != MC_TRANSLUCENT ) &&
 							( shader->SurfaceCastsShadow() || ( r_forceShadowMapsOnAlphaTestedSurfaces.GetBool() && cov == MC_PERFORATED ) );
 		const bool drawn = shader->IsDrawn() && ( cov == MC_OPAQUE || cov == MC_PERFORATED );
-		if( !drawn && !caster )
+		const bool isTranslucentDecal = !drawn && ( cov == MC_TRANSLUCENT ) && shader->IsDrawn()
+			&& ( shader->GetSort() <= SS_DECAL )
+			&& shader->TestMaterialFlag( MF_POLYGONOFFSET )
+			&& !shader->TestMaterialFlag( MF_PPR )
+			&& !shader->TestMaterialFlag( MF_REFRACT );
+		if( !drawn && !caster && !isTranslucentDecal )
 		{
 			continue;
 		}
@@ -1174,14 +1254,15 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 		const float* regs = SsrRtEvaluateShaderRegs( shader, parms, view, emissivePanel, scratchRegs );
 
 		ssrRtSurfaceEval_t evalSurf;
-		SsrRtEvaluateSurfaceFrontend( shader, parms, view, regs, drawn, isDynamic, payload->inters, payload->stages, evalSurf );
+		SsrRtEvaluateSurfaceFrontend( shader, parms, view, regs, drawn || isTranslucentDecal, isDynamic, payload->inters, payload->stages, evalSurf );
 		payload->surfaces.Append( evalSurf );
 
 		const bool isAlpha = ( cov == MC_PERFORATED ) && SsrRtShaderHasAlphaStage( shader );
 		const cullType_t cull = shader->GetCullType();
 		const bool twoSided = ( cull == CT_TWO_SIDED );
 		const bool flip = ( cull == CT_BACK_SIDED );
-		const int bucketIdx = ( twoSided ? 1 : 0 ) | ( isAlpha ? 2 : 0 ) | ( drawn ? 4 : 0 ) | ( caster ? 8 : 0 );
+		const bool applyPolygonOffset = shader->TestMaterialFlag( MF_POLYGONOFFSET );
+		const int bucketIdx = isTranslucentDecal ? ( twoSided ? 17 : 16 ) : ( ( twoSided ? 1 : 0 ) | ( isAlpha ? 2 : 0 ) | ( drawn ? 4 : 0 ) | ( caster ? 8 : 0 ) );
 		ssrRtBucketBuild_t& bb = payload->buckets[bucketIdx];
 
 		const int localBaseVert = bb.posVerts.Num();
@@ -1204,6 +1285,60 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 			rv.normalS.Set( n.x, n.y, n.z, st.x );
 			rv.tangentT.Set( t.x, t.y, t.z, st.y );
 			rv.bitangent.Set( bt.x, bt.y, bt.z, 0.0f );
+		}
+
+		// Bias non-fallback coplanar decals slightly forward along area-weighted face normal (< 0.05 rayBiasMin) to eliminate BVH tie-breaking Z-fighting
+		if( applyPolygonOffset )
+		{
+			idList<idVec3, TAG_RENDER> polyOffsetNormals;
+			polyOffsetNormals.SetNum( tri->numVerts );
+			for( int v = 0; v < tri->numVerts; v++ )
+			{
+				polyOffsetNormals[v].Zero();
+			}
+			const int numPolyTris = tri->numIndexes / 3;
+			for( int t = 0; t < numPolyTris; t++ )
+			{
+				const uint32 i0 = tri->indexes[t * 3 + 0];
+				uint32 i1 = tri->indexes[t * 3 + 1];
+				uint32 i2 = tri->indexes[t * 3 + 2];
+				if( flip )
+				{
+					SwapValues( i1, i2 );
+				}
+				const idVec3& a = tri->verts[i0].xyz;
+				const idVec3& bPos = tri->verts[i1].xyz;
+				const idVec3& c = tri->verts[i2].xyz;
+				const idVec3 gn = ( c - a ).Cross( bPos - a );
+				polyOffsetNormals[i0] += gn;
+				polyOffsetNormals[i1] += gn;
+				polyOffsetNormals[i2] += gn;
+			}
+			static const float SSR_RT_POLYGON_OFFSET_NUDGE = 0.03f;
+			for( int v = 0; v < tri->numVerts; v++ )
+			{
+				idVec3 nudgeN = polyOffsetNormals[v];
+				if( nudgeN.LengthSqr() > 1e-20f )
+				{
+					nudgeN.Normalize();
+				}
+				else
+				{
+					const idVec3 fallbackN = bb.verts[localBaseVert + v].normalS.ToVec3();
+					if( fallbackN.LengthSqr() > 1e-20f )
+					{
+						nudgeN = fallbackN;
+						nudgeN.Normalize();
+					}
+					else
+					{
+						nudgeN.Set( 0.0f, 0.0f, 1.0f );
+					}
+				}
+				const idVec3 nudgedPos = bb.posVerts[localBaseVert + v] + nudgeN * SSR_RT_POLYGON_OFFSET_NUDGE;
+				bb.posVerts[localBaseVert + v] = nudgedPos;
+				bb.verts[localBaseVert + v].pos = nudgedPos;
+			}
 		}
 
 		const int numTris = tri->numIndexes / 3;
@@ -1270,11 +1405,13 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	{
 		return;
 	}
-	if( !r_ssr.GetBool() || !r_ssrRtFallback.GetBool() || r_ssrTestHitPosition.GetBool() )
+	const bool wantSsr = r_ssr.GetBool() && viewDef->ssrSurfaces;
+	const bool wantPprOpaque = r_ppr.GetBool() && viewDef->pprView != NULL && viewDef->pprView->numOpaquePlanes > 0;
+	if( ( !wantSsr && !wantPprOpaque ) || !r_ssrRtFallback.GetBool() || r_ssrTestHitPosition.GetBool() )
 	{
 		return;
 	}
-	if( !viewDef->isMainView || viewDef->isSubview || !viewDef->ssrSurfaces )
+	if( !viewDef->isMainView || viewDef->isSubview )
 	{
 		return;
 	}
@@ -1286,7 +1423,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	{
 		return;
 	}
-	if( !viewDef->invalidateHistory && s_PubSsrSleeping.load( std::memory_order_acquire ) && !viewDef->ssrBlood )
+	if( !viewDef->invalidateHistory && s_PubSsrSleeping.load( std::memory_order_acquire ) && !viewDef->ssrBlood && !wantPprOpaque )
 	{
 		return;
 	}
@@ -1301,13 +1438,18 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	const int curWorldSerial = world->shadowCacheWorldSerial;
 	const uint64 curEpoch = s_PubEpoch.load( std::memory_order_acquire );
 	const uint64 pubExecuted = s_PubExecutedSeq.load( std::memory_order_acquire );
+	const lightListView_t* llv = viewDef->lightListView;
+	const bool decalBrushBlendActive = ( world->HasDecalProjs()
+										 && r_decalBrushBlend.GetBool() && r_dualLayerPbr.GetBool()
+										 && llv != NULL && llv->lists && llv->allMaterials && llv->expandMaterials );
 
-	if( curWorldKey != s_FeWorldKey || curWorldSerial != s_FeWorldSerial || curEpoch != s_FeEpoch )
+	if( curWorldKey != s_FeWorldKey || curWorldSerial != s_FeWorldSerial || curEpoch != s_FeEpoch || decalBrushBlendActive != s_FeDecalBrushBlend )
 	{
 		R_SsrRtClearFeModels();
 		s_FeWorldKey = curWorldKey;
 		s_FeWorldSerial = curWorldSerial;
 		s_FeEpoch = curEpoch;
+		s_FeDecalBrushBlend = decalBrushBlendActive;
 	}
 	else if( s_PublishedConfirmations.Num() > 0 )
 	{
@@ -1476,7 +1618,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				feEntry->confirmed = false;
 				feEntry->sentSeq = gatherSeq;
 
-				ssrRtModelPayload_t* payload = R_SsrRtBuildModelPayload( staticModel, modelId, geomGen, parms.customShader, parms.customSkin, a, world, viewDef->renderView, parms, feEntry );
+				ssrRtModelPayload_t* payload = R_SsrRtBuildModelPayload( staticModel, modelId, geomGen, parms.customShader, parms.customSkin, a, world, decalBrushBlendActive, viewDef->renderView, parms, feEntry );
 				staticModel->ssrRtCached = true;
 
 				const int feIdx = s_FeModels.Append( feEntry );
@@ -1503,7 +1645,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				const bool overBudget = ( frameBuiltModels > 0 ) && ( frameBuiltModels >= SSR_RT_MAX_FRAME_BUILD_MODELS || frameBuiltTris >= SSR_RT_MAX_FRAME_BUILD_TRIS );
 				if( !overBudget )
 				{
-					ssrRtModelPayload_t* payload = R_SsrRtBuildModelPayload( staticModel, modelId, geomGen, parms.customShader, parms.customSkin, a, world, viewDef->renderView, parms, feEntry );
+					ssrRtModelPayload_t* payload = R_SsrRtBuildModelPayload( staticModel, modelId, geomGen, parms.customShader, parms.customSkin, a, world, decalBrushBlendActive, viewDef->renderView, parms, feEntry );
 					feEntry->sentSeq = gatherSeq;
 					staticModel->ssrRtCached = true;
 
@@ -1585,7 +1727,9 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 					}
 					const emissivePanel_t* emissivePanel = ( worldAreaNum >= 0 ) ? world->FindEmissivePanelForAreaSurface( worldAreaNum, sm.origSurfIdx ) : NULL;
 					const float* regs = SsrRtEvaluateShaderRegs( sm.shader, parms, viewDef->renderView, emissivePanel, scratchRegs );
-					const bool drawn = sm.shader->IsDrawn() && ( sm.shader->Coverage() == MC_OPAQUE || sm.shader->Coverage() == MC_PERFORATED );
+					const materialCoverage_t dynCov = sm.shader->Coverage();
+					const bool drawn = sm.shader->IsDrawn() && ( dynCov == MC_OPAQUE || dynCov == MC_PERFORATED ||
+						( dynCov == MC_TRANSLUCENT && ( sm.shader->GetSort() <= SS_DECAL ) && sm.shader->TestMaterialFlag( MF_POLYGONOFFSET ) && !sm.shader->TestMaterialFlag( MF_PPR ) && !sm.shader->TestMaterialFlag( MF_REFRACT ) ) );
 
 					ssrRtSurfaceEval_t evalSurf;
 					SsrRtEvaluateSurfaceFrontend( sm.shader, parms, viewDef->renderView, regs, drawn, true, dynInters, dynStages, evalSurf );
@@ -1689,7 +1833,8 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			if( ldef->parms.parallel )	baseFlags |= SSR_RT_LIGHT_PARALLEL;
 			if( ambient )				baseFlags |= SSR_RT_LIGHT_AMBIENT;
 			if( ldef->parms.pointLight )baseFlags |= SSR_RT_LIGHT_POINT;
-			if( ldef->parms.noSpecular )baseFlags |= SSR_RT_LIGHT_NOSPECULAR;
+			if( ldef->parms.noSpecular )			baseFlags |= SSR_RT_LIGHT_NOSPECULAR;
+			if( ldef->parms.noSpecularDiffuseOnly )	baseFlags |= SSR_RT_LIGHT_BOUNCE_NOSPEC;
 			if( emitter )				baseFlags |= SSR_RT_LIGHT_EMITTER;
 			if( blendLight )			baseFlags |= SSR_RT_LIGHT_BLEND;
 			const uint32 spectrumBits = ( ( uint32 )lightShader->Spectrum() & 0xFFFFu ) << 16u;
@@ -1847,6 +1992,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	ssrRtView_t* outView = ( ssrRtView_t* )R_ClearedFrameAlloc( ( int )sizeof( ssrRtView_t ), FRAME_ALLOC_UNKNOWN );
 	outView->worldKey = curWorldKey;
 	outView->worldSerial = curWorldSerial;
+	outView->decalBrushBlendActive = decalBrushBlendActive;
 	outView->gatherSeq = gatherSeq;
 	outView->ambientScale = R_LightScaleForView( viewDef ) * r_forceAmbient.GetFloat();
 	outView->lightAreaWords = lightAreaWords;
@@ -1938,6 +2084,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	, m_InterUploaded( 0 )
 	, m_AlphaUploaded( 0 )
 	, m_StageUploaded( 0 )
+	, m_DualLayerUploaded( 0 )
 	, m_OrphanedBytes( 0 )
 	, m_TotalPoolBytes( 0 )
 	, m_VertCap( 0 )
@@ -1947,15 +2094,20 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	, m_InterCap( 0 )
 	, m_AlphaCap( 0 )
 	, m_StageCap( 0 )
+	, m_DualLayerCap( 0 )
 	, m_CachedWorldKey( 0 )
 	, m_CachedWorldSerial( -1 )
+	, m_CachedDecalBrushBlend( false )
 	, m_ImageGen( 1 )
 	, m_MissSetStampSeq( 1 )
+	, m_BlasEpoch( 1 )
 {
 	for( int i = 0; i < SSR_RT_RING_SLOTS; i++ )
 	{
 		memset( m_ClassifyInputs[i], 0, sizeof( m_ClassifyInputs[i] ) );
 		m_TlasCapacity[i] = 0;
+		m_TlasHash[i] = 0;
+		m_TlasBuilt[i] = false;
 		m_InstanceCap[i] = 0;
 		m_LightCap[i] = 0;
 		m_GridAreaCap[i] = 0;
@@ -1964,6 +2116,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		m_DynInterCap[i] = 0;
 		m_DynAlphaCap[i] = 0;
 		m_DynStageCap[i] = 0;
+		m_DynDualLayerCap[i] = 0;
 		m_LightAreaCap[i] = 0;
 		m_InstAreaCap[i] = 0;
 		m_TableGen[i] = 0;
@@ -2073,6 +2226,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
 			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 2 ),
 			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
 			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),
 			nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 1 ),
@@ -2146,6 +2300,13 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 25 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 26 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 27 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 28 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 29 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 30 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 31 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 32 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 33 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 34 ),
 			nvrhi::BindingLayoutItem::Sampler( 0 ),
 			nvrhi::BindingLayoutItem::Sampler( 1 ),
 			nvrhi::BindingLayoutItem::Sampler( 2 ),
@@ -2299,6 +2460,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	m_Inters.Clear();
 	m_Alphas.Clear();
 	m_Stages.Clear();
+	m_DualLayers.Clear();
 	m_VertUploaded = 0;
 	m_TriVertUploaded = 0;
 	m_TriUploaded = 0;
@@ -2306,6 +2468,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	m_InterUploaded = 0;
 	m_AlphaUploaded = 0;
 	m_StageUploaded = 0;
+	m_DualLayerUploaded = 0;
 	m_OrphanedBytes = 0;
 	m_TotalPoolBytes = 0;
 
@@ -2316,6 +2479,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	m_InterBuf = nullptr;		m_InterCap = 0;
 	m_AlphaBuf = nullptr;		m_AlphaCap = 0;
 	m_StageBuf = nullptr;		m_StageCap = 0;
+	m_DualLayerBuf = nullptr;	m_DualLayerCap = 0;
 
 	m_Images.Clear();
 	m_ImageHash.Clear();
@@ -2326,6 +2490,8 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	{
 		m_Tlas[i] = nullptr;
 		m_TlasCapacity[i] = 0;
+		m_TlasHash[i] = 0;
+		m_TlasBuilt[i] = false;
 		for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
 		{
 			m_MissBindingSet[i][f] = nullptr;
@@ -2335,8 +2501,10 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 		m_TableTex[i].Clear();
 		RetireRetiredSlot( i );
 	}
+	m_BlasEpoch++;
 	m_CachedWorldKey = 0;
 	m_CachedWorldSerial = -1;
+	m_CachedDecalBrushBlend = false;
 	{
 		idScopedCriticalSection lock( s_PendingMutex );
 		s_PendingCachedWorld = 0;
@@ -2389,7 +2557,8 @@ void SsrRtPass::InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot 
 			orphaned += ( uint64 )e->numSurfaces * sizeof( rtSurface_t ) +
 						( uint64 )e->poolInters * sizeof( rtInter_t ) +
 						( uint64 )e->poolAlphas * sizeof( rtAlpha_t ) +
-						( uint64 )e->poolStages * sizeof( rtStage_t );
+						( uint64 )e->poolStages * sizeof( rtStage_t ) +
+						( uint64 )e->poolDualLayers * sizeof( rtDualLayer_t );
 			m_OrphanedBytes += orphaned;
 
 			const int lastIdx = m_ModelCache.Num() - 1;
@@ -2411,6 +2580,7 @@ void SsrRtPass::InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot 
 			m_ModelHash.Add( SsrRtHashModelKey( e->modelId, e->geomGen, e->customShader, e->customSkin ), i );
 		}
 		m_CacheEpoch++;
+		m_BlasEpoch++;
 	}
 }
 
@@ -2450,7 +2620,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 	{
 		anyLive = ( m_ClassifySet[i] || m_Tlas[i] || m_InstanceBuf[i] || m_LightBuf[i] || m_GridAreaBuf[i] ||
 					m_DynSurfMapBuf[i] || m_DynSurfaceBuf[i] || m_DynInterBuf[i] || m_DynAlphaBuf[i] || m_DynStageBuf[i] ||
-					m_LightAreaBuf[i] || m_InstAreaBuf[i] ||
+					m_DynDualLayerBuf[i] || m_LightAreaBuf[i] || m_InstAreaBuf[i] ||
 					m_RetiredBuffers[i].Num() > 0 || m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS && !anyLive; f++ )
 		{
@@ -2468,6 +2638,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 		m_ClassifySet[i] = nullptr;
 		memset( m_ClassifyInputs[i], 0, sizeof( m_ClassifyInputs[i] ) );
 		m_Tlas[i] = nullptr;			m_TlasCapacity[i] = 0;
+		m_TlasHash[i] = 0;				m_TlasBuilt[i] = false;
 		m_InstanceBuf[i] = nullptr;		m_InstanceCap[i] = 0;
 		m_LightBuf[i] = nullptr;		m_LightCap[i] = 0;
 		m_GridAreaBuf[i] = nullptr;		m_GridAreaCap[i] = 0;
@@ -2476,6 +2647,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 		m_DynInterBuf[i] = nullptr;		m_DynInterCap[i] = 0;
 		m_DynAlphaBuf[i] = nullptr;		m_DynAlphaCap[i] = 0;
 		m_DynStageBuf[i] = nullptr;		m_DynStageCap[i] = 0;
+		m_DynDualLayerBuf[i] = nullptr;	m_DynDualLayerCap[i] = 0;
 		m_LightAreaBuf[i] = nullptr;	m_LightAreaCap[i] = 0;
 		m_InstAreaBuf[i] = nullptr;		m_InstAreaCap[i] = 0;
 		for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
@@ -2629,6 +2801,107 @@ int SsrRtPass::RegisterCube( idImage* image, nvrhi::ICommandList* commandList )
 	return m_SkyCubes.Append( image );
 }
 
+static void SsrRtImageDimMip( idImage* img, float& outMaxDim, float& outMaxMip )
+{
+	if( img != NULL && img->GetTextureHandle() != NULL )
+	{
+		const nvrhi::TextureDesc& td = img->GetTextureHandle()->getDesc();
+		outMaxDim = ( float )Max( 1u, Max( td.width, td.height ) );
+		outMaxMip = ( float )Max( 0, ( int )td.mipLevels - 1 );
+		return;
+	}
+	const idVec2i res = ( img != NULL ) ? img->GetUploadResolution() : idVec2i( 1, 1 );
+	outMaxDim = ( float )Max( 1, Max( res.x, res.y ) );
+	outMaxMip = 0.0f;
+}
+
+static void SsrRtFillInter(
+	const ssrRtInterEval_t& isrc,
+	uint32 bumpIdx,
+	uint32 diffIdx,
+	uint32 specIdx,
+	idImage* liveBumpImage,
+	idImage* liveDiffImage,
+	const idImage* liveSpecImage,
+	rtInter_t& idst,
+	bool& outLiveIsPBR )
+{
+	memset( &idst, 0, sizeof( idst ) );
+	idst.images[0] = bumpIdx;
+	idst.images[1] = diffIdx;
+	idst.images[2] = specIdx;
+	const textureUsage_t liveSpecUsage = ( liveSpecImage != NULL ) ? liveSpecImage->GetUsage() : TD_SPECULAR;
+	outLiveIsPBR = isrc.isPBR || ( liveSpecUsage == TD_SPECULAR_PBR_RMAO || liveSpecUsage == TD_SPECULAR_PBR_RMAOD );
+	idst.images[3] = ( outLiveIsPBR ? SSR_RT_INTER_PBR : 0u ) | ( isrc.isSsr ? SSR_RT_INTER_SSR : 0u );
+	float diffMaxDim = 512.0f, diffMaxMip = 0.0f;
+	float bumpMaxDim = 512.0f, bumpMaxMip = 0.0f;
+	SsrRtImageDimMip( liveDiffImage, diffMaxDim, diffMaxMip );
+	SsrRtImageDimMip( liveBumpImage, bumpMaxDim, bumpMaxMip );
+	idst.vertexColor.Set( isrc.vertexColor.x, isrc.vertexColor.y, diffMaxDim, bumpMaxDim );
+	idst.bumpS = isrc.bumpS;
+	idst.bumpT = isrc.bumpT;
+	idst.diffuseS = isrc.diffuseS;
+	idst.diffuseT = isrc.diffuseT;
+	idst.specularS = isrc.specularS;
+	idst.specularT = isrc.specularT;
+	idst.diffuseColor.Set( isrc.diffuseColor.x, isrc.diffuseColor.y, isrc.diffuseColor.z, diffMaxMip );
+	idst.specularColor.Set( isrc.specularColor.x, isrc.specularColor.y, isrc.specularColor.z, bumpMaxMip );
+}
+
+static void SsrRtFillDualLayer(
+	const ssrRtDualLayerEval_t& dl,
+	uint32 bumpBIdx,
+	uint32 diffBIdx,
+	uint32 specBIdx,
+	idImage* bumpBImg,
+	idImage* diffBImg,
+	const idImage* specBImg,
+	const idImage* specAImg,
+	rtDualLayer_t& ddst )
+{
+	memset( &ddst, 0, sizeof( ddst ) );
+	ddst.images[0] = bumpBIdx;
+	ddst.images[1] = diffBIdx;
+	ddst.images[2] = specBIdx;
+	uint32 dlFlags = 0u;
+	if( dl.blendFromRed )
+	{
+		dlFlags |= 4u;
+	}
+	const textureUsage_t specUsageB = ( specBImg != NULL ) ? specBImg->GetUsage() : TD_SPECULAR;
+	if( specUsageB == TD_SPECULAR_PBR_RMAOD )
+	{
+		dlFlags |= 1u | 8u;
+	}
+	else if( specUsageB == TD_SPECULAR_PBR_RMAO )
+	{
+		dlFlags |= 8u;
+	}
+	if( diffBImg != NULL && diffBImg->GetUsage() == TD_DIFFUSE )
+	{
+		dlFlags |= 32u;
+	}
+	if( specAImg != NULL && specAImg->GetUsage() == TD_SPECULAR_PBR_RMAOD )
+	{
+		dlFlags |= 16u;
+	}
+	float diffMaxDim = 512.0f, diffMaxMip = 0.0f;
+	float bumpMaxDim = 512.0f, bumpMaxMip = 0.0f;
+	SsrRtImageDimMip( diffBImg, diffMaxDim, diffMaxMip );
+	SsrRtImageDimMip( bumpBImg, bumpMaxDim, bumpMaxMip );
+	const uint32 diffLog2 = ( uint32 )idMath::ClampInt( 0, 15, idMath::Ftoi( idMath::Log( Max( diffMaxDim, 1.0f ) ) * 1.44269504f + 0.5f ) );
+	const uint32 diffMip = ( uint32 )idMath::ClampInt( 0, 15, idMath::Ftoi( diffMaxMip + 0.5f ) );
+	const uint32 bumpLog2 = ( uint32 )idMath::ClampInt( 0, 15, idMath::Ftoi( idMath::Log( Max( bumpMaxDim, 1.0f ) ) * 1.44269504f + 0.5f ) );
+	const uint32 bumpMip = ( uint32 )idMath::ClampInt( 0, 15, idMath::Ftoi( bumpMaxMip + 0.5f ) );
+	ddst.images[3] = dlFlags | ( diffLog2 << 8u ) | ( diffMip << 12u ) | ( bumpLog2 << 16u ) | ( bumpMip << 20u );
+	ddst.bumpS = dl.bumpS;
+	ddst.bumpT = dl.bumpT;
+	ddst.diffuseS = dl.diffuseS;
+	ddst.diffuseT = dl.diffuseT;
+	ddst.diffuseColor.Set( dl.diffuseColor.x, dl.diffuseColor.y, dl.diffuseColor.z, dl.heightSharpness );
+	ddst.specularColor.Set( dl.specularColor.x, dl.specularColor.y, dl.specularColor.z, dl.heightBias );
+}
+
 SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPayload_t& payload, nvrhi::ICommandList* commandList )
 {
 	rtModelEntry_t* entry = new rtModelEntry_t();
@@ -2641,6 +2914,7 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 	entry->poolInters = 0u;
 	entry->poolAlphas = 0u;
 	entry->poolStages = 0u;
+	entry->poolDualLayers = 0u;
 	entry->hasAnyGeometry = false;
 	for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
 	{
@@ -2653,13 +2927,18 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		entry->buckets[b].isAlpha = payload.buckets[b].isAlpha;
 		entry->buckets[b].drawn = payload.buckets[b].drawn;
 		entry->buckets[b].caster = payload.buckets[b].caster;
+		entry->buckets[b].isDecal = payload.buckets[b].isDecal;
 	}
 
 	const uint32 interStart = ( uint32 )m_Inters.Num();
 	const uint32 alphaStart = ( uint32 )m_Alphas.Num();
 	const uint32 stageStart = ( uint32 )m_Stages.Num();
+	const uint32 dualStart = ( uint32 )m_DualLayers.Num();
 
 	// Convert static surface definitions into GPU pool records (dynamic surfaces keep empty zeroed placeholders)
+	const float noDecalRough = -1.0f;
+	uint32 noDecalRoughBits = 0u;
+	memcpy( &noDecalRoughBits, &noDecalRough, sizeof( float ) );
 	const int baseSurf = m_Surfaces.Num();
 	SsrRtReserve( m_Surfaces, baseSurf + payload.surfaces.Num() );
 	for( int s = 0; s < payload.surfaces.Num(); s++ )
@@ -2667,6 +2946,9 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		const ssrRtSurfaceEval_t& src = payload.surfaces[s];
 		rtSurface_t& dst = m_Surfaces[baseSurf + s];
 		memset( &dst, 0, sizeof( dst ) );
+		dst.info[2] = SSR_RT_NO_INDEX;
+		dst.extra[2] = SSR_RT_NO_INDEX;
+		dst.extra[3] = noDecalRoughBits;
 		if( src.isDynamic )
 		{
 			continue;
@@ -2691,29 +2973,40 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		}
 
 		const uint32 firstInter = ( uint32 )m_Inters.Num();
+		uint32 liveSurfFlags = src.flags;
 		for( uint32 ii = 0; ii < src.numInter; ii++ )
 		{
 			const ssrRtInterEval_t& isrc = payload.inters[( int )( src.firstInter + ii )];
+			const uint32 bumpIdx = RegisterImage( isrc.bump, globalImages->flatNormalMap, commandList, false );
+			const uint32 diffIdx = RegisterImage( isrc.diffuse, globalImages->blackDiffuseImage, commandList, false );
+			const uint32 specIdx = RegisterImage( isrc.specular, globalImages->blackImage, commandList, false );
 			rtInter_t idst;
-			memset( &idst, 0, sizeof( idst ) );
-			idst.images[0] = RegisterImage( isrc.bump, globalImages->flatNormalMap, commandList, false );
-			idst.images[1] = RegisterImage( isrc.diffuse, globalImages->blackDiffuseImage, commandList, false );
-			idst.images[2] = RegisterImage( isrc.specular, globalImages->blackImage, commandList, false );
-			idst.images[3] = isrc.isPBR ? SSR_RT_INTER_PBR : 0u;
-			idst.vertexColor = isrc.vertexColor;
-			idst.bumpS = isrc.bumpS;
-			idst.bumpT = isrc.bumpT;
-			idst.diffuseS = isrc.diffuseS;
-			idst.diffuseT = isrc.diffuseT;
-			idst.specularS = isrc.specularS;
-			idst.specularT = isrc.specularT;
-			idst.diffuseColor = isrc.diffuseColor;
-			idst.specularColor = isrc.specularColor;
+			bool liveIsPBR = false;
+			SsrRtFillInter( isrc, bumpIdx, diffIdx, specIdx, m_Images[bumpIdx], m_Images[diffIdx], m_Images[specIdx], idst, liveIsPBR );
+			if( liveIsPBR )
+			{
+				liveSurfFlags |= SSR_RT_SURF_PBR;
+			}
 			const int oldI = m_Inters.Num();
 			SsrRtReserve( m_Inters, oldI + 1 );
 			m_Inters[oldI] = idst;
 		}
 		const uint32 numInter = ( uint32 )m_Inters.Num() - firstInter;
+
+		uint32 dualLayerIdx = SSR_RT_NO_INDEX;
+		if( src.hasDualLayer )
+		{
+			const uint32 bumpBIdx = RegisterImage( src.dualLayer.bump, globalImages->flatNormalMap, commandList, false );
+			const uint32 diffBIdx = RegisterImage( src.dualLayer.diffuse, globalImages->whiteImage, commandList, false );
+			const uint32 specBIdx = RegisterImage( src.dualLayer.specular, globalImages->blackImage, commandList, false );
+			const idImage* specAImg = ( numInter > 0u ) ? m_Images[m_Inters[( int )firstInter].images[2]] : NULL;
+			rtDualLayer_t ddst;
+			SsrRtFillDualLayer( src.dualLayer, bumpBIdx, diffBIdx, specBIdx, m_Images[bumpBIdx], m_Images[diffBIdx], m_Images[specBIdx], specAImg, ddst );
+			const int oldD = m_DualLayers.Num();
+			SsrRtReserve( m_DualLayers, oldD + 1 );
+			m_DualLayers[oldD] = ddst;
+			dualLayerIdx = ( uint32 )oldD;
+		}
 
 		const uint32 firstStage = ( uint32 )m_Stages.Num();
 		uint32 extraSurfFlags = 0u;
@@ -2789,16 +3082,19 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		const uint32 numStages = ( uint32 )m_Stages.Num() - firstStage;
 
 		dst.info[0] = firstInter;
-		dst.info[1] = ( numInter & 0xFFFFu ) | src.flags | extraSurfFlags;
+		dst.info[1] = ( numInter & 0xFFFFu ) | liveSurfFlags | extraSurfFlags;
 		dst.info[2] = alphaIdx;
 		dst.info[3] = firstStage;
 		dst.extra[0] = numStages;
 		dst.extra[1] = src.spectrum;
+		dst.extra[2] = dualLayerIdx;
+		memcpy( &dst.extra[3], &src.decalRoughness, sizeof( float ) );
 	}
 
 	entry->poolInters = ( uint32 )m_Inters.Num() - interStart;
 	entry->poolAlphas = ( uint32 )m_Alphas.Num() - alphaStart;
 	entry->poolStages = ( uint32 )m_Stages.Num() - stageStart;
+	entry->poolDualLayers = ( uint32 )m_DualLayers.Num() - dualStart;
 
 	for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
 	{
@@ -2856,7 +3152,7 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 
 		nvrhi::rt::GeometryDesc geom;
 		geom.setTriangles( triangles );
-		geom.setFlags( dst.isAlpha ? nvrhi::rt::GeometryFlags::NoDuplicateAnyHitInvocation : nvrhi::rt::GeometryFlags::Opaque );
+		geom.setFlags( ( dst.isAlpha || dst.isDecal ) ? nvrhi::rt::GeometryFlags::NoDuplicateAnyHitInvocation : nvrhi::rt::GeometryFlags::Opaque );
 
 		nvrhi::rt::AccelStructDesc blasDesc;
 		blasDesc.setDebugName( "SsrRt/BLAS" );
@@ -2871,6 +3167,7 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 
 		dst.valid = true;
 		entry->hasAnyGeometry = true;
+		m_BlasEpoch++;
 	}
 
 	m_TotalPoolBytes = ( uint64 )m_Verts.Num() * sizeof( rtVertex_t ) +
@@ -2879,7 +3176,8 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 					   ( uint64 )m_Surfaces.Num() * sizeof( rtSurface_t ) +
 					   ( uint64 )m_Inters.Num() * sizeof( rtInter_t ) +
 					   ( uint64 )m_Alphas.Num() * sizeof( rtAlpha_t ) +
-					   ( uint64 )m_Stages.Num() * sizeof( rtStage_t );
+					   ( uint64 )m_Stages.Num() * sizeof( rtStage_t ) +
+					   ( uint64 )m_DualLayers.Num() * sizeof( rtDualLayer_t );
 
 	const int idx = m_ModelCache.Append( entry );
 	m_ModelHash.Add( SsrRtHashModelKey( entry->modelId, entry->geomGen, entry->customShader, entry->customSkin ), idx );
@@ -2926,13 +3224,14 @@ bool SsrRtPass::UploadScenePools( nvrhi::ICommandList* commandList )
 	if( !syncPool( m_Inters, m_InterBuf, m_InterCap, m_InterUploaded, sizeof( rtInter_t ), "SsrRt/Inters" ) ) return false;
 	if( !syncPool( m_Alphas, m_AlphaBuf, m_AlphaCap, m_AlphaUploaded, sizeof( rtAlpha_t ), "SsrRt/Alphas" ) ) return false;
 	if( !syncPool( m_Stages, m_StageBuf, m_StageCap, m_StageUploaded, sizeof( rtStage_t ), "SsrRt/Stages" ) ) return false;
+	if( !syncPool( m_DualLayers, m_DualLayerBuf, m_DualLayerCap, m_DualLayerUploaded, sizeof( rtDualLayer_t ), "SsrRt/DualLayers" ) ) return false;
 	return true;
 }
 
 bool SsrRtPass::EnsurePerFrameBuffers(
 	uint32 maxMissPixels, uint32 instCount, uint32 lightCount, uint32 gridAreaCount,
 	uint32 dynMapCount, uint32 dynSurfCount, uint32 dynInterCount, uint32 dynAlphaCount, uint32 dynStageCount,
-	uint32 lightAreaCount, uint32 instAreaCount, int slot )
+	uint32 dynDualLayerCount, uint32 lightAreaCount, uint32 instAreaCount, int slot )
 {
 	if( !m_MissList || maxMissPixels > m_MissListCapacity )
 	{
@@ -2955,9 +3254,11 @@ bool SsrRtPass::EnsurePerFrameBuffers(
 		tlasDesc.setDebugName( va( "SsrRt/TLAS_%i", slot ) );
 		tlasDesc.setIsTopLevel( true );
 		tlasDesc.setTopLevelMaxInstances( m_TlasCapacity[slot] );
-		tlasDesc.setBuildFlags( nvrhi::rt::AccelStructBuildFlags::PreferFastBuild );
+		tlasDesc.setBuildFlags( nvrhi::rt::AccelStructBuildFlags::PreferFastTrace );
 		m_Tlas[slot] = m_Device->createAccelStruct( tlasDesc );
 		if( !m_Tlas[slot] ) return false;
+		m_TlasBuilt[slot] = false;
+		m_TlasHash[slot] = 0;
 	}
 
 	auto ensureFrameStruct = [&]( nvrhi::BufferHandle& buf, uint32& cap, uint32 needed, uint32 stride, const char* nameFmt ) -> bool
@@ -2980,6 +3281,7 @@ bool SsrRtPass::EnsurePerFrameBuffers(
 	if( !ensureFrameStruct( m_DynInterBuf[slot], m_DynInterCap[slot], dynInterCount, sizeof( rtInter_t ), "SsrRt/DynInters_%i" ) ) return false;
 	if( !ensureFrameStruct( m_DynAlphaBuf[slot], m_DynAlphaCap[slot], dynAlphaCount, sizeof( rtAlpha_t ), "SsrRt/DynAlphas_%i" ) ) return false;
 	if( !ensureFrameStruct( m_DynStageBuf[slot], m_DynStageCap[slot], dynStageCount, sizeof( rtStage_t ), "SsrRt/DynStages_%i" ) ) return false;
+	if( !ensureFrameStruct( m_DynDualLayerBuf[slot], m_DynDualLayerCap[slot], dynDualLayerCount, sizeof( rtDualLayer_t ), "SsrRt/DynDualLayers_%i" ) ) return false;
 	if( !ensureFrameStruct( m_LightAreaBuf[slot], m_LightAreaCap[slot], lightAreaCount, sizeof( uint32 ), "SsrRt/LightAreas_%i" ) ) return false;
 	if( !ensureFrameStruct( m_InstAreaBuf[slot], m_InstAreaCap[slot], instAreaCount, sizeof( uint32 ), "SsrRt/InstAreas_%i" ) ) return false;
 
@@ -3033,9 +3335,10 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		return false;
 	}
 	nvrhi::ITexture* traceTex = ssrPass->TraceTexture();
+	nvrhi::ITexture* resolvedTex = ssrPass->GetResolved();
 	nvrhi::IBuffer* ssrConstBuf = ssrPass->TraceConstantsBuffer();
 	nvrhi::IBuffer* fogParmsBuf = ssrPass->FogParmsBuffer();
-	if( traceTex == NULL || ssrConstBuf == NULL || fogParmsBuf == NULL || hiZ == NULL || normals == NULL || fogVolume == NULL || fogResolved == NULL )
+	if( traceTex == NULL || resolvedTex == NULL || ssrConstBuf == NULL || fogParmsBuf == NULL || hiZ == NULL || normals == NULL || fogVolume == NULL || fogResolved == NULL )
 	{
 		return false;
 	}
@@ -3072,11 +3375,12 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	}
 
 	const ssrRtView_t* rtView = viewDef->ssrRtView;
-	if( rtView->worldKey != m_CachedWorldKey || rtView->worldSerial != m_CachedWorldSerial )
+	if( rtView->worldKey != m_CachedWorldKey || rtView->worldSerial != m_CachedWorldSerial || rtView->decalBrushBlendActive != m_CachedDecalBrushBlend )
 	{
 		InvalidateWorld( true );
 		m_CachedWorldKey = rtView->worldKey;
 		m_CachedWorldSerial = rtView->worldSerial;
+		m_CachedDecalBrushBlend = rtView->decalBrushBlendActive;
 		{
 			idScopedCriticalSection lock( s_PendingMutex );
 			s_PendingCachedWorld = rtView->worldKey;
@@ -3180,30 +3484,48 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	for( int i = 0; i < rtView->numDynInters; i++ )
 	{
 		const ssrRtInterEval_t& isrc = rtView->dynInters[i];
-		rtInter_t& idst = m_FrameDynInters[i];
-		memset( &idst, 0, sizeof( idst ) );
-		idst.images[0] = RegisterImage( isrc.bump, globalImages->flatNormalMap, commandList, false );
-		idst.images[1] = RegisterImage( isrc.diffuse, globalImages->blackDiffuseImage, commandList, false );
-		idst.images[2] = RegisterImage( isrc.specular, globalImages->blackImage, commandList, false );
-		idst.images[3] = isrc.isPBR ? SSR_RT_INTER_PBR : 0u;
-		idst.vertexColor = isrc.vertexColor;
-		idst.bumpS = isrc.bumpS;
-		idst.bumpT = isrc.bumpT;
-		idst.diffuseS = isrc.diffuseS;
-		idst.diffuseT = isrc.diffuseT;
-		idst.specularS = isrc.specularS;
-		idst.specularT = isrc.specularT;
-		idst.diffuseColor = isrc.diffuseColor;
-		idst.specularColor = isrc.specularColor;
+		const uint32 bumpIdx = RegisterImage( isrc.bump, globalImages->flatNormalMap, commandList, false );
+		const uint32 diffIdx = RegisterImage( isrc.diffuse, globalImages->blackDiffuseImage, commandList, false );
+		const uint32 specIdx = RegisterImage( isrc.specular, globalImages->blackImage, commandList, false );
+		bool unusedLivePBR = false;
+		SsrRtFillInter( isrc, bumpIdx, diffIdx, specIdx, m_Images[bumpIdx], m_Images[diffIdx], m_Images[specIdx], m_FrameDynInters[i], unusedLivePBR );
 	}
 	m_FrameDynAlphas.SetNum( 0 );
 	m_FrameDynStages.SetNum( 0 );
+	m_FrameDynDualLayers.SetNum( 0 );
+	const float noDecalRough = -1.0f;
+	uint32 noDecalRoughBits = 0u;
+	memcpy( &noDecalRoughBits, &noDecalRough, sizeof( float ) );
 	m_FrameDynSurfaces.SetNum( rtView->numDynSurfaces );
 	for( int s = 0; s < rtView->numDynSurfaces; s++ )
 	{
 		const ssrRtSurfaceEval_t& src = rtView->dynSurfaces[s];
 		rtSurface_t& dst = m_FrameDynSurfaces[s];
 		memset( &dst, 0, sizeof( dst ) );
+		dst.info[2] = SSR_RT_NO_INDEX;
+		dst.extra[2] = SSR_RT_NO_INDEX;
+		dst.extra[3] = noDecalRoughBits;
+
+		uint32 extraInterFlags = 0u;
+		for( uint32 ii = 0; ii < src.numInter; ii++ )
+		{
+			if( ( m_FrameDynInters[( int )( src.firstInter + ii )].images[3] & SSR_RT_INTER_PBR ) != 0u )
+			{
+				extraInterFlags |= SSR_RT_SURF_PBR;
+			}
+		}
+
+		uint32 dualLayerIdx = SSR_RT_NO_INDEX;
+		if( src.hasDualLayer )
+		{
+			const uint32 bumpBIdx = RegisterImage( src.dualLayer.bump, globalImages->flatNormalMap, commandList, false );
+			const uint32 diffBIdx = RegisterImage( src.dualLayer.diffuse, globalImages->whiteImage, commandList, false );
+			const uint32 specBIdx = RegisterImage( src.dualLayer.specular, globalImages->blackImage, commandList, false );
+			const idImage* specAImg = ( src.numInter > 0u ) ? m_Images[m_FrameDynInters[( int )src.firstInter].images[2]] : NULL;
+			rtDualLayer_t ddst;
+			SsrRtFillDualLayer( src.dualLayer, bumpBIdx, diffBIdx, specBIdx, m_Images[bumpBIdx], m_Images[diffBIdx], m_Images[specBIdx], specAImg, ddst );
+			dualLayerIdx = ( uint32 )m_FrameDynDualLayers.Append( ddst );
+		}
 
 		uint32 alphaIdx = SSR_RT_NO_INDEX;
 		if( src.hasAlpha )
@@ -3292,16 +3614,19 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		const uint32 numStages = ( uint32 )m_FrameDynStages.Num() - firstStage;
 
 		dst.info[0] = src.firstInter;
-		dst.info[1] = ( src.numInter & 0xFFFFu ) | src.flags | extraSurfFlags;
+		dst.info[1] = ( src.numInter & 0xFFFFu ) | src.flags | extraInterFlags | extraSurfFlags;
 		dst.info[2] = alphaIdx;
 		dst.info[3] = firstStage;
 		dst.extra[0] = numStages;
 		dst.extra[1] = src.spectrum;
+		dst.extra[2] = dualLayerIdx;
+		memcpy( &dst.extra[3], &src.decalRoughness, sizeof( float ) );
 	}
 
 	// Build TLAS instances from snapshot
 	m_FrameInstances.Clear();
 	m_FrameInstanceData.Clear();
+	bool anyDecalInst = false;
 	for( int i = 0; i < rtView->numInstances; i++ )
 	{
 		const ssrRtInstSnapshot_t& src = rtView->instances[i];
@@ -3331,14 +3656,18 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			{
 				continue;
 			}
-			const uint32 visMask = bucket.drawn ? ( bucket.isAlpha ? SSR_RT_MASK_ALPHA : SSR_RT_MASK_OPAQUE ) : 0u;
-			const uint32 castMask = ( bucket.caster && !src.noShadow ) ? SSR_RT_MASK_CASTER : 0u;
+			const uint32 visMask = bucket.isDecal ? SSR_RT_MASK_DECAL : ( bucket.drawn ? ( bucket.isAlpha ? SSR_RT_MASK_ALPHA : SSR_RT_MASK_OPAQUE ) : 0u );
+			const uint32 castMask = ( !bucket.isDecal && bucket.caster && !src.noShadow ) ? SSR_RT_MASK_CASTER : 0u;
 			if( ( visMask | castMask ) == 0u )
 			{
 				continue;
 			}
+			if( bucket.isDecal )
+			{
+				anyDecalInst = true;
+			}
 			const uint32 instIdx = ( uint32 )m_FrameInstances.Num();
-			nvrhi::rt::InstanceFlags flags = ( bucket.isAlpha || suppressId != 0u ) ? nvrhi::rt::InstanceFlags::ForceNonOpaque : nvrhi::rt::InstanceFlags::ForceOpaque;
+			nvrhi::rt::InstanceFlags flags = ( bucket.isAlpha || bucket.isDecal || suppressId != 0u ) ? nvrhi::rt::InstanceFlags::ForceNonOpaque : nvrhi::rt::InstanceFlags::ForceOpaque;
 			if( bucket.twoSided )
 			{
 				flags = flags | nvrhi::rt::InstanceFlags::TriangleCullDisable;
@@ -3438,6 +3767,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			( uint32 )m_FrameDynInters.Num(),
 			( uint32 )m_FrameDynAlphas.Num(),
 			( uint32 )m_FrameDynStages.Num(),
+			( uint32 )m_FrameDynDualLayers.Num(),
 			( uint32 )m_FrameLightAreas.Num(),
 			( uint32 )rtView->numInstAreas,
 			slot ) )
@@ -3445,8 +3775,39 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		return false;
 	}
 
-	// Upload per-frame TLAS, SSBOs, constants & bindless descriptors
-	commandList->buildTopLevelAccelStruct( m_Tlas[slot], m_FrameInstances.Ptr(), m_FrameInstances.Num(), nvrhi::rt::AccelStructBuildFlags::PreferFastBuild );
+	// Upload per-frame TLAS (fast trace; skip rebuild when BLAS epoch, descriptors, and transforms match), SSBOs, constants & bindless descriptors
+	uint64 tlasHash = 14695981039346656037ull;
+	auto fnvMix = []( uint64& h, const void* data, size_t len )
+	{
+		const uint8* p = static_cast<const uint8*>( data );
+		for( size_t bi = 0; bi < len; ++bi )
+		{
+			h ^= p[bi];
+			h *= 1099511628211ull;
+		}
+	};
+	fnvMix( tlasHash, &m_BlasEpoch, sizeof( m_BlasEpoch ) );
+	const uint32 instNum = ( uint32 )m_FrameInstances.Num();
+	fnvMix( tlasHash, &instNum, sizeof( instNum ) );
+	for( uint32 ii = 0; ii < instNum; ++ii )
+	{
+		const nvrhi::rt::InstanceDesc& d = m_FrameInstances[ii];
+		const uintptr_t blasPtr = ( uintptr_t )d.bottomLevelAS;
+		const uint32 dInstId = d.instanceID;
+		const uint32 dMask = d.instanceMask;
+		const uint32 dFlags = ( uint32 )d.flags;
+		fnvMix( tlasHash, &blasPtr, sizeof( blasPtr ) );
+		fnvMix( tlasHash, &dInstId, sizeof( dInstId ) );
+		fnvMix( tlasHash, &dMask, sizeof( dMask ) );
+		fnvMix( tlasHash, &dFlags, sizeof( dFlags ) );
+		fnvMix( tlasHash, d.transform, sizeof( d.transform ) );
+	}
+	if( !m_TlasBuilt[slot] || m_TlasHash[slot] != tlasHash )
+	{
+		commandList->buildTopLevelAccelStruct( m_Tlas[slot], m_FrameInstances.Ptr(), m_FrameInstances.Num(), nvrhi::rt::AccelStructBuildFlags::PreferFastTrace );
+		m_TlasHash[slot] = tlasHash;
+		m_TlasBuilt[slot] = true;
+	}
 	commandList->writeBuffer( m_InstanceBuf[slot], m_FrameInstanceData.Ptr(), ( size_t )m_FrameInstanceData.Num() * sizeof( rtInstanceData_t ) );
 	if( m_FrameLights.Num() > 0 )
 	{
@@ -3472,6 +3833,10 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	if( m_FrameDynStages.Num() > 0 )
 	{
 		commandList->writeBuffer( m_DynStageBuf[slot], m_FrameDynStages.Ptr(), ( size_t )m_FrameDynStages.Num() * sizeof( rtStage_t ) );
+	}
+	if( m_FrameDynDualLayers.Num() > 0 )
+	{
+		commandList->writeBuffer( m_DynDualLayerBuf[slot], m_FrameDynDualLayers.Ptr(), ( size_t )m_FrameDynDualLayers.Num() * sizeof( rtDualLayer_t ) );
 	}
 	if( m_FrameLightAreas.Num() > 0 )
 	{
@@ -3515,11 +3880,87 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	rtConst.counts[3] = ( uint32 )m_SkyCubes.Num();
 	rtConst.counts2[0] = ( uint32 )finalBlendLights;
 	rtConst.counts2[1] = lightAreaWords;
-	rtConst.counts2[2] = 0u;
-	rtConst.counts2[3] = 0u;
+	uint32 numOpaquePlanes = 0u;
+	if( viewDef->pprView != NULL && viewDef->pprView->numOpaquePlanes > 0 )
+	{
+		numOpaquePlanes = ( uint32 )Min( viewDef->pprView->numOpaquePlanes, Min( PPR_MAX_PLANES, 8 ) );
+		for( uint32 pi = 0u; pi < numOpaquePlanes; pi++ )
+		{
+			rtConst.pprPlanes[pi] = viewDef->pprView->opaquePlanes[pi].plane;
+		}
+	}
+	for( uint32 pi = numOpaquePlanes; pi < 8u; pi++ )
+	{
+		rtConst.pprPlanes[pi].Zero();
+	}
+	nvrhi::ITexture* depthCubeTex = m_DummyCube.Get();
+	{
+		idImage* img = viewDef->depthImage;
+		if( img != NULL )
+		{
+			if( !img->IsLoaded() )
+			{
+				img->ActuallyLoadImage( true, commandList );
+			}
+			nvrhi::ITexture* tex = img->GetTextureHandle().Get();
+			if( tex != NULL && img->GetOpts().textureType == DTT_CUBIC && !img->GetOpts().isRenderTarget && tex->getDesc().dimension == nvrhi::TextureDimension::TextureCube )
+			{
+				depthCubeTex = tex;
+			}
+		}
+	}
+	const bool depthCubeValid = ( depthCubeTex != m_DummyCube.Get() );
+
+	rtConst.counts2[2] = numOpaquePlanes;
+	rtConst.counts2[3] = anyDecalInst ? 1u : 0u;
+	VolumetricFogPass::FillRtFogFallback( viewDef, rtConst.fogFallback0, rtConst.fogFallback1 );
+
+	const float lightScale = R_LightScaleForView( viewDef );
+	const bool probesActive = !viewDef->probeBoundsRel.IsCleared() && viewDef->radianceImages[0] != NULL;
+	const float probeFarDist = probesActive ? ( viewDef->probeBoundsRel[1] - viewDef->probeBoundsRel.GetCenter() ).Length() : 0.0f;
+	float blend0 = 0.0f;
+	float blend1 = 0.0f;
+	float blend2 = 0.0f;
+	if( probesActive )
+	{
+		blend0 = ( viewDef->radianceImages[0] != NULL ) ? Max( 0.0f, viewDef->radianceImageBlends.x ) : 0.0f;
+		blend1 = ( viewDef->radianceImages[1] != NULL ) ? Max( 0.0f, viewDef->radianceImageBlends.y ) : 0.0f;
+		blend2 = ( viewDef->radianceImages[2] != NULL ) ? Max( 0.0f, viewDef->radianceImageBlends.z ) : 0.0f;
+		const float blendSum = blend0 + blend1 + blend2;
+		if( blendSum > 1e-4f )
+		{
+			const float invSum = 1.0f / blendSum;
+			blend0 *= invSum;
+			blend1 *= invSum;
+			blend2 *= invSum;
+		}
+		else
+		{
+			blend0 = 1.0f;
+			blend1 = 0.0f;
+			blend2 = 0.0f;
+		}
+	}
+	rtConst.probeParms0.Set( lightScale, blend0, blend1, blend2 );
+	rtConst.probeParms1.Set(
+		probeFarDist,
+		r_useLightGrid.GetBool() ? 1.0f : 0.0f,
+		( r_probeNormalize.GetBool() || r_probeReflectionDim.GetInteger() > 0 ) ? 1.0f : 0.0f,
+		( r_ambientMultiBounce.GetInteger() > 0 ) ? 1.0f : 0.0f );
+	for( int i = 0; i < 3; i++ )
+	{
+		rtConst.probePos[i] = probesActive ? viewDef->probePositionsRel[i] : vec4_zero;
+	}
+	for( int i = 0; i < 9; i++ )
+	{
+		rtConst.probeSh[i] = probesActive ? viewDef->shIrradiance[i] : vec4_zero;
+	}
+	const float decalNormStrength = r_decalNormals.GetBool() ? Max( 0.0f, r_decalNormalsStrength.GetFloat() ) : 0.0f;
+	rtConst.shadeParms.Set( idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() ), depthCubeValid ? 1.0f : 0.0f, decalNormStrength, 0.0f );
+
 	commandList->writeBuffer( m_RtConstants, &rtConst, sizeof( rtConst ) );
 
-	void* classifyKeys[6] = { hiZ, normals, traceTex, debugTex, ssrConstBuf, m_MissList.Get() };
+	void* classifyKeys[7] = { hiZ, normals, resolvedTex, traceTex, debugTex, ssrConstBuf, m_MissList.Get() };
 	if( !m_ClassifySet[slot] || memcmp( m_ClassifyInputs[slot], classifyKeys, sizeof( classifyKeys ) ) != 0 )
 	{
 		nvrhi::BindingSetDesc csDesc;
@@ -3528,6 +3969,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			nvrhi::BindingSetItem::ConstantBuffer( 0, ssrConstBuf ),
 			nvrhi::BindingSetItem::ConstantBuffer( 2, m_RtConstants ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, resolvedTex ),
 			nvrhi::BindingSetItem::Texture_SRV( 2, normals ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, traceTex ),
 			nvrhi::BindingSetItem::StructuredBuffer_UAV( 1, m_MissList ),
@@ -3550,18 +3992,61 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		}
 		return m_DummyCube.Get();
 	};
-	void* keys[32] =
+	auto radTex = [&]( int c ) -> nvrhi::ITexture*
+	{
+		idImage* img = ( c >= 0 && c < 3 ) ? viewDef->radianceImages[c] : NULL;
+		if( img != NULL )
+		{
+			if( !img->IsLoaded() )
+			{
+				img->ActuallyLoadImage( true, commandList );
+			}
+			nvrhi::ITexture* tex = img->GetTextureHandle().Get();
+			if( tex != NULL && img->GetOpts().textureType == DTT_CUBIC && !img->GetOpts().isRenderTarget && tex->getDesc().dimension == nvrhi::TextureDimension::TextureCube )
+			{
+				return tex;
+			}
+		}
+		return m_DummyCube.Get();
+	};
+	nvrhi::ITexture* brdfTex = NULL;
+	{
+		idImage* img = globalImages->brdfLutImage;
+		if( img != NULL )
+		{
+			if( !img->IsLoaded() )
+			{
+				img->ActuallyLoadImage( true, commandList );
+			}
+			nvrhi::ITexture* tex = img->GetTextureHandle().Get();
+			if( tex != NULL && img->GetOpts().textureType == DTT_2D && !img->GetOpts().isRenderTarget && img->GetOpts().samples <= 1 )
+			{
+				brdfTex = tex;
+			}
+		}
+		if( brdfTex == NULL && globalImages->whiteImage != NULL )
+		{
+			if( !globalImages->whiteImage->IsLoaded() )
+			{
+				globalImages->whiteImage->ActuallyLoadImage( true, commandList );
+			}
+			brdfTex = globalImages->whiteImage->GetTextureHandle().Get();
+		}
+	}
+	void* keys[39] =
 	{
 		m_Tlas[slot].Get(), ssrConstBuf, fogParmsBuf, hiZ, normals,
 		fogVolume, fogResolved, traceTex, debugTex,
 		m_InstanceBuf[slot].Get(), m_LightBuf[slot].Get(), m_GridAreaBuf[slot].Get(),
 		m_DynSurfMapBuf[slot].Get(), m_DynSurfaceBuf[slot].Get(), m_DynInterBuf[slot].Get(),
-		m_DynAlphaBuf[slot].Get(), m_DynStageBuf[slot].Get(),
+		m_DynAlphaBuf[slot].Get(), m_DynStageBuf[slot].Get(), m_DynDualLayerBuf[slot].Get(),
 		m_LightAreaBuf[slot].Get(), m_InstAreaBuf[slot].Get(),
 		m_VertBuf.Get(), m_TriVertBuf.Get(), m_TriBuf.Get(), m_SurfaceBuf.Get(), m_InterBuf.Get(),
-		m_AlphaBuf.Get(), m_StageBuf.Get(), m_MissList.Get(), m_MissCounter.Get(),
-		skyTex( 0 ), skyTex( 1 ), skyTex( 2 ), skyTex( 3 )
+		m_AlphaBuf.Get(), m_StageBuf.Get(), m_DualLayerBuf.Get(), m_MissList.Get(), m_MissCounter.Get(),
+		skyTex( 0 ), skyTex( 1 ), skyTex( 2 ), skyTex( 3 ),
+		radTex( 0 ), radTex( 1 ), radTex( 2 ), brdfTex, depthCubeTex
 	};
+	static_assert( sizeof( m_MissSetKeys[0][0] ) == sizeof( keys ), "m_MissSetKeys size mismatch" );
 
 	// 2-slot cache per execution slot for ping-ponging fogResolved without set churn (R2-10)
 	int fogIdx = -1;
@@ -3610,6 +4095,13 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 25, m_DynStageBuf[slot] ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 26, m_LightAreaBuf[slot] ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 27, m_InstAreaBuf[slot] ),
+			nvrhi::BindingSetItem::Texture_SRV( 28, radTex( 0 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 29, radTex( 1 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 30, radTex( 2 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 31, brdfTex ),
+			nvrhi::BindingSetItem::Texture_SRV( 32, depthCubeTex ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 33, m_DualLayerBuf ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 34, m_DynDualLayerBuf[slot] ),
 			nvrhi::BindingSetItem::Sampler( 0, m_MaterialSampler ),
 			nvrhi::BindingSetItem::Sampler( 1, m_LightBorderSampler ),
 			nvrhi::BindingSetItem::Sampler( 2, m_LinearClampSampler ),

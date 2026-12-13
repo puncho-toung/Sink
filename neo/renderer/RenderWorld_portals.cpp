@@ -82,7 +82,7 @@ viewLight_t* R_SetLightDefViewLight( idRenderLightLocal* light )
 	// add to the view light chain
 	viewLight_t* vLight = ( viewLight_t* )R_ClearedFrameAlloc( sizeof( *vLight ), FRAME_ALLOC_VIEW_LIGHT );
 	vLight->lightDef = light;
-	vLight->noSpecular = light->parms.noSpecular;	//puncho - E-R4-3 (L-D1): the back end reads this copy
+	vLight->noSpecular = ( light->parms.noSpecular ? viewLight_t::VLSF_NO_SPECULAR : 0 ) | ( light->parms.noSpecularDiffuseOnly ? viewLight_t::VLSF_BOUNCE_NOSPEC : 0 );	//puncho - E-R4-3 (L-D1): the back end reads this copy
 	vLight->cullFade = 1.0f;
 	vLight->SetShadowStepScale( 1.0f );		// TRACK J ( WP-J10 ): today's step until R_AddSingleLight reads the light's keys
 

@@ -43,6 +43,7 @@ If you have questions concerning this license or the applicable additional terms
 // ---- END TRACK K ----
 #include "../Passes/LightFroxelPass.h"			// TRACK L ( WP-L1 )
 #include "../Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
+#include "../Passes/AvboitPass.h"			// WP-R8 ( Wave 4D )
 #include "../Passes/SsrRtPass.h"			// WP-RTSSR
 
 #include "nvrhi/utils.h"
@@ -297,6 +298,12 @@ void idRenderBackend::Init()
 	refractFrostTex = nullptr;
 	refractPassDrew = false;
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-R8 ( Wave 4D ) ----
+	avboitPass = nullptr;
+	avboitRanThisView = false;
+	avboitDistortionValid = false;
+	avboitDistortionParms.Zero();
+	// ---- END WP-R8 ----
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -365,6 +372,7 @@ void idRenderBackend::Init()
 	currentJointBuffer = nullptr;
 	currentVertexOffset = 0;
 	currentIndexOffset = 0;
+	currentIndexFormat = nvrhi::Format::R16_UINT;
 	currentJointOffset = 0;
 	prevBindingLayoutType = -1;
 
@@ -443,6 +451,17 @@ void idRenderBackend::Shutdown()
 	refractFrostTex = nullptr;
 	refractPassDrew = false;
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-R8 ( Wave 4D ) ----
+	if( avboitPass )
+	{
+		delete avboitPass;
+		avboitPass = nullptr;
+	}
+	avboitRanThisView = false;
+	avboitDistortionValid = false;
+	avboitDistortionParms.Zero();
+	R_GxResetAll();
+	// ---- END WP-R8 ----
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -485,11 +504,37 @@ void idRenderBackend::Shutdown()
 
 /*
 =============
-idRenderBackend::DrawElementsWithCounters
+idRenderBackend::ResolveDrawSurfBuffers
 =============
 */
-void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter )
+bool idRenderBackend::ResolveDrawSurfBuffers( const drawSurf_t* surf, nvrhi::IBuffer*& outVB, uint& outVOffset, nvrhi::IBuffer*& outIB, uint& outIOffset, nvrhi::Format& outIndexFormat ) const
 {
+	if( surf == nullptr )
+	{
+		return false;
+	}
+
+	if( surf->gxBufferHandle != 0 )
+	{
+		gxBufferBinding_t binding;
+		if( !R_GxGetBuffer( surf->gxBufferHandle, binding ) || binding.vertexBuffer == nullptr || binding.indexBuffer == nullptr || binding.vertexStride != sizeof( idDrawVert ) )
+		{
+			static bool s_warnedInvalidGx = false;
+			if( !s_warnedInvalidGx )
+			{
+				s_warnedInvalidGx = true;
+				idLib::Warning( "idRenderBackend::ResolveDrawSurfBuffers: invalid gxBufferHandle %u", ( unsigned )surf->gxBufferHandle );
+			}
+			return false;
+		}
+		outVB = binding.vertexBuffer;
+		outVOffset = binding.vertexOffset;
+		outIB = binding.indexBuffer;
+		outIOffset = binding.indexOffset;
+		outIndexFormat = binding.index32Bit ? nvrhi::Format::R32_UINT : nvrhi::Format::R16_UINT;
+		return true;
+	}
+
 	//
 	// get vertex buffer
 	//
@@ -509,23 +554,10 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		if( frameNum != ( ( vertexCache.currentFrame - 1 ) & VERTCACHE_FRAME_MASK ) )
 		{
 			idLib::Warning( "RB_DrawElementsWithCounters, vertexBuffer == NULL" );
-			return;
+			return false;
 		}
 		vertexBuffer = &vertexCache.frameData[vertexCache.drawListNum].vertexBuffer;
 		vertOffset = static_cast<uint>( idVertexCache::CacheFrameOffsetBytes( vbHandle ) );
-	}
-
-	bool changeState = false;
-
-	if( currentVertexOffset != vertOffset )
-	{
-		currentVertexOffset = vertOffset;
-	}
-
-	if( currentVertexBuffer != vertexBuffer->GetAPIObject() || !r_useStateCaching.GetBool() )
-	{
-		currentVertexBuffer = vertexBuffer->GetAPIObject();
-		changeState = true;
 	}
 
 	//
@@ -547,13 +579,49 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		if( frameNum != ( ( vertexCache.currentFrame - 1 ) & VERTCACHE_FRAME_MASK ) )
 		{
 			idLib::Warning( "RB_DrawElementsWithCounters, indexBuffer == NULL" );
-			//puncho - this draw never submitted the vertex binding remembered above.
-			currentVertexBuffer = nullptr;
-			currentVertexOffset = 0;
-			return;
+			return false;
 		}
 		indexBuffer = &vertexCache.frameData[vertexCache.drawListNum].indexBuffer;
 		indexOffset = static_cast<uint>( idVertexCache::CacheFrameOffsetBytes( ibHandle ) );
+	}
+
+	outVB = vertexBuffer->GetAPIObject();
+	outVOffset = vertOffset;
+	outIB = indexBuffer->GetAPIObject();
+	outIOffset = indexOffset;
+	outIndexFormat = nvrhi::Format::R16_UINT;
+	return true;
+}
+
+/*
+=============
+idRenderBackend::DrawElementsWithCounters
+=============
+*/
+void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter )
+{
+	nvrhi::IBuffer* desiredVB = nullptr;
+	uint vertOffset = 0;
+	nvrhi::IBuffer* desiredIB = nullptr;
+	uint indexOffset = 0;
+	nvrhi::Format desiredIndexFormat = nvrhi::Format::R16_UINT;
+
+	if( !ResolveDrawSurfBuffers( surf, desiredVB, vertOffset, desiredIB, indexOffset, desiredIndexFormat ) )
+	{
+		return;
+	}
+
+	bool changeState = false;
+
+	if( currentVertexOffset != vertOffset )
+	{
+		currentVertexOffset = vertOffset;
+	}
+
+	if( currentVertexBuffer != desiredVB || !r_useStateCaching.GetBool() )
+	{
+		currentVertexBuffer = desiredVB;
+		changeState = true;
 	}
 
 	if( currentIndexOffset != indexOffset )
@@ -561,9 +629,10 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		currentIndexOffset = indexOffset;
 	}
 
-	if( currentIndexBuffer != indexBuffer->GetAPIObject() || !r_useStateCaching.GetBool() )
+	if( currentIndexBuffer != desiredIB || currentIndexFormat != desiredIndexFormat || !r_useStateCaching.GetBool() )
 	{
-		currentIndexBuffer = indexBuffer->GetAPIObject();
+		currentIndexBuffer = desiredIB;
+		currentIndexFormat = desiredIndexFormat;
 		changeState = true;
 	}
 
@@ -612,6 +681,7 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 				currentVertexOffset = 0;
 				currentIndexBuffer = nullptr;
 				currentIndexOffset = 0;
+				currentIndexFormat = nvrhi::Format::R16_UINT;
 				currentJointBuffer = nullptr;
 				currentJointOffset = 0;
 				return;
@@ -741,7 +811,7 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 			state.bindings.push_back( currentBindingSets[i] );
 		}
 
-		state.indexBuffer = { currentIndexBuffer, nvrhi::Format::R16_UINT, 0 };
+		state.indexBuffer = { currentIndexBuffer, currentIndexFormat, 0 };
 		state.vertexBuffers = { { currentVertexBuffer, 0, 0 } };
 		state.pipeline = pipeline;
 		state.framebuffer = currentFrameBuffer->GetApiObject();
@@ -785,9 +855,11 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	//
 	// draw command
 	//
+	const uint indexStride = ( currentIndexFormat == nvrhi::Format::R32_UINT ) ? 4u : ( uint )sizeof( triIndex_t );
+	assert( ( currentIndexOffset % indexStride ) == 0 );
 	nvrhi::DrawArguments args;
 	args.startVertexLocation = currentVertexOffset / sizeof( idDrawVert );
-	args.startIndexLocation = currentIndexOffset / sizeof( triIndex_t );
+	args.startIndexLocation = currentIndexOffset / indexStride;
 	args.vertexCount = surf->numIndexes;
 	commandList->drawIndexed( args );
 
@@ -893,6 +965,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			resolved = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
 		}
 		ssrDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 26, resolved ) );
+		if( type == BINDING_LAYOUT_FORWARD_SSR || type == BINDING_LAYOUT_FORWARD_SSR_SKINNED )
+		{
+			nvrhi::ITexture* froxelRes = ( volumetricFogPass != NULL && volumetricFogPass->GetResolved() != NULL ) ? volumetricFogPass->GetResolved() : froxelDummyVolume.Get();
+			ssrDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 36, froxelRes ) );
+		}
 		return;
 	}
 	// ---- TRACK K end ----
@@ -938,10 +1015,12 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		{
 			common->FatalError( "BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR bound without allocated _pprTransAtlas / _pprTransData" );
 		}
+		nvrhi::ITexture* froxelRes = ( volumetricFogPass != NULL && volumetricFogPass->GetResolved() != NULL ) ? volumetricFogPass->GetResolved() : froxelDummyVolume.Get();
 		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 26, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ) );
 		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::RawBuffer_SRV( 33, transAtlas ) );
 		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 34, sceneCol ) );
 		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 35, transData ) );
+		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 36, froxelRes ) );
 		return;
 	}
 	// ---- END WP-PPR2 ----
@@ -2019,6 +2098,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	else if( type == BINDING_LAYOUT_POST_PROCESS_INGAME )
 	{
+		nvrhi::ITexture* avboitTransTex = ( avboitDistortionValid && avboitPass != NULL )
+										  ? avboitPass->GetTransmittanceOrDummy()
+										  : froxelDummyVolume.Get();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
@@ -2026,7 +2108,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				uniformsBindingSetItem,
 				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 3, avboitTransTex )
 			};
 		}
 		else
@@ -2035,6 +2118,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
 			desc[0].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
 			desc[0].bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+			desc[0].bindings[4].resourceHandle = avboitTransTex;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -3466,7 +3550,8 @@ void idRenderBackend::GL_StartFrame()
 	deviceManager->BeginFrame();
 
 	extern idCVar r_ssr;
-	SsrRtPass::BeginBackendFrame( ssrRtPass, tr.frameCount, r_ssr.GetBool() && r_ssrRtFallback.GetBool() );
+	extern idCVar r_ppr;
+	SsrRtPass::BeginBackendFrame( ssrRtPass, tr.frameCount, ( r_ssr.GetBool() || r_ppr.GetBool() ) && r_ssrRtFallback.GetBool() );
 
 #if defined( USE_AMD_ALLOCATOR )
 	idImage::EmptyGarbage();
@@ -3607,7 +3692,7 @@ void idRenderBackend::GL_StartFrame()
 			taaPass->ClearSsrCache();
 		}
 	}
-	if( !ssrRtPass && ssrPass && r_ssr.GetBool() && r_ssrRtFallback.GetBool() )
+	if( !ssrRtPass && ssrPass && ( r_ssr.GetBool() || r_ppr.GetBool() ) && r_ssrRtFallback.GetBool() )
 	{
 		ssrRtPass = new SsrRtPass( deviceManager->GetDevice() );
 	}
@@ -3623,6 +3708,16 @@ void idRenderBackend::GL_StartFrame()
 	{
 		frostPass->ReleaseImages();
 	}
+	if( !avboitPass && r_particleOIT.GetInteger() > 0 && deviceManager != NULL
+		&& deviceManager->GetFragmentStoresAndAtomicsSupported() && deviceManager->GetIndependentBlendSupported() )
+	{
+		avboitPass = new AvboitPass( deviceManager->GetDevice() );
+	}
+	if( avboitPass && r_particleOIT.GetInteger() <= 0 )
+	{
+		avboitPass->ReleaseImages();
+	}
+	R_GxAdvanceFrame();
 	// ---- TRACK K end ----
 
 	if( !taaPass )
@@ -4223,6 +4318,16 @@ void idRenderBackend::ClearCaches()
 		frostPass = nullptr;
 	}
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-R8 ( Wave 4D ) ----
+	avboitRanThisView = false;
+	avboitDistortionValid = false;
+	avboitDistortionParms.Zero();
+	if( avboitPass )
+	{
+		delete avboitPass;
+		avboitPass = nullptr;
+	}
+	// ---- END WP-R8 ----
 	// ---- TRACK K ( WP-K4 ): its sets name the scene's images, which a resize makes again ----
 	SsrRtClearSsrCache();
 	if( ssrPass )
@@ -4256,6 +4361,7 @@ void idRenderBackend::ClearCaches()
 	currentIndexBuffer = nullptr;
 	currentJointBuffer = nullptr;
 	currentIndexOffset = -1;
+	currentIndexFormat = nvrhi::Format::R16_UINT;
 	currentVertexOffset = -1;
 	currentBindingLayout = nullptr;
 	currentPipeline = nullptr;
@@ -4484,6 +4590,12 @@ idRenderBackend::idRenderBackend()
 	refractFrostTex = nullptr;
 	refractPassDrew = false;
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-R8 ( Wave 4D ) ----
+	avboitPass = nullptr;
+	avboitRanThisView = false;
+	avboitDistortionValid = false;
+	avboitDistortionParms.Zero();
+	// ---- END WP-R8 ----
 	froxelFogParmsWindowWritten = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
@@ -4510,6 +4622,9 @@ idRenderBackend::idRenderBackend()
 	glowMaskCleared = false;
 	glowMaskRect.Clear();
 	ssrColorPrebuiltMips = 0;
+	ssrColorCapturedPreTrans = false;
+	pprPrevCapturedPreTrans = false;
+	froxelFogAppliedThisView = false;
 	prevFillGbufferSvc = -1;
 	froxelGlowView = false;		// WP-J21: set by the fog's apply
 	froxelNoGlowVolume = NULL;
@@ -4539,6 +4654,14 @@ idRenderBackend::idRenderBackend()
 	sssDummyBuffer = nullptr;
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
+
+	currentVertexBuffer = nullptr;
+	currentIndexBuffer = nullptr;
+	currentJointBuffer = nullptr;
+	currentVertexOffset = 0;
+	currentIndexOffset = 0;
+	currentIndexFormat = nvrhi::Format::R16_UINT;
+	currentJointOffset = 0;
 
 	memset( &glConfig, 0, sizeof( glConfig ) );
 
@@ -4673,6 +4796,10 @@ void idRenderBackend::ResetPipelineCache()
 	extern void R_LightSetsResetPrograms();
 	R_LightSetsResetPrograms();
 	// ---- END TRACK J ----
+	if( avboitPass )
+	{
+		avboitPass->ResetPipelines();
+	}
 }
 
 /*

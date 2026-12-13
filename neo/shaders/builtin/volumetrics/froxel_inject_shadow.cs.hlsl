@@ -11,4 +11,5 @@
 // and look kernels' pieces are a slice long and keep the march as it was ( the S1 review's finding 4 )
 #define ML_BAND_KNOTS 1
 #define ML_MAX_STEPS 4
+#define ML_NO_NOISE 1
 #include "builtin/volumetrics/froxel_inject.cs.hlsl"

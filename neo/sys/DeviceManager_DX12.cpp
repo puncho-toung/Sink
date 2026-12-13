@@ -479,6 +479,24 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
 	}
 	// ---- END TRACK F ----
 
+	// Wave 4D ( AVBOIT ): R32_UINT typed UAV + atomic add support
+	{
+		D3D12_FEATURE_DATA_FORMAT_SUPPORT r32uiSupport = {};
+		r32uiSupport.Format = DXGI_FORMAT_R32_UINT;
+		if( SUCCEEDED( m_Device12->CheckFeatureSupport( D3D12_FEATURE_FORMAT_SUPPORT, &r32uiSupport, sizeof( r32uiSupport ) ) ) )
+		{
+			m_DeviceParams.fragmentStoresAndAtomics =
+				( ( r32uiSupport.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW ) != 0 ) &&
+				( ( r32uiSupport.Support2 & D3D12_FORMAT_SUPPORT2_UAV_ATOMIC_ADD ) != 0 );
+		}
+		else
+		{
+			m_DeviceParams.fragmentStoresAndAtomics = false;
+		}
+		common->Printf( "Fragment stores/atomics: %s (DX12 R32_UINT typed UAV + atomic add)\n",
+						m_DeviceParams.fragmentStoresAndAtomics ? "supported" : "unsupported" );
+	}
+
 	// ---- TRACK J ( WP-J17 ): the MSAA counts of the main view's multisampled targets: a count is in where every format has a
 	// quality level at it and takes it as a target and as a shader's read ( the depth's typeless read ). The depth is the format
 	// the scene's depth image takes, as Vulkan's probe has it: D32S8 under reversed depth, D24S8 otherwise where the device

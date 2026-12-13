@@ -63,6 +63,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	: m_Device( device )
 	, m_Valid( false )
 	, m_ColorFrame( -1 )
+	, m_ColorUnfogged( false )
 	, m_ColorLevels( 0 )		// TRACK K ( bloodcost )
 	, m_Fresh( false )
 	, m_ColorSupported( false )
@@ -72,6 +73,9 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	, m_NextMultiSet( 0 )
 	, m_CensusFrame( -1 )
 	, m_DumpFrame( -1 )
+	, m_DepthIdx( 0 )
+	, m_DepthFrame( -1 )
+	, m_PrevDepthFrame( -1 )
 {
 	m_RenderSize[0] = m_RenderSize[1] = 0;
 	m_ViewSize[0] = m_ViewSize[1] = 0;
@@ -87,6 +91,8 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	memset( m_TraceSetInputs, 0, sizeof( m_TraceSetInputs ) );		// TRACK K ( WP-K5 )
 	memset( m_TraceFogSetInputs, 0, sizeof( m_TraceFogSetInputs ) );	// WP-R7
 	m_TraceFogNextSlot = 0;
+	memset( m_CaptureFusedKeys, 0, sizeof( m_CaptureFusedKeys ) );
+	m_CaptureFusedNextSlot = 0;
 	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
 	m_RenderOrigin.Zero();
 	// K5b form A
@@ -97,7 +103,8 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	m_WakeDiscardBefore = 0;
 	m_Sleeping = false;
 	m_ResolvedZero = false;
-	m_FreshTraced = false;		// review K-b, stage 2, 5
+	m_FreshDepth = false;
+	m_FreshTrace = false;
 
 	static const char* passSuffixes[8] = { "_depth0", "_depth", "_color0", "_color", "_depth0_3", "_depth4_6", "_color0_3", "_color4_5" };
 	static const char* passValues[8] = { "0", "1", "2", "3", "4", "5", "6", "7" };
@@ -178,6 +185,46 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 			return;
 		}
 	}
+	{
+		const idList<shaderMacro_t> captureMacros = { { "PASS", "8" } };
+		m_CaptureFusedShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/ssr/ssr_reduce", SHADER_STAGE_COMPUTE, "_capture", captureMacros, true, LAYOUT_DRAW_VERT ) );
+		nvrhi::BindingLayoutDesc captureDesc;
+		captureDesc.visibility = nvrhi::ShaderType::Compute;
+		captureDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::PushConstants( 0, sizeof( ssrReduceConstants_t ) ),
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 1 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 15 ),
+			nvrhi::BindingLayoutItem::Sampler( 5 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 2 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 3 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 4 )
+		};
+		m_CaptureFusedLayout = m_Device->createBindingLayout( captureDesc );
+		if( m_CaptureFusedShader && m_CaptureFusedLayout )
+		{
+			nvrhi::ComputePipelineDesc pso;
+			pso.bindingLayouts = { m_CaptureFusedLayout };
+			pso.CS = m_CaptureFusedShader;
+			m_CaptureFusedPipeline = m_Device->createComputePipeline( pso );
+		}
+		nvrhi::TextureDesc dummyPprDesc;
+		dummyPprDesc.dimension = nvrhi::TextureDimension::Texture2D;
+		dummyPprDesc.width = 1;
+		dummyPprDesc.height = 1;
+		dummyPprDesc.mipLevels = 1;
+		dummyPprDesc.format = nvrhi::Format::RGBA16_FLOAT;
+		dummyPprDesc.isUAV = true;
+		dummyPprDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+		dummyPprDesc.keepInitialState = true;
+		dummyPprDesc.debugName = "_ssrDummyPprPrev";
+		m_DummyPprPrev = m_Device->createTexture( dummyPprDesc );
+	}
 	for( int mode = 0; mode < 3; mode++ )
 	{
 		nvrhi::ComputePipelineDesc pipelineDesc;
@@ -215,6 +262,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 			nvrhi::BindingLayoutItem::Texture_SRV( 1 ),		// _ssrDepth
 			nvrhi::BindingLayoutItem::Texture_SRV( 2 ),		// _currentNormals
 			nvrhi::BindingLayoutItem::Texture_SRV( 3 ),		// _ssrColor
+			nvrhi::BindingLayoutItem::Texture_SRV( 4 ),		// _ssrDepth prev
 			nvrhi::BindingLayoutItem::Texture_SRV( 15 ),	// WP-R7: m_Integrated or froxelDummyVolume
 			nvrhi::BindingLayoutItem::Texture_SRV( 16 ),	// WP-R7: m_Resolved[m_ResolvedIndex] or froxelDummyVolume
 			nvrhi::BindingLayoutItem::Sampler( 0 ),
@@ -343,25 +391,34 @@ static void SsrColorSizes( int viewWidth, int viewHeight, int sizes[SSR_COLOR_LE
 	}
 }
 
-bool SsrPass::MakeImages( int renderWidth, int renderHeight, bool needDepthTrace, bool needResolved )
+bool SsrPass::MakeImages( int renderWidth, int renderHeight, bool needDepth, bool needResolved, bool needTrace )
 {
 	// review K-b, stage 2, 5: the images of this size are made ( m_RenderSize is set only when they are ); a view that traces
-	// adds the pyramid's and trace's images, while a PPR-only view adds only _ssrResolved
-	const bool wantResolved = needResolved || needDepthTrace;
+	// adds the pyramid's and trace's images, while a PPR-only view adds _ssrResolved (and _ssrTrace when RT fallback runs)
+	const bool wantResolved = needResolved || needDepth || needTrace;
+	const bool wantTrace = needTrace;
 	if( m_RenderSize[0] > 0 && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight )
 	{
 		if( wantResolved && !m_Resolved && !MakeResolvedImage() )
 		{
 			return false;
 		}
-		return !needDepthTrace || m_Depth || MakeTracedImages();
+		if( needDepth && ( !m_Depth[0] || !m_Depth[1] ) && !MakeDepthImage() )
+		{
+			return false;
+		}
+		if( wantTrace && !m_Trace && !MakeTraceImage() )
+		{
+			return false;
+		}
+		return true;
 	}
 	ReleaseImages();
 	if( renderWidth < 2 || renderHeight < 2 )
 	{
 		return false;
 	}
-	return MakeImagesAt( renderWidth, renderHeight, needDepthTrace, wantResolved );
+	return MakeImagesAt( renderWidth, renderHeight, needDepth, wantResolved, wantTrace );
 }
 
 /*
@@ -375,7 +432,11 @@ _ssrResolved dies ( its sets hold the image alive ). The programs, the constants
 void SsrPass::ReleaseImages()
 {
 	const bool hadBoundImages = m_Resolved || m_Color;		// WP-K6 ( Neon's review, 2 ): asked before they are dropped
-	m_Depth = nullptr;
+	m_Depth[0] = nullptr;
+	m_Depth[1] = nullptr;
+	m_DepthIdx = 0;
+	m_DepthFrame = -1;
+	m_PrevDepthFrame = -1;
 	m_Color = nullptr;
 	m_Debug = nullptr;
 	// ---- TRACK K ( WP-K5 ) ----
@@ -415,6 +476,7 @@ void SsrPass::ReleaseImages()
 	}
 	memset( m_TraceFogSetInputs, 0, sizeof( m_TraceFogSetInputs ) );
 	m_TraceFogNextSlot = 0;
+	ClearCaptureFusedCache();
 	// ---- TRACK K end ----
 	for( int i = 0; i < MAX_SETS; i++ )
 	{
@@ -429,11 +491,13 @@ void SsrPass::ReleaseImages()
 	m_NumMultiSets = 0;
 	m_NextMultiSet = 0;
 	m_ColorFrame = -1;
+	m_ColorUnfogged = false;
 	m_ColorLevels = 0;		// TRACK K ( bloodcost, C8; Neon's review, 7 )
 	m_RenderSize[0] = m_RenderSize[1] = 0;
 	m_Fresh = false;
 	m_FreshResolved = false;
-	m_FreshTraced = false;
+	m_FreshDepth = false;
+	m_FreshTrace = false;
 	m_ResolvedZero = false;
 	m_Sleeping = false;
 	m_WakeCountRead = -1;			// K5b form A: a new map or size counts again before it sleeps
@@ -450,7 +514,7 @@ void SsrPass::ReleaseImages()
 SsrPass::MakeImagesAt
 ========================
 */
-bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight, bool needDepthTrace, bool needResolved )
+bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight, bool needDepth, bool needResolved, bool needTrace )
 {
 	nvrhi::TextureDesc desc;
 	desc.dimension = nvrhi::TextureDimension::Texture2D;
@@ -482,12 +546,19 @@ bool SsrPass::MakeImagesAt( int renderWidth, int renderHeight, bool needDepthTra
 	m_RenderSize[0] = renderWidth;
 	m_RenderSize[1] = renderHeight;
 	m_Fresh = true;
-	if( ( needResolved || needDepthTrace ) && !MakeResolvedImage() )
+	if( ( needResolved || needDepth || needTrace ) && !MakeResolvedImage() )
 	{
 		return false;
 	}
-	// review K-b, stage 2, 5: the pyramid's and trace's images only for a view that traces SSR
-	return !needDepthTrace || MakeTracedImages();
+	if( needDepth && !MakeDepthImage() )
+	{
+		return false;
+	}
+	if( needTrace && !MakeTraceImage() )
+	{
+		return false;
+	}
+	return true;
 }
 
 bool SsrPass::MakeResolvedImage()
@@ -518,47 +589,74 @@ bool SsrPass::MakeResolvedImage()
 
 /*
 ========================
-SsrPass::MakeTracedImages
+SsrPass::MakeDepthImage / SsrPass::MakeTraceImage
 
-Review K-b, stage 2, 5: the images a view that traces needs beside the chain, at the render size the chain was made for:
-the pyramid and the trace's result at half the render size. A PPR-only view skips both via MakeResolvedImage().
+Split so PPR-only views with RT fallback can allocate half-res _ssrTrace without building the 7-mip _ssrDepth pyramid.
 ========================
 */
-bool SsrPass::MakeTracedImages()
+bool SsrPass::MakeDepthImage()
 {
-	// the capacity: the sizes of a view that fills the render-size images ( SetViewSizes gives each view its own, never more )
+	if( m_Depth[0] && m_Depth[1] )
+	{
+		return true;
+	}
 	SetViewSizes( m_RenderSize[0], m_RenderSize[1] );
 
+	static const char* depthNames[2] = { "_ssrDepth0", "_ssrDepth1" };
+	for( int i = 0; i < 2; i++ )
+	{
+		if( m_Depth[i] )
+		{
+			continue;
+		}
+		nvrhi::TextureDesc desc;
+		desc.dimension = nvrhi::TextureDimension::Texture2D;
+		desc.isUAV = true;
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+
+		desc.width = m_DepthSize[0][0];
+		desc.height = m_DepthSize[0][1];
+		desc.mipLevels = SSR_DEPTH_LEVELS;
+		desc.format = nvrhi::Format::R32_FLOAT;
+		desc.debugName = depthNames[i];
+		m_Depth[i] = m_Device->createTexture( desc );
+		if( !m_Depth[i] )
+		{
+			common->Warning( "SsrPass: the device could not make %s ( %i x %i )", depthNames[i], m_RenderSize[0], m_RenderSize[1] );
+			return false;
+		}
+	}
+	m_DepthIdx = 0;
+	m_DepthFrame = -1;
+	m_PrevDepthFrame = -1;
+	m_FreshDepth = true;
+	return true;
+}
+
+bool SsrPass::MakeTraceImage()
+{
+	if( m_Trace )
+	{
+		return true;
+	}
 	nvrhi::TextureDesc desc;
 	desc.dimension = nvrhi::TextureDimension::Texture2D;
 	desc.isUAV = true;
 	desc.initialState = nvrhi::ResourceStates::ShaderResource;
 	desc.keepInitialState = true;
-
-	desc.width = m_DepthSize[0][0];
-	desc.height = m_DepthSize[0][1];
-	desc.mipLevels = SSR_DEPTH_LEVELS;
-	desc.format = nvrhi::Format::R32_FLOAT;
-	desc.debugName = "_ssrDepth";
-	m_Depth = m_Device->createTexture( desc );
-
-	// ---- TRACK K ( WP-K5 ): the trace's result at half the render size ----
 	desc.mipLevels = 1;
 	desc.format = nvrhi::Format::RGBA16_FLOAT;
 	desc.width = ( m_RenderSize[0] + 1 ) / 2;
 	desc.height = ( m_RenderSize[1] + 1 ) / 2;
 	desc.debugName = "_ssrTrace";
 	m_Trace = m_Device->createTexture( desc );
-	// ---- TRACK K end ----
-
-	if( !m_Depth || !m_Trace )
+	if( !m_Trace )
 	{
-		common->Warning( "SsrPass: the device could not make the reflections' images ( %i x %i )", m_RenderSize[0], m_RenderSize[1] );
-		m_Depth = nullptr;
-		m_Trace = nullptr;
+		common->Warning( "SsrPass: the device could not make _ssrTrace ( %i x %i )", m_RenderSize[0], m_RenderSize[1] );
 		return false;
 	}
-	m_FreshTraced = true;
+	m_FreshTrace = true;
 	return true;
 }
 
@@ -680,14 +778,14 @@ void SsrPass::GetColorInfo( int outViewport[4], int outTexSize[2] ) const
 	}
 }
 
-bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced, bool needResolved )
+bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ, const idScreenRect& viewport, bool traced, bool needResolved, bool needTrace, int frameIndex )
 {
 	if( !m_Valid || hiZ == NULL )
 	{
 		return false;
 	}
 	const nvrhi::TextureDesc& hiZDesc = hiZ->getDesc();
-	if( !MakeImages( hiZDesc.width, hiZDesc.height, traced, needResolved ) )
+	if( !MakeImages( hiZDesc.width, hiZDesc.height, traced, needResolved, needTrace ) )
 	{
 		return false;
 	}
@@ -719,12 +817,24 @@ bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ
 		m_FreshResolved = false;
 		m_ResolvedZero = true;
 	}
-	if( m_FreshTraced )		// review K-b, stage 2, 5: made apart from the chain's
+	if( m_FreshDepth )
 	{
-		commandList->clearTextureFloat( m_Depth, nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
-		// TRACK K ( WP-K5 ): the trace's image starts empty ( no reflection )
-		commandList->clearTextureFloat( m_Trace, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-		m_FreshTraced = false;
+		for( int i = 0; i < 2; i++ )
+		{
+			if( m_Depth[i] )
+			{
+				commandList->clearTextureFloat( m_Depth[i], nvrhi::AllSubresources, nvrhi::Color( DEPTH_CONVENTION_CLEAR ) );
+			}
+		}
+		m_FreshDepth = false;
+	}
+	if( m_FreshTrace )
+	{
+		if( m_Trace )
+		{
+			commandList->clearTextureFloat( m_Trace, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+		}
+		m_FreshTrace = false;
 	}
 	// K5b form A: asleep, the pyramid waits; review K-b, stage 2, 5: a view that does not trace builds none ( the blood stage
 	// reads the chain and the engine's own depth )
@@ -733,11 +843,21 @@ bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ
 		commandList->endMarker();
 		return true;
 	}
+	if( frameIndex >= 0 )
+	{
+		if( m_DepthFrame >= 0 && m_DepthFrame != frameIndex )
+		{
+			m_PrevDepthFrame = m_DepthFrame;
+			m_DepthIdx = 1 - m_DepthIdx;
+		}
+		m_DepthFrame = frameIndex;
+	}
+	nvrhi::ITexture* curDepth = m_Depth[m_DepthIdx];
 	if( r_ssrReduceFused.GetBool() )
 	{
 		// H6: 2-pass LDS SPD (levels 1..4 then levels 5..7)
-		nvrhi::BindingSetHandle set0 = ReduceMultiSet( 4, hiZ, 0, m_Depth, 0 );
-		nvrhi::BindingSetHandle set1 = ReduceMultiSet( 3, m_Depth, 3, m_Depth, 4 );
+		nvrhi::BindingSetHandle set0 = ReduceMultiSet( 4, hiZ, 0, curDepth, 0 );
+		nvrhi::BindingSetHandle set1 = ReduceMultiSet( 3, curDepth, 3, curDepth, 4 );
 		if( !set0 || !set1 )
 		{
 			commandList->endMarker();
@@ -780,7 +900,7 @@ bool SsrPass::BuildDepth( nvrhi::ICommandList* commandList, nvrhi::ITexture* hiZ
 		for( int level = 0; level < SSR_DEPTH_LEVELS; level++ )
 		{
 			const int pass = ( level == 0 ) ? 0 : 1;
-			nvrhi::BindingSetHandle set = ( level == 0 ) ? ReduceSet( 0, hiZ, 0, m_Depth, 0 ) : ReduceSet( 1, m_Depth, level - 1, m_Depth, level );
+			nvrhi::BindingSetHandle set = ( level == 0 ) ? ReduceSet( 0, hiZ, 0, curDepth, 0 ) : ReduceSet( 1, curDepth, level - 1, curDepth, level );
 			if( !set )
 			{
 				commandList->endMarker();
@@ -852,9 +972,10 @@ bool SsrPass::ColorLevel( nvrhi::ICommandList* commandList, nvrhi::ITexture* fra
 	return true;
 }
 
-bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex, int levels )
+bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, int frameIndex, int levels, bool unfogged )
 {
 	m_ColorFrame = -1;
+	m_ColorUnfogged = false;
 	m_ColorLevels = 0;		// TRACK K ( bloodcost )
 	if( !m_Valid || frame == NULL || !m_Color )
 	{
@@ -931,6 +1052,7 @@ bool SsrPass::BuildColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* fra
 	m_ColorLevels = levels;
 	// ---- TRACK K end ----
 	m_ColorFrame = frameIndex;
+	m_ColorUnfogged = unfogged;
 	m_ColorViewport[0] = m_ViewOrigin[0];
 	m_ColorViewport[1] = m_ViewOrigin[1];
 	m_ColorViewport[2] = m_ViewSize[0];
@@ -988,9 +1110,10 @@ bool SsrPass::CanFuseColor( nvrhi::ITexture* frame, const idScreenRect& viewport
 		   && vw == m_ViewSize[0] && vh == m_ViewSize[1];
 }
 
-bool SsrPass::FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex )
+bool SsrPass::FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex, bool unfogged )
 {
 	m_ColorFrame = -1;
+	m_ColorUnfogged = false;
 	m_ColorLevels = 0;
 	if( !m_Valid || !m_Color )
 	{
@@ -1027,6 +1150,138 @@ bool SsrPass::FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex
 
 	m_ColorLevels = SSR_COLOR_LEVELS;
 	m_ColorFrame = frameIndex;
+	m_ColorUnfogged = unfogged;
+	m_ColorViewport[0] = m_ViewOrigin[0];
+	m_ColorViewport[1] = m_ViewOrigin[1];
+	m_ColorViewport[2] = m_ViewSize[0];
+	m_ColorViewport[3] = m_ViewSize[1];
+	return true;
+}
+
+void SsrPass::ClearCaptureFusedCache()
+{
+	for( int i = 0; i < CAPTURE_FUSED_SLOTS; i++ )
+	{
+		m_CaptureFusedSets[i] = nullptr;
+	}
+	memset( m_CaptureFusedKeys, 0, sizeof( m_CaptureFusedKeys ) );
+	m_CaptureFusedNextSlot = 0;
+}
+
+bool SsrPass::BuildColorFused( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, nvrhi::ITexture* depth0, nvrhi::ITexture* skyMask, nvrhi::IBuffer* fogParmsBuf, nvrhi::ITexture* fogIntegrated, nvrhi::ISampler* fogSampler, nvrhi::ITexture* pprPrev, int frameIndex, bool unfog )
+{
+	if( !m_Valid || !m_CaptureFusedPipeline || !m_DummyPprPrev || !m_Color || frame == NULL || depth0 == NULL || fogParmsBuf == NULL || fogSampler == NULL )
+	{
+		return false;
+	}
+	const nvrhi::TextureDesc& frameDesc = frame->getDesc();
+	if( ( int )frameDesc.width != m_RenderSize[0] || ( int )frameDesc.height != m_RenderSize[1] )
+	{
+		return false;
+	}
+	nvrhi::ITexture* skyTex = ( skyMask != NULL ) ? skyMask : ( nvrhi::ITexture* )globalImages->blackImage->GetTextureHandle().Get();
+	nvrhi::ITexture* fogTex = ( fogIntegrated != NULL ) ? fogIntegrated : backEnd.froxelDummyVolume.Get();
+	nvrhi::ITexture* pprTex = ( pprPrev != NULL ) ? pprPrev : m_DummyPprPrev.Get();
+	if( skyTex == NULL || fogTex == NULL || pprTex == NULL )
+	{
+		return false;
+	}
+
+	m_ColorFrame = -1;
+	m_ColorUnfogged = false;
+	m_ColorLevels = 0;
+	SsrColorSizes( m_ViewSize[0], m_ViewSize[1], m_ColorSize );
+
+	void* keys[7] = { frame, depth0, skyTex, fogParmsBuf, fogTex, pprTex, m_Color.Get() };
+	int setIdx = -1;
+	for( int i = 0; i < CAPTURE_FUSED_SLOTS; i++ )
+	{
+		if( m_CaptureFusedSets[i] && memcmp( m_CaptureFusedKeys[i], keys, sizeof( keys ) ) == 0 )
+		{
+			setIdx = i;
+			break;
+		}
+	}
+	if( setIdx < 0 )
+	{
+		nvrhi::BindingSetDesc setDesc;
+		setDesc.bindings =
+		{
+			nvrhi::BindingSetItem::PushConstants( 0, sizeof( ssrReduceConstants_t ) ),
+			nvrhi::BindingSetItem::ConstantBuffer( 1, fogParmsBuf ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, frame ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, depth0, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, skyTex ),
+			nvrhi::BindingSetItem::Texture_SRV( 15, fogTex ),
+			nvrhi::BindingSetItem::Sampler( 5, fogSampler ),
+			nvrhi::BindingSetItem::Texture_UAV( 0, m_Color, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_UAV( 1, m_Color, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 1, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_UAV( 2, m_Color, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 2, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_UAV( 3, m_Color, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 3, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_UAV( 4, pprTex )
+		};
+		nvrhi::BindingSetHandle newSet = m_Device->createBindingSet( setDesc, m_CaptureFusedLayout );
+		if( !newSet )
+		{
+			return false;
+		}
+		setIdx = m_CaptureFusedNextSlot;
+		m_CaptureFusedNextSlot = ( m_CaptureFusedNextSlot + 1 ) % CAPTURE_FUSED_SLOTS;
+		m_CaptureFusedSets[setIdx] = newSet;
+		memcpy( m_CaptureFusedKeys[setIdx], keys, sizeof( keys ) );
+	}
+	nvrhi::BindingSetHandle set1 = ReduceMultiSet( 2, m_Color, 3, m_Color, 4 );
+	if( !set1 )
+	{
+		return false;
+	}
+
+	commandList->beginMarker( "SSR_ColorCaptureFused" );
+	if( m_Fresh )
+	{
+		commandList->clearTextureFloat( m_Color, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+		m_Fresh = false;
+	}
+	ssrReduceConstants_t constants;
+	memset( &constants, 0, sizeof( constants ) );
+	constants.srcSize[0] = m_ViewSize[0];
+	constants.srcSize[1] = m_ViewSize[1];
+	constants.srcSize[2] = m_ViewSize[0];
+	constants.srcSize[3] = m_ViewSize[1];
+	constants.dstSize[0] = m_ColorSize[0][0];
+	constants.dstSize[1] = m_ColorSize[0][1];
+	constants.origin[0] = m_ViewOrigin[0];
+	constants.origin[1] = m_ViewOrigin[1];
+	constants.origin[2] = ( pprPrev != NULL ? 1 : 0 ) | ( unfog ? 2 : 0 );
+	constants.ceiling = SSR_COLOR_CEILING;
+	constants.testScrub = r_ssrTestScrub.GetBool() ? 1.0f : 0.0f;
+
+	nvrhi::ComputeState state0;
+	state0.pipeline = m_CaptureFusedPipeline;
+	state0.bindings = { m_CaptureFusedSets[setIdx] };
+	commandList->setComputeState( state0 );
+	commandList->setPushConstants( &constants, sizeof( constants ) );
+	commandList->dispatch( ( m_ColorSize[0][0] + 7 ) / 8, ( m_ColorSize[0][1] + 7 ) / 8, 1 );
+
+	constants.srcSize[0] = m_ColorSize[3][0];
+	constants.srcSize[1] = m_ColorSize[3][1];
+	constants.dstSize[0] = m_ColorSize[4][0];
+	constants.dstSize[1] = m_ColorSize[4][1];
+	constants.origin[0] = 0;
+	constants.origin[1] = 0;
+	constants.origin[2] = 0;
+
+	nvrhi::ComputeState state1;
+	state1.pipeline = m_ReducePipelines[7];
+	state1.bindings = { set1 };
+	commandList->setComputeState( state1 );
+	commandList->setPushConstants( &constants, sizeof( constants ) );
+	commandList->dispatch( ( m_ColorSize[4][0] + 7 ) / 8, ( m_ColorSize[4][1] + 7 ) / 8, 1 );
+	commandList->endMarker();
+
+	m_ColorLevels = SSR_COLOR_LEVELS;
+	m_ColorFrame = frameIndex;
+	m_ColorUnfogged = unfog;
 	m_ColorViewport[0] = m_ViewOrigin[0];
 	m_ColorViewport[1] = m_ViewOrigin[1];
 	m_ColorViewport[2] = m_ViewSize[0];
@@ -1036,6 +1291,7 @@ bool SsrPass::FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex
 
 void SsrPass::ClearFogCache()
 {
+	ClearCaptureFusedCache();
 	for( int i = 0; i < TRACE_FOG_SLOTS; i++ )
 	{
 		m_TraceFogSets[i] = nullptr;
@@ -1053,6 +1309,54 @@ the one BuildDepth took this frame; the chain is last frame's ( the caller asks 
 between the trace's writes and the resolve's reads, and between the resolve's writes and the forward pass's reads
 ========================
 */
+void SsrPass::FillViewConstants( ssrTraceConstants_t& constants, int vw, int vh ) const
+{
+	constants.viewSize[0] = ( float )vw;
+	constants.viewSize[1] = ( float )vh;
+	constants.viewSize[2] = 1.0f / ( float )vw;
+	constants.viewSize[3] = 1.0f / ( float )vh;
+	constants.viewOrigin[0] = m_ViewOrigin[0];
+	constants.viewOrigin[1] = m_ViewOrigin[1];
+	constants.viewOrigin[2] = ( vw + 1 ) / 2;
+	constants.viewOrigin[3] = ( vh + 1 ) / 2;
+}
+
+bool SsrPass::EnsureResolveSet( nvrhi::ITexture* hiZ, nvrhi::ITexture* normals )
+{
+	nvrhi::ITexture* inputs[2] = { hiZ, normals };
+	if( !m_TraceSets[1] || m_TraceSetInputs[1][0] != hiZ || m_TraceSetInputs[1][1] != normals )
+	{
+		nvrhi::BindingSetDesc setDesc;
+		setDesc.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 0, m_TraceConstants ),
+			nvrhi::BindingSetItem::Texture_SRV( 0, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, normals ),
+			nvrhi::BindingSetItem::Texture_SRV( 4, m_Trace ),
+			nvrhi::BindingSetItem::Texture_UAV( 0, m_Resolved )
+		};
+		m_TraceSets[1] = m_Device->createBindingSet( setDesc, m_TraceLayouts[1] );
+		memcpy( m_TraceSetInputs[1], inputs, sizeof( inputs ) );
+	}
+	return m_TraceSets[1] != nullptr;
+}
+
+void SsrPass::WriteTraceConstantsAndFog( nvrhi::ICommandList* commandList, const ssrTraceConstants_t& constants, const froxelFogParms_t* fogParms )
+{
+	m_LastConstants = constants;
+	commandList->writeBuffer( m_TraceConstants, &constants, sizeof( constants ) );
+	froxelFogParms_t localFogParms;
+	if( fogParms != NULL )
+	{
+		localFogParms = *fogParms;
+	}
+	else
+	{
+		memset( &localFogParms, 0, sizeof( localFogParms ) );
+	}
+	commandList->writeBuffer( m_FogParms, &localFogParms, sizeof( localFogParms ) );
+}
+
 bool SsrPass::TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms )
 {
 	return TraceOnly( commandList, constants, hiZ, normals, fogVolume, fogResolved, fogParms );
@@ -1060,7 +1364,8 @@ bool SsrPass::TraceAndResolve( nvrhi::ICommandList* commandList, ssrTraceConstan
 
 bool SsrPass::TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, const froxelFogParms_t* fogParms )
 {
-	if( !m_Valid || !m_Depth || !m_Color || !m_Trace || !m_Resolved || !m_FogParms || hiZ == NULL || normals == NULL || fogVolume == NULL || fogResolved == NULL )
+	nvrhi::ITexture* curDepth = m_Depth[m_DepthIdx];
+	if( !m_Valid || curDepth == NULL || !m_Color || !m_Trace || !m_Resolved || !m_FogParms || hiZ == NULL || normals == NULL || fogVolume == NULL || fogResolved == NULL )
 	{
 		return false;
 	}
@@ -1077,14 +1382,7 @@ bool SsrPass::TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& 
 	{
 		return false;
 	}
-	constants.viewSize[0] = ( float )vw;
-	constants.viewSize[1] = ( float )vh;
-	constants.viewSize[2] = 1.0f / ( float )vw;
-	constants.viewSize[3] = 1.0f / ( float )vh;
-	constants.viewOrigin[0] = m_ViewOrigin[0];
-	constants.viewOrigin[1] = m_ViewOrigin[1];
-	constants.viewOrigin[2] = ( vw + 1 ) / 2;
-	constants.viewOrigin[3] = ( vh + 1 ) / 2;
+	FillViewConstants( constants, vw, vh );
 	// the chain's view is last frame's ( its own size; it counts its pixels from its top-left ); a level-L texel's centre lies
 	// at the UV pixel / ( 2 x the image's width ) at every level, the image being a multiple of 2^5 wide and high
 	const nvrhi::TextureDesc& colorDesc = m_Color->getDesc();
@@ -1094,13 +1392,12 @@ bool SsrPass::TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& 
 	constants.chain[3] = 1.0f / ( 2.0f * ( float )colorDesc.height );
 	constants.parms3[1] = SSR_DEPTH_LEVELS;
 	constants.parms3[3] = SSR_COLOR_LEVELS - 1;
-	m_LastConstants = constants;
 
-	nvrhi::ITexture* inputs[2] = { hiZ, normals };
+	nvrhi::ITexture* prevDepth = ( m_PrevDepthFrame >= 0 && m_PrevDepthFrame == m_DepthFrame - 1 && m_Depth[1 - m_DepthIdx] ) ? m_Depth[1 - m_DepthIdx].Get() : curDepth;
 	nvrhi::IBindingSet* traceSet = NULL;
 	for( int s = 0; s < TRACE_FOG_SLOTS; s++ )
 	{
-		if( m_TraceFogSets[s] && m_TraceFogSetInputs[s][0] == hiZ && m_TraceFogSetInputs[s][1] == normals && m_TraceFogSetInputs[s][2] == fogVolume && m_TraceFogSetInputs[s][3] == fogResolved )
+		if( m_TraceFogSets[s] && m_TraceFogSetInputs[s][0] == hiZ && m_TraceFogSetInputs[s][1] == normals && m_TraceFogSetInputs[s][2] == fogVolume && m_TraceFogSetInputs[s][3] == fogResolved && m_TraceFogSetInputs[s][4] == curDepth && m_TraceFogSetInputs[s][5] == prevDepth )
 		{
 			traceSet = m_TraceFogSets[s].Get();
 			break;
@@ -1116,9 +1413,10 @@ bool SsrPass::TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& 
 			nvrhi::BindingSetItem::ConstantBuffer( 0, m_TraceConstants ),
 			nvrhi::BindingSetItem::ConstantBuffer( 1, m_FogParms ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, m_Depth ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, curDepth ),
 			nvrhi::BindingSetItem::Texture_SRV( 2, normals ),
 			nvrhi::BindingSetItem::Texture_SRV( 3, m_Color ),
+			nvrhi::BindingSetItem::Texture_SRV( 4, prevDepth ),
 			nvrhi::BindingSetItem::Texture_SRV( 15, fogVolume ),
 			nvrhi::BindingSetItem::Texture_SRV( 16, fogResolved ),
 			nvrhi::BindingSetItem::Sampler( 0, m_LinearClamp ),
@@ -1130,38 +1428,16 @@ bool SsrPass::TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& 
 		m_TraceFogSetInputs[slot][1] = normals;
 		m_TraceFogSetInputs[slot][2] = fogVolume;
 		m_TraceFogSetInputs[slot][3] = fogResolved;
+		m_TraceFogSetInputs[slot][4] = curDepth;
+		m_TraceFogSetInputs[slot][5] = prevDepth;
 		traceSet = m_TraceFogSets[slot].Get();
 	}
-	if( !m_TraceSets[1] || m_TraceSetInputs[1][0] != hiZ || m_TraceSetInputs[1][1] != normals )
-	{
-		nvrhi::BindingSetDesc setDesc;
-		setDesc.bindings =
-		{
-			nvrhi::BindingSetItem::ConstantBuffer( 0, m_TraceConstants ),
-			nvrhi::BindingSetItem::Texture_SRV( 0, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
-			nvrhi::BindingSetItem::Texture_SRV( 2, normals ),
-			nvrhi::BindingSetItem::Texture_SRV( 4, m_Trace ),
-			nvrhi::BindingSetItem::Texture_UAV( 0, m_Resolved )
-		};
-		m_TraceSets[1] = m_Device->createBindingSet( setDesc, m_TraceLayouts[1] );
-		memcpy( m_TraceSetInputs[1], inputs, sizeof( inputs ) );
-	}
-	if( traceSet == NULL || !m_TraceSets[1] )
+	if( traceSet == NULL || !EnsureResolveSet( hiZ, normals ) )
 	{
 		return false;
 	}
 
-	commandList->writeBuffer( m_TraceConstants, &constants, sizeof( constants ) );
-	froxelFogParms_t localFogParms;
-	if( fogParms != NULL )
-	{
-		localFogParms = *fogParms;
-	}
-	else
-	{
-		memset( &localFogParms, 0, sizeof( localFogParms ) );
-	}
-	commandList->writeBuffer( m_FogParms, &localFogParms, sizeof( localFogParms ) );
+	WriteTraceConstantsAndFog( commandList, constants, fogParms );
 
 	commandList->beginMarker( "SSR_Trace" );
 	nvrhi::ComputeState state;
@@ -1171,6 +1447,43 @@ bool SsrPass::TraceOnly( nvrhi::ICommandList* commandList, ssrTraceConstants_t& 
 	commandList->dispatch( ( constants.viewOrigin[2] + 7 ) / 8, ( constants.viewOrigin[3] + 7 ) / 8, 1 );
 	commandList->endMarker();
 	return true;
+}
+
+bool SsrPass::PrepareForRt( nvrhi::ICommandList* commandList, ssrTraceConstants_t& constants, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, const froxelFogParms_t* fogParms )
+{
+	if( !m_Valid || !m_Trace || !m_Resolved || !m_TraceConstants || !m_FogParms || hiZ == NULL || normals == NULL )
+	{
+		return false;
+	}
+	const int vw = m_ViewSize[0];
+	const int vh = m_ViewSize[1];
+	if( vw < 2 || vh < 2 )
+	{
+		return false;
+	}
+	FillViewConstants( constants, vw, vh );
+	if( !EnsureResolveSet( hiZ, normals ) )
+	{
+		return false;
+	}
+	WriteTraceConstantsAndFog( commandList, constants, fogParms );
+	commandList->clearTextureFloat( m_Trace, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+	return true;
+}
+
+void SsrPass::SetResolveForceRt( nvrhi::ICommandList* commandList, bool forceRt, bool hasPprRt )
+{
+	if( !m_TraceConstants )
+	{
+		return;
+	}
+	const int desired = ( forceRt ? 1 : 0 ) | ( hasPprRt ? 2 : 0 );
+	if( m_LastConstants.parms3[2] == desired )
+	{
+		return;
+	}
+	m_LastConstants.parms3[2] = desired;
+	commandList->writeBuffer( m_TraceConstants, &m_LastConstants, sizeof( m_LastConstants ) );
 }
 
 // the second half, timed apart ( MRB_SSR_RESOLVE ): the resolve of the trace TraceAndResolve recorded
@@ -1382,7 +1695,7 @@ nvrhi::ITexture* SsrPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 	{
 		return m_Debug.Get();
 	}
-	if( !m_Valid || !m_Depth || mode < 1 || mode > 6 )
+	if( !m_Valid || mode < 1 || mode > 6 || ( mode == 2 && level > 0 && !m_Depth[m_DepthIdx] ) )
 	{
 		return NULL;
 	}
@@ -1437,7 +1750,7 @@ nvrhi::ITexture* SsrPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 	else if( mode == 2 )
 	{
 		level = idMath::ClampInt( 0, SSR_DEPTH_LEVELS, level );
-		source = ( level == 0 ) ? hiZ : m_Depth.Get();
+		source = ( level == 0 ) ? hiZ : m_Depth[m_DepthIdx].Get();
 		mip = ( level == 0 ) ? 0 : level - 1;
 	}
 	else
@@ -1583,7 +1896,7 @@ void SsrPass::DumpCopy( nvrhi::ICommandList* commandList, nvrhi::ITexture* norma
 	s_DumpArmed = false;
 	m_DumpName = s_DumpName;
 	m_DumpItems.SetNum( 0 );
-	if( !m_Valid || !m_Depth || !m_Color )
+	if( !m_Valid || !m_Depth[m_DepthIdx] || !m_Color )
 	{
 		common->Printf( "ssrDump: no reflection images to read\n" );
 		return;
@@ -1625,7 +1938,7 @@ void SsrPass::DumpCopy( nvrhi::ICommandList* commandList, nvrhi::ITexture* norma
 	add( hiZ, 0, m_RenderSize[0], m_RenderSize[1], 4, "r32f", "depth0" );
 	for( int level = 0; level < SSR_DEPTH_LEVELS; level++ )
 	{
-		add( m_Depth, level, m_DepthSize[level][0], m_DepthSize[level][1], 4, "r32f", va( "depth%i", level + 1 ) );
+		add( m_Depth[m_DepthIdx], level, m_DepthSize[level][0], m_DepthSize[level][1], 4, "r32f", va( "depth%i", level + 1 ) );
 	}
 	if( frame != NULL && ( int )frame->getDesc().width == m_RenderSize[0] && ( int )frame->getDesc().height == m_RenderSize[1] )
 	{
@@ -1841,10 +2154,10 @@ static int64 SsrImageBytes( const nvrhi::TextureDesc& desc, int bytesPerTexel )
 // TRACK K ( WP-K6 ): the bytes PrintImages sums, for the HUD's SSR row
 int64 SsrPass::HeldBytes() const
 {
-	const nvrhi::ITexture* images[5] = { m_Depth, m_Color, m_Debug, m_Trace, m_Resolved };
-	const int bytesPerTexel[5] = { 4, 4, 4, 8, 8 };
+	const nvrhi::ITexture* images[6] = { m_Depth[0], m_Depth[1], m_Color, m_Debug, m_Trace, m_Resolved };
+	const int bytesPerTexel[6] = { 4, 4, 4, 4, 8, 8 };
 	int64 total = 0;
-	for( int i = 0; i < 5; i++ )
+	for( int i = 0; i < 6; i++ )
 	{
 		if( images[i] != NULL )
 		{
@@ -1865,10 +2178,10 @@ void SsrPass::PrintImages() const
 		nvrhi::ITexture*	texture;
 		int					bytesPerTexel;
 	};
-	const image_t images[5] = { { m_Depth, 4 }, { m_Color, 4 }, { m_Debug, 4 }, { m_Trace, 8 }, { m_Resolved, 8 } };
+	const image_t images[6] = { { m_Depth[0], 4 }, { m_Depth[1], 4 }, { m_Color, 4 }, { m_Debug, 4 }, { m_Trace, 8 }, { m_Resolved, 8 } };
 	int64 total = 0;
 	int count = 0;
-	for( int i = 0; i < 5; i++ )
+	for( int i = 0; i < 6; i++ )
 	{
 		if( images[i].texture == NULL )
 		{

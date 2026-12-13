@@ -307,7 +307,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float3 baseColor = diffuseMap;
 
 #if ( defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0 ) || ( defined( USE_SSS ) && USE_SSS )
-	const bool slotNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 );
+	const bool slotNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 ) && ( ( uint( pc.rpShading.z ) & 256u ) == 0u );
 	float3 diffuseColor = slotNoSpec ? baseColor : ( baseColor * ( 1.0 - metallic ) );
 #else
 	float3 diffuseColor = baseColor * ( 1.0 - metallic );

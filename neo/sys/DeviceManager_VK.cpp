@@ -1063,7 +1063,9 @@ bool DeviceManager_VK::createDevice()
 						  .setImageCubeArray( true )
 						  .setDualSrcBlend( true )
 						  // WP-J21: the _hdrGlow pipelines give the glow mask its own blend and write mask
-						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend );
+						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend )
+						  // Wave 4D ( AVBOIT ): fragment shader UAV stores and image atomics
+						  .setFragmentStoresAndAtomics( actualDeviceFeatures2.features.fragmentStoresAndAtomics );
 	m_DeviceParams.independentBlend = ( actualDeviceFeatures2.features.independentBlend != VK_FALSE );
 
 	auto vulkan12features = vk::PhysicalDeviceVulkan12Features()
@@ -1162,6 +1164,17 @@ bool DeviceManager_VK::createDevice()
 		common->Printf( "MSAA: the device makes %s%s%s%s samples for the scene's targets\n", ( counts & 2 ) ? "2 " : "", ( counts & 4 ) ? "4 " : "", ( counts & 8 ) ? "8 " : "", ( ( counts & ( 2 | 4 | 8 ) ) == 0 ) ? "( none above 1 ) " : "" );
 	}
 	// ---- END TRACK J ----
+
+	// Wave 4D ( AVBOIT ): fragmentStoresAndAtomics + optimal-tiling R32_UINT atomic storage image support
+	{
+		const vk::FormatProperties r32uiProps = m_VulkanPhysicalDevice.getFormatProperties( vk::Format::eR32Uint );
+		const bool r32uiAtomic = ( r32uiProps.optimalTilingFeatures & vk::FormatFeatureFlagBits::eStorageImageAtomic ) != vk::FormatFeatureFlags();
+		m_DeviceParams.fragmentStoresAndAtomics = ( actualDeviceFeatures2.features.fragmentStoresAndAtomics != VK_FALSE ) && r32uiAtomic;
+		common->Printf( "Fragment stores/atomics: %s (fragmentStoresAndAtomics=%d, R32_UINT storageImageAtomic=%d)\n",
+						m_DeviceParams.fragmentStoresAndAtomics ? "supported" : "unsupported",
+						( int )( actualDeviceFeatures2.features.fragmentStoresAndAtomics != VK_FALSE ),
+						( int )r32uiAtomic );
+	}
 
 	// SRS/rg3 - Determine which Vulkan surface present modes are supported by device and surface
 	auto surfacePModes = m_VulkanPhysicalDevice.getSurfacePresentModesKHR( m_WindowSurface );

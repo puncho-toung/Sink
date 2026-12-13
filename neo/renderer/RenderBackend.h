@@ -47,6 +47,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/SsrPass.h"				// TRACK K ( WP-K4 )
 #include "Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
 #include "Passes/FrostPass.h"			// WP-J15 ( Wave 4C )
+#include "Passes/AvboitPass.h"			// WP-R8 ( Wave 4D )
 #include "Passes/GtaoPass.h"			// GTAO ( 2026-12-03 )
 
 #include "PipelineCache.h"
@@ -180,12 +181,14 @@ public:
 		currentJointBuffer = nullptr;
 		currentVertexOffset = 0;
 		currentIndexOffset = 0;
+		currentIndexFormat = nvrhi::Format::R16_UINT;
 		currentJointOffset = 0;
 	}
 	//puncho end
 
 	static void			ImGui_RenderDrawLists( ImDrawData* draw_data );
 
+	bool				ResolveDrawSurfBuffers( const drawSurf_t* surf, nvrhi::IBuffer*& outVB, uint& outVOffset, nvrhi::IBuffer*& outIB, uint& outIOffset, nvrhi::Format& outIndexFormat ) const;
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
 	void				ResetGraphicsStateCache();
 	void				DropBindingSets();
@@ -222,7 +225,7 @@ private:
 			idVec4 matrix[2], float color[4] );
 
 	void				DrawInteractions( const viewDef_t* _viewDef );
-	void				DrawTranslucentInteractions( const viewDef_t* _viewDef );
+	bool				DrawTranslucentInteractions( const viewDef_t* _viewDef );
 	//puncho start
 	void				DrawInteractionsPass( const viewDef_t* _viewDef, bool emitterPass, Framebuffer* previousFramebuffer, bool useLightDepthBounds );
 	//puncho end
@@ -450,6 +453,7 @@ private:
 	uint							currentVertexOffset;
 	nvrhi::BufferHandle				currentIndexBuffer;
 	uint							currentIndexOffset;
+	nvrhi::Format					currentIndexFormat;
 	nvrhi::BindingLayoutHandle		currentBindingLayout;
 	nvrhi::IBuffer*					currentJointBuffer;
 	uint							currentJointOffset;
@@ -538,6 +542,7 @@ private:
 	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
 	void							SsrViewEnd( const viewDef_t* _viewDef );
 	nvrhi::ITexture*				SsrFrameTexture( const viewDef_t* _viewDef ) const;
+	void							CaptureReflectionHistory( const viewDef_t* _viewDef, bool capturePpr, bool captureSsr, bool unfogged, bool cacheForRefract );
 	// ---- TRACK K end ----
 	// ---- TRACK K ( WP-K5 ): the trace and the resolve after the G-buffer of a view that traces ( or the resolved image cleared
 	// where the chain is not last frame's ); DrawSingleInteraction then binds a tagged opaque draw's SSR twin ----
@@ -551,7 +556,7 @@ private:
 	bool							pprTranslucentReady;	// WP-PPR2: CaptureSceneColorForRefractPpr + ExecuteTranslucent succeeded
 	nvrhi::ITexture*				pprCapturedSceneColor;	// H3: shared scene-color capture for translucent PPR & future refraction
 	nvrhi::ITexture*				CaptureSceneColorForRefractPpr( const viewDef_t* _viewDef );
-	void							PprTraceOpaque( const viewDef_t* _viewDef );
+	bool							PprTraceOpaque( const viewDef_t* _viewDef );
 	void							PprTraceTranslucent( const viewDef_t* _viewDef );
 	// ---- END WP-PPR0..2 ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted glass, liquids, hero planar mirror ----
@@ -562,6 +567,13 @@ private:
 	bool							refractPassDrew;
 	bool							DrawRefractPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, const int stereoEye, const idVec2& frostMinUV, const idVec2& frostMaxUV, const idVec2& frostMip0InvSize, const idVec2& frostUvScale );
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-R8 ( Wave 4D ): scoped monochrome particleQuads AVBOIT ----
+	AvboitPass*						avboitPass;
+	friend class AvboitPass;
+	bool							avboitRanThisView;
+	bool							avboitDistortionValid;
+	idVec4							avboitDistortionParms;
+	// ---- END WP-R8 ----
 	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
 	// cleared at the frame's start ), the picture holds a capture of this map ( portalSkyValid: cleared at a map load whose
 	// frame captured none ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is that
@@ -585,6 +597,9 @@ private:
 	nvrhi::GraphicsPipelineHandle	msaaResolvePipeline[3][2];
 	nvrhi::GraphicsPipelineHandle	msaaCopyPipeline[3][2];
 	int								ssrColorPrebuiltMips;			// Wave 5B (M6): mips already written into _ssrColor this view (0 or 4)
+	bool							ssrColorCapturedPreTrans;		// pre-translucent _ssrColor captured after VolumetricFogPass::Apply
+	bool							pprPrevCapturedPreTrans;		// pre-translucent _pprPrevColor captured after VolumetricFogPass::Apply
+	bool							froxelFogAppliedThisView;		// VolumetricFogPass::Apply fogged this view's scene color target
 	// a pipeline the device would not make is not asked for again until the caches are cleared ( a resize, a count change,
 	// reloadShaders ), and its plain resolve's line is printed once for each such failure ( the Fable review of phase B, 7 )
 	bool							msaaResolvePipelineFailed[3][2];
