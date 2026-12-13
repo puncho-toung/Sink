@@ -36,8 +36,9 @@ option(OPENAL
 
 # puncho - WP-C3e R-C3e-1: the engine's own mixer on XAudio2's device (one stream), beside today's back end.
 # Windows only for now; OFF builds every object as before.
+# puncho - join 91: ON by default (the user, 2026-12-13: the Steam Audio work replaces the base game's audio).
 option(SOUND_MIXER
-		"Use the engine's own mixer on XAudio2's device instead of XAudio2's voices" OFF)
+		"Use the engine's own mixer on XAudio2's device instead of XAudio2's voices" ON)
 
 # puncho - WP-C3e A-C3e-7: a test build of the mixer in which a freed sample's memory stays unreadable
 # (each buffer on pages of its own, never committed again). For the fence's test only; needs SOUND_MIXER.
