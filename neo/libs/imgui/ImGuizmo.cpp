@@ -1090,7 +1090,7 @@ void SetRect( float x, float y, float width, float height )
 	gContext.mWidth = width;
 	gContext.mHeight = height;
 	gContext.mXMax = gContext.mX + gContext.mWidth;
-	gContext.mYMax = gContext.mY + gContext.mXMax;
+	gContext.mYMax = gContext.mY + gContext.mHeight;
 	gContext.mDisplayRatio = width / height;
 }
 
@@ -1215,10 +1215,11 @@ static void ComputeContext( const float* view, const float* projection, float* m
 	gContext.mCameraRight = viewInverse.v.right;
 	gContext.mCameraUp = viewInverse.v.up;
 
-	// projection reverse
+	// projection reverse (respect eye-space forward sign: P[2][3] < 0 means right-handed -Z forward)
+	const float zSign = ( gContext.mProjectionMat.m[2][3] < 0.f ) ? -1.f : 1.f;
 	vec_t nearPos, farPos;
-	nearPos.Transform( makeVect( 0, 0, 1.f, 1.f ), gContext.mProjectionMat );
-	farPos.Transform( makeVect( 0, 0, 2.f, 1.f ), gContext.mProjectionMat );
+	nearPos.Transform( makeVect( 0, 0, zSign * 1.f, 1.f ), gContext.mProjectionMat );
+	farPos.Transform( makeVect( 0, 0, zSign * 2.f, 1.f ), gContext.mProjectionMat );
 
 	gContext.mReversed = ( nearPos.z / nearPos.w ) > ( farPos.z / farPos.w );
 
@@ -2664,10 +2665,13 @@ bool Manipulate( const float* view, const float* projection, OPERATION operation
 		( ( matrix_t* )deltaMatrix )->SetToIdentity();
 	}
 
-	// behind camera
+	// behind camera (under reversed-Z / -Z forward, clip w is positive eye depth while clip z stays positive behind camera)
 	vec_t camSpacePosition;
 	camSpacePosition.TransformPoint( makeVect( 0.f, 0.f, 0.f ), gContext.mMVP );
-	if( !gContext.mIsOrthographic && camSpacePosition.z < 0.001f )
+	const bool behindCamera = ( gContext.mProjectionMat.m[2][3] < 0.f )
+		? ( camSpacePosition.w < 0.001f )
+		: ( camSpacePosition.z < 0.001f );
+	if( !gContext.mIsOrthographic && behindCamera )
 	{
 		return false;
 	}
@@ -2844,6 +2848,10 @@ void DrawCubes( const float* view, const float* projection, const float* matrice
 	{
 		CubeFace* a = ( CubeFace* )_a;
 		CubeFace* b = ( CubeFace* )_b;
+		if( gContext.mReversed )
+		{
+			return ( a->z > b->z ) ? 1 : -1;
+		}
 		if( a->z < b->z )
 		{
 			return 1;

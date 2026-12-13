@@ -201,7 +201,8 @@ static bool R_VerifyWriteDepthPFM( nvrhi::ITexture* depthTexture, const char* fi
 		return false;
 	}
 
-	idFile* f = fileSystem->OpenFileWrite( fileName, "fs_basepath" );
+	const char* root = ( idStr::Icmpn( fileName, "debug/", 6 ) == 0 ) ? "fs_savepath" : "fs_basepath";
+	idFile* f = fileSystem->OpenFileWrite( fileName, root );
 	if( f == NULL )
 	{
 		device->unmapStagingTexture( stagingTexture );
@@ -335,11 +336,11 @@ the player view. The count of texels below the clear depth is the positive check
 were drawn at all; an empty atlas would compare equal to any other empty atlas.
 ==================
 */
-CONSOLE_COMMAND( dumpShadowMaps, "builds one frame and writes its shadow atlas depth as a PFM: dumpShadowMaps <path>", NULL )
+CONSOLE_COMMAND( dumpShadowMaps, "builds one frame and writes its shadow atlas depth as a PFM: dumpShadowMaps [tag|path]", NULL )
 {
-	if( args.Argc() != 2 )
+	if( args.Argc() > 2 )
 	{
-		common->Printf( "usage: dumpShadowMaps <path relative to fs_basepath/<game>>\n" );
+		common->Printf( "usage: dumpShadowMaps [tag|path]\n" );
 		return;
 	}
 
@@ -355,21 +356,33 @@ CONSOLE_COMMAND( dumpShadowMaps, "builds one frame and writes its shadow atlas d
 		return;
 	}
 
+	idStr outPath;
+	if( args.Argc() == 2 && ( strchr( args.Argv( 1 ), '/' ) != NULL || strchr( args.Argv( 1 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 1 );
+	}
+	else
+	{
+		idStr prefix = ( args.Argc() == 2 && args.Argv( 1 )[ 0 ] != '\0' ) ? idStr( args.Argv( 1 ) ) : idStr( "shadowmaps" );
+		prefix.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "renderer", prefix.c_str(), "pfm", true, "fs_savepath" );
+	}
+
 	R_VerifyBuildFrame();
 	R_VerifyDrawFrame();
 
 	int texelsBelowClear = 0;
-	const bool written = R_VerifyWriteDepthPFM( globalImages->shadowAtlasImage->GetTextureHandle(), args.Argv( 1 ), texelsBelowClear );
+	const bool written = R_VerifyWriteDepthPFM( globalImages->shadowAtlasImage->GetTextureHandle(), outPath.c_str(), texelsBelowClear );
 
 	R_VerifyEndFrame();
 
 	if( !written )
 	{
-		common->Printf( "dumpShadowMaps: read-back or write of %s failed\n", args.Argv( 1 ) );
+		common->Printf( "dumpShadowMaps: read-back or write of %s failed\n", outPath.c_str() );
 		return;
 	}
 
-	common->Printf( "dumpShadowMaps: wrote %s (%i x %i, %i texels below the clear depth)\n", args.Argv( 1 ),
+	common->Printf( "dumpShadowMaps: wrote %s (%i x %i, %i texels below the clear depth)\n", outPath.c_str(),
 					globalImages->shadowAtlasImage->GetUploadWidth(), globalImages->shadowAtlasImage->GetUploadHeight(), texelsBelowClear );
 }
 
@@ -444,18 +457,18 @@ tail of the line reads "<k> of <c> texels differ from the farthest of their 2x2"
 pass.
 ==================
 */
-CONSOLE_COMMAND( dumpHiZ, "builds one frame and writes one Hi-Z mip as a PFM, checking the reduction: dumpHiZ <mip 1-5> <path>", NULL )
+CONSOLE_COMMAND( dumpHiZ, "builds one frame and writes one Hi-Z mip as a PFM, checking the reduction: dumpHiZ <mip 1-5> [tag|path]", NULL )
 {
-	if( args.Argc() != 3 )
+	if( args.Argc() < 2 || args.Argc() > 3 )
 	{
-		common->Printf( "usage: dumpHiZ <mip 1-%i> <path relative to fs_basepath/<game>>\n", MAX_HIERARCHICAL_ZBUFFERS - 1 );
+		common->Printf( "usage: dumpHiZ <mip 1-%i> [tag|path]\n", MAX_HIERARCHICAL_ZBUFFERS - 1 );
 		return;
 	}
 
 	const int mip = atoi( args.Argv( 1 ) );
 	if( mip < 1 || mip > MAX_HIERARCHICAL_ZBUFFERS - 1 )
 	{
-		common->Printf( "usage: dumpHiZ <mip 1-%i> <path relative to fs_basepath/<game>>\n", MAX_HIERARCHICAL_ZBUFFERS - 1 );
+		common->Printf( "usage: dumpHiZ <mip 1-%i> [tag|path]\n", MAX_HIERARCHICAL_ZBUFFERS - 1 );
 		return;
 	}
 
@@ -469,6 +482,18 @@ CONSOLE_COMMAND( dumpHiZ, "builds one frame and writes one Hi-Z mip as a PFM, ch
 	{
 		common->Printf( "dumpHiZ: the hierarchical depth buffer is not in use ( r_useHierarchicalDepthBuffer 0, or disabled for this GPU )\n" );
 		return;
+	}
+
+	idStr outPath;
+	if( args.Argc() == 3 && ( strchr( args.Argv( 2 ), '/' ) != NULL || strchr( args.Argv( 2 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 2 );
+	}
+	else
+	{
+		idStr prefix = ( args.Argc() == 3 && args.Argv( 2 )[ 0 ] != '\0' ) ? idStr( args.Argv( 2 ) ) : va_str( "hiz_mip%i", mip );
+		prefix.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "renderer", prefix.c_str(), "pfm", true, "fs_savepath" );
 	}
 
 	R_VerifyBuildFrame();
@@ -534,7 +559,8 @@ CONSOLE_COMMAND( dumpHiZ, "builds one frame and writes one Hi-Z mip as a PFM, ch
 			}
 		}
 
-		idFile* f = fileSystem->OpenFileWrite( args.Argv( 2 ), "fs_basepath" );
+		const char* hiZRoot = ( idStr::Icmpn( outPath.c_str(), "debug/", 6 ) == 0 ) ? "fs_savepath" : "fs_basepath";
+		idFile* f = fileSystem->OpenFileWrite( outPath.c_str(), hiZRoot );
 		if( f != NULL )
 		{
 			// a negative scale marks little-endian floats
@@ -552,12 +578,12 @@ CONSOLE_COMMAND( dumpHiZ, "builds one frame and writes one Hi-Z mip as a PFM, ch
 
 	if( !written )
 	{
-		common->Printf( "dumpHiZ: read-back or write of %s failed\n", args.Argv( 2 ) );
+		common->Printf( "dumpHiZ: read-back or write of %s failed\n", outPath.c_str() );
 		return;
 	}
 
 	common->Printf( "dumpHiZ: wrote %s (mip %i, %i x %i, min %f max %f, %i texels at the far value, %i of %i texels differ from the farthest of their 2x2)\n",
-					args.Argv( 2 ), mip, mipWidth, mipHeight, minValue, maxValue, farTexels, differ, checked );
+					outPath.c_str(), mip, mipWidth, mipHeight, minValue, maxValue, farTexels, differ, checked );
 }
 
 /*

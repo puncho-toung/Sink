@@ -566,6 +566,69 @@ int	idCollisionModelManagerLocal::TransformedPointContents( const idVec3& p, cmH
 	return idCollisionModelManagerLocal::PointContents( p_l, model );
 }
 
+/*
+==================
+idCollisionModelManagerLocal::TransformedPointContentsMask
+==================
+*/
+int idCollisionModelManagerLocal::TransformedPointContentsMask( const idVec3& p, int contentMask, cmHandle_t model, const idVec3& origin, const idMat3& modelAxis )
+{
+	idVec3 p_l = p - origin;
+	if( modelAxis.IsRotated() )
+	{
+		p_l *= modelAxis.Transpose();
+	}
+	// F2-01: brushes straddling a split plane live on internal BSP nodes as well as leaves
+	// (CollisionModel_load.cpp:2355,2388), so walk from the root down to the leaf testing every node.
+	cm_node_t* node = idCollisionModelManagerLocal::models[model]->node;
+	int result = 0;
+	while( node != NULL )
+	{
+		for( cm_brushRef_t* bref = node->brushes; bref; bref = bref->next )
+		{
+			cm_brush_t* b = bref->b;
+			if( ( b->contents & contentMask ) == 0 )
+			{
+				continue;
+			}
+			int i;
+			for( i = 0; i < 3; i++ )
+			{
+				if( p_l[i] < b->bounds[0][i] || p_l[i] > b->bounds[1][i] )
+				{
+					break;
+				}
+			}
+			if( i < 3 )
+			{
+				continue;
+			}
+			idPlane* plane = b->planes;
+			for( i = 0; i < b->numPlanes; i++, plane++ )
+			{
+				if( plane->Distance( p_l ) >= 0.0f )
+				{
+					break;
+				}
+			}
+			if( i >= b->numPlanes )
+			{
+				result |= ( b->contents & contentMask );
+				if( result == contentMask )
+				{
+					return result;
+				}
+			}
+		}
+		if( node->planeType == -1 )
+		{
+			break;
+		}
+		node = ( p_l[node->planeType] > node->planeDist ) ? node->children[0] : node->children[1];
+	}
+	return result;
+}
+
 
 /*
 ==================

@@ -2955,11 +2955,11 @@ void idActor::PlayFootStepSound()
 		return;
 	}
 
-	// start footstep sound based on material type
+	// start footstep sound based on material type (falls back through legacySurfType, then generic snd_footstep)
 	material = GetPhysics()->GetContact( 0 ).material;
 	if( material != NULL )
 	{
-		sound = spawnArgs.GetString( va( "snd_footstep_%s", gameLocal.sufaceTypeNames[ material->GetSurfaceType() ] ) );
+		sound = gameLocal.GetSurfaceTypeString( spawnArgs, "snd_footstep_", material->GetSurfaceType(), true );
 	}
 	if( sound != NULL && *sound == '\0' )
 	{

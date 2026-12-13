@@ -466,6 +466,14 @@ public:
 	// how many decls of the type are explicit, and one past the highest explicit index
 	virtual void					GetExplicitDeclRange( declType_t type, int& numExplicit, int& explicitBound ) = 0;
 	//puncho end
+
+	//puncho - DLE1 (R-DLE-1): Copies the canonical name of every mounted sound shader, in index order, without
+	// allocating a decl wrapper, parsing a shader or loading a sample; returns the number copied. Mixer-only and the
+	// last virtual, so no slot of the interface moves: idlib is compiled without USE_SOUND_MIXER (its CMake directory
+	// is added before the define) and calls FindMaterial and FindType through this vtable (build 112's crash)
+#if defined( USE_SOUND_MIXER )
+	virtual int				CopySoundNames( idList<idStr>& names ) = 0;
+#endif
 };
 
 extern idDeclManager* 		declManager;

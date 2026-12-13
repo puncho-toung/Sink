@@ -554,19 +554,24 @@ CONSOLE_COMMAND( printMemInfo, "prints memory debugging data", NULL )
 
 	common->Printf( " Used asset memory: %s bytes\n", idStr::FormatNumber( mi.assetTotals ).c_str() );
 
-	// write overview file
-	idFile* f;
-
-	f = fileSystem->OpenFileAppend( "maps/printmeminfo.txt" );
+	// write overview file into debug/memory/ on fs_savepath
+	idStr mapStem = mi.filebase;
+	mapStem.StripPath();
+	mapStem.StripFileExtension();
+	const idStr overviewPrefix = mapStem.IsEmpty() ? idStr( "printmeminfo" ) : va_str( "printmeminfo_%s", mapStem.c_str() );
+	const idStr overviewPath = FS_BuildDebugFilePath( "memory", overviewPrefix.c_str(), "txt", true, "fs_savepath" );
+	idFile* f = fileSystem->OpenFileWrite( overviewPath.c_str(), "fs_savepath" );
 	if( !f )
 	{
 		return;
 	}
 
+	FS_WriteDebugFileHeader( f, "// " );
 	f->Printf( "total(%s ) image(%s ) model(%s ) sound(%s ): %s\n", idStr::FormatNumber( mi.assetTotals ).c_str(), idStr::FormatNumber( mi.imageAssetsTotal ).c_str(),
 			   idStr::FormatNumber( mi.modelAssetsTotal ).c_str(), idStr::FormatNumber( mi.soundAssetsTotal ).c_str(), mi.filebase.c_str() );
 
 	fileSystem->CloseFile( f );
+	common->Printf( "Wrote memory overview to %s\n", overviewPath.c_str() );
 }
 
 

@@ -54,9 +54,12 @@ idSoundVoice_OpenAL::idSoundVoice_OpenAL()
 	numChannels( 0 ),
 	sampleRate( 0 ),
 	hasVUMeter( false ),
-	paused( true )
+	paused( true ),
+	openalStreamingOffset( 0 ),
+	sourceVoiceRate( 0 )
 {
-
+	openalStreamingBuffer[0] = openalStreamingBuffer[1] = openalStreamingBuffer[2] = 0;
+	lastopenalStreamingBuffer[0] = lastopenalStreamingBuffer[1] = lastopenalStreamingBuffer[2] = 0;
 }
 
 /*
@@ -76,13 +79,11 @@ idSoundVoice_OpenAL::CompatibleFormat
 */
 bool idSoundVoice_OpenAL::CompatibleFormat( idSoundSample_OpenAL* s )
 {
-	if( alIsSource( openalSource ) )
+	if( !alIsSource( openalSource ) )
 	{
-		// If this voice has never been allocated, then it's compatible with everything
 		return true;
 	}
-
-	return false;
+	return ( s != NULL && s->format.basic.formatTag == formatTag && s->format.basic.numChannels == numChannels );
 }
 
 /*
@@ -633,19 +634,14 @@ void idSoundVoice_OpenAL::Stop()
 		return;
 	}
 
-	if( !paused )
+	if( !paused && s_debugHardware.GetBool() )
 	{
-		if( s_debugHardware.GetBool() )
-		{
-			idLib::Printf( "%dms: %i stopping %s\n", Sys_Milliseconds(), openalSource, leadinSample ? leadinSample->GetName() : "<null>" );
-		}
-
-		alSourceStop( openalSource );
-		alSourcei( openalSource, AL_BUFFER, 0 );
-
-		//pSourceVoice->Stop( 0, OPERATION_SET );
-		paused = true;
+		idLib::Printf( "%dms: %i stopping %s\n", Sys_Milliseconds(), openalSource, leadinSample ? leadinSample->GetName() : "<null>" );
 	}
+
+	alSourceStop( openalSource );
+	alSourcei( openalSource, AL_BUFFER, 0 );
+	paused = true;
 }
 
 /*

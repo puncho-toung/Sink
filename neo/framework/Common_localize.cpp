@@ -460,8 +460,24 @@ CONSOLE_COMMAND( localizeGuiParmsTest, "Create test files that show gui parms lo
 
 	common->SetRefreshOnPrint( true );
 
-	idFile* localizeFile = fileSystem->OpenFileWrite( "gui_parm_localize.csv" );
-	idFile* noLocalizeFile = fileSystem->OpenFileWrite( "gui_parm_nolocalize.csv" );
+	const idStr locPath = FS_BuildDebugFilePath( "localize", "gui_parm_localize", "csv", true, "fs_savepath" );
+	const idStr noLocPath = FS_BuildDebugFilePath( "localize", "gui_parm_nolocalize", "csv", true, "fs_savepath" );
+	idFile* localizeFile = fileSystem->OpenFileWrite( locPath.c_str(), "fs_savepath" );
+	idFile* noLocalizeFile = fileSystem->OpenFileWrite( noLocPath.c_str(), "fs_savepath" );
+	if( localizeFile == NULL || noLocalizeFile == NULL )
+	{
+		common->Warning( "localizeGuiParmsTest: failed to open output files (%s, %s)", locPath.c_str(), noLocPath.c_str() );
+		if( localizeFile != NULL )
+		{
+			fileSystem->CloseFile( localizeFile );
+		}
+		if( noLocalizeFile != NULL )
+		{
+			fileSystem->CloseFile( noLocalizeFile );
+		}
+		common->SetRefreshOnPrint( false );
+		return;
+	}
 
 	idStrList excludeList;
 	LoadGuiParmExcludeList( excludeList );
@@ -520,7 +536,14 @@ CONSOLE_COMMAND( localizeMapsTest, "Create test files that shows which strings w
 
 	common->SetRefreshOnPrint( true );
 
-	idFile* localizeFile = fileSystem->OpenFileWrite( "map_localize.csv" );
+	const idStr mapLocPath = FS_BuildDebugFilePath( "localize", "map_localize", "csv", true, "fs_savepath" );
+	idFile* localizeFile = fileSystem->OpenFileWrite( mapLocPath.c_str(), "fs_savepath" );
+	if( localizeFile == NULL )
+	{
+		common->Warning( "localizeMapsTest: failed to open output file '%s'", mapLocPath.c_str() );
+		common->SetRefreshOnPrint( false );
+		return;
+	}
 
 	idStrList files;
 	GetFileList( "z:/d3xp/d3xp/maps/game", "*.map", files );

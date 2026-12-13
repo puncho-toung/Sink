@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Unzip.h"
 #include "Prefetch.h"
+#include <time.h>
 
 #if !defined( TYPEINFOPROJECT ) && !defined( DMAP  )
 	#include "Zip.h"
@@ -179,6 +180,14 @@ public:
 	virtual idFile* 		OpenExplicitFileRead( const char* OSPath );
 	virtual idFile* 		OpenExplicitFileWrite( const char* OSPath );
 	virtual idFile_Cached* 		OpenExplicitPakFile( const char* OSPath );
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE5 (R-DLE-7, AXDLEB-3): the exact-path calls, the last virtuals of idFileSystem
+	virtual idFile*			OpenExplicitFileReadStatus( const char* OSPath, bool& absent, int& osError );
+	virtual idFile*			OpenExplicitFileWriteNew( const char* OSPath, int& osError );
+	virtual bool			RemoveExplicitFile( const char* OSPath, int& osError );
+	//puncho - DLE r4 (AXDLE5-1, -2): the exact wide rename, the last virtual of idFileSystem
+	virtual bool			RenameExplicitFile( const char* fromOSPath, const char* toOSPath, bool replace, int& osError );
+#endif
 	virtual void			CloseFile( idFile* f );
 	virtual void			FindDLL( const char* basename, char dllPath[ MAX_OSPATH ] );
 	virtual void			CopyFile( const char* fromOSPath, const char* toOSPath );
@@ -491,14 +500,28 @@ static void TraceOpens_f( const idCmdArgs& args )
 	}
 	if( args.Argc() > 1 )
 	{
-		idFile* next = fileSystem->OpenFileWrite( args.Argv( 1 ) );
+		const char* raw = args.Argv( 1 );
+		idStr outPath;
+		if( strchr( raw, '/' ) != NULL || strchr( raw, '\\' ) != NULL )
+		{
+			outPath = raw;
+		}
+		else
+		{
+			idStr stem = raw;
+			stem.StripFileExtension();
+			outPath = FS_BuildDebugFilePath( "fs", stem.c_str(), "txt", true, "fs_savepath" );
+		}
+		idFile* next = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
 		if( next == NULL )
 		{
-			common->Printf( "fs_traceOpens: can't write %s; tracing is off\n", args.Argv( 1 ) );
+			common->Printf( "fs_traceOpens: can't write %s; tracing is off\n", outPath.c_str() );
 			return;
 		}
+		FS_WriteDebugFileHeader( next, "// " );
 		idScopedCriticalSection lock( traceOpensLock );
 		traceOpensFile = next;
+		common->Printf( "fs_traceOpens: tracing to %s\n", outPath.c_str() );
 	}
 }
 #endif
@@ -713,11 +736,11 @@ idFileHandle idFileSystemLocal::OpenOSFile( const char* fileName, fsMode_t mode 
 	if( !wPath )
 	{
 		common->FatalError( "Failed to convert path to wide string: '%s'", fileName );
-		free( wPath );
 		return NULL;
 	}
 
 	fp = CreateFileW( wPath, dwAccess, dwShare, NULL, dwCreate, dwFlags, NULL );
+	free( wPath );
 	if( fp == INVALID_HANDLE_VALUE )
 	{
 		return NULL;
@@ -5197,6 +5220,449 @@ idFile* idFileSystemLocal::OpenExplicitFileWrite( const char* OSPath )
 	return f;
 }
 
+#if defined( USE_SOUND_MIXER )
+#if !defined( _WIN32 )
+	#include <fcntl.h>
+#endif
+
+/*
+===========
+DLE5 (R-DLE-7, AXDLEB-3): the exact-path primitives
+
+One full OS path each: no search path, no case folding, no second root. Every failure keeps the OS's code
+===========
+*/
+//puncho - DLE5 (R-DLE-7): the OS's code for the failure just seen, never 0
+static int FS_ExplicitError()
+{
+#if defined( _WIN32 )
+	const int err = ( int )GetLastError();
+#else
+	const int err = errno;
+#endif
+	return ( err != 0 ) ? err : -1;
+}
+
+//puncho - DLE5 (R-DLE-7): the only codes that say a path is not there: no such file, or no such directory on its way;
+// denied, locked, a directory or a bad name are failures, never absence
+static bool FS_ExplicitAbsent( int osError )
+{
+#if defined( _WIN32 )
+	return osError == ERROR_FILE_NOT_FOUND || osError == ERROR_PATH_NOT_FOUND;
+#else
+	return osError == ENOENT;
+#endif
+}
+
+#if defined( _WIN32 )
+//puncho - DLE r4 (AXDLE5-1, -6): the one conversion of an exact path for the open, the delete, the rename and the folders
+// below: UTF-8 to UTF-16 (a byte that is not UTF-8 refuses: U+FFFD in its place would name another file), the full path
+// sized from the API's own answer (MakeWindowsLongPathW took a too-small fixed buffer's required size as success), then
+// the \\?\ form (\\?\UNC\ for a share). NULL with the OS's code on any failure; the caller frees the result
+static wchar_t* FS_ExplicitWidePath( const char* OSPath, int& osError )
+{
+	osError = 0;
+	if( OSPath == NULL || OSPath[ 0 ] == '\0' )
+	{
+		osError = ERROR_INVALID_NAME;
+		return NULL;
+	}
+	const int units = MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, OSPath, -1, NULL, 0 );
+	wchar_t* given = ( units > 0 ) ? ( wchar_t* )malloc( units * sizeof( wchar_t ) ) : NULL;
+	if( given == NULL || MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, OSPath, -1, given, units ) != units )
+	{
+		osError = ( units > 0 && given == NULL ) ? ERROR_NOT_ENOUGH_MEMORY : FS_ExplicitError();
+		free( given );
+		return NULL;
+	}
+	for( int i = 0; given[ i ] != 0; i++ )
+	{
+		given[ i ] = ( given[ i ] == L'/' ) ? L'\\' : given[ i ];
+	}
+	// the size the full path needs, then the path itself, which must fit it: a second answer at or past the size means
+	// the result changed in between (the current directory moved), and is refused rather than read short
+	const DWORD need = GetFullPathNameW( given, 0, NULL, NULL );
+	wchar_t* full = ( need > 0 ) ? ( wchar_t* )malloc( need * sizeof( wchar_t ) ) : NULL;
+	const DWORD got = ( full != NULL ) ? GetFullPathNameW( given, need, full, NULL ) : 0;
+	if( got == 0 || got >= need )
+	{
+		osError = ( need > 0 && full == NULL ) ? ERROR_NOT_ENOUGH_MEMORY : ( ( got == 0 ) ? FS_ExplicitError() : ERROR_INVALID_NAME );
+		free( given );
+		free( full );
+		return NULL;
+	}
+	free( given );
+	const bool extended = ( wcsncmp( full, L"\\\\?\\", 4 ) == 0 || wcsncmp( full, L"\\\\.\\", 4 ) == 0 );
+	const bool share = !extended && wcsncmp( full, L"\\\\", 2 ) == 0;
+	const wchar_t* prefix = extended ? L"" : ( share ? L"\\\\?\\UNC" : L"\\\\?\\" );
+	const wchar_t* rest = share ? full + 1 : full;	// \\server\share becomes \\?\UNC\server\share
+	const size_t prefixLength = wcslen( prefix );
+	const size_t restLength = wcslen( rest );
+	wchar_t* wPath = ( wchar_t* )malloc( ( prefixLength + restLength + 1 ) * sizeof( wchar_t ) );
+	if( wPath == NULL )
+	{
+		osError = ERROR_NOT_ENOUGH_MEMORY;
+		free( full );
+		return NULL;
+	}
+	memcpy( wPath, prefix, prefixLength * sizeof( wchar_t ) );
+	memcpy( wPath + prefixLength, rest, ( restLength + 1 ) * sizeof( wchar_t ) );
+	free( full );
+	return wPath;
+}
+#endif
+
+//puncho - DLE r4 (AXDLE5-5): the missing folders on OSPath's way made one by one, never fatally: CreateOSPath's Sys_Mkdir
+// ends the game on any failure but "already there", so a denied folder closed it before the open could report anything.
+// A folder that cannot be made and is not there returns false with the OS's code; the path is copied into a growing
+// string, never a fixed buffer (AXDLE5-6)
+static bool FS_CreateExplicitParents( const char* OSPath, int& osError )
+{
+	osError = 0;
+	idStr path = OSPath;
+	path.BackSlashesToSlashes();
+	// a share's server and share names (and the drive of an extended path) are never made: the first folder is the one
+	// after them
+	int first = 1;
+	if( path.Length() > 2 && path[ 0 ] == '/' && path[ 1 ] == '/' )
+	{
+		first = path.Length();
+		for( int i = 2, separators = 0; i < path.Length(); i++ )
+		{
+			if( path[ i ] == '/' && ++separators == 2 )
+			{
+				first = i + 1;
+				break;
+			}
+		}
+	}
+	for( int i = first; i < path.Length(); i++ )
+	{
+		if( path[ i ] != '/' || ( i == 2 && path[ 1 ] == ':' ) )
+		{
+			continue;	// not a separator, or the one after a drive letter: "C:" is never made
+		}
+		const idStr dir( path.c_str(), 0, i );
+#if defined( _WIN32 )
+		wchar_t* wDir = FS_ExplicitWidePath( dir.c_str(), osError );
+		if( wDir == NULL )
+		{
+			return false;
+		}
+		const bool made = ( CreateDirectoryW( wDir, NULL ) != 0 );
+		const int makeError = made ? 0 : FS_ExplicitError();
+		const DWORD attributes = made ? 0 : GetFileAttributesW( wDir );
+		free( wDir );
+		if( !made && ( attributes == INVALID_FILE_ATTRIBUTES || ( attributes & FILE_ATTRIBUTE_DIRECTORY ) == 0 ) )
+		{
+			osError = makeError;	// a share or drive root refuses creation but is there: only a folder still missing fails
+			return false;
+		}
+#else
+		struct stat buf;
+		if( mkdir( dir.c_str(), 0777 ) != 0 )
+		{
+			const int makeError = FS_ExplicitError();
+			if( stat( dir.c_str(), &buf ) != 0 || !S_ISDIR( buf.st_mode ) )
+			{
+				osError = makeError;
+				return false;
+			}
+		}
+#endif
+	}
+	return true;
+}
+
+//puncho - DLE5 (R-DLE-7, AXDLEB-3): one exact path opened for reading, or created for writing only where nothing is
+// (CREATE_NEW, O_EXCL: a file already there is never opened or truncated); NULL with the OS's code on any failure
+static idFileHandle FS_OpenExplicitExact( const char* OSPath, bool createNew, int& osError )
+{
+	osError = 0;
+#if defined( _WIN32 )
+	//puncho - DLE r4 (AXDLE5-1, -6): the exact-path conversion the delete and the rename share
+	wchar_t* wPath = FS_ExplicitWidePath( OSPath, osError );
+	if( wPath == NULL )
+	{
+		return NULL;
+	}
+	HANDLE h = CreateFileW( wPath, createNew ? ( GENERIC_READ | GENERIC_WRITE ) : GENERIC_READ, FILE_SHARE_READ, NULL,
+							createNew ? CREATE_NEW : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL );
+	if( h == INVALID_HANDLE_VALUE )
+	{
+		osError = FS_ExplicitError();
+	}
+	free( wPath );
+	return ( h == INVALID_HANDLE_VALUE ) ? NULL : h;
+#else
+	if( createNew )
+	{
+		const int fd = open( OSPath, O_WRONLY | O_CREAT | O_EXCL, 0666 );
+		if( fd < 0 )
+		{
+			osError = FS_ExplicitError();
+			return NULL;
+		}
+		FILE* fp = fdopen( fd, "wb" );
+		if( fp == NULL )
+		{
+			osError = FS_ExplicitError();
+			close( fd );
+			unlink( OSPath );	// the file this call created, and only it
+		}
+		return fp;
+	}
+	struct stat buf;
+	if( stat( OSPath, &buf ) == -1 )
+	{
+		osError = FS_ExplicitError();
+		return NULL;
+	}
+	if( !S_ISREG( buf.st_mode ) )
+	{
+		osError = EISDIR;
+		return NULL;
+	}
+	FILE* fp = fopen( OSPath, "rb" );
+	if( fp == NULL )
+	{
+		osError = FS_ExplicitError();
+	}
+	return fp;
+#endif
+}
+
+//puncho - DLE5 (R-DLE-7, AXDLEB-3): one exact file deleted; a directory is refused by the OS call itself
+static bool FS_RemoveExplicitExact( const char* OSPath, int& osError )
+{
+	osError = 0;
+#if defined( _WIN32 )
+	wchar_t* wPath = FS_ExplicitWidePath( OSPath, osError );	//puncho - DLE r4 (AXDLE5-1): the open's conversion
+	if( wPath == NULL )
+	{
+		return false;
+	}
+	const bool removed = ( DeleteFileW( wPath ) != 0 );
+	if( !removed )
+	{
+		osError = FS_ExplicitError();
+	}
+	free( wPath );
+	return removed;
+#else
+	const bool removed = ( unlink( OSPath ) == 0 );
+	if( !removed )
+	{
+		osError = FS_ExplicitError();
+	}
+	return removed;
+#endif
+}
+
+//puncho - DLE r4 (AXDLE5-1, -2): one exact rename through the open's conversion (RenameFile's MoveFileEx is the ANSI
+// MoveFileExA: on a non-UTF-8 code page the same bytes name another folder, whose file it replaced). 'replace' false is
+// a no-replace rename: MoveFileExW without MOVEFILE_REPLACE_EXISTING, link and unlink on POSIX (rename replaces), so a
+// file that appeared at toOSPath since the caller last looked refuses it. A writer that replaces an existing file
+// still races an independent writer of that file between its last look and the rename: a documented limit (DLE7)
+static bool FS_RenameExplicitExact( const char* fromOSPath, const char* toOSPath, bool replace, int& osError )
+{
+	osError = 0;
+#if defined( _WIN32 )
+	wchar_t* wFrom = FS_ExplicitWidePath( fromOSPath, osError );
+	if( wFrom == NULL )
+	{
+		return false;
+	}
+	wchar_t* wTo = FS_ExplicitWidePath( toOSPath, osError );
+	if( wTo == NULL )
+	{
+		free( wFrom );
+		return false;
+	}
+	const bool renamed = ( MoveFileExW( wFrom, wTo, replace ? MOVEFILE_REPLACE_EXISTING : 0 ) != 0 );
+	if( !renamed )
+	{
+		osError = FS_ExplicitError();
+	}
+	free( wFrom );
+	free( wTo );
+	return renamed;
+#else
+	if( replace )
+	{
+		const bool renamed = ( rename( fromOSPath, toOSPath ) == 0 );
+		if( !renamed )
+		{
+			osError = FS_ExplicitError();
+		}
+		return renamed;
+	}
+	if( link( fromOSPath, toOSPath ) != 0 )
+	{
+		osError = FS_ExplicitError();
+		return false;
+	}
+	unlink( fromOSPath );	// the destination holds the file now; a temp name left behind is only a second link
+	return true;
+#endif
+}
+
+//puncho - DLE r5 (AXDLEBR3-2): the opened file as the file system names it, so two names are the same file exactly when
+// the file system says so (case, short names, links and a case-sensitive folder resolved by it, not by a string compare):
+// the handle's final path as UTF-8 (the exact calls' encoding) on Windows, realpath on POSIX; "" when it cannot be had
+#if defined( _WIN32 ) && !defined( WC_ERR_INVALID_CHARS )
+	#define WC_ERR_INVALID_CHARS	0x00000080	// winnls.h's, declared only from WINVER 0x0600 (every Windows this runs on)
+#endif
+static void FS_ExplicitFinalPath( idFileHandle o, const char* OSPath, idStr& physical )
+{
+	physical.Clear();
+#if defined( _WIN32 )
+	( void )OSPath;
+	const DWORD need = GetFinalPathNameByHandleW( o, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS );
+	wchar_t* wide = ( need > 0 ) ? ( wchar_t* )malloc( ( need + 1 ) * sizeof( wchar_t ) ) : NULL;
+	const DWORD got = ( wide != NULL ) ? GetFinalPathNameByHandleW( o, wide, need + 1, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS ) : 0;
+	if( got > 0 && got <= need )
+	{
+		const int bytes = WideCharToMultiByte( CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL );
+		char* utf8 = ( bytes > 0 ) ? ( char* )malloc( bytes ) : NULL;
+		if( utf8 != NULL && WideCharToMultiByte( CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, utf8, bytes, NULL, NULL ) == bytes )
+		{
+			physical = utf8;
+		}
+		free( utf8 );
+	}
+	free( wide );
+#else
+	( void )o;
+	char* resolved = realpath( OSPath, NULL );
+	if( resolved != NULL )
+	{
+		physical = resolved;
+		free( resolved );
+	}
+#endif
+}
+
+/*
+===========
+idFileSystemLocal::OpenExplicitFileReadStatus
+===========
+*/
+idFile* idFileSystemLocal::OpenExplicitFileReadStatus( const char* OSPath, bool& absent, int& osError )
+{
+	absent = false;
+	if( !IsInitialized() )
+	{
+		common->FatalError( "Filesystem call made without initialization\n" );
+	}
+
+	if( fs_debug.GetInteger() )
+	{
+		common->Printf( "idFileSystem::OpenExplicitFileReadStatus: %s\n", OSPath );
+	}
+
+	idFileHandle o = FS_OpenExplicitExact( OSPath, false, osError );
+	if( o == NULL )
+	{
+		absent = FS_ExplicitAbsent( osError );
+		return NULL;
+	}
+	idFile_Permanent* f = new( TAG_IDFILE ) idFile_Permanent();
+	f->o = o;
+	f->name = OSPath;
+	FS_ExplicitFinalPath( o, OSPath, f->fullPath );	//puncho - DLE r5 (AXDLEBR3-2): the opened file's own name
+	f->mode = ( 1 << FS_READ );
+	f->handleSync = false;
+	f->fileSize = DirectFileLength( f->o );
+
+	return f;
+}
+
+/*
+===========
+idFileSystemLocal::OpenExplicitFileWriteNew
+===========
+*/
+idFile* idFileSystemLocal::OpenExplicitFileWriteNew( const char* OSPath, int& osError )
+{
+	if( !IsInitialized() )
+	{
+		common->FatalError( "Filesystem call made without initialization\n" );
+	}
+
+	if( fs_debug.GetInteger() )
+	{
+		common->Printf( "idFileSystem::OpenExplicitFileWriteNew: %s\n", OSPath );
+	}
+
+	//puncho - DLE r4 (AXDLE5-5, -6): the missing folders made without a fatal error or a fixed-size copy of the path
+	if( !FS_CreateExplicitParents( OSPath, osError ) )
+	{
+		return NULL;
+	}
+	idFileHandle o = FS_OpenExplicitExact( OSPath, true, osError );
+	if( o == NULL )
+	{
+		return NULL;
+	}
+	idFile_Permanent* f = new( TAG_IDFILE ) idFile_Permanent();
+	f->o = o;
+	f->name = OSPath;
+	f->fullPath = OSPath;
+	f->mode = ( 1 << FS_WRITE );
+	f->handleSync = false;
+	f->fileSize = 0;
+
+	return f;
+}
+
+/*
+===========
+idFileSystemLocal::RemoveExplicitFile
+===========
+*/
+bool idFileSystemLocal::RemoveExplicitFile( const char* OSPath, int& osError )
+{
+	if( !IsInitialized() )
+	{
+		common->FatalError( "Filesystem call made without initialization\n" );
+	}
+
+	if( fs_debug.GetInteger() )
+	{
+		common->Printf( "idFileSystem::RemoveExplicitFile: %s\n", OSPath );
+	}
+
+	return FS_RemoveExplicitExact( OSPath, osError );
+}
+
+/*
+===========
+idFileSystemLocal::RenameExplicitFile
+===========
+*/
+//puncho - DLE r4 (AXDLE5-1, -2): the sound editor's publication, Save Map's and Save Definition's alike
+bool idFileSystemLocal::RenameExplicitFile( const char* fromOSPath, const char* toOSPath, bool replace, int& osError )
+{
+	if( !IsInitialized() )
+	{
+		common->FatalError( "Filesystem call made without initialization\n" );
+	}
+
+	if( fs_debug.GetInteger() )
+	{
+		common->Printf( "idFileSystem::RenameExplicitFile: %s -> %s%s\n", fromOSPath, toOSPath, replace ? "" : " (no replace)" );
+	}
+
+	const bool renamed = FS_RenameExplicitExact( fromOSPath, toOSPath, replace, osError );
+	if( renamed && layerNames.Num() > 1 )
+	{
+		ClearLayerSets();	// as RemoveFile does: a name may have appeared in a layer, the next query lists them afresh
+	}
+	return renamed;
+}
+#endif // USE_SOUND_MIXER
+
 /*
 ===========
 idFileSystemLocal::OpenFileAppend
@@ -5346,4 +5812,265 @@ idFileSystemLocal::IsFolder
 sysFolder_t idFileSystemLocal::IsFolder( const char* relativePath, const char* basePath )
 {
 	return Sys_IsFolder( RelativePathToOSPath( relativePath, basePath ) );
+}
+
+/*
+===============
+FS_GetLocalTimeSafe
+===============
+*/
+static bool FS_GetLocalTimeSafe( struct tm& out )
+{
+	time_t now = 0;
+	time( &now );
+#if defined( _WIN32 )
+	return ( localtime_s( &out, &now ) == 0 );
+#else
+	return ( localtime_r( &now, &out ) != NULL );
+#endif
+}
+
+/*
+===============
+FS_IsWindowsReservedName
+===============
+*/
+static bool FS_IsWindowsReservedName( const char* stem )
+{
+	if( stem == NULL || stem[0] == '\0' )
+	{
+		return false;
+	}
+	idStr base = stem;
+	const int dot = base.Find( '.' );
+	if( dot >= 0 )
+	{
+		base.CapLength( dot );
+	}
+	if( base.Icmp( "CON" ) == 0 || base.Icmp( "PRN" ) == 0 || base.Icmp( "AUX" ) == 0 || base.Icmp( "NUL" ) == 0 )
+	{
+		return true;
+	}
+	if( base.Length() == 4 && base[3] >= '1' && base[3] <= '9' )
+	{
+		if( base.Icmpn( "COM", 3 ) == 0 || base.Icmpn( "LPT", 3 ) == 0 )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+===============
+FS_SanitizeFilenameComponent
+===============
+*/
+idStr FS_SanitizeFilenameComponent( const char* raw, const char* fallback, int maxLen )
+{
+	const char* def = ( fallback != NULL ) ? fallback : "out";
+	if( maxLen < 8 )
+	{
+		maxLen = 8;
+	}
+	idStr out;
+	if( raw != NULL )
+	{
+		bool lastUnderscore = false;
+		for( const char* p = raw; *p != '\0' && out.Length() < maxLen; p++ )
+		{
+			const unsigned char c = ( unsigned char ) * p;
+			if( ( c >= 'a' && c <= 'z' ) || ( c >= 'A' && c <= 'Z' ) || ( c >= '0' && c <= '9' ) || c == '-' || c == '.' )
+			{
+				if( c == '.' && out.Length() > 0 && out[out.Length() - 1] == '.' )
+				{
+					continue; // never allow ".."
+				}
+				out.Append( ( char )c );
+				lastUnderscore = false;
+			}
+			else if( c == '_' || c == ' ' || c == '/' || c == '\\' || c == ':' )
+			{
+				if( !lastUnderscore && out.Length() > 0 )
+				{
+					out.Append( '_' );
+					lastUnderscore = true;
+				}
+			}
+			else
+			{
+				// Replace any other non-portable character (wildcards, quotes, control chars, etc.)
+				if( !lastUnderscore && out.Length() > 0 )
+				{
+					out.Append( '_' );
+					lastUnderscore = true;
+				}
+			}
+		}
+	}
+	// Strip leading/trailing dots, underscores, or hyphens (leading dot hides on Linux; trailing dot breaks Win32)
+	while( out.Length() > 0 && ( out[0] == '.' || out[0] == '_' || out[0] == '-' ) )
+	{
+		out.StripLeadingOnce( out.Left( 1 ).c_str() );
+	}
+	while( out.Length() > 0 && ( out[out.Length() - 1] == '.' || out[out.Length() - 1] == '_' || out[out.Length() - 1] == '-' ) )
+	{
+		out.CapLength( out.Length() - 1 );
+	}
+	if( out.Length() == 0 )
+	{
+		out = def;
+	}
+	if( out.Length() > 0 && FS_IsWindowsReservedName( out.c_str() ) )
+	{
+		const int dot = out.Find( '.' );
+		if( dot >= 0 )
+		{
+			out = out.Left( dot ) + "_file" + out.Mid( dot, out.Length() - dot );
+		}
+		else
+		{
+			out.Append( "_file" );
+		}
+	}
+	return out;
+}
+
+/*
+===============
+FS_SanitizedGameVersion
+===============
+*/
+idStr FS_SanitizedGameVersion()
+{
+	// Extract the numeric version suffix from ENGINE_VERSION (e.g. "RBDOOM 3 BFG 1.6.0" -> "v1.6.0-b1432")
+	const char* ver = ENGINE_VERSION;
+	const char* lastSpace = strrchr( ver, ' ' );
+	const char* numPart = ( lastSpace != NULL && lastSpace[1] >= '0' && lastSpace[1] <= '9' ) ? ( lastSpace + 1 ) : ver;
+	idStr clean = FS_SanitizeFilenameComponent( numPart, "dev", 32 );
+	return va_str( "v%s-b%d", clean.c_str(), BUILD_NUMBER );
+}
+
+/*
+===============
+FS_FullGameVersion
+===============
+*/
+idStr FS_FullGameVersion()
+{
+	return va_str( "%s.%d %s (%s %s)", ENGINE_VERSION, BUILD_NUMBER, BUILD_STRING, ID__DATE__, ID__TIME__ );
+}
+
+/*
+===============
+FS_FormatFilenameTimestamp
+===============
+*/
+idStr FS_FormatFilenameTimestamp()
+{
+	struct tm t;
+	if( !FS_GetLocalTimeSafe( t ) )
+	{
+		return "0000-00-00_00-00-00";
+	}
+	return va_str( "%04d-%02d-%02d_%02d-%02d-%02d",
+				   t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+				   t.tm_hour, t.tm_min, t.tm_sec );
+}
+
+/*
+===============
+FS_FormatDisplayTimestamp
+===============
+*/
+idStr FS_FormatDisplayTimestamp()
+{
+	struct tm t;
+	if( !FS_GetLocalTimeSafe( t ) )
+	{
+		return "0000-00-00 00:00:00";
+	}
+	return va_str( "%04d-%02d-%02d %02d:%02d:%02d",
+				   t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+				   t.tm_hour, t.tm_min, t.tm_sec );
+}
+
+/*
+===============
+FS_OSPathExists
+===============
+*/
+static bool FS_OSPathExists( const char* osPath )
+{
+	if( osPath == NULL || osPath[0] == '\0' )
+	{
+		return false;
+	}
+#if defined( _WIN32 )
+	wchar_t* wpath = MakeWindowsLongPathW( osPath );
+	if( wpath == NULL )
+	{
+		return false;
+	}
+	const DWORD attr = GetFileAttributesW( wpath );
+	free( wpath );
+	return ( attr != INVALID_FILE_ATTRIBUTES );
+#else
+	return ( access( osPath, F_OK ) == 0 );
+#endif
+}
+
+/*
+===============
+FS_BuildDebugFilePath
+===============
+*/
+idStr FS_BuildDebugFilePath( const char* subdir, const char* prefix, const char* ext, bool uniqueSuffix, const char* basePath )
+{
+	const idStr cleanSubdir = FS_SanitizeFilenameComponent( subdir, "misc", 32 );
+	const idStr cleanPrefix = FS_SanitizeFilenameComponent( prefix, "dump", 64 );
+	const idStr cleanExt = FS_SanitizeFilenameComponent( ext, "txt", 16 );
+	const idStr ts = FS_FormatFilenameTimestamp();
+	const idStr ver = FS_SanitizedGameVersion();
+	const char* root = ( basePath != NULL && basePath[0] != '\0' ) ? basePath : "fs_savepath";
+
+	const idStr stem = va_str( "debug/%s/%s_%s_%s", cleanSubdir.c_str(), cleanPrefix.c_str(), ts.c_str(), ver.c_str() );
+	idStr candidate = va_str( "%s.%s", stem.c_str(), cleanExt.c_str() );
+	if( !uniqueSuffix || fileSystem == NULL || !fileSystem->IsInitialized() )
+	{
+		return candidate;
+	}
+
+	const char* osPath = fileSystem->RelativePathToOSPath( candidate.c_str(), root );
+	if( !FS_OSPathExists( osPath ) )
+	{
+		return candidate;
+	}
+	for( int n = 1; n <= 999; n++ )
+	{
+		candidate = va_str( "%s-%03d.%s", stem.c_str(), n, cleanExt.c_str() );
+		osPath = fileSystem->RelativePathToOSPath( candidate.c_str(), root );
+		if( !FS_OSPathExists( osPath ) )
+		{
+			return candidate;
+		}
+	}
+	return candidate;
+}
+
+/*
+===============
+FS_WriteDebugFileHeader
+===============
+*/
+void FS_WriteDebugFileHeader( idFile* file, const char* commentPrefix )
+{
+	if( file == NULL )
+	{
+		return;
+	}
+	const char* pfx = ( commentPrefix != NULL ) ? commentPrefix : "";
+	const idStr ver = FS_FullGameVersion();
+	const idStr ts = FS_FormatDisplayTimestamp();
+	file->Printf( "%sVersion: %s\n%sTimestamp: %s\n", pfx, ver.c_str(), pfx, ts.c_str() );
 }

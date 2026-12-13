@@ -321,6 +321,128 @@ idImage* idMaterial::GetLightEditorImage() const
 // RB end
 
 // info parms
+/*
+===============================================================================
+
+	Unified Surface Type Table (6-bit surfTypes_t, 0..38 defined of 64)
+
+	Single source of truth for acoustics (400 Hz / 2.5 kHz / 15 kHz),
+	footsteps/AI stealth, ballistics/impacts, physics, and Doom 3 legacy
+	fallbacks. Shared by RBDoom3BFG (renderer, d3xp, sound) and rbdmap.
+
+	Slots 0..15, BASE (22), and SHEETMETAL (23) keep exact Rev 8.3 acoustic
+	floats so existing bakes remain byte-for-byte compatible.
+	Valve phonon.h presets (16..21) retain Valve's 400 Hz level loss with
+	physically grounded architectural scattering and monotone mass-law M/H
+	transmission (fixing flat L/M transmission in raw phonon.h brick/plaster).
+
+===============================================================================
+*/
+static const surfTypeInfo_t surfTypeTable[] =
+{
+	// ID                name           absorption[L,M,H]         scat   transmission[L,M,H]        footSuffix    fVol  aiHr  impactFx          decal         penR  rCh   rDeg   fric  rest  dens    drag  legacy
+	{ SURFTYPE_NONE,       "none",        { 0.10f, 0.20f, 0.30f }, 0.05f, { 0.100f, 0.050f, 0.030f }, "",           1.00f, 1.00f, SURF_FX_SPARK,    "metal",      0.50f, 0.25f, 15.0f, 0.70f, 0.35f, 1500.0f, 0.00f, SURFTYPE_NONE },
+	{ SURFTYPE_METAL,      "metal",       { 0.08f, 0.10f, 0.14f }, 0.20f, { 0.050f, 0.015f, 0.005f }, "metal",      1.10f, 1.15f, SURF_FX_SPARK,    "metal",      0.90f, 0.70f, 30.0f, 0.50f, 0.55f, 7850.0f, 0.00f, SURFTYPE_METAL },
+	{ SURFTYPE_STONE,      "stone",       { 0.05f, 0.07f, 0.08f }, 0.05f, { 0.015f, 0.002f, 0.001f }, "stone",      1.00f, 1.00f, SURF_FX_SPARK,    "stone",      0.85f, 0.55f, 22.0f, 0.75f, 0.50f, 2400.0f, 0.00f, SURFTYPE_STONE },
+	{ SURFTYPE_FLESH,      "flesh",       { 0.30f, 0.50f, 0.65f }, 0.40f, { 0.050f, 0.020f, 0.010f }, "flesh",      0.60f, 0.55f, SURF_FX_BLOOD,    "flesh",      0.28f, 0.00f,  0.0f, 0.45f, 0.10f, 1050.0f, 0.05f, SURFTYPE_FLESH },
+	{ SURFTYPE_WOOD,       "wood",        { 0.11f, 0.07f, 0.06f }, 0.05f, { 0.070f, 0.014f, 0.005f }, "wood",       0.90f, 0.90f, SURF_FX_SPLINTER, "wood",       0.35f, 0.25f, 15.0f, 0.55f, 0.35f,  650.0f, 0.00f, SURFTYPE_WOOD },
+	{ SURFTYPE_CARDBOARD,  "cardboard",   { 0.20f, 0.30f, 0.35f }, 0.30f, { 0.300f, 0.150f, 0.080f }, "cardboard",  0.75f, 0.75f, SURF_FX_SMOKE,    "cardboard",  0.08f, 0.00f,  0.0f, 0.55f, 0.15f,  350.0f, 0.00f, SURFTYPE_CARDBOARD },
+	{ SURFTYPE_LIQUID,     "liquid",      { 0.01f, 0.01f, 0.02f }, 0.05f, { 0.000f, 0.000f, 0.000f }, "liquid",     1.15f, 1.30f, SURF_FX_SPLASH,   "none",       0.40f, 0.65f, 12.0f, 0.10f, 0.00f, 1000.0f, 0.35f, SURFTYPE_LIQUID },
+	{ SURFTYPE_GLASS,      "glass",       { 0.06f, 0.03f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f }, "glass",      1.20f, 1.25f, SURF_FX_SHATTER,  "glass",      0.12f, 0.25f, 12.0f, 0.35f, 0.50f, 2500.0f, 0.00f, SURFTYPE_GLASS },
+	{ SURFTYPE_PLASTIC,    "plastic",     { 0.05f, 0.06f, 0.07f }, 0.10f, { 0.080f, 0.040f, 0.020f }, "plastic",    0.85f, 0.80f, SURF_FX_SMOKE,    "plastic",    0.22f, 0.20f, 15.0f, 0.45f, 0.40f, 1150.0f, 0.00f, SURFTYPE_PLASTIC },
+	{ SURFTYPE_RICOCHET,   "ricochet",    { 0.08f, 0.10f, 0.14f }, 0.20f, { 0.050f, 0.015f, 0.005f }, "ricochet",   1.10f, 1.15f, SURF_FX_RICOCHET, "metal",      1.00f, 0.95f, 45.0f, 0.50f, 0.65f, 7900.0f, 0.00f, SURFTYPE_METAL },
+	{ SURFTYPE_10,         "surftype10",  { 0.10f, 0.20f, 0.30f }, 0.05f, { 0.100f, 0.050f, 0.030f }, "surftype10", 1.00f, 1.00f, SURF_FX_SPARK,    "metal",      0.50f, 0.25f, 15.0f, 0.70f, 0.35f, 1500.0f, 0.00f, SURFTYPE_10 },
+	{ SURFTYPE_11,         "surftype11",  { 0.10f, 0.20f, 0.30f }, 0.05f, { 0.100f, 0.050f, 0.030f }, "surftype11", 1.00f, 1.00f, SURF_FX_SPARK,    "metal",      0.50f, 0.25f, 15.0f, 0.70f, 0.35f, 1500.0f, 0.00f, SURFTYPE_11 },
+	{ SURFTYPE_12,         "surftype12",  { 0.10f, 0.20f, 0.30f }, 0.05f, { 0.100f, 0.050f, 0.030f }, "surftype12", 1.00f, 1.00f, SURF_FX_SPARK,    "metal",      0.50f, 0.25f, 15.0f, 0.70f, 0.35f, 1500.0f, 0.00f, SURFTYPE_12 },
+	{ SURFTYPE_13,         "surftype13",  { 0.10f, 0.20f, 0.30f }, 0.05f, { 0.100f, 0.050f, 0.030f }, "surftype13", 1.00f, 1.00f, SURF_FX_SPARK,    "metal",      0.50f, 0.25f, 15.0f, 0.70f, 0.35f, 1500.0f, 0.00f, SURFTYPE_13 },
+	{ SURFTYPE_14,         "surftype14",  { 0.10f, 0.20f, 0.30f }, 0.05f, { 0.100f, 0.050f, 0.030f }, "surftype14", 1.00f, 1.00f, SURF_FX_SPARK,    "metal",      0.50f, 0.25f, 15.0f, 0.70f, 0.35f, 1500.0f, 0.00f, SURFTYPE_14 },
+	{ SURFTYPE_15,         "surftype15",  { 0.10f, 0.20f, 0.30f }, 0.05f, { 0.100f, 0.050f, 0.030f }, "surftype15", 1.00f, 1.00f, SURF_FX_SPARK,    "metal",      0.50f, 0.25f, 15.0f, 0.70f, 0.35f, 1500.0f, 0.00f, SURFTYPE_15 },
+
+	// 16..21: Valve Steam Audio presets (raw phonon.h scat=0.05 & flat brick/plaster trans improved for realistic scattering & LPF muffle)
+	{ SURFTYPE_BRICK,      "brick",       { 0.03f, 0.04f, 0.07f }, 0.20f, { 0.015f, 0.003f, 0.001f }, "brick",      1.00f, 1.00f, SURF_FX_DUST,     "brick",      0.75f, 0.40f, 18.0f, 0.80f, 0.45f, 1900.0f, 0.00f, SURFTYPE_STONE },
+	{ SURFTYPE_CERAMIC,    "ceramic",     { 0.01f, 0.02f, 0.02f }, 0.05f, { 0.060f, 0.025f, 0.008f }, "ceramic",    1.10f, 1.10f, SURF_FX_SHATTER,  "ceramic",    0.38f, 0.35f, 15.0f, 0.45f, 0.50f, 2300.0f, 0.00f, SURFTYPE_STONE },
+	{ SURFTYPE_GRAVEL,     "gravel",      { 0.60f, 0.70f, 0.80f }, 0.60f, { 0.031f, 0.012f, 0.008f }, "gravel",     1.25f, 1.35f, SURF_FX_DIRT,     "dirt",       0.55f, 0.25f, 15.0f, 0.65f, 0.15f, 1650.0f, 0.08f, SURFTYPE_STONE },
+	{ SURFTYPE_CARPET,     "carpet",      { 0.24f, 0.69f, 0.73f }, 0.30f, { 0.020f, 0.005f, 0.003f }, "carpet",     0.40f, 0.35f, SURF_FX_FABRIC,   "cloth",      0.25f, 0.05f,  8.0f, 0.80f, 0.12f,  300.0f, 0.00f, SURFTYPE_CARDBOARD },
+	{ SURFTYPE_PLASTER,    "plaster",     { 0.12f, 0.06f, 0.04f }, 0.10f, { 0.056f, 0.018f, 0.004f }, "plaster",    0.85f, 0.85f, SURF_FX_DUST,     "plaster",    0.32f, 0.15f, 12.0f, 0.60f, 0.25f, 1600.0f, 0.00f, SURFTYPE_STONE },
+	{ SURFTYPE_ROCK,       "rock",        { 0.13f, 0.20f, 0.24f }, 0.45f, { 0.015f, 0.002f, 0.001f }, "rock",       1.00f, 1.00f, SURF_FX_DUST,     "stone",      0.95f, 0.60f, 25.0f, 0.80f, 0.50f, 2650.0f, 0.00f, SURFTYPE_STONE },
+
+	// 22..23: D3-Sink architectural panel & thin flexing sheetmetal (LOCKED Rev 8.3 acoustics)
+	{ SURFTYPE_BASE,       "base",        { 0.10f, 0.13f, 0.18f }, 0.25f, { 0.100f, 0.050f, 0.030f }, "base",       1.05f, 1.05f, SURF_FX_SPARK,    "metal",      0.60f, 0.50f, 22.0f, 0.55f, 0.45f, 2200.0f, 0.00f, SURFTYPE_METAL },
+	{ SURFTYPE_SHEETMETAL, "sheetmetal",  { 0.20f, 0.07f, 0.06f }, 0.05f, { 0.200f, 0.025f, 0.010f }, "sheetmetal", 1.25f, 1.30f, SURF_FX_SPARK,    "metal",      0.22f, 0.45f, 20.0f, 0.50f, 0.28f, 7850.0f, 0.00f, SURFTYPE_METAL },
+
+	// 24..38: Extended physical & acoustic surface classes (non-locked rows satisfy energy conservation 1 - abs + trans <= 1)
+	{ SURFTYPE_GRATE,      "grate",       { 0.90f, 0.80f, 0.65f }, 0.55f, { 0.880f, 0.780f, 0.600f }, "grate",      1.25f, 1.30f, SURF_FX_SPARK,    "none",       0.10f, 0.15f, 15.0f, 0.75f, 0.30f, 2500.0f, 0.00f, SURFTYPE_METAL },
+	{ SURFTYPE_DIRT,       "dirt",        { 0.25f, 0.45f, 0.60f }, 0.45f, { 0.012f, 0.002f, 0.001f }, "dirt",       0.65f, 0.65f, SURF_FX_DIRT,     "dirt",       0.65f, 0.15f, 12.0f, 0.70f, 0.10f, 1500.0f, 0.03f, SURFTYPE_CARDBOARD },
+	{ SURFTYPE_SNOW,       "snow",        { 0.45f, 0.75f, 0.90f }, 0.55f, { 0.060f, 0.015f, 0.004f }, "snow",       0.50f, 0.45f, SURF_FX_SNOW,     "snow",       0.12f, 0.02f,  6.0f, 0.30f, 0.05f,  300.0f, 0.20f, SURFTYPE_CARDBOARD },
+	{ SURFTYPE_MUD,        "mud",         { 0.15f, 0.30f, 0.40f }, 0.30f, { 0.015f, 0.003f, 0.001f }, "mud",        0.85f, 0.85f, SURF_FX_MUD,      "mud",        0.50f, 0.05f,  8.0f, 0.25f, 0.02f, 1750.0f, 0.30f, SURFTYPE_LIQUID },
+	{ SURFTYPE_ICE,        "ice",         { 0.02f, 0.03f, 0.04f }, 0.08f, { 0.035f, 0.010f, 0.003f }, "ice",        1.05f, 1.05f, SURF_FX_SHATTER,  "ice",        0.42f, 0.55f, 20.0f, 0.06f, 0.45f,  917.0f, 0.00f, SURFTYPE_GLASS },
+	{ SURFTYPE_SAND,       "sand",        { 0.40f, 0.60f, 0.72f }, 0.50f, { 0.018f, 0.003f, 0.001f }, "sand",       0.55f, 0.50f, SURF_FX_DIRT,     "dirt",       0.70f, 0.10f, 10.0f, 0.65f, 0.05f, 1600.0f, 0.15f, SURFTYPE_CARDBOARD },
+	{ SURFTYPE_FOLIAGE,    "foliage",     { 0.78f, 0.60f, 0.78f }, 0.55f, { 0.750f, 0.450f, 0.200f }, "foliage",    0.85f, 0.95f, SURF_FX_FOLIAGE,  "none",       0.05f, 0.00f,  0.0f, 0.55f, 0.05f,  200.0f, 0.18f, SURFTYPE_CARDBOARD },
+	{ SURFTYPE_RUBBER,     "rubber",      { 0.06f, 0.14f, 0.22f }, 0.15f, { 0.050f, 0.012f, 0.004f }, "rubber",     0.45f, 0.40f, SURF_FX_SMOKE,    "rubber",     0.30f, 0.35f, 25.0f, 1.05f, 0.75f, 1150.0f, 0.00f, SURFTYPE_PLASTIC },
+	{ SURFTYPE_CLOTH,      "cloth",       { 0.65f, 0.60f, 0.75f }, 0.40f, { 0.650f, 0.250f, 0.040f }, "cloth",      0.40f, 0.35f, SURF_FX_FABRIC,   "cloth",      0.06f, 0.00f,  0.0f, 0.65f, 0.10f,  250.0f, 0.00f, SURFTYPE_CARDBOARD },
+	{ SURFTYPE_TILE,       "tile",        { 0.02f, 0.03f, 0.03f }, 0.08f, { 0.025f, 0.008f, 0.003f }, "tile",       1.15f, 1.20f, SURF_FX_SHATTER,  "tile",       0.55f, 0.45f, 20.0f, 0.45f, 0.52f, 2350.0f, 0.00f, SURFTYPE_STONE },
+	{ SURFTYPE_ASPHALT,    "asphalt",     { 0.05f, 0.10f, 0.15f }, 0.25f, { 0.015f, 0.002f, 0.001f }, "asphalt",    0.95f, 0.95f, SURF_FX_DUST,     "stone",      0.80f, 0.50f, 20.0f, 0.85f, 0.42f, 2300.0f, 0.00f, SURFTYPE_STONE },
+	{ SURFTYPE_DRYWALL,    "drywall",     { 0.18f, 0.08f, 0.07f }, 0.10f, { 0.120f, 0.040f, 0.012f }, "drywall",    0.85f, 0.85f, SURF_FX_DUST,     "drywall",    0.15f, 0.10f, 10.0f, 0.60f, 0.20f,  800.0f, 0.00f, SURFTYPE_WOOD },
+	{ SURFTYPE_VENT,       "vent",        { 0.24f, 0.09f, 0.07f }, 0.15f, { 0.160f, 0.045f, 0.015f }, "vent",       1.35f, 1.45f, SURF_FX_SPARK,    "metal",      0.20f, 0.40f, 18.0f, 0.50f, 0.25f, 7850.0f, 0.00f, SURFTYPE_METAL },
+	{ SURFTYPE_BONE,       "bone",        { 0.07f, 0.10f, 0.13f }, 0.35f, { 0.045f, 0.015f, 0.006f }, "bone",       1.05f, 1.10f, SURF_FX_BONE,     "bone",       0.45f, 0.35f, 18.0f, 0.45f, 0.45f, 1900.0f, 0.00f, SURFTYPE_PLASTIC },
+	{ SURFTYPE_WAX,        "wax",         { 0.06f, 0.16f, 0.28f }, 0.15f, { 0.090f, 0.030f, 0.010f }, "wax",        0.55f, 0.50f, SURF_FX_WAX,      "wax",        0.18f, 0.05f, 10.0f, 0.15f, 0.08f,  930.0f, 0.00f, SURFTYPE_PLASTIC },
+};
+
+static_assert( SURFTYPE_15 == 15, "stock Doom 3 surface types must stay at indices 0..15" );
+static_assert( sizeof( surfTypeTable ) / sizeof( surfTypeTable[0] ) == SURFTYPE_NUM_DEFINED, "surfTypeTable row count must match SURFTYPE_NUM_DEFINED" );
+static_assert( SURFTYPE_NUM_DEFINED <= MAX_SURFACE_TYPES, "defined surface types exceed 6-bit MAX_SURFACE_TYPES" );
+
+/*
+===============
+idMaterial::GetSurfaceTypeInfo
+===============
+*/
+const surfTypeInfo_t& idMaterial::GetSurfaceTypeInfo( surfTypes_t type )
+{
+	const int index = static_cast<int>( type );
+	if( index < 0 || index >= SURFTYPE_NUM_DEFINED )
+	{
+		return surfTypeTable[SURFTYPE_NONE];
+	}
+	return surfTypeTable[index];
+}
+
+/*
+===============
+idMaterial::FindSurfaceTypeByName
+===============
+*/
+int idMaterial::FindSurfaceTypeByName( const char* name, int length )
+{
+	if( name == NULL )
+	{
+		return -1;
+	}
+	const int len = ( length >= 0 ) ? length : idStr::Length( name );
+	if( len <= 0 )
+	{
+		return -1;
+	}
+	for( int i = 0; i < SURFTYPE_NUM_DEFINED; i++ )
+	{
+		const char* entry = surfTypeTable[i].name;
+		if( idStr::Length( entry ) == len && idStr::Icmpn( name, entry, len ) == 0 )
+		{
+			return i;
+		}
+	}
+	// Keyword aliases into canonical surface types
+	if( len == 7 && idStr::Icmpn( name, "generic", 7 ) == 0 )
+	{
+		return SURFTYPE_NONE;
+	}
+	if( len == 8 && idStr::Icmpn( name, "concrete", 8 ) == 0 )
+	{
+		return SURFTYPE_STONE;
+	}
+	return -1;
+}
+
 typedef struct
 {
 	const char*	name;
@@ -362,24 +484,20 @@ static infoParm_t	infoParms[] =
 	{"ladder",		0,	SURF_LADDER,	0 },		// climbable
 	{"nosteps",		0,	SURF_NOSTEPS,	0 },		// no footsteps
 
-	// material types for particle, sound, footstep feedback
-	{"metal",		0,  SURFTYPE_METAL,		0 },	// metal
-	{"stone",		0,  SURFTYPE_STONE,		0 },	// stone
-	{"flesh",		0,  SURFTYPE_FLESH,		0 },	// flesh
-	{"wood",		0,  SURFTYPE_WOOD,		0 },	// wood
-	{"cardboard",	0,	SURFTYPE_CARDBOARD,	0 },	// cardboard
-	{"liquid",		0,	SURFTYPE_LIQUID,	0 },	// liquid
-	{"glass",		0,	SURFTYPE_GLASS,		0 },	// glass
-	{"plastic",		0,	SURFTYPE_PLASTIC,	0 },	// plastic
-	{"ricochet",	0,	SURFTYPE_RICOCHET,	0 },	// behaves like metal but causes a ricochet sound
-
-	// unassigned surface types
-	{"surftype10",	0,	SURFTYPE_10,	0 },
-	{"surftype11",	0,	SURFTYPE_11,	0 },
-	{"surftype12",	0,	SURFTYPE_12,	0 },
-	{"surftype13",	0,	SURFTYPE_13,	0 },
-	{"surftype14",	0,	SURFTYPE_14,	0 },
-	{"surftype15",	0,	SURFTYPE_15,	0 },
+	// Active orthogonal acoustic / ballistic surface flags (bits 16..18)
+	{"noacoustic",			0,	SURF_NOACOUSTIC,	0 },	// acoustic transparent: baker & wall rays skip
+	{"acousticTransparent",	0,	SURF_NOACOUSTIC,	0 },	// alias for noacoustic
+	{"acousticThin",		0,	SURF_ACOUSTIC_THIN,	0 },	// thin single-plane / two-sided acoustic surface
+	{"twoSidedAcoustic",	0,	SURF_ACOUSTIC_THIN,	0 },	// alias for acousticThin
+	// Reserved orthogonal flag tags for future systems (uncomment when consuming systems land):
+	// {"penetrable",		0,	SURF_PENETRABLE,	0 },
+	// {"breakable",		0,	SURF_BREAKABLE,		0 },
+	// {"nodecal",			0,	SURF_NODECAL,		0 },
+	// {"noblood",			0,	SURF_NOBLOOD,		0 },
+	// {"aiSeeThrough",		0,	SURF_AI_SEETHROUGH,	0 },
+	// {"mantle",			0,	SURF_MANTLE,		0 },
+	// {"noclimb",			0,	SURF_NOCLIMB,		0 },
+	// {"slow",				0,	SURF_SLOW,			0 },
 };
 
 static const int numInfoParms = sizeof( infoParms ) / sizeof( infoParms[0] );
@@ -389,21 +507,27 @@ static const int numInfoParms = sizeof( infoParms ) / sizeof( infoParms[0] );
 ===============
 idMaterial::CheckSurfaceParm
 
-See if the current token matches one of the surface parm bit flags
+See if the current token matches one of the surface parm bit flags or unified surface types
 ===============
 */
 bool idMaterial::CheckSurfaceParm( idToken* token )
 {
+	// Order-independent ricochet flag: preserves stock ricochet-only materials as SURFTYPE_RICOCHET | SURF_RICOCHET
+	// while allowing "stone ricochet" or "ricochet stone" to both yield SURFTYPE_STONE | SURF_RICOCHET.
+	if( !token->Icmp( "ricochet" ) )
+	{
+		surfaceFlags |= SURF_RICOCHET;
+		if( ( surfaceFlags & SURF_TYPE_MASK ) == SURFTYPE_NONE )
+		{
+			surfaceFlags |= SURFTYPE_RICOCHET;
+		}
+		return true;
+	}
 
 	for( int i = 0 ; i < numInfoParms ; i++ )
 	{
 		if( !token->Icmp( infoParms[i].name ) )
 		{
-			if( infoParms[i].surfaceFlags & SURF_TYPE_MASK )
-			{
-				// ensure we only have one surface type set
-				surfaceFlags &= ~SURF_TYPE_MASK;
-			}
 			surfaceFlags |= infoParms[i].surfaceFlags;
 			contentFlags |= infoParms[i].contents;
 			if( infoParms[i].clearSolid )
@@ -413,6 +537,16 @@ bool idMaterial::CheckSurfaceParm( idToken* token )
 			return true;
 		}
 	}
+
+	// Unified 6-bit surface types from surfTypeTable (and aliases like "concrete").
+	// Exclude SURFTYPE_NONE ("none"/"generic") so shader keywords like "blend none" are never intercepted.
+	const int surfType = FindSurfaceTypeByName( token->c_str() );
+	if( surfType > SURFTYPE_NONE )
+	{
+		surfaceFlags = ( surfaceFlags & ~SURF_TYPE_MASK ) | surfType;
+		return true;
+	}
+
 	return false;
 }
 

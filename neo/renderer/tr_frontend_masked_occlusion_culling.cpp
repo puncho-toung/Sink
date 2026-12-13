@@ -753,14 +753,21 @@ CONSOLE_COMMAND( maskShot, "Dumping masked occlusion culling buffer", NULL )
 		halfImage[ i * 3 + 2 ] = f16Depth;
 	}
 
-	// write raw values
-	R_WriteEXR( "screenshots/soft_occlusion_buffer.exr", halfImage, 3, width, height, "fs_basepath" );
+	// write raw values and tonemapped preview under debug/screenshots/
+	const idStr exrPath = FS_BuildDebugFilePath( "screenshots", "maskshot", "exr", true, "fs_savepath" );
+	idStr pngPath = exrPath;
+	pngPath.SetFileExtension( ".png" );
+
+	R_WriteEXR( exrPath.c_str(), halfImage, 3, width, height, "fs_savepath" );
+	delete[] halfImage;
 
 	// tonemap the image
 	unsigned char* image = new unsigned char[width * height * 3];
 	TonemapDepth( perPixelZBuffer, image, width, height );
+	delete[] perPixelZBuffer;
 
-	R_WritePNG( "screenshots/soft_occlusion_buffer.png", image, 3, width, height, "fs_basepath" );
+	R_WritePNG( pngPath.c_str(), image, 3, width, height, "fs_savepath" );
 	delete[] image;
+	common->Printf( "Wrote %s and %s\n", exrPath.c_str(), pngPath.c_str() );
 }
 #endif

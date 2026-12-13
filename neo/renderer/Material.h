@@ -429,49 +429,155 @@ typedef enum
 	CONTENTS_REMOVE_UTIL		= ~( CONTENTS_AREAPORTAL | CONTENTS_NOCSG )
 } contentsFlags_t;
 
-// surface types
-const int NUM_SURFACE_BITS		= 4;
+// surface types (6-bit ID packed in surfaceFlags bits 0..5 -> 64 total classes)
+const int NUM_SURFACE_BITS		= 6;
 const int MAX_SURFACE_TYPES		= 1 << NUM_SURFACE_BITS;
 
 typedef enum
 {
-	SURFTYPE_NONE,					// default type
-	SURFTYPE_METAL,
-	SURFTYPE_STONE,
-	SURFTYPE_FLESH,
-	SURFTYPE_WOOD,
-	SURFTYPE_CARDBOARD,
-	SURFTYPE_LIQUID,
-	SURFTYPE_GLASS,
-	SURFTYPE_PLASTIC,
-	SURFTYPE_RICOCHET,
-	SURFTYPE_10,
-	SURFTYPE_11,
-	SURFTYPE_12,
-	SURFTYPE_13,
-	SURFTYPE_14,
-	SURFTYPE_15
+	// 0..15: Stock Doom 3 surface types (exact numeric IDs preserved for asset/mod compatibility)
+	SURFTYPE_NONE,					// 0: default / generic
+	SURFTYPE_METAL,					// 1: braced/structural architectural steel
+	SURFTYPE_STONE,					// 2: dressed stone / concrete (keyword alias: concrete)
+	SURFTYPE_FLESH,					// 3: organic flesh
+	SURFTYPE_WOOD,					// 4: solid wood / timber
+	SURFTYPE_CARDBOARD,				// 5: cardboard / soft packaging
+	SURFTYPE_LIQUID,				// 6: water / lava / slime
+	SURFTYPE_GLASS,					// 7: window glass
+	SURFTYPE_PLASTIC,				// 8: solid polymer / plastic
+	SURFTYPE_RICOCHET,				// 9: legacy metal ricochet surface (also sets SURF_RICOCHET)
+	SURFTYPE_10,					// 10: stock custom slot (used by monster_hunter_berzerker)
+	SURFTYPE_11,					// 11: stock custom slot
+	SURFTYPE_12,					// 12: stock custom slot
+	SURFTYPE_13,					// 13: stock custom slot
+	SURFTYPE_14,					// 14: stock custom slot
+	SURFTYPE_15,					// 15: stock custom slot
+
+	// 16..21: Valve Steam Audio architectural presets (scattering & monotone M/H transmission tuned)
+	SURFTYPE_BRICK,					// 16: brick masonry
+	SURFTYPE_CERAMIC,				// 17: standalone ceramic / porcelain fixtures
+	SURFTYPE_GRAVEL,				// 18: loose gravel / crushed stone
+	SURFTYPE_CARPET,				// 19: carpet / thick floor rug
+	SURFTYPE_PLASTER,				// 20: plaster over solid backing
+	SURFTYPE_ROCK,					// 21: rough natural rock / cavern stone
+
+	// 22..23: D3-Sink architectural metal/panel presets
+	SURFTYPE_BASE,					// 22: painted industrial wall/floor paneling
+	SURFTYPE_SHEETMETAL,			// 23: thin unbacked sheet metal (Valve phonon.h metal preset)
+
+	// 24..38: Extended physical & acoustic surface classes (39..63 reserved inside 6-bit mask)
+	SURFTYPE_GRATE,					// 24: perforated open metal grating
+	SURFTYPE_DIRT,					// 25: packed earth / soil
+	SURFTYPE_SNOW,					// 26: porous snowpack
+	SURFTYPE_MUD,					// 27: wet waterlogged mud
+	SURFTYPE_ICE,					// 28: smooth hard ice
+	SURFTYPE_SAND,					// 29: dry loose granular sand
+	SURFTYPE_FOLIAGE,				// 30: leaves / brush / hedges
+	SURFTYPE_RUBBER,				// 31: dense elastomer / rubber mat
+	SURFTYPE_CLOTH,					// 32: heavy fabric / drapery / tarp
+	SURFTYPE_TILE,					// 33: glazed wall/floor tile over mortar
+	SURFTYPE_ASPHALT,				// 34: coarse aggregate tarmac / asphalt
+	SURFTYPE_DRYWALL,				// 35: hollow gypsum drywall over studs
+	SURFTYPE_VENT,					// 36: hollow resonant HVAC ductwork
+	SURFTYPE_BONE,					// 37: dense calcified cortical bone
+	SURFTYPE_WAX,					// 38: soft damped paraffin / beeswax
+
+	SURFTYPE_NUM_DEFINED			// 39 defined; 39..63 spare in 6-bit mask
 } surfTypes_t;
 
-// surface flags
+// Symbolic impact FX archetype for unified surface descriptors
 typedef enum
 {
+	SURF_FX_SPARK,
+	SURF_FX_RICOCHET,
+	SURF_FX_DUST,
+	SURF_FX_BLOOD,
+	SURF_FX_SPLINTER,
+	SURF_FX_SMOKE,
+	SURF_FX_SPLASH,
+	SURF_FX_SHATTER,
+	SURF_FX_DIRT,
+	SURF_FX_SNOW,
+	SURF_FX_MUD,
+	SURF_FX_FOLIAGE,
+	SURF_FX_FABRIC,
+	SURF_FX_BONE,
+	SURF_FX_WAX
+} surfImpactFx_t;
+
+// Unified physical, acoustic, ballistic, stealth, and legacy-fallback profile for each surfTypes_t
+struct surfTypeInfo_t
+{
+	surfTypes_t		type;
+	const char*		name;					// canonical lowercase keyword (e.g. "metal", "brick", "sheetmetal")
+
+	// Acoustics (400 Hz, 2.5 kHz, 15 kHz) — Steam Audio baker & runtime wall occlusion
+	float			absorption[3];
+	float			scattering;
+	float			transmission[3];
+
+	// Footsteps & Stealth / AI (footstepSuffix is live; volume/AI scales are data-only for future stealth/audio systems)
+	const char*		footstepSuffix;			// suffix for snd_footstep_<suffix> ("" = generic/none)
+	float			footstepVolumeScale;	// [data-only] linear gain multiplier (1.0 = dry stone)
+	float			aiHearingRadiusScale;	// [data-only] AI footstep alert radius multiplier (1.0 = dry stone)
+
+	// Ballistics & Impacts (decalType=="none" suppresses bullet decals; impactFx/penetration/ricochet fields are data-only)
+	surfImpactFx_t	impactFx;				// [data-only] symbolic impact archetype
+	const char*		decalType;				// "none" suppresses decals; otherwise suffix for future decal table
+	float			penetrationResistance;	// [data-only] [0..1] normalized stopping power per typical layer
+	float			ricochetChance;			// [data-only] [0..1] probability when grazing angle <= ricochetMaxAngle
+	float			ricochetMaxAngle;		// [data-only] critical grazing angle in degrees from surface plane
+
+	// Physics (data-only profiles reserved for future rigidbody / Jolt / PhysX / movement integration)
+	float			friction;				// [data-only] Coulomb kinetic friction mu
+	float			restitution;			// [data-only] coefficient of restitution e [0..1]
+	float			density;				// [data-only] bulk density in kg/m^3
+	float			movementDrag;			// [data-only] [0..1] ground speed drag (0 = firm)
+
+	// Stock Doom 3 Fallback (strictly 0..9 so stock .def footstep/impact lookups never go silent)
+	surfTypes_t		legacySurfType;
+};
+
+// surface flags (32-bit int on idMaterial)
+typedef enum
+{
+	// Bits 0..5: 6-bit surface type ID (0..63)
 	SURF_TYPE_BIT0				= BIT( 0 ),	// encodes the material type (metal, flesh, concrete, etc.)
 	SURF_TYPE_BIT1				= BIT( 1 ),	// "
 	SURF_TYPE_BIT2				= BIT( 2 ),	// "
 	SURF_TYPE_BIT3				= BIT( 3 ),	// "
+	SURF_TYPE_BIT4				= BIT( 4 ),	// "
+	SURF_TYPE_BIT5				= BIT( 5 ),	// "
 	SURF_TYPE_MASK				= ( 1 << NUM_SURFACE_BITS ) - 1,
 
-	SURF_NODAMAGE				= BIT( 4 ),	// never give falling damage
-	SURF_SLICK					= BIT( 5 ),	// effects game physics
-	SURF_COLLISION				= BIT( 6 ),	// collision surface
-	SURF_LADDER					= BIT( 7 ),	// player can climb up this surface
-	SURF_NOIMPACT				= BIT( 8 ),	// don't make missile explosions
-	SURF_NOSTEPS				= BIT( 9 ),	// no footstep sounds
-	SURF_DISCRETE				= BIT( 10 ),	// not clipped or merged by utilities
-	SURF_NOFRAGMENT				= BIT( 11 ),	// dmap won't cut surface at each bsp boundary
-	SURF_NULLNORMAL				= BIT( 12 ),	// renderbump will draw this surface as 0x80 0x80 0x80, which won't collect light from any angle
-	SURF_OCCLUSION				= BIT( 13 ),	// RB: occluder surface
+	// Bits 6..15: Existing engine surface flags
+	SURF_NODAMAGE				= BIT( 6 ),	// never give falling damage
+	SURF_SLICK					= BIT( 7 ),	// effects game physics
+	SURF_COLLISION				= BIT( 8 ),	// collision surface
+	SURF_LADDER					= BIT( 9 ),	// player can climb up this surface
+	SURF_NOIMPACT				= BIT( 10 ),	// don't make missile explosions
+	SURF_NOSTEPS				= BIT( 11 ),	// no footstep sounds
+	SURF_DISCRETE				= BIT( 12 ),	// not clipped or merged by utilities
+	SURF_NOFRAGMENT				= BIT( 13 ),	// dmap won't cut surface at each bsp boundary
+	SURF_NULLNORMAL				= BIT( 14 ),	// renderbump will draw this surface as 0x80 0x80 0x80, which won't collect light from any angle
+	SURF_OCCLUSION				= BIT( 15 ),	// RB: occluder surface
+
+	// Bits 16..31: Orthogonal cross-cutting behavior flags (active flags wired now; unused flags reserved as commented stubs)
+	SURF_RICOCHET				= BIT( 16 ),	// decouples ricochet FX/audio from hardcoded SURFTYPE_METAL
+	SURF_NOACOUSTIC				= BIT( 17 ),	// acoustic transparent — baker & wall rays skip grates/bars
+	SURF_ACOUSTIC_TRANSPARENT	= SURF_NOACOUSTIC,
+	SURF_ACOUSTIC_THIN			= BIT( 18 ),	// thin single-plane / two-sided acoustic surface
+	SURF_TWOSIDED_ACOUSTIC		= SURF_ACOUSTIC_THIN,
+	// Reserved stubs for future systems (uncomment and wire in Material.cpp infoParms[] when the consuming system lands):
+	// SURF_PENETRABLE			= BIT( 19 ),	// thin doors, drywall, grates, sheetmetal that bullets pass through
+	// SURF_BREAKABLE			= BIT( 20 ),	// glass, crates, brittle panels
+	// SURF_NODECAL				= BIT( 21 ),	// skip bullet holes/decals without disabling impact sparks/sounds
+	// SURF_NOBLOOD				= BIT( 22 ),	// skip blood splatters on screens, grates, moving machinery, forcefields
+	// SURF_AI_SEETHROUGH		= BIT( 23 ),	// glass/grates that block movement/bullets but not AI line of sight
+	// SURF_MANTLE				= BIT( 24 ),	// climbable/mantleable ledge surfaces alongside SURF_LADDER
+	// SURF_NOCLIMB				= BIT( 25 ),	// explicitly forbid mantling/climbing
+	// SURF_SLOW				= BIT( 26 ),	// mud/deep water/snow drag (opposite of SURF_SLICK)
+	// BIT( 27 ) .. BIT( 31 ) reserved for future surface flags
 } surfaceFlags_t;
 
 // a compile-only material keyword: dmap parses the arguments, the renderer only stores the text
@@ -825,10 +931,25 @@ public:
 		return surfaceFlags;
 	}
 
-	// gets name for surface type (stone, metal, flesh, etc.)
+	// gets surface type ID (stone, metal, flesh, brick, grate, etc.)
 	const surfTypes_t	GetSurfaceType() const
 	{
 		return static_cast<surfTypes_t>( surfaceFlags & SURF_TYPE_MASK );
+	}
+
+	// unified surface type table lookup (out-of-range/unassigned IDs safely return SURFTYPE_NONE's entry)
+	static const surfTypeInfo_t& GetSurfaceTypeInfo( surfTypes_t type );
+	// case-insensitive lookup by canonical name or alias ("generic"->NONE, "concrete"->STONE); returns -1 if unknown
+	static int			FindSurfaceTypeByName( const char* name, int length = -1 );
+
+	const surfTypeInfo_t& GetSurfaceTypeInfo() const
+	{
+		return GetSurfaceTypeInfo( GetSurfaceType() );
+	}
+
+	surfTypes_t			GetLegacySurfaceType() const
+	{
+		return GetSurfaceTypeInfo( GetSurfaceType() ).legacySurfType;
 	}
 
 	// get material description

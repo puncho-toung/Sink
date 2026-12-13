@@ -140,8 +140,11 @@ void idSoundSample_OpenAL::WriteAllSamples( const idStr& sampleName )
 		if( samplePC->LoadWav( inName ) || samplePC->LoadWav( inName2 ) )
 		{
 			idFile* fileOut = fileSystem->OpenFileWrite( outName, "fs_basepath" );
-			samplePC->WriteGeneratedSample( fileOut );
-			delete fileOut;
+			if( fileOut != NULL )
+			{
+				samplePC->WriteGeneratedSample( fileOut );
+				delete fileOut;
+			}
 		}
 	}
 	delete samplePC;
@@ -383,7 +386,7 @@ bool idSoundSample_OpenAL::LoadWav( const idStr& filename )
 	if( formatError != NULL )
 	{
 		idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), formatError );
-		MakeDefault();
+		FreeData();
 		return false;
 	}
 	timestamp = wave.Timestamp();
@@ -393,10 +396,10 @@ bool idSoundSample_OpenAL::LoadWav( const idStr& filename )
 	if( format.basic.formatTag == idWaveFile::FORMAT_PCM || format.basic.formatTag == idWaveFile::FORMAT_EXTENSIBLE )
 	{
 
-		if( format.basic.bitsPerSample != 16 )
+		if( format.basic.bitsPerSample != 16 || format.basic.blockSize == 0 )
 		{
-			idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), "Not a 16 bit PCM wav file" );
-			MakeDefault();
+			idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), "Not a valid 16 bit PCM wav file" );
+			FreeData();
 			return false;
 		}
 
@@ -421,6 +424,12 @@ bool idSoundSample_OpenAL::LoadWav( const idStr& filename )
 	}
 	else if( format.basic.formatTag == idWaveFile::FORMAT_ADPCM )
 	{
+		if( format.basic.blockSize == 0 )
+		{
+			idLib::Warning( "LoadWav( %s ) : Invalid ADPCM block size 0", filename.c_str() );
+			FreeData();
+			return false;
+		}
 
 		playBegin = 0;
 		playLength = ( ( totalBufferSize / format.basic.blockSize ) * format.extra.adpcm.samplesPerBlock );
@@ -441,7 +450,7 @@ bool idSoundSample_OpenAL::LoadWav( const idStr& filename )
 		if( format.extra.xma2.blockCount == 0 )
 		{
 			idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), "No data blocks in file" );
-			MakeDefault();
+			FreeData();
 			return false;
 		}
 
@@ -471,7 +480,7 @@ bool idSoundSample_OpenAL::LoadWav( const idStr& filename )
 		if( seekTableSize != 4 * buffers.Num() )
 		{
 			idLib::Warning( "LoadWav( %s ) : %s", filename.c_str(), "Wrong number of entries in seek table" );
-			MakeDefault();
+			FreeData();
 			return false;
 		}
 
@@ -513,7 +522,7 @@ bool idSoundSample_OpenAL::LoadWav( const idStr& filename )
 	else
 	{
 		idLib::Warning( "LoadWav( %s ) : Unsupported wave format %d", filename.c_str(), format.basic.formatTag );
-		MakeDefault();
+		FreeData();
 		return false;
 	}
 
@@ -1302,16 +1311,20 @@ int idSoundSample_OpenAL::MS_ADPCM_decode( uint8** audio_buf, uint32* audio_len 
 			decoded[0] = new_sample & 0xFF;
 			decoded[1] = ( new_sample >> 8 ) & 0xFF;
 			decoded += 2;
+			samplesleft--;
 
-			nybble = ( *encoded ) & 0x0F;
-			new_sample = MS_ADPCM_nibble( state[1], nybble );
+			if( samplesleft > 0 )
+			{
+				nybble = ( *encoded ) & 0x0F;
+				new_sample = MS_ADPCM_nibble( state[1], nybble );
 
-			decoded[0] = new_sample & 0xFF;
-			decoded[1] = ( new_sample >> 8 ) & 0xFF;
-			decoded += 2;
+				decoded[0] = new_sample & 0xFF;
+				decoded[1] = ( new_sample >> 8 ) & 0xFF;
+				decoded += 2;
+				samplesleft--;
+			}
 
 			++encoded;
-			samplesleft -= 2;
 		}
 
 		encoded_len -= format.basic.blockSize;

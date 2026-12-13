@@ -7,60 +7,32 @@
 /*
 ===============================================================================
 
-	The material rule and the surface-type table
+	The material rule and unified surface-type acoustic lookup
 
-	No acoustic keyword exists: a material is read only through what every material already has, its surface
-	type word (metal, stone ...), sky, contents, coverage, drawing, deform and sort. The numbers depend on the
-	material alone, so dmap and the game resolve the same numbers for it.
+	Acoustic profiles (absorption L/M/H, scattering, transmission L/M/H) live
+	in the canonical 6-bit surfTypes_t table in Material.h / Material.cpp.
+	Only non-surface sky (100% absorption) is handled here as a special case.
+	dmap, bakeAcoustics, and runtime occlusion all resolve identical numbers.
 
 ===============================================================================
 */
 
-// R-SB1a-21's surface-type table, one row per acousticPreset_t: absorption L M H, scattering, transmission L M H.
-// Valve's presets (phonon.h) except flesh, cardboard, plastic, liquid (inferred) and sky (all absorbed).
-// A change here raises SND_BAKER_REVISION_A.
-static const acousticNumbers_t acousticPresetTable[ACOUSTIC_PRESET_COUNT] =
+// Non-surface sky acoustic profile (100% absorbed, no reflection or transmission).
+static const acousticNumbers_t acousticSkyNumbers =
 {
-	{ { 0.10f, 0.20f, 0.30f }, 0.05f, { 0.100f, 0.050f, 0.030f } },	// generic: NONE, surftype10 ... surftype15
-	{ { 0.20f, 0.07f, 0.06f }, 0.05f, { 0.200f, 0.025f, 0.010f } },	// metal: metal, ricochet
-	{ { 0.05f, 0.07f, 0.08f }, 0.05f, { 0.015f, 0.002f, 0.001f } },	// concrete: stone
-	{ { 0.30f, 0.50f, 0.65f }, 0.40f, { 0.050f, 0.020f, 0.010f } },	// flesh
-	{ { 0.11f, 0.07f, 0.06f }, 0.05f, { 0.070f, 0.014f, 0.005f } },	// wood
-	{ { 0.20f, 0.30f, 0.35f }, 0.30f, { 0.300f, 0.150f, 0.080f } },	// cardboard
-	{ { 0.01f, 0.01f, 0.02f }, 0.05f, { 0.000f, 0.000f, 0.000f } },	// liquid: liquid, and liquid contents
-	{ { 0.06f, 0.03f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// glass
-	{ { 0.05f, 0.06f, 0.07f }, 0.10f, { 0.080f, 0.040f, 0.020f } },	// plastic
-	{ { 1.00f, 1.00f, 1.00f }, 0.00f, { 0.000f, 0.000f, 0.000f } },	// sky: no type, all absorbed
+	{ 1.00f, 1.00f, 1.00f }, 0.00f, { 0.000f, 0.000f, 0.000f }
 };
 
-// the row each surfTypes_t reads
-static const int acousticSurfaceTypePreset[16] =
+static ID_FORCE_INLINE void AcousticCopySurfNumbers( const surfTypeInfo_t& info, acousticNumbers_t& out )
 {
-	ACOUSTIC_PRESET_GENERIC,	// SURFTYPE_NONE
-	ACOUSTIC_PRESET_METAL,		// SURFTYPE_METAL
-	ACOUSTIC_PRESET_CONCRETE,	// SURFTYPE_STONE
-	ACOUSTIC_PRESET_FLESH,		// SURFTYPE_FLESH
-	ACOUSTIC_PRESET_WOOD,		// SURFTYPE_WOOD
-	ACOUSTIC_PRESET_CARDBOARD,	// SURFTYPE_CARDBOARD
-	ACOUSTIC_PRESET_LIQUID,		// SURFTYPE_LIQUID
-	ACOUSTIC_PRESET_GLASS,		// SURFTYPE_GLASS
-	ACOUSTIC_PRESET_PLASTIC,	// SURFTYPE_PLASTIC
-	ACOUSTIC_PRESET_METAL,		// SURFTYPE_RICOCHET
-	ACOUSTIC_PRESET_GENERIC,	// SURFTYPE_10
-	ACOUSTIC_PRESET_GENERIC,	// SURFTYPE_11
-	ACOUSTIC_PRESET_GENERIC,	// SURFTYPE_12
-	ACOUSTIC_PRESET_GENERIC,	// SURFTYPE_13
-	ACOUSTIC_PRESET_GENERIC,	// SURFTYPE_14
-	ACOUSTIC_PRESET_GENERIC,	// SURFTYPE_15
-};
-
-static const char* const acousticSurfaceTypeNames[16] =
-{
-	"NONE", "METAL", "STONE", "FLESH", "WOOD", "CARDBOARD", "LIQUID", "GLASS",
-	"PLASTIC", "RICOCHET", "10", "11", "12", "13", "14", "15"
-};
-
-static_assert( SURFTYPE_15 == 15, "the acoustic tables hold one row per surface type" );
+	out.absorption[0] = info.absorption[0];
+	out.absorption[1] = info.absorption[1];
+	out.absorption[2] = info.absorption[2];
+	out.scattering = info.scattering;
+	out.transmission[0] = info.transmission[0];
+	out.transmission[1] = info.transmission[1];
+	out.transmission[2] = info.transmission[2];
+}
 
 static const int ACOUSTIC_LIQUID_CONTENTS = CONTENTS_WATER | CONTENTS_LAVA | CONTENTS_SLIME;
 
@@ -72,7 +44,7 @@ static bool AcousticMaterialIsSky( const idMaterial* m )
 }
 
 // the one place a material's numbers are chosen, so AcousticMaterialPasses and AcousticResolveNumbers agree:
-// sky, then liquid by contents or type, then the type's row (GLASS reads the glass row)
+// sky, then liquid by contents or type, then the unified 6-bit surfTypes_t table in Material.cpp
 static int AcousticMaterialPreset( const idMaterial* m )
 {
 	if( AcousticMaterialIsSky( m ) )
@@ -81,9 +53,9 @@ static int AcousticMaterialPreset( const idMaterial* m )
 	}
 	if( m->GetContentFlags() & ACOUSTIC_LIQUID_CONTENTS )
 	{
-		return ACOUSTIC_PRESET_LIQUID;
+		return SURFTYPE_LIQUID;
 	}
-	return acousticSurfaceTypePreset[m->GetSurfaceType()];
+	return m->GetSurfaceType();
 }
 
 /*
@@ -91,13 +63,18 @@ static int AcousticMaterialPreset( const idMaterial* m )
 AcousticMaterialPasses
 
 R-SB1a-21, first match wins:
-M1 NULL out; M2 sky in; M3 area portal out; M4 undrawn and opaque (caulk) in by type; M5 undrawn out;
-M6 deform or decal sort out; M7 liquid contents in; M8 opaque in by type; M9 glass type in; M10 out.
+M1 NULL or SURF_NOACOUSTIC out; M2 sky in; M3 area portal out; M4 undrawn and opaque (caulk) in by type;
+M5 undrawn out; M6 deform or decal sort out; M7 liquid contents in; M8 opaque in by type;
+M9 glass, grate, or foliage type in (even if perforated/translucent); M10 out.
 ============
 */
 bool AcousticMaterialPasses( const idMaterial* material, int& source, int& preset )
 {
 	if( material == NULL )
+	{
+		return false;
+	}
+	if( ( material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
 	{
 		return false;
 	}
@@ -139,6 +116,10 @@ bool AcousticMaterialPasses( const idMaterial* material, int& source, int& prese
 	{
 		source = ACOUSTIC_SOURCE_GLASS;
 	}
+	else if( surfaceType == SURFTYPE_GRATE || surfaceType == SURFTYPE_FOLIAGE )
+	{
+		source = surfaceType;
+	}
 	else
 	{
 		return false;
@@ -155,12 +136,12 @@ AcousticPresetNumbers
 */
 void AcousticPresetNumbers( int preset, acousticNumbers_t& out )
 {
-	assert( preset >= 0 && preset < ACOUSTIC_PRESET_COUNT );
-	if( preset < 0 || preset >= ACOUSTIC_PRESET_COUNT )
+	if( preset == ACOUSTIC_PRESET_SKY )
 	{
-		preset = ACOUSTIC_PRESET_GENERIC;
+		out = acousticSkyNumbers;
+		return;
 	}
-	out = acousticPresetTable[preset];
+	AcousticCopySurfNumbers( idMaterial::GetSurfaceTypeInfo( static_cast<surfTypes_t>( preset ) ), out );
 }
 
 /*
@@ -168,13 +149,31 @@ void AcousticPresetNumbers( int preset, acousticNumbers_t& out )
 AcousticResolveNumbers
 ============
 */
-bool AcousticResolveNumbers( const idMaterial* m, acousticNumbers_t& out )
+bool AcousticResolveNumbers( const idMaterial* m, const acousticRows_t* rows, acousticNumbers_t& out, int* row )
 {
+	if( row != NULL )
+	{
+		*row = -1;
+	}
 	if( m == NULL )
 	{
 		return false;
 	}
-	out = acousticPresetTable[AcousticMaterialPreset( m )];
+	const int preset = AcousticMaterialPreset( m );
+	AcousticPresetNumbers( preset, out );
+	//puncho - NPA: (A2) the material's own type first: only an untyped SURFTYPE_NONE material reads a rows.txt line
+	if( rows != NULL && preset == SURFTYPE_NONE && m->GetSurfaceType() == SURFTYPE_NONE )
+	{
+		const acousticRow_t* line = AcousticRows_Find( *rows, m->GetName() );
+		if( line != NULL )
+		{
+			out = line->n;
+			if( row != NULL )
+			{
+				*row = ( int )( line - rows->rows );
+			}
+		}
+	}
 	return true;
 }
 
@@ -185,12 +184,223 @@ AcousticUndeclaredNumbers
 W4-4: the numbers Stage A records for a material name with no declaration. dmap makes such a name an implicit
 material (no surface type, not sky, not liquid), which AcousticMaterialPreset gives the generic row; the game's
 loader compares a record against this without creating that material.
+//puncho - NPA: (A2) with rows the implicit material reads its rows line by name, as AcousticResolveNumbers reads it
 ============
 */
-void AcousticUndeclaredNumbers( acousticNumbers_t& out )
+void AcousticUndeclaredNumbers( const char* name, const acousticRows_t* rows, acousticNumbers_t& out )
 {
-	out = acousticPresetTable[ACOUSTIC_PRESET_GENERIC];
+	AcousticPresetNumbers( SURFTYPE_NONE, out );
+	const acousticRow_t* line = ( rows != NULL && name != NULL ) ? AcousticRows_Find( *rows, name ) : NULL;
+	if( line != NULL )
+	{
+		out = line->n;
+	}
 }
+
+//puncho start - NPA: (NP-DESIGN r1 A2) acoustics/rows.txt
+static const int ACOUSTIC_ROWS_MAX = 4096;		// lines kept at most; past it a warning, the rest skipped
+
+/*
+============
+AcousticRows_Free
+============
+*/
+void AcousticRows_Free( acousticRows_t& rows )
+{
+	Mem_Free( rows.text );
+	Mem_Free( rows.rows );
+	memset( &rows, 0, sizeof( rows ) );
+}
+
+/*
+============
+AcousticRows_Load
+
+One pass over the file's lines: a token is a run of characters other than blanks, a token starting "//" ends the line. The
+first is the name (lower-cased; a trailing '/' makes it a prefix), then one preset name or seven numbers in [0, 1]. A line of
+a name seen before is skipped (the first kept), as is any line that is not a row, each with a warning naming its line
+============
+*/
+int AcousticRows_Load( acousticRows_t& rows )
+{
+	AcousticRows_Free( rows );
+	void* buffer = NULL;
+	const int length = fileSystem->ReadFile( "acoustics/rows.txt", &buffer );
+	if( length < 0 || buffer == NULL )
+	{
+		common->Warning( "acoustics: acoustics/rows.txt not found: no material reads a row" );
+		return 0;
+	}
+	rows.read = 1;
+	const char* text = ( const char* )buffer;
+	// the names fit in the file's own length, each with its 0
+	rows.text = ( char* )Mem_Alloc( ( size_t )length + 1, TAG_TOOLS );
+	int numLines = 1;
+	for( int i = 0; i < length; i++ )
+	{
+		numLines += ( text[i] == '\n' ) ? 1 : 0;
+	}
+	rows.rows = ( acousticRow_t* )Mem_ClearedAlloc( ( size_t )Min( numLines, ACOUSTIC_ROWS_MAX ) * sizeof( acousticRow_t ), TAG_TOOLS );
+	//puncho - NPB: (A review, AXNPA-N-1) Mem_Alloc returns NULL when the heap refuses (Heap.cpp raises nothing): neither is
+	// kept, the file is freed, and the table is the empty one a missing file gives (no material reads a row)
+	if( rows.text == NULL || rows.rows == NULL )
+	{
+		AcousticRows_Free( rows );
+		fileSystem->FreeFile( buffer );
+		common->Warning( "acoustics: acoustics/rows.txt: no memory for its %d bytes: no material reads a row", length );
+		return 0;
+	}
+	int textUsed = 0;
+	uint32 crc;
+	CRC32_InitChecksum( crc );
+	int line = 0;
+	for( int at = 0; at < length; )
+	{
+		line++;
+		int end = at;
+		while( end < length && text[end] != '\n' )
+		{
+			end++;
+		}
+		// the line's tokens, at most a name and seven numbers, one more to see a line too long
+		int tokenStart[9];
+		int tokenLength[9];
+		int numTokens = 0;
+		for( int i = at; i < end; )
+		{
+			while( i < end && ( text[i] == ' ' || text[i] == '\t' || text[i] == '\r' ) )
+			{
+				i++;
+			}
+			if( i >= end || ( i + 1 < end && text[i] == '/' && text[i + 1] == '/' ) )
+			{
+				break;
+			}
+			const int start = i;
+			while( i < end && text[i] != ' ' && text[i] != '\t' && text[i] != '\r' )
+			{
+				i++;
+			}
+			if( numTokens < 9 )
+			{
+				tokenStart[numTokens] = start;
+				tokenLength[numTokens] = i - start;
+			}
+			numTokens++;
+		}
+		at = end + 1;
+		if( numTokens == 0 )
+		{
+			continue;
+		}
+		acousticNumbers_t n;
+		memset( &n, 0, sizeof( n ) );
+		bool good = ( numTokens == 2 || numTokens == 8 ) && tokenLength[0] < MAX_QPATH;
+		if( good && numTokens == 2 )
+		{
+			good = false;
+			if( tokenLength[1] == 3 && idStr::Icmpn( text + tokenStart[1], "sky", 3 ) == 0 )
+			{
+				n = acousticSkyNumbers;
+				good = true;
+			}
+			else
+			{
+				const int surfType = idMaterial::FindSurfaceTypeByName( text + tokenStart[1], tokenLength[1] );
+				if( surfType >= 0 )
+				{
+					AcousticCopySurfNumbers( idMaterial::GetSurfaceTypeInfo( static_cast<surfTypes_t>( surfType ) ), n );
+					good = true;
+				}
+			}
+		}
+		else if( good )
+		{
+			float values[7];
+			for( int k = 0; k < 7 && good; k++ )
+			{
+				char number[32];
+				const int digits = Min( tokenLength[1 + k], ( int )sizeof( number ) - 1 );
+				memcpy( number, text + tokenStart[1 + k], ( size_t )digits );
+				number[digits] = '\0';
+				values[k] = ( float )atof( number );
+				good = digits == tokenLength[1 + k] && idStr::IsNumeric( number ) && values[k] >= 0.0f && values[k] <= 1.0f;
+			}
+			if( good )
+			{
+				for( int b = 0; b < 3; b++ )
+				{
+					n.absorption[b] = values[b];
+					n.transmission[b] = values[4 + b];
+				}
+				n.scattering = values[3];
+			}
+		}
+		if( !good )
+		{
+			common->Warning( "acoustics: acoustics/rows.txt line %i is not a name and a row (a preset's name or seven numbers in [0, 1]): skipped", line );
+			continue;
+		}
+		char name[MAX_QPATH];
+		for( int k = 0; k < tokenLength[0]; k++ )
+		{
+			name[k] = idStr::ToLower( text[tokenStart[0] + k] );
+		}
+		name[tokenLength[0]] = '\0';
+		bool seen = false;
+		for( int r = 0; r < rows.numRows && !seen; r++ )
+		{
+			seen = !idStr::Cmp( rows.text + rows.rows[r].nameOffset, name );
+		}
+		if( seen || rows.numRows >= ACOUSTIC_ROWS_MAX )
+		{
+			common->Warning( "acoustics: acoustics/rows.txt line %i: %s; skipped", line, seen ? "a name given before" : "past the most lines kept" );
+			continue;
+		}
+		acousticRow_t& row = rows.rows[rows.numRows++];
+		row.nameOffset = textUsed;
+		row.nameLength = tokenLength[0];
+		row.prefix = ( name[tokenLength[0] - 1] == '/' ) ? 1 : 0;
+		row.line = line;
+		row.n = n;
+		memcpy( rows.text + textUsed, name, ( size_t )tokenLength[0] + 1 );
+		textUsed += tokenLength[0] + 1;
+		CRC32_UpdateChecksum( crc, name, tokenLength[0] + 1 );
+		CRC32_UpdateChecksum( crc, &row.n, ( int )sizeof( row.n ) );
+	}
+	CRC32_FinishChecksum( crc );
+	rows.crc = ( rows.numRows > 0 ) ? crc : 0;
+	fileSystem->FreeFile( buffer );
+	return rows.numRows;
+}
+
+/*
+============
+AcousticRows_Find
+============
+*/
+const acousticRow_t* AcousticRows_Find( const acousticRows_t& rows, const char* name )
+{
+	const acousticRow_t* best = NULL;
+	for( int r = 0; r < rows.numRows; r++ )
+	{
+		const acousticRow_t& row = rows.rows[r];
+		const char* rowName = rows.text + row.nameOffset;
+		if( row.prefix == 0 )
+		{
+			if( !idStr::Icmp( name, rowName ) )
+			{
+				return &row;
+			}
+		}
+		else if( ( best == NULL || row.nameLength > best->nameLength ) && !idStr::Icmpn( name, rowName, row.nameLength ) )
+		{
+			best = &row;
+		}
+	}
+	return best;
+}
+//puncho end
 
 /*
 ============
@@ -199,12 +409,11 @@ AcousticSurfaceTypeName
 */
 const char* AcousticSurfaceTypeName( int surfaceType )
 {
-	assert( surfaceType >= 0 && surfaceType < 16 );
-	if( surfaceType < 0 || surfaceType >= 16 )
+	if( surfaceType < 0 || surfaceType >= SURFTYPE_NUM_DEFINED )
 	{
 		return "?";
 	}
-	return acousticSurfaceTypeNames[surfaceType];
+	return idMaterial::GetSurfaceTypeInfo( static_cast<surfTypes_t>( surfaceType ) ).name;
 }
 
 /*

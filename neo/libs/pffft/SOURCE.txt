@@ -1,0 +1,26 @@
+PFFFT (marton78 fork)
+Repository: https://github.com/marton78/pffft.git
+Commit: e0bf595c98ded55cc457a371c1b29c8cab552628
+Local source: steam-audio-build/fetch/core/deps-build/pffft/src/pffft/
+Provenance: rbdoom/neo/libs/steamaudio/SOURCE.txt
+
+Copied byte for byte, including the complete upstream LICENSE.txt:
+pffft.c
+pffft.h
+pffft_common.c
+simd/pf_float.h
+simd/pf_sse1_float.h
+simd/pf_neon_float.h
+simd/pf_altivec_float.h
+simd/pf_scalar_float.h
+LICENSE.txt
+
+Locally changed (WP-R4ab R-R4-10, the one exception to R-C1-2): pffft_priv_impl.h
+Local change: check setup allocations and free partial setup on failure to prevent allocation-failure crashes.
+After a re-fetch, reapply it in FUNC_NEW_SETUP as these two added lines (the two guards and the free):
+after "  s = (SETUP_STRUCT*)malloc(sizeof(SETUP_STRUCT));" add
+  if (!s) return 0; /* //puncho - R-R4-10: setup allocation checked */
+after "  s->data = (v4sf*)FUNC_ALIGNED_MALLOC(2*s->Ncvec * sizeof(v4sf));" add
+  if (!s->data) { free(s); return 0; } /* //puncho - R-R4-10: table allocation checked, partial setup freed */
+
+No other vendor file was edited. C1-K, R-C1-2.

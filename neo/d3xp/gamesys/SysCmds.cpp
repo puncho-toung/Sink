@@ -34,6 +34,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Corpse.h"
 
 #include "../tools/imgui/afeditor/AfEditor.h"
+#if defined( USE_SOUND_MIXER )
+#include "../tools/imgui/soundeditor/SoundEditor.h"	// puncho - DLE2b (R-DLE-2): the in-game sound editor session
+#endif
 #include "StreamTrace.h"	//puncho - stream-trace (P1-A1c)
 #include "WorldStoreLocal.h"	//puncho - P2b.1.2: recordTest fuzz reads records as the store does
 
@@ -3189,6 +3192,35 @@ static void Cmd_DisasmScript_f( const idCmdArgs& args )
 	gameLocal.program.Disassemble();
 }
 
+#if defined( USE_SOUND_MIXER )
+/*
+==================
+DleDiagnosticSaveRefused
+
+DLE r5 (AXDLEBR3-3): the edited-world guard of the diagnostic save commands, before a file is opened or truncated, a
+save is traced or anything is loaded back: once Save Map published a speaker in this map load the world's state is not
+the map's (DR-611), and a round trip's load would also clear that refusal. The shared serializer refuses alike
+(idGameLocal::SaveGame); this says so before anything is touched
+==================
+*/
+static bool DleDiagnosticSaveRefused( const char* command )
+{
+	//puncho - DLE r6 (AXDLEBR4-8): an unsaved draft is not in the map file yet, so a diagnostic save would snapshot it
+	// and a round trip's load would make the placed speaker persistent and lose the draft: refuse it alike
+	if( ImGuiTools::SoundEditor::Instance().IsDirty() )
+	{
+		gameLocal.Printf( "%s: refused: the sound editor has unsaved edits: save or discard them first\n", command );
+		return true;
+	}
+	if( !ImGuiTools::SoundEditor::Instance().MapEdited() )
+	{
+		return false;
+	}
+	gameLocal.Printf( "%s: refused: the map was edited: reload it before saving the game\n", command );
+	return true;
+}
+#endif
+
 /*
 ==================
 Cmd_TestSave_f
@@ -3198,6 +3230,12 @@ static void Cmd_TestSave_f( const idCmdArgs& args )
 {
 	idFile* f;
 
+#if defined( USE_SOUND_MIXER )
+	if( DleDiagnosticSaveRefused( "testSave" ) )	//puncho - DLE r5 (AXDLEBR3-3): before test.sav is opened and truncated
+	{
+		return;
+	}
+#endif
 	f = fileSystem->OpenFileWrite( "test.sav" );
 	//puncho start - P2b.1.10k: Close writes the string table unconditionally, so it takes a memory file as SaveTraced's
 	// do (it is not kept); a refusal is printed, never silent
@@ -3297,7 +3335,12 @@ static bool LoadTraced( idStreamTrace& trace, idFile_Memory& saveFile, idFile_Me
 	bool loaded;
 	{
 		idStreamTraceArm arm( &trace );
+#if defined( USE_SOUND_MIXER )
+		//puncho - DL3 r2 (AXDL3-2): the wire idGameLocal::SaveGame wrote
+		loaded = gameLocal.InitFromSaveGame( mapName, renderWorld, soundWorld, &saveFile, &stringsFile, CurrentSaveWire() );
+#else
 		loaded = gameLocal.InitFromSaveGame( mapName, renderWorld, soundWorld, &saveFile, &stringsFile, BUILD_NUMBER );
+#endif
 	}
 	trace.Finish();
 	return loaded;
@@ -3320,6 +3363,12 @@ static void Cmd_TestSaveRoundTrip_f( const idCmdArgs& args )
 	{
 		return;
 	}
+#if defined( USE_SOUND_MIXER )
+	if( DleDiagnosticSaveRefused( "testSaveRoundTrip" ) )	//puncho - DLE r5 (AXDLEBR3-3): nothing saved, nothing loaded
+	{
+		return;
+	}
+#endif
 
 	idStreamTrace firstSave, firstLoad, secondSave, secondLoad, thirdSave;
 	secondSave.SetCapture( true );
@@ -3350,6 +3399,18 @@ static void Cmd_TestSaveRoundTrip_f( const idCmdArgs& args )
 	common->UpdateScreen( false, false );
 	//puncho end
 	SaveTraced( firstSave, firstFile, firstStrings );
+#if defined( USE_SOUND_MIXER )
+	//puncho - DLE r5 (AXDLEBR3-3): the serializer's refusal of an edited world reaches the round trip before any load:
+	// nothing is loaded (a load would replace the world and clear the refusal), the sound world as it was
+	if( DleDiagnosticSaveRefused( "testSaveRoundTrip" ) )
+	{
+		if( !soundWasPaused )
+		{
+			soundWorld->UnPause();
+		}
+		return;
+	}
+#endif
 	bool loaded = LoadTraced( firstLoad, firstFile, firstStrings, mapName, renderWorld, soundWorld );
 	if( loaded )
 	{
@@ -3407,6 +3468,12 @@ static void Cmd_TestSaveTraceWrite_f( const idCmdArgs& args )
 	{
 		return;
 	}
+#if defined( USE_SOUND_MIXER )
+	if( DleDiagnosticSaveRefused( "testSaveTraceWrite" ) )	//puncho - DLE r5 (AXDLEBR3-3): before its trace file is written
+	{
+		return;
+	}
+#endif
 
 	idStreamTrace trace;
 	idFile_Memory saveFile( "testSaveTrace" ), stringsFile( "testSaveTrace_strings" );
@@ -3433,6 +3500,12 @@ static void Cmd_TestSaveTraceCompare_f( const idCmdArgs& args )
 	{
 		return;
 	}
+#if defined( USE_SOUND_MIXER )
+	if( DleDiagnosticSaveRefused( "testSaveTraceCompare" ) )	//puncho - DLE r5 (AXDLEBR3-3): no save of it is traced
+	{
+		return;
+	}
+#endif
 
 	idStreamTrace before;
 	if( !before.ReadFile( args.Argv( 1 ) ) )
@@ -4771,6 +4844,12 @@ void Cmd_TestId_f( const idCmdArgs& args )
 }
 
 
+#if defined( USE_SOUND_MIXER )
+// puncho - DLE2b (R-DLE-2): declared here so the light and AF editors' opening branches can hand over to
+// puncho - DLE2b (R-DLE-2): the sound editor (2c); the definition follows Cmd_ShowAfEditor_f
+void Cmd_EditSounds_f( const idCmdArgs& args );
+#endif
+
 // RB begin
 void Cmd_EditLights_f( const idCmdArgs& args )
 {
@@ -4778,6 +4857,16 @@ void Cmd_EditLights_f( const idCmdArgs& args )
 	// hand-set value can change while the light editor is open (the toggle must always close it)
 	if( !ImGuiTools::LightEditorIsOpen() )
 	{
+#if defined( USE_SOUND_MIXER )
+		// puncho - DLE2c (R-DLE-2): hand over from the sound editor first; if its close was cancelled the
+		// puncho - DLE2c (R-DLE-2): session stays open and the light editor must not take the input
+		// puncho - DLE r2 (AXDLEB-16): the close remembers it was for the light editor, and opens it once resolved
+		if( ImGuiTools::SoundEditor::Instance().IsSessionOpen()
+				&& SoundEditorCloseFor( ImGuiTools::DLE_REQUEST_LIGHT ) == ImGuiTools::SOUND_CANCELLED )
+		{
+			return;
+		}
+#endif
 		g_editEntityMode.SetInteger( 1 );
 
 		// turn off com_smp multithreading so we can load and check light textures on main thread
@@ -4813,6 +4902,16 @@ void Cmd_ShowAfEditor_f( const idCmdArgs& args )
 {
 	if( g_editEntityMode.GetInteger() != 3 )
 	{
+#if defined( USE_SOUND_MIXER )
+		// puncho - DLE2c (R-DLE-2): hand over from the sound editor first; if its close was cancelled the
+		// puncho - DLE2c (R-DLE-2): session stays open and the AF editor must not take the input
+		// puncho - DLE r2 (AXDLEB-16): the close remembers it was for the AF editor, and opens it once resolved
+		if( ImGuiTools::SoundEditor::Instance().IsSessionOpen()
+				&& SoundEditorCloseFor( ImGuiTools::DLE_REQUEST_AF ) == ImGuiTools::SOUND_CANCELLED )
+		{
+			return;
+		}
+#endif
 		g_editEntityMode.SetInteger( 3 );
 		com_editors |= EDITOR_AF;
 		ImGuiTools::AfEditor::Instance().Init();
@@ -4823,9 +4922,146 @@ void Cmd_ShowAfEditor_f( const idCmdArgs& args )
 		g_editEntityMode.SetInteger( 0 );
 		com_editors &= ~EDITOR_AF;
 		ImGuiTools::AfEditor::Instance().ShowIt( false );
+		ImGuiTools::SetReleaseToolMouse( false );
 	}
 }
 // SP end
+
+#if defined( USE_SOUND_MIXER )
+// puncho - DLE2d (R-DLE-2): the one sound-editor close (AXDLES4-2); the editSounds toggle and the panel's
+// window X run it with false, the 2e/2f/2g forced exits from Game_local with true; DLE r2 (AXDLEB-16): 'request'
+// is what an ordinary close is for, kept by a dirty session until its prompt resolves
+static ImGuiTools::ESoundCloseResult SoundEditorCloseWith( bool forced, int request )
+{
+	idPlayer*	player;
+
+	// puncho - DLE2e (R-DLE-2): a close with no session open changes nothing; a stray or repeated call must
+	// not restore the reset noclip latch or clear mode 2 and the sound bit
+	if( !ImGuiTools::SoundEditor::Instance().IsSessionOpen() )
+	{
+		return ImGuiTools::SOUND_CLOSED;
+	}
+
+	// puncho - DLE2d (R-DLE-2): latch the noclip before a clean close resets the latches
+	const bool	prevNoclip = ImGuiTools::SoundEditor::Instance().PrevNoclip();
+
+	const ImGuiTools::ESoundCloseResult	result =
+		ImGuiTools::SoundEditor::Instance().SetSessionOpen( false, forced, request );
+	if( result == ImGuiTools::SOUND_CANCELLED )
+	{
+		gameLocal.Printf( "sound editor: an unsaved draft keeps the editor open\n" );
+		return result;
+	}
+
+	// puncho - DLE r2 (AXDLEB-17): release only what the session owns: mode 2 (another tool may have taken the shared
+	// mode), the sound bit, and the noclip it found, restored directly (the cheat-gated noclip command refuses a
+	// dead player); the session's own close restored the cursor and cleared the held input
+	if( g_editEntityMode.GetInteger() == 2 )
+	{
+		g_editEntityMode.SetInteger( 0 );
+	}
+	com_editors &= ~EDITOR_SOUND;
+	player = gameLocal.GetLocalPlayer();
+	if( player )
+	{
+		player->noclip = prevNoclip;
+	}
+	return result;
+}
+
+ImGuiTools::ESoundCloseResult SoundEditorCloseSession( bool forced )
+{
+	return SoundEditorCloseWith( forced, ImGuiTools::DLE_REQUEST_CLOSE );
+}
+
+// puncho - DLE r2 (AXDLEB-16): the light and AF editors' hand-over close
+ImGuiTools::ESoundCloseResult SoundEditorCloseFor( int request )
+{
+	return SoundEditorCloseWith( false, request );
+}
+
+// puncho - DLE r2 (AXDLEB-16): the resolved request, run by the editor's tic once every scope is clean: the session
+// closes, then the tool asked for opens through its own command, so nothing posted can open it after a teardown
+void SoundEditorCompleteRequest( int request )
+{
+	if( SoundEditorCloseWith( false, request ) == ImGuiTools::SOUND_CANCELLED )
+	{
+		return;
+	}
+	idCmdArgs	args;
+	if( request == ImGuiTools::DLE_REQUEST_LIGHT )
+	{
+		Cmd_EditLights_f( args );
+	}
+	else if( request == ImGuiTools::DLE_REQUEST_AF )
+	{
+		Cmd_ShowAfEditor_f( args );
+	}
+}
+
+// puncho - DLE2b (R-DLE-2): the editSounds command (R-DLE-2); the session's own state decides the
+// puncho - DLE2b (R-DLE-2): direction, like the light editor's toggle, and the light and AF editors hand
+// puncho - DLE2b (R-DLE-2): over to and from it (2c)
+void Cmd_EditSounds_f( const idCmdArgs& args )
+{
+	idPlayer*		player;
+
+	if( ImGuiTools::SoundEditor::Instance().IsSessionOpen() )
+	{
+		// puncho - DLE2d (R-DLE-2): the one close path; a cancelled close keeps the session and its input
+		SoundEditorCloseSession( false );
+		return;
+	}
+
+	// puncho - DLE2b (R-DLE-2): opening; it needs the local player of a loaded single-player map
+	// puncho - DLE r2 (AXDLEB-17): an active single-player game, never multiplayer (where a local player exists too)
+	if( common->IsMultiplayer() || gameLocal.GameState() != GAMESTATE_ACTIVE )
+	{
+		gameLocal.Printf( "editSounds: needs an active single-player game\n" );
+		return;
+	}
+	player = gameLocal.GetLocalPlayer();
+	if( !player || player->health <= 0 )
+	{
+		gameLocal.Printf( "editSounds: needs a living local player in a loaded single-player map\n" );
+		return;
+	}
+
+	// puncho - DLE2b (R-DLE-2): recreate the selection helper if a local restart freed it; Game_local.cpp
+	// puncho - DLE2b (R-DLE-2): allocates it with the same idiom, before mode 2 or the session take input
+	if( !gameLocal.editEntities )
+	{
+		gameLocal.editEntities = new( TAG_GAME ) idEditEntities;
+	}
+
+	// puncho - DLE2b (R-DLE-2): hand over from the other editors; each close leaves mode 0 and its bit clear
+	// puncho - DLE r2 (AXDLEB-17): the AF editor by its actual owner state (its panel or its bit), not the shared mode
+	// the light editor's close has just reset
+	if( ImGuiTools::LightEditorIsOpen() )
+	{
+		Cmd_EditLights_f( args );
+	}
+	if( ImGuiTools::AfEditor::Instance().IsShown() || ( com_editors & EDITOR_AF ) )
+	{
+		if( g_editEntityMode.GetInteger() == 3 )
+		{
+			g_editEntityMode.SetInteger( 0 );
+		}
+		com_editors &= ~EDITOR_AF;
+		ImGuiTools::AfEditor::Instance().ShowIt( false );
+		ImGuiTools::SetReleaseToolMouse( false );
+	}
+
+	g_editEntityMode.SetInteger( 2 );
+	com_editors |= EDITOR_SOUND;
+	ImGuiTools::SoundEditor::Instance().SetSessionOpen( true, false, ImGuiTools::DLE_REQUEST_NONE );
+
+	// puncho - DLE r2 (AXDLEB-17): the noclip found, restored directly on close; the session's fly mode is set
+	// directly too (the cursor is latched by the open itself)
+	ImGuiTools::SoundEditor::Instance().RecordInputLatches( player->noclip );
+	player->noclip = true;
+}
+#endif
 
 /*
 =================
@@ -6023,13 +6259,26 @@ public:
 
 static void Cmd_DumpMapState_f( const idCmdArgs& args )
 {
-	if( args.Argc() != 2 )
+	if( args.Argc() > 2 )
 	{
+		gameLocal.Printf( "usage: dumpMapState [tag|path]\n" );
 		return;
 	}
-	idFile* out = fileSystem->OpenFileWrite( args.Argv( 1 ) );
+	idStr outPath;
+	if( args.Argc() == 2 && ( strchr( args.Argv( 1 ), '/' ) != NULL || strchr( args.Argv( 1 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 1 );
+	}
+	else
+	{
+		idStr stem = ( args.Argc() == 2 && args.Argv( 1 )[ 0 ] != '\0' ) ? idStr( args.Argv( 1 ) ) : idStr( "mapstate" );
+		stem.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "game", stem.c_str(), "csv", true, "fs_savepath" );
+	}
+	idFile* out = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
 	if( out == NULL )
 	{
+		gameLocal.Printf( "dumpMapState: can't write %s\n", outPath.c_str() );
 		return;
 	}
 	out->Printf( "ordinal,name,def,health,hidden,x,y,z,qx,qy,qz,moverPos,locked,broken,floor\n" );	//puncho - P2b.1.0: seven state columns
@@ -6066,25 +6315,39 @@ static void Cmd_DumpMapState_f( const idCmdArgs& args )
 	}
 	//puncho end
 	fileSystem->CloseFile( out );
+	gameLocal.Printf( "dumpMapState: wrote %s\n", outPath.c_str() );
 }
 
 #if !defined( ID_RETAIL )
 //puncho - P2b.1.0: the world store's chunks raw and decoded, with the recipe bytes; idWorldStore::DumpRecords has the format
 static void Cmd_RecordDump_f( const idCmdArgs& args )
 {
-	if( args.Argc() != 2 )
+	if( args.Argc() > 2 )
 	{
-		gameLocal.Printf( "usage: recordDump <file under fs_savepath>\n" );
+		gameLocal.Printf( "usage: recordDump [tag|path]\n" );
 		return;
 	}
-	idFile* out = fileSystem->OpenFileWrite( args.Argv( 1 ) );
+	idStr outPath;
+	if( args.Argc() == 2 && ( strchr( args.Argv( 1 ), '/' ) != NULL || strchr( args.Argv( 1 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 1 );
+	}
+	else
+	{
+		idStr stem = ( args.Argc() == 2 && args.Argv( 1 )[ 0 ] != '\0' ) ? idStr( args.Argv( 1 ) ) : idStr( "record" );
+		stem.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "game", stem.c_str(), "txt", true, "fs_savepath" );
+	}
+	idFile* out = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
 	if( out == NULL )
 	{
-		gameLocal.Printf( "recordDump: can't write %s\n", args.Argv( 1 ) );
+		gameLocal.Printf( "recordDump: can't write %s\n", outPath.c_str() );
 		return;
 	}
+	FS_WriteDebugFileHeader( out, "// " );
 	worldStore.DumpRecords( out );
 	fileSystem->CloseFile( out );
+	gameLocal.Printf( "recordDump: wrote %s\n", outPath.c_str() );
 }
 #endif
 
@@ -6511,6 +6774,10 @@ void idGameLocal::InitConsoleCommands()
 
 	// SP Begin
 	cmdSystem->AddCommand( "editAFs",				Cmd_ShowAfEditor_f,			CMD_FL_GAME | CMD_FL_TOOL, "launches the in-game Articulated Figure Editor" );
+	// puncho - DLE2b (R-DLE-2): the in-game sound editor session, the light and AF editors' hand-over target
+#if defined( USE_SOUND_MIXER )
+	cmdSystem->AddCommand( "editSounds",			Cmd_EditSounds_f,				CMD_FL_GAME | CMD_FL_TOOL,	"launches the in-game Sound Editor" );
+#endif
 	// SP end
 
 	// multiplayer client commands ( replaces old impulses stuff )

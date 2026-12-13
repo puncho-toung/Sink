@@ -55,6 +55,12 @@ static const double	EST_ROOM_MAX			= 100.0;		// m
 static const double	EST_STEP_DB				= 0.01;			// R-SB2-18
 static const double	EST_STEP_SECONDS		= 0.0001;
 static const double	EST_STEP_METRES			= 0.001;
+//puncho start - NPA: (NP-DESIGN r1 A3, acoustic_fitLate) the late fit: the window under the curve's value at 80 ms (bin
+// EST_EARLY_BINS), and the sparse test's peak from bin 2, so a probe 0.4 m from a wall is not called silent by its own first
+// slap. Set by the bake around its estimates (AcousticEstimate_SetFitLate); 0 is today's estimator, bit for bit
+static const int	EST_SPARSE_PEAK_FIRST	= 2;
+static int			estimateFitLate			= 0;
+//puncho end
 
 /*
 ===============
@@ -177,51 +183,63 @@ static void Estimate_Fit( const double* energy, int iEnd, double tail, double* s
 	}
 	const double d0 = ( iEnd > 0 ) ? sum[0] : 0.0;
 
-	fit.first = -1;
-	fit.last = -1;
-	int n = 0;
-	double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
-	double yMax = EST_Y_NONE, yMin = 0.0;
 	for( int i = 0; i < iEnd; i++ )
 	{
 		y[i] = ( d0 > 0.0 && sum[i] > 0.0 ) ? log10( sum[i] / d0 ) : EST_Y_NONE;
-		if( y[i] >= EST_WINDOW_BOTTOM && y[i] <= EST_WINDOW_TOP )
-		{
-			const double x = i * EST_BIN_SECONDS;
-			if( fit.first < 0 )
-			{
-				fit.first = i;
-				yMax = y[i];
-				yMin = y[i];
-			}
-			fit.last = i;
-			yMax = Max( yMax, y[i] );
-			yMin = Min( yMin, y[i] );
-			sx += x;
-			sy += y[i];
-			sxx += x * x;
-			sxy += x * y[i];
-			n++;
-		}
 	}
 	fit.yEnd = ( iEnd > 0 ) ? y[iEnd - 1] : EST_Y_NONE;
 
-	double slope = 0.0;
-	if( n >= 3 )
+	//puncho start - NPA: (A3) with the late fit, first the window -5 to -25 dB under the curve's value at 80 ms; when its points
+	// span under 10 dB (or give no line) today's window, below, decides alone. Each window is the same sums in the same order
+	for( int window = ( estimateFitLate != 0 && iEnd > EST_EARLY_BINS && y[EST_EARLY_BINS] > EST_Y_NONE ) ? 0 : 1; window < 2; window++ )
 	{
-		const double denom = n * sxx - sx * sx;
-		if( denom > 0.0 )
+		const double top = ( window == 0 ) ? y[EST_EARLY_BINS] + EST_WINDOW_TOP : EST_WINDOW_TOP;
+		const double bottom = ( window == 0 ) ? y[EST_EARLY_BINS] + EST_WINDOW_BOTTOM : EST_WINDOW_BOTTOM;
+		fit.first = -1;
+		fit.last = -1;
+		int n = 0;
+		double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+		double yMax = EST_Y_NONE, yMin = 0.0;
+		for( int i = 0; i < iEnd; i++ )
 		{
-			slope = ( n * sxy - sx * sy ) / denom;
+			if( y[i] >= bottom && y[i] <= top )
+			{
+				const double x = i * EST_BIN_SECONDS;
+				if( fit.first < 0 )
+				{
+					fit.first = i;
+					yMax = y[i];
+					yMin = y[i];
+				}
+				fit.last = i;
+				yMax = Max( yMax, y[i] );
+				yMin = Min( yMin, y[i] );
+				sx += x;
+				sy += y[i];
+				sxx += x * x;
+				sxy += x * y[i];
+				n++;
+			}
+		}
+
+		double slope = 0.0;
+		if( n >= 3 )
+		{
+			const double denom = n * sxx - sx * sx;
+			if( denom > 0.0 )
+			{
+				slope = ( n * sxy - sx * sy ) / denom;
+			}
+		}
+
+		if( n >= 3 && yMax - yMin >= EST_WINDOW_MIN_SPAN && slope < 0.0 )
+		{
+			fit.decayTime = -6.0 / slope;
+			fit.twoPoint = false;
+			return;
 		}
 	}
-
-	if( n >= 3 && yMax - yMin >= EST_WINDOW_MIN_SPAN && slope < 0.0 )
-	{
-		fit.decayTime = -6.0 / slope;
-		fit.twoPoint = false;
-		return;
-	}
+	//puncho end
 
 	// the two-point value from the last usable bin L; no bin or no fall at all reads as dry (clamps to 0.1 s)
 	fit.twoPoint = true;
@@ -241,7 +259,12 @@ the estimator on one histogram of raw channel-0 values, band-major (SND_NUM_BAND
 probe's, or the mean of several. Fills reverb, clamped then quantised, and returns flag bits 1 to 5.
 ===============
 */
-static uint32 Estimate_Record( const double* values, int numBins, uint64 segments, uint64 segmentMm, uint64 ceilingPathMm, sndReverb_t& reverb )
+static uint32 Estimate_Record( const double* values, int numBins, uint64 segments, uint64 segmentMm, uint64 ceilingPathMm, sndReverb_t& reverb
+#ifdef USE_SOUND_MIXER
+	//puncho: a NULL output keeps all legacy estimator arithmetic and bytes.
+	, byte* shape = NULL
+#endif
+	)
 {
 	// no bins: the empty record (E3-5), so a negative count never reaches a size
 	if( numBins <= 0 )
@@ -266,6 +289,26 @@ static uint32 Estimate_Record( const double* values, int numBins, uint64 segment
 	{
 		midTotal += mid[i];
 	}
+
+#ifdef USE_SOUND_MIXER
+	//puncho: capture corrected measured bins before the mid-empty early return.
+	const int usable = ceilingPathMm == ACOUSTIC_CEILING_NONE ? numBins : ( int )Min( ( uint64 )numBins, ceilingPathMm / EST_BIN_PATH_MM );
+	bool supported[3] = {};
+	if( shape != NULL )
+	{
+		memset( shape, 0, 16 + 12 * numBins );
+		SndBakeWriteU32( shape, usable );
+		for( int b = 0; b < 3; b++ )
+		{
+			for( int i = 0; i < usable; i++ )
+			{
+				const double v = energy[b * numBins + i];
+				const float value = v <= FLT_MAX ? ( float )v : HUGE_VALF;
+				SndBakeWriteFloat( shape + 16 + 4 * ( b * numBins + i ), value == 0.0f ? 0.0f : value );
+			}
+		}
+	}
+#endif
 
 	// R-SB2-17
 	if( !( midTotal > EST_EMPTY_ENERGY ) )
@@ -306,7 +349,8 @@ static uint32 Estimate_Record( const double* values, int numBins, uint64 segment
 		if( fit.first >= 0 )
 		{
 			double peak = 0.0;
-			for( int k = 0; k < numBins; k++ )
+			//puncho - NPA: (A3) with the late fit, the peak from bin 2: a probe's own first slap is not the field's peak
+			for( int k = ( estimateFitLate != 0 ) ? EST_SPARSE_PEAK_FIRST : 0; k < numBins; k++ )
 			{
 				peak = Max( peak, e[k] );
 			}
@@ -353,6 +397,10 @@ static uint32 Estimate_Record( const double* values, int numBins, uint64 segment
 			Estimate_Fit( e, iEnd, tail[b], sum.Ptr(), y.Ptr(), fit );
 		}
 
+#ifdef USE_SOUND_MIXER
+		//puncho: support is from the raw regression, never its clamped fallback record.
+		supported[b] = tailAllowed && !fit.twoPoint && fit.decayTime >= EST_DECAY_MIN && tailMean > 0.0;
+#endif
 		decayTime[b] = fit.decayTime;
 		if( fit.twoPoint )
 		{
@@ -422,6 +470,34 @@ static uint32 Estimate_Record( const double* values, int numBins, uint64 segment
 	reverb.preDelay = Estimate_Quantise( preDelay, EST_STEP_SECONDS );
 	reverb.lateDelay = Estimate_Quantise( lateDelay, EST_STEP_SECONDS );
 	reverb.roomSize = Estimate_Quantise( Estimate_Clamp( roomSize, EST_ROOM_MIN, EST_ROOM_MAX ), EST_STEP_METRES );
+#ifdef USE_SOUND_MIXER
+	//puncho: continue from the terminal mean at the serialized (quantized) decay.
+	if( shape != NULL && usable > 0 )
+	{
+		for( int b = 0; b < 3; b++ )
+		{
+			if( !supported[b] )
+			{
+				continue;
+			}
+			const int k = Min( 5, usable );
+			const double r = pow( 10.0, -0.06 / ( double )reverb.decayTime[b] );
+			double terminal = 0.0, denominator = 0.0;
+			for( int j = 0; j < k; j++ )
+			{
+				terminal += energy[b * numBins + usable - k + j];
+				denominator += pow( r, j );
+			}
+			const double continuation = terminal * pow( r, k ) / denominator;
+			for( int i = usable; i <= numBins; i++ )
+			{
+				const double v = continuation * pow( r, i - usable );
+				const float value = v <= FLT_MAX ? ( float )v : HUGE_VALF;
+				SndBakeWriteFloat( shape + ( i == numBins ? 4 + 4 * b : 16 + 4 * ( b * numBins + i ) ), value == 0.0f ? 0.0f : value );
+			}
+		}
+	}
+#endif
 	return flags;
 }
 
@@ -443,6 +519,18 @@ uint32 AcousticEstimateProbe( const float* histogram, int numBins, uint32 segmen
 	}
 	return Estimate_Record( values.Ptr(), numBins, segments, segmentMm, ceilingPathMm, reverb );
 }
+
+//puncho start - NPA: (A3)
+/*
+===============
+AcousticEstimate_SetFitLate
+===============
+*/
+void AcousticEstimate_SetFitLate( int fitLate )
+{
+	estimateFitLate = ( fitLate != 0 ) ? 1 : 0;
+}
+//puncho end
 
 /*
 ===============================================================================
@@ -874,7 +962,11 @@ int AcousticBuildZones( const acousticAreaSums_t& sums, const sndReverb_t* areaR
 AcousticZoneRecords
 ===============
 */
-void AcousticZoneRecords( const acousticAreaSums_t& sums, const int* areaZone, int numZones, sndReverb_t* zoneReverb, sndReverb_t* areaReverb, idList<int>& isolatedAreas )
+void AcousticZoneRecords( const acousticAreaSums_t& sums, const int* areaZone, int numZones, sndReverb_t* zoneReverb, sndReverb_t* areaReverb, idList<int>& isolatedAreas
+#ifdef USE_SOUND_MIXER
+	, byte* shapes
+#endif
+	)
 {
 	isolatedAreas.Clear();
 	if( numZones <= 0 )
@@ -939,6 +1031,14 @@ void AcousticZoneRecords( const acousticAreaSums_t& sums, const int* areaZone, i
 			ceilingPathMm = Min( ceilingPathMm, sums.ceilingPathMm[a] );
 			count += sums.probes[a];
 		}
+#ifdef USE_SOUND_MIXER
+		//puncho: no-probe records are entirely zero, including usableBins.
+		byte* shape = shapes != NULL ? shapes + ( size_t )z * ( 16 + 12 * sums.numBins ) : NULL;
+		if( shape != NULL )
+		{
+			memset( shape, 0, 16 + 12 * sums.numBins );
+		}
+#endif
 		zoneProbes[z] = count;
 		if( count == 0 )
 		{
@@ -950,7 +1050,11 @@ void AcousticZoneRecords( const acousticAreaSums_t& sums, const int* areaZone, i
 		{
 			mean[i] /= ( double )count;
 		}
-		Estimate_Record( mean.Ptr(), sums.numBins, segments, segmentMm, ceilingPathMm, zoneReverb[z] );
+		Estimate_Record( mean.Ptr(), sums.numBins, segments, segmentMm, ceilingPathMm, zoneReverb[z]
+#ifdef USE_SOUND_MIXER
+			, shape
+#endif
+			);
 	}
 
 	// an area with no probe takes its zone's record; listed when that zone has no probe (the empty record, E3-3)
@@ -968,6 +1072,36 @@ void AcousticZoneRecords( const acousticAreaSums_t& sums, const int* areaZone, i
 		}
 	}
 }
+
+#ifdef USE_SOUND_MIXER
+/*
+===============
+AcousticEstimateSum
+
+//puncho - PB2a: the body of AcousticZoneRecords' loop after its sum, for a room: the same shape clear, the same empty
+record for no probe, the same division and Estimate_Record call, so a room holding exactly a zone's probes, summed the
+zone's way, gets the zone's record and shape bit for bit
+===============
+*/
+uint32 AcousticEstimateSum( double* sum, int count, int numBins, uint64 segments, uint64 segmentMm, uint64 ceilingPathMm, sndReverb_t& reverb, byte* shape )
+{
+	const int bins = Max( numBins, 0 );
+	if( shape != NULL )
+	{
+		memset( shape, 0, 16 + 12 * bins );
+	}
+	if( count <= 0 )
+	{
+		return Estimate_EmptyRecord( 0, 0, reverb );
+	}
+	const int values = SND_NUM_BANDS * bins;
+	for( int i = 0; i < values; i++ )
+	{
+		sum[i] /= ( double )count;
+	}
+	return Estimate_Record( sum, bins, segments, segmentMm, ceilingPathMm, reverb, shape );
+}
+#endif
 
 /*
 ===============

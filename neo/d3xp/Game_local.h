@@ -694,7 +694,10 @@ public:
 	float					clientSmoothing;		// smoothing of other clients in the view
 	int						entityDefBits;			// bits required to store an entity def number (signed: K19's implicit decls cross negative)
 
-	static const char* 		sufaceTypeNames[ MAX_SURFACE_TYPES ];	// text names for surface types
+	// Unified surface-type dict lookups: tries canonical name (or footstepSuffix), then legacySurfType fallback
+	const char*				GetSurfaceTypeString( const idDict& dict, const char* prefix, surfTypes_t type, bool useFootstepSuffix = false ) const;
+	const char*				GetSurfaceTypeString( const idDict& primary, const idDict& secondary, const char* prefix, surfTypes_t type ) const;
+	const char*				RandomSurfaceTypePrefix( const idDict& primary, const idDict& secondary, const char* prefix, surfTypes_t type );
 
 	idEntityPtr<idEntity>	lastGUIEnt;				// last entity with a GUI, used by Cmd_NextGUI_f
 	int						lastGUI;				// last GUI on the lastGUIEnt

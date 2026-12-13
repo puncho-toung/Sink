@@ -4645,16 +4645,19 @@ void idWeapon::Event_Melee()
 				else
 				{
 
-					int type = tr.c.material->GetSurfaceType();
+					surfTypes_t type = ( tr.c.material != NULL ) ? tr.c.material->GetSurfaceType() : SURFTYPE_NONE;
 					if( type == SURFTYPE_NONE )
 					{
-						type = GetDefaultSurfaceType();
+						type = static_cast<surfTypes_t>( GetDefaultSurfaceType() );
 					}
+					const bool isRicochet = ( tr.c.material != NULL ) && ( ( tr.c.material->GetSurfaceFlags() & SURF_RICOCHET ) != 0 );
 
-					const char* materialType = gameLocal.sufaceTypeNames[ type ];
-
-					// start impact sound based on material type
-					hitSound = meleeDef->dict.GetString( va( "snd_%s", materialType ) );
+					// start impact sound based on material type (SURF_RICOCHET -> canonical -> legacySurfType -> snd_metal)
+					hitSound = isRicochet ? meleeDef->dict.GetString( "snd_ricochet" ) : "";
+					if( *hitSound == '\0' )
+					{
+						hitSound = gameLocal.GetSurfaceTypeString( meleeDef->dict, "snd_", type );
+					}
 					if( *hitSound == '\0' )
 					{
 						hitSound = meleeDef->dict.GetString( "snd_metal" );

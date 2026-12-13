@@ -281,6 +281,71 @@ uint64 SndBakeInputHash( uint64 meshHash, const sndSettings_t& settings )
 	return SndHash64End( ctx );
 }
 
+//puncho start - PB4 (D9)
+/*
+==================
+SndBakeInputHashRooms
+
+The .sndbake inputHash with the room limits: SndBakeInputHash when every limit is its default (a map without the room
+keys keeps its bytes), else H64 over the same 56 bytes, then the 32 bytes of the resolved limits (//puncho - PB4r1
+(AXPB4C-4): sizeof( sndRoomLimits_t ), eight words; the comment said 28) //puncho - CR1 (DR-768): now 36, nine words
+with acoustic_roomNeck's (a map whose only key is the neck's hashes them too, so its bake is stale when it changes). The room words lie
+outside the .sndmesh input hash and Stage A's restamp keeps an old bake's rooms, so a bake cut by other limits is stale
+by this word: Stage A removes it (inputHash) and the bake's skip refuses it. One definition for the bake, its skip and
+Stage A, in every build (the off engine's bake records the limits it was asked for too)
+==================
+*/
+uint64 SndBakeInputHashRooms( uint64 meshHash, const sndSettings_t& settings, const sndRoomLimits_t& limits )
+{
+	if( SndRoomLimitsDefault( limits ) )
+	{
+		return SndBakeInputHash( meshHash, settings );
+	}
+	byte meshBytes[8];
+	for( int i = 0; i < 8; i++ )
+	{
+		meshBytes[i] = ( byte )( meshHash >> ( i * 8 ) );
+	}
+
+	MD5_CTX ctx;
+	SndHash64Begin( ctx );
+	SndHash64Update( ctx, meshBytes, ( int )sizeof( meshBytes ) );
+	SndHash64Update( ctx, &settings, ( int )sizeof( settings ) );
+	SndHash64Update( ctx, &limits, ( int )sizeof( limits ) );
+	return SndHash64End( ctx );
+}
+//puncho end
+
+//puncho start - NPA: (NP-DESIGN r1 section 3)
+/*
+==================
+SndBakeInputHashKeys
+
+The .sndbake inputHash with the four stage A keys: roomsHash itself (SndBakeInputHashRooms') when all four are on, as a map
+without the keys asks; else the four resolved words hashed after it, so a bake made under other keys is never taken as up to
+date. The field a second pass used is the bake's result, not an input: it is not hashed
+==================
+*/
+uint64 SndBakeInputHashKeys( uint64 roomsHash, const sndBakeKeys_t& keys )
+{
+	if( keys.openingsAll != 0 && keys.useRows != 0 && keys.fitLate != 0 && keys.durationAuto != 0 )
+	{
+		return roomsHash;
+	}
+	byte hashBytes[8];
+	for( int i = 0; i < 8; i++ )
+	{
+		hashBytes[i] = ( byte )( roomsHash >> ( i * 8 ) );
+	}
+	const int32 words[4] = { keys.openingsAll, keys.useRows, keys.fitLate, keys.durationAuto };
+	MD5_CTX ctx;
+	SndHash64Begin( ctx );
+	SndHash64Update( ctx, hashBytes, ( int )sizeof( hashBytes ) );
+	SndHash64Update( ctx, words, ( int )sizeof( words ) );
+	return SndHash64End( ctx );
+}
+//puncho end
+
 //puncho start - SB1b-P (fix round 1): one resolver of the Stage B words, one file CRC, one section lookup
 /*
 ==================
@@ -328,6 +393,22 @@ void SndResolveStageB( sndSettings_t& settings, bool fast, int32 rawRays, int32 
 		settings.duration = 4.0f;
 	}
 }
+
+//puncho start - PB1
+/*
+==================
+SndResolveRooms
+
+The rooms word of the bake (PB-DESIGN trap 1): Stage A writes worldspawn acoustic_rooms into MSH_SETTINGS.rawRooms, 0
+when the key is absent and -1 for its 0, so a .sndmesh of a map without the key keeps its bytes. 1: rooms by rays; 0:
+one room a zone, rooms == zones.
+==================
+*/
+int SndResolveRooms( int32 rawRooms )
+{
+	return ( rawRooms < 0 ) ? 0 : 1;
+}
+//puncho end
 
 /*
 ==================
