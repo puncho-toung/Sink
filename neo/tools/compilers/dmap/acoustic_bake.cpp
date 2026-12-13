@@ -1004,7 +1004,9 @@ static_assert( SND_TOOL_VERSION == STEAMAUDIO_VERSION, "the .sndbake toolVersion
 // which is the compiler-made mesh of M-SB0-6's set (I6), measured with this lane's bakes: 6,026 of 9,076,736 rays at
 // final, 6.639e-04 (wave 1's other sealed meshes gave 2.441e-04). The rule does not change: an area fails when
 // escaped > max( 8, ACOUSTIC_LEAK_FAIL x cast ), counted in rays. It decides only pass or fail, never a byte of the file, so DR-160 raised no SND_BAKER_REVISION_B
-static const float ACOUSTIC_LEAK_FAIL = 6.64e-03f;
+// puncho - join 91: 1 % (was 6.64e-03), the user's ruling of 2026-12-13 after the retail maps' bakes (mc_underground's area
+// 55 lost 0.86 % of one probe's rays and failed the whole map). Still pass or fail only: no revision change
+static const float ACOUSTIC_LEAK_FAIL = 1.0e-02f;
 
 // R-SB2-27: changes no output (patch 0001, R-SB0-9), so it is a cvar and never written
 idCVar dmap_acousticThreads( "dmap_acousticThreads", "0", CVAR_TOOL | CVAR_INTEGER, "threads of the acoustic bake, 0 = every logical core; changes no output", 0.0f, 64.0f );
