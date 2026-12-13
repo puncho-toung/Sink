@@ -5,6 +5,7 @@ neo/ipch
 *~
 *.gch
 *.dll
+!neo/libs/steamaudio/bin/win64/phonon.dll
 *.exe
 *.7z
 *.zip

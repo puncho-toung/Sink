@@ -1,5 +1,5 @@
 // CIPIC-124 measured HRIR table interface and 1st-order Ambisonic (ACN/SN3D max-rE) cube quadrature fold.
-// Plain C++, no engine state, no heap allocations; uses the frozen TOOLS/conv/hrtfdemo/hrtf_table_cipic124.cpp payload.
+// Plain C++, no engine state, no heap allocations; uses the vendored neo/sound/snd_hrtf_cipic124.cpp payload.
 #ifndef __SND_HRTF_H__
 #define __SND_HRTF_H__
 
@@ -13,7 +13,7 @@
 #define SND_HRTF_FIELD_TAPS	( SND_HRTF_TAPS + SND_HRTF_EQ_TAPS - 1 )	// 327 taps after common minimum-phase diffuse-field EQ
 #define SND_HRTF_CHANNELS	4	// ACN order: 0=W, 1=Y(+left), 2=Z(+up), 3=X(+forward)
 
-// Frozen CIPIC subject 124 dataset compiled from TOOLS/conv/hrtfdemo/hrtf_table_cipic124.cpp.
+// Frozen CIPIC subject 124 dataset compiled from neo/sound/snd_hrtf_cipic124.cpp.
 extern const float hrtfTable_cipic124[SND_HRTF_EARS][SND_HRTF_DIRS][SND_HRTF_TAPS];
 extern const uint64_t hrtfTableFnv_cipic124;
 
