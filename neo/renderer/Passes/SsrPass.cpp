@@ -212,6 +212,19 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 			pso.bindingLayouts = { m_CaptureFusedLayout };
 			pso.CS = m_CaptureFusedShader;
 			m_CaptureFusedPipeline = m_Device->createComputePipeline( pso );
+			// the same pass reading a multisampled main view's colour: the mean of its samples, in place of the copy MsaaCopyColor
+			// would make for it alone
+			const char* sampleCounts[3] = { "2", "4", "8" };
+			for( int i = 0; i < 3; i++ )
+			{
+				const idList<shaderMacro_t> msMacros = { { "PASS", "8" }, { "MSAA_SAMPLES", sampleCounts[i] } };
+				nvrhi::ShaderHandle msShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/ssr/ssr_reduce", SHADER_STAGE_COMPUTE, va( "_captureMs%s", sampleCounts[i] ), msMacros, true, LAYOUT_DRAW_VERT ) );
+				if( msShader )
+				{
+					pso.CS = msShader;
+					m_CaptureFusedMsPipelines[i] = m_Device->createComputePipeline( pso );
+				}
+			}
 		}
 		nvrhi::TextureDesc dummyPprDesc;
 		dummyPprDesc.dimension = nvrhi::TextureDimension::Texture2D;
@@ -1093,6 +1106,12 @@ bool SsrPass::ReduceFusedEnabled() const
 	return r_ssrReduceFused.GetBool();
 }
 
+bool SsrPass::CanBuildColorFusedMsaa( int sampleCount ) const
+{
+	const int msIndex = ( sampleCount == 2 ) ? 0 : ( ( sampleCount == 4 ) ? 1 : ( ( sampleCount == 8 ) ? 2 : -1 ) );
+	return m_Valid && m_CaptureFusedPipeline != NULL && m_DummyPprPrev != NULL && m_Color != NULL && msIndex >= 0 && m_CaptureFusedMsPipelines[msIndex] != NULL;
+}
+
 bool SsrPass::CanFuseColor( nvrhi::ITexture* frame, const idScreenRect& viewport ) const
 {
 	if( !m_Valid || m_Color == nullptr || frame == nullptr )
@@ -1179,6 +1198,12 @@ bool SsrPass::BuildColorFused( nvrhi::ICommandList* commandList, nvrhi::ITexture
 	{
 		return false;
 	}
+	const int msIndex = ( frameDesc.sampleCount == 2 ) ? 0 : ( ( frameDesc.sampleCount == 4 ) ? 1 : ( ( frameDesc.sampleCount == 8 ) ? 2 : -1 ) );
+	nvrhi::IComputePipeline* capturePipeline = ( frameDesc.sampleCount <= 1 ) ? m_CaptureFusedPipeline.Get() : ( ( msIndex >= 0 ) ? m_CaptureFusedMsPipelines[msIndex].Get() : NULL );
+	if( capturePipeline == NULL )
+	{
+		return false;
+	}
 	nvrhi::ITexture* skyTex = ( skyMask != NULL ) ? skyMask : ( nvrhi::ITexture* )globalImages->blackImage->GetTextureHandle().Get();
 	nvrhi::ITexture* fogTex = ( fogIntegrated != NULL ) ? fogIntegrated : backEnd.froxelDummyVolume.Get();
 	nvrhi::ITexture* pprTex = ( pprPrev != NULL ) ? pprPrev : m_DummyPprPrev.Get();
@@ -1257,7 +1282,7 @@ bool SsrPass::BuildColorFused( nvrhi::ICommandList* commandList, nvrhi::ITexture
 	constants.testScrub = r_ssrTestScrub.GetBool() ? 1.0f : 0.0f;
 
 	nvrhi::ComputeState state0;
-	state0.pipeline = m_CaptureFusedPipeline;
+	state0.pipeline = capturePipeline;
 	state0.bindings = { m_CaptureFusedSets[setIdx] };
 	commandList->setComputeState( state0 );
 	commandList->setPushConstants( &constants, sizeof( constants ) );

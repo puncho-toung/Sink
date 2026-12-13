@@ -502,8 +502,10 @@ float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCe
             float loScn = prevScn;
             float hiScn = scnDist;
 
-            [loop]
-            for (int b = 0; b < bisectSteps; b++)
+            // unrolled to its largest count ( bisectSteps is 3 or 4 ): the same taps and arithmetic, scheduled ahead
+            [unroll]
+            for (int b = 0; b < 4; b++)
+            if( b < bisectSteps )
             {
                 float3 midPos = 0.5 * ( loPos + hiPos );
                 float3 dm = midPos - probeCentre;

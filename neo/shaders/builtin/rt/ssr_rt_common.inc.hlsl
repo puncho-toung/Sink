@@ -97,7 +97,7 @@ struct SsrTraceConstants
 
 struct ssrRtConstants_t
 {
-	float4	rtParms0;		// x = maxRoughness, y = confThreshold, z = maxRayDist, w = debugMode (as int float)
+	float4	rtParms0;		// x = maxRoughness, y = confThreshold, z = maxRayDist, w = debugMode (as int float): r_ssrRtDebug's 0 .. 3, or 4, 5 for r_pprRays 1, 2 ( planar floors from rays alone; 5 traces every second half-size texel )
 	float4	rtParms1;		// x = rayBiasMin, y = shadowBias, z = ambientFallback, w = ambientScale
 	float4	renderOrigin;	// xyz = viewDef->renderOrigin, w = emissiveScale
 	uint4	counts;			// x = numLights, y = numGridAreas, z = maxMissPixels, w = numSkyCubes
@@ -109,7 +109,7 @@ struct ssrRtConstants_t
 	float4	probePos[3];	// viewDef->probePositionsRel[0..2]
 	float4	probeSh[9];		// viewDef->shIrradiance[0..8]
 	float4	pprPlanes[8];	// opaquePlanes[0..min(n,8)-1] normal.xyz + dist in .w
-	float4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = 0
+	float4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = flags: 1 shades a hit as the eye sees it ( r_ssrRtEyeShade ), 2 the colour chain is bound ( r_ssrRtScreenBounce )
 };
 
 struct rtInstanceData_t

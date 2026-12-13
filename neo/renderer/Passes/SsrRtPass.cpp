@@ -55,6 +55,11 @@ idCVar r_ssrRtFallback( "r_ssrRtFallback", "1", CVAR_RENDERER | CVAR_ARCHIVE | C
 idCVar r_ssrRtMaxRoughness( "r_ssrRtMaxRoughness", "0.60", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RTSSR: maximum surface roughness eligible for RT reflection fallback (0..1)", 0.0f, 1.0f );
 idCVar r_ssrRtConfThreshold( "r_ssrRtConfThreshold", "0.85", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RTSSR: SSR confidence below this value triggers RT fallback blending (0.05..1)", 0.05f, 1.0f );
 idCVar r_ssrRtDebug( "r_ssrRtDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-RTSSR debug overlay: 0=off, 1=source mask (green=SSR, magenta=RT hit, blue=RT miss), 2=force RT on all smooth pixels, 3=RT hit normals", 0, 3 );
+// no extern in RenderCommon.h: r_ssrRays and r_pprRays are read by RenderBackend.cpp ( local externs ), the rest here
+idCVar r_ssrRays( "r_ssrRays", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a test ( 2026-12-13 ): 1 = surfaces with the keyword ssr take their whole reflection from the ray-traced fill and the screen-space trace is not run; with r_pprRays 1 every opaque reflection is then ray-traced. Needs r_ssrRtFallback 1 and ray tracing; in a frame the fill cannot run the tagged pixels keep the probe. Read by RenderBackend.cpp" );
+idCVar r_pprRays( "r_pprRays", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "planar floors ( keyword ppr ) where the ray-traced fill can run: 1 = their whole reflection comes from the fill and the planar projection passes are not run, so no gap between two sources can show under an object ( the default since 2026-12-13 ); 2 = the same with half as many rays ( a checkerboard of the half-size texels ) and the resolve's blur between them; 0 = the planar projection, with the fill in its gaps. Without the fill ( no ray tracing, r_ssrRtFallback 0, a frame in which it cannot run ) the planar projection runs as with 0. Read by RenderBackend.cpp", 0, 2 );
+idCVar r_ssrRtScreenBounce( "r_ssrRtScreenBounce", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RTSSR: 1 gives a ray-traced reflection hit on a material with the keyword ssr the reflection the screen shows on it ( one more ray finds the reflected point; last frame's picture where that point is on the screen ); 0 gives it the baked probe ( the default: measured 2026-12-13 at 0.03 to 0.09 ms of a 5 ms frame, for 3 points of 12 nearer the screen-space reflection with r_ssrRtDebug 2 and little in the gaps alone )" );
+idCVar r_ssrRtEyeShade( "r_ssrRtEyeShade", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RTSSR: 1 shades a ray-traced reflection hit as the eye sees it ( its highlights and its own reflections ) where the hit faces the eye, so the fill matches the screen-space reflection beside it; 0 shades it from the reflected ray, the mirror's own view" );
 
 // External render helpers verified in tr_frontend_lightlists.cpp / RenderBackend.cpp
 extern void R_LightListBakeRecord( const viewLight_t* vLight, float lightScale, recordLight_t& rec );
@@ -2307,6 +2312,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 			nvrhi::BindingLayoutItem::Texture_SRV( 32 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 33 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 34 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 35 ),
 			nvrhi::BindingLayoutItem::Sampler( 0 ),
 			nvrhi::BindingLayoutItem::Sampler( 1 ),
 			nvrhi::BindingLayoutItem::Sampler( 2 ),
@@ -3328,7 +3334,7 @@ void SsrRtPass::UpdateBindlessSlot( int slot )
 	}
 }
 
-bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex )
+bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex, bool chainWhole, int planarRayLevel )
 {
 	if( !m_Valid || commandList == NULL || viewDef == NULL || viewDef->ssrRtView == NULL || ssrPass == NULL )
 	{
@@ -3871,7 +3877,10 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	}
 
 	ssrRtConstants_t rtConst;
-	rtConst.rtParms0.Set( r_ssrRtMaxRoughness.GetFloat(), r_ssrRtConfThreshold.GetFloat(), Max( ssrConst.parms0[0], 100.0f ), ( float )debugMode );
+	// the shaders' mode: r_ssrRtDebug's, or 4 / 5 where the caller skipped the planar passes and every planar pixel ( 4 ) or
+	// every second half-size texel of them ( 5 ) takes a ray ( r_pprRays 1 / 2; ssr_rt_classify.cs.hlsl )
+	const int shaderMode = ( debugMode == 0 && planarRayLevel > 0 ) ? ( 3 + Min( planarRayLevel, 2 ) ) : debugMode;
+	rtConst.rtParms0.Set( r_ssrRtMaxRoughness.GetFloat(), r_ssrRtConfThreshold.GetFloat(), Max( ssrConst.parms0[0], 100.0f ), ( float )shaderMode );
 	rtConst.rtParms1.Set( 0.05f, 0.25f, 0.05f, rtView->ambientScale );
 	rtConst.renderOrigin.Set( ( float )viewDef->renderOrigin.x, ( float )viewDef->renderOrigin.y, ( float )viewDef->renderOrigin.z, r_emissiveScale.GetFloat() );
 	rtConst.counts[0] = ( uint32 )finalRegLights;
@@ -3956,7 +3965,13 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		rtConst.probeSh[i] = probesActive ? viewDef->shIrradiance[i] : vec4_zero;
 	}
 	const float decalNormStrength = r_decalNormals.GetBool() ? Max( 0.0f, r_decalNormalsStrength.GetFloat() ) : 0.0f;
-	rtConst.shadeParms.Set( idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() ), depthCubeValid ? 1.0f : 0.0f, decalNormStrength, 0.0f );
+	// TRACK K ( 2026-12-13 ): last frame's picture ( the reflections' colour chain ) gives a reflecting hit the reflection the
+	// screen shows on it ( ssr_rt_miss.cs.hlsl, RtScreenBounce ). It is whole, and described in the trace's constants, only
+	// in a view whose screen-space trace ran ( the caller's chainWhole ); elsewhere the shader keeps the probe
+	nvrhi::ITexture* const chainColor = ssrPass->GetColor();
+	const bool useChain = chainWhole && chainColor != NULL && r_ssrRtScreenBounce.GetBool();
+	const float shadeFlags = ( r_ssrRtEyeShade.GetBool() ? 1.0f : 0.0f ) + ( useChain ? 2.0f : 0.0f );
+	rtConst.shadeParms.Set( idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() ), depthCubeValid ? 1.0f : 0.0f, decalNormStrength, shadeFlags );
 
 	commandList->writeBuffer( m_RtConstants, &rtConst, sizeof( rtConst ) );
 
@@ -4033,7 +4048,9 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			brdfTex = globalImages->whiteImage->GetTextureHandle().Get();
 		}
 	}
-	void* keys[39] =
+	// the chain's slot is never left empty: the BRDF image stands in where the shader will not read it
+	nvrhi::ITexture* const chainTex = useChain ? chainColor : brdfTex;
+	void* keys[40] =
 	{
 		m_Tlas[slot].Get(), ssrConstBuf, fogParmsBuf, hiZ, normals,
 		fogVolume, fogResolved, traceTex, debugTex,
@@ -4044,7 +4061,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		m_VertBuf.Get(), m_TriVertBuf.Get(), m_TriBuf.Get(), m_SurfaceBuf.Get(), m_InterBuf.Get(),
 		m_AlphaBuf.Get(), m_StageBuf.Get(), m_DualLayerBuf.Get(), m_MissList.Get(), m_MissCounter.Get(),
 		skyTex( 0 ), skyTex( 1 ), skyTex( 2 ), skyTex( 3 ),
-		radTex( 0 ), radTex( 1 ), radTex( 2 ), brdfTex, depthCubeTex
+		radTex( 0 ), radTex( 1 ), radTex( 2 ), brdfTex, depthCubeTex, chainTex
 	};
 	static_assert( sizeof( m_MissSetKeys[0][0] ) == sizeof( keys ), "m_MissSetKeys size mismatch" );
 
@@ -4102,6 +4119,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			nvrhi::BindingSetItem::Texture_SRV( 32, depthCubeTex ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 33, m_DualLayerBuf ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 34, m_DynDualLayerBuf[slot] ),
+			nvrhi::BindingSetItem::Texture_SRV( 35, chainTex ),
 			nvrhi::BindingSetItem::Sampler( 0, m_MaterialSampler ),
 			nvrhi::BindingSetItem::Sampler( 1, m_LightBorderSampler ),
 			nvrhi::BindingSetItem::Sampler( 2, m_LinearClampSampler ),

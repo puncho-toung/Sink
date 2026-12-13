@@ -76,6 +76,7 @@ Texture2D						t_BrdfLut		: register( t31 VK_DESCRIPTOR_SET( 0 ) );
 TextureCube						t_DepthCube0	: register( t32 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<rtDualLayer_t>	t_DualLayers	: register( t33 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<rtDualLayer_t>	t_DynDualLayers	: register( t34 VK_DESCRIPTOR_SET( 0 ) );
+Texture2D<float4>				t_Chain			: register( t35 VK_DESCRIPTOR_SET( 0 ) );	// _ssrColor: last frame's picture, 6 levels ( read only when shadeParms.w holds 2: RtScreenBounce )
 #define NUM_RADIANCE_MIPS 10
 
 SamplerState					s_Material		: register( s0 VK_DESCRIPTOR_SET( 0 ) );
@@ -799,6 +800,114 @@ bool RtQueryDecals(
 	return anyHit;
 }
 
+float RtEdgeFade( float2 px, float2 size )		// ssr_trace.cs.hlsl's SsrEdgeFade
+{
+	const float border = max( g_Ssr.parms1.z * size.y, 1e-3 );
+	return smoothstep( 0.0, border, px.x ) * ( 1.0 - smoothstep( size.x - border, size.x, px.x ) ) *
+		   smoothstep( 0.0, border, px.y ) * ( 1.0 - smoothstep( size.y - border, size.y, px.y ) );
+}
+
+// ---- TRACK K ( 2026-12-13 ): the reflection a reflecting hit shows in the picture ----
+// A hit on a material that takes screen-space reflections ( keyword ssr ) shows, on the screen, last frame's picture along
+// its own mirror direction; the fill gave it the baked probe instead, so a glossy wall behind an object came out with
+// another reflection than the same wall beside the gap. The fill takes that reflection as the tracer does: one more ray
+// finds the point the hit reflects; where the depth buffer holds that very point its colour is last frame's chain, at the
+// level of the hit's roughness lobe over the ray's length ( ssr_trace.cs.hlsl, the blur ). Returns the share that colour
+// takes: 0 where the point is hidden or off the view ( the caller keeps the probe there ). outPoint is the point and
+// outPixel its view pixel and the depth there, for the fog on the way to it.
+// Known limit ( Neon's review, 2026-12-13 ): only this frame's depth is tested, not last frame's as the tracer tests it, so
+// a point that something covered a frame ago shows that thing's colour for one frame
+float RtScreenBounce( float3 hitPos, float3 geomN, float3 mirrorDir, float hitRoughness, out float3 outColour, out float3 outPoint, out float3 outPixel )
+{
+	outColour = float3( 0.0, 0.0, 0.0 );
+	outPoint = hitPos;
+	outPixel = float3( 0.0, 0.0, 0.0 );
+	RayDesc ray2;
+	ray2.Origin = hitPos + geomN * g_Rt.rtParms1.x;
+	ray2.Direction = mirrorDir;
+	ray2.TMin = 0.02;
+	ray2.TMax = min( g_Rt.rtParms0.z, g_Ssr.parms0.x );		// the tracer's longest ray, with its fade at the end
+	uint inst2;
+	uint prim2;
+	float2 bary2;
+	float t2;
+	if( !RtTracePrimary( ray2, inst2, prim2, bary2, t2 ) )
+	{
+		return 0.0;
+	}
+	const float3 x = ray2.Origin + ray2.Direction * t2;
+	outPoint = x;
+	const float4 clip = SsrRtClip( g_Ssr, x );
+	if( !( clip.w > g_Ssr.eye.w * 1.01 ) )
+	{
+		return 0.0;								// behind the eye
+	}
+	const float2 px = float2( ( clip.x / clip.w * 0.5 + 0.5 ) * g_Ssr.viewSize.x, ( 0.5 - clip.y / clip.w * 0.5 ) * g_Ssr.viewSize.y );
+	if( !( px.x >= 0.0 && px.y >= 0.0 && px.x < g_Ssr.viewSize.x && px.y < g_Ssr.viewSize.y ) )
+	{
+		return 0.0;								// off the view
+	}
+	const int2 pixel = int2( px );
+	const float sceneZ = SsrRtLoadDepth0( g_Ssr, t_Depth0, pixel );
+	if( !( sceneZ > SSR_DEPTH_FAR ) )
+	{
+		return 0.0;
+	}
+	// on the screen where the depth pixel's point lies on the plane of the triangle the ray hit: a surface seen at a slant
+	// changes its depth by many units a pixel, its distance from its own plane by none ( half the tracer's thickness )
+	const rtInstanceData_t hitInst2 = t_Instances[inst2];
+	const float3 n2 = RtTransformNormal( hitInst2.modelToWorld, t_Tris[hitInst2.meta.x + prim2].xyz );
+	// the eye must look at the side of the triangle the ray met ( a two-sided sheet shows its other face to the eye ), and
+	// not along it: seen edge-on, a point far in front of the plane still lies near it ( Neon's review, 2026-12-13 )
+	const float3 toX = x - g_Ssr.eye.xyz;
+	const float eyeCos = dot( n2, toX ) * rsqrt( max( dot( toX, toX ), 1e-8 ) );
+	if( !( dot( n2, ray2.Direction ) * eyeCos > 0.0 ) )
+	{
+		return 0.0;
+	}
+	const float3 seen = SsrRtUnproject( g_Ssr, float3( float2( pixel ) + 0.5, sceneZ ) );
+	const float sceneDist = SsrRtDistance( g_Ssr, sceneZ );
+	const float tolerance = 0.5 * ( g_Ssr.parms0.w + g_Ssr.parms1.x * sceneDist );
+	if( !( abs( sceneDist - clip.w ) <= tolerance / max( abs( eyeCos ), 0.15 ) ) )
+	{
+		return 0.0;								// hidden: the depth there is another surface's, however near the plane
+	}
+	const float onScreen = ( 1.0 - smoothstep( 0.5 * tolerance, tolerance, abs( dot( seen - x, n2 ) ) ) ) * smoothstep( 0.05, 0.15, abs( eyeCos ) );
+	if( !( onScreen > 0.0 ) )
+	{
+		return 0.0;								// hidden: another surface stands at that pixel
+	}
+	// last frame's picture: through last frame's matrix into the chain's view
+	const float4 x1 = float4( x, 1.0 );
+	const float4 prevClip = float4( dot( g_Ssr.prevClipFromWorld[0], x1 ), dot( g_Ssr.prevClipFromWorld[1], x1 ),
+									dot( g_Ssr.prevClipFromWorld[2], x1 ), dot( g_Ssr.prevClipFromWorld[3], x1 ) );
+	if( !( prevClip.w > g_Ssr.eye.w * 1.01 ) )
+	{
+		return 0.0;								// behind last frame's near plane
+	}
+	const float2 q = float2( ( prevClip.x / prevClip.w * 0.5 + 0.5 ) * g_Ssr.chain.x, ( 0.5 - prevClip.y / prevClip.w * 0.5 ) * g_Ssr.chain.y );
+	if( !( q.x >= 0.0 && q.y >= 0.0 && q.x <= g_Ssr.chain.x && q.y <= g_Ssr.chain.y ) )
+	{
+		return 0.0;
+	}
+	// one edge fade ( the nearer of this frame's and last frame's edges ) and the fade at the ray's end, as the tracer;
+	// tested before the chain is read
+	const float ending = 1.0 - smoothstep( 1.0 - max( g_Ssr.parms1.w, 1e-4 ), 1.0, t2 / max( g_Ssr.parms0.x, 1e-4 ) );
+	const float share = onScreen * ending * min( RtEdgeFade( px, g_Ssr.viewSize.xy ), RtEdgeFade( q, g_Ssr.chain.xy ) );
+	if( !( share > 0.0 ) )
+	{
+		return 0.0;
+	}
+	outPixel = float3( px, sceneZ );
+	const float alpha = hitRoughness * hitRoughness;
+	const float tanHalf = alpha * sqrt( g_Ssr.parms2.z / max( 1.0 - 1.41421356 * alpha * alpha, 0.05 ) );
+	const float tanLobe = 2.0 * tanHalf / max( 1.0 - tanHalf * tanHalf, 0.05 );
+	const float radiusPixels = t2 * tanLobe * g_Ssr.parms2.w * ( g_Ssr.chain.y * g_Ssr.viewSize.w ) / max( prevClip.w, 1e-3 );
+	const float level = clamp( log2( max( 2.0 * radiusPixels, 1.0 ) ) - 1.0, 0.0, float( g_Ssr.parms3.w ) );
+	outColour = t_Chain.SampleLevel( s_LinearClamp, clamp( q, float2( 0.5, 0.5 ), g_Ssr.chain.xy - 0.5 ) * g_Ssr.chain.zw, level ).rgb;
+	return share;
+}
+
 [numthreads( 32, 1, 1 )]
 void main( uint3 dispatchId : SV_DispatchThreadID )
 {
@@ -913,7 +1022,10 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		}
 		else if( debugMode == 2 || isPpr )
 		{
-			u_Trace[h] = float4( 0.0, 0.0, 0.0, 0.0 );
+			// where every planar texel is traced ( modes 4, 5: r_pprRays ) "the ray found nothing" is a result and carries a
+			// trace of coverage, so that the resolve weighs it with its neighbours; left at 0 it was skipped as untraced and
+			// a hit beside it spread 2 to 3 pixels into the empty part ( Neon's review, 2026-12-13 )
+			u_Trace[h] = ( isPpr && debugMode >= 4 ) ? float4( 0.0, 0.0, 0.0, 1e-4 ) : float4( 0.0, 0.0, 0.0, 0.0 );
 		}
 		return;
 	}
@@ -966,6 +1078,32 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float3 wVN = RtTransformNormal( inst.modelToWorld, localN );
 	const bool flipNormal = ( dot( wVN, worldGeomN ) < 0.0 );
 
+	// The fill stands beside screen-space reflections, and those show every surface as the EYE sees it: its highlights, its
+	// Fresnel and its own reflections are the eye's, copied from the picture. A hit shaded from the reflected ray ( the mirror's
+	// own view ) is the truer mirror image but does not match its neighbours: a glossy wall or a mover's side came out with a
+	// highlight the picture beside it has not ( 2026-12-13, r_ssrRtEyeShade ). So a hit that faces the eye is shaded from the
+	// eye; one that faces away from it ( an underside only the mirror sees ) keeps the ray's view, there being no eye's view of it
+	const uint shadeFlags = uint( g_Rt.shadeParms.w + 0.5 );		// 1 the eye's view, 2 the chain is bound and whole
+	const bool useChain = ( shadeFlags & 2u ) != 0u;
+	float3 shadeV = -dir;
+	if( ( shadeFlags & 1u ) != 0u )
+	{
+		const float3 toEye = g_Ssr.eye.xyz - hitPos;
+		const float toEyeLen2 = dot( toEye, toEye );
+		if( toEyeLen2 > 1e-8 )
+		{
+			const float3 eyeDir = toEye * rsqrt( toEyeLen2 );
+			// the ray's view never lies behind the face and the eye's lies in front of it wherever the weight is above 0, so
+			// their blend is never the zero vector. Two cases keep the ray's view ( Neon's review, 2026-12-13 ): the two views
+			// nearly opposed along the face ( their blend would swing through the face's normal in a thin strip ), and a hit
+			// behind the eye's plane ( it is in no screen-space reflection, so there is nothing beside it to match )
+			float eyeFacing = saturate( dot( worldGeomN, eyeDir ) * 8.0 );
+			eyeFacing *= smoothstep( -0.75, -0.25, dot( -dir, eyeDir ) );
+			eyeFacing *= smoothstep( 0.0, g_Ssr.eye.w * 4.0, SsrRtClip( g_Ssr, hitPos ).w );
+			shadeV = normalize( lerp( -dir, eyeDir, eyeFacing ) );
+		}
+	}
+
 	float3 hitColor = float3( 0.0, 0.0, 0.0 );
 	float3 debugNormal = worldGeomN;
 
@@ -975,7 +1113,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const uint surfSpectrum = surf.extra.y & 0xFFFFu;
 	const uint lastInter = surf.info.x + numInter;
 
-	const bool decalEligible = ( g_Rt.counts2.w != 0u ) && ( ( surf.info.y & RT_SURF_SKY ) == 0u ) && ( numInter > 0u ) && ( tHit <= 512.0 );
+	const bool decalEligible = ( g_Rt.counts2.w != 0u ) && ( ( surf.info.y & RT_SURF_SKY ) == 0u ) && ( numInter > 0u );	// no distance cut: a decal 512 units along the ray dropped out of the fill and drew the occluder's outline ( 2026-12-13 )
 	float decalRoughRemain = 1.0;
 	float decalRoughTerm = 0.0;
 	bool decalColorNeeded = decalEligible;
@@ -1135,7 +1273,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		const float energyFactor = 1.0 / max( EnvBRDFEnergyApprox( hitRoughness, 0.0 ), 1e-3 ) - 1.0;
 		const float3 vcolMod = vcol.rgb * I.vertexColor.x + I.vertexColor.y;
 
-		const float3 V = -dir;
+		const float3 V = shadeV;
 		const float vdotN = clamp( dot( worldN, V ), 0.001, 1.0 );
 		const float2 envBRDF = t_BrdfLut.SampleLevel( s_LinearClamp, float2( max( vdotN, 0.0 ), hitRoughness ), 0.0 ).rg;
 		const float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
@@ -1202,7 +1340,24 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 					probeSpecWeight = min( probeSpecWeight, float3( 0.9, 0.9, 0.9 ) );
 				}
 				const float3 effProbeW = probeSpecWeight * ( specVisibility * specAO_hit );
-				const bool doSecondBounce = max( effProbeW.r, max( effProbeW.g, effProbeW.b ) ) > 0.015;
+
+				// the hit's own screen-space reflection ( RtScreenBounce ), under the tracer's roughness cutoff and its fade;
+				// its share comes off the probe's, as in the forward shader's tap ( ssr_tap.inc.hlsl )
+				float screenShare = 0.0;
+				float3 screenColour = float3( 0.0, 0.0, 0.0 );
+				float3 screenPoint = hitPos;
+				float3 screenPixel = float3( 0.0, 0.0, 0.0 );
+				if( useChain && isSsrMat && max( probeSpecWeight.r, max( probeSpecWeight.g, probeSpecWeight.b ) ) > 0.015 )
+				{
+					const float bounceFade = 1.0 - smoothstep( g_Ssr.parms0.y - g_Ssr.parms0.z, g_Ssr.parms0.y, hitRoughness );
+					if( bounceFade > 0.0 )
+					{
+						screenShare = bounceFade * RtScreenBounce( hitPos, worldGeomN, rSafe, hitRoughness, screenColour, screenPoint, screenPixel );
+					}
+				}
+				// the probe's march and its taps are skipped where the screen covers the reflection
+				const bool needProbe = ( screenShare < 0.999 );
+				const bool doSecondBounce = needProbe && max( effProbeW.r, max( effProbeW.g, effProbeW.b ) ) > 0.015;
 
 				const float MAX_REFLECTION_LOD = float( NUM_RADIANCE_MIPS - 1 );
 				float mip = hitRoughness * MAX_REFLECTION_LOD;
@@ -1226,15 +1381,15 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				const float3 dir2 = ( doSecondBounce && g_Rt.probePos[2].w > 0.0 && d2Len2 > 1e-8 ) ? ( d2 * rsqrt( d2Len2 ) ) : parDir;
 
 				float3 radiance = float3( 0.0, 0.0, 0.0 );
-				if( g_Rt.probeParms0.y > 0.0 )
+				if( needProbe && g_Rt.probeParms0.y > 0.0 )
 				{
 					radiance += t_RadianceCube0.SampleLevel( s_LinearClamp, dir0, mip ).rgb * g_Rt.probeParms0.y;
 				}
-				if( g_Rt.probeParms0.z > 0.0 )
+				if( needProbe && g_Rt.probeParms0.z > 0.0 )
 				{
 					radiance += t_RadianceCube1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * g_Rt.probeParms0.z;
 				}
-				if( g_Rt.probeParms0.w > 0.0 )
+				if( needProbe && g_Rt.probeParms0.w > 0.0 )
 				{
 					radiance += t_RadianceCube2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * g_Rt.probeParms0.w;
 				}
@@ -1246,7 +1401,28 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 					FroxelMarchReflectedSegment( t_FroxelResolved, hitPos, probeHitPos, 4, probeFogIn2, probeFogT2 );
 				}
 
-				hitColor += ( radiance * specVisibility * reflOcc2 * probeFogT2 + probeFogIn2 ) * specAO_hit * probeSpecWeight;
+				const float3 probeTerm = ( radiance * specVisibility * reflOcc2 * probeFogT2 + probeFogIn2 ) * specAO_hit;
+				float3 screenTerm = screenColour;
+				if( screenShare > 0.0 && froxelFogParms.fogParms.x > 0.0 && froxelFogParms.boundsParms.w > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+				{
+					// the fog between the hit and the point, as the tracer treats its own hit ( ssr_trace.cs.hlsl, WP-R7 ): added to
+					// a chain that holds last frame's picture without its fog ( boundsParms.w 2 ); a chain that kept its fog has the
+					// eye's fog to the point taken out first ( Neon's review, 2026-12-13 )
+					float3 bounceFogIn = float3( 0.0, 0.0, 0.0 );
+					float bounceFogT = 1.0;
+					FroxelMarchReflectedSegment( t_FroxelResolved, hitPos, screenPoint, 4, bounceFogIn, bounceFogT );
+					if( froxelFogParms.boundsParms.w > 1.5 )
+					{
+						screenTerm = bounceFogIn + screenTerm * bounceFogT;
+					}
+					else
+					{
+						const float4 fogAtPoint = FroxelFogSample( saturate( screenPixel.xy * g_Ssr.viewSize.zw ), FroxelFogViewDepth( screenPixel.z ) );
+						const float unfogScale = min( bounceFogT / max( fogAtPoint.a, 0.02 ), 12.0 );
+						screenTerm = bounceFogIn + max( screenTerm - fogAtPoint.rgb, 0.0 ) * unfogScale;
+					}
+				}
+				hitColor += lerp( probeTerm, screenTerm, screenShare ) * probeSpecWeight;
 			}
 			else
 			{
@@ -1410,6 +1586,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		}
 	}
 
+	// a cube stage looks along the view: the eye's, like the lit stages, except on the sky, which lies at no place and is
+	// seen along the ray itself ( Neon's review, 2026-12-13 )
+	const float3 stageDir = ( ( surf.info.y & RT_SURF_SKY ) != 0u ) ? dir : -shadeV;
 	const uint lastStage = surf.info.w + surf.extra.x;
 	for( uint si = surf.info.w; si < lastStage; si++ )
 	{
@@ -1422,7 +1601,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		{
 			S = t_Stages[si];
 		}
-		const float4 src = RtEvaluateStage( S, st, stPerUnit, rayFootprint, vcol, dir );
+		const float4 src = RtEvaluateStage( S, st, stPerUnit, rayFootprint, vcol, stageDir );
 		hitColor = RtBlend( hitColor, src, S.image.y );
 	}
 

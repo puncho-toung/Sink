@@ -853,9 +853,14 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 	// the half-size results sit at the view pixels 2h ( centres 2h + 0.5 ): pixel p lies at p / 2 among them
 	const int2 base = pixel >> 1;
 	const float2 f = float2( pixel & 1 ) * 0.5;
-	const bool mirrorFast = ( effRough <= 0.04 ) || isPpr;
+	// a planar pixel whose whole reflection is the fill's ( forceRt: r_ssrRtDebug 2, r_pprRays ) takes the 3 x 3 kernel at a
+	// width of 0.7 half-size texels or more: the fill's rays, one a half-size texel or every second of them ( r_pprRays 2 ),
+	// then make one smooth image and not blocks ( 2026-12-13 )
+	const bool rayFloor = isPpr && ( ( g_Ssr.parms3.z & 1 ) != 0 );
+	const bool mirrorFast = ( ( effRough <= 0.04 ) || isPpr ) && !rayFloor;
 	const float roughT = smoothstep( 0.04, 0.35, effRough );
-	const float sigma = ( isPpr && effRough > 0.05 ) ? lerp( 0.50, 1.50, roughT ) : lerp( 0.35, 1.35, roughT );
+	const float sigmaBase = ( isPpr && effRough > 0.05 ) ? lerp( 0.50, 1.50, roughT ) : lerp( 0.35, 1.35, roughT );
+	const float sigma = rayFloor ? max( sigmaBase, 0.7 ) : sigmaBase;
 	const float invTwoSig2 = 0.5 / ( sigma * sigma );
 	const float depthTol = max( lerp( 0.02, 0.05, roughT ) * distance, 1e-4 );
 	const float normPow = lerp( 6.0, 1.5, smoothstep( 0.05, 0.30, effRough ) );
@@ -922,7 +927,10 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 	}
 	else
 	{
-		const int2 center = int2( floor( float2( pixel ) * 0.5 + 0.5 ) );
+		// on a ray-only floor the kernel's centre stays inside the trace image: at the view's last row or column it would
+		// else hold one in-view tap, which r_pprRays 2's checkerboard may have left out ( Neon's review, 2026-12-13 )
+		const int2 centerRaw = int2( floor( float2( pixel ) * 0.5 + 0.5 ) );
+		const int2 center = rayFloor ? min( centerRaw, g_Ssr.viewOrigin.zw - 1 ) : centerRaw;
 		[unroll]
 		for( int j = -1; j <= 1; j++ )
 		{
@@ -1066,7 +1074,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 	GroupMemoryBarrierWithGroupSync();
 	if( gs_Wanted == 0u )
 	{
-		if( inView && !isPpr )
+		// a planar pixel is left as the planar pass wrote it, except where the fill makes its whole reflection ( forceRt:
+		// r_ssrRtDebug 2, r_pprRays ): with r_pprRays no planar pass has written it, and it would keep an old frame's value
+		if( inView && ( !isPpr || forceRt ) )
 		{
 			u_Out[outCoord] = float4( 0.0, 0.0, 0.0, 0.0 );
 		}
@@ -1122,7 +1132,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 	{
 		if( !wanted )
 		{
-			if( !isPpr )
+			if( !isPpr || forceRt )
 			{
 				u_Out[outCoord] = float4( 0.0, 0.0, 0.0, 0.0 );
 			}

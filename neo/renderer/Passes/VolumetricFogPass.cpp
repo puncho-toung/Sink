@@ -59,6 +59,10 @@ static idCVar r_volumetricFogHistoryWeight( "r_volumetricFogHistoryWeight", "0.9
 static idCVar r_volumetricFogHistoryClipWeight( "r_volumetricFogHistoryClipWeight", "0.4", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the history's weight where it is clipped: near a light that moved, where a caster of a light changed, near a light that is new or whose colour changed much; at most the history's weight", 0.0f, 0.98f );
 static idCVar r_volumetricFogJitter( "r_volumetricFogJitter", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the inject's sample of the lights moves inside the froxel from frame to frame, and the history averages the frames ( the media are taken at the centre ); 0 = the froxel's centre" );
 static idCVar r_volumetricFogSkip( "r_volumetricFogSkip", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the inject skips the froxels behind the farthest surface of their column and its neighbours: no pixel reads them; 0 = it lights every froxel ( the furnace always does )" );
+// the wide reach ( 32 columns each way ) gives a reflection's fog march lit froxels behind an occluder: the ray-traced fill's
+// hits and the probe fallback's march both end there. Narrow is about 0.1 ms cheaper at 1080 lines and brings the froxel
+// steps back inside those gaps ( measured 2026-12-13 )
+static idCVar r_volumetricFogReflectReach( "r_volumetricFogReflectReach", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the froxel skip's reach while reflections read the fog ( r_ssrFogAttenuate ): 1 = wide, 32 columns each way ( the default ); 0 = a column's neighbours only: cheaper, with blocky fog in the reflection of what an object hides" );
 static idCVar r_volumetricFogShadows( "r_volumetricFogShadows", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the fog's inject looks each light's shadow up in the shadow atlas, one comparison per froxel; 0 = no lookup: a light whose row has a place is taken unshadowed, times its fade" );
 static idCVar r_volumetricFogDebug( "r_volumetricFogDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "fog debug view in place of the picture: 1 = the transmittance to each pixel as grey, 2 = the slices as bands over the grid of columns", 0, 2 );
 // V5 ( D20, D35 ): the translucent stages and the lit glass after the apply fogged by their own shaders
@@ -1923,7 +1927,8 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 	const bool ssrActive = backEnd.ssrView && ( backEnd.ssrPass == NULL || !backEnd.ssrPass->Sleeping() );
 	const bool reflectionsReadFog = r_ssrFogAttenuate.GetBool() && ( ssrActive || backEnd.pprOpaqueView || backEnd.pprTranslucentView );
 	const bool skip = r_volumetricFogSkip.GetBool() && !furnace && columnsDepth != NULL;
-	constants.skipParms.Set( skip ? ( reflectionsReadFog ? 2.0f : 1.0f ) : 0.0f, ( float )columnPixels, ( float )viewWidth, ( float )viewHeight );
+	const bool wideReach = reflectionsReadFog && r_volumetricFogReflectReach.GetBool();
+	constants.skipParms.Set( skip ? ( wideReach ? 2.0f : 1.0f ) : 0.0f, ( float )columnPixels, ( float )viewWidth, ( float )viewHeight );
 	constants.pixelParms.Set( viewDef->projectionMatrix[3 * 4 + 2], viewDef->projectionMatrix[2 * 4 + 2], ( float )viewDef->viewport.x1, ( float )viewDef->viewport.y1 );
 	// V4: the media. On V4's path the view's media besides the global fog go into the media list, and the media pass sums
 	// them with the global fog into the media volume, which the inject reads; where the view has none the pass is not

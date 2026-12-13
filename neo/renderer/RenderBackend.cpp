@@ -9973,6 +9973,8 @@ void idRenderBackend::SsrViewEnd( const viewDef_t* _viewDef )
 
 // ---- TRACK K ( WP-K5 ): the trace and the resolve ( Passes/SsrPass.h, shaders/builtin/ssr/ssr_trace.cs.hlsl ) ----
 extern idCVar r_ssrRoughnessCutoff;
+extern idCVar r_pprRays;				// planar floors from the ray-traced fill alone ( 2026-12-13 ): Passes/SsrRtPass.cpp
+extern idCVar r_ssrRays;				// a test ( 2026-12-13 ): ssr surfaces from the fill alone: Passes/SsrRtPass.cpp
 extern idCVar r_ssrTraceSteps;
 extern idCVar r_ssrMaxDistance;
 
@@ -10092,6 +10094,13 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		}
 	}
 
+	// r_ssrRays ( 2026-12-13, a test ): surfaces with the keyword ssr take their whole reflection from the ray-traced fill and
+	// the screen-space trace is not run. PrepareForRt ( Stage 3 ) then clears the trace image and writes the constants, so the
+	// classify pass finds no screen-space result on any tagged pixel and sends each a ray. Should the fill not run in a
+	// frame, the tagged pixels keep the probe for that frame ( a test: no fallback to the trace )
+	const bool ssrRaysView = r_ssrRays.GetBool() && r_ssrRtDebug.GetInteger() == 0 && ssrView && !ssrPass->Sleeping()
+							 && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL;
+
 	// Stage 1: Half-res SSR trace (into _ssrTrace, leaving _ssrResolved untouched)
 	if( ssrView && ( chainValid || idleSkip ) )
 	{
@@ -10100,7 +10109,7 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		{
 			ssrPass->WakeTest( commandList, constants, hiZ, normals, tr.frameCount );
 		}
-		if( chainValid && !ssrPass->Sleeping() )
+		if( chainValid && !ssrPass->Sleeping() && !ssrRaysView )
 		{
 			ssrPass->SetRenderOrigin( idVec3( float( _viewDef->renderOrigin.x ), float( _viewDef->renderOrigin.y ), float( _viewDef->renderOrigin.z ) ) );
 			ssrTraced = ssrPass->TraceOnly( commandList, constants, hiZ, normals, ssrFogVolume, ssrFogResolved, &ssrFogParms );
@@ -10118,10 +10127,17 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	}
 
 	// Stage 2: 1x opaque PPR into _ssrResolved for _currentNormals.a >= 2.0
-	const bool pprOpaqueRan = PprTraceOpaque( _viewDef );
+	// r_pprRays ( the default, the owner's order of 2026-12-13 ): where the ray-traced fill can run, a planar floor takes its
+	// whole reflection from the fill and the planar passes are not run, so no gap between two sources can show under an
+	// object. "Ran" still starts the fill ( Stage 3 ); should the fill not run this frame, the planar passes run after it.
+	// r_ssrRtDebug's views keep the planar passes they were made to show
+	const bool pprRaysView = r_pprRays.GetInteger() > 0 && r_ssrRtDebug.GetInteger() == 0
+							 && pprOpaqueView && pprPass != NULL && pprPass->IsValid() && _viewDef->pprView != NULL && _viewDef->pprView->numOpaquePlanes > 0
+							 && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL;
+	bool pprOpaqueRan = pprRaysView ? true : PprTraceOpaque( _viewDef );
 
 	// Stage 3: Inline VK_KHR_ray_query RT fallback for both SSR misses and opaque PPR misses
-	if( ( ssrTraced || pprOpaqueRan ) && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL )
+	if( ( ssrTraced || pprOpaqueRan || ssrRaysView ) && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && !r_ssrTestHitPosition.GetBool() && _viewDef->ssrRtView != NULL )
 	{
 		bool rtPrepOk = ssrTraced;
 		if( !rtPrepOk )
@@ -10131,18 +10147,28 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		}
 		if( rtPrepOk )
 		{
-			rtRan = ssrRtPass->Execute( commandList, _viewDef, ssrPass, hiZ, normals, ssrFogVolume, ssrFogResolved, tr.frameCount );
+			rtRan = ssrRtPass->Execute( commandList, _viewDef, ssrPass, hiZ, normals, ssrFogVolume, ssrFogResolved, tr.frameCount, ssrTraced, pprRaysView ? r_pprRays.GetInteger() : 0 );
 			const int rtDbg = r_ssrRtDebug.GetInteger();
 			ssrRtDebugOverlay = rtRan && ( rtDbg == 1 || rtDbg == 3 );
 		}
+	}
+	if( pprRaysView && !rtRan )
+	{
+		// the fill did not run ( its scene or its buffers were not ready ): the planar reflection for this frame, with the
+		// probe in its gaps, in place of a floor with no reflection
+		pprOpaqueRan = PprTraceOpaque( _viewDef );
 	}
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( MRB_SSR_TRACE );
 
 	// Stage 4: Resolve SSR and composite RT fallback into opaque PPR misses
-	if( ssrTraced || ( pprOpaqueRan && rtRan ) )
+	if( ssrTraced || ( ( pprOpaqueRan || ssrRaysView ) && rtRan ) )
 	{
-		ssrPass->SetResolveForceRt( commandList, rtRan && r_ssrRtDebug.GetInteger() == 2, rtRan );
+		// r_pprRays: no planar pass wrote the planar pixels, so the resolve takes the fill alone on them ( as r_ssrRtDebug 2 ).
+		// Where neither the fill nor a planar pass wrote them this frame the resolve zeroes them, or they would keep an
+		// earlier frame's reflection ( Neon's review, 2026-12-13 )
+		const bool planarUnwritten = pprOpaqueView && !pprOpaqueRan && !rtRan;
+		ssrPass->SetResolveForceRt( commandList, ( rtRan && ( r_ssrRtDebug.GetInteger() == 2 || pprRaysView ) ) || planarUnwritten, rtRan );
 		OPTICK_GPU_EVENT( "Render_SsrResolve" );
 		renderLog.OpenMainBlock( MRB_SSR_RESOLVE );
 		renderLog.OpenBlock( "Render_SsrResolve" );
@@ -10359,7 +10385,14 @@ void idRenderBackend::CaptureReflectionHistory( const viewDef_t* _viewDef, bool 
 	}
 	nvrhi::ITexture* srcTex = NULL;
 	bool didCaptureWork = false;
-	if( msaaActive )
+	if( msaaActive && captureSsr && !cacheForRefract && r_msaaCopy.GetInteger() == 1 && ssrPass->ReduceFusedEnabled() && ssrPass->CanBuildColorFusedMsaa( globalFramebuffers.msaaSamples ) )
+	{
+		// the fused capture averages the samples itself ( SsrPass PASS 8, MSAA_SAMPLES ): no copy of the screen is made for it
+		// alone ( the plain mean, r_msaaCopy 1; its other modes keep the copy ). The refraction and the translucent PPR still
+		// make theirs when they draw
+		srcTex = globalFramebuffers.msaaColor;
+	}
+	else if( msaaActive )
 	{
 		if( cacheForRefract )
 		{
@@ -10422,7 +10455,24 @@ void idRenderBackend::CaptureReflectionHistory( const viewDef_t* _viewDef, bool 
 				renderLog.CloseBlock();
 				renderLog.CloseMainBlock( MRB_SSR_COLOR );
 			}
-			if( !usedFusedCapture )
+			if( !usedFusedCapture && srcTex->getDesc().sampleCount > 1 )
+			{
+				// the fused capture did not run: the passes below read a single-sampled copy
+				if( !cacheForRefract || pprCapturedSceneColor == NULL )
+				{
+					srcTex = CaptureSceneColorForRefractPpr( _viewDef );
+					didCaptureWork = didCaptureWork || ( srcTex != NULL );
+					if( cacheForRefract )
+					{
+						pprCapturedSceneColor = srcTex;
+					}
+				}
+				else
+				{
+					srcTex = pprCapturedSceneColor;
+				}
+			}
+			if( !usedFusedCapture && srcTex != NULL )
 			{
 				const bool fallbackUnfogged = unfogged && !froxelFogAppliedThisView;
 				if( capturePpr && pprPass != NULL && pprPass->IsValid() )
@@ -12591,7 +12641,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		{
 			const bool needPreTransPpr = !pprPrevCapturedPreTrans && pprOpaqueView && pprPass != NULL && pprPass->IsValid();
 			const bool needPreTransSsr = !ssrColorCapturedPreTrans && !bloodUsesChain;
-			CaptureReflectionHistory( _viewDef, needPreTransPpr, needPreTransSsr, wantUnfoggedCapture, true );
+			// the copy of the screen this capture makes under MSAA is shared with the refraction pass, and with the translucent PPR
+			// when no lit translucent surface draws between; with neither the capture reads the samples itself and makes none
+			const bool copySharedLater = ( refractView && !r_skipTranslucent.GetBool() ) || ( pprTranslucentView && !hasTransInteractions );
+			CaptureReflectionHistory( _viewDef, needPreTransPpr, needPreTransSsr, wantUnfoggedCapture, copySharedLater );
 		}
 
 		// ---- WP-R8 ( Wave 4D ): render particleQuads AVBOIT after pre-translucent reflections capture, before refract/translucent passes ----

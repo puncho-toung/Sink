@@ -164,6 +164,7 @@ public:
 	bool					CanFuseColor( nvrhi::ITexture* frame, const idScreenRect& viewport ) const;
 	bool					FinishFusedColor( nvrhi::ICommandList* commandList, int frameIndex, bool unfogged = false );
 	bool					ReduceFusedEnabled() const;
+	bool					CanBuildColorFusedMsaa( int sampleCount ) const;
 	bool					BuildColorFused( nvrhi::ICommandList* commandList, nvrhi::ITexture* frame, nvrhi::ITexture* depth0, nvrhi::ITexture* skyMask, nvrhi::IBuffer* fogParmsBuf, nvrhi::ITexture* fogIntegrated, nvrhi::ISampler* fogSampler, nvrhi::ITexture* pprPrev, int frameIndex, bool unfog );
 	void					ClearCaptureFusedCache();
 	// r_ssrDebug's picture at the render size; NULL where it could not be drawn
@@ -287,6 +288,7 @@ private:
 	nvrhi::BindingLayoutHandle		m_ReduceMultiLayouts[3];	// 2, 3, 4 UAVs ( indexed by uavCount - 2 )
 	nvrhi::ShaderHandle				m_CaptureFusedShader;		// PASS 8 fused unfog + ppr_copy + ssr_color mips 0..3
 	nvrhi::ComputePipelineHandle	m_CaptureFusedPipeline;
+	nvrhi::ComputePipelineHandle	m_CaptureFusedMsPipelines[3];	// PASS 8 reading the multisampled colour itself ( 2, 4, 8 samples )
 	nvrhi::BindingLayoutHandle		m_CaptureFusedLayout;
 	nvrhi::TextureHandle			m_DummyPprPrev;
 	static const int				CAPTURE_FUSED_SLOTS = 4;
